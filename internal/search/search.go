@@ -59,7 +59,7 @@ func Run(ctx context.Context, root, query string, options Options, onBatch func(
 	// transparently to external ripgrep.
 	if cache := CacheFromContext(ctx); cache != nil && cache.Enabled() && cache.HasActiveWatcher(root) {
 		if pattern, err := CompilePattern(query, options); err == nil {
-			files, werr := cache.GetOrBuildTree(ctx, root, false, walkSearchFilesBounded)
+			files, werr := cache.getOrBuildTreeShared(ctx, root, false, walkSearchFilesBounded)
 			if werr == nil {
 				prefilter := newPrefilter(query, options, pattern)
 				return searchFileListWithCache(ctx, root, files, pattern, prefilter, options, cache, onBatch)
@@ -252,7 +252,7 @@ func (e *ExecError) Error() string { return e.Msg }
 // directly from RAM.
 func ListFiles(ctx context.Context, root string) ([]string, error) {
 	if cache := CacheFromContext(ctx); cache != nil && cache.Enabled() {
-		return cache.GetOrBuildTree(ctx, root, true, listFilesUncached)
+		return cache.getOrBuildTreeShared(ctx, root, true, listFilesUncached)
 	}
 	return listFilesUncached(ctx, root)
 }

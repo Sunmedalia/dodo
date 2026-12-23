@@ -786,10 +786,6 @@ func (a *App) openGroupGoalModal(v *groupPaneView) {
 	coordIdx := -1
 	for i, m := range members {
 		opts = append(opts, "@"+m.Alias)
-		isMarked := m.AgentID == "codex" || m.AgentID == "agy"
-		if isMarked {
-			continue
-		}
 		if coordIdx < 0 || m.Admin || strings.EqualFold(m.AgentID, config.NativeAgentID) {
 			coordIdx = i
 		}

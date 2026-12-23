@@ -330,7 +330,7 @@ func (s *Store) HasBlindActiveDispatchForPane(groupID, paneUID string) (bool, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
+	tx, err := s.beginReadTx()
 	if err != nil {
 		return false, err
 	}

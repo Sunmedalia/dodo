@@ -286,3 +286,221 @@ func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
 		t.Fatalf("expected standalone group.send to inherit g2 /discuss round #%d with 0 dispatches, got %+v", g2Disc.Message.RoundSeq, sendResp)
 	}
 }
+
+func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
+	m, e, g := groupFixture(t)
+	d := m.groups.dispatcher
+
+	agyMem, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "agy",
+		AgentID: "agy",
+		PaneUID: "pn_agy",
+		Admin:   true,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexMem, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "codex",
+		AgentID: "codex",
+		PaneUID: "pn_codex",
+		Admin:   true,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertNoForbiddenCLI := func(label, env string) {
+		t.Helper()
+		for _, bad := range []string{"dodo group send", "dodo group reply", "--handoff", "handoff_to"} {
+			if strings.Contains(env, bad) {
+				t.Fatalf("%s must not contain %q:\n%s", label, bad, env)
+			}
+		}
+	}
+
+	// 1. Admin agy & codex envelopes include Group Admin + BEGIN/END + @alias/@all + backtick guidance, no CLI/handoff flags.
+	agyStart, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@agy coordinate"})
+	if err != nil || len(agyStart.Dispatches) != 1 {
+		t.Fatal(agyStart, err)
+	}
+	codexStart, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@codex coordinate"})
+	if err != nil || len(codexStart.Dispatches) != 1 {
+		t.Fatal(codexStart, err)
+	}
+	for _, tc := range []struct {
+		name string
+		mem  group.Member
+		msg  group.Message
+		disp group.Dispatch
+	}{
+		{"admin_agy", agyMem, agyStart.Message, agyStart.Dispatches[0]},
+		{"admin_codex", codexMem, codexStart.Message, codexStart.Dispatches[0]},
+	} {
+		env := d.buildContextEnvelope(g, members, tc.mem, tc.msg, tc.disp, false)
+		for _, want := range []string{"Group Admin", "BEGIN/END", "@alias", "@all", "`@alias`"} {
+			if !strings.Contains(env, want) {
+				t.Fatalf("%s missing %q:\n%s", tc.name, want, env)
+			}
+		}
+		assertNoForbiddenCLI(tc.name, env)
+	}
+
+	// 2. Admin agy/codex in independent, /discuss, summary, critique omit dispatch hint.
+	indPol := group.DefaultPolicy()
+	indPol.DispatchMode = group.DispatchModeIndependent
+	indEnv := d.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, agyMem, agyStart.Message, agyStart.Dispatches[0], false)
+	if strings.Contains(indEnv, "inside your BEGIN/END reply dispatches directly") {
+		t.Fatalf("independent envelope must omit dispatch hint:\n%s", indEnv)
+	}
+	discPost, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Discuss: true, Body: "@agy @codex compare"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	discEnv := d.buildContextEnvelope(discPost.Group, members, agyMem, discPost.Message, discPost.Dispatches[0], false)
+	if strings.Contains(discEnv, "inside your BEGIN/END reply dispatches directly") {
+		t.Fatalf("/discuss envelope must omit dispatch hint:\n%s", discEnv)
+	}
+	sumMsg := group.Message{GroupSeq: 99, Code: "gmsg_sum", RoundSeq: agyStart.Message.RoundSeq, Intent: "summary", SenderType: group.SenderHuman, SenderAlias: "human", Body: "summarize"}
+	sumEnv := d.buildContextEnvelope(g, members, codexMem, sumMsg, codexStart.Dispatches[0], false)
+	if strings.Contains(sumEnv, "inside your BEGIN/END reply dispatches directly") {
+		t.Fatalf("summary envelope must omit dispatch hint:\n%s", sumEnv)
+	}
+	critEnv := d.buildContextEnvelope(g, members, codexMem, group.Message{Intent: group.IntentCritique, Code: agyStart.Message.Code, RoundSeq: agyStart.Message.RoundSeq}, codexStart.Dispatches[0], false)
+	if strings.Contains(critEnv, "inside your BEGIN/END reply dispatches directly") {
+		t.Fatalf("critique envelope must omit dispatch hint:\n%s", critEnv)
+	}
+
+	// 3. Non-admin agy/codex with AutoAgentMentions false vs true (with/without AllowAgentBroadcast).
+	nonAdminAgy := agyMem
+	nonAdminAgy.Admin = false
+	offEnv := d.buildContextEnvelope(g, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
+	if strings.Contains(offEnv, "dispatch automatically") || strings.Contains(offEnv, "dispatches directly") {
+		t.Fatalf("non-admin auto=false must omit dispatch hint:\n%s", offEnv)
+	}
+	assertNoForbiddenCLI("non_admin_off", offEnv)
+
+	autoPol := group.DefaultPolicy()
+	autoPol.AutoAgentMentions = true
+	autoPol.AllowAgentBroadcast = false
+	autoNoBCE := d.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: autoPol}, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
+	if !strings.Contains(autoNoBCE, "@all broadcast is disabled") || !strings.Contains(autoNoBCE, "`@alias`") {
+		t.Fatalf("expected auto=true broadcast=false hint:\n%s", autoNoBCE)
+	}
+	assertNoForbiddenCLI("non_admin_auto_no_bc", autoNoBCE)
+
+	autoPol.AllowAgentBroadcast = true
+	autoBCE := d.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: autoPol}, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
+	if !strings.Contains(autoBCE, "Plain @alias and @all mentions inside your BEGIN/END reply dispatch automatically") {
+		t.Fatalf("expected auto=true broadcast=true hint:\n%s", autoBCE)
+	}
+	assertNoForbiddenCLI("non_admin_auto_bc", autoBCE)
+
+	// 4. End-to-end settleFromPTYCapture(..., marked=true) for admin agy -> dispatches @bob & registers report-back batch.
+	agyDisp := agyStart.Dispatches[0]
+	agyAfter := "BEGIN-" + agyDisp.ID + "\n\n@bob please review the diff\n\nEND-" + agyDisp.ID
+	d.settleFromPTYCapture(agyDisp.ID, "", agyAfter, "", true)
+	rAgy, err := e.Store().Round(g.ID, agyStart.Message.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rAgy.Dispatches) != 2 || rAgy.Dispatches[0].CaptureSource != group.CapturePTYCapture || rAgy.Dispatches[1].MemberAlias != "bob" {
+		t.Fatalf("expected admin agy pty_capture reply + @bob dispatch, got %+v", rAgy.Dispatches)
+	}
+	bobDisp := rAgy.Dispatches[1]
+	if _, _, _, err := e.SettleReply(group.SettleInput{
+		DispatchID:    bobDisp.ID,
+		Body:          "diff looks good",
+		CaptureSource: group.CaptureCLIReply,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rAgyAfter, err := e.Store().Round(g.ID, agyStart.Message.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cbMsg group.Message
+	var cbDisp group.Dispatch
+	for _, msg := range rAgyAfter.Messages {
+		if msg.Intent == group.IntentCallback {
+			cbMsg = msg
+			break
+		}
+	}
+	for _, dsp := range rAgyAfter.Dispatches {
+		if dsp.TriggerMsgCode == cbMsg.Code {
+			cbDisp = dsp
+			break
+		}
+	}
+	if cbMsg.Code == "" || cbDisp.ID == "" {
+		t.Fatalf("expected report-back callback for admin agy, got msgs=%+v disps=%+v", rAgyAfter.Messages, rAgyAfter.Dispatches)
+	}
+	cbEnv := d.buildContextEnvelope(g, members, agyMem, cbMsg, cbDisp, false)
+	if !strings.Contains(cbEnv, "<delegation_report") || !strings.Contains(cbEnv, "WITHOUT bare @alias/@all mentions") {
+		t.Fatalf("expected marked-envelope delegation_report closing instructions:\n%s", cbEnv)
+	}
+	assertNoForbiddenCLI("agy_callback_report", cbEnv)
+
+	// 5. End-to-end settleMarkedOrHook(..., marked=true) for admin codex -> CaptureHookStop + @all excluding self.
+	codexDisp := codexStart.Dispatches[0]
+	hookReply := "BEGIN-" + codexDisp.ID + "\n\n@all check status\n\nEND-" + codexDisp.ID
+	if ok := d.settleMarkedOrHook(context.Background(), codexDisp.ID, hookReply, true); !ok {
+		t.Fatal("expected settleMarkedOrHook to handle marked codex reply")
+	}
+	rCodex, err := e.Store().Round(g.ID, codexStart.Message.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rCodex.Dispatches[0].CaptureSource != group.CaptureHookStop {
+		t.Fatalf("expected CaptureHookStop, got %q", rCodex.Dispatches[0].CaptureSource)
+	}
+	if len(rCodex.Dispatches) != 4 { // codex + alice, bob, agy
+		t.Fatalf("expected 3 peer dispatches from admin codex @all (4 total), got %+v", rCodex.Dispatches)
+	}
+	for _, dsp := range rCodex.Dispatches[1:] {
+		if dsp.MemberAlias == "codex" {
+			t.Fatal("admin codex must not self-dispatch on @all")
+		}
+	}
+
+	// 6. End-to-end unmarked fallback (marked=false) for an admin external CLI -> 0 downstream dispatches.
+	extAdmin, err := e.Store().AddMember(group.Member{
+		GroupID: g.ID,
+		Alias:   "claude-admin",
+		AgentID: "claude",
+		PaneUID: "pn_claude_admin",
+		Admin:   true,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@" + extAdmin.Alias + " fallback pty"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trigLine := "[trigger-ext1]"
+	d.settleFromPTYCapture(ext1.Dispatches[0].ID, "", trigLine+"\n@bob @all should not wake\n", trigLine, false)
+	rExt1, err := e.Store().Round(g.ID, ext1.Message.Code)
+	if err != nil || rExt1.Replied != 1 || len(rExt1.Dispatches) != 1 {
+		t.Fatalf("expected unmarked pty_capture fallback to dispatch 0 peers, got %+v err=%v", rExt1, err)
+	}
+
+	ext2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@" + extAdmin.Alias + " fallback hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok := d.settleMarkedOrHook(context.Background(), ext2.Dispatches[0].ID, "@bob @all should not wake", false); !ok {
+		t.Fatal("expected settleMarkedOrHook to handle unmarked hook reply")
+	}
+	rExt2, err := e.Store().Round(g.ID, ext2.Message.Code)
+	if err != nil || rExt2.Replied != 1 || len(rExt2.Dispatches) != 1 {
+		t.Fatalf("expected unmarked hook_stop fallback to dispatch 0 peers, got %+v err=%v", rExt2, err)
+	}
+}

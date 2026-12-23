@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -376,14 +377,86 @@ type Filter struct {
 
 // Store is a thread-safe, bounded, JSONL-backed multi-reader inbox.
 type Store struct {
-	mu          sync.RWMutex
-	path        string
-	maxMsgs     int
-	nextID      uint64
-	msgs        []Message
-	lastSize    int64
-	lastModTime time.Time
-	lastInfo    os.FileInfo
+	mu             sync.RWMutex
+	path           string
+	maxMsgs        int
+	nextID         uint64
+	msgs           []Message
+	idToIdx        map[uint64]int
+	codeToIdx      map[string]int
+	lastSize       int64
+	lastModTime    time.Time
+	lastInfo       os.FileInfo
+	lastSeqSize    int64
+	lastSeqModTime time.Time
+	lastSeqInfo    os.FileInfo
+	ver            atomic.Uint64
+}
+
+// Version returns a monotonically increasing counter bumped on every in-process
+// inbox mutation or disk reload (used by TUI caches to throttle os.Stat polling).
+func (s *Store) Version() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.ver.Load()
+}
+
+func (s *Store) rebuildIndexesLocked() {
+	idMap := make(map[uint64]int, len(s.msgs))
+	codeMap := make(map[string]int, len(s.msgs))
+	for i, m := range s.msgs {
+		if m.ID > 0 {
+			idMap[m.ID] = i
+		}
+		if m.Code != "" {
+			codeMap[strings.ToLower(m.Code)] = i
+		}
+	}
+	s.idToIdx = idMap
+	s.codeToIdx = codeMap
+}
+
+func (s *Store) isDiskUnchangedLocked() bool {
+	if s.path == "" {
+		return true
+	}
+	info, err := os.Stat(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && len(s.msgs) == 0 && s.lastInfo == nil {
+			seqInfo, serr := os.Stat(s.seqPath())
+			if errors.Is(serr, os.ErrNotExist) && s.lastSeqInfo == nil {
+				return true
+			}
+			if serr == nil && s.lastSeqInfo != nil &&
+				seqInfo.Size() == s.lastSeqSize &&
+				seqInfo.ModTime().Equal(s.lastSeqModTime) &&
+				os.SameFile(seqInfo, s.lastSeqInfo) {
+				return true
+			}
+		}
+		return false
+	}
+	if s.lastInfo == nil ||
+		info.Size() != s.lastSize ||
+		!info.ModTime().Equal(s.lastModTime) ||
+		!os.SameFile(info, s.lastInfo) {
+		return false
+	}
+	seqInfo, serr := os.Stat(s.seqPath())
+	if errors.Is(serr, os.ErrNotExist) {
+		return s.lastSeqInfo == nil
+	}
+	if serr != nil {
+		return false
+	}
+	if s.lastSeqInfo != nil &&
+		seqInfo.Size() == s.lastSeqSize &&
+		seqInfo.ModTime().Equal(s.lastSeqModTime) &&
+		os.SameFile(seqInfo, s.lastSeqInfo) {
+		return true
+	}
+	return s.readSeqLocked() <= s.nextID
 }
 
 // NormalizeRecipient canonicalizes a harness/reader identifier (strips leading "@" and lowercases).
@@ -452,9 +525,13 @@ func (s *Store) reloadLocked() error {
 	err := s.loadLocked()
 	if errors.Is(err, os.ErrNotExist) {
 		s.msgs = nil
+		s.idToIdx = nil
+		s.codeToIdx = nil
 		s.lastSize = 0
 		s.lastModTime = time.Time{}
 		s.lastInfo = nil
+		s.recordSeqStatLocked()
+		s.ver.Add(1)
 		return nil
 	}
 	return err
@@ -514,7 +591,7 @@ func (s *Store) Post(msg Message) (Message, error) {
 
 	var saved Message
 	err := s.withFileLockLocked(func() error {
-		if s.path != "" {
+		if s.path != "" && !s.isDiskUnchangedLocked() {
 			if err := s.reloadLocked(); err != nil {
 				return err
 			}
@@ -525,15 +602,9 @@ func (s *Store) Post(msg Message) (Message, error) {
 		nextID := s.nextID + 1
 		msg.ID = nextID
 		if strings.TrimSpace(msg.Code) == "" {
-			used := make(map[string]bool, len(s.msgs))
-			for _, existing := range s.msgs {
-				if existing.Code != "" {
-					used[strings.ToLower(existing.Code)] = true
-				}
-			}
 			for {
 				cand := GenerateMessageCode()
-				if !used[cand] {
+				if _, exists := s.codeToIdx[cand]; !exists {
 					msg.Code = cand
 					break
 				}
@@ -548,24 +619,15 @@ func (s *Store) Post(msg Message) (Message, error) {
 			}
 			msg.ReplyTo = pid
 			msg.ReplyToCode = ""
-			for _, existing := range s.msgs {
-				if existing.ID == pid {
-					msg.ReplyToCode = existing.DisplayID()
-					break
-				}
+			if idx, ok := s.idToIdx[pid]; ok {
+				msg.ReplyToCode = s.msgs[idx].DisplayID()
 			}
 		} else if msg.ReplyTo > 0 {
-			matched := false
-			for _, existing := range s.msgs {
-				if existing.ID == msg.ReplyTo {
-					msg.ReplyToCode = existing.DisplayID()
-					matched = true
-					break
-				}
-			}
-			if !matched {
+			idx, ok := s.idToIdx[msg.ReplyTo]
+			if !ok {
 				return fmt.Errorf("inbox message %s not found", FormatMessageID(msg.ReplyTo))
 			}
+			msg.ReplyToCode = s.msgs[idx].DisplayID()
 		}
 		var supersededTarget *Message
 		if strings.TrimSpace(msg.SupersedesCode) != "" {
@@ -575,26 +637,19 @@ func (s *Store) Post(msg Message) (Message, error) {
 			}
 			msg.Supersedes = sid
 			msg.SupersedesCode = ""
-			for i := range s.msgs {
-				if s.msgs[i].ID == sid {
-					msg.SupersedesCode = s.msgs[i].DisplayID()
-					cp := s.msgs[i]
-					supersededTarget = &cp
-					break
-				}
+			if idx, ok := s.idToIdx[sid]; ok {
+				msg.SupersedesCode = s.msgs[idx].DisplayID()
+				cp := s.msgs[idx]
+				supersededTarget = &cp
 			}
 		} else if msg.Supersedes > 0 {
-			for i := range s.msgs {
-				if s.msgs[i].ID == msg.Supersedes {
-					msg.SupersedesCode = s.msgs[i].DisplayID()
-					cp := s.msgs[i]
-					supersededTarget = &cp
-					break
-				}
-			}
-			if supersededTarget == nil {
+			idx, ok := s.idToIdx[msg.Supersedes]
+			if !ok {
 				return fmt.Errorf("inbox message %s not found", FormatMessageID(msg.Supersedes))
 			}
+			msg.SupersedesCode = s.msgs[idx].DisplayID()
+			cp := s.msgs[idx]
+			supersededTarget = &cp
 		}
 		if msg.Timestamp.IsZero() {
 			msg.Timestamp = time.Now().UTC()
@@ -644,37 +699,35 @@ func (s *Store) Post(msg Message) (Message, error) {
 			msg.ReadBy[sender] = msg.Timestamp.UnixMilli()
 		}
 
-		candidate := append(append([]Message(nil), s.msgs...), cloneMessage(msg))
+		candidate := make([]Message, len(s.msgs)+1)
+		copy(candidate, s.msgs)
+		candidate[len(s.msgs)] = cloneMessage(msg)
 		rewrite := false
 		if msg.ReplyTo > 0 {
-			for i, parent := range candidate {
-				if parent.ID == msg.ReplyTo {
-					parent = cloneMessage(parent)
-					if parent.RepliedBy == nil {
-						parent.RepliedBy = map[string]int64{}
-					}
-					parent.RepliedBy[NormalizeRecipient(msg.From)] = msg.Timestamp.UnixMilli()
-					candidate[i] = parent
-					rewrite = true
-					break
+			if i, ok := s.idToIdx[msg.ReplyTo]; ok {
+				parent := cloneMessage(candidate[i])
+				if parent.RepliedBy == nil {
+					parent.RepliedBy = map[string]int64{}
 				}
+				parent.RepliedBy[NormalizeRecipient(msg.From)] = msg.Timestamp.UnixMilli()
+				candidate[i] = parent
+				rewrite = true
 			}
 		}
 		if msg.Supersedes > 0 {
-			for i, old := range candidate {
-				if old.ID == msg.Supersedes {
-					old = cloneMessage(old)
-					old.SupersededBy = msg.ID
-					old.SupersededByCode = msg.Code
-					candidate[i] = old
-					rewrite = true
-					break
-				}
+			if i, ok := s.idToIdx[msg.Supersedes]; ok {
+				old := cloneMessage(candidate[i])
+				old.SupersededBy = msg.ID
+				old.SupersededByCode = msg.Code
+				candidate[i] = old
+				rewrite = true
 			}
 		}
+		trimmed := false
 		if len(candidate) > s.maxMsgs {
 			candidate = trimRetention(candidate, s.maxMsgs)
 			rewrite = true
+			trimmed = true
 		}
 
 		if s.path != "" {
@@ -693,9 +746,19 @@ func (s *Store) Post(msg Message) (Message, error) {
 		}
 		s.nextID = nextID
 		s.msgs = candidate
+		if trimmed || s.idToIdx == nil || s.codeToIdx == nil {
+			s.rebuildIndexesLocked()
+		} else {
+			idx := len(s.msgs) - 1
+			s.idToIdx[msg.ID] = idx
+			if msg.Code != "" {
+				s.codeToIdx[strings.ToLower(msg.Code)] = idx
+			}
+		}
 		if s.path != "" {
 			s.recordDiskStatLocked()
 		}
+		s.ver.Add(1)
 		saved = cloneMessage(msg)
 		return nil
 	})
@@ -843,7 +906,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 	marked := 0
 	var changedIDs []uint64
 	err := s.withFileLockLocked(func() error {
-		if s.path != "" {
+		if s.path != "" && !s.isDiskUnchangedLocked() {
 			if err := s.reloadLocked(); err != nil {
 				return err
 			}
@@ -853,44 +916,43 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 		}
 		now := time.Now().UnixMilli()
 		foundIDs := make(map[uint64]bool, len(idSet))
-		candidate := make([]Message, len(s.msgs))
+		var candidate []Message
+		ensureCandidate := func() []Message {
+			if candidate == nil {
+				candidate = append([]Message(nil), s.msgs...)
+			}
+			return candidate
+		}
 		for i, orig := range s.msgs {
-			m := cloneMessage(orig)
 			match := true
 			if hasExplicitIDs {
-				match = idSet[m.ID]
+				match = idSet[orig.ID]
 				if match {
-					foundIDs[m.ID] = true
+					foundIDs[orig.ID] = true
 				}
-			} else if upToID > 0 && m.ID > upToID {
+			} else if upToID > 0 && orig.ID > upToID {
 				match = false
 			}
 			// MarkInjected is called with explicit, already delivered pane IDs.
-			delivered := injected && hasExplicitIDs && len(change.Aliases) == 0 && IsPaneAddress(m.To)
-			if match && (change.WorkspaceID <= 0 || m.WorkspaceID == 0 || m.WorkspaceID == change.WorkspaceID) && (delivered || m.visibleTo(r, change.Aliases)) {
-				key := m.readerKey(r)
+			delivered := injected && hasExplicitIDs && len(change.Aliases) == 0 && IsPaneAddress(orig.To)
+			if match && (change.WorkspaceID <= 0 || orig.WorkspaceID == 0 || orig.WorkspaceID == change.WorkspaceID) && (delivered || orig.visibleTo(r, change.Aliases)) {
+				key := orig.readerKey(r)
 				if change.Unread {
-					changed := false
-					if m.IsReadBy(r) {
+					_, hasInjected := orig.InjectedBy[key]
+					_, hasCount := orig.InjectCount[key]
+					if orig.IsReadBy(r) || hasInjected || hasCount {
+						m := cloneMessage(orig)
 						delete(m.ReadBy, key)
-						changed = true
-					}
-					if _, ok := m.InjectedBy[key]; ok {
 						delete(m.InjectedBy, key)
-						changed = true
-					}
-					if _, ok := m.InjectCount[key]; ok {
 						delete(m.InjectCount, key)
-						changed = true
-					}
-					if changed {
+						ensureCandidate()[i] = m
 						marked++
 						changedIDs = append(changedIDs, m.ID)
 					}
-					candidate[i] = m
 					continue
 				}
 				if injected {
+					m := cloneMessage(orig)
 					if m.InjectedBy == nil {
 						m.InjectedBy = map[string]int64{}
 					}
@@ -899,21 +961,22 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 						m.InjectCount = map[string]int{}
 					}
 					m.InjectCount[key]++
+					ensureCandidate()[i] = m
 					marked++
 					changedIDs = append(changedIDs, m.ID)
-					candidate[i] = m
 					continue
 				}
-				if m.ReadBy == nil {
-					m.ReadBy = map[string]int64{}
-				}
-				if _, already := m.ReadBy[key]; !already {
+				if _, already := orig.ReadBy[key]; !already {
+					m := cloneMessage(orig)
+					if m.ReadBy == nil {
+						m.ReadBy = map[string]int64{}
+					}
 					m.ReadBy[key] = now
+					ensureCandidate()[i] = m
 					marked++
 					changedIDs = append(changedIDs, m.ID)
 				}
 			}
-			candidate[i] = m
 		}
 		if hasExplicitIDs && len(foundIDs) < len(idSet) {
 			var missing []string
@@ -938,6 +1001,7 @@ func (s *Store) SetRead(change ReadChange) (int, error) {
 			if s.path != "" {
 				s.recordDiskStatLocked()
 			}
+			s.ver.Add(1)
 		}
 		return nil
 	})
@@ -955,10 +1019,8 @@ func (s *Store) Get(id uint64) (Message, bool) {
 	s.syncIfDiskChanged()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, m := range s.msgs {
-		if m.ID == id {
-			return cloneMessage(m), true
-		}
+	if idx, ok := s.idToIdx[id]; ok {
+		return cloneMessage(s.msgs[idx]), true
 	}
 	return Message{}, false
 }
@@ -1001,10 +1063,8 @@ func (s *Store) resolveIDLocked(ref string) (uint64, error) {
 	}
 	if code != "" {
 		// Exact case-insensitive code match first.
-		for _, m := range s.msgs {
-			if strings.EqualFold(m.Code, code) {
-				return m.ID, nil
-			}
+		if idx, ok := s.codeToIdx[strings.ToLower(code)]; ok {
+			return s.msgs[idx].ID, nil
 		}
 		// Unambiguous prefix match (at least 4 hex chars after "msg_").
 		if len(code) >= 8 {
@@ -1023,10 +1083,8 @@ func (s *Store) resolveIDLocked(ref string) (uint64, error) {
 		}
 		return 0, fmt.Errorf("inbox message not found: %s", ref)
 	}
-	for _, m := range s.msgs {
-		if m.ID == num {
-			return m.ID, nil
-		}
+	if idx, ok := s.idToIdx[num]; ok {
+		return s.msgs[idx].ID, nil
 	}
 	return 0, fmt.Errorf("inbox message not found: %s", ref)
 }
@@ -1106,9 +1164,11 @@ func (s *Store) DeleteAvailable(refs []string) (int, []string, error) {
 		}
 		if removed > 0 {
 			s.msgs = kept
+			s.rebuildIndexesLocked()
 			if s.path != "" {
 				s.recordDiskStatLocked()
 			}
+			s.ver.Add(1)
 		}
 		return nil
 	})
@@ -1133,7 +1193,7 @@ func (s *Store) Delete(ids []uint64) (int, error) {
 
 	removed := 0
 	err := s.withFileLockLocked(func() error {
-		if s.path != "" {
+		if s.path != "" && !s.isDiskUnchangedLocked() {
 			if err := s.reloadLocked(); err != nil {
 				return err
 			}
@@ -1171,9 +1231,11 @@ func (s *Store) Delete(ids []uint64) (int, error) {
 		}
 		if removed > 0 {
 			s.msgs = kept
+			s.rebuildIndexesLocked()
 			if s.path != "" {
 				s.recordDiskStatLocked()
 			}
+			s.ver.Add(1)
 		}
 		return nil
 	})
@@ -1238,7 +1300,7 @@ func (s *Store) Clear(workspaceID int) (int, error) {
 
 	removed := 0
 	err := s.withFileLockLocked(func() error {
-		if s.path != "" {
+		if s.path != "" && !s.isDiskUnchangedLocked() {
 			if err := s.reloadLocked(); err != nil {
 				return err
 			}
@@ -1274,9 +1336,11 @@ func (s *Store) Clear(workspaceID int) (int, error) {
 		}
 		if removed > 0 {
 			s.msgs = kept
+			s.rebuildIndexesLocked()
 			if s.path != "" {
 				s.recordDiskStatLocked()
 			}
+			s.ver.Add(1)
 		}
 		return nil
 	})
@@ -1345,10 +1409,12 @@ func (s *Store) loadLocked() error {
 		loaded = trimRetention(loaded, s.maxMsgs)
 	}
 	s.msgs = loaded
+	s.rebuildIndexesLocked()
 	if maxID > s.nextID {
 		s.nextID = maxID
 	}
 	s.recordDiskStatLocked()
+	s.ver.Add(1)
 	return sc.Err()
 }
 
@@ -1360,6 +1426,23 @@ func (s *Store) recordDiskStatLocked() {
 		s.lastSize = info.Size()
 		s.lastModTime = info.ModTime()
 		s.lastInfo = info
+	}
+	s.recordSeqStatLocked()
+}
+
+func (s *Store) recordSeqStatLocked() {
+	p := s.seqPath()
+	if p == "" {
+		return
+	}
+	if info, err := os.Stat(p); err == nil {
+		s.lastSeqSize = info.Size()
+		s.lastSeqModTime = info.ModTime()
+		s.lastSeqInfo = info
+	} else {
+		s.lastSeqSize = 0
+		s.lastSeqModTime = time.Time{}
+		s.lastSeqInfo = nil
 	}
 }
 

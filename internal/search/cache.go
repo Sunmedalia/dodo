@@ -587,6 +587,16 @@ func (c *WorkspaceCache) attachWatcherForTest(root string, w dirWatcher) {
 // singleflight). Without an active watcher, build is executed directly so
 // external disk changes are never masked.
 func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includeHidden bool, build func(context.Context, string) ([]string, error)) ([]string, error) {
+	files, err := c.getOrBuildTreeShared(ctx, root, includeHidden, build)
+	if err != nil || len(files) == 0 {
+		return files, err
+	}
+	return append([]string(nil), files...), nil
+}
+
+// getOrBuildTreeShared returns a read-only view of the cached file list with
+// capped capacity ([:n:n]) so callers cannot mutate the shared backing array.
+func (c *WorkspaceCache) getOrBuildTreeShared(ctx context.Context, root string, includeHidden bool, build func(context.Context, string) ([]string, error)) ([]string, error) {
 	if !c.Enabled() {
 		return build(ctx, root)
 	}
@@ -603,7 +613,7 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 		c.treeMu.RUnlock()
 		if rec != nil && rec.watcherID == wID && rec.watcherEpoch == wEpoch && w.Active() {
 			c.treeHits.Add(1)
-			return append([]string(nil), rec.files...), nil
+			return rec.files[:len(rec.files):len(rec.files)], nil
 		}
 	}
 
@@ -618,7 +628,7 @@ func (c *WorkspaceCache) GetOrBuildTree(ctx context.Context, root string, includ
 				return nil, inflight.err
 			}
 			if inflight.rec != nil {
-				return append([]string(nil), inflight.rec.files...), nil
+				return inflight.rec.files[:len(inflight.rec.files):len(inflight.rec.files)], nil
 			}
 			return build(ctx, root)
 		case <-ctx.Done():

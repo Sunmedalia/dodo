@@ -312,7 +312,7 @@ func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(tmpName, target); err != nil {
+	if err = renameAtomic(tmpName, target); err != nil {
 		return err
 	}
 	renamed = true

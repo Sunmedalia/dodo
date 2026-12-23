@@ -433,15 +433,85 @@ func TestGroupGoalDirectCompleteWithoutDelegationAndFailurePause(t *testing.T) {
 	}
 }
 
-func TestGroupGoalRejectsMarkedEnvelopeCoordinator(t *testing.T) {
-	eng, g, _, _, _, _ := newDelegationFixture(t, DefaultPolicy())
-	if _, err := eng.Store().AddMember(Member{GroupID: g.ID, Alias: "agy", AgentID: "agy", PaneUID: "pn_agy"}, false); err != nil {
-		t.Fatal(err)
-	}
+func TestGroupGoalMarkedEnvelopeCoordinatorMultiWave(t *testing.T) {
 	for _, alias := range []string{"codex", "agy"} {
-		if _, err := eng.StartGroupGoal(GroupGoalInput{GroupRef: g.ID, Coordinator: alias, Objective: "Should fail"}); err == nil {
-			t.Fatalf("expected StartGroupGoal to reject marked-envelope coordinator @%s", alias)
-		}
+		t.Run(alias, func(t *testing.T) {
+			pol := DefaultPolicy()
+			pol.AutoAgentMentions = false
+			eng, g, rt, _, _, _ := newDelegationFixture(t, pol)
+			if alias == "agy" {
+				if _, err := eng.Store().AddMember(Member{GroupID: g.ID, Alias: "agy", AgentID: "agy", PaneUID: "pn_agy"}, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			gr, err := eng.StartGroupGoal(GroupGoalInput{
+				GroupRef:    g.ID,
+				Coordinator: alias,
+				Objective:   "Coordinate via marked envelope",
+				MaxWaves:    4,
+			})
+			if err != nil {
+				t.Fatalf("StartGroupGoal(%s): %v", alias, err)
+			}
+			rt.enqueued = nil
+
+			// Wave 1: non-admin coordinator delegates to @claude via hook_stop + MarkedEnvelope.
+			w1, err := eng.SettleReplyDetailed(SettleInput{
+				DispatchID:     gr.Dispatches[0].ID,
+				Body:           "@claude implement and report back",
+				CaptureSource:  CaptureHookStop,
+				MarkedEnvelope: true,
+			})
+			if err != nil || !w1.Settled || len(w1.Dispatches) != 1 || w1.Dispatches[0].MemberAlias != "claude" || w1.BatchID == "" {
+				t.Fatalf("expected wave 1 delegation to @claude, got %+v err=%v", w1, err)
+			}
+			rt.enqueued = nil
+
+			// Worker replies -> callback wakes marked-envelope coordinator.
+			if _, err := eng.SettleReplyDetailed(SettleInput{
+				DispatchID:    w1.Dispatches[0].ID,
+				Body:          "claude finished implementation",
+				CaptureSource: CaptureCLIReply,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(rt.enqueued) != 1 || rt.enqueued[0].trigger.Intent != IntentCallback || rt.enqueued[0].dispatches[0].MemberAlias != alias {
+				t.Fatalf("expected callback dispatch to @%s, got %+v", alias, rt.enqueued)
+			}
+			cbDisp := rt.enqueued[0].dispatches[0]
+			rt.enqueued = nil
+
+			// Coordinator completes goal via pty_capture + MarkedEnvelope with backticked mention only.
+			fin, err := eng.SettleReplyDetailed(SettleInput{
+				DispatchID:     cbDisp.ID,
+				Body:           "Verified `@claude` changes. Goal complete.",
+				CaptureSource:  CapturePTYCapture,
+				MarkedEnvelope: true,
+			})
+			if err != nil || !fin.Settled || len(fin.Dispatches) != 0 {
+				t.Fatalf("expected clean goal completion with 0 dispatches, got %+v err=%v", fin, err)
+			}
+			gg, err := eng.Store().GetGroupGoal(g.ID, gr.Message.Code)
+			if err != nil || gg == nil || gg.Status != GroupGoalCompleted {
+				t.Fatalf("expected GroupGoalCompleted, got %+v err=%v", gg, err)
+			}
+
+			// Round-scoped coordinator privilege must NOT leak into a normal non-goal round.
+			normal, err := eng.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "@" + alias + " normal round"})
+			if err != nil || len(normal.Dispatches) != 1 {
+				t.Fatalf("normal post: %+v err=%v", normal, err)
+			}
+			nr, err := eng.SettleReplyDetailed(SettleInput{
+				DispatchID:     normal.Dispatches[0].ID,
+				Body:           "@claude should not dispatch",
+				CaptureSource:  CaptureHookStop,
+				MarkedEnvelope: true,
+			})
+			if err != nil || !nr.Settled || len(nr.Dispatches) != 0 {
+				t.Fatalf("expected 0 dispatches in non-goal round for non-admin @%s, got %+v err=%v", alias, nr, err)
+			}
+		})
 	}
 }
 

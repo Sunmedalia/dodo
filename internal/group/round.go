@@ -53,7 +53,7 @@ func (s *Store) ListRecentRounds(groupRef string, limit int) ([]RoundSummary, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
+	tx, err := s.beginReadTx()
 	if err != nil {
 		return nil, err
 	}
@@ -63,18 +63,54 @@ func (s *Store) ListRecentRounds(groupRef string, limit int) ([]RoundSummary, er
 		return nil, err
 	}
 
-	rows, err := tx.Query(`
+	// Pick the latest `limit` rounds via idx_group_round without a full-group CASE GROUP BY scan.
+	rootRows, err := tx.Query(`
+		SELECT DISTINCT round_seq
+		FROM group_messages
+		WHERE group_id = ? AND round_seq > 0
+		ORDER BY round_seq DESC
+		LIMIT ?
+	`, g.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	var roundSeqs []int64
+	for rootRows.Next() {
+		var rseq int64
+		if err := rootRows.Scan(&rseq); err != nil {
+			_ = rootRows.Close()
+			return nil, err
+		}
+		roundSeqs = append(roundSeqs, rseq)
+	}
+	if err := rootRows.Err(); err != nil {
+		_ = rootRows.Close()
+		return nil, err
+	}
+	_ = rootRows.Close()
+	if len(roundSeqs) == 0 {
+		return nil, nil
+	}
+
+	placeholders := make([]string, len(roundSeqs))
+	rArgs := make([]any, 0, len(roundSeqs)+2)
+	rArgs = append(rArgs, g.ID)
+	for i, rseq := range roundSeqs {
+		placeholders[i] = "?"
+		rArgs = append(rArgs, rseq)
+	}
+	inClause := strings.Join(placeholders, ",")
+
+	rows, err := tx.Query(fmt.Sprintf(`
 		WITH agg AS (
 			SELECT
-				CASE WHEN round_seq > 0 THEN round_seq ELSE group_seq END AS rseq,
+				round_seq AS rseq,
 				MIN(group_seq) AS first_seq,
 				COUNT(*) AS msg_count,
 				SUM(CASE WHEN sender_type = 'human' AND intent = 'decision' THEN 1 ELSE 0 END) AS dec_count
 			FROM group_messages
-			WHERE group_id = ?
-			GROUP BY CASE WHEN round_seq > 0 THEN round_seq ELSE group_seq END
-			ORDER BY rseq DESC
-			LIMIT ?
+			WHERE group_id = ? AND round_seq IN (%s)
+			GROUP BY round_seq
 		)
 		SELECT
 			agg.rseq,
@@ -89,7 +125,7 @@ func (s *Store) ListRecentRounds(groupRef string, limit int) ([]RoundSummary, er
 		FROM agg
 		JOIN group_messages root ON root.group_id = ? AND root.group_seq = agg.first_seq
 		ORDER BY agg.rseq DESC
-	`, g.ID, limit, g.ID)
+	`, inClause), append(rArgs, g.ID)...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,25 +162,18 @@ func (s *Store) ListRecentRounds(groupRef string, limit int) ([]RoundSummary, er
 		return out, nil
 	}
 
-	placeholders := make([]string, len(out))
-	args := make([]any, 0, len(out)+1)
-	args = append(args, g.ID)
-	for i, rs := range out {
-		placeholders[i] = "?"
-		args = append(args, rs.RootSeq)
-	}
 	dQuery := fmt.Sprintf(`
 		SELECT
-			CASE WHEN m.round_seq > 0 THEN m.round_seq ELSE m.group_seq END AS rseq,
+			m.round_seq AS rseq,
 			SUM(CASE WHEN d.status = '%s' THEN 1 ELSE 0 END) AS replied_cnt,
 			SUM(CASE WHEN d.status IN ('%s','%s','%s','%s') THEN 1 ELSE 0 END) AS active_cnt,
 			SUM(CASE WHEN d.status IN ('%s','%s') THEN 1 ELSE 0 END) AS failed_cnt
-		FROM group_dispatches d
-		JOIN group_messages m ON m.group_id = d.group_id AND m.code = d.trigger_msg_code
-		WHERE d.group_id = ? AND (CASE WHEN m.round_seq > 0 THEN m.round_seq ELSE m.group_seq END) IN (%s)
-		GROUP BY CASE WHEN m.round_seq > 0 THEN m.round_seq ELSE m.group_seq END
-	`, DispatchReplied, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission, DispatchFailed, DispatchTimeout, strings.Join(placeholders, ","))
-	dRows, err := tx.Query(dQuery, args...)
+		FROM group_messages m
+		JOIN group_dispatches d ON d.group_id = m.group_id AND d.trigger_msg_code = m.code
+		WHERE m.group_id = ? AND m.round_seq IN (%s)
+		GROUP BY m.round_seq
+	`, DispatchReplied, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission, DispatchFailed, DispatchTimeout, inClause)
+	dRows, err := tx.Query(dQuery, rArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +382,7 @@ func discardPending(tx *sql.Tx, g *Group, root int64, memberID string) error {
 func (s *Store) Round(groupRef, ref string) (Round, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
+	tx, err := s.beginReadTx()
 	if err != nil {
 		return Round{}, err
 	}
@@ -506,15 +535,30 @@ func resolveExplicitHandoffTargets(handoffTo []string, members []Member, self Me
 	return targets, nil
 }
 
+// isExplicitReplyCapture reports whether in comes from an explicit reply
+// channel. Marked-envelope (BEGIN/END) active-dispatch captures via hook_stop or
+// pty_capture qualify; unmarked fallback captures (hook_stop, pty_capture,
+// native_turn) never auto-dispatch.
+func isExplicitReplyCapture(in SettleInput) bool {
+	if in.CaptureSource == "" || in.CaptureSource == CaptureCLIReply || in.CaptureSource == CaptureNativeTool {
+		return true
+	}
+	return in.MarkedEnvelope && in.DispatchID != "" &&
+		(in.CaptureSource == CaptureHookStop || in.CaptureSource == CapturePTYCapture)
+}
+
 // Handoff targets are structured data, never parsed from quoted conversation.
 // Group admins may dispatch from standalone posts, auto-route body mentions
 // (unless suppressed with an explicit empty handoff_to: []), and broadcast @all.
+// Marked-envelope (BEGIN/END) active-dispatch captures also qualify as explicit
+// captures, while unmarked fallback captures (hook_stop, pty_capture,
+// native_turn) never auto-dispatch.
 func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult) ([]Member, error) {
 	return handoffTargetsWithRole(in, members, self, pol, parsed, false)
 }
 
 func handoffTargetsWithRole(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult, isCoordinator bool) ([]Member, error) {
-	isExplicitCapture := in.CaptureSource == "" || in.CaptureSource == CaptureCLIReply || in.CaptureSource == CaptureNativeTool
+	isExplicitCapture := isExplicitReplyCapture(in)
 	privileged := self.Admin || isCoordinator
 	if !isExplicitCapture {
 		if len(in.HandoffTo) > 0 {

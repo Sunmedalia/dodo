@@ -1,10 +1,12 @@
 package group
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,7 +18,49 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 8
+const schemaVersion = 9
+
+func sqliteDSN(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     slashed,
+		RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)",
+	}
+	return u.String()
+}
+
+func isSQLiteBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") ||
+		strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
+}
+
+func (s *Store) beginWriteTx() (*sql.Tx, error) {
+	backoff := 10 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		tx, err := s.db.Begin()
+		if err == nil || !isSQLiteBusy(err) || attempt >= 5 {
+			return tx, err
+		}
+		time.Sleep(backoff)
+		backoff *= 2
+	}
+}
+
+func (s *Store) beginReadTx() (*sql.Tx, error) {
+	return s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+}
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
@@ -55,7 +99,7 @@ func Open(path string) (*Store, error) {
 	_ = f.Close()
 	_ = os.Chmod(path, 0600)
 
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +338,11 @@ PRAGMA user_version=2;`)
 		);
 		CREATE INDEX IF NOT EXISTS idx_group_goals_group ON group_goals(group_id, status);
 		PRAGMA user_version=8;`)
+	}
+	if err == nil && ver < 9 {
+		_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_group_dispatches_trigger_code ON group_dispatches(group_id, trigger_msg_code);
+		CREATE INDEX IF NOT EXISTS idx_group_dispatches_pane_status ON group_dispatches(pane_uid, status);
+		PRAGMA user_version=9;`)
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -718,7 +767,7 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 		m.JoinedAt = time.Now()
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.beginWriteTx()
 	if err != nil {
 		return Member{}, err
 	}
@@ -889,7 +938,7 @@ type StopResult struct {
 func (s *Store) stopDispatches(groupRef, ref, alias, memberID, matchPaneUID string, discard bool, mode memberStopMode) (StopResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
+	tx, err := s.beginWriteTx()
 	if err != nil {
 		return StopResult{}, err
 	}
@@ -1145,7 +1194,7 @@ func (s *Store) GetMessageByRef(groupRef, msgRef string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.beginReadTx()
 	if err != nil {
 		return Message{}, err
 	}
@@ -1172,7 +1221,7 @@ func (s *Store) ClearMessages(groupRef string) error {
 	if g.Archived {
 		return ErrGroupArchived
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.beginWriteTx()
 	if err != nil {
 		return err
 	}

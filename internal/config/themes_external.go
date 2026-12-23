@@ -38,6 +38,7 @@ func InvalidateExternalThemeCache() {
 		canonicalDirCache.Delete(k)
 		return true
 	})
+	InvalidateSecretStoreCache()
 }
 
 // ThemeDirs returns the ordered directories scanned for external user themes
@@ -121,7 +122,14 @@ func computeThemeDirsFingerprint(dirs []string) (cacheKey string, fingerprint st
 					}
 					fpB.WriteString(ent.Name())
 					fpB.WriteByte('=')
-					if info, err := os.Stat(filepath.Join(dir, ent.Name())); err == nil {
+					var info os.FileInfo
+					var ierr error
+					if ent.Type()&os.ModeSymlink == 0 {
+						info, ierr = ent.Info()
+					} else {
+						info, ierr = os.Stat(filepath.Join(dir, ent.Name()))
+					}
+					if ierr == nil {
 						fpB.WriteString(strconv.FormatInt(info.Size(), 16))
 						fpB.WriteByte(':')
 						fpB.WriteString(strconv.FormatInt(info.ModTime().UnixNano(), 16))

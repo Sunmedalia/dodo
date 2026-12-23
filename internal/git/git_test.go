@@ -392,3 +392,38 @@ func TestReadHeadBranchRepoSubdirWorktreeAndDetached(t *testing.T) {
 		t.Fatal("expected StashDrop to reject flag-like ref")
 	}
 }
+
+func TestRunSeparatesStderrWarningsFromStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake git wrapper")
+	}
+	binDir := t.TempDir()
+	fakeGit := filepath.Join(binDir, "git")
+	script := `#!/bin/sh
+echo "warning: harmless git stderr noise" >&2
+for a in "$@"; do
+  if [ "$a" = "fail-now" ]; then
+    echo "fatal: simulated error detail" >&2
+    exit 1
+  fi
+done
+echo "clean-stdout-output"
+`
+	if err := os.WriteFile(fakeGit, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	out, err := Run(context.Background(), t.TempDir(), "status")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.TrimSpace(out) != "clean-stdout-output" {
+		t.Fatalf("expected clean stdout without stderr warning, got %q", out)
+	}
+
+	_, err = Run(context.Background(), t.TempDir(), "fail-now")
+	if err == nil || !strings.Contains(err.Error(), "simulated error detail") {
+		t.Fatalf("expected stderr diagnostic in error, got %v", err)
+	}
+}

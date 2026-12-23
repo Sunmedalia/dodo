@@ -1269,3 +1269,369 @@ func TestStoreListRecentRounds(t *testing.T) {
 		t.Fatalf("unexpected limited rounds: %+v err=%v", limited, err)
 	}
 }
+
+func TestMarkedEnvelopeAdminAndAutoMentionsRouting(t *testing.T) {
+	// 1. Admin codex/agy settling with MarkedEnvelope: true via hook_stop & pty_capture.
+	for _, tc := range []struct {
+		alias   string
+		agentID string
+		source  string
+	}{
+		{"codex", "codex", CaptureHookStop},
+		{"agy", "agy", CapturePTYCapture},
+	} {
+		t.Run("admin_"+tc.alias+"_"+tc.source, func(t *testing.T) {
+			p := DefaultPolicy()
+			p.MaxAgentHops = 2
+			p.MaxDispatchesPerRound = 20
+			e, g := discussion(t, p)
+			if _, err := e.store.AddMember(Member{
+				GroupID: g.ID,
+				Alias:   tc.alias,
+				AgentID: tc.agentID,
+				PaneUID: "pn_" + tc.alias,
+				Admin:   true,
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+
+			// @alice dispatches @alice and preserves CaptureSource.
+			s1 := postRoundMessage(t, e, g, "@"+tc.alias+" route to alice", "")
+			r1, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID:     s1.Dispatches[0].ID,
+				Body:           "@alice please verify tests",
+				CaptureSource:  tc.source,
+				MarkedEnvelope: true,
+			})
+			if err != nil || !r1.Settled || len(r1.Dispatches) != 1 || r1.Dispatches[0].MemberAlias != "alice" {
+				t.Fatalf("expected 1 dispatch to @alice, got %+v err=%v", r1, err)
+			}
+			if r1.Dispatch.CaptureSource != tc.source || r1.Message.CaptureSource != tc.source {
+				t.Fatalf("expected CaptureSource %q preserved, got disp=%q msg=%q", tc.source, r1.Dispatch.CaptureSource, r1.Message.CaptureSource)
+			}
+
+			// @all broadcasts to peers excluding self.
+			s2 := postRoundMessage(t, e, g, "@"+tc.alias+" broadcast", "")
+			r2, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID:     s2.Dispatches[0].ID,
+				Body:           "@all status update",
+				CaptureSource:  tc.source,
+				MarkedEnvelope: true,
+			})
+			if err != nil || !r2.Settled || len(r2.Dispatches) != 2 {
+				t.Fatalf("expected 2 peer dispatches on @all, got %+v err=%v", r2, err)
+			}
+			for _, d := range r2.Dispatches {
+				if d.MemberAlias == tc.alias {
+					t.Fatalf("admin %s must not self-dispatch on @all", tc.alias)
+				}
+			}
+
+			// Backticked `@alice` dispatches 0 peers.
+			s3 := postRoundMessage(t, e, g, "@"+tc.alias+" mention only", "")
+			r3, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID:     s3.Dispatches[0].ID,
+				Body:           "Checked with `@alice` and `@all` without waking them.",
+				CaptureSource:  tc.source,
+				MarkedEnvelope: true,
+			})
+			if err != nil || !r3.Settled || len(r3.Dispatches) != 0 {
+				t.Fatalf("expected backticked mentions to dispatch 0 peers, got %+v err=%v", r3, err)
+			}
+
+			// Loop Guard bounds marked-envelope admin hops.
+			lh0 := postRoundMessage(t, e, g, "@"+tc.alias+" start hop chain", "")
+			lh1, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID: lh0.Dispatches[0].ID, Body: "@alice hop1", CaptureSource: tc.source, MarkedEnvelope: true,
+			})
+			if err != nil || len(lh1.Dispatches) != 1 || lh1.Dispatches[0].HopDepth != 1 {
+				t.Fatalf("expected hop1, got %+v err=%v", lh1, err)
+			}
+			lh2, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID: lh1.Dispatches[0].ID, Body: "@" + tc.alias + " hop2", HandoffTo: []string{tc.alias}, CaptureSource: CaptureCLIReply,
+			})
+			if err != nil || len(lh2.Dispatches) != 1 || lh2.Dispatches[0].HopDepth != 2 {
+				t.Fatalf("expected hop2, got %+v err=%v", lh2, err)
+			}
+			lh3, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID: lh2.Dispatches[0].ID, Body: "@alice hop3 should pause", CaptureSource: tc.source, MarkedEnvelope: true,
+			})
+			if err != nil || !lh3.LoopPaused || len(lh3.Dispatches) != 0 {
+				t.Fatalf("expected Loop Guard pause at hop3, got %+v err=%v", lh3, err)
+			}
+			if _, err := e.Stop(g.ID, lh0.Message.Code, "", false); err != nil {
+				t.Fatal(err)
+			}
+
+			// Still blocked in /discuss, summary, critique, and independent rounds.
+			disc, err := e.PostMessage(PostInput{GroupRef: g.ID, Body: "@" + tc.alias + " @alice compare", Discuss: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID: disc.Dispatches[0].ID, Body: "@bob try delegate", CaptureSource: tc.source, MarkedEnvelope: true,
+			})
+			if err != nil || len(dr.Dispatches) != 0 {
+				t.Fatalf("expected /discuss to block marked-envelope admin dispatch, got %+v err=%v", dr, err)
+			}
+
+			sumRoot := postRoundMessage(t, e, g, "topic to summarize", "")
+			sum, err := e.Summarize(g.ID, sumRoot.Message.Code, tc.alias)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sr, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID: sum.Dispatches[0].ID, Body: "Summary mentions @bob", CaptureSource: tc.source, MarkedEnvelope: true,
+			})
+			if err != nil || len(sr.Dispatches) != 0 {
+				t.Fatalf("expected summary to block marked-envelope admin dispatch, got %+v err=%v", sr, err)
+			}
+
+			// Critique round blocks marked-envelope admin dispatch.
+			indPol := p
+			indPol.DispatchMode = DispatchModeIndependent
+			if _, err := e.store.UpdateGroupPolicy(g.ID, indPol); err != nil {
+				t.Fatal(err)
+			}
+			ind := postRoundMessage(t, e, g, "@all blind review", "")
+			for _, d := range ind.Dispatches {
+				if d.MemberAlias == tc.alias {
+					ir, err := e.SettleReplyDetailed(SettleInput{
+						DispatchID: d.ID, Body: "@alice leak", CaptureSource: tc.source, MarkedEnvelope: true,
+					})
+					if err != nil || len(ir.Dispatches) != 0 {
+						t.Fatalf("expected independent to block marked-envelope admin dispatch, got %+v err=%v", ir, err)
+					}
+				} else {
+					if _, err := e.SettleReplyDetailed(SettleInput{
+						DispatchID: d.ID, Body: "review from " + d.MemberAlias, CaptureSource: CaptureCLIReply,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			crit, err := e.Critique(g.ID, ind.Message.Code, []string{tc.alias}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cr, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID: crit.Dispatches[0].ID, Body: "@bob try critique delegate", CaptureSource: tc.source, MarkedEnvelope: true,
+			})
+			if err != nil || len(cr.Dispatches) != 0 {
+				t.Fatalf("expected critique to block marked-envelope admin dispatch, got %+v err=%v", cr, err)
+			}
+
+			// Standalone (DispatchID == "") with MarkedEnvelope: true + hook_stop dispatches 0
+			// and rejects non-empty HandoffTo with ErrUnauthorized.
+			if _, err := e.store.UpdateGroupPolicy(g.ID, p); err != nil {
+				t.Fatal(err)
+			}
+			sa, err := e.SettleReplyDetailed(SettleInput{
+				GroupRef:       g.ID,
+				PaneUID:        "pn_" + tc.alias,
+				MemberAlias:    tc.alias,
+				Body:           "@alice standalone marked",
+				CaptureSource:  CaptureHookStop,
+				MarkedEnvelope: true,
+			})
+			if err != nil || len(sa.Dispatches) != 0 {
+				t.Fatalf("expected standalone marked hook_stop to dispatch 0 peers, got %+v err=%v", sa, err)
+			}
+			if _, err := e.SettleReplyDetailed(SettleInput{
+				GroupRef:       g.ID,
+				PaneUID:        "pn_" + tc.alias,
+				MemberAlias:    tc.alias,
+				Body:           "standalone handoff",
+				HandoffTo:      []string{"alice"},
+				CaptureSource:  CaptureHookStop,
+				MarkedEnvelope: true,
+			}); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("expected ErrUnauthorized for standalone marked hook_stop with HandoffTo, got %v", err)
+			}
+		})
+	}
+
+	// 2. Non-admin marked-envelope routing respects AutoAgentMentions and AllowAgentBroadcast.
+	t.Run("non_admin_auto_mentions", func(t *testing.T) {
+		p := DefaultPolicy()
+		p.AutoAgentMentions = false
+		p.AllowAgentBroadcast = false
+		e, g := discussion(t, p)
+		if _, err := e.store.AddMember(Member{GroupID: g.ID, Alias: "codex", AgentID: "codex", PaneUID: "pn_codex"}, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// AutoAgentMentions == false -> 0 dispatches.
+		s1 := postRoundMessage(t, e, g, "@codex check", "")
+		r1, err := e.SettleReplyDetailed(SettleInput{
+			DispatchID: s1.Dispatches[0].ID, Body: "@alice fyi", CaptureSource: CaptureHookStop, MarkedEnvelope: true,
+		})
+		if err != nil || len(r1.Dispatches) != 0 {
+			t.Fatalf("expected 0 dispatches with AutoAgentMentions=false, got %+v err=%v", r1, err)
+		}
+
+		// AutoAgentMentions == true, AllowAgentBroadcast == false -> @alice dispatches, @all does not.
+		p.AutoAgentMentions = true
+		if _, err := e.store.UpdateGroupPolicy(g.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		s2 := postRoundMessage(t, e, g, "@codex check", "")
+		r2, err := e.SettleReplyDetailed(SettleInput{
+			DispatchID: s2.Dispatches[0].ID, Body: "@alice please check", CaptureSource: CapturePTYCapture, MarkedEnvelope: true,
+		})
+		if err != nil || len(r2.Dispatches) != 1 || r2.Dispatches[0].MemberAlias != "alice" {
+			t.Fatalf("expected @alice dispatch with AutoAgentMentions=true, got %+v err=%v", r2, err)
+		}
+		s3 := postRoundMessage(t, e, g, "@codex broadcast", "")
+		r3, err := e.SettleReplyDetailed(SettleInput{
+			DispatchID: s3.Dispatches[0].ID, Body: "@all please check", CaptureSource: CaptureHookStop, MarkedEnvelope: true,
+		})
+		if err != nil || len(r3.Dispatches) != 0 {
+			t.Fatalf("expected @all blocked when AllowAgentBroadcast=false, got %+v err=%v", r3, err)
+		}
+
+		// AutoAgentMentions == true, AllowAgentBroadcast == true -> @all dispatches peers excluding self.
+		p.AllowAgentBroadcast = true
+		if _, err := e.store.UpdateGroupPolicy(g.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		s4 := postRoundMessage(t, e, g, "@codex broadcast allowed", "")
+		r4, err := e.SettleReplyDetailed(SettleInput{
+			DispatchID: s4.Dispatches[0].ID, Body: "@all please check", CaptureSource: CaptureHookStop, MarkedEnvelope: true,
+		})
+		if err != nil || len(r4.Dispatches) != 2 {
+			t.Fatalf("expected @all to dispatch 2 peers when AllowAgentBroadcast=true, got %+v err=%v", r4, err)
+		}
+	})
+
+	// 3. Unmarked fallback (MarkedEnvelope: false) NEVER auto-dispatches even with Admin+Auto+Broadcast.
+	t.Run("unmarked_fallback_never_dispatches", func(t *testing.T) {
+		for _, src := range []string{CaptureHookStop, CapturePTYCapture, CaptureNativeTurn} {
+			p := DefaultPolicy()
+			p.AutoAgentMentions = true
+			p.AllowAgentBroadcast = true
+			e, g := discussion(t, p)
+			if _, err := e.store.AddMember(Member{
+				GroupID: g.ID, Alias: "lead", AgentID: "claude", PaneUID: "pn_lead", Admin: true,
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			s := postRoundMessage(t, e, g, "@lead check", "")
+			res, err := e.SettleReplyDetailed(SettleInput{
+				DispatchID:     s.Dispatches[0].ID,
+				Body:           "@alice @all should not dispatch",
+				CaptureSource:  src,
+				MarkedEnvelope: false,
+			})
+			if err != nil || !res.Settled || len(res.Dispatches) != 0 {
+				t.Fatalf("unmarked %s unexpectedly dispatched: %+v err=%v", src, res, err)
+			}
+		}
+	})
+}
+
+func TestStoreV9IndexesAndConcurrentMultiStoreWrites(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "groups.db")
+	s1, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	// Simulate v8 -> v9 upgrade.
+	if _, err := s1.db.Exec(`DROP INDEX IF EXISTS idx_group_dispatches_trigger_code; DROP INDEX IF EXISTS idx_group_dispatches_pane_status; PRAGMA user_version=8;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, err = Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	var ver int
+	if err := s1.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != schemaVersion {
+		t.Fatalf("expected user_version=%d, got %d err=%v", schemaVersion, ver, err)
+	}
+	for _, idx := range []string{"idx_group_dispatches_trigger_code", "idx_group_dispatches_pane_status"} {
+		var name string
+		if err := s1.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&name); err != nil || name != idx {
+			t.Fatalf("missing index %q after v9 migration: %v", idx, err)
+		}
+	}
+
+	// Verify EXPLAIN QUERY PLAN for roundFilter uses idx_group_dispatches_trigger_code.
+	rows, err := s1.db.Query(`EXPLAIN QUERY PLAN SELECT count(*) FROM group_dispatches WHERE `+roundFilter, "g1", "g1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+		plan.WriteByte('\n')
+	}
+	_ = rows.Close()
+	if !strings.Contains(plan.String(), "idx_group_dispatches_trigger_code") {
+		t.Fatalf("expected roundFilter query plan to use idx_group_dispatches_trigger_code, got:\n%s", plan.String())
+	}
+
+	// Verify two separate Store instances sharing one SQLite DB can write concurrently with 0 SQLITE_BUSY errors.
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	g, err := s1.CreateGroup("concurrent", "", 1, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.AddMember(Member{GroupID: g.ID, Alias: "alice", AgentID: "claude", PaneUID: "pn_a"}, false); err != nil {
+		t.Fatal(err)
+	}
+	e1 := NewEngine(s1, nil)
+	e2 := NewEngine(s2, nil)
+
+	errCh := make(chan error, 2)
+	run := func(eng *Engine, tag string) {
+		for i := 0; i < 12; i++ {
+			post, err := eng.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "@alice " + tag})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, _, _, err := eng.SettleReply(SettleInput{DispatchID: post.Dispatches[0].ID, Body: "reply " + tag, CaptureSource: CaptureCLIReply}); err != nil {
+				errCh <- err
+				return
+			}
+		}
+		errCh <- nil
+	}
+	go run(e1, "m1")
+	go run(e2, "m2")
+	for range 2 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent multi-store write failed: %v", err)
+		}
+	}
+
+	rounds, err := s1.ListRecentRounds(g.ID, 10)
+	if err != nil || len(rounds) != 10 {
+		t.Fatalf("expected 10 recent rounds, got %d err=%v", len(rounds), err)
+	}
+	for _, rs := range rounds {
+		if rs.MessageCount != 2 || rs.Replied != 1 {
+			t.Fatalf("unexpected round summary: %+v", rs)
+		}
+	}
+}

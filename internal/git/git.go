@@ -67,10 +67,39 @@ func sameSlice[T comparable](a, b []T) bool {
 	return (a == nil) == (b == nil) && slices.Equal(a, b)
 }
 
-func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
-	resolver := toolpath.FromContext(ctx)
-	bin := "git"
-	var envPATH string
+type gitBinCacheKey struct {
+	resolver *toolpath.Resolver
+	gen      uint64
+	envPATH  string
+}
+
+type gitBinCacheEntry struct {
+	bin     string
+	envPATH string
+	at      time.Time
+}
+
+var gitBinCache struct {
+	sync.Mutex
+	entries map[gitBinCacheKey]gitBinCacheEntry
+}
+
+func resolveGitBin(ctx context.Context, resolver *toolpath.Resolver) (bin string, envPATH string) {
+	_ = ctx
+	key := gitBinCacheKey{
+		resolver: resolver,
+		gen:      resolver.Generation(),
+		envPATH:  os.Getenv("PATH"),
+	}
+	now := time.Now()
+	gitBinCache.Lock()
+	if ent, ok := gitBinCache.entries[key]; ok && now.Sub(ent.at) < 60*time.Second {
+		gitBinCache.Unlock()
+		return ent.bin, ent.envPATH
+	}
+	gitBinCache.Unlock()
+
+	bin = "git"
 	if res, err := resolver.Resolve(toolpath.ResolveRequest{
 		ToolID:            "git",
 		Primary:           toolpath.Candidate{Command: "git"},
@@ -79,7 +108,19 @@ func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 	}); err == nil {
 		bin = res.Path
 		envPATH = res.EnvPATH
+		gitBinCache.Lock()
+		if gitBinCache.entries == nil || len(gitBinCache.entries) >= 32 {
+			gitBinCache.entries = make(map[gitBinCacheKey]gitBinCacheEntry)
+		}
+		gitBinCache.entries[key] = gitBinCacheEntry{bin: bin, envPATH: envPATH, at: now}
+		gitBinCache.Unlock()
 	}
+	return bin, envPATH
+}
+
+func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	resolver := toolpath.FromContext(ctx)
+	bin, envPATH := resolveGitBin(ctx, resolver)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if envPATH != "" || len(resolver.ClientEnv()) > 0 {
 		cmd.Env = toolpath.ApplyEnv(os.Environ(), envPATH, resolver.ClientEnv(), nil)
@@ -88,13 +129,11 @@ func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 func Run(ctx context.Context, dir string, args ...string) (string, error) {
-	prefix := []string{"--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-C", dir}
-	cmd := gitCommand(ctx, append(prefix, args...)...)
-	out, err := cmd.CombinedOutput()
+	out, err := runStdout(ctx, dir, args...)
 	if err != nil {
-		return "", fmt.Errorf("git: %s (%w)", strings.TrimSpace(string(out)), err)
+		return "", err
 	}
-	return string(out), nil
+	return out, nil
 }
 
 // The repository containing a workspace rarely changes, so periodic status

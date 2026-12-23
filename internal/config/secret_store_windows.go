@@ -177,3 +177,5 @@ func (w *windowsDPAPIStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecret)
 	existing.MCPSecrets = cm
 	return w.saveAllLocked(target, existing)
 }
+
+func invalidateKeychainSecretCache() {}

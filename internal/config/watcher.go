@@ -340,6 +340,7 @@ func (w *ConfigWatcher) run() {
 		genBefore := w.writeGen
 		w.mu.Unlock()
 
+		InvalidateSecretStoreCache()
 		fresh, err := LoadWithOptions(opts)
 
 		w.mu.Lock()

@@ -329,6 +329,8 @@ type App struct {
 	toastHistory      []toastEntry
 	animFrame         int
 	lastInboxNoticeID uint64
+	lastInboxVer      uint64
+	lastInboxPoll     time.Time
 	clipSeq           atomic.Uint64
 	clipWriteMu       sync.Mutex
 	branchPickerSeq   uint64

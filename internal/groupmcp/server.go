@@ -21,11 +21,15 @@ const (
 	MaxFrameBytes = 4 << 20
 	// DefaultIOBufferBytes sets the initial stdio reader buffer size.
 	DefaultIOBufferBytes = 64 << 10
+	// DefaultMaxPendingToolCalls caps queued tool calls before returning busy errors
+	// without stalling lightweight RPCs such as ping or tools/list.
+	DefaultMaxPendingToolCalls = 256
 
 	errCodeParseError     = -32700
 	errCodeInvalidRequest = -32600
 	errCodeMethodNotFound = -32601
 	errCodeInvalidParams  = -32602
+	errCodeServerBusy     = -32000
 )
 
 var supportedProtocolVersions = map[string]bool{
@@ -39,17 +43,20 @@ type Options struct {
 	Stderr  io.Writer
 	// MaxLineBytes overrides MaxFrameBytes when positive.
 	MaxLineBytes int
+	// MaxPendingToolCalls overrides DefaultMaxPendingToolCalls when positive.
+	MaxPendingToolCalls int
 }
 
 // Server is a lightweight, zero-external-dependency MCP stdio JSON-RPC 2.0 server
 // bridging external CLI agents to a Dodo daemon's group RPCs.
 type Server struct {
-	backend      Backend
-	caller       Caller
-	version      string
-	stderr       io.Writer
-	maxLineBytes int
-	writeMu      sync.Mutex
+	backend             Backend
+	caller              Caller
+	version             string
+	stderr              io.Writer
+	maxLineBytes        int
+	maxPendingToolCalls int
+	writeMu             sync.Mutex
 }
 
 // NewServer constructs a Group MCP Server backed by backend with caller identity.
@@ -66,12 +73,17 @@ func NewServer(backend Backend, caller Caller, opts Options) *Server {
 	if maxBytes <= 0 {
 		maxBytes = MaxFrameBytes
 	}
+	maxPending := opts.MaxPendingToolCalls
+	if maxPending <= 0 {
+		maxPending = DefaultMaxPendingToolCalls
+	}
 	return &Server{
-		backend:      backend,
-		caller:       caller,
-		version:      ver,
-		stderr:       stderr,
-		maxLineBytes: maxBytes,
+		backend:             backend,
+		caller:              caller,
+		version:             ver,
+		stderr:              stderr,
+		maxLineBytes:        maxBytes,
+		maxPendingToolCalls: maxPending,
 	}
 }
 
@@ -134,38 +146,144 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		}
 	}()
 
+	type toolJob struct {
+		id   json.RawMessage
+		name string
+		args json.RawMessage
+	}
+	var (
+		queueMu     sync.Mutex
+		pendingJobs []toolJob
+		queueClosed bool
+	)
+	queueWake := make(chan struct{}, 1)
+	workerErrCh := make(chan error, 1)
+	var workerWG sync.WaitGroup
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		for {
+			queueMu.Lock()
+			for len(pendingJobs) == 0 && !queueClosed {
+				queueMu.Unlock()
+				select {
+				case <-queueWake:
+				case <-ctx.Done():
+					return
+				}
+				queueMu.Lock()
+			}
+			if len(pendingJobs) == 0 && queueClosed {
+				queueMu.Unlock()
+				return
+			}
+			job := pendingJobs[0]
+			pendingJobs[0] = toolJob{}
+			if len(pendingJobs) == 1 {
+				pendingJobs = nil
+			} else {
+				pendingJobs = pendingJobs[1:]
+			}
+			queueMu.Unlock()
+
+			if ctx.Err() != nil {
+				return
+			}
+			res := s.callTool(ctx, job.name, job.args)
+			if err := s.writeResult(w, job.id, res); err != nil {
+				select {
+				case workerErrCh <- err:
+				default:
+				}
+				return
+			}
+		}
+	}()
+	finishWorker := func() error {
+		queueMu.Lock()
+		queueClosed = true
+		queueMu.Unlock()
+		select {
+		case queueWake <- struct{}{}:
+		default:
+		}
+		workerWG.Wait()
+		select {
+		case err := <-workerErrCh:
+			return err
+		default:
+			return nil
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
+			_ = finishWorker()
 			return nil
+		case werr := <-workerErrCh:
+			_ = finishWorker()
+			return werr
 		case ev, ok := <-events:
 			if !ok {
-				return nil
+				return finishWorker()
 			}
 			if ev.tooLong {
 				s.logf("frame exceeded max size (%d bytes)", s.maxLineBytes)
 				if err := s.writeError(w, json.RawMessage("null"), errCodeInvalidRequest, fmt.Sprintf("frame exceeds maximum size of %d bytes", s.maxLineBytes)); err != nil {
+					_ = finishWorker()
 					return err
 				}
 				if errors.Is(ev.err, io.EOF) {
-					return nil
+					return finishWorker()
 				}
 				if ev.err != nil {
 					s.logf("read error: %v", ev.err)
+					_ = finishWorker()
 					return ev.err
 				}
 				continue
 			}
 			if len(ev.line) > 0 {
-				if err := s.handleLine(ctx, ev.line, w); err != nil {
+				if err := s.handleLine(ev.line, w, func(id json.RawMessage, name string, args json.RawMessage) error {
+					select {
+					case err := <-workerErrCh:
+						return err
+					case <-ctx.Done():
+						return ctx.Err()
+					default:
+					}
+					clonedID := cloneID(id)
+					queueMu.Lock()
+					if queueClosed {
+						queueMu.Unlock()
+						return ctx.Err()
+					}
+					if len(pendingJobs) >= s.maxPendingToolCalls {
+						queueMu.Unlock()
+						return s.writeError(w, clonedID, errCodeServerBusy, "too many pending tool calls")
+					}
+					pendingJobs = append(pendingJobs, toolJob{id: clonedID, name: name, args: append(json.RawMessage(nil), args...)})
+					queueMu.Unlock()
+					select {
+					case queueWake <- struct{}{}:
+					default:
+					}
+					return nil
+				}); err != nil {
+					_ = finishWorker()
+					if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+						return nil
+					}
 					return err
 				}
 			}
 			if ev.err != nil {
 				if errors.Is(ev.err, io.EOF) {
-					return nil
+					return finishWorker()
 				}
 				s.logf("read error: %v", ev.err)
+				_ = finishWorker()
 				return ev.err
 			}
 		}
@@ -220,7 +338,7 @@ func isValidRequestID(raw json.RawMessage) bool {
 	}
 }
 
-func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error {
+func (s *Server) handleLine(raw []byte, w io.Writer, enqueueTool func(id json.RawMessage, name string, args json.RawMessage) error) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
@@ -321,8 +439,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, w io.Writer) error 
 		if name == "" || !isKnownTool(name) {
 			return s.writeError(w, idRaw, errCodeInvalidParams, fmt.Sprintf("unknown tool %q", name))
 		}
-		res := s.callTool(ctx, name, in.Arguments)
-		return s.writeResult(w, idRaw, res)
+		return enqueueTool(idRaw, name, in.Arguments)
 
 	default:
 		// Per JSON-RPC 2.0, notifications receive no response (even for unknown notifications).

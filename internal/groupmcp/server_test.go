@@ -665,3 +665,204 @@ func TestServerGroupPassClaimAndRoundSkipped(t *testing.T) {
 		t.Fatalf("expected projectRound Skipped=2, got %+v", rv)
 	}
 }
+
+func TestSlowToolCallDoesNotBlockPingOrToolsList(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fb := &fakeBackend{
+		fn: func(_ context.Context, req group.Request) (group.Response, error) {
+			if req.Op == "group.members" || req.Op == "group.show" {
+				close(started)
+				<-release
+				return group.Response{OK: true, Group: &group.Group{ID: "grp_1"}}, nil
+			}
+			return group.Response{OK: true}, nil
+		},
+	}
+	srv := NewServer(fb, Caller{PaneUID: "pn_alice", DefaultGroup: "grp_1"}, Options{})
+	pr, pw := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer outW.Close()
+		done <- srv.Serve(context.Background(), pr, outW)
+	}()
+
+	// Queue a blocking tools/call.
+	if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"group_members","arguments":{}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow tools/call to enter backend")
+	}
+
+	// Send ping & tools/list while tools/call is still blocked.
+	if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n"+`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(outR)
+	respCh := make(chan map[string]any, 3)
+	go func() {
+		for {
+			var obj map[string]any
+			if err := dec.Decode(&obj); err != nil {
+				return
+			}
+			respCh <- obj
+		}
+	}()
+
+	gotPing, gotList := false, false
+	deadline := time.After(2 * time.Second)
+	for !(gotPing && gotList) {
+		select {
+		case obj := <-respCh:
+			id, _ := obj["id"].(float64)
+			if id == 2 {
+				gotPing = true
+			} else if id == 3 {
+				gotList = true
+			} else if id == 1 {
+				t.Fatal("slow tools/call completed before release")
+			}
+		case <-deadline:
+			t.Fatalf("ping/tools/list were blocked by slow tools/call (gotPing=%v gotList=%v)", gotPing, gotList)
+		}
+	}
+
+	close(release)
+	_ = pw.Close()
+	select {
+	case obj := <-respCh:
+		if id, _ := obj["id"].(float64); id != 1 {
+			t.Fatalf("expected final response for id=1, got %+v", obj)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow tools/call response after release")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+}
+
+func TestSaturatedToolQueueDoesNotStallPingOrToolsList(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var callOrder []string
+	var orderMu chan struct{} = make(chan struct{}, 1)
+	orderMu <- struct{}{}
+	callNum := 0
+	fb := &fakeBackend{
+		fn: func(_ context.Context, req group.Request) (group.Response, error) {
+			<-orderMu
+			callNum++
+			n := callNum
+			callOrder = append(callOrder, req.Query)
+			orderMu <- struct{}{}
+			if n == 1 {
+				close(started)
+				<-release
+			}
+			return group.Response{OK: true}, nil
+		},
+	}
+	srv := NewServer(fb, Caller{PaneUID: "pn_a", DefaultGroup: "grp_a"}, Options{MaxPendingToolCalls: 2})
+	pr, pw := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer outW.Close()
+		done <- srv.Serve(context.Background(), pr, outW)
+	}()
+
+	respCh := make(chan map[string]any, 16)
+	go func() {
+		dec := json.NewDecoder(outR)
+		for {
+			var obj map[string]any
+			if err := dec.Decode(&obj); err != nil {
+				close(respCh)
+				return
+			}
+			respCh <- obj
+		}
+	}()
+
+	// Call 1 enters worker and blocks.
+	if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"group_search","arguments":{"query":"q1"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first tool call did not start")
+	}
+
+	// Calls 2 and 3 fill the queue (cap 2); call 4 overflows and gets -32000; ping (5) and tools/list (6) reply immediately.
+	burst := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"group_search","arguments":{"query":"q2"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"group_search","arguments":{"query":"q3"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"group_search","arguments":{"query":"q4"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/list"}`,
+	}, "\n") + "\n"
+	if _, err := io.WriteString(pw, burst); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotOverflow, gotPing, gotList bool
+	deadline := time.After(2 * time.Second)
+	for !(gotOverflow && gotPing && gotList) {
+		select {
+		case obj, ok := <-respCh:
+			if !ok {
+				t.Fatalf("response stream closed early (overflow=%v ping=%v list=%v)", gotOverflow, gotPing, gotList)
+			}
+			id, _ := obj["id"].(float64)
+			switch int(id) {
+			case 4:
+				errObj, _ := obj["error"].(map[string]any)
+				if errObj == nil || int(errObj["code"].(float64)) != errCodeServerBusy {
+					t.Fatalf("expected busy error (-32000) for id=4, got %+v", obj)
+				}
+				gotOverflow = true
+			case 5:
+				if obj["error"] != nil {
+					t.Fatalf("ping returned error: %+v", obj)
+				}
+				gotPing = true
+			case 6:
+				if obj["error"] != nil {
+					t.Fatalf("tools/list returned error: %+v", obj)
+				}
+				gotList = true
+			default:
+				t.Fatalf("unexpected response before release: %+v", obj)
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for immediate responses on saturated queue (overflow=%v ping=%v list=%v)", gotOverflow, gotPing, gotList)
+		}
+	}
+
+	// Release worker and verify ids 1, 2, 3 complete in strict FIFO order.
+	close(release)
+	_ = pw.Close()
+	var completedIDs []int
+	for obj := range respCh {
+		completedIDs = append(completedIDs, int(obj["id"].(float64)))
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+	if len(completedIDs) != 3 || completedIDs[0] != 1 || completedIDs[1] != 2 || completedIDs[2] != 3 {
+		t.Fatalf("expected FIFO completion [1 2 3], got %v", completedIDs)
+	}
+	<-orderMu
+	gotOrder := append([]string(nil), callOrder...)
+	orderMu <- struct{}{}
+	if len(gotOrder) != 3 || gotOrder[0] != "q1" || gotOrder[1] != "q2" || gotOrder[2] != "q3" {
+		t.Fatalf("expected backend FIFO order [q1 q2 q3], got %v", gotOrder)
+	}
+}

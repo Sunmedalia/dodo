@@ -453,3 +453,74 @@ func TestSupersedesCollapsesOldMessageAndInjectDoesNotMarkRead(t *testing.T) {
 		t.Fatalf("expected Unack to clear InjectedBy, got %+v", afterUnack.InjectedBy)
 	}
 }
+
+func TestStoreHotPathIndexesAndMultiStoreSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inbox.jsonl")
+	s1, err := Open(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var first Message
+	for i := 0; i < 4; i++ {
+		m, err := s1.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "msg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = m
+		}
+	}
+
+	// Second store immediately sees external writes via stat check.
+	got, ok := s2.Get(first.ID)
+	if !ok || got.Code != first.Code {
+		t.Fatalf("expected s2.Get(%d) = %s, got ok=%v msg=%+v", first.ID, first.Code, ok, got)
+	}
+	if id, err := s2.ResolveID(first.Code); err != nil || id != first.ID {
+		t.Fatalf("ResolveID(%s) = (%d, %v), want %d", first.Code, id, err, first.ID)
+	}
+
+	// Ack once, then repeat Ack (no-op) must NOT bump Version or rewrite file.
+	if n, err := s1.Ack("codex", first.ID, []uint64{first.ID}); err != nil || n != 1 {
+		t.Fatalf("first Ack = (%d, %v), want (1, nil)", n, err)
+	}
+	vBefore := s1.Version()
+	if n, err := s1.Ack("codex", first.ID, []uint64{first.ID}); err != nil || n != 0 {
+		t.Fatalf("noop Ack = (%d, %v), want (0, nil)", n, err)
+	}
+	if s1.Version() != vBefore {
+		t.Fatalf("noop Ack unexpectedly bumped Version from %d to %d", vBefore, s1.Version())
+	}
+
+	// Trigger retention trim (> maxMsgs=5) and verify indexes stay consistent.
+	var last Message
+	for i := 0; i < 4; i++ {
+		m, err := s1.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "trim"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = m
+	}
+	if got, ok := s1.Get(last.ID); !ok || got.Code != last.Code {
+		t.Fatalf("expected last message after trim, got ok=%v msg=%+v", ok, got)
+	}
+	if id, err := s1.ResolveID(last.Code); err != nil || id != last.ID {
+		t.Fatalf("ResolveID after trim failed: (%d, %v)", id, err)
+	}
+
+	// Clear resets indexes cleanly.
+	if _, err := s1.Clear(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s1.Get(last.ID); ok {
+		t.Fatal("expected cleared store not to return old message")
+	}
+	if _, err := s1.ResolveID(last.Code); err == nil {
+		t.Fatal("expected ResolveID error after Clear")
+	}
+}

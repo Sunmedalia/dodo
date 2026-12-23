@@ -190,3 +190,5 @@ func (k *linuxKeychainStore) SaveMCPSecrets(mcpSecrets map[string]BoundMCPSecret
 	existing.MCPSecrets = cleaned
 	return k.saveAllLocked(existing)
 }
+
+func invalidateKeychainSecretCache() {}
