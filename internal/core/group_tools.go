@@ -33,6 +33,7 @@ func (m *WorkspaceManager) groupTools(paneUID string) []tools.Tool {
 		groupTool{mgr: m, name: "GroupPass", desc: "Thoughtfully pass (stay silent) on an active Agent Group dispatch instead of replying.", uid: paneUID, readOnly: false},
 		groupTool{mgr: m, name: "GroupClaim", desc: "Atomically claim a single-responder (/any) Agent Group dispatch before starting work.", uid: paneUID, readOnly: false},
 		groupTool{mgr: m, name: "GroupRead", desc: "Read recent or incremental messages from an Agent Group.", uid: paneUID, readOnly: true},
+		groupTool{mgr: m, name: "GroupSetHistory", desc: "Group admins only. Enable or disable a member's chat history for future tasks and group reads.", uid: paneUID},
 		groupTool{mgr: m, name: "GroupMembers", desc: "List members, aliases, roles, and live status in an Agent Group.", uid: paneUID, readOnly: true},
 	}
 }
@@ -52,6 +53,8 @@ func (t groupTool) Schema() json.RawMessage {
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional when dispatch is given)"},"dispatch":{"type":"string","description":"Exact active dispatch ID (gdsp_...) for a single-responder (/any) request."}},"required":["dispatch"],"additionalProperties":false}`)
 	case "GroupRead":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"},"since_seq":{"type":"integer","description":"Return messages with groupSeq > since_seq"},"limit":{"type":"integer","description":"Max messages to return (default 30)"}},"required":["group"],"additionalProperties":false}`)
+	case "GroupSetHistory":
+		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string"},"alias":{"type":"string"},"enabled":{"type":"boolean"}},"required":["group","alias","enabled"],"additionalProperties":false}`)
 	case "GroupMembers":
 		return json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name"}},"required":["group"],"additionalProperties":false}`)
 	default:
@@ -66,6 +69,8 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 	var in struct {
+		Alias      string    `json:"alias"`
+		Enabled    *bool     `json:"enabled"`
 		HandoffTo  *[]string `json:"handoff_to"`
 		ReportBack *bool     `json:"report_back"`
 		Group      string    `json:"group"`
@@ -80,6 +85,19 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		return fail(err.Error())
 	}
 
+	if t.name == "GroupSetHistory" {
+		grp := strings.TrimSpace(in.Group)
+		alias := strings.TrimSpace(in.Alias)
+		if in.Enabled == nil || grp == "" || alias == "" {
+			return fail("group, alias and enabled are required")
+		}
+		mem, err := t.mgr.setHistoryByAdmin(eng.Store(), t.uid, grp, alias, *in.Enabled)
+		if err != nil {
+			return fail(err.Error())
+		}
+		b, _ := json.Marshal(map[string]any{"alias": mem.Alias, "enabled": !mem.SkipHistory})
+		return tools.ToolOutput{Text: string(b)}
+	}
 	if t.name != "GroupPost" && t.name != "GroupPass" && t.name != "GroupClaim" {
 		g, err := eng.Store().GetGroup(in.Group)
 		if err != nil {
@@ -92,6 +110,9 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		joined := false
 		for _, mem := range members {
 			if mem.GroupID == g.ID {
+				if mem.SkipHistory && t.name == "GroupRead" {
+					return fail("group history is disabled for this member")
+				}
 				joined = true
 				break
 			}

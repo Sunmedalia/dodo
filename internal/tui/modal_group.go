@@ -125,7 +125,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 		}
 		fields = append(fields, newToggleField("hidden", "Keep pane hidden (background)", true))
 	}
-	fields = append(fields, newToggleField("admin", "Group admin (can dispatch tasks & @all)", false))
+	fields = append(fields, newToggleField("history", "Send chat history", true), newToggleField("admin", "Group admin (can dispatch tasks & @all)", false))
 	fm := &FormModal{
 		Title:       "Add " + cand.DisplayName,
 		Subtitle:    "Click or press Enter to choose   Tab next   Ctrl+S add",
@@ -141,6 +141,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 				Alias:           alias,
 				Role:            strings.TrimSpace(values["role"]),
 				Admin:           bools["admin"],
+				SkipHistory:     !bools["history"],
 				AutoSuffixAlias: true,
 			}
 			if cand.Kind == "running_pane" {
@@ -293,7 +294,7 @@ func (a *App) confirmDeleteGroup(groupID, groupName string) {
 	}
 	a.openConfirmModal(
 		"Delete "+label+"?",
-		"Active dispatches will be stopped and group history will be permanently deleted.",
+		"Stop dispatches, close group-created agents and permanently delete history. Attached panes stay open.",
 		"Delete group",
 		func() {
 			g, err := a.mgr.DeleteGroup(groupID)
@@ -336,6 +337,7 @@ func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName strin
 				Detail: "Keep visible member sessions running in background",
 				Action: func() { a.hideGroupMembers(groupID, nil) },
 			},
+			ModalItem{Label: "Clear chat history…", warning: true, Action: func() { a.confirmClearGroup(groupID) }},
 			ModalItem{
 				Label:  "Archive group…",
 				Detail: "Cancel active dispatches and hide from active list",

@@ -6,6 +6,9 @@
 
 - 点击左侧栏顶部的下拉菜单，在 **Spaces、Agents、Groups** 之间切换。侧栏聚焦时用 Tab 和 Shift+Tab 循环切换。
 - 在 **Groups** 中点击群名打开群聊，右键可管理成员、归档/取消归档及切换显示已归档群（已归档群为只读，取消归档后恢复发消息、派发与成员变更）。点击 **+ Group** 或按 `n` 新建群（可在弹窗中选择编队预设），按 `a` 切换显示已归档群。仍可使用 `/new review`、`/new review --preset review-council`、`/presets`、`/archive` 和 `/switch`。同一工作区的每个群都有独立标签页，重复打开会回到原来的标签页。
+- 右键群名选择 **Clear chat history…**，确认后执行 `/clear`，保留群和成员配置。选择 **Delete group…** 会永久删除群及历史，并关闭该群创建的 Agent 窗格，包括后台隐藏的窗格。手动附加的窗格会保留。
+- 添加或编辑成员时，**Send chat history** 默认勾选。要让 Pi 分配任务，只给 Pi 勾选此项并授予 **Group admin**，然后在群里只 @pi。其他成员会收到 Pi 当前派发的消息及其中引用的文件，不附带历史消息、置顶决策、评审或汇总材料，也无法通过群聊读取工具查询历史。请让 Pi 在派发消息中写全任务要求。
+- 群管理员 Agent 可执行 `dodo group edit review worker --history off`，内置 Agent 也可调用 `GroupSetHistory(group="review", alias="worker", enabled=false)`。管理员只能更改本群成员的历史开关，不能授予管理员权限或修改启动配置。该设置持续生效，恢复时改为 `on`。`group add` 也支持该选项。设置对后续派发生效，不会擦除已有会话记忆，也不限制 Agent 对共享工作区的文件访问。
 - 编队预设（`groupPresets`）内置 `review-council` 与 `pair-dev`，可在全局 `config.jsonc` 或受信任项目 `.dodo/config.jsonc` 中按名称合并覆盖，一次配置 `description`、`topic`、`policy` 与 `members`（含 `agent`/`alias`/`role`/`provider`/`model`/`effort`/`privilegeMode`/`worktree`/`hidden`）。若某外部 CLI 未安装，建群仍会成功并汇总已添加与跳过成员。
 - 输入 `/add`，选择 **Launch** 后点击模型、推理强度或工作区字段，从弹窗中选择。模型列表支持搜索。没有合适的选项时，可输入完整模型 ID 或保留 CLI 默认值。Tab 切换字段，Enter 打开选项，Esc 返回，Ctrl+S 添加。**Attach** 沿用运行中会话的设置。各工具的参数见[启动方式](group-agents.md)。
 - 在成员 **Edit** 表单中，对新建（spawned）成员可热编辑别名、角色、模型、推理强度与工作区模式，并保留原成员 ID 与会话记忆（`group_member_memory`）。离线成员保存后下次 **Reopen** 直接生效；在线成员可选择“仅保存（下次 Reopen 生效）”或“保存并立即重启窗格”。附加（attached）成员仍禁止覆盖启动参数。

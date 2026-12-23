@@ -668,6 +668,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 			WorktreeMode:  group.WorktreeShared,
 			ManagedHidden: false,
 			Admin:         req.Admin,
+			SkipHistory:   req.SkipHistory,
 		}, req.AutoSuffixAlias)
 		if err != nil {
 			return group.Member{}, err
@@ -727,6 +728,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		ReasoningEffort:  req.ReasoningEffort,
 		PrivilegeMode:    req.PrivilegeMode,
 		Admin:            req.Admin,
+		SkipHistory:      req.SkipHistory,
 	}, req.AutoSuffixAlias)
 	if err != nil {
 		if targetPane.Kind == PaneTerminal || targetPane.Kind == PaneAgent {

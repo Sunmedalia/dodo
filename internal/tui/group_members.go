@@ -295,6 +295,9 @@ func (a *App) openGroupMembers(id string) {
 	items := make([]ModalItem, 0, len(members)+1)
 	for _, m := range roster {
 		detail := m.AgentID
+		if m.SkipHistory {
+			detail += a.dotSep() + "history off"
+		}
 		if m.Admin {
 			detail += a.dotSep() + "admin"
 		}
@@ -1182,6 +1185,7 @@ func (a *App) editGroupMember(m group.Member) {
 	fields := []FormField{
 		newTextField("alias", "Alias", "Handle", m.Alias, true),
 		newTextField("role", "Role", "Optional", m.Role, false),
+		newToggleField("history", "Send chat history", !m.SkipHistory),
 		newToggleField("admin", "Group admin (can dispatch tasks & @all)", m.Admin),
 	}
 	online := m.Status != "offline" && m.PaneRef != ""
@@ -1254,13 +1258,15 @@ func (a *App) editGroupMember(m group.Member) {
 				return fmt.Errorf("invalid alias %q", v["alias"])
 			}
 			role := strings.TrimSpace(v["role"])
+			skipHistory := !bools["history"]
 			admin := bools["admin"]
 			req := group.UpdateMemberRequest{
-				Group:    m.GroupID,
-				Member:   m.ID,
-				NewAlias: alias,
-				Role:     &role,
-				Admin:    &admin,
+				Group:       m.GroupID,
+				Member:      m.ID,
+				NewAlias:    alias,
+				Role:        &role,
+				Admin:       &admin,
+				SkipHistory: &skipHistory,
 			}
 			if isSpawned {
 				if rawModel, hasModel := v["model"]; hasModel {

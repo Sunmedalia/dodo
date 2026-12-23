@@ -283,6 +283,11 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if req.Role != nil {
 		newRole = strings.TrimSpace(*req.Role)
 	}
+	newSkipHistory := mem.SkipHistory
+	if req.SkipHistory != nil {
+		newSkipHistory = *req.SkipHistory
+	}
+	skipHistoryChanged := newSkipHistory != mem.SkipHistory
 	newAdmin := mem.Admin
 	if req.Admin != nil {
 		newAdmin = *req.Admin
@@ -300,6 +305,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 			}
 			if req.Role != nil {
 				target.Role = newRole
+			}
+			if req.SkipHistory != nil {
+				target.SkipHistory = *req.SkipHistory
 			}
 			if req.Admin != nil {
 				target.Admin = newAdmin
@@ -326,6 +334,8 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		if adminChanged {
 			disp.clearGroupSessions(g.ID)
+		} else if skipHistoryChanged {
+			disp.clearMemberSession(mem.ID)
 		}
 		if updated.Source == group.SourceSpawned && updated.Alias != mem.Alias && updated.PaneUID != "" {
 			m.mu.Lock()
@@ -347,6 +357,8 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		if adminChanged {
 			disp.clearGroupSessions(g.ID)
+		} else if skipHistoryChanged {
+			disp.clearMemberSession(mem.ID)
 		}
 		return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, updated.ID, nil)
 	}
@@ -416,6 +428,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		if req.Role != nil {
 			target.Role = newRole
 		}
+		if req.SkipHistory != nil {
+			target.SkipHistory = *req.SkipHistory
+		}
 		if req.Admin != nil {
 			target.Admin = newAdmin
 		}
@@ -445,6 +460,8 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	}
 	if adminChanged {
 		disp.clearGroupSessions(g.ID)
+	} else if skipHistoryChanged {
+		disp.clearMemberSession(mem.ID)
 	}
 	m.publishGroupEvent("group.member", g.ID, rebound.Alias, "restarted", rebound.AgentID)
 	result := m.enrichMembers(g.ID, []group.Member{rebound})[0]

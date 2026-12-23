@@ -61,6 +61,7 @@ type UpdateMemberRequest struct {
 	ReasoningEffort  *string `json:"reasoningEffort,omitempty"`
 	WorktreeMode     *string `json:"worktreeMode,omitempty"`
 	Admin            *bool   `json:"admin,omitempty"`
+	SkipHistory      *bool   `json:"skipHistory,omitempty"`
 	Restart          bool    `json:"restart,omitempty"`
 }
 
