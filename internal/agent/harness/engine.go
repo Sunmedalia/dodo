@@ -245,6 +245,7 @@ type Session struct {
 	lastEmittedRuntimeSig      string
 	staticSystemExt            string
 	compactionFocus            string
+	messageCacheTTL            string
 	referencedReadFingerprints map[string]refReadFingerprint
 
 	totalUsage            llm.Usage
@@ -1086,6 +1087,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.Web = cloned.Web
 	s.cfg.PermissionTimeoutSec = cloned.PermissionTimeoutSec
 	s.cfg.PromptCacheTTL = cloned.PromptCacheTTL
+	s.cfg.MessageCacheTTL = cloned.MessageCacheTTL
 	s.cfg.MCPDeferredLoading = cloned.MCPDeferredLoading
 	mcpMgr := s.mcpMgr
 	mcpDeferredMode := cloned.EffectiveMCPDeferredLoading()
@@ -1234,6 +1236,38 @@ func (s *Session) SetCompactionFocus(focus string) {
 	s.mu.Lock()
 	s.compactionFocus = trimmed
 	s.mu.Unlock()
+}
+
+// SetMessageCacheTTL configures a session-scoped rolling message cache TTL
+// override ("5m" or "1h"). Passing "" clears the override and falls back to config.
+func (s *Session) SetMessageCacheTTL(ttl string) {
+	trimmed := strings.ToLower(strings.TrimSpace(ttl))
+	if trimmed == "" {
+		s.mu.Lock()
+		s.messageCacheTTL = ""
+		s.mu.Unlock()
+		return
+	}
+	norm, ok := config.NormalizeMessageCacheTTL(trimmed)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	s.messageCacheTTL = norm
+	s.mu.Unlock()
+}
+
+func (s *Session) effectiveMessageCacheTTL(cfgSnap *config.NativeAgentConfig, provCfg config.LLMProviderConfig) string {
+	s.mu.Lock()
+	override := s.messageCacheTTL
+	s.mu.Unlock()
+	if override != "" {
+		return override
+	}
+	if cfgSnap != nil {
+		return cfgSnap.EffectiveMessageCacheTTL(provCfg)
+	}
+	return "5m"
 }
 
 func (s *Session) resetPinnedPrefixLocked(clearPinned bool) {
@@ -1850,6 +1884,7 @@ turnLoop:
 			ReasoningEffort: effort,
 			SessionAffinity: store.SessionID(),
 			CacheTTL:        cfgSnap.EffectivePromptCacheTTL(stepProviderCfg),
+			MessageCacheTTL: s.effectiveMessageCacheTTL(cfgSnap, stepProviderCfg),
 		}
 		reqMsgs, reqMsgTokens, reqMsgTotal, _ := MicroCompactUpToWithTokens(history, historyTokens, historyTotal, pinnedCutoff)
 		req.Messages = reqMsgs
@@ -1892,6 +1927,7 @@ turnLoop:
 						Tools:              req.Tools,
 						SessionAffinity:    req.SessionAffinity,
 						CacheTTL:           req.CacheTTL,
+						MessageCacheTTL:    req.MessageCacheTTL,
 						MicroCompactCutoff: pinnedCutoff,
 					}
 					_, err := s.compactPreparedWithContext(ctx, "", true, false, background, stepProvider, stepModel, stepModelInfo, prefixCtx)
@@ -2025,6 +2061,7 @@ turnLoop:
 				Tools:              req.Tools,
 				SessionAffinity:    req.SessionAffinity,
 				CacheTTL:           req.CacheTTL,
+				MessageCacheTTL:    req.MessageCacheTTL,
 				MicroCompactCutoff: pinnedCutoff,
 			}
 			background = s.prepareSummaryWithPrefix(ctx, stepProvider, stepModel, stepModelInfo, store, history, prefixCtx)

@@ -1114,7 +1114,11 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 
 	if updatePaneTelemetry && paneUID != "" {
 		evNorm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(req.Event)), "-", "_")
-		if cls.State == "clear" || evNorm == "sessionstart" || evNorm == "session_start" {
+		if cls.State == "clear" ||
+			evNorm == "sessionstart" || evNorm == "session_start" ||
+			evNorm == "precompact" || evNorm == "pre_compact" ||
+			evNorm == "postcompact" || evNorm == "post_compact" ||
+			evNorm == "compact" {
 			m.clearGroupPaneSessionDigest(paneUID)
 		}
 	}

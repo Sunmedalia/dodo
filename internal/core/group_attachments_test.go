@@ -98,7 +98,7 @@ func TestGroupNativeDispatchForwardsSafeFocusPathsAndEnvelope(t *testing.T) {
 
 	select {
 	case turn := <-runner.got:
-		wantFocus := []string{"src/app.go", "README.md", "my file.go"}
+		wantFocus := []string{"src/app.go:L3-L5", "README.md", "my file.go:L2"}
 		if !reflect.DeepEqual(turn.focusPaths, wantFocus) {
 			t.Fatalf("focusPaths mismatch:\ngot:  %#v\nwant: %#v", turn.focusPaths, wantFocus)
 		}
@@ -108,17 +108,17 @@ func TestGroupNativeDispatchForwardsSafeFocusPathsAndEnvelope(t *testing.T) {
 			t.Fatalf("missing <referenced_files untrusted=\"true\"> block in prompt:\n%s", turn.prompt)
 		}
 		refBlock := turn.prompt[start : end+len("</referenced_files>")]
-		if !strings.Contains(refBlock, `<file path="src/app.go" lines="3-5">`) {
-			t.Fatalf("missing src/app.go snippet header in refBlock:\n%s", refBlock)
-		}
-		if !strings.Contains(refBlock, "4: \treturn &#34;&lt;ok&gt; &amp; done&#34;") {
-			t.Fatalf("expected HTML-escaped numbered snippet line in refBlock:\n%s", refBlock)
+		if !strings.Contains(refBlock, `<file path="src/app.go" lines="3-5" />`) {
+			t.Fatalf("missing metadata-only src/app.go entry in refBlock:\n%s", refBlock)
 		}
 		if !strings.Contains(refBlock, `<file path="README.md" bytes="`) {
 			t.Fatalf("expected metadata-only entry for README.md:\n%s", refBlock)
 		}
-		if !strings.Contains(refBlock, `<file path="my file.go" lines="2">`) || !strings.Contains(refBlock, "2: func Space() {}") {
-			t.Fatalf("missing quoted file single-line snippet in refBlock:\n%s", refBlock)
+		if !strings.Contains(refBlock, `<file path="my file.go" lines="2" />`) {
+			t.Fatalf("missing metadata-only my file.go entry in refBlock:\n%s", refBlock)
+		}
+		if strings.Contains(refBlock, "func Hello()") || strings.Contains(refBlock, "func Space()") || strings.Contains(refBlock, "&lt;ok&gt;") {
+			t.Fatalf("native human envelope duplicated inline file body in <referenced_files>:\n%s", refBlock)
 		}
 		if strings.Contains(refBlock, "TOP_SECRET_VALUE") || strings.Contains(refBlock, "escape_link.txt") || strings.Contains(refBlock, "../secret.txt") || strings.Contains(refBlock, outsideSecret) {
 			t.Fatalf("unsafe path leaked into <referenced_files>:\n%s", refBlock)

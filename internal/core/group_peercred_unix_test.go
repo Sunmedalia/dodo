@@ -136,8 +136,19 @@ print(data.decode())
 	if _, err := e.Store().UpdateGroupPolicy(g.ID, indPol); err != nil {
 		t.Fatal(err)
 	}
+	waitRunner := &waitingGroupRunner{started: make(chan context.Context, 1)}
+	agentPane.Agent.mu.Lock()
+	agentPane.Agent.runner = waitRunner
+	agentPane.Agent.providerID = "local"
+	agentPane.Agent.model = "test"
+	agentPane.Agent.mu.Unlock()
 	if _, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo blind event test"}); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-waitRunner.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for blind independent dispatch to start")
 	}
 	fakePeerPID := 424242
 	cleanupPID := mgr.registerAgentCmdPID(fakePeerPID, agentPane.UID)

@@ -1069,3 +1069,152 @@ func TestMicroCompactProtectsQuotedGTInEnvelopeTagAttributes(t *testing.T) {
 		t.Fatalf("outer <referenced_files> was not pruned:\n%s", got)
 	}
 }
+
+func TestSessionMessageCacheTTLPropagatesToMainAndCompaction(t *testing.T) {
+	ws := t.TempDir()
+	host := agent.NewLocalHostEnv(ws, false, true)
+	cfg := config.DefaultNativeAgentConfig()
+	noRepo := false
+	cfg.EnableRepoMap = &noRepo
+
+	prov := &captureProvider{
+		id: "mock",
+		handlers: []func(llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 1"})
+				return llm.Usage{InputTokens: 40, OutputTokens: 10}, "end_turn", nil
+			},
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 2"})
+				return llm.Usage{InputTokens: 40, OutputTokens: 10}, "end_turn", nil
+			},
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 3"})
+				return llm.Usage{InputTokens: 40, OutputTokens: 10}, "end_turn", nil
+			},
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "## 1. User Goal\nCompacted summary."})
+				return llm.Usage{InputTokens: 30, OutputTokens: 10}, "end_turn", nil
+			},
+			func(_ llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+				onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 4"})
+				return llm.Usage{InputTokens: 40, OutputTokens: 10}, "end_turn", nil
+			},
+		},
+	}
+
+	sess, err := NewSession(Options{
+		Host:          host,
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		ProviderID:    "mock",
+		Provider:      prov,
+		Model:         "claude-sonnet-4-5",
+		Config:        cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	// Default config resolves to "5m".
+	if _, err := sess.Prompt(context.Background(), "turn 1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Session override normalizes " 1H " -> "1h" and ignores invalid values.
+	sess.SetMessageCacheTTL(" 1H ")
+	if _, err := sess.Prompt(context.Background(), "turn 2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sess.SetMessageCacheTTL("invalid-ttl")
+	if _, err := sess.Prompt(context.Background(), "turn 3", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Clearing "" restores config fallback ("5m").
+	sess.SetMessageCacheTTL("")
+	if _, err := sess.Prompt(context.Background(), "turn 4", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(prov.reqs) != 5 {
+		t.Fatalf("expected 5 requests, got %d", len(prov.reqs))
+	}
+	wantTTLs := []string{"5m", "1h", "1h", "1h", "5m"}
+	for i, want := range wantTTLs {
+		if got := prov.reqs[i].MessageCacheTTL; got != want {
+			t.Fatalf("req[%d].MessageCacheTTL = %q, want %q", i, got, want)
+		}
+	}
+	if len(prov.reqs[3].Tools) == 0 {
+		t.Fatalf("expected same-model manual compaction to use cached prefix request with tools, got flattened request")
+	}
+
+	// Verify proactive auto-compact inside turn loop also inherits MessageCacheTTL="1h".
+	autoCfg := config.DefaultNativeAgentConfig()
+	autoCfg.ContextWindow = 20000
+	autoCfg.MaxOutputTokens = 2048
+	autoCfg.CompactionThreshold = 0.35
+	autoCfg.EnableRepoMap = &noRepo
+	autoCfg.MessageCacheTTL = "5m"
+
+	var (
+		mu          sync.Mutex
+		autoReqs    []llm.StreamRequest
+		mainSteps   int
+		compactSeen bool
+	)
+	// Sized so 2 recent probe results stay inside microCompactKeepTail (triggering
+	// Stage-2 compaction above threshold) while still fitting inside inputBudget
+	// for same-model cached-prefix compaction.
+	bigOut := strings.Repeat("proactive auto compact output line\n", 140)
+	var autoProv *funcProvider
+	autoProv = &funcProvider{
+		fn: func(_ int, req llm.StreamRequest) (string, []llm.ContentPart) {
+			mu.Lock()
+			defer mu.Unlock()
+			autoReqs = append(autoReqs, req)
+			if len(req.Messages) > 0 && msgContainsAll(req.Messages[len(req.Messages)-1], "[Harness Context Compaction Request]") {
+				compactSeen = true
+				return "## 1. User Goal\nAuto compacted.", nil
+			}
+			mainSteps++
+			if mainSteps <= 2 {
+				return "", []llm.ContentPart{toolCall(fmt.Sprintf("m%d", mainSteps), "probe", fmt.Sprintf(`{"n":%d}`, mainSteps))}
+			}
+			return "auto turn finished", nil
+		},
+	}
+	reg := newProbeSession(t, autoProv, autoCfg, probeTool{name: "probe", calls: new(atomic.Int32), output: bigOut}, nil).registry
+	autoSess, err := NewSession(Options{
+		Host:          host,
+		SessionDir:    t.TempDir(),
+		CheckpointDir: t.TempDir(),
+		ProviderID:    "mock",
+		Provider:      autoProv,
+		Model:         "claude-sonnet-4-5",
+		Config:        autoCfg,
+		Registry:      reg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer autoSess.Close()
+
+	autoSess.SetMessageCacheTTL("1h")
+	if _, err := autoSess.Prompt(context.Background(), "trigger auto compact", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !compactSeen || len(autoReqs) < 3 {
+		t.Fatalf("expected proactive auto-compact to trigger, compactSeen=%v reqs=%d", compactSeen, len(autoReqs))
+	}
+	for i, r := range autoReqs {
+		if r.MessageCacheTTL != "1h" {
+			t.Fatalf("autoReqs[%d].MessageCacheTTL = %q, want 1h", i, r.MessageCacheTTL)
+		}
+	}
+}
