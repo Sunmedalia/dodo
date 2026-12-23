@@ -66,6 +66,13 @@ func (b *baseHTTPClient) UpdateConfig(cfg config.LLMProviderConfig) {
 	b.cfg.ContextWindow = cfg.ContextWindow
 	b.cfg.MaxOutputTokens = cfg.MaxOutputTokens
 	b.cfg.PromptCacheTTL = cfg.PromptCacheTTL
+	b.cfg.MessageCacheTTL = cfg.MessageCacheTTL
+	if cfg.PromptCacheKey != nil {
+		v := *cfg.PromptCacheKey
+		b.cfg.PromptCacheKey = &v
+	} else {
+		b.cfg.PromptCacheKey = nil
+	}
 	if cfg.TimeoutSec > 0 {
 		b.cfg.TimeoutSec = cfg.TimeoutSec
 	}
@@ -124,6 +131,10 @@ func newBaseHTTPClient(id string, cfg config.LLMProviderConfig, apiKey, proxyURL
 		tr.Proxy = http.ProxyFromEnvironment
 	}
 	cloned := cfg
+	if cfg.PromptCacheKey != nil {
+		v := *cfg.PromptCacheKey
+		cloned.PromptCacheKey = &v
+	}
 	if len(cfg.Headers) > 0 {
 		resolvedHeaders := make(map[string]string, len(cfg.Headers))
 		for hk, hv := range cfg.Headers {

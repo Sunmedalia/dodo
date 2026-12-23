@@ -26,11 +26,12 @@ func (p *OpenAIResponsesProvider) ID() string   { return p.id }
 func (p *OpenAIResponsesProvider) Kind() string { return "openai-responses" }
 
 func (p *OpenAIResponsesProvider) Capabilities() ProviderCapabilities {
+	cfg := p.cfgSnapshot()
 	return ProviderCapabilities{
 		SupportsPromptCache: true,
 		SupportsThinking:    true,
 		SupportsTools:       true,
-		SupportsAffinity:    supportsOpenAIPromptCache(p.baseURL),
+		SupportsAffinity:    supportsOpenAIPromptCacheWithConfig(p.baseURL, cfg),
 	}
 }
 
@@ -67,7 +68,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 	if len(req.Tools) > 0 {
 		payload["tools"] = encodeOpenAIResponsesTools(req.Tools)
 	}
-	if supportsOpenAIPromptCache(p.baseURL) {
+	if supportsOpenAIPromptCacheWithConfig(p.baseURL, cfg) {
 		if req.SessionAffinity != "" {
 			payload["prompt_cache_key"] = req.SessionAffinity
 		}

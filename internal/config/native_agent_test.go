@@ -597,3 +597,204 @@ func TestNativeAutoVerifyConfig(t *testing.T) {
 		t.Fatal("expected autoVerify in JSON schema nativeAgent.properties")
 	}
 }
+
+func TestPromptCacheTTLDefaultsMessageCacheTTLAndPromptCacheKey(t *testing.T) {
+	// 1. Empty PromptCacheTTL defaults to "auto" behavior.
+	naDefault := DefaultNativeAgentConfig()
+	if got := naDefault.EffectivePromptCacheTTL(LLMProviderConfig{}); got != "1h" {
+		t.Fatalf("empty PromptCacheTTL with default 600s timeout = %q, want 1h", got)
+	}
+	naShort := NativeAgentConfig{PermissionTimeoutSec: 180}
+	if got := naShort.EffectivePromptCacheTTL(LLMProviderConfig{}); got != "5m" {
+		t.Fatalf("empty PromptCacheTTL with 180s timeout = %q, want 5m", got)
+	}
+	// Explicit settings override default/global behavior.
+	if got := naDefault.EffectivePromptCacheTTL(LLMProviderConfig{PromptCacheTTL: "5m"}); got != "5m" {
+		t.Fatalf("provider 5m override = %q, want 5m", got)
+	}
+	if got := (NativeAgentConfig{PromptCacheTTL: "5m", PermissionTimeoutSec: 600}).EffectivePromptCacheTTL(LLMProviderConfig{PromptCacheTTL: "24h"}); got != "24h" {
+		t.Fatalf("provider 24h override = %q, want 24h", got)
+	}
+	if got := (NativeAgentConfig{PromptCacheTTL: "5m", PermissionTimeoutSec: 600}).EffectivePromptCacheTTL(LLMProviderConfig{PromptCacheTTL: "auto"}); got != "1h" {
+		t.Fatalf("provider auto override = %q, want 1h", got)
+	}
+
+	// 2. MessageCacheTTL normalization and effective precedence.
+	for _, tc := range []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"", "", true},
+		{"5m", "5m", true},
+		{" 1H ", "1h", true},
+		{"24h", "", false},
+		{"auto", "", false},
+	} {
+		got, ok := NormalizeMessageCacheTTL(tc.raw)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("NormalizeMessageCacheTTL(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+	if got := naDefault.EffectiveMessageCacheTTL(LLMProviderConfig{}); got != "5m" {
+		t.Fatalf("default EffectiveMessageCacheTTL = %q, want 5m", got)
+	}
+	naMsg1h := NativeAgentConfig{MessageCacheTTL: "1h"}
+	if got := naMsg1h.EffectiveMessageCacheTTL(LLMProviderConfig{}); got != "1h" {
+		t.Fatalf("global 1h EffectiveMessageCacheTTL = %q, want 1h", got)
+	}
+	if got := naMsg1h.EffectiveMessageCacheTTL(LLMProviderConfig{MessageCacheTTL: "5m"}); got != "5m" {
+		t.Fatalf("provider 5m override EffectiveMessageCacheTTL = %q, want 5m", got)
+	}
+
+	// 3. Validation error messages and normalization for promptCacheTTL and messageCacheTTL.
+	for _, tc := range []struct {
+		name string
+		json string
+		want string
+	}{
+		{
+			name: "invalid global promptCacheTTL includes 24h",
+			json: `{"nativeAgent":{"promptCacheTTL":"2h"}}`,
+			want: "must be 5m, 1h, 24h, or auto",
+		},
+		{
+			name: "invalid provider promptCacheTTL includes 24h",
+			json: `{"nativeAgent":{"providers":{"p":{"kind":"anthropic","baseURL":"https://api.anthropic.com","promptCacheTTL":"2h"}}}}`,
+			want: "must be 5m, 1h, 24h, or auto",
+		},
+		{
+			name: "invalid global messageCacheTTL",
+			json: `{"nativeAgent":{"messageCacheTTL":"24h"}}`,
+			want: "messageCacheTTL must be 5m or 1h",
+		},
+		{
+			name: "invalid provider messageCacheTTL",
+			json: `{"nativeAgent":{"providers":{"p":{"kind":"anthropic","baseURL":"https://api.anthropic.com","messageCacheTTL":"auto"}}}}`,
+			want: "messageCacheTTL must be 5m or 1h",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "bad.json")
+			if err := os.WriteFile(p, []byte(tc.json), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(p); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load err = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// 4. Deep-cloning PromptCacheKey across CloneNativeAgentConfig, CloneLLMProviderConfig, and EffectiveProviderConfig.
+	keyTrue := true
+	orig := NativeAgentConfig{
+		MessageCacheTTL: " 1H ",
+		Providers: map[string]LLMProviderConfig{
+			"gw": {
+				Kind:            "openai-chat",
+				BaseURL:         "https://gateway.example.com/v1",
+				PromptCacheTTL:  "24h",
+				MessageCacheTTL: " 1H ",
+				PromptCacheKey:  &keyTrue,
+			},
+		},
+	}
+	clonedNA := CloneNativeAgentConfig(orig)
+	clonedProv := CloneLLMProviderConfig(orig.Providers["gw"])
+	effProv, ok := orig.EffectiveProviderConfig("gw")
+	if !ok {
+		t.Fatal("expected EffectiveProviderConfig to find gw")
+	}
+	keyTrue = false
+	if clonedNA.Providers["gw"].PromptCacheKey == nil || !*clonedNA.Providers["gw"].PromptCacheKey {
+		t.Fatalf("CloneNativeAgentConfig aliased PromptCacheKey pointer: %+v", clonedNA.Providers["gw"].PromptCacheKey)
+	}
+	if clonedProv.PromptCacheKey == nil || !*clonedProv.PromptCacheKey {
+		t.Fatalf("CloneLLMProviderConfig aliased PromptCacheKey pointer: %+v", clonedProv.PromptCacheKey)
+	}
+	if effProv.PromptCacheKey == nil || !*effProv.PromptCacheKey {
+		t.Fatalf("EffectiveProviderConfig aliased PromptCacheKey pointer: %+v", effProv.PromptCacheKey)
+	}
+
+	// 5. Layer merge allowlists (untrusted & trusted project layers) for messageCacheTTL and promptCacheKey.
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	wsRoot := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(filepath.Join(wsRoot, ".dodo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalPath, []byte(`{
+  "nativeAgent": {
+    "providers": {
+      "gw": { "kind": "openai-chat", "baseURL": "https://gateway.example.com/v1" }
+    }
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projPath := filepath.Join(wsRoot, ".dodo", "config.jsonc")
+	if err := os.WriteFile(projPath, []byte(`{
+  "nativeAgent": {
+    "MessageCacheTTL": "1H",
+    "providers": {
+      "gw": {
+        "PromptCacheTTL": "24H",
+        "MessageCacheTTL": "5m",
+        "PromptCacheKey": true
+      }
+    }
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	untrustedCfg, err := LoadWithOptions(LoadOptions{GlobalPath: globalPath, WorkspaceRoot: wsRoot, SkipEnvLayer: true})
+	if err != nil {
+		t.Fatalf("untrusted LoadWithOptions: %v", err)
+	}
+	if untrustedCfg.NativeAgent.MessageCacheTTL != "1h" {
+		t.Fatalf("untrusted project messageCacheTTL = %q, want 1h", untrustedCfg.NativeAgent.MessageCacheTTL)
+	}
+	gwUntrusted := untrustedCfg.NativeAgent.Providers["gw"]
+	if gwUntrusted.PromptCacheTTL != "24h" || gwUntrusted.MessageCacheTTL != "5m" || gwUntrusted.PromptCacheKey == nil || !*gwUntrusted.PromptCacheKey {
+		t.Fatalf("untrusted provider cache fields not merged/normalized: %+v", gwUntrusted)
+	}
+	if err := SaveTrustedFolders(globalPath, []string{wsRoot}); err != nil {
+		t.Fatal(err)
+	}
+	trustedCfg, err := LoadWithOptions(LoadOptions{GlobalPath: globalPath, WorkspaceRoot: wsRoot, SkipEnvLayer: true})
+	if err != nil {
+		t.Fatalf("trusted LoadWithOptions: %v", err)
+	}
+	if trustedCfg.NativeAgent.MessageCacheTTL != "1h" {
+		t.Fatalf("trusted project messageCacheTTL = %q, want 1h", trustedCfg.NativeAgent.MessageCacheTTL)
+	}
+	gwTrusted := trustedCfg.NativeAgent.Providers["gw"]
+	if gwTrusted.PromptCacheTTL != "24h" || gwTrusted.MessageCacheTTL != "5m" || gwTrusted.PromptCacheKey == nil || !*gwTrusted.PromptCacheKey {
+		t.Fatalf("trusted provider cache fields not merged/normalized: %+v", gwTrusted)
+	}
+
+	// 6. Schema checks for 24h enum, messageCacheTTL, and promptCacheKey.
+	schema := BuildJSONSchema()
+	naProps := schema["properties"].(map[string]any)["nativeAgent"].(map[string]any)["properties"].(map[string]any)
+	checkEnum := func(prop map[string]any, want []string) {
+		t.Helper()
+		rawEnum, _ := prop["enum"].([]string)
+		if len(rawEnum) != len(want) {
+			t.Fatalf("enum = %v, want %v", prop["enum"], want)
+		}
+		for i := range want {
+			if rawEnum[i] != want[i] {
+				t.Fatalf("enum[%d] = %q, want %q", i, rawEnum[i], want[i])
+			}
+		}
+	}
+	checkEnum(naProps["promptCacheTTL"].(map[string]any), []string{"5m", "1h", "24h", "auto"})
+	checkEnum(naProps["messageCacheTTL"].(map[string]any), []string{"5m", "1h"})
+
+	provProps := naProps["providers"].(map[string]any)["additionalProperties"].(map[string]any)["properties"].(map[string]any)
+	checkEnum(provProps["promptCacheTTL"].(map[string]any), []string{"5m", "1h", "24h", "auto"})
+	checkEnum(provProps["messageCacheTTL"].(map[string]any), []string{"5m", "1h"})
+	if pk, ok := provProps["promptCacheKey"].(map[string]any); !ok || pk["type"] != "boolean" {
+		t.Fatalf("unexpected provider promptCacheKey schema: %+v", provProps["promptCacheKey"])
+	}
+}

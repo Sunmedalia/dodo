@@ -64,10 +64,11 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 	}
 
 	// Tiered TTL: keep static prefix (tools + system) at extended 1h TTL when
-	// enabled, while rolling message-tail breakpoints use 5m TTL (1.25x vs 2.0x
-	// write cost). Anthropic supports non-increasing TTLs along tools->system->messages.
+	// enabled, while rolling message-tail breakpoints default to 5m TTL (1.25x
+	// vs 2.0x write cost) or 1h when MessageCacheTTL="1h". Anthropic requires
+	// non-increasing TTLs along tools->system->messages.
 	cacheTTL := resolveAnthropicCacheTTL(req.CacheTTL, cfg.PromptCacheTTL)
-	msgTTL := "5m"
+	msgTTL := resolveAnthropicMessageCacheTTL(req.MessageCacheTTL, cfg.MessageCacheTTL, cacheTTL)
 	if sys := encodeAnthropicSystemWithTTL(req.SystemSections, cacheTTL); len(sys) > 0 {
 		payload["system"] = sys
 	}
@@ -233,7 +234,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 					if cw <= 0 {
 						cw = u.CacheCreation.Ephemeral5mInputTokens + u.CacheCreation.Ephemeral1hInputTokens
 					}
-				} else if cw > 0 && cacheTTL == "1h" && u.CacheReadInputTokens == 0 {
+				} else if cw > 0 && (msgTTL == "1h" || (cacheTTL == "1h" && u.CacheReadInputTokens == 0)) {
 					usage.CacheWrite1hTokens += cw
 				} else if cw > 0 {
 					usage.CacheWrite5mTokens += cw
@@ -385,7 +386,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				if md.Usage.CacheCreationInputTokens > usage.CacheWriteTokens {
 					delta := md.Usage.CacheCreationInputTokens - usage.CacheWriteTokens
 					usage.CacheWriteTokens = md.Usage.CacheCreationInputTokens
-					if cacheTTL == "1h" {
+					if msgTTL == "1h" || (cacheTTL == "1h" && usage.CacheReadTokens == 0) {
 						usage.CacheWrite1hTokens += delta
 					} else {
 						usage.CacheWrite5mTokens += delta
@@ -420,6 +421,20 @@ func resolveAnthropicCacheTTL(reqTTL, cfgTTL string) string {
 		ttl = strings.ToLower(strings.TrimSpace(cfgTTL))
 	}
 	if ttl == "1h" || ttl == "24h" {
+		return "1h"
+	}
+	return "5m"
+}
+
+func resolveAnthropicMessageCacheTTL(reqMsgTTL, cfgMsgTTL, staticCacheTTL string) string {
+	if strings.ToLower(strings.TrimSpace(staticCacheTTL)) != "1h" {
+		return "5m"
+	}
+	ttl := strings.ToLower(strings.TrimSpace(reqMsgTTL))
+	if ttl == "" {
+		ttl = strings.ToLower(strings.TrimSpace(cfgMsgTTL))
+	}
+	if ttl == "1h" {
 		return "1h"
 	}
 	return "5m"

@@ -281,7 +281,8 @@ type StreamRequest struct {
 	Temperature     *float64
 	ReasoningEffort string // "" | "low" | "medium" | "high" | "max"
 	SessionAffinity string
-	CacheTTL        string // "" | "5m" | "1h"
+	CacheTTL        string // "" | "5m" | "1h" | "24h"
+	MessageCacheTTL string // "" | "5m" | "1h"
 }
 
 // ProviderCapabilities advertises model/protocol features for harness planning.
