@@ -499,8 +499,10 @@ func groupResetCommand(agentID string) string {
 
 func groupCompactCommand(agentID string) string {
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
-	case "codex", "claude", "pi", "opencode":
+	case "codex", "claude", "pi", "opencode", "agy":
 		return "/compact"
+	case "gemini":
+		return "/compress"
 	default:
 		return ""
 	}
@@ -616,6 +618,62 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 	return int(resetCount.Load()), nil
 }
 
+// compactGroupMemberIfIdle safely compacts a single online, idle, group-spawned
+// member and invalidates its cached static-context digest. Attached user panes
+// are never compacted.
+func (m *WorkspaceManager) compactGroupMemberIfIdle(ctx context.Context, disp *groupDispatcher, mem group.Member) bool {
+	if disp == nil || mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
+		return false
+	}
+	m.mu.RLock()
+	_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+	var kind PaneKind
+	var ag *AgentController
+	var sess *terminal.Session
+	if rerr == nil && p != nil {
+		kind = p.Kind
+		ag = p.Agent
+		if kind == PaneTerminal {
+			if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
+				sess = t.ActiveSession()
+			}
+		}
+	}
+	m.mu.RUnlock()
+	if rerr != nil || p == nil {
+		return false
+	}
+	switch kind {
+	case PaneAgent:
+		if ag == nil {
+			return false
+		}
+		snap := ag.summary()
+		if snap.TurnActive || len(snap.Permissions) > 0 {
+			return false
+		}
+		if _, err := ag.Compact(ctx); err == nil {
+			disp.clearMemberSession(mem.ID)
+			disp.noteMemberCompacted(mem.ID)
+			return true
+		}
+	case PaneTerminal:
+		cmd := groupCompactCommand(mem.AgentID)
+		if cmd == "" || sess == nil || !disp.terminalMatches(mem, sess, true) {
+			return false
+		}
+		if err := disp.submitGroupCommand(ctx, mem, sess, cmd); err == nil {
+			submitted := sess.LastSubmitAt()
+			disp.recordGroupSubmit(mem.ID, sess, submitted)
+			disp.deferAckGroupSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
+			disp.clearMemberSession(mem.ID)
+			disp.noteMemberCompacted(mem.ID)
+			return true
+		}
+	}
+	return false
+}
+
 // CompactGroupMembers triggers compaction on online group-spawned members (or a
 // single named alias) and invalidates their cached static-context digests.
 func (m *WorkspaceManager) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
@@ -652,48 +710,8 @@ func (m *WorkspaceManager) CompactGroupMembers(ctx context.Context, groupRef, al
 
 	compacted := 0
 	for _, mem := range selected {
-		if mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
-			continue
-		}
-		m.mu.RLock()
-		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
-		var kind PaneKind
-		var ag *AgentController
-		var sess *terminal.Session
-		if rerr == nil && p != nil {
-			kind = p.Kind
-			ag = p.Agent
-			if kind == PaneTerminal {
-				if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
-					sess = t.ActiveSession()
-				}
-			}
-		}
-		m.mu.RUnlock()
-		if rerr != nil || p == nil {
-			continue
-		}
-		switch kind {
-		case PaneAgent:
-			if ag == nil || ag.summary().TurnActive {
-				continue
-			}
-			if _, err := ag.Compact(ctx); err == nil {
-				disp.clearMemberSession(mem.ID)
-				compacted++
-			}
-		case PaneTerminal:
-			cmd := groupCompactCommand(mem.AgentID)
-			if cmd == "" || sess == nil || !disp.terminalMatches(mem, sess, true) {
-				continue
-			}
-			if err := disp.submitGroupCommand(ctx, mem, sess, cmd); err == nil {
-				submitted := sess.LastSubmitAt()
-				disp.recordGroupSubmit(mem.ID, sess, submitted)
-				disp.deferAckGroupSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
-				disp.clearMemberSession(mem.ID)
-				compacted++
-			}
+		if m.compactGroupMemberIfIdle(ctx, disp, mem) {
+			compacted++
 		}
 	}
 	return compacted, nil

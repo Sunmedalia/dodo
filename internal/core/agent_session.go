@@ -897,6 +897,22 @@ func (a *AgentController) summary() AgentSnapshot {
 	}
 }
 
+// PromptTelemetry returns lightweight prompt token and context-window metrics
+// without copying transcript items or plan/permission slices.
+func (a *AgentController) PromptTelemetry() (prompt, cached, window int, estimated bool) {
+	if a == nil {
+		return 0, 0, 0, false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	ctxWin := a.contextWindow
+	if ctxWin <= 0 && a.isNative && a.model != "" {
+		provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
+		ctxWin = llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow)
+	}
+	return a.lastPrompt, a.lastCacheRead, ctxWin, a.promptEstimated
+}
+
 // NativeTurnActivity captures a lightweight, read-only snapshot of an active
 // native agent turn for display in group timelines without copying full history.
 type NativeTurnActivity struct {

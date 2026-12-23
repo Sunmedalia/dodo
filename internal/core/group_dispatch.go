@@ -88,6 +88,7 @@ type groupDispatcher struct {
 	memberSessionGen map[string]uint64
 	paneSessionGen   map[string]uint64
 	summarizing      map[string]bool
+	autoCompact      map[string]*memberAutoCompactState
 	reopening        map[string]bool
 	closedPanes      []string
 	closedWake       chan struct{}
@@ -112,6 +113,7 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		memberSessionGen: map[string]uint64{},
 		paneSessionGen:   map[string]uint64{},
 		summarizing:      map[string]bool{},
+		autoCompact:      map[string]*memberAutoCompactState{},
 		reopening:        map[string]bool{},
 		closedWake:       make(chan struct{}, 1),
 	}
@@ -219,11 +221,17 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 		if b.uid == paneUID {
 			delete(d.terminals, id)
 			delete(d.sessions, id)
+			delete(d.autoCompact, id)
 		}
 	}
 	for id, s := range d.sessions {
 		if s.paneUID == paneUID {
 			delete(d.sessions, id)
+		}
+	}
+	for id, st := range d.autoCompact {
+		if st.paneUID == paneUID {
+			delete(d.autoCompact, id)
 		}
 	}
 	d.mu.Unlock()
@@ -246,6 +254,7 @@ func (d *groupDispatcher) OnGroupEvent(evType, groupID, alias, detail, text stri
 	d.mgr.publishGroupEvent(evType, groupID, alias, detail, text)
 	if evType == "group.dispatch" {
 		d.onDispatchEventForRoundSummary(groupID, detail, text)
+		d.onDispatchEventForAutoCompact(groupID, detail)
 	}
 }
 
@@ -394,6 +403,11 @@ func (d *groupDispatcher) clearGroupSessions(groupID string) {
 			delete(d.sessions, id)
 		}
 	}
+	for id, st := range d.autoCompact {
+		if st.groupID == groupID {
+			delete(d.autoCompact, id)
+		}
+	}
 	d.mu.Unlock()
 }
 
@@ -413,6 +427,11 @@ func (d *groupDispatcher) clearPaneSessions(paneUID string) {
 	for id, s := range d.sessions {
 		if s.paneUID == paneUID {
 			delete(d.sessions, id)
+		}
+	}
+	for _, st := range d.autoCompact {
+		if st.paneUID == paneUID {
+			st.roundsSinceCompact = 0
 		}
 	}
 	d.mu.Unlock()
