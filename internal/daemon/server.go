@@ -94,6 +94,7 @@ type Server struct {
 
 	stateMu                sync.RWMutex
 	state                  StateSnapshot
+	stateMetaVer           uint64
 	cachedRawRoot          string
 	cachedCanonRoot        string
 	lastAttachedAt         time.Time
@@ -105,17 +106,22 @@ type Server struct {
 
 	// Lock order invariant: never hold stateMu while acquiring metaWriteMu or
 	// metaMu; acquire metaWriteMu before metaMu when both are needed.
-	metaMu         sync.Mutex
-	metaWriteMu    sync.Mutex
-	metaClosed     bool
-	metaPending    *Metadata
-	metaSeq        uint64
-	metaFlushedSeq uint64
-	metaNotifyCh   chan struct{}
-	metaFlushCond  *sync.Cond
-	metaStopCh     chan struct{}
-	metaDoneCh     chan struct{}
-	metaStopOnce   sync.Once
+	metaMu           sync.Mutex
+	metaWriteMu      sync.Mutex
+	metaClosed       bool
+	metaPending      *Metadata
+	metaQueuedVer    uint64
+	metaLastSnapshot *Metadata
+	metaReqSeq       uint64
+	metaDoneSeq      uint64
+	metaFlushedSeq   uint64
+	metaLastErr      error
+	metaDirty        atomic.Bool
+	metaNotifyCh     chan struct{}
+	metaFlushCond    *sync.Cond
+	metaStopCh       chan struct{}
+	metaDoneCh       chan struct{}
+	metaStopOnce     sync.Once
 
 	wg sync.WaitGroup
 }
@@ -174,13 +180,16 @@ func (s *Server) SetBuildIdentity(buildID, binaryHash string) {
 	default:
 	}
 	var meta Metadata
+	var ver uint64
 	if !shutdown {
+		s.stateMetaVer++
+		ver = s.stateMetaVer
 		meta = s.snapshotMetadataLocked()
 	}
 	s.stateMu.Unlock()
 	if !shutdown {
-		s.enqueueMetadataWrite(meta)
-		s.FlushMetadata()
+		s.enqueueMetadataWrite(ver, meta)
+		_ = s.FlushMetadata()
 	}
 }
 
@@ -294,7 +303,7 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	if st.RunningLanes < 0 {
 		st.RunningLanes = 0
 	}
-	if st == s.state {
+	if st == s.state && !s.metaDirty.Load() {
 		s.stateMu.Unlock()
 		return
 	}
@@ -309,27 +318,32 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	default:
 	}
 	var meta Metadata
+	var ver uint64
 	if !shutdown {
+		s.stateMetaVer++
+		ver = s.stateMetaVer
 		meta = s.snapshotMetadataLocked()
 	}
 	s.stateMu.Unlock()
 	if !shutdown {
-		s.enqueueMetadataWrite(meta)
+		s.enqueueMetadataWrite(ver, meta)
 	}
 }
 
-func (s *Server) enqueueMetadataWrite(meta Metadata) {
+func (s *Server) enqueueMetadataWrite(ver uint64, meta Metadata) {
 	if s.metaNotifyCh == nil {
 		return
 	}
 	cp := meta
 	s.metaMu.Lock()
-	if s.metaClosed {
+	if s.metaClosed || ver <= s.metaQueuedVer {
 		s.metaMu.Unlock()
 		return
 	}
+	s.metaQueuedVer = ver
 	s.metaPending = &cp
-	s.metaSeq++
+	s.metaLastSnapshot = &cp
+	s.metaReqSeq++
 	s.metaMu.Unlock()
 	select {
 	case s.metaNotifyCh <- struct{}{}:
@@ -347,15 +361,25 @@ func (s *Server) flushPendingMetadataStep() bool {
 		return false
 	}
 	meta := *s.metaPending
-	seq := s.metaSeq
+	seq := s.metaReqSeq
 	s.metaPending = nil
 	s.metaMu.Unlock()
 
-	_ = WriteMetadata(s.metaPath, meta)
+	err := WriteMetadata(s.metaPath, meta)
 
 	s.metaMu.Lock()
-	if seq > s.metaFlushedSeq {
-		s.metaFlushedSeq = seq
+	if err != nil {
+		s.metaLastErr = err
+		s.metaDirty.Store(true)
+	} else {
+		s.metaLastErr = nil
+		s.metaDirty.Store(false)
+		if seq > s.metaFlushedSeq {
+			s.metaFlushedSeq = seq
+		}
+	}
+	if seq > s.metaDoneSeq {
+		s.metaDoneSeq = seq
 	}
 	if s.metaFlushCond != nil {
 		s.metaFlushCond.Broadcast()
@@ -384,17 +408,31 @@ func (s *Server) runMetadataWriter() {
 }
 
 // FlushMetadata waits until all metadata snapshots enqueued before the call
-// have been written to disk (or server shutdown closes the writer).
-func (s *Server) FlushMetadata() {
+// have been written to disk (or server shutdown closes the writer), retrying
+// the latest snapshot if the previous write failed, and returning the last error.
+func (s *Server) FlushMetadata() error {
 	if s.metaFlushCond == nil {
-		return
+		return nil
 	}
 	s.metaMu.Lock()
-	target := s.metaSeq
-	for !s.metaClosed && s.metaFlushedSeq < target {
+	if !s.metaClosed && s.metaPending == nil && s.metaDoneSeq == s.metaReqSeq && s.metaDirty.Load() && s.metaLastSnapshot != nil {
+		cp := *s.metaLastSnapshot
+		s.metaPending = &cp
+		s.metaReqSeq++
+		if s.metaNotifyCh != nil {
+			select {
+			case s.metaNotifyCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	target := s.metaReqSeq
+	for !s.metaClosed && s.metaDoneSeq < target {
 		s.metaFlushCond.Wait()
 	}
+	err := s.metaLastErr
 	s.metaMu.Unlock()
+	return err
 }
 
 func (s *Server) snapshotMetadataLocked() Metadata {

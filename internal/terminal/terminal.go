@@ -105,12 +105,13 @@ type InputOptions struct {
 }
 
 type inputJob struct {
-	ctx         context.Context
-	guard       func() error
-	result      chan error
-	payload     []byte
-	submit      bool
-	submitDelay time.Duration
+	ctx            context.Context
+	guard          func() error
+	result         chan error
+	payload        []byte
+	bracketedPaste bool
+	submit         bool
+	submitDelay    time.Duration
 }
 
 type lockedWriter struct {
@@ -901,11 +902,16 @@ func (s *Session) runSendLoop(w io.Writer) {
 			if !job.allowed() {
 				continue
 			}
-			ok, ctxErr := s.writeChunkedCtx(job.ctx, w, job.payload)
+			ok, written, ctxErr := s.writeChunkedCtx(job.ctx, w, job.payload)
 			if !ok {
 				return
 			}
 			if ctxErr != nil {
+				if job.bracketedPaste && written > 0 {
+					if !s.writeChunked(w, []byte(ansi.BracketedPasteEnd)) {
+						return
+					}
+				}
 				finishJobErr(job, ctxErr)
 				continue
 			}
@@ -937,7 +943,7 @@ func (s *Session) runSendLoop(w io.Writer) {
 				if !job.allowed() {
 					continue
 				}
-				ok, ctxErr = s.writeChunkedCtx(job.ctx, w, []byte{'\r'})
+				ok, _, ctxErr = s.writeChunkedCtx(job.ctx, w, []byte{'\r'})
 				if !ok {
 					return
 				}
@@ -1028,7 +1034,7 @@ func (s *Session) SubmitGuardedContext(ctx context.Context, text string, guard f
 	}
 	payload := []byte(ansi.BracketedPasteStart + SanitizeInput(text) + ansi.BracketedPasteEnd)
 	done := make(chan error, 1)
-	if err := s.enqueueJob(inputJob{ctx: ctx, payload: payload, submit: true, submitDelay: 300 * time.Millisecond, guard: check, result: done}); err != nil {
+	if err := s.enqueueJob(inputJob{ctx: ctx, payload: payload, bracketedPaste: true, submit: true, submitDelay: 300 * time.Millisecond, guard: check, result: done}); err != nil {
 		return err
 	}
 	select {
@@ -1042,29 +1048,32 @@ func (s *Session) SubmitGuardedContext(ctx context.Context, text string, guard f
 }
 
 func (s *Session) writeChunked(w io.Writer, data []byte) bool {
-	ok, _ := s.writeChunkedCtx(nil, w, data)
+	ok, _, _ := s.writeChunkedCtx(nil, w, data)
 	return ok
 }
 
-func (s *Session) writeChunkedCtx(ctx context.Context, w io.Writer, data []byte) (bool, error) {
+func (s *Session) writeChunkedCtx(ctx context.Context, w io.Writer, data []byte) (bool, int, error) {
+	written := 0
 	for len(data) > 0 {
 		select {
 		case <-s.sendStop:
-			return false, nil
+			return false, written, nil
 		case <-s.done:
-			return false, nil
+			return false, written, nil
 		default:
 		}
 		if err := jobCancelled(ctx); err != nil {
-			return true, err
+			return true, written, err
 		}
 		n := min(len(data), inputChunkSize)
-		if _, err := w.Write(data[:n]); err != nil {
-			return false, nil
+		nw, err := w.Write(data[:n])
+		written += nw
+		if err != nil {
+			return false, written, nil
 		}
 		data = data[n:]
 	}
-	return true, nil
+	return true, written, nil
 }
 
 // enqueuePrompt records accepted input in queue order. A typed Enter is

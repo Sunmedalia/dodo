@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type syncBuffer struct {
@@ -348,5 +350,76 @@ func TestSubmitGuardedContextCancelsDuringSubmitDelayAndKeepsSessionAlive(t *tes
 	s.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
 	if err := s.SubmitGuardedContext(context.Background(), "after-cancel", func() bool { return true }); err != nil {
 		t.Fatalf("session send loop did not stay alive after cancel: %v", err)
+	}
+}
+
+type cancelAfterFirstWrite struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	writes int
+	cancel context.CancelFunc
+}
+
+func (w *cancelAfterFirstWrite) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.buf.Write(p)
+	w.writes++
+	first := w.writes == 1
+	cancel := w.cancel
+	w.mu.Unlock()
+	if first && cancel != nil {
+		cancel()
+	}
+	return n, err
+}
+
+func (w *cancelAfterFirstWrite) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.buf.Bytes()...)
+}
+
+func TestSubmitGuardedContextMidPasteCancelClosesBracketedPaste(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &cancelAfterFirstWrite{cancel: cancel}
+	s := NewPipeSession(w, 80, 24, nil)
+	defer s.Close()
+	s.Feed([]byte("\x1b[?2004h"))
+
+	longText := strings.Repeat("a", inputChunkSize*2+128)
+	err := s.SubmitGuardedContext(ctx, longText, func() bool { return true })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+
+	// Wait for runSendLoop to emit the closing bracketed-paste sequence.
+	deadline := time.Now().Add(2 * time.Second)
+	var out []byte
+	for {
+		out = w.Bytes()
+		if bytes.HasSuffix(out, []byte(ansi.BracketedPasteEnd)) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	fullLen := len(ansi.BracketedPasteStart) + len(longText) + len(ansi.BracketedPasteEnd)
+	if !bytes.HasPrefix(out, []byte(ansi.BracketedPasteStart)) {
+		t.Fatalf("expected output to start with BracketedPasteStart, got %q", out)
+	}
+	if !bytes.HasSuffix(out, []byte(ansi.BracketedPasteEnd)) {
+		t.Fatalf("expected output to end with BracketedPasteEnd after mid-paste cancel, got len=%d tail=%q", len(out), out[max(0, len(out)-16):])
+	}
+	if bytes.Contains(out, []byte("\r")) {
+		t.Fatalf("mid-paste cancel must not send Enter (\\r), got len=%d", len(out))
+	}
+	if len(out) >= fullLen {
+		t.Fatalf("expected mid-paste abort before writing full payload, got len=%d >= full=%d", len(out), fullLen)
+	}
+
+	// Clear pending prompt state and verify subsequent input works cleanly.
+	s.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+	if err := s.SubmitGuardedContext(context.Background(), "after-mid-cancel", func() bool { return true }); err != nil {
+		t.Fatalf("subsequent SubmitGuardedContext failed after mid-paste cancel: %v", err)
 	}
 }

@@ -460,7 +460,9 @@ func TestServerAttachDetachPingAndCleanup(t *testing.T) {
 	defer srv.Close()
 
 	srv.UpdateState(StateSnapshot{Root: root, OpenDocs: 2, DirtyDocs: 1, Terminals: 1})
-	srv.FlushMetadata()
+	if err := srv.FlushMetadata(); err != nil {
+		t.Fatalf("FlushMetadata: %v", err)
+	}
 
 	list, err := ListInDir(dir)
 	if err != nil {
@@ -1171,7 +1173,9 @@ func TestADEMetadataOmitEmptyAndStatePropagation(t *testing.T) {
 		t.Fatalf("unexpected Ping ADE state: %+v", resp)
 	}
 
-	srv.FlushMetadata()
+	if err := srv.FlushMetadata(); err != nil {
+		t.Fatalf("FlushMetadata: %v", err)
+	}
 	meta, err := ReadMetadata(metaPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1202,7 +1206,9 @@ func TestADEMetadataOmitEmptyAndStatePropagation(t *testing.T) {
 	if resp.ActiveLanes != 0 || resp.RunningLanes != 0 {
 		t.Fatalf("expected negative lane counts clamped to 0 in Ping, got %+v", resp)
 	}
-	srv.FlushMetadata()
+	if err := srv.FlushMetadata(); err != nil {
+		t.Fatalf("FlushMetadata: %v", err)
+	}
 	rawMeta, err := os.ReadFile(metaPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1313,7 +1319,9 @@ func TestIdleShutdownProtectsRunningLanes(t *testing.T) {
 		t.Fatalf("unexpected refusal message: %v", err)
 	}
 
-	srv.FlushMetadata()
+	if err := srv.FlushMetadata(); err != nil {
+		t.Fatalf("FlushMetadata: %v", err)
+	}
 	list, err := ListInDir(dir)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("expected daemon still listed, list=%+v err=%v", list, err)
@@ -1529,7 +1537,9 @@ func TestAttachedClientsStateAndIdleShutdown(t *testing.T) {
 	if !resp.Attached || resp.AttachedClients != 2 {
 		t.Fatalf("expected Attached=true AttachedClients=2, got %+v", resp)
 	}
-	srv.FlushMetadata()
+	if err := srv.FlushMetadata(); err != nil {
+		t.Fatalf("FlushMetadata: %v", err)
+	}
 	meta, err := ReadMetadata(metaPath)
 	if err != nil {
 		t.Fatalf("ReadMetadata failed: %v", err)

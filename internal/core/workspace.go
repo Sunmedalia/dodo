@@ -614,11 +614,11 @@ type WorkspaceManager struct {
 	onTermProgress  func(terminal.ProgressInfo)
 	skipTermPTY     bool
 
-	uiAttached    atomic.Bool
-	drainOnce     sync.Once
-	drainStopOnce sync.Once
-	drainStarted  atomic.Bool
-	drainClosed   atomic.Bool
+	uiAttached     atomic.Bool
+	drainOnce      sync.Once
+	drainStopOnce  sync.Once
+	drainStarted   atomic.Bool
+	drainClosed    atomic.Bool
 	drainCh        chan struct{}
 	drainStop      chan struct{}
 	drainDone      chan struct{}
