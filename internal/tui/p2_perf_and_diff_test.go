@@ -242,7 +242,7 @@ func TestTranscriptWidthChangeDefersOffscreenReflowAndUpdatesVisibleCodeAnchors(
 		ID:       "a0",
 		Kind:     core.ItemAssistant,
 		Finished: true,
-		Text: "Intro line that wraps when the pane narrows down significantly.\n\n```go\npackage main\nfunc hi() {}\n```\n\nTrailing paragraph with plenty of words to wrap across columns.",
+		Text:     "Intro line that wraps when the pane narrows down significantly.\n\n```go\npackage main\nfunc hi() {}\n```\n\nTrailing paragraph with plenty of words to wrap across columns.",
 	})
 	for i := 1; i < 30; i++ {
 		items = append(items, core.TranscriptItem{
@@ -334,5 +334,55 @@ func TestValueTypeClickTargetsExecuteWithoutClosures(t *testing.T) {
 	bottomTarget.run(app)
 	if v.scrollLines != 0 || v.selected != "" {
 		t.Fatalf("scroll-bottom action failed: scrollLines=%d selected=%q", v.scrollLines, v.selected)
+	}
+}
+
+func TestTranscriptWideningReflowsAllPulledInVisibleBlocksInSingleFrame(t *testing.T) {
+	app, _, _, _ := newTestApp(t, 120, 30)
+	pane := app.mgr.ActiveWorkspace().ActivePane()
+	v := app.agentView(pane.ID)
+
+	longText := "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
+	items := make([]core.TranscriptItem, 0, 40)
+	for i := 0; i < 40; i++ {
+		items = append(items, core.TranscriptItem{
+			ID:       fmt.Sprintf("a%d", i),
+			Kind:     core.ItemAssistant,
+			Finished: true,
+			Text:     fmt.Sprintf("item-%d %s", i, longText),
+		})
+	}
+	snap := core.AgentSnapshot{Items: items}
+
+	// Initial render narrow (W=30 -> w=27) pinned at bottom.
+	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 30, H: 15}, snap, v, pane.Agent)
+	if got := v.cache["a39"].width; got != 27 {
+		t.Fatalf("expected narrow width 27 for a39, got %d", got)
+	}
+	if got := v.cache["a0"].width; got != 27 {
+		t.Fatalf("expected narrow width 27 for a0, got %d", got)
+	}
+
+	// Widen drastically to W=120 (w=117) in a SINGLE frame.
+	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 120, H: 15}, snap, v, pane.Agent)
+
+	// Walk backward from the last item counting lines from v.lastStart..v.lastStart+15;
+	// every visible item (including earlier ones pulled in by shortening) must be reflowed to 117.
+	visibleCount := 0
+	for id := range v.blockRows {
+		if !strings.HasPrefix(id, "msg:") {
+			continue
+		}
+		itemID := strings.TrimPrefix(id, "msg:")
+		visibleCount++
+		if got := v.cache[itemID].width; got != 117 {
+			t.Fatalf("visible block %s kept stale width %d after single-frame widening, want 117", itemID, got)
+		}
+	}
+	if visibleCount < 3 {
+		t.Fatalf("expected widening to pull in at least 3 visible blocks, got %d (blockRows=%v)", visibleCount, v.blockRows)
+	}
+	if got := v.cache["a0"].width; got != 27 {
+		t.Fatalf("expected off-screen a0 to remain deferred at width 27, got %d", got)
 	}
 }

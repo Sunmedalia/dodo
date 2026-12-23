@@ -960,49 +960,58 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	v.lastStart = start
 	v.lastViewportH = r.H
 	// On-demand recolor/reflow any visible block whose cached palette or width lags.
-	for bi := 0; bi < len(blocks); bi++ {
-		b := &blocks[bi]
-		if len(b.rows) == 0 || b.itemID == "" || b.start >= start+r.H || b.start+len(b.rows) <= start {
-			continue
-		}
-		rw := b.renderW
-		if rw <= 0 {
-			rw = w
-		}
-		if cb, ok := v.cache[b.itemID]; ok && (cb.palette != a.palette || cb.width != rw) {
-			updated := renderItem(cb.item, cb.streaming, rw, cb, true)
-			v.cache[b.itemID] = updated
-			newRows, newPlain := updated.rows, updated.plainLines
-			if b.groupChild {
-				newRows, newPlain = a.indentGroupChildRows(newRows, b.groupLast)
+	// Repeat to a fixed point because shortening a widened block near the bottom
+	// shifts start upward and can pull earlier skipped blocks into view.
+	for pass := 0; pass <= len(blocks); pass++ {
+		refreshed := false
+		for bi := 0; bi < len(blocks); bi++ {
+			b := &blocks[bi]
+			if len(b.rows) == 0 || b.itemID == "" || b.start >= start+r.H || b.start+len(b.rows) <= start {
+				continue
 			}
-			delta := len(newRows) - len(b.rows)
-			b.rows = newRows
-			b.plainLines = newPlain
-			if delta != 0 {
-				total += delta
-				v.lastTotal = total
-				for bj := bi + 1; bj < len(blocks); bj++ {
-					blocks[bj].start += delta
+			rw := b.renderW
+			if rw <= 0 {
+				rw = w
+			}
+			if cb, ok := v.cache[b.itemID]; ok && (cb.palette != a.palette || cb.width != rw) {
+				refreshed = true
+				updated := renderItem(cb.item, cb.streaming, rw, cb, true)
+				v.cache[b.itemID] = updated
+				newRows, newPlain := updated.rows, updated.plainLines
+				if b.groupChild {
+					newRows, newPlain = a.indentGroupChildRows(newRows, b.groupLast)
 				}
-				v.scrollLines = max(0, min(v.scrollLines, total-r.H))
-				start = max(0, total-r.H-v.scrollLines)
-				v.lastStart = start
-			}
-			if strings.HasPrefix(b.id, "msg:") {
-				codePrefix := "code:" + b.itemID + ":"
-				bj := bi + 1
-				for ri, row := range newRows {
-					if row.codeBlockNum <= 0 {
-						continue
+				delta := len(newRows) - len(b.rows)
+				b.rows = newRows
+				b.plainLines = newPlain
+				if delta != 0 {
+					total += delta
+					v.lastTotal = total
+					for bj := bi + 1; bj < len(blocks); bj++ {
+						blocks[bj].start += delta
 					}
-					if bj < len(blocks) && len(blocks[bj].rows) == 0 && strings.HasPrefix(blocks[bj].id, codePrefix) {
-						blocks[bj].start = b.start + ri
-						bj++
+					v.scrollLines = max(0, min(v.scrollLines, total-r.H))
+					start = max(0, total-r.H-v.scrollLines)
+					v.lastStart = start
+				}
+				if strings.HasPrefix(b.id, "msg:") {
+					codePrefix := "code:" + b.itemID + ":"
+					bj := bi + 1
+					for ri, row := range newRows {
+						if row.codeBlockNum <= 0 {
+							continue
+						}
+						if bj < len(blocks) && len(blocks[bj].rows) == 0 && strings.HasPrefix(blocks[bj].id, codePrefix) {
+							blocks[bj].start = b.start + ri
+							bj++
+						}
 					}
 				}
+				markDirty(b.start)
 			}
-			markDirty(b.start)
+		}
+		if !refreshed {
+			break
 		}
 	}
 	if len(v.transcriptLines) != total && dirtyStart < 0 {
