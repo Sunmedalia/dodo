@@ -83,6 +83,7 @@ type groupDispatcher struct {
 	hookStopSignals map[string]chan string // dispatchID -> Stop message ("" if empty)
 	terminals       map[string]groupTerminalBinding
 	sessions        map[string]groupSessionDigest
+	autoCompact     map[string]*memberAutoCompactState
 	reopening       map[string]bool
 	closedPanes     []string
 	closedWake      chan struct{}
@@ -103,6 +104,7 @@ func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
 		hookStopSignals: map[string]chan string{},
 		terminals:       map[string]groupTerminalBinding{},
 		sessions:        map[string]groupSessionDigest{},
+		autoCompact:     map[string]*memberAutoCompactState{},
 		reopening:       map[string]bool{},
 		closedWake:      make(chan struct{}, 1),
 	}
@@ -209,11 +211,17 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 		if b.uid == paneUID {
 			delete(d.terminals, id)
 			delete(d.sessions, id)
+			delete(d.autoCompact, id)
 		}
 	}
 	for id, s := range d.sessions {
 		if s.paneUID == paneUID {
 			delete(d.sessions, id)
+		}
+	}
+	for id, st := range d.autoCompact {
+		if st.paneUID == paneUID {
+			delete(d.autoCompact, id)
 		}
 	}
 	d.mu.Unlock()
@@ -234,6 +242,9 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 // OnGroupEvent implements group.Runtime.
 func (d *groupDispatcher) OnGroupEvent(evType, groupID, alias, detail, text string) {
 	d.mgr.publishGroupEvent(evType, groupID, alias, detail, text)
+	if evType == "group.dispatch" {
+		d.onDispatchEventForAutoCompact(groupID, detail)
+	}
 }
 
 func (m *WorkspaceManager) publishGroupEvent(evType, groupID, alias, detail, text string) {
@@ -380,12 +391,20 @@ func (d *groupDispatcher) clearGroupSessions(groupID string) {
 			delete(d.sessions, id)
 		}
 	}
+	for id, st := range d.autoCompact {
+		if st.groupID == groupID {
+			delete(d.autoCompact, id)
+		}
+	}
 	d.mu.Unlock()
 }
 
 func (d *groupDispatcher) clearMemberSession(memberID string) {
 	d.mu.Lock()
 	delete(d.sessions, memberID)
+	if st := d.autoCompact[memberID]; st != nil {
+		st.roundsSinceCompact = 0
+	}
 	d.mu.Unlock()
 }
 
@@ -397,6 +416,11 @@ func (d *groupDispatcher) clearPaneSessions(paneUID string) {
 	for id, s := range d.sessions {
 		if s.paneUID == paneUID {
 			delete(d.sessions, id)
+		}
+	}
+	for _, st := range d.autoCompact {
+		if st.paneUID == paneUID {
+			st.roundsSinceCompact = 0
 		}
 	}
 	d.mu.Unlock()

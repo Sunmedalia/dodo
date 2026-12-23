@@ -7,23 +7,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
 )
 
 const (
-	Action                 = "mux.group"
-	MaxMessageBytes        = 32768
-	MaxTopicBytes          = 240
-	DefaultMaxHops         = 3
-	MaxAllowedHops         = 10
-	DefaultReplyTimeoutSec = 300
-	MinReplyTimeoutSec     = 10
-	MaxReplyTimeoutSec     = 3600
-	DefaultContextMsgs     = 20
-	DefaultContextBytes    = 12288
-	DefaultGroupName       = "general"
+	Action                        = "mux.group"
+	MaxMessageBytes               = 32768
+	MaxTopicBytes                 = 240
+	DefaultMaxHops                = 3
+	MaxAllowedHops                = 10
+	DefaultReplyTimeoutSec        = 300
+	MinReplyTimeoutSec            = 10
+	MaxReplyTimeoutSec            = 3600
+	DefaultContextMsgs            = 20
+	DefaultContextBytes           = 12288
+	DefaultGroupName              = "general"
+	DefaultMemberCompactThreshold = 0.70
+	MinMemberCompactThreshold     = 0.30
+	MaxMemberCompactThreshold     = 0.95
+	DefaultMemberCompactRounds    = 8
+	MinMemberCompactRounds        = 2
+	MaxMemberCompactRounds        = 100
 )
 
 // Dispatch statuses.
@@ -214,40 +221,46 @@ func IsTerminalDispatchStatus(status string) bool {
 
 // GroupPolicy configures routing, Loop Guard, and context windowing for a group.
 type GroupPolicy struct {
-	RoundTimeoutSec       int    `json:"roundTimeoutSec"`
-	MaxParallelAgents     int    `json:"maxParallelAgents"`
-	MaxDispatchesPerRound int    `json:"maxDispatchesPerRound"`
-	AutoAgentMentions     bool   `json:"autoAgentMentions"`
-	AllowAgentBroadcast   bool   `json:"allowAgentBroadcast"`
-	AllowAgentPass        bool   `json:"allowAgentPass"`
-	ReportBackOnHandoff   bool   `json:"reportBackOnHandoff"`
-	MaxReportBackWaves    int    `json:"maxReportBackWaves"`
-	RequireMention        bool   `json:"requireMention"`
-	AllowAgentMentions    bool   `json:"allowAgentMentions"`
-	MaxAgentHops          int    `json:"maxAgentHops"`
-	DispatchMode          string `json:"dispatchMode"`
-	ReplyTimeoutSec       int    `json:"replyTimeoutSec"`
-	ContextWindowMsgs     int    `json:"contextWindowMsgs"`
-	ContextMaxBytes       int    `json:"contextMaxBytes"`
+	RoundTimeoutSec          int     `json:"roundTimeoutSec"`
+	MaxParallelAgents        int     `json:"maxParallelAgents"`
+	MaxDispatchesPerRound    int     `json:"maxDispatchesPerRound"`
+	AutoAgentMentions        bool    `json:"autoAgentMentions"`
+	AllowAgentBroadcast      bool    `json:"allowAgentBroadcast"`
+	AllowAgentPass           bool    `json:"allowAgentPass"`
+	ReportBackOnHandoff      bool    `json:"reportBackOnHandoff"`
+	MaxReportBackWaves       int     `json:"maxReportBackWaves"`
+	RequireMention           bool    `json:"requireMention"`
+	AllowAgentMentions       bool    `json:"allowAgentMentions"`
+	MaxAgentHops             int     `json:"maxAgentHops"`
+	DispatchMode             string  `json:"dispatchMode"`
+	ReplyTimeoutSec          int     `json:"replyTimeoutSec"`
+	ContextWindowMsgs        int     `json:"contextWindowMsgs"`
+	ContextMaxBytes          int     `json:"contextMaxBytes"`
+	AutoCompactMembers       bool    `json:"autoCompactMembers,omitempty"`
+	MemberCompactThreshold   float64 `json:"memberCompactThreshold,omitempty"`
+	MemberCompactEveryRounds int     `json:"memberCompactEveryRounds,omitempty"`
 }
 
 // DefaultPolicy returns the recommended defaults: mention-gated, agent-to-agent
 // explicit handoffs allowed up to 3 consecutive hops, parallel dispatch, 5m timeout.
 func DefaultPolicy() GroupPolicy {
 	return GroupPolicy{
-		RequireMention:        true,
-		MaxDispatchesPerRound: 12,
-		MaxParallelAgents:     3,
-		RoundTimeoutSec:       600,
-		AllowAgentMentions:    true,
-		AllowAgentPass:        true,
-		ReportBackOnHandoff:   true,
-		MaxReportBackWaves:    DefaultReportBackWaves,
-		MaxAgentHops:          DefaultMaxHops,
-		DispatchMode:          DispatchModeParallel,
-		ReplyTimeoutSec:       DefaultReplyTimeoutSec,
-		ContextWindowMsgs:     DefaultContextMsgs,
-		ContextMaxBytes:       DefaultContextBytes,
+		RequireMention:           true,
+		MaxDispatchesPerRound:    12,
+		MaxParallelAgents:        3,
+		RoundTimeoutSec:          600,
+		AllowAgentMentions:       true,
+		AllowAgentPass:           true,
+		ReportBackOnHandoff:      true,
+		MaxReportBackWaves:       DefaultReportBackWaves,
+		MaxAgentHops:             DefaultMaxHops,
+		DispatchMode:             DispatchModeParallel,
+		ReplyTimeoutSec:          DefaultReplyTimeoutSec,
+		ContextWindowMsgs:        DefaultContextMsgs,
+		ContextMaxBytes:          DefaultContextBytes,
+		AutoCompactMembers:       false,
+		MemberCompactThreshold:   DefaultMemberCompactThreshold,
+		MemberCompactEveryRounds: DefaultMemberCompactRounds,
 	}
 }
 
@@ -302,6 +315,20 @@ func (p GroupPolicy) Normalize() GroupPolicy {
 		p.ContextMaxBytes = DefaultContextBytes
 	} else if p.ContextMaxBytes > 64*1024 {
 		p.ContextMaxBytes = 64 * 1024
+	}
+	if math.IsNaN(p.MemberCompactThreshold) || math.IsInf(p.MemberCompactThreshold, 0) || p.MemberCompactThreshold <= 0 {
+		p.MemberCompactThreshold = DefaultMemberCompactThreshold
+	} else if p.MemberCompactThreshold < MinMemberCompactThreshold {
+		p.MemberCompactThreshold = MinMemberCompactThreshold
+	} else if p.MemberCompactThreshold > MaxMemberCompactThreshold {
+		p.MemberCompactThreshold = MaxMemberCompactThreshold
+	}
+	if p.MemberCompactEveryRounds <= 0 {
+		p.MemberCompactEveryRounds = DefaultMemberCompactRounds
+	} else if p.MemberCompactEveryRounds < MinMemberCompactRounds {
+		p.MemberCompactEveryRounds = MinMemberCompactRounds
+	} else if p.MemberCompactEveryRounds > MaxMemberCompactRounds {
+		p.MemberCompactEveryRounds = MaxMemberCompactRounds
 	}
 	return p
 }
@@ -718,21 +745,24 @@ type Request struct {
 
 // PolicyPatch supports partial updates to a GroupPolicy.
 type PolicyPatch struct {
-	RoundTimeoutSec       *int    `json:"roundTimeoutSec,omitempty"`
-	MaxParallelAgents     *int    `json:"maxParallelAgents,omitempty"`
-	MaxDispatchesPerRound *int    `json:"maxDispatchesPerRound,omitempty"`
-	AutoAgentMentions     *bool   `json:"autoAgentMentions,omitempty"`
-	AllowAgentBroadcast   *bool   `json:"allowAgentBroadcast,omitempty"`
-	AllowAgentPass        *bool   `json:"allowAgentPass,omitempty"`
-	ReportBackOnHandoff   *bool   `json:"reportBackOnHandoff,omitempty"`
-	MaxReportBackWaves    *int    `json:"maxReportBackWaves,omitempty"`
-	RequireMention        *bool   `json:"requireMention,omitempty"`
-	AllowAgentMentions    *bool   `json:"allowAgentMentions,omitempty"`
-	MaxAgentHops          *int    `json:"maxAgentHops,omitempty"`
-	DispatchMode          *string `json:"dispatchMode,omitempty"`
-	ReplyTimeoutSec       *int    `json:"replyTimeoutSec,omitempty"`
-	ContextWindowMsgs     *int    `json:"contextWindowMsgs,omitempty"`
-	ContextMaxBytes       *int    `json:"contextMaxBytes,omitempty"`
+	RoundTimeoutSec          *int     `json:"roundTimeoutSec,omitempty"`
+	MaxParallelAgents        *int     `json:"maxParallelAgents,omitempty"`
+	MaxDispatchesPerRound    *int     `json:"maxDispatchesPerRound,omitempty"`
+	AutoAgentMentions        *bool    `json:"autoAgentMentions,omitempty"`
+	AllowAgentBroadcast      *bool    `json:"allowAgentBroadcast,omitempty"`
+	AllowAgentPass           *bool    `json:"allowAgentPass,omitempty"`
+	ReportBackOnHandoff      *bool    `json:"reportBackOnHandoff,omitempty"`
+	MaxReportBackWaves       *int     `json:"maxReportBackWaves,omitempty"`
+	RequireMention           *bool    `json:"requireMention,omitempty"`
+	AllowAgentMentions       *bool    `json:"allowAgentMentions,omitempty"`
+	MaxAgentHops             *int     `json:"maxAgentHops,omitempty"`
+	DispatchMode             *string  `json:"dispatchMode,omitempty"`
+	ReplyTimeoutSec          *int     `json:"replyTimeoutSec,omitempty"`
+	ContextWindowMsgs        *int     `json:"contextWindowMsgs,omitempty"`
+	ContextMaxBytes          *int     `json:"contextMaxBytes,omitempty"`
+	AutoCompactMembers       *bool    `json:"autoCompactMembers,omitempty"`
+	MemberCompactThreshold   *float64 `json:"memberCompactThreshold,omitempty"`
+	MemberCompactEveryRounds *int     `json:"memberCompactEveryRounds,omitempty"`
 }
 
 // Apply merges non-nil patch fields onto base and normalizes.
@@ -781,6 +811,15 @@ func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
 	}
 	if pp.RoundTimeoutSec != nil {
 		base.RoundTimeoutSec = *pp.RoundTimeoutSec
+	}
+	if pp.AutoCompactMembers != nil {
+		base.AutoCompactMembers = *pp.AutoCompactMembers
+	}
+	if pp.MemberCompactThreshold != nil {
+		base.MemberCompactThreshold = *pp.MemberCompactThreshold
+	}
+	if pp.MemberCompactEveryRounds != nil {
+		base.MemberCompactEveryRounds = *pp.MemberCompactEveryRounds
 	}
 	return base.Normalize()
 }
