@@ -676,6 +676,10 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		if bound.session != nil {
 			disp.bindTerminal(mem.ID, bound)
 		}
+		m.mu.RLock()
+		_, attachedPane, _ := m.resolveTargetLocked(paneUID)
+		m.mu.RUnlock()
+		syncNativeGroupToolScope(eng.Store(), attachedPane)
 		m.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
 		return m.enrichMembers(g.ID, []group.Member{mem})[0], nil
 	}
@@ -706,6 +710,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		privilegeMode:    req.PrivilegeMode,
 		worktreeMode:     worktreeMode,
 		managedHidden:    managedHidden,
+		admin:            req.Admin,
 	})
 	if err != nil {
 		return group.Member{}, err
@@ -761,6 +766,7 @@ type groupSpawnSpec struct {
 	worktreeMode     string
 	workspaceUID     string
 	managedHidden    bool
+	admin            bool
 }
 
 func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupSpawnSpec) (*Pane, string, *groupTerminalBinding, error) {
@@ -980,6 +986,10 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	m.mu.Lock()
 	targetPane.OwnerGroupID = g.ID
 	m.mu.Unlock()
+	if kind == PaneAgent && targetPane.Agent != nil {
+		_, _, isW := targetPane.Agent.ToolScope()
+		targetPane.Agent.ConfigureToolScope(true, spec.admin, isW)
+	}
 	if kind == PaneTerminal {
 		for _, st := range starts {
 			st.run(ctx)
@@ -1023,12 +1033,33 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	return targetPane, wsUID, binding, nil
 }
 
+func syncNativeGroupToolScope(store *group.Store, pane *Pane) {
+	if store == nil || pane == nil || pane.Kind != PaneAgent || pane.Agent == nil {
+		return
+	}
+	members, err := store.FindMembersByPaneUID(pane.UID)
+	if err != nil {
+		return
+	}
+	isMember := len(members) > 0
+	isAdmin := false
+	for _, mem := range members {
+		if mem.Admin {
+			isAdmin = true
+			break
+		}
+	}
+	_, _, isWorker := pane.Agent.ToolScope()
+	pane.Agent.ConfigureToolScope(isMember, isAdmin, isWorker)
+}
+
 // A group-created native agent owns its session. Attached agents may have
 // private conversations outside the group, so their sessions are never copied.
 func bindGroupSession(store *group.Store, disp *groupDispatcher, mem group.Member, pane *Pane) {
 	if pane.Kind != PaneAgent || pane.Agent == nil || mem.Source != group.SourceSpawned {
 		return
 	}
+	syncNativeGroupToolScope(store, pane)
 	id, uid := mem.ID, mem.PaneUID
 	a := pane.Agent
 	a.mu.Lock()
@@ -1080,6 +1111,9 @@ func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
 				m.mu.Unlock()
 			}
 			bindGroupSession(store, disp, mem, p)
+		}
+		if len(members) > 0 {
+			syncNativeGroupToolScope(store, p)
 		}
 	}
 	return nil
@@ -1215,6 +1249,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		worktreeMode:     mem.WorktreeMode,
 		workspaceUID:     mem.WorkspaceUID,
 		managedHidden:    managedHidden,
+		admin:            mem.Admin,
 	})
 	if err != nil {
 		return group.Member{}, err
@@ -1471,6 +1506,14 @@ func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePa
 				p.OwnerGroupID = ""
 			}
 			m.mu.Unlock()
+		}
+	}
+	if !closePane && mem.PaneUID != "" {
+		m.mu.RLock()
+		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+		m.mu.RUnlock()
+		if rerr == nil && p != nil {
+			syncNativeGroupToolScope(eng.Store(), p)
 		}
 	}
 	disp.clearMemberSession(mem.ID)

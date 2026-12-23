@@ -334,6 +334,14 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		if adminChanged {
 			disp.clearGroupSessions(g.ID)
+			if updated.PaneUID != "" {
+				m.mu.RLock()
+				_, p, rerr := m.resolveTargetLocked(updated.PaneUID)
+				m.mu.RUnlock()
+				if rerr == nil && p != nil {
+					syncNativeGroupToolScope(eng.Store(), p)
+				}
+			}
 		} else if skipHistoryChanged {
 			disp.clearMemberSession(mem.ID)
 		}
@@ -357,6 +365,14 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		if adminChanged {
 			disp.clearGroupSessions(g.ID)
+			if updated.PaneUID != "" {
+				m.mu.RLock()
+				_, p, rerr := m.resolveTargetLocked(updated.PaneUID)
+				m.mu.RUnlock()
+				if rerr == nil && p != nil {
+					syncNativeGroupToolScope(eng.Store(), p)
+				}
+			}
 		} else if skipHistoryChanged {
 			disp.clearMemberSession(mem.ID)
 		}
@@ -400,6 +416,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		worktreeMode:     newWorktree,
 		workspaceUID:     wsUIDHint,
 		managedHidden:    mem.ManagedHidden,
+		admin:            newAdmin,
 	})
 	if err != nil {
 		return group.Member{}, err

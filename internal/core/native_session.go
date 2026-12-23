@@ -39,6 +39,26 @@ type nativeRunner struct {
 	sess      *harness.Session
 	ctrl      *AgentController
 	localHost *agent.LocalHostEnv
+	registry  *tools.Registry
+}
+
+func activateScopedOrchestrationTools(reg *tools.Registry, isGroupMember, isGroupAdmin, isDispatchedWorker bool) {
+	if reg == nil {
+		return
+	}
+	if isDispatchedWorker {
+		for _, name := range []string{"WorkerReport", "NoticeAck", "WorkerList", "TaskStatus", "TaskWait"} {
+			reg.ActivateDeferred(name)
+		}
+	}
+	if isGroupMember {
+		for _, name := range []string{"GroupPost", "GroupPass", "GroupClaim", "GroupRead", "GroupMembers"} {
+			reg.ActivateDeferred(name)
+		}
+		if isGroupAdmin {
+			reg.ActivateDeferred("GroupSetHistory")
+		}
+	}
 }
 
 type nativeRunnerInit struct {
@@ -68,12 +88,20 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	muxEnv := append([]string(nil), a.muxEnv...)
 	onCommandPID := a.onCommandPID
 	inboxHandler := a.inboxHandler
+	isGroupMember := a.toolScopeGroupMember
+	isGroupAdmin := a.toolScopeGroupAdmin
+	isDispatchedWorker := a.toolScopeDispatchedWorker
 	registry := tools.DefaultRegistry()
 	for _, tool := range a.orchestrationTools {
-		registry.Register(tool)
+		registry.RegisterDeferred(tool)
 	}
 	mcpTransport := a.mcpHTTPTransport
 	a.mu.RUnlock()
+
+	if !isDispatchedWorker && envVarValue(muxEnv, "DODO_DISPATCH_ID") != "" {
+		isDispatchedWorker = true
+	}
+	activateScopedOrchestrationTools(registry, isGroupMember, isGroupAdmin, isDispatchedWorker)
 
 	na := cfg.NativeAgent
 	if mode != "" {
@@ -153,6 +181,9 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if err != nil {
 		return nativeRunnerInit{}, err
 	}
+	if !registry.IsDeferred("mcp_tool_search") && na.EffectiveMCPDeferredLoading() != "never" {
+		registry.ActivateDeferred("mcp_call")
+	}
 	if mcpTransport != nil {
 		sess.SetMCPHTTPTransport(mcpTransport)
 	}
@@ -178,6 +209,7 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 			sess:      sess,
 			ctrl:      a,
 			localHost: localHost,
+			registry:  registry,
 		},
 		cfgVersion: initVer,
 		providerID: provID,

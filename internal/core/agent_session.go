@@ -236,6 +236,9 @@ type AgentController struct {
 	onNewGroupSession         func(sessionID string)
 	onGroupCompact            func()
 	orchestrationTools        []tools.Tool
+	toolScopeGroupMember      bool
+	toolScopeGroupAdmin       bool
+	toolScopeDispatchedWorker bool
 	inboxHandler              func(ctx context.Context, req tools.InboxRequest) (string, error)
 	mcpHTTPTransport          http.RoundTripper
 	mcpStatuses               []tools.MCPServerStatus
@@ -285,13 +288,53 @@ func (a *AgentController) SetMCPHTTPTransport(rt http.RoundTripper) {
 	}
 }
 
+// ToolScope returns the controller's (isGroupMember, isGroupAdmin, isDispatchedWorker) scope flags.
+func (a *AgentController) ToolScope() (isGroupMember, isGroupAdmin, isDispatchedWorker bool) {
+	if a == nil {
+		return false, false, false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.toolScopeGroupMember, a.toolScopeGroupAdmin, a.toolScopeDispatchedWorker
+}
+
+// ConfigureToolScope configures which orchestration/group tool schemas are exposed
+// to the model for this agent pane. If a native runner is already active, newly
+// required deferred tools are promoted without unregistering existing tools.
+func (a *AgentController) ConfigureToolScope(isGroupMember, isGroupAdmin, isDispatchedWorker bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.toolScopeGroupMember = isGroupMember
+	a.toolScopeGroupAdmin = isGroupAdmin
+	a.toolScopeDispatchedWorker = isDispatchedWorker
+	var reg *tools.Registry
+	if nr, ok := a.runner.(*nativeRunner); ok && nr != nil {
+		reg = nr.registry
+	}
+	a.mu.Unlock()
+	activateScopedOrchestrationTools(reg, isGroupMember, isGroupAdmin, isDispatchedWorker)
+}
+
 // SetMuxHooks injects daemon/pane environment variables for child commands and
 // installs an event callback for mux wait/subscribe consumers.
 func (a *AgentController) SetMuxHooks(env []string, onEvent func(eventType, detail string)) {
 	a.mu.Lock()
 	a.muxEnv = append([]string(nil), env...)
 	a.onMuxEvent = onEvent
+	if envVarValue(env, "DODO_DISPATCH_ID") != "" {
+		a.toolScopeDispatchedWorker = true
+	}
+	var reg *tools.Registry
+	if nr, ok := a.runner.(*nativeRunner); ok && nr != nil {
+		reg = nr.registry
+	}
+	gm, ga, dw := a.toolScopeGroupMember, a.toolScopeGroupAdmin, a.toolScopeDispatchedWorker
 	a.mu.Unlock()
+	if dw {
+		activateScopedOrchestrationTools(reg, gm, ga, dw)
+	}
 }
 
 // SetCommandPIDHook registers a callback invoked with the PID of each direct
@@ -691,7 +734,16 @@ func (a *AgentController) installNativeRunner(ctx context.Context, init nativeRu
 			if needMCPReconcile {
 				mcpTask = a.prepareNativeMCPReconcileLocked(nr, a.cfg)
 			}
+			gm, ga, dw := a.toolScopeGroupMember, a.toolScopeGroupAdmin, a.toolScopeDispatchedWorker
+			if !dw && envVarValue(a.muxEnv, "DODO_DISPATCH_ID") != "" {
+				dw = true
+			}
+			var reg *tools.Registry
+			if nr != nil {
+				reg = nr.registry
+			}
 			a.mu.Unlock()
+			activateScopedOrchestrationTools(reg, gm, ga, dw)
 			if prev != nil && prev != nr {
 				prev.Close()
 			}

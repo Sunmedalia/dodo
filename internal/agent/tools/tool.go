@@ -471,9 +471,9 @@ func AllowedInMode(t Tool, mode string, allowSubagent bool) bool {
 	}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "plan":
-		return t.ReadOnly() || t.Name() == "update_plan" || t.Name() == "goal_update"
+		return t.ReadOnly() || t.Name() == "update_plan" || t.Name() == "goal_update" || t.Name() == "mcp_call"
 	case "ask", "review": // legacy "review" aliases to strictly read-only "ask"
-		return t.ReadOnly()
+		return t.ReadOnly() || t.Name() == "mcp_call"
 	default: // "auto", "bypass", legacy "code"
 		return true
 	}
