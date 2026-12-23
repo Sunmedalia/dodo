@@ -776,7 +776,7 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 	var targets []pendingDrainTarget
 	var requeue []*TerminalTab
 	for _, tab := range dirty {
-		if tab == nil || tab.Session == nil || !tab.Session.HasPendingOutput() {
+		if tab == nil {
 			continue
 		}
 		var ws *Workspace
@@ -803,7 +803,7 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 				break
 			}
 		}
-		if !found {
+		if !found || tab.Session == nil || !tab.Session.HasPendingOutput() {
 			continue
 		}
 		if uiAttached && m.isTabVisibleLocked(ws, p, tab) {
