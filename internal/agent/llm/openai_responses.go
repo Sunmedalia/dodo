@@ -68,16 +68,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 	if len(req.Tools) > 0 {
 		payload["tools"] = encodeOpenAIResponsesTools(req.Tools)
 	}
-	if supportsOpenAIPromptCacheWithConfig(p.baseURL, cfg) {
-		if req.SessionAffinity != "" {
-			payload["prompt_cache_key"] = req.SessionAffinity
-		}
-		if isOpenAI24hCacheModel(req.Model) {
-			if ret := resolveOpenAICacheRetention(req.CacheTTL, cfg.PromptCacheTTL); ret != "" {
-				payload["prompt_cache_retention"] = ret
-			}
-		}
-	}
+	applyOpenAIPromptCachePayload(payload, p.baseURL, cfg, req)
 	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
 	reasoningModel := isOpenAIReasoningModel(req.Model)
 	if modelInfo.SupportsThinking {

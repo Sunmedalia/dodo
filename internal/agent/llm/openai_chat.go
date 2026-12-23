@@ -80,6 +80,20 @@ func isOpenRouterAnthropic(baseURL, model string) bool {
 	return strings.HasPrefix(m, "anthropic/") || strings.Contains(m, "claude")
 }
 
+func applyOpenAIPromptCachePayload(payload map[string]any, baseURL string, cfg config.LLMProviderConfig, req StreamRequest) {
+	if !supportsOpenAIPromptCacheWithConfig(baseURL, cfg) {
+		return
+	}
+	if req.SessionAffinity != "" {
+		payload["prompt_cache_key"] = req.SessionAffinity
+	}
+	if isOpenAI24hCacheModel(req.Model) && (supportsOpenAIPromptCache(baseURL) || strings.TrimSpace(cfg.PromptCacheTTL) != "") {
+		if ret := resolveOpenAICacheRetention(req.CacheTTL, cfg.PromptCacheTTL); ret != "" {
+			payload["prompt_cache_retention"] = ret
+		}
+	}
+}
+
 func isOpenAI24hCacheModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if i := strings.LastIndex(m, "/"); i >= 0 {
@@ -151,12 +165,12 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	lowerBase := strings.ToLower(strings.TrimSpace(p.baseURL))
 	isDeepSeek := strings.Contains(lowerBase, "deepseek") || (strings.HasPrefix(shortModel, "deepseek") && !strings.Contains(lowerBase, "openrouter"))
 	keepReasoning := preserveReasoningHistory(lowerBase, lowerModel)
-	officialOpenAI := isOfficialOpenAIEndpoint(p.baseURL)
+	allowReasoning := !supportsOpenAIPromptCache(p.baseURL) && !openRouterAnthropic
 
 	encodeOpts := openAIChatEncodeOptions{
 		includeAllReasoning:          keepReasoning,
-		allowReasoningContent:        !officialOpenAI,
-		keepHistoricalToolReasoning:  !officialOpenAI,
+		allowReasoningContent:        allowReasoning,
+		keepHistoricalToolReasoning:  allowReasoning,
 		enableOpenRouterCacheControl: openRouterAnthropic,
 	}
 
@@ -179,16 +193,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	if len(req.Tools) > 0 {
 		payload["tools"] = encodeOpenAIChatTools(req.Tools)
 	}
-	if supportsOpenAIPromptCacheWithConfig(p.baseURL, cfg) {
-		if req.SessionAffinity != "" {
-			payload["prompt_cache_key"] = req.SessionAffinity
-		}
-		if isOpenAI24hCacheModel(req.Model) {
-			if ret := resolveOpenAICacheRetention(req.CacheTTL, cfg.PromptCacheTTL); ret != "" {
-				payload["prompt_cache_retention"] = ret
-			}
-		}
-	}
+	applyOpenAIPromptCachePayload(payload, p.baseURL, cfg, req)
 	if effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); effort != "" && effort != "off" && modelInfo.SupportsThinking {
 		switch {
 		case isDeepSeek:
