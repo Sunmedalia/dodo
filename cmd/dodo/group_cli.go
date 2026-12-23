@@ -571,11 +571,15 @@ func groupPrivilegeLabel(m group.Member) string {
 	return label
 }
 
-func groupAdminLabel(m group.Member) string {
+func groupMemberFlags(m group.Member) string {
+	var label string
 	if m.Admin {
-		return " [admin]"
+		label = " [admin]"
 	}
-	return ""
+	if m.SkipHistory {
+		return label + " history=off"
+	}
+	return label + " history=on"
 }
 
 func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
@@ -679,7 +683,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 			effLabel = "default"
 		}
 		fmt.Fprintf(env.Stdout, "Updated @%s (%s) model=%s effort=%s worktree=%s status=%s%s%s\n",
-			m.Alias, m.AgentID, modelLabel, effLabel, m.WorktreeMode, m.Status, groupPrivilegeLabel(*m), groupAdminLabel(*m))
+			m.Alias, m.AgentID, modelLabel, effLabel, m.WorktreeMode, m.Status, groupPrivilegeLabel(*m), groupMemberFlags(*m))
 	}
 	return 0, nil
 }
@@ -718,7 +722,7 @@ func groupCmdShow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	fmt.Fprintf(env.Stdout, "Members (%d):\n", len(resp.Members))
 	for _, m := range resp.Members {
-		fmt.Fprintf(env.Stdout, "  @%-16s %-10s %-8s %-10s %s%s%s\n", m.Alias, m.AgentID, m.Source, m.Status, m.PaneRef, groupPrivilegeLabel(m), groupAdminLabel(m))
+		fmt.Fprintf(env.Stdout, "  @%-16s %-10s %-8s %-10s %s%s%s\n", m.Alias, m.AgentID, m.Source, m.Status, m.PaneRef, groupPrivilegeLabel(m), groupMemberFlags(m))
 	}
 	if len(resp.Dispatches) > 0 {
 		fmt.Fprintf(env.Stdout, "Active dispatches (%d):\n", len(resp.Dispatches))
@@ -939,7 +943,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return printGroupJSON(env.Stdout, resp)
 	}
 	if resp.Member != nil {
-		fmt.Fprintf(env.Stdout, "Added @%s (%s, %s) pane=%s%s%s\n", resp.Member.Alias, resp.Member.AgentID, resp.Member.Source, resp.Member.PaneRef, groupPrivilegeLabel(*resp.Member), groupAdminLabel(*resp.Member))
+		fmt.Fprintf(env.Stdout, "Added @%s (%s, %s) pane=%s%s%s\n", resp.Member.Alias, resp.Member.AgentID, resp.Member.Source, resp.Member.PaneRef, groupPrivilegeLabel(*resp.Member), groupMemberFlags(*resp.Member))
 	}
 	return 0, nil
 }

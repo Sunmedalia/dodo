@@ -1467,6 +1467,13 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 	b.WriteString(refs)
 
 	b.WriteString("\nReply briefly unless detail is requested.\n")
+	if self.Admin {
+		if isNative {
+			b.WriteString("- As group admin you can set persistent member history access with GroupSetHistory(group, alias, enabled).\n")
+		} else {
+			fmt.Fprintf(&b, "- As group admin you can set persistent member history access: dodo group edit %s ALIAS --history on|off (choose on or off).\n", g.ID)
+		}
+	}
 	canPass := group.CanPassDispatch(pol, trigger)
 	if marked {
 		fmt.Fprintf(&b, "- Dodo captures your final answer. Never use tools, sockets, permission requests or database writes for delivery. Put BEGIN-%s alone first and END-%s alone last, with blank lines around the answer. No outer fence or delivery report.\n", disp.ID, disp.ID)

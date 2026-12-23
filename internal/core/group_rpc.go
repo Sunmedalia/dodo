@@ -175,7 +175,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	switch op {
 	case "group.presets", "group.create", "group.list", "group.archive", "group.unarchive",
 		"group.delete", "group.topic", "group.policy", "group.candidates",
-		"group.add_member", "group.update_member", "group.remove_member", "group.reopen_member", "group.wake", "group.hide",
+		"group.add_member", "group.remove_member", "group.reopen_member", "group.wake", "group.hide",
 		"group.summarize", "group.critique", "group.council", "group.goal", "group.continue",
 		"group.decision", "group.stop", "group.clear", "group.export":
 		_, operator, err := m.groupCaller(eng.Store(), req)
@@ -432,6 +432,21 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 		if req.Admin != nil {
 			adm := *req.Admin
 			upd.Admin = &adm
+		}
+		_, uid, operator, err := m.groupCallerInfo(eng.Store(), req)
+		if err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		if !operator {
+			historyOnly := group.UpdateMemberRequest{Group: req.Group, Member: req.Alias, SkipHistory: req.SkipHistory}
+			if upd != historyOnly || upd.SkipHistory == nil || req.CallerIsMCP {
+				return group.Response{}, invalidControl("only the operator may edit other member settings")
+			}
+			mem, err := m.setHistoryByAdmin(eng.Store(), uid, upd.Group, upd.Member, !*upd.SkipHistory)
+			if err != nil {
+				return group.Response{}, mapGroupErr(err)
+			}
+			return group.Response{OK: true, Member: &mem}, nil
 		}
 		mem, err := m.UpdateGroupMember(ctx, upd)
 		if err != nil {
@@ -1029,6 +1044,16 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 	default:
 		return group.Response{}, invalidControl(fmt.Sprintf("unknown group op %q", req.Op))
 	}
+}
+
+func (m *WorkspaceManager) setHistoryByAdmin(store *group.Store, uid, ref, alias string, enabled bool) (group.Member, error) {
+	mem, err := store.SetMemberHistoryByAdmin(ref, uid, alias, enabled)
+	if err != nil {
+		return group.Member{}, err
+	}
+	m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "updated", mem.AgentID)
+	mem.ID, mem.PaneUID, mem.WorkspaceUID = "", "", ""
+	return mem, nil
 }
 
 // DeleteGroup stops active dispatches, deletes the group, and publishes group.deleted.

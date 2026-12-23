@@ -504,3 +504,70 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 		t.Fatalf("expected unmarked hook_stop fallback to dispatch 0 peers, got %+v err=%v", rExt2, err)
 	}
 }
+
+func TestGroupAdminControlsHistoryOnly(t *testing.T) {
+	m, e, g := groupFixture(t)
+	setAdmin := func(value bool) {
+		t.Helper()
+		if _, err := e.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error { mem.Admin = value; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAdmin(true)
+	skip := true
+	req := group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: &skip}
+	resp, err := m.muxGroup(t.Context(), req)
+	if err != nil || resp.Member == nil || !resp.Member.SkipHistory || resp.Member.PaneUID != "" {
+		t.Fatalf("admin edit: %+v %v", resp, err)
+	}
+	read := group.Request{Op: "group.history", CallerPaneUID: "pn_bob", Group: g.ID}
+	if _, err := m.muxGroup(t.Context(), read); err == nil {
+		t.Fatal("history still accessible")
+	}
+	skip = false
+	other, err := e.Store().CreateGroup("other", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().AddMember(group.Member{GroupID: other.ID, Alias: "bob", AgentID: "bob", PaneUID: "pn_other"}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*group.Request){
+		func(r *group.Request) { r.Admin = &skip },
+		func(r *group.Request) { r.Restart = true },
+		func(r *group.Request) { r.NewAlias = "changed" },
+		func(r *group.Request) { r.PrivilegeMode = "full" },
+		func(r *group.Request) { r.CallerPaneUID = "pn_bob" },
+		func(r *group.Request) { r.Group = other.ID },
+	} {
+		bad := req
+		change(&bad)
+		if _, err := m.muxGroup(t.Context(), bad); err == nil {
+			t.Fatalf("accepted forbidden update: %+v", bad)
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"group": g.ID, "alias": "bob", "enabled": true})
+	call := func(uid string) bool {
+		t.Helper()
+		for _, tool := range m.groupTools(uid) {
+			if tool.Name() == "GroupSetHistory" {
+				return !tool.Execute(t.Context(), nil, raw).IsError
+			}
+		}
+		t.Fatal("missing GroupSetHistory")
+		return false
+	}
+	if call("pn_bob") || !call("pn_alice") {
+		t.Fatal("unexpected native tool permissions")
+	}
+	if _, err := m.muxGroup(t.Context(), read); err != nil {
+		t.Fatal(err)
+	}
+	setAdmin(false)
+	if call("pn_alice") {
+		t.Fatal("revoked admin retained permission")
+	}
+	if _, err := m.muxGroup(t.Context(), req); err == nil {
+		t.Fatal("revoked admin retained CLI permission")
+	}
+}

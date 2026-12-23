@@ -930,6 +930,34 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 	return m, nil
 }
 
+// SetMemberHistoryByAdmin checks the caller's current membership in the same
+// statement that changes the target. No other member fields can be updated.
+func (s *Store) SetMemberHistoryByAdmin(ref, callerUID, alias string, enabled bool) (Member, error) {
+	if strings.TrimSpace(callerUID) == "" {
+		return Member{}, ErrUnauthorized
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, err := s.getGroupLocked(nil, ref)
+	if err != nil {
+		return Member{}, err
+	}
+	if g.Archived {
+		return Member{}, ErrGroupArchived
+	}
+	mem, err := scanMember(s.db.QueryRow(`UPDATE group_members SET skip_history=?
+ WHERE group_id=? AND alias=? AND EXISTS (
+ SELECT 1 FROM group_members AS admin WHERE admin.group_id=? AND admin.pane_uid=? AND admin.is_admin=1
+ ) RETURNING `+memberSelectCols, !enabled, g.ID, NormalizeAlias(alias), g.ID, callerUID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Member{}, ErrUnauthorized
+	}
+	if err == nil {
+		s.bumpVersion()
+	}
+	return mem, err
+}
+
 // UpdateMember updates alias, role, source, pane binding, launch overrides, or last seen sequence.
 func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Member, error) {
 	s.mu.Lock()
