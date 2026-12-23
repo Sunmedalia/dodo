@@ -392,6 +392,9 @@ func ExtractUserPromptText(parts []llm.ContentPart) string {
 		if p.Type != "text" || strings.TrimSpace(p.Text) == "" {
 			continue
 		}
+		if isRuntimeStateUpdateText(p.Text) {
+			continue
+		}
 		if IsOmittedImagePlaceholder(p.Text) {
 			if fallback == "" {
 				fallback = p.Text

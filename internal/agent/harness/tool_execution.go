@@ -277,6 +277,7 @@ func (s *Session) executeToolBatch(ctx context.Context, turnID string, cfgSnap c
 		if len(out.Diffs) > 0 && !out.IsError {
 			edited = true
 			checks.changed(out.Diffs)
+			s.invalidateReferencedReadFingerprints(out.Diffs)
 		} else if checks.edited && !skipped[i] {
 			switch call.ToolName {
 			case "Bash", "Exec", "PowerShell":

@@ -117,12 +117,12 @@ type compactionPrefixContext struct {
 
 // Only the turn owner installs a summary. The worker never edits the branch.
 type pendingSummary struct {
-	leaf, model, summary string
-	info                 llm.ModelInfo
-	split, count         int
-	err                  error
-	cancel               context.CancelFunc
-	done                 chan struct{}
+	leaf, model, summary, focus string
+	info                        llm.ModelInfo
+	split, count                int
+	err                         error
+	cancel                      context.CancelFunc
+	done                        chan struct{}
 }
 
 func (p *pendingSummary) stop() {
@@ -188,6 +188,7 @@ func (s *Session) prepareSummaryWithPrefix(parent context.Context, provider llm.
 	ctx, cancel := context.WithCancel(parent)
 	split := boundedSummarySplit(history, min(effectiveInputBudget(info)/5, 24000))
 	sumProv, sumModel, sumInfo := s.selectSummaryTarget(provider, model, info)
+	combinedFocus := s.effectiveCompactionFocus("")
 	var usePrefix *compactionPrefixContext
 	if prefixCtx != nil && sumProv == provider && sumModel == model {
 		cp := *prefixCtx
@@ -195,12 +196,32 @@ func (s *Session) prepareSummaryWithPrefix(parent context.Context, provider llm.
 		cp.Tools = append([]llm.ToolSpec(nil), prefixCtx.Tools...)
 		usePrefix = &cp
 	}
-	p := &pendingSummary{leaf: store.LeafID(), model: model, info: info, split: split, count: len(history), cancel: cancel, done: make(chan struct{})}
+	p := &pendingSummary{leaf: store.LeafID(), model: model, focus: combinedFocus, info: info, split: split, count: len(history), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
-		p.summary, p.err = s.generateSummaryWithPrefix(ctx, sumProv, sumModel, sumInfo, history[:split], "", usePrefix)
+		p.summary, p.err = s.generateSummaryWithPrefix(ctx, sumProv, sumModel, sumInfo, history[:split], combinedFocus, usePrefix)
 	}()
 	return p
+}
+
+func (s *Session) effectiveCompactionFocus(callerFocus string) string {
+	s.mu.Lock()
+	sessFocus := s.compactionFocus
+	s.mu.Unlock()
+	return combineCompactionFocus(callerFocus, sessFocus)
+}
+
+func combineCompactionFocus(callerFocus, sessionFocus string) string {
+	a := strings.TrimSpace(callerFocus)
+	b := strings.TrimSpace(sessionFocus)
+	switch {
+	case a != "" && b != "":
+		return a + "\n\n" + b
+	case a != "":
+		return a
+	default:
+		return b
+	}
 }
 
 func (s *Session) generateSummary(ctx context.Context, provider llm.Provider, model string, modelInfo llm.ModelInfo, prefix []llm.Message, focus string) (string, error) {
@@ -344,6 +365,9 @@ func (s *Session) compactInternal(ctx context.Context, focus string, allowFallba
 	if !forceFull {
 		s.mu.Lock()
 		mode := s.mode
+		pinnedMode := s.pinnedSysMode
+		pinnedVerify := s.pinnedSysAutoVerify
+		staticExt := s.staticSystemExt
 		provCfg := s.providerCfg
 		modelInfo := s.modelInfo
 		pinnedCutoff := s.microCompactCutoff
@@ -353,12 +377,31 @@ func (s *Session) compactInternal(ctx context.Context, focus string, allowFallba
 		repoMap := s.repoMapCache
 		s.mu.Unlock()
 		if pmLoaded {
-			var toolSpecs []llm.ToolSpec
-			if modelInfo.SupportsTools {
-				toolSpecs = s.registry.StableSpecsShared(true)
+			if s.mcpMgr != nil {
+				s.mcpMgr.LockToolPrefix()
 			}
+			if pinnedMode == "" {
+				pinnedMode = normalizeModeOrDefault(mode)
+			}
+			if pinnedVerify == "" {
+				pinnedVerify = normalizeAutoVerifyOrDefault(cfgSnap.EffectiveAutoVerify())
+			}
+			if !cfgSnap.EffectiveEnableRepoMap() {
+				repoMap = ""
+			}
+			sysSections, toolSpecs, _ := buildPromptPrefix(
+				s,
+				pinnedMode,
+				pinnedVerify,
+				cfgSnap.Web.IsEnabled(),
+				modelInfo.SupportsTools,
+				RunOverlay{},
+				pm,
+				repoMap,
+				staticExt,
+			)
 			prefixCtx = &compactionPrefixContext{
-				SystemSections:     BuildSystemSectionsWithVerify(mode, cfgSnap.EffectiveAutoVerify(), s.host, pm, repoMap),
+				SystemSections:     sysSections,
 				Tools:              toolSpecs,
 				SessionAffinity:    s.Store().SessionID(),
 				CacheTTL:           cfgSnap.EffectivePromptCacheTTL(provCfg),
@@ -403,10 +446,11 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 	if forceFull {
 		tailBudget = 0
 	}
+	combinedFocus := s.effectiveCompactionFocus(focus)
 	splitIdx := boundedSummarySplit(msgs, tailBudget)
 	var sumText string
 	var err error
-	if prepared != nil && focus == "" && !forceFull && prepared.matches(store, model, modelInfo, len(msgs)) && tailFits(msgs[prepared.split:], tailBudget) {
+	if prepared != nil && strings.TrimSpace(focus) == "" && prepared.focus == combinedFocus && !forceFull && prepared.matches(store, model, modelInfo, len(msgs)) && tailFits(msgs[prepared.split:], tailBudget) {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -429,7 +473,7 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 		if !forceFull && prefixCtx != nil && sumProv == provider && sumModel == model {
 			usePrefix = prefixCtx
 		}
-		sumText, err = s.generateSummaryWithPrefix(ctx, sumProv, sumModel, sumInfo, msgs[:splitIdx], focus, usePrefix)
+		sumText, err = s.generateSummaryWithPrefix(ctx, sumProv, sumModel, sumInfo, msgs[:splitIdx], combinedFocus, usePrefix)
 	}
 	prefix, tail := msgs[:splitIdx], msgs[splitIdx:]
 	// Never fall back extractively or mutate the session tree if the turn/context was cancelled.
@@ -448,7 +492,7 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 			}
 			return "", errors.New("compaction returned empty summary")
 		}
-		sumText = BuildExtractiveFallbackSummary(prefix, focus)
+		sumText = BuildExtractiveFallbackSummary(prefix, combinedFocus)
 		usedFallback = true
 	}
 
@@ -478,6 +522,7 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 	s.mu.Lock()
 	s.microCompactCutoff = 0
 	s.calibration = promptCalibration{}
+	s.resetPinnedPrefixLocked(true)
 	s.resetLoadedSkillsLocked()
 	s.requestMetrics.CompactionTokensBefore += beforeEst
 	s.requestMetrics.CompactionTokensAfter += afterEst
@@ -509,8 +554,9 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 		tailNote = fmt.Sprintf(", kept %d recent msg(s)", len(clonedTail))
 	}
 	s.emit(Event{
-		Kind:       EventCompacted,
-		SystemKind: "compaction",
+		Kind:           EventCompacted,
+		FullCompaction: true,
+		SystemKind:     "compaction",
 		Text: fmt.Sprintf("Context compacted (%s → %s tokens%s%s)",
 			formatTokenCount(beforeEst), formatTokenCount(afterEst), tailNote, modeTag),
 	})
