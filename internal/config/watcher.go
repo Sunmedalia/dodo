@@ -30,6 +30,7 @@ type watcherFileStat struct {
 	exists  bool
 	size    int64
 	modNano int64
+	info    os.FileInfo
 }
 
 // ConfigWatcher monitors global config, its symlink target, the secrets sidecar,
@@ -303,8 +304,15 @@ func (w *ConfigWatcher) computeFingerprintLocked() string {
 			exists:  true,
 			size:    info.Size(),
 			modNano: info.ModTime().UnixNano(),
+			info:    info,
 		}
-		if prev, ok := w.fileStats[f]; ok && prev == st && time.Since(info.ModTime()) > 2*time.Second {
+		if prev, ok := w.fileStats[f]; ok &&
+			prev.exists &&
+			prev.size == st.size &&
+			prev.modNano == st.modNano &&
+			prev.info != nil &&
+			os.SameFile(prev.info, info) &&
+			time.Since(info.ModTime()) > 2*time.Second {
 			if prevHash, hok := w.fileHashes[f]; hok {
 				_, _ = h.Write(prevHash[:])
 				_, _ = h.Write([]byte{0})

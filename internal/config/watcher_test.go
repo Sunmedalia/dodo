@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -138,5 +139,52 @@ func TestWatcherFingerprintReusesCachedHashForUnmodifiedFiles(t *testing.T) {
 	w.mu.Unlock()
 	if fp3 == fp1 {
 		t.Fatal("expected modified file to change fingerprint immediately")
+	}
+
+	if runtime.GOOS != "windows" {
+		// Equal-length atomic replacement preserving mtime must invalidate cached hash via os.SameFile.
+		if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"dark"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(cfgPath, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		w.mu.Lock()
+		fpBefore := w.computeFingerprintLocked()
+		w.mu.Unlock()
+
+		tmp, err := os.CreateTemp(dir, ".dodo-watch-replace-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.WriteString(`{"theme":{"name":"blue"}}`); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := tmp.Chmod(0600); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(tmpName, oldTime, oldTime); err != nil {
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmpName, cfgPath); err != nil {
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		w.mu.Lock()
+		fpAfter := w.computeFingerprintLocked()
+		w.mu.Unlock()
+		if fpAfter == fpBefore {
+			t.Fatal("expected equal-length mtime-preserving atomic replace to invalidate ConfigWatcher hash cache")
+		}
 	}
 }
