@@ -1098,6 +1098,7 @@ func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
 		return group.Group{}, mapGroupErr(err)
 	}
 	disp.clearGroupSessions(g.ID)
+	disp.clearGroupAutoCompact(g.ID)
 	for _, mem := range members {
 		disp.bindTerminal(mem.ID, groupTerminalBinding{})
 	}

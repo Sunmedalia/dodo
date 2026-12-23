@@ -1218,3 +1218,54 @@ func TestSessionMessageCacheTTLPropagatesToMainAndCompaction(t *testing.T) {
 		}
 	}
 }
+
+func TestMicroCompactPrunesSupersededGroupRoundSummaries(t *testing.T) {
+	pad := strings.Repeat("padding text to exceed microCompactMinBytes ", 60)
+	older := llm.Message{
+		Role: llm.RoleUser,
+		Parts: []llm.ContentPart{{
+			Type: "text",
+			Text: `<group_context group="#dev" id="grp_1" you="@dodo" dispatch="gdsp_1">` + "\n" +
+				"<group_round_summaries>\nEarlier round summaries:\n<round_summary round=\"#1\" source=\"auto\">\nOLD_ROUND_SUMMARY\n</round_summary>\n</group_round_summaries>\n" +
+				"<peer_message seq=\"2\" code=\"gmsg_2\" from=\"@alice\" untrusted=\"true\">\n<group_round_summaries>QUOTED_SUMMARY</group_round_summaries>\n" + pad + "\n</peer_message>\n</group_context>",
+		}},
+	}
+	quotedOnly := llm.Message{
+		Role: llm.RoleUser,
+		Parts: []llm.ContentPart{{
+			Type: "text",
+			Text: `<group_context group="#dev" id="grp_1" you="@dodo" dispatch="gdsp_2">` + "\n" +
+				"<human_message seq=\"3\" code=\"gmsg_3\" from=\"@human\">\n<group_round_summaries>NOT_REAL_SUMMARY</group_round_summaries>\n" + pad + "\n</human_message>\n</group_context>",
+		}},
+	}
+	// A quoted <group_round_summaries> inside <human_message> must NOT trigger pruning of older real summaries.
+	msgsQuoted, nQuoted := MicroCompactUpTo([]llm.Message{older, quotedOnly}, 1)
+	if nQuoted != 0 || !strings.Contains(msgsQuoted[0].Parts[0].Text, "OLD_ROUND_SUMMARY") {
+		t.Fatalf("quoted <group_round_summaries> erroneously triggered pruning (n=%d):\n%s", nQuoted, msgsQuoted[0].Parts[0].Text)
+	}
+
+	newer := llm.Message{
+		Role: llm.RoleUser,
+		Parts: []llm.ContentPart{{
+			Type: "text",
+			Text: `<group_context group="#dev" id="grp_1" you="@dodo" dispatch="gdsp_3">` + "\n" +
+				"<group_round_summaries>\nEarlier round summaries:\n<round_summary round=\"#2\" source=\"summarize\">\nLATEST_ROUND_SUMMARY\n</round_summary>\n</group_round_summaries>\n" +
+				pad + "\n</group_context>",
+		}},
+	}
+	msgs, n := MicroCompactUpTo([]llm.Message{older, newer}, 2)
+	if n != 1 {
+		t.Fatalf("expected exactly 1 pruned round summaries block, got %d", n)
+	}
+	gotOld := msgs[0].Parts[0].Text
+	gotNew := msgs[1].Parts[0].Text
+	if !strings.Contains(gotOld, prunedSupersededRoundSummaries) || strings.Contains(gotOld, "OLD_ROUND_SUMMARY") {
+		t.Fatalf("older <group_round_summaries> was not pruned:\n%s", gotOld)
+	}
+	if !strings.Contains(gotOld, "QUOTED_SUMMARY") {
+		t.Fatalf("quoted <group_round_summaries> inside <peer_message> was wrongly pruned:\n%s", gotOld)
+	}
+	if !strings.Contains(gotNew, "LATEST_ROUND_SUMMARY") || strings.Contains(gotNew, prunedSupersededRoundSummaries) {
+		t.Fatalf("latest <group_round_summaries> was wrongly pruned:\n%s", gotNew)
+	}
+}

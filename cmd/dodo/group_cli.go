@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -84,6 +85,8 @@ func runGroupCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return groupCmdDecisions(globals, subArgs, env)
 	case "decision":
 		return groupCmdDecision(globals, subArgs, env)
+	case "summaries", "round-summaries":
+		return groupCmdSummaries(globals, subArgs, env)
 	case "history", "log", "messages":
 		return groupCmdHistory(globals, subArgs, env)
 	case "search", "find":
@@ -178,6 +181,7 @@ Commands:
   goal <group> @lead [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "<objective>"    Start a goal coordination round
   decisions <group>          List active pinned decisions (--round seq|code, --limit 20, --all)
   decision <group> "<text>"  Record a human decision without waking agents (--round seq|code, --supersede ref[,ref...])
+  summaries <group>          List persisted round summaries (--limit 10, --json)
   history <group>            Print messages (--since <seq>, --before <seq>, --limit 50)
   search <group> <query>     Search messages by text, @alias, or code (--limit 30, --json)
   continue <group>           Resume a paused round (--round seq|code, --hops 3)
@@ -199,6 +203,11 @@ Round policy flags for create and policy:
   --agent-pass on|off        Allow agents to thoughtfully pass / stay silent (default on)
   --report-back on|off       Wake delegating agent after child dispatches finish (default on)
   --max-report-back-waves N  Max report-back waves per round, 0-20 (default 3)
+  --auto-round-summary on|off    Auto-generate L1 rolling summaries on round settlement (default off)
+  --round-summary-keep-raw N     Recent rounds kept raw before injecting summaries, 1-20 (default 2)
+  --auto-compact on|off          Auto-compact idle spawned members at round boundaries (default off)
+  --compact-threshold F          Native context watermark ratio for auto-compact, 0.30-0.95 (default 0.70)
+  --compact-every-rounds N       Settled rounds between auto-compacts, 2-100 (default 8)
 
 Global Flags:
   --socket <path>            Explicit Dodo daemon Unix socket path
@@ -306,7 +315,14 @@ func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
 			return nil
 		})
 	}
-	for name, field := range map[string]**bool{"auto-mentions": &patch.AutoAgentMentions, "agent-broadcast": &patch.AllowAgentBroadcast, "agent-pass": &patch.AllowAgentPass, "report-back": &patch.ReportBackOnHandoff} {
+	for name, field := range map[string]**bool{
+		"auto-mentions":      &patch.AutoAgentMentions,
+		"agent-broadcast":    &patch.AllowAgentBroadcast,
+		"agent-pass":         &patch.AllowAgentPass,
+		"report-back":        &patch.ReportBackOnHandoff,
+		"auto-round-summary": &patch.AutoRoundSummary,
+		"auto-compact":       &patch.AutoCompactMembers,
+	} {
 		fs.Func(name, "on or off", func(raw string) error {
 			v, err := parseOnOffBool(raw)
 			if err == nil {
@@ -323,10 +339,35 @@ func bindRoundPolicy(fs *flag.FlagSet, patch *group.PolicyPatch) {
 		patch.MaxReportBackWaves = &n
 		return nil
 	})
+	fs.Func("round-summary-keep-raw", "integer 1..20", func(raw string) error {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 20 {
+			return errors.New("expected an integer between 1 and 20")
+		}
+		patch.RoundSummaryKeepRawRounds = &n
+		return nil
+	})
+	fs.Func("compact-threshold", "float 0.30..0.95", func(raw string) error {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < group.MinMemberCompactThreshold || v > group.MaxMemberCompactThreshold {
+			return fmt.Errorf("expected a float between %.2f and %.2f", group.MinMemberCompactThreshold, group.MaxMemberCompactThreshold)
+		}
+		patch.MemberCompactThreshold = &v
+		return nil
+	})
+	fs.Func("compact-every-rounds", "integer 2..100", func(raw string) error {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < group.MinMemberCompactRounds || n > group.MaxMemberCompactRounds {
+			return fmt.Errorf("expected an integer between %d and %d", group.MinMemberCompactRounds, group.MaxMemberCompactRounds)
+		}
+		patch.MemberCompactEveryRounds = &n
+		return nil
+	})
 }
 
 func printRoundPolicy(w io.Writer, p group.GroupPolicy) {
 	fmt.Fprintf(w, "Round: maxDispatches=%d maxParallel=%d deadline=%ds autoMentions=%v agentBroadcast=%v agentPass=%v reportBack=%v maxReportBackWaves=%d\n", p.MaxDispatchesPerRound, p.MaxParallelAgents, p.RoundTimeoutSec, p.AutoAgentMentions, p.AllowAgentBroadcast, p.AllowAgentPass, p.ReportBackOnHandoff, p.MaxReportBackWaves)
+	fmt.Fprintf(w, "Memory: autoRoundSummary=%v keepRawRounds=%d autoCompact=%v compactThreshold=%.2f compactEveryRounds=%d\n", p.AutoRoundSummary, p.RoundSummaryKeepRawRounds, p.AutoCompactMembers, p.MemberCompactThreshold, p.MemberCompactEveryRounds)
 }
 
 func validateGroupMode(mode string) error {
@@ -1608,6 +1649,41 @@ func groupCmdDecision(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		} else {
 			fmt.Fprintf(env.Stdout, "Recorded decision %s (#%d, round #%d)\n", resp.Message.Code, resp.Message.GroupSeq, resp.Message.RoundSeq)
 		}
+	}
+	return 0, nil
+}
+
+func groupCmdSummaries(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs, opts := newGroupFlagSet("summaries", g)
+	limit := fs.Int("limit", 10, "")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if len(pos) != 1 {
+		return 1, errors.New("usage: dodo group summaries <group> [--limit 10] [--json]")
+	}
+	if *limit < 0 {
+		return 1, errors.New("--limit must be non-negative")
+	}
+	resp, err := callGroupRPC(*opts, 0, group.Request{
+		Op:    "group.round_summaries",
+		Group: pos[0],
+		Limit: *limit,
+	})
+	if err != nil {
+		return 1, err
+	}
+	if opts.JSON {
+		return printGroupJSON(env.Stdout, resp)
+	}
+	if len(resp.RoundSummaries) == 0 {
+		fmt.Fprintln(env.Stdout, "No round summaries recorded yet.")
+		return 0, nil
+	}
+	for _, s := range resp.RoundSummaries {
+		ts := s.UpdatedAt.Local().Format("2006-01-02 15:04:05")
+		fmt.Fprintf(env.Stdout, "%s round #%d [%s]\n%s\n", ts, s.RoundSeq, s.Source, s.SummaryText)
 	}
 	return 0, nil
 }

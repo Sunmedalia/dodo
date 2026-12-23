@@ -624,3 +624,115 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 		t.Fatalf("repeatable --supersede text output unexpected: code=%d err=%v out=%q", code, err, out.String())
 	}
 }
+
+func TestGroupCLIMemoryPolicy(t *testing.T) {
+	t.Setenv("DODO_PANE_UID", "")
+	t.Setenv("DODO_PANE_REF", "")
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	sock := daemon.DaemonEndpoint(dir, cfg, "memcli")
+	m := core.NewWorkspaceManager(core.ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
+	defer m.Close()
+	srv, err := daemon.NewServer("memcli", sock, filepath.Join(dir, "meta.json"), cfg, "test", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetControlHandler(m.HandleControlRPC)
+	srv.Start(0)
+
+	e, err := m.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.Store().CreateGroup("mem", "", 1, group.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{
+		"policy", g.Name,
+		"--auto-round-summary", "on",
+		"--round-summary-keep-raw", "4",
+		"--auto-compact", "on",
+		"--compact-threshold", "0.75",
+		"--compact-every-rounds", "6",
+	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("policy memory flags failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	wantLine := "Memory: autoRoundSummary=true keepRawRounds=4 autoCompact=true compactThreshold=0.75 compactEveryRounds=6"
+	if !strings.Contains(out.String(), wantLine) {
+		t.Fatalf("expected %q in policy output, got %q", wantLine, out.String())
+	}
+
+	// JSON output reflects updated fields.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"policy", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("policy --json failed: code=%d err=%v", code, err)
+	}
+	var polResp group.Response
+	if err := json.Unmarshal(out.Bytes(), &polResp); err != nil || polResp.Group == nil {
+		t.Fatalf("unmarshal policy resp: %v out=%s", err, out.String())
+	}
+	p := polResp.Group.Policy
+	if !p.AutoRoundSummary || p.RoundSummaryKeepRawRounds != 4 || !p.AutoCompactMembers || p.MemberCompactThreshold != 0.75 || p.MemberCompactEveryRounds != 6 {
+		t.Fatalf("unexpected persisted policy: %+v", p)
+	}
+
+	// Out-of-range validation errors.
+	for _, badArgs := range [][]string{
+		{"--round-summary-keep-raw", "0"},
+		{"--round-summary-keep-raw", "25"},
+		{"--compact-threshold", "0.1"},
+		{"--compact-threshold", "1.2"},
+		{"--compact-threshold", "NaN"},
+		{"--compact-every-rounds", "1"},
+		{"--compact-every-rounds", "150"},
+	} {
+		fs, _ := newGroupFlagSet("policy", muxGlobalOpts{})
+		bindRoundPolicy(fs, &group.PolicyPatch{})
+		if err := fs.Parse(badArgs); err == nil {
+			t.Fatalf("expected validation error for %v", badArgs)
+		}
+	}
+
+	// Summaries: empty text, populated text, and --json.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "No round summaries recorded yet.") {
+		t.Fatalf("empty summaries unexpected: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	if err := e.Store().UpsertRoundSummary(g.ID, group.StoredRoundSummary{
+		RoundSeq:    1,
+		Source:      "summarize",
+		SummaryText: "Consensus: ship WAL ledger.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name, "--limit", "5"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "round #1 [summarize]") || !strings.Contains(out.String(), "Consensus: ship WAL ledger.") {
+		t.Fatalf("populated summaries text unexpected: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"summaries", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("summaries --json failed: code=%d err=%v", code, err)
+	}
+	var sumResp group.Response
+	if err := json.Unmarshal(out.Bytes(), &sumResp); err != nil || len(sumResp.RoundSummaries) != 1 || sumResp.RoundSummaries[0].RoundSeq != 1 {
+		t.Fatalf("unexpected summaries JSON: err=%v resp=%+v out=%s", err, sumResp, out.String())
+	}
+
+	// Negative limit rejected.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name, "--limit", "-1"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err == nil || code == 0 {
+		t.Fatalf("expected error for negative --limit, got code=%d err=%v", code, err)
+	}
+}

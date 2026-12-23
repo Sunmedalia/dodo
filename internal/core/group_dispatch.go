@@ -403,6 +403,11 @@ func (d *groupDispatcher) clearGroupSessions(groupID string) {
 			delete(d.sessions, id)
 		}
 	}
+	d.mu.Unlock()
+}
+
+func (d *groupDispatcher) clearGroupAutoCompact(groupID string) {
+	d.mu.Lock()
 	for id, st := range d.autoCompact {
 		if st.groupID == groupID {
 			delete(d.autoCompact, id)

@@ -730,11 +730,22 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	}
 	disp.mu.Unlock()
 
+	disp.recordSettledSession(g.ID, mem.ID, pane.UID, "s-admin", "d-admin")
 	disp.clearGroupSessions(g.ID)
+	if _, ok := disp.sessionDigest(mem.ID, pane.UID); ok {
+		t.Fatal("expected clearGroupSessions to clear sessionDigest")
+	}
+	disp.mu.Lock()
+	if len(disp.autoCompact) == 0 {
+		disp.mu.Unlock()
+		t.Fatal("expected clearGroupSessions (e.g. admin toggle) to preserve autoCompact state")
+	}
+	disp.mu.Unlock()
+	disp.clearGroupAutoCompact(g.ID)
 	disp.mu.Lock()
 	if len(disp.autoCompact) != 0 {
 		disp.mu.Unlock()
-		t.Fatalf("expected clearGroupSessions to clear autoCompact, got %+v", disp.autoCompact)
+		t.Fatalf("expected clearGroupAutoCompact to clear autoCompact, got %+v", disp.autoCompact)
 	}
 	disp.autoCompact[mem.ID] = &memberAutoCompactState{groupID: g.ID, paneUID: pane.UID, roundsSinceCompact: 3}
 	disp.mu.Unlock()
