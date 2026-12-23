@@ -51,7 +51,7 @@ func TestGroupLiveCardsAndScrollAnchorStability(t *testing.T) {
 		"Needs approval",
 		"Approve Bash command",
 		"Waiting in queue",
-		"Click to open @codex",
+		"Click to open @" + res.Dispatches[2].MemberAlias,
 	} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("missing %q in live cards render:\n%s", want, txt)

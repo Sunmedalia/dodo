@@ -379,6 +379,7 @@ type Member struct {
 	PrivilegeMode    string    `json:"privilegeMode,omitempty"`
 	ReasoningEffort  string    `json:"reasoningEffort,omitempty"`
 	Admin            bool      `json:"admin,omitempty"`
+	SkipHistory      bool      `json:"skipHistory,omitempty"`
 	LastSeenSeq      int64     `json:"lastSeenSeq"`
 	JoinedAt         time.Time `json:"joinedAt"`
 
@@ -478,6 +479,7 @@ type AddMemberRequest struct {
 	ProviderOverride string `json:"providerOverride,omitempty"`
 	ModelOverride    string `json:"modelOverride,omitempty"`
 	Admin            bool   `json:"admin,omitempty"`
+	SkipHistory      bool   `json:"skipHistory,omitempty"`
 	AutoSuffixAlias  bool   `json:"autoSuffixAlias,omitempty"`
 }
 
@@ -685,6 +687,7 @@ type Request struct {
 	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
 	ClearEffort      bool         `json:"clearEffort,omitempty"`
 	Admin            *bool        `json:"admin,omitempty"`
+	SkipHistory      *bool        `json:"skipHistory,omitempty"`
 	Restart          bool         `json:"restart,omitempty"`
 	AutoSuffixAlias  bool         `json:"autoSuffixAlias,omitempty"`
 	ClosePane        bool         `json:"closePane,omitempty"`

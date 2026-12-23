@@ -162,8 +162,8 @@ Commands:
   topic <group> "<topic>"    Update a group's topic
   policy <group>             Update routing & Loop Guard (--max-hops, --agent-mentions, --require-mention, --mode, --timeout)
   candidates [--group <g>]   Discover running agent panes, built-in dodo, and installed CLIs
-  add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--admin] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
-  edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--admin on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
+  add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--admin] [--history on|off] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
+  edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--admin on|off] [--history on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
   remove <group> <alias>     Remove member (--close-pane for spawned members)
   wake <group> [@alias...]   Wake offline group members (--visible to open tabs)
   hide <group> [@alias...]   Hide visible member panes in background
@@ -582,6 +582,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	fs, opts := newGroupFlagSet("edit", g)
 	newAlias := fs.String("as", "", "")
 	role := fs.String("role", "", "")
+	history := fs.String("history", "on", "send chat history (on|off)")
 	admin := fs.String("admin", "", "on|off")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -593,7 +594,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 		return 1, err
 	}
 	if len(pos) < 2 {
-		return 1, errors.New("usage: dodo group edit <group> <alias> [--as <new>] [--role <text>] [--admin on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart]")
+		return 1, errors.New("usage: dodo group edit <group> <alias> [--as <new>] [--role <text>] [--admin on|off] [--history on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart]")
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
@@ -604,6 +605,14 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 		Alias:    pos[1],
 		NewAlias: strings.TrimSpace(*newAlias),
 		Restart:  *restart,
+	}
+	if visited["history"] {
+		enabled, err := parseOnOffBool(*history)
+		if err != nil {
+			return 1, err
+		}
+		skip := !enabled
+		req.SkipHistory = &skip
 	}
 	if visited["admin"] {
 		v, err := parseOnOffBool(*admin)
@@ -867,6 +876,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	pane := fs.String("pane", "", "")
 	alias := fs.String("as", "", "")
 	role := fs.String("role", "", "")
+	history := fs.String("history", "on", "send chat history (on|off)")
 	admin := fs.Bool("admin", false, "grant group admin (direct task dispatch & @all)")
 	worktree := fs.String("worktree", group.WorktreeShared, "")
 	model := fs.String("model", "", "")
@@ -878,7 +888,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if len(pos) == 0 || (*agentID == "" && *pane == "") {
-		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--admin] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]")
+		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--admin] [--history on|off] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]")
 	}
 	var provOverride string
 	modelOverride := strings.TrimSpace(*model)
@@ -894,6 +904,11 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if strings.TrimSpace(*pane) != "" {
 		source = group.SourceAttached
 	}
+	enabled, err := parseOnOffBool(*history)
+	if err != nil {
+		return 1, err
+	}
+	skip := !enabled
 	var adminPtr *bool
 	if *admin {
 		v := true
@@ -907,6 +922,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Alias:            *alias,
 		Role:             *role,
 		Admin:            adminPtr,
+		SkipHistory:      &skip,
 		Source:           source,
 		WorktreeMode:     *worktree,
 		ManagedHidden:    &hidden,

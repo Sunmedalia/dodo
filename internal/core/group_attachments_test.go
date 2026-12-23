@@ -348,6 +348,14 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 	if !strings.Contains(env, "1: package main") || !strings.Contains(env, "3: func hello() {}") {
 		t.Fatalf("expected referenced file snippet in envelope:\n%s", env)
 	}
+	alice.SkipHistory = true
+	task := trig.Message
+	task.SenderType = group.SenderAgent
+	task.SenderAlias = "pi"
+	limited := m.groups.dispatcher.buildContextEnvelope(g, members, alice, task, trig.Dispatches[0], false)
+	if strings.Contains(limited, "PHASE1_SHARED_DECISION") || strings.Contains(limited, "kickoff discussion") || strings.Contains(limited, "Discussion context:") || !strings.Contains(limited, task.Body) {
+		t.Fatalf("expected only the current handoff without group history: %s", limited)
+	}
 	if len(env) > g.Policy.ContextMaxBytes+1024 {
 		t.Fatalf("envelope grew unexpectedly large (%d bytes) for ContextMaxBytes=%d:\n%s", len(env), g.Policy.ContextMaxBytes, env)
 	}

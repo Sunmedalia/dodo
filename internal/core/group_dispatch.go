@@ -1313,7 +1313,10 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 			b.WriteString(staticBlock)
 		}
 	}
-	pinned := d.renderPinnedDecisions(g, trigger, pol)
+	var pinned pinnedDecisionsResult
+	if !self.SkipHistory {
+		pinned = d.renderPinnedDecisions(g, trigger, pol)
+	}
 	if pinned.block != "" {
 		block := pinned.block
 		if anonCritique {
@@ -1351,7 +1354,9 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 		b.WriteString("</group_goal>\n")
 	}
 	var msgs []group.Message
-	if trigger.Intent == group.IntentCritique {
+	if self.SkipHistory {
+		b.WriteString("Group history is disabled. Use the current task only.\n")
+	} else if trigger.Intent == group.IntentCritique {
 		r, err := d.engine.Store().Round(g.ID, trigger.Code)
 		if err != nil {
 			return "", "", ""
@@ -1404,7 +1409,7 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 	if pol.DispatchMode == group.DispatchModeIndependent && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique {
 		b.WriteString("Review independently. Do not consult peers or delegate.\n")
 	}
-	if pol.DispatchMode == group.DispatchModeSequential && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique {
+	if !self.SkipHistory && pol.DispatchMode == group.DispatchModeSequential && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique {
 		if group.CanPassDispatch(pol, trigger) {
 			b.WriteString("Build on earlier replies. Add new evidence or a specific disagreement. Avoid repeating consensus. If earlier replies already satisfy the request or only one reply was requested, pass instead of replying.\n")
 		} else {
@@ -1426,7 +1431,7 @@ func (d *groupDispatcher) buildContextEnvelopeWithDigest(g group.Group, members 
 			b.WriteString(block)
 		}
 	}
-	if !anonCritique && pol.DispatchMode != group.DispatchModeIndependent && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique {
+	if !self.SkipHistory && !anonCritique && pol.DispatchMode != group.DispatchModeIndependent && trigger.Intent != "summary" && trigger.Intent != group.IntentCritique {
 		if sibs, serr := d.engine.Store().DispatchesForTrigger(g.ID, trigger.Code); serr == nil {
 			var passed []string
 			for _, sib := range sibs {

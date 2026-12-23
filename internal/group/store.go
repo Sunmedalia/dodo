@@ -18,7 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 9
+const schemaVersion = 10
 
 func sqliteDSN(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     reasoning_effort  TEXT NOT NULL DEFAULT '',
     privilege_mode    TEXT NOT NULL DEFAULT '',
     is_admin          INTEGER NOT NULL DEFAULT 0,
+    skip_history      INTEGER NOT NULL DEFAULT 0,
     last_seen_seq     INTEGER NOT NULL DEFAULT 0,
     joined_at         INTEGER NOT NULL,
     UNIQUE(group_id, alias)
@@ -368,6 +369,16 @@ PRAGMA user_version=2;`)
 		_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_group_dispatches_trigger_code ON group_dispatches(group_id, trigger_msg_code);
 		CREATE INDEX IF NOT EXISTS idx_group_dispatches_pane_status ON group_dispatches(pane_uid, status);
 		PRAGMA user_version=9;`)
+	}
+	if err == nil && ver < 10 {
+		var exists bool
+		err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_members') WHERE name='skip_history')`).Scan(&exists)
+		if err == nil && !exists {
+			_, err = db.Exec(`ALTER TABLE group_members ADD COLUMN skip_history INTEGER NOT NULL DEFAULT 0`)
+		}
+		if err == nil {
+			_, err = db.Exec(`PRAGMA user_version=10`)
+		}
 	}
 	if err == nil {
 		_, err = db.Exec("COMMIT")
@@ -717,7 +728,7 @@ func (s *Store) DeleteGroup(ref string) (Group, error) {
 
 const memberSelectCols = `id, group_id, alias, agent_id, display_name, role, source,
 	pane_uid, workspace_uid, worktree_mode, managed_hidden,
-	provider_override, model_override, reasoning_effort, privilege_mode, is_admin, last_seen_seq, joined_at`
+	provider_override, model_override, reasoning_effort, privilege_mode, is_admin, skip_history, last_seen_seq, joined_at`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -726,7 +737,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	if err := row.Scan(
 		&m.ID, &m.GroupID, &m.Alias, &m.AgentID, &m.DisplayName, &m.Role, &m.Source,
 		&m.PaneUID, &m.WorkspaceUID, &m.WorktreeMode, &hiddenInt,
-		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.PrivilegeMode, &adminInt, &m.LastSeenSeq, &joinedMs,
+		&m.ProviderOverride, &m.ModelOverride, &m.ReasoningEffort, &m.PrivilegeMode, &adminInt, &m.SkipHistory, &m.LastSeenSeq, &joinedMs,
 	); err != nil {
 		return Member{}, err
 	}
@@ -901,10 +912,10 @@ func (s *Store) AddMember(m Member, autoSuffix bool) (Member, error) {
 		adminInt = 1
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO group_members (`+memberSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.GroupID, m.Alias, m.AgentID, m.DisplayName, m.Role, m.Source,
 		m.PaneUID, m.WorkspaceUID, m.WorktreeMode, hiddenInt,
-		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, adminInt, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
+		m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, adminInt, m.SkipHistory, m.LastSeenSeq, m.JoinedAt.UnixMilli(),
 	); err != nil {
 		return Member{}, err
 	}
@@ -957,10 +968,10 @@ func (s *Store) UpdateMember(groupRef, alias string, fn func(*Member) error) (Me
 	if _, err := s.db.Exec(
 		`UPDATE group_members
 		 SET alias = ?, display_name = ?, role = ?, source = ?, pane_uid = ?, workspace_uid = ?,
-		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, privilege_mode = ?, is_admin = ?, last_seen_seq = ?
+		     worktree_mode = ?, managed_hidden = ?, provider_override = ?, model_override = ?, reasoning_effort = ?, privilege_mode = ?, is_admin = ?, skip_history = ?, last_seen_seq = ?
 		 WHERE id = ?`,
 		m.Alias, m.DisplayName, m.Role, m.Source, m.PaneUID, m.WorkspaceUID,
-		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, adminInt, m.LastSeenSeq, m.ID,
+		m.WorktreeMode, hiddenInt, m.ProviderOverride, m.ModelOverride, m.ReasoningEffort, m.PrivilegeMode, adminInt, m.SkipHistory, m.LastSeenSeq, m.ID,
 	); err != nil {
 		if m.Alias != oldAlias && strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return Member{}, fmt.Errorf("%w: @%s", ErrAliasTaken, m.Alias)

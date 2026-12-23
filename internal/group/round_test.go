@@ -1713,3 +1713,34 @@ func TestStoreReadDBConcurrentWithWrites(t *testing.T) {
 		t.Fatalf("Close failed: %v", err)
 	}
 }
+
+func TestMemberHistoryMigration(t *testing.T) {
+	for _, startVer := range []int{8, 9} {
+		t.Run(fmt.Sprintf("from_v%d", startVer), func(t *testing.T) {
+			e, g := discussion(t, DefaultPolicy())
+			path := e.store.Path()
+			if _, err := e.store.db.Exec(fmt.Sprintf(`ALTER TABLE group_members DROP COLUMN skip_history; PRAGMA user_version=%d`, startVer)); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var ver int
+			if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil {
+				t.Fatal(err)
+			}
+			if ver != schemaVersion {
+				t.Fatalf("expected schema version %d, got %d", schemaVersion, ver)
+			}
+			members, err := s.ListMembers(g.ID)
+			if err != nil || len(members) != 2 || members[0].SkipHistory || members[1].SkipHistory {
+				t.Fatalf("legacy members must retain history: %+v err=%v", members, err)
+			}
+		})
+	}
+}

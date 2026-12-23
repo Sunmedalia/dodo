@@ -388,8 +388,8 @@ func TestGroupAddFields(t *testing.T) {
 		}
 	}
 	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", Kind: "running_pane"})
-	if len(a.formModal.Fields) != 3 || a.formModal.Fields[2].Key != "admin" {
-		t.Fatal("attached pane should keep its launch settings and only add admin toggle")
+	if len(a.formModal.Fields) != 4 || a.formModal.Fields[2].Key != "history" || a.formModal.Fields[3].Key != "admin" {
+		t.Fatal("attached pane should keep its launch settings and add history and admin toggles")
 	}
 }
 

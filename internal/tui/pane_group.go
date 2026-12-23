@@ -1681,34 +1681,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			save()
 		}
 	case "/clear":
-		id := v.groupID
-		a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
-			post := a.groupModalPost()
-			a.spawnBG(func(ctx context.Context) {
-				resetCount, err := a.mgr.ClearGroup(ctx, id)
-				post(func() {
-					if err != nil {
-						a.Toast(err.Error())
-						return
-					}
-					v.roundRef = ""
-					v.historyFromSeq = 0
-					v.hasMoreHistory = false
-					v.lastEarliestSeq = 0
-					v.lastFirstCode = ""
-					v.anchorCode = ""
-					v.forceAnchor = false
-					v.scrollLines = 0
-					v.rendered = nil
-					v.cacheValid = false
-					if resetCount > 0 {
-						a.Toast(fmt.Sprintf("Cleared group history · reset %d member(s)", resetCount))
-					} else {
-						a.Toast("Cleared group history")
-					}
-				})
-			})
-		})
+		a.confirmClearGroup(v.groupID)
 	case "/help":
 		a.openGroupHelpModal(p, v)
 	default:
@@ -1993,4 +1966,39 @@ func parseCouncilSlashArgs(groupID, arg string) (core.CouncilRequest, error) {
 		return core.CouncilRequest{}, fmt.Errorf("Usage: /council @a @b --chair @c <prompt>")
 	}
 	return req, nil
+}
+
+func (a *App) confirmClearGroup(id string) {
+	a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
+		post := a.groupModalPost()
+		a.spawnBG(func(ctx context.Context) {
+			resetCount, err := a.mgr.ClearGroup(ctx, id)
+			post(func() {
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				for _, v := range a.groupViews {
+					if v == nil || v.groupID != id {
+						continue
+					}
+					v.roundRef = ""
+					v.historyFromSeq = 0
+					v.hasMoreHistory = false
+					v.lastEarliestSeq = 0
+					v.lastFirstCode = ""
+					v.anchorCode = ""
+					v.forceAnchor = false
+					v.scrollLines = 0
+					v.rendered = nil
+					v.cacheValid = false
+				}
+				if resetCount > 0 {
+					a.Toast(fmt.Sprintf("Cleared group history · reset %d member(s)", resetCount))
+				} else {
+					a.Toast("Cleared group history")
+				}
+			})
+		})
+	})
 }

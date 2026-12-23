@@ -205,6 +205,9 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			joined := false
 			for _, mem := range memberships {
 				if mem.GroupID == g.ID {
+					if mem.SkipHistory && op != "group.show" {
+						return group.Response{}, invalidControl("group history is disabled for this member")
+					}
 					joined = true
 					break
 				}
@@ -375,6 +378,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			ReasoningEffort:  req.ReasoningEffort,
 			PrivilegeMode:    req.PrivilegeMode,
 			Admin:            req.Admin != nil && *req.Admin,
+			SkipHistory:      req.SkipHistory != nil && *req.SkipHistory,
 			AutoSuffixAlias:  req.AutoSuffixAlias,
 		})
 		if err != nil {
@@ -424,6 +428,7 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 			wt := req.WorktreeMode
 			upd.WorktreeMode = &wt
 		}
+		upd.SkipHistory = req.SkipHistory
 		if req.Admin != nil {
 			adm := *req.Admin
 			upd.Admin = &adm
@@ -1028,26 +1033,40 @@ func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (gro
 
 // DeleteGroup stops active dispatches, deletes the group, and publishes group.deleted.
 func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
-	eng, err := m.GroupEngine()
+	eng, disp, err := m.groupEngine()
 	if err != nil {
 		return group.Group{}, err
 	}
 	if _, err := m.StopGroupDispatches(ref, ""); err != nil {
 		return group.Group{}, mapGroupErr(err)
 	}
+	members, err := eng.Store().ListMembers(ref)
+	if err != nil {
+		return group.Group{}, mapGroupErr(err)
+	}
 	g, err := eng.Store().DeleteGroup(ref)
 	if err != nil {
 		return group.Group{}, mapGroupErr(err)
 	}
+	disp.clearGroupSessions(g.ID)
+	for _, mem := range members {
+		disp.bindTerminal(mem.ID, groupTerminalBinding{})
+	}
 	m.mu.Lock()
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
-			if p != nil && p.OwnerGroupID == g.ID {
-				p.OwnerGroupID = ""
+			if p == nil || p.OwnerGroupID != g.ID {
+				continue
 			}
+			// Keep the workspace usable even if its only remaining pane belongs to this group.
+			if len(ws.Panes) == 1 {
+				m.newWorkspaceTabLocked(ws, PaneTerminal)
+			}
+			_ = m.closePaneLocked(ws, p.ID)
 		}
 	}
 	m.mu.Unlock()
+	m.emitChange()
 	m.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
 	return g, nil
 }

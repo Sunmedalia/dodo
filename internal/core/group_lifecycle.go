@@ -301,6 +301,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 			if req.Role != nil {
 				target.Role = newRole
 			}
+			if req.SkipHistory != nil {
+				target.SkipHistory = *req.SkipHistory
+			}
 			if req.Admin != nil {
 				target.Admin = newAdmin
 			}
@@ -415,6 +418,9 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		if req.Role != nil {
 			target.Role = newRole
+		}
+		if req.SkipHistory != nil {
+			target.SkipHistory = *req.SkipHistory
 		}
 		if req.Admin != nil {
 			target.Admin = newAdmin

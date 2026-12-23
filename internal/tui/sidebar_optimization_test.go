@@ -427,7 +427,7 @@ func TestSidebarAgentsPrioritySortAndGroupsContextMenu(t *testing.T) {
 	for i, it := range a.modal.Items {
 		labels[it.Label] = i
 	}
-	for _, want := range []string{"Open group", "Manage members…", "Edit topic…", "Group policy…", "Archive group…", "Delete group…"} {
+	for _, want := range []string{"Open group", "Manage members…", "Edit topic…", "Group policy…", "Archive group…", "Clear chat history…", "Delete group…"} {
 		if _, ok := labels[want]; !ok {
 			t.Fatalf("group context menu missing %q: %+v", want, a.modal.Items)
 		}

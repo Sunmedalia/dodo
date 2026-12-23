@@ -92,6 +92,9 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 		joined := false
 		for _, mem := range members {
 			if mem.GroupID == g.ID {
+				if mem.SkipHistory && t.name == "GroupRead" {
+					return fail("group history is disabled for this member")
+				}
 				joined = true
 				break
 			}

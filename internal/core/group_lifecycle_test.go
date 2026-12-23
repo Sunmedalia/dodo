@@ -445,3 +445,48 @@ func TestStoreUpdateMemberPersistsSourceAndArchivedRejectsMembers(t *testing.T) 
 		t.Fatalf("expected ErrGroupArchived from Store.UpdateMember, got %v", err)
 	}
 }
+
+func TestGroupHistoryPerMember(t *testing.T) {
+	m, _, g := groupFixture(t)
+	for _, skip := range []bool{true, false} {
+		_, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: "bob", SkipHistory: &skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, alias := range []string{"alice", "bob"} {
+			uid := "pn_" + alias
+			deny := alias == "bob" && skip
+			_, err = m.muxGroup(t.Context(), group.Request{Op: "group.history", Group: g.ID, CallerPaneUID: uid, CallerIsMCP: true})
+			if (err != nil) != deny {
+				t.Fatalf("%s history deny=%v err=%v", alias, deny, err)
+			}
+			tool := groupTool{mgr: m, name: "GroupRead", uid: uid}
+			out := tool.Execute(t.Context(), nil, []byte(`{"group":"`+g.ID+`"}`))
+			if out.IsError != deny {
+				t.Fatalf("%s GroupRead deny=%v output=%s", alias, deny, out.Text)
+			}
+		}
+	}
+}
+
+func TestDeleteGroupClosesOwnedPanesOnly(t *testing.T) {
+	m, e, g := groupFixture(t)
+	m.mu.Lock()
+	ws := m.activeWorkspaceLocked()
+	attached := m.newWorkspaceTabLocked(ws, PaneTerminal)
+	owned := m.newWorkspaceTabLocked(ws, PaneTerminal)
+	hidden := m.newPaneWithOptsLocked(ws, ws.WorkspaceTab, PaneTerminal, terminalSpawnOpts{})
+	hidden.OwnerGroupID = g.ID
+	ws.WorkspaceTab.Hidden = append(ws.WorkspaceTab.Hidden, &HiddenPane{PaneID: hidden.ID, GroupManaged: true})
+	owned.OwnerGroupID = g.ID
+	m.mu.Unlock()
+	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "attached", AgentID: "pi", PaneUID: attached.UID, Source: group.SourceAttached}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DeleteGroup(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m.WorkerPaneID(hidden.UID) != 0 || m.WorkerPaneID(owned.UID) != 0 || m.WorkerPaneID(attached.UID) == 0 {
+		t.Fatal("expected only the attached pane to survive")
+	}
+}
