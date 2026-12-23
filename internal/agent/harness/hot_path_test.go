@@ -153,10 +153,10 @@ func TestPromptPrefixCacheHitAndInvalidation(t *testing.T) {
 
 type extraCacheTestTool struct{}
 
-func (extraCacheTestTool) Name() string        { return "cache_probe_extra" }
-func (extraCacheTestTool) Description() string { return "extra probe tool" }
-func (extraCacheTestTool) Kind() string        { return "read" }
-func (extraCacheTestTool) ReadOnly() bool      { return true }
+func (extraCacheTestTool) Name() string            { return "cache_probe_extra" }
+func (extraCacheTestTool) Description() string     { return "extra probe tool" }
+func (extraCacheTestTool) Kind() string            { return "read" }
+func (extraCacheTestTool) ReadOnly() bool          { return true }
 func (extraCacheTestTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
 func (extraCacheTestTool) Execute(context.Context, *tools.ExecContext, json.RawMessage) tools.ToolOutput {
 	return tools.ToolOutput{Text: "ok"}

@@ -44,11 +44,16 @@ func TestRegistryVersionAndStableSpecsCache(t *testing.T) {
 		t.Fatal("StableSpecsShared did not return cached slice on repeat call")
 	}
 
-	// Mutating the slice returned by StableSpecs must NOT corrupt StableSpecsShared.
+	// Mutating the slice or InputSchema bytes returned by StableSpecs must NOT corrupt StableSpecsShared.
 	copied := r.StableSpecs(true)
 	copied[0].Name = "mutated"
-	if got := r.StableSpecsShared(true)[0].Name; got != "alpha" {
-		t.Fatalf("mutating StableSpecs corrupted cache: got %q, want alpha", got)
+	copied[0].InputSchema[0] = 'X'
+	cached := r.StableSpecsShared(true)[0]
+	if cached.Name != "alpha" {
+		t.Fatalf("mutating StableSpecs corrupted cached Name: got %q, want alpha", cached.Name)
+	}
+	if string(cached.InputSchema) != `{"type":"object"}` {
+		t.Fatalf("mutating StableSpecs corrupted cached InputSchema: got %q, want %q", string(cached.InputSchema), `{"type":"object"}`)
 	}
 
 	// RegisterDeferred bumps version and hides tool until activated.

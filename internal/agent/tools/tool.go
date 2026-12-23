@@ -334,18 +334,27 @@ func (r *Registry) Names() []string {
 // explicitly promoted via ActivateDeferred, at which point they are appended in
 // monotonic activation order at the tail of the slice.
 //
-// The returned slice is a shallow copy so callers may reorder or filter it
-// safely without affecting the registry's internal cache.
+// The returned slice and each ToolSpec's InputSchema bytes are deep-copied so
+// callers may reorder, filter, or mutate them safely without affecting the
+// registry's internal cache.
 func (r *Registry) StableSpecs(allowSubagent bool) []llm.ToolSpec {
 	shared := r.StableSpecsShared(allowSubagent)
 	if len(shared) == 0 {
 		return nil
 	}
-	return append([]llm.ToolSpec(nil), shared...)
+	out := make([]llm.ToolSpec, len(shared))
+	for i, spec := range shared {
+		if len(spec.InputSchema) > 0 {
+			spec.InputSchema = append(json.RawMessage(nil), spec.InputSchema...)
+		}
+		out[i] = spec
+	}
+	return out
 }
 
 // StableSpecsShared returns an immutable, capacity-capped cached slice of the
-// mode-invariant tool schemas. Callers MUST treat the returned slice as read-only.
+// mode-invariant tool schemas. Callers MUST treat both the returned slice and
+// every ToolSpec's InputSchema bytes as read-only.
 func (r *Registry) StableSpecsShared(allowSubagent bool) []llm.ToolSpec {
 	r.mu.RLock()
 	if allowSubagent && r.stableCacheTrueOK {
