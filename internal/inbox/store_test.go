@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -608,4 +609,87 @@ func TestSidecarReadStateAndLazyCompaction(t *testing.T) {
 	if _, err := os.Stat(path + ".state.json"); !os.IsNotExist(err) {
 		t.Fatalf("expected sidecar removed after jsonl compaction, err=%v", err)
 	}
+}
+
+func TestReadStateErrorsFailClosedWithoutOverwriting(t *testing.T) {
+	seed := func(t *testing.T) (*Store, string, uint64) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "inbox.jsonl")
+		s, err := Open(path, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := s.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, path, m.ID
+	}
+
+	t.Run("corrupt json", func(t *testing.T) {
+		s, path, id := seed(t)
+		statePath := path + ".state.json"
+		orig := []byte("{corrupt json")
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, 10); err == nil {
+			t.Fatal("expected Open to fail on corrupt .state.json")
+		}
+		if _, err := s.SetRead(ReadChange{Reader: "codex", IDs: []uint64{id}}); err == nil {
+			t.Fatal("expected SetRead to fail on corrupt .state.json")
+		}
+		got, err := os.ReadFile(statePath)
+		if err != nil || string(got) != string(orig) {
+			t.Fatalf("corrupt .state.json was modified: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("unsupported future version", func(t *testing.T) {
+		s, path, id := seed(t)
+		statePath := path + ".state.json"
+		orig := []byte(`{"version":99,"entries":{}}`)
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, 10); err == nil || !strings.Contains(err.Error(), "version 99") {
+			t.Fatalf("expected Open to fail with version 99 error, got %v", err)
+		}
+		if _, err := s.SetRead(ReadChange{Reader: "codex", IDs: []uint64{id}}); err == nil {
+			t.Fatal("expected SetRead to fail on future version .state.json")
+		}
+		got, err := os.ReadFile(statePath)
+		if err != nil || string(got) != string(orig) {
+			t.Fatalf("future-version .state.json was modified: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("unreadable permissions", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0000 does not deny reads on Windows or as root")
+		}
+		s, path, id := seed(t)
+		statePath := path + ".state.json"
+		orig := []byte(`{"version":1,"entries":{}}`)
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(statePath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(statePath, 0o600) }()
+		if _, err := Open(path, 10); err == nil {
+			t.Fatal("expected Open to fail on unreadable .state.json")
+		}
+		if _, err := s.SetRead(ReadChange{Reader: "codex", IDs: []uint64{id}}); err == nil {
+			t.Fatal("expected SetRead to fail on unreadable .state.json")
+		}
+		if err := os.Chmod(statePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(statePath)
+		if err != nil || string(got) != string(orig) {
+			t.Fatalf("unreadable .state.json was modified: got=%q err=%v", got, err)
+		}
+	})
 }

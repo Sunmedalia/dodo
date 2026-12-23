@@ -100,3 +100,50 @@ func TestBuildUnifiedPatchInProcessMatchesExpectedHunks(t *testing.T) {
 		t.Fatalf("expected no-newline marker, ok=%v patch:\n%s", ok, nlPatch)
 	}
 }
+
+func TestBuildUnifiedPatchSimultaneousEditAndTrailingNewlineChange(t *testing.T) {
+	// 1. Earlier line edit + trailing newline removal separated by > contextLines -> 2 hunks.
+	oldFar := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
+	newFar := "l1\nl2-mod\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10"
+	pFar, ok := buildUnifiedPatch(oldFar, newFar, "far.txt", 1)
+	if !ok {
+		t.Fatal("expected in-process patch for far edit + trailing NL removal")
+	}
+	if strings.Count(pFar, "@@ ") != 2 {
+		t.Fatalf("expected 2 hunks, got:\n%s", pFar)
+	}
+	if !strings.Contains(pFar, "-l10\n+l10\n\\ No newline at end of file\n") {
+		t.Fatalf("missing trailing newline removal hunk:\n%s", pFar)
+	}
+
+	// 2. Earlier line edit + trailing newline removal adjacent -> 1 hunk.
+	pAdj, ok := buildUnifiedPatch("first\nlast\n", "first-mod\nlast", "adj.txt", 3)
+	if !ok {
+		t.Fatal("expected in-process patch for adjacent edit + trailing NL removal")
+	}
+	if strings.Count(pAdj, "@@ ") != 1 {
+		t.Fatalf("expected 1 hunk, got:\n%s", pAdj)
+	}
+	if !strings.Contains(pAdj, "-first\n-last\n+first-mod\n+last\n\\ No newline at end of file\n") &&
+		!strings.Contains(pAdj, "-first\n+first-mod\n-last\n+last\n\\ No newline at end of file\n") {
+		t.Fatalf("unexpected adjacent patch:\n%s", pAdj)
+	}
+
+	// 3. Earlier line edit + trailing newline addition.
+	pAdd, ok := buildUnifiedPatch("l1\nl2\nl3\nl4\nl5\nl6\nlast", "l1-mod\nl2\nl3\nl4\nl5\nl6\nlast\n", "add.txt", 1)
+	if !ok {
+		t.Fatal("expected in-process patch for edit + trailing NL addition")
+	}
+	if !strings.Contains(pAdd, "-last\n\\ No newline at end of file\n+last\n") {
+		t.Fatalf("missing trailing newline addition marker:\n%s", pAdd)
+	}
+
+	// 4. Earlier line edit when BOTH old and new lack trailing newline.
+	pBoth, ok := buildUnifiedPatch("a\nb", "a-mod\nb", "both.txt", 3)
+	if !ok {
+		t.Fatal("expected in-process patch when both lack trailing NL")
+	}
+	if !strings.Contains(pBoth, " b\n\\ No newline at end of file\n") {
+		t.Fatalf("expected equal context line with no-newline marker:\n%s", pBoth)
+	}
+}

@@ -111,3 +111,90 @@ func TestV3ToV4StatusColumnMigrationAndConcurrentReads(t *testing.T) {
 	close(done)
 	wg.Wait()
 }
+
+func TestConcurrentOpenV3ToV4Migration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "orch-race.db")
+	rawDB, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`
+		CREATE TABLE runs(id TEXT PRIMARY KEY, body BLOB NOT NULL);
+		CREATE INDEX runs_status ON runs(json_extract(CAST(body AS TEXT), '$.status'));
+		CREATE TABLE requests(id TEXT PRIMARY KEY, hash BLOB, response BLOB);
+		CREATE TABLE events(seq INTEGER PRIMARY KEY, run TEXT, kind TEXT, detail TEXT, stamp INTEGER);
+		CREATE TABLE schedules(id TEXT PRIMARY KEY, interval_ns INTEGER, due INTEGER, spec BLOB);
+		CREATE TABLE notices(seq INTEGER PRIMARY KEY, run TEXT, pane TEXT, body TEXT, due INTEGER, state TEXT);
+		ALTER TABLE notices ADD COLUMN batch TEXT NOT NULL DEFAULT '';
+		CREATE INDEX notices_batch ON notices(batch);
+		CREATE INDEX notices_state ON notices(state, seq);
+		CREATE TABLE run_refs(kind TEXT, ref TEXT, run TEXT, PRIMARY KEY(kind, ref, run)) WITHOUT ROWID;
+		PRAGMA user_version = 3;
+	`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	runBody, _ := json.Marshal(Run{ID: "run_v3", Title: "concurrent", Status: "running"})
+	if _, err := rawDB.Exec(`INSERT INTO runs(id, body) VALUES(?, ?)`, "run_v3", runBody); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const openers = 8
+	start := make(chan struct{})
+	errs := make(chan error, openers)
+	stores := make(chan *Store, openers)
+	var wg sync.WaitGroup
+	for i := 0; i < openers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			st, err := Open(dbPath)
+			if err != nil {
+				errs <- err
+				return
+			}
+			out, err := st.Do(context.Background(), Request{Op: "run.active"})
+			if err != nil {
+				_ = st.Close()
+				errs <- err
+				return
+			}
+			if len(out.Runs) != 1 || out.Runs[0].ID != "run_v3" {
+				_ = st.Close()
+				t.Errorf("unexpected runs from opener: %+v", out.Runs)
+				return
+			}
+			stores <- st
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	close(stores)
+	for err := range errs {
+		t.Errorf("concurrent Open v3->v4 failed: %v", err)
+	}
+	var last *Store
+	for st := range stores {
+		if last != nil {
+			_ = last.Close()
+		}
+		last = st
+	}
+	if last == nil {
+		t.Fatal("expected at least one opened store")
+	}
+	defer last.Close()
+	var version int
+	if err := last.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 4 {
+		t.Fatalf("schema version = %d, want 4", version)
+	}
+}

@@ -541,20 +541,26 @@ func (s *Store) recordStateStatLocked() {
 	}
 }
 
-func (s *Store) loadReadStateLocked() map[uint64]readStateEntry {
+func (s *Store) loadReadStateLocked() (map[uint64]readStateEntry, error) {
 	p := s.statePath()
 	if p == "" {
-		return nil
+		return nil, nil
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read inbox state %s: %w", p, err)
 	}
 	var sf readStateFile
-	if err := json.Unmarshal(raw, &sf); err != nil || sf.Version != 1 {
-		return nil
+	if err := json.Unmarshal(raw, &sf); err != nil {
+		return nil, fmt.Errorf("corrupt inbox state %s: %w", p, err)
 	}
-	return sf.Entries
+	if sf.Version != 1 {
+		return nil, fmt.Errorf("unsupported inbox state version %d in %s", sf.Version, p)
+	}
+	return sf.Entries, nil
 }
 
 func (s *Store) writeReadStateLocked(msgs []Message) error {
@@ -713,9 +719,15 @@ func (s *Store) syncIfDiskChanged() {
 		}
 	}
 	s.mu.Lock()
-	_ = s.withFileLockLocked(func() error {
+	if err := s.withFileLockLocked(func() error {
 		return s.reloadLocked()
-	})
+	}); err != nil {
+		// Invalidate cached state stat so subsequent writes still reload and fail
+		// closed instead of silently overwriting an unreadable/corrupt sidecar.
+		s.lastStateInfo = nil
+		s.lastStateSize = 0
+		s.lastStateModTime = time.Time{}
+	}
 	s.mu.Unlock()
 }
 
@@ -1536,7 +1548,14 @@ func (s *Store) loadLocked() error {
 		}
 		loaded = append(loaded, m)
 	}
-	if stateEntries := s.loadReadStateLocked(); stateEntries != nil {
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	stateEntries, err := s.loadReadStateLocked()
+	if err != nil {
+		return err
+	}
+	if stateEntries != nil {
 		for i := range loaded {
 			if ent, ok := stateEntries[loaded[i].ID]; ok {
 				loaded[i].ReadBy = cloneInt64Map(ent.ReadBy)
@@ -1580,7 +1599,7 @@ func (s *Store) loadLocked() error {
 	}
 	s.recordDiskStatLocked()
 	s.ver.Add(1)
-	return sc.Err()
+	return nil
 }
 
 func (s *Store) recordDiskStatLocked() {

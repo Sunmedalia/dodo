@@ -117,13 +117,11 @@ func finishComparison(ctx context.Context, c Comparison) (Comparison, error) {
 	return c, nil
 }
 
-func splitPatchLines(s string) (lines []string, hasTrailingNewline bool) {
+func splitLinesKeepNL(s string) []string {
 	if s == "" {
-		return nil, true
+		return nil
 	}
-	hasTrailingNewline = strings.HasSuffix(s, "\n")
-	trimmed := strings.TrimSuffix(s, "\n")
-	return strings.Split(trimmed, "\n"), hasTrailingNewline
+	return strings.SplitAfter(s, "\n")
 }
 
 // buildUnifiedPatch computes a unified diff in-process using myersLineOps so
@@ -136,8 +134,14 @@ func buildUnifiedPatch(oldText, newText, path string, contextLines int) (string,
 	if contextLines < 0 {
 		contextLines = 3
 	}
-	oldLines, oldTrailingNL := splitPatchLines(oldText)
-	newLines, newTrailingNL := splitPatchLines(newText)
+	oldLines := splitLinesKeepNL(oldText)
+	if len(oldLines) > 0 && oldLines[len(oldLines)-1] == "" {
+		oldLines = oldLines[:len(oldLines)-1]
+	}
+	newLines := splitLinesKeepNL(newText)
+	if len(newLines) > 0 && newLines[len(newLines)-1] == "" {
+		newLines = newLines[:len(newLines)-1]
+	}
 
 	pre := 0
 	for pre < len(oldLines) && pre < len(newLines) && oldLines[pre] == newLines[pre] {
@@ -158,15 +162,6 @@ func buildUnifiedPatch(oldText, newText, path string, contextLines int) (string,
 		if !ok {
 			return "", false
 		}
-	} else if oldTrailingNL != newTrailingNL && len(oldLines) > 0 && len(newLines) > 0 {
-		// Trailing newline changed on an otherwise identical last line: turn the
-		// last common line into a delete+insert pair like `git diff`.
-		if suf > 0 {
-			suf--
-		} else if pre > 0 {
-			pre--
-		}
-		midOps = []diffOp{opDelete, opInsert}
 	}
 
 	type patchLine struct {
@@ -260,28 +255,20 @@ func buildUnifiedPatch(oldText, newText, path string, contextLines int) (string,
 		}
 		fmt.Fprintf(&sb, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
 		for _, pl := range all[h.start:h.end] {
+			hasNL := strings.HasSuffix(pl.text, "\n")
+			body := strings.TrimSuffix(pl.text, "\n")
 			switch pl.op {
 			case opEqual:
 				sb.WriteByte(' ')
-				sb.WriteString(pl.text)
-				sb.WriteByte('\n')
-				if (!oldTrailingNL && pl.oldIdx == len(oldLines)) || (!newTrailingNL && pl.newIdx == len(newLines)) {
-					sb.WriteString("\\ No newline at end of file\n")
-				}
 			case opDelete:
 				sb.WriteByte('-')
-				sb.WriteString(pl.text)
-				sb.WriteByte('\n')
-				if !oldTrailingNL && pl.oldIdx == len(oldLines) {
-					sb.WriteString("\\ No newline at end of file\n")
-				}
 			case opInsert:
 				sb.WriteByte('+')
-				sb.WriteString(pl.text)
-				sb.WriteByte('\n')
-				if !newTrailingNL && pl.newIdx == len(newLines) {
-					sb.WriteString("\\ No newline at end of file\n")
-				}
+			}
+			sb.WriteString(body)
+			sb.WriteByte('\n')
+			if !hasNL {
+				sb.WriteString("\\ No newline at end of file\n")
 			}
 		}
 	}
