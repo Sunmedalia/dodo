@@ -604,20 +604,32 @@ func EstimatePartTokens(p ContentPart) int {
 	return total
 }
 
-// EstimateMessagesTokens estimates total prompt tokens for system + messages + tools.
-func EstimateMessagesTokens(req StreamRequest) int {
+// EstimateMessageTokens estimates prompt tokens contributed by a single Message.
+func EstimateMessageTokens(m Message) int {
+	total := 6
+	for _, p := range m.Parts {
+		total += EstimatePartTokens(p)
+	}
+	return total
+}
+
+// EstimatePrefixTokens estimates prompt tokens for system sections and tool specs.
+func EstimatePrefixTokens(sections []SystemSection, tools []ToolSpec) int {
 	total := 0
-	for _, s := range req.SystemSections {
+	for _, s := range sections {
 		total += EstimateTokens(s.Text) + 8
 	}
-	for _, t := range req.Tools {
+	for _, t := range tools {
 		total += EstimateTokens(t.Name) + EstimateTokens(t.Description) + EstimateTokens(string(t.InputSchema)) + 16
 	}
+	return total
+}
+
+// EstimateMessagesTokens estimates total prompt tokens for system + messages + tools.
+func EstimateMessagesTokens(req StreamRequest) int {
+	total := EstimatePrefixTokens(req.SystemSections, req.Tools)
 	for _, m := range req.Messages {
-		total += 6
-		for _, p := range m.Parts {
-			total += EstimatePartTokens(p)
-		}
+		total += EstimateMessageTokens(m)
 	}
 	return total
 }

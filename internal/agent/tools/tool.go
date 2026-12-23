@@ -98,13 +98,35 @@ type Tool interface {
 // discoverable via mcp_tool_search without inflating req.Tools or busting the
 // prompt cache prefix until explicitly activated via ActivateDeferred.
 type Registry struct {
-	standard    bool
-	mu          sync.RWMutex
-	order       []string
-	byID        map[string]Tool
-	deferred    map[string]bool
-	activated   map[string]bool
-	activeOrder []string
+	standard           bool
+	mu                 sync.RWMutex
+	order              []string
+	byID               map[string]Tool
+	deferred           map[string]bool
+	activated          map[string]bool
+	activeOrder        []string
+	version            atomic.Uint64
+	stableCacheTrue    []llm.ToolSpec
+	stableCacheFalse   []llm.ToolSpec
+	stableCacheTrueOK  bool
+	stableCacheFalseOK bool
+}
+
+func (r *Registry) invalidateSpecCacheLocked() {
+	r.stableCacheTrue = nil
+	r.stableCacheFalse = nil
+	r.stableCacheTrueOK = false
+	r.stableCacheFalseOK = false
+	r.version.Add(1)
+}
+
+// Version returns a monotonically increasing revision bumped whenever the
+// registry membership or deferred/active visibility changes.
+func (r *Registry) Version() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.version.Load()
 }
 
 func NewRegistry(tools ...Tool) *Registry {
@@ -134,6 +156,7 @@ func (r *Registry) Register(t Tool) {
 	}
 	r.byID[name] = t
 	delete(r.deferred, name)
+	r.invalidateSpecCacheLocked()
 }
 
 // RegisterDeferred registers t so it can be searched, inspected, and executed,
@@ -162,6 +185,7 @@ func (r *Registry) RegisterDeferred(t Tool) {
 	if !r.activated[name] {
 		r.deferred[name] = true
 	}
+	r.invalidateSpecCacheLocked()
 }
 
 // ActivateDeferred promotes a deferred tool into the append-only active list so
@@ -189,6 +213,7 @@ func (r *Registry) ActivateDeferred(name string) bool {
 		r.activated[name] = true
 		r.activeOrder = append(r.activeOrder, name)
 	}
+	r.invalidateSpecCacheLocked()
 	return true
 }
 
@@ -209,7 +234,11 @@ func (r *Registry) DeferIfPresent(name string) {
 	if r.deferred == nil {
 		r.deferred = make(map[string]bool)
 	}
+	if r.deferred[name] {
+		return
+	}
 	r.deferred[name] = true
+	r.invalidateSpecCacheLocked()
 }
 
 // IsDeferred reports whether name is registered but currently hidden from StableSpecs.
@@ -243,6 +272,7 @@ func (r *Registry) Unregister(name string) {
 			break
 		}
 	}
+	r.invalidateSpecCacheLocked()
 }
 
 // UnregisterWhere removes every tool matching pred.
@@ -277,6 +307,9 @@ func (r *Registry) UnregisterWhere(pred func(Tool) bool) int {
 		}
 		r.activeOrder = keptActive
 	}
+	if removed > 0 {
+		r.invalidateSpecCacheLocked()
+	}
 	return removed
 }
 
@@ -300,9 +333,50 @@ func (r *Registry) Names() []string {
 // Deferred tools (e.g. asynchronously connected MCP tools) are omitted until
 // explicitly promoted via ActivateDeferred, at which point they are appended in
 // monotonic activation order at the tail of the slice.
+//
+// The returned slice and each ToolSpec's InputSchema bytes are deep-copied so
+// callers may reorder, filter, or mutate them safely without affecting the
+// registry's internal cache.
 func (r *Registry) StableSpecs(allowSubagent bool) []llm.ToolSpec {
+	shared := r.StableSpecsShared(allowSubagent)
+	if len(shared) == 0 {
+		return nil
+	}
+	out := make([]llm.ToolSpec, len(shared))
+	for i, spec := range shared {
+		if len(spec.InputSchema) > 0 {
+			spec.InputSchema = append(json.RawMessage(nil), spec.InputSchema...)
+		}
+		out[i] = spec
+	}
+	return out
+}
+
+// StableSpecsShared returns an immutable, capacity-capped cached slice of the
+// mode-invariant tool schemas. Callers MUST treat both the returned slice and
+// every ToolSpec's InputSchema bytes as read-only.
+func (r *Registry) StableSpecsShared(allowSubagent bool) []llm.ToolSpec {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	if allowSubagent && r.stableCacheTrueOK {
+		out := r.stableCacheTrue
+		r.mu.RUnlock()
+		return out
+	}
+	if !allowSubagent && r.stableCacheFalseOK {
+		out := r.stableCacheFalse
+		r.mu.RUnlock()
+		return out
+	}
+	r.mu.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if allowSubagent && r.stableCacheTrueOK {
+		return r.stableCacheTrue
+	}
+	if !allowSubagent && r.stableCacheFalseOK {
+		return r.stableCacheFalse
+	}
 	builtins := make([]llm.ToolSpec, 0, len(r.order))
 	var eagerMCP []llm.ToolSpec
 	for _, name := range r.order {
@@ -341,6 +415,14 @@ func (r *Registry) StableSpecs(allowSubagent bool) []llm.ToolSpec {
 			Description: t.Description(),
 			InputSchema: t.Schema(),
 		})
+	}
+	out = out[:len(out):len(out)]
+	if allowSubagent {
+		r.stableCacheTrue = out
+		r.stableCacheTrueOK = true
+	} else {
+		r.stableCacheFalse = out
+		r.stableCacheFalseOK = true
 	}
 	return out
 }

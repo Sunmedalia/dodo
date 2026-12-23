@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,6 +180,8 @@ type Session struct {
 	configDir           string
 	homeDir             string
 	cfg                 config.NativeAgentConfig
+	cfgSnap             atomic.Pointer[config.NativeAgentConfig]
+	cfgVersion          atomic.Uint64
 	mcpSecrets          map[string]config.BoundMCPSecret
 	workspaceMCPTrusted bool
 	mcpAllocRev         uint64
@@ -257,10 +258,7 @@ func (s *Session) costBudgetExceeded(maxCostUSD float64) bool {
 }
 
 func (s *Session) effectiveMaxCostUSD() float64 {
-	s.mu.Lock()
-	v := s.cfg.MaxCostUSDPerTurn
-	s.mu.Unlock()
-	return v
+	return s.runtimeConfig().MaxCostUSDPerTurn
 }
 
 // NewSession initializes a Native Agent Harness Session with persistent JSONL
@@ -340,6 +338,7 @@ func NewSession(opts Options) (*Session, error) {
 		inboxHandler:        opts.InboxHandler,
 		onEvent:             opts.OnEvent,
 	}
+	s.publishConfigLocked()
 	var hostResolver *toolpath.Resolver
 	if b := opts.Host.Backend(); b != nil {
 		hostResolver = b.ToolResolver()
@@ -437,9 +436,7 @@ func (s *Session) restoreFromStore() {
 	}
 	// A compaction with no subsequent reply replaces the previous prompt.
 	if s.promptEstimated && s.lastPromptTokens == 0 {
-		for _, msg := range s.store.ActiveMessages() {
-			s.lastPromptTokens += estimateSingleMessageTokens(msg)
-		}
+		_, _, s.lastPromptTokens = s.store.ActiveMessagesView()
 	}
 	if lastMode != "" && lastMode != "bypass" && !config.IsWritableMode(lastMode) && s.mode == "auto" {
 		s.mode = lastMode
@@ -599,6 +596,7 @@ func (s *Session) reconcileMCPServersWithRevision(ctx context.Context, rev uint6
 	if rev >= s.mcpAppliedConfigRev {
 		s.mcpAppliedConfigRev = rev
 		s.cfg.MCPServers = clonedMCP
+		s.publishConfigLocked()
 		s.mcpSecrets = clonedSecrets
 		if setTrust {
 			s.workspaceMCPTrusted = workspaceTrusted
@@ -708,11 +706,13 @@ func (s *Session) Skills(ctx context.Context) []skills.Skill {
 func (s *Session) ReloadSkills(ctx context.Context, skillsCfg config.NativeSkillsConfig) []skills.Skill {
 	s.mu.Lock()
 	s.cfg.Skills = skillsCfg
+	s.publishConfigLocked()
 	s.skillsCatalog = nil
 	s.projectMemLoaded = false
 	s.loadedSkills = nil
 	if s.store != nil {
-		s.skillsReloadedAt = len(s.store.ActiveMessages())
+		msgs, _, _ := s.store.ActiveMessagesView()
+		s.skillsReloadedAt = len(msgs)
 	} else {
 		s.skillsReloadedAt = 0
 	}
@@ -750,7 +750,7 @@ func (s *Session) isSkillActiveInContext(skillID string) bool {
 	s.mu.Unlock()
 
 	if store != nil {
-		msgs := store.ActiveMessages()
+		msgs, _, _ := store.ActiveMessagesView()
 		if cutoff > 0 {
 			msgs, _ = MicroCompactUpTo(msgs, cutoff)
 		}
@@ -995,36 +995,38 @@ func (s *Session) SetProviderModel(providerID string, cfg config.LLMProviderConf
 
 // Read the current web policy at dispatch too, even for a turn started before a settings change.
 func (s *Session) webConfig() config.NativeWebConfig {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cfg.Web
+	return s.runtimeConfig().Web
 }
 
 func (s *Session) applyWebPolicy(sections []llm.SystemSection, specs []llm.ToolSpec) ([]llm.SystemSection, []llm.ToolSpec) {
-	if s.webConfig().IsEnabled() {
-		return sections, specs
-	}
-	sections = append(sections, llm.SystemSection{Text: "Native web access is disabled. Do not use external tools or shell commands to work around this setting. Use local sources only unless the user explicitly requests an external integration."})
-	return sections, slices.DeleteFunc(specs, func(spec llm.ToolSpec) bool {
-		return spec.Name == "web_search" || spec.Name == "web_fetch"
-	})
+	return applyWebPolicyImmutable(sections, specs, s.runtimeConfig().Web.IsEnabled())
 }
 
-// effectiveAutoVerify returns the normalized AutoVerify policy under s.mu
-// without deep-cloning the entire NativeAgentConfig.
-func (s *Session) effectiveAutoVerify() string {
-	s.mu.Lock()
-	cfg := config.NativeAgentConfig{AutoVerify: s.cfg.AutoVerify}
-	s.mu.Unlock()
-	return cfg.EffectiveAutoVerify()
-}
-
-// runtimeConfigSnapshot returns a deep-cloned, immutable snapshot of s.cfg under s.mu.
-func (s *Session) runtimeConfigSnapshot() config.NativeAgentConfig {
-	s.mu.Lock()
+func (s *Session) publishConfigLocked() {
 	snap := config.CloneNativeAgentConfig(s.cfg)
-	s.mu.Unlock()
-	return snap
+	s.cfgSnap.Store(&snap)
+	s.cfgVersion.Add(1)
+}
+
+// runtimeConfig returns the current immutable published config snapshot without
+// acquiring s.mu or deep-cloning. Callers MUST treat it as read-only.
+func (s *Session) runtimeConfig() *config.NativeAgentConfig {
+	if snap := s.cfgSnap.Load(); snap != nil {
+		return snap
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if snap := s.cfgSnap.Load(); snap != nil {
+		return snap
+	}
+	snap := config.CloneNativeAgentConfig(s.cfg)
+	s.cfgSnap.Store(&snap)
+	return &snap
+}
+
+// runtimeConfigSnapshot returns a deep-cloned, mutable copy of s.cfg.
+func (s *Session) runtimeConfigSnapshot() config.NativeAgentConfig {
+	return config.CloneNativeAgentConfig(*s.runtimeConfig())
 }
 
 func (s *Session) hasKnownContextWindowLocked() bool {
@@ -1073,6 +1075,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	s.cfg.Hooks = cloned.Hooks
 	s.cfg.Skills = cloned.Skills
 	s.cfg.UI = cloned.UI
+	s.publishConfigLocked()
 	effortChanged := s.reasoningEffort != normEffort
 	s.reasoningEffort = normEffort
 	var hostResolver *toolpath.Resolver
@@ -1159,6 +1162,7 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 		s.cfg.MaxOutputTokens = maxOutput
 		s.modelInfo.MaxOutputTokens = maxOutput
 	}
+	s.publishConfigLocked()
 	win := s.modelInfo.ContextWindow
 	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(s.model, s.providerCfg, s.cfg.ContextWindow) > 0
 	tot := s.totalUsage
@@ -1185,6 +1189,7 @@ func (s *Session) SetAutoVerify(policy string) bool {
 	}
 	s.mu.Lock()
 	s.cfg.AutoVerify = norm
+	s.publishConfigLocked()
 	s.mu.Unlock()
 	return true
 }
@@ -1197,6 +1202,7 @@ func (s *Session) SetReasoningEffort(effort string) {
 	s.mu.Lock()
 	s.reasoningEffort = norm
 	s.cfg.ReasoningEffort = norm
+	s.publishConfigLocked()
 	s.mu.Unlock()
 	s.emit(Event{Kind: EventEffortChanged, Effort: norm})
 }
@@ -1366,7 +1372,7 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 	var editedAnyFile bool
 	defer func() {
 		background.stop()
-		checks.finish(s, turnID, s.effectiveAutoVerify())
+		checks.finish(s, turnID, s.runtimeConfig().EffectiveAutoVerify())
 		if cp, err := checkpoints.CommitTurn(); err != nil {
 			s.emit(Event{Kind: EventSystemNotice, TurnID: turnID, IsError: true, Text: "Failed to save checkpoint: " + err.Error()})
 		} else if cp != nil {
@@ -1431,7 +1437,7 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 	// Parallelize turn-startup context discovery (project memory/skills +
 	// single shared ListFiles -> concurrent RepoMap & RelatedFiles) so cold
 	// turns avoid redundant directory walks and sequential I/O.
-	cfgSnap := s.runtimeConfigSnapshot()
+	cfgSnap := s.runtimeConfig()
 	enableRepoMap := cfgSnap.EffectiveEnableRepoMap()
 	needRelated := s.promptVersion != "v1" && !strings.HasPrefix(trimmed, "/") && enableRepoMap && !s.host.IsRemote() && shouldRunRelatedFiles(userPrompt, focusPaths)
 	needRepoMapBuild := enableRepoMap && s.cachedRepoMap() == ""
@@ -1600,6 +1606,7 @@ func (s *Session) promptSingleTurn(ctx context.Context, userPrompt string, extra
 	fallbackIdx := 0
 	var activeFallback *FallbackEntry
 	triedFallbacks := map[string]bool{providerID + "\x00" + model: true}
+	var prefixCache promptPrefixCache
 
 turnLoop:
 	for step := 1; ; step++ {
@@ -1614,7 +1621,6 @@ turnLoop:
 		modelInfo = s.modelInfo
 		providerCfg := s.providerCfg
 		fallbacks := append([]FallbackEntry(nil), s.fallbacks...)
-		cfgSnap = config.CloneNativeAgentConfig(s.cfg)
 		pinnedCutoff := s.microCompactCutoff
 		calibration := s.calibration
 		overlay := RunOverlay{
@@ -1622,6 +1628,7 @@ turnLoop:
 			Loop: cloneLoopState(s.loopState),
 		}
 		s.mu.Unlock()
+		cfgSnap = s.runtimeConfig()
 		stepProvider := provider
 		stepProviderID := providerID
 		stepModel := model
@@ -1675,19 +1682,24 @@ turnLoop:
 			repoMap = s.ensureRepoMap(ctx)
 		}
 
-		sysSections := BuildSystemSectionsWithOverlay(mode, cfgSnap.EffectiveAutoVerify(), overlay, s.host, pm, repoMap)
 		if s.mcpMgr != nil {
 			s.mcpMgr.LockToolPrefix()
 		}
-		var toolSpecs []llm.ToolSpec
-		if stepModelInfo.SupportsTools {
-			sysSections, toolSpecs = s.applyWebPolicy(sysSections, s.registry.StableSpecs(true))
-		}
+		sysSections, toolSpecs, prefixTokens := prefixCache.resolve(
+			s,
+			mode,
+			cfgSnap.EffectiveAutoVerify(),
+			s.runtimeConfig().Web.IsEnabled(),
+			stepModelInfo.SupportsTools,
+			overlay,
+			pm,
+			repoMap,
+		)
 		if background != nil && (!cfgSnap.BackgroundCompaction || cfgSnap.MaxCostUSDPerTurn > 0 || !autoCompactOn) {
 			background.stop()
 			background = nil
 		}
-		history := store.ActiveMessages()
+		history, historyTokens, historyTotal := store.ActiveMessagesView()
 		effBudget, effMaxOut := effectiveBudgets(stepModelInfo)
 		req := llm.StreamRequest{
 			Model:           stepModel,
@@ -1698,13 +1710,14 @@ turnLoop:
 			SessionAffinity: store.SessionID(),
 			CacheTTL:        cfgSnap.EffectivePromptCacheTTL(stepProviderCfg),
 		}
-		req.Messages, _ = MicroCompactUpTo(history, pinnedCutoff)
+		reqMsgs, reqMsgTokens, reqMsgTotal, _ := MicroCompactUpToWithTokens(history, historyTokens, historyTotal, pinnedCutoff)
+		req.Messages = reqMsgs
 
 		threshold := int(float64(effBudget) * compactRatio)
 		var estimated int
 		summaryTried := false
 		for {
-			estimated = llm.EstimateMessagesTokens(req)
+			estimated = prefixTokens + reqMsgTotal
 			if autoCompactOn && threshold > 0 && calibration.estimate(req, estimated) > threshold && len(history) >= 4 {
 				candidateCutoff := len(history) - microCompactKeepTail
 				// If the recent window alone exceeds half the threshold, protect
@@ -1712,7 +1725,7 @@ turnLoop:
 				if len(history) > microCompactKeepTail {
 					tailTokens := 0
 					for i := len(history) - 1; i >= candidateCutoff; i-- {
-						tailTokens += estimateSingleMessageTokens(history[i])
+						tailTokens += historyTokens[i]
 						if tailTokens > threshold/2 {
 							candidateCutoff = min(i+1, len(history)-4)
 							break
@@ -1721,7 +1734,7 @@ turnLoop:
 				}
 				prunedEnough := false
 				if candidateCutoff > pinnedCutoff {
-					estimated, prunedEnough = s.pruneRequest(turnID, &req, candidateCutoff, estimated, threshold)
+					reqMsgTokens, reqMsgTotal, estimated, prunedEnough = s.pruneRequestWithTokens(turnID, &req, reqMsgTokens, reqMsgTotal, prefixTokens, candidateCutoff, estimated, threshold)
 					if prunedEnough {
 						pinnedCutoff = candidateCutoff
 						calibration = promptCalibration{}
@@ -1753,9 +1766,10 @@ turnLoop:
 						doom.NoteContextChanged()
 						pinnedCutoff = 0
 						// Keep SystemSections / repoMap pinned so static prefix KV cache survives compaction.
-						history = store.ActiveMessages()
+						history, historyTokens, historyTotal = store.ActiveMessagesView()
 						req.Messages = history
-						estimated = llm.EstimateMessagesTokens(req)
+						reqMsgTokens, reqMsgTotal = historyTokens, historyTotal
+						estimated = prefixTokens + reqMsgTotal
 					}
 				}
 			}
@@ -1802,8 +1816,9 @@ turnLoop:
 			if !historyChanged {
 				break
 			}
-			history = store.ActiveMessages()
-			req.Messages, _ = MicroCompactUpTo(history, pinnedCutoff)
+			history, historyTokens, historyTotal = store.ActiveMessagesView()
+			reqMsgs, reqMsgTokens, reqMsgTotal, _ = MicroCompactUpToWithTokens(history, historyTokens, historyTotal, pinnedCutoff)
+			req.Messages = reqMsgs
 		}
 
 		if ctx.Err() != nil {
@@ -2102,7 +2117,7 @@ turnLoop:
 			}
 			var advice string
 			if s.interactive && config.IsWritableMode(mode) && mapStopReason(stepStop) == acp.StopReasonEndTurn && ctx.Err() == nil {
-				advice = checks.reminder(ctx, s, s.effectiveAutoVerify())
+				advice = checks.reminder(ctx, s, s.runtimeConfig().EffectiveAutoVerify())
 			}
 			if advice != "" {
 				reminder := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: advice}}}
@@ -2118,7 +2133,7 @@ turnLoop:
 			case queueKindSteering:
 				continue // delivered at the loop top after the budget gate
 			case queueKindFollowUp:
-				checks.finish(s, turnID, s.effectiveAutoVerify())
+				checks.finish(s, turnID, s.runtimeConfig().EffectiveAutoVerify())
 				background.stop()
 				background = nil
 				checks = verification{remote: s.host.IsRemote()}
@@ -2151,7 +2166,7 @@ turnLoop:
 			}
 		}
 		// Execute tool calls: parallel for pure read-only batches, strictly serial for mutations.
-		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, cfgSnap, pendingCalls, argErrs, doom, &checks, &stop)
+		results, doomHalt, doomNotice, stepEdited := s.executeToolBatch(ctx, turnID, *cfgSnap, pendingCalls, argErrs, doom, &checks, &stop)
 		if stepEdited {
 			editedAnyFile = true
 			s.mu.Lock()
@@ -2370,7 +2385,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 
 	case "/verify":
 		if arg == "" {
-			cur := s.effectiveAutoVerify()
+			cur := s.runtimeConfig().EffectiveAutoVerify()
 			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Post-edit verification: %s (use /verify off|on_failure|always)", cur)})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
@@ -2378,7 +2393,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 			s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Invalid verify policy %q (expected off|on_failure|always)", arg), IsError: true})
 			return true, "", acp.StopReasonEndTurn, nil
 		}
-		norm := s.effectiveAutoVerify()
+		norm := s.runtimeConfig().EffectiveAutoVerify()
 		s.emit(Event{Kind: EventSystemNotice, Text: "Post-edit verification set to " + norm})
 		return true, "", acp.StopReasonEndTurn, nil
 

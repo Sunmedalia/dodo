@@ -347,7 +347,7 @@ func (s *Session) compactInternal(ctx context.Context, focus string, allowFallba
 		provCfg := s.providerCfg
 		modelInfo := s.modelInfo
 		pinnedCutoff := s.microCompactCutoff
-		cfgSnap := s.cfg
+		cfgSnap := s.runtimeConfig()
 		pmLoaded := s.projectMemLoaded
 		pm := s.projectMem
 		repoMap := s.repoMapCache
@@ -355,7 +355,7 @@ func (s *Session) compactInternal(ctx context.Context, focus string, allowFallba
 		if pmLoaded {
 			var toolSpecs []llm.ToolSpec
 			if modelInfo.SupportsTools {
-				toolSpecs = s.registry.StableSpecs(true)
+				toolSpecs = s.registry.StableSpecsShared(true)
 			}
 			prefixCtx = &compactionPrefixContext{
 				SystemSections:     BuildSystemSectionsWithVerify(mode, cfgSnap.EffectiveAutoVerify(), s.host, pm, repoMap),
@@ -393,14 +393,9 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 		return "", errors.New("cannot compact without a configured LLM provider")
 	}
 	store := s.Store()
-	msgs := store.ActiveMessages()
+	msgs, _, beforeEst := store.ActiveMessagesView()
 	if len(msgs) < 2 {
 		return "Conversation is already concise; nothing to compact.", nil
-	}
-
-	beforeEst := 0
-	for _, m := range msgs {
-		beforeEst += estimateSingleMessageTokens(m)
 	}
 
 	input, _ := effectiveBudgets(modelInfo)
@@ -476,11 +471,7 @@ func (s *Session) compactPreparedWithContext(ctx context.Context, focus string, 
 		return "", err
 	}
 
-	afterMsgs := store.ActiveMessages()
-	afterEst := 0
-	for _, m := range afterMsgs {
-		afterEst += estimateSingleMessageTokens(m)
-	}
+	_, _, afterEst := store.ActiveMessagesView()
 	// Reset micro-compaction cutoff & calibration while preserving s.repoMapCache
 	// so the static system prefix (Tools + SystemSection[0..1]) stays byte-identical
 	// and retains provider KV cache hits across compaction.

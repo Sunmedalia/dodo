@@ -93,7 +93,13 @@ type msgAnchor struct {
 type SessionStore struct {
 	active             []llm.Message
 	activeAnchors      []msgAnchor
+	activeTokens       []int
 	projected          bool
+	recovered          []llm.Message
+	recoveredAnchors   []msgAnchor
+	recoveredTokens    []int
+	recoveredTotal     int
+	recoveredValid     bool
 	mu                 sync.Mutex
 	dir                string
 	sessionID          string
@@ -104,6 +110,22 @@ type SessionStore struct {
 	microCompactNodeID string
 	microCompactOffset int
 	corruptLines       int
+}
+
+func (s *SessionStore) invalidateRecoveredLocked() {
+	s.recoveredValid = false
+	s.recovered = nil
+	s.recoveredAnchors = nil
+	s.recoveredTokens = nil
+	s.recoveredTotal = 0
+}
+
+func (s *SessionStore) invalidateProjectionLocked() {
+	s.projected = false
+	s.active = nil
+	s.activeAnchors = nil
+	s.activeTokens = nil
+	s.invalidateRecoveredLocked()
 }
 
 // CorruptLineCount returns the number of malformed JSONL lines skipped when loading the session.
@@ -230,9 +252,7 @@ func (s *SessionStore) SetLeaf(nodeID string) error {
 			return fmt.Errorf("persist branch pointer: %w", err)
 		}
 	}
-	s.projected = false
-	s.active = nil
-	s.activeAnchors = nil
+	s.invalidateProjectionLocked()
 	s.leafID = nodeID
 	return nil
 }
@@ -283,7 +303,8 @@ func (s *SessionStore) CutoffAnchorAtMessageIndex(cutoff int) (string, int) {
 	if cutoff <= 0 {
 		return "", 0
 	}
-	_, anchors := s.activeRecoveredLocked()
+	s.ensureRecoveredLocked()
+	anchors := s.recoveredAnchors
 	if cutoff > len(anchors) {
 		cutoff = len(anchors)
 	}
@@ -302,8 +323,8 @@ func (s *SessionStore) ResolveMicroCompactCutoffIndex(cutoffNodeID string, cutof
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, anchors := s.activeRecoveredLocked()
-	for i, a := range anchors {
+	s.ensureRecoveredLocked()
+	for i, a := range s.recoveredAnchors {
 		if a.nodeID == cutoffNodeID && a.subIdx == cutoffOffset {
 			return i + 1
 		}
@@ -337,16 +358,17 @@ func (s *SessionStore) Append(node SessionNode) (SessionNode, error) {
 		return node, nil
 	}
 	if node.ParentID != s.leafID || node.Kind == NodeCompaction {
-		s.projected = false
-		s.active = nil
-		s.activeAnchors = nil
+		s.invalidateProjectionLocked()
 		if node.Kind == NodeCompaction {
 			s.microCompactNodeID = ""
 			s.microCompactOffset = 0
 		}
 	} else if s.projected && node.Kind == NodeMessage && node.Message != nil {
-		s.active = append(s.active, cloneMessage(*node.Message))
+		cloned := cloneMessage(*node.Message)
+		s.active = append(s.active, cloned)
 		s.activeAnchors = append(s.activeAnchors, msgAnchor{nodeID: node.ID, subIdx: 0})
+		s.activeTokens = append(s.activeTokens, llm.EstimateMessageTokens(cloned))
+		s.invalidateRecoveredLocked()
 	}
 	s.leafID = node.ID
 	return node, nil
@@ -531,26 +553,68 @@ func (s *SessionStore) lineageLocked() []SessionNode {
 	return chain
 }
 
-// ActiveMessages reconstructs the active branch from the latest Compaction node
-// (or root) through leafID into normalized llm.Message slices ready for inference.
-func (s *SessionStore) activeRecoveredLocked() ([]llm.Message, []msgAnchor) {
+// ensureRecoveredLocked populates the cached, capacity-capped immutable
+// recovered message view, aligned anchors, per-message token estimates, and sum.
+func (s *SessionStore) ensureRecoveredLocked() {
 	if !s.projected {
 		s.active, s.activeAnchors = s.projectLocked()
+		if len(s.active) > 0 {
+			s.activeTokens = make([]int, len(s.active))
+			for i, m := range s.active {
+				s.activeTokens[i] = llm.EstimateMessageTokens(m)
+			}
+		} else {
+			s.activeTokens = nil
+		}
 		s.projected = true
+		s.invalidateRecoveredLocked()
 	}
-	out := make([]llm.Message, len(s.active))
-	for i, m := range s.active {
-		out[i] = cloneMessage(m)
+	if !s.recoveredValid {
+		rec, anchors, toks, total := recoverToolResultsWithAnchorsAndTokens(s.active, s.activeAnchors, s.activeTokens)
+		if len(rec) > 0 {
+			rec = rec[:len(rec):len(rec)]
+		} else {
+			rec = nil
+		}
+		if len(anchors) > 0 {
+			anchors = anchors[:len(anchors):len(anchors)]
+		} else {
+			anchors = nil
+		}
+		if len(toks) > 0 {
+			toks = toks[:len(toks):len(toks)]
+		} else {
+			toks = nil
+		}
+		s.recovered = rec
+		s.recoveredAnchors = anchors
+		s.recoveredTokens = toks
+		s.recoveredTotal = total
+		s.recoveredValid = true
 	}
-	anchors := append([]msgAnchor(nil), s.activeAnchors...)
-	return recoverToolResultsWithAnchors(out, anchors)
 }
 
+// ActiveMessagesView returns immutable, capacity-capped slices of the recovered
+// active branch messages, their aligned token estimates, and the total tokens.
+// Callers MUST treat the returned slices and their elements as read-only.
+func (s *SessionStore) ActiveMessagesView() (msgs []llm.Message, msgTokens []int, totalTokens int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureRecoveredLocked()
+	return s.recovered, s.recoveredTokens, s.recoveredTotal
+}
+
+// ActiveMessages reconstructs the active branch from the latest Compaction node
+// (or root) through leafID into normalized llm.Message slices ready for inference.
 func (s *SessionStore) ActiveMessages() []llm.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	msgs, _ := s.activeRecoveredLocked()
-	return msgs
+	s.ensureRecoveredLocked()
+	out := make([]llm.Message, len(s.recovered))
+	for i, m := range s.recovered {
+		out[i] = cloneMessage(m)
+	}
+	return out
 }
 
 func (s *SessionStore) projectLocked() ([]llm.Message, []msgAnchor) {
@@ -598,13 +662,32 @@ func recoverToolResults(messages []llm.Message) []llm.Message {
 }
 
 func recoverToolResultsWithAnchors(messages []llm.Message, anchors []msgAnchor) ([]llm.Message, []msgAnchor) {
+	out, outAnchors, _, _ := recoverToolResultsWithAnchorsAndTokens(messages, anchors, nil)
+	return out, outAnchors
+}
+
+func recoverToolResultsWithAnchorsAndTokens(messages []llm.Message, anchors []msgAnchor, inTokens []int) ([]llm.Message, []msgAnchor, []int, int) {
 	out := make([]llm.Message, 0, len(messages))
 	outAnchors := make([]msgAnchor, 0, len(messages))
+	outTokens := make([]int, 0, len(messages))
+	total := 0
 	anchorAt := func(idx int) msgAnchor {
 		if idx >= 0 && idx < len(anchors) {
 			return anchors[idx]
 		}
 		return msgAnchor{}
+	}
+	tokenAt := func(idx int, m llm.Message) int {
+		if idx >= 0 && idx < len(inTokens) {
+			return inTokens[idx]
+		}
+		return llm.EstimateMessageTokens(m)
+	}
+	appendMsg := func(m llm.Message, a msgAnchor, tok int) {
+		out = append(out, m)
+		outAnchors = append(outAnchors, a)
+		outTokens = append(outTokens, tok)
+		total += tok
 	}
 	for i := 0; i < len(messages); i++ {
 		msg := messages[i]
@@ -612,8 +695,7 @@ func recoverToolResultsWithAnchors(messages []llm.Message, anchors []msgAnchor) 
 			continue
 		}
 		a := anchorAt(i)
-		out = append(out, msg)
-		outAnchors = append(outAnchors, a)
+		appendMsg(msg, a, tokenAt(i, msg))
 		if msg.Role != llm.RoleAssistant {
 			continue
 		}
@@ -622,8 +704,7 @@ func recoverToolResultsWithAnchors(messages []llm.Message, anchors []msgAnchor) 
 		if i+1 < len(messages) && messages[i+1].Role == llm.RoleTool &&
 			pairedToolResults(msg.Parts, messages[i+1].Parts) {
 			i++
-			out = append(out, messages[i])
-			outAnchors = append(outAnchors, anchorAt(i))
+			appendMsg(messages[i], anchorAt(i), tokenAt(i, messages[i]))
 			continue
 		}
 
@@ -657,11 +738,11 @@ func recoverToolResultsWithAnchors(messages []llm.Message, anchors []msgAnchor) 
 			paired = append(paired, result)
 		}
 		if len(paired) > 0 {
-			out = append(out, llm.Message{Role: llm.RoleTool, Parts: paired})
-			outAnchors = append(outAnchors, lastToolAnchor)
+			recMsg := llm.Message{Role: llm.RoleTool, Parts: paired}
+			appendMsg(recMsg, lastToolAnchor, llm.EstimateMessageTokens(recMsg))
 		}
 	}
-	return out, outAnchors
+	return out, outAnchors, outTokens, total
 }
 
 func pairedToolResults(assistant, results []llm.ContentPart) bool {

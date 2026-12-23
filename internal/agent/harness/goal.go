@@ -604,7 +604,7 @@ func (s *Session) RunGoal(parent context.Context, cfg GoalConfig, focusPaths []s
 		return GoalState{}, errors.New("goal objective cannot be empty")
 	}
 	if cfg.MaxIterations <= 0 {
-		cfg.MaxIterations = s.runtimeConfigSnapshot().EffectiveGoalMaxIterations()
+		cfg.MaxIterations = s.runtimeConfig().EffectiveGoalMaxIterations()
 	}
 	if cfg.MaxIterations > config.MaxGoalIterationsLimit {
 		cfg.MaxIterations = config.MaxGoalIterationsLimit
@@ -641,7 +641,7 @@ func (s *Session) ResumeGoal(parent context.Context, extraIters int) (GoalState,
 	if extraIters > 0 {
 		state.Config.MaxIterations = min(config.MaxGoalIterationsLimit, state.Iteration+extraIters)
 	} else if state.Iteration >= state.Config.MaxIterations {
-		state.Config.MaxIterations = min(config.MaxGoalIterationsLimit, state.Iteration+s.runtimeConfigSnapshot().EffectiveGoalMaxIterations())
+		state.Config.MaxIterations = min(config.MaxGoalIterationsLimit, state.Iteration+s.runtimeConfig().EffectiveGoalMaxIterations())
 	}
 	state.Status = GoalRunning
 	state.NoProgressCount = 0
@@ -822,7 +822,7 @@ func (s *Session) executeGoalLoop(parent context.Context, state *GoalState, focu
 		}
 
 		if state.Config.VerifyCmd != "" && state.Iteration < state.Config.MaxIterations && !verifyRanThisIter && progressed {
-			ok, out, denied := s.runGoalVerifyCmd(ctx, s.Mode(), s.runtimeConfigSnapshot(), state.Config.VerifyCmd, nil)
+			ok, out, denied := s.runGoalVerifyCmd(ctx, s.Mode(), *s.runtimeConfig(), state.Config.VerifyCmd, nil)
 			if denied {
 				state.Status = GoalPaused
 				state.BlockerReason = "verification command denied by permission policy"

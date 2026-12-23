@@ -413,6 +413,78 @@ func MicroCompactUpTo(messages []llm.Message, cutoff int) ([]llm.Message, int) {
 	return out, compactedCount
 }
 
+// MicroCompactUpToWithTokens applies pressure-gated non-destructive pruning on a
+// copy of messages while maintaining aligned per-message and total token counts
+// incrementally so unpruned messages are never re-scanned.
+func MicroCompactUpToWithTokens(messages []llm.Message, msgTokens []int, totalTokens int, cutoff int) ([]llm.Message, []int, int, int) {
+	if len(msgTokens) != len(messages) {
+		if len(messages) > 0 {
+			msgTokens = make([]int, len(messages))
+			totalTokens = 0
+			for i, m := range messages {
+				t := llm.EstimateMessageTokens(m)
+				msgTokens[i] = t
+				totalTokens += t
+			}
+		} else {
+			msgTokens = nil
+			totalTokens = 0
+		}
+	}
+	if cutoff <= 0 || len(messages) == 0 {
+		return messages, msgTokens, totalTokens, 0
+	}
+	if cutoff > len(messages) {
+		cutoff = len(messages)
+	}
+	var out []llm.Message
+	var outTokens []int
+	outTotal := totalTokens
+	compactedCount := 0
+	for i := 0; i < cutoff; i++ {
+		m := messages[i]
+		if m.Role != llm.RoleTool {
+			continue
+		}
+		var newParts []llm.ContentPart
+		for j, p := range m.Parts {
+			if p.Type == "tool_result" && (len(p.Text) > microCompactMinBytes || len(p.Images) > 0) {
+				if newParts == nil {
+					newParts = append([]llm.ContentPart(nil), m.Parts...)
+				}
+				if len(p.Text) > microCompactMinBytes {
+					newParts[j].Text = prunedResult(p, messages[:i])
+				}
+				if len(p.Images) > 0 {
+					imgCount := len(p.Images)
+					newParts[j].Images = nil
+					if strings.TrimSpace(newParts[j].Text) != "" {
+						newParts[j].Text += fmt.Sprintf("\n[pruned %d attached image(s)]", imgCount)
+					} else {
+						newParts[j].Text = fmt.Sprintf("[pruned %d attached image(s)]", imgCount)
+					}
+				}
+				compactedCount++
+			}
+		}
+		if newParts != nil {
+			if out == nil {
+				out = append([]llm.Message(nil), messages...)
+				outTokens = append([]int(nil), msgTokens...)
+			}
+			prunedMsg := llm.Message{Role: m.Role, Parts: newParts}
+			out[i] = prunedMsg
+			newTok := llm.EstimateMessageTokens(prunedMsg)
+			outTotal += newTok - outTokens[i]
+			outTokens[i] = newTok
+		}
+	}
+	if out == nil {
+		return messages, msgTokens, totalTokens, 0
+	}
+	return out[:len(out):len(out)], outTokens[:len(outTokens):len(outTokens)], outTotal, compactedCount
+}
+
 // MicroCompact applies MicroCompactUpTo keeping the recent tail untouched.
 func MicroCompact(messages []llm.Message) ([]llm.Message, int) {
 	if len(messages) <= microCompactKeepTail {
@@ -422,11 +494,7 @@ func MicroCompact(messages []llm.Message) ([]llm.Message, int) {
 }
 
 func estimateSingleMessageTokens(m llm.Message) int {
-	total := 6
-	for _, p := range m.Parts {
-		total += llm.EstimatePartTokens(p)
-	}
-	return total
+	return llm.EstimateMessageTokens(m)
 }
 
 // SelectCompactionSplit chooses splitIdx in [1..len(msgs)] such that msgs[:splitIdx]

@@ -369,7 +369,7 @@ func (s *Session) EvaluateLoopUntilCmd(ctx context.Context, cmd string) (met boo
 	if !config.IsWritableMode(mode) || s.host.ReadOnly() {
 		return false, "Skipped --until command in read-only mode.", false
 	}
-	cfgSnap := s.runtimeConfigSnapshot()
+	cfgSnap := s.runtimeConfig()
 	bypass := mode == "bypass"
 	sensPolicy := cfgSnap.EffectiveSensitiveFilePolicy()
 	reqPerm := cfgSnap.EffectiveRequireCommandPermission()
@@ -456,7 +456,7 @@ func (s *Session) ResetForFreshLoopIteration(baselineLeafID string) {
 // RunLoop executes a continuous or periodic Loop directly against Session (used by
 // headless `--agent-run --agent-loop` and unit tests).
 func RunLoop(parent context.Context, s *Session, cfg LoopConfig, onState func(LoopState)) (LoopState, error) {
-	cfg, err := NormalizeLoopConfig(cfg, s.runtimeConfigSnapshot().EffectiveLoopDefaultMaxIterations())
+	cfg, err := NormalizeLoopConfig(cfg, s.runtimeConfig().EffectiveLoopDefaultMaxIterations())
 	if err != nil {
 		return LoopState{}, err
 	}

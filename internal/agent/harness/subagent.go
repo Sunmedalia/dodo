@@ -22,7 +22,7 @@ import (
 // never gain capabilities its parent does not have (verify, which may run
 // commands, requires a writable workspace and a parent in code mode).
 func (s *Session) runSubagent(ctx context.Context, parentMode string, req tools.SubagentRequest) (string, error) {
-	return s.runSubagentTurn(ctx, "", parentMode, s.runtimeConfigSnapshot(), req, nil)
+	return s.runSubagentTurn(ctx, "", parentMode, *s.runtimeConfig(), req, nil)
 }
 
 func (s *Session) runSubagentWithConfig(ctx context.Context, parentMode string, cfgSnap config.NativeAgentConfig, req tools.SubagentRequest) (string, error) {
@@ -340,7 +340,7 @@ func (s *Session) runSubagentWithStop(ctx context.Context, turnID, parentMode st
 			break
 		}
 
-		liveCfg := s.runtimeConfigSnapshot()
+		liveCfg := s.runtimeConfig()
 		bypass := strings.EqualFold(strings.TrimSpace(parentMode), "bypass") && strings.EqualFold(strings.TrimSpace(s.Mode()), "bypass")
 		stepMode := mode
 		if !bypass && stepMode == "bypass" {
