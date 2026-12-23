@@ -299,3 +299,79 @@ func TestRoundSummariesStoreAndClearMessages(t *testing.T) {
 		t.Fatalf("expected 0 supersede rows after ClearMessages, got %d err=%v", supCount, err)
 	}
 }
+
+func TestRoundSummaryCutoffInterleavedRounds(t *testing.T) {
+	e, g := discussion(t, DefaultPolicy())
+	s := e.Store()
+
+	rounds := make([]Message, 0, 8)
+	for i := 1; i <= 8; i++ {
+		res := postRoundMessage(t, e, g, fmt.Sprintf("round %d", i), "")
+		rounds = append(rounds, res.Message)
+	}
+
+	// Edge cases: upToRoundSeq <= 0 and fewer than keepRaw rounds.
+	if c, err := s.RoundSummaryCutoff(g.ID, 0, 2); err != nil || c != 0 {
+		t.Fatalf("expected (0, nil) for upToRoundSeq=0, got (%d, %v)", c, err)
+	}
+	if c, err := s.RoundSummaryCutoff(g.ID, rounds[0].RoundSeq, 2); err != nil || c != 0 {
+		t.Fatalf("expected (0, nil) when fewer than keepRaw rounds exist, got (%d, %v)", c, err)
+	}
+
+	// With 8 rounds (#1..#8) and keepRaw=2 targeting Round #4, cutoff must be Round #3.
+	cutoff, err := s.RoundSummaryCutoff(g.ID, rounds[3].RoundSeq, 2)
+	if err != nil || cutoff != rounds[2].RoundSeq {
+		t.Fatalf("expected cutoff=%d (round 3), got %d err=%v", rounds[2].RoundSeq, cutoff, err)
+	}
+
+	// keepRaw <= 0 defaults to 2.
+	cutoffDefault, err := s.RoundSummaryCutoff(g.ID, rounds[3].RoundSeq, 0)
+	if err != nil || cutoffDefault != rounds[2].RoundSeq {
+		t.Fatalf("expected default keepRaw=2 cutoff=%d, got %d err=%v", rounds[2].RoundSeq, cutoffDefault, err)
+	}
+}
+
+func TestGroupPolicyRoundSummaryDefaultsAndNormalize(t *testing.T) {
+	def := DefaultPolicy()
+	if def.AutoRoundSummary {
+		t.Fatal("expected DefaultPolicy().AutoRoundSummary == false")
+	}
+	if def.RoundSummaryKeepRawRounds != 2 {
+		t.Fatalf("expected DefaultPolicy().RoundSummaryKeepRawRounds == 2, got %d", def.RoundSummaryKeepRawRounds)
+	}
+
+	// Clamping in Normalize(): <= 0 -> 2, > 20 -> 20.
+	pZero := def
+	pZero.RoundSummaryKeepRawRounds = 0
+	if got := pZero.Normalize().RoundSummaryKeepRawRounds; got != 2 {
+		t.Fatalf("expected 0 clamped to 2, got %d", got)
+	}
+	pNeg := def
+	pNeg.RoundSummaryKeepRawRounds = -5
+	if got := pNeg.Normalize().RoundSummaryKeepRawRounds; got != 2 {
+		t.Fatalf("expected -5 clamped to 2, got %d", got)
+	}
+	pHigh := def
+	pHigh.RoundSummaryKeepRawRounds = 99
+	if got := pHigh.Normalize().RoundSummaryKeepRawRounds; got != 20 {
+		t.Fatalf("expected 99 clamped to 20, got %d", got)
+	}
+	pMid := def
+	pMid.RoundSummaryKeepRawRounds = 7
+	if got := pMid.Normalize().RoundSummaryKeepRawRounds; got != 7 {
+		t.Fatalf("expected 7 preserved, got %d", got)
+	}
+
+	// PolicyPatch.Apply merges and normalizes.
+	auto := true
+	keep := 25
+	applied := (PolicyPatch{AutoRoundSummary: &auto, RoundSummaryKeepRawRounds: &keep}).Apply(def)
+	if !applied.AutoRoundSummary || applied.RoundSummaryKeepRawRounds != 20 {
+		t.Fatalf("unexpected PolicyPatch.Apply result: %+v", applied)
+	}
+	keepLow := -1
+	appliedLow := (PolicyPatch{RoundSummaryKeepRawRounds: &keepLow}).Apply(applied)
+	if !appliedLow.AutoRoundSummary || appliedLow.RoundSummaryKeepRawRounds != 2 {
+		t.Fatalf("unexpected PolicyPatch.Apply low clamp result: %+v", appliedLow)
+	}
+}

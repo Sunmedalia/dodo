@@ -468,3 +468,127 @@ func TestAutoRoundSummaryNativeEndToEndAndCompactionSync(t *testing.T) {
 		t.Fatalf("expected full <group_round_summaries> re-injected after FullCompaction:\n%s", prompt4)
 	}
 }
+
+func TestInterleavedRoundSummaryCutoffInjection(t *testing.T) {
+	m, e, g := groupFixture(t)
+	pol := g.Policy
+	pol.AutoRoundSummary = true
+	pol.RoundSummaryKeepRawRounds = 2
+	var err error
+	g, err = e.Store().UpdateGroupPolicy(g.ID, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 8 sequential rounds (#1..#8) and store a summary for each.
+	roots := make([]group.Message, 0, 8)
+	for i := 1; i <= 8; i++ {
+		res, err := e.PostMessage(group.PostInput{
+			GroupRef:   g.ID,
+			SenderType: group.SenderHuman,
+			Body:       fmt.Sprintf("topic round %d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, res.Message)
+		if err := e.Store().UpsertRoundSummary(g.ID, group.StoredRoundSummary{
+			RoundSeq:    res.Message.RoundSeq,
+			Source:      "auto",
+			SummaryText: fmt.Sprintf("INTERLEAVED_SUMMARY_R%d", i),
+			SourceCode:  res.Message.Code,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Follow-up message targeting Round #4 while Rounds #5..#8 already exist.
+	followup, err := e.PostMessage(group.PostInput{
+		GroupRef:   g.ID,
+		SenderType: group.SenderHuman,
+		ReplyToRef: roots[3].Code,
+		Body:       "@alice follow up on round 4",
+	})
+	if err != nil || len(followup.Dispatches) != 1 {
+		t.Fatalf("followup post failed: %+v err=%v", followup, err)
+	}
+	if followup.Message.RoundSeq != roots[3].RoundSeq {
+		t.Fatalf("expected followup RoundSeq=%d (round 4), got %d", roots[3].RoundSeq, followup.Message.RoundSeq)
+	}
+
+	cutoff, err := e.Store().RoundSummaryCutoff(g.ID, followup.Message.RoundSeq, pol.RoundSummaryKeepRawRounds)
+	if err != nil || cutoff != roots[2].RoundSeq {
+		t.Fatalf("expected RoundSummaryCutoff=%d (round 3), got %d err=%v", roots[2].RoundSeq, cutoff, err)
+	}
+
+	members, err := e.Store().ListMembers(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alice group.Member
+	for _, mem := range members {
+		if mem.Alias == "alice" {
+			alice = mem
+		}
+	}
+
+	env := m.groups.dispatcher.buildContextEnvelopeDetailed(g, members, alice, followup.Message, followup.Dispatches[0], false, false)
+	if !strings.Contains(env.envelope, "<group_round_summaries>") {
+		t.Fatalf("expected <group_round_summaries> in interleaved followup envelope:\n%s", env.envelope)
+	}
+	if !strings.Contains(env.envelope, "INTERLEAVED_SUMMARY_R1") || !strings.Contains(env.envelope, "INTERLEAVED_SUMMARY_R2") {
+		t.Fatalf("expected summaries for Rounds #1 and #2:\n%s", env.envelope)
+	}
+	for _, omit := range []int{3, 4, 5, 6, 7, 8} {
+		marker := fmt.Sprintf("INTERLEAVED_SUMMARY_R%d", omit)
+		if strings.Contains(env.envelope, marker) {
+			t.Fatalf("expected Round #%d summary (%s) omitted from Round #4 followup envelope:\n%s", omit, marker, env.envelope)
+		}
+	}
+}
+
+func TestGroupPolicyRPCAutoRoundSummary(t *testing.T) {
+	m, e, g := groupFixture(t)
+	if g.Policy.AutoRoundSummary || g.Policy.RoundSummaryKeepRawRounds != 2 {
+		t.Fatalf("unexpected initial policy defaults: %+v", g.Policy)
+	}
+
+	// Update via group.policy RPC PolicyPatch with clamping > 20 -> 20.
+	auto := true
+	keepHigh := 42
+	resp, err := m.muxGroup(t.Context(), group.Request{
+		Op:    "group.policy",
+		Group: g.ID,
+		PolicyPatch: &group.PolicyPatch{
+			AutoRoundSummary:          &auto,
+			RoundSummaryKeepRawRounds: &keepHigh,
+		},
+	})
+	if err != nil || !resp.OK || resp.Group == nil {
+		t.Fatalf("group.policy RPC failed: %+v err=%v", resp, err)
+	}
+	if !resp.Group.Policy.AutoRoundSummary || resp.Group.Policy.RoundSummaryKeepRawRounds != 20 {
+		t.Fatalf("unexpected updated policy: %+v", resp.Group.Policy)
+	}
+
+	// Clamping <= 0 -> 2 via group.policy RPC.
+	keepZero := 0
+	resp2, err := m.muxGroup(t.Context(), group.Request{
+		Op:    "group.policy",
+		Group: g.ID,
+		PolicyPatch: &group.PolicyPatch{
+			RoundSummaryKeepRawRounds: &keepZero,
+		},
+	})
+	if err != nil || resp2.Group == nil {
+		t.Fatalf("group.policy zero clamp failed: %+v err=%v", resp2, err)
+	}
+	if !resp2.Group.Policy.AutoRoundSummary || resp2.Group.Policy.RoundSummaryKeepRawRounds != 2 {
+		t.Fatalf("expected AutoRoundSummary preserved and RoundSummaryKeepRawRounds=2, got %+v", resp2.Group.Policy)
+	}
+
+	stored, err := e.Store().GetGroup(g.ID)
+	if err != nil || !stored.Policy.AutoRoundSummary || stored.Policy.RoundSummaryKeepRawRounds != 2 {
+		t.Fatalf("unexpected persisted policy: %+v err=%v", stored.Policy, err)
+	}
+}

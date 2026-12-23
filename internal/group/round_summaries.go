@@ -168,3 +168,60 @@ func (s *Store) ListRecentRoundSummaries(groupRef string, beforeRoundSeq int64, 
 	}
 	return out, rows.Err()
 }
+
+// RoundSummaryCutoff returns the oldest (keepRaw-th) distinct round_seq at or
+// below upToRoundSeq, or (0, nil) if fewer than keepRaw such rounds exist.
+// Stored summaries with round_seq strictly less than this cutoff fall outside
+// the raw-round window ending at upToRoundSeq.
+func (s *Store) RoundSummaryCutoff(groupRef string, upToRoundSeq int64, keepRaw int) (int64, error) {
+	if upToRoundSeq <= 0 {
+		return 0, nil
+	}
+	if keepRaw <= 0 {
+		keepRaw = 2
+	}
+	if keepRaw > maxRoundSummariesLimit {
+		keepRaw = maxRoundSummariesLimit
+	}
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return 0, errors.New("group store is closed")
+	}
+	tx, err := s.beginReadTx()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	g, err := s.getGroupLocked(tx, groupRef)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := tx.Query(
+		`SELECT DISTINCT round_seq
+		 FROM group_messages
+		 WHERE group_id = ? AND round_seq > 0 AND round_seq <= ?
+		 ORDER BY round_seq DESC
+		 LIMIT ?`,
+		g.ID, upToRoundSeq, keepRaw,
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var seqs []int64
+	for rows.Next() {
+		var rseq int64
+		if err := rows.Scan(&rseq); err != nil {
+			return 0, err
+		}
+		seqs = append(seqs, rseq)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(seqs) < keepRaw {
+		return 0, nil
+	}
+	return seqs[len(seqs)-1], nil
+}

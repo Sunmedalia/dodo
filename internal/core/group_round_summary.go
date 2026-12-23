@@ -378,19 +378,9 @@ func (d *groupDispatcher) renderGroupRoundSummaries(g group.Group, trigger group
 	if keepRaw <= 0 {
 		keepRaw = 2
 	}
-	recentRounds, err := d.engine.Store().ListRecentRounds(g.ID, keepRaw+4)
+	cutoff, err := d.engine.Store().RoundSummaryCutoff(g.ID, trigger.RoundSeq, keepRaw)
 	if err != nil {
 		return roundSummariesResult{}
-	}
-	var eligible []group.RoundSummary
-	for _, rr := range recentRounds {
-		if rr.RootSeq <= trigger.RoundSeq {
-			eligible = append(eligible, rr)
-		}
-	}
-	var cutoff int64
-	if len(eligible) >= keepRaw {
-		cutoff = eligible[keepRaw-1].RootSeq
 	}
 
 	stored, err := d.engine.Store().ListRecentRoundSummaries(g.ID, trigger.RoundSeq, groupRoundSummariesFetchLimit)
