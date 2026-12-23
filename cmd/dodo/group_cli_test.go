@@ -565,4 +565,62 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	if err != nil || code != 0 || !strings.Contains(out.String(), "agentPass=false") {
 		t.Fatalf("policy --agent-pass off failed: code=%d err=%v out=%q", code, err, out.String())
 	}
+
+	// Decision --supersede and decisions --all CLI flags.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "initial choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decision 1 failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var dec1 group.Response
+	if err := json.Unmarshal(out.Bytes(), &dec1); err != nil || dec1.Message == nil {
+		t.Fatalf("unmarshal dec1: %v out=%s", err, out.String())
+	}
+
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "--supersede", dec1.Message.Code, "final choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decision 2 --supersede failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var dec2 group.Response
+	if err := json.Unmarshal(out.Bytes(), &dec2); err != nil || len(dec2.SupersededCodes) != 1 || dec2.SupersededCodes[0] != dec1.Message.Code {
+		t.Fatalf("unexpected dec2 response: %+v out=%s", dec2, out.String())
+	}
+
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decisions active failed: code=%d err=%v", code, err)
+	}
+	var decActive group.Response
+	if err := json.Unmarshal(out.Bytes(), &decActive); err != nil || len(decActive.Messages) != 1 || decActive.Messages[0].Code != dec2.Message.Code {
+		t.Fatalf("expected only active decision, got %+v out=%s", decActive, out.String())
+	}
+
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name, "--all"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decisions --all failed: code=%d err=%v", code, err)
+	}
+	var decAll group.Response
+	if err := json.Unmarshal(out.Bytes(), &decAll); err != nil || len(decAll.Messages) != 2 {
+		t.Fatalf("expected 2 decisions with --all, got %+v out=%s", decAll, out.String())
+	}
+
+	// Repeatable/CSV --supersede and non-JSON stdout printing `supersedes <codes>`.
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "side choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("decision 3 failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	var dec3 group.Response
+	if err := json.Unmarshal(out.Bytes(), &dec3); err != nil || dec3.Message == nil {
+		t.Fatalf("unmarshal dec3: %v out=%s", err, out.String())
+	}
+
+	out.Reset()
+	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "--supersede", dec2.Message.Code, "--supersede", dec3.Message.Code, "consolidated choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 || !strings.Contains(out.String(), "supersedes ") || !strings.Contains(out.String(), dec2.Message.Code) || !strings.Contains(out.String(), dec3.Message.Code) {
+		t.Fatalf("repeatable --supersede text output unexpected: code=%d err=%v out=%q", code, err, out.String())
+	}
 }

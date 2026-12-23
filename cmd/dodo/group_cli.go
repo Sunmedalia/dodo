@@ -176,8 +176,8 @@ Commands:
   critique <group> [round] [--targets @a,@b] [--no-anonymous] [--json]   Run blind Stage 2 cross-critique
   council <group> --reviewers @a,@b --chair @c [--no-anonymous] [--wait] [--timeout 10m] "<prompt>"   Run 3-stage council
   goal <group> @lead [--max-waves 6] [--max-dispatches 32] [--timeout 30m] [--wait] "<objective>"    Start a goal coordination round
-  decisions <group>          List pinned decisions (--round seq|code, --limit 20)
-  decision <group> "<text>"  Record a human decision without waking agents (--round seq|code)
+  decisions <group>          List active pinned decisions (--round seq|code, --limit 20, --all)
+  decision <group> "<text>"  Record a human decision without waking agents (--round seq|code, --supersede ref[,ref...])
   history <group>            Print messages (--since <seq>, --before <seq>, --limit 50)
   search <group> <query>     Search messages by text, @alias, or code (--limit 30, --json)
   continue <group>           Resume a paused round (--round seq|code, --hops 3)
@@ -1529,18 +1529,20 @@ func groupCmdDecisions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	fs, opts := newGroupFlagSet("decisions", g)
 	round := fs.String("round", "", "")
 	limit := fs.Int("limit", group.DefaultDecisionsLimit, "")
+	showAll := fs.Bool("all", false, "")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) != 1 {
-		return 1, errors.New("usage: dodo group decisions <group> [--round seq|code] [--limit 20] [--json]")
+		return 1, errors.New("usage: dodo group decisions <group> [--round seq|code] [--limit 20] [--all] [--json]")
 	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
-		Op:       "group.decisions",
-		Group:    pos[0],
-		RoundRef: *round,
-		Limit:    *limit,
+		Op:                "group.decisions",
+		Group:             pos[0],
+		RoundRef:          *round,
+		Limit:             *limit,
+		IncludeSuperseded: *showAll,
 	})
 	if err != nil {
 		return 1, err
@@ -1564,22 +1566,35 @@ func groupCmdDecision(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	round := fs.String("round", "", "")
 	useStdin := fs.Bool("stdin", false, "")
 	bodyFile := fs.String("body-file", "", "")
+	var supersedeRefs []string
+	fs.Func("supersede", "", func(raw string) error {
+		parts := strings.Split(raw, ",")
+		for _, part := range parts {
+			ref := strings.TrimSpace(part)
+			if ref == "" {
+				return errors.New("--supersede requires a non-empty decision ref")
+			}
+			supersedeRefs = append(supersedeRefs, ref)
+		}
+		return nil
+	})
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
 	}
 	if len(pos) == 0 {
-		return 1, errors.New(`usage: dodo group decision <group> "<text>" [--round seq|code] [--json]`)
+		return 1, errors.New(`usage: dodo group decision <group> "<text>" [--round seq|code] [--supersede ref[,ref...]] [--json]`)
 	}
 	body, err := readGroupMessageBody(pos[1:], *useStdin, *bodyFile, env.Stdin)
 	if err != nil {
 		return 1, err
 	}
 	resp, err := callGroupRPC(*opts, 0, group.Request{
-		Op:       "group.decision",
-		Group:    pos[0],
-		RoundRef: *round,
-		Body:     body,
+		Op:            "group.decision",
+		Group:         pos[0],
+		RoundRef:      *round,
+		Body:          body,
+		SupersedeRefs: supersedeRefs,
 	})
 	if err != nil {
 		return 1, err
@@ -1588,7 +1603,11 @@ func groupCmdDecision(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		return printGroupJSON(env.Stdout, resp)
 	}
 	if resp.Message != nil {
-		fmt.Fprintf(env.Stdout, "Recorded decision %s (#%d, round #%d)\n", resp.Message.Code, resp.Message.GroupSeq, resp.Message.RoundSeq)
+		if len(resp.SupersededCodes) > 0 {
+			fmt.Fprintf(env.Stdout, "Recorded decision %s (#%d, round #%d); supersedes %s\n", resp.Message.Code, resp.Message.GroupSeq, resp.Message.RoundSeq, strings.Join(resp.SupersededCodes, ", "))
+		} else {
+			fmt.Fprintf(env.Stdout, "Recorded decision %s (#%d, round #%d)\n", resp.Message.Code, resp.Message.GroupSeq, resp.Message.RoundSeq)
+		}
 	}
 	return 0, nil
 }

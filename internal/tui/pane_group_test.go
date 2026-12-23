@@ -158,3 +158,37 @@ func TestGroupSimulationScreenRender(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupSlashDecisionSupersede(t *testing.T) {
+	a, m := newTestGroupApp(t)
+	a.openGroupPane()
+	p := m.ActiveWorkspace().ActivePane()
+	v := a.groupView(p.ID)
+	e, _ := m.GroupEngine()
+	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "kickoff"}); err != nil {
+		t.Fatal(err)
+	}
+	a.handleGroupSlashCmd(p, v, "/decision", "Initial DB choice")
+	decs1, err := e.Store().ListDecisions(v.groupID, 0, 10)
+	if err != nil || len(decs1) != 1 {
+		t.Fatalf("expected 1 decision, got %+v err=%v", decs1, err)
+	}
+
+	// Invalid --supersede must fail before posting an orphan decision.
+	a.handleGroupSlashCmd(p, v, "/decision", "--supersede #999 Broken choice")
+	decsAfterBad, err := e.Store().ListDecisionsWithOptions(v.groupID, 0, 10, true)
+	if err != nil || len(decsAfterBad) != 1 {
+		t.Fatalf("expected invalid /decision --supersede not to post orphan decision, got %+v err=%v", decsAfterBad, err)
+	}
+
+	// Valid --supersede supersedes initial decision.
+	a.handleGroupSlashCmd(p, v, "/decision", "--supersede #2 Final WAL choice")
+	active, err := e.Store().ListDecisions(v.groupID, 0, 10)
+	if err != nil || len(active) != 1 || active[0].Body != "Final WAL choice" {
+		t.Fatalf("expected only Final WAL choice active, got %+v err=%v", active, err)
+	}
+	all, err := e.Store().ListDecisionsWithOptions(v.groupID, 0, 10, true)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 total decisions, got %+v err=%v", all, err)
+	}
+}

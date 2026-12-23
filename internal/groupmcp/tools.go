@@ -93,8 +93,8 @@ var toolDefinitions = []ToolDefinition{
 	},
 	{
 		Name:        ToolGroupDecisions,
-		Description: "List pinned human decisions in a Dodo Agent Group you belong to.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID)."},"round":{"type":"string","description":"Optional round message seq or code to filter decisions."},"limit":{"type":"integer","minimum":1,"maximum":200,"description":"Maximum decisions to return (default 20)."}},"additionalProperties":false}`),
+		Description: "List active pinned human decisions in a Dodo Agent Group you belong to (set include_superseded=true for full history).",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"Group ID or name (optional; defaults to DODO_GROUP_ID)."},"round":{"type":"string","description":"Optional round message seq or code to filter decisions."},"limit":{"type":"integer","minimum":1,"maximum":200,"description":"Maximum decisions to return (default 20)."},"include_superseded":{"type":"boolean","description":"Include superseded decisions in the returned history (default false)."}},"additionalProperties":false}`),
 	},
 	{
 		Name:        ToolGroupRound,
@@ -623,9 +623,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case ToolGroupDecisions:
 		var in struct {
-			Group string `json:"group"`
-			Round string `json:"round"`
-			Limit int    `json:"limit"`
+			Group             string `json:"group"`
+			Round             string `json:"round"`
+			Limit             int    `json:"limit"`
+			IncludeSuperseded bool   `json:"include_superseded"`
 		}
 		if err := decodeStrictArgs(rawArgs, &in); err != nil {
 			return errorResult(err.Error())
@@ -644,10 +645,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			return errorResult(err.Error())
 		}
 		resp, err := s.callBackend(ctx, group.Request{
-			Op:       "group.decisions",
-			Group:    groupRef,
-			RoundRef: strings.TrimSpace(in.Round),
-			Limit:    limit,
+			Op:                "group.decisions",
+			Group:             groupRef,
+			RoundRef:          strings.TrimSpace(in.Round),
+			Limit:             limit,
+			IncludeSuperseded: in.IncludeSuperseded,
 		})
 		if err != nil {
 			return errorResult(err.Error())
