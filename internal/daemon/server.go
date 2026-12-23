@@ -94,6 +94,7 @@ type Server struct {
 
 	stateMu                sync.RWMutex
 	state                  StateSnapshot
+	stateMetaVer           uint64
 	cachedRawRoot          string
 	cachedCanonRoot        string
 	lastAttachedAt         time.Time
@@ -102,6 +103,25 @@ type Server struct {
 	shutdownOptionsHandler func(opts ShutdownOptions) error
 	controlHandler         func(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error)
 	subscribeHandler       func(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
+
+	// Lock order invariant: never hold stateMu while acquiring metaWriteMu or
+	// metaMu; acquire metaWriteMu before metaMu when both are needed.
+	metaMu           sync.Mutex
+	metaWriteMu      sync.Mutex
+	metaClosed       bool
+	metaPending      *Metadata
+	metaQueuedVer    uint64
+	metaLastSnapshot *Metadata
+	metaReqSeq       uint64
+	metaDoneSeq      uint64
+	metaFlushedSeq   uint64
+	metaLastErr      error
+	metaDirty        atomic.Bool
+	metaNotifyCh     chan struct{}
+	metaFlushCond    *sync.Cond
+	metaStopCh       chan struct{}
+	metaDoneCh       chan struct{}
+	metaStopOnce     sync.Once
 
 	wg sync.WaitGroup
 }
@@ -131,12 +151,17 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 		state: StateSnapshot{
 			Root: CanonicalPath(initialRoot),
 		},
+		metaNotifyCh: make(chan struct{}, 1),
+		metaStopCh:   make(chan struct{}),
+		metaDoneCh:   make(chan struct{}),
 	}
-	if err := s.writeMetadataLocked(); err != nil {
+	s.metaFlushCond = sync.NewCond(&s.metaMu)
+	if err := WriteMetadata(s.metaPath, s.snapshotMetadataLocked()); err != nil {
 		_ = ln.Close()
 		RemoveFiles(sockPath, metaPath)
 		return nil, err
 	}
+	go s.runMetadataWriter()
 	return s, nil
 }
 
@@ -148,12 +173,24 @@ func (s *Server) SetBuildIdentity(buildID, binaryHash string) {
 	if binaryHash != "" {
 		s.binaryHash = binaryHash
 	}
+	shutdown := false
 	select {
 	case <-s.shutdownCh:
+		shutdown = true
 	default:
-		_ = s.writeMetadataLocked()
+	}
+	var meta Metadata
+	var ver uint64
+	if !shutdown {
+		s.stateMetaVer++
+		ver = s.stateMetaVer
+		meta = s.snapshotMetadataLocked()
 	}
 	s.stateMu.Unlock()
+	if !shutdown {
+		s.enqueueMetadataWrite(ver, meta)
+		_ = s.FlushMetadata()
+	}
 }
 
 func (s *Server) ConfigPath() string                { return s.configPath }
@@ -175,9 +212,21 @@ func (s *Server) BeginShutdown() {
 	s.beginShutdownOnce.Do(func() {
 		s.RequestShutdown()
 		_ = s.listener.Close()
-		s.stateMu.Lock()
+		s.metaWriteMu.Lock()
+		s.metaMu.Lock()
+		s.metaClosed = true
+		s.metaPending = nil
+		if s.metaFlushCond != nil {
+			s.metaFlushCond.Broadcast()
+		}
+		s.metaMu.Unlock()
 		RemoveFiles(s.sockPath, s.metaPath)
-		s.stateMu.Unlock()
+		s.metaWriteMu.Unlock()
+		s.metaStopOnce.Do(func() {
+			if s.metaStopCh != nil {
+				close(s.metaStopCh)
+			}
+		})
 	})
 }
 
@@ -254,7 +303,7 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	if st.RunningLanes < 0 {
 		st.RunningLanes = 0
 	}
-	if st == s.state {
+	if st == s.state && !s.metaDirty.Load() {
 		s.stateMu.Unlock()
 		return
 	}
@@ -262,16 +311,132 @@ func (s *Server) UpdateState(st StateSnapshot) {
 	if (st.Attached && !wasAttached) || st.AttachedClients > prevClients {
 		s.lastAttachedAt = time.Now().UTC()
 	}
+	shutdown := false
 	select {
 	case <-s.shutdownCh:
+		shutdown = true
 	default:
-		_ = s.writeMetadataLocked()
+	}
+	var meta Metadata
+	var ver uint64
+	if !shutdown {
+		s.stateMetaVer++
+		ver = s.stateMetaVer
+		meta = s.snapshotMetadataLocked()
 	}
 	s.stateMu.Unlock()
+	if !shutdown {
+		s.enqueueMetadataWrite(ver, meta)
+	}
 }
 
-func (s *Server) writeMetadataLocked() error {
-	meta := Metadata{
+func (s *Server) enqueueMetadataWrite(ver uint64, meta Metadata) {
+	if s.metaNotifyCh == nil {
+		return
+	}
+	cp := meta
+	s.metaMu.Lock()
+	if s.metaClosed || ver <= s.metaQueuedVer {
+		s.metaMu.Unlock()
+		return
+	}
+	s.metaQueuedVer = ver
+	s.metaPending = &cp
+	s.metaLastSnapshot = &cp
+	s.metaReqSeq++
+	s.metaMu.Unlock()
+	select {
+	case s.metaNotifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) flushPendingMetadataStep() bool {
+	s.metaWriteMu.Lock()
+	defer s.metaWriteMu.Unlock()
+
+	s.metaMu.Lock()
+	if s.metaClosed || s.metaPending == nil {
+		s.metaMu.Unlock()
+		return false
+	}
+	meta := *s.metaPending
+	seq := s.metaReqSeq
+	s.metaPending = nil
+	s.metaMu.Unlock()
+
+	err := WriteMetadata(s.metaPath, meta)
+
+	s.metaMu.Lock()
+	if err != nil {
+		s.metaLastErr = err
+		s.metaDirty.Store(true)
+	} else {
+		s.metaLastErr = nil
+		s.metaDirty.Store(false)
+		if seq > s.metaFlushedSeq {
+			s.metaFlushedSeq = seq
+		}
+	}
+	if seq > s.metaDoneSeq {
+		s.metaDoneSeq = seq
+	}
+	if s.metaFlushCond != nil {
+		s.metaFlushCond.Broadcast()
+	}
+	more := !s.metaClosed && s.metaPending != nil
+	s.metaMu.Unlock()
+	return more
+}
+
+func (s *Server) runMetadataWriter() {
+	defer close(s.metaDoneCh)
+	for {
+		select {
+		case <-s.metaStopCh:
+			return
+		case <-s.metaNotifyCh:
+			for s.flushPendingMetadataStep() {
+				select {
+				case <-s.metaStopCh:
+					return
+				default:
+				}
+			}
+		}
+	}
+}
+
+// FlushMetadata waits until all metadata snapshots enqueued before the call
+// have been written to disk (or server shutdown closes the writer), retrying
+// the latest snapshot if the previous write failed, and returning the last error.
+func (s *Server) FlushMetadata() error {
+	if s.metaFlushCond == nil {
+		return nil
+	}
+	s.metaMu.Lock()
+	if !s.metaClosed && s.metaPending == nil && s.metaDoneSeq == s.metaReqSeq && s.metaDirty.Load() && s.metaLastSnapshot != nil {
+		cp := *s.metaLastSnapshot
+		s.metaPending = &cp
+		s.metaReqSeq++
+		if s.metaNotifyCh != nil {
+			select {
+			case s.metaNotifyCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	target := s.metaReqSeq
+	for !s.metaClosed && s.metaDoneSeq < target {
+		s.metaFlushCond.Wait()
+	}
+	err := s.metaLastErr
+	s.metaMu.Unlock()
+	return err
+}
+
+func (s *Server) snapshotMetadataLocked() Metadata {
+	return Metadata{
 		ProtocolVersion:    ProtocolVersion,
 		ID:                 s.id,
 		PID:                os.Getpid(),
@@ -296,7 +461,6 @@ func (s *Server) writeMetadataLocked() error {
 		ActiveLanes:        s.state.ActiveLanes,
 		RunningLanes:       s.state.RunningLanes,
 	}
-	return WriteMetadata(s.metaPath, meta)
 }
 
 func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
@@ -780,6 +944,9 @@ func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		s.BeginShutdown()
+		if s.metaDoneCh != nil {
+			<-s.metaDoneCh
+		}
 		s.wg.Wait()
 		// Drain any unconsumed attach connections so no client hangs.
 		for {

@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -104,11 +105,13 @@ type InputOptions struct {
 }
 
 type inputJob struct {
-	guard       func() error
-	result      chan error
-	payload     []byte
-	submit      bool
-	submitDelay time.Duration
+	ctx            context.Context
+	guard          func() error
+	result         chan error
+	payload        []byte
+	bracketedPaste bool
+	submit         bool
+	submitDelay    time.Duration
 }
 
 type lockedWriter struct {
@@ -866,6 +869,23 @@ func (s *Session) HasPendingOutput() bool {
 	return has
 }
 
+func jobCancelled(ctx context.Context) error {
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func finishJobErr(job inputJob, err error) {
+	if job.result == nil {
+		return
+	}
+	select {
+	case job.result <- err:
+	default:
+	}
+}
+
 func (s *Session) runSendLoop(w io.Writer) {
 	defer close(s.sendDone)
 	for {
@@ -875,14 +895,32 @@ func (s *Session) runSendLoop(w io.Writer) {
 		case <-s.done:
 			return
 		case job := <-s.sendCh:
+			if err := jobCancelled(job.ctx); err != nil {
+				finishJobErr(job, err)
+				continue
+			}
 			if !job.allowed() {
 				continue
 			}
-			if !s.writeChunked(w, job.payload) {
+			ok, written, ctxErr := s.writeChunkedCtx(job.ctx, w, job.payload)
+			if !ok {
 				return
+			}
+			if ctxErr != nil {
+				if job.bracketedPaste && written > 0 {
+					if !s.writeChunked(w, []byte(ansi.BracketedPasteEnd)) {
+						return
+					}
+				}
+				finishJobErr(job, ctxErr)
+				continue
 			}
 			if job.submit {
 				if job.submitDelay > 0 {
+					var ctxDone <-chan struct{}
+					if job.ctx != nil {
+						ctxDone = job.ctx.Done()
+					}
 					timer := time.NewTimer(job.submitDelay)
 					select {
 					case <-s.sendStop:
@@ -891,22 +929,33 @@ func (s *Session) runSendLoop(w io.Writer) {
 					case <-s.done:
 						timer.Stop()
 						return
+					case <-ctxDone:
+						timer.Stop()
+						finishJobErr(job, job.ctx.Err())
+						continue
 					case <-timer.C:
 					}
+				}
+				if err := jobCancelled(job.ctx); err != nil {
+					finishJobErr(job, err)
+					continue
 				}
 				if !job.allowed() {
 					continue
 				}
-				if !s.writeChunked(w, []byte{'\r'}) {
+				ok, _, ctxErr = s.writeChunkedCtx(job.ctx, w, []byte{'\r'})
+				if !ok {
 					return
+				}
+				if ctxErr != nil {
+					finishJobErr(job, ctxErr)
+					continue
 				}
 				if job.guard != nil {
 					s.NoteSubmit()
 				}
 			}
-			if job.result != nil {
-				job.result <- nil
-			}
+			finishJobErr(job, nil)
 		}
 	}
 }
@@ -916,7 +965,7 @@ func (job inputJob) allowed() bool {
 		return true
 	}
 	if err := job.guard(); err != nil {
-		job.result <- err
+		finishJobErr(job, err)
 		return false
 	}
 	return true
@@ -926,6 +975,18 @@ func (job inputJob) allowed() bool {
 // Enter, including after queueing and the submit delay. Never fall back to
 // unbracketed raw input for an automated multi-line prompt.
 func (s *Session) SubmitGuarded(text string, guard func() bool) error {
+	return s.SubmitGuardedContext(context.Background(), text, guard)
+}
+
+// SubmitGuardedContext behaves like SubmitGuarded while aborting promptly if
+// ctx is cancelled before enqueue, during the submit delay, or between write chunks.
+func (s *Session) SubmitGuardedContext(ctx context.Context, text string, guard func() bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s == nil || guard == nil || !s.BracketedPasteEnabled() {
 		return errors.New("guarded submit requires bracketed paste")
 	}
@@ -937,6 +998,9 @@ func (s *Session) SubmitGuarded(text string, guard func() bool) error {
 	}
 	beforePaste := true
 	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !s.BracketedPasteEnabled() {
 			return errors.New("terminal no longer accepts this input")
 		}
@@ -970,33 +1034,46 @@ func (s *Session) SubmitGuarded(text string, guard func() bool) error {
 	}
 	payload := []byte(ansi.BracketedPasteStart + SanitizeInput(text) + ansi.BracketedPasteEnd)
 	done := make(chan error, 1)
-	if err := s.enqueueJob(inputJob{payload: payload, submit: true, submitDelay: 300 * time.Millisecond, guard: check, result: done}); err != nil {
+	if err := s.enqueueJob(inputJob{ctx: ctx, payload: payload, bracketedPaste: true, submit: true, submitDelay: 300 * time.Millisecond, guard: check, result: done}); err != nil {
 		return err
 	}
 	select {
 	case err := <-done:
 		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-s.sendDone:
 		return errors.New("terminal input closed")
 	}
 }
 
 func (s *Session) writeChunked(w io.Writer, data []byte) bool {
+	ok, _, _ := s.writeChunkedCtx(nil, w, data)
+	return ok
+}
+
+func (s *Session) writeChunkedCtx(ctx context.Context, w io.Writer, data []byte) (bool, int, error) {
+	written := 0
 	for len(data) > 0 {
 		select {
 		case <-s.sendStop:
-			return false
+			return false, written, nil
 		case <-s.done:
-			return false
+			return false, written, nil
 		default:
 		}
+		if err := jobCancelled(ctx); err != nil {
+			return true, written, err
+		}
 		n := min(len(data), inputChunkSize)
-		if _, err := w.Write(data[:n]); err != nil {
-			return false
+		nw, err := w.Write(data[:n])
+		written += nw
+		if err != nil {
+			return false, written, nil
 		}
 		data = data[n:]
 	}
-	return true
+	return true, written, nil
 }
 
 // enqueuePrompt records accepted input in queue order. A typed Enter is
@@ -1022,6 +1099,9 @@ func (s *Session) enqueuePrompt(job inputJob, enter bool) error {
 func (s *Session) enqueueJob(job inputJob) error {
 	if s == nil {
 		return errors.New("terminal session is unavailable")
+	}
+	if err := jobCancelled(job.ctx); err != nil {
+		return err
 	}
 	select {
 	case <-s.sendStop:

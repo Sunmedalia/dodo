@@ -614,22 +614,28 @@ type WorkspaceManager struct {
 	onTermProgress  func(terminal.ProgressInfo)
 	skipTermPTY     bool
 
-	uiAttached    atomic.Bool
-	drainOnce     sync.Once
-	drainStopOnce sync.Once
-	drainStarted  atomic.Bool
-	drainClosed   atomic.Bool
-	drainCh       chan struct{}
-	drainStop     chan struct{}
-	drainDone     chan struct{}
+	uiAttached     atomic.Bool
+	drainOnce      sync.Once
+	drainStopOnce  sync.Once
+	drainStarted   atomic.Bool
+	drainClosed    atomic.Bool
+	drainCh        chan struct{}
+	drainStop      chan struct{}
+	drainDone      chan struct{}
+	dirtyDrainMu   sync.Mutex
+	dirtyDrainTabs map[*TerminalTab]struct{}
+	dirtyDrainScan atomic.Bool
 
-	termEventOnce     sync.Once
-	termEventStopOnce sync.Once
-	termEventStarted  atomic.Bool
-	termEventClosed   atomic.Bool
-	termEventCh       chan func()
-	termEventStop     chan struct{}
-	termEventDone     chan struct{}
+	termEventOnce         sync.Once
+	termEventStopOnce     sync.Once
+	termEventStarted      atomic.Bool
+	termEventClosed       atomic.Bool
+	termHighEventCh       chan func()
+	termEventCh           chan func()
+	termHighEventsDropped atomic.Uint64
+	termLowEventsDropped  atomic.Uint64
+	termEventStop         chan struct{}
+	termEventDone         chan struct{}
 
 	workspaces     []*Workspace
 	visibleViews   []TabViewRef
@@ -731,6 +737,8 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		drainCh:         make(chan struct{}, 1),
 		drainStop:       make(chan struct{}),
 		drainDone:       make(chan struct{}),
+		dirtyDrainTabs:  make(map[*TerminalTab]struct{}),
+		termHighEventCh: make(chan func(), 256),
 		termEventCh:     make(chan func(), 256),
 		termEventStop:   make(chan struct{}),
 		termEventDone:   make(chan struct{}),
@@ -2024,7 +2032,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			OnClipboard: func(text string) {
 				m.emitClipboard(text)
 				if m.onTermClipboard != nil {
-					m.enqueueTermEvent(func() {
+					m.enqueueHighTermEvent(func() {
 						m.onTermClipboard(text)
 					})
 				}
@@ -2054,7 +2062,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 						title = "Terminal p" + strconv.Itoa(paneID)
 					}
 				}
-				m.enqueueTermEvent(func() {
+				m.enqueueHighTermEvent(func() {
 					m.publishEvent(daemon.MuxEvent{
 						Type:        "pane.notify",
 						WorkspaceID: wsID,
@@ -2094,7 +2102,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			OnCommandFinished: func(exitCode int, hasCode bool) {
 				clearedExt := p.externalAgent.Swap(nil) != nil
 				clearedDet := p.detectedAgent.Swap(nil) != nil
-				m.enqueueTermEvent(func() {
+				m.enqueueHighTermEvent(func() {
 					ev := daemon.MuxEvent{
 						Type:        "pane.cmd_done",
 						WorkspaceID: wsID,
