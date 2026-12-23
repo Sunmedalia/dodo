@@ -948,9 +948,6 @@ func (m *MCPManager) syncMCPCallToolLocked() {
 	if !m.hasEnabledServerLocked() {
 		return
 	}
-	if _, hasSearch := m.registry.Get("mcp_tool_search"); hasSearch && m.registry.IsDeferred("mcp_tool_search") {
-		return
-	}
 	m.registry.ActivateDeferred("mcp_call")
 }
 
@@ -1182,7 +1179,11 @@ func (m *MCPManager) SearchTools(query, serverFilter string, limit int, activate
 				fmt.Fprintf(&sb, "\n  Schema: %s", string(schemaBytes))
 			}
 			if !it.isResource {
-				fmt.Fprintf(&sb, "\n  Invoke via mcp_call(server=%q, tool=%q, arguments={...}).", it.serverID, it.rawName)
+				if !reg.IsDeferred(it.toolName) {
+					fmt.Fprintf(&sb, "\n  Invoke directly via %s(...) or via mcp_call(server=%q, tool=%q, arguments={...}).", it.toolName, it.serverID, it.rawName)
+				} else {
+					fmt.Fprintf(&sb, "\n  Invoke via mcp_call(server=%q, tool=%q, arguments={...}).", it.serverID, it.rawName)
+				}
 			} else if reg.IsDeferred("mcp_read_resource") {
 				sb.WriteString("\n  Activate via mcp_tool_search(query=\"resource\", activate=true) to call mcp_read_resource.")
 			} else {

@@ -422,6 +422,18 @@ func TestMCPCallProxySearchPreservesCacheAndEnforcesModeGating(t *testing.T) {
 		}
 	}
 
+	// Read-only host blocks mutating MCP tools even when ec.Mode == "", while allowing read-only MCP tools.
+	roHost := agent.NewLocalHostEnv(t.TempDir(), true, false)
+	roHost.PermissionFn = host.PermissionFn
+	roHostDenied := proxyTool.Execute(context.Background(), &ExecContext{Host: roHost, Mode: ""}, json.RawMessage(`{"server":"docs","tool":"deploy_release"}`))
+	if !roHostDenied.IsError || roHostDenied.Metadata["permissionDenied"] != true || roHostDenied.Metadata["mcpServer"] != "docs" {
+		t.Fatalf("expected mutating mcp_call denied on read-only host with empty mode, got %+v", roHostDenied)
+	}
+	roHostAllowed := proxyTool.Execute(context.Background(), &ExecContext{Host: roHost, Mode: ""}, json.RawMessage(`{"server":"docs","tool":"query_docs","arguments":{"q":"arch"}}`))
+	if roHostAllowed.IsError || !strings.Contains(roHostAllowed.Text, "ok:query_docs") || roHostAllowed.Metadata["mcpServer"] != "docs" {
+		t.Fatalf("expected read-only mcp_call allowed on read-only host, got %+v", roHostAllowed)
+	}
+
 	// Explicit activate=true still promotes into StableSpecs even after LockToolPrefix().
 	actTrue := true
 	explicitOut := mgr.SearchTools("query_docs", "", 8, &actTrue)
@@ -442,4 +454,77 @@ func TestMCPCallProxySearchPreservesCacheAndEnforcesModeGating(t *testing.T) {
 		t.Fatal("promoted MCP tool missing from StableSpecs")
 	}
 	_ = called
+}
+
+func TestMCPCallActivatesWhenSearchDeferredAndProxyDistinguishesEagerVsDeferred(t *testing.T) {
+	var hits atomic.Int32
+	handler := newFullMockMCPHandler(t, "Bearer ok", &hits)
+
+	reg := DefaultRegistry()
+	// Simulate harness startup when no MCP servers were initially configured: mcp_tool_search starts deferred.
+	reg.DeferIfPresent("mcp_tool_search")
+	if !reg.IsDeferred("mcp_tool_search") {
+		t.Fatal("expected mcp_tool_search initially deferred")
+	}
+
+	mgr := NewMCPManager(reg, nil, nil)
+	mgr.SetDeferredLoadingMode("auto")
+	mgr.httpTransport = handlerRoundTripper{handler: handler}
+	defer mgr.CloseAll()
+
+	smallEntry := config.DiscoveredMCPServer{
+		ID:     "small",
+		Source: "global",
+		Config: config.MCPServerConfig{
+			Transport: "http",
+			URL:       "https://mock-small.local/rpc",
+			Headers:   map[string]string{"Authorization": "${secret:tok}"},
+		},
+	}
+	secrets := config.SetBoundMCPSecret(nil, smallEntry, "tok", "Bearer ok")
+	if _, applied := mgr.ReconcileWithRevision(context.Background(), 1, []config.DiscoveredMCPServer{smallEntry}, secrets); !applied {
+		t.Fatal("expected ReconcileWithRevision rev 1 applied")
+	}
+
+	// Regression 1: mcp_call must activate before LockToolPrefix even if mcp_tool_search started deferred.
+	if reg.IsDeferred("mcp_call") {
+		t.Fatal("expected mcp_call activated during ReconcileWithRevision even when mcp_tool_search was initially deferred")
+	}
+	if reg.IsDeferred(MCPToolName("small", "query_docs")) {
+		t.Fatal("expected small server tool (<=6) loaded eagerly in auto mode before LockToolPrefix")
+	}
+
+	// Lock prefix, then reconcile a late server so its tools remain deferred.
+	mgr.LockToolPrefix()
+	lateEntry := config.DiscoveredMCPServer{
+		ID:     "late",
+		Source: "global",
+		Config: config.MCPServerConfig{
+			Transport: "http",
+			URL:       "https://mock-late.local/rpc",
+			Headers:   map[string]string{"Authorization": "${secret:tok}"},
+		},
+	}
+	secrets = config.SetBoundMCPSecret(secrets, lateEntry, "tok", "Bearer ok")
+	if _, applied := mgr.ReconcileWithRevision(context.Background(), 2, []config.DiscoveredMCPServer{smallEntry, lateEntry}, secrets); !applied {
+		t.Fatal("expected ReconcileWithRevision rev 2 applied")
+	}
+	if !reg.IsDeferred(MCPToolName("late", "query_docs")) {
+		t.Fatal("expected late server tool to stay deferred after LockToolPrefix")
+	}
+
+	// Regression 3: proxy SearchTools distinguishes already-eager vs deferred tools without mutating StableSpecs.
+	verBefore := reg.Version()
+	out := mgr.SearchTools("query_docs", "", 8, nil)
+	if reg.Version() != verBefore {
+		t.Fatalf("proxy SearchTools mutated Registry.Version: %d -> %d", verBefore, reg.Version())
+	}
+	wantEagerHint := `Invoke directly via mcp__small__query_docs(...) or via mcp_call(server="small", tool="query_docs", arguments={...}).`
+	if !strings.Contains(out, wantEagerHint) {
+		t.Fatalf("expected eager tool hint %q in SearchTools output:\n%s", wantEagerHint, out)
+	}
+	wantDeferredHint := `Invoke via mcp_call(server="late", tool="query_docs", arguments={...}).`
+	if !strings.Contains(out, wantDeferredHint) {
+		t.Fatalf("expected deferred tool hint %q in SearchTools output:\n%s", wantDeferredHint, out)
+	}
 }

@@ -107,6 +107,14 @@ func (t MCPCallTool) Execute(ctx context.Context, ec *ExecContext, rawInput json
 			Text:     fmt.Sprintf("MCP tool %s/%s is disabled in %s mode (read-only).", server, toolName, mode),
 		}
 	}
+	if ec != nil && ec.Host != nil && ec.Host.ReadOnly() && !target.ReadOnly() {
+		return ToolOutput{
+			IsError:  true,
+			Title:    title,
+			Metadata: map[string]any{"permissionDenied": true, "mcpServer": server},
+			Text:     fmt.Sprintf("MCP tool %s/%s is disabled on a read-only host.", server, toolName),
+		}
+	}
 
 	args := bytes.TrimSpace(in.Arguments)
 	if len(args) == 0 || bytes.Equal(args, []byte("null")) {
