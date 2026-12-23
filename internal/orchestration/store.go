@@ -18,9 +18,42 @@ import (
 )
 
 type Store struct {
-	db   *sql.DB
-	mu   sync.Mutex
-	path string
+	db     *sql.DB
+	readDB *sql.DB
+	mu     sync.RWMutex
+	path   string
+}
+
+func sqliteReadDSN(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     slashed,
+		RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)",
+	}
+	return u.String()
+}
+
+func (s *Store) readPool() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
+func isReadOnlyOp(op string) bool {
+	switch op {
+	case "run.active", "run.list", "run.show", "run.events",
+		"task.list", "task.show", "worker.list", "gate.list":
+		return true
+	}
+	return false
 }
 
 func sqliteDSN(path string) string {
@@ -53,45 +86,162 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 3 {
-		db.Close()
-		return nil, fmt.Errorf("unsupported orchestration database version %d (%v)", version, err)
-	}
-	migration := ""
-	if version < 2 {
-		migration = `ALTER TABLE notices ADD COLUMN batch TEXT NOT NULL DEFAULT '';
- CREATE INDEX notices_batch ON notices(batch);
- CREATE TABLE run_refs(kind TEXT,ref TEXT,run TEXT,PRIMARY KEY(kind,ref,run)) WITHOUT ROWID;
- INSERT OR IGNORE INTO run_refs
- SELECT j.key,j.value,r.id FROM runs r,json_tree(CAST(r.body AS TEXT)) j
- WHERE j.key IN ('taskId','dispatchId','workerId','gateId','paneUid');
- `
-	}
-	if version < 3 {
-		migration += `INSERT OR IGNORE INTO run_refs
- SELECT j.key,j.value,r.id FROM runs r,json_tree(CAST(r.body AS TEXT)) j
- WHERE j.key = 'sourceGroupId' AND j.value != '';
- `
-	}
-	_, err = db.Exec(`PRAGMA busy_timeout=5000;
- BEGIN IMMEDIATE;
- CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,body BLOB NOT NULL);
- CREATE INDEX IF NOT EXISTS runs_status ON runs(json_extract(CAST(body AS TEXT), '$.status'));
- CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,hash BLOB,response BLOB);
- CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,run TEXT,kind TEXT,detail TEXT,stamp INTEGER);
- CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, interval_ns INTEGER,due INTEGER,spec BLOB);
- CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY,run TEXT,pane TEXT,body TEXT,due INTEGER,state TEXT);
- CREATE INDEX IF NOT EXISTS notices_state ON notices(state,seq);
- ` + migration + `PRAGMA user_version=3; COMMIT;`)
-	if err != nil {
+	if err = migrateOrchestrationDB(db); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, path: path}, nil
+	var readDB *sql.DB
+	if rdb, rerr := sql.Open("sqlite", sqliteReadDSN(path)); rerr == nil {
+		rdb.SetMaxOpenConns(4)
+		readDB = rdb
+	}
+	return &Store{db: db, readDB: readDB, path: path}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") || strings.Contains(msg, "database is busy")
+}
+
+func beginImmediateWithRetry(db *sql.DB) (*sql.Tx, error) {
+	var err error
+	for attempt := 0; attempt < 20; attempt++ {
+		var tx *sql.Tx
+		tx, err = db.Begin()
+		if err == nil {
+			return tx, nil
+		}
+		if !isSQLiteBusyError(err) {
+			return nil, err
+		}
+		time.Sleep(time.Duration(attempt+1) * 15 * time.Millisecond)
+	}
+	return nil, err
+}
+
+func migrateOrchestrationDB(db *sql.DB) error {
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil && !isSQLiteBusyError(err) {
+		return err
+	}
+	// Run version detection, table_info inspection, and all DDL inside a single
+	// IMMEDIATE write transaction (sqliteDSN sets _txlock=immediate) so concurrent
+	// openers serialize migrations instead of racing ALTER TABLE.
+	tx, err := beginImmediateWithRetry(db)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 4 {
+		return fmt.Errorf("unsupported orchestration database version %d (%v)", version, err)
+	}
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,body BLOB NOT NULL,status TEXT NOT NULL DEFAULT '');
+		CREATE INDEX IF NOT EXISTS runs_status ON runs(json_extract(CAST(body AS TEXT), '$.status'));
+		CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,hash BLOB,response BLOB);
+		CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,run TEXT,kind TEXT,detail TEXT,stamp INTEGER);
+		CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, interval_ns INTEGER,due INTEGER,spec BLOB);
+		CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY,run TEXT,pane TEXT,body TEXT,due INTEGER,state TEXT);
+		CREATE INDEX IF NOT EXISTS notices_state ON notices(state,seq);
+	`); err != nil {
+		return err
+	}
+	if version < 2 {
+		if _, err := tx.Exec(`
+			ALTER TABLE notices ADD COLUMN batch TEXT NOT NULL DEFAULT '';
+			CREATE INDEX notices_batch ON notices(batch);
+			CREATE TABLE run_refs(kind TEXT,ref TEXT,run TEXT,PRIMARY KEY(kind,ref,run)) WITHOUT ROWID;
+			INSERT OR IGNORE INTO run_refs
+			SELECT j.key,j.value,r.id FROM runs r,json_tree(CAST(r.body AS TEXT)) j
+			WHERE j.key IN ('taskId','dispatchId','workerId','gateId','paneUid');
+		`); err != nil {
+			return err
+		}
+	}
+	if version < 3 {
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO run_refs
+			SELECT j.key,j.value,r.id FROM runs r,json_tree(CAST(r.body AS TEXT)) j
+			WHERE j.key = 'sourceGroupId' AND j.value != '';
+		`); err != nil {
+			return err
+		}
+	}
+	if version < 4 {
+		if version > 0 {
+			hasRunsStatus := false
+			rows, qerr := tx.Query(`PRAGMA table_info(runs)`)
+			if qerr != nil {
+				return qerr
+			}
+			for rows.Next() {
+				var cid, notnull, pk int
+				var name, ctype string
+				var dflt sql.NullString
+				if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				if name == "status" {
+					hasRunsStatus = true
+				}
+			}
+			rerr := rows.Err()
+			_ = rows.Close()
+			if rerr != nil {
+				return rerr
+			}
+			if !hasRunsStatus {
+				if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN status TEXT NOT NULL DEFAULT ''`); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(`UPDATE runs SET status = COALESCE(json_extract(CAST(body AS TEXT), '$.status'), '')`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS runs_status_col ON runs(status)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`PRAGMA user_version = 4`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func waitDBPoolsDrained(dbs ...*sql.DB) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		open := 0
+		for _, db := range dbs {
+			if db != nil {
+				open += db.Stats().OpenConnections
+			}
+		}
+		if open == 0 || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var err error
+	if s.readDB != nil {
+		err = errors.Join(s.readDB.Close(), s.db.Close())
+	} else {
+		err = s.db.Close()
+	}
+	waitDBPoolsDrained(s.readDB, s.db)
+	return err
+}
 func load(tx *sql.Tx, where string, args ...any) ([]*Run, error) {
 	rows, err := tx.Query("SELECT body FROM runs "+where+" ORDER BY rowid DESC", args...)
 	if err != nil {
@@ -118,7 +268,7 @@ func save(tx *sql.Tx, r *Run, kind, detail string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec("INSERT INTO runs VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", r.ID, b); err != nil {
+	if _, err = tx.Exec("INSERT INTO runs(id,body,status) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body, status=excluded.status", r.ID, b, r.Status); err != nil {
 		return err
 	}
 	// Task, dispatch, gate, pane, and source-group identities are append-only,
@@ -211,10 +361,18 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		return Response{}, s.ackNotice(ctx, q.Caller, q.ID)
 	}
 	original := q
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var out Response
-	tx, err := s.db.BeginTx(ctx, nil)
+	var tx *sql.Tx
+	var err error
+	if q.RequestID == "" && isReadOnlyOp(q.Op) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		tx, err = s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	} else {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		tx, err = s.db.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -578,7 +736,7 @@ func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Reque
 	return gate, err
 }
 
-const activeRuns = "WHERE json_extract(CAST(body AS TEXT), '$.status') IN ('running','blocked')"
+const activeRuns = "WHERE status IN ('running','blocked')"
 
 func referencedRuns(tx *sql.Tx, kind, id string) ([]*Run, error) {
 	return load(tx, "WHERE id IN (SELECT run FROM run_refs WHERE kind=? AND ref=?)", kind, id)
@@ -660,12 +818,28 @@ func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
 	}
 }
 
+// HasPendingNotices reports whether any orchestration notice is awaiting delivery.
+func (s *Store) HasPendingNotices(ctx context.Context) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var pending bool
+	// Use a non-cancellable context for the short local query so cancelling the
+	// caller's context never leaves database/sql tearing down a read handle async.
+	if err := s.readPool().QueryRowContext(context.Background(), "SELECT EXISTS(SELECT 1 FROM notices WHERE state='pending')").Scan(&pending); err != nil {
+		return false
+	}
+	return pending
+}
+
 // PendingGroupFeedback returns all group-linked tasks currently in a terminal
 // or blocked state whose feedback has not yet been claimed/posted.
 func (s *Store) PendingGroupFeedback() ([]GroupFeedbackCandidate, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tx, err := s.readPool().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

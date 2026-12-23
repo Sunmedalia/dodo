@@ -51,8 +51,11 @@ func (s *Store) ListRecentRounds(groupRef string, limit int) ([]RoundSummary, er
 	if limit > 200 {
 		limit = 200
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
 	tx, err := s.beginReadTx()
 	if err != nil {
 		return nil, err
@@ -380,8 +383,11 @@ func discardPending(tx *sql.Tx, g *Group, root int64, memberID string) error {
 // Round returns a consistent snapshot by message number/code or the latest
 // human-initiated discussion. Interleaved traffic in other rounds is omitted.
 func (s *Store) Round(groupRef, ref string) (Round, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return Round{}, errors.New("group store is closed")
+	}
 	tx, err := s.beginReadTx()
 	if err != nil {
 		return Round{}, err

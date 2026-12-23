@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -83,6 +84,10 @@ func finishComparison(ctx context.Context, c Comparison) (Comparison, error) {
 	}
 	c.Old = normalizeText(c.Old)
 	c.New = normalizeText(c.New)
+	if patch, ok := buildUnifiedPatch(c.Old, c.New, c.Path, 3); ok {
+		c.Patch = patch
+		return c, nil
+	}
 	dir, e := os.MkdirTemp("", "dodo-compare-*")
 	if e != nil {
 		return c, e
@@ -96,13 +101,178 @@ func finishComparison(ctx context.Context, c Comparison) (Comparison, error) {
 		return c, e
 	}
 	cmd := gitCommand(ctx, "diff", "--no-index", "--no-ext-diff", "--no-color", "--no-textconv", "--unified=3", "--", left, right)
-	out, e := cmd.CombinedOutput()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	e = cmd.Run()
 	var exit *exec.ExitError
 	if e != nil && !(errors.As(e, &exit) && exit.ExitCode() == 1) {
-		return c, fmt.Errorf("git compare: %s (%w)", strings.TrimSpace(string(out)), e)
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return c, fmt.Errorf("git compare: %s (%w)", msg, e)
 	}
-	c.Patch = string(out)
+	c.Patch = stdout.String()
 	return c, nil
+}
+
+func splitLinesKeepNL(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.SplitAfter(s, "\n")
+}
+
+// buildUnifiedPatch computes a unified diff in-process using myersLineOps so
+// normal comparisons avoid temp files and spawning a git diff subprocess.
+// Returns (patch, false) if the diff exceeds maxMyersD.
+func buildUnifiedPatch(oldText, newText, path string, contextLines int) (string, bool) {
+	if oldText == newText {
+		return "", true
+	}
+	if contextLines < 0 {
+		contextLines = 3
+	}
+	oldLines := splitLinesKeepNL(oldText)
+	if len(oldLines) > 0 && oldLines[len(oldLines)-1] == "" {
+		oldLines = oldLines[:len(oldLines)-1]
+	}
+	newLines := splitLinesKeepNL(newText)
+	if len(newLines) > 0 && newLines[len(newLines)-1] == "" {
+		newLines = newLines[:len(newLines)-1]
+	}
+
+	pre := 0
+	for pre < len(oldLines) && pre < len(newLines) && oldLines[pre] == newLines[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(oldLines)-pre && suf < len(newLines)-pre &&
+		oldLines[len(oldLines)-1-suf] == newLines[len(newLines)-1-suf] {
+		suf++
+	}
+
+	midOld := oldLines[pre : len(oldLines)-suf]
+	midNew := newLines[pre : len(newLines)-suf]
+	var midOps []diffOp
+	if len(midOld) > 0 || len(midNew) > 0 {
+		var ok bool
+		midOps, ok = myersLineOps(midOld, midNew)
+		if !ok {
+			return "", false
+		}
+	}
+
+	type patchLine struct {
+		op     diffOp
+		text   string
+		oldIdx int // 1-based; 0 if insert
+		newIdx int // 1-based; 0 if delete
+	}
+	all := make([]patchLine, 0, len(oldLines)+len(newLines))
+	oi, ni := 0, 0
+	for i := 0; i < pre; i++ {
+		oi++
+		ni++
+		all = append(all, patchLine{op: opEqual, text: oldLines[i], oldIdx: oi, newIdx: ni})
+	}
+	for _, op := range midOps {
+		switch op {
+		case opEqual:
+			oi++
+			ni++
+			all = append(all, patchLine{op: opEqual, text: oldLines[oi-1], oldIdx: oi, newIdx: ni})
+		case opDelete:
+			oi++
+			all = append(all, patchLine{op: opDelete, text: oldLines[oi-1], oldIdx: oi})
+		case opInsert:
+			ni++
+			all = append(all, patchLine{op: opInsert, text: newLines[ni-1], newIdx: ni})
+		}
+	}
+	for i := len(oldLines) - suf; i < len(oldLines); i++ {
+		oi++
+		ni++
+		all = append(all, patchLine{op: opEqual, text: oldLines[i], oldIdx: oi, newIdx: ni})
+	}
+
+	type hunkRange struct{ start, end int }
+	var hunks []hunkRange
+	for i, pl := range all {
+		if pl.op == opEqual {
+			continue
+		}
+		hs := max(0, i-contextLines)
+		he := min(len(all), i+contextLines+1)
+		if len(hunks) > 0 && hs <= hunks[len(hunks)-1].end {
+			if he > hunks[len(hunks)-1].end {
+				hunks[len(hunks)-1].end = he
+			}
+		} else {
+			hunks = append(hunks, hunkRange{start: hs, end: he})
+		}
+	}
+	if len(hunks) == 0 {
+		return "", true
+	}
+
+	var sb strings.Builder
+	oldHeader := "--- a/" + path
+	if len(oldLines) == 0 {
+		oldHeader = "--- /dev/null"
+	}
+	newHeader := "+++ b/" + path
+	if len(newLines) == 0 {
+		newHeader = "+++ /dev/null"
+	}
+	sb.WriteString(oldHeader)
+	sb.WriteByte('\n')
+	sb.WriteString(newHeader)
+	sb.WriteByte('\n')
+
+	for _, h := range hunks {
+		var oldStart, oldCount, newStart, newCount int
+		for _, pl := range all[h.start:h.end] {
+			if pl.op != opInsert {
+				if oldCount == 0 {
+					oldStart = pl.oldIdx
+				}
+				oldCount++
+			}
+			if pl.op != opDelete {
+				if newCount == 0 {
+					newStart = pl.newIdx
+				}
+				newCount++
+			}
+		}
+		if oldCount == 0 && h.start > 0 {
+			oldStart = all[h.start-1].oldIdx
+		}
+		if newCount == 0 && h.start > 0 {
+			newStart = all[h.start-1].newIdx
+		}
+		fmt.Fprintf(&sb, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
+		for _, pl := range all[h.start:h.end] {
+			hasNL := strings.HasSuffix(pl.text, "\n")
+			body := strings.TrimSuffix(pl.text, "\n")
+			switch pl.op {
+			case opEqual:
+				sb.WriteByte(' ')
+			case opDelete:
+				sb.WriteByte('-')
+			case opInsert:
+				sb.WriteByte('+')
+			}
+			sb.WriteString(body)
+			sb.WriteByte('\n')
+			if !hasNL {
+				sb.WriteString("\\ No newline at end of file\n")
+			}
+		}
+	}
+	return sb.String(), true
 }
 func normalizeText(s string) string {
 	return strings.ReplaceAll(strings.TrimPrefix(s, "\ufeff"), "\r\n", "\n")

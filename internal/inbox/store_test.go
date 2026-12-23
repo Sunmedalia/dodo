@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -523,4 +524,172 @@ func TestStoreHotPathIndexesAndMultiStoreSync(t *testing.T) {
 	if _, err := s1.ResolveID(last.Code); err == nil {
 		t.Fatal("expected ResolveID error after Clear")
 	}
+}
+
+func TestSidecarReadStateAndLazyCompaction(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sidecar.jsonl")
+	s1, err := Open(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var first Message
+	for i := 0; i < 5; i++ {
+		m, err := s1.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = m
+		}
+	}
+
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Ack updates sidecar .state.json without rewriting .jsonl.
+	if n, err := s1.Ack("codex", first.ID, []uint64{first.ID}); err != nil || n != 1 {
+		t.Fatalf("Ack = (%d, %v), want (1, nil)", n, err)
+	}
+	afterAckInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterAckInfo.Size() != beforeInfo.Size() || !afterAckInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("expected Ack not to rewrite jsonl: before=(%d,%v) after=(%d,%v)",
+			beforeInfo.Size(), beforeInfo.ModTime(), afterAckInfo.Size(), afterAckInfo.ModTime())
+	}
+	if _, err := os.Stat(path + ".state.json"); err != nil {
+		t.Fatalf("expected sidecar .state.json to exist: %v", err)
+	}
+
+	// Second store sees Ack via sidecar stat check.
+	got2, ok := s2.Get(first.ID)
+	if !ok || !got2.IsReadBy("codex") {
+		t.Fatalf("expected s2 to sync Ack from sidecar, ok=%v read=%v", ok, got2.IsReadBy("codex"))
+	}
+
+	// Unack overrides older inline/sidecar ReadBy and syncs to s2.
+	if n, err := s1.Unack("codex", []uint64{first.ID}); err != nil || n != 1 {
+		t.Fatalf("Unack = (%d, %v), want (1, nil)", n, err)
+	}
+	got2, ok = s2.Get(first.ID)
+	if !ok || got2.IsReadBy("codex") {
+		t.Fatalf("expected s2 to sync Unack from sidecar, ok=%v read=%v", ok, got2.IsReadBy("codex"))
+	}
+
+	// Lazy compaction: posting 1 message past maxMsgs=5 stays append-only (slack=8).
+	if _, err := s1.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "overflow-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s1.List(Filter{})) != 5 {
+		t.Fatalf("expected List() to enforce maxMsgs=5, got %d", len(s1.List(Filter{})))
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(strings.TrimSpace(string(raw)), "\n") + 1; lines != 6 {
+		t.Fatalf("expected append-only 6 lines on disk before slack threshold, got %d", lines)
+	}
+
+	// Posting enough messages to hit maxMsgs + slack (5 + 8 = 13) triggers compaction & removes sidecar.
+	for i := 0; i < 8; i++ {
+		if _, err := s1.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "compact"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(path + ".state.json"); !os.IsNotExist(err) {
+		t.Fatalf("expected sidecar removed after jsonl compaction, err=%v", err)
+	}
+}
+
+func TestReadStateErrorsFailClosedWithoutOverwriting(t *testing.T) {
+	seed := func(t *testing.T) (*Store, string, uint64) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "inbox.jsonl")
+		s, err := Open(path, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := s.Post(Message{From: "claude", To: "codex", Kind: "message", Body: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, path, m.ID
+	}
+
+	t.Run("corrupt json", func(t *testing.T) {
+		s, path, id := seed(t)
+		statePath := path + ".state.json"
+		orig := []byte("{corrupt json")
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, 10); err == nil {
+			t.Fatal("expected Open to fail on corrupt .state.json")
+		}
+		if _, err := s.SetRead(ReadChange{Reader: "codex", IDs: []uint64{id}}); err == nil {
+			t.Fatal("expected SetRead to fail on corrupt .state.json")
+		}
+		got, err := os.ReadFile(statePath)
+		if err != nil || string(got) != string(orig) {
+			t.Fatalf("corrupt .state.json was modified: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("unsupported future version", func(t *testing.T) {
+		s, path, id := seed(t)
+		statePath := path + ".state.json"
+		orig := []byte(`{"version":99,"entries":{}}`)
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, 10); err == nil || !strings.Contains(err.Error(), "version 99") {
+			t.Fatalf("expected Open to fail with version 99 error, got %v", err)
+		}
+		if _, err := s.SetRead(ReadChange{Reader: "codex", IDs: []uint64{id}}); err == nil {
+			t.Fatal("expected SetRead to fail on future version .state.json")
+		}
+		got, err := os.ReadFile(statePath)
+		if err != nil || string(got) != string(orig) {
+			t.Fatalf("future-version .state.json was modified: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("unreadable permissions", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0000 does not deny reads on Windows or as root")
+		}
+		s, path, id := seed(t)
+		statePath := path + ".state.json"
+		orig := []byte(`{"version":1,"entries":{}}`)
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(statePath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(statePath, 0o600) }()
+		if _, err := Open(path, 10); err == nil {
+			t.Fatal("expected Open to fail on unreadable .state.json")
+		}
+		if _, err := s.SetRead(ReadChange{Reader: "codex", IDs: []uint64{id}}); err == nil {
+			t.Fatal("expected SetRead to fail on unreadable .state.json")
+		}
+		if err := os.Chmod(statePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(statePath)
+		if err != nil || string(got) != string(orig) {
+			t.Fatalf("unreadable .state.json was modified: got=%q err=%v", got, err)
+		}
+	})
 }

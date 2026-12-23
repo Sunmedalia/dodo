@@ -58,18 +58,43 @@ func (s *Store) beginWriteTx() (*sql.Tx, error) {
 	}
 }
 
+func sqliteReadDSN(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     slashed,
+		RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)",
+	}
+	return u.String()
+}
+
+func (s *Store) readConn() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
 func (s *Store) beginReadTx() (*sql.Tx, error) {
-	return s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	return s.readConn().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 }
 
 // Store persists groups, members, messages, and dispatches in SQLite (WAL mode).
 type Store struct {
-	db     *sql.DB
-	mu     sync.Mutex
-	path   string
-	owner  string
-	closed bool
-	ver    atomic.Uint64
+	db      *sql.DB
+	readDB  *sql.DB
+	mu      sync.Mutex   // serializes write transactions and engine mutations
+	closeMu sync.RWMutex // RLock held by concurrent WAL readers; Lock only in Close()
+	path    string
+	owner   string
+	closed  bool
+	ver     atomic.Uint64
 }
 
 // Version returns a monotonically increasing counter bumped after every
@@ -353,16 +378,39 @@ PRAGMA user_version=2;`)
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, path: path, owner: genHexID("store_")}, nil
+	var readDB *sql.DB
+	if rdb, rerr := sql.Open("sqlite", sqliteReadDSN(path)); rerr == nil {
+		rdb.SetMaxOpenConns(4)
+		readDB = rdb
+	}
+	return &Store{db: db, readDB: readDB, path: path, owner: genHexID("store_")}, nil
 }
 
 // Path returns the SQLite database path.
 func (s *Store) Path() string { return s.path }
 
 // Close closes the underlying SQLite connection.
+func waitDBPoolsDrained(dbs ...*sql.DB) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		open := 0
+		for _, db := range dbs {
+			if db != nil {
+				open += db.Stats().OpenConnections
+			}
+		}
+		if open == 0 || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
 	if s.closed {
 		return nil
 	}
@@ -371,7 +419,13 @@ func (s *Store) Close() error {
 	_, err := s.db.Exec(`UPDATE group_dispatches SET status = 'failed', error_text = 'manager closed', finished_at = ?
         WHERE status IN ('queued','delivering','working','permission')
         AND id IN (SELECT dispatch_id FROM group_dispatch_state WHERE owner = ?)`, time.Now().UnixMilli(), s.owner)
-	return errors.Join(err, s.db.Close())
+	if s.readDB != nil {
+		err = errors.Join(err, s.readDB.Close(), s.db.Close())
+	} else {
+		err = errors.Join(err, s.db.Close())
+	}
+	waitDBPoolsDrained(s.readDB, s.db)
+	return err
 }
 
 // Recover handles legacy rows and work abandoned by previous processes.
@@ -580,14 +634,22 @@ func (s *Store) ListGroups() ([]Group, error) {
 
 // GetGroup retrieves a group by ID or name slug.
 func (s *Store) GetGroup(ref string) (Group, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	g, err := s.getGroupLocked(nil, ref)
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return Group{}, errors.New("group store is closed")
+	}
+	tx, err := s.beginReadTx()
 	if err != nil {
 		return Group{}, err
 	}
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM group_members WHERE group_id = ?`, g.ID).Scan(&g.MemberCount)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM group_messages WHERE group_id = ?`, g.ID).Scan(&g.MsgCount)
+	defer func() { _ = tx.Rollback() }()
+	g, err := s.getGroupLocked(tx, ref)
+	if err != nil {
+		return Group{}, err
+	}
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM group_members WHERE group_id = ?`, g.ID).Scan(&g.MemberCount)
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM group_messages WHERE group_id = ?`, g.ID).Scan(&g.MsgCount)
 	return g, nil
 }
 
@@ -699,13 +761,21 @@ func (s *Store) listMembersLocked(tx *sql.Tx, groupID string) ([]Member, error) 
 
 // ListMembers returns all members in a group ordered by join time.
 func (s *Store) ListMembers(groupRef string) ([]Member, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	g, err := s.getGroupLocked(nil, groupRef)
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
+	tx, err := s.beginReadTx()
 	if err != nil {
 		return nil, err
 	}
-	return s.listMembersLocked(nil, g.ID)
+	defer func() { _ = tx.Rollback() }()
+	g, err := s.getGroupLocked(tx, groupRef)
+	if err != nil {
+		return nil, err
+	}
+	return s.listMembersLocked(tx, g.ID)
 }
 
 // FindMembersByPaneUID returns all group memberships bound to paneUID.
@@ -713,9 +783,12 @@ func (s *Store) FindMembersByPaneUID(paneUID string) ([]Member, error) {
 	if strings.TrimSpace(paneUID) == "" {
 		return nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT `+memberSelectCols+` FROM group_members WHERE pane_uid = ? ORDER BY joined_at ASC`, paneUID)
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
+	rows, err := s.readConn().Query(`SELECT `+memberSelectCols+` FROM group_members WHERE pane_uid = ? ORDER BY joined_at ASC`, paneUID)
 	if err != nil {
 		return nil, err
 	}
@@ -1141,9 +1214,17 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg Message) (Message, error) {
 // ListMessages returns messages in ascending group_seq order.
 // When sinceSeq == 0 and limit > 0, it returns the latest `limit` messages.
 func (s *Store) ListMessages(groupRef string, sinceSeq int64, limit int) ([]Message, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	g, err := s.getGroupLocked(nil, groupRef)
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
+	tx, err := s.beginReadTx()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	g, err := s.getGroupLocked(tx, groupRef)
 	if err != nil {
 		return nil, err
 	}
@@ -1155,14 +1236,14 @@ func (s *Store) ListMessages(groupRef string, sinceSeq int64, limit int) ([]Mess
 	}
 	var rows *sql.Rows
 	if sinceSeq > 0 {
-		rows, err = s.db.Query(
+		rows, err = tx.Query(
 			`SELECT `+msgSelectCols+` FROM group_messages
 			 WHERE group_id = ? AND group_seq > ?
 			 ORDER BY group_seq ASC LIMIT ?`,
 			g.ID, sinceSeq, limit,
 		)
 	} else {
-		rows, err = s.db.Query(
+		rows, err = tx.Query(
 			`SELECT `+msgSelectCols+` FROM (
 				SELECT `+msgSelectCols+` FROM group_messages
 				WHERE group_id = ?
@@ -1188,17 +1269,20 @@ func (s *Store) ListMessages(groupRef string, sinceSeq int64, limit int) ([]Mess
 
 // GetMessageByRef retrieves a message by code (gmsg_...) or group_seq.
 func (s *Store) GetMessageByRef(groupRef, msgRef string) (Message, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	g, err := s.getGroupLocked(nil, groupRef)
-	if err != nil {
-		return Message{}, err
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return Message{}, errors.New("group store is closed")
 	}
 	tx, err := s.beginReadTx()
 	if err != nil {
 		return Message{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	g, err := s.getGroupLocked(tx, groupRef)
+	if err != nil {
+		return Message{}, err
+	}
 	seq, _, err := s.resolveMsgRefLocked(tx, g.ID, msgRef)
 	if err != nil {
 		return Message{}, err
@@ -1320,9 +1404,12 @@ func (s *Store) insertDispatchTx(tx *sql.Tx, d Dispatch, hopLimit int) (Dispatch
 
 // GetDispatch fetches a dispatch by ID.
 func (s *Store) GetDispatch(id string) (Dispatch, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, err := scanDispatch(s.db.QueryRow(`SELECT `+dispatchSelectCols+` FROM group_dispatches WHERE id = ?`, strings.TrimSpace(id)))
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return Dispatch{}, errors.New("group store is closed")
+	}
+	d, err := scanDispatch(s.readConn().QueryRow(`SELECT `+dispatchSelectCols+` FROM group_dispatches WHERE id = ?`, strings.TrimSpace(id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Dispatch{}, ErrDispatchNotFound
 	}
@@ -1331,23 +1418,31 @@ func (s *Store) GetDispatch(id string) (Dispatch, error) {
 
 // ActiveDispatches returns non-terminal dispatches for a group (or all groups if groupRef == "").
 func (s *Store) ActiveDispatches(groupRef string) ([]Dispatch, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
 	var rows *sql.Rows
 	var err error
 	if strings.TrimSpace(groupRef) != "" {
-		g, gerr := s.getGroupLocked(nil, groupRef)
+		tx, terr := s.beginReadTx()
+		if terr != nil {
+			return nil, terr
+		}
+		defer func() { _ = tx.Rollback() }()
+		g, gerr := s.getGroupLocked(tx, groupRef)
 		if gerr != nil {
 			return nil, gerr
 		}
-		rows, err = s.db.Query(
+		rows, err = tx.Query(
 			`SELECT `+dispatchSelectCols+` FROM group_dispatches
 			 WHERE group_id = ? AND status IN (?, ?, ?, ?)
 			 ORDER BY created_at ASC`,
 			g.ID, DispatchQueued, DispatchDelivering, DispatchWorking, DispatchPermission,
 		)
 	} else {
-		rows, err = s.db.Query(
+		rows, err = s.readConn().Query(
 			`SELECT `+dispatchSelectCols+` FROM group_dispatches
 			 WHERE status IN (?, ?, ?, ?)
 			 ORDER BY created_at ASC`,
@@ -1360,9 +1455,12 @@ func (s *Store) ActiveDispatches(groupRef string) ([]Dispatch, error) {
 // DispatchesForMessages returns attempts in insertion order for a contiguous
 // message window. Include successful and pending attempts to supersede failures.
 func (s *Store) DispatchesForMessages(groupID string, first, last int64) ([]Dispatch, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readDispatches(s.db.Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
+	return readDispatches(s.readConn().Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
 		WHERE group_id = ? AND trigger_msg_seq BETWEEN ? AND ? ORDER BY rowid`, groupID, first, last))
 }
 
@@ -1371,9 +1469,12 @@ func (s *Store) DispatchesForTrigger(groupID, triggerCode string) ([]Dispatch, e
 	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(triggerCode) == "" {
 		return nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readDispatches(s.db.Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return nil, errors.New("group store is closed")
+	}
+	return readDispatches(s.readConn().Query(`SELECT `+dispatchSelectCols+` FROM group_dispatches
 		WHERE group_id = ? AND trigger_msg_code = ? ORDER BY rowid`, groupID, triggerCode))
 }
 
@@ -1398,9 +1499,12 @@ func (s *Store) FindActiveDispatchForPane(paneUID string) (Dispatch, bool, error
 	if strings.TrimSpace(paneUID) == "" {
 		return Dispatch{}, false, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, err := scanDispatch(s.db.QueryRow(
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return Dispatch{}, false, errors.New("group store is closed")
+	}
+	d, err := scanDispatch(s.readConn().QueryRow(
 		`SELECT `+dispatchSelectCols+` FROM group_dispatches
 		 WHERE pane_uid = ? AND status IN (?, ?, ?, ?)
 		 ORDER BY CASE status WHEN 'working' THEN 0 WHEN 'permission' THEN 1 WHEN 'delivering' THEN 2 ELSE 3 END, created_at ASC
@@ -1421,9 +1525,12 @@ func (s *Store) FindActiveDispatchForPaneInGroup(groupID, paneUID string) (Dispa
 	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(paneUID) == "" {
 		return Dispatch{}, false, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, err := scanDispatch(s.db.QueryRow(
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return Dispatch{}, false, errors.New("group store is closed")
+	}
+	d, err := scanDispatch(s.readConn().QueryRow(
 		`SELECT `+dispatchSelectCols+` FROM group_dispatches
 		 WHERE group_id = ? AND pane_uid = ? AND status IN (?, ?, ?, ?)
 		 ORDER BY CASE status WHEN 'working' THEN 0 WHEN 'permission' THEN 1 WHEN 'delivering' THEN 2 ELSE 3 END, created_at ASC

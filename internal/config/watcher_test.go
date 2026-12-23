@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,93 @@ func TestConfigWatcherHotReloadErrorRecoveryAndSelfWriteDedupe(t *testing.T) {
 	w.MarkSelfWrite()
 	if ev, ok := waitEvent(200 * time.Millisecond); ok && strings.EqualFold(ev.Config.Theme.Name, "github-light") {
 		t.Fatalf("expected self-write suppressed, got event: %+v", ev)
+	}
+}
+
+func TestWatcherFingerprintReusesCachedHashForUnmodifiedFiles(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"dark"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(cfgPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewConfigWatcherWithDebounce(LoadOptions{GlobalPath: cfgPath}, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	w.mu.Lock()
+	fp1 := w.computeFingerprintLocked()
+	hash1, ok := w.fileHashes[filepath.Clean(cfgPath)]
+	if !ok {
+		w.mu.Unlock()
+		t.Fatal("expected cached hash entry for config file")
+	}
+	fp2 := w.computeFingerprintLocked()
+	hash2 := w.fileHashes[filepath.Clean(cfgPath)]
+	w.mu.Unlock()
+	if fp1 != fp2 || hash1 != hash2 {
+		t.Fatalf("expected identical fingerprint/hash for unmodified file: %s vs %s", fp1, fp2)
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"light"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	fp3 := w.computeFingerprintLocked()
+	w.mu.Unlock()
+	if fp3 == fp1 {
+		t.Fatal("expected modified file to change fingerprint immediately")
+	}
+
+	if runtime.GOOS != "windows" {
+		// Equal-length atomic replacement preserving mtime must invalidate cached hash via os.SameFile.
+		if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"dark"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(cfgPath, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		w.mu.Lock()
+		fpBefore := w.computeFingerprintLocked()
+		w.mu.Unlock()
+
+		tmp, err := os.CreateTemp(dir, ".dodo-watch-replace-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.WriteString(`{"theme":{"name":"blue"}}`); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := tmp.Chmod(0600); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(tmpName, oldTime, oldTime); err != nil {
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmpName, cfgPath); err != nil {
+			_ = os.Remove(tmpName)
+			t.Fatal(err)
+		}
+		w.mu.Lock()
+		fpAfter := w.computeFingerprintLocked()
+		w.mu.Unlock()
+		if fpAfter == fpBefore {
+			t.Fatal("expected equal-length mtime-preserving atomic replace to invalidate ConfigWatcher hash cache")
+		}
 	}
 }
