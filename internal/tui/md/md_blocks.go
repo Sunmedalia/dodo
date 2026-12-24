@@ -404,7 +404,7 @@ func (a *Renderer) renderFencedCodeBlock(lang string, codeLines []string, w int,
 				lineBaseSt = a.styles.DiffDel
 			}
 			lineRuns = []StyledRun{{Text: line, Style: lineBaseSt}}
-			if a.agentOutput && lineBaseSt == codeSt {
+			if a.agentOutput && lineBaseSt == codeSt && a.cb.AgentDiffRuns != nil {
 				lineRuns = a.cb.AgentDiffRuns(line, codeSt)
 			}
 		} else {
@@ -420,13 +420,11 @@ func (a *Renderer) renderFencedCodeBlock(lang string, codeLines []string, w int,
 					lineRuns = append(lineRuns, StyledRun{Text: line[pos-lineStart : s-lineStart], Style: codeSt})
 				}
 				if e > s {
-					style := a.cb.SyntaxStyle(sp.Token, a.palette.CodeBG)
-					if a.agentOutput {
-						if sp.Token == syntax.TokenKeyword {
-							style = a.cb.SyntaxStyle(sp.Token, a.palette.CodeBG)
-						} else if a.cb.AgentSyntaxStyle != nil {
-							style = a.cb.AgentSyntaxStyle(sp.Token, a.palette.CodeBG)
-						}
+					style := codeSt
+					if a.agentOutput && sp.Token != syntax.TokenKeyword && a.cb.AgentSyntaxStyle != nil {
+						style = a.cb.AgentSyntaxStyle(sp.Token, a.palette.CodeBG)
+					} else if a.cb.SyntaxStyle != nil {
+						style = a.cb.SyntaxStyle(sp.Token, a.palette.CodeBG)
 					}
 					lineRuns = append(lineRuns, StyledRun{
 						Text:  line[s-lineStart : e-lineStart],

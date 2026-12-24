@@ -63,7 +63,16 @@ func TestExtractCodeBlocksAndTableCells(t *testing.T) {
 		t.Fatalf("ExtractLastCodeBlock = (%q, %q, %v)", lang, code, ok)
 	}
 	cells := SplitTableCells(`| a \| b | c |`)
-	if len(cells) != 2 || cells[0] != `a \| b` && cells[0] != "a | b" {
+	if len(cells) != 2 || cells[0] != "a | b" || cells[1] != "c" {
 		t.Fatalf("SplitTableCells = %#v", cells)
+	}
+}
+
+func TestNilCallbacksDoNotPanic(t *testing.T) {
+	r := NewRenderer(Palette{}, Styles{}, Callbacks{}, true)
+	doc := "```go\npackage main\nfunc main() {}\n```\n\n```diff\n+added\n context\n-removed\n```\n"
+	lines := r.Render(doc, 60, RenderOpts{AgentOutput: true}, nil)
+	if len(lines) == 0 {
+		t.Fatal("expected rendered lines with empty Callbacks")
 	}
 }
