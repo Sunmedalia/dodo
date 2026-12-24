@@ -69,21 +69,32 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		if resolver == nil {
 			return nil, "", nil, errors.New("tool resolver unavailable")
 		}
-		launch := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: agentID}, DisallowBatch: true}
-		if names := config.HarnessBinaries(agentID); len(names) > 0 {
-			launch.Primary.Command = names[0]
-			for _, name := range names[1:] {
-				launch.Fallbacks = append(launch.Fallbacks, toolpath.Candidate{Command: name})
+		if ext, ok := m.AgentBackendFor(agentID).(ExternalLaunchBackend); ok {
+			spec, lErr := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, "", modelOverride, reasoningEffort, nil)
+			if lErr != nil {
+				return nil, "", nil, fmt.Errorf("%s executable not found: %w", agentID, lErr)
 			}
-		}
-		res, err := resolver.Resolve(launch)
-		if err != nil || !filepath.IsAbs(res.Path) {
-			if err != nil {
-				return nil, "", nil, fmt.Errorf("%s executable not found: %w", agentID, err)
+			binPath = spec.Binary
+			if len(spec.Args) > 0 && len(args) == 0 {
+				args = spec.Args
 			}
-			return nil, "", nil, fmt.Errorf("%s executable not found", agentID)
+		} else {
+			launch := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: agentID}, DisallowBatch: true}
+			if names := config.HarnessBinaries(agentID); len(names) > 0 {
+				launch.Primary.Command = names[0]
+				for _, name := range names[1:] {
+					launch.Fallbacks = append(launch.Fallbacks, toolpath.Candidate{Command: name})
+				}
+			}
+			res, err := resolver.Resolve(launch)
+			if err != nil || !filepath.IsAbs(res.Path) {
+				if err != nil {
+					return nil, "", nil, fmt.Errorf("%s executable not found: %w", agentID, err)
+				}
+				return nil, "", nil, fmt.Errorf("%s executable not found", agentID)
+			}
+			binPath = res.Path
 		}
-		binPath = res.Path
 		if m.backend.Target().OS == "windows" && !windowsAgentExecutable(binPath, agentID) {
 			return nil, "", nil, errors.New(windowsGroupRequirement)
 		}

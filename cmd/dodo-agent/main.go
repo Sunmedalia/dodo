@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/config"
@@ -249,9 +248,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	}
 
 	denyAll := f.denyAll || (!f.autoApprove && !f.approveStdin)
-	streamOut := harness.StreamAppendText
+	streamOut := agentrt.StreamAppendText
 	if f.jsonOutput {
-		streamOut = harness.StreamResettable
+		streamOut = agentrt.StreamResettable
 	}
 	var outMu sync.Mutex
 	enc := json.NewEncoder(stdout)
@@ -291,9 +290,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 					return
 				}
 				switch ev.HarnessEvent.Kind {
-				case harness.EventTextDelta:
+				case agentrt.HarnessEventTextDelta:
 					fmt.Fprint(stdout, ev.HarnessEvent.Text)
-				case harness.EventToolDone:
+				case agentrt.HarnessEventToolDone:
 					status := "ok"
 					if ev.HarnessEvent.IsError {
 						status = "error"
@@ -367,7 +366,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		if maxCost < 0 {
 			maxCost = 0
 		}
-		_, turnRes, err = sess.RunGoal(ctx, harness.GoalConfig{
+		_, turnRes, err = sess.RunGoal(ctx, agentrt.GoalConfig{
 			Objective:     f.prompt,
 			VerifyCmd:     f.goalVerify,
 			MaxIterations: f.goalMaxIters,
@@ -379,14 +378,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		if maxCost < 0 {
 			maxCost = 0
 		}
-		_, turnRes, err = sess.RunLoop(ctx, harness.LoopConfig{
+		_, turnRes, err = sess.RunLoop(ctx, agentrt.LoopConfig{
 			Prompt:        f.prompt,
 			MaxIterations: f.loopMax,
 			MaxCostUSD:    maxCost,
 			Timeout:       f.timeout,
 		})
 	} else {
-		turnRes, err = sess.Send(ctx, f.prompt, harness.PromptOptions{})
+		turnRes, err = sess.Send(ctx, f.prompt, agentrt.PromptOptions{})
 	}
 	if !f.jsonOutput {
 		outMu.Lock()

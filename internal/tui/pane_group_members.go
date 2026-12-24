@@ -170,7 +170,7 @@ func (a *App) hideGroupSession(id int, groupID string) {
 }
 
 func (a *App) focusPaneByUID(uid string) bool {
-	if a.mgr == nil || strings.TrimSpace(uid) == "" {
+	if a.workspaceQueryPort() == nil || strings.TrimSpace(uid) == "" {
 		return false
 	}
 	from := a.currentView()

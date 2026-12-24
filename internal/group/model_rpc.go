@@ -2,27 +2,31 @@ package group
 
 import (
 	"encoding/json"
-	"time"
+
+	groupproto "dodo/internal/group/proto"
 )
 
-// AddMemberRequest specifies adding an agent via Attach or Spawn.
-type AddMemberRequest struct {
-	PrivilegeMode    string `json:"privilegeMode,omitempty"`
-	ReasoningEffort  string `json:"reasoningEffort,omitempty"`
-	Group            string `json:"group"`
-	AgentID          string `json:"agentId,omitempty"`
-	Pane             string `json:"pane,omitempty"`
-	Alias            string `json:"alias,omitempty"`
-	Role             string `json:"role,omitempty"`
-	Source           string `json:"source,omitempty"`       // "spawned" | "attached"
-	WorktreeMode     string `json:"worktreeMode,omitempty"` // "shared" | "worktree"
-	ManagedHidden    *bool  `json:"managedHidden,omitempty"`
-	ProviderOverride string `json:"providerOverride,omitempty"`
-	ModelOverride    string `json:"modelOverride,omitempty"`
-	Admin            bool   `json:"admin,omitempty"`
-	SkipHistory      bool   `json:"skipHistory,omitempty"`
-	AutoSuffixAlias  bool   `json:"autoSuffixAlias,omitempty"`
-}
+type (
+	AddMemberRequest   = groupproto.AddMemberRequest
+	PostResult         = groupproto.PostResult
+	SettleResult       = groupproto.SettleResult
+	DelegationBatch    = groupproto.DelegationBatch
+	DelegationItem     = groupproto.DelegationItem
+	GroupGoal          = groupproto.GroupGoal
+	GroupGoalInput     = groupproto.GroupGoalInput
+	GroupGoalResult    = groupproto.GroupGoalResult
+	PassInput          = groupproto.PassInput
+	PassResult         = groupproto.PassResult
+	ClaimInput         = groupproto.ClaimInput
+	ClaimResult        = groupproto.ClaimResult
+	Request            = groupproto.Request
+	PolicyPatch        = groupproto.PolicyPatch
+	StoredRoundSummary = groupproto.StoredRoundSummary
+	WakeMemberFailure  = groupproto.WakeMemberFailure
+	WakeResult         = groupproto.WakeResult
+	HideResult         = groupproto.HideResult
+	Response           = groupproto.Response
+)
 
 // PostInput is the engine input for appending a message and evaluating routing.
 type PostInput struct {
@@ -49,18 +53,6 @@ type PostInput struct {
 	BypassRequireMention bool
 }
 
-// PostResult returns the appended message, any created dispatches, and loop state.
-type PostResult struct {
-	Group           Group      `json:"group"`
-	Message         Message    `json:"message"`
-	Dispatches      []Dispatch `json:"dispatches,omitempty"`
-	LoopPaused      bool       `json:"loopPaused,omitempty"`
-	NoticeMessage   *Message   `json:"noticeMessage,omitempty"`
-	UnknownMentions []string   `json:"unknownMentions,omitempty"`
-	BatchID         string     `json:"batchId,omitempty"`
-	Wave            int        `json:"wave,omitempty"`
-}
-
 // SettleInput settles an active dispatch with an agent's reply.
 type SettleInput struct {
 	HandoffTo       []string
@@ -75,353 +67,6 @@ type SettleInput struct {
 	ReplyToRef      string
 	Body            string
 	CaptureSource   string
-}
-
-// SettleResult returns the posted message, settled dispatch (if any), and any
-// newly created downstream handoff/admin dispatches or routing warnings.
-type SettleResult struct {
-	Message       Message    `json:"message"`
-	Dispatch      Dispatch   `json:"dispatch"`
-	Settled       bool       `json:"settled"`
-	Dispatches    []Dispatch `json:"dispatches,omitempty"`
-	LoopPaused    bool       `json:"loopPaused,omitempty"`
-	PauseReason   string     `json:"pauseReason,omitempty"`
-	NoticeMessage *Message   `json:"noticeMessage,omitempty"`
-	Warning       string     `json:"warning,omitempty"`
-	BatchID       string     `json:"batchId,omitempty"`
-	Wave          int        `json:"wave,omitempty"`
-}
-
-// DelegationBatch tracks one wave of delegated sub-tasks (dispatches and/or
-// worktree tasks) awaiting fan-in completion before waking the coordinator.
-type DelegationBatch struct {
-	ID                    string    `json:"id"`
-	GroupID               string    `json:"groupId"`
-	RoundSeq              int64     `json:"roundSeq"`
-	ParentBatchID         string    `json:"parentBatchId,omitempty"`
-	CoordinatorMemberID   string    `json:"coordinatorMemberId"`
-	CoordinatorAlias      string    `json:"coordinatorAlias"`
-	CoordinatorPaneUID    string    `json:"coordinatorPaneUid,omitempty"`
-	CoordinatorDispatchID string    `json:"coordinatorDispatchId,omitempty"`
-	TriggerMsgCode        string    `json:"triggerMsgCode"`
-	Wave                  int       `json:"wave"`
-	MaxWaves              int       `json:"maxWaves"`
-	Status                string    `json:"status"`
-	CallbackMsgCode       string    `json:"callbackMsgCode,omitempty"`
-	CallbackDispatchID    string    `json:"callbackDispatchId,omitempty"`
-	CreatedAt             time.Time `json:"createdAt"`
-	UpdatedAt             time.Time `json:"updatedAt"`
-}
-
-// DelegationItem is one child dispatch or /task worker tracked by a DelegationBatch.
-type DelegationItem struct {
-	BatchID       string `json:"batchId"`
-	DispatchID    string `json:"dispatchId,omitempty"`
-	TaskID        string `json:"taskId,omitempty"`
-	MemberID      string `json:"memberId,omitempty"`
-	MemberAlias   string `json:"memberAlias,omitempty"`
-	ItemStatus    string `json:"itemStatus,omitempty"`
-	ResultMsgCode string `json:"resultMsgCode,omitempty"`
-}
-
-// GroupGoal tracks an explicit /goal @lead orchestration round.
-type GroupGoal struct {
-	RootCode            string    `json:"rootCode"`
-	GroupID             string    `json:"groupId"`
-	RoundSeq            int64     `json:"roundSeq"`
-	CoordinatorMemberID string    `json:"coordinatorMemberId"`
-	CoordinatorAlias    string    `json:"coordinatorAlias"`
-	Objective           string    `json:"objective"`
-	MaxWaves            int       `json:"maxWaves"`
-	CurrentWave         int       `json:"currentWave"`
-	Status              string    `json:"status"`
-	Summary             string    `json:"summary,omitempty"`
-	CreatedAt           time.Time `json:"createdAt"`
-	UpdatedAt           time.Time `json:"updatedAt"`
-}
-
-// GroupGoalInput configures a new /goal @coordinator group round.
-type GroupGoalInput struct {
-	GroupRef              string
-	SenderAlias           string
-	Coordinator           string
-	Objective             string
-	MaxWaves              int
-	MaxDispatchesPerRound int
-	RoundTimeoutSec       int
-}
-
-// GroupGoalResult returns the created goal, root message, and initial dispatch.
-type GroupGoalResult struct {
-	Group      Group      `json:"group"`
-	Goal       GroupGoal  `json:"goal"`
-	Message    Message    `json:"message"`
-	Dispatches []Dispatch `json:"dispatches,omitempty"`
-}
-
-// PassInput marks an active dispatch as skipped after the agent thoughtfully
-// decides not to reply.
-type PassInput struct {
-	GroupRef      string
-	DispatchID    string
-	MemberID      string
-	MemberAlias   string
-	PaneUID       string
-	Reason        string
-	CaptureSource string
-}
-
-// PassResult reports the outcome of a SettlePass call.
-type PassResult struct {
-	Dispatch      Dispatch `json:"dispatch"`
-	Settled       bool     `json:"settled"`
-	AllPassed     bool     `json:"allPassed,omitempty"`
-	NoticeMessage *Message `json:"noticeMessage,omitempty"`
-}
-
-// ClaimInput attempts to atomically claim an /any single-responder dispatch.
-type ClaimInput struct {
-	GroupRef    string
-	DispatchID  string
-	MemberID    string
-	MemberAlias string
-	PaneUID     string
-}
-
-// ClaimResult reports whether the caller won the /any claim lock.
-type ClaimResult struct {
-	Claimed          bool       `json:"claimed"`
-	WinnerAlias      string     `json:"winnerAlias,omitempty"`
-	Dispatch         Dispatch   `json:"dispatch"`
-	Cancelled        []Dispatch `json:"cancelled,omitempty"`
-	CancelledAliases []string   `json:"cancelledAliases,omitempty"`
-}
-
-// Request is the unified RPC payload for daemon.ActionMuxGroup.
-type Request struct {
-	HandoffTo         []string     `json:"handoffTo,omitempty"`
-	HandoffExplicit   bool         `json:"handoffExplicit,omitempty"`
-	RoundRef          string       `json:"round,omitempty"`
-	Op                string       `json:"op"`
-	Group             string       `json:"group,omitempty"`
-	Name              string       `json:"name,omitempty"`
-	Topic             string       `json:"topic,omitempty"`
-	Preset            string       `json:"preset,omitempty"`
-	IncludeArchived   bool         `json:"includeArchived,omitempty"`
-	ArchivedOnly      bool         `json:"archivedOnly,omitempty"`
-	WorkspaceID       int          `json:"workspaceId,omitempty"`
-	Policy            *GroupPolicy `json:"policy,omitempty"`
-	PolicyPatch       *PolicyPatch `json:"policyPatch,omitempty"`
-	AgentID           string       `json:"agentId,omitempty"`
-	Pane              string       `json:"pane,omitempty"`
-	Alias             string       `json:"alias,omitempty"`
-	NewAlias          string       `json:"newAlias,omitempty"`
-	Role              string       `json:"role,omitempty"`
-	ClearRole         bool         `json:"clearRole,omitempty"`
-	Source            string       `json:"source,omitempty"`
-	WorktreeMode      string       `json:"worktreeMode,omitempty"`
-	ManagedHidden     *bool        `json:"managedHidden,omitempty"`
-	ProviderOverride  string       `json:"providerOverride,omitempty"`
-	ModelOverride     string       `json:"modelOverride,omitempty"`
-	ClearModel        bool         `json:"clearModel,omitempty"`
-	PrivilegeMode     string       `json:"privilegeMode,omitempty"`
-	ReasoningEffort   string       `json:"reasoningEffort,omitempty"`
-	ClearEffort       bool         `json:"clearEffort,omitempty"`
-	Admin             *bool        `json:"admin,omitempty"`
-	SkipHistory       *bool        `json:"skipHistory,omitempty"`
-	Restart           bool         `json:"restart,omitempty"`
-	AutoSuffixAlias   bool         `json:"autoSuffixAlias,omitempty"`
-	ClosePane         bool         `json:"closePane,omitempty"`
-	CallerPaneUID     string       `json:"callerPaneUid,omitempty"`
-	CallerPaneRef     string       `json:"callerPaneRef,omitempty"`
-	CallerIsMCP       bool         `json:"callerIsMcp,omitempty"`
-	DispatchID        string       `json:"dispatchId,omitempty"`
-	ReplyTo           string       `json:"replyTo,omitempty"`
-	Discuss           bool         `json:"discuss,omitempty"`
-	Any               bool         `json:"any,omitempty"`
-	Reason            string       `json:"reason,omitempty"`
-	Body              string       `json:"body,omitempty"`
-	SinceSeq          int64        `json:"sinceSeq,omitempty"`
-	BeforeSeq         int64        `json:"beforeSeq,omitempty"`
-	Query             string       `json:"query,omitempty"`
-	Limit             int          `json:"limit,omitempty"`
-	ExtraHops         int          `json:"extraHops,omitempty"`
-	Wait              bool         `json:"wait,omitempty"`
-	TimeoutMs         int          `json:"timeoutMs,omitempty"`
-	Targets           []string     `json:"targets,omitempty"`
-	Reviewers         []string     `json:"reviewers,omitempty"`
-	Chair             string       `json:"chair,omitempty"`
-	Anonymous         *bool        `json:"anonymous,omitempty"`
-	ReportBack        *bool        `json:"reportBack,omitempty"`
-	GoalCoordinator   string       `json:"goalCoordinator,omitempty"`
-	MaxWaves          int          `json:"maxWaves,omitempty"`
-	SupersedeRefs     []string     `json:"supersedeRefs,omitempty"`
-	IncludeSuperseded bool         `json:"includeSuperseded,omitempty"`
-}
-
-// PolicyPatch supports partial updates to a GroupPolicy.
-type PolicyPatch struct {
-	RoundTimeoutSec           *int     `json:"roundTimeoutSec,omitempty"`
-	MaxParallelAgents         *int     `json:"maxParallelAgents,omitempty"`
-	MaxDispatchesPerRound     *int     `json:"maxDispatchesPerRound,omitempty"`
-	AutoAgentMentions         *bool    `json:"autoAgentMentions,omitempty"`
-	AllowAgentBroadcast       *bool    `json:"allowAgentBroadcast,omitempty"`
-	AllowAgentPass            *bool    `json:"allowAgentPass,omitempty"`
-	ReportBackOnHandoff       *bool    `json:"reportBackOnHandoff,omitempty"`
-	MaxReportBackWaves        *int     `json:"maxReportBackWaves,omitempty"`
-	RequireMention            *bool    `json:"requireMention,omitempty"`
-	AllowAgentMentions        *bool    `json:"allowAgentMentions,omitempty"`
-	MaxAgentHops              *int     `json:"maxAgentHops,omitempty"`
-	DispatchMode              *string  `json:"dispatchMode,omitempty"`
-	ReplyTimeoutSec           *int     `json:"replyTimeoutSec,omitempty"`
-	ContextWindowMsgs         *int     `json:"contextWindowMsgs,omitempty"`
-	ContextMaxBytes           *int     `json:"contextMaxBytes,omitempty"`
-	AutoRoundSummary          *bool    `json:"autoRoundSummary,omitempty"`
-	RoundSummaryKeepRawRounds *int     `json:"roundSummaryKeepRawRounds,omitempty"`
-	AutoCompactMembers        *bool    `json:"autoCompactMembers,omitempty"`
-	MemberCompactThreshold    *float64 `json:"memberCompactThreshold,omitempty"`
-	MemberCompactEveryRounds  *int     `json:"memberCompactEveryRounds,omitempty"`
-}
-
-// Apply merges non-nil patch fields onto base and normalizes.
-func (pp PolicyPatch) Apply(base GroupPolicy) GroupPolicy {
-	if pp.RequireMention != nil {
-		base.RequireMention = *pp.RequireMention
-	}
-	if pp.AllowAgentMentions != nil {
-		base.AllowAgentMentions = *pp.AllowAgentMentions
-	}
-	if pp.MaxAgentHops != nil {
-		base.MaxAgentHops = *pp.MaxAgentHops
-	}
-	if pp.DispatchMode != nil {
-		base.DispatchMode = *pp.DispatchMode
-	}
-	if pp.ReplyTimeoutSec != nil {
-		base.ReplyTimeoutSec = *pp.ReplyTimeoutSec
-	}
-	if pp.ContextWindowMsgs != nil {
-		base.ContextWindowMsgs = *pp.ContextWindowMsgs
-	}
-	if pp.ContextMaxBytes != nil {
-		base.ContextMaxBytes = *pp.ContextMaxBytes
-	}
-	if pp.AllowAgentBroadcast != nil {
-		base.AllowAgentBroadcast = *pp.AllowAgentBroadcast
-	}
-	if pp.AllowAgentPass != nil {
-		base.AllowAgentPass = *pp.AllowAgentPass
-	}
-	if pp.ReportBackOnHandoff != nil {
-		base.ReportBackOnHandoff = *pp.ReportBackOnHandoff
-	}
-	if pp.MaxReportBackWaves != nil {
-		base.MaxReportBackWaves = *pp.MaxReportBackWaves
-	}
-	if pp.AutoAgentMentions != nil {
-		base.AutoAgentMentions = *pp.AutoAgentMentions
-	}
-	if pp.MaxDispatchesPerRound != nil {
-		base.MaxDispatchesPerRound = *pp.MaxDispatchesPerRound
-	}
-	if pp.MaxParallelAgents != nil {
-		base.MaxParallelAgents = *pp.MaxParallelAgents
-	}
-	if pp.RoundTimeoutSec != nil {
-		base.RoundTimeoutSec = *pp.RoundTimeoutSec
-	}
-	if pp.AutoRoundSummary != nil {
-		base.AutoRoundSummary = *pp.AutoRoundSummary
-	}
-	if pp.RoundSummaryKeepRawRounds != nil {
-		base.RoundSummaryKeepRawRounds = *pp.RoundSummaryKeepRawRounds
-	}
-	if pp.AutoCompactMembers != nil {
-		base.AutoCompactMembers = *pp.AutoCompactMembers
-	}
-	if pp.MemberCompactThreshold != nil {
-		base.MemberCompactThreshold = *pp.MemberCompactThreshold
-	}
-	if pp.MemberCompactEveryRounds != nil {
-		base.MemberCompactEveryRounds = *pp.MemberCompactEveryRounds
-	}
-	return base.Normalize()
-}
-
-// StoredRoundSummary represents a persisted L1 summary for one discussion round.
-type StoredRoundSummary struct {
-	GroupID     string    `json:"groupId"`
-	RoundSeq    int64     `json:"roundSeq"`
-	Source      string    `json:"source"`
-	SummaryText string    `json:"summaryText"`
-	SourceCode  string    `json:"sourceCode,omitempty"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-}
-
-// WakeMemberFailure reports a single member that failed to reopen during group wake.
-type WakeMemberFailure struct {
-	MemberID string `json:"memberId"`
-	Alias    string `json:"alias"`
-	Error    string `json:"error"`
-}
-
-// WakeResult summarizes a batch WakeGroupMembers operation.
-type WakeResult struct {
-	GroupID       string              `json:"groupId"`
-	Woken         []Member            `json:"woken,omitempty"`
-	ResumedCount  int                 `json:"resumedCount,omitempty"`
-	AlreadyOnline int                 `json:"alreadyOnline,omitempty"`
-	AlreadyWaking int                 `json:"alreadyWaking,omitempty"`
-	Failed        []WakeMemberFailure `json:"failed,omitempty"`
-}
-
-// HideResult summarizes a batch HideGroupSessions operation.
-type HideResult struct {
-	GroupID       string              `json:"groupId"`
-	Hidden        []string            `json:"hidden,omitempty"`
-	AlreadyHidden int                 `json:"alreadyHidden,omitempty"`
-	Offline       int                 `json:"offline,omitempty"`
-	Failed        []WakeMemberFailure `json:"failed,omitempty"`
-}
-
-// Response is the unified RPC response for daemon.ActionMuxGroup.
-type Response struct {
-	Round            *Round               `json:"round,omitempty"`
-	OK               bool                 `json:"ok"`
-	Group            *Group               `json:"group,omitempty"`
-	Groups           []Group              `json:"groups,omitempty"`
-	Member           *Member              `json:"member,omitempty"`
-	Members          []Member             `json:"members,omitempty"`
-	Candidates       []AgentCandidate     `json:"candidates,omitempty"`
-	Message          *Message             `json:"message,omitempty"`
-	NoticeMessage    *Message             `json:"noticeMessage,omitempty"`
-	Messages         []Message            `json:"messages,omitempty"`
-	HasMore          bool                 `json:"hasMore,omitempty"`
-	Dispatch         *Dispatch            `json:"dispatch,omitempty"`
-	Dispatches       []Dispatch           `json:"dispatches,omitempty"`
-	TimedOut         bool                 `json:"timedOut,omitempty"`
-	Settled          bool                 `json:"settled,omitempty"`
-	Claimed          bool                 `json:"claimed,omitempty"`
-	WinnerAlias      string               `json:"winnerAlias,omitempty"`
-	AllPassed        bool                 `json:"allPassed,omitempty"`
-	LoopPaused       bool                 `json:"loopPaused,omitempty"`
-	PauseReason      string               `json:"pauseReason,omitempty"`
-	Warning          string               `json:"warning,omitempty"`
-	UnknownMentions  []string             `json:"unknownMentions,omitempty"`
-	Cancelled        int                  `json:"cancelled,omitempty"`
-	ResetMembers     int                  `json:"resetMembers,omitempty"`
-	CompactedMembers int                  `json:"compactedMembers,omitempty"`
-	Markdown         string               `json:"markdown,omitempty"`
-	Presets          []PresetInfo         `json:"presets,omitempty"`
-	PresetResult     *PresetCreateResult  `json:"presetResult,omitempty"`
-	Council          *CouncilStatus       `json:"council,omitempty"`
-	Goal             *GroupGoal           `json:"goal,omitempty"`
-	BatchID          string               `json:"batchId,omitempty"`
-	Wave             int                  `json:"wave,omitempty"`
-	WakeResult       *WakeResult          `json:"wakeResult,omitempty"`
-	HideResult       *HideResult          `json:"hideResult,omitempty"`
-	SupersededCodes  []string             `json:"supersededCodes,omitempty"`
-	RoundSummaries   []StoredRoundSummary `json:"roundSummaries,omitempty"`
 }
 
 func marshalJSONOr(v any, fallback string) []byte {

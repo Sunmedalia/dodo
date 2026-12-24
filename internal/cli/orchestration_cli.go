@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"dodo/internal/daemon"
-	o "dodo/internal/orchestration"
+	o "dodo/internal/orchestration/proto"
 )
 
 const orchestrationHelp = `dodo run create|list|show|events|ack|diff|artifacts|integrate|verify [id]

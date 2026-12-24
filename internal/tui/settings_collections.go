@@ -13,7 +13,7 @@ import (
 )
 
 func (a *App) cachedWorkspaceMCP(v *configPaneView, wsRoot string) []config.DiscoveredMCPServer {
-	if v == nil || wsRoot == "" || a.mgr == nil {
+	if v == nil || wsRoot == "" || a.catalogPort() == nil {
 		return nil
 	}
 	if v.wsMCPDone && v.wsMCPRoot == wsRoot {
@@ -29,7 +29,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	wsRoot := a.activeWorkspaceRoot()
 	var activeWSMCP []config.DiscoveredMCPServer
 	var untrustedWSMCP []config.DiscoveredMCPServer
-	if wsRoot != "" && a.mgr != nil {
+	if wsRoot != "" && a.catalogPort() != nil {
 		wsMCP := a.cachedWorkspaceMCP(v, wsRoot)
 		if trusted, _, _ := a.cachedWorkspaceTrustDetail(v, wsRoot); trusted {
 			activeWSMCP = wsMCP

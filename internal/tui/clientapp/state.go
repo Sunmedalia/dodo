@@ -13,6 +13,8 @@ const (
 	ViewTasks     ViewMode = "tasks"
 	ViewTerminal  ViewMode = "terminal"
 	ViewWorkbench ViewMode = "workbench"
+	ViewInbox     ViewMode = "inbox"
+	ViewGroups    ViewMode = "groups"
 )
 
 // OverlayMode identifies an active modal overlay on top of the main layout.
@@ -38,10 +40,12 @@ type expandedHunkContext struct {
 
 // PaneViewState holds per-pane presentation state isolated strictly to this client.
 type PaneViewState struct {
-	ScrollOffset  int
-	DraftText     string
-	ExpandedItems map[string]bool
-	TermInputMode bool
+	ScrollOffset     int
+	TermScrollOffset int
+	DraftText        string
+	DraftCursor      int
+	ExpandedItems    map[string]bool
+	TermInputMode    bool
 }
 
 // LocalViewState holds per-client presentation state isolated strictly to this
@@ -53,13 +57,14 @@ type LocalViewState struct {
 	FocusedTabID       int
 	FocusedPaneUID     string
 	ScrollOffset       int
+	TermScrollOffset   int
 	DraftText          string
 	SelectedReviewIdx  int
 	SelectedHunkIdx    int
 	SelectedRunIdx     int
 	SelectedTaskIdx    int
-	SelectedGateIdx    int
-	SidebarVisible     bool
+	SelectedInboxIdx   int
+	SelectedGroupIdx   int
 	TermFocusMode      bool
 	Overlay            OverlayMode
 	PaletteQuery       string
@@ -91,13 +96,16 @@ func (a *App) ensurePaneStateLocked(paneUID string) *PaneViewState {
 func (a *App) syncFocusedPaneStateToViewLocked() {
 	st := a.ensurePaneStateLocked(a.view.FocusedPaneUID)
 	a.view.ScrollOffset = st.ScrollOffset
+	a.view.TermScrollOffset = st.TermScrollOffset
 	a.view.TermFocusMode = st.TermInputMode
 }
 
 func (a *App) saveViewToFocusedPaneStateLocked() {
 	st := a.ensurePaneStateLocked(a.view.FocusedPaneUID)
 	st.ScrollOffset = a.view.ScrollOffset
+	st.TermScrollOffset = a.view.TermScrollOffset
 	st.DraftText = a.view.DraftText
+	st.DraftCursor = a.draftInput.Cursor()
 	st.TermInputMode = a.view.TermFocusMode
 }
 

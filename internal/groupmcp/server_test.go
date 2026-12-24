@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 )
 
 type fakeBackend struct {

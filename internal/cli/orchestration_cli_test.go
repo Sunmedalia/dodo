@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	o "dodo/internal/orchestration"
+	o "dodo/internal/orchestration/proto"
 )
 
 func TestGitHubWorkflowTrigger(t *testing.T) {

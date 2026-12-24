@@ -61,7 +61,7 @@ func (a *App) openAgentSwitcher(filter string) {
 }
 
 func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDropdown bool) {
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return
 	}
 	var anchorCopy *core.Rect
@@ -350,7 +350,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 }
 
 func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, onlyPerm bool, anchor core.Rect, forceDropdown bool) {
-	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
+	if a.workspaceQueryPort() == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
 	if onlyPerm {

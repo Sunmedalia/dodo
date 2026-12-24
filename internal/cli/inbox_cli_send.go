@@ -221,10 +221,11 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		dto := inboxMsgToDTO(saved)
 		resp = daemon.MuxInboxResponse{
 			OK:       true,
 			Path:     path,
-			Message:  &saved,
+			Message:  &dto,
 			Affected: 1,
 		}
 	}
@@ -236,20 +237,21 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if resp.Message == nil {
 			return 1, errors.New("--wait-reply: daemon did not return the posted message")
 		}
-		reply, err := waitInboxReply(g, *fileOverride, *resp.Message, *waitTimeout)
+		sentMsg := dtoToInboxMsg(*resp.Message)
+		reply, err := waitInboxReply(g, *fileOverride, sentMsg, *waitTimeout)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
-				return 124, fmt.Errorf("no reply to %s within %s", resp.Message.DisplayID(), *waitTimeout)
+				return 124, fmt.Errorf("no reply to %s within %s", sentMsg.DisplayID(), *waitTimeout)
 			}
 			return 1, err
 		}
 		if g.JSON {
 			enc := json.NewEncoder(env.Stdout)
 			enc.SetIndent("", "  ")
-			return 0, enc.Encode(map[string]any{"ok": true, "sent": resp.Message, "reply": reply, "warning": resp.Warning})
+			return 0, enc.Encode(map[string]any{"ok": true, "sent": resp.Message, "reply": inboxMsgToDTO(reply), "warning": resp.Warning})
 		}
 		reply.Sanitize()
-		fmt.Fprintf(env.Stdout, "Reply %s from %s to %s: %s\n", reply.DisplayID(), reply.From, resp.Message.DisplayID(), reply.Summary())
+		fmt.Fprintf(env.Stdout, "Reply %s from %s to %s: %s\n", reply.DisplayID(), reply.From, sentMsg.DisplayID(), reply.Summary())
 		if reply.Body != "" && reply.Body != reply.Title {
 			fmt.Fprintf(env.Stdout, "\n%s\n", reply.Body)
 		}
@@ -261,28 +263,73 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, enc.Encode(resp)
 	}
 	if resp.Message != nil {
-		resp.Message.Sanitize()
+		sentMsg := dtoToInboxMsg(*resp.Message)
+		sentMsg.Sanitize()
 		fmt.Fprintf(env.Stdout, "Posted inbox %s (%s -> %s): %s\n",
-			resp.Message.DisplayID(), resp.Message.From, resp.Message.To, resp.Message.Summary())
+			sentMsg.DisplayID(), sentMsg.From, sentMsg.To, sentMsg.Summary())
 	}
 	return 0, nil
+}
+
+func inboxMsgToDTO(m inbox.Message) daemon.MuxInboxMessage {
+	return daemon.MuxInboxMessage{
+		ID: m.ID, Code: m.Code, Timestamp: m.Timestamp, WorkspaceID: m.WorkspaceID, Workspace: m.Workspace,
+		PaneID: m.PaneID, PaneRef: m.PaneRef, PaneTag: m.PaneTag, ReplyTo: m.ReplyTo, ReplyToCode: m.ReplyToCode,
+		Supersedes: m.Supersedes, SupersedesCode: m.SupersedesCode, SupersededBy: m.SupersededBy, SupersededByCode: m.SupersededByCode,
+		From: m.From, To: m.To, Kind: m.Kind, Event: m.Event, Title: m.Title, Body: m.Body, FilePath: m.FilePath,
+		RecipientName: m.RecipientName, RecipientRef: m.RecipientRef, InjectedBy: m.InjectedBy, InjectCount: m.InjectCount,
+		Expired: m.Expired, ExpiredReason: m.ExpiredReason, RepliedBy: m.RepliedBy, ReadBy: m.ReadBy,
+	}
+}
+
+func inboxMsgsToDTO(msgs []inbox.Message) []daemon.MuxInboxMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]daemon.MuxInboxMessage, len(msgs))
+	for i, m := range msgs {
+		out[i] = inboxMsgToDTO(m)
+	}
+	return out
+}
+
+func dtoToInboxMsg(m daemon.MuxInboxMessage) inbox.Message {
+	return inbox.Message{
+		ID: m.ID, Code: m.Code, Timestamp: m.Timestamp, WorkspaceID: m.WorkspaceID, Workspace: m.Workspace,
+		PaneID: m.PaneID, PaneRef: m.PaneRef, PaneTag: m.PaneTag, ReplyTo: m.ReplyTo, ReplyToCode: m.ReplyToCode,
+		Supersedes: m.Supersedes, SupersedesCode: m.SupersedesCode, SupersededBy: m.SupersededBy, SupersededByCode: m.SupersededByCode,
+		From: m.From, To: m.To, Kind: m.Kind, Event: m.Event, Title: m.Title, Body: m.Body, FilePath: m.FilePath,
+		RecipientName: m.RecipientName, RecipientRef: m.RecipientRef, InjectedBy: m.InjectedBy, InjectCount: m.InjectCount,
+		Expired: m.Expired, ExpiredReason: m.ExpiredReason, RepliedBy: m.RepliedBy, ReadBy: m.ReadBy,
+	}
+}
+
+func dtosToInboxMsgs(msgs []daemon.MuxInboxMessage) []inbox.Message {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]inbox.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = dtoToInboxMsg(m)
+	}
+	return out
 }
 
 // inboxListJSON is the stable JSON contract of `inbox list/unread`: every
 // field is always present, and `messages` is [] (never omitted) when empty.
 type inboxListJSON struct {
-	OK        bool            `json:"ok"`
-	Path      string          `json:"path,omitempty"`
-	Messages  []inbox.Message `json:"messages"`
-	Total     int             `json:"total"`
-	Unread    int             `json:"unread"`
-	Truncated bool            `json:"truncated"`
+	OK        bool                     `json:"ok"`
+	Path      string                   `json:"path,omitempty"`
+	Messages  []daemon.MuxInboxMessage `json:"messages"`
+	Total     int                      `json:"total"`
+	Unread    int                      `json:"unread"`
+	Truncated bool                     `json:"truncated"`
 }
 
 func newInboxListJSON(resp daemon.MuxInboxResponse) inboxListJSON {
 	msgs := resp.Messages
 	if msgs == nil {
-		msgs = []inbox.Message{}
+		msgs = []daemon.MuxInboxMessage{}
 	}
 	return inboxListJSON{OK: resp.OK, Path: resp.Path, Messages: msgs, Total: resp.Total, Unread: resp.Unread, Truncated: resp.Truncated}
 }
@@ -317,7 +364,7 @@ func waitInboxReply(g muxGlobalOpts, fileOverride string, sent inbox.Message, ti
 				if err != nil {
 					return inbox.Message{}, err
 				}
-				msgs, handled = r.Messages, true
+				msgs, handled = dtosToInboxMsgs(r.Messages), true
 			}
 		}
 		if !handled {

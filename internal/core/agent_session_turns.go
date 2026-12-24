@@ -8,6 +8,7 @@ import (
 
 	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
+	"dodo/internal/agentport"
 )
 
 // Send submits a user prompt asynchronously to the active runner.
@@ -280,15 +281,7 @@ func (a *AgentController) Cancel() {
 
 // RewindPoint describes one rewindable user turn or file checkpoint in the
 // active Agent conversation lineage.
-type RewindPoint struct {
-	ID           string    // checkpoint ID or "node:<beforeNodeID>"
-	CheckpointID string    // earliest checkpoint ID to restore files from (if any)
-	BeforeNodeID string    // lineage node ID immediately before this turn ("" = empty session)
-	Prompt       string    // user prompt text sent at this turn
-	CreatedAt    time.Time // timestamp of the turn/checkpoint
-	FilesCount   int       // number of distinct modified files from this point onward
-	Files        []string  // distinct file paths modified from this point onward
-}
+type RewindPoint = agentport.RewindPoint
 
 // ListRewindPoints returns rewindable turns/checkpoints in the active session ordered newest-first.
 func (a *AgentController) ListRewindPoints() []RewindPoint {

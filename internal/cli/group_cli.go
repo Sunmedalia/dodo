@@ -4,7 +4,7 @@ import (
 	"context"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 	"errors"
 	"flag"
 	"fmt"

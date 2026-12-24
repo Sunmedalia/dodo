@@ -126,9 +126,9 @@ func TestFaultInjectionRestartPreservesGateAndCarriesDecisionOnRetry(t *testing.
 
 	// Launch task A normally.
 	show, _ := eng.Do(ctx, Request{Op: "run.show", ID: created.RunID})
-	eng.launch(ctx, show.Runs[0], show.Runs[0].task("tA"))
+	eng.launch(ctx, show.Runs[0], show.Runs[0].Task("tA"))
 	show, _ = eng.Do(ctx, Request{Op: "run.show", ID: created.RunID})
-	dispA := show.Runs[0].task("tA").Current()
+	dispA := show.Runs[0].Task("tA").Current()
 
 	// Worker A asks a decision gate -> task A blocked, task B stays blocked on dependency.
 	asked, err := eng.Do(ctx, Request{
@@ -177,7 +177,7 @@ func TestFaultInjectionRestartPreservesGateAndCarriesDecisionOnRetry(t *testing.
 		t.Fatalf("gate.resolve: %v", err)
 	}
 	show2, _ := eng2.Do(ctx, Request{Op: "run.show", ID: created.RunID})
-	if got := show2.Runs[0].task("tA").Status; got != "unknown" {
+	if got := show2.Runs[0].Task("tA").Status; got != "unknown" {
 		t.Fatalf("after resolving gate on lost worker, status = %q, want unknown", got)
 	}
 
@@ -186,7 +186,7 @@ func TestFaultInjectionRestartPreservesGateAndCarriesDecisionOnRetry(t *testing.
 		t.Fatalf("task.retry after gate resolution: %v", err)
 	}
 	show3, _ := eng2.Do(ctx, Request{Op: "run.show", ID: created.RunID})
-	prompt := show3.Runs[0].Prompt(show3.Runs[0].task("tA"))
+	prompt := show3.Runs[0].Prompt(show3.Runs[0].Task("tA"))
 	if !strings.Contains(prompt, `Decision "Choose protocol": "gRPC"`) {
 		t.Fatalf("retried prompt missing resolved gate decision:\n%s", prompt)
 	}

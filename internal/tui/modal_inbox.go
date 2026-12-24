@@ -12,7 +12,7 @@ import (
 // syncInboxNotice pops a bottom-bar Toast whenever a new high-signal message
 // arrives in the shared inbox (e.g. from an external agent hook or peer harness).
 func (a *App) syncInboxNotice() {
-	if a.mgr == nil {
+	if a.inboxPort() == nil {
 		return
 	}
 	ver := a.inboxPort().Version()
@@ -132,7 +132,7 @@ func (a *App) postHumanInboxMessage(to, body string) bool {
 
 func (a *App) postHumanInboxMessageWithReply(to, body string, replyTo uint64) bool {
 	body = strings.TrimSpace(body)
-	if body == "" || a.mgr == nil {
+	if body == "" || a.inboxPort() == nil {
 		if body == "" {
 			a.Toast("Message cannot be empty")
 		}

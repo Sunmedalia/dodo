@@ -115,6 +115,12 @@ func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
 	if e.Client != nil {
 		if _, isDefault := e.Client.(defaultDaemonClient); !isDefault {
 			opts.Control = e.Client.Control
+			opts.Subscribe = func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
+				if onReady != nil {
+					onReady()
+				}
+				return e.Client.Subscribe(ctx, sockPath, req, onEvent)
+			}
 		}
 	}
 	return client.NewRPCClient(endpoint, opts)

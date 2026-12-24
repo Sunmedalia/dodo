@@ -99,6 +99,78 @@ func FirstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// StripANSI removes ECMA-48 / VT100 escape sequences (CSI, OSC, DCS/APC/PM/SOS,
+// and short 2-byte ESC sequences) from s without external dependencies.
+func StripANSI(s string) string {
+	if strings.IndexByte(s, 0x1b) < 0 && strings.IndexByte(s, 0x9b) < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '\x9b' { // 8-bit CSI
+			i++
+			for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
+			continue
+		}
+		if c != '\x1b' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if i+1 >= len(s) {
+			break
+		}
+		next := s[i+1]
+		switch next {
+		case '[': // CSI: ESC [ params intermediate final (0x40-0x7E)
+			i += 2
+			for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
+		case ']': // OSC: ESC ] ... (BEL or ST = ESC \)
+			i += 2
+			for i < len(s) {
+				if s[i] == '\x07' {
+					i++
+					break
+				}
+				if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+					i += 2
+					break
+				}
+				i++
+			}
+		case 'P', 'X', '^', '_': // DCS, SOS, PM, APC: terminated by ST (ESC \)
+			i += 2
+			for i < len(s) {
+				if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+					i += 2
+					break
+				}
+				i++
+			}
+		case '(', ')', '*', '+', '-', '.', '/': // Character set designation (3 bytes)
+			i += 3
+			if i > len(s) {
+				i = len(s)
+			}
+		default: // 2-byte ESC sequence
+			i += 2
+		}
+	}
+	return b.String()
+}
+
 // FirstNonEmptyTrimmed returns the first non-empty trimmed value.
 func FirstNonEmptyTrimmed(vals ...string) string {
 	for _, v := range vals {

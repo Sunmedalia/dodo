@@ -58,7 +58,7 @@ func (a *App) sidebarAgentsAttention() (string, badgeTone) {
 }
 
 func (a *App) refreshLoadedGroupList() {
-	if a.mgr == nil {
+	if a.groupQueryPort() == nil {
 		return
 	}
 	if time.Since(a.groupList.updated) <= time.Second && a.groupList.includeArchived == a.showArchivedGroups {

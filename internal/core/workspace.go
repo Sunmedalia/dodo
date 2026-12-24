@@ -318,11 +318,17 @@ func (NopWorkbenchObserver) OnTermNotify(string, string)          {}
 func (NopWorkbenchObserver) OnTermProgress(terminal.ProgressInfo) {}
 func (NopWorkbenchObserver) OnLastPaneExited()                    {}
 
+// TerminalStarter creates integrated PTY sessions for workbench terminal panes.
+type TerminalStarter interface {
+	StartTerminalWithOptions(ctx context.Context, opts terminal.StartOptions) (*terminal.Session, error)
+}
+
 // ManagerOptions configures a WorkspaceManager.
 type ManagerOptions struct {
 	Root                  string
 	Config                config.Config
 	Backend               workspace.Backend
+	TerminalStarter       TerminalStarter         // optional PTY session starter (defaults to backend.(TerminalStarter) or terminal.StartWithOptions)
 	AgentBackend          AgentBackend            // pluggable default native agent backend
 	ExternalAgentBackends map[string]AgentBackend // optional external CLI adapters keyed by agent ID (claude, codex, gemini, ...)
 	Version               string
@@ -407,6 +413,7 @@ type WorkspaceManager struct {
 	root            string
 	cfg             config.Config
 	backend         workspace.Backend
+	termStarter     TerminalStarter
 	agentBackend    AgentBackend
 	externalAgents  map[string]AgentBackend
 	clock           ports.Clock
@@ -531,6 +538,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		root:            root,
 		cfg:             cfg,
 		backend:         backend,
+		termStarter:     opts.TerminalStarter,
 		agentBackend:    opts.AgentBackend,
 		externalAgents:  cloneAgentBackendMap(opts.ExternalAgentBackends),
 		clock:           clk,

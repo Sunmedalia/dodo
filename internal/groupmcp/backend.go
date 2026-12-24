@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"dodo/internal/daemon"
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 )
 
 const defaultRPCTimeout = 30 * time.Second

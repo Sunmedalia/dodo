@@ -85,7 +85,7 @@ func (s *Store) update(run, task, dispatch, op string, fn func(*sql.Tx, *Run, *T
 	if err = json.Unmarshal(b, &r); err != nil {
 		return err
 	}
-	t := r.task(task)
+	t := r.Task(task)
 	if t == nil {
 		return errors.New("stale dispatch")
 	}
@@ -96,7 +96,7 @@ func (s *Store) update(run, task, dispatch, op string, fn func(*sql.Tx, *Run, *T
 	if err = fn(tx, &r, t, d); err != nil {
 		return err
 	}
-	r.schedule("")
+	r.Schedule("")
 	if err = save(tx, &r, op, task+" "+dispatch); err != nil {
 		return err
 	}

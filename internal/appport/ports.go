@@ -289,10 +289,12 @@ type EventEnvelope struct {
 	Type           string `json:"type"`
 	TimestampMs    int64  `json:"timestampMs,omitempty"`
 	WorkspaceID    int    `json:"workspaceId,omitempty"`
+	WorkspaceRef   string `json:"workspaceRef,omitempty"`
 	TabID          int    `json:"tabId,omitempty"`
 	PaneID         int    `json:"paneId,omitempty"`
 	PaneRef        string `json:"paneRef,omitempty"`
 	PaneUID        string `json:"paneUid,omitempty"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
 	Detail         string `json:"detail,omitempty"`
 	Text           string `json:"text,omitempty"`
 	ResyncRequired bool   `json:"resyncRequired,omitempty"`
@@ -404,4 +406,7 @@ type WorkbenchClient struct {
 	Events      EventStreamPort
 	Diagnostics DiagnosticsPort
 	Restore     SessionRestorePort
+	Inbox       InboxPort
+	Groups      GroupPort
+	Scripts     ScriptsPort
 }

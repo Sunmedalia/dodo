@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+
+	"dodo/internal/textdiff"
 )
 
 const (
 	DefaultContextLines = 3
-	MaxDiffLines        = 50_000
-	MaxDiffBytes        = 4 << 20 // 4 MiB
+	MaxDiffLines        = textdiff.MaxDiffLines
+	MaxDiffBytes        = textdiff.MaxDiffBytes
 )
 
 // DiffRow represents one aligned display line inside a hunk (either unchanged context,
@@ -52,63 +54,24 @@ type DiffResult struct {
 	TooLarge bool
 }
 
-type lineOpKind uint8
+type lineOpKind = textdiff.OpKind
 
 const (
-	opEqual lineOpKind = iota
-	opDelete
-	opInsert
+	opEqual  = textdiff.OpEqual
+	opDelete = textdiff.OpDelete
+	opInsert = textdiff.OpInsert
 )
 
-type lineOp struct {
-	kind   lineOpKind
-	oldIdx int // valid when opEqual or opDelete
-	newIdx int // valid when opEqual or opInsert
-}
+type lineOp = textdiff.LineOp
 
 func lineCount(text string) int {
-	n := strings.Count(text, "\n")
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		n++
-	}
-	return n
+	return textdiff.LineCount(text)
 }
 
 // CountChanges returns ComputeDiff's line totals without building display
 // rows, word spans, or hunk fingerprints for a write acknowledgement.
 func CountChanges(oldText, newText string) (added, removed int) {
-	if oldText == newText {
-		return 0, 0
-	}
-	oldN, newN := lineCount(oldText), lineCount(newText)
-	if oldN == 0 || newN == 0 || oldN > MaxDiffLines || newN > MaxDiffLines || len(oldText) > MaxDiffBytes || len(newText) > MaxDiffBytes {
-		return newN, oldN
-	}
-	// Discard shared bytes only at complete line boundaries. This keeps
-	// allocations proportional to the changed region for localized edits.
-	start := 0
-	for i := 0; i < len(oldText) && i < len(newText) && oldText[i] == newText[i]; i++ {
-		if oldText[i] == '\n' {
-			start = i + 1
-		}
-	}
-	oldEnd, newEnd := len(oldText), len(newText)
-	for i, j := oldEnd-1, newEnd-1; i >= start && j >= start && oldText[i] == newText[j]; i, j = i-1, j-1 {
-		if oldText[i] == '\n' {
-			oldEnd, newEnd = i+1, j+1
-		}
-	}
-	oldLines := splitLinesKeepLF(oldText[start:oldEnd])
-	newLines := splitLinesKeepLF(newText[start:newEnd])
-	for _, op := range myersDiff(oldLines, newLines, 0, 0) {
-		switch op.kind {
-		case opInsert:
-			added++
-		case opDelete:
-			removed++
-		}
-	}
-	return added, removed
+	return textdiff.CountChanges(oldText, newText)
 }
 
 // ComputeDiff computes exact byte-anchored review hunks transforming oldText into newText
@@ -132,26 +95,7 @@ func ComputeDiff(oldText, newText string, contextLines int) DiffResult {
 	oldOffs := lineOffsets(oldLines)
 	newOffs := lineOffsets(newLines)
 
-	// Trim common prefix and suffix before running Myers.
-	prefix := 0
-	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
-		prefix++
-	}
-	oldEnd, newEnd := len(oldLines), len(newLines)
-	for oldEnd > prefix && newEnd > prefix && oldLines[oldEnd-1] == newLines[newEnd-1] {
-		oldEnd--
-		newEnd--
-	}
-
-	ops := make([]lineOp, 0, len(oldLines)+len(newLines))
-	for i := 0; i < prefix; i++ {
-		ops = append(ops, lineOp{kind: opEqual, oldIdx: i, newIdx: i})
-	}
-	midOps := myersDiff(oldLines[prefix:oldEnd], newLines[prefix:newEnd], prefix, prefix)
-	ops = append(ops, midOps...)
-	for i := 0; i < len(oldLines)-oldEnd; i++ {
-		ops = append(ops, lineOp{kind: opEqual, oldIdx: oldEnd + i, newIdx: newEnd + i})
-	}
+	ops := textdiff.DiffLines(oldLines, newLines)
 
 	// Group changed runs that are within 2*contextLines of each other into hunks.
 	type changeRange struct {
@@ -160,12 +104,12 @@ func ComputeDiff(oldText, newText string, contextLines int) DiffResult {
 	var ranges []changeRange
 	i := 0
 	for i < len(ops) {
-		if ops[i].kind == opEqual {
+		if ops[i].Kind == opEqual {
 			i++
 			continue
 		}
 		start := i
-		for i < len(ops) && ops[i].kind != opEqual {
+		for i < len(ops) && ops[i].Kind != opEqual {
 			i++
 		}
 		end := i
@@ -186,26 +130,26 @@ func ComputeDiff(oldText, newText string, contextLines int) DiffResult {
 		baseStart, baseEnd := -1, -1
 		currStart, currEnd := -1, -1
 		for _, op := range coreOps {
-			switch op.kind {
+			switch op.Kind {
 			case opEqual:
 				if baseStart < 0 {
-					baseStart = op.oldIdx
+					baseStart = op.OldIdx
 				}
-				baseEnd = op.oldIdx + 1
+				baseEnd = op.OldIdx + 1
 				if currStart < 0 {
-					currStart = op.newIdx
+					currStart = op.NewIdx
 				}
-				currEnd = op.newIdx + 1
+				currEnd = op.NewIdx + 1
 			case opDelete:
 				if baseStart < 0 {
-					baseStart = op.oldIdx
+					baseStart = op.OldIdx
 				}
-				baseEnd = op.oldIdx + 1
+				baseEnd = op.OldIdx + 1
 			case opInsert:
 				if currStart < 0 {
-					currStart = op.newIdx
+					currStart = op.NewIdx
 				}
-				currEnd = op.newIdx + 1
+				currEnd = op.NewIdx + 1
 			}
 		}
 		// Anchor pure insertion / pure deletion to the exact preceding line index.
@@ -221,12 +165,12 @@ func ComputeDiff(oldText, newText string, contextLines int) DiffResult {
 		ctxBeforeStart := max(0, rg.opStart-contextLines)
 		// Do not include non-equal ops from an earlier range (impossible due to merge rule,
 		// but clamp defensively).
-		for ctxBeforeStart < rg.opStart && ops[ctxBeforeStart].kind != opEqual {
+		for ctxBeforeStart < rg.opStart && ops[ctxBeforeStart].Kind != opEqual {
 			ctxBeforeStart++
 		}
 		ctxAfterEnd := min(len(ops), rg.opEnd+contextLines)
 		for k := rg.opEnd; k < ctxAfterEnd; k++ {
-			if ops[k].kind != opEqual {
+			if ops[k].Kind != opEqual {
 				ctxAfterEnd = k
 				break
 			}
@@ -240,20 +184,20 @@ func ComputeDiff(oldText, newText string, contextLines int) DiffResult {
 		dispNewLo := currStart
 		dispNewHi := currEnd
 		for _, op := range displayOps {
-			if op.kind == opEqual || op.kind == opDelete {
-				if op.oldIdx < dispOldLo {
-					dispOldLo = op.oldIdx
+			if op.Kind == opEqual || op.Kind == opDelete {
+				if op.OldIdx < dispOldLo {
+					dispOldLo = op.OldIdx
 				}
-				if op.oldIdx+1 > dispOldHi {
-					dispOldHi = op.oldIdx + 1
+				if op.OldIdx+1 > dispOldHi {
+					dispOldHi = op.OldIdx + 1
 				}
 			}
-			if op.kind == opEqual || op.kind == opInsert {
-				if op.newIdx < dispNewLo {
-					dispNewLo = op.newIdx
+			if op.Kind == opEqual || op.Kind == opInsert {
+				if op.NewIdx < dispNewLo {
+					dispNewLo = op.NewIdx
 				}
-				if op.newIdx+1 > dispNewHi {
-					dispNewHi = op.newIdx + 1
+				if op.NewIdx+1 > dispNewHi {
+					dispNewHi = op.NewIdx + 1
 				}
 			}
 		}
@@ -351,20 +295,20 @@ func buildDiffRows(ops []lineOp, oldLines, newLines []string) ([]DiffRow, int, i
 	}
 
 	for _, op := range ops {
-		switch op.kind {
+		switch op.Kind {
 		case opEqual:
 			flush()
-			line := trimLineLF(newLines[op.newIdx])
+			line := trimLineLF(newLines[op.NewIdx])
 			rows = append(rows, DiffRow{
 				OldLine: line,
 				NewLine: line,
-				OldNum:  op.oldIdx + 1,
-				NewNum:  op.newIdx + 1,
+				OldNum:  op.OldIdx + 1,
+				NewNum:  op.NewIdx + 1,
 			})
 		case opDelete:
-			delBuf = append(delBuf, op.oldIdx)
+			delBuf = append(delBuf, op.OldIdx)
 		case opInsert:
-			insBuf = append(insBuf, op.newIdx)
+			insBuf = append(insBuf, op.NewIdx)
 		}
 	}
 	flush()
@@ -373,13 +317,13 @@ func buildDiffRows(ops []lineOp, oldLines, newLines []string) ([]DiffRow, int, i
 
 func anchorOldIndex(ops []lineOp, pos int, oldLen int) int {
 	for i := pos - 1; i >= 0; i-- {
-		if ops[i].kind == opEqual || ops[i].kind == opDelete {
-			return ops[i].oldIdx + 1
+		if ops[i].Kind == opEqual || ops[i].Kind == opDelete {
+			return ops[i].OldIdx + 1
 		}
 	}
 	for i := pos; i < len(ops); i++ {
-		if ops[i].kind == opEqual || ops[i].kind == opDelete {
-			return ops[i].oldIdx
+		if ops[i].Kind == opEqual || ops[i].Kind == opDelete {
+			return ops[i].OldIdx
 		}
 	}
 	return oldLen
@@ -387,34 +331,20 @@ func anchorOldIndex(ops []lineOp, pos int, oldLen int) int {
 
 func anchorNewIndex(ops []lineOp, pos int, newLen int) int {
 	for i := pos - 1; i >= 0; i-- {
-		if ops[i].kind == opEqual || ops[i].kind == opInsert {
-			return ops[i].newIdx + 1
+		if ops[i].Kind == opEqual || ops[i].Kind == opInsert {
+			return ops[i].NewIdx + 1
 		}
 	}
 	for i := pos; i < len(ops); i++ {
-		if ops[i].kind == opEqual || ops[i].kind == opInsert {
-			return ops[i].newIdx
+		if ops[i].Kind == opEqual || ops[i].Kind == opInsert {
+			return ops[i].NewIdx
 		}
 	}
 	return newLen
 }
 
 func splitLinesKeepLF(s string) []string {
-	if s == "" {
-		return nil
-	}
-	out := make([]string, 0, strings.Count(s, "\n")+1)
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			out = append(out, s[start:i+1])
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		out = append(out, s[start:])
-	}
-	return out
+	return textdiff.SplitLinesKeepLF(s)
 }
 
 func lineOffsets(lines []string) []int {
@@ -434,126 +364,4 @@ func hunkFingerprint(oldSlice, newSlice string, oldLine, newLine int) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d:%d\x00%s\x00%s", oldLine, newLine, oldSlice, newSlice)
 	return hex.EncodeToString(h.Sum(nil))[:12]
-}
-
-// myersDiff computes an exact shortest edit script between a and b in O((N+M)D) time
-// and O(N+M) memory via Eugene Myers's linear-space divide-and-conquer algorithm.
-func myersDiff(a, b []string, aOff, bOff int) []lineOp {
-	n, m := len(a), len(b)
-	if n == 0 && m == 0 {
-		return nil
-	}
-	if n == 0 {
-		ops := make([]lineOp, m)
-		for j := 0; j < m; j++ {
-			ops[j] = lineOp{kind: opInsert, newIdx: bOff + j}
-		}
-		return ops
-	}
-	if m == 0 {
-		ops := make([]lineOp, n)
-		for i := 0; i < n; i++ {
-			ops[i] = lineOp{kind: opDelete, oldIdx: aOff + i}
-		}
-		return ops
-	}
-
-	// Trim matching edges on each recursive slice.
-	pre := 0
-	for pre < n && pre < m && a[pre] == b[pre] {
-		pre++
-	}
-	suf := 0
-	for suf < n-pre && suf < m-pre && a[n-1-suf] == b[m-1-suf] {
-		suf++
-	}
-	var out []lineOp
-	for i := 0; i < pre; i++ {
-		out = append(out, lineOp{kind: opEqual, oldIdx: aOff + i, newIdx: bOff + i})
-	}
-	na, nb := a[pre:n-suf], b[pre:m-suf]
-	if len(na) == 0 {
-		for j := 0; j < len(nb); j++ {
-			out = append(out, lineOp{kind: opInsert, newIdx: bOff + pre + j})
-		}
-	} else if len(nb) == 0 {
-		for i := 0; i < len(na); i++ {
-			out = append(out, lineOp{kind: opDelete, oldIdx: aOff + pre + i})
-		}
-	} else {
-		x, y, u, v := findMiddleSnake(na, nb)
-		if x > 0 || y > 0 {
-			out = append(out, myersDiff(na[:x], nb[:y], aOff+pre, bOff+pre)...)
-		}
-		for i := 0; i < u-x; i++ {
-			out = append(out, lineOp{kind: opEqual, oldIdx: aOff + pre + x + i, newIdx: bOff + pre + y + i})
-		}
-		if u < len(na) || v < len(nb) {
-			out = append(out, myersDiff(na[u:], nb[v:], aOff+pre+u, bOff+pre+v)...)
-		}
-	}
-	for i := 0; i < suf; i++ {
-		out = append(out, lineOp{kind: opEqual, oldIdx: aOff + n - suf + i, newIdx: bOff + m - suf + i})
-	}
-	return out
-}
-
-// findMiddleSnake locates a middle snake (x,y)->(u,v) along an optimal edit path.
-func findMiddleSnake(a, b []string) (x, y, u, v int) {
-	n, m := len(a), len(b)
-	delta := n - m
-	odd := (delta & 1) != 0
-	maxD := (n + m + 1) / 2
-	offset := maxD + 1
-	size := 2*offset + 1
-	vf := make([]int, size)
-	vb := make([]int, size)
-
-	for d := 0; d <= maxD; d++ {
-		// Forward search.
-		for k := -d; k <= d; k += 2 {
-			var cx int
-			if k == -d || (k != d && vf[offset+k-1] < vf[offset+k+1]) {
-				cx = vf[offset+k+1]
-			} else {
-				cx = vf[offset+k-1] + 1
-			}
-			cy := cx - k
-			sx, sy := cx, cy
-			for cx < n && cy < m && a[cx] == b[cy] {
-				cx++
-				cy++
-			}
-			vf[offset+k] = cx
-			if odd && k >= delta-(d-1) && k <= delta+(d-1) {
-				bk := delta - k
-				if vf[offset+k]+vb[offset+bk] >= n {
-					return sx, sy, cx, cy
-				}
-			}
-		}
-		// Backward search.
-		for k := -d; k <= d; k += 2 {
-			var bx int
-			if k == -d || (k != d && vb[offset+k-1] < vb[offset+k+1]) {
-				bx = vb[offset+k+1]
-			} else {
-				bx = vb[offset+k-1] + 1
-			}
-			by := bx - k
-			sbx, sby := bx, by
-			for bx < n && by < m && a[n-1-bx] == b[m-1-by] {
-				bx++
-				by++
-			}
-			vb[offset+k] = bx
-			if !odd && k >= delta-d && k <= delta+d {
-				fk := delta - k
-				if vf[offset+fk]+vb[offset+k] >= n {
-					return n - bx, m - by, n - sbx, m - sby
-				}
-			}
-		}
-	}
-	return 0, 0, 0, 0
 }

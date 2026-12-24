@@ -385,6 +385,24 @@ func (m *WorkspaceManager) ResizeActiveIn(wsID, tabID int, dir NavDir, delta flo
 	return ok
 }
 
+// SetDividerRatio updates a split LayoutNode's ratio under WorkspaceManager's
+// lock, clamping to [0.15, 0.85] and notifying listeners when changed.
+func (m *WorkspaceManager) SetDividerRatio(node *LayoutNode, ratio float64) bool {
+	if m == nil || node == nil {
+		return false
+	}
+	ratio = clampRatio(ratio)
+	m.mu.Lock()
+	if node.Ratio == ratio {
+		m.mu.Unlock()
+		return false
+	}
+	node.Ratio = ratio
+	m.mu.Unlock()
+	m.emitChange()
+	return true
+}
+
 // SplitActiveIn splits the active pane of (wsID, tabID) along axis with kind.
 func (m *WorkspaceManager) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind) (*Pane, error) {
 	return m.splitActiveIn(wsID, tabID, axis, kind, terminalSpawnOpts{})

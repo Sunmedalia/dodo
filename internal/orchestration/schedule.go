@@ -6,16 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	orchproto "dodo/internal/orchestration/proto"
 )
 
 // A schedule pins an explicitly enabled workflow, never reloading changed
 // project files in the background.
-type Schedule struct {
-	ID       string        `json:"id"`
-	Every    time.Duration `json:"everyNs"`
-	Next     time.Time     `json:"next"`
-	Workflow *Workflow     `json:"workflow"`
-}
+type Schedule = orchproto.Schedule
 
 func (s *Store) Schedules(ctx context.Context, q Request) (Response, error) {
 	var out Response
@@ -24,7 +21,7 @@ func (s *Store) Schedules(ctx context.Context, q Request) (Response, error) {
 		if q.Workflow == nil || q.Every < time.Minute {
 			return out, errors.New("workflow and --every >= 1m required")
 		}
-		if err := q.Workflow.apply(&Run{Limit: 3}); err != nil {
+		if err := q.Workflow.Apply(&Run{Limit: 3}); err != nil {
 			return out, err
 		}
 		rec := Schedule{ID: ID("schedule"), Every: q.Every, Next: time.Now().Add(q.Every).UTC(), Workflow: q.Workflow}
@@ -119,10 +116,10 @@ func (s *Store) tickSchedule(ctx context.Context, a Schedule, now time.Time) (bo
 	}
 	req := Request{Op: "workflow.run", RequestID: key, Workflow: a.Workflow}
 	r := &Run{ID: ID("run"), Limit: 3}
-	if err = a.Workflow.apply(r); err != nil {
+	if err = a.Workflow.Apply(r); err != nil {
 		return false, err
 	}
-	r.schedule(key)
+	r.Schedule(key)
 	if err = save(tx, r, req.Op, key); err != nil {
 		return false, err
 	}

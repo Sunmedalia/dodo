@@ -312,7 +312,7 @@ func (e *Engine) evaluateDelegationBatchesTx(
 
 		// Compute hop/wave/budget gates.
 		var limitErr error
-		if roundPaused := g.LoopGuard.forRound(b.RoundSeq); roundPaused.Paused {
+		if roundPaused := g.LoopGuard.ForRound(b.RoundSeq); roundPaused.Paused {
 			limitErr = errors.New(roundPaused.PauseReason)
 		} else if b.Wave > b.MaxWaves {
 			limitErr = fmt.Errorf("reached %d report-back waves", b.MaxWaves)
@@ -346,7 +346,7 @@ func (e *Engine) evaluateDelegationBatchesTx(
 			_, _ = tx.Exec(`UPDATE group_delegation_batches SET status=?, updated_at=? WHERE id=?`, BatchStatusPaused, nowMs, b.ID)
 			// If Loop Guard already paused this round (e.g. child tried to hand back and hit hop cap),
 			// do not append a duplicate pending trigger or callback notice.
-			if g.LoopGuard.forRound(b.RoundSeq).Paused {
+			if g.LoopGuard.ForRound(b.RoundSeq).Paused {
 				continue
 			}
 			reason := limitErr.Error()

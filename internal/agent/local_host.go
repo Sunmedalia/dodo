@@ -16,7 +16,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/cmdguard"
 	"dodo/internal/config"
-	"dodo/internal/review"
+	"dodo/internal/textdiff"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
@@ -194,7 +194,7 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 	if inv, ok := h.backend.(workspace.SearchCacheInvalidator); ok {
 		inv.InvalidateSearchCache([]string{resolved}, !oldExists)
 	}
-	added, removed := review.CountChanges(oldText, normalized)
+	added, removed := textdiff.CountChanges(oldText, normalized)
 	return WriteOutcome{
 		OldRaw:      data,
 		OldEncoding: oldEncoding,

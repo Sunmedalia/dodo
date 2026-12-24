@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -12,146 +11,26 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/contract"
 	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
-	"dodo/internal/workspace"
 )
 
-// AgentBackendCapabilities declares what an Agent execution backend supports so
-// workbench UI, orchestration, and review never assume unsupported capabilities
-// on mock or external CLI backends.
-type AgentBackendCapabilities struct {
-	Name                    string `json:"name"`
-	Kind                    string `json:"kind"` // "native" | "external_cli" | "mock"
-	SupportsResume          bool   `json:"supportsResume"`
-	SupportsApproval        bool   `json:"supportsApproval"`
-	SupportsRewind          bool   `json:"supportsRewind"`
-	SupportsCompact         bool   `json:"supportsCompact"`
-	SupportsGoal            bool   `json:"supportsGoal"`
-	SupportsLoop            bool   `json:"supportsLoop"`
-	SupportsStreamingEvents bool   `json:"supportsStreamingEvents"`
-	HostInbox               bool   `json:"hostInbox"`
-	HostGroup               bool   `json:"hostGroup"`
-	HostOrchestration       bool   `json:"hostOrchestration"`
-}
+// Re-export neutral execution-backend contracts from internal/agentport so
+// backend adapters (internal/agentbackend/*) never need to import internal/core.
+type (
+	AgentBackendCapabilities = agentport.Capabilities
+	AgentBackendEvent        = agentport.Event
+	AgentSessionCallbacks    = agentport.Callbacks
+	AgentSessionRequest      = agentport.SessionRequest
+	AgentSession             = agentport.Session
+	AgentBackend             = agentport.Backend
+	PermissionResolveResult  = agentport.PermissionResolveResult
+)
 
 // ExternalCLIBackendCapabilities returns honest capability declarations for
 // external CLI agents hosted inside workbench terminals.
 func ExternalCLIBackendCapabilities(agentID string) AgentBackendCapabilities {
-	id := strings.ToLower(strings.TrimSpace(agentID))
-	caps := AgentBackendCapabilities{
-		Name:                    id,
-		Kind:                    "external_cli",
-		SupportsStreamingEvents: true, // via PTY screen & external lifecycle hooks
-	}
-	switch id {
-	case "claude", "codex", "gemini", "opencode", "pi", "agy":
-		caps.SupportsResume = true
-		caps.SupportsApproval = true // via interactive PTY approval prompts / hooks
-	}
-	return caps
-}
-
-// AgentBackendEvent is a harness-free event emitted by a pluggable AgentSession.
-type AgentBackendEvent struct {
-	Kind                  string // "text_delta" | "thinking_delta" | "thinking_start" | "thinking_done" | "tool_start" | "tool_update" | "tool_done" | "turn_start" | "turn_done" | "step_reset" | "subagent_start" | "subagent_done" | "plan_update" | "goal_update" | "loop_update" | "mode_changed" | "effort_changed" | "mcp_status_changed" | "user_message_injected" | "verification" | "compacted" | "usage" | "system" | "error" | "permission_requested" | "permission_resolved"
-	TurnID                string
-	MessageID             string
-	Text                  string
-	ToolCallID            string
-	ToolName              string
-	Title                 string
-	Detail                string
-	TermTail              string
-	RawInput              json.RawMessage
-	Diffs                 []tools.FileDiff
-	Status                string
-	StopReason            string
-	SystemKind            string
-	Effort                string
-	Mode                  string
-	SubagentID            string
-	SubagentRole          string
-	SubagentStatus        string
-	DurationMs            int64
-	Redacted              bool
-	IsError               bool
-	FullCompaction        bool
-	AbsoluteUsage         bool
-	InputTokens           int
-	OutputTokens          int
-	CacheReadTokens       int
-	CacheWriteTokens      int
-	LastPromptTokens      int
-	LastCacheReadTokens   int
-	ContextWindow         int
-	ContextWindowExplicit bool
-	PromptEstimated       bool
-	OutputTokensPerSecond float64
-	CostUSD               float64
-	Plan                  []acp.PlanEntry
-	Goal                  *contract.GoalState
-	Loop                  *contract.LoopState
-	MCPServers            []tools.MCPServerStatus
-	Permission            *PendingPermission
-	PermissionResolution  *PermissionResolveResult
-}
-
-// AgentSessionCallbacks bridges a pluggable AgentSession back into Workbench
-// Core (transcript rendering, interactive permissions, and ReviewController).
-type AgentSessionCallbacks struct {
-	OnEvent      func(AgentBackendEvent)
-	OnPermission func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
-	OnWrite      func(out agent.WriteOutcome, agentName string)
-}
-
-// AgentSessionRequest configures opening or resuming a session on an AgentBackend.
-type AgentSessionRequest struct {
-	WorkspaceRoot    string
-	SessionID        string
-	Mode             string
-	ModelOverridden  bool
-	OverrideProvider string
-	OverrideModel    string
-	Config           config.Config
-	Backend          workspace.Backend
-	Host             AgentHostAdapters
-	Callbacks        AgentSessionCallbacks
-}
-
-// AgentSession is the execution session contract consumed by AgentController
-// when backed by a pluggable AgentBackend (mock, native runtime, or adapter).
-type AgentSession interface {
-	SessionID() string
-	Mode() string
-	Send(ctx context.Context, prompt string, focusPaths []string) error
-	Cancel()
-	SetMode(mode string) error
-	Rewind(ctx context.Context, checkpointID string) (string, error)
-	Compact(ctx context.Context, focus string) (string, error)
-	Capabilities() AgentBackendCapabilities
-	Close()
-}
-
-// AgentBackend decouples Workbench Core from any concrete Native Agent
-// implementation so workspace, orchestration, approval, and review tests can
-// swap in a mock backend without real models or harness internals.
-type AgentBackend interface {
-	ID() string
-	Capabilities() AgentBackendCapabilities
-	OpenSession(ctx context.Context, req AgentSessionRequest) (AgentSession, error)
-	SessionExists(workspaceRoot, sessionID string) (bool, error)
-}
-
-// PermissionResolveResult reports the atomic, deduplicated result of resolving
-// an interactive tool permission request.
-type PermissionResolveResult struct {
-	PermissionID    string `json:"permissionId"`
-	InstanceID      string `json:"instanceId"`
-	Decision        string `json:"decision,omitempty"`
-	ResolvedBy      string `json:"resolvedBy,omitempty"`
-	Applied         bool   `json:"applied"`
-	AlreadyResolved bool   `json:"alreadyResolved,omitempty"`
-	Reason          string `json:"reason,omitempty"`
+	return agentport.ExternalCLICapabilities(agentID)
 }
 
 func cloneAgentBackendMap(in map[string]AgentBackend) map[string]AgentBackend {

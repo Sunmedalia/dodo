@@ -13,14 +13,16 @@ func reviewExpandKey(path string, rev uint64, hunkIdx int) string {
 }
 
 func (a *App) scrollReview(up bool) {
-	if a.screen == nil {
-		return
-	}
-	_, height := a.screen.Size()
-	// The full review view reserves five rows for the app and three for headers.
-	visible := max(1, height-8)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	visible := a.reviewBodyH
+	if visible <= 0 && a.screen != nil {
+		_, height := a.screen.Size()
+		visible = max(1, height-8)
+	}
+	if visible <= 0 {
+		visible = 1
+	}
 	fi, hi := a.view.SelectedReviewIdx, a.view.SelectedHunkIdx
 	if fi < 0 || fi >= len(a.review.Files) {
 		return
@@ -352,6 +354,9 @@ func (a *App) drawReviewInRect(r Rect) {
 	if diffR.W <= 0 || selFile < 0 || selFile >= len(rev.Files) {
 		return
 	}
+	a.mu.Lock()
+	a.reviewBodyH = max(1, diffR.H-2)
+	a.mu.Unlock()
 	f := rev.Files[selFile]
 	dy := diffR.Y
 	drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%s (rev:%d hunks:%d)", f.RelPath, f.Revision, len(f.Hunks)), tcell.StyleDefault.Bold(true))

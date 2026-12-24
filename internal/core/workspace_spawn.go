@@ -536,7 +536,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					return
 				}
 				timer := time.AfterFunc(150*time.Millisecond, m.emitChange)
-				sess, err := m.backend.StartTerminalWithOptions(ctx, opts)
+				sess, err := m.startTerminalWithOptions(ctx, opts)
 				timer.Stop()
 				m.mu.Lock()
 				if !live() {
@@ -575,7 +575,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			return tab
 		}
 		var startedSess *terminal.Session
-		if sess, err := m.backend.StartTerminalWithOptions(context.Background(), opts); err == nil {
+		if sess, err := m.startTerminalWithOptions(context.Background(), opts); err == nil {
 			m.startBackgroundDrain()
 			tab.VTMu.Lock()
 			tab.Session = sess
@@ -599,4 +599,14 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 	p.Terms = append(p.Terms, tab)
 	p.ActiveTab = len(p.Terms) - 1
 	return tab
+}
+
+func (m *WorkspaceManager) startTerminalWithOptions(ctx context.Context, opts terminal.StartOptions) (*terminal.Session, error) {
+	if m.termStarter != nil {
+		return m.termStarter.StartTerminalWithOptions(ctx, opts)
+	}
+	if ts, ok := m.backend.(TerminalStarter); ok {
+		return ts.StartTerminalWithOptions(ctx, opts)
+	}
+	return terminal.StartWithOptions(opts)
 }

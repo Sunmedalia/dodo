@@ -779,7 +779,7 @@ func (a *App) anyWindowFocused() bool {
 func (a *App) syncTerminalFocus() {
 	var desiredTab *core.TerminalTab
 	var desiredSess *terminal.Session
-	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.mgr != nil {
+	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.workspaceQueryPort() != nil {
 		if p := a.workspaceQueryPort().ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
 			if tab := p.ActiveTerminal(); tab != nil {
 				tab.VTMu.Lock()

@@ -30,6 +30,9 @@ func NewLocalAppClient(m *WorkspaceManager) appport.WorkbenchClient {
 		Events:      ad,
 		Diagnostics: ad,
 		Restore:     ad,
+		Inbox:       ad,
+		Groups:      ad,
+		Scripts:     ad,
 	}
 }
 
@@ -58,6 +61,8 @@ func mapControlErr(err error) error {
 			return appport.WrapError(appport.CodeBusy, ce.Message, err)
 		case daemon.CodeControlTimeout:
 			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
+		case daemon.CodeControlCancelled:
+			return appport.WrapError(appport.CodeCancelled, ce.Message, err)
 		case daemon.CodeControlUnsupported:
 			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
 		case daemon.CodeControlInternal:
@@ -469,16 +474,23 @@ func daemonPermToAppPort(p daemon.MuxPermissionInfo) appport.PermissionItem {
 }
 
 func daemonEventToAppPort(ev daemon.MuxEvent) appport.EventEnvelope {
+	var exitCode *int
+	if ev.ExitCode != nil {
+		v := *ev.ExitCode
+		exitCode = &v
+	}
 	return appport.EventEnvelope{
 		DaemonID:       ev.DaemonID,
 		Seq:            ev.Seq,
 		Type:           ev.Type,
 		TimestampMs:    ev.TimestampMs,
 		WorkspaceID:    ev.WorkspaceID,
+		WorkspaceRef:   ev.WorkspaceRef,
 		TabID:          ev.TabID,
 		PaneID:         ev.PaneID,
 		PaneRef:        ev.PaneRef,
 		PaneUID:        ev.PaneUID,
+		ExitCode:       exitCode,
 		Detail:         ev.Detail,
 		Text:           ev.Text,
 		ResyncRequired: ev.ResyncRequired,

@@ -82,7 +82,7 @@ var inboxFilterKinds = []struct {
 // (or focuses an existing Inbox pane in the current workspace), remembering
 // the previous tab so Esc returns cleanly.
 func (a *App) openInboxPane() {
-	if a.mgr == nil {
+	if a.navPort() == nil {
 		return
 	}
 	wsID, tabID := a.viewScope()
@@ -100,7 +100,7 @@ func (a *App) openInboxPane() {
 }
 
 func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
-	if p == nil || a.mgr == nil {
+	if p == nil || a.layoutPort() == nil {
 		return
 	}
 	vs := a.currentView()
@@ -123,7 +123,7 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 }
 
 func (a *App) inboxAllNewestFirst() []inbox.Message {
-	if a.mgr == nil {
+	if a.inboxPort() == nil {
 		return nil
 	}
 	raw := a.inboxPort().List(inbox.Filter{Limit: inbox.DefaultMaxMessages})
@@ -250,7 +250,7 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 	if v == nil {
 		return
 	}
-	if !msg.IsReadBy("human") && a.mgr != nil {
+	if !msg.IsReadBy("human") && a.inboxPort() != nil {
 		a.inboxPort().Ack("human", 0, []uint64{msg.ID})
 	}
 	v.detailID = msg.ID
@@ -258,7 +258,7 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 }
 
 func (a *App) inboxPaneLabel(msg inbox.Message) string {
-	if msg.PaneID > 0 && a.mgr != nil {
+	if msg.PaneID > 0 && a.workspaceQueryPort() != nil {
 		if ref := a.workspaceQueryPort().PaneRefByID(msg.PaneID); ref != "" {
 			return ref
 		}
@@ -276,7 +276,7 @@ func (a *App) inboxPaneLabel(msg inbox.Message) string {
 }
 
 func (a *App) jumpToInboxPane(msg inbox.Message) {
-	if a.mgr == nil {
+	if a.inboxPort() == nil || a.layoutPort() == nil {
 		return
 	}
 	if !msg.IsReadBy("human") {
@@ -324,7 +324,7 @@ func (a *App) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID
 }
 
 func (a *App) toggleInboxMessageRead(msg inbox.Message) {
-	if a.mgr == nil || msg.ID == 0 {
+	if a.inboxPort() == nil || msg.ID == 0 {
 		return
 	}
 	if msg.IsReadBy("human") {
@@ -337,7 +337,7 @@ func (a *App) toggleInboxMessageRead(msg inbox.Message) {
 }
 
 func (a *App) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
-	if a.mgr == nil || msg.ID == 0 {
+	if a.inboxPort() == nil || msg.ID == 0 {
 		return
 	}
 	if a.inboxPort().Delete([]uint64{msg.ID}) > 0 {
@@ -353,7 +353,7 @@ func (a *App) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
 }
 
 func (a *App) confirmClearInbox() {
-	if a.mgr == nil {
+	if a.inboxPort() == nil {
 		return
 	}
 	a.openConfirmModal(

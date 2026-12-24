@@ -191,14 +191,21 @@ func (f fallbackImporter) Import(path string) (*types.Package, error) {
 }
 
 // AnalyzePackage runs type-aware architecture rules on an already parsed and
-// type-checked Go package.
+// type-checked Go package using default production ratchet ceilings.
 func AnalyzePackage(fset *token.FileSet, root, pkgPath string, files []*ast.File, info *types.Info) []Violation {
+	return AnalyzePackageWithRatchet(fset, root, pkgPath, files, info, tuiDirectCoreRatchetCeilings)
+}
+
+// AnalyzePackageWithRatchet runs type-aware architecture rules with caller-supplied
+// TUI core-coupling ratchet ceilings (used by unit tests to verify enforcement).
+func AnalyzePackageWithRatchet(fset *token.FileSet, root, pkgPath string, files []*ast.File, info *types.Info, ceilings map[string]int) []Violation {
 	var out []Violation
 	switch pkgPath {
 	case "dodo/internal/tui":
 		for _, file := range files {
 			out = append(out, analyzeTUIFile(fset, root, file, info)...)
 		}
+		out = append(out, checkTUIRatchet(fset, root, files, info, ceilings)...)
 	case "dodo/internal/cli":
 		for _, file := range files {
 			out = append(out, analyzeCLIFile(fset, root, file, info)...)
@@ -227,8 +234,11 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	filePath := relFile(root, fset.Position(file.Package).Filename)
 	allowGiantPorts := isTUIGiantPortCompatFile(filePath)
 	allowDirectManager := isTUIManagerCompatFile(filePath)
+	allowMgrField := tuiMgrFieldCompatFiles[filePath]
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
+		case *ast.AssignStmt:
+			out = append(out, checkTUILayoutMutation(fset, root, node, info)...)
 		case *ast.SelectorExpr:
 			if sel, ok := info.Selections[node]; ok {
 				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {
@@ -242,7 +252,16 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 						declPkg := decl.Obj().Pkg().Path()
 						declName := decl.Obj().Name()
 						fieldName := sel.Obj().Name()
-						if !allowGiantPorts && declPkg == "dodo/internal/tui" && declName == "App" && (fieldName == "groups" || fieldName == "git") {
+						if !allowMgrField && declPkg == "dodo/internal/tui" && declName == "App" && fieldName == "mgr" {
+							pos := fset.Position(node.Sel.Pos())
+							out = append(out, Violation{
+								Rule:        "tui-no-direct-manager-field",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/tui.App).mgr",
+								Recommended: "check or call the corresponding narrow port accessor (e.g. a.workspaceQueryPort(), a.inboxPort(), a.layoutPort())",
+							})
+						} else if !allowGiantPorts && declPkg == "dodo/internal/tui" && declName == "App" && (fieldName == "groups" || fieldName == "git") {
 							pos := fset.Position(node.Sel.Pos())
 							rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
 							if fieldName == "git" {

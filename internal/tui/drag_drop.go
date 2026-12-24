@@ -136,15 +136,9 @@ func simulateDropPreviewRect(layout *core.LayoutNode, canvas core.Rect, srcPaneI
 	}
 	sim := layout.Clone()
 	if kind == dropSwap {
-		if srcPaneID <= 0 || targetPaneID <= 0 || srcPaneID == targetPaneID {
+		if !sim.SwapLeaves(srcPaneID, targetPaneID) {
 			return core.Rect{}, false
 		}
-		leafA := sim.FindLeaf(srcPaneID)
-		leafB := sim.FindLeaf(targetPaneID)
-		if leafA == nil || leafB == nil {
-			return core.Rect{}, false
-		}
-		leafA.PaneID, leafB.PaneID = leafB.PaneID, leafA.PaneID
 		rects, _ := sim.Layout(canvas, 0)
 		r, ok := rects[srcPaneID]
 		return r, ok
@@ -403,7 +397,7 @@ func (a *App) executePaneDrop(vs core.ViewSnapshot, dp *paneDragState, drop pane
 func (a *App) cancelTabDrag() {
 	dt := a.dragTab
 	a.dragTab = nil
-	if dt != nil && dt.reordered && a.mgr != nil {
+	if dt != nil && dt.reordered && a.wsOpsPort() != nil {
 		a.wsOpsPort().MoveWorkspaceTab(dt.wsID, dt.tabID, dt.origIndex)
 	}
 }
@@ -546,7 +540,7 @@ func dropActionBadge(kind paneDropKind, ascii bool) string {
 }
 
 func (a *App) currentWorkspaceTabCount() int {
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return 0
 	}
 	_, tabs := a.currentWorkspaceTabs()

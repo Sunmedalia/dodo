@@ -145,6 +145,20 @@ func (n *LayoutNode) FindLeaf(paneID int) *LayoutNode {
 	return n.Right.FindLeaf(paneID)
 }
 
+// SwapLeaves swaps the pane IDs of two leaves in this layout tree.
+func (n *LayoutNode) SwapLeaves(paneA, paneB int) bool {
+	if n == nil || paneA <= 0 || paneB <= 0 || paneA == paneB {
+		return false
+	}
+	leafA := n.FindLeaf(paneA)
+	leafB := n.FindLeaf(paneB)
+	if leafA == nil || leafB == nil {
+		return false
+	}
+	leafA.PaneID, leafB.PaneID = leafB.PaneID, leafA.PaneID
+	return true
+}
+
 func clampRatio(r float64) float64 {
 	if r < 0.15 {
 		return 0.15

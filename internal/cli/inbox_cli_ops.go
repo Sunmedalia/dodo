@@ -243,17 +243,18 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 				return 1, fmt.Errorf("inbox message %s not found", pos[0])
 			}
 		}
-		resp = daemon.MuxInboxResponse{OK: true, Path: path, Message: &msg}
+		dto := inboxMsgToDTO(msg)
+		resp = daemon.MuxInboxResponse{OK: true, Path: path, Message: &dto}
 	}
 	if g.JSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
 		return 0, enc.Encode(resp)
 	}
-	m := resp.Message
-	if m == nil {
+	if resp.Message == nil {
 		return 1, fmt.Errorf("inbox message %s not found", pos[0])
 	}
+	m := dtoToInboxMsg(*resp.Message)
 	m.Sanitize()
 	fmt.Fprintf(env.Stdout, "%s  %s  [%s -> %s] (%s)\n", m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.From, m.To, m.Kind)
 	if rd := m.ReplyDisplayID(); rd != "" {

@@ -617,7 +617,7 @@ func New(opts AppOptions) *App {
 			bgCancel:     bgCancel,
 		},
 	}
-	if a.daemon != nil && a.mgr != nil {
+	if a.daemon != nil && a.workspaceQueryPort() != nil {
 		root := a.workspaceQueryPort().Root()
 		a.projects.names = map[string]string{root: workspace.ProjectName(root)}
 	}

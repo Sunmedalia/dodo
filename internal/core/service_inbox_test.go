@@ -550,13 +550,24 @@ func TestInboxToolParityStandaloneVsWorkbench(t *testing.T) {
 		})
 	}
 
-	// Standalone tools.ExecuteInboxRequestWithAliases
+	// Standalone inbox.ExecuteToolRequestWithAliases
 	stStandalone, err := inbox.Open("", inbox.DefaultMaxMessages)
 	if err != nil {
 		t.Fatal(err)
 	}
+	toInboxToolReq := func(req tools.InboxRequest) inbox.ToolRequest {
+		return inbox.ToolRequest{
+			Action: req.Action, To: req.To, UnreadOnly: req.UnreadOnly,
+			IncludeBroadcasts: req.IncludeBroadcasts, IncludeSuperseded: req.IncludeSuperseded,
+			AllWorkspaces: req.AllWorkspaces, SinceID: req.SinceID, SinceRef: req.SinceRef,
+			MessageID: req.MessageID, MessageRef: req.MessageRef, ReplyTo: req.ReplyTo,
+			ReplyToRef: req.ReplyToRef, Supersedes: req.Supersedes, SupersedesRef: req.SupersedesRef,
+			Limit: req.Limit, Kind: req.Kind, Title: req.Title, Message: req.Message,
+			IDs: req.IDs, IDRefs: req.IDRefs, UpToID: req.UpToID, UpToRef: req.UpToRef,
+		}
+	}
 	runDriver(t, "StandaloneTool", func(wsID int, agent string, req tools.InboxRequest) (string, error) {
-		return tools.ExecuteInboxRequestWithAliases(stStandalone, agent, nil, wsID, "", 0, req)
+		return inbox.ExecuteToolRequestWithAliases(stStandalone, agent, nil, wsID, "", 0, toInboxToolReq(req))
 	}, func(m inbox.Message) inbox.Message {
 		saved, err := stStandalone.Post(m)
 		if err != nil {
@@ -566,12 +577,12 @@ func TestInboxToolParityStandaloneVsWorkbench(t *testing.T) {
 	})
 
 	// Standalone explicitly explains missing scheduler / pane capabilities.
-	if _, err := tools.ExecuteInboxRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, tools.InboxRequest{
+	if _, err := inbox.ExecuteToolRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, inbox.ToolRequest{
 		Action: "send", To: "task:t1", Message: "ping",
 	}); err == nil || !strings.Contains(err.Error(), "standalone Inbox tool cannot schedule") {
 		t.Fatalf("expected standalone orchestration capability error, got %v", err)
 	}
-	if _, err := tools.ExecuteInboxRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, tools.InboxRequest{
+	if _, err := inbox.ExecuteToolRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, inbox.ToolRequest{
 		Action: "send", To: "pn_abc12345", Message: "ping",
 	}); err == nil || !strings.Contains(err.Error(), "standalone Inbox tool cannot resolve pane") {
 		t.Fatalf("expected standalone pane capability error, got %v", err)

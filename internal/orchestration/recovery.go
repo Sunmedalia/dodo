@@ -42,7 +42,7 @@ func ClassifyRecovery(runID string, t *Task, d *Dispatch, alive bool) RecoveryDe
 		TaskID:      t.ID,
 		FromStatus:  t.Status,
 		ToStatus:    t.Status,
-		HasOpenGate: t.openGate() != nil,
+		HasOpenGate: t.OpenGate() != nil,
 	}
 	if d != nil {
 		dec.DispatchID = d.ID
@@ -215,7 +215,7 @@ func (s *Store) writeVerification(runID, taskID, dispatchID string, observed *Ve
 		}
 		r.Verification = &cp
 	} else {
-		t := r.task(taskID)
+		t := r.Task(taskID)
 		if t == nil || t.Current() == nil {
 			return errors.New("unknown task or dispatch for verification")
 		}

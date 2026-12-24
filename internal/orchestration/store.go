@@ -362,7 +362,7 @@ func (s *Store) Recover() error {
 			}
 		}
 		if dirty {
-			r.schedule("")
+			r.Schedule("")
 			if err = save(tx, r, "recovery", "unconfirmed workers marked unknown"); err != nil {
 				return err
 			}
@@ -500,13 +500,13 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 			r = &Run{ID: ID("run"), Title: q.Title, Coordinator: q.Coordinator, Limit: q.Limit}
 		}
 		if q.Op == "workflow.run" {
-			if err = q.Workflow.apply(r); err != nil {
+			if err = q.Workflow.Apply(r); err != nil {
 				return out, err
 			}
 		} else if q.Op != "run.create" {
 			if q.Op == "worker.start" && r != nil && q.ID != "" && strings.TrimSpace(q.Spec) == "" {
-				if existing := r.task(q.ID); existing != nil {
-					if existing.openGate() != nil {
+				if existing := r.Task(q.ID); existing != nil {
+					if existing.OpenGate() != nil {
 						return out, errors.New("resolve gate before starting worker")
 					}
 					if existing.Status == "running" || existing.Status == "dispatching" {
@@ -530,7 +530,7 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 				}
 			}
 			if t == nil {
-				t, err = r.add(q)
+				t, err = r.AddTask(q)
 				if err != nil {
 					return out, err
 				}
@@ -539,14 +539,14 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 		if r.Title == "" && t != nil {
 			r.Title = t.Title
 		}
-		if err = r.validate(); err != nil {
+		if err = r.Validate(); err != nil {
 			return out, err
 		}
 	case "task.retry":
 		if t == nil || !(t.Status == "failed" || t.Status == "cancelled" || t.Status == "unknown") {
 			return out, errors.New("retry requires failed, cancelled or verified unknown task")
 		}
-		if t.openGate() != nil {
+		if t.OpenGate() != nil {
 			return out, errors.New("resolve gate before retry")
 		}
 		if q.Agent != "" {
@@ -585,7 +585,7 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 	default:
 		return out, fmt.Errorf("unsupported operation %q", q.Op)
 	}
-	r.schedule(q.RequestID)
+	r.Schedule(q.RequestID)
 	out.RunID = r.ID
 	if gate != nil {
 		out.Gates = []*Gate{gate}
@@ -648,56 +648,6 @@ func finish(tx *sql.Tx, r *Run, t *Task, d *Dispatch, res Result) error {
 	return notify(tx, r, r.Coordinator, fmt.Sprintf("%s %s: %.500s", t.ID, res.Status, res.Summary), delay)
 }
 
-// SupportsWorkerAgent reports whether a worker can be launched with this agent.
-func SupportsWorkerAgent(s string) bool {
-	return s == "codex" || s == "claude" || s == "dodo" || s == "gemini"
-}
-func (r *Run) add(q Request) (*Task, error) {
-	if q.ID == "" {
-		q.ID = ID("task")
-	}
-	if q.Agent == "" {
-		q.Agent = "dodo"
-	}
-	if q.Spec == "" {
-		q.Spec = q.Title
-	}
-	if q.Title == "" {
-		q.Title = fmt.Sprintf("%.80s", q.Spec)
-	}
-	if q.Worktree == "" {
-		q.Worktree = "new"
-	}
-	if q.Worktree == "existing:" {
-		return nil, errors.New("existing worktree requires a workspace")
-	}
-	if q.Spec == "" || !SupportsWorkerAgent(q.Agent) || r.task(q.ID) != nil || q.Retries < 0 || q.Retries > 10 {
-		return nil, errors.New("missing task, invalid agent/retries or duplicate task ID")
-	}
-	if q.Worktree != "new" && q.Worktree != "new-child" && q.Worktree != "current" && !strings.HasPrefix(q.Worktree, "existing:") {
-		return nil, errors.New("invalid worktree mode")
-	}
-	t := &Task{
-		ID:                          q.ID,
-		Title:                       q.Title,
-		Spec:                        q.Spec,
-		Agent:                       q.Agent,
-		Depends:                     q.Depends,
-		Name:                        q.Name,
-		Worktree:                    q.Worktree,
-		Retries:                     q.Retries,
-		Status:                      "pending",
-		SourceGroupID:               q.SourceGroupID,
-		SourceGroupRootCode:         q.SourceGroupRootCode,
-		SourceGroupRoundSeq:         q.SourceGroupRoundSeq,
-		SourceGroupCoordinatorID:    q.SourceGroupCoordinatorID,
-		SourceGroupCoordinatorAlias: q.SourceGroupCoordinatorAlias,
-		SourceGroupBatchID:          q.SourceGroupBatchID,
-	}
-	r.Tasks = append(r.Tasks, t)
-	return t, nil
-}
-
 func (s *Store) RecordIntegration(id, root, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -749,7 +699,7 @@ func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Reque
 		} else if q.Status != "succeeded" && q.Status != "failed" {
 			return nil, errors.New("expected succeeded or failed")
 		}
-		if t.openGate() != nil && q.Status == "succeeded" {
+		if t.OpenGate() != nil && q.Status == "succeeded" {
 			return nil, errors.New("resolve gate first")
 		}
 		changedPaths := q.ChangedPaths
@@ -769,7 +719,7 @@ func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Reque
 			SelfReported: q.Op == "worker.done",
 		})
 	case "task.ask":
-		if q.Question == "" || d.Status == "blocked" || t.openGate() != nil {
+		if q.Question == "" || d.Status == "blocked" || t.OpenGate() != nil {
 			return nil, errors.New("question required or already blocked")
 		}
 		gate = &Gate{ID: ID("gate"), Question: q.Question, Options: q.Options}
@@ -777,7 +727,7 @@ func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Reque
 		t.Status, d.Status, t.Reason = "blocked", "blocked", gate.ID
 		err = notify(tx, r, r.Coordinator, gate.ID+" "+q.Question, 0)
 	case "gate.resolve":
-		if q.Choice == "" || t.openGate() != gate {
+		if q.Choice == "" || t.OpenGate() != gate {
 			return nil, errors.New("invalid gate or choice")
 		}
 		if len(gate.Options) > 0 {

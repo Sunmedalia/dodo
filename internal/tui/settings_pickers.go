@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -545,7 +545,7 @@ func (a *App) collectAPIKeyChoices() []apiKeyChoiceInfo {
 
 // --- Saved Sessions choices (shared by configPageSessions & openSessionsModal) ---
 
-func (a *App) buildSessionChoices(ag *core.AgentController, sessions []harness.SessionSummary) []pickerChoice {
+func (a *App) buildSessionChoices(ag *core.AgentController, sessions []contract.SessionSummary) []pickerChoice {
 	choices := make([]pickerChoice, 0, len(sessions))
 	for _, s := range sessions {
 		sid := s.SessionID

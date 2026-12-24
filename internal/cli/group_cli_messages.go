@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"dodo/internal/daemon"
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 	"encoding/json"
 	"errors"
 	"flag"

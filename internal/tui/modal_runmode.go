@@ -6,13 +6,13 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 	"dodo/internal/core"
 )
 
 func formatRunModeBadge(snap core.AgentSnapshot) (text string, isGoal bool, active bool) {
-	if g := snap.Goal; g != nil && (g.Status == harness.GoalRunning || g.Status == harness.GoalPaused || g.Status == harness.GoalBlocked) {
+	if g := snap.Goal; g != nil && (g.Status == contract.GoalRunning || g.Status == contract.GoalPaused || g.Status == contract.GoalBlocked) {
 		verified := 0
 		for _, c := range g.Criteria {
 			if c.Status == "verified" {
@@ -24,12 +24,12 @@ func formatRunModeBadge(snap core.AgentSnapshot) (text string, isGoal bool, acti
 		} else {
 			text = fmt.Sprintf("GOAL %d/%d", g.Iteration, g.Config.MaxIterations)
 		}
-		if g.Status == harness.GoalPaused {
+		if g.Status == contract.GoalPaused {
 			text += " paused"
-		} else if g.Status == harness.GoalBlocked {
+		} else if g.Status == contract.GoalBlocked {
 			text += " blocked"
 		}
-		return text, true, g.Status == harness.GoalRunning
+		return text, true, g.Status == contract.GoalRunning
 	}
 	if l := snap.Loop; l != nil && l.IsActive() {
 		lbl := fmt.Sprintf("LOOP #%d", l.Iteration)
@@ -37,13 +37,13 @@ func formatRunModeBadge(snap core.AgentSnapshot) (text string, isGoal bool, acti
 			lbl = fmt.Sprintf("LOOP %d/%d", l.Iteration, l.Config.MaxIterations)
 		}
 		switch l.Status {
-		case harness.LoopWaiting:
+		case contract.LoopWaiting:
 			rem := max(time.Duration(0), time.Until(l.NextRunAt)).Round(time.Second)
 			lbl += fmt.Sprintf(" · %02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60)
-		case harness.LoopPaused:
+		case contract.LoopPaused:
 			lbl += " paused"
 		}
-		return lbl, false, l.Status == harness.LoopRunning
+		return lbl, false, l.Status == contract.LoopRunning
 	}
 	return "", false, false
 }
@@ -58,7 +58,7 @@ func (a *App) handleAgentGoalCmd(ag *core.AgentController, arg string) bool {
 		}
 		return true
 	}
-	cmd, err := harness.ParseGoalCommand(arg, a.cfg.NativeAgent.EffectiveGoalMaxIterations())
+	cmd, err := contract.ParseGoalCommand(arg, a.cfg.NativeAgent.EffectiveGoalMaxIterations())
 	if err != nil {
 		a.Toast(err.Error())
 		return false
@@ -108,7 +108,7 @@ func (a *App) handleAgentLoopCmd(ag *core.AgentController, arg string) bool {
 		}
 		return true
 	}
-	cmd, err := harness.ParseLoopCommand(arg, a.cfg.NativeAgent.EffectiveLoopDefaultMaxIterations())
+	cmd, err := contract.ParseLoopCommand(arg, a.cfg.NativeAgent.EffectiveLoopDefaultMaxIterations())
 	if err != nil {
 		a.Toast(err.Error())
 		return false
@@ -150,7 +150,7 @@ func (a *App) handleAgentLoopCmd(ag *core.AgentController, arg string) bool {
 			a.Toast(err.Error())
 			return false
 		}
-		if cmd.Config.Kind == harness.LoopKindPeriodic {
+		if cmd.Config.Kind == contract.LoopKindPeriodic {
 			a.Toast(fmt.Sprintf("Loop started (every %s)", cmd.Config.Interval))
 		} else {
 			a.Toast(fmt.Sprintf("Loop started (max %d iters)", cmd.Config.MaxIterations))
@@ -178,7 +178,7 @@ func (a *App) openGoalCreateModal(ag *core.AgentController) {
 			if obj == "" {
 				return fmt.Errorf("objective is required")
 			}
-			cfg := harness.GoalConfig{
+			cfg := contract.GoalConfig{
 				Objective:      obj,
 				VerifyCmd:      strings.TrimSpace(values["verify"]),
 				MaxIterations:  defMax,
@@ -306,7 +306,7 @@ func (a *App) openLoopCreateModal(ag *core.AgentController) {
 			if prompt == "" {
 				return fmt.Errorf("prompt is required")
 			}
-			cfg := harness.LoopConfig{
+			cfg := contract.LoopConfig{
 				Prompt:       prompt,
 				UntilCmd:     strings.TrimSpace(values["until"]),
 				UntilMatch:   strings.TrimSpace(values["untilMatch"]),
@@ -352,9 +352,9 @@ func (a *App) openLoopControlModal(ag *core.AgentController) {
 		fmt.Sprintf("Iteration: %d / %s", l.Iteration, maxLbl),
 		fmt.Sprintf("Prompt:    %s", l.Config.Prompt),
 	}
-	if l.Config.Kind == harness.LoopKindPeriodic {
+	if l.Config.Kind == contract.LoopKindPeriodic {
 		lines = append(lines, fmt.Sprintf("Interval:  %s", l.Config.Interval))
-		if !l.NextRunAt.IsZero() && l.Status == harness.LoopWaiting {
+		if !l.NextRunAt.IsZero() && l.Status == contract.LoopWaiting {
 			lines = append(lines, fmt.Sprintf("Next run:  in %s", max(time.Duration(0), time.Until(l.NextRunAt)).Round(time.Second)))
 		}
 	}
@@ -374,7 +374,7 @@ func (a *App) openLoopControlModal(ag *core.AgentController) {
 				a.Toast(err.Error())
 			}
 		}})
-		if l.Status == harness.LoopPaused {
+		if l.Status == contract.LoopPaused {
 			items = append(items, ModalItem{Label: "Resume loop", Action: func() {
 				if err := ag.ResumeLoop(); err != nil {
 					a.Toast(err.Error())

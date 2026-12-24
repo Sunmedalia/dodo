@@ -8,25 +8,28 @@ import (
 	"strings"
 	"sync"
 
+	"dodo/internal/agentport"
 	"dodo/internal/config"
-	"dodo/internal/core"
 	"dodo/internal/terminal"
 )
 
 // KnownExternalCLIs lists the first-class external CLI harnesses supported by
 // Dodo's workbench terminals, groups, and orchestration workers.
-var KnownExternalCLIs = []string{"claude", "codex", "gemini", "opencode", "pi", "agy"}
+var KnownExternalCLIs = []string{
+	"claude", "codex", "gemini", "opencode", "pi", "agy",
+	"cursor", "aider", "copilot", "droid", "goose", "kiro", "omp", "kimi", "cline",
+}
 
-// Backend implements core.AgentBackend and core.ExternalLaunchBackend for a
+// Backend implements agentport.Backend and agentport.ExternalLaunchBackend for a
 // PTY-hosted external CLI agent, reporting honest capabilities via
-// core.ExternalCLIBackendCapabilities.
+// agentport.ExternalCLICapabilities.
 type Backend struct {
 	agentID string
 }
 
 var (
-	_ core.AgentBackend          = (*Backend)(nil)
-	_ core.ExternalLaunchBackend = (*Backend)(nil)
+	_ agentport.Backend               = (*Backend)(nil)
+	_ agentport.ExternalLaunchBackend = (*Backend)(nil)
 )
 
 // New constructs an External CLI backend adapter for agentID.
@@ -35,8 +38,8 @@ func New(agentID string) *Backend {
 }
 
 // DefaultBackends returns the standard map of external CLI adapters keyed by agent ID.
-func DefaultBackends() map[string]core.AgentBackend {
-	out := make(map[string]core.AgentBackend, len(KnownExternalCLIs))
+func DefaultBackends() map[string]agentport.Backend {
+	out := make(map[string]agentport.Backend, len(KnownExternalCLIs))
 	for _, id := range KnownExternalCLIs {
 		out[id] = New(id)
 	}
@@ -45,8 +48,8 @@ func DefaultBackends() map[string]core.AgentBackend {
 
 func (b *Backend) ID() string { return b.agentID }
 
-func (b *Backend) Capabilities() core.AgentBackendCapabilities {
-	return core.ExternalCLIBackendCapabilities(b.agentID)
+func (b *Backend) Capabilities() agentport.Capabilities {
+	return agentport.ExternalCLICapabilities(b.agentID)
 }
 
 func (b *Backend) SessionExists(_, sessionID string) (bool, error) {
@@ -58,9 +61,9 @@ func (b *Backend) SessionExists(_, sessionID string) (bool, error) {
 
 // ResolveLaunch resolves the executable binary and CLI-specific launch arguments
 // for spawning this external CLI inside a workbench PTY pane.
-func (b *Backend) ResolveLaunch(_ context.Context, resolver core.ToolResolverPort, prompt, model, effort string, extraArgs []string) (core.ExternalLaunchSpec, error) {
+func (b *Backend) ResolveLaunch(_ context.Context, resolver agentport.ToolResolverPort, prompt, model, effort string, extraArgs []string) (agentport.ExternalLaunchSpec, error) {
 	if resolver == nil {
-		return core.ExternalLaunchSpec{}, errors.New("tool resolver unavailable")
+		return agentport.ExternalLaunchSpec{}, errors.New("tool resolver unavailable")
 	}
 	candidates := config.HarnessBinaries(b.agentID)
 	if len(candidates) == 0 && b.agentID != "" {
@@ -80,12 +83,12 @@ func (b *Backend) ResolveLaunch(_ context.Context, resolver core.ToolResolverPor
 	}
 	if binPath == "" {
 		if lastErr != nil {
-			return core.ExternalLaunchSpec{}, fmt.Errorf("%s executable missing: %w", b.agentID, lastErr)
+			return agentport.ExternalLaunchSpec{}, fmt.Errorf("%s executable missing: %w", b.agentID, lastErr)
 		}
-		return core.ExternalLaunchSpec{}, fmt.Errorf("%s executable missing", b.agentID)
+		return agentport.ExternalLaunchSpec{}, fmt.Errorf("%s executable missing", b.agentID)
 	}
 	args := BuildLaunchArgs(b.agentID, prompt, model, effort, extraArgs)
-	return core.ExternalLaunchSpec{
+	return agentport.ExternalLaunchSpec{
 		Binary: binPath,
 		Args:   args,
 	}, nil
@@ -103,21 +106,42 @@ func isSafeCLIValue(val string) bool {
 // model/effort values and separating positional prompts starting with '-'.
 func BuildLaunchArgs(agentID, prompt, model, effort string, extraArgs []string) []string {
 	id := strings.ToLower(strings.TrimSpace(agentID))
-	args := append([]string(nil), extraArgs...)
-	if m := strings.TrimSpace(model); isSafeCLIValue(m) {
-		switch id {
-		case "claude", "codex", "gemini", "opencode", "pi":
-			args = append(args, "--model", m)
+	var args []string
+	switch id {
+	case "goose":
+		args = append(args, "session")
+	case "kiro":
+		args = append(args, "chat")
+	}
+	args = append(args, extraArgs...)
+	if id != "droid" && id != "goose" {
+		if m := strings.TrimSpace(model); isSafeCLIValue(m) {
+			switch id {
+			case "claude", "codex", "gemini", "opencode", "pi", "cursor", "aider", "copilot", "kiro", "omp", "kimi", "cline":
+				args = append(args, "--model", m)
+			}
 		}
 	}
-	if eff := strings.TrimSpace(effort); isSafeCLIValue(eff) {
-		switch id {
-		case "codex":
-			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
-		case "pi":
-			args = append(args, "--thinking", eff)
-		case "claude":
-			args = append(args, "--effort", eff)
+	if id != "droid" && id != "goose" {
+		if eff := strings.TrimSpace(effort); isSafeCLIValue(eff) {
+			switch id {
+			case "codex":
+				args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
+			case "copilot":
+				args = append(args, "--reasoning-effort", eff)
+			case "omp":
+				args = append(args, "--thinking="+eff)
+			case "kimi":
+				if eff == "on" {
+					args = append(args, "--thinking")
+				} else {
+					args = append(args, "--no-thinking")
+				}
+			case "pi", "cline":
+				args = append(args, "--thinking", eff)
+			case "claude":
+				args = append(args, "--effort", eff)
+			}
 		}
 	}
 	if p := strings.TrimSpace(prompt); p != "" {
@@ -138,7 +162,7 @@ func BuildLaunchArgs(agentID, prompt, model, effort string, extraArgs []string) 
 // OpenSession creates an external CLI session adapter. When an external CLI
 // runs inside a workbench PTY pane, callers can attach the live PTY session via
 // AttachPTY or open a standalone headless session for capability/prompt routing.
-func (b *Backend) OpenSession(_ context.Context, req core.AgentSessionRequest) (core.AgentSession, error) {
+func (b *Backend) OpenSession(_ context.Context, req agentport.SessionRequest) (agentport.Session, error) {
 	return &ExternalSession{
 		agentID:   b.agentID,
 		sessionID: strings.TrimSpace(req.SessionID),
@@ -147,20 +171,20 @@ func (b *Backend) OpenSession(_ context.Context, req core.AgentSessionRequest) (
 	}, nil
 }
 
-// ExternalSession wraps a PTY-hosted external CLI session behind core.AgentSession,
+// ExternalSession wraps a PTY-hosted external CLI session behind agentport.Session,
 // translating interactive PTY sends, interrupts, and hook telemetry into
-// honest AgentSession operations without claiming unsupported rewind/compact/goal/loop.
+// honest Session operations without claiming unsupported rewind/compact/goal/loop.
 type ExternalSession struct {
 	mu        sync.Mutex
 	agentID   string
 	sessionID string
 	mode      string
 	pty       *terminal.Session
-	onEvent   func(core.AgentBackendEvent)
+	onEvent   func(agentport.Event)
 	closed    bool
 }
 
-var _ core.AgentSession = (*ExternalSession)(nil)
+var _ agentport.Session = (*ExternalSession)(nil)
 
 // AttachPTY binds a live workbench PTY session to this ExternalSession.
 func (s *ExternalSession) AttachPTY(pty *terminal.Session) {
@@ -170,7 +194,7 @@ func (s *ExternalSession) AttachPTY(pty *terminal.Session) {
 }
 
 // HandleHookStatus translates an external CLI lifecycle hook status into a
-// normalized core.AgentBackendEvent for observers.
+// normalized agentport.Event for observers.
 func (s *ExternalSession) HandleHookStatus(state, tool, message string) {
 	s.mu.Lock()
 	cb := s.onEvent
@@ -180,13 +204,13 @@ func (s *ExternalSession) HandleHookStatus(state, tool, message string) {
 	}
 	switch strings.ToLower(strings.TrimSpace(state)) {
 	case "working", "running":
-		cb(core.AgentBackendEvent{Kind: "turn_start", ToolName: tool, Text: message})
+		cb(agentport.Event{Kind: "turn_start", ToolName: tool, Text: message})
 	case "permission":
-		cb(core.AgentBackendEvent{Kind: "system", Text: "External agent awaiting approval: " + message})
+		cb(agentport.Event{Kind: "system", Text: "External agent awaiting approval: " + message})
 	case "done", "idle":
-		cb(core.AgentBackendEvent{Kind: "turn_done", StopReason: "end_turn", Text: message})
+		cb(agentport.Event{Kind: "turn_done", StopReason: "end_turn", Text: message})
 	case "error":
-		cb(core.AgentBackendEvent{Kind: "error", Text: message})
+		cb(agentport.Event{Kind: "error", Text: message})
 	}
 }
 
@@ -205,8 +229,8 @@ func (s *ExternalSession) Mode() string {
 	return s.mode
 }
 
-func (s *ExternalSession) Capabilities() core.AgentBackendCapabilities {
-	return core.ExternalCLIBackendCapabilities(s.agentID)
+func (s *ExternalSession) Capabilities() agentport.Capabilities {
+	return agentport.ExternalCLICapabilities(s.agentID)
 }
 
 func (s *ExternalSession) Send(_ context.Context, prompt string, _ []string) error {
@@ -224,7 +248,7 @@ func (s *ExternalSession) Send(_ context.Context, prompt string, _ []string) err
 	pty.Paste(prompt)
 	pty.SendEnter()
 	if cb != nil {
-		cb(core.AgentBackendEvent{Kind: "turn_start", Text: prompt})
+		cb(agentport.Event{Kind: "turn_start", Text: prompt})
 	}
 	return nil
 }

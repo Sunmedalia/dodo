@@ -38,3 +38,20 @@ func TestTruncateAndUTF8Safety(t *testing.T) {
 		t.Fatalf("FirstNonEmptyTrimmed = %q", got)
 	}
 }
+
+func TestStripANSI(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"plain text", "plain text"},
+		{"\x1b[31mred\x1b[0m ok", "red ok"},
+		{"\x1b]0;window title\x07hello\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\", "hellolink"},
+		{"\x1bP1$r0m\x1b\\after-dcs", "after-dcs"},
+		{"\x9b32m8bit\x9b0m", "8bit"},
+	}
+	for _, tc := range cases {
+		if got := StripANSI(tc.in); got != tc.want {
+			t.Fatalf("StripANSI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

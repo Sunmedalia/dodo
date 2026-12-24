@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
+	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/config"
 )
 
@@ -229,21 +229,21 @@ func TestNativeCLIStreamRetryRespectsOutputMode(t *testing.T) {
 				var resets, done int
 				var discardedID, resetID, completedID string
 				for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
-					var event harness.Event
+					var event agentrt.HarnessEvent
 					if err := json.Unmarshal([]byte(line), &event); err != nil {
 						t.Fatal(err)
 					}
 					switch event.Kind {
-					case harness.EventTextDelta:
+					case agentrt.HarnessEventTextDelta:
 						if event.Text == "partial output" {
 							discardedID = event.MessageID
 						} else if event.Text == "complete output" {
 							completedID = event.MessageID
 						}
-					case harness.EventStepReset:
+					case agentrt.HarnessEventStepReset:
 						resets++
 						resetID = event.MessageID
-					case harness.EventTurnDone:
+					case agentrt.HarnessEventTurnDone:
 						done++
 					}
 				}

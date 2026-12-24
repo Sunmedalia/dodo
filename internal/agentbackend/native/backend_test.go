@@ -10,8 +10,8 @@ import (
 	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	nativebackend "dodo/internal/agentbackend/native"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
 type scriptedProvider struct {
@@ -86,18 +86,18 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 
 	prov := &scriptedProvider{reply: "hello from native backend"}
 	var evMu sync.Mutex
-	var events []core.AgentBackendEvent
-	sess, err := b.OpenSession(context.Background(), core.AgentSessionRequest{
+	var events []agentport.Event
+	sess, err := b.OpenSession(context.Background(), agentport.SessionRequest{
 		WorkspaceRoot: ws,
 		Mode:          "auto",
 		Config:        testConfig(),
-		Host: core.AgentHostAdapters{
+		Host: agentport.HostAdapters{
 			ProviderFactory: func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
 				return prov, nil
 			},
 		},
-		Callbacks: core.AgentSessionCallbacks{
-			OnEvent: func(ev core.AgentBackendEvent) {
+		Callbacks: agentport.Callbacks{
+			OnEvent: func(ev agentport.Event) {
 				evMu.Lock()
 				events = append(events, ev)
 				evMu.Unlock()
@@ -116,7 +116,7 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 	}
 
 	// Verify ListRewindPoints + RewindToPoint.
-	rs, ok := sess.(core.RewindableSession)
+	rs, ok := sess.(agentport.RewindableSession)
 	if !ok {
 		t.Fatal("native session must implement RewindableSession")
 	}
@@ -126,7 +126,7 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 	}
 
 	// Verify QueueableSession while an active turn is running.
-	qs := sess.(core.QueueableSession)
+	qs := sess.(agentport.QueueableSession)
 	prov.mu.Lock()
 	prov.started = make(chan struct{})
 	prov.blockCh = make(chan struct{})
@@ -161,7 +161,7 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 	}
 
 	// Verify Loop start/pause/resume/stop on GoalLoopSession.
-	gls := sess.(core.GoalLoopSession)
+	gls := sess.(agentport.GoalLoopSession)
 	if err := gls.StartLoop(contract.LoopConfig{
 		Prompt:        "ping",
 		Kind:          contract.LoopKindPeriodic,
@@ -200,12 +200,12 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 		t.Fatalf("ListSessions mismatch: %+v err=%v", listed, err)
 	}
 
-	resumed, err := b.OpenSession(context.Background(), core.AgentSessionRequest{
+	resumed, err := b.OpenSession(context.Background(), agentport.SessionRequest{
 		WorkspaceRoot: ws,
 		SessionID:     sid,
 		Mode:          "auto",
 		Config:        testConfig(),
-		Host: core.AgentHostAdapters{
+		Host: agentport.HostAdapters{
 			ProviderFactory: func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
 				return prov, nil
 			},
@@ -218,7 +218,7 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 	if resumed.SessionID() != sid {
 		t.Fatalf("expected resumed session %q, got %q", sid, resumed.SessionID())
 	}
-	ts := resumed.(core.TranscriptSession)
+	ts := resumed.(agentport.TranscriptSession)
 	history := ts.ReplayTranscript()
 	if len(history) == 0 {
 		t.Fatal("expected non-empty replayed history after resume")

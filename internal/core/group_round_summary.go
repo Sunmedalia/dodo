@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/group"
 	"dodo/internal/textutil"
@@ -192,29 +191,8 @@ func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group,
 		return "", false
 	}
 
-	var provCfg config.LLMProviderConfig
-	if cpID != "" {
-		var ok bool
-		provCfg, ok = na.EffectiveProviderConfig(cpID)
-		if !ok || provCfg.Disabled {
-			return "", false
-		}
-		if compModel == "" {
-			compModel = na.DefaultModelForProvider(cpID)
-		}
-	} else {
-		var activeModel string
-		cpID, provCfg, activeModel = config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
-		if compModel == "" {
-			compModel = activeModel
-		}
-	}
-	if cpID == "" || compModel == "" {
-		return "", false
-	}
-	apiKey, _ := config.ResolveProviderAPIKey(cpID, provCfg, cfg.AgentSecrets)
-	prov, err := llm.NewProvider(cpID, config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets), apiKey, "")
-	if err != nil {
+	sumBackend, ok := d.mgr.AgentBackendFor(config.NativeAgentID).(SummaryBackend)
+	if !ok || sumBackend == nil {
 		return "", false
 	}
 
@@ -243,27 +221,18 @@ func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group,
 	callCtx, cancel := context.WithTimeout(ctx, groupRoundSummaryLLMTimeout)
 	defer cancel()
 
-	req := llm.StreamRequest{
-		Model: compModel,
-		SystemSections: []llm.SystemSection{{
-			Text: "Summarize this settled multi-agent round concisely (under 900 bytes) using these sections:\nConclusion:\nKey files:\nOpen items:",
-		}},
-		Messages: []llm.Message{{
-			Role:  llm.RoleUser,
-			Parts: []llm.ContentPart{{Type: "text", Text: truncateRoundSummaryUTF8(prompt.String(), 4096)}},
-		}},
+	rawOut, err := sumBackend.Summarize(callCtx, SummaryRequest{
+		Config:          cfg,
+		ProviderID:      cpID,
+		Model:           compModel,
+		SystemPrompt:    "Summarize this settled multi-agent round concisely (under 900 bytes) using these sections:\nConclusion:\nKey files:\nOpen items:",
+		UserPrompt:      truncateRoundSummaryUTF8(prompt.String(), 4096),
 		MaxOutputTokens: groupRoundSummaryLLMMaxTokens,
-	}
-	var out strings.Builder
-	_, _, err = prov.Stream(callCtx, req, func(ev llm.StreamEvent) {
-		if ev.Kind == llm.EventTextDelta {
-			out.WriteString(ev.Text)
-		}
 	})
 	if err != nil {
 		return "", false
 	}
-	cleaned := truncateRoundSummaryUTF8(out.String(), groupRoundSummaryAutoMaxBytes)
+	cleaned := truncateRoundSummaryUTF8(rawOut, groupRoundSummaryAutoMaxBytes)
 	if cleaned == "" {
 		return "", false
 	}

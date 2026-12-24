@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"dodo/internal/agent/contract"
 )
 
 // GoalCriterion represents one verifiable acceptance criterion tracked during /goal mode.
-type GoalCriterion struct {
-	ID       string `json:"id"`
-	Text     string `json:"text"`
-	Status   string `json:"status"` // "pending" | "in_progress" | "verified" | "blocked"
-	Evidence string `json:"evidence,omitempty"`
-}
+type GoalCriterion = contract.GoalCriterion
 
 // GoalUpdateRequest is passed to ExecContext.OnGoalUpdate by goal_update.
 type GoalUpdateRequest struct {

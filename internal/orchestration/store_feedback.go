@@ -32,7 +32,7 @@ func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
 	case Terminal(t.Status):
 		return fmt.Sprintf("%d:%s", attempt, t.Status), true, true
 	case t.Status == "blocked":
-		if g := t.openGate(); g != nil {
+		if g := t.OpenGate(); g != nil {
 			return fmt.Sprintf("%d:blocked:%s", attempt, g.ID), false, true
 		}
 		if reason := strings.TrimSpace(t.Reason); reason != "" {
@@ -116,7 +116,7 @@ func (s *Store) ClaimGroupFeedback(runID, taskID string) (task *Task, key string
 	if err = json.Unmarshal(raw, &r); err != nil {
 		return nil, "", false, false, err
 	}
-	t := r.task(taskID)
+	t := r.Task(taskID)
 	if t == nil {
 		return nil, "", false, false, nil
 	}
@@ -159,7 +159,7 @@ func (s *Store) ReleaseGroupFeedback(runID, taskID, key string, terminal bool) e
 	if err = json.Unmarshal(raw, &r); err != nil {
 		return err
 	}
-	t := r.task(taskID)
+	t := r.Task(taskID)
 	if t == nil || t.GroupFeedbackStatus != key {
 		return nil
 	}

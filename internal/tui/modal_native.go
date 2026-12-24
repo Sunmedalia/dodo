@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 	"dodo/internal/core"
 )
@@ -443,7 +443,7 @@ func (a *App) openSessionSearchModal() {
 			}
 			a.openModal(resultsModal)
 			a.spawnBG(func(bgCtx context.Context) {
-				hits, err := ag.SearchSessions(harness.SessionSearchOptions{
+				hits, err := ag.SearchSessions(contract.SessionSearchOptions{
 					Query: query,
 					Limit: 40,
 				})

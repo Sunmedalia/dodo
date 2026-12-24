@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/tui/composer"
+	"dodo/internal/tui/md"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -25,25 +27,36 @@ type App struct {
 	client appport.WorkbenchClient
 	screen tcell.Screen
 
-	mu            sync.RWMutex
-	listSeq       uint64
-	focusSeq      uint64
-	view          LocalViewState
-	paneStates    map[string]*PaneViewState
-	workspace     appport.WorkspaceSnapshot
-	agent         appport.AgentTranscriptSnapshot
-	agents        map[string]appport.AgentTranscriptSnapshot
-	reviewScroll  int
-	review        appport.ReviewSnapshot
-	expandedHunks map[string]expandedHunkContext
-	runs          []appport.RunSummary
-	terminal      appport.TerminalCapture
-	terminals     map[string]appport.TerminalCapture
-	diagnostics   *appport.DiagnosticsSummary
-	restoreStatus *appport.RestoreStatus
-	lastPaneRects []PaneRect
-	lastErr       string
-	prompt        promptBinding
+	mu              sync.RWMutex
+	listSeq         uint64
+	focusSeq        uint64
+	view            LocalViewState
+	draftInput      composer.TextInput
+	mdRenderer      *md.Renderer
+	paneStates      map[string]*PaneViewState
+	workspace       appport.WorkspaceSnapshot
+	agent           appport.AgentTranscriptSnapshot
+	agents          map[string]appport.AgentTranscriptSnapshot
+	agentLineCount  int
+	reviewScroll    int
+	reviewBodyH     int
+	review          appport.ReviewSnapshot
+	expandedHunks   map[string]expandedHunkContext
+	runs            []appport.RunSummary
+	taskScroll      int
+	inbox           appport.InboxListResult
+	groups          []appport.GroupSummary
+	groupDetail     appport.GroupDetailResult
+	terminal        appport.TerminalCapture
+	terminals       map[string]appport.TerminalCapture
+	termVTs         map[string]*clientVTBuffer
+	termSyncedSizes map[string][2]int
+	pendingResizeCh chan termResizeReq
+	diagnostics     *appport.DiagnosticsSummary
+	restoreStatus   *appport.RestoreStatus
+	lastPaneRects   []PaneRect
+	lastErr         string
+	prompt          promptBinding
 
 	// Bracketed paste accumulator (accessed strictly on Run's UI goroutine).
 	pasteActive bool
@@ -58,12 +71,15 @@ func New(opts Options) *App {
 		cid = "dodo-tui"
 	}
 	return &App{
-		client:        opts.Client,
-		screen:        opts.Screen,
-		paneStates:    make(map[string]*PaneViewState),
-		agents:        make(map[string]appport.AgentTranscriptSnapshot),
-		expandedHunks: make(map[string]expandedHunkContext),
-		terminals:     make(map[string]appport.TerminalCapture),
+		client:          opts.Client,
+		screen:          opts.Screen,
+		mdRenderer:      newClientMDRenderer(),
+		paneStates:      make(map[string]*PaneViewState),
+		agents:          make(map[string]appport.AgentTranscriptSnapshot),
+		expandedHunks:   make(map[string]expandedHunkContext),
+		terminals:       make(map[string]appport.TerminalCapture),
+		termVTs:         make(map[string]*clientVTBuffer),
+		termSyncedSizes: make(map[string][2]int),
 		view: LocalViewState{
 			ClientID:   cid,
 			ActiveView: ViewAgent,
@@ -81,7 +97,8 @@ func (a *App) ViewState() LocalViewState {
 // SetDraft updates this client's uncommitted prompt draft without touching other clients.
 func (a *App) SetDraft(text string) {
 	a.mu.Lock()
-	a.view.DraftText = text
+	a.draftInput.SetValue(text)
+	a.view.DraftText = a.draftInput.Value()
 	a.saveViewToFocusedPaneStateLocked()
 	a.mu.Unlock()
 }
@@ -522,14 +539,26 @@ func (a *App) Draw() {
 	a.mu.Unlock()
 
 	if h >= 2 {
-		drawClippedText(a.screen, 0, h-2, w, "Draft> "+view.DraftText, tcell.StyleDefault)
+		a.mu.RLock()
+		cursorPos := a.draftInput.Cursor()
+		a.mu.RUnlock()
+		prefix := "Draft> "
+		drawClippedText(a.screen, 0, h-2, w, prefix+view.DraftText, tcell.StyleDefault)
+		cx := len(prefix) + cursorPos
+		if cx >= len(prefix) && cx < w && view.Overlay == OverlayNone && !view.TermFocusMode {
+			ch, st, _ := a.screen.Get(cx, h-2)
+			if ch == "" {
+				ch = " "
+			}
+			a.screen.Put(cx, h-2, ch, st.Reverse(true))
+		}
 	}
 	status := view.StatusNotice
 	if lastErr != "" {
 		status = "Error: " + lastErr
 	}
 	if h >= 1 {
-		drawClippedText(a.screen, 0, h-1, w, "1:Agent 2:Review 3:Tasks 4:Term 5:BSP | Ctrl+P:Cmd | [/]:WS | Alt+hjkl:Nav | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
+		drawClippedText(a.screen, 0, h-1, w, "1:Agent 2:Review 3:Tasks 4:Term 5:BSP 6:Inbox 7:Groups | Ctrl+P:Cmd | [/]:WS | Alt+hjkl:Nav | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
 	}
 
 	a.drawOverlay(w, h)
@@ -550,6 +579,10 @@ func (a *App) drawSingleActiveView(body Rect) {
 		a.drawTasksInRect(body)
 	case ViewTerminal:
 		a.drawTerminalInRect(body, paneUID, true)
+	case ViewInbox:
+		a.drawInboxInRect(body)
+	case ViewGroups:
+		a.drawGroupsInRect(body)
 	default:
 		a.drawAgentInRect(body, paneUID, true)
 	}
@@ -574,6 +607,7 @@ func (a *App) Run(ctx context.Context) error {
 	redrawCh := make(chan struct{}, 4)
 	followEndedCh := make(chan string, 4)
 	a.startAsyncRefreshWorker(runCtx, coalescer, redrawCh)
+	a.startTerminalResizeWorker(runCtx)
 
 	requestRefresh := func(full bool) {
 		coalescer.Request(full)

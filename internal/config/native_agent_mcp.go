@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -507,4 +509,84 @@ func MergeMCPServers(global map[string]MCPServerConfig, workspace ...[]Discovere
 		out = append(out, byID[id])
 	}
 	return out
+}
+
+// DiscoverLocalWorkspaceMCP scans local workspace MCP config files
+// (.dodo/config.jsonc, .dodo/config.json, .mcp.json, .dodo/mcp.json) without
+// requiring internal/workspace or internal/agent/tools.
+func DiscoverLocalWorkspaceMCP(root string) []DiscoveredMCPServer {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return nil
+	}
+	scope := filepath.Clean(root)
+	if abs, err := filepath.Abs(scope); err == nil {
+		scope = filepath.Clean(abs)
+	}
+	if real, err := filepath.EvalSymlinks(scope); err == nil && real != "" {
+		scope = filepath.Clean(real)
+	}
+	readRel := func(rel string) ([]byte, bool) {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		f, err := os.Open(abs)
+		if err != nil {
+			return nil, false
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, 128*1024))
+		if err != nil || len(data) == 0 {
+			return nil, false
+		}
+		return data, true
+	}
+	var batches [][]DiscoveredMCPServer
+	for _, rel := range []string{".dodo/config.jsonc", ".dodo/config.json"} {
+		data, ok := readRel(rel)
+		if !ok {
+			continue
+		}
+		source := "workspace:" + rel
+		parsed, err := ParseProjectConfigMCPServers(data, source)
+		if err != nil {
+			batches = append(batches, []DiscoveredMCPServer{{
+				ID:           rel,
+				Source:       source,
+				BindingScope: scope,
+				Error:        err.Error(),
+			}})
+		} else if len(parsed) > 0 {
+			for i := range parsed {
+				parsed[i].BindingScope = scope
+			}
+			batches = append(batches, parsed)
+		}
+		break
+	}
+	for _, rel := range []string{".mcp.json", ".dodo/mcp.json"} {
+		data, ok := readRel(rel)
+		if !ok {
+			continue
+		}
+		source := "workspace:" + rel
+		parsed, err := ParseMCPConfigFile(data, source)
+		if err != nil {
+			batches = append(batches, []DiscoveredMCPServer{{
+				ID:           rel,
+				Source:       source,
+				BindingScope: scope,
+				Error:        err.Error(),
+			}})
+			continue
+		}
+		if len(parsed) > 0 {
+			for i := range parsed {
+				parsed[i].BindingScope = scope
+			}
+			batches = append(batches, parsed)
+		}
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	return MergeMCPServers(nil, batches...)
 }

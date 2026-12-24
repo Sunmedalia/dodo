@@ -206,15 +206,17 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 					return
 				}
 				if ev.Type == "pane.snapshot" {
-					lines := strings.Split(strings.TrimRight(ev.Text, "\n"), "\n")
 					a.mu.Lock()
-					if a.terminals == nil {
-						a.terminals = make(map[string]appport.TerminalCapture)
-					}
+					vtBuf := a.ensureTerminalVTLocked(paneUID, 0, 0)
 					capSnap := a.terminals[paneUID]
+					vtBuf.Reset(ev.Text, capSnap.Width, capSnap.Height)
+					lines, w, h, cx, cy := vtBuf.Snapshot()
 					capSnap.PaneUID = paneUID
 					capSnap.ANSI = true
-					capSnap.Text = ev.Text
+					capSnap.Width, capSnap.Height = w, h
+					capSnap.CursorX, capSnap.CursorY = cx, cy
+					capSnap.CursorVisible = true
+					capSnap.Text = strings.Join(lines, "\n")
 					capSnap.Lines = lines
 					a.terminals[paneUID] = capSnap
 					if a.view.FocusedPaneUID == paneUID {
@@ -222,19 +224,18 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 					}
 					a.mu.Unlock()
 				} else if ev.Type == "pane.output" && ev.Text != "" {
-					added := strings.Split(strings.TrimRight(ev.Text, "\n"), "\n")
 					a.mu.Lock()
-					if a.terminals == nil {
-						a.terminals = make(map[string]appport.TerminalCapture)
-					}
+					vtBuf := a.ensureTerminalVTLocked(paneUID, 0, 0)
+					vtBuf.Feed(ev.Text)
+					lines, w, h, cx, cy := vtBuf.Snapshot()
 					capSnap := a.terminals[paneUID]
 					capSnap.PaneUID = paneUID
 					capSnap.ANSI = true
-					capSnap.Lines = append(capSnap.Lines, added...)
-					if len(capSnap.Lines) > 500 {
-						capSnap.Lines = capSnap.Lines[len(capSnap.Lines)-500:]
-					}
-					capSnap.Text = strings.Join(capSnap.Lines, "\n")
+					capSnap.Width, capSnap.Height = w, h
+					capSnap.CursorX, capSnap.CursorY = cx, cy
+					capSnap.CursorVisible = true
+					capSnap.Lines = lines
+					capSnap.Text = strings.Join(lines, "\n")
 					a.terminals[paneUID] = capSnap
 					if a.view.FocusedPaneUID == paneUID {
 						a.terminal = capSnap

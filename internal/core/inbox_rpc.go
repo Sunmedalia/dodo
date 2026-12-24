@@ -10,6 +10,51 @@ import (
 	"dodo/internal/inbox"
 )
 
+func inboxMessageToDTO(m inbox.Message) daemon.MuxInboxMessage {
+	return daemon.MuxInboxMessage{
+		ID:               m.ID,
+		Code:             m.Code,
+		Timestamp:        m.Timestamp,
+		WorkspaceID:      m.WorkspaceID,
+		Workspace:        m.Workspace,
+		PaneID:           m.PaneID,
+		PaneRef:          m.PaneRef,
+		PaneTag:          m.PaneTag,
+		ReplyTo:          m.ReplyTo,
+		ReplyToCode:      m.ReplyToCode,
+		Supersedes:       m.Supersedes,
+		SupersedesCode:   m.SupersedesCode,
+		SupersededBy:     m.SupersededBy,
+		SupersededByCode: m.SupersededByCode,
+		From:             m.From,
+		To:               m.To,
+		Kind:             m.Kind,
+		Event:            m.Event,
+		Title:            m.Title,
+		Body:             m.Body,
+		FilePath:         m.FilePath,
+		RecipientName:    m.RecipientName,
+		RecipientRef:     m.RecipientRef,
+		InjectedBy:       m.InjectedBy,
+		InjectCount:      m.InjectCount,
+		Expired:          m.Expired,
+		ExpiredReason:    m.ExpiredReason,
+		RepliedBy:        m.RepliedBy,
+		ReadBy:           m.ReadBy,
+	}
+}
+
+func inboxMessagesToDTO(msgs []inbox.Message) []daemon.MuxInboxMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]daemon.MuxInboxMessage, len(msgs))
+	for i, m := range msgs {
+		out[i] = inboxMessageToDTO(m)
+	}
+	return out
+}
+
 func deliveryRecordToDTO(rec InboxDeliveryRecord) *daemon.MuxInboxDeliveryRecord {
 	return &daemon.MuxInboxDeliveryRecord{
 		MessageID: rec.MessageID,
@@ -86,10 +131,11 @@ func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxRes
 		if rec, found := s.DeliveryStatus(msg.DisplayID()); found {
 			delDTO = deliveryRecordToDTO(rec)
 		}
+		dto := inboxMessageToDTO(msg)
 		return daemon.MuxInboxResponse{
 			OK:       true,
 			Path:     s.Path(),
-			Message:  &msg,
+			Message:  &dto,
 			Delivery: delDTO,
 		}, nil
 
@@ -248,7 +294,7 @@ func (s *InboxService) handleRPCList(req daemon.MuxInboxRequest) (daemon.MuxInbo
 	return daemon.MuxInboxResponse{
 		OK:        true,
 		Path:      s.Path(),
-		Messages:  msgs,
+		Messages:  inboxMessagesToDTO(msgs),
 		Total:     total,
 		Truncated: truncated,
 		Unread:    s.UnreadForFilter(f, reader),
@@ -353,10 +399,11 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 	if rec, found := s.DeliveryStatus(saved.DisplayID()); found {
 		delDTO = deliveryRecordToDTO(rec)
 	}
+	dto := inboxMessageToDTO(saved)
 	return daemon.MuxInboxResponse{
 		OK:       true,
 		Path:     s.Path(),
-		Message:  &saved,
+		Message:  &dto,
 		Affected: 1,
 		Delivery: delDTO,
 		Warning:  warning,

@@ -293,7 +293,8 @@ func (a *App) hasActiveSpinner() bool {
 	if a.hasEdgeAutoScroll() {
 		return true
 	}
-	if a.mgr != nil && (a.workspaceQueryPort().GlobalStats().RunningAgents > 0 || a.groupDispatchPort().HasActiveGroupDispatches()) {
+	if (a.workspaceQueryPort() != nil && a.workspaceQueryPort().GlobalStats().RunningAgents > 0) ||
+		(a.groupDispatchPort() != nil && a.groupDispatchPort().HasActiveGroupDispatches()) {
 		return true
 	}
 	if len(a.groupWaking) > 0 {
@@ -305,8 +306,8 @@ func (a *App) hasActiveSpinner() bool {
 	if a.modal != nil && a.modal.Loading {
 		return true
 	}
-	if a.mgr != nil {
-		for _, ws := range a.workspaceQueryPort().Workspaces() {
+	if wq := a.workspaceQueryPort(); wq != nil {
+		for _, ws := range wq.Workspaces() {
 			if ws != nil && ws.Review != nil && ws.Review.Reloading() {
 				return true
 			}

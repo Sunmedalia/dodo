@@ -8,6 +8,7 @@ import (
 
 	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
 )
 
@@ -177,10 +178,7 @@ func (a *AgentController) finishOpenThinkingLocked(ui config.AgentUIConfig) {
 }
 
 // SlashCommand describes one discoverable slash command for TUI autocomplete.
-type SlashCommand struct {
-	Name        string
-	Description string
-}
+type SlashCommand = agentport.SlashCommand
 
 // AvailableSlashCommands returns Harness commands, discovered skills, and MCP prompts.
 func (a *AgentController) AvailableSlashCommands() []SlashCommand {

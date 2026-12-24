@@ -78,27 +78,22 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.dragClientID = 0
 			return true
 		}
-		prevRatio := a.dragDivider.Ratio
+		var ratio float64
+		hasRatio := false
 		if a.dragAxis == core.SplitHorizontal && a.dragBounds.W > 2 {
-			ratio := float64(x-a.dragBounds.X) / float64(a.dragBounds.W)
-			if ratio < 0.15 {
-				ratio = 0.15
-			}
-			if ratio > 0.85 {
-				ratio = 0.85
-			}
-			a.dragDivider.Ratio = ratio
+			ratio = float64(x-a.dragBounds.X) / float64(a.dragBounds.W)
+			hasRatio = true
 		} else if a.dragAxis == core.SplitVertical && a.dragBounds.H > 2 {
-			ratio := float64(y-a.dragBounds.Y) / float64(a.dragBounds.H)
-			if ratio < 0.15 {
-				ratio = 0.15
-			}
-			if ratio > 0.85 {
-				ratio = 0.85
-			}
-			a.dragDivider.Ratio = ratio
+			ratio = float64(y-a.dragBounds.Y) / float64(a.dragBounds.H)
+			hasRatio = true
 		}
-		return a.dragDivider.Ratio != prevRatio
+		if !hasRatio {
+			return false
+		}
+		if lp := a.layoutPort(); lp != nil {
+			return lp.SetDividerRatio(a.dragDivider, ratio)
+		}
+		return false
 	}
 
 	// Active group right-sidebar resize drag

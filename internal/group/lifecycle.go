@@ -4,49 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	groupproto "dodo/internal/group/proto"
 )
 
-// PresetMemberInfo describes a member template inside a group preset.
-type PresetMemberInfo struct {
-	Agent         string `json:"agent"`
-	Alias         string `json:"alias,omitempty"`
-	Role          string `json:"role,omitempty"`
-	Provider      string `json:"provider,omitempty"`
-	Model         string `json:"model,omitempty"`
-	PrivilegeMode string `json:"privilegeMode,omitempty"`
-	Effort        string `json:"effort,omitempty"`
-	Worktree      string `json:"worktree,omitempty"`
-	Hidden        *bool  `json:"hidden,omitempty"`
-	Admin         bool   `json:"admin,omitempty"`
-}
-
-// PresetInfo describes an available group preset returned by group.presets.
-type PresetInfo struct {
-	ID          string             `json:"id"`
-	Description string             `json:"description,omitempty"`
-	Topic       string             `json:"topic,omitempty"`
-	Policy      *PolicyPatch       `json:"policy,omitempty"`
-	Members     []PresetMemberInfo `json:"members,omitempty"`
-	Source      string             `json:"source,omitempty"`
-}
-
-// PresetMemberResult summarizes the outcome for one preset member during creation.
-type PresetMemberResult struct {
-	Alias   string `json:"alias"`
-	AgentID string `json:"agentId"`
-	Status  string `json:"status"` // "added" | "skipped"
-	PaneRef string `json:"paneRef,omitempty"`
-	Error   string `json:"error,omitempty"`
-}
-
-// PresetCreateResult is returned when creating a group from a preset.
-type PresetCreateResult struct {
-	PresetID string               `json:"presetId"`
-	Group    Group                `json:"group"`
-	Added    []Member             `json:"added,omitempty"`
-	Results  []PresetMemberResult `json:"results,omitempty"`
-	Skipped  []PresetMemberResult `json:"skipped,omitempty"`
-}
+type (
+	PresetMemberInfo   = groupproto.PresetMemberInfo
+	PresetInfo         = groupproto.PresetInfo
+	PresetMemberResult = groupproto.PresetMemberResult
+	PresetCreateResult = groupproto.PresetCreateResult
+)
 
 // UpdateMemberRequest specifies hot-editable fields for an existing group member.
 // Pointer fields allow distinguishing "omitted (leave unchanged)" from "explicitly cleared".

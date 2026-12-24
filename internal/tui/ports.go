@@ -284,6 +284,7 @@ type LayoutCommandPort interface {
 	ToggleZoomIn(wsID, tabID int) bool
 	NavigateIn(wsID, tabID int, dir core.NavDir, canvas core.Rect) bool
 	ResizeActiveIn(wsID, tabID int, dir core.NavDir, delta float64) bool
+	SetDividerRatio(node *core.LayoutNode, ratio float64) bool
 	SplitActiveIn(wsID, tabID int, axis core.SplitAxis, kind core.PaneKind) (*core.Pane, error)
 	ApplyLayoutPresetIn(wsID, tabID int, preset core.LayoutPreset) error
 	BalanceLayoutIn(wsID, tabID int) bool

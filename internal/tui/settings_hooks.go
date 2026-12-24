@@ -928,7 +928,7 @@ func (a *App) formatHookDisplayPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	if a.mgr != nil {
+	if a.workspaceQueryPort() != nil {
 		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
 			prefix := ws.Root
 			if !strings.HasSuffix(prefix, string(os.PathSeparator)) {

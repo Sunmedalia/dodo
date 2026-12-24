@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 )
 
 const (

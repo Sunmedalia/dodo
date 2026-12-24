@@ -6,13 +6,13 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent/harness"
 	agentrt "dodo/internal/agent/runtime"
-	"dodo/internal/core"
+	"dodo/internal/agentport"
 )
 
-func translateRuntimeEvent(rev agentrt.RuntimeEvent) []core.AgentBackendEvent {
+func translateRuntimeEvent(rev agentrt.RuntimeEvent) []agentport.Event {
 	switch rev.Kind {
 	case agentrt.EventTurnStarted:
-		return []core.AgentBackendEvent{{
+		return []agentport.Event{{
 			Kind:   "runtime_turn_start",
 			TurnID: rev.TurnID,
 			Text:   rev.Text,
@@ -20,7 +20,7 @@ func translateRuntimeEvent(rev agentrt.RuntimeEvent) []core.AgentBackendEvent {
 	case agentrt.EventTurnFinished:
 		if rev.TurnResult != nil {
 			tr := rev.TurnResult
-			return []core.AgentBackendEvent{{
+			return []agentport.Event{{
 				Kind:       "runtime_turn_done",
 				TurnID:     rev.TurnID,
 				Status:     string(tr.Status),
@@ -31,18 +31,18 @@ func translateRuntimeEvent(rev agentrt.RuntimeEvent) []core.AgentBackendEvent {
 		}
 	case agentrt.EventGoalUpdated:
 		if rev.GoalState != nil {
-			return []core.AgentBackendEvent{{Kind: "goal_update", Goal: rev.GoalState}}
+			return []agentport.Event{{Kind: "goal_update", Goal: rev.GoalState}}
 		}
 	case agentrt.EventLoopUpdated:
 		if rev.LoopState != nil {
-			return []core.AgentBackendEvent{{Kind: "loop_update", Loop: rev.LoopState}}
+			return []agentport.Event{{Kind: "loop_update", Loop: rev.LoopState}}
 		}
 	case agentrt.EventPermissionRequested:
 		if rev.Permission != nil {
 			p := rev.Permission
-			return []core.AgentBackendEvent{{
+			return []agentport.Event{{
 				Kind: "permission_requested",
-				Permission: &core.PendingPermission{
+				Permission: &agentport.PermissionPrompt{
 					ID:         p.ID,
 					InstanceID: p.InstanceID,
 					AgentName:  "dodo",
@@ -63,10 +63,10 @@ func translateRuntimeEvent(rev agentrt.RuntimeEvent) []core.AgentBackendEvent {
 			if r.Reason == "timeout" {
 				note = fmt.Sprintf("Permission timed out: %s", r.PermissionID)
 			}
-			return []core.AgentBackendEvent{{
+			return []agentport.Event{{
 				Kind: "permission_resolved",
 				Text: note,
-				PermissionResolution: &core.PermissionResolveResult{
+				PermissionResolution: &agentport.PermissionResolveResult{
 					PermissionID:    r.PermissionID,
 					InstanceID:      r.InstanceID,
 					Decision:        string(r.Decision),
@@ -80,15 +80,15 @@ func translateRuntimeEvent(rev agentrt.RuntimeEvent) []core.AgentBackendEvent {
 	case agentrt.EventHarness:
 		if rev.HarnessEvent != nil {
 			if ev, ok := translateHarnessEvent(*rev.HarnessEvent); ok {
-				return []core.AgentBackendEvent{ev}
+				return []agentport.Event{ev}
 			}
 		}
 	}
 	return nil
 }
 
-func translateHarnessEvent(ev harness.Event) (core.AgentBackendEvent, bool) {
-	out := core.AgentBackendEvent{
+func translateHarnessEvent(ev harness.Event) (agentport.Event, bool) {
+	out := agentport.Event{
 		TurnID:                ev.TurnID,
 		MessageID:             ev.MessageID,
 		Text:                  ev.Text,
@@ -179,7 +179,7 @@ func translateHarnessEvent(ev harness.Event) (core.AgentBackendEvent, bool) {
 	case harness.EventCompacted:
 		out.Kind = "compacted"
 	default:
-		return core.AgentBackendEvent{}, false
+		return agentport.Event{}, false
 	}
 	return out, true
 }

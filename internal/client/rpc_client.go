@@ -16,15 +16,19 @@ type Options struct {
 	// Control optionally overrides the underlying daemon.Control transport
 	// (used by CLI DI tests and custom transports).
 	Control func(ctx context.Context, sockPath, action string, req, resp any) error
+	// Subscribe optionally overrides the underlying daemon.SubscribeWithReady
+	// streaming transport (used by CLI DI tests and custom transports).
+	Subscribe func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
 }
 
 // RPCClient implements every purpose-segregated appport interface over the
 // daemon control & event transport without importing internal/core,
 // internal/agent, internal/orchestration, SQLite, or internal/tui.
 type RPCClient struct {
-	endpoint  string
-	clientID  string
-	controlFn func(ctx context.Context, sockPath, action string, req, resp any) error
+	endpoint    string
+	clientID    string
+	controlFn   func(ctx context.Context, sockPath, action string, req, resp any) error
+	subscribeFn func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
 }
 
 // NewRPCClient constructs a remote WorkbenchClient bound to endpoint (Unix
@@ -35,9 +39,10 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		id = "remote-client"
 	}
 	c := &RPCClient{
-		endpoint:  strings.TrimSpace(endpoint),
-		clientID:  id,
-		controlFn: opts.Control,
+		endpoint:    strings.TrimSpace(endpoint),
+		clientID:    id,
+		controlFn:   opts.Control,
+		subscribeFn: opts.Subscribe,
 	}
 	return appport.WorkbenchClient{
 		Queries:     c,
@@ -50,6 +55,9 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		Events:      c,
 		Diagnostics: c,
 		Restore:     c,
+		Inbox:       c,
+		Groups:      c,
+		Scripts:     c,
 	}
 }
 
@@ -78,6 +86,8 @@ func mapRPCErr(err error) error {
 			return appport.WrapError(appport.CodeBusy, ce.Message, err)
 		case daemon.CodeControlTimeout:
 			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
+		case daemon.CodeControlCancelled:
+			return appport.WrapError(appport.CodeCancelled, ce.Message, err)
 		case daemon.CodeControlUnsupported:
 			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
 		case daemon.CodeControlInternal:
@@ -364,7 +374,11 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 	}
 	go func() {
 		defer close(ch)
-		err := daemon.SubscribeWithReady(subCtx, c.endpoint, subReq, func() {
+		subFn := c.subscribeFn
+		if subFn == nil {
+			subFn = daemon.SubscribeWithReady
+		}
+		err := subFn(subCtx, c.endpoint, subReq, func() {
 			if !readySent {
 				readySent = true
 				ready <- nil
@@ -374,16 +388,23 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 			if json.Unmarshal(raw, &ev) != nil {
 				return nil
 			}
+			var exitCode *int
+			if ev.ExitCode != nil {
+				v := *ev.ExitCode
+				exitCode = &v
+			}
 			return pushEv(appport.EventEnvelope{
 				DaemonID:       ev.DaemonID,
 				Seq:            ev.Seq,
 				Type:           ev.Type,
 				TimestampMs:    ev.TimestampMs,
 				WorkspaceID:    ev.WorkspaceID,
+				WorkspaceRef:   ev.WorkspaceRef,
 				TabID:          ev.TabID,
 				PaneID:         ev.PaneID,
 				PaneRef:        ev.PaneRef,
 				PaneUID:        ev.PaneUID,
+				ExitCode:       exitCode,
 				Detail:         ev.Detail,
 				Text:           ev.Text,
 				ResyncRequired: ev.ResyncRequired,

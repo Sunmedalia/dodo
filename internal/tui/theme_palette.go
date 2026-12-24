@@ -311,10 +311,9 @@ func (a *App) paletteToTerminalColors() core.TerminalThemeColors {
 }
 
 func (a *App) syncTerminalThemeColors() {
-	if a.mgr == nil {
-		return
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.SetTerminalThemeColors(a.paletteToTerminalColors())
 	}
-	a.runtimeCfgPort().SetTerminalThemeColors(a.paletteToTerminalColors())
 }
 
 func (a *App) refreshTerminalTheme() {
@@ -347,7 +346,7 @@ func (a *App) hasActiveThemePreviewOwner() bool {
 	if a.modal != nil && a.modal.OnCancel != nil {
 		return true
 	}
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return false
 	}
 	ws := a.workspaceQueryPort().ActiveWorkspace()
@@ -560,8 +559,8 @@ func (a *App) persistThemeBackground(transparent bool) error {
 	a.themePreviewing = false
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
-	if a.mgr != nil {
-		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	return nil
 }
@@ -582,8 +581,8 @@ func (a *App) persistThemeAutoPair(dark, light string) error {
 	a.themePreviewing = false
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
-	if a.mgr != nil {
-		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	return nil
 }

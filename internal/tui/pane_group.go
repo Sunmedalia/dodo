@@ -241,7 +241,7 @@ func (a *App) openGroupPane() {
 }
 
 func (a *App) openGroupPaneWithID(groupID string) {
-	if a.mgr == nil {
+	if a.groupQueryPort() == nil || a.navPort() == nil {
 		return
 	}
 	a.groupList = sidebarGroupList{}
@@ -449,7 +449,7 @@ func (a *App) groupMemberGlyph(status string) (string, tcell.Color) {
 }
 
 func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	if p == nil || a.mgr == nil {
+	if p == nil || a.groupQueryPort() == nil {
 		return
 	}
 	v := a.groupView(p.ID)

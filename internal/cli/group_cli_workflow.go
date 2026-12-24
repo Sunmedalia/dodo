@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 	"errors"
 	"fmt"
 	"io"

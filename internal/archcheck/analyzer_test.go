@@ -45,6 +45,16 @@ func (m *WorkspaceManager) HideGroupSession(paneID int, groupID string) error { 
 func (m *WorkspaceManager) Groups() *GroupService { return nil }
 type GroupService struct{}
 func (g *GroupService) ListGroups() []string { return nil }
+type LayoutNode struct {
+	PaneID int
+	Ratio  float64
+}
+func (n *LayoutNode) SwapLeaves(a, b int) bool { return true }
+type AgentController struct{}
+func (a *AgentController) Snapshot() int { return 0 }
+type TerminalTab struct {
+	VTMu int
+}
 `,
 		"dodo/internal/git": `package git
 func SnapshotWorktreeChanges(root string) (int, error) { return 0, nil }
@@ -552,6 +562,106 @@ func bad(w wrappedApp) {
 	}
 	for _, v := range vs {
 		if v.Rule != "tui-no-composed-giant-port" {
+			t.Fatalf("unexpected rule %+v", v)
+		}
+	}
+}
+
+func TestRuleTUILayoutMutationMgrFieldAndCoreRatchet(t *testing.T) {
+	t.Parallel()
+	si := newStubImporter(t)
+
+	// 1. Direct LayoutNode.Ratio / PaneID assignment is blocked; SwapLeaves is allowed.
+	layoutBad := `package tui
+import "dodo/internal/core"
+func ok(n *core.LayoutNode) { _ = n.SwapLeaves(1, 2) }
+func bad(n *core.LayoutNode) {
+	n.Ratio = 0.4
+	n.PaneID = 9
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/bad_layout.go", layoutBad); len(vs) != 2 {
+		t.Fatalf("expected 2 tui-no-direct-layout-mutation violations, got %v", vs)
+	} else {
+		for _, v := range vs {
+			if v.Rule != "tui-no-direct-layout-mutation" {
+				t.Fatalf("unexpected rule: %+v", v)
+			}
+		}
+	}
+
+	// 2. (*tui.App).mgr direct field read allowed in ports.go, blocked in business_panel.go.
+	portsSrc := `package tui
+import "dodo/internal/core"
+type App struct { mgr *core.WorkspaceManager }
+func (a *App) okPort() bool { return a.mgr != nil }
+`
+	bizSrc := `package tui
+func (a *App) badBiz() bool { return a.mgr != nil }
+`
+	fPorts, err := parser.ParseFile(si.fset, "internal/tui/ports.go", portsSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fBiz, err := parser.ParseFile(si.fset, "internal/tui/business_panel.go", bizSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	cfg := types.Config{Importer: si}
+	if _, err := cfg.Check("dodo/internal/tui", si.fset, []*ast.File{fPorts, fBiz}, info); err != nil {
+		t.Fatal(err)
+	}
+	vs := AnalyzePackage(si.fset, "", "dodo/internal/tui", []*ast.File{fPorts, fBiz}, info)
+	if len(vs) != 1 || vs[0].Rule != "tui-no-direct-manager-field" || vs[0].File != "internal/tui/business_panel.go" {
+		t.Fatalf("expected 1 tui-no-direct-manager-field violation in business_panel.go, got %v", vs)
+	}
+
+	// 3. Core-coupling ratchet passes at exact ceiling and fails when exceeded.
+	ratchetSrc := `package tui
+import "dodo/internal/core"
+func touch(ag *core.AgentController, tab *core.TerminalTab) {
+	_ = ag.Snapshot()
+	_ = ag.Snapshot()
+	_ = tab.VTMu
+}
+`
+	fRatchet, err := parser.ParseFile(si.fset, "internal/tui/ratchet_panel.go", ratchetSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rInfo := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	if _, err := cfg.Check("dodo/internal/tui", si.fset, []*ast.File{fRatchet}, rInfo); err != nil {
+		t.Fatal(err)
+	}
+	okCeilings := map[string]int{
+		"dodo/internal/core.AgentController":  2,
+		"dodo/internal/core.TerminalTab":      1,
+		"dodo/internal/core.TerminalTab.VTMu": 1,
+	}
+	if rvs := AnalyzePackageWithRatchet(si.fset, "", "dodo/internal/tui", []*ast.File{fRatchet}, rInfo, okCeilings); len(rvs) != 0 {
+		t.Fatalf("expected 0 ratchet violations at exact ceiling, got %v", rvs)
+	}
+	tightCeilings := map[string]int{
+		"dodo/internal/core.AgentController":  1,
+		"dodo/internal/core.TerminalTab.VTMu": 0,
+	}
+	rvs := AnalyzePackageWithRatchet(si.fset, "", "dodo/internal/tui", []*ast.File{fRatchet}, rInfo, tightCeilings)
+	if len(rvs) != 2 {
+		t.Fatalf("expected 2 ratchet violations when ceilings exceeded, got %v", rvs)
+	}
+	for _, v := range rvs {
+		if v.Rule != "tui-core-coupling-ratchet" {
 			t.Fatalf("unexpected rule %+v", v)
 		}
 	}
