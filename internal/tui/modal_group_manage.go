@@ -14,7 +14,11 @@ import (
 )
 
 func (a *App) openGroupPolicyModal(groupID string) {
-	gp, err := requireGroupPort(a.groupPort())
+	if a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		return
 	}
@@ -76,7 +80,7 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			if n, err := strconv.Atoi(strings.TrimSpace(values["timeout"])); err == nil && n > 0 {
 				pol.ReplyTimeoutSec = n
 			}
-			if _, err := gp.UpdateGroupPolicy(g.ID, pol); err != nil {
+			if _, err := a.groupMessagingPort().UpdateGroupPolicy(g.ID, pol); err != nil {
 				return err
 			}
 			a.Toast("Saved policy for #" + g.Name)
@@ -125,10 +129,14 @@ func parseGroupGoalSlashArgs(raw string) (coord string, maxWaves int, objective 
 }
 
 func (a *App) openGroupGoalModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
+		return
+	}
+	gp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -176,7 +184,7 @@ func (a *App) openGroupGoalModal(v *groupPaneView) {
 				}
 				maxWaves = n
 			}
-			res, err := gp.StartGroupGoal(group.GroupGoalInput{
+			res, err := a.groupMessagingPort().StartGroupGoal(group.GroupGoalInput{
 				GroupRef:    v.groupID,
 				SenderAlias: a.cfg.EffectiveUserName(),
 				Coordinator: coord,
@@ -243,7 +251,7 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			Detail: m.PaneRef,
 			Action: func() { a.jumpToGroupMember(m) },
 		})
-		if !m.Hidden {
+		if !m.Hidden && a.mgr != nil {
 			items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), groupID) }})
 		}
 	} else {
@@ -265,7 +273,12 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			Label:  toggleAdminLabel,
 			Detail: toggleAdminDetail,
 			Action: func() {
-				updated, err := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+				mp, err := requireGroupMemberPort(a.groupMemberPort())
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				updated, err := mp.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 					Group:  groupID,
 					Member: m.ID,
 					Admin:  &nextAdmin,
@@ -294,12 +307,12 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 }
 
 func (a *App) confirmRemoveGroupMember(groupID, alias string) {
-	gp, err := requireGroupPort(a.groupPort())
+	mp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		return
 	}
 	norm := group.NormalizeAlias(alias)
-	members, _ := gp.ListMembers(groupID)
+	members, _ := mp.ListMembers(groupID)
 	var target *group.Member
 	for i := range members {
 		if group.NormalizeAlias(members[i].Alias) == norm {
@@ -317,7 +330,12 @@ func (a *App) confirmRemoveGroupMember(groupID, alias string) {
 func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
 	remove := func(closePane bool) func() {
 		return func() {
-			if _, err := a.groupPort().RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
+			mp, err := requireGroupMemberPort(a.groupMemberPort())
+			if err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			if _, err := mp.RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
 				a.Toast(err.Error())
 				return
 			}
@@ -359,7 +377,11 @@ func formatGroupTaskSpec(spec string, decisions []group.Message) string {
 	return b.String()
 }
 
-func (a *App) confirmGroupTask(gp GroupPort, id, ref, arg string) {
+func (a *App) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
+	if gp == nil || a.groupMemberPort() == nil || a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
 	alias, spec, ok := strings.Cut(strings.TrimSpace(arg), " ")
 	spec = strings.TrimSpace(spec)
 	if !ok || spec == "" {
@@ -371,7 +393,7 @@ func (a *App) confirmGroupTask(gp GroupPort, id, ref, arg string) {
 		a.Toast(err.Error())
 		return
 	}
-	members, err := gp.ListMembers(id)
+	members, err := a.groupMemberPort().ListMembers(id)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -386,7 +408,7 @@ func (a *App) confirmGroupTask(gp GroupPort, id, ref, arg string) {
 			return
 		}
 		root := r.Messages[0].Code
-		mgr := a.mgr
+		messages := a.groupMessagingPort()
 		post := a.groupModalPost()
 		titleSpec := truncateRunes(spec, 60, "…")
 		start := func(taskSpec string) func() {
@@ -400,7 +422,7 @@ func (a *App) confirmGroupTask(gp GroupPort, id, ref, arg string) {
 					Spec:      taskSpec,
 				}
 				a.spawnBG(func(ctx context.Context) {
-					out, err := mgr.StartGroupTask(ctx, id, root, q)
+					out, err := messages.StartGroupTask(ctx, id, root, q)
 					post(func() {
 						if err != nil {
 							a.Toast(err.Error())
@@ -456,7 +478,11 @@ func (a *App) confirmGroupTask(gp GroupPort, id, ref, arg string) {
 	a.Toast("Unknown group member")
 }
 
-func (a *App) confirmGroupRetry(gp GroupPort, id, ref, alias string) {
+func (a *App) confirmGroupRetry(gp GroupQueryPort, id, ref, alias string) {
+	if gp == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
 	r, err := gp.Round(id, ref)
 	if err != nil {
 		a.Toast(err.Error())
@@ -478,7 +504,7 @@ func (a *App) confirmGroupRetry(gp GroupPort, id, ref, alias string) {
 				a.Toast("Start a new request to retry a peer handoff")
 				return
 			}
-			a.confirmGroupDispatchRetry(gp, m, d)
+			a.confirmGroupDispatchRetry(a.groupDispatchPort(), m, d)
 			return
 		}
 	}
@@ -487,7 +513,11 @@ func (a *App) confirmGroupRetry(gp GroupPort, id, ref, alias string) {
 
 // Bind the confirmation to the exact request displayed. Engine.Retry checks
 // that the dispatch is still the latest attempt for the same member and pane.
-func (a *App) confirmGroupDispatchRetry(gp GroupPort, m group.Message, d group.Dispatch) {
+func (a *App) confirmGroupDispatchRetry(gp GroupDispatchPort, m group.Message, d group.Dispatch) {
+	if gp == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
 	a.openConfirmDetailsModal("Retry only @"+d.MemberAlias+"?", []string{
 		fmt.Sprintf("Round #%d%srequest #%d%s%s", m.RoundSeq, a.dotSep(), m.GroupSeq, a.dotSep(), d.Status),
 		"Check for work already performed. This uses one more dispatch.",
@@ -502,11 +532,11 @@ func (a *App) confirmGroupDispatchRetry(gp GroupPort, m group.Message, d group.D
 }
 
 func (a *App) openGroupDecisionsModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
 	groupID := v.groupID
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -573,10 +603,14 @@ func (a *App) openGroupDecisionsModal(v *groupPaneView) {
 }
 
 func (a *App) openGroupRecordDecisionModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
+		return
+	}
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -595,7 +629,7 @@ func (a *App) openGroupRecordDecisionModal(v *groupPaneView) {
 				a.Toast(rerr.Error())
 				return
 			}
-			if _, perr := gp.PostMessage(group.PostInput{
+			if _, perr := a.groupMessagingPort().PostMessage(group.PostInput{
 				GroupRef:    v.groupID,
 				ReplyToRef:  r.Messages[0].Code,
 				Body:        outcome,

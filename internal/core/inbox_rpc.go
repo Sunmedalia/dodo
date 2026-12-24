@@ -19,7 +19,17 @@ func inboxControlErr(err error) error {
 	return invalidControl(err.Error())
 }
 
-func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+// Inbox implements muxrpc.InboxControlService by forwarding directly to HandleRPC.
+func (s *InboxService) Inbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	return s.HandleRPC(req)
+}
+
+// HandleRPC executes a `dodo mux inbox` / `dodo inbox` RPC request through
+// InboxService's single unified delivery, ack, and event pipeline.
+func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	if s == nil || s.store == nil {
+		return daemon.MuxInboxResponse{}, invalidControl("shared inbox is unavailable")
+	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	if action == "" {
 		action = "list"
@@ -29,29 +39,31 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 	}
 	switch action {
 	case "identity":
-		m.mu.RLock()
-		defer m.mu.RUnlock()
-		_, p, err := m.resolveTargetLocked(req.Target)
-		if err != nil || p == nil {
+		if s.locator == nil {
 			return daemon.MuxInboxResponse{}, invalidControl("unknown inbox pane")
 		}
-		return daemon.MuxInboxResponse{OK: true, Identity: inboxPaneName(p)}, nil
+		info, err := s.locator.ResolvePane(req.Target)
+		if err != nil || (info.PaneID == 0 && info.PaneUID == "" && info.PaneRef == "") {
+			return daemon.MuxInboxResponse{}, invalidControl("unknown inbox pane")
+		}
+		return daemon.MuxInboxResponse{OK: true, Identity: info.PaneName}, nil
+
 	case "path":
 		return daemon.MuxInboxResponse{
 			OK:   true,
-			Path: m.InboxPath(),
+			Path: s.Path(),
 		}, nil
 
 	case "get":
 		id := req.MessageID
 		if strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := m.ResolveInboxID(req.MessageRef)
+			rid, rerr := s.ResolveID(req.MessageRef)
 			if rerr != nil {
 				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
 			id = rid
 		} else if id == 0 && len(req.MessageRefs) > 0 {
-			rid, rerr := m.ResolveInboxID(req.MessageRefs[0])
+			rid, rerr := s.ResolveID(req.MessageRefs[0])
 			if rerr != nil {
 				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 			}
@@ -62,577 +74,475 @@ func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInbox
 		if id == 0 {
 			return daemon.MuxInboxResponse{}, invalidControl("inbox get requires a message id")
 		}
-		msg, ok := m.GetInbox(id)
+		msg, ok := s.Get(id)
 		if !ok {
 			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", inbox.FormatMessageID(id)))
 		}
 		return daemon.MuxInboxResponse{
 			OK:      true,
-			Path:    m.InboxPath(),
+			Path:    s.Path(),
 			Message: &msg,
 		}, nil
 
 	case "list":
-		if req.Limit < 0 {
-			return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
-		}
-		sinceID := req.SinceID
-		if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
-			rid, rerr := m.ResolveInboxID(req.SinceRef)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			sinceID = rid
-		}
-		wsID := 0
-		if !req.AllWorkspaces {
-			wsID = req.WorkspaceID
-			if wsID <= 0 && strings.TrimSpace(req.Target) != "" {
-				m.mu.RLock()
-				if ws, _, err := m.resolveTargetLocked(req.Target); err == nil && ws != nil {
-					wsID = ws.ID
-				}
-				m.mu.RUnlock()
-			}
-		}
-		reader := strings.TrimSpace(req.Reader)
-		if reader == "" && req.To != "" && req.To != "*" {
-			reader = req.To
-		}
-		// Inside a pane, the pane's own mailbox (pane-addressed mail with no
-		// recipient name, e.g. unnamed terminal panes) is part of the reader's
-		// identity. Without this, `--to claude` from an unnamed pane running
-		// claude never sees mail addressed to that pane.
-		var paneAliases []string
-		if t := strings.TrimSpace(req.Target); t != "" && reader != "" {
-			m.mu.RLock()
-			if ws, p, err := m.resolveTargetLocked(t); err == nil && ws != nil && p != nil {
-				rn := inbox.NormalizeRecipient(reader)
-				ref := inbox.NormalizeRecipient(p.ScopeRef(ws.ID))
-				uid := inbox.NormalizeRecipient(p.UID)
-				if rn == inboxPaneName(p) || (uid != "" && rn == uid) || (ref != "" && rn == ref) {
-					for _, a := range []string{uid, ref} {
-						if a != "" {
-							paneAliases = append(paneAliases, a)
-						}
-					}
-				}
-			}
-			m.mu.RUnlock()
-		}
-		f := inbox.Filter{
-			WorkspaceID:       wsID,
-			SinceID:           sinceID,
-			From:              req.From,
-			Kind:              req.Kind,
-			IncludeSuperseded: req.IncludeSuperseded,
-			Limit:             req.Limit,
-			PaneAliases:       paneAliases,
-		}
-		if req.DirectOnly && req.To != "" {
-			f.DirectTo = req.To
-		} else if req.To != "" {
-			f.To = req.To
-		}
-		if reader == "" {
-			reader = "human"
-		}
-		if req.UnreadOnly {
-			f.UnreadFor = reader
-		}
-		if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" && (req.UnreadOnly || len(paneAliases) > 0) {
-			f.To = reader
-		}
-		msgs, total, truncated := m.ListInboxWithMeta(f)
-		return daemon.MuxInboxResponse{
-			OK:        true,
-			Path:      m.InboxPath(),
-			Messages:  msgs,
-			Total:     total,
-			Truncated: truncated,
-			Unread:    m.unreadForFilter(f, reader),
-		}, nil
+		return s.handleRPCList(req)
 
 	case "send":
-		if err := inbox.ValidateContent(req.Title, req.Body); err != nil {
-			return daemon.MuxInboxResponse{}, invalidControl(err.Error())
-		}
-		body := strings.TrimSpace(req.Body)
-		title := strings.TrimSpace(req.Title)
-		if body == "" && title == "" {
-			return daemon.MuxInboxResponse{}, invalidControl("inbox send requires title or body")
-		}
-		if title == "" {
-			title = body
-			if nl := strings.IndexByte(title, '\n'); nl >= 0 {
-				title = title[:nl]
-			}
-		}
-		wsID := req.WorkspaceID
-		wsTitle := ""
-		paneID := 0
-		m.mu.RLock()
-		if req.SenderPane != "" {
-			senderWS, sender, e := m.resolveTargetLocked(req.SenderPane)
-			if e != nil || sender == nil {
-				m.mu.RUnlock()
-				return daemon.MuxInboxResponse{}, invalidControl("invalid sender pane")
-			}
-			paneID = sender.ID
-			if wsID <= 0 && !inbox.IsPaneAddress(req.To) && req.Target == "" && senderWS != nil {
-				wsID = senderWS.ID
-				wsTitle = senderWS.DisplayTitle()
-			}
-			name := inboxPaneName(sender)
-			if name != "" {
-				if req.From != "" && inbox.NormalizeRecipient(req.From) != name {
-					m.mu.RUnlock()
-					return daemon.MuxInboxResponse{}, invalidControl("sender does not match pane identity")
-				}
-				req.From = name
-			} else if req.From == "" {
-				req.From = sender.UID
-			}
-		}
-		if req.To == "" && req.Target != "" {
-			ws, p, e := m.resolveTargetLocked(req.Target)
-			if e != nil || p == nil || (wsID > 0 && wsID != ws.ID) {
-				m.mu.RUnlock()
-				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
-			}
-			wsID = ws.ID
-			wsTitle = ws.DisplayTitle()
-			req.To = p.ScopeRef(ws.ID)
-		} else if inbox.IsPaneAddress(req.To) {
-			ws, p, e := m.resolveTargetLocked(inbox.NormalizeRecipient(req.To))
-			if e != nil || p == nil || (wsID > 0 && wsID != ws.ID) {
-				m.mu.RUnlock()
-				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
-			}
-			wsID = ws.ID
-			wsTitle = ws.DisplayTitle()
-		} else if req.SenderPane == "" && strings.TrimSpace(req.Target) != "" {
-			if ws, p, err := m.resolveTargetLocked(req.Target); err == nil && ws != nil {
-				if wsID <= 0 {
-					wsID = ws.ID
-					wsTitle = ws.DisplayTitle()
-					if p != nil {
-						paneID = p.ID
-					}
-				} else if ws.ID == wsID {
-					wsTitle = ws.DisplayTitle()
-					if p != nil {
-						paneID = p.ID
-					}
-				}
-			}
-		}
-		if wsID == 0 {
-			if ws := m.activeWorkspaceLocked(); ws != nil {
-				wsID = ws.ID
-				wsTitle = ws.DisplayTitle()
-				if paneID == 0 {
-					if p := ws.ActivePane(); p != nil {
-						paneID = p.ID
-					}
-				}
-			}
-		} else if wsTitle == "" {
-			if ws := m.workspaceByIDLocked(wsID); ws != nil {
-				wsTitle = ws.DisplayTitle()
-			}
-		}
-		m.mu.RUnlock()
-
-		from := strings.TrimSpace(req.From)
-		if from == "" {
-			from = "external"
-		}
-		kind, kerr := inbox.ValidateKind(req.Kind)
-		if kerr != nil {
-			return daemon.MuxInboxResponse{}, invalidControl(kerr.Error())
-		}
-		saved, err := m.postInboxErr(inbox.Message{
-			WorkspaceID:    wsID,
-			Workspace:      wsTitle,
-			PaneID:         paneID,
-			ReplyTo:        req.ReplyTo,
-			ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
-			Supersedes:     req.Supersedes,
-			SupersedesCode: strings.TrimSpace(req.SupersedesRef),
-			From:           from,
-			To:             req.To,
-			Kind:           kind,
-			Event:          req.Event,
-			Title:          title,
-			Body:           body,
-			FilePath:       req.FilePath,
-		})
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     m.InboxPath(),
-			Message:  &saved,
-			Affected: 1,
-			Warning:  m.inboxDeliveryWarning(saved),
-		}, nil
+		return s.handleRPCSend(req)
 
 	case "ack", "unack":
-		reader := strings.TrimSpace(req.Reader)
-		inferredFromPane := false
-		unnamedPane := false
-		var senderPaneUID, senderPaneRef string
-		if strings.TrimSpace(req.SenderPane) != "" {
-			m.mu.RLock()
-			if senderWS, sender, e := m.resolveTargetLocked(req.SenderPane); e == nil && sender != nil {
-				uid := sender.UID
-				ref := ""
-				if senderWS != nil {
-					ref = sender.ScopeRef(senderWS.ID)
-				}
-				named := inboxPaneRecipientName(sender)
-				if reader == "" {
-					inferredFromPane = true
-					senderPaneUID = uid
-					senderPaneRef = ref
-					if named != "" {
-						reader = named
-					} else {
-						unnamedPane = true
-						reader = inboxPaneName(sender)
-						if reader == "" {
-							reader = senderPaneUID
-						}
-					}
-				} else if named == "" {
-					// Inside an unnamed pane running a harness (e.g. "claude"),
-					// passing `--reader claude` explicitly must also ack the
-					// pane-addressed mail that B6 exposed to `--to claude`.
-					rn := inbox.NormalizeRecipient(reader)
-					if rn != "" && (rn == inboxPaneName(sender) || (ref != "" && rn == inbox.NormalizeRecipient(ref))) {
-						unnamedPane = true
-						senderPaneUID = uid
-						senderPaneRef = ref
-					}
-				}
-			}
-			m.mu.RUnlock()
-		}
-		if !inbox.ValidIdentity(reader) {
-			return daemon.MuxInboxResponse{}, invalidControl("ack/unack requires a valid reader")
-		}
-		ids := append([]uint64(nil), req.IDs...)
-		if len(req.MessageRefs) > 0 {
-			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			ids = append(ids, resolved...)
-		}
-		upToID := req.UpToID
-		if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
-			rid, rerr := m.ResolveInboxID(req.UpToRef)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			upToID = rid
-		}
-		if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := m.ResolveInboxID(req.MessageRef)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			ids = []uint64{rid}
-		}
-		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
-			ids = []uint64{req.MessageID}
-		}
-		if req.WorkspaceID < 0 || (req.AllMessages && (len(ids) > 0 || upToID > 0)) || (len(ids) > 0 && upToID > 0) {
-			return daemon.MuxInboxResponse{}, invalidControl("invalid inbox read scope")
-		}
-		if len(ids) == 0 && upToID == 0 && !req.AllMessages {
-			return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
-		}
-		requireKnown := !inferredFromPane
-		// IDs whose read state actually changed, split by the key they are
-		// tracked under, so inbox.acked never reports mail that was not acked.
-		var paneChanged, readerChanged []uint64
-		var n int
-		var err error
-		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
-			// For unnamed panes running a detected/hooked harness (e.g. "claude" / "pi"),
-			// pane-addressed messages keep RecipientName="" and track read state under
-			// the pane UID, while harness/broadcast messages track under reader.
-			var paneIDs, otherIDs []uint64
-			if len(ids) > 0 {
-				for _, id := range ids {
-					if msg, ok := m.GetInbox(id); ok && msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) &&
-						(msg.IsDirectTo(senderPaneUID) || (senderPaneRef != "" && msg.IsDirectTo(senderPaneRef))) {
-						paneIDs = append(paneIDs, id)
-					} else {
-						otherIDs = append(otherIDs, id)
-					}
-				}
-				if len(paneIDs) > 0 {
-					var pn int
-					pn, err = m.inbox.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
-					n += pn
-					if len(otherIDs) == 0 {
-						reader = senderPaneUID
-					}
-				}
-				if err == nil && len(otherIDs) > 0 {
-					var on int
-					on, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
-					n += on
-				}
-			} else {
-				// Bulk --all / --up-to: mark this pane's own pane-addressed messages under
-				// senderPaneUID AND harness/broadcast messages under reader.
-				paneAliases := []string{senderPaneUID}
-				if senderPaneRef != "" {
-					paneAliases = append(paneAliases, senderPaneRef)
-				}
-				for _, msg := range m.ListInbox(inbox.Filter{WorkspaceID: req.WorkspaceID, DirectToAny: paneAliases, IncludeSuperseded: true}) {
-					if upToID > 0 && msg.ID > upToID {
-						continue
-					}
-					if msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) {
-						paneIDs = append(paneIDs, msg.ID)
-					}
-				}
-				if len(paneIDs) > 0 {
-					var pn int
-					pn, err = m.inbox.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
-					n += pn
-				}
-				if err == nil {
-					var on int
-					on, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
-					n += on
-				}
-			}
-		} else {
-			n, err = m.inbox.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
-		}
-		if n > 0 {
-			m.emitChange()
-		}
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		if action == "ack" {
-			m.publishAckEvents(senderPaneUID, paneChanged)
-			m.publishAckEvents(reader, readerChanged)
-		}
-		unreadRem := m.UnreadInboxCount(reader, req.WorkspaceID)
-		if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
-			paneAliases := []string{senderPaneUID}
-			if senderPaneRef != "" {
-				paneAliases = append(paneAliases, senderPaneRef)
-			}
-			for _, msg := range m.ListInbox(inbox.Filter{WorkspaceID: req.WorkspaceID, DirectToAny: paneAliases, UnreadFor: senderPaneUID}) {
-				if msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) {
-					unreadRem++
-				}
-			}
-		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     m.InboxPath(),
-			Identity: reader,
-			Affected: n,
-			Unread:   unreadRem,
-		}, nil
+		return s.handleRPCAck(action, req)
 
 	case "delete":
-		if req.SkipInvalid {
-			n, skipped, err := m.inbox.DeleteAvailable(req.MessageRefs)
-			if err != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(err)
-			}
-			if n > 0 {
-				m.emitChange()
-			}
-			return daemon.MuxInboxResponse{OK: true, Path: m.InboxPath(), Affected: n, Skipped: skipped}, nil
-		}
-		ids := append([]uint64(nil), req.IDs...)
-		if len(req.MessageRefs) > 0 {
-			resolved, rerr := m.ResolveInboxIDs(req.MessageRefs)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			ids = append(ids, resolved...)
-		}
-		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := m.ResolveInboxID(req.MessageRef)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			ids = []uint64{rid}
-		}
-		if len(ids) == 0 && req.MessageID > 0 {
-			ids = []uint64{req.MessageID}
-		}
-		if len(ids) == 0 {
-			return daemon.MuxInboxResponse{}, invalidControl("inbox delete requires at least one message id")
-		}
-		n, err := m.deleteInboxErr(ids)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     m.InboxPath(),
-			Affected: n,
-		}, nil
+		return s.handleRPCDelete(req)
 
 	case "clear":
-		if req.AllWorkspaces {
-			n, err := m.clearInboxErr(0)
-			if err != nil {
-				return daemon.MuxInboxResponse{}, err
-			}
-			return daemon.MuxInboxResponse{
-				OK:       true,
-				Path:     m.InboxPath(),
-				Affected: n,
-			}, nil
-		}
-		wsID := req.WorkspaceID
-		if wsID <= 0 && strings.TrimSpace(req.Target) != "" {
-			m.mu.RLock()
-			ws, _, err := m.resolveTargetLocked(req.Target)
-			m.mu.RUnlock()
-			if err != nil {
-				return daemon.MuxInboxResponse{}, err
-			}
-			if ws != nil {
-				wsID = ws.ID
-			}
-		}
-		if wsID <= 0 {
-			m.mu.RLock()
-			if ws := m.activeWorkspaceLocked(); ws != nil {
-				wsID = ws.ID
-			}
-			m.mu.RUnlock()
-		}
-		if wsID <= 0 {
-			return daemon.MuxInboxResponse{}, invalidControl("cannot determine workspace to clear; specify --workspace or pass --all")
-		}
-		n, err := m.clearInboxErr(wsID)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, err
-		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     m.InboxPath(),
-			Affected: n,
-		}, nil
+		return s.handleRPCClear(req)
 
 	default:
 		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|get|send|ack|unack|delete|clear|path)", req.Action))
 	}
 }
 
-// unreadForFilter counts unread messages for reader using the exact recipient,
-// direct, sender, kind, workspace and cursor scope of f (ignoring Limit), so the
-// `unread` field of a list response always agrees with `inbox count`.
-func (m *WorkspaceManager) unreadForFilter(f inbox.Filter, reader string) int {
-	if m == nil || m.inbox == nil {
+func (s *InboxService) handleRPCList(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	if req.Limit < 0 {
+		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
+	}
+	sinceID := req.SinceID
+	if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
+		rid, rerr := s.ResolveID(req.SinceRef)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		}
+		sinceID = rid
+	}
+	wsID := 0
+	if !req.AllWorkspaces {
+		wsID = req.WorkspaceID
+		if wsID <= 0 && strings.TrimSpace(req.Target) != "" && s.locator != nil {
+			if info, err := s.locator.ResolvePane(req.Target); err == nil && info.WorkspaceID > 0 {
+				wsID = info.WorkspaceID
+			}
+		}
+	}
+	reader := strings.TrimSpace(req.Reader)
+	if reader == "" && req.To != "" && req.To != "*" {
+		reader = req.To
+	}
+	var paneAliases []string
+	if t := strings.TrimSpace(req.Target); t != "" && reader != "" && s.locator != nil {
+		if info, err := s.locator.ResolvePane(t); err == nil && info.WorkspaceID > 0 && (info.PaneID > 0 || info.PaneUID != "" || info.PaneRef != "") {
+			rn := inbox.NormalizeRecipient(reader)
+			ref := inbox.NormalizeRecipient(info.PaneRef)
+			uid := inbox.NormalizeRecipient(info.PaneUID)
+			if rn == info.PaneName || (uid != "" && rn == uid) || (ref != "" && rn == ref) {
+				for _, a := range []string{uid, ref} {
+					if a != "" {
+						paneAliases = append(paneAliases, a)
+					}
+				}
+			}
+		}
+	}
+	f := inbox.Filter{
+		WorkspaceID:       wsID,
+		SinceID:           sinceID,
+		From:              req.From,
+		Kind:              req.Kind,
+		IncludeSuperseded: req.IncludeSuperseded,
+		Limit:             req.Limit,
+		PaneAliases:       paneAliases,
+	}
+	if req.DirectOnly && req.To != "" {
+		f.DirectTo = req.To
+	} else if req.To != "" {
+		f.To = req.To
+	}
+	if reader == "" {
+		reader = "human"
+	}
+	if req.UnreadOnly {
+		f.UnreadFor = reader
+	}
+	if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" && (req.UnreadOnly || len(paneAliases) > 0) {
+		f.To = reader
+	}
+	msgs, total, truncated := s.ListWithMeta(f)
+	return daemon.MuxInboxResponse{
+		OK:        true,
+		Path:      s.Path(),
+		Messages:  msgs,
+		Total:     total,
+		Truncated: truncated,
+		Unread:    s.UnreadForFilter(f, reader),
+	}, nil
+}
+
+func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	if err := inbox.ValidateContent(req.Title, req.Body); err != nil {
+		return daemon.MuxInboxResponse{}, invalidControl(err.Error())
+	}
+	body := strings.TrimSpace(req.Body)
+	title := strings.TrimSpace(req.Title)
+	if body == "" && title == "" {
+		return daemon.MuxInboxResponse{}, invalidControl("inbox send requires title or body")
+	}
+	if title == "" {
+		title = body
+		if nl := strings.IndexByte(title, '\n'); nl >= 0 {
+			title = title[:nl]
+		}
+	}
+	wsID := req.WorkspaceID
+	wsTitle := ""
+	paneID := 0
+	if s.locator != nil {
+		if req.SenderPane != "" {
+			sender, err := s.locator.ResolvePane(req.SenderPane)
+			if err != nil || (sender.PaneID == 0 && sender.PaneUID == "" && sender.PaneRef == "") {
+				return daemon.MuxInboxResponse{}, invalidControl("invalid sender pane")
+			}
+			paneID = sender.PaneID
+			if wsID <= 0 && !inbox.IsPaneAddress(req.To) && req.Target == "" && sender.WorkspaceID > 0 {
+				wsID = sender.WorkspaceID
+				wsTitle = sender.WorkspaceName
+			}
+			if sender.PaneName != "" {
+				if req.From != "" && inbox.NormalizeRecipient(req.From) != sender.PaneName {
+					return daemon.MuxInboxResponse{}, invalidControl("sender does not match pane identity")
+				}
+				req.From = sender.PaneName
+			} else if req.From == "" {
+				req.From = sender.PaneUID
+			}
+		}
+		if req.To == "" && req.Target != "" {
+			target, err := s.locator.ResolvePane(req.Target)
+			if err != nil || (target.PaneID == 0 && target.PaneUID == "" && target.PaneRef == "") || (wsID > 0 && wsID != target.WorkspaceID) {
+				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+			}
+			wsID = target.WorkspaceID
+			wsTitle = target.WorkspaceName
+			req.To = target.PaneRef
+		} else if inbox.IsPaneAddress(req.To) {
+			target, err := s.locator.ResolvePane(inbox.NormalizeRecipient(req.To))
+			if err != nil || (target.PaneID == 0 && target.PaneUID == "" && target.PaneRef == "") || (wsID > 0 && wsID != target.WorkspaceID) {
+				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+			}
+			wsID = target.WorkspaceID
+			wsTitle = target.WorkspaceName
+		} else if req.SenderPane == "" && strings.TrimSpace(req.Target) != "" {
+			if target, err := s.locator.ResolvePane(req.Target); err == nil && target.WorkspaceID > 0 {
+				if wsID <= 0 {
+					wsID = target.WorkspaceID
+					wsTitle = target.WorkspaceName
+					paneID = target.PaneID
+				} else if target.WorkspaceID == wsID {
+					wsTitle = target.WorkspaceName
+					paneID = target.PaneID
+				}
+			}
+		}
+		if wsID == 0 {
+			actWS, actTitle, actPane := s.locator.ActiveTarget()
+			wsID = actWS
+			wsTitle = actTitle
+			if paneID == 0 {
+				paneID = actPane
+			}
+		} else if wsTitle == "" {
+			wsTitle = s.locator.WorkspaceTitle(wsID)
+		}
+	}
+
+	from := strings.TrimSpace(req.From)
+	if from == "" {
+		from = "external"
+	}
+	kind, kerr := inbox.ValidateKind(req.Kind)
+	if kerr != nil {
+		return daemon.MuxInboxResponse{}, invalidControl(kerr.Error())
+	}
+	saved, err := s.PostErr(inbox.Message{
+		WorkspaceID:    wsID,
+		Workspace:      wsTitle,
+		PaneID:         paneID,
+		ReplyTo:        req.ReplyTo,
+		ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
+		Supersedes:     req.Supersedes,
+		SupersedesCode: strings.TrimSpace(req.SupersedesRef),
+		From:           from,
+		To:             req.To,
+		Kind:           kind,
+		Event:          req.Event,
+		Title:          title,
+		Body:           body,
+		FilePath:       req.FilePath,
+	})
+	if err != nil && saved.ID == 0 {
+		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+	}
+	warning := s.DeliveryWarning(saved)
+	if err != nil {
+		warning = strings.TrimSpace(warning + " " + err.Error())
+	}
+	return daemon.MuxInboxResponse{
+		OK:       true,
+		Path:     s.Path(),
+		Message:  &saved,
+		Affected: 1,
+		Warning:  warning,
+	}, nil
+}
+
+func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	reader := strings.TrimSpace(req.Reader)
+	inferredFromPane := false
+	unnamedPane := false
+	var senderPaneUID, senderPaneRef string
+	if strings.TrimSpace(req.SenderPane) != "" && s.locator != nil {
+		if sender, err := s.locator.ResolvePane(req.SenderPane); err == nil && (sender.PaneID > 0 || sender.PaneUID != "" || sender.PaneRef != "") {
+			if reader == "" {
+				inferredFromPane = true
+				senderPaneUID = sender.PaneUID
+				senderPaneRef = sender.PaneRef
+				if sender.RecipientName != "" {
+					reader = sender.RecipientName
+				} else {
+					unnamedPane = true
+					reader = sender.PaneName
+					if reader == "" {
+						reader = senderPaneUID
+					}
+				}
+			} else if sender.RecipientName == "" {
+				rn := inbox.NormalizeRecipient(reader)
+				if rn != "" && (rn == sender.PaneName || (sender.PaneRef != "" && rn == inbox.NormalizeRecipient(sender.PaneRef))) {
+					unnamedPane = true
+					senderPaneUID = sender.PaneUID
+					senderPaneRef = sender.PaneRef
+				}
+			}
+		}
+	}
+	if !inbox.ValidIdentity(reader) {
+		return daemon.MuxInboxResponse{}, invalidControl("ack/unack requires a valid reader")
+	}
+	ids := append([]uint64(nil), req.IDs...)
+	if len(req.MessageRefs) > 0 {
+		resolved, rerr := s.ResolveIDs(req.MessageRefs)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		}
+		ids = append(ids, resolved...)
+	}
+	upToID := req.UpToID
+	if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
+		rid, rerr := s.ResolveID(req.UpToRef)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		}
+		upToID = rid
+	}
+	if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
+		rid, rerr := s.ResolveID(req.MessageRef)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		}
+		ids = []uint64{rid}
+	}
+	if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
+		ids = []uint64{req.MessageID}
+	}
+	if req.WorkspaceID < 0 || (req.AllMessages && (len(ids) > 0 || upToID > 0)) || (len(ids) > 0 && upToID > 0) {
+		return daemon.MuxInboxResponse{}, invalidControl("invalid inbox read scope")
+	}
+	if len(ids) == 0 && upToID == 0 && !req.AllMessages {
+		return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
+	}
+	requireKnown := !inferredFromPane
+	mark := func(reader string, ids []uint64, upTo uint64, known bool) (int, error) {
+		return s.commitRead(inbox.ReadChange{
+			Reader: reader, IDs: ids, UpTo: upTo, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: known,
+		}, action == "ack")
+	}
+	var n int
+	var err error
+	if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
+		var paneIDs, otherIDs []uint64
+		if len(ids) > 0 {
+			for _, id := range ids {
+				if msg, ok := s.Get(id); ok && msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) &&
+					(msg.IsDirectTo(senderPaneUID) || (senderPaneRef != "" && msg.IsDirectTo(senderPaneRef))) {
+					paneIDs = append(paneIDs, id)
+				} else {
+					otherIDs = append(otherIDs, id)
+				}
+			}
+			if len(paneIDs) > 0 {
+				var pn int
+				pn, err = mark(senderPaneUID, paneIDs, 0, false)
+				n += pn
+				if len(otherIDs) == 0 {
+					reader = senderPaneUID
+				}
+			}
+			if err == nil && len(otherIDs) > 0 {
+				var on int
+				on, err = mark(reader, otherIDs, 0, false)
+				n += on
+			}
+		} else {
+			paneAliases := []string{senderPaneUID}
+			if senderPaneRef != "" {
+				paneAliases = append(paneAliases, senderPaneRef)
+			}
+			for _, msg := range s.List(inbox.Filter{WorkspaceID: req.WorkspaceID, DirectToAny: paneAliases, IncludeSuperseded: true}) {
+				if upToID > 0 && msg.ID > upToID {
+					continue
+				}
+				if msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) {
+					paneIDs = append(paneIDs, msg.ID)
+				}
+			}
+			if len(paneIDs) > 0 {
+				var pn int
+				pn, err = mark(senderPaneUID, paneIDs, 0, false)
+				n += pn
+			}
+			if err == nil {
+				var on int
+				on, err = mark(reader, nil, upToID, false)
+				n += on
+			}
+		}
+	} else {
+		n, err = mark(reader, ids, upToID, requireKnown)
+	}
+	if n > 0 {
+		s.emitChange()
+	}
+	if err != nil {
+		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+	}
+	unreadRem := s.UnreadCount(reader, req.WorkspaceID)
+	if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
+		paneAliases := []string{senderPaneUID}
+		if senderPaneRef != "" {
+			paneAliases = append(paneAliases, senderPaneRef)
+		}
+		for _, msg := range s.List(inbox.Filter{WorkspaceID: req.WorkspaceID, DirectToAny: paneAliases, UnreadFor: senderPaneUID}) {
+			if msg.RecipientName == "" && inbox.IsPaneAddress(msg.To) {
+				unreadRem++
+			}
+		}
+	}
+	return daemon.MuxInboxResponse{
+		OK:       true,
+		Path:     s.Path(),
+		Identity: reader,
+		Affected: n,
+		Unread:   unreadRem,
+	}, nil
+}
+
+func (s *InboxService) handleRPCDelete(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	if req.SkipInvalid {
+		n, skipped, err := s.store.DeleteAvailable(req.MessageRefs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		}
+		if n > 0 {
+			s.emitChange()
+		}
+		return daemon.MuxInboxResponse{OK: true, Path: s.Path(), Affected: n, Skipped: skipped}, nil
+	}
+	ids := append([]uint64(nil), req.IDs...)
+	if len(req.MessageRefs) > 0 {
+		resolved, rerr := s.ResolveIDs(req.MessageRefs)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		}
+		ids = append(ids, resolved...)
+	}
+	if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
+		rid, rerr := s.ResolveID(req.MessageRef)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		}
+		ids = []uint64{rid}
+	}
+	if len(ids) == 0 && req.MessageID > 0 {
+		ids = []uint64{req.MessageID}
+	}
+	if len(ids) == 0 {
+		return daemon.MuxInboxResponse{}, invalidControl("inbox delete requires at least one message id")
+	}
+	n, err := s.DeleteErr(ids)
+	if err != nil {
+		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+	}
+	return daemon.MuxInboxResponse{
+		OK:       true,
+		Path:     s.Path(),
+		Affected: n,
+	}, nil
+}
+
+func (s *InboxService) handleRPCClear(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	if req.AllWorkspaces {
+		n, err := s.ClearErr(0)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, err
+		}
+		return daemon.MuxInboxResponse{
+			OK:       true,
+			Path:     s.Path(),
+			Affected: n,
+		}, nil
+	}
+	wsID := req.WorkspaceID
+	if wsID <= 0 && strings.TrimSpace(req.Target) != "" && s.locator != nil {
+		info, err := s.locator.ResolvePane(req.Target)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, err
+		}
+		wsID = info.WorkspaceID
+	}
+	if wsID <= 0 && s.locator != nil {
+		actWS, _, _ := s.locator.ActiveTarget()
+		wsID = actWS
+	}
+	if wsID <= 0 {
+		return daemon.MuxInboxResponse{}, invalidControl("cannot determine workspace to clear; specify --workspace or pass --all")
+	}
+	n, err := s.ClearErr(wsID)
+	if err != nil {
+		return daemon.MuxInboxResponse{}, err
+	}
+	return daemon.MuxInboxResponse{
+		OK:       true,
+		Path:     s.Path(),
+		Affected: n,
+	}, nil
+}
+
+// UnreadForFilter counts unread messages for reader using the exact recipient,
+// direct, sender, kind, workspace and cursor scope of f (ignoring Limit).
+func (s *InboxService) UnreadForFilter(f inbox.Filter, reader string) int {
+	if s == nil || s.store == nil {
 		return 0
 	}
 	f.Limit = 0
 	f.UnreadFor = reader
-	f.IncludeSuperseded = false // superseded mail is never unread (matches count)
-	// A named reader only has unread mail it can see (its own + broadcasts),
-	// even when the listing itself is not recipient-scoped.
+	f.IncludeSuperseded = false
 	if f.To == "" && f.DirectTo == "" && inbox.NormalizeRecipient(reader) != "human" {
 		f.To = reader
 	}
-	_, total, _ := m.inbox.ListWithMeta(f)
+	_, total, _ := s.store.ListWithMeta(f)
 	return total
 }
 
-// noteInboxPanes records pane addresses (UID / scoped ref) that belong to this
-// process, so a later close can expire their mail. Addresses never seen here
-// (panes of another Dodo process sharing the JSONL) are never expired.
-func (m *WorkspaceManager) noteInboxPanes(addrs ...string) {
-	if m == nil {
-		return
-	}
-	m.inboxPanesMu.Lock()
-	defer m.inboxPanesMu.Unlock()
-	if m.inboxOwnedPanes == nil {
-		m.inboxOwnedPanes = map[string]bool{}
-	}
-	for _, a := range addrs {
-		if a = inbox.NormalizeRecipient(a); a != "" && inbox.IsPaneAddress(a) {
-			m.inboxOwnedPanes[a] = true
-		}
-	}
-}
-
-// livePaneAddrsLocked returns UIDs and scoped refs of all panes. Caller holds m.mu.
-func (m *WorkspaceManager) livePaneAddrsLocked() map[string]bool {
-	live := map[string]bool{}
-	for _, ws := range m.workspaces {
-		for _, p := range ws.Panes {
-			if p == nil {
-				continue
-			}
-			if uid := inbox.NormalizeRecipient(p.UID); uid != "" {
-				live[uid] = true
-			}
-			if ref := inbox.NormalizeRecipient(p.ScopeRef(ws.ID)); ref != "" {
-				live[ref] = true
-			}
-		}
-	}
-	return live
-}
-
-// sweepDeadPaneInbox expires mail addressed to panes this process owned and
-// that no longer exist, so it stops showing up as unread forever. It runs only
-// after close events (never on read paths). Ownership is learned when this
-// process addresses, hooks or observes a pane, so mail to panes of another
-// Dodo process sharing the same JSONL is never expired here, and nothing is
-// expired at startup before any pane has been observed.
-func (m *WorkspaceManager) sweepDeadPaneInbox() int {
-	if m == nil || m.inbox == nil {
-		return 0
-	}
-	m.mu.RLock()
-	live := m.livePaneAddrsLocked()
-	m.mu.RUnlock()
-	m.inboxPanesMu.Lock()
-	var dead []string
-	for addr := range m.inboxOwnedPanes {
-		if !live[addr] {
-			dead = append(dead, addr)
-			delete(m.inboxOwnedPanes, addr)
-		}
-	}
-	m.inboxPanesMu.Unlock()
-	if len(dead) == 0 {
-		return 0
-	}
-	n, err := m.inbox.ExpireRecipient(dead, "recipient pane closed")
-	if err != nil {
-		return 0
-	}
-	if n > 0 {
-		m.emitChange()
-	}
-	return n
-}
-
-// agentSupportsInboxInjection reports whether agentName's Dodo hook/extension
-// consumes `additionalContext` at turn start (including Pi's managed JS
-// extension, which invokes `dodo hook emit --agent pi --json`).
 func agentSupportsInboxInjection(agentName string) bool {
 	if supportsHookContextInjection(agentName) {
 		return true
@@ -640,51 +550,38 @@ func agentSupportsInboxInjection(agentName string) bool {
 	return strings.EqualFold(strings.TrimSpace(agentName), "pi")
 }
 
-// inboxDeliveryWarning explains when a stored message is unlikely to reach its
-// recipient automatically: Dodo only injects mail at turn start through agent
-// hooks, so a recipient without hooks must poll `dodo inbox unread` itself.
-func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
-	if m == nil || msg.IsBroadcast() {
+// DeliveryWarning explains when a stored message is unlikely to reach its
+// recipient automatically via turn-start hooks.
+func (s *InboxService) DeliveryWarning(msg inbox.Message) string {
+	if s == nil || s.locator == nil || msg.IsBroadcast() {
 		return ""
 	}
 	to := inbox.NormalizeRecipient(msg.To)
 	if to == "human" || to == "cli" || to == "external" {
 		return ""
 	}
-	type candidate struct {
-		paneID   int
-		kind     PaneKind
-		extAgent string
-	}
-	checkCandidate := func(c candidate) (bool, string) {
-		if c.kind == PaneAgent {
+	checkCandidate := func(c InboxPaneInfo) (bool, string) {
+		if c.PaneKind == PaneAgent {
 			return true, ""
 		}
-		if c.extAgent == "" {
+		if c.ExternalAgent == "" {
 			return false, "no agent hook has reported from this pane"
 		}
-		if m.paneExternalAgentStale(c.paneID, c.extAgent) {
-			return false, fmt.Sprintf("agent %q hook state is stale (no longer running in this pane)", c.extAgent)
+		if c.ExternalStale {
+			return false, fmt.Sprintf("agent %q hook state is stale (no longer running in this pane)", c.ExternalAgent)
 		}
-		if !agentSupportsInboxInjection(c.extAgent) {
-			return false, fmt.Sprintf("agent %q does not support hook context injection", c.extAgent)
+		if !agentSupportsInboxInjection(c.ExternalAgent) {
+			return false, fmt.Sprintf("agent %q does not support hook context injection", c.ExternalAgent)
 		}
 		return true, ""
 	}
 	const poll = "; the recipient must run `dodo inbox unread` to see it"
 	if inbox.IsPaneAddress(to) {
-		m.mu.RLock()
-		_, p, err := m.resolveTargetLocked(to)
-		if err != nil || p == nil {
-			m.mu.RUnlock()
+		info, err := s.locator.ResolvePane(to)
+		if err != nil || (info.PaneID == 0 && info.PaneUID == "" && info.PaneRef == "") {
 			return "recipient pane not found; message will not be delivered"
 		}
-		c := candidate{paneID: p.ID, kind: p.Kind}
-		if ext := p.ExternalAgentStatus(); ext != nil {
-			c.extAgent = strings.TrimSpace(ext.Agent)
-		}
-		m.mu.RUnlock()
-		if ok, why := checkCandidate(c); !ok {
+		if ok, why := checkCandidate(info); !ok {
 			return "stored but not auto-deliverable: " + why + poll
 		}
 		return ""
@@ -692,39 +589,24 @@ func (m *WorkspaceManager) inboxDeliveryWarning(msg inbox.Message) string {
 	if strings.Contains(to, ":") {
 		return ""
 	}
-	var cands []candidate
-	m.mu.RLock()
-	for _, ws := range m.workspaces {
-		for _, p := range ws.Panes {
-			if p == nil || !paneAnswersTo(p, to) {
-				continue
-			}
-			c := candidate{paneID: p.ID, kind: p.Kind}
-			if ext := p.ExternalAgentStatus(); ext != nil {
-				c.extAgent = strings.TrimSpace(ext.Agent)
-			}
-			cands = append(cands, c)
-		}
-	}
-	m.mu.RUnlock()
+	cands := s.locator.MatchingAgentPanes(to)
 	if len(cands) == 0 {
 		return fmt.Sprintf("no live pane identifies as @%s%s", to, poll)
 	}
 	why := ""
 	for _, c := range cands {
-		ok, reason := checkCandidate(c)
-		if ok {
+		if ok, reason := checkCandidate(c); ok {
 			return ""
+		} else {
+			why = reason
 		}
-		why = reason
 	}
 	return "stored but not auto-deliverable: " + why + poll
 }
 
 // publishAckEvents emits one inbox.acked event per message whose read state
-// recipient actually changed. Large bulk acks are aggregated per sender and
-// workspace (still carrying From/To/WorkspaceID so filtered watchers match).
-func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
+// recipient actually changed, aggregating overflow beyond maxPerAck.
+func (s *InboxService) publishAckEvents(recipient string, ids []uint64) {
 	const maxPerAck = 50
 	if recipient == "" || len(ids) == 0 {
 		return
@@ -736,7 +618,7 @@ func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
 	overflow := map[key]int{}
 	var order []key
 	for i, id := range ids {
-		msg, ok := m.GetInbox(id)
+		msg, ok := s.Get(id)
 		if !ok {
 			continue
 		}
@@ -748,16 +630,21 @@ func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
 			overflow[k]++
 			continue
 		}
-		m.publishEvent(events.Event{
-			Type:      "inbox.acked",
-			InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: recipient, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
-			WorkspaceID: msg.WorkspaceID,
-			Detail:      recipient,
-			Text:        msg.Summary(),
+		s.publishEvent(events.Event{
+			Type:           "inbox.acked",
+			InboxFrom:      msg.From,
+			InboxTo:        msg.To,
+			InboxKind:      msg.Kind,
+			InboxRecipient: recipient,
+			InboxRef:       msg.RecipientRef,
+			InboxID:        msg.DisplayID(),
+			WorkspaceID:    msg.WorkspaceID,
+			Detail:         recipient,
+			Text:           msg.Summary(),
 		})
 	}
 	for _, k := range order {
-		m.publishEvent(events.Event{
+		s.publishEvent(events.Event{
 			Type:           "inbox.acked",
 			InboxFrom:      k.from,
 			InboxTo:        recipient,
@@ -768,20 +655,4 @@ func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
 			Text:           fmt.Sprintf("%d more message(s) acknowledged", overflow[k]),
 		})
 	}
-}
-
-// paneAnswersTo reports whether pane p receives turn-start injection for
-// direct mail addressed to name: its instance name (pi-1), or the harness it
-// runs (pi), matching the aliases used by hook injection.
-func paneAnswersTo(p *Pane, name string) bool {
-	if inboxPaneName(p) == name {
-		return true
-	}
-	if ext := p.ExternalAgentStatus(); ext != nil && inbox.NormalizeRecipient(ext.Agent) == name {
-		return true
-	}
-	if det := p.DetectedAgentStatus(); det != nil && inbox.NormalizeRecipient(det.Agent) == name {
-		return true
-	}
-	return false
 }

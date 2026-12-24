@@ -156,7 +156,7 @@ func (a *App) fetchIssueList(root string, state gitservice.IssueState, limit int
 	lc.limit = limit
 	lc.search = search
 	seq := lc.seq
-	backend := a.gitPort()
+	backend := a.gitIssuePort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
@@ -187,7 +187,7 @@ func (a *App) fetchIssueDetail(root string, number int) {
 	d := &issueDetail{seq: a.nextPRSeq(), loading: true}
 	st.details[number] = d
 	seq := d.seq
-	backend := a.gitPort()
+	backend := a.gitIssuePort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
@@ -668,7 +668,7 @@ func (a *App) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue)
 	}
 	root := ws.Root
 	num := iss.Number
-	backend := a.gitPort()
+	backend := a.gitIssuePort()
 	a.openConfirmModal(title, iss.Title, btn, func() {
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
@@ -703,7 +703,7 @@ func (a *App) openIssueInBrowserAsync(root string, number int) {
 		a.Toast("No issue selected")
 		return
 	}
-	backend := a.gitPort()
+	backend := a.gitIssuePort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()

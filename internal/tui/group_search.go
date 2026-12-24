@@ -16,7 +16,7 @@ const groupTimelinePageSize = 120
 // message in ascending group_seq order. If historyFromSeq points beyond the
 // current messages (for example after an external /clear reset group_seq to 1),
 // it falls back to the latest page.
-func loadGroupHistoryWindow(gp GroupPort, groupID string, historyFromSeq int64) ([]group.Message, bool, error) {
+func loadGroupHistoryWindow(gp GroupQueryPort, groupID string, historyFromSeq int64) ([]group.Message, bool, error) {
 	if historyFromSeq <= 0 {
 		return gp.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
 	}
@@ -31,10 +31,10 @@ func loadGroupHistoryWindow(gp GroupPort, groupID string, historyFromSeq int64) 
 }
 
 func (a *App) loadEarlierGroupMessages(v *groupPaneView) {
-	if a.mgr == nil || v == nil || v.roundRef != "" || !v.hasMoreHistory || v.lastEarliestSeq <= 1 {
+	if v == nil || v.roundRef != "" || !v.hasMoreHistory || v.lastEarliestSeq <= 1 {
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -64,10 +64,10 @@ func (a *App) focusGroupRound(v *groupPaneView, roundRef string, focusInput bool
 }
 
 func (a *App) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, focusInput bool) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -156,11 +156,11 @@ func (a *App) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.M
 }
 
 func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
 	groupID := v.groupID
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return

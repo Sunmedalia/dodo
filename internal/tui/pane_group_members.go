@@ -31,7 +31,8 @@ func (a *App) jumpToGroupMember(m group.Member) {
 }
 
 func (a *App) wakeGroupMembers(groupID string, aliases []string) {
-	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
+	mp := a.groupMemberPort()
+	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
 	if a.groupWaking == nil {
@@ -48,7 +49,7 @@ func (a *App) wakeGroupMembers(groupID string, aliases []string) {
 	})
 	a.ToastInfo("Waking offline member(s)…")
 	a.spawnBG(func(ctx context.Context) {
-		res, err := a.groupPort().WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
+		res, err := mp.WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
 		post(func() {
 			for _, gv := range a.groupViews {
 				if gv != nil && gv.groupID == groupID {
@@ -81,10 +82,11 @@ func (a *App) wakeGroupMembers(groupID string, aliases []string) {
 }
 
 func (a *App) hideGroupMembers(groupID string, aliases []string) {
-	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
+	mp := a.groupMemberPort()
+	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
-	res, err := a.mgr.HideGroupSessions(groupID, aliases)
+	res, err := mp.HideGroupSessions(groupID, aliases)
 	if err != nil {
 		a.ToastError("Hide failed: " + err.Error())
 		return
@@ -114,7 +116,8 @@ func (a *App) hideGroupMembers(groupID string, aliases []string) {
 }
 
 func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
-	if a.mgr == nil || m.GroupID == "" || (m.ID == "" && m.Alias == "") {
+	mp := a.groupMemberPort()
+	if mp == nil || m.GroupID == "" || (m.ID == "" && m.Alias == "") {
 		return
 	}
 	ref := m.ID
@@ -129,7 +132,7 @@ func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
 	post := a.groupModalPost()
 	a.Toast("Reopening @" + m.Alias + "…")
 	a.spawnBG(func(ctx context.Context) {
-		reopened, err := a.groupPort().ReopenGroupMember(ctx, m.GroupID, ref, forceHidden)
+		reopened, err := mp.ReopenGroupMember(ctx, m.GroupID, ref, forceHidden)
 		post(func() {
 			if err != nil {
 				a.Toast("Reopen failed: " + err.Error())
@@ -149,13 +152,18 @@ func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
 }
 
 func (a *App) hideGroupSession(id int, groupID string) {
-	if err := a.mgr.HideGroupSession(id, groupID); err != nil {
+	mp := a.groupMemberPort()
+	if mp == nil {
+		return
+	}
+	if err := mp.HideGroupSession(id, groupID); err != nil {
 		a.Toast(err.Error())
 		return
 	}
 	jump := a.paneReturn
 	a.paneReturn = notificationReturn{}
-	if jump.to != id || a.groupPort().GroupPaneID(jump.from) != groupID || !a.focusPaneByID(jump.from, jump.zoomed) {
+	qp := a.groupQueryPort()
+	if jump.to != id || qp == nil || qp.GroupPaneID(jump.from) != groupID || !a.focusPaneByID(jump.from, jump.zoomed) {
 		a.openGroupPaneWithID(groupID)
 	}
 	a.Toast("Session hidden · still running")
@@ -174,7 +182,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 	if a.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
 		if from.ActivePaneID != id {
-			a.paneReturn.groupID = a.groupPort().GroupPaneID(from.ActivePaneID)
+			a.paneReturn.groupID = a.groupQueryPort().GroupPaneID(from.ActivePaneID)
 		}
 		return true
 	}
@@ -299,10 +307,14 @@ func parseDecisionSlashArgs(arg string) (supersedeRefs []string, body string, er
 }
 
 func (a *App) confirmClearGroup(id string) {
+	if a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
 	a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
 		post := a.groupModalPost()
 		a.spawnBG(func(ctx context.Context) {
-			resetCount, err := a.groupPort().ClearGroup(ctx, id)
+			resetCount, err := a.groupMessagingPort().ClearGroup(ctx, id)
 			post(func() {
 				if err != nil {
 					a.Toast(err.Error())

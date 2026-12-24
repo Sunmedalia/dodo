@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -503,15 +504,52 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(laun
 	return items
 }
 
+const hookedLaunchToolsCacheTTL = 5 * time.Second
+
+func (a *App) invalidateHookedToolsCache() {
+	// Also invalidate in-flight probes, including hook changes that leave
+	// cfgRevision unchanged. Never offer a stale launch path while refreshing.
+	a.hookedProbe++
+	a.launchProbe++
+	a.launchChecked = false
+	a.launchTools = nil
+	a.hookedTools = nil
+	a.hookedChecked = false
+}
+
+func (a *App) setHookedLaunchTools(root string, hooked []launchTool) {
+	a.hookedRoot = root
+	a.hookedTools = hooked
+	a.hookedCfgRev = a.cfgRevision
+	a.hookedAt = time.Now()
+	a.hookedChecked = true
+}
+
+func (a *App) hookedLaunchToolsFresh(root string) ([]launchTool, bool) {
+	if a.harnessDetectFn != nil {
+		return nil, false
+	}
+	if a.hookedChecked && a.hookedRoot == root && a.hookedCfgRev == a.cfgRevision && time.Since(a.hookedAt) < hookedLaunchToolsCacheTTL {
+		return a.hookedTools, true
+	}
+	return nil, false
+}
+
 func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch func(launchTool)) {
 	root := a.activeWorkspaceRoot()
+	if cached, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		m.Items = a.paneTypePickerItems(onPick, onLaunch, cached)
+		a.openModal(m)
+		return
+	}
+	a.hookedProbe++
+	probe, rev := a.hookedProbe, a.cfgRevision
 	extra := append([]string(nil), a.cfg.ExtraPaths...)
 	resolver := a.toolResolver()
 	detect := a.harnessDetectFn
 	if !a.loopRunning.Load() {
 		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
-		a.hookedRoot = root
-		a.hookedTools = hooked
+		a.setHookedLaunchTools(root, hooked)
 		m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
 		a.openModal(m)
 		return
@@ -528,11 +566,10 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 			return
 		}
 		a.Post(func() {
-			if a.activeWorkspaceRoot() != root {
+			if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
 				return
 			}
-			a.hookedRoot = root
-			a.hookedTools = hooked
+			a.setHookedLaunchTools(root, hooked)
 			if a.modal != m {
 				return
 			}

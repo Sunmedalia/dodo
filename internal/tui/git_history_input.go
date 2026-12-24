@@ -14,7 +14,7 @@ func (a *App) confirmAbortMerge(ws *core.Workspace) {
 		return
 	}
 	root := ws.Root
-	backend := a.gitPort()
+	backend := a.gitBranchPort()
 	a.openConfirmModal("Abort Merge?", "Run `git merge --abort` in "+root, "Abort merge", func() {
 		a.runCheckoutOpAsync(ws, "", "Aborting merge", func(ctx context.Context) error {
 			return backend.AbortMerge(ctx, root)
@@ -239,7 +239,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 					return
 				}
 				root := ws.Root
-				backend := a.gitPort()
+				backend := a.gitBranchPort()
 				a.openConfirmModal("Delete Branch?", "Run `git branch -d "+b.Name+"` in "+root, "Delete "+b.Name, func() {
 					a.spawnBG(func(bgCtx context.Context) {
 						ctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
@@ -267,7 +267,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 					return
 				}
 				root := ws.Root
-				backend := a.gitPort()
+				backend := a.gitBranchPort()
 				a.openConfirmModal("Merge Branch?", "Merge "+b.Name+" into "+fallback(a.mgr.WorkspaceBranch(ws), "HEAD"), "Merge "+b.Name, func() {
 					a.runCheckoutOpAsync(ws, "", "Merging "+b.Name, func(ctx context.Context) error {
 						return backend.MergeBranch(ctx, root, b.Ref)
@@ -300,7 +300,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 			if v.histStashIdx >= 0 && v.histStashIdx < len(st.stashes) {
 				se := st.stashes[v.histStashIdx]
 				root := ws.Root
-				backend := a.gitPort()
+				backend := a.gitHistoryPort()
 				a.openConfirmModal("Pop Stash?", "Apply and drop "+se.Ref+" ("+se.Message+")", "Pop "+se.Ref, func() {
 					a.runCheckoutOpAsync(ws, "", "Popping "+se.Ref, func(ctx context.Context) error {
 						return backend.StashPop(ctx, root, se.Ref)
@@ -317,7 +317,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 			if v.histStashIdx >= 0 && v.histStashIdx < len(st.stashes) {
 				ref := st.stashes[v.histStashIdx].Ref
 				root := ws.Root
-				backend := a.gitPort()
+				backend := a.gitHistoryPort()
 				a.runCheckoutOpAsync(ws, "", "Applying "+ref, func(ctx context.Context) error {
 					return backend.StashApply(ctx, root, ref)
 				}, func(err error) {
@@ -332,7 +332,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 			if v.histStashIdx >= 0 && v.histStashIdx < len(st.stashes) {
 				se := st.stashes[v.histStashIdx]
 				root := ws.Root
-				backend := a.gitPort()
+				backend := a.gitHistoryPort()
 				a.openConfirmModal("Drop Stash?", "Permanently drop "+se.Ref+" ("+se.Message+")", "Drop "+se.Ref, func() {
 					a.spawnBG(func(bgCtx context.Context) {
 						ctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)

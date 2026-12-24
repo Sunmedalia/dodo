@@ -107,3 +107,102 @@ func TestPromptRestoreRPCResumesAutoSave(t *testing.T) {
 		})
 	}
 }
+
+func TestRPCCompatibilityErrorCodesAndBatchSemantics(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := session.NewMemoryRepository()
+	m := NewWorkspaceManager(ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		SkipTermPTY: true,
+		SessionRepo: repo,
+	})
+	defer m.Close()
+	m.SetSessionSnapshotPath("/mem/compat-rpc.json")
+
+	// 1. Unknown action -> CodeControlUnsupported.
+	_, err := m.HandleControlRPC(ctx, "mux.nonexistent-action", nil)
+	var ce *daemon.ControlError
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlUnsupported {
+		t.Fatalf("unknown action: expected %q, got %v", daemon.CodeControlUnsupported, err)
+	}
+
+	// 2. Malformed JSON payload -> CodeControlInvalid.
+	_, err = m.HandleControlRPC(ctx, daemon.ActionMuxFocus, json.RawMessage(`{broken`))
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlInvalid {
+		t.Fatalf("malformed JSON: expected %q, got %v", daemon.CodeControlInvalid, err)
+	}
+
+	// 3. Unscoped pane ref -> CodeControlInvalid; scoped unknown pane & missing session -> CodeControlNotFound.
+	_, err = m.HandleControlRPC(ctx, daemon.ActionMuxFocus, json.RawMessage(`{"target":"p99999"}`))
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlInvalid {
+		t.Fatalf("unscoped pane focus: expected %q, got %v", daemon.CodeControlInvalid, err)
+	}
+	_, err = m.HandleControlRPC(ctx, daemon.ActionMuxFocus, json.RawMessage(`{"target":"w1:p99999"}`))
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlNotFound {
+		t.Fatalf("unknown pane focus: expected %q, got %v", daemon.CodeControlNotFound, err)
+	}
+	_, err = m.HandleControlRPC(ctx, daemon.ActionMuxRestoreSession, json.RawMessage(`{"path":"/mem/does-not-exist.json"}`))
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlNotFound {
+		t.Fatalf("missing session restore: expected %q, got %v", daemon.CodeControlNotFound, err)
+	}
+
+	// 4. Busy pane refuses restore-session without force=true -> CodeControlBusy.
+	if _, err := m.HandleControlRPC(ctx, daemon.ActionMuxSaveSession, nil); err != nil {
+		t.Fatalf("save-session failed: %v", err)
+	}
+	// Mark active agent busy via a simulated running state check using standalone SessionService RPC path
+	// and verify the router error mapping through HandleControlRPC.
+	busySvc := NewSessionService(SessionServiceOptions{
+		Workbench: &fakeSessionWorkbench{root: m.Root(), busy: true, busyReason: "agent turn running"},
+		Repo:      repo,
+		Path:      "/mem/compat-rpc.json",
+	})
+	_, err = busySvc.RestoreSession(ctx, daemon.MuxSessionSnapshotRequest{Force: false})
+	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlBusy {
+		t.Fatalf("busy restore: expected %q, got %v", daemon.CodeControlBusy, err)
+	}
+
+	// 5. mux.batch StopOnError=true stops immediately after the failing item.
+	items := []daemon.MuxBatchItem{
+		{Action: daemon.ActionMuxList},
+		{Action: daemon.ActionMuxFocus, Payload: json.RawMessage(`{"target":"w1:p99999"}`)},
+		{Action: daemon.ActionMuxList},
+	}
+	stopResp, err := m.muxBatch(ctx, daemon.MuxBatchRequest{Items: items, StopOnError: true})
+	if err != nil {
+		t.Fatalf("mux.batch StopOnError=true returned transport error: %v", err)
+	}
+	if stopResp.OK || len(stopResp.Results) != 2 {
+		t.Fatalf("StopOnError=true should stop after index 1: got ok=%v len=%d results=%+v", stopResp.OK, len(stopResp.Results), stopResp.Results)
+	}
+	if !stopResp.Results[0].OK || stopResp.Results[1].OK || stopResp.Results[1].Code != daemon.CodeControlNotFound {
+		t.Fatalf("StopOnError=true item statuses mismatch: %+v", stopResp.Results)
+	}
+
+	// 6. mux.batch StopOnError=false continues executing remaining items after an error.
+	contResp, err := m.muxBatch(ctx, daemon.MuxBatchRequest{Items: items, StopOnError: false})
+	if err != nil {
+		t.Fatalf("mux.batch StopOnError=false returned transport error: %v", err)
+	}
+	if contResp.OK || len(contResp.Results) != 3 {
+		t.Fatalf("StopOnError=false should execute all 3 items: got ok=%v len=%d results=%+v", contResp.OK, len(contResp.Results), contResp.Results)
+	}
+	if !contResp.Results[0].OK || contResp.Results[1].OK || contResp.Results[1].Code != daemon.CodeControlNotFound || !contResp.Results[2].OK {
+		t.Fatalf("StopOnError=false item statuses mismatch: %+v", contResp.Results)
+	}
+
+	// 7. Nested mux.batch is rejected with CodeControlInvalid.
+	nestedResp, err := m.muxBatch(ctx, daemon.MuxBatchRequest{
+		StopOnError: true,
+		Items: []daemon.MuxBatchItem{
+			{Action: daemon.ActionMuxBatch, Payload: json.RawMessage(`{"items":[]}`)},
+			{Action: daemon.ActionMuxList},
+		},
+	})
+	if err != nil || nestedResp.OK || len(nestedResp.Results) != 1 || nestedResp.Results[0].Code != daemon.CodeControlInvalid {
+		t.Fatalf("nested mux.batch mismatch: resp=%+v err=%v", nestedResp, err)
+	}
+}

@@ -223,7 +223,7 @@ func (a *App) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, r
 		btn := core.Rect{X: r.X + w + 1, Y: r.Y, W: 7, H: 1}
 		a.put(btn.X, btn.Y, btn.W, "[Retry]", a.styles.Accent.Bold(true))
 		a.registerClick(btn, func() {
-			gp := a.groupPort()
+			gp := a.groupDispatchPort()
 			if gp == nil {
 				a.Toast("Group service unavailable")
 				return

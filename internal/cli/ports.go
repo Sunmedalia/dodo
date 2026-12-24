@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"time"
 
@@ -19,6 +20,7 @@ type ControlClient interface {
 // DaemonRegistry abstracts daemon discovery, lifecycle control, and config notifications.
 type DaemonRegistry interface {
 	EndpointExists(sockPath string) bool
+	Dial(ctx context.Context, sockPath string, timeout time.Duration) (net.Conn, error)
 	StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error
 	ClearSessionSnapshot(cfgPath, root string)
 	List(cfgPath string) ([]daemon.Info, error)
@@ -40,6 +42,10 @@ type defaultDaemonClient struct{}
 func (defaultDaemonClient) EndpointExists(sockPath string) bool {
 	_, err := os.Stat(sockPath)
 	return err == nil
+}
+
+func (defaultDaemonClient) Dial(ctx context.Context, sockPath string, timeout time.Duration) (net.Conn, error) {
+	return daemon.DialDaemonContext(ctx, sockPath, timeout)
 }
 
 func (defaultDaemonClient) StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error {

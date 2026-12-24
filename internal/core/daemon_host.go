@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,76 +77,18 @@ type StartupRestoreResult struct {
 // RestoreStartupSession loads and restores the saved workbench snapshot (backing
 // up corrupt files) and applies an optional --resume native agent session ID.
 func RestoreStartupSession(ctx context.Context, mgr *WorkspaceManager, cfg config.Config, opts StartupRestoreOptions) StartupRestoreResult {
-	var out StartupRestoreResult
 	if mgr == nil {
-		return out
+		return StartupRestoreResult{}
 	}
-	if !opts.NoSession && (opts.ForceRestore || cfg.SessionRestore != "off") {
-		snapPath := mgr.SessionSnapshotPath()
-		repo := mgr.SessionRepo()
-		if snap, loadErr := repo.Load(snapPath); loadErr == nil {
-			mode := cfg.SessionRestore
-			if opts.ForceRestore {
-				mode = "auto"
-			}
-			switch mode {
-			case "prompt":
-				out.PauseAutoSave = true
-				out.StartupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
-			default: // "auto"
-				if res, restErr := mgr.RestoreWorkbenchSnapshotWithOptions(ctx, snap, RestoreOptions{
-					AsyncAgents: true,
-					AsyncViews:  !opts.Headless,
-				}); restErr == nil {
-					out.SidebarOpen = res.SidebarOpen
-					out.SidebarWidth = res.SidebarWidth
-					out.StartupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
-					if len(res.Warnings) > 0 {
-						out.StartupToast += " · " + res.Warnings[0]
-					}
-				}
-			}
-		} else if !os.IsNotExist(loadErr) {
-			if backupPath, renErr := repo.BackupCorrupt(snapPath, time.Now()); renErr == nil {
-				out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
-			} else {
-				out.StartupToast = "Corrupt session snapshot skipped: " + loadErr.Error()
-			}
-		}
-	}
-
-	if msg := ApplyStartupResume(mgr, opts.ResumeID); msg != "" {
-		if out.StartupToast != "" {
-			out.StartupToast += " · " + msg
-		} else {
-			out.StartupToast = msg
-		}
-	}
-	return out
+	return mgr.Sessions().RestoreStartup(ctx, cfg, opts)
 }
 
 // ApplyStartupResume resumes a saved Native Agent session by ID or "latest".
 func ApplyStartupResume(mgr *WorkspaceManager, resumeID string) string {
-	resumeID = strings.TrimSpace(resumeID)
-	if mgr == nil || resumeID == "" {
+	if mgr == nil {
 		return ""
 	}
-	ws := mgr.ActiveWorkspace()
-	if ws == nil || ws.PrimaryAgent() == nil {
-		return ""
-	}
-	ag := ws.PrimaryAgent()
-	if strings.EqualFold(resumeID, "latest") {
-		sid, err := ag.ResumeLatestSession()
-		if err != nil {
-			return "Resume failed: " + err.Error()
-		}
-		return "Resumed session " + sid
-	}
-	if err := ag.ResumeSession(resumeID); err != nil {
-		return "Resume failed: " + err.Error()
-	}
-	return "Resumed session " + resumeID
+	return mgr.Sessions().ApplyStartupResume(resumeID)
 }
 
 // DaemonUIHooks bridges optional TUI presentation state into DaemonHost.
@@ -157,6 +98,7 @@ type DaemonUIHooks struct {
 	SyncAttention      func(attachedClients int) (agentErrors, unreadDone int)
 	UIStateSnapshot    func() *WorkbenchUIState
 	OnBeforeFlushSave  func()
+	OnSessionSaveError func(err error)
 	OnRequestShutdown  func(keepSession bool)
 	OnConfigLoaded     func(fresh config.Config, announce bool)
 	OnConfigWatchError func(changedPath string, err error)
@@ -171,6 +113,9 @@ type DaemonHostOptions struct {
 	ConfigLoader              ConfigReloader
 	SessionAutoSave           bool
 	PauseAutoSaveUntilRestore bool
+	AutoSaveDebounce          time.Duration
+	AutoSavePeriodic          time.Duration
+	TermSignals               <-chan os.Signal
 	UI                        DaemonUIHooks
 }
 
@@ -186,16 +131,19 @@ type DaemonHost struct {
 	cfgMu sync.RWMutex
 	cfg   config.Config
 
-	sessionAutoSave bool
-	pauseAutoSave   bool
-	saverMu         sync.Mutex
-	sessionSaver    *SessionAutoSaver
+	sessionAutoSave  bool
+	pauseAutoSave    bool
+	autoSaveDebounce time.Duration
+	autoSavePeriodic time.Duration
+	saverMu          sync.Mutex
+	sessionSaver     *SessionAutoSaver
 
 	clearSnapshotOnExit    atomic.Bool
 	preserveSnapshotOnExit atomic.Bool
 
 	notifyCh    chan struct{}
 	quitCh      chan struct{}
+	termSignals <-chan os.Signal
 	quitOnce    sync.Once
 	installOnce sync.Once
 
@@ -235,15 +183,18 @@ func NewDaemonHost(opts DaemonHostOptions) *DaemonHost {
 		cfgLoader = defaultConfigReloader{}
 	}
 	return &DaemonHost{
-		wb:              wb,
-		srv:             opts.Server,
-		cfgLoader:       cfgLoader,
-		cfg:             opts.Config,
-		sessionAutoSave: opts.SessionAutoSave,
-		pauseAutoSave:   opts.PauseAutoSaveUntilRestore,
-		notifyCh:        make(chan struct{}, 1),
-		quitCh:          make(chan struct{}),
-		ui:              opts.UI,
+		wb:               wb,
+		srv:              opts.Server,
+		cfgLoader:        cfgLoader,
+		cfg:              opts.Config,
+		sessionAutoSave:  opts.SessionAutoSave,
+		pauseAutoSave:    opts.PauseAutoSaveUntilRestore,
+		autoSaveDebounce: opts.AutoSaveDebounce,
+		autoSavePeriodic: opts.AutoSavePeriodic,
+		notifyCh:         make(chan struct{}, 1),
+		quitCh:           make(chan struct{}),
+		termSignals:      opts.TermSignals,
+		ui:               opts.UI,
 	}
 }
 
@@ -376,7 +327,8 @@ func (h *DaemonHost) StartSessionAutoSave() *SessionAutoSaver {
 	if h.sessionSaver != nil {
 		return h.sessionSaver
 	}
-	saver := newSessionAutoSaverForWorkbench(h.wb, h.getUI().UIStateSnapshot)
+	ui := h.getUI()
+	saver := newSessionAutoSaverForWorkbench(h.wb, ui.UIStateSnapshot, ui.OnSessionSaveError, h.autoSaveDebounce, h.autoSavePeriodic)
 	if h.pauseAutoSave {
 		saver.SetPaused(true)
 	}
@@ -531,9 +483,13 @@ func (h *DaemonHost) RunHeadless(ctx context.Context) error {
 		signal.Notify(reloadSigCh, sigs...)
 		defer signal.Stop(reloadSigCh)
 	}
-	termSigCh := make(chan os.Signal, 2)
-	signal.Notify(termSigCh, syscall.SIGTERM, os.Interrupt)
-	defer signal.Stop(termSigCh)
+	termSigCh := h.termSignals
+	if termSigCh == nil {
+		sigCh := make(chan os.Signal, 2)
+		signal.Notify(sigCh, syscall.SIGTERM, os.Interrupt)
+		defer signal.Stop(sigCh)
+		termSigCh = sigCh
+	}
 
 	cfgWatcher := h.StartConfigWatcher(h.wb.Root())
 	var watchCh <-chan config.WatchEvent

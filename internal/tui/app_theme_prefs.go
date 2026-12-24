@@ -509,6 +509,27 @@ func (a *App) daemonUIHooks() core.DaemonUIHooks {
 		},
 		UIStateSnapshot:   a.uiStateSnapshot,
 		OnBeforeFlushSave: a.syncSavedUIState,
+		OnSessionSaveError: func(err error) {
+			if err == nil {
+				return
+			}
+			a.Post(func() {
+				a.Toast("Auto-save session failed: " + err.Error())
+			})
+		},
+		OnConfigLoaded: func(fresh config.Config, announce bool) {
+			a.configWatchErr = ""
+			a.configWatchErrPath = ""
+			a.applyLoadedConfig(fresh, announce)
+		},
+		OnConfigWatchError: func(changedPath string, err error) {
+			if err == nil {
+				return
+			}
+			a.configWatchErr = err.Error()
+			a.configWatchErrPath = changedPath
+			a.Toast("Reload config failed: " + err.Error())
+		},
 		OnRequestShutdown: func(keepSession bool) {
 			if keepSession {
 				a.RequestQuitPreservingSnapshot()

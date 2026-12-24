@@ -2324,3 +2324,22 @@ func TestAgentCursorAcrossThemes(t *testing.T) {
 		t.Fatalf("transparent cursor style=%v on %v", st, app.palette.ReferenceBG)
 	}
 }
+
+func TestFailedManualSaveKeepsSnapshotProtection(t *testing.T) {
+	a, _, _, dir := newTestApp(t, 100, 32)
+	a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
+	defer a.sessionSaver.StopWithoutFlush()
+	a.sessionSaver.SetPaused(true)
+	a.pauseSessionAutoSave = true
+	// main.go is a regular file. The repository cannot create a directory under it.
+	a.mgr.SetSessionSnapshotPath(filepath.Join(dir, "main.go", "snapshot.json"))
+	a.saveSessionSnapshotNow()
+	if !a.pauseSessionAutoSave || !a.sessionSaver.IsPaused() {
+		t.Fatal("failed manual save lifted snapshot protection")
+	}
+	a.mgr.SetSessionSnapshotPath(filepath.Join(dir, "snapshot.json"))
+	a.saveSessionSnapshotNow()
+	if a.pauseSessionAutoSave || a.sessionSaver.IsPaused() {
+		t.Fatal("successful manual save did not resume auto-save")
+	}
+}

@@ -67,7 +67,7 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		v.redoStack = savedRedo
 		v.nextPasteID = savedNextPaste
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupMessagingPort(a.groupMessagingPort())
 	if err != nil {
 		restoreDraft()
 		a.Toast("Group error: " + err.Error())
@@ -94,8 +94,10 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		// The message menu selects a parent for one reply only.
 		if v.round != nil && v.round.Root == res.Message.RoundSeq && len(v.round.Messages) > 0 {
 			v.roundRef = v.round.Messages[0].Code
-		} else if r, rerr := gp.Round(v.groupID, res.Message.Code); rerr == nil && len(r.Messages) > 0 {
-			v.roundRef = r.Messages[0].Code
+		} else if query := a.groupQueryPort(); query != nil {
+			if r, rerr := query.Round(v.groupID, res.Message.Code); rerr == nil && len(r.Messages) > 0 {
+				v.roundRef = r.Messages[0].Code
+			}
 		}
 	}
 	v.forceAnchor = false
@@ -107,13 +109,13 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 }
 
 func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg string) {
-	gp, err := requireGroupPort(a.groupPort())
-	if err != nil {
-		a.Toast("Group error: " + err.Error())
-		return
-	}
 	switch cmd {
 	case "/round":
+		query := a.groupQueryPort()
+		if query == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		trimmed := strings.TrimSpace(arg)
 		if trimmed == "" {
 			a.openGroupRoundPickerModal(v)
@@ -124,7 +126,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			v.scrollLines = 0
 			return
 		}
-		r, err := gp.Round(v.groupID, trimmed)
+		r, err := query.Round(v.groupID, trimmed)
 		if err != nil {
 			a.Toast(err.Error())
 			return
@@ -151,6 +153,11 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/search":
 		a.openGroupSearchModal(v, arg)
 	case "/retry", "/summarize":
+		dispatch := a.groupDispatchPort()
+		if dispatch == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		trimmed := strings.TrimSpace(arg)
 		if trimmed == "" {
 			if cmd == "/retry" {
@@ -170,21 +177,26 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			ref = fields[1]
 		}
 		if cmd == "/retry" {
-			a.confirmGroupRetry(gp, v.groupID, ref, fields[0])
+			a.confirmGroupRetry(a.groupQueryPort(), v.groupID, ref, fields[0])
 			return
 		}
-		if _, err := gp.Summarize(v.groupID, ref, fields[0]); err != nil {
+		if _, err := dispatch.Summarize(v.groupID, ref, fields[0]); err != nil {
 			a.Toast(err.Error())
 			return
 		}
 		a.Toast("Requested summary from @" + group.NormalizeAlias(fields[0]))
 	case "/critique":
+		dispatch := a.groupDispatchPort()
+		if dispatch == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		targets, ref, anonymous, err := parseCritiqueSlashArgs(arg, v.roundRef)
 		if err != nil {
 			a.Toast(err.Error())
 			return
 		}
-		res, err := gp.Critique(v.groupID, ref, targets, anonymous)
+		res, err := dispatch.Critique(v.groupID, ref, targets, anonymous)
 		if err != nil {
 			a.Toast(err.Error())
 			return
@@ -195,6 +207,11 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		a.Toast(fmt.Sprintf("Requested %s critique (%d member(s))", mode, len(res.Dispatches)))
 	case "/goal":
+		messages := a.groupMessagingPort()
+		if messages == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		if strings.TrimSpace(arg) == "" {
 			a.openGroupGoalModal(v)
 			return
@@ -204,7 +221,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(err.Error())
 			return
 		}
-		res, err := gp.StartGroupGoal(group.GroupGoalInput{
+		res, err := messages.StartGroupGoal(group.GroupGoalInput{
 			GroupRef:    v.groupID,
 			SenderAlias: a.cfg.EffectiveUserName(),
 			Coordinator: coord,
@@ -218,6 +235,11 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		v.roundRef = res.Message.Code
 		a.Toast(fmt.Sprintf("Started goal #%d · @%s (max %d waves)", res.Goal.RoundSeq, res.Goal.CoordinatorAlias, res.Goal.MaxWaves))
 	case "/council":
+		messages := a.groupMessagingPort()
+		if messages == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		if strings.TrimSpace(arg) == "" {
 			a.openGroupCouncilModal(v)
 			return
@@ -227,13 +249,19 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(err.Error())
 			return
 		}
-		res, err := a.groupPort().StartCouncil(context.Background(), req)
+		res, err := messages.StartCouncil(context.Background(), req)
 		if err != nil {
 			a.Toast(err.Error())
 			return
 		}
 		a.Toast(fmt.Sprintf("Started council #%d (%d reviewer(s), chair @%s)", res.Message.RoundSeq, len(req.Reviewers), req.Chair))
 	case "/decision":
+		messages := a.groupMessagingPort()
+		query := a.groupQueryPort()
+		if messages == nil || query == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		if strings.TrimSpace(arg) == "" {
 			a.openGroupDecisionsModal(v)
 			return
@@ -244,19 +272,19 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if len(supersedeRefs) > 0 {
-			if _, err := gp.ValidateDecisionRefs(v.groupID, supersedeRefs); err != nil {
+			if _, err := messages.ValidateDecisionRefs(v.groupID, supersedeRefs); err != nil {
 				a.Toast(err.Error())
 				return
 			}
 		}
 		replyTo := ""
-		if r, err := gp.Round(v.groupID, v.roundRef); err == nil {
+		if r, err := query.Round(v.groupID, v.roundRef); err == nil {
 			replyTo = r.Messages[0].Code
 		} else if strings.TrimSpace(v.roundRef) != "" || !errors.Is(err, group.ErrMessageNotFound) {
 			a.Toast(err.Error())
 			return
 		}
-		res, err := gp.PostMessage(group.PostInput{
+		res, err := messages.PostMessage(group.PostInput{
 			GroupRef:    v.groupID,
 			ReplyToRef:  replyTo,
 			Body:        body,
@@ -269,7 +297,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if len(supersedeRefs) > 0 {
-			supCodes, serr := gp.RecordDecisionSupersedes(v.groupID, res.Message.Code, supersedeRefs)
+			supCodes, serr := messages.RecordDecisionSupersedes(v.groupID, res.Message.Code, supersedeRefs)
 			if serr != nil {
 				a.Toast(serr.Error())
 				return
@@ -281,11 +309,16 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/decisions":
 		a.openGroupDecisionsModal(v)
 	case "/task":
+		query := a.groupQueryPort()
+		if query == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		if strings.TrimSpace(arg) == "" {
 			a.openTasks()
 			return
 		}
-		a.confirmGroupTask(gp, v.groupID, v.roundRef, arg)
+		a.confirmGroupTask(query, v.groupID, v.roundRef, arg)
 	case "/tasks":
 		a.openTasks()
 	case "/add":
@@ -295,6 +328,11 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/hide":
 		a.hideGroupMembers(v.groupID, strings.Fields(arg))
 	case "/admin":
+		members := a.groupMemberPort()
+		if members == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
 			a.openGroupAdminPickerModal(v)
@@ -316,7 +354,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 				return
 			}
 		}
-		updated, uerr := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+		updated, uerr := members.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 			Group:  v.groupID,
 			Member: fields[0],
 			Admin:  &grant,
@@ -340,6 +378,11 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/members":
 		a.openGroupManage(v)
 	case "/new":
+		messages := a.groupMessagingPort()
+		if messages == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
 			a.openGroupCreateModal(p.ID)
@@ -366,7 +409,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			post := a.groupModalPost()
 			a.Toast("Creating group from preset " + presetID + "…")
 			a.spawnBG(func(ctx context.Context) {
-				res, err := a.groupPort().CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
+				res, err := messages.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
 				post(func() {
 					if err != nil {
 						a.Toast("Create failed: " + err.Error())
@@ -383,7 +426,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			})
 			return
 		}
-		g, err := gp.CreateGroup(name, topic, 0, group.DefaultPolicy())
+		g, err := messages.CreateGroup(name, topic, 0, group.DefaultPolicy())
 		if err != nil {
 			a.Toast(err.Error())
 			return
@@ -394,8 +437,13 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/presets":
 		a.openGroupPresetsModal(p.ID)
 	case "/archive":
+		query := a.groupQueryPort()
+		if query == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		sub := strings.ToLower(strings.TrimSpace(arg))
-		g, gerr := gp.GetGroup(v.groupID)
+		g, gerr := query.GetGroup(v.groupID)
 		if gerr != nil {
 			a.Toast(gerr.Error())
 			return
@@ -417,11 +465,16 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/switch":
 		a.openGroupSwitcherModal(p.ID)
 	case "/topic":
+		messages := a.groupMessagingPort()
+		if messages == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		if strings.TrimSpace(arg) == "" {
 			a.openGroupTopicModal(v.groupID, "")
 			return
 		}
-		if _, err := gp.UpdateGroupTopic(v.groupID, arg); err != nil {
+		if _, err := messages.UpdateGroupTopic(v.groupID, arg); err != nil {
 			a.Toast(err.Error())
 			return
 		}
@@ -435,12 +488,17 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/stop", "/cancel":
 		a.groupStop(v.groupID, v.roundRef, arg)
 	case "/compact":
+		members := a.groupMemberPort()
+		if members == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
 		id := v.groupID
 		alias := strings.TrimSpace(arg)
 		post := a.groupModalPost()
 		a.Toast("Compacting group member session(s)…")
 		a.spawnBG(func(ctx context.Context) {
-			n, err := a.groupPort().CompactGroupMembers(ctx, id, alias)
+			n, err := members.CompactGroupMembers(ctx, id, alias)
 			post(func() {
 				if err != nil {
 					a.Toast("Compact failed: " + err.Error())
@@ -456,7 +514,12 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 	case "/policy":
 		a.openGroupPolicyModal(v.groupID)
 	case "/export":
-		md, err := gp.ExportMarkdown(v.groupID)
+		query := a.groupQueryPort()
+		if query == nil {
+			a.Toast(errGroupUnavailable.Error())
+			return
+		}
+		md, err := query.ExportMarkdown(v.groupID)
 		if err != nil {
 			a.Toast(err.Error())
 			return
@@ -492,8 +555,8 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 }
 
 func (a *App) groupContinue(groupID, roundRef string, hops int) {
-	gp, err := requireGroupPort(a.groupPort())
-	if err != nil {
+	gp := a.groupDispatchPort()
+	if gp == nil {
 		return
 	}
 	res, err := gp.ContinueRound(groupID, roundRef, hops)
@@ -505,7 +568,11 @@ func (a *App) groupContinue(groupID, roundRef string, hops int) {
 }
 
 func (a *App) groupStop(groupID, roundRef, alias string) {
-	cancelled, err := a.groupPort().StopRoundDispatches(groupID, roundRef, alias)
+	if a.groupDispatchPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
+	cancelled, err := a.groupDispatchPort().StopRoundDispatches(groupID, roundRef, alias)
 	if err != nil {
 		a.Toast(err.Error())
 		return

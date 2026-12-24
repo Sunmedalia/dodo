@@ -15,24 +15,31 @@ import (
 	"dodo/internal/toolpath"
 )
 
-// GroupPort is the consumer-owned ISP port for group room operations.
-// UI code interacts with groups strictly through this port and never accesses group.Store.
-type GroupPort interface {
-	EnsureDefaultGroup() (group.Group, error)
+// GroupQueryPort is the narrow read/query port for group rooms, messages,
+// rounds, decisions, presets, and pane bindings.
+type GroupQueryPort interface {
 	ListGroups() ([]group.Group, error)
 	ListGroupsWithOptions(includeArchived bool) ([]group.Group, error)
 	ListLoadedGroups(includeArchived bool) ([]group.Group, bool, error)
 	GetGroup(ref string) (group.Group, error)
-	CreateGroup(name, topic string, workspaceID int, policy group.GroupPolicy) (group.Group, error)
 	ListGroupPresets() []group.PresetInfo
-	CreateGroupFromPreset(ctx context.Context, name, topic, presetID string, wsID int, overridePolicy *group.GroupPolicy, patch *group.PolicyPatch) (group.PresetCreateResult, error)
-	UpdateGroupTopic(ref, topic string) (group.Group, error)
-	UpdateGroupPolicy(ref string, policy group.GroupPolicy) (group.Group, error)
-	ArchiveGroup(ref string) (group.Group, error)
-	UnarchiveGroup(ref string) (group.Group, error)
-	DeleteGroup(ref string) (group.Group, error)
-	ClearGroup(ctx context.Context, ref string) (int, error)
-	CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error)
+	Round(groupRef, ref string) (group.Round, error)
+	ListRecentRounds(groupRef string, limit int) ([]group.RoundSummary, error)
+	ListMessagesBefore(groupRef string, beforeSeq int64, limit int) ([]group.Message, bool, error)
+	ListMessagesFrom(groupRef string, fromSeq int64, limit int) ([]group.Message, bool, error)
+	SearchMessages(groupRef, query string, limit int) ([]group.Message, error)
+	StoreVersion() (uint64, error)
+	ListDecisions(groupRef string, roundSeq int64, limit int) ([]group.Message, error)
+	CountDecisions(groupRef string) (int, error)
+	ExportMarkdown(groupRef string) (string, error)
+	BindGroupPane(paneID int, groupID, title string) bool
+	GroupPaneID(paneID int) string
+	GroupSessionOwnerID(paneID int) string
+}
+
+// GroupMemberPort is the narrow member-management port for adding, editing,
+// removing, waking, hiding, reopening, and compacting group members.
+type GroupMemberPort interface {
 	ListMembers(groupRef string) ([]group.Member, error)
 	GroupMembers(ref string) ([]group.Member, error)
 	ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error)
@@ -42,24 +49,37 @@ type GroupPort interface {
 	RemoveGroupMemberByID(groupRef, id string, closePane bool) (group.Member, error)
 	ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error)
 	WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error)
+	HideGroupSessions(groupRef string, aliases []string) (group.HideResult, error)
+	HideGroupSession(paneID int, groupID string) error
 	MemberModels(agent string) ([]string, error)
-	Round(groupRef, ref string) (group.Round, error)
-	ListRecentRounds(groupRef string, limit int) ([]group.RoundSummary, error)
-	ListMessagesBefore(groupRef string, beforeSeq int64, limit int) ([]group.Message, bool, error)
-	ListMessagesFrom(groupRef string, fromSeq int64, limit int) ([]group.Message, bool, error)
-	SearchMessages(groupRef, query string, limit int) ([]group.Message, error)
-	ActiveDispatches(groupRef string) ([]group.Dispatch, error)
-	DispatchesForMessages(groupID string, first, last int64) ([]group.Dispatch, error)
-	StoreVersion() (uint64, error)
-	ListDecisions(groupRef string, roundSeq int64, limit int) ([]group.Message, error)
-	CountDecisions(groupRef string) (int, error)
+	CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error)
+}
+
+// GroupMessagingPort is the narrow port for group room lifecycle and posting
+// messages, goals, councils, tasks, and decisions.
+type GroupMessagingPort interface {
+	EnsureDefaultGroup() (group.Group, error)
+	CreateGroup(name, topic string, workspaceID int, policy group.GroupPolicy) (group.Group, error)
+	CreateGroupFromPreset(ctx context.Context, name, topic, presetID string, wsID int, overridePolicy *group.GroupPolicy, patch *group.PolicyPatch) (group.PresetCreateResult, error)
+	UpdateGroupTopic(ref, topic string) (group.Group, error)
+	UpdateGroupPolicy(ref string, policy group.GroupPolicy) (group.Group, error)
+	ArchiveGroup(ref string) (group.Group, error)
+	UnarchiveGroup(ref string) (group.Group, error)
+	DeleteGroup(ref string) (group.Group, error)
+	ClearGroup(ctx context.Context, ref string) (int, error)
 	ValidateDecisionRefs(groupRef string, refs []string) ([]group.Message, error)
 	RecordDecisionSupersedes(groupRef, decisionCode string, targetRefs []string) ([]string, error)
-	ExportMarkdown(groupRef string) (string, error)
 	PostMessage(in group.PostInput) (group.PostResult, error)
 	StartGroupGoal(in group.GroupGoalInput) (group.GroupGoalResult, error)
 	StartCouncil(ctx context.Context, req core.CouncilRequest) (core.CouncilResult, error)
 	StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error)
+}
+
+// GroupDispatchPort is the narrow port for monitoring and controlling active
+// group dispatches and round actions.
+type GroupDispatchPort interface {
+	ActiveDispatches(groupRef string) ([]group.Dispatch, error)
+	DispatchesForMessages(groupID string, first, last int64) ([]group.Dispatch, error)
 	Retry(dispatchID string) (group.PostResult, error)
 	Summarize(groupRef, ref, alias string) (group.PostResult, error)
 	Critique(groupRef, roundRef string, targets []string, anonymous bool) (group.PostResult, error)
@@ -69,13 +89,19 @@ type GroupPort interface {
 	HasActiveGroupDispatches() bool
 	GroupDispatchLiveState(dispatch group.Dispatch) core.GroupDispatchLive
 	GroupReplyPreview(dispatch group.Dispatch) string
-	BindGroupPane(paneID int, groupID, title string) bool
-	GroupPaneID(paneID int) string
-	GroupSessionOwnerID(paneID int) string
 }
 
-// GitPort is the consumer-owned ISP port for Git, Diff, PR, Issue, and Worktree operations.
-type GitPort interface {
+// GroupPort composes all use-case group room ports. Callers and tests that only
+// need a single group workflow should depend on the corresponding narrow port.
+type GroupPort interface {
+	GroupQueryPort
+	GroupMemberPort
+	GroupMessagingPort
+	GroupDispatchPort
+}
+
+// GitBranchPort is the narrow port for branch & merge operations.
+type GitBranchPort interface {
 	Branches(ctx context.Context, root string) ([]gitservice.Branch, error)
 	CreateBranch(ctx context.Context, root, name, from string, switchTo, track bool) error
 	RenameBranch(ctx context.Context, root, oldName, newName string) error
@@ -83,6 +109,11 @@ type GitPort interface {
 	MergeBranch(ctx context.Context, root, ref string) error
 	AbortMerge(ctx context.Context, root string) error
 	MergeInProgress(ctx context.Context, root string) bool
+}
+
+// GitStagingPort is the narrow port for diff hunk/file staging, discard,
+// commit, and remote sync operations.
+type GitStagingPort interface {
 	FileHunks(ctx context.Context, root, path string, staged bool) ([]gitservice.Hunk, error)
 	StageFile(ctx context.Context, root string, f gitservice.File) error
 	UnstageFile(ctx context.Context, root string, f gitservice.File) error
@@ -95,6 +126,10 @@ type GitPort interface {
 	Fetch(ctx context.Context, root string) (string, error)
 	Pull(ctx context.Context, root string) (string, error)
 	Push(ctx context.Context, root string, setUpstream bool) (string, error)
+}
+
+// GitHistoryPort is the narrow port for commit log, revision comparison, and stashes.
+type GitHistoryPort interface {
 	Log(ctx context.Context, root, path string, limit int) ([]gitservice.Revision, error)
 	CommitFiles(ctx context.Context, root, hash string) ([]gitservice.CommitFile, error)
 	CompareRevision(ctx context.Context, root, hash string, file gitservice.CommitFile) (gitservice.Comparison, error)
@@ -103,6 +138,10 @@ type GitPort interface {
 	StashPop(ctx context.Context, root, ref string) error
 	StashApply(ctx context.Context, root, ref string) error
 	StashDrop(ctx context.Context, root, ref string) error
+}
+
+// GitPRPort is the narrow port for GitHub pull request operations.
+type GitPRPort interface {
 	ListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error)
 	ViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error)
 	PullRequestDiff(ctx context.Context, root string, number int) (string, error)
@@ -114,6 +153,10 @@ type GitPort interface {
 	ClosePullRequest(ctx context.Context, root string, number int) error
 	ReopenPullRequest(ctx context.Context, root string, number int) error
 	OpenPullRequest(ctx context.Context, root string, number int) error
+}
+
+// GitIssuePort is the narrow port for GitHub issue operations.
+type GitIssuePort interface {
 	ListIssues(ctx context.Context, root string, opts gitservice.IssueListOptions) ([]gitservice.IssueSummary, error)
 	ViewIssue(ctx context.Context, root string, number int) (*gitservice.Issue, error)
 	CreateIssue(ctx context.Context, root string, opts gitservice.CreateIssueOptions) (string, error)
@@ -121,8 +164,22 @@ type GitPort interface {
 	CloseIssue(ctx context.Context, root string, number int) error
 	ReopenIssue(ctx context.Context, root string, number int) error
 	OpenIssue(ctx context.Context, root string, number int) error
+}
+
+// GitWorktreePort is the narrow port for safe worktree change snapshotting and removal.
+type GitWorktreePort interface {
 	SnapshotWorktreeChanges(ctx context.Context, root string) (gitservice.WorktreeSnapshot, error)
 	RemoveWorktree(ctx context.Context, root string, confirmed *gitservice.WorktreeSnapshot) error
+}
+
+// GitPort composes all use-case Git, Diff, PR, Issue, and Worktree ports.
+type GitPort interface {
+	GitBranchPort
+	GitStagingPort
+	GitHistoryPort
+	GitPRPort
+	GitIssuePort
+	GitWorktreePort
 }
 
 // InboxPort is the consumer-owned ISP port for shared inbox operations.
@@ -172,12 +229,22 @@ type DaemonHostPort interface {
 
 // Compile-time assertions confirming core services satisfy TUI consumer ports.
 var (
-	_ GroupPort         = (*core.GroupService)(nil)
-	_ GitPort           = (*core.GitWorkbenchService)(nil)
-	_ InboxPort         = (*core.InboxService)(nil)
-	_ OrchestrationPort = (*core.OrchestrationService)(nil)
-	_ CatalogPort       = (*core.CatalogService)(nil)
-	_ DaemonHostPort    = (*core.DaemonHost)(nil)
+	_ GroupQueryPort     = (*core.GroupService)(nil)
+	_ GroupMemberPort    = (*core.GroupService)(nil)
+	_ GroupMessagingPort = (*core.GroupService)(nil)
+	_ GroupDispatchPort  = (*core.GroupService)(nil)
+	_ GroupPort          = (*core.GroupService)(nil)
+	_ GitBranchPort      = (*core.GitWorkbenchService)(nil)
+	_ GitStagingPort     = (*core.GitWorkbenchService)(nil)
+	_ GitHistoryPort     = (*core.GitWorkbenchService)(nil)
+	_ GitPRPort          = (*core.GitWorkbenchService)(nil)
+	_ GitIssuePort       = (*core.GitWorkbenchService)(nil)
+	_ GitWorktreePort    = (*core.GitWorkbenchService)(nil)
+	_ GitPort            = (*core.GitWorkbenchService)(nil)
+	_ InboxPort          = (*core.InboxService)(nil)
+	_ OrchestrationPort  = (*core.OrchestrationService)(nil)
+	_ CatalogPort        = (*core.CatalogService)(nil)
+	_ DaemonHostPort     = (*core.DaemonHost)(nil)
 )
 
 func (a *App) groupPort() GroupPort {
@@ -190,6 +257,34 @@ func (a *App) groupPort() GroupPort {
 	return nil
 }
 
+func (a *App) groupQueryPort() GroupQueryPort {
+	if a.groupQuery != nil {
+		return a.groupQuery
+	}
+	return a.groupPort()
+}
+
+func (a *App) groupMemberPort() GroupMemberPort {
+	if a.groupMembers != nil {
+		return a.groupMembers
+	}
+	return a.groupPort()
+}
+
+func (a *App) groupMessagingPort() GroupMessagingPort {
+	if a.groupMessaging != nil {
+		return a.groupMessaging
+	}
+	return a.groupPort()
+}
+
+func (a *App) groupDispatchPort() GroupDispatchPort {
+	if a.groupDispatches != nil {
+		return a.groupDispatches
+	}
+	return a.groupPort()
+}
+
 func (a *App) gitPort() GitPort {
 	if a.git != nil {
 		return a.git
@@ -198,6 +293,48 @@ func (a *App) gitPort() GitPort {
 		return a.mgr.Git()
 	}
 	return nil
+}
+
+func (a *App) gitBranchPort() GitBranchPort {
+	if a.gitBranches != nil {
+		return a.gitBranches
+	}
+	return a.gitPort()
+}
+
+func (a *App) gitStagingPort() GitStagingPort {
+	if a.gitStaging != nil {
+		return a.gitStaging
+	}
+	return a.gitPort()
+}
+
+func (a *App) gitHistoryPort() GitHistoryPort {
+	if a.gitHistory != nil {
+		return a.gitHistory
+	}
+	return a.gitPort()
+}
+
+func (a *App) gitPRPort() GitPRPort {
+	if a.gitPRs != nil {
+		return a.gitPRs
+	}
+	return a.gitPort()
+}
+
+func (a *App) gitIssuePort() GitIssuePort {
+	if a.gitIssues != nil {
+		return a.gitIssues
+	}
+	return a.gitPort()
+}
+
+func (a *App) gitWorktreePort() GitWorktreePort {
+	if a.gitWorktree != nil {
+		return a.gitWorktree
+	}
+	return a.gitPort()
 }
 
 func (a *App) inboxPort() InboxPort {
@@ -232,14 +369,28 @@ func (a *App) catalogPort() CatalogPort {
 
 var errGroupUnavailable = errors.New("group service unavailable")
 
-func requireGroupPort(gp GroupPort) (GroupPort, error) {
+func requireGroupMessagingPort(gp GroupMessagingPort) (GroupMessagingPort, error) {
 	if gp == nil {
 		return nil, errGroupUnavailable
 	}
 	return gp, nil
 }
 
-func mustStoreVersion(gp GroupPort) uint64 {
+func requireGroupQueryPort(gp GroupQueryPort) (GroupQueryPort, error) {
+	if gp == nil {
+		return nil, errGroupUnavailable
+	}
+	return gp, nil
+}
+
+func requireGroupMemberPort(mp GroupMemberPort) (GroupMemberPort, error) {
+	if mp == nil {
+		return nil, errGroupUnavailable
+	}
+	return mp, nil
+}
+
+func mustStoreVersion(gp GroupQueryPort) uint64 {
 	if gp == nil {
 		return 0
 	}

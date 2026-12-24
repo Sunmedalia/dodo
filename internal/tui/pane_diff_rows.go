@@ -552,7 +552,10 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 	}
 	unstage := gf.Staged() && !gf.Changed()
 	root := ws.Root
-	backend := a.gitPort()
+	backend := a.gitStagingPort()
+	if backend == nil {
+		return
+	}
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
@@ -595,7 +598,10 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 		return
 	}
 	root := ws.Root
-	backend := a.gitPort()
+	backend := a.gitStagingPort()
+	if backend == nil {
+		return
+	}
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
@@ -649,7 +655,10 @@ func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File
 	targetLine := f.Hunks[hunkIdx].CurrStartLine + 1
 	root := ws.Root
 	relPath := f.RelPath
-	backend := a.gitPort()
+	backend := a.gitStagingPort()
+	if backend == nil {
+		return
+	}
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {

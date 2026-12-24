@@ -64,7 +64,7 @@ func (a *App) refreshLoadedGroupList() {
 	if time.Since(a.groupList.updated) <= time.Second && a.groupList.includeArchived == a.showArchivedGroups {
 		return
 	}
-	groups, loaded, err := a.groupPort().ListLoadedGroups(a.showArchivedGroups)
+	groups, loaded, err := a.groupQueryPort().ListLoadedGroups(a.showArchivedGroups)
 	if !loaded {
 		return
 	}
@@ -358,11 +358,11 @@ type sidebarGroupList struct {
 func (a *App) groupSidebarEntries() []sidebarEntry {
 	// Groups can also be changed by a different client or the CLI.
 	if time.Since(a.groupList.updated) > time.Second || a.groupList.includeArchived != a.showArchivedGroups {
-		a.groupList.groups, a.groupList.err = a.groupPort().ListGroupsWithOptions(a.showArchivedGroups)
+		a.groupList.groups, a.groupList.err = a.groupQueryPort().ListGroupsWithOptions(a.showArchivedGroups)
 		a.groupList.includeArchived = a.showArchivedGroups
 		a.groupList.updated = time.Now()
 	}
-	current := a.groupPort().GroupPaneID(a.currentView().ActivePaneID)
+	current := a.groupQueryPort().GroupPaneID(a.currentView().ActivePaneID)
 	entries := make([]sidebarEntry, 0, len(a.groupList.groups))
 	for _, g := range a.groupList.groups {
 		info := fmt.Sprintf("%d members", g.MemberCount)

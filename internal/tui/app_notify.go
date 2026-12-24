@@ -90,20 +90,29 @@ func (a *App) uiStateSnapshot() *core.WorkbenchUIState {
 	}
 }
 
-func (a *App) saveSessionSnapshotNow() {
-	if a.mgr == nil {
-		return
-	}
+func (a *App) resumeSessionAutoSave() {
 	a.pauseSessionAutoSave = false
 	if a.sessionSaver != nil {
 		a.sessionSaver.SetPaused(false)
 	}
+	if a.host != nil {
+		if hs := a.host.SessionAutoSaver(); hs != nil {
+			hs.SetPaused(false)
+		}
+	}
+}
+
+func (a *App) saveSessionSnapshotNow() {
+	if a.mgr == nil {
+		return
+	}
 	a.syncSavedUIState()
-	path, snap, err := a.mgr.SaveWorkbenchSnapshot("", a.uiStateSnapshot())
+	path, snap, err := a.mgr.Sessions().Save("", a.uiStateSnapshot())
 	if err != nil {
 		a.Toast("Save session failed: " + err.Error())
 		return
 	}
+	a.resumeSessionAutoSave()
 	a.Toast(fmt.Sprintf("Saved session (%d workspace(s)) -> %s", len(snap.Workspaces), filepath.Base(path)))
 }
 
@@ -111,8 +120,7 @@ func (a *App) restoreSessionSnapshotNow() {
 	if a.mgr == nil {
 		return
 	}
-	path := a.mgr.SessionSnapshotPath()
-	snap, err := a.mgr.Sessions().Repo().Load(path)
+	snap, err := a.mgr.Sessions().Load("")
 	if err != nil {
 		a.Toast("No saved session: " + err.Error())
 		return
@@ -122,10 +130,7 @@ func (a *App) restoreSessionSnapshotNow() {
 		a.Toast("Restore session failed: " + err.Error())
 		return
 	}
-	a.pauseSessionAutoSave = false
-	if a.sessionSaver != nil {
-		a.sessionSaver.SetPaused(false)
-	}
+	a.resumeSessionAutoSave()
 	if res.SidebarOpen != nil {
 		a.sidebarOpen = *res.SidebarOpen
 	}
@@ -344,6 +349,11 @@ func (a *App) startConfigWatcher() *config.ConfigWatcher {
 	if a.cfg.FilePath == "" {
 		return nil
 	}
+	if a.host != nil {
+		w := a.host.StartConfigWatcher(a.activeWorkspaceRoot())
+		a.cfgWatcher = w
+		return w
+	}
 	w, err := config.NewConfigWatcher(config.LoadOptions{
 		GlobalPath:    a.cfg.FilePath,
 		WorkspaceRoot: a.activeWorkspaceRoot(),
@@ -512,6 +522,10 @@ func (a *App) reloadConfig(announce bool) {
 		}
 		return
 	}
+	if a.host != nil {
+		a.host.ReloadConfig(a.activeWorkspaceRoot(), announce)
+		return
+	}
 	config.InvalidateExternalThemeCache()
 	fresh, err := config.LoadWithOptions(config.LoadOptions{
 		GlobalPath:    a.cfg.FilePath,
@@ -545,6 +559,7 @@ func (a *App) applyLoadedConfig(fresh config.Config, announce bool) []string {
 // reloads the effective layered config so Sources and project overrides stay accurate.
 func (a *App) bumpConfigRevision() {
 	a.cfgRevision++
+	a.invalidateHookedToolsCache()
 	for _, cv := range a.configViews {
 		if cv != nil {
 			cv.modCountKey = ""

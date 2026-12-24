@@ -1,6 +1,8 @@
 package core
 
 import (
+	"time"
+
 	"dodo/internal/core/session"
 )
 
@@ -32,9 +34,15 @@ func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *
 	}
 }
 
-func newSessionAutoSaverForWorkbench(wb ManagedWorkbench, uiFn func() *WorkbenchUIState) *SessionAutoSaver {
+func newSessionAutoSaverForWorkbench(wb ManagedWorkbench, uiFn func() *WorkbenchUIState, onSaveErr func(error), debounce, periodic time.Duration) *SessionAutoSaver {
 	if wb == nil {
 		return &SessionAutoSaver{}
+	}
+	if debounce <= 0 {
+		debounce = defaultSessionDebounce
+	}
+	if periodic <= 0 {
+		periodic = defaultSessionPeriodic
 	}
 	return &SessionAutoSaver{
 		inner: session.NewAutoSaver(func() error {
@@ -45,8 +53,9 @@ func newSessionAutoSaverForWorkbench(wb ManagedWorkbench, uiFn func() *Workbench
 			_, _, err := wb.SaveWorkbenchSnapshot("", ui)
 			return err
 		}, session.AutoSaverOptions{
-			Debounce: defaultSessionDebounce,
-			Periodic: defaultSessionPeriodic,
+			Debounce:    debounce,
+			Periodic:    periodic,
+			OnSaveError: onSaveErr,
 		}),
 	}
 }

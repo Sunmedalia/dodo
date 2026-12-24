@@ -356,7 +356,7 @@ func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, o
 	if onlyPerm {
 		// The badge includes members waiting outside the focused round, even
 		// when their pane has no active group dispatch.
-		members, err := a.groupPort().GroupMembers(groupID)
+		members, err := a.groupMemberPort().GroupMembers(groupID)
 		if err != nil {
 			a.ToastError(err.Error())
 			return
@@ -380,7 +380,7 @@ func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, o
 	}
 	var items []ModalItem
 	for _, disp := range active {
-		live := a.groupPort().GroupDispatchLiveState(disp)
+		live := a.groupDispatchPort().GroupDispatchLiveState(disp)
 		state := "running"
 		badge := "Working"
 		if disp.Status == group.DispatchPermission {

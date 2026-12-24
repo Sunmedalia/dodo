@@ -67,6 +67,8 @@ func (a *App) discoverLaunchTools() {
 		return
 	}
 	a.launchChecked, a.launchRoot = true, root
+	a.launchProbe++
+	launch, picker, rev := a.launchProbe, a.hookedProbe, a.cfgRevision
 	a.launchTools = nil
 	extra := append([]string(nil), a.cfg.ExtraPaths...)
 	detect := a.harnessDetectFn
@@ -97,12 +99,13 @@ func (a *App) discoverLaunchTools() {
 		}
 		if ctx.Err() == nil {
 			a.Post(func() {
-				if a.launchRoot == root {
-					a.launchTools = found
+				if launch != a.launchProbe || rev != a.cfgRevision || a.launchRoot != root {
+					return
 				}
-				if a.activeWorkspaceRoot() == root {
-					a.hookedRoot = root
-					a.hookedTools = hooked
+				a.launchTools = found
+				// Welcome may prime the picker, but never replace a newer result.
+				if picker == a.hookedProbe && a.activeWorkspaceRoot() == root {
+					a.setHookedLaunchTools(root, hooked)
 				}
 			})
 		}

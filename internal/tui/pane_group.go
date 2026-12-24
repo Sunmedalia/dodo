@@ -245,7 +245,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		return
 	}
 	a.groupList = sidebarGroupList{}
-	gp := a.groupPort()
+	gp := a.groupQueryPort()
 	var g group.Group
 	if strings.TrimSpace(groupID) != "" {
 		if found, gerr := gp.GetGroup(groupID); gerr == nil {
@@ -268,7 +268,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 				g, _ = gp.GetGroup(id)
 			}
 			if g.ID == "" {
-				g, _ = gp.EnsureDefaultGroup()
+				g, _ = a.groupMessagingPort().EnsureDefaultGroup()
 			}
 		}
 		if g.ID != "" {
@@ -280,7 +280,10 @@ func (a *App) openGroupPaneWithID(groupID string) {
 }
 
 func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []group.Member, []group.Dispatch, []group.Message, error) {
-	gp, err := requireGroupPort(a.groupPort())
+	if a.groupMemberPort() == nil || a.groupDispatchPort() == nil {
+		return group.Group{}, nil, nil, nil, errGroupUnavailable
+	}
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		return group.Group{}, nil, nil, nil, err
 	}
@@ -293,7 +296,10 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		g, err = gp.GetGroup(gid)
 	}
 	if gid == "" || err != nil {
-		g, err = gp.EnsureDefaultGroup()
+		if a.groupMessagingPort() == nil {
+			return group.Group{}, nil, nil, nil, errGroupUnavailable
+		}
+		g, err = a.groupMessagingPort().EnsureDefaultGroup()
 		if err != nil {
 			return group.Group{}, nil, nil, nil, err
 		}
@@ -302,7 +308,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if gp.GroupPaneID(p.ID) != g.ID {
 		gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 	}
-	members, err := gp.GroupMembers(g.ID)
+	members, err := a.groupMemberPort().GroupMembers(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
@@ -323,7 +329,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		}
 		return v.cachedGroup, members, v.cachedActive, v.cachedMsgs, nil
 	}
-	active, err := gp.ActiveDispatches(g.ID)
+	active, err := a.groupDispatchPort().ActiveDispatches(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
@@ -377,7 +383,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if len(msgs) > 0 {
 		v.lastEarliestSeq = msgs[0].GroupSeq
 		v.lastFirstCode = msgs[0].Code
-		v.timelineDispatches, err = gp.DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
+		v.timelineDispatches, err = a.groupDispatchPort().DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
 		if err != nil {
 			return g, nil, nil, nil, err
 		}

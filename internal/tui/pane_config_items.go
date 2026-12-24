@@ -11,6 +11,7 @@ import (
 )
 
 func (a *App) refreshConfigHarnesses(v *configPaneView) {
+	a.invalidateHookedToolsCache()
 	if v == nil {
 		return
 	}

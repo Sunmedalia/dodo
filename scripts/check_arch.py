@@ -30,12 +30,13 @@ Checks:
      package, tcell, ultraviolet, x/vt, or x/ansi
    - internal/core/{ports,session,muxrpc}: cannot transitively depend on exact
      dodo/internal/core, tui, cli, terminal, clipboard, or tcell
-   - anti-bypass source checks:
-     - internal/tui prod code cannot call .GroupEngine(, .Backend(,
-       gitservice.SnapshotWorktreeChanges(, skills.Discover(,
-       tools.DiscoverWorkspaceMCP(, or llm.FetchModels(
+   - type-aware Go AST + go/types anti-bypass checks (`go run ./cmd/archcheck`):
+     - internal/tui prod code cannot call (*group.Store).*,
+       (*core.WorkspaceManager).{GroupEngine,Backend,HideGroupSessions,HideGroupSession},
+       or direct git/skills/tools/llm infra entrypoints (immune to import aliases;
+       allows atomic.Pointer.Store / sync.Map.Store)
      - internal/cli prod code cannot declare package-level mutable
-       runtimeHooks / activeBuild / runtimeMu globals
+       runtimeHooks / activeBuild / runtimeMu or RuntimeHooks / BuildInfo globals
 """
 
 from __future__ import annotations
@@ -189,55 +190,20 @@ CORE_SUBPKGS_NO_CORE = {
     "dodo/internal/core/muxrpc",
 }
 
-TUI_FORBIDDEN_BYPASSES = (
-    ".GroupEngine(",
-    ".Backend(",
-    "gitservice.SnapshotWorktreeChanges(",
-    "skills.Discover(",
-    "tools.DiscoverWorkspaceMCP(",
-    "llm.FetchModels(",
-)
-
-CLI_GLOBAL_RE = re.compile(r"^var\s+(?:runtimeHooks|activeBuild|runtimeMu)\b")
-CLI_GLOBAL_BLOCK_ENTRY_RE = re.compile(r"^\s*(?:runtimeHooks|activeBuild|runtimeMu)\b")
-
-
 def check_anti_bypass(root: pathlib.Path) -> list[str]:
-    errors: list[str] = []
-    tui_dir = root / "internal" / "tui"
-    if tui_dir.is_dir():
-        for p in sorted(tui_dir.glob("*.go")):
-            if p.name.endswith("_test.go"):
-                continue
-            rel = p.relative_to(root).as_posix()
-            for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-                stripped = line.lstrip()
-                if stripped.startswith("//"):
-                    continue
-                for needle in TUI_FORBIDDEN_BYPASSES:
-                    if needle in line:
-                        errors.append(f"anti-bypass: {rel}:{lineno} contains forbidden bypass {needle}")
-
-    cli_dir = root / "internal" / "cli"
-    if cli_dir.is_dir():
-        for p in sorted(cli_dir.glob("*.go")):
-            if p.name.endswith("_test.go"):
-                continue
-            rel = p.relative_to(root).as_posix()
-            in_var_block = False
-            for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-                stripped = line.strip()
-                if stripped.startswith("//"):
-                    continue
-                if stripped.startswith("var ("):
-                    in_var_block = True
-                    continue
-                if in_var_block and stripped == ")":
-                    in_var_block = False
-                    continue
-                if CLI_GLOBAL_RE.match(line) or (in_var_block and CLI_GLOBAL_BLOCK_ENTRY_RE.match(line)):
-                    errors.append(f"anti-bypass: {rel}:{lineno} declares forbidden package-level global: {stripped}")
-    return errors
+    proc = subprocess.run(
+        ["go", "run", "./cmd/archcheck", "-root", str(root)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return []
+    lines = [ln.strip() for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+    if not lines:
+        return [f"archcheck failed with exit code {proc.returncode}"]
+    return [f"anti-bypass: {ln}" for ln in lines]
 
 
 def check_imports(root: pathlib.Path) -> list[str]:

@@ -2,93 +2,375 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 
 	"dodo/internal/config"
+	"dodo/internal/core/ports"
 	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
 
-// SessionService is the cohesive application service owning workbench snapshot
-// persistence, restoration, and startup resume orchestration.
+// SessionWorkbench is the narrow layout/resume port required by SessionService
+// so session lifecycle, corrupt backup, and restore policies can be unit-tested
+// without instantiating a full WorkspaceManager.
+type SessionWorkbench interface {
+	Root() string
+	ConfigFilePath() string
+	DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.WorkbenchSnapshot
+	RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error)
+	CheckBusyForRestore() (busy bool, reason string)
+	ResumePrimaryAgent(resumeID string) string
+}
+
+// SessionServiceOptions configures a standalone or manager-backed SessionService.
+type SessionServiceOptions struct {
+	Workbench SessionWorkbench
+	Repo      session.Repository
+	Clock     ports.Clock
+	Path      string
+}
+
+// SessionService is the single owner of workbench snapshot path selection,
+// repository persistence, corrupt-file backup, startup restore policy, and
+// session RPC coordination.
 type SessionService struct {
-	mgr *WorkspaceManager
+	wb    SessionWorkbench
+	repo  session.Repository
+	clock ports.Clock
+
+	saveMu      sync.Mutex
+	mu          sync.RWMutex
+	sessionPath string
+	uiStateFn   func() *WorkbenchUIState
 }
 
-// Sessions returns the SessionService bound to this WorkspaceManager.
-func (m *WorkspaceManager) Sessions() *SessionService {
-	return &SessionService{mgr: m}
-}
-
-func (s *SessionService) Repo() session.Repository {
-	if s == nil || s.mgr == nil {
-		return session.FileRepository{}
+// NewSessionService constructs a SessionService wired with narrow ports.
+func NewSessionService(opts SessionServiceOptions) *SessionService {
+	repo := opts.Repo
+	if repo == nil {
+		repo = session.FileRepository{}
 	}
-	return s.mgr.SessionRepo()
+	clk := opts.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	return &SessionService{
+		wb:          opts.Workbench,
+		repo:        repo,
+		clock:       clk,
+		sessionPath: strings.TrimSpace(opts.Path),
+	}
 }
 
-func (s *SessionService) Path() string {
-	if s == nil || s.mgr == nil {
+type managerSessionWorkbench struct{ m *WorkspaceManager }
+
+func (w managerSessionWorkbench) Root() string { return w.m.Root() }
+
+func (w managerSessionWorkbench) ConfigFilePath() string {
+	w.m.mu.RLock()
+	p := w.m.cfg.FilePath
+	w.m.mu.RUnlock()
+	return p
+}
+
+func (w managerSessionWorkbench) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
+	return w.m.DumpWorkbenchSnapshot(ui)
+}
+
+func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
+	return w.m.RestoreWorkbenchSnapshotWithOptions(ctx, snap, opts)
+}
+
+func (w managerSessionWorkbench) CheckBusyForRestore() (bool, string) {
+	w.m.mu.RLock()
+	defer w.m.mu.RUnlock()
+	for _, ws := range w.m.workspaces {
+		for _, p := range ws.Panes {
+			if busy, reason := paneBusyForMuxLocked(p); busy {
+				return true, reason
+			}
+		}
+	}
+	return false, ""
+}
+
+func (w managerSessionWorkbench) ResumePrimaryAgent(resumeID string) string {
+	resumeID = strings.TrimSpace(resumeID)
+	if resumeID == "" {
 		return ""
 	}
-	return s.mgr.SessionSnapshotPath()
-}
-
-func (s *SessionService) SetPath(path string) {
-	if s == nil || s.mgr == nil {
-		return
+	ws := w.m.ActiveWorkspace()
+	if ws == nil || ws.PrimaryAgent() == nil {
+		return ""
 	}
-	s.mgr.SetSessionSnapshotPath(path)
+	ag := ws.PrimaryAgent()
+	if strings.EqualFold(resumeID, "latest") {
+		sid, err := ag.ResumeLatestSession()
+		if err != nil {
+			return "Resume failed: " + err.Error()
+		}
+		return "Resumed session " + sid
+	}
+	if err := ag.ResumeSession(resumeID); err != nil {
+		return "Resume failed: " + err.Error()
+	}
+	return "Resumed session " + resumeID
 }
 
-func (s *SessionService) Clear() error {
-	if s == nil || s.mgr == nil {
+// Sessions returns the persistent SessionService owned by this WorkspaceManager.
+func (m *WorkspaceManager) Sessions() *SessionService {
+	if m == nil {
 		return nil
 	}
-	return s.mgr.ClearSessionSnapshot()
+	return m.sessionSvc
 }
 
+// Repo returns the snapshot repository owned by SessionService.
+func (s *SessionService) Repo() session.Repository {
+	if s == nil || s.repo == nil {
+		return session.FileRepository{}
+	}
+	return s.repo
+}
+
+// Path returns the effective snapshot path (explicit override or project default).
+func (s *SessionService) Path() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	p := s.sessionPath
+	s.mu.RUnlock()
+	if p != "" {
+		return p
+	}
+	if s.wb == nil {
+		return ""
+	}
+	cfgDir := ""
+	if cfgFile := s.wb.ConfigFilePath(); cfgFile != "" {
+		cfgDir = filepath.Dir(cfgFile)
+	}
+	return DefaultSessionSnapshotPath(cfgDir, s.wb.Root())
+}
+
+// SetPath overrides the snapshot persistence path.
+func (s *SessionService) SetPath(path string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.sessionPath = strings.TrimSpace(path)
+	s.mu.Unlock()
+}
+
+// SetUIStateProvider registers an optional UI callback supplying sidebar state.
+func (s *SessionService) SetUIStateProvider(fn func() *WorkbenchUIState) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.uiStateFn = fn
+	s.mu.Unlock()
+}
+
+// Load reads a snapshot from path (or the service default path when empty).
+func (s *SessionService) Load(path string) (daemon.WorkbenchSnapshot, error) {
+	if s == nil {
+		return daemon.WorkbenchSnapshot{}, os.ErrNotExist
+	}
+	if strings.TrimSpace(path) == "" {
+		path = s.Path()
+	}
+	return s.Repo().Load(path)
+}
+
+// Clear removes the persisted snapshot at the default path under saveMu so
+// concurrent saves cannot interleave with an explicit clear.
+func (s *SessionService) Clear() error {
+	if s == nil {
+		return nil
+	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	path := s.Path()
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	return s.Repo().Remove(path)
+}
+
+// Dump captures the current workbench snapshot without writing to the repository.
 func (s *SessionService) Dump(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
-	if s == nil || s.mgr == nil {
+	if s == nil || s.wb == nil {
 		return daemon.WorkbenchSnapshot{}
 	}
-	return s.mgr.DumpWorkbenchSnapshot(ui)
+	return s.wb.DumpWorkbenchSnapshot(ui)
 }
 
+// Save dumps and persists the current workbench snapshot under saveMu.
 func (s *SessionService) Save(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
-	if s == nil || s.mgr == nil {
+	if s == nil || s.wb == nil {
 		return path, daemon.WorkbenchSnapshot{}, nil
 	}
-	return s.mgr.SaveWorkbenchSnapshot(path, ui)
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if strings.TrimSpace(path) == "" {
+		path = s.Path()
+	}
+	if ui == nil {
+		s.mu.RLock()
+		fn := s.uiStateFn
+		s.mu.RUnlock()
+		if fn != nil {
+			ui = fn()
+		}
+	}
+	snap := s.wb.DumpWorkbenchSnapshot(ui)
+	if err := s.Repo().Save(path, snap); err != nil {
+		return path, snap, err
+	}
+	return path, snap, nil
 }
 
+// Restore reconstructs workbench state from snap with default synchronous options.
 func (s *SessionService) Restore(ctx context.Context, snap daemon.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
-	return s.mgr.RestoreWorkbenchSnapshot(ctx, snap)
+	return s.RestoreWithOptions(ctx, snap, RestoreOptions{})
 }
 
+// RestoreWithOptions reconstructs workbench state from snap using opts.
 func (s *SessionService) RestoreWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
-	return s.mgr.RestoreWorkbenchSnapshotWithOptions(ctx, snap, opts)
+	if s == nil || s.wb == nil {
+		return nil, fmt.Errorf("session workbench unavailable")
+	}
+	return s.wb.RestoreWorkbenchSnapshotWithOptions(ctx, snap, opts)
 }
 
+// RestoreStartup executes startup snapshot loading, corrupt-file backup,
+// prompt-mode protection, and optional native agent session resume.
 func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, opts StartupRestoreOptions) StartupRestoreResult {
-	return RestoreStartupSession(ctx, s.mgr, cfg, opts)
+	var out StartupRestoreResult
+	if s == nil || s.wb == nil {
+		return out
+	}
+	if !opts.NoSession && (opts.ForceRestore || cfg.SessionRestore != "off") {
+		snapPath := s.Path()
+		repo := s.Repo()
+		if snap, loadErr := repo.Load(snapPath); loadErr == nil {
+			mode := cfg.SessionRestore
+			if opts.ForceRestore {
+				mode = "auto"
+			}
+			switch mode {
+			case "prompt":
+				out.PauseAutoSave = true
+				out.StartupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
+			default: // "auto"
+				if res, restErr := s.RestoreWithOptions(ctx, snap, RestoreOptions{
+					AsyncAgents: true,
+					AsyncViews:  !opts.Headless,
+				}); restErr == nil {
+					out.SidebarOpen = res.SidebarOpen
+					out.SidebarWidth = res.SidebarWidth
+					out.StartupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
+					if len(res.Warnings) > 0 {
+						out.StartupToast += " · " + res.Warnings[0]
+					}
+				} else {
+					out.PauseAutoSave = true
+					out.StartupToast = fmt.Sprintf("Session restore failed: %v (auto-save paused)", restErr)
+				}
+			}
+		} else if !os.IsNotExist(loadErr) {
+			if !errors.Is(loadErr, session.ErrInvalidSnapshot) {
+				out.PauseAutoSave = true
+				out.StartupToast = fmt.Sprintf("Cannot read session snapshot: %v (auto-save paused)", loadErr)
+			} else if backupPath, renErr := repo.BackupCorrupt(snapPath, s.clock.Now()); renErr == nil {
+				out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
+			} else {
+				out.PauseAutoSave = true
+				out.StartupToast = fmt.Sprintf("Cannot back up corrupt session snapshot: %v (auto-save paused)", renErr)
+			}
+		}
+	}
+
+	if msg := s.ApplyStartupResume(opts.ResumeID); msg != "" {
+		if out.StartupToast != "" {
+			out.StartupToast += " · " + msg
+		} else {
+			out.StartupToast = msg
+		}
+	}
+	return out
 }
 
+// ApplyStartupResume resumes a saved native agent session by ID or "latest".
 func (s *SessionService) ApplyStartupResume(resumeID string) string {
-	return ApplyStartupResume(s.mgr, resumeID)
+	if s == nil || s.wb == nil {
+		return ""
+	}
+	return s.wb.ResumePrimaryAgent(resumeID)
 }
 
-func (s *SessionService) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
-	return s.mgr.muxDumpLayout(req)
-}
-
-func (s *SessionService) ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error) {
-	return s.mgr.muxApplyLayout(ctx, req)
-}
-
+// SaveSession handles the `mux.save-session` RPC action.
 func (s *SessionService) SaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	return s.mgr.muxSaveSession(req)
+	path, snap, err := s.Save(req.Path, nil)
+	if err != nil {
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl("save session failed: " + err.Error())
+	}
+	tabs, panes, hidden := 0, 0, 0
+	for _, ws := range snap.Workspaces {
+		tabs += len(ws.Tabs)
+		for _, t := range ws.Tabs {
+			panes += countLayoutLeaves(t.Layout)
+			hidden += len(t.HiddenPanes)
+		}
+	}
+	return daemon.MuxSessionSnapshotResponse{
+		OK:          true,
+		Path:        path,
+		Workspaces:  len(snap.Workspaces),
+		Tabs:        tabs,
+		Panes:       panes,
+		HiddenPanes: hidden,
+	}, nil
 }
 
+// RestoreSession handles the `mux.restore-session` RPC action.
 func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	return s.mgr.muxRestoreSession(ctx, req)
+	path := strings.TrimSpace(req.Path)
+	if path == "" {
+		path = s.Path()
+	}
+	snap, err := s.Repo().Load(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
+		}
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl(err.Error())
+	}
+	if !req.Force && s.wb != nil {
+		if busy, reason := s.wb.CheckBusyForRestore(); busy {
+			return daemon.MuxSessionSnapshotResponse{}, busyControl("cannot restore session while " + reason + " (pass force=true to override)")
+		}
+	}
+	res, err := s.Restore(ctx, snap)
+	if err != nil {
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl("restore session failed: " + err.Error())
+	}
+	return daemon.MuxSessionSnapshotResponse{
+		OK:          true,
+		Path:        path,
+		Workspaces:  res.Workspaces,
+		Tabs:        res.Tabs,
+		Panes:       res.Panes,
+		HiddenPanes: res.HiddenPanes,
+		Resumed:     res.ResumedAgent,
+		Warnings:    res.Warnings,
+	}, nil
 }

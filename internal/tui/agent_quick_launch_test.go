@@ -101,3 +101,83 @@ func TestTokenSpeedFooter(t *testing.T) {
 		}
 	}
 }
+
+func TestHookedLaunchToolsCacheInvalidation(t *testing.T) {
+	a, _, _, root := newTestApp(t, 100, 30)
+	sample := []launchTool{{id: "pi", label: "pi", path: "/usr/local/bin/pi"}}
+	a.setHookedLaunchTools(root, sample)
+
+	// Fresh hit for same root and config revision within TTL.
+	if got, fresh := a.hookedLaunchToolsFresh(root); !fresh || len(got) != 1 || got[0].id != "pi" {
+		t.Fatalf("expected fresh cache hit, got fresh=%v tools=%+v", fresh, got)
+	}
+	// Different workspace root misses cache.
+	if _, fresh := a.hookedLaunchToolsFresh(root + "/other"); fresh {
+		t.Fatal("expected cache miss on different workspace root")
+	}
+	// Config revision bump invalidates cache.
+	a.bumpConfigRevision()
+	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		t.Fatal("expected cache invalidation on bumpConfigRevision")
+	}
+	// Hook install/uninstall refresh invalidates cache.
+	a.setHookedLaunchTools(root, sample)
+	a.refreshConfigHarnesses(nil)
+	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		t.Fatal("expected cache invalidation on refreshConfigHarnesses")
+	}
+	// Expired TTL misses cache.
+	a.setHookedLaunchTools(root, sample)
+	a.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
+	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		t.Fatal("expected cache miss after TTL expiry")
+	}
+}
+
+func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
+	for _, scenario := range []string{"reload", "hooks", "newer picker", "welcome reload"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, _, _, root := newTestApp(t, 120, 40)
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			released := false
+			defer func() {
+				if !released {
+					close(release)
+				}
+			}()
+			a.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+				<-release
+				return []config.ExternalHarnessStatus{{ID: "pi", Name: "pi", Hooked: true, BinaryPath: bin}}
+			}
+			a.loopRunning.Store(true)
+			defer a.loopRunning.Store(false)
+			if scenario == "welcome reload" {
+				a.discoverLaunchTools()
+			} else {
+				a.openPaneTypePicker(&Modal{}, nil, nil)
+			}
+			switch scenario {
+			case "newer picker":
+				a.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus { return nil }
+				a.openPaneTypePicker(&Modal{}, nil, nil)
+				drainOnePost(t, a)
+			case "hooks":
+				a.refreshConfigHarnesses(nil)
+			default:
+				a.bumpConfigRevision()
+			}
+			a.harnessDetectFn = nil
+			close(release)
+			released = true
+			drainOnePost(t, a)
+			tools, fresh := a.hookedLaunchToolsFresh(root)
+			if len(tools) > 0 || fresh != (scenario == "newer picker") || len(a.launchTools) > 0 {
+				t.Fatalf("late result resurrected invalid tools: fresh=%v tools=%v welcome=%v", fresh, tools, a.launchTools)
+			}
+		})
+	}
+}

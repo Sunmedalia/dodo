@@ -362,7 +362,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		for _, d := range activeDisps {
 			var live core.GroupDispatchLive
 			if a.mgr != nil {
-				live = a.groupPort().GroupDispatchLiveState(d)
+				live = a.groupDispatchPort().GroupDispatchLiveState(d)
 			} else {
 				live = core.GroupDispatchLive{
 					DispatchID:  d.ID,

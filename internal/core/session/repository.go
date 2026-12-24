@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,24 +21,31 @@ type Repository interface {
 	BackupCorrupt(path string, now time.Time) (string, error)
 }
 
+// ErrInvalidSnapshot distinguishes corrupt data from transient read failures.
+var ErrInvalidSnapshot = errors.New("invalid session snapshot")
+
+func decodeSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, error) {
+	var snap daemon.WorkbenchSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return snap, fmt.Errorf("%w: decode session snapshot: %w", ErrInvalidSnapshot, err)
+	}
+	if len(snap.Workspaces) == 0 {
+		return snap, fmt.Errorf("%w: session snapshot contains no workspaces", ErrInvalidSnapshot)
+	}
+	return snap, nil
+}
+
 // FileRepository persists workbench snapshots on disk using atomic temp-file +
 // fsync + rename with 0600 permissions.
 type FileRepository struct{}
 
 // Load reads and validates a workbench snapshot from path.
 func (FileRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
-	var snap daemon.WorkbenchSnapshot
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return snap, err
+		return daemon.WorkbenchSnapshot{}, err
 	}
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return snap, fmt.Errorf("decode session snapshot: %w", err)
-	}
-	if len(snap.Workspaces) == 0 {
-		return snap, fmt.Errorf("session snapshot contains no workspaces")
-	}
-	return snap, nil
+	return decodeSnapshotBytes(data)
 }
 
 // Save atomically writes snap to path with 0600 permissions.
@@ -101,11 +109,12 @@ func (FileRepository) BackupCorrupt(path string, now time.Time) (string, error) 
 	return backupPath, nil
 }
 
-// MemoryRepository is a thread-safe in-memory Repository for fast unit tests.
+// MemoryRepository is a thread-safe in-memory Repository that serializes snapshots
+// as JSON bytes to guarantee deep-copy isolation and BackupCorrupt readability
+// matching FileRepository semantics.
 type MemoryRepository struct {
 	mu      sync.RWMutex
-	snaps   map[string]daemon.WorkbenchSnapshot
-	backups map[string]string
+	raw     map[string][]byte
 	LoadErr error
 	SaveErr error
 }
@@ -113,36 +122,59 @@ type MemoryRepository struct {
 // NewMemoryRepository returns an empty MemoryRepository.
 func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
-		snaps:   make(map[string]daemon.WorkbenchSnapshot),
-		backups: make(map[string]string),
+		raw: make(map[string][]byte),
 	}
 }
 
-// Load implements Repository.
-func (r *MemoryRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
+// SeedRaw stores raw bytes (including intentionally corrupt JSON) at path for tests.
+func (r *MemoryRepository) SeedRaw(path string, data []byte) {
+	r.mu.Lock()
+	r.raw[path] = append([]byte(nil), data...)
+	r.mu.Unlock()
+}
+
+// ReadRaw returns a defensive copy of the raw bytes stored at path.
+func (r *MemoryRepository) ReadRaw(path string) ([]byte, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.LoadErr != nil {
-		return daemon.WorkbenchSnapshot{}, r.LoadErr
+	data, ok := r.raw[path]
+	if !ok {
+		return nil, os.ErrNotExist
 	}
-	snap, ok := r.snaps[path]
+	return append([]byte(nil), data...), nil
+}
+
+// Load implements Repository with full deep-copy isolation via JSON decode.
+func (r *MemoryRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
+	r.mu.RLock()
+	loadErr := r.LoadErr
+	data, ok := r.raw[path]
+	if ok {
+		data = append([]byte(nil), data...)
+	}
+	r.mu.RUnlock()
+	if loadErr != nil {
+		return daemon.WorkbenchSnapshot{}, loadErr
+	}
 	if !ok {
 		return daemon.WorkbenchSnapshot{}, os.ErrNotExist
 	}
-	if len(snap.Workspaces) == 0 {
-		return daemon.WorkbenchSnapshot{}, fmt.Errorf("session snapshot contains no workspaces")
-	}
-	return snap, nil
+	return decodeSnapshotBytes(data)
 }
 
-// Save implements Repository.
+// Save implements Repository with full deep-copy isolation via JSON encode.
 func (r *MemoryRepository) Save(path string, snap daemon.WorkbenchSnapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.SaveErr != nil {
 		return r.SaveErr
 	}
-	r.snaps[path] = snap
+	data, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	r.raw[path] = data
 	return nil
 }
 
@@ -150,23 +182,28 @@ func (r *MemoryRepository) Save(path string, snap daemon.WorkbenchSnapshot) erro
 func (r *MemoryRepository) Remove(path string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.snaps, path)
+	delete(r.raw, path)
 	return nil
 }
 
-// BackupCorrupt implements Repository.
+// BackupCorrupt moves the raw entry at path to its timestamped backup path so
+// callers can read the backed-up data via Load(backupPath) or ReadRaw(backupPath).
 func (r *MemoryRepository) BackupCorrupt(path string, now time.Time) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	data, ok := r.raw[path]
+	if !ok {
+		return "", os.ErrNotExist
+	}
 	backupPath := fmt.Sprintf("%s.corrupt.%d", path, now.Unix())
-	r.backups[path] = backupPath
-	delete(r.snaps, path)
+	r.raw[backupPath] = data
+	delete(r.raw, path)
 	return backupPath, nil
 }
 
-// Count returns the number of stored snapshots.
+// Count returns the number of stored entries.
 func (r *MemoryRepository) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return len(r.snaps)
+	return len(r.raw)
 }
