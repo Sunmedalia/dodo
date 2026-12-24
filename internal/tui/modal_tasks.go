@@ -75,8 +75,25 @@ func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 		m.BodyLines = []string{err.Error()}
 	} else {
 		for _, r := range runs {
-			m.Items = append(m.Items, ModalItem{task: &taskRow{runID: r.ID}, Label: r.Title + "  " + r.ID, Badge: r.Status, Detail: "Activity", Action: func() { a.taskActivity(r.ID) }})
+			r := r
+			runDetail := "Run actions"
+			if r.Conflict != "" {
+				runDetail = "CONFLICT · " + r.Conflict
+			} else if r.Verification != nil {
+				switch {
+				case r.Verification.Stale:
+					runDetail = "verified [STALE]"
+				case r.Verification.Passed:
+					runDetail = "verified ✓"
+				default:
+					runDetail = fmt.Sprintf("verify failed (exit %d)", r.Verification.ExitCode)
+				}
+			} else if r.Integration != "" {
+				runDetail = "integrated · unverified"
+			}
+			m.Items = append(m.Items, ModalItem{task: &taskRow{runID: r.ID}, Label: r.Title + "  " + r.ID, Badge: r.Status, Detail: runDetail, Action: func() { a.runActions(r) }})
 			for _, t := range r.Tasks {
+				t := t
 				row := &taskRow{runID: r.ID, agent: t.Agent, reason: t.Reason}
 				if d := t.Current(); d != nil {
 					end := now
@@ -128,6 +145,134 @@ func (a *App) taskActivity(run string) {
 	})
 }
 
+func (a *App) runActions(r *o.Run) {
+	if r == nil {
+		return
+	}
+	body := []string{
+		fmt.Sprintf("Run: %s (%s) · Status: %s", r.Title, r.ID, r.Status),
+	}
+	if r.Integration != "" {
+		body = append(body, "Integration worktree: "+r.Integration)
+	}
+	if r.Conflict != "" {
+		body = append(body, "Integration conflict: "+r.Conflict)
+	}
+	if v := r.Verification; v != nil {
+		line := fmt.Sprintf("Verification: whitespace_ok=%v passed=%v exit=%d", v.WhitespaceOK, v.Passed, v.ExitCode)
+		if v.Command != "" {
+			line += fmt.Sprintf(" cmd=%q", v.Command)
+		}
+		if v.Stale {
+			line += " [STALE: " + v.StaleReason + "]"
+		}
+		body = append(body, line)
+		if v.Output != "" {
+			body = append(body, "Output:", v.Output)
+		}
+	}
+	items := []ModalItem{
+		{
+			Label:     "Integrate Run into Isolated Worktree",
+			Detail:    "Detect overlapping paths and apply worker patches without touching main workspace",
+			Badge:     "integrate",
+			BadgeTone: toneAccent,
+			Action: func() {
+				a.runVerifyOrIntegrate(o.Request{Op: "run.integrate", ID: r.ID}, "Integrated run "+r.ID)
+			},
+		},
+		{
+			Label:     "Verify Integration (Whitespace Check)",
+			Detail:    "Run git diff --cached --check HEAD in integration worktree",
+			Badge:     "verify",
+			BadgeTone: toneInfo,
+			Action: func() {
+				a.runVerifyOrIntegrate(o.Request{Op: "run.verify", ID: r.ID}, "Whitespace verification passed for "+r.ID)
+			},
+		},
+		{
+			Label:     "Verify Integration with Project Tests…",
+			Detail:    "Run a user-confirmed project test command in the integration worktree",
+			Badge:     "test",
+			BadgeTone: toneWarning,
+			Action: func() {
+				a.openModal(&Modal{
+					Title:       "Project Test Command for " + r.ID,
+					Placeholder: "e.g. go test ./...",
+					Hint:        "Enter command to review and confirm · Esc cancel",
+					OnSubmit: func(cmd string) {
+						cmd = strings.TrimSpace(cmd)
+						if cmd == "" {
+							return
+						}
+						a.openConfirmModal(
+							"Run confirmed project tests?",
+							fmt.Sprintf("Execute %q in integration worktree %s?", cmd, r.Integration),
+							"Run Tests",
+							func() {
+								a.runVerifyOrIntegrate(o.Request{
+									Op:          "run.verify",
+									ID:          r.ID,
+									TestCommand: cmd,
+									Confirmed:   true,
+								}, fmt.Sprintf("Project test %q passed for %s", cmd, r.ID))
+							},
+						)
+					},
+				})
+			},
+		},
+		{
+			Label:  "View Run Activity Events",
+			Detail: "Inspect chronological orchestration events",
+			Action: func() { a.taskActivity(r.ID) },
+		},
+		{
+			Label:  "Back to Tasks",
+			Action: a.openTasks,
+		},
+	}
+	a.openModal(&Modal{
+		Title:          "Run · " + r.Title,
+		Hint:           "↑/↓ select · PgUp/PgDn scroll · Enter run · Esc back",
+		Wide:           true,
+		ScrollableBody: true,
+		BodyLines:      body,
+		Items:          items,
+	})
+}
+
+func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
+	op := a.orchPort()
+	if op == nil {
+		a.ToastWarn("Orchestration service unavailable")
+		return
+	}
+	clientID := a.activeClientID
+	a.spawnBG(func(ctx context.Context) {
+		out, err := op.Orchestrate(ctx, q)
+		a.Post(func() {
+			a.runForModalClient(clientID, func() {
+				if err != nil {
+					if out.Verification != nil {
+						a.Toast(fmt.Sprintf("Verification failed (exit %d): %v", out.Verification.ExitCode, err))
+					} else {
+						a.Toast(err.Error())
+					}
+					a.openTasks()
+					return
+				}
+				if out.Output != "" {
+					a.Toast(out.Output)
+				} else {
+					a.Toast(successMsg)
+				}
+				a.openTasks()
+			})
+		})
+	})
+}
+
 func (a *App) taskAction(q o.Request) {
 	op := a.orchPort()
 	if op == nil {
@@ -162,6 +307,16 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 			if len(d.Result.ChangedPaths) > 0 {
 				m.BodyLines = append(m.BodyLines, "Changed: "+strings.Join(d.Result.ChangedPaths, ", "))
 			}
+			if d.Result.TestCommand != "" || d.Result.ExitCode != nil {
+				line := "Worker self-reported test:"
+				if d.Result.TestCommand != "" {
+					line += fmt.Sprintf(" cmd=%q", d.Result.TestCommand)
+				}
+				if d.Result.ExitCode != nil {
+					line += fmt.Sprintf(" exit=%d", *d.Result.ExitCode)
+				}
+				m.BodyLines = append(m.BodyLines, line)
+			}
 			ver := d.Result.SystemVerified
 			if ver == nil && r != nil {
 				ver = r.Verification
@@ -175,6 +330,9 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 					state += " [STALE: " + ver.StaleReason + "]"
 				}
 				m.BodyLines = append(m.BodyLines, state)
+				if ver.Output != "" {
+					m.BodyLines = append(m.BodyLines, "Verification output: "+ver.Output)
+				}
 			}
 			if len(d.Result.Unresolved) > 0 {
 				m.BodyLines = append(m.BodyLines, "Unresolved: "+strings.Join(d.Result.Unresolved, "; "))

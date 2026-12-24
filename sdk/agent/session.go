@@ -374,6 +374,70 @@ func (s *Session) Deny(permissionID string) PermissionResolution {
 	return convertResolution(s.rt.ResolvePermission(permissionID, agentrt.DecisionReject, "sdk"))
 }
 
+// SetMode changes the session permission/execution mode ("auto", "plan", "ask", or "bypass").
+func (s *Session) SetMode(mode string) error { return s.rt.SetMode(mode) }
+
+// Compact summarizes conversation history to free context window space.
+func (s *Session) Compact(ctx context.Context, focus string) (string, error) {
+	return s.rt.Compact(ctx, focus)
+}
+
+// Rewind rolls back workspace files and conversation history to checkpointID (or latest when empty).
+func (s *Session) Rewind(ctx context.Context, checkpointID string) (string, error) {
+	return s.rt.Rewind(ctx, checkpointID)
+}
+
+// Steer queues an urgent mid-turn steering message.
+func (s *Session) Steer(text string) bool { return s.rt.Steer(text, nil, nil) }
+
+// FollowUp queues a message to run immediately after the current turn settles.
+func (s *Session) FollowUp(text string) bool { return s.rt.FollowUp(text, nil, nil) }
+
+// PauseGoal requests pausing the active goal run.
+func (s *Session) PauseGoal(cancelStep bool) error { return s.rt.PauseGoal(cancelStep) }
+
+// ResumeGoal resumes a paused or blocked goal run asynchronously.
+func (s *Session) ResumeGoal(ctx context.Context, extraIterations int) error {
+	return s.rt.ResumeGoal(ctx, extraIterations)
+}
+
+// StopGoal stops the active goal run.
+func (s *Session) StopGoal() error {
+	_, err := s.rt.StopGoal()
+	return err
+}
+
+// StartLoop starts a managed periodic or continuous loop in the background.
+func (s *Session) StartLoop(req LoopRequest) error {
+	return s.rt.StartLoop(harness.LoopConfig{
+		Prompt:        req.Prompt,
+		Interval:      req.Interval,
+		MaxIterations: req.MaxIterations,
+		MaxCostUSD:    req.MaxCostUSD,
+		Timeout:       req.Timeout,
+		UntilCmd:      req.UntilCommand,
+		UntilMatch:    req.UntilMatch,
+		FreshContext:  req.FreshContext,
+	}, 0)
+}
+
+// PauseLoop pauses an active managed loop.
+func (s *Session) PauseLoop() error { return s.rt.PauseLoop() }
+
+// ResumeLoop resumes a paused managed loop.
+func (s *Session) ResumeLoop() error { return s.rt.ResumeLoop() }
+
+// TriggerLoopNow runs the next waiting or paused loop iteration immediately.
+func (s *Session) TriggerLoopNow() error { return s.rt.TriggerLoopNow() }
+
+// StopLoop stops any active managed loop.
+func (s *Session) StopLoop() error { return s.rt.StopLoop() }
+
+// ConnectMCP connects configured MCP servers and returns diagnostic notes.
+func (s *Session) ConnectMCP(ctx context.Context) ([]string, error) {
+	return s.rt.ConnectMCPServers(ctx)
+}
+
 // Cancel interrupts the active turn and cancels waiting permissions.
 func (s *Session) Cancel() { s.rt.Cancel() }
 

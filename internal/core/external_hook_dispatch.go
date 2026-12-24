@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/hooks"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/daemon"
@@ -299,8 +299,8 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			resp.PiPolicyChecked = true
 			resp.Decision = "allow"
 		}
-		if hooks := hooksForExternalAgent(cfg, agentName); len(hooks) > 0 {
-			runner := harness.NewHookRunner(wsRoot, false, false, hooks)
+		if cfgHooks := hooksForExternalAgent(cfg, agentName); len(cfgHooks) > 0 {
+			runner := hooks.NewHookRunner(wsRoot, false, false, cfgHooks)
 			payload := map[string]any{
 				"agent":     agentName,
 				"rawEvent":  req.Event,

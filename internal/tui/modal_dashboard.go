@@ -24,7 +24,7 @@ func (a *App) openWorktreeDashboardModal() {
 
 	a.spawnBG(func(bgCtx context.Context) {
 		incPorts := true
-		res, err := a.mgr.WorkspacePSOverview(bgCtx, daemon.MuxPSRequest{
+		res, err := a.wsOpsPort().WorkspacePSOverview(bgCtx, daemon.MuxPSRequest{
 			IncludePorts: &incPorts,
 			NoCache:      true,
 		})
@@ -106,7 +106,7 @@ func (a *App) openWorktreeDashboardModal() {
 					Action: func() {
 						a.switchWorkspaceByID(ws.ID)
 						if ws.BlockedPaneRef != "" {
-							_, _, _, _ = a.mgr.JumpToPendingPermissionIn(!a.viewOverride)
+							_, _, _, _ = a.navPort().JumpToPendingPermissionIn(!a.viewOverride)
 						}
 						a.SyncFocusWithActivePane()
 					},

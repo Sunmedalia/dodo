@@ -108,6 +108,88 @@ func VerifyConfirmedWorktree(ctx context.Context, root string, confirmed *gitser
 	return nil
 }
 
+// refreshRunsVerificationStaleness compares persisted verification tree hashes
+// against live integration/worker worktree fingerprints, marking and persisting
+// any drifted VerificationRecord as stale via orchestration.MarkVerificationStale.
+func (m *WorkspaceManager) refreshRunsVerificationStaleness(ctx context.Context, e *o.Engine, runs []*o.Run) {
+	if m == nil || e == nil || len(runs) == 0 {
+		return
+	}
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		if r.Verification != nil && !r.Verification.Stale && r.Verification.VerifiedTreeHash != "" && r.Integration != "" {
+			if hash, err := WorktreeTreeFingerprint(ctx, r.Integration); err == nil && hash != "" {
+				if o.MarkVerificationStale(r.Verification, hash, "integration worktree changed after verification") {
+					_ = e.RecordVerification(r.ID, "", *r.Verification)
+				}
+			}
+		}
+		for _, t := range r.Tasks {
+			if t == nil {
+				continue
+			}
+			d := t.Current()
+			if d == nil || d.Result == nil || d.Result.SystemVerified == nil {
+				continue
+			}
+			ver := d.Result.SystemVerified
+			if !ver.Stale && ver.VerifiedTreeHash != "" && d.Root != "" {
+				if hash, err := WorktreeTreeFingerprint(ctx, d.Root); err == nil && hash != "" {
+					if o.MarkVerificationStale(ver, hash, "worker worktree changed after verification") {
+						_ = e.RecordVerification(r.ID, t.ID, *ver)
+					}
+				}
+			}
+		}
+	}
+}
+
+// collectWorkerDoneEvidence fills missing BaseCommit and ChangedPaths on a
+// worker.done request directly from the dispatch's live worktree so structured
+// delivery evidence is recorded even when the worker only passed --summary.
+func (m *WorkspaceManager) collectWorkerDoneEvidence(ctx context.Context, e *o.Engine, q *o.Request) {
+	if m == nil || e == nil || q == nil || q.Op != "worker.done" || strings.TrimSpace(q.Dispatch) == "" {
+		return
+	}
+	if strings.TrimSpace(q.BaseCommit) != "" && len(q.ChangedPaths) > 0 {
+		return
+	}
+	res, err := e.Do(ctx, o.Request{Op: "run.list"})
+	if err != nil {
+		return
+	}
+	var match *o.Dispatch
+	for _, r := range res.Runs {
+		for _, t := range r.Tasks {
+			for _, d := range t.Attempts {
+				if d.ID == q.Dispatch {
+					match = d
+					break
+				}
+			}
+		}
+	}
+	if match == nil {
+		return
+	}
+	if strings.TrimSpace(q.BaseCommit) == "" {
+		if strings.TrimSpace(match.Base) != "" {
+			q.BaseCommit = strings.TrimSpace(match.Base)
+		} else if match.Root != "" {
+			if headOut, hErr := workerGit(ctx, match.Root, "", nil, "rev-parse", "HEAD"); hErr == nil {
+				q.BaseCommit = strings.TrimSpace(string(headOut))
+			}
+		}
+	}
+	if len(q.ChangedPaths) == 0 && match.Root != "" && match.Base != "" {
+		if _, paths, pErr := workerPatch(ctx, match); pErr == nil && len(paths) > 0 {
+			q.ChangedPaths = paths
+		}
+	}
+}
+
 const maxVerifyOutputBytes = 64 * 1024
 
 func truncateVerifyOutput(raw []byte) string {
@@ -153,6 +235,15 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		}
 		if r.Conflict != "" {
 			return out, errors.New(r.Conflict)
+		}
+		if expected := strings.TrimSpace(q.ConfirmedTreeHash); expected != "" {
+			curHash, hashErr := WorktreeTreeFingerprint(ctx, r.Integration)
+			if hashErr != nil {
+				return out, hashErr
+			}
+			if curHash != expected {
+				return out, staleControl("integration worktree changed since user confirmation")
+			}
 		}
 		tmp, err := os.MkdirTemp("", "dodo-verify-")
 		if err != nil {

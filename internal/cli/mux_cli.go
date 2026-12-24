@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"dodo/internal/appport"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal/shellinit"
 	"errors"
@@ -49,14 +50,15 @@ type muxGlobalOpts struct {
 }
 
 type muxCLIEnv struct {
-	Stdout io.Writer
-	Stderr io.Writer
-	Stdin  io.Reader
-	Client DaemonClient
-	Hooks  RuntimeHooks
-	Build  BuildInfo
-	Getenv func(string) string
-	Getwd  func() (string, error)
+	Stdout           io.Writer
+	Stderr           io.Writer
+	Stdin            io.Reader
+	Client           DaemonClient
+	AppClientFactory func(endpoint string) appport.WorkbenchClient
+	Hooks            RuntimeHooks
+	Build            BuildInfo
+	Getenv           func(string) string
+	Getwd            func() (string, error)
 }
 
 func defaultMuxCLIEnv() muxCLIEnv {
@@ -134,6 +136,8 @@ func buildMuxSubcommandRegistry() map[string]muxSubcommandFunc {
 	add(muxCmdPrompt, "prompt")
 	add(muxCmdPorts, "ports")
 	add(muxCmdPS, "ps", "overview", "status")
+	add(muxCmdDiagnostics, "diagnostics", "diag", "doctor")
+	add(muxCmdReview, "review")
 	add(func(g muxGlobalOpts, subArgs []string, env muxCLIEnv) (int, error) {
 		if g.JSON {
 			subArgs = append([]string{"--json"}, subArgs...)
@@ -165,6 +169,9 @@ func buildMuxSubcommandRegistry() map[string]muxSubcommandFunc {
 	add(muxCmdApplyLayout, "apply", "apply-layout")
 	add(muxCmdSaveSession, "save-session")
 	add(muxCmdRestoreSession, "restore-session")
+	add(muxCmdRestoreReport, "restore-report", "restore-status")
+	add(muxCmdRetryRestore, "retry-restore")
+	add(muxCmdSessionDispose, "session-dispose")
 	add(muxCmdBatch, "batch")
 	add(runHookCLIWithGlobals, "hook")
 	add(runInboxCLIWithGlobals, "inbox")
@@ -326,7 +333,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	var out startResult
 
-	err = daemon.WithRegistryLock(runtimeDir, func() error {
+	err = env.client().WithRegistryLock(runtimeDir, func() error {
 		list, listErr := env.client().ListInDir(runtimeDir)
 		if listErr != nil {
 			return listErr
@@ -400,6 +407,8 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("mux attach", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
+	var structured bool
+	fs.BoolVar(&structured, "structured", false, "attach using the independent structured RPC client (clientapp)")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -435,6 +444,7 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		SocketPath: rd.SocketPath,
 		TargetDir:  targetDir,
 		Remote:     g.Remote,
+		Structured: structured,
 		Stderr:     env.Stderr,
 	})
 }

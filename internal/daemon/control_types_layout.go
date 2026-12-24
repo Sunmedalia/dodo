@@ -58,8 +58,10 @@ type MuxZoomResponse struct {
 
 type MuxResizeRequest struct {
 	Target string  `json:"target,omitempty"`
-	Dir    string  `json:"dir"` // "left" | "right" | "up" | "down"
+	Dir    string  `json:"dir,omitempty"` // "left" | "right" | "up" | "down"
 	Step   float64 `json:"step,omitempty"`
+	Cols   int     `json:"cols,omitempty"`
+	Rows   int     `json:"rows,omitempty"`
 }
 
 type MuxLayoutRequest struct {
@@ -145,23 +147,60 @@ type MuxApproveResponse struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+type MuxAgentCapabilities struct {
+	Name                    string `json:"name"`
+	Kind                    string `json:"kind"` // "native" | "external_cli" | "mock"
+	SupportsResume          bool   `json:"supportsResume"`
+	SupportsApproval        bool   `json:"supportsApproval"`
+	SupportsRewind          bool   `json:"supportsRewind"`
+	SupportsCompact         bool   `json:"supportsCompact"`
+	SupportsGoal            bool   `json:"supportsGoal"`
+	SupportsLoop            bool   `json:"supportsLoop"`
+	SupportsStreamingEvents bool   `json:"supportsStreamingEvents"`
+	HostInbox               bool   `json:"hostInbox"`
+	HostGroup               bool   `json:"hostGroup"`
+	HostOrchestration       bool   `json:"hostOrchestration"`
+}
+
+type MuxAgentSessionSummary struct {
+	ID           string `json:"id"`
+	Title        string `json:"title,omitempty"`
+	ProviderID   string `json:"providerId,omitempty"`
+	Model        string `json:"model,omitempty"`
+	MessageCount int    `json:"messageCount,omitempty"`
+	UpdatedAt    string `json:"updatedAt,omitempty"`
+}
+
+type MuxAgentRewindPoint struct {
+	ID           string   `json:"id"`
+	CheckpointID string   `json:"checkpointId,omitempty"`
+	BeforeNodeID string   `json:"beforeNodeId,omitempty"`
+	Prompt       string   `json:"prompt,omitempty"`
+	CreatedAt    string   `json:"createdAt,omitempty"`
+	FilesCount   int      `json:"filesCount,omitempty"`
+	Files        []string `json:"files,omitempty"`
+}
+
 type MuxAgentRequest struct {
 	Target     string `json:"target,omitempty"`
-	Op         string `json:"op"` // "cancel" | "mode" | "model" | "switch" | "queue" | "clear" | "compact" | "rewind"
+	Op         string `json:"op"` // "cancel" | "mode" | "model" | "switch" | "queue" | "clear" | "compact" | "rewind" | "resume" | "capabilities" | "list_sessions" | "list_rewinds" | "effort" | "verify"
 	Value      string `json:"value,omitempty"`
 	ProviderID string `json:"providerId,omitempty"`
 	FollowUp   bool   `json:"followUp,omitempty"`
 }
 
 type MuxAgentResponse struct {
-	OK          bool   `json:"ok"`
-	WorkspaceID int    `json:"workspaceId"`
-	PaneID      int    `json:"paneId"`
-	Op          string `json:"op"`
-	Message     string `json:"message,omitempty"`
-	Mode        string `json:"mode,omitempty"`
-	Model       string `json:"model,omitempty"`
-	AgentID     string `json:"agentId,omitempty"`
+	OK           bool                     `json:"ok"`
+	WorkspaceID  int                      `json:"workspaceId"`
+	PaneID       int                      `json:"paneId"`
+	Op           string                   `json:"op"`
+	Message      string                   `json:"message,omitempty"`
+	Mode         string                   `json:"mode,omitempty"`
+	Model        string                   `json:"model,omitempty"`
+	AgentID      string                   `json:"agentId,omitempty"`
+	Capabilities *MuxAgentCapabilities    `json:"capabilities,omitempty"`
+	Sessions     []MuxAgentSessionSummary `json:"sessions,omitempty"`
+	RewindPoints []MuxAgentRewindPoint    `json:"rewindPoints,omitempty"`
 }
 
 type MuxOpenRequest struct {
@@ -261,15 +300,63 @@ type MuxSessionSnapshotRequest struct {
 	Force bool   `json:"force,omitempty"`
 }
 
+type MuxRestoreReportItem struct {
+	Category    string `json:"category"` // "layout" | "session" | "pty" | "worker"
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Status      string `json:"status"` // "succeeded" | "skipped" | "failed" | "needs_verify"
+	Detail      string `json:"detail,omitempty"`
+	Retryable   bool   `json:"retryable,omitempty"`
+	WorkspaceID int    `json:"workspaceId,omitempty"`
+	PaneID      int    `json:"paneId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
+	FilePath    string `json:"filePath,omitempty"`
+}
+
+type MuxRestoreReport struct {
+	Items              []MuxRestoreReportItem `json:"items,omitempty"`
+	Succeeded          int                    `json:"succeeded"`
+	Skipped            int                    `json:"skipped"`
+	Failed             int                    `json:"failed"`
+	NeedsVerifyWorkers int                    `json:"needsVerifyWorkers"`
+	MigratedFrom       int                    `json:"migratedFrom,omitempty"`
+	MigrationBackup    string                 `json:"migrationBackup,omitempty"`
+}
+
 type MuxSessionSnapshotResponse struct {
-	OK          bool     `json:"ok"`
-	Path        string   `json:"path,omitempty"`
-	Workspaces  int      `json:"workspaces"`
-	Tabs        int      `json:"tabs"`
-	Panes       int      `json:"panes"`
-	HiddenPanes int      `json:"hiddenPanes,omitempty"`
-	Resumed     int      `json:"resumedAgents,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
+	OK                bool              `json:"ok"`
+	Path              string            `json:"path,omitempty"`
+	Workspaces        int               `json:"workspaces"`
+	Tabs              int               `json:"tabs"`
+	Panes             int               `json:"panes"`
+	HiddenPanes       int               `json:"hiddenPanes,omitempty"`
+	Resumed           int               `json:"resumedAgents,omitempty"`
+	Warnings          []string          `json:"warnings,omitempty"`
+	Report            *MuxRestoreReport `json:"report,omitempty"`
+	PauseAutoSave     bool              `json:"pauseAutoSave,omitempty"`
+	DisposalOptions   []string          `json:"disposalOptions,omitempty"`
+	SnapshotErrorKind string            `json:"snapshotErrorKind,omitempty"`
+}
+
+type MuxRestoreStatusResponse struct {
+	Path              string            `json:"path,omitempty"`
+	PauseAutoSave     bool              `json:"pauseAutoSave,omitempty"`
+	SnapshotErrorKind string            `json:"snapshotErrorKind,omitempty"`
+	DisposalOptions   []string          `json:"disposalOptions,omitempty"`
+	Report            *MuxRestoreReport `json:"report,omitempty"`
+}
+
+type MuxSessionDisposeRequest struct {
+	Action string `json:"action"` // "keep" | "resume_autosave" | "backup_and_clear"
+}
+
+type MuxSessionDisposeResponse struct {
+	OK            bool   `json:"ok"`
+	Action        string `json:"action"`
+	Path          string `json:"path,omitempty"`
+	BackupPath    string `json:"backupPath,omitempty"`
+	PauseAutoSave bool   `json:"pauseAutoSave"`
+	Message       string `json:"message,omitempty"`
 }
 
 type MuxBreakPaneRequest struct {
@@ -493,18 +580,33 @@ type MuxInboxRequest struct {
 	Limit             int      `json:"limit,omitempty"`
 }
 
-// MuxInboxResponse returns inbox items, mutation counts, or the backing JSONL path.
+// MuxInboxDeliveryRecord describes the 4-state delivery lifecycle of a message.
+type MuxInboxDeliveryRecord struct {
+	MessageID uint64    `json:"messageId"`
+	DisplayID string    `json:"displayId"`
+	State     string    `json:"state"` // "stored" | "scheduled" | "schedule_failed" | "acked" | "completed"
+	RunID     string    `json:"runId,omitempty"`
+	Target    string    `json:"target,omitempty"`
+	Kind      string    `json:"kind,omitempty"`
+	LastError string    `json:"lastError,omitempty"`
+	Attempts  int       `json:"attempts"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// MuxInboxResponse returns inbox items, mutation counts, delivery status, or the backing JSONL path.
 type MuxInboxResponse struct {
-	Skipped   []string        `json:"skipped,omitempty"`
-	Identity  string          `json:"identity,omitempty"`
-	OK        bool            `json:"ok"`
-	Path      string          `json:"path,omitempty"`
-	Message   *inbox.Message  `json:"message,omitempty"`
-	Messages  []inbox.Message `json:"messages,omitempty"`
-	Total     int             `json:"total,omitempty"`
-	Truncated bool            `json:"truncated,omitempty"`
-	Unread    int             `json:"unread,omitempty"`
-	Affected  int             `json:"affected"`
+	Skipped    []string                 `json:"skipped,omitempty"`
+	Identity   string                   `json:"identity,omitempty"`
+	OK         bool                     `json:"ok"`
+	Path       string                   `json:"path,omitempty"`
+	Message    *inbox.Message           `json:"message,omitempty"`
+	Messages   []inbox.Message          `json:"messages,omitempty"`
+	Total      int                      `json:"total,omitempty"`
+	Truncated  bool                     `json:"truncated,omitempty"`
+	Unread     int                      `json:"unread,omitempty"`
+	Affected   int                      `json:"affected"`
+	Delivery   *MuxInboxDeliveryRecord  `json:"delivery,omitempty"`
+	Deliveries []MuxInboxDeliveryRecord `json:"deliveries,omitempty"`
 	// Warning flags a send that was stored but will likely not be delivered
 	// automatically (e.g. the recipient pane has no Dodo hook reporting).
 	Warning string `json:"warning,omitempty"`

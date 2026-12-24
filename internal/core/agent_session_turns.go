@@ -3,11 +3,10 @@ package core
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 )
 
@@ -51,10 +50,10 @@ func imageAttachmentsToParts(images []ImageAttachment) []llm.ContentPart {
 // sendTurn ties completion and cancellation to this invocation. A later turn
 // on the same pane must never inherit its reply or cancellation.
 func (a *AgentController) sendTurn(parent context.Context, prompt string, focusPaths []string, images []ImageAttachment, done chan<- agentTurnResult) error {
-	return a.sendTurnWithOptions(parent, prompt, harness.PromptOptions{FocusPaths: focusPaths}, images, done)
+	return a.sendTurnWithOptions(parent, prompt, contract.PromptOptions{FocusPaths: focusPaths}, images, done)
 }
 
-func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt string, opts harness.PromptOptions, images []ImageAttachment, done chan<- agentTurnResult) error {
+func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt string, opts contract.PromptOptions, images []ImageAttachment, done chan<- agentTurnResult) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" && len(images) == 0 {
 		return nil
@@ -90,7 +89,8 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 		a.mu.Unlock()
 		return fmt.Errorf("session switch is in progress; please wait")
 	}
-	if a.isNative && a.agentBackend == nil && a.runner != nil && (a.providerID == "" || a.model == "") {
+	b := a.activeAgentBackendLocked()
+	if a.isNative && (b == nil || b.Capabilities().Kind == "native") && a.runner != nil && (a.providerID == "" || a.model == "") {
 		a.mu.Unlock()
 		return fmt.Errorf("no model configured, open Settings → Providers")
 	}
@@ -127,66 +127,30 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 			}()
 		}
 		if runner == nil {
-			a.mu.RLock()
-			hasCustomBackend := a.agentBackend != nil
-			a.mu.RUnlock()
-			if hasCustomBackend {
-				var custom *customBackendRunner
-				custom, err = a.openCustomBackendRunner(ctx, "")
-				if err != nil {
-					a.finishTurnError(err)
-					return
-				}
-				a.mu.Lock()
-				if a.closed || ctx.Err() != nil {
-					a.turnActive = false
-					a.cancel = nil
-					if ctx.Err() != nil {
-						a.state = "cancelled"
-					}
-					a.signalTurnDoneLocked()
-					a.mu.Unlock()
-					custom.Close()
-					a.emitNotify()
-					a.emitMuxEvent("agent.turn_end", "")
-					return
-				}
-				a.runner = custom
-				a.sessionSeq++
-				a.mu.Unlock()
-				runner = custom
-				if onSession != nil {
-					onSession(custom.sess.SessionID())
-				}
-				a.emitNotify()
-			} else {
-				var init nativeRunnerInit
-				init, err = a.initNativeRunner()
-				if err != nil {
-					a.finishTurnError(err)
-					return
-				}
-				if !a.installNativeRunner(ctx, init, nil) {
-					a.mu.Lock()
-					a.turnActive = false
-					a.cancel = nil
-					if ctx.Err() != nil {
-						a.state = "cancelled"
-					}
-					a.signalTurnDoneLocked()
-					a.mu.Unlock()
-					a.emitNotify()
-					a.emitMuxEvent("agent.turn_end", "")
-					return
-				}
-				runner = init.runner
-				// Only remember sessions created here, never an unrelated session
-				// explicitly opened by the operator in this pane.
-				if onSession != nil {
-					onSession(init.runner.sess.SessionID())
-				}
-				a.emitNotify()
+			var init backendRunnerInit
+			init, err = a.openBackendRunner(ctx, "")
+			if err != nil {
+				a.finishTurnError(err)
+				return
 			}
+			if !a.installBackendRunner(ctx, init, nil) {
+				a.mu.Lock()
+				a.turnActive = false
+				a.cancel = nil
+				if ctx.Err() != nil {
+					a.state = "cancelled"
+				}
+				a.signalTurnDoneLocked()
+				a.mu.Unlock()
+				a.emitNotify()
+				a.emitMuxEvent("agent.turn_end", "")
+				return
+			}
+			runner = init.runner
+			if onSession != nil {
+				onSession(init.runner.sess.SessionID())
+			}
+			a.emitNotify()
 		}
 		useOptions := opts.KeywordQuery != "" || opts.SkipTaskGuide || opts.SkipRelatedFiles || len(opts.ExtraContext) > 0 || len(opts.Images) > 0
 		if useOptions {
@@ -216,24 +180,27 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 		} else {
 			err = runner.Send(ctx, prompt, opts.FocusPaths)
 		}
+
 		a.mu.Lock()
-		if r, ok := runner.(*nativeRunner); ok {
-			steer, follow := r.sess.ClearQueues()
-			for _, m := range append(steer, follow...) {
-				if a.draft != "" {
-					a.draft += "\n"
+		isNativeKind := false
+		if cr, ok := runner.(*customBackendRunner); ok && cr != nil && cr.sess != nil {
+			isNativeKind = cr.sess.Capabilities().Kind == "native"
+			if qs, hasQ := cr.sess.(QueueableSession); hasQ {
+				steer, follow := qs.ClearQueues()
+				for _, m := range append(steer, follow...) {
+					if a.draft != "" {
+						a.draft += "\n"
+					}
+					a.draft += m.Text
 				}
-				a.draft += m.Text
+				a.steering, a.followUps = nil, nil
 			}
-			a.steering, a.followUps = nil, nil
 		}
 		a.finishOpenThinkingLocked(a.cfg.NativeAgent.UI)
-		if _, isCustom := runner.(*customBackendRunner); isCustom {
-			for i := len(a.items) - 1; i >= start; i-- {
-				if a.items[i].Kind == ItemAssistant && !a.items[i].Finished {
-					a.items[i].Finished = true
-					a.markItemsDirtyLocked()
-				}
+		for i := len(a.items) - 1; i >= start; i-- {
+			if a.items[i].Kind == ItemAssistant && !a.items[i].Finished {
+				a.items[i].Finished = true
+				a.markItemsDirtyLocked()
 			}
 		}
 		if done != nil {
@@ -247,15 +214,15 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 		a.turnActive = false
 		a.cancel = nil
 		a.signalTurnDoneLocked()
-		rebuildNative, _ := a.runner.(*nativeRunner)
-		needSync := rebuildNative != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
+		rebuildRunner, _ := a.runner.(*customBackendRunner)
+		needSync := rebuildRunner != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
 		if ctx.Err() != nil {
 			a.state = "cancelled"
 		} else if err != nil {
 			a.state = "error"
 			a.lastError = err.Error()
 			a.appendItemLocked(TranscriptItem{Kind: ItemError, Text: a.lastError, CreatedAt: time.Now()})
-		} else if _, isCustom := runner.(*customBackendRunner); isCustom {
+		} else if !isNativeKind {
 			a.state = "completed"
 			a.completedAt = time.Now()
 		} else if a.state == "thinking" || a.state == "verifying" {
@@ -263,7 +230,7 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 		}
 		a.mu.Unlock()
 		if needSync {
-			a.syncNativeRunnerConfig(rebuildNative)
+			a.syncBackendRunnerConfig(rebuildRunner)
 		}
 		a.emitNotify()
 		if err != nil && ctx.Err() == nil {
@@ -311,7 +278,7 @@ func (a *AgentController) Cancel() {
 }
 
 // RewindPoint describes one rewindable user turn or file checkpoint in the
-// active Native Agent conversation lineage.
+// active Agent conversation lineage.
 type RewindPoint struct {
 	ID           string    // checkpoint ID or "node:<beforeNodeID>"
 	CheckpointID string    // earliest checkpoint ID to restore files from (if any)
@@ -322,116 +289,21 @@ type RewindPoint struct {
 	Files        []string  // distinct file paths modified from this point onward
 }
 
-// ListRewindPoints returns rewindable turns/checkpoints in the active Native
-// Agent session ordered newest-first.
+// ListRewindPoints returns rewindable turns/checkpoints in the active session ordered newest-first.
 func (a *AgentController) ListRewindPoints() []RewindPoint {
-	a.mu.Lock()
-	nr, _ := a.runner.(*nativeRunner)
-	a.mu.Unlock()
-	if nr == nil || nr.sess == nil || nr.sess.Store() == nil {
+	a.mu.RLock()
+	cr, _ := a.runner.(*customBackendRunner)
+	a.mu.RUnlock()
+	if cr == nil || cr.sess == nil {
 		return nil
 	}
-	lineage := nr.sess.Store().ActiveLineageNodes()
-	cps := nr.sess.Checkpoints() // newest-first
-
-	// Map active-lineage NodeCheckpoint positions so abandoned-branch checkpoints
-	// created before a conversation-only rewind are never misattributed to active turns.
-	lineageCPPos := make(map[string]int)
-	for i, n := range lineage {
-		if n.Kind == harness.NodeCheckpoint && n.CheckpointID != "" {
-			lineageCPPos[n.CheckpointID] = i
-		}
+	if rs, ok := cr.sess.(RewindableSession); ok {
+		return rs.ListRewindPoints()
 	}
-	// CheckpointStore.rewind(target) rolls back target and every newer checkpoint
-	// (cps[0..targetIdx] since cps is newest-first). Compute the exact union of
-	// affected file paths so the UI never under-reports reverted files.
-	unionFilesFrom := func(cpIdx int) []string {
-		if cpIdx < 0 || cpIdx >= len(cps) {
-			return nil
-		}
-		fileSet := make(map[string]bool)
-		var files []string
-		for j := 0; j <= cpIdx; j++ {
-			for fp := range cps[j].Files {
-				if !fileSet[fp] {
-					fileSet[fp] = true
-					files = append(files, fp)
-				}
-			}
-		}
-		sort.Strings(files)
-		return files
-	}
-
-	var pts []RewindPoint
-	usedCPs := make(map[string]bool)
-	for i := len(lineage) - 1; i >= 0; i-- {
-		node := lineage[i]
-		if node.Kind != harness.NodeMessage || node.Message == nil || node.Message.Role != llm.RoleUser {
-			continue
-		}
-		prompt := strings.TrimSpace(harness.ExtractUserPromptText(node.Message.Parts))
-		if prompt == "" {
-			continue
-		}
-		// Find the oldest active-lineage checkpoint created at or after this user turn.
-		var earliestCPID string
-		earliestCPIdx := -1
-		for ci := len(cps) - 1; ci >= 0; ci-- {
-			cp := cps[ci]
-			cpPos, onActiveBranch := lineageCPPos[cp.ID]
-			if !onActiveBranch || cpPos <= i {
-				continue
-			}
-			if earliestCPID == "" {
-				earliestCPID = cp.ID
-				earliestCPIdx = ci
-			}
-			usedCPs[cp.ID] = true
-		}
-		files := unionFilesFrom(earliestCPIdx)
-		id := "node:" + node.ParentID
-		if earliestCPID != "" {
-			id = earliestCPID
-		}
-		pts = append(pts, RewindPoint{
-			ID:           id,
-			CheckpointID: earliestCPID,
-			BeforeNodeID: node.ParentID,
-			Prompt:       prompt,
-			CreatedAt:    node.Timestamp,
-			FilesCount:   len(files),
-			Files:        files,
-		})
-	}
-
-	// Include any standalone active-lineage checkpoints not mapped to a user message node.
-	for ci, cp := range cps {
-		if usedCPs[cp.ID] {
-			continue
-		}
-		if _, onActiveBranch := lineageCPPos[cp.ID]; !onActiveBranch {
-			continue
-		}
-		files := unionFilesFrom(ci)
-		label := strings.TrimSpace(cp.Label)
-		if label == "" {
-			label = cp.ID
-		}
-		pts = append(pts, RewindPoint{
-			ID:           cp.ID,
-			CheckpointID: cp.ID,
-			BeforeNodeID: cp.BeforeNodeID,
-			Prompt:       label,
-			CreatedAt:    cp.CreatedAt,
-			FilesCount:   len(files),
-			Files:        files,
-		})
-	}
-	return pts
+	return nil
 }
 
-// Rewind rolls back the last native-agent checkpoint.
+// Rewind rolls back the last checkpoint.
 func (a *AgentController) Rewind(ctx context.Context) (string, error) {
 	return a.RewindTo(ctx, "")
 }
@@ -453,11 +325,11 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 	defer func() {
 		a.mu.Lock()
 		a.turnActive = false
-		nr, _ := a.runner.(*nativeRunner)
-		needSync := nr != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
+		cr, _ := a.runner.(*customBackendRunner)
+		needSync := cr != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
 		a.mu.Unlock()
 		if needSync {
-			a.syncNativeRunnerConfig(nr)
+			a.syncBackendRunnerConfig(cr)
 		}
 		a.emitNotify()
 	}()
@@ -465,15 +337,19 @@ func (a *AgentController) RewindTo(ctx context.Context, checkpointID string) (st
 	if err != nil {
 		return "", err
 	}
-	if nr, isNative := r.(*nativeRunner); isNative && nr.sess != nil && nr.sess.Store() != nil {
-		lineage := nr.sess.Store().ActiveLineageNodes()
-		a.mu.Lock()
-		a.items = nil
-		a.markItemsDirtyLocked()
-		a.draft = ""
-		a.replayLineageLocked(lineage)
-		a.appendSystemLocked(msg)
-		a.mu.Unlock()
+	if cr, ok := r.(*customBackendRunner); ok && cr != nil && cr.sess != nil {
+		if ts, hasTS := cr.sess.(TranscriptSession); hasTS {
+			history := ts.ReplayTranscript()
+			a.mu.Lock()
+			a.items = nil
+			a.markItemsDirtyLocked()
+			a.draft = ""
+			a.replayHistoryItemsLocked(history)
+			a.appendSystemLocked(msg)
+			a.mu.Unlock()
+		} else {
+			a.AppendSystem(msg)
+		}
 	} else {
 		a.AppendSystem(msg)
 	}
@@ -501,80 +377,63 @@ func (a *AgentController) RewindToPoint(ctx context.Context, pt RewindPoint, res
 		a.mu.Unlock()
 		return "", fmt.Errorf("wait for the active turn before rewinding")
 	}
-	nr, _ := a.runner.(*nativeRunner)
-	if nr == nil || nr.sess == nil || nr.sess.Store() == nil {
+	cr, _ := a.runner.(*customBackendRunner)
+	if cr == nil || cr.sess == nil {
 		a.mu.Unlock()
 		return "", fmt.Errorf("no active session to rewind")
+	}
+	rs, ok := cr.sess.(RewindableSession)
+	if !ok {
+		a.mu.Unlock()
+		return "", fmt.Errorf("active agent backend does not support granular rewind")
 	}
 	a.turnActive = true
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		a.turnActive = false
-		curNR, _ := a.runner.(*nativeRunner)
-		needSync := curNR != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
+		curCR, _ := a.runner.(*customBackendRunner)
+		needSync := curCR != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
 		a.mu.Unlock()
 		if needSync {
-			a.syncNativeRunnerConfig(curNR)
+			a.syncBackendRunnerConfig(curCR)
 		}
 		a.emitNotify()
 	}()
 
-	var msg string
-	var rewindErr error
-	filesRestored := false
-	if restoreFiles && pt.CheckpointID != "" {
-		restored, err := nr.sess.Rewind(ctx, pt.CheckpointID)
-		if err != nil {
-			return "", err
-		}
-		filesRestored = true
-		// Ensure conversation also sits at pt.BeforeNodeID if the selected
-		// turn preceded the earliest file-editing checkpoint.
-		if nr.sess.Store().LeafID() != pt.BeforeNodeID {
-			if err := nr.sess.RewindConversation(pt.BeforeNodeID); err != nil {
-				rewindErr = err
-			}
-		}
-		msg = fmt.Sprintf("Rewound conversation and restored %d file(s)", len(restored))
-	} else {
-		if err := nr.sess.RewindConversation(pt.BeforeNodeID); err != nil {
-			return "", err
-		}
-		msg = "Rewound conversation"
-	}
-
-	lineage := nr.sess.Store().ActiveLineageNodes()
-	a.mu.Lock()
-	a.items = nil
-	a.markItemsDirtyLocked()
-	a.draft = ""
-	a.replayLineageLocked(lineage)
-	if rewindErr == nil {
-		a.appendSystemLocked(msg)
-	}
-	onCompact := a.onGroupCompact
-	onFullCompact := a.onFullCompact
-	a.mu.Unlock()
-	if rewindErr == nil {
-		if onCompact != nil {
-			onCompact()
-		}
-		if onFullCompact != nil {
-			onFullCompact()
-		}
-	}
-
-	if filesRestored && a.review != nil {
-		_ = a.review.RefreshFromGit(ctx)
-	}
+	msg, filesRestored, rewindErr := rs.RewindToPoint(ctx, pt, restoreFiles)
 	if rewindErr != nil {
 		return "", rewindErr
+	}
+	if ts, hasTS := cr.sess.(TranscriptSession); hasTS {
+		history := ts.ReplayTranscript()
+		a.mu.Lock()
+		a.items = nil
+		a.markItemsDirtyLocked()
+		a.draft = ""
+		a.replayHistoryItemsLocked(history)
+		a.appendSystemLocked(msg)
+		a.mu.Unlock()
+	} else {
+		a.AppendSystem(msg)
+	}
+	a.mu.RLock()
+	onCompact := a.onGroupCompact
+	onFullCompact := a.onFullCompact
+	a.mu.RUnlock()
+	if onCompact != nil {
+		onCompact()
+	}
+	if onFullCompact != nil {
+		onFullCompact()
+	}
+	if filesRestored && a.review != nil {
+		_ = a.review.RefreshFromGit(ctx)
 	}
 	return msg, nil
 }
 
-// ResumeLatestSession resumes the most recently updated saved Native Agent session
+// ResumeLatestSession resumes the most recently updated saved Agent session
 // in this workspace (skipping the currently active empty session if needed).
 func (a *AgentController) ResumeLatestSession() (string, error) {
 	sessions, err := a.ListSessions(10)
@@ -617,11 +476,11 @@ func (a *AgentController) CompactWithFocus(ctx context.Context, focus string) (s
 	defer func() {
 		a.mu.Lock()
 		a.turnActive = false
-		nr, _ := a.runner.(*nativeRunner)
-		needSync := nr != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
+		cr, _ := a.runner.(*customBackendRunner)
+		needSync := cr != nil && (a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion)
 		a.mu.Unlock()
 		if needSync {
-			a.syncNativeRunnerConfig(nr)
+			a.syncBackendRunnerConfig(cr)
 		}
 		a.emitNotify()
 	}()
@@ -639,7 +498,11 @@ func (a *AgentController) CompactWithFocus(ctx context.Context, focus string) (s
 	if onFullCompact != nil {
 		onFullCompact()
 	}
-	if _, isNative := r.(*nativeRunner); !isNative {
+	isNative := false
+	if cr, ok := r.(*customBackendRunner); ok && cr != nil && cr.sess != nil {
+		isNative = cr.sess.Capabilities().Kind == "native"
+	}
+	if !isNative {
 		a.AppendSystem(msg)
 	}
 	return msg, nil

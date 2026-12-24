@@ -1,0 +1,606 @@
+package clientapp
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/tui/fuzzy"
+	"github.com/gdamore/tcell/v3"
+)
+
+type paletteCommand struct {
+	ID    string
+	Label string
+	Run   func(ctx context.Context)
+}
+
+func (a *App) paletteCommands() []paletteCommand {
+	return []paletteCommand{
+		{ID: "split-right-term", Label: "Split Pane Right (Terminal)", Run: func(ctx context.Context) { _, _ = a.SplitFocused(ctx, "right", "terminal") }},
+		{ID: "split-down-term", Label: "Split Pane Down (Terminal)", Run: func(ctx context.Context) { _, _ = a.SplitFocused(ctx, "down", "terminal") }},
+		{ID: "split-right-agent", Label: "Split Pane Right (Agent)", Run: func(ctx context.Context) { _, _ = a.SplitFocused(ctx, "right", "agent") }},
+		{ID: "close-pane", Label: "Close Focused Pane", Run: func(ctx context.Context) { _ = a.CloseFocusedPane(ctx) }},
+		{ID: "zoom-pane", Label: "Toggle Pane Zoom", Run: func(ctx context.Context) { _, _ = a.ZoomFocusedPane(ctx) }},
+		{ID: "balance-layout", Label: "Balance Split Layout", Run: func(ctx context.Context) { _ = a.BalanceFocusedLayout(ctx) }},
+		{ID: "new-tab-term", Label: "New Tab (Terminal)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "terminal", "Term") }},
+		{ID: "new-tab-agent", Label: "New Tab (Agent)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "agent", "Agent") }},
+		{ID: "close-tab", Label: "Close Active Tab", Run: func(ctx context.Context) { _ = a.CloseActiveTab(ctx) }},
+		{ID: "new-workspace", Label: "New Workspace...", Run: func(context.Context) { a.openPrompt("new_workspace", "New Workspace Title", "") }},
+		{ID: "view-workbench", Label: "View: Workbench (BSP Splits)", Run: func(context.Context) { a.SetView(ViewWorkbench) }},
+		{ID: "view-agent", Label: "View: Agent", Run: func(context.Context) { a.SetView(ViewAgent) }},
+		{ID: "view-review", Label: "View: Review Diff", Run: func(context.Context) { a.SetView(ViewReview) }},
+		{ID: "view-tasks", Label: "View: Orchestration Tasks", Run: func(context.Context) { a.SetView(ViewTasks) }},
+		{ID: "view-terminal", Label: "View: Terminal", Run: func(ctx context.Context) { a.SetView(ViewTerminal); _ = a.RefreshFocused(ctx) }},
+		{ID: "agent-mode", Label: "Agent: Cycle Mode (auto/plan/ask/bypass)", Run: func(ctx context.Context) { _ = a.CycleAgentMode(ctx) }},
+		{ID: "agent-compact", Label: "Agent: Compact Conversation", Run: func(ctx context.Context) { _, _ = a.CompactFocused(ctx, "") }},
+		{ID: "agent-rewind", Label: "Agent: Rewind Last Checkpoint", Run: func(ctx context.Context) { _, _ = a.RewindFocused(ctx, "") }},
+		{ID: "agent-clear", Label: "Agent: Clear Conversation", Run: func(ctx context.Context) { _ = a.ClearFocusedAgent(ctx) }},
+		{ID: "diagnostics", Label: "Diagnostics Summary", Run: func(ctx context.Context) { a.OpenDiagnostics(ctx) }},
+		{ID: "restore-report", Label: "Session Restore Report", Run: func(ctx context.Context) { a.OpenRestoreReport(ctx) }},
+	}
+}
+
+func (a *App) filteredPaletteCommands(query string) []paletteCommand {
+	all := a.paletteCommands()
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return all
+	}
+	type scored struct {
+		cmd   paletteCommand
+		score int
+	}
+	q := fuzzy.Prepare(query)
+	var hits []scored
+	for _, c := range all {
+		res := q.Score(c.Label, false)
+		if res.Matched {
+			hits = append(hits, scored{cmd: c, score: res.Score})
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	out := make([]paletteCommand, len(hits))
+	for i := range hits {
+		out[i] = hits[i].cmd
+	}
+	return out
+}
+
+// OpenDiagnostics fetches a redacted DiagnosticsSummary and displays the overlay.
+func (a *App) OpenDiagnostics(ctx context.Context) {
+	if a.client.Diagnostics == nil {
+		a.setError(appport.NewError(appport.CodeUnavailable, "diagnostics port unavailable"))
+		return
+	}
+	diag, err := a.client.Diagnostics.Diagnostics(ctx)
+	if err != nil {
+		a.setError(err)
+		return
+	}
+	a.mu.Lock()
+	a.diagnostics = &diag
+	a.view.Overlay = OverlayDiagnostics
+	a.lastErr = ""
+	a.mu.Unlock()
+}
+
+// OpenRestoreReport fetches the latest RestoreStatus and displays the overlay.
+func (a *App) OpenRestoreReport(ctx context.Context) {
+	if a.client.Restore == nil {
+		a.setError(appport.NewError(appport.CodeUnavailable, "restore port unavailable"))
+		return
+	}
+	st, err := a.client.Restore.RestoreReport(ctx)
+	if err != nil {
+		a.setError(err)
+		return
+	}
+	a.mu.Lock()
+	a.restoreStatus = &st
+	a.view.Overlay = OverlayRestore
+	a.lastErr = ""
+	a.mu.Unlock()
+}
+
+func (a *App) openPrompt(action, title, initial string) {
+	a.mu.Lock()
+	a.view.Overlay = OverlayPrompt
+	a.view.PromptAction = action
+	a.view.PromptTitle = title
+	a.view.PromptValue = initial
+	a.mu.Unlock()
+}
+
+func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
+	if ev == nil {
+		return false
+	}
+	a.mu.RLock()
+	overlay := a.view.Overlay
+	termFocus := a.view.TermFocusMode
+	activeView := a.view.ActiveView
+	draftEmpty := a.view.DraftText == ""
+	a.mu.RUnlock()
+
+	// 1. Active modal overlay takes priority.
+	if overlay != OverlayNone {
+		a.handleOverlayKey(ctx, overlay, ev)
+		return false
+	}
+
+	// 2. Interactive terminal focus mode forwards keys directly to PTY until Ctrl+\ or Ctrl+].
+	if termFocus {
+		if ev.Key() == tcell.KeyRune && ev.Modifiers()&tcell.ModCtrl != 0 && (ev.Str() == `\` || ev.Str() == "]") {
+			a.ExitTerminalFocus()
+			return false
+		}
+		_ = a.ForwardTerminalKey(ctx, ev)
+		return false
+	}
+
+	// 3. Global Alt-modified BSP / tab shortcuts.
+	if ev.Modifiers()&tcell.ModAlt != 0 && ev.Key() == tcell.KeyRune {
+		switch ev.Str() {
+		case "h":
+			_ = a.FocusDirection(ctx, "left")
+			return false
+		case "l":
+			_ = a.FocusDirection(ctx, "right")
+			return false
+		case "k":
+			_ = a.FocusDirection(ctx, "up")
+			return false
+		case "j":
+			_ = a.FocusDirection(ctx, "down")
+			return false
+		case `\`:
+			_, _ = a.SplitFocused(ctx, "right", "terminal")
+			return false
+		case "-":
+			_, _ = a.SplitFocused(ctx, "down", "terminal")
+			return false
+		case "w":
+			_ = a.CloseFocusedPane(ctx)
+			return false
+		case "z":
+			_, _ = a.ZoomFocusedPane(ctx)
+			return false
+		case "t":
+			_, _ = a.NewTab(ctx, "terminal", "Term")
+			return false
+		case "[":
+			_ = a.SwitchTab(ctx, "prev")
+			return false
+		case "]":
+			_ = a.SwitchTab(ctx, "next")
+			return false
+		}
+	}
+
+	// 4. Global control keys.
+	switch ev.Key() {
+	case tcell.KeyCtrlC, tcell.KeyCtrlQ:
+		return true
+	case tcell.KeyCtrlP:
+		a.mu.Lock()
+		a.view.Overlay = OverlayPalette
+		a.view.PaletteQuery = ""
+		a.view.PaletteIdx = 0
+		a.mu.Unlock()
+		return false
+	case tcell.KeyCtrlR:
+		_ = a.Refresh(ctx)
+		return false
+	case tcell.KeyCtrlX:
+		_ = a.CancelFocused(ctx)
+		return false
+	case tcell.KeyTab:
+		if activeView == ViewAgent || activeView == ViewWorkbench {
+			a.ToggleLatestBlock()
+		}
+		return false
+	case tcell.KeyUp:
+		a.moveSelection(-1)
+		return false
+	case tcell.KeyDown:
+		a.moveSelection(1)
+		return false
+	case tcell.KeyEnter:
+		if activeView == ViewTerminal && draftEmpty {
+			a.EnterTerminalFocus()
+			return false
+		}
+		_ = a.SubmitDraft(ctx)
+		return false
+	case tcell.KeyBackspace:
+		a.mu.Lock()
+		if len(a.view.DraftText) > 0 {
+			rs := []rune(a.view.DraftText)
+			a.view.DraftText = string(rs[:len(rs)-1])
+			a.saveViewToFocusedPaneStateLocked()
+		}
+		a.mu.Unlock()
+		return false
+	case tcell.KeyRune:
+		str := ev.Str()
+		if draftEmpty {
+			if a.handleShortcutRune(ctx, activeView, str) {
+				return false
+			}
+		}
+		a.mu.Lock()
+		a.view.DraftText += str
+		a.saveViewToFocusedPaneStateLocked()
+		a.mu.Unlock()
+	}
+	return false
+}
+
+func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str string) bool {
+	switch str {
+	case "1":
+		a.SetView(ViewAgent)
+		return true
+	case "2":
+		a.SetView(ViewReview)
+		return true
+	case "3":
+		a.SetView(ViewTasks)
+		return true
+	case "4":
+		a.SetView(ViewTerminal)
+		_ = a.RefreshFocused(ctx)
+		return true
+	case "5":
+		a.SetView(ViewWorkbench)
+		return true
+	case "[":
+		a.cycleWorkspace(ctx, -1)
+		return true
+	case "]":
+		a.cycleWorkspace(ctx, 1)
+		return true
+	}
+
+	switch activeView {
+	case ViewReview:
+		switch str {
+		case "n":
+			a.NextHunk()
+			return true
+		case "N":
+			a.PrevHunk()
+			return true
+		case "e":
+			_, _ = a.ExpandSelectedHunkContext(ctx, "both", 15)
+			return true
+		case "a":
+			_, _ = a.DecideSelectedHunk(ctx, "accept_hunk")
+			return true
+		case "r":
+			_, _ = a.DecideSelectedHunk(ctx, "reject_hunk")
+			return true
+		case "u":
+			_, _ = a.DecideSelectedHunk(ctx, "undo_accept")
+			return true
+		case "A":
+			_, _ = a.DecideSelectedReview(ctx, "accept")
+			return true
+		case "R":
+			_, _ = a.DecideSelectedReview(ctx, "reject")
+			return true
+		}
+	case ViewTasks:
+		switch str {
+		case "c":
+			a.openPrompt("create_run", "New Orchestration Run Title", "")
+			return true
+		case "t":
+			a.openPrompt("create_task", "New Task Title", "")
+			return true
+		case "s":
+			_, _ = a.StartSelectedWorker(ctx)
+			return true
+		case "x":
+			_ = a.StopSelectedWorker(ctx)
+			return true
+		case "R":
+			_ = a.RetrySelectedTask(ctx)
+			return true
+		case "g":
+			_ = a.ResolveSelectedGate(ctx, "")
+			return true
+		case "I":
+			_, _ = a.IntegrateSelectedRun(ctx)
+			return true
+		case "V":
+			a.openPrompt("verify_run", "Verify Run (blank=safe check, or enter confirmed test cmd)", "")
+			return true
+		}
+	case ViewTerminal:
+		if str == "i" {
+			a.EnterTerminalFocus()
+			return true
+		}
+	}
+
+	if len(a.AgentSnapshot().Permissions) > 0 {
+		switch str {
+		case "y":
+			_, _ = a.ResolveTopPermission(ctx, "allow_once")
+			return true
+		case "a":
+			_, _ = a.ResolveTopPermission(ctx, "allow_always")
+			return true
+		case "n":
+			_, _ = a.ResolveTopPermission(ctx, "reject")
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) moveSelection(delta int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch a.view.ActiveView {
+	case ViewAgent, ViewWorkbench:
+		next := a.view.ScrollOffset + delta
+		if next < 0 {
+			next = 0
+		}
+		if next >= len(a.agent.Items) && len(a.agent.Items) > 0 {
+			next = len(a.agent.Items) - 1
+		}
+		a.view.ScrollOffset = next
+		a.saveViewToFocusedPaneStateLocked()
+	case ViewReview:
+		next := a.view.SelectedReviewIdx + delta
+		if next >= 0 && next < len(a.review.Files) {
+			a.view.SelectedReviewIdx = next
+			a.view.SelectedHunkIdx = 0
+		}
+	case ViewTasks:
+		if len(a.runs) == 0 {
+			return
+		}
+		run := a.runs[a.view.SelectedRunIdx]
+		if delta > 0 && a.view.SelectedTaskIdx+1 < len(run.Tasks) {
+			a.view.SelectedTaskIdx++
+		} else if delta < 0 && a.view.SelectedTaskIdx > 0 {
+			a.view.SelectedTaskIdx--
+		} else {
+			nextRun := a.view.SelectedRunIdx + delta
+			if nextRun >= 0 && nextRun < len(a.runs) {
+				a.view.SelectedRunIdx = nextRun
+				a.view.SelectedTaskIdx = 0
+			}
+		}
+	}
+}
+
+func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tcell.EventKey) {
+	if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlQ {
+		a.mu.Lock()
+		a.view.Overlay = OverlayNone
+		a.mu.Unlock()
+		return
+	}
+	switch overlay {
+	case OverlayPalette:
+		a.mu.Lock()
+		q := a.view.PaletteQuery
+		idx := a.view.PaletteIdx
+		a.mu.Unlock()
+		cmds := a.filteredPaletteCommands(q)
+		switch ev.Key() {
+		case tcell.KeyUp:
+			if idx > 0 {
+				idx--
+			}
+		case tcell.KeyDown:
+			if idx+1 < len(cmds) {
+				idx++
+			}
+		case tcell.KeyBackspace:
+			if len(q) > 0 {
+				rs := []rune(q)
+				q = string(rs[:len(rs)-1])
+				idx = 0
+			}
+		case tcell.KeyEnter:
+			a.mu.Lock()
+			a.view.Overlay = OverlayNone
+			a.mu.Unlock()
+			if idx >= 0 && idx < len(cmds) {
+				cmds[idx].Run(ctx)
+			}
+			return
+		case tcell.KeyRune:
+			q += ev.Str()
+			idx = 0
+		}
+		a.mu.Lock()
+		a.view.PaletteQuery = q
+		a.view.PaletteIdx = idx
+		a.mu.Unlock()
+	case OverlayPrompt:
+		switch ev.Key() {
+		case tcell.KeyBackspace:
+			a.mu.Lock()
+			if len(a.view.PromptValue) > 0 {
+				rs := []rune(a.view.PromptValue)
+				a.view.PromptValue = string(rs[:len(rs)-1])
+			}
+			a.mu.Unlock()
+		case tcell.KeyEnter:
+			a.mu.Lock()
+			action := a.view.PromptAction
+			val := strings.TrimSpace(a.view.PromptValue)
+			a.view.Overlay = OverlayNone
+			a.mu.Unlock()
+			a.executePromptAction(ctx, action, val)
+		case tcell.KeyRune:
+			a.mu.Lock()
+			a.view.PromptValue += ev.Str()
+			a.mu.Unlock()
+		}
+	case OverlayRestore:
+		if ev.Key() == tcell.KeyRune && a.client.Restore != nil {
+			switch ev.Str() {
+			case "r":
+				if st, err := a.client.Restore.RetryFailedRestore(ctx); err == nil {
+					a.mu.Lock()
+					a.restoreStatus = &st
+					a.view.StatusNotice = "Retried failed restore items"
+					a.mu.Unlock()
+				}
+			case "k":
+				if res, err := a.client.Restore.DisposeSession(ctx, "keep"); err == nil {
+					a.mu.Lock()
+					a.view.StatusNotice = res.Message
+					a.view.Overlay = OverlayNone
+					a.mu.Unlock()
+				}
+			case "b":
+				if res, err := a.client.Restore.DisposeSession(ctx, "backup_and_reset"); err == nil {
+					a.mu.Lock()
+					a.view.StatusNotice = res.Message
+					a.view.Overlay = OverlayNone
+					a.mu.Unlock()
+				}
+			}
+		}
+	}
+}
+
+func (a *App) executePromptAction(ctx context.Context, action, val string) {
+	switch action {
+	case "new_workspace":
+		if val != "" {
+			_, _ = a.CreateWorkspace(ctx, val)
+		}
+	case "create_run":
+		if val != "" {
+			_, _ = a.CreateRun(ctx, val)
+		}
+	case "create_task":
+		if val != "" {
+			_, _ = a.CreateTask(ctx, val, "", "dodo")
+		}
+	case "verify_run":
+		_, _ = a.VerifySelectedRun(ctx, val, val != "")
+	}
+}
+
+func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
+	if ev == nil || ev.Buttons()&tcell.Button1 == 0 {
+		return
+	}
+	mx, my := ev.Position()
+	a.mu.RLock()
+	rects := append([]PaneRect(nil), a.lastPaneRects...)
+	a.mu.RUnlock()
+	for _, pr := range rects {
+		if pr.Rect.Contains(mx, my) && pr.PaneUID != "" {
+			a.mu.Lock()
+			a.switchFocusedPaneLocked(pr.PaneUID)
+			a.mu.Unlock()
+			if a.client.Layout != nil {
+				_ = a.client.Layout.FocusPane(ctx, pr.PaneUID)
+			}
+			_ = a.RefreshFocused(ctx)
+			return
+		}
+	}
+}
+
+func (a *App) drawOverlay(w, h int) {
+	a.mu.RLock()
+	overlay := a.view.Overlay
+	pQuery := a.view.PaletteQuery
+	pIdx := a.view.PaletteIdx
+	prTitle := a.view.PromptTitle
+	prVal := a.view.PromptValue
+	diag := a.diagnostics
+	rest := a.restoreStatus
+	a.mu.RUnlock()
+
+	if overlay == OverlayNone || w < 20 || h < 8 {
+		return
+	}
+	bw := min(w-4, 72)
+	bh := min(h-4, 16)
+	box := Rect{X: (w - bw) / 2, Y: (h - bh) / 2, W: bw, H: bh}
+	for y := box.Y; y < box.Y+box.H; y++ {
+		for x := box.X; x < box.X+box.W; x++ {
+			a.screen.Put(x, y, " ", tcell.StyleDefault)
+		}
+	}
+	switch overlay {
+	case OverlayPalette:
+		inner := drawBox(a.screen, box, "Command Palette (Esc to close)", true)
+		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+pQuery, tcell.StyleDefault.Bold(true))
+		cmds := a.filteredPaletteCommands(pQuery)
+		for i, c := range cmds {
+			y := inner.Y + 1 + i
+			if y >= inner.Y+inner.H {
+				break
+			}
+			st := tcell.StyleDefault
+			mark := "  "
+			if i == pIdx {
+				mark = "▶ "
+				st = st.Bold(true).Foreground(tcell.ColorAqua)
+			}
+			drawClippedText(a.screen, inner.X, y, inner.W, mark+c.Label, st)
+		}
+	case OverlayPrompt:
+		inner := drawBox(a.screen, box, prTitle, true)
+		drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, "> "+prVal, tcell.StyleDefault.Bold(true))
+		drawClippedText(a.screen, inner.X, inner.Y+3, inner.W, "Enter: confirm · Esc: cancel", tcell.StyleDefault.Dim(true))
+	case OverlayDiagnostics:
+		inner := drawBox(a.screen, box, "Diagnostics Summary (Esc to close)", true)
+		if diag == nil {
+			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No diagnostics data", tcell.StyleDefault)
+			return
+		}
+		lines := []string{
+			fmt.Sprintf("Version: %s (%s) · Daemon: %s · Project: %s", diag.Version, diag.BuildID, diag.DaemonID, diag.ProjectName),
+			fmt.Sprintf("Workspaces: %d · EventSeq: %d · SeqGaps: %d · DaemonChanges: %d", diag.Workspaces, diag.Events.CurrentSeq, diag.Events.SeqGapCount, diag.Events.DaemonChangeCount),
+			fmt.Sprintf("Restore: ok=%d skipped=%d failed=%d pauseAutoSave=%v", diag.Session.RestoreSucceeded, diag.Session.RestoreSkipped, diag.Session.RestoreFailed, diag.Session.PauseAutoSave),
+			fmt.Sprintf("Inbox: total=%d unread=%d pendingRetries=%d", diag.Inbox.TotalMessages, diag.Inbox.UnreadCount, len(diag.Inbox.PendingScheduleRetries)),
+			fmt.Sprintf("Orchestration: activeRuns=%d pendingNotices=%v blockedTasks=%d", diag.Orchestration.ActiveRuns, diag.Orchestration.PendingNotices, len(diag.Orchestration.BlockedTasks)),
+		}
+		for i, ln := range lines {
+			if inner.Y+i >= inner.Y+inner.H {
+				break
+			}
+			drawClippedText(a.screen, inner.X, inner.Y+i, inner.W, ln, tcell.StyleDefault)
+		}
+	case OverlayRestore:
+		inner := drawBox(a.screen, box, "Session Restore Report (r:retry k:keep b:backup+reset Esc:close)", true)
+		if rest == nil {
+			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No restore report available", tcell.StyleDefault)
+			return
+		}
+		y := inner.Y
+		drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("Snapshot: %s (pauseAutoSave=%v)", rest.Path, rest.PauseAutoSave), tcell.StyleDefault.Bold(true))
+		y++
+		if rest.Report != nil {
+			drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("Succeeded=%d Skipped=%d Failed=%d NeedsVerifyWorkers=%d",
+				rest.Report.Succeeded, rest.Report.Skipped, rest.Report.Failed, rest.Report.NeedsVerifyWorkers), tcell.StyleDefault)
+			y++
+			for _, it := range rest.Report.Items {
+				if y >= inner.Y+inner.H {
+					break
+				}
+				drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("[%s] %s · %s (%s)", it.Status, it.Category, it.Label, it.Detail), tcell.StyleDefault.Dim(true))
+				y++
+			}
+		}
+	}
+}

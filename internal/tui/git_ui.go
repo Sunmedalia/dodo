@@ -94,7 +94,7 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 		return
 	}
 	if current != "" && a.checkoutBranch(root, "") != current {
-		a.mgr.SetWorkspaceBranch(wsID, current)
+		a.branchSyncPort().SetWorkspaceBranch(wsID, current)
 	}
 	// Keep the checked-out branch on top so the list opens on it.
 	for i, it := range items {
@@ -234,7 +234,7 @@ func (a *App) confirmSwitchBranch(wsID int, root string, b gitservice.Branch) {
 	name := b.Name
 	a.openConfirmModal("Switch Branch", "git switch "+name+" in "+root, "Switch to "+name, func() {
 		// Freeze every task's review on this checkout before HEAD moves.
-		finish, err := a.mgr.BeginBranchSwitch(root)
+		finish, err := a.branchSyncPort().BeginBranchSwitch(root)
 		if err != nil {
 			a.Toast(err.Error())
 			return

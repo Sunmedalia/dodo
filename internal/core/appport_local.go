@@ -8,7 +8,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
-	"dodo/internal/orchestration"
 )
 
 type localAppClient struct {
@@ -21,14 +20,16 @@ type localAppClient struct {
 func NewLocalAppClient(m *WorkspaceManager) appport.WorkbenchClient {
 	ad := &localAppClient{m: m}
 	return appport.WorkbenchClient{
-		Queries:   ad,
-		Layout:    ad,
-		Agent:     ad,
-		Approvals: ad,
-		Review:    ad,
-		Tasks:     ad,
-		Terminal:  ad,
-		Events:    ad,
+		Queries:     ad,
+		Layout:      ad,
+		Agent:       ad,
+		Approvals:   ad,
+		Review:      ad,
+		Tasks:       ad,
+		Terminal:    ad,
+		Events:      ad,
+		Diagnostics: ad,
+		Restore:     ad,
 	}
 }
 
@@ -85,135 +86,7 @@ func mapOrchLocalErr(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return mapControlErr(err)
 	}
-	// Match muxrpc.RegisterOrchestrationHandlers which wraps orchestration
-	// validation/domain errors with CodeControlInvalid.
 	return appport.WrapError(appport.CodeInvalidArgument, err.Error(), err)
-}
-
-func (c *localAppClient) ListWorkspaces(_ context.Context) (appport.WorkspaceSnapshot, error) {
-	if err := c.requireManager(); err != nil {
-		return appport.WorkspaceSnapshot{}, err
-	}
-	raw := c.m.muxList(daemon.MuxListRequest{})
-	out := appport.WorkspaceSnapshot{
-		DaemonID:          raw.DaemonID,
-		Version:           raw.StructuralRevision,
-		ActiveWorkspaceID: raw.ActiveWSID,
-	}
-	for _, ws := range raw.Workspaces {
-		wsInfo := appport.WorkspaceInfo{
-			ID:             ws.ID,
-			Ref:            ws.Ref,
-			UID:            ws.UID,
-			Title:          ws.Title,
-			Root:           ws.WorkRoot,
-			Branch:         ws.Branch,
-			IsWorktree:     ws.Worktree,
-			Active:         ws.Active,
-			ActivePaneID:   ws.ActivePaneID,
-			PendingReviews: ws.PendingReviews,
-		}
-		for _, p := range ws.Panes {
-			pi := appport.PaneInfo{
-				WorkspaceID:        ws.ID,
-				WorkspaceTitle:     ws.Title,
-				TabID:              p.TabID,
-				PaneID:             p.PaneID,
-				Ref:                p.Ref,
-				UID:                p.UID,
-				Kind:               p.Kind,
-				Title:              p.Title,
-				Branch:             p.Branch,
-				CWD:                p.CWD,
-				Focused:            p.Focused,
-				Zoomed:             p.Zoomed,
-				State:              p.State,
-				AgentID:            p.AgentID,
-				AgentState:         p.AgentState,
-				AgentTurnActive:    p.AgentTurnActive,
-				PendingPermissions: p.PendingPermissions,
-				Blocked:            p.Blocked,
-				BlockSummary:       p.BlockSummary,
-			}
-			if p.PaneID == ws.ActivePaneID {
-				wsInfo.ActivePaneUID = p.UID
-				if ws.Active {
-					out.ActivePaneUID = p.UID
-				}
-			}
-			out.Panes = append(out.Panes, pi)
-		}
-		out.Workspaces = append(out.Workspaces, wsInfo)
-	}
-	return out, nil
-}
-
-func (c *localAppClient) NewWorkspace(ctx context.Context, title string) (appport.WorkspaceInfo, error) {
-	if err := c.requireManager(); err != nil {
-		return appport.WorkspaceInfo{}, err
-	}
-	resp, err := c.m.muxNewWorkspace(ctx, daemon.MuxNewWorkspaceRequest{Title: title})
-	if err != nil {
-		return appport.WorkspaceInfo{}, mapControlErr(err)
-	}
-	ws := resp.Workspace
-	return appport.WorkspaceInfo{
-		ID:             ws.ID,
-		Ref:            ws.Ref,
-		UID:            ws.UID,
-		Title:          ws.Title,
-		Root:           ws.WorkRoot,
-		Branch:         ws.Branch,
-		IsWorktree:     ws.Worktree,
-		Active:         ws.Active,
-		ActivePaneID:   ws.ActivePaneID,
-		PendingReviews: ws.PendingReviews,
-	}, nil
-}
-
-func (c *localAppClient) SplitPane(_ context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {
-	if err := c.requireManager(); err != nil {
-		return appport.PaneInfo{}, err
-	}
-	axis := "horizontal"
-	if strings.EqualFold(req.Direction, "down") || strings.EqualFold(req.Direction, "vertical") {
-		axis = "vertical"
-	}
-	resp, err := c.m.muxSplit(daemon.MuxSplitRequest{
-		Target: req.Target,
-		Axis:   axis,
-		Kind:   req.Kind,
-	})
-	if err != nil {
-		return appport.PaneInfo{}, mapControlErr(err)
-	}
-	p := resp.Pane
-	return appport.PaneInfo{
-		WorkspaceID: p.WorkspaceID,
-		TabID:       p.TabID,
-		PaneID:      p.PaneID,
-		Ref:         p.Ref,
-		UID:         p.UID,
-		Kind:        p.Kind,
-		Title:       p.Title,
-		Focused:     p.Focused,
-	}, nil
-}
-
-func (c *localAppClient) FocusPane(_ context.Context, target string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxFocus(daemon.MuxTargetRequest{Target: target})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) ClosePane(_ context.Context, target string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxKillPane(daemon.MuxTargetRequest{Target: target})
-	return mapControlErr(err)
 }
 
 func (c *localAppClient) AgentSnapshot(_ context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
@@ -271,9 +144,10 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 		return err
 	}
 	resp, err := c.m.muxPrompt(ctx, daemon.MuxPromptRequest{
-		Target: req.Target,
-		Prompt: req.Prompt,
-		Wait:   req.Wait,
+		Target:     req.Target,
+		Prompt:     req.Prompt,
+		FocusPaths: append([]string(nil), req.FocusPaths...),
+		Wait:       req.Wait,
 	})
 	if err != nil {
 		return mapControlErr(err)
@@ -305,6 +179,133 @@ func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) 
 	}
 	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
 	return mapControlErr(err)
+}
+
+func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) error {
+	if err := c.requireManager(); err != nil {
+		return err
+	}
+	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
+	return mapControlErr(err)
+}
+
+func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error {
+	if err := c.requireManager(); err != nil {
+		return err
+	}
+	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
+	return mapControlErr(err)
+}
+
+func (c *localAppClient) ClearAgent(ctx context.Context, target string) error {
+	if err := c.requireManager(); err != nil {
+		return err
+	}
+	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
+	return mapControlErr(err)
+}
+
+func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (string, error) {
+	if err := c.requireManager(); err != nil {
+		return "", err
+	}
+	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
+	if err != nil {
+		return "", mapControlErr(err)
+	}
+	return resp.Message, nil
+}
+
+func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
+	if err := c.requireManager(); err != nil {
+		return nil, err
+	}
+	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"})
+	if err != nil {
+		return nil, mapControlErr(err)
+	}
+	out := make([]appport.RewindPointInfo, 0, len(resp.RewindPoints))
+	for _, pt := range resp.RewindPoints {
+		out = append(out, appport.RewindPointInfo{
+			ID:           pt.ID,
+			CheckpointID: pt.CheckpointID,
+			BeforeNodeID: pt.BeforeNodeID,
+			Prompt:       pt.Prompt,
+			CreatedAt:    pt.CreatedAt,
+			FilesCount:   pt.FilesCount,
+			Files:        append([]string(nil), pt.Files...),
+		})
+	}
+	return out, nil
+}
+
+func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (string, error) {
+	if err := c.requireManager(); err != nil {
+		return "", err
+	}
+	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
+	if err != nil {
+		return "", mapControlErr(err)
+	}
+	return resp.Message, nil
+}
+
+func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
+	if err := c.requireManager(); err != nil {
+		return nil, err
+	}
+	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"})
+	if err != nil {
+		return nil, mapControlErr(err)
+	}
+	out := make([]appport.AgentSessionSummary, 0, len(resp.Sessions))
+	for _, s := range resp.Sessions {
+		out = append(out, appport.AgentSessionSummary{
+			ID:           s.ID,
+			Title:        s.Title,
+			ProviderID:   s.ProviderID,
+			Model:        s.Model,
+			MessageCount: s.MessageCount,
+			UpdatedAt:    s.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) error {
+	if err := c.requireManager(); err != nil {
+		return err
+	}
+	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
+	return mapControlErr(err)
+}
+
+func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
+	if err := c.requireManager(); err != nil {
+		return appport.AgentCapabilities{}, err
+	}
+	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "capabilities"})
+	if err != nil {
+		return appport.AgentCapabilities{}, mapControlErr(err)
+	}
+	if resp.Capabilities == nil {
+		return appport.AgentCapabilities{}, nil
+	}
+	cp := resp.Capabilities
+	return appport.AgentCapabilities{
+		Name:                    cp.Name,
+		Kind:                    cp.Kind,
+		SupportsResume:          cp.SupportsResume,
+		SupportsApproval:        cp.SupportsApproval,
+		SupportsRewind:          cp.SupportsRewind,
+		SupportsCompact:         cp.SupportsCompact,
+		SupportsGoal:            cp.SupportsGoal,
+		SupportsLoop:            cp.SupportsLoop,
+		SupportsStreamingEvents: cp.SupportsStreamingEvents,
+		HostInbox:               cp.HostInbox,
+		HostGroup:               cp.HostGroup,
+		HostOrchestration:       cp.HostOrchestration,
+	}, nil
 }
 
 func (c *localAppClient) ListPermissions(_ context.Context, target string) ([]appport.PermissionItem, error) {
@@ -360,146 +361,11 @@ func (c *localAppClient) ResolvePermission(_ context.Context, dec appport.Approv
 	return res, nil
 }
 
-func (c *localAppClient) ListReviewFiles(_ context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
-	if err := c.requireManager(); err != nil {
-		return appport.ReviewSnapshot{}, err
-	}
-	resp, err := c.m.muxReviewList(daemon.MuxReviewListRequest{WorkspaceID: workspaceID})
-	if err != nil {
-		return appport.ReviewSnapshot{}, mapControlErr(err)
-	}
-	out := appport.ReviewSnapshot{WorkspaceID: resp.WorkspaceID, StateGen: resp.StateGen}
-	for _, f := range resp.Files {
-		out.Files = append(out.Files, appport.ReviewFileSummary{
-			Path:        f.Path,
-			RelPath:     f.RelPath,
-			Status:      f.Status,
-			Added:       f.Added,
-			Removed:     f.Removed,
-			Revision:    f.Revision,
-			ContentHash: f.ContentHash,
-			Diff:        f.Diff,
-		})
-	}
-	return out, nil
-}
-
-func (c *localAppClient) DecideReviewFile(_ context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {
-	if err := c.requireManager(); err != nil {
-		return appport.ReviewDecisionResult{}, err
-	}
-	resp, err := c.m.muxReviewDecide(daemon.MuxReviewDecideRequest{
-		WorkspaceID:      dec.WorkspaceID,
-		Path:             dec.Path,
-		Action:           dec.Action,
-		ExpectedRevision: dec.ExpectedRevision,
-		ExpectedHash:     dec.ExpectedHash,
-	})
-	if err != nil {
-		if resp.Stale {
-			return appport.ReviewDecisionResult{
-				Applied: false,
-				Path:    resp.Path,
-				Action:  resp.Action,
-				Message: resp.Message,
-			}, appport.WrapError(appport.CodeStalePrecondition, resp.Message, err)
-		}
-		return appport.ReviewDecisionResult{
-			Applied: false,
-			Path:    dec.Path,
-			Action:  dec.Action,
-			Message: err.Error(),
-		}, mapControlErr(err)
-	}
-	return appport.ReviewDecisionResult{
-		Applied: resp.OK,
-		Path:    resp.Path,
-		Action:  resp.Action,
-		Message: resp.Message,
-	}, nil
-}
-
-func (c *localAppClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) {
-	if err := c.requireManager(); err != nil {
-		return nil, err
-	}
-	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.list"})
-	if err != nil {
-		return nil, mapOrchLocalErr(err)
-	}
-	return convertOrchRuns(resp.Runs), nil
-}
-
-func (c *localAppClient) CreateRun(ctx context.Context, title string) (string, error) {
-	if err := c.requireManager(); err != nil {
-		return "", err
-	}
-	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.create", Title: title})
-	if err != nil {
-		return "", mapOrchLocalErr(err)
-	}
-	return resp.RunID, nil
-}
-
-func (c *localAppClient) ResolveGate(ctx context.Context, gateID, choice string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "gate.resolve", ID: gateID, Choice: choice})
-	return mapOrchLocalErr(err)
-}
-
-func (c *localAppClient) StopWorker(ctx context.Context, workerID string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "worker.stop", ID: workerID})
-	return mapOrchLocalErr(err)
-}
-
-func (c *localAppClient) RetryTask(ctx context.Context, runID, taskID, agent string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "task.retry", Run: runID, ID: taskID, Agent: agent})
-	return mapOrchLocalErr(err)
-}
-
-func (c *localAppClient) CapturePane(_ context.Context, target string, lines int) (appport.TerminalCapture, error) {
-	if err := c.requireManager(); err != nil {
-		return appport.TerminalCapture{}, err
-	}
-	resp, err := c.m.muxCapture(daemon.MuxCaptureRequest{Target: target, LastLines: lines})
-	if err != nil {
-		return appport.TerminalCapture{}, mapControlErr(err)
-	}
-	return appport.TerminalCapture{
-		WorkspaceID: resp.WorkspaceID,
-		PaneID:      resp.PaneID,
-		PaneUID:     resp.PaneUID,
-		Lines:       append([]string(nil), resp.Lines...),
-	}, nil
-}
-
-func (c *localAppClient) SendTerminalInput(ctx context.Context, target, text string, enter bool) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxSend(ctx, daemon.MuxSendRequest{
-		Target:  target,
-		Args:    []string{text},
-		Literal: true,
-		Enter:   enter,
-	})
-	return mapControlErr(err)
-}
-
 func (c *localAppClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
 	if err := c.requireManager(); err != nil {
 		return nil, func() {}, err
 	}
-	subCtx, cancel := context.WithCancel(ctx)
-	payload, _ := json.Marshal(daemon.MuxSubscribeRequest{
+	return c.subscribeStream(ctx, daemon.MuxSubscribeRequest{
 		Kind:             "events",
 		Target:           req.Target,
 		Types:            req.Types,
@@ -507,6 +373,11 @@ func (c *localAppClient) SubscribeEvents(ctx context.Context, req appport.Subscr
 		ExpectedDaemonID: req.ExpectedDaemonID,
 		Replay:           req.Replay || req.SinceSeq > 0,
 	})
+}
+
+func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
+	subCtx, cancel := context.WithCancel(ctx)
+	payload, _ := json.Marshal(subReq)
 	ch := make(chan appport.EventEnvelope, 128)
 	ready := make(chan error, 1)
 	readySent := false
@@ -589,29 +460,4 @@ func daemonEventToAppPort(ev daemon.MuxEvent) appport.EventEnvelope {
 		ResyncRequired: ev.ResyncRequired,
 		ResyncReason:   ev.ResyncReason,
 	}
-}
-
-func convertOrchRuns(runs []*orchestration.Run) []appport.RunSummary {
-	out := make([]appport.RunSummary, 0, len(runs))
-	for _, r := range runs {
-		rs := appport.RunSummary{ID: r.ID, Title: r.Title, Status: r.Status}
-		for _, t := range r.Tasks {
-			ts := appport.TaskSummary{ID: t.ID, Title: t.Title, Status: t.Status, Agent: t.Agent, Reason: t.Reason}
-			if d := t.Current(); d != nil {
-				ts.WorkerID = d.Worker
-				ts.PaneUID = d.Pane
-			}
-			for _, g := range t.Gates {
-				ts.Gates = append(ts.Gates, appport.GateSummary{
-					ID:         g.ID,
-					Question:   g.Question,
-					Options:    append([]string(nil), g.Options...),
-					Resolution: g.Resolution,
-				})
-			}
-			rs.Tasks = append(rs.Tasks, ts)
-		}
-		out = append(out, rs)
-	}
-	return out
 }

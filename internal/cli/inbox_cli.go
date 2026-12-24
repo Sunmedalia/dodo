@@ -62,6 +62,14 @@ func runInboxCLIWithGlobals(globals muxGlobalOpts, args []string, env muxCLIEnv)
 		return inboxCmdWatch(globals, subArgs, env)
 	case "clear":
 		return inboxCmdClear(globals, subArgs, env)
+	case "delivery", "delivery-status":
+		return inboxCmdDelivery(globals, subArgs, env)
+	case "pending-retries", "retries":
+		return inboxCmdPendingRetries(globals, subArgs, env)
+	case "retry-schedule", "retry":
+		return inboxCmdRetrySchedule(globals, subArgs, env)
+	case "complete":
+		return inboxCmdComplete(globals, subArgs, env)
 	case "path":
 		return inboxCmdPath(globals, subArgs, env)
 	default:
@@ -177,6 +185,10 @@ func isInboxSubcommandWord(s string) bool {
 		"unack", "mark-unread",
 		"delete", "del", "rm",
 		"watch", "tail", "follow",
+		"delivery", "delivery-status",
+		"pending-retries", "retries",
+		"retry-schedule", "retry",
+		"complete",
 		"clear", "path":
 		return true
 	}

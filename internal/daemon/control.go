@@ -48,6 +48,9 @@ const (
 	ActionMuxGroup           = "mux.group"
 	ActionMuxSaveSession     = "mux.save_session"
 	ActionMuxRestoreSession  = "mux.restore_session"
+	ActionMuxRestoreReport   = "mux.restore_report"
+	ActionMuxRetryRestore    = "mux.retry_restore"
+	ActionMuxSessionDispose  = "mux.session_dispose"
 	ActionMuxBalanceLayout   = "mux.balance_layout"
 	ActionMuxBreakPane       = "mux.break_pane"
 	ActionMuxJoinPane        = "mux.join_pane"
@@ -141,19 +144,20 @@ type MuxPaneInfo struct {
 }
 
 type MuxTabInfo struct {
-	Ref           string `json:"ref,omitempty"`           // canonical scoped tab handle, e.g. "w1:t2"
-	UID           string `json:"uid,omitempty"`           // opaque persistent tab UID, e.g. "tb_3d7e10a4"
-	WorkspaceRef  string `json:"workspaceRef,omitempty"`  // canonical workspace handle, e.g. "w1"
-	ActivePaneRef string `json:"activePaneRef,omitempty"` // canonical active pane handle, e.g. "w1:t2:p5"
-	ID            int    `json:"id"`
-	WorkspaceID   int    `json:"workspaceId"`
-	Index         int    `json:"index"`
-	Title         string `json:"title"`
-	Active        bool   `json:"active"`
-	ActivePaneID  int    `json:"activePaneId"`
-	ZoomedPaneID  int    `json:"zoomedPaneId,omitempty"`
-	PaneCount     int    `json:"paneCount"`
-	HiddenCount   int    `json:"hiddenCount,omitempty"`
+	Ref           string             `json:"ref,omitempty"`           // canonical scoped tab handle, e.g. "w1:t2"
+	UID           string             `json:"uid,omitempty"`           // opaque persistent tab UID, e.g. "tb_3d7e10a4"
+	WorkspaceRef  string             `json:"workspaceRef,omitempty"`  // canonical workspace handle, e.g. "w1"
+	ActivePaneRef string             `json:"activePaneRef,omitempty"` // canonical active pane handle, e.g. "w1:t2:p5"
+	ID            int                `json:"id"`
+	WorkspaceID   int                `json:"workspaceId"`
+	Index         int                `json:"index"`
+	Title         string             `json:"title"`
+	Active        bool               `json:"active"`
+	ActivePaneID  int                `json:"activePaneId"`
+	ZoomedPaneID  int                `json:"zoomedPaneId,omitempty"`
+	PaneCount     int                `json:"paneCount"`
+	HiddenCount   int                `json:"hiddenCount,omitempty"`
+	Layout        *MuxLayoutNodeSpec `json:"layout,omitempty"`
 }
 
 type MuxWorkspaceInfo struct {
@@ -363,15 +367,16 @@ type MuxWaitResponse struct {
 }
 
 type MuxPromptRequest struct {
-	Target          string `json:"target,omitempty"`
-	Prompt          string `json:"prompt"`
-	Wait            bool   `json:"wait,omitempty"`
-	TimeoutMs       int    `json:"timeoutMs,omitempty"`
-	StallMs         int    `json:"stallMs,omitempty"`
-	Capture         bool   `json:"capture,omitempty"`
-	ScrollbackLines int    `json:"scrollbackLines,omitempty"`
-	LastLines       int    `json:"lastLines,omitempty"`
-	JoinWrapped     bool   `json:"joinWrapped,omitempty"`
+	Target          string   `json:"target,omitempty"`
+	Prompt          string   `json:"prompt"`
+	FocusPaths      []string `json:"focusPaths,omitempty"`
+	Wait            bool     `json:"wait,omitempty"`
+	TimeoutMs       int      `json:"timeoutMs,omitempty"`
+	StallMs         int      `json:"stallMs,omitempty"`
+	Capture         bool     `json:"capture,omitempty"`
+	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
+	LastLines       int      `json:"lastLines,omitempty"`
+	JoinWrapped     bool     `json:"joinWrapped,omitempty"`
 }
 
 type MuxPromptResponse struct {

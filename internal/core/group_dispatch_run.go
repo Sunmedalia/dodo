@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -484,7 +484,7 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 		job.trigger.Intent == group.IntentCritique ||
 		job.trigger.Intent == group.IntentCallback ||
 		keywordQuery == ""
-	if err := a.sendTurnWithOptions(ctx, envelope, harness.PromptOptions{
+	if err := a.sendTurnWithOptions(ctx, envelope, contract.PromptOptions{
 		FocusPaths:       focusPaths,
 		KeywordQuery:     keywordQuery,
 		SkipTaskGuide:    skipHints,

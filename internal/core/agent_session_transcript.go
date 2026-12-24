@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
@@ -28,13 +28,15 @@ func (a *AgentController) SetAutoVerify(policy string) error {
 	a.cfg.NativeAgent.AutoVerify = norm
 	prevVer := a.cfgVersion
 	a.cfgVersion++
-	native, _ := a.runner.(*nativeRunner)
-	if native != nil && a.appliedCfgVersion == prevVer {
+	cr, _ := a.runner.(*customBackendRunner)
+	if cr != nil && a.appliedCfgVersion == prevVer {
 		a.appliedCfgVersion = a.cfgVersion
 	}
 	a.mu.Unlock()
-	if native != nil {
-		native.sess.SetAutoVerify(norm)
+	if cr != nil && cr.sess != nil {
+		if cs, ok := cr.sess.(ConfigurableSession); ok {
+			cs.SetAutoVerify(norm)
+		}
 	}
 	a.emitNotify()
 	return nil
@@ -51,13 +53,15 @@ func (a *AgentController) SetReasoningEffort(effort string) error {
 	a.cfg.NativeAgent.ReasoningEffort = norm
 	prevVer := a.cfgVersion
 	a.cfgVersion++
-	native, _ := a.runner.(*nativeRunner)
-	if native != nil && a.appliedCfgVersion == prevVer {
+	cr, _ := a.runner.(*customBackendRunner)
+	if cr != nil && a.appliedCfgVersion == prevVer {
 		a.appliedCfgVersion = a.cfgVersion
 	}
 	a.mu.Unlock()
-	if native != nil {
-		native.sess.SetReasoningEffort(norm)
+	if cr != nil && cr.sess != nil {
+		if cs, ok := cr.sess.(ConfigurableSession); ok {
+			_ = cs.SetReasoningEffort(norm)
+		}
 	}
 	a.emitNotify()
 	return nil
@@ -182,66 +186,74 @@ type SlashCommand struct {
 func (a *AgentController) AvailableSlashCommands() []SlashCommand {
 	a.mu.RLock()
 	isNative := a.isNative
-	native, _ := a.runner.(*nativeRunner)
+	cr, _ := a.runner.(*customBackendRunner)
 	a.mu.RUnlock()
 	if !isNative {
 		return nil
 	}
-	var out []SlashCommand
-	for _, c := range harness.AvailableCommands() {
-		out = append(out, SlashCommand{Name: "/" + c.Name, Description: c.Description})
-	}
-	if native != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		for _, sk := range native.sess.Skills(ctx) {
-			if sk.Disabled {
-				continue
-			}
-			desc := sk.Description
-			if desc == "" {
-				desc = "Invoke skill " + sk.ID
-			}
-			out = append(out, SlashCommand{Name: "/" + sk.ID, Description: "[skill] " + desc})
-		}
-		for _, pr := range native.sess.MCPPrompts() {
-			desc := pr.Description
-			if desc == "" {
-				desc = "MCP prompt from " + pr.ServerID
-			}
-			out = append(out, SlashCommand{Name: fmt.Sprintf("/mcp:%s:%s", pr.ServerID, pr.Name), Description: "[mcp] " + desc})
+	if cr != nil && cr.sess != nil {
+		if ms, ok := cr.sess.(MCPSession); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			return ms.AvailableSlashCommands(ctx)
 		}
 	}
-	return out
+	return defaultBuiltinSlashCommands()
 }
 
-// ListSessions returns saved Native Agent sessions for this workspace (newest first).
-func (a *AgentController) ListSessions(limit int) ([]harness.SessionSummary, error) {
+func defaultBuiltinSlashCommands() []SlashCommand {
+	return []SlashCommand{
+		{Name: "/help", Description: "Show available commands"},
+		{Name: "/clear", Description: "Start a fresh conversation"},
+		{Name: "/compact", Description: "Summarize conversation to free context window"},
+		{Name: "/rewind", Description: "Rewind files and/or conversation to an earlier checkpoint"},
+		{Name: "/resume", Description: "Resume a previous saved session"},
+		{Name: "/model", Description: "Switch active model"},
+		{Name: "/mode", Description: "Switch permission mode (auto|plan|ask|bypass)"},
+		{Name: "/effort", Description: "Set reasoning effort (off|low|medium|high|max)"},
+		{Name: "/verify", Description: "Set post-edit auto-verify policy"},
+		{Name: "/goal", Description: "Run an autonomous goal loop"},
+		{Name: "/loop", Description: "Run a periodic or continuous prompt loop"},
+		{Name: "/mcp", Description: "Inspect or reconnect MCP servers"},
+	}
+}
+
+// ListSessions returns saved Agent sessions for this workspace (newest first).
+func (a *AgentController) ListSessions(limit int) ([]contract.SessionSummary, error) {
 	a.mu.RLock()
 	root := a.root
+	b := a.activeAgentBackendLocked()
 	a.mu.RUnlock()
-	return harness.ListWorkspaceSessions("", root, limit)
-}
-
-// SearchSessions performs full-text search across saved Native Agent sessions
-// in this workspace (or across all workspaces when opts.AllWorkspaces is true).
-func (a *AgentController) SearchSessions(opts harness.SessionSearchOptions) ([]harness.SessionSearchHit, error) {
-	if !opts.AllWorkspaces && strings.TrimSpace(opts.WorkspaceKey) == "" {
-		a.mu.RLock()
-		opts.WorkspaceKey = a.root
-		a.mu.RUnlock()
+	if b == nil {
+		return nil, nil
 	}
-	return harness.SearchSessions(opts)
+	if lb, ok := b.(SessionListingBackend); ok {
+		return lb.ListSessions(root, limit)
+	}
+	return nil, nil
 }
 
-func nativeSessionExists(root, sessionID string) (bool, error) {
-	return harness.SessionExists("", root, sessionID)
+// SearchSessions performs full-text search across saved Agent sessions
+// in this workspace (or across all workspaces when opts.AllWorkspaces is true).
+func (a *AgentController) SearchSessions(opts contract.SessionSearchOptions) ([]contract.SessionSearchHit, error) {
+	a.mu.RLock()
+	if !opts.AllWorkspaces && strings.TrimSpace(opts.WorkspaceKey) == "" {
+		opts.WorkspaceKey = a.root
+	}
+	b := a.activeAgentBackendLocked()
+	a.mu.RUnlock()
+	if b == nil {
+		return nil, nil
+	}
+	if lb, ok := b.(SessionListingBackend); ok {
+		return lb.SearchSessions(opts)
+	}
+	return nil, nil
 }
 
-// ResumeSession switches this Agent controller (Native or external ACP) to a
-// previously saved session ID. The previous active runner is kept intact until
-// the target session initializes cleanly, and concurrent lifecycle operations
-// are gated while the switch is in flight.
+// ResumeSession switches this Agent controller to a previously saved session ID.
+// The previous active runner is kept intact until the target session initializes
+// cleanly, and concurrent lifecycle operations are gated while the switch is in flight.
 func (a *AgentController) ResumeSession(sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -262,7 +274,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	}
 	a.switching = true
 	root := a.root
-	customBackend := a.agentBackend
+	backend := a.activeAgentBackendLocked()
 	a.mu.Unlock()
 
 	clearedSwitching := false
@@ -274,61 +286,10 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		}
 	}()
 
-	if customBackend != nil {
-		exists, err := customBackend.SessionExists(root, sessionID)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return fmt.Errorf("session %q not found", sessionID)
-		}
-		custom, err := a.openCustomBackendRunner(context.Background(), sessionID)
-		if err != nil {
-			return err
-		}
-		a.mu.Lock()
-		if a.closed {
-			a.switching = false
-			clearedSwitching = true
-			a.mu.Unlock()
-			custom.Close()
-			return fmt.Errorf("agent controller is closed")
-		}
-		prev := a.runner
-		a.runner = custom
-		a.switching = false
-		clearedSwitching = true
-		a.sessionSeq++
-		if m := strings.TrimSpace(custom.sess.Mode()); m != "" {
-			a.mode = m
-		}
-		a.goalState = nil
-		a.loopState = nil
-		a.mcpStatuses = nil
-		a.cancelAllPermissionsLocked()
-		a.instanceID = newControllerInstanceID()
-		a.allowedRules = map[string]bool{}
-		a.resolvedPerms = map[string]PermissionResolveResult{}
-		a.resetUsageLocked()
-		a.items = nil
-		a.markItemsDirtyLocked()
-		a.draft = ""
-		a.state = "ready"
-		a.lastError = ""
-		a.appendSystemLocked("Resumed session " + sessionID)
-		onFullCompact := a.onFullCompact
-		a.mu.Unlock()
-		if prev != nil {
-			prev.Close()
-		}
-		if onFullCompact != nil {
-			onFullCompact()
-		}
-		a.emitNotify()
-		return nil
+	if backend == nil {
+		return fmt.Errorf("agent backend is not configured")
 	}
-
-	exists, err := harness.SessionExists("", root, sessionID)
+	exists, err := backend.SessionExists(root, sessionID)
 	if err != nil {
 		return err
 	}
@@ -336,39 +297,69 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
 
-	// Initialize the replacement runner BEFORE touching or closing the current
-	// runner so a failed resume leaves the previous session completely intact.
-	init, err := a.initNativeRunnerWithSession(sessionID)
+	init, err := a.openBackendRunner(context.Background(), sessionID)
 	if err != nil {
 		return err
 	}
-	lineage := init.runner.sess.Store().ActiveLineageNodes()
+	var history []AgentHistoryItem
+	if ts, ok := init.runner.sess.(TranscriptSession); ok {
+		history = ts.ReplayTranscript()
+	}
+	var telemetry *AgentPromptTelemetry
+	if cs, ok := init.runner.sess.(ConfigurableSession); ok {
+		t := cs.PromptTelemetry()
+		telemetry = &t
+	}
 
-	installed := a.installNativeRunner(context.Background(), init, func(nr *nativeRunner) {
+	installed := a.installBackendRunner(context.Background(), init, func(cr *customBackendRunner) {
 		a.switching = false
 		clearedSwitching = true
-		a.isNative = true
-		a.agentID, a.agentName = config.NativeAgentID, config.NativeAgentID
-		a.mode = nr.sess.Mode()
+		if cr.sess.Capabilities().Kind == "native" {
+			a.isNative = true
+			a.agentID, a.agentName = config.NativeAgentID, config.NativeAgentID
+		}
+		if m := strings.TrimSpace(cr.sess.Mode()); m != "" {
+			a.mode = m
+		}
+		a.goalState = nil
+		a.loopState = nil
+		a.mcpStatuses = nil
+		a.cancelAllPermissionsLocked()
+		if pb, ok := cr.sess.(PermissionBrokerSession); ok {
+			if sid := pb.InstanceID(); sid != "" {
+				a.instanceID = sid
+			}
+		} else {
+			a.instanceID = newControllerInstanceID()
+		}
+		a.allowedRules = map[string]bool{}
+		a.resolvedPerms = map[string]PermissionResolveResult{}
 		a.resetUsageLocked()
 		a.items = nil
 		a.markItemsDirtyLocked()
 		a.draft = ""
-		a.cancelAllPermissionsLocked()
-		a.instanceID = newControllerInstanceID()
-		a.allowedRules = map[string]bool{}
-		a.resolvedPerms = map[string]PermissionResolveResult{}
 		a.state = "ready"
 		a.lastError = ""
-		a.replayLineageLocked(lineage)
+		if len(history) > 0 {
+			a.replayHistoryItemsLocked(history)
+		}
 		a.appendSystemLocked("Resumed session " + sessionID)
-		tot, _, _ := nr.sess.Telemetry()
-		a.inputTokens = tot.TotalPromptTokens()
-		a.cacheReadTokens = tot.CacheReadTokens
-		a.cacheWriteTokens = tot.CacheWriteTokens
-		a.outputTokens = tot.OutputTokens
-		a.costUSD = tot.EstimatedCostUSD()
-		a.lastPrompt, a.lastCacheRead, a.contextWindow, a.promptEstimated = nr.sess.PromptTelemetry()
+		if telemetry != nil {
+			a.inputTokens = telemetry.InputTokens
+			a.cacheReadTokens = telemetry.CacheReadTokens
+			a.cacheWriteTokens = telemetry.CacheWriteTokens
+			a.outputTokens = telemetry.OutputTokens
+			a.costUSD = telemetry.CostUSD
+			a.lastPrompt = telemetry.LastPromptTokens
+			a.lastCacheRead = telemetry.LastCacheReadTokens
+			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
+			if telemetry.ContextExplicit || llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
+				a.contextWindow = telemetry.ContextWindow
+			} else {
+				a.contextWindow = 0
+			}
+			a.promptEstimated = telemetry.PromptEstimated
+		}
 	})
 	if !installed {
 		return fmt.Errorf("agent controller is closed")
@@ -383,118 +374,86 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	return nil
 }
 
-// replayLineageLocked populates a.items from a session store's active lineage nodes.
-func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
+// replayHistoryItemsLocked populates a.items from backend-projected history items.
+func (a *AgentController) replayHistoryItemsLocked(history []AgentHistoryItem) {
 	toolIdxByCallID := make(map[string]int)
-	replayMsg := func(msg llm.Message, ts time.Time) {
-		switch msg.Role {
-		case llm.RoleUser:
-			if text := harness.ExtractUserPromptText(msg.Parts); strings.TrimSpace(text) != "" {
-				a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: text, CreatedAt: ts})
+	for _, h := range history {
+		switch h.Kind {
+		case "user":
+			if strings.TrimSpace(h.Text) != "" {
+				a.appendItemLocked(TranscriptItem{Kind: ItemUser, Text: h.Text, CreatedAt: h.CreatedAt})
 			}
-		case llm.RoleAssistant:
-			for _, p := range msg.Parts {
-				switch p.Type {
-				case "thinking":
-					if p.Text != "" {
-						a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: p.Text, Finished: true, Collapsed: true, CreatedAt: ts})
-					}
-				case "redacted_thinking":
-					a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: "[Encrypted reasoning (redacted)]", Finished: true, Collapsed: true, CreatedAt: ts})
-				case "text":
-					if p.Text != "" {
-						a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: p.Text, Finished: true, CreatedAt: ts})
-					}
-				case "tool_use":
-					args := ""
-					if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(p.Input) > 0 {
-						args = boundedDetail(string(p.Input))
-					}
-					title := FormatToolTitleFromInput(p.ToolName, p.Input, a.root)
-					idx := len(a.items)
-					a.appendItemLocked(TranscriptItem{
-						Kind:       ItemToolCall,
-						ID:         p.ToolCallID,
-						ToolName:   p.ToolName,
-						Title:      title,
-						Args:       args,
-						ToolStatus: "done",
-						Collapsed:  true,
-						CreatedAt:  ts,
-					})
-					if p.ToolCallID != "" {
-						toolIdxByCallID[p.ToolCallID] = idx
-					}
-				}
+		case "thinking":
+			if h.Text != "" {
+				a.appendItemLocked(TranscriptItem{Kind: ItemThinking, Text: h.Text, Finished: true, Collapsed: true, CreatedAt: h.CreatedAt})
 			}
-		case llm.RoleTool:
-			for _, p := range msg.Parts {
-				if p.Type != "tool_result" {
-					continue
-				}
-				st := "done"
-				if p.IsError {
-					st = "failed"
-				}
-				toolName := p.ToolName
-				if idx, ok := toolIdxByCallID[p.ToolCallID]; ok && idx < len(a.items) {
-					if toolName == "" {
-						toolName = a.items[idx].ToolName
-					}
-					summary, cleanDetail := SummarizeToolResult(toolName, p.Text, "", nil, p.IsError)
-					a.items[idx].ToolStatus = st
-					a.items[idx].Summary = summary
-					a.items[idx].Detail = boundedDetail(cleanDetail)
-					if p.IsError {
-						a.items[idx].Collapsed = false
-					}
-					a.markItemsDirtyLocked()
-				} else {
-					title := toolName
-					if title == "" {
-						title = "Tool"
-					}
-					summary, cleanDetail := SummarizeToolResult(toolName, p.Text, "", nil, p.IsError)
-					a.appendItemLocked(TranscriptItem{
-						Kind:       ItemToolCall,
-						ID:         p.ToolCallID,
-						ToolName:   toolName,
-						Title:      NormalizeToolTitle(toolName, title, nil, a.root, p.IsError),
-						Summary:    summary,
-						Detail:     boundedDetail(cleanDetail),
-						ToolStatus: st,
-						Collapsed:  !p.IsError,
-						CreatedAt:  ts,
-					})
-				}
+		case "assistant":
+			if h.Text != "" {
+				a.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: h.Text, Finished: true, CreatedAt: h.CreatedAt})
 			}
-		}
-	}
-	for _, node := range lineage {
-		switch node.Kind {
-		case harness.NodeCompaction:
-			if strings.TrimSpace(node.Summary) != "" {
+		case "system":
+			if strings.TrimSpace(h.Text) != "" {
+				a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: h.Text, CreatedAt: h.CreatedAt})
+			}
+		case "checkpoint":
+			if strings.TrimSpace(h.Text) != "" {
+				a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: h.Text, CreatedAt: h.CreatedAt})
+			}
+		case "tool_use":
+			args := ""
+			if a.cfg.NativeAgent.UI.EffectiveShowToolArgs() && len(h.RawInput) > 0 {
+				args = boundedDetail(string(h.RawInput))
+			}
+			title := FormatToolTitleFromInput(h.ToolName, h.RawInput, a.root)
+			idx := len(a.items)
+			a.appendItemLocked(TranscriptItem{
+				Kind:       ItemToolCall,
+				ID:         h.ToolCallID,
+				ToolName:   h.ToolName,
+				Title:      title,
+				Args:       args,
+				ToolStatus: "done",
+				Collapsed:  true,
+				CreatedAt:  h.CreatedAt,
+			})
+			if h.ToolCallID != "" {
+				toolIdxByCallID[h.ToolCallID] = idx
+			}
+		case "tool_result":
+			st := "done"
+			if h.IsError {
+				st = "failed"
+			}
+			toolName := h.ToolName
+			if idx, ok := toolIdxByCallID[h.ToolCallID]; ok && idx < len(a.items) {
+				if toolName == "" {
+					toolName = a.items[idx].ToolName
+				}
+				summary, cleanDetail := SummarizeToolResult(toolName, h.Text, "", nil, h.IsError)
+				a.items[idx].ToolStatus = st
+				a.items[idx].Summary = summary
+				a.items[idx].Detail = boundedDetail(cleanDetail)
+				if h.IsError {
+					a.items[idx].Collapsed = false
+				}
+				a.markItemsDirtyLocked()
+			} else {
+				title := toolName
+				if title == "" {
+					title = "Tool"
+				}
+				summary, cleanDetail := SummarizeToolResult(toolName, h.Text, "", nil, h.IsError)
 				a.appendItemLocked(TranscriptItem{
-					Kind:      ItemSystem,
-					Text:      "Context compacted:\n" + node.Summary,
-					CreatedAt: node.Timestamp,
+					Kind:       ItemToolCall,
+					ID:         h.ToolCallID,
+					ToolName:   toolName,
+					Title:      NormalizeToolTitle(toolName, title, nil, a.root, h.IsError),
+					Summary:    summary,
+					Detail:     boundedDetail(cleanDetail),
+					ToolStatus: st,
+					Collapsed:  !h.IsError,
+					CreatedAt:  h.CreatedAt,
 				})
-			}
-			for _, tm := range node.PreservedTail {
-				replayMsg(tm, node.Timestamp)
-			}
-		case harness.NodeMessage:
-			if node.Message != nil {
-				replayMsg(*node.Message, node.Timestamp)
-			}
-		case harness.NodeCheckpoint:
-			if node.CheckpointID != "" {
-				label := strings.TrimSpace(node.Label)
-				if label != "" {
-					a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: fmt.Sprintf("Checkpoint %s (%s)", node.CheckpointID, label), CreatedAt: node.Timestamp})
-				} else {
-					a.appendItemLocked(TranscriptItem{Kind: ItemSystem, Text: "Checkpoint " + node.CheckpointID, CreatedAt: node.Timestamp})
-				}
 			}
 		}
 	}

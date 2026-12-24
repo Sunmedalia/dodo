@@ -168,6 +168,18 @@ func (b *PermissionBroker) InstanceID() string {
 	return b.instanceID
 }
 
+// LookupResolved returns the recorded PermissionResolution for permID if it
+// was already resolved on this broker instance.
+func (b *PermissionBroker) LookupResolved(permID string) (PermissionResolution, bool) {
+	if b == nil {
+		return PermissionResolution{}, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	res, ok := b.resolved[strings.TrimSpace(permID)]
+	return res, ok
+}
+
 // ResetApprovals clears all in-memory "allow_always" grants for this instance.
 func (b *PermissionBroker) ResetApprovals() {
 	b.mu.Lock()

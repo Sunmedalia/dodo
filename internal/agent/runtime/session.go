@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,6 +42,8 @@ const (
 	EventPermissionResolved   EventKind = "permission.resolved"
 	EventTurnStarted          EventKind = "turn.started"
 	EventTurnFinished         EventKind = "turn.finished"
+	EventGoalUpdated          EventKind = "goal.updated"
+	EventLoopUpdated          EventKind = "loop.updated"
 	EventSessionClosed        EventKind = "session.closed"
 	EventSubscriberResyncHint EventKind = "subscriber.dropped"
 )
@@ -96,6 +99,8 @@ type RuntimeEvent struct {
 	Permission   *PermissionRequest    `json:"permission,omitempty"`
 	Resolution   *PermissionResolution `json:"resolution,omitempty"`
 	TurnResult   *TurnResult           `json:"turnResult,omitempty"`
+	GoalState    *harness.GoalState    `json:"goalState,omitempty"`
+	LoopState    *harness.LoopState    `json:"loopState,omitempty"`
 	Dropped      uint64                `json:"dropped,omitempty"`
 	Timestamp    time.Time             `json:"timestamp"`
 }
@@ -121,14 +126,18 @@ type SessionSnapshot struct {
 // review tracking, inbox delivery, group/orchestration tools) without coupling
 // Native Agent to Core, TUI, CLI, or daemon packages.
 type HostAdapters struct {
-	InboxHandler  func(ctx context.Context, req tools.InboxRequest) (string, error)
-	DeferredTools []tools.Tool
-	ActiveTools   []tools.Tool
-	HasGroup      bool
-	HasOrch       bool
-	OnWrite       func(out agent.WriteOutcome, agentName string)
-	ExtraEnv      []string
-	OnCommandPID  func(pid int) func()
+	InboxHandler        func(ctx context.Context, req tools.InboxRequest) (string, error)
+	DeferredTools       []tools.Tool
+	ActiveTools         []tools.Tool
+	ActiveDeferredNames []string
+	HasGroup            bool
+	HasOrch             bool
+	OnWrite             func(out agent.WriteOutcome, agentName string)
+	ExtraEnv            []string
+	OnCommandPID        func(pid int) func()
+	MCPHTTPTransport    http.RoundTripper
+	ConnectMCPAsync     bool
+	WarmupAsync         bool
 }
 
 // Options configures a unified Native Agent runtime session.
@@ -203,12 +212,13 @@ type Session struct {
 	model         string
 	hostCaps      HostCapabilities
 
-	sess         *harness.Session
-	registry     *tools.Registry
-	localHost    *agent.LocalHostEnv
-	ownedBackend workspace.Backend
-	broker       *PermissionBroker
-	onEvent      func(RuntimeEvent)
+	sess            *harness.Session
+	registry        *tools.Registry
+	localHost       *agent.LocalHostEnv
+	ownedBackend    workspace.Backend
+	broker          *PermissionBroker
+	providerFactory ProviderFactory
+	onEvent         func(RuntimeEvent)
 
 	mu            sync.Mutex
 	closed        bool
@@ -220,6 +230,9 @@ type Session struct {
 	state         string
 	lastError     string
 	activeTextBuf strings.Builder
+	goalState     *harness.GoalState
+	loopState     *harness.LoopState
+	loopCtrl      *loopController
 
 	seq        atomic.Uint64
 	subMu      sync.Mutex
@@ -253,6 +266,14 @@ func InspectCapabilities(opts Options) Capabilities {
 		if t != nil {
 			registry.Register(t)
 		}
+	}
+	for _, name := range opts.Host.ActiveDeferredNames {
+		if strings.TrimSpace(name) != "" {
+			registry.ActivateDeferred(name)
+		}
+	}
+	if len(na.MCPServers) > 0 && !registry.IsDeferred("mcp_tool_search") && na.EffectiveMCPDeferredLoading() != "never" {
+		registry.ActivateDeferred("mcp_call")
 	}
 	activeTools, deferredTools := registry.ToolNames()
 	return Capabilities{
@@ -397,17 +418,18 @@ func openSession(opts Options, mustExist bool) (*Session, error) {
 
 	instID := newInstanceID()
 	s := &Session{
-		instanceID:    instID,
-		workspaceRoot: ws,
-		configDir:     opts.ConfigDir,
-		sessionDir:    opts.SessionDir,
-		providerID:    resolved.PrimaryID,
-		model:         resolved.Model,
-		localHost:     localHost,
-		ownedBackend:  ownedBackend,
-		onEvent:       opts.OnEvent,
-		state:         "ready",
-		subs:          make(map[uint64]*subscriber),
+		instanceID:      instID,
+		workspaceRoot:   ws,
+		configDir:       opts.ConfigDir,
+		sessionDir:      opts.SessionDir,
+		providerID:      resolved.PrimaryID,
+		model:           resolved.Model,
+		localHost:       localHost,
+		ownedBackend:    ownedBackend,
+		providerFactory: opts.ProviderFactory,
+		onEvent:         opts.OnEvent,
+		state:           "ready",
+		subs:            make(map[uint64]*subscriber),
 	}
 
 	permTimeout := opts.PermissionTimeout
@@ -452,6 +474,11 @@ func openSession(opts Options, mustExist bool) (*Session, error) {
 	for _, t := range opts.Host.ActiveTools {
 		if t != nil {
 			registry.Register(t)
+		}
+	}
+	for _, name := range opts.Host.ActiveDeferredNames {
+		if strings.TrimSpace(name) != "" {
+			registry.ActivateDeferred(name)
 		}
 	}
 	s.registry = registry
@@ -511,6 +538,9 @@ func openSession(opts Options, mustExist bool) (*Session, error) {
 		}
 		return nil, err
 	}
+	if !registry.IsDeferred("mcp_tool_search") && na.EffectiveMCPDeferredLoading() != "never" {
+		registry.ActivateDeferred("mcp_call")
+	}
 	if opts.StaticSystemExtension != "" {
 		hs.SetStaticSystemExtension(opts.StaticSystemExtension)
 	}
@@ -520,7 +550,16 @@ func openSession(opts Options, mustExist bool) (*Session, error) {
 	if opts.MessageCacheTTL != "" {
 		hs.SetMessageCacheTTL(opts.MessageCacheTTL)
 	}
+	if opts.Host.MCPHTTPTransport != nil {
+		hs.SetMCPHTTPTransport(opts.Host.MCPHTTPTransport)
+	}
 	s.sess = hs
+	if opts.Host.ConnectMCPAsync {
+		s.ConnectMCPServersAsync()
+	}
+	if opts.Host.WarmupAsync {
+		s.WarmupAsync()
+	}
 	return s, nil
 }
 
@@ -558,13 +597,17 @@ func (s *Session) Capabilities() Capabilities {
 	if s.sess != nil {
 		mode = s.sess.Mode()
 	}
+	s.mu.Lock()
+	provID := s.providerID
+	mod := s.model
+	s.mu.Unlock()
 	return Capabilities{
 		InstanceID:        s.instanceID,
 		SessionID:         s.SessionID(),
 		WorkspaceRoot:     s.workspaceRoot,
 		Mode:              mode,
-		ProviderID:        s.providerID,
-		Model:             s.model,
+		ProviderID:        provID,
+		Model:             mod,
 		AvailableTools:    activeTools,
 		DeferredTools:     deferredTools,
 		SupportedRunModes: []string{"single_turn", "conversation", "goal", "loop"},
@@ -579,6 +622,8 @@ func (s *Session) Snapshot() SessionSnapshot {
 	turnID := s.activeTurnID
 	state := s.state
 	lastErr := s.lastError
+	provID := s.providerID
+	mod := s.model
 	s.mu.Unlock()
 
 	var usage llm.Usage
@@ -592,8 +637,8 @@ func (s *Session) Snapshot() SessionSnapshot {
 		InstanceID:         s.instanceID,
 		SessionID:          s.SessionID(),
 		WorkspaceRoot:      s.workspaceRoot,
-		ProviderID:         s.providerID,
-		Model:              s.model,
+		ProviderID:         provID,
+		Model:              mod,
 		Mode:               mode,
 		ActiveTurn:         active,
 		ActiveTurnID:       turnID,
@@ -743,11 +788,18 @@ func (s *Session) Close() error {
 	s.state = "closed"
 	cancel := s.turnCancel
 	turnDone := s.turnDone
+	lc := s.loopCtrl
 	s.mu.Unlock()
 
+	if lc != nil {
+		lc.cancel()
+	}
 	s.broker.Close()
 	if cancel != nil {
 		cancel()
+	}
+	if lc != nil {
+		<-lc.done
 	}
 	if turnDone != nil {
 		<-turnDone

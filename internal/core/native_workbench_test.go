@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
@@ -43,7 +42,7 @@ func TestWorkbenchQueueCancelAndMode(t *testing.T) {
 	if err := a.SetMode("auto"); err != nil {
 		t.Fatal(err)
 	}
-	if a.Snapshot().Mode != "auto" || a.runner.(*nativeRunner).sess.Mode() != "auto" {
+	if a.Snapshot().Mode != "auto" || a.runner.(*customBackendRunner).sess.Mode() != "auto" {
 		t.Fatal("live mode change did not reach the active session")
 	}
 	if err := a.Clear(); err == nil {
@@ -66,7 +65,7 @@ func TestWorkbenchQueueCancelAndMode(t *testing.T) {
 	if a.Snapshot().State != "cancelled" || a.TakeDraft() != "steer\nlater" || a.TakeDraft() != "" {
 		t.Fatalf("draft recovery %+v", a.Snapshot())
 	}
-	if a.Snapshot().Mode != "auto" || a.runner.(*nativeRunner).sess.Mode() != "auto" {
+	if a.Snapshot().Mode != "auto" || a.runner.(*customBackendRunner).sess.Mode() != "auto" {
 		t.Fatal("cancel lost the selected mode")
 	}
 	if err := a.SetMode("invalid"); err == nil || a.Snapshot().Mode != "auto" {
@@ -83,15 +82,15 @@ func TestWorkbenchQueueCancelAndMode(t *testing.T) {
 
 func TestWorkbenchEvents(t *testing.T) {
 	a := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
-	emit := a.handleHarnessEvent
-	emit(harness.Event{Kind: harness.EventThinkingDelta, Text: "summary"})
+	emit := a.handleBackendEvent
+	emit(AgentBackendEvent{Kind: "thinking_delta", Text: "summary"})
 	if a.Snapshot().Items[0].Collapsed {
 		t.Fatal("should stream")
 	}
-	emit(harness.Event{Kind: harness.EventThinkingDone, DurationMs: 42})
-	emit(harness.Event{Kind: harness.EventSubagentStart, SubagentID: "child", SubagentRole: "review", Text: "look"})
-	emit(harness.Event{Kind: harness.EventSubagentDone, SubagentID: "child", Text: "done"})
-	emit(harness.Event{Kind: harness.EventToolDone, ToolCallID: "r", ToolName: "Read", Text: strings.Repeat("测", 10000), IsError: true})
+	emit(AgentBackendEvent{Kind: "thinking_done", DurationMs: 42})
+	emit(AgentBackendEvent{Kind: "subagent_start", SubagentID: "child", SubagentRole: "review", Text: "look"})
+	emit(AgentBackendEvent{Kind: "subagent_done", SubagentID: "child", Text: "done"})
+	emit(AgentBackendEvent{Kind: "tool_done", ToolCallID: "r", ToolName: "Read", Text: strings.Repeat("测", 10000), IsError: true})
 	items := a.Snapshot().Items
 	if len(items) != 3 || !items[0].Collapsed || items[0].DurationMs != 42 || items[1].ToolStatus != "done" || items[2].Collapsed || !utf8.ValidString(items[2].Detail) || !strings.Contains(items[2].Detail, "truncated") {
 		t.Fatal("event state")
@@ -137,8 +136,8 @@ func TestLegacyAliasACPAgentSelectedByController(t *testing.T) {
 func TestSubagentTerminalStatus(t *testing.T) {
 	for outcome, want := range map[string]string{"completed": "done", "failed": "failed", "partial": "stopped", "cancelled": "stopped", "budget_exceeded": "stopped"} {
 		a := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
-		a.handleHarnessEvent(harness.Event{Kind: harness.EventSubagentStart, SubagentID: "child", SubagentRole: "review", Text: "check"})
-		a.handleHarnessEvent(harness.Event{Kind: harness.EventSubagentDone, SubagentID: "child", IsError: outcome == "cancelled" || outcome == "failed", Subagent: &harness.SubagentResult{Status: outcome}})
+		a.handleBackendEvent(AgentBackendEvent{Kind: "subagent_start", SubagentID: "child", SubagentRole: "review", Text: "check"})
+		a.handleBackendEvent(AgentBackendEvent{Kind: "subagent_done", SubagentID: "child", IsError: outcome == "cancelled" || outcome == "failed", SubagentStatus: outcome})
 		item := a.Snapshot().Items[0]
 		if item.ToolStatus != want || (want == "stopped" && !strings.Contains(item.Title, strings.ReplaceAll(outcome, "_", " "))) {
 			t.Errorf("%s: %s %s", outcome, item.ToolStatus, item.Title)
@@ -154,7 +153,7 @@ func TestModeChangedDuringRunnerInitialization(t *testing.T) {
 	a.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
 		return &stubLLMProvider{}, nil
 	})
-	init, err := a.initNativeRunner()
+	init, err := a.openBackendRunner(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +161,7 @@ func TestModeChangedDuringRunnerInitialization(t *testing.T) {
 	if err := a.SetMode("plan"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.installNativeRunner(context.Background(), init, nil) || init.runner.sess.Mode() != "plan" || a.Snapshot().Mode != "plan" {
+	if !a.installBackendRunner(context.Background(), init, nil) || init.runner.sess.Mode() != "plan" || a.Snapshot().Mode != "plan" {
 		t.Fatal("runner installation lost mode override")
 	}
 }

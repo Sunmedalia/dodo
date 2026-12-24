@@ -13,6 +13,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/agent/tools"
@@ -101,14 +102,7 @@ type Event struct {
 }
 
 // PromptOptions configures one user turn submitted to Session.PromptWithOptions.
-type PromptOptions struct {
-	ExtraContext     []string
-	FocusPaths       []string
-	Images           []llm.ContentPart
-	KeywordQuery     string
-	SkipTaskGuide    bool
-	SkipRelatedFiles bool
-}
+type PromptOptions = contract.PromptOptions
 
 type refReadFingerprint struct {
 	size, mtime int64

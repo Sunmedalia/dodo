@@ -314,7 +314,7 @@ func (a *App) syncTerminalThemeColors() {
 	if a.mgr == nil {
 		return
 	}
-	a.mgr.SetTerminalThemeColors(a.paletteToTerminalColors())
+	a.runtimeCfgPort().SetTerminalThemeColors(a.paletteToTerminalColors())
 }
 
 func (a *App) refreshTerminalTheme() {
@@ -561,7 +561,7 @@ func (a *App) persistThemeBackground(transparent bool) error {
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
-		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	return nil
 }
@@ -583,7 +583,7 @@ func (a *App) persistThemeAutoPair(dark, light string) error {
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
-		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	return nil
 }

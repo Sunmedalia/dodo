@@ -1,0 +1,280 @@
+package clientapp
+
+import (
+	"context"
+	"fmt"
+
+	"dodo/internal/appport"
+	"github.com/gdamore/tcell/v3"
+)
+
+func reviewExpandKey(path string, rev uint64, hunkIdx int) string {
+	return fmt.Sprintf("%s#%d#%d", path, rev, hunkIdx)
+}
+
+// NextHunk advances the selected hunk cursor in the current review file.
+func (a *App) NextHunk() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.view.SelectedReviewIdx < 0 || a.view.SelectedReviewIdx >= len(a.review.Files) {
+		return
+	}
+	f := a.review.Files[a.view.SelectedReviewIdx]
+	if a.view.SelectedHunkIdx+1 < len(f.Hunks) {
+		a.view.SelectedHunkIdx++
+	}
+}
+
+// PrevHunk moves the selected hunk cursor backward in the current review file.
+func (a *App) PrevHunk() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.view.SelectedHunkIdx > 0 {
+		a.view.SelectedHunkIdx--
+	}
+}
+
+// ExpandSelectedHunkContext loads additional unchanged context lines around the
+// selected hunk via appport.ReviewPort.ExpandReviewContext and caches them locally.
+func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, lines int) (appport.ReviewHunkContext, error) {
+	if a.client.Review == nil {
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
+	}
+	a.mu.RLock()
+	wsID := a.view.FocusedWorkspaceID
+	fIdx := a.view.SelectedReviewIdx
+	hIdx := a.view.SelectedHunkIdx
+	files := a.review.Files
+	var existing expandedHunkContext
+	if fIdx >= 0 && fIdx < len(files) && a.expandedHunks != nil {
+		existing = a.expandedHunks[reviewExpandKey(files[fIdx].Path, files[fIdx].Revision, hIdx)]
+	}
+	a.mu.RUnlock()
+
+	if fIdx < 0 || fIdx >= len(files) {
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeNotFound, "no review file selected")
+	}
+	f := files[fIdx]
+	if hIdx < 0 || hIdx >= len(f.Hunks) {
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeNotFound, "no review hunk selected")
+	}
+	offset := len(existing.Above)
+	if direction == "down" {
+		offset = len(existing.Below)
+	}
+	if lines <= 0 {
+		lines = 15
+	}
+	res, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+		WorkspaceID: wsID,
+		Path:        f.Path,
+		HunkIndex:   hIdx,
+		Direction:   direction,
+		Lines:       lines,
+		Offset:      offset,
+	})
+	if err != nil {
+		a.setError(err)
+		return res, err
+	}
+	key := reviewExpandKey(f.Path, f.Revision, hIdx)
+	a.mu.Lock()
+	if a.expandedHunks == nil {
+		a.expandedHunks = make(map[string]expandedHunkContext)
+	}
+	cur := a.expandedHunks[key]
+	if len(res.Above) > 0 {
+		cur.Above = append(append([]appport.ReviewDiffLine(nil), res.Above...), cur.Above...)
+	}
+	if len(res.Below) > 0 {
+		cur.Below = append(cur.Below, res.Below...)
+	}
+	cur.RemainingAbove = res.RemainingAbove
+	cur.RemainingBelow = res.RemainingBelow
+	a.expandedHunks[key] = cur
+	a.lastErr = ""
+	a.view.StatusNotice = fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(res.Above), len(res.Below))
+	a.mu.Unlock()
+	return res, nil
+}
+
+// DecideSelectedHunk applies a hunk-level or undo/file decision ("accept_hunk" |
+// "reject_hunk" | "undo_accept" | "accept_file" | "reject_file") with full
+// revision and content-hash stale preconditions.
+func (a *App) DecideSelectedHunk(ctx context.Context, action string) (appport.ReviewDecisionResult, error) {
+	if a.client.Review == nil {
+		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
+	}
+	a.mu.RLock()
+	wsID := a.view.FocusedWorkspaceID
+	fIdx := a.view.SelectedReviewIdx
+	hIdx := a.view.SelectedHunkIdx
+	files := a.review.Files
+	a.mu.RUnlock()
+	if fIdx < 0 || fIdx >= len(files) {
+		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeNotFound, "no review file selected")
+	}
+	f := files[fIdx]
+	res, err := a.client.Review.DecideReviewHunk(ctx, appport.ReviewHunkDecision{
+		WorkspaceID:      wsID,
+		Path:             f.Path,
+		HunkIndex:        hIdx,
+		Action:           action,
+		ExpectedRevision: f.Revision,
+		ExpectedHash:     f.ContentHash,
+	})
+	if err != nil {
+		if appport.IsCode(err, appport.CodeStalePrecondition) {
+			a.mu.Lock()
+			a.view.StatusNotice = "File changed on disk — refreshing review"
+			a.mu.Unlock()
+		}
+		a.setError(err)
+		return res, err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = fmt.Sprintf("Review %s: %s#%d", action, f.RelPath, hIdx)
+	a.mu.Unlock()
+	_ = a.RefreshFocused(ctx)
+	return res, nil
+}
+
+// DecideSelectedReview accepts or rejects the selected review file using its
+// snapshot revision and disk SHA-256 precondition so stale edits are caught.
+func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.ReviewDecisionResult, error) {
+	if a.client.Review == nil {
+		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
+	}
+	a.mu.RLock()
+	wsID := a.view.FocusedWorkspaceID
+	idx := a.view.SelectedReviewIdx
+	files := a.review.Files
+	a.mu.RUnlock()
+	if idx < 0 || idx >= len(files) {
+		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeNotFound, "no review file selected")
+	}
+	f := files[idx]
+	res, err := a.client.Review.DecideReviewFile(ctx, appport.ReviewDecision{
+		WorkspaceID:      wsID,
+		Path:             f.Path,
+		Action:           action,
+		ExpectedRevision: f.Revision,
+		ExpectedHash:     f.ContentHash,
+	})
+	if err != nil {
+		a.setError(err)
+		return res, err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = fmt.Sprintf("Review %s: %s", action, f.RelPath)
+	a.mu.Unlock()
+	_ = a.RefreshFocused(ctx)
+	return res, nil
+}
+
+func (a *App) drawReviewInRect(r Rect) {
+	a.mu.RLock()
+	rev := a.review
+	selFile := a.view.SelectedReviewIdx
+	selHunk := a.view.SelectedHunkIdx
+	expanded := a.expandedHunks
+	a.mu.RUnlock()
+
+	if r.H <= 0 || r.W <= 0 {
+		return
+	}
+	hdr := fmt.Sprintf("Review files (%d) — n/N:hunk e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
+	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, tcell.StyleDefault.Bold(true))
+	if r.H < 2 {
+		return
+	}
+
+	// Split file list on the left and structured hunk diff viewport on the right when wide enough.
+	listW := r.W
+	var diffR Rect
+	if r.W >= 56 {
+		listW = max(24, r.W*30/100)
+		diffR = Rect{X: r.X + listW + 1, Y: r.Y + 1, W: r.W - listW - 1, H: r.H - 1}
+		for y := r.Y + 1; y < r.Y+r.H; y++ {
+			a.screen.Put(r.X+listW, y, "│", tcell.StyleDefault.Dim(true))
+		}
+	}
+
+	y := r.Y + 1
+	for i, f := range rev.Files {
+		if y >= r.Y+r.H {
+			break
+		}
+		cur := "  "
+		st := tcell.StyleDefault
+		if i == selFile {
+			cur = "> "
+			st = tcell.StyleDefault.Bold(true).Foreground(tcell.ColorAqua)
+		}
+		undoTag := ""
+		if f.CanUndo {
+			undoTag = " [undo]"
+		}
+		drawClippedText(a.screen, r.X, y, listW, fmt.Sprintf("%s%s [%s +%d/-%d]%s", cur, f.RelPath, f.Status, f.Added, f.Removed, undoTag), st)
+		y++
+	}
+
+	if diffR.W <= 0 || selFile < 0 || selFile >= len(rev.Files) {
+		return
+	}
+	f := rev.Files[selFile]
+	dy := diffR.Y
+	drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%s (rev:%d hunks:%d)", f.RelPath, f.Revision, len(f.Hunks)), tcell.StyleDefault.Bold(true))
+	dy++
+	if len(f.Hunks) == 0 {
+		drawClippedText(a.screen, diffR.X, dy, diffR.W, "(no pending hunks)", tcell.StyleDefault.Dim(true))
+		return
+	}
+	for hi, h := range f.Hunks {
+		if dy >= diffR.Y+diffR.H {
+			break
+		}
+		isSel := hi == selHunk
+		hStyle := tcell.StyleDefault.Foreground(tcell.ColorTeal)
+		marker := "  "
+		if isSel {
+			marker = "▶ "
+			hStyle = hStyle.Bold(true)
+		}
+		exp := expanded[reviewExpandKey(f.Path, f.Revision, hi)]
+		remUp := h.ContextAbove
+		remDown := h.ContextBelow
+		if len(exp.Above) > 0 || len(exp.Below) > 0 {
+			remUp = exp.RemainingAbove
+			remDown = exp.RemainingBelow
+		}
+		drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%sHunk #%d %s (+%d -%d · ↑%d/↓%d ctx)", marker, hi+1, h.Header, h.Added, h.Removed, remUp, remDown), hStyle)
+		dy++
+		drawLines := func(lines []appport.ReviewDiffLine) {
+			for _, ln := range lines {
+				if dy >= diffR.Y+diffR.H {
+					return
+				}
+				prefix := " "
+				lStyle := tcell.StyleDefault
+				switch ln.Kind {
+				case "add":
+					prefix = "+"
+					lStyle = tcell.StyleDefault.Foreground(tcell.ColorGreen)
+				case "del":
+					prefix = "-"
+					lStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
+				default:
+					lStyle = tcell.StyleDefault.Dim(true)
+				}
+				drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%4d %s%s", max(ln.NewLine, ln.OldLine), prefix, ln.Text), lStyle)
+				dy++
+			}
+		}
+		drawLines(exp.Above)
+		drawLines(h.Lines)
+		drawLines(exp.Below)
+	}
+}

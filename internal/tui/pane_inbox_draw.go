@@ -439,6 +439,23 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if kx+displayWidth(kindPill) < rx {
 		kx += a.drawPill(kx, y, kindPill, a.styles.Surface.Foreground(kindColor).Bold(true)) + 1
 	}
+	if ip := a.inboxPort(); ip != nil {
+		if del, ok := ip.DeliveryStatus(msg.DisplayID()); ok && del.State != "" {
+			delColor := a.palette.Muted
+			switch del.State {
+			case core.DeliveryScheduleFailed:
+				delColor = a.palette.Danger
+			case core.DeliveryScheduled:
+				delColor = a.palette.Info
+			case core.DeliveryCompleted:
+				delColor = a.palette.Success
+			}
+			delPill := fmt.Sprintf(" %s ", del.State)
+			if kx+displayWidth(delPill) < rx {
+				kx += a.drawPill(kx, y, delPill, a.styles.Surface.Foreground(delColor).Bold(del.State == core.DeliveryScheduleFailed)) + 1
+			}
+		}
+	}
 	if curIdx >= 0 {
 		posLbl := fmt.Sprintf("%s (%d/%d)", msg.DisplayID(), curIdx+1, len(all))
 		if rem := rx - kx; rem > 2 {

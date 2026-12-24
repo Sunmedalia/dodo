@@ -64,7 +64,7 @@ func (t workerTool) Schema() json.RawMessage {
 	case "TaskCreate":
 		return json.RawMessage(`{"type":"object","properties":{"run":{"type":"string"},"id":{"type":"string","description":"Task ID"},"agent":{"type":"string","enum":["claude","codex","dodo","gemini"]},"spec":{"type":"string"},"depends":{"type":"array","items":{"type":"string"}},"worktree":{"type":"string"},"requestId":{"type":"string"}},"required":["run","id","agent","spec"],"additionalProperties":false}`)
 	case "WorkerReport":
-		return json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","enum":["succeeded","failed"]},"summary":{"type":"string"}},"required":["status","summary"],"additionalProperties":false}`)
+		return json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","enum":["succeeded","failed"]},"summary":{"type":"string"},"baseCommit":{"type":"string"},"changedPaths":{"type":"array","items":{"type":"string"}},"testCommand":{"type":"string"},"exitCode":{"type":"integer"},"evidence":{"type":"array","items":{"type":"string"}},"artifacts":{"type":"array","items":{"type":"string"}},"unresolved":{"type":"array","items":{"type":"string"}}},"required":["status","summary"],"additionalProperties":false}`)
 	case "NoticeAck":
 		return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Notice ID"}},"required":["id"],"additionalProperties":false}`)
 	case "WorkerList":
@@ -80,7 +80,9 @@ func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.R
 	fail := func(s string) tools.ToolOutput { return tools.ToolOutput{IsError: true, Text: s} }
 	var in struct {
 		ID, Run, Agent, Spec, Worktree, Status, Summary, RequestID string
-		Depends                                                    []string
+		BaseCommit, TestCommand                                    string
+		ExitCode                                                   *int
+		Depends, ChangedPaths, Evidence, Artifacts, Unresolved     []string
 	}
 	if err := json.Unmarshal(b, &in); err != nil {
 		return fail(err.Error())
@@ -96,7 +98,27 @@ func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.R
 			}
 		}
 	}
-	q := o.Request{Op: t.op, Caller: t.caller, Dispatch: t.dispatch, ID: in.ID, Run: in.Run, Agent: in.Agent, Spec: in.Spec, Worktree: in.Worktree, Status: in.Status, Summary: in.Summary, RequestID: in.RequestID, Depends: in.Depends}
+	q := o.Request{
+		Op:           t.op,
+		Caller:       t.caller,
+		Dispatch:     t.dispatch,
+		ID:           in.ID,
+		Run:          in.Run,
+		Agent:        in.Agent,
+		Spec:         in.Spec,
+		Worktree:     in.Worktree,
+		Status:       in.Status,
+		Summary:      in.Summary,
+		RequestID:    in.RequestID,
+		Depends:      in.Depends,
+		BaseCommit:   in.BaseCommit,
+		ChangedPaths: in.ChangedPaths,
+		TestCommand:  in.TestCommand,
+		ExitCode:     in.ExitCode,
+		Evidence:     in.Evidence,
+		Artifacts:    in.Artifacts,
+		Unresolved:   in.Unresolved,
+	}
 	wait := t.op == "task.wait"
 	if wait {
 		q.Op = "task.show"

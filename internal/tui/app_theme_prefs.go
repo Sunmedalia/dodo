@@ -93,7 +93,7 @@ func (a *App) applyThemeColorOverrideMemory(field, val string) {
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
-		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 }
 
@@ -113,7 +113,7 @@ func (a *App) resetThemeOverrides() error {
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
-		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	return nil
 }
@@ -237,8 +237,8 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	if a.mgr != nil {
-		a.mgr.SetReadyTabHandler(a.signalTerminalDataReady)
-		defer a.mgr.SetReadyTabHandler(nil)
+		a.hostLifePort().SetReadyTabHandler(a.signalTerminalDataReady)
+		defer a.hostLifePort().SetReadyTabHandler(nil)
 	}
 
 	evCh := make(chan tcell.Event, 64)
@@ -246,8 +246,8 @@ func (a *App) Run(ctx context.Context) error {
 	go pollScreenEvents(a.rawScreen, evCh, stopPoll)
 	defer close(stopPoll)
 
-	a.mgr.SetUIAttached(true)
-	defer a.mgr.SetUIAttached(false)
+	a.hostLifePort().SetUIAttached(true)
+	defer a.hostLifePort().SetUIAttached(false)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM)

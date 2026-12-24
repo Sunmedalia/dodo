@@ -10,7 +10,7 @@ import (
 
 func (a *App) jumpToPermission() {
 	from := a.currentView()
-	ws, tabID, p, perm := a.mgr.JumpToPendingPermissionIn(!a.viewOverride)
+	ws, tabID, p, perm := a.navPort().JumpToPendingPermissionIn(!a.viewOverride)
 	if perm == nil {
 		a.Toast("No pending permissions")
 		return

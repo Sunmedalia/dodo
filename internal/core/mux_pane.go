@@ -163,6 +163,35 @@ func (m *WorkspaceManager) muxZoom(req daemon.MuxZoomRequest) (daemon.MuxZoomRes
 }
 
 func (m *WorkspaceManager) muxResize(req daemon.MuxResizeRequest) (daemon.MuxOKResponse, error) {
+	if req.Cols > 0 && req.Rows > 0 {
+		req.Target = m.preResolveAgentPredicate(req.Target)
+		m.mu.RLock()
+		ws, p, err := m.resolveTargetLocked(req.Target)
+		if err != nil {
+			m.mu.RUnlock()
+			return daemon.MuxOKResponse{}, err
+		}
+		wsID, tabID, paneID, paneUID := ws.ID, p.tab.ID, p.ID, p.UID
+		var termSess *terminal.Session
+		if p.Kind == PaneTerminal && p.ActiveTerminal() != nil {
+			termSess = p.ActiveTerminal().ActiveSession()
+		}
+		m.mu.RUnlock()
+		if termSess == nil {
+			return daemon.MuxOKResponse{}, invalidControl("target pane has no resizable terminal")
+		}
+		termSess.Resize(req.Cols, req.Rows)
+		return daemon.MuxOKResponse{
+			OK:           true,
+			WorkspaceRef: WorkspaceRef(wsID),
+			TabRef:       TabRef(wsID, tabID),
+			PaneRef:      PaneRef(wsID, tabID, paneID),
+			PaneUID:      paneUID,
+			WorkspaceID:  wsID,
+			TabID:        tabID,
+			PaneID:       paneID,
+		}, nil
+	}
 	var dir NavDir
 	switch strings.ToLower(strings.TrimSpace(req.Dir)) {
 	case "left", "l":

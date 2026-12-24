@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 )
 
@@ -25,33 +26,10 @@ const (
 )
 
 // SessionSearchOptions configures full-text search across persisted Native Agent sessions.
-type SessionSearchOptions struct {
-	BaseDir       string
-	WorkspaceKey  string
-	AllWorkspaces bool
-	Query         string
-	Regex         bool
-	Role          string // "", "user", "assistant", "tool", "thinking"
-	Since         time.Time
-	Limit         int
-}
+type SessionSearchOptions = contract.SessionSearchOptions
 
 // SessionSearchHit represents one matching saved session with its best snippet.
-type SessionSearchHit struct {
-	SessionID     string    `json:"sessionId"`
-	WorkspaceHash string    `json:"workspaceHash,omitempty"`
-	Title         string    `json:"title"`
-	Model         string    `json:"model,omitempty"`
-	Mode          string    `json:"mode,omitempty"`
-	MatchedRole   string    `json:"matchedRole,omitempty"`
-	MatchedTool   string    `json:"matchedTool,omitempty"`
-	Snippet       string    `json:"snippet"`
-	MatchCount    int       `json:"matchCount"`
-	Timestamp     time.Time `json:"timestamp,omitempty"`
-	UpdatedAt     time.Time `json:"updatedAt,omitempty"`
-	Score         int       `json:"score"`
-	Source        string    `json:"source"` // "native"
-}
+type SessionSearchHit = contract.SessionSearchHit
 
 type indexedSearchEntry struct {
 	Role      string    `json:"role"`

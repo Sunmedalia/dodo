@@ -30,6 +30,7 @@ type Request struct {
 	ExitCode                              *int     `json:"exitCode,omitempty"`
 	Unresolved                            []string `json:"unresolved,omitempty"`
 	Confirmed                             bool     `json:"confirmed,omitempty"`
+	ConfirmedTreeHash                     string   `json:"confirmedTreeHash,omitempty"`
 	Limit, Retries                        int
 	Since                                 int64
 	Workflow                              *Workflow

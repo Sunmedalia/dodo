@@ -160,20 +160,39 @@ func bad(s *g.Store, a *aliasStore) {
 func TestRuleTUINoCoreEscape_PositiveAndNegative(t *testing.T) {
 	t.Parallel()
 
-	// Positive: calling GroupEngine/Backend on unrelated receiver types + calling Groups() on WorkspaceManager.
+	// Positive: calling GroupEngine/Backend on unrelated receiver types in business files,
+	// and calling Groups() on WorkspaceManager strictly inside compat_manager.go.
 	posSrc := `package tui
-import "dodo/internal/core"
 type mockTerm struct{}
 func (mockTerm) Backend() string { return "vt" }
 func (mockTerm) GroupEngine() string { return "none" }
-func ok(m *core.WorkspaceManager, mt mockTerm) {
+func ok(mt mockTerm) {
 	_ = mt.Backend()
 	_ = mt.GroupEngine()
-	_ = m.Groups().ListGroups()
 }
 `
 	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/ok_core.go", posSrc); len(vs) != 0 {
-		t.Fatalf("expected 0 violations for unrelated receivers and GroupService, got %v", vs)
+		t.Fatalf("expected 0 violations for unrelated receivers, got %v", vs)
+	}
+	compatSrc := `package tui
+import "dodo/internal/core"
+func wire(m *core.WorkspaceManager) {
+	_ = m.Groups().ListGroups()
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/compat_manager.go", compatSrc); len(vs) != 0 {
+		t.Fatalf("expected 0 violations for WorkspaceManager wiring in compat_manager.go, got %v", vs)
+	}
+
+	// Negative: direct WorkspaceManager call outside compat_manager.go triggers tui-no-direct-manager.
+	directMgrSrc := `package tui
+import "dodo/internal/core"
+func badDirect(m *core.WorkspaceManager) {
+	_ = m.Groups()
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/business_panel.go", directMgrSrc); len(vs) != 1 || vs[0].Rule != "tui-no-direct-manager" {
+		t.Fatalf("expected 1 tui-no-direct-manager violation, got %v", vs)
 	}
 
 	// Negative: calling escape hatches on *core.WorkspaceManager (via alias).

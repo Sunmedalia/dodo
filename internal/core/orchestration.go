@@ -139,15 +139,37 @@ func (m *WorkspaceManager) executeOrchestration(ctx context.Context, q o.Request
 	case "run.artifacts", "run.diff", "run.integrate", "run.verify":
 		return m.runGit(ctx, e, q)
 	}
+	if q.Op == "worker.done" {
+		m.collectWorkerDoneEvidence(ctx, e, &q)
+	}
 	out, err := e.Execute(ctx, q)
+	if err == nil && (q.Op == "run.show" || q.Op == "run.list" || q.Op == "run.active") && len(out.Runs) > 0 {
+		m.refreshRunsVerificationStaleness(ctx, e, out.Runs)
+	}
 	if err == nil && q.Op == "worker.done" {
 		m.orch.sessions.Delete(q.Caller)
+		if inb := m.Inbox(); inb != nil && out.RunID != "" {
+			inb.MarkRunTargetDeliveriesCompleted(out.RunID, q.Caller)
+		}
 	}
 	if err == nil && out.RunID != "" && q.Op != "task.show" {
 		m.publishEvent(events.Event{Type: "task.updated", Detail: q.Op + ":" + out.RunID})
 		m.emitChange()
 	}
 	return out, err
+}
+
+type toolResolverAdapter struct{ r *toolpath.Resolver }
+
+func (a toolResolverAdapter) ResolveCommand(command string) (string, error) {
+	res, err := a.r.Resolve(toolpath.ResolveRequest{
+		Primary:       toolpath.Candidate{Command: command},
+		DisallowBatch: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	return res.Path, nil
 }
 
 type workerRuntime struct{ m *WorkspaceManager }
@@ -166,19 +188,33 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 		if resolver == nil {
 			return loc, errors.New("tool resolver unavailable")
 		}
-		resolved, err := resolver.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: t.Agent}, DisallowBatch: true})
-		if err != nil {
-			return loc, err
-		}
-		if !filepath.IsAbs(resolved.Path) {
-			return loc, fmt.Errorf("%s executable missing", t.Agent)
-		}
-		kind = PaneTerminal
-		opts.startQueue = &starts
-		opts.program = resolved.Path
-		opts.programArgs = []string{prompt}
-		if t.Agent == "gemini" {
-			opts.programArgs = []string{"-i", prompt}
+		if ext, ok := m.AgentBackendFor(t.Agent).(ExternalLaunchBackend); ok {
+			spec, lErr := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, prompt, "", "", nil)
+			if lErr != nil {
+				return loc, lErr
+			}
+			kind = PaneTerminal
+			opts.startQueue = &starts
+			opts.program = spec.Binary
+			opts.programArgs = spec.Args
+			if len(spec.Env) > 0 {
+				opts.ExtraEnv = append(opts.ExtraEnv, spec.Env...)
+			}
+		} else {
+			resolved, err := resolver.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: t.Agent}, DisallowBatch: true})
+			if err != nil {
+				return loc, err
+			}
+			if !filepath.IsAbs(resolved.Path) {
+				return loc, fmt.Errorf("%s executable missing", t.Agent)
+			}
+			kind = PaneTerminal
+			opts.startQueue = &starts
+			opts.program = resolved.Path
+			opts.programArgs = []string{prompt}
+			if t.Agent == "gemini" {
+				opts.programArgs = []string{"-i", prompt}
+			}
 		}
 	}
 	var ws *Workspace

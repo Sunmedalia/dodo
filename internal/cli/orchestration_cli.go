@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
+	"dodo/internal/daemon"
 	o "dodo/internal/orchestration"
 )
 
@@ -47,13 +49,32 @@ func orchestrationCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	fs.StringVar(&q.Summary, "summary", "", "result summary")
 	fs.StringVar(&q.Question, "question", "", "decision needed")
 	fs.StringVar(&q.Choice, "choice", "", "1-based option or answer")
+	fs.StringVar(&q.BaseCommit, "base-commit", "", "base commit SHA for worker report")
+	fs.StringVar(&q.TestCommand, "test-command", "", "project test command (for run verify or worker done)")
+	fs.BoolVar(&q.Confirmed, "confirmed", false, "explicitly confirm running project test command")
+	fs.StringVar(&q.ConfirmedTreeHash, "confirmed-tree-hash", "", "expected worktree fingerprint from prior inspection")
+	fs.Func("exit-code", "reported test command exit code for worker done", func(v string) error {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("invalid --exit-code %q: %w", v, err)
+		}
+		q.ExitCode = &n
+		return nil
+	})
 	fs.IntVar(&q.Limit, "max-parallel", 0, "concurrent workers per run (default 3)")
 	fs.IntVar(&q.Retries, "retries", 0, "number of retries on explicit failure")
 	fs.Int64Var(&q.Since, "since-seq", 0, "last event sequence")
 	fs.DurationVar(&q.Every, "every", 0, "schedule interval, minimum 1m")
 	dep := fs.String("depends-on", "", "comma separated task IDs")
 	timeout := fs.Duration("timeout", 5*time.Minute, "wait deadline")
-	for name, list := range map[string]*[]string{"option": &q.Options, "artifact": &q.Artifacts, "evidence": &q.Evidence} {
+	for name, list := range map[string]*[]string{
+		"option":       &q.Options,
+		"artifact":     &q.Artifacts,
+		"evidence":     &q.Evidence,
+		"changed-path": &q.ChangedPaths,
+		"unresolved":   &q.Unresolved,
+	} {
+		list := list
 		fs.Func(name, "repeatable "+name, func(v string) error { *list = append(*list, v); return nil })
 	}
 	rest, err := parseInterspersedFlags(fs, args[2:])
@@ -126,6 +147,17 @@ func orchestrationCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			if wait && ctx.Err() != nil {
 				code = 124
 				break
+			}
+			var ce *daemon.ControlError
+			if errors.As(err, &ce) && len(ce.Payload) > 0 {
+				if uErr := json.Unmarshal(ce.Payload, &out); uErr == nil && (out.Verification != nil || out.RunID != "" || out.Output != "") {
+					enc := json.NewEncoder(env.Stdout)
+					if !g.JSON {
+						enc.SetIndent("", "  ")
+					}
+					_ = enc.Encode(out)
+					return 1, err
+				}
 			}
 			return 1, err
 		}

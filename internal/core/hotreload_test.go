@@ -115,13 +115,13 @@ func TestWorkspaceManagerToolResolverWiringAndLiveMCPReconcile(t *testing.T) {
 		return fakeLiveProvider{}, nil
 	})
 	mgr.UpdateConfig(cfg3)
-	initRes, err := ag.initNativeRunner()
+	ag.SetMCPHTTPTransport(rt)
+	initRes, err := ag.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("initNativeRunner: %v", err)
+		t.Fatalf("openBackendRunner: %v", err)
 	}
-	initRes.runner.sess.SetMCPHTTPTransport(rt)
-	if !ag.installNativeRunner(context.Background(), initRes, nil) {
-		t.Fatal("installNativeRunner failed")
+	if !ag.installBackendRunner(context.Background(), initRes, nil) {
+		t.Fatal("installBackendRunner failed")
 	}
 
 	// Now hot-add an HTTP MCP server via UpdateConfig and verify ReconcileMCPServers connects it live!
@@ -135,7 +135,7 @@ func TestWorkspaceManagerToolResolverWiringAndLiveMCPReconcile(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	connected := false
 	for time.Now().Before(deadline) {
-		for _, m := range initRes.runner.sess.MCPStatus() {
+		for _, m := range ag.MCPStatus() {
 			if m.ID == "live" && m.State == "connected" {
 				connected = true
 				break
@@ -147,7 +147,7 @@ func TestWorkspaceManagerToolResolverWiringAndLiveMCPReconcile(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !connected {
-		t.Fatalf("expected UpdateConfig to hot-reconcile live MCP server, statuses=%+v calls=%d", initRes.runner.sess.MCPStatus(), mcpCalls.Load())
+		t.Fatalf("expected UpdateConfig to hot-reconcile live MCP server, statuses=%+v calls=%d", ag.MCPStatus(), mcpCalls.Load())
 	}
 }
 

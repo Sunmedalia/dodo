@@ -320,6 +320,7 @@ func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []daemon.MuxTabInfo {
 			ZoomedPaneID:  tab.ZoomedPaneID,
 			PaneCount:     len(tab.allPaneIDs()),
 			HiddenCount:   len(tab.Hidden),
+			Layout:        dumpLiveLayoutTreeLocked(ws, tab.Layout),
 		})
 	}
 	return tabs

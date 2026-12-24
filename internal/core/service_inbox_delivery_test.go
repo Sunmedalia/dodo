@@ -1,0 +1,137 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"dodo/internal/daemon"
+	"dodo/internal/inbox"
+)
+
+func TestInboxDeliverySidecarPersistenceRPCAndWorkerCompletion(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	inboxPath := filepath.Join(dir, "inbox.jsonl")
+	st1, err := inbox.Open(inboxPath, inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatalf("open inbox: %v", err)
+	}
+	orch := &stubInboxOrch{
+		runID:     "run_42",
+		target:    "pn_w42",
+		notifyErr: errors.New("scheduler busy"),
+	}
+	loc := &stubInboxLocator{
+		panes: map[string]InboxPaneInfo{
+			"pn_w42": {WorkspaceID: 1, WorkspaceName: "main", PaneID: 2, PaneUID: "pn_w42", PaneRef: "1.2"},
+		},
+	}
+	svc1 := NewInboxService(InboxServiceOptions{
+		Store:         st1,
+		Locator:       loc,
+		Orchestration: orch,
+	})
+
+	// 1. Send fails scheduler -> DeliveryScheduleFailed persisted to sidecar.
+	sendResp, err := svc1.HandleRPC(daemon.MuxInboxRequest{
+		Action: "send",
+		From:   "coord",
+		To:     "worker:wk_42",
+		Kind:   "dispatch",
+		Title:  "do task",
+		Body:   "please implement",
+	})
+	if err != nil || !sendResp.OK || sendResp.Message == nil {
+		t.Fatalf("send RPC failed: resp=%+v err=%v", sendResp, err)
+	}
+	if sendResp.Delivery == nil || sendResp.Delivery.State != string(DeliveryScheduleFailed) {
+		t.Fatalf("expected schedule_failed delivery in send response, got %+v", sendResp.Delivery)
+	}
+	msgID := sendResp.Message.DisplayID()
+
+	// 2. Simulate daemon restart: reopen store + new InboxService -> pending retry survives via sidecar!
+	st2, err := inbox.Open(inboxPath, inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatalf("reopen inbox: %v", err)
+	}
+	orch.notifyErr = nil
+	svc2 := NewInboxService(InboxServiceOptions{
+		Store:         st2,
+		Locator:       loc,
+		Orchestration: orch,
+	})
+	pendingResp, err := svc2.HandleRPC(daemon.MuxInboxRequest{Action: "pending_retries"})
+	if err != nil || len(pendingResp.Deliveries) != 1 || pendingResp.Deliveries[0].DisplayID != msgID {
+		t.Fatalf("expected persisted pending retry after restart, got %+v err=%v", pendingResp, err)
+	}
+
+	// 3. Retry schedule via RPC succeeds and persists DeliveryScheduled.
+	retryResp, err := svc2.HandleRPC(daemon.MuxInboxRequest{Action: "retry_schedule", MessageRef: msgID})
+	if err != nil || retryResp.Delivery == nil || retryResp.Delivery.State != string(DeliveryScheduled) {
+		t.Fatalf("retry_schedule failed: resp=%+v err=%v", retryResp, err)
+	}
+
+	// 4. MarkRunTargetDeliveriesCompleted transitions message to DeliveryCompleted and survives restart.
+	if n := svc2.MarkRunTargetDeliveriesCompleted("run_42", "pn_w42"); n != 1 {
+		t.Fatalf("expected 1 message marked completed, got %d", n)
+	}
+	st3, err := inbox.Open(inboxPath, inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatalf("reopen inbox 3: %v", err)
+	}
+	svc3 := NewInboxService(InboxServiceOptions{Store: st3, Locator: loc, Orchestration: orch})
+	delResp, err := svc3.HandleRPC(daemon.MuxInboxRequest{Action: "delivery", MessageRef: msgID})
+	if err != nil || delResp.Delivery == nil || delResp.Delivery.State != string(DeliveryCompleted) {
+		t.Fatalf("expected completed delivery persisted across restart, got %+v err=%v", delResp, err)
+	}
+
+	// 5. SkipInvalid delete prunes deliveries cleanly.
+	delOp, err := svc3.HandleRPC(daemon.MuxInboxRequest{
+		Action:      "delete",
+		SkipInvalid: true,
+		MessageRefs: []string{msgID, "msg_nonexistent"},
+	})
+	if err != nil || delOp.Affected != 1 {
+		t.Fatalf("SkipInvalid delete failed: %+v err=%v", delOp, err)
+	}
+	if _, ok := svc3.DeliveryStatus(msgID); ok {
+		t.Fatalf("expected deleted message pruned from deliveries")
+	}
+}
+
+type stubInboxOrch struct {
+	runID     string
+	target    string
+	notifyErr error
+	notified  int
+}
+
+func (s *stubInboxOrch) ResolveRecipient(_ context.Context, _ string) (string, string, error) {
+	return s.runID, s.target, nil
+}
+
+func (s *stubInboxOrch) NotifyMessage(_, _, _, _ string) error {
+	s.notified++
+	return s.notifyErr
+}
+
+type stubInboxLocator struct {
+	panes map[string]InboxPaneInfo
+}
+
+func (s *stubInboxLocator) ResolvePane(target string) (InboxPaneInfo, error) {
+	if p, ok := s.panes[target]; ok {
+		return p, nil
+	}
+	return InboxPaneInfo{}, errors.New("not found")
+}
+
+func (s *stubInboxLocator) ActiveTarget() (int, string, int)       { return 1, "main", 1 }
+func (s *stubInboxLocator) WorkspaceTitle(int) string              { return "main" }
+func (s *stubInboxLocator) PaneRefByID(int) string                 { return "1.1" }
+func (s *stubInboxLocator) PaneAliases(int, int) (string, []string) { return "main", nil }
+func (s *stubInboxLocator) LivePaneAddrs() map[string]bool         { return map[string]bool{"pn_w42": true} }
+func (s *stubInboxLocator) MatchingAgentPanes(string) []InboxPaneInfo { return nil }

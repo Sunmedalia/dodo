@@ -8,6 +8,8 @@ import (
 	"os"
 	"time"
 
+	"dodo/internal/appport"
+	"dodo/internal/client"
 	"dodo/internal/daemon"
 )
 
@@ -25,6 +27,8 @@ type DaemonRegistry interface {
 	ClearSessionSnapshot(cfgPath, root string)
 	List(cfgPath string) ([]daemon.Info, error)
 	ListInDir(runtimeDir string) ([]daemon.Info, error)
+	WithRegistryLock(runtimeDir string, fn func() error) error
+	ProjectForRoot(cfgPath, targetDir string) (daemon.Project, bool, error)
 	Ping(sockPath string, timeout time.Duration) (daemon.WelcomeResponse, error)
 	ShutdownWithOptions(sockPath string, opts daemon.ShutdownOptions) error
 	SpawnAndWait(exe string, args []string, timeout time.Duration) error
@@ -72,6 +76,14 @@ func (defaultDaemonClient) ListInDir(runtimeDir string) ([]daemon.Info, error) {
 	return daemon.ListInDir(runtimeDir)
 }
 
+func (defaultDaemonClient) WithRegistryLock(runtimeDir string, fn func() error) error {
+	return daemon.WithRegistryLock(runtimeDir, fn)
+}
+
+func (defaultDaemonClient) ProjectForRoot(cfgPath, targetDir string) (daemon.Project, bool, error) {
+	return daemon.ProjectForRoot(cfgPath, targetDir)
+}
+
 func (defaultDaemonClient) Ping(sockPath string, timeout time.Duration) (daemon.WelcomeResponse, error) {
 	return daemon.Ping(sockPath, timeout)
 }
@@ -93,6 +105,19 @@ func (e muxCLIEnv) client() DaemonClient {
 		return e.Client
 	}
 	return defaultDaemonClient{}
+}
+
+func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
+	if e.AppClientFactory != nil {
+		return e.AppClientFactory(endpoint)
+	}
+	opts := client.Options{ClientID: "dodo-cli"}
+	if e.Client != nil {
+		if _, isDefault := e.Client.(defaultDaemonClient); !isDefault {
+			opts.Control = e.Client.Control
+		}
+	}
+	return client.NewRPCClient(endpoint, opts)
 }
 
 func (e muxCLIEnv) buildInfo() BuildInfo {

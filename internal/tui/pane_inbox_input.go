@@ -251,10 +251,18 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 	case "n":
 		a.startInboxCompose(v, "")
 	case "r":
+		if e.Str() == "R" && v.selected >= 0 && v.selected < len(filtered) {
+			a.retryInboxScheduleNotification(filtered[v.selected])
+			return
+		}
 		if v.selected >= 0 && v.selected < len(filtered) {
 			a.startInboxComposeReply(v, filtered[v.selected].From, filtered[v.selected].ID)
 		} else {
 			a.startInboxCompose(v, "")
+		}
+	case "shift+r":
+		if v.selected >= 0 && v.selected < len(filtered) {
+			a.retryInboxScheduleNotification(filtered[v.selected])
 		}
 	case "m":
 		if v.selected >= 0 && v.selected < len(filtered) {

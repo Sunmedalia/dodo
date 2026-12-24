@@ -69,7 +69,7 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 		a.SyncFocusWithActivePane()
 	}, func(tool launchTool) {
 		wsID, tabID := a.viewScope()
-		if _, err := a.mgr.SplitProgramIn(wsID, tabID, axis, tool.path, tool.label); err != nil {
+		if _, err := a.wsOpsPort().SplitProgramIn(wsID, tabID, axis, tool.path, tool.label); err != nil {
 			a.Toast("Could not open " + tool.label + ": " + err.Error())
 			return
 		}
@@ -102,7 +102,7 @@ func (a *App) openNewWorkspaceModal() {
 							originClientID := a.activeClientID
 							independent := a.viewOverride || a.isIndependentMultiClient()
 							a.spawnBG(func(bgCtx context.Context) {
-								ws, _, err := a.mgr.CreateWorktreeWorkspaceIn(bgCtx, name, "", core.PaneAgent, !independent)
+								ws, _, err := a.wsOpsPort().CreateWorktreeWorkspaceIn(bgCtx, name, "", core.PaneAgent, !independent)
 								if bgCtx.Err() != nil {
 									return
 								}
@@ -141,7 +141,7 @@ func (a *App) openNewWorkspaceModal() {
 				Label:  "New Shared Workspace",
 				Detail: "Share the current repository root with a fresh Agent & Terminal",
 				Action: func() {
-					ws, _ := a.mgr.CreateSharedWorkspaceIn("", core.PaneAgent, !a.viewOverride)
+					ws, _ := a.wsOpsPort().CreateSharedWorkspaceIn("", core.PaneAgent, !a.viewOverride)
 					if a.viewOverride && ws != nil {
 						a.switchWorkspaceByID(ws.ID)
 					} else {
@@ -335,7 +335,7 @@ func (a *App) paletteScriptItems() []ModalItem {
 	if ws == nil {
 		return nil
 	}
-	res, err := a.mgr.ListProjectScripts(ws.ScopeRef(), false)
+	res, err := a.wsOpsPort().ListProjectScripts(ws.ScopeRef(), false)
 	if err != nil || len(res.Scripts) == 0 {
 		return nil
 	}
@@ -366,7 +366,7 @@ func (a *App) openProjectScriptsModal() {
 		return
 	}
 	wsRef := ws.ScopeRef()
-	res, err := a.mgr.ListProjectScripts(wsRef, true)
+	res, err := a.wsOpsPort().ListProjectScripts(wsRef, true)
 	if err != nil {
 		a.Toast("Scripts error: " + err.Error())
 		return
@@ -420,7 +420,7 @@ func (a *App) openProjectScriptsModal() {
 
 func (a *App) runProjectScriptInTUI(wsRef string, sc daemon.MuxScriptInfo, allowUntrusted bool) {
 	allowDisc := true
-	resp, err := a.mgr.RunProjectScript(context.Background(), daemon.MuxRunScriptRequest{
+	resp, err := a.wsOpsPort().RunProjectScript(context.Background(), daemon.MuxRunScriptRequest{
 		Workspace:         wsRef,
 		Name:              sc.Name,
 		InPane:            true,

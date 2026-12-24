@@ -91,7 +91,7 @@ func (a *App) closeWorkspaceTab(wsID, tabID int) {
 
 func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 	doClose := func() {
-		if err := a.mgr.CloseWorkspaceTab(wsID, tabID); err != nil {
+		if err := a.wsOpsPort().CloseWorkspaceTab(wsID, tabID); err != nil {
 			a.Toast(err.Error())
 			return
 		}
@@ -136,7 +136,7 @@ func (a *App) closeWorkspace(wsID int) {
 		detail = "This is the last workspace — closing it will stop all tabs/shells/agents and open a fresh workspace"
 		confirmLabel = "Close & reset workspace"
 		onConfirm = func() {
-			if err := a.mgr.ResetLastWorkspace(wsID); err != nil {
+			if err := a.wsOpsPort().ResetLastWorkspace(wsID); err != nil {
 				a.Toast(err.Error())
 				return
 			}
@@ -210,7 +210,7 @@ func discardDetail(root string, snap gitservice.WorktreeSnapshot) string {
 
 // closeWorkspaceNow closes a workspace without asking.
 func (a *App) closeWorkspaceNow(wsID int, title string) bool {
-	if err := a.mgr.CloseWorkspace(wsID); err != nil {
+	if err := a.wsOpsPort().CloseWorkspace(wsID); err != nil {
 		a.Toast(err.Error())
 		return false
 	}
@@ -288,7 +288,7 @@ func (a *App) cycleWorkspaceTab(delta int) {
 		a.switchWorkspaceTab(wsID, tabs[next].ID)
 		return
 	}
-	if a.mgr.CycleWorkspaceTab(delta) {
+	if a.wsOpsPort().CycleWorkspaceTab(delta) {
 		a.SyncFocusWithActivePane()
 		return
 	}

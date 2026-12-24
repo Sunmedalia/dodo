@@ -241,6 +241,11 @@ func (f *File) AcceptAll() bool {
 	return true
 }
 
+// CanUndo reports whether f has at least one accept snapshot available to undo.
+func (f *File) CanUndo() bool {
+	return f != nil && len(f.undoBase) > 0
+}
+
 // UndoAccept restores the most recent AcceptHunk / AcceptAll baseline snapshot.
 func (f *File) UndoAccept() bool {
 	if f == nil || len(f.undoBase) == 0 {

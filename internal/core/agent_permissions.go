@@ -60,6 +60,29 @@ func (a *AgentController) ResolvePermissionWithResult(id, decision, actor string
 	}
 
 	a.mu.Lock()
+	cr, _ := a.runner.(*customBackendRunner)
+	var pb PermissionBrokerSession
+	if cr != nil && cr.sess != nil {
+		pb, _ = cr.sess.(PermissionBrokerSession)
+	}
+	// When the underlying session owns its own PermissionBroker (e.g. unified
+	// runtime.Session), delegate arbitration to it so Core never duplicates
+	// rule matching, allow_always memory, or instance-scoped deduplication.
+	if pb != nil {
+		targetID := id
+		if targetID == "" && len(a.permissions) > 0 {
+			targetID = a.permissions[0].ID
+		}
+		a.mu.Unlock()
+		if targetID == "" {
+			return PermissionResolveResult{
+				InstanceID: pb.InstanceID(),
+				Applied:    false,
+				Reason:     "not_found",
+			}
+		}
+		return pb.ResolvePermission(targetID, decision, actor)
+	}
 	curInst := a.instanceID
 	if id != "" {
 		if prefix, _, scoped := strings.Cut(id, ":perm-"); scoped && curInst != "" && prefix != curInst {
@@ -301,6 +324,13 @@ func permissionRuleKeyForCall(toolCallID, toolName, title, rawInput string) stri
 }
 
 func (a *AgentController) cancelAllPermissionsLocked() {
+	if cr, ok := a.runner.(*customBackendRunner); ok && cr != nil && cr.sess != nil {
+		if pb, hasPB := cr.sess.(PermissionBrokerSession); hasPB {
+			pb.CancelAllPermissions()
+			a.permissions = nil
+			return
+		}
+	}
 	for _, p := range a.permissions {
 		a.recordResolvedPermLocked(p.ID, PermissionResolveResult{
 			PermissionID: p.ID,

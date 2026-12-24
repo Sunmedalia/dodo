@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/daemon"
 	o "dodo/internal/orchestration"
 )
 
@@ -22,16 +23,19 @@ type DiagnosticsOptions struct {
 // SessionDiagnostics captures snapshot persistence health without leaking raw
 // document or terminal content.
 type SessionDiagnostics struct {
-	SnapshotPath       string    `json:"snapshotPath,omitempty"`
-	LastSaveAt         time.Time `json:"lastSaveAt,omitempty"`
-	LastSaveError      string    `json:"lastSaveError,omitempty"`
-	LastExitOperation  string    `json:"lastExitOperation,omitempty"`
-	LastExitError      string    `json:"lastExitError,omitempty"`
-	LastExitHint       string    `json:"lastExitHint,omitempty"`
-	RestoreSucceeded   int       `json:"restoreSucceeded,omitempty"`
-	RestoreSkipped     int       `json:"restoreSkipped,omitempty"`
-	RestoreFailed      int       `json:"restoreFailed,omitempty"`
-	NeedsVerifyWorkers int       `json:"needsVerifyWorkers,omitempty"`
+	SnapshotPath         string    `json:"snapshotPath,omitempty"`
+	LastSaveAt           time.Time `json:"lastSaveAt,omitempty"`
+	LastSaveError        string    `json:"lastSaveError,omitempty"`
+	LastExitOperation    string    `json:"lastExitOperation,omitempty"`
+	LastExitError        string    `json:"lastExitError,omitempty"`
+	LastExitHint         string    `json:"lastExitHint,omitempty"`
+	PauseAutoSave        bool      `json:"pauseAutoSave,omitempty"`
+	DisposalOptionsCount int       `json:"disposalOptionsCount,omitempty"`
+	MigratedFrom         int       `json:"migratedFrom,omitempty"`
+	RestoreSucceeded     int       `json:"restoreSucceeded,omitempty"`
+	RestoreSkipped       int       `json:"restoreSkipped,omitempty"`
+	RestoreFailed        int       `json:"restoreFailed,omitempty"`
+	NeedsVerifyWorkers   int       `json:"needsVerifyWorkers,omitempty"`
 }
 
 // EventDiagnostics reports bus sequence progress and detected resync gaps.
@@ -90,6 +94,21 @@ func redactHomePrefix(p string) string {
 	return p
 }
 
+func redactHomeInString(s string) string {
+	if s == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return s
+	}
+	cleanH := filepath.Clean(home)
+	if cleanH == "" || cleanH == string(filepath.Separator) {
+		return s
+	}
+	return strings.ReplaceAll(s, cleanH, "~")
+}
+
 // DiagnosticsSummary is a safe-by-default local diagnostic report that excludes
 // credentials, message bodies, terminal screen buffers, and full environment variables.
 type DiagnosticsSummary struct {
@@ -105,6 +124,27 @@ type DiagnosticsSummary struct {
 	Orchestration OrchestrationDiagnostics `json:"orchestration"`
 }
 
+// DiagnosticsService exposes redacted diagnostics queries as a narrow service port.
+type DiagnosticsService struct {
+	m *WorkspaceManager
+}
+
+// Diagnostics returns a narrow DiagnosticsService bound to m.
+func (m *WorkspaceManager) Diagnostics() *DiagnosticsService {
+	if m == nil {
+		return nil
+	}
+	return &DiagnosticsService{m: m}
+}
+
+// Summary collects a redacted local diagnostics report.
+func (d *DiagnosticsService) Summary(ctx context.Context, opts DiagnosticsOptions) DiagnosticsSummary {
+	if d == nil || d.m == nil {
+		return DiagnosticsSummary{CapturedAt: time.Now().UTC()}
+	}
+	return d.m.DiagnosticsSummary(ctx, opts)
+}
+
 // DiagnosticsSummary collects a redacted local diagnostics report for m.
 func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts DiagnosticsOptions) DiagnosticsSummary {
 	out := DiagnosticsSummary{
@@ -116,6 +156,12 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 		return out
 	}
 	m.mu.RLock()
+	if out.Version == "" {
+		out.Version = m.version
+	}
+	if out.BuildID == "" {
+		out.BuildID = m.buildID
+	}
 	out.DaemonID = m.daemonID
 	if m.root != "" {
 		out.ProjectName = filepath.Base(m.root)
@@ -126,17 +172,23 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 	restoreReport := opts.RestoreState
 	if sess := m.Sessions(); sess != nil {
 		out.Session.SnapshotPath = redactHomePrefix(sess.Path())
-		out.Session.LastSaveAt, out.Session.LastSaveError = sess.LastSaveStatus()
+		lastAt, lastErr := sess.LastSaveStatus()
+		out.Session.LastSaveAt = lastAt
+		out.Session.LastSaveError = redactHomeInString(lastErr)
+		storedReport, disposals, paused, _ := sess.LastRestoreState()
+		out.Session.PauseAutoSave = paused
+		out.Session.DisposalOptionsCount = len(disposals)
 		if restoreReport == nil {
-			restoreReport = sess.LastRestoreReport()
+			restoreReport = storedReport
 		}
 	}
 	if opts.LastExitErr != nil {
 		out.Session.LastExitOperation = opts.LastExitErr.Operation
-		out.Session.LastExitError = opts.LastExitErr.Error()
-		out.Session.LastExitHint = opts.LastExitErr.Hint
+		out.Session.LastExitError = redactHomeInString(opts.LastExitErr.Error())
+		out.Session.LastExitHint = redactHomeInString(opts.LastExitErr.Hint)
 	}
 	if restoreReport != nil {
+		out.Session.MigratedFrom = restoreReport.MigratedFrom
 		out.Session.RestoreSucceeded = restoreReport.Succeeded
 		out.Session.RestoreSkipped = restoreReport.Skipped
 		out.Session.RestoreFailed = restoreReport.Failed
@@ -157,42 +209,125 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 		}
 	}
 
+	m.collectOrchestrationDiagnostics(ctx, &out.Orchestration)
+	return out
+}
+
+func (m *WorkspaceManager) collectOrchestrationDiagnostics(ctx context.Context, dst *OrchestrationDiagnostics) {
+	if m == nil || dst == nil {
+		return
+	}
 	m.orch.mu.Lock()
 	eng := m.orch.engine
 	m.orch.mu.Unlock()
+
+	var (
+		res o.Response
+		err error
+	)
 	if eng != nil {
-		out.Orchestration.PendingNotices = eng.HasPendingNotices(ctx)
-		if res, err := eng.Do(ctx, o.Request{Op: "run.list"}); err != nil {
-			out.Orchestration.ReadError = err.Error()
-		} else {
-			for _, r := range res.Runs {
-				if r.Status == "running" || r.Status == "blocked" {
-					out.Orchestration.ActiveRuns++
-				}
-				if r.Conflict != "" {
-					out.Orchestration.PausedIntegrations = append(out.Orchestration.PausedIntegrations, r.ID)
-				}
-				for _, t := range r.Tasks {
-					if t.Status != "blocked" && t.Status != "unknown" {
-						continue
-					}
-					item := BlockedTaskDiagnostic{
-						RunID:  r.ID,
-						TaskID: t.ID,
-						Agent:  t.Agent,
-						Status: t.Status,
-					}
-					if d := t.Current(); d != nil {
-						item.DispatchID = d.ID
-						item.WorkerID = d.Worker
-					}
-					if g := t.OpenGate(); g != nil {
-						item.OpenGateID = g.ID
-					}
-					out.Orchestration.BlockedTasks = append(out.Orchestration.BlockedTasks, item)
-				}
+		dst.PendingNotices = eng.HasPendingNotices(ctx)
+		res, err = eng.Do(ctx, o.Request{Op: "run.list"})
+	} else if path := m.orchestrationPath(); path != "" {
+		if _, statErr := os.Stat(path); statErr == nil {
+			st, openErr := o.Open(path)
+			if openErr != nil {
+				dst.ReadError = redactHomeInString(openErr.Error())
+				return
 			}
+			defer st.Close()
+			res, err = st.Do(ctx, o.Request{Op: "run.list"})
+		} else {
+			return
+		}
+	} else {
+		return
+	}
+	if err != nil {
+		dst.ReadError = redactHomeInString(err.Error())
+		return
+	}
+	for _, r := range res.Runs {
+		if r.Status == "running" || r.Status == "blocked" {
+			dst.ActiveRuns++
+		}
+		if r.Conflict != "" {
+			dst.PausedIntegrations = append(dst.PausedIntegrations, r.ID)
+		}
+		for _, t := range r.Tasks {
+			if t.Status != "blocked" && t.Status != "unknown" {
+				continue
+			}
+			item := BlockedTaskDiagnostic{
+				RunID:  r.ID,
+				TaskID: t.ID,
+				Agent:  t.Agent,
+				Status: t.Status,
+			}
+			if d := t.Current(); d != nil {
+				item.DispatchID = d.ID
+				item.WorkerID = d.Worker
+			}
+			if g := t.OpenGate(); g != nil {
+				item.OpenGateID = g.ID
+			}
+			dst.BlockedTasks = append(dst.BlockedTasks, item)
 		}
 	}
-	return out
+}
+
+func (m *WorkspaceManager) muxDiagnostics(ctx context.Context, _ daemon.MuxDiagnosticsRequest) (daemon.MuxDiagnosticsResponse, error) {
+	sum := m.DiagnosticsSummary(ctx, DiagnosticsOptions{})
+	blocked := make([]daemon.MuxBlockedTaskDiagnostic, 0, len(sum.Orchestration.BlockedTasks))
+	for _, b := range sum.Orchestration.BlockedTasks {
+		blocked = append(blocked, daemon.MuxBlockedTaskDiagnostic{
+			RunID:      b.RunID,
+			TaskID:     b.TaskID,
+			DispatchID: b.DispatchID,
+			WorkerID:   b.WorkerID,
+			Agent:      b.Agent,
+			Status:     b.Status,
+			OpenGateID: b.OpenGateID,
+		})
+	}
+	return daemon.MuxDiagnosticsResponse{
+		CapturedAt:  sum.CapturedAt,
+		Version:     sum.Version,
+		BuildID:     sum.BuildID,
+		DaemonID:    sum.DaemonID,
+		ProjectName: sum.ProjectName,
+		Workspaces:  sum.Workspaces,
+		Session: daemon.MuxSessionDiagnostics{
+			SnapshotPath:         sum.Session.SnapshotPath,
+			LastSaveAt:           sum.Session.LastSaveAt,
+			LastSaveError:        sum.Session.LastSaveError,
+			LastExitOperation:    sum.Session.LastExitOperation,
+			LastExitError:        sum.Session.LastExitError,
+			LastExitHint:         sum.Session.LastExitHint,
+			PauseAutoSave:        sum.Session.PauseAutoSave,
+			DisposalOptionsCount: sum.Session.DisposalOptionsCount,
+			MigratedFrom:         sum.Session.MigratedFrom,
+			RestoreSucceeded:     sum.Session.RestoreSucceeded,
+			RestoreSkipped:       sum.Session.RestoreSkipped,
+			RestoreFailed:        sum.Session.RestoreFailed,
+			NeedsVerifyWorkers:   sum.Session.NeedsVerifyWorkers,
+		},
+		Events: daemon.MuxEventDiagnostics{
+			CurrentSeq:        sum.Events.CurrentSeq,
+			SeqGapCount:       sum.Events.SeqGapCount,
+			DaemonChangeCount: sum.Events.DaemonChangeCount,
+		},
+		Inbox: daemon.MuxInboxDiagnostics{
+			TotalMessages:          sum.Inbox.TotalMessages,
+			UnreadCount:            sum.Inbox.UnreadCount,
+			PendingScheduleRetries: append([]string(nil), sum.Inbox.PendingScheduleRetries...),
+		},
+		Orchestration: daemon.MuxOrchestrationDiagnostics{
+			ActiveRuns:         sum.Orchestration.ActiveRuns,
+			PendingNotices:     sum.Orchestration.PendingNotices,
+			PausedIntegrations: append([]string(nil), sum.Orchestration.PausedIntegrations...),
+			BlockedTasks:       blocked,
+			ReadError:          sum.Orchestration.ReadError,
+		},
+	}, nil
 }

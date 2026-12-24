@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/agent/harness"
-	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
@@ -163,23 +161,16 @@ func TestSummarizeToolResult(t *testing.T) {
 func TestReplayLineageRestoresFormattedToolTitlesAndSummaries(t *testing.T) {
 	ac := NewAgentController("/repo", config.Default(), nil, nil, nil)
 	now := time.Now()
-	u := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "check"}}}
-	a := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{
-		{Type: "tool_use", ToolCallID: "tc1", ToolName: "Read", Input: json.RawMessage(`{"file_path":"/repo/internal/tui/transcript.go"}`)},
-		{Type: "tool_use", ToolCallID: "tc2", ToolName: "Bash", Input: json.RawMessage(`{"command":"go test ./internal/core"}`)},
-	}}
-	tr := llm.Message{Role: llm.RoleTool, Parts: []llm.ContentPart{
-		{Type: "tool_result", ToolCallID: "tc1", ToolName: "Read", Text: "1\tpackage tui\n2\t// ok"},
-		{Type: "tool_result", ToolCallID: "tc2", ToolName: "Bash", Text: "Command: go test ./internal/core\nExit code: 0 (elapsed: 0.4s)\n\nOutput:\nok  dodo/internal/core  0.4s"},
-	}}
-	lineage := []harness.SessionNode{
-		{Kind: harness.NodeMessage, Timestamp: now, Message: &u},
-		{Kind: harness.NodeMessage, Timestamp: now, Message: &a},
-		{Kind: harness.NodeMessage, Timestamp: now, Message: &tr},
+	history := []AgentHistoryItem{
+		{Kind: "user", Text: "check", CreatedAt: now},
+		{Kind: "tool_use", ToolCallID: "tc1", ToolName: "Read", RawInput: json.RawMessage(`{"file_path":"/repo/internal/tui/transcript.go"}`), CreatedAt: now},
+		{Kind: "tool_use", ToolCallID: "tc2", ToolName: "Bash", RawInput: json.RawMessage(`{"command":"go test ./internal/core"}`), CreatedAt: now},
+		{Kind: "tool_result", ToolCallID: "tc1", ToolName: "Read", Text: "1\tpackage tui\n2\t// ok", CreatedAt: now},
+		{Kind: "tool_result", ToolCallID: "tc2", ToolName: "Bash", Text: "Command: go test ./internal/core\nExit code: 0 (elapsed: 0.4s)\n\nOutput:\nok  dodo/internal/core  0.4s", CreatedAt: now},
 	}
 
 	ac.mu.Lock()
-	ac.replayLineageLocked(lineage)
+	ac.replayHistoryItemsLocked(history)
 	ac.mu.Unlock()
 
 	snap := ac.Snapshot()

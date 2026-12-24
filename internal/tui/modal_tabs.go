@@ -93,7 +93,7 @@ func (a *App) openRenameTabModalFor(wsID, tabID int) {
 		Placeholder: "Tab name (empty = auto)…",
 		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
 		OnSubmit: func(title string) {
-			a.mgr.RenameWorkspaceTabIn(wsID, tabID, title)
+			a.wsOpsPort().RenameWorkspaceTabIn(wsID, tabID, title)
 		},
 	}
 	m.textInput.SetValueSelected(current)
@@ -115,7 +115,7 @@ func (a *App) openRenamePaneModal(paneID int) {
 		Placeholder: "Pane name (empty = auto)…",
 		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
 		OnSubmit: func(title string) {
-			if a.mgr.RenamePane(paneID, title) {
+			if a.wsOpsPort().RenamePane(paneID, title) {
 				if strings.TrimSpace(title) == "" {
 					a.Toast("Restored auto pane title")
 				} else {
@@ -143,7 +143,7 @@ func (a *App) openRenameWorkspaceModal(wsID int) {
 		Placeholder: "Workspace name (empty = branch / folder name)…",
 		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
 		OnSubmit: func(name string) {
-			a.mgr.RenameWorkspace(wsID, name)
+			a.wsOpsPort().RenameWorkspace(wsID, name)
 		},
 	}
 	m.textInput.SetValueSelected(current)

@@ -205,14 +205,15 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		return 1, err
 	}
 	defer rtSess.Close()
-	sess := rtSess.HarnessSession()
 	if !rtSess.Capabilities().Host.ReadOnly {
 		if !workspaceMCPTrusted && hasWorkspaceMCPConfig(ws) && !opts.JSONOutput {
 			fmt.Fprintf(os.Stderr, "[mcp] skipped workspace MCP config in %s (directory not in trustedFolders; pass --agent-trust-workspace-mcp to opt in)\n", ws)
 		}
-		for _, note := range sess.ConnectMCPServers(ctx) {
-			if !opts.JSONOutput {
-				fmt.Fprintf(os.Stderr, "[mcp] %s\n", note)
+		if notes, _ := rtSess.ConnectMCPServers(ctx); len(notes) > 0 {
+			for _, note := range notes {
+				if !opts.JSONOutput {
+					fmt.Fprintf(os.Stderr, "[mcp] %s\n", note)
+				}
 			}
 		}
 	}

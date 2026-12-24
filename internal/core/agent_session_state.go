@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
@@ -207,9 +207,6 @@ func (a *AgentController) SessionID() string {
 }
 
 func (a *AgentController) sessionIDLocked() string {
-	if r, ok := a.runner.(*nativeRunner); ok && r != nil && r.sess != nil {
-		return r.sess.SessionID()
-	}
 	if r, ok := a.runner.(*customBackendRunner); ok && r != nil && r.sess != nil {
 		return r.sess.SessionID()
 	}
@@ -380,8 +377,8 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		TurnStartedAt:    a.turnStartedAt,
 		Items:            items,
 		Plan:             plan,
-		Goal:             cloneHarnessGoal(a.goalState),
-		Loop:             cloneHarnessLoop(a.loopState),
+		Goal:             contract.CloneGoalState(a.goalState),
+		Loop:             contract.CloneLoopState(a.loopState),
 		Permissions:      perms,
 		InputTokens:      a.inputTokens,
 		OutputTokens:     a.outputTokens,
@@ -484,14 +481,17 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		return fmt.Errorf("unavailable model or provider")
 	}
 	key, _ := config.ResolveProviderAPIKey(providerID, pc, a.cfg.AgentSecrets)
-	prov, err := a.providerFactory(providerID, config.ExpandProviderConfigHeaders(pc, a.cfg.AgentSecrets), key, "")
-	if err != nil {
+	if _, err := a.providerFactory(providerID, config.ExpandProviderConfigHeaders(pc, a.cfg.AgentSecrets), key, ""); err != nil {
 		a.mu.Unlock()
 		return err
 	}
 	old := a.runner
-	native, _ := old.(*nativeRunner)
-	if native == nil {
+	cr, _ := old.(*customBackendRunner)
+	var cs ConfigurableSession
+	if cr != nil && cr.sess != nil {
+		cs, _ = cr.sess.(ConfigurableSession)
+	}
+	if cs == nil {
 		if !a.isNative {
 			a.mode = a.cfg.NativeAgent.EffectiveMode()
 		}
@@ -506,17 +506,11 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 	a.cfg.NativeAgent.DefaultProvider, a.cfg.NativeAgent.DefaultModel = providerID, model
 	a.state, a.lastError = "ready", ""
 	a.appendSystemLocked("Model set to " + providerID + " / " + model)
-	naSnap := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
-	secretsSnap := a.cfg.AgentSecrets
+	cfgSnap := a.cfg
 	factorySnap := a.providerFactory
 	a.mu.Unlock()
-	if native != nil {
-		native.sess.SetProviderModel(providerID, pc, prov, model)
-		if factorySnap != nil {
-			compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naSnap, secretsSnap, providerID, pc, prov, factorySnap)
-			native.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
-			native.sess.SetFallbacks(fallbacks)
-		}
+	if cs != nil {
+		_, _, _ = cs.SetProviderModel(providerID, model, cfgSnap, factorySnap)
 	} else if old != nil {
 		old.Close()
 	}
@@ -628,17 +622,21 @@ func (a *AgentController) TakeDraft() string {
 
 func (a *AgentController) Queue(prompt string, refs []string, follow bool) error {
 	a.mu.Lock()
-	r, ok := a.runner.(*nativeRunner)
-	if !ok || !a.turnActive {
+	cr, ok := a.runner.(*customBackendRunner)
+	var qs QueueableSession
+	if ok && cr != nil && cr.sess != nil {
+		qs, _ = cr.sess.(QueueableSession)
+	}
+	if qs == nil || !a.turnActive {
 		a.mu.Unlock()
 		return fmt.Errorf("agent not accepting messages yet")
 	}
-	in := harness.QueuedInput{Text: prompt, Labels: refs}
+	in := contract.QueuedInput{Text: prompt, Labels: refs}
 	var accepted bool
 	if follow {
-		accepted = r.sess.FollowUpInput(in)
+		accepted = qs.FollowUpInput(in)
 	} else {
-		accepted = r.sess.SteerInput(in)
+		accepted = qs.SteerInput(in)
 	}
 	if accepted {
 		if follow {

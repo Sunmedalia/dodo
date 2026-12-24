@@ -209,24 +209,30 @@ func AnalyzePackage(fset *token.FileSet, root, pkgPath string, files []*ast.File
 }
 
 var tuiGiantPortCompatFiles = map[string]bool{
-	"internal/tui/ports.go": true,
-	"internal/tui/app.go":   true,
+	"internal/tui/ports.go":          true,
+	"internal/tui/app.go":            true,
+	"internal/tui/compat_manager.go": true,
 }
 
 func isTUIGiantPortCompatFile(rel string) bool {
 	return tuiGiantPortCompatFiles[rel]
 }
 
+func isTUIManagerCompatFile(rel string) bool {
+	return rel == "internal/tui/compat_manager.go"
+}
+
 func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *types.Info) []Violation {
 	var out []Violation
 	filePath := relFile(root, fset.Position(file.Package).Filename)
 	allowGiantPorts := isTUIGiantPortCompatFile(filePath)
+	allowDirectManager := isTUIManagerCompatFile(filePath)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			if sel, ok := info.Selections[node]; ok {
 				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {
-					if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts); bad {
+					if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts, allowDirectManager); bad {
 						out = append(out, v)
 					}
 					return true
@@ -296,7 +302,7 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	return dedupeViolations(out)
 }
 
-func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection, allowGiantPorts bool) (Violation, bool) {
+func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection, allowGiantPorts, allowDirectManager bool) (Violation, bool) {
 	// Promoted methods are selected on the outer struct, but the declared
 	// receiver still identifies the package and type owning the operation.
 	sig, ok := sel.Obj().Type().(*types.Signature)
@@ -346,7 +352,7 @@ func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.Selecto
 		}, true
 	}
 
-	// Rule 2: forbid core WorkspaceManager escape hatches in TUI.
+	// Rule 2: forbid core WorkspaceManager escape hatches and direct manager calls in TUI.
 	if recvPkg == "dodo/internal/core" && recvName == "WorkspaceManager" {
 		if rule, forbidden := tuiForbiddenCoreMethods[methodName]; forbidden {
 			pos := fset.Position(node.Sel.Pos())
@@ -356,6 +362,16 @@ func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.Selecto
 				Line:        pos.Line,
 				Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
 				Recommended: rule.Recommended,
+			}, true
+		}
+		if !allowDirectManager {
+			pos := fset.Position(node.Sel.Pos())
+			return Violation{
+				Rule:        "tui-no-direct-manager",
+				File:        relFile(root, pos.Filename),
+				Line:        pos.Line,
+				Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
+				Recommended: "narrow consumer-owned TUI ports (ports.go / ports_extended.go, wired via compat_manager.go)",
 			}, true
 		}
 	}
