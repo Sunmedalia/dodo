@@ -32,6 +32,8 @@ type expandedHunkContext struct {
 	Below          []appport.ReviewDiffLine
 	RemainingAbove int
 	RemainingBelow int
+	HasAbove       bool
+	HasBelow       bool
 }
 
 // PaneViewState holds per-pane presentation state isolated strictly to this client.

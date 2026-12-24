@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -74,6 +76,54 @@ type OrchestrationDiagnostics struct {
 	ReadError          string                  `json:"readError,omitempty"`
 }
 
+var (
+	diagURLCredRE = regexp.MustCompile(`(https?|socks5|ssh)://[^/\s@]+:[^/\s@]+@`)
+	diagTokenRE   = regexp.MustCompile(`(?i)\b(bearer\s+[a-z0-9._\-+/=]{8,}|sk-[a-z0-9_\-]{12,}|gh[pousr]_[a-z0-9]{16,}|xox[baprs]-[a-z0-9\-]{10,})`)
+)
+
+func isPathBoundary(s string, idx int) bool {
+	if idx >= len(s) {
+		return true
+	}
+	switch s[idx] {
+	case '/', '\\', ' ', '\t', '\n', '\r', ':', ';', ',', '"', '\'', ')', ']', '}':
+		return true
+	}
+	return false
+}
+
+func replacePathPrefix(s, target, repl string, caseInsensitive bool) string {
+	if target == "" || len(target) < 2 {
+		return s
+	}
+	hay := s
+	needle := target
+	if caseInsensitive {
+		hay = strings.ToLower(s)
+		needle = strings.ToLower(target)
+	}
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(hay[pos:], needle)
+		if idx < 0 {
+			b.WriteString(s[pos:])
+			break
+		}
+		abs := pos + idx
+		end := abs + len(needle)
+		if isPathBoundary(s, end) {
+			b.WriteString(s[pos:abs])
+			b.WriteString(repl)
+			pos = end
+		} else {
+			b.WriteString(s[pos : abs+1])
+			pos = abs + 1
+		}
+	}
+	return b.String()
+}
+
 func redactHomePrefix(p string) string {
 	if p == "" {
 		return ""
@@ -84,12 +134,14 @@ func redactHomePrefix(p string) string {
 	}
 	cleanP := filepath.Clean(p)
 	cleanH := filepath.Clean(home)
-	if cleanP == cleanH {
+	ci := runtime.GOOS == "windows"
+	if (ci && strings.EqualFold(cleanP, cleanH)) || (!ci && cleanP == cleanH) {
 		return "~"
 	}
 	prefix := cleanH + string(filepath.Separator)
-	if strings.HasPrefix(cleanP, prefix) {
-		return "~" + string(filepath.Separator) + strings.TrimPrefix(cleanP, prefix)
+	if (ci && len(cleanP) > len(prefix) && strings.EqualFold(cleanP[:len(prefix)], prefix)) ||
+		(!ci && strings.HasPrefix(cleanP, prefix)) {
+		return "~" + string(filepath.Separator) + cleanP[len(prefix):]
 	}
 	return p
 }
@@ -98,15 +150,31 @@ func redactHomeInString(s string) string {
 	if s == "" {
 		return ""
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return s
+	out := s
+	ci := runtime.GOOS == "windows"
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cleanH := filepath.Clean(home)
+		if cleanH != "" && cleanH != string(filepath.Separator) {
+			out = replacePathPrefix(out, cleanH, "~", ci)
+			if slashed := filepath.ToSlash(cleanH); slashed != cleanH {
+				out = replacePathPrefix(out, slashed, "~", ci)
+			}
+		}
 	}
-	cleanH := filepath.Clean(home)
-	if cleanH == "" || cleanH == string(filepath.Separator) {
-		return s
+	for _, envKey := range []string{"DODO_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		if dir := strings.TrimSpace(os.Getenv(envKey)); dir != "" {
+			cleanD := filepath.Clean(dir)
+			if cleanD != "" && cleanD != string(filepath.Separator) {
+				out = replacePathPrefix(out, cleanD, "$"+envKey, ci)
+				if slashed := filepath.ToSlash(cleanD); slashed != cleanD {
+					out = replacePathPrefix(out, slashed, "$"+envKey, ci)
+				}
+			}
+		}
 	}
-	return strings.ReplaceAll(s, cleanH, "~")
+	out = diagURLCredRE.ReplaceAllString(out, "$1://[REDACTED]@")
+	out = diagTokenRE.ReplaceAllString(out, "[REDACTED]")
+	return out
 }
 
 // DiagnosticsSummary is a safe-by-default local diagnostic report that excludes
@@ -230,13 +298,17 @@ func (m *WorkspaceManager) collectOrchestrationDiagnostics(ctx context.Context, 
 		res, err = eng.Do(ctx, o.Request{Op: "run.list"})
 	} else if path := m.orchestrationPath(); path != "" {
 		if _, statErr := os.Stat(path); statErr == nil {
-			st, openErr := o.Open(path)
+			st, openErr := o.OpenReadOnly(path)
 			if openErr != nil {
 				dst.ReadError = redactHomeInString(openErr.Error())
 				return
 			}
 			defer st.Close()
+			dst.PendingNotices = st.HasPendingNotices(ctx)
 			res, err = st.Do(ctx, o.Request{Op: "run.list"})
+		} else if !os.IsNotExist(statErr) {
+			dst.ReadError = redactHomeInString(statErr.Error())
+			return
 		} else {
 			return
 		}

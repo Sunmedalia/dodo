@@ -40,6 +40,11 @@ type App struct {
 	restoreStatus *appport.RestoreStatus
 	lastPaneRects []PaneRect
 	lastErr       string
+
+	// Bracketed paste accumulator (accessed strictly on Run's UI goroutine).
+	pasteActive bool
+	pastePrevCR bool
+	pasteBuf    strings.Builder
 }
 
 // New constructs an independent structured TUI client.
@@ -116,6 +121,14 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID int) error {
 			}
 		}
 	}
+	if targetPaneUID == "" {
+		for _, p := range a.workspace.Panes {
+			if p.WorkspaceID == workspaceID {
+				targetPaneUID = p.UID
+				break
+			}
+		}
+	}
 	a.view.FocusedWorkspaceID = workspaceID
 	a.view.FocusedTabID = targetTabID
 	if targetPaneUID != "" {
@@ -149,6 +162,17 @@ func (a *App) Refresh(ctx context.Context) error {
 			wsExists = true
 			if a.view.FocusedTabID == 0 {
 				a.view.FocusedTabID = ws.ActiveTabID
+			} else if len(ws.Tabs) > 0 {
+				tabExists := false
+				for _, tab := range ws.Tabs {
+					if tab.ID == a.view.FocusedTabID {
+						tabExists = true
+						break
+					}
+				}
+				if !tabExists {
+					a.view.FocusedTabID = ws.ActiveTabID
+				}
 			}
 			break
 		}
@@ -160,6 +184,8 @@ func (a *App) Refresh(ctx context.Context) error {
 		}
 		if ws := a.focusedWorkspaceLocked(); ws != nil {
 			a.view.FocusedTabID = ws.ActiveTabID
+		} else {
+			a.view.FocusedTabID = 0
 		}
 		a.switchFocusedPaneLocked("")
 		a.view.ScrollOffset = 0
@@ -167,7 +193,9 @@ func (a *App) Refresh(ctx context.Context) error {
 	paneExists := false
 	if a.view.FocusedPaneUID != "" {
 		for _, p := range snap.Panes {
-			if p.UID == a.view.FocusedPaneUID && (a.view.FocusedWorkspaceID == 0 || p.WorkspaceID == a.view.FocusedWorkspaceID) {
+			if p.UID == a.view.FocusedPaneUID &&
+				(a.view.FocusedWorkspaceID == 0 || p.WorkspaceID == a.view.FocusedWorkspaceID) &&
+				(a.view.FocusedTabID == 0 || p.TabID == 0 || p.TabID == a.view.FocusedTabID) {
 				paneExists = true
 				break
 			}
@@ -175,10 +203,30 @@ func (a *App) Refresh(ctx context.Context) error {
 	}
 	if !paneExists {
 		nextUID := ""
-		for _, ws := range snap.Workspaces {
-			if ws.ID == a.view.FocusedWorkspaceID && ws.ActivePaneUID != "" {
-				nextUID = ws.ActivePaneUID
-				break
+		if tab := a.activeTabLocked(); tab != nil {
+			if tab.ActivePaneID > 0 {
+				for _, p := range snap.Panes {
+					if p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID && p.PaneID == tab.ActivePaneID {
+						nextUID = p.UID
+						break
+					}
+				}
+			}
+			if nextUID == "" {
+				for _, p := range snap.Panes {
+					if p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID {
+						nextUID = p.UID
+						break
+					}
+				}
+			}
+		}
+		if nextUID == "" {
+			for _, ws := range snap.Workspaces {
+				if ws.ID == a.view.FocusedWorkspaceID && ws.ActivePaneUID != "" {
+					nextUID = ws.ActivePaneUID
+					break
+				}
 			}
 		}
 		if nextUID == "" && snap.ActivePaneUID != "" && a.view.FocusedWorkspaceID == snap.ActiveWorkspaceID {
@@ -187,6 +235,14 @@ func (a *App) Refresh(ctx context.Context) error {
 		if nextUID == "" {
 			for _, p := range snap.Panes {
 				if p.WorkspaceID == a.view.FocusedWorkspaceID && p.Kind == "agent" {
+					nextUID = p.UID
+					break
+				}
+			}
+		}
+		if nextUID == "" {
+			for _, p := range snap.Panes {
+				if p.WorkspaceID == a.view.FocusedWorkspaceID {
 					nextUID = p.UID
 					break
 				}
@@ -268,6 +324,19 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 		if revSnap, err := a.client.Review.ListReviewFiles(callCtx, wsID); err == nil {
 			a.mu.Lock()
 			a.review = revSnap
+			if len(a.expandedHunks) > 0 {
+				valid := make(map[string]struct{}, len(revSnap.Files)*2)
+				for _, rf := range revSnap.Files {
+					for hi := range rf.Hunks {
+						valid[reviewExpandKey(rf.Path, rf.Revision, hi)] = struct{}{}
+					}
+				}
+				for k := range a.expandedHunks {
+					if _, ok := valid[k]; !ok {
+						delete(a.expandedHunks, k)
+					}
+				}
+			}
 			if len(revSnap.Files) == 0 {
 				a.view.SelectedReviewIdx = 0
 				a.view.SelectedHunkIdx = 0
@@ -449,20 +518,21 @@ func (a *App) Run(ctx context.Context) error {
 	if a.screen == nil {
 		return appport.NewError(appport.CodeInvalidArgument, "screen is required")
 	}
-	if err := a.Refresh(ctx); err != nil {
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	if err := a.Refresh(runCtx); err != nil {
 		return err
 	}
 	a.Draw()
 
-	refreshReqCh := make(chan refreshSignal, 32)
+	coalescer := newRefreshCoalescer()
 	redrawCh := make(chan struct{}, 4)
-	a.startAsyncRefreshWorker(ctx, refreshReqCh, redrawCh)
+	followEndedCh := make(chan string, 4)
+	a.startAsyncRefreshWorker(runCtx, coalescer, redrawCh)
 
 	requestRefresh := func(full bool) {
-		select {
-		case refreshReqCh <- refreshSignal{full: full}:
-		default:
-		}
+		coalescer.Request(full)
 	}
 
 	var (
@@ -477,25 +547,32 @@ func (a *App) Run(ctx context.Context) error {
 	)
 	const maxBackoff = 5 * time.Second
 
+	stopFollow := func() {
+		if followCancel != nil {
+			followCancel()
+			followCancel = nil
+		}
+		followedPaneUID = ""
+	}
+
 	syncFollow := func() {
 		a.mu.RLock()
 		view := a.view
 		p := a.paneByUIDLocked(view.FocusedPaneUID)
 		a.mu.RUnlock()
 		wantUID := ""
-		if p != nil && p.Kind == "terminal" && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
+		if p != nil && p.Kind == "terminal" && p.State != "exited" && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
 			wantUID = p.UID
 		}
 		if wantUID == followedPaneUID {
 			return
 		}
-		if followCancel != nil {
-			followCancel()
-			followCancel = nil
-		}
-		followedPaneUID = wantUID
+		stopFollow()
 		if wantUID != "" {
-			followCancel = a.startTerminalFollow(ctx, wantUID, redrawCh)
+			if cancel, ok := a.startTerminalFollow(runCtx, wantUID, redrawCh, followEndedCh); ok {
+				followCancel = cancel
+				followedPaneUID = wantUID
+			}
 		}
 	}
 
@@ -513,9 +590,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer func() {
 		stopReconnect()
-		if followCancel != nil {
-			followCancel()
-		}
+		stopFollow()
 		if unsub != nil {
 			unsub()
 		}
@@ -551,7 +626,7 @@ func (a *App) Run(ctx context.Context) error {
 			return false
 		}
 		vs := a.ViewState()
-		ch, cancel, err := a.client.Events.SubscribeEvents(ctx, appport.SubscribeRequest{
+		ch, cancel, err := a.client.Events.SubscribeEvents(runCtx, appport.SubscribeRequest{
 			SinceSeq:         vs.LastEventSeq,
 			ExpectedDaemonID: vs.DaemonID,
 			Replay:           true,
@@ -565,11 +640,13 @@ func (a *App) Run(ctx context.Context) error {
 		reconnectBackoff = 250 * time.Millisecond
 		if disconnected {
 			disconnected = false
+			stopFollow()
 			a.mu.Lock()
 			a.view.StatusNotice = "Reconnected"
 			a.lastErr = ""
 			a.mu.Unlock()
 			requestRefresh(true)
+			syncFollow()
 		}
 		return true
 	}
@@ -583,8 +660,14 @@ func (a *App) Run(ctx context.Context) error {
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			return nil
+		case endedUID := <-followEndedCh:
+			if endedUID == followedPaneUID {
+				stopFollow()
+				syncFollow()
+			}
+			a.Draw()
 		case <-redrawCh:
 			syncFollow()
 			a.Draw()
@@ -613,12 +696,19 @@ func (a *App) Run(ctx context.Context) error {
 			case *tcell.EventResize:
 				a.screen.Sync()
 				a.Draw()
+			case *tcell.EventPaste:
+				a.handlePasteEvent(runCtx, e)
+				a.Draw()
 			case *tcell.EventMouse:
-				a.handleMouse(ctx, e)
+				a.handleMouse(runCtx, e)
 				syncFollow()
 				a.Draw()
 			case *tcell.EventKey:
-				if quit := a.handleKey(ctx, e); quit {
+				if a.pasteActive {
+					a.appendPasteKey(e)
+					continue
+				}
+				if quit := a.handleKey(runCtx, e); quit {
 					return nil
 				}
 				syncFollow()

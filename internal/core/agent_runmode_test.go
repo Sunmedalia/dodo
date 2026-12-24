@@ -213,3 +213,114 @@ func TestAgentLoopPauseResumeStopAndClose(t *testing.T) {
 		t.Fatalf("expected cancelled loop after StopLoop, got %+v", s.Loop)
 	}
 }
+
+func TestAgentControllerCancelClearCloseWithPendingNativePermission(t *testing.T) {
+	prov := &runModeTestProvider{
+		handler: func(_ int, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			raw, _ := json.Marshal(map[string]any{"command": "rm -rf build"})
+			emit(llm.StreamEvent{Kind: llm.EventToolCallStart, ToolCallID: "tc-perm", ToolName: "Bash"})
+			emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "tc-perm", ToolName: "Bash", Args: raw})
+			return llm.Usage{}, "tool_use", nil
+		},
+	}
+	ac := newRunModeTestAgent(t, prov)
+	_ = ac.SetMode("auto")
+
+	triggerPendingPerm := func(prompt string) {
+		t.Helper()
+		if err := ac.Send(prompt, nil); err != nil {
+			t.Fatalf("Send(%q): %v", prompt, err)
+		}
+		waitForCond(t, 5*time.Second, "pending permission for "+prompt, func() bool {
+			return len(ac.Snapshot().Permissions) > 0
+		})
+	}
+
+	// 1. Cancel() must not self-deadlock on a.mu while cancelling native permission broker.
+	triggerPendingPerm("trigger cancel")
+	doneCancel := make(chan struct{})
+	go func() {
+		ac.Cancel()
+		close(doneCancel)
+	}()
+	select {
+	case <-doneCancel:
+	case <-time.After(3 * time.Second):
+		t.Fatal("AgentController.Cancel() deadlocked with pending native permission")
+	}
+	waitForCond(t, 3*time.Second, "turn inactive after Cancel", func() bool {
+		return !ac.Snapshot().TurnActive
+	})
+
+	// 2. Clear() after Cancel succeeds cleanly without blocking on stale permissions.
+	if err := ac.Clear(); err != nil {
+		t.Fatalf("Clear after Cancel: %v", err)
+	}
+
+	// 3. Close() with an actively pending native permission must return promptly
+	//    via backend cancellation instead of hanging forever on nil respCh.
+	triggerPendingPerm("trigger close")
+	doneClose := make(chan struct{})
+	go func() {
+		ac.Close()
+		close(doneClose)
+	}()
+	select {
+	case <-doneClose:
+	case <-time.After(3 * time.Second):
+		t.Fatal("AgentController.Close() hung with pending native permission")
+	}
+}
+
+func TestAgentLoopTurnStateMachineTracking(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unlock()
+
+	prov := &runModeTestProvider{
+		handler: func(_ int, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "loop iteration reply"})
+			return llm.Usage{}, "end_turn", nil
+		},
+	}
+	ac := newRunModeTestAgent(t, prov)
+	if err := ac.StartLoop(harness.LoopConfig{Prompt: "audit codebase", MaxIterations: 1}); err != nil {
+		t.Fatalf("StartLoop: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for loop turn start")
+	}
+	waitForCond(t, 3*time.Second, "TurnActive=true during runtime-driven loop turn", func() bool {
+		return ac.Snapshot().TurnActive
+	})
+	// Concurrent Send must be rejected while the loop turn holds the session.
+	if err := ac.Send("manual during loop", nil); err == nil {
+		t.Fatal("expected Send to be rejected while runtime-driven loop turn is active")
+	}
+	unlock()
+	waitForCond(t, 5*time.Second, "loop turn completion and finished assistant item", func() bool {
+		s := ac.Snapshot()
+		if s.TurnActive || s.Loop == nil || s.Loop.Status != harness.LoopCompleted {
+			return false
+		}
+		hasUser, hasDoneAssistant := false, false
+		for _, it := range s.Items {
+			if it.Kind == ItemUser && strings.Contains(it.Text, "audit codebase") {
+				hasUser = true
+			}
+			if it.Kind == ItemAssistant && strings.Contains(it.Text, "loop iteration reply") && it.Finished {
+				hasDoneAssistant = true
+			}
+		}
+		return hasUser && hasDoneAssistant
+	})
+}

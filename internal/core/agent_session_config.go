@@ -33,10 +33,16 @@ func (a *AgentController) launchMCPReconcile(cr *customBackendRunner, cfg config
 	if !ok {
 		return
 	}
+	// Allocate revision synchronously before launching goroutine so an older
+	// reconcile finishing late cannot resurrect revoked workspace MCP trust.
+	rev := ms.AllocateMCPRevision()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		notes, statuses, _ := ms.ReconcileMCP(ctx, cfg)
+		notes, statuses, applied, _ := ms.ReconcileMCPWithRevision(ctx, rev, cfg)
+		if !applied {
+			return
+		}
 		a.mu.Lock()
 		if !a.closed && a.runner == cr {
 			a.mcpStatuses = statuses
@@ -158,8 +164,16 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 	if a.turnActive {
 		a.pendingProviderRebuild = true
 		a.mu.Unlock()
-		if cr != nil && mcpChanged {
-			a.launchMCPReconcile(cr, cfg)
+		if cr != nil && cr.sess != nil {
+			// Immediately hot-apply non-blocking security policies (Web disable,
+			// command permissions, sensitive file policy, sandbox, cost cap, hooks)
+			// even while a turn or /goal is running.
+			if cs, ok := cr.sess.(ConfigurableSession); ok {
+				cs.ApplyLivePolicy(cfg)
+			}
+			if mcpChanged {
+				a.launchMCPReconcile(cr, cfg)
+			}
 		}
 		a.emitNotify()
 		return
@@ -263,6 +277,12 @@ func (a *AgentController) installBackendRunner(ctx context.Context, init backend
 				return false
 			}
 			prev := a.runner
+			var prevPB PermissionBrokerSession
+			var prevLocalPerms []*PendingPermission
+			if prev != nil && prev != cr {
+				prevPB, prevLocalPerms = a.takePermissionsForCancelLocked(prev)
+				a.mcpStatuses = nil
+			}
 			a.runner = cr
 			if cr != nil && cr.sess != nil {
 				if gl, ok := cr.sess.(GoalLoopSession); ok {
@@ -273,9 +293,6 @@ func (a *AgentController) installBackendRunner(ctx context.Context, init backend
 						a.instanceID = sid
 					}
 				}
-			}
-			if prev != nil && prev != cr {
-				a.mcpStatuses = nil
 			}
 			a.sessionSeq++
 			a.providerID = curProvID
@@ -301,6 +318,7 @@ func (a *AgentController) installBackendRunner(ctx context.Context, init backend
 			msgTTL := a.messageCacheTTL
 			a.mu.Unlock()
 
+			cancelPermissionsUnlocked(prevPB, prevLocalPerms)
 			if cr != nil && cr.sess != nil {
 				if cs, ok := cr.sess.(ConfigurableSession); ok {
 					if staticExt != "" {

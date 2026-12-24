@@ -83,6 +83,25 @@ func (h *LocalHostEnv) secretEnvSnapshot() []string {
 	return out
 }
 
+// SetExtraEnv safely updates extra host environment variables injected into
+// child commands (safe for concurrent SetMuxHooks updates).
+func (h *LocalHostEnv) SetExtraEnv(env []string) {
+	if h == nil {
+		return
+	}
+	copied := append([]string(nil), env...)
+	h.secretMu.Lock()
+	h.ExtraEnv = copied
+	h.secretMu.Unlock()
+}
+
+func (h *LocalHostEnv) extraEnvSnapshot() []string {
+	h.secretMu.RLock()
+	out := append([]string(nil), h.ExtraEnv...)
+	h.secretMu.RUnlock()
+	return out
+}
+
 func (h *LocalHostEnv) WorkspaceRoot() string      { return h.Root }
 func (h *LocalHostEnv) IsRemote() bool             { return false }
 func (h *LocalHostEnv) TargetOS() string           { return runtime.GOOS }
@@ -264,8 +283,8 @@ func (h *LocalHostEnv) buildCommandEnv() []string {
 		}
 	}
 	env = mergeEnvPairs(env, nonInteractiveEnvDefaults)
-	if len(h.ExtraEnv) > 0 {
-		env = mergeEnvPairs(env, h.ExtraEnv)
+	if extra := h.extraEnvSnapshot(); len(extra) > 0 {
+		env = mergeEnvPairs(env, extra)
 	}
 	return env
 }

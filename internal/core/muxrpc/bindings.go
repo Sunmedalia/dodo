@@ -292,7 +292,13 @@ func RegisterOrchestrationHandlers(r *Router, svc OrchestrationControlService) {
 		if err != nil {
 			var ce *daemon.ControlError
 			if !errors.As(err, &ce) || ce == nil {
-				ce = &daemon.ControlError{Code: daemon.CodeControlInvalid, Message: err.Error()}
+				code := daemon.CodeControlInvalid
+				if errors.Is(err, context.DeadlineExceeded) {
+					code = daemon.CodeControlTimeout
+				} else if errors.Is(err, context.Canceled) {
+					code = daemon.CodeControlInternal
+				}
+				ce = &daemon.ControlError{Code: code, Message: err.Error()}
 			}
 			if ce.Payload == nil && (res.Verification != nil || res.RunID != "" || res.Output != "") {
 				if raw, mErr := json.Marshal(res); mErr == nil {

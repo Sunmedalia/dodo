@@ -26,21 +26,26 @@ type Request struct {
 	Depends, Options, Evidence, Artifacts []string
 	BaseCommit                            string   `json:"baseCommit,omitempty"`
 	ChangedPaths                          []string `json:"changedPaths,omitempty"`
-	TestCommand                           string   `json:"testCommand,omitempty"`
-	ExitCode                              *int     `json:"exitCode,omitempty"`
-	Unresolved                            []string `json:"unresolved,omitempty"`
-	Confirmed                             bool     `json:"confirmed,omitempty"`
-	ConfirmedTreeHash                     string   `json:"confirmedTreeHash,omitempty"`
-	Limit, Retries                        int
-	Since                                 int64
-	Workflow                              *Workflow
-	Every                                 time.Duration
-	SourceGroupID                         string `json:"sourceGroupId,omitempty"`
-	SourceGroupRootCode                   string `json:"sourceGroupRootCode,omitempty"`
-	SourceGroupRoundSeq                   int64  `json:"sourceGroupRoundSeq,omitempty"`
-	SourceGroupCoordinatorID              string `json:"sourceGroupCoordinatorId,omitempty"`
-	SourceGroupCoordinatorAlias           string `json:"sourceGroupCoordinatorAlias,omitempty"`
-	SourceGroupBatchID                    string `json:"sourceGroupBatchId,omitempty"`
+	// AutoBaseCommit and AutoChangedPaths carry live worktree evidence collected
+	// server-side for worker.done WITHOUT participating in JSON marshaling or
+	// RequestID idempotency hashing so retries with identical flags never conflict.
+	AutoBaseCommit              string   `json:"-"`
+	AutoChangedPaths            []string `json:"-"`
+	TestCommand                 string   `json:"testCommand,omitempty"`
+	ExitCode                    *int     `json:"exitCode,omitempty"`
+	Unresolved                  []string `json:"unresolved,omitempty"`
+	Confirmed                   bool     `json:"confirmed,omitempty"`
+	ConfirmedTreeHash           string   `json:"confirmedTreeHash,omitempty"`
+	Limit, Retries              int
+	Since                       int64
+	Workflow                    *Workflow
+	Every                       time.Duration
+	SourceGroupID               string `json:"sourceGroupId,omitempty"`
+	SourceGroupRootCode         string `json:"sourceGroupRootCode,omitempty"`
+	SourceGroupRoundSeq         int64  `json:"sourceGroupRoundSeq,omitempty"`
+	SourceGroupCoordinatorID    string `json:"sourceGroupCoordinatorId,omitempty"`
+	SourceGroupCoordinatorAlias string `json:"sourceGroupCoordinatorAlias,omitempty"`
+	SourceGroupBatchID          string `json:"sourceGroupBatchId,omitempty"`
 }
 
 type Run struct {

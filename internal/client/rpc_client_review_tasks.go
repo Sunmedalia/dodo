@@ -117,6 +117,26 @@ func (c *RPCClient) decideReview(ctx context.Context, req daemon.MuxReviewDecide
 	var resp daemon.MuxReviewDecideResponse
 	err := c.control(ctx, daemon.ActionMuxReviewDecide, req, &resp)
 	if err != nil {
+		var ce *daemon.ControlError
+		if errors.As(err, &ce) && ce != nil && len(ce.Payload) > 0 {
+			var errResp daemon.MuxReviewDecideResponse
+			if json.Unmarshal(ce.Payload, &errResp) == nil {
+				path := errResp.Path
+				if path == "" {
+					path = req.Path
+				}
+				msg := errResp.Message
+				if msg == "" {
+					msg = err.Error()
+				}
+				return appport.ReviewDecisionResult{
+					Applied: false,
+					Path:    path,
+					Action:  req.Action,
+					Message: msg,
+				}, mapRPCErr(err)
+			}
+		}
 		return appport.ReviewDecisionResult{
 			Applied: false,
 			Path:    req.Path,
@@ -264,6 +284,8 @@ func (c *RPCClient) StartWorker(ctx context.Context, req appport.StartWorkerRequ
 		Op:       "worker.start",
 		Run:      req.RunID,
 		ID:       req.TaskID,
+		Title:    req.Title,
+		Spec:     req.Spec,
 		Agent:    req.Agent,
 		Worktree: req.Worktree,
 	}, &resp); err != nil {
@@ -276,6 +298,7 @@ func (c *RPCClient) RunEvents(ctx context.Context, runID string, since int64) ([
 	var resp daemon.MuxOrchestrationResponse
 	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{
 		Op:    "run.events",
+		ID:    runID,
 		Run:   runID,
 		Since: since,
 	}, &resp); err != nil {
@@ -296,7 +319,7 @@ func (c *RPCClient) RunEvents(ctx context.Context, runID string, since int64) ([
 
 func (c *RPCClient) IntegrateRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
 	var resp daemon.MuxOrchestrationResponse
-	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.integrate", Run: runID}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.integrate", ID: runID, Run: runID}, &resp); err != nil {
 		return toRunActionResult(decodeOrchErrPayload(err)), mapRPCErr(err)
 	}
 	return toRunActionResult(resp), nil
@@ -306,6 +329,7 @@ func (c *RPCClient) VerifyRun(ctx context.Context, req appport.VerifyRunRequest)
 	var resp daemon.MuxOrchestrationResponse
 	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{
 		Op:                "run.verify",
+		ID:                req.RunID,
 		Run:               req.RunID,
 		TestCommand:       req.TestCommand,
 		Confirmed:         req.Confirmed,

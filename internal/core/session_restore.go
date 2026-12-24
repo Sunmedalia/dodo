@@ -28,6 +28,14 @@ func (m *WorkspaceManager) SetSessionRestoredHandler(fn func()) {
 	m.cbMu.Unlock()
 }
 
+// SetSessionPausedHandler registers a callback invoked whenever SessionService
+// enters a snapshot-protection pause state (e.g. Dispose("keep") or incompatible snapshot).
+func (m *WorkspaceManager) SetSessionPausedHandler(fn func()) {
+	m.cbMu.Lock()
+	m.onSessionPaused = fn
+	m.cbMu.Unlock()
+}
+
 // RestoreWorkbenchSnapshot reconstructs workspaces, tabs, BSP splits, hidden
 // panels (preserving in-place sibling restoration), terminal CWDs/sub-tabs,
 // open files, and Agent sessions. Arbitrary shell Cmd fields are intentionally
@@ -456,6 +464,10 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 
 	// Reserve generations before returning so a late restore cannot supersede
 	// a file the user opens immediately after attaching.
+	var restoreGen uint64
+	if m.sessionSvc != nil {
+		restoreGen = m.sessionSvc.currentRestoreGen()
+	}
 	for _, fo := range fileTasks {
 		if opts.AsyncViews {
 			gen := fo.fc.NextOpenGen()
@@ -477,7 +489,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						item.Detail = err.Error()
 						item.Retryable = true
 					}
-					m.sessionSvc.recordAsyncRestoreItem(item)
+					m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
 				}
 				if ctx.Err() == nil {
 					m.emitChange()
@@ -554,7 +566,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 							res.Warnings = append(res.Warnings, fmt.Sprintf("check agent session %s: %v", at.sessionID, existErr))
 							res.Report.Add(item)
 						} else if m.sessionSvc != nil {
-							m.sessionSvc.recordAsyncRestoreItem(item)
+							m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
 						}
 						continue
 					}
@@ -573,7 +585,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 							res.Warnings = append(res.Warnings, fmt.Sprintf("agent session %s no longer exists in storage", at.sessionID))
 							res.Report.Add(item)
 						} else if m.sessionSvc != nil {
-							m.sessionSvc.recordAsyncRestoreItem(item)
+							m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
 						}
 						continue
 					}
@@ -594,7 +606,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
 						res.Report.Add(item)
 					} else if m.sessionSvc != nil {
-						m.sessionSvc.recordAsyncRestoreItem(item)
+						m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
 					}
 				} else {
 					item := RestoreReportItem{
@@ -610,7 +622,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						res.ResumedAgent++
 						res.Report.Add(item)
 					} else if m.sessionSvc != nil {
-						m.sessionSvc.recordAsyncRestoreItem(item)
+						m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
 					}
 				}
 			}
@@ -651,7 +663,7 @@ func (m *WorkspaceManager) recordRestoredWorkerVerification(ctx context.Context,
 		out, err = eng.Do(ctx, o.Request{Op: "run.active"})
 	} else if path := m.orchestrationPath(); path != "" {
 		if _, statErr := os.Stat(path); statErr == nil {
-			if st, openErr := o.Open(path); openErr == nil {
+			if st, openErr := o.OpenReadOnly(path); openErr == nil {
 				defer st.Close()
 				out, err = st.Do(ctx, o.Request{Op: "run.active"})
 			} else {
@@ -754,9 +766,6 @@ func (m *WorkspaceManager) RetryFailedRestoreItems(ctx context.Context, report *
 			next.Retryable = false
 		}
 		updated.Add(next)
-	}
-	if m.sessionSvc != nil {
-		m.sessionSvc.setLastRestoreReport(&updated, nil)
 	}
 	m.emitChange()
 	return updated

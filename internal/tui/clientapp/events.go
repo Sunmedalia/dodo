@@ -3,6 +3,7 @@ package clientapp
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"dodo/internal/appport"
@@ -10,8 +11,40 @@ import (
 
 const refreshCoalesceWindow = 30 * time.Millisecond
 
-type refreshSignal struct {
-	full bool
+// refreshCoalescer losslessly merges concurrent refresh requests so a full
+// workspace refresh (e.g. resync_required / pane.closed) is never dropped
+// during a high-frequency burst of focused pane.output events.
+type refreshCoalescer struct {
+	mu      sync.Mutex
+	full    bool
+	focused bool
+	wake    chan struct{}
+}
+
+func newRefreshCoalescer() *refreshCoalescer {
+	return &refreshCoalescer{wake: make(chan struct{}, 1)}
+}
+
+func (c *refreshCoalescer) Request(full bool) {
+	c.mu.Lock()
+	if full {
+		c.full = true
+	} else {
+		c.focused = true
+	}
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *refreshCoalescer) Take() (full, focused bool) {
+	c.mu.Lock()
+	full, focused = c.full, c.focused
+	c.full, c.focused = false, false
+	c.mu.Unlock()
+	return full, focused
 }
 
 // ApplyEvent processes one EventEnvelope synchronously, updating LastEventSeq
@@ -81,13 +114,11 @@ func (a *App) recordEvent(ev appport.EventEnvelope) (needFull bool, needFocused 
 
 // startAsyncRefreshWorker drains coalesced refresh signals off the UI goroutine
 // so slow RPCs never stall keyboard input or rendering.
-func (a *App) startAsyncRefreshWorker(ctx context.Context, reqCh <-chan refreshSignal, redrawCh chan<- struct{}) {
+func (a *App) startAsyncRefreshWorker(ctx context.Context, coalescer *refreshCoalescer, redrawCh chan<- struct{}) {
 	go func() {
 		var (
-			pendingFull    bool
-			pendingFocused bool
-			timer          *time.Timer
-			timerCh        <-chan time.Time
+			timer   *time.Timer
+			timerCh <-chan time.Time
 		)
 		stopTimer := func() {
 			if timer != nil {
@@ -104,10 +135,7 @@ func (a *App) startAsyncRefreshWorker(ctx context.Context, reqCh <-chan refreshS
 		defer stopTimer()
 
 		flush := func() {
-			full := pendingFull
-			focused := pendingFocused
-			pendingFull = false
-			pendingFocused = false
+			full, focused := coalescer.Take()
 			if full {
 				_ = a.Refresh(ctx)
 			} else if focused {
@@ -123,15 +151,7 @@ func (a *App) startAsyncRefreshWorker(ctx context.Context, reqCh <-chan refreshS
 			select {
 			case <-ctx.Done():
 				return
-			case sig, ok := <-reqCh:
-				if !ok {
-					return
-				}
-				if sig.full {
-					pendingFull = true
-				} else {
-					pendingFocused = true
-				}
+			case <-coalescer.wake:
 				if timer == nil {
 					timer = time.NewTimer(refreshCoalesceWindow)
 					timerCh = timer.C
@@ -147,73 +167,102 @@ func (a *App) startAsyncRefreshWorker(ctx context.Context, reqCh <-chan refreshS
 
 // startTerminalFollow subscribes to live FollowPane output for paneUID and
 // updates the client's cached terminal capture off the UI goroutine.
-func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh chan<- struct{}) func() {
+func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh chan<- struct{}, endedCh chan<- string) (func(), bool) {
 	if a.client.Terminal == nil || paneUID == "" {
-		return func() {}
+		return nil, false
 	}
-	ch, cancel, err := a.client.Terminal.FollowPane(ctx, appport.TerminalFollowRequest{
+	followCtx, followCancel := context.WithCancel(ctx)
+	ch, subCancel, err := a.client.Terminal.FollowPane(followCtx, appport.TerminalFollowRequest{
 		Target:          paneUID,
 		ScrollbackLines: 200,
 		ANSI:            true,
 		IncludeSnapshot: true,
 	})
 	if err != nil {
-		return func() {}
+		followCancel()
+		return nil, false
+	}
+	cancel := func() {
+		followCancel()
+		if subCancel != nil {
+			subCancel()
+		}
 	}
 	go func() {
-		for ev := range ch {
-			if ev.Type == "pane.snapshot" {
-				lines := strings.Split(strings.TrimRight(ev.Text, "\n"), "\n")
-				a.mu.Lock()
-				if a.terminals == nil {
-					a.terminals = make(map[string]appport.TerminalCapture)
+		defer func() {
+			if followCtx.Err() == nil && endedCh != nil {
+				select {
+				case endedCh <- paneUID:
+				default:
 				}
-				capSnap := a.terminals[paneUID]
-				capSnap.PaneUID = paneUID
-				capSnap.ANSI = true
-				capSnap.Text = ev.Text
-				capSnap.Lines = lines
-				a.terminals[paneUID] = capSnap
-				if a.view.FocusedPaneUID == paneUID {
-					a.terminal = capSnap
+			}
+		}()
+		for {
+			select {
+			case <-followCtx.Done():
+				return
+			case ev, ok := <-ch:
+				if !ok {
+					return
 				}
-				a.mu.Unlock()
-			} else if ev.Type == "pane.output" && ev.Text != "" {
-				added := strings.Split(strings.TrimRight(ev.Text, "\n"), "\n")
-				a.mu.Lock()
-				if a.terminals == nil {
-					a.terminals = make(map[string]appport.TerminalCapture)
-				}
-				capSnap := a.terminals[paneUID]
-				capSnap.PaneUID = paneUID
-				capSnap.ANSI = true
-				capSnap.Lines = append(capSnap.Lines, added...)
-				if len(capSnap.Lines) > 500 {
-					capSnap.Lines = capSnap.Lines[len(capSnap.Lines)-500:]
-				}
-				capSnap.Text = strings.Join(capSnap.Lines, "\n")
-				a.terminals[paneUID] = capSnap
-				if a.view.FocusedPaneUID == paneUID {
-					a.terminal = capSnap
-				}
-				a.mu.Unlock()
-			} else if ev.Type == "pane.exited" {
-				a.mu.Lock()
-				if a.terminals != nil {
+				if ev.Type == "pane.snapshot" {
+					lines := strings.Split(strings.TrimRight(ev.Text, "\n"), "\n")
+					a.mu.Lock()
+					if a.terminals == nil {
+						a.terminals = make(map[string]appport.TerminalCapture)
+					}
 					capSnap := a.terminals[paneUID]
-					capSnap.Exited = true
+					capSnap.PaneUID = paneUID
+					capSnap.ANSI = true
+					capSnap.Text = ev.Text
+					capSnap.Lines = lines
 					a.terminals[paneUID] = capSnap
 					if a.view.FocusedPaneUID == paneUID {
 						a.terminal = capSnap
 					}
+					a.mu.Unlock()
+				} else if ev.Type == "pane.output" && ev.Text != "" {
+					added := strings.Split(strings.TrimRight(ev.Text, "\n"), "\n")
+					a.mu.Lock()
+					if a.terminals == nil {
+						a.terminals = make(map[string]appport.TerminalCapture)
+					}
+					capSnap := a.terminals[paneUID]
+					capSnap.PaneUID = paneUID
+					capSnap.ANSI = true
+					capSnap.Lines = append(capSnap.Lines, added...)
+					if len(capSnap.Lines) > 500 {
+						capSnap.Lines = capSnap.Lines[len(capSnap.Lines)-500:]
+					}
+					capSnap.Text = strings.Join(capSnap.Lines, "\n")
+					a.terminals[paneUID] = capSnap
+					if a.view.FocusedPaneUID == paneUID {
+						a.terminal = capSnap
+					}
+					a.mu.Unlock()
+				} else if ev.Type == "pane.exited" {
+					a.mu.Lock()
+					if a.terminals != nil {
+						capSnap := a.terminals[paneUID]
+						capSnap.Exited = true
+						a.terminals[paneUID] = capSnap
+						if a.view.FocusedPaneUID == paneUID {
+							a.terminal = capSnap
+						}
+					}
+					if a.view.FocusedPaneUID == paneUID && a.view.TermFocusMode {
+						a.view.TermFocusMode = false
+						a.saveViewToFocusedPaneStateLocked()
+						a.view.StatusNotice = "Terminal exited — left input mode"
+					}
+					a.mu.Unlock()
 				}
-				a.mu.Unlock()
-			}
-			select {
-			case redrawCh <- struct{}{}:
-			default:
+				select {
+				case redrawCh <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
-	return cancel
+	return cancel, true
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"dodo/internal/core"
 )
@@ -85,14 +86,23 @@ func (a *App) openRestoreReportModal(report *core.RestoreReport, disposals []str
 			Badge:     "retry",
 			BadgeTone: toneWarning,
 			Action: func() {
-				updated, err := sp.RetryFailedRestore(context.Background())
-				if err != nil {
-					a.Toast("Retry restore failed: " + err.Error())
-					return
-				}
-				msg := fmt.Sprintf("Retried restore items: %d succeeded, %d failed", updated.Succeeded, updated.Failed)
-				a.Toast(msg)
-				a.openRestoreReportModal(&updated, sp.LastDisposalOptions(), msg)
+				clientID := a.activeClientID
+				a.spawnBG(func(ctx context.Context) {
+					callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					defer cancel()
+					updated, err := sp.RetryFailedRestore(callCtx)
+					a.Post(func() {
+						a.runForModalClient(clientID, func() {
+							if err != nil {
+								a.Toast("Retry restore failed: " + err.Error())
+								return
+							}
+							msg := fmt.Sprintf("Retried restore items: %d succeeded, %d failed", updated.Succeeded, updated.Failed)
+							a.Toast(msg)
+							a.openRestoreReportModal(&updated, sp.LastDisposalOptions(), msg)
+						})
+					})
+				})
 			},
 		})
 	}

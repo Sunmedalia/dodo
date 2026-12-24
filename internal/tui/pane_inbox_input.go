@@ -137,7 +137,13 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		case "o", "enter":
 			a.jumpToInboxPane(msg)
 		case "r":
-			a.startInboxComposeReply(v, msg.From, msg.ID)
+			if e.Str() == "R" {
+				a.retryInboxScheduleNotification(msg)
+			} else {
+				a.startInboxComposeReply(v, msg.From, msg.ID)
+			}
+		case "shift+r":
+			a.retryInboxScheduleNotification(msg)
 		case "m":
 			a.toggleInboxMessageRead(msg)
 		case "d", "delete":

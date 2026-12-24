@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -73,6 +74,7 @@ func (s *SessionService) SaveSession(req daemon.MuxSessionSnapshotRequest) (daem
 // incompatible snapshots.
 func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
 	path := strings.TrimSpace(req.Path)
+	isDefaultPath := path == "" || path == s.Path()
 	if path == "" {
 		path = s.Path()
 	}
@@ -82,13 +84,13 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
 		}
 		errKind, disposals, _ := classifySnapshotLoadError(err, path, nil, s.clock.Now())
-		if len(disposals) > 0 {
+		if len(disposals) > 0 && isDefaultPath {
 			s.setLastRestoreState(&RestoreReport{}, disposals, true, errKind)
 		}
 		resp := daemon.MuxSessionSnapshotResponse{
 			OK:                false,
 			Path:              path,
-			PauseAutoSave:     len(disposals) > 0,
+			PauseAutoSave:     len(disposals) > 0 && isDefaultPath,
 			DisposalOptions:   disposals,
 			SnapshotErrorKind: errKind,
 		}
@@ -110,11 +112,13 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 			"Retry restore after fixing missing workspace/layout",
 			"Start fresh with --no-session",
 		}
-		s.setLastRestoreState(&RestoreReport{}, disposals, true, "restore_failed")
+		if isDefaultPath {
+			s.setLastRestoreState(&RestoreReport{}, disposals, true, "restore_failed")
+		}
 		resp := daemon.MuxSessionSnapshotResponse{
 			OK:                false,
 			Path:              path,
-			PauseAutoSave:     true,
+			PauseAutoSave:     isDefaultPath,
 			DisposalOptions:   disposals,
 			SnapshotErrorKind: "restore_failed",
 		}
@@ -156,8 +160,22 @@ func (s *SessionService) RestoreReport() (daemon.MuxRestoreStatusResponse, error
 // RetryRestore handles `mux.retry_restore`, re-attempting retryable failed items
 // from the latest restore report.
 func (s *SessionService) RetryRestore(ctx context.Context) (daemon.MuxRestoreStatusResponse, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return daemon.MuxRestoreStatusResponse{}, &daemon.ControlError{Code: daemon.CodeControlTimeout, Message: err.Error()}
+			}
+			return daemon.MuxRestoreStatusResponse{}, err
+		}
+	}
 	updated, err := s.RetryFailedRestore(ctx)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return daemon.MuxRestoreStatusResponse{}, &daemon.ControlError{Code: daemon.CodeControlTimeout, Message: err.Error()}
+		}
+		if errors.Is(err, context.Canceled) {
+			return daemon.MuxRestoreStatusResponse{}, err
+		}
 		return daemon.MuxRestoreStatusResponse{}, invalidControl(err.Error())
 	}
 	_, disposals, paused, errKind := s.LastRestoreState()

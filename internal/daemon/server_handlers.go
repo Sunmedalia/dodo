@@ -253,6 +253,10 @@ func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 		if errors.As(err, &ce) {
 			resp.Code = ce.Code
 			resp.ControlResult = ce.Payload
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			resp.Code = CodeControlTimeout
+		} else {
+			resp.Code = CodeControlInternal
 		}
 		_ = writeControlJSON(conn, &shuttingDown, FrameWelcome, resp)
 		return

@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +88,20 @@ func (s *focusCaptureSession) Send(_ context.Context, prompt string, focusPaths 
 				NewText:   newText,
 				Added:     2,
 				Removed:   2,
+			}, "dodo")
+		}
+	} else if strings.Contains(prompt, "write-crlf-bom") {
+		abs := filepath.Join(s.root, "crlf_bom.txt")
+		disk := append([]byte{0xEF, 0xBB, 0xBF}, []byte("alpha\r\nbeta NEW\r\ngamma\r\n")...)
+		_ = os.WriteFile(abs, disk, 0o644)
+		if s.cb.OnWrite != nil {
+			s.cb.OnWrite(agent.WriteOutcome{
+				AbsPath:   abs,
+				OldText:   "alpha\nbeta OLD\ngamma\n",
+				OldExists: true,
+				NewText:   "alpha\nbeta NEW\ngamma\n",
+				Added:     1,
+				Removed:   1,
 			}, "dodo")
 		}
 	}
@@ -321,5 +336,97 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 	}
 	if _, err := remote.Restore.RestoreReport(ctx); err != nil {
 		t.Fatalf("remote RestoreReport: %v", err)
+	}
+
+	// 6. Task RunEvents isolation across multiple runs + StartWorker on existing task.
+	runID2, err := remote.Tasks.CreateRun(ctx, "Second Isolated Run")
+	if err != nil || runID2 == "" {
+		t.Fatalf("CreateRun 2: %q err=%v", runID2, err)
+	}
+	evsRun1, err := remote.Tasks.RunEvents(ctx, runID, 0)
+	if err != nil || len(evsRun1) == 0 {
+		t.Fatalf("RunEvents run1: %+v err=%v", evsRun1, err)
+	}
+	for _, ev := range evsRun1 {
+		if ev.RunID != runID {
+			t.Fatalf("RunEvents(%s) leaked event from another run: %+v", runID, ev)
+		}
+	}
+	evsRun2, err := remote.Tasks.RunEvents(ctx, runID2, 0)
+	if err != nil || len(evsRun2) == 0 {
+		t.Fatalf("RunEvents run2: %+v err=%v", evsRun2, err)
+	}
+	for _, ev := range evsRun2 {
+		if ev.RunID != runID2 {
+			t.Fatalf("RunEvents(%s) leaked event from another run: %+v", runID2, ev)
+		}
+	}
+
+	// 7. ExpandReviewContext with extreme Offset must not overflow or panic.
+	if _, err := remote.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+		WorkspaceID: 1,
+		Path:        rf.Path,
+		HunkIndex:   0,
+		Direction:   "down",
+		Lines:       10,
+		Offset:      math.MaxInt,
+	}); err != nil {
+		t.Fatalf("ExpandReviewContext with MaxInt offset failed: %v", err)
+	}
+
+	// 8. ResizeTerminal must reject out-of-range dimensions cleanly.
+	if err := remote.Terminal.ResizeTerminal(ctx, p2.UID, 99999, 24); err == nil {
+		t.Fatal("expected ResizeTerminal with cols=99999 to fail")
+	}
+
+	// 9. CRLF + UTF-8 BOM file on disk must NOT trigger false CodeStalePrecondition on accept_hunk.
+	if err := remote.Agent.SendPrompt(ctx, appport.PromptRequest{
+		Target: "agent",
+		Prompt: "write-crlf-bom",
+	}); err != nil {
+		t.Fatalf("remote SendPrompt crlf-bom: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := remote.Agent.AgentSnapshot(ctx, "agent")
+		if err == nil && !snap.TurnActive {
+			if revCheck, rErr := remote.Review.ListReviewFiles(ctx, 1); rErr == nil {
+				found := false
+				for _, f := range revCheck.Files {
+					if f.RelPath == "crlf_bom.txt" {
+						found = true
+						break
+					}
+				}
+				if found {
+					break
+				}
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	revCRLF, err := remote.Review.ListReviewFiles(ctx, 1)
+	if err != nil {
+		t.Fatalf("ListReviewFiles CRLF: %v", err)
+	}
+	var crlfSummary *appport.ReviewFileSummary
+	for i := range revCRLF.Files {
+		if revCRLF.Files[i].RelPath == "crlf_bom.txt" {
+			crlfSummary = &revCRLF.Files[i]
+			break
+		}
+	}
+	if crlfSummary == nil {
+		t.Fatalf("expected crlf_bom.txt in review files, got %+v", revCRLF.Files)
+	}
+	if res, err := remote.Review.DecideReviewHunk(ctx, appport.ReviewHunkDecision{
+		WorkspaceID:      1,
+		Path:             crlfSummary.Path,
+		HunkIndex:        0,
+		Action:           "accept_hunk",
+		ExpectedRevision: crlfSummary.Revision,
+		ExpectedHash:     crlfSummary.ContentHash,
+	}); err != nil || !res.Applied {
+		t.Fatalf("expected CRLF+BOM accept_hunk to succeed without false stale error, got res=%+v err=%v", res, err)
 	}
 }

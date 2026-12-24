@@ -139,15 +139,17 @@ func (a *App) resumeSessionAutoSave() {
 }
 
 func (a *App) saveSessionSnapshotNow() {
-	if a.mgr == nil {
+	sp := a.sessionPort()
+	if sp == nil {
 		return
 	}
 	a.syncSavedUIState()
-	path, snap, err := a.sessionPort().Save("", a.uiStateSnapshot())
+	path, snap, err := sp.Save("", a.uiStateSnapshot())
 	if err != nil {
 		a.Toast("Save session failed: " + err.Error())
 		return
 	}
+	_, _, _ = sp.Dispose("resume_autosave")
 	a.resumeSessionAutoSave()
 	a.Toast(fmt.Sprintf("Saved session (%d workspace(s)) -> %s", len(snap.Workspaces), filepath.Base(path)))
 }
@@ -168,7 +170,14 @@ func (a *App) restoreSessionSnapshotNow() {
 	}
 	res, err := sp.Restore(context.Background(), snap)
 	if err != nil {
+		disposals := []string{
+			"Keep snapshot intact (auto-save paused)",
+			"Retry restore after fixing missing workspace/layout",
+			"Start fresh with --no-session",
+		}
+		_, _, _ = sp.Dispose("keep")
 		a.Toast("Restore session failed: " + err.Error())
+		a.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
 		return
 	}
 	res.Report.MigratedFrom = meta.MigratedFrom

@@ -618,10 +618,10 @@ func (r *ReviewController) Summary() review.SessionSummary {
 	return r.session.Summary()
 }
 
-// Files returns a race-safe snapshot slice of tracked review files.
-func (r *ReviewController) Files() []*review.File {
+// SnapshotFiles atomically returns (stateGen, cloned Files) under a single read lock.
+func (r *ReviewController) SnapshotFiles() (uint64, []*review.File) {
 	if r == nil {
-		return nil
+		return 0, nil
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -629,7 +629,13 @@ func (r *ReviewController) Files() []*review.File {
 	for i, f := range r.session.Files {
 		out[i] = f.Clone()
 	}
-	return out
+	return r.stateGen, out
+}
+
+// Files returns a race-safe snapshot slice of tracked review files.
+func (r *ReviewController) Files() []*review.File {
+	_, files := r.SnapshotFiles()
+	return files
 }
 
 // AcceptHunk accepts one hunk in fileIdx, moving the baseline forward.

@@ -382,12 +382,19 @@ func (a *App) retryInboxScheduleNotification(msg inbox.Message) {
 	if ip == nil || msg.ID == 0 {
 		return
 	}
-	rec, err := ip.RetryScheduleNotification(context.Background(), msg.DisplayID())
-	if err != nil {
-		a.Toast("Retry schedule failed: " + err.Error())
-		return
-	}
-	a.Toast(fmt.Sprintf("Message %s delivery state: %s (attempts=%d)", rec.DisplayID, rec.State, rec.Attempts))
+	dispID := msg.DisplayID()
+	a.spawnBG(func(ctx context.Context) {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		rec, err := ip.RetryScheduleNotification(callCtx, dispID)
+		a.Post(func() {
+			if err != nil {
+				a.Toast("Retry schedule failed: " + err.Error())
+				return
+			}
+			a.Toast(fmt.Sprintf("Message %s delivery state: %s (attempts=%d)", rec.DisplayID, rec.State, rec.Attempts))
+		})
+	})
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {

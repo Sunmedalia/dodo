@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,9 @@ func boundedDetail(text string) string {
 func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 	var onGroupCompact, onFullCompact func()
 	var muxEvType, muxEvDetail string
+	var muxErrDetail string
+	var syncRunner *customBackendRunner
+	refreshReview := false
 	streamOnly := false
 
 	a.mu.Lock()
@@ -47,6 +51,72 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 	}
 
 	switch ev.Kind {
+	case "runtime_turn_start":
+		// Runtime-driven turns (e.g. /loop iterations) start directly in
+		// runtime.Session without going through AgentController.sendTurn.
+		if !a.turnActive {
+			a.turnActive = true
+			a.runtimeDrivenTurn = true
+			a.turnStartedAt = time.Now()
+			a.plan = nil
+			a.verification = ""
+			a.state = "thinking"
+			a.lastError = ""
+			if p := strings.TrimSpace(ev.Text); p != "" {
+				a.appendItemLocked(TranscriptItem{
+					Kind:      ItemUser,
+					Text:      p,
+					CreatedAt: time.Now(),
+				})
+			}
+			muxEvType = "agent.turn_start"
+		}
+	case "runtime_turn_done":
+		if a.runtimeDrivenTurn {
+			if cr, ok := a.runner.(*customBackendRunner); ok && cr != nil && cr.sess != nil {
+				if qs, hasQ := cr.sess.(QueueableSession); hasQ {
+					steer, follow := qs.ClearQueues()
+					for _, m := range append(steer, follow...) {
+						if a.draft != "" {
+							a.draft += "\n"
+						}
+						a.draft += m.Text
+					}
+					a.steering, a.followUps = nil, nil
+				}
+				if a.pendingProviderRebuild || a.appliedCfgVersion != a.cfgVersion {
+					syncRunner = cr
+				}
+			}
+			a.finishOpenThinkingLocked(ui)
+			for i := len(a.items) - 1; i >= 0; i-- {
+				if a.items[i].Kind == ItemAssistant && !a.items[i].Finished {
+					a.items[i].Finished = true
+					a.markItemsDirtyLocked()
+				}
+			}
+			a.turnActive = false
+			a.runtimeDrivenTurn = false
+			a.signalTurnDoneLocked()
+			switch ev.Status {
+			case "cancelled":
+				a.state = "cancelled"
+			case "failed":
+				a.state = "error"
+				if ev.Text != "" {
+					a.lastError = ev.Text
+					a.appendItemLocked(TranscriptItem{Kind: ItemError, Text: ev.Text, CreatedAt: time.Now()})
+					muxErrDetail = ev.Text
+				}
+			default:
+				if a.state == "thinking" || a.state == "verifying" {
+					a.state = "completed"
+					a.completedAt = time.Now()
+				}
+			}
+			muxEvType = "agent.turn_end"
+			refreshReview = true
+		}
 	case "turn_start":
 		a.outputRate, a.speedEstimated = 0, false
 		a.turnStartedAt = time.Now()
@@ -93,6 +163,10 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 		a.finishOpenThinkingLocked(ui)
 		for i := range a.items {
 			it := &a.items[i]
+			if it.Kind == ItemAssistant && !it.Finished {
+				it.Finished = true
+				a.markItemsDirtyLocked()
+			}
 			if it.ToolStatus == "running" {
 				it.ToolStatus = "stopped"
 				a.markItemsDirtyLocked()
@@ -359,14 +433,23 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 	}
 	a.mu.Unlock()
 
+	if syncRunner != nil {
+		go a.syncBackendRunnerConfig(syncRunner)
+	}
 	if onGroupCompact != nil {
 		onGroupCompact()
 	}
 	if onFullCompact != nil {
 		onFullCompact()
 	}
+	if muxErrDetail != "" {
+		a.emitMuxEvent("agent.error", muxErrDetail)
+	}
 	if muxEvType != "" {
 		a.emitMuxEvent(muxEvType, muxEvDetail)
+	}
+	if refreshReview && a.review != nil {
+		go func() { _ = a.review.RefreshFromGit(context.Background()) }()
 	}
 	if streamOnly {
 		a.emitStreamNotify()

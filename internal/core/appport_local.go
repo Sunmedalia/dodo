@@ -376,12 +376,43 @@ func (c *localAppClient) SubscribeEvents(ctx context.Context, req appport.Subscr
 }
 
 func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, func() {}, mapControlErr(err)
+	}
 	subCtx, cancel := context.WithCancel(ctx)
 	payload, _ := json.Marshal(subReq)
 	ch := make(chan appport.EventEnvelope, 128)
 	ready := make(chan error, 1)
 	readySent := false
-	droppedSinceLast := false
+	pushEv := func(env appport.EventEnvelope) error {
+		select {
+		case ch <- env:
+			return nil
+		case <-subCtx.Done():
+			return subCtx.Err()
+		default:
+			// Evict oldest buffered event so tail events (e.g. turn_end, pane.exited)
+			// and ResyncRequired hints are never silently lost.
+			select {
+			case <-ch:
+			default:
+			}
+			env.ResyncRequired = true
+			if env.ResyncReason == "" {
+				env.ResyncReason = "client_buffer_overflow"
+			}
+			select {
+			case ch <- env:
+			case <-subCtx.Done():
+				return subCtx.Err()
+			default:
+			}
+			return nil
+		}
+	}
 	go func() {
 		defer close(ch)
 		err := c.m.HandleSubscribeRPC(subCtx, payload, func(raw json.RawMessage) error {
@@ -396,25 +427,18 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxS
 			if json.Unmarshal(raw, &ev) != nil {
 				return nil
 			}
-			env := daemonEventToAppPort(ev)
-			if droppedSinceLast {
-				env.ResyncRequired = true
-				if env.ResyncReason == "" {
-					env.ResyncReason = "client_buffer_overflow"
-				}
-			}
-			select {
-			case ch <- env:
-				droppedSinceLast = false
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
-				droppedSinceLast = true
-			}
-			return nil
+			return pushEv(daemonEventToAppPort(ev))
 		})
 		if !readySent {
 			ready <- mapControlErr(err)
+			return
+		}
+		if err != nil && subCtx.Err() == nil {
+			_ = pushEv(appport.EventEnvelope{
+				Type:           "events.resync_required",
+				ResyncRequired: true,
+				ResyncReason:   "stream_error: " + err.Error(),
+			})
 		}
 	}()
 	if err := <-ready; err != nil {

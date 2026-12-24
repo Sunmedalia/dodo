@@ -3,21 +3,25 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/review"
+	"dodo/internal/workspace"
 )
 
 const (
-	reviewAbsentHash   = "absent"
-	maxReviewHashBytes = 16 << 20 // 16 MiB cap prevents FIFO/huge-file DoS
+	reviewAbsentHash       = "absent"
+	maxReviewHashBytes     = 16 << 20 // 16 MiB cap prevents FIFO/huge-file DoS
+	maxReviewListDiffBytes = 2 << 20  // 2 MiB budget keeps RPC frames safely under 4 MiB
 )
 
 func hashReviewBytes(data []byte) string {
@@ -33,24 +37,56 @@ func reviewSnapshotContentHash(f *review.File) string {
 }
 
 func pathWithinRoot(root, absPath string) bool {
-	if strings.TrimSpace(root) == "" || strings.TrimSpace(absPath) == "" {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(absPath) == "" || !filepath.IsAbs(absPath) {
 		return false
 	}
 	canonRoot := daemon.CanonicalPath(root)
 	cleanPath := filepath.Clean(absPath)
-	parentCanon := daemon.CanonicalPath(filepath.Dir(cleanPath))
+	// Walk existing ancestor path to detect dangling symlink components under root.
+	dir := filepath.Dir(cleanPath)
+	parentCanon := daemon.CanonicalPath(dir)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		parentCanon = resolved
+	} else if !os.IsNotExist(err) {
+		return false
+	}
 	target := filepath.Join(parentCanon, filepath.Base(cleanPath))
 	rel, err := filepath.Rel(canonRoot, target)
 	if err != nil {
 		return false
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	// Verify no intermediate component between canonRoot and absPath is a symlink.
+	cur := canonRoot
+	if rel != "." {
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			lst, lerr := os.Lstat(cur)
+			if lerr != nil {
+				if os.IsNotExist(lerr) {
+					break
+				}
+				return false
+			}
+			if lst.Mode()&os.ModeSymlink != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // reviewSafeDiskHash hashes absPath on disk while enforcing workspace root
-// containment, rejecting symlinks/FIFOs/non-regular files, bounding read size,
-// and returning reviewAbsentHash ("absent") for non-existent files.
-func reviewSafeDiskHash(root, absPath string) (string, error) {
+// containment, rejecting symlinks/FIFOs/non-regular files (including post-open
+// SameFile verification against Lstat/Open TOCTOU), bounding read size, and
+// decoding text files via workspace.DecodeFile so CRLF / UTF-8 BOM / UTF-16 /
+// GBK files match ReviewController's normalized CurrText hash.
+func reviewSafeDiskHash(root, absPath string, isBinary bool) (string, error) {
 	if !pathWithinRoot(root, absPath) {
 		return "", errors.New("review path escapes workspace root")
 	}
@@ -75,12 +111,24 @@ func reviewSafeDiskHash(root, absPath string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+		return "", errors.New("review target changed or is not a regular file")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxReviewHashBytes+1))
 	if err != nil {
 		return "", err
 	}
 	if len(data) > maxReviewHashBytes {
 		return "", errors.New("review file exceeds maximum safe hash size")
+	}
+	if !isBinary {
+		if decoded, _, dErr := workspace.DecodeFile(data, ""); dErr == nil {
+			return hashReviewBytes([]byte(decoded)), nil
+		}
 	}
 	return hashReviewBytes(data), nil
 }
@@ -128,6 +176,10 @@ func buildReviewHunks(f *review.File) ([]daemon.MuxReviewHunk, int, int) {
 		}
 		ctxAbove := max(0, h.DisplayNewLo-aboveLimit)
 		ctxBelow := max(0, belowLimit-h.DisplayNewHi)
+		if f.TooLarge {
+			ctxAbove = 0
+			ctxBelow = 0
+		}
 
 		lines := make([]daemon.MuxReviewDiffLine, 0, len(h.Rows))
 		for _, row := range h.Rows {
@@ -181,7 +233,15 @@ func formatReviewFileDiff(f *review.File) string {
 	for _, h := range f.Hunks {
 		oldCount := max(0, h.DisplayOldHi-h.DisplayOldLo)
 		newCount := max(0, h.DisplayNewHi-h.DisplayNewLo)
-		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.DisplayOldLo+1, oldCount, h.DisplayNewLo+1, newCount)
+		oldStart := h.DisplayOldLo + 1
+		if oldCount == 0 {
+			oldStart = h.DisplayOldLo
+		}
+		newStart := h.DisplayNewLo + 1
+		if newCount == 0 {
+			newStart = h.DisplayNewLo
+		}
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
 		for _, row := range h.Rows {
 			if row.Removed {
 				b.WriteByte('-')
@@ -219,12 +279,19 @@ func (m *WorkspaceManager) resolveReviewWorkspace(wsID int) (*Workspace, error) 
 	return ws, nil
 }
 
+func normalizeReviewRel(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)
+	return strings.TrimPrefix(filepath.ToSlash(filepath.Clean(s)), "./")
+}
+
 func findTrackedReviewFile(rc *ReviewController, targetPath string) (*review.File, string) {
 	cleanTarget := filepath.Clean(targetPath)
-	slashTarget := filepath.ToSlash(cleanTarget)
+	slashTarget := normalizeReviewRel(targetPath)
+	ci := runtime.GOOS == "windows"
 	for _, f := range rc.Files() {
-		if f.AbsPath == targetPath || filepath.Clean(f.AbsPath) == cleanTarget ||
-			f.RelPath == targetPath || filepath.ToSlash(filepath.Clean(f.RelPath)) == slashTarget {
+		cleanAbs := filepath.Clean(f.AbsPath)
+		if f.AbsPath == targetPath || cleanAbs == cleanTarget || (ci && strings.EqualFold(cleanAbs, cleanTarget)) ||
+			f.RelPath == targetPath || normalizeReviewRel(f.RelPath) == slashTarget || (ci && strings.EqualFold(normalizeReviewRel(f.RelPath), slashTarget)) {
 			return f, f.AbsPath
 		}
 	}
@@ -240,10 +307,10 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 	if ws.Review == nil {
 		return resp, nil
 	}
-	ws.Review.mu.RLock()
-	resp.StateGen = ws.Review.stateGen
-	ws.Review.mu.RUnlock()
-	for _, f := range ws.Review.Files() {
+	stateGen, files := ws.Review.SnapshotFiles()
+	resp.StateGen = stateGen
+	diffBudget := maxReviewListDiffBytes
+	for _, f := range files {
 		status := "accepted"
 		if f.Pending() {
 			status = "pending"
@@ -252,6 +319,17 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 		// represent the exact same reviewed content (preventing diff/hash tearing).
 		contentHash := reviewSnapshotContentHash(f)
 		hunks, totalOld, totalNew := buildReviewHunks(f)
+		rawDiff := formatReviewFileDiff(f)
+		if len(rawDiff) > diffBudget {
+			if diffBudget > 64 {
+				rawDiff = strings.ToValidUTF8(rawDiff[:diffBudget-32], "") + "\n... [diff truncated]\n"
+				diffBudget = 0
+			} else {
+				rawDiff = ""
+			}
+		} else {
+			diffBudget -= len(rawDiff)
+		}
 		resp.Files = append(resp.Files, daemon.MuxReviewFile{
 			Path:          f.AbsPath,
 			RelPath:       f.RelPath,
@@ -260,7 +338,7 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 			Removed:       f.Removed,
 			Revision:      f.Rev,
 			ContentHash:   contentHash,
-			Diff:          formatReviewFileDiff(f),
+			Diff:          rawDiff,
 			Hunks:         hunks,
 			TotalOldLines: totalOld,
 			TotalNewLines: totalNew,
@@ -303,9 +381,20 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 	if count > 200 {
 		count = 200
 	}
-	offset := max(0, req.Offset)
+	if f.TooLarge {
+		return daemon.MuxReviewContextResponse{
+			WorkspaceID: ws.ID,
+			Path:        absPath,
+			HunkIndex:   req.HunkIndex,
+			Direction:   dir,
+		}, nil
+	}
 
 	newLines := splitReviewTextLines(f.CurrText)
+	offset := max(0, req.Offset)
+	if offset > len(newLines) {
+		offset = len(newLines)
+	}
 	h := f.Hunks[req.HunkIndex]
 	aboveMin := 0
 	if req.HunkIndex > 0 {
@@ -340,6 +429,9 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 	}
 	if dir == "down" || dir == "both" {
 		loNew := min(belowMax, h.DisplayNewHi+offset)
+		if loNew < 0 {
+			loNew = belowMax
+		}
 		hiNew := min(belowMax, loNew+count)
 		oldShift := h.DisplayOldHi - h.DisplayNewHi
 		for nl := loNew; nl < hiNew && nl < len(newLines); nl++ {
@@ -353,6 +445,14 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 		resp.RemainingBelow = max(0, belowMax-hiNew)
 	}
 	return resp, nil
+}
+
+func staleReviewErr(resp daemon.MuxReviewDecideResponse, msg string) (daemon.MuxReviewDecideResponse, error) {
+	ce := &daemon.ControlError{Code: daemon.CodeControlStale, Message: msg}
+	if raw, err := json.Marshal(resp); err == nil {
+		ce.Payload = raw
+	}
+	return resp, ce
 }
 
 func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
@@ -373,45 +473,45 @@ func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (d
 	}
 	matchedRev := matchedFile.Rev
 	if req.ExpectedRevision != 0 && matchedRev != req.ExpectedRevision {
-		return daemon.MuxReviewDecideResponse{
+		return staleReviewErr(daemon.MuxReviewDecideResponse{
 			OK:      false,
 			Path:    absPath,
 			Action:  req.Action,
 			Stale:   true,
 			Message: "review revision changed since snapshot",
-		}, staleControl("stale review revision")
+		}, "stale review revision")
 	}
 	expectedHash := strings.TrimSpace(req.ExpectedHash)
 	if expectedHash == "" {
 		expectedHash = reviewSnapshotContentHash(matchedFile)
 	}
 	if expectedHash != reviewSnapshotContentHash(matchedFile) {
-		return daemon.MuxReviewDecideResponse{
+		return staleReviewErr(daemon.MuxReviewDecideResponse{
 			OK:      false,
 			Path:    absPath,
 			Action:  req.Action,
 			Stale:   true,
 			Message: "review snapshot content changed since list",
-		}, staleControl("stale review snapshot hash")
+		}, "stale review snapshot hash")
 	}
-	curHash, hashErr := reviewSafeDiskHash(ws.Root, absPath)
+	curHash, hashErr := reviewSafeDiskHash(ws.Root, absPath, matchedFile.Binary)
 	if hashErr != nil {
-		return daemon.MuxReviewDecideResponse{
+		return staleReviewErr(daemon.MuxReviewDecideResponse{
 			OK:      false,
 			Path:    absPath,
 			Action:  req.Action,
 			Stale:   true,
 			Message: hashErr.Error(),
-		}, staleControl("stale review file: " + hashErr.Error())
+		}, "stale review file: "+hashErr.Error())
 	}
 	if curHash != expectedHash {
-		return daemon.MuxReviewDecideResponse{
+		return staleReviewErr(daemon.MuxReviewDecideResponse{
 			OK:      false,
 			Path:    absPath,
 			Action:  req.Action,
 			Stale:   true,
 			Message: "file content changed on disk since review snapshot",
-		}, staleControl("stale review content hash")
+		}, "stale review content hash")
 	}
 
 	effectiveRev := req.ExpectedRevision
@@ -421,7 +521,7 @@ func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (d
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	mapReviewActionErr := func(err error) (daemon.MuxReviewDecideResponse, error) {
 		if errors.Is(err, ErrCheckoutChanged) || errors.Is(err, ErrFileChanged) {
-			return daemon.MuxReviewDecideResponse{OK: false, Path: absPath, Action: action, Stale: true, Message: err.Error()}, staleControl("stale review: " + err.Error())
+			return staleReviewErr(daemon.MuxReviewDecideResponse{OK: false, Path: absPath, Action: action, Stale: true, Message: err.Error()}, "stale review: "+err.Error())
 		}
 		if errors.Is(err, ErrReviewReloading) {
 			return daemon.MuxReviewDecideResponse{}, busyControl(err.Error())

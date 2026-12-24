@@ -120,27 +120,68 @@ func (c *localAppClient) RetryFailedRestore(ctx context.Context) (appport.Restor
 	if err := c.requireManager(); err != nil {
 		return appport.RestoreStatus{}, err
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return appport.RestoreStatus{}, mapControlErr(err)
+		}
+	}
 	sess := c.m.Sessions()
 	if sess == nil {
 		return appport.RestoreStatus{}, appport.NewError(appport.CodeUnavailable, "session service unavailable")
 	}
-	updated, err := sess.RetryFailedRestore(ctx)
+	resp, err := sess.RetryRestore(ctx)
 	if err != nil {
 		return appport.RestoreStatus{}, mapControlErr(err)
 	}
-	_, disposals, paused, errKind := sess.LastRestoreState()
 	return appport.RestoreStatus{
-		Path:              sess.Path(),
-		PauseAutoSave:     paused,
-		SnapshotErrorKind: errKind,
-		DisposalOptions:   disposals,
-		Report:            restoreReportToAppPort(&updated),
+		Path:              resp.Path,
+		PauseAutoSave:     resp.PauseAutoSave,
+		SnapshotErrorKind: resp.SnapshotErrorKind,
+		DisposalOptions:   append([]string(nil), resp.DisposalOptions...),
+		Report:            dtoRestoreReportToAppPort(resp.Report),
 	}, nil
 }
 
-func (c *localAppClient) DisposeSession(_ context.Context, action string) (appport.SessionDisposeResult, error) {
+func dtoRestoreReportToAppPort(r *daemon.MuxRestoreReport) *appport.RestoreReport {
+	if r == nil {
+		return nil
+	}
+	out := &appport.RestoreReport{
+		Succeeded:          r.Succeeded,
+		Skipped:            r.Skipped,
+		Failed:             r.Failed,
+		NeedsVerifyWorkers: r.NeedsVerifyWorkers,
+		MigratedFrom:       r.MigratedFrom,
+		MigrationBackup:    r.MigrationBackup,
+	}
+	if len(r.Items) > 0 {
+		out.Items = make([]appport.RestoreReportItem, 0, len(r.Items))
+		for _, it := range r.Items {
+			out.Items = append(out.Items, appport.RestoreReportItem{
+				Category:    it.Category,
+				ID:          it.ID,
+				Label:       it.Label,
+				Status:      it.Status,
+				Detail:      it.Detail,
+				Retryable:   it.Retryable,
+				WorkspaceID: it.WorkspaceID,
+				PaneID:      it.PaneID,
+				SessionID:   it.SessionID,
+				FilePath:    it.FilePath,
+			})
+		}
+	}
+	return out
+}
+
+func (c *localAppClient) DisposeSession(ctx context.Context, action string) (appport.SessionDisposeResult, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.SessionDisposeResult{}, err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return appport.SessionDisposeResult{}, mapControlErr(err)
+		}
 	}
 	sess := c.m.Sessions()
 	if sess == nil {

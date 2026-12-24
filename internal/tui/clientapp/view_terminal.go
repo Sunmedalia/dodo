@@ -11,13 +11,30 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// EnterTerminalFocus activates interactive terminal key forwarding mode.
-func (a *App) EnterTerminalFocus() {
+// EnterTerminalFocus activates interactive terminal key forwarding mode when
+// the focused pane is a live (non-exited) terminal pane.
+func (a *App) EnterTerminalFocus() bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.paneByUIDLocked(a.view.FocusedPaneUID)
+	if p == nil || p.Kind != "terminal" {
+		a.view.StatusNotice = "Focus a terminal pane to enter input mode"
+		return false
+	}
+	term := a.terminal
+	if a.terminals != nil {
+		if cached, ok := a.terminals[p.UID]; ok {
+			term = cached
+		}
+	}
+	if term.Exited || p.State == "exited" {
+		a.view.StatusNotice = "Cannot enter input mode: terminal exited"
+		return false
+	}
 	a.view.TermFocusMode = true
 	a.saveViewToFocusedPaneStateLocked()
 	a.view.StatusNotice = "Terminal input mode (Ctrl+\\ to exit)"
-	a.mu.Unlock()
+	return true
 }
 
 // ExitTerminalFocus leaves interactive terminal key forwarding mode.
@@ -169,8 +186,12 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 		drawANSILine(a.screen, r.X, r.Y+1+i, r.W, lines[start+i])
 	}
 	if inputMode && term.CursorVisible {
+		viewportStart := 0
+		if term.Height > 0 && len(lines) > term.Height {
+			viewportStart = len(lines) - term.Height
+		}
 		cx := r.X + term.CursorX
-		cy := r.Y + 1 + term.CursorY - start
+		cy := r.Y + 1 + (viewportStart + term.CursorY) - start
 		if cx >= r.X && cx < r.X+r.W && cy >= r.Y+1 && cy < r.Y+r.H {
 			ch, st, _ := a.screen.Get(cx, cy)
 			if ch == "" {
@@ -196,20 +217,61 @@ func drawANSILine(scr tcell.Screen, x0, y, maxW int, line string) {
 	x := x0
 	i := 0
 	for i < len(line) && x < limit {
-		if line[i] == 0x1b && i+1 < len(line) && line[i+1] == '[' {
-			j := i + 2
-			for j < len(line) && !((line[j] >= 'A' && line[j] <= 'Z') || (line[j] >= 'a' && line[j] <= 'z')) {
-				j++
+		if line[i] == 0x1b {
+			if i+1 >= len(line) {
+				break
 			}
-			if j < len(line) {
-				if line[j] == 'm' {
-					style = applySGR(style, line[i+2:j])
+			switch line[i+1] {
+			case '[': // CSI sequence: ESC [ params/intermediates final(0x40..0x7E)
+				j := i + 2
+				for j < len(line) && (line[j] < 0x40 || line[j] > 0x7e) {
+					j++
 				}
-				i = j + 1
-				continue
+				if j < len(line) {
+					if line[j] == 'm' {
+						style = applySGR(style, line[i+2:j])
+					}
+					i = j + 1
+				} else {
+					i = len(line)
+				}
+			case ']': // OSC sequence: ESC ] ... (BEL | ST)
+				j := i + 2
+				for j < len(line) {
+					if line[j] == 0x07 {
+						j++
+						break
+					}
+					if line[j] == 0x1b && j+1 < len(line) && line[j+1] == '\\' {
+						j += 2
+						break
+					}
+					j++
+				}
+				i = j
+			case 'P', '^', '_', 'X': // DCS, PM, APC, SOS: terminated by ST (ESC \)
+				j := i + 2
+				for j < len(line) {
+					if line[j] == 0x1b && j+1 < len(line) && line[j+1] == '\\' {
+						j += 2
+						break
+					}
+					j++
+				}
+				i = j
+			case '(', ')', '*', '+', '#', '%': // 3-byte charset / DEC sequences (e.g. ESC ( B)
+				if i+2 < len(line) {
+					i += 3
+				} else {
+					i = len(line)
+				}
+			default: // 2-byte escape sequence (e.g. ESC 7, ESC 8, ESC =, ESC >)
+				i += 2
 			}
+			continue
 		}
 		// Find next ESC or end of string for grapheme segmentation.
+		// Because line[i] != 0x1b, nextEsc is either -1 or >= 1, guaranteeing progress.
 		nextEsc := strings.IndexByte(line[i:], 0x1b)
 		var seg string
 		if nextEsc < 0 {
@@ -293,7 +355,7 @@ func applySGR(style tcell.Style, params string) tcell.Style {
 			g, err2 := strconv.Atoi(parts[i+3])
 			b, err3 := strconv.Atoi(parts[i+4])
 			if err1 == nil && err2 == nil && err3 == nil {
-				c := tcell.NewRGBColor(int32(r), int32(g), int32(b))
+				c := tcell.NewRGBColor(clampByte(r), clampByte(g), clampByte(b))
 				if code == 38 {
 					style = style.Foreground(c)
 				} else {
@@ -304,4 +366,14 @@ func applySGR(style tcell.Style, params string) tcell.Style {
 		}
 	}
 	return style
+}
+
+func clampByte(v int) int32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return int32(v)
 }

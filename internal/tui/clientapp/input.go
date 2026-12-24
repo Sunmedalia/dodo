@@ -123,6 +123,8 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	termFocus := a.view.TermFocusMode
 	activeView := a.view.ActiveView
 	draftEmpty := a.view.DraftText == ""
+	focusedPane := a.paneByUIDLocked(a.view.FocusedPaneUID)
+	focusedIsTerminal := focusedPane != nil && focusedPane.Kind == "terminal"
 	a.mu.RUnlock()
 
 	// 1. Active modal overlay takes priority.
@@ -133,7 +135,8 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 
 	// 2. Interactive terminal focus mode forwards keys directly to PTY until Ctrl+\ or Ctrl+].
 	if termFocus {
-		if ev.Key() == tcell.KeyRune && ev.Modifiers()&tcell.ModCtrl != 0 && (ev.Str() == `\` || ev.Str() == "]") {
+		if ev.Key() == tcell.KeyFS || ev.Key() == tcell.KeyGS ||
+			(ev.Key() == tcell.KeyRune && ev.Modifiers()&tcell.ModCtrl != 0 && (ev.Str() == `\` || ev.Str() == "]")) {
 			a.ExitTerminalFocus()
 			return false
 		}
@@ -209,7 +212,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		a.moveSelection(1)
 		return false
 	case tcell.KeyEnter:
-		if activeView == ViewTerminal && draftEmpty {
+		if draftEmpty && (activeView == ViewTerminal || (activeView == ViewWorkbench && focusedIsTerminal)) {
 			a.EnterTerminalFocus()
 			return false
 		}
@@ -324,6 +327,17 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 		if str == "i" {
 			a.EnterTerminalFocus()
 			return true
+		}
+	case ViewWorkbench:
+		if str == "i" {
+			a.mu.RLock()
+			p := a.paneByUIDLocked(a.view.FocusedPaneUID)
+			isTerm := p != nil && p.Kind == "terminal"
+			a.mu.RUnlock()
+			if isTerm {
+				a.EnterTerminalFocus()
+				return true
+			}
 		}
 	}
 
@@ -452,26 +466,38 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 		if ev.Key() == tcell.KeyRune && a.client.Restore != nil {
 			switch ev.Str() {
 			case "r":
-				if st, err := a.client.Restore.RetryFailedRestore(ctx); err == nil {
-					a.mu.Lock()
-					a.restoreStatus = &st
-					a.view.StatusNotice = "Retried failed restore items"
-					a.mu.Unlock()
+				st, err := a.client.Restore.RetryFailedRestore(ctx)
+				if err != nil {
+					a.setError(err)
+					return
 				}
+				a.mu.Lock()
+				a.lastErr = ""
+				a.restoreStatus = &st
+				a.view.StatusNotice = "Retried failed restore items"
+				a.mu.Unlock()
 			case "k":
-				if res, err := a.client.Restore.DisposeSession(ctx, "keep"); err == nil {
-					a.mu.Lock()
-					a.view.StatusNotice = res.Message
-					a.view.Overlay = OverlayNone
-					a.mu.Unlock()
+				res, err := a.client.Restore.DisposeSession(ctx, "keep")
+				if err != nil {
+					a.setError(err)
+					return
 				}
+				a.mu.Lock()
+				a.lastErr = ""
+				a.view.StatusNotice = res.Message
+				a.view.Overlay = OverlayNone
+				a.mu.Unlock()
 			case "b":
-				if res, err := a.client.Restore.DisposeSession(ctx, "backup_and_reset"); err == nil {
-					a.mu.Lock()
-					a.view.StatusNotice = res.Message
-					a.view.Overlay = OverlayNone
-					a.mu.Unlock()
+				res, err := a.client.Restore.DisposeSession(ctx, "backup_and_clear")
+				if err != nil {
+					a.setError(err)
+					return
 				}
+				a.mu.Lock()
+				a.lastErr = ""
+				a.view.StatusNotice = res.Message
+				a.view.Overlay = OverlayNone
+				a.mu.Unlock()
 			}
 		}
 	}
@@ -493,6 +519,10 @@ func (a *App) executePromptAction(ctx context.Context, action, val string) {
 		}
 	case "verify_run":
 		_, _ = a.VerifySelectedRun(ctx, val, val != "")
+	case "resolve_gate":
+		if val != "" {
+			_ = a.ResolveSelectedGate(ctx, val)
+		}
 	}
 }
 
@@ -545,8 +575,17 @@ func (a *App) drawOverlay(w, h int) {
 		inner := drawBox(a.screen, box, "Command Palette (Esc to close)", true)
 		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+pQuery, tcell.StyleDefault.Bold(true))
 		cmds := a.filteredPaletteCommands(pQuery)
-		for i, c := range cmds {
-			y := inner.Y + 1 + i
+		maxRows := max(1, inner.H-1)
+		start := 0
+		if pIdx >= maxRows {
+			start = pIdx - maxRows + 1
+		}
+		if start > len(cmds) {
+			start = len(cmds)
+		}
+		for i := start; i < len(cmds) && i-start < maxRows; i++ {
+			c := cmds[i]
+			y := inner.Y + 1 + (i - start)
 			if y >= inner.Y+inner.H {
 				break
 			}
@@ -560,8 +599,12 @@ func (a *App) drawOverlay(w, h int) {
 		}
 	case OverlayPrompt:
 		inner := drawBox(a.screen, box, prTitle, true)
-		drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, "> "+prVal, tcell.StyleDefault.Bold(true))
-		drawClippedText(a.screen, inner.X, inner.Y+3, inner.W, "Enter: confirm · Esc: cancel", tcell.StyleDefault.Dim(true))
+		if inner.Y+1 < inner.Y+inner.H {
+			drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, "> "+prVal, tcell.StyleDefault.Bold(true))
+		}
+		if inner.Y+3 < inner.Y+inner.H {
+			drawClippedText(a.screen, inner.X, inner.Y+3, inner.W, "Enter: confirm · Esc: cancel", tcell.StyleDefault.Dim(true))
+		}
 	case OverlayDiagnostics:
 		inner := drawBox(a.screen, box, "Diagnostics Summary (Esc to close)", true)
 		if diag == nil {
@@ -582,7 +625,7 @@ func (a *App) drawOverlay(w, h int) {
 			drawClippedText(a.screen, inner.X, inner.Y+i, inner.W, ln, tcell.StyleDefault)
 		}
 	case OverlayRestore:
-		inner := drawBox(a.screen, box, "Session Restore Report (r:retry k:keep b:backup+reset Esc:close)", true)
+		inner := drawBox(a.screen, box, "Session Restore Report (r:retry k:keep b:backup+clear Esc:close)", true)
 		if rest == nil {
 			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No restore report available", tcell.StyleDefault)
 			return
@@ -602,5 +645,77 @@ func (a *App) drawOverlay(w, h int) {
 				y++
 			}
 		}
+	}
+}
+
+func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
+	if ev == nil {
+		return
+	}
+	if ev.Start() {
+		a.pasteBuf.Reset()
+		a.pasteActive = true
+		a.pastePrevCR = false
+		return
+	}
+	if !a.pasteActive {
+		return
+	}
+	text := a.pasteBuf.String()
+	a.pasteBuf.Reset()
+	a.pasteActive = false
+	a.pastePrevCR = false
+	if text == "" {
+		return
+	}
+	a.mu.RLock()
+	overlay := a.view.Overlay
+	termFocus := a.view.TermFocusMode
+	a.mu.RUnlock()
+
+	switch {
+	case overlay == OverlayPrompt:
+		a.mu.Lock()
+		a.view.PromptValue += strings.ReplaceAll(text, "\n", " ")
+		a.mu.Unlock()
+	case overlay == OverlayPalette:
+		a.mu.Lock()
+		a.view.PaletteQuery += strings.ReplaceAll(text, "\n", " ")
+		a.view.PaletteIdx = 0
+		a.mu.Unlock()
+	case overlay != OverlayNone:
+		// Ignore pastes while viewing read-only overlays.
+	case termFocus:
+		_ = a.SendTerminalPaste(ctx, text)
+	default:
+		a.mu.Lock()
+		a.view.DraftText += text
+		a.saveViewToFocusedPaneStateLocked()
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) appendPasteKey(ev *tcell.EventKey) {
+	if ev == nil {
+		return
+	}
+	switch ev.Key() {
+	case tcell.KeyEnter:
+		a.pasteBuf.WriteByte('\n')
+		a.pastePrevCR = true
+	case tcell.KeyCtrlJ:
+		if a.pastePrevCR {
+			a.pastePrevCR = false
+			return
+		}
+		a.pasteBuf.WriteByte('\n')
+	case tcell.KeyTab:
+		a.pasteBuf.WriteByte('\t')
+		a.pastePrevCR = false
+	case tcell.KeyRune:
+		a.pasteBuf.WriteString(ev.Str())
+		a.pastePrevCR = false
+	default:
+		a.pastePrevCR = false
 	}
 }

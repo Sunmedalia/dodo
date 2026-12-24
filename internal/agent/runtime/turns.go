@@ -58,9 +58,31 @@ func (s *Session) StartTurn(ctx context.Context, prompt string, opts harness.Pro
 	s.publish(RuntimeEvent{
 		TurnID: turnID,
 		Kind:   EventTurnStarted,
+		Text:   prompt,
 	})
 
 	go func() {
+		finished := false
+		defer func() {
+			if !finished {
+				r := recover()
+				errMsg := "panic in turn execution"
+				if r != nil {
+					errMsg = fmt.Sprintf("panic in turn execution: %v", r)
+				}
+				finish(TurnResult{
+					TurnID:     turnID,
+					SessionID:  s.SessionID(),
+					InstanceID: s.instanceID,
+					Status:     TurnFailed,
+					Error:      errMsg,
+					Err:        errors.New(errMsg),
+				})
+				if r != nil {
+					panic(r)
+				}
+			}
+		}()
 		stopReason, runErr := s.sess.PromptWithOptions(turnCtx, prompt, opts)
 		status := classifyTurnStatus(turnCtx, stopReason, runErr)
 		tot, _, _ := s.sess.Telemetry()
@@ -80,6 +102,7 @@ func (s *Session) StartTurn(ctx context.Context, prompt string, opts harness.Pro
 		if runErr != nil {
 			res.Error = runErr.Error()
 		}
+		finished = true
 		finish(res)
 	}()
 	return outCh, nil

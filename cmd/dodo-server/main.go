@@ -159,12 +159,17 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		return err
 	}
 
+	var extBackends map[string]core.AgentBackend
+	if strings.ToLower(strings.TrimSpace(f.agentBackend)) != "none" {
+		extBackends = externalbackend.DefaultBackends()
+	}
+
 	var hostPtr atomic.Pointer[core.DaemonHost]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:                  root,
 		Config:                cfg,
 		AgentBackend:          agentBackend,
-		ExternalAgentBackends: externalbackend.DefaultBackends(),
+		ExternalAgentBackends: extBackends,
 		Version:               version,
 		BuildID:               buildID,
 		DaemonID:              daemonID,

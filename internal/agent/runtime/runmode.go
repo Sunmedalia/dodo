@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,6 +26,7 @@ func cloneGoalState(g *harness.GoalState) *harness.GoalState {
 		return nil
 	}
 	cp := *g
+	cp.Criteria = slices.Clone(g.Criteria)
 	return &cp
 }
 
@@ -60,29 +62,79 @@ func (s *Session) LoopState() *harness.LoopState {
 	return cloneLoopState(s.loopState)
 }
 
-// StartGoal begins an autonomous /goal run asynchronously on this session.
-func (s *Session) StartGoal(ctx context.Context, cfg harness.GoalConfig, focusPaths []string) error {
+func (s *Session) beginGoalTurn(ctx context.Context, cfg *harness.GoalConfig, resume bool) (string, context.Context, context.CancelFunc, error) {
 	if s == nil || s.sess == nil {
-		return errors.New("session is closed")
+		return "", nil, nil, errors.New("session is closed")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", nil, nil, errors.New("session is closed")
+	}
+	if s.activeTurn {
+		s.mu.Unlock()
+		return "", nil, nil, errors.New("a turn is already active")
+	}
 	if s.loopState != nil && s.loopState.IsActive() {
 		s.mu.Unlock()
-		return errors.New("stop the active /loop run before starting /goal")
+		return "", nil, nil, errors.New("stop the active /loop run before starting /goal")
+	}
+	if !resume && s.goalState != nil && s.goalState.IsActive() {
+		s.mu.Unlock()
+		return "", nil, nil, errors.New("a /goal run is already active")
+	}
+	s.turnSeq++
+	turnID := fmt.Sprintf("%s:turn-%d", s.instanceID, s.turnSeq)
+	turnCtx, cancel := context.WithCancel(ctx)
+	now := time.Now().UTC()
+	s.activeTurn = true
+	s.activeTurnID = turnID
+	s.turnCancel = cancel
+	s.turnDone = make(chan struct{})
+	s.state = "running"
+	s.lastError = ""
+	s.activeTextBuf.Reset()
+	if resume && s.goalState != nil {
+		cp := cloneGoalState(s.goalState)
+		cp.Status = harness.GoalRunning
+		cp.UpdatedAt = now
+		s.goalState = cp
+	} else if cfg != nil {
+		s.goalState = &harness.GoalState{
+			Config:    *cfg,
+			Status:    harness.GoalRunning,
+			StartedAt: now,
+			UpdatedAt: now,
+		}
 	}
 	s.mu.Unlock()
+	return turnID, turnCtx, cancel, nil
+}
 
-	turnID, turnCtx, cancel, err := s.beginTurn(ctx)
+// StartGoal begins an autonomous /goal run asynchronously on this session.
+func (s *Session) StartGoal(ctx context.Context, cfg harness.GoalConfig, focusPaths []string) error {
+	turnID, turnCtx, cancel, err := s.beginGoalTurn(ctx, &cfg, false)
 	if err != nil {
 		return err
 	}
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnStarted})
 	go func() {
-		defer cancel()
+		finished := false
+		defer func() {
+			cancel()
+			if !finished {
+				r := recover()
+				s.endTurn(turnID, &TurnResult{Status: TurnFailed, Error: "panic in goal execution"})
+				if r != nil {
+					panic(r)
+				}
+			}
+		}()
 		gState, gErr := s.sess.RunGoal(turnCtx, cfg, focusPaths)
+		finished = true
 		s.finishGoalTurn(turnID, turnCtx, gState, gErr)
 	}()
 	return nil
@@ -90,64 +142,65 @@ func (s *Session) StartGoal(ctx context.Context, cfg harness.GoalConfig, focusPa
 
 // RunGoalSync runs an autonomous /goal loop synchronously with optional focusPaths.
 func (s *Session) RunGoalSync(ctx context.Context, cfg harness.GoalConfig, focusPaths []string) (harness.GoalState, error) {
-	if s == nil || s.sess == nil {
-		return harness.GoalState{}, errors.New("session is closed")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	s.mu.Lock()
-	if s.loopState != nil && s.loopState.IsActive() {
-		s.mu.Unlock()
-		return harness.GoalState{}, errors.New("stop the active /loop run before starting /goal")
-	}
-	s.mu.Unlock()
-	turnID, turnCtx, cancel, err := s.beginTurn(ctx)
+	turnID, turnCtx, cancel, err := s.beginGoalTurn(ctx, &cfg, false)
 	if err != nil {
 		return harness.GoalState{}, err
 	}
-	defer cancel()
+	finished := false
+	defer func() {
+		cancel()
+		if !finished {
+			s.endTurn(turnID, &TurnResult{Status: TurnFailed, Error: "panic in goal execution"})
+		}
+	}()
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnStarted})
 	gState, gErr := s.sess.RunGoal(turnCtx, cfg, focusPaths)
+	finished = true
 	s.finishGoalTurn(turnID, turnCtx, gState, gErr)
 	return gState, gErr
 }
 
 // ResumeGoalSync resumes a paused or blocked /goal run synchronously.
 func (s *Session) ResumeGoalSync(ctx context.Context, extraIters int) (harness.GoalState, error) {
-	if s == nil || s.sess == nil {
-		return harness.GoalState{}, errors.New("session is closed")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	turnID, turnCtx, cancel, err := s.beginTurn(ctx)
+	turnID, turnCtx, cancel, err := s.beginGoalTurn(ctx, nil, true)
 	if err != nil {
 		return harness.GoalState{}, err
 	}
-	defer cancel()
+	finished := false
+	defer func() {
+		cancel()
+		if !finished {
+			s.endTurn(turnID, &TurnResult{Status: TurnFailed, Error: "panic in goal resume"})
+		}
+	}()
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnStarted})
 	gState, gErr := s.sess.ResumeGoal(turnCtx, extraIters)
+	finished = true
 	s.finishGoalTurn(turnID, turnCtx, gState, gErr)
 	return gState, gErr
 }
 
 // ResumeGoal resumes a paused or blocked /goal run asynchronously.
 func (s *Session) ResumeGoal(ctx context.Context, extraIters int) error {
-	if s == nil || s.sess == nil {
-		return errors.New("session is closed")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	turnID, turnCtx, cancel, err := s.beginTurn(ctx)
+	turnID, turnCtx, cancel, err := s.beginGoalTurn(ctx, nil, true)
 	if err != nil {
 		return err
 	}
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnStarted})
 	go func() {
-		defer cancel()
+		finished := false
+		defer func() {
+			cancel()
+			if !finished {
+				r := recover()
+				s.endTurn(turnID, &TurnResult{Status: TurnFailed, Error: "panic in goal resume"})
+				if r != nil {
+					panic(r)
+				}
+			}
+		}()
 		gState, gErr := s.sess.ResumeGoal(turnCtx, extraIters)
+		finished = true
 		s.finishGoalTurn(turnID, turnCtx, gState, gErr)
 	}()
 	return nil
@@ -343,13 +396,22 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 		s.publish(RuntimeEvent{Kind: EventLoopUpdated, LoopState: cloneLoopState(&state)})
 	}
 
-	finish := func(status harness.LoopStatus, outcome string) {
+	emitNotice := func(msg string) {
+		if strings.TrimSpace(msg) == "" {
+			return
+		}
+		ev := harness.Event{Kind: harness.EventSystemNotice, Text: msg}
+		s.publish(RuntimeEvent{Kind: EventHarness, HarnessEvent: &ev})
+	}
+
+	finish := func(status harness.LoopStatus, outcome, notice string) {
 		state.Status = status
 		if outcome != "" {
 			state.LastOutcome = outcome
 		}
 		state.NextRunAt = time.Time{}
 		publish()
+		emitNotice(notice)
 	}
 
 	drainSignals := func(ch chan struct{}) {
@@ -366,18 +428,30 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 	baselineCaptured := false
 	paused := false
 
-	for {
-		if paused {
-			drainSignals(lc.resume)
-			drainSignals(lc.now)
+	enterPaused := func(outcome, lastErr, notice string) {
+		drainSignals(lc.resume)
+		drainSignals(lc.now)
+		paused = true
+		state.Status = harness.LoopPaused
+		if outcome != "" {
+			state.LastOutcome = outcome
 		}
+		if lastErr != "" {
+			state.LastError = lastErr
+		}
+		state.NextRunAt = time.Time{}
+		publish()
+		emitNotice(notice)
+	}
+
+	for {
 		for paused {
 			select {
 			case <-lc.ctx.Done():
-				finish(harness.LoopCancelled, "cancelled")
+				finish(harness.LoopCancelled, "cancelled", "")
 				return
 			case <-deadline:
-				finish(harness.LoopCompleted, "timeout")
+				finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
 				return
 			case <-lc.resume:
 				paused = false
@@ -389,30 +463,25 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 		}
 
 		if !s.waitTurnIdle(lc.ctx) {
-			finish(harness.LoopCancelled, "cancelled")
+			finish(harness.LoopCancelled, "cancelled", "")
 			return
 		}
 		select {
 		case <-lc.ctx.Done():
-			finish(harness.LoopCancelled, "cancelled")
+			finish(harness.LoopCancelled, "cancelled", "")
 			return
 		case <-deadline:
-			finish(harness.LoopCompleted, "timeout")
+			finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
 			return
 		case <-lc.pause:
-			paused = true
-			state.Status = harness.LoopPaused
-			state.NextRunAt = time.Time{}
-			publish()
+			enterPaused("", "", "Loop paused.")
 			continue
 		default:
 		}
 
 		if state.Config.MaxCostUSD > 0 && float64(state.TotalCostNano)/1e9 >= state.Config.MaxCostUSD {
-			paused = true
-			state.Status = harness.LoopPaused
-			state.LastError = fmt.Sprintf("loop cost budget reached ($%.2f)", state.Config.MaxCostUSD)
-			publish()
+			msg := fmt.Sprintf("loop cost budget reached ($%.2f)", state.Config.MaxCostUSD)
+			enterPaused("", msg, "Loop paused: "+msg)
 			continue
 		}
 
@@ -438,7 +507,7 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 			state.Status = harness.LoopWaiting
 			publish()
 			if !s.waitTurnIdle(lc.ctx) {
-				finish(harness.LoopCancelled, "cancelled")
+				finish(harness.LoopCancelled, "cancelled", "")
 				return
 			}
 			continue
@@ -448,28 +517,22 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 			state.TotalCostNano += deltaCost
 		}
 		if lc.ctx.Err() != nil {
-			finish(harness.LoopCancelled, "cancelled")
+			finish(harness.LoopCancelled, "cancelled", "")
 			return
 		}
+		if res.Status == TurnCancelled || errors.Is(sendErr, context.Canceled) {
+			enterPaused("cancelled", "", "Loop paused: iteration cancelled.")
+			continue
+		}
 		if sendErr != nil {
-			if errors.Is(sendErr, context.Canceled) {
-				paused = true
-				state.Status = harness.LoopPaused
-				state.LastOutcome = "cancelled"
-				publish()
-				continue
-			}
 			state.ConsecutiveErrors++
 			state.LastOutcome = "error"
 			state.LastError = sendErr.Error()
 			if state.ConsecutiveErrors >= 3 {
-				paused = true
-				state.Status = harness.LoopPaused
-			}
-			publish()
-			if paused {
+				enterPaused("error", sendErr.Error(), fmt.Sprintf("Loop paused after %d consecutive errors: %s", state.ConsecutiveErrors, sendErr.Error()))
 				continue
 			}
+			publish()
 		} else {
 			state.ConsecutiveErrors = 0
 			state.LastError = ""
@@ -480,28 +543,25 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 			}
 			state.LastSummary = truncateTailUTF8(replyText, 600)
 			if state.Config.UntilMatch != "" && harness.EvaluateLoopUntilMatch(state.Config.UntilMatch, replyText) {
-				finish(harness.LoopCompleted, "until_met")
+				finish(harness.LoopCompleted, "until_met", fmt.Sprintf("Loop completed after %d iteration(s) (match condition met).", state.Iteration))
 				return
 			}
 			if state.Config.UntilCmd != "" {
 				met, out, denied := s.sess.EvaluateLoopUntilCmd(lc.ctx, state.Config.UntilCmd)
 				state.LastUntilOut = truncateHeadUTF8(out, 1200)
 				if denied {
-					paused = true
-					state.Status = harness.LoopPaused
-					state.LastError = "until command denied by permission policy"
-					publish()
+					enterPaused("", "until command denied by permission policy", "Loop paused: --until command denied by permission policy.")
 					continue
 				}
 				if met {
-					finish(harness.LoopCompleted, "until_met")
+					finish(harness.LoopCompleted, "until_met", fmt.Sprintf("Loop completed after %d iteration(s) (--until command succeeded).", state.Iteration))
 					return
 				}
 			}
 		}
 
 		if state.Config.MaxIterations > 0 && state.Iteration >= state.Config.MaxIterations {
-			finish(harness.LoopCompleted, state.LastOutcome)
+			finish(harness.LoopCompleted, state.LastOutcome, fmt.Sprintf("Loop completed (%d/%d iterations).", state.Iteration, state.Config.MaxIterations))
 			return
 		}
 
@@ -532,17 +592,14 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 				default:
 				}
 			}
-			paused = true
-			state.Status = harness.LoopPaused
-			state.NextRunAt = time.Time{}
-			publish()
+			enterPaused("", "", "Loop paused.")
 		case <-deadline:
 			timer.Stop()
-			finish(harness.LoopCompleted, "timeout")
+			finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
 			return
 		case <-lc.ctx.Done():
 			timer.Stop()
-			finish(harness.LoopCancelled, "cancelled")
+			finish(harness.LoopCancelled, "cancelled", "")
 			return
 		}
 	}

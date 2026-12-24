@@ -91,6 +91,7 @@ type InboxService struct {
 	ownedPanes map[string]bool
 
 	deliveryMu sync.RWMutex
+	persistMu  sync.Mutex
 	deliveries map[uint64]InboxDeliveryRecord
 	retrying   map[uint64]bool
 }
@@ -324,7 +325,7 @@ func (s *InboxService) commitRead(change inbox.ReadChange, emitAck bool) (int, e
 		*out = append(*out, changed...)
 	}
 	if n > 0 && emitAck && !change.Unread {
-		s.recordDeliveryAcked(changed)
+		s.recordDeliveryAcked(change.Reader, change.Aliases, changed)
 		s.publishAckEvents(change.Reader, changed)
 	}
 	return n, nil

@@ -180,6 +180,16 @@ func (b *PermissionBroker) LookupResolved(permID string) (PermissionResolution, 
 	return res, ok
 }
 
+// SetTimeout updates the interactive permission wait timeout safely for live hot-reloads.
+func (b *PermissionBroker) SetTimeout(d time.Duration) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.timeout = d
+	b.mu.Unlock()
+}
+
 // ResetApprovals clears all in-memory "allow_always" grants for this instance.
 func (b *PermissionBroker) ResetApprovals() {
 	b.mu.Lock()
@@ -298,6 +308,7 @@ func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissio
 	}
 	b.pending = append(b.pending, p)
 	onReq := b.onRequest
+	timeout := b.timeout
 	b.mu.Unlock()
 
 	if onReq != nil {
@@ -308,8 +319,8 @@ func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissio
 
 	waitCtx := ctx
 	var cancelTimeout context.CancelFunc
-	if b.timeout > 0 {
-		waitCtx, cancelTimeout = context.WithTimeout(ctx, b.timeout)
+	if timeout > 0 {
+		waitCtx, cancelTimeout = context.WithTimeout(ctx, timeout)
 		defer cancelTimeout()
 	}
 

@@ -84,10 +84,12 @@ func (a *App) openDiagnosticsModal() {
 	if lastExit == nil {
 		lastExit = a.lastSessionExitErr.Load()
 	}
-	d := dp.Summary(context.Background(), core.DiagnosticsOptions{
+	diagCtx, diagCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	d := dp.Summary(diagCtx, core.DiagnosticsOptions{
 		Version:     a.version,
 		LastExitErr: lastExit,
 	})
+	diagCancel()
 	lines := formatDiagnosticsLines(d)
 
 	items := []ModalItem{

@@ -46,8 +46,9 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 	}
 
 	// Simulate an async restore item arriving during RestoreStartup before merge.
-	svc.beginAsyncRestoreRun()
-	svc.recordAsyncRestoreItem(RestoreReportItem{
+	staleGen := svc.beginAsyncRestoreRun()
+	gen := svc.beginAsyncRestoreRun()
+	svc.recordAsyncRestoreItem(gen, RestoreReportItem{
 		Category:  "session",
 		ID:        "sess-async",
 		Label:     "sess-async",
@@ -55,6 +56,13 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 		Detail:    "transient",
 		Retryable: true,
 		SessionID: "sess-async",
+	})
+	// Stale generation item from an older restore run must be ignored.
+	svc.recordAsyncRestoreItem(staleGen, RestoreReportItem{
+		Category: "session",
+		ID:       "sess-stale",
+		Label:    "sess-stale",
+		Status:   "failed",
 	})
 	merged := svc.mergeSyncRestoreReport(&wb.restoreRes.Report)
 	if merged.Succeeded != 1 || merged.Failed != 2 || len(merged.Items) != 3 {

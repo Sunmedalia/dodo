@@ -68,8 +68,11 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 		if id == "gemini" && !strings.Contains(joined, "-i fix bug") {
 			t.Fatalf("gemini expected -i prompt flag, got %v", spec.Args)
 		}
-		if id == "codex" && !strings.Contains(joined, "model_reasoning_effort=high") {
-			t.Fatalf("codex expected reasoning effort override, got %v", spec.Args)
+		if id == "codex" && !strings.Contains(joined, `model_reasoning_effort="high"`) {
+			t.Fatalf("codex expected TOML-quoted reasoning effort override, got %v", spec.Args)
+		}
+		if id == "pi" && !strings.Contains(joined, "--thinking high") {
+			t.Fatalf("pi expected --thinking flag, got %v", spec.Args)
 		}
 		if id == "claude" && !strings.Contains(joined, "--effort high") {
 			t.Fatalf("claude expected --effort flag, got %v", spec.Args)
@@ -110,10 +113,10 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 
 func TestWorkspaceManagerCapabilitiesRPCWithExternalCLIAdapter(t *testing.T) {
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:                 t.TempDir(),
-		Config:               config.Default(),
+		Root:                  t.TempDir(),
+		Config:                config.Default(),
 		ExternalAgentBackends: externalbackend.DefaultBackends(),
-		SkipTermPTY:          true,
+		SkipTermPTY:           true,
 	})
 	defer mgr.Close()
 

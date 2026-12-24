@@ -102,6 +102,66 @@ func TestInboxDeliverySidecarPersistenceRPCAndWorkerCompletion(t *testing.T) {
 	}
 }
 
+func TestInboxNonRecipientAckAndFailedCompletionPreserveScheduleFailed(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	st, err := inbox.Open(filepath.Join(dir, "inbox.jsonl"), inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatalf("open inbox: %v", err)
+	}
+	orch := &stubInboxOrch{
+		runID:     "run_99",
+		target:    "pn_w99",
+		notifyErr: errors.New("scheduler unavailable"),
+	}
+	loc := &stubInboxLocator{
+		panes: map[string]InboxPaneInfo{
+			"pn_w99": {WorkspaceID: 1, WorkspaceName: "main", PaneID: 2, PaneUID: "pn_w99", PaneRef: "1.2"},
+		},
+	}
+	svc := NewInboxService(InboxServiceOptions{
+		Store:         st,
+		Locator:       loc,
+		Orchestration: orch,
+	})
+
+	sendResp, err := svc.HandleRPC(daemon.MuxInboxRequest{
+		Action: "send",
+		From:   "coord",
+		To:     "worker:wk_99",
+		Kind:   "dispatch",
+		Title:  "retryable job",
+		Body:   "payload",
+	})
+	if err != nil || sendResp.Message == nil {
+		t.Fatalf("send: %+v err=%v", sendResp, err)
+	}
+	msgID := sendResp.Message.DisplayID()
+
+	// 1. Human inspecting/acking the worker message in TUI must NOT clobber DeliveryScheduleFailed.
+	if _, err := svc.HandleRPC(daemon.MuxInboxRequest{
+		Action:     "ack",
+		MessageRef: msgID,
+		Reader:     "human",
+	}); err != nil {
+		t.Fatalf("human ack: %v", err)
+	}
+	rec, ok := svc.DeliveryStatus(msgID)
+	if !ok || rec.State != DeliveryScheduleFailed {
+		t.Fatalf("expected human ack to preserve schedule_failed, got %+v (ok=%v)", rec, ok)
+	}
+
+	// 2. MarkRunTargetDeliveriesCompleted must NOT overwrite an unresolved DeliveryScheduleFailed record.
+	if n := svc.MarkRunTargetDeliveriesCompleted("run_99", "pn_w99"); n != 0 {
+		t.Fatalf("expected 0 schedule_failed records marked completed, got %d", n)
+	}
+	rec, ok = svc.DeliveryStatus(msgID)
+	if !ok || rec.State != DeliveryScheduleFailed {
+		t.Fatalf("expected schedule_failed preserved after MarkRunTargetDeliveriesCompleted, got %+v", rec)
+	}
+}
+
 type stubInboxOrch struct {
 	runID     string
 	target    string
@@ -129,9 +189,9 @@ func (s *stubInboxLocator) ResolvePane(target string) (InboxPaneInfo, error) {
 	return InboxPaneInfo{}, errors.New("not found")
 }
 
-func (s *stubInboxLocator) ActiveTarget() (int, string, int)       { return 1, "main", 1 }
-func (s *stubInboxLocator) WorkspaceTitle(int) string              { return "main" }
-func (s *stubInboxLocator) PaneRefByID(int) string                 { return "1.1" }
-func (s *stubInboxLocator) PaneAliases(int, int) (string, []string) { return "main", nil }
-func (s *stubInboxLocator) LivePaneAddrs() map[string]bool         { return map[string]bool{"pn_w42": true} }
+func (s *stubInboxLocator) ActiveTarget() (int, string, int)          { return 1, "main", 1 }
+func (s *stubInboxLocator) WorkspaceTitle(int) string                 { return "main" }
+func (s *stubInboxLocator) PaneRefByID(int) string                    { return "1.1" }
+func (s *stubInboxLocator) PaneAliases(int, int) (string, []string)   { return "main", nil }
+func (s *stubInboxLocator) LivePaneAddrs() map[string]bool            { return map[string]bool{"pn_w42": true} }
 func (s *stubInboxLocator) MatchingAgentPanes(string) []InboxPaneInfo { return nil }

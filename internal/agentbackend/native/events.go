@@ -11,6 +11,24 @@ import (
 
 func translateRuntimeEvent(rev agentrt.RuntimeEvent) []core.AgentBackendEvent {
 	switch rev.Kind {
+	case agentrt.EventTurnStarted:
+		return []core.AgentBackendEvent{{
+			Kind:   "runtime_turn_start",
+			TurnID: rev.TurnID,
+			Text:   rev.Text,
+		}}
+	case agentrt.EventTurnFinished:
+		if rev.TurnResult != nil {
+			tr := rev.TurnResult
+			return []core.AgentBackendEvent{{
+				Kind:       "runtime_turn_done",
+				TurnID:     rev.TurnID,
+				Status:     string(tr.Status),
+				StopReason: tr.StopReason,
+				Text:       tr.Error,
+				IsError:    tr.Status == agentrt.TurnFailed,
+			}}
+		}
 	case agentrt.EventGoalUpdated:
 		if rev.GoalState != nil {
 			return []core.AgentBackendEvent{{Kind: "goal_update", Goal: rev.GoalState}}
@@ -139,8 +157,8 @@ func translateHarnessEvent(ev harness.Event) (core.AgentBackendEvent, bool) {
 		out.Kind = "tool_done"
 	case harness.EventUsageUpdate:
 		out.Kind = "usage"
-		out.AbsoluteUsage = true
 		if ev.TotalUsage != nil {
+			out.AbsoluteUsage = true
 			out.InputTokens = ev.TotalUsage.TotalPromptTokens()
 			out.OutputTokens = ev.TotalUsage.OutputTokens
 			out.CacheReadTokens = ev.TotalUsage.CacheReadTokens

@@ -321,10 +321,11 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		if m := strings.TrimSpace(cr.sess.Mode()); m != "" {
 			a.mode = m
 		}
-		a.goalState = nil
+		if _, hasGL := cr.sess.(GoalLoopSession); !hasGL {
+			a.goalState = nil
+		}
 		a.loopState = nil
 		a.mcpStatuses = nil
-		a.cancelAllPermissionsLocked()
 		if pb, ok := cr.sess.(PermissionBrokerSession); ok {
 			if sid := pb.InstanceID(); sid != "" {
 				a.instanceID = sid
@@ -606,10 +607,11 @@ func (a *AgentController) Close() {
 	}
 	a.signalTurnDoneLocked()
 	r := a.runner
+	pb, localPerms := a.takePermissionsForCancelLocked(r)
 	a.runner = nil
 	a.mcpStatuses = nil
-	a.cancelAllPermissionsLocked()
 	a.mu.Unlock()
+	cancelPermissionsUnlocked(pb, localPerms)
 	if r != nil {
 		r.Close()
 	}

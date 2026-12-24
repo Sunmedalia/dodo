@@ -242,6 +242,9 @@ func (a *App) ResolveTopPermission(ctx context.Context, decision string) (apppor
 }
 
 func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
+	if r.H <= 0 || r.W <= 0 {
+		return
+	}
 	a.mu.RLock()
 	ag := a.agent
 	if paneUID != "" && a.agents != nil {
@@ -254,9 +257,12 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 	if st != nil && paneUID != a.view.FocusedPaneUID {
 		scroll = st.ScrollOffset
 	}
-	expanded := map[string]bool(nil)
-	if st != nil {
-		expanded = st.ExpandedItems
+	var expanded map[string]bool
+	if st != nil && len(st.ExpandedItems) > 0 {
+		expanded = make(map[string]bool, len(st.ExpandedItems))
+		for k, v := range st.ExpandedItems {
+			expanded[k] = v
+		}
 	}
 	a.mu.RUnlock()
 
@@ -379,8 +385,12 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 
 func oneLinePreview(s string, maxChars int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if maxChars > 4 && len(s) > maxChars {
-		return s[:maxChars-1] + "…"
+	if maxChars <= 4 {
+		return s
+	}
+	rs := []rune(s)
+	if len(rs) > maxChars {
+		return string(rs[:maxChars-1]) + "…"
 	}
 	return s
 }

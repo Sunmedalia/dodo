@@ -50,14 +50,33 @@ func (s *Session) ConnectMCPServersAsync() {
 	}()
 }
 
+// AllocateMCPRevision synchronously reserves a monotonic MCP reconciliation
+// revision before launching asynchronous reconciliation so older goroutines
+// cannot overwrite newer trust or config changes.
+func (s *Session) AllocateMCPRevision() uint64 {
+	if s == nil || s.sess == nil {
+		return 0
+	}
+	return s.sess.AllocateMCPRevision()
+}
+
+// ReconcileMCPServersWithRevision reconciles MCP server connections using a
+// pre-allocated revision and reports whether the revision was still current.
+func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint64, na config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, trusted bool) ([]string, bool, error) {
+	if s == nil || s.sess == nil {
+		return nil, false, errors.New("session is closed")
+	}
+	if rev == 0 {
+		rev = s.sess.AllocateMCPRevision()
+	}
+	notes, applied := s.sess.ReconcileMCPServersWithTrustRevision(ctx, rev, na, mcpSecrets, trusted)
+	return notes, applied, nil
+}
+
 // ReconcileMCPServers reconciles MCP server connections after config or trust changes.
 func (s *Session) ReconcileMCPServers(ctx context.Context, na config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, trusted bool) ([]string, error) {
-	if s == nil || s.sess == nil {
-		return nil, errors.New("session is closed")
-	}
-	rev := s.sess.AllocateMCPRevision()
-	notes, _ := s.sess.ReconcileMCPServersWithTrustRevision(ctx, rev, na, mcpSecrets, trusted)
-	return notes, nil
+	notes, _, err := s.ReconcileMCPServersWithRevision(ctx, 0, na, mcpSecrets, trusted)
+	return notes, err
 }
 
 // ReconnectMCPServer reconnects one managed MCP server by ID.

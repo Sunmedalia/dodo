@@ -72,6 +72,12 @@ type sessionResumedNotifier interface {
 	NotifySessionResumed()
 }
 
+// sessionPausedNotifier is the symmetric hook so pause transitions in
+// SessionService immediately pause DaemonHost and SessionAutoSaver.
+type sessionPausedNotifier interface {
+	NotifySessionPaused()
+}
+
 // SessionServiceOptions configures a standalone or manager-backed SessionService.
 type SessionServiceOptions struct {
 	Workbench SessionWorkbench
@@ -98,6 +104,7 @@ type SessionService struct {
 	lastDisposals []string
 	lastErrKind   string
 	pauseAutoSave bool
+	restoreGen    uint64
 }
 
 // NewSessionService constructs a SessionService wired with narrow ports.
@@ -144,6 +151,15 @@ func (w managerSessionWorkbench) RetryFailedRestoreItems(ctx context.Context, re
 func (w managerSessionWorkbench) NotifySessionResumed() {
 	w.m.cbMu.RLock()
 	fn := w.m.onSessionRestored
+	w.m.cbMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (w managerSessionWorkbench) NotifySessionPaused() {
+	w.m.cbMu.RLock()
+	fn := w.m.onSessionPaused
 	w.m.cbMu.RUnlock()
 	if fn != nil {
 		fn()
@@ -379,22 +395,40 @@ func (s *SessionService) setLastRestoreState(r *RestoreReport, disposals []strin
 	s.lastDisposals = append([]string(nil), disposals...)
 	s.pauseAutoSave = pauseAutoSave
 	s.lastErrKind = errKind
+	s.restoreGen++
 	s.mu.Unlock()
+	if pauseAutoSave {
+		if n, ok := s.wb.(sessionPausedNotifier); ok {
+			n.NotifySessionPaused()
+		}
+	}
+}
+
+func (s *SessionService) currentRestoreGen() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.restoreGen
 }
 
 // beginAsyncRestoreRun resets restore state before spawning async file/agent
 // restore tasks so concurrent recordAsyncRestoreItem calls accumulate cleanly
 // without being clobbered when RestoreWithOptions returns.
-func (s *SessionService) beginAsyncRestoreRun() {
+func (s *SessionService) beginAsyncRestoreRun() uint64 {
 	if s == nil {
-		return
+		return 0
 	}
 	s.mu.Lock()
+	s.restoreGen++
+	gen := s.restoreGen
 	s.lastRestore = &RestoreReport{}
 	s.lastDisposals = nil
 	s.pauseAutoSave = false
 	s.lastErrKind = ""
 	s.mu.Unlock()
+	return gen
 }
 
 // mergeSyncRestoreReport merges synchronous restore items into s.lastRestore
@@ -441,11 +475,15 @@ func (s *SessionService) mergeSyncRestoreReport(syncReport *RestoreReport) Resto
 	return merged
 }
 
-func (s *SessionService) recordAsyncRestoreItem(item RestoreReportItem) {
+func (s *SessionService) recordAsyncRestoreItem(gen uint64, item RestoreReportItem) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	if gen != 0 && s.restoreGen != gen {
+		s.mu.Unlock()
+		return
+	}
 	if s.lastRestore == nil {
 		s.lastRestore = &RestoreReport{}
 	}
@@ -483,13 +521,18 @@ func (s *SessionService) Dispose(action string) (backupPath string, pauseAutoSav
 	case "keep":
 		s.mu.Lock()
 		s.pauseAutoSave = true
+		s.restoreGen++
 		s.mu.Unlock()
+		if n, ok := s.wb.(sessionPausedNotifier); ok {
+			n.NotifySessionPaused()
+		}
 		return "", true, nil
 	case "resume_autosave", "resume-autosave":
 		s.mu.Lock()
 		s.pauseAutoSave = false
 		s.lastDisposals = nil
 		s.lastErrKind = ""
+		s.restoreGen++
 		s.mu.Unlock()
 		if n, ok := s.wb.(sessionResumedNotifier); ok {
 			n.NotifySessionResumed()
@@ -506,13 +549,17 @@ func (s *SessionService) Dispose(action string) (backupPath string, pauseAutoSav
 				s.saveMu.Unlock()
 				return "", true, fmt.Errorf("backup snapshot before clear: %w", bErr)
 			}
-			_ = s.Repo().Remove(snapPath)
+			if rmErr := s.Repo().Remove(snapPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				s.saveMu.Unlock()
+				return bp, true, fmt.Errorf("remove snapshot after backup: %w", rmErr)
+			}
 		}
 		s.saveMu.Unlock()
 		s.mu.Lock()
 		s.pauseAutoSave = false
 		s.lastDisposals = nil
 		s.lastErrKind = ""
+		s.restoreGen++
 		s.mu.Unlock()
 		if n, ok := s.wb.(sessionResumedNotifier); ok {
 			n.NotifySessionResumed()

@@ -196,6 +196,8 @@ func (c *localAppClient) StartWorker(ctx context.Context, req appport.StartWorke
 		Op:       "worker.start",
 		Run:      req.RunID,
 		ID:       req.TaskID,
+		Title:    req.Title,
+		Spec:     req.Spec,
 		Agent:    req.Agent,
 		Worktree: req.Worktree,
 	})
@@ -211,6 +213,7 @@ func (c *localAppClient) RunEvents(ctx context.Context, runID string, since int6
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{
 		Op:    "run.events",
+		ID:    runID,
 		Run:   runID,
 		Since: since,
 	})
@@ -234,7 +237,7 @@ func (c *localAppClient) IntegrateRun(ctx context.Context, runID string) (apppor
 	if err := c.requireManager(); err != nil {
 		return appport.RunActionResult{}, err
 	}
-	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.integrate", Run: runID})
+	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.integrate", ID: runID, Run: runID})
 	res := convertOrchActionResult(resp)
 	if err != nil {
 		return res, mapOrchLocalErr(err)
@@ -248,6 +251,7 @@ func (c *localAppClient) VerifyRun(ctx context.Context, req appport.VerifyRunReq
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{
 		Op:                "run.verify",
+		ID:                req.RunID,
 		Run:               req.RunID,
 		TestCommand:       req.TestCommand,
 		Confirmed:         req.Confirmed,

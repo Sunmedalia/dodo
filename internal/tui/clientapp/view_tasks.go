@@ -143,8 +143,21 @@ func (a *App) ResolveSelectedGate(ctx context.Context, choice string) error {
 	if openGate == nil {
 		return appport.NewError(appport.CodeNotFound, "no open gate on selected task")
 	}
-	if choice == "" && len(openGate.Options) > 0 {
-		choice = openGate.Options[0]
+	choice = strings.TrimSpace(choice)
+	if len(openGate.Options) > 0 {
+		if choice == "" {
+			choice = "1"
+		} else {
+			for i, opt := range openGate.Options {
+				if strings.EqualFold(strings.TrimSpace(opt), choice) {
+					choice = fmt.Sprintf("%d", i+1)
+					break
+				}
+			}
+		}
+	} else if choice == "" {
+		a.openPrompt("resolve_gate", "Resolve Gate: "+openGate.Question, "")
+		return nil
 	}
 	if err := a.client.Tasks.ResolveGate(ctx, openGate.ID, choice); err != nil {
 		a.setError(err)

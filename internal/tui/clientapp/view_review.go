@@ -58,44 +58,114 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 	if hIdx < 0 || hIdx >= len(f.Hunks) {
 		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeNotFound, "no review hunk selected")
 	}
-	offset := len(existing.Above)
-	if direction == "down" {
-		offset = len(existing.Below)
-	}
+	h := f.Hunks[hIdx]
 	if lines <= 0 {
 		lines = 15
 	}
-	res, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
-		WorkspaceID: wsID,
-		Path:        f.Path,
-		HunkIndex:   hIdx,
-		Direction:   direction,
-		Lines:       lines,
-		Offset:      offset,
-	})
-	if err != nil {
-		a.setError(err)
-		return res, err
+	var merged appport.ReviewHunkContext
+	merged.WorkspaceID = wsID
+	merged.Path = f.Path
+	merged.HunkIndex = hIdx
+	merged.Direction = direction
+
+	gotUp, gotDown := false, false
+	if direction == "both" {
+		remUp := h.ContextAbove
+		if existing.HasAbove {
+			remUp = existing.RemainingAbove
+		}
+		remDown := h.ContextBelow
+		if existing.HasBelow {
+			remDown = existing.RemainingBelow
+		}
+		if remUp > 0 {
+			upRes, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+				WorkspaceID: wsID,
+				Path:        f.Path,
+				HunkIndex:   hIdx,
+				Direction:   "up",
+				Lines:       lines,
+				Offset:      len(existing.Above),
+			})
+			if err != nil {
+				a.setError(err)
+				return upRes, err
+			}
+			merged.Above = upRes.Above
+			merged.RemainingAbove = upRes.RemainingAbove
+			gotUp = true
+		} else {
+			merged.RemainingAbove = 0
+		}
+		if remDown > 0 {
+			downRes, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+				WorkspaceID: wsID,
+				Path:        f.Path,
+				HunkIndex:   hIdx,
+				Direction:   "down",
+				Lines:       lines,
+				Offset:      len(existing.Below),
+			})
+			if err != nil {
+				a.setError(err)
+				return downRes, err
+			}
+			merged.Below = downRes.Below
+			merged.RemainingBelow = downRes.RemainingBelow
+			gotDown = true
+		} else {
+			merged.RemainingBelow = 0
+		}
+	} else {
+		offset := len(existing.Above)
+		if direction == "down" {
+			offset = len(existing.Below)
+		}
+		res, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+			WorkspaceID: wsID,
+			Path:        f.Path,
+			HunkIndex:   hIdx,
+			Direction:   direction,
+			Lines:       lines,
+			Offset:      offset,
+		})
+		if err != nil {
+			a.setError(err)
+			return res, err
+		}
+		merged = res
+		gotUp = direction != "down"
+		gotDown = direction == "down"
 	}
+
 	key := reviewExpandKey(f.Path, f.Revision, hIdx)
 	a.mu.Lock()
 	if a.expandedHunks == nil {
 		a.expandedHunks = make(map[string]expandedHunkContext)
 	}
 	cur := a.expandedHunks[key]
-	if len(res.Above) > 0 {
-		cur.Above = append(append([]appport.ReviewDiffLine(nil), res.Above...), cur.Above...)
+	if len(merged.Above) > 0 {
+		cur.Above = append(append([]appport.ReviewDiffLine(nil), merged.Above...), cur.Above...)
 	}
-	if len(res.Below) > 0 {
-		cur.Below = append(cur.Below, res.Below...)
+	if len(merged.Below) > 0 {
+		nextBelow := make([]appport.ReviewDiffLine, 0, len(cur.Below)+len(merged.Below))
+		nextBelow = append(nextBelow, cur.Below...)
+		nextBelow = append(nextBelow, merged.Below...)
+		cur.Below = nextBelow
 	}
-	cur.RemainingAbove = res.RemainingAbove
-	cur.RemainingBelow = res.RemainingBelow
+	if gotUp {
+		cur.RemainingAbove = merged.RemainingAbove
+		cur.HasAbove = true
+	}
+	if gotDown {
+		cur.RemainingBelow = merged.RemainingBelow
+		cur.HasBelow = true
+	}
 	a.expandedHunks[key] = cur
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(res.Above), len(res.Below))
+	a.view.StatusNotice = fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(merged.Above), len(merged.Below))
 	a.mu.Unlock()
-	return res, nil
+	return merged, nil
 }
 
 // DecideSelectedHunk applies a hunk-level or undo/file decision ("accept_hunk" |
@@ -125,9 +195,12 @@ func (a *App) DecideSelectedHunk(ctx context.Context, action string) (appport.Re
 	})
 	if err != nil {
 		if appport.IsCode(err, appport.CodeStalePrecondition) {
+			_ = a.RefreshFocused(ctx)
 			a.mu.Lock()
-			a.view.StatusNotice = "File changed on disk — refreshing review"
+			a.lastErr = ""
+			a.view.StatusNotice = "File changed on disk — refreshed review"
 			a.mu.Unlock()
+			return res, err
 		}
 		a.setError(err)
 		return res, err
@@ -163,6 +236,14 @@ func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.
 		ExpectedHash:     f.ContentHash,
 	})
 	if err != nil {
+		if appport.IsCode(err, appport.CodeStalePrecondition) {
+			_ = a.RefreshFocused(ctx)
+			a.mu.Lock()
+			a.lastErr = ""
+			a.view.StatusNotice = "File changed on disk — refreshed review"
+			a.mu.Unlock()
+			return res, err
+		}
 		a.setError(err)
 		return res, err
 	}
@@ -175,16 +256,28 @@ func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.
 }
 
 func (a *App) drawReviewInRect(r Rect) {
+	if r.H <= 0 || r.W <= 0 {
+		return
+	}
 	a.mu.RLock()
 	rev := a.review
 	selFile := a.view.SelectedReviewIdx
 	selHunk := a.view.SelectedHunkIdx
-	expanded := a.expandedHunks
-	a.mu.RUnlock()
-
-	if r.H <= 0 || r.W <= 0 {
-		return
+	var expanded map[string]expandedHunkContext
+	if len(a.expandedHunks) > 0 {
+		expanded = make(map[string]expandedHunkContext, len(a.expandedHunks))
+		for k, v := range a.expandedHunks {
+			expanded[k] = expandedHunkContext{
+				Above:          append([]appport.ReviewDiffLine(nil), v.Above...),
+				Below:          append([]appport.ReviewDiffLine(nil), v.Below...),
+				RemainingAbove: v.RemainingAbove,
+				RemainingBelow: v.RemainingBelow,
+				HasAbove:       v.HasAbove,
+				HasBelow:       v.HasBelow,
+			}
+		}
 	}
+	a.mu.RUnlock()
 	hdr := fmt.Sprintf("Review files (%d) — n/N:hunk e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
 	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, tcell.StyleDefault.Bold(true))
 	if r.H < 2 {
@@ -246,8 +339,10 @@ func (a *App) drawReviewInRect(r Rect) {
 		exp := expanded[reviewExpandKey(f.Path, f.Revision, hi)]
 		remUp := h.ContextAbove
 		remDown := h.ContextBelow
-		if len(exp.Above) > 0 || len(exp.Below) > 0 {
+		if exp.HasAbove {
 			remUp = exp.RemainingAbove
+		}
+		if exp.HasBelow {
 			remDown = exp.RemainingBelow
 		}
 		drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%sHunk #%d %s (+%d -%d · ↑%d/↓%d ctx)", marker, hi+1, h.Header, h.Added, h.Removed, remUp, remDown), hStyle)

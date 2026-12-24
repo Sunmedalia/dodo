@@ -126,9 +126,9 @@ func (s *nativeSession) RunGoal(ctx context.Context, cfg contract.GoalConfig, fo
 func (s *nativeSession) ResumeGoal(ctx context.Context, extraIters int) (contract.GoalState, error) {
 	return s.rt.ResumeGoalSync(ctx, extraIters)
 }
-func (s *nativeSession) PauseGoal(cancelStep bool) error         { return s.rt.PauseGoal(cancelStep) }
-func (s *nativeSession) StopGoal() (*contract.GoalState, error)  { return s.rt.StopGoal() }
-func (s *nativeSession) GoalState() *contract.GoalState          { return s.rt.GoalState() }
+func (s *nativeSession) PauseGoal(cancelStep bool) error        { return s.rt.PauseGoal(cancelStep) }
+func (s *nativeSession) StopGoal() (*contract.GoalState, error) { return s.rt.StopGoal() }
+func (s *nativeSession) GoalState() *contract.GoalState         { return s.rt.GoalState() }
 func (s *nativeSession) StartLoop(cfg contract.LoopConfig, defaultMaxIters int) error {
 	return s.rt.StartLoop(cfg, defaultMaxIters)
 }
@@ -161,11 +161,15 @@ func (s *nativeSession) UpdateConfig(ctx context.Context, cfg config.Config, ove
 	return pid, mod, mode, err
 }
 
-func (s *nativeSession) SetAutoVerify(policy string) bool        { return s.rt.SetAutoVerify(policy) }
-func (s *nativeSession) SetReasoningEffort(level string) error   { return s.rt.SetReasoningEffort(level) }
-func (s *nativeSession) SetStaticSystemExtension(ext string)     { s.rt.SetStaticSystemExtension(ext) }
-func (s *nativeSession) SetCompactionFocus(focus string)         { s.rt.SetCompactionFocus(focus) }
-func (s *nativeSession) SetMessageCacheTTL(ttl string)           { s.rt.SetMessageCacheTTL(ttl) }
+func (s *nativeSession) ApplyLivePolicy(cfg config.Config) {
+	s.rt.ApplyLivePolicy(cfg.NativeAgent, cfg.AgentSecrets)
+}
+
+func (s *nativeSession) SetAutoVerify(policy string) bool      { return s.rt.SetAutoVerify(policy) }
+func (s *nativeSession) SetReasoningEffort(level string) error { return s.rt.SetReasoningEffort(level) }
+func (s *nativeSession) SetStaticSystemExtension(ext string)   { s.rt.SetStaticSystemExtension(ext) }
+func (s *nativeSession) SetCompactionFocus(focus string)       { s.rt.SetCompactionFocus(focus) }
+func (s *nativeSession) SetMessageCacheTTL(ttl string)         { s.rt.SetMessageCacheTTL(ttl) }
 func (s *nativeSession) ActivateDeferredTools(names ...string) { s.rt.ActivateDeferredTools(names...) }
 func (s *nativeSession) ToolNames() ([]string, []string) {
 	c := s.rt.Capabilities()
@@ -197,10 +201,19 @@ func (s *nativeSession) ReconnectMCPServer(ctx context.Context, serverID string)
 	return s.rt.ReconnectMCPServer(ctx, serverID)
 }
 
-func (s *nativeSession) ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []tools.MCPServerStatus, error) {
+func (s *nativeSession) AllocateMCPRevision() uint64 {
+	return s.rt.AllocateMCPRevision()
+}
+
+func (s *nativeSession) ReconcileMCPWithRevision(ctx context.Context, rev uint64, cfg config.Config) ([]string, []tools.MCPServerStatus, bool, error) {
 	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, s.rt.Snapshot().WorkspaceRoot)
-	notes, err := s.rt.ReconcileMCPServers(ctx, cfg.NativeAgent, cfg.AgentMCPSecrets, trusted)
-	return notes, s.rt.MCPStatus(), err
+	notes, applied, err := s.rt.ReconcileMCPServersWithRevision(ctx, rev, cfg.NativeAgent, cfg.AgentMCPSecrets, trusted)
+	return notes, s.rt.MCPStatus(), applied, err
+}
+
+func (s *nativeSession) ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []tools.MCPServerStatus, error) {
+	notes, statuses, _, err := s.ReconcileMCPWithRevision(ctx, 0, cfg)
+	return notes, statuses, err
 }
 
 func (s *nativeSession) SetMCPHTTPTransport(rt http.RoundTripper) { s.rt.SetMCPHTTPTransport(rt) }

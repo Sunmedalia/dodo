@@ -191,3 +191,72 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 		t.Fatalf("expected Verification.Stale=true after editing integration worktree, got %+v", afterEdit.Runs[0].Verification)
 	}
 }
+
+func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
+	t.Parallel()
+
+	repo, base := initTempGitRepoForVerify(t)
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        repo,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+	ctx := context.Background()
+
+	wt1, _, err := mgr.CreateWorktreeWorkspaceWithOptions(ctx, WorktreeCreateOptions{Name: "w-idem", BaseRef: base, InitialKind: PaneFiles, NoSetup: true})
+	if err != nil {
+		t.Fatalf("create wt1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt1.Root, "first.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatalf("write first.txt: %v", err)
+	}
+
+	store, err := o.Open(filepath.Join(t.TempDir(), "orch.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+	bindRT := &verifyBindRuntime{locs: map[string]o.Location{
+		"t1": {Pane: "pn_w1", Root: wt1.Root, Base: base},
+	}}
+	eng := o.New(store, bindRT)
+	mgr.orch.mu.Lock()
+	mgr.orch.engine = eng
+	mgr.orch.mu.Unlock()
+
+	runRes, err := mgr.Orchestrate(ctx, o.Request{Op: "run.create", Title: "idem-run"})
+	if err != nil {
+		t.Fatalf("run.create: %v", err)
+	}
+	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Task 1", Spec: "do it", Agent: "dodo", Worktree: "new"}); err != nil {
+		t.Fatalf("task.create: %v", err)
+	}
+	show, err := eng.Do(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
+	if err != nil {
+		t.Fatalf("run.show: %v", err)
+	}
+	tk := show.Runs[0].Tasks[0]
+	eng.LaunchTask(ctx, show.Runs[0], tk)
+	dispID := tk.Current().ID
+
+	req := o.Request{
+		Op:        "worker.done",
+		Dispatch:  dispID,
+		Caller:    "pn_w1",
+		Status:    "succeeded",
+		Summary:   "finished cleanly",
+		RequestID: "req-idem-1",
+	}
+	if _, err := mgr.Orchestrate(ctx, req); err != nil {
+		t.Fatalf("initial worker.done: %v", err)
+	}
+	// Mutate worktree AFTER initial worker.done; retrying the same RequestID
+	// must NOT fail with "request ID conflict" due to auto-collected evidence mutation.
+	if err := os.WriteFile(filepath.Join(wt1.Root, "later.txt"), []byte("v2\n"), 0o600); err != nil {
+		t.Fatalf("write later.txt: %v", err)
+	}
+	if _, err := mgr.Orchestrate(ctx, req); err != nil {
+		t.Fatalf("idempotent retry of worker.done failed: %v", err)
+	}
+}

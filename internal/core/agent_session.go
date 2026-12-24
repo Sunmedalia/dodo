@@ -77,7 +77,7 @@ func (p *PendingPermission) CanAlways() bool {
 
 // Resolve delivers a user decision to the blocked agent tool call.
 func (p *PendingPermission) Resolve(res acp.RequestPermissionResult) {
-	if p == nil {
+	if p == nil || p.respCh == nil {
 		return
 	}
 	p.once.Do(func() {
@@ -178,33 +178,34 @@ type AgentController struct {
 	notify       func()
 	streamNotify func()
 
-	agentID         string
-	agentName       string
-	isNative        bool
-	providerID      string
-	model           string
-	mode            string
-	reasoningEffort string
-	state           string
-	turnActive      bool
-	turnStartedAt   time.Time
-	completedAt     time.Time
-	allowedRules    map[string]bool
-	items           []TranscriptItem
-	itemsVer        uint64
-	itemsSnap       atomic.Pointer[cachedItemsSnap]
-	modelMetaCache  atomic.Pointer[cachedAgentModelMeta]
-	plan            []acp.PlanEntry
-	goalState       *contract.GoalState
-	loopState       *contract.LoopState
-	turnDoneCh      chan struct{}
-	permissions     []*PendingPermission
-	inputTokens     int
-	outputTokens    int
-	outputRate      float64
-	speedEstimated  bool
-	lastError       string
-	seq             int
+	agentID           string
+	agentName         string
+	isNative          bool
+	providerID        string
+	model             string
+	mode              string
+	reasoningEffort   string
+	state             string
+	turnActive        bool
+	runtimeDrivenTurn bool
+	turnStartedAt     time.Time
+	completedAt       time.Time
+	allowedRules      map[string]bool
+	items             []TranscriptItem
+	itemsVer          uint64
+	itemsSnap         atomic.Pointer[cachedItemsSnap]
+	modelMetaCache    atomic.Pointer[cachedAgentModelMeta]
+	plan              []acp.PlanEntry
+	goalState         *contract.GoalState
+	loopState         *contract.LoopState
+	turnDoneCh        chan struct{}
+	permissions       []*PendingPermission
+	inputTokens       int
+	outputTokens      int
+	outputRate        float64
+	speedEstimated    bool
+	lastError         string
+	seq               int
 
 	steering, followUps       []string
 	sessionSeq                int

@@ -119,9 +119,11 @@ func (r *Router) dispatchBatch(ctx context.Context, payload json.RawMessage) (js
 		if err != nil {
 			resp.OK = false
 			code := ""
+			var errPayload json.RawMessage
 			var ce *daemon.ControlError
 			if errors.As(err, &ce) {
 				code = ce.Code
+				errPayload = ce.Payload
 			}
 			resp.Results = append(resp.Results, daemon.MuxBatchResult{
 				Index:  i,
@@ -129,6 +131,7 @@ func (r *Router) dispatchBatch(ctx context.Context, payload json.RawMessage) (js
 				OK:     false,
 				Code:   code,
 				Error:  err.Error(),
+				Result: errPayload,
 			})
 			if req.StopOnError {
 				break

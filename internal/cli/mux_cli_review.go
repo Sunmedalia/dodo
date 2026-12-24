@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -18,6 +19,13 @@ func muxCmdReview(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return muxCmdReviewList(g, nil, env)
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	if sub == "-h" || sub == "--help" || sub == "help" {
+		fmt.Fprintln(env.Stdout, "Usage: dodo mux review [list|hunks|expand|accept|reject|undo] [flags] [file]")
+		return 0, nil
+	}
+	if strings.HasPrefix(sub, "-") {
+		return muxCmdReviewList(g, args, env)
+	}
 	rest := args[1:]
 	switch sub {
 	case "list", "ls":
@@ -74,6 +82,7 @@ func muxCmdReviewHunks(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	bindCommonMuxFlags(fs, &g)
 	var wsID int
 	fs.IntVar(&wsID, "w", 0, "workspace ID")
+	fs.IntVar(&wsID, "workspace", 0, "workspace ID")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return 1, err
@@ -82,6 +91,7 @@ func muxCmdReviewHunks(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 		return 1, errors.New("mux review hunks requires <file>")
 	}
 	targetPath := posArgs[0]
+	normTarget := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(strings.TrimSpace(targetPath), `\`, `/`))), "./")
 	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
@@ -93,7 +103,8 @@ func muxCmdReviewHunks(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 		return 1, err
 	}
 	for _, f := range snap.Files {
-		if f.Path == targetPath || f.RelPath == targetPath {
+		normRel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(strings.TrimSpace(f.RelPath), `\`, `/`))), "./")
+		if f.Path == targetPath || filepath.Clean(f.Path) == filepath.Clean(targetPath) || f.RelPath == targetPath || normRel == normTarget {
 			if g.JSON {
 				return 0, writeJSON(env.Stdout, f)
 			}
@@ -123,6 +134,7 @@ func muxCmdReviewExpand(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	var wsID, hunkIdx, lines, offset int
 	var dir string
 	fs.IntVar(&wsID, "w", 0, "workspace ID")
+	fs.IntVar(&wsID, "workspace", 0, "workspace ID")
 	fs.IntVar(&hunkIdx, "hunk", 0, "hunk index (0-based)")
 	fs.StringVar(&dir, "direction", "both", "expansion direction: up|down|both")
 	fs.IntVar(&lines, "lines", 15, "number of context lines to load")
@@ -172,6 +184,7 @@ func muxCmdReviewDecide(g muxGlobalOpts, sub string, args []string, env muxCLIEn
 	var expectedRev uint64
 	var expectedHash string
 	fs.IntVar(&wsID, "w", 0, "workspace ID")
+	fs.IntVar(&wsID, "workspace", 0, "workspace ID")
 	fs.StringVar(&hunkStr, "hunk", "", "optional 0-based hunk index (omitting applies to entire file)")
 	fs.Uint64Var(&expectedRev, "rev", 0, "optional expected file revision precondition")
 	fs.StringVar(&expectedHash, "hash", "", "optional expected content hash precondition")

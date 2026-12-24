@@ -502,6 +502,7 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			}
 			info.SafeShutdown = resp.SafeShutdown
 			info.IdleShutdown = resp.IdleShutdown
+			info.SessionProtected = resp.SessionProtected
 		}
 		targetInfo = &info
 	}

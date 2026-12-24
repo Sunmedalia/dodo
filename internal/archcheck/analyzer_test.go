@@ -509,3 +509,50 @@ var safeCounter atomic.Pointer[int]
 		t.Fatalf("expected 2 cli-no-mutable-globals violations (atomic.Pointer[RuntimeHooks] and []BuildInfo), got %d: %v", len(vs), vs)
 	}
 }
+
+func TestPromotedGiantPortFieldAccessBlocked(t *testing.T) {
+	t.Parallel()
+	si := newStubImporter(t)
+	portsSrc := `package tui
+type GroupPort interface{}
+type GitPort interface{}
+type App struct {
+	groups GroupPort
+	git    GitPort
+}
+`
+	embedBadSrc := `package tui
+type wrappedApp struct{ *App }
+func bad(w wrappedApp) {
+	_ = w.groups
+	_ = w.git
+}
+`
+	fPorts, err := parser.ParseFile(si.fset, "internal/tui/ports.go", portsSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fBad, err := parser.ParseFile(si.fset, "internal/tui/bad_promoted_field.go", embedBadSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	cfg := types.Config{Importer: si}
+	if _, err := cfg.Check("dodo/internal/tui", si.fset, []*ast.File{fPorts, fBad}, info); err != nil {
+		t.Fatalf("type-check promoted field fixture: %v", err)
+	}
+	vs := AnalyzePackage(si.fset, "", "dodo/internal/tui", []*ast.File{fPorts, fBad}, info)
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 tui-no-composed-giant-port violations for promoted fields, got %d: %v", len(vs), vs)
+	}
+	for _, v := range vs {
+		if v.Rule != "tui-no-composed-giant-port" {
+			t.Fatalf("unexpected rule %+v", v)
+		}
+	}
+}

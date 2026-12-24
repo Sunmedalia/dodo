@@ -65,9 +65,13 @@ func (s *InboxService) loadDeliverySidecar() {
 	}
 	var doc inboxDeliverySidecar
 	if err := json.Unmarshal(raw, &doc); err != nil {
+		// Preserve corrupt sidecar for inspection instead of silently overwriting
+		// pending retry metadata on the next Post/Ack.
+		backup := fmt.Sprintf("%s.corrupt.%d", path, time.Now().UTC().UnixNano())
+		_ = atomicfile.Rename(path, backup)
 		return
 	}
-	s.deliveryMu.Lock()
+	var valid []InboxDeliveryRecord
 	for _, rec := range doc.Records {
 		if rec.MessageID == 0 {
 			continue
@@ -77,35 +81,45 @@ func (s *InboxService) loadDeliverySidecar() {
 				continue
 			}
 		}
+		valid = append(valid, rec)
+	}
+	s.deliveryMu.Lock()
+	for _, rec := range valid {
 		s.deliveries[rec.MessageID] = rec
 	}
 	s.deliveryMu.Unlock()
 }
 
-// persistDeliverySidecarLocked writes non-trivial delivery records atomically.
-// Caller must hold s.deliveryMu.
-func (s *InboxService) persistDeliverySidecarLocked() {
-	path := s.deliverySidecarPath()
-	if path == "" {
-		return
-	}
-	doc := inboxDeliverySidecar{Version: 1}
+// snapshotDeliverySidecarLocked builds a sorted copy of sidecar records that
+// carry durable scheduler/completion state (plain stored/acked records are
+// already durable in inbox.jsonl). Caller must hold s.deliveryMu.
+func (s *InboxService) snapshotDeliverySidecarLocked() []InboxDeliveryRecord {
+	var records []InboxDeliveryRecord
 	for _, rec := range s.deliveries {
 		if rec.MessageID == 0 {
 			continue
 		}
-		// Only persist records with scheduler/completion metadata beyond plain stored.
-		if rec.State == DeliveryStored && rec.RunID == "" && rec.LastError == "" {
+		if rec.RunID == "" && rec.LastError == "" && rec.State != DeliveryCompleted && rec.State != DeliveryScheduleFailed && rec.State != DeliveryScheduled {
 			continue
 		}
-		doc.Records = append(doc.Records, rec)
+		records = append(records, rec)
 	}
-	sort.Slice(doc.Records, func(i, j int) bool { return doc.Records[i].MessageID < doc.Records[j].MessageID })
-	if len(doc.Records) == 0 {
+	sort.Slice(records, func(i, j int) bool { return records[i].MessageID < records[j].MessageID })
+	return records
+}
+
+func (s *InboxService) persistDeliverySidecar(records []InboxDeliveryRecord) {
+	path := s.deliverySidecarPath()
+	if path == "" {
+		return
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	if len(records) == 0 {
 		_ = os.Remove(path)
 		return
 	}
-	raw, err := json.Marshal(doc)
+	raw, err := json.Marshal(inboxDeliverySidecar{Version: 1, Records: records})
 	if err != nil {
 		return
 	}
@@ -118,13 +132,51 @@ func (s *InboxService) recordDelivery(rec InboxDeliveryRecord) {
 	}
 	s.deliveryMu.Lock()
 	s.deliveries[rec.MessageID] = rec
-	s.persistDeliverySidecarLocked()
+	// Bound in-memory tracking map to prevent unbounded growth across retention cycles.
+	if len(s.deliveries) > inbox.DefaultMaxMessages*2 {
+		var oldestID uint64
+		for id := range s.deliveries {
+			if oldestID == 0 || id < oldestID {
+				oldestID = id
+			}
+		}
+		if oldestID != 0 && oldestID != rec.MessageID {
+			delete(s.deliveries, oldestID)
+		}
+	}
+	snap := s.snapshotDeliverySidecarLocked()
 	s.deliveryMu.Unlock()
+	s.persistDeliverySidecar(snap)
 }
 
-func (s *InboxService) recordDeliveryAcked(ids []uint64) {
+func matchesDeliveryReader(reader string, aliases []string, target string) bool {
+	normTarget := inbox.NormalizeRecipient(target)
+	if normTarget == "" {
+		return true
+	}
+	if inbox.NormalizeRecipient(reader) == normTarget {
+		return true
+	}
+	for _, a := range aliases {
+		if inbox.NormalizeRecipient(a) == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *InboxService) recordDeliveryAcked(reader string, aliases []string, ids []uint64) {
 	if s == nil || len(ids) == 0 {
 		return
+	}
+	// Resolve message metadata outside deliveryMu to avoid lock ordering inversion with store.mu.
+	msgMeta := make(map[uint64]inbox.Message, len(ids))
+	if s.store != nil {
+		for _, id := range ids {
+			if msg, exists := s.store.Get(id); exists {
+				msgMeta[id] = msg
+			}
+		}
 	}
 	now := time.Now().UTC()
 	s.deliveryMu.Lock()
@@ -134,25 +186,38 @@ func (s *InboxService) recordDeliveryAcked(ids []uint64) {
 		if !ok {
 			dispID := inbox.FormatMessageID(id)
 			kind := ""
-			if s.store != nil {
-				if msg, exists := s.store.Get(id); exists {
-					dispID = msg.DisplayID()
-					kind = msg.Kind
-				}
+			if msg, exists := msgMeta[id]; exists {
+				dispID = msg.DisplayID()
+				kind = msg.Kind
 			}
 			rec = InboxDeliveryRecord{MessageID: id, DisplayID: dispID, Kind: kind}
 		}
-		if rec.State != DeliveryCompleted {
-			rec.State = DeliveryAcked
-			rec.UpdatedAt = now
-			s.deliveries[id] = rec
-			changed = true
+		if rec.State == DeliveryCompleted {
+			continue
 		}
+		// Never let an unrelated reader (such as "human" opening detail view in TUI)
+		// clobber a failed or pending orchestration delivery to acked.
+		if rec.RunID != "" || rec.State == DeliveryScheduleFailed {
+			if rec.State == DeliveryScheduleFailed && !matchesDeliveryReader(reader, aliases, rec.Target) {
+				continue
+			}
+			if rec.RunID != "" && inbox.NormalizeRecipient(reader) == "human" && !matchesDeliveryReader(reader, aliases, rec.Target) {
+				continue
+			}
+		}
+		rec.State = DeliveryAcked
+		rec.UpdatedAt = now
+		s.deliveries[id] = rec
+		changed = true
 	}
+	var snap []InboxDeliveryRecord
 	if changed {
-		s.persistDeliverySidecarLocked()
+		snap = s.snapshotDeliverySidecarLocked()
 	}
 	s.deliveryMu.Unlock()
+	if changed {
+		s.persistDeliverySidecar(snap)
+	}
 }
 
 func (s *InboxService) pruneDeliveries(ids []uint64) {
@@ -167,15 +232,33 @@ func (s *InboxService) pruneDeliveries(ids []uint64) {
 			changed = true
 		}
 	}
+	var snap []InboxDeliveryRecord
 	if changed {
-		s.persistDeliverySidecarLocked()
+		snap = s.snapshotDeliverySidecarLocked()
 	}
 	s.deliveryMu.Unlock()
+	if changed {
+		s.persistDeliverySidecar(snap)
+	}
 }
 
 func (s *InboxService) pruneMissingDeliveries(clearAll bool) {
 	if s == nil {
 		return
+	}
+	var missing []uint64
+	if !clearAll && s.store != nil {
+		s.deliveryMu.RLock()
+		ids := make([]uint64, 0, len(s.deliveries))
+		for id := range s.deliveries {
+			ids = append(ids, id)
+		}
+		s.deliveryMu.RUnlock()
+		for _, id := range ids {
+			if _, ok := s.store.Get(id); !ok {
+				missing = append(missing, id)
+			}
+		}
 	}
 	s.deliveryMu.Lock()
 	changed := false
@@ -184,18 +267,22 @@ func (s *InboxService) pruneMissingDeliveries(clearAll bool) {
 			clear(s.deliveries)
 			changed = true
 		}
-	} else if s.store != nil {
-		for id := range s.deliveries {
-			if _, ok := s.store.Get(id); !ok {
+	} else {
+		for _, id := range missing {
+			if _, ok := s.deliveries[id]; ok {
 				delete(s.deliveries, id)
 				changed = true
 			}
 		}
 	}
+	var snap []InboxDeliveryRecord
 	if changed {
-		s.persistDeliverySidecarLocked()
+		snap = s.snapshotDeliverySidecarLocked()
 	}
 	s.deliveryMu.Unlock()
+	if changed {
+		s.persistDeliverySidecar(snap)
+	}
 }
 
 // DeliveryStatus returns the tracked lifecycle state (stored, scheduled,
@@ -327,8 +414,9 @@ func (s *InboxService) RetryScheduleNotification(_ context.Context, msgRef strin
 		}
 	}
 	s.deliveries[id] = cur
-	s.persistDeliverySidecarLocked()
+	snap := s.snapshotDeliverySidecarLocked()
 	s.deliveryMu.Unlock()
+	s.persistDeliverySidecar(snap)
 	if err == nil {
 		s.emitChange()
 	}
@@ -344,12 +432,12 @@ func (s *InboxService) MarkDeliveryCompleted(msgRef string) bool {
 	if err != nil {
 		return false
 	}
+	msg, exists := s.store.Get(id)
 	s.deliveryMu.Lock()
-	defer s.deliveryMu.Unlock()
 	rec, ok := s.deliveries[id]
 	if !ok {
-		msg, exists := s.store.Get(id)
 		if !exists {
+			s.deliveryMu.Unlock()
 			return false
 		}
 		rec = InboxDeliveryRecord{MessageID: msg.ID, DisplayID: msg.DisplayID(), Kind: msg.Kind}
@@ -358,13 +446,15 @@ func (s *InboxService) MarkDeliveryCompleted(msgRef string) bool {
 	rec.LastError = ""
 	rec.UpdatedAt = time.Now().UTC()
 	s.deliveries[id] = rec
-	s.persistDeliverySidecarLocked()
+	snap := s.snapshotDeliverySidecarLocked()
+	s.deliveryMu.Unlock()
+	s.persistDeliverySidecar(snap)
 	return true
 }
 
-// MarkRunTargetDeliveriesCompleted transitions all tracked orchestration
-// messages for runID (and optionally targetPane) to DeliveryCompleted once the
-// associated worker reports completion.
+// MarkRunTargetDeliveriesCompleted transitions tracked scheduled/acked
+// orchestration messages for runID and targetPane to DeliveryCompleted once the
+// associated worker succeeds. Never wipes undelivered schedule_failed retries.
 func (s *InboxService) MarkRunTargetDeliveriesCompleted(runID, targetPane string) int {
 	if s == nil || strings.TrimSpace(runID) == "" {
 		return 0
@@ -378,10 +468,10 @@ func (s *InboxService) MarkRunTargetDeliveriesCompleted(runID, targetPane string
 		if rec.RunID != runID {
 			continue
 		}
-		if targetPane != "" && rec.Target != "" && rec.Target != targetPane {
+		if targetPane != "" && rec.Target != targetPane {
 			continue
 		}
-		if rec.State == DeliveryCompleted {
+		if rec.State == DeliveryCompleted || rec.State == DeliveryScheduleFailed {
 			continue
 		}
 		rec.State = DeliveryCompleted
@@ -390,11 +480,13 @@ func (s *InboxService) MarkRunTargetDeliveriesCompleted(runID, targetPane string
 		s.deliveries[id] = rec
 		n++
 	}
+	var snap []InboxDeliveryRecord
 	if n > 0 {
-		s.persistDeliverySidecarLocked()
+		snap = s.snapshotDeliverySidecarLocked()
 	}
 	s.deliveryMu.Unlock()
 	if n > 0 {
+		s.persistDeliverySidecar(snap)
 		s.emitChange()
 	}
 	return n

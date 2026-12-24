@@ -237,10 +237,12 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 					}
 					return true
 				}
-				if !allowGiantPorts && sel.Kind() == types.FieldVal {
-					if recv, _ := unwrapNamedType(sel.Recv()); recv != nil && recv.Obj() != nil && recv.Obj().Pkg() != nil && recv.Obj().Pkg().Path() == "dodo/internal/tui" && recv.Obj().Name() == "App" {
+				if sel.Kind() == types.FieldVal {
+					if decl := fieldDeclaringNamed(sel); decl != nil && decl.Obj() != nil && decl.Obj().Pkg() != nil {
+						declPkg := decl.Obj().Pkg().Path()
+						declName := decl.Obj().Name()
 						fieldName := sel.Obj().Name()
-						if fieldName == "groups" || fieldName == "git" {
+						if !allowGiantPorts && declPkg == "dodo/internal/tui" && declName == "App" && (fieldName == "groups" || fieldName == "git") {
 							pos := fset.Position(node.Sel.Pos())
 							rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
 							if fieldName == "git" {
@@ -252,6 +254,24 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 								Line:        pos.Line,
 								Target:      "(*dodo/internal/tui.App)." + fieldName,
 								Recommended: rec,
+							})
+						} else if declPkg == "dodo/internal/group" && declName == "Store" {
+							pos := fset.Position(node.Sel.Pos())
+							out = append(out, Violation{
+								Rule:        "tui-no-group-store",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/group.Store)." + fieldName,
+								Recommended: "tui.GroupPort / tui.GroupQueryPort / tui.GroupMemberPort (via core.GroupService)",
+							})
+						} else if !allowDirectManager && declPkg == "dodo/internal/core" && declName == "WorkspaceManager" {
+							pos := fset.Position(node.Sel.Pos())
+							out = append(out, Violation{
+								Rule:        "tui-no-direct-manager",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/core.WorkspaceManager)." + fieldName,
+								Recommended: "narrow consumer-owned TUI ports (ports.go / ports_extended.go, wired via compat_manager.go)",
 							})
 						}
 					}
@@ -493,6 +513,27 @@ func findForbiddenCLIGlobalType(t types.Type, seen map[types.Type]bool) (string,
 	default:
 		return "", false
 	}
+}
+
+func fieldDeclaringNamed(sel *types.Selection) *types.Named {
+	if sel == nil || sel.Kind() != types.FieldVal {
+		return nil
+	}
+	t := sel.Recv()
+	idx := sel.Index()
+	for i := 0; i < len(idx)-1; i++ {
+		t = types.Unalias(t)
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(ptr.Elem())
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || idx[i] < 0 || idx[i] >= st.NumFields() {
+			return nil
+		}
+		t = st.Field(idx[i]).Type()
+	}
+	named, _ := unwrapNamedType(t)
+	return named
 }
 
 func unwrapNamedType(t types.Type) (*types.Named, bool) {

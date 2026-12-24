@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	externalbackend "dodo/internal/agentbackend/external"
@@ -176,12 +178,15 @@ func attachMux(req cli.AttachMuxRequest) (int, error) {
 		defer screen.Fini()
 		screen.EnableMouse(tcell.MouseButtonEvents)
 		screen.EnablePaste()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		cid := fmt.Sprintf("dodo-cli-%d", os.Getpid())
 		app := clientapp.New(clientapp.Options{
-			ClientID: "dodo-cli",
-			Client:   client.NewRPCClient(req.SocketPath, client.Options{ClientID: "dodo-cli"}),
+			ClientID: cid,
+			Client:   client.NewRPCClient(req.SocketPath, client.Options{ClientID: cid}),
 			Screen:   screen,
 		})
-		if err := app.Run(context.Background()); err != nil {
+		if err := app.Run(ctx); err != nil {
 			return 1, err
 		}
 		return 0, nil

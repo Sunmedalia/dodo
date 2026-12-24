@@ -197,15 +197,8 @@ func (m *WorkspaceManager) AgentCapabilitiesFor(agentID string) AgentBackendCapa
 	id := strings.ToLower(strings.TrimSpace(agentID))
 	if id == "" || id == config.NativeAgentID {
 		return AgentBackendCapabilities{
-			Name:                    config.NativeAgentID,
-			Kind:                    "native",
-			SupportsResume:          true,
-			SupportsApproval:        true,
-			SupportsRewind:          true,
-			SupportsCompact:         true,
-			SupportsGoal:            true,
-			SupportsLoop:            true,
-			SupportsStreamingEvents: true,
+			Name: "none",
+			Kind: "none",
 		}
 	}
 	return ExternalCLIBackendCapabilities(id)
@@ -319,18 +312,8 @@ func (a *AgentController) BackendCapabilities() AgentBackendCapabilities {
 		return caps
 	}
 	return AgentBackendCapabilities{
-		Name:                    config.NativeAgentID,
-		Kind:                    "native",
-		SupportsResume:          true,
-		SupportsApproval:        true,
-		SupportsRewind:          true,
-		SupportsCompact:         true,
-		SupportsGoal:            true,
-		SupportsLoop:            true,
-		SupportsStreamingEvents: true,
-		HostInbox:               hasInbox,
-		HostGroup:               hasGroup,
-		HostOrchestration:       hasOrch,
+		Name: "none",
+		Kind: "none",
 	}
 }
 

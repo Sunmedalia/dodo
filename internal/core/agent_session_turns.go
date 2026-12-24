@@ -269,8 +269,9 @@ func (a *AgentController) Cancel() {
 		a.cancel()
 	}
 	r := a.runner
-	a.cancelAllPermissionsLocked()
+	pb, localPerms := a.takePermissionsForCancelLocked(r)
 	a.mu.Unlock()
+	cancelPermissionsUnlocked(pb, localPerms)
 	if r != nil {
 		r.Cancel()
 	}

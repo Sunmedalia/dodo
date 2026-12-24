@@ -218,6 +218,9 @@ func (h *DaemonHost) InstallHandlers() {
 
 func (h *DaemonHost) installHandlers() {
 	h.wb.SetSessionRestoredHandler(h.resumeAfterRestore)
+	if sp, ok := h.wb.(interface{ SetSessionPausedHandler(func()) }); ok {
+		sp.SetSessionPausedHandler(h.pauseSessionAutoSave)
+	}
 	h.wb.ResumeOrchestration()
 	h.srv.SetControlHandler(h.wb.HandleControlRPC)
 	h.srv.SetSubscribeHandler(h.wb.HandleSubscribeRPC)
@@ -331,6 +334,16 @@ func (h *DaemonHost) resumeAfterRestore() {
 	if h.sessionSaver != nil {
 		h.sessionSaver.SetPaused(false)
 		h.sessionSaver.MarkDirty()
+	}
+	h.saverMu.Unlock()
+	h.UpdateState(0)
+}
+
+func (h *DaemonHost) pauseSessionAutoSave() {
+	h.saverMu.Lock()
+	h.pauseAutoSave = true
+	if h.sessionSaver != nil {
+		h.sessionSaver.SetPaused(true)
 	}
 	h.saverMu.Unlock()
 	h.UpdateState(0)

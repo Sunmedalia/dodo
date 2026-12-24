@@ -328,11 +328,40 @@ func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRe
 }
 
 func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, func() {}, mapRPCErr(err)
+	}
 	subCtx, cancel := context.WithCancel(ctx)
 	ch := make(chan appport.EventEnvelope, 128)
 	ready := make(chan error, 1)
 	readySent := false
-	droppedSinceLast := false
+	pushEv := func(env appport.EventEnvelope) error {
+		select {
+		case ch <- env:
+			return nil
+		case <-subCtx.Done():
+			return subCtx.Err()
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			env.ResyncRequired = true
+			if env.ResyncReason == "" {
+				env.ResyncReason = "client_buffer_overflow"
+			}
+			select {
+			case ch <- env:
+			case <-subCtx.Done():
+				return subCtx.Err()
+			default:
+			}
+			return nil
+		}
+	}
 	go func() {
 		defer close(ch)
 		err := daemon.SubscribeWithReady(subCtx, c.endpoint, subReq, func() {
@@ -345,7 +374,7 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 			if json.Unmarshal(raw, &ev) != nil {
 				return nil
 			}
-			env := appport.EventEnvelope{
+			return pushEv(appport.EventEnvelope{
 				DaemonID:       ev.DaemonID,
 				Seq:            ev.Seq,
 				Type:           ev.Type,
@@ -359,26 +388,19 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 				Text:           ev.Text,
 				ResyncRequired: ev.ResyncRequired,
 				ResyncReason:   ev.ResyncReason,
-			}
-			if droppedSinceLast {
-				env.ResyncRequired = true
-				if env.ResyncReason == "" {
-					env.ResyncReason = "client_buffer_overflow"
-				}
-			}
-			select {
-			case ch <- env:
-				droppedSinceLast = false
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
-				droppedSinceLast = true
-			}
-			return nil
+			})
 		})
 		if !readySent {
 			readySent = true
 			ready <- mapRPCErr(err)
+			return
+		}
+		if err != nil && subCtx.Err() == nil {
+			_ = pushEv(appport.EventEnvelope{
+				Type:           "events.resync_required",
+				ResyncRequired: true,
+				ResyncReason:   "stream_error: " + err.Error(),
+			})
 		}
 	}()
 	if err := <-ready; err != nil {

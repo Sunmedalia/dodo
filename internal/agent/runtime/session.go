@@ -95,6 +95,7 @@ type RuntimeEvent struct {
 	SessionID    string                `json:"sessionId"`
 	TurnID       string                `json:"turnId,omitempty"`
 	Kind         EventKind             `json:"kind"`
+	Text         string                `json:"text,omitempty"`
 	HarnessEvent *harness.Event        `json:"harness,omitempty"`
 	Permission   *PermissionRequest    `json:"permission,omitempty"`
 	Resolution   *PermissionResolution `json:"resolution,omitempty"`
@@ -723,6 +724,10 @@ func (s *Session) handleHarnessEvent(ev harness.Event) {
 	switch ev.Kind {
 	case harness.EventStepReset:
 		s.activeTextBuf.Reset()
+	case harness.EventGoalUpdate:
+		if ev.Goal != nil {
+			s.goalState = cloneGoalState(ev.Goal)
+		}
 	case harness.EventTextDelta:
 		if ev.Text != "" {
 			// Cap in-memory buffer so long Goal/Loop runs cannot grow unboundedly.

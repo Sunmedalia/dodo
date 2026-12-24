@@ -12,31 +12,31 @@ func wireManagerPorts(a *App, mgr *core.WorkspaceManager) {
 		return
 	}
 	if a.groups == nil {
-		a.groups = mgr.Groups()
+		a.groups = compatGroups(mgr)
 	}
 	if a.git == nil {
-		a.git = mgr.Git()
+		a.git = compatGit(mgr)
 	}
 	if a.inbox == nil {
-		a.inbox = mgr.Inbox()
+		a.inbox = compatInbox(mgr)
 	}
 	if a.orch == nil {
-		a.orch = mgr.Orchestration()
+		a.orch = compatOrch(mgr)
 	}
 	if a.catalog == nil {
-		a.catalog = mgr.Catalog()
+		a.catalog = compatCatalog(mgr)
 	}
 	if a.wsQuery == nil {
-		a.wsQuery = mgr.Queries()
+		a.wsQuery = compatQueries(mgr)
 	}
 	if a.layout == nil {
-		a.layout = mgr.Layouts()
+		a.layout = compatLayouts(mgr)
 	}
 	if a.sessions == nil {
-		a.sessions = mgr.Sessions()
+		a.sessions = compatSessions(mgr)
 	}
 	if a.diagnostics == nil {
-		a.diagnostics = mgr.Diagnostics()
+		a.diagnostics = compatDiagnostics(mgr)
 	}
 	if a.wsOps == nil {
 		a.wsOps = mgr
@@ -62,63 +62,90 @@ func compatGroups(mgr *core.WorkspaceManager) GroupPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Groups()
+	if svc := mgr.Groups(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatGit(mgr *core.WorkspaceManager) GitPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Git()
+	if svc := mgr.Git(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatInbox(mgr *core.WorkspaceManager) InboxPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Inbox()
+	if svc := mgr.Inbox(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatOrch(mgr *core.WorkspaceManager) OrchestrationPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Orchestration()
+	if svc := mgr.Orchestration(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatCatalog(mgr *core.WorkspaceManager) CatalogPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Catalog()
+	if svc := mgr.Catalog(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatQueries(mgr *core.WorkspaceManager) WorkspaceQueryPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Queries()
+	if svc := mgr.Queries(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatLayouts(mgr *core.WorkspaceManager) LayoutCommandPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Layouts()
+	if svc := mgr.Layouts(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatSessions(mgr *core.WorkspaceManager) SessionPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Sessions()
+	if svc := mgr.Sessions(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatDiagnostics(mgr *core.WorkspaceManager) DiagnosticsPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Diagnostics()
+	if svc := mgr.Diagnostics(); svc != nil {
+		return svc
+	}
+	return nil
 }
 
 func compatWorkspaceOps(mgr *core.WorkspaceManager) WorkspaceOpsPort {

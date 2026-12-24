@@ -580,9 +580,13 @@ func (a *App) openCommandPalette() {
 			Label:  "Session: Resume Auto-Save (Discard Saved Snapshot)",
 			Detail: "Start auto-saving the current workspace instead of keeping the un-restored snapshot",
 			Action: func() {
-				a.pauseSessionAutoSave = false
-				a.sessionSaver.SetPaused(false)
-				a.sessionSaver.MarkDirty()
+				if sp := a.sessionPort(); sp != nil {
+					_, _, _ = sp.Dispose("resume_autosave")
+				}
+				a.resumeSessionAutoSave()
+				if a.sessionSaver != nil {
+					a.sessionSaver.MarkDirty()
+				}
 				a.Toast("Session auto-save resumed")
 			},
 		})

@@ -127,10 +127,51 @@ func (m *parityMockClient) NewWorkspace(_ context.Context, title string) (apppor
 	m.workspaces = append(m.workspaces, ws)
 	return ws, nil
 }
-func (m *parityMockClient) SwitchWorkspace(context.Context, string) error               { return nil }
-func (m *parityMockClient) KillWorkspace(context.Context, string, bool) error           { return nil }
-func (m *parityMockClient) RenameWorkspace(context.Context, string, string) error       { return nil }
-func (m *parityMockClient) SwitchTab(context.Context, string, string) error             { return nil }
+func (m *parityMockClient) SwitchWorkspace(context.Context, string) error         { return nil }
+func (m *parityMockClient) KillWorkspace(context.Context, string, bool) error     { return nil }
+func (m *parityMockClient) RenameWorkspace(context.Context, string, string) error { return nil }
+func (m *parityMockClient) SwitchTab(_ context.Context, _ string, tabSpec string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.workspaces) == 0 || len(m.workspaces[0].Tabs) == 0 {
+		return nil
+	}
+	tabs := m.workspaces[0].Tabs
+	curIdx := 0
+	for i, tb := range tabs {
+		if tb.ID == m.workspaces[0].ActiveTabID || tb.Active {
+			curIdx = i
+			break
+		}
+	}
+	nextIdx := curIdx
+	switch tabSpec {
+	case "next":
+		nextIdx = (curIdx + 1) % len(tabs)
+	case "prev":
+		nextIdx = (curIdx - 1 + len(tabs)) % len(tabs)
+	default:
+		for i, tb := range tabs {
+			if tb.Ref == tabSpec {
+				nextIdx = i
+				break
+			}
+		}
+	}
+	for i := range tabs {
+		tabs[i].Active = i == nextIdx
+	}
+	m.workspaces[0].Tabs = tabs
+	m.workspaces[0].ActiveTabID = tabs[nextIdx].ID
+	for _, p := range m.panes {
+		if p.TabID == tabs[nextIdx].ID {
+			m.workspaces[0].ActivePaneID = p.PaneID
+			m.workspaces[0].ActivePaneUID = p.UID
+			break
+		}
+	}
+	return nil
+}
 func (m *parityMockClient) CloseTab(context.Context, string, string, bool) error        { return nil }
 func (m *parityMockClient) RenameTab(context.Context, string, string, string) error     { return nil }
 func (m *parityMockClient) FocusPane(context.Context, string) error                     { return nil }
@@ -139,11 +180,11 @@ func (m *parityMockClient) SwapPane(context.Context, string, string) error      
 func (m *parityMockClient) ApplyLayoutPreset(context.Context, string, string, string) error {
 	return nil
 }
-func (m *parityMockClient) BalanceLayout(context.Context, string) error        { return nil }
-func (m *parityMockClient) HidePane(context.Context, string) error             { return nil }
-func (m *parityMockClient) ShowPane(context.Context, string) error             { return nil }
-func (m *parityMockClient) RenamePane(context.Context, string, string) error   { return nil }
-func (m *parityMockClient) RespawnPane(context.Context, string) error          { return nil }
+func (m *parityMockClient) BalanceLayout(context.Context, string) error      { return nil }
+func (m *parityMockClient) HidePane(context.Context, string) error           { return nil }
+func (m *parityMockClient) ShowPane(context.Context, string) error           { return nil }
+func (m *parityMockClient) RenamePane(context.Context, string, string) error { return nil }
+func (m *parityMockClient) RespawnPane(context.Context, string) error        { return nil }
 func (m *parityMockClient) NewTab(_ context.Context, req appport.NewTabRequest) (appport.NewTabResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -152,9 +193,15 @@ func (m *parityMockClient) NewTab(_ context.Context, req appport.NewTabRequest) 
 	pid := m.nextPaneID
 	m.nextPaneID++
 	uid := "pn_tab"
-	tab := appport.TabInfo{ID: tid, WorkspaceID: 1, Index: tid, Ref: "w1:t2", Title: req.Title, Layout: &appport.LayoutNodeSpec{PaneID: pid, PaneUID: uid}}
+	tab := appport.TabInfo{ID: tid, WorkspaceID: 1, Index: tid, Ref: "w1:t2", Title: req.Title, Active: true, ActivePaneID: pid, Layout: &appport.LayoutNodeSpec{PaneID: pid, PaneUID: uid}}
 	pane := appport.PaneInfo{WorkspaceID: 1, TabID: tid, PaneID: pid, UID: uid, Kind: req.Kind, Title: req.Title}
+	for i := range m.workspaces[0].Tabs {
+		m.workspaces[0].Tabs[i].Active = false
+	}
 	m.workspaces[0].Tabs = append(m.workspaces[0].Tabs, tab)
+	m.workspaces[0].ActiveTabID = tid
+	m.workspaces[0].ActivePaneID = pid
+	m.workspaces[0].ActivePaneUID = uid
 	m.panes = append(m.panes, pane)
 	return appport.NewTabResult{Tab: tab, Pane: pane}, nil
 }
@@ -459,22 +506,154 @@ func TestClientAppFullWorkbenchParity(t *testing.T) {
 	mock.mu.Lock()
 	retried, disposed := mock.retriedRest, mock.disposedAct
 	mock.mu.Unlock()
-	if !retried || disposed != "backup_and_reset" {
-		t.Fatalf("expected restore retry=true and dispose=backup_and_reset, got retried=%v disposed=%q", retried, disposed)
+	if !retried || disposed != "backup_and_clear" {
+		t.Fatalf("expected restore retry=true and dispose=backup_and_clear, got retried=%v disposed=%q", retried, disposed)
 	}
 
 	// 6. Async coalescing worker handles burst events cleanly without blocking UI.
 	wCtx, cancelW := context.WithCancel(ctx)
 	defer cancelW()
-	reqCh := make(chan refreshSignal, 16)
+	coalescer := newRefreshCoalescer()
 	redrawCh := make(chan struct{}, 4)
-	app.startAsyncRefreshWorker(wCtx, reqCh, redrawCh)
+	app.startAsyncRefreshWorker(wCtx, coalescer, redrawCh)
 	for i := 0; i < 10; i++ {
-		reqCh <- refreshSignal{full: false}
+		coalescer.Request(false)
 	}
 	select {
 	case <-redrawCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected coalesced async refresh redraw notification")
+	}
+}
+
+func TestClientAppP0AndP1Regressions(t *testing.T) {
+	ctx := context.Background()
+	mock := newParityMockClient()
+	scr := newMockScreen(t, 120, 32)
+	app := New(Options{ClientID: "reg-tui", Client: mock.client(), Screen: scr})
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	// 1. drawANSILine must never infinite-loop on non-CSI escapes, OSC titles, truncated CSI, or bare trailing ESC.
+	trickyLines := []string{
+		"\x1b]0;window title\x07hello",
+		"\x1b]0;st title\x1b\\world",
+		"\x1b(B\x1b[mnormal",
+		"\x1bPignored-dcs\x1b\\after",
+		"\x1b[32",
+		"trailing\x1b",
+		"\x1b[38;2;999;-5;128mrgb\x1b[0m",
+	}
+	for idx, ln := range trickyLines {
+		drawANSILine(scr, 0, idx, 80, ln)
+	}
+	scr.Show()
+	dump := screenDump(scr)
+	if !strings.Contains(dump, "hello") || !strings.Contains(dump, "world") || !strings.Contains(dump, "normal") || !strings.Contains(dump, "after") {
+		t.Fatalf("expected clean text extraction from non-CSI/OSC ANSI lines:\n%s", dump)
+	}
+
+	// 2. Terminal focus mode refuses non-terminal panes, exits on KeyFS and KeyGS, and works in BSP Workbench.
+	app.SetView(ViewAgent)
+	if app.EnterTerminalFocus() || app.ViewState().TermFocusMode {
+		t.Fatal("expected EnterTerminalFocus to refuse non-terminal focused pane")
+	}
+	app.mu.Lock()
+	app.switchFocusedPaneLocked("pn_t2")
+	app.mu.Unlock()
+	app.SetView(ViewWorkbench)
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone))
+	if !app.ViewState().TermFocusMode {
+		t.Fatal("expected 'i' on focused terminal pane in ViewWorkbench to enter terminal focus mode")
+	}
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyFS, "", tcell.ModCtrl))
+	if app.ViewState().TermFocusMode {
+		t.Fatal("expected tcell.KeyFS (Ctrl+\\) to exit terminal focus mode")
+	}
+	if !app.EnterTerminalFocus() {
+		t.Fatal("expected EnterTerminalFocus to succeed on live terminal pane")
+	}
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyGS, "", tcell.ModCtrl))
+	if app.ViewState().TermFocusMode {
+		t.Fatal("expected tcell.KeyGS (Ctrl+]) to exit terminal focus mode")
+	}
+
+	// 3. ResolveSelectedGate sends 1-based option index (default "1", label "reject" -> "2").
+	app.SetView(ViewTasks)
+	if err := app.ResolveSelectedGate(ctx, ""); err != nil {
+		t.Fatalf("ResolveSelectedGate default: %v", err)
+	}
+	mock.mu.Lock()
+	gotRes := mock.runs[0].Tasks[0].Gates[0].Resolution
+	mock.runs[0].Tasks[0].Gates[0].Resolution = ""
+	mock.mu.Unlock()
+	if gotRes != "1" {
+		t.Fatalf("expected default gate resolution '1', got %q", gotRes)
+	}
+	if err := app.ResolveSelectedGate(ctx, "reject"); err != nil {
+		t.Fatalf("ResolveSelectedGate label: %v", err)
+	}
+	mock.mu.Lock()
+	gotRes2 := mock.runs[0].Tasks[0].Gates[0].Resolution
+	mock.mu.Unlock()
+	if gotRes2 != "2" {
+		t.Fatalf("expected label 'reject' mapped to 1-based index '2', got %q", gotRes2)
+	}
+
+	// 4. SwitchTab updates FocusedTabID and FocusedPaneUID cleanly.
+	if _, err := app.NewTab(ctx, "terminal", "Logs"); err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	if app.ViewState().FocusedTabID != 2 || app.ViewState().FocusedPaneUID != "pn_tab" {
+		t.Fatalf("expected tab 2 / pn_tab after NewTab, got %+v", app.ViewState())
+	}
+	if err := app.SwitchTab(ctx, "prev"); err != nil {
+		t.Fatalf("SwitchTab prev: %v", err)
+	}
+	if app.ViewState().FocusedTabID != 1 || app.ViewState().FocusedPaneUID == "pn_tab" {
+		t.Fatalf("expected SwitchTab prev to return to tab 1 and focus tab 1 pane, got %+v", app.ViewState())
+	}
+
+	// 5. ExpandSelectedHunkContext("both") on Hunk #0 (ContextAbove==0, ContextBelow==10)
+	//    must only query "down" (no redundant "up" request) and advance offset properly.
+	app.SetView(ViewReview)
+	app.mu.Lock()
+	app.view.SelectedReviewIdx = 0
+	app.view.SelectedHunkIdx = 0
+	mock.expandedReqs = nil
+	app.mu.Unlock()
+	if _, err := app.ExpandSelectedHunkContext(ctx, "both", 5); err != nil {
+		t.Fatalf("ExpandSelectedHunkContext both: %v", err)
+	}
+	mock.mu.Lock()
+	reqs := append([]appport.ReviewContextRequest(nil), mock.expandedReqs...)
+	mock.mu.Unlock()
+	if len(reqs) != 1 || reqs[0].Direction != "down" || reqs[0].Offset != 0 {
+		t.Fatalf("expected single 'down' request with offset=0 for hunk with ContextAbove=0, got %+v", reqs)
+	}
+
+	// 6. FindDirectionalNeighbor enforces edge separation (no diagonal jump from full-height left pane on "down").
+	asymmetric := []PaneRect{
+		{PaneUID: "left", Rect: Rect{X: 0, Y: 0, W: 50, H: 30}},
+		{PaneUID: "top-right", Rect: Rect{X: 50, Y: 0, W: 50, H: 15}},
+		{PaneUID: "bot-right", Rect: Rect{X: 50, Y: 15, W: 50, H: 15}},
+	}
+	if n, ok := FindDirectionalNeighbor(asymmetric, "left", "down"); ok {
+		t.Fatalf("expected no 'down' neighbor from full-height left pane, got %+v", n)
+	}
+	if n, ok := FindDirectionalNeighbor(asymmetric, "top-right", "down"); !ok || n.PaneUID != "bot-right" {
+		t.Fatalf("expected 'down' from top-right -> bot-right, got %+v ok=%v", n, ok)
+	}
+
+	// 7. refreshCoalescer preserves full=true across burst of full=false requests.
+	c := newRefreshCoalescer()
+	c.Request(true)
+	for i := 0; i < 100; i++ {
+		c.Request(false)
+	}
+	full, focused := c.Take()
+	if !full || !focused {
+		t.Fatalf("expected full=true and focused=true preserved in coalescer, got full=%v focused=%v", full, focused)
 	}
 }

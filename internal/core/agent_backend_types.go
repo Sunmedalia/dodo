@@ -155,6 +155,7 @@ type ConfigurableSession interface {
 	ReasoningEffort() string
 	SetProviderModel(providerID, model string, cfg config.Config, factory ProviderFactoryFn) (string, string, error)
 	UpdateConfig(ctx context.Context, cfg config.Config, overrideProv, overrideMod string, modeOverridden bool, factory ProviderFactoryFn) (providerID, model, mode string, err error)
+	ApplyLivePolicy(cfg config.Config)
 	SetAutoVerify(policy string) bool
 	SetReasoningEffort(level string) error
 	SetStaticSystemExtension(ext string)
@@ -171,6 +172,8 @@ type ConfigurableSession interface {
 type MCPSession interface {
 	MCPStatus() []tools.MCPServerStatus
 	ReconnectMCPServer(ctx context.Context, serverID string) (string, error)
+	AllocateMCPRevision() uint64
+	ReconcileMCPWithRevision(ctx context.Context, rev uint64, cfg config.Config) ([]string, []tools.MCPServerStatus, bool, error)
 	ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []tools.MCPServerStatus, error)
 	SetMCPHTTPTransport(rt http.RoundTripper)
 	AvailableSlashCommands(ctx context.Context) []SlashCommand

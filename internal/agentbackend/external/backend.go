@@ -91,22 +91,32 @@ func (b *Backend) ResolveLaunch(_ context.Context, resolver core.ToolResolverPor
 	}, nil
 }
 
+func isSafeCLIValue(val string) bool {
+	if val == "" || strings.HasPrefix(val, "-") || strings.ContainsAny(val, "\x00\r\n") {
+		return false
+	}
+	return true
+}
+
 // BuildLaunchArgs constructs CLI-specific launch arguments (prompt passing,
-// model selection, and reasoning effort flags).
+// model selection, and reasoning effort flags), rejecting unsafe flag-like
+// model/effort values and separating positional prompts starting with '-'.
 func BuildLaunchArgs(agentID, prompt, model, effort string, extraArgs []string) []string {
 	id := strings.ToLower(strings.TrimSpace(agentID))
 	args := append([]string(nil), extraArgs...)
-	if m := strings.TrimSpace(model); m != "" {
+	if m := strings.TrimSpace(model); isSafeCLIValue(m) {
 		switch id {
 		case "claude", "codex", "gemini", "opencode", "pi":
 			args = append(args, "--model", m)
 		}
 	}
-	if eff := strings.TrimSpace(effort); eff != "" {
+	if eff := strings.TrimSpace(effort); isSafeCLIValue(eff) {
 		switch id {
 		case "codex":
-			args = append(args, "-c", "model_reasoning_effort="+eff)
-		case "claude", "pi":
+			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
+		case "pi":
+			args = append(args, "--thinking", eff)
+		case "claude":
 			args = append(args, "--effort", eff)
 		}
 	}
@@ -115,7 +125,11 @@ func BuildLaunchArgs(agentID, prompt, model, effort string, extraArgs []string) 
 		case "gemini":
 			args = append(args, "-i", p)
 		default:
-			args = append(args, p)
+			if strings.HasPrefix(p, "-") {
+				args = append(args, "--", p)
+			} else {
+				args = append(args, p)
+			}
 		}
 	}
 	return args

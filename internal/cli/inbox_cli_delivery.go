@@ -34,9 +34,12 @@ func inboxCmdDelivery(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	fs := flag.NewFlagSet("inbox delivery", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	rest, err := parseInterspersedFlags(fs, args)
+	rest, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
 		return 1, errors.New("usage: dodo inbox delivery <message-id>")
@@ -70,8 +73,12 @@ func inboxCmdPendingRetries(g muxGlobalOpts, args []string, env muxCLIEnv) (int,
 	fs := flag.NewFlagSet("inbox pending-retries", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	_, helped, err := parseInboxFlags(fs, args, env.Stdout)
+	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
@@ -102,9 +109,12 @@ func inboxCmdRetrySchedule(g muxGlobalOpts, args []string, env muxCLIEnv) (int, 
 	fs := flag.NewFlagSet("inbox retry-schedule", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	rest, err := parseInterspersedFlags(fs, args)
+	rest, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
 		return 1, errors.New("usage: dodo inbox retry-schedule <message-id>")
@@ -138,9 +148,12 @@ func inboxCmdComplete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	fs := flag.NewFlagSet("inbox complete", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
-	rest, err := parseInterspersedFlags(fs, args)
+	rest, helped, err := parseInboxFlags(fs, args, env.Stdout)
 	if err != nil {
 		return 1, err
+	}
+	if helped {
+		return 0, nil
 	}
 	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
 		return 1, errors.New("usage: dodo inbox complete <message-id>")

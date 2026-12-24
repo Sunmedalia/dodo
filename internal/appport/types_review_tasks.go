@@ -107,10 +107,13 @@ type CreateTaskRequest struct {
 	Depends  []string `json:"depends,omitempty"`
 }
 
-// StartWorkerRequest starts a worker for a task in a run.
+// StartWorkerRequest starts a worker for an existing task (when TaskID is set
+// and Spec is empty) or creates and starts a new task (when Spec is provided).
 type StartWorkerRequest struct {
 	RunID    string `json:"runId"`
 	TaskID   string `json:"taskId"`
+	Title    string `json:"title,omitempty"`
+	Spec     string `json:"spec,omitempty"`
 	Agent    string `json:"agent,omitempty"`
 	Worktree string `json:"worktree,omitempty"`
 }

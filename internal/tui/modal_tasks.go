@@ -196,6 +196,10 @@ func (a *App) runActions(r *o.Run) {
 			Badge:     "test",
 			BadgeTone: toneWarning,
 			Action: func() {
+				if strings.TrimSpace(r.Integration) == "" {
+					a.ToastWarn("No integration worktree yet — integrate the run first")
+					return
+				}
 				a.openModal(&Modal{
 					Title:       "Project Test Command for " + r.ID,
 					Placeholder: "e.g. go test ./...",
@@ -205,16 +209,20 @@ func (a *App) runActions(r *o.Run) {
 						if cmd == "" {
 							return
 						}
+						snapCtx, snapCancel := context.WithTimeout(context.Background(), 3*time.Second)
+						confirmedHash, _ := core.WorktreeTreeFingerprint(snapCtx, r.Integration)
+						snapCancel()
 						a.openConfirmModal(
 							"Run confirmed project tests?",
 							fmt.Sprintf("Execute %q in integration worktree %s?", cmd, r.Integration),
 							"Run Tests",
 							func() {
 								a.runVerifyOrIntegrate(o.Request{
-									Op:          "run.verify",
-									ID:          r.ID,
-									TestCommand: cmd,
-									Confirmed:   true,
+									Op:                "run.verify",
+									ID:                r.ID,
+									TestCommand:       cmd,
+									Confirmed:         true,
+									ConfirmedTreeHash: confirmedHash,
 								}, fmt.Sprintf("Project test %q passed for %s", cmd, r.ID))
 							},
 						)
@@ -253,13 +261,16 @@ func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
 		out, err := op.Orchestrate(ctx, q)
 		a.Post(func() {
 			a.runForModalClient(clientID, func() {
+				shouldRefreshTasks := a.modal != nil && (strings.HasPrefix(a.modal.Title, "Tasks") || strings.HasPrefix(a.modal.Title, "Run ·"))
 				if err != nil {
 					if out.Verification != nil {
 						a.Toast(fmt.Sprintf("Verification failed (exit %d): %v", out.Verification.ExitCode, err))
 					} else {
 						a.Toast(err.Error())
 					}
-					a.openTasks()
+					if shouldRefreshTasks {
+						a.openTasks()
+					}
 					return
 				}
 				if out.Output != "" {
@@ -267,7 +278,9 @@ func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
 				} else {
 					a.Toast(successMsg)
 				}
-				a.openTasks()
+				if shouldRefreshTasks {
+					a.openTasks()
+				}
 			})
 		})
 	})

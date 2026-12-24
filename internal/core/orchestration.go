@@ -144,12 +144,14 @@ func (m *WorkspaceManager) executeOrchestration(ctx context.Context, q o.Request
 	}
 	out, err := e.Execute(ctx, q)
 	if err == nil && (q.Op == "run.show" || q.Op == "run.list" || q.Op == "run.active") && len(out.Runs) > 0 {
-		m.refreshRunsVerificationStaleness(ctx, e, out.Runs)
+		m.refreshRunsVerificationStaleness(ctx, e, out.Runs, q.Op == "run.list")
 	}
 	if err == nil && q.Op == "worker.done" {
 		m.orch.sessions.Delete(q.Caller)
-		if inb := m.Inbox(); inb != nil && out.RunID != "" {
-			inb.MarkRunTargetDeliveriesCompleted(out.RunID, q.Caller)
+		if q.Status == "succeeded" {
+			if inb := m.Inbox(); inb != nil && out.RunID != "" {
+				inb.MarkRunTargetDeliveriesCompleted(out.RunID, q.Caller)
+			}
 		}
 	}
 	if err == nil && out.RunID != "" && q.Op != "task.show" {

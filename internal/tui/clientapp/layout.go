@@ -83,6 +83,14 @@ func FindDirectionalNeighbor(rects []PaneRect, focusedUID string, dir string) (P
 	}
 	cx := cur.Rect.X + cur.Rect.W/2
 	cy := cur.Rect.Y + cur.Rect.H/2
+	overlapLen := func(a0, a1, b0, b1 int) int {
+		lo := max(a0, b0)
+		hi := min(a1, b1)
+		if hi > lo {
+			return hi - lo
+		}
+		return 0
+	}
 	bestScore := int(1 << 30)
 	bestIdx := -1
 	for i, cand := range rects {
@@ -91,32 +99,43 @@ func FindDirectionalNeighbor(rects []PaneRect, focusedUID string, dir string) (P
 		}
 		nx := cand.Rect.X + cand.Rect.W/2
 		ny := cand.Rect.Y + cand.Rect.H/2
-		var primary, secondary int
+		var primary, secondary, ov int
 		switch dir {
 		case "left":
-			if nx >= cx {
+			if cand.Rect.X+cand.Rect.W > cur.Rect.X {
 				continue
 			}
-			primary, secondary = cx-nx, absInt(ny-cy)
+			primary = cur.Rect.X - (cand.Rect.X + cand.Rect.W)
+			secondary = absInt(ny - cy)
+			ov = overlapLen(cur.Rect.Y, cur.Rect.Y+cur.Rect.H, cand.Rect.Y, cand.Rect.Y+cand.Rect.H)
 		case "right":
-			if nx <= cx {
+			if cand.Rect.X < cur.Rect.X+cur.Rect.W {
 				continue
 			}
-			primary, secondary = nx-cx, absInt(ny-cy)
+			primary = cand.Rect.X - (cur.Rect.X + cur.Rect.W)
+			secondary = absInt(ny - cy)
+			ov = overlapLen(cur.Rect.Y, cur.Rect.Y+cur.Rect.H, cand.Rect.Y, cand.Rect.Y+cand.Rect.H)
 		case "up":
-			if ny >= cy {
+			if cand.Rect.Y+cand.Rect.H > cur.Rect.Y {
 				continue
 			}
-			primary, secondary = cy-ny, absInt(nx-cx)
+			primary = cur.Rect.Y - (cand.Rect.Y + cand.Rect.H)
+			secondary = absInt(nx - cx)
+			ov = overlapLen(cur.Rect.X, cur.Rect.X+cur.Rect.W, cand.Rect.X, cand.Rect.X+cand.Rect.W)
 		case "down":
-			if ny <= cy {
+			if cand.Rect.Y < cur.Rect.Y+cur.Rect.H {
 				continue
 			}
-			primary, secondary = ny-cy, absInt(nx-cx)
+			primary = cand.Rect.Y - (cur.Rect.Y + cur.Rect.H)
+			secondary = absInt(nx - cx)
+			ov = overlapLen(cur.Rect.X, cur.Rect.X+cur.Rect.W, cand.Rect.X, cand.Rect.X+cand.Rect.W)
 		default:
 			return PaneRect{}, false
 		}
-		score := primary*4 + secondary
+		score := primary*100 + secondary
+		if ov == 0 {
+			score += 1_000_000
+		}
 		if score < bestScore {
 			bestScore = score
 			bestIdx = i
@@ -286,6 +305,8 @@ func (a *App) SwitchTab(ctx context.Context, tabSpec string) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
+	a.view.FocusedTabID = 0
+	a.switchFocusedPaneLocked("")
 	a.view.StatusNotice = "Switched tab"
 	a.mu.Unlock()
 	return a.Refresh(ctx)
@@ -311,6 +332,8 @@ func (a *App) CloseActiveTab(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
+	a.view.FocusedTabID = 0
+	a.switchFocusedPaneLocked("")
 	a.view.StatusNotice = "Closed tab"
 	a.mu.Unlock()
 	return a.Refresh(ctx)

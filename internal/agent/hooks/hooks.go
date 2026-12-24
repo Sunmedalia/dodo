@@ -67,6 +67,9 @@ func matchesHook(h config.AgentHookConfig, event, toolName string) bool {
 
 // HasMatch uses the same derived tool rules as RunEvent.
 func (r *HookRunner) HasMatch(event, toolName string) bool {
+	if r == nil {
+		return false
+	}
 	for _, h := range r.hooks {
 		if matchesHook(h, event, toolName) {
 			return true

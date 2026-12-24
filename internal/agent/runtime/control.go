@@ -226,6 +226,11 @@ func (s *Session) RewindToPoint(ctx context.Context, pt RewindPoint, restoreFile
 			return "", false, rErr
 		}
 		filesRestored = true
+		if st := s.sess.Store(); st != nil && st.LeafID() != pt.BeforeNodeID {
+			if err := s.sess.RewindConversation(pt.BeforeNodeID); err != nil {
+				return "", true, err
+			}
+		}
 		if len(restored) == 0 {
 			msg = fmt.Sprintf("Rewound conversation and files to %s.", pt.ID)
 		} else {
@@ -317,14 +322,41 @@ func (s *Session) SetProviderModel(providerID, model string, na config.NativeAge
 	return resolved.PrimaryID, resolved.Model, nil
 }
 
-// UpdateRuntimeConfig hot-reloads NativeAgentConfig, secrets, providers, and
-// workspace MCP trust onto the live session.
+// ApplyLivePolicy immediately updates non-blocking security/runtime policies
+// (secret env scrub list, permission timeout, web/tool/sandbox/cost/hooks)
+// even while a turn or goal is active. Does not perform MCP network I/O.
+func (s *Session) ApplyLivePolicy(na config.NativeAgentConfig, secrets map[string]string) {
+	if s == nil || s.sess == nil {
+		return
+	}
+	if s.localHost != nil {
+		s.localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
+	}
+	if s.broker != nil && s.hostCaps.Interactive {
+		if sec := na.EffectivePermissionTimeoutSec(); sec > 0 {
+			s.broker.SetTimeout(time.Duration(sec) * time.Second)
+		}
+	}
+	s.mu.Lock()
+	curProvID := s.providerID
+	s.mu.Unlock()
+	provCfg, ok := na.EffectiveProviderConfig(curProvID)
+	if !ok {
+		_, provCfg, _ = config.ResolveActiveNativeProvider(na, secrets)
+	}
+	s.sess.UpdateRuntimeConfig(na, provCfg)
+}
+
+// UpdateRuntimeConfig hot-reloads NativeAgentConfig, secrets, and providers
+// onto the live session. MCP server reconciliation is intentionally separate
+// (see AllocateMCPRevision / ReconcileMCPServersWithRevision) so config
+// reloads never block on MCP subprocess/network I/O.
 func (s *Session) UpdateRuntimeConfig(
-	ctx context.Context,
+	_ context.Context,
 	na config.NativeAgentConfig,
 	secrets map[string]string,
-	mcpSecrets map[string]config.BoundMCPSecret,
-	trustedFolders []string,
+	_ map[string]config.BoundMCPSecret,
+	_ []string,
 	overrideProvider, overrideModel string,
 	factory ProviderFactory,
 ) (string, string, error) {
@@ -337,7 +369,11 @@ func (s *Session) UpdateRuntimeConfig(
 	if s.localHost != nil {
 		s.localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	}
-	wsMCPTrusted := config.IsLocalFolderTrusted(trustedFolders, s.workspaceRoot)
+	if s.broker != nil && s.hostCaps.Interactive {
+		if sec := na.EffectivePermissionTimeoutSec(); sec > 0 {
+			s.broker.SetTimeout(time.Duration(sec) * time.Second)
+		}
+	}
 	resolved, err := ResolveProviders(ProviderResolveOptions{
 		NativeConfig:     na,
 		Secrets:          secrets,
@@ -359,11 +395,6 @@ func (s *Session) UpdateRuntimeConfig(
 		_, provCfg, _ := config.ResolveActiveNativeProvider(na, secrets)
 		s.sess.UpdateRuntimeConfig(na, provCfg)
 	}
-	rev := s.sess.AllocateMCPRevision()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	_, _ = s.sess.ReconcileMCPServersWithTrustRevision(ctx, rev, na, mcpSecrets, wsMCPTrusted)
 	s.mu.Lock()
 	provID, mod := s.providerID, s.model
 	s.mu.Unlock()
@@ -412,15 +443,37 @@ func (s *Session) SetMessageCacheTTL(ttl string) {
 	}
 }
 
-// ActivateDeferredTools promotes deferred tools in this session's registry.
+// ActivateDeferredTools promotes deferred tools in this session's registry
+// and refreshes advertised host capabilities accordingly.
 func (s *Session) ActivateDeferredTools(names ...string) {
 	if s == nil || s.registry == nil {
 		return
 	}
+	hasGroup := false
+	hasOrch := false
 	for _, name := range names {
-		if strings.TrimSpace(name) != "" {
-			s.registry.ActivateDeferred(name)
+		n := strings.TrimSpace(name)
+		if n == "" {
+			continue
 		}
+		s.registry.ActivateDeferred(n)
+		if strings.HasPrefix(n, "Group") {
+			hasGroup = true
+		}
+		switch n {
+		case "WorkerReport", "NoticeAck", "WorkerList", "TaskStatus", "TaskWait":
+			hasOrch = true
+		}
+	}
+	if hasGroup || hasOrch {
+		s.mu.Lock()
+		if hasGroup {
+			s.hostCaps.Group = true
+		}
+		if hasOrch {
+			s.hostCaps.Orchestration = true
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -429,7 +482,7 @@ func (s *Session) SetExtraEnv(env []string) {
 	if s == nil || s.localHost == nil {
 		return
 	}
-	s.localHost.ExtraEnv = append([]string(nil), env...)
+	s.localHost.SetExtraEnv(env)
 }
 
 // PromptTelemetry returns cumulative usage plus latest prompt context telemetry.
