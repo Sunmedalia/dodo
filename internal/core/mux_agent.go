@@ -95,6 +95,47 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 			}
 		}
 	}
+	if targetPane == nil && strings.TrimSpace(req.PermissionID) != "" {
+		// Check whether another client already resolved this exact permission ID
+		// so late approvals return structured AlreadyResolved instead of not_found.
+		pid := strings.TrimSpace(req.PermissionID)
+		reqInst, _, hasScope := strings.Cut(pid, ":perm-")
+		hasMatchingInst := false
+		hasAnyAgent := false
+		for _, ws := range m.workspaces {
+			for _, tab := range ws.tabs {
+				for _, id := range tab.allPaneIDs() {
+					p := ws.Panes[id]
+					if p == nil || p.Agent == nil {
+						continue
+					}
+					hasAnyAgent = true
+					if hasScope && p.Agent.InstanceID() == reqInst {
+						hasMatchingInst = true
+					}
+					if prev, ok := p.Agent.LookupResolvedPermission(pid); ok {
+						wsID, paneID := ws.ID, p.ID
+						m.mu.RUnlock()
+						return daemon.MuxApproveResponse{
+							OK:              false,
+							WorkspaceID:     wsID,
+							PaneID:          paneID,
+							PermissionID:    prev.PermissionID,
+							InstanceID:      prev.InstanceID,
+							Decision:        prev.Decision,
+							ResolvedBy:      prev.ResolvedBy,
+							AlreadyResolved: true,
+							Reason:          "already_resolved",
+						}, nil
+					}
+				}
+			}
+		}
+		if hasScope && hasAnyAgent && !hasMatchingInst {
+			m.mu.RUnlock()
+			return daemon.MuxApproveResponse{}, staleControl("permission belongs to a different execution instance (stale)")
+		}
+	}
 	if targetPane == nil || targetPane.Agent == nil {
 		m.mu.RUnlock()
 		return daemon.MuxApproveResponse{}, notFoundControl("no agent pane with pending permission found")
@@ -111,15 +152,42 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 	}
 	m.mu.RUnlock()
 
-	if !agentCtrl.ResolvePermission(permID, decision) {
-		return daemon.MuxApproveResponse{}, invalidControl("could not resolve permission (not found or allow_always not permitted for high-risk command)")
+	actor := strings.TrimSpace(req.ClientID)
+	if actor == "" {
+		actor = "rpc"
+	}
+	res := agentCtrl.ResolvePermissionWithResult(permID, decision, actor)
+	if res.AlreadyResolved {
+		return daemon.MuxApproveResponse{
+			OK:              false,
+			WorkspaceID:     wsID,
+			PaneID:          paneID,
+			PermissionID:    res.PermissionID,
+			InstanceID:      res.InstanceID,
+			Decision:        res.Decision,
+			ResolvedBy:      res.ResolvedBy,
+			AlreadyResolved: true,
+			Reason:          res.Reason,
+		}, nil
+	}
+	if !res.Applied {
+		switch res.Reason {
+		case "not_found":
+			return daemon.MuxApproveResponse{}, notFoundControl("pending permission not found")
+		case "instance_mismatch":
+			return daemon.MuxApproveResponse{}, staleControl("permission belongs to a different execution instance (stale)")
+		default:
+			return daemon.MuxApproveResponse{}, invalidControl("could not resolve permission (" + res.Reason + ")")
+		}
 	}
 	return daemon.MuxApproveResponse{
 		OK:           true,
 		WorkspaceID:  wsID,
 		PaneID:       paneID,
-		PermissionID: permID,
-		Decision:     decision,
+		PermissionID: res.PermissionID,
+		InstanceID:   res.InstanceID,
+		Decision:     res.Decision,
+		ResolvedBy:   res.ResolvedBy,
 	}, nil
 }
 

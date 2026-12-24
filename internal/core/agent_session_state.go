@@ -210,6 +210,9 @@ func (a *AgentController) sessionIDLocked() string {
 	if r, ok := a.runner.(*nativeRunner); ok && r != nil && r.sess != nil {
 		return r.sess.SessionID()
 	}
+	if r, ok := a.runner.(*customBackendRunner); ok && r != nil && r.sess != nil {
+		return r.sess.SessionID()
+	}
 	return ""
 }
 
@@ -417,16 +420,20 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.appliedCfgVersion = 0
 	a.turnActive = false
 	a.draft = ""
+	a.instanceID = newControllerInstanceID()
 	a.allowedRules = map[string]bool{}
+	a.resolvedPerms = map[string]PermissionResolveResult{}
 	a.lastError = ""
 	a.cancelAllPermissionsLocked()
 
 	a.agentID = config.NativeAgentID
 	a.agentName = config.NativeAgentID
 	a.isNative = true
-	pid, _, mod := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
-	a.providerID = pid
-	a.model = mod
+	if a.agentBackend == nil {
+		pid, _, mod := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
+		a.providerID = pid
+		a.model = mod
+	}
 	if a.mode == "" {
 		a.mode = a.cfg.NativeAgent.EffectiveMode()
 	}
@@ -582,13 +589,15 @@ func (a *AgentController) Clear() error {
 	a.appliedCfgVersion = 0
 	a.turnActive = false
 	a.draft = ""
+	a.cancelAllPermissionsLocked()
+	a.instanceID = newControllerInstanceID()
 	a.allowedRules = map[string]bool{}
+	a.resolvedPerms = map[string]PermissionResolveResult{}
 	a.items = nil
 	a.markItemsDirtyLocked()
 	a.plan = nil
 	a.lastError = ""
 	a.state = "ready"
-	a.cancelAllPermissionsLocked()
 	onSession := a.onNewGroupSession
 	onFullCompact := a.onFullCompact
 	a.mu.Unlock()

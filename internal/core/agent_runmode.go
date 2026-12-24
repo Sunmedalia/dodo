@@ -106,6 +106,10 @@ func (a *AgentController) ensureNativeRunnerReady(ctx context.Context) (*nativeR
 		a.mu.Unlock()
 		return nil, errors.New("goal/loop modes require the built-in dodo agent")
 	}
+	if a.agentBackend != nil {
+		a.mu.Unlock()
+		return nil, errors.New("goal/loop modes are not supported by the active custom agent backend")
+	}
 	if nr, ok := a.runner.(*nativeRunner); ok && nr != nil && nr.sess != nil {
 		a.mu.Unlock()
 		return nr, nil

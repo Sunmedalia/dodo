@@ -6,7 +6,6 @@ import (
 
 	"dodo/internal/agent/tools"
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 )
 
@@ -296,10 +295,6 @@ func (m *WorkspaceManager) LatestInboxNotice() (uint64, *inbox.Message) {
 
 func (m *WorkspaceManager) handleAgentInboxTool(ctx context.Context, wsID, paneID int, agentName string, req tools.InboxRequest) (string, error) {
 	return m.Inbox().HandleAgentTool(ctx, wsID, paneID, agentName, req)
-}
-
-func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	return m.Inbox().HandleRPC(req)
 }
 
 func (m *WorkspaceManager) noteInboxPanes(addrs ...string) { m.Inbox().NoteOwnedPanes(addrs...) }

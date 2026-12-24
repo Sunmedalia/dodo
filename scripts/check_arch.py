@@ -84,6 +84,7 @@ BUSINESS_PREFIXES = (
 PURE_TUI_SUBPKGS = {
     "dodo/internal/tui/tty",
     "dodo/internal/tui/attach",
+    "dodo/internal/tui/clientapp",
     "dodo/internal/tui/md",
     "dodo/internal/tui/color",
     "dodo/internal/tui/fuzzy",
@@ -94,6 +95,24 @@ PURE_TUI_SUBPKGS = {
 NO_TERMINAL_TUI_SUBPKGS = {
     "dodo/internal/tui/tty",
     "dodo/internal/tui/attach",
+    "dodo/internal/tui/clientapp",
+}
+
+PURE_STDLIB_PKGS = {
+    "dodo/internal/core/events",
+    "dodo/internal/appport",
+}
+
+NATIVE_AGENT_PREFIXES = (
+    "dodo/internal/agent",
+    "dodo/cmd/dodo-agent",
+    "dodo/sdk/agent",
+)
+
+INDEPENDENT_CLIENT_PKGS = {
+    "dodo/internal/client",
+    "dodo/internal/tui/clientapp",
+    "dodo/cmd/dodo-tui",
 }
 
 TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
@@ -102,6 +121,18 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/cli",
         "github.com/gdamore/tcell",
         "dodo/internal/clipboard",
+    ),
+    "dodo/cmd/dodo-server": (
+        "dodo/internal/tui",
+        "dodo/internal/clipboard",
+        "github.com/gdamore/tcell",
+    ),
+    "dodo/internal/tui/clientapp": (
+        "dodo/internal/core",
+        "dodo/internal/agent",
+        "dodo/internal/daemon",
+        "dodo/internal/cli",
+        "dodo/internal/terminal",
     ),
     "dodo/internal/daemon": (
         "dodo/internal/tui",
@@ -166,7 +197,7 @@ def has_prefix(imp: str, prefix: str) -> bool:
 def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    for base in ("cmd", "internal"):
+    for base in ("cmd", "internal", "sdk"):
         base_dir = root / base
         if not base_dir.is_dir():
             continue
@@ -181,6 +212,16 @@ def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
                 errors.append(f"size: {rel} has {lines} lines (hard limit {HARD_LIMIT})")
             elif lines > SOFT_LIMIT:
                 warnings.append(f"size: {rel} has {lines} lines (soft limit {SOFT_LIMIT})")
+    # Enforce that core business service files (internal/core/service_*.go) do not
+    # directly import daemon transport DTOs; protocol conversion belongs in boundary adapters.
+    core_dir = root / "internal" / "core"
+    if core_dir.is_dir():
+        for p in sorted(core_dir.glob("service_*.go")):
+            if p.name.endswith("_test.go"):
+                continue
+            if '"dodo/internal/daemon"' in p.read_text(encoding="utf-8"):
+                rel = p.relative_to(root).as_posix()
+                errors.append(f"boundary: core business service {rel} must not directly import dodo/internal/daemon")
     return errors, warnings
 
 
@@ -196,6 +237,8 @@ def check_anti_bypass(root: pathlib.Path) -> list[str]:
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode == 0:
@@ -213,6 +256,8 @@ def check_imports(root: pathlib.Path) -> list[str]:
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -247,9 +292,31 @@ def check_imports(root: pathlib.Path) -> list[str]:
         for dep in deps:
             if dep == path:
                 continue
-            if path == "dodo/internal/core/events":
+            if path in PURE_STDLIB_PKGS:
                 if dep.startswith("dodo/") or has_prefix(dep, "github.com/gdamore/tcell") or has_prefix(dep, "github.com/charmbracelet/ultraviolet") or has_prefix(dep, "github.com/charmbracelet/x/vt") or has_prefix(dep, "github.com/charmbracelet/x/ansi"):
                     errors.append(f"dep: pure package {path} must not transitively depend on {dep}")
+
+            if any(has_prefix(path, pfx) for pfx in NATIVE_AGENT_PREFIXES):
+                for forbid in ("dodo/internal/core", "dodo/internal/tui", "dodo/internal/cli", "dodo/internal/daemon", "github.com/gdamore/tcell"):
+                    if has_prefix(dep, forbid):
+                        errors.append(f"dep: Native Agent package {path} must not transitively depend on {dep}")
+
+            if any(has_prefix(path, pfx) for pfx in INDEPENDENT_CLIENT_PKGS):
+                for forbid in (
+                    "dodo/internal/core",
+                    "dodo/internal/agent",
+                    "dodo/internal/cli",
+                    "dodo/internal/terminal",
+                    "dodo/internal/git",
+                    "dodo/internal/review",
+                    "dodo/internal/search",
+                    "dodo/internal/orchestration",
+                    "dodo/internal/group",
+                    "dodo/internal/workspace",
+                    "modernc.org/sqlite",
+                ):
+                    if has_prefix(dep, forbid):
+                        errors.append(f"dep: independent client {path} must not transitively depend on {dep}")
 
             if path in CORE_SUBPKGS_NO_CORE:
                 if dep == "dodo/internal/core" or any(has_prefix(dep, f) for f in (
@@ -261,9 +328,11 @@ def check_imports(root: pathlib.Path) -> list[str]:
                 )):
                     errors.append(f"dep: core subpackage {path} must not transitively depend on {dep}")
 
-            for forbid in TRANSITIVE_FORBIDDEN.get(path, ()):
-                if has_prefix(dep, forbid):
-                    errors.append(f"dep: {path} must not transitively depend on {dep}")
+            for owner_prefix, forbidden_list in TRANSITIVE_FORBIDDEN.items():
+                if has_prefix(path, owner_prefix):
+                    for forbid in forbidden_list:
+                        if has_prefix(dep, forbid):
+                            errors.append(f"dep: {path} must not transitively depend on {dep}")
 
             if path in LEAF_PACKAGES:
                 if has_prefix(dep, "github.com/gdamore/tcell"):
@@ -293,6 +362,10 @@ def check_imports(root: pathlib.Path) -> list[str]:
             for forbid in TEST_FORBIDDEN.get(path, ()):
                 if has_prefix(timp, forbid):
                     errors.append(f"test-import: {path} tests must not import {timp}")
+            if any(has_prefix(path, pfx) for pfx in NATIVE_AGENT_PREFIXES):
+                for forbid in ("dodo/internal/core", "dodo/internal/tui", "dodo/internal/cli", "dodo/internal/daemon", "github.com/gdamore/tcell"):
+                    if has_prefix(timp, forbid):
+                        errors.append(f"test-import: Native Agent package {path} tests must not import {timp}")
 
     return errors
 

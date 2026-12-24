@@ -129,6 +129,15 @@ func (a managerRPCAdapter) Approve(req daemon.MuxApproveRequest) (daemon.MuxAppr
 func (a managerRPCAdapter) Agent(ctx context.Context, req daemon.MuxAgentRequest) (daemon.MuxAgentResponse, error) {
 	return a.m.muxAgent(ctx, req)
 }
+func (a managerRPCAdapter) AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error) {
+	return a.m.muxAgentSnapshot(req)
+}
+func (a managerRPCAdapter) ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
+	return a.m.muxReviewList(req)
+}
+func (a managerRPCAdapter) ReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
+	return a.m.muxReviewDecide(req)
+}
 func (a managerRPCAdapter) Hook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error) {
 	return a.m.muxHook(ctx, req)
 }
@@ -142,6 +151,7 @@ func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterLayoutHandlers(r, m)
 	muxrpc.RegisterSessionHandlers(r, m.Sessions())
 	muxrpc.RegisterAgentHandlers(r, ad)
+	muxrpc.RegisterReviewHandlers(r, ad)
 	muxrpc.RegisterInboxHandlers(r, m.Inbox())
 	muxrpc.RegisterGroupHandlers(r, m.Groups())
 	muxrpc.RegisterOrchestrationHandlers(r, m.Orchestration())
@@ -190,4 +200,8 @@ func notFoundControl(msg string) error {
 
 func busyControl(msg string) error {
 	return &daemon.ControlError{Code: daemon.CodeControlBusy, Message: msg}
+}
+
+func staleControl(msg string) error {
+	return &daemon.ControlError{Code: daemon.CodeControlStale, Message: msg}
 }

@@ -69,12 +69,19 @@ type SessionControlService interface {
 	RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
 }
 
-// AgentControlService handles agent permissions, actions, and external hooks.
+// AgentControlService handles agent permissions, snapshots, actions, and external hooks.
 type AgentControlService interface {
 	Permissions(req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error)
 	Approve(req daemon.MuxApproveRequest) (daemon.MuxApproveResponse, error)
 	Agent(ctx context.Context, req daemon.MuxAgentRequest) (daemon.MuxAgentResponse, error)
+	AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error)
 	Hook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error)
+}
+
+// ReviewControlService handles structured workspace diff review inspection and decisions.
+type ReviewControlService interface {
+	ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error)
+	ReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error)
 }
 
 // InboxControlService handles shared inbox RPC actions.
@@ -223,7 +230,20 @@ func RegisterAgentHandlers(r *Router, svc AgentControlService) {
 		return svc.Approve(req)
 	})
 	HandleTyped(r, daemon.ActionMuxAgent, svc.Agent)
+	HandleTyped(r, daemon.ActionMuxAgentSnapshot, func(_ context.Context, req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error) {
+		return svc.AgentSnapshot(req)
+	})
 	HandleTyped(r, daemon.ActionMuxHook, svc.Hook)
+}
+
+// RegisterReviewHandlers registers structured file review RPC actions on r.
+func RegisterReviewHandlers(r *Router, svc ReviewControlService) {
+	HandleTyped(r, daemon.ActionMuxReviewList, func(_ context.Context, req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
+		return svc.ReviewList(req)
+	})
+	HandleTyped(r, daemon.ActionMuxReviewDecide, func(_ context.Context, req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
+		return svc.ReviewDecide(req)
+	})
 }
 
 // RegisterInboxHandlers registers shared inbox actions on r.

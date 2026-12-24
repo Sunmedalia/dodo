@@ -52,6 +52,8 @@ const (
 	CodeControlInvalid     = "invalid"
 	CodeControlUnsupported = "unsupported"
 	CodeControlBusy        = "busy"
+	CodeControlStale       = "stale"
+	CodeControlInternal    = "internal"
 )
 
 // UnsavedChangesError describes a daemon shutdown refusal caused by dirty buffers.

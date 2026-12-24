@@ -51,6 +51,7 @@ type TranscriptItem struct {
 // PendingPermission is an interactive approval request waiting on the user.
 type PendingPermission struct {
 	ID         string
+	InstanceID string
 	AgentName  string
 	ToolName   string
 	Title      string
@@ -226,6 +227,9 @@ type AgentController struct {
 	rebuildMu                 sync.Mutex
 	cancel                    context.CancelFunc
 	runner                    agentRunner
+	agentBackend              AgentBackend
+	instanceID                string
+	resolvedPerms             map[string]PermissionResolveResult
 	providerFactory           func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
@@ -259,7 +263,9 @@ func NewAgentController(root string, cfg config.Config, backend workspace.Backen
 		mode:            cfg.NativeAgent.EffectiveMode(),
 		reasoningEffort: cfg.NativeAgent.ReasoningEffort,
 		state:           "ready",
+		instanceID:      newControllerInstanceID(),
 		allowedRules:    map[string]bool{},
+		resolvedPerms:   map[string]PermissionResolveResult{},
 		providerFactory: llm.NewProvider,
 	}
 	pid, _, mod := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)

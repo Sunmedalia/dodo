@@ -15,7 +15,7 @@ import (
 // togglePane is the keyboard semantic: open -> focus -> hide (kept alive) -> restore.
 func (a *App) togglePane(kind core.PaneKind) {
 	wsID, tabID := a.viewScope()
-	p := a.mgr.TogglePaneIn(wsID, tabID, kind, a.compactCompanion())
+	p := a.layoutPort().TogglePaneIn(wsID, tabID, kind, a.compactCompanion())
 	a.initConfigPane(p)
 	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
@@ -24,7 +24,7 @@ func (a *App) togglePane(kind core.PaneKind) {
 // togglePaneVisibility is the top-bar button semantic: show <-> hide (kept alive).
 func (a *App) togglePaneVisibility(kind core.PaneKind) {
 	wsID, tabID := a.viewScope()
-	p := a.mgr.TogglePaneVisibilityIn(wsID, tabID, kind, a.compactCompanion())
+	p := a.layoutPort().TogglePaneVisibilityIn(wsID, tabID, kind, a.compactCompanion())
 	a.initConfigPane(p)
 	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
@@ -36,7 +36,7 @@ func (a *App) hideActivePane() {
 		return
 	}
 	wsID, tabID := a.viewScope()
-	if err := a.mgr.HideActivePaneIn(wsID, tabID); err != nil {
+	if err := a.layoutPort().HideActivePaneIn(wsID, tabID); err != nil {
 		a.Toast(err.Error())
 		return
 	}
@@ -57,7 +57,7 @@ func (a *App) closeActivePane() {
 func (a *App) closePane(paneID int) {
 	doClose := func() {
 		a.cancelConfigPaneThemePreview(paneID)
-		if err := a.mgr.ClosePane(paneID); err != nil {
+		if err := a.layoutPort().ClosePane(paneID); err != nil {
 			a.Toast(err.Error())
 			return
 		}
@@ -70,7 +70,7 @@ func (a *App) closePane(paneID int) {
 	var extra []ModalItem
 	if a.workspaceQueryPort().CanHidePane(paneID) {
 		extra = append(extra, ModalItem{Label: "Hide (keep running)", Detail: "Minimize out of view without stopping it (Menu / Ctrl+K restores)", Action: func() {
-			if err := a.mgr.HidePane(paneID); err != nil {
+			if err := a.layoutPort().HidePane(paneID); err != nil {
 				a.Toast(err.Error())
 			}
 			a.reconcileThemePreview()
@@ -303,7 +303,7 @@ func (a *App) toggleZoom() {
 		}
 	}
 	wsID, tabID := a.viewScope()
-	if !a.mgr.ToggleZoomIn(wsID, tabID) {
+	if !a.layoutPort().ToggleZoomIn(wsID, tabID) {
 		a.Toast("Pane restored")
 	}
 }

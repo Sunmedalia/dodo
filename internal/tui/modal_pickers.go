@@ -64,7 +64,7 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 		mouseSelect: true,
 	}, func(kind core.PaneKind) {
 		wsID, tabID := a.viewScope()
-		p, _ := a.mgr.SplitActiveIn(wsID, tabID, axis, kind)
+		p, _ := a.layoutPort().SplitActiveIn(wsID, tabID, axis, kind)
 		a.initConfigPane(p)
 		a.SyncFocusWithActivePane()
 	}, func(tool launchTool) {

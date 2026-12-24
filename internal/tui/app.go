@@ -223,6 +223,7 @@ type AppOptions struct {
 	CrossProjectTodos         CrossProjectTodoPort
 	Catalog                   CatalogPort
 	WorkspaceQuery            WorkspaceQueryPort
+	Layout                    LayoutCommandPort
 	Sessions                  SessionPort
 	Config                    config.Config
 	Screen                    tcell.Screen
@@ -478,6 +479,7 @@ type App struct {
 	crossTodos           CrossProjectTodoPort
 	catalog              CatalogPort
 	wsQuery              WorkspaceQueryPort
+	layout               LayoutCommandPort
 	sessions             SessionPort
 	paneControllers      map[core.PaneKind]PaneController
 	cfg                  config.Config
@@ -542,6 +544,7 @@ func New(opts AppOptions) *App {
 		crossTodos:           opts.CrossProjectTodos,
 		catalog:              opts.Catalog,
 		wsQuery:              opts.WorkspaceQuery,
+		layout:               opts.Layout,
 		sessions:             opts.Sessions,
 		paneControllers:      defaultPaneControllers(),
 		cfg:                  cfg,

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dodo/internal/agent/harness"
 	"dodo/internal/daemon"
 	o "dodo/internal/orchestration"
 )
@@ -537,8 +536,8 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				_ = at.ag.SetNativeProviderModel(at.providerID, at.model)
 			}
 			if at.sessionID != "" {
-				if at.ag.Snapshot().IsNative {
-					exists, existErr := harness.SessionExists("", at.wsRoot, at.sessionID)
+				if at.ag.BackendCapabilities().SupportsResume {
+					exists, existErr := at.ag.SessionExists(at.sessionID)
 					if existErr != nil {
 						item := RestoreReportItem{
 							Category:    "session",
@@ -565,12 +564,13 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 							ID:          fmt.Sprintf("session-%d", at.paneID),
 							Label:       at.sessionID,
 							Status:      "skipped",
-							Detail:      "saved native session no longer exists on disk",
+							Detail:      "saved agent session no longer exists in storage",
 							WorkspaceID: at.wsID,
 							PaneID:      at.paneID,
 							SessionID:   at.sessionID,
 						}
 						if recordRes {
+							res.Warnings = append(res.Warnings, fmt.Sprintf("agent session %s no longer exists in storage", at.sessionID))
 							res.Report.Add(item)
 						} else if m.sessionSvc != nil {
 							m.sessionSvc.recordAsyncRestoreItem(item)

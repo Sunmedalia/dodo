@@ -499,7 +499,7 @@ func (a *App) focusAgentPane(id int) {
 
 func (a *App) focusPaneByID(id int, zoom bool) bool {
 	// Re-resolve at activation in case the pane was moved or closed.
-	target, tabID, pane := a.mgr.FocusPaneByIDIn(id, !a.viewOverride, zoom)
+	target, tabID, pane := a.layoutPort().FocusPaneByIDIn(id, !a.viewOverride, zoom)
 	if target == nil || pane == nil {
 		return false
 	}

@@ -130,14 +130,19 @@ type MuxApproveRequest struct {
 	Target       string `json:"target,omitempty"`
 	PermissionID string `json:"permissionId,omitempty"`
 	Decision     string `json:"decision"` // "allow_once" | "allow_always" | "reject" | "cancel"
+	ClientID     string `json:"clientId,omitempty"`
 }
 
 type MuxApproveResponse struct {
-	OK           bool   `json:"ok"`
-	WorkspaceID  int    `json:"workspaceId"`
-	PaneID       int    `json:"paneId"`
-	PermissionID string `json:"permissionId"`
-	Decision     string `json:"decision"`
+	OK              bool   `json:"ok"`
+	WorkspaceID     int    `json:"workspaceId"`
+	PaneID          int    `json:"paneId"`
+	PermissionID    string `json:"permissionId"`
+	InstanceID      string `json:"instanceId,omitempty"`
+	Decision        string `json:"decision"`
+	ResolvedBy      string `json:"resolvedBy,omitempty"`
+	AlreadyResolved bool   `json:"alreadyResolved,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 type MuxAgentRequest struct {

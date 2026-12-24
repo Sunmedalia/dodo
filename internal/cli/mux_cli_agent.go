@@ -107,7 +107,19 @@ func muxCmdApprove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, resp)
+		if err := writeJSON(env.Stdout, resp); err != nil {
+			return 1, err
+		}
+		if resp.AlreadyResolved || !resp.OK {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	if resp.AlreadyResolved {
+		return 1, fmt.Errorf("permission %s already resolved (%s by %s)", resp.PermissionID, resp.Decision, resp.ResolvedBy)
+	}
+	if !resp.OK {
+		return 1, fmt.Errorf("permission %s was not applied (%s)", resp.PermissionID, resp.Reason)
 	}
 	paneLbl := fmt.Sprintf("p%d", resp.PaneID)
 	if resp.WorkspaceID > 0 {

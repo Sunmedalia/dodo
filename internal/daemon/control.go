@@ -157,22 +157,23 @@ type MuxTabInfo struct {
 }
 
 type MuxWorkspaceInfo struct {
-	Ref          string        `json:"ref,omitempty"` // canonical workspace handle, e.g. "w1"
-	UID          string        `json:"uid,omitempty"` // opaque persistent workspace UID, e.g. "ws_a1b2c3d4"
-	ID           int           `json:"id"`
-	Title        string        `json:"title"`
-	Active       bool          `json:"active"`
-	Worktree     bool          `json:"worktree,omitempty"`
-	WorkRoot     string        `json:"workRoot,omitempty"`
-	Branch       string        `json:"branch,omitempty"`
-	SetupState   string        `json:"setupState,omitempty"`   // "" | "running" | "ok" | "failed" | "skipped_untrusted"
-	SetupMessage string        `json:"setupMessage,omitempty"` // human summary of last copy/setup outcome
-	CopiedFiles  []string      `json:"copiedFiles,omitempty"`  // relative paths copied into the worktree
-	ActiveTabID  int           `json:"activeTabId,omitempty"`
-	ActivePaneID int           `json:"activePaneId"`
-	ZoomedPaneID int           `json:"zoomedPaneId,omitempty"`
-	Tabs         []MuxTabInfo  `json:"tabs,omitempty"`
-	Panes        []MuxPaneInfo `json:"panes"`
+	Ref            string        `json:"ref,omitempty"` // canonical workspace handle, e.g. "w1"
+	UID            string        `json:"uid,omitempty"` // opaque persistent workspace UID, e.g. "ws_a1b2c3d4"
+	ID             int           `json:"id"`
+	Title          string        `json:"title"`
+	Active         bool          `json:"active"`
+	Worktree       bool          `json:"worktree,omitempty"`
+	WorkRoot       string        `json:"workRoot,omitempty"`
+	Branch         string        `json:"branch,omitempty"`
+	SetupState     string        `json:"setupState,omitempty"`   // "" | "running" | "ok" | "failed" | "skipped_untrusted"
+	SetupMessage   string        `json:"setupMessage,omitempty"` // human summary of last copy/setup outcome
+	CopiedFiles    []string      `json:"copiedFiles,omitempty"`  // relative paths copied into the worktree
+	ActiveTabID    int           `json:"activeTabId,omitempty"`
+	ActivePaneID   int           `json:"activePaneId"`
+	ZoomedPaneID   int           `json:"zoomedPaneId,omitempty"`
+	PendingReviews int           `json:"pendingReviews,omitempty"`
+	Tabs           []MuxTabInfo  `json:"tabs,omitempty"`
+	Panes          []MuxPaneInfo `json:"panes"`
 }
 
 type MuxListRequest struct {
@@ -181,15 +182,16 @@ type MuxListRequest struct {
 }
 
 type MuxListResponse struct {
-	DaemonID       string             `json:"daemonId,omitempty"`
-	Root           string             `json:"root"`
-	ActiveWSID     int                `json:"activeWorkspaceId"`
-	ActivePaneID   int                `json:"activePaneId"`
-	EventSeq       uint64             `json:"eventSeq,omitempty"`
-	Workspaces     []MuxWorkspaceInfo `json:"workspaces"`
-	TotalPanes     int                `json:"totalPanes"`
-	TotalTerminals int                `json:"totalTerminals"`
-	TotalAgents    int                `json:"totalAgents"`
+	DaemonID           string             `json:"daemonId,omitempty"`
+	Root               string             `json:"root"`
+	ActiveWSID         int                `json:"activeWorkspaceId"`
+	ActivePaneID       int                `json:"activePaneId"`
+	EventSeq           uint64             `json:"eventSeq,omitempty"`
+	StructuralRevision uint64             `json:"structuralRevision,omitempty"`
+	Workspaces         []MuxWorkspaceInfo `json:"workspaces"`
+	TotalPanes         int                `json:"totalPanes"`
+	TotalTerminals     int                `json:"totalTerminals"`
+	TotalAgents        int                `json:"totalAgents"`
 }
 
 type MuxCaptureRequest struct {
@@ -213,6 +215,7 @@ type MuxPermissionOption struct {
 
 type MuxPermissionInfo struct {
 	ID          string                `json:"id"`
+	InstanceID  string                `json:"instanceId,omitempty"`
 	WorkspaceID int                   `json:"workspaceId"`
 	PaneID      int                   `json:"paneId"`
 	AgentName   string                `json:"agentName,omitempty"`
@@ -527,6 +530,13 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 // and invokes onEvent for every FrameEvent pushed by the server until ctx is
 // canceled, the server closes the stream, or onEvent returns an error.
 func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, onEvent func(json.RawMessage) error) error {
+	return SubscribeWithReady(ctx, sockPath, req, nil, onEvent)
+}
+
+// SubscribeWithReady behaves like Subscribe and invokes onReady immediately
+// after the server confirms the FrameWelcome handshake so callers can return
+// connection, protocol, or target-validation errors synchronously.
+func SubscribeWithReady(ctx context.Context, sockPath string, req MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -594,6 +604,9 @@ func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, on
 	_ = conn.SetDeadline(time.Time{})
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
+	}
+	if onReady != nil {
+		onReady()
 	}
 	if ctx.Err() != nil {
 		return nil

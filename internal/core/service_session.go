@@ -13,7 +13,6 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core/ports"
 	"dodo/internal/core/session"
-	"dodo/internal/daemon"
 )
 
 // SessionExitError describes a final session save or clear failure observed
@@ -60,8 +59,8 @@ func (e *SessionExitError) Unwrap() error {
 type SessionWorkbench interface {
 	Root() string
 	ConfigFilePath() string
-	DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.WorkbenchSnapshot
-	RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error)
+	DumpWorkbenchSnapshot(ui *WorkbenchUIState) session.WorkbenchSnapshot
+	RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error)
 	CheckBusyForRestore() (busy bool, reason string)
 	ResumePrimaryAgent(resumeID string) string
 }
@@ -121,11 +120,11 @@ func (w managerSessionWorkbench) ConfigFilePath() string {
 	return p
 }
 
-func (w managerSessionWorkbench) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
+func (w managerSessionWorkbench) DumpWorkbenchSnapshot(ui *WorkbenchUIState) session.WorkbenchSnapshot {
 	return w.m.DumpWorkbenchSnapshot(ui)
 }
 
-func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
+func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
 	return w.m.RestoreWorkbenchSnapshotWithOptions(ctx, snap, opts)
 }
 
@@ -223,9 +222,9 @@ func (s *SessionService) SetUIStateProvider(fn func() *WorkbenchUIState) {
 }
 
 // Load reads a snapshot from path (or the service default path when empty).
-func (s *SessionService) Load(path string) (daemon.WorkbenchSnapshot, error) {
+func (s *SessionService) Load(path string) (session.WorkbenchSnapshot, error) {
 	if s == nil {
-		return daemon.WorkbenchSnapshot{}, os.ErrNotExist
+		return session.WorkbenchSnapshot{}, os.ErrNotExist
 	}
 	if strings.TrimSpace(path) == "" {
 		path = s.Path()
@@ -249,9 +248,9 @@ func (s *SessionService) Clear() error {
 }
 
 // Dump captures the current workbench snapshot without writing to the repository.
-func (s *SessionService) Dump(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
+func (s *SessionService) Dump(ui *WorkbenchUIState) session.WorkbenchSnapshot {
 	if s == nil || s.wb == nil {
-		return daemon.WorkbenchSnapshot{}
+		return session.WorkbenchSnapshot{}
 	}
 	return s.wb.DumpWorkbenchSnapshot(ui)
 }
@@ -311,9 +310,9 @@ func (s *SessionService) recordAsyncRestoreItem(item RestoreReportItem) {
 }
 
 // Save dumps and persists the current workbench snapshot under saveMu.
-func (s *SessionService) Save(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
+func (s *SessionService) Save(path string, ui *WorkbenchUIState) (string, session.WorkbenchSnapshot, error) {
 	if s == nil || s.wb == nil {
-		return path, daemon.WorkbenchSnapshot{}, nil
+		return path, session.WorkbenchSnapshot{}, nil
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
@@ -346,12 +345,12 @@ func (s *SessionService) Save(path string, ui *WorkbenchUIState) (string, daemon
 }
 
 // Restore reconstructs workbench state from snap with default synchronous options.
-func (s *SessionService) Restore(ctx context.Context, snap daemon.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
+func (s *SessionService) Restore(ctx context.Context, snap session.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
 	return s.RestoreWithOptions(ctx, snap, RestoreOptions{})
 }
 
 // RestoreWithOptions reconstructs workbench state from snap using opts.
-func (s *SessionService) RestoreWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
+func (s *SessionService) RestoreWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
 	if s == nil || s.wb == nil {
 		return nil, fmt.Errorf("session workbench unavailable")
 	}
@@ -473,65 +472,4 @@ func (s *SessionService) ApplyStartupResume(resumeID string) string {
 		return ""
 	}
 	return s.wb.ResumePrimaryAgent(resumeID)
-}
-
-// SaveSession handles the `mux.save-session` RPC action.
-func (s *SessionService) SaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	path, snap, err := s.Save(req.Path, nil)
-	if err != nil {
-		return daemon.MuxSessionSnapshotResponse{}, invalidControl("save session failed: " + err.Error())
-	}
-	tabs, panes, hidden := 0, 0, 0
-	for _, ws := range snap.Workspaces {
-		tabs += len(ws.Tabs)
-		for _, t := range ws.Tabs {
-			panes += countLayoutLeaves(t.Layout)
-			hidden += len(t.HiddenPanes)
-		}
-	}
-	return daemon.MuxSessionSnapshotResponse{
-		OK:          true,
-		Path:        path,
-		Workspaces:  len(snap.Workspaces),
-		Tabs:        tabs,
-		Panes:       panes,
-		HiddenPanes: hidden,
-	}, nil
-}
-
-// RestoreSession handles the `mux.restore-session` RPC action.
-func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	path := strings.TrimSpace(req.Path)
-	if path == "" {
-		path = s.Path()
-	}
-	snap, meta, err := session.LoadWithMigration(s.Repo(), path, s.clock.Now())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
-		}
-		return daemon.MuxSessionSnapshotResponse{}, invalidControl(err.Error())
-	}
-	if !req.Force && s.wb != nil {
-		if busy, reason := s.wb.CheckBusyForRestore(); busy {
-			return daemon.MuxSessionSnapshotResponse{}, busyControl("cannot restore session while " + reason + " (pass force=true to override)")
-		}
-	}
-	res, err := s.Restore(ctx, snap)
-	if err != nil {
-		return daemon.MuxSessionSnapshotResponse{}, invalidControl("restore session failed: " + err.Error())
-	}
-	res.Report.MigratedFrom = meta.MigratedFrom
-	res.Report.MigrationBackup = meta.MigrationBackup
-	s.setLastRestoreReport(&res.Report, nil)
-	return daemon.MuxSessionSnapshotResponse{
-		OK:          true,
-		Path:        path,
-		Workspaces:  res.Workspaces,
-		Tabs:        res.Tabs,
-		Panes:       res.Panes,
-		HiddenPanes: res.HiddenPanes,
-		Resumed:     res.ResumedAgent,
-		Warnings:    res.Warnings,
-	}, nil
 }

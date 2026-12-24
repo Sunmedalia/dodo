@@ -180,6 +180,9 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 	switch kind {
 	case PaneAgent:
 		p.Agent = NewAgentController(ws.Root, m.cfg, m.backend, ws.Review, m.emitChange)
+		if m.agentBackend != nil {
+			p.Agent.SetAgentBackend(m.agentBackend)
+		}
 		p.Agent.SetStreamNotify(m.emitStreamPaint)
 		wsID := ws.ID
 		tabID := tab.ID

@@ -1,0 +1,194 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"dodo/internal/config"
+	"dodo/internal/core"
+	"dodo/internal/daemon"
+)
+
+var (
+	version = "0.1.6"
+	buildID = "dev"
+)
+
+type serverFlags struct {
+	root           string
+	configPath     string
+	daemonID       string
+	socketPath     string
+	metaPath       string
+	readyFD        int
+	noSession      bool
+	restoreSession bool
+	resumeID       string
+	showVersion    bool
+}
+
+func main() {
+	if err := runServer(context.Background(), os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "dodo-server:", err)
+		os.Exit(1)
+	}
+}
+
+func runServer(ctx context.Context, args []string) error {
+	var f serverFlags
+	fs := flag.NewFlagSet("dodo-server", flag.ContinueOnError)
+	fs.StringVar(&f.root, "root", "", "Project workspace root (default: current directory)")
+	fs.StringVar(&f.configPath, "config", "", "Optional global config.json path")
+	fs.StringVar(&f.daemonID, "daemon-id", "", "Daemon instance ID (auto-generated when empty)")
+	fs.StringVar(&f.socketPath, "socket", "", "Control socket path (default: derived from project root)")
+	fs.StringVar(&f.metaPath, "meta", "", "Daemon metadata path (default: derived from socket)")
+	fs.IntVar(&f.readyFD, "ready-fd", -1, "Optional file descriptor to signal startup readiness")
+	fs.BoolVar(&f.noSession, "no-session", false, "Disable restoring or auto-saving workbench session snapshots")
+	fs.BoolVar(&f.restoreSession, "restore-session", false, "Force restoring saved workbench snapshot on startup")
+	fs.StringVar(&f.resumeID, "resume", "", "Optional Native Agent session ID (or 'latest') to resume")
+	fs.BoolVar(&f.showVersion, "version", false, "Print version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if f.showVersion {
+		fmt.Printf("dodo-server %s (%s)\n", version, buildID)
+		return nil
+	}
+	if f.root == "" && fs.NArg() > 0 {
+		f.root = fs.Arg(0)
+	}
+	return serveHeadless(ctx, f, nil)
+}
+
+func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBackend) error {
+	daemon.IgnoreSIGHUP()
+	defer daemon.IgnoreSIGHUP()
+	root := strings.TrimSpace(f.root)
+	if root == "" {
+		var err error
+		root, err = os.Getwd()
+		if err != nil {
+			daemon.SignalReady(f.readyFD, err)
+			return err
+		}
+	}
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	st, err := os.Stat(root)
+	if err != nil || !st.IsDir() {
+		err = fmt.Errorf("invalid project root %q", root)
+		daemon.SignalReady(f.readyFD, err)
+		return err
+	}
+
+	cfg, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    f.configPath,
+		WorkspaceRoot: root,
+	})
+	if err != nil {
+		daemon.SignalReady(f.readyFD, err)
+		return err
+	}
+
+	effCfgPath := strings.TrimSpace(f.configPath)
+	if effCfgPath == "" {
+		effCfgPath = cfg.FilePath
+	}
+
+	daemonID := strings.TrimSpace(f.daemonID)
+	if daemonID == "" {
+		var genErr error
+		daemonID, genErr = daemon.GenerateID()
+		if genErr != nil {
+			daemon.SignalReady(f.readyFD, genErr)
+			return genErr
+		}
+	}
+	socketPath := strings.TrimSpace(f.socketPath)
+	metaPath := strings.TrimSpace(f.metaPath)
+	if socketPath == "" {
+		dir, err := daemon.RuntimeDir(effCfgPath)
+		if err != nil {
+			daemon.SignalReady(f.readyFD, err)
+			return err
+		}
+		socketPath = daemon.DaemonEndpoint(dir, effCfgPath, daemonID)
+		if metaPath == "" {
+			metaPath = filepath.Join(dir, daemonID+".json")
+		}
+	}
+	if metaPath == "" {
+		if strings.HasSuffix(socketPath, ".sock") {
+			metaPath = strings.TrimSuffix(socketPath, ".sock") + ".json"
+		} else {
+			dir, err := daemon.RuntimeDir(effCfgPath)
+			if err != nil {
+				daemon.SignalReady(f.readyFD, err)
+				return err
+			}
+			metaPath = filepath.Join(dir, daemonID+".json")
+		}
+	}
+	if daemonID == "" || socketPath == "" || metaPath == "" {
+		err := errors.New("missing daemon identity or socket paths")
+		daemon.SignalReady(f.readyFD, err)
+		return err
+	}
+
+	var hostPtr atomic.Pointer[core.DaemonHost]
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:         root,
+		Config:       cfg,
+		AgentBackend: agentBackend,
+		DaemonID:     daemonID,
+		DaemonSock:   socketPath,
+		OnChange: func() {
+			if h := hostPtr.Load(); h != nil {
+				h.Notify()
+			}
+		},
+	})
+	defer mgr.Close()
+
+	restore := core.RestoreStartupSession(ctx, mgr, cfg, core.StartupRestoreOptions{
+		NoSession:    f.noSession,
+		ForceRestore: f.restoreSession,
+		Headless:     true,
+		ResumeID:     f.resumeID,
+	})
+	if restore.StartupToast != "" {
+		fmt.Fprintln(os.Stderr, "dodo-server:", restore.StartupToast)
+	}
+
+	srv, err := daemon.NewServer(daemonID, socketPath, metaPath, effCfgPath, version, root)
+	if err != nil {
+		daemon.SignalReady(f.readyFD, err)
+		return err
+	}
+	srv.SetBuildIdentity(buildID, daemon.CurrentBinaryHash())
+	defer srv.Close()
+
+	host := core.NewDaemonHost(core.DaemonHostOptions{
+		Manager:                   mgr,
+		Server:                    srv,
+		Config:                    cfg,
+		SessionAutoSave:           !f.noSession && cfg.SessionRestore != "off",
+		PauseAutoSaveUntilRestore: restore.PauseAutoSave,
+	})
+	hostPtr.Store(host)
+	host.InstallHandlers()
+	srv.Start(0)
+	daemon.SignalReady(f.readyFD, nil)
+	return host.RunHeadless(ctx)
+}

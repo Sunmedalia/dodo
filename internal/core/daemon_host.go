@@ -559,6 +559,9 @@ func (h *DaemonHost) RunHeadless(ctx context.Context) (retErr error) {
 	h.InstallHandlers()
 	h.StartSessionAutoSave()
 	defer func() {
+		if bs, ok := h.srv.(interface{ BeginShutdown() }); ok {
+			bs.BeginShutdown()
+		}
 		if err := h.FinishSessionAutoSave(); err != nil && retErr == nil {
 			retErr = err
 		}

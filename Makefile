@@ -1,10 +1,15 @@
-.PHONY: build build-windows test check check-modules lint-arch run bench clean
+.PHONY: build build-all build-windows test check check-modules lint-arch run bench clean
 
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo ./cmd/dodo
+
+build-all: build
+	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-agent ./cmd/dodo-agent
+	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-server ./cmd/dodo-server
+	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-tui ./cmd/dodo-tui
 
 build-windows:
 	@ver=$$(awk -F'"' '/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/ {print $$2; exit}' cmd/dodo/main.go); \
@@ -35,4 +40,4 @@ bench:
 	go test ./internal/agent/harness ./internal/agent/tools ./internal/review ./internal/search -run '^$$' -bench . -benchmem -count=3
 
 clean:
-	rm -f dodo dodo.exe cmd/dodo/rsrc_windows_*.syso coverage.out
+	rm -f dodo dodo.exe dodo-agent dodo-server dodo-tui cmd/dodo/rsrc_windows_*.syso coverage.out

@@ -12,7 +12,7 @@ func (a *App) toggleSidebar() {
 	vs := a.currentView()
 	if vs.ZoomedPaneID > 0 && vs.Layout != nil && vs.Layout.FindLeaf(vs.ZoomedPaneID) != nil {
 		wsID, tabID := a.viewScope()
-		a.mgr.ToggleZoomIn(wsID, tabID)
+		a.layoutPort().ToggleZoomIn(wsID, tabID)
 		a.sidebarOpen = true
 		a.sidebarManual = true
 		if a.sidebarWidth > 0 && a.sidebarWidth < sidebarMinWidth {

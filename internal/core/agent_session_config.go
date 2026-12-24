@@ -9,6 +9,7 @@ import (
 
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
+	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
@@ -160,7 +161,7 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 				a.mode = m
 			}
 		}
-		if !a.modelOverridden {
+		if !a.modelOverridden && a.agentBackend == nil {
 			pid, _, mod := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
 			a.providerID = pid
 			a.model = mod
@@ -266,19 +267,7 @@ func (a *AgentController) applyNativeConfigToRunner(
 			res.model = targetModel
 		}
 	}
-	var subProv llm.Provider
-	subModel := strings.TrimSpace(na.SubagentModel)
-	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" && factory != nil {
-		if spCfg, ok := na.EffectiveProviderConfig(spID); ok && !spCfg.Disabled {
-			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
-			if sp, err := factory(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); err == nil {
-				subProv = sp
-				if subModel == "" {
-					subModel = na.DefaultModelForProvider(spID)
-				}
-			}
-		}
-	}
+	subProv, subModel := agentrt.ResolveSubagentProvider(na, cfg.AgentSecrets, factory)
 	nr.sess.SetSubagentProviderModel(subProv, subModel)
 	if factory != nil {
 		compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(na, cfg.AgentSecrets, targetProvID, targetPCfg, activeProv, factory)

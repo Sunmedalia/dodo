@@ -183,7 +183,7 @@ func (a *App) drawFloatingPaneFrame(r core.Rect, title, badge string, badgeSt tc
 	inner := a.drawPaneFrame(r, title, badge, badgeSt, focused, controlsW)
 	if controlsW > 0 {
 		x := r.X + r.W - 1 - controlsW
-		a.drawIconButton(x, r.Y, a.closeButton(focused, a.styles.Raised), func(core.Rect) { a.mgr.ClosePopup(wsID) })
+		a.drawIconButton(x, r.Y, a.closeButton(focused, a.styles.Raised), func(core.Rect) { a.layoutPort().ClosePopup(wsID) })
 	}
 	return inner
 }
