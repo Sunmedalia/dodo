@@ -18,25 +18,37 @@ type stubAppPortCLI struct {
 func (s *stubAppPortCLI) AgentSnapshot(context.Context, string) (appport.AgentTranscriptSnapshot, error) {
 	return appport.AgentTranscriptSnapshot{AgentID: "dodo", Model: "gpt-5", Mode: "auto", State: "ready"}, nil
 }
-func (s *stubAppPortCLI) SendPrompt(context.Context, appport.PromptRequest) error     { return nil }
-func (s *stubAppPortCLI) CancelAgent(context.Context, string) error                   { return nil }
-func (s *stubAppPortCLI) SetAgentMode(context.Context, string, string) error          { return nil }
-func (s *stubAppPortCLI) SetAgentModel(context.Context, string, string, string) error { return nil }
-func (s *stubAppPortCLI) QueuePrompt(context.Context, string, string, bool) error     { return nil }
-func (s *stubAppPortCLI) ClearAgent(context.Context, string) error                    { return nil }
-func (s *stubAppPortCLI) CompactAgent(context.Context, string, string) (string, error) {
-	return "ok", nil
+func (s *stubAppPortCLI) SendPrompt(context.Context, appport.PromptRequest) error { return nil }
+func (s *stubAppPortCLI) CancelAgent(context.Context, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "cancel", Message: "cancelled"}, nil
+}
+func (s *stubAppPortCLI) SetAgentMode(_ context.Context, _, mode string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "mode", Mode: mode}, nil
+}
+func (s *stubAppPortCLI) SetAgentModel(_ context.Context, _, _, model string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "model", Model: model}, nil
+}
+func (s *stubAppPortCLI) QueuePrompt(context.Context, string, string, bool) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "queue", Message: "queued"}, nil
+}
+func (s *stubAppPortCLI) ClearAgent(context.Context, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "clear", Message: "cleared"}, nil
+}
+func (s *stubAppPortCLI) CompactAgent(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "compact", Message: "ok"}, nil
 }
 func (s *stubAppPortCLI) ListRewindPoints(context.Context, string) ([]appport.RewindPointInfo, error) {
 	return []appport.RewindPointInfo{{ID: "cp1", Prompt: "p1", FilesCount: 1}}, nil
 }
-func (s *stubAppPortCLI) RewindAgent(context.Context, string, string) (string, error) {
-	return "rewound", nil
+func (s *stubAppPortCLI) RewindAgent(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "rewind", Message: "rewound"}, nil
 }
 func (s *stubAppPortCLI) ListAgentSessions(context.Context, string) ([]appport.AgentSessionSummary, error) {
 	return []appport.AgentSessionSummary{{ID: "s1", Model: "gpt-5", Title: "Demo", MessageCount: 3}}, nil
 }
-func (s *stubAppPortCLI) ResumeAgentSession(context.Context, string, string) error { return nil }
+func (s *stubAppPortCLI) ResumeAgentSession(_ context.Context, _, sid string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Op: "resume", Message: "resumed " + sid}, nil
+}
 func (s *stubAppPortCLI) AgentCapabilities(context.Context, string) (appport.AgentCapabilities, error) {
 	return appport.AgentCapabilities{Name: "dodo", Kind: "native", SupportsResume: true, SupportsCompact: true, SupportsRewind: true}, nil
 }

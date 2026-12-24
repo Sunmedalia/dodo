@@ -30,6 +30,15 @@ func printInboxDeliveryRecord(w io.Writer, rec *appport.InboxDeliveryRecord) {
 	fmt.Fprintln(w, line)
 }
 
+type inboxDeliveryJSONResponse struct {
+	OK         bool                          `json:"ok"`
+	Path       string                        `json:"path,omitempty"`
+	Delivery   *appport.InboxDeliveryRecord  `json:"delivery,omitempty"`
+	Deliveries []appport.InboxDeliveryRecord `json:"deliveries,omitempty"`
+	Affected   int                           `json:"affected,omitempty"`
+	Total      int                           `json:"total,omitempty"`
+}
+
 func inboxCmdDelivery(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs := flag.NewFlagSet("inbox delivery", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
@@ -59,10 +68,10 @@ func inboxCmdDelivery(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{
-			"ok":       true,
-			"path":     resp.Path,
-			"delivery": resp.Delivery,
+		return 0, writeJSON(env.Stdout, inboxDeliveryJSONResponse{
+			OK:       true,
+			Path:     resp.Path,
+			Delivery: resp.Delivery,
 		})
 	}
 	printInboxDeliveryRecord(env.Stdout, resp.Delivery)
@@ -86,15 +95,17 @@ func inboxCmdPendingRetries(g muxGlobalOpts, args []string, env muxCLIEnv) (int,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	deliveries, err := env.appClient(rd.SocketPath).Inbox.PendingInboxRetries(ctx)
+	res, err := env.appClient(rd.SocketPath).Inbox.PendingInboxRetries(ctx)
 	if err != nil {
 		return 1, err
 	}
+	deliveries := res.Deliveries
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{
-			"ok":         true,
-			"deliveries": deliveries,
-			"total":      len(deliveries),
+		return 0, writeJSON(env.Stdout, inboxDeliveryJSONResponse{
+			OK:         true,
+			Path:       res.Path,
+			Deliveries: deliveries,
+			Total:      len(deliveries),
 		})
 	}
 	if len(deliveries) == 0 {
@@ -136,11 +147,11 @@ func inboxCmdRetrySchedule(g muxGlobalOpts, args []string, env muxCLIEnv) (int, 
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{
-			"ok":       true,
-			"path":     resp.Path,
-			"delivery": resp.Delivery,
-			"affected": resp.Affected,
+		return 0, writeJSON(env.Stdout, inboxDeliveryJSONResponse{
+			OK:       true,
+			Path:     resp.Path,
+			Delivery: resp.Delivery,
+			Affected: resp.Affected,
 		})
 	}
 	printInboxDeliveryRecord(env.Stdout, resp.Delivery)
@@ -176,11 +187,11 @@ func inboxCmdComplete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{
-			"ok":       true,
-			"path":     resp.Path,
-			"delivery": resp.Delivery,
-			"affected": resp.Affected,
+		return 0, writeJSON(env.Stdout, inboxDeliveryJSONResponse{
+			OK:       true,
+			Path:     resp.Path,
+			Delivery: resp.Delivery,
+			Affected: resp.Affected,
 		})
 	}
 	printInboxDeliveryRecord(env.Stdout, resp.Delivery)

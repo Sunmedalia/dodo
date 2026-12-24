@@ -197,6 +197,16 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 	} else if termScroll > maxScroll {
 		termScroll = maxScroll
 	}
+	if focused {
+		a.mu.Lock()
+		a.termLineCount = len(lines)
+		a.termBodyH = bodyH
+		if !inputMode && a.view.TermScrollOffset > maxScroll {
+			a.view.TermScrollOffset = maxScroll
+			a.saveViewToFocusedPaneStateLocked()
+		}
+		a.mu.Unlock()
+	}
 	start := max(0, len(lines)-bodyH-termScroll)
 	for i := 0; i < bodyH && start+i < len(lines); i++ {
 		drawANSILine(a.screen, r.X, r.Y+1+i, r.W, lines[start+i])

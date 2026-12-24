@@ -12,12 +12,6 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-type termResizeReq struct {
-	paneUID string
-	cols    int
-	rows    int
-}
-
 func (a *App) ensureTerminalVTLocked(paneUID string, cols, rows int) *clientVTBuffer {
 	if a.termVTs == nil {
 		a.termVTs = make(map[string]*clientVTBuffer)
@@ -52,33 +46,78 @@ func (a *App) queueTerminalResize(paneUID string, cols, rows int) {
 	if buf, ok := a.termVTs[paneUID]; ok && buf != nil {
 		buf.Resize(cols, rows)
 	}
-	ch := a.pendingResizeCh
-	a.mu.Unlock()
-
-	if ch != nil {
-		select {
-		case ch <- termResizeReq{paneUID: paneUID, cols: cols, rows: rows}:
-		default:
+	if a.resizeWorkerActive {
+		if a.pendingResizes == nil {
+			a.pendingResizes = make(map[string][2]int)
+		}
+		a.pendingResizes[paneUID] = want
+		wake := a.resizeWakeCh
+		a.mu.Unlock()
+		if wake != nil {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
 		}
 		return
 	}
+	a.mu.Unlock()
+
 	// Fallback when Draw() is called outside Run() (e.g. unit tests): sync directly.
-	_ = a.client.Terminal.ResizeTerminal(context.Background(), paneUID, cols, rows)
+	if err := a.client.Terminal.ResizeTerminal(context.Background(), paneUID, cols, rows); err != nil {
+		a.mu.Lock()
+		if a.termSyncedSizes[paneUID] == want {
+			delete(a.termSyncedSizes, paneUID)
+		}
+		a.mu.Unlock()
+	}
 }
 
 func (a *App) startTerminalResizeWorker(ctx context.Context) {
-	ch := make(chan termResizeReq, 16)
+	wake := make(chan struct{}, 1)
 	a.mu.Lock()
-	a.pendingResizeCh = ch
+	a.pendingResizes = make(map[string][2]int)
+	a.resizeWakeCh = wake
+	a.resizeWorkerActive = true
 	a.mu.Unlock()
 	go func() {
+		defer func() {
+			a.mu.Lock()
+			a.resizeWorkerActive = false
+			a.resizeWakeCh = nil
+			a.pendingResizes = nil
+			a.mu.Unlock()
+		}()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case req := <-ch:
-				if a.client.Terminal != nil && req.paneUID != "" && req.cols >= 20 && req.rows >= 4 {
-					_ = a.client.Terminal.ResizeTerminal(ctx, req.paneUID, req.cols, req.rows)
+			case <-wake:
+				for {
+					a.mu.Lock()
+					if len(a.pendingResizes) == 0 {
+						a.mu.Unlock()
+						break
+					}
+					batch := a.pendingResizes
+					a.pendingResizes = make(map[string][2]int)
+					a.mu.Unlock()
+
+					for uid, sz := range batch {
+						if ctx.Err() != nil {
+							return
+						}
+						if a.client.Terminal == nil || uid == "" || sz[0] < 20 || sz[1] < 4 {
+							continue
+						}
+						if err := a.client.Terminal.ResizeTerminal(ctx, uid, sz[0], sz[1]); err != nil {
+							a.mu.Lock()
+							if a.termSyncedSizes[uid] == sz {
+								delete(a.termSyncedSizes, uid)
+							}
+							a.mu.Unlock()
+						}
+					}
 				}
 			}
 		}
@@ -152,10 +191,11 @@ func drawRenderedMDLine(scr tcell.Screen, x0, y, maxW int, line md.RenderedLine)
 // followed terminal pane so carriage-return spinners, cursor positioning, and
 // alt-screen apps render faithfully without importing internal/terminal or PTYs.
 type clientVTBuffer struct {
-	mu   sync.Mutex
-	em   *vt.Emulator
-	cols int
-	rows int
+	mu        sync.Mutex
+	em        *vt.Emulator
+	cols      int
+	rows      int
+	hasOutput bool
 }
 
 func newClientVTBuffer(cols, rows int) *clientVTBuffer {
@@ -182,6 +222,7 @@ func (b *clientVTBuffer) Reset(snapshotText string, cols, rows int) {
 		b.rows = rows
 	}
 	b.em = vt.NewEmulator(b.cols, b.rows)
+	b.hasOutput = snapshotText != ""
 	if snapshotText != "" {
 		normalized := strings.ReplaceAll(strings.ReplaceAll(snapshotText, "\r\n", "\n"), "\n", "\r\n")
 		_, _ = b.em.Write([]byte(normalized))
@@ -198,6 +239,31 @@ func (b *clientVTBuffer) Feed(chunk string) {
 		b.em = vt.NewEmulator(max(20, b.cols), max(4, b.rows))
 	}
 	_, _ = b.em.Write([]byte(chunk))
+	b.hasOutput = true
+}
+
+// FeedLineChunk appends an LF-joined line-diff payload emitted by FollowPane's
+// pane.output event without staircasing or concatenating onto the previous line.
+// If chunk contains raw carriage returns, it is fed directly into the VT emulator.
+func (b *clientVTBuffer) FeedLineChunk(chunk string) {
+	if chunk == "" {
+		return
+	}
+	if strings.ContainsRune(chunk, '\r') {
+		b.Feed(chunk)
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.em == nil {
+		b.em = vt.NewEmulator(max(20, b.cols), max(4, b.rows))
+	}
+	normalized := strings.ReplaceAll(chunk, "\n", "\r\n")
+	if b.hasOutput {
+		normalized = "\r\n" + normalized
+	}
+	_, _ = b.em.Write([]byte(normalized))
+	b.hasOutput = true
 }
 
 func (b *clientVTBuffer) Resize(cols, rows int) bool {
@@ -224,35 +290,33 @@ func (b *clientVTBuffer) Snapshot() (lines []string, cols, rows, curX, curY int)
 	if b.em == nil {
 		return nil, b.cols, b.rows, 0, 0
 	}
-	sbLen := b.em.ScrollbackLen()
-	// Cap retained client scrollback lines to keep redraws fast.
-	sbStart := 0
-	const maxScrollback = 1000
-	if sbLen > maxScrollback {
-		sbStart = sbLen - maxScrollback
-	}
 	w, h := b.em.Width(), b.em.Height()
-	out := make([]string, 0, (sbLen-sbStart)+h)
-	for row := sbStart; row < sbLen; row++ {
-		var sb strings.Builder
-		for col := 0; col < w; col++ {
-			if c := b.em.ScrollbackCellAt(col, row); c != nil && c.Content != "" {
-				sb.WriteString(c.Content)
-			} else {
-				sb.WriteByte(' ')
-			}
+	var out []string
+	if !b.em.IsAltScreen() {
+		sb := b.em.Scrollback()
+		sbLen := b.em.ScrollbackLen()
+		// Cap retained client scrollback lines to keep redraws fast.
+		sbStart := 0
+		const maxScrollback = 1000
+		if sbLen > maxScrollback {
+			sbStart = sbLen - maxScrollback
 		}
-		out = append(out, strings.TrimRight(sb.String(), " "))
+		out = make([]string, 0, (sbLen-sbStart)+h)
+		for row := sbStart; row < sbLen; row++ {
+			out = append(out, strings.TrimRight(sb.Line(row).Render(), " "))
+		}
+	} else {
+		out = make([]string, 0, h)
 	}
 	rendered := b.em.Render()
 	screenLines := strings.Split(strings.ReplaceAll(rendered, "\r\n", "\n"), "\n")
 	if len(screenLines) > h {
 		screenLines = screenLines[:h]
 	}
-	out = append(out, screenLines...)
-	for len(out) > h && strings.TrimSpace(out[len(out)-1]) == "" {
-		out = out[:len(out)-1]
+	for len(screenLines) < h {
+		screenLines = append(screenLines, "")
 	}
+	out = append(out, screenLines...)
 	pos := b.em.CursorPosition()
 	return out, w, h, pos.X, pos.Y
 }

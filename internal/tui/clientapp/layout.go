@@ -252,7 +252,7 @@ func (a *App) BalanceFocusedLayout(ctx context.Context) error {
 		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
 	}
 	a.mu.RLock()
-	target := a.view.FocusedPaneUID
+	target := a.focusedWorkspaceRefLocked()
 	a.mu.RUnlock()
 	if err := a.client.Layout.BalanceLayout(ctx, target); err != nil {
 		a.setError(err)
@@ -372,7 +372,7 @@ func (a *App) CloseActiveTab(ctx context.Context) error {
 		}
 	}
 	a.mu.RUnlock()
-	if err := a.client.Layout.CloseTab(ctx, wsRef, tabSpec, false); err != nil {
+	if _, err := a.client.Layout.CloseTab(ctx, wsRef, tabSpec, false); err != nil {
 		a.setError(err)
 		return err
 	}

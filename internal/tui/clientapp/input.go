@@ -176,20 +176,13 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		if ev.Key() == tcell.KeyPgUp {
 			delta = -6
 		}
-		switch activeView {
-		case ViewReview:
-			a.scrollReview(ev.Key() == tcell.KeyPgUp)
-		case ViewTerminal:
-			a.scrollTerminal(-delta)
-		default:
-			a.moveSelection(delta)
-		}
+		a.scrollActiveView(ctx, activeView, delta)
 		return false
 	case tcell.KeyUp:
-		a.moveSelection(-1)
+		a.moveSelection(ctx, -1)
 		return false
 	case tcell.KeyDown:
-		a.moveSelection(1)
+		a.moveSelection(ctx, 1)
 		return false
 	case tcell.KeyEnter:
 		if draftEmpty && (activeView == ViewTerminal || (activeView == ViewWorkbench && focusedIsTerminal)) {
@@ -228,11 +221,45 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	return false
 }
 
+func (a *App) scrollActiveView(ctx context.Context, activeView ViewMode, delta int) {
+	if activeView == ViewWorkbench {
+		a.mu.RLock()
+		p := a.paneByUIDLocked(a.view.FocusedPaneUID)
+		kind := ""
+		if p != nil {
+			kind = p.Kind
+		}
+		a.mu.RUnlock()
+		switch kind {
+		case "terminal":
+			a.scrollTerminal(-delta)
+			return
+		case "diff":
+			a.scrollReview(delta < 0)
+			return
+		}
+	}
+	switch activeView {
+	case ViewReview:
+		a.scrollReview(delta < 0)
+	case ViewTerminal:
+		a.scrollTerminal(-delta)
+	default:
+		a.moveSelection(ctx, delta)
+	}
+}
+
 func (a *App) scrollTerminal(delta int) {
 	a.mu.Lock()
 	next := a.view.TermScrollOffset + delta
 	if next < 0 {
 		next = 0
+	}
+	if a.termBodyH > 0 {
+		maxScroll := max(0, a.termLineCount-a.termBodyH)
+		if next > maxScroll {
+			next = maxScroll
+		}
 	}
 	a.view.TermScrollOffset = next
 	a.saveViewToFocusedPaneStateLocked()
@@ -387,9 +414,9 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 	return false
 }
 
-func (a *App) moveSelection(delta int) {
+func (a *App) moveSelection(ctx context.Context, delta int) {
+	groupChanged := false
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	switch a.view.ActiveView {
 	case ViewAgent, ViewWorkbench:
 		next := a.view.ScrollOffset + delta
@@ -400,44 +427,58 @@ func (a *App) moveSelection(delta int) {
 		if limit == 0 {
 			limit = len(a.agent.Items)
 		}
-		if limit > 0 && next >= limit {
-			next = limit - 1
+		maxScroll := max(0, limit-max(1, a.agentBodyH))
+		if next > maxScroll {
+			next = maxScroll
 		}
 		a.view.ScrollOffset = next
 		a.saveViewToFocusedPaneStateLocked()
 	case ViewInbox:
-		next := a.view.SelectedInboxIdx + delta
-		if next >= 0 && next < len(a.inbox.Messages) {
-			a.view.SelectedInboxIdx = next
+		if n := len(a.inbox.Messages); n > 0 {
+			a.view.SelectedInboxIdx = max(0, min(n-1, a.view.SelectedInboxIdx+delta))
 		}
 	case ViewGroups:
-		next := a.view.SelectedGroupIdx + delta
-		if next >= 0 && next < len(a.groups) {
-			a.view.SelectedGroupIdx = next
+		if n := len(a.groups); n > 0 {
+			next := max(0, min(n-1, a.view.SelectedGroupIdx+delta))
+			if next != a.view.SelectedGroupIdx {
+				a.view.SelectedGroupIdx = next
+				groupChanged = true
+			}
 		}
 	case ViewReview:
-		next := a.view.SelectedReviewIdx + delta
-		if next >= 0 && next < len(a.review.Files) {
-			a.view.SelectedReviewIdx = next
-			a.reviewScroll = 0
-			a.view.SelectedHunkIdx = 0
+		if n := len(a.review.Files); n > 0 {
+			next := max(0, min(n-1, a.view.SelectedReviewIdx+delta))
+			if next != a.view.SelectedReviewIdx {
+				a.view.SelectedReviewIdx = next
+				a.reviewScroll = 0
+				a.view.SelectedHunkIdx = 0
+			}
 		}
 	case ViewTasks:
 		if len(a.runs) == 0 {
+			a.mu.Unlock()
 			return
 		}
 		run := a.runs[a.view.SelectedRunIdx]
 		if delta > 0 && a.view.SelectedTaskIdx+1 < len(run.Tasks) {
-			a.view.SelectedTaskIdx++
+			a.view.SelectedTaskIdx = min(len(run.Tasks)-1, a.view.SelectedTaskIdx+delta)
 		} else if delta < 0 && a.view.SelectedTaskIdx > 0 {
-			a.view.SelectedTaskIdx--
+			a.view.SelectedTaskIdx = max(0, a.view.SelectedTaskIdx+delta)
 		} else {
-			nextRun := a.view.SelectedRunIdx + delta
-			if nextRun >= 0 && nextRun < len(a.runs) {
+			step := 1
+			if delta < 0 {
+				step = -1
+			}
+			nextRun := max(0, min(len(a.runs)-1, a.view.SelectedRunIdx+step))
+			if nextRun != a.view.SelectedRunIdx {
 				a.view.SelectedRunIdx = nextRun
 				a.view.SelectedTaskIdx = 0
 			}
 		}
+	}
+	a.mu.Unlock()
+	if groupChanged {
+		a.loadSelectedGroupDetail(ctx)
 	}
 }
 
@@ -607,10 +648,14 @@ func (a *App) executePromptAction(ctx context.Context, action, val string, bindi
 			a.mu.RLock()
 			target := a.view.FocusedPaneUID
 			a.mu.RUnlock()
-			if err := a.client.Agent.SetAgentModel(ctx, target, prov, mod); err != nil {
+			if res, err := a.client.Agent.SetAgentModel(ctx, target, prov, mod); err != nil {
 				a.setError(err)
 			} else {
-				a.setNotice("Model: " + val)
+				shown := res.Model
+				if shown == "" {
+					shown = val
+				}
+				a.setNotice("Model: " + shown)
 				_ = a.RefreshFocused(ctx)
 			}
 		}
@@ -619,10 +664,14 @@ func (a *App) executePromptAction(ctx context.Context, action, val string, bindi
 			a.mu.RLock()
 			target := a.view.FocusedPaneUID
 			a.mu.RUnlock()
-			if err := a.client.Agent.ResumeAgentSession(ctx, target, val); err != nil {
+			if res, err := a.client.Agent.ResumeAgentSession(ctx, target, val); err != nil {
 				a.setError(err)
 			} else {
-				a.setNotice("Resumed session " + val)
+				msg := res.Message
+				if msg == "" {
+					msg = "Resumed session " + val
+				}
+				a.setNotice(msg)
 				_ = a.RefreshFocused(ctx)
 			}
 		}
@@ -644,41 +693,27 @@ func (a *App) executePromptAction(ctx context.Context, action, val string, bindi
 	}
 }
 
-func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
+func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
 	if ev == nil {
-		return
+		return false
 	}
 	btns := ev.Buttons()
 	if btns&tcell.WheelUp != 0 {
 		a.mu.RLock()
 		av := a.view.ActiveView
 		a.mu.RUnlock()
-		switch av {
-		case ViewReview:
-			a.scrollReview(true)
-		case ViewTerminal:
-			a.scrollTerminal(3)
-		default:
-			a.moveSelection(-3)
-		}
-		return
+		a.scrollActiveView(ctx, av, -3)
+		return true
 	}
 	if btns&tcell.WheelDown != 0 {
 		a.mu.RLock()
 		av := a.view.ActiveView
 		a.mu.RUnlock()
-		switch av {
-		case ViewReview:
-			a.scrollReview(false)
-		case ViewTerminal:
-			a.scrollTerminal(-3)
-		default:
-			a.moveSelection(3)
-		}
-		return
+		a.scrollActiveView(ctx, av, 3)
+		return true
 	}
 	if btns&tcell.Button1 == 0 {
-		return
+		return false
 	}
 	mx, my := ev.Position()
 	a.mu.RLock()
@@ -692,9 +727,10 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.switchFocusedPaneLocked(pr.PaneUID)
 			a.mu.Unlock()
 			_ = a.RefreshFocused(ctx)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func (a *App) drawOverlay(w, h int) {

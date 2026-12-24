@@ -387,7 +387,7 @@ func (s *Session) configureOptionalBuiltins(opts Options) {
 	if len(opts.Config.MCPServers) > 0 || (opts.WorkspaceMCPTrusted && hasWorkspaceMCPConfigFile(opts.Host)) {
 		s.registry.ActivateDeferred("mcp_tool_search")
 	}
-	if opts.InboxHandler == nil && strings.TrimSpace(os.Getenv("DODO_INBOX_FILE")) == "" {
+	if opts.InboxHandler == nil {
 		s.registry.DeferIfPresent("Inbox")
 	}
 }

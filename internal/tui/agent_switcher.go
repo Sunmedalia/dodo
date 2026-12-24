@@ -350,7 +350,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 }
 
 func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, onlyPerm bool, anchor core.Rect, forceDropdown bool) {
-	if a.workspaceQueryPort() == nil || strings.TrimSpace(groupID) == "" {
+	if a.groupDispatchPort() == nil || (onlyPerm && a.groupMemberPort() == nil) || strings.TrimSpace(groupID) == "" {
 		return
 	}
 	if onlyPerm {
@@ -498,6 +498,9 @@ func (a *App) focusAgentPane(id int) {
 }
 
 func (a *App) focusPaneByID(id int, zoom bool) bool {
+	if a.layoutPort() == nil {
+		return false
+	}
 	// Re-resolve at activation in case the pane was moved or closed.
 	target, tabID, pane := a.layoutPort().FocusPaneByIDIn(id, !a.viewOverride, zoom)
 	if target == nil || pane == nil {

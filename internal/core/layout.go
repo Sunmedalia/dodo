@@ -159,7 +159,21 @@ func (n *LayoutNode) SwapLeaves(paneA, paneB int) bool {
 	return true
 }
 
+// ContainsNode reports whether target is a pointer present anywhere in subtree n.
+func (n *LayoutNode) ContainsNode(target *LayoutNode) bool {
+	if n == nil || target == nil {
+		return false
+	}
+	if n == target {
+		return true
+	}
+	return n.Left.ContainsNode(target) || n.Right.ContainsNode(target)
+}
+
 func clampRatio(r float64) float64 {
+	if math.IsNaN(r) || math.IsInf(r, 0) {
+		return 0.5
+	}
 	if r < 0.15 {
 		return 0.15
 	}

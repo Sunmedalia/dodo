@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -182,7 +184,15 @@ func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxRes
 		}
 		rec, rerr := s.RetryScheduleNotification(context.Background(), ref)
 		if rerr != nil {
-			return daemon.MuxInboxResponse{OK: false, Path: s.Path(), Delivery: deliveryRecordToDTO(rec)}, inboxControlErr(rerr)
+			res := daemon.MuxInboxResponse{OK: false, Path: s.Path(), Delivery: deliveryRecordToDTO(rec)}
+			ce := inboxControlErr(rerr)
+			if raw, merr := json.Marshal(res); merr == nil {
+				var ctrlErr *daemon.ControlError
+				if errors.As(ce, &ctrlErr) && ctrlErr != nil {
+					ctrlErr.Payload = raw
+				}
+			}
+			return res, ce
 		}
 		return daemon.MuxInboxResponse{
 			OK:       true,

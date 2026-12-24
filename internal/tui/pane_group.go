@@ -267,7 +267,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 			if id := gp.GroupPaneID(p.ID); id != "" {
 				g, _ = gp.GetGroup(id)
 			}
-			if g.ID == "" {
+			if g.ID == "" && a.groupMessagingPort() != nil {
 				g, _ = a.groupMessagingPort().EnsureDefaultGroup()
 			}
 		}

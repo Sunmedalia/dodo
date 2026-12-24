@@ -130,11 +130,11 @@ func (m *parityMockClient) NewWorkspace(_ context.Context, title string) (apppor
 func (m *parityMockClient) SwitchWorkspace(context.Context, string) error         { return nil }
 func (m *parityMockClient) KillWorkspace(context.Context, string, bool) error     { return nil }
 func (m *parityMockClient) RenameWorkspace(context.Context, string, string) error { return nil }
-func (m *parityMockClient) SwitchTab(_ context.Context, _ string, tabSpec string) error {
+func (m *parityMockClient) SwitchTab(_ context.Context, _ string, tabSpec string) (appport.TabActionResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.workspaces) == 0 || len(m.workspaces[0].Tabs) == 0 {
-		return nil
+		return appport.TabActionResult{OK: true}, nil
 	}
 	tabs := m.workspaces[0].Tabs
 	curIdx := 0
@@ -170,10 +170,14 @@ func (m *parityMockClient) SwitchTab(_ context.Context, _ string, tabSpec string
 			break
 		}
 	}
-	return nil
+	return appport.TabActionResult{OK: true, TabID: tabs[nextIdx].ID, TabRef: tabs[nextIdx].Ref}, nil
 }
-func (m *parityMockClient) CloseTab(context.Context, string, string, bool) error        { return nil }
-func (m *parityMockClient) RenameTab(context.Context, string, string, string) error     { return nil }
+func (m *parityMockClient) CloseTab(context.Context, string, string, bool) (appport.TabActionResult, error) {
+	return appport.TabActionResult{OK: true}, nil
+}
+func (m *parityMockClient) RenameTab(context.Context, string, string, string) (appport.TabActionResult, error) {
+	return appport.TabActionResult{OK: true}, nil
+}
 func (m *parityMockClient) FocusPane(context.Context, string) error                     { return nil }
 func (m *parityMockClient) ResizePane(context.Context, appport.ResizePaneRequest) error { return nil }
 func (m *parityMockClient) SwapPane(context.Context, string, string) error              { return nil }
@@ -239,26 +243,36 @@ func (m *parityMockClient) AgentSnapshot(_ context.Context, target string) (appp
 	return m.agentSnaps["pn_a1"], nil
 }
 func (m *parityMockClient) SendPrompt(context.Context, appport.PromptRequest) error { return nil }
-func (m *parityMockClient) CancelAgent(context.Context, string) error               { return nil }
-func (m *parityMockClient) SetAgentMode(context.Context, string, string) error      { return nil }
-func (m *parityMockClient) SetAgentModel(context.Context, string, string, string) error {
-	return nil
+func (m *parityMockClient) CancelAgent(context.Context, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
 }
-func (m *parityMockClient) QueuePrompt(context.Context, string, string, bool) error { return nil }
-func (m *parityMockClient) ClearAgent(context.Context, string) error                { return nil }
-func (m *parityMockClient) CompactAgent(context.Context, string, string) (string, error) {
-	return "compacted", nil
+func (m *parityMockClient) SetAgentMode(_ context.Context, _, mode string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Mode: mode}, nil
+}
+func (m *parityMockClient) SetAgentModel(_ context.Context, _, _, model string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Model: model}, nil
+}
+func (m *parityMockClient) QueuePrompt(context.Context, string, string, bool) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
+func (m *parityMockClient) ClearAgent(context.Context, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
+func (m *parityMockClient) CompactAgent(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Message: "compacted"}, nil
 }
 func (m *parityMockClient) ListRewindPoints(context.Context, string) ([]appport.RewindPointInfo, error) {
 	return nil, nil
 }
-func (m *parityMockClient) RewindAgent(context.Context, string, string) (string, error) {
-	return "rewound", nil
+func (m *parityMockClient) RewindAgent(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Message: "rewound"}, nil
 }
 func (m *parityMockClient) ListAgentSessions(context.Context, string) ([]appport.AgentSessionSummary, error) {
 	return nil, nil
 }
-func (m *parityMockClient) ResumeAgentSession(context.Context, string, string) error { return nil }
+func (m *parityMockClient) ResumeAgentSession(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
 func (m *parityMockClient) AgentCapabilities(context.Context, string) (appport.AgentCapabilities, error) {
 	return appport.AgentCapabilities{Name: "dodo", Kind: "native", SupportsCompact: true, SupportsRewind: true}, nil
 }

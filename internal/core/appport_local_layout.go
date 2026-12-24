@@ -196,28 +196,59 @@ func (c *localAppClient) NewTab(_ context.Context, req appport.NewTabRequest) (a
 	}, nil
 }
 
-func (c *localAppClient) SwitchTab(_ context.Context, workspace, tab string) error {
-	if err := c.requireManager(); err != nil {
-		return err
+func daemonOKToTabAction(resp daemon.MuxOKResponse) appport.TabActionResult {
+	return appport.TabActionResult{
+		OK:           resp.OK,
+		WorkspaceRef: resp.WorkspaceRef,
+		TabRef:       resp.TabRef,
+		PaneRef:      resp.PaneRef,
+		PaneUID:      resp.PaneUID,
+		WorkspaceID:  resp.WorkspaceID,
+		TabID:        resp.TabID,
+		PaneID:       resp.PaneID,
 	}
-	_, err := c.m.muxSwitchTab(daemon.MuxSwitchTabRequest{Workspace: workspace, Tab: tab})
-	return mapControlErr(err)
 }
 
-func (c *localAppClient) CloseTab(_ context.Context, workspace, tab string, force bool) error {
+func (c *localAppClient) SwitchTab(ctx context.Context, workspace, tab string) (appport.TabActionResult, error) {
 	if err := c.requireManager(); err != nil {
-		return err
+		return appport.TabActionResult{}, err
 	}
-	_, err := c.m.muxKillTab(daemon.MuxKillTabRequest{Workspace: workspace, Tab: tab, Force: force})
-	return mapControlErr(err)
+	if ctx != nil && ctx.Err() != nil {
+		return appport.TabActionResult{}, mapControlErr(ctx.Err())
+	}
+	resp, err := c.m.muxSwitchTab(daemon.MuxSwitchTabRequest{Workspace: workspace, Tab: tab})
+	if err != nil {
+		return appport.TabActionResult{}, mapControlErr(err)
+	}
+	return daemonOKToTabAction(resp), nil
 }
 
-func (c *localAppClient) RenameTab(_ context.Context, workspace, tab, title string) error {
+func (c *localAppClient) CloseTab(ctx context.Context, workspace, tab string, force bool) (appport.TabActionResult, error) {
 	if err := c.requireManager(); err != nil {
-		return err
+		return appport.TabActionResult{}, err
 	}
-	_, err := c.m.muxRenameTab(daemon.MuxRenameRequest{Workspace: workspace, Tab: tab, Title: title})
-	return mapControlErr(err)
+	if ctx != nil && ctx.Err() != nil {
+		return appport.TabActionResult{}, mapControlErr(ctx.Err())
+	}
+	resp, err := c.m.muxKillTab(daemon.MuxKillTabRequest{Workspace: workspace, Tab: tab, Force: force})
+	if err != nil {
+		return appport.TabActionResult{}, mapControlErr(err)
+	}
+	return daemonOKToTabAction(resp), nil
+}
+
+func (c *localAppClient) RenameTab(ctx context.Context, workspace, tab, title string) (appport.TabActionResult, error) {
+	if err := c.requireManager(); err != nil {
+		return appport.TabActionResult{}, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.TabActionResult{}, mapControlErr(ctx.Err())
+	}
+	resp, err := c.m.muxRenameTab(daemon.MuxRenameRequest{Workspace: workspace, Tab: tab, Title: title})
+	if err != nil {
+		return appport.TabActionResult{}, mapControlErr(err)
+	}
+	return daemonOKToTabAction(resp), nil
 }
 
 func (c *localAppClient) SplitPane(_ context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {

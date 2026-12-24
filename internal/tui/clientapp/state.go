@@ -43,7 +43,6 @@ type PaneViewState struct {
 	ScrollOffset     int
 	TermScrollOffset int
 	DraftText        string
-	DraftCursor      int
 	ExpandedItems    map[string]bool
 	TermInputMode    bool
 }
@@ -105,7 +104,6 @@ func (a *App) saveViewToFocusedPaneStateLocked() {
 	st.ScrollOffset = a.view.ScrollOffset
 	st.TermScrollOffset = a.view.TermScrollOffset
 	st.DraftText = a.view.DraftText
-	st.DraftCursor = a.draftInput.Cursor()
 	st.TermInputMode = a.view.TermFocusMode
 }
 

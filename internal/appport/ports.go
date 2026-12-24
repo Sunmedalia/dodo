@@ -308,6 +308,30 @@ type WorkspaceQueryPort interface {
 	ListWorkspaces(ctx context.Context) (WorkspaceSnapshot, error)
 }
 
+// TabActionResult reports the resolved target identifiers after a tab mutation.
+type TabActionResult struct {
+	OK           bool   `json:"ok"`
+	WorkspaceRef string `json:"workspaceRef,omitempty"`
+	TabRef       string `json:"tabRef,omitempty"`
+	PaneRef      string `json:"paneRef,omitempty"`
+	PaneUID      string `json:"paneUid,omitempty"`
+	WorkspaceID  int    `json:"workspaceId,omitempty"`
+	TabID        int    `json:"tabId,omitempty"`
+	PaneID       int    `json:"paneId,omitempty"`
+}
+
+// AgentActionResult reports resolved metadata after an agent control operation.
+type AgentActionResult struct {
+	OK          bool   `json:"ok"`
+	WorkspaceID int    `json:"workspaceId,omitempty"`
+	PaneID      int    `json:"paneId,omitempty"`
+	Op          string `json:"op,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	Model       string `json:"model,omitempty"`
+	AgentID     string `json:"agentId,omitempty"`
+	Message     string `json:"message,omitempty"`
+}
+
 // LayoutCommandPort performs explicit workspace, tab, and pane layout mutations.
 type LayoutCommandPort interface {
 	NewWorkspace(ctx context.Context, title string) (WorkspaceInfo, error)
@@ -315,9 +339,9 @@ type LayoutCommandPort interface {
 	KillWorkspace(ctx context.Context, target string, removeWorktree bool) error
 	RenameWorkspace(ctx context.Context, target, title string) error
 	NewTab(ctx context.Context, req NewTabRequest) (NewTabResult, error)
-	SwitchTab(ctx context.Context, workspace, tab string) error
-	CloseTab(ctx context.Context, workspace, tab string, force bool) error
-	RenameTab(ctx context.Context, workspace, tab, title string) error
+	SwitchTab(ctx context.Context, workspace, tab string) (TabActionResult, error)
+	CloseTab(ctx context.Context, workspace, tab string, force bool) (TabActionResult, error)
+	RenameTab(ctx context.Context, workspace, tab, title string) (TabActionResult, error)
 	SplitPane(ctx context.Context, req SplitRequest) (PaneInfo, error)
 	FocusPane(ctx context.Context, target string) error
 	ClosePane(ctx context.Context, target string) error
@@ -336,16 +360,16 @@ type LayoutCommandPort interface {
 type AgentSessionPort interface {
 	AgentSnapshot(ctx context.Context, target string) (AgentTranscriptSnapshot, error)
 	SendPrompt(ctx context.Context, req PromptRequest) error
-	CancelAgent(ctx context.Context, target string) error
-	SetAgentMode(ctx context.Context, target, mode string) error
-	SetAgentModel(ctx context.Context, target, providerID, model string) error
-	QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error
-	ClearAgent(ctx context.Context, target string) error
-	CompactAgent(ctx context.Context, target, focus string) (string, error)
+	CancelAgent(ctx context.Context, target string) (AgentActionResult, error)
+	SetAgentMode(ctx context.Context, target, mode string) (AgentActionResult, error)
+	SetAgentModel(ctx context.Context, target, providerID, model string) (AgentActionResult, error)
+	QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (AgentActionResult, error)
+	ClearAgent(ctx context.Context, target string) (AgentActionResult, error)
+	CompactAgent(ctx context.Context, target, focus string) (AgentActionResult, error)
 	ListRewindPoints(ctx context.Context, target string) ([]RewindPointInfo, error)
-	RewindAgent(ctx context.Context, target, checkpointID string) (string, error)
+	RewindAgent(ctx context.Context, target, checkpointID string) (AgentActionResult, error)
 	ListAgentSessions(ctx context.Context, target string) ([]AgentSessionSummary, error)
-	ResumeAgentSession(ctx context.Context, target, sessionID string) error
+	ResumeAgentSession(ctx context.Context, target, sessionID string) (AgentActionResult, error)
 	AgentCapabilities(ctx context.Context, target string) (AgentCapabilities, error)
 }
 

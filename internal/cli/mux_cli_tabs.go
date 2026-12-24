@@ -145,11 +145,12 @@ func muxCmdSwitchTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	if err := env.appClient(rd.SocketPath).Layout.SwitchTab(ctx, ws, posArgs[0]); err != nil {
+	res, err := env.appClient(rd.SocketPath).Layout.SwitchTab(ctx, ws, posArgs[0])
+	if err != nil {
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{"ok": true})
+		return 0, writeJSON(env.Stdout, res)
 	}
 	return 0, nil
 }
@@ -177,11 +178,12 @@ func muxCmdRenameTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	if err := env.appClient(rd.SocketPath).Layout.RenameTab(ctx, ws, tab, title); err != nil {
+	res, err := env.appClient(rd.SocketPath).Layout.RenameTab(ctx, ws, tab, title)
+	if err != nil {
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{"ok": true})
+		return 0, writeJSON(env.Stdout, res)
 	}
 	return 0, nil
 }
@@ -227,11 +229,12 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		tab = resolved
 	}
-	if err := env.appClient(rd.SocketPath).Layout.CloseTab(ctx, ws, tab, force); err != nil {
+	res, err := env.appClient(rd.SocketPath).Layout.CloseTab(ctx, ws, tab, force)
+	if err != nil {
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, map[string]any{"ok": true})
+		return 0, writeJSON(env.Stdout, res)
 	}
 	return 0, nil
 }

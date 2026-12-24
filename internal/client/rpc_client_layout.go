@@ -178,16 +178,41 @@ func (c *RPCClient) NewTab(ctx context.Context, req appport.NewTabRequest) (appp
 	}, nil
 }
 
-func (c *RPCClient) SwitchTab(ctx context.Context, workspace, tab string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxSwitchTab, daemon.MuxSwitchTabRequest{Workspace: workspace, Tab: tab}, nil))
+func toTabActionResult(resp daemon.MuxOKResponse) appport.TabActionResult {
+	return appport.TabActionResult{
+		OK:           resp.OK,
+		WorkspaceRef: resp.WorkspaceRef,
+		TabRef:       resp.TabRef,
+		PaneRef:      resp.PaneRef,
+		PaneUID:      resp.PaneUID,
+		WorkspaceID:  resp.WorkspaceID,
+		TabID:        resp.TabID,
+		PaneID:       resp.PaneID,
+	}
 }
 
-func (c *RPCClient) CloseTab(ctx context.Context, workspace, tab string, force bool) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxKillTab, daemon.MuxKillTabRequest{Workspace: workspace, Tab: tab, Force: force}, nil))
+func (c *RPCClient) SwitchTab(ctx context.Context, workspace, tab string) (appport.TabActionResult, error) {
+	var resp daemon.MuxOKResponse
+	if err := c.control(ctx, daemon.ActionMuxSwitchTab, daemon.MuxSwitchTabRequest{Workspace: workspace, Tab: tab}, &resp); err != nil {
+		return appport.TabActionResult{}, mapRPCErr(err)
+	}
+	return toTabActionResult(resp), nil
 }
 
-func (c *RPCClient) RenameTab(ctx context.Context, workspace, tab, title string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxRenameTab, daemon.MuxRenameRequest{Workspace: workspace, Tab: tab, Title: title}, nil))
+func (c *RPCClient) CloseTab(ctx context.Context, workspace, tab string, force bool) (appport.TabActionResult, error) {
+	var resp daemon.MuxOKResponse
+	if err := c.control(ctx, daemon.ActionMuxKillTab, daemon.MuxKillTabRequest{Workspace: workspace, Tab: tab, Force: force}, &resp); err != nil {
+		return appport.TabActionResult{}, mapRPCErr(err)
+	}
+	return toTabActionResult(resp), nil
+}
+
+func (c *RPCClient) RenameTab(ctx context.Context, workspace, tab, title string) (appport.TabActionResult, error) {
+	var resp daemon.MuxOKResponse
+	if err := c.control(ctx, daemon.ActionMuxRenameTab, daemon.MuxRenameRequest{Workspace: workspace, Tab: tab, Title: title}, &resp); err != nil {
+		return appport.TabActionResult{}, mapRPCErr(err)
+	}
+	return toTabActionResult(resp), nil
 }
 
 func (c *RPCClient) SplitPane(ctx context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {

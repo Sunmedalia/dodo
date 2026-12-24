@@ -213,79 +213,44 @@ func muxCmdAgent(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			fmt.Fprintf(env.Stdout, "%s\t%d files\t%s\n", pt.ID, pt.FilesCount, pt.Prompt)
 		}
 		return 0, nil
-	case "cancel":
-		if err := ac.CancelAgent(ctx, target); err != nil {
-			return 1, err
+	case "cancel", "mode", "model", "queue", "clear", "compact", "rewind", "resume":
+		var (
+			res appport.AgentActionResult
+			err error
+		)
+		switch op {
+		case "cancel":
+			res, err = ac.CancelAgent(ctx, target)
+		case "mode":
+			res, err = ac.SetAgentMode(ctx, target, val)
+		case "model":
+			res, err = ac.SetAgentModel(ctx, target, providerID, val)
+		case "queue":
+			res, err = ac.QueuePrompt(ctx, target, val, followUp)
+		case "clear":
+			res, err = ac.ClearAgent(ctx, target)
+		case "compact":
+			res, err = ac.CompactAgent(ctx, target, val)
+		case "rewind":
+			res, err = ac.RewindAgent(ctx, target, val)
+		case "resume":
+			res, err = ac.ResumeAgentSession(ctx, target, val)
 		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "message": "cancelled"})
-		}
-		fmt.Fprintln(env.Stdout, "cancelled")
-		return 0, nil
-	case "mode":
-		if err := ac.SetAgentMode(ctx, target, val); err != nil {
-			return 1, err
-		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "mode": val})
-		}
-		fmt.Fprintln(env.Stdout, val)
-		return 0, nil
-	case "model":
-		if err := ac.SetAgentModel(ctx, target, providerID, val); err != nil {
-			return 1, err
-		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "model": val})
-		}
-		fmt.Fprintln(env.Stdout, val)
-		return 0, nil
-	case "queue":
-		if err := ac.QueuePrompt(ctx, target, val, followUp); err != nil {
-			return 1, err
-		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "message": "queued"})
-		}
-		fmt.Fprintln(env.Stdout, "queued")
-		return 0, nil
-	case "clear":
-		if err := ac.ClearAgent(ctx, target); err != nil {
-			return 1, err
-		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "message": "cleared"})
-		}
-		fmt.Fprintln(env.Stdout, "cleared")
-		return 0, nil
-	case "compact":
-		msg, err := ac.CompactAgent(ctx, target, val)
 		if err != nil {
 			return 1, err
 		}
 		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "message": msg})
+			return 0, writeJSON(env.Stdout, res)
 		}
-		fmt.Fprintln(env.Stdout, msg)
-		return 0, nil
-	case "rewind":
-		msg, err := ac.RewindAgent(ctx, target, val)
-		if err != nil {
-			return 1, err
+		if res.Message != "" {
+			fmt.Fprintln(env.Stdout, res.Message)
+		} else if res.Mode != "" {
+			fmt.Fprintln(env.Stdout, res.Mode)
+		} else if res.Model != "" {
+			fmt.Fprintln(env.Stdout, res.Model)
+		} else if res.AgentID != "" {
+			fmt.Fprintln(env.Stdout, res.AgentID)
 		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "message": msg})
-		}
-		fmt.Fprintln(env.Stdout, msg)
-		return 0, nil
-	case "resume":
-		if err := ac.ResumeAgentSession(ctx, target, val); err != nil {
-			return 1, err
-		}
-		if g.JSON {
-			return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "message": "resumed"})
-		}
-		fmt.Fprintln(env.Stdout, "resumed")
 		return 0, nil
 	}
 

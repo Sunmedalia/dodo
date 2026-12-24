@@ -68,6 +68,10 @@ func (defaultDaemonClient) Subscribe(ctx context.Context, sockPath string, req d
 	return daemon.Subscribe(ctx, sockPath, req, onEvent)
 }
 
+func (defaultDaemonClient) SubscribeWithReady(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
+	return daemon.SubscribeWithReady(ctx, sockPath, req, onReady, onEvent)
+}
+
 func (defaultDaemonClient) List(cfgPath string) ([]daemon.Info, error) {
 	return daemon.List(cfgPath)
 }
@@ -107,6 +111,10 @@ func (e muxCLIEnv) client() DaemonClient {
 	return defaultDaemonClient{}
 }
 
+type readySubscriber interface {
+	SubscribeWithReady(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
+}
+
 func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
 	if e.AppClientFactory != nil {
 		return e.AppClientFactory(endpoint)
@@ -115,11 +123,24 @@ func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
 	if e.Client != nil {
 		if _, isDefault := e.Client.(defaultDaemonClient); !isDefault {
 			opts.Control = e.Client.Control
-			opts.Subscribe = func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
-				if onReady != nil {
-					onReady()
+			if rs, ok := e.Client.(readySubscriber); ok {
+				opts.Subscribe = rs.SubscribeWithReady
+			} else {
+				// Signal readiness only upon first received event so synchronous
+				// dial/validation errors from e.Client.Subscribe propagate back
+				// to SubscribeEvents/FollowPane instead of being swallowed.
+				opts.Subscribe = func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
+					signaled := false
+					return e.Client.Subscribe(ctx, sockPath, req, func(raw json.RawMessage) error {
+						if !signaled {
+							signaled = true
+							if onReady != nil {
+								onReady()
+							}
+						}
+						return onEvent(raw)
+					})
 				}
-				return e.Client.Subscribe(ctx, sockPath, req, onEvent)
 			}
 		}
 	}

@@ -76,6 +76,23 @@ func TestAppPortRound2ParityBugsAndDomainPorts(t *testing.T) {
 			localErr, appport.CodeOf(localErr), rpcErr, appport.CodeOf(rpcErr))
 	}
 
+	// 1b. GroupPort & ScriptsPort canceled-context parity (must return CodeCancelled without mutating).
+	if _, lErr := local.Groups.CreateGroup(canceledCtx, appport.GroupCreateRequest{Name: "should-not-exist"}); appport.CodeOf(lErr) != appport.CodeCancelled {
+		t.Fatalf("local CreateGroup canceled ctx: got %v (%s)", lErr, appport.CodeOf(lErr))
+	}
+	if _, rErr := rpc.Groups.CreateGroup(canceledCtx, appport.GroupCreateRequest{Name: "should-not-exist"}); appport.CodeOf(rErr) != appport.CodeCancelled {
+		t.Fatalf("rpc CreateGroup canceled ctx: got %v (%s)", rErr, appport.CodeOf(rErr))
+	}
+	if _, lErr := local.Scripts.RunScript(canceledCtx, appport.RunScriptRequest{Name: "noop"}); appport.CodeOf(lErr) != appport.CodeCancelled {
+		t.Fatalf("local RunScript canceled ctx: got %v (%s)", lErr, appport.CodeOf(lErr))
+	}
+	// Empty ListGroups returns non-nil slice on both local and RPC.
+	locGroups, lErr := local.Groups.ListGroups(context.Background(), false)
+	rpcGroups, rErr := rpc.Groups.ListGroups(context.Background(), false)
+	if lErr != nil || rErr != nil || locGroups.Groups == nil || rpcGroups.Groups == nil || len(locGroups.Groups) != 0 || len(rpcGroups.Groups) != 0 {
+		t.Fatalf("empty ListGroups parity mismatch: local=(%#v,%v) rpc=(%#v,%v)", locGroups.Groups, lErr, rpcGroups.Groups, rErr)
+	}
+
 	// 2. InboxPort local vs RPC parity (send -> list -> get -> ack).
 	for _, tc := range []struct {
 		name string

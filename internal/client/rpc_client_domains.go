@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
@@ -229,6 +231,16 @@ func (c *RPCClient) inboxDeliveryAction(ctx context.Context, action string, id u
 		MessageID:  id,
 		MessageRef: ref,
 	}, &resp); err != nil {
+		var ce *daemon.ControlError
+		if errors.As(err, &ce) && ce != nil && len(ce.Payload) > 0 {
+			var errResp daemon.MuxInboxResponse
+			if json.Unmarshal(ce.Payload, &errResp) == nil {
+				return appport.InboxDeliveryResult{
+					Path:     errResp.Path,
+					Delivery: toAppPortInboxDelivery(errResp.Delivery),
+				}, mapRPCErr(err)
+			}
+		}
 		return appport.InboxDeliveryResult{Path: resp.Path, Delivery: toAppPortInboxDelivery(resp.Delivery)}, mapRPCErr(err)
 	}
 	return appport.InboxDeliveryResult{
@@ -238,16 +250,16 @@ func (c *RPCClient) inboxDeliveryAction(ctx context.Context, action string, id u
 	}, nil
 }
 
-func (c *RPCClient) PendingInboxRetries(ctx context.Context) ([]appport.InboxDeliveryRecord, error) {
+func (c *RPCClient) PendingInboxRetries(ctx context.Context) (appport.InboxPendingRetriesResult, error) {
 	var resp daemon.MuxInboxResponse
 	if err := c.control(ctx, daemon.ActionMuxInbox, daemon.MuxInboxRequest{Action: "pending_retries"}, &resp); err != nil {
-		return nil, mapRPCErr(err)
+		return appport.InboxPendingRetriesResult{}, mapRPCErr(err)
 	}
 	out := make([]appport.InboxDeliveryRecord, 0, len(resp.Deliveries))
 	for i := range resp.Deliveries {
 		out = append(out, *toAppPortInboxDelivery(&resp.Deliveries[i]))
 	}
-	return out, nil
+	return appport.InboxPendingRetriesResult{Path: resp.Path, Deliveries: out}, nil
 }
 
 // --- GroupPort (pure JSON wire DTOs; zero internal/group or SQLite imports) ---
@@ -285,7 +297,11 @@ func (c *RPCClient) ListGroups(ctx context.Context, includeArchived bool) (apppo
 	if err := c.control(ctx, daemon.ActionMuxGroup, rpcGroupRequest{Op: "group.list", IncludeArchived: includeArchived}, &resp); err != nil {
 		return appport.GroupListResult{}, mapRPCErr(err)
 	}
-	return appport.GroupListResult{Groups: resp.Groups}, nil
+	groups := resp.Groups
+	if groups == nil {
+		groups = []appport.GroupSummary{}
+	}
+	return appport.GroupListResult{Groups: groups}, nil
 }
 
 func (c *RPCClient) GetGroup(ctx context.Context, groupRef string, limit int) (appport.GroupDetailResult, error) {
@@ -301,11 +317,16 @@ func (c *RPCClient) GetGroup(ctx context.Context, groupRef string, limit int) (a
 	if limit <= 0 {
 		limit = 50
 	}
-	var readResp rpcGroupResponse
-	if err := c.control(ctx, daemon.ActionMuxGroup, rpcGroupRequest{Op: "group.history", Group: groupRef, Limit: limit}, &readResp); err == nil {
-		out.HasMore = readResp.HasMore
-		out.Messages = readResp.Messages
+	histTarget := groupRef
+	if out.Group.ID != "" {
+		histTarget = out.Group.ID
 	}
+	var readResp rpcGroupResponse
+	if err := c.control(ctx, daemon.ActionMuxGroup, rpcGroupRequest{Op: "group.history", Group: histTarget, Limit: limit}, &readResp); err != nil {
+		return appport.GroupDetailResult{}, mapRPCErr(err)
+	}
+	out.HasMore = readResp.HasMore
+	out.Messages = readResp.Messages
 	return out, nil
 }
 

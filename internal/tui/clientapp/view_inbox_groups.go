@@ -73,21 +73,49 @@ func (a *App) RefreshGroups(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.groups = listed.Groups
-	if a.view.SelectedGroupIdx >= len(listed.Groups) {
-		a.view.SelectedGroupIdx = max(0, len(listed.Groups)-1)
+	if len(listed.Groups) == 0 {
+		a.view.SelectedGroupIdx = 0
+		a.groupDetail = appport.GroupDetailResult{}
+		a.mu.Unlock()
+		return nil
 	}
-	selIdx := a.view.SelectedGroupIdx
+	if a.view.SelectedGroupIdx >= len(listed.Groups) {
+		a.view.SelectedGroupIdx = len(listed.Groups) - 1
+	}
 	a.mu.Unlock()
 
-	if selIdx >= 0 && selIdx < len(listed.Groups) {
-		detail, dErr := a.client.Groups.GetGroup(ctx, listed.Groups[selIdx].ID, 40)
-		if dErr == nil {
-			a.mu.Lock()
-			a.groupDetail = detail
-			a.mu.Unlock()
-		}
-	}
+	a.loadSelectedGroupDetail(ctx)
 	return nil
+}
+
+func (a *App) loadSelectedGroupDetail(ctx context.Context) {
+	if a.client.Groups == nil {
+		return
+	}
+	a.mu.RLock()
+	idx := a.view.SelectedGroupIdx
+	var groupID string
+	if idx >= 0 && idx < len(a.groups) {
+		groupID = a.groups[idx].ID
+	}
+	a.mu.RUnlock()
+	if groupID == "" {
+		a.mu.Lock()
+		a.groupDetail = appport.GroupDetailResult{}
+		a.mu.Unlock()
+		return
+	}
+	detail, err := a.client.Groups.GetGroup(ctx, groupID, 40)
+	if err != nil {
+		a.setError(err)
+		return
+	}
+	a.mu.Lock()
+	// Ensure selection did not move while GetGroup was in flight.
+	if a.view.SelectedGroupIdx >= 0 && a.view.SelectedGroupIdx < len(a.groups) && a.groups[a.view.SelectedGroupIdx].ID == groupID {
+		a.groupDetail = detail
+	}
+	a.mu.Unlock()
 }
 
 // PostSelectedGroupMessage posts body to the currently selected group channel.
@@ -107,7 +135,9 @@ func (a *App) PostSelectedGroupMessage(ctx context.Context, body string) error {
 	}
 	a.mu.RUnlock()
 	if groupID == "" {
-		return appport.NewError(appport.CodeNotFound, "no group selected")
+		err := appport.NewError(appport.CodeNotFound, "no group selected")
+		a.setError(err)
+		return err
 	}
 	if _, err := a.client.Groups.PostGroupMessage(ctx, appport.GroupPostRequest{
 		Group: groupID,
@@ -191,11 +221,14 @@ func (a *App) drawGroupsInRect(r Rect) {
 	if r.W < 52 {
 		listW = r.W
 	}
+	bodyH := r.H - 1
+	listStart := max(0, sel-(bodyH/2))
+	if listStart+bodyH > len(groups) {
+		listStart = max(0, len(groups)-bodyH)
+	}
 	y := r.Y + 1
-	for i, g := range groups {
-		if y >= r.Y+r.H {
-			break
-		}
+	for i := listStart; i < len(groups) && y < r.Y+r.H; i++ {
+		g := groups[i]
 		mark := "  "
 		st := tcell.StyleDefault
 		if i == sel {

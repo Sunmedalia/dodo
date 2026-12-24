@@ -571,17 +571,20 @@ func TestRuleTUILayoutMutationMgrFieldAndCoreRatchet(t *testing.T) {
 	t.Parallel()
 	si := newStubImporter(t)
 
-	// 1. Direct LayoutNode.Ratio / PaneID assignment is blocked; SwapLeaves is allowed.
+	// 1. Direct LayoutNode mutations (including parens, ++, &field, *node) are blocked; SwapLeaves is allowed.
 	layoutBad := `package tui
 import "dodo/internal/core"
 func ok(n *core.LayoutNode) { _ = n.SwapLeaves(1, 2) }
 func bad(n *core.LayoutNode) {
 	n.Ratio = 0.4
-	n.PaneID = 9
+	(n.PaneID) = 9
+	n.PaneID++
+	_ = &n.Ratio
+	*n = core.LayoutNode{}
 }
 `
-	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/bad_layout.go", layoutBad); len(vs) != 2 {
-		t.Fatalf("expected 2 tui-no-direct-layout-mutation violations, got %v", vs)
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/bad_layout.go", layoutBad); len(vs) != 5 {
+		t.Fatalf("expected 5 tui-no-direct-layout-mutation violations, got %d: %v", len(vs), vs)
 	} else {
 		for _, v := range vs {
 			if v.Rule != "tui-no-direct-layout-mutation" {
@@ -590,14 +593,17 @@ func bad(n *core.LayoutNode) {
 		}
 	}
 
-	// 2. (*tui.App).mgr direct field read allowed in ports.go, blocked in business_panel.go.
+	// 2. (*tui.App).mgr direct field read or struct literal init allowed in ports.go, blocked in business_panel.go.
 	portsSrc := `package tui
 import "dodo/internal/core"
 type App struct { mgr *core.WorkspaceManager }
 func (a *App) okPort() bool { return a.mgr != nil }
 `
 	bizSrc := `package tui
-func (a *App) badBiz() bool { return a.mgr != nil }
+func (a *App) badBiz() bool {
+	_ = &App{mgr: nil}
+	return a.mgr != nil
+}
 `
 	fPorts, err := parser.ParseFile(si.fset, "internal/tui/ports.go", portsSrc, 0)
 	if err != nil {
@@ -618,8 +624,13 @@ func (a *App) badBiz() bool { return a.mgr != nil }
 		t.Fatal(err)
 	}
 	vs := AnalyzePackage(si.fset, "", "dodo/internal/tui", []*ast.File{fPorts, fBiz}, info)
-	if len(vs) != 1 || vs[0].Rule != "tui-no-direct-manager-field" || vs[0].File != "internal/tui/business_panel.go" {
-		t.Fatalf("expected 1 tui-no-direct-manager-field violation in business_panel.go, got %v", vs)
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 tui-no-direct-manager-field violations in business_panel.go, got %v", vs)
+	}
+	for _, v := range vs {
+		if v.Rule != "tui-no-direct-manager-field" || v.File != "internal/tui/business_panel.go" {
+			t.Fatalf("unexpected manager-field violation: %+v", v)
+		}
 	}
 
 	// 3. Core-coupling ratchet passes at exact ceiling and fails when exceeded.

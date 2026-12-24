@@ -30,9 +30,9 @@ func (a *App) paletteCommands() []paletteCommand {
 		{ID: "show-pane", Label: "Show Hidden Pane", Run: func(ctx context.Context) { _ = a.ShowFocusedPane(ctx) }},
 		{ID: "rename-pane", Label: "Rename Focused Pane...", Run: func(context.Context) { a.openPrompt("rename_pane", "New Pane Title", promptBinding{}) }},
 		{ID: "respawn-pane", Label: "Respawn Focused Pane", Run: func(ctx context.Context) { _ = a.RespawnFocusedPane(ctx) }},
-		{ID: "layout-even-h", Label: "Layout Preset: Even Horizontal", Run: func(ctx context.Context) { _ = a.ApplyLayoutPreset(ctx, "even-horizontal") }},
-		{ID: "layout-even-v", Label: "Layout Preset: Even Vertical", Run: func(ctx context.Context) { _ = a.ApplyLayoutPreset(ctx, "even-vertical") }},
-		{ID: "layout-main-v", Label: "Layout Preset: Main Vertical", Run: func(ctx context.Context) { _ = a.ApplyLayoutPreset(ctx, "main-vertical") }},
+		{ID: "layout-even-h", Label: "Layout Preset: Even Horizontal", Run: func(ctx context.Context) { _ = a.ApplyLayoutPreset(ctx, "even-h") }},
+		{ID: "layout-even-v", Label: "Layout Preset: Even Vertical", Run: func(ctx context.Context) { _ = a.ApplyLayoutPreset(ctx, "even-v") }},
+		{ID: "layout-main-v", Label: "Layout Preset: Main Left", Run: func(ctx context.Context) { _ = a.ApplyLayoutPreset(ctx, "main-left") }},
 		{ID: "new-tab-term", Label: "New Tab (Terminal)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "terminal", "Term") }},
 		{ID: "new-tab-agent", Label: "New Tab (Agent)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "agent", "Agent") }},
 		{ID: "rename-tab", Label: "Rename Active Tab...", Run: func(context.Context) { a.openPrompt("rename_tab", "New Tab Title", promptBinding{}) }},
@@ -101,7 +101,11 @@ func (a *App) HideFocusedPane(ctx context.Context) error {
 		a.setError(err)
 		return err
 	}
-	a.setNotice("Hid pane")
+	a.mu.Lock()
+	a.lastErr = ""
+	a.switchFocusedPaneLocked("")
+	a.view.StatusNotice = "Hid pane"
+	a.mu.Unlock()
 	return a.Refresh(ctx)
 }
 
@@ -110,8 +114,36 @@ func (a *App) ShowFocusedPane(ctx context.Context) error {
 		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
 	}
 	a.mu.RLock()
-	target := a.view.FocusedPaneUID
+	wsID := a.view.FocusedWorkspaceID
+	tabID := a.view.FocusedTabID
+	target := ""
+	for _, p := range a.workspace.Panes {
+		if p.Collapsed && p.WorkspaceID == wsID && (tabID == 0 || p.TabID == tabID) {
+			target = p.UID
+			break
+		}
+	}
+	if target == "" {
+		for _, p := range a.workspace.Panes {
+			if p.Collapsed && p.WorkspaceID == wsID {
+				target = p.UID
+				break
+			}
+		}
+	}
+	if target == "" {
+		for _, p := range a.workspace.Panes {
+			if p.Collapsed {
+				target = p.UID
+				break
+			}
+		}
+	}
 	a.mu.RUnlock()
+	if target == "" {
+		a.setNotice("No hidden panes to show")
+		return nil
+	}
 	if err := a.client.Layout.ShowPane(ctx, target); err != nil {
 		a.setError(err)
 		return err
@@ -159,6 +191,9 @@ func (a *App) ApplyLayoutPreset(ctx context.Context, preset string) error {
 	tabRef := ""
 	if tab := a.activeTabLocked(); tab != nil {
 		tabRef = tab.Ref
+		if tabRef == "" && tab.ID > 0 {
+			tabRef = fmt.Sprintf("t%d", tab.ID)
+		}
 	}
 	a.mu.RUnlock()
 	if err := a.client.Layout.ApplyLayoutPreset(ctx, wsRef, tabRef, preset); err != nil {
@@ -178,9 +213,12 @@ func (a *App) RenameActiveTab(ctx context.Context, title string) error {
 	tabRef := ""
 	if tab := a.activeTabLocked(); tab != nil {
 		tabRef = tab.Ref
+		if tabRef == "" && tab.ID > 0 {
+			tabRef = fmt.Sprintf("t%d", tab.ID)
+		}
 	}
 	a.mu.RUnlock()
-	if err := a.client.Layout.RenameTab(ctx, wsRef, tabRef, title); err != nil {
+	if _, err := a.client.Layout.RenameTab(ctx, wsRef, tabRef, title); err != nil {
 		a.setError(err)
 		return err
 	}

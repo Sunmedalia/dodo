@@ -239,6 +239,25 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 		switch node := n.(type) {
 		case *ast.AssignStmt:
 			out = append(out, checkTUILayoutMutation(fset, root, node, info)...)
+		case *ast.IncDecStmt:
+			out = append(out, checkTUILayoutIncDec(fset, root, node, info)...)
+		case *ast.UnaryExpr:
+			out = append(out, checkTUILayoutAddrOf(fset, root, node, info)...)
+		case *ast.KeyValueExpr:
+			if !allowMgrField {
+				if keyIdent, ok := node.Key.(*ast.Ident); ok && keyIdent.Name == "mgr" {
+					if obj, ok := info.Uses[keyIdent].(*types.Var); ok && obj.IsField() && obj.Pkg() != nil && obj.Pkg().Path() == "dodo/internal/tui" {
+						pos := fset.Position(keyIdent.Pos())
+						out = append(out, Violation{
+							Rule:        "tui-no-direct-manager-field",
+							File:        relFile(root, pos.Filename),
+							Line:        pos.Line,
+							Target:      "(*dodo/internal/tui.App).mgr",
+							Recommended: "check or call the corresponding narrow port accessor (e.g. a.workspaceQueryPort(), a.inboxPort(), a.layoutPort())",
+						})
+					}
+				}
+			}
 		case *ast.SelectorExpr:
 			if sel, ok := info.Selections[node]; ok {
 				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {

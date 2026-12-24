@@ -100,23 +100,38 @@ func FirstNonEmpty(vals ...string) string {
 }
 
 // StripANSI removes ECMA-48 / VT100 escape sequences (CSI, OSC, DCS/APC/PM/SOS,
-// and short 2-byte ESC sequences) from s without external dependencies.
+// nF intermediate sequences, and short 2-byte ESC sequences) from s without
+// external dependencies while preserving all valid UTF-8 multi-byte characters.
 func StripANSI(s string) string {
 	if strings.IndexByte(s, 0x1b) < 0 && strings.IndexByte(s, 0x9b) < 0 {
 		return s
+	}
+	skipCSI := func(start int) int {
+		j := start
+		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x3f {
+			j++
+		}
+		if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+			j++
+		}
+		return j
 	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		c := s[i]
-		if c == '\x9b' { // 8-bit CSI
-			i++
-			for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
-				i++
+		if c >= 0x80 {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == 0x9b { // UTF-8 encoded U+009B (C1 CSI)
+				i = skipCSI(i + size)
+				continue
 			}
-			if i < len(s) {
-				i++
+			if r == utf8.RuneError && size == 1 && c == 0x9b { // Raw 8-bit CSI byte
+				i = skipCSI(i + 1)
+				continue
 			}
+			b.WriteString(s[i : i+size])
+			i += size
 			continue
 		}
 		if c != '\x1b' {
@@ -128,16 +143,10 @@ func StripANSI(s string) string {
 			break
 		}
 		next := s[i+1]
-		switch next {
-		case '[': // CSI: ESC [ params intermediate final (0x40-0x7E)
-			i += 2
-			for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
-				i++
-			}
-			if i < len(s) {
-				i++
-			}
-		case ']': // OSC: ESC ] ... (BEL or ST = ESC \)
+		switch {
+		case next == '[': // CSI: ESC [ params/intermediates (0x20..0x3f) final (0x40..0x7e)
+			i = skipCSI(i + 2)
+		case next == ']': // OSC: ESC ] ... (BEL or ST = ESC \)
 			i += 2
 			for i < len(s) {
 				if s[i] == '\x07' {
@@ -150,7 +159,7 @@ func StripANSI(s string) string {
 				}
 				i++
 			}
-		case 'P', 'X', '^', '_': // DCS, SOS, PM, APC: terminated by ST (ESC \)
+		case next == 'P' || next == 'X' || next == '^' || next == '_': // DCS, SOS, PM, APC: terminated by ST (ESC \)
 			i += 2
 			for i < len(s) {
 				if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
@@ -159,10 +168,13 @@ func StripANSI(s string) string {
 				}
 				i++
 			}
-		case '(', ')', '*', '+', '-', '.', '/': // Character set designation (3 bytes)
-			i += 3
-			if i > len(s) {
-				i = len(s)
+		case next >= 0x20 && next <= 0x2f: // ECMA-48 nF sequence: ESC intermediates (0x20..0x2f) final (0x30..0x7e)
+			i += 2
+			for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
+				i++
+			}
+			if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7e {
+				i++
 			}
 		default: // 2-byte ESC sequence
 			i += 2

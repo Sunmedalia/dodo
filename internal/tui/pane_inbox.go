@@ -100,7 +100,7 @@ func (a *App) openInboxPane() {
 }
 
 func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
-	if p == nil || a.layoutPort() == nil {
+	if p == nil || a.layoutPort() == nil || a.workspaceQueryPort() == nil {
 		return
 	}
 	vs := a.currentView()

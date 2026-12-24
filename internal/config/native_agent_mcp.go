@@ -523,11 +523,12 @@ func DiscoverLocalWorkspaceMCP(root string) []DiscoveredMCPServer {
 	if abs, err := filepath.Abs(scope); err == nil {
 		scope = filepath.Clean(abs)
 	}
-	if real, err := filepath.EvalSymlinks(scope); err == nil && real != "" {
-		scope = filepath.Clean(real)
-	}
 	readRel := func(rel string) ([]byte, bool) {
 		abs := filepath.Join(root, filepath.FromSlash(rel))
+		st, err := os.Stat(abs)
+		if err != nil || !st.Mode().IsRegular() {
+			return nil, false
+		}
 		f, err := os.Open(abs)
 		if err != nil {
 			return nil, false

@@ -117,7 +117,8 @@ func BuildLaunchArgs(agentID, prompt, model, effort string, extraArgs []string) 
 	if id != "droid" && id != "goose" {
 		if m := strings.TrimSpace(model); isSafeCLIValue(m) {
 			switch id {
-			case "claude", "codex", "gemini", "opencode", "pi", "cursor", "aider", "copilot", "kiro", "omp", "kimi", "cline":
+			case "claude", "codex", "gemini", "opencode", "pi", "agy", "grok", "amp", "qwen", "kilo",
+				"cursor", "aider", "copilot", "kiro", "omp", "kimi", "cline":
 				args = append(args, "--model", m)
 			}
 		}
@@ -132,14 +133,15 @@ func BuildLaunchArgs(agentID, prompt, model, effort string, extraArgs []string) 
 			case "omp":
 				args = append(args, "--thinking="+eff)
 			case "kimi":
-				if eff == "on" {
+				switch eff {
+				case "on":
 					args = append(args, "--thinking")
-				} else {
+				case "off":
 					args = append(args, "--no-thinking")
 				}
 			case "pi", "cline":
 				args = append(args, "--thinking", eff)
-			case "claude":
+			case "claude", "agy", "grok", "amp":
 				args = append(args, "--effort", eff)
 			}
 		}

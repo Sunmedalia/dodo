@@ -299,12 +299,15 @@ def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
         "internal/core/session_snapshot.go",
     }
     core_dir = root / "internal" / "core"
+    import_daemon_re = re.compile(
+        r'(?m)^\s*(?:import\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s+|\.\s+|_\s+)?(?:"dodo/internal/daemon"|`dodo/internal/daemon`)\s*(?://.*)?$'
+    )
     if core_dir.is_dir():
         for p in sorted(core_dir.glob("*.go")):
             if p.name.endswith("_test.go"):
                 continue
             rel = p.relative_to(root).as_posix()
-            if '"dodo/internal/daemon"' in p.read_text(encoding="utf-8"):
+            if import_daemon_re.search(p.read_text(encoding="utf-8")):
                 if p.name.startswith("service_") or rel not in core_daemon_allowlist:
                     errors.append(f"boundary: core business file {rel} must not directly import dodo/internal/daemon")
     return errors, warnings

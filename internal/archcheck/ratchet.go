@@ -139,38 +139,84 @@ func collectTUIRatchetHits(fset *token.FileSet, root string, files []*ast.File, 
 	return counts, lastHits
 }
 
-// checkTUILayoutMutation rejects direct assignments to (*core.LayoutNode)
-// structural fields from internal/tui so layout tree mutations stay under core's lock.
+func isCoreLayoutNodeStructuralField(sel *types.Selection) (string, bool) {
+	if sel == nil || sel.Kind() != types.FieldVal {
+		return "", false
+	}
+	decl := fieldDeclaringNamed(sel)
+	if decl == nil || decl.Obj() == nil || decl.Obj().Pkg() == nil {
+		return "", false
+	}
+	if decl.Obj().Pkg().Path() != "dodo/internal/core" || decl.Obj().Name() != "LayoutNode" {
+		return "", false
+	}
+	field := sel.Obj().Name()
+	switch field {
+	case "Ratio", "Left", "Right", "Axis", "PaneID":
+		return field, true
+	}
+	return "", false
+}
+
+func layoutMutationViolation(fset *token.FileSet, root string, pos token.Pos, target string) Violation {
+	p := fset.Position(pos)
+	return Violation{
+		Rule:        "tui-no-direct-layout-mutation",
+		File:        relFile(root, p.Filename),
+		Line:        p.Line,
+		Target:      target,
+		Recommended: "tui.LayoutCommandPort.SetDividerRatio / ResizeActiveIn (via a.layoutPort())",
+	}
+}
+
+func checkLayoutTargetExpr(fset *token.FileSet, root string, expr ast.Expr, info *types.Info) (Violation, bool) {
+	expr = ast.Unparen(expr)
+	switch e := expr.(type) {
+	case *ast.SelectorExpr:
+		if field, ok := isCoreLayoutNodeStructuralField(info.Selections[e]); ok {
+			return layoutMutationViolation(fset, root, e.Sel.Pos(), "(*dodo/internal/core.LayoutNode)."+field), true
+		}
+	case *ast.StarExpr:
+		if tv, ok := info.Types[e]; ok {
+			if named, _ := unwrapNamedType(tv.Type); named != nil && named.Obj() != nil && named.Obj().Pkg() != nil &&
+				named.Obj().Pkg().Path() == "dodo/internal/core" && named.Obj().Name() == "LayoutNode" {
+				return layoutMutationViolation(fset, root, e.Pos(), "*dodo/internal/core.LayoutNode"), true
+			}
+		}
+	}
+	return Violation{}, false
+}
+
+// checkTUILayoutMutation rejects direct mutations or address-of aliases on
+// (*core.LayoutNode) structural fields from internal/tui so layout tree
+// mutations stay under core's lock.
 func checkTUILayoutMutation(fset *token.FileSet, root string, assign *ast.AssignStmt, info *types.Info) []Violation {
 	var out []Violation
 	for _, lhs := range assign.Lhs {
-		selExpr, ok := lhs.(*ast.SelectorExpr)
-		if !ok {
-			continue
-		}
-		sel, ok := info.Selections[selExpr]
-		if !ok || sel.Kind() != types.FieldVal {
-			continue
-		}
-		decl := fieldDeclaringNamed(sel)
-		if decl == nil || decl.Obj() == nil || decl.Obj().Pkg() == nil {
-			continue
-		}
-		if decl.Obj().Pkg().Path() != "dodo/internal/core" || decl.Obj().Name() != "LayoutNode" {
-			continue
-		}
-		field := sel.Obj().Name()
-		switch field {
-		case "Ratio", "Left", "Right", "Axis", "PaneID":
-			pos := fset.Position(selExpr.Sel.Pos())
-			out = append(out, Violation{
-				Rule:        "tui-no-direct-layout-mutation",
-				File:        relFile(root, pos.Filename),
-				Line:        pos.Line,
-				Target:      "(*dodo/internal/core.LayoutNode)." + field,
-				Recommended: "tui.LayoutCommandPort.SetDividerRatio / ResizeActiveIn (via a.layoutPort())",
-			})
+		if v, bad := checkLayoutTargetExpr(fset, root, lhs, info); bad {
+			out = append(out, v)
 		}
 	}
 	return out
+}
+
+func checkTUILayoutIncDec(fset *token.FileSet, root string, inc *ast.IncDecStmt, info *types.Info) []Violation {
+	if v, bad := checkLayoutTargetExpr(fset, root, inc.X, info); bad {
+		return []Violation{v}
+	}
+	return nil
+}
+
+func checkTUILayoutAddrOf(fset *token.FileSet, root string, unary *ast.UnaryExpr, info *types.Info) []Violation {
+	if unary.Op != token.AND {
+		return nil
+	}
+	inner, ok := ast.Unparen(unary.X).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if field, bad := isCoreLayoutNodeStructuralField(info.Selections[inner]); bad {
+		return []Violation{layoutMutationViolation(fset, root, inner.Sel.Pos(), "&(*dodo/internal/core.LayoutNode)."+field)}
+	}
+	return nil
 }

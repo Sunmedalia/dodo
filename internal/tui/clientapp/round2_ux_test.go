@@ -11,13 +11,16 @@ import (
 )
 
 type uxIsolationMock struct {
-	mu          sync.Mutex
-	focusCalls  int
-	switchCalls int
-	resizes     [][2]int
-	inbox       appport.InboxListResult
-	groups      []appport.GroupSummary
-	detail      appport.GroupDetailResult
+	mu            sync.Mutex
+	focusCalls    int
+	switchCalls   int
+	resizes       [][2]int
+	balanceTarget string
+	showTarget    string
+	groupFetches  []string
+	inbox         appport.InboxListResult
+	groups        []appport.GroupSummary
+	detail        appport.GroupDetailResult
 }
 
 func (m *uxIsolationMock) ListWorkspaces(context.Context) (appport.WorkspaceSnapshot, error) {
@@ -57,14 +60,18 @@ func (m *uxIsolationMock) RenameWorkspace(context.Context, string, string) error
 func (m *uxIsolationMock) NewTab(context.Context, appport.NewTabRequest) (appport.NewTabResult, error) {
 	return appport.NewTabResult{}, nil
 }
-func (m *uxIsolationMock) SwitchTab(context.Context, string, string) error {
+func (m *uxIsolationMock) SwitchTab(context.Context, string, string) (appport.TabActionResult, error) {
 	m.mu.Lock()
 	m.switchCalls++
 	m.mu.Unlock()
-	return nil
+	return appport.TabActionResult{OK: true}, nil
 }
-func (m *uxIsolationMock) CloseTab(context.Context, string, string, bool) error    { return nil }
-func (m *uxIsolationMock) RenameTab(context.Context, string, string, string) error { return nil }
+func (m *uxIsolationMock) CloseTab(context.Context, string, string, bool) (appport.TabActionResult, error) {
+	return appport.TabActionResult{OK: true}, nil
+}
+func (m *uxIsolationMock) RenameTab(context.Context, string, string, string) (appport.TabActionResult, error) {
+	return appport.TabActionResult{OK: true}, nil
+}
 func (m *uxIsolationMock) SplitPane(context.Context, appport.SplitRequest) (appport.PaneInfo, error) {
 	return appport.PaneInfo{}, nil
 }
@@ -83,9 +90,19 @@ func (m *uxIsolationMock) SwapPane(context.Context, string, string) error { retu
 func (m *uxIsolationMock) ApplyLayoutPreset(context.Context, string, string, string) error {
 	return nil
 }
-func (m *uxIsolationMock) BalanceLayout(context.Context, string) error      { return nil }
-func (m *uxIsolationMock) HidePane(context.Context, string) error           { return nil }
-func (m *uxIsolationMock) ShowPane(context.Context, string) error           { return nil }
+func (m *uxIsolationMock) BalanceLayout(_ context.Context, target string) error {
+	m.mu.Lock()
+	m.balanceTarget = target
+	m.mu.Unlock()
+	return nil
+}
+func (m *uxIsolationMock) HidePane(context.Context, string) error { return nil }
+func (m *uxIsolationMock) ShowPane(_ context.Context, target string) error {
+	m.mu.Lock()
+	m.showTarget = target
+	m.mu.Unlock()
+	return nil
+}
 func (m *uxIsolationMock) RenamePane(context.Context, string, string) error { return nil }
 func (m *uxIsolationMock) RespawnPane(context.Context, string) error        { return nil }
 
@@ -132,8 +149,8 @@ func (m *uxIsolationMock) InboxPath(context.Context) (string, error) { return ""
 func (m *uxIsolationMock) InboxDelivery(context.Context, uint64, string) (appport.InboxDeliveryResult, error) {
 	return appport.InboxDeliveryResult{}, nil
 }
-func (m *uxIsolationMock) PendingInboxRetries(context.Context) ([]appport.InboxDeliveryRecord, error) {
-	return nil, nil
+func (m *uxIsolationMock) PendingInboxRetries(context.Context) (appport.InboxPendingRetriesResult, error) {
+	return appport.InboxPendingRetriesResult{}, nil
 }
 func (m *uxIsolationMock) RetryInboxSchedule(context.Context, uint64, string) (appport.InboxDeliveryResult, error) {
 	return appport.InboxDeliveryResult{}, nil
@@ -145,7 +162,10 @@ func (m *uxIsolationMock) CompleteInboxDelivery(context.Context, uint64, string)
 func (m *uxIsolationMock) ListGroups(context.Context, bool) (appport.GroupListResult, error) {
 	return appport.GroupListResult{Groups: m.groups}, nil
 }
-func (m *uxIsolationMock) GetGroup(context.Context, string, int) (appport.GroupDetailResult, error) {
+func (m *uxIsolationMock) GetGroup(_ context.Context, ref string, _ int) (appport.GroupDetailResult, error) {
+	m.mu.Lock()
+	m.groupFetches = append(m.groupFetches, ref)
+	m.mu.Unlock()
 	return m.detail, nil
 }
 func (m *uxIsolationMock) CreateGroup(context.Context, appport.GroupCreateRequest) (appport.GroupSummary, error) {
@@ -214,16 +234,36 @@ func TestClientAppFocusIsolationVTResizeComposerAndDomains(t *testing.T) {
 		t.Fatal("expected ResizeTerminal to be invoked when terminal pane rendered")
 	}
 
-	// 3. Client-side VT buffer handles \r spinner overwrites without leaving garbled duplicate lines.
+	// 3. Client-side VT buffer handles \r spinner overwrites, FeedLineChunk without staircasing,
+	// CJK wide chars in scrollback without extra spaces, and exact cursor row alignment.
 	vtBuf := newClientVTBuffer(80, 10)
 	vtBuf.Feed("loading 10%\rloading 100%\r\ndone\r\n")
-	lines, _, _, _, _ := vtBuf.Snapshot()
+	lines, _, h, _, _ := vtBuf.Snapshot()
+	if len(lines) < h {
+		t.Fatalf("expected at least %d active screen rows preserved, got %d", h, len(lines))
+	}
 	joined := strings.Join(lines, "\n")
 	if strings.Contains(joined, "10%") || !strings.Contains(joined, "loading 100%") || !strings.Contains(joined, "done") {
 		t.Fatalf("client VT buffer failed to process CR overwrite cleanly: %q", joined)
 	}
 
-	// 4. Composer cursor editing in Draft bar (insert, left, insert in middle).
+	vtLines := newClientVTBuffer(80, 4)
+	vtLines.Reset("$ ls\nfile1", 80, 4)
+	vtLines.FeedLineChunk("file2\nfile3")
+	lOut, _, _, _, _ := vtLines.Snapshot()
+	lJoined := strings.Join(lOut, "\n")
+	if strings.Contains(lJoined, "file1file2") || !strings.Contains(lJoined, "file2") || !strings.Contains(lJoined, "file3") {
+		t.Fatalf("FeedLineChunk concatenated or dropped lines: %q", lJoined)
+	}
+	// Overflow into scrollback with CJK text and verify no spurious spaces injected.
+	vtCJK := newClientVTBuffer(40, 4)
+	vtCJK.Reset("中国测试\nL2\nL3\nL4\nL5\nL6", 40, 4)
+	cjkLines, _, _, _, _ := vtCJK.Snapshot()
+	if !strings.Contains(strings.Join(cjkLines, "\n"), "中国测试") {
+		t.Fatalf("CJK text corrupted in VT scrollback: %q", strings.Join(cjkLines, "\n"))
+	}
+
+	// 4. Composer cursor editing in Draft bar (insert, left, insert in middle) + CJK draw safety.
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "a", 0))
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "c", 0))
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyLeft, "", 0))
@@ -232,7 +272,22 @@ func TestClientAppFocusIsolationVTResizeComposerAndDomains(t *testing.T) {
 		t.Fatalf("composer cursor insert failed: got %q, want %q", got, "abc")
 	}
 
-	// 5. Inbox & Groups views load and render without panicking.
+	// 5. BalanceFocusedLayout passes workspace ref ("w1"), not pane UID.
+	if err := app.BalanceFocusedLayout(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mock.mu.Lock()
+	balTarget := mock.balanceTarget
+	mock.mu.Unlock()
+	if balTarget != "w1" {
+		t.Fatalf("BalanceFocusedLayout target = %q, want %q", balTarget, "w1")
+	}
+
+	// 6. Inbox & Groups views load, scroll, and refresh group detail when selection changes.
+	mock.groups = []appport.GroupSummary{
+		{ID: "grp_1", Name: "design", Topic: "round2", MemberCount: 2},
+		{ID: "grp_2", Name: "qa", Topic: "verify", MemberCount: 1},
+	}
 	if err := app.RefreshInbox(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -242,5 +297,12 @@ func TestClientAppFocusIsolationVTResizeComposerAndDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.SetView(ViewGroups)
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyDown, "", 0))
 	app.Draw()
+	mock.mu.Lock()
+	fetches := append([]string(nil), mock.groupFetches...)
+	mock.mu.Unlock()
+	if len(fetches) < 2 || fetches[len(fetches)-1] != "grp_2" {
+		t.Fatalf("expected ViewGroups Down key to fetch grp_2 detail, got fetches=%v", fetches)
+	}
 }

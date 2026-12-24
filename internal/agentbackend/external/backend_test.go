@@ -80,6 +80,12 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 		if id == "claude" && !strings.Contains(joined, "--effort high") {
 			t.Fatalf("claude expected --effort flag, got %v", spec.Args)
 		}
+		if id == "agy" && (!strings.Contains(joined, "--model m-fast") || !strings.Contains(joined, "--effort high")) {
+			t.Fatalf("agy expected --model and --effort flags, got %v", spec.Args)
+		}
+		if id == "kimi" && strings.Contains(joined, "--no-thinking") {
+			t.Fatalf("kimi must not emit --no-thinking for effort=high, got %v", spec.Args)
+		}
 
 		// Verify OpenSession + hook status translation + honest errors on unsupported rewind/compact.
 		var events []agentport.Event

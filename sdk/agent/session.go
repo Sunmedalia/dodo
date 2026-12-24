@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"dodo/internal/acp"
 	internalagent "dodo/internal/agent"
@@ -80,6 +81,9 @@ func ListSessions(sessionDir, workspaceDir string, limit int) ([]SessionSummary,
 func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 	if cfg.AutoApprove && cfg.DenyAll {
 		return agentrt.Options{}, errors.New("sdk/agent: AutoApprove and DenyAll are mutually exclusive")
+	}
+	if cfg.DenyAll && cfg.PermissionPolicy != nil {
+		return agentrt.Options{}, errors.New("sdk/agent: DenyAll and PermissionPolicy are mutually exclusive")
 	}
 	mode := strings.TrimSpace(cfg.Mode)
 	if mode == "" {
@@ -185,37 +189,55 @@ func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 					break
 				}
 			}
+			title := strings.TrimSpace(req.ToolCall.Title)
+			if title == "" {
+				title = "Permission Request"
+			}
+			detail := ""
+			risk := ""
+			if len(req.ToolCall.RawInput) > 0 {
+				detail = string(req.ToolCall.RawInput)
+				if len(detail) > 240 {
+					detail = strings.ToValidUTF8(detail[:240], "") + "…"
+				}
+				var meta struct {
+					Risk string `json:"risk"`
+				}
+				if json.Unmarshal(req.ToolCall.RawInput, &meta) == nil {
+					risk = strings.TrimSpace(meta.Risk)
+				}
+			}
 			decision, err := policy(ctx, PermissionRequest{
 				ID:        req.ToolCall.ToolCallID,
-				ToolName:  req.ToolCall.Kind,
-				Title:     req.ToolCall.Title,
+				ToolName:  strings.TrimSpace(req.ToolCall.Kind),
+				Title:     title,
+				Detail:    detail,
+				Risk:      risk,
 				CanAlways: canAlways,
+				CreatedAt: time.Now().UTC(),
 			})
 			if err != nil {
 				return acp.RequestPermissionResult{}, err
 			}
 			norm := strings.ToLower(strings.TrimSpace(decision))
-			wantKind := acp.PermissionRejectOnce
+			if norm == "" {
+				// Empty decision falls back to the broker's rules and interactive approval path.
+				return acp.RequestPermissionResult{}, nil
+			}
+			var wantKinds []string
 			switch norm {
 			case "allow", "allow_once", "approve", "yes":
-				wantKind = acp.PermissionAllowOnce
+				wantKinds = []string{acp.PermissionAllowOnce}
 			case "always", "allow_always":
-				wantKind = acp.PermissionAllowAlways
+				wantKinds = []string{acp.PermissionAllowAlways, acp.PermissionAllowOnce}
 			case "cancel", "cancelled":
 				return acp.RequestPermissionResult{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, nil
-			case "deny", "reject", "reject_once", "no", "":
-				wantKind = acp.PermissionRejectOnce
+			default: // "deny", "reject", "reject_once", "no", etc.
+				wantKinds = []string{acp.PermissionRejectOnce, acp.PermissionRejectAlways}
 			}
-			for _, opt := range req.Options {
-				if opt.Kind == wantKind {
-					return acp.RequestPermissionResult{
-						Outcome: acp.PermissionOutcome{Outcome: "selected", OptionID: opt.OptionID},
-					}, nil
-				}
-			}
-			if wantKind == acp.PermissionAllowAlways {
+			for _, want := range wantKinds {
 				for _, opt := range req.Options {
-					if opt.Kind == acp.PermissionAllowOnce {
+					if opt.Kind == want {
 						return acp.RequestPermissionResult{
 							Outcome: acp.PermissionOutcome{Outcome: "selected", OptionID: opt.OptionID},
 						}, nil
@@ -239,7 +261,7 @@ func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 		}
 	}
 
-	interactive := !cfg.AutoApprove && !cfg.DenyAll && permFn == nil
+	interactive := !cfg.AutoApprove && !cfg.DenyAll
 	return agentrt.Options{
 		WorkspaceRoot:     cfg.WorkspaceDir,
 		ConfigDir:         cfg.ConfigDir,
@@ -657,7 +679,23 @@ func translateEvent(rev agentrt.RuntimeEvent) (Event, bool) {
 			return base, true
 		case agentrt.HarnessEventPlanUpdate:
 			base.Kind = EventPlanUpdated
-			base.Text = rev.HarnessEvent.Text
+			if len(rev.HarnessEvent.Plan) > 0 {
+				base.Plan = make([]PlanEntry, 0, len(rev.HarnessEvent.Plan))
+				var parts []string
+				for _, pe := range rev.HarnessEvent.Plan {
+					base.Plan = append(base.Plan, PlanEntry{
+						Content:  pe.Content,
+						Status:   pe.Status,
+						Priority: pe.Priority,
+					})
+					if pe.Content != "" {
+						parts = append(parts, fmt.Sprintf("[%s] %s", pe.Status, pe.Content))
+					}
+				}
+				base.Text = strings.Join(parts, "\n")
+			} else {
+				base.Text = rev.HarnessEvent.Text
+			}
 			return base, true
 		case agentrt.HarnessEventUsageUpdate:
 			base.Kind = EventUsageUpdated
@@ -672,7 +710,36 @@ func translateEvent(rev agentrt.RuntimeEvent) (Event, bool) {
 			return base, true
 		case agentrt.HarnessEventMCPStatusChanged:
 			base.Kind = EventMCPStatusChanged
-			base.Text = rev.HarnessEvent.Text
+			if len(rev.HarnessEvent.MCPServers) > 0 {
+				base.MCPServers = make([]MCPServerStatus, 0, len(rev.HarnessEvent.MCPServers))
+				var parts []string
+				for _, srv := range rev.HarnessEvent.MCPServers {
+					name := srv.ID
+					if name == "" {
+						name = srv.ServerName
+					}
+					connected := strings.EqualFold(srv.State, "ready") || strings.EqualFold(srv.State, "connected")
+					base.MCPServers = append(base.MCPServers, MCPServerStatus{
+						Name:      name,
+						Connected: connected,
+						ToolCount: len(srv.Tools),
+						Error:     srv.LastError,
+					})
+					st := srv.State
+					if st == "" {
+						st = "disconnected"
+					}
+					if connected {
+						st = fmt.Sprintf("%s (%d tools)", st, len(srv.Tools))
+					} else if srv.LastError != "" {
+						st = "error: " + srv.LastError
+					}
+					parts = append(parts, name+": "+st)
+				}
+				base.Text = strings.Join(parts, "; ")
+			} else {
+				base.Text = rev.HarnessEvent.Text
+			}
 			return base, true
 		}
 	}

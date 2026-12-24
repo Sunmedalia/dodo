@@ -181,7 +181,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 	}
 	if a.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
-		if from.ActivePaneID != id {
+		if from.ActivePaneID != id && a.groupQueryPort() != nil {
 			a.paneReturn.groupID = a.groupQueryPort().GroupPaneID(from.ActivePaneID)
 		}
 		return true

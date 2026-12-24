@@ -137,7 +137,7 @@ func run(args []string) (int, error) {
 			return 1, err
 		}
 		defer screen.Fini()
-		screen.EnableMouse()
+		screen.EnableMouse(tcell.MouseButtonEvents)
 		screen.EnableFocus()
 		screen.EnablePaste()
 

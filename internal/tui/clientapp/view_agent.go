@@ -21,7 +21,7 @@ func (a *App) CancelFocused(ctx context.Context) error {
 	if target == "" {
 		target = "agent"
 	}
-	if err := a.client.Agent.CancelAgent(ctx, target); err != nil {
+	if _, err := a.client.Agent.CancelAgent(ctx, target); err != nil {
 		a.setError(err)
 		return err
 	}
@@ -51,7 +51,7 @@ func (a *App) SubmitDraft(ctx context.Context) error {
 	}
 	var err error
 	if turnActive {
-		err = a.client.Agent.QueuePrompt(ctx, target, draft, false)
+		_, err = a.client.Agent.QueuePrompt(ctx, target, draft, false)
 	} else {
 		err = a.client.Agent.SendPrompt(ctx, appport.PromptRequest{
 			Target: target,
@@ -97,9 +97,13 @@ func (a *App) CycleAgentMode(ctx context.Context) error {
 	if next == "" {
 		next = "auto"
 	}
-	if err := a.client.Agent.SetAgentMode(ctx, target, next); err != nil {
+	res, err := a.client.Agent.SetAgentMode(ctx, target, next)
+	if err != nil {
 		a.setError(err)
 		return err
+	}
+	if res.Mode != "" {
+		next = res.Mode
 	}
 	a.mu.Lock()
 	a.lastErr = ""
@@ -119,17 +123,17 @@ func (a *App) CompactFocused(ctx context.Context, focus string) (string, error) 
 	if target == "" {
 		target = "agent"
 	}
-	msg, err := a.client.Agent.CompactAgent(ctx, target, focus)
+	res, err := a.client.Agent.CompactAgent(ctx, target, focus)
 	if err != nil {
 		a.setError(err)
 		return "", err
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = msg
+	a.view.StatusNotice = res.Message
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
-	return msg, nil
+	return res.Message, nil
 }
 
 // RewindFocused triggers conversation/checkpoint rewind on the focused Agent pane.
@@ -143,17 +147,17 @@ func (a *App) RewindFocused(ctx context.Context, checkpointID string) (string, e
 	if target == "" {
 		target = "agent"
 	}
-	msg, err := a.client.Agent.RewindAgent(ctx, target, checkpointID)
+	res, err := a.client.Agent.RewindAgent(ctx, target, checkpointID)
 	if err != nil {
 		a.setError(err)
 		return "", err
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = msg
+	a.view.StatusNotice = res.Message
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
-	return msg, nil
+	return res.Message, nil
 }
 
 // ClearFocusedAgent clears the focused Agent conversation.
@@ -167,7 +171,7 @@ func (a *App) ClearFocusedAgent(ctx context.Context) error {
 	if target == "" {
 		target = "agent"
 	}
-	if err := a.client.Agent.ClearAgent(ctx, target); err != nil {
+	if _, err := a.client.Agent.ClearAgent(ctx, target); err != nil {
 		a.setError(err)
 		return err
 	}
@@ -405,18 +409,22 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 		}
 	}
 
-	if focused {
-		a.mu.Lock()
-		a.agentLineCount = len(allLines)
-		a.mu.Unlock()
-	}
-
 	maxScroll := max(0, len(allLines)-bodyH)
 	if scroll > maxScroll {
 		scroll = maxScroll
 	}
 	if scroll < 0 {
 		scroll = 0
+	}
+	if focused {
+		a.mu.Lock()
+		a.agentLineCount = len(allLines)
+		a.agentBodyH = bodyH
+		if a.view.ScrollOffset > maxScroll {
+			a.view.ScrollOffset = maxScroll
+			a.saveViewToFocusedPaneStateLocked()
+		}
+		a.mu.Unlock()
 	}
 	for idx := scroll; idx < len(allLines) && y < r.Y+r.H; idx++ {
 		ln := allLines[idx]

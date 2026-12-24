@@ -170,55 +170,52 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 	return nil
 }
 
-func (c *localAppClient) CancelAgent(ctx context.Context, target string) error {
-	if err := c.requireManager(); err != nil {
-		return err
+func daemonAgentActionToAppPort(resp daemon.MuxAgentResponse) appport.AgentActionResult {
+	return appport.AgentActionResult{
+		OK:          resp.OK,
+		WorkspaceID: resp.WorkspaceID,
+		PaneID:      resp.PaneID,
+		Op:          resp.Op,
+		Mode:        resp.Mode,
+		Model:       resp.Model,
+		AgentID:     resp.AgentID,
+		Message:     resp.Message,
 	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
-	return mapControlErr(err)
 }
 
-func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) error {
+func (c *localAppClient) agentAction(ctx context.Context, req daemon.MuxAgentRequest) (appport.AgentActionResult, error) {
 	if err := c.requireManager(); err != nil {
-		return err
+		return appport.AgentActionResult{}, err
 	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) ClearAgent(ctx context.Context, target string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (string, error) {
-	if err := c.requireManager(); err != nil {
-		return "", err
-	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
+	resp, err := c.m.muxAgent(ctx, req)
 	if err != nil {
-		return "", mapControlErr(err)
+		return appport.AgentActionResult{}, mapControlErr(err)
 	}
-	return resp.Message, nil
+	return daemonAgentActionToAppPort(resp), nil
+}
+
+func (c *localAppClient) CancelAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
+}
+
+func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
+}
+
+func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
+}
+
+func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
+}
+
+func (c *localAppClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
+}
+
+func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
 }
 
 func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
@@ -244,15 +241,8 @@ func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([
 	return out, nil
 }
 
-func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (string, error) {
-	if err := c.requireManager(); err != nil {
-		return "", err
-	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
-	if err != nil {
-		return "", mapControlErr(err)
-	}
-	return resp.Message, nil
+func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
 }
 
 func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
@@ -277,12 +267,8 @@ func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) (
 	return out, nil
 }
 
-func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
-	return mapControlErr(err)
+func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
 }
 
 func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {

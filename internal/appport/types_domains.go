@@ -139,6 +139,12 @@ type InboxDeliveryResult struct {
 	Affected int                  `json:"affected,omitempty"`
 }
 
+// InboxPendingRetriesResult returns pending schedule-notification retries and inbox path.
+type InboxPendingRetriesResult struct {
+	Path       string                `json:"path,omitempty"`
+	Deliveries []InboxDeliveryRecord `json:"deliveries"`
+}
+
 // InboxPort operates on Dodo's shared multi-harness inbox without importing internal/inbox.
 type InboxPort interface {
 	ListInbox(ctx context.Context, req InboxListRequest) (InboxListResult, error)
@@ -149,7 +155,7 @@ type InboxPort interface {
 	ClearInbox(ctx context.Context, workspaceID int, allWorkspaces bool) (InboxMutationResult, error)
 	InboxPath(ctx context.Context) (string, error)
 	InboxDelivery(ctx context.Context, id uint64, ref string) (InboxDeliveryResult, error)
-	PendingInboxRetries(ctx context.Context) ([]InboxDeliveryRecord, error)
+	PendingInboxRetries(ctx context.Context) (InboxPendingRetriesResult, error)
 	RetryInboxSchedule(ctx context.Context, id uint64, ref string) (InboxDeliveryResult, error)
 	CompleteInboxDelivery(ctx context.Context, id uint64, ref string) (InboxDeliveryResult, error)
 }

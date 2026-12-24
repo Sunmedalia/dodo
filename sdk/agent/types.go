@@ -230,6 +230,21 @@ const (
 	EventSubscriberDropped   EventKind = "subscriber.dropped"
 )
 
+// PlanEntry describes one item in an agent plan update event.
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status,omitempty"`
+	Priority string `json:"priority,omitempty"`
+}
+
+// MCPServerStatus describes one MCP server's connection health in an SDK event.
+type MCPServerStatus struct {
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	ToolCount int    `json:"toolCount,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
 // Event is one immutable notification emitted on Session.Subscribe.
 type Event struct {
 	Seq        uint64                `json:"seq"`
@@ -244,6 +259,8 @@ type Event struct {
 	Summary    string                `json:"summary,omitempty"`
 	IsError    bool                  `json:"isError,omitempty"`
 	Usage      *Usage                `json:"usage,omitempty"`
+	Plan       []PlanEntry           `json:"plan,omitempty"`
+	MCPServers []MCPServerStatus     `json:"mcpServers,omitempty"`
 	Permission *PermissionRequest    `json:"permission,omitempty"`
 	Resolution *PermissionResolution `json:"resolution,omitempty"`
 	TurnResult *TurnResult           `json:"turnResult,omitempty"`

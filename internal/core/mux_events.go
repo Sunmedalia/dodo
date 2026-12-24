@@ -389,10 +389,13 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 		}
 		if cur.Changed && cur.Hash != prevHash {
 			evType := "pane.output"
-			payloadText := diffAppendedLines(prevLines, cur.Lines)
-			if cur.AltScreen {
+			detail := ""
+			payloadText, replaced := diffAppendedLinesWithMode(prevLines, cur.Lines)
+			if cur.AltScreen || replaced {
 				evType = "pane.snapshot"
 				payloadText = cur.Text
+			} else if payloadText != "" {
+				detail = "append_lines"
 			}
 			prevLines = cur.Lines
 			prevHash = cur.Hash
@@ -407,6 +410,7 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 					WorkspaceID:  cur.WorkspaceID,
 					TabID:        lastTabID,
 					PaneID:       cur.PaneID,
+					Detail:       detail,
 					Text:         payloadText,
 				})
 				if err := emit(raw); err != nil {
@@ -472,11 +476,19 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 // terminal screen snapshots by finding the longest suffix of prev that matches a
 // prefix of cur (handling scrolling and in-place last-line updates).
 func diffAppendedLines(prev, cur []string) string {
+	out, _ := diffAppendedLinesWithMode(prev, cur)
+	return out
+}
+
+// diffAppendedLinesWithMode returns the changed line tail plus replaced=true
+// whenever existing line(s) in prev were modified in place or redrawn (as
+// opposed to pure line appends after prev).
+func diffAppendedLinesWithMode(prev, cur []string) (string, bool) {
 	if len(cur) == 0 {
-		return ""
+		return "", false
 	}
 	if len(prev) == 0 {
-		return strings.Join(cur, "\n")
+		return strings.Join(cur, "\n"), false
 	}
 	// Fast path: identical prefix (non-scrolling append or last-line overwrite).
 	common := 0
@@ -485,13 +497,13 @@ func diffAppendedLines(prev, cur []string) string {
 	}
 	if common == len(prev) {
 		if common == len(cur) {
-			return ""
+			return "", false
 		}
-		return strings.Join(cur[common:], "\n")
+		return strings.Join(cur[common:], "\n"), false
 	}
 	// If only the very last line of prev changed plus new lines appended.
 	if common == len(prev)-1 && len(cur) >= len(prev) {
-		return strings.Join(cur[common:], "\n")
+		return strings.Join(cur[common:], "\n"), true
 	}
 	// Scrolling case: find longest suffix of prev matching a prefix of cur.
 	maxOverlap := min(len(prev), len(cur))
@@ -506,9 +518,9 @@ func diffAppendedLines(prev, cur []string) string {
 		}
 		if match {
 			if overlap >= len(cur) {
-				return ""
+				return "", false
 			}
-			return strings.Join(cur[overlap:], "\n")
+			return strings.Join(cur[overlap:], "\n"), false
 		}
 	}
 	// Scrolling + partial last-line completion: ignore the potentially mutated
@@ -527,11 +539,11 @@ func diffAppendedLines(prev, cur []string) string {
 			}
 			if match {
 				if overlap >= len(cur) {
-					return ""
+					return "", false
 				}
-				return strings.Join(cur[overlap:], "\n")
+				return strings.Join(cur[overlap:], "\n"), true
 			}
 		}
 	}
-	return strings.Join(cur, "\n")
+	return strings.Join(cur, "\n"), true
 }

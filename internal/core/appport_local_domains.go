@@ -279,22 +279,22 @@ func (c *localAppClient) inboxDeliveryAction(ctx context.Context, action string,
 	}, nil
 }
 
-func (c *localAppClient) PendingInboxRetries(ctx context.Context) ([]appport.InboxDeliveryRecord, error) {
+func (c *localAppClient) PendingInboxRetries(ctx context.Context) (appport.InboxPendingRetriesResult, error) {
 	if err := c.requireManager(); err != nil {
-		return nil, err
+		return appport.InboxPendingRetriesResult{}, err
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return nil, mapControlErr(ctx.Err())
+		return appport.InboxPendingRetriesResult{}, mapControlErr(ctx.Err())
 	}
 	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{Action: "pending_retries"})
 	if err != nil {
-		return nil, mapControlErr(err)
+		return appport.InboxPendingRetriesResult{}, mapControlErr(err)
 	}
 	out := make([]appport.InboxDeliveryRecord, 0, len(resp.Deliveries))
 	for i := range resp.Deliveries {
 		out = append(out, *daemonInboxDeliveryToAppPort(&resp.Deliveries[i]))
 	}
-	return out, nil
+	return appport.InboxPendingRetriesResult{Path: resp.Path, Deliveries: out}, nil
 }
 
 // --- GroupPort ---
@@ -352,6 +352,9 @@ func (c *localAppClient) ListGroups(ctx context.Context, includeArchived bool) (
 	if err := c.requireManager(); err != nil {
 		return appport.GroupListResult{}, err
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GroupListResult{}, mapControlErr(ctx.Err())
+	}
 	resp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.list", IncludeArchived: includeArchived})
 	if err != nil {
 		return appport.GroupListResult{}, mapControlErr(err)
@@ -367,6 +370,9 @@ func (c *localAppClient) GetGroup(ctx context.Context, groupRef string, limit in
 	if err := c.requireManager(); err != nil {
 		return appport.GroupDetailResult{}, err
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GroupDetailResult{}, mapControlErr(ctx.Err())
+	}
 	showResp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.show", Group: groupRef})
 	if err != nil {
 		return appport.GroupDetailResult{}, mapControlErr(err)
@@ -381,12 +387,20 @@ func (c *localAppClient) GetGroup(ctx context.Context, groupRef string, limit in
 	if limit <= 0 {
 		limit = 50
 	}
-	readResp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.history", Group: groupRef, Limit: limit})
-	if err == nil {
-		out.HasMore = readResp.HasMore
-		for _, m := range readResp.Messages {
-			out.Messages = append(out.Messages, groupMessageToAppPort(m))
-		}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GroupDetailResult{}, mapControlErr(ctx.Err())
+	}
+	histTarget := groupRef
+	if out.Group.ID != "" {
+		histTarget = out.Group.ID
+	}
+	readResp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.history", Group: histTarget, Limit: limit})
+	if err != nil {
+		return appport.GroupDetailResult{}, mapControlErr(err)
+	}
+	out.HasMore = readResp.HasMore
+	for _, m := range readResp.Messages {
+		out.Messages = append(out.Messages, groupMessageToAppPort(m))
 	}
 	return out, nil
 }
@@ -394,6 +408,9 @@ func (c *localAppClient) GetGroup(ctx context.Context, groupRef string, limit in
 func (c *localAppClient) CreateGroup(ctx context.Context, req appport.GroupCreateRequest) (appport.GroupSummary, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.GroupSummary{}, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GroupSummary{}, mapControlErr(ctx.Err())
 	}
 	resp, err := c.m.Groups().Group(ctx, group.Request{
 		Op:          "group.create",
@@ -413,6 +430,9 @@ func (c *localAppClient) CreateGroup(ctx context.Context, req appport.GroupCreat
 func (c *localAppClient) PostGroupMessage(ctx context.Context, req appport.GroupPostRequest) (appport.GroupPostResult, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.GroupPostResult{}, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GroupPostResult{}, mapControlErr(ctx.Err())
 	}
 	resp, err := c.m.Groups().Group(ctx, group.Request{
 		Op:      "group.send",
@@ -441,6 +461,9 @@ func (c *localAppClient) StopGroup(ctx context.Context, groupRef string) (int, e
 	if err := c.requireManager(); err != nil {
 		return 0, err
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0, mapControlErr(ctx.Err())
+	}
 	resp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.stop", Group: groupRef})
 	if err != nil {
 		return 0, mapControlErr(err)
@@ -451,6 +474,9 @@ func (c *localAppClient) StopGroup(ctx context.Context, groupRef string) (int, e
 func (c *localAppClient) ClearGroup(ctx context.Context, groupRef string) (int, error) {
 	if err := c.requireManager(); err != nil {
 		return 0, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0, mapControlErr(ctx.Err())
 	}
 	resp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.clear", Group: groupRef})
 	if err != nil {
@@ -502,6 +528,9 @@ func (c *localAppClient) ListScripts(ctx context.Context, workspace string) (app
 func (c *localAppClient) RunScript(ctx context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.RunScriptResult{}, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return appport.RunScriptResult{}, mapControlErr(ctx.Err())
 	}
 	resp, err := c.m.muxRunScript(ctx, daemon.MuxRunScriptRequest{
 		Workspace:         req.Workspace,

@@ -62,6 +62,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	}
 
 	var binPath string
+	var extEnv []string
 	if agentID != config.NativeAgentID {
 		m.mu.RLock()
 		resolver := m.backend.ToolResolver()
@@ -72,11 +73,17 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		if ext, ok := m.AgentBackendFor(agentID).(ExternalLaunchBackend); ok {
 			spec, lErr := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, "", modelOverride, reasoningEffort, nil)
 			if lErr != nil {
-				return nil, "", nil, fmt.Errorf("%s executable not found: %w", agentID, lErr)
+				return nil, "", nil, lErr
+			}
+			if !filepath.IsAbs(spec.Binary) {
+				return nil, "", nil, fmt.Errorf("%s executable not found", agentID)
 			}
 			binPath = spec.Binary
-			if len(spec.Args) > 0 && len(args) == 0 {
+			if len(spec.Args) > 0 {
 				args = spec.Args
+			}
+			if len(spec.Env) > 0 {
+				extEnv = append(extEnv, spec.Env...)
 			}
 		} else {
 			launch := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: agentID}, DisallowBatch: true}
@@ -191,6 +198,9 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		"DODO_GROUP_NAME=" + g.Name,
 		"DODO_GROUP_MEMBER=" + spec.memberID,
 		"DODO_GROUP_ALIAS=" + alias,
+	}
+	if len(extEnv) > 0 {
+		env = append(env, extEnv...)
 	}
 	opts := terminalSpawnOpts{
 		Title:     alias,
