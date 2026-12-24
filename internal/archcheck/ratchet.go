@@ -3,9 +3,14 @@ package archcheck
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // tuiMgrFieldCompatFiles are the only production files in dodo/internal/tui
@@ -219,4 +224,146 @@ func checkTUILayoutAddrOf(fset *token.FileSet, root string, unary *ast.UnaryExpr
 		return []Violation{layoutMutationViolation(fset, root, inner.Sel.Pos(), "&(*dodo/internal/core.LayoutNode)."+field)}
 	}
 	return nil
+}
+
+// checkTUIAppCompositeLit blocks initializing restricted fields (mgr, groups, git)
+// on dodo/internal/tui.App composite literals outside compatibility files, without
+// false-positiving on unrelated structs that happen to have a field named mgr.
+func checkTUIAppCompositeLit(fset *token.FileSet, root string, lit *ast.CompositeLit, info *types.Info, allowMgrField, allowGiantPorts bool) []Violation {
+	tv, ok := info.Types[lit]
+	if !ok || tv.Type == nil {
+		return nil
+	}
+	named, _ := unwrapNamedType(tv.Type)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return nil
+	}
+	if named.Obj().Pkg().Path() != "dodo/internal/tui" || named.Obj().Name() != "App" {
+		return nil
+	}
+	st, _ := named.Underlying().(*types.Struct)
+	var out []Violation
+	checkField := func(fieldName string, pos token.Pos) {
+		if !allowMgrField && fieldName == "mgr" {
+			p := fset.Position(pos)
+			out = append(out, Violation{
+				Rule:        "tui-no-direct-manager-field",
+				File:        relFile(root, p.Filename),
+				Line:        p.Line,
+				Target:      "(*dodo/internal/tui.App).mgr",
+				Recommended: "check or call the corresponding narrow port accessor (e.g. a.workspaceQueryPort(), a.inboxPort(), a.layoutPort())",
+			})
+		} else if !allowGiantPorts && (fieldName == "groups" || fieldName == "git") {
+			p := fset.Position(pos)
+			rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
+			if fieldName == "git" {
+				rec = "a.gitBranchPort() / a.gitStagingPort() / a.gitHistoryPort() / a.gitPRPort() / a.gitIssuePort() / a.gitWorktreePort()"
+			}
+			out = append(out, Violation{
+				Rule:        "tui-no-composed-giant-port",
+				File:        relFile(root, p.Filename),
+				Line:        p.Line,
+				Target:      "(*dodo/internal/tui.App)." + fieldName,
+				Recommended: rec,
+			})
+		}
+	}
+	for i, elt := range lit.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if ident, ok := kv.Key.(*ast.Ident); ok {
+				checkField(ident.Name, ident.Pos())
+			}
+			continue
+		}
+		if st != nil && i < st.NumFields() {
+			checkField(st.Field(i).Name(), elt.Pos())
+		}
+	}
+	return out
+}
+
+// coreDaemonImportAllowlist enumerates the only internal/core production files
+// permitted to directly import dodo/internal/daemon transport DTOs.
+var coreDaemonImportAllowlist = map[string]bool{
+	"internal/core/appport_local.go":              true,
+	"internal/core/appport_local_domains.go":      true,
+	"internal/core/appport_local_layout.go":       true,
+	"internal/core/appport_local_review_tasks.go": true,
+	"internal/core/appport_local_system.go":       true,
+	"internal/core/daemon_host.go":                true,
+	"internal/core/diagnostics.go":                true,
+	"internal/core/external_hook.go":              true,
+	"internal/core/external_hook_dispatch.go":     true,
+	"internal/core/group_dispatch.go":             true,
+	"internal/core/group_dispatch_run.go":         true,
+	"internal/core/group_rpc.go":                  true,
+	"internal/core/group_terminal.go":             true,
+	"internal/core/inbox_rpc.go":                  true,
+	"internal/core/mux_agent.go":                  true,
+	"internal/core/mux_capture.go":                true,
+	"internal/core/mux_events.go":                 true,
+	"internal/core/mux_exec.go":                   true,
+	"internal/core/mux_ids.go":                    true,
+	"internal/core/mux_layout_spec.go":            true,
+	"internal/core/mux_pane.go":                   true,
+	"internal/core/mux_ports.go":                  true,
+	"internal/core/mux_prompt.go":                 true,
+	"internal/core/mux_ps.go":                     true,
+	"internal/core/mux_review_rpc.go":             true,
+	"internal/core/mux_rpc.go":                    true,
+	"internal/core/mux_scripts.go":                true,
+	"internal/core/mux_send.go":                   true,
+	"internal/core/mux_session_rpc.go":            true,
+	"internal/core/mux_structured_rpc.go":         true,
+	"internal/core/mux_wait.go":                   true,
+	"internal/core/mux_workspace.go":              true,
+	"internal/core/session_restore.go":            true,
+	"internal/core/session_snapshot.go":           true,
+}
+
+// checkCoreDaemonImportAllowlist uses Go's AST parser (ImportsOnly) to verify
+// that no non-allowlisted internal/core production file imports dodo/internal/daemon.
+func checkCoreDaemonImportAllowlist(root string) ([]Violation, error) {
+	coreDir := filepath.Join(root, "internal", "core")
+	entries, err := os.ReadDir(coreDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	fset := token.NewFileSet()
+	var out []Violation
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		full := filepath.Join(coreDir, name)
+		f, err := parser.ParseFile(fset, full, nil, parser.ImportsOnly)
+		if err != nil {
+			return nil, fmt.Errorf("parse imports %s: %w", full, err)
+		}
+		rel := relFile(root, full)
+		for _, imp := range f.Imports {
+			if imp.Path == nil {
+				continue
+			}
+			pathVal, err := strconv.Unquote(imp.Path.Value)
+			if err != nil || pathVal != "dodo/internal/daemon" {
+				continue
+			}
+			if strings.HasPrefix(name, "service_") || !coreDaemonImportAllowlist[rel] {
+				pos := fset.Position(imp.Pos())
+				out = append(out, Violation{
+					Rule:        "core-no-direct-daemon-import",
+					File:        rel,
+					Line:        pos.Line,
+					Target:      "import dodo/internal/daemon",
+					Recommended: "keep transport DTOs in mux/appport adapter files, not core business/service files",
+				})
+			}
+		}
+	}
+	return out, nil
 }

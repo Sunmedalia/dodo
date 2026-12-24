@@ -260,56 +260,6 @@ def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
                 errors.append(f"size: {rel} has {lines} lines (hard limit {HARD_LIMIT})")
             elif lines > SOFT_LIMIT:
                 warnings.append(f"size: {rel} has {lines} lines (soft limit {SOFT_LIMIT})")
-    # Enforce that core business files do not expand direct imports of daemon
-    # transport DTOs; only the explicit boundary/RPC adapter allowlist may import daemon.
-    core_daemon_allowlist = {
-        "internal/core/appport_local.go",
-        "internal/core/appport_local_domains.go",
-        "internal/core/appport_local_layout.go",
-        "internal/core/appport_local_review_tasks.go",
-        "internal/core/appport_local_system.go",
-        "internal/core/daemon_host.go",
-        "internal/core/diagnostics.go",
-        "internal/core/external_hook.go",
-        "internal/core/external_hook_dispatch.go",
-        "internal/core/group_dispatch.go",
-        "internal/core/group_dispatch_run.go",
-        "internal/core/group_rpc.go",
-        "internal/core/group_terminal.go",
-        "internal/core/inbox_rpc.go",
-        "internal/core/mux_agent.go",
-        "internal/core/mux_capture.go",
-        "internal/core/mux_events.go",
-        "internal/core/mux_exec.go",
-        "internal/core/mux_ids.go",
-        "internal/core/mux_layout_spec.go",
-        "internal/core/mux_pane.go",
-        "internal/core/mux_ports.go",
-        "internal/core/mux_prompt.go",
-        "internal/core/mux_ps.go",
-        "internal/core/mux_review_rpc.go",
-        "internal/core/mux_rpc.go",
-        "internal/core/mux_scripts.go",
-        "internal/core/mux_send.go",
-        "internal/core/mux_session_rpc.go",
-        "internal/core/mux_structured_rpc.go",
-        "internal/core/mux_wait.go",
-        "internal/core/mux_workspace.go",
-        "internal/core/session_restore.go",
-        "internal/core/session_snapshot.go",
-    }
-    core_dir = root / "internal" / "core"
-    import_daemon_re = re.compile(
-        r'(?m)^\s*(?:import\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s+|\.\s+|_\s+)?(?:"dodo/internal/daemon"|`dodo/internal/daemon`)\s*(?://.*)?$'
-    )
-    if core_dir.is_dir():
-        for p in sorted(core_dir.glob("*.go")):
-            if p.name.endswith("_test.go"):
-                continue
-            rel = p.relative_to(root).as_posix()
-            if import_daemon_re.search(p.read_text(encoding="utf-8")):
-                if p.name.startswith("service_") or rel not in core_daemon_allowlist:
-                    errors.append(f"boundary: core business file {rel} must not directly import dodo/internal/daemon")
     return errors, warnings
 
 

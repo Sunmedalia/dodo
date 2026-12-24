@@ -399,7 +399,7 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 			}
 			prevLines = cur.Lines
 			prevHash = cur.Hash
-			if payloadText != "" {
+			if evType == "pane.snapshot" || payloadText != "" {
 				raw, _ := json.Marshal(daemon.MuxEvent{
 					DaemonID:     m.daemonID,
 					Type:         evType,
@@ -485,7 +485,7 @@ func diffAppendedLines(prev, cur []string) string {
 // opposed to pure line appends after prev).
 func diffAppendedLinesWithMode(prev, cur []string) (string, bool) {
 	if len(cur) == 0 {
-		return "", false
+		return "", len(prev) > 0
 	}
 	if len(prev) == 0 {
 		return strings.Join(cur, "\n"), false
@@ -518,7 +518,7 @@ func diffAppendedLinesWithMode(prev, cur []string) (string, bool) {
 		}
 		if match {
 			if overlap >= len(cur) {
-				return "", false
+				return "", true
 			}
 			return strings.Join(cur[overlap:], "\n"), false
 		}
@@ -539,7 +539,7 @@ func diffAppendedLinesWithMode(prev, cur []string) (string, bool) {
 			}
 			if match {
 				if overlap >= len(cur) {
-					return "", false
+					return "", true
 				}
 				return strings.Join(cur[overlap:], "\n"), true
 			}

@@ -53,6 +53,9 @@ func TestStripANSI(t *testing.T) {
 		{"\x1b[32m中国\x1b[0m Û Л ⛔ ok", "中国 Û Л ⛔ ok"},
 		{"\x1b[1;31\nnext line", "\nnext line"},
 		{"\x1b#8decaln\x1b%Gutf8", "decalnutf8"},
+		{"\x1b\x1b[31mred\x1b[0m", "red"},
+		{"\x1b中", "中"},
+		{"\x1b\nnext", "\nnext"},
 	}
 	for _, tc := range cases {
 		got := StripANSI(tc.in)

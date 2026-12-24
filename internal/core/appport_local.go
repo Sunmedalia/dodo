@@ -43,6 +43,16 @@ func (c *localAppClient) requireManager() error {
 	return nil
 }
 
+func (c *localAppClient) requireReady(ctx context.Context) error {
+	if err := c.requireManager(); err != nil {
+		return err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return mapControlErr(ctx.Err())
+	}
+	return nil
+}
+
 func mapControlErr(err error) error {
 	if err == nil {
 		return nil
@@ -94,8 +104,8 @@ func mapOrchLocalErr(err error) error {
 	return appport.WrapError(appport.CodeInvalidArgument, err.Error(), err)
 }
 
-func (c *localAppClient) AgentSnapshot(_ context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentTranscriptSnapshot{}, err
 	}
 	resp, err := c.m.muxAgentSnapshot(daemon.MuxAgentSnapshotRequest{Target: target})
@@ -145,7 +155,7 @@ func (c *localAppClient) AgentSnapshot(_ context.Context, target string) (apppor
 }
 
 func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
 	resp, err := c.m.muxPrompt(ctx, daemon.MuxPromptRequest{
@@ -184,7 +194,7 @@ func daemonAgentActionToAppPort(resp daemon.MuxAgentResponse) appport.AgentActio
 }
 
 func (c *localAppClient) agentAction(ctx context.Context, req daemon.MuxAgentRequest) (appport.AgentActionResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentActionResult{}, err
 	}
 	resp, err := c.m.muxAgent(ctx, req)
@@ -219,7 +229,7 @@ func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string)
 }
 
 func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"})
@@ -246,7 +256,7 @@ func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID s
 }
 
 func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"})
@@ -272,7 +282,7 @@ func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, session
 }
 
 func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentCapabilities{}, err
 	}
 	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "capabilities"})
@@ -299,8 +309,8 @@ func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (
 	}, nil
 }
 
-func (c *localAppClient) ListPermissions(_ context.Context, target string) ([]appport.PermissionItem, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.muxPermissions(daemon.MuxPermissionsRequest{Target: target})
@@ -314,8 +324,8 @@ func (c *localAppClient) ListPermissions(_ context.Context, target string) ([]ap
 	return out, nil
 }
 
-func (c *localAppClient) ResolvePermission(_ context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.ApprovalResult{}, err
 	}
 	clientID := strings.TrimSpace(dec.ClientID)

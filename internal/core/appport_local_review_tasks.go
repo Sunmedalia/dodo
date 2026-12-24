@@ -25,7 +25,7 @@ func daemonReviewLinesToAppPort(lines []daemon.MuxReviewDiffLine) []appport.Revi
 }
 
 func (c *localAppClient) ListReviewFiles(ctx context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewSnapshot{}, err
 	}
 	resp, err := daemon.CollectReviewPages(ctx, workspaceID, c.m.muxReviewList)
@@ -70,8 +70,8 @@ func (c *localAppClient) ListReviewFiles(ctx context.Context, workspaceID int) (
 	return out, nil
 }
 
-func (c *localAppClient) DecideReviewFile(_ context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {
-	return c.decideReview(daemon.MuxReviewDecideRequest{
+func (c *localAppClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {
+	return c.decideReview(ctx, daemon.MuxReviewDecideRequest{
 		WorkspaceID:      dec.WorkspaceID,
 		Path:             dec.Path,
 		Action:           dec.Action,
@@ -80,8 +80,8 @@ func (c *localAppClient) DecideReviewFile(_ context.Context, dec appport.ReviewD
 	})
 }
 
-func (c *localAppClient) ExpandReviewContext(_ context.Context, req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) ExpandReviewContext(ctx context.Context, req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewHunkContext{}, err
 	}
 	resp, err := c.m.muxReviewContext(daemon.MuxReviewContextRequest{
@@ -107,8 +107,8 @@ func (c *localAppClient) ExpandReviewContext(_ context.Context, req appport.Revi
 	}, nil
 }
 
-func (c *localAppClient) DecideReviewHunk(_ context.Context, dec appport.ReviewHunkDecision) (appport.ReviewDecisionResult, error) {
-	return c.decideReview(daemon.MuxReviewDecideRequest{
+func (c *localAppClient) DecideReviewHunk(ctx context.Context, dec appport.ReviewHunkDecision) (appport.ReviewDecisionResult, error) {
+	return c.decideReview(ctx, daemon.MuxReviewDecideRequest{
 		WorkspaceID:      dec.WorkspaceID,
 		Path:             dec.Path,
 		HunkIndex:        dec.HunkIndex,
@@ -118,8 +118,8 @@ func (c *localAppClient) DecideReviewHunk(_ context.Context, dec appport.ReviewH
 	})
 }
 
-func (c *localAppClient) decideReview(req daemon.MuxReviewDecideRequest) (appport.ReviewDecisionResult, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) decideReview(ctx context.Context, req daemon.MuxReviewDecideRequest) (appport.ReviewDecisionResult, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewDecisionResult{}, err
 	}
 	resp, err := c.m.muxReviewDecide(req)
@@ -148,7 +148,7 @@ func (c *localAppClient) decideReview(req daemon.MuxReviewDecideRequest) (apppor
 }
 
 func (c *localAppClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.list"})
@@ -159,7 +159,7 @@ func (c *localAppClient) ListRuns(ctx context.Context) ([]appport.RunSummary, er
 }
 
 func (c *localAppClient) CreateRun(ctx context.Context, title string) (string, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return "", err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.create", Title: title})
@@ -170,7 +170,7 @@ func (c *localAppClient) CreateRun(ctx context.Context, title string) (string, e
 }
 
 func (c *localAppClient) CreateTask(ctx context.Context, req appport.CreateTaskRequest) (appport.RunActionResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RunActionResult{}, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{
@@ -189,7 +189,7 @@ func (c *localAppClient) CreateTask(ctx context.Context, req appport.CreateTaskR
 }
 
 func (c *localAppClient) StartWorker(ctx context.Context, req appport.StartWorkerRequest) (appport.RunActionResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RunActionResult{}, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{
@@ -208,7 +208,7 @@ func (c *localAppClient) StartWorker(ctx context.Context, req appport.StartWorke
 }
 
 func (c *localAppClient) RunEvents(ctx context.Context, runID string, since int64) ([]appport.TaskEventSummary, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{
@@ -234,7 +234,7 @@ func (c *localAppClient) RunEvents(ctx context.Context, runID string, since int6
 }
 
 func (c *localAppClient) DiffRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RunActionResult{}, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.diff", ID: runID, Run: runID})
@@ -246,7 +246,7 @@ func (c *localAppClient) DiffRun(ctx context.Context, runID string) (appport.Run
 }
 
 func (c *localAppClient) IntegrateRun(ctx context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RunActionResult{}, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.integrate", ID: runID, Run: runID, ConfirmedTreeHash: confirmedTreeHash})
@@ -258,7 +258,7 @@ func (c *localAppClient) IntegrateRun(ctx context.Context, runID, confirmedTreeH
 }
 
 func (c *localAppClient) VerifyRun(ctx context.Context, req appport.VerifyRunRequest) (appport.RunActionResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RunActionResult{}, err
 	}
 	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{
@@ -277,7 +277,7 @@ func (c *localAppClient) VerifyRun(ctx context.Context, req appport.VerifyRunReq
 }
 
 func (c *localAppClient) ResolveGate(ctx context.Context, gateID, choice string) error {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
 	_, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "gate.resolve", ID: gateID, Choice: choice})
@@ -285,7 +285,7 @@ func (c *localAppClient) ResolveGate(ctx context.Context, gateID, choice string)
 }
 
 func (c *localAppClient) StopWorker(ctx context.Context, workerID string) error {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
 	_, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "worker.stop", ID: workerID})
@@ -293,7 +293,7 @@ func (c *localAppClient) StopWorker(ctx context.Context, workerID string) error 
 }
 
 func (c *localAppClient) RetryTask(ctx context.Context, runID, taskID, agent string) error {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
 	_, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "task.retry", Run: runID, ID: taskID, Agent: agent})

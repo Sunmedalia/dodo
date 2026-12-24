@@ -600,7 +600,9 @@ type App struct { mgr *core.WorkspaceManager }
 func (a *App) okPort() bool { return a.mgr != nil }
 `
 	bizSrc := `package tui
+type helper struct { mgr int }
 func (a *App) badBiz() bool {
+	_ = &helper{mgr: 1}
 	_ = &App{mgr: nil}
 	return a.mgr != nil
 }

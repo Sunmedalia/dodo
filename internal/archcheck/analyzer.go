@@ -173,6 +173,11 @@ func CheckModule(root string) ([]Violation, error) {
 		}
 		all = append(all, AnalyzePackage(fset, absRoot, pkgPath, files, info)...)
 	}
+	coreDaemonVs, err := checkCoreDaemonImportAllowlist(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, coreDaemonVs...)
 
 	sortViolations(all)
 	return all, nil
@@ -243,21 +248,8 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 			out = append(out, checkTUILayoutIncDec(fset, root, node, info)...)
 		case *ast.UnaryExpr:
 			out = append(out, checkTUILayoutAddrOf(fset, root, node, info)...)
-		case *ast.KeyValueExpr:
-			if !allowMgrField {
-				if keyIdent, ok := node.Key.(*ast.Ident); ok && keyIdent.Name == "mgr" {
-					if obj, ok := info.Uses[keyIdent].(*types.Var); ok && obj.IsField() && obj.Pkg() != nil && obj.Pkg().Path() == "dodo/internal/tui" {
-						pos := fset.Position(keyIdent.Pos())
-						out = append(out, Violation{
-							Rule:        "tui-no-direct-manager-field",
-							File:        relFile(root, pos.Filename),
-							Line:        pos.Line,
-							Target:      "(*dodo/internal/tui.App).mgr",
-							Recommended: "check or call the corresponding narrow port accessor (e.g. a.workspaceQueryPort(), a.inboxPort(), a.layoutPort())",
-						})
-					}
-				}
-			}
+		case *ast.CompositeLit:
+			out = append(out, checkTUIAppCompositeLit(fset, root, node, info, allowMgrField, allowGiantPorts)...)
 		case *ast.SelectorExpr:
 			if sel, ok := info.Selections[node]; ok {
 				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {

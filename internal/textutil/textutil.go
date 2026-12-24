@@ -176,8 +176,10 @@ func StripANSI(s string) string {
 			if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7e {
 				i++
 			}
-		default: // 2-byte ESC sequence
+		case next >= 0x30 && next <= 0x7e: // 2-byte ESC sequence (Fp/Fe/Fs)
 			i += 2
+		default: // Stray ESC before control char, another ESC, or non-ASCII UTF-8
+			i++
 		}
 	}
 	return b.String()

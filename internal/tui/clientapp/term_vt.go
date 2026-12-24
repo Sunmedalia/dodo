@@ -29,6 +29,21 @@ func (a *App) ensureTerminalVTLocked(paneUID string, cols, rows int) *clientVTBu
 	return buf
 }
 
+// desiredTerminalSizeLocked returns the target viewport dimensions for paneUID,
+// preferring the client's synced resize size over pre-resize capture dimensions.
+func (a *App) desiredTerminalSizeLocked(paneUID string) (int, int) {
+	if sz, ok := a.termSyncedSizes[paneUID]; ok && sz[0] >= 20 && sz[1] >= 4 {
+		return sz[0], sz[1]
+	}
+	if capSnap, ok := a.terminals[paneUID]; ok && capSnap.Width >= 20 && capSnap.Height >= 4 {
+		return capSnap.Width, capSnap.Height
+	}
+	if p := a.paneByUIDLocked(paneUID); p != nil && p.Width >= 20 && p.Height >= 4 {
+		return p.Width, p.Height
+	}
+	return 80, 24
+}
+
 func (a *App) queueTerminalResize(paneUID string, cols, rows int) {
 	if paneUID == "" || cols < 20 || rows < 4 || a.client.Terminal == nil {
 		return
@@ -37,15 +52,22 @@ func (a *App) queueTerminalResize(paneUID string, cols, rows int) {
 	if a.termSyncedSizes == nil {
 		a.termSyncedSizes = make(map[string][2]int)
 	}
+	if buf, ok := a.termVTs[paneUID]; ok && buf != nil {
+		buf.Resize(cols, rows)
+	}
+	if capSnap, ok := a.terminals[paneUID]; ok {
+		capSnap.Width, capSnap.Height = cols, rows
+		a.terminals[paneUID] = capSnap
+		if a.view.FocusedPaneUID == paneUID {
+			a.terminal.Width, a.terminal.Height = cols, rows
+		}
+	}
 	want := [2]int{cols, rows}
 	if a.termSyncedSizes[paneUID] == want {
 		a.mu.Unlock()
 		return
 	}
 	a.termSyncedSizes[paneUID] = want
-	if buf, ok := a.termVTs[paneUID]; ok && buf != nil {
-		buf.Resize(cols, rows)
-	}
 	if a.resizeWorkerActive {
 		if a.pendingResizes == nil {
 			a.pendingResizes = make(map[string][2]int)
@@ -83,9 +105,11 @@ func (a *App) startTerminalResizeWorker(ctx context.Context) {
 	go func() {
 		defer func() {
 			a.mu.Lock()
-			a.resizeWorkerActive = false
-			a.resizeWakeCh = nil
-			a.pendingResizes = nil
+			if a.resizeWakeCh == wake {
+				a.resizeWorkerActive = false
+				a.resizeWakeCh = nil
+				a.pendingResizes = nil
+			}
 			a.mu.Unlock()
 		}()
 		for {
@@ -319,6 +343,29 @@ func (b *clientVTBuffer) Snapshot() (lines []string, cols, rows, curX, curY int)
 	out = append(out, screenLines...)
 	pos := b.em.CursorPosition()
 	return out, w, h, pos.X, pos.Y
+}
+
+// sliceFromDisplayCol drops leading graphemes totaling at least minCols display
+// columns and returns the remaining suffix plus the exact dropped column count.
+func sliceFromDisplayCol(s string, minCols int) (string, int) {
+	if minCols <= 0 || s == "" {
+		return s, 0
+	}
+	dropped := 0
+	offset := 0
+	gr := uniseg.NewGraphemes(s)
+	for gr.Next() {
+		if dropped >= minCols {
+			break
+		}
+		gw := gr.Width()
+		if gw < 1 {
+			gw = 1
+		}
+		dropped += gw
+		offset += len(gr.Str())
+	}
+	return s[offset:], dropped
 }
 
 // draftKeyName maps a tcell key event to the action name expected by composer.TextInput.HandleKey.

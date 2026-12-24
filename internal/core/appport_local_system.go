@@ -40,7 +40,7 @@ func restoreReportToAppPort(r *RestoreReport) *appport.RestoreReport {
 }
 
 func (c *localAppClient) Diagnostics(ctx context.Context) (appport.DiagnosticsSummary, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.DiagnosticsSummary{}, err
 	}
 	sum := c.m.DiagnosticsSummary(ctx, DiagnosticsOptions{})
@@ -98,8 +98,8 @@ func (c *localAppClient) Diagnostics(ctx context.Context) (appport.DiagnosticsSu
 	}, nil
 }
 
-func (c *localAppClient) RestoreReport(_ context.Context) (appport.RestoreStatus, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) RestoreReport(ctx context.Context) (appport.RestoreStatus, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RestoreStatus{}, err
 	}
 	sess := c.m.Sessions()
@@ -117,13 +117,8 @@ func (c *localAppClient) RestoreReport(_ context.Context) (appport.RestoreStatus
 }
 
 func (c *localAppClient) RetryFailedRestore(ctx context.Context) (appport.RestoreStatus, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.RestoreStatus{}, err
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return appport.RestoreStatus{}, mapControlErr(err)
-		}
 	}
 	sess := c.m.Sessions()
 	if sess == nil {
@@ -175,13 +170,8 @@ func dtoRestoreReportToAppPort(r *daemon.MuxRestoreReport) *appport.RestoreRepor
 }
 
 func (c *localAppClient) DisposeSession(ctx context.Context, action string) (appport.SessionDisposeResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.SessionDisposeResult{}, err
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return appport.SessionDisposeResult{}, mapControlErr(err)
-		}
 	}
 	sess := c.m.Sessions()
 	if sess == nil {

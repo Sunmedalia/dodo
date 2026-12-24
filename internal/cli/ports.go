@@ -68,10 +68,6 @@ func (defaultDaemonClient) Subscribe(ctx context.Context, sockPath string, req d
 	return daemon.Subscribe(ctx, sockPath, req, onEvent)
 }
 
-func (defaultDaemonClient) SubscribeWithReady(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
-	return daemon.SubscribeWithReady(ctx, sockPath, req, onReady, onEvent)
-}
-
 func (defaultDaemonClient) List(cfgPath string) ([]daemon.Info, error) {
 	return daemon.List(cfgPath)
 }
@@ -111,7 +107,9 @@ func (e muxCLIEnv) client() DaemonClient {
 	return defaultDaemonClient{}
 }
 
-type readySubscriber interface {
+// ReadyControlClient is an optional extension of ControlClient for custom
+// transports that report stream readiness after handshake confirmation.
+type ReadyControlClient interface {
 	SubscribeWithReady(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
 }
 
@@ -123,23 +121,17 @@ func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
 	if e.Client != nil {
 		if _, isDefault := e.Client.(defaultDaemonClient); !isDefault {
 			opts.Control = e.Client.Control
-			if rs, ok := e.Client.(readySubscriber); ok {
-				opts.Subscribe = rs.SubscribeWithReady
+			if rc, ok := e.Client.(ReadyControlClient); ok {
+				opts.Subscribe = rc.SubscribeWithReady
 			} else {
-				// Signal readiness only upon first received event so synchronous
-				// dial/validation errors from e.Client.Subscribe propagate back
-				// to SubscribeEvents/FollowPane instead of being swallowed.
+				// Plain ControlClient has no readiness callback; signal ready
+				// immediately so healthy idle streams never deadlock waiting
+				// for a first event.
 				opts.Subscribe = func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
-					signaled := false
-					return e.Client.Subscribe(ctx, sockPath, req, func(raw json.RawMessage) error {
-						if !signaled {
-							signaled = true
-							if onReady != nil {
-								onReady()
-							}
-						}
-						return onEvent(raw)
-					})
+					if onReady != nil {
+						onReady()
+					}
+					return e.Client.Subscribe(ctx, sockPath, req, onEvent)
 				}
 			}
 		}

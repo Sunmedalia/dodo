@@ -103,7 +103,9 @@ func (a *App) recordEvent(ev appport.EventEnvelope) (needFull bool, needFocused 
 			return false, false
 		}
 		return false, true
-	case ev.Type == "pane.snapshot" || ev.Type == "pane.exited":
+	case ev.Type == "pane.exited":
+		return true, false
+	case ev.Type == "pane.snapshot":
 		return false, true
 	case strings.HasPrefix(ev.Type, "pane."):
 		return true, false
@@ -213,12 +215,7 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 				if ev.Type == "pane.snapshot" {
 					a.mu.Lock()
 					capSnap := a.terminals[paneUID]
-					initW, initH := capSnap.Width, capSnap.Height
-					if initW < 20 || initH < 4 {
-						if p := a.paneByUIDLocked(paneUID); p != nil && p.Width >= 20 && p.Height >= 4 {
-							initW, initH = p.Width, p.Height
-						}
-					}
+					initW, initH := a.desiredTerminalSizeLocked(paneUID)
 					vtBuf := a.ensureTerminalVTLocked(paneUID, initW, initH)
 					vtBuf.Reset(ev.Text, initW, initH)
 					lines, w, h, cx, cy := vtBuf.Snapshot()
@@ -237,7 +234,8 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 				} else if ev.Type == "pane.output" && ev.Text != "" {
 					a.mu.Lock()
 					capSnap := a.terminals[paneUID]
-					vtBuf := a.ensureTerminalVTLocked(paneUID, capSnap.Width, capSnap.Height)
+					initW, initH := a.desiredTerminalSizeLocked(paneUID)
+					vtBuf := a.ensureTerminalVTLocked(paneUID, initW, initH)
 					if ev.Detail == "append_lines" || !strings.ContainsRune(ev.Text, '\r') {
 						vtBuf.FeedLineChunk(ev.Text)
 					} else {
@@ -261,10 +259,17 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 					if a.terminals != nil {
 						capSnap := a.terminals[paneUID]
 						capSnap.Exited = true
+						if ev.ExitCode != nil {
+							capSnap.ExitCode = *ev.ExitCode
+						}
 						a.terminals[paneUID] = capSnap
 						if a.view.FocusedPaneUID == paneUID {
 							a.terminal = capSnap
 						}
+					}
+					if p := a.paneByUIDLocked(paneUID); p != nil {
+						p.State = "exited"
+						p.Exited = true
 					}
 					if a.view.FocusedPaneUID == paneUID && a.view.TermFocusMode {
 						a.view.TermFocusMode = false

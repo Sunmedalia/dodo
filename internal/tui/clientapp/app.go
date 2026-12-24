@@ -575,7 +575,7 @@ func (a *App) Draw() {
 		cursorPos := a.draftInput.Cursor()
 		a.mu.RUnlock()
 		prefix := "Draft> "
-		drawClippedText(a.screen, 0, h-2, w, prefix+draftText, tcell.StyleDefault)
+		availW := max(1, w-len(prefix))
 		runes := []rune(draftText)
 		if cursorPos < 0 {
 			cursorPos = 0
@@ -583,7 +583,14 @@ func (a *App) Draw() {
 		if cursorPos > len(runes) {
 			cursorPos = len(runes)
 		}
-		cx := len(prefix) + uniseg.StringWidth(string(runes[:cursorPos]))
+		cursorCol := uniseg.StringWidth(string(runes[:cursorPos]))
+		scrollCols := 0
+		if cursorCol >= availW {
+			scrollCols = cursorCol - availW + 1
+		}
+		visibleText, droppedCols := sliceFromDisplayCol(draftText, scrollCols)
+		drawClippedText(a.screen, 0, h-2, w, prefix+visibleText, tcell.StyleDefault)
+		cx := len(prefix) + cursorCol - droppedCols
 		if cx >= len(prefix) && cx < w && view.Overlay == OverlayNone && !view.TermFocusMode {
 			ch, st, _ := a.screen.Get(cx, h-2)
 			if ch == "" {
@@ -637,16 +644,16 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 
-	if err := a.Refresh(runCtx); err != nil {
-		return err
-	}
-	a.Draw()
-
 	coalescer := newRefreshCoalescer()
 	redrawCh := make(chan struct{}, 4)
 	followEndedCh := make(chan string, 4)
 	a.startAsyncRefreshWorker(runCtx, coalescer, redrawCh)
 	a.startTerminalResizeWorker(runCtx)
+
+	if err := a.Refresh(runCtx); err != nil {
+		return err
+	}
+	a.Draw()
 
 	requestRefresh := func(full bool) {
 		coalescer.Request(full)
@@ -679,9 +686,13 @@ func (a *App) Run(ctx context.Context) error {
 		a.mu.RLock()
 		view := a.view
 		p := a.paneByUIDLocked(view.FocusedPaneUID)
+		termExited := false
+		if p != nil {
+			termExited = p.Exited || p.State == "exited" || a.terminals[p.UID].Exited
+		}
 		a.mu.RUnlock()
 		wantUID := ""
-		if p != nil && p.Kind == "terminal" && p.State != "exited" && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
+		if p != nil && p.Kind == "terminal" && !termExited && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
 			wantUID = p.UID
 		}
 		if wantUID == followedPaneUID {
@@ -789,7 +800,9 @@ func (a *App) Run(ctx context.Context) error {
 		case endedUID := <-followEndedCh:
 			if endedUID == followedPaneUID {
 				stopFollow()
-				syncFollow()
+				// Refresh workspace state asynchronously (coalesced) instead of
+				// immediately re-subscribing in a tight loop on exited terminals.
+				requestRefresh(true)
 			}
 			a.Draw()
 		case <-redrawCh:

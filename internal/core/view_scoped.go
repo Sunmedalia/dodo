@@ -403,7 +403,7 @@ func (m *WorkspaceManager) SetDividerRatio(node *LayoutNode, ratio float64) bool
 		if ws == nil {
 			continue
 		}
-		if ws.Layout.ContainsNode(node) {
+		if ws.WorkspaceTab != nil && ws.Layout.ContainsNode(node) {
 			attached = true
 			break
 		}

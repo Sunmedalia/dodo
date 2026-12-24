@@ -305,4 +305,19 @@ func TestClientAppFocusIsolationVTResizeComposerAndDomains(t *testing.T) {
 	if len(fetches) < 2 || fetches[len(fetches)-1] != "grp_2" {
 		t.Fatalf("expected ViewGroups Down key to fetch grp_2 detail, got fetches=%v", fetches)
 	}
+
+	// 7. Desired terminal size preserves synced resize dimensions over stale capture dims,
+	// and horizontal draft slicing keeps long prompts visible without panic.
+	app.mu.Lock()
+	app.terminals["pn_t"] = appport.TerminalCapture{PaneUID: "pn_t", Width: 80, Height: 24}
+	app.termSyncedSizes["pn_t"] = [2]int{120, 35}
+	gotW, gotH := app.desiredTerminalSizeLocked("pn_t")
+	app.mu.Unlock()
+	if gotW != 120 || gotH != 35 {
+		t.Fatalf("desiredTerminalSizeLocked = %dx%d, want 120x35", gotW, gotH)
+	}
+	suffix, dropped := sliceFromDisplayCol("hello world", 6)
+	if suffix != "world" || dropped != 6 {
+		t.Fatalf("sliceFromDisplayCol = (%q, %d), want (\"world\", 6)", suffix, dropped)
+	}
 }
