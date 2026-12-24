@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"dodo/internal/config"
-	"dodo/internal/terminal"
+	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -84,8 +84,8 @@ type Styles struct {
 }
 
 type terminalColorSource interface {
-	DefaultColors() terminal.DefaultColors
-	ColorScheme() terminal.ColorScheme
+	DefaultColors() tty.DefaultColors
+	ColorScheme() tty.ColorScheme
 	RequestColors()
 	EnableColorSchemeNotifications()
 	DisableColorSchemeNotifications()
@@ -93,8 +93,8 @@ type terminalColorSource interface {
 }
 
 type themeBuildOptions struct {
-	TermColors terminal.DefaultColors
-	Scheme     terminal.ColorScheme
+	TermColors tty.DefaultColors
+	Scheme     tty.ColorScheme
 	NoColor    bool
 	LowColor   bool
 	ConfigPath string
@@ -134,7 +134,7 @@ func resolveEffectiveTheme(t config.Theme, opts themeBuildOptions) (config.Theme
 		if mode == "light" {
 			target = t.EffectiveLight()
 		} else if isAuto {
-			if isLight, known := terminal.DetectedLightMode(opts.Scheme, opts.TermColors, terminal.DefaultColors{}); known && isLight {
+			if isLight, known := tty.DetectedLightMode(opts.Scheme, opts.TermColors, tty.DefaultColors{}); known && isLight {
 				target = t.EffectiveLight()
 			}
 		}
@@ -526,7 +526,7 @@ func buildThemeWithOptions(t config.Theme, opts themeBuildOptions) (Palette, Sty
 }
 
 func buildTerminalDefaultTheme(t config.Theme, opts themeBuildOptions) (Palette, Styles) {
-	isLight, _ := terminal.DetectedLightMode(opts.Scheme, opts.TermColors, terminal.DefaultColors{})
+	isLight, _ := tty.DetectedLightMode(opts.Scheme, opts.TermColors, tty.DefaultColors{})
 	accent := tcell.ColorAqua
 	if ov, ok := t.Overrides["accent"]; ok {
 		if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {

@@ -10,6 +10,7 @@ import (
 
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -305,7 +306,7 @@ func TestProjectViewRoundTripAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := &attachedClient{id: 3, width: 120, height: 35}
-	a.restoreProjectView(restored, daemon.AttachConnection{ViewWorkspace: notice.ViewWorkspace, ViewTab: notice.ViewTab, ProjectView: notice.ProjectView})
+	a.restoreProjectView(restored, attach.AttachConnection{ViewWorkspace: notice.ViewWorkspace, ViewTab: notice.ViewTab, ProjectView: notice.ProjectView})
 	got := restored.view
 	if got.wsID != ws1 || got.tabByWS[ws1] != tab2 || got.tabByWS[ws2.ID] != ws2.WorkspaceTab.ID || got.tabByWS[999999] != 0 {
 		t.Fatalf("incorrect tab restore: %v", got.tabByWS)

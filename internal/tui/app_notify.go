@@ -275,6 +275,9 @@ func (a *App) RequestQuit() {
 	if !a.preserveSnapshotOnExit.Load() {
 		a.clearSnapshotOnExit.Store(true)
 	}
+	if a.host != nil {
+		a.host.SetClearSnapshotOnExit()
+	}
 	a.quitFlag.Store(true)
 	a.bgMu.Lock()
 	a.bgClosed = true
@@ -291,6 +294,9 @@ func (a *App) RequestQuit() {
 func (a *App) RequestQuitPreservingSnapshot() {
 	a.preserveSnapshotOnExit.Store(true)
 	a.clearSnapshotOnExit.Store(false)
+	if a.host != nil {
+		a.host.SetPreserveSnapshotOnExit()
+	}
 	a.RequestQuit()
 }
 

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/signal"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core"
-	"dodo/internal/daemon"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -505,40 +503,41 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
+// daemonUIHooks exposes App presentation callbacks to core.DaemonHost so RPC
+// handling, shutdown checks, and auto-saving live in core without duplicating logic.
+func (a *App) daemonUIHooks() core.DaemonUIHooks {
+	return core.DaemonUIHooks{
+		AttachedClients: a.attachedClientCount,
+		SyncAttention: func(attachedClients int) (int, int) {
+			if attachedClients == 0 {
+				a.syncDetachedAttention()
+			}
+			errs := 0
+			for _, st := range a.attention.current {
+				if st == AttentionError {
+					errs++
+				}
+			}
+			return errs, len(a.attention.unreadDone)
+		},
+		UIStateSnapshot:   a.uiStateSnapshot,
+		OnBeforeFlushSave: a.syncSavedUIState,
+		OnRequestShutdown: func(keepSession bool) {
+			if keepSession {
+				a.RequestQuitPreservingSnapshot()
+			} else {
+				a.RequestQuit()
+			}
+		},
+	}
+}
+
 // InstallDaemonHandlers binds control, subscribe, and shutdown RPC handlers plus
-// initial daemon state onto a.daemon. Safe to invoke before daemon.Server.Start
-// so clients waking from SignalReady never race handler installation.
+// initial daemon state onto a.daemon via core.DaemonHost. Safe to invoke before
+// daemon.Server.Start so clients waking from SignalReady never race handler installation.
 func (a *App) InstallDaemonHandlers() {
-	if a.daemon == nil || a.mgr == nil {
+	if a.host == nil {
 		return
 	}
-	a.mgr.ResumeOrchestration()
-	a.daemon.SetControlHandler(a.mgr.HandleControlRPC)
-	a.daemon.SetSubscribeHandler(a.mgr.HandleSubscribeRPC)
-	a.daemon.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
-		stats := a.mgr.GlobalStats()
-		if opts.IdleOnly && !opts.Force {
-			attached := a.attachedClientCount()
-			if attached > 1 {
-				return &daemon.ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", a.mgr.Root(), attached),
-				}
-			}
-			if attached == 1 {
-				return &daemon.ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", a.mgr.Root()),
-				}
-			}
-			if stats.RunningAgents > 0 || stats.Terminals > 0 {
-				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
-			}
-		}
-		if opts.KeepSession {
-			a.RequestQuitPreservingSnapshot()
-		} else {
-			a.RequestQuit()
-		}
-		return nil
-	})
-	a.updateDaemonState(0)
+	a.host.InstallHandlers()
 }

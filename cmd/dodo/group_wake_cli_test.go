@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -55,10 +56,10 @@ func TestGroupCLIWake(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	code, err := runGroupCLIWithGlobals(
-		muxGlobalOpts{SocketPath: sockPath, JSON: true},
+	code, err := cli.RunGroupWithGlobals(
+		cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true},
 		[]string{"wake", g.ID},
-		muxCLIEnv{Stdout: &out, Stderr: &out},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("wake CLI failed code=%d err=%v out=%s", code, err, out.String())
@@ -73,10 +74,10 @@ func TestGroupCLIWake(t *testing.T) {
 
 	// Non-JSON summary when already online.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(
-		muxGlobalOpts{SocketPath: sockPath},
+	code, err = cli.RunGroupWithGlobals(
+		cli.MuxGlobalOpts{SocketPath: sockPath},
 		[]string{"wake", g.ID},
-		muxCLIEnv{Stdout: &out, Stderr: &out},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	if err != nil || code != 0 || !strings.Contains(out.String(), "1 already online") {
 		t.Fatalf("second wake failed code=%d err=%v out=%s", code, err, out.String())
@@ -87,10 +88,10 @@ func TestGroupCLIWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(
-		muxGlobalOpts{SocketPath: sockPath, JSON: true},
+	code, err = cli.RunGroupWithGlobals(
+		cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true},
 		[]string{"wake", g.ID},
-		muxCLIEnv{Stdout: &out, Stderr: &out},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	resp = group.Response{}
 	if err != nil || code != 1 || json.Unmarshal(out.Bytes(), &resp) != nil || resp.OK ||
@@ -138,16 +139,16 @@ func TestGroupCLIHide(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if code, err := runGroupCLIWithGlobals(
-		muxGlobalOpts{SocketPath: sockPath}, []string{"hide", g.ID, ","}, muxCLIEnv{Stdout: &out, Stderr: &out},
+	if code, err := cli.RunGroupWithGlobals(
+		cli.MuxGlobalOpts{SocketPath: sockPath}, []string{"hide", g.ID, ","}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	); err == nil || code == 0 {
 		t.Fatalf("empty target list should not hide everyone: code=%d err=%v out=%s", code, err, out.String())
 	}
 	out.Reset()
-	code, err := runGroupCLIWithGlobals(
-		muxGlobalOpts{SocketPath: sockPath, JSON: true},
+	code, err := cli.RunGroupWithGlobals(
+		cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true},
 		[]string{"hide", g.ID},
-		muxCLIEnv{Stdout: &out, Stderr: &out},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("hide CLI failed code=%d err=%v out=%s", code, err, out.String())
@@ -161,10 +162,10 @@ func TestGroupCLIHide(t *testing.T) {
 	}
 
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(
-		muxGlobalOpts{SocketPath: sockPath},
+	code, err = cli.RunGroupWithGlobals(
+		cli.MuxGlobalOpts{SocketPath: sockPath},
 		[]string{"hide", g.ID},
-		muxCLIEnv{Stdout: &out, Stderr: &out},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	if err != nil || code != 0 || !strings.Contains(out.String(), "1 already hidden") {
 		t.Fatalf("second hide failed code=%d err=%v out=%s", code, err, out.String())

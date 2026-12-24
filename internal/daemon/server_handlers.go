@@ -9,9 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"dodo/internal/clipboard"
-	"github.com/gdamore/tcell/v3/tty"
 )
 
 func (s *Server) acceptLoop() {
@@ -365,64 +362,18 @@ func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {
 func (s *Server) handleAttach(conn net.Conn, hello HelloRequest) {
 	select {
 	case <-s.shutdownCh:
-		_ = WriteJSONFrame(conn, FrameWelcome, s.currentWelcome(false, "Dodo daemon is shutting down"))
+		_ = s.WriteWelcome(conn, false, "Dodo daemon is shutting down")
 		_ = conn.Close()
 		return
 	default:
 	}
-	_ = conn.SetReadDeadline(time.Time{})
-	// Send Welcome BEFORE Screen.Init so the client enters raw mode and starts
-	// proxying terminal capability probe replies back to tcell.
-	if err := WriteJSONFrame(conn, FrameWelcome, s.currentWelcome(true, "")); err != nil {
+	s.stateMu.RLock()
+	h := s.attachHandler
+	s.stateMu.RUnlock()
+	if h == nil {
+		_ = s.WriteWelcome(conn, false, "daemon does not support interactive attach")
 		_ = conn.Close()
 		return
 	}
-	rt := NewRemoteTty(conn, tty.WindowSize{
-		Width:       hello.Width,
-		Height:      hello.Height,
-		PixelWidth:  hello.PixelWidth,
-		PixelHeight: hello.PixelHeight,
-	})
-	clientEnv := FilterClientEnv(hello.Env)
-	_ = rt.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	screen, colorTTY, err := InitRemoteScreen(rt, clientEnv)
-	_ = rt.SetWriteDeadline(time.Time{})
-	if err != nil {
-		rt.SetDetachNotice(DetachError, "failed to initialize terminal screen: "+err.Error(), 1)
-		_ = rt.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
-		_ = rt.Close()
-		return
-	}
-	ac := AttachConnection{
-		ProjectSwitch: hello.ProjectSwitch,
-		ProjectView:   hello.ProjectView,
-		ViewWorkspace: hello.ViewWorkspace,
-		ViewTab:       hello.ViewTab,
-		Notice:        hello.Notice,
-		Screen:        screen,
-		ColorTTY:      colorTTY,
-		RemoteTTY:     rt,
-		TargetDir:     CanonicalPath(hello.TargetDir),
-		TargetFile:    CanonicalPath(hello.TargetFile),
-		WorkspaceMode: NormalizeWorkspaceMode(hello.WorkspaceMode),
-		ClientEnv:     clientEnv,
-		IconCaps:      DetectClientIconCapabilities(clientEnv),
-		ToolEnv:       FilterToolEnv(hello.ToolEnv),
-		Multiplexer:   string(clipboard.ParseMultiplexer(hello.Multiplexer)),
-		Term:          hello.Env["TERM"],
-		ColorFGBG:     hello.Env["COLORFGBG"],
-		NoColor:       hello.Env["NO_COLOR"] != "",
-		SSH:           hello.Env["SSH_CONNECTION"] != "" || hello.Env["SSH_TTY"] != "" || hello.Env["SSH_CLIENT"] != "",
-	}
-	select {
-	case s.attachCh <- ac:
-		s.firstAttachOnce.Do(func() { close(s.firstAttachCh) })
-	case <-s.shutdownCh:
-		rt.SetDetachNotice(DetachShutdown, "Dodo daemon is shutting down", 0)
-		_ = rt.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
-		screen.Fini()
-	case <-rt.Disconnected():
-		_ = rt.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
-		screen.Fini()
-	}
+	h.HandleAttach(conn, hello)
 }

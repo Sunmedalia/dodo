@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -74,7 +75,7 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 	runJSON := func(args ...string) string {
 		t.Helper()
 		var out bytes.Buffer
-		code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath, JSON: true}, args, muxCLIEnv{Stdout: &out, Stderr: &out})
+		code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true}, args, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 		if err != nil || code != 0 {
 			t.Fatalf("group %v failed code=%d err=%v out=%s", args, code, err, out.String())
 		}
@@ -141,7 +142,7 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 
 	// 5. unarchive
 	var out bytes.Buffer
-	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath}, []string{"unarchive", gid}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sockPath}, []string{"unarchive", gid}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "Unarchived group #lc-room") {
 		t.Fatalf("unarchive failed code=%d err=%v out=%s", code, err, out.String())
 	}

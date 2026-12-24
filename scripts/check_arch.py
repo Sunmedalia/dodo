@@ -5,14 +5,27 @@ Checks:
 1. File-size ratchet for production Go files (cmd/, internal/):
    - warn when > 800 lines
    - fail when > 1000 lines (zero grandfathered files)
-2. Package import boundary rules via `go list -json ./...`:
-   - internal/config cannot import internal/terminal, internal/core, internal/tui
-   - internal/core cannot import internal/tui, tcell, ultraviolet, image/color
+   - reject mechanical _partN.go filenames
+2. Direct `Imports`, transitive `Deps`, and selected `TestImports` boundary rules
+   via `go list -json ./...`:
    - no package may import cview or cbind
-   - leaf packages (atomicfile, textutil, toolpath, acp, cmdguard) cannot import
-     business/runtime packages (config, terminal, core, tui, daemon, group, inbox, workspace)
-   - pure TUI subpackages (tui/{md,color,fuzzy,table,composer}) cannot import
-     internal/tui or internal/core
+   - internal/core: transitive Deps cannot include tui, cli, tcell, clipboard;
+     direct Imports cannot include ultraviolet or image/color
+   - internal/daemon: transitive Deps cannot include tui, core, cli, terminal,
+     clipboard, tcell, ultraviolet, x/vt, x/ansi
+   - internal/terminal: transitive Deps cannot include tui, core, cli, daemon,
+     clipboard, tcell
+   - internal/cli: transitive Deps cannot include core, tui, clipboard, tcell;
+     direct Imports cannot include exact internal/terminal (shellinit is allowed);
+     TestImports/XTestImports cannot include core or tui
+   - internal/config: transitive Deps cannot include terminal, core, tui, cli,
+     daemon, tcell
+   - leaf packages (atomicfile, textutil, toolpath, acp, cmdguard,
+     terminal/shellinit): transitive Deps cannot include business/runtime
+     packages or tcell
+   - pure/isolated TUI subpackages (tui/{tty,attach,md,color,fuzzy,table,composer}):
+     transitive Deps cannot include parent internal/tui, internal/core, or internal/cli;
+     tui/{tty,attach} also cannot transitively depend on internal/terminal
 """
 
 from __future__ import annotations
@@ -38,6 +51,7 @@ LEAF_PACKAGES = {
     "dodo/internal/toolpath",
     "dodo/internal/acp",
     "dodo/internal/cmdguard",
+    "dodo/internal/terminal/shellinit",
 }
 
 BUSINESS_PREFIXES = (
@@ -45,18 +59,92 @@ BUSINESS_PREFIXES = (
     "dodo/internal/terminal",
     "dodo/internal/core",
     "dodo/internal/tui",
+    "dodo/internal/cli",
     "dodo/internal/daemon",
     "dodo/internal/group",
     "dodo/internal/inbox",
     "dodo/internal/workspace",
+    "dodo/internal/agent",
+    "dodo/internal/git",
+    "dodo/internal/search",
+    "dodo/internal/orchestration",
 )
 
 PURE_TUI_SUBPKGS = {
+    "dodo/internal/tui/tty",
+    "dodo/internal/tui/attach",
     "dodo/internal/tui/md",
     "dodo/internal/tui/color",
     "dodo/internal/tui/fuzzy",
     "dodo/internal/tui/table",
     "dodo/internal/tui/composer",
+}
+
+NO_TERMINAL_TUI_SUBPKGS = {
+    "dodo/internal/tui/tty",
+    "dodo/internal/tui/attach",
+}
+
+TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/core": (
+        "dodo/internal/tui",
+        "dodo/internal/cli",
+        "github.com/gdamore/tcell",
+        "dodo/internal/clipboard",
+    ),
+    "dodo/internal/daemon": (
+        "dodo/internal/tui",
+        "dodo/internal/core",
+        "dodo/internal/cli",
+        "dodo/internal/terminal",
+        "dodo/internal/clipboard",
+        "github.com/gdamore/tcell",
+        "github.com/charmbracelet/ultraviolet",
+        "github.com/charmbracelet/x/vt",
+        "github.com/charmbracelet/x/ansi",
+    ),
+    "dodo/internal/terminal": (
+        "dodo/internal/tui",
+        "dodo/internal/core",
+        "dodo/internal/cli",
+        "dodo/internal/daemon",
+        "dodo/internal/clipboard",
+        "github.com/gdamore/tcell",
+    ),
+    "dodo/internal/cli": (
+        "dodo/internal/core",
+        "dodo/internal/tui",
+        "dodo/internal/clipboard",
+        "github.com/gdamore/tcell",
+    ),
+    "dodo/internal/config": (
+        "dodo/internal/terminal",
+        "dodo/internal/core",
+        "dodo/internal/tui",
+        "dodo/internal/cli",
+        "dodo/internal/daemon",
+        "github.com/gdamore/tcell",
+    ),
+}
+
+DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/core": (
+        "github.com/charmbracelet/ultraviolet",
+        "image/color",
+    ),
+}
+
+DIRECT_EXACT_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/cli": (
+        "dodo/internal/terminal",
+    ),
+}
+
+TEST_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/cli": (
+        "dodo/internal/core",
+        "dodo/internal/tui",
+    ),
 }
 
 
@@ -108,35 +196,56 @@ def check_imports(root: pathlib.Path) -> list[str]:
         pkg, idx = dec.raw_decode(s, idx)
         path = pkg.get("ImportPath", "")
         imports = pkg.get("Imports") or []
+        deps = pkg.get("Deps") or []
+        test_imports = (pkg.get("TestImports") or []) + (pkg.get("XTestImports") or [])
 
+        # Direct import rules
         for imp in imports:
             for banned in BANNED_GLOBAL:
                 if has_prefix(imp, banned):
                     errors.append(f"import: {path} must not import banned dep {imp}")
+            for forbid in DIRECT_FORBIDDEN.get(path, ()):
+                if has_prefix(imp, forbid):
+                    errors.append(f"import: {path} must not directly import {imp}")
+            if imp in DIRECT_EXACT_FORBIDDEN.get(path, ()):
+                errors.append(f"import: {path} must not directly import {imp}")
 
-            if path == "dodo/internal/config":
-                for forbid in ("dodo/internal/terminal", "dodo/internal/core", "dodo/internal/tui"):
-                    if has_prefix(imp, forbid):
-                        errors.append(f"import: {path} must not import {imp}")
-
-            if path == "dodo/internal/core":
-                for forbid in (
-                    "dodo/internal/tui",
-                    "github.com/gdamore/tcell",
-                    "github.com/charmbracelet/ultraviolet",
-                    "image/color",
-                ):
-                    if has_prefix(imp, forbid):
-                        errors.append(f"import: {path} must not import {imp}")
+        # Transitive dependency rules
+        for dep in deps:
+            if dep == path:
+                continue
+            for forbid in TRANSITIVE_FORBIDDEN.get(path, ()):
+                if has_prefix(dep, forbid):
+                    errors.append(f"dep: {path} must not transitively depend on {dep}")
 
             if path in LEAF_PACKAGES:
+                if has_prefix(dep, "github.com/gdamore/tcell"):
+                    errors.append(f"dep: leaf package {path} must not transitively depend on {dep}")
                 for forbid in BUSINESS_PREFIXES:
-                    if has_prefix(imp, forbid):
-                        errors.append(f"import: leaf package {path} must not import {imp}")
+                    # Avoid false-positive for dodo/internal/terminal/shellinit against dodo/internal/terminal prefix.
+                    if forbid == "dodo/internal/terminal" and path.startswith("dodo/internal/terminal/"):
+                        if dep == forbid:
+                            errors.append(f"dep: leaf package {path} must not transitively depend on {dep}")
+                        continue
+                    # Pre-existing: internal/cmdguard uses internal/git for repo guard helpers.
+                    if path == "dodo/internal/cmdguard" and forbid == "dodo/internal/git":
+                        continue
+                    if has_prefix(dep, forbid):
+                        errors.append(f"dep: leaf package {path} must not transitively depend on {dep}")
 
             if path in PURE_TUI_SUBPKGS:
-                if imp == "dodo/internal/tui" or has_prefix(imp, "dodo/internal/core"):
-                    errors.append(f"import: pure TUI package {path} must not import {imp}")
+                if dep == "dodo/internal/tui" or has_prefix(dep, "dodo/internal/core") or has_prefix(dep, "dodo/internal/cli"):
+                    errors.append(f"dep: TUI subpackage {path} must not transitively depend on {dep}")
+
+            if path in NO_TERMINAL_TUI_SUBPKGS:
+                if has_prefix(dep, "dodo/internal/terminal"):
+                    errors.append(f"dep: TUI subpackage {path} must not transitively depend on {dep}")
+
+        # Test import rules
+        for timp in test_imports:
+            for forbid in TEST_FORBIDDEN.get(path, ()):
+                if has_prefix(timp, forbid):
+                    errors.append(f"test-import: {path} tests must not import {timp}")
 
     return errors
 
@@ -161,7 +270,7 @@ def main() -> int:
     print(
         f"arch check passed: 0 files > {HARD_LIMIT} lines, "
         f"{len(size_warnings)} warning(s) > {SOFT_LIMIT} lines, "
-        "0 import-boundary violations"
+        "0 direct/transitive import-boundary violations"
     )
     return 0
 

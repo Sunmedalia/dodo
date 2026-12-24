@@ -4,8 +4,8 @@ import (
 	"strings"
 
 	"dodo/internal/core"
-	"dodo/internal/terminal"
 	"dodo/internal/tui/composer"
+	"dodo/internal/tui/tty"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 )
@@ -123,7 +123,7 @@ func (a *App) HandleEvent(ev tcell.Event) bool {
 			a.handlePaste(text, overflowed)
 			dirty = true
 		}
-	case *terminal.EventInputOverflow:
+	case *tty.EventInputOverflow:
 		ps := a.clientPaste()
 		if ps.active {
 			ps.overflow = true

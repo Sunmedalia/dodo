@@ -2,38 +2,14 @@ package tui
 
 import (
 	"dodo/internal/core"
-	"dodo/internal/daemon"
 	"github.com/gdamore/tcell/v3"
 )
 
 func (a *App) updateDaemonState(attachedClients int) {
-	if a.daemon == nil {
+	if a.host == nil {
 		return
 	}
-	g := a.mgr.GlobalStats()
-	if attachedClients == 0 {
-		a.syncDetachedAttention()
-	}
-	errors := 0
-	for _, st := range a.attention.current {
-		if st == AttentionError {
-			errors++
-		}
-	}
-	a.daemon.UpdateState(daemon.StateSnapshot{
-		AgentErrors:        errors,
-		UnreadDone:         len(a.attention.unreadDone),
-		Root:               a.mgr.Root(),
-		Attached:           attachedClients > 0,
-		AttachedClients:    attachedClients,
-		Terminals:          g.Terminals,
-		ActiveAgents:       g.ActiveAgents,
-		PendingPermissions: g.PendingPermissions,
-		PendingReviews:     g.PendingReviews,
-		WorkspaceMode:      "ade",
-		ActiveLanes:        g.Workspaces,
-		RunningLanes:       g.RunningAgents,
-	})
+	a.host.UpdateState(attachedClients)
 }
 
 func pollScreenEvents(scr tcell.Screen, out chan<- tcell.Event, stop <-chan struct{}) {

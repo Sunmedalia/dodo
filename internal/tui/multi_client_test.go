@@ -16,6 +16,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/tty"
 	"github.com/gdamore/tcell/v3/vt"
@@ -211,7 +212,7 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 		ctty := newTestRemoteClientTty(w, h)
 		ch := make(chan attachRes, 1)
 		go func() {
-			notice, err := daemon.AttachWithOptions(sockPath, root, "", ctty, daemon.AttachOptions{})
+			notice, err := attach.AttachWithOptions(sockPath, root, "", ctty, attach.AttachOptions{})
 			ch <- attachRes{notice: notice, err: err}
 		}()
 		return ctty, ch
@@ -644,13 +645,13 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 	ttyA := newTestRemoteClientTty(130, 36)
 	doneA := make(chan error, 1)
 	go func() {
-		_, err := daemon.AttachWithOptions(sockPath, root, "", ttyA, daemon.AttachOptions{})
+		_, err := attach.AttachWithOptions(sockPath, root, "", ttyA, attach.AttachOptions{})
 		doneA <- err
 	}()
 	ttyB := newTestRemoteClientTty(90, 26)
 	doneB := make(chan error, 1)
 	go func() {
-		_, err := daemon.AttachWithOptions(sockPath, root, "", ttyB, daemon.AttachOptions{})
+		_, err := attach.AttachWithOptions(sockPath, root, "", ttyB, attach.AttachOptions{})
 		doneB <- err
 	}()
 

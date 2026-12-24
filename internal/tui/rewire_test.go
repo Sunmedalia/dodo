@@ -16,8 +16,9 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
-	"github.com/gdamore/tcell/v3/tty"
+	tcelltty "github.com/gdamore/tcell/v3/tty"
 	"github.com/gdamore/tcell/v3/vt"
 )
 
@@ -37,18 +38,18 @@ func newMockScreen(t *testing.T, w, h int) tcell.Screen {
 
 type fakeColorSource struct {
 	mu       sync.Mutex
-	colors   terminal.DefaultColors
+	colors   tty.DefaultColors
 	requests int
 }
 
-func (f *fakeColorSource) DefaultColors() terminal.DefaultColors {
+func (f *fakeColorSource) DefaultColors() tty.DefaultColors {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.colors
 }
 
-func (f *fakeColorSource) ColorScheme() terminal.ColorScheme {
-	return terminal.ColorSchemeUnknown
+func (f *fakeColorSource) ColorScheme() tty.ColorScheme {
+	return tty.ColorSchemeUnknown
 }
 
 func (f *fakeColorSource) RequestColors() {
@@ -61,7 +62,7 @@ func (f *fakeColorSource) EnableColorSchemeNotifications()  {}
 func (f *fakeColorSource) DisableColorSchemeNotifications() {}
 func (f *fakeColorSource) SetOnChange(func())               {}
 
-func (f *fakeColorSource) setColors(c terminal.DefaultColors) {
+func (f *fakeColorSource) setColors(c tty.DefaultColors) {
 	f.mu.Lock()
 	f.colors = c
 	f.mu.Unlock()
@@ -96,7 +97,7 @@ func TestColorTtyAutoThemeAdaptsLightAndDarkAndFocusReprobes(t *testing.T) {
 	app.colorSource = src
 
 	// Without OSC 11 reply, auto defaults to its dark pair ("dodo").
-	app.terminalColors = terminal.DefaultColors{}
+	app.terminalColors = tty.DefaultColors{}
 	app.palette, app.styles = buildThemeWithOptions(cfg.Theme, app.themeBuildOpts())
 	if app.palette.IsLight || app.palette.ResolvedName != "dodo" {
 		t.Fatalf("expected auto theme without OSC 11 reply to resolve to dark dodo preset, got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
@@ -105,7 +106,7 @@ func TestColorTtyAutoThemeAdaptsLightAndDarkAndFocusReprobes(t *testing.T) {
 	// Dark OSC 10/11 reply keeps dark pair ("dodo").
 	darkBG := tcell.NewRGBColor(0x16, 0x18, 0x1E)
 	darkFG := tcell.NewRGBColor(0xE6, 0xEC, 0xF5)
-	src.setColors(terminal.DefaultColors{Background: darkBG, Foreground: darkFG})
+	src.setColors(tty.DefaultColors{Background: darkBG, Foreground: darkFG})
 	app.Draw()
 	if app.palette.IsLight || app.palette.ResolvedName != "dodo" {
 		t.Fatalf("expected dark adapted palette (dodo), got light=%v resolved=%q", app.palette.IsLight, app.palette.ResolvedName)
@@ -114,7 +115,7 @@ func TestColorTtyAutoThemeAdaptsLightAndDarkAndFocusReprobes(t *testing.T) {
 	// Switching outer terminal to light theme (e.g. macOS appearance switch) adapts live on focus + draw.
 	lightBG := tcell.NewRGBColor(0xFA, 0xF7, 0xF2)
 	lightFG := tcell.NewRGBColor(0x1F, 0x1D, 0x1A)
-	src.setColors(terminal.DefaultColors{Background: lightBG, Foreground: lightFG})
+	src.setColors(tty.DefaultColors{Background: lightBG, Foreground: lightFG})
 	app.HandleEvent(tcell.NewEventFocus(true))
 	if src.requestCount() < 1 {
 		t.Fatal("expected EventFocus(true) to re-probe OSC 10/11 via RequestColors")
@@ -281,8 +282,8 @@ func (s *stubOSC52TTY) Start() error             { return nil }
 func (s *stubOSC52TTY) Stop() error              { return nil }
 func (s *stubOSC52TTY) Drain() error             { return nil }
 func (s *stubOSC52TTY) NotifyResize(chan<- bool) {}
-func (s *stubOSC52TTY) WindowSize() (tty.WindowSize, error) {
-	return tty.WindowSize{Width: 80, Height: 24}, nil
+func (s *stubOSC52TTY) WindowSize() (tcelltty.WindowSize, error) {
+	return tcelltty.WindowSize{Width: 80, Height: 24}, nil
 }
 func (s *stubOSC52TTY) Read([]byte) (int, error) { return 0, os.ErrClosed }
 func (s *stubOSC52TTY) Close() error             { return nil }
@@ -817,7 +818,7 @@ func TestAdaptiveThemeDetectionAndLiveColorWake(t *testing.T) {
 	defer mgr.Close()
 
 	// Verify P1-3: ColorTty OSC 11 reply immediately wakes app.notifyCh.
-	ctLive := terminal.NewColorTty(&stubReadTTY{data: "\x1b]11;rgb:fafa/f7f7/f2f2\a"})
+	ctLive := tty.NewColorTty(&stubReadTTY{data: "\x1b]11;rgb:fafa/f7f7/f2f2\a"})
 	app2 := New(AppOptions{Manager: mgr, Config: config.Default(), Screen: newMockScreen(t, 80, 24), ColorTTY: ctLive})
 	select {
 	case <-app2.notifyCh:

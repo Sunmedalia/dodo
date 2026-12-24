@@ -14,6 +14,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -133,7 +134,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		wg.Wait()
 	}
 
-	attachClient := func(conn daemon.AttachConnection) {
+	attachClient := func(conn attach.AttachConnection) {
 		if conn.Screen == nil {
 			return
 		}
@@ -246,7 +247,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer detachAllClients(daemon.DetachShutdown)
 
-	if a.sessionAutoSave && a.mgr != nil {
+	if a.host != nil {
+		a.sessionSaver = a.host.StartSessionAutoSave()
+	} else if a.sessionAutoSave && a.mgr != nil {
 		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
 		if a.pauseSessionAutoSave {
 			a.sessionSaver.SetPaused(true)
@@ -254,6 +257,10 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		a.sessionSaver.Start()
 	}
 	defer func() {
+		if a.host != nil {
+			a.host.FinishSessionAutoSave()
+			return
+		}
 		if a.clearSnapshotOnExit.Load() && !a.preserveSnapshotOnExit.Load() {
 			if a.sessionSaver != nil {
 				a.sessionSaver.StopWithoutFlush()
@@ -451,7 +458,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 			if a.mirror.count() > 0 {
 				a.refreshProjects(false)
 			}
-		case conn := <-a.daemon.AttachCh():
+		case conn := <-a.attach.AttachCh():
 			attachClient(conn)
 			drawNow()
 		case <-a.daemon.ReloadCh():
@@ -564,6 +571,9 @@ func (a *App) RunDaemon(ctx context.Context) error {
 }
 
 func (a *App) handleDaemonNotify(lastStructuralRev *uint64) bool {
+	if a.host != nil {
+		return a.host.HandleStructuralNotify(lastStructuralRev)
+	}
 	if a.mgr == nil {
 		return false
 	}

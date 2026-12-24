@@ -1,0 +1,519 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"dodo/internal/config"
+	"dodo/internal/daemon"
+)
+
+// StartupRestoreOptions controls how a newly started workbench or daemon
+// restores persisted session state and resumes a native agent session.
+type StartupRestoreOptions struct {
+	NoSession    bool
+	ForceRestore bool
+	Headless     bool
+	ResumeID     string
+}
+
+// StartupRestoreResult summarizes restored UI layout state and startup notices.
+type StartupRestoreResult struct {
+	SidebarOpen   *bool
+	SidebarWidth  int
+	PauseAutoSave bool
+	StartupToast  string
+}
+
+// RestoreStartupSession loads and restores the saved workbench snapshot (backing
+// up corrupt files) and applies an optional --resume native agent session ID.
+func RestoreStartupSession(ctx context.Context, mgr *WorkspaceManager, cfg config.Config, opts StartupRestoreOptions) StartupRestoreResult {
+	var out StartupRestoreResult
+	if mgr == nil {
+		return out
+	}
+	if !opts.NoSession && (opts.ForceRestore || cfg.SessionRestore != "off") {
+		snapPath := mgr.SessionSnapshotPath()
+		if snap, loadErr := LoadWorkbenchSnapshot(snapPath); loadErr == nil {
+			mode := cfg.SessionRestore
+			if opts.ForceRestore {
+				mode = "auto"
+			}
+			switch mode {
+			case "prompt":
+				out.PauseAutoSave = true
+				out.StartupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
+			default: // "auto"
+				if res, restErr := mgr.RestoreWorkbenchSnapshotWithOptions(ctx, snap, RestoreOptions{
+					AsyncAgents: true,
+					AsyncViews:  !opts.Headless,
+				}); restErr == nil {
+					out.SidebarOpen = res.SidebarOpen
+					out.SidebarWidth = res.SidebarWidth
+					out.StartupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
+					if len(res.Warnings) > 0 {
+						out.StartupToast += " · " + res.Warnings[0]
+					}
+				}
+			}
+		} else if !os.IsNotExist(loadErr) {
+			backupPath := fmt.Sprintf("%s.corrupt.%d", snapPath, time.Now().Unix())
+			if renErr := os.Rename(snapPath, backupPath); renErr == nil {
+				out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
+			} else {
+				out.StartupToast = "Corrupt session snapshot skipped: " + loadErr.Error()
+			}
+		}
+	}
+
+	if msg := ApplyStartupResume(mgr, opts.ResumeID); msg != "" {
+		if out.StartupToast != "" {
+			out.StartupToast += " · " + msg
+		} else {
+			out.StartupToast = msg
+		}
+	}
+	return out
+}
+
+// ApplyStartupResume resumes a saved Native Agent session by ID or "latest".
+func ApplyStartupResume(mgr *WorkspaceManager, resumeID string) string {
+	resumeID = strings.TrimSpace(resumeID)
+	if mgr == nil || resumeID == "" {
+		return ""
+	}
+	ws := mgr.ActiveWorkspace()
+	if ws == nil || ws.PrimaryAgent() == nil {
+		return ""
+	}
+	ag := ws.PrimaryAgent()
+	if strings.EqualFold(resumeID, "latest") {
+		sid, err := ag.ResumeLatestSession()
+		if err != nil {
+			return "Resume failed: " + err.Error()
+		}
+		return "Resumed session " + sid
+	}
+	if err := ag.ResumeSession(resumeID); err != nil {
+		return "Resume failed: " + err.Error()
+	}
+	return "Resumed session " + resumeID
+}
+
+// DaemonUIHooks bridges optional TUI presentation state into DaemonHost.
+// Every field may be nil when running a pure headless core daemon.
+type DaemonUIHooks struct {
+	AttachedClients    func() int
+	SyncAttention      func(attachedClients int) (agentErrors, unreadDone int)
+	UIStateSnapshot    func() *WorkbenchUIState
+	OnBeforeFlushSave  func()
+	OnRequestShutdown  func(keepSession bool)
+	OnConfigLoaded     func(fresh config.Config, announce bool)
+	OnConfigWatchError func(changedPath string, err error)
+}
+
+// DaemonHostOptions configures a DaemonHost wrapping a WorkspaceManager and daemon.Server.
+type DaemonHostOptions struct {
+	Manager                   *WorkspaceManager
+	Server                    *daemon.Server
+	Config                    config.Config
+	SessionAutoSave           bool
+	PauseAutoSaveUntilRestore bool
+	UI                        DaemonUIHooks
+}
+
+// DaemonHost owns the headless daemon lifecycle for a WorkspaceManager:
+// control/subscribe/shutdown RPC registration, state snapshots, config
+// reload/watching, and session snapshot auto-saving. It has zero UI/tcell
+// dependencies and can run standalone via RunHeadless or cooperate with a TUI.
+type DaemonHost struct {
+	mgr *WorkspaceManager
+	srv *daemon.Server
+
+	cfgMu sync.RWMutex
+	cfg   config.Config
+
+	sessionAutoSave bool
+	pauseAutoSave   bool
+	saverMu         sync.Mutex
+	sessionSaver    *SessionAutoSaver
+
+	clearSnapshotOnExit    atomic.Bool
+	preserveSnapshotOnExit atomic.Bool
+
+	notifyCh chan struct{}
+	quitCh   chan struct{}
+	quitOnce sync.Once
+
+	uiMu sync.RWMutex
+	ui   DaemonUIHooks
+}
+
+// SetUIHooks updates the optional TUI presentation callbacks used by DaemonHost.
+// Safe to call concurrently or right after constructing DaemonHost.
+func (h *DaemonHost) SetUIHooks(ui DaemonUIHooks) {
+	if h == nil {
+		return
+	}
+	h.uiMu.Lock()
+	h.ui = ui
+	h.uiMu.Unlock()
+}
+
+func (h *DaemonHost) getUI() DaemonUIHooks {
+	if h == nil {
+		return DaemonUIHooks{}
+	}
+	h.uiMu.RLock()
+	ui := h.ui
+	h.uiMu.RUnlock()
+	return ui
+}
+
+// NewDaemonHost constructs a DaemonHost bound to opts.Manager and opts.Server.
+func NewDaemonHost(opts DaemonHostOptions) *DaemonHost {
+	return &DaemonHost{
+		mgr:             opts.Manager,
+		srv:             opts.Server,
+		cfg:             opts.Config,
+		sessionAutoSave: opts.SessionAutoSave,
+		pauseAutoSave:   opts.PauseAutoSaveUntilRestore,
+		notifyCh:        make(chan struct{}, 1),
+		quitCh:          make(chan struct{}),
+		ui:              opts.UI,
+	}
+}
+
+// InstallHandlers binds control, subscribe, and shutdown RPC handlers plus
+// initial daemon state onto the underlying daemon.Server. Safe to invoke before
+// daemon.Server.Start so clients waking from SignalReady never race setup.
+func (h *DaemonHost) InstallHandlers() {
+	if h == nil || h.srv == nil || h.mgr == nil {
+		return
+	}
+	h.mgr.ResumeOrchestration()
+	h.srv.SetControlHandler(h.mgr.HandleControlRPC)
+	h.srv.SetSubscribeHandler(h.mgr.HandleSubscribeRPC)
+	h.srv.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
+		stats := h.mgr.GlobalStats()
+		if opts.IdleOnly && !opts.Force {
+			attached := 0
+			if ui := h.getUI(); ui.AttachedClients != nil {
+				attached = ui.AttachedClients()
+			}
+			if attached > 1 {
+				return &daemon.ShutdownRefusedError{
+					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", h.mgr.Root(), attached),
+				}
+			}
+			if attached == 1 {
+				return &daemon.ShutdownRefusedError{
+					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", h.mgr.Root()),
+				}
+			}
+			if stats.RunningAgents > 0 || stats.Terminals > 0 {
+				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
+			}
+		}
+		h.RequestShutdown(opts.KeepSession)
+		return nil
+	})
+	h.UpdateState(0)
+}
+
+// UpdateState pushes live workspace/agent/attention counters to daemon.Server.
+func (h *DaemonHost) UpdateState(attachedClients int) {
+	if h == nil || h.srv == nil || h.mgr == nil {
+		return
+	}
+	g := h.mgr.GlobalStats()
+	agentErrors := 0
+	unreadDone := 0
+	if ui := h.getUI(); ui.SyncAttention != nil {
+		agentErrors, unreadDone = ui.SyncAttention(attachedClients)
+	}
+	h.srv.UpdateState(daemon.StateSnapshot{
+		AgentErrors:        agentErrors,
+		UnreadDone:         unreadDone,
+		Root:               h.mgr.Root(),
+		Attached:           attachedClients > 0,
+		AttachedClients:    attachedClients,
+		Terminals:          g.Terminals,
+		ActiveAgents:       g.ActiveAgents,
+		PendingPermissions: g.PendingPermissions,
+		PendingReviews:     g.PendingReviews,
+		WorkspaceMode:      "ade",
+		ActiveLanes:        g.Workspaces,
+		RunningLanes:       g.RunningAgents,
+	})
+}
+
+// RequestShutdown triggers shutdown and records whether the saved session
+// snapshot should be preserved (keepSession=true) or cleared on exit.
+func (h *DaemonHost) RequestShutdown(keepSession bool) {
+	if h == nil {
+		return
+	}
+	if keepSession {
+		h.SetPreserveSnapshotOnExit()
+	} else {
+		h.SetClearSnapshotOnExit()
+	}
+	if ui := h.getUI(); ui.OnRequestShutdown != nil {
+		ui.OnRequestShutdown(keepSession)
+		return
+	}
+	h.quitOnce.Do(func() { close(h.quitCh) })
+}
+
+// SetClearSnapshotOnExit marks the saved snapshot for removal on exit unless
+// SetPreserveSnapshotOnExit has already been requested.
+func (h *DaemonHost) SetClearSnapshotOnExit() {
+	if h == nil {
+		return
+	}
+	if !h.preserveSnapshotOnExit.Load() {
+		h.clearSnapshotOnExit.Store(true)
+	}
+}
+
+// SetPreserveSnapshotOnExit ensures the saved snapshot is flushed and kept on exit.
+func (h *DaemonHost) SetPreserveSnapshotOnExit() {
+	if h == nil {
+		return
+	}
+	h.preserveSnapshotOnExit.Store(true)
+	h.clearSnapshotOnExit.Store(false)
+}
+
+// StartSessionAutoSave creates and starts the SessionAutoSaver when enabled.
+func (h *DaemonHost) StartSessionAutoSave() *SessionAutoSaver {
+	if h == nil || !h.sessionAutoSave || h.mgr == nil {
+		return nil
+	}
+	h.saverMu.Lock()
+	defer h.saverMu.Unlock()
+	if h.sessionSaver != nil {
+		return h.sessionSaver
+	}
+	saver := NewSessionAutoSaver(h.mgr, h.getUI().UIStateSnapshot)
+	if h.pauseAutoSave {
+		saver.SetPaused(true)
+	}
+	saver.Start()
+	h.sessionSaver = saver
+	return saver
+}
+
+// SessionAutoSaver returns the active SessionAutoSaver, if any.
+func (h *DaemonHost) SessionAutoSaver() *SessionAutoSaver {
+	if h == nil {
+		return nil
+	}
+	h.saverMu.Lock()
+	defer h.saverMu.Unlock()
+	return h.sessionSaver
+}
+
+// MarkSessionDirty schedules a debounced session snapshot write.
+func (h *DaemonHost) MarkSessionDirty() {
+	if saver := h.SessionAutoSaver(); saver != nil {
+		saver.MarkDirty()
+	}
+}
+
+// HandleStructuralNotify checks whether StructuralRevision advanced and marks
+// the session snapshot dirty when it did.
+func (h *DaemonHost) HandleStructuralNotify(lastStructuralRev *uint64) bool {
+	if h == nil || h.mgr == nil {
+		return false
+	}
+	cur := h.mgr.StructuralRevision()
+	if lastStructuralRev != nil && cur == *lastStructuralRev {
+		return false
+	}
+	if lastStructuralRev != nil {
+		*lastStructuralRev = cur
+	}
+	if ui := h.getUI(); ui.OnBeforeFlushSave != nil {
+		ui.OnBeforeFlushSave()
+	}
+	h.MarkSessionDirty()
+	return true
+}
+
+// FinishSessionAutoSave stops the auto-saver and either clears or flushes the
+// session snapshot according to how shutdown was requested.
+func (h *DaemonHost) FinishSessionAutoSave() {
+	if h == nil {
+		return
+	}
+	saver := h.SessionAutoSaver()
+	if h.clearSnapshotOnExit.Load() && !h.preserveSnapshotOnExit.Load() {
+		if saver != nil {
+			saver.StopWithoutFlush()
+		}
+		if h.mgr != nil {
+			_ = h.mgr.ClearSessionSnapshot()
+		}
+		return
+	}
+	if saver != nil {
+		if ui := h.getUI(); ui.OnBeforeFlushSave != nil {
+			ui.OnBeforeFlushSave()
+		}
+		_ = saver.StopAndFlush()
+	}
+}
+
+// StartConfigWatcher creates a ConfigWatcher for the configured global config
+// file scoped to workspaceRoot (or mgr.Root() when empty).
+func (h *DaemonHost) StartConfigWatcher(workspaceRoot string) *config.ConfigWatcher {
+	if h == nil {
+		return nil
+	}
+	h.cfgMu.RLock()
+	cfgPath := h.cfg.FilePath
+	h.cfgMu.RUnlock()
+	if cfgPath == "" {
+		return nil
+	}
+	if strings.TrimSpace(workspaceRoot) == "" && h.mgr != nil {
+		workspaceRoot = h.mgr.Root()
+	}
+	w, err := config.NewConfigWatcher(config.LoadOptions{
+		GlobalPath:    cfgPath,
+		WorkspaceRoot: workspaceRoot,
+	})
+	if err != nil {
+		return nil
+	}
+	return w
+}
+
+// ReloadConfig reloads layered config from disk and applies it to WorkspaceManager
+// (or forwards to UI.OnConfigLoaded when a TUI is attached).
+func (h *DaemonHost) ReloadConfig(workspaceRoot string, announce bool) {
+	if h == nil {
+		return
+	}
+	h.cfgMu.RLock()
+	cfgPath := h.cfg.FilePath
+	h.cfgMu.RUnlock()
+	if cfgPath == "" {
+		return
+	}
+	if strings.TrimSpace(workspaceRoot) == "" && h.mgr != nil {
+		workspaceRoot = h.mgr.Root()
+	}
+	config.InvalidateExternalThemeCache()
+	fresh, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    cfgPath,
+		WorkspaceRoot: workspaceRoot,
+	})
+	if err != nil {
+		if ui := h.getUI(); ui.OnConfigWatchError != nil {
+			ui.OnConfigWatchError(cfgPath, err)
+		}
+		return
+	}
+	h.applyLoadedConfig(fresh, announce)
+}
+
+func (h *DaemonHost) applyLoadedConfig(fresh config.Config, announce bool) {
+	h.cfgMu.Lock()
+	h.cfg = fresh
+	h.cfgMu.Unlock()
+	if ui := h.getUI(); ui.OnConfigLoaded != nil {
+		ui.OnConfigLoaded(fresh, announce)
+		return
+	}
+	if h.mgr != nil {
+		h.mgr.ReloadConfig(fresh)
+	}
+}
+
+// Notify signals the RunHeadless event loop that manager state may have changed.
+func (h *DaemonHost) Notify() {
+	if h == nil {
+		return
+	}
+	select {
+	case h.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// RunHeadless runs a pure core daemon loop with zero TUI or tcell dependencies.
+func (h *DaemonHost) RunHeadless(ctx context.Context) error {
+	if h == nil || h.srv == nil || h.mgr == nil {
+		return nil
+	}
+	h.InstallHandlers()
+	h.StartSessionAutoSave()
+	defer h.FinishSessionAutoSave()
+
+	reloadSigCh := make(chan os.Signal, 1)
+	if sigs := daemonReloadSignals(); len(sigs) > 0 {
+		signal.Notify(reloadSigCh, sigs...)
+		defer signal.Stop(reloadSigCh)
+	}
+	termSigCh := make(chan os.Signal, 2)
+	signal.Notify(termSigCh, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(termSigCh)
+
+	cfgWatcher := h.StartConfigWatcher(h.mgr.Root())
+	var watchCh <-chan config.WatchEvent
+	if cfgWatcher != nil {
+		defer cfgWatcher.Close()
+		watchCh = cfgWatcher.Events()
+	}
+
+	lastStructuralRev := h.mgr.StructuralRevision()
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-termSigCh:
+			h.RequestShutdown(true)
+			return nil
+		case <-h.srv.ShutdownCh():
+			return nil
+		case <-h.quitCh:
+			return nil
+		case <-tick.C:
+			h.UpdateState(0)
+		case <-h.srv.ReloadCh():
+			h.ReloadConfig(h.mgr.Root(), false)
+		case <-reloadSigCh:
+			h.ReloadConfig(h.mgr.Root(), true)
+		case wev, ok := <-watchCh:
+			if !ok {
+				watchCh = nil
+				continue
+			}
+			if wev.Err != nil {
+				if ui := h.getUI(); ui.OnConfigWatchError != nil {
+					ui.OnConfigWatchError(wev.ChangedPath, wev.Err)
+				}
+				continue
+			}
+			h.applyLoadedConfig(wev.Config, false)
+		case <-h.notifyCh:
+			if h.HandleStructuralNotify(&lastStructuralRev) {
+				h.UpdateState(0)
+			}
+		}
+	}
+}

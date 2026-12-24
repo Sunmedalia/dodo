@@ -10,6 +10,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
 )
@@ -122,7 +123,7 @@ func TestRenderFrameParksHiddenCursorAtIMEAnchor(t *testing.T) {
 func TestRenderFrameWithColorTtyRewritesAtomically(t *testing.T) {
 	mt := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
 	rec := &writeRecordingTty{Tty: mt}
-	colorTTY := terminal.NewColorTty(rec)
+	colorTTY := tty.NewColorTty(rec)
 	scr, err := tcell.NewTerminfoScreenFromTty(colorTTY, tcell.OptNegotiation(false))
 	if err != nil {
 		t.Fatal(err)

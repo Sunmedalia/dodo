@@ -7,8 +7,9 @@ import (
 	"sync"
 
 	"dodo/internal/clipboard"
-	"dodo/internal/daemon"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/attach"
+	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -95,8 +96,8 @@ type attachedClient struct {
 	switchRoot    string
 	id            uint64
 	screen        tcell.Screen
-	remoteTTY     *daemon.RemoteTty
-	colorTTY      *terminal.ColorTty
+	remoteTTY     *attach.RemoteTty
+	colorTTY      *tty.ColorTty
 	clientEnv     map[string]string
 	iconCaps      terminal.IconCapabilities
 	multiplexer   clipboard.Multiplexer

@@ -369,7 +369,7 @@ func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 	if len(payload) == 0 {
 		var hdr [5]byte
 		hdr[0] = typ
-		return writeAll(w, hdr[:])
+		return WriteAll(w, hdr[:])
 	}
 	// Coalesce header + payload into a single write syscall for typical TUI/RPC frames.
 	const maxCoalesce = 64 * 1024
@@ -385,7 +385,7 @@ func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 		buf[0] = typ
 		binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
 		copy(buf[5:], payload)
-		err := writeAll(w, buf)
+		err := WriteAll(w, buf)
 		*bp = buf[:0]
 		frameWriteBufPool.Put(bp)
 		return err
@@ -393,13 +393,14 @@ func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 	var hdr [5]byte
 	hdr[0] = typ
 	binary.BigEndian.PutUint32(hdr[1:], uint32(len(payload)))
-	if err := writeAll(w, hdr[:]); err != nil {
+	if err := WriteAll(w, hdr[:]); err != nil {
 		return err
 	}
-	return writeAll(w, payload)
+	return WriteAll(w, payload)
 }
 
-func writeAll(w io.Writer, p []byte) error {
+// WriteAll writes all bytes of p to w, failing on any write error or short write.
+func WriteAll(w io.Writer, p []byte) error {
 	for len(p) > 0 {
 		n, err := w.Write(p)
 		if err != nil {

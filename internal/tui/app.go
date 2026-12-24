@@ -12,6 +12,8 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/attach"
+	"dodo/internal/tui/tty"
 	"dodo/internal/workspace"
 	"github.com/gdamore/tcell/v3"
 )
@@ -206,8 +208,10 @@ type AppOptions struct {
 	Manager                   *core.WorkspaceManager
 	Config                    config.Config
 	Screen                    tcell.Screen
-	ColorTTY                  *terminal.ColorTty
+	ColorTTY                  *tty.ColorTty
 	Daemon                    *daemon.Server
+	Attach                    *attach.Host
+	DaemonHost                *core.DaemonHost
 	Headless                  bool
 	Version                   string
 	SessionAutoSave           bool
@@ -232,8 +236,8 @@ type themeState struct {
 	styles          Styles
 	themeCache      map[string]builtThemeCacheEntry
 	cfgRevision     uint64
-	terminalColors  terminal.DefaultColors
-	terminalScheme  terminal.ColorScheme
+	terminalColors  tty.DefaultColors
+	terminalScheme  tty.ColorScheme
 	noColor         bool
 	lowColor        bool
 	themePreviewing bool
@@ -440,6 +444,8 @@ type App struct {
 	imeAnchor            imeAnchor    // hidden-cursor IME anchor for the current frame
 	colorSource          terminalColorSource
 	daemon               *daemon.Server
+	attach               *attach.Host
+	host                 *core.DaemonHost
 	headless             bool
 	version              string
 	sessionAutoSave      bool
@@ -480,6 +486,8 @@ func New(opts AppOptions) *App {
 		screen:               newStandaloneScreen(opts.Screen),
 		rawScreen:            opts.Screen,
 		daemon:               opts.Daemon,
+		attach:               opts.Attach,
+		host:                 opts.DaemonHost,
 		headless:             opts.Headless,
 		version:              opts.Version,
 		sessionAutoSave:      opts.SessionAutoSave,
@@ -562,7 +570,22 @@ func New(opts AppOptions) *App {
 			a.expandAllSidebarNodes()
 		}
 	}
+	if a.daemon != nil && a.attach == nil {
+		a.attach = attach.NewHost(a.daemon)
+	}
 	if opts.Daemon != nil && opts.Manager != nil {
+		if a.host == nil {
+			a.host = core.NewDaemonHost(core.DaemonHostOptions{
+				Manager:                   opts.Manager,
+				Server:                    opts.Daemon,
+				Config:                    cfg,
+				SessionAutoSave:           opts.SessionAutoSave,
+				PauseAutoSaveUntilRestore: opts.PauseAutoSaveUntilRestore,
+				UI:                        a.daemonUIHooks(),
+			})
+		} else {
+			a.host.SetUIHooks(a.daemonUIHooks())
+		}
 		a.InstallDaemonHandlers()
 	}
 	return a

@@ -1,4 +1,4 @@
-.PHONY: build build-windows test check lint-arch run bench clean
+.PHONY: build build-windows test check check-modules lint-arch run bench clean
 
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
@@ -20,6 +20,11 @@ test:
 
 lint-arch:
 	python3 scripts/check_arch.py
+
+check-modules:
+	python3 scripts/check_arch.py
+	go test -race ./internal/daemon/... ./internal/terminal/... ./internal/tui/tty/... ./internal/tui/attach/... ./internal/cli/...
+	go test -race ./internal/core/...
 
 check:
 	python3 scripts/check_arch.py
