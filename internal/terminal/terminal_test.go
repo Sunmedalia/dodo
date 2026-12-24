@@ -238,7 +238,7 @@ func TestStartBackendWithOptionsCoalescedLifecycle(t *testing.T) {
 		t.Fatalf("expected remote Inspect foreground, got %+v", insp)
 	}
 
-	done := s.CloseAsync()
+	done := closeAsyncForTest(s)
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -317,6 +317,17 @@ func (b *blockingWriteBackend) Write(p []byte) (int, error) {
 	return 0, io.ErrClosedPipe
 }
 
+func closeAsyncForTest(s *Session) <-chan struct{} {
+	if s == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	s.beginDetachIO()
+	go s.reapProcess()
+	return s.reapDone
+}
+
 func TestCloseAsyncDoesNotBlockOnStalledBackendWrite(t *testing.T) {
 	be := &blockingWriteBackend{
 		stubPTYBackend: newStubPTYBackend(),
@@ -339,7 +350,7 @@ func TestCloseAsyncDoesNotBlockOnStalledBackendWrite(t *testing.T) {
 	}
 
 	start := time.Now()
-	reapDone := s.CloseAsync()
+	reapDone := closeAsyncForTest(s)
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		close(be.writeRelease)
 		t.Fatalf("CloseAsync blocked caller for %v while Write was stalled", elapsed)
@@ -459,11 +470,11 @@ func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
 		t.Fatalf("OSC 104 did not restore latest theme slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
 	}
 
-	// SetDefaultColors must also bump FeedSeq.
+	// SetThemeColors must also bump FeedSeq.
 	seq2 := s.CurrentFeedSeq()
-	s.SetDefaultColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff})
+	s.SetThemeColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff}, nil, true)
 	if s.CurrentFeedSeq() <= seq2 {
-		t.Fatalf("expected SetDefaultColors to bump FeedSeq: before=%d after=%d", seq2, s.CurrentFeedSeq())
+		t.Fatalf("expected SetThemeColors to bump FeedSeq: before=%d after=%d", seq2, s.CurrentFeedSeq())
 	}
 
 	// Child DEC Mode 2031 query (?996n), DECRQM (?2031$p), and live dark push on theme switch.

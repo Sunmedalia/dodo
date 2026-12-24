@@ -8,12 +8,42 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
+// Key aliases ultraviolet's key representation so higher layers do not need to
+// import ultraviolet directly.
+type Key = uv.Key
+
 // KeyAction represents one item in a send-keys sequence: either a named/modified
 // keyboard event (IsKey=true) or literal text to deliver via SendInput.
 type KeyAction struct {
 	IsKey bool
-	Key   uv.Key
+	Key   Key
 	Text  string
+}
+
+// EnterKeyAction returns a KeyAction representing the Enter key.
+func EnterKeyAction() KeyAction {
+	return KeyAction{IsKey: true, Key: uv.Key{Code: uv.KeyEnter}}
+}
+
+// IsEnter reports whether this action sends the Enter key.
+func (a KeyAction) IsEnter() bool {
+	return a.IsKey && a.Key.Code == uv.KeyEnter
+}
+
+// SendEnter sends an Enter keypress to the terminal session.
+func (s *Session) SendEnter() {
+	if s == nil {
+		return
+	}
+	s.Key(uv.Key{Code: uv.KeyEnter})
+}
+
+// SendEscape sends an Escape keypress to the terminal session.
+func (s *Session) SendEscape() {
+	if s == nil {
+		return
+	}
+	s.Key(uv.Key{Code: uv.KeyEscape})
 }
 
 // ParseSendArgs converts tmux-style send-keys positional arguments into an

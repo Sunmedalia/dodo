@@ -38,25 +38,12 @@ func TestAgentConfigDefaultsAndMerge(t *testing.T) {
 	if len(cl.Args) != 1 || cl.Args[0] != "--debug" {
 		t.Fatalf("expected overridden args, got %#v", cl.Args)
 	}
-	if cl.EffectiveInitTimeoutSec() != 45 {
-		t.Fatalf("expected timeout 45, got %d", cl.EffectiveInitTimeoutSec())
-	}
-	if !cl.FSEnabled() || !cl.TerminalEnabled() || !cl.RequiresTerminalPermission() {
-		t.Fatalf("expected default capabilities true")
-	}
 	// Built-in ACP presets are no longer auto-populated.
 	if _, ok := cfg.Agents["gemini"]; ok {
 		t.Fatalf("did not expect built-in ACP preset gemini populated")
 	}
-	cust, ok := cfg.Agents["custom"]
-	if !ok {
+	if _, ok := cfg.Agents["custom"]; !ok {
 		t.Fatalf("expected custom agent present")
-	}
-	if cust.TerminalEnabled() {
-		t.Fatalf("expected custom agent enableTerminal=false")
-	}
-	if cfg.AgentReview.EffectiveAutoSaveOnReject() {
-		t.Fatalf("expected autoSaveOnReject=false")
 	}
 	if cfg.AgentReview.EffectiveViewMode() != "split" {
 		t.Fatalf("expected defaultViewMode=split, got %q", cfg.AgentReview.EffectiveViewMode())
@@ -87,26 +74,6 @@ func TestAgentConfigValidationErrors(t *testing.T) {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
-	}
-}
-
-func TestSaveDefaultAgentAndReview(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "config.json")
-	if err := SaveDefaultAgent(p, "gemini"); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveAgentReview(p, AgentReviewConfig{
-		AutoSaveOnReject: BoolPtr(false),
-		DefaultViewMode:  "split",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DefaultAgent != NativeAgentID || cfg.AgentReview.EffectiveAutoSaveOnReject() || cfg.AgentReview.EffectiveViewMode() != "split" {
-		t.Fatalf("unexpected loaded config: %+v", cfg)
 	}
 }
 

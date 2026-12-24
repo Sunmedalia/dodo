@@ -277,3 +277,92 @@ func buildUnifiedPatch(oldText, newText, path string, contextLines int) (string,
 func normalizeText(s string) string {
 	return strings.ReplaceAll(strings.TrimPrefix(s, "\ufeff"), "\r\n", "\n")
 }
+
+const maxMyersD = 1024
+
+type diffOp uint8
+
+const (
+	opEqual diffOp = iota
+	opDelete
+	opInsert
+)
+
+// myersLineOps computes a shortest edit script between a and b bounded by
+// maxMyersD edits. Returns (nil, false) if the edit distance exceeds maxMyersD.
+func myersLineOps(a, b []string) ([]diffOp, bool) {
+	n, m := len(a), len(b)
+	limit := min(n+m, maxMyersD)
+	offset := limit
+	v := make([]int32, 2*limit+1)
+	trace := make([][]int32, 0, min(limit+1, 64))
+
+	foundD := -1
+	for d := 0; d <= limit; d++ {
+		reached := false
+		for k := -d; k <= d; k += 2 {
+			var x int32
+			if k == -d || (k != d && v[offset+k-1] < v[offset+k+1]) {
+				x = v[offset+k+1]
+			} else {
+				x = v[offset+k-1] + 1
+			}
+			y := x - int32(k)
+			for int(x) < n && int(y) < m && a[x] == b[y] {
+				x++
+				y++
+			}
+			v[offset+k] = x
+			if int(x) == n && int(y) == m {
+				reached = true
+				break
+			}
+		}
+		if reached {
+			foundD = d
+			break
+		}
+		snap := make([]int32, 2*d+1)
+		copy(snap, v[offset-d:offset+d+1])
+		trace = append(trace, snap)
+	}
+	if foundD < 0 {
+		return nil, false
+	}
+
+	ops := make([]diffOp, 0, n+m)
+	x, y := n, m
+	for step := foundD; step > 0; step-- {
+		prev := trace[step-1]
+		k := x - y
+		var prevK int
+		if k == -step || (k != step && prev[k-1+(step-1)] < prev[k+1+(step-1)]) {
+			prevK = k + 1
+		} else {
+			prevK = k - 1
+		}
+		prevX := int(prev[prevK+(step-1)])
+		prevY := prevX - prevK
+		for x > prevX && y > prevY {
+			ops = append(ops, opEqual)
+			x--
+			y--
+		}
+		if x == prevX {
+			ops = append(ops, opInsert)
+			y--
+		} else {
+			ops = append(ops, opDelete)
+			x--
+		}
+	}
+	for x > 0 && y > 0 {
+		ops = append(ops, opEqual)
+		x--
+		y--
+	}
+	for i, j := 0, len(ops)-1; i < j; i, j = i+1, j-1 {
+		ops[i], ops[j] = ops[j], ops[i]
+	}
+	return ops, true
+}

@@ -7,6 +7,9 @@ import (
 	"unicode/utf8"
 )
 
+// MaxGutterBytes limits base/buffer size eligible for text diff review.
+const MaxGutterBytes = 1024 * 1024
+
 // ErrBaseNotText marks a baseline that exists but cannot be reviewed as text
 // (binary, invalid UTF-8 or larger than MaxGutterBytes).
 var ErrBaseNotText = errors.New("binary or too large to review")
@@ -19,8 +22,7 @@ var ErrBaseUnmerged = errors.New("unmerged in the index; resolve the conflict fi
 // its staged content (index stage 0), so rejecting a staged new file restores
 // what was staged instead of deleting it.
 //
-// Unlike ReadBaseContent, which is tolerant for editor gutters, it reports
-// exists=false only after confirming the path is absent from both. Any
+// It reports exists=false only after confirming the path is absent from both. Any
 // failure to read an existing entry is returned as an error, because a review
 // item with a wrong "absent" baseline would let Reject delete the file.
 func ReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error) {

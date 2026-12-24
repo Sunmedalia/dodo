@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/config"
+	"dodo/internal/textutil"
 )
 
 // Sentinel error categories used by the Harness to decide recovery strategies
@@ -228,14 +228,7 @@ type StreamEvent struct {
 const maxInvalidArgsEcho = 16 * 1024
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return textutil.SafeUTF8Prefix(s, maxBytes)
 }
 
 // finalizeToolArgs validates streamed tool-call arguments. Empty or null input
@@ -318,11 +311,6 @@ type ModelInfo struct {
 // HasPricing reports whether any non-zero token price is known for this model.
 func (m ModelInfo) HasPricing() bool {
 	return m.InputPricePerMTok > 0 || m.OutputPricePerMTok > 0 || m.CacheReadPricePerMTok > 0 || m.CacheWritePricePerMTok > 0 || m.CacheWrite1hPricePerMTok > 0
-}
-
-// BuiltinCatalog returns a copy of the built-in model metadata catalog.
-func BuiltinCatalog() []ModelInfo {
-	return slices.Clone(builtinModelCatalog)
 }
 
 // builtinModelCatalog is matched by longest ID prefix. Prices are USD per

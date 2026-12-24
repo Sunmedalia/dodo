@@ -46,13 +46,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 	req = ApplyCachePolicy("gemini", req)
 	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
 
-	maxOut := req.MaxOutputTokens
-	if maxOut <= 0 {
-		maxOut = modelInfo.MaxOutputTokens
-	}
-	if maxOut <= 0 {
-		maxOut = 8192
-	}
+	maxOut := resolveMaxOutputTokens(req.MaxOutputTokens, modelInfo.MaxOutputTokens)
 
 	genCfg := map[string]any{
 		"maxOutputTokens": maxOut,
@@ -83,26 +77,25 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 		}
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return Usage{}, "", err
-	}
-
 	modelPath := strings.TrimPrefix(strings.TrimSpace(req.Model), "models/")
 	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", p.baseURL, url.PathEscape(modelPath))
 
-	resp, err := p.doWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "text/event-stream")
+	var usage Usage
+	stopReason := "end_turn"
+	callSeq := 0
+	callPrefix := newGeminiCallPrefix()
+	hasToolCalls := false
+	sawFinish := false
+	malformedToolReason := ""
+
+	var thinkBuf strings.Builder
+	flushThinking := func() { flushThinkingBuffer(&thinkBuf, onEvent) }
+
+	err := p.postJSONSSE(ctx, endpoint, payload, func(h http.Header) {
 		// Pass API key via header rather than URL query so it never appears in logs/proxies.
 		if p.apiKey != "" {
-			httpReq.Header.Set("x-goog-api-key", p.apiKey)
+			h.Set("x-goog-api-key", p.apiKey)
 		}
-		return httpReq, nil
 	}, func(status int, raw []byte, hdr http.Header) *APIError {
 		var env struct {
 			Error struct {
@@ -118,34 +111,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 			code = env.Error.Status
 		}
 		return classifyProviderError(p.id, status, code, msg, parseRetryAfter(hdr), p.secrets()...)
-	})
-	if err != nil {
-		return Usage{}, "", err
-	}
-	defer resp.Body.Close()
-
-	var usage Usage
-	stopReason := "end_turn"
-	callSeq := 0
-	callPrefix := newGeminiCallPrefix()
-	hasToolCalls := false
-	sawFinish := false
-	malformedToolReason := ""
-
-	var thinkBuf strings.Builder
-	flushThinking := func() {
-		if thinkBuf.Len() == 0 {
-			return
-		}
-		txt := thinkBuf.String()
-		thinkBuf.Reset()
-		if onEvent != nil {
-			blk := ContentPart{Type: "thinking", Text: txt}
-			onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
-		}
-	}
-
-	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+	}, func(ev sseEvent, touch func()) error {
 		data := strings.TrimSpace(ev.Data)
 		if data == "" || data == "[DONE]" {
 			return nil
@@ -196,7 +162,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 			stopReason = "refusal"
 		}
 		if chunk.UsageMetadata != nil {
-			touchStreamProgress(resp.Body)
+			touch()
 			cached := chunk.UsageMetadata.CachedContentTokenCount
 			usage.CacheReadTokens = cached
 			usage.InputTokens = max(0, chunk.UsageMetadata.PromptTokenCount-cached)
@@ -207,7 +173,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 		for _, cand := range chunk.Candidates {
 			for _, part := range cand.Content.Parts {
 				if part.FunctionCall != nil {
-					touchStreamProgress(resp.Body)
+					touch()
 					flushThinking()
 					hasToolCalls = true
 					callSeq++
@@ -226,7 +192,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 				}
 				if part.Thought {
 					if part.Text != "" {
-						touchStreamProgress(resp.Body)
+						touch()
 						if thinkBuf.Len() == 0 && onEvent != nil {
 							onEvent(StreamEvent{Kind: EventThinkingStart})
 						}
@@ -238,7 +204,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 					continue
 				}
 				if part.Text != "" {
-					touchStreamProgress(resp.Body)
+					touch()
 					flushThinking()
 					if onEvent != nil {
 						onEvent(StreamEvent{Kind: EventTextDelta, Text: part.Text, Signature: part.ThoughtSignature})
@@ -248,7 +214,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent 
 				}
 			}
 			if cand.FinishReason != "" {
-				touchStreamProgress(resp.Body)
+				touch()
 				sawFinish = true
 			}
 			switch cand.FinishReason {

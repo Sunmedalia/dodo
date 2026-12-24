@@ -209,11 +209,6 @@ func ViewPullRequest(ctx context.Context, dir string, number int) (*PullRequest,
 	return parsePullRequest(out)
 }
 
-// ListPullRequests returns open pull requests for dir's repository, newest first.
-func ListPullRequests(ctx context.Context, dir string, limit int) ([]PRSummary, error) {
-	return ListPullRequestsWithOptions(ctx, dir, PRListOptions{State: PRStateOpen, Limit: limit})
-}
-
 // ListPullRequestsWithOptions lists pull requests matching state (open, merged,
 // closed, all) and optional GitHub search query.
 func ListPullRequestsWithOptions(ctx context.Context, dir string, opts PRListOptions) ([]PRSummary, error) {

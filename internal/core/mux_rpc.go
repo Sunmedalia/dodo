@@ -7,14 +7,41 @@ import (
 	"fmt"
 
 	"dodo/internal/daemon"
-	"dodo/internal/group"
 	"dodo/internal/orchestration"
 )
 
-// HandleControlRPC implements daemon.Server.SetControlHandler for all `dodo mux` actions.
-func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
-	switch action {
-	case orchestration.Action:
+type muxRPCHandler func(m *WorkspaceManager, ctx context.Context, payload json.RawMessage) (json.RawMessage, error)
+
+func muxRPC[Req, Resp any](fn func(*WorkspaceManager, Req) (Resp, error)) muxRPCHandler {
+	return func(m *WorkspaceManager, _ context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req Req
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := fn(m, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+	}
+}
+
+func muxRPCCtx[Req, Resp any](fn func(*WorkspaceManager, context.Context, Req) (Resp, error)) muxRPCHandler {
+	return func(m *WorkspaceManager, ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req Req
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := fn(m, ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+	}
+}
+
+var muxRPCHandlers = map[string]muxRPCHandler{
+	orchestration.Action: func(m *WorkspaceManager, ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
 		var req orchestration.Request
 		if err := json.Unmarshal(payload, &req); err != nil {
 			return nil, invalidControl(err.Error())
@@ -24,508 +51,62 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 			return nil, invalidControl(err.Error())
 		}
 		return marshalControl(res)
-
-	case daemon.ActionMuxList:
+	},
+	daemon.ActionMuxList: func(m *WorkspaceManager, _ context.Context, payload json.RawMessage) (json.RawMessage, error) {
 		var req daemon.MuxListRequest
 		_ = decodeOptionalJSON(payload, &req)
 		return marshalControl(m.muxList(req))
+	},
+	daemon.ActionMuxCapture:         muxRPC((*WorkspaceManager).muxCapture),
+	daemon.ActionMuxSend:            muxRPCCtx((*WorkspaceManager).muxSend),
+	daemon.ActionMuxWait:            muxRPCCtx((*WorkspaceManager).muxWait),
+	daemon.ActionMuxExec:            muxRPCCtx((*WorkspaceManager).muxExec),
+	daemon.ActionMuxSplit:           muxRPC((*WorkspaceManager).muxSplit),
+	daemon.ActionMuxNewWorkspace:    muxRPCCtx((*WorkspaceManager).muxNewWorkspace),
+	daemon.ActionMuxFocus:           muxRPC((*WorkspaceManager).muxFocus),
+	daemon.ActionMuxZoom:            muxRPC((*WorkspaceManager).muxZoom),
+	daemon.ActionMuxResize:          muxRPC((*WorkspaceManager).muxResize),
+	daemon.ActionMuxLayout:          muxRPC((*WorkspaceManager).muxLayout),
+	daemon.ActionMuxKillPane:        muxRPC((*WorkspaceManager).muxKillPane),
+	daemon.ActionMuxKillWorkspace:   muxRPCCtx((*WorkspaceManager).muxKillWorkspace),
+	daemon.ActionMuxHide:            muxRPC((*WorkspaceManager).muxHide),
+	daemon.ActionMuxShow:            muxRPC((*WorkspaceManager).muxShow),
+	daemon.ActionMuxToggle:          muxRPC((*WorkspaceManager).muxToggle),
+	daemon.ActionMuxNewTab:          muxRPC((*WorkspaceManager).muxNewTab),
+	daemon.ActionMuxListTabs:        muxRPC((*WorkspaceManager).muxListTabs),
+	daemon.ActionMuxSwitchTab:       muxRPC((*WorkspaceManager).muxSwitchTab),
+	daemon.ActionMuxRenameTab:       muxRPC((*WorkspaceManager).muxRenameTab),
+	daemon.ActionMuxKillTab:         muxRPC((*WorkspaceManager).muxKillTab),
+	daemon.ActionMuxRenameWorkspace: muxRPC((*WorkspaceManager).muxRenameWorkspace),
+	daemon.ActionMuxRenamePane:      muxRPC((*WorkspaceManager).muxRenamePane),
+	daemon.ActionMuxRespawnPane:     muxRPC((*WorkspaceManager).muxRespawnPane),
+	daemon.ActionMuxSwapPane:        muxRPC((*WorkspaceManager).muxSwapPane),
+	daemon.ActionMuxPermissions:     muxRPC((*WorkspaceManager).muxPermissions),
+	daemon.ActionMuxApprove:         muxRPC((*WorkspaceManager).muxApprove),
+	daemon.ActionMuxAgent:           muxRPCCtx((*WorkspaceManager).muxAgent),
+	daemon.ActionMuxOpen:            muxRPCCtx((*WorkspaceManager).muxOpen),
+	daemon.ActionMuxHook:            muxRPCCtx((*WorkspaceManager).muxHook),
+	daemon.ActionMuxInbox:           muxRPC((*WorkspaceManager).muxInbox),
+	daemon.ActionMuxGroup:           muxRPCCtx((*WorkspaceManager).muxGroup),
+	daemon.ActionMuxDumpLayout:      muxRPC((*WorkspaceManager).muxDumpLayout),
+	daemon.ActionMuxApplyLayout:     muxRPCCtx((*WorkspaceManager).muxApplyLayout),
+	daemon.ActionMuxSaveSession:     muxRPC((*WorkspaceManager).muxSaveSession),
+	daemon.ActionMuxRestoreSession:  muxRPCCtx((*WorkspaceManager).muxRestoreSession),
+	daemon.ActionMuxBalanceLayout:   muxRPC((*WorkspaceManager).muxBalanceLayout),
+	daemon.ActionMuxBreakPane:       muxRPC((*WorkspaceManager).muxBreakPane),
+	daemon.ActionMuxJoinPane:        muxRPC((*WorkspaceManager).muxJoinPane),
+	daemon.ActionMuxSyncInput:       muxRPC((*WorkspaceManager).muxSyncInput),
+	daemon.ActionMuxPopup:           muxRPC((*WorkspaceManager).muxPopup),
+	daemon.ActionMuxScripts:         muxRPC((*WorkspaceManager).muxScripts),
+	daemon.ActionMuxRunScript:       muxRPCCtx((*WorkspaceManager).muxRunScript),
+	daemon.ActionMuxPrompt:          muxRPCCtx((*WorkspaceManager).muxPrompt),
+	daemon.ActionMuxPorts:           muxRPC((*WorkspaceManager).muxPorts),
+	daemon.ActionMuxPS:              muxRPCCtx((*WorkspaceManager).muxPS),
+}
 
-	case daemon.ActionMuxCapture:
-		var req daemon.MuxCaptureRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxCapture(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSend:
-		var req daemon.MuxSendRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSend(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxWait:
-		var req daemon.MuxWaitRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxWait(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxExec:
-		var req daemon.MuxExecRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxExec(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSplit:
-		var req daemon.MuxSplitRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSplit(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxNewWorkspace:
-		var req daemon.MuxNewWorkspaceRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxNewWorkspace(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxFocus:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxFocus(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxZoom:
-		var req daemon.MuxZoomRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxZoom(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxResize:
-		var req daemon.MuxResizeRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxResize(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxLayout:
-		var req daemon.MuxLayoutRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxLayout(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxKillPane:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxKillPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxKillWorkspace:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxKillWorkspace(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxHide:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxHide(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxShow:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxShow(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxToggle:
-		var req daemon.MuxToggleRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxToggle(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxNewTab:
-		var req daemon.MuxNewTabRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxNewTab(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxListTabs:
-		var req daemon.MuxListTabsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxListTabs(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSwitchTab:
-		var req daemon.MuxSwitchTabRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSwitchTab(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxRenameTab:
-		var req daemon.MuxRenameRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxRenameTab(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxKillTab:
-		var req daemon.MuxKillTabRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxKillTab(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxRenameWorkspace:
-		var req daemon.MuxRenameRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxRenameWorkspace(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxRenamePane:
-		var req daemon.MuxRenameRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxRenamePane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxRespawnPane:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxRespawnPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSwapPane:
-		var req daemon.MuxSwapPaneRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSwapPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPermissions:
-		var req daemon.MuxPermissionsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPermissions(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxApprove:
-		var req daemon.MuxApproveRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxApprove(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxAgent:
-		var req daemon.MuxAgentRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxAgent(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxOpen:
-		var req daemon.MuxOpenRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxOpen(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxHook:
-		var req daemon.MuxHookRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxHook(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxInbox:
-		var req daemon.MuxInboxRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxInbox(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxGroup:
-		var req group.Request
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxGroup(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxDumpLayout:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxDumpLayout(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxApplyLayout:
-		var req daemon.MuxApplyLayoutRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxApplyLayout(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSaveSession:
-		var req daemon.MuxSessionSnapshotRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSaveSession(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxRestoreSession:
-		var req daemon.MuxSessionSnapshotRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxRestoreSession(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxBalanceLayout:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxBalanceLayout(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxBreakPane:
-		var req daemon.MuxBreakPaneRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxBreakPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxJoinPane:
-		var req daemon.MuxJoinPaneRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxJoinPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSyncInput:
-		var req daemon.MuxSyncInputRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSyncInput(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPopup:
-		var req daemon.MuxPopupRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPopup(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxScripts:
-		var req daemon.MuxScriptsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxScripts(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxRunScript:
-		var req daemon.MuxRunScriptRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxRunScript(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPrompt:
-		var req daemon.MuxPromptRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPrompt(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPorts:
-		var req daemon.MuxPortsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPorts(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPS:
-		var req daemon.MuxPSRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPS(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxBatch:
+// HandleControlRPC implements daemon.Server.SetControlHandler for all `dodo mux` actions.
+func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
+	if action == daemon.ActionMuxBatch {
 		var req daemon.MuxBatchRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {
 			return nil, invalidControl(err.Error())
@@ -535,13 +116,15 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 			return nil, err
 		}
 		return marshalControl(res)
-
-	default:
+	}
+	h, ok := muxRPCHandlers[action]
+	if !ok {
 		return nil, &daemon.ControlError{
 			Code:    daemon.CodeControlUnsupported,
 			Message: fmt.Sprintf("unsupported control action %q", action),
 		}
 	}
+	return h(m, ctx, payload)
 }
 
 func decodeOptionalJSON(raw json.RawMessage, dst any) error {

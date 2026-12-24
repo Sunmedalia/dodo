@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"dodo/internal/atomicfile"
 )
 
 const maxMRUFilesPerWorkspace = 64
@@ -103,10 +105,6 @@ func normalizeMRUPath(wsRoot, p string) string {
 	return filepath.ToSlash(filepath.Clean(p))
 }
 
-func (s *mruStore) Record(wsRoot, relPath string) {
-	s.record(wsRoot, relPath, false)
-}
-
 func (s *mruStore) record(wsRoot, relPath string, async bool) {
 	if s == nil {
 		return
@@ -172,34 +170,7 @@ func (s *mruStore) Boost(wsRoot, relPath string) int {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".dodo-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(path, data, perm)
 }
 
 func (a *App) recordMRUFile(wsRoot, relPath string) {

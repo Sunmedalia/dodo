@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"dodo/internal/agent/harness"
+	"dodo/internal/textutil"
 )
 
 type unifiedSessionSearchHit struct {
@@ -178,8 +179,5 @@ func parseSinceFilter(raw string, now time.Time) (time.Time, error) {
 
 func truncateCLICol(s string, maxLen int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) <= maxLen {
-		return s
-	}
-	return strings.ToValidUTF8(s[:maxLen-1], "") + "…"
+	return textutil.TruncateBytesEllipsis(s, maxLen, "…")
 }

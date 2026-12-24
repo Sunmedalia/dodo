@@ -211,7 +211,7 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 		ctty := newTestRemoteClientTty(w, h)
 		ch := make(chan attachRes, 1)
 		go func() {
-			notice, err := daemon.Attach(sockPath, root, "", ctty)
+			notice, err := daemon.AttachWithOptions(sockPath, root, "", ctty, daemon.AttachOptions{})
 			ch <- attachRes{notice: notice, err: err}
 		}()
 		return ctty, ch
@@ -256,7 +256,7 @@ func TestRunDaemonMultiClientSocketAttachDetachAndShutdown(t *testing.T) {
 	})
 
 	// Idle shutdown must refuse while 2 clients are attached.
-	if err := daemon.RequestIdleShutdown(sockPath, time.Second); err == nil || !strings.Contains(err.Error(), "2 client terminals") {
+	if err := daemon.RequestShutdownWithOptions(sockPath, daemon.ShutdownOptions{IdleOnly: true, Timeout: time.Second}); err == nil || !strings.Contains(err.Error(), "2 client terminals") {
 		t.Fatalf("expected plural attached-client refusal on idle shutdown, got %v", err)
 	}
 
@@ -644,13 +644,13 @@ func TestRunDaemonUnexpectedDisconnectKeepsOtherClientsAlive(t *testing.T) {
 	ttyA := newTestRemoteClientTty(130, 36)
 	doneA := make(chan error, 1)
 	go func() {
-		_, err := daemon.Attach(sockPath, root, "", ttyA)
+		_, err := daemon.AttachWithOptions(sockPath, root, "", ttyA, daemon.AttachOptions{})
 		doneA <- err
 	}()
 	ttyB := newTestRemoteClientTty(90, 26)
 	doneB := make(chan error, 1)
 	go func() {
-		_, err := daemon.Attach(sockPath, root, "", ttyB)
+		_, err := daemon.AttachWithOptions(sockPath, root, "", ttyB, daemon.AttachOptions{})
 		doneB <- err
 	}()
 

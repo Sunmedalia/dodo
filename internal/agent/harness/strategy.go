@@ -12,8 +12,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"dodo/internal/acp"
 	"dodo/internal/agent/llm"
+	"dodo/internal/cmdguard"
 	"dodo/internal/syntax"
 )
 
@@ -259,7 +259,7 @@ func (s *Session) relatedFilesWithFiles(ctx context.Context, prompt string, focu
 	for _, f := range files {
 		rel := normalizeRelPath(root, f, false)
 		liveFiles[rel] = struct{}{}
-		if !isCodeFileForRepoMap(rel) || acp.IsSensitiveReadPath(rel) {
+		if !isCodeFileForRepoMap(rel) || cmdguard.IsSensitiveReadPath(rel) {
 			continue
 		}
 		score := 0
@@ -377,7 +377,7 @@ func (s *Session) relatedFilesWithFiles(ctx context.Context, prompt string, focu
 				}
 				c := candidates[idx]
 				path, err := guard.ResolveRead(ctx, root, c.abs)
-				if err != nil || acp.IsSensitiveReadPath(normalizeRelPath(root, path, false)) {
+				if err != nil || cmdguard.IsSensitiveReadPath(normalizeRelPath(root, path, false)) {
 					continue
 				}
 				stat, err := ws.Stat(ctx, path)

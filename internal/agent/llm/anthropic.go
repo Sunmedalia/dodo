@@ -49,13 +49,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 	req = ApplyCachePolicy("anthropic", req)
 	modelInfo := ResolveModelInfo(req.Model, cfg)
 
-	maxOut := req.MaxOutputTokens
-	if maxOut <= 0 {
-		maxOut = modelInfo.MaxOutputTokens
-	}
-	if maxOut <= 0 {
-		maxOut = 8192
-	}
+	maxOut := resolveMaxOutputTokens(req.MaxOutputTokens, modelInfo.MaxOutputTokens)
 
 	payload := map[string]any{
 		"model":      req.Model,
@@ -99,50 +93,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		payload["temperature"] = *req.Temperature
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return Usage{}, "", err
-	}
-
 	endpoint := p.baseURL + "/v1/messages"
 	if strings.HasSuffix(p.baseURL, "/v1") {
 		endpoint = p.baseURL + "/messages"
 	}
-
-	resp, err := p.doWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "text/event-stream")
-		if p.apiKey != "" {
-			httpReq.Header.Set("x-api-key", p.apiKey)
-		}
-		httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
-		if cacheTTL == "1h" {
-			mergeHeaderCSV(httpReq.Header, "anthropic-beta", anthropicExtendedCacheBeta)
-		}
-		return httpReq, nil
-	}, func(status int, raw []byte, hdr http.Header) *APIError {
-		var env struct {
-			Error struct {
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		msg := string(raw)
-		code := ""
-		if json.Unmarshal(raw, &env) == nil && env.Error.Message != "" {
-			code = env.Error.Type
-			msg = env.Error.Message
-		}
-		return classifyProviderError(p.id, status, code, msg, parseRetryAfter(hdr), p.secrets()...)
-	})
-	if err != nil {
-		return Usage{}, "", err
-	}
-	defer resp.Body.Close()
 
 	type activeBlock struct {
 		kind         string
@@ -182,7 +136,29 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 		}
 	}
 
-	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+	err := p.postJSONSSE(ctx, endpoint, payload, func(h http.Header) {
+		if p.apiKey != "" {
+			h.Set("x-api-key", p.apiKey)
+		}
+		h.Set("anthropic-version", anthropicAPIVersion)
+		if cacheTTL == "1h" {
+			mergeHeaderCSV(h, "anthropic-beta", anthropicExtendedCacheBeta)
+		}
+	}, func(status int, raw []byte, hdr http.Header) *APIError {
+		var env struct {
+			Error struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		msg := string(raw)
+		code := ""
+		if json.Unmarshal(raw, &env) == nil && env.Error.Message != "" {
+			code = env.Error.Type
+			msg = env.Error.Message
+		}
+		return classifyProviderError(p.id, status, code, msg, parseRetryAfter(hdr), p.secrets()...)
+	}, func(ev sseEvent, touch func()) error {
 		if ev.Data == "" || ev.Data == "[DONE]" {
 			return nil
 		}
@@ -202,12 +178,12 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 			// Keepalive ping carries no model progress; do not reset semantic idle timeout.
 			return nil
 		case "error":
-			touchStreamProgress(resp.Body)
+			touch()
 			if base.Error != nil {
 				return classifyProviderError(p.id, 0, base.Error.Type, base.Error.Message, 0, p.secrets()...)
 			}
 		case "message_start":
-			touchStreamProgress(resp.Body)
+			touch()
 			var ms struct {
 				Message struct {
 					Usage struct {
@@ -242,7 +218,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				usage.CacheWriteTokens += cw
 			}
 		case "content_block_start":
-			touchStreamProgress(resp.Body)
+			touch()
 			var cbs struct {
 				Index        int `json:"index"`
 				ContentBlock struct {
@@ -289,7 +265,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				}
 			}
 		case "content_block_delta":
-			touchStreamProgress(resp.Body)
+			touch()
 			var cbd struct {
 				Index int `json:"index"`
 				Delta struct {
@@ -338,13 +314,13 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				}
 			}
 		case "content_block_stop":
-			touchStreamProgress(resp.Body)
+			touch()
 			if ab := blocks[base.Index]; ab != nil {
 				finishBlock(ab)
 				delete(blocks, base.Index)
 			}
 		case "message_stop":
-			touchStreamProgress(resp.Body)
+			touch()
 			sawMessageStop = true
 			// Flush blocks the server never closed (in index order) rather
 			// than silently dropping a tool_use.
@@ -358,7 +334,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req StreamRequest, onEve
 				delete(blocks, i)
 			}
 		case "message_delta":
-			touchStreamProgress(resp.Body)
+			touch()
 			var md struct {
 				Delta struct {
 					StopReason string `json:"stop_reason"`
@@ -461,10 +437,6 @@ func mergeHeaderCSV(h http.Header, key, token string) {
 	h.Set(key, cur+","+token)
 }
 
-func encodeAnthropicSystem(sections []SystemSection) []map[string]any {
-	return encodeAnthropicSystemWithTTL(sections, "5m")
-}
-
 func encodeAnthropicSystemWithTTL(sections []SystemSection, cacheTTL string) []map[string]any {
 	var out []map[string]any
 	for _, s := range sections {
@@ -481,10 +453,6 @@ func encodeAnthropicSystemWithTTL(sections []SystemSection, cacheTTL string) []m
 		out = append(out, blk)
 	}
 	return out
-}
-
-func encodeAnthropicTools(tools []ToolSpec) []map[string]any {
-	return encodeAnthropicToolsWithTTL(tools, "5m")
 }
 
 func encodeAnthropicToolsWithTTL(tools []ToolSpec, cacheTTL string) []map[string]any {

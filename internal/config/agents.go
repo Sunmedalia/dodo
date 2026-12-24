@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -33,37 +32,6 @@ func (a AgentConfig) EffectiveName(id string) string {
 		return id
 	}
 	return a.Command
-}
-
-// EffectiveInitTimeoutSec returns the clamped ACP handshake timeout in seconds.
-func (a AgentConfig) EffectiveInitTimeoutSec() int {
-	sec := a.InitTimeoutSec
-	if sec <= 0 {
-		return 20
-	}
-	if sec < 5 {
-		return 5
-	}
-	if sec > 120 {
-		return 120
-	}
-	return sec
-}
-
-// FSEnabled reports whether the client advertises fs/read_text_file and fs/write_text_file.
-func (a AgentConfig) FSEnabled() bool {
-	return a.EnableFS == nil || *a.EnableFS
-}
-
-// TerminalEnabled reports whether the client advertises terminal/* capabilities.
-func (a AgentConfig) TerminalEnabled() bool {
-	return a.EnableTerminal == nil || *a.EnableTerminal
-}
-
-// RequiresTerminalPermission reports whether unprompted terminal/create requests
-// require explicit user confirmation before executing a command.
-func (a AgentConfig) RequiresTerminalPermission() bool {
-	return a.RequireTerminalPermission == nil || *a.RequireTerminalPermission
 }
 
 // EffectivePermissionTimeoutSec returns the clamped permission approval wait timeout
@@ -101,19 +69,6 @@ type AgentReviewConfig struct {
 	DefaultViewMode   string `json:"defaultViewMode,omitempty"` // "unified" (default) | "split"
 }
 
-// EffectiveAutoSaveOnReject reports whether rejecting a hunk on a clean open
-// document immediately writes the reverted content back to disk while keeping
-// the edit on the buffer undo stack.
-func (r AgentReviewConfig) EffectiveAutoSaveOnReject() bool {
-	return r.AutoSaveOnReject == nil || *r.AutoSaveOnReject
-}
-
-// EffectiveAutoAttachContext reports whether active file and selection context
-// chips are automatically attached before sending a prompt.
-func (r AgentReviewConfig) EffectiveAutoAttachContext() bool {
-	return r.AutoAttachContext == nil || *r.AutoAttachContext
-}
-
 // EffectiveViewMode returns "unified" or "split".
 func (r AgentReviewConfig) EffectiveViewMode() string {
 	if r.DefaultViewMode == "split" {
@@ -126,28 +81,6 @@ func (r AgentReviewConfig) EffectiveViewMode() string {
 // removed in favor of Dodo's built-in agent and `dodo hook` terminal bridges.
 func DefaultAgents() map[string]AgentConfig {
 	return map[string]AgentConfig{}
-}
-
-// SortedAgentIDs returns agent keys in a stable, user-friendly order:
-// known presets first, followed by custom keys alphabetically.
-func SortedAgentIDs(agents map[string]AgentConfig) []string {
-	presetOrder := []string{"claude", "gemini", "codex", "opencode", "goose"}
-	seen := make(map[string]bool, len(agents))
-	out := make([]string, 0, len(agents))
-	for _, id := range presetOrder {
-		if _, ok := agents[id]; ok {
-			out = append(out, id)
-			seen[id] = true
-		}
-	}
-	var custom []string
-	for id := range agents {
-		if !seen[id] {
-			custom = append(custom, id)
-		}
-	}
-	sort.Strings(custom)
-	return append(out, custom...)
 }
 
 func (c *Config) normalizeAgents() error {

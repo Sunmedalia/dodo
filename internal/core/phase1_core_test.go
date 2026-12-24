@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +112,7 @@ func TestResumeSessionReplaysFullTranscriptAndRejectsMissingID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = harness.DeleteSession("", root, "full-replay-test", "") }()
+	defer func() { _ = os.Remove(store.Path()) }()
 
 	longUser := "USER_START " + strings.Repeat("u", 500) + " USER_END"
 	longThink := "THINK_START " + strings.Repeat("t", 400) + " THINK_END"
@@ -193,7 +194,7 @@ func TestHotReloadAndModelSwitchRebuildCompactionAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = harness.DeleteSession("", root, "hot-reload-test", "") }()
+	defer func() { _ = os.Remove(store.Path()) }()
 	uMsg := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "hello"}}}
 	_, _ = store.Append(harness.SessionNode{Kind: harness.NodeMessage, Message: &uMsg})
 	if err := ctrl.ResumeSession("hot-reload-test"); err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/cmdguard"
 	"dodo/internal/workspace"
 )
 
@@ -96,7 +97,7 @@ func TestMixedLineEndingsAndWriteModes(t *testing.T) {
 }
 
 func TestReadManyBoundedAndLargePreview(t *testing.T) {
-	_, ec := newFSEnv(t, map[string]string{"sub/a": strings.Repeat("汉字\n", 20000), "huge": strings.Repeat("xx\n", acp.MaxReadFileBytes/3+1)})
+	_, ec := newFSEnv(t, map[string]string{"sub/a": strings.Repeat("汉字\n", 20000), "huge": strings.Repeat("xx\n", cmdguard.MaxReadFileBytes/3+1)})
 	args := []map[string]any{{"file_path": "sub/a"}, {"file_path": "missing"}, {"file_path": "huge", "offset": 123, "limit": 2}}
 	got := run(t, ReadManyTool{}, ec, map[string]any{"files": args})
 	if got.IsError || len(got.Text) > 32768 || !utf8.ValidString(got.Text) || !strings.Contains(got.Text, "123\txx") || !strings.Contains(got.Text, "FILE_NOT_FOUND") {

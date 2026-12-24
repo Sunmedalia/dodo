@@ -9,9 +9,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"dodo/internal/agent/tools"
+	"dodo/internal/textutil"
 )
 
 var (
@@ -735,23 +735,7 @@ func compactOneLine(s string, maxRunes int) string {
 }
 
 func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	if maxRunes == 1 {
-		return "…"
-	}
-	var b strings.Builder
-	count := 0
-	for _, r := range s {
-		if count >= maxRunes-1 {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	b.WriteRune('…')
-	return b.String()
+	return textutil.TruncateRunesEllipsis(s, maxRunes, "…")
 }
 
 func firstMeaningfulLine(text string, maxRunes int) string {

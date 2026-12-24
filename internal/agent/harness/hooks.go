@@ -12,6 +12,7 @@ import (
 
 	"dodo/internal/agent"
 	"dodo/internal/config"
+	"dodo/internal/textutil"
 	"dodo/internal/toolpath"
 )
 
@@ -212,10 +213,5 @@ func normalizeDecision(d, event string) string {
 }
 
 func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
+	return textutil.FirstNonEmpty(vals...)
 }

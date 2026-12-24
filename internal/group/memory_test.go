@@ -45,7 +45,7 @@ func TestMemberMemoryLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(s, a, 0, "")
-	if _, err := s.RemoveMember(g.ID, a.Alias); err != nil {
+	if _, err := s.stopDispatches(g.ID, "", a.Alias, "", "", true, memberStopRemove); err != nil {
 		t.Fatal(err)
 	}
 	var rows int

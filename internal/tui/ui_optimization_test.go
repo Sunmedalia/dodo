@@ -153,7 +153,7 @@ func TestStreamingMarkdownIncrementalMatchesFullRender(t *testing.T) {
 				}
 			}
 		}
-		if state.frozenByteOffset == 0 {
+		if state.FrozenByteOffset() == 0 {
 			t.Fatalf("streaming=%v: expected closed markdown blocks to be frozen (frozenByteOffset > 0), got 0", streaming)
 		}
 	}
@@ -1074,7 +1074,10 @@ func TestSingleLineInputWideCharUnderCursorNotSplitByOverflowMarker(t *testing.T
 	app, scr, _, _ := newTestApp(t, 40, 12)
 	// "abcd中ef": width = 4 + 2 + 2 = 8; viewport width = 6 so "abcd中" fills cols [0..5]
 	// with cursor on '中' at col 4 == width-2, and "ef" overflows to the right.
-	ti := TextInput{runes: []rune("abcd中ef"), cursor: 4, scrollX: 0}
+	var ti TextInput
+	ti.SetValue("abcd中ef")
+	ti.SetCursor(4)
+	ti.SetScrollX(0)
 	scr.Clear()
 	ti.Render(app, 2, 2, 6, app.styles.Base, app.styles.Muted, "", false)
 	scr.Show()
@@ -1089,7 +1092,10 @@ func TestSingleLineInputWideCharUnderCursorNotSplitByOverflowMarker(t *testing.T
 	}
 
 	// When viewport width = 5, cursor on 2-cell '中' at col 4 must pan scrollX so '中' renders intact.
-	tiNarrow := TextInput{runes: []rune("abcd中ef"), cursor: 4, scrollX: 0}
+	var tiNarrow TextInput
+	tiNarrow.SetValue("abcd中ef")
+	tiNarrow.SetCursor(4)
+	tiNarrow.SetScrollX(0)
 	scr.Clear()
 	cx := tiNarrow.Render(app, 2, 4, 5, app.styles.Base, app.styles.Muted, "", false)
 	scr.Show()

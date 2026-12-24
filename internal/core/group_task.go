@@ -7,10 +7,10 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
+	"dodo/internal/textutil"
 )
 
 // StartGroupTask records the creation receipt first and links the task back to
@@ -363,22 +363,5 @@ func truncateDiffStat(raw string, maxLines, maxBytes int) string {
 }
 
 func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	if maxBytes <= 3 {
-		end := maxBytes
-		for end > 0 && !utf8.RuneStart(s[end]) {
-			end--
-		}
-		return s[:end]
-	}
-	limit := maxBytes - 3
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return s[:limit] + "..."
+	return textutil.TruncateBytesEllipsis(s, maxBytes, "...")
 }

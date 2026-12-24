@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/cmdguard"
 	"dodo/internal/config"
 	"dodo/internal/review"
 	"dodo/internal/toolpath"
@@ -88,8 +89,8 @@ func (h *LocalHostEnv) TargetOS() string           { return runtime.GOOS }
 func (h *LocalHostEnv) ReadOnly() bool             { return h.ReadOnlyMode }
 func (h *LocalHostEnv) Backend() workspace.Backend { return h.backend }
 
-func (h *LocalHostEnv) PathGuard() acp.PathGuard {
-	return acp.PathGuard{
+func (h *LocalHostEnv) PathGuard() cmdguard.PathGuard {
+	return cmdguard.PathGuard{
 		Root:     h.Root,
 		IsRemote: false,
 		EvalSymlinks: func(_ context.Context, p string) (string, error) {
@@ -102,7 +103,7 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 	if h.ReadOnlyMode {
 		return WriteOutcome{}, errors.New("workspace is read-only")
 	}
-	if err := acp.ValidateTextPayload(content, acp.MaxWriteFileBytes); err != nil {
+	if err := cmdguard.ValidateTextPayload(content, cmdguard.MaxWriteFileBytes); err != nil {
 		return WriteOutcome{}, err
 	}
 	var (
@@ -161,8 +162,8 @@ func (h *LocalHostEnv) WriteWorkspaceText(ctx context.Context, absPath, content,
 		}
 		normalized = restored
 	}
-	if len(encoded) > acp.MaxWriteFileBytes {
-		return WriteOutcome{}, acp.ErrFileTooLarge
+	if len(encoded) > cmdguard.MaxWriteFileBytes {
+		return WriteOutcome{}, cmdguard.ErrFileTooLarge
 	}
 	saved, err := h.backend.FileStore().SaveData(resolved, encoded, diskState.Hash, oldExists, false)
 	if err != nil {
@@ -366,19 +367,6 @@ func SanitizedCommandEnv(extra ...string) []string {
 		out = append(out, kv)
 	}
 	return out
-}
-
-// EncodeTextLike re-applies the original file's BOM and CRLF line endings to
-// LF-normalized agent output so edits don't rewrite every line of a Windows file.
-func EncodeTextLike(normalized string, bom, crlf bool) []byte {
-	text := normalized
-	if crlf {
-		text = strings.ReplaceAll(text, "\n", "\r\n")
-	}
-	if bom {
-		return append([]byte{0xef, 0xbb, 0xbf}, text...)
-	}
-	return []byte(text)
 }
 
 // ProviderSecretEnvNames returns the apiKeyEnv variable names of all configured

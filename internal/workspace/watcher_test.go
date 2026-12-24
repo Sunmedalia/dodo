@@ -56,15 +56,11 @@ func TestLocalWatcherCoalescingPriorityLimitAndAtomicSave(t *testing.T) {
 	}
 }
 
-func TestResolveGitWatchDirsStandardAndWorktree(t *testing.T) {
+func TestProjectNameLinkedWorktree(t *testing.T) {
 	repo := t.TempDir()
 	heads := filepath.Join(repo, ".git", "refs", "heads")
 	if err := os.MkdirAll(heads, 0755); err != nil {
 		t.Fatal(err)
-	}
-	dirs := ResolveGitWatchDirs(repo)
-	if len(dirs) < 3 {
-		t.Fatalf("expected >=3 standard git dirs, got %+v", dirs)
 	}
 
 	// Linked worktree with .git file pointing to gitdir + commondir.
@@ -91,21 +87,5 @@ func TestResolveGitWatchDirsStandardAndWorktree(t *testing.T) {
 	}
 	if got := ProjectName(wt); got != filepath.Base(repo) {
 		t.Fatalf("absolute commondir with trailing slash = %q, want %q", got, filepath.Base(repo))
-	}
-	if err := os.WriteFile(filepath.Join(wtGit, "commondir"), []byte("../..\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	wtDirs := ResolveGitWatchDirs(wt)
-	foundWT, foundHeads := false, false
-	for _, d := range wtDirs {
-		if d == filepath.Clean(wtGit) {
-			foundWT = true
-		}
-		if d == filepath.Clean(heads) {
-			foundHeads = true
-		}
-	}
-	if !foundWT || !foundHeads {
-		t.Fatalf("worktree git dirs missing expected entries: %+v", wtDirs)
 	}
 }

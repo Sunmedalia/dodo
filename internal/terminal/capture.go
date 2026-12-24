@@ -189,11 +189,6 @@ func stripANSIForTrim(s string, hasANSI bool) string {
 	return ansi.Strip(s)
 }
 
-func renderCaptureRow(width int, includeANSI, raw bool, cellAt func(x int) *uv.Cell) string {
-	out, _ := renderCaptureRowWithWrap(width, includeANSI, raw, cellAt)
-	return out
-}
-
 func renderCaptureRowWithWrap(width int, includeANSI, raw bool, cellAt func(x int) *uv.Cell) (string, bool) {
 	if width <= 0 {
 		return "", false

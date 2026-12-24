@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"unicode"
 
-	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -39,7 +37,7 @@ func (c Config) EffectiveDesktopNotifications() string {
 	}
 }
 
-func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
+func ResolveActivityIcons(mode string, caps toolpath.IconCapabilities) string {
 	if caps.ExplicitOverride && (caps.ActivityIcons == "nerd" || caps.ActivityIcons == "unicode" || caps.ActivityIcons == "ascii") {
 		return caps.ActivityIcons
 	}
@@ -199,7 +197,7 @@ func (c Config) HasUntrustedSkippedKey(key string) bool {
 }
 
 func Default() Config {
-	sh := terminal.DefaultShell()
+	sh := toolpath.DefaultShell()
 	return Config{
 		ActivityIcons:        "auto",
 		MouseCapture:         true,
@@ -254,38 +252,6 @@ func (c Config) ProjectMCPSource() string {
 		return "workspace:.dodo/config.jsonc"
 	}
 	return "workspace:.dodo/" + base
-}
-
-// ProjectDiscoveredMCPServers returns workspace-scoped DiscoveredMCPServer
-// entries declared in a trusted project .dodo/config.json(c) file, tagged with
-// a non-global Source and canonical BindingScope so they stay subject to
-// workspace secret-env scrubbing and target-bound credential isolation.
-func (c Config) ProjectDiscoveredMCPServers(bindingScope string) []DiscoveredMCPServer {
-	if len(c.ProjectMCPServers) == 0 {
-		return nil
-	}
-	source := c.ProjectMCPSource()
-	scope := strings.TrimSpace(bindingScope)
-	ids := make([]string, 0, len(c.ProjectMCPServers))
-	for id := range c.ProjectMCPServers {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	out := make([]DiscoveredMCPServer, 0, len(ids))
-	for _, id := range ids {
-		srv := CloneMCPServerConfig(c.ProjectMCPServers[id])
-		entry := DiscoveredMCPServer{
-			ID:           id,
-			Source:       source,
-			BindingScope: scope,
-			Config:       srv,
-		}
-		if err := ValidateMCPServerConfig(id, srv); err != nil {
-			entry.Error = err.Error()
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 func Load(path string) (Config, error) {
@@ -461,7 +427,7 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		}
 	}
 
-	caps := terminal.DetectCurrentIconCapabilities()
+	caps := toolpath.DetectCurrentIconCapabilities()
 	effIcons := ResolveActivityIcons(c.ActivityIcons, caps)
 	out += fmt.Sprintf("\nTerminal:                %s (icons: %s)\n", caps.Terminal, effIcons)
 	return out

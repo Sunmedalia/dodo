@@ -376,18 +376,24 @@ func TestTrustedProjectMCPStaysWorkspaceScopedAndIsolatedFromGlobalSecrets(t *te
 	if _, leaked := cfg.NativeAgent.MCPServers["shared"].Env["NODE_OPTIONS"]; leaked {
 		t.Fatalf("project mcpServers polluted global MCP server config: %+v", cfg.NativeAgent.MCPServers["shared"])
 	}
-	projEntries := cfg.ProjectDiscoveredMCPServers(wsRoot)
-	if len(projEntries) != 1 {
-		t.Fatalf("expected 1 project discovered MCP server, got %+v", projEntries)
+	projSrv, ok := cfg.ProjectMCPServers["shared"]
+	if !ok {
+		t.Fatalf("expected project mcpServers[shared] preserved, got %+v", cfg.ProjectMCPServers)
 	}
-	if projEntries[0].EffectiveSource() != "workspace:.dodo/config.jsonc" {
-		t.Fatalf("expected non-global source workspace:.dodo/config.jsonc, got %q", projEntries[0].EffectiveSource())
+	projEntry := DiscoveredMCPServer{
+		ID:           "shared",
+		Source:       cfg.ProjectMCPSource(),
+		BindingScope: wsRoot,
+		Config:       projSrv,
 	}
-	if projEntries[0].EffectiveBindingScope() == "" {
+	if projEntry.EffectiveSource() != "workspace:.dodo/config.jsonc" {
+		t.Fatalf("expected non-global source workspace:.dodo/config.jsonc, got %q", projEntry.EffectiveSource())
+	}
+	if projEntry.EffectiveBindingScope() == "" {
 		t.Fatalf("expected non-empty BindingScope on project MCP server")
 	}
 	// Project entry must NOT resolve global bound secret!
-	gotSec, _ := ResolveBoundMCPSecrets(projEntries[0], cfg.AgentMCPSecrets)
+	gotSec, _ := ResolveBoundMCPSecrets(projEntry, cfg.AgentMCPSecrets)
 	if len(gotSec) != 0 {
 		t.Fatalf("project MCP hijacked global bound secrets: %+v", gotSec)
 	}

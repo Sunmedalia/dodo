@@ -1,7 +1,6 @@
 package review
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"strings"
 	"testing"
@@ -123,57 +122,6 @@ func TestLargeFileLinearSpaceDiffPerformance(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("10k-line Myers diff too slow: %v", elapsed)
-	}
-}
-
-func TestSelfWriteTrackerAndBaselineCache(t *testing.T) {
-	tr := NewSelfWriteTracker(50 * time.Millisecond)
-	data := []byte("hello world\n")
-	tr.Record("/ws/a.go", data)
-	if !tr.IsSelfWrite("/ws/a.go", sha256.Sum256(data)) {
-		t.Fatal("expected matching self write")
-	}
-	if tr.IsSelfWrite("/ws/a.go", sha256.Sum256([]byte("other"))) {
-		t.Fatal("unexpected match for different content")
-	}
-	time.Sleep(70 * time.Millisecond)
-	if tr.IsSelfWrite("/ws/a.go", sha256.Sum256(data)) {
-		t.Fatal("expected self write entry to expire")
-	}
-
-	cache := NewBaselineCache(1024)
-	if !cache.Capture("/ws/a.go", "v1", true) {
-		t.Fatal("expected capture v1")
-	}
-	// Second capture preserves earliest baseline.
-	cache.Capture("/ws/a.go", "v2", true)
-	got, exists, ok := cache.Get("/ws/a.go")
-	if !ok || !exists || got != "v1" {
-		t.Fatalf("expected earliest baseline v1, got (%q, %v, %v)", got, exists, ok)
-	}
-
-	// Verify RecordPathWindow suppresses any hash within window.
-	tr.RecordPathWindow("/ws/discard.go", 200*time.Millisecond)
-	if !tr.IsSelfWrite("/ws/discard.go", sha256.Sum256([]byte("anything"))) {
-		t.Fatal("expected RecordPathWindow to match any content hash within window")
-	}
-
-	// Verify BaselineCache LRU eviction keeps recently-read entry.
-	lru := NewBaselineCache(40) // max per entry = 10 bytes
-	lru.Capture("/ws/1", "1234567890", true)
-	lru.Capture("/ws/2", "1234567890", true)
-	lru.Capture("/ws/3", "1234567890", true)
-	lru.Capture("/ws/4", "1234567890", true)
-	// Touch /ws/1 so /ws/2 becomes least-recently-used.
-	if _, _, ok := lru.Get("/ws/1"); !ok {
-		t.Fatal("expected /ws/1 cached")
-	}
-	lru.Capture("/ws/5", "1234567890", true)
-	if _, _, ok := lru.Get("/ws/1"); !ok {
-		t.Fatal("expected recently accessed /ws/1 preserved by LRU")
-	}
-	if _, _, ok := lru.Get("/ws/2"); ok {
-		t.Fatal("expected least-recently-used /ws/2 evicted")
 	}
 }
 

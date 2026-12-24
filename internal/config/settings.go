@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"dodo/internal/atomicfile"
 	"dodo/internal/filelock"
 )
 
@@ -312,7 +312,7 @@ func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = renameAtomic(tmpName, target); err != nil {
+	if err = atomicfile.Rename(tmpName, target); err != nil {
 		return err
 	}
 	renamed = true
@@ -370,10 +370,6 @@ func SaveTrustedFolders(path string, folders []string) error {
 	return saveSettings(path, map[string]any{"trustedFolders": folders})
 }
 
-func SaveDefaultAgent(path, agentID string) error {
-	return saveSettings(path, map[string]any{"defaultAgent": strings.TrimSpace(agentID)})
-}
-
 func SaveShell(path, shell string) error {
 	return saveSettings(path, map[string]any{"shell": strings.TrimSpace(shell)})
 }
@@ -391,36 +387,6 @@ func SaveShellArgs(path string, args []string) error {
 	return saveSettings(path, map[string]any{"shellArgs": cleaned})
 }
 
-func SaveExtraPaths(path string, extraPaths []string) error {
-	cleaned := make([]string, 0, len(extraPaths))
-	seen := make(map[string]bool, len(extraPaths))
-	for _, raw := range extraPaths {
-		p := strings.TrimSpace(raw)
-		if p == "" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		cleaned = append(cleaned, p)
-	}
-	return saveSettings(path, map[string]any{"extraPaths": cleaned})
-}
-
-func SaveTools(path string, tools map[string]string) error {
-	cleaned := make(map[string]string, len(tools))
-	for rawID, rawCmd := range tools {
-		id := strings.TrimSpace(rawID)
-		cmd := strings.TrimSpace(rawCmd)
-		if id == "" || cmd == "" {
-			continue
-		}
-		cleaned[id] = cmd
-	}
-	if err := validateToolsMap("tools", cleaned); err != nil {
-		return err
-	}
-	return saveSettings(path, map[string]any{"tools": cleaned})
-}
-
 func SaveSecretBackend(path, backend string) error {
 	norm := strings.ToLower(strings.TrimSpace(backend))
 	switch norm {
@@ -432,115 +398,6 @@ func SaveSecretBackend(path, backend string) error {
 		return DeleteSettingPath(path, []string{"secretBackend"})
 	}
 	return saveSettings(path, map[string]any{"secretBackend": norm})
-}
-func ValidateAgents(agents map[string]AgentConfig) error {
-	for id, ag := range agents {
-		if strings.TrimSpace(id) == "" {
-			return fmt.Errorf("agents: empty agent key")
-		}
-		if IsReservedAgentKey(id) {
-			return fmt.Errorf("agents.%s: %q is reserved for the built-in agent", id, NativeAgentID)
-		}
-		if ag.InitTimeoutSec < 0 || ag.InitTimeoutSec > 120 {
-			return fmt.Errorf("agents.%s: initTimeoutSec must be between 0 and 120", id)
-		}
-		if ag.PermissionTimeoutSec < 0 || ag.PermissionTimeoutSec > 3600 {
-			return fmt.Errorf("agents.%s: permissionTimeoutSec must be between 0 and 3600", id)
-		}
-		switch strings.ToLower(strings.TrimSpace(ag.SensitiveFilePolicy)) {
-		case "", "confirm", "block", "allow":
-		default:
-			return fmt.Errorf("agents.%s: sensitiveFilePolicy must be confirm, block, or allow", id)
-		}
-		for k, v := range ag.Env {
-			if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "=\r\n\x00") || strings.ContainsRune(v, 0) {
-				return fmt.Errorf("agents.%s: invalid env variable %q", id, k)
-			}
-		}
-		if err := validateAgentHooks(fmt.Sprintf("agents.%s.hooks", id), ag.Hooks); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func SaveAgents(path string, agents map[string]AgentConfig) error {
-	if agents == nil {
-		agents = map[string]AgentConfig{}
-	}
-	if err := ValidateAgents(agents); err != nil {
-		return err
-	}
-	return saveSettings(path, map[string]any{"agents": agents})
-}
-
-func SaveAgentReview(path string, review AgentReviewConfig) error {
-	if mode := review.DefaultViewMode; mode != "" && mode != "unified" && mode != "split" {
-		return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
-	}
-	return saveSettings(path, map[string]any{"agentReview": review})
-}
-
-// UpdateAgentsConfig reads only the global on-disk "agents" map (never merged
-// project overrides), seeds missing built-in agents for mutation, validates the
-// result, and persists only customized or previously stored entries so built-in
-// defaults and project-layer overrides never leak into global config.
-func UpdateAgentsConfig(configPath string, mutate func(agents map[string]AgentConfig) error) error {
-	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
-		diskAgents := map[string]AgentConfig{}
-		hadDiskKey := map[string]bool{}
-		for existing, raw := range settings {
-			if strings.EqualFold(existing, "agents") {
-				var rawMap map[string]json.RawMessage
-				if err := json.Unmarshal(raw, &rawMap); err != nil {
-					return fmt.Errorf("parse agents config: %w", err)
-				}
-				defaults := DefaultAgents()
-				for id, itemRaw := range rawMap {
-					ag := defaults[id]
-					if err := json.Unmarshal(itemRaw, &ag); err != nil {
-						return fmt.Errorf("parse agents.%s: %w", id, err)
-					}
-					diskAgents[id] = ag
-					hadDiskKey[id] = true
-				}
-				if existing != "agents" {
-					delete(settings, existing)
-				}
-			}
-		}
-		defaults := DefaultAgents()
-		working := cloneAgentsMap(defaults)
-		if working == nil {
-			working = map[string]AgentConfig{}
-		}
-		for id, ag := range diskAgents {
-			working[id] = ag
-		}
-		if err := mutate(working); err != nil {
-			return err
-		}
-		if err := ValidateAgents(working); err != nil {
-			return err
-		}
-		toPersist := map[string]AgentConfig{}
-		for id, ag := range working {
-			def, isDefault := defaults[id]
-			if !isDefault || hadDiskKey[id] || !reflect.DeepEqual(ag, def) {
-				toPersist[id] = ag
-			}
-		}
-		if len(toPersist) == 0 {
-			delete(settings, "agents")
-			return nil
-		}
-		enc, err := json.Marshal(toPersist)
-		if err != nil {
-			return err
-		}
-		settings["agents"] = enc
-		return nil
-	})
 }
 
 // UpdateToolsConfig reads only the global on-disk "tools" map, applies mutate,
@@ -657,63 +514,6 @@ func UpdateAgentReviewConfig(configPath string, mutate func(r *AgentReviewConfig
 			return err
 		}
 		settings["agentReview"] = enc
-		return nil
-	})
-}
-
-func SaveKeybindings(path string, bindings map[string]string) error {
-	if bindings == nil {
-		bindings = map[string]string{}
-	}
-	cleaned := make(map[string]string, len(bindings))
-	for k, v := range bindings {
-		k = strings.TrimSpace(k)
-		if k == "" {
-			continue
-		}
-		cleaned[k] = strings.TrimSpace(v)
-	}
-	return saveSettings(path, map[string]any{"keybindings": cleaned})
-}
-
-// UpdateKeybindingsConfig reads only the global on-disk "keybindings" map,
-// applies mutate, cleans, and persists without leaking project overrides.
-func UpdateKeybindingsConfig(configPath string, mutate func(bindings map[string]string) error) error {
-	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
-		cur := map[string]string{}
-		for existing, raw := range settings {
-			if strings.EqualFold(existing, "keybindings") {
-				if err := json.Unmarshal(raw, &cur); err != nil {
-					return fmt.Errorf("parse keybindings config: %w", err)
-				}
-				if existing != "keybindings" {
-					delete(settings, existing)
-				}
-			}
-		}
-		if cur == nil {
-			cur = map[string]string{}
-		}
-		if err := mutate(cur); err != nil {
-			return err
-		}
-		cleaned := make(map[string]string, len(cur))
-		for k, v := range cur {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			cleaned[k] = strings.TrimSpace(v)
-		}
-		if len(cleaned) == 0 {
-			delete(settings, "keybindings")
-			return nil
-		}
-		enc, err := json.Marshal(cleaned)
-		if err != nil {
-			return err
-		}
-		settings["keybindings"] = enc
 		return nil
 	})
 }

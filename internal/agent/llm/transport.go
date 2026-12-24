@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -579,15 +580,6 @@ func NewProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyU
 	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
 }
 
-// NewProviderWithSecrets instantiates a concrete streaming Provider while
-// expanding ${env:VAR} and ${secret:KEY} placeholders in cfg.Headers exactly once.
-func NewProviderWithSecrets(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, secrets map[string]string) (Provider, error) {
-	if len(cfg.Headers) > 0 {
-		cfg = config.ExpandProviderConfigHeaders(cfg, secrets)
-	}
-	return newProviderDirect(providerID, cfg, apiKey, proxyURL)
-}
-
 func newProviderDirect(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (Provider, error) {
 	kind := strings.ToLower(strings.TrimSpace(cfg.Kind))
 	switch kind {
@@ -604,25 +596,79 @@ func newProviderDirect(providerID string, cfg config.LLMProviderConfig, apiKey, 
 	}
 }
 
-// TestConnection runs a minimal 1-turn smoke completion against p to verify
-// endpoint reachability, TLS, authentication, and model availability.
-func TestConnection(ctx context.Context, p Provider, model string) (reply string, elapsed time.Duration, usage Usage, err error) {
-	start := time.Now()
-	var sb strings.Builder
-	req := StreamRequest{
-		Model: model,
-		SystemSections: []SystemSection{
-			{Text: "Reply with OK only."},
-		},
-		Messages: []Message{
-			{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "Reply with OK."}}},
-		},
-		MaxOutputTokens: 32,
+// resolveMaxOutputTokens selects the effective output token ceiling from the
+// request override, model metadata, or a safe default.
+func resolveMaxOutputTokens(reqMax, modelMax int) int {
+	if reqMax > 0 {
+		return reqMax
 	}
-	u, _, err := p.Stream(ctx, req, func(ev StreamEvent) {
-		if ev.Kind == EventTextDelta && sb.Len() < 256 {
-			sb.WriteString(ev.Text)
+	if modelMax > 0 {
+		return modelMax
+	}
+	return 8192
+}
+
+// postJSONSSE marshals payload, issues a retriable POST expecting
+// text/event-stream, closes the response body, and drives scanSSE.
+// The touch callback marks semantic stream progress for idle-timeout tracking.
+func (b *baseHTTPClient) postJSONSSE(
+	ctx context.Context,
+	endpoint string,
+	payload any,
+	setHeaders func(http.Header),
+	parseErr func(int, []byte, http.Header) *APIError,
+	onSSE func(sseEvent, func()) error,
+) error {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	resp, err := b.doWithRetry(ctx, func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
 		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "text/event-stream")
+		if setHeaders != nil {
+			setHeaders(httpReq.Header)
+		}
+		return httpReq, nil
+	}, parseErr)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	touch := func() { touchStreamProgress(resp.Body) }
+	return scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+		return onSSE(ev, touch)
 	})
-	return strings.TrimSpace(sb.String()), time.Since(start), u, err
+}
+
+// flushThinkingBuffer emits EventThinkingBlockDone for accumulated thinking text
+// and resets buf.
+func flushThinkingBuffer(buf *strings.Builder, onEvent func(StreamEvent)) {
+	if buf.Len() == 0 {
+		return
+	}
+	txt := buf.String()
+	buf.Reset()
+	if onEvent != nil {
+		blk := ContentPart{Type: "thinking", Text: txt}
+		onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
+	}
+}
+
+// ShouldFallback reports whether err represents a provider outage, rate limit,
+// auth failure, or transport drop suitable for failing over to a backup model.
+// Context overflow and cancellation should NOT trigger provider failover.
+func ShouldFallback(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrContextOverflow) {
+		return false
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Retryable() || errors.Is(apiErr.Kind, ErrAuth) || apiErr.StatusCode >= 500 || apiErr.StatusCode == 429 || apiErr.StatusCode == 529
+	}
+	return true
 }

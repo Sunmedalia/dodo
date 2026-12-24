@@ -8,7 +8,6 @@ import (
 
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const (
@@ -80,7 +79,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 		case <-ctx.Done():
 			return daemon.MuxPromptResponse{}, ctx.Err()
 		}
-		termSess.Key(uv.Key{Code: uv.KeyEnter})
+		termSess.SendEnter()
 	default:
 		return daemon.MuxPromptResponse{}, invalidControl("cannot prompt pane of kind " + string(kind))
 	}

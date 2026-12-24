@@ -40,6 +40,10 @@ jobs:
             echo "$files"
             exit 1
           fi
+      - name: Check architecture guardrails
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python3 scripts/check_arch.py
       - name: Test Windows installer
         if: runner.os == 'Windows'
         shell: powershell

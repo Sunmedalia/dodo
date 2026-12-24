@@ -142,8 +142,7 @@ func TestGroupPauseAndResume(t *testing.T) {
 	if err == nil && len(r.Dispatches) > 0 {
 		t.Errorf("group paused=%t yet group.send scheduled %d dispatch", r.Group.LoopGuard.Paused, len(r.Dispatches))
 	}
-	_, _ = e.CancelDispatches(g.ID, "")
-	c, err := e.ContinueLoop(g.ID, 1)
+	c, err := e.ContinueRound(g.ID, "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

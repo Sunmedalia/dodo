@@ -60,82 +60,6 @@ func defaultGlobalKeybindings() map[string]string {
 	}
 }
 
-// normalizeKeybindingKey canonicalizes a user-configured keybinding string such
-// as "Shift+Alt+N" or "Ctrl+Esc" into normalizeKey's canonical format
-// ("ctrl+alt+shift+<key>"). Unrecognized modifiers (e.g. "cmd+k", "super+t",
-// "ctr+k") are rejected by returning "" so they cannot silently strip to a bare
-// printable key and hijack typing globally.
-func normalizeKeybindingKey(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return ""
-	}
-	if s == "+" {
-		return "+"
-	}
-	parts := strings.Split(s, "+")
-	var hasCtrl, hasAlt, hasShift bool
-	var key string
-	for i := 0; i < len(parts); i++ {
-		p := strings.TrimSpace(parts[i])
-		if i < len(parts)-1 {
-			// Handle literal "+" key like "alt++" where trailing split parts are ["", ""].
-			if p == "" && i == len(parts)-2 && strings.TrimSpace(parts[len(parts)-1]) == "" {
-				key = "+"
-				break
-			}
-			switch p {
-			case "ctrl", "control":
-				hasCtrl = true
-			case "alt", "opt", "option", "meta":
-				hasAlt = true
-			case "shift":
-				hasShift = true
-			default:
-				return ""
-			}
-			continue
-		}
-		if p == "" {
-			return ""
-		}
-		switch p {
-		case "ctrl", "control", "alt", "opt", "option", "meta", "shift":
-			return ""
-		}
-		key = p
-	}
-	switch key {
-	case "esc":
-		key = "escape"
-	case "return":
-		key = "enter"
-	case "pgup":
-		key = "pageup"
-	case "pgdn", "pgdown":
-		key = "pagedown"
-	case "del":
-		key = "delete"
-	case " ":
-		key = "space"
-	}
-	if key == "" {
-		return ""
-	}
-	var b strings.Builder
-	if hasCtrl {
-		b.WriteString("ctrl+")
-	}
-	if hasAlt {
-		b.WriteString("alt+")
-	}
-	if hasShift {
-		b.WriteString("shift+")
-	}
-	b.WriteString(key)
-	return b.String()
-}
-
 // formatKeybindingBadge formats a normalized key name ("alt+shift+n") for display ("Alt+Shift+N").
 func formatKeybindingBadge(key string) string {
 	if key == "" {
@@ -219,10 +143,4 @@ func (a *App) shortcutBadge(cmdID, fallback string) string {
 		return keys[i] < keys[j]
 	})
 	return formatKeybindingBadge(keys[0])
-}
-
-// executeGlobalCommand executes a named Tier 2 global workbench command.
-// It returns true if cmdID is a recognized command.
-func (a *App) executeGlobalCommand(cmdID string) bool {
-	return a.executeKeyAction(cmdID)
 }

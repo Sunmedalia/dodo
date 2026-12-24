@@ -288,22 +288,6 @@ func TestRetryOn429AndClassifyContextOverflowWithRedaction(t *testing.T) {
 	}
 }
 
-func TestConnectionSmoke(t *testing.T) {
-	raw, err := NewProvider("ollama", config.LLMProviderConfig{Kind: "openai-chat", BaseURL: "http://127.0.0.1:11434/v1"}, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := raw.(*OpenAIChatProvider)
-	installMockHandler(p.baseHTTPClient, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-	})
-	reply, _, _, err := TestConnection(context.Background(), p, "qwen2.5-coder")
-	if err != nil || reply != "OK" {
-		t.Fatalf("TestConnection = (%q, %v)", reply, err)
-	}
-}
-
 func TestApplyCachePolicyPreservesDynamicSectionAndMarksTwoMessageTurns(t *testing.T) {
 	req := StreamRequest{
 		SystemSections: []SystemSection{

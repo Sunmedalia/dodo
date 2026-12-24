@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"dodo/internal/group"
+	"dodo/internal/textutil"
 )
 
 // Codex and AGY may run in a sandbox. Only collect the explicitly
@@ -384,12 +385,7 @@ type GroupDispatchLive struct {
 }
 
 func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
+	return textutil.FirstNonEmptyTrimmed(values...)
 }
 
 func formatLiveToolSummary(act NativeTurnActivity) string {

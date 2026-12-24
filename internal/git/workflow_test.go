@@ -94,7 +94,7 @@ func TestBatchOperationsLiteralPathsAndRenameHistory(t *testing.T) {
 	if e := Commit(ctx, dir, "rename"); e != nil {
 		t.Fatal(e)
 	}
-	revisions, e := Log(ctx, dir, "renamed 中文.txt")
+	revisions, e := LogLimit(ctx, dir, "renamed 中文.txt", 40)
 	if e != nil || len(revisions) != 2 || revisions[0].Subject != "rename" {
 		t.Fatal("rename history", revisions, e)
 	}

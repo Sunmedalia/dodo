@@ -6,11 +6,11 @@ import (
 	"html"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/group"
+	"dodo/internal/textutil"
 )
 
 const (
@@ -34,14 +34,7 @@ func truncateRoundSummaryUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || s == "" {
 		return ""
 	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return strings.TrimSpace(s[:cut])
+	return strings.TrimSpace(textutil.TruncateBytes(s, maxBytes))
 }
 
 func compactSummarySnippet(raw string, maxBytes int) string {

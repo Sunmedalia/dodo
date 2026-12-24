@@ -76,7 +76,7 @@ func TestPaneAliasesMatchUnnamedPaneMail(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("want pane mail via aliases, got %+v", got)
 	}
-	if _, err := st.Ack("pn_abc", 0, []uint64{got[0].ID}); err != nil {
+	if _, err := st.SetRead(ReadChange{Reader: "pn_abc", IDs: []uint64{got[0].ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := st.List(Filter{DirectTo: "claude", UnreadFor: "claude", PaneAliases: []string{"pn_abc"}}); len(got) != 0 {
@@ -95,12 +95,16 @@ func TestInjectCountTrackedAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < DefaultMaxInjections; i++ {
-		if _, err := st.MarkInjected("codex", []uint64{m.ID}); err != nil {
+		if _, err := st.SetRead(ReadChange{Reader: "codex", IDs: []uint64{m.ID}, Injected: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, _ := st.Get(m.ID)
-	if got.InjectionsFor("codex") != DefaultMaxInjections || got.TotalInjections() != DefaultMaxInjections {
+	totalInj := 0
+	for _, c := range got.InjectCount {
+		totalInj += c
+	}
+	if got.InjectionsFor("codex") != DefaultMaxInjections || totalInj != DefaultMaxInjections {
 		t.Fatalf("want %d injections, got %+v", DefaultMaxInjections, got.InjectCount)
 	}
 	if _, err := st.Unack("codex", []uint64{m.ID}); err != nil {

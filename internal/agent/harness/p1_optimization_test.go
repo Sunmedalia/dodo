@@ -452,17 +452,6 @@ func TestSessionCorruptLineWarningAndUTF8Truncation(t *testing.T) {
 	if sum := extractSkillSummary(cjk); !utf8.ValidString(sum) {
 		t.Fatalf("extractSkillSummary produced invalid UTF-8: %q", sum)
 	}
-	if err := RenameSession(sessDir, ws, "corrupt-test", cjk); err != nil {
-		t.Fatal(err)
-	}
-	reloaded, err := OpenSessionStore(sessDir, ws, "corrupt-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := reloaded.Nodes()[len(reloaded.Nodes())-1]
-	if !utf8.ValidString(last.Label) {
-		t.Fatalf("RenameSession stored invalid UTF-8 label: %q", last.Label)
-	}
 	bigCJK := strings.Repeat("错误信息输出测试内容\n", 1000)
 	if diag := failureDiagnostic(bigCJK); !utf8.ValidString(diag) {
 		t.Fatalf("failureDiagnostic produced invalid UTF-8")

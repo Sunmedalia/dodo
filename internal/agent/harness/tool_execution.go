@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/agent/tools"
+	"dodo/internal/cmdguard"
 	"dodo/internal/config"
 )
 
@@ -414,10 +414,10 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 				return false
 			}
 			if !bypass {
-				if _, sensitive := acp.DetectSensitiveFileCommand(in.Command); sensitive {
+				if _, sensitive := cmdguard.DetectSensitiveFileCommand(in.Command); sensitive {
 					return false
 				}
-				if outside, _ := acp.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
+				if outside, _ := cmdguard.DetectCrossWorkspaceCommand(in.Command, workspaceRoot); outside {
 					return false
 				}
 			}
@@ -434,15 +434,15 @@ func isParallelSafeToolCall(reg *tools.Registry, call llm.ContentPart, argErr, w
 			if strings.TrimSpace(in.CWD) != "" {
 				return false
 			}
-			risk, _ := acp.ClassifyExecRiskInDir(in.Program, in.Args, workspaceRoot, "")
+			risk, _ := cmdguard.ClassifyExecRiskInDir(in.Program, in.Args, workspaceRoot, "")
 			if risk != tools.RiskLow {
 				return false
 			}
 			if !bypass {
-				if _, sensitive := acp.DetectSensitiveFileExec(in.Program, in.Args); sensitive {
+				if _, sensitive := cmdguard.DetectSensitiveFileExec(in.Program, in.Args); sensitive {
 					return false
 				}
-				if outside, _ := acp.DetectCrossWorkspaceExecInDir(in.Program, in.Args, workspaceRoot, ""); outside {
+				if outside, _ := cmdguard.DetectCrossWorkspaceExecInDir(in.Program, in.Args, workspaceRoot, ""); outside {
 					return false
 				}
 			}
@@ -497,10 +497,6 @@ func invalidArgsOutput(toolName, reason string) tools.ToolOutput {
 		Text: fmt.Sprintf("Tool %q was NOT executed: %s. Resend the call with arguments as a single valid JSON object matching the tool's input schema.",
 			toolName, reason),
 	}
-}
-
-func (s *Session) recordBeforeWrite(absPath string, prev agent.DiskText) error {
-	return s.cps().RecordBeforeWrite(absPath, prev)
 }
 
 func (s *Session) cancelWebCallsLocked() {

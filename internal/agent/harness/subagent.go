@@ -25,10 +25,6 @@ func (s *Session) runSubagent(ctx context.Context, parentMode string, req tools.
 	return s.runSubagentTurn(ctx, "", parentMode, *s.runtimeConfig(), req, nil)
 }
 
-func (s *Session) runSubagentWithConfig(ctx context.Context, parentMode string, cfgSnap config.NativeAgentConfig, req tools.SubagentRequest) (string, error) {
-	return s.runSubagentTurn(ctx, "", parentMode, cfgSnap, req, nil)
-}
-
 type SubagentResult struct {
 	Status       string          `json:"status"`
 	StopReason   string          `json:"stopReason"`

@@ -1,4 +1,4 @@
-.PHONY: build build-windows test check run bench clean
+.PHONY: build build-windows test check lint-arch run bench clean
 
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
@@ -18,7 +18,11 @@ run:
 test:
 	go test ./...
 
+lint-arch:
+	python3 scripts/check_arch.py
+
 check:
+	python3 scripts/check_arch.py
 	go test -race ./...
 	go vet ./...
 

@@ -77,7 +77,7 @@ func TestSessionCoalescedOutputBackpressureAndAsyncClose(t *testing.T) {
 	}
 
 	start := time.Now()
-	reaped := s.CloseAsync()
+	reaped := closeAsyncForTest(s)
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("CloseAsync blocked for %v", elapsed)
 	}
@@ -167,7 +167,7 @@ func TestSessionCloseKillsSIGHUPIgnoringBackgroundChildAfterShellExits(t *testin
 	}
 
 	start := time.Now()
-	reaped := s.CloseAsync()
+	reaped := closeAsyncForTest(s)
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("CloseAsync blocked for %v", elapsed)
 	}
@@ -269,7 +269,7 @@ func TestSessionCloseAfterShellAlreadyExitedKillsLingeringBackgroundChild(t *tes
 	}
 
 	start := time.Now()
-	reaped := s.CloseAsync()
+	reaped := closeAsyncForTest(s)
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("CloseAsync blocked for %v", elapsed)
 	}

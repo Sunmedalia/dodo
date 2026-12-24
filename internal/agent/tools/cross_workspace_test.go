@@ -328,7 +328,7 @@ func TestGrepSingleFileDoesNotScanSiblingFiles(t *testing.T) {
 func TestGrepSingleFileStreamsLargeFilesOver4MiB(t *testing.T) {
 	ws := t.TempDir()
 	largePath := filepath.Join(ws, "huge.log")
-	// Build a ~4.6 MiB file (exceeds acp.MaxReadFileBytes = 4 MiB) with matches near the end.
+	// Build a ~4.6 MiB file (exceeds cmdguard.MaxReadFileBytes = 4 MiB) with matches near the end.
 	paddingLine := strings.Repeat("a", 1023) + "\n"
 	f, err := os.Create(largePath)
 	if err != nil {

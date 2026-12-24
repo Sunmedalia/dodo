@@ -6,7 +6,6 @@ import (
 
 	"dodo/internal/core"
 
-	"codeberg.org/tslocum/cview"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -122,11 +121,11 @@ func (a *App) drawModalList(m *Modal) {
 			expand = 0
 		}
 		if it.Section {
-			t.add("", a.styles.Raised, cview.AlignLeft, expand)
+			t.add("", a.styles.Raised, alignLeft, expand)
 			if v.details {
-				t.add("", a.styles.Raised, cview.AlignLeft, 1)
+				t.add("", a.styles.Raised, alignLeft, 1)
 			}
-			t.add("", a.styles.Raised, cview.AlignRight, 0)
+			t.add("", a.styles.Raised, alignRight, 0)
 			continue
 		}
 		selected := m.firstItem+i == m.Selected
@@ -147,7 +146,7 @@ func (a *App) drawModalList(m *Modal) {
 		if it.warning || (m.Confirm && m.firstItem+i == 0) {
 			name = st.Foreground(a.palette.Warning).Bold(true)
 		}
-		t.add(row.label, name, cview.AlignLeft, expand)
+		t.add(row.label, name, alignLeft, expand)
 		a.highlightLabel(t, m, i)
 		if v.details {
 			muted := st.Foreground(a.palette.Muted)
@@ -157,7 +156,7 @@ func (a *App) drawModalList(m *Modal) {
 			if selected {
 				muted = st
 			}
-			t.add(row.detail, muted, cview.AlignLeft, 1)
+			t.add(row.detail, muted, alignLeft, 1)
 		}
 		badge := st.Foreground(a.palette.Accent)
 		switch {
@@ -173,7 +172,7 @@ func (a *App) drawModalList(m *Modal) {
 		if a.palette.NoColor {
 			badge = st.Bold(true)
 		}
-		t.add(row.badge, badge, cview.AlignRight, 0)
+		t.add(row.badge, badge, alignRight, 0)
 	}
 	t.draw(a.screen, r)
 	rule := "─"
@@ -238,7 +237,7 @@ func (a *App) drawTreeRows(v *viewTree, r core.Rect, rows []core.TreeRow, select
 			} else {
 				name = a.fit(name, width)
 			}
-			t.add(prefix+name, tcell.StyleDefault, cview.AlignLeft, 1)
+			t.add(prefix+name, tcell.StyleDefault, alignLeft, 1)
 		}
 	}
 	for i, ent := range rows {
@@ -249,7 +248,7 @@ func (a *App) drawTreeRows(v *viewTree, r core.Rect, rows []core.TreeRow, select
 		if i == selected {
 			st = a.styles.Selection.Bold(true)
 		}
-		t.cells[i].style = st
+		t.Cells[i].Style = st
 	}
 	t.draw(a.screen, r)
 }

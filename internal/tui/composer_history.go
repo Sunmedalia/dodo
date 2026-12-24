@@ -437,10 +437,6 @@ func parseDraggedPaths(raw string) []string {
 	return paths
 }
 
-func splitShellPathTokens(s string) []string {
-	return splitShellPathTokensForOS(s, runtime.GOOS)
-}
-
 func splitShellPathTokensForOS(s string, goos string) []string {
 	var out []string
 	var cur strings.Builder

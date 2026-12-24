@@ -267,10 +267,6 @@ func (d *groupDispatcher) deferAckGroupSubmit(memberID string, s *terminal.Sessi
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) deferAckCodexSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
-	d.deferAckGroupSubmit(memberID, s, submitted, delay)
-}
-
 // submitGroupCommand checks full readiness before paste, then revalidates
 // binding/safety before Enter so terminal echo or slash-menu redraw during
 // the submit delay never blocks Enter or leaves promptPending stuck.

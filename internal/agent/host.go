@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/cmdguard"
 	"dodo/internal/workspace"
 )
 
@@ -91,7 +92,7 @@ type DiskBytes struct {
 func ReadDiskBytes(host HostEnv, absPath string, maxBytes int64) (DiskBytes, error) {
 	_, data, exists, st, err := workspace.OpenDataBounded(host.Backend().FileStore(), absPath, maxBytes)
 	if errors.Is(err, workspace.ErrFileTooLarge) {
-		return DiskBytes{}, acp.ErrFileTooLarge
+		return DiskBytes{}, cmdguard.ErrFileTooLarge
 	}
 	if err != nil || !exists {
 		return DiskBytes{}, err
@@ -99,14 +100,8 @@ func ReadDiskBytes(host HostEnv, absPath string, maxBytes int64) (DiskBytes, err
 	return DiskBytes{Data: data, Hash: st.Hash, Exists: true}, nil
 }
 
-// ReadDiskText reads absPath (already PathGuard-resolved) from host.Backend().
-// A missing file returns Exists=false with a nil error; binary or oversized
-// files return acp.ErrInvalidTextContent / acp.ErrFileTooLarge.
-func ReadDiskText(host HostEnv, absPath string) (DiskText, error) {
-	return ReadDiskTextAs(host, absPath, "")
-}
 func ReadDiskTextAs(host HostEnv, absPath, hint string) (DiskText, error) {
-	return ReadDiskTextBounded(host, absPath, hint, acp.MaxReadFileBytes)
+	return ReadDiskTextBounded(host, absPath, hint, cmdguard.MaxReadFileBytes)
 }
 
 // ReadDiskTextBounded allows rewind to validate files up to the write limit.
@@ -117,7 +112,7 @@ func ReadDiskTextBounded(host HostEnv, absPath, hint string, limit int64) (DiskT
 	}
 	text, format, err := workspace.DecodeFile(raw.Data, hint)
 	if err != nil {
-		return DiskText{}, fmt.Errorf("%v: %w", err, acp.ErrInvalidTextContent)
+		return DiskText{}, fmt.Errorf("%v: %w", err, cmdguard.ErrInvalidTextContent)
 	}
 	return DiskText{Text: text, Raw: raw.Data, Format: format, Hash: raw.Hash, Exists: true}, nil
 }
@@ -132,7 +127,7 @@ type HostEnv interface {
 	TargetOS() string
 	ReadOnly() bool
 	Backend() workspace.Backend
-	PathGuard() acp.PathGuard
+	PathGuard() cmdguard.PathGuard
 
 	// WriteWorkspaceText writes LF text to absPath (re-applying the existing
 	// file's BOM/CRLF). cond is an optional compare-and-swap guard.

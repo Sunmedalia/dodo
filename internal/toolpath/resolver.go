@@ -879,18 +879,13 @@ func hasCmdMetachar(s string) bool {
 	return false
 }
 
-// ValidateBatchExec rejects Windows .cmd/.bat invocations whose command path or
+// ValidateBatchExecForOS rejects Windows .cmd/.bat invocations whose command path or
 // arguments contain cmd.exe metacharacters (&|<>^%" or control characters),
 // mitigating BatBadBut argument splitting and command injection when invoking
 // npm/Mason/Scoop batch shims. Go only quotes argv[0] when it contains a space,
 // tab, or quote, and cmd.exe expands %VAR% even inside quotes, so both command
 // and args are checked while still allowing spaces and parentheses such as
 // "C:\Program Files (x86)\..." and "proj (1)".
-func ValidateBatchExec(command string, args []string) error {
-	return ValidateBatchExecForOS(runtime.GOOS, command, args)
-}
-
-// ValidateBatchExecForOS is the OS-parameterized implementation of ValidateBatchExec.
 func ValidateBatchExecForOS(goos, command string, args []string) error {
 	if goos != "windows" || !IsWindowsBatch(command) {
 		return nil
@@ -906,19 +901,11 @@ func ValidateBatchExecForOS(goos, command string, args []string) error {
 	return nil
 }
 
-func findInDir(dir, name string) (string, bool) {
-	return findInDirForOS(runtime.GOOS, dir, name, true)
-}
-
 func findInDirForOS(goos, dir, name string, allowBatch bool) (string, bool) {
 	if dir == "" || name == "" || !filepath.IsAbs(dir) {
 		return "", false
 	}
 	return checkExecutablePathForOS(goos, filepath.Join(dir, name), allowBatch, os.Stat)
-}
-
-func checkExecutablePath(path string) (string, bool) {
-	return checkExecutablePathForOS(runtime.GOOS, path, true, os.Stat)
 }
 
 func checkExecutablePathForOS(goos, path string, allowBatch bool, statFn func(string) (os.FileInfo, error)) (string, bool) {

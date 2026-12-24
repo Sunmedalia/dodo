@@ -66,12 +66,6 @@ type lineOp struct {
 	newIdx int // valid when opEqual or opInsert
 }
 
-type rawSpan struct {
-	oldLo, oldHi int
-	newLo, newHi int
-	ops          []lineOp
-}
-
 func lineCount(text string) int {
 	n := strings.Count(text, "\n")
 	if text != "" && !strings.HasSuffix(text, "\n") {
