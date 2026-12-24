@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode"
 
-	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -38,7 +37,7 @@ func (c Config) EffectiveDesktopNotifications() string {
 	}
 }
 
-func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
+func ResolveActivityIcons(mode string, caps toolpath.IconCapabilities) string {
 	if caps.ExplicitOverride && (caps.ActivityIcons == "nerd" || caps.ActivityIcons == "unicode" || caps.ActivityIcons == "ascii") {
 		return caps.ActivityIcons
 	}
@@ -198,7 +197,7 @@ func (c Config) HasUntrustedSkippedKey(key string) bool {
 }
 
 func Default() Config {
-	sh := terminal.DefaultShell()
+	sh := toolpath.DefaultShell()
 	return Config{
 		ActivityIcons:        "auto",
 		MouseCapture:         true,
@@ -428,7 +427,7 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		}
 	}
 
-	caps := terminal.DetectCurrentIconCapabilities()
+	caps := toolpath.DetectCurrentIconCapabilities()
 	effIcons := ResolveActivityIcons(c.ActivityIcons, caps)
 	out += fmt.Sprintf("\nTerminal:                %s (icons: %s)\n", caps.Terminal, effIcons)
 	return out

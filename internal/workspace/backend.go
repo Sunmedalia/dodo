@@ -113,14 +113,8 @@ type Watcher interface {
 	Close() error
 }
 
-// Backend defines the workspace capabilities required by the dodo workbench and agent harness.
-type Backend interface {
-	Target() Target
-	TrustKey(dir string) string
-	HomeDir(ctx context.Context) (string, error)
-	Close() error
-
-	// Filesystem
+// FSBackend covers filesystem read, stat, tree, preview, and removal operations.
+type FSBackend interface {
 	FileStore() FileStore
 	Stat(ctx context.Context, path string) (FileInfo, error)
 	Lstat(ctx context.Context, path string) (FileInfo, error)
@@ -130,11 +124,16 @@ type Backend interface {
 	ListFiles(ctx context.Context, root string) ([]string, error)
 	ReadPreview(ctx context.Context, path string, maxBytes int64) (PreviewData, error)
 	Remove(ctx context.Context, path string, expected *FileInfo) error
+}
 
-	// Search
+// SearchBackend covers workspace text/file search.
+type SearchBackend interface {
 	Search(ctx context.Context, root, query string, opts search.Options, onBatch func([]search.Hit)) ([]search.Hit, bool, error)
+}
 
-	// Git
+// GitBackend covers git status, branches, staging, commits, history, stashes,
+// pull requests, issues, and diffs.
+type GitBackend interface {
 	GitReadStatus(ctx context.Context, dir string) (gitservice.Status, error)
 	GitBranches(ctx context.Context, root string) ([]gitservice.Branch, error)
 	GitSwitchBranch(ctx context.Context, root, name string) error
@@ -184,16 +183,32 @@ type Backend interface {
 	GitOpenIssue(ctx context.Context, root string, number int) error
 	GitReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error)
 	GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error)
+}
 
-	// Integrated Terminal
+// TerminalBackend covers integrated PTY session creation.
+type TerminalBackend interface {
 	StartTerminalWithOptions(ctx context.Context, opts terminal.StartOptions) (*terminal.Session, error)
+}
 
-	// Environment & Toolchain
+// EnvBackend covers toolchain probing, diagnostics, and filesystem watching.
+type EnvBackend interface {
 	Doctor(ctx context.Context, cfg config.Config) (string, error)
 	DoctorWithOptions(ctx context.Context, cfg config.Config, opts config.DoctorOptions) (string, error)
 	ToolResolver() *toolpath.Resolver
 	LookPath(ctx context.Context, command string) (string, error)
-
-	// Filesystem watching
 	NewWatcher() (Watcher, error)
+}
+
+// Backend defines the workspace capabilities required by the dodo workbench and agent harness.
+type Backend interface {
+	Target() Target
+	TrustKey(dir string) string
+	HomeDir(ctx context.Context) (string, error)
+	Close() error
+
+	FSBackend
+	SearchBackend
+	GitBackend
+	TerminalBackend
+	EnvBackend
 }

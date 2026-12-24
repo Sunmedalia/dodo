@@ -487,7 +487,8 @@ func TestThemeDefaultColors(t *testing.T) {
 	if !ok {
 		t.Fatal("expected github-light theme preset")
 	}
-	fg, bg := themeDefaultColors(lightPreset.Theme)
+	tc := terminal.ThemeColorsFromHex(lightPreset.Theme.Name, lightPreset.Theme.Foreground, lightPreset.Theme.Background, lightPreset.Theme.ANSI)
+	fg, bg := tc.FG, tc.BG
 	if fg == nil || bg == nil {
 		t.Fatalf("expected RGB colors for github-light, got fg=%v bg=%v", fg, bg)
 	}
@@ -500,8 +501,8 @@ func TestThemeDefaultColors(t *testing.T) {
 	if !ok {
 		t.Fatal("expected terminal-default theme preset")
 	}
-	if fg2, bg2 := themeDefaultColors(defPreset.Theme); fg2 != nil || bg2 != nil {
-		t.Fatalf("expected nil colors for terminal-default, got fg=%v bg=%v", fg2, bg2)
+	if tc2 := terminal.ThemeColorsFromHex(defPreset.Theme.Name, defPreset.Theme.Foreground, defPreset.Theme.Background, defPreset.Theme.ANSI); tc2.FG != nil || tc2.BG != nil {
+		t.Fatalf("expected nil colors for terminal-default, got fg=%v bg=%v", tc2.FG, tc2.BG)
 	}
 }
 

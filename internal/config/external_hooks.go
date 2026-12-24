@@ -17,7 +17,6 @@ import (
 
 	"dodo/internal/atomicfile"
 	"dodo/internal/filelock"
-	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -104,6 +103,7 @@ type UninstallHookResult struct {
 
 type externalHarnessSpec struct {
 	id           string
+	displayName  string
 	binaries     []string
 	userDir      string // relative to home dir, e.g. ".claude"
 	supportsHook bool
@@ -113,90 +113,106 @@ type externalHarnessSpec struct {
 var externalHarnessSpecs = []externalHarnessSpec{
 	{
 		id:           "claude",
+		displayName:  "Claude",
 		binaries:     []string{"claude", "claude-code"},
 		userDir:      ".claude",
 		supportsHook: true,
 	},
 	{
 		id:           "gemini",
+		displayName:  "Gemini",
 		binaries:     []string{"gemini", "gemini-cli"},
 		userDir:      ".gemini",
 		supportsHook: true,
 	},
 	{
 		id:           "codex",
+		displayName:  "codex",
 		binaries:     []string{"codex", "openai-codex"},
 		userDir:      ".codex",
 		supportsHook: true,
 	},
 	{
 		id:           "cursor",
+		displayName:  "Cursor Agent",
 		binaries:     []string{"cursor-agent", "cursor"},
 		userDir:      ".cursor",
 		supportsHook: true,
 	},
 	{
 		id:           "opencode",
+		displayName:  "OpenCode",
 		binaries:     []string{"opencode"},
 		userDir:      filepath.Join(".config", "opencode"),
 		supportsHook: true,
 	},
 	{
 		id:           "pi",
+		displayName:  "pi",
 		binaries:     []string{"pi"},
 		userDir:      filepath.Join(".pi", "agent"),
 		supportsHook: true,
 	},
 	{
 		id:           "agy",
+		displayName:  "agy",
 		binaries:     []string{"agy", "antigravity"},
 		userDir:      filepath.Join(".gemini", "config"),
 		supportsHook: true,
 	},
 	{
-		id:       "goose",
-		binaries: []string{"goose"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent goose",
+		id:          "goose",
+		displayName: "Goose",
+		binaries:    []string{"goose"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent goose",
 	},
 	{
-		id:       "aider",
-		binaries: []string{"aider", "aider-chat"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent aider",
+		id:          "aider",
+		displayName: "Aider",
+		binaries:    []string{"aider", "aider-chat"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent aider",
 	},
 	{
-		id:       "qwen",
-		binaries: []string{"qwen", "qwen-code"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent qwen",
+		id:          "qwen",
+		displayName: "Qwen Code",
+		binaries:    []string{"qwen", "qwen-code"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent qwen",
 	},
 	{
-		id:       "kimi",
-		binaries: []string{"kimi", "kimi-cli"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent kimi",
+		id:          "kimi",
+		displayName: "Kimi",
+		binaries:    []string{"kimi", "kimi-cli"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent kimi",
 	},
 	{
-		id:       "cline",
-		binaries: []string{"cline"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent cline",
+		id:          "cline",
+		displayName: "Cline",
+		binaries:    []string{"cline"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent cline",
 	},
 	{
-		id:       "amp",
-		binaries: []string{"amp"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent amp",
+		id:          "amp",
+		displayName: "Amp",
+		binaries:    []string{"amp"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent amp",
 	},
 	{
-		id:       "kiro",
-		binaries: []string{"kiro-cli", "kiro"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent kiro",
+		id:          "kiro",
+		displayName: "Kiro",
+		binaries:    []string{"kiro-cli", "kiro"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent kiro",
 	},
 	{
-		id:       "copilot",
-		binaries: []string{"copilot"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent copilot",
+		id:          "copilot",
+		displayName: "copilot",
+		binaries:    []string{"copilot"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent copilot",
 	},
 	{
-		id:       "droid",
-		binaries: []string{"droid"},
-		note:     "Run in Terminal pane; report status via dodo hook emit --agent droid",
+		id:          "droid",
+		displayName: "Factory Droid",
+		binaries:    []string{"droid"},
+		note:        "Run in Terminal pane; report status via dodo hook emit --agent droid",
 	},
 }
 
@@ -424,7 +440,7 @@ func DetectExternalHarnesses(opts HarnessDetectOptions) []ExternalHarnessStatus 
 	for _, spec := range externalHarnessSpecs {
 		st := ExternalHarnessStatus{
 			ID:           spec.id,
-			Name:         terminal.AgentDisplayName(spec.id),
+			Name:         spec.displayName,
 			SupportsHook: spec.supportsHook,
 			Scope:        scope,
 			Note:         spec.note,

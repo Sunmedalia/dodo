@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"dodo/internal/terminal"
+	"dodo/internal/toolpath"
 )
 
 // CLIOverrides carries explicit command-line flag overrides (highest precedence).
@@ -1215,7 +1215,7 @@ func finalizeLoadedConfig(c *Config) error {
 		return fmt.Errorf("desktopNotifications must be auto, always, or off")
 	}
 	if c.Shell == "" {
-		c.Shell = terminal.DefaultShell()
+		c.Shell = toolpath.DefaultShell()
 	}
 	if c.TerminalScrollback == 0 {
 		c.TerminalScrollback = 10000

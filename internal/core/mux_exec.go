@@ -15,7 +15,6 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // --- Send ---
@@ -101,13 +100,13 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 				case <-ctx.Done():
 					return daemon.MuxSendResponse{}, ctx.Err()
 				}
-				termSess.Key(uv.Key{Code: uv.KeyEnter})
+				termSess.SendEnter()
 				sent++
 			}
 		} else {
 			actions := terminal.ParseSendArgs(req.Args, req.Literal)
 			if req.Enter {
-				actions = append(actions, terminal.KeyAction{IsKey: true, Key: uv.Key{Code: uv.KeyEnter}})
+				actions = append(actions, terminal.EnterKeyAction())
 			}
 			for i, act := range actions {
 				if i > 0 && delay > 0 {
@@ -118,7 +117,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 					}
 				}
 				if act.IsKey {
-					if act.Key.Code == uv.KeyEnter {
+					if act.IsEnter() {
 						submits = true
 					}
 					termSess.Key(act.Key)

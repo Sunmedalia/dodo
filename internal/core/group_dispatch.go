@@ -19,7 +19,6 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const (
@@ -547,7 +546,7 @@ func (d *groupDispatcher) cancelOwnedDispatches(dispatches []group.Dispatch, was
 		d.cancelDispatch(disp.ID)
 	}
 	for _, sess := range interrupt {
-		sess.Key(uv.Key{Code: uv.KeyEscape})
+		sess.SendEscape()
 	}
 }
 
@@ -922,7 +921,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		return
 	}
 	if jobCtx.Err() != nil {
-		termSess.Key(uv.Key{Code: uv.KeyEscape})
+		termSess.SendEscape()
 		return
 	}
 

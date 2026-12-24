@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image/color"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,7 +22,6 @@ import (
 	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // DefaultTerminalDrainBytes bounds each coalesced PTY drain slice so bursty
@@ -54,7 +52,7 @@ type TerminalTab struct {
 }
 
 type startupInput struct {
-	key   uv.Key
+	key   terminal.Key
 	paste string
 }
 
@@ -72,7 +70,7 @@ func (t *TerminalTab) StartingAtLocked() time.Time { return t.startingAt }
 // SendInputLocked preserves ordering across startup. Discard the entire pending
 // batch on overflow so Enter cannot submit a partially buffered command.
 // Caller holds VTMu. A non-empty paste takes precedence over key.
-func (t *TerminalTab) SendInputLocked(key uv.Key, paste string) bool {
+func (t *TerminalTab) SendInputLocked(key terminal.Key, paste string) bool {
 	if t.Exited {
 		return false
 	}
@@ -681,15 +679,9 @@ type WorkspaceManager struct {
 	customTermColors TerminalThemeColors
 }
 
-// TerminalThemeColors carries the resolved default foreground/background, ANSI
-// 0-15 palette, and dark/light polarity synchronized into embedded PTYs.
-type TerminalThemeColors struct {
-	FG           color.Color
-	BG           color.Color
-	Palette      *[16]color.Color
-	IsLight      bool
-	IsLightKnown bool
-}
+// TerminalThemeColors aliases terminal.ThemeColors so higher layers do not
+// require core to import image/color directly.
+type TerminalThemeColors = terminal.ThemeColors
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	root := opts.Root
@@ -1407,51 +1399,8 @@ func (m *WorkspaceManager) Config() config.Config {
 	return m.cfg
 }
 
-func parseHexStdColor(raw string) color.Color {
-	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
-	if len(s) == 3 {
-		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
-	}
-	if len(s) != 6 {
-		return nil
-	}
-	v, err := strconv.ParseUint(s, 16, 32)
-	if err != nil {
-		return nil
-	}
-	return color.RGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 0xff}
-}
-
-func themeDefaultColors(t config.Theme) (fg, bg color.Color) {
-	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
-		return nil, nil
-	}
-	return parseHexStdColor(t.Foreground), parseHexStdColor(t.Background)
-}
-
 func themeTerminalColors(t config.Theme) TerminalThemeColors {
-	if strings.EqualFold(strings.TrimSpace(t.Name), "terminal-default") {
-		return TerminalThemeColors{}
-	}
-	fg, bg := themeDefaultColors(t)
-	var pal [16]color.Color
-	hasPal := false
-	for i := range 16 {
-		if c := parseHexStdColor(t.ANSI[i]); c != nil {
-			pal[i] = c
-			hasPal = true
-		}
-	}
-	var palPtr *[16]color.Color
-	if hasPal {
-		palPtr = &pal
-	}
-	isLight := false
-	if bg != nil {
-		r, g, b, _ := bg.RGBA()
-		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
-	}
-	return TerminalThemeColors{FG: fg, BG: bg, Palette: palPtr, IsLight: isLight, IsLightKnown: bg != nil}
+	return terminal.ThemeColorsFromHex(t.Name, t.Foreground, t.Background, t.ANSI)
 }
 
 func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
@@ -1477,7 +1426,7 @@ func (m *WorkspaceManager) SetTerminalThemeColors(tc TerminalThemeColors) {
 			for _, tab := range p.Terms {
 				tab.VTMu.Lock()
 				if tab.Session != nil {
-					tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
+					tab.Session.ApplyThemeColors(tc)
 				}
 				tab.VTMu.Unlock()
 			}
@@ -1557,7 +1506,7 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 				tab.VTMu.Lock()
 				if tab.Session != nil {
 					if syncTerminals {
-						tab.Session.SetThemeColors(tc.FG, tc.BG, tc.Palette, tc.IsLight)
+						tab.Session.ApplyThemeColors(tc)
 					}
 					if scrollbackChanged {
 						tab.Session.SetScrollbackSize(cfg.TerminalScrollback)
