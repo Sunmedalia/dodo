@@ -27,7 +27,7 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 	a.openModal(m)
 	post := a.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
-		cands, err := a.mgr.ListGroupCandidates(groupID)
+		cands, err := a.groupPort().ListGroupCandidates(groupID)
 		post(func() {
 			if a.modal != m {
 				return
@@ -171,7 +171,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 			post := a.groupModalPost()
 			a.Toast("Adding @" + alias + "…")
 			a.spawnBG(func(ctx context.Context) {
-				mem, err := a.mgr.AddGroupMember(ctx, req)
+				mem, err := a.groupPort().AddGroupMember(ctx, req)
 				post(func() {
 					if err != nil {
 						a.Toast("Add failed: " + err.Error())
@@ -227,7 +227,7 @@ func (a *App) confirmArchiveGroup(groupID, groupName string) {
 		"Active dispatches will be cancelled. History and members are preserved and can be restored anytime.",
 		"Archive",
 		func() {
-			g, err := a.mgr.ArchiveGroup(groupID)
+			g, err := a.groupPort().ArchiveGroup(groupID)
 			if err != nil {
 				a.Toast("Archive failed: " + err.Error())
 				return
@@ -239,7 +239,7 @@ func (a *App) confirmArchiveGroup(groupID, groupName string) {
 }
 
 func (a *App) unarchiveGroup(groupID string) {
-	g, err := a.mgr.UnarchiveGroup(groupID)
+	g, err := a.groupPort().UnarchiveGroup(groupID)
 	if err != nil {
 		a.Toast("Unarchive failed: " + err.Error())
 		return
@@ -295,7 +295,7 @@ func (a *App) confirmDeleteGroup(groupID, groupName string) {
 		"Stop dispatches, close group-created agents and permanently delete history. Attached panes stay open.",
 		"Delete group",
 		func() {
-			g, err := a.mgr.DeleteGroup(groupID)
+			g, err := a.groupPort().DeleteGroup(groupID)
 			if err != nil {
 				a.Toast("Delete failed: " + err.Error())
 				return
@@ -371,7 +371,7 @@ func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName strin
 }
 
 func (a *App) openGroupPresetsModal(paneID int) {
-	presets := a.mgr.ListGroupPresets()
+	presets := a.groupPort().ListGroupPresets()
 	items := make([]ModalItem, 0, len(presets))
 	for _, pr := range presets {
 		p := pr
@@ -421,7 +421,7 @@ func (a *App) openGroupPresetsModal(paneID int) {
 }
 
 func (a *App) openGroupSwitcherModal(paneID int) {
-	groups, err := a.mgr.ListGroupsWithOptions(a.showArchivedGroups)
+	groups, err := a.groupPort().ListGroupsWithOptions(a.showArchivedGroups)
 	if err != nil {
 		a.Toast("Failed to list groups: " + err.Error())
 		return
@@ -499,7 +499,7 @@ func (a *App) openGroupCreateModal(paneID int) {
 }
 
 func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
-	presets := a.mgr.ListGroupPresets()
+	presets := a.groupPort().ListGroupPresets()
 	presetOpts := make([]string, 0, len(presets)+1)
 	presetOpts = append(presetOpts, "None (custom)")
 	presetByID := make(map[string]group.PresetInfo, len(presets))
@@ -573,7 +573,7 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 				post := a.groupModalPost()
 				a.Toast("Creating group from preset " + presetID + "…")
 				a.spawnBG(func(ctx context.Context) {
-					res, err := a.mgr.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, &patch)
+					res, err := a.groupPort().CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, &patch)
 					post(func() {
 						if err != nil {
 							a.Toast("Create failed: " + err.Error())

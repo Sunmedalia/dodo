@@ -245,12 +245,11 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		return
 	}
 	a.groupList = sidebarGroupList{}
+	gp := a.groupPort()
 	var g group.Group
 	if strings.TrimSpace(groupID) != "" {
-		if gp := a.groupPort(); gp != nil {
-			if found, gerr := gp.GetGroup(groupID); gerr == nil {
-				g = found
-			}
+		if found, gerr := gp.GetGroup(groupID); gerr == nil {
+			g = found
 		}
 	}
 
@@ -265,18 +264,16 @@ func (a *App) openGroupPaneWithID(groupID string) {
 			v.returnTabID = prevTabID
 		}
 		if g.ID == "" {
-			if id := a.mgr.GroupPaneID(p.ID); id != "" {
-				if gp := a.groupPort(); gp != nil {
-					g, _ = gp.GetGroup(id)
-				}
+			if id := gp.GroupPaneID(p.ID); id != "" {
+				g, _ = gp.GetGroup(id)
 			}
 			if g.ID == "" {
-				g, _ = a.mgr.EnsureDefaultGroup()
+				g, _ = gp.EnsureDefaultGroup()
 			}
 		}
 		if g.ID != "" {
 			v.bind(g.ID)
-			a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+			gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 		}
 	}
 	a.SyncFocusWithActivePane()
@@ -287,7 +284,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if err != nil {
 		return group.Group{}, nil, nil, nil, err
 	}
-	gid := a.mgr.GroupPaneID(p.ID)
+	gid := gp.GroupPaneID(p.ID)
 	if gid == "" {
 		gid = strings.TrimSpace(v.groupID)
 	}
@@ -296,16 +293,16 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		g, err = gp.GetGroup(gid)
 	}
 	if gid == "" || err != nil {
-		g, err = a.mgr.EnsureDefaultGroup()
+		g, err = gp.EnsureDefaultGroup()
 		if err != nil {
 			return group.Group{}, nil, nil, nil, err
 		}
 	}
 	v.bind(g.ID)
-	if a.mgr.GroupPaneID(p.ID) != g.ID {
-		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+	if gp.GroupPaneID(p.ID) != g.ID {
+		gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 	}
-	members, err := a.mgr.GroupMembers(g.ID)
+	members, err := gp.GroupMembers(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}

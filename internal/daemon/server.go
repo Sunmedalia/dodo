@@ -467,9 +467,10 @@ func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 	st := s.state
 	buildID := s.buildID
 	binaryHash := s.binaryHash
+	supportsAttach := s.attachHandler != nil
 	s.stateMu.RUnlock()
 	return WelcomeResponse{
-		ProjectSwitch:      true,
+		ProjectSwitch:      supportsAttach,
 		AgentErrors:        st.AgentErrors,
 		UnreadDone:         st.UnreadDone,
 		OK:                 ok,

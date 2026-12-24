@@ -25,6 +25,7 @@ type ManagedWorkbench interface {
 	GlobalStats() GlobalStats
 	StructuralRevision() uint64
 	ResumeOrchestration()
+	SetSessionRestoredHandler(func())
 	HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error)
 	HandleSubscribeRPC(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
 	ReloadConfig(cfg config.Config)
@@ -193,9 +194,10 @@ type DaemonHost struct {
 	clearSnapshotOnExit    atomic.Bool
 	preserveSnapshotOnExit atomic.Bool
 
-	notifyCh chan struct{}
-	quitCh   chan struct{}
-	quitOnce sync.Once
+	notifyCh    chan struct{}
+	quitCh      chan struct{}
+	quitOnce    sync.Once
+	installOnce sync.Once
 
 	uiMu sync.RWMutex
 	ui   DaemonUIHooks
@@ -252,6 +254,11 @@ func (h *DaemonHost) InstallHandlers() {
 	if h == nil || h.srv == nil || h.wb == nil {
 		return
 	}
+	h.installOnce.Do(h.installHandlers)
+}
+
+func (h *DaemonHost) installHandlers() {
+	h.wb.SetSessionRestoredHandler(h.resumeAfterRestore)
 	h.wb.ResumeOrchestration()
 	h.srv.SetControlHandler(h.wb.HandleControlRPC)
 	h.srv.SetSubscribeHandler(h.wb.HandleSubscribeRPC)
@@ -345,6 +352,18 @@ func (h *DaemonHost) SetPreserveSnapshotOnExit() {
 	}
 	h.preserveSnapshotOnExit.Store(true)
 	h.clearSnapshotOnExit.Store(false)
+}
+
+// A restore can arrive between SignalReady and StartSessionAutoSave.
+// Record the transition even when the saver has not started yet.
+func (h *DaemonHost) resumeAfterRestore() {
+	h.saverMu.Lock()
+	defer h.saverMu.Unlock()
+	h.pauseAutoSave = false
+	if h.sessionSaver != nil {
+		h.sessionSaver.SetPaused(false)
+		h.sessionSaver.MarkDirty()
+	}
 }
 
 // StartSessionAutoSave creates and starts the SessionAutoSaver when enabled.

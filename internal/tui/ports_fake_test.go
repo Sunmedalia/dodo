@@ -19,9 +19,14 @@ type fakeGroupPort struct {
 	groups       map[string]group.Group
 	members      map[string][]group.Member
 	updatedTopic string
+	unarchived   string
 	version      uint64
 }
 
+func (f *fakeGroupPort) UnarchiveGroup(id string) (group.Group, error) {
+	f.unarchived = id
+	return f.groups[id], nil
+}
 func (f *fakeGroupPort) GetGroup(ref string) (group.Group, error) {
 	return f.groups[ref], nil
 }

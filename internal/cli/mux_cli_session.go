@@ -318,7 +318,7 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if root == "" {
 		root = targetInfo.Root
 	}
-	if err := daemon.StopDaemonWithOptions(*targetInfo, daemon.ShutdownOptions{
+	if err := env.client().StopWithOptions(*targetInfo, daemon.ShutdownOptions{
 		Force:       force,
 		KeepSession: true,
 		Timeout:     5 * time.Second,

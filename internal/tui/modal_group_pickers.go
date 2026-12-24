@@ -239,7 +239,7 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 			if chair == "" || prompt == "" {
 				return fmt.Errorf("chair and review prompt are required")
 			}
-			res, err := a.mgr.StartCouncil(context.Background(), core.CouncilRequest{
+			res, err := a.groupPort().StartCouncil(context.Background(), core.CouncilRequest{
 				GroupRef:  v.groupID,
 				Reviewers: reviewers,
 				Chair:     chair,
@@ -392,7 +392,7 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 			Active:    m.Admin,
 			Value:     m.Alias + " " + m.AgentID,
 			Action: func() {
-				updated, uerr := a.mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+				updated, uerr := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 					Group:  v.groupID,
 					Member: m.ID,
 					Admin:  &nextAdmin,

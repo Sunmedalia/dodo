@@ -231,7 +231,7 @@ func (a *App) closeWorkspaceAndRemoveWorktree(wsID int, title, root string, conf
 // differ from what was confirmed, asks again with the current list.
 func (a *App) removeWorktreeAsync(root string, confirmed *gitservice.WorktreeSnapshot) {
 	a.spawnBG(func(bgCtx context.Context) {
-		err := a.mgr.RemoveWorktree(bgCtx, root, confirmed)
+		err := a.gitPort().RemoveWorktree(bgCtx, root, confirmed)
 		if bgCtx.Err() != nil {
 			return
 		}

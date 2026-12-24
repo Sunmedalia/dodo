@@ -112,12 +112,12 @@ func (a *App) restoreSessionSnapshotNow() {
 		return
 	}
 	path := a.mgr.SessionSnapshotPath()
-	snap, err := core.LoadWorkbenchSnapshot(path)
+	snap, err := a.mgr.Sessions().Repo().Load(path)
 	if err != nil {
 		a.Toast("No saved session: " + err.Error())
 		return
 	}
-	res, err := a.mgr.RestoreWorkbenchSnapshot(context.Background(), snap)
+	res, err := a.mgr.Sessions().Restore(context.Background(), snap)
 	if err != nil {
 		a.Toast("Restore session failed: " + err.Error())
 		return

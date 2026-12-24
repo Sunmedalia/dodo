@@ -151,7 +151,7 @@ func orchestrationCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			break
 		}
 	}
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(env.Stdout)
 	if !g.JSON {
 		enc.SetIndent("", "  ")
 	}

@@ -265,7 +265,7 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			Label:  toggleAdminLabel,
 			Detail: toggleAdminDetail,
 			Action: func() {
-				updated, err := a.mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+				updated, err := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 					Group:  groupID,
 					Member: m.ID,
 					Admin:  &nextAdmin,
@@ -317,7 +317,7 @@ func (a *App) confirmRemoveGroupMember(groupID, alias string) {
 func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
 	remove := func(closePane bool) func() {
 		return func() {
-			if _, err := a.mgr.RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
+			if _, err := a.groupPort().RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
 				a.Toast(err.Error())
 				return
 			}

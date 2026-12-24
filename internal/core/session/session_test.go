@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +38,8 @@ func TestFileRepositoryRoundTripAndCorruptBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	if st.Mode().Perm()&0o077 != 0 {
+	// Windows exposes the read-only attribute, not POSIX access bits.
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("snapshot permissions = %o, want 0600", st.Mode().Perm())
 	}
 

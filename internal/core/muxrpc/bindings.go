@@ -2,6 +2,7 @@ package muxrpc
 
 import (
 	"context"
+	"encoding/json"
 
 	"dodo/internal/daemon"
 	"dodo/internal/group"
@@ -145,8 +146,12 @@ func RegisterPaneHandlers(r *Router, svc PaneControlService) {
 
 // RegisterWorkspaceHandlers registers workspace and tab actions on r.
 func RegisterWorkspaceHandlers(r *Router, svc WorkspaceControlService) {
-	HandleTyped(r, daemon.ActionMuxList, func(_ context.Context, req daemon.MuxListRequest) (daemon.MuxListResponse, error) {
-		return svc.List(req), nil
+	// Older clients can send incompatible filter types. Keep the fields
+	// that decoded successfully, as the original mux.list handler did.
+	r.Handle(daemon.ActionMuxList, func(_ context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req daemon.MuxListRequest
+		_ = DecodeOptionalJSON(payload, &req)
+		return MarshalControl(svc.List(req))
 	})
 	HandleTyped(r, daemon.ActionMuxNewWorkspace, svc.NewWorkspace)
 	HandleTyped(r, daemon.ActionMuxKillWorkspace, svc.KillWorkspace)
@@ -227,5 +232,16 @@ func RegisterGroupHandlers(r *Router, svc GroupControlService) {
 
 // RegisterOrchestrationHandlers registers workflow orchestration actions on r.
 func RegisterOrchestrationHandlers(r *Router, svc OrchestrationControlService) {
-	HandleTyped(r, orchestration.Action, svc.Orchestrate)
+	// Unlike optional mux payloads, orchestration requires a JSON value.
+	r.Handle(orchestration.Action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req orchestration.Request
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return nil, InvalidControl(err.Error())
+		}
+		res, err := svc.Orchestrate(ctx, req)
+		if err != nil {
+			return nil, InvalidControl(err.Error())
+		}
+		return MarshalControl(res)
+	})
 }

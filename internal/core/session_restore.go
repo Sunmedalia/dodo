@@ -20,6 +20,14 @@ type RestoreOptions struct {
 	AsyncViews bool
 }
 
+// SetSessionRestoredHandler registers a callback for successful restores,
+// including restores inside mux.batch. It runs outside the workbench lock.
+func (m *WorkspaceManager) SetSessionRestoredHandler(fn func()) {
+	m.cbMu.Lock()
+	m.onSessionRestored = fn
+	m.cbMu.Unlock()
+}
+
 // RestoreWorkbenchSnapshot reconstructs workspaces, tabs, BSP splits, hidden
 // panels (preserving in-place sibling restoration), terminal CWDs/sub-tabs,
 // open files, and Agent sessions. Arbitrary shell Cmd fields are intentionally
@@ -480,6 +488,12 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		runSlowTasks(ctx, true)
 	}
 
+	m.cbMu.RLock()
+	restored := m.onSessionRestored
+	m.cbMu.RUnlock()
+	if restored != nil {
+		restored()
+	}
 	m.emitChange()
 	return res, nil
 }

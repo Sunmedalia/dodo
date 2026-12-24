@@ -106,9 +106,17 @@ func TestTUIWithFakePorts(t *testing.T) {
 	if app.mgr != nil {
 		t.Fatal("expected nil WorkspaceManager in pure fake-port test")
 	}
-	updated, err := app.groupPort().UpdateGroupTopic("g1", "new")
-	if err != nil || updated.Topic != "new" || gp.updatedTopic != "new" {
-		t.Fatalf("groupPort UpdateGroupTopic = (%+v, %v)", updated, err)
+	app.unarchiveGroup("g1")
+	if gp.unarchived != "g1" {
+		t.Fatalf("unarchived %q", gp.unarchived)
+	}
+	app.openGroupTopicModal("g1", "team")
+	if app.modal == nil || app.modal.Input != "old" || app.modal.OnSubmit == nil {
+		t.Fatal("expected topic editor prefilled from group port")
+	}
+	app.modal.OnSubmit(" new ")
+	if gp.updatedTopic != "new" {
+		t.Fatalf("topic submitted through group port = %q", gp.updatedTopic)
 	}
 	branches, err := app.gitPort().Branches(context.Background(), "/repo")
 	if err != nil || len(branches) != 1 || branches[0].Name != "main" {

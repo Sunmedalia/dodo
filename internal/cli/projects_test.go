@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,6 +48,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	s.SetAttachHandler(projectTestAttach{})
 	s.Start(0)
 	if sock, reused, _, err := projectSocket(cfg, child, false, "", true); err != nil || sock != nested || !reused {
 		t.Fatalf("explicit selection: %q %t %v", sock, reused, err)
@@ -60,3 +62,8 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 		t.Fatalf("alias selection: %q %t %v", sock, reused, err)
 	}
 }
+
+type projectTestAttach struct{}
+
+func (projectTestAttach) HandleAttach(conn net.Conn, _ daemon.HelloRequest) { _ = conn.Close() }
+func (projectTestAttach) Close()                                            {}

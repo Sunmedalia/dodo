@@ -119,7 +119,7 @@ func TestDaemonHostHeadlessRPCAndRefusesAttach(t *testing.T) {
 	if err := daemon.DecodeJSONFrame(payload, &welcome); err != nil {
 		t.Fatal(err)
 	}
-	if welcome.OK || !strings.Contains(welcome.Error, "attach") {
+	if welcome.ProjectSwitch || welcome.OK || !strings.Contains(welcome.Error, "attach") {
 		t.Fatalf("expected attach refusal, got %+v", welcome)
 	}
 

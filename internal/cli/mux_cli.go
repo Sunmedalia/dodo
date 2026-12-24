@@ -502,15 +502,15 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		rd.DaemonID = targetInfo.ID
 	}
 	if targetInfo.PID > 0 {
-		err = daemon.StopDaemonWithOptions(*targetInfo, stopOpts)
+		err = env.client().StopWithOptions(*targetInfo, stopOpts)
 	} else {
-		err = daemon.RequestShutdownWithOptions(rd.SocketPath, stopOpts)
+		err = env.client().ShutdownWithOptions(rd.SocketPath, stopOpts)
 	}
 	if err != nil {
 		return 1, err
 	}
 	if !keepSession {
-		clearDaemonSessionSnapshot(g.ConfigPath, rd.Root)
+		env.client().ClearSessionSnapshot(g.ConfigPath, rd.Root)
 	}
 	if g.JSON {
 		return 0, writeJSON(env.Stdout, map[string]any{"ok": true, "daemonId": rd.DaemonID, "root": rd.Root})

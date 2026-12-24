@@ -227,7 +227,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast(err.Error())
 			return
 		}
-		res, err := a.mgr.StartCouncil(context.Background(), req)
+		res, err := a.groupPort().StartCouncil(context.Background(), req)
 		if err != nil {
 			a.Toast(err.Error())
 			return
@@ -316,7 +316,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 				return
 			}
 		}
-		updated, uerr := a.mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+		updated, uerr := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 			Group:  v.groupID,
 			Member: fields[0],
 			Admin:  &grant,
@@ -366,7 +366,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			post := a.groupModalPost()
 			a.Toast("Creating group from preset " + presetID + "…")
 			a.spawnBG(func(ctx context.Context) {
-				res, err := a.mgr.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
+				res, err := a.groupPort().CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
 				post(func() {
 					if err != nil {
 						a.Toast("Create failed: " + err.Error())
@@ -440,7 +440,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		post := a.groupModalPost()
 		a.Toast("Compacting group member session(s)…")
 		a.spawnBG(func(ctx context.Context) {
-			n, err := a.mgr.CompactGroupMembers(ctx, id, alias)
+			n, err := a.groupPort().CompactGroupMembers(ctx, id, alias)
 			post(func() {
 				if err != nil {
 					a.Toast("Compact failed: " + err.Error())
@@ -505,7 +505,7 @@ func (a *App) groupContinue(groupID, roundRef string, hops int) {
 }
 
 func (a *App) groupStop(groupID, roundRef, alias string) {
-	cancelled, err := a.mgr.StopRoundDispatches(groupID, roundRef, alias)
+	cancelled, err := a.groupPort().StopRoundDispatches(groupID, roundRef, alias)
 	if err != nil {
 		a.Toast(err.Error())
 		return

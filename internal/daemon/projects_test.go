@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,7 @@ func TestProjectsLiveAndUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.SetAttachHandler(projectTestAttach{})
 	s.Start(0)
 	defer s.Close()
 	s.UpdateState(StateSnapshot{Root: root, PendingPermissions: 2, RunningLanes: 3, AgentErrors: 4, UnreadDone: 5})
@@ -178,6 +180,7 @@ func TestProjectForRootMatchesOnlyTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.SetAttachHandler(projectTestAttach{})
 	s.Start(0)
 	defer s.Close()
 	p, found, err := ProjectForRoot(cfg, target)
@@ -221,3 +224,8 @@ func TestProjectsRecentIndexAndMissing(t *testing.T) {
 		t.Fatalf("expected older at RecentIndex 2 and present: %+v", got)
 	}
 }
+
+type projectTestAttach struct{}
+
+func (projectTestAttach) HandleAttach(conn net.Conn, _ HelloRequest) { _ = conn.Close() }
+func (projectTestAttach) Close()                                     {}

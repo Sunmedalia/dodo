@@ -275,7 +275,7 @@ func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, vis
 }
 
 func (a *App) openGroupMembers(id string) {
-	members, err := a.mgr.GroupMembers(id)
+	members, err := a.groupPort().GroupMembers(id)
 	if err != nil {
 		a.Toast(err.Error())
 		return

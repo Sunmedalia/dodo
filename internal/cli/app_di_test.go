@@ -25,6 +25,18 @@ type fakeDaemonClient struct {
 	controlFunc func(ctx context.Context, sockPath, action string, req, resp any) error
 }
 
+func (f *fakeDaemonClient) EndpointExists(sock string) bool {
+	for _, d := range f.daemons {
+		if d.SocketPath == sock {
+			return true
+		}
+	}
+	return false
+}
+func (f *fakeDaemonClient) StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error {
+	return f.ShutdownWithOptions(info.SocketPath, opts)
+}
+func (f *fakeDaemonClient) ClearSessionSnapshot(string, string) {}
 func (f *fakeDaemonClient) Control(ctx context.Context, sockPath, action string, req, resp any) error {
 	f.mu.Lock()
 	f.rpcs = append(f.rpcs, recordedRPC{Sock: sockPath, Action: action, Req: req})
@@ -190,5 +202,81 @@ func TestCLIWithFakeDaemonOrchestrationAndGroup(t *testing.T) {
 	}
 	if len(fc.rpcs) != 2 || fc.rpcs[0].Action != daemon.ActionMuxGroup || fc.rpcs[1].Action != "mux.orchestration" {
 		t.Fatalf("unexpected RPCs: %+v", fc.rpcs)
+	}
+}
+
+func TestRootFlagDiagnostics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		arg        string
+		code       int
+		diagnostic string
+	}{
+		{"--invalid", 2, "flag provided but not defined"},
+		{"--agent-max-steps=abc", 2, "invalid value"},
+		{"--help", 0, "Usage: dodo"},
+	} {
+		var stderr bytes.Buffer
+		app := New(Options{Env: MuxCLIEnv{Stderr: &stderr}})
+		code, err := app.Run([]string{tc.arg})
+		if code != tc.code || err != nil || strings.Count(stderr.String(), tc.diagnostic) != 1 {
+			t.Fatalf("%s: code=%d err=%v stderr=%q", tc.arg, code, err, stderr.String())
+		}
+	}
+}
+
+func TestStaleEnvSocketFallsBackToRegistry(t *testing.T) {
+	t.Parallel()
+	if !daemon.Supported() {
+		t.Skip("no daemon support")
+	}
+	fc := &fakeDaemonClient{daemons: []daemon.Info{{ID: "live", SocketPath: "live.sock", Root: t.TempDir()}}}
+	var out bytes.Buffer
+	app := New(Options{Client: fc, Env: MuxCLIEnv{Stdout: &out, Getenv: func(k string) string {
+		switch k {
+		case "DODO_DAEMON_SOCK":
+			return "missing.sock"
+		case "DODO_DAEMON_ID":
+			return "live"
+		}
+		return ""
+	}}})
+	if code, err := app.Run([]string{"mux", "ls", "--json"}); err != nil || code != 0 {
+		t.Fatalf("ls: %d %v", code, err)
+	}
+	if len(fc.rpcs) != 1 || fc.rpcs[0].Sock != "live.sock" {
+		t.Fatalf("unexpected RPCs: %+v", fc.rpcs)
+	}
+}
+
+type lifecycleClient struct {
+	fakeDaemonClient
+	stopped string
+	cleared string
+	keep    bool
+}
+
+func (f *lifecycleClient) StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error {
+	f.stopped = info.ID
+	f.keep = opts.KeepSession
+	return nil
+}
+func (f *lifecycleClient) ClearSessionSnapshot(_, root string) { f.cleared = root }
+
+func TestInjectedDaemonStop(t *testing.T) {
+	if !daemon.Supported() {
+		t.Skip("no daemon support")
+	}
+	root := t.TempDir()
+	t.Setenv("DODO_DAEMON_DIR", t.TempDir())
+	fc := &lifecycleClient{}
+	fc.daemons = []daemon.Info{{ID: "a1", Root: root, SocketPath: "test.sock", PID: 123}}
+	var out bytes.Buffer
+	app := New(Options{Client: fc, Env: MuxCLIEnv{Stdout: &out}})
+	if code, err := app.Run([]string{"mux", "--socket", "test.sock", "stop", "--json"}); err != nil || code != 0 {
+		t.Fatalf("stop: %d %v", code, err)
+	}
+	if fc.stopped != "a1" || fc.keep || fc.cleared != root {
+		t.Fatalf("stop=%q keep=%t clear=%q", fc.stopped, fc.keep, fc.cleared)
 	}
 }

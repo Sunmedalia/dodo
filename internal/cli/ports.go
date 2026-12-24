@@ -18,6 +18,9 @@ type ControlClient interface {
 
 // DaemonRegistry abstracts daemon discovery, lifecycle control, and config notifications.
 type DaemonRegistry interface {
+	EndpointExists(sockPath string) bool
+	StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error
+	ClearSessionSnapshot(cfgPath, root string)
 	List(cfgPath string) ([]daemon.Info, error)
 	ListInDir(runtimeDir string) ([]daemon.Info, error)
 	Ping(sockPath string, timeout time.Duration) (daemon.WelcomeResponse, error)
@@ -33,6 +36,19 @@ type DaemonClient interface {
 }
 
 type defaultDaemonClient struct{}
+
+func (defaultDaemonClient) EndpointExists(sockPath string) bool {
+	_, err := os.Stat(sockPath)
+	return err == nil
+}
+
+func (defaultDaemonClient) StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error {
+	return daemon.StopDaemonWithOptions(info, opts)
+}
+
+func (defaultDaemonClient) ClearSessionSnapshot(cfgPath, root string) {
+	ClearDaemonSessionSnapshot(cfgPath, root)
+}
 
 func (defaultDaemonClient) Control(ctx context.Context, sockPath, action string, req, resp any) error {
 	return daemon.Control(ctx, sockPath, action, req, resp)

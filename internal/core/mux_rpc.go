@@ -6,8 +6,6 @@ import (
 
 	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
-	"dodo/internal/group"
-	"dodo/internal/orchestration"
 )
 
 type managerRPCAdapter struct {
@@ -122,18 +120,6 @@ func (a managerRPCAdapter) Scripts(req daemon.MuxScriptsRequest) (daemon.MuxScri
 func (a managerRPCAdapter) RunScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error) {
 	return a.m.muxRunScript(ctx, req)
 }
-func (a managerRPCAdapter) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
-	return a.m.muxDumpLayout(req)
-}
-func (a managerRPCAdapter) ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error) {
-	return a.m.muxApplyLayout(ctx, req)
-}
-func (a managerRPCAdapter) SaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	return a.m.muxSaveSession(req)
-}
-func (a managerRPCAdapter) RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	return a.m.muxRestoreSession(ctx, req)
-}
 func (a managerRPCAdapter) Permissions(req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error) {
 	return a.m.muxPermissions(req)
 }
@@ -146,15 +132,6 @@ func (a managerRPCAdapter) Agent(ctx context.Context, req daemon.MuxAgentRequest
 func (a managerRPCAdapter) Hook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error) {
 	return a.m.muxHook(ctx, req)
 }
-func (a managerRPCAdapter) Inbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	return a.m.muxInbox(req)
-}
-func (a managerRPCAdapter) Group(ctx context.Context, req group.Request) (group.Response, error) {
-	return a.m.muxGroup(ctx, req)
-}
-func (a managerRPCAdapter) Orchestrate(ctx context.Context, req orchestration.Request) (orchestration.Response, error) {
-	return a.m.Orchestrate(ctx, req)
-}
 
 func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	r := muxrpc.NewRouter(muxrpc.RecoverMiddleware())
@@ -162,7 +139,7 @@ func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterPaneHandlers(r, ad)
 	muxrpc.RegisterWorkspaceHandlers(r, ad)
 	muxrpc.RegisterIOHandlers(r, ad)
-	muxrpc.RegisterSessionHandlers(r, ad)
+	muxrpc.RegisterSessionHandlers(r, m.Sessions())
 	muxrpc.RegisterAgentHandlers(r, ad)
 	muxrpc.RegisterInboxHandlers(r, m.Inbox())
 	muxrpc.RegisterGroupHandlers(r, m.Groups())

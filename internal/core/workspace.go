@@ -386,10 +386,11 @@ type bgLifecycle struct {
 
 // callbackHub holds synchronized UI callback registrations.
 type callbackHub struct {
-	cbMu             sync.RWMutex
-	onClipboard      func(string)
-	onTermDataReady  func(*TerminalTab)
-	onLastPaneExited func()
+	cbMu              sync.RWMutex
+	onClipboard       func(string)
+	onTermDataReady   func(*TerminalTab)
+	onLastPaneExited  func()
+	onSessionRestored func()
 }
 
 // WorkspaceManager is the single source of truth for all workspaces, panes,

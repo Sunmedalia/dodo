@@ -77,11 +77,12 @@ type fakeManagedWorkbench struct {
 	reloadedCfg []config.Config
 }
 
-func (w *fakeManagedWorkbench) Root() string                { return w.root }
-func (w *fakeManagedWorkbench) GlobalStats() GlobalStats    { return w.stats }
-func (w *fakeManagedWorkbench) StructuralRevision() uint64  { return w.structRev.Load() }
-func (w *fakeManagedWorkbench) ResumeOrchestration()        { w.resumed.Add(1) }
-func (w *fakeManagedWorkbench) ClearSessionSnapshot() error { w.cleared.Add(1); return nil }
+func (w *fakeManagedWorkbench) SetSessionRestoredHandler(func()) {}
+func (w *fakeManagedWorkbench) Root() string                     { return w.root }
+func (w *fakeManagedWorkbench) GlobalStats() GlobalStats         { return w.stats }
+func (w *fakeManagedWorkbench) StructuralRevision() uint64       { return w.structRev.Load() }
+func (w *fakeManagedWorkbench) ResumeOrchestration()             { w.resumed.Add(1) }
+func (w *fakeManagedWorkbench) ClearSessionSnapshot() error      { w.cleared.Add(1); return nil }
 func (w *fakeManagedWorkbench) ReloadConfig(c config.Config) {
 	w.reloadedMu.Lock()
 	w.reloadedCfg = append(w.reloadedCfg, c)
@@ -136,6 +137,7 @@ func TestDaemonHostUnitInstallAndStateSync(t *testing.T) {
 			},
 		},
 	})
+	host.InstallHandlers()
 	host.InstallHandlers()
 	if wb.resumed.Load() != 1 {
 		t.Fatalf("ResumeOrchestration called %d times, want 1", wb.resumed.Load())

@@ -645,7 +645,7 @@ func (a *App) drawSidebarFooterDock(r core.Rect, entries []sidebarEntry) {
 			actions = append(actions, dockAction{"Switch", mutedSt, func() { a.openGroupSwitcherModal(0) }})
 		}
 		if r.W >= 27 {
-			gid := a.mgr.GroupPaneID(a.currentView().ActivePaneID)
+			gid := a.groupPort().GroupPaneID(a.currentView().ActivePaneID)
 			if gid == "" && a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 				gid = entries[a.sidebarIdx].groupID
 			}

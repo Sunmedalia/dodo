@@ -69,8 +69,6 @@ func ClearDaemonSessionSnapshot(cfgPath, root string) {
 	}
 }
 
-func clearDaemonSessionSnapshot(cfgPath, root string) { ClearDaemonSessionSnapshot(cfgPath, root) }
-
 // ProjectSocket returns the daemon socket serving targetDir (reusing a matching
 // daemon or spawning a new one under the registry lock). When exact is true,
 // nested child directories never silently match a parent project daemon.
@@ -162,7 +160,8 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	hooks := env.runtimeHooks()
 
 	fs := flag.NewFlagSet("dodo", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	stderr := env.stderr()
+	fs.SetOutput(stderr)
 
 	cfgFlag := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	doctor := fs.Bool("doctor", false, "check toolchain and built-in dodo agent")
@@ -210,17 +209,17 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	daemonReadyFD := fs.Int("daemon-ready-fd", -1, "")
 
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: dodo [options] [directory]")
-		fmt.Fprintln(os.Stderr, "       dodo --remote <user@host[:port]> [remote-dir]")
-		fmt.Fprintln(os.Stderr, "       dodo mux [--remote <host>] <command> [args...]")
-		fmt.Fprintln(os.Stderr, "       dodo search-sessions <query> [--all] [--role user|assistant|tool] [--regex] [--json]")
-		fmt.Fprintln(os.Stderr, "       dodo hook <emit|config|install|uninstall|status|test> [args...]")
-		fmt.Fprintln(os.Stderr, "       dodo run|task|worker|gate|workflow --help")
-		fmt.Fprintln(os.Stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
-		fmt.Fprintln(os.Stderr, "       dodo group <create|list|show|add|remove|send|reply|history|continue|stop|watch> [args...]")
-		fmt.Fprintln(os.Stderr, "       dodo mcp <group|print-config> [args...]")
-		fmt.Fprintln(os.Stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
-		fmt.Fprintln(os.Stderr, "")
+		fmt.Fprintln(stderr, "Usage: dodo [options] [directory]")
+		fmt.Fprintln(stderr, "       dodo --remote <user@host[:port]> [remote-dir]")
+		fmt.Fprintln(stderr, "       dodo mux [--remote <host>] <command> [args...]")
+		fmt.Fprintln(stderr, "       dodo search-sessions <query> [--all] [--role user|assistant|tool] [--regex] [--json]")
+		fmt.Fprintln(stderr, "       dodo hook <emit|config|install|uninstall|status|test> [args...]")
+		fmt.Fprintln(stderr, "       dodo run|task|worker|gate|workflow --help")
+		fmt.Fprintln(stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
+		fmt.Fprintln(stderr, "       dodo group <create|list|show|add|remove|send|reply|history|continue|stop|watch> [args...]")
+		fmt.Fprintln(stderr, "       dodo mcp <group|print-config> [args...]")
+		fmt.Fprintln(stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
+		fmt.Fprintln(stderr, "")
 		fs.VisitAll(func(f *flag.Flag) {
 			if strings.HasPrefix(f.Name, "daemon-") {
 				return
@@ -239,14 +238,15 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			if f.DefValue != "" && f.DefValue != "false" && f.DefValue != "0" {
 				s += fmt.Sprintf(" (default %q)", f.DefValue)
 			}
-			fmt.Fprintln(os.Stderr, s)
+			fmt.Fprintln(stderr, s)
 		})
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0, nil
 		}
-		return 1, err
+		// FlagSet has already printed the diagnostic and usage.
+		return 2, nil
 	}
 
 	if *showVersion {
@@ -287,13 +287,13 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	}
 
 	if *listDaemons {
-		return 0, cmdListDaemons(cfgPath)
+		return 0, cmdListDaemons(env, cfgPath)
 	}
 	if *killAllDaemons {
-		return 0, cmdKillAllDaemons(cfgPath, *force)
+		return 0, cmdKillAllDaemons(env, cfgPath, *force)
 	}
 	if *killDaemon {
-		return 0, cmdKillDaemon(cfgPath, fs.Arg(0), *force)
+		return 0, cmdKillDaemon(env, cfgPath, fs.Arg(0), *force)
 	}
 
 	posArg := fs.Arg(0)
@@ -359,7 +359,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if *doctor {
-		fmt.Print(config.DoctorWithOptions(cfg, config.DoctorOptions{
+		fmt.Fprint(env.stdout(), config.DoctorWithOptions(cfg, config.DoctorOptions{
 			WorkspaceRoot: wsRoot,
 			Trusted:       config.IsLocalFolderTrusted(cfg.TrustedFolders, wsRoot),
 		}))
@@ -402,7 +402,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	return hooks.AttachLocal(cfgPath, posArg, *noSession, strings.TrimSpace(*resumeFlag))
 }
 
-func cmdListDaemons(cfgPath string) error {
+func cmdListDaemons(env muxCLIEnv, cfgPath string) error {
 	if !daemon.Supported() {
 		return daemon.ErrUnsupported
 	}
@@ -410,15 +410,15 @@ func cmdListDaemons(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	list, err := daemon.ListInDir(runtimeDir)
+	list, err := env.client().ListInDir(runtimeDir)
 	if err != nil {
 		return err
 	}
 	if len(list) == 0 {
-		fmt.Println("No running dodo daemons.")
+		fmt.Fprintln(env.stdout(), "No running dodo daemons.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', ' ')
+	tw := tabwriter.NewWriter(env.stdout(), 0, 2, 2, ' ', ' ')
 	fmt.Fprintln(tw, "ID\tPID\tSTATE\tCLIENTS\tAGENTS\tTERMS\tROOT")
 	for _, d := range list {
 		state := "detached"
@@ -430,7 +430,7 @@ func cmdListDaemons(cfgPath string) error {
 	return tw.Flush()
 }
 
-func cmdKillDaemon(cfgPath, targetArg string, force bool) error {
+func cmdKillDaemon(env muxCLIEnv, cfgPath, targetArg string, force bool) error {
 	if !daemon.Supported() {
 		return daemon.ErrUnsupported
 	}
@@ -442,7 +442,7 @@ func cmdKillDaemon(cfgPath, targetArg string, force bool) error {
 	if err != nil {
 		return err
 	}
-	list, err := daemon.ListInDir(runtimeDir)
+	list, err := env.client().ListInDir(runtimeDir)
 	if err != nil {
 		return err
 	}
@@ -450,15 +450,15 @@ func cmdKillDaemon(cfgPath, targetArg string, force bool) error {
 	if !ok {
 		return fmt.Errorf("no running daemon matches %s", targetDir)
 	}
-	if err := daemon.StopDaemon(match, force, 8*time.Second); err != nil {
+	if err := env.client().StopWithOptions(match, daemon.ShutdownOptions{Force: force, Timeout: 8 * time.Second}); err != nil {
 		return err
 	}
-	ClearDaemonSessionSnapshot(cfgPath, match.Root)
-	fmt.Printf("Stopped Dodo daemon %s (%s)\n", match.ID, match.Root)
+	env.client().ClearSessionSnapshot(cfgPath, match.Root)
+	fmt.Fprintf(env.stdout(), "Stopped Dodo daemon %s (%s)\n", match.ID, match.Root)
 	return nil
 }
 
-func cmdKillAllDaemons(cfgPath string, force bool) error {
+func cmdKillAllDaemons(env muxCLIEnv, cfgPath string, force bool) error {
 	if !daemon.Supported() {
 		return daemon.ErrUnsupported
 	}
@@ -466,20 +466,20 @@ func cmdKillAllDaemons(cfgPath string, force bool) error {
 	if err != nil {
 		return err
 	}
-	list, err := daemon.ListInDir(runtimeDir)
+	list, err := env.client().ListInDir(runtimeDir)
 	if err != nil {
 		return err
 	}
 	if len(list) == 0 {
-		fmt.Println("No running dodo daemons.")
+		fmt.Fprintln(env.stdout(), "No running dodo daemons.")
 		return nil
 	}
 	for _, d := range list {
-		if err := daemon.StopDaemon(d, force, 8*time.Second); err != nil {
+		if err := env.client().StopWithOptions(d, daemon.ShutdownOptions{Force: force, Timeout: 8 * time.Second}); err != nil {
 			return err
 		}
-		ClearDaemonSessionSnapshot(cfgPath, d.Root)
-		fmt.Printf("Stopped Dodo daemon %s (%s)\n", d.ID, d.Root)
+		env.client().ClearSessionSnapshot(cfgPath, d.Root)
+		fmt.Fprintf(env.stdout(), "Stopped Dodo daemon %s (%s)\n", d.ID, d.Root)
 	}
 	return nil
 }

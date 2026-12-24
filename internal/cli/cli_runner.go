@@ -248,14 +248,7 @@ func resolveMuxDaemonWithEnv(g muxGlobalOpts, env muxCLIEnv) (resolvedDaemon, er
 	envSock := strings.TrimSpace(env.getenv("DODO_DAEMON_SOCK"))
 	envID := strings.TrimSpace(env.getenv("DODO_DAEMON_ID"))
 	if g.DaemonID == "" && g.Dir == "" && envSock != "" {
-		if env.Client != nil {
-			return resolvedDaemon{
-				SocketPath: envSock,
-				DaemonID:   envID,
-				SameEnv:    true,
-			}, nil
-		}
-		if _, err := os.Stat(envSock); err == nil {
+		if env.client().EndpointExists(envSock) {
 			return resolvedDaemon{
 				SocketPath: envSock,
 				DaemonID:   envID,
