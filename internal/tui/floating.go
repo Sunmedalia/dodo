@@ -37,7 +37,7 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	tab := fp.Pane.ActiveTerminal()
 	if tab != nil {
 		if exited, exitCode, exitErr := tab.ExitStatus(); exited && fp.CloseOnExit && exitCode == 0 && exitErr == nil {
-			a.mgr.ClosePopup(ws.ID)
+			a.layoutPort().ClosePopup(ws.ID)
 			return
 		}
 	}
@@ -77,13 +77,13 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 	fp := vs.Floating
 	tab := fp.Pane.ActiveTerminal()
 	if name == "alt+space" {
-		a.mgr.HidePopup(ws.ID)
+		a.layoutPort().HidePopup(ws.ID)
 		return true
 	}
 	if tab == nil || tab.IsExited() || tab.Session == nil {
 		switch name {
 		case "escape", "enter", "q", "ctrl+d":
-			a.mgr.ClosePopup(ws.ID)
+			a.layoutPort().ClosePopup(ws.ID)
 			return true
 		}
 		return true
@@ -108,7 +108,7 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 }
 
 func (a *App) toggleFloatingPopup() {
-	fp, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{WorkspaceID: a.currentView().WSID, Toggle: true})
+	fp, err := a.layoutPort().OpenOrTogglePopup(core.PopupOptions{WorkspaceID: a.currentView().WSID, Toggle: true})
 	if err != nil {
 		a.Toast("Popup failed: " + err.Error())
 		return
@@ -127,7 +127,7 @@ func (a *App) openRunPopupPrompt() {
 		OnSubmit: func(val string) {
 			cmd := strings.TrimSpace(val)
 			closeOnExit := true
-			if _, err := a.mgr.OpenOrTogglePopup(core.PopupOptions{
+			if _, err := a.layoutPort().OpenOrTogglePopup(core.PopupOptions{
 				WorkspaceID: wsID,
 				Cmd:         cmd,
 				Title:       cmd,
@@ -142,7 +142,7 @@ func (a *App) openRunPopupPrompt() {
 func (a *App) openLayoutPresetsModal() {
 	apply := func(preset core.LayoutPreset, label string) {
 		wsID, tabID := a.viewScope()
-		if err := a.mgr.ApplyLayoutPresetIn(wsID, tabID, preset); err != nil {
+		if err := a.layoutPort().ApplyLayoutPresetIn(wsID, tabID, preset); err != nil {
 			a.Toast(err.Error())
 			return
 		}
@@ -161,7 +161,7 @@ func (a *App) openLayoutPresetsModal() {
 			{Label: "Grid", Detail: "Two-row balanced grid", Badge: "grid", Action: func() { apply(core.PresetGrid, "Grid") }},
 			{Label: "Balance Split Ratios", Detail: "Equalize ratios without changing split topology", Badge: "Ctrl+Space =", Action: func() {
 				wsID, tabID := a.viewScope()
-				if a.mgr.BalanceLayoutIn(wsID, tabID) {
+				if a.layoutPort().BalanceLayoutIn(wsID, tabID) {
 					a.Toast("Balanced split ratios")
 				}
 			}},

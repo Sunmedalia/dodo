@@ -352,7 +352,7 @@ func (a *App) executePaneDrop(vs core.ViewSnapshot, dp *paneDragState, drop pane
 	switch drop.kind {
 	case dropSwap:
 		if drop.paneID != 0 && drop.paneID != dp.paneID {
-			if err := a.mgr.SwapPanes(dp.paneID, drop.paneID); err == nil {
+			if err := a.layoutPort().SwapPanes(dp.paneID, drop.paneID); err == nil {
 				a.focusPane(dp.paneID)
 				a.SyncFocusWithActivePane()
 			}

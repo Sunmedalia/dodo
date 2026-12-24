@@ -264,6 +264,38 @@ type WorkspaceQueryPort interface {
 	BranchSummary(wsID int) core.BranchDisplaySummary
 }
 
+// LayoutCommandPort is the narrow command port for pane layout, focus, split,
+// zoom, drag-drop rearrangement, and floating popup operations.
+type LayoutCommandPort interface {
+	HidePane(paneID int) error
+	HideActivePaneIn(wsID, tabID int) error
+	RestorePane(paneID int) bool
+	RestorePaneInTab(paneID int) bool
+	ClosePane(paneID int) error
+	FocusPane(paneID int) bool
+	FocusPaneInTab(paneID int) bool
+	FocusPaneByIDIn(paneID int, mutateGlobal, zoom bool) (*core.Workspace, int, *core.Pane)
+	FocusKindIn(wsID, tabID int, kind core.PaneKind, compact ...bool) *core.Pane
+	TogglePaneIn(wsID, tabID int, kind core.PaneKind, compact ...bool) *core.Pane
+	TogglePaneVisibilityIn(wsID, tabID int, kind core.PaneKind, compact ...bool) *core.Pane
+	ToggleZoomIn(wsID, tabID int) bool
+	NavigateIn(wsID, tabID int, dir core.NavDir, canvas core.Rect) bool
+	ResizeActiveIn(wsID, tabID int, dir core.NavDir, delta float64) bool
+	SplitActiveIn(wsID, tabID int, axis core.SplitAxis, kind core.PaneKind) (*core.Pane, error)
+	ApplyLayoutPresetIn(wsID, tabID int, preset core.LayoutPreset) error
+	BalanceLayoutIn(wsID, tabID int) bool
+	SwapActivePaneCycleIn(wsID, tabID int, delta int) bool
+	SwapPanes(paneAID, paneBID int) error
+	BreakPaneIn(paneID int, tabTitle string, activateGlobal bool) (*core.WorkspaceTab, error)
+	JoinPaneIn(srcPaneID, dstPaneID int, axis core.SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error)
+	MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabID int, axis core.SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error)
+	MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID int, axis core.SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error)
+	ToggleSyncInputIn(wsID, tabID int) bool
+	OpenOrTogglePopup(opts core.PopupOptions) (*core.FloatingPane, error)
+	HidePopup(wsID int) bool
+	ClosePopup(wsID int) bool
+}
+
 // SessionPort abstracts manual session snapshot save/load/restore triggered from TUI.
 type SessionPort interface {
 	Save(path string, ui *core.WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
@@ -307,6 +339,7 @@ var (
 	_ OrchestrationPort  = (*core.OrchestrationService)(nil)
 	_ CatalogPort        = (*core.CatalogService)(nil)
 	_ WorkspaceQueryPort = (*core.WorkspaceQueryService)(nil)
+	_ LayoutCommandPort  = (*core.LayoutCommandService)(nil)
 	_ SessionPort        = (*core.SessionService)(nil)
 	_ DaemonHostPort     = (*core.DaemonHost)(nil)
 )
@@ -437,6 +470,16 @@ func (a *App) workspaceQueryPort() WorkspaceQueryPort {
 	}
 	if a.mgr != nil {
 		return a.mgr.Queries()
+	}
+	return nil
+}
+
+func (a *App) layoutPort() LayoutCommandPort {
+	if a.layout != nil {
+		return a.layout
+	}
+	if a.mgr != nil {
+		return a.mgr.Layouts()
 	}
 	return nil
 }

@@ -1,0 +1,610 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"dodo/internal/acp"
+	"dodo/internal/agent/harness"
+	"dodo/internal/agent/llm"
+	agentrt "dodo/internal/agent/runtime"
+	"dodo/internal/agent/tools"
+	"dodo/internal/config"
+)
+
+// Session is a standalone Native Agent session embeddable by external Go
+// applications without importing any Dodo internal packages.
+type Session struct {
+	rt *agentrt.Session
+}
+
+// NewSession creates a new standalone Native Agent session.
+func NewSession(_ context.Context, cfg Config) (*Session, error) {
+	opts, err := buildRuntimeOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := agentrt.NewSession(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{rt: rt}, nil
+}
+
+// ResumeSession resumes a persisted Native Agent session by ID in a fresh
+// execution instance. Tool permissions are re-verified on resume and previous
+// approvals are never reused.
+func ResumeSession(_ context.Context, cfg Config, sessionID string) (*Session, error) {
+	opts, err := buildRuntimeOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := agentrt.ResumeSession(opts, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{rt: rt}, nil
+}
+
+// ListSessions returns saved sessions for workspaceDir.
+func ListSessions(sessionDir, workspaceDir string, limit int) ([]SessionSummary, error) {
+	items, err := agentrt.ListSessions(sessionDir, workspaceDir, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionSummary, 0, len(items))
+	for _, it := range items {
+		out = append(out, SessionSummary{
+			SessionID: it.SessionID,
+			Title:     it.Title,
+			UpdatedAt: it.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
+	na := config.Default().NativeAgent
+	if cfg.MaxStepsPerTurn > 0 {
+		na.MaxStepsPerTurn = cfg.MaxStepsPerTurn
+	}
+	if cfg.MaxCostUSDPerTurn > 0 {
+		na.MaxCostUSDPerTurn = cfg.MaxCostUSDPerTurn
+	}
+	mode := strings.TrimSpace(cfg.Mode)
+	if mode == "" {
+		mode = "auto"
+	}
+	na.DefaultMode = mode
+
+	var (
+		provider    llm.Provider
+		providerCfg config.LLMProviderConfig
+		providerID  = strings.TrimSpace(cfg.Provider.ID)
+		model       = strings.TrimSpace(cfg.Model)
+	)
+	if model == "" {
+		model = strings.TrimSpace(cfg.Provider.Model)
+	}
+	if cfg.ModelProvider != nil {
+		provider = &sdkProviderAdapter{p: cfg.ModelProvider}
+		if providerID == "" {
+			providerID = cfg.ModelProvider.ID()
+		}
+		if providerID == "" {
+			providerID = "sdk-custom"
+		}
+		if model == "" {
+			model = "sdk-model"
+		}
+	} else if strings.TrimSpace(cfg.Provider.Kind) != "" || strings.TrimSpace(cfg.Provider.BaseURL) != "" {
+		kind := strings.TrimSpace(cfg.Provider.Kind)
+		if kind == "" {
+			kind = "openai_chat"
+		}
+		if providerID == "" {
+			providerID = kind
+		}
+		if model == "" {
+			return agentrt.Options{}, errors.New("sdk/agent: Config.Model (or Provider.Model) is required")
+		}
+		providerCfg = config.LLMProviderConfig{
+			Kind:    kind,
+			BaseURL: strings.TrimSpace(cfg.Provider.BaseURL),
+			Headers: cfg.Provider.Headers,
+		}
+		p, err := llm.NewProvider(providerID, providerCfg, cfg.Provider.APIKey, "")
+		if err != nil {
+			return agentrt.Options{}, err
+		}
+		provider = p
+	}
+
+	sessionDir := strings.TrimSpace(cfg.SessionDir)
+	if sessionDir == "" && strings.TrimSpace(cfg.ConfigDir) != "" {
+		sessionDir = filepath.Join(cfg.ConfigDir, "sessions")
+	}
+
+	var activeTools []tools.Tool
+	for _, t := range cfg.Tools {
+		if t != nil {
+			activeTools = append(activeTools, &sdkToolAdapter{t: t})
+		}
+	}
+
+	interactive := !cfg.AutoApprove && !cfg.DenyAll
+	return agentrt.Options{
+		WorkspaceRoot:     cfg.WorkspaceDir,
+		ConfigDir:         cfg.ConfigDir,
+		SessionDir:        sessionDir,
+		Mode:              mode,
+		ProviderID:        providerID,
+		Model:             model,
+		Config:            na,
+		Interactive:       interactive,
+		ReadOnly:          cfg.ReadOnly,
+		AutoApprove:       cfg.AutoApprove,
+		DenyAll:           cfg.DenyAll,
+		Provider:          provider,
+		ProviderCfg:       providerCfg,
+		PermissionTimeout: cfg.PermissionTimeout,
+		Host: agentrt.HostAdapters{
+			ActiveTools: activeTools,
+		},
+	}, nil
+}
+
+// SessionID returns the persisted conversation session ID.
+func (s *Session) SessionID() string { return s.rt.SessionID() }
+
+// InstanceID returns the unique execution instance ID.
+func (s *Session) InstanceID() string { return s.rt.InstanceID() }
+
+// Capabilities returns available tools, supported modes, and host capabilities.
+func (s *Session) Capabilities() Capabilities {
+	c := s.rt.Capabilities()
+	return Capabilities{
+		InstanceID:        c.InstanceID,
+		SessionID:         c.SessionID,
+		WorkspaceDir:      c.WorkspaceRoot,
+		Mode:              c.Mode,
+		ProviderID:        c.ProviderID,
+		Model:             c.Model,
+		AvailableTools:    append([]string(nil), c.AvailableTools...),
+		DeferredTools:     append([]string(nil), c.DeferredTools...),
+		SupportedRunModes: append([]string(nil), c.SupportedRunModes...),
+		Host: HostCapabilities{
+			Inbox:         c.Host.Inbox,
+			Group:         c.Host.Group,
+			Orchestration: c.Host.Orchestration,
+			Interactive:   c.Host.Interactive,
+			ReadOnly:      c.Host.ReadOnly,
+			AutoApprove:   c.Host.AutoApprove,
+		},
+	}
+}
+
+// Snapshot returns an immutable point-in-time view of session state.
+func (s *Session) Snapshot() SessionSnapshot {
+	snap := s.rt.Snapshot()
+	return SessionSnapshot{
+		InstanceID:         snap.InstanceID,
+		SessionID:          snap.SessionID,
+		WorkspaceDir:       snap.WorkspaceRoot,
+		ProviderID:         snap.ProviderID,
+		Model:              snap.Model,
+		Mode:               snap.Mode,
+		ActiveTurn:         snap.ActiveTurn,
+		State:              snap.State,
+		PendingPermissions: convertPermissions(snap.PendingPermissions),
+		Usage:              convertUsage(snap.Usage),
+		LastError:          snap.LastError,
+		Capabilities:       s.Capabilities(),
+	}
+}
+
+// Send submits a prompt synchronously and returns the single confirmed TurnResult.
+func (s *Session) Send(ctx context.Context, prompt string, opts ...SendOption) (TurnResult, error) {
+	so := collectSendOptions(opts)
+	res, err := s.rt.Send(ctx, prompt, harness.PromptOptions{
+		FocusPaths:   so.focusPaths,
+		ExtraContext: so.extraContext,
+	})
+	return convertTurnResult(res), err
+}
+
+// StartTurn starts a prompt turn asynchronously so the caller can subscribe,
+// inspect permissions, approve/deny, or cancel concurrently.
+func (s *Session) StartTurn(ctx context.Context, prompt string, opts ...SendOption) (<-chan TurnResult, error) {
+	so := collectSendOptions(opts)
+	rtCh, err := s.rt.StartTurn(ctx, prompt, harness.PromptOptions{
+		FocusPaths:   so.focusPaths,
+		ExtraContext: so.extraContext,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan TurnResult, 1)
+	go func() {
+		res := <-rtCh
+		out <- convertTurnResult(res)
+		close(out)
+	}()
+	return out, nil
+}
+
+// RunGoal executes an autonomous goal loop.
+func (s *Session) RunGoal(ctx context.Context, req GoalRequest) (TurnResult, error) {
+	_, res, err := s.rt.RunGoal(ctx, harness.GoalConfig{
+		Objective:     req.Objective,
+		VerifyCmd:     req.VerifyCommand,
+		MaxIterations: req.MaxIterations,
+		MaxCostUSD:    req.MaxCostUSD,
+		Timeout:       req.Timeout,
+	})
+	return convertTurnResult(res), err
+}
+
+// RunLoop executes a scheduled/conditional loop.
+func (s *Session) RunLoop(ctx context.Context, req LoopRequest) (TurnResult, error) {
+	_, res, err := s.rt.RunLoop(ctx, harness.LoopConfig{
+		Prompt:        req.Prompt,
+		Interval:      req.Interval,
+		MaxIterations: req.MaxIterations,
+		UntilCmd:      req.UntilCommand,
+		UntilMatch:    req.UntilMatch,
+		FreshContext:  req.FreshContext,
+		MaxCostUSD:    req.MaxCostUSD,
+		Timeout:       req.Timeout,
+	})
+	return convertTurnResult(res), err
+}
+
+// Subscribe opens a bounded, non-blocking event stream. Slow subscribers never
+// stall session execution or Close().
+func (s *Session) Subscribe(bufSize int) (<-chan Event, func()) {
+	if bufSize <= 0 {
+		bufSize = 64
+	}
+	rtCh, unsub := s.rt.Subscribe(bufSize)
+	out := make(chan Event, bufSize)
+	var stopOnce sync.Once
+	stopCh := make(chan struct{})
+	cancel := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+			unsub()
+		})
+	}
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-stopCh:
+				return
+			case rev, ok := <-rtCh:
+				if !ok {
+					return
+				}
+				ev, emit := translateEvent(rev)
+				if !emit {
+					continue
+				}
+				select {
+				case out <- ev:
+				case <-stopCh:
+					return
+				default:
+				}
+			}
+		}
+	}()
+	return out, cancel
+}
+
+// PendingPermissions lists currently waiting tool permission requests.
+func (s *Session) PendingPermissions() []PermissionRequest {
+	return convertPermissions(s.rt.PendingPermissions())
+}
+
+// Approve approves a pending tool permission request (once or always for this instance).
+func (s *Session) Approve(permissionID string, always bool) PermissionResolution {
+	dec := agentrt.DecisionAllowOnce
+	if always {
+		dec = agentrt.DecisionAllowAlways
+	}
+	return convertResolution(s.rt.ResolvePermission(permissionID, dec, "sdk"))
+}
+
+// Deny rejects a pending tool permission request.
+func (s *Session) Deny(permissionID string) PermissionResolution {
+	return convertResolution(s.rt.ResolvePermission(permissionID, agentrt.DecisionReject, "sdk"))
+}
+
+// Cancel interrupts the active turn and cancels waiting permissions.
+func (s *Session) Cancel() { s.rt.Cancel() }
+
+// Close terminates the session and releases all underlying resources.
+func (s *Session) Close() error { return s.rt.Close() }
+
+func collectSendOptions(opts []SendOption) sendOptions {
+	var so sendOptions
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&so)
+		}
+	}
+	return so
+}
+
+func convertUsage(u llm.Usage) Usage {
+	return Usage{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		EstimatedCostUSD: u.EstimatedCostUSD(),
+	}
+}
+
+func convertPermissions(in []agentrt.PermissionRequest) []PermissionRequest {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]PermissionRequest, 0, len(in))
+	for _, p := range in {
+		out = append(out, PermissionRequest{
+			ID:         p.ID,
+			InstanceID: p.InstanceID,
+			ToolName:   p.ToolName,
+			Title:      p.Title,
+			Detail:     p.Detail,
+			Risk:       p.Risk,
+			CanAlways:  p.CanAlways(),
+			CreatedAt:  p.CreatedAt,
+		})
+	}
+	return out
+}
+
+func convertResolution(r agentrt.PermissionResolution) PermissionResolution {
+	return PermissionResolution{
+		PermissionID:    r.PermissionID,
+		InstanceID:      r.InstanceID,
+		Decision:        string(r.Decision),
+		ResolvedBy:      r.ResolvedBy,
+		Applied:         r.Applied,
+		AlreadyResolved: r.AlreadyResolved,
+		Reason:          r.Reason,
+	}
+}
+
+func convertTurnResult(r agentrt.TurnResult) TurnResult {
+	return TurnResult{
+		TurnID:     r.TurnID,
+		SessionID:  r.SessionID,
+		InstanceID: r.InstanceID,
+		Status:     TurnStatus(r.Status),
+		StopReason: r.StopReason,
+		Text:       r.Text,
+		Error:      r.Error,
+		Err:        r.Err,
+		Usage:      convertUsage(r.Usage),
+	}
+}
+
+func translateEvent(rev agentrt.RuntimeEvent) (Event, bool) {
+	base := Event{
+		Seq:        rev.Seq,
+		InstanceID: rev.InstanceID,
+		SessionID:  rev.SessionID,
+		TurnID:     rev.TurnID,
+		Dropped:    rev.Dropped,
+		Timestamp:  rev.Timestamp,
+	}
+	switch rev.Kind {
+	case agentrt.EventTurnStarted:
+		base.Kind = EventTurnStarted
+		return base, true
+	case agentrt.EventTurnFinished:
+		base.Kind = EventTurnFinished
+		if rev.TurnResult != nil {
+			tr := convertTurnResult(*rev.TurnResult)
+			base.TurnResult = &tr
+		}
+		return base, true
+	case agentrt.EventPermissionRequested:
+		base.Kind = EventPermissionRequested
+		if rev.Permission != nil {
+			pr := convertPermissions([]agentrt.PermissionRequest{*rev.Permission})[0]
+			base.Permission = &pr
+		}
+		return base, true
+	case agentrt.EventPermissionResolved:
+		base.Kind = EventPermissionResolved
+		if rev.Resolution != nil {
+			rr := convertResolution(*rev.Resolution)
+			base.Resolution = &rr
+		}
+		return base, true
+	case agentrt.EventSessionClosed:
+		base.Kind = EventSessionClosed
+		return base, true
+	case agentrt.EventHarness:
+		if rev.HarnessEvent == nil {
+			return Event{}, false
+		}
+		switch rev.HarnessEvent.Kind {
+		case harness.EventTextDelta:
+			base.Kind = EventTextDelta
+			base.Text = rev.HarnessEvent.Text
+			return base, true
+		case harness.EventToolStart:
+			base.Kind = EventToolStarted
+			base.ToolName = rev.HarnessEvent.ToolName
+			base.Title = rev.HarnessEvent.Title
+			return base, true
+		case harness.EventToolDone:
+			base.Kind = EventToolFinished
+			base.ToolName = rev.HarnessEvent.ToolName
+			base.Title = rev.HarnessEvent.Title
+			base.IsError = rev.HarnessEvent.IsError
+			return base, true
+		}
+	}
+	return Event{}, false
+}
+
+// --- Internal bridges keeping public SDK API free of internal/* types ---
+
+type sdkProviderAdapter struct {
+	p ModelProvider
+}
+
+func (a *sdkProviderAdapter) ID() string   { return a.p.ID() }
+func (a *sdkProviderAdapter) Kind() string { return "sdk" }
+func (a *sdkProviderAdapter) Capabilities() llm.ProviderCapabilities {
+	return llm.ProviderCapabilities{SupportsTools: true}
+}
+
+func (a *sdkProviderAdapter) Stream(ctx context.Context, req llm.StreamRequest, onEvent func(llm.StreamEvent)) (llm.Usage, string, error) {
+	var sysParts []string
+	for _, s := range req.SystemSections {
+		if strings.TrimSpace(s.Text) != "" {
+			sysParts = append(sysParts, s.Text)
+		}
+	}
+	msgs := make([]ModelMessage, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		for _, p := range m.Parts {
+			switch p.Type {
+			case "text":
+				msgs = append(msgs, ModelMessage{Role: string(m.Role), Text: p.Text})
+			case "tool_use":
+				msgs = append(msgs, ModelMessage{
+					Role:       string(m.Role),
+					ToolCallID: p.ToolCallID,
+					ToolName:   p.ToolName,
+					ToolInput:  p.Input,
+				})
+			case "tool_result":
+				msgs = append(msgs, ModelMessage{
+					Role:       string(m.Role),
+					Text:       p.Text,
+					ToolCallID: p.ToolCallID,
+					ToolName:   p.ToolName,
+					IsError:    p.IsError,
+				})
+			}
+		}
+	}
+	tDefs := make([]ToolDefinition, 0, len(req.Tools))
+	for _, td := range req.Tools {
+		tDefs = append(tDefs, ToolDefinition{
+			Name:        td.Name,
+			Description: td.Description,
+			InputSchema: td.InputSchema,
+		})
+	}
+	streamedText := false
+	resp, err := a.p.Generate(ctx, ModelRequest{
+		Model:    req.Model,
+		System:   strings.Join(sysParts, "\n\n"),
+		Messages: msgs,
+		Tools:    tDefs,
+	}, func(delta string) {
+		if delta != "" {
+			streamedText = true
+			onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: delta})
+		}
+	})
+	if err != nil {
+		return llm.Usage{}, "", err
+	}
+	if !streamedText && resp.Text != "" {
+		onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: resp.Text})
+	}
+	for i, tc := range resp.ToolCalls {
+		id := tc.ID
+		if id == "" {
+			id = fmt.Sprintf("sdk-tc-%d", i+1)
+		}
+		args := tc.Args
+		if len(args) == 0 {
+			args = []byte(`{}`)
+		}
+		onEvent(llm.StreamEvent{
+			Kind:       llm.EventToolCallDone,
+			ToolCallID: id,
+			ToolName:   tc.Name,
+			Args:       args,
+		})
+	}
+	stop := resp.StopReason
+	if stop == "" {
+		if len(resp.ToolCalls) > 0 {
+			stop = "tool_use"
+		} else {
+			stop = acp.StopReasonEndTurn
+		}
+	}
+	usage := llm.Usage{
+		InputTokens:      resp.Usage.InputTokens,
+		OutputTokens:     resp.Usage.OutputTokens,
+		CacheReadTokens:  resp.Usage.CacheReadTokens,
+		CacheWriteTokens: resp.Usage.CacheWriteTokens,
+	}
+	onEvent(llm.StreamEvent{Kind: llm.EventDone, StopReason: stop, Usage: &usage})
+	return usage, stop, nil
+}
+
+type sdkToolAdapter struct {
+	t Tool
+}
+
+func (a *sdkToolAdapter) Name() string            { return a.t.Name() }
+func (a *sdkToolAdapter) Description() string     { return a.t.Description() }
+func (a *sdkToolAdapter) Kind() string            { return "other" }
+func (a *sdkToolAdapter) ReadOnly() bool          { return a.t.ReadOnly() }
+func (a *sdkToolAdapter) Schema() json.RawMessage { return a.t.Schema() }
+
+func (a *sdkToolAdapter) Execute(ctx context.Context, ec *tools.ExecContext, rawInput json.RawMessage) tools.ToolOutput {
+	tc := ToolContext{
+		WorkspaceDir: ec.Host.WorkspaceRoot(),
+		ReadOnly:     ec.Host.ReadOnly(),
+		RequestPermission: func(pctx context.Context, prompt PermissionPrompt) (bool, error) {
+			opts := []acp.PermissionOption{
+				{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
+			}
+			if prompt.AllowAlways {
+				opts = append(opts, acp.PermissionOption{OptionID: "allow_always", Name: "Allow always", Kind: acp.PermissionAllowAlways})
+			}
+			opts = append(opts, acp.PermissionOption{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce})
+			res, err := ec.Host.RequestPermission(pctx, acp.RequestPermissionParams{
+				ToolCall: acp.ToolCallSummary{
+					ToolCallID: prompt.ToolCallID,
+					Title:      prompt.Title,
+					Kind:       prompt.ToolName,
+					RawInput:   prompt.RawInput,
+				},
+				Options: opts,
+			})
+			if err != nil {
+				return false, err
+			}
+			approved := res.Outcome.Outcome == "selected" && (res.Outcome.OptionID == "allow_once" || res.Outcome.OptionID == "allow_always")
+			return approved, nil
+		},
+	}
+	res := a.t.Execute(ctx, tc, rawInput)
+	return tools.ToolOutput{
+		Text:    res.Text,
+		Title:   res.Title,
+		IsError: res.IsError,
+	}
+}

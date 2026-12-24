@@ -504,19 +504,19 @@ func (a *App) openCommandPalette() {
 		}},
 		ModalItem{Label: "Layout: Balance Split Ratios", Detail: "Equalize current split ratios without altering topology", Badge: "Ctrl+Space =", Action: func() {
 			wsID, tabID := a.viewScope()
-			if a.mgr.BalanceLayoutIn(wsID, tabID) {
+			if a.layoutPort().BalanceLayoutIn(wsID, tabID) {
 				a.Toast("Balanced split ratios")
 			}
 		}},
 		ModalItem{Label: "Pane: Swap with Next Pane", Detail: "Swap active pane with next visible pane", Badge: "Ctrl+Space }", Action: func() {
 			wsID, tabID := a.viewScope()
-			if a.mgr.SwapActivePaneCycleIn(wsID, tabID, 1) {
+			if a.layoutPort().SwapActivePaneCycleIn(wsID, tabID, 1) {
 				a.Toast("Swapped pane with next")
 			}
 		}},
 		ModalItem{Label: "Pane: Swap with Previous Pane", Detail: "Swap active pane with previous visible pane", Badge: "Ctrl+Space {", Action: func() {
 			wsID, tabID := a.viewScope()
-			if a.mgr.SwapActivePaneCycleIn(wsID, tabID, -1) {
+			if a.layoutPort().SwapActivePaneCycleIn(wsID, tabID, -1) {
 				a.Toast("Swapped pane with previous")
 			}
 		}},
@@ -535,7 +535,7 @@ func (a *App) openCommandPalette() {
 		}},
 		ModalItem{Label: "Terminal: Toggle Synchronize Panes (Broadcast)", Detail: "Broadcast keyboard input to all visible terminals in tab", Badge: "Ctrl+Space S", Action: func() {
 			wsID, tabID := a.viewScope()
-			if a.mgr.ToggleSyncInputIn(wsID, tabID) {
+			if a.layoutPort().ToggleSyncInputIn(wsID, tabID) {
 				a.Toast("Synchronize-panes ON")
 			} else {
 				a.Toast("Synchronize-panes OFF")

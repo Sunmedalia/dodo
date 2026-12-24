@@ -210,6 +210,9 @@ func (a *AgentController) sessionIDLocked() string {
 	if r, ok := a.runner.(*nativeRunner); ok && r != nil && r.sess != nil {
 		return r.sess.SessionID()
 	}
+	if r, ok := a.runner.(*customBackendRunner); ok && r != nil && r.sess != nil {
+		return r.sess.SessionID()
+	}
 	return ""
 }
 
@@ -417,7 +420,9 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.appliedCfgVersion = 0
 	a.turnActive = false
 	a.draft = ""
+	a.instanceID = newControllerInstanceID()
 	a.allowedRules = map[string]bool{}
+	a.resolvedPerms = map[string]PermissionResolveResult{}
 	a.lastError = ""
 	a.cancelAllPermissionsLocked()
 

@@ -234,6 +234,10 @@ func (a *AgentController) SearchSessions(opts harness.SessionSearchOptions) ([]h
 	return harness.SearchSessions(opts)
 }
 
+func nativeSessionExists(root, sessionID string) (bool, error) {
+	return harness.SessionExists("", root, sessionID)
+}
+
 // ResumeSession switches this Agent controller (Native or external ACP) to a
 // previously saved session ID. The previous active runner is kept intact until
 // the target session initializes cleanly, and concurrent lifecycle operations
@@ -258,6 +262,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 	}
 	a.switching = true
 	root := a.root
+	customBackend := a.agentBackend
 	a.mu.Unlock()
 
 	clearedSwitching := false
@@ -268,6 +273,53 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 			a.mu.Unlock()
 		}
 	}()
+
+	if customBackend != nil {
+		exists, err := customBackend.SessionExists(root, sessionID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("session %q not found", sessionID)
+		}
+		custom, err := a.openCustomBackendRunner(context.Background(), sessionID)
+		if err != nil {
+			return err
+		}
+		a.mu.Lock()
+		if a.closed {
+			a.switching = false
+			clearedSwitching = true
+			a.mu.Unlock()
+			custom.Close()
+			return fmt.Errorf("agent controller is closed")
+		}
+		prev := a.runner
+		a.runner = custom
+		a.switching = false
+		clearedSwitching = true
+		a.sessionSeq++
+		a.instanceID = newControllerInstanceID()
+		a.allowedRules = map[string]bool{}
+		a.resolvedPerms = map[string]PermissionResolveResult{}
+		a.resetUsageLocked()
+		a.items = nil
+		a.markItemsDirtyLocked()
+		a.draft = ""
+		a.state = "ready"
+		a.lastError = ""
+		a.appendSystemLocked("Resumed session " + sessionID)
+		onFullCompact := a.onFullCompact
+		a.mu.Unlock()
+		if prev != nil {
+			prev.Close()
+		}
+		if onFullCompact != nil {
+			onFullCompact()
+		}
+		a.emitNotify()
+		return nil
+	}
 
 	exists, err := harness.SessionExists("", root, sessionID)
 	if err != nil {
@@ -295,7 +347,9 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.items = nil
 		a.markItemsDirtyLocked()
 		a.draft = ""
+		a.instanceID = newControllerInstanceID()
 		a.allowedRules = map[string]bool{}
+		a.resolvedPerms = map[string]PermissionResolveResult{}
 		a.state = "ready"
 		a.lastError = ""
 		a.replayLineageLocked(lineage)

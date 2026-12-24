@@ -481,21 +481,21 @@ func (a *App) paneRect(p *core.Pane) core.Rect {
 
 func (a *App) focusPane(paneID int) bool {
 	if a.viewOverride {
-		return a.mgr.FocusPaneInTab(paneID)
+		return a.layoutPort().FocusPaneInTab(paneID)
 	}
-	return a.mgr.FocusPane(paneID)
+	return a.layoutPort().FocusPane(paneID)
 }
 
 func (a *App) restorePane(paneID int) bool {
 	if a.viewOverride {
-		return a.mgr.RestorePaneInTab(paneID)
+		return a.layoutPort().RestorePaneInTab(paneID)
 	}
-	return a.mgr.RestorePane(paneID)
+	return a.layoutPort().RestorePane(paneID)
 }
 
 func (a *App) focusKind(kind core.PaneKind) *core.Pane {
 	wsID, tabID := a.viewScope()
-	return a.mgr.FocusKindIn(wsID, tabID, kind, a.compactCompanion())
+	return a.layoutPort().FocusKindIn(wsID, tabID, kind, a.compactCompanion())
 }
 
 func (a *App) paneState(kind core.PaneKind) core.PaneVisibility {
@@ -514,7 +514,7 @@ func (a *App) addTerminalTab() *core.TerminalTab {
 }
 
 func (a *App) breakPane(paneID int, title string) (*core.WorkspaceTab, error) {
-	tab, err := a.mgr.BreakPaneIn(paneID, title, !a.viewOverride)
+	tab, err := a.layoutPort().BreakPaneIn(paneID, title, !a.viewOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +525,7 @@ func (a *App) breakPane(paneID int, title string) (*core.WorkspaceTab, error) {
 }
 
 func (a *App) joinPane(srcID, dstID int, axis core.SplitAxis, ratio float64, before bool) error {
-	dstTabID, err := a.mgr.JoinPaneIn(srcID, dstID, axis, ratio, before, !a.viewOverride)
+	dstTabID, err := a.layoutPort().JoinPaneIn(srcID, dstID, axis, ratio, before, !a.viewOverride)
 	if err != nil {
 		return err
 	}
@@ -536,7 +536,7 @@ func (a *App) joinPane(srcID, dstID int, axis core.SplitAxis, ratio float64, bef
 }
 
 func (a *App) movePaneToRootSplit(srcID, dstWSID, dstTabID int, axis core.SplitAxis, ratio float64, before bool) error {
-	resTabID, err := a.mgr.MovePaneToRootSplitIn(srcID, dstWSID, dstTabID, axis, ratio, before, !a.viewOverride)
+	resTabID, err := a.layoutPort().MovePaneToRootSplitIn(srcID, dstWSID, dstTabID, axis, ratio, before, !a.viewOverride)
 	if err != nil {
 		return err
 	}
@@ -547,7 +547,7 @@ func (a *App) movePaneToRootSplit(srcID, dstWSID, dstTabID int, axis core.SplitA
 }
 
 func (a *App) mergeTabIntoPane(wsID, srcTabID, dstTabID, dstPaneID int, axis core.SplitAxis, ratio float64, before bool) error {
-	resTabID, err := a.mgr.MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID, axis, ratio, before, !a.viewOverride)
+	resTabID, err := a.layoutPort().MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID, axis, ratio, before, !a.viewOverride)
 	if err != nil {
 		return err
 	}

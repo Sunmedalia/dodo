@@ -639,7 +639,7 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "pane.toggle_sync_input":
 		wsID, tabID := a.viewScope()
-		on := a.mgr.ToggleSyncInputIn(wsID, tabID)
+		on := a.layoutPort().ToggleSyncInputIn(wsID, tabID)
 		if on {
 			a.Toast("Synchronize-panes ON (broadcasting to visible terminals)")
 		} else {
@@ -651,19 +651,19 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "pane.balance_layout":
 		wsID, tabID := a.viewScope()
-		if a.mgr.BalanceLayoutIn(wsID, tabID) {
+		if a.layoutPort().BalanceLayoutIn(wsID, tabID) {
 			a.Toast("Balanced split ratios")
 		}
 		return true
 	case "pane.swap_prev":
 		wsID, tabID := a.viewScope()
-		if a.mgr.SwapActivePaneCycleIn(wsID, tabID, -1) {
+		if a.layoutPort().SwapActivePaneCycleIn(wsID, tabID, -1) {
 			a.Toast("Swapped pane with previous")
 		}
 		return true
 	case "pane.swap_next":
 		wsID, tabID := a.viewScope()
-		if a.mgr.SwapActivePaneCycleIn(wsID, tabID, 1) {
+		if a.layoutPort().SwapActivePaneCycleIn(wsID, tabID, 1) {
 			a.Toast("Swapped pane with next")
 		}
 		return true
@@ -820,7 +820,7 @@ func (a *App) executeKeyAction(action string) bool {
 		return true
 	case "pane.nav_left":
 		wsID, tabID := a.viewScope()
-		if !a.mgr.NavigateIn(wsID, tabID, core.DirLeft, a.canvasRect) && a.sidebarRect.W > 0 {
+		if !a.layoutPort().NavigateIn(wsID, tabID, core.DirLeft, a.canvasRect) && a.sidebarRect.W > 0 {
 			a.focusSidebar()
 		} else {
 			a.SyncFocusWithActivePane()
@@ -830,37 +830,37 @@ func (a *App) executeKeyAction(action string) bool {
 		wsID, tabID := a.viewScope()
 		if a.focus == FocusSidebar {
 			a.SyncFocusWithActivePane()
-		} else if a.mgr.NavigateIn(wsID, tabID, core.DirRight, a.canvasRect) {
+		} else if a.layoutPort().NavigateIn(wsID, tabID, core.DirRight, a.canvasRect) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_up":
 		wsID, tabID := a.viewScope()
-		if a.mgr.NavigateIn(wsID, tabID, core.DirUp, a.canvasRect) {
+		if a.layoutPort().NavigateIn(wsID, tabID, core.DirUp, a.canvasRect) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.nav_down":
 		wsID, tabID := a.viewScope()
-		if a.mgr.NavigateIn(wsID, tabID, core.DirDown, a.canvasRect) {
+		if a.layoutPort().NavigateIn(wsID, tabID, core.DirDown, a.canvasRect) {
 			a.SyncFocusWithActivePane()
 		}
 		return true
 	case "pane.resize_left":
 		wsID, tabID := a.viewScope()
-		a.mgr.ResizeActiveIn(wsID, tabID, core.DirLeft, 0.05)
+		a.layoutPort().ResizeActiveIn(wsID, tabID, core.DirLeft, 0.05)
 		return true
 	case "pane.resize_right":
 		wsID, tabID := a.viewScope()
-		a.mgr.ResizeActiveIn(wsID, tabID, core.DirRight, 0.05)
+		a.layoutPort().ResizeActiveIn(wsID, tabID, core.DirRight, 0.05)
 		return true
 	case "pane.resize_up":
 		wsID, tabID := a.viewScope()
-		a.mgr.ResizeActiveIn(wsID, tabID, core.DirUp, 0.05)
+		a.layoutPort().ResizeActiveIn(wsID, tabID, core.DirUp, 0.05)
 		return true
 	case "pane.resize_down":
 		wsID, tabID := a.viewScope()
-		a.mgr.ResizeActiveIn(wsID, tabID, core.DirDown, 0.05)
+		a.layoutPort().ResizeActiveIn(wsID, tabID, core.DirDown, 0.05)
 		return true
 	case "workbench.workspace_1", "workbench.workspace_2", "workbench.workspace_3",
 		"workbench.workspace_4", "workbench.workspace_5", "workbench.workspace_6",

@@ -242,7 +242,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 				Label:  "Hide Pane",
 				Detail: "Keep running out of view (Menu / Ctrl+K restores)",
 				Action: func() {
-					if err := a.mgr.HidePane(paneID); err != nil {
+					if err := a.layoutPort().HidePane(paneID); err != nil {
 						a.Toast(err.Error())
 					}
 					a.reconcileThemePreview()

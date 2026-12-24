@@ -213,6 +213,7 @@ type MuxPermissionOption struct {
 
 type MuxPermissionInfo struct {
 	ID          string                `json:"id"`
+	InstanceID  string                `json:"instanceId,omitempty"`
 	WorkspaceID int                   `json:"workspaceId"`
 	PaneID      int                   `json:"paneId"`
 	AgentName   string                `json:"agentName,omitempty"`

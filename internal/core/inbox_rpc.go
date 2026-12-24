@@ -24,6 +24,10 @@ func (s *InboxService) Inbox(req daemon.MuxInboxRequest) (daemon.MuxInboxRespons
 	return s.HandleRPC(req)
 }
 
+func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+	return m.Inbox().HandleRPC(req)
+}
+
 // HandleRPC executes a `dodo mux inbox` / `dodo inbox` RPC request through
 // InboxService's single unified delivery, ack, and event pipeline.
 func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {

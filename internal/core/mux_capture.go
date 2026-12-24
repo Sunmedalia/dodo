@@ -750,6 +750,7 @@ func buildAgentCapture(wsID, paneID int, snap AgentSnapshot) *daemon.MuxAgentCap
 func permissionToDTO(wsID, paneID int, p *PendingPermission) daemon.MuxPermissionInfo {
 	pi := daemon.MuxPermissionInfo{
 		ID:          p.ID,
+		InstanceID:  p.InstanceID,
 		WorkspaceID: wsID,
 		PaneID:      paneID,
 		AgentName:   p.AgentName,

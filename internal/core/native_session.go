@@ -13,6 +13,7 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
+	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/review"
@@ -110,41 +111,26 @@ func (a *AgentController) initNativeRunnerWithSession(sessionID string) (nativeR
 	if mode != "" {
 		na.DefaultMode = mode
 	}
-	provID, provCfg, model := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
-	if modelOverridden && overrideProvID != "" && overrideModel != "" {
-		if pc, ok := na.EffectiveProviderConfig(overrideProvID); ok && !pc.Disabled {
-			provID, provCfg, model = overrideProvID, pc, overrideModel
-		}
-	}
-	if provID == "" || model == "" {
-		return nativeRunnerInit{}, errors.New("no LLM provider/model configured — open Settings → Providers (or Ctrl+K → Add LLM Provider) to add a provider and model")
-	}
-	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
 	if factory == nil {
 		return nativeRunnerInit{}, errors.New("LLM provider factory is not set")
 	}
-	provCfgExpanded := config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets)
-	prov, err := factory(provID, provCfgExpanded, apiKey, "")
+	var overrideProv, overrideMod string
+	if modelOverridden {
+		overrideProv, overrideMod = overrideProvID, overrideModel
+	}
+	resolved, err := agentrt.ResolveProviders(agentrt.ProviderResolveOptions{
+		NativeConfig:     na,
+		Secrets:          cfg.AgentSecrets,
+		OverrideProvider: overrideProv,
+		OverrideModel:    overrideMod,
+		Factory:          factory,
+	})
 	if err != nil {
-		return nativeRunnerInit{}, fmt.Errorf("init %s provider: %w", provID, err)
+		return nativeRunnerInit{}, err
 	}
-
-	var subProv llm.Provider
-	subModel := strings.TrimSpace(na.SubagentModel)
-	subProvID := strings.TrimSpace(na.SubagentProvider)
-	if subProvID != "" {
-		if spCfg, ok := na.EffectiveProviderConfig(subProvID); ok && !spCfg.Disabled {
-			spKey, _ := config.ResolveProviderAPIKey(subProvID, spCfg, cfg.AgentSecrets)
-			if sp, spErr := factory(subProvID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
-				subProv = sp
-				if subModel == "" {
-					subModel = na.DefaultModelForProvider(subProvID)
-				}
-			}
-		}
-	}
-
-	compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(na, cfg.AgentSecrets, provID, provCfg, prov, factory)
+	provID, provCfg, prov, model := resolved.PrimaryID, resolved.PrimaryCfg, resolved.Primary, resolved.Model
+	subProv, subModel := resolved.SubagentProvider, resolved.SubagentModel
+	compProv, compProvCfg, compModel, fallbacks := resolved.CompactionProv, resolved.CompactionProvCfg, resolved.CompactionModel, resolved.Fallbacks
 
 	localHost := agent.NewLocalHostEnvWithBackend(root, false, false, backend)
 	localHost.SetSecretEnv(agent.ProviderSecretEnvNames(na))
@@ -239,82 +225,7 @@ func resolveCompactionAndFallbacks(
 	primaryProv llm.Provider,
 	factory func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error),
 ) (llm.Provider, config.LLMProviderConfig, string, []harness.FallbackEntry) {
-	var compProv llm.Provider
-	var compProvCfg config.LLMProviderConfig
-	compModel := strings.TrimSpace(na.CompactionModel)
-	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
-		if cpCfg, ok := na.EffectiveProviderConfig(cpID); ok && !cpCfg.Disabled {
-			if cpID == primaryProvID && primaryProv != nil {
-				compProv = primaryProv
-				compProvCfg = cpCfg
-				if compModel == "" {
-					compModel = na.DefaultModelForProvider(cpID)
-				}
-			} else if factory != nil {
-				cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, secrets)
-				if cp, cpErr := factory(cpID, config.ExpandProviderConfigHeaders(cpCfg, secrets), cpKey, ""); cpErr == nil {
-					compProv = cp
-					compProvCfg = cpCfg
-					if compModel == "" {
-						compModel = na.DefaultModelForProvider(cpID)
-					}
-				}
-			}
-		}
-	} else if compModel != "" && primaryProv != nil {
-		compProv = primaryProv
-		compProvCfg = primaryProvCfg
-	}
-	if compProv == nil {
-		compModel = ""
-	}
-
-	var fallbacks []harness.FallbackEntry
-	seen := make(map[string]bool, len(na.FallbackModels))
-	for _, fb := range na.FallbackModels {
-		fbID := strings.TrimSpace(fb.Provider)
-		if fbID == "" {
-			continue
-		}
-		fbCfg, ok := na.EffectiveProviderConfig(fbID)
-		if !ok || fbCfg.Disabled {
-			continue
-		}
-		fbModel := strings.TrimSpace(fb.Model)
-		if fbModel == "" {
-			fbModel = na.DefaultModelForProvider(fbID)
-		}
-		if fbModel == "" {
-			continue
-		}
-		key := fbID + "\x00" + fbModel
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if fbID == primaryProvID && primaryProv != nil {
-			fallbacks = append(fallbacks, harness.FallbackEntry{
-				ProviderID:  fbID,
-				ProviderCfg: fbCfg,
-				Provider:    primaryProv,
-				Model:       fbModel,
-			})
-			continue
-		}
-		if factory == nil {
-			continue
-		}
-		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, secrets)
-		if fp, fpErr := factory(fbID, config.ExpandProviderConfigHeaders(fbCfg, secrets), fbKey, ""); fpErr == nil {
-			fallbacks = append(fallbacks, harness.FallbackEntry{
-				ProviderID:  fbID,
-				ProviderCfg: fbCfg,
-				Provider:    fp,
-				Model:       fbModel,
-			})
-		}
-	}
-	return compProv, compProvCfg, compModel, fallbacks
+	return agentrt.ResolveCompactionAndFallbacks(na, secrets, primaryProvID, primaryProvCfg, primaryProv, factory)
 }
 
 func boundedDetail(text string) string {

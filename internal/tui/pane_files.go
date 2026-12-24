@@ -628,7 +628,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *co
 			clickedLine := lineIdx
 			paneID := p.ID
 			a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
-				a.mgr.FocusPane(paneID)
+				a.layoutPort().FocusPane(paneID)
 				a.focus = FocusFiles
 				v.focusTree = false
 				v.codeLine = clickedLine

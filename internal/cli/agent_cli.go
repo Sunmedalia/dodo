@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
+	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/config"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
@@ -144,92 +144,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	if opts.Mode != "" {
 		na.DefaultMode = opts.Mode
 	}
-	if opts.ProviderID != "" {
-		na.DefaultProvider = opts.ProviderID
-	}
-	if opts.Model != "" {
-		na.DefaultModel = opts.Model
-	}
-	provID, provCfg, model := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
-	if opts.ProviderID != "" && opts.ProviderID != provID {
-		return 1, fmt.Errorf("provider %q has no enabled model", opts.ProviderID)
-	}
-	if opts.Model != "" && !strings.EqualFold(opts.Model, model) {
-		return 1, fmt.Errorf("model %q is not configured or is disabled for provider %q", opts.Model, provID)
-	}
-	if provID == "" || model == "" {
-		return 1, errors.New("no LLM provider/model configured; configure nativeAgent.providers.<id>.models in config.json or via Settings → Providers")
-	}
-	apiKey, _ := config.ResolveProviderAPIKey(provID, provCfg, cfg.AgentSecrets)
-	provider, err := newAgentCLIProvider(provID, config.ExpandProviderConfigHeaders(provCfg, cfg.AgentSecrets), apiKey, "")
-	if err != nil {
-		return 1, err
-	}
-
-	var subProv llm.Provider
-	subModel := strings.TrimSpace(na.SubagentModel)
-	if spID := strings.TrimSpace(na.SubagentProvider); spID != "" {
-		if spCfg, ok := na.EffectiveProviderConfig(spID); ok && !spCfg.Disabled {
-			spKey, _ := config.ResolveProviderAPIKey(spID, spCfg, cfg.AgentSecrets)
-			if sp, spErr := newAgentCLIProvider(spID, config.ExpandProviderConfigHeaders(spCfg, cfg.AgentSecrets), spKey, ""); spErr == nil {
-				subProv = sp
-				if subModel == "" {
-					subModel = na.DefaultModelForProvider(spID)
-				}
-			}
-		}
-	}
-
-	var compProv llm.Provider
-	var compProvCfg config.LLMProviderConfig
-	compModel := strings.TrimSpace(na.CompactionModel)
-	if cpID := strings.TrimSpace(na.CompactionProvider); cpID != "" {
-		if cpCfg, ok := na.EffectiveProviderConfig(cpID); ok && !cpCfg.Disabled {
-			cpKey, _ := config.ResolveProviderAPIKey(cpID, cpCfg, cfg.AgentSecrets)
-			if cp, cpErr := newAgentCLIProvider(cpID, config.ExpandProviderConfigHeaders(cpCfg, cfg.AgentSecrets), cpKey, ""); cpErr == nil {
-				compProv = cp
-				compProvCfg = cpCfg
-				if compModel == "" {
-					compModel = na.DefaultModelForProvider(cpID)
-				}
-			}
-		}
-	} else if compModel != "" {
-		compProv = provider
-		compProvCfg = provCfg
-	}
-
-	var fallbacks []harness.FallbackEntry
-	for _, fb := range na.FallbackModels {
-		fbID := strings.TrimSpace(fb.Provider)
-		if fbID == "" {
-			continue
-		}
-		fbCfg, ok := na.EffectiveProviderConfig(fbID)
-		if !ok || fbCfg.Disabled {
-			continue
-		}
-		fbModel := strings.TrimSpace(fb.Model)
-		if fbModel == "" {
-			fbModel = na.DefaultModelForProvider(fbID)
-		}
-		if fbModel == "" {
-			continue
-		}
-		if fbID == provID {
-			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: provider, Model: fbModel})
-			continue
-		}
-		fbKey, _ := config.ResolveProviderAPIKey(fbID, fbCfg, cfg.AgentSecrets)
-		if fp, fpErr := newAgentCLIProvider(fbID, config.ExpandProviderConfigHeaders(fbCfg, cfg.AgentSecrets), fbKey, ""); fpErr == nil {
-			fallbacks = append(fallbacks, harness.FallbackEntry{ProviderID: fbID, ProviderCfg: fbCfg, Provider: fp, Model: fbModel})
-		}
-	}
 
 	backend := workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(false)))
 	defer backend.Close()
-	host := agent.NewLocalHostEnvWithBackend(ws, !config.IsWritableMode(na.EffectiveMode()), opts.AutoApprove, backend)
-	host.SetSecretEnv(agent.ProviderSecretEnvNames(na))
 	enc := json.NewEncoder(os.Stdout)
 	var outMu sync.Mutex // harness already serializes events; keep output writes atomic regardless
 
@@ -242,26 +159,28 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	if opts.JSONOutput {
 		streamOutput = harness.StreamResettable
 	}
-	sess, err := harness.NewSession(harness.Options{
-		StreamOutput:        streamOutput,
-		AgentName:           config.NativeAgentID,
-		WorkspaceKey:        ws,
-		ConfigDir:           cfgDir,
-		Config:              na,
-		MCPSecrets:          cfg.AgentMCPSecrets,
-		WorkspaceMCPTrusted: workspaceMCPTrusted,
-		ProviderID:          provID,
-		ProviderCfg:         provCfg,
-		Provider:            provider,
-		Model:               model,
-		SubagentProvider:    subProv,
-		SubagentModel:       subModel,
-		CompactionProvider:  compProv,
-		CompactionModel:     compModel,
-		CompactionProvCfg:   compProvCfg,
-		Fallbacks:           fallbacks,
-		Host:                host,
-		OnEvent: func(ev harness.Event) {
+	rtSess, err := agentrt.NewSession(agentrt.Options{
+		StreamOutput:         streamOutput,
+		AgentName:            config.NativeAgentID,
+		WorkspaceRoot:        ws,
+		ConfigDir:            cfgDir,
+		Config:               na,
+		Secrets:              cfg.AgentSecrets,
+		MCPSecrets:           cfg.AgentMCPSecrets,
+		TrustedFolders:       cfg.TrustedFolders,
+		TrustWorkspaceMCP:    workspaceMCPTrusted,
+		ProviderID:           opts.ProviderID,
+		Model:                opts.Model,
+		StrictProviderSelect: true,
+		AutoApprove:          opts.AutoApprove,
+		DenyAll:              !opts.AutoApprove,
+		ProviderFactory:      newAgentCLIProvider,
+		Backend:              backend,
+		OnEvent: func(rev agentrt.RuntimeEvent) {
+			if rev.Kind != agentrt.EventHarness || rev.HarnessEvent == nil {
+				return
+			}
+			ev := *rev.HarnessEvent
 			outMu.Lock()
 			defer outMu.Unlock()
 			if opts.JSONOutput {
@@ -285,8 +204,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	defer sess.Close()
-	if !host.ReadOnly() {
+	defer rtSess.Close()
+	sess := rtSess.HarnessSession()
+	if !rtSess.Capabilities().Host.ReadOnly {
 		if !workspaceMCPTrusted && hasWorkspaceMCPConfig(ws) && !opts.JSONOutput {
 			fmt.Fprintf(os.Stderr, "[mcp] skipped workspace MCP config in %s (directory not in trustedFolders; pass --agent-trust-workspace-mcp to opt in)\n", ws)
 		}
@@ -302,14 +222,14 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		if maxCost < 0 {
 			maxCost = 0
 		}
-		gState, gErr := sess.RunGoal(ctx, harness.GoalConfig{
+		gState, _, gErr := rtSess.RunGoal(ctx, harness.GoalConfig{
 			Objective:      opts.Prompt,
 			VerifyCmd:      opts.GoalVerify,
 			MaxIterations:  opts.GoalMaxIters,
 			MaxCostUSD:     maxCost,
 			Timeout:        opts.Timeout,
 			VerifySubagent: opts.GoalAudit,
-		}, nil)
+		})
 		if !opts.JSONOutput {
 			fmt.Println()
 		}
@@ -330,7 +250,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		if maxCost < 0 {
 			maxCost = 0
 		}
-		lState, lErr := harness.RunLoop(ctx, sess, harness.LoopConfig{
+		lState, _, lErr := rtSess.RunLoop(ctx, harness.LoopConfig{
 			Prompt:        opts.Prompt,
 			Interval:      opts.LoopInterval,
 			MaxIterations: opts.LoopMax,
@@ -339,7 +259,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 			FreshContext:  opts.LoopFresh,
 			MaxCostUSD:    maxCost,
 			Timeout:       opts.Timeout,
-		}, nil)
+		})
 		if !opts.JSONOutput {
 			fmt.Println()
 		}
@@ -356,7 +276,8 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		}
 	}
 
-	stopReason, err := sess.Prompt(ctx, opts.Prompt, nil, nil)
+	turnRes, err := rtSess.Send(ctx, opts.Prompt, harness.PromptOptions{})
+	stopReason := turnRes.StopReason
 	if !opts.JSONOutput {
 		fmt.Println()
 	}

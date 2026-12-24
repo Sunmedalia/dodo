@@ -13,6 +13,10 @@ import (
 	"dodo/internal/daemon"
 )
 
+// WorkbenchSnapshot aliases the persisted workbench snapshot schema so core
+// session services do not import daemon transport packages directly.
+type WorkbenchSnapshot = daemon.WorkbenchSnapshot
+
 // Repository abstracts workbench snapshot persistence so core session logic
 // can run against atomic files in production or in-memory fakes in unit tests.
 type Repository interface {

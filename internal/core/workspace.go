@@ -323,6 +323,7 @@ type ManagerOptions struct {
 	Root             string
 	Config           config.Config
 	Backend          workspace.Backend
+	AgentBackend     AgentBackend // optional pluggable agent backend (default: built-in native runtime)
 	DaemonID         string
 	DaemonSock       string
 	InboxPath        string // optional override for shared inbox JSONL persistence
@@ -402,6 +403,7 @@ type WorkspaceManager struct {
 	root            string
 	cfg             config.Config
 	backend         workspace.Backend
+	agentBackend    AgentBackend
 	clock           ports.Clock
 	cmdRunner       ports.CommandRunner
 	procInspector   ports.ProcessInspector
@@ -522,6 +524,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		root:            root,
 		cfg:             cfg,
 		backend:         backend,
+		agentBackend:    opts.AgentBackend,
 		clock:           clk,
 		cmdRunner:       cmdRunner,
 		procInspector:   procInspector,
