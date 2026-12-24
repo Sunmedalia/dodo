@@ -416,3 +416,69 @@ func TestInboxServiceParityWithWorkspaceManager(t *testing.T) {
 		t.Fatalf("expected 1 inbox.acked event from native tool, got %+v", evs)
 	}
 }
+
+type failSecondReadStore struct {
+	InboxStore
+	writes int
+}
+
+func (s *failSecondReadStore) SetRead(change inbox.ReadChange) (int, error) {
+	s.writes++
+	if s.writes == 2 {
+		return 0, errors.New("read state unavailable")
+	}
+	return s.InboxStore.SetRead(change)
+}
+
+func TestInboxEventsTrackCommittedWrites(t *testing.T) {
+	for _, backend := range []string{"memory", "file"} {
+		t.Run(backend, func(t *testing.T) {
+			path := ""
+			if backend == "file" {
+				path = filepath.Join(t.TempDir(), "inbox.jsonl")
+			}
+			raw, err := inbox.Open(path, inbox.DefaultMaxMessages)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := &failSecondReadStore{InboxStore: raw}
+			bus := events.NewBus()
+			ch, unsub := bus.Subscribe(0, 16)
+			defer unsub()
+			changes := 0
+			orch := &fakeInboxOrch{targets: map[string]struct{ runID, target string }{"task:t1": {"run-1", "pn_pi1"}}, notifyErr: errors.New("scheduler unavailable")}
+			svc := NewInboxService(InboxServiceOptions{Store: st, Locator: newFakeInboxPaneLocator(), Orchestration: orch, Publisher: bus, OnChange: func() { changes++ }})
+			resp, err := svc.HandleRPC(daemon.MuxInboxRequest{Action: "send", From: "dodo", To: "task:t1", Kind: "question", Title: "hello"})
+			if err != nil || !resp.OK || resp.Message == nil || !strings.Contains(resp.Warning, orch.notifyErr.Error()) {
+				t.Fatalf("stored post must return a delivery warning: %+v, %v", resp, err)
+			}
+			evs := drainBusEvents(ch)
+			if _, ok := raw.Get(resp.Message.ID); !ok || len(evs) != 1 || evs[0].Type != "inbox.message" || evs[0].InboxID != resp.Message.DisplayID() || changes != 1 {
+				t.Fatalf("stored=%v events=%v changes=%d", ok, evs, changes)
+			}
+			one, err := svc.PostErr(inbox.Message{From: "dodo", To: "pn_unnamed", Title: "one"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			two, err := svc.PostErr(inbox.Message{From: "dodo", To: "claude", Title: "two"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			drainBusEvents(ch)
+			changes = 0
+			req := daemon.MuxInboxRequest{Action: "ack", SenderPane: "pn_unnamed", IDs: []uint64{one.ID, two.ID}}
+			_, err = svc.HandleRPC(req)
+			evs = drainBusEvents(ch)
+			m, _ := st.Get(one.ID)
+			if err == nil || !m.IsReadBy("pn_unnamed") || len(evs) != 1 || evs[0].Type != "inbox.acked" || evs[0].InboxID != one.DisplayID() || changes != 1 {
+				t.Fatalf("partial ack: err=%v events=%v changes=%d", err, evs, changes)
+			}
+			if _, err = svc.HandleRPC(req); err != nil {
+				t.Fatal(err)
+			}
+			if evs = drainBusEvents(ch); len(evs) != 1 || evs[0].InboxID != two.DisplayID() || changes != 2 {
+				t.Fatalf("retry: events=%v changes=%d", evs, changes)
+			}
+		})
+	}
+}

@@ -57,10 +57,14 @@ type IOControlService interface {
 	RunScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error)
 }
 
-// SessionControlService handles layout dump/apply and session snapshot RPC actions.
-type SessionControlService interface {
+// LayoutControlService manages live workspace layouts.
+type LayoutControlService interface {
 	DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error)
 	ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error)
+}
+
+// SessionControlService manages persisted workbench snapshots.
+type SessionControlService interface {
 	SaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
 	RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
 }
@@ -194,12 +198,16 @@ func RegisterIOHandlers(r *Router, svc IOControlService) {
 	HandleTyped(r, daemon.ActionMuxRunScript, svc.RunScript)
 }
 
-// RegisterSessionHandlers registers layout and session snapshot actions on r.
-func RegisterSessionHandlers(r *Router, svc SessionControlService) {
+// RegisterLayoutHandlers registers live layout operations on r.
+func RegisterLayoutHandlers(r *Router, svc LayoutControlService) {
 	HandleTyped(r, daemon.ActionMuxDumpLayout, func(_ context.Context, req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
 		return svc.DumpLayout(req)
 	})
 	HandleTyped(r, daemon.ActionMuxApplyLayout, svc.ApplyLayout)
+}
+
+// RegisterSessionHandlers registers session snapshot actions on r.
+func RegisterSessionHandlers(r *Router, svc SessionControlService) {
 	HandleTyped(r, daemon.ActionMuxSaveSession, func(_ context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
 		return svc.SaveSession(req)
 	})

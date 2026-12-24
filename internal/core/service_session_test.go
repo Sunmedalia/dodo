@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
@@ -675,4 +676,45 @@ func TestDaemonHostConcurrentAutoSaverAndShutdownRaces(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestSessionStartupProtectsUnreadableAndUnbackedSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "snapshot")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".corrupt.123", 0700); err != nil {
+		t.Fatal(err)
+	}
+	opts := SessionServiceOptions{Workbench: &fakeSessionWorkbench{root: dir}, Path: path, Repo: session.FileRepository{}, Clock: fixedClock{time.Unix(123, 0)}}
+	cfg := config.Config{SessionRestore: "auto"}
+	out := NewSessionService(opts).RestoreStartup(context.Background(), cfg, StartupRestoreOptions{})
+	if data, err := os.ReadFile(path); !out.PauseAutoSave || err != nil || string(data) != "{" || !strings.Contains(out.StartupToast, "back up") {
+		t.Fatalf("backup failure: result=%+v bytes=%q err=%v", out, data, err)
+	}
+	repo := session.NewMemoryRepository()
+	repo.SeedRaw(path, []byte("original"))
+	repo.LoadErr = os.ErrPermission
+	opts.Repo = repo
+	out = NewSessionService(opts).RestoreStartup(context.Background(), cfg, StartupRestoreOptions{})
+	if data, err := repo.ReadRaw(path); !out.PauseAutoSave || err != nil || string(data) != "original" {
+		t.Fatalf("read failure: result=%+v bytes=%q err=%v", out, data, err)
+	}
+}
+
+func TestStandaloneSessionHandlersExcludeLiveLayout(t *testing.T) {
+	svc := NewSessionService(SessionServiceOptions{Workbench: &fakeSessionWorkbench{root: t.TempDir()}, Repo: session.NewMemoryRepository(), Path: "test"})
+	router := muxrpc.NewRouter()
+	muxrpc.RegisterSessionHandlers(router, svc)
+	if _, err := router.Dispatch(context.Background(), daemon.ActionMuxSaveSession, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{daemon.ActionMuxDumpLayout, daemon.ActionMuxApplyLayout} {
+		_, err := router.Dispatch(context.Background(), action, nil)
+		var ce *daemon.ControlError
+		if !errors.As(err, &ce) || ce.Code != daemon.CodeControlUnsupported {
+			t.Fatalf("%s must require separate layout handler: %v", action, err)
+		}
+	}
 }

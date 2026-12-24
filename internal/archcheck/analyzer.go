@@ -238,7 +238,13 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 }
 
 func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection) (Violation, bool) {
-	named, isPtr := unwrapNamedType(sel.Recv())
+	// Promoted methods are selected on the outer struct, but the declared
+	// receiver still identifies the package and type owning the operation.
+	sig, ok := sel.Obj().Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return Violation{}, false
+	}
+	named, isPtr := unwrapNamedType(sig.Recv().Type())
 	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
 		return Violation{}, false
 	}

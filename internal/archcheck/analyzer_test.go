@@ -323,3 +323,17 @@ func TestCheckModuleLiveRepo(t *testing.T) {
 		t.Fatalf("Violation.String() = %q, want %q", sample.String(), want)
 	}
 }
+
+func TestPromotedMethodsUseDeclaringReceiver(t *testing.T) {
+	src := `package tui
+import ("dodo/internal/group"; "dodo/internal/core")
+type wrapper struct{*group.Store;*core.WorkspaceManager}
+func bad(w wrapper){w.ListMembers("g");w.Backend()}
+type safe struct{*group.Store}
+func (safe) ListMembers(ref string) []string {return nil}
+func ok(w safe){w.ListMembers("g")}`
+	vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/embed.go", src)
+	if len(vs) != 2 || vs[0].Line != 4 || vs[1].Line != 4 {
+		t.Fatalf("expected two promoted-method violations, got %v", vs)
+	}
+}

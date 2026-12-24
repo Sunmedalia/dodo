@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,9 +47,6 @@ type SessionService struct {
 	mu          sync.RWMutex
 	sessionPath string
 	uiStateFn   func() *WorkbenchUIState
-
-	// Optional manager back-reference only for layout dump/apply RPC methods.
-	mgr *WorkspaceManager
 }
 
 // NewSessionService constructs a SessionService wired with narrow ports.
@@ -289,10 +287,14 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 				}
 			}
 		} else if !os.IsNotExist(loadErr) {
-			if backupPath, renErr := repo.BackupCorrupt(snapPath, s.clock.Now()); renErr == nil {
+			if !errors.Is(loadErr, session.ErrInvalidSnapshot) {
+				out.PauseAutoSave = true
+				out.StartupToast = fmt.Sprintf("Cannot read session snapshot: %v (auto-save paused)", loadErr)
+			} else if backupPath, renErr := repo.BackupCorrupt(snapPath, s.clock.Now()); renErr == nil {
 				out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
 			} else {
-				out.StartupToast = "Corrupt session snapshot skipped: " + loadErr.Error()
+				out.PauseAutoSave = true
+				out.StartupToast = fmt.Sprintf("Cannot back up corrupt session snapshot: %v (auto-save paused)", renErr)
 			}
 		}
 	}
@@ -371,12 +373,4 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 		Resumed:     res.ResumedAgent,
 		Warnings:    res.Warnings,
 	}, nil
-}
-
-func (s *SessionService) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
-	return s.mgr.muxDumpLayout(req)
-}
-
-func (s *SessionService) ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error) {
-	return s.mgr.muxApplyLayout(ctx, req)
 }

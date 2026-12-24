@@ -390,3 +390,38 @@ func TestCLIDaemonBridgeInjectedClientAndStreams(t *testing.T) {
 		t.Fatalf("bridge stdout = %q, want %q", got, "pong:ping")
 	}
 }
+
+func TestCLIMuxRestartSaveFailureKeepsDaemonRunning(t *testing.T) {
+	t.Parallel()
+	if !daemon.Supported() {
+		t.Skip("daemon unsupported on this platform")
+	}
+
+	root := daemon.CanonicalPath(t.TempDir())
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	rec := &recordingDaemonClient{
+		onStopRemove: true, saveErr: errors.New("disk full"),
+		daemons: []daemon.Info{
+			{ID: "d-old", PID: 9001, Root: root, SocketPath: "/fake/d-old.sock"},
+		},
+	}
+
+	var stdout, stderr bytes.Buffer
+	app := New(Options{
+		Client: rec,
+		Env: MuxCLIEnv{
+			Stdout: &stdout,
+			Stderr: &stderr,
+			Getenv: func(k string) string { return "" },
+			Getwd:  func() (string, error) { return root, nil },
+		},
+	})
+
+	code, err := app.Run([]string{"mux", "--config", cfgPath, "--dir", root, "--json", "restart"})
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "disk full") || stdout.Len() != 0 {
+		t.Fatalf("restart after failed save: code=%d err=%v stdout=%q", code, err, stdout.String())
+	}
+	if ops := rec.ops(); !slices.Equal(ops, []string{"control:" + daemon.ActionMuxSaveSession}) {
+		t.Fatalf("unexpected operations after failed save: %v", ops)
+	}
+}

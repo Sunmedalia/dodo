@@ -90,10 +90,7 @@ func (a *App) uiStateSnapshot() *core.WorkbenchUIState {
 	}
 }
 
-func (a *App) saveSessionSnapshotNow() {
-	if a.mgr == nil {
-		return
-	}
+func (a *App) resumeSessionAutoSave() {
 	a.pauseSessionAutoSave = false
 	if a.sessionSaver != nil {
 		a.sessionSaver.SetPaused(false)
@@ -103,12 +100,19 @@ func (a *App) saveSessionSnapshotNow() {
 			hs.SetPaused(false)
 		}
 	}
+}
+
+func (a *App) saveSessionSnapshotNow() {
+	if a.mgr == nil {
+		return
+	}
 	a.syncSavedUIState()
 	path, snap, err := a.mgr.Sessions().Save("", a.uiStateSnapshot())
 	if err != nil {
 		a.Toast("Save session failed: " + err.Error())
 		return
 	}
+	a.resumeSessionAutoSave()
 	a.Toast(fmt.Sprintf("Saved session (%d workspace(s)) -> %s", len(snap.Workspaces), filepath.Base(path)))
 }
 
@@ -126,15 +130,7 @@ func (a *App) restoreSessionSnapshotNow() {
 		a.Toast("Restore session failed: " + err.Error())
 		return
 	}
-	a.pauseSessionAutoSave = false
-	if a.sessionSaver != nil {
-		a.sessionSaver.SetPaused(false)
-	}
-	if a.host != nil {
-		if hs := a.host.SessionAutoSaver(); hs != nil {
-			hs.SetPaused(false)
-		}
-	}
+	a.resumeSessionAutoSave()
 	if res.SidebarOpen != nil {
 		a.sidebarOpen = *res.SidebarOpen
 	}

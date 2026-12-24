@@ -139,6 +139,7 @@ func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterPaneHandlers(r, ad)
 	muxrpc.RegisterWorkspaceHandlers(r, ad)
 	muxrpc.RegisterIOHandlers(r, ad)
+	muxrpc.RegisterLayoutHandlers(r, m)
 	muxrpc.RegisterSessionHandlers(r, m.Sessions())
 	muxrpc.RegisterAgentHandlers(r, ad)
 	muxrpc.RegisterInboxHandlers(r, m.Inbox())

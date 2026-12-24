@@ -279,15 +279,19 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 		Body:           body,
 		FilePath:       req.FilePath,
 	})
-	if err != nil {
+	if err != nil && saved.ID == 0 {
 		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+	}
+	warning := s.DeliveryWarning(saved)
+	if err != nil {
+		warning = strings.TrimSpace(warning + " " + err.Error())
 	}
 	return daemon.MuxInboxResponse{
 		OK:       true,
 		Path:     s.Path(),
 		Message:  &saved,
 		Affected: 1,
-		Warning:  s.DeliveryWarning(saved),
+		Warning:  warning,
 	}, nil
 }
 
@@ -357,7 +361,11 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 		return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
 	}
 	requireKnown := !inferredFromPane
-	var paneChanged, readerChanged []uint64
+	mark := func(reader string, ids []uint64, upTo uint64, known bool) (int, error) {
+		return s.commitRead(inbox.ReadChange{
+			Reader: reader, IDs: ids, UpTo: upTo, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: known,
+		}, action == "ack")
+	}
 	var n int
 	var err error
 	if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -373,7 +381,7 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 			}
 			if len(paneIDs) > 0 {
 				var pn int
-				pn, err = s.store.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+				pn, err = mark(senderPaneUID, paneIDs, 0, false)
 				n += pn
 				if len(otherIDs) == 0 {
 					reader = senderPaneUID
@@ -381,7 +389,7 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 			}
 			if err == nil && len(otherIDs) > 0 {
 				var on int
-				on, err = s.store.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, IDs: otherIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+				on, err = mark(reader, otherIDs, 0, false)
 				n += on
 			}
 		} else {
@@ -399,27 +407,23 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 			}
 			if len(paneIDs) > 0 {
 				var pn int
-				pn, err = s.store.SetRead(inbox.ReadChange{Changed: &paneChanged, Reader: senderPaneUID, IDs: paneIDs, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+				pn, err = mark(senderPaneUID, paneIDs, 0, false)
 				n += pn
 			}
 			if err == nil {
 				var on int
-				on, err = s.store.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: false})
+				on, err = mark(reader, nil, upToID, false)
 				n += on
 			}
 		}
 	} else {
-		n, err = s.store.SetRead(inbox.ReadChange{Changed: &readerChanged, Reader: reader, UpTo: upToID, IDs: ids, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: requireKnown})
+		n, err = mark(reader, ids, upToID, requireKnown)
 	}
 	if n > 0 {
 		s.emitChange()
 	}
 	if err != nil {
 		return daemon.MuxInboxResponse{}, inboxControlErr(err)
-	}
-	if action == "ack" {
-		s.publishAckEvents(senderPaneUID, paneChanged)
-		s.publishAckEvents(reader, readerChanged)
 	}
 	unreadRem := s.UnreadCount(reader, req.WorkspaceID)
 	if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {

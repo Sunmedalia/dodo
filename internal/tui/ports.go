@@ -369,7 +369,14 @@ func (a *App) catalogPort() CatalogPort {
 
 var errGroupUnavailable = errors.New("group service unavailable")
 
-func requireGroupPort(gp GroupPort) (GroupPort, error) {
+func requireGroupMessagingPort(gp GroupMessagingPort) (GroupMessagingPort, error) {
+	if gp == nil {
+		return nil, errGroupUnavailable
+	}
+	return gp, nil
+}
+
+func requireGroupQueryPort(gp GroupQueryPort) (GroupQueryPort, error) {
 	if gp == nil {
 		return nil, errGroupUnavailable
 	}

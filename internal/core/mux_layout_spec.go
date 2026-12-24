@@ -10,7 +10,7 @@ import (
 	"dodo/internal/daemon"
 )
 
-func (m *WorkspaceManager) muxDumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
+func (m *WorkspaceManager) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
 	m.flushAllPendingTerminals(req.Target)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -74,7 +74,7 @@ func validateLayoutNodeSpec(n *daemon.MuxLayoutNodeSpec, baseRoot string) error 
 	return nil
 }
 
-func (m *WorkspaceManager) muxApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error) {
+func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error) {
 	spec := req.Spec
 	if len(spec.Tabs) == 0 {
 		return daemon.MuxApplyLayoutResponse{}, invalidControl("layout spec requires at least one tab")

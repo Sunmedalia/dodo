@@ -508,7 +508,7 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 			}
 			amend := bools["amend"]
 			root := ws.Root
-			backend := a.gitPort()
+			backend := a.gitStagingPort()
 			a.runCheckoutOpAsync(ws, "", "Committing", func(ctx context.Context) error {
 				return backend.Commit(ctx, root, msg, amend)
 			}, func(err error) {
@@ -532,7 +532,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 		return
 	}
 	root := ws.Root
-	backend := a.gitPort()
+	backend := a.gitStagingPort()
 	switch kind {
 	case "fetch":
 		a.Toast("Fetching from remote…")

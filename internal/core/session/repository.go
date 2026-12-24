@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,13 +21,16 @@ type Repository interface {
 	BackupCorrupt(path string, now time.Time) (string, error)
 }
 
+// ErrInvalidSnapshot distinguishes corrupt data from transient read failures.
+var ErrInvalidSnapshot = errors.New("invalid session snapshot")
+
 func decodeSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, error) {
 	var snap daemon.WorkbenchSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
-		return snap, fmt.Errorf("decode session snapshot: %w", err)
+		return snap, fmt.Errorf("%w: decode session snapshot: %w", ErrInvalidSnapshot, err)
 	}
 	if len(snap.Workspaces) == 0 {
-		return snap, fmt.Errorf("session snapshot contains no workspaces")
+		return snap, fmt.Errorf("%w: session snapshot contains no workspaces", ErrInvalidSnapshot)
 	}
 	return snap, nil
 }

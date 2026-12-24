@@ -182,7 +182,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 	if a.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
 		if from.ActivePaneID != id {
-			a.paneReturn.groupID = a.groupPort().GroupPaneID(from.ActivePaneID)
+			a.paneReturn.groupID = a.groupQueryPort().GroupPaneID(from.ActivePaneID)
 		}
 		return true
 	}
@@ -307,10 +307,14 @@ func parseDecisionSlashArgs(arg string) (supersedeRefs []string, body string, er
 }
 
 func (a *App) confirmClearGroup(id string) {
+	if a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
+		return
+	}
 	a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
 		post := a.groupModalPost()
 		a.spawnBG(func(ctx context.Context) {
-			resetCount, err := a.groupPort().ClearGroup(ctx, id)
+			resetCount, err := a.groupMessagingPort().ClearGroup(ctx, id)
 			post(func() {
 				if err != nil {
 					a.Toast(err.Error())

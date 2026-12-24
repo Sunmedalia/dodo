@@ -29,7 +29,7 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 		return
 	}
 	root, wsID := ws.Root, ws.ID
-	backend := a.gitPort()
+	backend := a.gitBranchPort()
 	var anchorCopy *core.Rect
 	if anchor != nil {
 		c := *anchor
@@ -405,7 +405,7 @@ func (a *App) fetchPRDetail(root, key string, number int) {
 	d := &prDetail{seq: a.nextPRSeq(), loading: true}
 	st.details[key] = d
 	seq := d.seq
-	backend := a.gitPort()
+	backend := a.gitPRPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
@@ -432,7 +432,7 @@ func (a *App) fetchPRListState(root string, state gitservice.PRState, limit int,
 	lc.limit = limit
 	lc.search = search
 	seq := lc.seq
-	backend := a.gitPort()
+	backend := a.gitPRPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
@@ -463,7 +463,7 @@ func (a *App) ensurePRDiff(root string, number int) *prDiffCache {
 	df := &prDiffCache{seq: a.nextPRSeq(), loading: true}
 	st.diffs[number] = df
 	seq := df.seq
-	backend := a.gitPort()
+	backend := a.gitPRPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()

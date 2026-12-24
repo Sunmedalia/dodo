@@ -293,7 +293,7 @@ func (a *App) hasActiveSpinner() bool {
 	if a.hasEdgeAutoScroll() {
 		return true
 	}
-	if a.mgr != nil && (a.mgr.GlobalStats().RunningAgents > 0 || a.groupPort().HasActiveGroupDispatches()) {
+	if a.mgr != nil && (a.mgr.GlobalStats().RunningAgents > 0 || a.groupDispatchPort().HasActiveGroupDispatches()) {
 		return true
 	}
 	if len(a.groupWaking) > 0 {

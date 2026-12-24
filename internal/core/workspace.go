@@ -566,7 +566,6 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		Repo:      sessRepo,
 		Clock:     clk,
 	})
-	m.sessionSvc.mgr = m
 	m.inboxSvc = NewInboxService(InboxServiceOptions{
 		Store:         inboxStore,
 		Locator:       managerInboxLocator{m: m},

@@ -298,18 +298,18 @@ func TestMuxDumpApplyLayoutAndBatch(t *testing.T) {
 	if _, err := mgr.muxSplit(daemon.MuxSplitRequest{Axis: "vertical", Kind: "terminal", Title: "tests"}); err != nil {
 		t.Fatal(err)
 	}
-	spec, err := mgr.muxDumpLayout(daemon.MuxTargetRequest{})
+	spec, err := mgr.DumpLayout(daemon.MuxTargetRequest{})
 	if err != nil || len(spec.Tabs) != 1 || spec.Tabs[0].Layout == nil || spec.Tabs[0].Layout.Axis != "vertical" {
 		t.Fatalf("unexpected dumped layout: %+v err=%v", spec, err)
 	}
 
 	// Apply dumped layout into a new workspace.
-	applyRes, err := mgr.muxApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
+	applyRes, err := mgr.ApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
 		NewWorkspace: true,
 		Spec:         spec,
 	})
 	if err != nil || !applyRes.OK || len(applyRes.Workspace.Panes) != 2 {
-		t.Fatalf("muxApplyLayout failed: %+v err=%v", applyRes, err)
+		t.Fatalf("ApplyLayout failed: %+v err=%v", applyRes, err)
 	}
 
 	// Test muxBatch (valid item + failing item + stopOnError).
@@ -539,9 +539,9 @@ func TestMuxReviewRegressions(t *testing.T) {
 		t.Fatalf("expected tab ActivePaneIDs updated after cross-tab swap: tab1=%d tab2=%d", tab1.ActivePaneID, tab2.ActivePaneID)
 	}
 
-	// 4. muxApplyLayout rejects nonexistent leaf dir BEFORE destroying existing panes.
+	// 4. ApplyLayout rejects nonexistent leaf dir BEFORE destroying existing panes.
 	beforeCount := len(ws.Panes)
-	_, err = mgr.muxApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
+	_, err = mgr.ApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
 		Spec: daemon.MuxLayoutSpec{
 			Version: 1,
 			Tabs: []daemon.MuxTabLayoutSpec{
@@ -563,14 +563,14 @@ func TestMuxReviewRegressions(t *testing.T) {
 		t.Fatalf("expected only completed/new tail lines, got %q", got)
 	}
 
-	// 6. muxApplyLayout respects busy guard on existing workspace unless Force=true,
+	// 6. ApplyLayout respects busy guard on existing workspace unless Force=true,
 	//    and does NOT try to recreate a worktree when NewWorkspace=false.
 	agPane2 := ws.FindPaneByKindAny(PaneAgent)
 	agPane2.Agent.mu.Lock()
 	agPane2.Agent.turnActive = true
 	agPane2.Agent.mu.Unlock()
 
-	_, err = mgr.muxApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
+	_, err = mgr.ApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
 		Spec: daemon.MuxLayoutSpec{
 			Version:  1,
 			Worktree: "dodo/existing-branch",
@@ -583,7 +583,7 @@ func TestMuxReviewRegressions(t *testing.T) {
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlBusy {
 		t.Fatalf("expected CodeControlBusy when replacing busy workspace without Force, got %v", err)
 	}
-	resApply, err := mgr.muxApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
+	resApply, err := mgr.ApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
 		Force: true,
 		Spec: daemon.MuxLayoutSpec{
 			Version:  1,

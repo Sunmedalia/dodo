@@ -76,10 +76,10 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 }
 
 func (a *App) openGroupRoundPickerModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -176,10 +176,14 @@ func (a *App) openGroupRoundPickerModal(v *groupPaneView) {
 }
 
 func (a *App) openGroupCouncilModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if a.groupMessagingPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
+		return
+	}
+	gp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -239,7 +243,7 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 			if chair == "" || prompt == "" {
 				return fmt.Errorf("chair and review prompt are required")
 			}
-			res, err := a.groupPort().StartCouncil(context.Background(), core.CouncilRequest{
+			res, err := a.groupMessagingPort().StartCouncil(context.Background(), core.CouncilRequest{
 				GroupRef:  v.groupID,
 				Reviewers: reviewers,
 				Chair:     chair,
@@ -262,10 +266,14 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 }
 
 func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if a.groupDispatchPort() == nil {
+		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
+		return
+	}
+	gp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -292,7 +300,7 @@ func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
 			Badge:  badge,
 			Value:  m.Alias + " " + m.AgentID + " " + m.Role,
 			Action: func() {
-				if _, err := gp.Summarize(v.groupID, v.roundRef, m.Alias); err != nil {
+				if _, err := a.groupDispatchPort().Summarize(v.groupID, v.roundRef, m.Alias); err != nil {
 					a.Toast(err.Error())
 					return
 				}
@@ -311,10 +319,10 @@ func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
 }
 
 func (a *App) openGroupRemovePickerModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -421,10 +429,10 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 }
 
 func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	gp, err := requireGroupQueryPort(a.groupQueryPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
@@ -465,7 +473,7 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 		return
 	}
 	if len(cands) == 1 {
-		a.confirmGroupDispatchRetry(gp, cands[0].msg, cands[0].disp)
+		a.confirmGroupDispatchRetry(a.groupDispatchPort(), cands[0].msg, cands[0].disp)
 		return
 	}
 	items := make([]ModalItem, 0, len(cands))
@@ -482,7 +490,7 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 			BadgeTone: toneDanger,
 			Value:     cand.disp.MemberAlias + " " + cand.disp.Status + " " + cand.msg.Body,
 			Action: func() {
-				a.confirmGroupDispatchRetry(gp, cand.msg, cand.disp)
+				a.confirmGroupDispatchRetry(a.groupDispatchPort(), cand.msg, cand.disp)
 			},
 		})
 	}

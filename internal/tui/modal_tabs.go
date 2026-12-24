@@ -507,6 +507,13 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(laun
 const hookedLaunchToolsCacheTTL = 5 * time.Second
 
 func (a *App) invalidateHookedToolsCache() {
+	// Also invalidate in-flight probes, including hook changes that leave
+	// cfgRevision unchanged. Never offer a stale launch path while refreshing.
+	a.hookedProbe++
+	a.launchProbe++
+	a.launchChecked = false
+	a.launchTools = nil
+	a.hookedTools = nil
 	a.hookedChecked = false
 }
 
@@ -535,6 +542,8 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 		a.openModal(m)
 		return
 	}
+	a.hookedProbe++
+	probe, rev := a.hookedProbe, a.cfgRevision
 	extra := append([]string(nil), a.cfg.ExtraPaths...)
 	resolver := a.toolResolver()
 	detect := a.harnessDetectFn
@@ -557,7 +566,7 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 			return
 		}
 		a.Post(func() {
-			if a.activeWorkspaceRoot() != root {
+			if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
 				return
 			}
 			a.setHookedLaunchTools(root, hooked)

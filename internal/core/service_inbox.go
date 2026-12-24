@@ -196,9 +196,12 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 	if err != nil {
 		return inbox.Message{}, err
 	}
+	// Persistence commits delivery. A scheduler failure must not hide it
+	// from subscribers or cause the caller to retry an already stored post.
+	var noticeErr error
 	if notice != nil {
 		if err := notice(saved.DisplayID()); err != nil {
-			return saved, fmt.Errorf("stored %s but scheduling notification failed: %w", saved.DisplayID(), err)
+			noticeErr = fmt.Errorf("stored %s but scheduling notification failed: %w", saved.DisplayID(), err)
 		}
 	}
 	detail := saved.From
@@ -223,7 +226,7 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 		Text:           saved.Summary(),
 	})
 	s.emitChange()
-	return saved, nil
+	return saved, noticeErr
 }
 
 // List returns inbox messages matching filter in ascending ID order.
@@ -272,19 +275,28 @@ func (s *InboxService) SetReadWithEvents(change inbox.ReadChange, emitAck bool) 
 	if s == nil || s.store == nil {
 		return 0, fmt.Errorf("shared inbox is unavailable")
 	}
-	var changed []uint64
-	if change.Changed == nil {
-		change.Changed = &changed
+	n, err := s.commitRead(change, emitAck)
+	if n > 0 {
+		s.emitChange()
 	}
+	return n, err
+}
+
+// commitRead publishes receipts for just this durable write. A split RPC
+// can coalesce UI updates even if a later write fails.
+func (s *InboxService) commitRead(change inbox.ReadChange, emitAck bool) (int, error) {
+	var changed []uint64
+	out := change.Changed
+	change.Changed = &changed
 	n, err := s.store.SetRead(change)
 	if err != nil {
 		return 0, err
 	}
-	if n > 0 {
-		if emitAck && !change.Unread {
-			s.publishAckEvents(change.Reader, *change.Changed)
-		}
-		s.emitChange()
+	if out != nil {
+		*out = append(*out, changed...)
+	}
+	if n > 0 && emitAck && !change.Unread {
+		s.publishAckEvents(change.Reader, changed)
 	}
 	return n, nil
 }
@@ -473,6 +485,9 @@ func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agen
 			Body:           body,
 		})
 		if err != nil {
+			if saved.ID != 0 {
+				return err.Error(), nil
+			}
 			return "", err
 		}
 		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil

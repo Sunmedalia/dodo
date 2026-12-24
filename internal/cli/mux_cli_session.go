@@ -277,12 +277,14 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	// 1. Persist full workbench snapshot before stopping old daemon (bounded timeout).
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var saveResp daemon.MuxSessionSnapshotResponse
-	if err := env.client().Control(saveCtx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp); err != nil {
-		if !g.JSON {
-			fmt.Fprintf(env.Stderr, "warning: pre-restart snapshot save failed (older daemon?): %v\n", err)
-		}
-	}
+	err = env.client().Control(saveCtx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp)
 	saveCancel()
+	if err != nil {
+		return 1, fmt.Errorf("save session before restart: %w", err)
+	}
+	if !saveResp.OK {
+		return 1, fmt.Errorf("daemon did not confirm snapshot save before restart")
+	}
 	// 2. Stop existing daemon cleanly (synthesizing Info when resolved via --socket/env).
 	var targetInfo *daemon.Info
 	if runtimeDir, rerr := daemon.RuntimeDir(g.ConfigPath); rerr == nil {

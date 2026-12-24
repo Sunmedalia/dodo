@@ -451,6 +451,8 @@ type App struct {
 	launchRoot           string
 	launchTools          []launchTool
 	hookedChecked        bool
+	hookedProbe          uint64
+	launchProbe          uint64
 	hookedRoot           string
 	hookedCfgRev         uint64
 	hookedAt             time.Time
