@@ -248,7 +248,7 @@ func (a *App) drawTreeRows(v *viewTree, r core.Rect, rows []core.TreeRow, select
 		if i == selected {
 			st = a.styles.Selection.Bold(true)
 		}
-		t.cells[i].style = st
+		t.Cells[i].Style = st
 	}
 	t.draw(a.screen, r)
 }

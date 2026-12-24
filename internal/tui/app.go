@@ -232,28 +232,8 @@ type sidebarTabKey struct {
 }
 
 // App is the clean presentation & input-routing shell for dodo.
-type App struct {
-	launchChecked        bool
-	launchRoot           string
-	launchTools          []launchTool
-	hookedRoot           string
-	hookedTools          []launchTool
-	mgr                  *core.WorkspaceManager
-	cfg                  config.Config
-	screen               renderSurface
-	rawScreen            tcell.Screen // non-nil only in standalone mode
-	imeAnchor            imeAnchor    // hidden-cursor IME anchor for the current frame
-	colorSource          terminalColorSource
-	daemon               *daemon.Server
-	headless             bool
-	version              string
-	sessionAutoSave      bool
-	pauseSessionAutoSave bool
-	sessionSaver         *core.SessionAutoSaver
-	uiStateMu            sync.RWMutex
-	savedSideOpen        bool
-	savedSideWidth       int
-
+// themeState holds resolved theme palette, styles, terminal colors, and clipboard backend.
+type themeState struct {
 	palette         Palette
 	styles          Styles
 	themeCache      map[string]builtThemeCacheEntry
@@ -268,8 +248,10 @@ type App struct {
 	clipWriteFn     func(string) bool
 	localMux        clipboard.Multiplexer
 	localTerm       string
+}
 
-	// Layout & focus state
+// sidebarState holds layout focus, sidebar expansion/scroll, key prefix, and persistence stores.
+type sidebarState struct {
 	focus               FocusTarget
 	windowFocused       bool
 	focusedTermTab      *core.TerminalTab
@@ -299,8 +281,10 @@ type App struct {
 	keyRouter           *keyRouter
 	mru                 *mruStore
 	compHistory         *composerHistoryStore
+}
 
-	// Per-pane / per-workspace lightweight view state
+// viewState holds per-pane/workspace view caches and external harness detection hook.
+type viewState struct {
 	agentViews      map[int]*agentPaneView
 	termViews       map[int]*termPaneView
 	diffViews       map[int]*diffPaneView
@@ -313,28 +297,49 @@ type App struct {
 	historyStates   map[string]*gitHistoryState // git commit/branch/stash cache keyed by workspace root
 	prSeq           uint64                      // monotonic gh/git request id; rejects stale results
 	harnessDetectFn func(config.HarnessDetectOptions) []config.ExternalHarnessStatus
+}
 
-	// Modal overlay (Tier 1 input) with hierarchical back stack
+// modalState holds active modal overlay stack and git push flight state.
+type modalState struct {
 	modal         *Modal
 	modalStack    []*Modal
 	formModal     *FormModal
 	gitPushing    map[string]bool
 	inModalAction bool
+}
 
-	// Per-frame geometry & mouse hitboxes
-	inDrawFrame         bool
-	frameStatusesValid  bool
-	frameStatuses       []core.WorkspaceStatus
-	frameStatsValid     bool
-	frameStats          core.GlobalStats
-	topBarRect          core.Rect
-	tabStripEndX        int
-	sidebarRect         core.Rect
-	sidebarDivider      core.Rect
-	canvasRect          core.Rect
-	bottomBarRect       core.Rect
-	dividers            []core.Divider
-	groupRailDividers   []groupRailDividerHit
+// frameState holds per-frame layout snapshots, rectangles, and click hitboxes.
+type frameState struct {
+	inDrawFrame        bool
+	frameStatusesValid bool
+	frameStatuses      []core.WorkspaceStatus
+	frameStatsValid    bool
+	frameStats         core.GlobalStats
+	topBarRect         core.Rect
+	tabStripEndX       int
+	sidebarRect        core.Rect
+	sidebarDivider     core.Rect
+	canvasRect         core.Rect
+	bottomBarRect      core.Rect
+	dividers           []core.Divider
+	groupRailDividers  []groupRailDividerHit
+	clicks             []clickTarget
+	rightClicks        []clickTarget
+	doubleClicks       []clickTarget
+	scrollbars         []scrollbarTarget
+	tabHits            []tabDragHit
+	paneHeaders        []paneHeaderHit
+	popupClicks        []clickTarget
+	inPopupRender      bool
+	activeTiledFrame   core.Rect
+	tiledPaneCount     int
+	tabPaneStatus      paneBarStatus
+	paneRects          map[int]core.Rect
+	paneContentRects   map[int]core.Rect
+}
+
+// dragState holds active pointer drag, PTY mouse forwarding, and text selection state.
+type dragState struct {
 	dragSidebar         bool
 	dragDivider         *core.LayoutNode
 	dragGroupRailPaneID int
@@ -353,21 +358,10 @@ type App struct {
 	lastChromeX         int
 	lastChromeY         int
 	lastPaneHeaderID    int
-	clicks              []clickTarget
-	rightClicks         []clickTarget
-	doubleClicks        []clickTarget
-	scrollbars          []scrollbarTarget
-	tabHits             []tabDragHit
-	paneHeaders         []paneHeaderHit
-	popupClicks         []clickTarget
-	inPopupRender       bool
-	activeTiledFrame    core.Rect
-	tiledPaneCount      int
-	tabPaneStatus       paneBarStatus
-	paneRects           map[int]core.Rect
-	paneContentRects    map[int]core.Rect
+}
 
-	// Transient toast notification, history & animation
+// toastState holds transient notifications, inbox polling cursors, and clipboard sequencing.
+type toastState struct {
 	paneReturn        notificationReturn
 	toast             string
 	toastLevel        ToastLevel
@@ -382,20 +376,22 @@ type App struct {
 	clipWriteMu       sync.Mutex
 	branchPickerSeq   uint64
 	resumeSeq         uint64
+}
 
-	// Per-pane visual attention rings & desktop notification emitter (OSC 9/99/777)
-	attention          paneAttentionTracker
-	attnFocusedScratch map[int]bool
-	attnVisibleScratch map[int]bool
-	notifyWriter       io.Writer // optional override for deterministic tests
-
-	// Automatic fsnotify config watcher & non-destructive error banner state
+// attentionState holds per-pane attention rings, desktop notify override, and config watcher state.
+type attentionState struct {
+	attention                paneAttentionTracker
+	attnFocusedScratch       map[int]bool
+	attnVisibleScratch       map[int]bool
+	notifyWriter             io.Writer // optional override for deterministic tests
 	cfgWatcher               *config.ConfigWatcher
 	configWatchErr           string
 	configWatchErrPath       string
 	lastWatchedWorkspaceRoot string
+}
 
-	// Event loop channels & tracked background task lifecycle
+// loopState holds event-loop channels, background task tracking, and multi-client attachment state.
+type loopState struct {
 	notifyCh               chan struct{}
 	termNotifyCh           chan struct{}
 	moreTermOutput         bool
@@ -421,7 +417,6 @@ type App struct {
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
 
-	// Active daemon attachment state
 	mirror             *mirrorScreen
 	nextClientID       uint64
 	activeClientID     uint64
@@ -429,15 +424,46 @@ type App struct {
 	attachedCount      int
 	screenMu           sync.Mutex
 
-	// First-open onboarding & background group wake tracking
 	userNamePrompted bool
 	groupWaking      map[string]bool
 
-	// Read-only view selector (used in independent multi-client mode and per-frame Draw snapshot).
 	viewOverride bool
 	viewWSID     int
 	viewTabID    int
 	curView      core.ViewSnapshot
+}
+
+type App struct {
+	launchChecked        bool
+	launchRoot           string
+	launchTools          []launchTool
+	hookedRoot           string
+	hookedTools          []launchTool
+	mgr                  *core.WorkspaceManager
+	cfg                  config.Config
+	screen               renderSurface
+	rawScreen            tcell.Screen // non-nil only in standalone mode
+	imeAnchor            imeAnchor    // hidden-cursor IME anchor for the current frame
+	colorSource          terminalColorSource
+	daemon               *daemon.Server
+	headless             bool
+	version              string
+	sessionAutoSave      bool
+	pauseSessionAutoSave bool
+	sessionSaver         *core.SessionAutoSaver
+	uiStateMu            sync.RWMutex
+	savedSideOpen        bool
+	savedSideWidth       int
+
+	themeState
+	sidebarState
+	viewState
+	modalState
+	frameState
+	dragState
+	toastState
+	attentionState
+	loopState
 }
 
 // New creates a TUI App bound to opts.Manager.
@@ -464,34 +490,42 @@ func New(opts AppOptions) *App {
 		version:              opts.Version,
 		sessionAutoSave:      opts.SessionAutoSave,
 		pauseSessionAutoSave: opts.PauseAutoSaveUntilRestore,
-		ascii:                ascii,
-		clip:                 clipboard.Clipboard{},
-		focus:                FocusAgentInput,
-		windowFocused:        true,
-		sidebarOpen:          sidebarOpen,
-		sidebarWidth:         opts.RestoreSidebarWidth,
-		sidebarFollowCursor:  true,
 		savedSideOpen:        sidebarOpen,
 		savedSideWidth:       opts.RestoreSidebarWidth,
-		sidebarExpanded:      map[int]bool{},
-		sidebarTabExpanded:   map[sidebarTabKey]bool{},
-		mru:                  loadMRUStore(cfg.FilePath),
-		compHistory:          loadComposerHistoryStore(cfg.FilePath),
-		agentViews:           map[int]*agentPaneView{},
-		termViews:            map[int]*termPaneView{},
-		diffViews:            map[int]*diffPaneView{},
-		filesViews:           map[int]*filesPaneView{},
-		configViews:          map[int]*configPaneView{},
-		inboxViews:           map[int]*inboxPaneView{},
-		groupViews:           map[int]*groupPaneView{},
-		notifyCh:             make(chan struct{}, 1),
-		termNotifyCh:         make(chan struct{}, 1),
-		termDataCh:           make(chan struct{}, 1),
-		clipReadyCh:          make(chan struct{}, 1),
-		postCh:               make(chan func(), 64),
-		quitCh:               make(chan struct{}),
-		bgCtx:                bgCtx,
-		bgCancel:             bgCancel,
+		themeState: themeState{
+			ascii: ascii,
+			clip:  clipboard.Clipboard{},
+		},
+		sidebarState: sidebarState{
+			focus:               FocusAgentInput,
+			windowFocused:       true,
+			sidebarOpen:         sidebarOpen,
+			sidebarWidth:        opts.RestoreSidebarWidth,
+			sidebarFollowCursor: true,
+			sidebarExpanded:     map[int]bool{},
+			sidebarTabExpanded:  map[sidebarTabKey]bool{},
+			mru:                 loadMRUStore(cfg.FilePath),
+			compHistory:         loadComposerHistoryStore(cfg.FilePath),
+		},
+		viewState: viewState{
+			agentViews:  map[int]*agentPaneView{},
+			termViews:   map[int]*termPaneView{},
+			diffViews:   map[int]*diffPaneView{},
+			filesViews:  map[int]*filesPaneView{},
+			configViews: map[int]*configPaneView{},
+			inboxViews:  map[int]*inboxPaneView{},
+			groupViews:  map[int]*groupPaneView{},
+		},
+		loopState: loopState{
+			notifyCh:     make(chan struct{}, 1),
+			termNotifyCh: make(chan struct{}, 1),
+			termDataCh:   make(chan struct{}, 1),
+			clipReadyCh:  make(chan struct{}, 1),
+			postCh:       make(chan func(), 64),
+			quitCh:       make(chan struct{}),
+			bgCtx:        bgCtx,
+			bgCancel:     bgCancel,
+		},
 	}
 	if a.daemon != nil && a.mgr != nil {
 		root := a.mgr.Root()
