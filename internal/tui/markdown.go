@@ -40,7 +40,7 @@ func extractLastCodeBlock(src string) (string, string, bool) {
 	return md.ExtractLastCodeBlock(src)
 }
 func splitTableCells(line string) []string { return md.SplitTableCells(line) }
-func findPathSpans(text string) [][2]int    { return md.FindPathSpans(text) }
+func findPathSpans(text string) [][2]int   { return md.FindPathSpans(text) }
 
 func fromMDRuns(runs []md.StyledRun) []styledRun {
 	if len(runs) == 0 {
