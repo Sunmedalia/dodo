@@ -220,7 +220,10 @@ type AppOptions struct {
 	GitWorktree               GitWorktreePort
 	Inbox                     InboxPort
 	Orchestration             OrchestrationPort
+	CrossProjectTodos         CrossProjectTodoPort
 	Catalog                   CatalogPort
+	WorkspaceQuery            WorkspaceQueryPort
+	Sessions                  SessionPort
 	Config                    config.Config
 	Screen                    tcell.Screen
 	ColorTTY                  *tty.ColorTty
@@ -472,7 +475,10 @@ type App struct {
 	gitWorktree          GitWorktreePort
 	inbox                InboxPort
 	orch                 OrchestrationPort
+	crossTodos           CrossProjectTodoPort
 	catalog              CatalogPort
+	wsQuery              WorkspaceQueryPort
+	sessions             SessionPort
 	paneControllers      map[core.PaneKind]PaneController
 	cfg                  config.Config
 	screen               renderSurface
@@ -487,6 +493,7 @@ type App struct {
 	sessionAutoSave      bool
 	pauseSessionAutoSave bool
 	sessionSaver         *core.SessionAutoSaver
+	lastSessionExitErr   atomic.Pointer[core.SessionExitError]
 	uiStateMu            sync.RWMutex
 	savedSideOpen        bool
 	savedSideWidth       int
@@ -532,7 +539,10 @@ func New(opts AppOptions) *App {
 		gitWorktree:          opts.GitWorktree,
 		inbox:                opts.Inbox,
 		orch:                 opts.Orchestration,
+		crossTodos:           opts.CrossProjectTodos,
 		catalog:              opts.Catalog,
+		wsQuery:              opts.WorkspaceQuery,
+		sessions:             opts.Sessions,
 		paneControllers:      defaultPaneControllers(),
 		cfg:                  cfg,
 		screen:               newStandaloneScreen(opts.Screen),
@@ -582,7 +592,7 @@ func New(opts AppOptions) *App {
 		},
 	}
 	if a.daemon != nil && a.mgr != nil {
-		root := a.mgr.Root()
+		root := a.workspaceQueryPort().Root()
 		a.projects.names = map[string]string{root: workspace.ProjectName(root)}
 	}
 	if opts.ColorTTY != nil {

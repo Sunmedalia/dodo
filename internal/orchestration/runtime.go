@@ -169,6 +169,7 @@ const (
 func (e *Engine) Serve(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	_, _ = e.RecoverOnStartup(ctx)
 	curInterval := serveActiveTickInterval
 	tick := time.NewTicker(curInterval)
 	defer tick.Stop()
@@ -276,8 +277,22 @@ func (s *Store) ResolveRecipient(ctx context.Context, address string) (string, s
 	return runID, matches[0], nil
 }
 
+// NotifyMessage enqueues an orchestration notice for an inbox message
+// idempotently so post-persist retries never duplicate rows for the same message.
 func (e *Engine) NotifyMessage(runID, pane, id, kind string) error {
-	_, err := e.db.Exec("INSERT INTO notices(run,pane,body,due,state) VALUES(?,?,?,?,'pending')", runID, pane, "Inbox "+kind+" "+id+": read with dodo inbox get "+id, time.Now().UnixMilli())
+	body := "Inbox " + kind + " " + id + ": read with dodo inbox get " + id
+	e.mu.Lock()
+	var exists bool
+	if err := e.db.QueryRow("SELECT EXISTS(SELECT 1 FROM notices WHERE run=? AND pane=? AND body=?)", runID, pane, body).Scan(&exists); err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	if exists {
+		e.mu.Unlock()
+		return nil
+	}
+	_, err := e.db.Exec("INSERT INTO notices(run,pane,body,due,state) VALUES(?,?,?,?,'pending')", runID, pane, body, time.Now().UnixMilli())
+	e.mu.Unlock()
 	if err == nil {
 		e.Signal()
 	}

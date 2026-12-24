@@ -20,7 +20,7 @@ func (a *App) openAgentSwitcher(filter string) {
 	}
 	title := "Agents"
 	var items []ModalItem
-	for _, ws := range a.mgr.WorkspaceStatuses() {
+	for _, ws := range a.workspaceQueryPort().WorkspaceStatuses() {
 		for _, tab := range ws.Tabs {
 			for _, p := range tab.Panes {
 				if !isAgentPane(p) {
@@ -69,7 +69,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 		c := *anchor
 		anchorCopy = &c
 	}
-	paneRefs := a.mgr.PaneReferences()
+	paneRefs := a.workspaceQueryPort().PaneReferences()
 	switch filter {
 	case "done":
 		type doneEntry struct {
@@ -78,7 +78,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 			id   int
 		}
 		var entries []doneEntry
-		for _, ws := range a.mgr.WorkspaceStatuses() {
+		for _, ws := range a.workspaceQueryPort().WorkspaceStatuses() {
 			for _, tab := range ws.Tabs {
 				for _, p := range tab.Panes {
 					if !isAgentPane(p) || !a.attention.unreadDone[p.ID] {
@@ -200,7 +200,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 	case "permission":
 		var items []ModalItem
 		totalPerms := 0
-		for _, ws := range a.mgr.WorkspaceStatuses() {
+		for _, ws := range a.workspaceQueryPort().WorkspaceStatuses() {
 			wsTitle := ws.Title
 			for _, tab := range ws.Tabs {
 				for _, p := range tab.Panes {
@@ -279,7 +279,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 
 	case "running":
 		var items []ModalItem
-		for _, ws := range a.mgr.WorkspaceStatuses() {
+		for _, ws := range a.workspaceQueryPort().WorkspaceStatuses() {
 			for _, tab := range ws.Tabs {
 				for _, p := range tab.Panes {
 					if !isAgentPane(p) {

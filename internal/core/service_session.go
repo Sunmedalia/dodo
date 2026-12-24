@@ -15,6 +15,44 @@ import (
 	"dodo/internal/daemon"
 )
 
+// SessionExitError describes a final session save or clear failure observed
+// during daemon or TUI shutdown, preserving the affected path and recovery hint.
+type SessionExitError struct {
+	Operation string // "save" or "clear"
+	Path      string
+	Hint      string
+	Err       error
+}
+
+func (e *SessionExitError) Error() string {
+	if e == nil {
+		return ""
+	}
+	var b strings.Builder
+	op := e.Operation
+	if op == "" {
+		op = "session"
+	}
+	fmt.Fprintf(&b, "final session %s failed", op)
+	if e.Path != "" {
+		fmt.Fprintf(&b, " (%s)", e.Path)
+	}
+	if e.Err != nil {
+		fmt.Fprintf(&b, ": %v", e.Err)
+	}
+	if e.Hint != "" {
+		fmt.Fprintf(&b, " — %s", e.Hint)
+	}
+	return b.String()
+}
+
+func (e *SessionExitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // SessionWorkbench is the narrow layout/resume port required by SessionService
 // so session lifecycle, corrupt backup, and restore policies can be unit-tested
 // without instantiating a full WorkspaceManager.
@@ -251,8 +289,9 @@ func (s *SessionService) RestoreWithOptions(ctx context.Context, snap daemon.Wor
 	return s.wb.RestoreWorkbenchSnapshotWithOptions(ctx, snap, opts)
 }
 
-// RestoreStartup executes startup snapshot loading, corrupt-file backup,
-// prompt-mode protection, and optional native agent session resume.
+// RestoreStartup executes startup snapshot loading, historical migration with
+// pre-migration backup, corrupt-file backup, future/unsupported protection with
+// disposal options, prompt-mode protection, and optional native agent resume.
 func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, opts StartupRestoreOptions) StartupRestoreResult {
 	var out StartupRestoreResult
 	if s == nil || s.wb == nil {
@@ -261,7 +300,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 	if !opts.NoSession && (opts.ForceRestore || cfg.SessionRestore != "off") {
 		snapPath := s.Path()
 		repo := s.Repo()
-		if snap, loadErr := repo.Load(snapPath); loadErr == nil {
+		if snap, meta, loadErr := session.LoadWithMigration(repo, snapPath, s.clock.Now()); loadErr == nil {
 			mode := cfg.SessionRestore
 			if opts.ForceRestore {
 				mode = "auto"
@@ -269,32 +308,74 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 			switch mode {
 			case "prompt":
 				out.PauseAutoSave = true
+				out.Report.MigratedFrom = meta.MigratedFrom
+				out.Report.MigrationBackup = meta.MigrationBackup
 				out.StartupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
 			default: // "auto"
 				if res, restErr := s.RestoreWithOptions(ctx, snap, RestoreOptions{
 					AsyncAgents: true,
 					AsyncViews:  !opts.Headless,
 				}); restErr == nil {
+					res.Report.MigratedFrom = meta.MigratedFrom
+					res.Report.MigrationBackup = meta.MigrationBackup
+					out.Report = res.Report
 					out.SidebarOpen = res.SidebarOpen
 					out.SidebarWidth = res.SidebarWidth
 					out.StartupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
+					if meta.MigratedFrom > 0 && meta.MigrationBackup != "" {
+						out.StartupToast += fmt.Sprintf(" · upgraded v%d (backup: %s)", meta.MigratedFrom, filepath.Base(meta.MigrationBackup))
+					}
 					if len(res.Warnings) > 0 {
 						out.StartupToast += " · " + res.Warnings[0]
 					}
 				} else {
 					out.PauseAutoSave = true
+					out.DisposalOptions = []string{
+						"Keep snapshot intact (auto-save paused)",
+						"Retry restore after fixing missing workspace/layout",
+						"Start fresh with --no-session",
+					}
 					out.StartupToast = fmt.Sprintf("Session restore failed: %v (auto-save paused)", restErr)
 				}
 			}
 		} else if !os.IsNotExist(loadErr) {
-			if !errors.Is(loadErr, session.ErrInvalidSnapshot) {
+			switch {
+			case errors.Is(loadErr, session.ErrFutureSnapshotVersion):
 				out.PauseAutoSave = true
+				out.DisposalOptions = []string{
+					"Keep future-version snapshot intact (auto-save paused)",
+					"Upgrade Dodo to restore this snapshot",
+					"Start fresh with --no-session",
+				}
+				out.StartupToast = fmt.Sprintf("Snapshot requires a newer Dodo version: %v (auto-save paused; original preserved)", loadErr)
+			case errors.Is(loadErr, session.ErrUnsupportedSnapshotLayout):
+				out.PauseAutoSave = true
+				out.DisposalOptions = []string{
+					"Keep snapshot intact (auto-save paused)",
+					"Inspect or repair layout in " + snapPath,
+					"Start fresh with --no-session",
+				}
+				out.StartupToast = fmt.Sprintf("Unsupported snapshot layout: %v (auto-save paused; original preserved)", loadErr)
+			case !errors.Is(loadErr, session.ErrInvalidSnapshot):
+				out.PauseAutoSave = true
+				out.DisposalOptions = []string{
+					"Keep snapshot intact (auto-save paused)",
+					"Check file permissions on " + snapPath,
+					"Start fresh with --no-session",
+				}
 				out.StartupToast = fmt.Sprintf("Cannot read session snapshot: %v (auto-save paused)", loadErr)
-			} else if backupPath, renErr := repo.BackupCorrupt(snapPath, s.clock.Now()); renErr == nil {
-				out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
-			} else {
-				out.PauseAutoSave = true
-				out.StartupToast = fmt.Sprintf("Cannot back up corrupt session snapshot: %v (auto-save paused)", renErr)
+			default:
+				if backupPath, renErr := repo.BackupCorrupt(snapPath, s.clock.Now()); renErr == nil {
+					out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
+				} else {
+					out.PauseAutoSave = true
+					out.DisposalOptions = []string{
+						"Keep corrupt snapshot intact (auto-save paused)",
+						"Inspect or remove " + snapPath,
+						"Start fresh with --no-session",
+					}
+					out.StartupToast = fmt.Sprintf("Cannot back up corrupt session snapshot: %v (auto-save paused)", renErr)
+				}
 			}
 		}
 	}

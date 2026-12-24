@@ -24,6 +24,12 @@ type Request struct {
 	Title, Spec, Agent, Worktree, Name    string
 	Status, Summary, Question, Choice     string
 	Depends, Options, Evidence, Artifacts []string
+	BaseCommit                            string   `json:"baseCommit,omitempty"`
+	ChangedPaths                          []string `json:"changedPaths,omitempty"`
+	TestCommand                           string   `json:"testCommand,omitempty"`
+	ExitCode                              *int     `json:"exitCode,omitempty"`
+	Unresolved                            []string `json:"unresolved,omitempty"`
+	Confirmed                             bool     `json:"confirmed,omitempty"`
 	Limit, Retries                        int
 	Since                                 int64
 	Workflow                              *Workflow
@@ -37,14 +43,15 @@ type Request struct {
 }
 
 type Run struct {
-	Integration string  `json:"integration,omitempty"`
-	Conflict    string  `json:"integrationBlocked,omitempty"`
-	ID          string  `json:"runId"`
-	Title       string  `json:"title"`
-	Coordinator string  `json:"coordinator,omitempty"`
-	Limit       int     `json:"maxParallel"`
-	Status      string  `json:"status"`
-	Tasks       []*Task `json:"tasks"`
+	Integration  string              `json:"integration,omitempty"`
+	Conflict     string              `json:"integrationBlocked,omitempty"`
+	Verification *VerificationRecord `json:"verification,omitempty"`
+	ID           string              `json:"runId"`
+	Title        string              `json:"title"`
+	Coordinator  string              `json:"coordinator,omitempty"`
+	Limit        int                 `json:"maxParallel"`
+	Status       string              `json:"status"`
+	Tasks        []*Task             `json:"tasks"`
 }
 
 type Task struct {
@@ -93,11 +100,33 @@ type Location struct {
 	Session   string `json:"sessionId,omitempty"`
 }
 
+// VerificationRecord captures system-executed verification distinct from
+// worker self-reported summaries, stamped with the verified tree fingerprint
+// so code edits automatically invalidate older verification.
+type VerificationRecord struct {
+	Command          string    `json:"command,omitempty"`
+	ExitCode         int       `json:"exitCode"`
+	Passed           bool      `json:"passed"`
+	WhitespaceOK     bool      `json:"whitespaceOk,omitempty"`
+	Output           string    `json:"output,omitempty"`
+	VerifiedTreeHash string    `json:"verifiedTreeHash,omitempty"`
+	VerifiedAt       time.Time `json:"verifiedAt"`
+	Stale            bool      `json:"stale,omitempty"`
+	StaleReason      string    `json:"staleReason,omitempty"`
+}
+
 type Result struct {
-	Status    string   `json:"status"`
-	Summary   string   `json:"summary"`
-	Evidence  []string `json:"evidence,omitempty"`
-	Artifacts []string `json:"artifacts,omitempty"`
+	Status         string              `json:"status"`
+	Summary        string              `json:"summary"`
+	BaseCommit     string              `json:"baseCommit,omitempty"`
+	ChangedPaths   []string            `json:"changedPaths,omitempty"`
+	TestCommand    string              `json:"testCommand,omitempty"`
+	ExitCode       *int                `json:"exitCode,omitempty"`
+	Evidence       []string            `json:"evidence,omitempty"`
+	Artifacts      []string            `json:"artifacts,omitempty"`
+	Unresolved     []string            `json:"unresolved,omitempty"`
+	SelfReported   bool                `json:"selfReported,omitempty"`
+	SystemVerified *VerificationRecord `json:"systemVerified,omitempty"`
 }
 
 type Gate struct {
@@ -116,17 +145,18 @@ type Event struct {
 }
 
 type Response struct {
-	Schedules  []Schedule  `json:"schedules,omitempty"`
-	RunID      string      `json:"runId,omitempty"`
-	TaskID     string      `json:"taskId,omitempty"`
-	DispatchID string      `json:"dispatchId,omitempty"`
-	WorkerID   string      `json:"workerId,omitempty"`
-	Runs       []*Run      `json:"runs,omitempty"`
-	Tasks      []*Task     `json:"tasks,omitempty"`
-	Workers    []*Dispatch `json:"workers,omitempty"`
-	Gates      []*Gate     `json:"gates,omitempty"`
-	Events     []Event     `json:"events,omitempty"`
-	Output     string      `json:"output,omitempty"`
+	Schedules    []Schedule          `json:"schedules,omitempty"`
+	RunID        string              `json:"runId,omitempty"`
+	TaskID       string              `json:"taskId,omitempty"`
+	DispatchID   string              `json:"dispatchId,omitempty"`
+	WorkerID     string              `json:"workerId,omitempty"`
+	Runs         []*Run              `json:"runs,omitempty"`
+	Tasks        []*Task             `json:"tasks,omitempty"`
+	Workers      []*Dispatch         `json:"workers,omitempty"`
+	Gates        []*Gate             `json:"gates,omitempty"`
+	Events       []Event             `json:"events,omitempty"`
+	Output       string              `json:"output,omitempty"`
+	Verification *VerificationRecord `json:"verification,omitempty"`
 }
 
 // A decision survives worker loss and daemon restart. Neither the

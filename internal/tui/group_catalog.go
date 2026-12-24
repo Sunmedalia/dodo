@@ -61,7 +61,7 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 	model.loading = true
 	root := ""
 	if a.mgr != nil {
-		root = a.mgr.Root()
+		root = a.workspaceQueryPort().Root()
 	}
 	if ws := a.currentView().WS; ws != nil {
 		root = ws.Root

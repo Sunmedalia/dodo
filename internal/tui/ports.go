@@ -3,11 +3,13 @@ package tui
 import (
 	"context"
 	"errors"
+	"time"
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/daemon"
 	gitservice "dodo/internal/git"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
@@ -196,6 +198,22 @@ type InboxPort interface {
 	Version() uint64
 }
 
+// ProjectTodoSnapshot captures one project's orchestration run snapshot for
+// the unified cross-project todo hub, isolating offline projects cleanly.
+type ProjectTodoSnapshot struct {
+	ProjectRoot  string
+	ProjectName  string
+	Online       bool
+	LastSyncedAt time.Time
+	SyncError    string
+	Runs         []*o.Run
+}
+
+// CrossProjectTodoPort fetches orchestration snapshots across registered projects.
+type CrossProjectTodoPort interface {
+	FetchProjectTodos(ctx context.Context) []ProjectTodoSnapshot
+}
+
 // OrchestrationPort is the consumer-owned ISP port for orchestration workflows.
 type OrchestrationPort interface {
 	Orchestrate(ctx context.Context, req o.Request) (o.Response, error)
@@ -210,6 +228,49 @@ type CatalogPort interface {
 	ToolResolver() *toolpath.Resolver
 }
 
+// WorkspaceQueryPort is the narrow readonly query port for workspace list,
+// active view/pane details, branch status, and global counters.
+type WorkspaceQueryPort interface {
+	Root() string
+	WorkspaceStatuses() []core.WorkspaceStatus
+	WorkspaceTabs() (int, []core.WorkspaceTabStatus)
+	WorkspaceTabsFor(wsID, activeTabID int) (int, []core.WorkspaceTabStatus)
+	ActiveWorkspaceTabID() (int, int)
+	WorkspaceBranch(ws *core.Workspace) string
+	ViewSnapshotFor(wsID, tabID int) core.ViewSnapshot
+	WorkspacePane(ws *core.Workspace, id int) *core.Pane
+	ActiveWorkspace() *core.Workspace
+	Workspaces() []*core.Workspace
+	WorkerPaneID(uid string) int
+	PaneRefByID(paneID int) string
+	PaneCustomTitle(paneID int) string
+	PaneReferences() map[int]*core.Pane
+	WorkspacePaneReferences(ws *core.Workspace) map[int]*core.Pane
+	CanClosePane(paneID int) bool
+	CanHidePane(paneID int) bool
+	CanCloseWorkspaceTab(wsID, tabID int) bool
+	PaneBusy(paneID int) bool
+	TabActivity(wsID, tabID int) bool
+	GlobalStats() core.GlobalStats
+	StructuralRevision() uint64
+	WorkspaceActivity(workspaceID int) bool
+	ActiveViewContext() (wsID, tabID int)
+	WorkspaceIDAtSlot(slot int) int
+	LivePaneIDs() map[int]struct{}
+	PaneDisplayTitle(paneID int) string
+	PaneStateFor(wsID, tabID int, kind core.PaneKind) core.PaneVisibility
+	HiddenPanesFor(wsID, tabID int) []core.HiddenPane
+	PaneSummary(paneID int) (core.PaneDisplaySummary, bool)
+	BranchSummary(wsID int) core.BranchDisplaySummary
+}
+
+// SessionPort abstracts manual session snapshot save/load/restore triggered from TUI.
+type SessionPort interface {
+	Save(path string, ui *core.WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
+	Load(path string) (daemon.WorkbenchSnapshot, error)
+	Restore(ctx context.Context, snap daemon.WorkbenchSnapshot) (*core.WorkbenchRestoreResult, error)
+}
+
 // DaemonHostPort abstracts the core headless daemon host lifecycle used by tui.App.
 type DaemonHostPort interface {
 	SetUIHooks(ui core.DaemonUIHooks)
@@ -222,7 +283,8 @@ type DaemonHostPort interface {
 	SessionAutoSaver() *core.SessionAutoSaver
 	MarkSessionDirty()
 	HandleStructuralNotify(lastStructuralRev *uint64) bool
-	FinishSessionAutoSave()
+	FinishSessionAutoSave() error
+	LastSessionExitError() *core.SessionExitError
 	StartConfigWatcher(workspaceRoot string) *config.ConfigWatcher
 	ReloadConfig(workspaceRoot string, announce bool)
 }
@@ -244,6 +306,8 @@ var (
 	_ InboxPort          = (*core.InboxService)(nil)
 	_ OrchestrationPort  = (*core.OrchestrationService)(nil)
 	_ CatalogPort        = (*core.CatalogService)(nil)
+	_ WorkspaceQueryPort = (*core.WorkspaceQueryService)(nil)
+	_ SessionPort        = (*core.SessionService)(nil)
 	_ DaemonHostPort     = (*core.DaemonHost)(nil)
 )
 
@@ -363,6 +427,26 @@ func (a *App) catalogPort() CatalogPort {
 	}
 	if a.mgr != nil {
 		return a.mgr.Catalog()
+	}
+	return nil
+}
+
+func (a *App) workspaceQueryPort() WorkspaceQueryPort {
+	if a.wsQuery != nil {
+		return a.wsQuery
+	}
+	if a.mgr != nil {
+		return a.mgr.Queries()
+	}
+	return nil
+}
+
+func (a *App) sessionPort() SessionPort {
+	if a.sessions != nil {
+		return a.sessions
+	}
+	if a.mgr != nil {
+		return a.mgr.Sessions()
 	}
 	return nil
 }

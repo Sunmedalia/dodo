@@ -9,6 +9,7 @@ import (
 
 	"dodo/internal/agent/harness"
 	"dodo/internal/daemon"
+	o "dodo/internal/orchestration"
 )
 
 // RestoreOptions customizes how RestoreWorkbenchSnapshot reconstructs state.
@@ -54,10 +55,14 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		model      string
 		mode       string
 		wsRoot     string
+		wsID       int
+		paneID     int
 	}
 	type fileOpenTask struct {
-		fc   *FilesController
-		path string
+		fc     *FilesController
+		path   string
+		wsID   int
+		paneID int
 	}
 	var agentTasks []agentRestoreTask
 	var agentPanes []*Pane
@@ -95,7 +100,15 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		isWT := wsSpec.IsWorktree || (wsSpec.Worktree != "" && wsRoot != m.root)
 		if isWT {
 			if st, err := os.Stat(wsRoot); err != nil || !st.IsDir() {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("skipped missing worktree %q (%s)", wsSpec.Workspace, wsRoot))
+				msg := fmt.Sprintf("skipped missing worktree %q (%s)", wsSpec.Workspace, wsRoot)
+				res.Warnings = append(res.Warnings, msg)
+				res.Report.Add(RestoreReportItem{
+					Category: "layout",
+					ID:       fmt.Sprintf("ws-%d", wsIdx+1),
+					Label:    wsSpec.Workspace,
+					Status:   "skipped",
+					Detail:   msg,
+				})
 				continue
 			}
 		} else {
@@ -258,6 +271,19 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						model:      strings.TrimSpace(leaf.Model),
 						mode:       strings.TrimSpace(leaf.Mode),
 						wsRoot:     ws.Root,
+						wsID:       ws.ID,
+						paneID:     p.ID,
+					})
+				}
+				if kind == PaneTerminal {
+					res.Report.Add(RestoreReportItem{
+						Category:    "pty",
+						ID:          fmt.Sprintf("pane-%d", p.ID),
+						Label:       p.CustomTitle,
+						Status:      "succeeded",
+						Detail:      "PTY restarted in " + spawnDir + " (saved command not auto-executed)",
+						WorkspaceID: ws.ID,
+						PaneID:      p.ID,
 					})
 				}
 				if kind == PaneFiles && strings.TrimSpace(leaf.File) != "" {
@@ -266,7 +292,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						fc = ws.Files
 					}
 					if fc != nil {
-						fileTasks = append(fileTasks, fileOpenTask{fc: fc, path: strings.TrimSpace(leaf.File)})
+						fileTasks = append(fileTasks, fileOpenTask{fc: fc, path: strings.TrimSpace(leaf.File), wsID: ws.ID, paneID: p.ID})
 					}
 				}
 				p.CustomTitle = strings.TrimSpace(leaf.Title)
@@ -363,6 +389,14 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		m.workspaces = append(m.workspaces, ws)
 		createdWS = append(createdWS, ws)
 		res.Workspaces++
+		res.Report.Add(RestoreReportItem{
+			Category:    "layout",
+			ID:          fmt.Sprintf("ws-%d", ws.ID),
+			Label:       ws.Title,
+			Status:      "succeeded",
+			Detail:      fmt.Sprintf("%d tab(s)", len(ws.tabs)),
+			WorkspaceID: ws.ID,
+		})
 	}
 	if snap.NextWSID > m.nextWSID {
 		m.nextWSID = snap.NextWSID
@@ -433,7 +467,30 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				}
 			})
 		} else {
-			_ = fo.fc.OpenFile(ctx, fo.path)
+			if err := fo.fc.OpenFile(ctx, fo.path); err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("open file %s: %v", fo.path, err))
+				res.Report.Add(RestoreReportItem{
+					Category:    "layout",
+					ID:          fmt.Sprintf("file-%d-%s", fo.paneID, fo.path),
+					Label:       fo.path,
+					Status:      "failed",
+					Detail:      err.Error(),
+					Retryable:   true,
+					WorkspaceID: fo.wsID,
+					PaneID:      fo.paneID,
+					FilePath:    fo.path,
+				})
+			} else {
+				res.Report.Add(RestoreReportItem{
+					Category:    "layout",
+					ID:          fmt.Sprintf("file-%d-%s", fo.paneID, fo.path),
+					Label:       fo.path,
+					Status:      "succeeded",
+					WorkspaceID: fo.wsID,
+					PaneID:      fo.paneID,
+					FilePath:    fo.path,
+				})
+			}
 		}
 	}
 
@@ -465,15 +522,47 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				if at.ag.Snapshot().IsNative {
 					exists, _ := harness.SessionExists("", at.wsRoot, at.sessionID)
 					if !exists {
+						if recordRes {
+							res.Report.Add(RestoreReportItem{
+								Category:    "session",
+								ID:          fmt.Sprintf("session-%d", at.paneID),
+								Label:       at.sessionID,
+								Status:      "skipped",
+								Detail:      "saved native session no longer exists on disk",
+								WorkspaceID: at.wsID,
+								PaneID:      at.paneID,
+								SessionID:   at.sessionID,
+							})
+						}
 						continue
 					}
 				}
 				if err := at.ag.ResumeSession(at.sessionID); err != nil {
 					if recordRes {
 						res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
+						res.Report.Add(RestoreReportItem{
+							Category:    "session",
+							ID:          fmt.Sprintf("session-%d", at.paneID),
+							Label:       at.sessionID,
+							Status:      "failed",
+							Detail:      err.Error(),
+							Retryable:   true,
+							WorkspaceID: at.wsID,
+							PaneID:      at.paneID,
+							SessionID:   at.sessionID,
+						})
 					}
 				} else if recordRes {
 					res.ResumedAgent++
+					res.Report.Add(RestoreReportItem{
+						Category:    "session",
+						ID:          fmt.Sprintf("session-%d", at.paneID),
+						Label:       at.sessionID,
+						Status:      "succeeded",
+						WorkspaceID: at.wsID,
+						PaneID:      at.paneID,
+						SessionID:   at.sessionID,
+					})
 				}
 			}
 		}
@@ -488,6 +577,8 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		runSlowTasks(ctx, true)
 	}
 
+	m.recordRestoredWorkerVerification(ctx, &res.Report)
+
 	m.cbMu.RLock()
 	restored := m.onSessionRestored
 	m.cbMu.RUnlock()
@@ -496,4 +587,110 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	}
 	m.emitChange()
 	return res, nil
+}
+
+func (m *WorkspaceManager) recordRestoredWorkerVerification(ctx context.Context, report *RestoreReport) {
+	if m == nil || report == nil {
+		return
+	}
+	m.orch.mu.Lock()
+	eng := m.orch.engine
+	m.orch.mu.Unlock()
+	if eng == nil {
+		return
+	}
+	out, err := eng.Do(ctx, o.Request{Op: "run.active"})
+	if err != nil {
+		return
+	}
+	for _, r := range out.Runs {
+		for _, t := range r.Tasks {
+			d := t.Current()
+			if d == nil {
+				continue
+			}
+			if d.Status == "unknown" || d.Status == "running" || d.Status == "dispatching" {
+				report.Add(RestoreReportItem{
+					Category: "worker",
+					ID:       d.ID,
+					Label:    fmt.Sprintf("%s/%s (%s)", r.ID, t.ID, d.Agent),
+					Status:   "needs_verify",
+					Detail:   "verify external worker status before retrying or cancelling",
+				})
+			}
+		}
+	}
+}
+
+// RetryFailedRestoreItems re-attempts every retryable failed item in report
+// (such as reopened file previews or agent session resumes) and returns an
+// updated RestoreReport.
+func (m *WorkspaceManager) RetryFailedRestoreItems(ctx context.Context, report *RestoreReport) RestoreReport {
+	var updated RestoreReport
+	if report == nil {
+		return updated
+	}
+	updated.MigratedFrom = report.MigratedFrom
+	updated.MigrationBackup = report.MigrationBackup
+	for _, item := range report.Items {
+		if item.Status != "failed" || !item.Retryable {
+			updated.Add(item)
+			continue
+		}
+		var err error
+		wsByIDLocked := func(wsID int) *Workspace {
+			for _, ws := range m.workspaces {
+				if ws.ID == wsID {
+					return ws
+				}
+			}
+			return nil
+		}
+		switch {
+		case item.Category == "layout" && item.FilePath != "":
+			m.mu.RLock()
+			var fc *FilesController
+			if ws := wsByIDLocked(item.WorkspaceID); ws != nil {
+				if p := ws.Panes[item.PaneID]; p != nil && p.Files != nil {
+					fc = p.Files
+				} else {
+					fc = ws.Files
+				}
+			}
+			m.mu.RUnlock()
+			if fc == nil {
+				err = fmt.Errorf("files controller unavailable for pane %d", item.PaneID)
+			} else {
+				err = fc.OpenFile(ctx, item.FilePath)
+			}
+		case item.Category == "session" && item.SessionID != "":
+			m.mu.RLock()
+			var ag *AgentController
+			if ws := wsByIDLocked(item.WorkspaceID); ws != nil {
+				if p := ws.Panes[item.PaneID]; p != nil {
+					ag = p.Agent
+				}
+			}
+			m.mu.RUnlock()
+			if ag == nil {
+				err = fmt.Errorf("agent pane %d unavailable", item.PaneID)
+			} else {
+				err = ag.ResumeSession(item.SessionID)
+			}
+		default:
+			updated.Add(item)
+			continue
+		}
+		next := item
+		if err != nil {
+			next.Status = "failed"
+			next.Detail = err.Error()
+		} else {
+			next.Status = "succeeded"
+			next.Detail = "retried successfully"
+			next.Retryable = false
+		}
+		updated.Add(next)
+	}
+	return updated
 }

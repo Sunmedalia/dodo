@@ -518,7 +518,8 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 	case "worker.done", "worker.stop", "task.ask", "gate.resolve":
 		if d == nil || t.Current() != d || Terminal(d.Status) {
 			if d != nil && q.Op == "worker.done" && d.Pane == q.Caller && q.Caller != "" {
-				if _, err = tx.Exec("INSERT INTO events(run,kind,detail,stamp) VALUES(?,?,?,?)", r.ID, "worker.late_report", d.ID+" "+q.Status+" "+q.Summary, time.Now().UnixMilli()); err != nil {
+				detail := fmt.Sprintf("dispatch=%s status=%s req=%s summary=%.200s", d.ID, q.Status, q.RequestID, q.Summary)
+				if _, err = tx.Exec("INSERT INTO events(run,kind,detail,stamp) VALUES(?,?,?,?)", r.ID, "worker.late_report", detail, time.Now().UnixMilli()); err != nil {
 					return out, err
 				}
 				if err = tx.Commit(); err != nil {
@@ -704,7 +705,18 @@ func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Reque
 		if t.openGate() != nil && q.Status == "succeeded" {
 			return nil, errors.New("resolve gate first")
 		}
-		err = finish(tx, r, t, d, Result{q.Status, q.Summary, q.Evidence, q.Artifacts})
+		err = finish(tx, r, t, d, Result{
+			Status:       q.Status,
+			Summary:      q.Summary,
+			BaseCommit:   firstNonEmpty(q.BaseCommit, d.Base),
+			ChangedPaths: q.ChangedPaths,
+			TestCommand:  q.TestCommand,
+			ExitCode:     q.ExitCode,
+			Evidence:     q.Evidence,
+			Artifacts:    q.Artifacts,
+			Unresolved:   q.Unresolved,
+			SelfReported: q.Op == "worker.done",
+		})
 	case "task.ask":
 		if q.Question == "" || d.Status == "blocked" || t.openGate() != nil {
 			return nil, errors.New("question required or already blocked")

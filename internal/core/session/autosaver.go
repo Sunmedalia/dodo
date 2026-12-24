@@ -11,31 +11,36 @@ const (
 	DefaultDebounce = 5 * time.Second
 	// DefaultPeriodic is the default fallback interval for periodic snapshot saves.
 	DefaultPeriodic = 60 * time.Second
+	// defaultErrorCallbackWait caps how long a slow or wedged OnSaveError callback
+	// can delay background ticks or shutdown.
+	defaultErrorCallbackWait = 100 * time.Millisecond
 )
 
 // AutoSaverOptions configures debounce, periodic save intervals, and error callback.
 type AutoSaverOptions struct {
-	Debounce    time.Duration
-	Periodic    time.Duration
-	OnSaveError func(error)
+	Debounce          time.Duration
+	Periodic          time.Duration
+	OnSaveError       func(error)
+	ErrorCallbackWait time.Duration
 }
 
 // AutoSaver periodically invokes saveFn using debouncing on state changes plus
 // a periodic fallback timer, and supports synchronous pre-exit flushes.
 type AutoSaver struct {
-	saveFn      func() error
-	onSaveError func(error)
-	debounce    time.Duration
-	periodic    time.Duration
-	dirtyCh     chan struct{}
-	stopCh      chan struct{}
-	doneCh      chan struct{}
-	startOnce   sync.Once
-	started     atomic.Bool
-	paused      atomic.Bool
-	disabled    atomic.Bool
-	stopOnce    sync.Once
-	saveMu      sync.Mutex
+	saveFn            func() error
+	onSaveError       func(error)
+	debounce          time.Duration
+	periodic          time.Duration
+	errorCallbackWait time.Duration
+	dirtyCh           chan struct{}
+	stopCh            chan struct{}
+	doneCh            chan struct{}
+	startOnce         sync.Once
+	started           atomic.Bool
+	paused            atomic.Bool
+	disabled          atomic.Bool
+	stopOnce          sync.Once
+	saveMu            sync.Mutex
 }
 
 // NewAutoSaver creates an AutoSaver calling saveFn on dirty debounce or periodic ticks.
@@ -48,14 +53,19 @@ func NewAutoSaver(saveFn func() error, opts AutoSaverOptions) *AutoSaver {
 	if periodic <= 0 {
 		periodic = DefaultPeriodic
 	}
+	errWait := opts.ErrorCallbackWait
+	if errWait <= 0 {
+		errWait = defaultErrorCallbackWait
+	}
 	return &AutoSaver{
-		saveFn:      saveFn,
-		onSaveError: opts.OnSaveError,
-		debounce:    debounce,
-		periodic:    periodic,
-		dirtyCh:     make(chan struct{}, 1),
-		stopCh:      make(chan struct{}),
-		doneCh:      make(chan struct{}),
+		saveFn:            saveFn,
+		onSaveError:       opts.OnSaveError,
+		debounce:          debounce,
+		periodic:          periodic,
+		errorCallbackWait: errWait,
+		dirtyCh:           make(chan struct{}, 1),
+		stopCh:            make(chan struct{}),
+		doneCh:            make(chan struct{}),
 	}
 }
 
@@ -100,20 +110,45 @@ func (s *AutoSaver) MarkDirty() {
 }
 
 // SaveNow executes saveFn synchronously unless paused or permanently disabled.
+// Error callbacks run outside saveMu with a bounded wait so a slow or full UI
+// queue can never block shutdown or deadlock concurrent callers.
 func (s *AutoSaver) SaveNow() error {
+	return s.save(true)
+}
+
+func (s *AutoSaver) save(notify bool) error {
 	if s == nil || s.saveFn == nil || s.paused.Load() || s.disabled.Load() {
 		return nil
 	}
 	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
 	if s.paused.Load() || s.disabled.Load() {
+		s.saveMu.Unlock()
 		return nil
 	}
 	err := s.saveFn()
-	if err != nil && s.onSaveError != nil {
-		s.onSaveError(err)
+	s.saveMu.Unlock()
+	if err != nil && notify {
+		s.notifyError(err)
 	}
 	return err
+}
+
+func (s *AutoSaver) notifyError(err error) {
+	if err == nil || s.onSaveError == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.onSaveError(err)
+	}()
+	timer := time.NewTimer(s.errorCallbackWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-s.stopCh:
+	case <-timer.C:
+	}
 }
 
 // StopWithoutFlush permanently disables future saves, waits for the background
@@ -135,8 +170,9 @@ func (s *AutoSaver) StopWithoutFlush() {
 	s.saveMu.Unlock()
 }
 
-// StopAndFlush halts the background loop and flushes synchronously unless paused
-// or disabled.
+// StopAndFlush halts the background loop and performs one final synchronous
+// flush unless paused or disabled. The final flush error is returned directly
+// without firing OnSaveError a second time so callers report each failure once.
 func (s *AutoSaver) StopAndFlush() error {
 	if s == nil {
 		return nil
@@ -148,9 +184,12 @@ func (s *AutoSaver) StopAndFlush() error {
 		<-s.doneCh
 	}
 	if s.paused.Load() || s.disabled.Load() {
+		s.disabled.Store(true)
 		return nil
 	}
-	return s.SaveNow()
+	err := s.save(false)
+	s.disabled.Store(true)
+	return err
 }
 
 func (s *AutoSaver) run() {

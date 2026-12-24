@@ -270,7 +270,7 @@ func (a *App) ensureClientView(c *attachedClient) *clientView {
 		return nil
 	}
 	if c.view == nil {
-		wsID, tabID := a.mgr.ActiveViewContext()
+		wsID, tabID := a.workspaceQueryPort().ActiveViewContext()
 		c.view = &clientView{
 			wsID:                wsID,
 			tabByWS:             map[int]int{wsID: tabID},
@@ -336,7 +336,7 @@ func (a *App) restoreProjectView(c *attachedClient, conn attach.AttachConnection
 		} else if state.Agents {
 			cv.sidebarMode = sidebarAgents
 		}
-		for _, ws := range a.mgr.WorkspaceStatuses() {
+		for _, ws := range a.workspaceQueryPort().WorkspaceStatuses() {
 			id := ws.WorkspaceID
 			if state.Expanded[id] {
 				cv.sidebarExpanded[id] = true
@@ -354,7 +354,7 @@ func (a *App) restoreProjectView(c *attachedClient, conn attach.AttachConnection
 	if conn.ViewWorkspace <= 0 || conn.ViewTab <= 0 {
 		return
 	}
-	vs := a.mgr.ViewSnapshotFor(conn.ViewWorkspace, conn.ViewTab)
+	vs := a.workspaceQueryPort().ViewSnapshotFor(conn.ViewWorkspace, conn.ViewTab)
 	if vs.WSID != conn.ViewWorkspace || vs.TabID != conn.ViewTab {
 		return
 	}
@@ -430,13 +430,14 @@ func (a *App) currentView() core.ViewSnapshot {
 	if a.inDrawFrame && a.curView.WS != nil {
 		return a.curView
 	}
-	if a.mgr == nil {
+	q := a.workspaceQueryPort()
+	if q == nil {
 		return core.ViewSnapshot{}
 	}
 	if a.viewOverride {
-		return a.mgr.ViewSnapshotFor(a.viewWSID, a.viewTabID)
+		return q.ViewSnapshotFor(a.viewWSID, a.viewTabID)
 	}
-	return a.mgr.ViewSnapshotFor(0, 0)
+	return q.ViewSnapshotFor(0, 0)
 }
 
 func (a *App) currentWorkspace() *core.Workspace {
@@ -448,13 +449,14 @@ func (a *App) currentPane() *core.Pane {
 }
 
 func (a *App) currentWorkspaceTabs() (int, []core.WorkspaceTabStatus) {
-	if a.mgr == nil {
+	q := a.workspaceQueryPort()
+	if q == nil {
 		return 0, nil
 	}
 	if a.viewOverride {
-		return a.mgr.WorkspaceTabsFor(a.viewWSID, a.viewTabID)
+		return q.WorkspaceTabsFor(a.viewWSID, a.viewTabID)
 	}
-	return a.mgr.WorkspaceTabs()
+	return q.WorkspaceTabs()
 }
 
 func (a *App) viewScope() (wsID, tabID int) {
@@ -498,12 +500,12 @@ func (a *App) focusKind(kind core.PaneKind) *core.Pane {
 
 func (a *App) paneState(kind core.PaneKind) core.PaneVisibility {
 	wsID, tabID := a.viewScope()
-	return a.mgr.PaneStateFor(wsID, tabID, kind)
+	return a.workspaceQueryPort().PaneStateFor(wsID, tabID, kind)
 }
 
 func (a *App) hiddenPanes() []core.HiddenPane {
 	wsID, tabID := a.viewScope()
-	return a.mgr.HiddenPanesFor(wsID, tabID)
+	return a.workspaceQueryPort().HiddenPanesFor(wsID, tabID)
 }
 
 func (a *App) addTerminalTab() *core.TerminalTab {
@@ -557,7 +559,7 @@ func (a *App) mergeTabIntoPane(wsID, srcTabID, dstTabID, dstPaneID int, axis cor
 
 func (a *App) switchWorkspaceByID(wsID int) {
 	if a.viewOverride {
-		vs := a.mgr.ViewSnapshotFor(wsID, 0)
+		vs := a.workspaceQueryPort().ViewSnapshotFor(wsID, 0)
 		if vs.WS != nil {
 			a.viewWSID = vs.WSID
 			a.viewTabID = vs.TabID
@@ -572,7 +574,7 @@ func (a *App) switchWorkspaceByID(wsID int) {
 
 func (a *App) switchWorkspaceByIndex(slot int) bool {
 	if a.viewOverride {
-		wsID := a.mgr.WorkspaceIDAtSlot(slot)
+		wsID := a.workspaceQueryPort().WorkspaceIDAtSlot(slot)
 		if wsID == 0 {
 			return false
 		}
@@ -693,7 +695,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	fn()
 
 	// Persist client's updated view context back to cv (read-only resolution).
-	resolved := a.mgr.ViewSnapshotFor(a.viewWSID, a.viewTabID)
+	resolved := a.workspaceQueryPort().ViewSnapshotFor(a.viewWSID, a.viewTabID)
 	if resolved.WS != nil {
 		cv.wsID = resolved.WSID
 		cv.tabByWS[resolved.WSID] = resolved.TabID

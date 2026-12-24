@@ -491,7 +491,7 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 			stagedCount++
 		}
 	}
-	sub := fmt.Sprintf("Branch: %s · %d staged file(s)", fallback(a.mgr.WorkspaceBranch(ws), "detached"), stagedCount)
+	sub := fmt.Sprintf("Branch: %s · %d staged file(s)", fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "detached"), stagedCount)
 	a.openFormModal(&FormModal{
 		Title:       "Git Commit",
 		Subtitle:    sub,
@@ -578,9 +578,9 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 		st := ws.Review.GitStatus()
 		setUpstream := st.Upstream == ""
 		target := fallback(st.Upstream, "remote (set upstream)")
-		detail := fmt.Sprintf("Run `git push` to %s for branch %s", target, fallback(a.mgr.WorkspaceBranch(ws), "HEAD"))
+		detail := fmt.Sprintf("Run `git push` to %s for branch %s", target, fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "HEAD"))
 		if setUpstream {
-			detail = fmt.Sprintf("Run `git push -u <remote> HEAD` for branch %s", fallback(a.mgr.WorkspaceBranch(ws), "HEAD"))
+			detail = fmt.Sprintf("Run `git push -u <remote> HEAD` for branch %s", fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "HEAD"))
 		}
 		a.openConfirmModal("Push to Remote?", detail, "Push now", func() {
 			if a.gitPushing != nil && a.gitPushing[root] {

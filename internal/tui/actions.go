@@ -63,12 +63,12 @@ func (a *App) closePane(paneID int) {
 		}
 		a.SyncFocusWithActivePane()
 	}
-	if !a.mgr.CanClosePane(paneID) || !a.mgr.PaneBusy(paneID) {
+	if !a.workspaceQueryPort().CanClosePane(paneID) || !a.workspaceQueryPort().PaneBusy(paneID) {
 		doClose()
 		return
 	}
 	var extra []ModalItem
-	if a.mgr.CanHidePane(paneID) {
+	if a.workspaceQueryPort().CanHidePane(paneID) {
 		extra = append(extra, ModalItem{Label: "Hide (keep running)", Detail: "Minimize out of view without stopping it (Menu / Ctrl+K restores)", Action: func() {
 			if err := a.mgr.HidePane(paneID); err != nil {
 				a.Toast(err.Error())
@@ -101,7 +101,7 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 		}
 		a.SyncFocusWithActivePane()
 	}
-	if !a.mgr.CanCloseWorkspaceTab(wsID, tabID) || !a.mgr.TabActivity(wsID, tabID) {
+	if !a.workspaceQueryPort().CanCloseWorkspaceTab(wsID, tabID) || !a.workspaceQueryPort().TabActivity(wsID, tabID) {
 		doClose()
 		return
 	}
@@ -112,7 +112,7 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 // worktree workspaces can also remove their worktree, and closing the last
 // remaining workspace lets the user confirm closing & resetting or quitting.
 func (a *App) closeWorkspace(wsID int) {
-	workspaces := a.mgr.Workspaces()
+	workspaces := a.workspaceQueryPort().Workspaces()
 	var target *core.Workspace
 	for _, ws := range workspaces {
 		if ws.ID == wsID {
@@ -126,7 +126,7 @@ func (a *App) closeWorkspace(wsID int) {
 	root := target.Root
 	isLast := len(workspaces) <= 1
 	detail := "All tabs, shells and agents of this workspace will be stopped"
-	if !a.mgr.WorkspaceActivity(wsID) {
+	if !a.workspaceQueryPort().WorkspaceActivity(wsID) {
 		detail = "All tabs of this workspace will be closed"
 	}
 	var extra []ModalItem

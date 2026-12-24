@@ -20,8 +20,9 @@ import (
 
 // RunDaemon runs the workbench attached to a background daemon.Server, supporting
 // headless startup, concurrent multi-terminal synchronized attach/detach, and live
-// `dodo mux` control RPCs.
-func (a *App) RunDaemon(ctx context.Context) error {
+// `dodo mux` control RPCs. Any final session save/clear failure on exit is returned
+// and preserved on App.LastSessionExitError().
+func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 	if a.daemon == nil {
 		return a.Run(ctx)
 	}
@@ -34,7 +35,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	defer a.loopRunning.Store(false)
 	if a.mgr != nil {
 		a.mgr.SetReadyTabHandler(a.signalTerminalDataReady)
-		defer a.mgr.SetTerminalDataReadyHandler(nil)
+		defer a.mgr.SetReadyTabHandler(nil)
 	}
 
 	a.InstallDaemonHandlers()
@@ -259,7 +260,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	if a.host != nil {
 		a.sessionSaver = a.host.StartSessionAutoSave()
-		defer a.host.FinishSessionAutoSave()
+		defer func() {
+			if err := a.host.FinishSessionAutoSave(); err != nil && retErr == nil {
+				retErr = err
+			}
+		}()
 	}
 
 	syncTimers := func() {
@@ -415,7 +420,7 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		watchCh = cfgWatcher.Events()
 	}
 
-	lastStructuralRev := a.mgr.StructuralRevision()
+	lastStructuralRev := a.workspaceQueryPort().StructuralRevision()
 	projectTick := time.NewTicker(3 * time.Second)
 	defer projectTick.Stop()
 	daemonSyncPending := false
@@ -563,7 +568,7 @@ func (a *App) handleDaemonNotify(lastStructuralRev *uint64) bool {
 	if a.mgr == nil {
 		return false
 	}
-	cur := a.mgr.StructuralRevision()
+	cur := a.workspaceQueryPort().StructuralRevision()
 	if lastStructuralRev != nil && cur == *lastStructuralRev {
 		return false
 	}

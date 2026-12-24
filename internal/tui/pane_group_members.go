@@ -18,12 +18,12 @@ func (a *App) jumpToLiveGroupMember(m group.Member) {
 	}
 	if a.focusPaneByUID(m.PaneUID) && m.GroupID != "" {
 		a.paneReturn.groupID = m.GroupID
-		a.paneReturn.to = a.mgr.WorkerPaneID(m.PaneUID)
+		a.paneReturn.to = a.workspaceQueryPort().WorkerPaneID(m.PaneUID)
 	}
 }
 
 func (a *App) jumpToGroupMember(m group.Member) {
-	if m.Status == "offline" || m.PaneUID == "" || m.PaneRef == "" || a.mgr.WorkerPaneID(m.PaneUID) == 0 {
+	if m.Status == "offline" || m.PaneUID == "" || m.PaneRef == "" || a.workspaceQueryPort().WorkerPaneID(m.PaneUID) == 0 {
 		a.reopenGroupMember(m, true)
 		return
 	}
@@ -174,7 +174,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 		return false
 	}
 	from := a.currentView()
-	id := a.mgr.WorkerPaneID(uid)
+	id := a.workspaceQueryPort().WorkerPaneID(uid)
 	if id == 0 {
 		a.Toast("Member pane is offline or closed")
 		return false

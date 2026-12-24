@@ -79,6 +79,7 @@ type fakeManagedWorkbench struct {
 
 func (w *fakeManagedWorkbench) SetSessionRestoredHandler(func()) {}
 func (w *fakeManagedWorkbench) Root() string                     { return w.root }
+func (w *fakeManagedWorkbench) SessionSnapshotPath() string      { return "/mem/fake-session.json" }
 func (w *fakeManagedWorkbench) GlobalStats() GlobalStats         { return w.stats }
 func (w *fakeManagedWorkbench) StructuralRevision() uint64       { return w.structRev.Load() }
 func (w *fakeManagedWorkbench) ResumeOrchestration()             { w.resumed.Add(1) }

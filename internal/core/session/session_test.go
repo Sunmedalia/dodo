@@ -310,3 +310,177 @@ func TestAutoSaverStopWithoutFlushPreventsLateWriteAndSurfacesErrors(t *testing.
 		t.Fatal("timed out waiting for OnSaveError")
 	}
 }
+
+func TestAutoSaverSlowCallbackFullQueueAndBoundedShutdown(t *testing.T) {
+	t.Parallel()
+
+	// 1. Blocked/wedged OnSaveError callback must NOT block StopWithoutFlush or deadlock saveMu.
+	cbEntered := make(chan struct{}, 1)
+	releaseCB := make(chan struct{})
+	defer close(releaseCB)
+
+	var saveCalls atomic.Int32
+	s := NewAutoSaver(func() error {
+		saveCalls.Add(1)
+		return errors.New("simulated write failure")
+	}, AutoSaverOptions{
+		Debounce:          5 * time.Millisecond,
+		Periodic:          time.Hour,
+		ErrorCallbackWait: 30 * time.Millisecond,
+		OnSaveError: func(error) {
+			select {
+			case cbEntered <- struct{}{}:
+			default:
+			}
+			// Simulate a full UI postCh queue that never drains during shutdown.
+			<-releaseCB
+		},
+	})
+	s.Start()
+	s.MarkDirty()
+	select {
+	case <-cbEntered:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for blocked OnSaveError to start")
+	}
+
+	stopStart := time.Now()
+	s.StopWithoutFlush()
+	if elapsed := time.Since(stopStart); elapsed > 500*time.Millisecond {
+		t.Fatalf("StopWithoutFlush took %v with wedged callback, expected bounded shutdown", elapsed)
+	}
+	afterStop := saveCalls.Load()
+	s.MarkDirty()
+	_ = s.SaveNow()
+	if saveCalls.Load() != afterStop {
+		t.Fatalf("late writes executed after StopWithoutFlush: before=%d after=%d", afterStop, saveCalls.Load())
+	}
+
+	// 2. StopAndFlush returns the final error directly without double-firing OnSaveError.
+	var bgReports atomic.Int32
+	finalErr := errors.New("final flush disk error")
+	s2 := NewAutoSaver(func() error {
+		return finalErr
+	}, AutoSaverOptions{
+		Debounce:    time.Hour,
+		Periodic:    time.Hour,
+		OnSaveError: func(error) { bgReports.Add(1) },
+	})
+	s2.Start()
+	gotErr := s2.StopAndFlush()
+	if !errors.Is(gotErr, finalErr) {
+		t.Fatalf("StopAndFlush() = %v, want %v", gotErr, finalErr)
+	}
+	if bgReports.Load() != 0 {
+		t.Fatalf("StopAndFlush double-reported via OnSaveError: count=%d, want 0", bgReports.Load())
+	}
+}
+
+func TestSnapshotMigrationHistoricalSamplesAndFutureProtection(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 4, 5, 10, 0, 0, 0, time.UTC)
+
+	v1Raw := []byte(`{
+  "version": 1,
+  "projectRoot": "/proj/legacy",
+  "workspaces": [
+    {
+      "workspace": "legacy-main",
+      "root": "/proj/legacy",
+      "tabs": [
+        {"active": true, "layout": {"kind": "shell", "focused": true}}
+      ]
+    }
+  ]
+}`)
+	v2Raw := []byte(`{
+  "version": 2,
+  "projectRoot": "/proj/v2",
+  "workspaces": [
+    {
+      "workspaceId": 1,
+      "workspace": "v2-main",
+      "root": "/proj/v2",
+      "tabs": [
+        {"tabId": 1, "active": true, "layout": {"axis": "horizontal", "ratio": 0.5, "left": {"kind": "chat", "focused": true}, "right": {"kind": "review"}}}
+      ]
+    }
+  ]
+}`)
+	futureRaw := []byte(`{"version": 99, "workspaces": [{"workspace": "future", "tabs": [{"layout": {"kind": "agent"}}]}]}`)
+	badLayoutRaw := []byte(`{"version": 3, "workspaces": [{"workspace": "bad", "tabs": [{"layout": {"kind": "quantum_canvas"}}]}]}`)
+	halfSplitRaw := []byte(`{"version": 3, "workspaces": [{"workspace": "half", "tabs": [{"layout": {"axis": "horizontal", "left": {"kind": "agent"}}}]}]}`)
+
+	runCases := func(t *testing.T, name string, setup func(t *testing.T) (Repository, string, func([]byte), func(string) ([]byte, error))) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// 1. Historical v1 migrates to v3 ("shell" -> "terminal") and writes readable pre-migration backup.
+			repo, path, seed, readRaw := setup(t)
+			seed(v1Raw)
+			snap, meta, err := LoadWithMigration(repo, path, now)
+			if err != nil {
+				t.Fatalf("v1 LoadWithMigration failed: %v", err)
+			}
+			if snap.Version != CurrentVersion || meta.MigratedFrom != 1 || meta.MigrationBackup == "" {
+				t.Fatalf("unexpected v1 migration result: ver=%d meta=%+v", snap.Version, meta)
+			}
+			if gotKind := snap.Workspaces[0].Tabs[0].Layout.Kind; gotKind != "terminal" {
+				t.Fatalf("v1 legacy kind = %q, want terminal", gotKind)
+			}
+			bakBytes, err := readRaw(meta.MigrationBackup)
+			if err != nil || string(bakBytes) != string(v1Raw) {
+				t.Fatalf("v1 pre-migration backup unreadable or altered: err=%v got=%q", err, string(bakBytes))
+			}
+
+			// 2. Historical v2 migrates to v3 ("chat" -> "agent", "review" -> "diff") with readable backup.
+			repo2, path2, seed2, readRaw2 := setup(t)
+			seed2(v2Raw)
+			snap2, meta2, err := LoadWithMigration(repo2, path2, now)
+			if err != nil || meta2.MigratedFrom != 2 || meta2.MigrationBackup == "" {
+				t.Fatalf("v2 LoadWithMigration failed: meta=%+v err=%v", meta2, err)
+			}
+			if snap2.Workspaces[0].Tabs[0].Layout.Left.Kind != "agent" || snap2.Workspaces[0].Tabs[0].Layout.Right.Kind != "diff" {
+				t.Fatalf("v2 migrated kinds mismatch: %+v", snap2.Workspaces[0].Tabs[0].Layout)
+			}
+			if bak2, err := readRaw2(meta2.MigrationBackup); err != nil || string(bak2) != string(v2Raw) {
+				t.Fatalf("v2 backup mismatch: err=%v", err)
+			}
+
+			// 3. Future version is rejected with ErrFutureSnapshotVersion and original stays untouched.
+			repo3, path3, seed3, readRaw3 := setup(t)
+			seed3(futureRaw)
+			if _, _, err := LoadWithMigration(repo3, path3, now); !errors.Is(err, ErrFutureSnapshotVersion) {
+				t.Fatalf("future version err = %v, want ErrFutureSnapshotVersion", err)
+			}
+			if orig, err := readRaw3(path3); err != nil || string(orig) != string(futureRaw) {
+				t.Fatalf("future snapshot must stay untouched: err=%v", err)
+			}
+
+			// 4. Unsupported pane kind and half-split return ErrUnsupportedSnapshotLayout and keep original intact.
+			for _, bad := range [][]byte{badLayoutRaw, halfSplitRaw} {
+				rBad, pBad, sBad, rdBad := setup(t)
+				sBad(bad)
+				if _, _, err := LoadWithMigration(rBad, pBad, now); !errors.Is(err, ErrUnsupportedSnapshotLayout) {
+					t.Fatalf("bad layout err = %v, want ErrUnsupportedSnapshotLayout", err)
+				}
+				if orig, err := rdBad(pBad); err != nil || string(orig) != string(bad) {
+					t.Fatalf("unsupported snapshot must stay untouched: err=%v", err)
+				}
+			}
+		})
+	}
+
+	runCases(t, "FileRepository", func(t *testing.T) (Repository, string, func([]byte), func(string) ([]byte, error)) {
+		p := filepath.Join(t.TempDir(), "session.json")
+		return FileRepository{}, p, func(d []byte) {
+			if err := os.WriteFile(p, d, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, os.ReadFile
+	})
+	runCases(t, "MemoryRepository", func(t *testing.T) (Repository, string, func([]byte), func(string) ([]byte, error)) {
+		r := NewMemoryRepository()
+		p := "/mem/session.json"
+		return r, p, func(d []byte) { r.SeedRaw(p, d) }, r.ReadRaw
+	})
+}

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"dodo/internal/core"
@@ -130,13 +131,32 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 		m.BodyLines = append(m.BodyLines, d.Agent+" "+d.Worker, d.Root)
 		if d.Result != nil {
 			m.BodyLines = append(m.BodyLines, d.Result.Summary)
+			if d.Result.BaseCommit != "" {
+				m.BodyLines = append(m.BodyLines, "Base commit: "+d.Result.BaseCommit)
+			}
+			if len(d.Result.ChangedPaths) > 0 {
+				m.BodyLines = append(m.BodyLines, "Changed: "+strings.Join(d.Result.ChangedPaths, ", "))
+			}
+			if d.Result.SelfReported && d.Result.SystemVerified == nil {
+				m.BodyLines = append(m.BodyLines, "Verification: worker self-reported only (not yet system-verified)")
+			}
+			if v := d.Result.SystemVerified; v != nil {
+				state := fmt.Sprintf("System verification: passed=%v exit=%d cmd=%q", v.Passed, v.ExitCode, v.Command)
+				if v.Stale {
+					state += " [STALE: " + v.StaleReason + "]"
+				}
+				m.BodyLines = append(m.BodyLines, state)
+			}
+			if len(d.Result.Unresolved) > 0 {
+				m.BodyLines = append(m.BodyLines, "Unresolved: "+strings.Join(d.Result.Unresolved, "; "))
+			}
 			m.BodyLines = append(m.BodyLines, d.Result.Evidence...)
 			m.BodyLines = append(m.BodyLines, d.Result.Artifacts...)
 		}
 		jump := func(diff bool) {
-			id := a.mgr.WorkerPaneID(d.Pane)
+			id := a.workspaceQueryPort().WorkerPaneID(d.Pane)
 			if id == 0 {
-				a.Toast("Worker pane unavailable")
+				a.ToastWarn(fmt.Sprintf("Target pane %s was deleted or closed (worktree: %s)", d.Pane, d.Root))
 				return
 			}
 			a.focusAgentPane(id)
@@ -177,6 +197,14 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 		if len(g.Options) == 0 {
 			add("Answer question", func() { a.openModal(&Modal{Title: g.Question, OnSubmit: answer}) })
 		}
+	}
+	if t.SourceGroupID != "" {
+		gid := t.SourceGroupID
+		label := "Back to group discussion"
+		if t.SourceGroupRootCode != "" {
+			label += " (" + t.SourceGroupRootCode + ")"
+		}
+		add(label, func() { a.openGroupPaneWithID(gid) })
 	}
 	add("Refresh tasks", a.openTasks)
 	a.openModal(m)

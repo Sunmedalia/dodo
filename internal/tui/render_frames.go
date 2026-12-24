@@ -116,7 +116,7 @@ func (a *App) splitDropdownAnchoredIn(r core.Rect) bool {
 
 func (a *App) drawWorkbenchPaneFrameWithAttention(r core.Rect, title, badge string, badgeSt tcell.Style, focused, closable bool, paneID int, attn PaneAttention) core.Rect {
 	if paneID > 0 && a.mgr != nil {
-		if custom := a.mgr.PaneCustomTitle(paneID); custom != "" {
+		if custom := a.workspaceQueryPort().PaneCustomTitle(paneID); custom != "" {
 			title = custom
 		}
 	}

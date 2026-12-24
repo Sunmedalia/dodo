@@ -181,3 +181,98 @@ func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
 		})
 	}
 }
+
+func TestWelcomeAndPickerConcurrentProbeWorkspaceSwitch(t *testing.T) {
+	a, _, _, rootA := newTestApp(t, 120, 40)
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootB := t.TempDir()
+
+	// Create a second workspace with rootB so we can switch workspace mid-probe.
+	wsB, _ := a.mgr.CreateSharedWorkspace("ws-b", core.PaneAgent)
+	wsB.Root = rootB
+	// Switch back to workspace 1 (rootA).
+	if !a.mgr.SwitchWorkspaceByIndex(1) {
+		t.Fatal("failed to switch to workspace 1")
+	}
+
+	releaseA := make(chan struct{})
+	a.harnessDetectFn = func(o config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+		if o.ProjectDir == rootA {
+			<-releaseA
+			return []config.ExternalHarnessStatus{{ID: "pi", Name: "pi-only-in-A", Hooked: true, BinaryPath: bin}}
+		}
+		return []config.ExternalHarnessStatus{{ID: "codex", Name: "codex-in-B", Hooked: true, BinaryPath: bin}}
+	}
+
+	a.loopRunning.Store(true)
+	defer a.loopRunning.Store(false)
+
+	// Start welcome screen & picker probes simultaneously on workspace A.
+	a.discoverLaunchTools()
+	pickerA := &Modal{}
+	a.openPaneTypePicker(pickerA, nil, nil)
+
+	// Switch to workspace B before A's probes return, then open picker B.
+	if !a.mgr.SwitchWorkspaceByIndex(2) {
+		t.Fatal("failed to switch to workspace 2")
+	}
+	pickerB := &Modal{}
+	a.openPaneTypePicker(pickerB, nil, nil)
+	drainOnePost(t, a)
+
+	// Now let workspace A's late probes finish.
+	close(releaseA)
+	drainOnePost(t, a)
+	drainOnePost(t, a)
+
+	// Picker B and cache must reflect ONLY workspace B ("codex-in-B"), NEVER stale A ("pi-only-in-A")!
+	for _, it := range pickerB.Items {
+		if it.Label == "pi-only-in-A" {
+			t.Fatalf("stale workspace A tool leaked into workspace B picker: %+v", pickerB.Items)
+		}
+	}
+	foundB := false
+	for _, it := range pickerB.Items {
+		if it.Label == "codex-in-B" {
+			foundB = true
+		}
+	}
+	if !foundB {
+		t.Fatalf("expected codex-in-B in workspace B picker, got %+v", pickerB.Items)
+	}
+	if a.hookedRoot != rootB {
+		t.Fatalf("hookedRoot = %q, want %q", a.hookedRoot, rootB)
+	}
+}
+
+func BenchmarkPickerLifecycle(b *testing.B) {
+	for _, mode := range []string{"cold", "hit", "expired", "config_reload"} {
+		b.Run(mode, func(b *testing.B) {
+			a, _, _, root := newTestApp(b, 140, 42)
+			// Prime once for hit/expired/config_reload modes.
+			if mode != "cold" {
+				a.openNewTabPickerModal()
+				a.modal = nil
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				switch mode {
+				case "cold":
+					a.hookedChecked = false
+					a.hookedRoot = ""
+				case "expired":
+					a.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
+				case "config_reload":
+					a.bumpConfigRevision()
+				}
+				a.openNewTabPickerModal()
+				a.Draw()
+				a.modal = nil
+				_ = root
+			}
+		})
+	}
+}

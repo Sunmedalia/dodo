@@ -205,13 +205,24 @@ func AnalyzePackage(fset *token.FileSet, root, pkgPath string, files []*ast.File
 	return out
 }
 
+var tuiGiantPortCompatFiles = map[string]bool{
+	"internal/tui/ports.go": true,
+	"internal/tui/app.go":   true,
+}
+
+func isTUIGiantPortCompatFile(rel string) bool {
+	return tuiGiantPortCompatFiles[rel]
+}
+
 func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *types.Info) []Violation {
 	var out []Violation
+	filePath := relFile(root, fset.Position(file.Package).Filename)
+	allowGiantPorts := isTUIGiantPortCompatFile(filePath)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			if sel, ok := info.Selections[node]; ok && (sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr) {
-				if v, bad := checkTUIMethodSelection(fset, root, node, sel); bad {
+				if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts); bad {
 					out = append(out, v)
 				}
 				return true
@@ -223,11 +234,34 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 				}
 			}
 		case *ast.Ident:
-			// Also catches dot-imported package functions.
-			if obj, ok := info.Uses[node].(*types.Func); ok && obj.Type() != nil {
-				if sig, ok := obj.Type().(*types.Signature); ok && sig.Recv() == nil {
-					if v, bad := checkTUIPackageObject(fset, root, node.Pos(), obj); bad {
+			// Also catches dot-imported package functions and direct references to
+			// composed giant GroupPort/GitPort outside compatibility adapter files.
+			obj := info.Uses[node]
+			if obj == nil {
+				return true
+			}
+			if fn, ok := obj.(*types.Func); ok && fn.Type() != nil {
+				if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() == nil {
+					if v, bad := checkTUIPackageObject(fset, root, node.Pos(), fn); bad {
 						out = append(out, v)
+					}
+				}
+			}
+			if !allowGiantPorts {
+				if tn, ok := obj.(*types.TypeName); ok && tn.Pkg() != nil && tn.Pkg().Path() == "dodo/internal/tui" {
+					if tn.Name() == "GroupPort" || tn.Name() == "GitPort" {
+						pos := fset.Position(node.Pos())
+						rec := "narrow GroupQueryPort / GroupMemberPort / GroupMessagingPort / GroupDispatchPort"
+						if tn.Name() == "GitPort" {
+							rec = "narrow GitBranchPort / GitStagingPort / GitHistoryPort / GitPRPort / GitIssuePort / GitWorktreePort"
+						}
+						out = append(out, Violation{
+							Rule:        "tui-no-composed-giant-port",
+							File:        relFile(root, pos.Filename),
+							Line:        pos.Line,
+							Target:      "dodo/internal/tui." + tn.Name(),
+							Recommended: rec,
+						})
 					}
 				}
 			}
@@ -237,7 +271,7 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	return dedupeViolations(out)
 }
 
-func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection) (Violation, bool) {
+func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection, allowGiantPorts bool) (Violation, bool) {
 	// Promoted methods are selected on the outer struct, but the declared
 	// receiver still identifies the package and type owning the operation.
 	sig, ok := sel.Obj().Type().(*types.Signature)
@@ -255,6 +289,23 @@ func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.Selecto
 	recvFmt := recvPkg + "." + recvName
 	if isPtr {
 		recvFmt = "*" + recvFmt
+	}
+
+	// Rule 0: forbid calling composed giant port accessors a.groupPort()/a.gitPort()
+	// outside compatibility adapter files (ports.go, app.go).
+	if !allowGiantPorts && recvPkg == "dodo/internal/tui" && recvName == "App" && (methodName == "groupPort" || methodName == "gitPort") {
+		pos := fset.Position(node.Sel.Pos())
+		rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
+		if methodName == "gitPort" {
+			rec = "a.gitBranchPort() / a.gitStagingPort() / a.gitHistoryPort() / a.gitPRPort() / a.gitIssuePort() / a.gitWorktreePort()"
+		}
+		return Violation{
+			Rule:        "tui-no-composed-giant-port",
+			File:        relFile(root, pos.Filename),
+			Line:        pos.Line,
+			Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
+			Recommended: rec,
+		}, true
 	}
 
 	// Rule 1: forbid ANY method call on (*dodo/internal/group.Store) while

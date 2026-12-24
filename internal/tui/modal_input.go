@@ -478,6 +478,7 @@ func (a *App) openCommandPalette() {
 			a.openSplitPickerModal(core.SplitVertical)
 		}},
 		ModalItem{Label: "Tasks", Detail: "Inspect runs, workers and decisions", Action: a.openTasks},
+		ModalItem{Label: "Cross-Project Todos", Detail: "Approvals, unknown workers, failed runs & pending reviews across projects", Action: func() { a.openCrossProjectTodos(TodoFilter{}) }},
 		ModalItem{Label: "Toggle Zen Mode", Detail: "Show only the focused pane in this client", Action: func() { a.zen = !a.zen; a.SyncFocusWithActivePane() }},
 		ModalItem{Label: "Toggle Pane Fullscreen", Detail: "Fullscreen (zoom) or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
 		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},

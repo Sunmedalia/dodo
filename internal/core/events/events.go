@@ -71,10 +71,11 @@ func WithHistoryCapacity(lifecycle, output int) BusOption {
 }
 
 type eventRing struct {
-	buf   []Event
-	cap   int
-	start int
-	count int
+	buf         []Event
+	cap         int
+	start       int
+	count       int
+	evictedUpTo uint64
 }
 
 func newEventRing(capacity int) eventRing {
@@ -96,8 +97,18 @@ func (r *eventRing) append(ev Event) {
 		r.count++
 		return
 	}
+	if evicted := r.buf[r.start].Seq; evicted > r.evictedUpTo {
+		r.evictedUpTo = evicted
+	}
 	r.buf[r.start] = ev
 	r.start = (r.start + 1) % r.cap
+}
+
+func (r *eventRing) oldestSeq() uint64 {
+	if r.count == 0 {
+		return 0
+	}
+	return r.buf[r.start].Seq
 }
 
 func (r *eventRing) since(sinceSeq uint64, paneID int) []Event {
@@ -212,14 +223,29 @@ func (b *Bus) Subscribe(paneID, bufSize int) (<-chan Event, func()) {
 	return ch, cancel
 }
 
+// ReplayMeta reports sequence boundary information observed when a subscriber
+// resumes from sinceSeq, allowing callers to detect history eviction gaps.
+type ReplayMeta struct {
+	CurrentSeq uint64
+	OldestSeq  uint64
+	SeqGap     bool
+}
+
 // SubscribeWithReplay atomically snapshots buffered events with Seq > sinceSeq
 // (when replay is true) and registers a live subscriber channel so no events
 // are lost or duplicated between replay and live streaming.
 func (b *Bus) SubscribeWithReplay(paneID, bufSize int, sinceSeq uint64, replay, includeOutput bool) ([]Event, <-chan Event, func()) {
+	backfilled, _, ch, cancel := b.SubscribeWithReplayMeta(paneID, bufSize, sinceSeq, replay, includeOutput)
+	return backfilled, ch, cancel
+}
+
+// SubscribeWithReplayMeta behaves like SubscribeWithReplay and also reports
+// whether events after sinceSeq were evicted from the bounded ring buffer.
+func (b *Bus) SubscribeWithReplayMeta(paneID, bufSize int, sinceSeq uint64, replay, includeOutput bool) ([]Event, ReplayMeta, <-chan Event, func()) {
 	if b == nil {
 		ch := make(chan Event)
 		close(ch)
-		return nil, ch, func() {}
+		return nil, ReplayMeta{}, ch, func() {}
 	}
 	if bufSize <= 0 {
 		bufSize = 64
@@ -230,6 +256,23 @@ func (b *Bus) SubscribeWithReplay(paneID, bufSize int, sinceSeq uint64, replay, 
 	}
 	b.mu.Lock()
 	var backfilled []Event
+	curSeq := b.seq.Load()
+	oldest := b.history.oldestSeq()
+	evicted := b.history.evictedUpTo
+	if includeOutput {
+		if outOld := b.outputHistory.oldestSeq(); outOld > 0 && (oldest == 0 || outOld < oldest) {
+			oldest = outOld
+		}
+		if b.outputHistory.evictedUpTo > evicted {
+			evicted = b.outputHistory.evictedUpTo
+		}
+	}
+	gap := false
+	if sinceSeq > 0 {
+		if sinceSeq > curSeq || (evicted > 0 && sinceSeq < evicted) {
+			gap = true
+		}
+	}
 	if replay {
 		life := b.history.since(sinceSeq, paneID)
 		if includeOutput {
@@ -248,7 +291,7 @@ func (b *Bus) SubscribeWithReplay(paneID, bufSize int, sinceSeq uint64, replay, 
 		delete(b.subs, id)
 		b.mu.Unlock()
 	}
-	return backfilled, sub.ch, cancel
+	return backfilled, ReplayMeta{CurrentSeq: curSeq, OldestSeq: oldest, SeqGap: gap}, sub.ch, cancel
 }
 
 func mergeEventsBySeq(a, b []Event) []Event {

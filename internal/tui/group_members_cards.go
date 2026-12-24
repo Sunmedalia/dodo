@@ -276,7 +276,7 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		if online {
 			btns = append(btns, actBtn{"Open", cardBg.Foreground(a.palette.Accent).Bold(true), func() { a.jumpToGroupMember(m.Member) }})
 			if !m.Hidden {
-				btns = append(btns, actBtn{"Hide", cardBg.Foreground(a.palette.FG), func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), id) }})
+				btns = append(btns, actBtn{"Hide", cardBg.Foreground(a.palette.FG), func() { a.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), id) }})
 			}
 		} else {
 			btns = append(btns, actBtn{"Reopen", cardBg.Foreground(a.palette.Accent).Bold(true), func() { a.reopenGroupMember(m.Member, true) }})

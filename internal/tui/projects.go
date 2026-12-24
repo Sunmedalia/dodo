@@ -183,7 +183,7 @@ func (a *App) refreshProjects(remember bool) {
 	}
 	p.loading = true
 	remember, p.remember = p.remember, false
-	cfg, root := a.daemon.ConfigPath(), a.mgr.Root()
+	cfg, root := a.daemon.ConfigPath(), a.workspaceQueryPort().Root()
 	previous := p.names // immutable snapshot, replaced on the UI thread
 	a.spawnBG(func(ctx context.Context) {
 		var saveErr error
@@ -251,7 +251,7 @@ func (a *App) switchProject(root string) {
 		return
 	}
 	root = daemon.CanonicalPath(root)
-	if root == a.mgr.Root() {
+	if root == a.workspaceQueryPort().Root() {
 		return
 	}
 	// The directory may have been restored since the last registry refresh.
@@ -298,7 +298,7 @@ func (a *App) cycleProject(delta int) bool {
 			roots = append(roots, p.Root)
 		}
 	}
-	i := slices.Index(roots, a.mgr.Root())
+	i := slices.Index(roots, a.workspaceQueryPort().Root())
 	if i < 0 || len(roots) < 2 {
 		a.Toast("No other running project")
 		return true
@@ -458,7 +458,7 @@ func (a *App) openProject() {
 		a.Toast("Project switching needs a local Dodo client")
 		return
 	}
-	root := a.mgr.Root()
+	root := a.workspaceQueryPort().Root()
 	userNavigated := false
 	var common string
 	openTarget := func(target string) {

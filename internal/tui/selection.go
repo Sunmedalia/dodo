@@ -411,11 +411,11 @@ func (a *App) extractLogicalTranscriptSelection() (string, bool) {
 }
 
 func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
-	ws := a.mgr.ActiveWorkspace()
+	ws := a.workspaceQueryPort().ActiveWorkspace()
 	if ws == nil {
 		return "", false
 	}
-	p := a.mgr.WorkspacePane(ws, a.sel.paneID)
+	p := a.workspaceQueryPort().WorkspacePane(ws, a.sel.paneID)
 	if p == nil || p.Kind != core.PaneTerminal {
 		return "", false
 	}

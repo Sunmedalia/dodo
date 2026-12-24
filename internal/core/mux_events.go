@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -110,12 +111,43 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 
 	replay := req.Replay || req.SinceSeq > 0 || req.NoFollow
 	includeOutput := len(typeFilter) == 0 || typeFilter["pane.output"]
-	replayed, evCh, unsub := m.events.SubscribeWithReplay(filterPaneID, 128, req.SinceSeq, replay, includeOutput)
+	replayed, replayMeta, evCh, unsub := m.events.SubscribeWithReplayMeta(filterPaneID, 128, req.SinceSeq, replay, includeOutput)
 	defer unsub()
 
 	// Complete handshake immediately after validation so quiet streams don't time out.
 	if err := emit(nil); err != nil {
 		return err
+	}
+
+	m.mu.RLock()
+	curDaemonID := m.daemonID
+	m.mu.RUnlock()
+
+	emitResync := func(reason, detail string) error {
+		raw, err := json.Marshal(daemon.MuxEvent{
+			Type:           "events.resync_required",
+			DaemonID:       curDaemonID,
+			Seq:            replayMeta.CurrentSeq,
+			TimestampMs:    time.Now().UnixMilli(),
+			ResyncRequired: true,
+			ResyncReason:   reason,
+			Detail:         detail,
+		})
+		if err != nil {
+			return err
+		}
+		return emit(raw)
+	}
+	if expected := strings.TrimSpace(req.ExpectedDaemonID); expected != "" && curDaemonID != "" && expected != curDaemonID {
+		m.eventDaemonChangeCnt.Add(1)
+		if err := emitResync("daemon_changed", fmt.Sprintf("daemon changed from %s to %s; resync from persistent state before resuming", expected, curDaemonID)); err != nil {
+			return err
+		}
+	} else if replayMeta.SeqGap {
+		m.eventSeqGapCount.Add(1)
+		if err := emitResync("seq_gap", fmt.Sprintf("event history gap: sinceSeq=%d oldest=%d current=%d", req.SinceSeq, replayMeta.OldestSeq, replayMeta.CurrentSeq)); err != nil {
+			return err
+		}
 	}
 
 	emitted := 0
@@ -175,7 +207,9 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 				}
 			}
 		}
-		raw, err := json.Marshal(toDaemonMuxEvent(ev))
+		wire := toDaemonMuxEvent(ev)
+		wire.DaemonID = curDaemonID
+		raw, err := json.Marshal(wire)
 		if err != nil {
 			return false, nil
 		}

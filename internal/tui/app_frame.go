@@ -222,9 +222,9 @@ func (a *App) pruneClosedPaneViews() {
 	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.groupViews)+len(a.prStates)+len(a.issueStates)+len(a.historyStates)+len(a.attention.lastState) == 0 {
 		return
 	}
-	live := a.mgr.LivePaneIDs()
+	live := a.workspaceQueryPort().LivePaneIDs()
 	liveRoots := make(map[string]struct{})
-	for _, ws := range a.mgr.Workspaces() {
+	for _, ws := range a.workspaceQueryPort().Workspaces() {
 		if ws.Root != "" {
 			liveRoots[ws.Root] = struct{}{}
 		}
@@ -429,7 +429,7 @@ func (a *App) drawCanvas() {
 	} else {
 		clear(a.paneContentRects)
 	}
-	panes := a.mgr.WorkspacePaneReferences(ws)
+	panes := a.workspaceQueryPort().WorkspacePaneReferences(ws)
 	if !a.viewOverride {
 		for id, p := range panes {
 			if p == nil {

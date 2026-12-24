@@ -22,6 +22,47 @@ type WorkbenchUIState struct {
 	SidebarWidth int
 }
 
+// RestoreReportItem classifies one restored, skipped, failed, or verification-
+// required element across layout, agent session, restarted PTY, and worker boundaries.
+type RestoreReportItem struct {
+	Category    string `json:"category"` // "layout" | "session" | "pty" | "worker"
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Status      string `json:"status"` // "succeeded" | "skipped" | "failed" | "needs_verify"
+	Detail      string `json:"detail,omitempty"`
+	Retryable   bool   `json:"retryable,omitempty"`
+	WorkspaceID int    `json:"workspaceId,omitempty"`
+	PaneID      int    `json:"paneId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
+	FilePath    string `json:"filePath,omitempty"`
+}
+
+// RestoreReport summarizes restoration boundaries and retryable failures.
+type RestoreReport struct {
+	Items              []RestoreReportItem `json:"items,omitempty"`
+	Succeeded          int                 `json:"succeeded"`
+	Skipped            int                 `json:"skipped"`
+	Failed             int                 `json:"failed"`
+	NeedsVerifyWorkers int                 `json:"needsVerifyWorkers"`
+	MigratedFrom       int                 `json:"migratedFrom,omitempty"`
+	MigrationBackup    string              `json:"migrationBackup,omitempty"`
+}
+
+// Add appends item to the report and updates aggregate status counters.
+func (r *RestoreReport) Add(item RestoreReportItem) {
+	r.Items = append(r.Items, item)
+	switch item.Status {
+	case "succeeded":
+		r.Succeeded++
+	case "skipped":
+		r.Skipped++
+	case "failed":
+		r.Failed++
+	case "needs_verify":
+		r.NeedsVerifyWorkers++
+	}
+}
+
 // WorkbenchRestoreResult summarizes what RestoreWorkbenchSnapshot reconstructed.
 type WorkbenchRestoreResult struct {
 	Workspaces   int
@@ -32,6 +73,7 @@ type WorkbenchRestoreResult struct {
 	SidebarOpen  *bool
 	SidebarWidth int
 	Warnings     []string
+	Report       RestoreReport
 }
 
 // DefaultSessionSnapshotPath returns the per-project session snapshot file path

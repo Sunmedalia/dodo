@@ -372,6 +372,7 @@ func (s *sessionTestControlServer) ReloadCh() <-chan struct{}   { return s.reloa
 
 type sessionTestWorkbench struct {
 	root        string
+	snapPath    string
 	rev         atomic.Uint64
 	saveFn      func(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
 	clearFn     func() error
@@ -379,7 +380,13 @@ type sessionTestWorkbench struct {
 	reloadCount atomic.Int32
 }
 
-func (w *sessionTestWorkbench) Root() string                 { return w.root }
+func (w *sessionTestWorkbench) Root() string { return w.root }
+func (w *sessionTestWorkbench) SessionSnapshotPath() string {
+	if w.snapPath != "" {
+		return w.snapPath
+	}
+	return w.root + "/session.json"
+}
 func (w *sessionTestWorkbench) GlobalStats() GlobalStats     { return GlobalStats{Workspaces: 1} }
 func (w *sessionTestWorkbench) StructuralRevision() uint64   { return w.rev.Load() }
 func (w *sessionTestWorkbench) ResumeOrchestration()         {}
@@ -676,6 +683,93 @@ func TestDaemonHostConcurrentAutoSaverAndShutdownRaces(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("FinalExitSaveAndClearErrorsReportedOnceWithPathAndHint", func(t *testing.T) {
+		t.Parallel()
+
+		// 1. Final flush save failure on SIGTERM / keep-session surfaces once with path & hint.
+		saveErr := errors.New("ENOSPC: no space left on device")
+		var bgErrCalls atomic.Int32
+		var exitErrCalls atomic.Int32
+		wbSaveFail := &sessionTestWorkbench{
+			root:     "/mem/save-fail",
+			snapPath: "/mem/save-fail/session.json",
+			saveFn: func(path string, _ *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
+				return path, daemon.WorkbenchSnapshot{}, saveErr
+			},
+		}
+		sigCh := make(chan os.Signal, 1)
+		hostSave := NewDaemonHost(DaemonHostOptions{
+			Workbench:        wbSaveFail,
+			Server:           newSessionTestControlServer(),
+			SessionAutoSave:  true,
+			AutoSaveDebounce: time.Hour,
+			AutoSavePeriodic: time.Hour,
+			TermSignals:      sigCh,
+			UI: DaemonUIHooks{
+				OnSessionSaveError: func(error) { bgErrCalls.Add(1) },
+				OnSessionExitError: func(*SessionExitError) { exitErrCalls.Add(1) },
+			},
+		})
+		done := make(chan error, 1)
+		go func() { done <- hostSave.RunHeadless(context.Background()) }()
+		time.Sleep(15 * time.Millisecond)
+		sigCh <- syscall.SIGTERM
+
+		runErr := <-done
+		var exitErr *SessionExitError
+		if !errors.As(runErr, &exitErr) || !errors.Is(runErr, saveErr) {
+			t.Fatalf("expected wrapped SessionExitError(ENOSPC), got %v", runErr)
+		}
+		if exitErr.Operation != "save" || exitErr.Path != "/mem/save-fail/session.json" || exitErr.Hint == "" {
+			t.Fatalf("unexpected SessionExitError metadata: %+v", exitErr)
+		}
+		if got := hostSave.LastSessionExitError(); got != exitErr {
+			t.Fatalf("LastSessionExitError() = %+v, want %+v", got, exitErr)
+		}
+		// Repeat FinishSessionAutoSave must be idempotent and never report twice.
+		if repeatErr := hostSave.FinishSessionAutoSave(); repeatErr != runErr {
+			t.Fatalf("repeat FinishSessionAutoSave() = %v, want %v", repeatErr, runErr)
+		}
+		if bgErrCalls.Load() != 0 || exitErrCalls.Load() != 1 {
+			t.Fatalf("expected single report (bg=0 exit=1), got bg=%d exit=%d", bgErrCalls.Load(), exitErrCalls.Load())
+		}
+
+		// 2. Explicit clear failure on shutdown surfaces once with Operation=="clear", path & hint.
+		clearErr := errors.New("EACCES: read-only directory")
+		var clearExitCalls atomic.Int32
+		wbClearFail := &sessionTestWorkbench{
+			root:     "/mem/clear-fail",
+			snapPath: "/mem/clear-fail/session.json",
+			clearFn:  func() error { return clearErr },
+		}
+		hostClear := NewDaemonHost(DaemonHostOptions{
+			Workbench:        wbClearFail,
+			Server:           newSessionTestControlServer(),
+			SessionAutoSave:  true,
+			AutoSaveDebounce: time.Hour,
+			AutoSavePeriodic: time.Hour,
+			UI: DaemonUIHooks{
+				OnSessionExitError: func(*SessionExitError) { clearExitCalls.Add(1) },
+			},
+		})
+		doneClear := make(chan error, 1)
+		go func() { doneClear <- hostClear.RunHeadless(context.Background()) }()
+		time.Sleep(15 * time.Millisecond)
+		hostClear.RequestShutdown(false)
+
+		runClearErr := <-doneClear
+		var ce *SessionExitError
+		if !errors.As(runClearErr, &ce) || !errors.Is(runClearErr, clearErr) {
+			t.Fatalf("expected SessionExitError(clear), got %v", runClearErr)
+		}
+		if ce.Operation != "clear" || ce.Path != "/mem/clear-fail/session.json" || ce.Hint == "" {
+			t.Fatalf("unexpected clear SessionExitError metadata: %+v", ce)
+		}
+		if clearExitCalls.Load() != 1 || hostClear.LastSessionExitError() != ce {
+			t.Fatalf("expected single clear exit error report, calls=%d last=%+v", clearExitCalls.Load(), hostClear.LastSessionExitError())
+		}
+	})
 }
 
 func TestSessionStartupProtectsUnreadableAndUnbackedSnapshots(t *testing.T) {
@@ -716,5 +810,112 @@ func TestStandaloneSessionHandlersExcludeLiveLayout(t *testing.T) {
 		if !errors.As(err, &ce) || ce.Code != daemon.CodeControlUnsupported {
 			t.Fatalf("%s must require separate layout handler: %v", action, err)
 		}
+	}
+}
+
+func TestSessionRestoreBoundariesFutureProtectionAndRetry(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 6, 9, 0, 0, 0, time.UTC)
+
+	// 1. Future-version & unsupported-layout snapshots preserve original file, pause auto-save, and populate DisposalOptions.
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "FutureVersion",
+			raw:  `{"version":99,"workspaces":[{"workspace":"future","tabs":[{"layout":{"kind":"agent"}}]}]}`,
+			want: "newer Dodo version",
+		},
+		{
+			name: "UnsupportedLayout",
+			raw:  `{"version":3,"workspaces":[{"workspace":"bad","tabs":[{"layout":{"kind":"unknown_future_pane"}}]}]}`,
+			want: "Unsupported snapshot layout",
+		},
+	} {
+		repo := session.NewMemoryRepository()
+		p := "/mem/" + tc.name + ".json"
+		repo.SeedRaw(p, []byte(tc.raw))
+		svc := NewSessionService(SessionServiceOptions{
+			Workbench: &fakeSessionWorkbench{root: "/proj"},
+			Repo:      repo,
+			Clock:     fixedClock{t: now},
+			Path:      p,
+		})
+		res := svc.RestoreStartup(context.Background(), config.Config{SessionRestore: "auto"}, StartupRestoreOptions{})
+		if !res.PauseAutoSave || !strings.Contains(res.StartupToast, tc.want) || len(res.DisposalOptions) < 2 {
+			t.Fatalf("%s: expected paused auto-save + disposal options, got %+v", tc.name, res)
+		}
+		if orig, err := repo.ReadRaw(p); err != nil || string(orig) != tc.raw {
+			t.Fatalf("%s: original snapshot must remain untouched, err=%v got=%q", tc.name, err, string(orig))
+		}
+	}
+
+	// 2. RestoreReport records layout, pty, skipped worktree, failed file preview, and retries failed items to succeeded.
+	root := t.TempDir()
+	mgr := NewWorkspaceManager(ManagerOptions{Root: root, SkipTermPTY: true})
+	defer mgr.Close()
+
+	snap := daemon.WorkbenchSnapshot{
+		Version:     WorkbenchSnapshotVersion,
+		ProjectRoot: root,
+		Workspaces: []daemon.MuxLayoutSpec{
+			{
+				WorkspaceID: 1,
+				Workspace:   "main",
+				Root:        root,
+				Tabs: []daemon.MuxTabLayoutSpec{
+					{
+						TabID:  1,
+						Active: true,
+						Layout: &daemon.MuxLayoutNodeSpec{
+							Axis:  "horizontal",
+							Ratio: 0.5,
+							Left:  &daemon.MuxLayoutNodeSpec{Kind: "terminal", Title: "build-shell"},
+							Right: &daemon.MuxLayoutNodeSpec{Kind: "files", File: "later.txt"},
+						},
+					},
+				},
+			},
+			{
+				WorkspaceID: 2,
+				Workspace:   "gone-wt",
+				Root:        filepath.Join(root, "does-not-exist-wt"),
+				IsWorktree:  true,
+				Tabs:        []daemon.MuxTabLayoutSpec{{TabID: 1, Layout: &daemon.MuxLayoutNodeSpec{Kind: "agent"}}},
+			},
+		},
+	}
+
+	restored, err := mgr.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, RestoreOptions{})
+	if err != nil {
+		t.Fatalf("RestoreWorkbenchSnapshotWithOptions: %v", err)
+	}
+	if restored.Report.Skipped < 1 || restored.Report.Failed < 1 || restored.Report.Succeeded < 2 {
+		t.Fatalf("expected layout/pty succeeded, missing worktree skipped, missing file failed: %+v", restored.Report)
+	}
+	hasPTY := false
+	hasRetryableFileFail := false
+	for _, it := range restored.Report.Items {
+		if it.Category == "pty" && it.Status == "succeeded" {
+			hasPTY = true
+		}
+		if it.Category == "layout" && it.FilePath == "later.txt" && it.Status == "failed" && it.Retryable {
+			hasRetryableFileFail = true
+		}
+	}
+	if !hasPTY || !hasRetryableFileFail {
+		t.Fatalf("restore report missing expected boundaries: %+v", restored.Report.Items)
+	}
+
+	// Create the missing file and retry failed items -> transitions to succeeded.
+	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("recovered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retried := mgr.RetryFailedRestoreItems(context.Background(), &restored.Report)
+	if retried.Failed != 0 {
+		t.Fatalf("expected 0 failed items after retry, got %+v", retried)
 	}
 }

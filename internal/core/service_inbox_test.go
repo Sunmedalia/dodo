@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -480,5 +481,250 @@ func TestInboxEventsTrackCommittedWrites(t *testing.T) {
 				t.Fatalf("retry: events=%v changes=%d", evs, changes)
 			}
 		})
+	}
+}
+
+func TestInboxToolParityStandaloneVsWorkbench(t *testing.T) {
+	t.Parallel()
+
+	runDriver := func(t *testing.T, name string, execReq func(wsID int, agent string, req tools.InboxRequest) (string, error), seed func(inbox.Message) inbox.Message) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m1 := seed(inbox.Message{WorkspaceID: 1, From: "claude", To: "dodo", Kind: "message", Title: "WS1 initial", Body: "body 1"})
+			m2 := seed(inbox.Message{WorkspaceID: 2, From: "codex", To: "dodo", Kind: "message", Title: "WS2 cross", Body: "body 2"})
+
+			// 1. send with supersedes replacing m1
+			out, err := execReq(1, "claude", tools.InboxRequest{
+				Action:        "send",
+				To:            "dodo",
+				Kind:          "message",
+				Title:         "WS1 replacement",
+				Message:       "updated body",
+				SupersedesRef: m1.DisplayID(),
+			})
+			if err != nil || !strings.Contains(out, "Posted inbox") || !strings.Contains(out, "WS1 replacement") {
+				t.Fatalf("send supersedes = (%q, %v)", out, err)
+			}
+
+			// 2. list default excludes superseded m1 and WS2
+			listDefault, err := execReq(1, "dodo", tools.InboxRequest{Action: "list"})
+			if err != nil {
+				t.Fatalf("list default: %v", err)
+			}
+			if !strings.Contains(listDefault, "WS1 replacement") || strings.Contains(listDefault, "WS1 initial") || strings.Contains(listDefault, "WS2 cross") {
+				t.Fatalf("list default mismatch:\n%s", listDefault)
+			}
+
+			// 3. list with all_workspaces + include_superseded reveals both m1 and m2
+			listAll, err := execReq(1, "dodo", tools.InboxRequest{Action: "list", AllWorkspaces: true, IncludeSuperseded: true})
+			if err != nil {
+				t.Fatalf("list all+superseded: %v", err)
+			}
+			if !strings.Contains(listAll, "WS1 initial") || !strings.Contains(listAll, "WS2 cross") || !strings.Contains(listAll, "[superseded by") {
+				t.Fatalf("list all+superseded mismatch:\n%s", listAll)
+			}
+
+			// 4. get valid ref vs invalid ref
+			got, err := execReq(1, "dodo", tools.InboxRequest{Action: "get", MessageRef: m2.DisplayID()})
+			if err != nil || !strings.Contains(got, "WS2 cross") {
+				t.Fatalf("get valid = (%q, %v)", got, err)
+			}
+			if _, err := execReq(1, "dodo", tools.InboxRequest{Action: "get", MessageRef: "999999"}); err == nil {
+				t.Fatal("expected error for invalid get ref")
+			}
+
+			// 5. ack, unack, delete
+			ackOut, err := execReq(2, "dodo", tools.InboxRequest{Action: "ack", MessageRef: m2.DisplayID()})
+			if err != nil || !strings.Contains(ackOut, "Marked 1 message(s) read") {
+				t.Fatalf("ack = (%q, %v)", ackOut, err)
+			}
+			unackOut, err := execReq(2, "dodo", tools.InboxRequest{Action: "unack", MessageRef: m2.DisplayID()})
+			if err != nil || !strings.Contains(unackOut, "Marked 1 message(s) unread") {
+				t.Fatalf("unack = (%q, %v)", unackOut, err)
+			}
+			delOut, err := execReq(2, "dodo", tools.InboxRequest{Action: "delete", MessageRef: m2.DisplayID()})
+			if err != nil || !strings.Contains(delOut, "Deleted 1 inbox message(s)") {
+				t.Fatalf("delete = (%q, %v)", delOut, err)
+			}
+		})
+	}
+
+	// Standalone tools.ExecuteInboxRequestWithAliases
+	stStandalone, err := inbox.Open("", inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDriver(t, "StandaloneTool", func(wsID int, agent string, req tools.InboxRequest) (string, error) {
+		return tools.ExecuteInboxRequestWithAliases(stStandalone, agent, nil, wsID, "", 0, req)
+	}, func(m inbox.Message) inbox.Message {
+		saved, err := stStandalone.Post(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	})
+
+	// Standalone explicitly explains missing scheduler / pane capabilities.
+	if _, err := tools.ExecuteInboxRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, tools.InboxRequest{
+		Action: "send", To: "task:t1", Message: "ping",
+	}); err == nil || !strings.Contains(err.Error(), "standalone Inbox tool cannot schedule") {
+		t.Fatalf("expected standalone orchestration capability error, got %v", err)
+	}
+	if _, err := tools.ExecuteInboxRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, tools.InboxRequest{
+		Action: "send", To: "pn_abc12345", Message: "ping",
+	}); err == nil || !strings.Contains(err.Error(), "standalone Inbox tool cannot resolve pane") {
+		t.Fatalf("expected standalone pane capability error, got %v", err)
+	}
+
+	// Workbench InboxService (both Memory and File stores)
+	for _, storeKind := range []struct {
+		name string
+		path func(t *testing.T) string
+	}{
+		{"WorkbenchMemory", func(t *testing.T) string { return "" }},
+		{"WorkbenchFile", func(t *testing.T) string { return filepath.Join(t.TempDir(), "inbox.jsonl") }},
+	} {
+		st, err := inbox.Open(storeKind.path(t), inbox.DefaultMaxMessages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := NewInboxService(InboxServiceOptions{Store: st, Publisher: events.NewBus()})
+		runDriver(t, storeKind.name, func(wsID int, agent string, req tools.InboxRequest) (string, error) {
+			return svc.HandleAgentTool(context.Background(), wsID, 0, agent, req)
+		}, func(m inbox.Message) inbox.Message {
+			saved, err := svc.PostErr(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return saved
+		})
+	}
+}
+
+func TestInboxDeliveryStatesAndIdempotentRetry(t *testing.T) {
+	t.Parallel()
+
+	st, err := inbox.Open("", inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := &fakeInboxOrch{
+		targets:   map[string]struct{ runID, target string }{"task:t1": {"run-1", "pn_pi1"}},
+		notifyErr: errors.New("scheduler offline"),
+	}
+	svc := NewInboxService(InboxServiceOptions{
+		Store:         st,
+		Locator:       newFakeInboxPaneLocator(),
+		Orchestration: orch,
+		Publisher:     events.NewBus(),
+	})
+
+	// 1. Plain stored message has DeliveryStored state.
+	plain, err := svc.PostErr(inbox.Message{From: "human", To: "claude", Title: "fyi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := svc.DeliveryStatus(plain.DisplayID()); !ok || rec.State != DeliveryStored {
+		t.Fatalf("plain DeliveryStatus = (%+v, %v), want stored", rec, ok)
+	}
+
+	// 2. Persisted message whose scheduler failed is tracked as schedule_failed and retryable by ID.
+	saved, err := svc.PostErr(inbox.Message{From: "dodo", To: "task:t1", Kind: "question", Title: "need decision"})
+	if err == nil || saved.ID == 0 {
+		t.Fatalf("expected post-persist scheduling error, got saved=%+v err=%v", saved, err)
+	}
+	pending := svc.PendingScheduleRetries()
+	if len(pending) != 1 || pending[0].DisplayID != saved.DisplayID() || pending[0].State != DeliveryScheduleFailed {
+		t.Fatalf("PendingScheduleRetries = %+v", pending)
+	}
+
+	// Recover scheduler and retry twice -> transitions to scheduled and second retry is a no-op.
+	orch.notifyErr = nil
+	rec, err := svc.RetryScheduleNotification(context.Background(), saved.DisplayID())
+	if err != nil || rec.State != DeliveryScheduled || rec.Attempts != 2 {
+		t.Fatalf("RetryScheduleNotification = (%+v, %v)", rec, err)
+	}
+	if len(svc.PendingScheduleRetries()) != 0 {
+		t.Fatalf("expected 0 pending retries after recovery, got %+v", svc.PendingScheduleRetries())
+	}
+	beforeCalls := len(orch.notified)
+	if rec2, err := svc.RetryScheduleNotification(context.Background(), saved.DisplayID()); err != nil || rec2.State != DeliveryScheduled || len(orch.notified) != beforeCalls {
+		t.Fatalf("idempotent second retry should not re-notify: rec=%+v err=%v calls=%d->%d", rec2, err, beforeCalls, len(orch.notified))
+	}
+
+	// 3. Ack advances state to acked; MarkDeliveryCompleted advances to completed.
+	if _, err := svc.SetReadWithEvents(inbox.ReadChange{Reader: "pi-1", IDs: []uint64{saved.ID}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := svc.DeliveryStatus(saved.DisplayID()); rec.State != DeliveryAcked {
+		t.Fatalf("after ack state = %q, want acked", rec.State)
+	}
+	if !svc.MarkDeliveryCompleted(saved.DisplayID()) {
+		t.Fatal("MarkDeliveryCompleted returned false")
+	}
+	if rec, _ := svc.DeliveryStatus(saved.DisplayID()); rec.State != DeliveryCompleted {
+		t.Fatalf("after completion state = %q, want completed", rec.State)
+	}
+}
+
+func TestEventSubscriptionResyncSeqGapAndDaemonChanged(t *testing.T) {
+	t.Parallel()
+
+	// 1. Same daemon ring eviction triggers seq_gap resync before incremental replay.
+	m := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), DaemonID: "daemon-A", SkipTermPTY: true})
+	defer m.Close()
+	m.events = events.NewBus(events.WithHistoryCapacity(4, 4))
+
+	for i := 0; i < 10; i++ {
+		m.publishEvent(events.Event{Type: "inbox.message", Detail: "msg"})
+	}
+	payload, _ := json.Marshal(daemon.MuxSubscribeRequest{
+		Kind:             "events",
+		SinceSeq:         1,
+		ExpectedDaemonID: "daemon-A",
+		NoFollow:         true,
+	})
+	var received []daemon.MuxEvent
+	if err := m.HandleSubscribeRPC(context.Background(), payload, func(raw json.RawMessage) error {
+		if raw == nil {
+			return nil
+		}
+		var ev daemon.MuxEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return err
+		}
+		received = append(received, ev)
+		return nil
+	}); err != nil {
+		t.Fatalf("HandleSubscribeRPC seq_gap: %v", err)
+	}
+	if len(received) < 2 || received[0].Type != "events.resync_required" || !received[0].ResyncRequired || received[0].ResyncReason != "seq_gap" || received[0].DaemonID != "daemon-A" {
+		t.Fatalf("expected seq_gap resync event first, got %+v", received)
+	}
+
+	// 2. Replaced daemon triggers daemon_changed resync.
+	payloadReplaced, _ := json.Marshal(daemon.MuxSubscribeRequest{
+		Kind:             "events",
+		SinceSeq:         10,
+		ExpectedDaemonID: "daemon-OLD",
+		NoFollow:         true,
+	})
+	received = nil
+	if err := m.HandleSubscribeRPC(context.Background(), payloadReplaced, func(raw json.RawMessage) error {
+		if raw == nil {
+			return nil
+		}
+		var ev daemon.MuxEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return err
+		}
+		received = append(received, ev)
+		return nil
+	}); err != nil {
+		t.Fatalf("HandleSubscribeRPC daemon_changed: %v", err)
+	}
+	if len(received) != 1 || received[0].Type != "events.resync_required" || received[0].ResyncReason != "daemon_changed" || received[0].DaemonID != "daemon-A" {
+		t.Fatalf("expected daemon_changed resync event, got %+v", received)
 	}
 }

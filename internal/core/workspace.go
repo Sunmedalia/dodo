@@ -438,11 +438,13 @@ type WorkspaceManager struct {
 	bgLifecycle
 	callbackHub
 
-	closed           atomic.Bool
-	structuralRev    atomic.Uint64
-	psCache          psCacheState
-	customTermTheme  bool
-	customTermColors TerminalThemeColors
+	closed               atomic.Bool
+	structuralRev        atomic.Uint64
+	eventSeqGapCount     atomic.Uint64
+	eventDaemonChangeCnt atomic.Uint64
+	psCache              psCacheState
+	customTermTheme      bool
+	customTermColors     TerminalThemeColors
 }
 
 func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {

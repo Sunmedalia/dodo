@@ -108,7 +108,7 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 		return
 	}
 	wsID, tabID := vs.WSID, vs.TabID
-	if a.mgr.CanCloseWorkspaceTab(wsID, tabID) {
+	if a.workspaceQueryPort().CanCloseWorkspaceTab(wsID, tabID) {
 		returnTabID := 0
 		if v != nil {
 			returnTabID = v.returnTabID
@@ -258,7 +258,7 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 
 func (a *App) inboxPaneLabel(msg inbox.Message) string {
 	if msg.PaneID > 0 && a.mgr != nil {
-		if ref := a.mgr.PaneRefByID(msg.PaneID); ref != "" {
+		if ref := a.workspaceQueryPort().PaneRefByID(msg.PaneID); ref != "" {
 			return ref
 		}
 	}

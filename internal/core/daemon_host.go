@@ -28,6 +28,7 @@ type ManagedWorkbench interface {
 	HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error)
 	HandleSubscribeRPC(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
 	ReloadConfig(cfg config.Config)
+	SessionSnapshotPath() string
 	SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
 	ClearSessionSnapshot() error
 }
@@ -66,12 +67,15 @@ type StartupRestoreOptions struct {
 	ResumeID     string
 }
 
-// StartupRestoreResult summarizes restored UI layout state and startup notices.
+// StartupRestoreResult summarizes restored UI layout state, restore boundaries,
+// disposal options on incompatible snapshots, and startup notices.
 type StartupRestoreResult struct {
-	SidebarOpen   *bool
-	SidebarWidth  int
-	PauseAutoSave bool
-	StartupToast  string
+	SidebarOpen     *bool
+	SidebarWidth    int
+	PauseAutoSave   bool
+	StartupToast    string
+	DisposalOptions []string
+	Report          RestoreReport
 }
 
 // RestoreStartupSession loads and restores the saved workbench snapshot (backing
@@ -99,6 +103,7 @@ type DaemonUIHooks struct {
 	UIStateSnapshot    func() *WorkbenchUIState
 	OnBeforeFlushSave  func()
 	OnSessionSaveError func(err error)
+	OnSessionExitError func(err *SessionExitError)
 	OnRequestShutdown  func(keepSession bool)
 	OnConfigLoaded     func(fresh config.Config, announce bool)
 	OnConfigWatchError func(changedPath string, err error)
@@ -140,6 +145,9 @@ type DaemonHost struct {
 
 	clearSnapshotOnExit    atomic.Bool
 	preserveSnapshotOnExit atomic.Bool
+	finishOnce             sync.Once
+	finishErr              error
+	lastExitErr            atomic.Pointer[SessionExitError]
 
 	notifyCh    chan struct{}
 	quitCh      chan struct{}
@@ -374,28 +382,69 @@ func (h *DaemonHost) HandleStructuralNotify(lastStructuralRev *uint64) bool {
 	return true
 }
 
-// FinishSessionAutoSave stops the auto-saver and either clears or flushes the
-// session snapshot according to how shutdown was requested.
-func (h *DaemonHost) FinishSessionAutoSave() {
+// LastSessionExitError returns any final save or clear error recorded when
+// FinishSessionAutoSave ran on shutdown, preserving path and recovery hint.
+func (h *DaemonHost) LastSessionExitError() *SessionExitError {
 	if h == nil {
-		return
+		return nil
 	}
-	saver := h.SessionAutoSaver()
-	if h.clearSnapshotOnExit.Load() && !h.preserveSnapshotOnExit.Load() {
-		if saver != nil {
-			saver.StopWithoutFlush()
-		}
+	return h.lastExitErr.Load()
+}
+
+// FinishSessionAutoSave stops the auto-saver and either clears or flushes the
+// session snapshot according to how shutdown was requested. Idempotent: final
+// failures are wrapped with path/hint and reported at most once.
+func (h *DaemonHost) FinishSessionAutoSave() error {
+	if h == nil {
+		return nil
+	}
+	h.finishOnce.Do(func() {
+		saver := h.SessionAutoSaver()
+		snapPath := ""
 		if h.wb != nil {
-			_ = h.wb.ClearSessionSnapshot()
+			snapPath = h.wb.SessionSnapshotPath()
 		}
-		return
-	}
-	if saver != nil {
-		if ui := h.getUI(); ui.OnBeforeFlushSave != nil {
-			ui.OnBeforeFlushSave()
+		if h.clearSnapshotOnExit.Load() && !h.preserveSnapshotOnExit.Load() {
+			if saver != nil {
+				saver.StopWithoutFlush()
+			}
+			if h.wb != nil {
+				if err := h.wb.ClearSessionSnapshot(); err != nil {
+					exitErr := &SessionExitError{
+						Operation: "clear",
+						Path:      snapPath,
+						Hint:      "remove the stale snapshot file manually or start next time with --no-session",
+						Err:       err,
+					}
+					h.lastExitErr.Store(exitErr)
+					h.finishErr = exitErr
+					if ui := h.getUI(); ui.OnSessionExitError != nil {
+						ui.OnSessionExitError(exitErr)
+					}
+				}
+			}
+			return
 		}
-		_ = saver.StopAndFlush()
-	}
+		if saver != nil {
+			if ui := h.getUI(); ui.OnBeforeFlushSave != nil {
+				ui.OnBeforeFlushSave()
+			}
+			if err := saver.StopAndFlush(); err != nil {
+				exitErr := &SessionExitError{
+					Operation: "save",
+					Path:      snapPath,
+					Hint:      "check directory permissions and free disk space; any previously committed snapshot remains intact",
+					Err:       err,
+				}
+				h.lastExitErr.Store(exitErr)
+				h.finishErr = exitErr
+				if ui := h.getUI(); ui.OnSessionExitError != nil {
+					ui.OnSessionExitError(exitErr)
+				}
+			}
+		}
+	})
+	return h.finishErr
 }
 
 // StartConfigWatcher creates a ConfigWatcher for the configured global config
@@ -470,13 +519,18 @@ func (h *DaemonHost) Notify() {
 }
 
 // RunHeadless runs a pure core daemon loop with zero TUI or tcell dependencies.
-func (h *DaemonHost) RunHeadless(ctx context.Context) error {
+// Final session save/clear failures during shutdown are returned to the caller.
+func (h *DaemonHost) RunHeadless(ctx context.Context) (retErr error) {
 	if h == nil || h.srv == nil || h.wb == nil {
 		return nil
 	}
 	h.InstallHandlers()
 	h.StartSessionAutoSave()
-	defer h.FinishSessionAutoSave()
+	defer func() {
+		if err := h.FinishSessionAutoSave(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
 
 	reloadSigCh := make(chan os.Signal, 1)
 	if sigs := daemonReloadSignals(); len(sigs) > 0 {

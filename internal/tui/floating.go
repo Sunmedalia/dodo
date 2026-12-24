@@ -179,17 +179,17 @@ func (a *App) openJoinPaneModal() {
 	if src == nil {
 		return
 	}
-	srcRef := a.mgr.PaneRefByID(src.ID)
+	srcRef := a.workspaceQueryPort().PaneRefByID(src.ID)
 	if srcRef == "" {
 		srcRef = fmt.Sprintf("p%d", src.ID)
 	}
 	var items []ModalItem
-	for _, p := range a.mgr.WorkspacePaneReferences(ws) {
+	for _, p := range a.workspaceQueryPort().WorkspacePaneReferences(ws) {
 		if p == nil || p.ID == src.ID {
 			continue
 		}
 		dstID := p.ID
-		dstRef := a.mgr.PaneRefByID(p.ID)
+		dstRef := a.workspaceQueryPort().PaneRefByID(p.ID)
 		if dstRef == "" {
 			dstRef = fmt.Sprintf("p%d", p.ID)
 		}

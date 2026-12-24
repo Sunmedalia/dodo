@@ -62,7 +62,7 @@ func (a *App) drawAgentRow(r core.Rect, clipTop, clipBottom int, e sidebarEntry,
 			a.put(r.X, r.Y, 1, mark, st.Foreground(a.palette.Accent))
 		}
 		a.put(r.X+1, r.Y, 2, glyph, badge)
-		if focused && idx == a.sidebarIdx && r.W >= 16 && a.mgr.CanClosePane(e.paneID) {
+		if focused && idx == a.sidebarIdx && r.W >= 16 && a.workspaceQueryPort().CanClosePane(e.paneID) {
 			closeGlyph := "×"
 			if a.ascii {
 				closeGlyph = "x"
