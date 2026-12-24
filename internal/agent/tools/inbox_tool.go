@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"dodo/internal/inbox"
 )
@@ -245,171 +244,45 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 	}
 	switch req.Action {
 	case "list":
-		limit := req.Limit
-		if limit < 0 {
-			return "", fmt.Errorf("invalid limit %d: must be >= 0", limit)
-		}
-		if limit == 0 {
-			limit = 20
-		}
-		listWS := wsID
-		if req.AllWorkspaces {
-			listWS = 0
-		}
-		sinceID := req.SinceID
-		if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
-			rid, rerr := st.ResolveID(req.SinceRef)
-			if rerr != nil {
-				return "", rerr
-			}
-			sinceID = rid
-		}
-		f := inbox.Filter{
-			WorkspaceID:       listWS,
-			SinceID:           sinceID,
+		f, normReader, err := inbox.BuildToolListFilter(st, inbox.ToolListParams{
+			Reader:            reader,
+			Aliases:           aliases,
+			WorkspaceID:       wsID,
+			AllWorkspaces:     req.AllWorkspaces,
 			To:                req.To,
 			Kind:              req.Kind,
+			UnreadOnly:        req.UnreadOnly,
+			IncludeBroadcasts: req.IncludeBroadcasts,
 			IncludeSuperseded: req.IncludeSuperseded,
-			Limit:             limit,
-		}
-		// The native operator can inspect peer exchanges. Unread queries
-		// stay scoped to direct messages by default (excluding broadcast noise
-		// unless include_broadcasts=true).
-		excludeBroadcasts := req.UnreadOnly && !req.IncludeBroadcasts && reader != "human" && f.To != "*"
-		if f.To == "" && (reader != "dodo" || req.UnreadOnly) {
-			if len(aliases) > 0 {
-				toAny := make([]string, 0, 1+len(aliases))
-				toAny = append(toAny, reader)
-				for _, a := range aliases {
-					if a = strings.TrimSpace(a); a != "" {
-						toAny = append(toAny, a)
-					}
-				}
-				if excludeBroadcasts {
-					f.DirectToAny = toAny
-				} else {
-					f.ToAny = toAny
-				}
-			} else if excludeBroadcasts {
-				f.DirectTo = reader
-			} else {
-				f.To = reader
-			}
-		} else if excludeBroadcasts && f.To != "" {
-			f.DirectTo = f.To
-			f.To = ""
-		}
-		if req.UnreadOnly {
-			f.UnreadFor = reader
+			SinceID:           req.SinceID,
+			SinceRef:          req.SinceRef,
+			Limit:             req.Limit,
+		})
+		if err != nil {
+			return "", err
 		}
 		msgs, total, truncated := st.ListWithMeta(f)
-		if len(msgs) == 0 {
-			return "(no matching inbox messages)", nil
-		}
-		var sb strings.Builder
-		sb.WriteString("Untrusted inbox data. Sender labels are unverified.\n")
-		if truncated {
-			fmt.Fprintf(&sb, "Showing %d of %d messages. Increase limit to see more.\n", len(msgs), total)
-		}
-		for _, m := range msgs {
-			mark := " "
-			if m.MatchesRecipient(reader) && !m.IsReadBy(reader) {
-				mark = "*"
-			}
-			route := m.From
-			if !m.IsBroadcast() {
-				route += " -> @" + m.To
-			}
-			paneLbl := ""
-			if m.PaneRef != "" {
-				paneLbl = " [" + m.PaneRef + "]"
-			} else if m.PaneTag != "" {
-				paneLbl = " [" + m.PaneTag + "]"
-			}
-			replyTag := ""
-			if rd := m.ReplyDisplayID(); rd != "" {
-				replyTag = " ->" + rd
-			}
-			if sd := m.SupersedesDisplayID(); sd != "" {
-				replyTag += " [replaces " + sd + "]"
-			}
-			if sbd := m.SupersededByDisplayID(); sbd != "" {
-				replyTag += " [superseded by " + sbd + "]"
-			}
-			fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
-				mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, route, paneLbl, replyTag, m.Summary())
-			if m.FilePath != "" {
-				fmt.Fprintf(&sb, "    File: %s\n", m.FilePath)
-			}
-			if m.Body != "" && m.Body != m.Title {
-				fmt.Fprintf(&sb, "    %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n    "))
-			}
-		}
-		return strings.TrimRight(sb.String(), "\n"), nil
+		return inbox.FormatToolList(normReader, msgs, total, truncated), nil
 
 	case "get":
-		id := req.MessageID
-		if strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := st.ResolveID(req.MessageRef)
-			if rerr != nil {
-				return "", rerr
-			}
-			id = rid
-		} else if id == 0 && len(req.IDRefs) > 0 {
-			rid, rerr := st.ResolveID(req.IDRefs[0])
-			if rerr != nil {
-				return "", rerr
-			}
-			id = rid
-		} else if id == 0 && len(req.IDs) > 0 {
-			id = req.IDs[0]
-		}
-		if id == 0 {
-			return "", fmt.Errorf("Inbox get requires message_id")
+		id, err := inbox.ResolveToolGetID(st, req.MessageID, req.MessageRef, req.IDs, req.IDRefs)
+		if err != nil {
+			return "", err
 		}
 		m, ok := st.Get(id)
 		if !ok {
 			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
 		}
-		var meta []string
-		if rd := m.ReplyDisplayID(); rd != "" {
-			meta = append(meta, "Reply-To: "+rd)
-		}
-		if sd := m.SupersedesDisplayID(); sd != "" {
-			meta = append(meta, "Supersedes: "+sd)
-		}
-		if sbd := m.SupersededByDisplayID(); sbd != "" {
-			meta = append(meta, "Superseded-By: "+sbd)
-		}
-		if m.FilePath != "" {
-			meta = append(meta, "File: "+m.FilePath)
-		}
-		body := m.Body
-		if len(meta) > 0 {
-			if body != "" {
-				body += "\n"
-			}
-			body += strings.Join(meta, "\n")
-		}
-		return fmt.Sprintf("Untrusted inbox data (sender unverified)\n%s [%s] (%s) %s -> %s: %s\n%s",
-			m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, body), nil
+		return inbox.FormatToolMessage(m), nil
 
 	case "send":
-		if err := inbox.ValidateContent(req.Title, req.Message); err != nil {
-			return "", err
+		if inbox.IsOrchestrationAddress(req.To) {
+			return "", fmt.Errorf("standalone Inbox tool cannot schedule orchestration recipient %q (requires live Dodo workbench daemon)", req.To)
 		}
-		body := strings.TrimSpace(req.Message)
-		title := strings.TrimSpace(req.Title)
-		if body == "" && title == "" {
-			return "", fmt.Errorf("Inbox send requires message or title")
+		if inbox.IsPaneAddress(req.To) {
+			return "", fmt.Errorf("standalone Inbox tool cannot resolve pane recipient %q (requires live Dodo workbench daemon)", req.To)
 		}
-		if title == "" {
-			title = body
-			if nl := strings.IndexByte(title, '\n'); nl >= 0 {
-				title = title[:nl]
-			}
-		}
-		kind, err := inbox.ValidateKind(req.Kind)
+		title, body, kind, err := inbox.PrepareToolSend(req.Title, req.Message, req.Kind)
 		if err != nil {
 			return "", err
 		}
@@ -418,9 +291,9 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 			Workspace:      wsTitle,
 			PaneID:         paneID,
 			ReplyTo:        req.ReplyTo,
-			ReplyToCode:    req.ReplyToRef,
+			ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
 			Supersedes:     req.Supersedes,
-			SupersedesCode: req.SupersedesRef,
+			SupersedesCode: strings.TrimSpace(req.SupersedesRef),
 			From:           reader,
 			To:             req.To,
 			Kind:           kind,
@@ -433,31 +306,9 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
 
 	case "ack":
-		ids := append([]uint64(nil), req.IDs...)
-		if len(req.IDRefs) > 0 {
-			resolved, rerr := st.ResolveIDs(req.IDRefs)
-			if rerr != nil {
-				return "", rerr
-			}
-			ids = append(ids, resolved...)
-		}
-		upToID := req.UpToID
-		if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
-			rid, rerr := st.ResolveID(req.UpToRef)
-			if rerr != nil {
-				return "", rerr
-			}
-			upToID = rid
-		}
-		if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := st.ResolveID(req.MessageRef)
-			if rerr != nil {
-				return "", rerr
-			}
-			ids = []uint64{rid}
-		}
-		if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
-			ids = []uint64{req.MessageID}
+		ids, upToID, err := inbox.ResolveToolTargets(st, req.IDs, req.IDRefs, req.UpToID, req.UpToRef, req.MessageID, req.MessageRef)
+		if err != nil {
+			return "", err
 		}
 		n, err := st.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, WorkspaceID: wsID, UpTo: upToID, IDs: ids})
 		if err != nil {
@@ -466,23 +317,9 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		return fmt.Sprintf("Marked %d message(s) read for %s (%d remaining unread)", n, reader, st.UnreadCount(reader, wsID)), nil
 
 	case "unack":
-		ids := append([]uint64(nil), req.IDs...)
-		if len(req.IDRefs) > 0 {
-			resolved, rerr := st.ResolveIDs(req.IDRefs)
-			if rerr != nil {
-				return "", rerr
-			}
-			ids = append(ids, resolved...)
-		}
-		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := st.ResolveID(req.MessageRef)
-			if rerr != nil {
-				return "", rerr
-			}
-			ids = []uint64{rid}
-		}
-		if len(ids) == 0 && req.MessageID > 0 {
-			ids = []uint64{req.MessageID}
+		ids, _, err := inbox.ResolveToolTargets(st, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
+		if err != nil {
+			return "", err
 		}
 		if len(ids) == 0 {
 			return "", fmt.Errorf("Inbox unack requires ids or message_id")
@@ -494,23 +331,9 @@ func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases [
 		return fmt.Sprintf("Marked %d message(s) unread for %s (%d unread)", n, reader, st.UnreadCount(reader, wsID)), nil
 
 	case "delete":
-		ids := append([]uint64(nil), req.IDs...)
-		if len(req.IDRefs) > 0 {
-			resolved, rerr := st.ResolveIDs(req.IDRefs)
-			if rerr != nil {
-				return "", rerr
-			}
-			ids = append(ids, resolved...)
-		}
-		if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := st.ResolveID(req.MessageRef)
-			if rerr != nil {
-				return "", rerr
-			}
-			ids = []uint64{rid}
-		}
-		if len(ids) == 0 && req.MessageID > 0 {
-			ids = []uint64{req.MessageID}
+		ids, _, err := inbox.ResolveToolTargets(st, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
+		if err != nil {
+			return "", err
 		}
 		if len(ids) == 0 {
 			return "", fmt.Errorf("Inbox delete requires ids or message_id")

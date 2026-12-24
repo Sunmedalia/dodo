@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"dodo/internal/core"
@@ -18,19 +19,28 @@ func newTasksModal() *Modal {
 }
 
 func (a *App) openTasks() {
+	op := a.orchPort()
+	if op == nil {
+		a.ToastWarn("Orchestration service unavailable")
+		return
+	}
 	m := newTasksModal()
 	a.openModal(m)
+	clientID := a.activeClientID
 	live := make(chan bool, 1)
 	a.spawnBG(func(ctx context.Context) {
 		for {
-			res, err := a.orchPort().Orchestrate(ctx, o.Request{Op: "run.list"})
+			res, err := op.Orchestrate(ctx, o.Request{Op: "run.list"})
 			a.Post(func() {
-				if a.modal != m {
-					live <- false
-					return
-				}
-				a.updateTasks(m, res.Runs, err, time.Now())
-				live <- true
+				ok := false
+				a.runForModalClient(clientID, func() {
+					if a.modal != m {
+						return
+					}
+					a.updateTasks(m, res.Runs, err, time.Now())
+					ok = true
+				})
+				live <- ok
 			})
 			select {
 			case <-ctx.Done():
@@ -94,31 +104,47 @@ func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 }
 
 func (a *App) taskActivity(run string) {
+	op := a.orchPort()
+	if op == nil {
+		a.ToastWarn("Orchestration service unavailable")
+		return
+	}
+	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
-		out, err := a.orchPort().Orchestrate(ctx, o.Request{Op: "run.events", ID: run})
+		out, err := op.Orchestrate(ctx, o.Request{Op: "run.events", ID: run})
 		a.Post(func() {
-			if err != nil {
-				a.Toast(err.Error())
-				return
-			}
-			lines := []string{}
-			for _, e := range out.Events {
-				lines = append(lines, fmt.Sprintf("%s  %s  %s", e.Time.Local().Format("15:04:05"), e.Type, e.Detail))
-			}
-			a.openModal(&Modal{Title: "Run activity", Wide: true, BodyLines: lines, ScrollableBody: true, Items: []ModalItem{{Label: "Tasks", Action: a.openTasks}}})
+			a.runForModalClient(clientID, func() {
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				lines := []string{}
+				for _, e := range out.Events {
+					lines = append(lines, fmt.Sprintf("%s  %s  %s", e.Time.Local().Format("15:04:05"), e.Type, e.Detail))
+				}
+				a.openModal(&Modal{Title: "Run activity", Wide: true, BodyLines: lines, ScrollableBody: true, Items: []ModalItem{{Label: "Tasks", Action: a.openTasks}}})
+			})
 		})
 	})
 }
 
 func (a *App) taskAction(q o.Request) {
+	op := a.orchPort()
+	if op == nil {
+		a.ToastWarn("Orchestration service unavailable")
+		return
+	}
+	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
-		_, err := a.orchPort().Orchestrate(ctx, q)
+		_, err := op.Orchestrate(ctx, q)
 		a.Post(func() {
-			if err != nil {
-				a.Toast(err.Error())
-				return
-			}
-			a.openTasks()
+			a.runForModalClient(clientID, func() {
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				a.openTasks()
+			})
 		})
 	})
 }
@@ -130,13 +156,41 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 		m.BodyLines = append(m.BodyLines, d.Agent+" "+d.Worker, d.Root)
 		if d.Result != nil {
 			m.BodyLines = append(m.BodyLines, d.Result.Summary)
+			if d.Result.BaseCommit != "" {
+				m.BodyLines = append(m.BodyLines, "Base commit: "+d.Result.BaseCommit)
+			}
+			if len(d.Result.ChangedPaths) > 0 {
+				m.BodyLines = append(m.BodyLines, "Changed: "+strings.Join(d.Result.ChangedPaths, ", "))
+			}
+			ver := d.Result.SystemVerified
+			if ver == nil && r != nil {
+				ver = r.Verification
+			}
+			if d.Result.SelfReported && ver == nil {
+				m.BodyLines = append(m.BodyLines, "Verification: worker self-reported only (not yet system-verified)")
+			}
+			if ver != nil {
+				state := fmt.Sprintf("System verification: whitespace_ok=%v passed=%v exit=%d cmd=%q", ver.WhitespaceOK, ver.Passed, ver.ExitCode, ver.Command)
+				if ver.Stale {
+					state += " [STALE: " + ver.StaleReason + "]"
+				}
+				m.BodyLines = append(m.BodyLines, state)
+			}
+			if len(d.Result.Unresolved) > 0 {
+				m.BodyLines = append(m.BodyLines, "Unresolved: "+strings.Join(d.Result.Unresolved, "; "))
+			}
 			m.BodyLines = append(m.BodyLines, d.Result.Evidence...)
 			m.BodyLines = append(m.BodyLines, d.Result.Artifacts...)
 		}
 		jump := func(diff bool) {
-			id := a.mgr.WorkerPaneID(d.Pane)
+			q := a.workspaceQueryPort()
+			if q == nil {
+				a.ToastWarn("Workspace query unavailable")
+				return
+			}
+			id := q.WorkerPaneID(d.Pane)
 			if id == 0 {
-				a.Toast("Worker pane unavailable")
+				a.ToastWarn(fmt.Sprintf("Target pane %s was deleted or closed (worktree: %s)", d.Pane, d.Root))
 				return
 			}
 			a.focusAgentPane(id)
@@ -177,6 +231,22 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 		if len(g.Options) == 0 {
 			add("Answer question", func() { a.openModal(&Modal{Title: g.Question, OnSubmit: answer}) })
 		}
+	}
+	if t.SourceGroupID != "" {
+		gid := t.SourceGroupID
+		label := "Back to group discussion"
+		if t.SourceGroupRootCode != "" {
+			label += " (" + t.SourceGroupRootCode + ")"
+		}
+		add(label, func() {
+			if gp := a.groupQueryPort(); gp != nil {
+				if _, err := gp.GetGroup(gid); err != nil {
+					a.ToastWarn(fmt.Sprintf("Source group %s was deleted or is unavailable", gid))
+					return
+				}
+			}
+			a.openGroupPaneWithID(gid)
+		})
 	}
 	add("Refresh tasks", a.openTasks)
 	a.openModal(m)

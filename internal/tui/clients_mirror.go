@@ -440,6 +440,10 @@ func pollClientEvents(id uint64, scr tcell.Screen, rtty *attach.RemoteTty, out c
 }
 
 func finalizeAttachedClient(c *attachedClient, reason, message string) {
+	finalizeAttachedClientWithCode(c, reason, message, 0)
+}
+
+func finalizeAttachedClientWithCode(c *attachedClient, reason, message string, exitCode int) {
 	if c == nil {
 		return
 	}
@@ -450,7 +454,7 @@ func finalizeAttachedClient(c *attachedClient, reason, message string) {
 		c.colorTTY.SetOnChange(nil)
 	}
 	if c.remoteTTY != nil {
-		notice := daemon.DetachPayload{Reason: reason, Message: message}
+		notice := daemon.DetachPayload{Reason: reason, Message: message, ExitCode: exitCode}
 		if c.switchRoot != "" && reason == daemon.DetachBackground {
 			notice = daemon.DetachPayload{Reason: daemon.DetachProject, ProjectRoot: c.switchRoot}
 			if c.view != nil {
@@ -490,7 +494,7 @@ func (a *App) detachNoticeText(reason string, remaining int) string {
 	}
 	root := ""
 	if a.mgr != nil {
-		root = a.mgr.Root()
+		root = a.workspaceQueryPort().Root()
 	}
 	label := "dodo daemon"
 	if id != "" {
@@ -509,16 +513,18 @@ func (a *App) detachNoticeText(reason string, remaining int) string {
 		}
 		return fmt.Sprintf("Detached from %s (still running in background). Reattach with 'dodo', inspect with 'dodo --list-daemons', stop with 'dodo --kill-daemon'.", label)
 	case daemon.DetachShutdown:
+		base := "Dodo daemon stopped."
 		if id != "" && root != "" {
-			return fmt.Sprintf("Dodo daemon %s stopped (%s).", id, root)
+			base = fmt.Sprintf("Dodo daemon %s stopped (%s).", id, root)
+		} else if id != "" {
+			base = fmt.Sprintf("Dodo daemon %s stopped.", id)
+		} else if root != "" {
+			base = fmt.Sprintf("Dodo daemon stopped (%s).", root)
 		}
-		if id != "" {
-			return fmt.Sprintf("Dodo daemon %s stopped.", id)
+		if exitErr := a.LastSessionExitError(); exitErr != nil {
+			return base + "\nError: " + exitErr.Error()
 		}
-		if root != "" {
-			return fmt.Sprintf("Dodo daemon stopped (%s).", root)
-		}
-		return "Dodo daemon stopped."
+		return base
 	default:
 		return ""
 	}

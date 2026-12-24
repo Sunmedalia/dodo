@@ -316,7 +316,7 @@ func (a *App) openGroupMembers(id string) {
 		if m.PaneRef != "" && m.Status != "offline" {
 			buttons = append(buttons, modalButton{label: "Open", action: func() { a.jumpToGroupMember(m.Member) }})
 			if !m.Hidden {
-				buttons = append(buttons, modalButton{label: "Hide", action: func() { a.hideGroupSession(a.mgr.WorkerPaneID(m.PaneUID), id) }})
+				buttons = append(buttons, modalButton{label: "Hide", action: func() { a.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), id) }})
 			}
 		} else {
 			buttons = append(buttons, modalButton{label: "Reopen", action: func() { a.reopenGroupMember(m.Member, true) }})

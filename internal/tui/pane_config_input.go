@@ -133,7 +133,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		if a.popConfigPage(v) {
 			return
 		}
-		if a.mgr.CanClosePane(p.ID) {
+		if a.workspaceQueryPort().CanClosePane(p.ID) {
 			a.closePane(p.ID)
 		}
 	case "backspace", "left", "h":

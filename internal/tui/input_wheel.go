@@ -57,7 +57,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 		UVWheel:   uvWheel,
 	}
 	for _, id := range vs.LeafIDs {
-		p := a.mgr.WorkspacePane(ws, id)
+		p := a.workspaceQueryPort().WorkspacePane(ws, id)
 		if p == nil || !a.paneRect(p).Contains(x, y) {
 			continue
 		}

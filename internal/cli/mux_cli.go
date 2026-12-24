@@ -509,7 +509,7 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if !keepSession {
+	if !keepSession && !targetInfo.SessionProtected {
 		env.client().ClearSessionSnapshot(g.ConfigPath, rd.Root)
 	}
 	if g.JSON {

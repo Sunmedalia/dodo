@@ -507,7 +507,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 						uids[d.PaneUID] = true
 					}
 				}
-				for _, pane := range a.mgr.PaneReferences() {
+				for _, pane := range a.workspaceQueryPort().PaneReferences() {
 					if pane != nil && uids[pane.UID] {
 						if state, _, _, _ := paneLiveState(pane); state == "running" {
 							a.tabPaneStatus.groupWorkingCount++

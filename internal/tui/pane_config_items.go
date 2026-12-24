@@ -285,7 +285,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	if a.ascii {
 		title = "* Settings"
 	}
-	canClose := a.mgr.CanClosePane(p.ID)
+	canClose := a.workspaceQueryPort().CanClosePane(p.ID)
 	badge := "Esc close"
 	if v.edit != nil || cur.filtering || cur.filter != "" || v.globalSearch || v.modifiedOnly || len(v.stack) > 1 {
 		badge = "Esc back"

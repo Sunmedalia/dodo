@@ -301,7 +301,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// Active PTY mouse grab: deliver drag & release clamped to pane even if pointer leaves bounds.
 	if a.ptyMousePaneID != 0 {
 		if ws := a.currentWorkspace(); ws != nil {
-			if p := a.mgr.WorkspacePane(ws, a.ptyMousePaneID); p != nil {
+			if p := a.workspaceQueryPort().WorkspacePane(ws, a.ptyMousePaneID); p != nil {
 				a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods)
 			}
 		}
@@ -487,7 +487,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		hoverDirty := a.handleAgentPasteHover(x, y)
 		if !shiftHeld && btns&ptyClickButtonsMask == 0 && prevBtns&ptyClickButtonsMask == 0 && ws != nil {
 			for _, id := range vs.LeafIDs {
-				p := a.mgr.WorkspacePane(ws, id)
+				p := a.workspaceQueryPort().WorkspacePane(ws, id)
 				if p == nil || p.Kind != core.PaneTerminal {
 					continue
 				}
@@ -517,7 +517,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		}
 		if !shiftHeld && ws != nil {
 			for _, id := range vs.LeafIDs {
-				p := a.mgr.WorkspacePane(ws, id)
+				p := a.workspaceQueryPort().WorkspacePane(ws, id)
 				if p == nil || p.Kind != core.PaneTerminal {
 					continue
 				}
@@ -626,7 +626,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	var hitContent core.Rect
 	if ws != nil {
 		for _, id := range vs.LeafIDs {
-			if p := a.mgr.WorkspacePane(ws, id); p != nil && a.paneRect(p).Contains(x, y) {
+			if p := a.workspaceQueryPort().WorkspacePane(ws, id); p != nil && a.paneRect(p).Contains(x, y) {
 				hitPane = p
 				hitContent = a.paneContentRect(p)
 				break

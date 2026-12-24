@@ -3,13 +3,18 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 
+	gitservice "dodo/internal/git"
 	o "dodo/internal/orchestration"
 )
 
@@ -66,6 +71,73 @@ func workerPatch(ctx context.Context, d *o.Dispatch) ([]byte, []string, error) {
 	return patch, strings.Split(strings.TrimSuffix(string(names), "\x00"), "\x00"), err
 }
 
+// WorktreeTreeFingerprint computes a deterministic digest of HEAD plus all
+// live uncommitted/untracked file contents in root without mutating the index.
+func WorktreeTreeFingerprint(ctx context.Context, root string) (string, error) {
+	headOut, err := workerGit(ctx, root, "", nil, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	snap, err := gitservice.SnapshotWorktreeChanges(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	h.Write(bytes.TrimSpace(headOut))
+	h.Write([]byte{'\n'})
+	for _, c := range snap.Changes {
+		fmt.Fprintf(h, "%s|%s|%s|%s|%s\n", c.Status, c.Path, c.Orig, c.Digest, c.Index)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// VerifyConfirmedWorktree re-snapshots root right before a destructive or
+// integration action and returns *WorktreeChangedError when uncommitted state
+// drifted from what the user confirmed.
+func VerifyConfirmedWorktree(ctx context.Context, root string, confirmed *gitservice.WorktreeSnapshot) error {
+	if confirmed == nil {
+		return nil
+	}
+	cur, err := gitservice.SnapshotWorktreeChanges(ctx, root)
+	if err != nil {
+		return err
+	}
+	if !cur.Equal(*confirmed) {
+		return &WorktreeChangedError{Current: cur}
+	}
+	return nil
+}
+
+const maxVerifyOutputBytes = 64 * 1024
+
+func truncateVerifyOutput(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if len(s) <= maxVerifyOutputBytes {
+		return s
+	}
+	tail := s[len(s)-maxVerifyOutputBytes:]
+	return "...[truncated]...\n" + tail
+}
+
+func runConfirmedProjectTest(ctx context.Context, root, command string) (exitCode int, output string, err error) {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	}
+	cmd.Dir = root
+	raw, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) {
+			return ee.ExitCode(), truncateVerifyOutput(raw), nil
+		}
+		return 1, truncateVerifyOutput(raw), runErr
+	}
+	return 0, truncateVerifyOutput(raw), nil
+}
+
 func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request) (o.Response, error) {
 	m.orch.integration.Lock()
 	defer m.orch.integration.Unlock()
@@ -91,10 +163,61 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		if err != nil {
 			return out, err
 		}
+		wsErr := error(nil)
 		if _, err := workerGit(ctx, r.Integration, idx, nil, "diff", "--cached", "--check", "HEAD"); err != nil {
-			return out, err
+			wsErr = err
 		}
-		out.Output = "git diff --cached --check HEAD passed in " + r.Integration
+		treeHash, _ := WorktreeTreeFingerprint(ctx, r.Integration)
+		rec := o.VerificationRecord{
+			WhitespaceOK:     wsErr == nil,
+			Passed:           wsErr == nil,
+			VerifiedTreeHash: treeHash,
+			VerifiedAt:       time.Now().UTC(),
+		}
+		var parts []string
+		if wsErr != nil {
+			rec.ExitCode = 1
+			rec.Output = wsErr.Error()
+			if saveErr := e.RecordVerification(r.ID, "", rec); saveErr != nil {
+				return out, fmt.Errorf("%w (record verification: %v)", wsErr, saveErr)
+			}
+			out.Verification = &rec
+			return out, wsErr
+		}
+		parts = append(parts, "git diff --cached --check HEAD passed in "+r.Integration)
+		if cmdStr := strings.TrimSpace(q.TestCommand); cmdStr != "" {
+			if !q.Confirmed {
+				return out, errors.New("project test command requires explicit user confirmation (confirmed=true)")
+			}
+			exitCode, testOut, execErr := runConfirmedProjectTest(ctx, r.Integration, cmdStr)
+			if postHash, hashErr := WorktreeTreeFingerprint(ctx, r.Integration); hashErr == nil && postHash != "" {
+				rec.VerifiedTreeHash = postHash
+			}
+			rec.Command = cmdStr
+			rec.ExitCode = exitCode
+			rec.Passed = execErr == nil && exitCode == 0
+			rec.Output = testOut
+			if execErr != nil {
+				rec.Output = execErr.Error()
+			}
+			if saveErr := e.RecordVerification(r.ID, "", rec); saveErr != nil {
+				return out, fmt.Errorf("record verification: %w", saveErr)
+			}
+			out.Verification = &rec
+			if execErr != nil {
+				return out, execErr
+			}
+			if exitCode != 0 {
+				return out, fmt.Errorf("project test %q failed (exit %d): %s", cmdStr, exitCode, testOut)
+			}
+			parts = append(parts, fmt.Sprintf("test %q passed (exit 0)", cmdStr))
+		} else {
+			if saveErr := e.RecordVerification(r.ID, "", rec); saveErr != nil {
+				return out, fmt.Errorf("record verification: %w", saveErr)
+			}
+			out.Verification = &rec
+		}
+		out.Output = strings.Join(parts, " · ")
 		return out, nil
 	}
 	var base string

@@ -78,6 +78,31 @@ type InboxServiceOptions struct {
 	OnChange      func()
 }
 
+// InboxDeliveryState distinguishes durable persistence, scheduler acceptance,
+// recipient acknowledgment, and task completion.
+type InboxDeliveryState string
+
+const (
+	DeliveryStored         InboxDeliveryState = "stored"
+	DeliveryScheduled      InboxDeliveryState = "scheduled"
+	DeliveryScheduleFailed InboxDeliveryState = "schedule_failed"
+	DeliveryAcked          InboxDeliveryState = "acked"
+	DeliveryCompleted      InboxDeliveryState = "completed"
+)
+
+// InboxDeliveryRecord tracks the delivery lifecycle of one persisted inbox message.
+type InboxDeliveryRecord struct {
+	MessageID uint64             `json:"messageId"`
+	DisplayID string             `json:"displayId"`
+	State     InboxDeliveryState `json:"state"`
+	RunID     string             `json:"runId,omitempty"`
+	Target    string             `json:"target,omitempty"`
+	Kind      string             `json:"kind,omitempty"`
+	LastError string             `json:"lastError,omitempty"`
+	Attempts  int                `json:"attempts"`
+	UpdatedAt time.Time          `json:"updatedAt"`
+}
+
 // InboxService is the single source of truth for shared inbox delivery,
 // acknowledgment, event emission, RPC handling, and native Inbox tool execution.
 type InboxService struct {
@@ -89,6 +114,10 @@ type InboxService struct {
 
 	panesMu    sync.Mutex
 	ownedPanes map[string]bool
+
+	deliveryMu sync.RWMutex
+	deliveries map[uint64]InboxDeliveryRecord
+	retrying   map[uint64]bool
 }
 
 // NewInboxService constructs an InboxService backed by injected ports.
@@ -100,6 +129,8 @@ func NewInboxService(opts InboxServiceOptions) *InboxService {
 		publisher:  opts.Publisher,
 		onChange:   opts.OnChange,
 		ownedPanes: make(map[string]bool),
+		deliveries: make(map[uint64]InboxDeliveryRecord),
+		retrying:   make(map[uint64]bool),
 	}
 }
 
@@ -142,8 +173,12 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 	if s == nil || s.store == nil {
 		return msg, fmt.Errorf("shared inbox is unavailable")
 	}
-	var notice func(string) error
-	if kind, _, ok := strings.Cut(msg.To, ":"); ok && (kind == "task" || kind == "dispatch" || kind == "worker" || kind == "run") {
+	var (
+		notice      func(string) error
+		schedRunID  string
+		schedTarget string
+	)
+	if inbox.IsOrchestrationAddress(msg.To) {
 		if s.orch == nil {
 			return msg, fmt.Errorf("orchestration recipient resolver is unavailable")
 		}
@@ -162,6 +197,7 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 		msg.To = target
 		switch msg.Kind {
 		case "question", "reply", "blocked", "dispatch", "handoff", "worker_done", "worker_failed":
+			schedRunID, schedTarget = runID, target
 			notice = func(id string) error { return s.orch.NotifyMessage(runID, target, id, msg.Kind) }
 		}
 	}
@@ -199,11 +235,28 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 	// Persistence commits delivery. A scheduler failure must not hide it
 	// from subscribers or cause the caller to retry an already stored post.
 	var noticeErr error
+	rec := InboxDeliveryRecord{
+		MessageID: saved.ID,
+		DisplayID: saved.DisplayID(),
+		State:     DeliveryStored,
+		RunID:     schedRunID,
+		Target:    schedTarget,
+		Kind:      saved.Kind,
+		UpdatedAt: time.Now().UTC(),
+	}
 	if notice != nil {
+		rec.Attempts = 1
 		if err := notice(saved.DisplayID()); err != nil {
 			noticeErr = fmt.Errorf("stored %s but scheduling notification failed: %w", saved.DisplayID(), err)
+			rec.State = DeliveryScheduleFailed
+			rec.LastError = err.Error()
+		} else {
+			rec.State = DeliveryScheduled
 		}
 	}
+	s.deliveryMu.Lock()
+	s.deliveries[saved.ID] = rec
+	s.deliveryMu.Unlock()
 	detail := saved.From
 	if saved.To != "" && saved.To != "*" {
 		detail += "->" + saved.To
@@ -296,9 +349,190 @@ func (s *InboxService) commitRead(change inbox.ReadChange, emitAck bool) (int, e
 		*out = append(*out, changed...)
 	}
 	if n > 0 && emitAck && !change.Unread {
+		s.recordDeliveryAcked(changed)
 		s.publishAckEvents(change.Reader, changed)
 	}
 	return n, nil
+}
+
+func (s *InboxService) recordDeliveryAcked(ids []uint64) {
+	if s == nil || len(ids) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	s.deliveryMu.Lock()
+	for _, id := range ids {
+		rec, ok := s.deliveries[id]
+		if !ok {
+			rec = InboxDeliveryRecord{MessageID: id, DisplayID: inbox.FormatMessageID(id)}
+		}
+		if rec.State != DeliveryCompleted {
+			rec.State = DeliveryAcked
+			rec.UpdatedAt = now
+			s.deliveries[id] = rec
+		}
+	}
+	s.deliveryMu.Unlock()
+}
+
+// DeliveryStatus returns the tracked lifecycle state (stored, scheduled,
+// schedule_failed, acked, or completed) for msgRef.
+func (s *InboxService) DeliveryStatus(msgRef string) (InboxDeliveryRecord, bool) {
+	if s == nil || s.store == nil {
+		return InboxDeliveryRecord{}, false
+	}
+	id, err := s.ResolveID(msgRef)
+	if err != nil {
+		return InboxDeliveryRecord{}, false
+	}
+	s.deliveryMu.RLock()
+	rec, ok := s.deliveries[id]
+	s.deliveryMu.RUnlock()
+	if ok {
+		return rec, true
+	}
+	msg, exists := s.store.Get(id)
+	if !exists {
+		return InboxDeliveryRecord{}, false
+	}
+	state := DeliveryStored
+	// Store.Post auto-marks the sender in msg.ReadBy; only a non-sender reader
+	// (or an explicit self-addressed ack) counts as acknowledged.
+	sender := inbox.NormalizeRecipient(msg.From)
+	for reader, readAt := range msg.ReadBy {
+		if readAt <= 0 {
+			continue
+		}
+		if inbox.NormalizeRecipient(reader) != sender {
+			state = DeliveryAcked
+			break
+		}
+	}
+	return InboxDeliveryRecord{
+		MessageID: msg.ID,
+		DisplayID: msg.DisplayID(),
+		State:     state,
+		Kind:      msg.Kind,
+		UpdatedAt: msg.Timestamp,
+	}, true
+}
+
+// PendingScheduleRetries returns persisted messages whose post-persist
+// scheduler notification failed and can be retried idempotently.
+func (s *InboxService) PendingScheduleRetries() []InboxDeliveryRecord {
+	if s == nil {
+		return nil
+	}
+	s.deliveryMu.RLock()
+	var candidates []InboxDeliveryRecord
+	for _, rec := range s.deliveries {
+		if rec.State == DeliveryScheduleFailed {
+			candidates = append(candidates, rec)
+		}
+	}
+	s.deliveryMu.RUnlock()
+	if s.store == nil || len(candidates) == 0 {
+		return candidates
+	}
+	out := make([]InboxDeliveryRecord, 0, len(candidates))
+	var staleIDs []uint64
+	for _, rec := range candidates {
+		if _, ok := s.store.Get(rec.MessageID); ok {
+			out = append(out, rec)
+		} else {
+			staleIDs = append(staleIDs, rec.MessageID)
+		}
+	}
+	if len(staleIDs) > 0 {
+		s.deliveryMu.Lock()
+		for _, id := range staleIDs {
+			delete(s.deliveries, id)
+		}
+		s.deliveryMu.Unlock()
+	}
+	return out
+}
+
+// RetryScheduleNotification retries the orchestration notification for a
+// persisted message that failed scheduling. The scheduler side is idempotent.
+func (s *InboxService) RetryScheduleNotification(_ context.Context, msgRef string) (InboxDeliveryRecord, error) {
+	if s == nil || s.orch == nil {
+		return InboxDeliveryRecord{}, fmt.Errorf("orchestration scheduler unavailable")
+	}
+	id, err := s.ResolveID(msgRef)
+	if err != nil {
+		return InboxDeliveryRecord{}, err
+	}
+	s.deliveryMu.Lock()
+	rec, ok := s.deliveries[id]
+	if !ok || rec.RunID == "" || rec.Target == "" {
+		s.deliveryMu.Unlock()
+		return InboxDeliveryRecord{}, fmt.Errorf("message %s has no pending orchestration notification", msgRef)
+	}
+	if rec.State == DeliveryScheduled || rec.State == DeliveryAcked || rec.State == DeliveryCompleted {
+		s.deliveryMu.Unlock()
+		return rec, nil
+	}
+	if s.retrying[id] {
+		s.deliveryMu.Unlock()
+		return rec, fmt.Errorf("message %s schedule notification retry already in flight", msgRef)
+	}
+	s.retrying[id] = true
+	s.deliveryMu.Unlock()
+
+	defer func() {
+		s.deliveryMu.Lock()
+		delete(s.retrying, id)
+		s.deliveryMu.Unlock()
+	}()
+
+	err = s.orch.NotifyMessage(rec.RunID, rec.Target, rec.DisplayID, rec.Kind)
+	s.deliveryMu.Lock()
+	cur, stillPresent := s.deliveries[id]
+	if !stillPresent {
+		s.deliveryMu.Unlock()
+		return rec, err
+	}
+	cur.Attempts++
+	cur.UpdatedAt = time.Now().UTC()
+	// Enforce monotonic state transitions: never downgrade acked/completed.
+	if cur.State != DeliveryAcked && cur.State != DeliveryCompleted {
+		if err != nil {
+			cur.State = DeliveryScheduleFailed
+			cur.LastError = err.Error()
+		} else {
+			cur.State = DeliveryScheduled
+			cur.LastError = ""
+		}
+	}
+	s.deliveries[id] = cur
+	s.deliveryMu.Unlock()
+	return cur, err
+}
+
+// MarkDeliveryCompleted marks a message's associated work as completed.
+func (s *InboxService) MarkDeliveryCompleted(msgRef string) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	id, err := s.ResolveID(msgRef)
+	if err != nil {
+		return false
+	}
+	s.deliveryMu.Lock()
+	defer s.deliveryMu.Unlock()
+	rec, ok := s.deliveries[id]
+	if !ok {
+		msg, exists := s.store.Get(id)
+		if !exists {
+			return false
+		}
+		rec = InboxDeliveryRecord{MessageID: msg.ID, DisplayID: msg.DisplayID(), Kind: msg.Kind}
+	}
+	rec.State = DeliveryCompleted
+	rec.UpdatedAt = time.Now().UTC()
+	s.deliveries[id] = rec
+	return true
 }
 
 // Ack marks messages read for reader and returns the changed count.
@@ -339,6 +573,13 @@ func (s *InboxService) DeleteErr(ids []uint64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(ids) > 0 {
+		s.deliveryMu.Lock()
+		for _, id := range ids {
+			delete(s.deliveries, id)
+		}
+		s.deliveryMu.Unlock()
+	}
 	if n > 0 {
 		s.emitChange()
 	}
@@ -361,9 +602,31 @@ func (s *InboxService) ClearErr(workspaceID int) (int, error) {
 		return 0, err
 	}
 	if n > 0 {
+		s.deliveryMu.Lock()
+		if workspaceID <= 0 {
+			clear(s.deliveries)
+		} else {
+			for id := range s.deliveries {
+				if _, ok := s.store.Get(id); !ok {
+					delete(s.deliveries, id)
+				}
+			}
+		}
+		s.deliveryMu.Unlock()
 		s.emitChange()
 	}
 	return n, nil
+}
+
+// Count returns the total number of stored messages (including superseded).
+func (s *InboxService) Count() int {
+	if s == nil || s.store == nil {
+		return 0
+	}
+	if counter, ok := s.store.(interface{ Count() int }); ok {
+		return counter.Count()
+	}
+	return len(s.store.List(inbox.Filter{IncludeSuperseded: true}))
 }
 
 // UnreadCount returns unread messages for reader across all or one workspace.
@@ -453,23 +716,9 @@ func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agen
 	}
 	switch req.Action {
 	case "send":
-		if err := inbox.ValidateContent(req.Title, req.Message); err != nil {
+		title, body, kind, err := inbox.PrepareToolSend(req.Title, req.Message, req.Kind)
+		if err != nil {
 			return "", err
-		}
-		body := strings.TrimSpace(req.Message)
-		title := strings.TrimSpace(req.Title)
-		if body == "" && title == "" {
-			return "", fmt.Errorf("Inbox send requires message or title")
-		}
-		if title == "" {
-			title = body
-			if nl := strings.IndexByte(title, '\n'); nl >= 0 {
-				title = title[:nl]
-			}
-		}
-		kind, kerr := inbox.ValidateKind(req.Kind)
-		if kerr != nil {
-			return "", kerr
 		}
 		saved, err := s.PostErr(inbox.Message{
 			WorkspaceID:    wsID,
@@ -493,7 +742,7 @@ func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agen
 		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
 
 	case "ack":
-		ids, upToID, err := s.resolveToolReadTarget(req)
+		ids, upToID, err := inbox.ResolveToolTargets(s, req.IDs, req.IDRefs, req.UpToID, req.UpToRef, req.MessageID, req.MessageRef)
 		if err != nil {
 			return "", err
 		}
@@ -510,7 +759,7 @@ func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agen
 		return fmt.Sprintf("Marked %d message(s) read for %s (%d remaining unread)", n, reader, s.UnreadCount(reader, wsID)), nil
 
 	case "unack":
-		ids, _, err := s.resolveToolReadTarget(req)
+		ids, _, err := inbox.ResolveToolTargets(s, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
 		if err != nil {
 			return "", err
 		}
@@ -530,7 +779,7 @@ func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agen
 		return fmt.Sprintf("Marked %d message(s) unread for %s (%d unread)", n, reader, s.UnreadCount(reader, wsID)), nil
 
 	case "delete":
-		ids, _, err := s.resolveToolReadTarget(req)
+		ids, _, err := inbox.ResolveToolTargets(s, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
 		if err != nil {
 			return "", err
 		}
@@ -544,191 +793,38 @@ func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agen
 		return fmt.Sprintf("Deleted %d inbox message(s)", n), nil
 
 	case "list":
-		return s.formatToolList(reader, aliases, wsID, req)
+		f, normReader, err := inbox.BuildToolListFilter(s, inbox.ToolListParams{
+			Reader:            reader,
+			Aliases:           aliases,
+			WorkspaceID:       wsID,
+			AllWorkspaces:     req.AllWorkspaces,
+			To:                req.To,
+			Kind:              req.Kind,
+			UnreadOnly:        req.UnreadOnly,
+			IncludeBroadcasts: req.IncludeBroadcasts,
+			IncludeSuperseded: req.IncludeSuperseded,
+			SinceID:           req.SinceID,
+			SinceRef:          req.SinceRef,
+			Limit:             req.Limit,
+		})
+		if err != nil {
+			return "", err
+		}
+		msgs, total, truncated := s.ListWithMeta(f)
+		return inbox.FormatToolList(normReader, msgs, total, truncated), nil
 
 	case "get":
-		return s.formatToolGet(req)
+		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.IDRefs)
+		if err != nil {
+			return "", err
+		}
+		m, ok := s.Get(id)
+		if !ok {
+			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
+		}
+		return inbox.FormatToolMessage(m), nil
 
 	default:
 		return "", fmt.Errorf("unknown Inbox action %q (expected list|get|send|ack|unack|delete)", req.Action)
 	}
-}
-
-func (s *InboxService) resolveToolReadTarget(req tools.InboxRequest) ([]uint64, uint64, error) {
-	ids := append([]uint64(nil), req.IDs...)
-	if len(req.IDRefs) > 0 {
-		resolved, err := s.ResolveIDs(req.IDRefs)
-		if err != nil {
-			return nil, 0, err
-		}
-		ids = append(ids, resolved...)
-	}
-	upToID := req.UpToID
-	if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
-		rid, err := s.ResolveID(req.UpToRef)
-		if err != nil {
-			return nil, 0, err
-		}
-		upToID = rid
-	}
-	if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
-		rid, err := s.ResolveID(req.MessageRef)
-		if err != nil {
-			return nil, 0, err
-		}
-		ids = []uint64{rid}
-	}
-	if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
-		ids = []uint64{req.MessageID}
-	}
-	return ids, upToID, nil
-}
-
-func (s *InboxService) formatToolList(reader string, aliases []string, wsID int, req tools.InboxRequest) (string, error) {
-	limit := req.Limit
-	if limit < 0 {
-		return "", fmt.Errorf("invalid limit %d: must be >= 0", limit)
-	}
-	if limit == 0 {
-		limit = 20
-	}
-	listWS := wsID
-	if req.AllWorkspaces {
-		listWS = 0
-	}
-	sinceID := req.SinceID
-	if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
-		rid, err := s.ResolveID(req.SinceRef)
-		if err != nil {
-			return "", err
-		}
-		sinceID = rid
-	}
-	f := inbox.Filter{
-		WorkspaceID:       listWS,
-		SinceID:           sinceID,
-		To:                req.To,
-		Kind:              req.Kind,
-		IncludeSuperseded: req.IncludeSuperseded,
-		Limit:             limit,
-	}
-	excludeBroadcasts := req.UnreadOnly && !req.IncludeBroadcasts && reader != "human" && f.To != "*"
-	if f.To == "" && (reader != "dodo" || req.UnreadOnly) {
-		if len(aliases) > 0 {
-			toAny := make([]string, 0, 1+len(aliases))
-			toAny = append(toAny, reader)
-			for _, a := range aliases {
-				if a = strings.TrimSpace(a); a != "" {
-					toAny = append(toAny, a)
-				}
-			}
-			if excludeBroadcasts {
-				f.DirectToAny = toAny
-			} else {
-				f.ToAny = toAny
-			}
-		} else if excludeBroadcasts {
-			f.DirectTo = reader
-		} else {
-			f.To = reader
-		}
-	} else if excludeBroadcasts && f.To != "" {
-		f.DirectTo = f.To
-		f.To = ""
-	}
-	if req.UnreadOnly {
-		f.UnreadFor = reader
-	}
-	msgs, total, truncated := s.ListWithMeta(f)
-	if len(msgs) == 0 {
-		return "(no matching inbox messages)", nil
-	}
-	var sb strings.Builder
-	sb.WriteString("Untrusted inbox data. Sender labels are unverified.\n")
-	if truncated {
-		fmt.Fprintf(&sb, "Showing %d of %d messages. Increase limit to see more.\n", len(msgs), total)
-	}
-	for _, m := range msgs {
-		mark := " "
-		if m.MatchesRecipient(reader) && !m.IsReadBy(reader) {
-			mark = "*"
-		}
-		route := m.From
-		if !m.IsBroadcast() {
-			route += " -> @" + m.To
-		}
-		paneLbl := ""
-		if m.PaneRef != "" {
-			paneLbl = " [" + m.PaneRef + "]"
-		} else if m.PaneTag != "" {
-			paneLbl = " [" + m.PaneTag + "]"
-		}
-		replyTag := ""
-		if rd := m.ReplyDisplayID(); rd != "" {
-			replyTag = " ->" + rd
-		}
-		if sd := m.SupersedesDisplayID(); sd != "" {
-			replyTag += " [replaces " + sd + "]"
-		}
-		if sbd := m.SupersededByDisplayID(); sbd != "" {
-			replyTag += " [superseded by " + sbd + "]"
-		}
-		fmt.Fprintf(&sb, "%s %s [%s] (%s) %s%s%s: %s\n",
-			mark, m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, route, paneLbl, replyTag, m.Summary())
-		if m.FilePath != "" {
-			fmt.Fprintf(&sb, "    File: %s\n", m.FilePath)
-		}
-		if m.Body != "" && m.Body != m.Title {
-			fmt.Fprintf(&sb, "    %s\n", strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n    "))
-		}
-	}
-	return strings.TrimRight(sb.String(), "\n"), nil
-}
-
-func (s *InboxService) formatToolGet(req tools.InboxRequest) (string, error) {
-	id := req.MessageID
-	if strings.TrimSpace(req.MessageRef) != "" {
-		rid, err := s.ResolveID(req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		id = rid
-	} else if id == 0 && len(req.IDRefs) > 0 {
-		rid, err := s.ResolveID(req.IDRefs[0])
-		if err != nil {
-			return "", err
-		}
-		id = rid
-	} else if id == 0 && len(req.IDs) > 0 {
-		id = req.IDs[0]
-	}
-	if id == 0 {
-		return "", fmt.Errorf("Inbox get requires message_id")
-	}
-	m, ok := s.Get(id)
-	if !ok {
-		return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
-	}
-	var meta []string
-	if rd := m.ReplyDisplayID(); rd != "" {
-		meta = append(meta, "Reply-To: "+rd)
-	}
-	if sd := m.SupersedesDisplayID(); sd != "" {
-		meta = append(meta, "Supersedes: "+sd)
-	}
-	if sbd := m.SupersededByDisplayID(); sbd != "" {
-		meta = append(meta, "Superseded-By: "+sbd)
-	}
-	if m.FilePath != "" {
-		meta = append(meta, "File: "+m.FilePath)
-	}
-	body := m.Body
-	if len(meta) > 0 {
-		if body != "" {
-			body += "\n"
-		}
-		body += strings.Join(meta, "\n")
-	}
-	return fmt.Sprintf("Untrusted inbox data (sender unverified)\n%s [%s] (%s) %s -> %s: %s\n%s",
-		m.DisplayID(), m.Timestamp.UTC().Format(time.RFC3339), m.Kind, m.From, m.To, m.Title, body), nil
 }

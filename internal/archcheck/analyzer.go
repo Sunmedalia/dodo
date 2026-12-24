@@ -104,6 +104,9 @@ func CheckModule(root string) ([]Violation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if realRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+		absRoot = realRoot
+	}
 	cmd := exec.Command("go", "list", "-export", "-json", "-deps", "./internal/tui", "./internal/cli")
 	cmd.Dir = absRoot
 	var stdout, stderr bytes.Buffer
@@ -205,29 +208,85 @@ func AnalyzePackage(fset *token.FileSet, root, pkgPath string, files []*ast.File
 	return out
 }
 
+var tuiGiantPortCompatFiles = map[string]bool{
+	"internal/tui/ports.go": true,
+	"internal/tui/app.go":   true,
+}
+
+func isTUIGiantPortCompatFile(rel string) bool {
+	return tuiGiantPortCompatFiles[rel]
+}
+
 func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *types.Info) []Violation {
 	var out []Violation
+	filePath := relFile(root, fset.Position(file.Package).Filename)
+	allowGiantPorts := isTUIGiantPortCompatFile(filePath)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
-			if sel, ok := info.Selections[node]; ok && (sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr) {
-				if v, bad := checkTUIMethodSelection(fset, root, node, sel); bad {
-					out = append(out, v)
+			if sel, ok := info.Selections[node]; ok {
+				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {
+					if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts); bad {
+						out = append(out, v)
+					}
+					return true
 				}
-				return true
+				if !allowGiantPorts && sel.Kind() == types.FieldVal {
+					if recv, _ := unwrapNamedType(sel.Recv()); recv != nil && recv.Obj() != nil && recv.Obj().Pkg() != nil && recv.Obj().Pkg().Path() == "dodo/internal/tui" && recv.Obj().Name() == "App" {
+						fieldName := sel.Obj().Name()
+						if fieldName == "groups" || fieldName == "git" {
+							pos := fset.Position(node.Sel.Pos())
+							rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
+							if fieldName == "git" {
+								rec = "a.gitBranchPort() / a.gitStagingPort() / a.gitHistoryPort() / a.gitPRPort() / a.gitIssuePort() / a.gitWorktreePort()"
+							}
+							out = append(out, Violation{
+								Rule:        "tui-no-composed-giant-port",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/tui.App)." + fieldName,
+								Recommended: rec,
+							})
+						}
+					}
+					return true
+				}
 			}
 			// Package-qualified function or symbol reference (immune to import aliases).
 			if obj := info.Uses[node.Sel]; obj != nil {
-				if v, bad := checkTUIPackageObject(fset, root, node.Pos(), obj); bad {
+				if v, bad := checkTUIPackageObject(fset, root, node.Sel.Pos(), obj); bad {
 					out = append(out, v)
 				}
 			}
 		case *ast.Ident:
-			// Also catches dot-imported package functions.
-			if obj, ok := info.Uses[node].(*types.Func); ok && obj.Type() != nil {
-				if sig, ok := obj.Type().(*types.Signature); ok && sig.Recv() == nil {
-					if v, bad := checkTUIPackageObject(fset, root, node.Pos(), obj); bad {
+			// Also catches dot-imported package functions and direct references to
+			// composed giant GroupPort/GitPort outside compatibility adapter files.
+			obj := info.Uses[node]
+			if obj == nil {
+				return true
+			}
+			if fn, ok := obj.(*types.Func); ok && fn.Type() != nil {
+				if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() == nil {
+					if v, bad := checkTUIPackageObject(fset, root, node.Pos(), fn); bad {
 						out = append(out, v)
+					}
+				}
+			}
+			if !allowGiantPorts {
+				if tn, ok := obj.(*types.TypeName); ok && tn.Pkg() != nil && tn.Pkg().Path() == "dodo/internal/tui" {
+					if tn.Name() == "GroupPort" || tn.Name() == "GitPort" {
+						pos := fset.Position(node.Pos())
+						rec := "narrow GroupQueryPort / GroupMemberPort / GroupMessagingPort / GroupDispatchPort"
+						if tn.Name() == "GitPort" {
+							rec = "narrow GitBranchPort / GitStagingPort / GitHistoryPort / GitPRPort / GitIssuePort / GitWorktreePort"
+						}
+						out = append(out, Violation{
+							Rule:        "tui-no-composed-giant-port",
+							File:        relFile(root, pos.Filename),
+							Line:        pos.Line,
+							Target:      "dodo/internal/tui." + tn.Name(),
+							Recommended: rec,
+						})
 					}
 				}
 			}
@@ -237,7 +296,7 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	return dedupeViolations(out)
 }
 
-func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection) (Violation, bool) {
+func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection, allowGiantPorts bool) (Violation, bool) {
 	// Promoted methods are selected on the outer struct, but the declared
 	// receiver still identifies the package and type owning the operation.
 	sig, ok := sel.Obj().Type().(*types.Signature)
@@ -255,6 +314,23 @@ func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.Selecto
 	recvFmt := recvPkg + "." + recvName
 	if isPtr {
 		recvFmt = "*" + recvFmt
+	}
+
+	// Rule 0: forbid calling composed giant port accessors a.groupPort()/a.gitPort()
+	// outside compatibility adapter files (ports.go, app.go).
+	if !allowGiantPorts && recvPkg == "dodo/internal/tui" && recvName == "App" && (methodName == "groupPort" || methodName == "gitPort") {
+		pos := fset.Position(node.Sel.Pos())
+		rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
+		if methodName == "gitPort" {
+			rec = "a.gitBranchPort() / a.gitStagingPort() / a.gitHistoryPort() / a.gitPRPort() / a.gitIssuePort() / a.gitWorktreePort()"
+		}
+		return Violation{
+			Rule:        "tui-no-composed-giant-port",
+			File:        relFile(root, pos.Filename),
+			Line:        pos.Line,
+			Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
+			Recommended: rec,
+		}, true
 	}
 
 	// Rule 1: forbid ANY method call on (*dodo/internal/group.Store) while
@@ -330,9 +406,9 @@ func analyzeCLIFile(fset *token.FileSet, root string, file *ast.File, info *type
 				typeDesc := ""
 				badByType := false
 				if varObj != nil {
-					if named, _ := unwrapNamedType(varObj.Type()); named != nil && named.Obj() != nil && named.Obj().Pkg() != nil {
-						typeDesc = named.Obj().Pkg().Path() + "." + named.Obj().Name()
-						badByType = cliForbiddenGlobalTypes[typeDesc]
+					if desc, bad := findForbiddenCLIGlobalType(varObj.Type(), map[types.Type]bool{}); bad {
+						typeDesc = desc
+						badByType = true
 					}
 				}
 				if !badByName && !badByType {
@@ -356,6 +432,53 @@ func analyzeCLIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	return out
 }
 
+func findForbiddenCLIGlobalType(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	t = types.Unalias(t)
+	switch cur := t.(type) {
+	case *types.Pointer:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Slice:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Array:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Chan:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Map:
+		if desc, ok := findForbiddenCLIGlobalType(cur.Key(), seen); ok {
+			return desc, true
+		}
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < cur.NumFields(); i++ {
+			if desc, ok := findForbiddenCLIGlobalType(cur.Field(i).Type(), seen); ok {
+				return desc, true
+			}
+		}
+		return "", false
+	case *types.Named:
+		if cur.Obj() != nil && cur.Obj().Pkg() != nil {
+			desc := cur.Obj().Pkg().Path() + "." + cur.Obj().Name()
+			if cliForbiddenGlobalTypes[desc] {
+				return desc, true
+			}
+		}
+		if args := cur.TypeArgs(); args != nil {
+			for i := 0; i < args.Len(); i++ {
+				if desc, ok := findForbiddenCLIGlobalType(args.At(i), seen); ok {
+					return desc, true
+				}
+			}
+		}
+		return findForbiddenCLIGlobalType(cur.Underlying(), seen)
+	default:
+		return "", false
+	}
+}
+
 func unwrapNamedType(t types.Type) (*types.Named, bool) {
 	if t == nil {
 		return nil, false
@@ -372,6 +495,17 @@ func unwrapNamedType(t types.Type) (*types.Named, bool) {
 
 func relFile(root, filename string) string {
 	if root != "" && filename != "" {
+		candFile := filename
+		if realFile, err := filepath.EvalSymlinks(filename); err == nil {
+			candFile = realFile
+		}
+		candRoot := root
+		if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+			candRoot = realRoot
+		}
+		if rel, err := filepath.Rel(candRoot, candFile); err == nil && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(rel)
+		}
 		if rel, err := filepath.Rel(root, filename); err == nil && !strings.HasPrefix(rel, "..") {
 			return filepath.ToSlash(rel)
 		}

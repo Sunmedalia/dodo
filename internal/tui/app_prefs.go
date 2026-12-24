@@ -189,7 +189,7 @@ func (a *App) expandAllSidebarNodes() {
 	if a.sidebarTabExpanded == nil {
 		a.sidebarTabExpanded = map[sidebarTabKey]bool{}
 	}
-	for _, st := range a.mgr.WorkspaceStatuses() {
+	for _, st := range a.workspaceQueryPort().WorkspaceStatuses() {
 		if len(st.Tabs) > 1 || (len(st.Tabs) == 1 && len(st.Tabs[0].Panes) > 1) {
 			a.sidebarExpanded[st.WorkspaceID] = true
 		}
@@ -293,7 +293,7 @@ func (a *App) hasActiveSpinner() bool {
 	if a.hasEdgeAutoScroll() {
 		return true
 	}
-	if a.mgr != nil && (a.mgr.GlobalStats().RunningAgents > 0 || a.groupDispatchPort().HasActiveGroupDispatches()) {
+	if a.mgr != nil && (a.workspaceQueryPort().GlobalStats().RunningAgents > 0 || a.groupDispatchPort().HasActiveGroupDispatches()) {
 		return true
 	}
 	if len(a.groupWaking) > 0 {
@@ -306,7 +306,7 @@ func (a *App) hasActiveSpinner() bool {
 		return true
 	}
 	if a.mgr != nil {
-		for _, ws := range a.mgr.Workspaces() {
+		for _, ws := range a.workspaceQueryPort().Workspaces() {
 			if ws != nil && ws.Review != nil && ws.Review.Reloading() {
 				return true
 			}

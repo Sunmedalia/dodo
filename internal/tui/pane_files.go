@@ -363,7 +363,7 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v
 			if captured.Dir {
 				a.toggleDirAsync(fc, paneID, captured.Path)
 			} else {
-				if ws := a.mgr.ActiveWorkspace(); ws != nil {
+				if ws := a.workspaceQueryPort().ActiveWorkspace(); ws != nil {
 					a.recordMRUFile(ws.Root, captured.Path)
 				}
 				a.openFileAsync(fc, paneID, captured.Path, func() {

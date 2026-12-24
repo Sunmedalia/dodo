@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -108,9 +109,24 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 		}
 	}
 
-	replay := req.Replay || req.SinceSeq > 0 || req.NoFollow
+	m.mu.RLock()
+	curDaemonID := m.daemonID
+	m.mu.RUnlock()
+
+	expectedDaemonID := strings.TrimSpace(req.ExpectedDaemonID)
+	daemonChanged := expectedDaemonID != "" && curDaemonID != "" && expectedDaemonID != curDaemonID
+
+	// On daemon_changed, old SinceSeq belongs to a different daemon's sequence
+	// domain, so do not replay filtered by old SinceSeq; instead emit resync and
+	// resume live events after CurrentSeq.
+	replay := !daemonChanged && (req.Replay || req.SinceSeq > 0 || req.NoFollow)
 	includeOutput := len(typeFilter) == 0 || typeFilter["pane.output"]
-	replayed, evCh, unsub := m.events.SubscribeWithReplay(filterPaneID, 128, req.SinceSeq, replay, includeOutput)
+	includeLifecycle := len(typeFilter) == 0 || len(typeFilter) > 1 || !typeFilter["pane.output"]
+	sinceSeq := req.SinceSeq
+	if daemonChanged {
+		sinceSeq = 0
+	}
+	replayed, replayMeta, evCh, unsub := m.events.SubscribeWithReplayScope(filterPaneID, 128, sinceSeq, replay, includeLifecycle, includeOutput)
 	defer unsub()
 
 	// Complete handshake immediately after validation so quiet streams don't time out.
@@ -120,6 +136,50 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 
 	emitted := 0
 	var lastEmittedSeq uint64
+	emitResync := func(reason, detail string, seq uint64) error {
+		raw, err := json.Marshal(daemon.MuxEvent{
+			Type:           "events.resync_required",
+			DaemonID:       curDaemonID,
+			Seq:            seq,
+			TimestampMs:    time.Now().UnixMilli(),
+			ResyncRequired: true,
+			ResyncReason:   reason,
+			Detail:         detail,
+		})
+		if err != nil {
+			return err
+		}
+		if err := emit(raw); err != nil {
+			return err
+		}
+		emitted++
+		if seq > lastEmittedSeq {
+			lastEmittedSeq = seq
+		}
+		return nil
+	}
+	if daemonChanged {
+		m.eventDaemonChangeCnt.Add(1)
+		if err := emitResync("daemon_changed", fmt.Sprintf("daemon changed from %s to %s; resync from persistent state before resuming", expectedDaemonID, curDaemonID), replayMeta.CurrentSeq); err != nil {
+			return err
+		}
+		if req.Limit > 0 && emitted >= req.Limit {
+			return nil
+		}
+	} else if replayMeta.SeqGap {
+		m.eventSeqGapCount.Add(1)
+		// Keep resync Seq monotonic with any subsequent replayed events.
+		resyncSeq := replayMeta.CurrentSeq
+		if len(replayed) > 0 && replayed[0].Seq > 0 {
+			resyncSeq = replayed[0].Seq - 1
+		}
+		if err := emitResync("seq_gap", fmt.Sprintf("event history gap: sinceSeq=%d oldest=%d current=%d", req.SinceSeq, replayMeta.OldestSeq, replayMeta.CurrentSeq), resyncSeq); err != nil {
+			return err
+		}
+		if req.Limit > 0 && emitted >= req.Limit {
+			return nil
+		}
+	}
 	verifiedCallerUID := m.verifiedCallerPaneUID(ctx)
 	emitEvent := func(ev events.Event) (bool, error) {
 		if filterPaneID > 0 && ev.PaneID != filterPaneID {
@@ -175,7 +235,9 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 				}
 			}
 		}
-		raw, err := json.Marshal(toDaemonMuxEvent(ev))
+		wire := toDaemonMuxEvent(ev)
+		wire.DaemonID = curDaemonID
+		raw, err := json.Marshal(wire)
 		if err != nil {
 			return false, nil
 		}

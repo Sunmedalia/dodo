@@ -268,7 +268,7 @@ func (a *App) handleGitHistoryKey(ws *core.Workspace, v *diffPaneView, e *tcell.
 				}
 				root := ws.Root
 				backend := a.gitBranchPort()
-				a.openConfirmModal("Merge Branch?", "Merge "+b.Name+" into "+fallback(a.mgr.WorkspaceBranch(ws), "HEAD"), "Merge "+b.Name, func() {
+				a.openConfirmModal("Merge Branch?", "Merge "+b.Name+" into "+fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "HEAD"), "Merge "+b.Name, func() {
 					a.runCheckoutOpAsync(ws, "", "Merging "+b.Name, func(ctx context.Context) error {
 						return backend.MergeBranch(ctx, root, b.Ref)
 					}, func(err error) {

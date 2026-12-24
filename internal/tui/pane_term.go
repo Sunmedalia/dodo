@@ -34,7 +34,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 	if tab != nil {
 		label, custom := tab.TitleSnapshot()
-		if ct := a.mgr.PaneCustomTitle(p.ID); ct != "" {
+		if ct := a.workspaceQueryPort().PaneCustomTitle(p.ID); ct != "" {
 			label = ct
 			custom = true
 		}
@@ -741,7 +741,7 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	}
 	tab.VTMu.Unlock()
 	for _, id := range vs.LeafIDs {
-		tp := a.mgr.WorkspacePane(ws, id)
+		tp := a.workspaceQueryPort().WorkspacePane(ws, id)
 		if tp == nil || tp.Kind != core.PaneTerminal {
 			continue
 		}
@@ -780,7 +780,7 @@ func (a *App) syncTerminalFocus() {
 	var desiredTab *core.TerminalTab
 	var desiredSess *terminal.Session
 	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.mgr != nil {
-		if p := a.mgr.ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
+		if p := a.workspaceQueryPort().ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
 			if tab := p.ActiveTerminal(); tab != nil {
 				tab.VTMu.Lock()
 				if !tab.Exited && tab.Session != nil {

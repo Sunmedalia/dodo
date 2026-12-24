@@ -19,7 +19,7 @@ func (a *App) confirmStopProject(p daemon.Project) {
 		"All terminals and agents in this project will stop.",
 		fmt.Sprintf("%d attached client(s) · %d running · %d pending", p.Status.AttachedClients, p.Status.RunningLanes, p.Status.PendingPermissions),
 	}
-	if p.Root == a.mgr.Root() {
+	if p.Root == a.workspaceQueryPort().Root() {
 		lines = append([]string{"This is the current project. Stopping it will detach this terminal."}, lines...)
 	}
 	a.openConfirmDetailsModal("Stop Project · "+name, lines, "Stop", func() { a.projectAction(p, false) })
@@ -38,7 +38,7 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 	cfg := a.daemon.ConfigPath()
 	clientID := a.activeClientID
 	name := a.projects.name(p.Root)
-	isCurrent := p.Root == a.mgr.Root()
+	isCurrent := p.Root == a.workspaceQueryPort().Root()
 	a.spawnBG(func(ctx context.Context) {
 		var err error
 		stopped := false
@@ -141,7 +141,7 @@ func sortedProjectsForPicker(rows []daemon.Project, currentRoot string) []daemon
 
 func (a *App) otherProjectsAttention() (string, badgeTone) {
 	var pending, errs, done, running int
-	current := a.mgr.Root()
+	current := a.workspaceQueryPort().Root()
 	for _, p := range a.projects.rows {
 		if p.Root == current || !p.Running() {
 			continue
@@ -201,7 +201,7 @@ func (a *App) drawTopBarProjectButton(x, y, maxW int) int {
 		attnText = ""
 	}
 	nameAvail := max(2, maxW-badgeW-arrowW)
-	name := a.fit(a.projects.name(a.mgr.Root()), nameAvail)
+	name := a.fit(a.projects.name(a.workspaceQueryPort().Root()), nameAvail)
 	nameW := displayWidth(name)
 	rectW := maxW
 	rect := core.Rect{X: x, Y: y, W: rectW, H: 1}
@@ -224,7 +224,7 @@ func (a *App) drawTopBarProjectButton(x, y, maxW int) int {
 
 func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
 	anchorCopy := anchor
-	root := a.mgr.Root()
+	root := a.workspaceQueryPort().Root()
 	items := []ModalItem{
 		{
 			Label:  "Open Project…",
@@ -268,7 +268,7 @@ func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
 
 func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
 	anchorCopy := anchor
-	current := p.Root == a.mgr.Root()
+	current := p.Root == a.workspaceQueryPort().Root()
 	var items []ModalItem
 	if !current && !p.Missing {
 		items = append(items, ModalItem{
@@ -331,13 +331,13 @@ func (a *App) initialProjectSelection(mode string, items []ModalItem) int {
 }
 
 func (a *App) buildProjectPickerItems(mode string) []ModalItem {
-	rows := sortedProjectsForPicker(a.projects.rows, a.mgr.Root())
+	rows := sortedProjectsForPicker(a.projects.rows, a.workspaceQueryPort().Root())
 	var items []ModalItem
 	for _, p := range rows {
 		if mode == stopProjects && !p.Running() || mode == forgetProjects && !p.Recent {
 			continue
 		}
-		current := p.Root == a.mgr.Root()
+		current := p.Root == a.workspaceQueryPort().Root()
 		badge, tone := a.projectBadge(p)
 		if current {
 			switch tone {

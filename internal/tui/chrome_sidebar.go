@@ -408,7 +408,7 @@ func (a *App) drawSidebar() {
 			entryIdx := idx
 			closeW := 0
 			closeX := -1
-			if focused && idx == a.sidebarIdx && contentW >= 16 && a.mgr.CanClosePane(paneID) {
+			if focused && idx == a.sidebarIdx && contentW >= 16 && a.workspaceQueryPort().CanClosePane(paneID) {
 				closeGlyph := "×"
 				if a.ascii {
 					closeGlyph = "x"

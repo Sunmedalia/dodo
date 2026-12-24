@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"dodo/internal/config"
@@ -184,5 +186,31 @@ func TestWorkflowsPreferNarrowPorts(t *testing.T) {
 	drainOnePost(t, mixed)
 	if pr.number != 7 || mixed.prStateFor("/repo").details["pr-7"].pr == nil {
 		t.Fatal("PR details skipped injected GitPRPort")
+	}
+}
+
+func TestTUIExitErrorReadableAndFullPostQueueNonBlocking(t *testing.T) {
+	t.Parallel()
+	app := New(AppOptions{Config: config.Default()})
+	defer app.Close()
+
+	// Fill postCh to capacity and verify OnSessionSaveError never blocks.
+	for len(app.postCh) < cap(app.postCh) {
+		app.postCh <- func() {}
+	}
+	hooks := app.daemonUIHooks()
+	hooks.OnSessionSaveError(errors.New("disk full"))
+
+	// OnSessionExitError records path & recovery hint readable after exit.
+	want := &core.SessionExitError{
+		Operation: "save",
+		Path:      "/tmp/demo/session.json",
+		Hint:      "check permissions",
+		Err:       errors.New("read-only filesystem"),
+	}
+	hooks.OnSessionExitError(want)
+	got := app.LastSessionExitError()
+	if got != want || !strings.Contains(got.Error(), "/tmp/demo/session.json") || !strings.Contains(got.Error(), "check permissions") {
+		t.Fatalf("LastSessionExitError() = %+v, want %+v", got, want)
 	}
 }

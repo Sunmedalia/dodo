@@ -115,7 +115,7 @@ func (a *App) drawBottomBar() {
 		minMiddle = 20
 	}
 	if ws != nil {
-		if branch := a.mgr.WorkspaceBranch(ws); branch != "" {
+		if branch := a.workspaceQueryPort().WorkspaceBranch(ws); branch != "" {
 			brMark := "⎇ "
 			caret := " ▴"
 			if a.ascii {

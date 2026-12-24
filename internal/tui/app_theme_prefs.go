@@ -238,7 +238,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	if a.mgr != nil {
 		a.mgr.SetReadyTabHandler(a.signalTerminalDataReady)
-		defer a.mgr.SetTerminalDataReadyHandler(nil)
+		defer a.mgr.SetReadyTabHandler(nil)
 	}
 
 	evCh := make(chan tcell.Event, 64)
@@ -513,9 +513,14 @@ func (a *App) daemonUIHooks() core.DaemonUIHooks {
 			if err == nil {
 				return
 			}
-			a.Post(func() {
+			a.PostNonBlocking(func() {
 				a.Toast("Auto-save session failed: " + err.Error())
 			})
+		},
+		OnSessionExitError: func(err *core.SessionExitError) {
+			if err != nil {
+				a.lastSessionExitErr.Store(err)
+			}
 		},
 		OnConfigLoaded: func(fresh config.Config, announce bool) {
 			a.configWatchErr = ""

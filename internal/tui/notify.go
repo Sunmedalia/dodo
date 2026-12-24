@@ -403,7 +403,7 @@ func (a *App) syncPaneAttention() {
 				continue
 			}
 			cv := a.ensureClientView(c)
-			vs := a.mgr.ViewSnapshotFor(cv.wsID, cv.tabByWS[cv.wsID])
+			vs := a.workspaceQueryPort().ViewSnapshotFor(cv.wsID, cv.tabByWS[cv.wsID])
 			if vs.WS == nil {
 				continue
 			}
@@ -455,12 +455,12 @@ func (a *App) syncPaneAttention() {
 		return true
 	}
 
-	for _, ws := range a.mgr.Workspaces() {
+	for _, ws := range a.workspaceQueryPort().Workspaces() {
 		if ws == nil {
 			continue
 		}
 		wsTitle := ws.DisplayTitle()
-		for pid, p := range a.mgr.WorkspacePaneReferences(ws) {
+		for pid, p := range a.workspaceQueryPort().WorkspacePaneReferences(ws) {
 			if p == nil {
 				continue
 			}
@@ -555,7 +555,7 @@ func (a *App) syncDetachedAttention() {
 	tr.ensureInit()
 	now := time.Now()
 	live := map[int]struct{}{}
-	for id, p := range a.mgr.PaneReferences() {
+	for id, p := range a.workspaceQueryPort().PaneReferences() {
 		live[id] = struct{}{}
 		state, agentLabel, detail, at := paneLiveState(p)
 		prev, seen := tr.lastState[id]

@@ -581,7 +581,7 @@ func (a *App) handleAgentPasteHover(x, y int) bool {
 		}
 	}
 	for _, id := range vs.LeafIDs {
-		p := a.mgr.WorkspacePane(vs.WS, id)
+		p := a.workspaceQueryPort().WorkspacePane(vs.WS, id)
 		if p == nil {
 			continue
 		}

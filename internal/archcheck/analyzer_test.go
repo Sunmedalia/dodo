@@ -324,6 +324,143 @@ func TestCheckModuleLiveRepo(t *testing.T) {
 	}
 }
 
+func TestRuleMethodExprEmbeddingShadowingAndGiantPortCompat(t *testing.T) {
+	t.Parallel()
+
+	// 1. Method expressions: (*group.Store).ListMembers & (*core.WorkspaceManager).GroupEngine caught;
+	//    (*sync.Map).Store & (*atomic.Pointer[int]).Store allowed.
+	methodExprPos := `package tui
+import (
+	"sync"
+	"sync/atomic"
+)
+func ok() {
+	f1 := (*sync.Map).Store
+	f2 := (*atomic.Pointer[int]).Store
+	var m sync.Map
+	var p atomic.Pointer[int]
+	v := 7
+	f1(&m, "k", "v")
+	f2(&p, &v)
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/ok_expr.go", methodExprPos); len(vs) != 0 {
+		t.Fatalf("expected 0 violations for stdlib method expressions, got %v", vs)
+	}
+
+	methodExprNeg := `package tui
+import (
+	c "dodo/internal/core"
+	g "dodo/internal/group"
+)
+func bad(s *g.Store, m *c.WorkspaceManager) {
+	f1 := (*g.Store).ListMembers
+	f2 := (*c.WorkspaceManager).GroupEngine
+	_ = f1(s, "g1")
+	_ = f2(m)
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/bad_expr.go", methodExprNeg); len(vs) != 2 {
+		t.Fatalf("expected 2 method-expression violations, got %d: %v", len(vs), vs)
+	}
+
+	// 2. Anonymous embedding vs same-name method override (shadowing).
+	shadowPos := `package tui
+import g "dodo/internal/group"
+type safeWrapper struct{ *g.Store }
+func (safeWrapper) ListMembers(ref string) []string { return nil }
+func ok(w safeWrapper) {
+	// Resolves to safeWrapper.ListMembers (same-name override), NOT (*group.Store).ListMembers.
+	_ = w.ListMembers("g1")
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/ok_shadow.go", shadowPos); len(vs) != 0 {
+		t.Fatalf("same-name override on outer receiver should be allowed, got %v", vs)
+	}
+
+	embedNeg := `package tui
+import (
+	c "dodo/internal/core"
+	g "dodo/internal/group"
+)
+type badWrap struct {
+	*g.Store
+	*c.WorkspaceManager
+}
+func bad(w badWrap) {
+	_ = w.ListMembers("g1")
+	_ = w.Backend()
+}
+`
+	if vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/bad_embed.go", embedNeg); len(vs) != 2 {
+		t.Fatalf("expected 2 anonymous-embedding violations, got %d: %v", len(vs), vs)
+	}
+
+	// 3. Giant composed ports (GroupPort / GitPort) allowed ONLY in ports.go & app.go, forbidden in feature files.
+	si := newStubImporter(t)
+	portsSrc := `package tui
+type GroupQueryPort interface{}
+type GroupPort interface{ GroupQueryPort }
+type GitWorktreePort interface{}
+type GitPort interface{ GitWorktreePort }
+type App struct {
+	groups GroupPort
+	git    GitPort
+}
+func (a *App) groupPort() GroupPort { return a.groups }
+func (a *App) gitPort() GitPort     { return a.git }
+func (a *App) groupQueryPort() GroupQueryPort { return a.groupPort() }
+func (a *App) gitWorktreePort() GitWorktreePort { return a.gitPort() }
+`
+	okFeatureSrc := `package tui
+func okFeature(a *App, q GroupQueryPort, wt GitWorktreePort) {
+	_ = a.groupQueryPort()
+	_ = a.gitWorktreePort()
+	_ = q
+	_ = wt
+}
+`
+	badFeatureSrc := `package tui
+type aliasGP = GroupPort
+func badFeature(a *App, gp GroupPort, gitp GitPort, agp aliasGP) {
+	_ = a.groupPort()
+	_ = a.gitPort()
+	_, _, _ = gp, gitp, agp
+}
+`
+	fPorts, err := parser.ParseFile(si.fset, "internal/tui/ports.go", portsSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fOk, err := parser.ParseFile(si.fset, "internal/tui/ok_feature.go", okFeatureSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fBad, err := parser.ParseFile(si.fset, "internal/tui/bad_feature.go", badFeatureSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	cfg := types.Config{Importer: si}
+	if _, err := cfg.Check("dodo/internal/tui", si.fset, []*ast.File{fPorts, fOk, fBad}, info); err != nil {
+		t.Fatalf("type-check giant-port fixture: %v", err)
+	}
+	vs := AnalyzePackage(si.fset, "", "dodo/internal/tui", []*ast.File{fPorts, fOk, fBad}, info)
+	if len(vs) != 5 {
+		t.Fatalf("expected 5 giant-port violations strictly in bad_feature.go (0 in ports.go/ok_feature.go), got %d: %v", len(vs), vs)
+	}
+	for _, v := range vs {
+		if v.Rule != "tui-no-composed-giant-port" || v.File != "internal/tui/bad_feature.go" || v.Recommended == "" {
+			t.Fatalf("unexpected giant-port violation: %+v", v)
+		}
+	}
+}
+
 func TestPromotedMethodsUseDeclaringReceiver(t *testing.T) {
 	src := `package tui
 import ("dodo/internal/group"; "dodo/internal/core")
@@ -335,5 +472,21 @@ func ok(w safe){w.ListMembers("g")}`
 	vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/embed.go", src)
 	if len(vs) != 2 || vs[0].Line != 4 || vs[1].Line != 4 {
 		t.Fatalf("expected two promoted-method violations, got %v", vs)
+	}
+}
+
+func TestRuleCLINoMutableGlobals_AtomicGenericAndComposite(t *testing.T) {
+	t.Parallel()
+	src := `package cli
+import "sync/atomic"
+type RuntimeHooks struct{}
+type BuildInfo struct{}
+var hookPtr atomic.Pointer[RuntimeHooks]
+var buildSlice []BuildInfo
+var safeCounter atomic.Pointer[int]
+`
+	vs := analyzeFixture(t, "dodo/internal/cli", "internal/cli/bad_atomic.go", src)
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 cli-no-mutable-globals violations (atomic.Pointer[RuntimeHooks] and []BuildInfo), got %d: %v", len(vs), vs)
 	}
 }

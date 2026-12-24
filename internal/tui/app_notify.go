@@ -56,6 +56,42 @@ func (a *App) Post(fn func()) {
 	}
 }
 
+// PostNonBlocking enqueues fn on the UI event loop without blocking if the
+// queue is full or the app is shutting down.
+func (a *App) PostNonBlocking(fn func()) bool {
+	if fn == nil {
+		return false
+	}
+	select {
+	case <-a.quitCh:
+		return false
+	default:
+	}
+	select {
+	case a.postCh <- fn:
+		return true
+	case <-a.quitCh:
+		return false
+	default:
+		return false
+	}
+}
+
+// LastSessionExitError returns any final session save or clear failure observed
+// when the daemon/TUI shut down, including path and recovery hint.
+func (a *App) LastSessionExitError() *core.SessionExitError {
+	if a == nil {
+		return nil
+	}
+	if err := a.lastSessionExitErr.Load(); err != nil {
+		return err
+	}
+	if a.host != nil {
+		return a.host.LastSessionExitError()
+	}
+	return nil
+}
+
 // ToastLevel classifies bottom-bar toast notifications with semantic styling.
 type ToastLevel uint8
 
@@ -107,7 +143,7 @@ func (a *App) saveSessionSnapshotNow() {
 		return
 	}
 	a.syncSavedUIState()
-	path, snap, err := a.mgr.Sessions().Save("", a.uiStateSnapshot())
+	path, snap, err := a.sessionPort().Save("", a.uiStateSnapshot())
 	if err != nil {
 		a.Toast("Save session failed: " + err.Error())
 		return
@@ -120,12 +156,12 @@ func (a *App) restoreSessionSnapshotNow() {
 	if a.mgr == nil {
 		return
 	}
-	snap, err := a.mgr.Sessions().Load("")
+	snap, err := a.sessionPort().Load("")
 	if err != nil {
 		a.Toast("No saved session: " + err.Error())
 		return
 	}
-	res, err := a.mgr.Sessions().Restore(context.Background(), snap)
+	res, err := a.sessionPort().Restore(context.Background(), snap)
 	if err != nil {
 		a.Toast("Restore session failed: " + err.Error())
 		return
@@ -336,13 +372,14 @@ func (a *App) spawnBG(fn func(context.Context)) {
 }
 
 func (a *App) activeWorkspaceRoot() string {
-	if a.mgr == nil {
+	q := a.workspaceQueryPort()
+	if q == nil {
 		return ""
 	}
 	if ws := a.currentWorkspace(); ws != nil {
 		return ws.Root
 	}
-	return a.mgr.Root()
+	return q.Root()
 }
 
 func (a *App) startConfigWatcher() *config.ConfigWatcher {

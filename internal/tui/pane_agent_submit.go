@@ -34,7 +34,7 @@ func (a *App) acceptAgentAutocomplete(v *agentPaneView) {
 		}
 	} else {
 		replacement = mentionPath(chosen) + " "
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		if ws := a.workspaceQueryPort().ActiveWorkspace(); ws != nil {
 			a.recordMRUFile(ws.Root, chosen)
 		}
 	}

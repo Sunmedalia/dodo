@@ -201,6 +201,7 @@ type WelcomeResponse struct {
 	WorkspaceMode      string          `json:"workspaceMode,omitempty"` // "ide" or "ade"
 	ActiveLanes        int             `json:"activeLanes,omitempty"`
 	RunningLanes       int             `json:"runningLanes,omitempty"`
+	SessionProtected   bool            `json:"sessionProtected,omitempty"`
 	StartedAt          time.Time       `json:"startedAt,omitempty"`
 	SafeShutdown       bool            `json:"safeShutdown,omitempty"`
 	IdleShutdown       bool            `json:"idleShutdown,omitempty"`

@@ -39,7 +39,11 @@ func (a *App) frameGlobalStats() core.GlobalStats {
 	if a.inDrawFrame && a.frameStatsValid {
 		return a.frameStats
 	}
-	stats := a.mgr.GlobalStats()
+	q := a.workspaceQueryPort()
+	if q == nil {
+		return core.GlobalStats{}
+	}
+	stats := q.GlobalStats()
 	if a.inDrawFrame {
 		a.frameStats = stats
 		a.frameStatsValid = true
@@ -51,7 +55,11 @@ func (a *App) frameWorkspaceStatuses() []core.WorkspaceStatus {
 	if a.inDrawFrame && a.frameStatusesValid {
 		return a.frameStatuses
 	}
-	statuses := a.mgr.WorkspaceStatuses()
+	q := a.workspaceQueryPort()
+	if q == nil {
+		return nil
+	}
+	statuses := q.WorkspaceStatuses()
 	if a.inDrawFrame {
 		a.frameStatuses = statuses
 		a.frameStatusesValid = true
@@ -485,7 +493,7 @@ func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
 
 func (a *App) switchWorkspaceTab(workspaceID, tabID int) {
 	if a.viewOverride {
-		vs := a.mgr.ViewSnapshotFor(workspaceID, tabID)
+		vs := a.workspaceQueryPort().ViewSnapshotFor(workspaceID, tabID)
 		if vs.WS != nil {
 			a.viewWSID = vs.WSID
 			a.viewTabID = vs.TabID

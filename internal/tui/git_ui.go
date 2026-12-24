@@ -48,7 +48,7 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 			if a.branchPickerSeq != seq || a.modal != nil || a.formModal != nil {
 				return
 			}
-			curWS := a.mgr.ActiveWorkspace()
+			curWS := a.workspaceQueryPort().ActiveWorkspace()
 			if curWS == nil || curWS.ID != wsID {
 				return
 			}
@@ -175,9 +175,9 @@ func branchSwitchMessage(target, branch string, issues int, err error) string {
 
 // checkoutBranch returns the branch recorded for a task on root, or def.
 func (a *App) checkoutBranch(root, def string) string {
-	for _, ws := range a.mgr.Workspaces() {
+	for _, ws := range a.workspaceQueryPort().Workspaces() {
 		if ws.Root == root {
-			return fallback(a.mgr.WorkspaceBranch(ws), def)
+			return fallback(a.workspaceQueryPort().WorkspaceBranch(ws), def)
 		}
 	}
 	return def
@@ -370,7 +370,7 @@ func (a *App) invalidateAllPRState(root string) {
 }
 
 func (a *App) prSelection(ws *core.Workspace, v *diffPaneView) (string, *prDetail) {
-	key := prKey(v.prNumber, a.mgr.WorkspaceBranch(ws))
+	key := prKey(v.prNumber, a.workspaceQueryPort().WorkspaceBranch(ws))
 	return key, a.prStateFor(ws.Root).details[key]
 }
 

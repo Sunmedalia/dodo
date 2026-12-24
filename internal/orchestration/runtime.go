@@ -86,6 +86,9 @@ func (s *Store) update(run, task, dispatch, op string, fn func(*sql.Tx, *Run, *T
 		return err
 	}
 	t := r.task(task)
+	if t == nil {
+		return errors.New("stale dispatch")
+	}
 	d := t.Current()
 	if d == nil || d.ID != dispatch || Terminal(d.Status) {
 		return errors.New("stale dispatch")
@@ -169,6 +172,7 @@ const (
 func (e *Engine) Serve(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	_, _ = e.RecoverOnStartup(ctx)
 	curInterval := serveActiveTickInterval
 	tick := time.NewTicker(curInterval)
 	defer tick.Stop()
@@ -235,7 +239,10 @@ func (s *Store) Resolve(ctx context.Context, address string) (string, error) {
 }
 
 func (s *Store) ResolveRecipient(ctx context.Context, address string) (string, string, error) {
-	kind, id, _ := strings.Cut(address, ":")
+	norm := strings.TrimPrefix(strings.TrimSpace(address), "@")
+	kind, id, _ := strings.Cut(norm, ":")
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	id = strings.TrimSpace(id)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -276,8 +283,34 @@ func (s *Store) ResolveRecipient(ctx context.Context, address string) (string, s
 	return runID, matches[0], nil
 }
 
+// NotifyMessage enqueues an orchestration notice for an inbox message
+// idempotently inside a transaction so post-persist retries never duplicate rows.
 func (e *Engine) NotifyMessage(runID, pane, id, kind string) error {
-	_, err := e.db.Exec("INSERT INTO notices(run,pane,body,due,state) VALUES(?,?,?,?,'pending')", runID, pane, "Inbox "+kind+" "+id+": read with dodo inbox get "+id, time.Now().UnixMilli())
+	body := "Inbox " + kind + " " + id + ": read with dodo inbox get " + id
+	e.mu.Lock()
+	tx, err := e.db.Begin()
+	if err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM notices WHERE run=? AND pane=? AND body=?)", runID, pane, body).Scan(&exists); err != nil {
+		_ = tx.Rollback()
+		e.mu.Unlock()
+		return err
+	}
+	if exists {
+		_ = tx.Rollback()
+		e.mu.Unlock()
+		return nil
+	}
+	if _, err := tx.Exec("INSERT INTO notices(run,pane,body,due,state) VALUES(?,?,?,?,'pending')", runID, pane, body, time.Now().UnixMilli()); err != nil {
+		_ = tx.Rollback()
+		e.mu.Unlock()
+		return err
+	}
+	err = tx.Commit()
+	e.mu.Unlock()
 	if err == nil {
 		e.Signal()
 	}

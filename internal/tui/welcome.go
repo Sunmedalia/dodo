@@ -99,12 +99,12 @@ func (a *App) discoverLaunchTools() {
 		}
 		if ctx.Err() == nil {
 			a.Post(func() {
-				if launch != a.launchProbe || rev != a.cfgRevision || a.launchRoot != root {
+				if launch != a.launchProbe || rev != a.cfgRevision || a.launchRoot != root || a.activeWorkspaceRoot() != root {
 					return
 				}
 				a.launchTools = found
 				// Welcome may prime the picker, but never replace a newer result.
-				if picker == a.hookedProbe && a.activeWorkspaceRoot() == root {
+				if picker == a.hookedProbe {
 					a.setHookedLaunchTools(root, hooked)
 				}
 			})

@@ -355,18 +355,19 @@ type MuxBatchResponse struct {
 }
 
 type MuxSubscribeRequest struct {
-	Kind            string   `json:"kind"` // "events" | "follow"
-	Target          string   `json:"target,omitempty"`
-	Types           []string `json:"types,omitempty"`
-	Replay          bool     `json:"replay,omitempty"`
-	SinceSeq        uint64   `json:"sinceSeq,omitempty"`
-	NoFollow        bool     `json:"noFollow,omitempty"`
-	Limit           int      `json:"limit,omitempty"`
-	ANSI            bool     `json:"ansi,omitempty"`
-	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
-	IncludeSnapshot bool     `json:"includeSnapshot,omitempty"`
-	CallerPaneUID   string   `json:"callerPaneUid,omitempty"`
-	CallerPaneRef   string   `json:"callerPaneRef,omitempty"`
+	Kind             string   `json:"kind"` // "events" | "follow"
+	Target           string   `json:"target,omitempty"`
+	Types            []string `json:"types,omitempty"`
+	Replay           bool     `json:"replay,omitempty"`
+	SinceSeq         uint64   `json:"sinceSeq,omitempty"`
+	ExpectedDaemonID string   `json:"expectedDaemonId,omitempty"`
+	NoFollow         bool     `json:"noFollow,omitempty"`
+	Limit            int      `json:"limit,omitempty"`
+	ANSI             bool     `json:"ansi,omitempty"`
+	ScrollbackLines  int      `json:"scrollbackLines,omitempty"`
+	IncludeSnapshot  bool     `json:"includeSnapshot,omitempty"`
+	CallerPaneUID    string   `json:"callerPaneUid,omitempty"`
+	CallerPaneRef    string   `json:"callerPaneRef,omitempty"`
 }
 
 type MuxEvent struct {
@@ -380,6 +381,9 @@ type MuxEvent struct {
 	GroupAlias     string `json:"groupAlias,omitempty"`
 	Seq            uint64 `json:"seq"`
 	Type           string `json:"type"`
+	DaemonID       string `json:"daemonId,omitempty"`
+	ResyncRequired bool   `json:"resyncRequired,omitempty"`
+	ResyncReason   string `json:"resyncReason,omitempty"`
 	TimestampMs    int64  `json:"timestampMs"`
 	WorkspaceRef   string `json:"workspaceRef,omitempty"`
 	TabRef         string `json:"tabRef,omitempty"`

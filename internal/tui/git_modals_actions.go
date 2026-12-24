@@ -130,7 +130,7 @@ func (a *App) openCreatePRModal(ws *core.Workspace) {
 	if ws == nil {
 		return
 	}
-	branch := fallback(a.mgr.WorkspaceBranch(ws), "current branch")
+	branch := fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "current branch")
 	a.openFormModal(&FormModal{
 		Title:       "Create Pull Request",
 		Subtitle:    "Head branch: " + branch,

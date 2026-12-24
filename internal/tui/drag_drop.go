@@ -227,7 +227,7 @@ func (a *App) computeCanvasDropTarget(vs core.ViewSnapshot, srcPaneID, x, y int,
 	hoveredID := 0
 	var hoveredRect core.Rect
 	for _, id := range vs.LeafIDs {
-		if p := a.mgr.WorkspacePane(vs.WS, id); p != nil {
+		if p := a.workspaceQueryPort().WorkspacePane(vs.WS, id); p != nil {
 			r := a.paneRect(p)
 			if r.Contains(x, y) {
 				hoveredID = id
@@ -381,7 +381,7 @@ func (a *App) executePaneDrop(vs core.ViewSnapshot, dp *paneDragState, drop pane
 		}
 	case dropIntoTab:
 		if drop.tabID > 0 && drop.tabID != dp.tabID {
-			dstVS := a.mgr.ViewSnapshotFor(dp.wsID, drop.tabID)
+			dstVS := a.workspaceQueryPort().ViewSnapshotFor(dp.wsID, drop.tabID)
 			if dstVS.WS == nil || dstVS.WSID != dp.wsID || dstVS.TabID != drop.tabID {
 				return
 			}

@@ -57,7 +57,7 @@ func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, 
 	if r.W < 6 || r.H < 2 {
 		return
 	}
-	branch := a.mgr.WorkspaceBranch(ws)
+	branch := a.workspaceQueryPort().WorkspaceBranch(ws)
 	curState := strings.ToUpper(string(gitservice.NormalizePRState(v.prState)))
 	hdrSt := a.styles.Surface.Foreground(a.palette.Muted).Bold(true)
 	if focused {
@@ -192,7 +192,7 @@ func (a *App) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView
 	if r.W < 8 || r.H < 3 {
 		return
 	}
-	branch := a.mgr.WorkspaceBranch(ws)
+	branch := a.workspaceQueryPort().WorkspaceBranch(ws)
 	key, d := a.prSelection(ws, v)
 
 	// Sub-header action bar for PR detail

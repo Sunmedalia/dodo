@@ -73,7 +73,7 @@ func (a *App) openRenameTabModal() {
 
 func (a *App) openRenameTabModalFor(wsID, tabID int) {
 	current := ""
-	_, tabs := a.mgr.WorkspaceTabsFor(wsID, tabID)
+	_, tabs := a.workspaceQueryPort().WorkspaceTabsFor(wsID, tabID)
 	for _, t := range tabs {
 		if t.ID == tabID || (tabID == 0 && t.Active) {
 			if t.CustomTitle {
@@ -105,9 +105,9 @@ func (a *App) openRenamePaneModal(paneID int) {
 	if paneID <= 0 {
 		return
 	}
-	current := a.mgr.PaneCustomTitle(paneID)
+	current := a.workspaceQueryPort().PaneCustomTitle(paneID)
 	if current == "" {
-		current = a.mgr.PaneDisplayTitle(paneID)
+		current = a.workspaceQueryPort().PaneDisplayTitle(paneID)
 	}
 	m := &Modal{
 		Title:       "Rename Pane",
@@ -131,7 +131,7 @@ func (a *App) openRenamePaneModal(paneID int) {
 // openRenameWorkspaceModal renames a workspace; an empty name restores the auto name.
 func (a *App) openRenameWorkspaceModal(wsID int) {
 	current := ""
-	for _, ws := range a.mgr.Workspaces() {
+	for _, ws := range a.workspaceQueryPort().Workspaces() {
 		if ws.ID == wsID {
 			current = ws.DisplayTitle()
 			break
@@ -167,7 +167,7 @@ func (a *App) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
 			},
 		},
 	}
-	if a.mgr.CanCloseWorkspaceTab(wsID, tabID) {
+	if a.workspaceQueryPort().CanCloseWorkspaceTab(wsID, tabID) {
 		items = append(items, ModalItem{
 			Label: "Close Tab", warning: true,
 			Detail: "Close this tab (prompts only if running)",
@@ -237,7 +237,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 				a.SyncFocusWithActivePane()
 			},
 		})
-		if a.mgr.CanHidePane(paneID) {
+		if a.workspaceQueryPort().CanHidePane(paneID) {
 			items = append(items, ModalItem{
 				Label:  "Hide Pane",
 				Detail: "Keep running out of view (Menu / Ctrl+K restores)",
@@ -256,7 +256,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 		Detail: "Set or clear a custom title for this pane",
 		Action: func() { a.openRenamePaneModal(paneID) },
 	})
-	if a.mgr.CanClosePane(paneID) {
+	if a.workspaceQueryPort().CanClosePane(paneID) {
 		items = append(items, ModalItem{
 			Label: "Close Pane", warning: true,
 			Detail: "Close this pane (prompts only if running)",
@@ -276,7 +276,7 @@ func (a *App) openJumpPaneModal() {
 	if a.mgr == nil {
 		return
 	}
-	statuses := a.mgr.WorkspaceStatuses()
+	statuses := a.workspaceQueryPort().WorkspaceStatuses()
 	var items []ModalItem
 	for _, ws := range statuses {
 		for _, tab := range ws.Tabs {
@@ -336,7 +336,7 @@ func (a *App) openHiddenPanesModal() {
 	items := make([]ModalItem, 0, len(hidden))
 	for i := len(hidden) - 1; i >= 0; i-- {
 		h := hidden[i]
-		pRef := a.mgr.PaneRefByID(h.PaneID)
+		pRef := a.workspaceQueryPort().PaneRefByID(h.PaneID)
 		if pRef == "" {
 			pRef = fmt.Sprintf("p%d", h.PaneID)
 		}
@@ -560,33 +560,36 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 	}
 	m.Items = a.paneTypePickerItems(onPick, onLaunch, cached)
 	a.openModal(m)
+	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
 		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
 		if ctx.Err() != nil {
 			return
 		}
 		a.Post(func() {
-			if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
-				return
-			}
-			a.setHookedLaunchTools(root, hooked)
-			if a.modal != m {
-				return
-			}
-			var selLabel string
-			if m.Selected >= 0 && m.Selected < len(m.Visible) {
-				selLabel = m.Visible[m.Selected].Label
-			}
-			m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
-			m.refilter()
-			if selLabel != "" {
-				for i, it := range m.Visible {
-					if it.Label == selLabel {
-						m.Selected = i
-						break
+			a.runForModalClient(clientID, func() {
+				if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
+					return
+				}
+				a.setHookedLaunchTools(root, hooked)
+				if a.modal != m {
+					return
+				}
+				var selLabel string
+				if m.Selected >= 0 && m.Selected < len(m.Visible) {
+					selLabel = m.Visible[m.Selected].Label
+				}
+				m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
+				m.refilter()
+				if selLabel != "" {
+					for i, it := range m.Visible {
+						if it.Label == selLabel {
+							m.Selected = i
+							break
+						}
 					}
 				}
-			}
+			})
 		})
 	})
 }

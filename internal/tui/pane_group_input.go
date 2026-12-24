@@ -214,7 +214,7 @@ func (a *App) acceptGroupAutocomplete(v *groupPaneView) {
 	}
 	chosen := v.acItems[v.acIdx]
 	if chosen.isFile && a.mgr != nil {
-		if ws := a.mgr.ActiveWorkspace(); ws != nil {
+		if ws := a.workspaceQueryPort().ActiveWorkspace(); ws != nil {
 			a.recordMRUFile(ws.Root, strings.TrimPrefix(chosen.label, "@"))
 		}
 	}

@@ -693,11 +693,11 @@ func (a *App) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
 	if a.mgr == nil {
 		return nil, nil
 	}
-	curWS := a.mgr.ActiveWorkspace()
+	curWS := a.workspaceQueryPort().ActiveWorkspace()
 	if curWS == nil {
 		return nil, nil
 	}
-	curPane := a.mgr.WorkspacePane(curWS, paneID)
+	curPane := a.workspaceQueryPort().WorkspacePane(curWS, paneID)
 	if curPane == nil || curPane.Kind != core.PaneAgent {
 		return nil, nil
 	}
@@ -763,11 +763,11 @@ func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
 	if a.mgr == nil {
 		return
 	}
-	curWS := a.mgr.ActiveWorkspace()
+	curWS := a.workspaceQueryPort().ActiveWorkspace()
 	if curWS == nil {
 		return
 	}
-	curPane := a.mgr.WorkspacePane(curWS, paneID)
+	curPane := a.workspaceQueryPort().WorkspacePane(curWS, paneID)
 	if curPane == nil || curPane.Kind != core.PaneGroup {
 		return
 	}

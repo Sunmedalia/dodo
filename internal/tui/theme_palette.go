@@ -350,7 +350,7 @@ func (a *App) hasActiveThemePreviewOwner() bool {
 	if a.mgr == nil {
 		return false
 	}
-	ws := a.mgr.ActiveWorkspace()
+	ws := a.workspaceQueryPort().ActiveWorkspace()
 	if ws == nil || ws.Layout == nil {
 		return false
 	}
