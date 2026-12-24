@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -497,16 +498,32 @@ func (s *SessionService) RetryFailedRestore(ctx context.Context) (RestoreReport,
 	if s == nil || s.wb == nil {
 		return RestoreReport{}, fmt.Errorf("session workbench unavailable")
 	}
-	report := s.LastRestoreReport()
-	if report == nil {
+	s.mu.RLock()
+	gen := s.restoreGen
+	if s.lastRestore == nil {
+		s.mu.RUnlock()
 		return RestoreReport{}, nil
 	}
-	updated := s.wb.RetryFailedRestoreItems(ctx, report)
+	report := *s.lastRestore
+	report.Items = slices.Clone(report.Items)
+	s.mu.RUnlock()
+
+	updated := s.wb.RetryFailedRestoreItems(ctx, &report)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Async restores append results. A different generation or a changed
+	// prefix means a new restore or another retry has superseded this one.
+	n := len(report.Items)
+	if s.restoreGen != gen || s.lastRestore == nil || len(s.lastRestore.Items) < n ||
+		!slices.Equal(report.Items, s.lastRestore.Items[:n]) {
+		return RestoreReport{}, errors.New("restore report changed during retry")
+	}
+	for _, item := range s.lastRestore.Items[n:] {
+		updated.Add(item)
+	}
 	cp := updated
 	cp.Items = append([]RestoreReportItem(nil), updated.Items...)
 	s.lastRestore = &cp
-	s.mu.Unlock()
 	return updated, nil
 }
 

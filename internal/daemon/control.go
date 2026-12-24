@@ -487,6 +487,7 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 	hello := HelloRequest{
 		ProtocolVersion: ProtocolVersion,
 		Mode:            ModeControl,
+		ControlChunks:   action == ActionOrchestrate,
 		ControlAction:   action,
 		ControlPayload:  payload,
 	}
@@ -523,12 +524,40 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 		}
 		return errors.New("daemon control request failed")
 	}
+	if n := welcome.ControlResultBytes; n != 0 {
+		if !hello.ControlChunks || n < 0 || n > maxControlResultBytes || len(welcome.ControlResult) != 0 {
+			return errors.New("invalid chunked control response")
+		}
+		welcome.ControlResult, err = readControlChunks(conn, n)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+	}
 	if resp != nil && len(welcome.ControlResult) > 0 {
 		if err := json.Unmarshal(welcome.ControlResult, resp); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Decode the response only after receiving the entire announced snapshot.
+func readControlChunks(r io.Reader, size int) (json.RawMessage, error) {
+	result := make(json.RawMessage, 0, size)
+	for len(result) < size {
+		typ, chunk, err := ReadFrame(r)
+		if err != nil {
+			return nil, err
+		}
+		if typ != FrameControlChunk || len(chunk) == 0 || len(chunk) > size-len(result) {
+			return nil, errors.New("invalid control result chunk")
+		}
+		result = append(result, chunk...)
+	}
+	return result, nil
 }
 
 // Subscribe opens a streaming ModeSubscribe connection to a running Dodo daemon

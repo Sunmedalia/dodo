@@ -262,8 +262,39 @@ func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 		return
 	}
 	resp := s.currentWelcome(true, "")
-	resp.ControlResult = result
-	_ = writeControlJSON(conn, &shuttingDown, FrameWelcome, resp)
+	// Keep the original single-frame format whenever it fits, including for
+	// older clients. Large diffs must come from one worker snapshot.
+	if len(result) <= maxFramePayload {
+		resp.ControlResult = result
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			_ = writeControlJSON(conn, &shuttingDown, FrameWelcome, s.currentWelcome(false, err.Error()))
+			return
+		}
+		if len(raw) <= maxFramePayload {
+			_ = writeControlFrame(conn, &shuttingDown, FrameWelcome, raw)
+			return
+		}
+		resp.ControlResult = nil
+	}
+	if !hello.ControlChunks || len(result) > maxControlResultBytes {
+		resp.OK = false
+		resp.Code = CodeControlUnsupported
+		resp.Error = "control response exceeds the supported size"
+		_ = writeControlJSON(conn, &shuttingDown, FrameWelcome, resp)
+		return
+	}
+	resp.ControlResultBytes = len(result)
+	if err := writeControlJSON(conn, &shuttingDown, FrameWelcome, resp); err != nil {
+		return
+	}
+	for len(result) > 0 {
+		n := min(len(result), maxFramePayload)
+		if err := writeControlFrame(conn, &shuttingDown, FrameControlChunk, result[:n]); err != nil {
+			return
+		}
+		result = result[n:]
+	}
 }
 
 func (s *Server) handleSubscribe(conn net.Conn, hello HelloRequest) {

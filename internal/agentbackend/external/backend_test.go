@@ -27,6 +27,7 @@ func (r stubToolResolver) ResolveCommand(command string) (string, error) {
 }
 
 func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
+	binDir := t.TempDir()
 	backends := externalbackend.DefaultBackends()
 	for _, id := range externalbackend.KnownExternalCLIs {
 		b, ok := backends[id]
@@ -52,7 +53,7 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 		}
 		resolver := stubToolResolver{bins: map[string]string{}}
 		for _, cand := range config.HarnessBinaries(id) {
-			resolver.bins[cand] = filepath.Join("/usr/local/bin", cand)
+			resolver.bins[cand] = filepath.Join(binDir, cand)
 		}
 		spec, err := lb.ResolveLaunch(context.Background(), resolver, "fix bug", "m-fast", "high", []string{"--extra"})
 		if err != nil {

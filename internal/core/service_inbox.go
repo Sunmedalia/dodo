@@ -93,7 +93,7 @@ type InboxService struct {
 	deliveryMu sync.RWMutex
 	persistMu  sync.Mutex
 	deliveries map[uint64]InboxDeliveryRecord
-	retrying   map[uint64]bool
+	notifying  map[uint64]bool
 }
 
 // NewInboxService constructs an InboxService backed by injected ports.
@@ -106,7 +106,7 @@ func NewInboxService(opts InboxServiceOptions) *InboxService {
 		onChange:   opts.OnChange,
 		ownedPanes: make(map[string]bool),
 		deliveries: make(map[uint64]InboxDeliveryRecord),
-		retrying:   make(map[uint64]bool),
+		notifying:  make(map[uint64]bool),
 	}
 	svc.loadDeliverySidecar()
 	return svc
@@ -151,11 +151,7 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 	if s == nil || s.store == nil {
 		return msg, fmt.Errorf("shared inbox is unavailable")
 	}
-	var (
-		notice      func(string) error
-		schedRunID  string
-		schedTarget string
-	)
+	var schedRunID, schedTarget string
 	if inbox.IsOrchestrationAddress(msg.To) {
 		if s.orch == nil {
 			return msg, fmt.Errorf("orchestration recipient resolver is unavailable")
@@ -176,7 +172,6 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 		switch msg.Kind {
 		case "question", "reply", "blocked", "dispatch", "handoff", "worker_done", "worker_failed":
 			schedRunID, schedTarget = runID, target
-			notice = func(id string) error { return s.orch.NotifyMessage(runID, target, id, msg.Kind) }
 		}
 	}
 	if inbox.IsPaneAddress(msg.To) {
@@ -222,17 +217,14 @@ func (s *InboxService) PostErr(msg inbox.Message) (inbox.Message, error) {
 		Kind:      saved.Kind,
 		UpdatedAt: time.Now().UTC(),
 	}
-	if notice != nil {
-		rec.Attempts = 1
-		if err := notice(saved.DisplayID()); err != nil {
+	// A worker can acknowledge, finish, or delete the message as soon as the
+	// scheduler is notified. Publish the routing metadata before that handoff.
+	s.recordDelivery(rec)
+	if schedRunID != "" {
+		if _, err := s.notifyDelivery(rec); err != nil {
 			noticeErr = fmt.Errorf("stored %s but scheduling notification failed: %w", saved.DisplayID(), err)
-			rec.State = DeliveryScheduleFailed
-			rec.LastError = err.Error()
-		} else {
-			rec.State = DeliveryScheduled
 		}
 	}
-	s.recordDelivery(rec)
 	detail := saved.From
 	if saved.To != "" && saved.To != "*" {
 		detail += "->" + saved.To

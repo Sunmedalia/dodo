@@ -128,3 +128,40 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 		t.Fatalf("expected prompt mode to populate disposal options, got %+v", startup)
 	}
 }
+
+type retryWorkbench struct {
+	*fakeSessionWorkbench
+	duringRetry func()
+}
+
+func (w *retryWorkbench) RetryFailedRestoreItems(ctx context.Context, report *RestoreReport) RestoreReport {
+	w.duringRetry()
+	return w.fakeSessionWorkbench.RetryFailedRestoreItems(ctx, report)
+}
+
+func TestRestoreRetryPreservesNewerItemsAndReports(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		wb := &retryWorkbench{fakeSessionWorkbench: &fakeSessionWorkbench{}}
+		svc := NewSessionService(SessionServiceOptions{Workbench: wb})
+		gen := svc.beginAsyncRestoreRun()
+		svc.recordAsyncRestoreItem(gen, RestoreReportItem{ID: "old", Status: "failed", Retryable: true})
+		wb.duringRetry = func() {
+			if replace {
+				gen = svc.beginAsyncRestoreRun()
+			}
+			svc.recordAsyncRestoreItem(gen, RestoreReportItem{ID: "late", Status: "failed", Retryable: true})
+		}
+		got, err := svc.RetryFailedRestore(t.Context())
+		report := svc.LastRestoreReport()
+		if report == nil || report.Failed != 1 || report.Items[len(report.Items)-1].ID != "late" {
+			t.Fatalf("lost newer results during retry (replace=%v): %+v", replace, report)
+		}
+		if replace {
+			if err == nil || len(report.Items) != 1 {
+				t.Fatalf("superseded retry: %+v, %v", report, err)
+			}
+		} else if err != nil || got.Succeeded != 1 || got.Failed != 1 || report.Succeeded != 1 {
+			t.Fatalf("expected merged results, got %+v, %v", got, err)
+		}
+	}
+}

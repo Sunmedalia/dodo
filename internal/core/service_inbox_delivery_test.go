@@ -240,3 +240,90 @@ func TestDeliveryCannotRegressWhenEarlierWriterArrivesLast(t *testing.T) {
 		t.Fatalf("before restart=%s after restart=%s", before.State, after.State)
 	}
 }
+
+type notifyingInboxOrch struct {
+	stubInboxOrch
+	onNotify func(string)
+}
+
+func (o *notifyingInboxOrch) NotifyMessage(_, _, id, _ string) error {
+	o.onNotify(id)
+	return o.notifyErr
+}
+
+func TestInboxInitialNotificationPreservesConcurrentChanges(t *testing.T) {
+	for _, action := range []string{"ack", "complete", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "inbox.jsonl")
+			st, err := inbox.Open(path, inbox.DefaultMaxMessages)
+			if err != nil {
+				t.Fatal(err)
+			}
+			orch := &notifyingInboxOrch{stubInboxOrch: stubInboxOrch{runID: "run_42", target: "worker42"}}
+			svc := NewInboxService(InboxServiceOptions{Store: st, Orchestration: orch})
+			orch.onNotify = func(ref string) {
+				id, err := svc.ResolveID(ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch action {
+				case "ack":
+					if n, err := svc.AckErr(orch.target, 0, []uint64{id}); n != 1 || err != nil {
+						t.Fatalf("ack = %d, %v", n, err)
+					}
+				case "complete":
+					svc.MarkRunTargetDeliveriesCompleted(orch.runID, orch.target)
+				case "delete":
+					if svc.Delete([]uint64{id}) != 1 {
+						t.Fatal("delete failed")
+					}
+				}
+			}
+			msg, err := svc.PostErr(inbox.Message{From: "coord", To: "worker:wk_42", Kind: "dispatch", Body: "work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, current := range []*InboxService{svc, NewInboxService(InboxServiceOptions{Store: st})} {
+				rec, ok := current.DeliveryStatus(msg.DisplayID())
+				if action == "delete" {
+					if ok || len(current.deliveries) != 0 {
+						t.Fatalf("deleted record resurrected: %+v", current.deliveries)
+					}
+					continue
+				}
+				want := DeliveryAcked
+				if action == "complete" {
+					want = DeliveryCompleted
+				}
+				if !ok || rec.State != want || rec.RunID != orch.runID || rec.Attempts != 1 {
+					t.Fatalf("expected %s after scheduling, got %+v", want, rec)
+				}
+			}
+		})
+	}
+}
+
+func TestInboxInterruptedInitialNotificationIsRetryableAfterRestart(t *testing.T) {
+	st, err := inbox.Open(filepath.Join(t.TempDir(), "inbox.jsonl"), inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := st.Post(inbox.Message{From: "coord", To: "worker42", Kind: "dispatch", Body: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := &stubInboxOrch{runID: "r", target: "worker42"}
+	opts := InboxServiceOptions{Store: st, Orchestration: orch}
+	svc := NewInboxService(opts)
+	svc.recordDelivery(InboxDeliveryRecord{MessageID: msg.ID, DisplayID: msg.DisplayID(), Kind: msg.Kind, State: DeliveryStored, RunID: orch.runID, Target: orch.target})
+	if _, err := svc.RetryScheduleNotification(t.Context(), msg.DisplayID()); err == nil || orch.notified != 0 {
+		t.Fatal("retry raced initial notification")
+	}
+	restarted := NewInboxService(opts)
+	if pending := restarted.PendingScheduleRetries(); len(pending) != 1 || pending[0].MessageID != msg.ID {
+		t.Fatalf("interrupted notification lost: %+v", pending)
+	}
+	if rec, err := restarted.RetryScheduleNotification(t.Context(), msg.DisplayID()); err != nil || rec.State != DeliveryScheduled || orch.notified != 1 {
+		t.Fatalf("retry = %+v, %v", rec, err)
+	}
+}

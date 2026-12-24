@@ -81,6 +81,12 @@ func (s *InboxService) loadDeliverySidecar() {
 				continue
 			}
 		}
+		// A restart can interrupt the first notification after the message
+		// was stored. The scheduler deduplicates retries by message ID.
+		if rec.State == DeliveryStored && rec.RunID != "" && rec.Target != "" {
+			rec.State = DeliveryScheduleFailed
+			rec.LastError = "scheduler notification interrupted by restart"
+		}
 		valid = append(valid, rec)
 	}
 	s.deliveryMu.Lock()
@@ -136,6 +142,12 @@ func (s *InboxService) recordDelivery(rec InboxDeliveryRecord) {
 		return
 	}
 	s.deliveryMu.Lock()
+	if rec.State == DeliveryStored && rec.RunID != "" {
+		s.notifying[rec.MessageID] = true
+	}
+	if current, ok := s.deliveries[rec.MessageID]; ok && (current.State == DeliveryAcked || current.State == DeliveryCompleted) {
+		rec.State = current.State
+	}
 	s.deliveries[rec.MessageID] = rec
 	// Bound in-memory tracking map to prevent unbounded growth across retention cycles.
 	if len(s.deliveries) > inbox.DefaultMaxMessages*2 {
@@ -373,20 +385,30 @@ func (s *InboxService) RetryScheduleNotification(_ context.Context, msgRef strin
 		s.deliveryMu.Unlock()
 		return rec, nil
 	}
-	if s.retrying[id] {
+	if s.notifying[id] {
 		s.deliveryMu.Unlock()
 		return rec, fmt.Errorf("message %s schedule notification retry already in flight", msgRef)
 	}
-	s.retrying[id] = true
+	s.notifying[id] = true
 	s.deliveryMu.Unlock()
+	result, err := s.notifyDelivery(rec)
+	if err == nil {
+		s.emitChange()
+	}
+	return result, err
+}
 
+// notifyDelivery commits a scheduler response only to a still-live message,
+// preserving any acknowledgment or completion received during the call.
+func (s *InboxService) notifyDelivery(rec InboxDeliveryRecord) (InboxDeliveryRecord, error) {
+	id := rec.MessageID
 	defer func() {
 		s.deliveryMu.Lock()
-		delete(s.retrying, id)
+		delete(s.notifying, id)
 		s.deliveryMu.Unlock()
 	}()
 
-	err = s.orch.NotifyMessage(rec.RunID, rec.Target, rec.DisplayID, rec.Kind)
+	err := s.orch.NotifyMessage(rec.RunID, rec.Target, rec.DisplayID, rec.Kind)
 	s.deliveryMu.Lock()
 	cur, stillPresent := s.deliveries[id]
 	if !stillPresent {
@@ -408,9 +430,6 @@ func (s *InboxService) RetryScheduleNotification(_ context.Context, msgRef strin
 	s.deliveries[id] = cur
 	s.deliveryMu.Unlock()
 	s.persistDeliverySidecar()
-	if err == nil {
-		s.emitChange()
-	}
 	return cur, err
 }
 
