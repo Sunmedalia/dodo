@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"dodo/internal/acp"
 	"dodo/internal/agent/harness"
@@ -24,7 +27,10 @@ type Session struct {
 }
 
 // NewSession creates a new standalone Native Agent session.
-func NewSession(_ context.Context, cfg Config) (*Session, error) {
+func NewSession(ctx context.Context, cfg Config) (*Session, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	opts, err := buildRuntimeOptions(cfg)
 	if err != nil {
 		return nil, err
@@ -39,7 +45,10 @@ func NewSession(_ context.Context, cfg Config) (*Session, error) {
 // ResumeSession resumes a persisted Native Agent session by ID in a fresh
 // execution instance. Tool permissions are re-verified on resume and previous
 // approvals are never reused.
-func ResumeSession(_ context.Context, cfg Config, sessionID string) (*Session, error) {
+func ResumeSession(ctx context.Context, cfg Config, sessionID string) (*Session, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	opts, err := buildRuntimeOptions(cfg)
 	if err != nil {
 		return nil, err
@@ -69,16 +78,40 @@ func ListSessions(sessionDir, workspaceDir string, limit int) ([]SessionSummary,
 }
 
 func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
-	na := config.Default().NativeAgent
+	if cfg.AutoApprove && cfg.DenyAll {
+		return agentrt.Options{}, errors.New("sdk/agent: AutoApprove and DenyAll are mutually exclusive")
+	}
+	mode := strings.TrimSpace(cfg.Mode)
+	if mode == "" {
+		mode = "auto"
+	}
+	switch strings.ToLower(mode) {
+	case "auto", "plan", "ask", "bypass":
+		mode = strings.ToLower(mode)
+	default:
+		return agentrt.Options{}, fmt.Errorf("sdk/agent: unsupported Mode %q (expected auto|plan|ask|bypass)", cfg.Mode)
+	}
+
+	loadedCfg := config.Default()
+	if dir := strings.TrimSpace(cfg.ConfigDir); dir != "" {
+		cfgPath := filepath.Join(dir, "config.json")
+		if _, err := os.Stat(cfgPath); err == nil {
+			loaded, loadErr := config.LoadWithOptions(config.LoadOptions{
+				GlobalPath:    cfgPath,
+				WorkspaceRoot: cfg.WorkspaceDir,
+			})
+			if loadErr != nil {
+				return agentrt.Options{}, loadErr
+			}
+			loadedCfg = loaded
+		}
+	}
+	na := loadedCfg.NativeAgent
 	if cfg.MaxStepsPerTurn > 0 {
 		na.MaxStepsPerTurn = cfg.MaxStepsPerTurn
 	}
 	if cfg.MaxCostUSDPerTurn > 0 {
 		na.MaxCostUSDPerTurn = cfg.MaxCostUSDPerTurn
-	}
-	mode := strings.TrimSpace(cfg.Mode)
-	if mode == "" {
-		mode = "auto"
 	}
 	na.DefaultMode = mode
 
@@ -113,10 +146,14 @@ func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 		if model == "" {
 			return agentrt.Options{}, errors.New("sdk/agent: Config.Model (or Provider.Model) is required")
 		}
+		var headers map[string]string
+		if len(cfg.Provider.Headers) > 0 {
+			headers = maps.Clone(cfg.Provider.Headers)
+		}
 		providerCfg = config.LLMProviderConfig{
 			Kind:    kind,
 			BaseURL: strings.TrimSpace(cfg.Provider.BaseURL),
-			Headers: cfg.Provider.Headers,
+			Headers: headers,
 		}
 		p, err := llm.NewProvider(providerID, providerCfg, cfg.Provider.APIKey, "")
 		if err != nil {
@@ -146,6 +183,9 @@ func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 		ProviderID:        providerID,
 		Model:             model,
 		Config:            na,
+		Secrets:           loadedCfg.AgentSecrets,
+		MCPSecrets:        loadedCfg.AgentMCPSecrets,
+		TrustedFolders:    loadedCfg.TrustedFolders,
 		Interactive:       interactive,
 		ReadOnly:          cfg.ReadOnly,
 		AutoApprove:       cfg.AutoApprove,
@@ -165,9 +205,7 @@ func (s *Session) SessionID() string { return s.rt.SessionID() }
 // InstanceID returns the unique execution instance ID.
 func (s *Session) InstanceID() string { return s.rt.InstanceID() }
 
-// Capabilities returns available tools, supported modes, and host capabilities.
-func (s *Session) Capabilities() Capabilities {
-	c := s.rt.Capabilities()
+func convertCapabilities(c agentrt.Capabilities) Capabilities {
 	return Capabilities{
 		InstanceID:        c.InstanceID,
 		SessionID:         c.SessionID,
@@ -189,6 +227,11 @@ func (s *Session) Capabilities() Capabilities {
 	}
 }
 
+// Capabilities returns available tools, supported modes, and host capabilities.
+func (s *Session) Capabilities() Capabilities {
+	return convertCapabilities(s.rt.Capabilities())
+}
+
 // Snapshot returns an immutable point-in-time view of session state.
 func (s *Session) Snapshot() SessionSnapshot {
 	snap := s.rt.Snapshot()
@@ -204,7 +247,7 @@ func (s *Session) Snapshot() SessionSnapshot {
 		PendingPermissions: convertPermissions(snap.PendingPermissions),
 		Usage:              convertUsage(snap.Usage),
 		LastError:          snap.LastError,
-		Capabilities:       s.Capabilities(),
+		Capabilities:       convertCapabilities(snap.Capabilities),
 	}
 }
 
@@ -283,6 +326,7 @@ func (s *Session) Subscribe(bufSize int) (<-chan Event, func()) {
 	}
 	go func() {
 		defer close(out)
+		var dropped uint64
 		for {
 			select {
 			case <-stopCh:
@@ -291,15 +335,19 @@ func (s *Session) Subscribe(bufSize int) (<-chan Event, func()) {
 				if !ok {
 					return
 				}
+				dropped += rev.Dropped
 				ev, emit := translateEvent(rev)
 				if !emit {
 					continue
 				}
+				ev.Dropped = dropped
 				select {
 				case out <- ev:
+					dropped = 0
 				case <-stopCh:
 					return
 				default:
+					dropped++
 				}
 			}
 		}
@@ -463,7 +511,8 @@ func translateEvent(rev agentrt.RuntimeEvent) (Event, bool) {
 // --- Internal bridges keeping public SDK API free of internal/* types ---
 
 type sdkProviderAdapter struct {
-	p ModelProvider
+	p       ModelProvider
+	callSeq atomic.Uint64
 }
 
 func (a *sdkProviderAdapter) ID() string   { return a.p.ID() }
@@ -529,10 +578,10 @@ func (a *sdkProviderAdapter) Stream(ctx context.Context, req llm.StreamRequest, 
 	if !streamedText && resp.Text != "" {
 		onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: resp.Text})
 	}
-	for i, tc := range resp.ToolCalls {
+	for _, tc := range resp.ToolCalls {
 		id := tc.ID
 		if id == "" {
-			id = fmt.Sprintf("sdk-tc-%d", i+1)
+			id = fmt.Sprintf("sdk-tc-%d", a.callSeq.Add(1))
 		}
 		args := tc.Args
 		if len(args) == 0 {
@@ -585,11 +634,15 @@ func (a *sdkToolAdapter) Execute(ctx context.Context, ec *tools.ExecContext, raw
 				opts = append(opts, acp.PermissionOption{OptionID: "allow_always", Name: "Allow always", Kind: acp.PermissionAllowAlways})
 			}
 			opts = append(opts, acp.PermissionOption{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce})
+			toolName := strings.TrimSpace(prompt.ToolName)
+			if toolName == "" {
+				toolName = a.t.Name()
+			}
 			res, err := ec.Host.RequestPermission(pctx, acp.RequestPermissionParams{
 				ToolCall: acp.ToolCallSummary{
 					ToolCallID: prompt.ToolCallID,
 					Title:      prompt.Title,
-					Kind:       prompt.ToolName,
+					Kind:       toolName,
 					RawInput:   prompt.RawInput,
 				},
 				Options: opts,

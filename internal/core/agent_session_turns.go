@@ -144,9 +144,11 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 					if ctx.Err() != nil {
 						a.state = "cancelled"
 					}
+					a.signalTurnDoneLocked()
 					a.mu.Unlock()
 					custom.Close()
 					a.emitNotify()
+					a.emitMuxEvent("agent.turn_end", "")
 					return
 				}
 				a.runner = custom
@@ -171,8 +173,10 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 					if ctx.Err() != nil {
 						a.state = "cancelled"
 					}
+					a.signalTurnDoneLocked()
 					a.mu.Unlock()
 					a.emitNotify()
+					a.emitMuxEvent("agent.turn_end", "")
 					return
 				}
 				runner = init.runner
@@ -224,6 +228,14 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 			a.steering, a.followUps = nil, nil
 		}
 		a.finishOpenThinkingLocked(a.cfg.NativeAgent.UI)
+		if _, isCustom := runner.(*customBackendRunner); isCustom {
+			for i := len(a.items) - 1; i >= start; i-- {
+				if a.items[i].Kind == ItemAssistant && !a.items[i].Finished {
+					a.items[i].Finished = true
+					a.markItemsDirtyLocked()
+				}
+			}
+		}
 		if done != nil {
 			for i := len(a.items) - 1; i >= start; i-- {
 				if a.items[i].Kind == ItemAssistant && strings.TrimSpace(a.items[i].Text) != "" {
@@ -243,6 +255,9 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 			a.state = "error"
 			a.lastError = err.Error()
 			a.appendItemLocked(TranscriptItem{Kind: ItemError, Text: a.lastError, CreatedAt: time.Now()})
+		} else if _, isCustom := runner.(*customBackendRunner); isCustom {
+			a.state = "completed"
+			a.completedAt = time.Now()
 		} else if a.state == "thinking" || a.state == "verifying" {
 			a.state = "ready"
 		}

@@ -22,6 +22,11 @@ import (
 	"dodo/internal/config"
 )
 
+var (
+	version = "0.1.6"
+	buildID = "dev"
+)
+
 const (
 	exitOK         = 0
 	exitError      = 1
@@ -55,6 +60,7 @@ type cliFlags struct {
 	maxSteps     int
 	maxCost      float64
 	timeout      time.Duration
+	showVersion  bool
 }
 
 func main() {
@@ -98,15 +104,41 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	fs.IntVar(&f.maxSteps, "max-steps", -1, "Maximum steps per turn (-1 = inherit config, 0 = unlimited)")
 	fs.Float64Var(&f.maxCost, "max-cost", -1, "Maximum USD cost per turn (-1 = inherit config, 0 = unlimited)")
 	fs.DurationVar(&f.timeout, "timeout", 0, "Overall execution timeout")
+	fs.BoolVar(&f.showVersion, "version", false, "Print version and exit")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK, nil
+		}
 		return exitError, err
+	}
+	if f.showVersion {
+		fmt.Fprintf(stdout, "dodo-agent %s (%s)\n", version, buildID)
+		return exitOK, nil
 	}
 	if f.prompt == "" && fs.NArg() > 0 {
 		f.prompt = strings.Join(fs.Args(), " ")
 	}
 	if f.goal && f.loop {
 		return exitError, errors.New("--goal and --loop are mutually exclusive")
+	}
+	if f.autoApprove && f.denyAll {
+		return exitError, errors.New("--auto-approve and --deny-all are mutually exclusive")
+	}
+	if f.approveStdin && (f.autoApprove || f.denyAll) {
+		return exitError, errors.New("--approve-stdin cannot be combined with --auto-approve or --deny-all")
+	}
+	if f.timeout < 0 {
+		return exitError, errors.New("--timeout must be >= 0")
+	}
+	if f.maxSteps < -1 {
+		return exitError, errors.New("--max-steps must be >= -1")
+	}
+	if f.maxCost < -1 {
+		return exitError, errors.New("--max-cost must be >= -1")
+	}
+	if f.goalMaxIters < 0 || f.loopMax < 0 {
+		return exitError, errors.New("--goal-max-iters and --loop-max must be >= 0")
 	}
 
 	ws := strings.TrimSpace(f.workspace)
@@ -140,6 +172,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	}
 
 	var cfg config.Config
+	explicitConfig := strings.TrimSpace(f.configPath) != ""
 	if cfgPath != "" {
 		if _, statErr := os.Stat(cfgPath); statErr == nil {
 			loaded, loadErr := config.LoadWithOptions(config.LoadOptions{
@@ -150,6 +183,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 				return exitError, loadErr
 			}
 			cfg = loaded
+		} else if explicitConfig {
+			return exitError, fmt.Errorf("load config %q: %w", cfgPath, statErr)
 		} else {
 			cfg = config.Default()
 			cfg.FilePath = cfgPath
@@ -269,6 +304,37 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		},
 	}
 
+	if f.capabilities {
+		if customProv == nil && strings.TrimSpace(f.resumeID) == "" {
+			if _, resErr := agentrt.ResolveProviders(agentrt.ProviderResolveOptions{
+				NativeConfig:     na,
+				Secrets:          cfg.AgentSecrets,
+				OverrideProvider: provID,
+				OverrideModel:    model,
+				StrictOverride:   true,
+			}); resErr != nil {
+				return exitOK, json.NewEncoder(stdout).Encode(agentrt.InspectCapabilities(rtOpts))
+			}
+		}
+		var (
+			sess *agentrt.Session
+			err  error
+		)
+		if strings.TrimSpace(f.resumeID) != "" {
+			sess, err = agentrt.ResumeSession(rtOpts, f.resumeID)
+		} else {
+			sess, err = agentrt.NewSession(rtOpts)
+		}
+		if err != nil {
+			return exitError, err
+		}
+		defer sess.Close()
+		return exitOK, json.NewEncoder(stdout).Encode(sess.Capabilities())
+	}
+	if strings.TrimSpace(f.prompt) == "" {
+		return exitError, errors.New("--prompt is required (or pass --capabilities / --list-sessions)")
+	}
+
 	var (
 		sess *agentrt.Session
 		err  error
@@ -283,13 +349,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	}
 	defer sess.Close()
 
-	if f.capabilities {
-		return exitOK, json.NewEncoder(stdout).Encode(sess.Capabilities())
-	}
-	if strings.TrimSpace(f.prompt) == "" {
-		return exitError, errors.New("--prompt is required (or pass --capabilities / --list-sessions)")
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if f.timeout > 0 {
@@ -299,7 +358,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	}
 
 	if f.approveStdin && stdin != nil {
-		go readApprovalReplies(ctx, stdin, sess)
+		go readApprovalReplies(ctx, stdin, stderr, &outMu, sess)
 	}
 
 	var turnRes agentrt.TurnResult
@@ -330,7 +389,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		turnRes, err = sess.Send(ctx, f.prompt, harness.PromptOptions{})
 	}
 	if !f.jsonOutput {
+		outMu.Lock()
 		fmt.Fprintln(stdout)
+		outMu.Unlock()
 	}
 
 	switch turnRes.Status {
@@ -346,7 +407,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	}
 }
 
-func readApprovalReplies(ctx context.Context, r io.Reader, sess *agentrt.Session) {
+func readApprovalReplies(ctx context.Context, r io.Reader, stderr io.Writer, outMu *sync.Mutex, sess *agentrt.Session) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		select {
@@ -365,12 +426,22 @@ func readApprovalReplies(ctx context.Context, r io.Reader, sess *agentrt.Session
 		}
 		dec, err := agentrt.NormalizeDecision(verb)
 		if err != nil {
+			if stderr != nil {
+				outMu.Lock()
+				fmt.Fprintf(stderr, "[permission] %v\n", err)
+				outMu.Unlock()
+			}
 			continue
 		}
 		permID := ""
 		if len(fields) > 1 {
 			permID = fields[1]
 		}
-		_ = sess.ResolvePermission(permID, dec, "stdin")
+		res := sess.ResolvePermission(permID, dec, "stdin")
+		if !res.Applied && stderr != nil {
+			outMu.Lock()
+			fmt.Fprintf(stderr, "[permission] resolution not applied (id=%s reason=%s)\n", res.PermissionID, res.Reason)
+			outMu.Unlock()
+		}
 	}
 }

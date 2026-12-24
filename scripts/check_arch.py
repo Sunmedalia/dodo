@@ -237,6 +237,8 @@ def check_anti_bypass(root: pathlib.Path) -> list[str]:
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode == 0:
@@ -254,6 +256,8 @@ def check_imports(root: pathlib.Path) -> list[str]:
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -297,8 +301,20 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     if has_prefix(dep, forbid):
                         errors.append(f"dep: Native Agent package {path} must not transitively depend on {dep}")
 
-            if path in INDEPENDENT_CLIENT_PKGS:
-                for forbid in ("dodo/internal/core", "dodo/internal/agent", "dodo/internal/cli", "dodo/internal/terminal", "dodo/internal/git", "dodo/internal/review", "dodo/internal/search"):
+            if any(has_prefix(path, pfx) for pfx in INDEPENDENT_CLIENT_PKGS):
+                for forbid in (
+                    "dodo/internal/core",
+                    "dodo/internal/agent",
+                    "dodo/internal/cli",
+                    "dodo/internal/terminal",
+                    "dodo/internal/git",
+                    "dodo/internal/review",
+                    "dodo/internal/search",
+                    "dodo/internal/orchestration",
+                    "dodo/internal/group",
+                    "dodo/internal/workspace",
+                    "modernc.org/sqlite",
+                ):
                     if has_prefix(dep, forbid):
                         errors.append(f"dep: independent client {path} must not transitively depend on {dep}")
 
@@ -312,9 +328,11 @@ def check_imports(root: pathlib.Path) -> list[str]:
                 )):
                     errors.append(f"dep: core subpackage {path} must not transitively depend on {dep}")
 
-            for forbid in TRANSITIVE_FORBIDDEN.get(path, ()):
-                if has_prefix(dep, forbid):
-                    errors.append(f"dep: {path} must not transitively depend on {dep}")
+            for owner_prefix, forbidden_list in TRANSITIVE_FORBIDDEN.items():
+                if has_prefix(path, owner_prefix):
+                    for forbid in forbidden_list:
+                        if has_prefix(dep, forbid):
+                            errors.append(f"dep: {path} must not transitively depend on {dep}")
 
             if path in LEAF_PACKAGES:
                 if has_prefix(dep, "github.com/gdamore/tcell"):
@@ -344,6 +362,10 @@ def check_imports(root: pathlib.Path) -> list[str]:
             for forbid in TEST_FORBIDDEN.get(path, ()):
                 if has_prefix(timp, forbid):
                     errors.append(f"test-import: {path} tests must not import {timp}")
+            if any(has_prefix(path, pfx) for pfx in NATIVE_AGENT_PREFIXES):
+                for forbid in ("dodo/internal/core", "dodo/internal/tui", "dodo/internal/cli", "dodo/internal/daemon", "github.com/gdamore/tcell"):
+                    if has_prefix(timp, forbid):
+                        errors.append(f"test-import: Native Agent package {path} tests must not import {timp}")
 
     return errors
 

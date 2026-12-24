@@ -8,7 +8,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
-	"dodo/internal/orchestration"
 )
 
 // Options configures a remote RPC client talking to dodo-server / dodo daemon.
@@ -18,14 +17,14 @@ type Options struct {
 
 // RPCClient implements every purpose-segregated appport interface over the
 // daemon control & event transport without importing internal/core,
-// internal/agent, or internal/tui.
+// internal/agent, internal/orchestration, SQLite, or internal/tui.
 type RPCClient struct {
 	endpoint string
 	clientID string
 }
 
 // NewRPCClient constructs a remote WorkbenchClient bound to endpoint (Unix
-// socket path, TCP address, or SSH endpoint).
+// domain socket, Windows Named Pipe, or ssh:// endpoint).
 func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 	id := strings.TrimSpace(opts.ClientID)
 	if id == "" {
@@ -53,6 +52,8 @@ func mapRPCErr(err error) error {
 		switch ce.Code {
 		case daemon.CodeControlNotFound:
 			return appport.WrapError(appport.CodeNotFound, ce.Message, err)
+		case daemon.CodeControlStale:
+			return appport.WrapError(appport.CodeStalePrecondition, ce.Message, err)
 		case daemon.CodeControlBusy:
 			if strings.Contains(strings.ToLower(ce.Message), "stale") {
 				return appport.WrapError(appport.CodeStalePrecondition, ce.Message, err)
@@ -62,12 +63,17 @@ func mapRPCErr(err error) error {
 			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
 		case daemon.CodeControlUnsupported:
 			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
+		case daemon.CodeControlInternal:
+			return appport.WrapError(appport.CodeInternal, ce.Message, err)
 		default:
 			return appport.WrapError(appport.CodeInvalidArgument, ce.Message, err)
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return appport.WrapError(appport.CodeTimeout, err.Error(), err)
+	}
+	if errors.Is(err, context.Canceled) {
+		return appport.WrapError(appport.CodeCancelled, err.Error(), err)
 	}
 	return appport.WrapError(appport.CodeUnavailable, err.Error(), err)
 }
@@ -77,22 +83,27 @@ func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapsh
 	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxList, daemon.MuxListRequest{}, &raw); err != nil {
 		return appport.WorkspaceSnapshot{}, mapRPCErr(err)
 	}
+	ver := raw.StructuralRevision
+	if ver == 0 {
+		ver = raw.EventSeq
+	}
 	out := appport.WorkspaceSnapshot{
 		DaemonID:          raw.DaemonID,
-		Version:           raw.EventSeq,
+		Version:           ver,
 		ActiveWorkspaceID: raw.ActiveWSID,
 	}
 	for _, ws := range raw.Workspaces {
 		wsInfo := appport.WorkspaceInfo{
-			ID:           ws.ID,
-			Ref:          ws.Ref,
-			UID:          ws.UID,
-			Title:        ws.Title,
-			Root:         ws.WorkRoot,
-			Branch:       ws.Branch,
-			IsWorktree:   ws.Worktree,
-			Active:       ws.Active,
-			ActivePaneID: ws.ActivePaneID,
+			ID:             ws.ID,
+			Ref:            ws.Ref,
+			UID:            ws.UID,
+			Title:          ws.Title,
+			Root:           ws.WorkRoot,
+			Branch:         ws.Branch,
+			IsWorktree:     ws.Worktree,
+			Active:         ws.Active,
+			ActivePaneID:   ws.ActivePaneID,
+			PendingReviews: ws.PendingReviews,
 		}
 		for _, p := range ws.Panes {
 			pi := appport.PaneInfo{
@@ -136,15 +147,16 @@ func (c *RPCClient) NewWorkspace(ctx context.Context, title string) (appport.Wor
 	}
 	ws := resp.Workspace
 	return appport.WorkspaceInfo{
-		ID:           ws.ID,
-		Ref:          ws.Ref,
-		UID:          ws.UID,
-		Title:        ws.Title,
-		Root:         ws.WorkRoot,
-		Branch:       ws.Branch,
-		IsWorktree:   ws.Worktree,
-		Active:       ws.Active,
-		ActivePaneID: ws.ActivePaneID,
+		ID:             ws.ID,
+		Ref:            ws.Ref,
+		UID:            ws.UID,
+		Title:          ws.Title,
+		Root:           ws.WorkRoot,
+		Branch:         ws.Branch,
+		IsWorktree:     ws.Worktree,
+		Active:         ws.Active,
+		ActivePaneID:   ws.ActivePaneID,
+		PendingReviews: ws.PendingReviews,
 	}, nil
 }
 
@@ -230,11 +242,25 @@ func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.A
 }
 
 func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
+	var resp daemon.MuxPromptResponse
+	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
 		Target: req.Target,
 		Prompt: req.Prompt,
 		Wait:   req.Wait,
-	}, nil))
+	}, &resp); err != nil {
+		return mapRPCErr(err)
+	}
+	if req.Wait && !resp.OK {
+		if resp.State == "timeout" {
+			return appport.NewError(appport.CodeTimeout, "prompt wait timed out")
+		}
+		msg := strings.TrimSpace(resp.ErrorMessage)
+		if msg == "" {
+			msg = "prompt ended in state " + resp.State
+		}
+		return appport.NewError(appport.CodeBusy, msg)
+	}
+	return nil
 }
 
 func (c *RPCClient) CancelAgent(ctx context.Context, target string) error {
@@ -283,7 +309,11 @@ func (c *RPCClient) ResolvePermission(ctx context.Context, dec appport.ApprovalD
 		Reason:          resp.Reason,
 	}
 	if resp.AlreadyResolved {
-		return res, appport.NewError(appport.CodeAlreadyResolved, "permission already resolved by "+resp.ResolvedBy)
+		msg := "permission already resolved"
+		if resp.ResolvedBy != "" {
+			msg += " by " + resp.ResolvedBy
+		}
+		return res, appport.NewError(appport.CodeAlreadyResolved, msg)
 	}
 	return res, nil
 }
@@ -335,8 +365,8 @@ func (c *RPCClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDeci
 }
 
 func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) {
-	var resp orchestration.Response
-	if err := daemon.Control(ctx, c.endpoint, orchestration.Action, orchestration.Request{Op: "run.list"}, &resp); err != nil {
+	var resp daemon.MuxOrchestrationResponse
+	if err := daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.list"}, &resp); err != nil {
 		return nil, mapRPCErr(err)
 	}
 	out := make([]appport.RunSummary, 0, len(resp.Runs))
@@ -344,9 +374,10 @@ func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) 
 		rs := appport.RunSummary{ID: r.ID, Title: r.Title, Status: r.Status}
 		for _, t := range r.Tasks {
 			ts := appport.TaskSummary{ID: t.ID, Title: t.Title, Status: t.Status, Agent: t.Agent, Reason: t.Reason}
-			if d := t.Current(); d != nil {
-				ts.WorkerID = d.Worker
-				ts.PaneUID = d.Pane
+			if n := len(t.Attempts); n > 0 {
+				last := t.Attempts[n-1]
+				ts.WorkerID = last.Worker
+				ts.PaneUID = last.Pane
 			}
 			for _, g := range t.Gates {
 				ts.Gates = append(ts.Gates, appport.GateSummary{
@@ -364,23 +395,23 @@ func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) 
 }
 
 func (c *RPCClient) CreateRun(ctx context.Context, title string) (string, error) {
-	var resp orchestration.Response
-	if err := daemon.Control(ctx, c.endpoint, orchestration.Action, orchestration.Request{Op: "run.create", Title: title}, &resp); err != nil {
+	var resp daemon.MuxOrchestrationResponse
+	if err := daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.create", Title: title}, &resp); err != nil {
 		return "", mapRPCErr(err)
 	}
 	return resp.RunID, nil
 }
 
 func (c *RPCClient) ResolveGate(ctx context.Context, gateID, choice string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, orchestration.Action, orchestration.Request{Op: "gate.resolve", ID: gateID, Choice: choice}, nil))
+	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "gate.resolve", ID: gateID, Choice: choice}, nil))
 }
 
 func (c *RPCClient) StopWorker(ctx context.Context, workerID string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, orchestration.Action, orchestration.Request{Op: "worker.stop", ID: workerID}, nil))
+	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "worker.stop", ID: workerID}, nil))
 }
 
 func (c *RPCClient) RetryTask(ctx context.Context, runID, taskID, agent string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, orchestration.Action, orchestration.Request{Op: "task.retry", Run: runID, ID: taskID, Agent: agent}, nil))
+	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "task.retry", Run: runID, ID: taskID, Agent: agent}, nil))
 }
 
 func (c *RPCClient) CapturePane(ctx context.Context, target string, lines int) (appport.TerminalCapture, error) {
@@ -408,15 +439,23 @@ func (c *RPCClient) SendTerminalInput(ctx context.Context, target, text string, 
 func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
 	subCtx, cancel := context.WithCancel(ctx)
 	ch := make(chan appport.EventEnvelope, 128)
+	ready := make(chan error, 1)
+	readySent := false
+	droppedSinceLast := false
 	go func() {
 		defer close(ch)
-		_ = daemon.Subscribe(subCtx, c.endpoint, daemon.MuxSubscribeRequest{
+		err := daemon.SubscribeWithReady(subCtx, c.endpoint, daemon.MuxSubscribeRequest{
 			Kind:             "events",
 			Target:           req.Target,
 			Types:            req.Types,
 			SinceSeq:         req.SinceSeq,
 			ExpectedDaemonID: req.ExpectedDaemonID,
 			Replay:           req.Replay || req.SinceSeq > 0,
+		}, func() {
+			if !readySent {
+				readySent = true
+				ready <- nil
+			}
 		}, func(raw json.RawMessage) error {
 			var ev daemon.MuxEvent
 			if json.Unmarshal(raw, &ev) != nil {
@@ -437,15 +476,31 @@ func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRe
 				ResyncRequired: ev.ResyncRequired,
 				ResyncReason:   ev.ResyncReason,
 			}
+			if droppedSinceLast {
+				env.ResyncRequired = true
+				if env.ResyncReason == "" {
+					env.ResyncReason = "client_buffer_overflow"
+				}
+			}
 			select {
 			case ch <- env:
+				droppedSinceLast = false
 			case <-subCtx.Done():
 				return subCtx.Err()
 			default:
+				droppedSinceLast = true
 			}
 			return nil
 		})
+		if !readySent {
+			readySent = true
+			ready <- mapRPCErr(err)
+		}
 	}()
+	if err := <-ready; err != nil {
+		cancel()
+		return nil, func() {}, err
+	}
 	return ch, cancel, nil
 }
 

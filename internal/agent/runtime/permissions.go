@@ -98,32 +98,37 @@ func (p *pendingPermission) deliver(res acp.RequestPermissionResult) {
 //     AlreadyResolved=true and never re-trigger tool execution.
 //   - Session-scoped "allow_always" approvals are owned exclusively by this
 //     broker instance and are NEVER carried across resumed execution instances.
-type PermissionBroker struct {
-	instanceID  string
-	autoApprove bool
-	denyAll     bool
-	timeout     time.Duration
-	policyFn    func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
-	onRequest   func(PermissionRequest)
-	onResolved  func(PermissionResolution)
+const maxResolvedPermissions = 1024
 
-	mu           sync.Mutex
-	seq          int
-	pending      []*pendingPermission
-	resolved     map[string]PermissionResolution
-	allowedRules map[string]bool
-	closed       bool
+type PermissionBroker struct {
+	instanceID     string
+	autoApprove    bool
+	denyAll        bool
+	nonInteractive bool
+	timeout        time.Duration
+	policyFn       func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
+	onRequest      func(PermissionRequest)
+	onResolved     func(PermissionResolution)
+
+	mu            sync.Mutex
+	seq           int
+	pending       []*pendingPermission
+	resolved      map[string]PermissionResolution
+	resolvedOrder []string
+	allowedRules  map[string]bool
+	closed        bool
 }
 
 // PermissionBrokerOptions configures a PermissionBroker.
 type PermissionBrokerOptions struct {
-	InstanceID  string
-	AutoApprove bool
-	DenyAll     bool
-	Timeout     time.Duration
-	PolicyFn    func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
-	OnRequest   func(PermissionRequest)
-	OnResolved  func(PermissionResolution)
+	InstanceID     string
+	AutoApprove    bool
+	DenyAll        bool
+	NonInteractive bool
+	Timeout        time.Duration
+	PolicyFn       func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
+	OnRequest      func(PermissionRequest)
+	OnResolved     func(PermissionResolution)
 }
 
 // NewPermissionBroker creates a fresh permission broker with empty approval memory.
@@ -133,16 +138,29 @@ func NewPermissionBroker(opts PermissionBrokerOptions) *PermissionBroker {
 		instID = newInstanceID()
 	}
 	return &PermissionBroker{
-		instanceID:   instID,
-		autoApprove:  opts.AutoApprove,
-		denyAll:      opts.DenyAll,
-		timeout:      opts.Timeout,
-		policyFn:     opts.PolicyFn,
-		onRequest:    opts.OnRequest,
-		onResolved:   opts.OnResolved,
-		resolved:     make(map[string]PermissionResolution),
-		allowedRules: make(map[string]bool),
+		instanceID:     instID,
+		autoApprove:    opts.AutoApprove,
+		denyAll:        opts.DenyAll,
+		nonInteractive: opts.NonInteractive,
+		timeout:        opts.Timeout,
+		policyFn:       opts.PolicyFn,
+		onRequest:      opts.OnRequest,
+		onResolved:     opts.OnResolved,
+		resolved:       make(map[string]PermissionResolution),
+		allowedRules:   make(map[string]bool),
 	}
+}
+
+func (b *PermissionBroker) recordResolvedLocked(id string, res PermissionResolution) {
+	if _, exists := b.resolved[id]; !exists {
+		b.resolvedOrder = append(b.resolvedOrder, id)
+		for len(b.resolvedOrder) > maxResolvedPermissions {
+			oldest := b.resolvedOrder[0]
+			b.resolvedOrder = b.resolvedOrder[1:]
+			delete(b.resolved, oldest)
+		}
+	}
+	b.resolved[id] = res
 }
 
 // InstanceID returns the unique execution instance identifier for this broker.
@@ -175,8 +193,21 @@ func (b *PermissionBroker) Pending() []PermissionRequest {
 
 // Request evaluates approval policy or blocks waiting for an explicit Resolve call.
 func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return acp.CancelledPermissionResult(), context.Canceled
+	}
 	if b.policyFn != nil {
 		return b.policyFn(ctx, req)
+	}
+	// Fail closed: explicit denyAll always takes precedence over autoApprove.
+	if b.denyAll {
+		if res := pickOption(req.Options, acp.PermissionRejectOnce, acp.PermissionRejectAlways); res.Outcome.Outcome == "selected" {
+			return res, nil
+		}
+		return acp.CancelledPermissionResult(), nil
 	}
 	// Cross-workspace operations must never be silently auto-approved.
 	if b.autoApprove && !isCrossWorkspaceReq(req) {
@@ -184,7 +215,9 @@ func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissio
 			return res, nil
 		}
 	}
-	if b.denyAll {
+	// In non-interactive mode, reject any request not satisfied by autoApprove
+	// immediately instead of blocking forever with no interactive approver.
+	if b.nonInteractive {
 		if res := pickOption(req.Options, acp.PermissionRejectOnce, acp.PermissionRejectAlways); res.Outcome.Outcome == "selected" {
 			return res, nil
 		}
@@ -273,27 +306,43 @@ func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissio
 		return res, nil
 	case <-waitCtx.Done():
 		b.mu.Lock()
+		removed := false
 		for i, cur := range b.pending {
 			if cur == p {
 				b.pending = append(b.pending[:i], b.pending[i+1:]...)
+				removed = true
 				break
 			}
 		}
-		if _, already := b.resolved[id]; !already {
-			reason := "cancelled"
-			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				reason = "timeout"
-			}
-			b.resolved[id] = PermissionResolution{
-				PermissionID: id,
-				InstanceID:   b.instanceID,
-				Decision:     DecisionCancel,
-				ResolvedBy:   "system:" + reason,
-				Applied:      false,
-				Reason:       reason,
+		var timeoutRes *PermissionResolution
+		var onResolved func(PermissionResolution)
+		if removed {
+			if _, already := b.resolved[id]; !already {
+				reason := "cancelled"
+				if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+					reason = "timeout"
+				}
+				rec := PermissionResolution{
+					PermissionID: id,
+					InstanceID:   b.instanceID,
+					Decision:     DecisionCancel,
+					ResolvedBy:   "system:" + reason,
+					Applied:      false,
+					Reason:       reason,
+				}
+				b.recordResolvedLocked(id, rec)
+				timeoutRes = &rec
+				onResolved = b.onResolved
 			}
 		}
 		b.mu.Unlock()
+		if !removed {
+			// Resolve() or CancelAll() already won the race and is delivering on respCh.
+			return <-p.respCh, nil
+		}
+		if onResolved != nil && timeoutRes != nil {
+			onResolved(*timeoutRes)
+		}
 		return acp.CancelledPermissionResult(), waitCtx.Err()
 	}
 }
@@ -309,6 +358,16 @@ func (b *PermissionBroker) Resolve(permID string, decision PermissionDecision, a
 	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		actor = "client"
+	}
+	switch decision {
+	case DecisionAllowOnce, DecisionAllowAlways, DecisionReject, DecisionCancel:
+	default:
+		return PermissionResolution{
+			PermissionID: permID,
+			InstanceID:   b.instanceID,
+			Applied:      false,
+			Reason:       "invalid_decision",
+		}
 	}
 
 	// Reject permission IDs minted by a different execution instance (e.g. before resume).
@@ -375,7 +434,7 @@ func (b *PermissionBroker) Resolve(permID string, decision PermissionDecision, a
 		ResolvedBy:   actor,
 		Applied:      true,
 	}
-	b.resolved[perm.req.ID] = res
+	b.recordResolvedLocked(perm.req.ID, res)
 	onResolved := b.onResolved
 	b.mu.Unlock()
 
@@ -424,7 +483,7 @@ func (b *PermissionBroker) cancelAll(actor string, markClosed bool) {
 			Applied:      true,
 			Reason:       "cancelled",
 		}
-		b.resolved[p.req.ID] = r
+		b.recordResolvedLocked(p.req.ID, r)
 		resolutions = append(resolutions, r)
 	}
 	onResolved := b.onResolved

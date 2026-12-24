@@ -7,7 +7,7 @@ build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo ./cmd/dodo
 
 build-all: build
-	go build -trimpath -o dodo-agent ./cmd/dodo-agent
+	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-agent ./cmd/dodo-agent
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-server ./cmd/dodo-server
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-tui ./cmd/dodo-tui
 

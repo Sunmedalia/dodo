@@ -161,7 +161,7 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 				a.mode = m
 			}
 		}
-		if !a.modelOverridden {
+		if !a.modelOverridden && a.agentBackend == nil {
 			pid, _, mod := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
 			a.providerID = pid
 			a.model = mod

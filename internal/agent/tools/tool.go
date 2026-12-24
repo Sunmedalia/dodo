@@ -249,7 +249,7 @@ func (r *Registry) IsDeferred(name string) bool {
 }
 
 func (r *Registry) Unregister(name string) {
-	if name == "" {
+	if r == nil || name == "" {
 		return
 	}
 	r.mu.Lock()

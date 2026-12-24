@@ -17,14 +17,46 @@ func (a *AgentController) ResolvePermission(id, decision string) bool {
 	return a.ResolvePermissionWithResult(id, decision, "client").Applied
 }
 
+const maxControllerResolvedPerms = 1024
+
+func (a *AgentController) recordResolvedPermLocked(id string, res PermissionResolveResult) {
+	if a.resolvedPerms == nil {
+		a.resolvedPerms = map[string]PermissionResolveResult{}
+	}
+	if len(a.resolvedPerms) >= maxControllerResolvedPerms {
+		if _, exists := a.resolvedPerms[id]; !exists {
+			// Evict oldest arbitrary entry to cap memory in long-lived daemons.
+			for oldID := range a.resolvedPerms {
+				delete(a.resolvedPerms, oldID)
+				break
+			}
+		}
+	}
+	a.resolvedPerms[id] = res
+}
+
 // ResolvePermissionWithResult atomically resolves a pending permission request
 // at most once, returning structured deduplication metadata for multi-client
 // callers and rejecting permission IDs belonging to an earlier execution instance.
 func (a *AgentController) ResolvePermissionWithResult(id, decision, actor string) PermissionResolveResult {
 	id = strings.TrimSpace(id)
+	decision = strings.ToLower(strings.TrimSpace(decision))
 	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		actor = "client"
+	}
+	switch decision {
+	case "allow_once", "allow_always", "reject", "cancel":
+	default:
+		a.mu.RLock()
+		curInst := a.instanceID
+		a.mu.RUnlock()
+		return PermissionResolveResult{
+			PermissionID: id,
+			InstanceID:   curInst,
+			Applied:      false,
+			Reason:       "invalid_decision",
+		}
 	}
 
 	a.mu.Lock()
@@ -92,10 +124,7 @@ func (a *AgentController) ResolvePermissionWithResult(id, decision, actor string
 		ResolvedBy:   actor,
 		Applied:      true,
 	}
-	if a.resolvedPerms == nil {
-		a.resolvedPerms = map[string]PermissionResolveResult{}
-	}
-	a.resolvedPerms[perm.ID] = out
+	a.recordResolvedPermLocked(perm.ID, out)
 	a.mu.Unlock()
 
 	var res acp.RequestPermissionResult
@@ -111,7 +140,7 @@ func (a *AgentController) ResolvePermissionWithResult(id, decision, actor string
 	}
 	perm.Resolve(res)
 	a.emitNotify()
-	a.emitMuxEvent("agent.permission_resolved", decision)
+	a.emitMuxEvent("agent.permission_resolved", fmt.Sprintf("%s:%s:%s", perm.ID, decision, actor))
 	return out
 }
 
@@ -165,6 +194,10 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 		}
 	}
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return acp.CancelledPermissionResult(), context.Canceled
+	}
 	if allowAlwaysOffered && ruleKey != "" && a.allowedRules[ruleKey] {
 		if res := pickPermissionResult(req.Options, acp.PermissionAllowAlways, acp.PermissionAllowOnce); res.Outcome.Outcome == "selected" {
 			a.mu.Unlock()
@@ -212,17 +245,39 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 		return res, nil
 	case <-waitCtx.Done():
 		a.mu.Lock()
+		removed := false
 		for i, p := range a.permissions {
 			if p == perm {
 				a.permissions = append(a.permissions[:i], a.permissions[i+1:]...)
+				removed = true
 				break
 			}
 		}
+		if removed {
+			reason := "cancelled"
+			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+				reason = "timeout"
+			}
+			a.recordResolvedPermLocked(perm.ID, PermissionResolveResult{
+				PermissionID: perm.ID,
+				InstanceID:   perm.InstanceID,
+				Decision:     "cancel",
+				ResolvedBy:   "system:" + reason,
+				Applied:      false,
+				Reason:       reason,
+			})
+		}
 		a.mu.Unlock()
+		if !removed {
+			// A concurrent ResolvePermissionWithResult or cancelAllPermissionsLocked
+			// already removed perm and delivered its response.
+			return <-perm.respCh, nil
+		}
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			a.AppendSystem(fmt.Sprintf("Permission timed out after %ds: %s", timeoutSec, title))
 		}
 		a.emitNotify()
+		a.emitMuxEvent("agent.permission_resolved", perm.ID+":cancel:system")
 		return acp.CancelledPermissionResult(), waitCtx.Err()
 	}
 }
@@ -247,6 +302,14 @@ func permissionRuleKeyForCall(toolCallID, toolName, title, rawInput string) stri
 
 func (a *AgentController) cancelAllPermissionsLocked() {
 	for _, p := range a.permissions {
+		a.recordResolvedPermLocked(p.ID, PermissionResolveResult{
+			PermissionID: p.ID,
+			InstanceID:   p.InstanceID,
+			Decision:     "cancel",
+			ResolvedBy:   "system:cancel",
+			Applied:      false,
+			Reason:       "cancelled",
+		})
 		p.Resolve(acp.CancelledPermissionResult())
 	}
 	a.permissions = nil

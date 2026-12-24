@@ -356,20 +356,25 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (daemon.MuxWor
 	if ws.WorkspaceTab != nil {
 		activeTabID = ws.WorkspaceTab.ID
 	}
+	pendingReviews := 0
+	if ws.Review != nil {
+		pendingReviews = ws.Review.Summary().PendingFiles
+	}
 	wi := daemon.MuxWorkspaceInfo{
-		Ref:          WorkspaceRef(ws.ID),
-		UID:          ws.UID,
-		ID:           ws.ID,
-		Title:        ws.DisplayTitle(),
-		Active:       ws.ID == m.activeWSID,
-		Worktree:     ws.IsWorktree,
-		WorkRoot:     ws.Root,
-		Branch:       ws.Branch,
-		ActiveTabID:  activeTabID,
-		ActivePaneID: ws.ActivePaneID,
-		ZoomedPaneID: ws.ZoomedPaneID,
-		Tabs:         m.wsTabsInfoLocked(ws),
-		Panes:        panes,
+		Ref:            WorkspaceRef(ws.ID),
+		UID:            ws.UID,
+		ID:             ws.ID,
+		Title:          ws.DisplayTitle(),
+		Active:         ws.ID == m.activeWSID,
+		Worktree:       ws.IsWorktree,
+		WorkRoot:       ws.Root,
+		Branch:         ws.Branch,
+		ActiveTabID:    activeTabID,
+		ActivePaneID:   ws.ActivePaneID,
+		ZoomedPaneID:   ws.ZoomedPaneID,
+		PendingReviews: pendingReviews,
+		Tabs:           m.wsTabsInfoLocked(ws),
+		Panes:          panes,
 	}
 	if st := ws.SetupStatus(); st != nil {
 		wi.SetupState = st.State
@@ -387,10 +392,11 @@ func (m *WorkspaceManager) muxList(req daemon.MuxListRequest) daemon.MuxListResp
 	m.flushAllPendingTerminals(req.Workspace)
 	m.mu.RLock()
 	res := daemon.MuxListResponse{
-		DaemonID:   m.daemonID,
-		Root:       m.root,
-		ActiveWSID: m.activeWSID,
-		EventSeq:   m.events.CurrentSeq(),
+		DaemonID:           m.daemonID,
+		Root:               m.root,
+		ActiveWSID:         m.activeWSID,
+		EventSeq:           m.events.CurrentSeq(),
+		StructuralRevision: m.structuralRev.Load(),
 	}
 	if aws := m.activeWorkspaceLocked(); aws != nil {
 		res.ActivePaneID = aws.ActivePaneID

@@ -98,6 +98,10 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 	if targetPane == nil && strings.TrimSpace(req.PermissionID) != "" {
 		// Check whether another client already resolved this exact permission ID
 		// so late approvals return structured AlreadyResolved instead of not_found.
+		pid := strings.TrimSpace(req.PermissionID)
+		reqInst, _, hasScope := strings.Cut(pid, ":perm-")
+		hasMatchingInst := false
+		hasAnyAgent := false
 		for _, ws := range m.workspaces {
 			for _, tab := range ws.tabs {
 				for _, id := range tab.allPaneIDs() {
@@ -105,7 +109,11 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 					if p == nil || p.Agent == nil {
 						continue
 					}
-					if prev, ok := p.Agent.LookupResolvedPermission(req.PermissionID); ok {
+					hasAnyAgent = true
+					if hasScope && p.Agent.InstanceID() == reqInst {
+						hasMatchingInst = true
+					}
+					if prev, ok := p.Agent.LookupResolvedPermission(pid); ok {
 						wsID, paneID := ws.ID, p.ID
 						m.mu.RUnlock()
 						return daemon.MuxApproveResponse{
@@ -122,6 +130,10 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 					}
 				}
 			}
+		}
+		if hasScope && hasAnyAgent && !hasMatchingInst {
+			m.mu.RUnlock()
+			return daemon.MuxApproveResponse{}, staleControl("permission belongs to a different execution instance (stale)")
 		}
 	}
 	if targetPane == nil || targetPane.Agent == nil {
@@ -159,7 +171,14 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 		}, nil
 	}
 	if !res.Applied {
-		return daemon.MuxApproveResponse{}, invalidControl("could not resolve permission (" + res.Reason + "; not found or allow_always not permitted for high-risk command)")
+		switch res.Reason {
+		case "not_found":
+			return daemon.MuxApproveResponse{}, notFoundControl("pending permission not found")
+		case "instance_mismatch":
+			return daemon.MuxApproveResponse{}, staleControl("permission belongs to a different execution instance (stale)")
+		default:
+			return daemon.MuxApproveResponse{}, invalidControl("could not resolve permission (" + res.Reason + ")")
+		}
 	}
 	return daemon.MuxApproveResponse{
 		OK:           true,

@@ -19,6 +19,7 @@ const (
 	CodeUnauthorized      ErrorCode = "unauthorized"
 	CodeUnavailable       ErrorCode = "unavailable"
 	CodeTimeout           ErrorCode = "timeout"
+	CodeCancelled         ErrorCode = "cancelled"
 	CodeUnsupported       ErrorCode = "unsupported"
 	CodeInternal          ErrorCode = "internal"
 )

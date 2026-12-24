@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,22 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/tui/clientapp"
 )
+
+func testParityEndpoint(t *testing.T, cfgPath, daemonID string) (string, string) {
+	t.Helper()
+	var dir string
+	if runtime.GOOS == "windows" {
+		dir = t.TempDir()
+	} else {
+		var err error
+		dir, err = os.MkdirTemp("/tmp", "dodo-mc-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	return daemon.DaemonEndpoint(dir, cfgPath, daemonID), filepath.Join(dir, daemonID+".json")
+}
 
 type parityMockBackend struct {
 	execCnt atomic.Int32
@@ -109,13 +126,8 @@ func (s *parityMockSession) Send(ctx context.Context, prompt string, _ []string)
 func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	sockDir, err := os.MkdirTemp("/tmp", "dodo-mc-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sock := filepath.Join(sockDir, "d.sock")
-	meta := filepath.Join(sockDir, "d.json")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	sock, meta := testParityEndpoint(t, cfgPath, "daemon-mc-1")
 
 	backend := &parityMockBackend{gateCh: make(chan struct{})}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
@@ -386,5 +398,90 @@ disconnected:
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("slow client stalled daemon shutdown!")
+	}
+}
+
+func TestLocalAppClientNilSafetyClearInstanceRotationAndDeletedReview(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Nil manager local client must return CodeUnavailable cleanly without panicking.
+	nilClient := core.NewLocalAppClient(nil)
+	if _, err := nilClient.Queries.ListWorkspaces(ctx); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Queries, got %v", err)
+	}
+	if _, err := nilClient.Layout.NewWorkspace(ctx, "ws"); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Layout, got %v", err)
+	}
+	if _, err := nilClient.Agent.AgentSnapshot(ctx, "agent"); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Agent, got %v", err)
+	}
+	if _, err := nilClient.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{PermissionID: "p1", Decision: "allow_once"}); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Approvals, got %v", err)
+	}
+	if _, err := nilClient.Review.ListReviewFiles(ctx, 1); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Review, got %v", err)
+	}
+	if _, err := nilClient.Tasks.ListRuns(ctx); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Tasks, got %v", err)
+	}
+
+	// 2. AgentController.Clear() rotates InstanceID -> stale permission ID returns CodeStalePrecondition;
+	//    deleted review file on disk returns CodeStalePrecondition!
+	root := t.TempDir()
+	backend := &parityMockBackend{}
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:         root,
+		Config:       config.Default(),
+		AgentBackend: backend,
+		SkipTermPTY:  true,
+	})
+	defer mgr.Close()
+
+	localClient := core.NewLocalAppClient(mgr)
+	ag := mgr.ActiveWorkspace().PrimaryAgent()
+	oldInstance := ag.InstanceID()
+	ag.Clear()
+	if ag.InstanceID() == oldInstance {
+		t.Fatal("expected AgentController.Clear() to rotate InstanceID")
+	}
+	if _, err := localClient.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
+		PermissionID: oldInstance + ":perm-1",
+		Decision:     "allow_once",
+		ClientID:     "stale-client",
+	}); !appport.IsCode(err, appport.CodeStalePrecondition) {
+		t.Fatalf("expected CodeStalePrecondition for pre-Clear permission ID, got %v", err)
+	}
+
+	// Trigger write-review, then delete file from disk -> must fail stale hash check!
+	if err := localClient.Agent.SendPrompt(ctx, appport.PromptRequest{
+		Target: "agent",
+		Prompt: "write-review",
+	}); err != nil {
+		t.Fatalf("SendPrompt write-review: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := localClient.Agent.AgentSnapshot(ctx, "agent")
+		if err == nil && !snap.TurnActive && len(snap.Items) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	revSnap, err := localClient.Review.ListReviewFiles(ctx, 1)
+	if err != nil || len(revSnap.Files) == 0 {
+		t.Fatalf("expected review file, got %+v err=%v", revSnap, err)
+	}
+	rf := revSnap.Files[0]
+	if err := os.Remove(rf.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localClient.Review.DecideReviewFile(ctx, appport.ReviewDecision{
+		WorkspaceID:      1,
+		Path:             rf.Path,
+		Action:           "accept",
+		ExpectedRevision: rf.Revision,
+		ExpectedHash:     rf.ContentHash,
+	}); !appport.IsCode(err, appport.CodeStalePrecondition) {
+		t.Fatalf("expected CodeStalePrecondition when review file deleted on disk, got %v", err)
 	}
 }

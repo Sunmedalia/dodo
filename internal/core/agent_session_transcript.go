@@ -299,6 +299,13 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.switching = false
 		clearedSwitching = true
 		a.sessionSeq++
+		if m := strings.TrimSpace(custom.sess.Mode()); m != "" {
+			a.mode = m
+		}
+		a.goalState = nil
+		a.loopState = nil
+		a.mcpStatuses = nil
+		a.cancelAllPermissionsLocked()
 		a.instanceID = newControllerInstanceID()
 		a.allowedRules = map[string]bool{}
 		a.resolvedPerms = map[string]PermissionResolveResult{}
@@ -347,6 +354,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 		a.items = nil
 		a.markItemsDirtyLocked()
 		a.draft = ""
+		a.cancelAllPermissionsLocked()
 		a.instanceID = newControllerInstanceID()
 		a.allowedRules = map[string]bool{}
 		a.resolvedPerms = map[string]PermissionResolveResult{}

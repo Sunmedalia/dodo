@@ -201,3 +201,7 @@ func notFoundControl(msg string) error {
 func busyControl(msg string) error {
 	return &daemon.ControlError{Code: daemon.CodeControlBusy, Message: msg}
 }
+
+func staleControl(msg string) error {
+	return &daemon.ControlError{Code: daemon.CodeControlStale, Message: msg}
+}

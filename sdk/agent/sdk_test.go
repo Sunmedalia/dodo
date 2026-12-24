@@ -224,8 +224,17 @@ func TestExternalModuleBuildAndRunSession(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 	extDir := t.TempDir()
 
+	goVersion := "1.24"
+	if modData, err := os.ReadFile(filepath.Join(repoRoot, "go.mod")); err == nil {
+		for _, line := range strings.Split(string(modData), "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go "); ok && strings.TrimSpace(rest) != "" {
+				goVersion = strings.TrimSpace(rest)
+				break
+			}
+		}
+	}
 	goMod := "module example.com/external-dodo-agent-app\n\n" +
-		"go 1.26.2\n\n" +
+		"go " + goVersion + "\n\n" +
 		"require dodo v0.0.0\n\n" +
 		"replace dodo => " + filepath.ToSlash(repoRoot) + "\n"
 	if err := os.WriteFile(filepath.Join(extDir, "go.mod"), []byte(goMod), 0644); err != nil {

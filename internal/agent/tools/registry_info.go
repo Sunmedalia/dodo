@@ -1,5 +1,7 @@
 package tools
 
+import "sort"
+
 // ToolNames returns sorted-order snapshots of currently active and deferred
 // tool names registered in r for capability inspection before execution.
 func (r *Registry) ToolNames() (active, deferred []string) {
@@ -15,5 +17,7 @@ func (r *Registry) ToolNames() (active, deferred []string) {
 			active = append(active, name)
 		}
 	}
+	sort.Strings(active)
+	sort.Strings(deferred)
 	return active, deferred
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 	o "dodo/internal/orchestration"
 	"dodo/internal/terminal"
@@ -143,6 +144,7 @@ func (m *WorkspaceManager) executeOrchestration(ctx context.Context, q o.Request
 		m.orch.sessions.Delete(q.Caller)
 	}
 	if err == nil && out.RunID != "" && q.Op != "task.show" {
+		m.publishEvent(events.Event{Type: "task.updated", Detail: q.Op + ":" + out.RunID})
 		m.emitChange()
 	}
 	return out, err

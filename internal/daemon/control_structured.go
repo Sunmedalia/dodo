@@ -6,7 +6,55 @@ const (
 	ActionMuxAgentSnapshot = "mux.agent.snapshot"
 	ActionMuxReviewList    = "mux.review.list"
 	ActionMuxReviewDecide  = "mux.review.decide"
+	ActionOrchestrate      = "orchestrate"
 )
+
+// Pure-stdlib wire DTOs matching internal/orchestration JSON contracts so
+// independent clients (internal/client, cmd/dodo-tui) never transitively link
+// server-side SQLite or internal/orchestration implementations.
+type MuxOrchestrationRequest struct {
+	Op     string `json:"op"`
+	Run    string `json:"run,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Agent  string `json:"agent,omitempty"`
+	Choice string `json:"choice,omitempty"`
+}
+
+type MuxOrchestrationGate struct {
+	ID         string   `json:"id"`
+	Question   string   `json:"question"`
+	Options    []string `json:"options,omitempty"`
+	Resolution string   `json:"resolution,omitempty"`
+}
+
+type MuxOrchestrationDispatch struct {
+	ID     string `json:"id"`
+	Worker string `json:"worker"`
+	Pane   string `json:"pane,omitempty"`
+}
+
+type MuxOrchestrationTask struct {
+	ID       string                     `json:"id"`
+	Title    string                     `json:"title"`
+	Status   string                     `json:"status"`
+	Agent    string                     `json:"agent"`
+	Reason   string                     `json:"reason,omitempty"`
+	Attempts []MuxOrchestrationDispatch `json:"attempts,omitempty"`
+	Gates    []MuxOrchestrationGate     `json:"gates,omitempty"`
+}
+
+type MuxOrchestrationRun struct {
+	ID     string                 `json:"id"`
+	Title  string                 `json:"title"`
+	Status string                 `json:"status"`
+	Tasks  []MuxOrchestrationTask `json:"tasks,omitempty"`
+}
+
+type MuxOrchestrationResponse struct {
+	RunID string                `json:"runId,omitempty"`
+	Runs  []MuxOrchestrationRun `json:"runs,omitempty"`
+}
 
 type MuxAgentSnapshotRequest struct {
 	Target string `json:"target,omitempty"`

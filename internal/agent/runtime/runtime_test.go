@@ -391,3 +391,171 @@ func (p *privilegedTestTool) Execute(ctx context.Context, ec *tools.ExecContext,
 	n := p.count.Add(1)
 	return tools.ToolOutput{Text: "executed:" + string(rune('0'+n)), Title: "PrivOp"}
 }
+
+func TestRuntimeNonInteractiveAutoApproveCrossWorkspaceDoesNotDeadlock(t *testing.T) {
+	ws := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside-secret\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	readArgs, _ := json.Marshal(map[string]any{"file_path": outsideFile})
+	prov := &scriptedProvider{
+		steps: []scriptedStep{
+			{
+				toolCalls: []llm.StreamEvent{{
+					Kind:       llm.EventToolCallDone,
+					ToolCallID: "call-xws",
+					ToolName:   "Read",
+					Args:       readArgs,
+				}},
+				stopReason: "tool_use",
+			},
+			{
+				text:       "cross-workspace denied cleanly",
+				stopReason: acp.StopReasonEndTurn,
+			},
+		},
+	}
+
+	sess, err := NewSession(Options{
+		WorkspaceRoot: ws,
+		SessionDir:    filepath.Join(t.TempDir(), "sessions"),
+		Mode:          "auto",
+		AutoApprove:   true,
+		Interactive:   false,
+		Provider:      prov,
+		ProviderID:    "mock",
+		Model:         "mock-1",
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := sess.Send(ctx, "read outside file", harness.PromptOptions{})
+	if err != nil {
+		t.Fatalf("expected non-interactive cross-workspace call to finish without deadlocking, got res=%+v err=%v", res, err)
+	}
+	if res.Status != TurnIncomplete || res.StopReason != acp.StopReasonRefusal {
+		t.Fatalf("expected cross-workspace denial to stop with TurnIncomplete/refusal, got res=%+v", res)
+	}
+	if !strings.Contains(res.Text, "permission denial") {
+		t.Fatalf("expected permission denial explanation, got %q", res.Text)
+	}
+}
+
+func TestRuntimeDenyAllConflictCloseWaitAndNoInboxLeak(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("DODO_INBOX_FILE", filepath.Join(t.TempDir(), "inbox.json"))
+
+	// 1. AutoApprove + DenyAll must be rejected by NewSession.
+	if _, err := NewSession(Options{
+		WorkspaceRoot: ws,
+		AutoApprove:   true,
+		DenyAll:       true,
+		Provider:      &scriptedProvider{},
+	}); err == nil {
+		t.Fatal("expected NewSession to reject AutoApprove && DenyAll")
+	}
+
+	// 2. PermissionBroker fails closed: DenyAll beats AutoApprove if constructed directly.
+	broker := NewPermissionBroker(PermissionBrokerOptions{
+		AutoApprove: true,
+		DenyAll:     true,
+	})
+	permRes, err := broker.Request(context.Background(), acp.RequestPermissionParams{
+		ToolCall: acp.ToolCallSummary{ToolCallID: "tc-1", Title: "Test", Kind: "Bash"},
+		Options: []acp.PermissionOption{
+			{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce},
+			{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
+		},
+	})
+	if err != nil || permRes.Outcome.OptionID != "reject_once" {
+		t.Fatalf("expected fail-closed denyAll to reject, got res=%+v err=%v", permRes, err)
+	}
+
+	// 3. Standalone session must NOT expose Inbox tool even when DODO_INBOX_FILE is set,
+	//    and Close() during an active turn must deliver EventTurnFinished before EventSessionClosed.
+	prov := &scriptedProvider{steps: []scriptedStep{{waitCtx: true}}}
+	sess, err := NewSession(Options{
+		WorkspaceRoot: ws,
+		SessionDir:    filepath.Join(t.TempDir(), "sessions"),
+		Provider:      prov,
+		ProviderID:    "mock",
+		Model:         "mock-1",
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	for _, toolName := range sess.Capabilities().AvailableTools {
+		if toolName == "Inbox" {
+			t.Fatalf("standalone session leaked Inbox tool in Capabilities: %v", sess.Capabilities().AvailableTools)
+		}
+	}
+
+	evCh, unsub := sess.Subscribe(64)
+	defer unsub()
+	turnCh, err := sess.StartTurn(context.Background(), "hang until close", harness.PromptOptions{})
+	if err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	res := <-turnCh
+	if res.Status != TurnCancelled {
+		t.Fatalf("expected TurnCancelled on Close(), got %+v", res)
+	}
+
+	var kinds []EventKind
+	for ev := range evCh {
+		kinds = append(kinds, ev.Kind)
+	}
+	finIdx, closedIdx := -1, -1
+	for i, k := range kinds {
+		if k == EventTurnFinished {
+			finIdx = i
+		}
+		if k == EventSessionClosed {
+			closedIdx = i
+		}
+	}
+	if finIdx < 0 || closedIdx < 0 || finIdx >= closedIdx {
+		t.Fatalf("expected EventTurnFinished before EventSessionClosed, got %v", kinds)
+	}
+}
+
+func TestRuntimeRunLoopTimeoutReturnsIncomplete(t *testing.T) {
+	ws := t.TempDir()
+	prov := &scriptedProvider{
+		steps: []scriptedStep{{delay: 150 * time.Millisecond, text: "slow", stopReason: acp.StopReasonEndTurn}},
+	}
+	sess, err := NewSession(Options{
+		WorkspaceRoot: ws,
+		SessionDir:    filepath.Join(t.TempDir(), "sessions"),
+		Provider:      prov,
+		ProviderID:    "mock",
+		Model:         "mock-1",
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, res, _ := sess.RunLoop(ctx, harness.LoopConfig{
+		Prompt:        "tick",
+		Interval:      10 * time.Second,
+		MaxIterations: 5,
+	})
+	if res.Status != TurnIncomplete {
+		t.Fatalf("expected RunLoop timeout to classify as TurnIncomplete, got %+v", res)
+	}
+}

@@ -24,13 +24,19 @@ var (
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	code, err := run(os.Args[1:])
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "dodo-tui:", err)
-		os.Exit(1)
+		if code == 0 {
+			code = 1
+		}
+	}
+	if code != 0 {
+		os.Exit(code)
 	}
 }
 
-func run(args []string) error {
+func run(args []string) (int, error) {
 	var (
 		socketPath string
 		rootDir    string
@@ -40,18 +46,26 @@ func run(args []string) error {
 		showVer    bool
 	)
 	fs := flag.NewFlagSet("dodo-tui", flag.ContinueOnError)
-	fs.StringVar(&socketPath, "socket", "", "Daemon socket or TCP/SSH endpoint to connect to")
+	fs.StringVar(&socketPath, "socket", "", "Daemon socket, named pipe, or ssh:// endpoint to connect to")
 	fs.StringVar(&rootDir, "root", "", "Find running daemon matching this project directory")
 	fs.StringVar(&configPath, "config", "", "Optional config path used for daemon discovery")
 	fs.StringVar(&mode, "mode", "structured", "Client mode: structured (independent RPC client) or attach (remote TTY)")
 	fs.StringVar(&clientID, "client-id", "", "Optional client identifier for multi-client approval attribution")
 	fs.BoolVar(&showVer, "version", false, "Print version and exit")
 	if err := fs.Parse(args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
 	}
 	if showVer {
 		fmt.Printf("dodo-tui %s (%s)\n", version, buildID)
-		return nil
+		return 0, nil
+	}
+
+	modeVal := strings.ToLower(strings.TrimSpace(mode))
+	if modeVal != "structured" && modeVal != "attach" {
+		return 1, fmt.Errorf("unknown --mode %q (expected structured or attach)", mode)
 	}
 
 	endpoint := strings.TrimSpace(socketPath)
@@ -64,48 +78,66 @@ func run(args []string) error {
 			var err error
 			target, err = os.Getwd()
 			if err != nil {
-				return err
+				return 1, err
 			}
 		}
 		list, err := daemon.List(configPath)
 		if err != nil {
-			return err
+			return 1, err
 		}
 		info, ok := daemon.FindBestMatch(list, target)
 		if !ok {
-			return fmt.Errorf("no running dodo-server or dodo daemon found for %s (start one or pass --socket)", target)
+			return 1, fmt.Errorf("no running dodo-server or dodo daemon found for %s (start one or pass --socket)", target)
 		}
 		endpoint = info.SocketPath
 	}
 
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
-		return fmt.Errorf("open terminal tty: %w", err)
+		return 1, fmt.Errorf("open terminal tty: %w", err)
 	}
 
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	switch modeVal {
 	case "attach":
-		notice, err := attach.AttachWithOptions(endpoint, "", "", devTty, attach.AttachOptions{WorkspaceMode: "ade"})
+		attached := false
+		notice, err := attach.AttachWithOptions(endpoint, "", "", devTty, attach.AttachOptions{
+			WorkspaceMode: "ade",
+			OnAttached:    func() { attached = true },
+		})
 		if err != nil {
-			_ = devTty.Close()
-			return err
+			if !attached {
+				_ = devTty.Close()
+			}
+			return 1, err
 		}
-		if notice.Reason == daemon.DetachError && notice.Message != "" {
-			return errors.New(notice.Message)
+		if notice.Reason == daemon.DetachError {
+			msg := strings.TrimSpace(notice.Message)
+			if msg == "" {
+				msg = "daemon error"
+			}
+			code := notice.ExitCode
+			if code == 0 {
+				code = 1
+			}
+			return code, errors.New(msg)
 		}
-		return nil
+		if notice.Message != "" {
+			fmt.Fprintln(os.Stderr, notice.Message)
+		}
+		return notice.ExitCode, nil
 	case "structured":
 		inputTTY := tty.NewInputTty(devTty, os.Getenv("TERM"))
 		screen, err := tcell.NewTerminfoScreenFromTty(inputTTY)
 		if err != nil {
 			_ = devTty.Close()
-			return err
+			return 1, err
 		}
 		if err := screen.Init(); err != nil {
 			_ = devTty.Close()
-			return err
+			return 1, err
 		}
 		defer screen.Fini()
+		screen.EnablePaste()
 
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -116,9 +148,12 @@ func run(args []string) error {
 			Client:   wbClient,
 			Screen:   screen,
 		})
-		return app.Run(ctx)
+		if err := app.Run(ctx); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	default:
 		_ = devTty.Close()
-		return fmt.Errorf("unknown --mode %q (expected structured or attach)", mode)
+		return 1, fmt.Errorf("unknown --mode %q (expected structured or attach)", mode)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/acp"
@@ -27,9 +28,10 @@ type scriptToolCall struct {
 }
 
 type scriptedFileProvider struct {
-	mu    sync.Mutex
-	steps []scriptStep
-	idx   int
+	mu      sync.Mutex
+	steps   []scriptStep
+	idx     int
+	callSeq atomic.Uint64
 }
 
 func loadScriptedFileProvider(path string) (*scriptedFileProvider, error) {
@@ -75,10 +77,10 @@ func (p *scriptedFileProvider) Stream(ctx context.Context, _ llm.StreamRequest, 
 	if step.Text != "" {
 		onEvent(llm.StreamEvent{Kind: llm.EventTextDelta, Text: step.Text})
 	}
-	for i, tc := range step.ToolCalls {
+	for _, tc := range step.ToolCalls {
 		id := tc.ID
 		if id == "" {
-			id = fmt.Sprintf("mock-call-%d", i+1)
+			id = fmt.Sprintf("mock-call-%d", p.callSeq.Add(1))
 		}
 		args := tc.Args
 		if len(args) == 0 {

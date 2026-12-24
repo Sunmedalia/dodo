@@ -153,15 +153,24 @@ func (a *AgentController) SetAgentBackend(b AgentBackend) {
 	if a == nil {
 		return
 	}
+	var id, modelName string
+	if b != nil {
+		id = strings.TrimSpace(b.ID())
+		modelName = strings.TrimSpace(b.Capabilities().Name)
+	}
 	a.mu.Lock()
 	a.agentBackend = b
 	if b != nil {
-		if id := strings.TrimSpace(b.ID()); id != "" {
+		if id != "" {
 			a.providerID = id
 		}
-		if caps := b.Capabilities(); caps.Name != "" {
-			a.model = caps.Name
+		if modelName != "" {
+			a.model = modelName
 		}
+	} else {
+		pid, _, mod := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
+		a.providerID = pid
+		a.model = mod
 	}
 	a.mu.Unlock()
 }
@@ -179,11 +188,7 @@ func (a *AgentController) BackendCapabilities() AgentBackendCapabilities {
 	hasOrch := a.toolScopeDispatchedWorker || len(a.orchestrationTools) > 0
 	a.mu.RUnlock()
 	if b != nil {
-		caps := b.Capabilities()
-		caps.HostInbox = hasInbox
-		caps.HostGroup = hasGroup
-		caps.HostOrchestration = hasOrch
-		return caps
+		return b.Capabilities()
 	}
 	return AgentBackendCapabilities{
 		Name:                    config.NativeAgentID,
@@ -322,12 +327,16 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 		if ev.IsError {
 			st = "failed"
 		}
+		detail := ev.Detail
+		if len(detail) > 32*1024 {
+			detail = strings.ToValidUTF8(detail[:32*1024], "") + "\n…[truncated]"
+		}
 		updated := false
 		for i := len(a.items) - 1; i >= 0; i-- {
 			if a.items[i].Kind == ItemToolCall && a.items[i].ID == ev.ToolCallID && ev.ToolCallID != "" {
 				a.items[i].ToolStatus = st
 				a.items[i].Finished = true
-				a.items[i].Detail = ev.Detail
+				a.items[i].Detail = detail
 				a.items[i].Summary = ev.Title
 				a.markItemsDirtyLocked()
 				updated = true
@@ -340,7 +349,7 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 				ID:         ev.ToolCallID,
 				ToolName:   ev.ToolName,
 				Title:      ev.Title,
-				Detail:     ev.Detail,
+				Detail:     detail,
 				ToolStatus: st,
 				Finished:   true,
 				CreatedAt:  time.Now(),

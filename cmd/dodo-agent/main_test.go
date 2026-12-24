@@ -66,7 +66,7 @@ func TestDodoAgentStandaloneEmptyConfigCapabilitiesApprovalCancelAndResume(t *te
 		"content":   "hello from dodo-agent\n",
 	})
 	cmdArgs, _ := json.Marshal(map[string]any{
-		"command": "touch approved_marker.txt",
+		"command": "echo ok > approved_marker.txt",
 	})
 	runScript := writeMockScript(t, scriptDir, "run.json", []scriptStep{
 		{

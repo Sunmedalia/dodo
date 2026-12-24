@@ -215,15 +215,64 @@ type Session struct {
 	activeTurn    bool
 	activeTurnID  string
 	turnCancel    context.CancelFunc
+	turnDone      chan struct{}
 	turnSeq       uint64
 	state         string
 	lastError     string
 	activeTextBuf strings.Builder
 
-	seq   atomic.Uint64
-	subMu sync.Mutex
-	subs  map[uint64]*subscriber
-	subID uint64
+	seq        atomic.Uint64
+	subMu      sync.Mutex
+	subsClosed bool
+	subs       map[uint64]*subscriber
+	subID      uint64
+}
+
+// InspectCapabilities returns the standalone/host capability report for opts
+// without requiring an LLM provider to be configured.
+func InspectCapabilities(opts Options) Capabilities {
+	ws, _ := resolveWorkspaceDir(opts.WorkspaceRoot)
+	na := opts.Config
+	if strings.TrimSpace(opts.Mode) != "" {
+		na.DefaultMode = strings.TrimSpace(opts.Mode)
+	}
+	readOnly := opts.ReadOnly
+	if !opts.Interactive {
+		readOnly = readOnly || !config.IsWritableMode(na.EffectiveMode())
+	}
+	registry := tools.DefaultRegistry()
+	if opts.Host.InboxHandler == nil {
+		registry.Unregister("Inbox")
+	}
+	for _, t := range opts.Host.DeferredTools {
+		if t != nil {
+			registry.RegisterDeferred(t)
+		}
+	}
+	for _, t := range opts.Host.ActiveTools {
+		if t != nil {
+			registry.Register(t)
+		}
+	}
+	activeTools, deferredTools := registry.ToolNames()
+	return Capabilities{
+		WorkspaceRoot:     ws,
+		Mode:              na.EffectiveMode(),
+		ProviderID:        strings.TrimSpace(opts.ProviderID),
+		Model:             strings.TrimSpace(opts.Model),
+		AvailableTools:    activeTools,
+		DeferredTools:     deferredTools,
+		SupportedRunModes: []string{"single_turn", "conversation", "goal", "loop"},
+		Host: HostCapabilities{
+			Inbox:         opts.Host.InboxHandler != nil,
+			Group:         opts.Host.HasGroup,
+			Orchestration: opts.Host.HasOrch,
+			ReviewHook:    opts.Host.OnWrite != nil,
+			Interactive:   opts.Interactive,
+			ReadOnly:      readOnly,
+			AutoApprove:   opts.AutoApprove,
+		},
+	}
 }
 
 // NewSession creates a fresh Native Agent runtime session with its own
@@ -269,6 +318,9 @@ func resolveWorkspaceDir(ws string) (string, error) {
 }
 
 func openSession(opts Options, mustExist bool) (*Session, error) {
+	if opts.AutoApprove && opts.DenyAll {
+		return nil, errors.New("autoApprove and denyAll are mutually exclusive")
+	}
 	ws, err := resolveWorkspaceDir(opts.WorkspaceRoot)
 	if err != nil {
 		return nil, err
@@ -365,11 +417,12 @@ func openSession(opts Options, mustExist bool) (*Session, error) {
 		}
 	}
 	s.broker = NewPermissionBroker(PermissionBrokerOptions{
-		InstanceID:  instID,
-		AutoApprove: opts.AutoApprove,
-		DenyAll:     opts.DenyAll,
-		Timeout:     permTimeout,
-		PolicyFn:    opts.PermissionFn,
+		InstanceID:     instID,
+		AutoApprove:    opts.AutoApprove,
+		DenyAll:        opts.DenyAll,
+		NonInteractive: !opts.Interactive,
+		Timeout:        permTimeout,
+		PolicyFn:       opts.PermissionFn,
 		OnRequest: func(req PermissionRequest) {
 			cp := req
 			s.publish(RuntimeEvent{
@@ -387,6 +440,10 @@ func openSession(opts Options, mustExist bool) (*Session, error) {
 	})
 
 	registry := tools.DefaultRegistry()
+	if opts.Host.InboxHandler == nil {
+		// Prevent standalone/SDK sessions from leaking parent workbench DODO_INBOX_FILE.
+		registry.Unregister("Inbox")
+	}
 	for _, t := range opts.Host.DeferredTools {
 		if t != nil {
 			registry.RegisterDeferred(t)
@@ -557,6 +614,12 @@ func (s *Session) Subscribe(bufSize int) (<-chan RuntimeEvent, func()) {
 	}
 	sub := &subscriber{ch: make(chan RuntimeEvent, bufSize)}
 	s.subMu.Lock()
+	if s.subsClosed {
+		sub.closed = true
+		close(sub.ch)
+		s.subMu.Unlock()
+		return sub.ch, func() {}
+	}
 	s.subID++
 	id := s.subID
 	s.subs[id] = sub
@@ -611,14 +674,26 @@ func (s *Session) publish(ev RuntimeEvent) {
 }
 
 func (s *Session) handleHarnessEvent(ev harness.Event) {
-	if ev.Kind == harness.EventTextDelta && ev.Text != "" {
-		s.mu.Lock()
-		s.activeTextBuf.WriteString(ev.Text)
-		s.mu.Unlock()
+	s.mu.Lock()
+	switch ev.Kind {
+	case harness.EventStepReset:
+		s.activeTextBuf.Reset()
+	case harness.EventTextDelta:
+		if ev.Text != "" {
+			// Cap in-memory buffer so long Goal/Loop runs cannot grow unboundedly.
+			if s.activeTextBuf.Len() < 1<<20 {
+				s.activeTextBuf.WriteString(ev.Text)
+			}
+		}
+	}
+	turnID := s.activeTurnID
+	s.mu.Unlock()
+	if turnID == "" {
+		turnID = ev.TurnID
 	}
 	cp := ev
 	s.publish(RuntimeEvent{
-		TurnID:       ev.TurnID,
+		TurnID:       turnID,
 		Kind:         EventHarness,
 		HarnessEvent: &cp,
 	})
@@ -636,7 +711,10 @@ func (s *Session) ResolvePermission(permID string, decision PermissionDecision, 
 
 // SetMode changes the session permission/execution mode (auto|plan|ask|bypass).
 func (s *Session) SetMode(mode string) error {
-	if s.sess == nil {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || s.sess == nil {
 		return errors.New("session is closed")
 	}
 	return s.sess.SetMode(mode)
@@ -644,17 +722,17 @@ func (s *Session) SetMode(mode string) error {
 
 // Cancel interrupts the active turn and cancels waiting permission prompts.
 func (s *Session) Cancel() {
+	s.broker.CancelAll("client:cancel")
 	s.mu.Lock()
 	cancel := s.turnCancel
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	s.broker.CancelAll("client:cancel")
 }
 
-// Close cancels any running work, closes the underlying harness session,
-// releases owned workspace backends, and closes all subscriber channels.
+// Close cancels any running work, waits for active turns to unwind, closes the
+// underlying harness session, releases owned backends, and closes subscribers.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -664,12 +742,16 @@ func (s *Session) Close() error {
 	s.closed = true
 	s.state = "closed"
 	cancel := s.turnCancel
+	turnDone := s.turnDone
 	s.mu.Unlock()
 
+	s.broker.Close()
 	if cancel != nil {
 		cancel()
 	}
-	s.broker.Close()
+	if turnDone != nil {
+		<-turnDone
+	}
 	s.publish(RuntimeEvent{Kind: EventSessionClosed})
 
 	if s.sess != nil {
@@ -679,6 +761,7 @@ func (s *Session) Close() error {
 		s.ownedBackend.Close()
 	}
 	s.subMu.Lock()
+	s.subsClosed = true
 	for id, sub := range s.subs {
 		if !sub.closed {
 			sub.closed = true

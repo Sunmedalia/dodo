@@ -175,8 +175,8 @@ func TestCoreWorkbenchWithMockAgentBackendAndPartialSessionResilience(t *testing
 		t.Fatal("expected primary agent pane")
 	}
 	caps := ag1.BackendCapabilities()
-	if caps.Kind != "mock" || !caps.HostInbox {
-		t.Fatalf("expected mock backend capabilities with workbench inbox host, got %+v", caps)
+	if caps.Kind != "mock" || !caps.SupportsApproval || caps.SupportsRewind || caps.HostInbox {
+		t.Fatalf("expected honest mock backend capabilities without undeclared host tools, got %+v", caps)
 	}
 
 	// External CLI capability honesty check.

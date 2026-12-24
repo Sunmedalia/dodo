@@ -306,3 +306,78 @@ func TestIndependentClientAppWithPureMockService(t *testing.T) {
 		t.Fatalf("unexpected rendered TUI frame:\n%s", out)
 	}
 }
+
+func (f *fakeWorkbenchService) CapturePane(_ context.Context, _ string, _ int) (appport.TerminalCapture, error) {
+	return appport.TerminalCapture{Lines: []string{"$ echo hello", "hello"}}, nil
+}
+func (f *fakeWorkbenchService) SendTerminalInput(context.Context, string, string, bool) error {
+	return nil
+}
+
+func TestClientAppResyncDownwardSeqEmptyPermAndConcurrentDraw(t *testing.T) {
+	ctx := context.Background()
+	svc := newFakeWorkbench()
+	client := appport.WorkbenchClient{
+		Queries:   svc,
+		Agent:     svc,
+		Approvals: svc,
+		Review:    svc,
+		Tasks:     svc,
+		Terminal:  svc,
+	}
+	scr := newMockScreen(t, 80, 24)
+	app := New(Options{ClientID: "tui-race", Client: client, Screen: scr})
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	// 1. Daemon restart with LOWER event seq must reset LastEventSeq downward.
+	if err := app.ApplyEvent(ctx, appport.EventEnvelope{
+		DaemonID: "mock-daemon-1",
+		Seq:      50,
+		Type:     "agent.turn_end",
+	}); err != nil {
+		t.Fatalf("ApplyEvent initial seq: %v", err)
+	}
+	if app.ViewState().LastEventSeq != 50 {
+		t.Fatalf("expected seq 50, got %d", app.ViewState().LastEventSeq)
+	}
+	svc.mu.Lock()
+	svc.daemonID = "mock-daemon-restarted"
+	svc.mu.Unlock()
+	if err := app.ApplyEvent(ctx, appport.EventEnvelope{
+		DaemonID:       "mock-daemon-restarted",
+		Seq:            3,
+		Type:           "events.resync_required",
+		ResyncRequired: true,
+		ResyncReason:   "daemon_changed",
+	}); err != nil {
+		t.Fatalf("ApplyEvent restart: %v", err)
+	}
+	if vs := app.ViewState(); vs.DaemonID != "mock-daemon-restarted" || vs.LastEventSeq != 3 {
+		t.Fatalf("expected LastEventSeq reset to 3 after daemon restart, got %+v", vs)
+	}
+
+	// 2. Empty permissions must fail locally with CodeNotFound instead of wildcard resolution.
+	app.mu.Lock()
+	app.agent.Permissions = nil
+	app.mu.Unlock()
+	if _, err := app.ResolveTopPermission(ctx, "allow_once"); !appport.IsCode(err, appport.CodeNotFound) {
+		t.Fatalf("expected CodeNotFound when no permission pending, got %v", err)
+	}
+
+	// 3. Concurrent RefreshFocused (Terminal view) + Draw must be race-free.
+	app.SetView(ViewTerminal)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = app.RefreshFocused(ctx)
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		app.Draw()
+	}
+	wg.Wait()
+}

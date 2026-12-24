@@ -263,6 +263,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		if !opts.JSONOutput {
 			fmt.Println()
 		}
+		if lState.LastOutcome == "timeout" || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return agentExitIncomplete, nil
+		}
 		switch lState.Status {
 		case harness.LoopCompleted:
 			return agentExitOK, nil

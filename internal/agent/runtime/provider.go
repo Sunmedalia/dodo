@@ -51,13 +51,11 @@ func ResolveProviders(opts ProviderResolveOptions) (ResolvedProviders, error) {
 	na := opts.NativeConfig
 	overrideProv := strings.TrimSpace(opts.OverrideProvider)
 	overrideModel := strings.TrimSpace(opts.OverrideModel)
-	if opts.StrictOverride {
-		if overrideProv != "" {
-			na.DefaultProvider = overrideProv
-		}
-		if overrideModel != "" {
-			na.DefaultModel = overrideModel
-		}
+	if overrideProv != "" {
+		na.DefaultProvider = overrideProv
+	}
+	if overrideModel != "" {
+		na.DefaultModel = overrideModel
 	}
 
 	provID, provCfg, model := config.ResolveActiveNativeProvider(na, opts.Secrets)
@@ -68,9 +66,18 @@ func ResolveProviders(opts ProviderResolveOptions) (ResolvedProviders, error) {
 		if overrideModel != "" && !strings.EqualFold(overrideModel, model) {
 			return ResolvedProviders{}, fmt.Errorf("model %q is not configured or is disabled for provider %q", overrideModel, provID)
 		}
-	} else if overrideProv != "" && overrideModel != "" {
-		if pc, ok := na.EffectiveProviderConfig(overrideProv); ok && !pc.Disabled {
-			provID, provCfg, model = overrideProv, pc, overrideModel
+	} else {
+		if overrideProv != "" {
+			if pc, ok := na.EffectiveProviderConfig(overrideProv); ok && !pc.Disabled {
+				provID, provCfg = overrideProv, pc
+				if overrideModel != "" {
+					model = overrideModel
+				} else if m := na.DefaultModelForProvider(overrideProv); m != "" {
+					model = m
+				}
+			}
+		} else if overrideModel != "" && provID != "" {
+			model = overrideModel
 		}
 	}
 	if provID == "" || model == "" {

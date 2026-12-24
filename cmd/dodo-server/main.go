@@ -30,6 +30,7 @@ type serverFlags struct {
 	noSession      bool
 	restoreSession bool
 	resumeID       string
+	showVersion    bool
 }
 
 func main() {
@@ -51,9 +52,17 @@ func runServer(ctx context.Context, args []string) error {
 	fs.BoolVar(&f.noSession, "no-session", false, "Disable restoring or auto-saving workbench session snapshots")
 	fs.BoolVar(&f.restoreSession, "restore-session", false, "Force restoring saved workbench snapshot on startup")
 	fs.StringVar(&f.resumeID, "resume", "", "Optional Native Agent session ID (or 'latest') to resume")
+	fs.BoolVar(&f.showVersion, "version", false, "Print version and exit")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if f.showVersion {
+		fmt.Printf("dodo-server %s (%s)\n", version, buildID)
+		return nil
 	}
 	if f.root == "" && fs.NArg() > 0 {
 		f.root = fs.Arg(0)
@@ -63,6 +72,7 @@ func runServer(ctx context.Context, args []string) error {
 
 func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBackend) error {
 	daemon.IgnoreSIGHUP()
+	defer daemon.IgnoreSIGHUP()
 	root := strings.TrimSpace(f.root)
 	if root == "" {
 		var err error
@@ -91,6 +101,11 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		return err
 	}
 
+	effCfgPath := strings.TrimSpace(f.configPath)
+	if effCfgPath == "" {
+		effCfgPath = cfg.FilePath
+	}
+
 	daemonID := strings.TrimSpace(f.daemonID)
 	if daemonID == "" {
 		var genErr error
@@ -101,17 +116,29 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		}
 	}
 	socketPath := strings.TrimSpace(f.socketPath)
+	metaPath := strings.TrimSpace(f.metaPath)
 	if socketPath == "" {
-		dir, err := daemon.RuntimeDir(f.configPath)
+		dir, err := daemon.RuntimeDir(effCfgPath)
 		if err != nil {
 			daemon.SignalReady(f.readyFD, err)
 			return err
 		}
-		socketPath = filepath.Join(dir, daemonID+".sock")
+		socketPath = daemon.DaemonEndpoint(dir, effCfgPath, daemonID)
+		if metaPath == "" {
+			metaPath = filepath.Join(dir, daemonID+".json")
+		}
 	}
-	metaPath := strings.TrimSpace(f.metaPath)
 	if metaPath == "" {
-		metaPath = strings.TrimSuffix(socketPath, ".sock") + ".json"
+		if strings.HasSuffix(socketPath, ".sock") {
+			metaPath = strings.TrimSuffix(socketPath, ".sock") + ".json"
+		} else {
+			dir, err := daemon.RuntimeDir(effCfgPath)
+			if err != nil {
+				daemon.SignalReady(f.readyFD, err)
+				return err
+			}
+			metaPath = filepath.Join(dir, daemonID+".json")
+		}
 	}
 	if daemonID == "" || socketPath == "" || metaPath == "" {
 		err := errors.New("missing daemon identity or socket paths")
@@ -140,8 +167,11 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		Headless:     true,
 		ResumeID:     f.resumeID,
 	})
+	if restore.StartupToast != "" {
+		fmt.Fprintln(os.Stderr, "dodo-server:", restore.StartupToast)
+	}
 
-	srv, err := daemon.NewServer(daemonID, socketPath, metaPath, f.configPath, version, root)
+	srv, err := daemon.NewServer(daemonID, socketPath, metaPath, effCfgPath, version, root)
 	if err != nil {
 		daemon.SignalReady(f.readyFD, err)
 		return err

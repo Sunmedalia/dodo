@@ -4,12 +4,29 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"dodo/internal/daemon"
 	"dodo/internal/orchestration"
 )
+
+func testServerEndpoint(t *testing.T, cfgPath, daemonID string) (string, string) {
+	t.Helper()
+	var dir string
+	if runtime.GOOS == "windows" {
+		dir = t.TempDir()
+	} else {
+		var err error
+		dir, err = os.MkdirTemp("/tmp", "dsrv-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	return daemon.DaemonEndpoint(dir, cfgPath, daemonID), filepath.Join(dir, daemonID+".json")
+}
 
 func TestDodoServerHeadlessLifecycleTasksRecoveryAndShutdown(t *testing.T) {
 	home := t.TempDir()
@@ -25,13 +42,7 @@ func TestDodoServerHeadlessLifecycleTasksRecoveryAndShutdown(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(`{"sessionRestore":"auto"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	sockDir, err := os.MkdirTemp("/tmp", "dsrv-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sock1 := filepath.Join(sockDir, "s1.sock")
-	meta1 := filepath.Join(sockDir, "s1.json")
+	sock1, meta1 := testServerEndpoint(t, cfgPath, "srv-1")
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	errCh1 := make(chan error, 1)
@@ -96,8 +107,7 @@ func TestDodoServerHeadlessLifecycleTasksRecoveryAndShutdown(t *testing.T) {
 
 	// 2. Restart a fresh dodo-server #2 on the same project root -> must recover
 	// BOTH the saved workspace ("headless-ws") AND the persisted orchestration run!
-	sock2 := filepath.Join(sockDir, "s2.sock")
-	meta2 := filepath.Join(sockDir, "s2.json")
+	sock2, meta2 := testServerEndpoint(t, cfgPath, "srv-2")
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	errCh2 := make(chan error, 1)
 	go func() {

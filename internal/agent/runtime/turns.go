@@ -41,13 +41,15 @@ func (s *Session) StartTurn(ctx context.Context, prompt string, opts harness.Pro
 	finish := func(res TurnResult) {
 		finishOnce.Do(func() {
 			cancel()
-			s.endTurn(turnID, &res)
 			cp := res
+			// Publish EventTurnFinished BEFORE signaling turnDone so Close()
+			// guarantees subscribers observe EventTurnFinished before EventSessionClosed.
 			s.publish(RuntimeEvent{
 				TurnID:     turnID,
 				Kind:       EventTurnFinished,
 				TurnResult: &cp,
 			})
+			s.endTurn(turnID, &res)
 			outCh <- res
 			close(outCh)
 		})
@@ -92,7 +94,13 @@ func (s *Session) RunGoal(ctx context.Context, cfg harness.GoalConfig) (harness.
 	if err != nil {
 		return harness.GoalState{}, TurnResult{}, err
 	}
-	defer cancel()
+	finished := false
+	defer func() {
+		cancel()
+		if !finished {
+			s.endTurn(turnID, &TurnResult{Status: TurnFailed, Error: "panic in goal execution"})
+		}
+	}()
 
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnStarted})
 	gState, gErr := s.sess.RunGoal(turnCtx, cfg, nil)
@@ -108,24 +116,32 @@ func (s *Session) RunGoal(ctx context.Context, cfg harness.GoalConfig) (harness.
 	default:
 		if errors.Is(turnCtx.Err(), context.Canceled) {
 			status = TurnCancelled
+		} else if errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+			status = TurnIncomplete
 		}
 	}
 	tot, _, _ := s.sess.Telemetry()
+	text := strings.TrimSpace(gState.Summary)
+	if text == "" {
+		text = strings.TrimSpace(s.sess.LastAssistantText())
+	}
 	res := TurnResult{
 		TurnID:     turnID,
 		SessionID:  s.SessionID(),
 		InstanceID: s.instanceID,
 		Status:     status,
 		StopReason: stopReason,
+		Text:       text,
 		Usage:      tot,
 		Err:        gErr,
 	}
 	if gErr != nil {
 		res.Error = gErr.Error()
 	}
-	s.endTurn(turnID, &res)
 	cp := res
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnFinished, TurnResult: &cp})
+	finished = true
+	s.endTurn(turnID, &res)
 	return gState, res, gErr
 }
 
@@ -138,40 +154,59 @@ func (s *Session) RunLoop(ctx context.Context, cfg harness.LoopConfig) (harness.
 	if err != nil {
 		return harness.LoopState{}, TurnResult{}, err
 	}
-	defer cancel()
+	finished := false
+	defer func() {
+		cancel()
+		if !finished {
+			s.endTurn(turnID, &TurnResult{Status: TurnFailed, Error: "panic in loop execution"})
+		}
+	}()
 
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnStarted})
 	lState, lErr := harness.RunLoop(turnCtx, s.sess, cfg, nil)
 	status := TurnFailed
 	stopReason := string(lState.Status)
-	switch lState.Status {
-	case harness.LoopCompleted:
-		status = TurnCompleted
-	case harness.LoopCancelled:
-		status = TurnCancelled
-	case harness.LoopPaused:
+	if lState.LastOutcome == "timeout" || errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
 		status = TurnIncomplete
-	default:
-		if errors.Is(turnCtx.Err(), context.Canceled) {
+		if lState.LastOutcome == "timeout" {
+			stopReason = "timeout"
+		}
+	} else {
+		switch lState.Status {
+		case harness.LoopCompleted:
+			status = TurnCompleted
+		case harness.LoopCancelled:
 			status = TurnCancelled
+		case harness.LoopPaused:
+			status = TurnIncomplete
+		default:
+			if errors.Is(turnCtx.Err(), context.Canceled) {
+				status = TurnCancelled
+			}
 		}
 	}
 	tot, _, _ := s.sess.Telemetry()
+	text := strings.TrimSpace(lState.LastSummary)
+	if text == "" {
+		text = strings.TrimSpace(s.sess.LastAssistantText())
+	}
 	res := TurnResult{
 		TurnID:     turnID,
 		SessionID:  s.SessionID(),
 		InstanceID: s.instanceID,
 		Status:     status,
 		StopReason: stopReason,
+		Text:       text,
 		Usage:      tot,
 		Err:        lErr,
 	}
 	if lErr != nil {
 		res.Error = lErr.Error()
 	}
-	s.endTurn(turnID, &res)
 	cp := res
 	s.publish(RuntimeEvent{TurnID: turnID, Kind: EventTurnFinished, TurnResult: &cp})
+	finished = true
+	s.endTurn(turnID, &res)
 	return lState, res, lErr
 }
 
@@ -190,6 +225,7 @@ func (s *Session) beginTurn(parent context.Context) (string, context.Context, co
 	s.activeTurn = true
 	s.activeTurnID = turnID
 	s.turnCancel = cancel
+	s.turnDone = make(chan struct{})
 	s.state = "running"
 	s.lastError = ""
 	s.activeTextBuf.Reset()
@@ -202,9 +238,15 @@ func (s *Session) endTurn(turnID string, res *TurnResult) {
 	if s.activeTurnID != turnID {
 		return
 	}
+	doneCh := s.turnDone
 	s.activeTurn = false
 	s.activeTurnID = ""
 	s.turnCancel = nil
+	s.turnDone = nil
+	s.activeTextBuf.Reset()
+	if doneCh != nil {
+		close(doneCh)
+	}
 	if s.closed {
 		s.state = "closed"
 		return
