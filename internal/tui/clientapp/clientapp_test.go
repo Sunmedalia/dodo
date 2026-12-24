@@ -450,3 +450,60 @@ func TestClientAppResyncDownwardSeqEmptyPermAndConcurrentDraw(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+type interruptedSnapshot struct {
+	*fakeWorkbenchService
+	beforeReturn func()
+}
+
+func (s *interruptedSnapshot) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
+	snap, err := s.fakeWorkbenchService.AgentSnapshot(ctx, target)
+	if hook := s.beforeReturn; hook != nil {
+		s.beforeReturn = nil
+		hook()
+	}
+	return snap, err
+}
+
+func TestLateRefreshCannotReplaceFocusedWorkspace(t *testing.T) {
+	svc := &interruptedSnapshot{fakeWorkbenchService: newFakeWorkbench()}
+	a := New(Options{Client: appport.WorkbenchClient{Queries: svc, Agent: svc, Review: svc, Approvals: svc}})
+	ctx := t.Context()
+	if err := a.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.beforeReturn = func() {
+		if err := a.SelectWorkspace(ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.RefreshFocused(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, agent, review := a.ViewState(), a.AgentSnapshot(), a.ReviewSnapshot(); state.FocusedPaneUID != "pn_a2" || agent.PaneUID != state.FocusedPaneUID || review.WorkspaceID != 2 {
+		t.Fatalf("focus %s has agent %s and review workspace %d", state.FocusedPaneUID, agent.PaneUID, review.WorkspaceID)
+	}
+	if _, err := a.ResolveTopPermission(ctx, "allow_once"); !appport.IsCode(err, appport.CodeNotFound) {
+		t.Fatalf("old permission was still actionable: %v", err)
+	}
+}
+
+func TestLateRefreshCannotRestoreResolvedPermission(t *testing.T) {
+	svc := &interruptedSnapshot{fakeWorkbenchService: newFakeWorkbench()}
+	a := New(Options{Client: appport.WorkbenchClient{Queries: svc, Agent: svc, Approvals: svc}})
+	ctx := t.Context()
+	if err := a.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.beforeReturn = func() {
+		if _, err := a.ResolveTopPermission(ctx, "deny"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.RefreshFocused(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.AgentSnapshot().Permissions) != 0 {
+		t.Fatal("late refresh restored a resolved permission")
+	}
+}

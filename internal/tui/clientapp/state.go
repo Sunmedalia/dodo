@@ -107,5 +107,9 @@ func (a *App) switchFocusedPaneLocked(paneUID string) {
 	}
 	a.saveViewToFocusedPaneStateLocked()
 	a.view.FocusedPaneUID = paneUID
+	// Failed or delayed refreshes must not leave the previous pane's
+	// permissions, turn state or terminal capture active on the new target.
+	a.agent = a.agents[paneUID]
+	a.terminal = a.terminals[paneUID]
 	a.syncFocusedPaneStateToViewLocked()
 }

@@ -26,6 +26,8 @@ type App struct {
 	screen tcell.Screen
 
 	mu            sync.RWMutex
+	listSeq       uint64
+	focusSeq      uint64
 	view          LocalViewState
 	paneStates    map[string]*PaneViewState
 	workspace     appport.WorkspaceSnapshot
@@ -148,12 +150,21 @@ func (a *App) Refresh(ctx context.Context) error {
 	if a.client.Queries == nil {
 		return appport.NewError(appport.CodeUnavailable, "workspace query port unavailable")
 	}
+	a.mu.Lock()
+	a.listSeq++
+	seq := a.listSeq
+	a.mu.Unlock()
 	snap, err := a.client.Queries.ListWorkspaces(ctx)
+	a.mu.Lock()
+	if seq != a.listSeq {
+		a.mu.Unlock()
+		return nil
+	}
 	if err != nil {
-		a.setError(err)
+		a.lastErr = err.Error()
+		a.mu.Unlock()
 		return err
 	}
-	a.mu.Lock()
 	a.workspace = snap
 	if snap.DaemonID != "" {
 		a.view.DaemonID = snap.DaemonID
@@ -275,9 +286,16 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	a.mu.RLock()
+	a.mu.Lock()
+	a.focusSeq++
+	seq := a.focusSeq
 	paneUID := a.view.FocusedPaneUID
 	wsID := a.view.FocusedWorkspaceID
+	if a.review.WorkspaceID != wsID {
+		a.review = appport.ReviewSnapshot{WorkspaceID: wsID}
+		a.view.SelectedReviewIdx, a.view.SelectedHunkIdx, a.reviewScroll = 0, 0, 0
+		clear(a.expandedHunks)
+	}
 	activeView := a.view.ActiveView
 	var visibleTerminals []string
 	var visibleAgents []string
@@ -292,7 +310,20 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 			visibleAgents = append(visibleAgents, p.UID)
 		}
 	}
-	a.mu.RUnlock()
+	a.mu.Unlock()
+
+	// Background and interactive refreshes can overlap. Only the newest
+	// request for the current focus may publish results. On success the
+	// caller holds a.mu until it has applied the snapshot.
+	lockCurrent := func() bool {
+		a.mu.Lock()
+		if a.focusSeq != seq || a.view.FocusedWorkspaceID != wsID ||
+			(paneUID != "" && a.view.FocusedPaneUID != paneUID) {
+			a.mu.Unlock()
+			return false
+		}
+		return true
+	}
 
 	if a.client.Agent != nil {
 		if len(visibleAgents) == 0 {
@@ -304,7 +335,9 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 		}
 		for _, target := range visibleAgents {
 			if agSnap, err := a.client.Agent.AgentSnapshot(callCtx, target); err == nil {
-				a.mu.Lock()
+				if !lockCurrent() {
+					return nil
+				}
 				if agSnap.PaneUID != "" {
 					a.agents[agSnap.PaneUID] = agSnap
 				}
@@ -324,7 +357,9 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 	}
 	if a.client.Review != nil && wsID > 0 {
 		if revSnap, err := a.client.Review.ListReviewFiles(callCtx, wsID); err == nil {
-			a.mu.Lock()
+			if !lockCurrent() {
+				return nil
+			}
 			if a.review.WorkspaceID != revSnap.WorkspaceID || a.review.StateGen != revSnap.StateGen {
 				a.reviewScroll = 0
 			}
@@ -361,7 +396,9 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 	}
 	if a.client.Tasks != nil {
 		if runs, err := a.client.Tasks.ListRuns(callCtx); err == nil {
-			a.mu.Lock()
+			if !lockCurrent() {
+				return nil
+			}
 			a.runs = runs
 			if len(runs) == 0 {
 				a.view.SelectedRunIdx = 0
@@ -391,7 +428,9 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 				capSnap, err = a.client.Terminal.CapturePane(callCtx, target, 40)
 			}
 			if err == nil {
-				a.mu.Lock()
+				if !lockCurrent() {
+					return nil
+				}
 				a.terminals[target] = capSnap
 				if target == paneUID || paneUID == "" {
 					a.terminal = capSnap
