@@ -919,3 +919,43 @@ func TestSessionRestoreBoundariesFutureProtectionAndRetry(t *testing.T) {
 		t.Fatalf("expected 0 failed items after retry, got %+v", retried)
 	}
 }
+
+func TestDaemonHostNormalExitPreservesProtectedAndNoSessionSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		sessionAutoSave bool
+		pauseAutoSave   bool
+	}{
+		{name: "NoSessionNormalExit", sessionAutoSave: false, pauseAutoSave: false},
+		{name: "PausedProtectedNormalExit", sessionAutoSave: true, pauseAutoSave: true},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var cleared atomic.Int32
+			wb := &sessionTestWorkbench{
+				root:     "/mem/" + tc.name,
+				snapPath: "/mem/" + tc.name + "/session.json",
+				clearFn: func() error {
+					cleared.Add(1)
+					return nil
+				},
+			}
+			host := NewDaemonHost(DaemonHostOptions{
+				Workbench:                 wb,
+				Server:                    newSessionTestControlServer(),
+				SessionAutoSave:           tc.sessionAutoSave,
+				PauseAutoSaveUntilRestore: tc.pauseAutoSave,
+			})
+			host.StartSessionAutoSave()
+			host.RequestShutdown(false)
+			if err := host.FinishSessionAutoSave(); err != nil {
+				t.Fatalf("FinishSessionAutoSave error: %v", err)
+			}
+			if cleared.Load() != 0 {
+				t.Fatalf("%s: expected protected snapshot NOT cleared on normal exit, cleared=%d", tc.name, cleared.Load())
+			}
+		})
+	}
+}

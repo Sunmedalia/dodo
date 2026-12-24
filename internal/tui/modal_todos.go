@@ -21,6 +21,7 @@ const (
 	TodoApproval TodoCategory = "approval"
 	TodoUnknown  TodoCategory = "unknown"
 	TodoBlocked  TodoCategory = "blocked"
+	TodoFailed   TodoCategory = "failed"
 	TodoReview   TodoCategory = "review"
 )
 
@@ -62,14 +63,23 @@ type TodoFilter struct {
 // when multiple projects contain tasks with identical titles or IDs.
 func AggregateProjectTodos(snaps []ProjectTodoSnapshot) (items []TodoItem, offline []ProjectTodoSnapshot) {
 	seen := make(map[string]bool)
+	seenOffline := make(map[string]bool)
 	for _, snap := range snaps {
+		canonRoot := daemon.CanonicalPath(snap.ProjectRoot)
+		if canonRoot == "" {
+			canonRoot = snap.ProjectRoot
+		}
 		if !snap.Online {
+			if seenOffline[canonRoot] {
+				continue
+			}
+			seenOffline[canonRoot] = true
 			offline = append(offline, snap)
 			continue
 		}
 		projName := strings.TrimSpace(snap.ProjectName)
 		if projName == "" {
-			projName = filepath.Base(snap.ProjectRoot)
+			projName = filepath.Base(canonRoot)
 		}
 		for _, r := range snap.Runs {
 			if r == nil {
@@ -83,14 +93,14 @@ func AggregateProjectTodos(snaps []ProjectTodoSnapshot) (items []TodoItem, offli
 				if !ok {
 					continue
 				}
-				key := snap.ProjectRoot + "\x00" + r.ID + "\x00" + t.ID
+				key := canonRoot + "\x00" + r.ID + "\x00" + t.ID
 				if seen[key] {
 					continue
 				}
 				seen[key] = true
 				item := TodoItem{
 					Key:           key,
-					ProjectRoot:   snap.ProjectRoot,
+					ProjectRoot:   canonRoot,
 					ProjectName:   projName,
 					ProjectOnline: true,
 					LastSyncedAt:  snap.LastSyncedAt,
@@ -123,7 +133,8 @@ func AggregateProjectTodos(snaps []ProjectTodoSnapshot) (items []TodoItem, offli
 		TodoApproval: 0,
 		TodoUnknown:  1,
 		TodoBlocked:  2,
-		TodoReview:   3,
+		TodoFailed:   3,
+		TodoReview:   4,
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		if priority[items[i].Category] != priority[items[j].Category] {
@@ -155,20 +166,35 @@ func classifyTaskTodo(r *o.Run, t *o.Task) (TodoCategory, string, bool) {
 		}
 		return TodoBlocked, reason, true
 	}
+	if t.Status == "failed" {
+		reason := t.Reason
+		if reason == "" {
+			if d := t.Current(); d != nil && d.Result != nil && d.Result.Summary != "" {
+				reason = d.Result.Summary
+			} else {
+				reason = "task failed"
+			}
+		}
+		return TodoFailed, reason, true
+	}
 	if t.Status == "succeeded" {
 		detail := "ready for review"
-		if d := t.Current(); d != nil && d.Result != nil {
-			if d.Result.SystemVerified != nil {
-				if d.Result.SystemVerified.Stale {
-					detail = "verified (STALE: " + d.Result.SystemVerified.StaleReason + ")"
-				} else if d.Result.SystemVerified.Passed {
-					detail = "system-verified · ready to integrate"
-				} else {
-					detail = fmt.Sprintf("verification failed (exit %d)", d.Result.SystemVerified.ExitCode)
-				}
-			} else if d.Result.SelfReported {
-				detail = "self-reported · pending verification"
+		var ver *o.VerificationRecord
+		if d := t.Current(); d != nil && d.Result != nil && d.Result.SystemVerified != nil {
+			ver = d.Result.SystemVerified
+		} else if r != nil && r.Verification != nil {
+			ver = r.Verification
+		}
+		if ver != nil {
+			if ver.Stale {
+				detail = "verified (STALE: " + ver.StaleReason + ")"
+			} else if ver.Passed {
+				detail = "system-verified · ready to integrate"
+			} else {
+				detail = fmt.Sprintf("verification failed (exit %d)", ver.ExitCode)
 			}
+		} else if d := t.Current(); d != nil && d.Result != nil && d.Result.SelfReported {
+			detail = "self-reported · pending verification"
 		}
 		if r != nil && r.Conflict != "" {
 			detail = "integration paused: " + r.Conflict
@@ -202,20 +228,52 @@ func FilterTodos(items []TodoItem, f TodoFilter) []TodoItem {
 	return out
 }
 
-func (a *App) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot {
-	if a.crossTodos != nil {
-		return a.crossTodos.FetchProjectTodos(ctx)
+type todoFetchSnapshot struct {
+	curRoot    string
+	cfgPath    string
+	names      map[string]string
+	orch       OrchestrationPort
+	crossTodos CrossProjectTodoPort
+}
+
+func (a *App) captureTodoFetchSnapshot() todoFetchSnapshot {
+	var curRoot string
+	if q := a.workspaceQueryPort(); q != nil {
+		curRoot = daemon.CanonicalPath(q.Root())
+	}
+	cfgPath := ""
+	if a.daemon != nil {
+		cfgPath = a.daemon.ConfigPath()
+	}
+	return todoFetchSnapshot{
+		curRoot:    curRoot,
+		cfgPath:    cfgPath,
+		names:      a.projects.names,
+		orch:       a.orchPort(),
+		crossTodos: a.crossTodos,
+	}
+}
+
+func fetchCrossProjectTodosWithSnapshot(ctx context.Context, snapCfg todoFetchSnapshot) []ProjectTodoSnapshot {
+	if snapCfg.crossTodos != nil {
+		return snapCfg.crossTodos.FetchProjectTodos(ctx)
 	}
 	now := time.Now()
-	curRoot := a.activeWorkspaceRoot()
+	curRoot := snapCfg.curRoot
 	var snaps []ProjectTodoSnapshot
+	projectLabel := func(root string) string {
+		if n := snapCfg.names[root]; n != "" {
+			return n
+		}
+		return filepath.Base(root)
+	}
 
 	// Always include current project via injected OrchestrationPort.
-	if op := a.orchPort(); op != nil {
-		res, err := op.Orchestrate(ctx, o.Request{Op: "run.list"})
+	if snapCfg.orch != nil {
+		res, err := snapCfg.orch.Orchestrate(ctx, o.Request{Op: "run.list"})
 		snap := ProjectTodoSnapshot{
 			ProjectRoot:  curRoot,
-			ProjectName:  filepath.Base(curRoot),
+			ProjectName:  projectLabel(curRoot),
 			Online:       err == nil,
 			LastSyncedAt: now,
 			Runs:         res.Runs,
@@ -225,18 +283,20 @@ func (a *App) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot 
 		}
 		snaps = append(snaps, snap)
 	}
-	if a.daemon == nil || a.daemon.ConfigPath() == "" {
+	if snapCfg.cfgPath == "" {
 		return snaps
 	}
-	rows, err := daemon.Projects(a.daemon.ConfigPath())
+	rows, err := daemon.Projects(snapCfg.cfgPath)
 	if err != nil {
 		return snaps
 	}
 	var others []daemon.Project
 	for _, row := range rows {
-		if row.Root == "" || row.Root == curRoot {
+		rowRoot := daemon.CanonicalPath(row.Root)
+		if rowRoot == "" || rowRoot == curRoot {
 			continue
 		}
+		row.Root = rowRoot
 		others = append(others, row)
 	}
 	if len(others) == 0 {
@@ -248,7 +308,7 @@ func (a *App) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot 
 		wg.Add(1)
 		go func(idx int, proj daemon.Project) {
 			defer wg.Done()
-			name := a.projects.name(proj.Root)
+			name := projectLabel(proj.Root)
 			if proj.Socket == "" || proj.Unavailable {
 				remote[idx] = ProjectTodoSnapshot{
 					ProjectRoot:  proj.Root,
@@ -285,6 +345,22 @@ func (a *App) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot 
 	return append(snaps, remote...)
 }
 
+func (a *App) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot {
+	return fetchCrossProjectTodosWithSnapshot(ctx, a.captureTodoFetchSnapshot())
+}
+
+// runForModalClient runs fn against the client view that opened targetModal
+// (handling independent multi-client mode without losing modal ownership).
+func (a *App) runForModalClient(clientID uint64, fn func()) {
+	if a.isIndependentMultiClient() && a.mirror != nil {
+		if c := a.mirror.find(clientID); c != nil {
+			a.withClientView(c, fn)
+			return
+		}
+	}
+	fn()
+}
+
 // openCrossProjectTodos opens the unified cross-project todo modal with
 // optional project/assignee/status filtering.
 func (a *App) openCrossProjectTodos(filter TodoFilter) {
@@ -298,16 +374,20 @@ func (a *App) openCrossProjectTodos(filter TodoFilter) {
 		mouseSelect: true,
 	}
 	a.openModal(m)
+	fetchSnap := a.captureTodoFetchSnapshot()
+	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
-		snaps := a.fetchCrossProjectTodos(ctx)
+		snaps := fetchCrossProjectTodosWithSnapshot(ctx, fetchSnap)
 		if ctx.Err() != nil {
 			return
 		}
 		a.Post(func() {
-			if a.modal != m {
-				return
-			}
-			a.populateCrossProjectTodosModal(m, snaps, filter)
+			a.runForModalClient(clientID, func() {
+				if a.modal != m {
+					return
+				}
+				a.populateCrossProjectTodosModal(m, snaps, filter)
+			})
 		})
 	})
 }
@@ -352,9 +432,13 @@ func (a *App) populateCrossProjectTodosModal(m *Modal, snaps []ProjectTodoSnapsh
 }
 
 func (a *App) openTodoItemAction(item TodoItem) {
-	curRoot := a.activeWorkspaceRoot()
-	if curRoot != "" && item.ProjectRoot != "" && item.ProjectRoot != curRoot {
-		a.switchProject(item.ProjectRoot)
+	curRoot := ""
+	if q := a.workspaceQueryPort(); q != nil {
+		curRoot = daemon.CanonicalPath(q.Root())
+	}
+	itemRoot := daemon.CanonicalPath(item.ProjectRoot)
+	if curRoot != "" && itemRoot != "" && itemRoot != curRoot {
+		a.switchProject(itemRoot)
 		return
 	}
 	if item.Run != nil && item.Task != nil {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
 
@@ -40,7 +41,7 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 	if path == "" {
 		path = s.Path()
 	}
-	snap, err := s.Repo().Load(path)
+	snap, meta, err := session.LoadWithMigration(s.Repo(), path, s.clock.Now())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
@@ -56,6 +57,9 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 	if err != nil {
 		return daemon.MuxSessionSnapshotResponse{}, invalidControl("restore session failed: " + err.Error())
 	}
+	res.Report.MigratedFrom = meta.MigratedFrom
+	res.Report.MigrationBackup = meta.MigrationBackup
+	s.setLastRestoreReport(&res.Report, nil)
 	return daemon.MuxSessionSnapshotResponse{
 		OK:          true,
 		Path:        path,

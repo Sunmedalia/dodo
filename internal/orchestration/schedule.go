@@ -29,14 +29,20 @@ func (s *Store) Schedules(ctx context.Context, q Request) (Response, error) {
 		}
 		rec := Schedule{ID: ID("schedule"), Every: q.Every, Next: time.Now().Add(q.Every).UTC(), Workflow: q.Workflow}
 		b, _ := json.Marshal(rec.Workflow)
+		s.mu.Lock()
 		_, err := s.db.ExecContext(ctx, "INSERT INTO schedules VALUES(?,?,?,?)", rec.ID, rec.Every, rec.Next.UnixMilli(), b)
+		s.mu.Unlock()
 		out.Schedules = []Schedule{rec}
 		return out, err
 	case "workflow.unschedule":
+		s.mu.Lock()
 		_, err := s.db.ExecContext(ctx, "DELETE FROM schedules WHERE id=?", q.ID)
+		s.mu.Unlock()
 		return out, err
 	case "workflow.list":
-		rows, err := s.db.QueryContext(ctx, "SELECT id,interval_ns,due,spec FROM schedules ORDER BY due")
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		rows, err := s.readPool().QueryContext(ctx, "SELECT id,interval_ns,due,spec FROM schedules ORDER BY due")
 		if err != nil {
 			return out, err
 		}

@@ -166,4 +166,41 @@ func TestCrossProjectTodosIsolationFilteringOfflineAndStableNavigation(t *testin
 	if !hasBackToGroup {
 		t.Fatalf("taskActions missing 'Back to group discussion (D1)' item: %+v", app.modal.Items)
 	}
+
+	// 6. Run-level VerificationRecord, failed tasks, and duplicate offline project dedup.
+	extraSnaps := []ProjectTodoSnapshot{
+		{
+			ProjectRoot: "/proj/d", ProjectName: "proj-d", Online: true, LastSyncedAt: now,
+			Runs: []*o.Run{{
+				ID:           "run-d",
+				Status:       "running",
+				Verification: &o.VerificationRecord{WhitespaceOK: true, Passed: true, ExitCode: 0, Command: "go test ./..."},
+				Tasks: []*o.Task{
+					{ID: "t-ok", Title: "Verified Task", Status: "succeeded", Agent: "codex", Attempts: []*o.Dispatch{{ID: "d-ok", Status: "succeeded", Result: &o.Result{Status: "succeeded", SelfReported: true}}}},
+					{ID: "t-fail", Title: "Broken Build", Status: "failed", Agent: "claude", Reason: "compile error"},
+				},
+			}},
+		},
+		{ProjectRoot: "/proj/off", ProjectName: "proj-off", Online: false},
+		{ProjectRoot: "/proj/off", ProjectName: "proj-off", Online: false},
+	}
+	extraItems, extraOff := AggregateProjectTodos(extraSnaps)
+	if len(extraOff) != 1 {
+		t.Fatalf("expected deduplicated offline projects=1, got %d", len(extraOff))
+	}
+	if len(extraItems) != 2 {
+		t.Fatalf("expected 2 todos (failed + run-verified), got %+v", extraItems)
+	}
+	var sawRunVerified, sawFailed bool
+	for _, it := range extraItems {
+		if it.TaskID == "t-ok" && strings.Contains(it.Detail, "system-verified") {
+			sawRunVerified = true
+		}
+		if it.TaskID == "t-fail" && it.Category == TodoFailed {
+			sawFailed = true
+		}
+	}
+	if !sawRunVerified || !sawFailed {
+		t.Fatalf("expected run-verified and failed todos, got %+v", extraItems)
+	}
 }

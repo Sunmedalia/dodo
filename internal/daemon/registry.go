@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dodo/internal/atomicfile"
 )
 
 const (
@@ -47,6 +49,7 @@ type Metadata struct {
 	WorkspaceMode      string    `json:"workspaceMode,omitempty"` // "ide" or "ade"
 	ActiveLanes        int       `json:"activeLanes,omitempty"`
 	RunningLanes       int       `json:"runningLanes,omitempty"`
+	SessionProtected   bool      `json:"sessionProtected,omitempty"`
 }
 
 type Info struct {
@@ -68,6 +71,7 @@ type Info struct {
 	WorkspaceMode      string
 	ActiveLanes        int
 	RunningLanes       int
+	SessionProtected   bool
 	StartedAt          time.Time
 	LastAttachedAt     time.Time
 	Version            string
@@ -232,7 +236,7 @@ func WriteMetadata(metaPath string, meta Metadata) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, metaPath); err != nil {
+	if err := atomicfile.Rename(tmpPath, metaPath); err != nil {
 		return err
 	}
 	ok = true
@@ -642,6 +646,7 @@ func ListInDir(dir string) ([]Info, error) {
 			WorkspaceMode:      workspaceMode,
 			ActiveLanes:        resp.ActiveLanes,
 			RunningLanes:       resp.RunningLanes,
+			SessionProtected:   resp.SessionProtected || meta.SessionProtected,
 			StartedAt:          started,
 			LastAttachedAt:     meta.LastAttachedAt,
 			Version:            ver,

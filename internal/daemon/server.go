@@ -36,6 +36,7 @@ type StateSnapshot struct {
 	WorkspaceMode      string
 	ActiveLanes        int
 	RunningLanes       int
+	SessionProtected   bool
 }
 
 // ShutdownOptions carries parameters for ModeShutdown RPC requests.
@@ -459,6 +460,7 @@ func (s *Server) snapshotMetadataLocked() Metadata {
 		WorkspaceMode:      s.state.WorkspaceMode,
 		ActiveLanes:        s.state.ActiveLanes,
 		RunningLanes:       s.state.RunningLanes,
+		SessionProtected:   s.state.SessionProtected,
 	}
 }
 
@@ -494,6 +496,7 @@ func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 		WorkspaceMode:      st.WorkspaceMode,
 		ActiveLanes:        st.ActiveLanes,
 		RunningLanes:       st.RunningLanes,
+		SessionProtected:   st.SessionProtected,
 		StartedAt:          s.startedAt,
 		SafeShutdown:       true,
 		IdleShutdown:       true,

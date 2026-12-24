@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -372,10 +373,14 @@ func TestE2ETwoProjectMultiWorkerRecoveryAndIntegrationScenario(t *testing.T) {
 	if err != nil || intResp.Output == "" {
 		t.Fatalf("step 5 integration after resolving overlap failed: resp=%+v err=%v", intResp, err)
 	}
+	verifyCmd := "test -f api.go && test -f client.go && test -f overlap.go"
+	if runtime.GOOS == "windows" {
+		verifyCmd = "if not exist api.go exit /b 1 & if not exist client.go exit /b 1 & if not exist overlap.go exit /b 1"
+	}
 	verifyResp, err := mgrA2.runGit(ctx, engA2, o.Request{
 		Op:          "run.verify",
 		ID:          runA.RunID,
-		TestCommand: "test -f api.go && test -f client.go && test -f overlap.go",
+		TestCommand: verifyCmd,
 		Confirmed:   true,
 	})
 	if err != nil || verifyResp.Verification == nil || !verifyResp.Verification.Passed || !verifyResp.Verification.WhitespaceOK || verifyResp.Verification.ExitCode != 0 {

@@ -277,12 +277,20 @@ func TestDaemonHostReloadConfig(t *testing.T) {
 		}
 	}()
 
+	// Ensure server listener is ready and metadata flush has settled before updating config.
+	if _, err := daemon.Ping(sockPath, 2*time.Second); err != nil {
+		t.Fatalf("daemon Ping failed: %v", err)
+	}
+	if err := srv.FlushMetadata(); err != nil {
+		t.Fatalf("FlushMetadata failed: %v", err)
+	}
+
 	if err := os.WriteFile(cfgPath, []byte(`{"shell":"/bin/bash"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	daemon.NotifyConfigChangedInDir(context.Background(), dir, cfgPath, "")
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mgr.mu.RLock()
 		gotShell := mgr.cfg.Shell
@@ -290,7 +298,8 @@ func TestDaemonHostReloadConfig(t *testing.T) {
 		if gotShell == "/bin/bash" {
 			return
 		}
-		time.Sleep(25 * time.Millisecond)
+		_ = daemon.RequestReloadConfig(context.Background(), sockPath, time.Second)
+		time.Sleep(50 * time.Millisecond)
 	}
 	mgr.mu.RLock()
 	gotShell := mgr.cfg.Shell

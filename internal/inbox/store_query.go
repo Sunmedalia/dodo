@@ -336,6 +336,17 @@ func (s *Store) GetByRef(ref string) (Message, error) {
 	return Message{}, fmt.Errorf("inbox message not found: %s", ref)
 }
 
+// Count returns the total number of stored messages (including superseded).
+func (s *Store) Count() int {
+	if s == nil {
+		return 0
+	}
+	s.syncIfDiskChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.msgs)
+}
+
 // UnreadCount returns the count of unread messages visible to reader.
 // If workspaceID > 0, only messages for that workspace (or global workspaceID==0) are counted.
 func (s *Store) UnreadCount(reader string, workspaceID int) int {

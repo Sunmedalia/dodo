@@ -251,6 +251,7 @@ func (q *WorkspaceQueryService) PaneSummary(paneID int) (PaneDisplaySummary, boo
 	}
 	m := q.mgr
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil {
 			out := PaneDisplaySummary{
@@ -262,16 +263,27 @@ func (q *WorkspaceQueryService) PaneSummary(paneID int) (PaneDisplaySummary, boo
 				PaneUID:        p.UID,
 				Kind:           p.Kind,
 				CustomTitle:    p.CustomTitle,
+				Busy:           paneBusy(p),
 			}
-			m.mu.RUnlock()
-			out.PaneRef = m.PaneRefByID(paneID)
-			out.Busy = m.PaneBusy(paneID)
-			out.CanClose = m.CanClosePane(paneID)
-			out.CanHide = m.CanHidePane(paneID)
+			if p.tab != nil {
+				out.PaneRef = PaneRef(ws.ID, p.tab.ID, paneID)
+				hiddenIdx := p.tab.hiddenIndex(paneID)
+				leafCount := len(p.tab.Layout.LeafIDs())
+				out.CanHide = hiddenIdx < 0 && leafCount > 1
+				canClose := hiddenIdx >= 0 || leafCount > 1 || len(ws.tabs) > 1
+				if !canClose {
+					for _, h := range p.tab.Hidden {
+						if h != nil && ws.Panes[h.PaneID] != nil {
+							canClose = true
+							break
+						}
+					}
+				}
+				out.CanClose = canClose
+			}
 			return out, true
 		}
 	}
-	m.mu.RUnlock()
 	return PaneDisplaySummary{}, false
 }
 

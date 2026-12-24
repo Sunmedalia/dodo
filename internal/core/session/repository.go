@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/atomicfile"
 	"dodo/internal/daemon"
 )
 
@@ -55,6 +56,20 @@ type MigrationBackuper interface {
 	BackupCopy(path, label string, now time.Time) (string, error)
 }
 
+// BytesMigrationBackuper is an optional Repository capability that backs up
+// the exact raw snapshot bytes already read during migration, avoiding TOCTOU
+// double-reads between validation and backup.
+type BytesMigrationBackuper interface {
+	BackupCopyBytes(path, label string, data []byte, now time.Time) (string, error)
+}
+
+// RawReader is an optional Repository capability returning raw serialized
+// snapshot bytes so LoadWithMigration can inspect and migrate older schemas
+// uniformly without type-switching on concrete repositories.
+type RawReader interface {
+	ReadRawForLoad(path string) ([]byte, error)
+}
+
 func normalizeLegacyPaneKind(raw string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(raw))
 	switch k {
@@ -73,11 +88,16 @@ func normalizeLegacyPaneKind(raw string) (string, bool) {
 
 func validateAndNormalizeLayoutNode(n *daemon.MuxLayoutNodeSpec, migrate bool) error {
 	if n == nil {
-		return nil
+		return fmt.Errorf("%w: missing layout node", ErrUnsupportedSnapshotLayout)
 	}
 	if n.Left != nil || n.Right != nil {
 		if n.Left == nil || n.Right == nil {
 			return fmt.Errorf("%w: split node missing child", ErrUnsupportedSnapshotLayout)
+		}
+		switch strings.ToLower(strings.TrimSpace(n.Axis)) {
+		case "", "horizontal", "vertical":
+		default:
+			return fmt.Errorf("%w: unrecognized split axis %q", ErrUnsupportedSnapshotLayout, n.Axis)
 		}
 		if err := validateAndNormalizeLayoutNode(n.Left, migrate); err != nil {
 			return err
@@ -88,7 +108,7 @@ func validateAndNormalizeLayoutNode(n *daemon.MuxLayoutNodeSpec, migrate bool) e
 	if !ok {
 		return fmt.Errorf("%w: unrecognized pane kind %q", ErrUnsupportedSnapshotLayout, n.Kind)
 	}
-	if migrate && norm != "" {
+	if norm != "" {
 		n.Kind = norm
 	}
 	return nil
@@ -99,6 +119,9 @@ func decodeAndMigrateSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, int, 
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return snap, 0, fmt.Errorf("%w: decode session snapshot: %w", ErrInvalidSnapshot, err)
 	}
+	if snap.Version < 1 {
+		return snap, 0, fmt.Errorf("%w: invalid snapshot version %d", ErrInvalidSnapshot, snap.Version)
+	}
 	if snap.Version > CurrentVersion {
 		return snap, 0, fmt.Errorf("%w: version %d exceeds supported version %d", ErrFutureSnapshotVersion, snap.Version, CurrentVersion)
 	}
@@ -107,15 +130,15 @@ func decodeAndMigrateSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, int, 
 	}
 	migratedFrom := 0
 	if snap.Version < CurrentVersion {
-		if snap.Version <= 0 {
-			migratedFrom = 1
-		} else {
-			migratedFrom = snap.Version
-		}
+		migratedFrom = snap.Version
 	}
 	migrate := migratedFrom > 0
+	maxWSID := 0
 	for wi := range snap.Workspaces {
 		ws := &snap.Workspaces[wi]
+		if ws.WorkspaceID > maxWSID {
+			maxWSID = ws.WorkspaceID
+		}
 		if migrate && len(ws.Tabs) == 0 {
 			ws.Tabs = []daemon.MuxTabLayoutSpec{{
 				TabID:  1,
@@ -140,8 +163,9 @@ func decodeAndMigrateSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, int, 
 	}
 	if migrate {
 		snap.Version = CurrentVersion
-		if snap.NextWSID <= 0 {
-			snap.NextWSID = len(snap.Workspaces) + 1
+		wantNextWS := max(maxWSID+1, len(snap.Workspaces)+1)
+		if snap.NextWSID < wantNextWS {
+			snap.NextWSID = wantNextWS
 		}
 		if snap.NextPaneID <= 0 {
 			snap.NextPaneID = 1
@@ -155,21 +179,31 @@ func decodeSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, error) {
 	return snap, err
 }
 
+// LoadWithMigrationOptions controls pre-migration backup behavior.
+type LoadWithMigrationOptions struct {
+	SkipBackup bool
+}
+
 // LoadWithMigration loads path from repo, validating schema version & layout
 // and preserving a readable pre-migration copy before upgrading v1/v2 snapshots.
 func LoadWithMigration(repo Repository, path string, now time.Time) (daemon.WorkbenchSnapshot, LoadMetadata, error) {
+	return LoadWithMigrationWithOptions(repo, path, now, LoadWithMigrationOptions{})
+}
+
+// LoadWithMigrationWithOptions loads and validates a snapshot with configurable
+// pre-migration backup (e.g. SkipBackup=true in prompt mode before the user
+// confirms restoring).
+func LoadWithMigrationWithOptions(repo Repository, path string, now time.Time, opts LoadWithMigrationOptions) (daemon.WorkbenchSnapshot, LoadMetadata, error) {
 	var meta LoadMetadata
 	var raw []byte
 	var readErr error
 	switch r := repo.(type) {
+	case RawReader:
+		raw, readErr = r.ReadRawForLoad(path)
 	case FileRepository:
 		raw, readErr = os.ReadFile(path)
-	case *MemoryRepository:
-		if r.LoadErr != nil {
-			readErr = r.LoadErr
-		} else {
-			raw, readErr = r.ReadRaw(path)
-		}
+	case *FileRepository:
+		raw, readErr = os.ReadFile(path)
 	default:
 		snap, err := repo.Load(path)
 		meta.OriginalVersion = snap.Version
@@ -185,12 +219,21 @@ func LoadWithMigration(repo Repository, path string, now time.Time) (daemon.Work
 	if migratedFrom > 0 {
 		meta.OriginalVersion = migratedFrom
 		meta.MigratedFrom = migratedFrom
-		if mb, ok := repo.(MigrationBackuper); ok {
-			backupPath, berr := mb.BackupCopy(path, fmt.Sprintf("v%d", migratedFrom), now)
-			if berr != nil {
-				return daemon.WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
+		if !opts.SkipBackup {
+			label := fmt.Sprintf("v%d", migratedFrom)
+			if bmb, ok := repo.(BytesMigrationBackuper); ok {
+				backupPath, berr := bmb.BackupCopyBytes(path, label, raw, now)
+				if berr != nil {
+					return daemon.WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
+				}
+				meta.MigrationBackup = backupPath
+			} else if mb, ok := repo.(MigrationBackuper); ok {
+				backupPath, berr := mb.BackupCopy(path, label, now)
+				if berr != nil {
+					return daemon.WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
+				}
+				meta.MigrationBackup = backupPath
 			}
-			meta.MigrationBackup = backupPath
 		}
 	} else {
 		meta.OriginalVersion = snap.Version
@@ -209,6 +252,25 @@ func (FileRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
 		return daemon.WorkbenchSnapshot{}, err
 	}
 	return decodeSnapshotBytes(data)
+}
+
+// ReadRawForLoad reads the raw JSON bytes from path for schema inspection/migration.
+func (FileRepository) ReadRawForLoad(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
+func disambiguateBackupFilePath(base string) string {
+	st, err := os.Stat(base)
+	if err != nil || st.IsDir() {
+		return base
+	}
+	for i := 1; i <= 1000; i++ {
+		cand := fmt.Sprintf("%s.%d", base, i)
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return base
 }
 
 // Save atomically writes snap to path with 0600 permissions.
@@ -248,7 +310,7 @@ func (FileRepository) Save(path string, snap daemon.WorkbenchSnapshot) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := atomicfile.Rename(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false
@@ -265,20 +327,25 @@ func (FileRepository) Remove(path string) error {
 
 // BackupCorrupt renames a corrupt snapshot file aside using a Unix timestamp suffix.
 func (FileRepository) BackupCorrupt(path string, now time.Time) (string, error) {
-	backupPath := fmt.Sprintf("%s.corrupt.%d", path, now.Unix())
-	if err := os.Rename(path, backupPath); err != nil {
+	backupPath := disambiguateBackupFilePath(fmt.Sprintf("%s.corrupt.%d", path, now.Unix()))
+	if err := atomicfile.Rename(path, backupPath); err != nil {
 		return "", err
 	}
 	return backupPath, nil
 }
 
 // BackupCopy writes a readable 0600 backup copy of path before migrating an older format.
-func (FileRepository) BackupCopy(path, label string, now time.Time) (string, error) {
+func (f FileRepository) BackupCopy(path, label string, now time.Time) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	backupPath := fmt.Sprintf("%s.%s.bak.%d", path, label, now.Unix())
+	return f.BackupCopyBytes(path, label, data, now)
+}
+
+// BackupCopyBytes atomically writes data to a unique 0600 pre-migration backup file.
+func (FileRepository) BackupCopyBytes(path, label string, data []byte, now time.Time) (string, error) {
+	backupPath := disambiguateBackupFilePath(fmt.Sprintf("%s.%s.bak.%d", path, label, now.Unix()))
 	dir := filepath.Dir(backupPath)
 	tmp, err := os.CreateTemp(dir, ".session-bak-*.tmp")
 	if err != nil {
@@ -306,7 +373,7 @@ func (FileRepository) BackupCopy(path, label string, now time.Time) (string, err
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmpPath, backupPath); err != nil {
+	if err := atomicfile.Rename(tmpPath, backupPath); err != nil {
 		return "", err
 	}
 	cleanup = false
@@ -341,6 +408,20 @@ func (r *MemoryRepository) SeedRaw(path string, data []byte) {
 func (r *MemoryRepository) ReadRaw(path string) ([]byte, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	data, ok := r.raw[path]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), data...), nil
+}
+
+// ReadRawForLoad returns raw bytes while honoring LoadErr under r.mu.RLock.
+func (r *MemoryRepository) ReadRawForLoad(path string) ([]byte, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.LoadErr != nil {
+		return nil, r.LoadErr
+	}
 	data, ok := r.raw[path]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -399,7 +480,14 @@ func (r *MemoryRepository) BackupCorrupt(path string, now time.Time) (string, er
 	if !ok {
 		return "", os.ErrNotExist
 	}
-	backupPath := fmt.Sprintf("%s.corrupt.%d", path, now.Unix())
+	base := fmt.Sprintf("%s.corrupt.%d", path, now.Unix())
+	backupPath := base
+	for i := 1; ; i++ {
+		if _, exists := r.raw[backupPath]; !exists {
+			break
+		}
+		backupPath = fmt.Sprintf("%s.%d", base, i)
+	}
 	r.raw[backupPath] = data
 	delete(r.raw, path)
 	return backupPath, nil
@@ -414,9 +502,27 @@ func (r *MemoryRepository) BackupCopy(path, label string, now time.Time) (string
 	if !ok {
 		return "", os.ErrNotExist
 	}
-	backupPath := fmt.Sprintf("%s.%s.bak.%d", path, label, now.Unix())
+	return r.backupCopyBytesLocked(path, label, data, now), nil
+}
+
+// BackupCopyBytes stores data under a unique versioned backup key.
+func (r *MemoryRepository) BackupCopyBytes(path, label string, data []byte, now time.Time) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.backupCopyBytesLocked(path, label, data, now), nil
+}
+
+func (r *MemoryRepository) backupCopyBytesLocked(path, label string, data []byte, now time.Time) string {
+	base := fmt.Sprintf("%s.%s.bak.%d", path, label, now.Unix())
+	backupPath := base
+	for i := 1; ; i++ {
+		if _, exists := r.raw[backupPath]; !exists {
+			break
+		}
+		backupPath = fmt.Sprintf("%s.%d", base, i)
+	}
 	r.raw[backupPath] = append([]byte(nil), data...)
-	return backupPath, nil
+	return backupPath
 }
 
 // Count returns the number of stored entries.

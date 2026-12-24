@@ -2,10 +2,11 @@ package core
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"dodo/internal/inbox"
 	o "dodo/internal/orchestration"
 )
 
@@ -21,14 +22,16 @@ type DiagnosticsOptions struct {
 // SessionDiagnostics captures snapshot persistence health without leaking raw
 // document or terminal content.
 type SessionDiagnostics struct {
-	SnapshotPath       string `json:"snapshotPath,omitempty"`
-	LastExitOperation  string `json:"lastExitOperation,omitempty"`
-	LastExitError      string `json:"lastExitError,omitempty"`
-	LastExitHint       string `json:"lastExitHint,omitempty"`
-	RestoreSucceeded   int    `json:"restoreSucceeded,omitempty"`
-	RestoreSkipped     int    `json:"restoreSkipped,omitempty"`
-	RestoreFailed      int    `json:"restoreFailed,omitempty"`
-	NeedsVerifyWorkers int    `json:"needsVerifyWorkers,omitempty"`
+	SnapshotPath       string    `json:"snapshotPath,omitempty"`
+	LastSaveAt         time.Time `json:"lastSaveAt,omitempty"`
+	LastSaveError      string    `json:"lastSaveError,omitempty"`
+	LastExitOperation  string    `json:"lastExitOperation,omitempty"`
+	LastExitError      string    `json:"lastExitError,omitempty"`
+	LastExitHint       string    `json:"lastExitHint,omitempty"`
+	RestoreSucceeded   int       `json:"restoreSucceeded,omitempty"`
+	RestoreSkipped     int       `json:"restoreSkipped,omitempty"`
+	RestoreFailed      int       `json:"restoreFailed,omitempty"`
+	NeedsVerifyWorkers int       `json:"needsVerifyWorkers,omitempty"`
 }
 
 // EventDiagnostics reports bus sequence progress and detected resync gaps.
@@ -60,9 +63,31 @@ type BlockedTaskDiagnostic struct {
 
 // OrchestrationDiagnostics summarizes active runs, unacked notices, and blocked/unknown tasks.
 type OrchestrationDiagnostics struct {
-	ActiveRuns     int                     `json:"activeRuns"`
-	PendingNotices bool                    `json:"pendingNotices"`
-	BlockedTasks   []BlockedTaskDiagnostic `json:"blockedTasks,omitempty"`
+	ActiveRuns         int                     `json:"activeRuns"`
+	PendingNotices     bool                    `json:"pendingNotices"`
+	PausedIntegrations []string                `json:"pausedIntegrations,omitempty"`
+	BlockedTasks       []BlockedTaskDiagnostic `json:"blockedTasks,omitempty"`
+	ReadError          string                  `json:"readError,omitempty"`
+}
+
+func redactHomePrefix(p string) string {
+	if p == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	cleanP := filepath.Clean(p)
+	cleanH := filepath.Clean(home)
+	if cleanP == cleanH {
+		return "~"
+	}
+	prefix := cleanH + string(filepath.Separator)
+	if strings.HasPrefix(cleanP, prefix) {
+		return "~" + string(filepath.Separator) + strings.TrimPrefix(cleanP, prefix)
+	}
+	return p
 }
 
 // DiagnosticsSummary is a safe-by-default local diagnostic report that excludes
@@ -98,19 +123,24 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 	out.Workspaces = len(m.workspaces)
 	m.mu.RUnlock()
 
+	restoreReport := opts.RestoreState
 	if sess := m.Sessions(); sess != nil {
-		out.Session.SnapshotPath = sess.Path()
+		out.Session.SnapshotPath = redactHomePrefix(sess.Path())
+		out.Session.LastSaveAt, out.Session.LastSaveError = sess.LastSaveStatus()
+		if restoreReport == nil {
+			restoreReport = sess.LastRestoreReport()
+		}
 	}
 	if opts.LastExitErr != nil {
 		out.Session.LastExitOperation = opts.LastExitErr.Operation
 		out.Session.LastExitError = opts.LastExitErr.Error()
 		out.Session.LastExitHint = opts.LastExitErr.Hint
 	}
-	if opts.RestoreState != nil {
-		out.Session.RestoreSucceeded = opts.RestoreState.Succeeded
-		out.Session.RestoreSkipped = opts.RestoreState.Skipped
-		out.Session.RestoreFailed = opts.RestoreState.Failed
-		out.Session.NeedsVerifyWorkers = opts.RestoreState.NeedsVerifyWorkers
+	if restoreReport != nil {
+		out.Session.RestoreSucceeded = restoreReport.Succeeded
+		out.Session.RestoreSkipped = restoreReport.Skipped
+		out.Session.RestoreFailed = restoreReport.Failed
+		out.Session.NeedsVerifyWorkers = restoreReport.NeedsVerifyWorkers
 	}
 
 	if m.events != nil {
@@ -120,9 +150,8 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 	out.Events.DaemonChangeCount = m.eventDaemonChangeCnt.Load()
 
 	if inb := m.Inbox(); inb != nil {
-		msgs := inb.List(inbox.Filter{Limit: 1000, IncludeSuperseded: true})
-		out.Inbox.TotalMessages = len(msgs)
-		out.Inbox.UnreadCount = inb.UnreadCount("dodo", 0)
+		out.Inbox.TotalMessages = inb.Count()
+		out.Inbox.UnreadCount = inb.UnreadCount("human", 0)
 		for _, rec := range inb.PendingScheduleRetries() {
 			out.Inbox.PendingScheduleRetries = append(out.Inbox.PendingScheduleRetries, rec.DisplayID)
 		}
@@ -133,10 +162,15 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 	m.orch.mu.Unlock()
 	if eng != nil {
 		out.Orchestration.PendingNotices = eng.HasPendingNotices(ctx)
-		if res, err := eng.Do(ctx, o.Request{Op: "run.list"}); err == nil {
+		if res, err := eng.Do(ctx, o.Request{Op: "run.list"}); err != nil {
+			out.Orchestration.ReadError = err.Error()
+		} else {
 			for _, r := range res.Runs {
 				if r.Status == "running" || r.Status == "blocked" {
 					out.Orchestration.ActiveRuns++
+				}
+				if r.Conflict != "" {
+					out.Orchestration.PausedIntegrations = append(out.Orchestration.PausedIntegrations, r.ID)
 				}
 				for _, t := range r.Tasks {
 					if t.Status != "blocked" && t.Status != "unknown" {

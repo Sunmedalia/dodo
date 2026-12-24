@@ -474,3 +474,19 @@ func ok(w safe){w.ListMembers("g")}`
 		t.Fatalf("expected two promoted-method violations, got %v", vs)
 	}
 }
+
+func TestRuleCLINoMutableGlobals_AtomicGenericAndComposite(t *testing.T) {
+	t.Parallel()
+	src := `package cli
+import "sync/atomic"
+type RuntimeHooks struct{}
+type BuildInfo struct{}
+var hookPtr atomic.Pointer[RuntimeHooks]
+var buildSlice []BuildInfo
+var safeCounter atomic.Pointer[int]
+`
+	vs := analyzeFixture(t, "dodo/internal/cli", "internal/cli/bad_atomic.go", src)
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 cli-no-mutable-globals violations (atomic.Pointer[RuntimeHooks] and []BuildInfo), got %d: %v", len(vs), vs)
+	}
+}

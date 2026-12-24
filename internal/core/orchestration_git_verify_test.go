@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -161,13 +162,19 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 	}
 
 	// 4. Confirmed failing test records Passed=false, ExitCode=7, WhitespaceOK=true.
-	failResp, failErr := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: "echo boom; exit 7", Confirmed: true})
+	failCmd := "echo boom; exit 7"
+	passCmd := "test -f shared.txt && test -f client.txt"
+	if runtime.GOOS == "windows" {
+		failCmd = "echo boom & exit /b 7"
+		passCmd = "if not exist shared.txt exit /b 1 & if not exist client.txt exit /b 1"
+	}
+	failResp, failErr := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: failCmd, Confirmed: true})
 	if failErr == nil || failResp.Verification == nil || failResp.Verification.Passed || failResp.Verification.ExitCode != 7 || !failResp.Verification.WhitespaceOK {
 		t.Fatalf("expected structured test failure, got resp=%+v err=%v", failResp, failErr)
 	}
 
 	// 5. Confirmed passing test records Passed=true, ExitCode=0, VerifiedTreeHash.
-	passResp, passErr := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: "test -f shared.txt && test -f client.txt", Confirmed: true})
+	passResp, passErr := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: passCmd, Confirmed: true})
 	if passErr != nil || passResp.Verification == nil || !passResp.Verification.Passed || passResp.Verification.ExitCode != 0 || passResp.Verification.VerifiedTreeHash == "" {
 		t.Fatalf("expected passing verification, got resp=%+v err=%v", passResp, passErr)
 	}

@@ -66,7 +66,8 @@ func BuildToolListFilter(resolver IDResolver, p ToolListParams) (Filter, string,
 	}
 	// The native operator can inspect peer exchanges. Unread queries stay scoped
 	// to direct messages by default unless include_broadcasts=true.
-	excludeBroadcasts := p.UnreadOnly && !p.IncludeBroadcasts && reader != "human" && f.To != "*"
+	normTo := NormalizeRecipient(f.To)
+	excludeBroadcasts := p.UnreadOnly && !p.IncludeBroadcasts && reader != "human" && normTo != "*"
 	if f.To == "" && (reader != "dodo" || p.UnreadOnly) {
 		if len(p.Aliases) > 0 {
 			toAny := make([]string, 0, 1+len(p.Aliases))
@@ -249,7 +250,8 @@ func PrepareToolSend(rawTitle, rawBody, rawKind string) (title, body, kind strin
 
 // IsOrchestrationAddress reports whether to targets a task/dispatch/worker/run address.
 func IsOrchestrationAddress(to string) bool {
-	kind, rest, ok := strings.Cut(strings.TrimSpace(to), ":")
+	norm := NormalizeRecipient(to)
+	kind, rest, ok := strings.Cut(norm, ":")
 	if !ok || strings.TrimSpace(rest) == "" {
 		return false
 	}

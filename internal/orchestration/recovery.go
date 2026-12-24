@@ -59,6 +59,11 @@ func ClassifyRecovery(runID string, t *Task, d *Dispatch, alive bool) RecoveryDe
 		dec.Reason = "awaiting operator verification, retry, or cancel"
 		return dec
 
+	case t.Status == "pending" || t.Status == "ready":
+		dec.Action = RecoveryRequeue
+		dec.Reason = "task pending dispatch; scheduler will evaluate readiness"
+		return dec
+
 	case d == nil:
 		dec.Action = RecoveryRequeue
 		dec.Reason = "no active dispatch; scheduler will evaluate readiness"
@@ -115,11 +120,12 @@ func ClassifyRecovery(runID string, t *Task, d *Dispatch, alive bool) RecoveryDe
 // runtime using ClassifyRecovery, marking lost workers as unknown while
 // preserving open decision gates and immutable terminal results.
 func (e *Engine) RecoverOnStartup(ctx context.Context) ([]RecoveryDecision, error) {
-	out, err := e.Do(ctx, Request{Op: "run.list"})
+	out, err := e.Do(ctx, Request{Op: "run.active"})
 	if err != nil {
 		return nil, err
 	}
 	var decisions []RecoveryDecision
+	needsSchedule := false
 	for _, r := range out.Runs {
 		for _, t := range r.Tasks {
 			d := t.Current()
@@ -129,6 +135,9 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) ([]RecoveryDecision, erro
 			}
 			dec := ClassifyRecovery(r.ID, t, d, alive)
 			decisions = append(decisions, dec)
+			if dec.Action == RecoveryRequeue {
+				needsSchedule = true
+			}
 			if dec.Action == RecoveryMarkUnknown && d != nil {
 				reason := dec.Reason
 				if err := e.update(r.ID, t.ID, d.ID, "recovery.mark_unknown", func(tx *sql.Tx, run *Run, task *Task, disp *Dispatch) error {
@@ -144,6 +153,9 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) ([]RecoveryDecision, erro
 				}
 			}
 		}
+	}
+	if needsSchedule {
+		e.Signal()
 	}
 	return decisions, nil
 }
