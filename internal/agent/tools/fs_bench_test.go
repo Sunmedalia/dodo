@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"dodo/internal/review"
+	"dodo/internal/textdiff"
 )
 
 func BenchmarkReadPage(b *testing.B) {
@@ -22,7 +22,7 @@ func BenchmarkWriteStats(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			for b.Loop() {
-				review.CountChanges(tc.old, tc.new)
+				textdiff.CountChanges(tc.old, tc.new)
 			}
 		})
 	}

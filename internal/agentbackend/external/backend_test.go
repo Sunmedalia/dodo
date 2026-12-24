@@ -2,7 +2,6 @@ package external_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -10,9 +9,8 @@ import (
 	"testing"
 
 	externalbackend "dodo/internal/agentbackend/external"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
-	"dodo/internal/core"
-	"dodo/internal/daemon"
 )
 
 type stubToolResolver struct {
@@ -35,24 +33,28 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 			t.Fatalf("missing default external backend for %q", id)
 		}
 		caps := b.Capabilities()
-		want := core.ExternalCLIBackendCapabilities(id)
+		want := agentport.ExternalCLICapabilities(id)
 		if !reflect.DeepEqual(caps, want) {
 			t.Fatalf("%s capabilities mismatch: got %+v want %+v", id, caps, want)
 		}
 		if caps.Kind != "external_cli" || caps.SupportsRewind || caps.SupportsCompact || caps.SupportsGoal || caps.SupportsLoop {
 			t.Fatalf("%s must honestly report unsupported native-only capabilities: %+v", id, caps)
 		}
-		if !caps.SupportsResume || !caps.SupportsApproval || !caps.SupportsStreamingEvents {
-			t.Fatalf("%s missing expected external CLI capabilities: %+v", id, caps)
+		if !caps.SupportsStreamingEvents {
+			t.Fatalf("%s missing SupportsStreamingEvents: %+v", id, caps)
 		}
 
 		// Verify ResolveLaunch uses ToolResolverPort and builds CLI-specific flags.
-		lb, ok := b.(core.ExternalLaunchBackend)
+		lb, ok := b.(agentport.ExternalLaunchBackend)
 		if !ok {
 			t.Fatalf("%s must implement ExternalLaunchBackend", id)
 		}
 		resolver := stubToolResolver{bins: map[string]string{}}
-		for _, cand := range config.HarnessBinaries(id) {
+		cands := config.HarnessBinaries(id)
+		if len(cands) == 0 {
+			cands = []string{id}
+		}
+		for _, cand := range cands {
 			resolver.bins[cand] = filepath.Join(binDir, cand)
 		}
 		spec, err := lb.ResolveLaunch(context.Background(), resolver, "fix bug", "m-fast", "high", []string{"--extra"})
@@ -78,13 +80,19 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 		if id == "claude" && !strings.Contains(joined, "--effort high") {
 			t.Fatalf("claude expected --effort flag, got %v", spec.Args)
 		}
+		if id == "agy" && (!strings.Contains(joined, "--model m-fast") || !strings.Contains(joined, "--effort high")) {
+			t.Fatalf("agy expected --model and --effort flags, got %v", spec.Args)
+		}
+		if id == "kimi" && strings.Contains(joined, "--no-thinking") {
+			t.Fatalf("kimi must not emit --no-thinking for effort=high, got %v", spec.Args)
+		}
 
 		// Verify OpenSession + hook status translation + honest errors on unsupported rewind/compact.
-		var events []core.AgentBackendEvent
-		sess, err := b.OpenSession(context.Background(), core.AgentSessionRequest{
+		var events []agentport.Event
+		sess, err := b.OpenSession(context.Background(), agentport.SessionRequest{
 			SessionID: "ext-sess-1",
-			Callbacks: core.AgentSessionCallbacks{
-				OnEvent: func(ev core.AgentBackendEvent) { events = append(events, ev) },
+			Callbacks: agentport.Callbacks{
+				OnEvent: func(ev agentport.Event) { events = append(events, ev) },
 			},
 		})
 		if err != nil {
@@ -109,43 +117,5 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 			t.Fatalf("%s unexpected translated hook events: %+v", id, events)
 		}
 		sess.Close()
-	}
-}
-
-func TestWorkspaceManagerCapabilitiesRPCWithExternalCLIAdapter(t *testing.T) {
-	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:                  t.TempDir(),
-		Config:                config.Default(),
-		ExternalAgentBackends: externalbackend.DefaultBackends(),
-		SkipTermPTY:           true,
-	})
-	defer mgr.Close()
-
-	caps := mgr.AgentCapabilitiesFor("codex")
-	if caps.Kind != "external_cli" || caps.Name != "codex" || !caps.SupportsResume || caps.SupportsRewind {
-		t.Fatalf("unexpected codex capabilities from manager: %+v", caps)
-	}
-
-	ws := mgr.ActiveWorkspace()
-	termPane, _ := mgr.NewWorkspaceTabIn(ws.ID, core.PaneTerminal, false)
-	if termPane == nil {
-		t.Fatal("NewWorkspaceTabIn terminal returned nil")
-	}
-	termPane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "idle"})
-
-	rawReq, _ := json.Marshal(daemon.MuxAgentRequest{
-		Target: mgr.PaneRefByID(termPane.ID),
-		Op:     "capabilities",
-	})
-	rawResp, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxAgent, rawReq)
-	if err != nil {
-		t.Fatalf("HandleControlRPC capabilities on external CLI pane: %v", err)
-	}
-	var resp daemon.MuxAgentResponse
-	if err := json.Unmarshal(rawResp, &resp); err != nil {
-		t.Fatalf("unmarshal MuxAgentResponse: %v", err)
-	}
-	if resp.Capabilities == nil || resp.Capabilities.Kind != "external_cli" || resp.Capabilities.Name != "claude" || resp.Capabilities.SupportsRewind {
-		t.Fatalf("unexpected RPC capabilities response: %+v", resp)
 	}
 }

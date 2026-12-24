@@ -12,9 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/tools"
 	"dodo/internal/config"
-	"dodo/internal/workspace"
 )
 
 type configCLIEnv struct {
@@ -456,7 +454,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 	wsExplicit := strings.TrimSpace(*wsFlag) != ""
 	var wsEntries []config.DiscoveredMCPServer
 	if wsRoot != "" {
-		wsEntries = tools.DiscoverWorkspaceMCP(context.Background(), workspace.NewLocalBackend(), wsRoot, false)
+		wsEntries = config.DiscoverLocalWorkspaceMCP(wsRoot)
 	}
 	allEntries := config.MergeMCPServers(cfg.NativeAgent.MCPServers, wsEntries)
 

@@ -129,16 +129,24 @@ func (c *RPCClient) decideReview(ctx context.Context, req daemon.MuxReviewDecide
 				if path == "" {
 					path = req.Path
 				}
+				action := errResp.Action
+				if action == "" {
+					action = req.Action
+				}
 				msg := errResp.Message
 				if msg == "" {
 					msg = err.Error()
 				}
+				mappedErr := mapRPCErr(err)
+				if errResp.Stale {
+					mappedErr = appport.WrapError(appport.CodeStalePrecondition, msg, err)
+				}
 				return appport.ReviewDecisionResult{
 					Applied: false,
 					Path:    path,
-					Action:  req.Action,
+					Action:  action,
 					Message: msg,
-				}, mapRPCErr(err)
+				}, mappedErr
 			}
 		}
 		return appport.ReviewDecisionResult{

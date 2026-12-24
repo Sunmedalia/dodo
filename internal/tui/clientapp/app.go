@@ -8,7 +8,10 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/tui/composer"
+	"dodo/internal/tui/md"
 	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
 // Options configures an independent structured TUI client.
@@ -25,25 +28,42 @@ type App struct {
 	client appport.WorkbenchClient
 	screen tcell.Screen
 
-	mu            sync.RWMutex
-	listSeq       uint64
-	focusSeq      uint64
-	view          LocalViewState
-	paneStates    map[string]*PaneViewState
-	workspace     appport.WorkspaceSnapshot
-	agent         appport.AgentTranscriptSnapshot
-	agents        map[string]appport.AgentTranscriptSnapshot
-	reviewScroll  int
-	review        appport.ReviewSnapshot
-	expandedHunks map[string]expandedHunkContext
-	runs          []appport.RunSummary
-	terminal      appport.TerminalCapture
-	terminals     map[string]appport.TerminalCapture
-	diagnostics   *appport.DiagnosticsSummary
-	restoreStatus *appport.RestoreStatus
-	lastPaneRects []PaneRect
-	lastErr       string
-	prompt        promptBinding
+	mu                 sync.RWMutex
+	listSeq            uint64
+	focusSeq           uint64
+	view               LocalViewState
+	draftInput         composer.TextInput
+	mdRenderer         *md.Renderer
+	paneStates         map[string]*PaneViewState
+	workspace          appport.WorkspaceSnapshot
+	agent              appport.AgentTranscriptSnapshot
+	agents             map[string]appport.AgentTranscriptSnapshot
+	agentLineCount     int
+	agentBodyH         int
+	reviewScroll       int
+	reviewBodyH        int
+	review             appport.ReviewSnapshot
+	expandedHunks      map[string]expandedHunkContext
+	runs               []appport.RunSummary
+	taskScroll         int
+	inbox              appport.InboxListResult
+	groups             []appport.GroupSummary
+	groupDetail        appport.GroupDetailResult
+	terminal           appport.TerminalCapture
+	terminals          map[string]appport.TerminalCapture
+	termLineCount      int
+	termBodyH          int
+	termVTs            map[string]*clientVTBuffer
+	termSyncedSizes    map[string][2]int
+	pendingResizes     map[string][2]int
+	resizeWakeCh       chan struct{}
+	resizeWorkerActive bool
+	followedPaneUID    string
+	diagnostics        *appport.DiagnosticsSummary
+	restoreStatus      *appport.RestoreStatus
+	lastPaneRects      []PaneRect
+	lastErr            string
+	prompt             promptBinding
 
 	// Bracketed paste accumulator (accessed strictly on Run's UI goroutine).
 	pasteActive bool
@@ -58,12 +78,15 @@ func New(opts Options) *App {
 		cid = "dodo-tui"
 	}
 	return &App{
-		client:        opts.Client,
-		screen:        opts.Screen,
-		paneStates:    make(map[string]*PaneViewState),
-		agents:        make(map[string]appport.AgentTranscriptSnapshot),
-		expandedHunks: make(map[string]expandedHunkContext),
-		terminals:     make(map[string]appport.TerminalCapture),
+		client:          opts.Client,
+		screen:          opts.Screen,
+		mdRenderer:      newClientMDRenderer(),
+		paneStates:      make(map[string]*PaneViewState),
+		agents:          make(map[string]appport.AgentTranscriptSnapshot),
+		expandedHunks:   make(map[string]expandedHunkContext),
+		terminals:       make(map[string]appport.TerminalCapture),
+		termVTs:         make(map[string]*clientVTBuffer),
+		termSyncedSizes: make(map[string][2]int),
 		view: LocalViewState{
 			ClientID:   cid,
 			ActiveView: ViewAgent,
@@ -81,7 +104,8 @@ func (a *App) ViewState() LocalViewState {
 // SetDraft updates this client's uncommitted prompt draft without touching other clients.
 func (a *App) SetDraft(text string) {
 	a.mu.Lock()
-	a.view.DraftText = text
+	a.draftInput.SetValue(text)
+	a.view.DraftText = a.draftInput.Value()
 	a.saveViewToFocusedPaneStateLocked()
 	a.mu.Unlock()
 }
@@ -206,7 +230,7 @@ func (a *App) Refresh(ctx context.Context) error {
 	paneExists := false
 	if a.view.FocusedPaneUID != "" {
 		for _, p := range snap.Panes {
-			if p.UID == a.view.FocusedPaneUID &&
+			if p.UID == a.view.FocusedPaneUID && !p.Collapsed &&
 				(a.view.FocusedWorkspaceID == 0 || p.WorkspaceID == a.view.FocusedWorkspaceID) &&
 				(a.view.FocusedTabID == 0 || p.TabID == 0 || p.TabID == a.view.FocusedTabID) {
 				paneExists = true
@@ -219,7 +243,7 @@ func (a *App) Refresh(ctx context.Context) error {
 		if tab := a.activeTabLocked(); tab != nil {
 			if tab.ActivePaneID > 0 {
 				for _, p := range snap.Panes {
-					if p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID && p.PaneID == tab.ActivePaneID {
+					if !p.Collapsed && p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID && p.PaneID == tab.ActivePaneID {
 						nextUID = p.UID
 						break
 					}
@@ -227,7 +251,7 @@ func (a *App) Refresh(ctx context.Context) error {
 			}
 			if nextUID == "" {
 				for _, p := range snap.Panes {
-					if p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID {
+					if !p.Collapsed && p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID {
 						nextUID = p.UID
 						break
 					}
@@ -237,17 +261,21 @@ func (a *App) Refresh(ctx context.Context) error {
 		if nextUID == "" {
 			for _, ws := range snap.Workspaces {
 				if ws.ID == a.view.FocusedWorkspaceID && ws.ActivePaneUID != "" {
-					nextUID = ws.ActivePaneUID
+					if p := a.paneByUIDLocked(ws.ActivePaneUID); p != nil && !p.Collapsed {
+						nextUID = ws.ActivePaneUID
+					}
 					break
 				}
 			}
 		}
 		if nextUID == "" && snap.ActivePaneUID != "" && a.view.FocusedWorkspaceID == snap.ActiveWorkspaceID {
-			nextUID = snap.ActivePaneUID
+			if p := a.paneByUIDLocked(snap.ActivePaneUID); p != nil && !p.Collapsed {
+				nextUID = snap.ActivePaneUID
+			}
 		}
 		if nextUID == "" {
 			for _, p := range snap.Panes {
-				if p.WorkspaceID == a.view.FocusedWorkspaceID && p.Kind == "agent" {
+				if !p.Collapsed && p.WorkspaceID == a.view.FocusedWorkspaceID && p.Kind == "agent" {
 					nextUID = p.UID
 					break
 				}
@@ -255,7 +283,7 @@ func (a *App) Refresh(ctx context.Context) error {
 		}
 		if nextUID == "" {
 			for _, p := range snap.Panes {
-				if p.WorkspaceID == a.view.FocusedWorkspaceID {
+				if !p.Collapsed && p.WorkspaceID == a.view.FocusedWorkspaceID {
 					nextUID = p.UID
 					break
 				}
@@ -263,7 +291,16 @@ func (a *App) Refresh(ctx context.Context) error {
 		}
 		if nextUID == "" {
 			for _, p := range snap.Panes {
-				if p.Kind == "agent" {
+				if !p.Collapsed && p.Kind == "agent" {
+					nextUID = p.UID
+					a.view.FocusedWorkspaceID = p.WorkspaceID
+					break
+				}
+			}
+		}
+		if nextUID == "" {
+			for _, p := range snap.Panes {
+				if !p.Collapsed {
 					nextUID = p.UID
 					a.view.FocusedWorkspaceID = p.WorkspaceID
 					break
@@ -346,8 +383,8 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 					if agSnap.PaneUID != "" && a.view.FocusedPaneUID == "" {
 						a.switchFocusedPaneLocked(agSnap.PaneUID)
 					}
-					if a.view.ScrollOffset > len(agSnap.Items) {
-						a.view.ScrollOffset = len(agSnap.Items)
+					if len(agSnap.Items) == 0 && a.view.ScrollOffset != 0 {
+						a.view.ScrollOffset = 0
 						a.saveViewToFocusedPaneStateLocked()
 					}
 				}
@@ -423,6 +460,13 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 			targets = []string{paneUID}
 		}
 		for _, target := range targets {
+			// Skip short capture overwrite when FollowPane owns this pane's live VT buffer.
+			a.mu.RLock()
+			followedWithVT := target != "" && target == a.followedPaneUID && a.termVTs[target] != nil
+			a.mu.RUnlock()
+			if followedWithVT {
+				continue
+			}
 			capSnap, err := a.client.Terminal.CapturePaneANSI(callCtx, target, 40)
 			if err != nil {
 				capSnap, err = a.client.Terminal.CapturePane(callCtx, target, 40)
@@ -430,6 +474,10 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 			if err == nil {
 				if !lockCurrent() {
 					return nil
+				}
+				if target == a.followedPaneUID && a.termVTs[target] != nil {
+					a.mu.Unlock()
+					continue
 				}
 				a.terminals[target] = capSnap
 				if target == paneUID || paneUID == "" {
@@ -522,14 +570,41 @@ func (a *App) Draw() {
 	a.mu.Unlock()
 
 	if h >= 2 {
-		drawClippedText(a.screen, 0, h-2, w, "Draft> "+view.DraftText, tcell.StyleDefault)
+		a.mu.RLock()
+		draftText := a.view.DraftText
+		cursorPos := a.draftInput.Cursor()
+		a.mu.RUnlock()
+		prefix := "Draft> "
+		availW := max(1, w-len(prefix))
+		runes := []rune(draftText)
+		if cursorPos < 0 {
+			cursorPos = 0
+		}
+		if cursorPos > len(runes) {
+			cursorPos = len(runes)
+		}
+		cursorCol := uniseg.StringWidth(string(runes[:cursorPos]))
+		scrollCols := 0
+		if cursorCol >= availW {
+			scrollCols = cursorCol - availW + 1
+		}
+		visibleText, droppedCols := sliceFromDisplayCol(draftText, scrollCols)
+		drawClippedText(a.screen, 0, h-2, w, prefix+visibleText, tcell.StyleDefault)
+		cx := len(prefix) + cursorCol - droppedCols
+		if cx >= len(prefix) && cx < w && view.Overlay == OverlayNone && !view.TermFocusMode {
+			ch, st, _ := a.screen.Get(cx, h-2)
+			if ch == "" {
+				ch = " "
+			}
+			a.screen.Put(cx, h-2, ch, st.Reverse(true))
+		}
 	}
 	status := view.StatusNotice
 	if lastErr != "" {
 		status = "Error: " + lastErr
 	}
 	if h >= 1 {
-		drawClippedText(a.screen, 0, h-1, w, "1:Agent 2:Review 3:Tasks 4:Term 5:BSP | Ctrl+P:Cmd | [/]:WS | Alt+hjkl:Nav | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
+		drawClippedText(a.screen, 0, h-1, w, "1:Agent 2:Review 3:Tasks 4:Term 5:BSP 6:Inbox 7:Groups | Ctrl+P:Cmd | [/]:WS | Alt+hjkl:Nav | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
 	}
 
 	a.drawOverlay(w, h)
@@ -550,6 +625,10 @@ func (a *App) drawSingleActiveView(body Rect) {
 		a.drawTasksInRect(body)
 	case ViewTerminal:
 		a.drawTerminalInRect(body, paneUID, true)
+	case ViewInbox:
+		a.drawInboxInRect(body)
+	case ViewGroups:
+		a.drawGroupsInRect(body)
 	default:
 		a.drawAgentInRect(body, paneUID, true)
 	}
@@ -565,15 +644,16 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 
-	if err := a.Refresh(runCtx); err != nil {
-		return err
-	}
-	a.Draw()
-
 	coalescer := newRefreshCoalescer()
 	redrawCh := make(chan struct{}, 4)
 	followEndedCh := make(chan string, 4)
 	a.startAsyncRefreshWorker(runCtx, coalescer, redrawCh)
+	a.startTerminalResizeWorker(runCtx)
+
+	if err := a.Refresh(runCtx); err != nil {
+		return err
+	}
+	a.Draw()
 
 	requestRefresh := func(full bool) {
 		coalescer.Request(full)
@@ -597,15 +677,22 @@ func (a *App) Run(ctx context.Context) error {
 			followCancel = nil
 		}
 		followedPaneUID = ""
+		a.mu.Lock()
+		a.followedPaneUID = ""
+		a.mu.Unlock()
 	}
 
 	syncFollow := func() {
 		a.mu.RLock()
 		view := a.view
 		p := a.paneByUIDLocked(view.FocusedPaneUID)
+		termExited := false
+		if p != nil {
+			termExited = p.Exited || p.State == "exited" || a.terminals[p.UID].Exited
+		}
 		a.mu.RUnlock()
 		wantUID := ""
-		if p != nil && p.Kind == "terminal" && p.State != "exited" && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
+		if p != nil && p.Kind == "terminal" && !termExited && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
 			wantUID = p.UID
 		}
 		if wantUID == followedPaneUID {
@@ -616,6 +703,9 @@ func (a *App) Run(ctx context.Context) error {
 			if cancel, ok := a.startTerminalFollow(runCtx, wantUID, redrawCh, followEndedCh); ok {
 				followCancel = cancel
 				followedPaneUID = wantUID
+				a.mu.Lock()
+				a.followedPaneUID = wantUID
+				a.mu.Unlock()
 			}
 		}
 	}
@@ -686,6 +776,7 @@ func (a *App) Run(ctx context.Context) error {
 			disconnected = false
 			stopFollow()
 			a.mu.Lock()
+			clear(a.termSyncedSizes)
 			a.view.StatusNotice = "Reconnected"
 			a.lastErr = ""
 			a.mu.Unlock()
@@ -709,7 +800,9 @@ func (a *App) Run(ctx context.Context) error {
 		case endedUID := <-followEndedCh:
 			if endedUID == followedPaneUID {
 				stopFollow()
-				syncFollow()
+				// Refresh workspace state asynchronously (coalesced) instead of
+				// immediately re-subscribing in a tight loop on exited terminals.
+				requestRefresh(true)
 			}
 			a.Draw()
 		case <-redrawCh:
@@ -744,9 +837,10 @@ func (a *App) Run(ctx context.Context) error {
 				a.handlePasteEvent(runCtx, e)
 				a.Draw()
 			case *tcell.EventMouse:
-				a.handleMouse(runCtx, e)
-				syncFollow()
-				a.Draw()
+				if a.handleMouse(runCtx, e) {
+					syncFollow()
+					a.Draw()
+				}
 			case *tcell.EventKey:
 				if a.pasteActive {
 					a.appendPasteKey(e)

@@ -380,7 +380,7 @@ func paneLiveState(p *core.Pane) (state, agentLabel, detail string, completedAt 
 // indicators, and edge-triggered desktop notifications (OSC 9 / 99 / 777)
 // on permission, error, and completion transitions.
 func (a *App) syncPaneAttention() {
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return
 	}
 	a.attention.ensureInit()
@@ -631,7 +631,7 @@ func (a *App) topBarDoneNotice() (label string, targetPaneID int, isUnread bool)
 }
 
 func (a *App) jumpToCompletedAgent(paneID int) {
-	if paneID <= 0 || a.mgr == nil {
+	if paneID <= 0 || a.layoutPort() == nil {
 		return
 	}
 	a.ackCompletedAgent(paneID)

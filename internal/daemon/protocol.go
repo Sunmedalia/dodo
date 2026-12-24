@@ -51,6 +51,7 @@ const (
 	CodeShutdownTimeout    = "shutdown_timeout"
 	CodeShutdownInProgress = "shutdown_in_progress"
 	CodeControlTimeout     = "timeout"
+	CodeControlCancelled   = "cancelled"
 	CodeControlNotFound    = "not_found"
 	CodeControlInvalid     = "invalid"
 	CodeControlUnsupported = "unsupported"

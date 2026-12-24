@@ -472,7 +472,7 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 	if budgetErr != nil && !errors.Is(budgetErr, ErrRoundFull) && !errors.Is(budgetErr, ErrRoundExpired) {
 		return nil, nil, budgetErr
 	}
-	paused := g.LoopGuard.forRound(msg.RoundSeq)
+	paused := g.LoopGuard.ForRound(msg.RoundSeq)
 	if paused.Paused || nextHop > hopLimit || budgetErr != nil {
 		aliases := make([]string, 0, len(targets))
 		var bindings []PendingTarget
@@ -609,7 +609,7 @@ func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult,
 				root = p.RoundSeq
 			}
 		}
-		pending := g.LoopGuard.forRound(root).Pending
+		pending := g.LoopGuard.ForRound(root).Pending
 		if root == 0 || len(pending) == 0 {
 			return errors.New("no pending handoff for this round")
 		}

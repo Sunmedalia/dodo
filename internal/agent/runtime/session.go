@@ -15,6 +15,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
@@ -22,6 +23,50 @@ import (
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
+
+// Re-exported harness/contract configuration and event kinds so runtime callers
+// (dodo-agent, sdk/agent, CLI, adapters) never need to import internal/agent/harness.
+type (
+	StreamOutput         = harness.StreamOutput
+	PromptOptions        = contract.PromptOptions
+	GoalConfig           = contract.GoalConfig
+	GoalState            = contract.GoalState
+	LoopConfig           = contract.LoopConfig
+	LoopState            = contract.LoopState
+	SessionSearchOptions = contract.SessionSearchOptions
+	SessionSearchHit     = contract.SessionSearchHit
+	HarnessEventKind     = harness.EventKind
+)
+
+const (
+	StreamAppendText = harness.StreamAppendText
+	StreamResettable = harness.StreamResettable
+
+	GoalCompleted = contract.GoalCompleted
+	GoalPaused    = contract.GoalPaused
+	GoalBlocked   = contract.GoalBlocked
+	GoalCancelled = contract.GoalCancelled
+
+	LoopCompleted = contract.LoopCompleted
+	LoopPaused    = contract.LoopPaused
+	LoopCancelled = contract.LoopCancelled
+
+	HarnessEventTextDelta        = harness.EventTextDelta
+	HarnessEventThinkingDelta    = harness.EventThinkingDelta
+	HarnessEventToolStart        = harness.EventToolStart
+	HarnessEventToolDone         = harness.EventToolDone
+	HarnessEventPlanUpdate       = harness.EventPlanUpdate
+	HarnessEventUsageUpdate      = harness.EventUsageUpdate
+	HarnessEventCompacted        = harness.EventCompacted
+	HarnessEventMCPStatusChanged = harness.EventMCPStatusChanged
+	HarnessEventSystemNotice     = harness.EventSystemNotice
+	HarnessEventVerification     = harness.EventVerification
+	HarnessEventStepReset        = harness.EventStepReset
+	HarnessEventTurnDone         = harness.EventTurnDone
+)
+
+// HarnessEvent aliases harness.Event for standalone CLI JSON output decoding.
+type HarnessEvent = harness.Event
 
 // TurnStatus classifies the single confirmed terminal outcome of a turn, goal, or loop.
 type TurnStatus string

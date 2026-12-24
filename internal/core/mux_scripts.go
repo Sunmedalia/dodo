@@ -202,6 +202,12 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 			Timeout: timeout,
 		}, nil)
 		if runErr != nil {
+			if errors.Is(runErr, context.Canceled) {
+				return daemon.MuxRunScriptResponse{}, &daemon.ControlError{
+					Code:    daemon.CodeControlCancelled,
+					Message: fmt.Sprintf("script %q cancelled", chosen.Name),
+				}
+			}
 			if errors.Is(runErr, context.DeadlineExceeded) {
 				return daemon.MuxRunScriptResponse{}, &daemon.ControlError{
 					Code:    daemon.CodeControlTimeout,

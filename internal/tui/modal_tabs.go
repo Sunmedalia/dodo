@@ -273,7 +273,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 }
 
 func (a *App) openJumpPaneModal() {
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return
 	}
 	statuses := a.workspaceQueryPort().WorkspaceStatuses()

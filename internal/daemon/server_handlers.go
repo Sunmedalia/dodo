@@ -255,6 +255,8 @@ func (s *Server) handleControl(conn net.Conn, hello HelloRequest) {
 			resp.ControlResult = ce.Payload
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			resp.Code = CodeControlTimeout
+		} else if errors.Is(err, context.Canceled) {
+			resp.Code = CodeControlCancelled
 		} else {
 			resp.Code = CodeControlInternal
 		}

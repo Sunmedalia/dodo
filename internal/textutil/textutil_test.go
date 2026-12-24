@@ -38,3 +38,32 @@ func TestTruncateAndUTF8Safety(t *testing.T) {
 		t.Fatalf("FirstNonEmptyTrimmed = %q", got)
 	}
 }
+
+func TestStripANSI(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"plain text", "plain text"},
+		{"\x1b[31mred\x1b[0m ok", "red ok"},
+		{"\x1b]0;window title\x07hello\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\", "hellolink"},
+		{"\x1bP1$r0m\x1b\\after-dcs", "after-dcs"},
+		{"\x9b32m8bit\x9b0m", "8bit"},
+		{"\xc2\x9b31mutf8-c1-csi\xc2\x9b0m", "utf8-c1-csi"},
+		{"中国 hello 目录更新返回", "中国 hello 目录更新返回"},
+		{"\x1b[32m中国\x1b[0m Û Л ⛔ ok", "中国 Û Л ⛔ ok"},
+		{"\x1b[1;31\nnext line", "\nnext line"},
+		{"\x1b#8decaln\x1b%Gutf8", "decalnutf8"},
+		{"\x1b\x1b[31mred\x1b[0m", "red"},
+		{"\x1b中", "中"},
+		{"\x1b\nnext", "\nnext"},
+	}
+	for _, tc := range cases {
+		got := StripANSI(tc.in)
+		if got != tc.want {
+			t.Fatalf("StripANSI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("StripANSI(%q) produced invalid UTF-8: %q", tc.in, got)
+		}
+	}
+}

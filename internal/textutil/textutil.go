@@ -99,6 +99,92 @@ func FirstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// StripANSI removes ECMA-48 / VT100 escape sequences (CSI, OSC, DCS/APC/PM/SOS,
+// nF intermediate sequences, and short 2-byte ESC sequences) from s without
+// external dependencies while preserving all valid UTF-8 multi-byte characters.
+func StripANSI(s string) string {
+	if strings.IndexByte(s, 0x1b) < 0 && strings.IndexByte(s, 0x9b) < 0 {
+		return s
+	}
+	skipCSI := func(start int) int {
+		j := start
+		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x3f {
+			j++
+		}
+		if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+			j++
+		}
+		return j
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x80 {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == 0x9b { // UTF-8 encoded U+009B (C1 CSI)
+				i = skipCSI(i + size)
+				continue
+			}
+			if r == utf8.RuneError && size == 1 && c == 0x9b { // Raw 8-bit CSI byte
+				i = skipCSI(i + 1)
+				continue
+			}
+			b.WriteString(s[i : i+size])
+			i += size
+			continue
+		}
+		if c != '\x1b' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if i+1 >= len(s) {
+			break
+		}
+		next := s[i+1]
+		switch {
+		case next == '[': // CSI: ESC [ params/intermediates (0x20..0x3f) final (0x40..0x7e)
+			i = skipCSI(i + 2)
+		case next == ']': // OSC: ESC ] ... (BEL or ST = ESC \)
+			i += 2
+			for i < len(s) {
+				if s[i] == '\x07' {
+					i++
+					break
+				}
+				if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+					i += 2
+					break
+				}
+				i++
+			}
+		case next == 'P' || next == 'X' || next == '^' || next == '_': // DCS, SOS, PM, APC: terminated by ST (ESC \)
+			i += 2
+			for i < len(s) {
+				if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+					i += 2
+					break
+				}
+				i++
+			}
+		case next >= 0x20 && next <= 0x2f: // ECMA-48 nF sequence: ESC intermediates (0x20..0x2f) final (0x30..0x7e)
+			i += 2
+			for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
+				i++
+			}
+			if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7e {
+				i++
+			}
+		case next >= 0x30 && next <= 0x7e: // 2-byte ESC sequence (Fp/Fe/Fs)
+			i += 2
+		default: // Stray ESC before control char, another ESC, or non-ASCII UTF-8
+			i++
+		}
+	}
+	return b.String()
+}
+
 // FirstNonEmptyTrimmed returns the first non-empty trimmed value.
 func FirstNonEmptyTrimmed(vals ...string) string {
 	for _, v := range vals {

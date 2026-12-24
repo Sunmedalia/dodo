@@ -95,26 +95,36 @@ func (f *fakeWorkbenchService) SendPrompt(_ context.Context, req appport.PromptR
 	return nil
 }
 
-func (f *fakeWorkbenchService) CancelAgent(context.Context, string) error          { return nil }
-func (f *fakeWorkbenchService) SetAgentMode(context.Context, string, string) error { return nil }
-func (f *fakeWorkbenchService) SetAgentModel(context.Context, string, string, string) error {
-	return nil
+func (f *fakeWorkbenchService) CancelAgent(context.Context, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
 }
-func (f *fakeWorkbenchService) QueuePrompt(context.Context, string, string, bool) error { return nil }
-func (f *fakeWorkbenchService) ClearAgent(context.Context, string) error                { return nil }
-func (f *fakeWorkbenchService) CompactAgent(context.Context, string, string) (string, error) {
-	return "compacted", nil
+func (f *fakeWorkbenchService) SetAgentMode(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
+func (f *fakeWorkbenchService) SetAgentModel(context.Context, string, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
+func (f *fakeWorkbenchService) QueuePrompt(context.Context, string, string, bool) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
+func (f *fakeWorkbenchService) ClearAgent(context.Context, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
+func (f *fakeWorkbenchService) CompactAgent(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Message: "compacted"}, nil
 }
 func (f *fakeWorkbenchService) ListRewindPoints(context.Context, string) ([]appport.RewindPointInfo, error) {
 	return nil, nil
 }
-func (f *fakeWorkbenchService) RewindAgent(context.Context, string, string) (string, error) {
-	return "rewound", nil
+func (f *fakeWorkbenchService) RewindAgent(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true, Message: "rewound"}, nil
 }
 func (f *fakeWorkbenchService) ListAgentSessions(context.Context, string) ([]appport.AgentSessionSummary, error) {
 	return nil, nil
 }
-func (f *fakeWorkbenchService) ResumeAgentSession(context.Context, string, string) error { return nil }
+func (f *fakeWorkbenchService) ResumeAgentSession(context.Context, string, string) (appport.AgentActionResult, error) {
+	return appport.AgentActionResult{OK: true}, nil
+}
 func (f *fakeWorkbenchService) AgentCapabilities(context.Context, string) (appport.AgentCapabilities, error) {
 	return appport.AgentCapabilities{Name: "mock", Kind: "mock", SupportsApproval: true, SupportsCompact: true, SupportsRewind: true}, nil
 }

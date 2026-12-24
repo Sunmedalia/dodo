@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/tui/md"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -20,7 +21,7 @@ func (a *App) CancelFocused(ctx context.Context) error {
 	if target == "" {
 		target = "agent"
 	}
-	if err := a.client.Agent.CancelAgent(ctx, target); err != nil {
+	if _, err := a.client.Agent.CancelAgent(ctx, target); err != nil {
 		a.setError(err)
 		return err
 	}
@@ -50,7 +51,7 @@ func (a *App) SubmitDraft(ctx context.Context) error {
 	}
 	var err error
 	if turnActive {
-		err = a.client.Agent.QueuePrompt(ctx, target, draft, false)
+		_, err = a.client.Agent.QueuePrompt(ctx, target, draft, false)
 	} else {
 		err = a.client.Agent.SendPrompt(ctx, appport.PromptRequest{
 			Target: target,
@@ -63,6 +64,7 @@ func (a *App) SubmitDraft(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
+	a.draftInput.Clear()
 	a.view.DraftText = ""
 	a.saveViewToFocusedPaneStateLocked()
 	if turnActive {
@@ -95,9 +97,13 @@ func (a *App) CycleAgentMode(ctx context.Context) error {
 	if next == "" {
 		next = "auto"
 	}
-	if err := a.client.Agent.SetAgentMode(ctx, target, next); err != nil {
+	res, err := a.client.Agent.SetAgentMode(ctx, target, next)
+	if err != nil {
 		a.setError(err)
 		return err
+	}
+	if res.Mode != "" {
+		next = res.Mode
 	}
 	a.mu.Lock()
 	a.lastErr = ""
@@ -117,17 +123,17 @@ func (a *App) CompactFocused(ctx context.Context, focus string) (string, error) 
 	if target == "" {
 		target = "agent"
 	}
-	msg, err := a.client.Agent.CompactAgent(ctx, target, focus)
+	res, err := a.client.Agent.CompactAgent(ctx, target, focus)
 	if err != nil {
 		a.setError(err)
 		return "", err
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = msg
+	a.view.StatusNotice = res.Message
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
-	return msg, nil
+	return res.Message, nil
 }
 
 // RewindFocused triggers conversation/checkpoint rewind on the focused Agent pane.
@@ -141,17 +147,17 @@ func (a *App) RewindFocused(ctx context.Context, checkpointID string) (string, e
 	if target == "" {
 		target = "agent"
 	}
-	msg, err := a.client.Agent.RewindAgent(ctx, target, checkpointID)
+	res, err := a.client.Agent.RewindAgent(ctx, target, checkpointID)
 	if err != nil {
 		a.setError(err)
 		return "", err
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = msg
+	a.view.StatusNotice = res.Message
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
-	return msg, nil
+	return res.Message, nil
 }
 
 // ClearFocusedAgent clears the focused Agent conversation.
@@ -165,7 +171,7 @@ func (a *App) ClearFocusedAgent(ctx context.Context) error {
 	if target == "" {
 		target = "agent"
 	}
-	if err := a.client.Agent.ClearAgent(ctx, target); err != nil {
+	if _, err := a.client.Agent.ClearAgent(ctx, target); err != nil {
 		a.setError(err)
 		return err
 	}
@@ -264,7 +270,11 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 			expanded[k] = v
 		}
 	}
+	mdr := a.mdRenderer
 	a.mu.RUnlock()
+	if mdr == nil {
+		mdr = newClientMDRenderer()
+	}
 
 	y := r.Y
 	hdrStyle := tcell.StyleDefault.Bold(true)
@@ -297,11 +307,24 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 		}
 	}
 
-	if scroll > len(ag.Items) {
-		scroll = len(ag.Items)
+	bodyH := r.Y + r.H - y
+	if bodyH <= 0 {
+		return
 	}
-	for i := scroll; i < len(ag.Items) && y < r.Y+r.H; i++ {
-		it := ag.Items[i]
+
+	// Flatten rendered lines across all transcript items (with real Markdown
+	// wrapping for assistant blocks) so scrolling works cleanly inside long items.
+	type agentLine struct {
+		indent int
+		mdLine *md.RenderedLine
+		text   string
+		style  tcell.Style
+	}
+	var allLines []agentLine
+	addPlain := func(indent int, text string, st tcell.Style) {
+		allLines = append(allLines, agentLine{indent: indent, text: text, style: st})
+	}
+	for i, it := range ag.Items {
 		key := it.ID
 		if key == "" {
 			key = fmt.Sprintf("idx:%d", i)
@@ -313,15 +336,10 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 			if isExp {
 				badge = "▾"
 			}
-			drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s thinking: %s", badge, oneLinePreview(it.Text, r.W-14)), tcell.StyleDefault.Dim(true))
-			y++
+			addPlain(0, fmt.Sprintf("%s thinking: %s", badge, oneLinePreview(it.Text, r.W-14)), tcell.StyleDefault.Dim(true))
 			if isExp {
 				for _, ln := range strings.Split(it.Text, "\n") {
-					if y >= r.Y+r.H {
-						break
-					}
-					drawClippedText(a.screen, r.X+2, y, r.W-2, ln, tcell.StyleDefault.Dim(true))
-					y++
+					addPlain(2, ln, tcell.StyleDefault.Dim(true))
 				}
 			}
 		case "tool":
@@ -343,43 +361,84 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 			if it.Summary != "" {
 				line += " · " + it.Summary
 			}
-			drawClippedText(a.screen, r.X, y, r.W, line, stStyle)
-			y++
+			addPlain(0, line, stStyle)
 			if isExp && it.Detail != "" {
 				for _, ln := range strings.Split(it.Detail, "\n") {
-					if y >= r.Y+r.H {
-						break
-					}
 					dStyle := tcell.StyleDefault.Dim(true)
 					if strings.HasPrefix(ln, "+") {
 						dStyle = tcell.StyleDefault.Foreground(tcell.ColorGreen)
 					} else if strings.HasPrefix(ln, "-") {
 						dStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
 					}
-					drawClippedText(a.screen, r.X+2, y, r.W-2, ln, dStyle)
-					y++
+					addPlain(2, ln, dStyle)
 				}
 			}
 		case "error":
-			drawClippedText(a.screen, r.X, y, r.W, "error: "+oneLinePreview(it.Text, r.W-8), tcell.StyleDefault.Foreground(tcell.ColorRed))
-			y++
+			addPlain(0, "error: "+oneLinePreview(it.Text, r.W-8), tcell.StyleDefault.Foreground(tcell.ColorRed))
 		case "user":
-			drawClippedText(a.screen, r.X, y, r.W, "user: "+oneLinePreview(it.Text, r.W-6), tcell.StyleDefault.Bold(true))
-			y++
+			for li, ln := range strings.Split(it.Text, "\n") {
+				if li == 0 {
+					addPlain(0, "user: "+ln, tcell.StyleDefault.Bold(true))
+				} else {
+					addPlain(2, ln, tcell.StyleDefault.Bold(true))
+				}
+			}
+		case "assistant":
+			mdLines := mdr.Render(it.Text, max(8, r.W-2), md.RenderOpts{AgentOutput: true}, nil)
+			if len(mdLines) == 0 {
+				addPlain(0, "assistant: ", tcell.StyleDefault)
+			} else {
+				for li := range mdLines {
+					ml := mdLines[li]
+					if li == 0 {
+						allLines = append(allLines, agentLine{indent: 0, mdLine: &ml})
+					} else {
+						allLines = append(allLines, agentLine{indent: 2, mdLine: &ml})
+					}
+				}
+			}
 		default:
 			prefix := it.Kind + ": "
 			for li, ln := range strings.Split(it.Text, "\n") {
-				if y >= r.Y+r.H {
-					break
-				}
 				if li == 0 {
-					drawClippedText(a.screen, r.X, y, r.W, prefix+ln, tcell.StyleDefault)
+					addPlain(0, prefix+ln, tcell.StyleDefault)
 				} else {
-					drawClippedText(a.screen, r.X+2, y, r.W-2, ln, tcell.StyleDefault)
+					addPlain(2, ln, tcell.StyleDefault)
 				}
-				y++
 			}
 		}
+	}
+
+	maxScroll := max(0, len(allLines)-bodyH)
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if focused {
+		a.mu.Lock()
+		a.agentLineCount = len(allLines)
+		a.agentBodyH = bodyH
+		if a.view.ScrollOffset > maxScroll {
+			a.view.ScrollOffset = maxScroll
+			a.saveViewToFocusedPaneStateLocked()
+		}
+		a.mu.Unlock()
+	}
+	for idx := scroll; idx < len(allLines) && y < r.Y+r.H; idx++ {
+		ln := allLines[idx]
+		x := r.X + ln.indent
+		availW := r.W - ln.indent
+		if availW <= 0 {
+			continue
+		}
+		if ln.mdLine != nil {
+			drawRenderedMDLine(a.screen, x, y, availW, *ln.mdLine)
+		} else {
+			drawClippedText(a.screen, x, y, availW, ln.text, ln.style)
+		}
+		y++
 	}
 }
 

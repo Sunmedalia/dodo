@@ -172,7 +172,7 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 	if err != nil || tabRes.Tab.ID == 0 {
 		t.Fatalf("remote NewTab: %+v err=%v", tabRes, err)
 	}
-	if err := remote.Layout.SwitchTab(ctx, "", "t1"); err != nil {
+	if _, err := remote.Layout.SwitchTab(ctx, "", "t1"); err != nil {
 		t.Fatalf("remote SwitchTab: %v", err)
 	}
 	locSnap, err := local.Queries.ListWorkspaces(ctx)

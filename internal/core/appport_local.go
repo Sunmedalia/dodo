@@ -30,12 +30,25 @@ func NewLocalAppClient(m *WorkspaceManager) appport.WorkbenchClient {
 		Events:      ad,
 		Diagnostics: ad,
 		Restore:     ad,
+		Inbox:       ad,
+		Groups:      ad,
+		Scripts:     ad,
 	}
 }
 
 func (c *localAppClient) requireManager() error {
 	if c == nil || c.m == nil {
 		return appport.NewError(appport.CodeUnavailable, "workbench unavailable")
+	}
+	return nil
+}
+
+func (c *localAppClient) requireReady(ctx context.Context) error {
+	if err := c.requireManager(); err != nil {
+		return err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return mapControlErr(ctx.Err())
 	}
 	return nil
 }
@@ -58,6 +71,8 @@ func mapControlErr(err error) error {
 			return appport.WrapError(appport.CodeBusy, ce.Message, err)
 		case daemon.CodeControlTimeout:
 			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
+		case daemon.CodeControlCancelled:
+			return appport.WrapError(appport.CodeCancelled, ce.Message, err)
 		case daemon.CodeControlUnsupported:
 			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
 		case daemon.CodeControlInternal:
@@ -89,8 +104,8 @@ func mapOrchLocalErr(err error) error {
 	return appport.WrapError(appport.CodeInvalidArgument, err.Error(), err)
 }
 
-func (c *localAppClient) AgentSnapshot(_ context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentTranscriptSnapshot{}, err
 	}
 	resp, err := c.m.muxAgentSnapshot(daemon.MuxAgentSnapshotRequest{Target: target})
@@ -140,7 +155,7 @@ func (c *localAppClient) AgentSnapshot(_ context.Context, target string) (apppor
 }
 
 func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
 	resp, err := c.m.muxPrompt(ctx, daemon.MuxPromptRequest{
@@ -165,59 +180,56 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 	return nil
 }
 
-func (c *localAppClient) CancelAgent(ctx context.Context, target string) error {
-	if err := c.requireManager(); err != nil {
-		return err
+func daemonAgentActionToAppPort(resp daemon.MuxAgentResponse) appport.AgentActionResult {
+	return appport.AgentActionResult{
+		OK:          resp.OK,
+		WorkspaceID: resp.WorkspaceID,
+		PaneID:      resp.PaneID,
+		Op:          resp.Op,
+		Mode:        resp.Mode,
+		Model:       resp.Model,
+		AgentID:     resp.AgentID,
+		Message:     resp.Message,
 	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
-	return mapControlErr(err)
 }
 
-func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) error {
-	if err := c.requireManager(); err != nil {
-		return err
+func (c *localAppClient) agentAction(ctx context.Context, req daemon.MuxAgentRequest) (appport.AgentActionResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.AgentActionResult{}, err
 	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) ClearAgent(ctx context.Context, target string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
-	return mapControlErr(err)
-}
-
-func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (string, error) {
-	if err := c.requireManager(); err != nil {
-		return "", err
-	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
+	resp, err := c.m.muxAgent(ctx, req)
 	if err != nil {
-		return "", mapControlErr(err)
+		return appport.AgentActionResult{}, mapControlErr(err)
 	}
-	return resp.Message, nil
+	return daemonAgentActionToAppPort(resp), nil
+}
+
+func (c *localAppClient) CancelAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
+}
+
+func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
+}
+
+func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
+}
+
+func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
+}
+
+func (c *localAppClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
+}
+
+func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
 }
 
 func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"})
@@ -239,19 +251,12 @@ func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([
 	return out, nil
 }
 
-func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (string, error) {
-	if err := c.requireManager(); err != nil {
-		return "", err
-	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
-	if err != nil {
-		return "", mapControlErr(err)
-	}
-	return resp.Message, nil
+func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
 }
 
 func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"})
@@ -272,16 +277,12 @@ func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) (
 	return out, nil
 }
 
-func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) error {
-	if err := c.requireManager(); err != nil {
-		return err
-	}
-	_, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
-	return mapControlErr(err)
+func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
 }
 
 func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentCapabilities{}, err
 	}
 	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "capabilities"})
@@ -308,8 +309,8 @@ func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (
 	}, nil
 }
 
-func (c *localAppClient) ListPermissions(_ context.Context, target string) ([]appport.PermissionItem, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := c.m.muxPermissions(daemon.MuxPermissionsRequest{Target: target})
@@ -323,8 +324,8 @@ func (c *localAppClient) ListPermissions(_ context.Context, target string) ([]ap
 	return out, nil
 }
 
-func (c *localAppClient) ResolvePermission(_ context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
-	if err := c.requireManager(); err != nil {
+func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.ApprovalResult{}, err
 	}
 	clientID := strings.TrimSpace(dec.ClientID)
@@ -469,16 +470,23 @@ func daemonPermToAppPort(p daemon.MuxPermissionInfo) appport.PermissionItem {
 }
 
 func daemonEventToAppPort(ev daemon.MuxEvent) appport.EventEnvelope {
+	var exitCode *int
+	if ev.ExitCode != nil {
+		v := *ev.ExitCode
+		exitCode = &v
+	}
 	return appport.EventEnvelope{
 		DaemonID:       ev.DaemonID,
 		Seq:            ev.Seq,
 		Type:           ev.Type,
 		TimestampMs:    ev.TimestampMs,
 		WorkspaceID:    ev.WorkspaceID,
+		WorkspaceRef:   ev.WorkspaceRef,
 		TabID:          ev.TabID,
 		PaneID:         ev.PaneID,
 		PaneRef:        ev.PaneRef,
 		PaneUID:        ev.PaneUID,
+		ExitCode:       exitCode,
 		Detail:         ev.Detail,
 		Text:           ev.Text,
 		ResyncRequired: ev.ResyncRequired,

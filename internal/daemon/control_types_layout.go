@@ -2,9 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
-
-	"dodo/internal/inbox"
 )
 
 type MuxSplitRequest struct {
@@ -593,14 +593,70 @@ type MuxInboxDeliveryRecord struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// MuxInboxMessage is the transport wire DTO for a shared inbox message,
+// decoupling daemon/client protocol types from internal/inbox storage.
+type MuxInboxMessage struct {
+	ID               uint64           `json:"id"`
+	Code             string           `json:"code,omitempty"`
+	Timestamp        time.Time        `json:"timestamp"`
+	WorkspaceID      int              `json:"workspaceId,omitempty"`
+	Workspace        string           `json:"workspace,omitempty"`
+	PaneID           int              `json:"paneId,omitempty"`
+	PaneRef          string           `json:"paneRef,omitempty"`
+	PaneTag          string           `json:"paneTag,omitempty"`
+	ReplyTo          uint64           `json:"replyTo,omitempty"`
+	ReplyToCode      string           `json:"replyToCode,omitempty"`
+	Supersedes       uint64           `json:"supersedes,omitempty"`
+	SupersedesCode   string           `json:"supersedesCode,omitempty"`
+	SupersededBy     uint64           `json:"supersededBy,omitempty"`
+	SupersededByCode string           `json:"supersededByCode,omitempty"`
+	From             string           `json:"from"`
+	To               string           `json:"to,omitempty"`
+	Kind             string           `json:"kind"`
+	Event            string           `json:"event,omitempty"`
+	Title            string           `json:"title,omitempty"`
+	Body             string           `json:"body,omitempty"`
+	FilePath         string           `json:"filePath,omitempty"`
+	RecipientName    string           `json:"recipientName,omitempty"`
+	RecipientRef     string           `json:"recipientRef,omitempty"`
+	InjectedBy       map[string]int64 `json:"injectedBy,omitempty"`
+	InjectCount      map[string]int   `json:"injectCount,omitempty"`
+	Expired          bool             `json:"expired,omitempty"`
+	ExpiredReason    string           `json:"expiredReason,omitempty"`
+	RepliedBy        map[string]int64 `json:"repliedBy,omitempty"`
+	ReadBy           map[string]int64 `json:"readBy,omitempty"`
+}
+
+// DisplayID returns the canonical wire message identifier (Code or legacy M001).
+func (m MuxInboxMessage) DisplayID() string {
+	if s := strings.TrimSpace(m.Code); s != "" {
+		return s
+	}
+	if m.ID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("M%03d", m.ID)
+}
+
+// ReplyDisplayID returns the canonical wire parent message identifier when replying.
+func (m MuxInboxMessage) ReplyDisplayID() string {
+	if s := strings.TrimSpace(m.ReplyToCode); s != "" {
+		return s
+	}
+	if m.ReplyTo == 0 {
+		return ""
+	}
+	return fmt.Sprintf("M%03d", m.ReplyTo)
+}
+
 // MuxInboxResponse returns inbox items, mutation counts, delivery status, or the backing JSONL path.
 type MuxInboxResponse struct {
 	Skipped    []string                 `json:"skipped,omitempty"`
 	Identity   string                   `json:"identity,omitempty"`
 	OK         bool                     `json:"ok"`
 	Path       string                   `json:"path,omitempty"`
-	Message    *inbox.Message           `json:"message,omitempty"`
-	Messages   []inbox.Message          `json:"messages,omitempty"`
+	Message    *MuxInboxMessage         `json:"message,omitempty"`
+	Messages   []MuxInboxMessage        `json:"messages,omitempty"`
 	Total      int                      `json:"total,omitempty"`
 	Truncated  bool                     `json:"truncated,omitempty"`
 	Unread     int                      `json:"unread,omitempty"`

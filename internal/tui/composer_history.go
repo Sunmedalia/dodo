@@ -690,7 +690,7 @@ func (v *agentPaneView) takeCoreImageAttachments() ([]core.ImageAttachment, []st
 }
 
 func (a *App) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return nil, nil
 	}
 	curWS := a.workspaceQueryPort().ActiveWorkspace()
@@ -760,7 +760,7 @@ func (a *App) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agen
 }
 
 func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return
 	}
 	curWS := a.workspaceQueryPort().ActiveWorkspace()

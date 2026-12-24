@@ -10,7 +10,6 @@ import (
 	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 	"dodo/internal/search"
-	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -185,11 +184,6 @@ type GitBackend interface {
 	GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error)
 }
 
-// TerminalBackend covers integrated PTY session creation.
-type TerminalBackend interface {
-	StartTerminalWithOptions(ctx context.Context, opts terminal.StartOptions) (*terminal.Session, error)
-}
-
 // EnvBackend covers toolchain probing, diagnostics, and filesystem watching.
 type EnvBackend interface {
 	Doctor(ctx context.Context, cfg config.Config) (string, error)
@@ -209,6 +203,5 @@ type Backend interface {
 	FSBackend
 	SearchBackend
 	GitBackend
-	TerminalBackend
 	EnvBackend
 }

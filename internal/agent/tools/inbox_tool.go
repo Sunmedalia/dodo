@@ -3,11 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
+	"strconv"
 	"strings"
-
-	"dodo/internal/inbox"
 )
 
 // InboxRequest describes one operation invoked by the built-in Inbox tool.
@@ -51,7 +50,7 @@ func parseFlexMsgRef(raw json.RawMessage, allowZero bool) (ref string, num uint6
 		if s == "" || (allowZero && s == "0") {
 			return "", 0, nil
 		}
-		code, parsedNum, perr := inbox.ParseMessageRef(s)
+		code, parsedNum, perr := parseInboxMessageRef(s)
 		if perr != nil {
 			return "", 0, perr
 		}
@@ -61,6 +60,56 @@ func parseFlexMsgRef(raw json.RawMessage, allowZero bool) (ref string, num uint6
 		return "", parsedNum, nil
 	}
 	return "", 0, fmt.Errorf("invalid message id %s", trimmed)
+}
+
+func parseInboxMessageRef(raw string) (code string, numeric uint64, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0, errors.New("empty message id")
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "msg_") {
+		suffix := low[4:]
+		if len(suffix) >= 4 && isLowerHex(suffix) {
+			return "msg_" + suffix, 0, nil
+		}
+		return "", 0, fmt.Errorf("invalid message id %q (expected e.g. msg_a7f3c91e4b2d or numeric id >= 1)", raw)
+	}
+	if strings.HasPrefix(low, "msg-") {
+		suffix := low[4:]
+		if len(suffix) >= 6 && isLowerHex(suffix) {
+			return "msg_" + suffix, 0, nil
+		}
+	}
+	low = strings.TrimPrefix(low, "#")
+	switch {
+	case strings.HasPrefix(low, "msg-"):
+		low = strings.TrimPrefix(low, "msg-")
+	case strings.HasPrefix(low, "msg"):
+		low = strings.TrimPrefix(low, "msg")
+	case strings.HasPrefix(low, "m-"):
+		low = strings.TrimPrefix(low, "m-")
+	case strings.HasPrefix(low, "m"):
+		low = strings.TrimPrefix(low, "m")
+	}
+	n, perr := strconv.ParseUint(low, 10, 64)
+	if perr != nil || n == 0 {
+		return "", 0, fmt.Errorf("invalid message id %q (expected e.g. msg_a7f3c91e4b2d or numeric id >= 1)", raw)
+	}
+	return "", n, nil
+}
+
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *InboxRequest) UnmarshalJSON(data []byte) error {
@@ -200,151 +249,9 @@ func (InboxTool) Execute(ctx context.Context, ec *ExecContext, rawInput json.Raw
 		shaped, spill := ShapeOutput(out, ec.ScratchDir, "inbox-"+req.Action, 16*1024)
 		return ToolOutput{Text: shaped, SpillPath: spill, Title: "Inbox " + req.Action}
 	}
-
-	// Standalone fallback: read/write $DODO_INBOX_FILE or default workspace JSONL inbox.
-	inboxPath := strings.TrimSpace(os.Getenv("DODO_INBOX_FILE"))
-	if inboxPath == "" && ec != nil && ec.Host != nil {
-		inboxPath = inbox.DefaultPath("", ec.Host.WorkspaceRoot())
-	}
-	st, err := inbox.Open(inboxPath, inbox.DefaultMaxMessages)
-	if err != nil {
-		return ToolOutput{Text: "open inbox failed: " + err.Error(), IsError: true}
-	}
-	agentName := "dodo"
-	scratchDir := ""
-	if ec != nil {
-		if strings.TrimSpace(ec.AgentName) != "" {
-			agentName = ec.AgentName
-		}
-		scratchDir = ec.ScratchDir
-	}
-	out, err := ExecuteInboxRequest(st, agentName, 0, "", 0, req)
-	if err != nil {
-		return ToolOutput{Text: err.Error(), IsError: true, Title: "Inbox " + req.Action}
-	}
-	shaped, spill := ShapeOutput(out, scratchDir, "inbox-"+req.Action, 16*1024)
-	return ToolOutput{Text: shaped, SpillPath: spill, Title: "Inbox " + req.Action}
-}
-
-// ExecuteInboxRequest executes an InboxRequest against st and returns a concise
-// human- and LLM-friendly text summary.
-func ExecuteInboxRequest(st *inbox.Store, agentName string, wsID int, wsTitle string, paneID int, req InboxRequest) (string, error) {
-	return ExecuteInboxRequestWithAliases(st, agentName, nil, wsID, wsTitle, paneID, req)
-}
-
-// ExecuteInboxRequestWithAliases executes an InboxRequest while also matching
-// messages addressed to any of the caller's canonical pane aliases (e.g. "w1:t1:p1", "pn_7c1e4a09").
-func ExecuteInboxRequestWithAliases(st *inbox.Store, agentName string, aliases []string, wsID int, wsTitle string, paneID int, req InboxRequest) (string, error) {
-	if st == nil {
-		return "", fmt.Errorf("shared inbox is unavailable")
-	}
-	reader := inbox.NormalizeRecipient(agentName)
-	if reader == "" {
-		reader = "dodo"
-	}
-	switch req.Action {
-	case "list":
-		f, normReader, err := inbox.BuildToolListFilter(st, inbox.ToolListParams{
-			Reader:            reader,
-			Aliases:           aliases,
-			WorkspaceID:       wsID,
-			AllWorkspaces:     req.AllWorkspaces,
-			To:                req.To,
-			Kind:              req.Kind,
-			UnreadOnly:        req.UnreadOnly,
-			IncludeBroadcasts: req.IncludeBroadcasts,
-			IncludeSuperseded: req.IncludeSuperseded,
-			SinceID:           req.SinceID,
-			SinceRef:          req.SinceRef,
-			Limit:             req.Limit,
-		})
-		if err != nil {
-			return "", err
-		}
-		msgs, total, truncated := st.ListWithMeta(f)
-		return inbox.FormatToolList(normReader, msgs, total, truncated), nil
-
-	case "get":
-		id, err := inbox.ResolveToolGetID(st, req.MessageID, req.MessageRef, req.IDs, req.IDRefs)
-		if err != nil {
-			return "", err
-		}
-		m, ok := st.Get(id)
-		if !ok {
-			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
-		}
-		return inbox.FormatToolMessage(m), nil
-
-	case "send":
-		if inbox.IsOrchestrationAddress(req.To) {
-			return "", fmt.Errorf("standalone Inbox tool cannot schedule orchestration recipient %q (requires live Dodo workbench daemon)", req.To)
-		}
-		if inbox.IsPaneAddress(req.To) {
-			return "", fmt.Errorf("standalone Inbox tool cannot resolve pane recipient %q (requires live Dodo workbench daemon)", req.To)
-		}
-		title, body, kind, err := inbox.PrepareToolSend(req.Title, req.Message, req.Kind)
-		if err != nil {
-			return "", err
-		}
-		saved, err := st.Post(inbox.Message{
-			WorkspaceID:    wsID,
-			Workspace:      wsTitle,
-			PaneID:         paneID,
-			ReplyTo:        req.ReplyTo,
-			ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
-			Supersedes:     req.Supersedes,
-			SupersedesCode: strings.TrimSpace(req.SupersedesRef),
-			From:           reader,
-			To:             req.To,
-			Kind:           kind,
-			Title:          title,
-			Body:           body,
-		})
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
-
-	case "ack":
-		ids, upToID, err := inbox.ResolveToolTargets(st, req.IDs, req.IDRefs, req.UpToID, req.UpToRef, req.MessageID, req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		n, err := st.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, WorkspaceID: wsID, UpTo: upToID, IDs: ids})
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Marked %d message(s) read for %s (%d remaining unread)", n, reader, st.UnreadCount(reader, wsID)), nil
-
-	case "unack":
-		ids, _, err := inbox.ResolveToolTargets(st, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		if len(ids) == 0 {
-			return "", fmt.Errorf("Inbox unack requires ids or message_id")
-		}
-		n, err := st.SetRead(inbox.ReadChange{Reader: reader, Aliases: aliases, WorkspaceID: wsID, IDs: ids, Unread: true})
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Marked %d message(s) unread for %s (%d unread)", n, reader, st.UnreadCount(reader, wsID)), nil
-
-	case "delete":
-		ids, _, err := inbox.ResolveToolTargets(st, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		if len(ids) == 0 {
-			return "", fmt.Errorf("Inbox delete requires ids or message_id")
-		}
-		n, err := st.Delete(ids)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Deleted %d inbox message(s)", n), nil
-
-	default:
-		return "", fmt.Errorf("unknown Inbox action %q (expected list|get|send|ack|unack|delete)", req.Action)
+	return ToolOutput{
+		Text:    "shared inbox is unavailable (requires an attached host inbox handler)",
+		IsError: true,
+		Title:   "Inbox " + req.Action,
 	}
 }

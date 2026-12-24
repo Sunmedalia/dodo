@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 )
 
 func TestBindRoundPolicyReportBackFlags(t *testing.T) {

@@ -397,7 +397,14 @@ func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
 		{Action: "send", From: "pi-1", To: "@PI-2", Body: "by name"},
 	} {
 		res, err := m.muxInbox(req)
-		if err != nil || res.Message.IsBroadcast() || !res.Message.IsDirectTo("pi-2") || !res.Message.IsReadBy(req.From) {
+		var msg inbox.Message
+		if res.Message != nil {
+			msg = inbox.Message{
+				ID: res.Message.ID, Code: res.Message.Code, From: res.Message.From, To: res.Message.To,
+				RecipientName: res.Message.RecipientName, RecipientRef: res.Message.RecipientRef, ReadBy: res.Message.ReadBy,
+			}
+		}
+		if err != nil || res.Message == nil || msg.IsBroadcast() || !msg.IsDirectTo("pi-2") || !msg.IsReadBy(req.From) {
 			t.Fatalf("%+v: %+v %v", req, res.Message, err)
 		}
 	}

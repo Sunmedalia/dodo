@@ -221,25 +221,8 @@ func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissio
 	if closed {
 		return acp.CancelledPermissionResult(), context.Canceled
 	}
-	if b.policyFn != nil {
-		return b.policyFn(ctx, req)
-	}
-	// Fail closed: explicit denyAll always takes precedence over autoApprove.
+	// Fail closed: explicit denyAll always takes precedence over policyFn/autoApprove.
 	if b.denyAll {
-		if res := pickOption(req.Options, acp.PermissionRejectOnce, acp.PermissionRejectAlways); res.Outcome.Outcome == "selected" {
-			return res, nil
-		}
-		return acp.CancelledPermissionResult(), nil
-	}
-	// Cross-workspace operations must never be silently auto-approved.
-	if b.autoApprove && !isCrossWorkspaceReq(req) {
-		if res := pickOption(req.Options, acp.PermissionAllowOnce, acp.PermissionAllowAlways); res.Outcome.Outcome == "selected" {
-			return res, nil
-		}
-	}
-	// In non-interactive mode, reject any request not satisfied by autoApprove
-	// immediately instead of blocking forever with no interactive approver.
-	if b.nonInteractive {
 		if res := pickOption(req.Options, acp.PermissionRejectOnce, acp.PermissionRejectAlways); res.Outcome.Outcome == "selected" {
 			return res, nil
 		}
@@ -267,8 +250,43 @@ func (b *PermissionBroker) Request(ctx context.Context, req acp.RequestPermissio
 			risk = strings.TrimSpace(meta.Risk)
 		}
 	}
-
 	ruleKey := permissionRuleKey(req.ToolCall.ToolCallID, toolName, title, fullDetail)
+
+	if b.policyFn != nil {
+		res, err := b.policyFn(ctx, req)
+		if err != nil {
+			return res, err
+		}
+		// An empty Outcome signals fallback to the broker's normal rule/interactive path.
+		if res.Outcome.Outcome != "" {
+			if res.Outcome.Outcome == "selected" && ruleKey != "" {
+				for _, opt := range req.Options {
+					if opt.OptionID == res.Outcome.OptionID && opt.Kind == acp.PermissionAllowAlways {
+						b.mu.Lock()
+						b.allowedRules[ruleKey] = true
+						b.mu.Unlock()
+						break
+					}
+				}
+			}
+			return res, nil
+		}
+	}
+	// Cross-workspace operations must never be silently auto-approved.
+	if b.autoApprove && !isCrossWorkspaceReq(req) {
+		if res := pickOption(req.Options, acp.PermissionAllowOnce, acp.PermissionAllowAlways); res.Outcome.Outcome == "selected" {
+			return res, nil
+		}
+	}
+	// In non-interactive mode, reject any request not satisfied by autoApprove
+	// immediately instead of blocking forever with no interactive approver.
+	if b.nonInteractive {
+		if res := pickOption(req.Options, acp.PermissionRejectOnce, acp.PermissionRejectAlways); res.Outcome.Outcome == "selected" {
+			return res, nil
+		}
+		return acp.CancelledPermissionResult(), nil
+	}
+
 	allowAlwaysOffered := false
 	for _, o := range req.Options {
 		if o.Kind == acp.PermissionAllowAlways {

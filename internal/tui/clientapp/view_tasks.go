@@ -296,11 +296,15 @@ func (a *App) drawTasksInRect(r Rect) {
 		return
 	}
 
-	y := r.Y + 1
+	type taskRow struct {
+		indent   int
+		text     string
+		style    tcell.Style
+		selected bool
+	}
+	var rows []taskRow
+	selRowIdx := 0
 	for i, run := range runs {
-		if y >= r.Y+r.H {
-			break
-		}
 		cur := "  "
 		st := tcell.StyleDefault
 		if i == selRun {
@@ -321,18 +325,22 @@ func (a *App) drawTasksInRect(r Rect) {
 		if run.Conflict != "" {
 			vBadge += " [CONFLICT]"
 		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s%s · %s [%s] (%d tasks)%s", cur, run.ID, run.Title, run.Status, len(run.Tasks), vBadge), st)
-		y++
+		if i == selRun && len(run.Tasks) == 0 {
+			selRowIdx = len(rows)
+		}
+		rows = append(rows, taskRow{
+			text:     fmt.Sprintf("%s%s · %s [%s] (%d tasks)%s", cur, run.ID, run.Title, run.Status, len(run.Tasks), vBadge),
+			style:    st,
+			selected: i == selRun && len(run.Tasks) == 0,
+		})
 		if i == selRun {
 			for ti, tk := range run.Tasks {
-				if y >= r.Y+r.H {
-					break
-				}
 				tMark := "    "
 				tStyle := tcell.StyleDefault
 				if ti == selTask {
 					tMark = "  ▶ "
 					tStyle = tStyle.Bold(true)
+					selRowIdx = len(rows)
 				}
 				openGates := 0
 				for _, g := range tk.Gates {
@@ -350,9 +358,12 @@ func (a *App) drawTasksInRect(r Rect) {
 				if tk.Result != nil && tk.Result.SelfReported {
 					extra += " [self-reported]"
 				}
-				drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s%s · %s [%s/%s]%s", tMark, tk.ID, tk.Title, tk.Status, tk.Agent, extra), tStyle)
-				y++
-				if ti == selTask && tk.Result != nil && y < r.Y+r.H {
+				rows = append(rows, taskRow{
+					text:     fmt.Sprintf("%s%s · %s [%s/%s]%s", tMark, tk.ID, tk.Title, tk.Status, tk.Agent, extra),
+					style:    tStyle,
+					selected: ti == selTask,
+				})
+				if ti == selTask && tk.Result != nil {
 					summary := tk.Result.Summary
 					if tk.Result.TestCommand != "" {
 						summary += " · test=" + tk.Result.TestCommand
@@ -360,10 +371,34 @@ func (a *App) drawTasksInRect(r Rect) {
 					if len(tk.Result.Unresolved) > 0 {
 						summary += " · unresolved=" + strings.Join(tk.Result.Unresolved, "; ")
 					}
-					drawClippedText(a.screen, r.X+6, y, r.W-6, summary, tcell.StyleDefault.Dim(true))
-					y++
+					rows = append(rows, taskRow{indent: 6, text: summary, style: tcell.StyleDefault.Dim(true)})
 				}
 			}
 		}
+	}
+
+	bodyH := r.H - 1
+	a.mu.Lock()
+	scroll := a.taskScroll
+	if selRowIdx < scroll {
+		scroll = selRowIdx
+	} else if selRowIdx >= scroll+bodyH {
+		scroll = selRowIdx - bodyH + 1
+	}
+	maxScroll := max(0, len(rows)-bodyH)
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	a.taskScroll = scroll
+	a.mu.Unlock()
+
+	y := r.Y + 1
+	for idx := scroll; idx < len(rows) && y < r.Y+r.H; idx++ {
+		row := rows[idx]
+		drawClippedText(a.screen, r.X+row.indent, y, max(0, r.W-row.indent), row.text, row.style)
+		y++
 	}
 }

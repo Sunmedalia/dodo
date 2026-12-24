@@ -9,8 +9,8 @@ import (
 	"dodo/internal/agent/contract"
 	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
 type nativeSession struct {
@@ -18,15 +18,15 @@ type nativeSession struct {
 }
 
 var (
-	_ core.AgentSession            = (*nativeSession)(nil)
-	_ core.RichTurnSession         = (*nativeSession)(nil)
-	_ core.QueueableSession        = (*nativeSession)(nil)
-	_ core.RewindableSession       = (*nativeSession)(nil)
-	_ core.GoalLoopSession         = (*nativeSession)(nil)
-	_ core.ConfigurableSession     = (*nativeSession)(nil)
-	_ core.MCPSession              = (*nativeSession)(nil)
-	_ core.TranscriptSession       = (*nativeSession)(nil)
-	_ core.PermissionBrokerSession = (*nativeSession)(nil)
+	_ agentport.Session                 = (*nativeSession)(nil)
+	_ agentport.RichTurnSession         = (*nativeSession)(nil)
+	_ agentport.QueueableSession        = (*nativeSession)(nil)
+	_ agentport.RewindableSession       = (*nativeSession)(nil)
+	_ agentport.GoalLoopSession         = (*nativeSession)(nil)
+	_ agentport.ConfigurableSession     = (*nativeSession)(nil)
+	_ agentport.MCPSession              = (*nativeSession)(nil)
+	_ agentport.TranscriptSession       = (*nativeSession)(nil)
+	_ agentport.PermissionBrokerSession = (*nativeSession)(nil)
 )
 
 func (s *nativeSession) SessionID() string { return s.rt.SessionID() }
@@ -61,9 +61,9 @@ func (s *nativeSession) Compact(ctx context.Context, focus string) (string, erro
 	return "Conversation compacted: " + summary, nil
 }
 
-func (s *nativeSession) Capabilities() core.AgentBackendCapabilities {
+func (s *nativeSession) Capabilities() agentport.Capabilities {
 	rc := s.rt.Capabilities()
-	return core.AgentBackendCapabilities{
+	return agentport.Capabilities{
 		Name:                    config.NativeAgentID,
 		Kind:                    "native",
 		SupportsResume:          true,
@@ -89,11 +89,11 @@ func (s *nativeSession) ClearQueues() ([]contract.QueuedInput, []contract.Queued
 
 // --- RewindableSession ---
 
-func (s *nativeSession) ListRewindPoints() []core.RewindPoint {
+func (s *nativeSession) ListRewindPoints() []agentport.RewindPoint {
 	src := s.rt.ListRewindPoints()
-	out := make([]core.RewindPoint, 0, len(src))
+	out := make([]agentport.RewindPoint, 0, len(src))
 	for _, pt := range src {
-		out = append(out, core.RewindPoint{
+		out = append(out, agentport.RewindPoint{
 			ID:           pt.ID,
 			CheckpointID: pt.CheckpointID,
 			BeforeNodeID: pt.BeforeNodeID,
@@ -106,7 +106,7 @@ func (s *nativeSession) ListRewindPoints() []core.RewindPoint {
 	return out
 }
 
-func (s *nativeSession) RewindToPoint(ctx context.Context, pt core.RewindPoint, restoreFiles bool) (string, bool, error) {
+func (s *nativeSession) RewindToPoint(ctx context.Context, pt agentport.RewindPoint, restoreFiles bool) (string, bool, error) {
 	return s.rt.RewindToPoint(ctx, agentrt.RewindPoint{
 		ID:           pt.ID,
 		CheckpointID: pt.CheckpointID,
@@ -144,11 +144,11 @@ func (s *nativeSession) ProviderID() string      { return s.rt.Snapshot().Provid
 func (s *nativeSession) Model() string           { return s.rt.Snapshot().Model }
 func (s *nativeSession) ReasoningEffort() string { return s.rt.ReasoningEffort() }
 
-func (s *nativeSession) SetProviderModel(providerID, model string, cfg config.Config, factory core.ProviderFactoryFn) (string, string, error) {
+func (s *nativeSession) SetProviderModel(providerID, model string, cfg config.Config, factory agentport.ProviderFactoryFn) (string, string, error) {
 	return s.rt.SetProviderModel(providerID, model, cfg.NativeAgent, cfg.AgentSecrets, factory)
 }
 
-func (s *nativeSession) UpdateConfig(ctx context.Context, cfg config.Config, overrideProv, overrideMod string, modeOverridden bool, factory core.ProviderFactoryFn) (string, string, string, error) {
+func (s *nativeSession) UpdateConfig(ctx context.Context, cfg config.Config, overrideProv, overrideMod string, modeOverridden bool, factory agentport.ProviderFactoryFn) (string, string, string, error) {
 	pid, mod, err := s.rt.UpdateRuntimeConfig(ctx, cfg.NativeAgent, cfg.AgentSecrets, cfg.AgentMCPSecrets, cfg.TrustedFolders, overrideProv, overrideMod, factory)
 	mode := s.rt.Snapshot().Mode
 	if !modeOverridden {
@@ -177,9 +177,9 @@ func (s *nativeSession) ToolNames() ([]string, []string) {
 }
 func (s *nativeSession) SetExtraEnv(env []string) { s.rt.SetExtraEnv(env) }
 
-func (s *nativeSession) PromptTelemetry() core.AgentPromptTelemetry {
+func (s *nativeSession) PromptTelemetry() agentport.PromptTelemetry {
 	pt := s.rt.PromptTelemetry()
-	return core.AgentPromptTelemetry{
+	return agentport.PromptTelemetry{
 		InputTokens:         pt.TotalUsage.TotalPromptTokens(),
 		OutputTokens:        pt.TotalUsage.OutputTokens,
 		CacheReadTokens:     pt.TotalUsage.CacheReadTokens,
@@ -218,22 +218,22 @@ func (s *nativeSession) ReconcileMCP(ctx context.Context, cfg config.Config) ([]
 
 func (s *nativeSession) SetMCPHTTPTransport(rt http.RoundTripper) { s.rt.SetMCPHTTPTransport(rt) }
 
-func (s *nativeSession) AvailableSlashCommands(ctx context.Context) []core.SlashCommand {
+func (s *nativeSession) AvailableSlashCommands(ctx context.Context) []agentport.SlashCommand {
 	src := s.rt.AvailableSlashCommands(ctx)
-	out := make([]core.SlashCommand, 0, len(src))
+	out := make([]agentport.SlashCommand, 0, len(src))
 	for _, c := range src {
-		out = append(out, core.SlashCommand{Name: c.Name, Description: c.Description})
+		out = append(out, agentport.SlashCommand{Name: c.Name, Description: c.Description})
 	}
 	return out
 }
 
 // --- TranscriptSession ---
 
-func (s *nativeSession) ReplayTranscript() []core.AgentHistoryItem {
+func (s *nativeSession) ReplayTranscript() []agentport.HistoryItem {
 	src := s.rt.ReplayTranscript()
-	out := make([]core.AgentHistoryItem, 0, len(src))
+	out := make([]agentport.HistoryItem, 0, len(src))
 	for _, h := range src {
-		out = append(out, core.AgentHistoryItem{
+		out = append(out, agentport.HistoryItem{
 			Kind:       h.Kind,
 			Text:       h.Text,
 			ToolCallID: h.ToolCallID,
@@ -251,7 +251,7 @@ func (s *nativeSession) ReplayTranscript() []core.AgentHistoryItem {
 
 func (s *nativeSession) InstanceID() string { return s.rt.InstanceID() }
 
-func (s *nativeSession) ResolvePermission(permID, decision, actor string) core.PermissionResolveResult {
+func (s *nativeSession) ResolvePermission(permID, decision, actor string) agentport.PermissionResolveResult {
 	var dec agentrt.PermissionDecision
 	switch strings.ToLower(strings.TrimSpace(decision)) {
 	case "allow_once":
@@ -263,7 +263,7 @@ func (s *nativeSession) ResolvePermission(permID, decision, actor string) core.P
 	case "cancel":
 		dec = agentrt.DecisionCancel
 	default:
-		return core.PermissionResolveResult{
+		return agentport.PermissionResolveResult{
 			PermissionID: permID,
 			InstanceID:   s.rt.InstanceID(),
 			Applied:      false,
@@ -271,7 +271,7 @@ func (s *nativeSession) ResolvePermission(permID, decision, actor string) core.P
 		}
 	}
 	res := s.rt.ResolvePermission(permID, dec, actor)
-	return core.PermissionResolveResult{
+	return agentport.PermissionResolveResult{
 		PermissionID:    res.PermissionID,
 		InstanceID:      res.InstanceID,
 		Decision:        string(res.Decision),
@@ -282,12 +282,12 @@ func (s *nativeSession) ResolvePermission(permID, decision, actor string) core.P
 	}
 }
 
-func (s *nativeSession) LookupResolvedPermission(permID string) (core.PermissionResolveResult, bool) {
+func (s *nativeSession) LookupResolvedPermission(permID string) (agentport.PermissionResolveResult, bool) {
 	res, ok := s.rt.Broker().LookupResolved(permID)
 	if !ok {
-		return core.PermissionResolveResult{}, false
+		return agentport.PermissionResolveResult{}, false
 	}
-	return core.PermissionResolveResult{
+	return agentport.PermissionResolveResult{
 		PermissionID:    res.PermissionID,
 		InstanceID:      res.InstanceID,
 		Decision:        string(res.Decision),

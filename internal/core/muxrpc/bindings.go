@@ -296,11 +296,11 @@ func RegisterOrchestrationHandlers(r *Router, svc OrchestrationControlService) {
 				if errors.Is(err, context.DeadlineExceeded) {
 					code = daemon.CodeControlTimeout
 				} else if errors.Is(err, context.Canceled) {
-					code = daemon.CodeControlInternal
+					code = daemon.CodeControlCancelled
 				}
 				ce = &daemon.ControlError{Code: code, Message: err.Error()}
 			}
-			if ce.Payload == nil && (res.Verification != nil || res.RunID != "" || res.Output != "") {
+			if ce.Payload == nil && (res.Verification != nil || res.RunID != "" || res.Output != "" || res.TreeHash != "") {
 				if raw, mErr := json.Marshal(res); mErr == nil {
 					ce.Payload = raw
 				}

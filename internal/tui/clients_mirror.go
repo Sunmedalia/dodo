@@ -493,8 +493,8 @@ func (a *App) detachNoticeText(reason string, remaining int) string {
 		id = a.daemon.ID()
 	}
 	root := ""
-	if a.mgr != nil {
-		root = a.workspaceQueryPort().Root()
+	if wq := a.workspaceQueryPort(); wq != nil {
+		root = wq.Root()
 	}
 	label := "dodo daemon"
 	if id != "" {

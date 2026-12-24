@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"dodo/internal/daemon"
-	o "dodo/internal/orchestration"
+	o "dodo/internal/orchestration/proto"
 )
 
 func TestOrchestrationCLIVerifyAndWorkerDoneFlags(t *testing.T) {

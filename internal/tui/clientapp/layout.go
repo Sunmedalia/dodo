@@ -252,7 +252,7 @@ func (a *App) BalanceFocusedLayout(ctx context.Context) error {
 		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
 	}
 	a.mu.RLock()
-	target := a.view.FocusedPaneUID
+	target := a.focusedWorkspaceRefLocked()
 	a.mu.RUnlock()
 	if err := a.client.Layout.BalanceLayout(ctx, target); err != nil {
 		a.setError(err)
@@ -293,23 +293,69 @@ func (a *App) NewTab(ctx context.Context, kind, title string) (appport.NewTabRes
 }
 
 func (a *App) SwitchTab(ctx context.Context, tabSpec string) error {
-	if a.client.Layout == nil {
-		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	a.mu.RLock()
-	wsRef := a.focusedWorkspaceRefLocked()
-	a.mu.RUnlock()
-	if err := a.client.Layout.SwitchTab(ctx, wsRef, tabSpec); err != nil {
-		a.setError(err)
-		return err
-	}
 	a.mu.Lock()
+	ws := a.focusedWorkspaceLocked()
+	if ws == nil || len(ws.Tabs) == 0 {
+		a.mu.Unlock()
+		return appport.NewError(appport.CodeNotFound, "no tabs in focused workspace")
+	}
+	curIdx := 0
+	curTab := a.activeTabLocked()
+	if curTab != nil {
+		for i := range ws.Tabs {
+			if ws.Tabs[i].ID == curTab.ID {
+				curIdx = i
+				break
+			}
+		}
+	}
+	spec := strings.TrimSpace(tabSpec)
+	targetIdx := -1
+	switch strings.ToLower(spec) {
+	case "next":
+		targetIdx = (curIdx + 1) % len(ws.Tabs)
+	case "prev":
+		targetIdx = (curIdx - 1 + len(ws.Tabs)) % len(ws.Tabs)
+	default:
+		for i, t := range ws.Tabs {
+			if strings.EqualFold(t.Ref, spec) || strings.EqualFold(t.UID, spec) ||
+				strings.EqualFold(t.Title, spec) || fmt.Sprintf("t%d", t.ID) == strings.ToLower(spec) ||
+				fmt.Sprintf("%d", t.Index) == spec {
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx < 0 || targetIdx >= len(ws.Tabs) {
+		a.mu.Unlock()
+		return appport.NewError(appport.CodeNotFound, "tab not found: "+tabSpec)
+	}
+	chosen := ws.Tabs[targetIdx]
+	// Multi-client focus isolation: switching tabs updates ONLY this client's
+	// local FocusedTabID/FocusedPaneUID without mutating server active tab.
+	a.view.FocusedTabID = chosen.ID
+	var nextPaneUID string
+	for _, p := range a.workspace.Panes {
+		if p.WorkspaceID == ws.ID && p.TabID == chosen.ID && p.PaneID == chosen.ActivePaneID {
+			nextPaneUID = p.UID
+			break
+		}
+	}
+	if nextPaneUID == "" {
+		for _, p := range a.workspace.Panes {
+			if p.WorkspaceID == ws.ID && p.TabID == chosen.ID {
+				nextPaneUID = p.UID
+				break
+			}
+		}
+	}
+	if nextPaneUID != "" {
+		a.switchFocusedPaneLocked(nextPaneUID)
+	}
 	a.lastErr = ""
-	a.view.FocusedTabID = 0
-	a.switchFocusedPaneLocked("")
-	a.view.StatusNotice = "Switched tab"
+	a.view.StatusNotice = fmt.Sprintf("Switched to tab %s", chosen.Title)
 	a.mu.Unlock()
-	return a.Refresh(ctx)
+	return a.RefreshFocused(ctx)
 }
 
 func (a *App) CloseActiveTab(ctx context.Context) error {
@@ -326,7 +372,7 @@ func (a *App) CloseActiveTab(ctx context.Context) error {
 		}
 	}
 	a.mu.RUnlock()
-	if err := a.client.Layout.CloseTab(ctx, wsRef, tabSpec, false); err != nil {
+	if _, err := a.client.Layout.CloseTab(ctx, wsRef, tabSpec, false); err != nil {
 		a.setError(err)
 		return err
 	}
@@ -369,12 +415,11 @@ func (a *App) FocusDirection(ctx context.Context, dir string) error {
 	if !ok || neighbor.PaneUID == "" {
 		return nil
 	}
+	// Multi-client focus isolation: keep navigation strictly client-local
+	// instead of mutating server global focus for other attached clients.
 	a.mu.Lock()
 	a.switchFocusedPaneLocked(neighbor.PaneUID)
 	a.mu.Unlock()
-	if a.client.Layout != nil {
-		_ = a.client.Layout.FocusPane(ctx, neighbor.PaneUID)
-	}
 	return a.RefreshFocused(ctx)
 }
 

@@ -502,7 +502,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defa
 		resp = daemon.MuxInboxResponse{
 			OK:        true,
 			Path:      path,
-			Messages:  msgs,
+			Messages:  inboxMsgsToDTO(msgs),
 			Total:     total,
 			Truncated: truncated,
 			Unread:    unreadTotal,
@@ -552,7 +552,8 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defa
 		}
 		return false
 	}
-	for _, m := range resp.Messages {
+	for _, raw := range resp.Messages {
+		m := dtoToInboxMsg(raw)
 		m.Sanitize()
 		mark := " "
 		if (inbox.NormalizeRecipient(checkReader) == "human" || m.MatchesRecipient(checkReader)) && !m.IsReadBy(checkReader) {

@@ -5,7 +5,7 @@ import (
 	"flag"
 
 	"dodo/internal/daemon"
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 )
 
 // MuxExitTimeout is the exit code returned when `mux wait` / `hook` times out.

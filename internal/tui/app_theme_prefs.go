@@ -92,8 +92,8 @@ func (a *App) applyThemeColorOverrideMemory(field, val string) {
 	}
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
-	if a.mgr != nil {
-		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 }
 
@@ -112,8 +112,8 @@ func (a *App) resetThemeOverrides() error {
 	}
 	a.cfgRevision++
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
-	if a.mgr != nil {
-		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	return nil
 }
@@ -236,9 +236,9 @@ func (a *App) Run(ctx context.Context) error {
 		defer scr.Fini()
 	}
 
-	if a.mgr != nil {
-		a.hostLifePort().SetReadyTabHandler(a.signalTerminalDataReady)
-		defer a.hostLifePort().SetReadyTabHandler(nil)
+	if hl := a.hostLifePort(); hl != nil {
+		hl.SetReadyTabHandler(a.signalTerminalDataReady)
+		defer hl.SetReadyTabHandler(nil)
 	}
 
 	evCh := make(chan tcell.Event, 64)
@@ -283,7 +283,7 @@ func (a *App) Run(ctx context.Context) error {
 	defer drainTimer.Stop()
 	drainArmed := false
 	drainTerminals := func() {
-		if a.mgr == nil {
+		if a.termCtrlPort() == nil {
 			return
 		}
 		if a.drainReadyTabs() {

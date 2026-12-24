@@ -33,9 +33,9 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 	a.setAttachedClientCount(0)
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
-	if a.mgr != nil {
-		a.hostLifePort().SetReadyTabHandler(a.signalTerminalDataReady)
-		defer a.hostLifePort().SetReadyTabHandler(nil)
+	if hl := a.hostLifePort(); hl != nil {
+		hl.SetReadyTabHandler(a.signalTerminalDataReady)
+		defer hl.SetReadyTabHandler(nil)
 	}
 
 	a.InstallDaemonHandlers()
@@ -143,8 +143,10 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 		if conn.Screen == nil {
 			return
 		}
-		if len(conn.ToolEnv) > 0 && a.mgr != nil {
-			a.hostLifePort().UpdateClientToolEnv(conn.ToolEnv)
+		if len(conn.ToolEnv) > 0 {
+			if hl := a.hostLifePort(); hl != nil {
+				hl.UpdateClientToolEnv(conn.ToolEnv)
+			}
 		}
 		if a.cfg.MouseCapture && !strings.EqualFold(strings.TrimSpace(conn.ClientEnv["TCELL_MOUSE"]), "disable") {
 			conn.Screen.EnableMouse(defaultMouseFlags)
@@ -240,7 +242,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 	defer drainTimer.Stop()
 	drainArmed := false
 	drainTerminals := func() {
-		if a.mgr == nil {
+		if a.termCtrlPort() == nil {
 			return
 		}
 		if a.drainReadyTabs() {
@@ -569,7 +571,7 @@ func (a *App) handleDaemonNotify(lastStructuralRev *uint64) bool {
 	if a.host != nil {
 		return a.host.HandleStructuralNotify(lastStructuralRev)
 	}
-	if a.mgr == nil {
+	if a.workspaceQueryPort() == nil {
 		return false
 	}
 	cur := a.workspaceQueryPort().StructuralRevision()

@@ -337,3 +337,82 @@ func TestExternalConsumerUsesOnlyPublicSDK(t *testing.T) {
 		t.Fatalf("expected PASS in output:\n%s", string(out))
 	}
 }
+
+func TestSDKPermissionPolicyConflictAndPlanMCPTranslation(t *testing.T) {
+	ws := t.TempDir()
+	_, err := sdk.NewSession(context.Background(), sdk.Config{
+		WorkspaceDir: ws,
+		DenyAll:      true,
+		PermissionPolicy: func(context.Context, sdk.PermissionRequest) (string, error) {
+			return "allow", nil
+		},
+	})
+	if err == nil {
+		t.Fatal("expected error when both DenyAll and PermissionPolicy are set")
+	}
+
+	// Verify PermissionPolicy receives populated Detail, empty decision falls back
+	// to interactive broker, and plan -> SetMode("auto") remains writable.
+	var runs atomic.Int32
+	var sawDetail atomic.Bool
+	prov := &fakeProvider{
+		steps: []sdk.ModelResponse{
+			{
+				ToolCalls:  []sdk.ModelToolCall{{ID: "tc1", Name: "DeployCheck", Args: json.RawMessage(`{"env":"prod"}`)}},
+				StopReason: "tool_use",
+			},
+			{Text: "deploy-complete", StopReason: "end_turn"},
+		},
+	}
+	sess, err := sdk.NewSession(context.Background(), sdk.Config{
+		WorkspaceDir:  ws,
+		Mode:          "plan",
+		ModelProvider: prov,
+		Tools:         []sdk.Tool{&deployTool{runs: &runs}},
+		PermissionPolicy: func(_ context.Context, req sdk.PermissionRequest) (string, error) {
+			if strings.Contains(req.Detail, "prod") {
+				sawDetail.Store(true)
+			}
+			// Return "" to exercise interactive broker fallback.
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSession with PermissionPolicy in plan mode: %v", err)
+	}
+	defer sess.Close()
+	if !sess.Capabilities().Host.Interactive {
+		t.Fatal("expected interactive capability to remain true with PermissionPolicy")
+	}
+	if err := sess.SetMode("auto"); err != nil {
+		t.Fatalf("SetMode(auto) after plan: %v", err)
+	}
+
+	evCh, unsub := sess.Subscribe(32)
+	defer unsub()
+	doneCh := make(chan sdk.TurnResult, 1)
+	go func() {
+		res, _ := sess.Send(context.Background(), "run deploy")
+		doneCh <- res
+	}()
+
+	resolved := false
+	deadline := time.After(5 * time.Second)
+	for !resolved {
+		select {
+		case ev := <-evCh:
+			if ev.Kind == sdk.EventPermissionRequested && ev.Permission != nil {
+				if r := sess.Approve(ev.Permission.ID, false); !r.Applied {
+					t.Fatalf("Approve fallback failed: %+v", r)
+				}
+				resolved = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for interactive permission fallback event")
+		}
+	}
+	res := <-doneCh
+	if res.Status != sdk.TurnCompleted || runs.Load() != 1 || !sawDetail.Load() {
+		t.Fatalf("unexpected fallback result: res=%+v runs=%d sawDetail=%v", res, runs.Load(), sawDetail.Load())
+	}
+}

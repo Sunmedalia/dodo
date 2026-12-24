@@ -4,8 +4,15 @@ import (
 	"time"
 
 	"dodo/internal/agent/llm"
-	"dodo/internal/agent/tools"
 )
+
+// GoalCriterion represents one verifiable acceptance criterion tracked during /goal mode.
+type GoalCriterion struct {
+	ID       string `json:"id"`
+	Text     string `json:"text"`
+	Status   string `json:"status"` // "pending" | "in_progress" | "verified" | "blocked"
+	Evidence string `json:"evidence,omitempty"`
+}
 
 // GoalStatus represents the lifecycle state of an autonomous /goal run.
 type GoalStatus string
@@ -32,20 +39,20 @@ type GoalConfig struct {
 
 // GoalState holds persisted progress for a session's active or recent Goal.
 type GoalState struct {
-	ID              string                `json:"id"`
-	Config          GoalConfig            `json:"config"`
-	Status          GoalStatus            `json:"status"`
-	Iteration       int                   `json:"iteration"`
-	Criteria        []tools.GoalCriterion `json:"criteria,omitempty"`
-	Summary         string                `json:"summary,omitempty"`
-	BlockerReason   string                `json:"blockerReason,omitempty"`
-	BlockerQuestion string                `json:"blockerQuestion,omitempty"`
-	LastVerifyOut   string                `json:"lastVerifyOut,omitempty"`
-	StartedAt       time.Time             `json:"startedAt"`
-	UpdatedAt       time.Time             `json:"updatedAt"`
-	TotalCostNano   int64                 `json:"totalCostNano,omitempty"`
-	NoProgressCount int                   `json:"noProgressCount,omitempty"`
-	AuditRejections int                   `json:"auditRejections,omitempty"`
+	ID              string          `json:"id"`
+	Config          GoalConfig      `json:"config"`
+	Status          GoalStatus      `json:"status"`
+	Iteration       int             `json:"iteration"`
+	Criteria        []GoalCriterion `json:"criteria,omitempty"`
+	Summary         string          `json:"summary,omitempty"`
+	BlockerReason   string          `json:"blockerReason,omitempty"`
+	BlockerQuestion string          `json:"blockerQuestion,omitempty"`
+	LastVerifyOut   string          `json:"lastVerifyOut,omitempty"`
+	StartedAt       time.Time       `json:"startedAt"`
+	UpdatedAt       time.Time       `json:"updatedAt"`
+	TotalCostNano   int64           `json:"totalCostNano,omitempty"`
+	NoProgressCount int             `json:"noProgressCount,omitempty"`
+	AuditRejections int             `json:"auditRejections,omitempty"`
 }
 
 // IsActive reports whether the Goal is currently executing.
@@ -65,7 +72,7 @@ func CloneGoalState(g *GoalState) *GoalState {
 	}
 	cp := *g
 	if len(g.Criteria) > 0 {
-		cp.Criteria = make([]tools.GoalCriterion, len(g.Criteria))
+		cp.Criteria = make([]GoalCriterion, len(g.Criteria))
 		copy(cp.Criteria, g.Criteria)
 	}
 	return &cp

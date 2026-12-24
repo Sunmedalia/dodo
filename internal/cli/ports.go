@@ -107,6 +107,12 @@ func (e muxCLIEnv) client() DaemonClient {
 	return defaultDaemonClient{}
 }
 
+// ReadyControlClient is an optional extension of ControlClient for custom
+// transports that report stream readiness after handshake confirmation.
+type ReadyControlClient interface {
+	SubscribeWithReady(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
+}
+
 func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
 	if e.AppClientFactory != nil {
 		return e.AppClientFactory(endpoint)
@@ -115,6 +121,19 @@ func (e muxCLIEnv) appClient(endpoint string) appport.WorkbenchClient {
 	if e.Client != nil {
 		if _, isDefault := e.Client.(defaultDaemonClient); !isDefault {
 			opts.Control = e.Client.Control
+			if rc, ok := e.Client.(ReadyControlClient); ok {
+				opts.Subscribe = rc.SubscribeWithReady
+			} else {
+				// Plain ControlClient has no readiness callback; signal ready
+				// immediately so healthy idle streams never deadlock waiting
+				// for a first event.
+				opts.Subscribe = func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error {
+					if onReady != nil {
+						onReady()
+					}
+					return e.Client.Subscribe(ctx, sockPath, req, onEvent)
+				}
+			}
 		}
 	}
 	return client.NewRPCClient(endpoint, opts)

@@ -10,11 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
-
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/cmdguard"
+	"dodo/internal/textutil"
 )
 
 // CommandRisk classifies shell command blast radius for deterministic approval policy.
@@ -129,7 +128,7 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 		if !force && !lastTailEmit.IsZero() && now.Sub(lastTailEmit) < streamTailThrottle {
 			return
 		}
-		tail := lastNLines(collapseCarriageReturns(ansi.Strip(tailBuf.String())), 6)
+		tail := lastNLines(collapseCarriageReturns(textutil.StripANSI(tailBuf.String())), 6)
 		tailDirty = false
 		if tail == lastTailText {
 			return
@@ -188,7 +187,7 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 	tailMu.Unlock()
 	if err != nil {
 		errText := fmt.Sprintf("Command failed to start: %v", err)
-		if cleanOut := strings.TrimSpace(ansi.Strip(res.Output)); cleanOut != "" {
+		if cleanOut := strings.TrimSpace(textutil.StripANSI(res.Output)); cleanOut != "" {
 			errText += "\n\nOutput:\n" + cleanOut
 		}
 		return ToolOutput{
@@ -198,7 +197,7 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 		}
 	}
 
-	cleanOut := collapseCarriageReturns(ansi.Strip(res.Output))
+	cleanOut := collapseCarriageReturns(textutil.StripANSI(res.Output))
 	shaped, spill := ShapeOutputWithSpill(cleanOut, res.SpillPath, ec.ScratchDir, "cmd", 16*1024)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Command: %s\nExit code: %d (elapsed: %s", compactCommandHeader(in.Command), res.ExitCode, res.Duration.Round(time.Millisecond))
@@ -571,7 +570,7 @@ func formatBgProcessOutput(verb string, info agent.BackgroundProcessInfo) ToolOu
 	if info.SandboxWarning != "" {
 		fmt.Fprintf(&sb, "Warning: %s\n", info.SandboxWarning)
 	}
-	cleanTail := collapseCarriageReturns(ansi.Strip(info.Tail))
+	cleanTail := collapseCarriageReturns(textutil.StripANSI(info.Tail))
 	if strings.TrimSpace(cleanTail) != "" {
 		sb.WriteString("\nRecent output:\n")
 		sb.WriteString(cleanTail)

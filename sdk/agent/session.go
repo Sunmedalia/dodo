@@ -11,9 +11,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
+	internalagent "dodo/internal/agent"
 	"dodo/internal/agent/llm"
 	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/agent/tools"
@@ -80,6 +81,9 @@ func ListSessions(sessionDir, workspaceDir string, limit int) ([]SessionSummary,
 func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 	if cfg.AutoApprove && cfg.DenyAll {
 		return agentrt.Options{}, errors.New("sdk/agent: AutoApprove and DenyAll are mutually exclusive")
+	}
+	if cfg.DenyAll && cfg.PermissionPolicy != nil {
+		return agentrt.Options{}, errors.New("sdk/agent: DenyAll and PermissionPolicy are mutually exclusive")
 	}
 	mode := strings.TrimSpace(cfg.Mode)
 	if mode == "" {
@@ -174,6 +178,89 @@ func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 		}
 	}
 
+	var permFn func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
+	if cfg.PermissionPolicy != nil {
+		policy := cfg.PermissionPolicy
+		permFn = func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
+			canAlways := false
+			for _, opt := range req.Options {
+				if opt.Kind == acp.PermissionAllowAlways {
+					canAlways = true
+					break
+				}
+			}
+			title := strings.TrimSpace(req.ToolCall.Title)
+			if title == "" {
+				title = "Permission Request"
+			}
+			detail := ""
+			risk := ""
+			if len(req.ToolCall.RawInput) > 0 {
+				detail = string(req.ToolCall.RawInput)
+				if len(detail) > 240 {
+					detail = strings.ToValidUTF8(detail[:240], "") + "…"
+				}
+				var meta struct {
+					Risk string `json:"risk"`
+				}
+				if json.Unmarshal(req.ToolCall.RawInput, &meta) == nil {
+					risk = strings.TrimSpace(meta.Risk)
+				}
+			}
+			decision, err := policy(ctx, PermissionRequest{
+				ID:        req.ToolCall.ToolCallID,
+				ToolName:  strings.TrimSpace(req.ToolCall.Kind),
+				Title:     title,
+				Detail:    detail,
+				Risk:      risk,
+				CanAlways: canAlways,
+				CreatedAt: time.Now().UTC(),
+			})
+			if err != nil {
+				return acp.RequestPermissionResult{}, err
+			}
+			norm := strings.ToLower(strings.TrimSpace(decision))
+			if norm == "" {
+				// Empty decision falls back to the broker's rules and interactive approval path.
+				return acp.RequestPermissionResult{}, nil
+			}
+			var wantKinds []string
+			switch norm {
+			case "allow", "allow_once", "approve", "yes":
+				wantKinds = []string{acp.PermissionAllowOnce}
+			case "always", "allow_always":
+				wantKinds = []string{acp.PermissionAllowAlways, acp.PermissionAllowOnce}
+			case "cancel", "cancelled":
+				return acp.RequestPermissionResult{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, nil
+			default: // "deny", "reject", "reject_once", "no", etc.
+				wantKinds = []string{acp.PermissionRejectOnce, acp.PermissionRejectAlways}
+			}
+			for _, want := range wantKinds {
+				for _, opt := range req.Options {
+					if opt.Kind == want {
+						return acp.RequestPermissionResult{
+							Outcome: acp.PermissionOutcome{Outcome: "selected", OptionID: opt.OptionID},
+						}, nil
+					}
+				}
+			}
+			return acp.RequestPermissionResult{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, nil
+		}
+	}
+	var onWrite func(out internalagent.WriteOutcome, agentName string)
+	if cfg.OnWrite != nil {
+		cb := cfg.OnWrite
+		onWrite = func(out internalagent.WriteOutcome, agentName string) {
+			cb(WriteOutcome{
+				Path:      out.AbsPath,
+				AgentName: agentName,
+				Added:     out.Added,
+				Removed:   out.Removed,
+				Created:   !out.OldExists,
+			})
+		}
+	}
+
 	interactive := !cfg.AutoApprove && !cfg.DenyAll
 	return agentrt.Options{
 		WorkspaceRoot:     cfg.WorkspaceDir,
@@ -193,8 +280,10 @@ func buildRuntimeOptions(cfg Config) (agentrt.Options, error) {
 		Provider:          provider,
 		ProviderCfg:       providerCfg,
 		PermissionTimeout: cfg.PermissionTimeout,
+		PermissionFn:      permFn,
 		Host: agentrt.HostAdapters{
 			ActiveTools: activeTools,
+			OnWrite:     onWrite,
 		},
 	}, nil
 }
@@ -254,7 +343,7 @@ func (s *Session) Snapshot() SessionSnapshot {
 // Send submits a prompt synchronously and returns the single confirmed TurnResult.
 func (s *Session) Send(ctx context.Context, prompt string, opts ...SendOption) (TurnResult, error) {
 	so := collectSendOptions(opts)
-	res, err := s.rt.Send(ctx, prompt, harness.PromptOptions{
+	res, err := s.rt.Send(ctx, prompt, agentrt.PromptOptions{
 		FocusPaths:   so.focusPaths,
 		ExtraContext: so.extraContext,
 	})
@@ -265,7 +354,7 @@ func (s *Session) Send(ctx context.Context, prompt string, opts ...SendOption) (
 // inspect permissions, approve/deny, or cancel concurrently.
 func (s *Session) StartTurn(ctx context.Context, prompt string, opts ...SendOption) (<-chan TurnResult, error) {
 	so := collectSendOptions(opts)
-	rtCh, err := s.rt.StartTurn(ctx, prompt, harness.PromptOptions{
+	rtCh, err := s.rt.StartTurn(ctx, prompt, agentrt.PromptOptions{
 		FocusPaths:   so.focusPaths,
 		ExtraContext: so.extraContext,
 	})
@@ -283,7 +372,7 @@ func (s *Session) StartTurn(ctx context.Context, prompt string, opts ...SendOpti
 
 // RunGoal executes an autonomous goal loop.
 func (s *Session) RunGoal(ctx context.Context, req GoalRequest) (TurnResult, error) {
-	_, res, err := s.rt.RunGoal(ctx, harness.GoalConfig{
+	_, res, err := s.rt.RunGoal(ctx, agentrt.GoalConfig{
 		Objective:     req.Objective,
 		VerifyCmd:     req.VerifyCommand,
 		MaxIterations: req.MaxIterations,
@@ -295,7 +384,7 @@ func (s *Session) RunGoal(ctx context.Context, req GoalRequest) (TurnResult, err
 
 // RunLoop executes a scheduled/conditional loop.
 func (s *Session) RunLoop(ctx context.Context, req LoopRequest) (TurnResult, error) {
-	_, res, err := s.rt.RunLoop(ctx, harness.LoopConfig{
+	_, res, err := s.rt.RunLoop(ctx, agentrt.LoopConfig{
 		Prompt:        req.Prompt,
 		Interval:      req.Interval,
 		MaxIterations: req.MaxIterations,
@@ -409,7 +498,7 @@ func (s *Session) StopGoal() error {
 
 // StartLoop starts a managed periodic or continuous loop in the background.
 func (s *Session) StartLoop(req LoopRequest) error {
-	return s.rt.StartLoop(harness.LoopConfig{
+	return s.rt.StartLoop(agentrt.LoopConfig{
 		Prompt:        req.Prompt,
 		Interval:      req.Interval,
 		MaxIterations: req.MaxIterations,
@@ -544,6 +633,23 @@ func translateEvent(rev agentrt.RuntimeEvent) (Event, bool) {
 			base.Resolution = &rr
 		}
 		return base, true
+	case agentrt.EventGoalUpdated:
+		base.Kind = EventGoalUpdated
+		if rev.GoalState != nil {
+			base.Status = string(rev.GoalState.Status)
+			base.Summary = rev.GoalState.Summary
+		}
+		return base, true
+	case agentrt.EventLoopUpdated:
+		base.Kind = EventLoopUpdated
+		if rev.LoopState != nil {
+			base.Status = string(rev.LoopState.Status)
+			base.Summary = rev.LoopState.LastSummary
+		}
+		return base, true
+	case agentrt.EventSubscriberResyncHint:
+		base.Kind = EventSubscriberDropped
+		return base, true
 	case agentrt.EventSessionClosed:
 		base.Kind = EventSessionClosed
 		return base, true
@@ -552,20 +658,88 @@ func translateEvent(rev agentrt.RuntimeEvent) (Event, bool) {
 			return Event{}, false
 		}
 		switch rev.HarnessEvent.Kind {
-		case harness.EventTextDelta:
+		case agentrt.HarnessEventTextDelta:
 			base.Kind = EventTextDelta
 			base.Text = rev.HarnessEvent.Text
 			return base, true
-		case harness.EventToolStart:
+		case agentrt.HarnessEventThinkingDelta:
+			base.Kind = EventThinkingDelta
+			base.Text = rev.HarnessEvent.Text
+			return base, true
+		case agentrt.HarnessEventToolStart:
 			base.Kind = EventToolStarted
 			base.ToolName = rev.HarnessEvent.ToolName
 			base.Title = rev.HarnessEvent.Title
 			return base, true
-		case harness.EventToolDone:
+		case agentrt.HarnessEventToolDone:
 			base.Kind = EventToolFinished
 			base.ToolName = rev.HarnessEvent.ToolName
 			base.Title = rev.HarnessEvent.Title
 			base.IsError = rev.HarnessEvent.IsError
+			return base, true
+		case agentrt.HarnessEventPlanUpdate:
+			base.Kind = EventPlanUpdated
+			if len(rev.HarnessEvent.Plan) > 0 {
+				base.Plan = make([]PlanEntry, 0, len(rev.HarnessEvent.Plan))
+				var parts []string
+				for _, pe := range rev.HarnessEvent.Plan {
+					base.Plan = append(base.Plan, PlanEntry{
+						Content:  pe.Content,
+						Status:   pe.Status,
+						Priority: pe.Priority,
+					})
+					if pe.Content != "" {
+						parts = append(parts, fmt.Sprintf("[%s] %s", pe.Status, pe.Content))
+					}
+				}
+				base.Text = strings.Join(parts, "\n")
+			} else {
+				base.Text = rev.HarnessEvent.Text
+			}
+			return base, true
+		case agentrt.HarnessEventUsageUpdate:
+			base.Kind = EventUsageUpdated
+			if rev.HarnessEvent.TotalUsage != nil {
+				u := convertUsage(*rev.HarnessEvent.TotalUsage)
+				base.Usage = &u
+			}
+			return base, true
+		case agentrt.HarnessEventCompacted:
+			base.Kind = EventCompacted
+			base.Text = rev.HarnessEvent.Text
+			return base, true
+		case agentrt.HarnessEventMCPStatusChanged:
+			base.Kind = EventMCPStatusChanged
+			if len(rev.HarnessEvent.MCPServers) > 0 {
+				base.MCPServers = make([]MCPServerStatus, 0, len(rev.HarnessEvent.MCPServers))
+				var parts []string
+				for _, srv := range rev.HarnessEvent.MCPServers {
+					name := srv.ID
+					if name == "" {
+						name = srv.ServerName
+					}
+					connected := strings.EqualFold(srv.State, "ready") || strings.EqualFold(srv.State, "connected")
+					base.MCPServers = append(base.MCPServers, MCPServerStatus{
+						Name:      name,
+						Connected: connected,
+						ToolCount: len(srv.Tools),
+						Error:     srv.LastError,
+					})
+					st := srv.State
+					if st == "" {
+						st = "disconnected"
+					}
+					if connected {
+						st = fmt.Sprintf("%s (%d tools)", st, len(srv.Tools))
+					} else if srv.LastError != "" {
+						st = "error: " + srv.LastError
+					}
+					parts = append(parts, name+": "+st)
+				}
+				base.Text = strings.Join(parts, "; ")
+			} else {
+				base.Text = rev.HarnessEvent.Text
+			}
 			return base, true
 		}
 	}

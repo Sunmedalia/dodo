@@ -8,31 +8,24 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	groupproto "dodo/internal/group/proto"
 )
 
 const (
-	IntentCritique        = "critique"
-	IntentCouncil         = "council"
-	MinCritiqueResponses  = 2
-	CouncilStageInitial   = "stage1_independent"
-	CouncilStageCritique  = "stage2_critique"
-	CouncilStageSummary   = "stage3_summary"
-	CouncilStageDone      = "completed"
-	CouncilStageAborted   = "aborted"
-	CouncilStageCancelled = "cancelled"
+	IntentCritique        = groupproto.IntentCritique
+	IntentCouncil         = groupproto.IntentCouncil
+	MinCritiqueResponses  = groupproto.MinCritiqueResponses
+	CouncilStageInitial   = groupproto.CouncilStageInitial
+	CouncilStageCritique  = groupproto.CouncilStageCritique
+	CouncilStageSummary   = groupproto.CouncilStageSummary
+	CouncilStageDone      = groupproto.CouncilStageDone
+	CouncilStageAborted   = groupproto.CouncilStageAborted
+	CouncilStageCancelled = groupproto.CouncilStageCancelled
 )
 
 // CouncilStatus summarizes a 3-stage council pipeline round.
-type CouncilStatus struct {
-	RoundSeq    int64    `json:"roundSeq"`
-	RootCode    string   `json:"rootCode"`
-	Stage       string   `json:"stage"`
-	Anonymous   bool     `json:"anonymous"`
-	Reviewers   []string `json:"reviewers,omitempty"`
-	Chair       string   `json:"chair,omitempty"`
-	Aborted     bool     `json:"aborted,omitempty"`
-	AbortReason string   `json:"abortReason,omitempty"`
-}
+type CouncilStatus = groupproto.CouncilStatus
 
 // RoundStages partitions a round's messages into original prompt, latest Stage 1
 // initial review per reviewer, latest Stage 2 critique per reviewer, and any

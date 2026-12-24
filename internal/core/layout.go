@@ -145,7 +145,35 @@ func (n *LayoutNode) FindLeaf(paneID int) *LayoutNode {
 	return n.Right.FindLeaf(paneID)
 }
 
+// SwapLeaves swaps the pane IDs of two leaves in this layout tree.
+func (n *LayoutNode) SwapLeaves(paneA, paneB int) bool {
+	if n == nil || paneA <= 0 || paneB <= 0 || paneA == paneB {
+		return false
+	}
+	leafA := n.FindLeaf(paneA)
+	leafB := n.FindLeaf(paneB)
+	if leafA == nil || leafB == nil {
+		return false
+	}
+	leafA.PaneID, leafB.PaneID = leafB.PaneID, leafA.PaneID
+	return true
+}
+
+// ContainsNode reports whether target is a pointer present anywhere in subtree n.
+func (n *LayoutNode) ContainsNode(target *LayoutNode) bool {
+	if n == nil || target == nil {
+		return false
+	}
+	if n == target {
+		return true
+	}
+	return n.Left.ContainsNode(target) || n.Right.ContainsNode(target)
+}
+
 func clampRatio(r float64) float64 {
+	if math.IsNaN(r) || math.IsInf(r, 0) {
+		return 0.5
+	}
 	if r < 0.15 {
 		return 0.15
 	}

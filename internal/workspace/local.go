@@ -16,7 +16,6 @@ import (
 	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 	"dodo/internal/search"
-	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 )
 
@@ -92,7 +91,7 @@ func (l *LocalBackend) Target() Target {
 			OS:    runtime.GOOS,
 			Arch:  runtime.GOARCH,
 			Home:  home,
-			Shell: terminal.DefaultShell(),
+			Shell: toolpath.DefaultShell(),
 		}
 	})
 	return l.target
@@ -535,10 +534,6 @@ func (l *LocalBackend) GitReadReviewBase(ctx context.Context, root, relPath stri
 
 func (l *LocalBackend) GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error) {
 	return gitservice.Diff(l.toolCtx(ctx), root, f, staged)
-}
-
-func (l *LocalBackend) StartTerminalWithOptions(_ context.Context, opts terminal.StartOptions) (*terminal.Session, error) {
-	return terminal.StartWithOptions(opts)
 }
 
 func (l *LocalBackend) Doctor(ctx context.Context, cfg config.Config) (string, error) {

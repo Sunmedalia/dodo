@@ -213,6 +213,45 @@ func muxCmdAgent(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			fmt.Fprintf(env.Stdout, "%s\t%d files\t%s\n", pt.ID, pt.FilesCount, pt.Prompt)
 		}
 		return 0, nil
+	case "cancel", "mode", "model", "queue", "clear", "compact", "rewind", "resume":
+		var (
+			res appport.AgentActionResult
+			err error
+		)
+		switch op {
+		case "cancel":
+			res, err = ac.CancelAgent(ctx, target)
+		case "mode":
+			res, err = ac.SetAgentMode(ctx, target, val)
+		case "model":
+			res, err = ac.SetAgentModel(ctx, target, providerID, val)
+		case "queue":
+			res, err = ac.QueuePrompt(ctx, target, val, followUp)
+		case "clear":
+			res, err = ac.ClearAgent(ctx, target)
+		case "compact":
+			res, err = ac.CompactAgent(ctx, target, val)
+		case "rewind":
+			res, err = ac.RewindAgent(ctx, target, val)
+		case "resume":
+			res, err = ac.ResumeAgentSession(ctx, target, val)
+		}
+		if err != nil {
+			return 1, err
+		}
+		if g.JSON {
+			return 0, writeJSON(env.Stdout, res)
+		}
+		if res.Message != "" {
+			fmt.Fprintln(env.Stdout, res.Message)
+		} else if res.Mode != "" {
+			fmt.Fprintln(env.Stdout, res.Mode)
+		} else if res.Model != "" {
+			fmt.Fprintln(env.Stdout, res.Model)
+		} else if res.AgentID != "" {
+			fmt.Fprintln(env.Stdout, res.AgentID)
+		}
+		return 0, nil
 	}
 
 	var resp daemon.MuxAgentResponse

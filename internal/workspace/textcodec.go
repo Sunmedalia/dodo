@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"dodo/internal/review"
+	"dodo/internal/textdiff"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
@@ -143,14 +143,14 @@ func (f TextFormat) Encode(old, text string) ([]byte, error) {
 	case "mixed":
 		endings := f.endings
 		if !f.mapped {
-			diff := review.ComputeDiff(old, text, 0)
-			if diff.TooLarge {
+			hunks, tooLarge := textdiff.ComputeLineHunks(old, text)
+			if tooLarge {
 				return nil, fmt.Errorf("mixed line endings: specify newline explicitly with Write")
 			}
 			// Copy unchanged line endings once, even for many disjoint edits.
 			endings = make([]bool, 0, strings.Count(text, "\n"))
 			pos := 0
-			for _, h := range diff.Hunks {
+			for _, h := range hunks {
 				start := min(h.BaseStartLine, len(f.endings))
 				end := min(start+h.BaseLineCount, len(f.endings))
 				endings = append(endings, f.endings[pos:start]...)

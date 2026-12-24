@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"dodo/internal/daemon"
-	"dodo/internal/inbox"
 )
 
 // R3 (CLI side): ack events now carry the sender, so --from filters match.
@@ -158,7 +157,7 @@ func TestReview3_ListTextMarksUnreadPaneMail(t *testing.T) {
 		res, _ := json.Marshal(daemon.MuxInboxResponse{
 			OK:    true,
 			Total: 1,
-			Messages: []inbox.Message{{
+			Messages: []daemon.MuxInboxMessage{{
 				ID:           1,
 				Code:         "msg_1111aaaa",
 				Timestamp:    time.Now().UTC(),

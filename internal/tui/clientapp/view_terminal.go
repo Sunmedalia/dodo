@@ -150,12 +150,23 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 			term = cached
 		}
 	}
+	termScroll := a.view.TermScrollOffset
+	if paneUID != "" && paneUID != a.view.FocusedPaneUID {
+		if st := a.paneStates[paneUID]; st != nil {
+			termScroll = st.TermScrollOffset
+		}
+	}
 	inputMode := a.view.TermFocusMode && focused
 	a.mu.RUnlock()
 
 	if r.H <= 0 || r.W <= 0 {
 		return
 	}
+	bodyH := r.H - 1
+	if bodyH > 0 && paneUID != "" && !term.Exited {
+		a.queueTerminalResize(paneUID, r.W, bodyH)
+	}
+
 	hdr := "Terminal capture"
 	if term.Foreground != "" {
 		hdr += " · " + term.Foreground
@@ -165,6 +176,9 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 	} else if inputMode {
 		hdr += " [INPUT MODE · Ctrl+\\ to exit]"
 	} else {
+		if termScroll > 0 {
+			hdr += fmt.Sprintf(" [SCROLL -%d]", termScroll)
+		}
 		hdr += " (i: input mode)"
 	}
 	hdrStyle := tcell.StyleDefault.Bold(true)
@@ -173,15 +187,27 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 	}
 	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, hdrStyle)
 
-	bodyH := r.H - 1
 	if bodyH <= 0 {
 		return
 	}
 	lines := term.Lines
-	start := 0
-	if len(lines) > bodyH {
-		start = len(lines) - bodyH
+	maxScroll := max(0, len(lines)-bodyH)
+	if inputMode {
+		termScroll = 0
+	} else if termScroll > maxScroll {
+		termScroll = maxScroll
 	}
+	if focused {
+		a.mu.Lock()
+		a.termLineCount = len(lines)
+		a.termBodyH = bodyH
+		if !inputMode && a.view.TermScrollOffset > maxScroll {
+			a.view.TermScrollOffset = maxScroll
+			a.saveViewToFocusedPaneStateLocked()
+		}
+		a.mu.Unlock()
+	}
+	start := max(0, len(lines)-bodyH-termScroll)
 	for i := 0; i < bodyH && start+i < len(lines); i++ {
 		drawANSILine(a.screen, r.X, r.Y+1+i, r.W, lines[start+i])
 	}

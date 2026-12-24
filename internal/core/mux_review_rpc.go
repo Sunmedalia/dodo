@@ -563,7 +563,13 @@ func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (d
 			return mapReviewActionErr(err)
 		}
 		if !ok {
-			return daemon.MuxReviewDecideResponse{OK: false, Path: absPath, Action: action, Stale: true, Message: "review file no longer matches expected revision"}, staleControl("stale review revision")
+			return staleReviewErr(daemon.MuxReviewDecideResponse{
+				OK:      false,
+				Path:    absPath,
+				Action:  action,
+				Stale:   true,
+				Message: "review file no longer matches expected revision",
+			}, "stale review revision")
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: action + ":" + matchedFile.RelPath})
 		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: "accepted"}, nil
@@ -582,7 +588,13 @@ func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (d
 			return mapReviewActionErr(err)
 		}
 		if !ok {
-			return daemon.MuxReviewDecideResponse{OK: false, Path: absPath, Action: action, Stale: true, Message: "review hunk could not be accepted"}, staleControl("stale review hunk")
+			return staleReviewErr(daemon.MuxReviewDecideResponse{
+				OK:      false,
+				Path:    absPath,
+				Action:  action,
+				Stale:   true,
+				Message: "review hunk could not be accepted",
+			}, "stale review hunk")
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: fmt.Sprintf("accept_hunk:%s#%d", matchedFile.RelPath, req.HunkIndex)})
 		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: fmt.Sprintf("accepted hunk %d", req.HunkIndex)}, nil

@@ -105,6 +105,19 @@ type Tool interface {
 	Execute(ctx context.Context, tc ToolContext, rawInput json.RawMessage) ToolResult
 }
 
+// WriteOutcome reports one workspace file write committed by the agent.
+type WriteOutcome struct {
+	Path      string `json:"path"`
+	AgentName string `json:"agentName,omitempty"`
+	Added     int    `json:"added,omitempty"`
+	Removed   int    `json:"removed,omitempty"`
+	Created   bool   `json:"created,omitempty"`
+}
+
+// PermissionPolicy lets SDK callers programmatically decide tool permission
+// requests ("allow" | "always" | "deny" | "cancel" | "" to fall back to interactive broker).
+type PermissionPolicy func(ctx context.Context, req PermissionRequest) (decision string, err error)
+
 // Config configures a standalone Native Agent SDK Session.
 type Config struct {
 	WorkspaceDir      string
@@ -115,6 +128,8 @@ type Config struct {
 	Provider          ProviderConfig
 	ModelProvider     ModelProvider // optional custom/mock provider
 	Tools             []Tool        // optional custom host tools
+	PermissionPolicy  PermissionPolicy
+	OnWrite           func(WriteOutcome)
 	AutoApprove       bool
 	DenyAll           bool
 	ReadOnly          bool
@@ -199,13 +214,36 @@ type EventKind string
 const (
 	EventTurnStarted         EventKind = "turn.started"
 	EventTextDelta           EventKind = "text.delta"
+	EventThinkingDelta       EventKind = "thinking.delta"
 	EventToolStarted         EventKind = "tool.started"
 	EventToolFinished        EventKind = "tool.finished"
+	EventPlanUpdated         EventKind = "plan.updated"
+	EventUsageUpdated        EventKind = "usage.updated"
+	EventCompacted           EventKind = "session.compacted"
+	EventMCPStatusChanged    EventKind = "mcp.status"
+	EventGoalUpdated         EventKind = "goal.updated"
+	EventLoopUpdated         EventKind = "loop.updated"
 	EventPermissionRequested EventKind = "permission.requested"
 	EventPermissionResolved  EventKind = "permission.resolved"
 	EventTurnFinished        EventKind = "turn.finished"
 	EventSessionClosed       EventKind = "session.closed"
+	EventSubscriberDropped   EventKind = "subscriber.dropped"
 )
+
+// PlanEntry describes one item in an agent plan update event.
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status,omitempty"`
+	Priority string `json:"priority,omitempty"`
+}
+
+// MCPServerStatus describes one MCP server's connection health in an SDK event.
+type MCPServerStatus struct {
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	ToolCount int    `json:"toolCount,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
 
 // Event is one immutable notification emitted on Session.Subscribe.
 type Event struct {
@@ -217,7 +255,12 @@ type Event struct {
 	Text       string                `json:"text,omitempty"`
 	ToolName   string                `json:"toolName,omitempty"`
 	Title      string                `json:"title,omitempty"`
+	Status     string                `json:"status,omitempty"`
+	Summary    string                `json:"summary,omitempty"`
 	IsError    bool                  `json:"isError,omitempty"`
+	Usage      *Usage                `json:"usage,omitempty"`
+	Plan       []PlanEntry           `json:"plan,omitempty"`
+	MCPServers []MCPServerStatus     `json:"mcpServers,omitempty"`
 	Permission *PermissionRequest    `json:"permission,omitempty"`
 	Resolution *PermissionResolution `json:"resolution,omitempty"`
 	TurnResult *TurnResult           `json:"turnResult,omitempty"`

@@ -515,12 +515,12 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 		}
 	}
 	a.invalidateConfigMCPCache()
-	if a.mgr != nil {
+	if rc := a.runtimeCfgPort(); rc != nil {
 		tc := a.paletteToTerminalColors()
 		if forceMCPReconcile {
-			a.runtimeCfgPort().ReloadConfigWithTerminalColors(fresh, tc)
+			rc.ReloadConfigWithTerminalColors(fresh, tc)
 		} else {
-			a.runtimeCfgPort().UpdateConfigWithTerminalColors(fresh, tc)
+			rc.UpdateConfigWithTerminalColors(fresh, tc)
 		}
 	}
 	a.cfgRevision++
@@ -565,8 +565,8 @@ func (a *App) SetTheme(name string, persist bool) {
 		a.terminalColors, a.terminalScheme, a.noColor, a.lowColor = a.readTerminalEnvironment()
 	}
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
-	if a.mgr != nil {
-		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	label := preset.Label
 	if a.cfg.Theme.IsAuto() && a.palette.ResolvedName != "" {
@@ -632,8 +632,8 @@ func (a *App) bumpConfigRevision() {
 
 func (a *App) updateManagerConfig() {
 	a.bumpConfigRevision()
-	if a.mgr != nil {
-		a.runtimeCfgPort().UpdateConfig(a.cfg)
+	if rc := a.runtimeCfgPort(); rc != nil {
+		rc.UpdateConfig(a.cfg)
 	}
 }
 

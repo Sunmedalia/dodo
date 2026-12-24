@@ -170,7 +170,7 @@ func (a *App) hideGroupSession(id int, groupID string) {
 }
 
 func (a *App) focusPaneByUID(uid string) bool {
-	if a.mgr == nil || strings.TrimSpace(uid) == "" {
+	if a.workspaceQueryPort() == nil || strings.TrimSpace(uid) == "" {
 		return false
 	}
 	from := a.currentView()
@@ -181,7 +181,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 	}
 	if a.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
-		if from.ActivePaneID != id {
+		if from.ActivePaneID != id && a.groupQueryPort() != nil {
 			a.paneReturn.groupID = a.groupQueryPort().GroupPaneID(from.ActivePaneID)
 		}
 		return true

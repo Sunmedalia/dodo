@@ -38,7 +38,7 @@ func (a *App) rememberView(id int) {
 }
 
 func (a *App) toolResolver() *toolpath.Resolver {
-	if a.mgr == nil || a.catalogPort() == nil {
+	if a.catalogPort() == nil {
 		return nil
 	}
 	return a.catalogPort().ToolResolver()
@@ -59,7 +59,7 @@ func probeHookedLaunchTools(root string, extra []string, resolver *toolpath.Reso
 // Probe lazily on the daemon host, only when an empty conversation is visible.
 // Keep selection by name so a late result cannot change the action under Enter.
 func (a *App) discoverLaunchTools() {
-	if !a.loopRunning.Load() || a.mgr == nil {
+	if !a.loopRunning.Load() || a.catalogPort() == nil {
 		return
 	}
 	root := a.activeWorkspaceRoot()

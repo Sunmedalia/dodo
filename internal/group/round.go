@@ -7,24 +7,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	groupproto "dodo/internal/group/proto"
 )
 
 // A round is the transitive reply tree rooted at one message. Group sequence
 // numbers are stable within a group and make compact CLI and TUI references.
-type Round struct {
-	Mode       string         `json:"mode"`
-	LoopGuard  LoopGuardState `json:"loopGuard"`
-	Root       int64          `json:"root"`
-	Goal       *GroupGoal     `json:"goal,omitempty"`
-	Messages   []Message      `json:"messages"`
-	Dispatches []Dispatch     `json:"dispatches"`
-	Budget     int            `json:"budget"`
-	Replied    int            `json:"replied"`
-	Skipped    int            `json:"skipped,omitempty"`
-	Active     int            `json:"active"`
-	Failed     int            `json:"failed"`
-	Deadline   time.Time      `json:"deadline"`
-}
+type Round = groupproto.Round
 
 // RoundSummary is a lightweight overview of a round for pickers and listings.
 type RoundSummary struct {
@@ -325,19 +314,6 @@ func (s *Store) roundRootTx(tx *sql.Tx, id, ref string) (int64, error) {
 	return root, err
 }
 
-func (l LoopGuardState) forRound(root int64) LoopGuardState {
-	var r LoopGuardState
-	for _, p := range l.Pending {
-		if p.RoundSeq == root {
-			r.Paused = true
-			r.PauseReason = p.Reason
-			r.ConsecutiveHops = max(r.ConsecutiveHops, p.HopDepth)
-			r.Pending = append(r.Pending, p)
-		}
-	}
-	return r
-}
-
 // discardPending keeps unrelated rounds and recipients intact.
 func discardPending(tx *sql.Tx, g *Group, root int64, memberID string) error {
 	var keep LoopGuardState
@@ -413,7 +389,7 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 		return Round{}, err
 	}
 	r.Mode = g.Policy.DispatchMode
-	r.LoopGuard = g.LoopGuard.forRound(r.Root)
+	r.LoopGuard = g.LoopGuard.ForRound(r.Root)
 	r.Deadline = r.Messages[0].CreatedAt.Add(time.Duration(g.Policy.RoundTimeoutSec) * time.Second)
 	if gg, gerr := groupGoalByRoundTx(tx, g.ID, r.Root); gerr == nil {
 		r.Goal = gg
@@ -442,13 +418,6 @@ func (s *Store) Round(groupRef, ref string) (Round, error) {
 		}
 	}
 	return r, rows.Err()
-}
-
-func (r Round) Status() string {
-	if r.Skipped > 0 {
-		return fmt.Sprintf("Round #%d · %d/%d replied · %d passed · %d active · %d unsuccessful · budget %d/%d", r.Root, r.Replied, len(r.Dispatches), r.Skipped, r.Active, r.Failed, len(r.Dispatches), r.Budget)
-	}
-	return fmt.Sprintf("Round #%d · %d/%d replied · %d active · %d unsuccessful · budget %d/%d", r.Root, r.Replied, len(r.Dispatches), r.Active, r.Failed, len(r.Dispatches), r.Budget)
 }
 
 // Summarize addresses exactly one chosen member and preserves the original round.

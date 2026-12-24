@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 
 	"dodo/internal/core/events"
@@ -383,6 +384,47 @@ func (m *WorkspaceManager) ResizeActiveIn(wsID, tabID int, dir NavDir, delta flo
 		m.emitChange()
 	}
 	return ok
+}
+
+// SetDividerRatio updates a live split LayoutNode's ratio under WorkspaceManager's
+// lock, rejecting NaN/Inf, leaf nodes, and detached nodes before notifying listeners.
+func (m *WorkspaceManager) SetDividerRatio(node *LayoutNode, ratio float64) bool {
+	if m == nil || node == nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		return false
+	}
+	ratio = clampRatio(ratio)
+	m.mu.Lock()
+	if node.IsLeaf() {
+		m.mu.Unlock()
+		return false
+	}
+	attached := false
+	for _, ws := range m.workspaces {
+		if ws == nil {
+			continue
+		}
+		if ws.WorkspaceTab != nil && ws.Layout.ContainsNode(node) {
+			attached = true
+			break
+		}
+		for _, tab := range ws.tabs {
+			if tab != nil && tab.Layout.ContainsNode(node) {
+				attached = true
+				break
+			}
+		}
+		if attached {
+			break
+		}
+	}
+	if !attached || node.Ratio == ratio {
+		m.mu.Unlock()
+		return false
+	}
+	node.Ratio = ratio
+	m.mu.Unlock()
+	m.emitChange()
+	return true
 }
 
 // SplitActiveIn splits the active pane of (wsID, tabID) along axis with kind.

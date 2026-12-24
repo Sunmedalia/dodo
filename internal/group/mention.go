@@ -267,7 +267,7 @@ func ParseMentions(body string, members []Member, senderAlias string) ParseResul
 		if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9')) {
 			continue
 		}
-		if aliasRe.MatchString(low) && !reservedAliases[low] && !seenUnknown[low] {
+		if ValidAlias(low) && !seenUnknown[low] {
 			seenUnknown[low] = true
 			res.UnknownMentions = append(res.UnknownMentions, tok)
 		}

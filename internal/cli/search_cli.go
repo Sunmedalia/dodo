@@ -12,7 +12,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"dodo/internal/agent/harness"
+	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/textutil"
 )
 
@@ -82,7 +82,7 @@ func runSearchSessionsCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 
-	nativeHits, err := harness.SearchSessions(harness.SessionSearchOptions{
+	nativeHits, err := agentrt.SearchSessions(agentrt.SessionSearchOptions{
 		WorkspaceKey:  wsKey,
 		AllWorkspaces: allWS,
 		Query:         query,

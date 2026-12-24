@@ -2,14 +2,16 @@ package native
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 
 	"dodo/internal/agent/contract"
+	"dodo/internal/agent/llm"
 	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
 // Options configures the Native Agent backend adapter.
@@ -19,15 +21,16 @@ type Options struct {
 	ScratchDir    string
 }
 
-// Backend implements core.AgentBackend and core.SessionListingBackend by
-// driving Dodo's unified internal/agent/runtime.Session.
+// Backend implements agentport.Backend, agentport.SessionListingBackend, and
+// agentport.SummaryBackend by driving Dodo's unified internal/agent/runtime.Session.
 type Backend struct {
 	opts Options
 }
 
 var (
-	_ core.AgentBackend          = (*Backend)(nil)
-	_ core.SessionListingBackend = (*Backend)(nil)
+	_ agentport.Backend               = (*Backend)(nil)
+	_ agentport.SessionListingBackend = (*Backend)(nil)
+	_ agentport.SummaryBackend        = (*Backend)(nil)
 )
 
 // New constructs a production Native Agent backend backed by internal/agent/runtime.
@@ -41,8 +44,8 @@ func New(opts ...Options) *Backend {
 
 func (b *Backend) ID() string { return config.NativeAgentID }
 
-func (b *Backend) Capabilities() core.AgentBackendCapabilities {
-	return core.AgentBackendCapabilities{
+func (b *Backend) Capabilities() agentport.Capabilities {
+	return agentport.Capabilities{
 		Name:                    config.NativeAgentID,
 		Kind:                    "native",
 		SupportsResume:          true,
@@ -70,7 +73,60 @@ func (b *Backend) SearchSessions(opts contract.SessionSearchOptions) ([]contract
 	return agentrt.SearchSessions(opts)
 }
 
-func (b *Backend) OpenSession(_ context.Context, req core.AgentSessionRequest) (core.AgentSession, error) {
+// Summarize executes a lightweight stateless summarization request through the
+// configured LLM provider so Workbench Core never imports internal/agent/llm directly.
+func (b *Backend) Summarize(ctx context.Context, req agentport.SummaryRequest) (string, error) {
+	na := req.Config.NativeAgent
+	cpID := strings.TrimSpace(req.ProviderID)
+	model := strings.TrimSpace(req.Model)
+	var provCfg config.LLMProviderConfig
+	if cpID != "" {
+		var ok bool
+		provCfg, ok = na.EffectiveProviderConfig(cpID)
+		if !ok || provCfg.Disabled {
+			return "", fmt.Errorf("provider %q unavailable", cpID)
+		}
+		if model == "" {
+			model = na.DefaultModelForProvider(cpID)
+		}
+	} else {
+		var activeModel string
+		cpID, provCfg, activeModel = config.ResolveActiveNativeProvider(na, req.Config.AgentSecrets)
+		if model == "" {
+			model = activeModel
+		}
+	}
+	if cpID == "" || model == "" {
+		return "", fmt.Errorf("no summary provider/model configured")
+	}
+	apiKey, _ := config.ResolveProviderAPIKey(cpID, provCfg, req.Config.AgentSecrets)
+	prov, err := llm.NewProvider(cpID, config.ExpandProviderConfigHeaders(provCfg, req.Config.AgentSecrets), apiKey, "")
+	if err != nil {
+		return "", err
+	}
+	streamReq := llm.StreamRequest{
+		Model: model,
+		Messages: []llm.Message{{
+			Role:  llm.RoleUser,
+			Parts: []llm.ContentPart{{Type: "text", Text: req.UserPrompt}},
+		}},
+		MaxOutputTokens: req.MaxOutputTokens,
+	}
+	if sys := strings.TrimSpace(req.SystemPrompt); sys != "" {
+		streamReq.SystemSections = []llm.SystemSection{{Text: sys}}
+	}
+	var out strings.Builder
+	if _, _, err := prov.Stream(ctx, streamReq, func(ev llm.StreamEvent) {
+		if ev.Kind == llm.EventTextDelta {
+			out.WriteString(ev.Text)
+		}
+	}); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+func (b *Backend) OpenSession(_ context.Context, req agentport.SessionRequest) (agentport.Session, error) {
 	configDir := ""
 	if req.Config.FilePath != "" {
 		configDir = filepath.Dir(req.Config.FilePath)
@@ -84,7 +140,7 @@ func (b *Backend) OpenSession(_ context.Context, req core.AgentSessionRequest) (
 	deferred = append(deferred, req.Host.OrchestrationTools...)
 	deferred = append(deferred, req.Host.GroupTools...)
 
-	var onEvent func(core.AgentBackendEvent)
+	var onEvent func(agentport.Event)
 	if req.Callbacks.OnEvent != nil {
 		onEvent = req.Callbacks.OnEvent
 	}
@@ -112,7 +168,7 @@ func (b *Backend) OpenSession(_ context.Context, req core.AgentSessionRequest) (
 		Host: agentrt.HostAdapters{
 			InboxHandler:        req.Host.InboxHandler,
 			DeferredTools:       deferred,
-			ActiveDeferredNames: core.ScopedDeferredToolNames(req.Host.ToolScope),
+			ActiveDeferredNames: agentport.ScopedDeferredToolNames(req.Host.ToolScope),
 			HasGroup:            req.Host.ToolScope.IsGroupMember,
 			HasOrch:             req.Host.ToolScope.IsDispatchedWorker || len(req.Host.OrchestrationTools) > 0,
 			OnWrite:             req.Callbacks.OnWrite,

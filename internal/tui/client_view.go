@@ -480,6 +480,9 @@ func (a *App) paneRect(p *core.Pane) core.Rect {
 }
 
 func (a *App) focusPane(paneID int) bool {
+	if a.layoutPort() == nil {
+		return false
+	}
 	if a.viewOverride {
 		return a.layoutPort().FocusPaneInTab(paneID)
 	}
@@ -487,6 +490,9 @@ func (a *App) focusPane(paneID int) bool {
 }
 
 func (a *App) restorePane(paneID int) bool {
+	if a.layoutPort() == nil {
+		return false
+	}
 	if a.viewOverride {
 		return a.layoutPort().RestorePaneInTab(paneID)
 	}

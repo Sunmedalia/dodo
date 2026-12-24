@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	agentrt "dodo/internal/agent/runtime"
 	"dodo/internal/config"
@@ -155,9 +154,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		cfgDir = filepath.Dir(cfg.FilePath)
 	}
 	workspaceMCPTrusted := resolveCLIWorkspaceMCPTrust(cfg, ws, opts.TrustWorkspaceMCP)
-	streamOutput := harness.StreamAppendText
+	streamOutput := agentrt.StreamAppendText
 	if opts.JSONOutput {
-		streamOutput = harness.StreamResettable
+		streamOutput = agentrt.StreamResettable
 	}
 	rtSess, err := agentrt.NewSession(agentrt.Options{
 		StreamOutput:         streamOutput,
@@ -188,15 +187,15 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 				return
 			}
 			switch ev.Kind {
-			case harness.EventTextDelta:
+			case agentrt.HarnessEventTextDelta:
 				fmt.Print(ev.Text)
-			case harness.EventToolDone:
+			case agentrt.HarnessEventToolDone:
 				status := "ok"
 				if ev.IsError {
 					status = "error"
 				}
 				fmt.Fprintf(os.Stderr, "\n[tool:%s %s] %s\n", ev.ToolName, status, ev.Title)
-			case harness.EventSystemNotice, harness.EventVerification:
+			case agentrt.HarnessEventSystemNotice, agentrt.HarnessEventVerification:
 				fmt.Fprintf(os.Stderr, "\n[harness] %s\n", ev.Text)
 			}
 		},
@@ -223,7 +222,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		if maxCost < 0 {
 			maxCost = 0
 		}
-		gState, _, gErr := rtSess.RunGoal(ctx, harness.GoalConfig{
+		gState, _, gErr := rtSess.RunGoal(ctx, agentrt.GoalConfig{
 			Objective:      opts.Prompt,
 			VerifyCmd:      opts.GoalVerify,
 			MaxIterations:  opts.GoalMaxIters,
@@ -235,9 +234,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 			fmt.Println()
 		}
 		switch gState.Status {
-		case harness.GoalCompleted:
+		case agentrt.GoalCompleted:
 			return agentExitOK, nil
-		case harness.GoalPaused, harness.GoalBlocked, harness.GoalCancelled:
+		case agentrt.GoalPaused, agentrt.GoalBlocked, agentrt.GoalCancelled:
 			return agentExitIncomplete, nil
 		default:
 			if gErr != nil {
@@ -251,7 +250,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		if maxCost < 0 {
 			maxCost = 0
 		}
-		lState, _, lErr := rtSess.RunLoop(ctx, harness.LoopConfig{
+		lState, _, lErr := rtSess.RunLoop(ctx, agentrt.LoopConfig{
 			Prompt:        opts.Prompt,
 			Interval:      opts.LoopInterval,
 			MaxIterations: opts.LoopMax,
@@ -268,9 +267,9 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 			return agentExitIncomplete, nil
 		}
 		switch lState.Status {
-		case harness.LoopCompleted:
+		case agentrt.LoopCompleted:
 			return agentExitOK, nil
-		case harness.LoopPaused, harness.LoopCancelled:
+		case agentrt.LoopPaused, agentrt.LoopCancelled:
 			return agentExitIncomplete, nil
 		default:
 			if lErr != nil {
@@ -280,7 +279,7 @@ func runNativeAgentCLI(cfg config.Config, opts agentCLIOptions) (int, error) {
 		}
 	}
 
-	turnRes, err := rtSess.Send(ctx, opts.Prompt, harness.PromptOptions{})
+	turnRes, err := rtSess.Send(ctx, opts.Prompt, agentrt.PromptOptions{})
 	stopReason := turnRes.StopReason
 	if !opts.JSONOutput {
 		fmt.Println()

@@ -3,71 +3,11 @@ package clientapp
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/tui/fuzzy"
 	"github.com/gdamore/tcell/v3"
 )
-
-type paletteCommand struct {
-	ID    string
-	Label string
-	Run   func(ctx context.Context)
-}
-
-func (a *App) paletteCommands() []paletteCommand {
-	return []paletteCommand{
-		{ID: "split-right-term", Label: "Split Pane Right (Terminal)", Run: func(ctx context.Context) { _, _ = a.SplitFocused(ctx, "right", "terminal") }},
-		{ID: "split-down-term", Label: "Split Pane Down (Terminal)", Run: func(ctx context.Context) { _, _ = a.SplitFocused(ctx, "down", "terminal") }},
-		{ID: "split-right-agent", Label: "Split Pane Right (Agent)", Run: func(ctx context.Context) { _, _ = a.SplitFocused(ctx, "right", "agent") }},
-		{ID: "close-pane", Label: "Close Focused Pane", Run: func(ctx context.Context) { _ = a.CloseFocusedPane(ctx) }},
-		{ID: "zoom-pane", Label: "Toggle Pane Zoom", Run: func(ctx context.Context) { _, _ = a.ZoomFocusedPane(ctx) }},
-		{ID: "balance-layout", Label: "Balance Split Layout", Run: func(ctx context.Context) { _ = a.BalanceFocusedLayout(ctx) }},
-		{ID: "new-tab-term", Label: "New Tab (Terminal)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "terminal", "Term") }},
-		{ID: "new-tab-agent", Label: "New Tab (Agent)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "agent", "Agent") }},
-		{ID: "close-tab", Label: "Close Active Tab", Run: func(ctx context.Context) { _ = a.CloseActiveTab(ctx) }},
-		{ID: "new-workspace", Label: "New Workspace...", Run: func(context.Context) { a.openPrompt("new_workspace", "New Workspace Title", promptBinding{}) }},
-		{ID: "view-workbench", Label: "View: Workbench (BSP Splits)", Run: func(context.Context) { a.SetView(ViewWorkbench) }},
-		{ID: "view-agent", Label: "View: Agent", Run: func(context.Context) { a.SetView(ViewAgent) }},
-		{ID: "view-review", Label: "View: Review Diff", Run: func(context.Context) { a.SetView(ViewReview) }},
-		{ID: "view-tasks", Label: "View: Orchestration Tasks", Run: func(context.Context) { a.SetView(ViewTasks) }},
-		{ID: "view-terminal", Label: "View: Terminal", Run: func(ctx context.Context) { a.SetView(ViewTerminal); _ = a.RefreshFocused(ctx) }},
-		{ID: "agent-mode", Label: "Agent: Cycle Mode (auto/plan/ask/bypass)", Run: func(ctx context.Context) { _ = a.CycleAgentMode(ctx) }},
-		{ID: "agent-compact", Label: "Agent: Compact Conversation", Run: func(ctx context.Context) { _, _ = a.CompactFocused(ctx, "") }},
-		{ID: "agent-rewind", Label: "Agent: Rewind Last Checkpoint", Run: func(ctx context.Context) { _, _ = a.RewindFocused(ctx, "") }},
-		{ID: "agent-clear", Label: "Agent: Clear Conversation", Run: func(ctx context.Context) { _ = a.ClearFocusedAgent(ctx) }},
-		{ID: "diagnostics", Label: "Diagnostics Summary", Run: func(ctx context.Context) { a.OpenDiagnostics(ctx) }},
-		{ID: "restore-report", Label: "Session Restore Report", Run: func(ctx context.Context) { a.OpenRestoreReport(ctx) }},
-	}
-}
-
-func (a *App) filteredPaletteCommands(query string) []paletteCommand {
-	all := a.paletteCommands()
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return all
-	}
-	type scored struct {
-		cmd   paletteCommand
-		score int
-	}
-	q := fuzzy.Prepare(query)
-	var hits []scored
-	for _, c := range all {
-		res := q.Score(c.Label, false)
-		if res.Matched {
-			hits = append(hits, scored{cmd: c, score: res.Score})
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
-	out := make([]paletteCommand, len(hits))
-	for i := range hits {
-		out[i] = hits[i].cmd
-	}
-	return out
-}
 
 // OpenDiagnostics fetches a redacted DiagnosticsSummary and displays the overlay.
 func (a *App) OpenDiagnostics(ctx context.Context) {
@@ -173,6 +113,18 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		case "j":
 			_ = a.FocusDirection(ctx, "down")
 			return false
+		case "H":
+			_ = a.ResizeFocusedPane(ctx, "left", 0.05)
+			return false
+		case "L":
+			_ = a.ResizeFocusedPane(ctx, "right", 0.05)
+			return false
+		case "K":
+			_ = a.ResizeFocusedPane(ctx, "up", 0.05)
+			return false
+		case "J":
+			_ = a.ResizeFocusedPane(ctx, "down", 0.05)
+			return false
 		case `\`:
 			_, _ = a.SplitFocused(ctx, "right", "terminal")
 			return false
@@ -220,15 +172,17 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		return false
 	case tcell.KeyPgUp, tcell.KeyPgDn:
-		if activeView == ViewReview {
-			a.scrollReview(ev.Key() == tcell.KeyPgUp)
+		delta := 6
+		if ev.Key() == tcell.KeyPgUp {
+			delta = -6
 		}
+		a.scrollActiveView(ctx, activeView, delta)
 		return false
 	case tcell.KeyUp:
-		a.moveSelection(-1)
+		a.moveSelection(ctx, -1)
 		return false
 	case tcell.KeyDown:
-		a.moveSelection(1)
+		a.moveSelection(ctx, 1)
 		return false
 	case tcell.KeyEnter:
 		if draftEmpty && (activeView == ViewTerminal || (activeView == ViewWorkbench && focusedIsTerminal)) {
@@ -237,11 +191,15 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		_ = a.SubmitDraft(ctx)
 		return false
-	case tcell.KeyBackspace:
+	case tcell.KeyLeft, tcell.KeyRight, tcell.KeyHome, tcell.KeyEnd,
+		tcell.KeyBackspace, tcell.KeyDelete, tcell.KeyCtrlA, tcell.KeyCtrlE,
+		tcell.KeyCtrlU, tcell.KeyCtrlW, tcell.KeyCtrlK, tcell.KeyCtrlD:
 		a.mu.Lock()
-		if len(a.view.DraftText) > 0 {
-			rs := []rune(a.view.DraftText)
-			a.view.DraftText = string(rs[:len(rs)-1])
+		a.draftInput.SyncFrom(a.view.DraftText)
+		if handled, changed := a.draftInput.HandleKey(ev, draftKeyName(ev)); handled {
+			if changed {
+				a.view.DraftText = a.draftInput.Value()
+			}
 			a.saveViewToFocusedPaneStateLocked()
 		}
 		a.mu.Unlock()
@@ -254,11 +212,58 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 			}
 		}
 		a.mu.Lock()
-		a.view.DraftText += str
+		a.draftInput.SyncFrom(a.view.DraftText)
+		a.draftInput.Insert(str)
+		a.view.DraftText = a.draftInput.Value()
 		a.saveViewToFocusedPaneStateLocked()
 		a.mu.Unlock()
 	}
 	return false
+}
+
+func (a *App) scrollActiveView(ctx context.Context, activeView ViewMode, delta int) {
+	if activeView == ViewWorkbench {
+		a.mu.RLock()
+		p := a.paneByUIDLocked(a.view.FocusedPaneUID)
+		kind := ""
+		if p != nil {
+			kind = p.Kind
+		}
+		a.mu.RUnlock()
+		switch kind {
+		case "terminal":
+			a.scrollTerminal(-delta)
+			return
+		case "diff":
+			a.scrollReview(delta < 0)
+			return
+		}
+	}
+	switch activeView {
+	case ViewReview:
+		a.scrollReview(delta < 0)
+	case ViewTerminal:
+		a.scrollTerminal(-delta)
+	default:
+		a.moveSelection(ctx, delta)
+	}
+}
+
+func (a *App) scrollTerminal(delta int) {
+	a.mu.Lock()
+	next := a.view.TermScrollOffset + delta
+	if next < 0 {
+		next = 0
+	}
+	if a.termBodyH > 0 {
+		maxScroll := max(0, a.termLineCount-a.termBodyH)
+		if next > maxScroll {
+			next = maxScroll
+		}
+	}
+	a.view.TermScrollOffset = next
+	a.saveViewToFocusedPaneStateLocked()
+	a.mu.Unlock()
 }
 
 func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str string) bool {
@@ -278,6 +283,14 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 		return true
 	case "5":
 		a.SetView(ViewWorkbench)
+		return true
+	case "6":
+		a.SetView(ViewInbox)
+		_ = a.RefreshInbox(ctx)
+		return true
+	case "7":
+		a.SetView(ViewGroups)
+		_ = a.RefreshGroups(ctx)
 		return true
 	case "[":
 		a.cycleWorkspace(ctx, -1)
@@ -351,6 +364,27 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 			a.EnterTerminalFocus()
 			return true
 		}
+	case ViewInbox:
+		switch str {
+		case "a":
+			_ = a.AckSelectedInbox(ctx)
+			return true
+		case "r":
+			_ = a.RefreshInbox(ctx)
+			return true
+		}
+	case ViewGroups:
+		switch str {
+		case "c":
+			a.openPrompt("create_group", "New Group Name", promptBinding{})
+			return true
+		case "p":
+			a.openPrompt("post_group", "Message to Group", promptBinding{})
+			return true
+		case "r":
+			_ = a.RefreshGroups(ctx)
+			return true
+		}
 	case ViewWorkbench:
 		if str == "i" {
 			a.mu.RLock()
@@ -380,43 +414,71 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 	return false
 }
 
-func (a *App) moveSelection(delta int) {
+func (a *App) moveSelection(ctx context.Context, delta int) {
+	groupChanged := false
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	switch a.view.ActiveView {
 	case ViewAgent, ViewWorkbench:
 		next := a.view.ScrollOffset + delta
 		if next < 0 {
 			next = 0
 		}
-		if next >= len(a.agent.Items) && len(a.agent.Items) > 0 {
-			next = len(a.agent.Items) - 1
+		limit := a.agentLineCount
+		if limit == 0 {
+			limit = len(a.agent.Items)
+		}
+		maxScroll := max(0, limit-max(1, a.agentBodyH))
+		if next > maxScroll {
+			next = maxScroll
 		}
 		a.view.ScrollOffset = next
 		a.saveViewToFocusedPaneStateLocked()
+	case ViewInbox:
+		if n := len(a.inbox.Messages); n > 0 {
+			a.view.SelectedInboxIdx = max(0, min(n-1, a.view.SelectedInboxIdx+delta))
+		}
+	case ViewGroups:
+		if n := len(a.groups); n > 0 {
+			next := max(0, min(n-1, a.view.SelectedGroupIdx+delta))
+			if next != a.view.SelectedGroupIdx {
+				a.view.SelectedGroupIdx = next
+				groupChanged = true
+			}
+		}
 	case ViewReview:
-		next := a.view.SelectedReviewIdx + delta
-		if next >= 0 && next < len(a.review.Files) {
-			a.view.SelectedReviewIdx = next
-			a.reviewScroll = 0
-			a.view.SelectedHunkIdx = 0
+		if n := len(a.review.Files); n > 0 {
+			next := max(0, min(n-1, a.view.SelectedReviewIdx+delta))
+			if next != a.view.SelectedReviewIdx {
+				a.view.SelectedReviewIdx = next
+				a.reviewScroll = 0
+				a.view.SelectedHunkIdx = 0
+			}
 		}
 	case ViewTasks:
 		if len(a.runs) == 0 {
+			a.mu.Unlock()
 			return
 		}
 		run := a.runs[a.view.SelectedRunIdx]
 		if delta > 0 && a.view.SelectedTaskIdx+1 < len(run.Tasks) {
-			a.view.SelectedTaskIdx++
+			a.view.SelectedTaskIdx = min(len(run.Tasks)-1, a.view.SelectedTaskIdx+delta)
 		} else if delta < 0 && a.view.SelectedTaskIdx > 0 {
-			a.view.SelectedTaskIdx--
+			a.view.SelectedTaskIdx = max(0, a.view.SelectedTaskIdx+delta)
 		} else {
-			nextRun := a.view.SelectedRunIdx + delta
-			if nextRun >= 0 && nextRun < len(a.runs) {
+			step := 1
+			if delta < 0 {
+				step = -1
+			}
+			nextRun := max(0, min(len(a.runs)-1, a.view.SelectedRunIdx+step))
+			if nextRun != a.view.SelectedRunIdx {
 				a.view.SelectedRunIdx = nextRun
 				a.view.SelectedTaskIdx = 0
 			}
 		}
+	}
+	a.mu.Unlock()
+	if groupChanged {
+		a.loadSelectedGroupDetail(ctx)
 	}
 }
 
@@ -565,12 +627,93 @@ func (a *App) executePromptAction(ctx context.Context, action, val string, bindi
 		if val != "" {
 			_ = a.resolveGate(ctx, binding.gate, val)
 		}
+	case "rename_pane":
+		if val != "" {
+			_ = a.RenameFocusedPane(ctx, val)
+		}
+	case "rename_tab":
+		if val != "" {
+			_ = a.RenameActiveTab(ctx, val)
+		}
+	case "rename_workspace":
+		if val != "" {
+			_ = a.RenameFocusedWorkspace(ctx, val)
+		}
+	case "set_model":
+		if val != "" && a.client.Agent != nil {
+			prov, mod := "", val
+			if p, m, ok := strings.Cut(val, "/"); ok {
+				prov, mod = strings.TrimSpace(p), strings.TrimSpace(m)
+			}
+			a.mu.RLock()
+			target := a.view.FocusedPaneUID
+			a.mu.RUnlock()
+			if res, err := a.client.Agent.SetAgentModel(ctx, target, prov, mod); err != nil {
+				a.setError(err)
+			} else {
+				shown := res.Model
+				if shown == "" {
+					shown = val
+				}
+				a.setNotice("Model: " + shown)
+				_ = a.RefreshFocused(ctx)
+			}
+		}
+	case "resume_session":
+		if val != "" && a.client.Agent != nil {
+			a.mu.RLock()
+			target := a.view.FocusedPaneUID
+			a.mu.RUnlock()
+			if res, err := a.client.Agent.ResumeAgentSession(ctx, target, val); err != nil {
+				a.setError(err)
+			} else {
+				msg := res.Message
+				if msg == "" {
+					msg = "Resumed session " + val
+				}
+				a.setNotice(msg)
+				_ = a.RefreshFocused(ctx)
+			}
+		}
+	case "rewind_checkpoint":
+		_, _ = a.RewindFocused(ctx, val)
+	case "create_group":
+		if val != "" && a.client.Groups != nil {
+			if _, err := a.client.Groups.CreateGroup(ctx, appport.GroupCreateRequest{Name: val}); err != nil {
+				a.setError(err)
+			} else {
+				a.setNotice("Created group #" + val)
+				_ = a.RefreshGroups(ctx)
+			}
+		}
+	case "post_group":
+		if val != "" {
+			_ = a.PostSelectedGroupMessage(ctx, val)
+		}
 	}
 }
 
-func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
-	if ev == nil || ev.Buttons()&tcell.Button1 == 0 {
-		return
+func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
+	if ev == nil {
+		return false
+	}
+	btns := ev.Buttons()
+	if btns&tcell.WheelUp != 0 {
+		a.mu.RLock()
+		av := a.view.ActiveView
+		a.mu.RUnlock()
+		a.scrollActiveView(ctx, av, -3)
+		return true
+	}
+	if btns&tcell.WheelDown != 0 {
+		a.mu.RLock()
+		av := a.view.ActiveView
+		a.mu.RUnlock()
+		a.scrollActiveView(ctx, av, 3)
+		return true
+	}
+	if btns&tcell.Button1 == 0 {
+		return false
 	}
 	mx, my := ev.Position()
 	a.mu.RLock()
@@ -578,16 +721,16 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	a.mu.RUnlock()
 	for _, pr := range rects {
 		if pr.Rect.Contains(mx, my) && pr.PaneUID != "" {
+			// Multi-client focus isolation: clicking a pane updates ONLY this
+			// client's local focus without mutating server focus for other clients.
 			a.mu.Lock()
 			a.switchFocusedPaneLocked(pr.PaneUID)
 			a.mu.Unlock()
-			if a.client.Layout != nil {
-				_ = a.client.Layout.FocusPane(ctx, pr.PaneUID)
-			}
 			_ = a.RefreshFocused(ctx)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func (a *App) drawOverlay(w, h int) {
@@ -741,7 +884,9 @@ func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
 		_ = a.SendTerminalPaste(ctx, text)
 	default:
 		a.mu.Lock()
-		a.view.DraftText += text
+		a.draftInput.SyncFrom(a.view.DraftText)
+		a.draftInput.Insert(text)
+		a.view.DraftText = a.draftInput.Value()
 		a.saveViewToFocusedPaneStateLocked()
 		a.mu.Unlock()
 	}

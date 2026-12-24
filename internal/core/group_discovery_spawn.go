@@ -62,6 +62,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	}
 
 	var binPath string
+	var extEnv []string
 	if agentID != config.NativeAgentID {
 		m.mu.RLock()
 		resolver := m.backend.ToolResolver()
@@ -69,21 +70,38 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		if resolver == nil {
 			return nil, "", nil, errors.New("tool resolver unavailable")
 		}
-		launch := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: agentID}, DisallowBatch: true}
-		if names := config.HarnessBinaries(agentID); len(names) > 0 {
-			launch.Primary.Command = names[0]
-			for _, name := range names[1:] {
-				launch.Fallbacks = append(launch.Fallbacks, toolpath.Candidate{Command: name})
+		if ext, ok := m.AgentBackendFor(agentID).(ExternalLaunchBackend); ok {
+			spec, lErr := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, "", modelOverride, reasoningEffort, nil)
+			if lErr != nil {
+				return nil, "", nil, lErr
 			}
-		}
-		res, err := resolver.Resolve(launch)
-		if err != nil || !filepath.IsAbs(res.Path) {
-			if err != nil {
-				return nil, "", nil, fmt.Errorf("%s executable not found: %w", agentID, err)
+			if !filepath.IsAbs(spec.Binary) {
+				return nil, "", nil, fmt.Errorf("%s executable not found", agentID)
 			}
-			return nil, "", nil, fmt.Errorf("%s executable not found", agentID)
+			binPath = spec.Binary
+			if len(spec.Args) > 0 {
+				args = spec.Args
+			}
+			if len(spec.Env) > 0 {
+				extEnv = append(extEnv, spec.Env...)
+			}
+		} else {
+			launch := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: agentID}, DisallowBatch: true}
+			if names := config.HarnessBinaries(agentID); len(names) > 0 {
+				launch.Primary.Command = names[0]
+				for _, name := range names[1:] {
+					launch.Fallbacks = append(launch.Fallbacks, toolpath.Candidate{Command: name})
+				}
+			}
+			res, err := resolver.Resolve(launch)
+			if err != nil || !filepath.IsAbs(res.Path) {
+				if err != nil {
+					return nil, "", nil, fmt.Errorf("%s executable not found: %w", agentID, err)
+				}
+				return nil, "", nil, fmt.Errorf("%s executable not found", agentID)
+			}
+			binPath = res.Path
 		}
-		binPath = res.Path
 		if m.backend.Target().OS == "windows" && !windowsAgentExecutable(binPath, agentID) {
 			return nil, "", nil, errors.New(windowsGroupRequirement)
 		}
@@ -180,6 +198,9 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		"DODO_GROUP_NAME=" + g.Name,
 		"DODO_GROUP_MEMBER=" + spec.memberID,
 		"DODO_GROUP_ALIAS=" + alias,
+	}
+	if len(extEnv) > 0 {
+		env = append(env, extEnv...)
 	}
 	opts := terminalSpawnOpts{
 		Title:     alias,

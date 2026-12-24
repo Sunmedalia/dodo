@@ -126,7 +126,7 @@ func run(args []string) (int, error) {
 		}
 		return notice.ExitCode, nil
 	case "structured":
-		inputTTY := tty.NewInputTty(devTty, os.Getenv("TERM"))
+		inputTTY := tty.NewColorTty(tty.NewInputTty(devTty, os.Getenv("TERM")))
 		screen, err := tcell.NewTerminfoScreenFromTty(inputTTY)
 		if err != nil {
 			_ = devTty.Close()
@@ -137,6 +137,8 @@ func run(args []string) (int, error) {
 			return 1, err
 		}
 		defer screen.Fini()
+		screen.EnableMouse(tcell.MouseButtonEvents)
+		screen.EnableFocus()
 		screen.EnablePaste()
 
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

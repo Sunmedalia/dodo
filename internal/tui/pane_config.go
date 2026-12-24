@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
@@ -117,7 +117,7 @@ type configPaneView struct {
 	remoteModels       []llm.RemoteModel
 	remoteLoading      bool
 	remoteSeq          uint64
-	sessions           []harness.SessionSummary
+	sessions           []contract.SessionSummary
 	sessionsErr        string
 	sessionsDone       bool
 	sessionsLoading    bool

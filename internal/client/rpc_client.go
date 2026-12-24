@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
@@ -16,15 +17,19 @@ type Options struct {
 	// Control optionally overrides the underlying daemon.Control transport
 	// (used by CLI DI tests and custom transports).
 	Control func(ctx context.Context, sockPath, action string, req, resp any) error
+	// Subscribe optionally overrides the underlying daemon.SubscribeWithReady
+	// streaming transport (used by CLI DI tests and custom transports).
+	Subscribe func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
 }
 
 // RPCClient implements every purpose-segregated appport interface over the
 // daemon control & event transport without importing internal/core,
 // internal/agent, internal/orchestration, SQLite, or internal/tui.
 type RPCClient struct {
-	endpoint  string
-	clientID  string
-	controlFn func(ctx context.Context, sockPath, action string, req, resp any) error
+	endpoint    string
+	clientID    string
+	controlFn   func(ctx context.Context, sockPath, action string, req, resp any) error
+	subscribeFn func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
 }
 
 // NewRPCClient constructs a remote WorkbenchClient bound to endpoint (Unix
@@ -35,9 +40,10 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		id = "remote-client"
 	}
 	c := &RPCClient{
-		endpoint:  strings.TrimSpace(endpoint),
-		clientID:  id,
-		controlFn: opts.Control,
+		endpoint:    strings.TrimSpace(endpoint),
+		clientID:    id,
+		controlFn:   opts.Control,
+		subscribeFn: opts.Subscribe,
 	}
 	return appport.WorkbenchClient{
 		Queries:     c,
@@ -50,10 +56,16 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		Events:      c,
 		Diagnostics: c,
 		Restore:     c,
+		Inbox:       c,
+		Groups:      c,
+		Scripts:     c,
 	}
 }
 
 func (c *RPCClient) control(ctx context.Context, action string, req, resp any) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if c.controlFn != nil {
 		return c.controlFn(ctx, c.endpoint, action, req, resp)
 	}
@@ -78,6 +90,8 @@ func mapRPCErr(err error) error {
 			return appport.WrapError(appport.CodeBusy, ce.Message, err)
 		case daemon.CodeControlTimeout:
 			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
+		case daemon.CodeControlCancelled:
+			return appport.WrapError(appport.CodeCancelled, ce.Message, err)
 		case daemon.CodeControlUnsupported:
 			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
 		case daemon.CodeControlInternal:
@@ -165,32 +179,49 @@ func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) e
 	return nil
 }
 
-func (c *RPCClient) CancelAgent(ctx context.Context, target string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "cancel"}, nil))
-}
-
-func (c *RPCClient) SetAgentMode(ctx context.Context, target, mode string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode}, nil))
-}
-
-func (c *RPCClient) SetAgentModel(ctx context.Context, target, providerID, model string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model}, nil))
-}
-
-func (c *RPCClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp}, nil))
-}
-
-func (c *RPCClient) ClearAgent(ctx context.Context, target string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "clear"}, nil))
-}
-
-func (c *RPCClient) CompactAgent(ctx context.Context, target, focus string) (string, error) {
-	var resp daemon.MuxAgentResponse
-	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus}, &resp); err != nil {
-		return "", mapRPCErr(err)
+func toAgentActionResult(resp daemon.MuxAgentResponse) appport.AgentActionResult {
+	return appport.AgentActionResult{
+		OK:          resp.OK,
+		WorkspaceID: resp.WorkspaceID,
+		PaneID:      resp.PaneID,
+		Op:          resp.Op,
+		Mode:        resp.Mode,
+		Model:       resp.Model,
+		AgentID:     resp.AgentID,
+		Message:     resp.Message,
 	}
-	return resp.Message, nil
+}
+
+func (c *RPCClient) agentAction(ctx context.Context, req daemon.MuxAgentRequest) (appport.AgentActionResult, error) {
+	var resp daemon.MuxAgentResponse
+	if err := c.control(ctx, daemon.ActionMuxAgent, req, &resp); err != nil {
+		return appport.AgentActionResult{}, mapRPCErr(err)
+	}
+	return toAgentActionResult(resp), nil
+}
+
+func (c *RPCClient) CancelAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
+}
+
+func (c *RPCClient) SetAgentMode(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
+}
+
+func (c *RPCClient) SetAgentModel(ctx context.Context, target, providerID, model string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
+}
+
+func (c *RPCClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
+}
+
+func (c *RPCClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
+}
+
+func (c *RPCClient) CompactAgent(ctx context.Context, target, focus string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
 }
 
 func (c *RPCClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
@@ -213,12 +244,8 @@ func (c *RPCClient) ListRewindPoints(ctx context.Context, target string) ([]appp
 	return out, nil
 }
 
-func (c *RPCClient) RewindAgent(ctx context.Context, target, checkpointID string) (string, error) {
-	var resp daemon.MuxAgentResponse
-	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID}, &resp); err != nil {
-		return "", mapRPCErr(err)
-	}
-	return resp.Message, nil
+func (c *RPCClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
 }
 
 func (c *RPCClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
@@ -240,8 +267,8 @@ func (c *RPCClient) ListAgentSessions(ctx context.Context, target string) ([]app
 	return out, nil
 }
 
-func (c *RPCClient) ResumeAgentSession(ctx context.Context, target, sessionID string) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID}, nil))
+func (c *RPCClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
 }
 
 func (c *RPCClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
@@ -337,7 +364,6 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 	subCtx, cancel := context.WithCancel(ctx)
 	ch := make(chan appport.EventEnvelope, 128)
 	ready := make(chan error, 1)
-	readySent := false
 	pushEv := func(env appport.EventEnvelope) error {
 		select {
 		case ch <- env:
@@ -364,15 +390,30 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 	}
 	go func() {
 		defer close(ch)
-		err := daemon.SubscribeWithReady(subCtx, c.endpoint, subReq, func() {
-			if !readySent {
-				readySent = true
-				ready <- nil
-			}
+		subFn := c.subscribeFn
+		if subFn == nil {
+			subFn = daemon.SubscribeWithReady
+		}
+		var readyOnce sync.Once
+		signalReady := func(err error) bool {
+			sent := false
+			readyOnce.Do(func() {
+				sent = true
+				ready <- err
+			})
+			return sent
+		}
+		err := subFn(subCtx, c.endpoint, subReq, func() {
+			signalReady(nil)
 		}, func(raw json.RawMessage) error {
 			var ev daemon.MuxEvent
 			if json.Unmarshal(raw, &ev) != nil {
 				return nil
+			}
+			var exitCode *int
+			if ev.ExitCode != nil {
+				v := *ev.ExitCode
+				exitCode = &v
 			}
 			return pushEv(appport.EventEnvelope{
 				DaemonID:       ev.DaemonID,
@@ -380,19 +421,19 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 				Type:           ev.Type,
 				TimestampMs:    ev.TimestampMs,
 				WorkspaceID:    ev.WorkspaceID,
+				WorkspaceRef:   ev.WorkspaceRef,
 				TabID:          ev.TabID,
 				PaneID:         ev.PaneID,
 				PaneRef:        ev.PaneRef,
 				PaneUID:        ev.PaneUID,
+				ExitCode:       exitCode,
 				Detail:         ev.Detail,
 				Text:           ev.Text,
 				ResyncRequired: ev.ResyncRequired,
 				ResyncReason:   ev.ResyncReason,
 			})
 		})
-		if !readySent {
-			readySent = true
-			ready <- mapRPCErr(err)
+		if signalReady(mapRPCErr(err)) {
 			return
 		}
 		if err != nil && subCtx.Err() == nil {

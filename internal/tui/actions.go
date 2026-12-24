@@ -55,6 +55,9 @@ func (a *App) closeActivePane() {
 }
 
 func (a *App) closePane(paneID int) {
+	if a.layoutPort() == nil || a.workspaceQueryPort() == nil {
+		return
+	}
 	doClose := func() {
 		a.cancelConfigPaneThemePreview(paneID)
 		if err := a.layoutPort().ClosePane(paneID); err != nil {
@@ -90,6 +93,9 @@ func (a *App) closeWorkspaceTab(wsID, tabID int) {
 }
 
 func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
+	if a.wsOpsPort() == nil || a.workspaceQueryPort() == nil {
+		return
+	}
 	doClose := func() {
 		if err := a.wsOpsPort().CloseWorkspaceTab(wsID, tabID); err != nil {
 			a.Toast(err.Error())

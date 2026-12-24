@@ -117,6 +117,13 @@ func (s *LayoutCommandService) ResizeActiveIn(wsID, tabID int, dir NavDir, delta
 	return s.m.ResizeActiveIn(wsID, tabID, dir, delta)
 }
 
+func (s *LayoutCommandService) SetDividerRatio(node *LayoutNode, ratio float64) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	return s.m.SetDividerRatio(node, ratio)
+}
+
 func (s *LayoutCommandService) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind) (*Pane, error) {
 	if s == nil || s.m == nil {
 		return nil, errLayoutUnavailable

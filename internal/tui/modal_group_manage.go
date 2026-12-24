@@ -251,7 +251,7 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			Detail: m.PaneRef,
 			Action: func() { a.jumpToGroupMember(m) },
 		})
-		if !m.Hidden && a.mgr != nil {
+		if !m.Hidden && a.workspaceQueryPort() != nil && a.groupMemberPort() != nil {
 			items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), groupID) }})
 		}
 	} else {

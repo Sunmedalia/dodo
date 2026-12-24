@@ -2,7 +2,7 @@ package cli
 
 import (
 	"dodo/internal/config"
-	"dodo/internal/group"
+	group "dodo/internal/group/proto"
 	"errors"
 	"flag"
 	"fmt"
