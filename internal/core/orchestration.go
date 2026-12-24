@@ -70,10 +70,6 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = s.Recover(); err != nil {
-		s.Close()
-		return nil, err
-	}
 	if m.orch.feedbackKick == nil {
 		m.orch.feedbackKick = make(chan struct{}, 1)
 	}

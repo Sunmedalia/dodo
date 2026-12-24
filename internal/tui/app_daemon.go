@@ -124,12 +124,16 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 			return
 		}
 		msg := a.detachNoticeText(reason, 0)
+		exitCode := 0
+		if reason == daemon.DetachShutdown && a.LastSessionExitError() != nil {
+			exitCode = 1
+		}
 		var wg sync.WaitGroup
 		for _, c := range all {
 			wg.Add(1)
 			go func(cl *attachedClient) {
 				defer wg.Done()
-				finalizeAttachedClient(cl, reason, msg)
+				finalizeAttachedClientWithCode(cl, reason, msg, exitCode)
 			}(c)
 		}
 		wg.Wait()

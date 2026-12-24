@@ -462,7 +462,9 @@ func cmdKillDaemon(env muxCLIEnv, cfgPath, targetArg string, force bool) error {
 	if err := env.client().StopWithOptions(match, daemon.ShutdownOptions{Force: force, Timeout: 8 * time.Second}); err != nil {
 		return err
 	}
-	env.client().ClearSessionSnapshot(cfgPath, match.Root)
+	if !match.SessionProtected {
+		env.client().ClearSessionSnapshot(cfgPath, match.Root)
+	}
 	fmt.Fprintf(env.stdout(), "Stopped Dodo daemon %s (%s)\n", match.ID, match.Root)
 	return nil
 }
@@ -487,7 +489,9 @@ func cmdKillAllDaemons(env muxCLIEnv, cfgPath string, force bool) error {
 		if err := env.client().StopWithOptions(d, daemon.ShutdownOptions{Force: force, Timeout: 8 * time.Second}); err != nil {
 			return err
 		}
-		env.client().ClearSessionSnapshot(cfgPath, d.Root)
+		if !d.SessionProtected {
+			env.client().ClearSessionSnapshot(cfgPath, d.Root)
+		}
 		fmt.Fprintf(env.stdout(), "Stopped Dodo daemon %s (%s)\n", d.ID, d.Root)
 	}
 	return nil

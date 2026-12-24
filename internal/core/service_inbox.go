@@ -117,6 +117,7 @@ type InboxService struct {
 
 	deliveryMu sync.RWMutex
 	deliveries map[uint64]InboxDeliveryRecord
+	retrying   map[uint64]bool
 }
 
 // NewInboxService constructs an InboxService backed by injected ports.
@@ -129,6 +130,7 @@ func NewInboxService(opts InboxServiceOptions) *InboxService {
 		onChange:   opts.OnChange,
 		ownedPanes: make(map[string]bool),
 		deliveries: make(map[uint64]InboxDeliveryRecord),
+		retrying:   make(map[uint64]bool),
 	}
 }
 
@@ -394,8 +396,17 @@ func (s *InboxService) DeliveryStatus(msgRef string) (InboxDeliveryRecord, bool)
 		return InboxDeliveryRecord{}, false
 	}
 	state := DeliveryStored
-	if len(msg.ReadBy) > 0 {
-		state = DeliveryAcked
+	// Store.Post auto-marks the sender in msg.ReadBy; only a non-sender reader
+	// (or an explicit self-addressed ack) counts as acknowledged.
+	sender := inbox.NormalizeRecipient(msg.From)
+	for reader, readAt := range msg.ReadBy {
+		if readAt <= 0 {
+			continue
+		}
+		if inbox.NormalizeRecipient(reader) != sender {
+			state = DeliveryAcked
+			break
+		}
 	}
 	return InboxDeliveryRecord{
 		MessageID: msg.ID,
@@ -413,12 +424,31 @@ func (s *InboxService) PendingScheduleRetries() []InboxDeliveryRecord {
 		return nil
 	}
 	s.deliveryMu.RLock()
-	defer s.deliveryMu.RUnlock()
-	var out []InboxDeliveryRecord
+	var candidates []InboxDeliveryRecord
 	for _, rec := range s.deliveries {
 		if rec.State == DeliveryScheduleFailed {
-			out = append(out, rec)
+			candidates = append(candidates, rec)
 		}
+	}
+	s.deliveryMu.RUnlock()
+	if s.store == nil || len(candidates) == 0 {
+		return candidates
+	}
+	out := make([]InboxDeliveryRecord, 0, len(candidates))
+	var staleIDs []uint64
+	for _, rec := range candidates {
+		if _, ok := s.store.Get(rec.MessageID); ok {
+			out = append(out, rec)
+		} else {
+			staleIDs = append(staleIDs, rec.MessageID)
+		}
+	}
+	if len(staleIDs) > 0 {
+		s.deliveryMu.Lock()
+		for _, id := range staleIDs {
+			delete(s.deliveries, id)
+		}
+		s.deliveryMu.Unlock()
 	}
 	return out
 }
@@ -433,26 +463,47 @@ func (s *InboxService) RetryScheduleNotification(_ context.Context, msgRef strin
 	if err != nil {
 		return InboxDeliveryRecord{}, err
 	}
-	s.deliveryMu.RLock()
+	s.deliveryMu.Lock()
 	rec, ok := s.deliveries[id]
-	s.deliveryMu.RUnlock()
 	if !ok || rec.RunID == "" || rec.Target == "" {
+		s.deliveryMu.Unlock()
 		return InboxDeliveryRecord{}, fmt.Errorf("message %s has no pending orchestration notification", msgRef)
 	}
 	if rec.State == DeliveryScheduled || rec.State == DeliveryAcked || rec.State == DeliveryCompleted {
+		s.deliveryMu.Unlock()
 		return rec, nil
 	}
+	if s.retrying[id] {
+		s.deliveryMu.Unlock()
+		return rec, fmt.Errorf("message %s schedule notification retry already in flight", msgRef)
+	}
+	s.retrying[id] = true
+	s.deliveryMu.Unlock()
+
+	defer func() {
+		s.deliveryMu.Lock()
+		delete(s.retrying, id)
+		s.deliveryMu.Unlock()
+	}()
+
 	err = s.orch.NotifyMessage(rec.RunID, rec.Target, rec.DisplayID, rec.Kind)
 	s.deliveryMu.Lock()
-	cur := s.deliveries[id]
+	cur, stillPresent := s.deliveries[id]
+	if !stillPresent {
+		s.deliveryMu.Unlock()
+		return rec, err
+	}
 	cur.Attempts++
 	cur.UpdatedAt = time.Now().UTC()
-	if err != nil {
-		cur.State = DeliveryScheduleFailed
-		cur.LastError = err.Error()
-	} else {
-		cur.State = DeliveryScheduled
-		cur.LastError = ""
+	// Enforce monotonic state transitions: never downgrade acked/completed.
+	if cur.State != DeliveryAcked && cur.State != DeliveryCompleted {
+		if err != nil {
+			cur.State = DeliveryScheduleFailed
+			cur.LastError = err.Error()
+		} else {
+			cur.State = DeliveryScheduled
+			cur.LastError = ""
+		}
 	}
 	s.deliveries[id] = cur
 	s.deliveryMu.Unlock()
@@ -522,6 +573,13 @@ func (s *InboxService) DeleteErr(ids []uint64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(ids) > 0 {
+		s.deliveryMu.Lock()
+		for _, id := range ids {
+			delete(s.deliveries, id)
+		}
+		s.deliveryMu.Unlock()
+	}
 	if n > 0 {
 		s.emitChange()
 	}
@@ -544,9 +602,31 @@ func (s *InboxService) ClearErr(workspaceID int) (int, error) {
 		return 0, err
 	}
 	if n > 0 {
+		s.deliveryMu.Lock()
+		if workspaceID <= 0 {
+			clear(s.deliveries)
+		} else {
+			for id := range s.deliveries {
+				if _, ok := s.store.Get(id); !ok {
+					delete(s.deliveries, id)
+				}
+			}
+		}
+		s.deliveryMu.Unlock()
 		s.emitChange()
 	}
 	return n, nil
+}
+
+// Count returns the total number of stored messages (including superseded).
+func (s *InboxService) Count() int {
+	if s == nil || s.store == nil {
+		return 0
+	}
+	if counter, ok := s.store.(interface{ Count() int }); ok {
+		return counter.Count()
+	}
+	return len(s.store.List(inbox.Filter{IncludeSuperseded: true}))
 }
 
 // UnreadCount returns unread messages for reader across all or one workspace.

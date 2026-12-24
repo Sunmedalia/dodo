@@ -728,3 +728,39 @@ func TestEventSubscriptionResyncSeqGapAndDaemonChanged(t *testing.T) {
 		t.Fatalf("expected daemon_changed resync event, got %+v", received)
 	}
 }
+
+func TestInboxDeliveryDiskUnreadAndOrchestrationAddressNormalization(t *testing.T) {
+	t.Parallel()
+	if !inbox.IsOrchestrationAddress("@TASK:t1") || !inbox.IsOrchestrationAddress("  worker:w-1 ") {
+		t.Fatal("expected normalized orchestration addresses to be recognized")
+	}
+
+	// Reloaded disk message whose ReadBy only contains sender must report DeliveryStored (not DeliveryAcked).
+	path := filepath.Join(t.TempDir(), "inbox.jsonl")
+	st1, err := inbox.Open(path, inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := st1.Post(inbox.Message{From: "claude", To: "codex", Kind: "message", Title: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := inbox.Open(path, inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewInboxService(InboxServiceOptions{Store: st2})
+	rec, ok := svc.DeliveryStatus(msg.DisplayID())
+	if !ok || rec.State != DeliveryStored {
+		t.Fatalf("expected unread reloaded message state=stored, got ok=%v rec=%+v", ok, rec)
+	}
+	// Once non-sender recipient acks, DeliveryStatus transitions to DeliveryAcked.
+	if _, err := st2.SetRead(inbox.ReadChange{Reader: "codex", IDs: []uint64{msg.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	svcReload := NewInboxService(InboxServiceOptions{Store: st2})
+	rec2, ok := svcReload.DeliveryStatus(msg.DisplayID())
+	if !ok || rec2.State != DeliveryAcked {
+		t.Fatalf("expected acked reloaded message state=acked, got ok=%v rec=%+v", ok, rec2)
+	}
+}

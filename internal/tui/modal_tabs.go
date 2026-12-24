@@ -560,33 +560,36 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 	}
 	m.Items = a.paneTypePickerItems(onPick, onLaunch, cached)
 	a.openModal(m)
+	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
 		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
 		if ctx.Err() != nil {
 			return
 		}
 		a.Post(func() {
-			if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
-				return
-			}
-			a.setHookedLaunchTools(root, hooked)
-			if a.modal != m {
-				return
-			}
-			var selLabel string
-			if m.Selected >= 0 && m.Selected < len(m.Visible) {
-				selLabel = m.Visible[m.Selected].Label
-			}
-			m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
-			m.refilter()
-			if selLabel != "" {
-				for i, it := range m.Visible {
-					if it.Label == selLabel {
-						m.Selected = i
-						break
+			a.runForModalClient(clientID, func() {
+				if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
+					return
+				}
+				a.setHookedLaunchTools(root, hooked)
+				if a.modal != m {
+					return
+				}
+				var selLabel string
+				if m.Selected >= 0 && m.Selected < len(m.Visible) {
+					selLabel = m.Visible[m.Selected].Label
+				}
+				m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
+				m.refilter()
+				if selLabel != "" {
+					for i, it := range m.Visible {
+						if it.Label == selLabel {
+							m.Selected = i
+							break
+						}
 					}
 				}
-			}
+			})
 		})
 	})
 }

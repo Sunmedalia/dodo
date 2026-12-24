@@ -275,6 +275,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						paneID:     p.ID,
 					})
 				}
+				p.CustomTitle = strings.TrimSpace(leaf.Title)
 				if kind == PaneTerminal {
 					res.Report.Add(RestoreReportItem{
 						Category:    "pty",
@@ -295,7 +296,6 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						fileTasks = append(fileTasks, fileOpenTask{fc: fc, path: strings.TrimSpace(leaf.File), wsID: ws.ID, paneID: p.ID})
 					}
 				}
-				p.CustomTitle = strings.TrimSpace(leaf.Title)
 				return p
 			}
 
@@ -460,8 +460,26 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	for _, fo := range fileTasks {
 		if opts.AsyncViews {
 			gen := fo.fc.NextOpenGen()
+			fo := fo
 			m.spawnBG(func(ctx context.Context) {
-				_ = fo.fc.OpenFileWithGen(ctx, fo.path, gen)
+				err := fo.fc.OpenFileWithGen(ctx, fo.path, gen)
+				if m.sessionSvc != nil {
+					item := RestoreReportItem{
+						Category:    "layout",
+						ID:          fmt.Sprintf("file-%d-%s", fo.paneID, fo.path),
+						Label:       fo.path,
+						Status:      "succeeded",
+						WorkspaceID: fo.wsID,
+						PaneID:      fo.paneID,
+						FilePath:    fo.path,
+					}
+					if err != nil {
+						item.Status = "failed"
+						item.Detail = err.Error()
+						item.Retryable = true
+					}
+					m.sessionSvc.recordAsyncRestoreItem(item)
+				}
 				if ctx.Err() == nil {
 					m.emitChange()
 				}
@@ -520,41 +538,66 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 			}
 			if at.sessionID != "" {
 				if at.ag.Snapshot().IsNative {
-					exists, _ := harness.SessionExists("", at.wsRoot, at.sessionID)
-					if !exists {
+					exists, existErr := harness.SessionExists("", at.wsRoot, at.sessionID)
+					if existErr != nil {
+						item := RestoreReportItem{
+							Category:    "session",
+							ID:          fmt.Sprintf("session-%d", at.paneID),
+							Label:       at.sessionID,
+							Status:      "failed",
+							Detail:      existErr.Error(),
+							Retryable:   true,
+							WorkspaceID: at.wsID,
+							PaneID:      at.paneID,
+							SessionID:   at.sessionID,
+						}
 						if recordRes {
-							res.Report.Add(RestoreReportItem{
-								Category:    "session",
-								ID:          fmt.Sprintf("session-%d", at.paneID),
-								Label:       at.sessionID,
-								Status:      "skipped",
-								Detail:      "saved native session no longer exists on disk",
-								WorkspaceID: at.wsID,
-								PaneID:      at.paneID,
-								SessionID:   at.sessionID,
-							})
+							res.Warnings = append(res.Warnings, fmt.Sprintf("check agent session %s: %v", at.sessionID, existErr))
+							res.Report.Add(item)
+						} else if m.sessionSvc != nil {
+							m.sessionSvc.recordAsyncRestoreItem(item)
+						}
+						continue
+					}
+					if !exists {
+						item := RestoreReportItem{
+							Category:    "session",
+							ID:          fmt.Sprintf("session-%d", at.paneID),
+							Label:       at.sessionID,
+							Status:      "skipped",
+							Detail:      "saved native session no longer exists on disk",
+							WorkspaceID: at.wsID,
+							PaneID:      at.paneID,
+							SessionID:   at.sessionID,
+						}
+						if recordRes {
+							res.Report.Add(item)
+						} else if m.sessionSvc != nil {
+							m.sessionSvc.recordAsyncRestoreItem(item)
 						}
 						continue
 					}
 				}
 				if err := at.ag.ResumeSession(at.sessionID); err != nil {
+					item := RestoreReportItem{
+						Category:    "session",
+						ID:          fmt.Sprintf("session-%d", at.paneID),
+						Label:       at.sessionID,
+						Status:      "failed",
+						Detail:      err.Error(),
+						Retryable:   true,
+						WorkspaceID: at.wsID,
+						PaneID:      at.paneID,
+						SessionID:   at.sessionID,
+					}
 					if recordRes {
 						res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
-						res.Report.Add(RestoreReportItem{
-							Category:    "session",
-							ID:          fmt.Sprintf("session-%d", at.paneID),
-							Label:       at.sessionID,
-							Status:      "failed",
-							Detail:      err.Error(),
-							Retryable:   true,
-							WorkspaceID: at.wsID,
-							PaneID:      at.paneID,
-							SessionID:   at.sessionID,
-						})
+						res.Report.Add(item)
+					} else if m.sessionSvc != nil {
+						m.sessionSvc.recordAsyncRestoreItem(item)
 					}
-				} else if recordRes {
-					res.ResumedAgent++
-					res.Report.Add(RestoreReportItem{
+				} else {
+					item := RestoreReportItem{
 						Category:    "session",
 						ID:          fmt.Sprintf("session-%d", at.paneID),
 						Label:       at.sessionID,
@@ -562,7 +605,13 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 						WorkspaceID: at.wsID,
 						PaneID:      at.paneID,
 						SessionID:   at.sessionID,
-					})
+					}
+					if recordRes {
+						res.ResumedAgent++
+						res.Report.Add(item)
+					} else if m.sessionSvc != nil {
+						m.sessionSvc.recordAsyncRestoreItem(item)
+					}
 				}
 			}
 		}
@@ -596,10 +645,24 @@ func (m *WorkspaceManager) recordRestoredWorkerVerification(ctx context.Context,
 	m.orch.mu.Lock()
 	eng := m.orch.engine
 	m.orch.mu.Unlock()
-	if eng == nil {
+	var out o.Response
+	var err error
+	if eng != nil {
+		out, err = eng.Do(ctx, o.Request{Op: "run.active"})
+	} else if path := m.orchestrationPath(); path != "" {
+		if _, statErr := os.Stat(path); statErr == nil {
+			if st, openErr := o.Open(path); openErr == nil {
+				defer st.Close()
+				out, err = st.Do(ctx, o.Request{Op: "run.active"})
+			} else {
+				return
+			}
+		} else {
+			return
+		}
+	} else {
 		return
 	}
-	out, err := eng.Do(ctx, o.Request{Op: "run.active"})
 	if err != nil {
 		return
 	}
@@ -692,5 +755,9 @@ func (m *WorkspaceManager) RetryFailedRestoreItems(ctx context.Context, report *
 		}
 		updated.Add(next)
 	}
+	if m.sessionSvc != nil {
+		m.sessionSvc.setLastRestoreReport(&updated, nil)
+	}
+	m.emitChange()
 	return updated
 }

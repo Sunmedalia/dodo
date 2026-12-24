@@ -360,7 +360,7 @@ func (a *App) restoreProjectView(c *attachedClient, conn attach.AttachConnection
 	}
 	cv.wsID = vs.WSID
 	cv.tabByWS[vs.WSID] = vs.TabID
-	if state != nil && FocusTarget(state.Focus) <= FocusSidebar {
+	if state != nil && FocusTarget(state.Focus) <= FocusGroupLog {
 		cv.focus = FocusTarget(state.Focus)
 	}
 }

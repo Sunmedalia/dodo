@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/core/ports"
@@ -81,10 +82,14 @@ type SessionService struct {
 	repo  session.Repository
 	clock ports.Clock
 
-	saveMu      sync.Mutex
-	mu          sync.RWMutex
-	sessionPath string
-	uiStateFn   func() *WorkbenchUIState
+	saveMu        sync.Mutex
+	mu            sync.RWMutex
+	sessionPath   string
+	uiStateFn     func() *WorkbenchUIState
+	lastSaveAt    time.Time
+	lastSaveErr   string
+	lastRestore   *RestoreReport
+	lastDisposals []string
 }
 
 // NewSessionService constructs a SessionService wired with narrow ports.
@@ -251,6 +256,60 @@ func (s *SessionService) Dump(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
 	return s.wb.DumpWorkbenchSnapshot(ui)
 }
 
+// LastSaveStatus returns the timestamp and error string (empty on success) of
+// the most recent Save attempt.
+func (s *SessionService) LastSaveStatus() (time.Time, string) {
+	if s == nil {
+		return time.Time{}, ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastSaveAt, s.lastSaveErr
+}
+
+// LastRestoreReport returns a snapshot copy of the most recent RestoreReport.
+func (s *SessionService) LastRestoreReport() *RestoreReport {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.lastRestore == nil {
+		return nil
+	}
+	cp := *s.lastRestore
+	cp.Items = append([]RestoreReportItem(nil), s.lastRestore.Items...)
+	return &cp
+}
+
+func (s *SessionService) setLastRestoreReport(r *RestoreReport, disposals []string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if r != nil {
+		cp := *r
+		cp.Items = append([]RestoreReportItem(nil), r.Items...)
+		s.lastRestore = &cp
+	} else {
+		s.lastRestore = nil
+	}
+	s.lastDisposals = append([]string(nil), disposals...)
+	s.mu.Unlock()
+}
+
+func (s *SessionService) recordAsyncRestoreItem(item RestoreReportItem) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.lastRestore == nil {
+		s.lastRestore = &RestoreReport{}
+	}
+	s.lastRestore.Add(item)
+	s.mu.Unlock()
+}
+
 // Save dumps and persists the current workbench snapshot under saveMu.
 func (s *SessionService) Save(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
 	if s == nil || s.wb == nil {
@@ -270,7 +329,17 @@ func (s *SessionService) Save(path string, ui *WorkbenchUIState) (string, daemon
 		}
 	}
 	snap := s.wb.DumpWorkbenchSnapshot(ui)
-	if err := s.Repo().Save(path, snap); err != nil {
+	err := s.Repo().Save(path, snap)
+	now := s.clock.Now()
+	s.mu.Lock()
+	s.lastSaveAt = now
+	if err != nil {
+		s.lastSaveErr = err.Error()
+	} else {
+		s.lastSaveErr = ""
+	}
+	s.mu.Unlock()
+	if err != nil {
 		return path, snap, err
 	}
 	return path, snap, nil
@@ -300,11 +369,13 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 	if !opts.NoSession && (opts.ForceRestore || cfg.SessionRestore != "off") {
 		snapPath := s.Path()
 		repo := s.Repo()
-		if snap, meta, loadErr := session.LoadWithMigration(repo, snapPath, s.clock.Now()); loadErr == nil {
-			mode := cfg.SessionRestore
-			if opts.ForceRestore {
-				mode = "auto"
-			}
+		mode := cfg.SessionRestore
+		if opts.ForceRestore {
+			mode = "auto"
+		}
+		if snap, meta, loadErr := session.LoadWithMigrationWithOptions(repo, snapPath, s.clock.Now(), session.LoadWithMigrationOptions{
+			SkipBackup: mode == "prompt",
+		}); loadErr == nil {
 			switch mode {
 			case "prompt":
 				out.PauseAutoSave = true
@@ -319,6 +390,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 					res.Report.MigratedFrom = meta.MigratedFrom
 					res.Report.MigrationBackup = meta.MigrationBackup
 					out.Report = res.Report
+					s.setLastRestoreReport(&out.Report, nil)
 					out.SidebarOpen = res.SidebarOpen
 					out.SidebarWidth = res.SidebarWidth
 					out.StartupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
@@ -335,6 +407,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 						"Retry restore after fixing missing workspace/layout",
 						"Start fresh with --no-session",
 					}
+					s.setLastRestoreReport(&out.Report, out.DisposalOptions)
 					out.StartupToast = fmt.Sprintf("Session restore failed: %v (auto-save paused)", restErr)
 				}
 			}
@@ -347,6 +420,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 					"Upgrade Dodo to restore this snapshot",
 					"Start fresh with --no-session",
 				}
+				s.setLastRestoreReport(&out.Report, out.DisposalOptions)
 				out.StartupToast = fmt.Sprintf("Snapshot requires a newer Dodo version: %v (auto-save paused; original preserved)", loadErr)
 			case errors.Is(loadErr, session.ErrUnsupportedSnapshotLayout):
 				out.PauseAutoSave = true
@@ -355,6 +429,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 					"Inspect or repair layout in " + snapPath,
 					"Start fresh with --no-session",
 				}
+				s.setLastRestoreReport(&out.Report, out.DisposalOptions)
 				out.StartupToast = fmt.Sprintf("Unsupported snapshot layout: %v (auto-save paused; original preserved)", loadErr)
 			case !errors.Is(loadErr, session.ErrInvalidSnapshot):
 				out.PauseAutoSave = true
@@ -363,6 +438,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 					"Check file permissions on " + snapPath,
 					"Start fresh with --no-session",
 				}
+				s.setLastRestoreReport(&out.Report, out.DisposalOptions)
 				out.StartupToast = fmt.Sprintf("Cannot read session snapshot: %v (auto-save paused)", loadErr)
 			default:
 				if backupPath, renErr := repo.BackupCorrupt(snapPath, s.clock.Now()); renErr == nil {
@@ -374,6 +450,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 						"Inspect or remove " + snapPath,
 						"Start fresh with --no-session",
 					}
+					s.setLastRestoreReport(&out.Report, out.DisposalOptions)
 					out.StartupToast = fmt.Sprintf("Cannot back up corrupt session snapshot: %v (auto-save paused)", renErr)
 				}
 			}
@@ -428,7 +505,7 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 	if path == "" {
 		path = s.Path()
 	}
-	snap, err := s.Repo().Load(path)
+	snap, meta, err := session.LoadWithMigration(s.Repo(), path, s.clock.Now())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
@@ -444,6 +521,9 @@ func (s *SessionService) RestoreSession(ctx context.Context, req daemon.MuxSessi
 	if err != nil {
 		return daemon.MuxSessionSnapshotResponse{}, invalidControl("restore session failed: " + err.Error())
 	}
+	res.Report.MigratedFrom = meta.MigratedFrom
+	res.Report.MigrationBackup = meta.MigrationBackup
+	s.setLastRestoreReport(&res.Report, nil)
 	return daemon.MuxSessionSnapshotResponse{
 		OK:          true,
 		Path:        path,

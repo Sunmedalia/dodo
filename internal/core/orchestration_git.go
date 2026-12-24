@@ -108,6 +108,17 @@ func VerifyConfirmedWorktree(ctx context.Context, root string, confirmed *gitser
 	return nil
 }
 
+const maxVerifyOutputBytes = 64 * 1024
+
+func truncateVerifyOutput(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if len(s) <= maxVerifyOutputBytes {
+		return s
+	}
+	tail := s[len(s)-maxVerifyOutputBytes:]
+	return "...[truncated]...\n" + tail
+}
+
 func runConfirmedProjectTest(ctx context.Context, root, command string) (exitCode int, output string, err error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -120,11 +131,11 @@ func runConfirmedProjectTest(ctx context.Context, root, command string) (exitCod
 	if runErr != nil {
 		var ee *exec.ExitError
 		if errors.As(runErr, &ee) {
-			return ee.ExitCode(), strings.TrimSpace(string(raw)), nil
+			return ee.ExitCode(), truncateVerifyOutput(raw), nil
 		}
-		return 1, strings.TrimSpace(string(raw)), runErr
+		return 1, truncateVerifyOutput(raw), runErr
 	}
-	return 0, strings.TrimSpace(string(raw)), nil
+	return 0, truncateVerifyOutput(raw), nil
 }
 
 func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request) (o.Response, error) {
@@ -167,7 +178,9 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		if wsErr != nil {
 			rec.ExitCode = 1
 			rec.Output = wsErr.Error()
-			_ = e.RecordVerification(r.ID, "", rec)
+			if saveErr := e.RecordVerification(r.ID, "", rec); saveErr != nil {
+				return out, fmt.Errorf("%w (record verification: %v)", wsErr, saveErr)
+			}
 			out.Verification = &rec
 			return out, wsErr
 		}
@@ -177,6 +190,9 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 				return out, errors.New("project test command requires explicit user confirmation (confirmed=true)")
 			}
 			exitCode, testOut, execErr := runConfirmedProjectTest(ctx, r.Integration, cmdStr)
+			if postHash, hashErr := WorktreeTreeFingerprint(ctx, r.Integration); hashErr == nil && postHash != "" {
+				rec.VerifiedTreeHash = postHash
+			}
 			rec.Command = cmdStr
 			rec.ExitCode = exitCode
 			rec.Passed = execErr == nil && exitCode == 0
@@ -184,7 +200,9 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 			if execErr != nil {
 				rec.Output = execErr.Error()
 			}
-			_ = e.RecordVerification(r.ID, "", rec)
+			if saveErr := e.RecordVerification(r.ID, "", rec); saveErr != nil {
+				return out, fmt.Errorf("record verification: %w", saveErr)
+			}
 			out.Verification = &rec
 			if execErr != nil {
 				return out, execErr
@@ -194,7 +212,9 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 			}
 			parts = append(parts, fmt.Sprintf("test %q passed (exit 0)", cmdStr))
 		} else {
-			_ = e.RecordVerification(r.ID, "", rec)
+			if saveErr := e.RecordVerification(r.ID, "", rec); saveErr != nil {
+				return out, fmt.Errorf("record verification: %w", saveErr)
+			}
 			out.Verification = &rec
 		}
 		out.Output = strings.Join(parts, " · ")

@@ -242,6 +242,13 @@ func (b *Bus) SubscribeWithReplay(paneID, bufSize int, sinceSeq uint64, replay, 
 // SubscribeWithReplayMeta behaves like SubscribeWithReplay and also reports
 // whether events after sinceSeq were evicted from the bounded ring buffer.
 func (b *Bus) SubscribeWithReplayMeta(paneID, bufSize int, sinceSeq uint64, replay, includeOutput bool) ([]Event, ReplayMeta, <-chan Event, func()) {
+	return b.SubscribeWithReplayScope(paneID, bufSize, sinceSeq, replay, true, includeOutput)
+}
+
+// SubscribeWithReplayScope atomically snapshots buffered events matching the
+// requested lifecycle/output streams and detects ring-buffer eviction gaps
+// strictly within those subscribed streams.
+func (b *Bus) SubscribeWithReplayScope(paneID, bufSize int, sinceSeq uint64, replay, includeLifecycle, includeOutput bool) ([]Event, ReplayMeta, <-chan Event, func()) {
 	if b == nil {
 		ch := make(chan Event)
 		close(ch)
@@ -257,8 +264,12 @@ func (b *Bus) SubscribeWithReplayMeta(paneID, bufSize int, sinceSeq uint64, repl
 	b.mu.Lock()
 	var backfilled []Event
 	curSeq := b.seq.Load()
-	oldest := b.history.oldestSeq()
-	evicted := b.history.evictedUpTo
+	var oldest uint64
+	var evicted uint64
+	if includeLifecycle {
+		oldest = b.history.oldestSeq()
+		evicted = b.history.evictedUpTo
+	}
 	if includeOutput {
 		if outOld := b.outputHistory.oldestSeq(); outOld > 0 && (oldest == 0 || outOld < oldest) {
 			oldest = outOld
@@ -274,12 +285,15 @@ func (b *Bus) SubscribeWithReplayMeta(paneID, bufSize int, sinceSeq uint64, repl
 		}
 	}
 	if replay {
-		life := b.history.since(sinceSeq, paneID)
-		if includeOutput {
+		switch {
+		case includeLifecycle && includeOutput:
+			life := b.history.since(sinceSeq, paneID)
 			outEvs := b.outputHistory.since(sinceSeq, paneID)
 			backfilled = mergeEventsBySeq(life, outEvs)
-		} else {
-			backfilled = life
+		case includeLifecycle:
+			backfilled = b.history.since(sinceSeq, paneID)
+		case includeOutput:
+			backfilled = b.outputHistory.since(sinceSeq, paneID)
 		}
 	}
 	b.nextID++

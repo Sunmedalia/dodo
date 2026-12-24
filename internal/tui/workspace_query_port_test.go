@@ -166,6 +166,7 @@ func TestMultiClientIndependentViewStateIsolation(t *testing.T) {
 	}
 
 	cfg := config.Default()
+	cfg.MultiClientMode = "independent"
 	cfg.WindowSizePolicy = "independent"
 	app := New(AppOptions{Manager: mgr, Config: cfg})
 	defer app.Close()

@@ -35,10 +35,11 @@ type AutoSaver struct {
 	dirtyCh           chan struct{}
 	stopCh            chan struct{}
 	doneCh            chan struct{}
-	startOnce         sync.Once
-	started           atomic.Bool
+	lifeMu            sync.Mutex
+	started           bool
 	paused            atomic.Bool
 	disabled          atomic.Bool
+	notifyActive      atomic.Bool
 	stopOnce          sync.Once
 	saveMu            sync.Mutex
 }
@@ -87,15 +88,25 @@ func (s *AutoSaver) IsPaused() bool {
 	return s.paused.Load()
 }
 
-// Start launches the background debounce/periodic loop once.
+// Start launches the background debounce/periodic loop once unless already stopped.
 func (s *AutoSaver) Start() {
 	if s == nil {
 		return
 	}
-	s.startOnce.Do(func() {
-		s.started.Store(true)
-		go s.run()
-	})
+	s.lifeMu.Lock()
+	if s.started || s.disabled.Load() {
+		s.lifeMu.Unlock()
+		return
+	}
+	select {
+	case <-s.stopCh:
+		s.lifeMu.Unlock()
+		return
+	default:
+	}
+	s.started = true
+	s.lifeMu.Unlock()
+	go s.run()
 }
 
 // MarkDirty schedules a debounced save unless paused or permanently disabled.
@@ -127,19 +138,33 @@ func (s *AutoSaver) save(notify bool) error {
 	}
 	err := s.saveFn()
 	s.saveMu.Unlock()
-	if err != nil && notify {
+	if err != nil && notify && !s.disabled.Load() {
 		s.notifyError(err)
 	}
 	return err
 }
 
 func (s *AutoSaver) notifyError(err error) {
-	if err == nil || s.onSaveError == nil {
+	if err == nil || s.onSaveError == nil || s.disabled.Load() {
+		return
+	}
+	select {
+	case <-s.stopCh:
+		return
+	default:
+	}
+	// Single-flight guard prevents a wedged UI error callback from leaking
+	// unbounded goroutines across periodic ticks.
+	if !s.notifyActive.CompareAndSwap(false, true) {
 		return
 	}
 	done := make(chan struct{})
 	go func() {
+		defer s.notifyActive.Store(false)
 		defer close(done)
+		if s.disabled.Load() {
+			return
+		}
 		s.onSaveError(err)
 	}()
 	timer := time.NewTimer(s.errorCallbackWait)
@@ -148,6 +173,18 @@ func (s *AutoSaver) notifyError(err error) {
 	case <-done:
 	case <-s.stopCh:
 	case <-timer.C:
+	}
+}
+
+func (s *AutoSaver) stopLoop() {
+	s.lifeMu.Lock()
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+	wasStarted := s.started
+	s.lifeMu.Unlock()
+	if wasStarted {
+		<-s.doneCh
 	}
 }
 
@@ -160,12 +197,7 @@ func (s *AutoSaver) StopWithoutFlush() {
 	}
 	s.disabled.Store(true)
 	s.paused.Store(true)
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-	if s.started.Load() {
-		<-s.doneCh
-	}
+	s.stopLoop()
 	s.saveMu.Lock()
 	s.saveMu.Unlock()
 }
@@ -177,17 +209,14 @@ func (s *AutoSaver) StopAndFlush() error {
 	if s == nil {
 		return nil
 	}
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-	if s.started.Load() {
-		<-s.doneCh
-	}
-	if s.paused.Load() || s.disabled.Load() {
+	s.stopLoop()
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.paused.Load() || s.disabled.Load() || s.saveFn == nil {
 		s.disabled.Store(true)
 		return nil
 	}
-	err := s.save(false)
+	err := s.saveFn()
 	s.disabled.Store(true)
 	return err
 }

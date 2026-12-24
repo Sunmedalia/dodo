@@ -248,6 +248,15 @@ func (h *DaemonHost) installHandlers() {
 	h.UpdateState(0)
 }
 
+func (h *DaemonHost) sessionSnapshotProtected() bool {
+	if h == nil {
+		return false
+	}
+	h.saverMu.Lock()
+	defer h.saverMu.Unlock()
+	return !h.sessionAutoSave || h.pauseAutoSave || (h.sessionSaver != nil && h.sessionSaver.IsPaused())
+}
+
 // UpdateState pushes live workspace/agent/attention counters to ControlServer.
 func (h *DaemonHost) UpdateState(attachedClients int) {
 	if h == nil || h.srv == nil || h.wb == nil {
@@ -272,6 +281,7 @@ func (h *DaemonHost) UpdateState(attachedClients int) {
 		WorkspaceMode:      "ade",
 		ActiveLanes:        g.Workspaces,
 		RunningLanes:       g.RunningAgents,
+		SessionProtected:   h.sessionSnapshotProtected(),
 	})
 }
 
@@ -317,12 +327,13 @@ func (h *DaemonHost) SetPreserveSnapshotOnExit() {
 // Record the transition even when the saver has not started yet.
 func (h *DaemonHost) resumeAfterRestore() {
 	h.saverMu.Lock()
-	defer h.saverMu.Unlock()
 	h.pauseAutoSave = false
 	if h.sessionSaver != nil {
 		h.sessionSaver.SetPaused(false)
 		h.sessionSaver.MarkDirty()
 	}
+	h.saverMu.Unlock()
+	h.UpdateState(0)
 }
 
 // StartSessionAutoSave creates and starts the SessionAutoSaver when enabled.
@@ -335,8 +346,22 @@ func (h *DaemonHost) StartSessionAutoSave() *SessionAutoSaver {
 	if h.sessionSaver != nil {
 		return h.sessionSaver
 	}
-	ui := h.getUI()
-	saver := newSessionAutoSaverForWorkbench(h.wb, ui.UIStateSnapshot, ui.OnSessionSaveError, h.autoSaveDebounce, h.autoSavePeriodic)
+	saver := newSessionAutoSaverForWorkbench(
+		h.wb,
+		func() *WorkbenchUIState {
+			if ui := h.getUI(); ui.UIStateSnapshot != nil {
+				return ui.UIStateSnapshot()
+			}
+			return nil
+		},
+		func(err error) {
+			if ui := h.getUI(); ui.OnSessionSaveError != nil {
+				ui.OnSessionSaveError(err)
+			}
+		},
+		h.autoSaveDebounce,
+		h.autoSavePeriodic,
+	)
 	if h.pauseAutoSave {
 		saver.SetPaused(true)
 	}
@@ -405,10 +430,17 @@ func (h *DaemonHost) FinishSessionAutoSave() error {
 			snapPath = h.wb.SessionSnapshotPath()
 		}
 		if h.clearSnapshotOnExit.Load() && !h.preserveSnapshotOnExit.Load() {
+			h.saverMu.Lock()
+			paused := h.pauseAutoSave || (saver != nil && saver.IsPaused())
+			autoSaveEnabled := h.sessionAutoSave
+			h.saverMu.Unlock()
 			if saver != nil {
 				saver.StopWithoutFlush()
 			}
-			if h.wb != nil {
+			// Never delete a pre-existing or protected snapshot when session
+			// auto-save is disabled (--no-session / off) or paused (prompt mode,
+			// future version, unsupported layout, or unreadable/corrupt protection).
+			if h.wb != nil && autoSaveEnabled && !paused {
 				if err := h.wb.ClearSessionSnapshot(); err != nil {
 					exitErr := &SessionExitError{
 						Operation: "clear",

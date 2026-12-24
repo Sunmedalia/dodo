@@ -86,6 +86,7 @@ func TestRecoveryTransitionTableAllStates(t *testing.T) {
 		{"running_dead_unknown", &Task{ID: "t8", Status: "running"}, &Dispatch{ID: "d8", Status: "running", Location: Location{Pane: "pn_3"}}, false, RecoveryMarkUnknown, "unknown", false},
 		{"blocked_gate_alive_kept", &Task{ID: "t9", Status: "blocked", Gates: openGate}, &Dispatch{ID: "d9", Status: "blocked", Location: Location{Pane: "pn_4"}}, true, RecoveryKeepBlocked, "blocked", true},
 		{"blocked_gate_dead_unknown_keeps_gate", &Task{ID: "t10", Status: "blocked", Gates: openGate}, &Dispatch{ID: "d10", Status: "blocked", Location: Location{Pane: "pn_5"}}, false, RecoveryMarkUnknown, "unknown", true},
+		{"retried_pending_with_prior_failed_attempt", &Task{ID: "t11", Status: "pending"}, &Dispatch{ID: "d11", Status: "failed"}, false, RecoveryRequeue, "pending", false},
 	}
 
 	for _, tc := range cases {

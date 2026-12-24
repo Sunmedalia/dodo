@@ -104,6 +104,9 @@ func CheckModule(root string) ([]Violation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if realRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+		absRoot = realRoot
+	}
 	cmd := exec.Command("go", "list", "-export", "-json", "-deps", "./internal/tui", "./internal/cli")
 	cmd.Dir = absRoot
 	var stdout, stderr bytes.Buffer
@@ -221,15 +224,37 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
-			if sel, ok := info.Selections[node]; ok && (sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr) {
-				if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts); bad {
-					out = append(out, v)
+			if sel, ok := info.Selections[node]; ok {
+				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {
+					if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts); bad {
+						out = append(out, v)
+					}
+					return true
 				}
-				return true
+				if !allowGiantPorts && sel.Kind() == types.FieldVal {
+					if recv, _ := unwrapNamedType(sel.Recv()); recv != nil && recv.Obj() != nil && recv.Obj().Pkg() != nil && recv.Obj().Pkg().Path() == "dodo/internal/tui" && recv.Obj().Name() == "App" {
+						fieldName := sel.Obj().Name()
+						if fieldName == "groups" || fieldName == "git" {
+							pos := fset.Position(node.Sel.Pos())
+							rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
+							if fieldName == "git" {
+								rec = "a.gitBranchPort() / a.gitStagingPort() / a.gitHistoryPort() / a.gitPRPort() / a.gitIssuePort() / a.gitWorktreePort()"
+							}
+							out = append(out, Violation{
+								Rule:        "tui-no-composed-giant-port",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/tui.App)." + fieldName,
+								Recommended: rec,
+							})
+						}
+					}
+					return true
+				}
 			}
 			// Package-qualified function or symbol reference (immune to import aliases).
 			if obj := info.Uses[node.Sel]; obj != nil {
-				if v, bad := checkTUIPackageObject(fset, root, node.Pos(), obj); bad {
+				if v, bad := checkTUIPackageObject(fset, root, node.Sel.Pos(), obj); bad {
 					out = append(out, v)
 				}
 			}
@@ -381,9 +406,9 @@ func analyzeCLIFile(fset *token.FileSet, root string, file *ast.File, info *type
 				typeDesc := ""
 				badByType := false
 				if varObj != nil {
-					if named, _ := unwrapNamedType(varObj.Type()); named != nil && named.Obj() != nil && named.Obj().Pkg() != nil {
-						typeDesc = named.Obj().Pkg().Path() + "." + named.Obj().Name()
-						badByType = cliForbiddenGlobalTypes[typeDesc]
+					if desc, bad := findForbiddenCLIGlobalType(varObj.Type(), map[types.Type]bool{}); bad {
+						typeDesc = desc
+						badByType = true
 					}
 				}
 				if !badByName && !badByType {
@@ -407,6 +432,53 @@ func analyzeCLIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	return out
 }
 
+func findForbiddenCLIGlobalType(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	t = types.Unalias(t)
+	switch cur := t.(type) {
+	case *types.Pointer:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Slice:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Array:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Chan:
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Map:
+		if desc, ok := findForbiddenCLIGlobalType(cur.Key(), seen); ok {
+			return desc, true
+		}
+		return findForbiddenCLIGlobalType(cur.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < cur.NumFields(); i++ {
+			if desc, ok := findForbiddenCLIGlobalType(cur.Field(i).Type(), seen); ok {
+				return desc, true
+			}
+		}
+		return "", false
+	case *types.Named:
+		if cur.Obj() != nil && cur.Obj().Pkg() != nil {
+			desc := cur.Obj().Pkg().Path() + "." + cur.Obj().Name()
+			if cliForbiddenGlobalTypes[desc] {
+				return desc, true
+			}
+		}
+		if args := cur.TypeArgs(); args != nil {
+			for i := 0; i < args.Len(); i++ {
+				if desc, ok := findForbiddenCLIGlobalType(args.At(i), seen); ok {
+					return desc, true
+				}
+			}
+		}
+		return findForbiddenCLIGlobalType(cur.Underlying(), seen)
+	default:
+		return "", false
+	}
+}
+
 func unwrapNamedType(t types.Type) (*types.Named, bool) {
 	if t == nil {
 		return nil, false
@@ -423,6 +495,17 @@ func unwrapNamedType(t types.Type) (*types.Named, bool) {
 
 func relFile(root, filename string) string {
 	if root != "" && filename != "" {
+		candFile := filename
+		if realFile, err := filepath.EvalSymlinks(filename); err == nil {
+			candFile = realFile
+		}
+		candRoot := root
+		if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+			candRoot = realRoot
+		}
+		if rel, err := filepath.Rel(candRoot, candFile); err == nil && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(rel)
+		}
 		if rel, err := filepath.Rel(root, filename); err == nil && !strings.HasPrefix(rel, "..") {
 			return filepath.ToSlash(rel)
 		}

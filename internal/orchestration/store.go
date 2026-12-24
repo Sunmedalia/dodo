@@ -518,7 +518,11 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 	case "worker.done", "worker.stop", "task.ask", "gate.resolve":
 		if d == nil || t.Current() != d || Terminal(d.Status) {
 			if d != nil && q.Op == "worker.done" && d.Pane == q.Caller && q.Caller != "" {
-				detail := fmt.Sprintf("dispatch=%s status=%s req=%s summary=%.200s", d.ID, q.Status, q.RequestID, q.Summary)
+				summary := q.Summary
+				if runes := []rune(summary); len(runes) > 200 {
+					summary = string(runes[:200])
+				}
+				detail := fmt.Sprintf("dispatch=%s status=%s req=%s summary=%s", d.ID, q.Status, q.RequestID, summary)
 				if _, err = tx.Exec("INSERT INTO events(run,kind,detail,stamp) VALUES(?,?,?,?)", r.ID, "worker.late_report", detail, time.Now().UnixMilli()); err != nil {
 					return out, err
 				}
