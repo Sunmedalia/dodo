@@ -245,12 +245,11 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		return
 	}
 	a.groupList = sidebarGroupList{}
+	gp := a.groupPort()
 	var g group.Group
 	if strings.TrimSpace(groupID) != "" {
-		if eng, err := a.mgr.GroupEngine(); err == nil {
-			if found, gerr := eng.Store().GetGroup(groupID); gerr == nil {
-				g = found
-			}
+		if found, gerr := gp.GetGroup(groupID); gerr == nil {
+			g = found
 		}
 	}
 
@@ -265,51 +264,49 @@ func (a *App) openGroupPaneWithID(groupID string) {
 			v.returnTabID = prevTabID
 		}
 		if g.ID == "" {
-			if id := a.mgr.GroupPaneID(p.ID); id != "" {
-				if eng, err := a.mgr.GroupEngine(); err == nil {
-					g, _ = eng.Store().GetGroup(id)
-				}
+			if id := gp.GroupPaneID(p.ID); id != "" {
+				g, _ = gp.GetGroup(id)
 			}
 			if g.ID == "" {
-				g, _ = a.mgr.EnsureDefaultGroup()
+				g, _ = gp.EnsureDefaultGroup()
 			}
 		}
 		if g.ID != "" {
 			v.bind(g.ID)
-			a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+			gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 		}
 	}
 	a.SyncFocusWithActivePane()
 }
 
 func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []group.Member, []group.Dispatch, []group.Message, error) {
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		return group.Group{}, nil, nil, nil, err
 	}
-	gid := a.mgr.GroupPaneID(p.ID)
+	gid := gp.GroupPaneID(p.ID)
 	if gid == "" {
 		gid = strings.TrimSpace(v.groupID)
 	}
 	var g group.Group
 	if gid != "" {
-		g, err = eng.Store().GetGroup(gid)
+		g, err = gp.GetGroup(gid)
 	}
 	if gid == "" || err != nil {
-		g, err = a.mgr.EnsureDefaultGroup()
+		g, err = gp.EnsureDefaultGroup()
 		if err != nil {
 			return group.Group{}, nil, nil, nil, err
 		}
 	}
 	v.bind(g.ID)
-	if a.mgr.GroupPaneID(p.ID) != g.ID {
-		a.mgr.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+	if gp.GroupPaneID(p.ID) != g.ID {
+		gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
 	}
-	members, err := a.mgr.GroupMembers(g.ID)
+	members, err := gp.GroupMembers(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
-	ver := eng.Store().Version()
+	ver := mustStoreVersion(gp)
 	if v.cacheValid && v.cacheVersion == ver && v.cacheGroupID == g.ID && v.cacheRoundRef == v.roundRef && v.cacheFromSeq == v.historyFromSeq {
 		v.round = v.cachedRound
 		v.timelineDispatches = v.cachedDispatches
@@ -326,13 +323,13 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		}
 		return v.cachedGroup, members, v.cachedActive, v.cachedMsgs, nil
 	}
-	active, err := eng.Store().ActiveDispatches(g.ID)
+	active, err := gp.ActiveDispatches(g.ID)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
 	v.round = nil
 	v.timelineDispatches = nil
-	v.decisionCount, _ = eng.Store().CountDecisions(g.ID)
+	v.decisionCount, _ = gp.CountDecisions(g.ID)
 	storeCache := func(cg group.Group, cactive []group.Dispatch, cmsgs []group.Message, chasMore bool) {
 		v.cacheValid = true
 		v.cacheVersion = ver
@@ -350,7 +347,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.cachedTaskCount = v.taskCount
 		v.cachedHasMore = chasMore
 	}
-	if r, rerr := eng.Store().Round(g.ID, v.roundRef); rerr == nil {
+	if r, rerr := gp.Round(g.ID, v.roundRef); rerr == nil {
 		v.round = &r
 		if v.roundRef != "" {
 			v.timelineDispatches = r.Dispatches
@@ -369,7 +366,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		v.roundRef = ""
 		a.Toast("Discussion unavailable; showing all messages")
 	}
-	msgs, hasMore, err := loadGroupHistoryWindow(eng.Store(), g.ID, v.historyFromSeq)
+	msgs, hasMore, err := loadGroupHistoryWindow(gp, g.ID, v.historyFromSeq)
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
@@ -380,7 +377,7 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if len(msgs) > 0 {
 		v.lastEarliestSeq = msgs[0].GroupSeq
 		v.lastFirstCode = msgs[0].Code
-		v.timelineDispatches, err = eng.Store().DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
+		v.timelineDispatches, err = gp.DispatchesForMessages(g.ID, msgs[0].GroupSeq, msgs[len(msgs)-1].GroupSeq)
 		if err != nil {
 			return g, nil, nil, nil, err
 		}

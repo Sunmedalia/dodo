@@ -12,6 +12,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/tty"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
@@ -128,7 +129,7 @@ func TestBracketedPasteAgentComposerAndOverflow(t *testing.T) {
 	v.cursor = 0
 	app.HandleEvent(tcell.NewEventPaste(true))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "hello", tcell.ModNone))
-	app.HandleEvent(&terminal.EventInputOverflow{})
+	app.HandleEvent(&tty.EventInputOverflow{})
 	app.HandleEvent(tcell.NewEventPaste(false))
 	if string(v.input) != "hello" {
 		t.Fatalf("expected partial paste text delivered to composer, got %q", string(v.input))
@@ -164,7 +165,7 @@ func TestBracketedPasteTerminalAndOverflowSafety(t *testing.T) {
 	buf.Reset()
 	app.HandleEvent(tcell.NewEventPaste(true))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "rm -rf /tmp/x", tcell.ModNone))
-	app.HandleEvent(&terminal.EventInputOverflow{})
+	app.HandleEvent(&tty.EventInputOverflow{})
 	app.HandleEvent(tcell.NewEventPaste(false))
 	time.Sleep(30 * time.Millisecond)
 	if buf.String() != "" {
@@ -395,7 +396,7 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	app.mirror.add(&attachedClient{
 		id:          1,
 		screen:      scr2,
-		colorTTY:    terminal.NewColorTty(&writerMockTty{Tty: mt2, w: &muxOut}),
+		colorTTY:    tty.NewColorTty(&writerMockTty{Tty: mt2, w: &muxOut}),
 		multiplexer: clipboard.MultiplexerTmux,
 		term:        "tmux-256color",
 		focused:     true,
@@ -429,7 +430,7 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	app.mirror.add(&attachedClient{
 		id:          2,
 		screen:      &noClipboardScreen{Screen: scr2},
-		colorTTY:    terminal.NewColorTty(&writerMockTty{Tty: mt2, w: &fallbackOut}),
+		colorTTY:    tty.NewColorTty(&writerMockTty{Tty: mt2, w: &fallbackOut}),
 		multiplexer: clipboard.MultiplexerNone,
 		term:        "xterm-256color",
 		isSSH:       true,

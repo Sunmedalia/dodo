@@ -125,7 +125,7 @@ func (a *App) inboxAllNewestFirst() []inbox.Message {
 	if a.mgr == nil {
 		return nil
 	}
-	raw := a.mgr.ListInbox(inbox.Filter{Limit: inbox.DefaultMaxMessages})
+	raw := a.inboxPort().List(inbox.Filter{Limit: inbox.DefaultMaxMessages})
 	n := len(raw)
 	out := make([]inbox.Message, n)
 	for i := 0; i < n; i++ {
@@ -250,7 +250,7 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 		return
 	}
 	if !msg.IsReadBy("human") && a.mgr != nil {
-		a.mgr.AckInbox("human", 0, []uint64{msg.ID})
+		a.inboxPort().Ack("human", 0, []uint64{msg.ID})
 	}
 	v.detailID = msg.ID
 	v.detailScroll = 0
@@ -279,7 +279,7 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 		return
 	}
 	if !msg.IsReadBy("human") {
-		a.mgr.AckInbox("human", 0, []uint64{msg.ID})
+		a.inboxPort().Ack("human", 0, []uint64{msg.ID})
 	}
 	if msg.PaneID <= 0 {
 		a.Toast("This message is not linked to a specific pane")
@@ -309,7 +309,7 @@ func (a *App) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID
 		v.composeTo = replyTo
 		if replyToID > 0 {
 			parentLbl := inbox.FormatMessageID(replyToID)
-			if parent, ok := a.mgr.GetInbox(replyToID); ok {
+			if parent, ok := a.inboxPort().Get(replyToID); ok {
 				parentLbl = parent.DisplayID()
 			}
 			v.composePrompt = fmt.Sprintf("Reply to @%s (%s)", replyTo, parentLbl)
@@ -327,10 +327,10 @@ func (a *App) toggleInboxMessageRead(msg inbox.Message) {
 		return
 	}
 	if msg.IsReadBy("human") {
-		a.mgr.UnackInbox("human", []uint64{msg.ID})
+		a.inboxPort().Unack("human", []uint64{msg.ID})
 		a.Toast("Marked " + msg.DisplayID() + " unread")
 	} else {
-		a.mgr.AckInbox("human", 0, []uint64{msg.ID})
+		a.inboxPort().Ack("human", 0, []uint64{msg.ID})
 		a.Toast("Marked " + msg.DisplayID() + " read")
 	}
 }
@@ -339,7 +339,7 @@ func (a *App) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
 	if a.mgr == nil || msg.ID == 0 {
 		return
 	}
-	if a.mgr.DeleteInbox([]uint64{msg.ID}) > 0 {
+	if a.inboxPort().Delete([]uint64{msg.ID}) > 0 {
 		if v != nil && v.detailID == msg.ID {
 			v.detailID = 0
 			v.detailScroll = 0
@@ -360,7 +360,7 @@ func (a *App) confirmClearInbox() {
 		"All messages in the shared inbox will be removed",
 		"Clear inbox",
 		func() {
-			n := a.mgr.ClearInbox(0)
+			n := a.inboxPort().Clear(0)
 			a.Toast(fmt.Sprintf("Cleared %d inbox message(s)", n))
 		},
 	)

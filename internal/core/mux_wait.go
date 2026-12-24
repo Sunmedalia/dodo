@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 )
@@ -97,7 +98,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 	sawExternalRunning := false
 	sawExternalTurnEnd := false
 
-	noteExtEvent := func(e daemon.MuxEvent) {
+	noteExtEvent := func(e events.Event) {
 		switch e.Type {
 		case "agent.turn_start":
 			sawExternalRunning = true

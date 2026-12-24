@@ -8,33 +8,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"dodo/internal/terminal"
-	"github.com/gdamore/tcell/v3"
 )
 
-// AttachConnection carries an initialized remote screen ready to be installed
-// into the UI event loop.
-type AttachConnection struct {
-	ProjectSwitch bool
-	ProjectView   *ProjectView
-	ViewWorkspace int
-	ViewTab       int
-	Notice        string
-	Screen        tcell.Screen
-	ColorTTY      *terminal.ColorTty
-	RemoteTTY     *RemoteTty
-	TargetDir     string
-	TargetFile    string
-	WorkspaceMode string
-	ClientEnv     map[string]string
-	IconCaps      terminal.IconCapabilities
-	ToolEnv       map[string]string
-	Multiplexer   string
-	Term          string
-	ColorFGBG     string
-	NoColor       bool
-	SSH           bool
+// AttachHandler owns authenticated ModeAttach connections accepted by Server.
+// HandleAttach takes ownership of conn and must close it when done.
+// Close is invoked by Server.Close after accept/handler goroutines exit
+// to drain any queued unconsumed attach connections.
+type AttachHandler interface {
+	HandleAttach(conn net.Conn, hello HelloRequest)
+	Close()
 }
 
 // StateSnapshot holds live workspace metadata reported by App to the daemon server.
@@ -78,7 +60,6 @@ type Server struct {
 
 	listener net.Listener
 
-	attachCh          chan AttachConnection
 	reloadCh          chan struct{}
 	shutdownCh        chan struct{}
 	shutOnce          sync.Once
@@ -94,6 +75,7 @@ type Server struct {
 	cachedRawRoot          string
 	cachedCanonRoot        string
 	lastAttachedAt         time.Time
+	attachHandler          AttachHandler
 	shutdownHandler        func(force bool, timeout time.Duration) error
 	idleShutdownHandler    func(force, idleOnly bool, timeout time.Duration) error
 	shutdownOptionsHandler func(opts ShutdownOptions) error
@@ -140,7 +122,6 @@ func NewServer(id, sockPath, metaPath, configPath, version, initialRoot string) 
 		binaryHash:    CurrentBinaryHash(),
 		startedAt:     now,
 		listener:      ln,
-		attachCh:      make(chan AttachConnection, 4),
 		reloadCh:      make(chan struct{}, 1),
 		shutdownCh:    make(chan struct{}),
 		firstAttachCh: make(chan struct{}),
@@ -197,11 +178,27 @@ func (s *Server) SocketPath() string { return s.sockPath }
 
 func (s *Server) MetaPath() string { return s.metaPath }
 
-func (s *Server) AttachCh() <-chan AttachConnection { return s.attachCh }
-
 func (s *Server) ReloadCh() <-chan struct{} { return s.reloadCh }
 
 func (s *Server) ShutdownCh() <-chan struct{} { return s.shutdownCh }
+
+// SetAttachHandler installs the handler that owns interactive ModeAttach connections.
+func (s *Server) SetAttachHandler(h AttachHandler) {
+	s.stateMu.Lock()
+	s.attachHandler = h
+	s.stateMu.Unlock()
+}
+
+// MarkFirstAttach cancels the initial-attach idle watchdog once a client or
+// control RPC has reached the server.
+func (s *Server) MarkFirstAttach() {
+	s.firstAttachOnce.Do(func() { close(s.firstAttachCh) })
+}
+
+// WriteWelcome encodes and sends a FrameWelcome handshake response on conn.
+func (s *Server) WriteWelcome(conn net.Conn, ok bool, errMsg string) error {
+	return WriteJSONFrame(conn, FrameWelcome, s.currentWelcome(ok, errMsg))
+}
 
 func (s *Server) RequestShutdown() {
 	s.shutOnce.Do(func() { close(s.shutdownCh) })
@@ -470,9 +467,10 @@ func (s *Server) currentWelcome(ok bool, errMsg string) WelcomeResponse {
 	st := s.state
 	buildID := s.buildID
 	binaryHash := s.binaryHash
+	supportsAttach := s.attachHandler != nil
 	s.stateMu.RUnlock()
 	return WelcomeResponse{
-		ProjectSwitch:      true,
+		ProjectSwitch:      supportsAttach,
 		AgentErrors:        st.AgentErrors,
 		UnreadDone:         st.UnreadDone,
 		OK:                 ok,
@@ -537,17 +535,12 @@ func (s *Server) Close() {
 			<-s.metaDoneCh
 		}
 		s.wg.Wait()
-		// Drain any unconsumed attach connections so no client hangs.
-		for {
-			select {
-			case ac := <-s.attachCh:
-				ac.RemoteTTY.SetDetachNotice(DetachShutdown, "Dodo daemon stopped", 0)
-				_ = ac.RemoteTTY.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
-				ac.Screen.Fini()
-			default:
-				RemoveFiles(s.sockPath, s.metaPath)
-				return
-			}
+		s.stateMu.RLock()
+		h := s.attachHandler
+		s.stateMu.RUnlock()
+		if h != nil {
+			h.Close()
 		}
+		RemoveFiles(s.sockPath, s.metaPath)
 	})
 }

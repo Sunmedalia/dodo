@@ -11,6 +11,7 @@ import (
 
 	"dodo/internal/agent/harness"
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -162,7 +163,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 	// resolved instance name (e.g. "pi-1") when set so multi-instance streams
 	// are unambiguous without cross-referencing paneRef.
 	if updatePaneTelemetry {
-		m.publishEvent(daemon.MuxEvent{
+		m.publishEvent(events.Event{
 			Type:        "external_agent.hook",
 			WorkspaceID: wsID,
 			TabID:       tabID,
@@ -173,7 +174,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		switch cls.State {
 		case "running":
 			if !cls.IsToolFailure {
-				m.publishEvent(daemon.MuxEvent{
+				m.publishEvent(events.Event{
 					Type:        "agent.turn_start",
 					WorkspaceID: wsID,
 					TabID:       tabID,
@@ -186,7 +187,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 			if detail == "" {
 				detail = inboxFrom + " waiting for approval"
 			}
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "agent.permission",
 				WorkspaceID: wsID,
 				TabID:       tabID,
@@ -194,7 +195,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				Detail:      detail,
 			})
 		case "completed":
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "agent.turn_end",
 				WorkspaceID: wsID,
 				TabID:       tabID,
@@ -202,7 +203,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				Detail:      inboxFrom,
 			})
 		case "idle":
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "agent.ready",
 				WorkspaceID: wsID,
 				TabID:       tabID,
@@ -210,7 +211,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				Detail:      inboxFrom,
 			})
 		case "clear":
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "agent.session_end",
 				WorkspaceID: wsID,
 				TabID:       tabID,
@@ -218,7 +219,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 				Detail:      inboxFrom,
 			})
 		case "error":
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "agent.error",
 				WorkspaceID: wsID,
 				TabID:       tabID,
@@ -459,7 +460,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 					continue // injection state not persisted: do not report delivery
 				}
 				who := injectReaderFor(msg)
-				m.publishEvent(daemon.MuxEvent{
+				m.publishEvent(events.Event{
 					Type:      "inbox.delivered",
 					InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: who, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
 					WorkspaceID: wsID,

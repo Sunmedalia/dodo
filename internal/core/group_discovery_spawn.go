@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -156,7 +155,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 	}
 
 	if ws == nil && spec.worktreeMode == group.WorktreeIsolated {
-		head, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "HEAD").Output()
+		head, err := m.cmdRunner.Output(ctx, "", "git", "-C", root, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("cannot resolve git HEAD for worktree isolation: %w", err)
 		}

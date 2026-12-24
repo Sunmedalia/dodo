@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 )
 
 // ApplyLayoutPresetIn rearranges visible panes in (wsID, tabID).
@@ -203,7 +203,7 @@ func (m *WorkspaceManager) BreakPaneIn(paneID int, tabTitle string, activateGlob
 	wsID, newTabID := ws.ID, newTab.ID
 	m.mu.Unlock()
 
-	m.publishEvent(daemon.MuxEvent{Type: "tab.created", WorkspaceID: wsID, TabID: newTabID, PaneID: paneID})
+	m.publishEvent(events.Event{Type: "tab.created", WorkspaceID: wsID, TabID: newTabID, PaneID: paneID})
 	m.emitChange()
 	return newTab, nil
 }

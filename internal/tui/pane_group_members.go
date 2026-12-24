@@ -48,7 +48,7 @@ func (a *App) wakeGroupMembers(groupID string, aliases []string) {
 	})
 	a.ToastInfo("Waking offline member(s)…")
 	a.spawnBG(func(ctx context.Context) {
-		res, err := a.mgr.WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
+		res, err := a.groupPort().WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
 		post(func() {
 			for _, gv := range a.groupViews {
 				if gv != nil && gv.groupID == groupID {
@@ -129,7 +129,7 @@ func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
 	post := a.groupModalPost()
 	a.Toast("Reopening @" + m.Alias + "…")
 	a.spawnBG(func(ctx context.Context) {
-		reopened, err := a.mgr.ReopenGroupMember(ctx, m.GroupID, ref, forceHidden)
+		reopened, err := a.groupPort().ReopenGroupMember(ctx, m.GroupID, ref, forceHidden)
 		post(func() {
 			if err != nil {
 				a.Toast("Reopen failed: " + err.Error())
@@ -155,7 +155,7 @@ func (a *App) hideGroupSession(id int, groupID string) {
 	}
 	jump := a.paneReturn
 	a.paneReturn = notificationReturn{}
-	if jump.to != id || a.mgr.GroupPaneID(jump.from) != groupID || !a.focusPaneByID(jump.from, jump.zoomed) {
+	if jump.to != id || a.groupPort().GroupPaneID(jump.from) != groupID || !a.focusPaneByID(jump.from, jump.zoomed) {
 		a.openGroupPaneWithID(groupID)
 	}
 	a.Toast("Session hidden · still running")
@@ -174,7 +174,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 	if a.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
 		if from.ActivePaneID != id {
-			a.paneReturn.groupID = a.mgr.GroupPaneID(from.ActivePaneID)
+			a.paneReturn.groupID = a.groupPort().GroupPaneID(from.ActivePaneID)
 		}
 		return true
 	}
@@ -302,7 +302,7 @@ func (a *App) confirmClearGroup(id string) {
 	a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
 		post := a.groupModalPost()
 		a.spawnBG(func(ctx context.Context) {
-			resetCount, err := a.mgr.ClearGroup(ctx, id)
+			resetCount, err := a.groupPort().ClearGroup(ctx, id)
 			post(func() {
 				if err != nil {
 					a.Toast(err.Error())

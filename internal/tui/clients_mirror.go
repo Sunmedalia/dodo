@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"dodo/internal/daemon"
+	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 	"github.com/rivo/uniseg"
 )
@@ -405,7 +406,7 @@ func (m *mirrorScreen) disconnectedIDs() []uint64 {
 	return ids
 }
 
-func pollClientEvents(id uint64, scr tcell.Screen, rtty *daemon.RemoteTty, out chan<- clientEvent, stop <-chan struct{}, done chan<- struct{}) {
+func pollClientEvents(id uint64, scr tcell.Screen, rtty *attach.RemoteTty, out chan<- clientEvent, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	var discCh <-chan struct{}
 	if rtty != nil {

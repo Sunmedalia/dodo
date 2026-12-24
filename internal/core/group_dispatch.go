@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -252,7 +253,7 @@ func (d *groupDispatcher) OnGroupEvent(evType, groupID, alias, detail, text stri
 }
 
 func (m *WorkspaceManager) publishGroupEvent(evType, groupID, alias, detail, text string) {
-	m.publishEvent(daemon.MuxEvent{
+	m.publishEvent(events.Event{
 		Type:       evType,
 		GroupID:    groupID,
 		GroupAlias: alias,

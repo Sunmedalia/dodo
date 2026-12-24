@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -42,11 +43,11 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	run := func(stdin string, args ...string) (int, string) {
 		t.Helper()
 		var out bytes.Buffer
-		env := muxCLIEnv{Stdout: &out, Stderr: &out}
+		env := cli.MuxCLIEnv{Stdout: &out, Stderr: &out}
 		if stdin != "" {
 			env.Stdin = strings.NewReader(stdin)
 		}
-		code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath, JSON: true}, args, env)
+		code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true}, args, env)
 		if err != nil {
 			t.Fatalf("group %v error: %v (out=%s)", args, err, out.String())
 		}
@@ -178,7 +179,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		{"show", otherGroup.ID},
 	} {
 		var out bytes.Buffer
-		if _, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath, JSON: true}, blocked, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil {
+		if _, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true}, blocked, cli.MuxCLIEnv{Stdout: &out, Stderr: &out}); err == nil {
 			t.Fatalf("expected member pane to be rejected for %v, got output: %s", blocked, out.String())
 		}
 	}
@@ -208,7 +209,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 
 	// Forwarded via `dodo mux group list`
 	var muxOut bytes.Buffer
-	muxCode, muxErr := runMuxCLIWithEnv([]string{"--socket", sockPath, "--json", "group", "list"}, muxCLIEnv{Stdout: &muxOut, Stderr: &muxOut})
+	muxCode, muxErr := cli.RunMuxWithEnv([]string{"--socket", sockPath, "--json", "group", "list"}, cli.MuxCLIEnv{Stdout: &muxOut, Stderr: &muxOut})
 	if muxErr != nil || muxCode != 0 || !strings.Contains(muxOut.String(), "auth-review") {
 		t.Fatalf("mux group list failed: code=%d err=%v out=%s", muxCode, muxErr, muxOut.String())
 	}
@@ -250,7 +251,7 @@ func TestGroupCLIWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	exit, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"send", g.Name, "@alice check", "--wait", "--timeout", "2s"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	exit, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"send", g.Name, "@alice check", "--wait", "--timeout", "2s"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestGroupCLIWait(t *testing.T) {
 		t.Fatalf("all recipients failed but exit=%d, output=%q", exit, out.String())
 	}
 	out.Reset()
-	exit, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "@alice check", "--wait", "--timeout", "2s"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	exit, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "@alice check", "--wait", "--timeout", "2s"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	var resp group.Response
 	if err != nil || exit != 1 || json.Unmarshal(out.Bytes(), &resp) != nil || resp.OK || resp.TimedOut || len(resp.Dispatches) != 1 || resp.Dispatches[0].Status != group.DispatchFailed {
 		t.Fatalf("JSON wait exit=%d, error=%v, output=%q", exit, err, out.String())
@@ -307,7 +308,7 @@ func TestGroupCLIDecisions(t *testing.T) {
 
 	// Empty list text output.
 	var out bytes.Buffer
-	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decisions", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"decisions", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "No decisions recorded yet") {
 		t.Fatalf("empty decisions output: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -315,14 +316,14 @@ func TestGroupCLIDecisions(t *testing.T) {
 	// Agent pane cannot record a human decision.
 	t.Setenv("DODO_PANE_UID", "pn_codex")
 	out.Reset()
-	if _, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "bad agent decision"}, muxCLIEnv{Stdout: &out, Stderr: &out}); err == nil {
+	if _, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "bad agent decision"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out}); err == nil {
 		t.Fatal("expected agent pane to be rejected by dodo group decision")
 	}
 	t.Setenv("DODO_PANE_UID", "")
 
 	// Record decision on round 1 (mentioning @codex must NOT wake codex) and round 2.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "--round", r1.Message.Code, "@codex use WAL"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "--round", r1.Message.Code, "@codex use WAL"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decision r1 failed: code=%d err=%v out=%s", code, err, out.String())
 	}
@@ -336,28 +337,28 @@ func TestGroupCLIDecisions(t *testing.T) {
 
 	// Omitting --round attaches to the latest human message's round (round #1 here, since d1 was the latest human message).
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "keep latest round"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "keep latest round"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "round #1") {
 		t.Fatalf("decision default round failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 
 	// Explicit --round attaches to round #2.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "--round", r2.Message.Code, "keep schema v4"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "--round", r2.Message.Code, "keep schema v4"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "round #2") {
 		t.Fatalf("decision r2 failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 
 	// List all decisions in text mode.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decisions", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"decisions", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "@codex use WAL") || !strings.Contains(out.String(), "keep schema v4") {
 		t.Fatalf("decisions list failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 
 	// Filter by round 2 in JSON mode.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name, "--round", r2.Message.Code}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name, "--round", r2.Message.Code}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decisions --round failed: code=%d err=%v out=%s", code, err, out.String())
 	}
@@ -411,7 +412,7 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 
 	// Add admin member via CLI --admin.
 	var out bytes.Buffer
-	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"add", g.Name, "--agent", "dodo", "--as", "lead", "--admin"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"add", g.Name, "--agent", "dodo", "--as", "lead", "--admin"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "[admin]") {
 		t.Fatalf("group add --admin failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -434,7 +435,7 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 
 	// show displays [admin].
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"show", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"show", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "[admin]") {
 		t.Fatalf("group show missing [admin]: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -442,7 +443,7 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 	// Admin pane running `dodo group send team "@all check"` dispatches 2 peers as SenderAgent @lead.
 	t.Setenv("DODO_PANE_UID", leadPane)
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "@all check"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "@all check"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("admin group send failed: code=%d err=%v out=%s", code, err, out.String())
 	}
@@ -457,14 +458,14 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 	// Revoke admin via CLI edit --admin off (operator).
 	t.Setenv("DODO_PANE_UID", "")
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"edit", g.Name, "lead", "--admin", "off"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"edit", g.Name, "lead", "--admin", "off"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || strings.Contains(out.String(), "[admin]") {
 		t.Fatalf("group edit --admin off failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 	// Non-admin pane send emits warning and 0 dispatches.
 	t.Setenv("DODO_PANE_UID", leadPane)
 	var stdout, stderr bytes.Buffer
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"send", g.Name, "@all again"}, muxCLIEnv{Stdout: &stdout, Stderr: &stderr})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"send", g.Name, "@all again"}, cli.MuxCLIEnv{Stdout: &stdout, Stderr: &stderr})
 	if err != nil || code != 0 || !strings.Contains(stdout.String(), "0 dispatch(es)") || !strings.Contains(stderr.String(), "Warning:") {
 		t.Fatalf("expected non-admin send warning: code=%d err=%v stdout=%q stderr=%q", code, err, stdout.String(), stderr.String())
 	}
@@ -514,7 +515,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 
 	// dodo group send --any creates IntentAny message with 2 dispatches.
 	var out bytes.Buffer
-	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "--any", "@all quick check"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"send", g.Name, "--any", "@all quick check"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("send --any failed: code=%d err=%v out=%s", code, err, out.String())
 	}
@@ -539,13 +540,13 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	// @a claims, @b loses claim with exit 0.
 	t.Setenv("DODO_PANE_UID", "pn_a")
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"claim", "--group", g.Name, "--dispatch", det.Dispatches[0].ID}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"claim", "--group", g.Name, "--dispatch", det.Dispatches[0].ID}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "Claimed") || !strings.Contains(out.String(), "@b") {
 		t.Fatalf("claim winner failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 	t.Setenv("DODO_PANE_UID", "pn_b")
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"claim", "--group", g.Name, "--dispatch", det.Dispatches[1].ID}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"claim", "--group", g.Name, "--dispatch", det.Dispatches[1].ID}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "Not claimed") || !strings.Contains(out.String(), "@a") {
 		t.Fatalf("claim loser failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -553,7 +554,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	// @a passes on claimed dispatch with reason.
 	t.Setenv("DODO_PANE_UID", "pn_a")
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"pass", "--group", g.Name, "--dispatch", det.Dispatches[0].ID, "--reason", "outside scope"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"pass", "--group", g.Name, "--dispatch", det.Dispatches[0].ID, "--reason", "outside scope"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "Passed") || !strings.Contains(out.String(), "outside scope") {
 		t.Fatalf("pass failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -561,14 +562,14 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	// Toggle --agent-pass off via CLI policy.
 	t.Setenv("DODO_PANE_UID", "")
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"policy", g.Name, "--agent-pass", "off"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"policy", g.Name, "--agent-pass", "off"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "agentPass=false") {
 		t.Fatalf("policy --agent-pass off failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 
 	// Decision --supersede and decisions --all CLI flags.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "initial choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "initial choice"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decision 1 failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -578,7 +579,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	}
 
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "--supersede", dec1.Message.Code, "final choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "--supersede", dec1.Message.Code, "final choice"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decision 2 --supersede failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -588,7 +589,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	}
 
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decisions active failed: code=%d err=%v", code, err)
 	}
@@ -598,7 +599,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	}
 
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name, "--all"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decisions", g.Name, "--all"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decisions --all failed: code=%d err=%v", code, err)
 	}
@@ -609,7 +610,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 
 	// Repeatable/CSV --supersede and non-JSON stdout printing `supersedes <codes>`.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "side choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"decision", g.Name, "side choice"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("decision 3 failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -619,7 +620,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	}
 
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "--supersede", dec2.Message.Code, "--supersede", dec3.Message.Code, "consolidated choice"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"decision", g.Name, "--supersede", dec2.Message.Code, "--supersede", dec3.Message.Code, "consolidated choice"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "supersedes ") || !strings.Contains(out.String(), dec2.Message.Code) || !strings.Contains(out.String(), dec3.Message.Code) {
 		t.Fatalf("repeatable --supersede text output unexpected: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -651,14 +652,14 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{
+	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{
 		"policy", g.Name,
 		"--auto-round-summary", "on",
 		"--round-summary-keep-raw", "4",
 		"--auto-compact", "on",
 		"--compact-threshold", "0.75",
 		"--compact-every-rounds", "6",
-	}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("policy memory flags failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -669,7 +670,7 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 
 	// JSON output reflects updated fields.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"policy", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"policy", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("policy --json failed: code=%d err=%v", code, err)
 	}
@@ -692,8 +693,8 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 		{"--compact-every-rounds", "1"},
 		{"--compact-every-rounds", "150"},
 	} {
-		fs, _ := newGroupFlagSet("policy", muxGlobalOpts{})
-		bindRoundPolicy(fs, &group.PolicyPatch{})
+		fs, _ := cli.NewGroupFlagSet("policy", cli.MuxGlobalOpts{})
+		cli.BindRoundPolicy(fs, &group.PolicyPatch{})
 		if err := fs.Parse(badArgs); err == nil {
 			t.Fatalf("expected validation error for %v", badArgs)
 		}
@@ -701,7 +702,7 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 
 	// Summaries: empty text, populated text, and --json.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "No round summaries recorded yet.") {
 		t.Fatalf("empty summaries unexpected: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -714,13 +715,13 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name, "--limit", "5"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name, "--limit", "5"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "round #1 [summarize]") || !strings.Contains(out.String(), "Consensus: ship WAL ledger.") {
 		t.Fatalf("populated summaries text unexpected: code=%d err=%v out=%q", code, err, out.String())
 	}
 
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock, JSON: true}, []string{"summaries", g.Name}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock, JSON: true}, []string{"summaries", g.Name}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("summaries --json failed: code=%d err=%v", code, err)
 	}
@@ -731,7 +732,7 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 
 	// Negative limit rejected.
 	out.Reset()
-	code, err = runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name, "--limit", "-1"}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"summaries", g.Name, "--limit", "-1"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err == nil || code == 0 {
 		t.Fatalf("expected error for negative --limit, got code=%d err=%v", code, err)
 	}

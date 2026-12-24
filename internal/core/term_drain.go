@@ -3,7 +3,7 @@ package core
 import (
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 )
 
 const (
@@ -82,7 +82,7 @@ func (m *WorkspaceManager) PublishPaneOutput(wsID, wsTabID, paneID int) {
 	if m == nil {
 		return
 	}
-	m.publishEvent(daemon.MuxEvent{
+	m.publishEvent(events.Event{
 		Type:        "pane.output",
 		WorkspaceID: wsID,
 		TabID:       wsTabID,

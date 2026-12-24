@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"dodo/internal/agent/tools"
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 )
 
@@ -140,7 +140,7 @@ func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error
 	if saved.Kind != "" {
 		detail += ":" + saved.Kind
 	}
-	m.publishEvent(daemon.MuxEvent{
+	m.publishEvent(events.Event{
 		Type:      "inbox.message",
 		InboxFrom: saved.From, InboxTo: saved.To, InboxKind: saved.Kind, InboxRecipient: saved.RecipientName, InboxRef: saved.RecipientRef, InboxID: saved.DisplayID(),
 		WorkspaceID: saved.WorkspaceID,

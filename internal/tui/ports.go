@@ -1,0 +1,251 @@
+package tui
+
+import (
+	"context"
+	"errors"
+
+	"dodo/internal/agent/llm"
+	"dodo/internal/agent/skills"
+	"dodo/internal/config"
+	"dodo/internal/core"
+	gitservice "dodo/internal/git"
+	"dodo/internal/group"
+	"dodo/internal/inbox"
+	o "dodo/internal/orchestration"
+	"dodo/internal/toolpath"
+)
+
+// GroupPort is the consumer-owned ISP port for group room operations.
+// UI code interacts with groups strictly through this port and never accesses group.Store.
+type GroupPort interface {
+	EnsureDefaultGroup() (group.Group, error)
+	ListGroups() ([]group.Group, error)
+	ListGroupsWithOptions(includeArchived bool) ([]group.Group, error)
+	ListLoadedGroups(includeArchived bool) ([]group.Group, bool, error)
+	GetGroup(ref string) (group.Group, error)
+	CreateGroup(name, topic string, workspaceID int, policy group.GroupPolicy) (group.Group, error)
+	ListGroupPresets() []group.PresetInfo
+	CreateGroupFromPreset(ctx context.Context, name, topic, presetID string, wsID int, overridePolicy *group.GroupPolicy, patch *group.PolicyPatch) (group.PresetCreateResult, error)
+	UpdateGroupTopic(ref, topic string) (group.Group, error)
+	UpdateGroupPolicy(ref string, policy group.GroupPolicy) (group.Group, error)
+	ArchiveGroup(ref string) (group.Group, error)
+	UnarchiveGroup(ref string) (group.Group, error)
+	DeleteGroup(ref string) (group.Group, error)
+	ClearGroup(ctx context.Context, ref string) (int, error)
+	CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error)
+	ListMembers(groupRef string) ([]group.Member, error)
+	GroupMembers(ref string) ([]group.Member, error)
+	ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error)
+	AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error)
+	UpdateGroupMember(ctx context.Context, req group.UpdateMemberRequest) (group.Member, error)
+	RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error)
+	RemoveGroupMemberByID(groupRef, id string, closePane bool) (group.Member, error)
+	ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error)
+	WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error)
+	MemberModels(agent string) ([]string, error)
+	Round(groupRef, ref string) (group.Round, error)
+	ListRecentRounds(groupRef string, limit int) ([]group.RoundSummary, error)
+	ListMessagesBefore(groupRef string, beforeSeq int64, limit int) ([]group.Message, bool, error)
+	ListMessagesFrom(groupRef string, fromSeq int64, limit int) ([]group.Message, bool, error)
+	SearchMessages(groupRef, query string, limit int) ([]group.Message, error)
+	ActiveDispatches(groupRef string) ([]group.Dispatch, error)
+	DispatchesForMessages(groupID string, first, last int64) ([]group.Dispatch, error)
+	StoreVersion() (uint64, error)
+	ListDecisions(groupRef string, roundSeq int64, limit int) ([]group.Message, error)
+	CountDecisions(groupRef string) (int, error)
+	ValidateDecisionRefs(groupRef string, refs []string) ([]group.Message, error)
+	RecordDecisionSupersedes(groupRef, decisionCode string, targetRefs []string) ([]string, error)
+	ExportMarkdown(groupRef string) (string, error)
+	PostMessage(in group.PostInput) (group.PostResult, error)
+	StartGroupGoal(in group.GroupGoalInput) (group.GroupGoalResult, error)
+	StartCouncil(ctx context.Context, req core.CouncilRequest) (core.CouncilResult, error)
+	StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error)
+	Retry(dispatchID string) (group.PostResult, error)
+	Summarize(groupRef, ref, alias string) (group.PostResult, error)
+	Critique(groupRef, roundRef string, targets []string, anonymous bool) (group.PostResult, error)
+	ContinueRound(groupRef, ref string, extraHops int) (group.PostResult, error)
+	StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error)
+	StopRoundDispatches(groupRef, roundRef, alias string) ([]group.Dispatch, error)
+	HasActiveGroupDispatches() bool
+	GroupDispatchLiveState(dispatch group.Dispatch) core.GroupDispatchLive
+	GroupReplyPreview(dispatch group.Dispatch) string
+	BindGroupPane(paneID int, groupID, title string) bool
+	GroupPaneID(paneID int) string
+	GroupSessionOwnerID(paneID int) string
+}
+
+// GitPort is the consumer-owned ISP port for Git, Diff, PR, Issue, and Worktree operations.
+type GitPort interface {
+	Branches(ctx context.Context, root string) ([]gitservice.Branch, error)
+	CreateBranch(ctx context.Context, root, name, from string, switchTo, track bool) error
+	RenameBranch(ctx context.Context, root, oldName, newName string) error
+	DeleteBranch(ctx context.Context, root, name string) error
+	MergeBranch(ctx context.Context, root, ref string) error
+	AbortMerge(ctx context.Context, root string) error
+	MergeInProgress(ctx context.Context, root string) bool
+	FileHunks(ctx context.Context, root, path string, staged bool) ([]gitservice.Hunk, error)
+	StageFile(ctx context.Context, root string, f gitservice.File) error
+	UnstageFile(ctx context.Context, root string, f gitservice.File) error
+	StageAll(ctx context.Context, root string) error
+	UnstageAll(ctx context.Context, root string) error
+	StageHunk(ctx context.Context, root string, h gitservice.Hunk) error
+	UnstageHunk(ctx context.Context, root string, h gitservice.Hunk) error
+	DiscardFile(ctx context.Context, root string, f gitservice.File) error
+	Commit(ctx context.Context, root, message string, amend bool) error
+	Fetch(ctx context.Context, root string) (string, error)
+	Pull(ctx context.Context, root string) (string, error)
+	Push(ctx context.Context, root string, setUpstream bool) (string, error)
+	Log(ctx context.Context, root, path string, limit int) ([]gitservice.Revision, error)
+	CommitFiles(ctx context.Context, root, hash string) ([]gitservice.CommitFile, error)
+	CompareRevision(ctx context.Context, root, hash string, file gitservice.CommitFile) (gitservice.Comparison, error)
+	ListStashes(ctx context.Context, root string) ([]gitservice.StashEntry, error)
+	StashPush(ctx context.Context, root, message string) error
+	StashPop(ctx context.Context, root, ref string) error
+	StashApply(ctx context.Context, root, ref string) error
+	StashDrop(ctx context.Context, root, ref string) error
+	ListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error)
+	ViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error)
+	PullRequestDiff(ctx context.Context, root string, number int) (string, error)
+	CreatePullRequest(ctx context.Context, root string, opts gitservice.CreatePROptions) (string, error)
+	CheckoutPullRequest(ctx context.Context, root string, number int) error
+	MergePullRequest(ctx context.Context, root string, number int, method gitservice.PRMergeMethod, deleteBranch bool) error
+	CommentPullRequest(ctx context.Context, root string, number int, body string) error
+	ReviewPullRequest(ctx context.Context, root string, number int, action gitservice.PRReviewAction, body string) error
+	ClosePullRequest(ctx context.Context, root string, number int) error
+	ReopenPullRequest(ctx context.Context, root string, number int) error
+	OpenPullRequest(ctx context.Context, root string, number int) error
+	ListIssues(ctx context.Context, root string, opts gitservice.IssueListOptions) ([]gitservice.IssueSummary, error)
+	ViewIssue(ctx context.Context, root string, number int) (*gitservice.Issue, error)
+	CreateIssue(ctx context.Context, root string, opts gitservice.CreateIssueOptions) (string, error)
+	CommentIssue(ctx context.Context, root string, number int, body string) error
+	CloseIssue(ctx context.Context, root string, number int) error
+	ReopenIssue(ctx context.Context, root string, number int) error
+	OpenIssue(ctx context.Context, root string, number int) error
+	SnapshotWorktreeChanges(ctx context.Context, root string) (gitservice.WorktreeSnapshot, error)
+	RemoveWorktree(ctx context.Context, root string, confirmed *gitservice.WorktreeSnapshot) error
+}
+
+// InboxPort is the consumer-owned ISP port for shared inbox operations.
+type InboxPort interface {
+	Post(msg inbox.Message) inbox.Message
+	List(f inbox.Filter) []inbox.Message
+	Get(id uint64) (inbox.Message, bool)
+	Ack(reader string, upToID uint64, ids []uint64) int
+	Unack(reader string, ids []uint64) int
+	Delete(ids []uint64) int
+	Clear(workspaceID int) int
+	UnreadCount(reader string, workspaceID int) int
+	LatestNotice() (uint64, *inbox.Message)
+	Version() uint64
+}
+
+// OrchestrationPort is the consumer-owned ISP port for orchestration workflows.
+type OrchestrationPort interface {
+	Orchestrate(ctx context.Context, req o.Request) (o.Response, error)
+}
+
+// CatalogPort is the consumer-owned ISP port for MCP, skills, remote models, and tool discovery.
+type CatalogPort interface {
+	DiscoverWorkspaceMCP(ctx context.Context, wsRoot string, trusted bool) []config.DiscoveredMCPServer
+	DiscoverSkills(ctx context.Context, opts skills.DiscoverOptions) *skills.Catalog
+	FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) ([]llm.RemoteModel, error)
+	ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) llm.ModelInfo
+	ToolResolver() *toolpath.Resolver
+}
+
+// DaemonHostPort abstracts the core headless daemon host lifecycle used by tui.App.
+type DaemonHostPort interface {
+	SetUIHooks(ui core.DaemonUIHooks)
+	InstallHandlers()
+	UpdateState(attachedClients int)
+	RequestShutdown(keepSession bool)
+	SetClearSnapshotOnExit()
+	SetPreserveSnapshotOnExit()
+	StartSessionAutoSave() *core.SessionAutoSaver
+	SessionAutoSaver() *core.SessionAutoSaver
+	MarkSessionDirty()
+	HandleStructuralNotify(lastStructuralRev *uint64) bool
+	FinishSessionAutoSave()
+	StartConfigWatcher(workspaceRoot string) *config.ConfigWatcher
+	ReloadConfig(workspaceRoot string, announce bool)
+}
+
+// Compile-time assertions confirming core services satisfy TUI consumer ports.
+var (
+	_ GroupPort         = (*core.GroupService)(nil)
+	_ GitPort           = (*core.GitWorkbenchService)(nil)
+	_ InboxPort         = (*core.InboxService)(nil)
+	_ OrchestrationPort = (*core.OrchestrationService)(nil)
+	_ CatalogPort       = (*core.CatalogService)(nil)
+	_ DaemonHostPort    = (*core.DaemonHost)(nil)
+)
+
+func (a *App) groupPort() GroupPort {
+	if a.groups != nil {
+		return a.groups
+	}
+	if a.mgr != nil {
+		return a.mgr.Groups()
+	}
+	return nil
+}
+
+func (a *App) gitPort() GitPort {
+	if a.git != nil {
+		return a.git
+	}
+	if a.mgr != nil {
+		return a.mgr.Git()
+	}
+	return nil
+}
+
+func (a *App) inboxPort() InboxPort {
+	if a.inbox != nil {
+		return a.inbox
+	}
+	if a.mgr != nil {
+		return a.mgr.Inbox()
+	}
+	return nil
+}
+
+func (a *App) orchPort() OrchestrationPort {
+	if a.orch != nil {
+		return a.orch
+	}
+	if a.mgr != nil {
+		return a.mgr.Orchestration()
+	}
+	return nil
+}
+
+func (a *App) catalogPort() CatalogPort {
+	if a.catalog != nil {
+		return a.catalog
+	}
+	if a.mgr != nil {
+		return a.mgr.Catalog()
+	}
+	return nil
+}
+
+var errGroupUnavailable = errors.New("group service unavailable")
+
+func requireGroupPort(gp GroupPort) (GroupPort, error) {
+	if gp == nil {
+		return nil, errGroupUnavailable
+	}
+	return gp, nil
+}
+
+func mustStoreVersion(gp GroupPort) uint64 {
+	if gp == nil {
+		return 0
+	}
+	v, err := gp.StoreVersion()
+	if err != nil {
+		return 0
+	}
+	return v
+}

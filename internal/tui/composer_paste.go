@@ -585,14 +585,9 @@ func (a *App) handleAgentPasteHover(x, y int) bool {
 		if p == nil {
 			continue
 		}
-		switch p.Kind {
-		case core.PaneAgent:
-			if v := a.agentViews[p.ID]; v != nil {
-				updateBuf(&v.composerBuffer)
-			}
-		case core.PaneGroup:
-			if v := a.groupViews[p.ID]; v != nil {
-				updateBuf(&v.composerBuffer)
+		if ctrl := a.paneController(p.Kind); ctrl != nil {
+			if buf := ctrl.ComposerBuffer(a, p.ID); buf != nil {
+				updateBuf(buf)
 			}
 		}
 	}

@@ -10,7 +10,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/syntax"
-	"dodo/internal/terminal"
+	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -151,7 +151,7 @@ func clientHasThemeInfo(c *attachedClient) bool {
 		return false
 	}
 	if c.colorTTY != nil {
-		if c.colorTTY.ColorScheme() != terminal.ColorSchemeUnknown {
+		if c.colorTTY.ColorScheme() != tty.ColorSchemeUnknown {
 			return true
 		}
 		actual := c.colorTTY.DefaultColors()
@@ -184,13 +184,13 @@ func (a *App) selectPrimaryThemeClient() *attachedClient {
 	return a.mirror.clients[0]
 }
 
-func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorScheme, bool, bool) {
+func (a *App) readTerminalEnvironment() (tty.DefaultColors, tty.ColorScheme, bool, bool) {
 	if a.mirror != nil {
 		if a.mirror.count() == 0 {
 			return a.terminalColors, a.terminalScheme, a.noColor, a.lowColor
 		}
-		var colors terminal.DefaultColors
-		scheme := terminal.ColorSchemeUnknown
+		var colors tty.DefaultColors
+		scheme := tty.ColorSchemeUnknown
 		noColor := false
 		lowColor := false
 
@@ -204,7 +204,7 @@ func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorS
 		}
 		if primary := a.selectPrimaryThemeClient(); primary != nil {
 			if primary.colorFGBG != "" {
-				colors = terminal.ColorsFromEnvValue(primary.colorFGBG)
+				colors = tty.ColorsFromEnvValue(primary.colorFGBG)
 			}
 			if primary.colorTTY != nil {
 				scheme = primary.colorTTY.ColorScheme()
@@ -220,8 +220,8 @@ func (a *App) readTerminalEnvironment() (terminal.DefaultColors, terminal.ColorS
 		return colors, scheme, noColor, lowColor
 	}
 
-	colors := terminal.ColorsFromEnv()
-	scheme := terminal.ColorSchemeUnknown
+	colors := tty.ColorsFromEnv()
+	scheme := tty.ColorSchemeUnknown
 	noColor := os.Getenv("NO_COLOR") != "" || (a.rawScreen != nil && a.rawScreen.Colors() == 0)
 	lowColor := a.rawScreen != nil && a.rawScreen.Colors() > 0 && a.rawScreen.Colors() <= 16
 
@@ -275,7 +275,7 @@ func (a *App) paletteToTerminalColors() core.TerminalThemeColors {
 	if a.palette.UseTerminalPalette {
 		// In terminal-default, reset VT ANSI palette to nil (outer terminal native)
 		// while sharing outer terminal OSC 10/11 FG/BG & detected polarity when known.
-		isLight, known := terminal.DetectedLightMode(a.terminalScheme, a.terminalColors, terminal.DefaultColors{})
+		isLight, known := tty.DetectedLightMode(a.terminalScheme, a.terminalColors, tty.DefaultColors{})
 		return core.TerminalThemeColors{
 			FG:           tcellColorToStd(a.terminalColors.Foreground),
 			BG:           tcellColorToStd(a.terminalColors.Background),
@@ -332,7 +332,7 @@ func (a *App) refreshTerminalTheme() {
 	a.terminalScheme = scheme
 	a.noColor = noColor
 	a.lowColor = lowColor
-	if schemeChanged && scheme != terminal.ColorSchemeUnknown {
+	if schemeChanged && scheme != tty.ColorSchemeUnknown {
 		// Refresh OSC 10/11 in background so terminal-default/transparent stays in sync.
 		a.requestTerminalColorProbe()
 	}

@@ -12,7 +12,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core"
-	"dodo/internal/daemon"
+	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/tty"
 	"github.com/gdamore/tcell/v3/vt"
@@ -136,7 +136,7 @@ func TestInitRemoteScreenDoesNotMutateDaemonProcessEnv(t *testing.T) {
 		_ = c1.Close()
 		_ = c2.Close()
 	})
-	rt := daemon.NewRemoteTty(c1, tty.WindowSize{Width: 80, Height: 24})
+	rt := attach.NewRemoteTty(c1, tty.WindowSize{Width: 80, Height: 24})
 	t.Cleanup(func() { _ = rt.Close() })
 
 	// Drain peer side so Init probes don't block.
@@ -159,7 +159,7 @@ func TestInitRemoteScreenDoesNotMutateDaemonProcessEnv(t *testing.T) {
 		"DODO_ICONS":              "ascii",
 		"SSH_TTY":                 "/dev/pts/1",
 	}
-	scr, _, err := daemon.InitRemoteScreen(rt, clientEnv)
+	scr, _, err := attach.InitRemoteScreen(rt, clientEnv)
 	if err != nil {
 		t.Fatalf("InitRemoteScreen failed: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestInitRemoteScreenDoesNotMutateDaemonProcessEnv(t *testing.T) {
 		t.Fatalf("daemon SSH_TTY mutated to %q", got)
 	}
 
-	caps := daemon.DetectClientIconCapabilities(clientEnv)
+	caps := attach.DetectClientIconCapabilities(clientEnv)
 	if caps.ActivityIcons != "ascii" {
 		t.Fatalf("expected per-client icon caps ascii, got %+v", caps)
 	}
@@ -204,11 +204,11 @@ func TestPerClientASCIIIsolationAndRecovery(t *testing.T) {
 
 	unicodeClient := &attachedClient{
 		id:       1,
-		iconCaps: daemon.DetectClientIconCapabilities(map[string]string{"TERM": "xterm-256color", "LANG": "en_US.UTF-8"}),
+		iconCaps: attach.DetectClientIconCapabilities(map[string]string{"TERM": "xterm-256color", "LANG": "en_US.UTF-8"}),
 	}
 	asciiClient := &attachedClient{
 		id:       2,
-		iconCaps: daemon.DetectClientIconCapabilities(map[string]string{"TERM": "dumb"}),
+		iconCaps: attach.DetectClientIconCapabilities(map[string]string{"TERM": "dumb"}),
 	}
 
 	app.mirror.add(unicodeClient)

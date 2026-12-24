@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/terminal"
 )
 
@@ -645,7 +645,7 @@ func (m *WorkspaceManager) CloseWorkspaceTab(workspaceID, tabID int) error {
 	m.mu.Unlock()
 	for _, p := range panes {
 		if p != nil {
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "pane.closed",
 				PaneUID:     p.UID,
 				WorkspaceID: workspaceID,

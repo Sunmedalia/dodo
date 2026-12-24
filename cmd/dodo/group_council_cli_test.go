@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -55,8 +56,8 @@ func TestGroupCLICritiqueAndCouncil(t *testing.T) {
 	run := func(args ...string) (int, string, error) {
 		t.Helper()
 		var out bytes.Buffer
-		env := muxCLIEnv{Stdout: &out, Stderr: &out}
-		code, err := runGroupCLIWithGlobals(muxGlobalOpts{SocketPath: sockPath, JSON: true}, args, env)
+		env := cli.MuxCLIEnv{Stdout: &out, Stderr: &out}
+		code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true}, args, env)
 		return code, out.String(), err
 	}
 

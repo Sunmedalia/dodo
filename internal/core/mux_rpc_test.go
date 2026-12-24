@@ -14,6 +14,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 )
@@ -428,7 +429,7 @@ func TestMuxSubscribeEventsAndFollow(t *testing.T) {
 	defer cancel()
 
 	evPayload, _ := json.Marshal(daemon.MuxSubscribeRequest{Kind: "events"})
-	gotCh := make(chan daemon.MuxEvent, 16)
+	gotCh := make(chan events.Event, 16)
 	readyCh := make(chan struct{})
 	errCh := make(chan error, 1)
 
@@ -438,7 +439,7 @@ func TestMuxSubscribeEventsAndFollow(t *testing.T) {
 				close(readyCh)
 				return nil
 			}
-			var ev daemon.MuxEvent
+			var ev events.Event
 			if json.Unmarshal(raw, &ev) == nil {
 				gotCh <- ev
 			}
@@ -482,9 +483,9 @@ func TestMuxReviewRegressions(t *testing.T) {
 	// 1. Per-pane event bus isolation: noisy pane 999 cannot evict pane 1's events.
 	ch1, unsub1 := mgr.events.Subscribe(1, 4)
 	defer unsub1()
-	mgr.events.Publish(daemon.MuxEvent{Type: "agent.permission", PaneID: 1, Detail: "important"})
+	mgr.events.Publish(events.Event{Type: "agent.permission", PaneID: 1, Detail: "important"})
 	for i := 0; i < 200; i++ {
-		mgr.events.Publish(daemon.MuxEvent{Type: "pane.output", PaneID: 999})
+		mgr.events.Publish(events.Event{Type: "pane.output", PaneID: 999})
 	}
 	select {
 	case ev := <-ch1:
@@ -661,11 +662,11 @@ func TestMuxEventsReplayCursorLimitAndOutputIsolation(t *testing.T) {
 
 	// Publish a lifecycle event followed by 350 noisy pane.output events:
 	// output bursts must NOT evict lifecycle events from replay history.
-	mgr.publishEvent(daemon.MuxEvent{Type: "agent.turn_start", PaneID: termPane.ID, Detail: "pi"})
+	mgr.publishEvent(events.Event{Type: "agent.turn_start", PaneID: termPane.ID, Detail: "pi"})
 	for i := 0; i < 350; i++ {
-		mgr.publishEvent(daemon.MuxEvent{Type: "pane.output", PaneID: termPane.ID})
+		mgr.publishEvent(events.Event{Type: "pane.output", PaneID: termPane.ID})
 	}
-	mgr.publishEvent(daemon.MuxEvent{Type: "agent.turn_end", PaneID: termPane.ID, Detail: "pi"})
+	mgr.publishEvent(events.Event{Type: "agent.turn_end", PaneID: termPane.ID, Detail: "pi"})
 
 	// Replay with --since-seq cursor, filtered to agent.turn_end, --no-follow.
 	reqRaw, _ := json.Marshal(daemon.MuxSubscribeRequest{
@@ -676,12 +677,12 @@ func TestMuxEventsReplayCursorLimitAndOutputIsolation(t *testing.T) {
 		SinceSeq: cursor,
 		NoFollow: true,
 	})
-	var got []daemon.MuxEvent
+	var got []events.Event
 	err := mgr.HandleSubscribeRPC(context.Background(), reqRaw, func(raw json.RawMessage) error {
 		if len(raw) == 0 {
 			return nil
 		}
-		var ev daemon.MuxEvent
+		var ev events.Event
 		if json.Unmarshal(raw, &ev) == nil {
 			got = append(got, ev)
 		}
@@ -703,14 +704,14 @@ func TestMuxEventsReplayCursorLimitAndOutputIsolation(t *testing.T) {
 		SinceSeq: cursor,
 		Limit:    1,
 	})
-	var limited []daemon.MuxEvent
+	var limited []events.Event
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := mgr.HandleSubscribeRPC(ctx, limitRaw, func(raw json.RawMessage) error {
 		if len(raw) == 0 {
 			return nil
 		}
-		var ev daemon.MuxEvent
+		var ev events.Event
 		if json.Unmarshal(raw, &ev) == nil {
 			limited = append(limited, ev)
 		}

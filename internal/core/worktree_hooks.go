@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/terminal"
 )
 
@@ -382,7 +382,7 @@ func (m *WorkspaceManager) runWorktreeSetupLifecycle(ctx context.Context, ws *Wo
 				Message:     msg,
 				UpdatedAt:   time.Now(),
 			})
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "worktree.setup.finished",
 				WorkspaceID: wsID,
 				Detail:      msg,
@@ -398,7 +398,7 @@ func (m *WorkspaceManager) runWorktreeSetupLifecycle(ctx context.Context, ws *Wo
 		Message:     fmt.Sprintf("running %d setup command(s)…", len(setupCmds)),
 		UpdatedAt:   time.Now(),
 	})
-	m.publishEvent(daemon.MuxEvent{
+	m.publishEvent(events.Event{
 		Type:        "worktree.setup.started",
 		WorkspaceID: wsID,
 		Detail:      fmt.Sprintf("%d command(s)", len(setupCmds)),
@@ -425,7 +425,7 @@ func (m *WorkspaceManager) runWorktreeSetupLifecycle(ctx context.Context, ws *Wo
 				Output:      out,
 				UpdatedAt:   time.Now(),
 			})
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        "worktree.setup.failed",
 				WorkspaceID: wsID,
 				Detail:      err.Error(),
@@ -445,7 +445,7 @@ func (m *WorkspaceManager) runWorktreeSetupLifecycle(ctx context.Context, ws *Wo
 			Output:      out,
 			UpdatedAt:   time.Now(),
 		})
-		m.publishEvent(daemon.MuxEvent{
+		m.publishEvent(events.Event{
 			Type:        "worktree.setup.finished",
 			WorkspaceID: wsID,
 			Detail:      msg,

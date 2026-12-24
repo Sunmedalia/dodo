@@ -180,7 +180,7 @@ func (a *App) editGroupMember(m group.Member) {
 				post := a.groupModalPost()
 				a.Toast("Restarting @" + alias + "…")
 				a.spawnBG(func(ctx context.Context) {
-					updated, err := a.mgr.UpdateGroupMember(ctx, req)
+					updated, err := a.groupPort().UpdateGroupMember(ctx, req)
 					post(func() {
 						if err != nil {
 							a.Toast("Update failed: " + err.Error())
@@ -196,7 +196,7 @@ func (a *App) editGroupMember(m group.Member) {
 				})
 				return nil
 			}
-			updated, err := a.mgr.UpdateGroupMember(context.Background(), req)
+			updated, err := a.groupPort().UpdateGroupMember(context.Background(), req)
 			if err != nil {
 				return err
 			}
@@ -235,7 +235,7 @@ func (a *App) loadGroupMemberEditModels(fm *FormModal, m group.Member) {
 	}
 	post := a.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
-		cands, err := a.mgr.ListGroupCandidates(m.GroupID)
+		cands, err := a.groupPort().ListGroupCandidates(m.GroupID)
 		if err != nil {
 			return
 		}

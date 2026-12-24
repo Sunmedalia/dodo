@@ -1,15 +1,11 @@
 package core
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
 
@@ -42,18 +38,7 @@ type WorkbenchRestoreResult struct {
 // DefaultSessionSnapshotPath returns the per-project session snapshot file path
 // under the user's Dodo config directory (leaving the repository clean).
 func DefaultSessionSnapshotPath(cfgDir, projectRoot string) string {
-	base := strings.TrimSpace(cfgDir)
-	if base == "" {
-		if uc, err := os.UserConfigDir(); err == nil && uc != "" {
-			base = filepath.Join(uc, "dodo")
-		} else {
-			base = ".dodo"
-		}
-	}
-	canon := daemon.CanonicalPath(projectRoot)
-	sum := sha256.Sum256([]byte(canon))
-	key := hex.EncodeToString(sum[:8])
-	return filepath.Join(base, "sessions", key+".json")
+	return daemon.DefaultSessionSnapshotPath(cfgDir, projectRoot)
 }
 
 // SessionSnapshotPath returns the configured snapshot file path for this manager.
@@ -80,6 +65,14 @@ func (m *WorkspaceManager) SetSessionSnapshotPath(path string) {
 	m.mu.Unlock()
 }
 
+// SessionRepo returns the configured snapshot repository for this manager.
+func (m *WorkspaceManager) SessionRepo() session.Repository {
+	if m == nil || m.sessionRepo == nil {
+		return session.FileRepository{}
+	}
+	return m.sessionRepo
+}
+
 // ClearSessionSnapshot removes the saved workbench session snapshot file for
 // this manager (ignoring non-existence), used when a daemon is explicitly stopped.
 func (m *WorkspaceManager) ClearSessionSnapshot() error {
@@ -90,10 +83,7 @@ func (m *WorkspaceManager) ClearSessionSnapshot() error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return m.SessionRepo().Remove(path)
 }
 
 // SetUIStateProvider registers an optional TUI callback supplying sidebar state
@@ -324,7 +314,7 @@ func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUISta
 		}
 	}
 	snap := m.DumpWorkbenchSnapshot(ui)
-	if err := WriteWorkbenchSnapshotAtomic(path, snap); err != nil {
+	if err := m.SessionRepo().Save(path, snap); err != nil {
 		return path, snap, err
 	}
 	return path, snap, nil
@@ -333,60 +323,10 @@ func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUISta
 // WriteWorkbenchSnapshotAtomic persists snap to path with 0600 permissions via
 // temp-file + fsync + rename.
 func WriteWorkbenchSnapshotAtomic(path string, snap daemon.WorkbenchSnapshot) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, ".session-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return (session.FileRepository{}).Save(path, snap)
 }
 
 // LoadWorkbenchSnapshot reads a persisted workbench snapshot from disk.
 func LoadWorkbenchSnapshot(path string) (daemon.WorkbenchSnapshot, error) {
-	var snap daemon.WorkbenchSnapshot
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return snap, err
-	}
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return snap, fmt.Errorf("decode session snapshot: %w", err)
-	}
-	if len(snap.Workspaces) == 0 {
-		return snap, fmt.Errorf("session snapshot contains no workspaces")
-	}
-	return snap, nil
+	return (session.FileRepository{}).Load(path)
 }

@@ -7,6 +7,7 @@ import (
 
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 	"github.com/rivo/uniseg"
 )
@@ -321,7 +322,7 @@ func (cv *clientView) projectView() *daemon.ProjectView {
 
 // Ignore closed tabs and workspaces. A different client may have changed the
 // layout while this client was attached to another project.
-func (a *App) restoreProjectView(c *attachedClient, conn daemon.AttachConnection) {
+func (a *App) restoreProjectView(c *attachedClient, conn attach.AttachConnection) {
 	cv := a.ensureClientView(c)
 	state := conn.ProjectView
 	if state != nil {

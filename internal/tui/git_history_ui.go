@@ -134,11 +134,11 @@ func (a *App) fetchGitCommits(root string, limit int) {
 	st.commitsLoading = true
 	st.commitsLimit = limit
 	seq := st.commitsSeq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
 		defer cancel()
-		revs, err := backend.GitLog(ctx, root, "", limit)
+		revs, err := backend.Log(ctx, root, "", limit)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -160,12 +160,12 @@ func (a *App) fetchGitBranchesForTab(root string) {
 	st.branchesSeq = a.nextPRSeq()
 	st.branchesLoading = true
 	seq := st.branchesSeq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
-		branches, err := backend.GitBranches(ctx, root)
-		merging := backend.GitMergeInProgress(ctx, root)
+		branches, err := backend.Branches(ctx, root)
+		merging := backend.MergeInProgress(ctx, root)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -188,11 +188,11 @@ func (a *App) fetchGitStashes(root string) {
 	st.stashesSeq = a.nextPRSeq()
 	st.stashesLoading = true
 	seq := st.stashesSeq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
-		entries, err := backend.GitListStashes(ctx, root)
+		entries, err := backend.ListStashes(ctx, root)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -221,11 +221,11 @@ func (a *App) ensureCommitComparison(root, hash string, cf gitservice.CommitFile
 	c := &commitCompareCache{seq: a.nextPRSeq(), loading: true}
 	st.comparisons[key] = c
 	seq := c.seq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
 		defer cancel()
-		comp, err := backend.GitCompareRevision(ctx, root, hash, cf)
+		comp, err := backend.CompareRevision(ctx, root, hash, cf)
 		var rf *review.File
 		if err == nil && !comp.Binary {
 			rf = review.NewFile(cf.Path, cf.Path, comp.Old, cf.Status != "A", comp.New, cf.Status != "D", review.SourceWorkspaceGit, "git")

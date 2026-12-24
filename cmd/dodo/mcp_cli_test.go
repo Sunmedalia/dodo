@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -177,7 +178,7 @@ func TestMCPGroupEndToEndAndAuth(t *testing.T) {
 		stdin.WriteByte('\n')
 	}
 	var stdout, stderr bytes.Buffer
-	code, err := runMCPCLIWithContext(context.Background(), muxGlobalOpts{SocketPath: sockPath}, []string{"group"}, muxCLIEnv{
+	code, err := cli.RunMCPWithContext(context.Background(), cli.MuxGlobalOpts{SocketPath: sockPath}, []string{"group"}, cli.MuxCLIEnv{
 		Stdin:  &stdin,
 		Stdout: &stdout,
 		Stderr: &stderr,
@@ -279,7 +280,7 @@ func TestMCPGroupEndToEndAndAuth(t *testing.T) {
 		fcIn.Write(b)
 		fcIn.WriteByte('\n')
 	}
-	if code, err := runMCPCLIWithContext(context.Background(), muxGlobalOpts{SocketPath: sockPath}, []string{"group"}, muxCLIEnv{
+	if code, err := cli.RunMCPWithContext(context.Background(), cli.MuxGlobalOpts{SocketPath: sockPath}, []string{"group"}, cli.MuxCLIEnv{
 		Stdin:  &fcIn,
 		Stdout: &fcOut,
 		Stderr: &fcErr,
@@ -296,7 +297,7 @@ func TestMCPGroupEndToEndAndAuth(t *testing.T) {
 func TestMCPPrintConfigCLI(t *testing.T) {
 	for _, client := range groupmcp.SupportedClients {
 		var out, errBuf bytes.Buffer
-		code, err := runMCPCLIWithGlobals(muxGlobalOpts{}, []string{"print-config", "--client", client}, muxCLIEnv{
+		code, err := cli.RunMCPWithGlobals(cli.MuxGlobalOpts{}, []string{"print-config", "--client", client}, cli.MuxCLIEnv{
 			Stdout: &out,
 			Stderr: &errBuf,
 		})

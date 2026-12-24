@@ -4,198 +4,40 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 )
 
-const (
-	defaultLifecycleEventHistory = 2048
-	defaultOutputEventHistory    = 256
-)
-
-type muxEventRing struct {
-	buf   []daemon.MuxEvent
-	cap   int
-	start int
-	count int
-}
-
-func newMuxEventRing(capacity int) muxEventRing {
-	if capacity <= 0 {
-		capacity = 256
-	}
-	return muxEventRing{
-		buf: make([]daemon.MuxEvent, capacity),
-		cap: capacity,
-	}
-}
-
-func (r *muxEventRing) Append(ev daemon.MuxEvent) {
-	if r.cap <= 0 {
-		return
-	}
-	if r.count < r.cap {
-		r.buf[(r.start+r.count)%r.cap] = ev
-		r.count++
-		return
-	}
-	r.buf[r.start] = ev
-	r.start = (r.start + 1) % r.cap
-}
-
-func (r *muxEventRing) Since(sinceSeq uint64, paneID int) []daemon.MuxEvent {
-	if r.count == 0 {
-		return nil
-	}
-	out := make([]daemon.MuxEvent, 0, min(r.count, 64))
-	for i := 0; i < r.count; i++ {
-		ev := r.buf[(r.start+i)%r.cap]
-		if ev.Seq <= sinceSeq {
-			continue
-		}
-		if paneID > 0 && ev.PaneID != paneID {
-			continue
-		}
-		out = append(out, ev)
-	}
-	return out
-}
-
-type muxSubscriber struct {
-	paneID int // 0 = all panes; >0 = only events for this pane
-	ch     chan daemon.MuxEvent
-}
-
-// muxEventBus provides lightweight, non-blocking fan-out plus bounded replay
-// history for workspace/pane/agent lifecycle and output notifications so
-// muxWait and ModeSubscribe never busy-poll and cross-process callers can
-// resume deterministically via --since-seq.
-type muxEventBus struct {
-	mu            sync.RWMutex
-	subs          map[uint64]*muxSubscriber
-	nextID        uint64
-	seq           atomic.Uint64
-	history       muxEventRing // non-pane.output lifecycle/hook/inbox events
-	outputHistory muxEventRing // high-frequency pane.output events kept isolated
-}
-
-func newMuxEventBus() *muxEventBus {
-	return &muxEventBus{
-		subs:          make(map[uint64]*muxSubscriber),
-		history:       newMuxEventRing(defaultLifecycleEventHistory),
-		outputHistory: newMuxEventRing(defaultOutputEventHistory),
+func toDaemonMuxEvent(ev events.Event) daemon.MuxEvent {
+	return daemon.MuxEvent{
+		InboxFrom:      ev.InboxFrom,
+		InboxTo:        ev.InboxTo,
+		InboxKind:      ev.InboxKind,
+		InboxRecipient: ev.InboxRecipient,
+		InboxRef:       ev.InboxRef,
+		InboxID:        ev.InboxID,
+		GroupID:        ev.GroupID,
+		GroupAlias:     ev.GroupAlias,
+		Seq:            ev.Seq,
+		Type:           ev.Type,
+		TimestampMs:    ev.TimestampMs,
+		WorkspaceRef:   ev.WorkspaceRef,
+		TabRef:         ev.TabRef,
+		PaneRef:        ev.PaneRef,
+		PaneUID:        ev.PaneUID,
+		WorkspaceID:    ev.WorkspaceID,
+		TabID:          ev.TabID,
+		PaneID:         ev.PaneID,
+		ExitCode:       ev.ExitCode,
+		Detail:         ev.Detail,
+		Text:           ev.Text,
 	}
 }
 
-func (b *muxEventBus) CurrentSeq() uint64 {
-	if b == nil {
-		return 0
-	}
-	return b.seq.Load()
-}
-
-func (b *muxEventBus) Publish(ev daemon.MuxEvent) {
-	if b == nil {
-		return
-	}
-	if ev.TimestampMs == 0 {
-		ev.TimestampMs = time.Now().UnixMilli()
-	}
-	b.mu.Lock()
-	ev.Seq = b.seq.Add(1)
-	if ev.Type == "pane.output" {
-		b.outputHistory.Append(ev)
-	} else {
-		b.history.Append(ev)
-	}
-	for _, sub := range b.subs {
-		if sub.paneID > 0 && ev.PaneID != sub.paneID {
-			continue
-		}
-		select {
-		case sub.ch <- ev:
-		default:
-			// Slow subscriber: drop oldest item and enqueue latest so waiters always wake.
-			select {
-			case <-sub.ch:
-			default:
-			}
-			select {
-			case sub.ch <- ev:
-			default:
-			}
-		}
-	}
-	b.mu.Unlock()
-}
-
-func (b *muxEventBus) Subscribe(paneID, bufSize int) (<-chan daemon.MuxEvent, func()) {
-	_, ch, cancel := b.SubscribeWithReplay(paneID, bufSize, 0, false, false)
-	return ch, cancel
-}
-
-// SubscribeWithReplay atomically snapshots buffered events with Seq > sinceSeq
-// (when replay is true) and registers a live subscriber channel so no events
-// are lost or duplicated between replay and live streaming.
-func (b *muxEventBus) SubscribeWithReplay(paneID, bufSize int, sinceSeq uint64, replay, includeOutput bool) ([]daemon.MuxEvent, <-chan daemon.MuxEvent, func()) {
-	if bufSize <= 0 {
-		bufSize = 64
-	}
-	sub := &muxSubscriber{
-		paneID: paneID,
-		ch:     make(chan daemon.MuxEvent, bufSize),
-	}
-	b.mu.Lock()
-	var backfilled []daemon.MuxEvent
-	if replay {
-		life := b.history.Since(sinceSeq, paneID)
-		if includeOutput {
-			outEvs := b.outputHistory.Since(sinceSeq, paneID)
-			backfilled = mergeEventsBySeq(life, outEvs)
-		} else {
-			backfilled = life
-		}
-	}
-	b.nextID++
-	id := b.nextID
-	b.subs[id] = sub
-	b.mu.Unlock()
-	cancel := func() {
-		b.mu.Lock()
-		delete(b.subs, id)
-		b.mu.Unlock()
-	}
-	return backfilled, sub.ch, cancel
-}
-
-func mergeEventsBySeq(a, b []daemon.MuxEvent) []daemon.MuxEvent {
-	if len(a) == 0 {
-		return b
-	}
-	if len(b) == 0 {
-		return a
-	}
-	out := make([]daemon.MuxEvent, 0, len(a)+len(b))
-	i, j := 0, 0
-	for i < len(a) && j < len(b) {
-		if a[i].Seq <= b[j].Seq {
-			out = append(out, a[i])
-			i++
-		} else {
-			out = append(out, b[j])
-			j++
-		}
-	}
-	out = append(out, a[i:]...)
-	out = append(out, b[j:]...)
-	return out
-}
-
-func (m *WorkspaceManager) publishEvent(ev daemon.MuxEvent) {
+func (m *WorkspaceManager) publishEvent(ev events.Event) {
 	if m != nil && m.events != nil {
 		if ev.WorkspaceRef == "" && ev.WorkspaceID > 0 {
 			ev.WorkspaceRef = WorkspaceRef(ev.WorkspaceID)
@@ -279,7 +121,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 	emitted := 0
 	var lastEmittedSeq uint64
 	verifiedCallerUID := m.verifiedCallerPaneUID(ctx)
-	emitEvent := func(ev daemon.MuxEvent) (bool, error) {
+	emitEvent := func(ev events.Event) (bool, error) {
 		if filterPaneID > 0 && ev.PaneID != filterPaneID {
 			return false, nil
 		}
@@ -333,7 +175,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 				}
 			}
 		}
-		raw, err := json.Marshal(ev)
+		raw, err := json.Marshal(toDaemonMuxEvent(ev))
 		if err != nil {
 			return false, nil
 		}

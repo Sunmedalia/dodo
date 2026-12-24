@@ -23,7 +23,7 @@ func (a *App) openTasks() {
 	live := make(chan bool, 1)
 	a.spawnBG(func(ctx context.Context) {
 		for {
-			res, err := a.mgr.Orchestrate(ctx, o.Request{Op: "run.list"})
+			res, err := a.orchPort().Orchestrate(ctx, o.Request{Op: "run.list"})
 			a.Post(func() {
 				if a.modal != m {
 					live <- false
@@ -95,7 +95,7 @@ func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 
 func (a *App) taskActivity(run string) {
 	a.spawnBG(func(ctx context.Context) {
-		out, err := a.mgr.Orchestrate(ctx, o.Request{Op: "run.events", ID: run})
+		out, err := a.orchPort().Orchestrate(ctx, o.Request{Op: "run.events", ID: run})
 		a.Post(func() {
 			if err != nil {
 				a.Toast(err.Error())
@@ -112,7 +112,7 @@ func (a *App) taskActivity(run string) {
 
 func (a *App) taskAction(q o.Request) {
 	a.spawnBG(func(ctx context.Context) {
-		_, err := a.mgr.Orchestrate(ctx, q)
+		_, err := a.orchPort().Orchestrate(ctx, q)
 		a.Post(func() {
 			if err != nil {
 				a.Toast(err.Error())

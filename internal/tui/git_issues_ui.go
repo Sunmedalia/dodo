@@ -156,11 +156,11 @@ func (a *App) fetchIssueList(root string, state gitservice.IssueState, limit int
 	lc.limit = limit
 	lc.search = search
 	seq := lc.seq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
-		items, err := backend.GitListIssues(ctx, root, gitservice.IssueListOptions{
+		items, err := backend.ListIssues(ctx, root, gitservice.IssueListOptions{
 			State:  state,
 			Limit:  limit,
 			Search: search,
@@ -187,11 +187,11 @@ func (a *App) fetchIssueDetail(root string, number int) {
 	d := &issueDetail{seq: a.nextPRSeq(), loading: true}
 	st.details[number] = d
 	seq := d.seq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
-		iss, err := backend.GitViewIssue(ctx, root, number)
+		iss, err := backend.ViewIssue(ctx, root, number)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -668,16 +668,16 @@ func (a *App) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue)
 	}
 	root := ws.Root
 	num := iss.Number
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.openConfirmModal(title, iss.Title, btn, func() {
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 			defer cancel()
 			var err error
 			if closing {
-				err = backend.GitCloseIssue(ctx, root, num)
+				err = backend.CloseIssue(ctx, root, num)
 			} else {
-				err = backend.GitReopenIssue(ctx, root, num)
+				err = backend.ReopenIssue(ctx, root, num)
 			}
 			if bgCtx.Err() != nil {
 				return
@@ -703,11 +703,11 @@ func (a *App) openIssueInBrowserAsync(root string, number int) {
 		a.Toast("No issue selected")
 		return
 	}
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
-		err := backend.GitOpenIssue(ctx, root, number)
+		err := backend.OpenIssue(ctx, root, number)
 		if bgCtx.Err() != nil {
 			return
 		}

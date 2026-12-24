@@ -275,14 +275,14 @@ func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, vis
 }
 
 func (a *App) openGroupMembers(id string) {
-	members, err := a.mgr.GroupMembers(id)
+	members, err := a.groupPort().GroupMembers(id)
 	if err != nil {
 		a.Toast(err.Error())
 		return
 	}
 	title := "Manage members"
-	if eng, err := a.mgr.GroupEngine(); err == nil {
-		if g, err := eng.Store().GetGroup(id); err == nil {
+	if gp := a.groupPort(); gp != nil {
+		if g, err := gp.GetGroup(id); err == nil {
 			title += " · #" + g.Name
 		}
 	}

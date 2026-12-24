@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 )
 
 func (m *WorkspaceManager) resolveWorkspaceTabLocked(wsID, tabID int) (*Workspace, *WorkspaceTab) {
@@ -107,7 +107,7 @@ func (m *WorkspaceManager) FocusPaneInTab(paneID int) bool {
 			if p.tab.ZoomedPaneID != p.ID {
 				p.tab.ZoomedPaneID = 0
 			}
-			m.publishEvent(daemon.MuxEvent{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
+			m.publishEvent(events.Event{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
 			m.mu.Unlock()
 			m.emitChange()
 			return true
@@ -144,7 +144,7 @@ func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal, zoom bool) 
 			} else if p.tab != nil {
 				m.ensureVisibleLocked(p)
 				p.tab.ActivePaneID = p.ID
-				m.publishEvent(daemon.MuxEvent{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
+				m.publishEvent(events.Event{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
 			}
 			if p.tab != nil {
 				p.tab.ZoomedPaneID = 0
@@ -360,7 +360,7 @@ func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir, canvas Rect) 
 			m.lastPaneID = tab.ActivePaneID
 		}
 		tab.ActivePaneID = nextID
-		m.publishEvent(daemon.MuxEvent{Type: "pane.focused", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: nextID})
+		m.publishEvent(events.Event{Type: "pane.focused", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: nextID})
 	}
 	m.mu.Unlock()
 	if ok {

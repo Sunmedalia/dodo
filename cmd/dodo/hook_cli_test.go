@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -20,7 +21,7 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 	// 1. Config snippet output
 	for _, ag := range []string{"claude", "gemini", "codex", "cursor", "agy", "pi", "opencode", "generic"} {
 		var out bytes.Buffer
-		code, err := runHookCLIWithEnv([]string{"config", ag}, muxCLIEnv{Stdout: &out, Stderr: &out})
+		code, err := cli.RunHookWithEnv([]string{"config", ag}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 		if err != nil || code != 0 {
 			t.Fatalf("hook config %s failed: code=%d err=%v", ag, code, err)
 		}
@@ -36,7 +37,7 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	code, err := runHookCLIWithEnv([]string{"install", "claude", "--binary", "dodo", "--config-file", claudePath}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunHookWithEnv([]string{"install", "claude", "--binary", "dodo", "--config-file", claudePath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 {
 		t.Fatalf("install claude failed: code=%d err=%v", code, err)
 	}
@@ -53,14 +54,14 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 
 	// Re-installing is idempotent (0 newly added).
 	out.Reset()
-	code, err = runHookCLIWithEnv([]string{"install", "claude", "--binary", "dodo", "--config-file", claudePath}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunHookWithEnv([]string{"install", "claude", "--binary", "dodo", "--config-file", claudePath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "already installed") {
 		t.Fatalf("expected idempotent re-install, code=%d err=%v out=%q", code, err, out.String())
 	}
 
 	// Dry-run uninstall lists file and events without modifying disk.
 	out.Reset()
-	code, err = runHookCLIWithEnv([]string{"uninstall", "claude", "--dry-run", "--config-file", claudePath}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err = cli.RunHookWithEnv([]string{"uninstall", "claude", "--dry-run", "--config-file", claudePath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "PreToolUse") || !strings.Contains(out.String(), claudePath) {
 		t.Fatalf("dry-run uninstall failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -70,7 +71,7 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 
 	// Uninstall with "n" cancels safely without touching disk.
 	out.Reset()
-	code, err = runHookCLIWithEnv([]string{"uninstall", "claude", "--config-file", claudePath}, muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("n\n")})
+	code, err = cli.RunHookWithEnv([]string{"uninstall", "claude", "--config-file", claudePath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("n\n")})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "cancelled") {
 		t.Fatalf("cancelled uninstall failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -80,7 +81,7 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 
 	// Uninstall with "y" removes only dodo hooks, reports deleted events, and keeps custom hooks & settings.
 	out.Reset()
-	code, err = runHookCLIWithEnv([]string{"uninstall", "claude", "--config-file", claudePath}, muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("y\n")})
+	code, err = cli.RunHookWithEnv([]string{"uninstall", "claude", "--config-file", claudePath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("y\n")})
 	if err != nil || code != 0 {
 		t.Fatalf("uninstall claude failed: code=%d err=%v", code, err)
 	}
@@ -101,14 +102,14 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if code, err := runHookCLIWithEnv([]string{"install", "codex", "--binary", "dodo", "--config-file", codexPath}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+	if code, err := cli.RunHookWithEnv([]string{"install", "codex", "--binary", "dodo", "--config-file", codexPath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
 		t.Fatalf("install codex failed: code=%d err=%v", code, err)
 	}
 	rawCodex, _ := os.ReadFile(codexPath)
 	if !strings.Contains(string(rawCodex), `notify = ["dodo", "hook", "emit", "--agent", "codex"]`) || !strings.Contains(string(rawCodex), `model = "gpt-5"`) {
 		t.Fatalf("unexpected codex config:\n%s", string(rawCodex))
 	}
-	if code, err := runHookCLIWithEnv([]string{"uninstall", "codex", "--yes", "--config-file", codexPath}, muxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
+	if code, err := cli.RunHookWithEnv([]string{"uninstall", "codex", "--yes", "--config-file", codexPath}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out}); err != nil || code != 0 {
 		t.Fatalf("uninstall codex failed: code=%d err=%v", code, err)
 	}
 	rawCodex, _ = os.ReadFile(codexPath)
@@ -119,9 +120,9 @@ func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
 
 func TestHookCLIEmitSilentNoOpWithoutDaemon(t *testing.T) {
 	var out bytes.Buffer
-	code, err := runHookCLIWithEnv(
+	code, err := cli.RunHookWithEnv(
 		[]string{"emit", "--agent", "claude", "--event", "Stop", "--socket", filepath.Join(t.TempDir(), "missing.sock")},
-		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(`{"hook_event_name":"Stop"}`)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(`{"hook_event_name":"Stop"}`)},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("expected silent no-op without daemon, got code=%d err=%v", code, err)
@@ -180,9 +181,9 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	// 1. Claude Code stdin JSON -> triggers configured PreToolUse deny hook -> exit 0 + Claude permissionDecision JSON.
 	stdinJSON := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /"},"cwd":` + mustJSONStr(root) + `}`
 	var out bytes.Buffer
-	code, err := runHookCLIWithEnv(
+	code, err := cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", termRef},
-		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(stdinJSON)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(stdinJSON)},
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -197,9 +198,9 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	// 1b. Claude Code PostToolUse Edit triggers configured PostEdit hook and returns additionalContext feedback.
 	out.Reset()
 	editJSON := `{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"main.go"},"cwd":` + mustJSONStr(root) + `}`
-	code, err = runHookCLIWithEnv(
+	code, err = cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", termRef},
-		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(editJSON)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(editJSON)},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("PostToolUse Edit failed: code=%d err=%v out=%s", code, err, out.String())
@@ -211,9 +212,9 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	// 1c. Claude Code Stop with snake_case last_assistant_message updates terminal pane completed with message.
 	out.Reset()
 	stopJSON := `{"hook_event_name":"Stop","last_assistant_message":"Refactored hooks cleanly","cwd":` + mustJSONStr(root) + `}`
-	code, err = runHookCLIWithEnv(
+	code, err = cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "claude", "--socket", sockPath, "-t", termRef},
-		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(stopJSON)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(stopJSON)},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("Claude Stop failed: code=%d err=%v out=%s", code, err, out.String())
@@ -225,9 +226,9 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	// 2. Codex positional JSON payload -> marks terminal pane completed.
 	out.Reset()
 	codexPayload := `{"type":"agent-turn-complete","last-assistant-message":"All tests pass","cwd":` + mustJSONStr(root) + `}`
-	code, err = runHookCLIWithEnv(
+	code, err = cli.RunHookWithEnv(
 		[]string{"emit", "--agent", "codex", "--socket", sockPath, "-t", termRef, "--json", codexPayload},
-		muxCLIEnv{Stdout: &out, Stderr: &out},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("codex hook emit failed: code=%d err=%v out=%s", code, err, out.String())
@@ -249,7 +250,7 @@ func TestHookCLITestCommandDiagnosesBrokenAndHealthyConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	code, err := runHookCLIWithEnv([]string{"test", "claude", "--config-file", badCfg, "--socket", filepath.Join(tmp, "missing.sock")}, muxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunHookWithEnv([]string{"test", "claude", "--config-file", badCfg, "--socket", filepath.Join(tmp, "missing.sock")}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -262,7 +263,7 @@ func TestHookCLITestCommandDiagnosesBrokenAndHealthyConfigs(t *testing.T) {
 
 	// 2. Non-interactive uninstall without stdin or --yes refuses safely.
 	out.Reset()
-	code, err = runHookCLIWithEnv([]string{"uninstall", "claude", "--config-file", badCfg}, muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: nil})
+	code, err = cli.RunHookWithEnv([]string{"uninstall", "claude", "--config-file", badCfg}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: nil})
 	if err == nil || code == 0 || !strings.Contains(err.Error(), "--yes") {
 		t.Fatalf("expected non-interactive uninstall without --yes to fail safely, code=%d err=%v", code, err)
 	}
@@ -332,9 +333,9 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	// 1. AGY camelCase PreToolUse -> exit 0 + protojson {"decision":"deny","reason":...}
 	agyPre := `{"hookEventName":"PreToolUse","conversationId":"conv-1","toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"rm -rf /"}},"cwd":` + mustJSONStr(root) + `}`
 	var out bytes.Buffer
-	code, err := runHookCLIWithEnv(
+	code, err := cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "agy", "--socket", sockPath, "-t", termRef},
-		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(agyPre)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(agyPre)},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("AGY PreToolUse deny failed: code=%d err=%v out=%s", code, err, out.String())
@@ -346,9 +347,9 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	// 2. AGY Stop with no-op decision returns valid empty JSON object "{}" on stdout.
 	out.Reset()
 	agyStop := `{"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","cwd":` + mustJSONStr(root) + `}`
-	code, err = runHookCLIWithEnv(
+	code, err = cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "agy", "--socket", sockPath, "-t", termRef},
-		muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(agyStop)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(agyStop)},
 	)
 	if err != nil || code != 0 || strings.TrimSpace(out.String()) != "{}" {
 		t.Fatalf("expected AGY Stop to output {}, got code=%d err=%v out=%q", code, err, out.String())
@@ -358,9 +359,9 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	out.Reset()
 	var errOut bytes.Buffer
 	codexPre := `{"hook_event_name":"PreToolUse","session_id":"cx-1","tool_name":"Bash","tool_input":{"command":"rm -rf /"},"cwd":` + mustJSONStr(root) + `}`
-	code, err = runHookCLIWithEnv(
+	code, err = cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "codex", "--socket", sockPath, "-t", termRef},
-		muxCLIEnv{Stdout: &out, Stderr: &errOut, Stdin: strings.NewReader(codexPre)},
+		cli.MuxCLIEnv{Stdout: &out, Stderr: &errOut, Stdin: strings.NewReader(codexPre)},
 	)
 	if err != nil || code != 2 {
 		t.Fatalf("expected Codex PreToolUse deny exit 2, got code=%d err=%v stdout=%q stderr=%q", code, err, out.String(), errOut.String())
@@ -372,7 +373,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	// A denial must reach Pi and leave the next frame independent.
 	out.Reset()
 	frames := codexPre + "\n" + `{"hook_event_name":"PreToolUse","tool_name":"Read"}` + "\n" + codexPre + "\n"
-	code, err = runHookCLIWithEnv([]string{"emit", "--agent", "pi", "--stream", "--strict", "--socket", sockPath, "-t", termRef}, muxCLIEnv{Stdout: &out, Stdin: strings.NewReader(frames)})
+	code, err = cli.RunHookWithEnv([]string{"emit", "--agent", "pi", "--stream", "--strict", "--socket", sockPath, "-t", termRef}, cli.MuxCLIEnv{Stdout: &out, Stdin: strings.NewReader(frames)})
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if err != nil || code != 0 || len(lines) != 3 {
 		t.Fatalf("hook stream: %d %v %q", code, err, out.String())
@@ -398,12 +399,12 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	} {
 		payload, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": tc.tool, "tool_input": map[string]any{}, "pi_policy": map[string]any{"fields": json.RawMessage(tc.fields), "incomplete": tc.incomplete}})
 		req := daemon.MuxHookRequest{Agent: "pi"}
-		mergeHookPayload(&req, payload)
+		cli.MergeHookPayload(&req, payload)
 		if req.Message != "" || req.Payload["pi_policy"] != nil || req.PiPolicy == nil {
 			t.Fatal("policy data not isolated")
 		}
 		out.Reset()
-		code, err = runHookCLIWithEnv([]string{"emit", "--agent", "pi", "--stream", "--strict", "--socket", sockPath, "-t", termRef}, muxCLIEnv{Stdout: &out, Stdin: bytes.NewReader(payload)})
+		code, err = cli.RunHookWithEnv([]string{"emit", "--agent", "pi", "--stream", "--strict", "--socket", sockPath, "-t", termRef}, cli.MuxCLIEnv{Stdout: &out, Stdin: bytes.NewReader(payload)})
 		var resp daemon.MuxHookResponse
 		if err != nil || code != 0 || json.Unmarshal(out.Bytes(), &resp) != nil || resp.Decision != tc.decision || !strings.Contains(resp.Reason, tc.reason) || (tc.decision == "allow" && (!resp.OK || !resp.PiPolicyChecked)) {
 			t.Fatalf("Pi policy %+v: %q, %v", tc, out.String(), err)
@@ -414,9 +415,9 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	for _, agent := range []string{"pi", "opencode"} {
 		out.Reset()
 		payload := `{"hook_event_name":"Stop","message":"done from ` + agent + `","cwd":` + mustJSONStr(root) + `}`
-		code, err = runHookCLIWithEnv(
+		code, err = cli.RunHookWithEnv(
 			[]string{"emit", "--strict", "--agent", agent, "--socket", sockPath, "-t", termRef, "--json"},
-			muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(payload)},
+			cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(payload)},
 		)
 		if err != nil || code != 0 {
 			t.Fatalf("%s hook emit failed: code=%d err=%v out=%s", agent, code, err, out.String())
@@ -429,16 +430,16 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	// 4. `dodo mux events --timeout` exits with unified timeout code 124 (matching `mux wait`).
 	srv.SetSubscribeHandler(mgr.HandleSubscribeRPC)
 	out.Reset()
-	code, err = muxCmdEvents(muxGlobalOpts{SocketPath: sockPath, JSON: true}, []string{"--types", "agent.permission", "--timeout", "80ms"}, muxCLIEnv{Stdout: &out, Stderr: &out})
-	if err != nil || code != muxExitTimeout {
-		t.Fatalf("expected mux events --timeout to exit %d, got code=%d err=%v out=%q", muxExitTimeout, code, err, out.String())
+	code, err = cli.MuxCmdEvents(cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true}, []string{"--types", "agent.permission", "--timeout", "80ms"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
+	if err != nil || code != cli.MuxExitTimeout {
+		t.Fatalf("expected mux events --timeout to exit %d, got code=%d err=%v out=%q", cli.MuxExitTimeout, code, err, out.String())
 	}
 }
 
 func TestHookInstallProjectPiPrintsApproveHint(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), ".pi", "extensions", "dodo-hook.js")
 	var out, errBuf bytes.Buffer
-	code, err := runHookCLIWithEnv([]string{"install", "pi", "--config-file", cfgPath, "--binary", "/usr/local/bin/dodo"}, muxCLIEnv{Stdout: &out, Stderr: &errBuf})
+	code, err := cli.RunHookWithEnv([]string{"install", "pi", "--config-file", cfgPath, "--binary", "/usr/local/bin/dodo"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &errBuf})
 	if err != nil || code != 0 {
 		t.Fatalf("hook install pi failed: code=%d err=%v out=%q err=%q", code, err, out.String(), errBuf.String())
 	}
@@ -451,19 +452,19 @@ func TestMergeHookPayloadStopIgnoresUserPromptFields(t *testing.T) {
 	// AGY Stop payload often includes lastUserInput / prompt without an assistant reply:
 	// Stop must NOT broadcast the user's prompt as the done message body.
 	var req daemon.MuxHookRequest
-	mergeHookPayload(&req, []byte(`{"hook_event_name":"Stop","lastUserInput":"user original prompt","prompt":"user original prompt"}`))
+	cli.MergeHookPayload(&req, []byte(`{"hook_event_name":"Stop","lastUserInput":"user original prompt","prompt":"user original prompt"}`))
 	if req.Message != "" {
 		t.Fatalf("expected Stop payload not to copy lastUserInput/prompt into Message, got %q", req.Message)
 	}
 	// When assistant reply IS present, Stop extracts it.
 	var req2 daemon.MuxHookRequest
-	mergeHookPayload(&req2, []byte(`{"hook_event_name":"Stop","lastUserInput":"user prompt","assistantMessage":"final assistant answer"}`))
+	cli.MergeHookPayload(&req2, []byte(`{"hook_event_name":"Stop","lastUserInput":"user prompt","assistantMessage":"final assistant answer"}`))
 	if req2.Message != "final assistant answer" {
 		t.Fatalf("expected Stop payload to extract assistantMessage, got %q", req2.Message)
 	}
 	// Non-Stop turn-start hook still extracts prompt/lastUserInput normally.
 	var req3 daemon.MuxHookRequest
-	mergeHookPayload(&req3, []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"run tests"}`))
+	cli.MergeHookPayload(&req3, []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"run tests"}`))
 	if req3.Message != "run tests" {
 		t.Fatalf("expected UserPromptSubmit to extract prompt, got %q", req3.Message)
 	}
@@ -477,9 +478,9 @@ func TestHookCLIEmitIgnoresExternalToolWithoutDodoEnv(t *testing.T) {
 	// Dodo without any DODO_* env vars or explicit targeting flags must be a silent no-op.
 	for _, agent := range []string{"claude", "codex", "gemini", "pi", "opencode"} {
 		var out bytes.Buffer
-		code, err := runHookCLIWithEnv(
+		code, err := cli.RunHookWithEnv(
 			[]string{"emit", "--agent", agent},
-			muxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash"}`)},
+			cli.MuxCLIEnv{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash"}`)},
 		)
 		if err != nil || code != 0 {
 			t.Fatalf("agent %s outside Dodo: expected silent no-op (code=0, err=nil), got code=%d err=%v", agent, code, err)
@@ -491,9 +492,9 @@ func TestHookCLIEmitIgnoresExternalToolWithoutDodoEnv(t *testing.T) {
 
 	// With --strict, invoking outside Dodo without targeting flags returns an explicit error.
 	var strictOut bytes.Buffer
-	code, err := runHookCLIWithEnv(
+	code, err := cli.RunHookWithEnv(
 		[]string{"emit", "--strict", "--agent", "claude"},
-		muxCLIEnv{Stdout: &strictOut, Stderr: &strictOut, Stdin: strings.NewReader(`{"hook_event_name":"PreToolUse"}`)},
+		cli.MuxCLIEnv{Stdout: &strictOut, Stderr: &strictOut, Stdin: strings.NewReader(`{"hook_event_name":"PreToolUse"}`)},
 	)
 	if err == nil || code == 0 {
 		t.Fatalf("expected --strict outside Dodo to fail, got code=%d err=%v", code, err)

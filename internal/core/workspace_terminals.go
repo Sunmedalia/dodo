@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/terminal"
 )
 
@@ -420,7 +420,7 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 				pr.pane.SetDetectedAgent(nil)
 				changed = true
 				if prevBlocked {
-					m.publishEvent(daemon.MuxEvent{
+					m.publishEvent(events.Event{
 						Type:        "agent.resumed",
 						WorkspaceID: pr.wsID,
 						TabID:       pr.tabID,
@@ -547,7 +547,7 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 			pr.pane.SetDetectedAgent(nextDet)
 			changed = true
 			if !prevBlocked && nextBlocked {
-				m.publishEvent(daemon.MuxEvent{
+				m.publishEvent(events.Event{
 					Type:        "agent.blocked",
 					WorkspaceID: pr.wsID,
 					TabID:       pr.tabID,
@@ -556,7 +556,7 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 					Detail:      nextPrompt,
 				})
 			} else if prevBlocked && !nextBlocked {
-				m.publishEvent(daemon.MuxEvent{
+				m.publishEvent(events.Event{
 					Type:        "agent.resumed",
 					WorkspaceID: pr.wsID,
 					TabID:       pr.tabID,
@@ -672,7 +672,7 @@ func (m *WorkspaceManager) drainTerminalTabSimple(tab *TerminalTab, maxBytes int
 	drained, more = m.drainTerminalTabVTMuLocked(tab, maxBytes)
 	tab.VTMu.Unlock()
 	if drained {
-		m.publishEvent(daemon.MuxEvent{
+		m.publishEvent(events.Event{
 			Type:        "pane.output",
 			WorkspaceID: tab.wsID,
 			TabID:       tab.wsTabID,

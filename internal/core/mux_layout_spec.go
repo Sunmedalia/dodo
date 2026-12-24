@@ -53,7 +53,7 @@ func (m *WorkspaceManager) muxRestoreSession(ctx context.Context, req daemon.Mux
 	if path == "" {
 		path = m.SessionSnapshotPath()
 	}
-	snap, err := LoadWorkbenchSnapshot(path)
+	snap, err := m.SessionRepo().Load(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)

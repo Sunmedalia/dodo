@@ -1,49 +1,62 @@
 package core
 
 import (
-	"sync"
-	"sync/atomic"
-	"time"
+	"dodo/internal/core/session"
 )
 
 // SessionAutoSaver periodically persists workbench snapshots using debouncing
 // on state changes plus a periodic fallback timer, and supports synchronous
 // pre-exit flushes.
 type SessionAutoSaver struct {
-	mgr       *WorkspaceManager
-	uiFn      func() *WorkbenchUIState
-	debounce  time.Duration
-	periodic  time.Duration
-	dirtyCh   chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	startOnce sync.Once
-	started   atomic.Bool
-	paused    atomic.Bool
-	stopOnce  sync.Once
-	saveMu    sync.Mutex
+	inner *session.AutoSaver
 }
 
+// NewSessionAutoSaver creates a SessionAutoSaver bound to mgr and an optional
+// UI state snapshot callback.
 func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *SessionAutoSaver {
+	if mgr == nil {
+		return &SessionAutoSaver{}
+	}
 	return &SessionAutoSaver{
-		mgr:      mgr,
-		uiFn:     uiFn,
-		debounce: defaultSessionDebounce,
-		periodic: defaultSessionPeriodic,
-		dirtyCh:  make(chan struct{}, 1),
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		inner: session.NewAutoSaver(func() error {
+			var ui *WorkbenchUIState
+			if uiFn != nil {
+				ui = uiFn()
+			}
+			_, _, err := mgr.SaveWorkbenchSnapshot("", ui)
+			return err
+		}, session.AutoSaverOptions{
+			Debounce: defaultSessionDebounce,
+			Periodic: defaultSessionPeriodic,
+		}),
 	}
 }
 
-// SetPaused suspends or resumes automatic snapshot writes (used in
-// sessionRestore="prompt" mode so an un-restored saved snapshot is never
-// clobbered by a fresh empty workspace).
+func newSessionAutoSaverForWorkbench(wb ManagedWorkbench, uiFn func() *WorkbenchUIState) *SessionAutoSaver {
+	if wb == nil {
+		return &SessionAutoSaver{}
+	}
+	return &SessionAutoSaver{
+		inner: session.NewAutoSaver(func() error {
+			var ui *WorkbenchUIState
+			if uiFn != nil {
+				ui = uiFn()
+			}
+			_, _, err := wb.SaveWorkbenchSnapshot("", ui)
+			return err
+		}, session.AutoSaverOptions{
+			Debounce: defaultSessionDebounce,
+			Periodic: defaultSessionPeriodic,
+		}),
+	}
+}
+
+// SetPaused suspends or resumes automatic snapshot writes.
 func (s *SessionAutoSaver) SetPaused(paused bool) {
 	if s == nil {
 		return
 	}
-	s.paused.Store(paused)
+	s.inner.SetPaused(paused)
 }
 
 // IsPaused reports whether automatic snapshot writes are currently suspended.
@@ -51,104 +64,45 @@ func (s *SessionAutoSaver) IsPaused() bool {
 	if s == nil {
 		return false
 	}
-	return s.paused.Load()
+	return s.inner.IsPaused()
 }
 
+// Start launches the background debounce/periodic loop once.
 func (s *SessionAutoSaver) Start() {
 	if s == nil {
 		return
 	}
-	s.startOnce.Do(func() {
-		s.started.Store(true)
-		go s.run()
-	})
+	s.inner.Start()
 }
 
+// MarkDirty schedules a debounced snapshot save unless paused.
 func (s *SessionAutoSaver) MarkDirty() {
-	if s == nil || s.paused.Load() {
+	if s == nil {
 		return
 	}
-	select {
-	case s.dirtyCh <- struct{}{}:
-	default:
-	}
+	s.inner.MarkDirty()
 }
 
+// SaveNow executes a synchronous snapshot save unless paused.
 func (s *SessionAutoSaver) SaveNow() error {
-	if s == nil || s.mgr == nil || s.paused.Load() {
+	if s == nil {
 		return nil
 	}
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	if s.paused.Load() {
-		return nil
-	}
-	var ui *WorkbenchUIState
-	if s.uiFn != nil {
-		ui = s.uiFn()
-	}
-	_, _, err := s.mgr.SaveWorkbenchSnapshot("", ui)
-	return err
+	return s.inner.SaveNow()
 }
 
+// StopWithoutFlush halts the saver without flushing.
 func (s *SessionAutoSaver) StopWithoutFlush() {
 	if s == nil {
 		return
 	}
-	s.paused.Store(true)
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-	if s.started.Load() {
-		<-s.doneCh
-	}
+	s.inner.StopWithoutFlush()
 }
 
+// StopAndFlush halts the saver and performs a final synchronous flush unless paused.
 func (s *SessionAutoSaver) StopAndFlush() error {
 	if s == nil {
 		return nil
 	}
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-	if s.started.Load() {
-		<-s.doneCh
-	}
-	if s.paused.Load() {
-		return nil
-	}
-	return s.SaveNow()
-}
-
-func (s *SessionAutoSaver) run() {
-	defer close(s.doneCh)
-	debounceTimer := time.NewTimer(time.Hour)
-	if !debounceTimer.Stop() {
-		select {
-		case <-debounceTimer.C:
-		default:
-		}
-	}
-	defer debounceTimer.Stop()
-	periodicTicker := time.NewTicker(s.periodic)
-	defer periodicTicker.Stop()
-
-	for {
-		select {
-		case <-s.stopCh:
-			return
-		case <-s.dirtyCh:
-			if !debounceTimer.Stop() {
-				select {
-				case <-debounceTimer.C:
-				default:
-				}
-			}
-			debounceTimer.Reset(s.debounce)
-		case <-debounceTimer.C:
-			_ = s.SaveNow()
-		case <-periodicTicker.C:
-			_ = s.SaveNow()
-		}
-	}
+	return s.inner.StopAndFlush()
 }

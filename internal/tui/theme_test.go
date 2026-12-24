@@ -16,6 +16,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/tty"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
@@ -234,7 +235,7 @@ func TestAutoThemeWithDEC2031AndOSC11LiveSwitch(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	ftty := newFakePipeTty()
 	defer ftty.Close()
-	ctty := terminal.NewColorTty(ftty)
+	ctty := tty.NewColorTty(ftty)
 
 	mt := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: tcellvt.Col(120), Y: tcellvt.Row(36)})
 	scr, err := tcell.NewTerminfoScreenFromTty(mt)
@@ -333,7 +334,7 @@ func TestAutoThemeOSC11FallbackAndNoColorEnv(t *testing.T) {
 	// 1. OSC 11 light background reply switches default "auto" to "github-light" when DEC 2031 is unavailable.
 	ftty := newFakePipeTty()
 	defer ftty.Close()
-	ctty := terminal.NewColorTty(ftty)
+	ctty := tty.NewColorTty(ftty)
 
 	mt := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: tcellvt.Col(100), Y: tcellvt.Row(30)})
 	scr, err := tcell.NewTerminfoScreenFromTty(mt)
@@ -709,7 +710,7 @@ func TestColorTtyOnChangeNonBlockingAndRunClosesQuitCh(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	ftty := newFakePipeTty()
 	defer ftty.Close()
-	ctty := terminal.NewColorTty(ftty)
+	ctty := tty.NewColorTty(ftty)
 
 	mt := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: tcellvt.Col(100), Y: tcellvt.Row(30)})
 	scr, err := tcell.NewTerminfoScreenFromTty(mt)
@@ -850,14 +851,14 @@ func TestMultiClientCoherentThemeAndZeroClientDetachPreservation(t *testing.T) {
 	// Client 1: dark terminal; Client 2: light terminal.
 	ftty1 := newFakePipeTty()
 	defer ftty1.Close()
-	ctty1 := terminal.NewColorTty(ftty1)
+	ctty1 := tty.NewColorTty(ftty1)
 	go func() { _, _ = ftty1.w.Write([]byte("\x1b[?997;1n\x1b]11;rgb:1212/1111/1010\x07")) }()
 	buf := make([]byte, 64)
 	_, _ = ctty1.Read(buf)
 
 	ftty2 := newFakePipeTty()
 	defer ftty2.Close()
-	ctty2 := terminal.NewColorTty(ftty2)
+	ctty2 := tty.NewColorTty(ftty2)
 	go func() { _, _ = ftty2.w.Write([]byte("\x1b[?997;2n\x1b]11;rgb:f7f7/f3f3/ecec\x07")) }()
 	_, _ = ctty2.Read(buf)
 
@@ -1162,7 +1163,7 @@ func TestUnprobedNewlyAttachedClientDoesNotFlashDark(t *testing.T) {
 	// Client 1: already probed as Light.
 	ftty1 := newFakePipeTty()
 	defer ftty1.Close()
-	ctty1 := terminal.NewColorTty(ftty1)
+	ctty1 := tty.NewColorTty(ftty1)
 	go func() { _, _ = ftty1.w.Write([]byte("\x1b[?997;2n\x1b]11;rgb:f7f7/f3f3/ecec\x07")) }()
 	buf := make([]byte, 64)
 	_, _ = ctty1.Read(buf)
@@ -1187,7 +1188,7 @@ func TestUnprobedNewlyAttachedClientDoesNotFlashDark(t *testing.T) {
 	// Attach Client 2 whose DEC 2031 / OSC 11 probe has NOT arrived yet.
 	ftty2 := newFakePipeTty()
 	defer ftty2.Close()
-	ctty2 := terminal.NewColorTty(ftty2)
+	ctty2 := tty.NewColorTty(ftty2)
 	mt2 := tcellvt.NewMockTerm(tcellvt.MockOptSize{X: 100, Y: 30})
 	scr2, _ := tcell.NewTerminfoScreenFromTty(mt2)
 	_ = scr2.Init()

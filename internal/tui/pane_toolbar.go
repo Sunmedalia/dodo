@@ -46,7 +46,7 @@ func (a *App) groupSessionHideTarget(id int) string {
 		return ""
 	}
 	if a.mgr != nil {
-		if gid := a.mgr.GroupSessionOwnerID(id); gid != "" {
+		if gid := a.groupPort().GroupSessionOwnerID(id); gid != "" {
 			return gid
 		}
 	}

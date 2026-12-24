@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	gitservice "dodo/internal/git"
 )
 
@@ -40,7 +40,7 @@ func (m *WorkspaceManager) CreateSharedWorkspaceIn(title string, initialKind Pan
 	}
 	wsID := ws.ID
 	m.mu.Unlock()
-	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
+	m.publishEvent(events.Event{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
 	m.emitChange()
 	return ws, p
 }
@@ -116,7 +116,7 @@ func (m *WorkspaceManager) CreateWorktreeWorkspaceWithOptions(ctx context.Contex
 	}
 	wsID := ws.ID
 	m.mu.Unlock()
-	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: slug})
+	m.publishEvent(events.Event{Type: "workspace.created", WorkspaceID: wsID, Detail: slug})
 	m.emitChange()
 
 	if !opts.NoSetup && copyErr == nil && !skippedUntrusted {
@@ -157,7 +157,7 @@ func (m *WorkspaceManager) AttachExistingWorktreeWorkspace(ctx context.Context, 
 	m.activeWSID = ws.ID
 	wsID := ws.ID
 	m.mu.Unlock()
-	m.publishEvent(daemon.MuxEvent{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
+	m.publishEvent(events.Event{Type: "workspace.created", WorkspaceID: wsID, Detail: title})
 	m.emitChange()
 	return ws, p, nil
 }
@@ -200,11 +200,11 @@ func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
 			if p.tab != nil {
 				tabID = p.tab.ID
 			}
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: oldWS.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+			m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: oldWS.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
 		}
 		closePaneResources(p)
 	}
-	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: oldWS.ID, Detail: oldWS.DisplayTitle()})
+	m.publishEvent(events.Event{Type: "workspace.closed", WorkspaceID: oldWS.ID, Detail: oldWS.DisplayTitle()})
 	m.emitChange()
 	return nil
 }
@@ -256,11 +256,11 @@ func (m *WorkspaceManager) CloseWorkspace(wsID int) error {
 			if p.tab != nil {
 				tabID = p.tab.ID
 			}
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
+			m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tabID, PaneID: p.ID, PaneUID: p.UID})
 		}
 		closePaneResources(p)
 	}
-	m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
+	m.publishEvent(events.Event{Type: "workspace.closed", WorkspaceID: ws.ID})
 	m.emitChange()
 	return nil
 }

@@ -29,7 +29,7 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 		return
 	}
 	root, wsID := ws.Root, ws.ID
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	var anchorCopy *core.Rect
 	if anchor != nil {
 		c := *anchor
@@ -40,7 +40,7 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
-		branches, err := backend.GitBranches(ctx, root)
+		branches, err := backend.Branches(ctx, root)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -405,11 +405,11 @@ func (a *App) fetchPRDetail(root, key string, number int) {
 	d := &prDetail{seq: a.nextPRSeq(), loading: true}
 	st.details[key] = d
 	seq := d.seq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
-		pr, err := backend.GitViewPullRequest(ctx, root, number)
+		pr, err := backend.ViewPullRequest(ctx, root, number)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -432,11 +432,11 @@ func (a *App) fetchPRListState(root string, state gitservice.PRState, limit int,
 	lc.limit = limit
 	lc.search = search
 	seq := lc.seq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
-		list, err := backend.GitListPullRequestsWithOptions(ctx, root, gitservice.PRListOptions{
+		list, err := backend.ListPullRequestsWithOptions(ctx, root, gitservice.PRListOptions{
 			State:  state,
 			Limit:  limit,
 			Search: search,
@@ -463,11 +463,11 @@ func (a *App) ensurePRDiff(root string, number int) *prDiffCache {
 	df := &prDiffCache{seq: a.nextPRSeq(), loading: true}
 	st.diffs[number] = df
 	seq := df.seq
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 		defer cancel()
-		raw, err := backend.GitPullRequestDiff(ctx, root, number)
+		raw, err := backend.PullRequestDiff(ctx, root, number)
 		var parsed []gitservice.ParsedPatchFile
 		if err == nil {
 			parsed = gitservice.ParseUnifiedDiff(raw)

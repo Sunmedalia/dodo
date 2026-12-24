@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -129,23 +128,16 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 }
 
 func (m *WorkspaceManager) Orchestrate(ctx context.Context, q o.Request) (o.Response, error) {
-	if q.Op == "workflow.run" || q.Op == "workflow.schedule" {
-		m.mu.RLock()
-		trusted := config.IsLocalFolderTrusted(m.cfg.TrustedFolders, m.root)
-		m.mu.RUnlock()
-		if !trusted {
-			return o.Response{}, errors.New("trust project in Settings before running workflows")
-		}
-	}
+	return m.Orchestration().Orchestrate(ctx, q)
+}
+
+func (m *WorkspaceManager) executeOrchestration(ctx context.Context, q o.Request) (o.Response, error) {
 	e, err := m.engine()
 	if err != nil {
 		return o.Response{}, err
 	}
 	switch q.Op {
 	case "workflow.schedule", "workflow.unschedule", "workflow.list":
-		if q.Dispatch != "" {
-			return o.Response{}, errors.New("worker scheduling disabled")
-		}
 		return e.Schedules(ctx, q)
 	case "run.artifacts", "run.diff", "run.integrate", "run.verify":
 		return m.runGit(ctx, e, q)
@@ -217,7 +209,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 		if t.Worktree == "new" {
 			root = m.root
 		}
-		head, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "HEAD").Output()
+		head, err := m.cmdRunner.Output(ctx, "", "git", "-C", root, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return loc, fmt.Errorf("cannot resolve git HEAD, use --worktree current for non-git projects: %w", err)
 		}

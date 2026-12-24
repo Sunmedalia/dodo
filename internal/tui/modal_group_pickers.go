@@ -79,18 +79,18 @@ func (a *App) openGroupRoundPickerModal(v *groupPaneView) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	rounds, err := eng.Store().ListRecentRounds(v.groupID, 30)
+	rounds, err := gp.ListRecentRounds(v.groupID, 30)
 	if err != nil {
 		a.Toast(err.Error())
 		return
 	}
 	gName := v.groupID
-	if g, gerr := eng.Store().GetGroup(v.groupID); gerr == nil {
+	if g, gerr := gp.GetGroup(v.groupID); gerr == nil {
 		gName = "#" + g.Name
 	}
 	var currentRoot int64
@@ -179,12 +179,12 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	members, err := eng.Store().ListMembers(v.groupID)
+	members, err := gp.ListMembers(v.groupID)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -239,7 +239,7 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 			if chair == "" || prompt == "" {
 				return fmt.Errorf("chair and review prompt are required")
 			}
-			res, err := a.mgr.StartCouncil(context.Background(), core.CouncilRequest{
+			res, err := a.groupPort().StartCouncil(context.Background(), core.CouncilRequest{
 				GroupRef:  v.groupID,
 				Reviewers: reviewers,
 				Chair:     chair,
@@ -265,12 +265,12 @@ func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	members, err := eng.Store().ListMembers(v.groupID)
+	members, err := gp.ListMembers(v.groupID)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -292,7 +292,7 @@ func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
 			Badge:  badge,
 			Value:  m.Alias + " " + m.AgentID + " " + m.Role,
 			Action: func() {
-				if _, err := eng.Summarize(v.groupID, v.roundRef, m.Alias); err != nil {
+				if _, err := gp.Summarize(v.groupID, v.roundRef, m.Alias); err != nil {
 					a.Toast(err.Error())
 					return
 				}
@@ -314,12 +314,12 @@ func (a *App) openGroupRemovePickerModal(v *groupPaneView) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	members, err := eng.Store().ListMembers(v.groupID)
+	members, err := gp.ListMembers(v.groupID)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -355,12 +355,12 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	members, err := eng.Store().ListMembers(v.groupID)
+	members, err := gp.ListMembers(v.groupID)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -392,7 +392,7 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 			Active:    m.Admin,
 			Value:     m.Alias + " " + m.AgentID,
 			Action: func() {
-				updated, uerr := a.mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+				updated, uerr := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 					Group:  v.groupID,
 					Member: m.ID,
 					Admin:  &nextAdmin,
@@ -424,12 +424,12 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	r, err := eng.Store().Round(v.groupID, v.roundRef)
+	r, err := gp.Round(v.groupID, v.roundRef)
 	if err != nil {
 		a.Toast("No failed or timed-out dispatches to retry")
 		return
@@ -465,7 +465,7 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 		return
 	}
 	if len(cands) == 1 {
-		a.confirmGroupDispatchRetry(eng, cands[0].msg, cands[0].disp)
+		a.confirmGroupDispatchRetry(gp, cands[0].msg, cands[0].disp)
 		return
 	}
 	items := make([]ModalItem, 0, len(cands))
@@ -482,7 +482,7 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 			BadgeTone: toneDanger,
 			Value:     cand.disp.MemberAlias + " " + cand.disp.Status + " " + cand.msg.Body,
 			Action: func() {
-				a.confirmGroupDispatchRetry(eng, cand.msg, cand.disp)
+				a.confirmGroupDispatchRetry(gp, cand.msg, cand.disp)
 			},
 		})
 	}

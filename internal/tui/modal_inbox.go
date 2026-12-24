@@ -15,13 +15,13 @@ func (a *App) syncInboxNotice() {
 	if a.mgr == nil {
 		return
 	}
-	ver := a.mgr.InboxVersion()
+	ver := a.inboxPort().Version()
 	if ver == a.lastInboxVer && !a.lastInboxPoll.IsZero() && time.Since(a.lastInboxPoll) < 500*time.Millisecond {
 		return
 	}
 	a.lastInboxVer = ver
 	a.lastInboxPoll = time.Now()
-	id, msg := a.mgr.LatestInboxNotice()
+	id, msg := a.inboxPort().LatestNotice()
 	if id == 0 || id <= a.lastInboxNoticeID || msg == nil {
 		return
 	}
@@ -151,11 +151,11 @@ func (a *App) postHumanInboxMessageWithReply(to, body string, replyTo uint64) bo
 		}
 	}
 	if replyTo > 0 {
-		if _, ok := a.mgr.GetInbox(replyTo); !ok {
+		if _, ok := a.inboxPort().Get(replyTo); !ok {
 			replyTo = 0
 		}
 	}
-	saved := a.mgr.PostInbox(inbox.Message{
+	saved := a.inboxPort().Post(inbox.Message{
 		WorkspaceID: wsID,
 		Workspace:   wsTitle,
 		PaneID:      paneID,

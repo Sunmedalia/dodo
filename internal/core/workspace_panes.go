@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/terminal"
 )
 
@@ -490,7 +490,7 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 			tab.Layout = &LayoutNode{PaneID: promoted.PaneID}
 			tab.ActivePaneID = promoted.PaneID
 			tab.ZoomedPaneID = 0
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID, PaneUID: p.UID})
+			m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID, PaneUID: p.UID})
 			go closePaneResources(p)
 			return false, nil
 		}
@@ -511,7 +511,7 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 			if tab == ws.WorkspaceTab {
 				ws.WorkspaceTab = ws.tabs[min(idx, len(ws.tabs)-1)]
 			}
-			m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID, PaneUID: p.UID})
+			m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: p.ID, PaneUID: p.UID})
 			go closePaneResources(p)
 			return false, nil
 		}
@@ -537,10 +537,10 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 				if wp.tab != nil {
 					wpTabID = wp.tab.ID
 				}
-				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: wpTabID, PaneID: wp.ID, PaneUID: wp.UID})
+				m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: wpTabID, PaneID: wp.ID, PaneUID: wp.UID})
 			}
 		}
-		m.publishEvent(daemon.MuxEvent{Type: "workspace.closed", WorkspaceID: ws.ID})
+		m.publishEvent(events.Event{Type: "workspace.closed", WorkspaceID: ws.ID})
 		for _, wp := range panes {
 			go closePaneResources(wp)
 		}
@@ -558,7 +558,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	if idx := tab.hiddenIndex(paneID); idx >= 0 {
 		tab.Hidden = append(tab.Hidden[:idx], tab.Hidden[idx+1:]...)
 		delete(ws.Panes, paneID)
-		m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
+		m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 		go closePaneResources(p)
 		return nil
 	}
@@ -580,7 +580,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				tab.Layout = &LayoutNode{PaneID: promoted.PaneID}
 				tab.ActivePaneID = promoted.PaneID
 				tab.ZoomedPaneID = 0
-				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
+				m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 				go closePaneResources(p)
 				return nil
 			}
@@ -600,7 +600,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				if tab == ws.WorkspaceTab {
 					ws.WorkspaceTab = ws.tabs[min(idx, len(ws.tabs)-1)]
 				}
-				m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
+				m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 				go closePaneResources(p)
 				return nil
 			}
@@ -619,7 +619,7 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	if tab.ActivePaneID == paneID {
 		tab.ActivePaneID = tab.Layout.LeafIDs()[0]
 	}
-	m.publishEvent(daemon.MuxEvent{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
+	m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 	go closePaneResources(p)
 	return nil
 }
@@ -667,7 +667,7 @@ func (m *WorkspaceManager) focusPaneLocked(ws *Workspace, p *Pane) {
 	if ws.ZoomedPaneID != p.ID {
 		ws.ZoomedPaneID = 0
 	}
-	m.publishEvent(daemon.MuxEvent{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
+	m.publishEvent(events.Event{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
 }
 
 // AddTerminalTab adds a new shell tab to the active (or first) terminal pane.
