@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +36,29 @@ func specNameSet(specs []llm.ToolSpec) map[string]bool {
 		out[sp.Name] = true
 	}
 	return out
+}
+
+func stringNameSet(names []string) map[string]bool {
+	out := make(map[string]bool, len(names))
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+func runnerToolSets(t *testing.T, cr *customBackendRunner) (active map[string]bool, all map[string]bool) {
+	t.Helper()
+	cs, ok := cr.sess.(ConfigurableSession)
+	if !ok {
+		t.Fatalf("session %T does not implement ConfigurableSession", cr.sess)
+	}
+	act, def := cs.ToolNames()
+	active = stringNameSet(act)
+	all = stringNameSet(act)
+	for _, n := range def {
+		all[n] = true
+	}
+	return active, all
 }
 
 func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
@@ -73,24 +97,24 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("expected standalone PaneAgent")
 	}
 	standalonePane.Agent.SetProviderFactory(providerFn)
-	initStandalone, err := standalonePane.Agent.initNativeRunner()
+	initStandalone, err := standalonePane.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("standalone initNativeRunner: %v", err)
+		t.Fatalf("standalone openBackendRunner: %v", err)
 	}
 	defer initStandalone.runner.Close()
-	standaloneSpecs := specNameSet(initStandalone.runner.registry.StableSpecs(true))
+	standaloneSpecs, standaloneAll := runnerToolSets(t, initStandalone.runner)
 	for _, name := range append(append([]string(nil), allWorkerNames...), allGroupNames...) {
 		if standaloneSpecs[name] {
 			t.Fatalf("standalone session leaked %q into StableSpecs", name)
 		}
 	}
 	for _, name := range []string{"WorkerStart", "WorkerStop", "TaskCreate", "NoticeAck", "WorkerList", "TaskStatus", "TaskWait"} {
-		if _, ok := initStandalone.runner.registry.Get(name); !ok {
+		if !standaloneAll[name] {
 			t.Fatalf("deferred worker tool %q not reachable via registry.Get", name)
 		}
 	}
 	for _, name := range allGroupNames {
-		if _, ok := initStandalone.runner.registry.Get(name); !ok {
+		if !standaloneAll[name] {
 			t.Fatalf("deferred group tool %q not reachable via registry.Get", name)
 		}
 	}
@@ -105,12 +129,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("failed to create dispatched worker PaneAgent")
 	}
 	workerPane.Agent.SetProviderFactory(providerFn)
-	initWorker, err := workerPane.Agent.initNativeRunner()
+	initWorker, err := workerPane.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("worker initNativeRunner: %v", err)
+		t.Fatalf("worker openBackendRunner: %v", err)
 	}
 	defer initWorker.runner.Close()
-	workerSpecs := specNameSet(initWorker.runner.registry.StableSpecs(true))
+	workerSpecs, workerAll := runnerToolSets(t, initWorker.runner)
 	for _, name := range dispatchedWorkerNames {
 		if !workerSpecs[name] {
 			t.Fatalf("dispatched worker missing %q in StableSpecs", name)
@@ -123,7 +147,7 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		if name == "WorkerStart" || name == "WorkerStop" || name == "TaskCreate" {
 			continue // workerTools omits coordinator-only tools when dispatch != ""
 		}
-		if _, ok := initWorker.runner.registry.Get(name); !ok {
+		if !workerAll[name] {
 			t.Fatalf("deferred group tool %q not reachable via registry.Get on worker", name)
 		}
 	}
@@ -147,12 +171,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("missing peer PaneAgent")
 	}
 	peerPane.Agent.SetProviderFactory(providerFn)
-	initPeer, err := peerPane.Agent.initNativeRunner()
+	initPeer, err := peerPane.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("peer initNativeRunner: %v", err)
+		t.Fatalf("peer openBackendRunner: %v", err)
 	}
 	defer initPeer.runner.Close()
-	peerSpecs := specNameSet(initPeer.runner.registry.StableSpecs(true))
+	peerSpecs, peerAll := runnerToolSets(t, initPeer.runner)
 	for _, name := range nonAdminGroupNames {
 		if !peerSpecs[name] {
 			t.Fatalf("non-admin group member missing %q in StableSpecs", name)
@@ -161,7 +185,7 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 	if peerSpecs["GroupSetHistory"] {
 		t.Fatal("non-admin group member must NOT expose GroupSetHistory in StableSpecs")
 	}
-	if _, ok := initPeer.runner.registry.Get("GroupSetHistory"); !ok {
+	if !peerAll["GroupSetHistory"] {
 		t.Fatal("GroupSetHistory must remain reachable via registry.Get when deferred")
 	}
 	for _, name := range allWorkerNames {
@@ -185,12 +209,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("missing admin PaneAgent")
 	}
 	adminPane.Agent.SetProviderFactory(providerFn)
-	initAdmin, err := adminPane.Agent.initNativeRunner()
+	initAdmin, err := adminPane.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("admin initNativeRunner: %v", err)
+		t.Fatalf("admin openBackendRunner: %v", err)
 	}
 	defer initAdmin.runner.Close()
-	adminSpecs := specNameSet(initAdmin.runner.registry.StableSpecs(true))
+	adminSpecs, _ := runnerToolSets(t, initAdmin.runner)
 	for _, name := range allGroupNames {
 		if !adminSpecs[name] {
 			t.Fatalf("admin group member missing %q in StableSpecs", name)
@@ -226,17 +250,17 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	ws := mgr.ActiveWorkspace()
 	p := ws.ActivePane()
 	p.Agent.SetProviderFactory(providerFn)
-	initRes, err := p.Agent.initNativeRunner()
+	initRes, err := p.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("initNativeRunner: %v", err)
+		t.Fatalf("openBackendRunner: %v", err)
 	}
-	if !p.Agent.installNativeRunner(context.Background(), initRes, nil) {
-		t.Fatal("installNativeRunner failed")
+	if !p.Agent.installBackendRunner(context.Background(), initRes, nil) {
+		t.Fatal("installBackendRunner failed")
 	}
-	reg := p.Agent.runner.(*nativeRunner).registry
+	cr := p.Agent.runner.(*customBackendRunner)
 
 	// Configured MCP server + default "auto" mode must activate mcp_call before Turn 1.
-	specsBefore := specNameSet(reg.StableSpecs(true))
+	specsBefore, _ := runnerToolSets(t, cr)
 	if !specsBefore["mcp_tool_search"] || !specsBefore["mcp_call"] {
 		t.Fatalf("expected mcp_tool_search and mcp_call active before Turn 1 when MCP servers configured, got search=%v call=%v", specsBefore["mcp_tool_search"], specsBefore["mcp_call"])
 	}
@@ -263,7 +287,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGroupMember attach g1: %v", err)
 	}
-	specsAfterAttach := specNameSet(reg.StableSpecs(true))
+	specsAfterAttach, _ := runnerToolSets(t, cr)
 	for _, name := range []string{"GroupPost", "GroupPass", "GroupClaim", "GroupRead", "GroupMembers"} {
 		if !specsAfterAttach[name] {
 			t.Fatalf("attached pane missing %q after attach", name)
@@ -288,7 +312,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGroupMember attach g2: %v", err)
 	}
-	if !specNameSet(reg.StableSpecs(true))["GroupSetHistory"] {
+	if specsAdmin, _ := runnerToolSets(t, cr); !specsAdmin["GroupSetHistory"] {
 		t.Fatal("admin attach in second group should promote GroupSetHistory")
 	}
 
@@ -306,7 +330,8 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	}
 
 	// Toggling admin off on g2 updates ToolScope() to isAdmin=false without busting active cache mid-session.
-	verBefore := reg.Version()
+	cs := cr.sess.(ConfigurableSession)
+	activeBefore, _ := cs.ToolNames()
 	if _, err := mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:  g2.ID,
 		Member: mem2.ID,
@@ -314,7 +339,8 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if reg.Version() != verBefore {
+	activeAfter, _ := cs.ToolNames()
+	if !reflect.DeepEqual(activeBefore, activeAfter) {
 		t.Fatal("revoking admin mid-session must not mutate active StableSpecs cache")
 	}
 	isMem, isAdmin, _ := p.Agent.ToolScope()
@@ -330,12 +356,12 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	ctrl.SetProviderFactory(providerFn)
 	ctrl.orchestrationTools = mgr.workerTools("pn_manual", []string{"DODO_DISPATCH_ID=dp_9"})
 	ctrl.SetMuxHooks([]string{"DODO_DISPATCH_ID=dp_9"}, nil)
-	initManual, err := ctrl.initNativeRunner()
+	initManual, err := ctrl.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("manual initNativeRunner: %v", err)
+		t.Fatalf("manual openBackendRunner: %v", err)
 	}
 	defer initManual.runner.Close()
-	manualSpecs := specNameSet(initManual.runner.registry.StableSpecs(true))
+	manualSpecs, _ := runnerToolSets(t, initManual.runner)
 	if !manualSpecs["WorkerReport"] || manualSpecs["mcp_call"] {
 		t.Fatalf("unexpected specs on manual controller: WorkerReport=%v mcp_call=%v", manualSpecs["WorkerReport"], manualSpecs["mcp_call"])
 	}
@@ -394,12 +420,12 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 		t.Fatal("missing restarted admin pane")
 	}
 	restartedPane.Agent.SetProviderFactory(providerFn)
-	initRestarted, err := restartedPane.Agent.initNativeRunner()
+	initRestarted, err := restartedPane.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("restarted initNativeRunner: %v", err)
+		t.Fatalf("restarted openBackendRunner: %v", err)
 	}
 	defer initRestarted.runner.Close()
-	if !specNameSet(initRestarted.runner.registry.StableSpecs(true))["GroupSetHistory"] {
+	if restartedSpecs, _ := runnerToolSets(t, initRestarted.runner); !restartedSpecs["GroupSetHistory"] {
 		t.Fatal("restarted admin member missing GroupSetHistory")
 	}
 
@@ -416,12 +442,12 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 		t.Fatal("missing reopened admin pane")
 	}
 	reopenedPane.Agent.SetProviderFactory(providerFn)
-	initReopened, err := reopenedPane.Agent.initNativeRunner()
+	initReopened, err := reopenedPane.Agent.openBackendRunner(context.Background(), "")
 	if err != nil {
-		t.Fatalf("reopened initNativeRunner: %v", err)
+		t.Fatalf("reopened openBackendRunner: %v", err)
 	}
 	defer initReopened.runner.Close()
-	if !specNameSet(initReopened.runner.registry.StableSpecs(true))["GroupSetHistory"] {
+	if reopenedSpecs, _ := runnerToolSets(t, initReopened.runner); !reopenedSpecs["GroupSetHistory"] {
 		t.Fatal("reopened admin member missing GroupSetHistory")
 	}
 }

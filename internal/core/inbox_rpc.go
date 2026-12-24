@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,20 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 )
+
+func deliveryRecordToDTO(rec InboxDeliveryRecord) *daemon.MuxInboxDeliveryRecord {
+	return &daemon.MuxInboxDeliveryRecord{
+		MessageID: rec.MessageID,
+		DisplayID: rec.DisplayID,
+		State:     string(rec.State),
+		RunID:     rec.RunID,
+		Target:    rec.Target,
+		Kind:      rec.Kind,
+		LastError: rec.LastError,
+		Attempts:  rec.Attempts,
+		UpdatedAt: rec.UpdatedAt,
+	}
+}
 
 func inboxControlErr(err error) error {
 	if err == nil {
@@ -59,33 +74,95 @@ func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxRes
 		}, nil
 
 	case "get":
-		id := req.MessageID
-		if strings.TrimSpace(req.MessageRef) != "" {
-			rid, rerr := s.ResolveID(req.MessageRef)
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			id = rid
-		} else if id == 0 && len(req.MessageRefs) > 0 {
-			rid, rerr := s.ResolveID(req.MessageRefs[0])
-			if rerr != nil {
-				return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-			}
-			id = rid
-		} else if id == 0 && len(req.IDs) > 0 {
-			id = req.IDs[0]
-		}
-		if id == 0 {
-			return daemon.MuxInboxResponse{}, invalidControl("inbox get requires a message id")
+		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		msg, ok := s.Get(id)
 		if !ok {
 			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", inbox.FormatMessageID(id)))
 		}
+		var delDTO *daemon.MuxInboxDeliveryRecord
+		if rec, found := s.DeliveryStatus(msg.DisplayID()); found {
+			delDTO = deliveryRecordToDTO(rec)
+		}
 		return daemon.MuxInboxResponse{
-			OK:      true,
-			Path:    s.Path(),
-			Message: &msg,
+			OK:       true,
+			Path:     s.Path(),
+			Message:  &msg,
+			Delivery: delDTO,
+		}, nil
+
+	case "delivery":
+		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		}
+		ref := strings.TrimSpace(req.MessageRef)
+		if ref == "" {
+			ref = inbox.FormatMessageID(id)
+		}
+		rec, ok := s.DeliveryStatus(ref)
+		if !ok {
+			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", ref))
+		}
+		return daemon.MuxInboxResponse{
+			OK:       true,
+			Path:     s.Path(),
+			Delivery: deliveryRecordToDTO(rec),
+		}, nil
+
+	case "pending_retries", "pending-retries":
+		recs := s.PendingScheduleRetries()
+		dtos := make([]daemon.MuxInboxDeliveryRecord, 0, len(recs))
+		for _, rec := range recs {
+			dtos = append(dtos, *deliveryRecordToDTO(rec))
+		}
+		return daemon.MuxInboxResponse{
+			OK:         true,
+			Path:       s.Path(),
+			Deliveries: dtos,
+			Total:      len(dtos),
+		}, nil
+
+	case "retry_schedule", "retry-schedule":
+		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		}
+		ref := strings.TrimSpace(req.MessageRef)
+		if ref == "" {
+			ref = inbox.FormatMessageID(id)
+		}
+		rec, rerr := s.RetryScheduleNotification(context.Background(), ref)
+		if rerr != nil {
+			return daemon.MuxInboxResponse{OK: false, Path: s.Path(), Delivery: deliveryRecordToDTO(rec)}, inboxControlErr(rerr)
+		}
+		return daemon.MuxInboxResponse{
+			OK:       true,
+			Path:     s.Path(),
+			Delivery: deliveryRecordToDTO(rec),
+			Affected: 1,
+		}, nil
+
+	case "complete":
+		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
+		if err != nil {
+			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		}
+		ref := strings.TrimSpace(req.MessageRef)
+		if ref == "" {
+			ref = inbox.FormatMessageID(id)
+		}
+		if !s.MarkDeliveryCompleted(ref) {
+			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", ref))
+		}
+		rec, _ := s.DeliveryStatus(ref)
+		return daemon.MuxInboxResponse{
+			OK:       true,
+			Path:     s.Path(),
+			Delivery: deliveryRecordToDTO(rec),
+			Affected: 1,
 		}, nil
 
 	case "list":
@@ -104,7 +181,7 @@ func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxRes
 		return s.handleRPCClear(req)
 
 	default:
-		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|get|send|ack|unack|delete|clear|path)", req.Action))
+		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|get|send|ack|unack|delete|clear|path|delivery|pending_retries|retry_schedule|complete)", req.Action))
 	}
 }
 
@@ -112,13 +189,9 @@ func (s *InboxService) handleRPCList(req daemon.MuxInboxRequest) (daemon.MuxInbo
 	if req.Limit < 0 {
 		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
 	}
-	sinceID := req.SinceID
-	if sinceID == 0 && strings.TrimSpace(req.SinceRef) != "" {
-		rid, rerr := s.ResolveID(req.SinceRef)
-		if rerr != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-		}
-		sinceID = rid
+	sinceID, rerr := inbox.ResolveSinceID(s, req.SinceID, req.SinceRef)
+	if rerr != nil {
+		return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 	}
 	wsID := 0
 	if !req.AllWorkspaces {
@@ -183,19 +256,9 @@ func (s *InboxService) handleRPCList(req daemon.MuxInboxRequest) (daemon.MuxInbo
 }
 
 func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	if err := inbox.ValidateContent(req.Title, req.Body); err != nil {
-		return daemon.MuxInboxResponse{}, invalidControl(err.Error())
-	}
-	body := strings.TrimSpace(req.Body)
-	title := strings.TrimSpace(req.Title)
-	if body == "" && title == "" {
-		return daemon.MuxInboxResponse{}, invalidControl("inbox send requires title or body")
-	}
-	if title == "" {
-		title = body
-		if nl := strings.IndexByte(title, '\n'); nl >= 0 {
-			title = title[:nl]
-		}
+	title, body, kind, perr := inbox.PrepareToolSend(req.Title, req.Body, req.Kind)
+	if perr != nil {
+		return daemon.MuxInboxResponse{}, invalidControl(perr.Error())
 	}
 	wsID := req.WorkspaceID
 	wsTitle := ""
@@ -263,10 +326,6 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 	if from == "" {
 		from = "external"
 	}
-	kind, kerr := inbox.ValidateKind(req.Kind)
-	if kerr != nil {
-		return daemon.MuxInboxResponse{}, invalidControl(kerr.Error())
-	}
 	saved, err := s.PostErr(inbox.Message{
 		WorkspaceID:    wsID,
 		Workspace:      wsTitle,
@@ -290,11 +349,16 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 	if err != nil {
 		warning = strings.TrimSpace(warning + " " + err.Error())
 	}
+	var delDTO *daemon.MuxInboxDeliveryRecord
+	if rec, found := s.DeliveryStatus(saved.DisplayID()); found {
+		delDTO = deliveryRecordToDTO(rec)
+	}
 	return daemon.MuxInboxResponse{
 		OK:       true,
 		Path:     s.Path(),
 		Message:  &saved,
 		Affected: 1,
+		Delivery: delDTO,
 		Warning:  warning,
 	}, nil
 }
@@ -332,31 +396,9 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 	if !inbox.ValidIdentity(reader) {
 		return daemon.MuxInboxResponse{}, invalidControl("ack/unack requires a valid reader")
 	}
-	ids := append([]uint64(nil), req.IDs...)
-	if len(req.MessageRefs) > 0 {
-		resolved, rerr := s.ResolveIDs(req.MessageRefs)
-		if rerr != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-		}
-		ids = append(ids, resolved...)
-	}
-	upToID := req.UpToID
-	if upToID == 0 && strings.TrimSpace(req.UpToRef) != "" {
-		rid, rerr := s.ResolveID(req.UpToRef)
-		if rerr != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-		}
-		upToID = rid
-	}
-	if len(ids) == 0 && upToID == 0 && strings.TrimSpace(req.MessageRef) != "" {
-		rid, rerr := s.ResolveID(req.MessageRef)
-		if rerr != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-		}
-		ids = []uint64{rid}
-	}
-	if len(ids) == 0 && upToID == 0 && req.MessageID > 0 {
-		ids = []uint64{req.MessageID}
+	ids, upToID, rerr := inbox.ResolveToolTargets(s, req.IDs, req.MessageRefs, req.UpToID, req.UpToRef, req.MessageID, req.MessageRef)
+	if rerr != nil {
+		return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 	}
 	if req.WorkspaceID < 0 || (req.AllMessages && (len(ids) > 0 || upToID > 0)) || (len(ids) > 0 && upToID > 0) {
 		return daemon.MuxInboxResponse{}, invalidControl("invalid inbox read scope")
@@ -457,27 +499,14 @@ func (s *InboxService) handleRPCDelete(req daemon.MuxInboxRequest) (daemon.MuxIn
 			return daemon.MuxInboxResponse{}, inboxControlErr(err)
 		}
 		if n > 0 {
+			s.pruneMissingDeliveries(false)
 			s.emitChange()
 		}
 		return daemon.MuxInboxResponse{OK: true, Path: s.Path(), Affected: n, Skipped: skipped}, nil
 	}
-	ids := append([]uint64(nil), req.IDs...)
-	if len(req.MessageRefs) > 0 {
-		resolved, rerr := s.ResolveIDs(req.MessageRefs)
-		if rerr != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-		}
-		ids = append(ids, resolved...)
-	}
-	if len(ids) == 0 && strings.TrimSpace(req.MessageRef) != "" {
-		rid, rerr := s.ResolveID(req.MessageRef)
-		if rerr != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
-		}
-		ids = []uint64{rid}
-	}
-	if len(ids) == 0 && req.MessageID > 0 {
-		ids = []uint64{req.MessageID}
+	ids, _, rerr := inbox.ResolveToolTargets(s, req.IDs, req.MessageRefs, 0, "", req.MessageID, req.MessageRef)
+	if rerr != nil {
+		return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
 	}
 	if len(ids) == 0 {
 		return daemon.MuxInboxResponse{}, invalidControl("inbox delete requires at least one message id")

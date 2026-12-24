@@ -11,30 +11,31 @@ import (
 	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 )
 
 // LoopKind distinguishes continuous iteration loops from periodic scheduled loops.
-type LoopKind string
+type LoopKind = contract.LoopKind
 
 const (
-	LoopKindContinuous LoopKind = "continuous"
-	LoopKindPeriodic   LoopKind = "periodic"
+	LoopKindContinuous = contract.LoopKindContinuous
+	LoopKindPeriodic   = contract.LoopKindPeriodic
 )
 
 // LoopStatus represents the lifecycle state of a /loop run.
-type LoopStatus string
+type LoopStatus = contract.LoopStatus
 
 const (
-	LoopIdle      LoopStatus = ""
-	LoopRunning   LoopStatus = "running"
-	LoopWaiting   LoopStatus = "waiting"
-	LoopPaused    LoopStatus = "paused"
-	LoopCompleted LoopStatus = "completed"
-	LoopFailed    LoopStatus = "failed"
-	LoopCancelled LoopStatus = "cancelled"
+	LoopIdle      = contract.LoopIdle
+	LoopRunning   = contract.LoopRunning
+	LoopWaiting   = contract.LoopWaiting
+	LoopPaused    = contract.LoopPaused
+	LoopCompleted = contract.LoopCompleted
+	LoopFailed    = contract.LoopFailed
+	LoopCancelled = contract.LoopCancelled
 )
 
 const (
@@ -50,47 +51,13 @@ var (
 )
 
 // LoopConfig configures a continuous or periodic /loop run.
-type LoopConfig struct {
-	Prompt        string        `json:"prompt"`
-	Kind          LoopKind      `json:"kind"`
-	Interval      time.Duration `json:"interval,omitempty"`
-	MaxIterations int           `json:"maxIterations,omitempty"`
-	UntilCmd      string        `json:"untilCmd,omitempty"`
-	UntilMatch    string        `json:"untilMatch,omitempty"`
-	FreshContext  bool          `json:"freshContext,omitempty"`
-	MaxCostUSD    float64       `json:"maxCostUsd,omitempty"`
-	Timeout       time.Duration `json:"timeout,omitempty"`
-	Cooldown      time.Duration `json:"cooldown,omitempty"`
-}
+type LoopConfig = contract.LoopConfig
 
 // LoopState tracks runtime progress for an active or recent Loop.
-type LoopState struct {
-	ID                string     `json:"id"`
-	Config            LoopConfig `json:"config"`
-	Status            LoopStatus `json:"status"`
-	Iteration         int        `json:"iteration"`
-	LastOutcome       string     `json:"lastOutcome,omitempty"` // "ok" | "error" | "until_met" | "cancelled"
-	LastSummary       string     `json:"lastSummary,omitempty"`
-	LastUntilOut      string     `json:"lastUntilOut,omitempty"`
-	LastError         string     `json:"lastError,omitempty"`
-	ConsecutiveErrors int        `json:"consecutiveErrors,omitempty"`
-	StartedAt         time.Time  `json:"startedAt"`
-	LastRunAt         time.Time  `json:"lastRunAt,omitempty"`
-	NextRunAt         time.Time  `json:"nextRunAt,omitempty"`
-	TotalCostNano     int64      `json:"totalCostNano,omitempty"`
-}
-
-// IsActive reports whether the Loop is currently running, waiting, or paused.
-func (l *LoopState) IsActive() bool {
-	return l != nil && (l.Status == LoopRunning || l.Status == LoopWaiting || l.Status == LoopPaused)
-}
+type LoopState = contract.LoopState
 
 func cloneLoopState(l *LoopState) *LoopState {
-	if l == nil {
-		return nil
-	}
-	cp := *l
-	return &cp
+	return contract.CloneLoopState(l)
 }
 
 // NormalizeLoopConfig validates and fills defaults on cfg.

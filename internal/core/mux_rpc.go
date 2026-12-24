@@ -138,8 +138,14 @@ func (a managerRPCAdapter) ReviewList(req daemon.MuxReviewListRequest) (daemon.M
 func (a managerRPCAdapter) ReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
 	return a.m.muxReviewDecide(req)
 }
+func (a managerRPCAdapter) ReviewContext(req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error) {
+	return a.m.muxReviewContext(req)
+}
 func (a managerRPCAdapter) Hook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error) {
 	return a.m.muxHook(ctx, req)
+}
+func (a managerRPCAdapter) Diagnostics(ctx context.Context, req daemon.MuxDiagnosticsRequest) (daemon.MuxDiagnosticsResponse, error) {
+	return a.m.muxDiagnostics(ctx, req)
 }
 
 func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
@@ -155,6 +161,7 @@ func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterInboxHandlers(r, m.Inbox())
 	muxrpc.RegisterGroupHandlers(r, m.Groups())
 	muxrpc.RegisterOrchestrationHandlers(r, m.Orchestration())
+	muxrpc.RegisterDiagnosticsHandlers(r, ad)
 	return r
 }
 

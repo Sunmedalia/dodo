@@ -13,14 +13,18 @@ import (
 // Options configures a remote RPC client talking to dodo-server / dodo daemon.
 type Options struct {
 	ClientID string
+	// Control optionally overrides the underlying daemon.Control transport
+	// (used by CLI DI tests and custom transports).
+	Control func(ctx context.Context, sockPath, action string, req, resp any) error
 }
 
 // RPCClient implements every purpose-segregated appport interface over the
 // daemon control & event transport without importing internal/core,
 // internal/agent, internal/orchestration, SQLite, or internal/tui.
 type RPCClient struct {
-	endpoint string
-	clientID string
+	endpoint  string
+	clientID  string
+	controlFn func(ctx context.Context, sockPath, action string, req, resp any) error
 }
 
 // NewRPCClient constructs a remote WorkbenchClient bound to endpoint (Unix
@@ -30,17 +34,30 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 	if id == "" {
 		id = "remote-client"
 	}
-	c := &RPCClient{endpoint: strings.TrimSpace(endpoint), clientID: id}
-	return appport.WorkbenchClient{
-		Queries:   c,
-		Layout:    c,
-		Agent:     c,
-		Approvals: c,
-		Review:    c,
-		Tasks:     c,
-		Terminal:  c,
-		Events:    c,
+	c := &RPCClient{
+		endpoint:  strings.TrimSpace(endpoint),
+		clientID:  id,
+		controlFn: opts.Control,
 	}
+	return appport.WorkbenchClient{
+		Queries:     c,
+		Layout:      c,
+		Agent:       c,
+		Approvals:   c,
+		Review:      c,
+		Tasks:       c,
+		Terminal:    c,
+		Events:      c,
+		Diagnostics: c,
+		Restore:     c,
+	}
+}
+
+func (c *RPCClient) control(ctx context.Context, action string, req, resp any) error {
+	if c.controlFn != nil {
+		return c.controlFn(ctx, c.endpoint, action, req, resp)
+	}
+	return daemon.Control(ctx, c.endpoint, action, req, resp)
 }
 
 func mapRPCErr(err error) error {
@@ -78,125 +95,9 @@ func mapRPCErr(err error) error {
 	return appport.WrapError(appport.CodeUnavailable, err.Error(), err)
 }
 
-func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapshot, error) {
-	var raw daemon.MuxListResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxList, daemon.MuxListRequest{}, &raw); err != nil {
-		return appport.WorkspaceSnapshot{}, mapRPCErr(err)
-	}
-	ver := raw.StructuralRevision
-	if ver == 0 {
-		ver = raw.EventSeq
-	}
-	out := appport.WorkspaceSnapshot{
-		DaemonID:          raw.DaemonID,
-		Version:           ver,
-		ActiveWorkspaceID: raw.ActiveWSID,
-	}
-	for _, ws := range raw.Workspaces {
-		wsInfo := appport.WorkspaceInfo{
-			ID:             ws.ID,
-			Ref:            ws.Ref,
-			UID:            ws.UID,
-			Title:          ws.Title,
-			Root:           ws.WorkRoot,
-			Branch:         ws.Branch,
-			IsWorktree:     ws.Worktree,
-			Active:         ws.Active,
-			ActivePaneID:   ws.ActivePaneID,
-			PendingReviews: ws.PendingReviews,
-		}
-		for _, p := range ws.Panes {
-			pi := appport.PaneInfo{
-				WorkspaceID:        ws.ID,
-				WorkspaceTitle:     ws.Title,
-				TabID:              p.TabID,
-				PaneID:             p.PaneID,
-				Ref:                p.Ref,
-				UID:                p.UID,
-				Kind:               p.Kind,
-				Title:              p.Title,
-				Branch:             p.Branch,
-				CWD:                p.CWD,
-				Focused:            p.Focused,
-				Zoomed:             p.Zoomed,
-				State:              p.State,
-				AgentID:            p.AgentID,
-				AgentState:         p.AgentState,
-				AgentTurnActive:    p.AgentTurnActive,
-				PendingPermissions: p.PendingPermissions,
-				Blocked:            p.Blocked,
-				BlockSummary:       p.BlockSummary,
-			}
-			if p.PaneID == ws.ActivePaneID {
-				wsInfo.ActivePaneUID = p.UID
-				if ws.Active {
-					out.ActivePaneUID = p.UID
-				}
-			}
-			out.Panes = append(out.Panes, pi)
-		}
-		out.Workspaces = append(out.Workspaces, wsInfo)
-	}
-	return out, nil
-}
-
-func (c *RPCClient) NewWorkspace(ctx context.Context, title string) (appport.WorkspaceInfo, error) {
-	var resp daemon.MuxNewWorkspaceResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxNewWorkspace, daemon.MuxNewWorkspaceRequest{Title: title}, &resp); err != nil {
-		return appport.WorkspaceInfo{}, mapRPCErr(err)
-	}
-	ws := resp.Workspace
-	return appport.WorkspaceInfo{
-		ID:             ws.ID,
-		Ref:            ws.Ref,
-		UID:            ws.UID,
-		Title:          ws.Title,
-		Root:           ws.WorkRoot,
-		Branch:         ws.Branch,
-		IsWorktree:     ws.Worktree,
-		Active:         ws.Active,
-		ActivePaneID:   ws.ActivePaneID,
-		PendingReviews: ws.PendingReviews,
-	}, nil
-}
-
-func (c *RPCClient) SplitPane(ctx context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {
-	axis := "horizontal"
-	if strings.EqualFold(req.Direction, "down") || strings.EqualFold(req.Direction, "vertical") {
-		axis = "vertical"
-	}
-	var resp daemon.MuxSplitResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxSplit, daemon.MuxSplitRequest{
-		Target: req.Target,
-		Axis:   axis,
-		Kind:   req.Kind,
-	}, &resp); err != nil {
-		return appport.PaneInfo{}, mapRPCErr(err)
-	}
-	p := resp.Pane
-	return appport.PaneInfo{
-		WorkspaceID: p.WorkspaceID,
-		TabID:       p.TabID,
-		PaneID:      p.PaneID,
-		Ref:         p.Ref,
-		UID:         p.UID,
-		Kind:        p.Kind,
-		Title:       p.Title,
-		Focused:     p.Focused,
-	}, nil
-}
-
-func (c *RPCClient) FocusPane(ctx context.Context, target string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionMuxFocus, daemon.MuxTargetRequest{Target: target}, nil))
-}
-
-func (c *RPCClient) ClosePane(ctx context.Context, target string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionMuxKillPane, daemon.MuxTargetRequest{Target: target}, nil))
-}
-
 func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
 	var resp daemon.MuxAgentSnapshotResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxAgentSnapshot, daemon.MuxAgentSnapshotRequest{Target: target}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxAgentSnapshot, daemon.MuxAgentSnapshotRequest{Target: target}, &resp); err != nil {
 		return appport.AgentTranscriptSnapshot{}, mapRPCErr(err)
 	}
 	items := make([]appport.TranscriptItem, 0, len(resp.Items))
@@ -243,10 +144,11 @@ func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.A
 
 func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
 	var resp daemon.MuxPromptResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
-		Target: req.Target,
-		Prompt: req.Prompt,
-		Wait:   req.Wait,
+	if err := c.control(ctx, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
+		Target:     req.Target,
+		Prompt:     req.Prompt,
+		FocusPaths: append([]string(nil), req.FocusPaths...),
+		Wait:       req.Wait,
 	}, &resp); err != nil {
 		return mapRPCErr(err)
 	}
@@ -264,16 +166,112 @@ func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) e
 }
 
 func (c *RPCClient) CancelAgent(ctx context.Context, target string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "cancel"}, nil))
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "cancel"}, nil))
 }
 
 func (c *RPCClient) SetAgentMode(ctx context.Context, target, mode string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode}, nil))
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode}, nil))
+}
+
+func (c *RPCClient) SetAgentModel(ctx context.Context, target, providerID, model string) error {
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model}, nil))
+}
+
+func (c *RPCClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error {
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp}, nil))
+}
+
+func (c *RPCClient) ClearAgent(ctx context.Context, target string) error {
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "clear"}, nil))
+}
+
+func (c *RPCClient) CompactAgent(ctx context.Context, target, focus string) (string, error) {
+	var resp daemon.MuxAgentResponse
+	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus}, &resp); err != nil {
+		return "", mapRPCErr(err)
+	}
+	return resp.Message, nil
+}
+
+func (c *RPCClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
+	var resp daemon.MuxAgentResponse
+	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"}, &resp); err != nil {
+		return nil, mapRPCErr(err)
+	}
+	out := make([]appport.RewindPointInfo, 0, len(resp.RewindPoints))
+	for _, pt := range resp.RewindPoints {
+		out = append(out, appport.RewindPointInfo{
+			ID:           pt.ID,
+			CheckpointID: pt.CheckpointID,
+			BeforeNodeID: pt.BeforeNodeID,
+			Prompt:       pt.Prompt,
+			CreatedAt:    pt.CreatedAt,
+			FilesCount:   pt.FilesCount,
+			Files:        append([]string(nil), pt.Files...),
+		})
+	}
+	return out, nil
+}
+
+func (c *RPCClient) RewindAgent(ctx context.Context, target, checkpointID string) (string, error) {
+	var resp daemon.MuxAgentResponse
+	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID}, &resp); err != nil {
+		return "", mapRPCErr(err)
+	}
+	return resp.Message, nil
+}
+
+func (c *RPCClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
+	var resp daemon.MuxAgentResponse
+	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"}, &resp); err != nil {
+		return nil, mapRPCErr(err)
+	}
+	out := make([]appport.AgentSessionSummary, 0, len(resp.Sessions))
+	for _, s := range resp.Sessions {
+		out = append(out, appport.AgentSessionSummary{
+			ID:           s.ID,
+			Title:        s.Title,
+			ProviderID:   s.ProviderID,
+			Model:        s.Model,
+			MessageCount: s.MessageCount,
+			UpdatedAt:    s.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (c *RPCClient) ResumeAgentSession(ctx context.Context, target, sessionID string) error {
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID}, nil))
+}
+
+func (c *RPCClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
+	var resp daemon.MuxAgentResponse
+	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "capabilities"}, &resp); err != nil {
+		return appport.AgentCapabilities{}, mapRPCErr(err)
+	}
+	if resp.Capabilities == nil {
+		return appport.AgentCapabilities{}, nil
+	}
+	cp := resp.Capabilities
+	return appport.AgentCapabilities{
+		Name:                    cp.Name,
+		Kind:                    cp.Kind,
+		SupportsResume:          cp.SupportsResume,
+		SupportsApproval:        cp.SupportsApproval,
+		SupportsRewind:          cp.SupportsRewind,
+		SupportsCompact:         cp.SupportsCompact,
+		SupportsGoal:            cp.SupportsGoal,
+		SupportsLoop:            cp.SupportsLoop,
+		SupportsStreamingEvents: cp.SupportsStreamingEvents,
+		HostInbox:               cp.HostInbox,
+		HostGroup:               cp.HostGroup,
+		HostOrchestration:       cp.HostOrchestration,
+	}, nil
 }
 
 func (c *RPCClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
 	var resp daemon.MuxPermissionsResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{Target: target}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{Target: target}, &resp); err != nil {
 		return nil, mapRPCErr(err)
 	}
 	out := make([]appport.PermissionItem, 0, len(resp.Permissions))
@@ -289,7 +287,7 @@ func (c *RPCClient) ResolvePermission(ctx context.Context, dec appport.ApprovalD
 		clientID = c.clientID
 	}
 	var resp daemon.MuxApproveResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxApprove, daemon.MuxApproveRequest{
+	if err := c.control(ctx, daemon.ActionMuxApprove, daemon.MuxApproveRequest{
 		Target:       dec.Target,
 		PermissionID: dec.PermissionID,
 		Decision:     dec.Decision,
@@ -318,140 +316,55 @@ func (c *RPCClient) ResolvePermission(ctx context.Context, dec appport.ApprovalD
 	return res, nil
 }
 
-func (c *RPCClient) ListReviewFiles(ctx context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
-	var resp daemon.MuxReviewListResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxReviewList, daemon.MuxReviewListRequest{WorkspaceID: workspaceID}, &resp); err != nil {
-		return appport.ReviewSnapshot{}, mapRPCErr(err)
-	}
-	out := appport.ReviewSnapshot{WorkspaceID: resp.WorkspaceID, StateGen: resp.StateGen}
-	for _, f := range resp.Files {
-		out.Files = append(out.Files, appport.ReviewFileSummary{
-			Path:        f.Path,
-			RelPath:     f.RelPath,
-			Status:      f.Status,
-			Added:       f.Added,
-			Removed:     f.Removed,
-			Revision:    f.Revision,
-			ContentHash: f.ContentHash,
-			Diff:        f.Diff,
-		})
-	}
-	return out, nil
-}
-
-func (c *RPCClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {
-	var resp daemon.MuxReviewDecideResponse
-	err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxReviewDecide, daemon.MuxReviewDecideRequest{
-		WorkspaceID:      dec.WorkspaceID,
-		Path:             dec.Path,
-		Action:           dec.Action,
-		ExpectedRevision: dec.ExpectedRevision,
-		ExpectedHash:     dec.ExpectedHash,
-	}, &resp)
-	if err != nil {
-		return appport.ReviewDecisionResult{
-			Applied: false,
-			Path:    dec.Path,
-			Action:  dec.Action,
-			Message: err.Error(),
-		}, mapRPCErr(err)
-	}
-	return appport.ReviewDecisionResult{
-		Applied: resp.OK,
-		Path:    resp.Path,
-		Action:  resp.Action,
-		Message: resp.Message,
-	}, nil
-}
-
-func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) {
-	var resp daemon.MuxOrchestrationResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.list"}, &resp); err != nil {
-		return nil, mapRPCErr(err)
-	}
-	out := make([]appport.RunSummary, 0, len(resp.Runs))
-	for _, r := range resp.Runs {
-		rs := appport.RunSummary{ID: r.ID, Title: r.Title, Status: r.Status}
-		for _, t := range r.Tasks {
-			ts := appport.TaskSummary{ID: t.ID, Title: t.Title, Status: t.Status, Agent: t.Agent, Reason: t.Reason}
-			if n := len(t.Attempts); n > 0 {
-				last := t.Attempts[n-1]
-				ts.WorkerID = last.Worker
-				ts.PaneUID = last.Pane
-			}
-			for _, g := range t.Gates {
-				ts.Gates = append(ts.Gates, appport.GateSummary{
-					ID:         g.ID,
-					Question:   g.Question,
-					Options:    append([]string(nil), g.Options...),
-					Resolution: g.Resolution,
-				})
-			}
-			rs.Tasks = append(rs.Tasks, ts)
-		}
-		out = append(out, rs)
-	}
-	return out, nil
-}
-
-func (c *RPCClient) CreateRun(ctx context.Context, title string) (string, error) {
-	var resp daemon.MuxOrchestrationResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.create", Title: title}, &resp); err != nil {
-		return "", mapRPCErr(err)
-	}
-	return resp.RunID, nil
-}
-
-func (c *RPCClient) ResolveGate(ctx context.Context, gateID, choice string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "gate.resolve", ID: gateID, Choice: choice}, nil))
-}
-
-func (c *RPCClient) StopWorker(ctx context.Context, workerID string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "worker.stop", ID: workerID}, nil))
-}
-
-func (c *RPCClient) RetryTask(ctx context.Context, runID, taskID, agent string) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "task.retry", Run: runID, ID: taskID, Agent: agent}, nil))
-}
-
-func (c *RPCClient) CapturePane(ctx context.Context, target string, lines int) (appport.TerminalCapture, error) {
-	var resp daemon.MuxCaptureResponse
-	if err := daemon.Control(ctx, c.endpoint, daemon.ActionMuxCapture, daemon.MuxCaptureRequest{Target: target, LastLines: lines}, &resp); err != nil {
-		return appport.TerminalCapture{}, mapRPCErr(err)
-	}
-	return appport.TerminalCapture{
-		WorkspaceID: resp.WorkspaceID,
-		PaneID:      resp.PaneID,
-		PaneUID:     resp.PaneUID,
-		Lines:       append([]string(nil), resp.Lines...),
-	}, nil
-}
-
-func (c *RPCClient) SendTerminalInput(ctx context.Context, target, text string, enter bool) error {
-	return mapRPCErr(daemon.Control(ctx, c.endpoint, daemon.ActionMuxSend, daemon.MuxSendRequest{
-		Target:  target,
-		Args:    []string{text},
-		Literal: true,
-		Enter:   enter,
-	}, nil))
-}
-
 func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
+	return c.subscribeStream(ctx, daemon.MuxSubscribeRequest{
+		Kind:             "events",
+		Target:           req.Target,
+		Types:            req.Types,
+		SinceSeq:         req.SinceSeq,
+		ExpectedDaemonID: req.ExpectedDaemonID,
+		Replay:           req.Replay || req.SinceSeq > 0,
+	})
+}
+
+func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, func() {}, mapRPCErr(err)
+	}
 	subCtx, cancel := context.WithCancel(ctx)
 	ch := make(chan appport.EventEnvelope, 128)
 	ready := make(chan error, 1)
 	readySent := false
-	droppedSinceLast := false
+	pushEv := func(env appport.EventEnvelope) error {
+		select {
+		case ch <- env:
+			return nil
+		case <-subCtx.Done():
+			return subCtx.Err()
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			env.ResyncRequired = true
+			if env.ResyncReason == "" {
+				env.ResyncReason = "client_buffer_overflow"
+			}
+			select {
+			case ch <- env:
+			case <-subCtx.Done():
+				return subCtx.Err()
+			default:
+			}
+			return nil
+		}
+	}
 	go func() {
 		defer close(ch)
-		err := daemon.SubscribeWithReady(subCtx, c.endpoint, daemon.MuxSubscribeRequest{
-			Kind:             "events",
-			Target:           req.Target,
-			Types:            req.Types,
-			SinceSeq:         req.SinceSeq,
-			ExpectedDaemonID: req.ExpectedDaemonID,
-			Replay:           req.Replay || req.SinceSeq > 0,
-		}, func() {
+		err := daemon.SubscribeWithReady(subCtx, c.endpoint, subReq, func() {
 			if !readySent {
 				readySent = true
 				ready <- nil
@@ -461,7 +374,7 @@ func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRe
 			if json.Unmarshal(raw, &ev) != nil {
 				return nil
 			}
-			env := appport.EventEnvelope{
+			return pushEv(appport.EventEnvelope{
 				DaemonID:       ev.DaemonID,
 				Seq:            ev.Seq,
 				Type:           ev.Type,
@@ -475,26 +388,19 @@ func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRe
 				Text:           ev.Text,
 				ResyncRequired: ev.ResyncRequired,
 				ResyncReason:   ev.ResyncReason,
-			}
-			if droppedSinceLast {
-				env.ResyncRequired = true
-				if env.ResyncReason == "" {
-					env.ResyncReason = "client_buffer_overflow"
-				}
-			}
-			select {
-			case ch <- env:
-				droppedSinceLast = false
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
-				droppedSinceLast = true
-			}
-			return nil
+			})
 		})
 		if !readySent {
 			readySent = true
 			ready <- mapRPCErr(err)
+			return
+		}
+		if err != nil && subCtx.Err() == nil {
+			_ = pushEv(appport.EventEnvelope{
+				Type:           "events.resync_required",
+				ResyncRequired: true,
+				ResyncReason:   "stream_error: " + err.Error(),
+			})
 		}
 	}()
 	if err := <-ready; err != nil {

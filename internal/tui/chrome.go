@@ -483,7 +483,7 @@ func (a *App) newWorkspaceTab() {
 
 func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
 	wsID, _ := a.viewScope()
-	p, newTabID := a.mgr.NewWorkspaceTabIn(wsID, kind, !a.viewOverride)
+	p, newTabID := a.wsOpsPort().NewWorkspaceTabIn(wsID, kind, !a.viewOverride)
 	if a.viewOverride && newTabID > 0 {
 		a.viewTabID = newTabID
 	}
@@ -501,7 +501,7 @@ func (a *App) switchWorkspaceTab(workspaceID, tabID int) {
 		}
 		return
 	}
-	if a.mgr.SwitchWorkspaceTab(workspaceID, tabID) {
+	if a.wsOpsPort().SwitchWorkspaceTab(workspaceID, tabID) {
 		a.SyncFocusWithActivePane()
 	}
 }

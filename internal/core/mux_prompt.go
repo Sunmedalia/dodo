@@ -60,7 +60,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 			return daemon.MuxPromptResponse{}, invalidControl("agent pane has no controller")
 		}
 		preFeedSeq = agentCtrl.Revision()
-		if err := agentCtrl.Send(prompt, nil); err != nil {
+		if err := agentCtrl.Send(prompt, req.FocusPaths); err != nil {
 			return daemon.MuxPromptResponse{}, invalidControl(err.Error())
 		}
 	case PaneTerminal:

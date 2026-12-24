@@ -51,6 +51,7 @@ type AttachMuxRequest struct {
 	SocketPath string
 	TargetDir  string
 	Remote     string
+	Structured bool
 	Stderr     io.Writer
 }
 

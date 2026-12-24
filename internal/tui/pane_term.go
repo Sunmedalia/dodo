@@ -161,7 +161,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				a.moreTermOutput = true
 			}
 			if drained > 0 && ws != nil {
-				a.mgr.PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+				a.termCtrlPort().PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
 			}
 		}
 		return
@@ -190,7 +190,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 			paneID := p.ID
 			idx := i
 			a.registerClick(core.Rect{X: tx, Y: y, W: w, H: 1}, func() {
-				a.mgr.SetActiveTerminalTab(paneID, idx)
+				a.termCtrlPort().SetActiveTerminalTab(paneID, idx)
 				a.syncTerminalFocus()
 			})
 			tx += w + 1
@@ -230,7 +230,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	var drained int
 	defer func() {
 		if drained > 0 && ws != nil {
-			a.mgr.PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+			a.termCtrlPort().PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
 		}
 	}()
 	tab.VTMu.Lock()
@@ -684,13 +684,13 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	if exitedOrClosed {
 		switch name {
 		case "enter", "escape", "q", "ctrl+d":
-			if err := a.mgr.CloseActiveTerminalTab(p.ID); err != nil {
+			if err := a.termCtrlPort().CloseActiveTerminalTab(p.ID); err != nil {
 				a.Toast(err.Error())
 			} else {
 				a.SyncFocusWithActivePane()
 			}
 		case "r":
-			a.mgr.RestartActiveTerminalTab(p.ID)
+			a.termCtrlPort().RestartActiveTerminalTab(p.ID)
 			a.Toast("Restarted terminal")
 		}
 		return

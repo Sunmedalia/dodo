@@ -254,7 +254,7 @@ func (a *App) openGroupPaneWithID(groupID string) {
 	}
 
 	wsID, tabID := a.viewScope()
-	p, targetTabID, prevTabID, _ := a.mgr.FocusOrOpenGroupIn(wsID, tabID, g.ID, !a.viewOverride)
+	p, targetTabID, prevTabID, _ := a.navPort().FocusOrOpenGroupIn(wsID, tabID, g.ID, !a.viewOverride)
 	if a.viewOverride && targetTabID > 0 {
 		a.viewTabID = targetTabID
 	}

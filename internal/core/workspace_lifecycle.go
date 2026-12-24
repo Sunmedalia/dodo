@@ -306,12 +306,8 @@ func (m *WorkspaceManager) RemoveWorktreeWithOptions(ctx context.Context, root s
 	if confirmed != nil {
 		// Re-read right before removing: shells, agents or the user may have
 		// written files since the confirmation was shown.
-		current, err := gitservice.SnapshotWorktreeChanges(ctx, root)
-		if err != nil {
+		if err := VerifyConfirmedWorktree(ctx, root, confirmed); err != nil {
 			return kept(err)
-		}
-		if !current.Equal(*confirmed) {
-			return kept(&WorktreeChangedError{Current: current})
 		}
 	}
 	if !opts.NoTeardown && len(cfg.Worktree.Teardown) > 0 {

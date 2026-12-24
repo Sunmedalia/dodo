@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	externalbackend "dodo/internal/agentbackend/external"
+	nativebackend "dodo/internal/agentbackend/native"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
@@ -30,6 +32,7 @@ type serverFlags struct {
 	noSession      bool
 	restoreSession bool
 	resumeID       string
+	agentBackend   string
 	showVersion    bool
 }
 
@@ -52,6 +55,7 @@ func runServer(ctx context.Context, args []string) error {
 	fs.BoolVar(&f.noSession, "no-session", false, "Disable restoring or auto-saving workbench session snapshots")
 	fs.BoolVar(&f.restoreSession, "restore-session", false, "Force restoring saved workbench snapshot on startup")
 	fs.StringVar(&f.resumeID, "resume", "", "Optional Native Agent session ID (or 'latest') to resume")
+	fs.StringVar(&f.agentBackend, "agent-backend", "native", "Agent backend to assemble (native|none)")
 	fs.BoolVar(&f.showVersion, "version", false, "Print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -67,7 +71,16 @@ func runServer(ctx context.Context, args []string) error {
 	if f.root == "" && fs.NArg() > 0 {
 		f.root = fs.Arg(0)
 	}
-	return serveHeadless(ctx, f, nil)
+	var backend core.AgentBackend
+	switch strings.ToLower(strings.TrimSpace(f.agentBackend)) {
+	case "", "native":
+		backend = nativebackend.New()
+	case "none":
+		backend = nil
+	default:
+		return fmt.Errorf("unsupported --agent-backend %q (expected native|none)", f.agentBackend)
+	}
+	return serveHeadless(ctx, f, backend)
 }
 
 func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBackend) error {
@@ -146,13 +159,21 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		return err
 	}
 
+	var extBackends map[string]core.AgentBackend
+	if strings.ToLower(strings.TrimSpace(f.agentBackend)) != "none" {
+		extBackends = externalbackend.DefaultBackends()
+	}
+
 	var hostPtr atomic.Pointer[core.DaemonHost]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:         root,
-		Config:       cfg,
-		AgentBackend: agentBackend,
-		DaemonID:     daemonID,
-		DaemonSock:   socketPath,
+		Root:                  root,
+		Config:                cfg,
+		AgentBackend:          agentBackend,
+		ExternalAgentBackends: extBackends,
+		Version:               version,
+		BuildID:               buildID,
+		DaemonID:              daemonID,
+		DaemonSock:            socketPath,
 		OnChange: func() {
 			if h := hostPtr.Load(); h != nil {
 				h.Notify()
@@ -169,6 +190,13 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 	})
 	if restore.StartupToast != "" {
 		fmt.Fprintln(os.Stderr, "dodo-server:", restore.StartupToast)
+	}
+	if r := restore.Report; r.Failed > 0 || r.NeedsVerifyWorkers > 0 || r.Skipped > 0 {
+		fmt.Fprintf(os.Stderr, "dodo-server: restore report: succeeded=%d skipped=%d failed=%d needs_verify_workers=%d\n",
+			r.Succeeded, r.Skipped, r.Failed, r.NeedsVerifyWorkers)
+	}
+	for _, opt := range restore.DisposalOptions {
+		fmt.Fprintln(os.Stderr, "dodo-server: disposal option:", opt)
 	}
 
 	srv, err := daemon.NewServer(daemonID, socketPath, metaPath, effCfgPath, version, root)

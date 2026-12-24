@@ -25,5 +25,25 @@ func TestTaskDecisionModal(t *testing.T) {
 		if !strings.Contains(screenText(screen), "API decision") || len(a.modal.Items) != 3 {
 			t.Fatal(screenText(screen))
 		}
+		a.runActions(&o.Run{
+			ID:          "run_1",
+			Title:       "Release check",
+			Status:      "running",
+			Integration: "/tmp/int-1",
+			Verification: &o.VerificationRecord{
+				Command:      "go test ./...",
+				ExitCode:     1,
+				Passed:       false,
+				WhitespaceOK: true,
+				Stale:        true,
+				StaleReason:  "worktree edited",
+				Output:       "FAIL pkg",
+			},
+		})
+		a.Draw()
+		txt := screenText(screen)
+		if !strings.Contains(txt, "Verify Integration with Project Tests") || !strings.Contains(txt, "STALE") {
+			t.Fatalf("expected run verification actions and STALE badge:\n%s", txt)
+		}
 	}
 }

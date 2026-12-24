@@ -156,6 +156,14 @@ func (r *recordingDaemonClient) SpawnAndWait(_ string, args []string, _ time.Dur
 
 func (r *recordingDaemonClient) NotifyConfigChanged(context.Context, string, string) {}
 
+func (r *recordingDaemonClient) WithRegistryLock(_ string, fn func() error) error {
+	return fn()
+}
+
+func (r *recordingDaemonClient) ProjectForRoot(string, string) (daemon.Project, bool, error) {
+	return daemon.Project{}, false, nil
+}
+
 func (r *recordingDaemonClient) ops() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -1,0 +1,396 @@
+package clientapp
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"dodo/internal/appport"
+	"github.com/gdamore/tcell/v3"
+)
+
+// CancelFocused cancels the active turn on the focused Agent pane.
+func (a *App) CancelFocused(ctx context.Context) error {
+	if a.client.Agent == nil {
+		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	a.mu.RLock()
+	target := a.view.FocusedPaneUID
+	a.mu.RUnlock()
+	if target == "" {
+		target = "agent"
+	}
+	if err := a.client.Agent.CancelAgent(ctx, target); err != nil {
+		a.setError(err)
+		return err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = "Cancel requested"
+	a.mu.Unlock()
+	return a.RefreshFocused(ctx)
+}
+
+// SubmitDraft sends the client's local draft text to the focused Agent pane
+// and clears the draft on success.
+func (a *App) SubmitDraft(ctx context.Context) error {
+	a.mu.RLock()
+	draft := strings.TrimSpace(a.view.DraftText)
+	target := a.view.FocusedPaneUID
+	turnActive := a.agent.TurnActive
+	a.mu.RUnlock()
+	if draft == "" {
+		return nil
+	}
+	if a.client.Agent == nil {
+		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	if target == "" {
+		target = "agent"
+	}
+	var err error
+	if turnActive {
+		err = a.client.Agent.QueuePrompt(ctx, target, draft, false)
+	} else {
+		err = a.client.Agent.SendPrompt(ctx, appport.PromptRequest{
+			Target: target,
+			Prompt: draft,
+		})
+	}
+	if err != nil {
+		a.setError(err)
+		return err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.DraftText = ""
+	a.saveViewToFocusedPaneStateLocked()
+	if turnActive {
+		a.view.StatusNotice = "Steer prompt queued"
+	} else {
+		a.view.StatusNotice = "Prompt sent"
+	}
+	a.mu.Unlock()
+	return a.RefreshFocused(ctx)
+}
+
+// CycleAgentMode cycles through auto -> plan -> ask -> bypass on the focused Agent pane.
+func (a *App) CycleAgentMode(ctx context.Context) error {
+	if a.client.Agent == nil {
+		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	a.mu.RLock()
+	target := a.view.FocusedPaneUID
+	cur := a.agent.Mode
+	a.mu.RUnlock()
+	if target == "" {
+		target = "agent"
+	}
+	next := map[string]string{
+		"auto":   "plan",
+		"plan":   "ask",
+		"ask":    "bypass",
+		"bypass": "auto",
+	}[cur]
+	if next == "" {
+		next = "auto"
+	}
+	if err := a.client.Agent.SetAgentMode(ctx, target, next); err != nil {
+		a.setError(err)
+		return err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = "Mode: " + next
+	a.mu.Unlock()
+	return a.RefreshFocused(ctx)
+}
+
+// CompactFocused triggers conversation compaction on the focused Agent pane.
+func (a *App) CompactFocused(ctx context.Context, focus string) (string, error) {
+	if a.client.Agent == nil {
+		return "", appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	a.mu.RLock()
+	target := a.view.FocusedPaneUID
+	a.mu.RUnlock()
+	if target == "" {
+		target = "agent"
+	}
+	msg, err := a.client.Agent.CompactAgent(ctx, target, focus)
+	if err != nil {
+		a.setError(err)
+		return "", err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = msg
+	a.mu.Unlock()
+	_ = a.RefreshFocused(ctx)
+	return msg, nil
+}
+
+// RewindFocused triggers conversation/checkpoint rewind on the focused Agent pane.
+func (a *App) RewindFocused(ctx context.Context, checkpointID string) (string, error) {
+	if a.client.Agent == nil {
+		return "", appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	a.mu.RLock()
+	target := a.view.FocusedPaneUID
+	a.mu.RUnlock()
+	if target == "" {
+		target = "agent"
+	}
+	msg, err := a.client.Agent.RewindAgent(ctx, target, checkpointID)
+	if err != nil {
+		a.setError(err)
+		return "", err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = msg
+	a.mu.Unlock()
+	_ = a.RefreshFocused(ctx)
+	return msg, nil
+}
+
+// ClearFocusedAgent clears the focused Agent conversation.
+func (a *App) ClearFocusedAgent(ctx context.Context) error {
+	if a.client.Agent == nil {
+		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	a.mu.RLock()
+	target := a.view.FocusedPaneUID
+	a.mu.RUnlock()
+	if target == "" {
+		target = "agent"
+	}
+	if err := a.client.Agent.ClearAgent(ctx, target); err != nil {
+		a.setError(err)
+		return err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.ScrollOffset = 0
+	a.saveViewToFocusedPaneStateLocked()
+	a.view.StatusNotice = "Conversation cleared"
+	a.mu.Unlock()
+	return a.RefreshFocused(ctx)
+}
+
+// ToggleLatestBlock expands or collapses the most recent thinking/tool block in the focused agent pane.
+func (a *App) ToggleLatestBlock() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := a.ensurePaneStateLocked(a.view.FocusedPaneUID)
+	for i := len(a.agent.Items) - 1; i >= 0; i-- {
+		it := a.agent.Items[i]
+		if it.Kind == "thinking" || it.Kind == "tool" {
+			key := it.ID
+			if key == "" {
+				key = fmt.Sprintf("idx:%d", i)
+			}
+			st.ExpandedItems[key] = !st.ExpandedItems[key]
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveTopPermission resolves the first pending permission on the focused
+// agent pane using this client's ClientID for multi-client deduplication.
+func (a *App) ResolveTopPermission(ctx context.Context, decision string) (appport.ApprovalResult, error) {
+	if a.client.Approvals == nil {
+		return appport.ApprovalResult{}, appport.NewError(appport.CodeUnavailable, "approval port unavailable")
+	}
+	a.mu.RLock()
+	clientID := a.view.ClientID
+	target := a.view.FocusedPaneUID
+	var permID string
+	if len(a.agent.Permissions) > 0 {
+		permID = a.agent.Permissions[0].ID
+	}
+	a.mu.RUnlock()
+	if permID == "" {
+		return appport.ApprovalResult{}, appport.NewError(appport.CodeNotFound, "no pending permission")
+	}
+
+	res, err := a.client.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
+		Target:       target,
+		PermissionID: permID,
+		Decision:     decision,
+		ClientID:     clientID,
+	})
+	if err != nil {
+		if appport.IsCode(err, appport.CodeAlreadyResolved) {
+			a.mu.Lock()
+			a.lastErr = ""
+			a.view.StatusNotice = "Already resolved by " + res.ResolvedBy
+			a.mu.Unlock()
+			_ = a.RefreshFocused(ctx)
+			return res, err
+		}
+		a.setError(err)
+		return res, err
+	}
+	a.mu.Lock()
+	a.lastErr = ""
+	a.view.StatusNotice = "Permission " + decision
+	a.mu.Unlock()
+	_ = a.RefreshFocused(ctx)
+	return res, nil
+}
+
+func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
+	if r.H <= 0 || r.W <= 0 {
+		return
+	}
+	a.mu.RLock()
+	ag := a.agent
+	if paneUID != "" && a.agents != nil {
+		if cached, ok := a.agents[paneUID]; ok {
+			ag = cached
+		}
+	}
+	st := a.paneStates[paneUID]
+	scroll := a.view.ScrollOffset
+	if st != nil && paneUID != a.view.FocusedPaneUID {
+		scroll = st.ScrollOffset
+	}
+	var expanded map[string]bool
+	if st != nil && len(st.ExpandedItems) > 0 {
+		expanded = make(map[string]bool, len(st.ExpandedItems))
+		for k, v := range st.ExpandedItems {
+			expanded[k] = v
+		}
+	}
+	a.mu.RUnlock()
+
+	y := r.Y
+	hdrStyle := tcell.StyleDefault.Bold(true)
+	if focused {
+		hdrStyle = hdrStyle.Foreground(tcell.ColorAqua)
+	}
+	meta := fmt.Sprintf("Agent %s (%s) state=%s items=%d perms=%d tok=%d/%d",
+		ag.Model, ag.Mode, ag.State, len(ag.Items), len(ag.Permissions), ag.InputTokens, ag.OutputTokens)
+	if ag.CostUSD > 0 {
+		meta += fmt.Sprintf(" $%.4f", ag.CostUSD)
+	}
+	drawClippedText(a.screen, r.X, y, r.W, meta, hdrStyle)
+	y++
+
+	// Render pending permission approval cards prominently.
+	for _, p := range ag.Permissions {
+		if y >= r.Y+r.H {
+			break
+		}
+		permStyle := tcell.StyleDefault.Bold(true).Foreground(tcell.ColorYellow)
+		opts := "y:once n:deny"
+		if p.CanAlways {
+			opts = "y:once a:always n:deny"
+		}
+		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("[PERMISSION %s] %s (%s) — %s", p.ID, p.Title, p.ToolName, opts), permStyle)
+		y++
+		if p.Detail != "" && y < r.Y+r.H {
+			drawClippedText(a.screen, r.X+2, y, r.W-2, strings.ReplaceAll(p.Detail, "\n", " "), tcell.StyleDefault.Dim(true))
+			y++
+		}
+	}
+
+	if scroll > len(ag.Items) {
+		scroll = len(ag.Items)
+	}
+	for i := scroll; i < len(ag.Items) && y < r.Y+r.H; i++ {
+		it := ag.Items[i]
+		key := it.ID
+		if key == "" {
+			key = fmt.Sprintf("idx:%d", i)
+		}
+		isExp := expanded[key]
+		switch it.Kind {
+		case "thinking":
+			badge := "▸"
+			if isExp {
+				badge = "▾"
+			}
+			drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s thinking: %s", badge, oneLinePreview(it.Text, r.W-14)), tcell.StyleDefault.Dim(true))
+			y++
+			if isExp {
+				for _, ln := range strings.Split(it.Text, "\n") {
+					if y >= r.Y+r.H {
+						break
+					}
+					drawClippedText(a.screen, r.X+2, y, r.W-2, ln, tcell.StyleDefault.Dim(true))
+					y++
+				}
+			}
+		case "tool":
+			badge := "▸"
+			if isExp {
+				badge = "▾"
+			}
+			title := it.Title
+			if title == "" {
+				title = it.ToolName
+			}
+			stStyle := tcell.StyleDefault.Foreground(tcell.ColorSilver)
+			if it.ToolStatus == "failed" {
+				stStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
+			} else if it.ToolStatus == "running" {
+				stStyle = tcell.StyleDefault.Foreground(tcell.ColorYellow)
+			}
+			line := fmt.Sprintf("%s [%s] %s", badge, it.ToolStatus, title)
+			if it.Summary != "" {
+				line += " · " + it.Summary
+			}
+			drawClippedText(a.screen, r.X, y, r.W, line, stStyle)
+			y++
+			if isExp && it.Detail != "" {
+				for _, ln := range strings.Split(it.Detail, "\n") {
+					if y >= r.Y+r.H {
+						break
+					}
+					dStyle := tcell.StyleDefault.Dim(true)
+					if strings.HasPrefix(ln, "+") {
+						dStyle = tcell.StyleDefault.Foreground(tcell.ColorGreen)
+					} else if strings.HasPrefix(ln, "-") {
+						dStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
+					}
+					drawClippedText(a.screen, r.X+2, y, r.W-2, ln, dStyle)
+					y++
+				}
+			}
+		case "error":
+			drawClippedText(a.screen, r.X, y, r.W, "error: "+oneLinePreview(it.Text, r.W-8), tcell.StyleDefault.Foreground(tcell.ColorRed))
+			y++
+		case "user":
+			drawClippedText(a.screen, r.X, y, r.W, "user: "+oneLinePreview(it.Text, r.W-6), tcell.StyleDefault.Bold(true))
+			y++
+		default:
+			prefix := it.Kind + ": "
+			for li, ln := range strings.Split(it.Text, "\n") {
+				if y >= r.Y+r.H {
+					break
+				}
+				if li == 0 {
+					drawClippedText(a.screen, r.X, y, r.W, prefix+ln, tcell.StyleDefault)
+				} else {
+					drawClippedText(a.screen, r.X+2, y, r.W-2, ln, tcell.StyleDefault)
+				}
+				y++
+			}
+		}
+	}
+}
+
+func oneLinePreview(s string, maxChars int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if maxChars <= 4 {
+		return s
+	}
+	rs := []rune(s)
+	if len(rs) > maxChars {
+		return string(rs[:maxChars-1]) + "…"
+	}
+	return s
+}

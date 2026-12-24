@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/group"
@@ -432,8 +431,8 @@ func TestAutoRoundSummaryNativeEndToEndAndCompactionSync(t *testing.T) {
 	_ = waitRoundSummary(t, e.Store(), g.ID, p3.Message.RoundSeq)
 
 	// Trigger FullCompaction on the live session -> clears digest -> Round 4 re-injects full <group_round_summaries>.
-	p.Agent.handleHarnessEvent(harness.Event{
-		Kind:           harness.EventCompacted,
+	p.Agent.handleBackendEvent(AgentBackendEvent{
+		Kind:           "compacted",
 		FullCompaction: true,
 		Text:           "Stage 2 full compact",
 	})

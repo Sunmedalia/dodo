@@ -29,6 +29,14 @@ type ToolListParams struct {
 	Limit             int
 }
 
+// ResolveSinceID resolves an optional numeric or code-based since reference.
+func ResolveSinceID(resolver IDResolver, sinceID uint64, sinceRef string) (uint64, error) {
+	if sinceID != 0 || strings.TrimSpace(sinceRef) == "" {
+		return sinceID, nil
+	}
+	return resolver.ResolveID(sinceRef)
+}
+
 // BuildToolListFilter builds a canonical inbox.Filter applying reader normalization,
 // workspace scoping, alias matching, and broadcast-exclusion rules identically
 // across standalone tools and workbench InboxService.
@@ -48,13 +56,9 @@ func BuildToolListFilter(resolver IDResolver, p ToolListParams) (Filter, string,
 	if p.AllWorkspaces {
 		listWS = 0
 	}
-	sinceID := p.SinceID
-	if sinceID == 0 && strings.TrimSpace(p.SinceRef) != "" {
-		rid, err := resolver.ResolveID(p.SinceRef)
-		if err != nil {
-			return Filter{}, reader, err
-		}
-		sinceID = rid
+	sinceID, err := ResolveSinceID(resolver, p.SinceID, p.SinceRef)
+	if err != nil {
+		return Filter{}, reader, err
 	}
 	f := Filter{
 		WorkspaceID:       listWS,

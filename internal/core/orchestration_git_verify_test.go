@@ -141,7 +141,7 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 	}
 
 	// 1. Overlapping change pauses integration and lists the conflicting path.
-	if _, err := mgr.runGit(ctx, engine2, o.Request{Op: "run.integrate", ID: runResp.RunID}); err == nil || !strings.Contains(err.Error(), "shared.txt") {
+	if _, err := mgr.runGit(ctx, engine2, reviewedIntegration(t, mgr, engine2, runResp.RunID)); err == nil || !strings.Contains(err.Error(), "shared.txt") {
 		t.Fatalf("expected overlapping conflict on shared.txt, got %v", err)
 	}
 
@@ -150,7 +150,7 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 	if err := os.WriteFile(filepath.Join(wt2.Root, "client.txt"), []byte("client change\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	intResp, err := mgr.runGit(ctx, engine2, o.Request{Op: "run.integrate", ID: runResp.RunID})
+	intResp, err := mgr.runGit(ctx, engine2, reviewedIntegration(t, mgr, engine2, runResp.RunID))
 	if err != nil || intResp.Output == "" {
 		t.Fatalf("expected clean integration after resolving overlap, got resp=%+v err=%v", intResp, err)
 	}
@@ -221,4 +221,13 @@ func (r *verifyBindRuntime) Inspect(o.Location) (bool, bool, string) { return tr
 func (r *verifyBindRuntime) Stop(o.Location)                         {}
 func (r *verifyBindRuntime) Wake(context.Context, string, string) bool {
 	return true
+}
+
+func reviewedIntegration(t *testing.T, mgr *WorkspaceManager, e *o.Engine, id string) o.Request {
+	t.Helper()
+	diff, err := mgr.runGit(t.Context(), e, o.Request{Op: "run.diff", ID: id})
+	if err != nil || diff.TreeHash == "" {
+		t.Fatalf("review integration: %v", err)
+	}
+	return o.Request{Op: "run.integrate", ID: id, ConfirmedTreeHash: diff.TreeHash}
 }

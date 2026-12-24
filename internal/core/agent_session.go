@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
@@ -77,7 +77,7 @@ func (p *PendingPermission) CanAlways() bool {
 
 // Resolve delivers a user decision to the blocked agent tool call.
 func (p *PendingPermission) Resolve(res acp.RequestPermissionResult) {
-	if p == nil {
+	if p == nil || p.respCh == nil {
 		return
 	}
 	p.once.Do(func() {
@@ -115,8 +115,8 @@ type AgentSnapshot struct {
 	ActiveTool                string
 	Items                     []TranscriptItem
 	Plan                      []acp.PlanEntry
-	Goal                      *harness.GoalState
-	Loop                      *harness.LoopState
+	Goal                      *contract.GoalState
+	Loop                      *contract.LoopState
 	Permissions               []*PendingPermission
 	InputTokens               int
 	OutputTokens              int
@@ -147,7 +147,7 @@ type imageSender interface {
 }
 
 type optionsSender interface {
-	SendWithOptions(ctx context.Context, prompt string, opts harness.PromptOptions) error
+	SendWithOptions(ctx context.Context, prompt string, opts contract.PromptOptions) error
 }
 
 type cachedAgentModelMeta struct {
@@ -178,34 +178,34 @@ type AgentController struct {
 	notify       func()
 	streamNotify func()
 
-	agentID         string
-	agentName       string
-	isNative        bool
-	providerID      string
-	model           string
-	mode            string
-	reasoningEffort string
-	state           string
-	turnActive      bool
-	turnStartedAt   time.Time
-	completedAt     time.Time
-	allowedRules    map[string]bool
-	items           []TranscriptItem
-	itemsVer        uint64
-	itemsSnap       atomic.Pointer[cachedItemsSnap]
-	modelMetaCache  atomic.Pointer[cachedAgentModelMeta]
-	plan            []acp.PlanEntry
-	goalState       *harness.GoalState
-	loopState       *harness.LoopState
-	loopCtrl        *agentLoopController
-	turnDoneCh      chan struct{}
-	permissions     []*PendingPermission
-	inputTokens     int
-	outputTokens    int
-	outputRate      float64
-	speedEstimated  bool
-	lastError       string
-	seq             int
+	agentID           string
+	agentName         string
+	isNative          bool
+	providerID        string
+	model             string
+	mode              string
+	reasoningEffort   string
+	state             string
+	turnActive        bool
+	runtimeDrivenTurn bool
+	turnStartedAt     time.Time
+	completedAt       time.Time
+	allowedRules      map[string]bool
+	items             []TranscriptItem
+	itemsVer          uint64
+	itemsSnap         atomic.Pointer[cachedItemsSnap]
+	modelMetaCache    atomic.Pointer[cachedAgentModelMeta]
+	plan              []acp.PlanEntry
+	goalState         *contract.GoalState
+	loopState         *contract.LoopState
+	turnDoneCh        chan struct{}
+	permissions       []*PendingPermission
+	inputTokens       int
+	outputTokens      int
+	outputRate        float64
+	speedEstimated    bool
+	lastError         string
+	seq               int
 
 	steering, followUps       []string
 	sessionSeq                int
@@ -288,10 +288,12 @@ func (a *AgentController) SetProviderFactory(fn func(id string, cfg config.LLMPr
 func (a *AgentController) SetMCPHTTPTransport(rt http.RoundTripper) {
 	a.mu.Lock()
 	a.mcpHTTPTransport = rt
-	nr, _ := a.runner.(*nativeRunner)
+	cr, _ := a.runner.(*customBackendRunner)
 	a.mu.Unlock()
-	if nr != nil && nr.sess != nil {
-		nr.sess.SetMCPHTTPTransport(rt)
+	if cr != nil && cr.sess != nil {
+		if ms, ok := cr.sess.(MCPSession); ok {
+			ms.SetMCPHTTPTransport(rt)
+		}
 	}
 }
 
@@ -320,13 +322,16 @@ func (a *AgentController) ConfigureGroupSession(staticExt, compactionFocus, mess
 	a.staticSystemExt = staticExt
 	a.compactionFocus = compactionFocus
 	a.messageCacheTTL = messageCacheTTL
-	nr, isNativeRunner := a.runner.(*nativeRunner)
-	realNative := a.isNative && (a.runner == nil || isNativeRunner)
+	cr, _ := a.runner.(*customBackendRunner)
+	b := a.activeAgentBackendLocked()
+	realNative := a.isNative && (b == nil || b.Capabilities().Kind == "native")
 	a.mu.Unlock()
-	if nr != nil && nr.sess != nil {
-		nr.sess.SetStaticSystemExtension(staticExt)
-		nr.sess.SetCompactionFocus(compactionFocus)
-		nr.sess.SetMessageCacheTTL(messageCacheTTL)
+	if cr != nil && cr.sess != nil {
+		if cs, ok := cr.sess.(ConfigurableSession); ok {
+			cs.SetStaticSystemExtension(staticExt)
+			cs.SetCompactionFocus(compactionFocus)
+			cs.SetMessageCacheTTL(messageCacheTTL)
+		}
 	}
 	return realNative
 }
@@ -342,7 +347,7 @@ func (a *AgentController) ToolScope() (isGroupMember, isGroupAdmin, isDispatched
 }
 
 // ConfigureToolScope configures which orchestration/group tool schemas are exposed
-// to the model for this agent pane. If a native runner is already active, newly
+// to the model for this agent pane. If a session is already active, newly
 // required deferred tools are promoted without unregistering existing tools.
 func (a *AgentController) ConfigureToolScope(isGroupMember, isGroupAdmin, isDispatchedWorker bool) {
 	if a == nil {
@@ -352,12 +357,17 @@ func (a *AgentController) ConfigureToolScope(isGroupMember, isGroupAdmin, isDisp
 	a.toolScopeGroupMember = isGroupMember
 	a.toolScopeGroupAdmin = isGroupAdmin
 	a.toolScopeDispatchedWorker = isDispatchedWorker
-	var reg *tools.Registry
-	if nr, ok := a.runner.(*nativeRunner); ok && nr != nil {
-		reg = nr.registry
-	}
+	cr, _ := a.runner.(*customBackendRunner)
 	a.mu.Unlock()
-	activateScopedOrchestrationTools(reg, isGroupMember, isGroupAdmin, isDispatchedWorker)
+	if cr != nil && cr.sess != nil {
+		if cs, ok := cr.sess.(ConfigurableSession); ok {
+			cs.ActivateDeferredTools(ScopedDeferredToolNames(AgentToolScope{
+				IsGroupMember:      isGroupMember,
+				IsGroupAdmin:       isGroupAdmin,
+				IsDispatchedWorker: isDispatchedWorker,
+			})...)
+		}
+	}
 }
 
 // SetMuxHooks injects daemon/pane environment variables for child commands and
@@ -369,14 +379,21 @@ func (a *AgentController) SetMuxHooks(env []string, onEvent func(eventType, deta
 	if envVarValue(env, "DODO_DISPATCH_ID") != "" {
 		a.toolScopeDispatchedWorker = true
 	}
-	var reg *tools.Registry
-	if nr, ok := a.runner.(*nativeRunner); ok && nr != nil {
-		reg = nr.registry
+	cr, _ := a.runner.(*customBackendRunner)
+	scope := AgentToolScope{
+		IsGroupMember:      a.toolScopeGroupMember,
+		IsGroupAdmin:       a.toolScopeGroupAdmin,
+		IsDispatchedWorker: a.toolScopeDispatchedWorker,
 	}
-	gm, ga, dw := a.toolScopeGroupMember, a.toolScopeGroupAdmin, a.toolScopeDispatchedWorker
+	envCopy := append([]string(nil), a.muxEnv...)
 	a.mu.Unlock()
-	if dw {
-		activateScopedOrchestrationTools(reg, gm, ga, dw)
+	if cr != nil && cr.sess != nil {
+		if cs, ok := cr.sess.(ConfigurableSession); ok {
+			cs.SetExtraEnv(envCopy)
+			if scope.IsDispatchedWorker {
+				cs.ActivateDeferredTools(ScopedDeferredToolNames(scope)...)
+			}
+		}
 	}
 }
 

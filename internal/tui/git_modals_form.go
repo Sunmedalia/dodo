@@ -451,7 +451,7 @@ func (a *App) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label strin
 		return
 	}
 	root := ws.Root
-	finish, err := a.mgr.BeginCheckoutOp(root)
+	finish, err := a.branchSyncPort().BeginCheckoutOp(root)
 	if err != nil {
 		a.Toast(err.Error())
 		return

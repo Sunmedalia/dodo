@@ -196,6 +196,9 @@ type InboxPort interface {
 	UnreadCount(reader string, workspaceID int) int
 	LatestNotice() (uint64, *inbox.Message)
 	Version() uint64
+	DeliveryStatus(msgRef string) (core.InboxDeliveryRecord, bool)
+	PendingScheduleRetries() []core.InboxDeliveryRecord
+	RetryScheduleNotification(ctx context.Context, msgRef string) (core.InboxDeliveryRecord, error)
 }
 
 // ProjectTodoSnapshot captures one project's orchestration run snapshot for
@@ -296,11 +299,24 @@ type LayoutCommandPort interface {
 	ClosePopup(wsID int) bool
 }
 
-// SessionPort abstracts manual session snapshot save/load/restore triggered from TUI.
+// SessionPort abstracts manual session snapshot save/load/restore, reporting,
+// retry, and disposal actions triggered from TUI.
 type SessionPort interface {
 	Save(path string, ui *core.WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
 	Load(path string) (daemon.WorkbenchSnapshot, error)
+	LoadWithMigration(path string, skipBackup bool) (daemon.WorkbenchSnapshot, core.SnapshotLoadMetadata, error)
 	Restore(ctx context.Context, snap daemon.WorkbenchSnapshot) (*core.WorkbenchRestoreResult, error)
+	LastRestoreReport() *core.RestoreReport
+	LastDisposalOptions() []string
+	LastRestoreState() (report *core.RestoreReport, disposals []string, pauseAutoSave bool, errKind string)
+	RetryFailedRestore(ctx context.Context) (core.RestoreReport, error)
+	Dispose(action string) (backupPath string, pauseAutoSave bool, err error)
+	RecordRestoreReport(r *core.RestoreReport)
+}
+
+// DiagnosticsPort abstracts redacted local health diagnostics queries from TUI.
+type DiagnosticsPort interface {
+	Summary(ctx context.Context, opts core.DiagnosticsOptions) core.DiagnosticsSummary
 }
 
 // DaemonHostPort abstracts the core headless daemon host lifecycle used by tui.App.
@@ -341,6 +357,7 @@ var (
 	_ WorkspaceQueryPort = (*core.WorkspaceQueryService)(nil)
 	_ LayoutCommandPort  = (*core.LayoutCommandService)(nil)
 	_ SessionPort        = (*core.SessionService)(nil)
+	_ DiagnosticsPort    = (*core.DiagnosticsService)(nil)
 	_ DaemonHostPort     = (*core.DaemonHost)(nil)
 )
 
@@ -348,10 +365,7 @@ func (a *App) groupPort() GroupPort {
 	if a.groups != nil {
 		return a.groups
 	}
-	if a.mgr != nil {
-		return a.mgr.Groups()
-	}
-	return nil
+	return compatGroups(a.mgr)
 }
 
 func (a *App) groupQueryPort() GroupQueryPort {
@@ -386,10 +400,7 @@ func (a *App) gitPort() GitPort {
 	if a.git != nil {
 		return a.git
 	}
-	if a.mgr != nil {
-		return a.mgr.Git()
-	}
-	return nil
+	return compatGit(a.mgr)
 }
 
 func (a *App) gitBranchPort() GitBranchPort {
@@ -438,60 +449,49 @@ func (a *App) inboxPort() InboxPort {
 	if a.inbox != nil {
 		return a.inbox
 	}
-	if a.mgr != nil {
-		return a.mgr.Inbox()
-	}
-	return nil
+	return compatInbox(a.mgr)
 }
 
 func (a *App) orchPort() OrchestrationPort {
 	if a.orch != nil {
 		return a.orch
 	}
-	if a.mgr != nil {
-		return a.mgr.Orchestration()
-	}
-	return nil
+	return compatOrch(a.mgr)
 }
 
 func (a *App) catalogPort() CatalogPort {
 	if a.catalog != nil {
 		return a.catalog
 	}
-	if a.mgr != nil {
-		return a.mgr.Catalog()
-	}
-	return nil
+	return compatCatalog(a.mgr)
 }
 
 func (a *App) workspaceQueryPort() WorkspaceQueryPort {
 	if a.wsQuery != nil {
 		return a.wsQuery
 	}
-	if a.mgr != nil {
-		return a.mgr.Queries()
-	}
-	return nil
+	return compatQueries(a.mgr)
 }
 
 func (a *App) layoutPort() LayoutCommandPort {
 	if a.layout != nil {
 		return a.layout
 	}
-	if a.mgr != nil {
-		return a.mgr.Layouts()
-	}
-	return nil
+	return compatLayouts(a.mgr)
 }
 
 func (a *App) sessionPort() SessionPort {
 	if a.sessions != nil {
 		return a.sessions
 	}
-	if a.mgr != nil {
-		return a.mgr.Sessions()
+	return compatSessions(a.mgr)
+}
+
+func (a *App) diagnosticsPort() DiagnosticsPort {
+	if a.diagnostics != nil {
+		return a.diagnostics
 	}
-	return nil
+	return compatDiagnostics(a.mgr)
 }
 
 var errGroupUnavailable = errors.New("group service unavailable")

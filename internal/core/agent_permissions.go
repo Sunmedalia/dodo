@@ -60,6 +60,27 @@ func (a *AgentController) ResolvePermissionWithResult(id, decision, actor string
 	}
 
 	a.mu.Lock()
+	// Check whether id targets a controller-owned local permission (e.g.
+	// RequestPermission called directly while a broker runner is active).
+	hasLocalMatch := false
+	for _, p := range a.permissions {
+		if p != nil && p.respCh != nil && (id == "" || p.ID == id) {
+			hasLocalMatch = true
+			break
+		}
+	}
+	cr, _ := a.runner.(*customBackendRunner)
+	var pb PermissionBrokerSession
+	if !hasLocalMatch && cr != nil && cr.sess != nil {
+		pb, _ = cr.sess.(PermissionBrokerSession)
+	}
+	// When the underlying session owns its own PermissionBroker (e.g. unified
+	// runtime.Session), delegate arbitration directly to it so Core never
+	// duplicates rule matching, allow_always memory, or instance-scoped dedup.
+	if pb != nil {
+		a.mu.Unlock()
+		return pb.ResolvePermission(id, decision, actor)
+	}
 	curInst := a.instanceID
 	if id != "" {
 		if prefix, _, scoped := strings.Cut(id, ":perm-"); scoped && curInst != "" && prefix != curInst {
@@ -300,8 +321,19 @@ func permissionRuleKeyForCall(toolCallID, toolName, title, rawInput string) stri
 	return key
 }
 
-func (a *AgentController) cancelAllPermissionsLocked() {
+// takePermissionsForCancelLocked removes pending permissions under a.mu and
+// returns the broker/local items to cancel AFTER releasing a.mu (preventing
+// re-entrant deadlock on handleBackendEvent and nil-channel hangs).
+func (a *AgentController) takePermissionsForCancelLocked(r agentRunner) (PermissionBrokerSession, []*PendingPermission) {
+	var pb PermissionBrokerSession
+	if cr, ok := r.(*customBackendRunner); ok && cr != nil && cr.sess != nil {
+		pb, _ = cr.sess.(PermissionBrokerSession)
+	}
+	var local []*PendingPermission
 	for _, p := range a.permissions {
+		if p == nil || p.respCh == nil {
+			continue
+		}
 		a.recordResolvedPermLocked(p.ID, PermissionResolveResult{
 			PermissionID: p.ID,
 			InstanceID:   p.InstanceID,
@@ -310,7 +342,17 @@ func (a *AgentController) cancelAllPermissionsLocked() {
 			Applied:      false,
 			Reason:       "cancelled",
 		})
-		p.Resolve(acp.CancelledPermissionResult())
+		local = append(local, p)
 	}
 	a.permissions = nil
+	return pb, local
+}
+
+func cancelPermissionsUnlocked(pb PermissionBrokerSession, local []*PendingPermission) {
+	if pb != nil {
+		pb.CancelAllPermissions()
+	}
+	for _, p := range local {
+		p.Resolve(acp.CancelledPermissionResult())
+	}
 }

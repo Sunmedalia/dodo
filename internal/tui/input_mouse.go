@@ -245,7 +245,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				}
 			}
 			if targetIdx >= 0 {
-				if a.mgr.MoveWorkspaceTab(a.dragTab.wsID, a.dragTab.tabID, targetIdx) {
+				if a.wsOpsPort().MoveWorkspaceTab(a.dragTab.wsID, a.dragTab.tabID, targetIdx) {
 					a.dragTab.reordered = true
 				}
 			}

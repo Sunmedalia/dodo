@@ -163,6 +163,54 @@ func (m *WorkspaceManager) muxZoom(req daemon.MuxZoomRequest) (daemon.MuxZoomRes
 }
 
 func (m *WorkspaceManager) muxResize(req daemon.MuxResizeRequest) (daemon.MuxOKResponse, error) {
+	if req.Cols != 0 || req.Rows != 0 {
+		if req.Cols <= 0 || req.Rows <= 0 || req.Cols > 65535 || req.Rows > 65535 {
+			return daemon.MuxOKResponse{}, invalidControl(fmt.Sprintf("invalid terminal dimensions %dx%d (expected 1..65535)", req.Cols, req.Rows))
+		}
+		req.Target = m.preResolveAgentPredicate(req.Target)
+		m.mu.RLock()
+		ws, p, err := m.resolveTargetLocked(req.Target)
+		if err != nil {
+			m.mu.RUnlock()
+			return daemon.MuxOKResponse{}, err
+		}
+		tabID := 0
+		if p.tab != nil {
+			tabID = p.tab.ID
+		}
+		wsID, paneID, paneUID := ws.ID, p.ID, p.UID
+		var termTab *TerminalTab
+		if p.Kind == PaneTerminal {
+			termTab = p.ActiveTerminal()
+		}
+		m.mu.RUnlock()
+		if termTab == nil {
+			return daemon.MuxOKResponse{}, invalidControl("target pane has no resizable terminal")
+		}
+		termTab.VTMu.Lock()
+		termSess := termTab.Session
+		var resizeErr error
+		if termSess != nil {
+			resizeErr = termSess.Resize(req.Cols, req.Rows)
+		}
+		termTab.VTMu.Unlock()
+		if termSess == nil {
+			return daemon.MuxOKResponse{}, invalidControl("target pane has no resizable terminal")
+		}
+		if resizeErr != nil {
+			return daemon.MuxOKResponse{}, invalidControl(resizeErr.Error())
+		}
+		return daemon.MuxOKResponse{
+			OK:           true,
+			WorkspaceRef: WorkspaceRef(wsID),
+			TabRef:       TabRef(wsID, tabID),
+			PaneRef:      PaneRef(wsID, tabID, paneID),
+			PaneUID:      paneUID,
+			WorkspaceID:  wsID,
+			TabID:        tabID,
+			PaneID:       paneID,
+		}, nil
+	}
 	var dir NavDir
 	switch strings.ToLower(strings.TrimSpace(req.Dir)) {
 	case "left", "l":

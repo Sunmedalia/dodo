@@ -97,6 +97,27 @@ func (f *fakeWorkbenchService) SendPrompt(_ context.Context, req appport.PromptR
 
 func (f *fakeWorkbenchService) CancelAgent(context.Context, string) error          { return nil }
 func (f *fakeWorkbenchService) SetAgentMode(context.Context, string, string) error { return nil }
+func (f *fakeWorkbenchService) SetAgentModel(context.Context, string, string, string) error {
+	return nil
+}
+func (f *fakeWorkbenchService) QueuePrompt(context.Context, string, string, bool) error { return nil }
+func (f *fakeWorkbenchService) ClearAgent(context.Context, string) error                { return nil }
+func (f *fakeWorkbenchService) CompactAgent(context.Context, string, string) (string, error) {
+	return "compacted", nil
+}
+func (f *fakeWorkbenchService) ListRewindPoints(context.Context, string) ([]appport.RewindPointInfo, error) {
+	return nil, nil
+}
+func (f *fakeWorkbenchService) RewindAgent(context.Context, string, string) (string, error) {
+	return "rewound", nil
+}
+func (f *fakeWorkbenchService) ListAgentSessions(context.Context, string) ([]appport.AgentSessionSummary, error) {
+	return nil, nil
+}
+func (f *fakeWorkbenchService) ResumeAgentSession(context.Context, string, string) error { return nil }
+func (f *fakeWorkbenchService) AgentCapabilities(context.Context, string) (appport.AgentCapabilities, error) {
+	return appport.AgentCapabilities{Name: "mock", Kind: "mock", SupportsApproval: true, SupportsCompact: true, SupportsRewind: true}, nil
+}
 
 func (f *fakeWorkbenchService) ListPermissions(_ context.Context, target string) ([]appport.PermissionItem, error) {
 	f.mu.Lock()
@@ -161,6 +182,23 @@ func (f *fakeWorkbenchService) DecideReviewFile(_ context.Context, dec appport.R
 	return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeNotFound, "review file not found")
 }
 
+func (f *fakeWorkbenchService) ExpandReviewContext(_ context.Context, req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
+	return appport.ReviewHunkContext{WorkspaceID: req.WorkspaceID, Path: req.Path, HunkIndex: req.HunkIndex, Direction: req.Direction}, nil
+}
+func (f *fakeWorkbenchService) DecideReviewHunk(ctx context.Context, dec appport.ReviewHunkDecision) (appport.ReviewDecisionResult, error) {
+	act := "accept"
+	if strings.HasPrefix(dec.Action, "reject") {
+		act = "reject"
+	}
+	return f.DecideReviewFile(ctx, appport.ReviewDecision{
+		WorkspaceID:      dec.WorkspaceID,
+		Path:             dec.Path,
+		Action:           act,
+		ExpectedRevision: dec.ExpectedRevision,
+		ExpectedHash:     dec.ExpectedHash,
+	})
+}
+
 func (f *fakeWorkbenchService) ListRuns(context.Context) ([]appport.RunSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -168,6 +206,24 @@ func (f *fakeWorkbenchService) ListRuns(context.Context) ([]appport.RunSummary, 
 }
 func (f *fakeWorkbenchService) CreateRun(context.Context, string) (string, error) {
 	return "run-2", nil
+}
+func (f *fakeWorkbenchService) CreateTask(_ context.Context, req appport.CreateTaskRequest) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: req.RunID, TaskID: "t-1"}, nil
+}
+func (f *fakeWorkbenchService) StartWorker(_ context.Context, req appport.StartWorkerRequest) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: req.RunID, TaskID: req.TaskID, WorkerID: "w-1"}, nil
+}
+func (f *fakeWorkbenchService) RunEvents(context.Context, string, int64) ([]appport.TaskEventSummary, error) {
+	return nil, nil
+}
+func (f *fakeWorkbenchService) DiffRun(_ context.Context, runID string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: runID, TreeHash: "reviewed", Output: "test patch"}, nil
+}
+func (f *fakeWorkbenchService) IntegrateRun(_ context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: runID, Output: "integrated"}, nil
+}
+func (f *fakeWorkbenchService) VerifyRun(_ context.Context, req appport.VerifyRunRequest) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: req.RunID, Output: "verified"}, nil
 }
 func (f *fakeWorkbenchService) ResolveGate(context.Context, string, string) error       { return nil }
 func (f *fakeWorkbenchService) StopWorker(context.Context, string) error                { return nil }
@@ -310,8 +366,21 @@ func TestIndependentClientAppWithPureMockService(t *testing.T) {
 func (f *fakeWorkbenchService) CapturePane(_ context.Context, _ string, _ int) (appport.TerminalCapture, error) {
 	return appport.TerminalCapture{Lines: []string{"$ echo hello", "hello"}}, nil
 }
+func (f *fakeWorkbenchService) CapturePaneANSI(ctx context.Context, target string, lines int) (appport.TerminalCapture, error) {
+	c, err := f.CapturePane(ctx, target, lines)
+	c.ANSI = true
+	return c, err
+}
 func (f *fakeWorkbenchService) SendTerminalInput(context.Context, string, string, bool) error {
 	return nil
+}
+func (f *fakeWorkbenchService) SendTerminalKeys(context.Context, appport.TerminalSendRequest) error {
+	return nil
+}
+func (f *fakeWorkbenchService) ResizeTerminal(context.Context, string, int, int) error { return nil }
+func (f *fakeWorkbenchService) FollowPane(context.Context, appport.TerminalFollowRequest) (<-chan appport.EventEnvelope, func(), error) {
+	ch := make(chan appport.EventEnvelope)
+	return ch, func() { close(ch) }, nil
 }
 
 func TestClientAppResyncDownwardSeqEmptyPermAndConcurrentDraw(t *testing.T) {
@@ -380,4 +449,61 @@ func TestClientAppResyncDownwardSeqEmptyPermAndConcurrentDraw(t *testing.T) {
 		app.Draw()
 	}
 	wg.Wait()
+}
+
+type interruptedSnapshot struct {
+	*fakeWorkbenchService
+	beforeReturn func()
+}
+
+func (s *interruptedSnapshot) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
+	snap, err := s.fakeWorkbenchService.AgentSnapshot(ctx, target)
+	if hook := s.beforeReturn; hook != nil {
+		s.beforeReturn = nil
+		hook()
+	}
+	return snap, err
+}
+
+func TestLateRefreshCannotReplaceFocusedWorkspace(t *testing.T) {
+	svc := &interruptedSnapshot{fakeWorkbenchService: newFakeWorkbench()}
+	a := New(Options{Client: appport.WorkbenchClient{Queries: svc, Agent: svc, Review: svc, Approvals: svc}})
+	ctx := t.Context()
+	if err := a.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.beforeReturn = func() {
+		if err := a.SelectWorkspace(ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.RefreshFocused(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, agent, review := a.ViewState(), a.AgentSnapshot(), a.ReviewSnapshot(); state.FocusedPaneUID != "pn_a2" || agent.PaneUID != state.FocusedPaneUID || review.WorkspaceID != 2 {
+		t.Fatalf("focus %s has agent %s and review workspace %d", state.FocusedPaneUID, agent.PaneUID, review.WorkspaceID)
+	}
+	if _, err := a.ResolveTopPermission(ctx, "allow_once"); !appport.IsCode(err, appport.CodeNotFound) {
+		t.Fatalf("old permission was still actionable: %v", err)
+	}
+}
+
+func TestLateRefreshCannotRestoreResolvedPermission(t *testing.T) {
+	svc := &interruptedSnapshot{fakeWorkbenchService: newFakeWorkbench()}
+	a := New(Options{Client: appport.WorkbenchClient{Queries: svc, Agent: svc, Approvals: svc}})
+	ctx := t.Context()
+	if err := a.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.beforeReturn = func() {
+		if _, err := a.ResolveTopPermission(ctx, "deny"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.RefreshFocused(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.AgentSnapshot().Permissions) != 0 {
+		t.Fatal("late refresh restored a resolved permission")
+	}
 }

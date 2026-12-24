@@ -510,7 +510,7 @@ func (a *App) hiddenPanes() []core.HiddenPane {
 
 func (a *App) addTerminalTab() *core.TerminalTab {
 	wsID, tabID := a.viewScope()
-	return a.mgr.AddTerminalTabIn(wsID, tabID)
+	return a.termCtrlPort().AddTerminalTabIn(wsID, tabID)
 }
 
 func (a *App) breakPane(paneID int, title string) (*core.WorkspaceTab, error) {
@@ -567,7 +567,7 @@ func (a *App) switchWorkspaceByID(wsID int) {
 		}
 		return
 	}
-	if a.mgr.SwitchWorkspaceByID(wsID) {
+	if a.wsOpsPort().SwitchWorkspaceByID(wsID) {
 		a.SyncFocusWithActivePane()
 	}
 }
@@ -581,7 +581,7 @@ func (a *App) switchWorkspaceByIndex(slot int) bool {
 		a.switchWorkspaceByID(wsID)
 		return true
 	}
-	if a.mgr.SwitchWorkspaceByIndex(slot) {
+	if a.wsOpsPort().SwitchWorkspaceByIndex(slot) {
 		a.SyncFocusWithActivePane()
 		return true
 	}
@@ -781,7 +781,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 
 func (a *App) syncVisibleViewsToManager() {
 	if !a.isIndependentMultiClient() || a.mirror == nil || len(a.mirror.clients) == 0 {
-		a.mgr.SetVisibleViews(nil)
+		a.wsOpsPort().SetVisibleViews(nil)
 		return
 	}
 	views := make([]core.TabViewRef, 0, len(a.mirror.clients))
@@ -792,7 +792,7 @@ func (a *App) syncVisibleViewsToManager() {
 			TabID:       cv.tabByWS[cv.wsID],
 		})
 	}
-	a.mgr.SetVisibleViews(views)
+	a.wsOpsPort().SetVisibleViews(views)
 }
 
 func (a *App) drawIndependentClients() {
@@ -816,7 +816,7 @@ func (a *App) toggleMultiClientMode() {
 	if a.cfg.MultiClientMode == "independent" {
 		a.cfg.MultiClientMode = "mirror"
 		a.bumpConfigRevision()
-		a.mgr.SetVisibleViews(nil)
+		a.wsOpsPort().SetVisibleViews(nil)
 		a.Toast("Multi-client mode: mirror (synchronized view)")
 	} else {
 		a.cfg.MultiClientMode = "independent"

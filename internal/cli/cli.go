@@ -73,6 +73,13 @@ func ClearDaemonSessionSnapshot(cfgPath, root string) {
 // daemon or spawning a new one under the registry lock). When exact is true,
 // nested child directories never silently match a parent project daemon.
 func ProjectSocket(cfgPath, targetDir string, noSession bool, resumeID string, exact bool, build BuildInfo) (string, bool, string, error) {
+	return projectSocketWithRegistry(defaultDaemonClient{}, cfgPath, targetDir, noSession, resumeID, exact, build)
+}
+
+func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, noSession bool, resumeID string, exact bool, build BuildInfo) (string, bool, string, error) {
+	if reg == nil {
+		reg = defaultDaemonClient{}
+	}
 	build = normalizeBuildInfo(build)
 	runtimeDir, err := daemon.RuntimeDir(cfgPath)
 	if err != nil {
@@ -81,14 +88,14 @@ func ProjectSocket(cfgPath, targetDir string, noSession bool, resumeID string, e
 	var sockPath string
 	var existing bool
 	var upgradeHint string
-	err = daemon.WithRegistryLock(runtimeDir, func() error {
+	err = reg.WithRegistryLock(runtimeDir, func() error {
 		if exact {
 			// Re-resolve under the registry lock, including paths from old history.
 			targetDir = daemon.CanonicalPath(targetDir)
 			if st, err := os.Stat(targetDir); err != nil || !st.IsDir() {
 				return fmt.Errorf("invalid project directory %q", targetDir)
 			}
-			p, found, err := daemon.ProjectForRoot(cfgPath, targetDir)
+			p, found, err := reg.ProjectForRoot(cfgPath, targetDir)
 			if err != nil {
 				return err
 			}
@@ -103,7 +110,7 @@ func ProjectSocket(cfgPath, targetDir string, noSession bool, resumeID string, e
 				}
 			}
 		} else {
-			list, err := daemon.ListInDir(runtimeDir)
+			list, err := reg.ListInDir(runtimeDir)
 			if err != nil {
 				return err
 			}
@@ -140,7 +147,7 @@ func ProjectSocket(cfgPath, targetDir string, noSession bool, resumeID string, e
 			spawnArgs = append(spawnArgs, "--resume", resumeID)
 		}
 		spawnArgs = append(spawnArgs, targetDir)
-		return daemon.SpawnAndWait(exe, spawnArgs, 8*time.Second)
+		return reg.SpawnAndWait(exe, spawnArgs, 8*time.Second)
 	})
 	return sockPath, existing, upgradeHint, err
 }
@@ -372,6 +379,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			WorkspaceRoot: wsRoot,
 			Trusted:       config.IsLocalFolderTrusted(cfg.TrustedFolders, wsRoot),
 		}))
+		appendLiveDoctorDiagnostics(env.stdout(), cfgPath, wsRoot, env)
 		return 0, nil
 	}
 	if strings.TrimSpace(*agentRun) != "" {

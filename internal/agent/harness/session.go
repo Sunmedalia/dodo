@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 )
 
@@ -52,22 +53,7 @@ type SessionNode struct {
 }
 
 // SessionSummary summarizes a saved session on disk for History browsing.
-type SessionSummary struct {
-	SessionID      string
-	Title          string
-	CustomTitle    bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	NodeCount      int
-	MessageCount   int
-	TurnCount      int
-	LeafID         string
-	Provider       string
-	Model          string
-	Mode           string
-	TotalCostUSD   float64
-	PreviewSnippet string
-}
+type SessionSummary = contract.SessionSummary
 
 // SessionPreviewEntry is one concise transcript item displayed in the History preview pane.
 type SessionPreviewEntry struct {

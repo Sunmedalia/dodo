@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,19 @@ import (
 	"dodo/internal/agent/tools"
 	"dodo/internal/workspace"
 )
+
+type testReviewHostBridge struct {
+	*agent.LocalHostEnv
+	rc *ReviewController
+}
+
+func (b *testReviewHostBridge) WriteWorkspaceText(ctx context.Context, absPath, content, agentName string, cond agent.WriteCondition) (agent.WriteOutcome, error) {
+	out, err := b.LocalHostEnv.WriteWorkspaceText(ctx, absPath, content, agentName, cond)
+	if err == nil && !cond.AllowOutsideWorkspace && b.rc != nil {
+		b.rc.recordWrite(out, agentName)
+	}
+	return out, err
+}
 
 func TestNativeReviewRejectLegacyText(t *testing.T) {
 	for _, tc := range []struct {
@@ -37,7 +51,7 @@ func TestNativeReviewRejectLegacyText(t *testing.T) {
 			}
 			local := agent.NewLocalHostEnv(root, false, true)
 			rc := NewReviewController(root, local.Backend(), nil)
-			host := &nativeHostBridge{LocalHostEnv: local, ctrl: &AgentController{review: rc}}
+			host := &testReviewHostBridge{LocalHostEnv: local, rc: rc}
 			ec := &tools.ExecContext{Host: host, Mode: "auto", Reads: tools.NewReadTracker(), BypassPermissions: true}
 			if out := (tools.ReadTool{}).Execute(t.Context(), ec, []byte(`{"file_path":"legacy.txt","encoding":"gbk"}`)); out.IsError {
 				t.Fatal(out.Text)
@@ -93,7 +107,7 @@ func TestNativeReviewDoubleCRLFAndSymlinkedGBKAndRevertClearsFormatOnly(t *testi
 	}
 	local := agent.NewLocalHostEnv(symRoot, false, true)
 	rc := NewReviewController(symRoot, local.Backend(), nil)
-	host := &nativeHostBridge{LocalHostEnv: local, ctrl: &AgentController{review: rc}}
+	host := &testReviewHostBridge{LocalHostEnv: local, rc: rc}
 	ec := &tools.ExecContext{Host: host, Mode: "auto", Reads: tools.NewReadTracker(), BypassPermissions: true}
 	if out := (tools.ReadTool{}).Execute(t.Context(), ec, []byte(`{"file_path":"double.txt"}`)); out.IsError {
 		t.Fatal(out.Text)

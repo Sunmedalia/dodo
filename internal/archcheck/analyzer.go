@@ -209,32 +209,40 @@ func AnalyzePackage(fset *token.FileSet, root, pkgPath string, files []*ast.File
 }
 
 var tuiGiantPortCompatFiles = map[string]bool{
-	"internal/tui/ports.go": true,
-	"internal/tui/app.go":   true,
+	"internal/tui/ports.go":          true,
+	"internal/tui/app.go":            true,
+	"internal/tui/compat_manager.go": true,
 }
 
 func isTUIGiantPortCompatFile(rel string) bool {
 	return tuiGiantPortCompatFiles[rel]
 }
 
+func isTUIManagerCompatFile(rel string) bool {
+	return rel == "internal/tui/compat_manager.go"
+}
+
 func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *types.Info) []Violation {
 	var out []Violation
 	filePath := relFile(root, fset.Position(file.Package).Filename)
 	allowGiantPorts := isTUIGiantPortCompatFile(filePath)
+	allowDirectManager := isTUIManagerCompatFile(filePath)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			if sel, ok := info.Selections[node]; ok {
 				if sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr {
-					if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts); bad {
+					if v, bad := checkTUIMethodSelection(fset, root, node, sel, allowGiantPorts, allowDirectManager); bad {
 						out = append(out, v)
 					}
 					return true
 				}
-				if !allowGiantPorts && sel.Kind() == types.FieldVal {
-					if recv, _ := unwrapNamedType(sel.Recv()); recv != nil && recv.Obj() != nil && recv.Obj().Pkg() != nil && recv.Obj().Pkg().Path() == "dodo/internal/tui" && recv.Obj().Name() == "App" {
+				if sel.Kind() == types.FieldVal {
+					if decl := fieldDeclaringNamed(sel); decl != nil && decl.Obj() != nil && decl.Obj().Pkg() != nil {
+						declPkg := decl.Obj().Pkg().Path()
+						declName := decl.Obj().Name()
 						fieldName := sel.Obj().Name()
-						if fieldName == "groups" || fieldName == "git" {
+						if !allowGiantPorts && declPkg == "dodo/internal/tui" && declName == "App" && (fieldName == "groups" || fieldName == "git") {
 							pos := fset.Position(node.Sel.Pos())
 							rec := "a.groupQueryPort() / a.groupMemberPort() / a.groupMessagingPort() / a.groupDispatchPort()"
 							if fieldName == "git" {
@@ -246,6 +254,24 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 								Line:        pos.Line,
 								Target:      "(*dodo/internal/tui.App)." + fieldName,
 								Recommended: rec,
+							})
+						} else if declPkg == "dodo/internal/group" && declName == "Store" {
+							pos := fset.Position(node.Sel.Pos())
+							out = append(out, Violation{
+								Rule:        "tui-no-group-store",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/group.Store)." + fieldName,
+								Recommended: "tui.GroupPort / tui.GroupQueryPort / tui.GroupMemberPort (via core.GroupService)",
+							})
+						} else if !allowDirectManager && declPkg == "dodo/internal/core" && declName == "WorkspaceManager" {
+							pos := fset.Position(node.Sel.Pos())
+							out = append(out, Violation{
+								Rule:        "tui-no-direct-manager",
+								File:        relFile(root, pos.Filename),
+								Line:        pos.Line,
+								Target:      "(*dodo/internal/core.WorkspaceManager)." + fieldName,
+								Recommended: "narrow consumer-owned TUI ports (ports.go / ports_extended.go, wired via compat_manager.go)",
 							})
 						}
 					}
@@ -296,7 +322,7 @@ func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *type
 	return dedupeViolations(out)
 }
 
-func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection, allowGiantPorts bool) (Violation, bool) {
+func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection, allowGiantPorts, allowDirectManager bool) (Violation, bool) {
 	// Promoted methods are selected on the outer struct, but the declared
 	// receiver still identifies the package and type owning the operation.
 	sig, ok := sel.Obj().Type().(*types.Signature)
@@ -346,7 +372,7 @@ func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.Selecto
 		}, true
 	}
 
-	// Rule 2: forbid core WorkspaceManager escape hatches in TUI.
+	// Rule 2: forbid core WorkspaceManager escape hatches and direct manager calls in TUI.
 	if recvPkg == "dodo/internal/core" && recvName == "WorkspaceManager" {
 		if rule, forbidden := tuiForbiddenCoreMethods[methodName]; forbidden {
 			pos := fset.Position(node.Sel.Pos())
@@ -356,6 +382,16 @@ func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.Selecto
 				Line:        pos.Line,
 				Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
 				Recommended: rule.Recommended,
+			}, true
+		}
+		if !allowDirectManager {
+			pos := fset.Position(node.Sel.Pos())
+			return Violation{
+				Rule:        "tui-no-direct-manager",
+				File:        relFile(root, pos.Filename),
+				Line:        pos.Line,
+				Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
+				Recommended: "narrow consumer-owned TUI ports (ports.go / ports_extended.go, wired via compat_manager.go)",
 			}, true
 		}
 	}
@@ -477,6 +513,27 @@ func findForbiddenCLIGlobalType(t types.Type, seen map[types.Type]bool) (string,
 	default:
 		return "", false
 	}
+}
+
+func fieldDeclaringNamed(sel *types.Selection) *types.Named {
+	if sel == nil || sel.Kind() != types.FieldVal {
+		return nil
+	}
+	t := sel.Recv()
+	idx := sel.Index()
+	for i := 0; i < len(idx)-1; i++ {
+		t = types.Unalias(t)
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(ptr.Elem())
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || idx[i] < 0 || idx[i] >= st.NumFields() {
+			return nil
+		}
+		t = st.Field(idx[i]).Type()
+	}
+	named, _ := unwrapNamedType(t)
+	return named
 }
 
 func unwrapNamedType(t types.Type) (*types.Named, bool) {

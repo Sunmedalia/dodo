@@ -3,19 +3,13 @@ package harness
 import (
 	"strings"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 )
 
 // QueuedInput is a user message submitted while a turn is running (Pi-style
 // steering / follow-up queues).
-type QueuedInput struct {
-	Text         string
-	ExtraContext []string
-	Labels       []string
-	// Meta carries optional caller-owned state (such as UI pinned attachment chips)
-	// returned untouched by ClearQueues when a queued message is not delivered.
-	Meta any
-}
+type QueuedInput = contract.QueuedInput
 
 const (
 	queueKindSteering = "steering"

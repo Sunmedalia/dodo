@@ -3,6 +3,7 @@ package muxrpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"dodo/internal/daemon"
 	"dodo/internal/group"
@@ -67,6 +68,9 @@ type LayoutControlService interface {
 type SessionControlService interface {
 	SaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
 	RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
+	RestoreReport() (daemon.MuxRestoreStatusResponse, error)
+	RetryRestore(ctx context.Context) (daemon.MuxRestoreStatusResponse, error)
+	DisposeSession(req daemon.MuxSessionDisposeRequest) (daemon.MuxSessionDisposeResponse, error)
 }
 
 // AgentControlService handles agent permissions, snapshots, actions, and external hooks.
@@ -82,6 +86,7 @@ type AgentControlService interface {
 type ReviewControlService interface {
 	ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error)
 	ReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error)
+	ReviewContext(req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error)
 }
 
 // InboxControlService handles shared inbox RPC actions.
@@ -97,6 +102,11 @@ type GroupControlService interface {
 // OrchestrationControlService handles orchestration workflow RPC actions.
 type OrchestrationControlService interface {
 	Orchestrate(ctx context.Context, req orchestration.Request) (orchestration.Response, error)
+}
+
+// DiagnosticsControlService handles redacted local diagnostics RPC actions.
+type DiagnosticsControlService interface {
+	Diagnostics(ctx context.Context, req daemon.MuxDiagnosticsRequest) (daemon.MuxDiagnosticsResponse, error)
 }
 
 // RegisterPaneHandlers registers pane control actions on r.
@@ -219,6 +229,15 @@ func RegisterSessionHandlers(r *Router, svc SessionControlService) {
 		return svc.SaveSession(req)
 	})
 	HandleTyped(r, daemon.ActionMuxRestoreSession, svc.RestoreSession)
+	HandleTyped(r, daemon.ActionMuxRestoreReport, func(_ context.Context, _ struct{}) (daemon.MuxRestoreStatusResponse, error) {
+		return svc.RestoreReport()
+	})
+	HandleTyped(r, daemon.ActionMuxRetryRestore, func(ctx context.Context, _ struct{}) (daemon.MuxRestoreStatusResponse, error) {
+		return svc.RetryRestore(ctx)
+	})
+	HandleTyped(r, daemon.ActionMuxSessionDispose, func(_ context.Context, req daemon.MuxSessionDisposeRequest) (daemon.MuxSessionDisposeResponse, error) {
+		return svc.DisposeSession(req)
+	})
 }
 
 // RegisterAgentHandlers registers agent control and hook actions on r.
@@ -244,6 +263,9 @@ func RegisterReviewHandlers(r *Router, svc ReviewControlService) {
 	HandleTyped(r, daemon.ActionMuxReviewDecide, func(_ context.Context, req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
 		return svc.ReviewDecide(req)
 	})
+	HandleTyped(r, daemon.ActionMuxReviewContext, func(_ context.Context, req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error) {
+		return svc.ReviewContext(req)
+	})
 }
 
 // RegisterInboxHandlers registers shared inbox actions on r.
@@ -268,8 +290,28 @@ func RegisterOrchestrationHandlers(r *Router, svc OrchestrationControlService) {
 		}
 		res, err := svc.Orchestrate(ctx, req)
 		if err != nil {
-			return nil, InvalidControl(err.Error())
+			var ce *daemon.ControlError
+			if !errors.As(err, &ce) || ce == nil {
+				code := daemon.CodeControlInvalid
+				if errors.Is(err, context.DeadlineExceeded) {
+					code = daemon.CodeControlTimeout
+				} else if errors.Is(err, context.Canceled) {
+					code = daemon.CodeControlInternal
+				}
+				ce = &daemon.ControlError{Code: code, Message: err.Error()}
+			}
+			if ce.Payload == nil && (res.Verification != nil || res.RunID != "" || res.Output != "") {
+				if raw, mErr := json.Marshal(res); mErr == nil {
+					ce.Payload = raw
+				}
+			}
+			return nil, ce
 		}
 		return MarshalControl(res)
 	})
+}
+
+// RegisterDiagnosticsHandlers registers local redacted diagnostics queries on r.
+func RegisterDiagnosticsHandlers(r *Router, svc DiagnosticsControlService) {
+	HandleTyped(r, daemon.ActionMuxDiagnostics, svc.Diagnostics)
 }

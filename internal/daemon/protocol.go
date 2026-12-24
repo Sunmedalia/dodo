@@ -24,7 +24,10 @@ const (
 	FrameClientBye byte = 7
 	FrameEvent     byte = 8
 
-	maxFramePayload = 4 << 20 // 4 MiB
+	FrameControlChunk byte = 9
+
+	maxFramePayload       = 4 << 20  // 4 MiB
+	maxControlResultBytes = 64 << 20 // Aggregate limit for negotiated multi-frame results.
 )
 
 var (
@@ -173,6 +176,7 @@ type HelloRequest struct {
 	Env             map[string]string `json:"env,omitempty"`
 	ToolEnv         map[string]string `json:"toolEnv,omitempty"`
 	Multiplexer     string            `json:"multiplexer,omitempty"`
+	ControlChunks   bool              `json:"controlChunks,omitempty"`
 	ControlAction   string            `json:"controlAction,omitempty"`
 	ControlPayload  json.RawMessage   `json:"controlPayload,omitempty"`
 }
@@ -207,6 +211,7 @@ type WelcomeResponse struct {
 	StartedAt          time.Time       `json:"startedAt,omitempty"`
 	SafeShutdown       bool            `json:"safeShutdown,omitempty"`
 	IdleShutdown       bool            `json:"idleShutdown,omitempty"`
+	ControlResultBytes int             `json:"controlResultBytes,omitempty"`
 	ControlResult      json.RawMessage `json:"controlResult,omitempty"`
 }
 

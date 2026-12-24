@@ -568,15 +568,25 @@ func (a *App) openCommandPalette() {
 		ModalItem{Label: "Session: Restore Last Snapshot", Detail: "Reconstruct saved workspaces, tabs & Agent sessions", Action: func() {
 			a.restoreSessionSnapshotNow()
 		}},
+		ModalItem{Label: "Session: View Restore Report & Retry Failed Items", Detail: "Inspect restored boundaries, retry failed items, or handle protected snapshots", Action: func() {
+			a.openCurrentRestoreReportModal()
+		}},
+		ModalItem{Label: "Diagnostics: Show Local Health Summary", Detail: "Inspect redacted session, event, inbox retry, and orchestration health", Action: func() {
+			a.openDiagnosticsModal()
+		}},
 	)
 	if a.sessionSaver != nil && a.sessionSaver.IsPaused() {
 		items = append(items, ModalItem{
 			Label:  "Session: Resume Auto-Save (Discard Saved Snapshot)",
 			Detail: "Start auto-saving the current workspace instead of keeping the un-restored snapshot",
 			Action: func() {
-				a.pauseSessionAutoSave = false
-				a.sessionSaver.SetPaused(false)
-				a.sessionSaver.MarkDirty()
+				if sp := a.sessionPort(); sp != nil {
+					_, _, _ = sp.Dispose("resume_autosave")
+				}
+				a.resumeSessionAutoSave()
+				if a.sessionSaver != nil {
+					a.sessionSaver.MarkDirty()
+				}
 				a.Toast("Session auto-save resumed")
 			},
 		})

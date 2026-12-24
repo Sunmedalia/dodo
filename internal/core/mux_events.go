@@ -354,17 +354,25 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 	}
 
 	lastRef := prevCap.PaneRef
+	lastTabID := prevCap.TabID
+	lastFeedSeq := prevCap.FeedSeq
 	emitDelta := func() (done bool, err error) {
-		cur, capErr := m.muxCapture(capReq)
+		pollReq := capReq
+		if lastFeedSeq > 0 {
+			pollReq.SinceSeq = lastFeedSeq
+		}
+		cur, capErr := m.muxCapture(pollReq)
 		if capErr != nil {
 			// Pane was closed.
 			raw, _ := json.Marshal(daemon.MuxEvent{
+				DaemonID:     m.daemonID,
 				Type:         "pane.closed",
 				TimestampMs:  time.Now().UnixMilli(),
 				WorkspaceRef: WorkspaceRef(wsID),
 				PaneRef:      lastRef,
 				PaneUID:      paneUID,
 				WorkspaceID:  wsID,
+				TabID:        lastTabID,
 				PaneID:       paneID,
 			})
 			_ = emit(raw)
@@ -373,17 +381,33 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 		if cur.PaneRef != "" {
 			lastRef = cur.PaneRef
 		}
-		if cur.Hash != prevHash {
-			delta := diffAppendedLines(prevLines, cur.Lines)
+		if cur.TabID != 0 {
+			lastTabID = cur.TabID
+		}
+		if cur.FeedSeq > 0 {
+			lastFeedSeq = cur.FeedSeq
+		}
+		if cur.Changed && cur.Hash != prevHash {
+			evType := "pane.output"
+			payloadText := diffAppendedLines(prevLines, cur.Lines)
+			if cur.AltScreen {
+				evType = "pane.snapshot"
+				payloadText = cur.Text
+			}
 			prevLines = cur.Lines
 			prevHash = cur.Hash
-			if delta != "" {
+			if payloadText != "" {
 				raw, _ := json.Marshal(daemon.MuxEvent{
-					Type:        "pane.output",
-					TimestampMs: time.Now().UnixMilli(),
-					WorkspaceID: cur.WorkspaceID,
-					PaneID:      cur.PaneID,
-					Text:        delta,
+					DaemonID:     m.daemonID,
+					Type:         evType,
+					TimestampMs:  time.Now().UnixMilli(),
+					WorkspaceRef: cur.WorkspaceRef,
+					PaneRef:      lastRef,
+					PaneUID:      paneUID,
+					WorkspaceID:  cur.WorkspaceID,
+					TabID:        lastTabID,
+					PaneID:       cur.PaneID,
+					Text:         payloadText,
 				})
 				if err := emit(raw); err != nil {
 					return true, err
@@ -393,11 +417,16 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 		if cur.Exited {
 			ec := cur.ExitCode
 			raw, _ := json.Marshal(daemon.MuxEvent{
-				Type:        "pane.exited",
-				TimestampMs: time.Now().UnixMilli(),
-				WorkspaceID: cur.WorkspaceID,
-				PaneID:      cur.PaneID,
-				ExitCode:    &ec,
+				DaemonID:     m.daemonID,
+				Type:         "pane.exited",
+				TimestampMs:  time.Now().UnixMilli(),
+				WorkspaceRef: cur.WorkspaceRef,
+				PaneRef:      lastRef,
+				PaneUID:      paneUID,
+				WorkspaceID:  cur.WorkspaceID,
+				TabID:        lastTabID,
+				PaneID:       cur.PaneID,
+				ExitCode:     &ec,
 			})
 			_ = emit(raw)
 			return true, nil

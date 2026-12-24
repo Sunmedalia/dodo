@@ -404,7 +404,7 @@ func (a *App) cancelTabDrag() {
 	dt := a.dragTab
 	a.dragTab = nil
 	if dt != nil && dt.reordered && a.mgr != nil {
-		a.mgr.MoveWorkspaceTab(dt.wsID, dt.tabID, dt.origIndex)
+		a.wsOpsPort().MoveWorkspaceTab(dt.wsID, dt.tabID, dt.origIndex)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/daemon"
 )
@@ -196,21 +197,80 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 	if target == "" {
 		target = "agent"
 	}
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+
 	m.mu.RLock()
 	ws, p, err := m.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
 		return daemon.MuxAgentResponse{}, err
 	}
+	wsID, paneID := ws.ID, p.ID
+	if op == "capabilities" {
+		var caps AgentBackendCapabilities
+		var agentID string
+		if p.Kind == PaneAgent && p.Agent != nil {
+			caps = p.Agent.BackendCapabilities()
+			agentID = p.Agent.Snapshot().AgentID
+		} else if ext := p.ExternalAgentStatus(); ext != nil && strings.TrimSpace(ext.Agent) != "" {
+			agentID = ext.Agent
+			m.mu.RUnlock()
+			caps = m.AgentCapabilitiesFor(agentID)
+			return daemon.MuxAgentResponse{
+				OK:          true,
+				WorkspaceID: wsID,
+				PaneID:      paneID,
+				Op:          op,
+				AgentID:     agentID,
+				Capabilities: &daemon.MuxAgentCapabilities{
+					Name:                    caps.Name,
+					Kind:                    caps.Kind,
+					SupportsResume:          caps.SupportsResume,
+					SupportsApproval:        caps.SupportsApproval,
+					SupportsRewind:          caps.SupportsRewind,
+					SupportsCompact:         caps.SupportsCompact,
+					SupportsGoal:            caps.SupportsGoal,
+					SupportsLoop:            caps.SupportsLoop,
+					SupportsStreamingEvents: caps.SupportsStreamingEvents,
+					HostInbox:               caps.HostInbox,
+					HostGroup:               caps.HostGroup,
+					HostOrchestration:       caps.HostOrchestration,
+				},
+			}, nil
+		} else {
+			m.mu.RUnlock()
+			return daemon.MuxAgentResponse{}, invalidControl(fmt.Sprintf("pane p%d is not an agent pane", p.ID))
+		}
+		m.mu.RUnlock()
+		return daemon.MuxAgentResponse{
+			OK:          true,
+			WorkspaceID: wsID,
+			PaneID:      paneID,
+			Op:          op,
+			AgentID:     agentID,
+			Capabilities: &daemon.MuxAgentCapabilities{
+				Name:                    caps.Name,
+				Kind:                    caps.Kind,
+				SupportsResume:          caps.SupportsResume,
+				SupportsApproval:        caps.SupportsApproval,
+				SupportsRewind:          caps.SupportsRewind,
+				SupportsCompact:         caps.SupportsCompact,
+				SupportsGoal:            caps.SupportsGoal,
+				SupportsLoop:            caps.SupportsLoop,
+				SupportsStreamingEvents: caps.SupportsStreamingEvents,
+				HostInbox:               caps.HostInbox,
+				HostGroup:               caps.HostGroup,
+				HostOrchestration:       caps.HostOrchestration,
+			},
+		}, nil
+	}
 	if p.Kind != PaneAgent || p.Agent == nil {
 		m.mu.RUnlock()
 		return daemon.MuxAgentResponse{}, invalidControl(fmt.Sprintf("pane p%d is not an agent pane", p.ID))
 	}
 	ag := p.Agent
-	wsID, paneID := ws.ID, p.ID
 	m.mu.RUnlock()
 
-	op := strings.ToLower(strings.TrimSpace(req.Op))
 	resp := daemon.MuxAgentResponse{
 		OK:          true,
 		WorkspaceID: wsID,
@@ -290,8 +350,58 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
 		}
 		resp.Message = "resumed " + sid
+	case "list_sessions":
+		sessions, err := ag.ListSessions(30)
+		if err != nil {
+			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+		}
+		out := make([]daemon.MuxAgentSessionSummary, 0, len(sessions))
+		for _, s := range sessions {
+			updated := ""
+			if !s.UpdatedAt.IsZero() {
+				updated = s.UpdatedAt.UTC().Format(time.RFC3339)
+			}
+			out = append(out, daemon.MuxAgentSessionSummary{
+				ID:           s.SessionID,
+				Title:        s.Title,
+				ProviderID:   s.Provider,
+				Model:        s.Model,
+				MessageCount: s.MessageCount,
+				UpdatedAt:    updated,
+			})
+		}
+		resp.Sessions = out
+	case "list_rewinds":
+		pts := ag.ListRewindPoints()
+		out := make([]daemon.MuxAgentRewindPoint, 0, len(pts))
+		for _, pt := range pts {
+			created := ""
+			if !pt.CreatedAt.IsZero() {
+				created = pt.CreatedAt.UTC().Format(time.RFC3339)
+			}
+			out = append(out, daemon.MuxAgentRewindPoint{
+				ID:           pt.ID,
+				CheckpointID: pt.CheckpointID,
+				BeforeNodeID: pt.BeforeNodeID,
+				Prompt:       pt.Prompt,
+				CreatedAt:    created,
+				FilesCount:   pt.FilesCount,
+				Files:        append([]string(nil), pt.Files...),
+			})
+		}
+		resp.RewindPoints = out
+	case "effort":
+		if err := ag.SetReasoningEffort(strings.TrimSpace(req.Value)); err != nil {
+			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+		}
+		resp.Message = ag.Snapshot().ReasoningEffort
+	case "verify":
+		if err := ag.SetAutoVerify(strings.TrimSpace(req.Value)); err != nil {
+			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+		}
+		resp.Message = strings.TrimSpace(req.Value)
 	default:
-		return daemon.MuxAgentResponse{}, invalidControl("unknown agent op " + req.Op + " (use cancel|mode|model|switch|queue|clear|compact|rewind|resume)")
+		return daemon.MuxAgentResponse{}, invalidControl("unknown agent op " + req.Op + " (use cancel|mode|model|switch|queue|clear|compact|rewind|resume|capabilities|list_sessions|list_rewinds|effort|verify)")
 	}
 	return resp, nil
 }

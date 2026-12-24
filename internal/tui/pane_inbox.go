@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -85,7 +86,7 @@ func (a *App) openInboxPane() {
 		return
 	}
 	wsID, tabID := a.viewScope()
-	p, targetTabID, prevTabID, _ := a.mgr.FocusOrOpenTabWithKindIn(wsID, tabID, core.PaneInbox, !a.viewOverride)
+	p, targetTabID, prevTabID, _ := a.navPort().FocusOrOpenTabWithKindIn(wsID, tabID, core.PaneInbox, !a.viewOverride)
 	if a.viewOverride && targetTabID > 0 {
 		a.viewTabID = targetTabID
 	}
@@ -374,6 +375,26 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 		sb.WriteString(body)
 	}
 	a.copyToClipboard(sb.String(), fmt.Sprintf("message %s", msg.DisplayID()))
+}
+
+func (a *App) retryInboxScheduleNotification(msg inbox.Message) {
+	ip := a.inboxPort()
+	if ip == nil || msg.ID == 0 {
+		return
+	}
+	dispID := msg.DisplayID()
+	a.spawnBG(func(ctx context.Context) {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		rec, err := ip.RetryScheduleNotification(callCtx, dispID)
+		a.Post(func() {
+			if err != nil {
+				a.Toast("Retry schedule failed: " + err.Error())
+				return
+			}
+			a.Toast(fmt.Sprintf("Message %s delivery state: %s (attempts=%d)", rec.DisplayID, rec.State, rec.Attempts))
+		})
+	})
 }
 
 func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {

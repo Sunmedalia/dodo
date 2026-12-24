@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"dodo/internal/appport"
 	"dodo/internal/daemon"
 	"encoding/json"
 	"errors"
@@ -245,6 +246,18 @@ func muxCmdRestoreSession(g muxGlobalOpts, args []string, env muxCLIEnv) (int, e
 		Path:  inPath,
 		Force: force,
 	}, &resp); err != nil {
+		var ce *daemon.ControlError
+		if errors.As(err, &ce) && len(ce.Payload) > 0 {
+			if json.Unmarshal(ce.Payload, &resp) == nil {
+				if g.JSON {
+					_ = writeJSON(env.Stdout, resp)
+					return 1, nil
+				}
+				for _, opt := range resp.DisposalOptions {
+					fmt.Fprintf(env.Stderr, "disposal option: %s\n", opt)
+				}
+			}
+		}
 		return 1, err
 	}
 	if g.JSON {
@@ -252,9 +265,146 @@ func muxCmdRestoreSession(g muxGlobalOpts, args []string, env muxCLIEnv) (int, e
 	}
 	fmt.Fprintf(env.Stdout, "restored session (%d workspace(s), %d tab(s), %d pane(s), %d hidden, %d agent(s) resumed)\n",
 		resp.Workspaces, resp.Tabs, resp.Panes, resp.HiddenPanes, resp.Resumed)
+	if resp.Report != nil {
+		printMuxRestoreReport(env.Stdout, resp.Report)
+	}
 	for _, w := range resp.Warnings {
 		fmt.Fprintf(env.Stderr, "warning: %s\n", w)
 	}
+	return 0, nil
+}
+
+func printMuxRestoreReport(w io.Writer, rep *daemon.MuxRestoreReport) {
+	if rep == nil || w == nil {
+		return
+	}
+	fmt.Fprintf(w, "restore report: succeeded=%d skipped=%d failed=%d needs_verify_workers=%d\n",
+		rep.Succeeded, rep.Skipped, rep.Failed, rep.NeedsVerifyWorkers)
+	if rep.MigratedFrom > 0 {
+		fmt.Fprintf(w, "migrated from v%d (backup: %s)\n", rep.MigratedFrom, rep.MigrationBackup)
+	}
+	for _, it := range rep.Items {
+		line := fmt.Sprintf("  [%s/%s] %s", it.Category, it.Status, it.Label)
+		if it.Detail != "" {
+			line += " — " + it.Detail
+		}
+		if it.Retryable {
+			line += " (retryable)"
+		}
+		fmt.Fprintln(w, line)
+	}
+}
+
+func printAppPortRestoreReport(w io.Writer, r *appport.RestoreReport) {
+	if r == nil || w == nil {
+		return
+	}
+	fmt.Fprintf(w, "restore report: succeeded=%d skipped=%d failed=%d needs_verify_workers=%d\n",
+		r.Succeeded, r.Skipped, r.Failed, r.NeedsVerifyWorkers)
+	if r.MigratedFrom > 0 {
+		fmt.Fprintf(w, "migrated from schema v%d (backup: %s)\n", r.MigratedFrom, r.MigrationBackup)
+	}
+	for _, it := range r.Items {
+		line := fmt.Sprintf("  [%s] %s %s", it.Status, it.Category, it.Label)
+		if it.Detail != "" {
+			line += " — " + it.Detail
+		}
+		if it.Retryable {
+			line += " (retryable)"
+		}
+		fmt.Fprintln(w, line)
+	}
+}
+
+func muxCmdRestoreReport(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux restore-report", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemonWithEnv(g, env)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := env.appClient(rd.SocketPath).Restore.RestoreReport(ctx)
+	if err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	if resp.Path != "" {
+		fmt.Fprintf(env.Stdout, "snapshot: %s (auto-save paused: %v)\n", resp.Path, resp.PauseAutoSave)
+	}
+	if resp.SnapshotErrorKind != "" {
+		fmt.Fprintf(env.Stdout, "snapshot error kind: %s\n", resp.SnapshotErrorKind)
+	}
+	if resp.Report != nil {
+		printAppPortRestoreReport(env.Stdout, resp.Report)
+	}
+	for i, opt := range resp.DisposalOptions {
+		fmt.Fprintf(env.Stdout, "disposal option %d: %s\n", i+1, opt)
+	}
+	return 0, nil
+}
+
+func muxCmdRetryRestore(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux retry-restore", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return 1, err
+	}
+	rd, err := resolveMuxDaemonWithEnv(g, env)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := env.appClient(rd.SocketPath).Restore.RetryFailedRestore(ctx)
+	if err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	printAppPortRestoreReport(env.Stdout, resp.Report)
+	return 0, nil
+}
+
+func muxCmdSessionDispose(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
+	fs := flag.NewFlagSet("mux session-dispose", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	bindCommonMuxFlags(fs, &g)
+	var action string
+	fs.StringVar(&action, "action", "", "disposal action: keep|resume_autosave|backup_and_clear")
+	rest, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 1, err
+	}
+	if strings.TrimSpace(action) == "" && len(rest) > 0 {
+		action = rest[0]
+	}
+	if strings.TrimSpace(action) == "" {
+		return 1, errors.New("mux session-dispose requires --action keep|resume_autosave|backup_and_clear")
+	}
+	rd, err := resolveMuxDaemonWithEnv(g, env)
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := env.appClient(rd.SocketPath).Restore.DisposeSession(ctx, action)
+	if err != nil {
+		return 1, err
+	}
+	if g.JSON {
+		return 0, writeJSON(env.Stdout, resp)
+	}
+	fmt.Fprintln(env.Stdout, resp.Message)
 	return 0, nil
 }
 

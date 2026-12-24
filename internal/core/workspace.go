@@ -320,25 +320,28 @@ func (NopWorkbenchObserver) OnLastPaneExited()                    {}
 
 // ManagerOptions configures a WorkspaceManager.
 type ManagerOptions struct {
-	Root             string
-	Config           config.Config
-	Backend          workspace.Backend
-	AgentBackend     AgentBackend // optional pluggable agent backend (default: built-in native runtime)
-	DaemonID         string
-	DaemonSock       string
-	InboxPath        string // optional override for shared inbox JSONL persistence
-	SessionRepo      session.Repository
-	Clock            ports.Clock
-	CommandRunner    ports.CommandRunner
-	ProcessInspector ports.ProcessInspector
-	Observer         WorkbenchObserver
-	OnChange         func()
-	OnClipboard      func(string)
-	OnTermOutput     func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
-	OnTermClipboard  func(text string)
-	OnTermNotify     func(title, body string)
-	OnTermProgress   func(p terminal.ProgressInfo)
-	SkipTermPTY      bool // for lightweight unit tests that don't spawn a shell
+	Root                  string
+	Config                config.Config
+	Backend               workspace.Backend
+	AgentBackend          AgentBackend            // pluggable default native agent backend
+	ExternalAgentBackends map[string]AgentBackend // optional external CLI adapters keyed by agent ID (claude, codex, gemini, ...)
+	Version               string
+	BuildID               string
+	DaemonID              string
+	DaemonSock            string
+	InboxPath             string // optional override for shared inbox JSONL persistence
+	SessionRepo           session.Repository
+	Clock                 ports.Clock
+	CommandRunner         ports.CommandRunner
+	ProcessInspector      ports.ProcessInspector
+	Observer              WorkbenchObserver
+	OnChange              func()
+	OnClipboard           func(string)
+	OnTermOutput          func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
+	OnTermClipboard       func(text string)
+	OnTermNotify          func(title, body string)
+	OnTermProgress        func(p terminal.ProgressInfo)
+	SkipTermPTY           bool // for lightweight unit tests that don't spawn a shell
 }
 
 // termDrainState groups PTY output drain channels and inspector goroutine state.
@@ -392,6 +395,7 @@ type callbackHub struct {
 	onTermDataReady   func(*TerminalTab)
 	onLastPaneExited  func()
 	onSessionRestored func()
+	onSessionPaused   func()
 }
 
 // WorkspaceManager is the single source of truth for all workspaces, panes,
@@ -404,9 +408,12 @@ type WorkspaceManager struct {
 	cfg             config.Config
 	backend         workspace.Backend
 	agentBackend    AgentBackend
+	externalAgents  map[string]AgentBackend
 	clock           ports.Clock
 	cmdRunner       ports.CommandRunner
 	procInspector   ports.ProcessInspector
+	version         string
+	buildID         string
 	daemonID        string
 	daemonSock      string
 	onChange        func()
@@ -525,9 +532,12 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		cfg:             cfg,
 		backend:         backend,
 		agentBackend:    opts.AgentBackend,
+		externalAgents:  cloneAgentBackendMap(opts.ExternalAgentBackends),
 		clock:           clk,
 		cmdRunner:       cmdRunner,
 		procInspector:   procInspector,
+		version:         strings.TrimSpace(opts.Version),
+		buildID:         strings.TrimSpace(opts.BuildID),
 		daemonID:        opts.DaemonID,
 		daemonSock:      opts.DaemonSock,
 		onChange:        onChange,
@@ -566,6 +576,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 			bgCancel: bgCancel,
 		},
 	}
+	m.structuralRev.Store(1)
 	m.sessionSvc = NewSessionService(SessionServiceOptions{
 		Workbench: managerSessionWorkbench{m: m},
 		Repo:      sessRepo,

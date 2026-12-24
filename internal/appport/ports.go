@@ -9,17 +9,22 @@ import (
 
 // WorkspaceInfo describes one workspace in a WorkbenchSnapshot.
 type WorkspaceInfo struct {
-	ID             int    `json:"id"`
-	Ref            string `json:"ref"`
-	UID            string `json:"uid,omitempty"`
-	Title          string `json:"title"`
-	Root           string `json:"root"`
-	Branch         string `json:"branch,omitempty"`
-	IsWorktree     bool   `json:"isWorktree,omitempty"`
-	Active         bool   `json:"active,omitempty"`
-	ActivePaneID   int    `json:"activePaneId,omitempty"`
-	ActivePaneUID  string `json:"activePaneUid,omitempty"`
-	PendingReviews int    `json:"pendingReviews,omitempty"`
+	ID             int       `json:"id"`
+	Ref            string    `json:"ref"`
+	UID            string    `json:"uid,omitempty"`
+	Title          string    `json:"title"`
+	Root           string    `json:"root"`
+	Branch         string    `json:"branch,omitempty"`
+	IsWorktree     bool      `json:"isWorktree,omitempty"`
+	Active         bool      `json:"active,omitempty"`
+	ActiveTabID    int       `json:"activeTabId,omitempty"`
+	ActivePaneID   int       `json:"activePaneId,omitempty"`
+	ActivePaneUID  string    `json:"activePaneUid,omitempty"`
+	ZoomedPaneID   int       `json:"zoomedPaneId,omitempty"`
+	SetupState     string    `json:"setupState,omitempty"`
+	SetupMessage   string    `json:"setupMessage,omitempty"`
+	PendingReviews int       `json:"pendingReviews,omitempty"`
+	Tabs           []TabInfo `json:"tabs,omitempty"`
 }
 
 // PaneInfo describes one pane inside a workspace snapshot.
@@ -27,6 +32,8 @@ type PaneInfo struct {
 	WorkspaceID        int    `json:"workspaceId"`
 	WorkspaceTitle     string `json:"workspaceTitle,omitempty"`
 	TabID              int    `json:"tabId,omitempty"`
+	TabIndex           int    `json:"tabIndex,omitempty"`
+	TabTitle           string `json:"tabTitle,omitempty"`
 	PaneID             int    `json:"paneId"`
 	Ref                string `json:"ref"`
 	UID                string `json:"uid"`
@@ -34,12 +41,21 @@ type PaneInfo struct {
 	Title              string `json:"title"`
 	Branch             string `json:"branch,omitempty"`
 	CWD                string `json:"cwd,omitempty"`
+	Width              int    `json:"width,omitempty"`
+	Height             int    `json:"height,omitempty"`
 	Focused            bool   `json:"focused,omitempty"`
 	Zoomed             bool   `json:"zoomed,omitempty"`
+	Collapsed          bool   `json:"collapsed,omitempty"`
+	Foreground         string `json:"foreground,omitempty"`
+	AltScreen          bool   `json:"altScreen,omitempty"`
+	Exited             bool   `json:"exited,omitempty"`
+	ExitCode           int    `json:"exitCode,omitempty"`
 	State              string `json:"state,omitempty"`
 	AgentID            string `json:"agentId,omitempty"`
 	AgentState         string `json:"agentState,omitempty"`
 	AgentTurnActive    bool   `json:"agentTurnActive,omitempty"`
+	ExternalAgent      string `json:"externalAgent,omitempty"`
+	ExternalState      string `json:"externalState,omitempty"`
 	PendingPermissions int    `json:"pendingPermissions,omitempty"`
 	Blocked            bool   `json:"blocked,omitempty"`
 	BlockSummary       string `json:"blockSummary,omitempty"`
@@ -149,14 +165,18 @@ type ApprovalResult struct {
 
 // ReviewFileSummary describes one file in a workspace's review queue.
 type ReviewFileSummary struct {
-	Path        string `json:"path"`
-	RelPath     string `json:"relPath"`
-	Status      string `json:"status"` // "pending" | "accepted" | "rejected"
-	Added       int    `json:"added"`
-	Removed     int    `json:"removed"`
-	Revision    uint64 `json:"revision"`
-	ContentHash string `json:"contentHash,omitempty"`
-	Diff        string `json:"diff,omitempty"`
+	Path          string       `json:"path"`
+	RelPath       string       `json:"relPath"`
+	Status        string       `json:"status"` // "pending" | "accepted" | "rejected"
+	Added         int          `json:"added"`
+	Removed       int          `json:"removed"`
+	Revision      uint64       `json:"revision"`
+	ContentHash   string       `json:"contentHash,omitempty"`
+	Diff          string       `json:"diff,omitempty"`
+	Hunks         []ReviewHunk `json:"hunks,omitempty"`
+	TotalOldLines int          `json:"totalOldLines,omitempty"`
+	TotalNewLines int          `json:"totalNewLines,omitempty"`
+	CanUndo       bool         `json:"canUndo,omitempty"`
 }
 
 // ReviewSnapshot is an immutable snapshot of pending file reviews for one workspace.
@@ -187,9 +207,16 @@ type ReviewDecisionResult struct {
 
 // SplitRequest splits an existing pane.
 type SplitRequest struct {
-	Target    string `json:"target,omitempty"`
-	Direction string `json:"direction,omitempty"` // "right" | "down"
-	Kind      string `json:"kind,omitempty"`      // "terminal" | "agent" | "files" | "diff"
+	Target    string  `json:"target,omitempty"`
+	Direction string  `json:"direction,omitempty"` // "right" | "down"
+	Kind      string  `json:"kind,omitempty"`      // "terminal" | "agent" | "files" | "diff"
+	Agent     string  `json:"agent,omitempty"`
+	Cmd       string  `json:"cmd,omitempty"`
+	Dir       string  `json:"dir,omitempty"`
+	Title     string  `json:"title,omitempty"`
+	Ratio     float64 `json:"ratio,omitempty"`
+	Before    bool    `json:"before,omitempty"`
+	Focus     *bool   `json:"focus,omitempty"`
 }
 
 // GateSummary describes an open human decision gate on a task.
@@ -202,30 +229,48 @@ type GateSummary struct {
 
 // TaskSummary describes one orchestrated task inside a run.
 type TaskSummary struct {
-	ID       string        `json:"id"`
-	Title    string        `json:"title"`
-	Status   string        `json:"status"`
-	Agent    string        `json:"agent,omitempty"`
-	Reason   string        `json:"reason,omitempty"`
-	WorkerID string        `json:"workerId,omitempty"`
-	PaneUID  string        `json:"paneUid,omitempty"`
-	Gates    []GateSummary `json:"gates,omitempty"`
+	ID       string             `json:"id"`
+	Title    string             `json:"title"`
+	Spec     string             `json:"spec,omitempty"`
+	Status   string             `json:"status"`
+	Agent    string             `json:"agent,omitempty"`
+	Worktree string             `json:"worktree,omitempty"`
+	Reason   string             `json:"reason,omitempty"`
+	WorkerID string             `json:"workerId,omitempty"`
+	PaneUID  string             `json:"paneUid,omitempty"`
+	Result   *TaskResultSummary `json:"result,omitempty"`
+	Gates    []GateSummary      `json:"gates,omitempty"`
 }
 
 // RunSummary describes one orchestration run.
 type RunSummary struct {
-	ID     string        `json:"id"`
-	Title  string        `json:"title"`
-	Status string        `json:"status"`
-	Tasks  []TaskSummary `json:"tasks,omitempty"`
+	ID           string               `json:"id"`
+	Title        string               `json:"title"`
+	Status       string               `json:"status"`
+	Integration  string               `json:"integration,omitempty"`
+	Conflict     string               `json:"conflict,omitempty"`
+	Verification *VerificationSummary `json:"verification,omitempty"`
+	Tasks        []TaskSummary        `json:"tasks,omitempty"`
 }
 
-// TerminalCapture holds captured terminal screen lines from a pane.
+// TerminalCapture holds captured terminal screen lines and metadata from a pane.
 type TerminalCapture struct {
-	WorkspaceID int      `json:"workspaceId"`
-	PaneID      int      `json:"paneId"`
-	PaneUID     string   `json:"paneUid,omitempty"`
-	Lines       []string `json:"lines"`
+	WorkspaceID   int      `json:"workspaceId"`
+	PaneID        int      `json:"paneId"`
+	PaneUID       string   `json:"paneUid,omitempty"`
+	Width         int      `json:"width,omitempty"`
+	Height        int      `json:"height,omitempty"`
+	CursorX       int      `json:"cursorX,omitempty"`
+	CursorY       int      `json:"cursorY,omitempty"`
+	CursorVisible bool     `json:"cursorVisible,omitempty"`
+	AltScreen     bool     `json:"altScreen,omitempty"`
+	Exited        bool     `json:"exited,omitempty"`
+	ExitCode      int      `json:"exitCode,omitempty"`
+	FeedSeq       uint64   `json:"feedSeq,omitempty"`
+	Foreground    string   `json:"foreground,omitempty"`
+	ANSI          bool     `json:"ansi,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	Lines         []string `json:"lines"`
 }
 
 // SubscribeRequest configures an incremental event stream subscription.
@@ -264,9 +309,25 @@ type WorkspaceQueryPort interface {
 // LayoutCommandPort performs explicit workspace, tab, and pane layout mutations.
 type LayoutCommandPort interface {
 	NewWorkspace(ctx context.Context, title string) (WorkspaceInfo, error)
+	SwitchWorkspace(ctx context.Context, target string) error
+	KillWorkspace(ctx context.Context, target string, removeWorktree bool) error
+	RenameWorkspace(ctx context.Context, target, title string) error
+	NewTab(ctx context.Context, req NewTabRequest) (NewTabResult, error)
+	SwitchTab(ctx context.Context, workspace, tab string) error
+	CloseTab(ctx context.Context, workspace, tab string, force bool) error
+	RenameTab(ctx context.Context, workspace, tab, title string) error
 	SplitPane(ctx context.Context, req SplitRequest) (PaneInfo, error)
 	FocusPane(ctx context.Context, target string) error
 	ClosePane(ctx context.Context, target string) error
+	ResizePane(ctx context.Context, req ResizePaneRequest) error
+	ZoomPane(ctx context.Context, target, mode string) (ZoomPaneResult, error)
+	SwapPane(ctx context.Context, source, target string) error
+	ApplyLayoutPreset(ctx context.Context, workspace, tab, preset string) error
+	BalanceLayout(ctx context.Context, target string) error
+	HidePane(ctx context.Context, target string) error
+	ShowPane(ctx context.Context, target string) error
+	RenamePane(ctx context.Context, target, title string) error
+	RespawnPane(ctx context.Context, target string) error
 }
 
 // AgentSessionPort reads structured Agent snapshots and issues turn commands.
@@ -275,6 +336,15 @@ type AgentSessionPort interface {
 	SendPrompt(ctx context.Context, req PromptRequest) error
 	CancelAgent(ctx context.Context, target string) error
 	SetAgentMode(ctx context.Context, target, mode string) error
+	SetAgentModel(ctx context.Context, target, providerID, model string) error
+	QueuePrompt(ctx context.Context, target, prompt string, followUp bool) error
+	ClearAgent(ctx context.Context, target string) error
+	CompactAgent(ctx context.Context, target, focus string) (string, error)
+	ListRewindPoints(ctx context.Context, target string) ([]RewindPointInfo, error)
+	RewindAgent(ctx context.Context, target, checkpointID string) (string, error)
+	ListAgentSessions(ctx context.Context, target string) ([]AgentSessionSummary, error)
+	ResumeAgentSession(ctx context.Context, target, sessionID string) error
+	AgentCapabilities(ctx context.Context, target string) (AgentCapabilities, error)
 }
 
 // ApprovalPort inspects and atomically resolves pending tool permissions.
@@ -287,12 +357,20 @@ type ApprovalPort interface {
 type ReviewPort interface {
 	ListReviewFiles(ctx context.Context, workspaceID int) (ReviewSnapshot, error)
 	DecideReviewFile(ctx context.Context, dec ReviewDecision) (ReviewDecisionResult, error)
+	ExpandReviewContext(ctx context.Context, req ReviewContextRequest) (ReviewHunkContext, error)
+	DecideReviewHunk(ctx context.Context, dec ReviewHunkDecision) (ReviewDecisionResult, error)
 }
 
 // TaskPort inspects orchestration runs and performs task/gate control actions.
 type TaskPort interface {
 	ListRuns(ctx context.Context) ([]RunSummary, error)
 	CreateRun(ctx context.Context, title string) (string, error)
+	CreateTask(ctx context.Context, req CreateTaskRequest) (RunActionResult, error)
+	StartWorker(ctx context.Context, req StartWorkerRequest) (RunActionResult, error)
+	RunEvents(ctx context.Context, runID string, since int64) ([]TaskEventSummary, error)
+	DiffRun(ctx context.Context, runID string) (RunActionResult, error)
+	IntegrateRun(ctx context.Context, runID, confirmedTreeHash string) (RunActionResult, error)
+	VerifyRun(ctx context.Context, req VerifyRunRequest) (RunActionResult, error)
 	ResolveGate(ctx context.Context, gateID, choice string) error
 	StopWorker(ctx context.Context, workerID string) error
 	RetryTask(ctx context.Context, runID, taskID, agent string) error
@@ -301,7 +379,11 @@ type TaskPort interface {
 // TerminalIOPort captures terminal content and sends keyboard input.
 type TerminalIOPort interface {
 	CapturePane(ctx context.Context, target string, lines int) (TerminalCapture, error)
+	CapturePaneANSI(ctx context.Context, target string, lines int) (TerminalCapture, error)
 	SendTerminalInput(ctx context.Context, target, text string, enter bool) error
+	SendTerminalKeys(ctx context.Context, req TerminalSendRequest) error
+	ResizeTerminal(ctx context.Context, target string, cols, rows int) error
+	FollowPane(ctx context.Context, req TerminalFollowRequest) (<-chan EventEnvelope, func(), error)
 }
 
 // EventStreamPort subscribes to ordered, resumable server events.
@@ -312,12 +394,14 @@ type EventStreamPort interface {
 // WorkbenchClient bundles the purpose-segregated application ports implemented
 // identically by local in-process adapters and remote RPC clients.
 type WorkbenchClient struct {
-	Queries   WorkspaceQueryPort
-	Layout    LayoutCommandPort
-	Agent     AgentSessionPort
-	Approvals ApprovalPort
-	Review    ReviewPort
-	Tasks     TaskPort
-	Terminal  TerminalIOPort
-	Events    EventStreamPort
+	Queries     WorkspaceQueryPort
+	Layout      LayoutCommandPort
+	Agent       AgentSessionPort
+	Approvals   ApprovalPort
+	Review      ReviewPort
+	Tasks       TaskPort
+	Terminal    TerminalIOPort
+	Events      EventStreamPort
+	Diagnostics DiagnosticsPort
+	Restore     SessionRestorePort
 }

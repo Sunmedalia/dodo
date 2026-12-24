@@ -87,10 +87,11 @@ exec sleep 30
 		t.Fatal("Stop incorrectly settled task:", got)
 	}
 	invoke(o.Request{Op: "worker.done", Caller: d.Pane, Dispatch: d.ID, Status: "succeeded", Summary: "ok"})
-	if diff := invoke(o.Request{Op: "run.diff", ID: start.RunID}).Output; !strings.Contains(diff, d.ID) {
+	diff := invoke(o.Request{Op: "run.diff", ID: start.RunID})
+	if !strings.Contains(diff.Output, d.ID) || diff.TreeHash == "" {
 		t.Fatal(diff)
 	}
-	wt := invoke(o.Request{Op: "run.integrate", ID: start.RunID}).Output
+	wt := invoke(o.Request{Op: "run.integrate", ID: start.RunID, ConfirmedTreeHash: diff.TreeHash}).Output
 	if b, err := os.ReadFile(filepath.Join(wt, "result.txt")); err != nil || string(b) != d.ID {
 		t.Fatal(err, string(b))
 	}

@@ -72,6 +72,21 @@ func sqliteDSN(path string) string {
 	return u.String()
 }
 
+// OpenReadOnly opens an existing orchestration SQLite database strictly in
+// read-only mode (no O_CREATE/O_RDWR, no WAL creation, no DDL migration).
+// Intended for diagnostics and startup inspection.
+func OpenReadOnly(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	rdb, err := sql.Open("sqlite", sqliteReadDSN(path))
+	if err != nil {
+		return nil, err
+	}
+	rdb.SetMaxOpenConns(2)
+	return &Store{db: rdb, readDB: rdb, path: path}, nil
+}
+
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -406,7 +421,7 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 	var gate *Gate
 	runID := q.Run
 	if q.Op == "run.show" {
-		runID = q.ID
+		runID = firstNonEmpty(q.ID, q.Run)
 	}
 	if q.Op == "run.show" && runID == "" {
 		return out, errors.New("run ID required")
@@ -489,9 +504,36 @@ func (s *Store) Do(ctx context.Context, q Request) (Response, error) {
 				return out, err
 			}
 		} else if q.Op != "run.create" {
-			t, err = r.add(q)
-			if err != nil {
-				return out, err
+			if q.Op == "worker.start" && r != nil && q.ID != "" && strings.TrimSpace(q.Spec) == "" {
+				if existing := r.task(q.ID); existing != nil {
+					if existing.openGate() != nil {
+						return out, errors.New("resolve gate before starting worker")
+					}
+					if existing.Status == "running" || existing.Status == "dispatching" {
+						return out, errors.New("task already running")
+					}
+					if existing.Status == "succeeded" {
+						return out, errors.New("task already succeeded")
+					}
+					if q.Agent != "" {
+						if !SupportsWorkerAgent(q.Agent) {
+							return out, errors.New("unsupported agent")
+						}
+						existing.Agent = q.Agent
+					}
+					if q.Worktree != "" {
+						existing.Worktree = q.Worktree
+					}
+					existing.Status, existing.Reason = "pending", ""
+					existing.GroupFeedbackPosted, existing.GroupFeedbackStatus = false, ""
+					t = existing
+				}
+			}
+			if t == nil {
+				t, err = r.add(q)
+				if err != nil {
+					return out, err
+				}
 			}
 		}
 		if r.Title == "" && t != nil {
@@ -680,7 +722,8 @@ func (s *Store) RecordIntegration(id, root, reason string) error {
 }
 
 func readEvents(tx *sql.Tx, q Request) (out Response, err error) {
-	rows, e := tx.Query("SELECT seq,run,kind,detail,stamp FROM events WHERE seq>? AND (?='' OR run=?) ORDER BY seq LIMIT 500", q.Since, q.ID, q.ID)
+	runID := firstNonEmpty(strings.TrimSpace(q.ID), strings.TrimSpace(q.Run))
+	rows, e := tx.Query("SELECT seq,run,kind,detail,stamp FROM events WHERE seq>? AND (?='' OR run=?) ORDER BY seq LIMIT 500", q.Since, runID, runID)
 	if e != nil {
 		return out, e
 	}
@@ -709,11 +752,15 @@ func applyDispatch(tx *sql.Tx, r *Run, t *Task, d *Dispatch, gate *Gate, q Reque
 		if t.openGate() != nil && q.Status == "succeeded" {
 			return nil, errors.New("resolve gate first")
 		}
+		changedPaths := q.ChangedPaths
+		if len(changedPaths) == 0 && len(q.AutoChangedPaths) > 0 {
+			changedPaths = q.AutoChangedPaths
+		}
 		err = finish(tx, r, t, d, Result{
 			Status:       q.Status,
 			Summary:      q.Summary,
-			BaseCommit:   firstNonEmpty(q.BaseCommit, d.Base),
-			ChangedPaths: q.ChangedPaths,
+			BaseCommit:   firstNonEmpty(q.BaseCommit, firstNonEmpty(q.AutoBaseCommit, d.Base)),
+			ChangedPaths: changedPaths,
 			TestCommand:  q.TestCommand,
 			ExitCode:     q.ExitCode,
 			Evidence:     q.Evidence,
@@ -774,7 +821,7 @@ func requestRuns(tx *sql.Tx, q Request) ([]*Run, error) {
 		}
 	}
 	if q.Op == "run.show" {
-		return load(tx, "WHERE id=?", q.ID)
+		return load(tx, "WHERE id=?", firstNonEmpty(q.ID, q.Run))
 	}
 	if q.Run != "" {
 		return load(tx, "WHERE id=?", q.Run)
@@ -794,173 +841,4 @@ func requestRuns(tx *sql.Tx, q Request) ([]*Run, error) {
 		return load(tx, "")
 	}
 	return nil, nil
-}
-
-// GroupFeedbackCandidate describes a group-linked task whose current terminal
-// or blocked state has not yet been posted back to its source group.
-type GroupFeedbackCandidate struct {
-	RunID    string
-	Task     *Task
-	Key      string
-	Terminal bool
-}
-
-// GroupFeedbackState returns the idempotency key and terminality for a task
-// status that should be reported back to its source group. ok is false for
-// non-group tasks or non-reportable states (pending, ready, dispatching, running).
-func GroupFeedbackState(t *Task) (key string, terminal bool, ok bool) {
-	if t == nil || t.SourceGroupID == "" {
-		return "", false, false
-	}
-	attempt := 0
-	if d := t.Current(); d != nil {
-		attempt = d.Attempt
-	}
-	switch {
-	case Terminal(t.Status):
-		return fmt.Sprintf("%d:%s", attempt, t.Status), true, true
-	case t.Status == "blocked":
-		if g := t.openGate(); g != nil {
-			return fmt.Sprintf("%d:blocked:%s", attempt, g.ID), false, true
-		}
-		if reason := strings.TrimSpace(t.Reason); reason != "" {
-			return fmt.Sprintf("%d:blocked:%s", attempt, reason), false, true
-		}
-		return fmt.Sprintf("%d:blocked", attempt), false, true
-	case t.Status == "unknown":
-		return fmt.Sprintf("%d:unknown", attempt), false, true
-	default:
-		return "", false, false
-	}
-}
-
-// HasPendingNotices reports whether any orchestration notice is awaiting delivery.
-func (s *Store) HasPendingNotices(ctx context.Context) bool {
-	if ctx != nil && ctx.Err() != nil {
-		return false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var pending bool
-	// Use a non-cancellable context for the short local query so cancelling the
-	// caller's context never leaves database/sql tearing down a read handle async.
-	if err := s.readPool().QueryRowContext(context.Background(), "SELECT EXISTS(SELECT 1 FROM notices WHERE state='pending')").Scan(&pending); err != nil {
-		return false
-	}
-	return pending
-}
-
-// PendingGroupFeedback returns all group-linked tasks currently in a terminal
-// or blocked state whose feedback has not yet been claimed/posted.
-func (s *Store) PendingGroupFeedback() ([]GroupFeedbackCandidate, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	tx, err := s.readPool().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	runs, err := load(tx, `WHERE id IN (SELECT DISTINCT run FROM run_refs WHERE kind='sourceGroupId')`)
-	if err != nil {
-		return nil, err
-	}
-	var out []GroupFeedbackCandidate
-	for _, r := range runs {
-		for _, t := range r.Tasks {
-			key, terminal, ok := GroupFeedbackState(t)
-			if !ok {
-				continue
-			}
-			if (terminal && t.GroupFeedbackPosted) || t.GroupFeedbackStatus == key {
-				continue
-			}
-			out = append(out, GroupFeedbackCandidate{
-				RunID:    r.ID,
-				Task:     t,
-				Key:      key,
-				Terminal: terminal,
-			})
-		}
-	}
-	return out, nil
-}
-
-// ClaimGroupFeedback atomically marks a task's current feedback state as
-// claimed so concurrent watchers or daemon restarts never post duplicates.
-// If claimed is true, task is the authoritative snapshot to format and post.
-func (s *Store) ClaimGroupFeedback(runID, taskID string) (task *Task, key string, terminal bool, claimed bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, "", false, false, err
-	}
-	defer tx.Rollback()
-	var raw []byte
-	var r Run
-	if err = tx.QueryRow("SELECT body FROM runs WHERE id=?", runID).Scan(&raw); err != nil {
-		return nil, "", false, false, err
-	}
-	if err = json.Unmarshal(raw, &r); err != nil {
-		return nil, "", false, false, err
-	}
-	t := r.task(taskID)
-	if t == nil {
-		return nil, "", false, false, nil
-	}
-	var ok bool
-	key, terminal, ok = GroupFeedbackState(t)
-	if !ok {
-		return nil, "", false, false, nil
-	}
-	if (terminal && t.GroupFeedbackPosted) || t.GroupFeedbackStatus == key {
-		return nil, "", false, false, nil
-	}
-	t.GroupFeedbackStatus = key
-	if terminal {
-		t.GroupFeedbackPosted = true
-	}
-	if err = save(tx, &r, "group.feedback", t.ID+" "+key); err != nil {
-		return nil, "", false, false, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, "", false, false, err
-	}
-	return t, key, terminal, true, nil
-}
-
-// ReleaseGroupFeedback reverts a claimed feedback marker after a transient
-// posting error, leaving it eligible for retry on the next scan or restart.
-func (s *Store) ReleaseGroupFeedback(runID, taskID, key string, terminal bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var raw []byte
-	var r Run
-	if err = tx.QueryRow("SELECT body FROM runs WHERE id=?", runID).Scan(&raw); err != nil {
-		return err
-	}
-	if err = json.Unmarshal(raw, &r); err != nil {
-		return err
-	}
-	t := r.task(taskID)
-	if t == nil || t.GroupFeedbackStatus != key {
-		return nil
-	}
-	t.GroupFeedbackStatus = ""
-	if terminal {
-		t.GroupFeedbackPosted = false
-	}
-	b, err := json.Marshal(&r)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.Exec("UPDATE runs SET body=? WHERE id=?", b, r.ID); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

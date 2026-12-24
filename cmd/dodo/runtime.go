@@ -5,18 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	externalbackend "dodo/internal/agentbackend/external"
+	nativebackend "dodo/internal/agentbackend/native"
 	"dodo/internal/cli"
+	"dodo/internal/client"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 	"dodo/internal/tui"
 	"dodo/internal/tui/attach"
+	"dodo/internal/tui/clientapp"
 	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
 )
@@ -64,8 +70,12 @@ func runStandalone(cfg config.Config, target, resumeID string) error {
 
 	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:   root,
-		Config: cfg,
+		Root:                  root,
+		Config:                cfg,
+		AgentBackend:          nativebackend.New(),
+		ExternalAgentBackends: externalbackend.DefaultBackends(),
+		Version:               version,
+		BuildID:               buildID,
 		OnChange: func() {
 			if a := appPtr.Load(); a != nil {
 				a.Notify()
@@ -150,6 +160,37 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (
 }
 
 func attachMux(req cli.AttachMuxRequest) (int, error) {
+	if req.Structured {
+		devTty, err := tcell.NewDevTty()
+		if err != nil {
+			return 1, err
+		}
+		inputTTY := tty.NewInputTty(devTty, os.Getenv("TERM"))
+		screen, err := tcell.NewTerminfoScreenFromTty(inputTTY)
+		if err != nil {
+			_ = devTty.Close()
+			return 1, err
+		}
+		if err := screen.Init(); err != nil {
+			_ = devTty.Close()
+			return 1, err
+		}
+		defer screen.Fini()
+		screen.EnableMouse(tcell.MouseButtonEvents)
+		screen.EnablePaste()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		cid := fmt.Sprintf("dodo-cli-%d", os.Getpid())
+		app := clientapp.New(clientapp.Options{
+			ClientID: cid,
+			Client:   client.NewRPCClient(req.SocketPath, client.Options{ClientID: cid}),
+			Screen:   screen,
+		})
+		if err := app.Run(ctx); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
 		return 1, err
@@ -307,10 +348,14 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 	if opts.NoTUI {
 		var hostPtr atomic.Pointer[core.DaemonHost]
 		mgr := core.NewWorkspaceManager(core.ManagerOptions{
-			Root:       root,
-			Config:     cfg,
-			DaemonID:   opts.DaemonID,
-			DaemonSock: opts.SocketPath,
+			Root:                  root,
+			Config:                cfg,
+			AgentBackend:          nativebackend.New(),
+			ExternalAgentBackends: externalbackend.DefaultBackends(),
+			Version:               version,
+			BuildID:               buildID,
+			DaemonID:              opts.DaemonID,
+			DaemonSock:            opts.SocketPath,
 			OnChange: func() {
 				if h := hostPtr.Load(); h != nil {
 					h.Notify()
@@ -325,6 +370,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 			Headless:     true,
 			ResumeID:     opts.ResumeID,
 		})
+		logHeadlessRestoreSummary(os.Stderr, "dodo", restore)
 
 		srv, err := daemon.NewServer(opts.DaemonID, opts.SocketPath, opts.MetaPath, opts.ConfigPath, version, root)
 		if err != nil {
@@ -350,10 +396,14 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 
 	var appPtr atomic.Pointer[tui.App]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:       root,
-		Config:     cfg,
-		DaemonID:   opts.DaemonID,
-		DaemonSock: opts.SocketPath,
+		Root:                  root,
+		Config:                cfg,
+		AgentBackend:          nativebackend.New(),
+		ExternalAgentBackends: externalbackend.DefaultBackends(),
+		Version:               version,
+		BuildID:               buildID,
+		DaemonID:              opts.DaemonID,
+		DaemonSock:            opts.SocketPath,
 		OnChange: func() {
 			if a := appPtr.Load(); a != nil {
 				a.Notify()
@@ -408,6 +458,8 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 		SessionAutoSave:           !opts.NoSession && cfg.SessionRestore != "off",
 		PauseAutoSaveUntilRestore: restore.PauseAutoSave,
 		StartupToast:              restore.StartupToast,
+		StartupRestoreReport:      &restore.Report,
+		StartupDisposalOptions:    restore.DisposalOptions,
 		RestoreSidebarOpen:        restore.SidebarOpen,
 		RestoreSidebarWidth:       restore.SidebarWidth,
 	})
@@ -420,4 +472,21 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 	srv.Start(attachTimeout)
 	daemon.SignalReady(opts.ReadyFD, nil)
 	return app.RunDaemon(context.Background())
+}
+
+func logHeadlessRestoreSummary(w *os.File, prefix string, restore core.StartupRestoreResult) {
+	if w == nil {
+		return
+	}
+	if restore.StartupToast != "" {
+		fmt.Fprintf(w, "%s: %s\n", prefix, restore.StartupToast)
+	}
+	r := restore.Report
+	if r.Failed > 0 || r.NeedsVerifyWorkers > 0 || r.Skipped > 0 {
+		fmt.Fprintf(w, "%s: restore report: succeeded=%d skipped=%d failed=%d needs_verify_workers=%d\n",
+			prefix, r.Succeeded, r.Skipped, r.Failed, r.NeedsVerifyWorkers)
+	}
+	for _, opt := range restore.DisposalOptions {
+		fmt.Fprintf(w, "%s: disposal option: %s\n", prefix, opt)
+	}
 }

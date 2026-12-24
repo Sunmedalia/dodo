@@ -119,6 +119,8 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/core": (
         "dodo/internal/tui",
         "dodo/internal/cli",
+        "dodo/internal/agent/harness",
+        "dodo/internal/agent/runtime",
         "github.com/gdamore/tcell",
         "dodo/internal/clipboard",
     ),

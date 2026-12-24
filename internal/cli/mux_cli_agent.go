@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"dodo/internal/appport"
 	"dodo/internal/daemon"
 	"errors"
 	"flag"
@@ -25,22 +26,20 @@ func muxCmdPermissions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	var resp daemon.MuxPermissionsResponse
-	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{
-		Target: strings.TrimSpace(g.Target),
-	}, &resp); err != nil {
+	perms, err := env.appClient(rd.SocketPath).Approvals.ListPermissions(ctx, strings.TrimSpace(g.Target))
+	if err != nil {
 		return 1, err
 	}
 	if g.JSON {
-		return 0, writeJSON(env.Stdout, resp)
+		return 0, writeJSON(env.Stdout, map[string]any{"permissions": perms})
 	}
-	if len(resp.Permissions) == 0 {
+	if len(perms) == 0 {
 		fmt.Fprintln(env.Stdout, "No pending permission requests.")
 		return 0, nil
 	}
 	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tPANE\tAGENT\tTOOL\tTITLE\tDETAIL")
-	for _, p := range resp.Permissions {
+	for _, p := range perms {
 		paneLbl := fmt.Sprintf("p%d", p.PaneID)
 		if p.WorkspaceID > 0 {
 			paneLbl = fmt.Sprintf("w%d:p%d", p.WorkspaceID, p.PaneID)
@@ -98,34 +97,45 @@ func muxCmdApprove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	var resp daemon.MuxApproveResponse
-	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxApprove, daemon.MuxApproveRequest{
+	res, err := env.appClient(rd.SocketPath).Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
 		Target:       strings.TrimSpace(g.Target),
 		PermissionID: permID,
 		Decision:     decision,
-	}, &resp); err != nil {
+	})
+	if err != nil && !appport.IsCode(err, appport.CodeAlreadyResolved) {
 		return 1, err
 	}
+	wire := daemon.MuxApproveResponse{
+		OK:              res.Applied,
+		WorkspaceID:     res.WorkspaceID,
+		PaneID:          res.PaneID,
+		PermissionID:    res.PermissionID,
+		InstanceID:      res.InstanceID,
+		Decision:        res.Decision,
+		ResolvedBy:      res.ResolvedBy,
+		AlreadyResolved: res.AlreadyResolved,
+		Reason:          res.Reason,
+	}
 	if g.JSON {
-		if err := writeJSON(env.Stdout, resp); err != nil {
+		if err := writeJSON(env.Stdout, wire); err != nil {
 			return 1, err
 		}
-		if resp.AlreadyResolved || !resp.OK {
+		if wire.AlreadyResolved || !wire.OK {
 			return 1, nil
 		}
 		return 0, nil
 	}
-	if resp.AlreadyResolved {
-		return 1, fmt.Errorf("permission %s already resolved (%s by %s)", resp.PermissionID, resp.Decision, resp.ResolvedBy)
+	if wire.AlreadyResolved {
+		return 1, fmt.Errorf("permission %s already resolved (%s by %s)", wire.PermissionID, wire.Decision, wire.ResolvedBy)
 	}
-	if !resp.OK {
-		return 1, fmt.Errorf("permission %s was not applied (%s)", resp.PermissionID, resp.Reason)
+	if !wire.OK {
+		return 1, fmt.Errorf("permission %s was not applied (%s)", wire.PermissionID, wire.Reason)
 	}
-	paneLbl := fmt.Sprintf("p%d", resp.PaneID)
-	if resp.WorkspaceID > 0 {
-		paneLbl = fmt.Sprintf("w%d:p%d", resp.WorkspaceID, resp.PaneID)
+	paneLbl := fmt.Sprintf("p%d", wire.PaneID)
+	if wire.WorkspaceID > 0 {
+		paneLbl = fmt.Sprintf("w%d:p%d", wire.WorkspaceID, wire.PaneID)
 	}
-	fmt.Fprintf(env.Stdout, "%s %s on %s\n", resp.Decision, resp.PermissionID, paneLbl)
+	fmt.Fprintf(env.Stdout, "%s %s on %s\n", wire.Decision, wire.PermissionID, paneLbl)
 	return 0, nil
 }
 
@@ -143,9 +153,9 @@ func muxCmdAgent(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if len(posArgs) == 0 {
-		return 1, errors.New("agent requires an operation: cancel|mode|model|switch|queue|clear|compact|rewind")
+		return 1, errors.New("agent requires an operation: snapshot|capabilities|sessions|rewinds|cancel|mode|model|switch|queue|clear|compact|rewind|resume")
 	}
-	op := posArgs[0]
+	op := strings.ToLower(strings.TrimSpace(posArgs[0]))
 	val := strings.TrimSpace(strings.Join(posArgs[1:], " "))
 	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
@@ -153,9 +163,61 @@ func muxCmdAgent(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	target := strings.TrimSpace(g.Target)
+	ac := env.appClient(rd.SocketPath).Agent
+
+	switch op {
+	case "snapshot":
+		snap, err := ac.AgentSnapshot(ctx, target)
+		if err != nil {
+			return 1, err
+		}
+		if g.JSON {
+			return 0, writeJSON(env.Stdout, snap)
+		}
+		fmt.Fprintf(env.Stdout, "agent=%s model=%s mode=%s state=%s items=%d perms=%d\n",
+			snap.AgentID, snap.Model, snap.Mode, snap.State, len(snap.Items), len(snap.Permissions))
+		return 0, nil
+	case "capabilities", "caps":
+		caps, err := ac.AgentCapabilities(ctx, target)
+		if err != nil {
+			return 1, err
+		}
+		if g.JSON {
+			return 0, writeJSON(env.Stdout, caps)
+		}
+		fmt.Fprintf(env.Stdout, "%s (%s) resume=%v approval=%v rewind=%v compact=%v goal=%v loop=%v\n",
+			caps.Name, caps.Kind, caps.SupportsResume, caps.SupportsApproval, caps.SupportsRewind, caps.SupportsCompact, caps.SupportsGoal, caps.SupportsLoop)
+		return 0, nil
+	case "sessions":
+		sessions, err := ac.ListAgentSessions(ctx, target)
+		if err != nil {
+			return 1, err
+		}
+		if g.JSON {
+			return 0, writeJSON(env.Stdout, map[string]any{"sessions": sessions})
+		}
+		for _, s := range sessions {
+			fmt.Fprintf(env.Stdout, "%s\t%s\t%s\t%d msgs\n", s.ID, s.Model, s.Title, s.MessageCount)
+		}
+		return 0, nil
+	case "rewinds":
+		pts, err := ac.ListRewindPoints(ctx, target)
+		if err != nil {
+			return 1, err
+		}
+		if g.JSON {
+			return 0, writeJSON(env.Stdout, map[string]any{"rewindPoints": pts})
+		}
+		for _, pt := range pts {
+			fmt.Fprintf(env.Stdout, "%s\t%d files\t%s\n", pt.ID, pt.FilesCount, pt.Prompt)
+		}
+		return 0, nil
+	}
+
 	var resp daemon.MuxAgentResponse
 	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxAgent, daemon.MuxAgentRequest{
-		Target:     strings.TrimSpace(g.Target),
+		Target:     target,
 		Op:         op,
 		Value:      val,
 		ProviderID: providerID,

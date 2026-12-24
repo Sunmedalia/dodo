@@ -139,33 +139,50 @@ func (a *App) resumeSessionAutoSave() {
 }
 
 func (a *App) saveSessionSnapshotNow() {
-	if a.mgr == nil {
+	sp := a.sessionPort()
+	if sp == nil {
 		return
 	}
 	a.syncSavedUIState()
-	path, snap, err := a.sessionPort().Save("", a.uiStateSnapshot())
+	path, snap, err := sp.Save("", a.uiStateSnapshot())
 	if err != nil {
 		a.Toast("Save session failed: " + err.Error())
 		return
 	}
+	_, _, _ = sp.Dispose("resume_autosave")
 	a.resumeSessionAutoSave()
 	a.Toast(fmt.Sprintf("Saved session (%d workspace(s)) -> %s", len(snap.Workspaces), filepath.Base(path)))
 }
 
 func (a *App) restoreSessionSnapshotNow() {
-	if a.mgr == nil {
+	sp := a.sessionPort()
+	if sp == nil {
 		return
 	}
-	snap, err := a.sessionPort().Load("")
+	snap, meta, err := sp.LoadWithMigration("", false)
 	if err != nil {
-		a.Toast("No saved session: " + err.Error())
-		return
-	}
-	res, err := a.sessionPort().Restore(context.Background(), snap)
-	if err != nil {
+		_, disposals, _, _ := sp.LastRestoreState()
 		a.Toast("Restore session failed: " + err.Error())
+		if len(disposals) > 0 {
+			a.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
+		}
 		return
 	}
+	res, err := sp.Restore(context.Background(), snap)
+	if err != nil {
+		disposals := []string{
+			"Keep snapshot intact (auto-save paused)",
+			"Retry restore after fixing missing workspace/layout",
+			"Start fresh with --no-session",
+		}
+		_, _, _ = sp.Dispose("keep")
+		a.Toast("Restore session failed: " + err.Error())
+		a.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
+		return
+	}
+	res.Report.MigratedFrom = meta.MigratedFrom
+	res.Report.MigrationBackup = meta.MigrationBackup
+	sp.RecordRestoreReport(&res.Report)
 	a.resumeSessionAutoSave()
 	if res.SidebarOpen != nil {
 		a.sidebarOpen = *res.SidebarOpen
@@ -175,7 +192,14 @@ func (a *App) restoreSessionSnapshotNow() {
 	}
 	a.syncSavedUIState()
 	a.SyncFocusWithActivePane()
-	a.Toast(fmt.Sprintf("Restored %d workspace(s), %d tab(s), %d pane(s)", res.Workspaces, res.Tabs, res.Panes))
+	msg := fmt.Sprintf("Restored %d workspace(s), %d tab(s), %d pane(s)", res.Workspaces, res.Tabs, res.Panes)
+	if meta.MigratedFrom > 0 && meta.MigrationBackup != "" {
+		msg += fmt.Sprintf(" · upgraded v%d (backup: %s)", meta.MigratedFrom, filepath.Base(meta.MigrationBackup))
+	}
+	a.Toast(msg)
+	if res.Report.Failed > 0 || res.Report.NeedsVerifyWorkers > 0 {
+		a.openRestoreReportModal(&res.Report, nil, msg)
+	}
 }
 
 const maxToastHistory = 50
@@ -494,9 +518,9 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 	if a.mgr != nil {
 		tc := a.paletteToTerminalColors()
 		if forceMCPReconcile {
-			a.mgr.ReloadConfigWithTerminalColors(fresh, tc)
+			a.runtimeCfgPort().ReloadConfigWithTerminalColors(fresh, tc)
 		} else {
-			a.mgr.UpdateConfigWithTerminalColors(fresh, tc)
+			a.runtimeCfgPort().UpdateConfigWithTerminalColors(fresh, tc)
 		}
 	}
 	a.cfgRevision++
@@ -542,7 +566,7 @@ func (a *App) SetTheme(name string, persist bool) {
 	}
 	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
 	if a.mgr != nil {
-		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
+		a.runtimeCfgPort().UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
 	label := preset.Label
 	if a.cfg.Theme.IsAuto() && a.palette.ResolvedName != "" {
@@ -609,7 +633,7 @@ func (a *App) bumpConfigRevision() {
 func (a *App) updateManagerConfig() {
 	a.bumpConfigRevision()
 	if a.mgr != nil {
-		a.mgr.UpdateConfig(a.cfg)
+		a.runtimeCfgPort().UpdateConfig(a.cfg)
 	}
 }
 

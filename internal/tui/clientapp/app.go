@@ -9,35 +9,7 @@ import (
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
-	"github.com/rivo/uniseg"
 )
-
-// ViewMode selects which structured panel is displayed by the independent client.
-type ViewMode string
-
-const (
-	ViewAgent    ViewMode = "agent"
-	ViewReview   ViewMode = "review"
-	ViewTasks    ViewMode = "tasks"
-	ViewTerminal ViewMode = "terminal"
-)
-
-// LocalViewState holds per-client presentation state isolated strictly to this
-// client instance (never shared with other connected clients).
-type LocalViewState struct {
-	ClientID           string
-	ActiveView         ViewMode
-	FocusedWorkspaceID int
-	FocusedPaneUID     string
-	ScrollOffset       int
-	DraftText          string
-	SelectedReviewIdx  int
-	SelectedRunIdx     int
-	LastEventSeq       uint64
-	DaemonID           string
-	ResyncCount        int
-	StatusNotice       string
-}
 
 // Options configures an independent structured TUI client.
 type Options struct {
@@ -53,14 +25,30 @@ type App struct {
 	client appport.WorkbenchClient
 	screen tcell.Screen
 
-	mu        sync.RWMutex
-	view      LocalViewState
-	workspace appport.WorkspaceSnapshot
-	agent     appport.AgentTranscriptSnapshot
-	review    appport.ReviewSnapshot
-	runs      []appport.RunSummary
-	terminal  appport.TerminalCapture
-	lastErr   string
+	mu            sync.RWMutex
+	listSeq       uint64
+	focusSeq      uint64
+	view          LocalViewState
+	paneStates    map[string]*PaneViewState
+	workspace     appport.WorkspaceSnapshot
+	agent         appport.AgentTranscriptSnapshot
+	agents        map[string]appport.AgentTranscriptSnapshot
+	reviewScroll  int
+	review        appport.ReviewSnapshot
+	expandedHunks map[string]expandedHunkContext
+	runs          []appport.RunSummary
+	terminal      appport.TerminalCapture
+	terminals     map[string]appport.TerminalCapture
+	diagnostics   *appport.DiagnosticsSummary
+	restoreStatus *appport.RestoreStatus
+	lastPaneRects []PaneRect
+	lastErr       string
+	prompt        promptBinding
+
+	// Bracketed paste accumulator (accessed strictly on Run's UI goroutine).
+	pasteActive bool
+	pastePrevCR bool
+	pasteBuf    strings.Builder
 }
 
 // New constructs an independent structured TUI client.
@@ -70,8 +58,12 @@ func New(opts Options) *App {
 		cid = "dodo-tui"
 	}
 	return &App{
-		client: opts.Client,
-		screen: opts.Screen,
+		client:        opts.Client,
+		screen:        opts.Screen,
+		paneStates:    make(map[string]*PaneViewState),
+		agents:        make(map[string]appport.AgentTranscriptSnapshot),
+		expandedHunks: make(map[string]expandedHunkContext),
+		terminals:     make(map[string]appport.TerminalCapture),
 		view: LocalViewState{
 			ClientID:   cid,
 			ActiveView: ViewAgent,
@@ -90,6 +82,7 @@ func (a *App) ViewState() LocalViewState {
 func (a *App) SetDraft(text string) {
 	a.mu.Lock()
 	a.view.DraftText = text
+	a.saveViewToFocusedPaneStateLocked()
 	a.mu.Unlock()
 }
 
@@ -100,10 +93,11 @@ func (a *App) SetScroll(offset int) {
 	}
 	a.mu.Lock()
 	a.view.ScrollOffset = offset
+	a.saveViewToFocusedPaneStateLocked()
 	a.mu.Unlock()
 }
 
-// SetView switches the active panel ("agent" | "review" | "tasks" | "terminal").
+// SetView switches the active panel ("agent" | "review" | "tasks" | "terminal" | "workbench").
 func (a *App) SetView(mode ViewMode) {
 	a.mu.Lock()
 	a.view.ActiveView = mode
@@ -115,9 +109,11 @@ func (a *App) SetView(mode ViewMode) {
 func (a *App) SelectWorkspace(ctx context.Context, workspaceID int) error {
 	a.mu.Lock()
 	var targetPaneUID string
+	var targetTabID int
 	for _, ws := range a.workspace.Workspaces {
 		if ws.ID == workspaceID {
 			targetPaneUID = ws.ActivePaneUID
+			targetTabID = ws.ActiveTabID
 			break
 		}
 	}
@@ -129,11 +125,21 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID int) error {
 			}
 		}
 	}
+	if targetPaneUID == "" {
+		for _, p := range a.workspace.Panes {
+			if p.WorkspaceID == workspaceID {
+				targetPaneUID = p.UID
+				break
+			}
+		}
+	}
 	a.view.FocusedWorkspaceID = workspaceID
+	a.view.FocusedTabID = targetTabID
 	if targetPaneUID != "" {
-		a.view.FocusedPaneUID = targetPaneUID
+		a.switchFocusedPaneLocked(targetPaneUID)
 	}
 	a.view.ScrollOffset = 0
+	a.saveViewToFocusedPaneStateLocked()
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -144,12 +150,21 @@ func (a *App) Refresh(ctx context.Context) error {
 	if a.client.Queries == nil {
 		return appport.NewError(appport.CodeUnavailable, "workspace query port unavailable")
 	}
+	a.mu.Lock()
+	a.listSeq++
+	seq := a.listSeq
+	a.mu.Unlock()
 	snap, err := a.client.Queries.ListWorkspaces(ctx)
+	a.mu.Lock()
+	if seq != a.listSeq {
+		a.mu.Unlock()
+		return nil
+	}
 	if err != nil {
-		a.setError(err)
+		a.lastErr = err.Error()
+		a.mu.Unlock()
 		return err
 	}
-	a.mu.Lock()
 	a.workspace = snap
 	if snap.DaemonID != "" {
 		a.view.DaemonID = snap.DaemonID
@@ -158,6 +173,20 @@ func (a *App) Refresh(ctx context.Context) error {
 	for _, ws := range snap.Workspaces {
 		if ws.ID == a.view.FocusedWorkspaceID {
 			wsExists = true
+			if a.view.FocusedTabID == 0 {
+				a.view.FocusedTabID = ws.ActiveTabID
+			} else if len(ws.Tabs) > 0 {
+				tabExists := false
+				for _, tab := range ws.Tabs {
+					if tab.ID == a.view.FocusedTabID {
+						tabExists = true
+						break
+					}
+				}
+				if !tabExists {
+					a.view.FocusedTabID = ws.ActiveTabID
+				}
+			}
 			break
 		}
 	}
@@ -166,285 +195,249 @@ func (a *App) Refresh(ctx context.Context) error {
 		if a.view.FocusedWorkspaceID == 0 && len(snap.Workspaces) > 0 {
 			a.view.FocusedWorkspaceID = snap.Workspaces[0].ID
 		}
-		a.view.FocusedPaneUID = ""
+		if ws := a.focusedWorkspaceLocked(); ws != nil {
+			a.view.FocusedTabID = ws.ActiveTabID
+		} else {
+			a.view.FocusedTabID = 0
+		}
+		a.switchFocusedPaneLocked("")
 		a.view.ScrollOffset = 0
 	}
 	paneExists := false
 	if a.view.FocusedPaneUID != "" {
 		for _, p := range snap.Panes {
-			if p.UID == a.view.FocusedPaneUID && (a.view.FocusedWorkspaceID == 0 || p.WorkspaceID == a.view.FocusedWorkspaceID) {
+			if p.UID == a.view.FocusedPaneUID &&
+				(a.view.FocusedWorkspaceID == 0 || p.WorkspaceID == a.view.FocusedWorkspaceID) &&
+				(a.view.FocusedTabID == 0 || p.TabID == 0 || p.TabID == a.view.FocusedTabID) {
 				paneExists = true
 				break
 			}
 		}
 	}
 	if !paneExists {
-		a.view.FocusedPaneUID = ""
-		for _, ws := range snap.Workspaces {
-			if ws.ID == a.view.FocusedWorkspaceID && ws.ActivePaneUID != "" {
-				a.view.FocusedPaneUID = ws.ActivePaneUID
-				break
+		nextUID := ""
+		if tab := a.activeTabLocked(); tab != nil {
+			if tab.ActivePaneID > 0 {
+				for _, p := range snap.Panes {
+					if p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID && p.PaneID == tab.ActivePaneID {
+						nextUID = p.UID
+						break
+					}
+				}
+			}
+			if nextUID == "" {
+				for _, p := range snap.Panes {
+					if p.WorkspaceID == a.view.FocusedWorkspaceID && p.TabID == tab.ID {
+						nextUID = p.UID
+						break
+					}
+				}
 			}
 		}
-		if a.view.FocusedPaneUID == "" && snap.ActivePaneUID != "" && a.view.FocusedWorkspaceID == snap.ActiveWorkspaceID {
-			a.view.FocusedPaneUID = snap.ActivePaneUID
-		}
-		if a.view.FocusedPaneUID == "" {
-			for _, p := range snap.Panes {
-				if p.WorkspaceID == a.view.FocusedWorkspaceID && p.Kind == "agent" {
-					a.view.FocusedPaneUID = p.UID
+		if nextUID == "" {
+			for _, ws := range snap.Workspaces {
+				if ws.ID == a.view.FocusedWorkspaceID && ws.ActivePaneUID != "" {
+					nextUID = ws.ActivePaneUID
 					break
 				}
 			}
 		}
-		if a.view.FocusedPaneUID == "" {
+		if nextUID == "" && snap.ActivePaneUID != "" && a.view.FocusedWorkspaceID == snap.ActiveWorkspaceID {
+			nextUID = snap.ActivePaneUID
+		}
+		if nextUID == "" {
+			for _, p := range snap.Panes {
+				if p.WorkspaceID == a.view.FocusedWorkspaceID && p.Kind == "agent" {
+					nextUID = p.UID
+					break
+				}
+			}
+		}
+		if nextUID == "" {
+			for _, p := range snap.Panes {
+				if p.WorkspaceID == a.view.FocusedWorkspaceID {
+					nextUID = p.UID
+					break
+				}
+			}
+		}
+		if nextUID == "" {
 			for _, p := range snap.Panes {
 				if p.Kind == "agent" {
-					a.view.FocusedPaneUID = p.UID
+					nextUID = p.UID
 					a.view.FocusedWorkspaceID = p.WorkspaceID
 					break
 				}
 			}
 		}
-		if a.view.FocusedPaneUID == "" && len(snap.Panes) > 0 {
-			a.view.FocusedPaneUID = snap.Panes[0].UID
+		if nextUID == "" && len(snap.Panes) > 0 {
+			nextUID = snap.Panes[0].UID
 			a.view.FocusedWorkspaceID = snap.Panes[0].WorkspaceID
 		}
+		a.switchFocusedPaneLocked(nextUID)
 	}
 	a.lastErr = ""
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
 
-// RefreshFocused reloads the focused agent transcript, review queue, and tasks.
+// RefreshFocused reloads the focused agent transcript, review queue, tasks, and terminal capture.
 func (a *App) RefreshFocused(ctx context.Context) error {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	a.mu.RLock()
+	a.mu.Lock()
+	a.focusSeq++
+	seq := a.focusSeq
 	paneUID := a.view.FocusedPaneUID
 	wsID := a.view.FocusedWorkspaceID
+	if a.review.WorkspaceID != wsID {
+		a.review = appport.ReviewSnapshot{WorkspaceID: wsID}
+		a.view.SelectedReviewIdx, a.view.SelectedHunkIdx, a.reviewScroll = 0, 0, 0
+		clear(a.expandedHunks)
+	}
 	activeView := a.view.ActiveView
-	a.mu.RUnlock()
+	var visibleTerminals []string
+	var visibleAgents []string
+	for _, p := range a.workspace.Panes {
+		if p.WorkspaceID != wsID {
+			continue
+		}
+		if p.Kind == "terminal" && (activeView == ViewWorkbench || p.UID == paneUID) {
+			visibleTerminals = append(visibleTerminals, p.UID)
+		}
+		if p.Kind == "agent" && (activeView == ViewWorkbench || p.UID == paneUID) {
+			visibleAgents = append(visibleAgents, p.UID)
+		}
+	}
+	a.mu.Unlock()
+
+	// Background and interactive refreshes can overlap. Only the newest
+	// request for the current focus may publish results. On success the
+	// caller holds a.mu until it has applied the snapshot.
+	lockCurrent := func() bool {
+		a.mu.Lock()
+		if a.focusSeq != seq || a.view.FocusedWorkspaceID != wsID ||
+			(paneUID != "" && a.view.FocusedPaneUID != paneUID) {
+			a.mu.Unlock()
+			return false
+		}
+		return true
+	}
 
 	if a.client.Agent != nil {
-		target := paneUID
-		if target == "" {
-			target = "agent"
+		if len(visibleAgents) == 0 {
+			target := paneUID
+			if target == "" {
+				target = "agent"
+			}
+			visibleAgents = []string{target}
 		}
-		if agSnap, err := a.client.Agent.AgentSnapshot(callCtx, target); err == nil {
-			a.mu.Lock()
-			a.agent = agSnap
-			if agSnap.PaneUID != "" && a.view.FocusedPaneUID == "" {
-				a.view.FocusedPaneUID = agSnap.PaneUID
+		for _, target := range visibleAgents {
+			if agSnap, err := a.client.Agent.AgentSnapshot(callCtx, target); err == nil {
+				if !lockCurrent() {
+					return nil
+				}
+				if agSnap.PaneUID != "" {
+					a.agents[agSnap.PaneUID] = agSnap
+				}
+				if target == paneUID || paneUID == "" || target == "agent" {
+					a.agent = agSnap
+					if agSnap.PaneUID != "" && a.view.FocusedPaneUID == "" {
+						a.switchFocusedPaneLocked(agSnap.PaneUID)
+					}
+					if a.view.ScrollOffset > len(agSnap.Items) {
+						a.view.ScrollOffset = len(agSnap.Items)
+						a.saveViewToFocusedPaneStateLocked()
+					}
+				}
+				a.mu.Unlock()
 			}
-			if a.view.ScrollOffset > len(agSnap.Items) {
-				a.view.ScrollOffset = len(agSnap.Items)
-			}
-			a.mu.Unlock()
 		}
 	}
 	if a.client.Review != nil && wsID > 0 {
 		if revSnap, err := a.client.Review.ListReviewFiles(callCtx, wsID); err == nil {
-			a.mu.Lock()
+			if !lockCurrent() {
+				return nil
+			}
+			if a.review.WorkspaceID != revSnap.WorkspaceID || a.review.StateGen != revSnap.StateGen {
+				a.reviewScroll = 0
+			}
 			a.review = revSnap
+			if len(a.expandedHunks) > 0 {
+				valid := make(map[string]struct{}, len(revSnap.Files)*2)
+				for _, rf := range revSnap.Files {
+					for hi := range rf.Hunks {
+						valid[reviewExpandKey(rf.Path, rf.Revision, hi)] = struct{}{}
+					}
+				}
+				for k := range a.expandedHunks {
+					if _, ok := valid[k]; !ok {
+						delete(a.expandedHunks, k)
+					}
+				}
+			}
 			if len(revSnap.Files) == 0 {
 				a.view.SelectedReviewIdx = 0
-			} else if a.view.SelectedReviewIdx >= len(revSnap.Files) {
-				a.view.SelectedReviewIdx = len(revSnap.Files) - 1
+				a.view.SelectedHunkIdx = 0
+			} else {
+				if a.view.SelectedReviewIdx >= len(revSnap.Files) {
+					a.view.SelectedReviewIdx = len(revSnap.Files) - 1
+				}
+				f := revSnap.Files[a.view.SelectedReviewIdx]
+				if len(f.Hunks) == 0 {
+					a.view.SelectedHunkIdx = 0
+				} else if a.view.SelectedHunkIdx >= len(f.Hunks) {
+					a.view.SelectedHunkIdx = len(f.Hunks) - 1
+				}
 			}
 			a.mu.Unlock()
 		}
 	}
 	if a.client.Tasks != nil {
 		if runs, err := a.client.Tasks.ListRuns(callCtx); err == nil {
-			a.mu.Lock()
+			if !lockCurrent() {
+				return nil
+			}
 			a.runs = runs
 			if len(runs) == 0 {
 				a.view.SelectedRunIdx = 0
-			} else if a.view.SelectedRunIdx >= len(runs) {
-				a.view.SelectedRunIdx = len(runs) - 1
+				a.view.SelectedTaskIdx = 0
+			} else {
+				if a.view.SelectedRunIdx >= len(runs) {
+					a.view.SelectedRunIdx = len(runs) - 1
+				}
+				tasks := runs[a.view.SelectedRunIdx].Tasks
+				if len(tasks) == 0 {
+					a.view.SelectedTaskIdx = 0
+				} else if a.view.SelectedTaskIdx >= len(tasks) {
+					a.view.SelectedTaskIdx = len(tasks) - 1
+				}
 			}
 			a.mu.Unlock()
 		}
 	}
-	if activeView == ViewTerminal && a.client.Terminal != nil && paneUID != "" {
-		if capSnap, err := a.client.Terminal.CapturePane(callCtx, paneUID, 40); err == nil {
-			a.mu.Lock()
-			a.terminal = capSnap
-			a.mu.Unlock()
+	if a.client.Terminal != nil && (activeView == ViewTerminal || activeView == ViewWorkbench) {
+		targets := visibleTerminals
+		if len(targets) == 0 && paneUID != "" {
+			targets = []string{paneUID}
 		}
-	}
-	return nil
-}
-
-// CancelFocused cancels the active turn on the focused Agent pane.
-func (a *App) CancelFocused(ctx context.Context) error {
-	if a.client.Agent == nil {
-		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if target == "" {
-		target = "agent"
-	}
-	if err := a.client.Agent.CancelAgent(ctx, target); err != nil {
-		a.setError(err)
-		return err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.StatusNotice = "Cancel requested"
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
-}
-
-// SubmitDraft sends the client's local draft text to the focused Agent pane
-// and clears the draft on success.
-func (a *App) SubmitDraft(ctx context.Context) error {
-	a.mu.RLock()
-	draft := strings.TrimSpace(a.view.DraftText)
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if draft == "" {
-		return nil
-	}
-	if a.client.Agent == nil {
-		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
-	}
-	if target == "" {
-		target = "agent"
-	}
-	if err := a.client.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: target,
-		Prompt: draft,
-	}); err != nil {
-		a.setError(err)
-		return err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.DraftText = ""
-	a.view.StatusNotice = "Prompt sent"
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
-}
-
-// ResolveTopPermission resolves the first pending permission on the focused
-// agent pane using this client's ClientID for multi-client deduplication.
-func (a *App) ResolveTopPermission(ctx context.Context, decision string) (appport.ApprovalResult, error) {
-	if a.client.Approvals == nil {
-		return appport.ApprovalResult{}, appport.NewError(appport.CodeUnavailable, "approval port unavailable")
-	}
-	a.mu.RLock()
-	clientID := a.view.ClientID
-	target := a.view.FocusedPaneUID
-	var permID string
-	if len(a.agent.Permissions) > 0 {
-		permID = a.agent.Permissions[0].ID
-	}
-	a.mu.RUnlock()
-	if permID == "" {
-		return appport.ApprovalResult{}, appport.NewError(appport.CodeNotFound, "no pending permission")
-	}
-
-	res, err := a.client.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
-		Target:       target,
-		PermissionID: permID,
-		Decision:     decision,
-		ClientID:     clientID,
-	})
-	if err != nil {
-		if appport.IsCode(err, appport.CodeAlreadyResolved) {
-			a.mu.Lock()
-			a.lastErr = ""
-			a.view.StatusNotice = "Already resolved by " + res.ResolvedBy
-			a.mu.Unlock()
-			_ = a.RefreshFocused(ctx)
-			return res, err
+		for _, target := range targets {
+			capSnap, err := a.client.Terminal.CapturePaneANSI(callCtx, target, 40)
+			if err != nil {
+				capSnap, err = a.client.Terminal.CapturePane(callCtx, target, 40)
+			}
+			if err == nil {
+				if !lockCurrent() {
+					return nil
+				}
+				a.terminals[target] = capSnap
+				if target == paneUID || paneUID == "" {
+					a.terminal = capSnap
+				}
+				a.mu.Unlock()
+			}
 		}
-		a.setError(err)
-		return res, err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.StatusNotice = "Permission " + decision
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
-	return res, nil
-}
-
-// DecideSelectedReview accepts or rejects the selected review file using its
-// snapshot revision and disk SHA-256 precondition so stale edits are caught.
-func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.ReviewDecisionResult, error) {
-	if a.client.Review == nil {
-		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
-	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	idx := a.view.SelectedReviewIdx
-	files := a.review.Files
-	a.mu.RUnlock()
-	if idx < 0 || idx >= len(files) {
-		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeNotFound, "no review file selected")
-	}
-	f := files[idx]
-	res, err := a.client.Review.DecideReviewFile(ctx, appport.ReviewDecision{
-		WorkspaceID:      wsID,
-		Path:             f.Path,
-		Action:           action,
-		ExpectedRevision: f.Revision,
-		ExpectedHash:     f.ContentHash,
-	})
-	if err != nil {
-		a.setError(err)
-		return res, err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Review %s: %s", action, f.RelPath)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
-	return res, nil
-}
-
-// ApplyEvent processes one EventEnvelope from SubscribeEvents, updating LastSeq
-// and triggering a full snapshot Refresh whenever ResyncRequired or daemon
-// instance changes are signaled.
-func (a *App) ApplyEvent(ctx context.Context, ev appport.EventEnvelope) error {
-	a.mu.Lock()
-	needResync := ev.ResyncRequired
-	daemonChanged := false
-	if ev.DaemonID != "" {
-		if a.view.DaemonID == "" {
-			a.view.DaemonID = ev.DaemonID
-		} else if ev.DaemonID != a.view.DaemonID {
-			daemonChanged = true
-			needResync = true
-			a.view.DaemonID = ev.DaemonID
-		}
-	}
-	if daemonChanged || (ev.ResyncRequired && ev.Seq > 0) {
-		a.view.LastEventSeq = ev.Seq
-	} else if ev.Seq > a.view.LastEventSeq {
-		a.view.LastEventSeq = ev.Seq
-	}
-	if needResync {
-		a.view.ResyncCount++
-		reason := ev.ResyncReason
-		if reason == "" && daemonChanged {
-			reason = "daemon_changed"
-		}
-		a.view.StatusNotice = "Resynced: " + reason
-	}
-	a.mu.Unlock()
-
-	if needResync || strings.HasPrefix(ev.Type, "workspace.") || strings.HasPrefix(ev.Type, "pane.") {
-		return a.Refresh(ctx)
-	}
-	if strings.HasPrefix(ev.Type, "agent.") || strings.HasPrefix(ev.Type, "review.") || strings.HasPrefix(ev.Type, "task.") {
-		return a.RefreshFocused(ctx)
 	}
 	return nil
 }
@@ -463,6 +456,13 @@ func (a *App) ReviewSnapshot() appport.ReviewSnapshot {
 	return a.review
 }
 
+// RunsSnapshot returns the latest cached orchestration runs.
+func (a *App) RunsSnapshot() []appport.RunSummary {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return append([]appport.RunSummary(nil), a.runs...)
+}
+
 // Draw renders the structured client state onto the configured tcell.Screen.
 func (a *App) Draw() {
 	if a.screen == nil {
@@ -471,49 +471,19 @@ func (a *App) Draw() {
 	a.mu.RLock()
 	view := a.view
 	ws := a.workspace
-	ag := a.agent
-	rev := a.review
-	runs := a.runs
-	term := a.terminal
 	lastErr := a.lastErr
+	activeWS := a.focusedWorkspaceLocked()
 	a.mu.RUnlock()
 
 	w, h := a.screen.Size()
 	a.screen.Clear()
-	putLine := func(y int, text string, style tcell.Style) {
-		if y < 0 || y >= h {
-			return
-		}
-		x := 0
-		g := uniseg.NewGraphemes(text)
-		for g.Next() {
-			str := g.Str()
-			if str == "\t" {
-				str = " "
-			}
-			for _, r := range str {
-				if r < 32 || r == 127 {
-					str = " "
-					break
-				}
-			}
-			gw := g.Width()
-			if gw < 1 {
-				gw = 1
-			}
-			if x+gw > w {
-				break
-			}
-			a.screen.Put(x, y, str, style)
-			x += gw
-		}
-	}
 
 	hdrStyle := tcell.StyleDefault.Bold(true)
 	header := fmt.Sprintf("dodo-tui [%s] · view:%s · ws:%d · daemon:%s · seq:%d",
 		view.ClientID, view.ActiveView, view.FocusedWorkspaceID, view.DaemonID, view.LastEventSeq)
-	putLine(0, header, hdrStyle)
+	drawClippedText(a.screen, 0, 0, w, header, hdrStyle)
 
+	// Row 1: Workspaces strip + active workspace Tabs strip.
 	var wsLabels []string
 	for _, item := range ws.Workspaces {
 		mark := " "
@@ -526,99 +496,129 @@ func (a *App) Draw() {
 		}
 		wsLabels = append(wsLabels, fmt.Sprintf("[%s%d:%s%s]", mark, item.ID, item.Title, branch))
 	}
-	putLine(1, "Workspaces: "+strings.Join(wsLabels, " "), tcell.StyleDefault)
-
-	y := 3
-	switch view.ActiveView {
-	case ViewAgent:
-		putLine(y, fmt.Sprintf("Agent %s (%s) state=%s items=%d perms=%d", ag.Model, ag.Mode, ag.State, len(ag.Items), len(ag.Permissions)), hdrStyle)
-		y++
-		for _, p := range ag.Permissions {
-			putLine(y, fmt.Sprintf("[PERMISSION %s] %s (%s) — y:once a:always n:deny", p.ID, p.Title, p.ToolName), tcell.StyleDefault.Bold(true))
-			y++
-		}
-		start := view.ScrollOffset
-		if start > len(ag.Items) {
-			start = len(ag.Items)
-		}
-		for i := start; i < len(ag.Items) && y < h-2; i++ {
-			it := ag.Items[i]
-			putLine(y, fmt.Sprintf("%s: %s", it.Kind, strings.ReplaceAll(it.Text, "\n", " ")), tcell.StyleDefault)
-			y++
-		}
-	case ViewReview:
-		putLine(y, fmt.Sprintf("Review files (%d) — a:accept r:reject", len(rev.Files)), hdrStyle)
-		y++
-		for i, f := range rev.Files {
-			if y >= h-2 {
-				break
+	barLine := "Workspaces: " + strings.Join(wsLabels, " ")
+	if activeWS != nil && len(activeWS.Tabs) > 0 {
+		var tabLabels []string
+		for _, t := range activeWS.Tabs {
+			tMark := " "
+			if t.ID == view.FocusedTabID || (view.FocusedTabID == 0 && t.Active) {
+				tMark = "*"
 			}
-			cur := "  "
-			if i == view.SelectedReviewIdx {
-				cur = "> "
-			}
-			putLine(y, fmt.Sprintf("%s%s [%s +%d/-%d]", cur, f.RelPath, f.Status, f.Added, f.Removed), tcell.StyleDefault)
-			y++
+			tabLabels = append(tabLabels, fmt.Sprintf("(%s%d:%s)", tMark, t.Index, t.Title))
 		}
-	case ViewTasks:
-		putLine(y, fmt.Sprintf("Orchestration runs (%d)", len(runs)), hdrStyle)
-		y++
-		for i, r := range runs {
-			if y >= h-2 {
-				break
-			}
-			cur := "  "
-			if i == view.SelectedRunIdx {
-				cur = "> "
-			}
-			putLine(y, fmt.Sprintf("%s%s · %s [%s] (%d tasks)", cur, r.ID, r.Title, r.Status, len(r.Tasks)), tcell.StyleDefault)
-			y++
-		}
-	case ViewTerminal:
-		putLine(y, "Terminal capture", hdrStyle)
-		y++
-		for _, ln := range term.Lines {
-			if y >= h-2 {
-				break
-			}
-			putLine(y, ln, tcell.StyleDefault)
-			y++
-		}
+		barLine += "  | Tabs: " + strings.Join(tabLabels, " ")
 	}
+	drawClippedText(a.screen, 0, 1, w, barLine, tcell.StyleDefault)
+
+	body := Rect{X: 0, Y: 3, W: w, H: max(0, h-5)}
+	var paneRects []PaneRect
+	if view.ActiveView == ViewWorkbench {
+		paneRects = a.drawWorkbenchBSP(body)
+	} else {
+		a.drawSingleActiveView(body)
+	}
+	a.mu.Lock()
+	a.lastPaneRects = paneRects
+	a.mu.Unlock()
 
 	if h >= 2 {
-		putLine(h-2, "Draft> "+view.DraftText, tcell.StyleDefault)
+		drawClippedText(a.screen, 0, h-2, w, "Draft> "+view.DraftText, tcell.StyleDefault)
 	}
 	status := view.StatusNotice
 	if lastErr != "" {
 		status = "Error: " + lastErr
 	}
 	if h >= 1 {
-		putLine(h-1, "1:Agent 2:Review 3:Tasks 4:Term | [/]:WS | Ctrl+X:Cancel | Ctrl+R:Refresh | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
+		drawClippedText(a.screen, 0, h-1, w, "1:Agent 2:Review 3:Tasks 4:Term 5:BSP | Ctrl+P:Cmd | [/]:WS | Alt+hjkl:Nav | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
 	}
+
+	a.drawOverlay(w, h)
 	a.screen.Show()
 }
 
+func (a *App) drawSingleActiveView(body Rect) {
+	a.mu.RLock()
+	mode := a.view.ActiveView
+	paneUID := a.view.FocusedPaneUID
+	a.mu.RUnlock()
+	switch mode {
+	case ViewAgent:
+		a.drawAgentInRect(body, paneUID, true)
+	case ViewReview:
+		a.drawReviewInRect(body)
+	case ViewTasks:
+		a.drawTasksInRect(body)
+	case ViewTerminal:
+		a.drawTerminalInRect(body, paneUID, true)
+	default:
+		a.drawAgentInRect(body, paneUID, true)
+	}
+}
+
 // Run executes the interactive event loop until ctx cancels or the user quits.
-// All tcell.Screen mutations occur exclusively on Run's main goroutine.
+// All tcell.Screen mutations occur exclusively on Run's main goroutine while
+// coalesced snapshot refreshes execute off-thread so input stays responsive.
 func (a *App) Run(ctx context.Context) error {
 	if a.screen == nil {
 		return appport.NewError(appport.CodeInvalidArgument, "screen is required")
 	}
-	if err := a.Refresh(ctx); err != nil {
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	if err := a.Refresh(runCtx); err != nil {
 		return err
 	}
 	a.Draw()
 
+	coalescer := newRefreshCoalescer()
+	redrawCh := make(chan struct{}, 4)
+	followEndedCh := make(chan string, 4)
+	a.startAsyncRefreshWorker(runCtx, coalescer, redrawCh)
+
+	requestRefresh := func(full bool) {
+		coalescer.Request(full)
+	}
+
 	var (
 		evCh             <-chan appport.EventEnvelope
 		unsub            func()
+		followCancel     func()
+		followedPaneUID  string
 		reconnectTimer   *time.Timer
 		reconnectCh      <-chan time.Time
 		reconnectBackoff = 250 * time.Millisecond
 		disconnected     bool
 	)
 	const maxBackoff = 5 * time.Second
+
+	stopFollow := func() {
+		if followCancel != nil {
+			followCancel()
+			followCancel = nil
+		}
+		followedPaneUID = ""
+	}
+
+	syncFollow := func() {
+		a.mu.RLock()
+		view := a.view
+		p := a.paneByUIDLocked(view.FocusedPaneUID)
+		a.mu.RUnlock()
+		wantUID := ""
+		if p != nil && p.Kind == "terminal" && p.State != "exited" && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
+			wantUID = p.UID
+		}
+		if wantUID == followedPaneUID {
+			return
+		}
+		stopFollow()
+		if wantUID != "" {
+			if cancel, ok := a.startTerminalFollow(runCtx, wantUID, redrawCh, followEndedCh); ok {
+				followCancel = cancel
+				followedPaneUID = wantUID
+			}
+		}
+	}
 
 	stopReconnect := func() {
 		if reconnectTimer != nil {
@@ -634,6 +634,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer func() {
 		stopReconnect()
+		stopFollow()
 		if unsub != nil {
 			unsub()
 		}
@@ -669,7 +670,7 @@ func (a *App) Run(ctx context.Context) error {
 			return false
 		}
 		vs := a.ViewState()
-		ch, cancel, err := a.client.Events.SubscribeEvents(ctx, appport.SubscribeRequest{
+		ch, cancel, err := a.client.Events.SubscribeEvents(runCtx, appport.SubscribeRequest{
 			SinceSeq:         vs.LastEventSeq,
 			ExpectedDaemonID: vs.DaemonID,
 			Replay:           true,
@@ -683,11 +684,13 @@ func (a *App) Run(ctx context.Context) error {
 		reconnectBackoff = 250 * time.Millisecond
 		if disconnected {
 			disconnected = false
+			stopFollow()
 			a.mu.Lock()
 			a.view.StatusNotice = "Reconnected"
 			a.lastErr = ""
 			a.mu.Unlock()
-			_ = a.Refresh(ctx)
+			requestRefresh(true)
+			syncFollow()
 		}
 		return true
 	}
@@ -697,11 +700,21 @@ func (a *App) Run(ctx context.Context) error {
 			a.Draw()
 		}
 	}
+	syncFollow()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			return nil
+		case endedUID := <-followEndedCh:
+			if endedUID == followedPaneUID {
+				stopFollow()
+				syncFollow()
+			}
+			a.Draw()
+		case <-redrawCh:
+			syncFollow()
+			a.Draw()
 		case <-reconnectCh:
 			reconnectCh = nil
 			reconnectTimer = nil
@@ -713,8 +726,12 @@ func (a *App) Run(ctx context.Context) error {
 				a.Draw()
 				continue
 			}
-			_ = a.ApplyEvent(ctx, ev)
-			a.Draw()
+			needFull, needFocused := a.recordEvent(ev)
+			if needFull {
+				requestRefresh(true)
+			} else if needFocused {
+				requestRefresh(false)
+			}
 		case ev, ok := <-a.screen.EventQ():
 			if !ok {
 				return nil
@@ -723,10 +740,22 @@ func (a *App) Run(ctx context.Context) error {
 			case *tcell.EventResize:
 				a.screen.Sync()
 				a.Draw()
+			case *tcell.EventPaste:
+				a.handlePasteEvent(runCtx, e)
+				a.Draw()
+			case *tcell.EventMouse:
+				a.handleMouse(runCtx, e)
+				syncFollow()
+				a.Draw()
 			case *tcell.EventKey:
-				if quit := a.handleKey(ctx, e); quit {
+				if a.pasteActive {
+					a.appendPasteKey(e)
+					continue
+				}
+				if quit := a.handleKey(runCtx, e); quit {
 					return nil
 				}
+				syncFollow()
 				a.Draw()
 			}
 		}
@@ -750,119 +779,6 @@ func (a *App) cycleWorkspace(ctx context.Context, delta int) {
 	}
 	next := (idx + delta + len(wss)) % len(wss)
 	_ = a.SelectWorkspace(ctx, wss[next].ID)
-}
-
-func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
-	switch ev.Key() {
-	case tcell.KeyCtrlC, tcell.KeyCtrlQ:
-		return true
-	case tcell.KeyCtrlR:
-		_ = a.Refresh(ctx)
-		return false
-	case tcell.KeyCtrlX:
-		_ = a.CancelFocused(ctx)
-		return false
-	case tcell.KeyUp:
-		a.mu.Lock()
-		switch a.view.ActiveView {
-		case ViewAgent:
-			if a.view.ScrollOffset > 0 {
-				a.view.ScrollOffset--
-			}
-		case ViewReview:
-			if a.view.SelectedReviewIdx > 0 {
-				a.view.SelectedReviewIdx--
-			}
-		case ViewTasks:
-			if a.view.SelectedRunIdx > 0 {
-				a.view.SelectedRunIdx--
-			}
-		}
-		a.mu.Unlock()
-		return false
-	case tcell.KeyDown:
-		a.mu.Lock()
-		switch a.view.ActiveView {
-		case ViewAgent:
-			if a.view.ScrollOffset+1 < len(a.agent.Items) {
-				a.view.ScrollOffset++
-			}
-		case ViewReview:
-			if a.view.SelectedReviewIdx+1 < len(a.review.Files) {
-				a.view.SelectedReviewIdx++
-			}
-		case ViewTasks:
-			if a.view.SelectedRunIdx+1 < len(a.runs) {
-				a.view.SelectedRunIdx++
-			}
-		}
-		a.mu.Unlock()
-		return false
-	case tcell.KeyEnter:
-		_ = a.SubmitDraft(ctx)
-		return false
-	case tcell.KeyBackspace:
-		a.mu.Lock()
-		if len(a.view.DraftText) > 0 {
-			rs := []rune(a.view.DraftText)
-			a.view.DraftText = string(rs[:len(rs)-1])
-		}
-		a.mu.Unlock()
-		return false
-	case tcell.KeyRune:
-		str := ev.Str()
-		if a.ViewState().DraftText == "" {
-			switch str {
-			case "1":
-				a.SetView(ViewAgent)
-				return false
-			case "2":
-				a.SetView(ViewReview)
-				return false
-			case "3":
-				a.SetView(ViewTasks)
-				return false
-			case "4":
-				a.SetView(ViewTerminal)
-				_ = a.RefreshFocused(ctx)
-				return false
-			case "[":
-				a.cycleWorkspace(ctx, -1)
-				return false
-			case "]":
-				a.cycleWorkspace(ctx, 1)
-				return false
-			case "y":
-				if len(a.AgentSnapshot().Permissions) > 0 {
-					_, _ = a.ResolveTopPermission(ctx, "allow_once")
-					return false
-				}
-			case "a":
-				if a.ViewState().ActiveView == ViewReview {
-					_, _ = a.DecideSelectedReview(ctx, "accept")
-					return false
-				}
-				if len(a.AgentSnapshot().Permissions) > 0 {
-					_, _ = a.ResolveTopPermission(ctx, "allow_always")
-					return false
-				}
-			case "n":
-				if len(a.AgentSnapshot().Permissions) > 0 {
-					_, _ = a.ResolveTopPermission(ctx, "reject")
-					return false
-				}
-			case "r":
-				if a.ViewState().ActiveView == ViewReview {
-					_, _ = a.DecideSelectedReview(ctx, "reject")
-					return false
-				}
-			}
-		}
-		a.mu.Lock()
-		a.view.DraftText += str
-		a.mu.Unlock()
-	}
-	return false
 }
 
 func (a *App) setError(err error) {

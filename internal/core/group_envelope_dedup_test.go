@@ -334,8 +334,8 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 			d.recordSettledSession(g.ID, tc.mem.ID, tc.pane.UID, sHash, dHash)
 
 			// Stage-1 MicroCompact (FullCompaction=false) MUST preserve warm digest.
-			tc.pane.Agent.handleHarnessEvent(harness.Event{
-				Kind:           harness.EventCompacted,
+			tc.pane.Agent.handleBackendEvent(AgentBackendEvent{
+				Kind:           "compacted",
 				FullCompaction: false,
 				Text:           "Stage 1 micro-compact",
 			})
@@ -348,8 +348,8 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 			}
 
 			// Stage-2 FullCompaction (FullCompaction=true) MUST clear digest so next envelope re-injects Topic/Members/decisions.
-			tc.pane.Agent.handleHarnessEvent(harness.Event{
-				Kind:           harness.EventCompacted,
+			tc.pane.Agent.handleBackendEvent(AgentBackendEvent{
+				Kind:           "compacted",
 				FullCompaction: true,
 				Text:           "Stage 2 full compact",
 			})

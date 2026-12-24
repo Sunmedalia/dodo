@@ -225,6 +225,13 @@ type AppOptions struct {
 	WorkspaceQuery            WorkspaceQueryPort
 	Layout                    LayoutCommandPort
 	Sessions                  SessionPort
+	Diagnostics               DiagnosticsPort
+	WorkspaceOps              WorkspaceOpsPort
+	TerminalControl           TerminalControlPort
+	Navigation                NavigationPort
+	BranchSync                BranchSyncPort
+	RuntimeConfig             RuntimeConfigPort
+	HostLifecycle             HostLifecyclePort
 	Config                    config.Config
 	Screen                    tcell.Screen
 	ColorTTY                  *tty.ColorTty
@@ -236,6 +243,8 @@ type AppOptions struct {
 	SessionAutoSave           bool
 	PauseAutoSaveUntilRestore bool
 	StartupToast              string
+	StartupRestoreReport      *core.RestoreReport
+	StartupDisposalOptions    []string
 	RestoreSidebarOpen        *bool
 	RestoreSidebarWidth       int
 	OnQuit                    func()
@@ -481,6 +490,13 @@ type App struct {
 	wsQuery              WorkspaceQueryPort
 	layout               LayoutCommandPort
 	sessions             SessionPort
+	diagnostics          DiagnosticsPort
+	wsOps                WorkspaceOpsPort
+	termCtrl             TerminalControlPort
+	nav                  NavigationPort
+	branchSync           BranchSyncPort
+	runtimeCfg           RuntimeConfigPort
+	hostLife             HostLifecyclePort
 	paneControllers      map[core.PaneKind]PaneController
 	cfg                  config.Config
 	screen               renderSurface
@@ -546,6 +562,13 @@ func New(opts AppOptions) *App {
 		wsQuery:              opts.WorkspaceQuery,
 		layout:               opts.Layout,
 		sessions:             opts.Sessions,
+		diagnostics:          opts.Diagnostics,
+		wsOps:                opts.WorkspaceOps,
+		termCtrl:             opts.TerminalControl,
+		nav:                  opts.Navigation,
+		branchSync:           opts.BranchSync,
+		runtimeCfg:           opts.RuntimeConfig,
+		hostLife:             opts.HostLifecycle,
 		paneControllers:      defaultPaneControllers(),
 		cfg:                  cfg,
 		screen:               newStandaloneScreen(opts.Screen),
@@ -621,32 +644,21 @@ func New(opts AppOptions) *App {
 	} else if opts.StartupToast != "" {
 		a.ToastWithLevel(ToastInfo, opts.StartupToast, 6*time.Second)
 	}
-	if opts.Manager != nil {
-		if a.groups == nil {
-			a.groups = opts.Manager.Groups()
-		}
-		if a.git == nil {
-			a.git = opts.Manager.Git()
-		}
-		if a.inbox == nil {
-			a.inbox = opts.Manager.Inbox()
-		}
-		if a.orch == nil {
-			a.orch = opts.Manager.Orchestration()
-		}
-		if a.catalog == nil {
-			a.catalog = opts.Manager.Catalog()
-		}
-		opts.Manager.SetUIStateProvider(a.uiStateSnapshot)
+	if !opts.Headless && shouldPromptStartupRestoreModal(opts.StartupRestoreReport, opts.StartupDisposalOptions) {
+		a.openRestoreReportModal(opts.StartupRestoreReport, opts.StartupDisposalOptions, opts.StartupToast)
+	}
+	wireManagerPorts(a, opts.Manager)
+	if a.hostLifePort() != nil {
+		a.hostLifePort().SetUIStateProvider(a.uiStateSnapshot)
 		a.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
 		if ip := a.inboxPort(); ip != nil {
 			if latestID, _ := ip.LatestNotice(); latestID > 0 {
 				a.lastInboxNoticeID = latestID
 			}
 		}
-		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
+		a.hostLifePort().SetClipboardHandler(a.enqueueTerminalClipboard)
 		if !opts.Headless {
-			opts.Manager.SetLastPaneExitedHandler(a.RequestQuit)
+			a.hostLifePort().SetLastPaneExitedHandler(a.RequestQuit)
 		}
 		if cfg.SidebarShowPanes {
 			a.expandAllSidebarNodes()

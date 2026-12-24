@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
@@ -188,36 +188,22 @@ func TestListRewindPointsAndConversationRewindRebuildsTranscript(t *testing.T) {
 	defer mgr.Close()
 
 	ag := mgr.ActiveWorkspace().PrimaryAgent()
-	initRes, err := ag.initNativeRunner()
-	if err != nil {
-		t.Fatalf("initNativeRunner: %v", err)
-	}
-	if !ag.installNativeRunner(context.Background(), initRes, nil) {
-		t.Fatal("installNativeRunner failed")
-	}
-	ag.mu.Lock()
-	nr, _ := ag.runner.(*nativeRunner)
-	ag.mu.Unlock()
-	if nr == nil || nr.sess == nil || nr.sess.Store() == nil {
-		t.Fatal("expected native session store")
-	}
-
-	store := nr.sess.Store()
-	u1 := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "first question"}}}
-	a1 := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "first answer"}}}
-	u2 := llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "second question"}}}
-	a2 := llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: "text", Text: "second answer"}}}
-	if _, err := store.Append(harness.SessionNode{Kind: harness.NodeMessage, Message: &u1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Append(harness.SessionNode{Kind: harness.NodeMessage, Message: &a1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Append(harness.SessionNode{Kind: harness.NodeMessage, Message: &u2}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Append(harness.SessionNode{Kind: harness.NodeMessage, Message: &a2}); err != nil {
-		t.Fatal(err)
+	turnNum := 0
+	ag.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
+		return &stubLLMProvider{reply: "answer"}, nil
+	})
+	_ = turnNum
+	for _, prompt := range []string{"first question", "second question"} {
+		if err := ag.Send(prompt, nil); err != nil {
+			t.Fatalf("Send(%q): %v", prompt, err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for ag.Snapshot().TurnActive && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if ag.Snapshot().TurnActive {
+			t.Fatalf("timed out waiting for turn %q", prompt)
+		}
 	}
 
 	pts := ag.ListRewindPoints()

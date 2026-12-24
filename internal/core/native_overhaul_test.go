@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
@@ -170,7 +169,7 @@ func TestAllowAlwaysRuleMemoryAndPermissionTimeout(t *testing.T) {
 func TestRedactedThinkingCreatesCollapsedItem(t *testing.T) {
 	ac := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
 	defer ac.Close()
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventThinkingDone, Redacted: true, DurationMs: 120})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "thinking_done", Redacted: true, DurationMs: 120})
 	items := ac.Snapshot().Items
 	if len(items) != 1 || items[0].Kind != ItemThinking || !items[0].Collapsed || !strings.Contains(items[0].Text, "redacted") {
 		t.Fatalf("expected standalone redacted thinking item, got %+v", items)
@@ -210,9 +209,9 @@ func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T)
 	if snap := ac.Snapshot(); snap.ProviderID != "openai" || snap.Model != "gpt-5-mini" {
 		t.Fatalf("expected hot reload to update default model to gpt-5-mini, got %s / %s", snap.ProviderID, snap.Model)
 	}
-	nr := ac.runner.(*nativeRunner)
-	if nr.sess.Model() != "gpt-5-mini" {
-		t.Fatalf("expected live harness session model updated to gpt-5-mini, got %q", nr.sess.Model())
+	cs := ac.runner.(*customBackendRunner).sess.(ConfigurableSession)
+	if cs.Model() != "gpt-5-mini" {
+		t.Fatalf("expected live harness session model updated to gpt-5-mini, got %q", cs.Model())
 	}
 
 	// 2. Switch defaultProvider + defaultModel and hot reload.
@@ -226,8 +225,8 @@ func TestHotReloadUpdatesInitializedSessionDefaultModelAndProvider(t *testing.T)
 	if snap := ac.Snapshot(); snap.ProviderID != "anthropic" || snap.Model != "claude-sonnet-4-6" {
 		t.Fatalf("expected hot reload to switch provider/model to anthropic/claude-sonnet-4-6, got %s / %s", snap.ProviderID, snap.Model)
 	}
-	if nr.sess.ProviderID() != "anthropic" || nr.sess.Model() != "claude-sonnet-4-6" {
-		t.Fatalf("expected live session switched to anthropic/claude-sonnet-4-6, got %s/%s", nr.sess.ProviderID(), nr.sess.Model())
+	if cs.ProviderID() != "anthropic" || cs.Model() != "claude-sonnet-4-6" {
+		t.Fatalf("expected live session switched to anthropic/claude-sonnet-4-6, got %s/%s", cs.ProviderID(), cs.Model())
 	}
 
 	// 3. Explicit manual model selection must not be overwritten by later UpdateConfig.
@@ -353,12 +352,12 @@ func TestHotReloadDuringInitialSessionInitNotLost(t *testing.T) {
 	if snap := ac.Snapshot(); snap.ProviderID != "openai" || snap.Model != "gpt-5-mini" {
 		t.Fatalf("expected controller model gpt-5-mini after init-time hot reload, got %s / %s", snap.ProviderID, snap.Model)
 	}
-	nr, ok := ac.runner.(*nativeRunner)
-	if !ok || nr == nil {
-		t.Fatalf("expected installed nativeRunner, got %T", ac.runner)
+	cr, ok := ac.runner.(*customBackendRunner)
+	if !ok || cr == nil {
+		t.Fatalf("expected installed customBackendRunner, got %T", ac.runner)
 	}
-	if nr.sess.Model() != "gpt-5-mini" {
-		t.Fatalf("expected live session model gpt-5-mini after init-time hot reload, got %q", nr.sess.Model())
+	if cs, ok := cr.sess.(ConfigurableSession); !ok || cs.Model() != "gpt-5-mini" {
+		t.Fatalf("expected live session model gpt-5-mini after init-time hot reload, got %T", cr.sess)
 	}
 	seenMu.Lock()
 	gotSeen := append([]string(nil), seenModels...)
@@ -450,13 +449,13 @@ func TestNativeStepResetRemovesOnlyTheFailedAttempt(t *testing.T) {
 	ac := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
 	defer ac.Close()
 
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventTextDelta, TurnID: "turn", MessageID: "previous", Text: "prior committed text"})
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventThinkingDelta, TurnID: "turn", MessageID: "failed", Text: "partial thought"})
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventTextDelta, TurnID: "turn", MessageID: "failed", Text: "partial reply"})
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventToolStart, TurnID: "turn", MessageID: "failed", ToolCallID: "speculative", ToolName: "Read"})
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventStepReset, TurnID: "turn", MessageID: "failed"})
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventTextDelta, TurnID: "turn", MessageID: "retry", Text: "complete reply"})
-	ac.handleHarnessEvent(harness.Event{Kind: harness.EventTurnDone, TurnID: "turn", StopReason: acp.StopReasonEndTurn})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "previous", Text: "prior committed text"})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "thinking_delta", TurnID: "turn", MessageID: "failed", Text: "partial thought"})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "failed", Text: "partial reply"})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "tool_start", TurnID: "turn", MessageID: "failed", ToolCallID: "speculative", ToolName: "Read"})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "step_reset", TurnID: "turn", MessageID: "failed"})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "retry", Text: "complete reply"})
+	ac.handleBackendEvent(AgentBackendEvent{Kind: "turn_done", TurnID: "turn", StopReason: acp.StopReasonEndTurn})
 
 	items := ac.Snapshot().Items
 	if len(items) != 2 || items[0].Text != "prior committed text" || items[1].Text != "complete reply" {

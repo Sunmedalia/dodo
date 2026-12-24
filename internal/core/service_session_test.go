@@ -102,6 +102,24 @@ func (f *fakeSessionWorkbench) CheckBusyForRestore() (bool, string) {
 	return f.busy, f.busyReason
 }
 
+func (f *fakeSessionWorkbench) RetryFailedRestoreItems(_ context.Context, report *RestoreReport) RestoreReport {
+	if report == nil {
+		return RestoreReport{}
+	}
+	var updated RestoreReport
+	updated.MigratedFrom = report.MigratedFrom
+	updated.MigrationBackup = report.MigrationBackup
+	for _, it := range report.Items {
+		if it.Status == "failed" && it.Retryable {
+			it.Status = "succeeded"
+			it.Detail = "retried"
+			it.Retryable = false
+		}
+		updated.Add(it)
+	}
+	return updated
+}
+
 func (f *fakeSessionWorkbench) ResumePrimaryAgent(resumeID string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

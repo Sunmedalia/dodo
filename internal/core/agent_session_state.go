@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/harness"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
@@ -207,9 +207,6 @@ func (a *AgentController) SessionID() string {
 }
 
 func (a *AgentController) sessionIDLocked() string {
-	if r, ok := a.runner.(*nativeRunner); ok && r != nil && r.sess != nil {
-		return r.sess.SessionID()
-	}
 	if r, ok := a.runner.(*customBackendRunner); ok && r != nil && r.sess != nil {
 		return r.sess.SessionID()
 	}
@@ -380,8 +377,8 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		TurnStartedAt:    a.turnStartedAt,
 		Items:            items,
 		Plan:             plan,
-		Goal:             cloneHarnessGoal(a.goalState),
-		Loop:             cloneHarnessLoop(a.loopState),
+		Goal:             contract.CloneGoalState(a.goalState),
+		Loop:             contract.CloneLoopState(a.loopState),
 		Permissions:      perms,
 		InputTokens:      a.inputTokens,
 		OutputTokens:     a.outputTokens,
@@ -412,6 +409,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	}
 	a.resetUsageLocked()
 	old := a.runner
+	pb, localPerms := a.takePermissionsForCancelLocked(old)
 	a.runner = nil
 	a.goalState = nil
 	a.loopState = nil
@@ -419,17 +417,17 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
 	a.turnActive = false
+	a.runtimeDrivenTurn = false
 	a.draft = ""
 	a.instanceID = newControllerInstanceID()
 	a.allowedRules = map[string]bool{}
 	a.resolvedPerms = map[string]PermissionResolveResult{}
 	a.lastError = ""
-	a.cancelAllPermissionsLocked()
 
 	a.agentID = config.NativeAgentID
 	a.agentName = config.NativeAgentID
 	a.isNative = true
-	if a.agentBackend == nil {
+	if b := a.activeAgentBackendLocked(); b == nil || b.Capabilities().Kind == "native" {
 		pid, _, mod := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
 		a.providerID = pid
 		a.model = mod
@@ -445,6 +443,7 @@ func (a *AgentController) SwitchAgent(agentID string) error {
 	onSession := a.onNewGroupSession
 	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
+	cancelPermissionsUnlocked(pb, localPerms)
 	if onSession != nil {
 		onSession("")
 	}
@@ -469,6 +468,9 @@ func (a *AgentController) resetUsageLocked() {
 // Validate the provider before changing selection. Preserve native session history.
 func (a *AgentController) SetNativeProviderModel(providerID, model string) error {
 	providerID, model = strings.TrimSpace(providerID), strings.TrimSpace(model)
+	a.rebuildMu.Lock()
+	defer a.rebuildMu.Unlock()
+
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -483,21 +485,49 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		a.mu.Unlock()
 		return fmt.Errorf("unavailable model or provider")
 	}
-	key, _ := config.ResolveProviderAPIKey(providerID, pc, a.cfg.AgentSecrets)
-	prov, err := a.providerFactory(providerID, config.ExpandProviderConfigHeaders(pc, a.cfg.AgentSecrets), key, "")
-	if err != nil {
-		a.mu.Unlock()
-		return err
-	}
 	old := a.runner
-	native, _ := old.(*nativeRunner)
-	if native == nil {
+	cr, _ := old.(*customBackendRunner)
+	var cs ConfigurableSession
+	if cr != nil && cr.sess != nil {
+		cs, _ = cr.sess.(ConfigurableSession)
+	}
+	cfgSnap := a.cfg
+	cfgSnap.NativeAgent.DefaultProvider = providerID
+	cfgSnap.NativeAgent.DefaultModel = model
+	factorySnap := a.providerFactory
+	a.mu.Unlock()
+
+	if cs != nil {
+		if _, _, err := cs.SetProviderModel(providerID, model, cfgSnap, factorySnap); err != nil {
+			return err
+		}
+	} else {
+		key, _ := config.ResolveProviderAPIKey(providerID, pc, cfgSnap.AgentSecrets)
+		if _, err := factorySnap(providerID, config.ExpandProviderConfigHeaders(pc, cfgSnap.AgentSecrets), key, ""); err != nil {
+			return err
+		}
+	}
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return fmt.Errorf("agent controller is closed")
+	}
+	if a.turnActive || a.switching {
+		a.mu.Unlock()
+		return fmt.Errorf("wait for the current turn before changing models")
+	}
+	var toClose agentRunner
+	if cs == nil {
 		if !a.isNative {
 			a.mode = a.cfg.NativeAgent.EffectiveMode()
 		}
-		a.runner = nil
-		a.mcpStatuses = nil
-		a.resetUsageLocked()
+		if a.runner == old {
+			toClose = old
+			a.runner = nil
+			a.mcpStatuses = nil
+			a.resetUsageLocked()
+		}
 	}
 	a.isNative = true
 	a.agentID, a.agentName = config.NativeAgentID, config.NativeAgentID
@@ -506,19 +536,9 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 	a.cfg.NativeAgent.DefaultProvider, a.cfg.NativeAgent.DefaultModel = providerID, model
 	a.state, a.lastError = "ready", ""
 	a.appendSystemLocked("Model set to " + providerID + " / " + model)
-	naSnap := config.CloneNativeAgentConfig(a.cfg.NativeAgent)
-	secretsSnap := a.cfg.AgentSecrets
-	factorySnap := a.providerFactory
 	a.mu.Unlock()
-	if native != nil {
-		native.sess.SetProviderModel(providerID, pc, prov, model)
-		if factorySnap != nil {
-			compProv, compProvCfg, compModel, fallbacks := resolveCompactionAndFallbacks(naSnap, secretsSnap, providerID, pc, prov, factorySnap)
-			native.sess.SetCompactionProviderModel(compProv, compProvCfg, compModel)
-			native.sess.SetFallbacks(fallbacks)
-		}
-	} else if old != nil {
-		old.Close()
+	if toClose != nil {
+		toClose.Close()
 	}
 	a.emitNotify()
 	return nil
@@ -581,6 +601,7 @@ func (a *AgentController) Clear() error {
 	}
 	a.resetUsageLocked()
 	old := a.runner
+	pb, localPerms := a.takePermissionsForCancelLocked(old)
 	a.runner = nil
 	a.goalState = nil
 	a.loopState = nil
@@ -588,8 +609,8 @@ func (a *AgentController) Clear() error {
 	a.pendingProviderRebuild = false
 	a.appliedCfgVersion = 0
 	a.turnActive = false
+	a.runtimeDrivenTurn = false
 	a.draft = ""
-	a.cancelAllPermissionsLocked()
 	a.instanceID = newControllerInstanceID()
 	a.allowedRules = map[string]bool{}
 	a.resolvedPerms = map[string]PermissionResolveResult{}
@@ -601,6 +622,7 @@ func (a *AgentController) Clear() error {
 	onSession := a.onNewGroupSession
 	onFullCompact := a.onFullCompact
 	a.mu.Unlock()
+	cancelPermissionsUnlocked(pb, localPerms)
 	if onSession != nil {
 		onSession("")
 	}
@@ -628,17 +650,21 @@ func (a *AgentController) TakeDraft() string {
 
 func (a *AgentController) Queue(prompt string, refs []string, follow bool) error {
 	a.mu.Lock()
-	r, ok := a.runner.(*nativeRunner)
-	if !ok || !a.turnActive {
+	cr, ok := a.runner.(*customBackendRunner)
+	var qs QueueableSession
+	if ok && cr != nil && cr.sess != nil {
+		qs, _ = cr.sess.(QueueableSession)
+	}
+	if qs == nil || !a.turnActive {
 		a.mu.Unlock()
 		return fmt.Errorf("agent not accepting messages yet")
 	}
-	in := harness.QueuedInput{Text: prompt, Labels: refs}
+	in := contract.QueuedInput{Text: prompt, Labels: refs}
 	var accepted bool
 	if follow {
-		accepted = r.sess.FollowUpInput(in)
+		accepted = qs.FollowUpInput(in)
 	} else {
-		accepted = r.sess.SteerInput(in)
+		accepted = qs.SteerInput(in)
 	}
 	if accepted {
 		if follow {

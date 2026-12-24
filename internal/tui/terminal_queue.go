@@ -52,12 +52,12 @@ func (a *App) drainReadyTabs() bool {
 			return false
 		}
 		if tab == nil {
-			if a.mgr.DrainAllTerminals(core.DefaultTerminalDrainBytes) {
+			if a.termCtrlPort().DrainAllTerminals(core.DefaultTerminalDrainBytes) {
 				a.readyTabs.add(nil)
 				return true
 			}
 		} else {
-			drained, more := a.mgr.DrainReadyTab(tab)
+			drained, more := a.termCtrlPort().DrainReadyTab(tab)
 			if drained {
 				a.NotifyTerm()
 			}

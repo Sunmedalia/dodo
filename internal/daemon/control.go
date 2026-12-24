@@ -48,6 +48,9 @@ const (
 	ActionMuxGroup           = "mux.group"
 	ActionMuxSaveSession     = "mux.save_session"
 	ActionMuxRestoreSession  = "mux.restore_session"
+	ActionMuxRestoreReport   = "mux.restore_report"
+	ActionMuxRetryRestore    = "mux.retry_restore"
+	ActionMuxSessionDispose  = "mux.session_dispose"
 	ActionMuxBalanceLayout   = "mux.balance_layout"
 	ActionMuxBreakPane       = "mux.break_pane"
 	ActionMuxJoinPane        = "mux.join_pane"
@@ -141,19 +144,20 @@ type MuxPaneInfo struct {
 }
 
 type MuxTabInfo struct {
-	Ref           string `json:"ref,omitempty"`           // canonical scoped tab handle, e.g. "w1:t2"
-	UID           string `json:"uid,omitempty"`           // opaque persistent tab UID, e.g. "tb_3d7e10a4"
-	WorkspaceRef  string `json:"workspaceRef,omitempty"`  // canonical workspace handle, e.g. "w1"
-	ActivePaneRef string `json:"activePaneRef,omitempty"` // canonical active pane handle, e.g. "w1:t2:p5"
-	ID            int    `json:"id"`
-	WorkspaceID   int    `json:"workspaceId"`
-	Index         int    `json:"index"`
-	Title         string `json:"title"`
-	Active        bool   `json:"active"`
-	ActivePaneID  int    `json:"activePaneId"`
-	ZoomedPaneID  int    `json:"zoomedPaneId,omitempty"`
-	PaneCount     int    `json:"paneCount"`
-	HiddenCount   int    `json:"hiddenCount,omitempty"`
+	Ref           string             `json:"ref,omitempty"`           // canonical scoped tab handle, e.g. "w1:t2"
+	UID           string             `json:"uid,omitempty"`           // opaque persistent tab UID, e.g. "tb_3d7e10a4"
+	WorkspaceRef  string             `json:"workspaceRef,omitempty"`  // canonical workspace handle, e.g. "w1"
+	ActivePaneRef string             `json:"activePaneRef,omitempty"` // canonical active pane handle, e.g. "w1:t2:p5"
+	ID            int                `json:"id"`
+	WorkspaceID   int                `json:"workspaceId"`
+	Index         int                `json:"index"`
+	Title         string             `json:"title"`
+	Active        bool               `json:"active"`
+	ActivePaneID  int                `json:"activePaneId"`
+	ZoomedPaneID  int                `json:"zoomedPaneId,omitempty"`
+	PaneCount     int                `json:"paneCount"`
+	HiddenCount   int                `json:"hiddenCount,omitempty"`
+	Layout        *MuxLayoutNodeSpec `json:"layout,omitempty"`
 }
 
 type MuxWorkspaceInfo struct {
@@ -363,15 +367,16 @@ type MuxWaitResponse struct {
 }
 
 type MuxPromptRequest struct {
-	Target          string `json:"target,omitempty"`
-	Prompt          string `json:"prompt"`
-	Wait            bool   `json:"wait,omitempty"`
-	TimeoutMs       int    `json:"timeoutMs,omitempty"`
-	StallMs         int    `json:"stallMs,omitempty"`
-	Capture         bool   `json:"capture,omitempty"`
-	ScrollbackLines int    `json:"scrollbackLines,omitempty"`
-	LastLines       int    `json:"lastLines,omitempty"`
-	JoinWrapped     bool   `json:"joinWrapped,omitempty"`
+	Target          string   `json:"target,omitempty"`
+	Prompt          string   `json:"prompt"`
+	FocusPaths      []string `json:"focusPaths,omitempty"`
+	Wait            bool     `json:"wait,omitempty"`
+	TimeoutMs       int      `json:"timeoutMs,omitempty"`
+	StallMs         int      `json:"stallMs,omitempty"`
+	Capture         bool     `json:"capture,omitempty"`
+	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
+	LastLines       int      `json:"lastLines,omitempty"`
+	JoinWrapped     bool     `json:"joinWrapped,omitempty"`
 }
 
 type MuxPromptResponse struct {
@@ -482,6 +487,7 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 	hello := HelloRequest{
 		ProtocolVersion: ProtocolVersion,
 		Mode:            ModeControl,
+		ControlChunks:   action == ActionOrchestrate,
 		ControlAction:   action,
 		ControlPayload:  payload,
 	}
@@ -518,12 +524,40 @@ func Control(ctx context.Context, sockPath, action string, req any, resp any) er
 		}
 		return errors.New("daemon control request failed")
 	}
+	if n := welcome.ControlResultBytes; n != 0 {
+		if !hello.ControlChunks || n < 0 || n > maxControlResultBytes || len(welcome.ControlResult) != 0 {
+			return errors.New("invalid chunked control response")
+		}
+		welcome.ControlResult, err = readControlChunks(conn, n)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+	}
 	if resp != nil && len(welcome.ControlResult) > 0 {
 		if err := json.Unmarshal(welcome.ControlResult, resp); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Decode the response only after receiving the entire announced snapshot.
+func readControlChunks(r io.Reader, size int) (json.RawMessage, error) {
+	result := make(json.RawMessage, 0, size)
+	for len(result) < size {
+		typ, chunk, err := ReadFrame(r)
+		if err != nil {
+			return nil, err
+		}
+		if typ != FrameControlChunk || len(chunk) == 0 || len(chunk) > size-len(result) {
+			return nil, errors.New("invalid control result chunk")
+		}
+		result = append(result, chunk...)
+	}
+	return result, nil
 }
 
 // Subscribe opens a streaming ModeSubscribe connection to a running Dodo daemon

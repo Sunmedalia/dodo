@@ -6,15 +6,17 @@ import (
 	"os/signal"
 	"syscall"
 
+	"dodo/internal/appport"
 	"dodo/internal/config"
 )
 
 // Options configures a stateless CLI App instance via constructor injection.
 type Options struct {
-	Build  BuildInfo
-	Hooks  RuntimeHooks
-	Client DaemonClient
-	Env    MuxCLIEnv
+	Build            BuildInfo
+	Hooks            RuntimeHooks
+	Client           DaemonClient
+	AppClientFactory func(endpoint string) appport.WorkbenchClient
+	Env              MuxCLIEnv
 }
 
 type commandHandler func(args []string, env muxCLIEnv) (int, error)
@@ -51,6 +53,9 @@ func New(opts Options) *App {
 	}
 	if env.Client == nil {
 		env.Client = opts.Client
+	}
+	if env.AppClientFactory == nil && opts.AppClientFactory != nil {
+		env.AppClientFactory = opts.AppClientFactory
 	}
 	env = env.normalized()
 

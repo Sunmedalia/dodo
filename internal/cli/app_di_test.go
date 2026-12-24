@@ -68,6 +68,14 @@ func (f *fakeDaemonClient) ListInDir(string) ([]daemon.Info, error) {
 	return f.List("")
 }
 
+func (f *fakeDaemonClient) WithRegistryLock(_ string, fn func() error) error {
+	return fn()
+}
+
+func (f *fakeDaemonClient) ProjectForRoot(string, string) (daemon.Project, bool, error) {
+	return daemon.Project{}, false, nil
+}
+
 func (f *fakeDaemonClient) Ping(string, time.Duration) (daemon.WelcomeResponse, error) {
 	return daemon.WelcomeResponse{ID: "d1", Root: "/proj"}, nil
 }

@@ -149,7 +149,7 @@ func (a *App) activateLaunch(tool launchTool, model string) {
 		a.openSessionsModal()
 	default:
 		wsID, _ := a.viewScope()
-		pane, tabID := a.mgr.NewProgramTabIn(wsID, tool.path, tool.label, !a.viewOverride)
+		pane, tabID := a.wsOpsPort().NewProgramTabIn(wsID, tool.path, tool.label, !a.viewOverride)
 		if pane == nil {
 			a.Toast("Could not open " + tool.label)
 			return

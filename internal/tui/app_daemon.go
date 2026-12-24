@@ -34,8 +34,8 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 	a.loopRunning.Store(true)
 	defer a.loopRunning.Store(false)
 	if a.mgr != nil {
-		a.mgr.SetReadyTabHandler(a.signalTerminalDataReady)
-		defer a.mgr.SetReadyTabHandler(nil)
+		a.hostLifePort().SetReadyTabHandler(a.signalTerminalDataReady)
+		defer a.hostLifePort().SetReadyTabHandler(nil)
 	}
 
 	a.InstallDaemonHandlers()
@@ -74,7 +74,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 		} else {
 			a.screen = nil
 		}
-		a.mgr.SetUIAttached(n > 0)
+		a.hostLifePort().SetUIAttached(n > 0)
 		a.setAttachedClientCount(n)
 		a.updateDaemonState(n)
 	}
@@ -144,7 +144,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 			return
 		}
 		if len(conn.ToolEnv) > 0 && a.mgr != nil {
-			a.mgr.UpdateClientToolEnv(conn.ToolEnv)
+			a.hostLifePort().UpdateClientToolEnv(conn.ToolEnv)
 		}
 		if a.cfg.MouseCapture && !strings.EqualFold(strings.TrimSpace(conn.ClientEnv["TCELL_MOUSE"]), "disable") {
 			conn.Screen.EnableMouse(defaultMouseFlags)
