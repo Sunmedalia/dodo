@@ -1,9 +1,11 @@
 package session
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,85 +13,188 @@ import (
 	"dodo/internal/daemon"
 )
 
-func TestFileRepositoryRoundTripAndCorruptBackup(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "session.json")
-	var repo FileRepository
-
-	snap := daemon.WorkbenchSnapshot{
-		Version:     3,
-		ProjectRoot: "/proj",
+func sampleNestedSnapshot() daemon.WorkbenchSnapshot {
+	open := true
+	return daemon.WorkbenchSnapshot{
+		Version:      3,
+		ProjectRoot:  "/proj",
+		SidebarOpen:  &open,
+		SidebarWidth: 28,
 		Workspaces: []daemon.MuxLayoutSpec{
-			{Workspace: "main", Root: "/proj"},
+			{
+				Workspace: "main",
+				Root:      "/proj",
+				Tabs: []daemon.MuxTabLayoutSpec{
+					{
+						TabID:  1,
+						Title:  "tab-one",
+						Active: true,
+						Layout: &daemon.MuxLayoutNodeSpec{
+							Axis:  "horizontal",
+							Ratio: 0.5,
+							Left:  &daemon.MuxLayoutNodeSpec{NodeID: 1, Kind: "agent", Title: "lead"},
+							Right: &daemon.MuxLayoutNodeSpec{
+								NodeID: 2,
+								Kind:   "terminal",
+								Terms:  []daemon.MuxTerminalTabSpec{{Title: "shell-1", Dir: "/proj", Active: true}},
+							},
+						},
+						HiddenPanes: []daemon.MuxHiddenPaneSpec{
+							{Pane: daemon.MuxLayoutNodeSpec{NodeID: 3, Kind: "files", File: "README.md"}, Siblings: []int{1}},
+						},
+					},
+				},
+			},
 		},
-	}
-	if err := repo.Save(path, snap); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	loaded, err := repo.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if loaded.ProjectRoot != "/proj" || len(loaded.Workspaces) != 1 {
-		t.Fatalf("unexpected loaded snapshot: %+v", loaded)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("Stat: %v", err)
-	}
-	// Windows exposes the read-only attribute, not POSIX access bits.
-	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
-		t.Fatalf("snapshot permissions = %o, want 0600", st.Mode().Perm())
-	}
-
-	// Empty workspace list must be rejected.
-	if err := repo.Save(path, daemon.WorkbenchSnapshot{Version: 3}); err != nil {
-		t.Fatalf("Save empty: %v", err)
-	}
-	if _, err := repo.Load(path); err == nil {
-		t.Fatal("expected error loading empty workspaces snapshot")
-	}
-
-	// Corrupt backup moves file aside.
-	now := time.Unix(1700000000, 0)
-	backup, err := repo.BackupCorrupt(path, now)
-	if err != nil {
-		t.Fatalf("BackupCorrupt: %v", err)
-	}
-	if filepath.Base(backup) != "session.json.corrupt.1700000000" {
-		t.Fatalf("backup name = %s", backup)
-	}
-	if err := repo.Remove(path); err != nil {
-		t.Fatalf("Remove missing file should succeed, got %v", err)
-	}
-	if err := repo.Remove(backup); err != nil {
-		t.Fatalf("Remove backup: %v", err)
 	}
 }
 
-func TestMemoryRepository(t *testing.T) {
+func runRepositoryContractTests(t *testing.T, newRepo func(t *testing.T) (repo Repository, path string, seedCorrupt func([]byte), readRaw func(string) ([]byte, error))) {
+	t.Helper()
+
+	t.Run("missing load and idempotent remove", func(t *testing.T) {
+		t.Parallel()
+		repo, path, _, _ := newRepo(t)
+		if _, err := repo.Load(path); !os.IsNotExist(err) {
+			t.Fatalf("Load missing = %v, want os.ErrNotExist", err)
+		}
+		if err := repo.Remove(path); err != nil {
+			t.Fatalf("Remove missing = %v, want nil", err)
+		}
+	})
+
+	t.Run("deep copy isolation on save and load", func(t *testing.T) {
+		t.Parallel()
+		repo, path, _, _ := newRepo(t)
+		orig := sampleNestedSnapshot()
+		if err := repo.Save(path, orig); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		// Mutate original struct, pointer, and deeply nested slices after Save.
+		*orig.SidebarOpen = false
+		orig.Workspaces[0].Workspace = "mutated-after-save"
+		orig.Workspaces[0].Tabs[0].Title = "mutated-tab"
+		orig.Workspaces[0].Tabs[0].Layout.Right.Terms[0].Title = "mutated-term"
+		orig.Workspaces[0].Tabs[0].HiddenPanes[0].Siblings[0] = 999
+
+		loaded1, err := repo.Load(path)
+		if err != nil {
+			t.Fatalf("Load 1: %v", err)
+		}
+		if loaded1.SidebarOpen == nil || !*loaded1.SidebarOpen {
+			t.Fatalf("SidebarOpen mutated through Save: %v", loaded1.SidebarOpen)
+		}
+		if loaded1.Workspaces[0].Workspace != "main" ||
+			loaded1.Workspaces[0].Tabs[0].Title != "tab-one" ||
+			loaded1.Workspaces[0].Tabs[0].Layout.Right.Terms[0].Title != "shell-1" ||
+			loaded1.Workspaces[0].Tabs[0].HiddenPanes[0].Siblings[0] != 1 {
+			t.Fatalf("stored snapshot mutated after Save: %+v", loaded1)
+		}
+
+		// Mutate returned struct & nested slices after Load.
+		*loaded1.SidebarOpen = false
+		loaded1.Workspaces[0].Workspace = "mutated-after-load"
+		loaded1.Workspaces[0].Tabs[0].Layout.Left.Title = "hacked"
+		loaded1.Workspaces[0].Tabs[0].HiddenPanes[0].Pane.File = "hacked.md"
+
+		loaded2, err := repo.Load(path)
+		if err != nil {
+			t.Fatalf("Load 2: %v", err)
+		}
+		if loaded2.SidebarOpen == nil || !*loaded2.SidebarOpen ||
+			loaded2.Workspaces[0].Workspace != "main" ||
+			loaded2.Workspaces[0].Tabs[0].Layout.Left.Title != "lead" ||
+			loaded2.Workspaces[0].Tabs[0].HiddenPanes[0].Pane.File != "README.md" {
+			t.Fatalf("stored snapshot mutated after Load: %+v", loaded2)
+		}
+	})
+
+	t.Run("empty workspaces rejected and backup readable", func(t *testing.T) {
+		t.Parallel()
+		repo, path, seedCorrupt, readRaw := newRepo(t)
+		if err := repo.Save(path, daemon.WorkbenchSnapshot{Version: 3}); err != nil {
+			t.Fatalf("Save empty: %v", err)
+		}
+		if _, err := repo.Load(path); err == nil {
+			t.Fatal("expected error loading empty workspaces snapshot")
+		}
+
+		// Valid snapshot backup is loadable via returned backupPath.
+		snap := sampleNestedSnapshot()
+		if err := repo.Save(path, snap); err != nil {
+			t.Fatalf("Save valid: %v", err)
+		}
+		backupValid, err := repo.BackupCorrupt(path, time.Unix(1700000001, 0))
+		if err != nil {
+			t.Fatalf("BackupCorrupt valid: %v", err)
+		}
+		if _, err := repo.Load(path); !os.IsNotExist(err) {
+			t.Fatalf("original path should be gone after backup, got %v", err)
+		}
+		gotValid, err := repo.Load(backupValid)
+		if err != nil || len(gotValid.Workspaces) != 1 || gotValid.Workspaces[0].Workspace != "main" {
+			t.Fatalf("Load(backupValid) = (%+v, %v)", gotValid, err)
+		}
+
+		// Corrupt raw bytes backup is readable via returned backupPath.
+		corruptBytes := []byte("{broken json")
+		seedCorrupt(corruptBytes)
+		if _, err := repo.Load(path); err == nil || os.IsNotExist(err) {
+			t.Fatalf("expected decode error on corrupt snapshot, got %v", err)
+		}
+		backupCorrupt, err := repo.BackupCorrupt(path, time.Unix(1700000002, 0))
+		if err != nil {
+			t.Fatalf("BackupCorrupt raw: %v", err)
+		}
+		gotRaw, err := readRaw(backupCorrupt)
+		if err != nil || string(gotRaw) != string(corruptBytes) {
+			t.Fatalf("readRaw(backupCorrupt) = (%q, %v), want %q", string(gotRaw), err, string(corruptBytes))
+		}
+	})
+}
+
+func TestRepositoryContractFileAndMemory(t *testing.T) {
 	t.Parallel()
-	repo := NewMemoryRepository()
-	if _, err := repo.Load("/missing"); !os.IsNotExist(err) {
-		t.Fatalf("Load missing err = %v, want os.ErrNotExist", err)
-	}
-	snap := daemon.WorkbenchSnapshot{Workspaces: []daemon.MuxLayoutSpec{{Workspace: "main"}}}
-	if err := repo.Save("/a", snap); err != nil {
+
+	t.Run("FileRepository", func(t *testing.T) {
+		runRepositoryContractTests(t, func(t *testing.T) (Repository, string, func([]byte), func(string) ([]byte, error)) {
+			path := filepath.Join(t.TempDir(), "session.json")
+			return FileRepository{}, path,
+				func(data []byte) {
+					if err := os.WriteFile(path, data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+				os.ReadFile
+		})
+	})
+
+	t.Run("MemoryRepository", func(t *testing.T) {
+		runRepositoryContractTests(t, func(t *testing.T) (Repository, string, func([]byte), func(string) ([]byte, error)) {
+			repo := NewMemoryRepository()
+			path := "/mem/session.json"
+			return repo, path,
+				func(data []byte) { repo.SeedRaw(path, data) },
+				repo.ReadRaw
+		})
+	})
+}
+
+func TestFileRepositoryUnixPermissions(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "session.json")
+	var repo FileRepository
+	if err := repo.Save(path, sampleNestedSnapshot()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if repo.Count() != 1 {
-		t.Fatalf("Count = %d, want 1", repo.Count())
-	}
-	got, err := repo.Load("/a")
-	if err != nil || len(got.Workspaces) != 1 {
-		t.Fatalf("Load = (%+v, %v)", got, err)
-	}
-	if _, err := repo.BackupCorrupt("/a", time.Unix(42, 0)); err != nil {
-		t.Fatalf("BackupCorrupt: %v", err)
-	}
-	if repo.Count() != 0 {
-		t.Fatalf("Count after backup = %d, want 0", repo.Count())
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("Stat: %v", err)
+		}
+		if st.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("snapshot permissions = %o, want 0600", st.Mode().Perm())
+		}
 	}
 }
 
@@ -105,7 +210,6 @@ func TestAutoSaverDebouncePauseAndFlush(t *testing.T) {
 	})
 	s.Start()
 
-	// Multiple dirty marks coalesce into one save.
 	s.MarkDirty()
 	s.MarkDirty()
 	s.MarkDirty()
@@ -117,7 +221,6 @@ func TestAutoSaverDebouncePauseAndFlush(t *testing.T) {
 		t.Fatalf("coalesced saves = %d, want 1", got)
 	}
 
-	// Paused suppresses SaveNow and StopAndFlush.
 	s.SetPaused(true)
 	if !s.IsPaused() {
 		t.Fatal("expected IsPaused = true")
@@ -129,7 +232,6 @@ func TestAutoSaverDebouncePauseAndFlush(t *testing.T) {
 		t.Fatalf("paused saves = %d, want 1", got)
 	}
 
-	// Unpaused StopAndFlush writes once synchronously.
 	s2 := NewAutoSaver(func() error {
 		saves.Add(1)
 		return nil
@@ -141,15 +243,70 @@ func TestAutoSaverDebouncePauseAndFlush(t *testing.T) {
 	if got := saves.Load(); got != 2 {
 		t.Fatalf("StopAndFlush saves = %d, want 2", got)
 	}
+}
 
-	// StopWithoutFlush skips final write.
-	s3 := NewAutoSaver(func() error {
-		saves.Add(1)
-		return nil
-	}, AutoSaverOptions{Debounce: time.Hour, Periodic: time.Hour})
-	s3.Start()
-	s3.StopWithoutFlush()
-	if got := saves.Load(); got != 2 {
-		t.Fatalf("StopWithoutFlush saves = %d, want 2", got)
+func TestAutoSaverStopWithoutFlushPreventsLateWriteAndSurfacesErrors(t *testing.T) {
+	t.Parallel()
+	repo := NewMemoryRepository()
+	path := "/mem/session.json"
+	snap := sampleNestedSnapshot()
+
+	inFlightStarted := make(chan struct{}, 1)
+	releaseSave := make(chan struct{})
+	var once sync.Once
+	s := NewAutoSaver(func() error {
+		once.Do(func() {
+			inFlightStarted <- struct{}{}
+			<-releaseSave
+		})
+		return repo.Save(path, snap)
+	}, AutoSaverOptions{Debounce: 5 * time.Millisecond, Periodic: time.Hour})
+	s.Start()
+	s.MarkDirty()
+
+	<-inFlightStarted
+	stopDone := make(chan struct{})
+	go func() {
+		s.StopWithoutFlush()
+		_ = repo.Remove(path)
+		close(stopDone)
+	}()
+
+	// Let the in-flight save finish while StopWithoutFlush waits on saveMu.
+	close(releaseSave)
+	<-stopDone
+
+	// Late SaveNow and MarkDirty after StopWithoutFlush must be no-ops.
+	s.MarkDirty()
+	_ = s.SaveNow()
+	if _, err := repo.Load(path); !os.IsNotExist(err) {
+		t.Fatalf("cleared snapshot was recreated by a late write: %v", err)
+	}
+
+	// Verify background save errors surface through OnSaveError.
+	errCh := make(chan error, 1)
+	wantErr := errors.New("disk write failed")
+	sErr := NewAutoSaver(func() error {
+		return wantErr
+	}, AutoSaverOptions{
+		Debounce: 5 * time.Millisecond,
+		Periodic: time.Hour,
+		OnSaveError: func(err error) {
+			select {
+			case errCh <- err:
+			default:
+			}
+		},
+	})
+	sErr.Start()
+	defer sErr.StopWithoutFlush()
+	sErr.MarkDirty()
+	select {
+	case got := <-errCh:
+		if !errors.Is(got, wantErr) {
+			t.Fatalf("OnSaveError = %v, want %v", got, wantErr)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for OnSaveError")
 	}
 }

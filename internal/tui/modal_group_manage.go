@@ -265,7 +265,12 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 			Label:  toggleAdminLabel,
 			Detail: toggleAdminDetail,
 			Action: func() {
-				updated, err := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+				mp, err := requireGroupMemberPort(a.groupMemberPort())
+				if err != nil {
+					a.Toast(err.Error())
+					return
+				}
+				updated, err := mp.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 					Group:  groupID,
 					Member: m.ID,
 					Admin:  &nextAdmin,
@@ -294,12 +299,12 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 }
 
 func (a *App) confirmRemoveGroupMember(groupID, alias string) {
-	gp, err := requireGroupPort(a.groupPort())
+	mp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		return
 	}
 	norm := group.NormalizeAlias(alias)
-	members, _ := gp.ListMembers(groupID)
+	members, _ := mp.ListMembers(groupID)
 	var target *group.Member
 	for i := range members {
 		if group.NormalizeAlias(members[i].Alias) == norm {
@@ -317,7 +322,12 @@ func (a *App) confirmRemoveGroupMember(groupID, alias string) {
 func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
 	remove := func(closePane bool) func() {
 		return func() {
-			if _, err := a.groupPort().RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
+			mp, err := requireGroupMemberPort(a.groupMemberPort())
+			if err != nil {
+				a.Toast(err.Error())
+				return
+			}
+			if _, err := mp.RemoveGroupMemberByID(groupID, target.ID, closePane); err != nil {
 				a.Toast(err.Error())
 				return
 			}

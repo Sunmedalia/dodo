@@ -352,15 +352,15 @@ func (a *App) openGroupRemovePickerModal(v *groupPaneView) {
 }
 
 func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
-	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
+	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	gp, err := requireGroupPort(a.groupPort())
+	mp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	members, err := gp.ListMembers(v.groupID)
+	members, err := mp.ListMembers(v.groupID)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -392,7 +392,7 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 			Active:    m.Admin,
 			Value:     m.Alias + " " + m.AgentID,
 			Action: func() {
-				updated, uerr := a.groupPort().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+				updated, uerr := mp.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 					Group:  v.groupID,
 					Member: m.ID,
 					Admin:  &nextAdmin,

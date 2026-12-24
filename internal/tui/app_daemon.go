@@ -247,34 +247,20 @@ func (a *App) RunDaemon(ctx context.Context) error {
 	}
 	defer detachAllClients(daemon.DetachShutdown)
 
+	if a.host == nil && a.mgr != nil {
+		a.host = core.NewDaemonHost(core.DaemonHostOptions{
+			Manager:                   a.mgr,
+			Server:                    a.daemon,
+			Config:                    a.cfg,
+			SessionAutoSave:           a.sessionAutoSave,
+			PauseAutoSaveUntilRestore: a.pauseSessionAutoSave,
+			UI:                        a.daemonUIHooks(),
+		})
+	}
 	if a.host != nil {
 		a.sessionSaver = a.host.StartSessionAutoSave()
-	} else if a.sessionAutoSave && a.mgr != nil {
-		a.sessionSaver = core.NewSessionAutoSaver(a.mgr, a.uiStateSnapshot)
-		if a.pauseSessionAutoSave {
-			a.sessionSaver.SetPaused(true)
-		}
-		a.sessionSaver.Start()
+		defer a.host.FinishSessionAutoSave()
 	}
-	defer func() {
-		if a.host != nil {
-			a.host.FinishSessionAutoSave()
-			return
-		}
-		if a.clearSnapshotOnExit.Load() && !a.preserveSnapshotOnExit.Load() {
-			if a.sessionSaver != nil {
-				a.sessionSaver.StopWithoutFlush()
-			}
-			if a.mgr != nil {
-				_ = a.mgr.ClearSessionSnapshot()
-			}
-			return
-		}
-		if a.sessionSaver != nil {
-			a.syncSavedUIState()
-			_ = a.sessionSaver.StopAndFlush()
-		}
-	}()
 
 	syncTimers := func() {
 		if a.screen == nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,11 @@ func (f *fakeDaemonClient) EndpointExists(sock string) bool {
 		}
 	}
 	return false
+}
+func (f *fakeDaemonClient) Dial(context.Context, string, time.Duration) (net.Conn, error) {
+	c1, c2 := net.Pipe()
+	_ = c2.Close()
+	return c1, nil
 }
 func (f *fakeDaemonClient) StopWithOptions(info daemon.Info, opts daemon.ShutdownOptions) error {
 	return f.ShutdownWithOptions(info.SocketPath, opts)

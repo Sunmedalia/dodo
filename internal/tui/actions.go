@@ -157,8 +157,12 @@ func (a *App) closeWorkspace(wsID int) {
 		return
 	}
 	modal := a.modal
+	wtPort := a.gitWorktreePort()
+	if wtPort == nil {
+		return
+	}
 	a.spawnBG(func(bgCtx context.Context) {
-		snap, err := a.gitPort().SnapshotWorktreeChanges(bgCtx, root)
+		snap, err := wtPort.SnapshotWorktreeChanges(bgCtx, root)
 		if bgCtx.Err() != nil {
 			return
 		}
@@ -230,8 +234,12 @@ func (a *App) closeWorkspaceAndRemoveWorktree(wsID int, title, root string, conf
 // stopped, so the forced path re-checks the changes one last time and, if they
 // differ from what was confirmed, asks again with the current list.
 func (a *App) removeWorktreeAsync(root string, confirmed *gitservice.WorktreeSnapshot) {
+	wtPort := a.gitWorktreePort()
+	if wtPort == nil {
+		return
+	}
 	a.spawnBG(func(bgCtx context.Context) {
-		err := a.gitPort().RemoveWorktree(bgCtx, root, confirmed)
+		err := wtPort.RemoveWorktree(bgCtx, root, confirmed)
 		if bgCtx.Err() != nil {
 			return
 		}

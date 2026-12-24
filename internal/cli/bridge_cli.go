@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 )
 
 func runDaemonSubcommandCLI(args []string) (int, error) {
@@ -25,7 +24,7 @@ func runDaemonSubcommandCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	}
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
 	case "bridge":
-		return runDaemonBridgeCLI(args[1:], env.Stdin, env.Stdout, env.Stderr)
+		return runDaemonBridgeCLI(args[1:], env)
 	case "help", "-h", "--help":
 		fmt.Fprintln(env.Stdout, "Usage: dodo daemon bridge [--dir <path> | --daemon <id> | --socket <path>] [--config <path>] [--auto-start]")
 		return 0, nil
@@ -34,9 +33,10 @@ func runDaemonSubcommandCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	}
 }
 
-func runDaemonBridgeCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) (int, error) {
+func runDaemonBridgeCLI(args []string, env muxCLIEnv) (int, error) {
+	env = env.normalized()
 	fs := flag.NewFlagSet("daemon bridge", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(env.Stderr)
 	var (
 		cfgPath    string
 		daemonID   string
@@ -62,18 +62,16 @@ func runDaemonBridgeCLI(args []string, stdin io.Reader, stdout io.Writer, stderr
 		SocketPath: socketPath,
 		Dir:        dir,
 	}
-	env := muxCLIEnv{Stdin: stdin, Stdout: stdout, Stderr: stderr}
 	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil && autoStart && socketPath == "" && daemonID == "" {
 		startDir := strings.TrimSpace(dir)
 		if startDir == "" {
 			startDir = "."
 		}
-		if code, serr := muxCmdStart(g, []string{startDir}, muxCLIEnv{
-			Stdout: io.Discard,
-			Stderr: stderr,
-			Stdin:  strings.NewReader(""),
-		}); serr != nil || code != 0 {
+		startEnv := env
+		startEnv.Stdout = io.Discard
+		startEnv.Stdin = strings.NewReader("")
+		if code, serr := muxCmdStart(g, []string{startDir}, startEnv); serr != nil || code != 0 {
 			if serr != nil {
 				return 1, fmt.Errorf("auto-start remote daemon: %w", serr)
 			}
@@ -86,14 +84,14 @@ func runDaemonBridgeCLI(args []string, stdin io.Reader, stdout io.Writer, stderr
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	conn, err := daemon.DialDaemonContext(ctx, rd.SocketPath, 5*time.Second)
+	conn, err := env.client().Dial(ctx, rd.SocketPath, 5*time.Second)
 	cancel()
 	if err != nil {
 		return 1, err
 	}
 	defer conn.Close()
 
-	if err := bridgeStdioToConn(stdin, stdout, conn); err != nil {
+	if err := bridgeStdioToConn(env.Stdin, env.Stdout, conn); err != nil {
 		return 1, err
 	}
 	return 0, nil

@@ -16,7 +16,7 @@ func (a *App) checkoutPRAsync(ws *core.Workspace, number int) {
 		return
 	}
 	root := ws.Root
-	backend := a.gitPort()
+	backend := a.gitPRPort()
 	a.openConfirmModal(fmt.Sprintf("Checkout PR #%d?", number), fmt.Sprintf("Run `gh pr checkout %d` in %s", number, root), fmt.Sprintf("Checkout PR #%d", number), func() {
 		a.runCheckoutOpAsync(ws, "", fmt.Sprintf("Checking out PR #%d", number), func(ctx context.Context) error {
 			return backend.CheckoutPullRequest(ctx, root, number)
@@ -48,7 +48,7 @@ func (a *App) confirmTogglePRState(ws *core.Workspace, pr *gitservice.PullReques
 	}
 	root := ws.Root
 	num := pr.Number
-	backend := a.gitPort()
+	backend := a.gitPRPort()
 	a.openConfirmModal(title, pr.Title, btn, func() {
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
@@ -349,7 +349,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			return
 		}
 		root := ws.Root
-		backend := a.gitPort()
+		backend := a.gitPRPort()
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 			defer cancel()

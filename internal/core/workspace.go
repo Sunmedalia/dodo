@@ -402,15 +402,11 @@ type WorkspaceManager struct {
 	root            string
 	cfg             config.Config
 	backend         workspace.Backend
-	sessionRepo     session.Repository
 	clock           ports.Clock
 	cmdRunner       ports.CommandRunner
 	procInspector   ports.ProcessInspector
 	daemonID        string
 	daemonSock      string
-	sessionPath     string
-	snapshotSaveMu  sync.Mutex
-	uiStateFn       func() *WorkbenchUIState
 	onChange        func()
 	onTermOutput    func()
 	onTermClipboard func(string)
@@ -432,10 +428,9 @@ type WorkspaceManager struct {
 	rpcRouterOnce  sync.Once
 	rpcRouter      *muxrpc.Router
 	inbox          *inbox.Store
+	inboxSvc       *InboxService
+	sessionSvc     *SessionService
 	injectCooldown time.Duration // defaults to inbox.DefaultInjectCooldown when <= 0
-	// inboxOwnedPanes: pane addresses this process owned (see noteInboxPanes).
-	inboxPanesMu    sync.Mutex
-	inboxOwnedPanes map[string]bool
 
 	agentCmdPIDMu sync.Mutex
 	agentCmdPIDs  map[int]string
@@ -525,7 +520,6 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		root:            root,
 		cfg:             cfg,
 		backend:         backend,
-		sessionRepo:     sessRepo,
 		clock:           clk,
 		cmdRunner:       cmdRunner,
 		procInspector:   procInspector,
@@ -567,6 +561,19 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 			bgCancel: bgCancel,
 		},
 	}
+	m.sessionSvc = NewSessionService(SessionServiceOptions{
+		Workbench: managerSessionWorkbench{m: m},
+		Repo:      sessRepo,
+		Clock:     clk,
+	})
+	m.sessionSvc.mgr = m
+	m.inboxSvc = NewInboxService(InboxServiceOptions{
+		Store:         inboxStore,
+		Locator:       managerInboxLocator{m: m},
+		Orchestration: managerInboxOrch{m: m},
+		Publisher:     managerInboxPublisher{m: m},
+		OnChange:      m.emitChange,
+	})
 	// Initialize workspace #1 on main repo root with a primary Agent pane.
 	// The local workbench only needs the branch label here. A full status
 	// walks untracked files and can block first paint in a large checkout.

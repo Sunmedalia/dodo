@@ -13,7 +13,8 @@ import (
 )
 
 func (a *App) openGroupAddMemberModal(groupID string) {
-	if a.mgr == nil || strings.TrimSpace(groupID) == "" {
+	mp := a.groupMemberPort()
+	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
 	m := &Modal{mouseSelect: true,
@@ -27,7 +28,7 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 	a.openModal(m)
 	post := a.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
-		cands, err := a.groupPort().ListGroupCandidates(groupID)
+		cands, err := mp.ListGroupCandidates(groupID)
 		post(func() {
 			if a.modal != m {
 				return
@@ -168,10 +169,14 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 				hidden := bools["hidden"]
 				req.ManagedHidden = &hidden
 			}
+			mp := a.groupMemberPort()
+			if mp == nil {
+				return errGroupUnavailable
+			}
 			post := a.groupModalPost()
 			a.Toast("Adding @" + alias + "…")
 			a.spawnBG(func(ctx context.Context) {
-				mem, err := a.groupPort().AddGroupMember(ctx, req)
+				mem, err := mp.AddGroupMember(ctx, req)
 				post(func() {
 					if err != nil {
 						a.Toast("Add failed: " + err.Error())

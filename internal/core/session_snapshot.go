@@ -1,7 +1,6 @@
 package core
 
 import (
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -41,57 +40,31 @@ func DefaultSessionSnapshotPath(cfgDir, projectRoot string) string {
 	return daemon.DefaultSessionSnapshotPath(cfgDir, projectRoot)
 }
 
+// SessionRepo returns the configured snapshot repository for this manager.
+func (m *WorkspaceManager) SessionRepo() session.Repository {
+	return m.Sessions().Repo()
+}
+
 // SessionSnapshotPath returns the configured snapshot file path for this manager.
 func (m *WorkspaceManager) SessionSnapshotPath() string {
-	m.mu.RLock()
-	p := m.sessionPath
-	cfgFile := m.cfg.FilePath
-	root := m.root
-	m.mu.RUnlock()
-	if p != "" {
-		return p
-	}
-	cfgDir := ""
-	if cfgFile != "" {
-		cfgDir = filepath.Dir(cfgFile)
-	}
-	return DefaultSessionSnapshotPath(cfgDir, root)
+	return m.Sessions().Path()
 }
 
 // SetSessionSnapshotPath overrides where session snapshots are persisted.
 func (m *WorkspaceManager) SetSessionSnapshotPath(path string) {
-	m.mu.Lock()
-	m.sessionPath = strings.TrimSpace(path)
-	m.mu.Unlock()
-}
-
-// SessionRepo returns the configured snapshot repository for this manager.
-func (m *WorkspaceManager) SessionRepo() session.Repository {
-	if m == nil || m.sessionRepo == nil {
-		return session.FileRepository{}
-	}
-	return m.sessionRepo
+	m.Sessions().SetPath(path)
 }
 
 // ClearSessionSnapshot removes the saved workbench session snapshot file for
 // this manager (ignoring non-existence), used when a daemon is explicitly stopped.
 func (m *WorkspaceManager) ClearSessionSnapshot() error {
-	if m == nil {
-		return nil
-	}
-	path := m.SessionSnapshotPath()
-	if strings.TrimSpace(path) == "" {
-		return nil
-	}
-	return m.SessionRepo().Remove(path)
+	return m.Sessions().Clear()
 }
 
 // SetUIStateProvider registers an optional TUI callback supplying sidebar state
 // when snapshots are saved via RPC (e.g. `dodo mux save-session` / `restart`).
 func (m *WorkspaceManager) SetUIStateProvider(fn func() *WorkbenchUIState) {
-	m.mu.Lock()
-	m.uiStateFn = fn
-	m.mu.Unlock()
+	m.Sessions().SetUIStateProvider(fn)
 }
 
 // DumpWorkbenchSnapshot captures the full multi-workspace state including
@@ -300,24 +273,7 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 // SaveWorkbenchSnapshot atomically writes the full workbench snapshot to path
 // (or the default per-project snapshot path when path is empty).
 func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
-	m.snapshotSaveMu.Lock()
-	defer m.snapshotSaveMu.Unlock()
-	if strings.TrimSpace(path) == "" {
-		path = m.SessionSnapshotPath()
-	}
-	if ui == nil {
-		m.mu.RLock()
-		fn := m.uiStateFn
-		m.mu.RUnlock()
-		if fn != nil {
-			ui = fn()
-		}
-	}
-	snap := m.DumpWorkbenchSnapshot(ui)
-	if err := m.SessionRepo().Save(path, snap); err != nil {
-		return path, snap, err
-	}
-	return path, snap, nil
+	return m.Sessions().Save(path, ui)
 }
 
 // WriteWorkbenchSnapshotAtomic persists snap to path with 0600 permissions via

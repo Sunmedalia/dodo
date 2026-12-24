@@ -1,0 +1,406 @@
+package archcheck
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Violation describes a single architecture boundary violation with exact
+// source location, resolved symbol target, and recommended entrypoint.
+type Violation struct {
+	Rule        string
+	File        string
+	Line        int
+	Target      string
+	Recommended string
+}
+
+func (v Violation) String() string {
+	return fmt.Sprintf("%s:%d [%s] forbidden %s -> use %s", v.File, v.Line, v.Rule, v.Target, v.Recommended)
+}
+
+type forbiddenFuncRule struct {
+	Rule        string
+	Recommended string
+}
+
+var tuiForbiddenFuncs = map[string]forbiddenFuncRule{
+	"dodo/internal/git.SnapshotWorktreeChanges": {
+		Rule:        "tui-no-direct-infra",
+		Recommended: "tui.GitWorktreePort.SnapshotWorktreeChanges (via a.gitWorktreePort())",
+	},
+	"dodo/internal/agent/skills.Discover": {
+		Rule:        "tui-no-direct-infra",
+		Recommended: "tui.CatalogPort.DiscoverSkills (via a.catalogPort())",
+	},
+	"dodo/internal/agent/tools.DiscoverWorkspaceMCP": {
+		Rule:        "tui-no-direct-infra",
+		Recommended: "tui.CatalogPort.DiscoverWorkspaceMCP (via a.catalogPort())",
+	},
+	"dodo/internal/agent/llm.FetchModels": {
+		Rule:        "tui-no-direct-infra",
+		Recommended: "tui.CatalogPort.FetchModels (via a.catalogPort())",
+	},
+	"dodo/internal/agent/llm.ResolveModelInfo": {
+		Rule:        "tui-no-direct-infra",
+		Recommended: "tui.CatalogPort.ResolveModelInfo (via a.catalogPort())",
+	},
+}
+
+var tuiForbiddenCoreMethods = map[string]forbiddenFuncRule{
+	"GroupEngine": {
+		Rule:        "tui-no-core-escape",
+		Recommended: "tui.GroupPort / tui.GroupMemberPort (via a.groupPort() / a.groupMemberPort())",
+	},
+	"Backend": {
+		Rule:        "tui-no-core-escape",
+		Recommended: "tui.GitPort / tui.GitWorktreePort / tui.GitStagingPort (via a.gitPort() / a.gitWorktreePort())",
+	},
+	"HideGroupSessions": {
+		Rule:        "tui-no-core-escape",
+		Recommended: "tui.GroupMemberPort.HideGroupSessions (via a.groupMemberPort())",
+	},
+	"HideGroupSession": {
+		Rule:        "tui-no-core-escape",
+		Recommended: "tui.GroupMemberPort.HideGroupSession (via a.groupMemberPort())",
+	},
+}
+
+var cliForbiddenGlobalNames = map[string]bool{
+	"runtimeHooks": true,
+	"activeBuild":  true,
+	"runtimeMu":    true,
+}
+
+var cliForbiddenGlobalTypes = map[string]bool{
+	"dodo/internal/cli.RuntimeHooks": true,
+	"dodo/internal/cli.BuildInfo":    true,
+}
+
+type listedPackage struct {
+	ImportPath string   `json:"ImportPath"`
+	Dir        string   `json:"Dir"`
+	Export     string   `json:"Export"`
+	GoFiles    []string `json:"GoFiles"`
+}
+
+// CheckModule type-checks production Go files in dodo/internal/tui and
+// dodo/internal/cli using real Go compiler export data (`go list -export`) and
+// returns all detected architecture violations sorted by file and line.
+func CheckModule(root string) ([]Violation, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("go", "list", "-export", "-json", "-deps", "./internal/tui", "./internal/cli")
+	cmd.Dir = absRoot
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("go list -export failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+
+	exportMap := make(map[string]string)
+	targets := make(map[string]listedPackage)
+	dec := json.NewDecoder(&stdout)
+	for {
+		var pkg listedPackage
+		if err := dec.Decode(&pkg); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("decode go list output: %w", err)
+		}
+		if pkg.ImportPath != "" && pkg.Export != "" {
+			exportMap[pkg.ImportPath] = pkg.Export
+		}
+		if pkg.ImportPath == "dodo/internal/tui" || pkg.ImportPath == "dodo/internal/cli" {
+			targets[pkg.ImportPath] = pkg
+		}
+	}
+
+	fset := token.NewFileSet()
+	gcImp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		if exp, ok := exportMap[path]; ok && exp != "" {
+			return os.Open(exp)
+		}
+		return nil, fmt.Errorf("no export data for %s", path)
+	})
+	imp := fallbackImporter{primary: gcImp, fallback: importer.Default()}
+
+	var all []Violation
+	for _, pkgPath := range []string{"dodo/internal/tui", "dodo/internal/cli"} {
+		spec, ok := targets[pkgPath]
+		if !ok || len(spec.GoFiles) == 0 {
+			continue
+		}
+		files := make([]*ast.File, 0, len(spec.GoFiles))
+		for _, name := range spec.GoFiles {
+			full := filepath.Join(spec.Dir, name)
+			f, err := parser.ParseFile(fset, full, nil, 0)
+			if err != nil {
+				return nil, fmt.Errorf("parse %s: %w", full, err)
+			}
+			files = append(files, f)
+		}
+		info := &types.Info{
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+		}
+		cfg := types.Config{
+			Importer: imp,
+		}
+		if _, err := cfg.Check(pkgPath, fset, files, info); err != nil {
+			return nil, fmt.Errorf("type-check %s: %w", pkgPath, err)
+		}
+		all = append(all, AnalyzePackage(fset, absRoot, pkgPath, files, info)...)
+	}
+
+	sortViolations(all)
+	return all, nil
+}
+
+type fallbackImporter struct {
+	primary  types.Importer
+	fallback types.Importer
+}
+
+func (f fallbackImporter) Import(path string) (*types.Package, error) {
+	if pkg, err := f.primary.Import(path); err == nil {
+		return pkg, nil
+	}
+	return f.fallback.Import(path)
+}
+
+// AnalyzePackage runs type-aware architecture rules on an already parsed and
+// type-checked Go package.
+func AnalyzePackage(fset *token.FileSet, root, pkgPath string, files []*ast.File, info *types.Info) []Violation {
+	var out []Violation
+	switch pkgPath {
+	case "dodo/internal/tui":
+		for _, file := range files {
+			out = append(out, analyzeTUIFile(fset, root, file, info)...)
+		}
+	case "dodo/internal/cli":
+		for _, file := range files {
+			out = append(out, analyzeCLIFile(fset, root, file, info)...)
+		}
+	}
+	sortViolations(out)
+	return out
+}
+
+func analyzeTUIFile(fset *token.FileSet, root string, file *ast.File, info *types.Info) []Violation {
+	var out []Violation
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			if sel, ok := info.Selections[node]; ok && (sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr) {
+				if v, bad := checkTUIMethodSelection(fset, root, node, sel); bad {
+					out = append(out, v)
+				}
+				return true
+			}
+			// Package-qualified function or symbol reference (immune to import aliases).
+			if obj := info.Uses[node.Sel]; obj != nil {
+				if v, bad := checkTUIPackageObject(fset, root, node.Pos(), obj); bad {
+					out = append(out, v)
+				}
+			}
+		case *ast.Ident:
+			// Also catches dot-imported package functions.
+			if obj, ok := info.Uses[node].(*types.Func); ok && obj.Type() != nil {
+				if sig, ok := obj.Type().(*types.Signature); ok && sig.Recv() == nil {
+					if v, bad := checkTUIPackageObject(fset, root, node.Pos(), obj); bad {
+						out = append(out, v)
+					}
+				}
+			}
+		}
+		return true
+	})
+	return dedupeViolations(out)
+}
+
+func checkTUIMethodSelection(fset *token.FileSet, root string, node *ast.SelectorExpr, sel *types.Selection) (Violation, bool) {
+	named, isPtr := unwrapNamedType(sel.Recv())
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return Violation{}, false
+	}
+	recvPkg := named.Obj().Pkg().Path()
+	recvName := named.Obj().Name()
+	methodName := sel.Obj().Name()
+
+	recvFmt := recvPkg + "." + recvName
+	if isPtr {
+		recvFmt = "*" + recvFmt
+	}
+
+	// Rule 1: forbid ANY method call on (*dodo/internal/group.Store) while
+	// allowing unrelated Store methods such as atomic.Pointer.Store / sync.Map.Store.
+	if recvPkg == "dodo/internal/group" && recvName == "Store" {
+		pos := fset.Position(node.Sel.Pos())
+		return Violation{
+			Rule:        "tui-no-group-store",
+			File:        relFile(root, pos.Filename),
+			Line:        pos.Line,
+			Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
+			Recommended: "tui.GroupPort / tui.GroupQueryPort / tui.GroupMemberPort (via core.GroupService)",
+		}, true
+	}
+
+	// Rule 2: forbid core WorkspaceManager escape hatches in TUI.
+	if recvPkg == "dodo/internal/core" && recvName == "WorkspaceManager" {
+		if rule, forbidden := tuiForbiddenCoreMethods[methodName]; forbidden {
+			pos := fset.Position(node.Sel.Pos())
+			return Violation{
+				Rule:        rule.Rule,
+				File:        relFile(root, pos.Filename),
+				Line:        pos.Line,
+				Target:      fmt.Sprintf("(%s).%s", recvFmt, methodName),
+				Recommended: rule.Recommended,
+			}, true
+		}
+	}
+	return Violation{}, false
+}
+
+func checkTUIPackageObject(fset *token.FileSet, root string, posTok token.Pos, obj types.Object) (Violation, bool) {
+	fn, ok := obj.(*types.Func)
+	if !ok || fn.Pkg() == nil {
+		return Violation{}, false
+	}
+	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+		return Violation{}, false
+	}
+	full := fn.Pkg().Path() + "." + fn.Name()
+	rule, forbidden := tuiForbiddenFuncs[full]
+	if !forbidden {
+		return Violation{}, false
+	}
+	pos := fset.Position(posTok)
+	return Violation{
+		Rule:        rule.Rule,
+		File:        relFile(root, pos.Filename),
+		Line:        pos.Line,
+		Target:      full,
+		Recommended: rule.Recommended,
+	}, true
+}
+
+func analyzeCLIFile(fset *token.FileSet, root string, file *ast.File, info *types.Info) []Violation {
+	var out []Violation
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, ident := range vs.Names {
+				if ident.Name == "_" {
+					continue
+				}
+				varObj, _ := info.Defs[ident].(*types.Var)
+				badByName := cliForbiddenGlobalNames[ident.Name]
+				typeDesc := ""
+				badByType := false
+				if varObj != nil {
+					if named, _ := unwrapNamedType(varObj.Type()); named != nil && named.Obj() != nil && named.Obj().Pkg() != nil {
+						typeDesc = named.Obj().Pkg().Path() + "." + named.Obj().Name()
+						badByType = cliForbiddenGlobalTypes[typeDesc]
+					}
+				}
+				if !badByName && !badByType {
+					continue
+				}
+				pos := fset.Position(ident.Pos())
+				target := "var " + ident.Name
+				if typeDesc != "" {
+					target += " (" + typeDesc + ")"
+				}
+				out = append(out, Violation{
+					Rule:        "cli-no-mutable-globals",
+					File:        relFile(root, pos.Filename),
+					Line:        pos.Line,
+					Target:      target,
+					Recommended: "inject via cli.Options / cli.New(Options{Build, Hooks, Client, Env})",
+				})
+			}
+		}
+	}
+	return out
+}
+
+func unwrapNamedType(t types.Type) (*types.Named, bool) {
+	if t == nil {
+		return nil, false
+	}
+	t = types.Unalias(t)
+	isPtr := false
+	if ptr, ok := t.(*types.Pointer); ok {
+		isPtr = true
+		t = types.Unalias(ptr.Elem())
+	}
+	named, ok := t.(*types.Named)
+	return named, ok && isPtr
+}
+
+func relFile(root, filename string) string {
+	if root != "" && filename != "" {
+		if rel, err := filepath.Rel(root, filename); err == nil && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.ToSlash(filename)
+}
+
+func dedupeViolations(in []Violation) []Violation {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]Violation, 0, len(in))
+	for _, v := range in {
+		key := fmt.Sprintf("%s|%d|%s|%s", v.File, v.Line, v.Rule, v.Target)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+func sortViolations(vs []Violation) {
+	sort.Slice(vs, func(i, j int) bool {
+		if vs[i].File != vs[j].File {
+			return vs[i].File < vs[j].File
+		}
+		if vs[i].Line != vs[j].Line {
+			return vs[i].Line < vs[j].Line
+		}
+		if vs[i].Rule != vs[j].Rule {
+			return vs[i].Rule < vs[j].Rule
+		}
+		return vs[i].Target < vs[j].Target
+	})
+}

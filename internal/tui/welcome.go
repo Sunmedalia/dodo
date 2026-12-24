@@ -101,8 +101,7 @@ func (a *App) discoverLaunchTools() {
 					a.launchTools = found
 				}
 				if a.activeWorkspaceRoot() == root {
-					a.hookedRoot = root
-					a.hookedTools = hooked
+					a.setHookedLaunchTools(root, hooked)
 				}
 			})
 		}

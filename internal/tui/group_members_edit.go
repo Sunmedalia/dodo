@@ -176,11 +176,15 @@ func (a *App) editGroupMember(m group.Member) {
 				}
 			}
 
+			mp, err := requireGroupMemberPort(a.groupMemberPort())
+			if err != nil {
+				return err
+			}
 			if req.Restart {
 				post := a.groupModalPost()
 				a.Toast("Restarting @" + alias + "…")
 				a.spawnBG(func(ctx context.Context) {
-					updated, err := a.groupPort().UpdateGroupMember(ctx, req)
+					updated, err := mp.UpdateGroupMember(ctx, req)
 					post(func() {
 						if err != nil {
 							a.Toast("Update failed: " + err.Error())
@@ -196,7 +200,7 @@ func (a *App) editGroupMember(m group.Member) {
 				})
 				return nil
 			}
-			updated, err := a.groupPort().UpdateGroupMember(context.Background(), req)
+			updated, err := mp.UpdateGroupMember(context.Background(), req)
 			if err != nil {
 				return err
 			}
@@ -230,12 +234,13 @@ func (a *App) editGroupMember(m group.Member) {
 }
 
 func (a *App) loadGroupMemberEditModels(fm *FormModal, m group.Member) {
-	if a.mgr == nil {
+	mp := a.groupMemberPort()
+	if mp == nil {
 		return
 	}
 	post := a.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
-		cands, err := a.groupPort().ListGroupCandidates(m.GroupID)
+		cands, err := mp.ListGroupCandidates(m.GroupID)
 		if err != nil {
 			return
 		}

@@ -287,13 +287,22 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	}
 
 	if *listDaemons {
-		return 0, cmdListDaemons(env, cfgPath)
+		if err := cmdListDaemons(env, cfgPath); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
 	if *killAllDaemons {
-		return 0, cmdKillAllDaemons(env, cfgPath, *force)
+		if err := cmdKillAllDaemons(env, cfgPath, *force); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
 	if *killDaemon {
-		return 0, cmdKillDaemon(env, cfgPath, fs.Arg(0), *force)
+		if err := cmdKillDaemon(env, cfgPath, fs.Arg(0), *force); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
 
 	posArg := fs.Arg(0)

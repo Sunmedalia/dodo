@@ -207,7 +207,17 @@ type paneDragState struct {
 type AppOptions struct {
 	Manager                   *core.WorkspaceManager
 	Groups                    GroupPort
+	GroupQuery                GroupQueryPort
+	GroupMembers              GroupMemberPort
+	GroupMessaging            GroupMessagingPort
+	GroupDispatches           GroupDispatchPort
 	Git                       GitPort
+	GitBranches               GitBranchPort
+	GitStaging                GitStagingPort
+	GitHistory                GitHistoryPort
+	GitPRs                    GitPRPort
+	GitIssues                 GitIssuePort
+	GitWorktree               GitWorktreePort
 	Inbox                     InboxPort
 	Orchestration             OrchestrationPort
 	Catalog                   CatalogPort
@@ -440,11 +450,24 @@ type App struct {
 	launchChecked        bool
 	launchRoot           string
 	launchTools          []launchTool
+	hookedChecked        bool
 	hookedRoot           string
+	hookedCfgRev         uint64
+	hookedAt             time.Time
 	hookedTools          []launchTool
 	mgr                  *core.WorkspaceManager
 	groups               GroupPort
+	groupQuery           GroupQueryPort
+	groupMembers         GroupMemberPort
+	groupMessaging       GroupMessagingPort
+	groupDispatches      GroupDispatchPort
 	git                  GitPort
+	gitBranches          GitBranchPort
+	gitStaging           GitStagingPort
+	gitHistory           GitHistoryPort
+	gitPRs               GitPRPort
+	gitIssues            GitIssuePort
+	gitWorktree          GitWorktreePort
 	inbox                InboxPort
 	orch                 OrchestrationPort
 	catalog              CatalogPort
@@ -494,7 +517,17 @@ func New(opts AppOptions) *App {
 	a := &App{
 		mgr:                  opts.Manager,
 		groups:               opts.Groups,
+		groupQuery:           opts.GroupQuery,
+		groupMembers:         opts.GroupMembers,
+		groupMessaging:       opts.GroupMessaging,
+		groupDispatches:      opts.GroupDispatches,
 		git:                  opts.Git,
+		gitBranches:          opts.GitBranches,
+		gitStaging:           opts.GitStaging,
+		gitHistory:           opts.GitHistory,
+		gitPRs:               opts.GitPRs,
+		gitIssues:            opts.GitIssues,
+		gitWorktree:          opts.GitWorktree,
 		inbox:                opts.Inbox,
 		orch:                 opts.Orchestration,
 		catalog:              opts.Catalog,

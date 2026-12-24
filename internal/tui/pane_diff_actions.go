@@ -63,7 +63,10 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 			return
 		}
 		root := ws.Root
-		backend := a.gitPort()
+		backend := a.gitStagingPort()
+		if backend == nil {
+			return
+		}
 		rev := ws.Review
 		v.mutating = true
 		a.spawnBG(func(bgCtx context.Context) {

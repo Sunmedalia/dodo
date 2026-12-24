@@ -13,26 +13,29 @@ const (
 	DefaultPeriodic = 60 * time.Second
 )
 
-// AutoSaverOptions configures debounce and periodic save intervals for AutoSaver.
+// AutoSaverOptions configures debounce, periodic save intervals, and error callback.
 type AutoSaverOptions struct {
-	Debounce time.Duration
-	Periodic time.Duration
+	Debounce    time.Duration
+	Periodic    time.Duration
+	OnSaveError func(error)
 }
 
 // AutoSaver periodically invokes saveFn using debouncing on state changes plus
 // a periodic fallback timer, and supports synchronous pre-exit flushes.
 type AutoSaver struct {
-	saveFn    func() error
-	debounce  time.Duration
-	periodic  time.Duration
-	dirtyCh   chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	startOnce sync.Once
-	started   atomic.Bool
-	paused    atomic.Bool
-	stopOnce  sync.Once
-	saveMu    sync.Mutex
+	saveFn      func() error
+	onSaveError func(error)
+	debounce    time.Duration
+	periodic    time.Duration
+	dirtyCh     chan struct{}
+	stopCh      chan struct{}
+	doneCh      chan struct{}
+	startOnce   sync.Once
+	started     atomic.Bool
+	paused      atomic.Bool
+	disabled    atomic.Bool
+	stopOnce    sync.Once
+	saveMu      sync.Mutex
 }
 
 // NewAutoSaver creates an AutoSaver calling saveFn on dirty debounce or periodic ticks.
@@ -46,12 +49,13 @@ func NewAutoSaver(saveFn func() error, opts AutoSaverOptions) *AutoSaver {
 		periodic = DefaultPeriodic
 	}
 	return &AutoSaver{
-		saveFn:   saveFn,
-		debounce: debounce,
-		periodic: periodic,
-		dirtyCh:  make(chan struct{}, 1),
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		saveFn:      saveFn,
+		onSaveError: opts.OnSaveError,
+		debounce:    debounce,
+		periodic:    periodic,
+		dirtyCh:     make(chan struct{}, 1),
+		stopCh:      make(chan struct{}),
+		doneCh:      make(chan struct{}),
 	}
 }
 
@@ -84,9 +88,9 @@ func (s *AutoSaver) Start() {
 	})
 }
 
-// MarkDirty schedules a debounced save unless paused.
+// MarkDirty schedules a debounced save unless paused or permanently disabled.
 func (s *AutoSaver) MarkDirty() {
-	if s == nil || s.paused.Load() {
+	if s == nil || s.paused.Load() || s.disabled.Load() {
 		return
 	}
 	select {
@@ -95,24 +99,31 @@ func (s *AutoSaver) MarkDirty() {
 	}
 }
 
-// SaveNow executes saveFn synchronously unless paused.
+// SaveNow executes saveFn synchronously unless paused or permanently disabled.
 func (s *AutoSaver) SaveNow() error {
-	if s == nil || s.saveFn == nil || s.paused.Load() {
+	if s == nil || s.saveFn == nil || s.paused.Load() || s.disabled.Load() {
 		return nil
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	if s.paused.Load() {
+	if s.paused.Load() || s.disabled.Load() {
 		return nil
 	}
-	return s.saveFn()
+	err := s.saveFn()
+	if err != nil && s.onSaveError != nil {
+		s.onSaveError(err)
+	}
+	return err
 }
 
-// StopWithoutFlush halts the saver and suppresses any final flush.
+// StopWithoutFlush permanently disables future saves, waits for the background
+// loop and any in-flight SaveNow to finish, and suppresses any final flush so a
+// subsequent snapshot Clear/Remove can never be raced by a late write.
 func (s *AutoSaver) StopWithoutFlush() {
 	if s == nil {
 		return
 	}
+	s.disabled.Store(true)
 	s.paused.Store(true)
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
@@ -120,9 +131,12 @@ func (s *AutoSaver) StopWithoutFlush() {
 	if s.started.Load() {
 		<-s.doneCh
 	}
+	s.saveMu.Lock()
+	s.saveMu.Unlock()
 }
 
-// StopAndFlush halts the background loop and flushes synchronously unless paused.
+// StopAndFlush halts the background loop and flushes synchronously unless paused
+// or disabled.
 func (s *AutoSaver) StopAndFlush() error {
 	if s == nil {
 		return nil
@@ -133,7 +147,7 @@ func (s *AutoSaver) StopAndFlush() error {
 	if s.started.Load() {
 		<-s.doneCh
 	}
-	if s.paused.Load() {
+	if s.paused.Load() || s.disabled.Load() {
 		return nil
 	}
 	return s.SaveNow()

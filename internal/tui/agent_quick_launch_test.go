@@ -101,3 +101,35 @@ func TestTokenSpeedFooter(t *testing.T) {
 		}
 	}
 }
+
+func TestHookedLaunchToolsCacheInvalidation(t *testing.T) {
+	a, _, _, root := newTestApp(t, 100, 30)
+	sample := []launchTool{{id: "pi", label: "pi", path: "/usr/local/bin/pi"}}
+	a.setHookedLaunchTools(root, sample)
+
+	// Fresh hit for same root and config revision within TTL.
+	if got, fresh := a.hookedLaunchToolsFresh(root); !fresh || len(got) != 1 || got[0].id != "pi" {
+		t.Fatalf("expected fresh cache hit, got fresh=%v tools=%+v", fresh, got)
+	}
+	// Different workspace root misses cache.
+	if _, fresh := a.hookedLaunchToolsFresh(root + "/other"); fresh {
+		t.Fatal("expected cache miss on different workspace root")
+	}
+	// Config revision bump invalidates cache.
+	a.bumpConfigRevision()
+	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		t.Fatal("expected cache invalidation on bumpConfigRevision")
+	}
+	// Hook install/uninstall refresh invalidates cache.
+	a.setHookedLaunchTools(root, sample)
+	a.refreshConfigHarnesses(nil)
+	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		t.Fatal("expected cache invalidation on refreshConfigHarnesses")
+	}
+	// Expired TTL misses cache.
+	a.setHookedLaunchTools(root, sample)
+	a.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
+	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+		t.Fatal("expected cache miss after TTL expiry")
+	}
+}

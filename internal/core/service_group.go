@@ -159,6 +159,14 @@ func (s *GroupService) WakeGroupMembers(ctx context.Context, groupRef string, al
 	return s.mgr.WakeGroupMembers(ctx, groupRef, aliases, forceHidden)
 }
 
+func (s *GroupService) HideGroupSessions(groupRef string, aliases []string) (group.HideResult, error) {
+	return s.mgr.HideGroupSessions(groupRef, aliases)
+}
+
+func (s *GroupService) HideGroupSession(paneID int, groupID string) error {
+	return s.mgr.HideGroupSession(paneID, groupID)
+}
+
 func (s *GroupService) MemberModels(agent string) ([]string, error) {
 	eng, err := s.engine()
 	if err != nil {
