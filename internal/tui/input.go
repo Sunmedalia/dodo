@@ -2,10 +2,10 @@ package tui
 
 import (
 	"strings"
-	"unicode"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
+	"dodo/internal/tui/composer"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 )
@@ -245,20 +245,7 @@ func normalizePasteNewlines(s string) string {
 }
 
 func sanitizeSingleLinePaste(s string) string {
-	s = normalizePasteNewlines(s)
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\n' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return composer.SanitizeSingleLine(s)
 }
 
 func (a *App) handlePaste(raw string, overflowed bool) {

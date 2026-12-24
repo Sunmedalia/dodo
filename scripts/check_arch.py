@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
 SOFT_LIMIT = 800
 HARD_LIMIT = 1000
+MECHANICAL_SPLIT_RE = re.compile(r"_part\d+\.go$")
 
 BANNED_GLOBAL = (
     "codeberg.org/tslocum/cview",
@@ -73,6 +75,8 @@ def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
             if p.name.endswith("_test.go"):
                 continue
             rel = p.relative_to(root).as_posix()
+            if MECHANICAL_SPLIT_RE.search(p.name):
+                errors.append(f"naming: {rel} uses mechanical _partN suffix; use a semantic filename")
             lines = p.read_text(encoding="utf-8").count("\n")
             if lines > HARD_LIMIT:
                 errors.append(f"size: {rel} has {lines} lines (hard limit {HARD_LIMIT})")

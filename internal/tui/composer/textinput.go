@@ -257,12 +257,17 @@ func (ti *TextInput) HandleKey(e *tcell.EventKey, name string) (handled bool, ch
 	return false, false
 }
 
-// SanitizeSingleLine replaces CR/LF/tabs with spaces and strips control runes.
+// SanitizeSingleLine normalizes CRLF/CR to LF, replaces LF/tabs with a single
+// space, and strips remaining control runes.
 func SanitizeSingleLine(s string) string {
+	if strings.ContainsRune(s, '\r') {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		s = strings.ReplaceAll(s, "\r", "\n")
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' {
+		if r == '\n' || r == '\t' {
 			b.WriteByte(' ')
 			continue
 		}

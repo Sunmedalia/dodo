@@ -54,4 +54,13 @@ func TestRenameWithBackoff(t *testing.T) {
 	if !errors.Is(err, fatal) || attempts != 1 {
 		t.Fatalf("non-retryable should fail fast: err=%v attempts=%d", err, attempts)
 	}
+
+	attempts = 0
+	err = RenameWithBackoff("a", "b", func(_, _ string) error {
+		attempts++
+		return transient
+	}, nil, []time.Duration{time.Millisecond}, nil)
+	if !errors.Is(err, transient) || attempts != 1 {
+		t.Fatalf("nil retryable should fail fast without panic: err=%v attempts=%d", err, attempts)
+	}
 }

@@ -44,24 +44,28 @@ func TruncateBytes(s string, maxBytes int) string {
 	return SafeUTF8Prefix(s, maxBytes)
 }
 
-// TruncateBytesEllipsis truncates s to at most maxBytes bytes on a UTF-8 rune
-// boundary, appending ellipsis when truncation occurs.
+// TruncateBytesEllipsis sanitizes invalid UTF-8 and truncates s to at most
+// maxBytes bytes on a UTF-8 rune boundary, appending ellipsis when truncated.
 func TruncateBytesEllipsis(s string, maxBytes int, ellipsis string) string {
 	if maxBytes <= 0 {
 		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
 	}
 	if len(s) <= maxBytes {
 		return s
 	}
 	if maxBytes <= len(ellipsis) {
-		return strings.ToValidUTF8(SafeUTF8Prefix(s, maxBytes), "")
+		return SafeUTF8Prefix(s, maxBytes)
 	}
 	limit := maxBytes - len(ellipsis)
-	return strings.ToValidUTF8(SafeUTF8Prefix(s, limit), "") + ellipsis
+	return SafeUTF8Prefix(s, limit) + ellipsis
 }
 
 // TruncateRunesEllipsis truncates s to at most maxRunes runes, appending
-// ellipsis when truncation occurs.
+// ellipsis when truncation occurs. A non-positive maxRunes disables truncation
+// and returns s unchanged.
 func TruncateRunesEllipsis(s string, maxRunes int, ellipsis string) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s

@@ -16,6 +16,9 @@ func TestTruncateAndUTF8Safety(t *testing.T) {
 	if got := TruncateBytesEllipsis("hello", 5, "..."); got != "hello" {
 		t.Fatalf("exact fit modified: %q", got)
 	}
+	if got := TruncateBytesEllipsis("a\xffb", 10, "…"); !utf8.ValidString(got) || got != "ab" {
+		t.Fatalf("invalid UTF-8 under maxBytes should be sanitized: %q", got)
+	}
 	if got := TruncateBytesEllipsis("abcdef", 2, "..."); !utf8.ValidString(got) || len(got) > 2 {
 		t.Fatalf("tiny maxBytes failed: %q", got)
 	}
@@ -24,6 +27,9 @@ func TestTruncateAndUTF8Safety(t *testing.T) {
 	}
 	if got := TruncateRunesEllipsis("你好世界测试", 4, "…"); got != "你好世…" {
 		t.Fatalf("TruncateRunesEllipsis = %q, want 你好世…", got)
+	}
+	if got := TruncateRunesEllipsis("unchanged", 0, "…"); got != "unchanged" {
+		t.Fatalf("TruncateRunesEllipsis maxRunes=0 = %q, want unchanged", got)
 	}
 	if got := FirstNonEmpty("  ", " keep ", "other"); got != " keep " {
 		t.Fatalf("FirstNonEmpty = %q", got)

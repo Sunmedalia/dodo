@@ -81,22 +81,32 @@ func (v *Grid) Add(text string, st tcell.Style, align Align, expand int) {
 // Draw renders the laid-out table inside r on screen, reusing cached glyph
 // positions when text/alignment/expand/width are unchanged.
 func (v *Grid) Draw(screen Surface, r Rect) {
-	if r.W <= 0 || r.H <= 0 || screen == nil {
+	if r.W <= 0 || r.H <= 0 || screen == nil || v.Cols <= 0 || len(v.Cells) == 0 {
+		v.RowCount = 0
 		return
 	}
-	if v.lastW != r.W || v.lastH < r.H || v.lastCols != v.Cols || !slices.EqualFunc(v.Cells, v.last, sameLayout) {
+	rows := min(r.H, len(v.Cells)/v.Cols)
+	if rows <= 0 {
+		v.RowCount = 0
+		return
+	}
+	if v.lastW != r.W || v.lastH < rows || v.lastCols != v.Cols || !slices.EqualFunc(v.Cells, v.last, sameLayout) {
 		v.lastW = r.W
-		if v.lastH < r.H {
-			v.lastH = r.H
+		if v.lastH < rows {
+			v.lastH = rows
 		}
 		v.last = append(v.last[:0], v.Cells...)
 		v.lastCols = v.Cols
-		v.render(r.W, r.H)
+		v.render(r.W, rows)
 	}
-	for y := 0; y < r.H; y++ {
+	v.RowCount = rows
+	for y := 0; y < rows; y++ {
 		screen.FillArea(r.X, r.Y+y, r.W, 1, ' ', v.Cells[y*v.Cols].Style)
 	}
 	for _, g := range v.glyphs {
+		if g.y >= rows || g.cell >= len(v.Cells) {
+			continue
+		}
 		c := &v.Cells[g.cell]
 		st := c.Style
 		if len(c.Matches) > 0 {
@@ -213,6 +223,10 @@ func (v *Grid) render(w, h int) {
 			if tw := displayWidth(text); tw < colW {
 				x = colEnd - tw
 			}
+		} else if c.Align == AlignCenter {
+			if tw := displayWidth(text); tw < colW {
+				x = colStart + (colW-tw)/2
+			}
 		}
 		if isPrintableASCII(text) {
 			for j := 0; j < len(text) && x < colEnd; j++ {
@@ -258,10 +272,14 @@ func displayWidth(s string) int {
 }
 
 func sanitizeSingleLine(s string) string {
+	if strings.ContainsRune(s, '\r') {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		s = strings.ReplaceAll(s, "\r", "\n")
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' {
+		if r == '\n' || r == '\t' {
 			b.WriteByte(' ')
 			continue
 		}

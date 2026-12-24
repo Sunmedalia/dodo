@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"dodo/internal/core"
+	"dodo/internal/tui/composer"
 	"github.com/gdamore/tcell/v3"
 	"github.com/rivo/uniseg"
 )
@@ -388,45 +389,13 @@ func wrapComposerVisualLines(input []rune, cursor int, width int) (vlines []comp
 // prevGraphemeBoundary returns the rune index of the grapheme cluster start
 // immediately preceding cursor in runes.
 func prevGraphemeBoundary(runes []rune, cursor int) int {
-	if cursor <= 0 {
-		return 0
-	}
-	if cursor > len(runes) {
-		cursor = len(runes)
-	}
-	g := uniseg.NewGraphemes(string(runes))
-	pos := 0
-	prev := 0
-	for g.Next() {
-		next := pos + len([]rune(g.Str()))
-		if next >= cursor {
-			return pos
-		}
-		prev = next
-		pos = next
-	}
-	return prev
+	return composer.PrevGraphemeBoundary(runes, cursor)
 }
 
 // nextGraphemeBoundary returns the rune index of the grapheme cluster end
 // immediately following cursor in runes.
 func nextGraphemeBoundary(runes []rune, cursor int) int {
-	if cursor < 0 {
-		cursor = 0
-	}
-	if cursor >= len(runes) {
-		return len(runes)
-	}
-	g := uniseg.NewGraphemes(string(runes))
-	pos := 0
-	for g.Next() {
-		next := pos + len([]rune(g.Str()))
-		if next > cursor {
-			return next
-		}
-		pos = next
-	}
-	return len(runes)
+	return composer.NextGraphemeBoundary(runes, cursor)
 }
 
 // snapGraphemeBoundary snaps cursor to the start of the grapheme cluster

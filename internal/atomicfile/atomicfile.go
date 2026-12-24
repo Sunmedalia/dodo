@@ -24,7 +24,7 @@ func RenameWithBackoff(
 ) error {
 	for attempt := 0; ; attempt++ {
 		err := renameFn(src, dst)
-		if err == nil || attempt >= len(backoff) || !retryable(err) {
+		if err == nil || attempt >= len(backoff) || retryable == nil || !retryable(err) {
 			return err
 		}
 		if sleep != nil {
