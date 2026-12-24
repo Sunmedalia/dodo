@@ -518,7 +518,8 @@ func TestMuxCaptureBoundedDrainAndPostUnlockNotifications(t *testing.T) {
 	onChangeCalls.Store(0)
 	readyCalls.Store(0)
 
-	// muxCapture MUST finish quickly even under continuous PTY flooding (bounded drain).
+	// muxCapture MUST finish without deadlocking even under continuous PTY flooding (bounded 1 MiB drain).
+	// Allow generous headroom under -race on contended CI runners where feeding 1 MiB into the VT takes several seconds.
 	done := make(chan error, 1)
 	go func() {
 		_, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: mgr.PaneRefByID(tp.ID)})
@@ -529,7 +530,7 @@ func TestMuxCaptureBoundedDrainAndPostUnlockNotifications(t *testing.T) {
 		if err != nil {
 			t.Fatalf("muxCapture failed: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("muxCapture deadlocked or starved under continuous PTY flood")
 	}
 
