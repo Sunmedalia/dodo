@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -592,6 +593,69 @@ func newProviderDirect(providerID string, cfg config.LLMProviderConfig, apiKey, 
 		return NewGeminiProvider(providerID, cfg, apiKey, proxyURL)
 	default:
 		return nil, fmt.Errorf("unsupported provider kind %q", cfg.Kind)
+	}
+}
+
+// resolveMaxOutputTokens selects the effective output token ceiling from the
+// request override, model metadata, or a safe default.
+func resolveMaxOutputTokens(reqMax, modelMax int) int {
+	if reqMax > 0 {
+		return reqMax
+	}
+	if modelMax > 0 {
+		return modelMax
+	}
+	return 8192
+}
+
+// postJSONSSE marshals payload, issues a retriable POST expecting
+// text/event-stream, closes the response body, and drives scanSSE.
+// The touch callback marks semantic stream progress for idle-timeout tracking.
+func (b *baseHTTPClient) postJSONSSE(
+	ctx context.Context,
+	endpoint string,
+	payload any,
+	setHeaders func(http.Header),
+	parseErr func(int, []byte, http.Header) *APIError,
+	onSSE func(sseEvent, func()) error,
+) error {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	resp, err := b.doWithRetry(ctx, func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "text/event-stream")
+		if setHeaders != nil {
+			setHeaders(httpReq.Header)
+		}
+		return httpReq, nil
+	}, parseErr)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	touch := func() { touchStreamProgress(resp.Body) }
+	return scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+		return onSSE(ev, touch)
+	})
+}
+
+// flushThinkingBuffer emits EventThinkingBlockDone for accumulated thinking text
+// and resets buf.
+func flushThinkingBuffer(buf *strings.Builder, onEvent func(StreamEvent)) {
+	if buf.Len() == 0 {
+		return
+	}
+	txt := buf.String()
+	buf.Reset()
+	if onEvent != nil {
+		blk := ContentPart{Type: "thinking", Text: txt}
+		onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
 	}
 }
 

@@ -16,9 +16,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
+	"dodo/internal/atomicfile"
 	"dodo/internal/filelock"
+	"dodo/internal/textutil"
 )
 
 const (
@@ -594,7 +595,7 @@ func (s *Store) writeReadStateLocked(msgs []Message) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := renameAtomic(tmpName, p); err != nil {
+	if err := atomicfile.Rename(tmpName, p); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -1658,7 +1659,7 @@ func (s *Store) writeSeqLocked(id uint64) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := renameAtomic(tmpName, p); err != nil {
+	if err := atomicfile.Rename(tmpName, p); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -1726,7 +1727,7 @@ func (s *Store) rewriteMsgsLocked(msgs []Message) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := renameAtomic(tmpName, s.path); err != nil {
+	if err := atomicfile.Rename(tmpName, s.path); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -1832,22 +1833,7 @@ func cloneMessage(m Message) Message {
 }
 
 func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s
-	}
-	const ellipsis = "…"
-	if maxBytes <= len(ellipsis) {
-		n := maxBytes
-		for n > 0 && !utf8.RuneStart(s[n]) {
-			n--
-		}
-		return strings.ToValidUTF8(s[:n], "")
-	}
-	limit := maxBytes - len(ellipsis)
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return strings.ToValidUTF8(s[:limit], "") + ellipsis
+	return textutil.TruncateBytesEllipsis(s, maxBytes, "…")
 }
 
 // FormatDirectContextCounts renders unread messages addressed to a harness as a

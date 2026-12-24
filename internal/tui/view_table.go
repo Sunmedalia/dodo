@@ -8,23 +8,28 @@ import (
 
 	"dodo/internal/core"
 
-	"codeberg.org/tslocum/cview"
 	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
-// Dodo owns focus, scrolling and hit testing. cview only lays out the visible rows.
+// Dodo owns focus, scrolling and hit testing. viewTable computes column widths
+// and caches laid-out glyphs directly without an intermediate widget buffer.
 type viewTable struct {
-	table    *cview.Table
-	cells    []viewCell
-	cols     int
-	last     []viewCell
-	lastCols int
-	glyphs   []tableGlyph
-	buffer   tableBuffer
+	cells     []viewCell
+	cols      int
+	last      []viewCell
+	lastCols  int
+	lastW     int
+	lastH     int
+	rowCount  int
+	glyphs    []tableGlyph
+	colWidths []int
+	colExpand []int
+	colX      []int
 }
 
 // Store positions separately from styles: moving selection or changing
-// themes must not force cview to measure and draw every cell again.
+// themes must not re-measure or re-lay out every cell.
 type tableGlyph struct {
 	x, y, cell int
 	start, end int
@@ -32,11 +37,12 @@ type tableGlyph struct {
 }
 
 type viewCell struct {
-	text          string
-	style         tcell.Style
-	align, expand int
-	matches       []int
-	highlight     tcell.Style
+	text      string
+	style     tcell.Style
+	align     tableAlign
+	expand    int
+	matches   []int
+	highlight tcell.Style
 }
 
 func sameLayout(a, b viewCell) bool {
@@ -48,7 +54,7 @@ func (v *viewTable) begin(cols int) {
 	v.cells = v.cells[:0]
 }
 
-func (v *viewTable) add(text string, st tcell.Style, align, expand int) {
+func (v *viewTable) add(text string, st tcell.Style, align tableAlign, expand int) {
 	v.cells = append(v.cells, viewCell{text: text, style: st, align: align, expand: expand})
 }
 
@@ -67,29 +73,16 @@ func (a *App) highlightLabel(t *viewTable, m *Modal, row int) {
 	}
 }
 
-// cview.Table.Draw only needs cell access. Keep its drawing local so that
-// the daemon mirror and standalone screen consume the same cached frame.
-type tableBuffer struct {
-	tcell.Screen
-	cells tcell.CellBuffer
-}
-
-func (b *tableBuffer) Size() (int, int) { return b.cells.Size() }
-func (b *tableBuffer) Put(x, y int, str string, st tcell.Style) (string, int) {
-	return b.cells.Put(x, y, str, st)
-}
-func (b *tableBuffer) Get(x, y int) (string, tcell.Style, int) { return b.cells.Get(x, y) }
-
 func (v *viewTable) draw(screen renderSurface, r core.Rect) {
 	if r.W <= 0 || r.H <= 0 || screen == nil {
 		return
 	}
-	w, h := v.buffer.Size()
 	// Filtering changes the row count on most keystrokes. Retain spare
-	// rows until the viewport width changes, but draw only the active rows.
-	if w != r.W || h < r.H || v.lastCols != v.cols || !slices.EqualFunc(v.cells, v.last, sameLayout) {
-		if w != r.W || h < r.H {
-			v.buffer.cells.Resize(r.W, r.H)
+	// cached rows until the viewport width changes, but draw only active rows.
+	if v.lastW != r.W || v.lastH < r.H || v.lastCols != v.cols || !slices.EqualFunc(v.cells, v.last, sameLayout) {
+		v.lastW = r.W
+		if v.lastH < r.H {
+			v.lastH = r.H
 		}
 		v.last = append(v.last[:0], v.cells...)
 		v.lastCols = v.cols
@@ -114,55 +107,138 @@ func (v *viewTable) draw(screen renderSurface, r core.Rect) {
 }
 
 func (v *viewTable) render(w, h int) {
-	if v.table == nil {
-		v.table = cview.NewTable()
-		v.table.SetScrollBarVisibility(cview.ScrollBarNever)
-		v.table.SetBackgroundTransparent(true)
+	v.rowCount = h
+	v.glyphs = v.glyphs[:0]
+	if v.cols <= 0 || h <= 0 || w <= 0 {
+		return
 	}
-	t := v.table
-	reuse := t.GetColumnCount() == v.cols && t.GetRowCount() == h
-	if !reuse {
-		t.Clear()
+	if cap(v.colWidths) < v.cols {
+		v.colWidths = make([]int, v.cols)
+		v.colExpand = make([]int, v.cols)
+		v.colX = make([]int, v.cols)
+	} else {
+		v.colWidths = v.colWidths[:v.cols]
+		v.colExpand = v.colExpand[:v.cols]
+		v.colX = v.colX[:v.cols]
+		clear(v.colWidths)
+		clear(v.colExpand)
 	}
-	t.SetRect(0, 0, w, h)
-	v.buffer.cells.FillArea(0, 0, w, h, ' ', tcell.StyleDefault)
+
+	// Measure max display width and expansion weight per column.
 	for i, c := range v.cells {
+		col := i % v.cols
 		text := c.text
 		if strings.IndexFunc(text, unicode.IsControl) >= 0 {
 			text = sanitizeSingleLinePaste(text)
 		}
-		if c.align == cview.AlignRight && text != "" {
+		if c.align == alignRight && text != "" {
 			text = " " + text
 		}
-		if strings.Contains(text, "[") {
-			text = cview.Escape(text)
+		if cw := displayWidth(text); cw > v.colWidths[col] {
+			v.colWidths[col] = cw
 		}
-		row, col := i/v.cols, i%v.cols
-		var cell *cview.TableCell
-		if reuse {
-			cell = t.GetCell(row, col)
-			cell.SetText(text)
-		} else {
-			cell = cview.NewTableCell(text)
-			t.SetCell(row, col, cell)
+		if c.expand > v.colExpand[col] {
+			v.colExpand[col] = c.expand
 		}
-		cell.SetStyle(tcell.StyleDefault)
-		cell.SetAlign(c.align)
-		cell.SetExpansion(c.expand)
 	}
-	t.Draw(&v.buffer)
-	v.glyphs = v.glyphs[:0]
-	for i := range v.cells {
-		x, y, width := t.GetCell(i/v.cols, i%v.cols).GetLastPosition()
+
+	// cview.Table separates adjacent columns with a 1-cell gap.
+	const sep = 1
+	totalW := max(0, v.cols-1) * sep
+	totalExp := 0
+	for col := 0; col < v.cols; col++ {
+		totalW += v.colWidths[col]
+		totalExp += v.colExpand[col]
+	}
+
+	// Distribute leftover width proportionally across expanding columns.
+	if rem := w - totalW; rem > 0 && totalExp > 0 {
+		used := 0
+		lastExpCol := -1
+		for col := 0; col < v.cols; col++ {
+			if v.colExpand[col] <= 0 {
+				continue
+			}
+			share := rem * v.colExpand[col] / totalExp
+			v.colWidths[col] += share
+			used += share
+			lastExpCol = col
+		}
+		if leftover := rem - used; leftover > 0 && lastExpCol >= 0 {
+			v.colWidths[lastExpCol] += leftover
+		}
+	} else if totalW > w {
+		// Shrink expanding columns first, then clamp rightmost overflow cleanly.
+		excess := totalW - w
+		for col := v.cols - 1; col >= 0 && excess > 0; col-- {
+			if v.colExpand[col] > 0 && v.colWidths[col] > 0 {
+				cut := min(excess, v.colWidths[col])
+				v.colWidths[col] -= cut
+				excess -= cut
+			}
+		}
+	}
+
+	xPos := 0
+	for col := 0; col < v.cols; col++ {
+		v.colX[col] = xPos
+		xPos += v.colWidths[col] + sep
+	}
+
+	for i, c := range v.cells {
+		row, col := i/v.cols, i%v.cols
+		if row >= h {
+			break
+		}
+		colStart := v.colX[col]
+		if colStart >= w {
+			continue
+		}
+		colW := min(v.colWidths[col], w-colStart)
+		if colW <= 0 {
+			continue
+		}
+		text := c.text
+		if strings.IndexFunc(text, unicode.IsControl) >= 0 {
+			text = sanitizeSingleLinePaste(text)
+		}
+		if c.align == alignRight && text != "" {
+			text = " " + text
+		}
+		if text == "" {
+			continue
+		}
+		colEnd := colStart + colW
+		x := colStart
+		if c.align == alignRight {
+			if tw := displayWidth(text); tw < colW {
+				x = colEnd - tw
+			}
+		}
+		// Fast path for printable ASCII avoids uniseg grapheme iterator allocations.
+		if isPrintableASCII(text) {
+			for j := 0; j < len(text) && x < colEnd; j++ {
+				if text[j] != ' ' {
+					v.glyphs = append(v.glyphs, tableGlyph{x, row, i, j, j + 1, text[j : j+1]})
+				}
+				x++
+			}
+			continue
+		}
 		offset := 0
-		for end := min(w, x+width); x < end; {
-			text, _, step := v.buffer.Get(x, y)
-			next := offset + utf8.RuneCountInString(text)
-			if text != " " {
-				v.glyphs = append(v.glyphs, tableGlyph{x, y, i, offset, next, text})
+		g := uniseg.NewGraphemes(text)
+		for g.Next() && x < colEnd {
+			str := g.Str()
+			gw := max(1, g.Width())
+			if x+gw > colEnd {
+				break
+			}
+			next := offset + utf8.RuneCountInString(str)
+			if str != " " {
+				v.glyphs = append(v.glyphs, tableGlyph{x, row, i, offset, next, str})
 			}
 			offset = next
-			x += max(1, step)
+			x += gw
 		}
 	}
 }
@@ -212,24 +288,24 @@ func (v *viewSettings) layout(a *App, rows []configItem, width int) {
 	for _, it := range rows {
 		v.source = append(v.source, settingText{it.id, it.label, it.detail, it.badge, it.sourceTag})
 		st := tcell.StyleDefault
-		t.add("  ", st, cview.AlignLeft, 0)
+		t.add("  ", st, alignLeft, 0)
 		name := a.cleanASCII(it.label)
 		if detail > 0 {
-			t.add(a.fit(name, label), st, cview.AlignLeft, 1)
-			t.add(a.fit(a.cleanASCII(it.detail), detail), st, cview.AlignLeft, 1)
+			t.add(a.fit(name, label), st, alignLeft, 1)
+			t.add(a.fit(a.cleanASCII(it.detail), detail), st, alignLeft, 1)
 		} else {
 			// Keep the root navigation compact when there is no detail column.
 			rootItem := strings.HasPrefix(it.id, "page.") || it.id == "action.reload"
 			if !rootItem && it.detail != "" && label-displayWidth(name) >= 7 {
 				name += a.dotSep() + a.cleanASCII(it.detail)
 			}
-			t.add(a.fit(name, label), st, cview.AlignLeft, 1)
+			t.add(a.fit(name, label), st, alignLeft, 1)
 		}
 		val := it.badge
 		if it.sourceTag != "" && displayWidth(it.sourceTag+" "+val) <= values {
 			val = strings.TrimSpace(it.sourceTag + " " + val)
 		}
-		t.add(a.fit(a.cleanASCII(val), values), st, cview.AlignRight, 0)
+		t.add(a.fit(a.cleanASCII(val), values), st, alignRight, 0)
 	}
 }
 
@@ -320,13 +396,13 @@ func (a *App) drawTaskTable(m *Modal) {
 	}
 	t.begin(cols)
 	header := a.styles.Raised.Foreground(a.palette.Muted).Bold(true)
-	t.add("Task", header, cview.AlignLeft, 1)
+	t.add("Task", header, alignLeft, 1)
 	if agent {
-		t.add("Agent", header, cview.AlignLeft, 0)
+		t.add("Agent", header, alignLeft, 0)
 	}
-	t.add("Status", header, cview.AlignLeft, 0)
+	t.add("Status", header, alignLeft, 0)
 	if timeCol {
-		t.add("Time", header, cview.AlignRight, 0)
+		t.add("Time", header, alignRight, 0)
 	}
 	items := m.Visible[m.firstItem : m.firstItem+m.itemRect.H]
 	for row, it := range items {
@@ -341,14 +417,14 @@ func (a *App) drawTaskTable(m *Modal) {
 		if it.task.reason != "" {
 			label += a.dotSep() + it.task.reason
 		}
-		t.add(a.fit(a.cleanASCII(label), titleW), st, cview.AlignLeft, 1)
+		t.add(a.fit(a.cleanASCII(label), titleW), st, alignLeft, 1)
 		a.highlightLabel(t, m, row)
 		if agent {
-			t.add(a.fit(a.cleanASCII(it.task.agent), 14), st.Foreground(a.palette.Muted), cview.AlignLeft, 0)
+			t.add(a.fit(a.cleanASCII(it.task.agent), 14), st.Foreground(a.palette.Muted), alignLeft, 0)
 		}
-		t.add(a.fit(it.Badge, statusW), a.taskStatusStyle(st, it.Badge), cview.AlignLeft, 0)
+		t.add(a.fit(it.Badge, statusW), a.taskStatusStyle(st, it.Badge), alignLeft, 0)
 		if timeCol {
-			t.add(a.fit(it.task.elapsed, 11), st, cview.AlignRight, 0)
+			t.add(a.fit(it.task.elapsed, 11), st, alignRight, 0)
 		}
 	}
 	t.draw(a.screen, r)

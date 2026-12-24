@@ -40,13 +40,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 	req = ApplyCachePolicy("openai-responses", req)
 	modelInfo := ResolveModelInfo(req.Model, cfg)
 
-	maxOut := req.MaxOutputTokens
-	if maxOut <= 0 {
-		maxOut = modelInfo.MaxOutputTokens
-	}
-	if maxOut <= 0 {
-		maxOut = 8192
-	}
+	maxOut := resolveMaxOutputTokens(req.MaxOutputTokens, modelInfo.MaxOutputTokens)
 
 	var sysParts []string
 	for _, s := range req.SystemSections {
@@ -98,34 +92,10 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 		payload["temperature"] = *req.Temperature
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return Usage{}, "", err
-	}
-
 	endpoint := p.baseURL + "/responses"
 	if strings.HasSuffix(p.baseURL, "/responses") {
 		endpoint = p.baseURL
 	}
-
-	resp, err := p.doWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "text/event-stream")
-		if p.apiKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
-		}
-		return httpReq, nil
-	}, func(status int, raw []byte, hdr http.Header) *APIError {
-		return parseOpenAIError(p.id, status, raw, hdr, p.secrets()...)
-	})
-	if err != nil {
-		return Usage{}, "", err
-	}
-	defer resp.Body.Close()
 
 	type fnItem struct {
 		callID  string
@@ -178,7 +148,13 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 		return it
 	}
 
-	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+	err := p.postJSONSSE(ctx, endpoint, payload, func(h http.Header) {
+		if p.apiKey != "" {
+			h.Set("Authorization", "Bearer "+p.apiKey)
+		}
+	}, func(status int, raw []byte, hdr http.Header) *APIError {
+		return parseOpenAIError(p.id, status, raw, hdr, p.secrets()...)
+	}, func(ev sseEvent, touch func()) error {
 		data := strings.TrimSpace(ev.Data)
 		if data == "" || data == "[DONE]" {
 			return nil
@@ -191,7 +167,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 		}
 		switch header.Type {
 		case "response.output_text.delta":
-			touchStreamProgress(resp.Body)
+			touch()
 			var d struct {
 				Delta string `json:"delta"`
 			}
@@ -199,7 +175,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				onEvent(StreamEvent{Kind: EventTextDelta, Text: d.Delta})
 			}
 		case "response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta":
-			touchStreamProgress(resp.Body)
+			touch()
 			var d struct {
 				Delta string `json:"delta"`
 			}
@@ -207,7 +183,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				onEvent(StreamEvent{Kind: EventThinkingDelta, Text: d.Delta})
 			}
 		case "response.output_item.added":
-			touchStreamProgress(resp.Body)
+			touch()
 			var added struct {
 				Item struct {
 					ID     string `json:"id"`
@@ -220,7 +196,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				trackCall(added.Item.ID, added.Item.CallID, added.Item.Name)
 			}
 		case "response.function_call_arguments.delta":
-			touchStreamProgress(resp.Body)
+			touch()
 			var d struct {
 				CallID string `json:"call_id"`
 				ItemID string `json:"item_id"`
@@ -240,7 +216,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.function_call_arguments.done":
-			touchStreamProgress(resp.Body)
+			touch()
 			var d struct {
 				CallID    string `json:"call_id"`
 				ItemID    string `json:"item_id"`
@@ -259,7 +235,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.output_item.done":
-			touchStreamProgress(resp.Body)
+			touch()
 			var d struct {
 				Item struct {
 					ID               string `json:"id"`
@@ -307,7 +283,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req StreamRequest,
 				}
 			}
 		case "response.completed", "response.incomplete":
-			touchStreamProgress(resp.Body)
+			touch()
 			sawTerminal = true
 			var comp struct {
 				Response struct {

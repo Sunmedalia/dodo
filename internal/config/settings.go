@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/atomicfile"
 	"dodo/internal/filelock"
 )
 
@@ -311,7 +312,7 @@ func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = renameAtomic(tmpName, target); err != nil {
+	if err = atomicfile.Rename(tmpName, target); err != nil {
 		return err
 	}
 	renamed = true

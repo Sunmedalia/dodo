@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dodo/internal/agent/llm"
+	"dodo/internal/textutil"
 )
 
 // SessionNodeKind classifies nodes stored in the append-only session tree.
@@ -984,11 +985,7 @@ func truncatePreview(s string, maxChars int) string {
 	if len(s) <= maxChars {
 		return s
 	}
-	cut := maxChars
-	for cut > 0 && (s[cut]&0xc0) == 0x80 {
-		cut--
-	}
-	return strings.TrimSpace(s[:cut]) + "…"
+	return strings.TrimSpace(textutil.SafeUTF8Prefix(s, maxChars)) + "…"
 }
 
 // The directory index is disposable. A changed journal is always re-read.

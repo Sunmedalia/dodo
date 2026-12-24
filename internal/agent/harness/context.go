@@ -13,6 +13,7 @@ import (
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
+	"dodo/internal/textutil"
 )
 
 const (
@@ -1166,25 +1167,11 @@ func summarizeToolInput(raw json.RawMessage, maxBytes int) string {
 }
 
 func safeUTF8Prefix(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return s[:cut]
+	return textutil.SafeUTF8Prefix(s, maxBytes)
 }
 
 func safeUTF8Suffix(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := len(s) - maxBytes
-	for cut < len(s) && (s[cut]&0xC0) == 0x80 {
-		cut++
-	}
-	return s[cut:]
+	return textutil.SafeUTF8Suffix(s, maxBytes)
 }
 
 const compactionSystemPrompt = `You are a Context Compaction Specialist for a coding agent harness.

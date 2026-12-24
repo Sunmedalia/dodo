@@ -1,6 +1,6 @@
 //go:build !windows
 
-package inbox
+package atomicfile
 
 import "os"
 

@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"dodo/internal/config"
+	"dodo/internal/textutil"
 	"dodo/internal/workspace"
 )
 
@@ -749,14 +750,7 @@ func firstSummaryLine(body string) string {
 }
 
 func safeUTF8Prefix(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return s[:cut]
+	return textutil.SafeUTF8Prefix(s, maxBytes)
 }
 
 // NormalizeSlug turns a skill folder or frontmatter name into a safe lowercase slug.

@@ -1,0 +1,34 @@
+package textutil
+
+import (
+	"testing"
+	"unicode/utf8"
+)
+
+func TestTruncateAndUTF8Safety(t *testing.T) {
+	cjk := "你好世界测试🚀ABC"
+	if got := TruncateBytes(cjk, 7); !utf8.ValidString(got) || len(got) > 7 {
+		t.Fatalf("TruncateBytes invalid: %q (len=%d)", got, len(got))
+	}
+	if got := TruncateBytesEllipsis(cjk, 8, "…"); !utf8.ValidString(got) || len(got) > 8 {
+		t.Fatalf("TruncateBytesEllipsis invalid: %q (len=%d)", got, len(got))
+	}
+	if got := TruncateBytesEllipsis("hello", 5, "..."); got != "hello" {
+		t.Fatalf("exact fit modified: %q", got)
+	}
+	if got := TruncateBytesEllipsis("abcdef", 2, "..."); !utf8.ValidString(got) || len(got) > 2 {
+		t.Fatalf("tiny maxBytes failed: %q", got)
+	}
+	if got := SafeUTF8Suffix(cjk, 6); !utf8.ValidString(got) || len(got) > 6 {
+		t.Fatalf("SafeUTF8Suffix invalid: %q (len=%d)", got, len(got))
+	}
+	if got := TruncateRunesEllipsis("你好世界测试", 4, "…"); got != "你好世…" {
+		t.Fatalf("TruncateRunesEllipsis = %q, want 你好世…", got)
+	}
+	if got := FirstNonEmpty("  ", " keep ", "other"); got != " keep " {
+		t.Fatalf("FirstNonEmpty = %q", got)
+	}
+	if got := FirstNonEmptyTrimmed("  ", " keep ", "other"); got != "keep" {
+		t.Fatalf("FirstNonEmptyTrimmed = %q", got)
+	}
+}

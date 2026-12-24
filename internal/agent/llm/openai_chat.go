@@ -149,13 +149,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	}
 	modelInfo := ResolveModelInfo(req.Model, cfg)
 
-	maxOut := req.MaxOutputTokens
-	if maxOut <= 0 {
-		maxOut = modelInfo.MaxOutputTokens
-	}
-	if maxOut <= 0 {
-		maxOut = 8192
-	}
+	maxOut := resolveMaxOutputTokens(req.MaxOutputTokens, modelInfo.MaxOutputTokens)
 
 	lowerModel := strings.ToLower(strings.TrimSpace(req.Model))
 	shortModel := lowerModel
@@ -208,34 +202,10 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return Usage{}, "", err
-	}
-
 	endpoint := p.baseURL + "/chat/completions"
 	if strings.HasSuffix(p.baseURL, "/chat/completions") {
 		endpoint = p.baseURL
 	}
-
-	resp, err := p.doWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "text/event-stream")
-		if p.apiKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
-		}
-		return httpReq, nil
-	}, func(status int, raw []byte, hdr http.Header) *APIError {
-		return parseOpenAIError(p.id, status, raw, hdr, p.secrets()...)
-	})
-	if err != nil {
-		return Usage{}, "", err
-	}
-	defer resp.Body.Close()
 
 	type pendingTool struct {
 		index   int
@@ -254,17 +224,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 	sawStructuredReasoning := false
 	useThinkTags := modelInfo.SupportsThinking
 
-	flushThinking := func() {
-		if thinkBuf.Len() == 0 {
-			return
-		}
-		txt := thinkBuf.String()
-		thinkBuf.Reset()
-		if onEvent != nil {
-			blk := ContentPart{Type: "thinking", Text: txt}
-			onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
-		}
-	}
+	flushThinking := func() { flushThinkingBuffer(&thinkBuf, onEvent) }
 
 	emitThinking := func(delta string) {
 		if delta == "" {
@@ -309,10 +269,16 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 	}
 
-	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+	err := p.postJSONSSE(ctx, endpoint, payload, func(h http.Header) {
+		if p.apiKey != "" {
+			h.Set("Authorization", "Bearer "+p.apiKey)
+		}
+	}, func(status int, raw []byte, hdr http.Header) *APIError {
+		return parseOpenAIError(p.id, status, raw, hdr, p.secrets()...)
+	}, func(ev sseEvent, touch func()) error {
 		data := strings.TrimSpace(ev.Data)
 		if data == "[DONE]" {
-			touchStreamProgress(resp.Body)
+			touch()
 			sawTerminal = true
 			return nil
 		}
@@ -365,7 +331,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 			return classifyProviderError(p.id, status, code, msg, 0, p.secrets()...)
 		}
 		if chunk.Usage != nil {
-			touchStreamProgress(resp.Body)
+			touch()
 			cached := 0
 			if chunk.Usage.PromptTokensDetails != nil {
 				cached = chunk.Usage.PromptTokensDetails.CachedTokens
@@ -385,18 +351,18 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 				sawStructuredReasoning = true
 			}
 			if rc := ch.Delta.ReasoningContent; rc != "" {
-				touchStreamProgress(resp.Body)
+				touch()
 				emitThinking(rc)
 			} else if r := ch.Delta.Reasoning; r != "" {
-				touchStreamProgress(resp.Body)
+				touch()
 				emitThinking(r)
 			}
 			if ch.Delta.Content != "" {
-				touchStreamProgress(resp.Body)
+				touch()
 				emitText(ch.Delta.Content)
 			}
 			for _, tc := range ch.Delta.ToolCalls {
-				touchStreamProgress(resp.Body)
+				touch()
 				flushThinking()
 				pt := toolMap[tc.Index]
 				if pt == nil {
@@ -435,7 +401,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 				}
 			}
 			if ch.FinishReason != "" {
-				touchStreamProgress(resp.Body)
+				touch()
 				sawTerminal = true
 				stopReason = normalizeOpenAIStopReason(ch.FinishReason)
 			}

@@ -5,7 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"dodo/internal/textutil"
 )
 
 const (
@@ -19,14 +20,7 @@ func truncateValidUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || s == "" {
 		return ""
 	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return strings.TrimSpace(s[:cut])
+	return strings.TrimSpace(textutil.TruncateBytes(s, maxBytes))
 }
 
 // UpsertRoundSummary inserts or updates a stored round summary for (groupID, roundSeq).

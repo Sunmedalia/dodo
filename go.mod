@@ -3,7 +3,6 @@ module dodo
 go 1.26.2
 
 require (
-	codeberg.org/tslocum/cview v1.6.5
 	github.com/charmbracelet/ultraviolet v0.0.0-20260303162955-0b88c25f3fff
 	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/charmbracelet/x/vt v0.1.0
@@ -19,7 +18,6 @@ require (
 )
 
 require (
-	codeberg.org/tslocum/cbind v0.1.9 // indirect
 	github.com/charmbracelet/colorprofile v0.4.2 // indirect
 	github.com/charmbracelet/x/exp/ordered v0.1.0 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect

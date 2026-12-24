@@ -1,6 +1,6 @@
 //go:build windows
 
-package config
+package atomicfile
 
 import (
 	"errors"
@@ -28,11 +28,5 @@ func isTransientWinRenameErr(err error) bool {
 }
 
 func renameAtomic(src, dst string) error {
-	for attempt := 0; ; attempt++ {
-		err := os.Rename(src, dst)
-		if err == nil || attempt >= len(winAtomicRenameBackoff) || !isTransientWinRenameErr(err) {
-			return err
-		}
-		time.Sleep(winAtomicRenameBackoff[attempt])
-	}
+	return RenameWithBackoff(src, dst, os.Rename, isTransientWinRenameErr, winAtomicRenameBackoff, time.Sleep)
 }

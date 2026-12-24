@@ -141,7 +141,7 @@ func TestViewTreeWindowAndFilter(t *testing.T) {
 	r := core.Rect{X: 1, Y: 1, W: 24, H: 10}
 	draw := func() string { a.drawFilesTree(r, p.ID, fc, v, true); return screenText(s) }
 	text := draw()
-	if !strings.Contains(text, "> internal") || !strings.Contains(text, "file.go") || v.treeScroll != 100 || len(v.tree.rows) != 9 || v.tree.table.table.GetRowCount() != 9 {
+	if !strings.Contains(text, "> internal") || !strings.Contains(text, "file.go") || v.treeScroll != 100 || len(v.tree.rows) != 9 || v.tree.table.rowCount != 9 {
 		t.Fatal(text)
 	}
 	v.treeCacheRows[100].Expanded = true

@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/config"
+	"dodo/internal/textutil"
 )
 
 // Sentinel error categories used by the Harness to decide recovery strategies
@@ -228,14 +228,7 @@ type StreamEvent struct {
 const maxInvalidArgsEcho = 16 * 1024
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return textutil.SafeUTF8Prefix(s, maxBytes)
 }
 
 // finalizeToolArgs validates streamed tool-call arguments. Empty or null input

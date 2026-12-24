@@ -6,19 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"dodo/internal/textutil"
 )
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
-	s = strings.ToValidUTF8(s, "")
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return textutil.TruncateBytes(s, maxBytes)
 }
 
 func NewBatchID() string { return genHexID("gbat_") }

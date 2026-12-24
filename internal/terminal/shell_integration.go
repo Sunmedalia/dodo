@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"dodo/internal/atomicfile"
 )
 
 var (
@@ -178,34 +180,7 @@ func ensureSafeSubdirs(baseDir string, relParts ...string) (string, error) {
 }
 
 func writeFileAtomicSecure(full string, content []byte) error {
-	dir := filepath.Dir(full)
-	tmp, err := os.CreateTemp(dir, ".dodo-si-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, full); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return atomicfile.WriteFile(full, content, 0o600)
 }
 
 func ensureShellIntegrationDirAt(appBase string) (string, error) {

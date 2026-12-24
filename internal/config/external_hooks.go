@@ -15,6 +15,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"dodo/internal/atomicfile"
 	"dodo/internal/filelock"
 	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
@@ -3280,10 +3281,6 @@ func expandTildePath(p string) string {
 
 func writeHookFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
 	target := filelock.ResolveTarget(path)
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	perm := defaultPerm
 	if perm == 0 {
 		perm = 0o600
@@ -3291,37 +3288,7 @@ func writeHookFileAtomic(path string, data []byte, defaultPerm os.FileMode) erro
 	if info, err := os.Stat(target); err == nil {
 		perm = info.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(dir, ".dodo-hook-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return err
-	}
-	renamed = true
-	return nil
+	return atomicfile.WriteFile(target, data, perm)
 }
 
 // HarnessBinaries uses the same executable aliases and order as discovery.
