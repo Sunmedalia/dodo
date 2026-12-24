@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"dodo/internal/acp"
+	"dodo/internal/cmdguard"
 	gitservice "dodo/internal/git"
 )
 
@@ -466,7 +466,7 @@ func diffSectionPaths(headerLine string) []string {
 
 func isSensitiveDiffPaths(paths []string) bool {
 	for _, p := range paths {
-		if p != "" && p != "/dev/null" && acp.IsSensitiveReadPath(p) {
+		if p != "" && p != "/dev/null" && cmdguard.IsSensitiveReadPath(p) {
 			return true
 		}
 	}

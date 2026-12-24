@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
+	"dodo/internal/cmdguard"
 	"dodo/internal/syntax"
 )
 
@@ -81,7 +81,7 @@ func BuildRepoMapWithFiles(ctx context.Context, host agent.HostEnv, focusPaths [
 	var cands []candidate
 	for _, abs := range files {
 		rel := normalizeRelPath(root, abs, host.IsRemote())
-		if !isCodeFileForRepoMap(rel) || acp.IsSensitiveReadPath(rel) {
+		if !isCodeFileForRepoMap(rel) || cmdguard.IsSensitiveReadPath(rel) {
 			continue
 		}
 		dir := filepath.ToSlash(filepath.Dir(rel))
@@ -163,7 +163,7 @@ func BuildRepoMapWithFiles(ctx context.Context, host agent.HostEnv, focusPaths [
 					}
 					c := cands[i]
 					resolved, rerr := guard.ResolveRead(ctx, root, c.abs)
-					if rerr != nil || acp.IsSensitiveReadPath(normalizeRelPath(root, resolved, host.IsRemote())) {
+					if rerr != nil || cmdguard.IsSensitiveReadPath(normalizeRelPath(root, resolved, host.IsRemote())) {
 						continue
 					}
 					prev, perr := ws.ReadPreview(ctx, resolved, 48*1024)

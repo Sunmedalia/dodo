@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/cmdguard"
 	"dodo/internal/filelock"
 	"dodo/internal/workspace"
 )
@@ -372,10 +372,10 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 		if resolved != expectedPath {
 			return "", nil, fmt.Errorf("rewind path changed: %s", absPath)
 		}
-		disk, err := agent.ReadDiskTextBounded(host, resolved, latestEncoding[absPath], acp.MaxWriteFileBytes)
-		if err != nil && fb.RawVersion == 1 && errors.Is(err, acp.ErrInvalidTextContent) {
+		disk, err := agent.ReadDiskTextBounded(host, resolved, latestEncoding[absPath], cmdguard.MaxWriteFileBytes)
+		if err != nil && fb.RawVersion == 1 && errors.Is(err, cmdguard.ErrInvalidTextContent) {
 			// A resumed rewind may already have restored the original encoding.
-			disk, err = agent.ReadDiskTextBounded(host, resolved, fb.Encoding, acp.MaxWriteFileBytes)
+			disk, err = agent.ReadDiskTextBounded(host, resolved, fb.Encoding, cmdguard.MaxWriteFileBytes)
 		}
 		if err != nil {
 			return "", nil, err
@@ -428,7 +428,7 @@ func (c *CheckpointStore) rewind(ctx context.Context, host agent.HostEnv, checkp
 			if err != nil {
 				return "", restored, err
 			}
-			cur, err := agent.ReadDiskTextBounded(host, op.resolved, op.expected.Format.Encoding, acp.MaxWriteFileBytes)
+			cur, err := agent.ReadDiskTextBounded(host, op.resolved, op.expected.Format.Encoding, cmdguard.MaxWriteFileBytes)
 			if err != nil || !cur.Exists || cur.Hash != op.expected.Hash || info.IsSymlink {
 				return "", restored, fmt.Errorf("%w before removing %s", agent.ErrWriteConflict, op.origPath)
 			}

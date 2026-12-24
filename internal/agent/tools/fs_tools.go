@@ -22,6 +22,7 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
+	"dodo/internal/cmdguard"
 	"dodo/internal/workspace"
 )
 
@@ -119,7 +120,7 @@ func readSpillFile(ctx context.Context, in readArgs, spill string) ToolOutput {
 	if err != nil {
 		return ToolOutput{IsError: true, Text: fmt.Sprintf("Read %s failed: %v", spill, err)}
 	}
-	if st.Size() > acp.MaxReadFileBytes {
+	if st.Size() > cmdguard.MaxReadFileBytes {
 		if in.Around != "" {
 			return ToolOutput{IsError: true, Text: "FILE_TOO_LARGE: use Grep(path=<spill>) then Read with offset/limit."}
 		}
@@ -150,7 +151,7 @@ func readSpillFile(ctx context.Context, in readArgs, spill string) ToolOutput {
 
 func readPage(ctx context.Context, ec *ExecContext, in readArgs, resolved, rel string) ToolOutput {
 	dt, err := agent.ReadDiskTextAs(ec.Host, resolved, in.Encoding)
-	if errors.Is(err, acp.ErrFileTooLarge) && !ec.Host.IsRemote() && (in.Offset > 0 || in.Limit > 0) {
+	if errors.Is(err, cmdguard.ErrFileTooLarge) && !ec.Host.IsRemote() && (in.Offset > 0 || in.Limit > 0) {
 		return largePage(ctx, in, resolved, rel, false)
 	}
 	if err == nil && !dt.Exists {
@@ -203,7 +204,7 @@ func readImageFile(ec *ExecContext, resolved, rel string) ToolOutput {
 		err = os.ErrNotExist
 	}
 	if err != nil {
-		if errors.Is(err, acp.ErrFileTooLarge) {
+		if errors.Is(err, cmdguard.ErrFileTooLarge) {
 			return ToolOutput{
 				IsError: true,
 				Title:   "Read " + rel,
@@ -300,7 +301,7 @@ func canAccessOutsideWorkspace(ec *ExecContext) bool {
 // Only policy errors halt the turn. Invalid input and ordinary filesystem
 // failures remain recoverable by the model.
 func pathPolicyMetadata(err error) map[string]any {
-	if errors.Is(err, acp.ErrPathOutsideWorkspace) || errors.Is(err, acp.ErrProtectedPath) {
+	if errors.Is(err, cmdguard.ErrPathOutsideWorkspace) || errors.Is(err, cmdguard.ErrProtectedPath) {
 		return map[string]any{"permissionDenied": true}
 	}
 	return nil
@@ -312,7 +313,7 @@ func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (st
 	resolved, err := ec.Host.PathGuard().ResolveRead(ctx, ec.Host.WorkspaceRoot(), path)
 	rel := ""
 	outside := false
-	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) {
+	if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) {
 		if ec != nil && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 {
 			if altResolved, altRel, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, path, false); ok {
 				resolved = altResolved
@@ -321,7 +322,7 @@ func resolveForRead(ctx context.Context, ec *ExecContext, path, verb string) (st
 			}
 		}
 	}
-	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+	if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 		extResolved, isOut, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, ec.Host.WorkspaceRoot(), path)
 		if extErr == nil {
 			resolved = extResolved
@@ -520,7 +521,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 		}
 		if m.exact {
 			// Check expansion before allocating a potentially huge replace_all result.
-			if growth := len(m.newActual) - len(m.oldActual); growth > 0 && m.count > (acp.MaxWriteFileBytes-len(updated))/growth {
+			if growth := len(m.newActual) - len(m.oldActual); growth > 0 && m.count > (cmdguard.MaxWriteFileBytes-len(updated))/growth {
 				return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
 			}
 			pos := strings.Index(updated, m.oldActual)
@@ -554,7 +555,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 			}
 		} else {
 			oldSpan := updated[m.startByte:m.endByte]
-			if growth := len(m.newActual) - len(oldSpan); growth > 0 && len(updated)+growth > acp.MaxWriteFileBytes {
+			if growth := len(m.newActual) - len(oldSpan); growth > 0 && len(updated)+growth > cmdguard.MaxWriteFileBytes {
 				return fail(fmt.Sprintf("Edit %d would exceed the file size limit.", i+1))
 			}
 			format = format.AfterReplacement(updated, m.startByte, oldSpan, m.newActual, 1)
@@ -569,7 +570,7 @@ func applyEdits(ctx context.Context, ec *ExecContext, verb, path, expectedHash s
 	if updated == dt.Text {
 		return ToolOutput{Title: verb + " " + rel + " (no change)", Text: "Edits cancel out. No changes written."}
 	}
-	if err := acp.ValidateTextPayload(updated, acp.MaxWriteFileBytes); err != nil {
+	if err := cmdguard.ValidateTextPayload(updated, cmdguard.MaxWriteFileBytes); err != nil {
 		return fail(err.Error())
 	}
 	if err := ctx.Err(); err != nil {
@@ -723,7 +724,7 @@ func openForWrite(ctx context.Context, ec *ExecContext, path, verb string) (stri
 	}
 	outside := false
 	resolved, err := ec.Host.PathGuard().ResolveWrite(ctx, ec.Host.WorkspaceRoot(), path)
-	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+	if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 		extResolved, isOut, extErr := ec.Host.PathGuard().ResolveWriteExternal(ctx, ec.Host.WorkspaceRoot(), path)
 		if extErr == nil {
 			resolved = extResolved
@@ -769,7 +770,7 @@ func commitWrite(ctx context.Context, ec *ExecContext, resolved, rel, content st
 		if errors.Is(err, agent.ErrWriteConflict) {
 			return ToolOutput{IsError: true, Title: verb + " " + rel + " (conflict)", Text: fmt.Sprintf("FILE_CHANGED: %s changed on disk while writing. Read it again, then retry.", rel)}, false
 		}
-		if errors.Is(err, acp.ErrFileTooLarge) {
+		if errors.Is(err, cmdguard.ErrFileTooLarge) {
 			return ToolOutput{IsError: true, Title: verb + " " + rel, Text: fmt.Sprintf("FILE_TOO_LARGE: %s failed: %v", verb+" "+rel, err)}, false
 		}
 		return fileFailure(verb+" "+rel, err), false
@@ -808,7 +809,7 @@ func displayRoot(ctx context.Context, ec *ExecContext) string {
 
 // checkSensitiveRead applies SensitiveFilePolicy (block / confirm / allow).
 func checkSensitiveRead(ctx context.Context, ec *ExecContext, resolved, rel string) *ToolOutput {
-	if !acp.IsSensitiveReadPath(rel) || ec.BypassPermissions {
+	if !cmdguard.IsSensitiveReadPath(rel) || ec.BypassPermissions {
 		return nil
 	}
 	switch ec.SensitiveFilePolicy {

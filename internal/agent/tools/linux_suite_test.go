@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/cmdguard"
 	"dodo/internal/search"
 )
 
@@ -142,7 +142,7 @@ func TestGrepAndReadSpillFileWorkflow(t *testing.T) {
 	// Large >4MiB spill file streams via largePage without error.
 	bigSpill := filepath.Join(scratch, "cmd-big.txt")
 	bigLine := strings.Repeat("x", 100) + "\n"
-	nLines := acp.MaxReadFileBytes/len(bigLine) + 50
+	nLines := cmdguard.MaxReadFileBytes/len(bigLine) + 50
 	if err := os.WriteFile(bigSpill, []byte(strings.Repeat(bigLine, nLines)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestGlobSymlinkPrefixExcludeDirAndLargeSpillSanitize(t *testing.T) {
 	scratch := t.TempDir()
 	ec.ScratchDir = scratch
 	spillPath := filepath.Join(scratch, "huge-spill.log")
-	payload := append(bytes.Repeat([]byte("ok line\n"), (acp.MaxReadFileBytes/8)+16), []byte("bad\xff\x00tail\n")...)
+	payload := append(bytes.Repeat([]byte("ok line\n"), (cmdguard.MaxReadFileBytes/8)+16), []byte("bad\xff\x00tail\n")...)
 	if err := os.WriteFile(spillPath, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}

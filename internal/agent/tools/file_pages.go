@@ -18,6 +18,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/cmdguard"
 	"dodo/internal/workspace"
 )
 
@@ -37,7 +38,7 @@ func fileFailure(title string, err error) ToolOutput {
 		code = "FILE_LOCKED: "
 	case errors.Is(err, os.ErrPermission) || err.Error() == "file is read-only":
 		code = "ACCESS_DENIED: "
-	case errors.Is(err, acp.ErrFileTooLarge):
+	case errors.Is(err, cmdguard.ErrFileTooLarge):
 		code = "FILE_TOO_LARGE: specify offset/limit for a local Read preview. "
 	}
 	return ToolOutput{Title: title, IsError: true, Text: fmt.Sprintf("%s%s failed: %v", code, title, err)}
@@ -88,7 +89,7 @@ func largePage(ctx context.Context, in readArgs, path, rel string, sanitize bool
 				text = strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\x00", "\uFFFD")
 			} else {
 				if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
-					return fileFailure(rel, acp.ErrInvalidTextContent)
+					return fileFailure(rel, cmdguard.ErrInvalidTextContent)
 				}
 				text = string(data)
 			}
@@ -98,7 +99,7 @@ func largePage(ctx context.Context, in readArgs, path, rel string, sanitize bool
 			fmt.Fprintf(&b, "%6d\t%s\n", line, text)
 		} else if !sanitize {
 			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) && (!more || !utf8.Valid([]byte(validUTF8Prefix(string(data), maxLineChars)))) {
-				return fileFailure(rel, acp.ErrInvalidTextContent)
+				return fileFailure(rel, cmdguard.ErrInvalidTextContent)
 			}
 		}
 		for more {
@@ -158,7 +159,7 @@ func (FileInfoTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMe
 			}
 		}
 	}
-	if st.IsRegular && st.Size <= acp.MaxReadFileBytes {
+	if st.IsRegular && st.Size <= cmdguard.MaxReadFileBytes {
 		dt, e := agent.ReadDiskTextAs(ec.Host, p, in.Encoding)
 		if e != nil {
 			text += " | " + e.Error()

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"dodo/internal/acp"
+	"dodo/internal/cmdguard"
 	"dodo/internal/group"
 )
 
@@ -96,7 +96,7 @@ func resolveGroupAttachmentPath(wsRoot, raw string) (absPath, relSlash string, o
 			}
 		}
 	}
-	guard := acp.PathGuard{Root: rootCanon}
+	guard := cmdguard.PathGuard{Root: rootCanon}
 	resolved, err := guard.ResolveRead(context.Background(), rootCanon, cleanSlash)
 	if err != nil {
 		return "", "", false
@@ -118,7 +118,7 @@ func groupFocusPaths(wsRoot string, refs []group.FileRef) []string {
 	var out []string
 	for _, ref := range refs {
 		absPath, rel, ok := resolveGroupAttachmentPath(wsRoot, ref.Path)
-		if !ok || seen[rel] || acp.IsSensitiveReadPath(rel) || groupRefLineSuffixRe.MatchString(rel) {
+		if !ok || seen[rel] || cmdguard.IsSensitiveReadPath(rel) || groupRefLineSuffixRe.MatchString(rel) {
 			continue
 		}
 		info, err := os.Stat(absPath)
@@ -144,7 +144,7 @@ func groupFocusPathsWithRanges(wsRoot string, refs []group.FileRef) []string {
 	var out []string
 	for _, ref := range refs {
 		absPath, rel, ok := resolveGroupAttachmentPath(wsRoot, ref.Path)
-		if !ok || acp.IsSensitiveReadPath(rel) || groupRefLineSuffixRe.MatchString(rel) {
+		if !ok || cmdguard.IsSensitiveReadPath(rel) || groupRefLineSuffixRe.MatchString(rel) {
 			continue
 		}
 		info, err := os.Stat(absPath)
@@ -242,7 +242,7 @@ func renderGroupReferencedFilesWithMode(wsRoot string, refs []group.FileRef, rem
 		}
 
 		// Do not inline secret/credential file contents into group envelopes.
-		if acp.IsSensitiveReadPath(relSlash) {
+		if cmdguard.IsSensitiveReadPath(relSlash) {
 			entry := fmt.Sprintf("<file path=\"%s\" omitted=\"sensitive\" />\n", html.EscapeString(relSlash))
 			if len(entry) <= budget {
 				entries.WriteString(entry)

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"dodo/internal/acp"
+	"dodo/internal/cmdguard"
 )
 
 type editMatchResult struct {
@@ -348,7 +348,7 @@ func commonLeadingIndent(lines []string) (string, bool) {
 // fileIndent. Returns false if any non-empty line in newS is outdented below
 // oldIndent so we never corrupt indentation.
 func reindentReplacement(newS, oldIndent, fileIndent string) (string, bool) {
-	if len(newS) > acp.MaxWriteFileBytes {
+	if len(newS) > cmdguard.MaxWriteFileBytes {
 		return "", false
 	}
 	if oldIndent == fileIndent {
@@ -364,7 +364,7 @@ func reindentReplacement(newS, oldIndent, fileIndent string) (string, bool) {
 			return "", false
 		}
 		size += len(fileIndent) - len(oldIndent)
-		if size > acp.MaxWriteFileBytes {
+		if size > cmdguard.MaxWriteFileBytes {
 			return "", false
 		}
 	}

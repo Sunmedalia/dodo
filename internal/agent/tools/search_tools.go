@@ -15,8 +15,8 @@ import (
 	"sort"
 	"strings"
 
-	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/cmdguard"
 	"dodo/internal/search"
 	"dodo/internal/workspace"
 )
@@ -51,13 +51,13 @@ func (GlobTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 	}
 	root := displayRoot(ctx, ec)
 	dir, err := ec.Host.PathGuard().ResolveDir(ctx, in.Path)
-	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 && strings.TrimSpace(in.Path) != "" {
+	if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && !ec.Host.IsRemote() && len(ec.AllowedReadRoots) > 0 && strings.TrimSpace(in.Path) != "" {
 		if altDir, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, true); ok {
 			dir = altDir
 			err = nil
 		}
 	}
-	if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+	if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 		extDir, _, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.Path)
 		if extErr == nil {
 			dir = extDir
@@ -220,7 +220,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		}
 		if !isSpill {
 			target, err := ec.Host.PathGuard().ResolveRead(ctx, root, in.Path)
-			if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && !isRemote && len(ec.AllowedReadRoots) > 0 {
+			if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && !isRemote && len(ec.AllowedReadRoots) > 0 {
 				if altTarget, _, ok := resolveAllowedReadRoot(ec.AllowedReadRoots, in.Path, false); ok {
 					target = altTarget
 					err = nil
@@ -229,7 +229,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 					err = nil
 				}
 			}
-			if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+			if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 				extTarget, _, extErr := ec.Host.PathGuard().ResolveReadExternal(ctx, root, in.Path)
 				if extErr == nil {
 					target = extTarget
@@ -283,7 +283,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		} else if rel == onlyFile {
 			rel = relDisplay(disp, onlyFile, isRemote)
 		}
-		if !isSpill && ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+		if !isSpill && ec.SensitiveFilePolicy != "allow" && cmdguard.IsSensitiveReadPath(rel) {
 			return ToolOutput{Title: "Grep " + in.Pattern, Text: "No matches found." + withheldNote(1)}
 		}
 		if !matchesAnyGlob(opts.Include, rel, onlyFile) || (opts.Exclude != "" && matchesExcludeGlob(opts.Exclude, rel, onlyFile)) {
@@ -337,7 +337,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 		} else if rel == h.Path {
 			rel = relDisplay(disp, h.Path, isRemote)
 		}
-		if !isSpill && ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+		if !isSpill && ec.SensitiveFilePolicy != "allow" && cmdguard.IsSensitiveReadPath(rel) {
 			if _, seen := byFile[rel]; !seen {
 				withheld++
 				byFile[rel] = nil
@@ -362,7 +362,7 @@ func (GrepTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessag
 			var contextLines []string
 			if in.Context > 0 && n < limit && sb.Len() < grepMaxBytes {
 				if isSpill {
-					if st, serr := os.Stat(onlyFile); serr == nil && st.Size() <= acp.MaxReadFileBytes {
+					if st, serr := os.Stat(onlyFile); serr == nil && st.Size() <= cmdguard.MaxReadFileBytes {
 						if rawBytes, rerr := os.ReadFile(onlyFile); rerr == nil {
 							norm := strings.ReplaceAll(strings.ToValidUTF8(string(rawBytes), "\uFFFD"), "\r\n", "\n")
 							contextLines = strings.Split(strings.TrimSuffix(norm, "\n"), "\n")
@@ -472,9 +472,9 @@ func grepSingleFile(ctx context.Context, host agent.HostEnv, target, pattern str
 		}
 		return grepReader(ctx, r, target, re, maxHits)
 	}
-	_, data, exists, _, err := workspace.OpenDataBounded(host.Backend().FileStore(), target, acp.MaxReadFileBytes)
+	_, data, exists, _, err := workspace.OpenDataBounded(host.Backend().FileStore(), target, cmdguard.MaxReadFileBytes)
 	if errors.Is(err, workspace.ErrFileTooLarge) {
-		err = acp.ErrFileTooLarge
+		err = cmdguard.ErrFileTooLarge
 	}
 	if err != nil || !exists {
 		return nil, false, err
@@ -703,7 +703,7 @@ func grepEncoded(ctx context.Context, ec *ExecContext, files []string, root, pat
 			}
 			file = resolved
 			rel := relDisplay(root, file, ec.Host.IsRemote())
-			if !matchesAnyGlob(opts.Include, rel, file) || (opts.Exclude != "" && matchesExcludeGlob(opts.Exclude, rel, file)) || ec.SensitiveFilePolicy != "allow" && acp.IsSensitiveReadPath(rel) {
+			if !matchesAnyGlob(opts.Include, rel, file) || (opts.Exclude != "" && matchesExcludeGlob(opts.Exclude, rel, file)) || ec.SensitiveFilePolicy != "allow" && cmdguard.IsSensitiveReadPath(rel) {
 				continue
 			}
 		}

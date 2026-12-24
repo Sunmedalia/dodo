@@ -14,21 +14,22 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
+	"dodo/internal/cmdguard"
 )
 
 // CommandRisk classifies shell command blast radius for deterministic approval policy.
 // The classifier lives in internal/acp so approval memory can enforce the same rules.
-type CommandRisk = acp.CommandRisk
+type CommandRisk = cmdguard.CommandRisk
 
 const (
-	RiskLow    = acp.RiskLow
-	RiskMedium = acp.RiskMedium
-	RiskHigh   = acp.RiskHigh
+	RiskLow    = cmdguard.RiskLow
+	RiskMedium = cmdguard.RiskMedium
+	RiskHigh   = cmdguard.RiskHigh
 )
 
 // ClassifyCommandRisk inspects a shell command string conservatively.
 func ClassifyCommandRisk(command string) (CommandRisk, string) {
-	return acp.ClassifyCommandRisk(command)
+	return cmdguard.ClassifyCommandRisk(command)
 }
 
 // BashTool executes workspace shell commands via HostEnv (local & Remote-SSH).
@@ -81,7 +82,7 @@ func runCommand(ctx context.Context, ec *ExecContext, in commandInput) ToolOutpu
 	cwdOutside := false
 	if strings.TrimSpace(in.CWD) != "" {
 		resolvedCWD, err := ec.Host.PathGuard().ResolveDir(ctx, in.CWD)
-		if err != nil && errors.Is(err, acp.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
+		if err != nil && errors.Is(err, cmdguard.ErrPathOutsideWorkspace) && canAccessOutsideWorkspace(ec) {
 			extCWD, isOut, extErr := ec.Host.PathGuard().ResolveDirExternal(ctx, in.CWD)
 			if extErr == nil {
 				resolvedCWD = extCWD
@@ -283,21 +284,21 @@ func reviewBashCommand(ctx context.Context, ec *ExecContext, in commandInput, cw
 		psArgs := []string{"-NoProfile", "-NonInteractive", "-Command", in.rawScript}
 		risk = RiskHigh
 		reason = "PowerShell script execution requires explicit approval"
-		isCrossWorkspace, xwsReason = acp.DetectCrossWorkspaceExecInDir(exe, psArgs, ec.Host.WorkspaceRoot(), cwd)
+		isCrossWorkspace, xwsReason = cmdguard.DetectCrossWorkspaceExecInDir(exe, psArgs, ec.Host.WorkspaceRoot(), cwd)
 		if ec.SensitiveFilePolicy != "allow" {
-			sensPath, hasSens = acp.DetectSensitiveFileExec(exe, psArgs)
+			sensPath, hasSens = cmdguard.DetectSensitiveFileExec(exe, psArgs)
 		}
 	case in.program != "":
-		risk, reason = acp.ClassifyExecRiskInDir(in.program, in.args, ec.Host.WorkspaceRoot(), localCWD)
-		isCrossWorkspace, xwsReason = acp.DetectCrossWorkspaceExecInDir(in.program, in.args, ec.Host.WorkspaceRoot(), cwd)
+		risk, reason = cmdguard.ClassifyExecRiskInDir(in.program, in.args, ec.Host.WorkspaceRoot(), localCWD)
+		isCrossWorkspace, xwsReason = cmdguard.DetectCrossWorkspaceExecInDir(in.program, in.args, ec.Host.WorkspaceRoot(), cwd)
 		if ec.SensitiveFilePolicy != "allow" {
-			sensPath, hasSens = acp.DetectSensitiveFileExec(in.program, in.args)
+			sensPath, hasSens = cmdguard.DetectSensitiveFileExec(in.program, in.args)
 		}
 	default:
-		risk, reason = acp.ClassifyCommandRiskInDir(command, ec.Host.WorkspaceRoot(), localCWD)
-		isCrossWorkspace, xwsReason = acp.DetectCrossWorkspaceCommandInDir(command, ec.Host.WorkspaceRoot(), cwd)
+		risk, reason = cmdguard.ClassifyCommandRiskInDir(command, ec.Host.WorkspaceRoot(), localCWD)
+		isCrossWorkspace, xwsReason = cmdguard.DetectCrossWorkspaceCommandInDir(command, ec.Host.WorkspaceRoot(), cwd)
 		if ec.SensitiveFilePolicy != "allow" {
-			sensPath, hasSens = acp.DetectSensitiveFileCommand(command)
+			sensPath, hasSens = cmdguard.DetectSensitiveFileCommand(command)
 		}
 	}
 
