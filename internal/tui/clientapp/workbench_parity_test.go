@@ -329,7 +329,10 @@ func (m *parityMockClient) StartWorker(_ context.Context, req appport.StartWorke
 func (m *parityMockClient) RunEvents(context.Context, string, int64) ([]appport.TaskEventSummary, error) {
 	return nil, nil
 }
-func (m *parityMockClient) IntegrateRun(_ context.Context, runID string) (appport.RunActionResult, error) {
+func (m *parityMockClient) DiffRun(_ context.Context, runID string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: runID, TreeHash: "reviewed", Output: "test patch"}, nil
+}
+func (m *parityMockClient) IntegrateRun(_ context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
 	return appport.RunActionResult{RunID: runID, Output: "integrated"}, nil
 }
 func (m *parityMockClient) VerifyRun(_ context.Context, req appport.VerifyRunRequest) (appport.RunActionResult, error) {
@@ -579,18 +582,19 @@ func TestClientAppP0AndP1Regressions(t *testing.T) {
 		t.Fatal("expected tcell.KeyGS (Ctrl+]) to exit terminal focus mode")
 	}
 
-	// 3. ResolveSelectedGate sends 1-based option index (default "1", label "reject" -> "2").
+	// 3. ResolveSelectedGate sends 1-based option index (no implicit choice, label "reject" -> "2").
 	app.SetView(ViewTasks)
 	if err := app.ResolveSelectedGate(ctx, ""); err != nil {
-		t.Fatalf("ResolveSelectedGate default: %v", err)
+		t.Fatalf("ResolveSelectedGate prompt: %v", err)
 	}
 	mock.mu.Lock()
 	gotRes := mock.runs[0].Tasks[0].Gates[0].Resolution
 	mock.runs[0].Tasks[0].Gates[0].Resolution = ""
 	mock.mu.Unlock()
-	if gotRes != "1" {
-		t.Fatalf("expected default gate resolution '1', got %q", gotRes)
+	if gotRes != "" || app.ViewState().Overlay != OverlayPrompt {
+		t.Fatalf("expected gate to wait for input, got %q", gotRes)
 	}
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
 	if err := app.ResolveSelectedGate(ctx, "reject"); err != nil {
 		t.Fatalf("ResolveSelectedGate label: %v", err)
 	}

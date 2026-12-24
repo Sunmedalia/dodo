@@ -129,6 +129,7 @@ type VerifyRunRequest struct {
 // RunActionResult summarizes the result of creating a task, starting a worker,
 // integrating a run, or verifying a run.
 type RunActionResult struct {
+	TreeHash     string               `json:"treeHash,omitempty"` // Fingerprint of the exact worker patches returned by run.diff.
 	RunID        string               `json:"runId,omitempty"`
 	TaskID       string               `json:"taskId,omitempty"`
 	DispatchID   string               `json:"dispatchId,omitempty"`

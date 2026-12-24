@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	o "dodo/internal/orchestration"
@@ -129,8 +131,26 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 		t.Fatalf("expected auto-collected BaseCommit=%q ChangedPaths=[feature.txt], got %+v", base, doneRes)
 	}
 
-	// Integrate cleanly into isolated integration worktree.
-	if _, err := mgr.Orchestrate(ctx, o.Request{Op: "run.integrate", ID: runRes.RunID}); err != nil {
+	// An old (or absent) review must not authorize different worker patches.
+	tasks := NewLocalAppClient(mgr).Tasks
+	diff, err := tasks.DiffRun(ctx, runRes.RunID)
+	if err != nil || diff.TreeHash == "" || !strings.Contains(diff.Output, "hello") {
+		t.Fatal(diff, err)
+	}
+	if _, err = tasks.IntegrateRun(ctx, runRes.RunID, ""); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("missing review: %v", err)
+	}
+	if err = os.WriteFile(filepath.Join(wt1.Root, "feature.txt"), []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tasks.IntegrateRun(ctx, runRes.RunID, diff.TreeHash); !appport.IsCode(err, appport.CodeStalePrecondition) {
+		t.Fatalf("expected stale review: %v", err)
+	}
+	fresh, err := tasks.DiffRun(ctx, runRes.RunID)
+	if err != nil || fresh.TreeHash == diff.TreeHash || !strings.Contains(fresh.Output, "changed") {
+		t.Fatal(fresh, err)
+	}
+	if _, err := tasks.IntegrateRun(ctx, runRes.RunID, fresh.TreeHash); err != nil {
 		t.Fatalf("run.integrate: %v", err)
 	}
 	integratedShow, err := mgr.Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
@@ -258,5 +278,55 @@ func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
 	}
 	if _, err := mgr.Orchestrate(ctx, req); err != nil {
 		t.Fatalf("idempotent retry of worker.done failed: %v", err)
+	}
+}
+
+func TestVerificationRefreshDoesNotInvalidateNewerResults(t *testing.T) {
+	repo, _ := initTempGitRepoForVerify(t)
+	m := NewWorkspaceManager(ManagerOptions{Root: repo, Config: config.Default(), SkipTermPTY: true})
+	defer m.Close()
+	st, err := o.Open(filepath.Join(t.TempDir(), "o.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	e := o.New(st, &verifyBindRuntime{})
+	ctx := t.Context()
+	r, err := e.Do(ctx, o.Request{Op: "run.create", Title: "check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.RecordIntegration(r.RunID, repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	show := func() []*o.Run {
+		t.Helper()
+		out, err := e.Do(ctx, o.Request{Op: "run.show", ID: r.RunID})
+		if err != nil || len(out.Runs) != 1 {
+			t.Fatalf("run.show: %v", err)
+		}
+		return out.Runs
+	}
+	if err = e.RecordVerification(r.RunID, "", o.VerificationRecord{VerifiedTreeHash: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	previous := show()
+	h, err := WorktreeTreeFingerprint(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := o.VerificationRecord{VerifiedTreeHash: h, Passed: true}
+	if err = e.RecordVerification(r.RunID, "", latest); err != nil {
+		t.Fatal(err)
+	}
+	m.refreshRunsVerificationStaleness(ctx, e, previous, false)
+	if got := show()[0].Verification; got == nil || *got != latest {
+		t.Fatalf("late refresh overwrote verification: %+v", got)
+	}
+	expired, cancel := context.WithCancel(ctx)
+	cancel()
+	m.refreshRunsVerificationStaleness(expired, e, show(), false)
+	if got := show()[0].Verification; got == nil || *got != latest {
+		t.Fatalf("cancelled query changed verification: %+v", got)
 	}
 }

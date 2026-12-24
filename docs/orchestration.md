@@ -57,12 +57,13 @@ dodo inbox send --to task:api --kind status "前端已更新"
 
 ```sh
 dodo run artifacts "$RUN"
-dodo run diff "$RUN"
-dodo run integrate "$RUN"
+dodo run diff "$RUN" --json
+# 审阅 output，复制同一份响应的 treeHash
+dodo run integrate "$RUN" --confirmed-tree-hash "<treeHash>"
 dodo run verify "$RUN"
 ```
 
-集成要求所有任务成功，使用相同基线的独立 Worktree。读取当前工作目录，包括未忽略的新文件。路径重叠时暂停并记录冲突。成功后改动保留在单独的集成 Worktree，不自动提交、合并或删除原分支。`verify` 使用临时 Git 索引检查工作目录相对 HEAD 的空白错误，包含未忽略的新文件，并保留原有暂存状态。项目测试仍需在集成目录另行运行。
+集成前必须提供审阅时的指纹。若任务、执行实例、基线或补丁发生变化，请重新审阅并确认。集成要求所有任务成功，使用相同基线的独立 Worktree。读取当前工作目录，包括未忽略的新文件。路径重叠时暂停并记录冲突。成功后改动保留在单独的集成 Worktree，不自动提交、合并或删除原分支。`verify` 使用临时 Git 索引检查工作目录相对 HEAD 的空白错误，包含未忽略的新文件，并保留原有暂存状态。确认后可用 `dodo run verify "$RUN" --test-command "go test ./..." --confirmed` 在集成目录执行项目测试。
 
 ## 工作流、定时与远程
 

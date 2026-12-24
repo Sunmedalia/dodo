@@ -105,3 +105,53 @@ func TestRuntimeSessionControlsQueueRewindLoopHistoryAndMCP(t *testing.T) {
 		t.Fatalf("expected SessionExists=true, got exists=%v err=%v", exists, err)
 	}
 }
+
+func TestStopWaitingLoopPreservesManualTurn(t *testing.T) {
+	p := &scriptedProvider{steps: []scriptedStep{{text: "done"}, {waitCtx: true}}}
+	s, err := NewSession(Options{WorkspaceRoot: t.TempDir(), SessionDir: t.TempDir(), Provider: p, ProviderID: "mock", Model: "mock-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.StartLoop(harness.LoopConfig{Prompt: "ping", Interval: time.Minute, MaxIterations: 3}, 3); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for s.LoopState().Status != harness.LoopWaiting {
+		if time.Now().After(deadline) {
+			t.Fatal("not waiting")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	turn, err := s.StartTurn(context.Background(), "manual", harness.PromptOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StopLoop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-turn:
+		t.Fatalf("manual turn ended: %v %v", res.Status, res.Err)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestManagedLoopTimeoutInterruptsProvider(t *testing.T) {
+	p := &scriptedProvider{steps: []scriptedStep{{waitCtx: true}}}
+	s, err := NewSession(Options{WorkspaceRoot: t.TempDir(), SessionDir: t.TempDir(), Provider: p, ProviderID: "mock", Model: "mock-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.StartLoop(harness.LoopConfig{Prompt: "ping", Timeout: 100 * time.Millisecond, MaxIterations: 3}, 3); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for s.LoopState().IsActive() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := s.LoopState(); got.Status != harness.LoopCompleted || got.LastOutcome != "timeout" {
+		t.Fatalf("expected timeout, got %+v", got)
+	}
+}

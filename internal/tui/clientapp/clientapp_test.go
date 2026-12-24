@@ -216,7 +216,10 @@ func (f *fakeWorkbenchService) StartWorker(_ context.Context, req appport.StartW
 func (f *fakeWorkbenchService) RunEvents(context.Context, string, int64) ([]appport.TaskEventSummary, error) {
 	return nil, nil
 }
-func (f *fakeWorkbenchService) IntegrateRun(_ context.Context, runID string) (appport.RunActionResult, error) {
+func (f *fakeWorkbenchService) DiffRun(_ context.Context, runID string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: runID, TreeHash: "reviewed", Output: "test patch"}, nil
+}
+func (f *fakeWorkbenchService) IntegrateRun(_ context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
 	return appport.RunActionResult{RunID: runID, Output: "integrated"}, nil
 }
 func (f *fakeWorkbenchService) VerifyRun(_ context.Context, req appport.VerifyRunRequest) (appport.RunActionResult, error) {

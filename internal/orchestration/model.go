@@ -151,6 +151,7 @@ type Event struct {
 }
 
 type Response struct {
+	TreeHash     string              `json:"treeHash,omitempty"` // Fingerprint of the exact worker patches returned by run.diff.
 	Schedules    []Schedule          `json:"schedules,omitempty"`
 	RunID        string              `json:"runId,omitempty"`
 	TaskID       string              `json:"taskId,omitempty"`

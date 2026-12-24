@@ -31,6 +31,7 @@ type App struct {
 	workspace     appport.WorkspaceSnapshot
 	agent         appport.AgentTranscriptSnapshot
 	agents        map[string]appport.AgentTranscriptSnapshot
+	reviewScroll  int
 	review        appport.ReviewSnapshot
 	expandedHunks map[string]expandedHunkContext
 	runs          []appport.RunSummary
@@ -40,6 +41,7 @@ type App struct {
 	restoreStatus *appport.RestoreStatus
 	lastPaneRects []PaneRect
 	lastErr       string
+	prompt        promptBinding
 
 	// Bracketed paste accumulator (accessed strictly on Run's UI goroutine).
 	pasteActive bool
@@ -323,6 +325,9 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 	if a.client.Review != nil && wsID > 0 {
 		if revSnap, err := a.client.Review.ListReviewFiles(callCtx, wsID); err == nil {
 			a.mu.Lock()
+			if a.review.WorkspaceID != revSnap.WorkspaceID || a.review.StateGen != revSnap.StateGen {
+				a.reviewScroll = 0
+			}
 			a.review = revSnap
 			if len(a.expandedHunks) > 0 {
 				valid := make(map[string]struct{}, len(revSnap.Files)*2)

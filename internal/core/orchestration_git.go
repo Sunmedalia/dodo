@@ -122,38 +122,31 @@ func (m *WorkspaceManager) refreshRunsVerificationStaleness(ctx context.Context,
 		if activeOnly && o.Terminal(r.Status) && r.Integration == "" {
 			continue
 		}
-		if r.Verification != nil && !r.Verification.Stale && r.Verification.VerifiedTreeHash != "" && r.Integration != "" {
-			hash, err := WorktreeTreeFingerprint(ctx, r.Integration)
+		refresh := func(rec *o.VerificationRecord, root, taskID, dispatchID, label string) {
+			if rec == nil || rec.Stale || rec.VerifiedTreeHash == "" || root == "" || ctx.Err() != nil {
+				return
+			}
+			hash, err := WorktreeTreeFingerprint(ctx, root)
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return
+			}
+			reason := label + " worktree changed after verification"
 			if err != nil {
-				if o.MarkVerificationStale(r.Verification, "unavailable", "integration worktree unavailable after verification") {
-					_ = e.RecordVerification(r.ID, "", *r.Verification)
-				}
-			} else if hash != "" {
-				if o.MarkVerificationStale(r.Verification, hash, "integration worktree changed after verification") {
-					_ = e.RecordVerification(r.ID, "", *r.Verification)
-				}
+				hash = "unavailable"
+				reason = label + " worktree unavailable after verification"
+			}
+			observed := *rec
+			if o.MarkVerificationStale(rec, hash, reason) {
+				_ = e.MarkVerificationStaleIfCurrent(r.ID, taskID, dispatchID, observed, reason)
 			}
 		}
+		refresh(r.Verification, r.Integration, "", "", "integration")
 		for _, t := range r.Tasks {
 			if t == nil {
 				continue
 			}
-			d := t.Current()
-			if d == nil || d.Result == nil || d.Result.SystemVerified == nil {
-				continue
-			}
-			ver := d.Result.SystemVerified
-			if !ver.Stale && ver.VerifiedTreeHash != "" && d.Root != "" {
-				hash, err := WorktreeTreeFingerprint(ctx, d.Root)
-				if err != nil {
-					if o.MarkVerificationStale(ver, "unavailable", "worker worktree unavailable after verification") {
-						_ = e.RecordVerification(r.ID, t.ID, *ver)
-					}
-				} else if hash != "" {
-					if o.MarkVerificationStale(ver, hash, "worker worktree changed after verification") {
-						_ = e.RecordVerification(r.ID, t.ID, *ver)
-					}
-				}
+			if d := t.Current(); d != nil && d.Result != nil {
+				refresh(d.Result.SystemVerified, d.Root, t.ID, d.ID, "worker")
 			}
 		}
 	}
@@ -309,6 +302,9 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		if hashErr != nil {
 			return out, fmt.Errorf("compute verification worktree fingerprint: %w", hashErr)
 		}
+		if expected := strings.TrimSpace(q.ConfirmedTreeHash); expected != "" && treeHash != expected {
+			return out, staleControl("integration worktree changed during verification; confirm again")
+		}
 		rec := o.VerificationRecord{
 			WhitespaceOK:     wsErr == nil,
 			Passed:           wsErr == nil,
@@ -366,26 +362,14 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		out.Output = strings.Join(parts, " · ")
 		return out, nil
 	}
-	if q.Op == "run.integrate" {
-		if expected := strings.TrimSpace(q.ConfirmedTreeHash); expected != "" {
-			var workerHashes []string
-			for _, t := range r.Tasks {
-				d := t.Current()
-				if d == nil || d.Status != "succeeded" || d.Root == "" {
-					continue
-				}
-				h, hErr := WorktreeTreeFingerprint(ctx, d.Root)
-				if hErr != nil {
-					return out, hErr
-				}
-				workerHashes = append(workerHashes, h)
-			}
-			actual := strings.Join(workerHashes, ",")
-			if actual != expected {
-				return out, staleControl("worker worktree changed since user confirmation")
-			}
-		}
+	// Bind confirmation to the exact bytes we will apply. Re-reading the
+	// worktree after checking a separate fingerprint would race worker edits.
+	expected := strings.TrimSpace(q.ConfirmedTreeHash)
+	if q.Op == "run.integrate" && expected == "" {
+		return out, invalidControl("review run diff first and provide its treeHash via --confirmed-tree-hash")
 	}
+	reviewed := sha256.New()
+	fmt.Fprintf(reviewed, "%q\n", r.ID)
 	var base string
 	var patches [][]byte
 	var summary strings.Builder
@@ -416,6 +400,8 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		if err != nil {
 			return out, err
 		}
+		fmt.Fprintf(reviewed, "%q %q %q %d\n", t.ID, d.ID, d.Base, len(patch))
+		reviewed.Write(patch)
 		for _, name := range names {
 			if prev, ok := owners[name]; ok {
 				conflicts = append(conflicts, fmt.Sprintf("%s (%s, %s)", name, prev, t.ID))
@@ -433,8 +419,12 @@ func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request)
 		return out, nil
 	}
 	if q.Op == "run.diff" {
+		out.TreeHash = hex.EncodeToString(reviewed.Sum(nil))
 		out.Output = summary.String()
 		return out, nil
+	}
+	if expected != hex.EncodeToString(reviewed.Sum(nil)) {
+		return out, staleControl("worker changes differ from the reviewed diff; review run diff again")
 	}
 	if r.Integration != "" {
 		return out, fmt.Errorf("integration already exists: %s", r.Integration)

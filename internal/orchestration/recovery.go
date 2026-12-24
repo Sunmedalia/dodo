@@ -180,6 +180,19 @@ func firstNonEmpty(a, b string) string {
 // (and optionally a specific task's current attempt result) so code changes can
 // later detect staleness against VerifiedTreeHash.
 func (s *Store) RecordVerification(runID, taskID string, rec VerificationRecord) error {
+	return s.writeVerification(runID, taskID, "", nil, rec)
+}
+
+// MarkVerificationStaleIfCurrent updates only the exact verification and
+// dispatch observed before inspecting the worktree outside the transaction.
+func (s *Store) MarkVerificationStaleIfCurrent(runID, taskID, dispatchID string, observed VerificationRecord, reason string) error {
+	stale := observed
+	stale.Stale = true
+	stale.StaleReason = reason
+	return s.writeVerification(runID, taskID, dispatchID, &observed, stale)
+}
+
+func (s *Store) writeVerification(runID, taskID, dispatchID string, observed *VerificationRecord, rec VerificationRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -197,6 +210,9 @@ func (s *Store) RecordVerification(runID, taskID string, rec VerificationRecord)
 	}
 	cp := rec
 	if taskID == "" {
+		if observed != nil && (r.Verification == nil || *r.Verification != *observed) {
+			return nil
+		}
 		r.Verification = &cp
 	} else {
 		t := r.task(taskID)
@@ -204,6 +220,9 @@ func (s *Store) RecordVerification(runID, taskID string, rec VerificationRecord)
 			return errors.New("unknown task or dispatch for verification")
 		}
 		d := t.Current()
+		if observed != nil && (d.ID != dispatchID || d.Result == nil || d.Result.SystemVerified == nil || *d.Result.SystemVerified != *observed) {
+			return nil
+		}
 		if d.Result == nil {
 			d.Result = &Result{Status: d.Status}
 		}

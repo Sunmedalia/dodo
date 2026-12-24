@@ -108,6 +108,7 @@ type MuxOrchestrationEvent struct {
 }
 
 type MuxOrchestrationResponse struct {
+	TreeHash     string                        `json:"treeHash,omitempty"` // Fingerprint of the exact worker patches returned by run.diff.
 	RunID        string                        `json:"runId,omitempty"`
 	TaskID       string                        `json:"taskId,omitempty"`
 	DispatchID   string                        `json:"dispatchId,omitempty"`
@@ -158,7 +159,10 @@ type MuxAgentSnapshotResponse struct {
 }
 
 type MuxReviewListRequest struct {
-	WorkspaceID int `json:"workspaceId,omitempty"`
+	FileOffset       int    `json:"fileOffset,omitempty"`
+	ByteOffset       int    `json:"byteOffset,omitempty"`
+	ExpectedStateGen uint64 `json:"expectedStateGen,omitempty"`
+	WorkspaceID      int    `json:"workspaceId,omitempty"`
 }
 
 type MuxReviewDiffLine struct {
@@ -200,6 +204,10 @@ type MuxReviewFile struct {
 }
 
 type MuxReviewListResponse struct {
+	NextFile int `json:"nextFile,omitempty"`
+	NextByte int `json:"nextByte,omitempty"`
+	// FileChunk is a fragment of a single oversized MuxReviewFile JSON value.
+	FileChunk   []byte          `json:"fileChunk,omitempty"`
 	WorkspaceID int             `json:"workspaceId"`
 	StateGen    uint64          `json:"stateGen"`
 	Files       []MuxReviewFile `json:"files,omitempty"`

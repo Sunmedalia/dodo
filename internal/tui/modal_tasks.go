@@ -178,7 +178,7 @@ func (a *App) runActions(r *o.Run) {
 			Badge:     "integrate",
 			BadgeTone: toneAccent,
 			Action: func() {
-				a.runVerifyOrIntegrate(o.Request{Op: "run.integrate", ID: r.ID}, "Integrated run "+r.ID)
+				a.reviewIntegration(r.ID)
 			},
 		},
 		{
@@ -210,8 +210,12 @@ func (a *App) runActions(r *o.Run) {
 							return
 						}
 						snapCtx, snapCancel := context.WithTimeout(context.Background(), 3*time.Second)
-						confirmedHash, _ := core.WorktreeTreeFingerprint(snapCtx, r.Integration)
+						confirmedHash, err := core.WorktreeTreeFingerprint(snapCtx, r.Integration)
 						snapCancel()
+						if err != nil {
+							a.ToastWarn("Cannot inspect integration worktree: " + err.Error())
+							return
+						}
 						a.openConfirmModal(
 							"Run confirmed project tests?",
 							fmt.Sprintf("Execute %q in integration worktree %s?", cmd, r.Integration),
@@ -247,6 +251,43 @@ func (a *App) runActions(r *o.Run) {
 		ScrollableBody: true,
 		BodyLines:      body,
 		Items:          items,
+	})
+}
+
+func (a *App) reviewIntegration(runID string) {
+	op := a.orchPort()
+	if op == nil {
+		a.ToastWarn("Orchestration service unavailable")
+		return
+	}
+	clientID := a.activeClientID
+	loading := &Modal{Title: "Review integration " + runID, Loading: true}
+	a.openModal(loading)
+	a.spawnBG(func(ctx context.Context) {
+		diff, err := op.Orchestrate(ctx, o.Request{Op: "run.diff", ID: runID})
+		a.Post(func() {
+			a.runForModalClient(clientID, func() {
+				if a.modal != loading {
+					return
+				}
+				if err != nil {
+					a.openTasks()
+					a.ToastWarn(err.Error())
+					return
+				}
+				a.openModal(&Modal{
+					Title: "Review integration " + runID, Wide: true, ScrollableBody: true,
+					Hint:      "PgUp/PgDn scroll patch · Enter select · Esc cancel",
+					BodyLines: strings.Split(diff.Output, "\n"),
+					Items: []ModalItem{
+						{Label: "Cancel", Action: a.openTasks},
+						{Label: "Integrate reviewed changes", Action: func() {
+							a.runVerifyOrIntegrate(o.Request{Op: "run.integrate", ID: runID, ConfirmedTreeHash: diff.TreeHash}, "Integrated run "+runID)
+						}},
+					},
+				})
+			})
+		})
 	})
 }
 

@@ -12,6 +12,32 @@ func reviewExpandKey(path string, rev uint64, hunkIdx int) string {
 	return fmt.Sprintf("%s#%d#%d", path, rev, hunkIdx)
 }
 
+func (a *App) scrollReview(up bool) {
+	if a.screen == nil {
+		return
+	}
+	_, height := a.screen.Size()
+	// The full review view reserves five rows for the app and three for headers.
+	visible := max(1, height-8)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fi, hi := a.view.SelectedReviewIdx, a.view.SelectedHunkIdx
+	if fi < 0 || fi >= len(a.review.Files) {
+		return
+	}
+	f := a.review.Files[fi]
+	if hi < 0 || hi >= len(f.Hunks) {
+		return
+	}
+	exp := a.expandedHunks[reviewExpandKey(f.Path, f.Revision, hi)]
+	last := max(0, len(exp.Above)+len(f.Hunks[hi].Lines)+len(exp.Below)-visible)
+	step := min(5, visible)
+	if up {
+		step = -step
+	}
+	a.reviewScroll = max(0, min(last, min(last, a.reviewScroll)+step))
+}
+
 // NextHunk advances the selected hunk cursor in the current review file.
 func (a *App) NextHunk() {
 	a.mu.Lock()
@@ -22,6 +48,7 @@ func (a *App) NextHunk() {
 	f := a.review.Files[a.view.SelectedReviewIdx]
 	if a.view.SelectedHunkIdx+1 < len(f.Hunks) {
 		a.view.SelectedHunkIdx++
+		a.reviewScroll = 0
 	}
 }
 
@@ -31,6 +58,7 @@ func (a *App) PrevHunk() {
 	defer a.mu.Unlock()
 	if a.view.SelectedHunkIdx > 0 {
 		a.view.SelectedHunkIdx--
+		a.reviewScroll = 0
 	}
 }
 
@@ -263,6 +291,7 @@ func (a *App) drawReviewInRect(r Rect) {
 	rev := a.review
 	selFile := a.view.SelectedReviewIdx
 	selHunk := a.view.SelectedHunkIdx
+	scroll := a.reviewScroll
 	var expanded map[string]expandedHunkContext
 	if len(a.expandedHunks) > 0 {
 		expanded = make(map[string]expandedHunkContext, len(a.expandedHunks))
@@ -278,7 +307,7 @@ func (a *App) drawReviewInRect(r Rect) {
 		}
 	}
 	a.mu.RUnlock()
-	hdr := fmt.Sprintf("Review files (%d) — n/N:hunk e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
+	hdr := fmt.Sprintf("Review files (%d) — n/N:hunk PgUp/Dn:scroll e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
 	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, tcell.StyleDefault.Bold(true))
 	if r.H < 2 {
 		return
@@ -287,6 +316,10 @@ func (a *App) drawReviewInRect(r Rect) {
 	// Split file list on the left and structured hunk diff viewport on the right when wide enough.
 	listW := r.W
 	var diffR Rect
+	if r.W < 56 && len(rev.Files) > 0 {
+		listW = 0
+		diffR = Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
+	}
 	if r.W >= 56 {
 		listW = max(24, r.W*30/100)
 		diffR = Rect{X: r.X + listW + 1, Y: r.Y + 1, W: r.W - listW - 1, H: r.H - 1}
@@ -296,8 +329,10 @@ func (a *App) drawReviewInRect(r Rect) {
 	}
 
 	y := r.Y + 1
-	for i, f := range rev.Files {
-		if y >= r.Y+r.H {
+	firstFile := max(0, selFile-(r.H-2))
+	for i := firstFile; i < len(rev.Files); i++ {
+		f := rev.Files[i]
+		if listW == 0 || y >= r.Y+r.H {
 			break
 		}
 		cur := "  "
@@ -325,7 +360,9 @@ func (a *App) drawReviewInRect(r Rect) {
 		drawClippedText(a.screen, diffR.X, dy, diffR.W, "(no pending hunks)", tcell.StyleDefault.Dim(true))
 		return
 	}
-	for hi, h := range f.Hunks {
+	// Anchor the selected header even when the preceding hunk fills the screen.
+	for hi := selHunk; hi < len(f.Hunks); hi++ {
+		h := f.Hunks[hi]
 		if dy >= diffR.Y+diffR.H {
 			break
 		}
@@ -347,8 +384,14 @@ func (a *App) drawReviewInRect(r Rect) {
 		}
 		drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%sHunk #%d %s (+%d -%d · ↑%d/↓%d ctx)", marker, hi+1, h.Header, h.Added, h.Removed, remUp, remDown), hStyle)
 		dy++
+		skip := 0
+		if isSel {
+			skip = min(scroll, max(0, len(exp.Above)+len(h.Lines)+len(exp.Below)-max(1, diffR.Y+diffR.H-dy)))
+		}
 		drawLines := func(lines []appport.ReviewDiffLine) {
-			for _, ln := range lines {
+			n := min(len(lines), skip)
+			skip -= n
+			for _, ln := range lines[n:] {
 				if dy >= diffR.Y+diffR.H {
 					return
 				}

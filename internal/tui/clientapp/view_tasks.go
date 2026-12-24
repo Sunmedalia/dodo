@@ -3,6 +3,7 @@ package clientapp
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"dodo/internal/appport"
@@ -36,11 +37,18 @@ func (a *App) CreateTask(ctx context.Context, title, spec, agent string) (apppor
 	if !ok {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, "no run selected")
 	}
+	return a.createTask(ctx, run.ID, title, spec, agent)
+}
+
+func (a *App) createTask(ctx context.Context, runID, title, spec, agent string) (appport.RunActionResult, error) {
+	if a.client.Tasks == nil {
+		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
+	}
 	if strings.TrimSpace(agent) == "" {
 		agent = "dodo"
 	}
 	res, err := a.client.Tasks.CreateTask(ctx, appport.CreateTaskRequest{
-		RunID: run.ID,
+		RunID: runID,
 		Title: title,
 		Spec:  spec,
 		Agent: agent,
@@ -144,49 +152,72 @@ func (a *App) ResolveSelectedGate(ctx context.Context, choice string) error {
 		return appport.NewError(appport.CodeNotFound, "no open gate on selected task")
 	}
 	choice = strings.TrimSpace(choice)
-	if len(openGate.Options) > 0 {
-		if choice == "" {
-			choice = "1"
-		} else {
-			for i, opt := range openGate.Options {
+	if choice == "" {
+		lines := []string{openGate.Question}
+		for i, opt := range openGate.Options {
+			lines = append(lines, fmt.Sprintf("%d. %s", i+1, opt))
+		}
+		a.openPrompt("resolve_gate", "Answer gate "+openGate.ID, promptBinding{gate: *openGate, lines: lines})
+		return nil
+	}
+	return a.resolveGate(ctx, *openGate, choice)
+}
+
+func (a *App) resolveGate(ctx context.Context, gate appport.GateSummary, choice string) error {
+	if len(gate.Options) > 0 {
+		n, err := strconv.Atoi(choice)
+		if err != nil {
+			for i, opt := range gate.Options {
 				if strings.EqualFold(strings.TrimSpace(opt), choice) {
-					choice = fmt.Sprintf("%d", i+1)
+					n = i + 1
 					break
 				}
 			}
 		}
-	} else if choice == "" {
-		a.openPrompt("resolve_gate", "Resolve Gate: "+openGate.Question, "")
-		return nil
+		if n < 1 || n > len(gate.Options) {
+			err := appport.NewError(appport.CodeInvalidArgument, "choose one of the listed gate options")
+			a.setError(err)
+			return err
+		}
+		choice = strconv.Itoa(n)
 	}
-	if err := a.client.Tasks.ResolveGate(ctx, openGate.ID, choice); err != nil {
+	if err := a.client.Tasks.ResolveGate(ctx, gate.ID, choice); err != nil {
 		a.setError(err)
 		return err
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Resolved gate %s: %s", openGate.ID, choice)
+	a.view.StatusNotice = fmt.Sprintf("Resolved gate %s: %s", gate.ID, choice)
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
 
-// IntegrateSelectedRun integrates completed task branches on the selected run.
-func (a *App) IntegrateSelectedRun(ctx context.Context) (appport.RunActionResult, error) {
-	if a.client.Tasks == nil {
-		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
-	}
+func (a *App) previewIntegration(ctx context.Context) {
 	run, ok := a.selectedRun()
-	if !ok {
-		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, "no run selected")
+	if !ok || a.client.Tasks == nil {
+		return
 	}
-	res, err := a.client.Tasks.IntegrateRun(ctx, run.ID)
+	diff, err := a.client.Tasks.DiffRun(ctx, run.ID)
+	if err != nil {
+		a.setError(err)
+		return
+	}
+	if diff.TreeHash == "" {
+		a.setError(appport.NewError(appport.CodeUnsupported, "daemon did not return a review fingerprint"))
+		return
+	}
+	a.openPrompt("integrate_run", "Review integration "+run.ID, promptBinding{runID: run.ID, treeHash: diff.TreeHash, lines: []string{diff.Output}})
+}
+
+func (a *App) integrateRun(ctx context.Context, runID, hash string) (appport.RunActionResult, error) {
+	res, err := a.client.Tasks.IntegrateRun(ctx, runID, hash)
 	if err != nil {
 		a.setError(err)
 		return res, err
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Integrated run " + run.ID
+	a.view.StatusNotice = "Integrated run " + runID
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil
@@ -201,8 +232,15 @@ func (a *App) VerifySelectedRun(ctx context.Context, testCmd string, confirmed b
 	if !ok {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, "no run selected")
 	}
+	return a.verifyRun(ctx, run.ID, testCmd, confirmed)
+}
+
+func (a *App) verifyRun(ctx context.Context, runID, testCmd string, confirmed bool) (appport.RunActionResult, error) {
+	if a.client.Tasks == nil {
+		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
+	}
 	res, err := a.client.Tasks.VerifyRun(ctx, appport.VerifyRunRequest{
-		RunID:       run.ID,
+		RunID:       runID,
 		TestCommand: strings.TrimSpace(testCmd),
 		Confirmed:   confirmed,
 	})
@@ -213,7 +251,7 @@ func (a *App) VerifySelectedRun(ctx context.Context, testCmd string, confirmed b
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Verified run " + run.ID
+	a.view.StatusNotice = "Verified run " + runID
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil

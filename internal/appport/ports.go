@@ -368,7 +368,8 @@ type TaskPort interface {
 	CreateTask(ctx context.Context, req CreateTaskRequest) (RunActionResult, error)
 	StartWorker(ctx context.Context, req StartWorkerRequest) (RunActionResult, error)
 	RunEvents(ctx context.Context, runID string, since int64) ([]TaskEventSummary, error)
-	IntegrateRun(ctx context.Context, runID string) (RunActionResult, error)
+	DiffRun(ctx context.Context, runID string) (RunActionResult, error)
+	IntegrateRun(ctx context.Context, runID, confirmedTreeHash string) (RunActionResult, error)
 	VerifyRun(ctx context.Context, req VerifyRunRequest) (RunActionResult, error)
 	ResolveGate(ctx context.Context, gateID, choice string) error
 	StopWorker(ctx context.Context, workerID string) error

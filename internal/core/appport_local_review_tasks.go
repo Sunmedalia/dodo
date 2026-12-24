@@ -24,11 +24,11 @@ func daemonReviewLinesToAppPort(lines []daemon.MuxReviewDiffLine) []appport.Revi
 	return out
 }
 
-func (c *localAppClient) ListReviewFiles(_ context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
+func (c *localAppClient) ListReviewFiles(ctx context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.ReviewSnapshot{}, err
 	}
-	resp, err := c.m.muxReviewList(daemon.MuxReviewListRequest{WorkspaceID: workspaceID})
+	resp, err := daemon.CollectReviewPages(ctx, workspaceID, c.m.muxReviewList)
 	if err != nil {
 		return appport.ReviewSnapshot{}, mapControlErr(err)
 	}
@@ -233,11 +233,23 @@ func (c *localAppClient) RunEvents(ctx context.Context, runID string, since int6
 	return out, nil
 }
 
-func (c *localAppClient) IntegrateRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
+func (c *localAppClient) DiffRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.RunActionResult{}, err
 	}
-	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.integrate", ID: runID, Run: runID})
+	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.diff", ID: runID, Run: runID})
+	res := convertOrchActionResult(resp)
+	if err != nil {
+		return res, mapOrchLocalErr(err)
+	}
+	return res, nil
+}
+
+func (c *localAppClient) IntegrateRun(ctx context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
+	if err := c.requireManager(); err != nil {
+		return appport.RunActionResult{}, err
+	}
+	resp, err := c.m.Orchestration().Orchestrate(ctx, orchestration.Request{Op: "run.integrate", ID: runID, Run: runID, ConfirmedTreeHash: confirmedTreeHash})
 	res := convertOrchActionResult(resp)
 	if err != nil {
 		return res, mapOrchLocalErr(err)
@@ -312,6 +324,7 @@ func convertOrchActionResult(resp orchestration.Response) appport.RunActionResul
 		DispatchID:   resp.DispatchID,
 		WorkerID:     resp.WorkerID,
 		Output:       resp.Output,
+		TreeHash:     resp.TreeHash,
 		Verification: convertOrchVerification(resp.Verification),
 	}
 }

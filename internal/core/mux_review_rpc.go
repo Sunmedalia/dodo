@@ -19,9 +19,9 @@ import (
 )
 
 const (
-	reviewAbsentHash       = "absent"
-	maxReviewHashBytes     = 16 << 20 // 16 MiB cap prevents FIFO/huge-file DoS
-	maxReviewListDiffBytes = 2 << 20  // 2 MiB budget keeps RPC frames safely under 4 MiB
+	reviewAbsentHash   = "absent"
+	maxReviewHashBytes = 16 << 20 // 16 MiB cap prevents FIFO/huge-file DoS
+	maxReviewPageBytes = 3 << 20  // Leave space for the daemon envelope and page metadata.
 )
 
 func hashReviewBytes(data []byte) string {
@@ -309,8 +309,20 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 	}
 	stateGen, files := ws.Review.SnapshotFiles()
 	resp.StateGen = stateGen
-	diffBudget := maxReviewListDiffBytes
-	for _, f := range files {
+	if req.FileOffset < 0 || req.ByteOffset < 0 {
+		return resp, invalidControl("invalid review cursor")
+	}
+	if req.FileOffset != 0 || req.ByteOffset != 0 {
+		if req.ExpectedStateGen != stateGen {
+			return resp, staleControl("review changed while reading pages")
+		}
+		if req.FileOffset >= len(files) {
+			return resp, invalidControl("invalid review cursor")
+		}
+	}
+	remaining := maxReviewPageBytes
+	for i := req.FileOffset; i < len(files); i++ {
+		f := files[i]
 		status := "accepted"
 		if f.Pending() {
 			status = "pending"
@@ -319,18 +331,7 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 		// represent the exact same reviewed content (preventing diff/hash tearing).
 		contentHash := reviewSnapshotContentHash(f)
 		hunks, totalOld, totalNew := buildReviewHunks(f)
-		rawDiff := formatReviewFileDiff(f)
-		if len(rawDiff) > diffBudget {
-			if diffBudget > 64 {
-				rawDiff = strings.ToValidUTF8(rawDiff[:diffBudget-32], "") + "\n... [diff truncated]\n"
-				diffBudget = 0
-			} else {
-				rawDiff = ""
-			}
-		} else {
-			diffBudget -= len(rawDiff)
-		}
-		resp.Files = append(resp.Files, daemon.MuxReviewFile{
+		file := daemon.MuxReviewFile{
 			Path:          f.AbsPath,
 			RelPath:       f.RelPath,
 			Status:        status,
@@ -338,12 +339,38 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 			Removed:       f.Removed,
 			Revision:      f.Rev,
 			ContentHash:   contentHash,
-			Diff:          rawDiff,
+			Diff:          formatReviewFileDiff(f),
 			Hunks:         hunks,
 			TotalOldLines: totalOld,
 			TotalNewLines: totalNew,
 			CanUndo:       f.CanUndo(),
-		})
+		}
+		// Count JSON escapes, line metadata and both representations of the diff.
+		raw, err := json.Marshal(file)
+		if err != nil {
+			return resp, err
+		}
+		if len(raw)+1 > remaining && len(resp.Files) > 0 {
+			resp.NextFile = i
+			break
+		}
+		if len(raw)+1 > maxReviewPageBytes || req.ByteOffset != 0 {
+			if req.ByteOffset >= len(raw) {
+				return resp, invalidControl("invalid review byte offset")
+			}
+			// []byte is base64 encoded on the wire. Split even a single long
+			// line losslessly, and never present a partial hunk as actionable.
+			end := min(len(raw), req.ByteOffset+maxReviewPageBytes*3/4)
+			resp.FileChunk = raw[req.ByteOffset:end]
+			if end < len(raw) {
+				resp.NextFile, resp.NextByte = i, end
+			} else if i+1 < len(files) {
+				resp.NextFile = i + 1
+			}
+			break
+		}
+		remaining -= len(raw) + 1
+		resp.Files = append(resp.Files, file)
 	}
 	return resp, nil
 }

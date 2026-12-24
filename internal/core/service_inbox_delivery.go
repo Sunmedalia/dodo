@@ -108,13 +108,18 @@ func (s *InboxService) snapshotDeliverySidecarLocked() []InboxDeliveryRecord {
 	return records
 }
 
-func (s *InboxService) persistDeliverySidecar(records []InboxDeliveryRecord) {
+func (s *InboxService) persistDeliverySidecar() {
 	path := s.deliverySidecarPath()
 	if path == "" {
 		return
 	}
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	// Snapshot only after serializing writers. An earlier update can reach
+	// this point after a later one has already been flushed.
+	s.deliveryMu.RLock()
+	records := s.snapshotDeliverySidecarLocked()
+	s.deliveryMu.RUnlock()
 	if len(records) == 0 {
 		_ = os.Remove(path)
 		return
@@ -144,9 +149,8 @@ func (s *InboxService) recordDelivery(rec InboxDeliveryRecord) {
 			delete(s.deliveries, oldestID)
 		}
 	}
-	snap := s.snapshotDeliverySidecarLocked()
 	s.deliveryMu.Unlock()
-	s.persistDeliverySidecar(snap)
+	s.persistDeliverySidecar()
 }
 
 func matchesDeliveryReader(reader string, aliases []string, target string) bool {
@@ -210,13 +214,9 @@ func (s *InboxService) recordDeliveryAcked(reader string, aliases []string, ids 
 		s.deliveries[id] = rec
 		changed = true
 	}
-	var snap []InboxDeliveryRecord
-	if changed {
-		snap = s.snapshotDeliverySidecarLocked()
-	}
 	s.deliveryMu.Unlock()
 	if changed {
-		s.persistDeliverySidecar(snap)
+		s.persistDeliverySidecar()
 	}
 }
 
@@ -232,13 +232,9 @@ func (s *InboxService) pruneDeliveries(ids []uint64) {
 			changed = true
 		}
 	}
-	var snap []InboxDeliveryRecord
-	if changed {
-		snap = s.snapshotDeliverySidecarLocked()
-	}
 	s.deliveryMu.Unlock()
 	if changed {
-		s.persistDeliverySidecar(snap)
+		s.persistDeliverySidecar()
 	}
 }
 
@@ -275,13 +271,9 @@ func (s *InboxService) pruneMissingDeliveries(clearAll bool) {
 			}
 		}
 	}
-	var snap []InboxDeliveryRecord
-	if changed {
-		snap = s.snapshotDeliverySidecarLocked()
-	}
 	s.deliveryMu.Unlock()
 	if changed {
-		s.persistDeliverySidecar(snap)
+		s.persistDeliverySidecar()
 	}
 }
 
@@ -414,9 +406,8 @@ func (s *InboxService) RetryScheduleNotification(_ context.Context, msgRef strin
 		}
 	}
 	s.deliveries[id] = cur
-	snap := s.snapshotDeliverySidecarLocked()
 	s.deliveryMu.Unlock()
-	s.persistDeliverySidecar(snap)
+	s.persistDeliverySidecar()
 	if err == nil {
 		s.emitChange()
 	}
@@ -446,9 +437,8 @@ func (s *InboxService) MarkDeliveryCompleted(msgRef string) bool {
 	rec.LastError = ""
 	rec.UpdatedAt = time.Now().UTC()
 	s.deliveries[id] = rec
-	snap := s.snapshotDeliverySidecarLocked()
 	s.deliveryMu.Unlock()
-	s.persistDeliverySidecar(snap)
+	s.persistDeliverySidecar()
 	return true
 }
 
@@ -480,13 +470,9 @@ func (s *InboxService) MarkRunTargetDeliveriesCompleted(runID, targetPane string
 		s.deliveries[id] = rec
 		n++
 	}
-	var snap []InboxDeliveryRecord
-	if n > 0 {
-		snap = s.snapshotDeliverySidecarLocked()
-	}
 	s.deliveryMu.Unlock()
 	if n > 0 {
-		s.persistDeliverySidecar(snap)
+		s.persistDeliverySidecar()
 		s.emitChange()
 	}
 	return n

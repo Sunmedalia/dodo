@@ -16,6 +16,7 @@ import (
 )
 
 const orchestrationHelp = `dodo run create|list|show|events|ack|diff|artifacts|integrate|verify [id]
+dodo run integrate <id> --confirmed-tree-hash <treeHash from run diff>
 dodo task create|list|show|wait|retry|ask [id]
 dodo worker start|list|done|stop [id]
 dodo gate list|resolve [id]

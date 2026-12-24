@@ -314,7 +314,13 @@ func (s *Session) StartLoop(cfg harness.LoopConfig, defaultMaxIterations int) er
 		s.mu.Unlock()
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if norm.Timeout > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), norm.Timeout)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 	lc := &loopController{
 		ctx:    ctx,
 		cancel: cancel,
@@ -375,12 +381,7 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 		}
 	}()
 
-	var deadline <-chan time.Time
-	if state.Config.Timeout > 0 {
-		t := time.NewTimer(state.Config.Timeout)
-		defer t.Stop()
-		deadline = t.C
-	}
+	defer lc.cancel()
 
 	publish := func() {
 		s.mu.Lock()
@@ -412,6 +413,14 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 		state.NextRunAt = time.Time{}
 		publish()
 		emitNotice(notice)
+	}
+
+	finishContext := func() {
+		if errors.Is(lc.ctx.Err(), context.DeadlineExceeded) {
+			finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
+		} else {
+			finish(harness.LoopCancelled, "cancelled", "")
+		}
 	}
 
 	drainSignals := func(ch chan struct{}) {
@@ -448,10 +457,7 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 		for paused {
 			select {
 			case <-lc.ctx.Done():
-				finish(harness.LoopCancelled, "cancelled", "")
-				return
-			case <-deadline:
-				finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
+				finishContext()
 				return
 			case <-lc.resume:
 				paused = false
@@ -463,15 +469,12 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 		}
 
 		if !s.waitTurnIdle(lc.ctx) {
-			finish(harness.LoopCancelled, "cancelled", "")
+			finishContext()
 			return
 		}
 		select {
 		case <-lc.ctx.Done():
-			finish(harness.LoopCancelled, "cancelled", "")
-			return
-		case <-deadline:
-			finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
+			finishContext()
 			return
 		case <-lc.pause:
 			enterPaused("", "", "Loop paused.")
@@ -507,7 +510,7 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 			state.Status = harness.LoopWaiting
 			publish()
 			if !s.waitTurnIdle(lc.ctx) {
-				finish(harness.LoopCancelled, "cancelled", "")
+				finishContext()
 				return
 			}
 			continue
@@ -517,7 +520,7 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 			state.TotalCostNano += deltaCost
 		}
 		if lc.ctx.Err() != nil {
-			finish(harness.LoopCancelled, "cancelled", "")
+			finishContext()
 			return
 		}
 		if res.Status == TurnCancelled || errors.Is(sendErr, context.Canceled) {
@@ -548,6 +551,10 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 			}
 			if state.Config.UntilCmd != "" {
 				met, out, denied := s.sess.EvaluateLoopUntilCmd(lc.ctx, state.Config.UntilCmd)
+				if lc.ctx.Err() != nil {
+					finishContext()
+					return
+				}
 				state.LastUntilOut = truncateHeadUTF8(out, 1200)
 				if denied {
 					enterPaused("", "until command denied by permission policy", "Loop paused: --until command denied by permission policy.")
@@ -593,13 +600,9 @@ func (s *Session) runManagedLoop(lc *loopController, state harness.LoopState) {
 				}
 			}
 			enterPaused("", "", "Loop paused.")
-		case <-deadline:
-			timer.Stop()
-			finish(harness.LoopCompleted, "timeout", fmt.Sprintf("Loop stopped after reaching timeout (%s).", state.Config.Timeout))
-			return
 		case <-lc.ctx.Done():
 			timer.Stop()
-			finish(harness.LoopCancelled, "cancelled", "")
+			finishContext()
 			return
 		}
 	}
@@ -669,35 +672,23 @@ func (s *Session) TriggerLoopNow() error {
 func (s *Session) StopLoop() error {
 	s.mu.Lock()
 	lc := s.loopCtrl
-	has := lc != nil || (s.loopState != nil && s.loopState.IsActive())
-	s.mu.Unlock()
-	if !has {
-		return errors.New("no active /loop run to stop")
-	}
-	s.stopManagedLoop(true)
-	return nil
-}
-
-func (s *Session) stopManagedLoop(cancelActiveTurn bool) {
-	s.mu.Lock()
-	lc := s.loopCtrl
-	s.mu.Unlock()
 	if lc != nil {
+		s.mu.Unlock()
+		// Only iterations inherit this context. A manual turn may be using
+		// the session while the loop is paused or waiting.
 		lc.cancel()
-		if cancelActiveTurn {
-			s.Cancel()
-		}
 		<-lc.done
-		return
+		return nil
 	}
-	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.loopState != nil && s.loopState.IsActive() {
 		cp := *s.loopState
 		cp.Status = harness.LoopCancelled
 		cp.NextRunAt = time.Time{}
 		s.loopState = &cp
+		return nil
 	}
-	s.mu.Unlock()
+	return errors.New("no active /loop run to stop")
 }
 
 func truncateHeadUTF8(s string, maxBytes int) string {

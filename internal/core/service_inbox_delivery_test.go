@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"dodo/internal/daemon"
@@ -195,3 +196,47 @@ func (s *stubInboxLocator) PaneRefByID(int) string                    { return "
 func (s *stubInboxLocator) PaneAliases(int, int) (string, []string)   { return "main", nil }
 func (s *stubInboxLocator) LivePaneAddrs() map[string]bool            { return map[string]bool{"pn_w42": true} }
 func (s *stubInboxLocator) MatchingAgentPanes(string) []InboxPaneInfo { return nil }
+
+type slowFirstPersist struct {
+	InboxStore
+	calls         atomic.Int32
+	held, release chan struct{}
+}
+
+func (st *slowFirstPersist) Path() string {
+	if st.calls.Add(1) == 2 {
+		close(st.held)
+		<-st.release
+	}
+	return st.InboxStore.Path()
+}
+
+func TestDeliveryCannotRegressWhenEarlierWriterArrivesLast(t *testing.T) {
+	st, err := inbox.Open(filepath.Join(t.TempDir(), "inbox.jsonl"), inbox.DefaultMaxMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := &slowFirstPersist{InboxStore: st, held: make(chan struct{}), release: make(chan struct{})}
+	svc := NewInboxService(InboxServiceOptions{Store: sp})
+	msg, err := st.Post(inbox.Message{From: "coord", To: "worker", Body: "task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		svc.recordDelivery(InboxDeliveryRecord{MessageID: msg.ID, DisplayID: msg.DisplayID(), State: DeliveryScheduled, RunID: "r", Target: "worker"})
+		close(done)
+	}()
+	<-sp.held
+	if svc.MarkRunTargetDeliveriesCompleted("r", "worker") != 1 {
+		t.Fatal("did not mark completed")
+	}
+	close(sp.release)
+	<-done
+	before, _ := svc.DeliveryStatus(msg.DisplayID())
+	restart := NewInboxService(InboxServiceOptions{Store: st})
+	after, _ := restart.DeliveryStatus(msg.DisplayID())
+	if after.State != before.State {
+		t.Fatalf("before restart=%s after restart=%s", before.State, after.State)
+	}
+}

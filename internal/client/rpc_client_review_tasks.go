@@ -26,8 +26,12 @@ func toReviewLines(lines []daemon.MuxReviewDiffLine) []appport.ReviewDiffLine {
 }
 
 func (c *RPCClient) ListReviewFiles(ctx context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
-	var resp daemon.MuxReviewListResponse
-	if err := c.control(ctx, daemon.ActionMuxReviewList, daemon.MuxReviewListRequest{WorkspaceID: workspaceID}, &resp); err != nil {
+	resp, err := daemon.CollectReviewPages(ctx, workspaceID, func(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
+		var page daemon.MuxReviewListResponse
+		err := c.control(ctx, daemon.ActionMuxReviewList, req, &page)
+		return page, err
+	})
+	if err != nil {
 		return appport.ReviewSnapshot{}, mapRPCErr(err)
 	}
 	out := appport.ReviewSnapshot{WorkspaceID: resp.WorkspaceID, StateGen: resp.StateGen}
@@ -176,6 +180,7 @@ func toRunActionResult(resp daemon.MuxOrchestrationResponse) appport.RunActionRe
 		DispatchID:   resp.DispatchID,
 		WorkerID:     resp.WorkerID,
 		Output:       resp.Output,
+		TreeHash:     resp.TreeHash,
 		Verification: toVerificationSummary(resp.Verification),
 	}
 }
@@ -317,9 +322,17 @@ func (c *RPCClient) RunEvents(ctx context.Context, runID string, since int64) ([
 	return out, nil
 }
 
-func (c *RPCClient) IntegrateRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
+func (c *RPCClient) DiffRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
 	var resp daemon.MuxOrchestrationResponse
-	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.integrate", ID: runID, Run: runID}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.diff", ID: runID, Run: runID}, &resp); err != nil {
+		return toRunActionResult(decodeOrchErrPayload(err)), mapRPCErr(err)
+	}
+	return toRunActionResult(resp), nil
+}
+
+func (c *RPCClient) IntegrateRun(ctx context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
+	var resp daemon.MuxOrchestrationResponse
+	if err := c.control(ctx, daemon.ActionOrchestrate, daemon.MuxOrchestrationRequest{Op: "run.integrate", ID: runID, Run: runID, ConfirmedTreeHash: confirmedTreeHash}, &resp); err != nil {
 		return toRunActionResult(decodeOrchErrPayload(err)), mapRPCErr(err)
 	}
 	return toRunActionResult(resp), nil

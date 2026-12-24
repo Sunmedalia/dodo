@@ -28,7 +28,7 @@ func (a *App) paletteCommands() []paletteCommand {
 		{ID: "new-tab-term", Label: "New Tab (Terminal)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "terminal", "Term") }},
 		{ID: "new-tab-agent", Label: "New Tab (Agent)", Run: func(ctx context.Context) { _, _ = a.NewTab(ctx, "agent", "Agent") }},
 		{ID: "close-tab", Label: "Close Active Tab", Run: func(ctx context.Context) { _ = a.CloseActiveTab(ctx) }},
-		{ID: "new-workspace", Label: "New Workspace...", Run: func(context.Context) { a.openPrompt("new_workspace", "New Workspace Title", "") }},
+		{ID: "new-workspace", Label: "New Workspace...", Run: func(context.Context) { a.openPrompt("new_workspace", "New Workspace Title", promptBinding{}) }},
 		{ID: "view-workbench", Label: "View: Workbench (BSP Splits)", Run: func(context.Context) { a.SetView(ViewWorkbench) }},
 		{ID: "view-agent", Label: "View: Agent", Run: func(context.Context) { a.SetView(ViewAgent) }},
 		{ID: "view-review", Label: "View: Review Diff", Run: func(context.Context) { a.SetView(ViewReview) }},
@@ -105,12 +105,26 @@ func (a *App) OpenRestoreReport(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-func (a *App) openPrompt(action, title, initial string) {
+// Keep the original target across background refreshes and list reordering.
+type promptBinding struct {
+	runID    string
+	gate     appport.GateSummary
+	treeHash string
+	lines    []string
+	scroll   int
+}
+
+func (a *App) openPrompt(action, title string, binding promptBinding) {
+	if a.screen != nil && len(binding.lines) > 0 {
+		w, _ := a.screen.Size()
+		binding.lines = wrapPromptLines(binding.lines, max(1, min(w-4, 72)-2))
+	}
 	a.mu.Lock()
+	a.prompt = binding
 	a.view.Overlay = OverlayPrompt
 	a.view.PromptAction = action
 	a.view.PromptTitle = title
-	a.view.PromptValue = initial
+	a.view.PromptValue = ""
 	a.mu.Unlock()
 }
 
@@ -203,6 +217,11 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	case tcell.KeyTab:
 		if activeView == ViewAgent || activeView == ViewWorkbench {
 			a.ToggleLatestBlock()
+		}
+		return false
+	case tcell.KeyPgUp, tcell.KeyPgDn:
+		if activeView == ViewReview {
+			a.scrollReview(ev.Key() == tcell.KeyPgUp)
 		}
 		return false
 	case tcell.KeyUp:
@@ -299,10 +318,12 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 	case ViewTasks:
 		switch str {
 		case "c":
-			a.openPrompt("create_run", "New Orchestration Run Title", "")
+			a.openPrompt("create_run", "New Orchestration Run Title", promptBinding{})
 			return true
 		case "t":
-			a.openPrompt("create_task", "New Task Title", "")
+			if run, ok := a.selectedRun(); ok {
+				a.openPrompt("create_task", "New task for "+run.ID, promptBinding{runID: run.ID})
+			}
 			return true
 		case "s":
 			_, _ = a.StartSelectedWorker(ctx)
@@ -317,10 +338,12 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 			_ = a.ResolveSelectedGate(ctx, "")
 			return true
 		case "I":
-			_, _ = a.IntegrateSelectedRun(ctx)
+			a.previewIntegration(ctx)
 			return true
 		case "V":
-			a.openPrompt("verify_run", "Verify Run (blank=safe check, or enter confirmed test cmd)", "")
+			if run, ok := a.selectedRun(); ok {
+				a.openPrompt("verify_run", "Verify "+run.ID, promptBinding{runID: run.ID, lines: []string{run.Integration, "Enter a test command or leave blank for whitespace checks."}})
+			}
 			return true
 		}
 	case ViewTerminal:
@@ -375,6 +398,7 @@ func (a *App) moveSelection(delta int) {
 		next := a.view.SelectedReviewIdx + delta
 		if next >= 0 && next < len(a.review.Files) {
 			a.view.SelectedReviewIdx = next
+			a.reviewScroll = 0
 			a.view.SelectedHunkIdx = 0
 		}
 	case ViewTasks:
@@ -400,6 +424,7 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 	if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlQ {
 		a.mu.Lock()
 		a.view.Overlay = OverlayNone
+		a.prompt = promptBinding{}
 		a.mu.Unlock()
 		return
 	}
@@ -443,6 +468,17 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 		a.mu.Unlock()
 	case OverlayPrompt:
 		switch ev.Key() {
+		case tcell.KeyUp, tcell.KeyDown, tcell.KeyPgUp, tcell.KeyPgDn:
+			step := 1
+			if ev.Key() == tcell.KeyPgUp || ev.Key() == tcell.KeyPgDn {
+				step = 8
+			}
+			if ev.Key() == tcell.KeyUp || ev.Key() == tcell.KeyPgUp {
+				step = -step
+			}
+			a.mu.Lock()
+			a.prompt.scroll = max(0, min(len(a.prompt.lines)-1, a.prompt.scroll+step))
+			a.mu.Unlock()
 		case tcell.KeyBackspace:
 			a.mu.Lock()
 			if len(a.view.PromptValue) > 0 {
@@ -453,10 +489,12 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 		case tcell.KeyEnter:
 			a.mu.Lock()
 			action := a.view.PromptAction
+			binding := a.prompt
+			a.prompt = promptBinding{}
 			val := strings.TrimSpace(a.view.PromptValue)
 			a.view.Overlay = OverlayNone
 			a.mu.Unlock()
-			a.executePromptAction(ctx, action, val)
+			a.executePromptAction(ctx, action, val, binding)
 		case tcell.KeyRune:
 			a.mu.Lock()
 			a.view.PromptValue += ev.Str()
@@ -503,7 +541,7 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 	}
 }
 
-func (a *App) executePromptAction(ctx context.Context, action, val string) {
+func (a *App) executePromptAction(ctx context.Context, action, val string, binding promptBinding) {
 	switch action {
 	case "new_workspace":
 		if val != "" {
@@ -515,13 +553,17 @@ func (a *App) executePromptAction(ctx context.Context, action, val string) {
 		}
 	case "create_task":
 		if val != "" {
-			_, _ = a.CreateTask(ctx, val, "", "dodo")
+			_, _ = a.createTask(ctx, binding.runID, val, "", "dodo")
 		}
 	case "verify_run":
-		_, _ = a.VerifySelectedRun(ctx, val, val != "")
+		_, _ = a.verifyRun(ctx, binding.runID, val, val != "")
+	case "integrate_run":
+		if val == "yes" {
+			_, _ = a.integrateRun(ctx, binding.runID, binding.treeHash)
+		}
 	case "resolve_gate":
 		if val != "" {
-			_ = a.ResolveSelectedGate(ctx, val)
+			_ = a.resolveGate(ctx, binding.gate, val)
 		}
 	}
 }
@@ -555,6 +597,7 @@ func (a *App) drawOverlay(w, h int) {
 	pIdx := a.view.PaletteIdx
 	prTitle := a.view.PromptTitle
 	prVal := a.view.PromptValue
+	binding := a.prompt
 	diag := a.diagnostics
 	rest := a.restoreStatus
 	a.mu.RUnlock()
@@ -599,11 +642,20 @@ func (a *App) drawOverlay(w, h int) {
 		}
 	case OverlayPrompt:
 		inner := drawBox(a.screen, box, prTitle, true)
-		if inner.Y+1 < inner.Y+inner.H {
-			drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, "> "+prVal, tcell.StyleDefault.Bold(true))
+		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+prVal, tcell.StyleDefault.Bold(true))
+		hint := "Enter: confirm · Esc: cancel"
+		if binding.treeHash != "" {
+			hint = "Type yes to integrate · Esc: cancel"
 		}
-		if inner.Y+3 < inner.Y+inner.H {
-			drawClippedText(a.screen, inner.X, inner.Y+3, inner.W, "Enter: confirm · Esc: cancel", tcell.StyleDefault.Dim(true))
+		if len(binding.lines) > inner.H-2 {
+			hint += " · ↑/↓ scroll"
+		}
+		drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, hint, tcell.StyleDefault.Dim(true))
+		for i, line := range binding.lines[binding.scroll:] {
+			if i >= inner.H-2 {
+				break
+			}
+			drawClippedText(a.screen, inner.X, inner.Y+2+i, inner.W, line, tcell.StyleDefault)
 		}
 	case OverlayDiagnostics:
 		inner := drawBox(a.screen, box, "Diagnostics Summary (Esc to close)", true)

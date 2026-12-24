@@ -476,6 +476,28 @@ func drawClippedText(scr tcell.Screen, x0, y, maxW int, text string, style tcell
 	}
 }
 
+// Preserve the ends of long patch lines and gate options in the scrollable prompt.
+func wrapPromptLines(lines []string, width int) []string {
+	var out []string
+	for _, line := range lines {
+		for _, row := range strings.Split(line, "\n") {
+			start, cols := 0, 0
+			g := uniseg.NewGraphemes(row)
+			for g.Next() {
+				w := max(1, g.Width())
+				if cols > 0 && cols+w > width {
+					at, _ := g.Positions()
+					out = append(out, row[start:at])
+					start, cols = at, 0
+				}
+				cols += w
+			}
+			out = append(out, row[start:])
+		}
+	}
+	return out
+}
+
 func drawBox(scr tcell.Screen, r Rect, title string, focused bool) Rect {
 	if r.W < 2 || r.H < 2 {
 		return Rect{}
