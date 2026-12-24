@@ -294,8 +294,12 @@ func resolveOfflineInboxPath(cfgPath, dirFlag, fileOverride string) string {
 //   - handled == false: no live daemon was reachable, so offline JSONL fallback
 //     is appropriate.
 func callMuxInbox(g muxGlobalOpts, req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, bool, error) {
+	return callMuxInboxWithEnv(g, req, defaultMuxCLIEnv())
+}
+
+func callMuxInboxWithEnv(g muxGlobalOpts, req daemon.MuxInboxRequest, env muxCLIEnv) (daemon.MuxInboxResponse, bool, error) {
 	explicitDaemon := strings.TrimSpace(g.SocketPath) != "" || strings.TrimSpace(g.DaemonID) != ""
-	d, err := resolveMuxDaemon(g)
+	d, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		if explicitDaemon {
 			return daemon.MuxInboxResponse{}, true, err
@@ -310,7 +314,7 @@ func callMuxInbox(g muxGlobalOpts, req daemon.MuxInboxRequest) (daemon.MuxInboxR
 		req.Action = "scoped-" + req.Action
 	}
 	var resp daemon.MuxInboxResponse
-	if err := daemon.Control(ctx, d.SocketPath, daemon.ActionMuxInbox, req, &resp); err != nil {
+	if err := env.client().Control(ctx, d.SocketPath, daemon.ActionMuxInbox, req, &resp); err != nil {
 		var ce *daemon.ControlError
 		if strings.HasPrefix(req.Action, "scoped-") && strings.Contains(err.Error(), "unknown inbox action") {
 			return daemon.MuxInboxResponse{}, true, errors.New("restart this project's Dodo daemon to enable recipient-scoped ack/unack")
@@ -428,7 +432,7 @@ func inboxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, countOnly, defa
 
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
-		if r, handled, err := callMuxInbox(g, req); handled {
+		if r, handled, err := callMuxInboxWithEnv(g, req, env); handled {
 			if err != nil {
 				return 1, err
 			}

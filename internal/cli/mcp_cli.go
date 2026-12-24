@@ -99,7 +99,7 @@ func mcpCmdGroup(ctx context.Context, g muxGlobalOpts, args []string, env muxCLI
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = config.ResolveGlobalConfigPath("")
 	}
-	d, err := resolveMuxDaemon(opts)
+	d, err := resolveMuxDaemonWithEnv(opts, env)
 	if err != nil {
 		return 1, err
 	}
@@ -109,7 +109,7 @@ func mcpCmdGroup(ctx context.Context, g muxGlobalOpts, args []string, env muxCLI
 		groupmcp.DaemonBackend{SocketPath: d.SocketPath},
 		caller,
 		groupmcp.Options{
-			Version: currentBuildInfo().Version,
+			Version: env.buildInfo().Version,
 			Stderr:  env.Stderr,
 		},
 	)

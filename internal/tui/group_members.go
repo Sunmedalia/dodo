@@ -281,8 +281,8 @@ func (a *App) openGroupMembers(id string) {
 		return
 	}
 	title := "Manage members"
-	if eng, err := a.mgr.GroupEngine(); err == nil {
-		if g, err := eng.Store().GetGroup(id); err == nil {
+	if gp := a.groupPort(); gp != nil {
+		if g, err := gp.GetGroup(id); err == nil {
 			title += " · #" + g.Name
 		}
 	}

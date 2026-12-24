@@ -11,7 +11,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -164,7 +164,7 @@ func waitAutoCompactMsgEvaluated(t *testing.T, disp *groupDispatcher, memberID s
 	return memberAutoCompactState{}
 }
 
-func waitForAutoCompactEvent(t *testing.T, evCh <-chan daemon.MuxEvent, groupID, alias string) daemon.MuxEvent {
+func waitForAutoCompactEvent(t *testing.T, evCh <-chan events.Event, groupID, alias string) events.Event {
 	t.Helper()
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
@@ -176,7 +176,7 @@ func waitForAutoCompactEvent(t *testing.T, evCh <-chan daemon.MuxEvent, groupID,
 			}
 		case <-deadline.C:
 			t.Fatalf("timed out waiting for auto_compacted event for group=%s alias=%s", groupID, alias)
-			return daemon.MuxEvent{}
+			return events.Event{}
 		}
 	}
 }
@@ -852,7 +852,7 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 			gi >= 0 && strings.Contains(gemOut[gi:], "\r")
 	})
 
-	events := make(map[string]daemon.MuxEvent, 2)
+	events := make(map[string]events.Event, 2)
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	for len(events) < 2 {

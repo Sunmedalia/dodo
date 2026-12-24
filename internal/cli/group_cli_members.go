@@ -125,7 +125,7 @@ func groupCmdEditMember(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	if *restart {
 		timeout = 60 * time.Second
 	}
-	resp, err := callGroupRPC(*opts, timeout, req)
+	resp, err := callGroupRPCWithEnv(*opts, timeout, req, env)
 	if err != nil {
 		return 1, err
 	}
@@ -157,7 +157,7 @@ func groupCmdCandidates(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.candidates", Group: *grp})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.candidates", Group: *grp}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -232,7 +232,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		v := true
 		adminPtr = &v
 	}
-	resp, err := callGroupRPC(*opts, 60*time.Second, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 60*time.Second, group.Request{
 		Op:               "group.add_member",
 		Group:            pos[0],
 		AgentID:          *agentID,
@@ -249,7 +249,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		ReasoningEffort:  *effort,
 		PrivilegeMode:    *privilege,
 		AutoSuffixAlias:  *alias == "",
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -272,12 +272,12 @@ func groupCmdRemove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if len(pos) < 2 {
 		return 1, errors.New("usage: dodo group remove <group> <alias> [--close-pane]")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:        "group.remove_member",
 		Group:     pos[0],
 		Alias:     pos[1],
 		ClosePane: *closePane,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -301,12 +301,12 @@ func groupCmdWake(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("usage: dodo group wake <group> [@alias...] [--visible] [--json]")
 	}
 	hidden := !*visible
-	resp, err := callGroupRPC(*opts, 60*time.Second, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 60*time.Second, group.Request{
 		Op:            "group.wake",
 		Group:         pos[0],
 		Targets:       pos[1:],
 		ManagedHidden: &hidden,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -350,11 +350,11 @@ func groupCmdHide(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) < 1 {
 		return 1, errors.New("usage: dodo group hide <group> [@alias...] [--json]")
 	}
-	resp, err := callGroupRPC(*opts, 30*time.Second, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 30*time.Second, group.Request{
 		Op:      "group.hide",
 		Group:   pos[0],
 		Targets: pos[1:],
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}

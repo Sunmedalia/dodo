@@ -26,6 +26,16 @@ Checks:
    - pure/isolated TUI subpackages (tui/{tty,attach,md,color,fuzzy,table,composer}):
      transitive Deps cannot include parent internal/tui, internal/core, or internal/cli;
      tui/{tty,attach} also cannot transitively depend on internal/terminal
+   - internal/core/events: pure stdlib; cannot depend on any dodo/* internal
+     package, tcell, ultraviolet, x/vt, or x/ansi
+   - internal/core/{ports,session,muxrpc}: cannot transitively depend on exact
+     dodo/internal/core, tui, cli, terminal, clipboard, or tcell
+   - anti-bypass source checks:
+     - internal/tui prod code cannot call .GroupEngine(, .Backend(,
+       gitservice.SnapshotWorktreeChanges(, skills.Discover(,
+       tools.DiscoverWorkspaceMCP(, or llm.FetchModels(
+     - internal/cli prod code cannot declare package-level mutable
+       runtimeHooks / activeBuild / runtimeMu globals
 """
 
 from __future__ import annotations
@@ -173,6 +183,63 @@ def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+CORE_SUBPKGS_NO_CORE = {
+    "dodo/internal/core/ports",
+    "dodo/internal/core/session",
+    "dodo/internal/core/muxrpc",
+}
+
+TUI_FORBIDDEN_BYPASSES = (
+    ".GroupEngine(",
+    ".Backend(",
+    "gitservice.SnapshotWorktreeChanges(",
+    "skills.Discover(",
+    "tools.DiscoverWorkspaceMCP(",
+    "llm.FetchModels(",
+)
+
+CLI_GLOBAL_RE = re.compile(r"^var\s+(?:runtimeHooks|activeBuild|runtimeMu)\b")
+CLI_GLOBAL_BLOCK_ENTRY_RE = re.compile(r"^\s*(?:runtimeHooks|activeBuild|runtimeMu)\b")
+
+
+def check_anti_bypass(root: pathlib.Path) -> list[str]:
+    errors: list[str] = []
+    tui_dir = root / "internal" / "tui"
+    if tui_dir.is_dir():
+        for p in sorted(tui_dir.glob("*.go")):
+            if p.name.endswith("_test.go"):
+                continue
+            rel = p.relative_to(root).as_posix()
+            for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith("//"):
+                    continue
+                for needle in TUI_FORBIDDEN_BYPASSES:
+                    if needle in line:
+                        errors.append(f"anti-bypass: {rel}:{lineno} contains forbidden bypass {needle}")
+
+    cli_dir = root / "internal" / "cli"
+    if cli_dir.is_dir():
+        for p in sorted(cli_dir.glob("*.go")):
+            if p.name.endswith("_test.go"):
+                continue
+            rel = p.relative_to(root).as_posix()
+            in_var_block = False
+            for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                stripped = line.strip()
+                if stripped.startswith("//"):
+                    continue
+                if stripped.startswith("var ("):
+                    in_var_block = True
+                    continue
+                if in_var_block and stripped == ")":
+                    in_var_block = False
+                    continue
+                if CLI_GLOBAL_RE.match(line) or (in_var_block and CLI_GLOBAL_BLOCK_ENTRY_RE.match(line)):
+                    errors.append(f"anti-bypass: {rel}:{lineno} declares forbidden package-level global: {stripped}")
+    return errors
+
+
 def check_imports(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
     proc = subprocess.run(
@@ -214,6 +281,20 @@ def check_imports(root: pathlib.Path) -> list[str]:
         for dep in deps:
             if dep == path:
                 continue
+            if path == "dodo/internal/core/events":
+                if dep.startswith("dodo/") or has_prefix(dep, "github.com/gdamore/tcell") or has_prefix(dep, "github.com/charmbracelet/ultraviolet") or has_prefix(dep, "github.com/charmbracelet/x/vt") or has_prefix(dep, "github.com/charmbracelet/x/ansi"):
+                    errors.append(f"dep: pure package {path} must not transitively depend on {dep}")
+
+            if path in CORE_SUBPKGS_NO_CORE:
+                if dep == "dodo/internal/core" or any(has_prefix(dep, f) for f in (
+                    "dodo/internal/tui",
+                    "dodo/internal/cli",
+                    "dodo/internal/terminal",
+                    "dodo/internal/clipboard",
+                    "github.com/gdamore/tcell",
+                )):
+                    errors.append(f"dep: core subpackage {path} must not transitively depend on {dep}")
+
             for forbid in TRANSITIVE_FORBIDDEN.get(path, ()):
                 if has_prefix(dep, forbid):
                     errors.append(f"dep: {path} must not transitively depend on {dep}")
@@ -254,13 +335,14 @@ def main() -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
     size_errors, size_warnings = check_file_sizes(root)
     import_errors = check_imports(root)
+    bypass_errors = check_anti_bypass(root)
 
     if size_warnings:
         print(f"arch warnings ({len(size_warnings)} files > {SOFT_LIMIT} lines):")
         for w in size_warnings:
             print(f"  WARN {w}")
 
-    all_errors = size_errors + import_errors
+    all_errors = size_errors + import_errors + bypass_errors
     if all_errors:
         print(f"arch check FAILED ({len(all_errors)} violation(s)):", file=sys.stderr)
         for e in all_errors:
@@ -270,7 +352,7 @@ def main() -> int:
     print(
         f"arch check passed: 0 files > {HARD_LIMIT} lines, "
         f"{len(size_warnings)} warning(s) > {SOFT_LIMIT} lines, "
-        "0 direct/transitive import-boundary violations"
+        "0 direct/transitive import-boundary or anti-bypass violations"
     )
     return 0
 

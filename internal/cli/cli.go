@@ -148,46 +148,18 @@ func ProjectSocket(cfgPath, targetDir string, noSession bool, resumeID string, e
 }
 
 func projectSocket(cfgPath, targetDir string, noSession bool, resumeID string, exact bool) (string, bool, string, error) {
-	return ProjectSocket(cfgPath, targetDir, noSession, resumeID, exact, currentBuildInfo())
+	return ProjectSocket(cfgPath, targetDir, noSession, resumeID, exact, defaultBuildInfo())
 }
 
 // Run parses CLI arguments and dispatches either a pure CLI subcommand or one
-// of the runtime callbacks supplied via hooks.
+// of the runtime callbacks supplied via hooks without mutating package globals.
 func Run(args []string, build BuildInfo, hooks RuntimeHooks) (int, error) {
-	setRuntime(build, hooks)
-	build = currentBuildInfo()
+	return New(Options{Build: build, Hooks: hooks}).Run(args)
+}
 
-	if len(args) > 0 {
-		switch args[0] {
-		case "run", "task", "worker", "gate", "workflow":
-			return orchestrationCLI(args)
-		}
-	}
-
-	if len(args) >= 1 && (args[0] == "mux" || args[0] == "mx") {
-		return runMuxCLI(args[1:])
-	}
-	if len(args) >= 1 && args[0] == "hook" {
-		return runHookCLI(args[1:])
-	}
-	if len(args) >= 1 && args[0] == "inbox" {
-		return runInboxCLI(args[1:])
-	}
-	if len(args) >= 1 && args[0] == "group" {
-		return runGroupCLI(args[1:])
-	}
-	if len(args) >= 1 && args[0] == "mcp" {
-		return runMCPCLI(args[1:])
-	}
-	if len(args) >= 1 && args[0] == "config" {
-		return runConfigCLI(args[1:])
-	}
-	if len(args) >= 1 && (args[0] == "search-sessions" || args[0] == "search") {
-		return runSearchSessionsCLI(args[1:])
-	}
-	if len(args) >= 1 && args[0] == "daemon" {
-		return runDaemonSubcommandCLI(args[1:])
-	}
+func runRootFlags(args []string, env muxCLIEnv) (int, error) {
+	build := env.buildInfo()
+	hooks := env.runtimeHooks()
 
 	fs := flag.NewFlagSet("dodo", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -279,9 +251,9 @@ func Run(args []string, build BuildInfo, hooks RuntimeHooks) (int, error) {
 
 	if *showVersion {
 		if build.BuildID != "" && build.BuildID != "dev" {
-			fmt.Printf("dodo %s (%s)\n", build.Version, build.BuildID)
+			fmt.Fprintf(env.stdout(), "dodo %s (%s)\n", build.Version, build.BuildID)
 		} else {
-			fmt.Println("dodo", build.Version)
+			fmt.Fprintln(env.stdout(), "dodo", build.Version)
 		}
 		return 0, nil
 	}

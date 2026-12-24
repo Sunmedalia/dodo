@@ -552,7 +552,7 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 	}
 	unstage := gf.Staged() && !gf.Changed()
 	root := ws.Root
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
@@ -560,9 +560,9 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 		defer cancel()
 		var err error
 		if unstage {
-			err = backend.GitUnstageFile(ctx, root, gf)
+			err = backend.UnstageFile(ctx, root, gf)
 		} else {
-			err = backend.GitStageFile(ctx, root, gf)
+			err = backend.StageFile(ctx, root, gf)
 		}
 		if err == nil {
 			_ = rev.RefreshFromGit(ctx)
@@ -595,7 +595,7 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 		return
 	}
 	root := ws.Root
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
@@ -603,9 +603,9 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 		defer cancel()
 		var err error
 		if stage {
-			err = backend.GitStageAll(ctx, root)
+			err = backend.StageAll(ctx, root)
 		} else {
-			err = backend.GitUnstageAll(ctx, root)
+			err = backend.UnstageAll(ctx, root)
 		}
 		if err == nil {
 			_ = rev.RefreshFromGit(ctx)
@@ -649,7 +649,7 @@ func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File
 	targetLine := f.Hunks[hunkIdx].CurrStartLine + 1
 	root := ws.Root
 	relPath := f.RelPath
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
@@ -658,18 +658,18 @@ func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File
 		var err error
 		unstaged := false
 		// Try matching an unstaged worktree hunk first; if none, try unstaging a staged hunk.
-		hunks, hErr := backend.GitFileHunks(ctx, root, relPath, false)
+		hunks, hErr := backend.FileHunks(ctx, root, relPath, false)
 		if hErr != nil {
 			err = hErr
 		} else if matched, found := matchGitHunkForLine(hunks, targetLine); found {
-			err = backend.GitStageHunk(ctx, root, matched)
+			err = backend.StageHunk(ctx, root, matched)
 		} else {
-			shunks, sErr := backend.GitFileHunks(ctx, root, relPath, true)
+			shunks, sErr := backend.FileHunks(ctx, root, relPath, true)
 			if sErr != nil {
 				err = sErr
 			} else if matched, found := matchGitHunkForLine(shunks, targetLine); found {
 				unstaged = true
-				err = backend.GitUnstageHunk(ctx, root, matched)
+				err = backend.UnstageHunk(ctx, root, matched)
 			} else {
 				err = fmt.Errorf("no matching git hunk at line %d (use s to stage whole file)", targetLine)
 			}

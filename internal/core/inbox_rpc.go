@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 )
@@ -747,7 +748,7 @@ func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
 			overflow[k]++
 			continue
 		}
-		m.publishEvent(daemon.MuxEvent{
+		m.publishEvent(events.Event{
 			Type:      "inbox.acked",
 			InboxFrom: msg.From, InboxTo: msg.To, InboxKind: msg.Kind, InboxRecipient: recipient, InboxRef: msg.RecipientRef, InboxID: msg.DisplayID(),
 			WorkspaceID: msg.WorkspaceID,
@@ -756,7 +757,7 @@ func (m *WorkspaceManager) publishAckEvents(recipient string, ids []uint64) {
 		})
 	}
 	for _, k := range order {
-		m.publishEvent(daemon.MuxEvent{
+		m.publishEvent(events.Event{
 			Type:           "inbox.acked",
 			InboxFrom:      k.from,
 			InboxTo:        recipient,

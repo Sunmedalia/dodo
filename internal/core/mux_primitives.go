@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 )
 
 // SwapPanes swaps the layout slots of paneAID and paneBID within the same
@@ -143,7 +143,7 @@ func (m *WorkspaceManager) BreakPane(paneID int, tabTitle string) (*WorkspaceTab
 	wsID, newTabID := ws.ID, newTab.ID
 	m.mu.Unlock()
 
-	m.publishEvent(daemon.MuxEvent{Type: "tab.created", WorkspaceID: wsID, TabID: newTabID, PaneID: paneID})
+	m.publishEvent(events.Event{Type: "tab.created", WorkspaceID: wsID, TabID: newTabID, PaneID: paneID})
 	m.emitChange()
 	return newTab, nil
 }

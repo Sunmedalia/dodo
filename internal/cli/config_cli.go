@@ -14,7 +14,6 @@ import (
 
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 	"dodo/internal/workspace"
 )
 
@@ -23,6 +22,14 @@ type configCLIEnv struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	CWD    string
+	Client DaemonClient
+}
+
+func (e configCLIEnv) client() DaemonClient {
+	if e.Client != nil {
+		return e.Client
+	}
+	return defaultDaemonClient{}
 }
 
 func runConfigCLI(args []string) (int, error) {
@@ -303,7 +310,7 @@ func configCmdReload(args []string, env configCLIEnv) (int, error) {
 	cfgPath, _ := resolveConfigCLIFiles(*cfgFlag, "", env.CWD)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	daemon.NotifyConfigChanged(ctx, cfgPath, "")
+	env.client().NotifyConfigChanged(ctx, cfgPath, "")
 	fmt.Fprintf(env.Stdout, "Sent reload notification for %s\n", cfgPath)
 	return 0, nil
 }
@@ -384,7 +391,7 @@ func configCmdSecret(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Saved secret for provider %q (%s backend)\n", pid, store.BackendName())
 		return 0, nil
 
@@ -399,7 +406,7 @@ func configCmdSecret(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Deleted secret for provider %q\n", pid)
 		return 0, nil
 
@@ -563,7 +570,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Bound secret %q for MCP server %q (%s, target: %s)\n", secretKey, serverID, entry.EffectiveSource(), config.MCPTargetIdentity(entry.Config))
 		return 0, nil
 
@@ -603,7 +610,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Rebound %d secret(s) for MCP server %q (%s) to %s\n", len(collected), serverID, entry.EffectiveSource(), config.MCPTargetIdentity(entry.Config))
 		return 0, nil
 
@@ -664,7 +671,7 @@ func configCmdMCPSecret(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Deleted MCP secret(s) for %q\n", serverID)
 		return 0, nil
 
@@ -712,7 +719,7 @@ func configCmdSecretBackend(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Set secretBackend=%s in %s\n", target, cfgPath)
 		return 0, nil
 
@@ -743,7 +750,7 @@ func configCmdSecretBackend(args []string, env configCLIEnv) (int, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
 		fmt.Fprintf(env.Stdout, "Migrated %d provider key(s) and %d MCP secret record(s) from %s to %s\n", nProv, nMCP, srcName, dstName)
 		return 0, nil
 

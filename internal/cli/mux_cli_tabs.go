@@ -36,7 +36,7 @@ func muxCmdNewTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		title = posArgs[0]
 	}
 	focus := !detach
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -49,7 +49,7 @@ func muxCmdNewTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 	}
 	var resp daemon.MuxNewTabResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxNewTab, daemon.MuxNewTabRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxNewTab, daemon.MuxNewTabRequest{
 		Agent:     agent,
 		Workspace: ws,
 		Kind:      kind,
@@ -83,14 +83,14 @@ func muxCmdListTabs(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxListTabsResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxListTabs, daemon.MuxListTabsRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxListTabs, daemon.MuxListTabsRequest{
 		Workspace: ws,
 	}, &resp); err != nil {
 		return 1, err
@@ -139,14 +139,14 @@ func muxCmdSwitchTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if len(posArgs) == 0 {
 		return 1, errors.New("switch-tab requires a tab spec (t<N>, w<N>:t<N>, tb_<hex>, title, next, or prev)")
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSwitchTab, daemon.MuxSwitchTabRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxSwitchTab, daemon.MuxSwitchTabRequest{
 		Workspace: ws,
 		Tab:       posArgs[0],
 	}, &resp); err != nil {
@@ -175,14 +175,14 @@ func muxCmdRenameTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 		posArgs = posArgs[1:]
 	}
 	title := strings.Join(posArgs, " ")
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRenameTab, daemon.MuxRenameRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxRenameTab, daemon.MuxRenameRequest{
 		Workspace: ws,
 		Tab:       tab,
 		Title:     title,
@@ -223,21 +223,21 @@ func muxCmdKillTab(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if tab == "" && len(posArgs) > 0 {
 		tab = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	if g.Target != "" && tab == strings.TrimSpace(g.Target) && !isTabTarget(tab) {
-		resolved, err := resolvePaneTabRef(ctx, rd.SocketPath, ws, tab)
+		resolved, err := resolvePaneTabRefWithEnv(ctx, rd.SocketPath, ws, tab, env)
 		if err != nil {
 			return 1, err
 		}
 		tab = resolved
 	}
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxKillTab, daemon.MuxKillTabRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxKillTab, daemon.MuxKillTabRequest{
 		Workspace: ws,
 		Tab:       tab,
 		Force:     force,
@@ -266,14 +266,14 @@ func muxCmdRenameWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, 
 		ws = g.Target
 	}
 	title := strings.Join(posArgs, " ")
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRenameWorkspace, daemon.MuxRenameRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxRenameWorkspace, daemon.MuxRenameRequest{
 		Workspace: ws,
 		Title:     title,
 	}, &resp); err != nil {
@@ -299,14 +299,14 @@ func muxCmdRenamePane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 		posArgs = posArgs[1:]
 	}
 	title := strings.Join(posArgs, " ")
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRenamePane, daemon.MuxRenameRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxRenamePane, daemon.MuxRenameRequest{
 		Target: effectivePaneTarget(g.Target, rd),
 		Title:  title,
 	}, &resp); err != nil {
@@ -418,12 +418,16 @@ func isTabTarget(target string) bool {
 // pane UID, term, agent, w1:term, ...) with the same rules as other mux
 // subcommands, and returns the ref of the tab containing it.
 func resolvePaneTabRef(ctx context.Context, sock, wsFilter, target string) (string, error) {
+	return resolvePaneTabRefWithEnv(ctx, sock, wsFilter, target, defaultMuxCLIEnv())
+}
+
+func resolvePaneTabRefWithEnv(ctx context.Context, sock, wsFilter, target string, env muxCLIEnv) (string, error) {
 	t := strings.TrimSpace(target)
 	if wsFilter != "" && !strings.Contains(t, ":") && !strings.HasPrefix(strings.ToLower(t), "pn_") {
 		t = wsFilter + ":" + t
 	}
 	var cap daemon.MuxCaptureResponse
-	if err := daemon.Control(ctx, sock, daemon.ActionMuxCapture, daemon.MuxCaptureRequest{Target: t, LastLines: 1}, &cap); err != nil {
+	if err := env.client().Control(ctx, sock, daemon.ActionMuxCapture, daemon.MuxCaptureRequest{Target: t, LastLines: 1}, &cap); err != nil {
 		return "", fmt.Errorf("resolve -t %s: %w", target, err)
 	}
 	if cap.TabRef == "" {

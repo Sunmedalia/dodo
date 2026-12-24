@@ -159,21 +159,8 @@ func (a *App) SyncFocusWithActivePane() {
 	if p == nil {
 		return
 	}
-	switch p.Kind {
-	case core.PaneAgent:
-		a.focus = FocusAgentInput
-	case core.PaneTerminal:
-		a.focus = FocusTerminal
-	case core.PaneDiff:
-		a.focus = FocusDiff
-	case core.PaneFiles:
-		a.focus = FocusFiles
-	case core.PaneConfig:
-		a.focus = FocusConfig
-	case core.PaneInbox:
-		a.focus = FocusInbox
-	case core.PaneGroup:
-		a.focus = FocusGroupInput
+	if ctrl := a.paneController(p.Kind); ctrl != nil {
+		a.focus = ctrl.DefaultFocus()
 	}
 	a.syncTerminalFocus()
 }

@@ -30,11 +30,11 @@ func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
 			name := strings.TrimSpace(vals["name"])
 			switchTo := bools["switch"]
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			track := switchTo && strings.HasPrefix(fromRef, "refs/remotes/")
 			if switchTo {
 				a.runCheckoutOpAsync(ws, name, "Creating & switching to "+name, func(ctx context.Context) error {
-					return backend.GitCreateBranch(ctx, root, name, fromRef, true, track)
+					return backend.CreateBranch(ctx, root, name, fromRef, true, track)
 				}, func(err error) {
 					if err != nil {
 						a.ToastError("Create branch failed: " + err.Error())
@@ -47,7 +47,7 @@ func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
 				defer cancel()
-				err := backend.GitCreateBranch(ctx, root, name, fromRef, false, false)
+				err := backend.CreateBranch(ctx, root, name, fromRef, false, false)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -82,9 +82,9 @@ func (a *App) openRenameBranchModal(ws *core.Workspace, oldName string) {
 				return nil
 			}
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.runCheckoutOpAsync(ws, "", "Renaming branch", func(ctx context.Context) error {
-				return backend.GitRenameBranch(ctx, root, oldName, newName)
+				return backend.RenameBranch(ctx, root, oldName, newName)
 			}, func(err error) {
 				if err != nil {
 					a.ToastError("Rename failed: " + err.Error())
@@ -111,9 +111,9 @@ func (a *App) openStashPushModal(ws *core.Workspace) {
 		OnSubmit: func(vals map[string]string, _ map[string]bool) error {
 			msg := strings.TrimSpace(vals["message"])
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.runCheckoutOpAsync(ws, "", "Stashing changes", func(ctx context.Context) error {
-				return backend.GitStashPush(ctx, root, msg)
+				return backend.StashPush(ctx, root, msg)
 			}, func(err error) {
 				if err != nil {
 					a.ToastError("Stash failed: " + err.Error())
@@ -149,12 +149,12 @@ func (a *App) openCreatePRModal(ws *core.Workspace) {
 				Draft: bools["draft"],
 			}
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.Toast("Creating pull request…")
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				out, err := backend.GitCreatePullRequest(ctx, root, opts)
+				out, err := backend.CreatePullRequest(ctx, root, opts)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -197,10 +197,10 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 			delBranch := bools["delete"]
 			num := pr.Number
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			if delBranch {
 				a.runCheckoutOpAsync(ws, "", fmt.Sprintf("Merging PR #%d (%s)", num, method), func(ctx context.Context) error {
-					return backend.GitMergePullRequest(ctx, root, num, method, true)
+					return backend.MergePullRequest(ctx, root, num, method, true)
 				}, func(err error) {
 					if err != nil {
 						a.ToastError("Merge PR failed: " + err.Error())
@@ -215,7 +215,7 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				err := backend.GitMergePullRequest(ctx, root, num, method, false)
+				err := backend.MergePullRequest(ctx, root, num, method, false)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -254,12 +254,12 @@ func (a *App) openReviewPRModal(ws *core.Workspace, pr *gitservice.PullRequest) 
 			}
 			num := pr.Number
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.Toast(fmt.Sprintf("Submitting review on PR #%d…", num))
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				err := backend.GitReviewPullRequest(ctx, root, num, action, body)
+				err := backend.ReviewPullRequest(ctx, root, num, action, body)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -292,12 +292,12 @@ func (a *App) openCommentPRModal(ws *core.Workspace, pr *gitservice.PullRequest)
 			body := vals["body"]
 			num := pr.Number
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.Toast(fmt.Sprintf("Posting comment on PR #%d…", num))
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				err := backend.GitCommentPullRequest(ctx, root, num, body)
+				err := backend.CommentPullRequest(ctx, root, num, body)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -341,12 +341,12 @@ func (a *App) openCreateIssueModal(ws *core.Workspace) {
 				Labels: labels,
 			}
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.Toast("Creating issue…")
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				out, err := backend.GitCreateIssue(ctx, root, opts)
+				out, err := backend.CreateIssue(ctx, root, opts)
 				if bgCtx.Err() != nil {
 					return
 				}
@@ -383,12 +383,12 @@ func (a *App) openCommentIssueModal(ws *core.Workspace, issue *gitservice.Issue)
 			body := vals["body"]
 			num := issue.Number
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.Toast(fmt.Sprintf("Posting comment on issue #%d…", num))
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 				defer cancel()
-				err := backend.GitCommentIssue(ctx, root, num, body)
+				err := backend.CommentIssue(ctx, root, num, body)
 				if bgCtx.Err() != nil {
 					return
 				}

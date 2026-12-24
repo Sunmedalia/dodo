@@ -2,7 +2,6 @@ package cli
 
 import (
 	"io"
-	"sync"
 
 	"dodo/internal/config"
 )
@@ -56,38 +55,11 @@ type AttachMuxRequest struct {
 }
 
 // RuntimeHooks decouples the pure CLI module from core/tui/tcell interactive
-// runtimes. The main binary supplies concrete implementations at startup.
+// runtimes. The main binary supplies concrete implementations via constructor DI.
 type RuntimeHooks struct {
 	RunDaemonServer func(opts DaemonServeOptions) error
 	RunStandalone   func(cfg config.Config, target, resumeID string) error
 	AttachLocal     func(cfgPath, targetArg string, noSession bool, resumeID string) (int, error)
 	AttachRemote    func(endpoint, host, remoteDir string) (int, error)
 	AttachMux       func(req AttachMuxRequest) (int, error)
-}
-
-var (
-	runtimeMu    sync.RWMutex
-	activeBuild  = defaultBuildInfo()
-	runtimeHooks RuntimeHooks
-)
-
-func setRuntime(build BuildInfo, hooks RuntimeHooks) {
-	runtimeMu.Lock()
-	activeBuild = normalizeBuildInfo(build)
-	runtimeHooks = hooks
-	runtimeMu.Unlock()
-}
-
-func currentBuildInfo() BuildInfo {
-	runtimeMu.RLock()
-	b := activeBuild
-	runtimeMu.RUnlock()
-	return b
-}
-
-func currentHooks() RuntimeHooks {
-	runtimeMu.RLock()
-	h := runtimeHooks
-	runtimeMu.RUnlock()
-	return h
 }

@@ -216,12 +216,16 @@ Global Flags:
 }
 
 func callGroupRPC(g muxGlobalOpts, timeout time.Duration, req group.Request) (group.Response, error) {
-	req.CallerPaneUID = strings.TrimSpace(os.Getenv("DODO_PANE_UID"))
-	req.CallerPaneRef = strings.TrimSpace(os.Getenv("DODO_PANE_REF"))
+	return callGroupRPCWithEnv(g, timeout, req, defaultMuxCLIEnv())
+}
+
+func callGroupRPCWithEnv(g muxGlobalOpts, timeout time.Duration, req group.Request, env muxCLIEnv) (group.Response, error) {
+	req.CallerPaneUID = strings.TrimSpace(env.getenv("DODO_PANE_UID"))
+	req.CallerPaneRef = strings.TrimSpace(env.getenv("DODO_PANE_REF"))
 	if g.ConfigPath == "" {
 		g.ConfigPath = config.ResolveGlobalConfigPath("")
 	}
-	d, err := resolveMuxDaemon(g)
+	d, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return group.Response{}, err
 	}
@@ -231,7 +235,7 @@ func callGroupRPC(g muxGlobalOpts, timeout time.Duration, req group.Request) (gr
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var resp group.Response
-	if err := daemon.Control(ctx, d.SocketPath, daemon.ActionMuxGroup, req, &resp); err != nil {
+	if err := env.client().Control(ctx, d.SocketPath, daemon.ActionMuxGroup, req, &resp); err != nil {
 		return group.Response{}, err
 	}
 	return resp, nil
@@ -379,7 +383,7 @@ func groupCmdPresets(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.presets"})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.presets"}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -491,7 +495,7 @@ func groupCmdCreate(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		pol = limits.Apply(pol)
 		req.Policy = &pol
 	}
-	resp, err := callGroupRPC(*opts, timeout, req)
+	resp, err := callGroupRPCWithEnv(*opts, timeout, req, env)
 	if err != nil {
 		return 1, err
 	}
@@ -524,11 +528,11 @@ func groupCmdList(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if *showAll && *archivedOnly {
 		return 1, errors.New("use either --all or --archived, not both")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:              "group.list",
 		IncludeArchived: *showAll,
 		ArchivedOnly:    *archivedOnly,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -571,7 +575,7 @@ func groupCmdSetArchived(g muxGlobalOpts, archived bool, args []string, env muxC
 	if len(pos) == 0 {
 		return 1, fmt.Errorf("usage: dodo group %s <group>", opName)
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group." + opName, Group: pos[0]})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group." + opName, Group: pos[0]}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -593,7 +597,7 @@ func groupCmdShow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo group show <group>")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.show", Group: pos[0]})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.show", Group: pos[0]}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -643,7 +647,7 @@ func groupCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if !(*yes || *yesShort) {
 		return 1, errors.New("refusing to delete group without --yes")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.delete", Group: pos[0]})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.delete", Group: pos[0]}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -665,7 +669,7 @@ func groupCmdTopic(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) < 2 {
 		return 1, errors.New(`usage: dodo group topic <group> "<topic>"`)
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.topic", Group: pos[0], Topic: strings.Join(pos[1:], " ")})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.topic", Group: pos[0], Topic: strings.Join(pos[1:], " ")}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -719,7 +723,7 @@ func groupCmdPolicy(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if *timeoutSec > 0 {
 		patch.ReplyTimeoutSec = timeoutSec
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.policy", Group: pos[0], PolicyPatch: patch})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.policy", Group: pos[0], PolicyPatch: patch}, env)
 	if err != nil {
 		return 1, err
 	}

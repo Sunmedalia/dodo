@@ -26,7 +26,7 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 		return 1, err
 	}
 	if listDaemonsOnly {
-		list, err := daemon.List(g.ConfigPath)
+		list, err := env.client().List(g.ConfigPath)
 		if err != nil {
 			return 1, err
 		}
@@ -40,14 +40,14 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 		return 0, formatMuxDaemonsOutput(env.Stdout, list)
 	}
 
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxListResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxList, daemon.MuxListRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxList, daemon.MuxListRequest{
 		Workspace: wsFilter,
 		Kind:      kindFilter,
 	}, &resp); err != nil {
@@ -226,14 +226,14 @@ func muxCmdPorts(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	var singleResp daemon.MuxPortsResponse
 
 	if allDaemons {
-		list, err := daemon.List(g.ConfigPath)
+		list, err := env.client().List(g.ConfigPath)
 		if err != nil {
 			return 1, err
 		}
 		for _, info := range list {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			var resp daemon.MuxPortsResponse
-			err := daemon.Control(ctx, info.SocketPath, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: ws}, &resp)
+			err := env.client().Control(ctx, info.SocketPath, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: ws}, &resp)
 			cancel()
 			if err != nil {
 				continue
@@ -242,13 +242,13 @@ func muxCmdPorts(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		singleResp = daemon.MuxPortsResponse{Ports: allPorts}
 	} else {
-		rd, err := resolveMuxDaemon(g)
+		rd, err := resolveMuxDaemonWithEnv(g, env)
 		if err != nil {
 			return 1, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: ws}, &singleResp); err != nil {
+		if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: ws}, &singleResp); err != nil {
 			return 1, err
 		}
 		allPorts = singleResp.Ports
@@ -304,14 +304,14 @@ func muxCmdPS(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	var singleResp daemon.MuxPSResponse
 
 	if allDaemons {
-		list, err := daemon.List(g.ConfigPath)
+		list, err := env.client().List(g.ConfigPath)
 		if err != nil {
 			return 1, err
 		}
 		for _, info := range list {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			var resp daemon.MuxPSResponse
-			err := daemon.Control(ctx, info.SocketPath, daemon.ActionMuxPS, daemon.MuxPSRequest{
+			err := env.client().Control(ctx, info.SocketPath, daemon.ActionMuxPS, daemon.MuxPSRequest{
 				Workspace:    ws,
 				IncludePorts: &incPorts,
 				NoCache:      noCache,
@@ -324,13 +324,13 @@ func muxCmdPS(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		singleResp = daemon.MuxPSResponse{Workspaces: workspaces}
 	} else {
-		rd, err := resolveMuxDaemon(g)
+		rd, err := resolveMuxDaemonWithEnv(g, env)
 		if err != nil {
 			return 1, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPS, daemon.MuxPSRequest{
+		if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxPS, daemon.MuxPSRequest{
 			Workspace:    ws,
 			IncludePorts: &incPorts,
 			NoCache:      noCache,

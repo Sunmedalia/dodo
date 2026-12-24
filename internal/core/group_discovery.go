@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -45,7 +43,7 @@ func (m *WorkspaceManager) groupEngine() (*group.Engine, *groupDispatcher, error
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := store.RecoverWithLiveness(daemon.ProcessAlive); err != nil {
+	if err := store.RecoverWithLiveness(m.procInspector.Alive); err != nil {
 		_ = store.Close()
 		return nil, nil, err
 	}
@@ -423,7 +421,7 @@ func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCa
 
 	lookPath := func(name string) (string, error) {
 		if resolver == nil {
-			return exec.LookPath(name)
+			return m.cmdRunner.LookPath(name)
 		}
 		res, err := resolver.Resolve(toolpath.ResolveRequest{
 			Primary:       toolpath.Candidate{Command: name},

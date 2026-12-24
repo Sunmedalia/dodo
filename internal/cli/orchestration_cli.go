@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
 	o "dodo/internal/orchestration"
 )
 
@@ -23,11 +22,16 @@ dodo workflow list|unschedule [id]
 Start a project daemon first with dodo mux start .`
 
 func orchestrationCLI(args []string) (int, error) {
+	return orchestrationCLIWithEnv(args, defaultMuxCLIEnv())
+}
+
+func orchestrationCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
+	env = env.normalized()
 	if len(args) < 2 || args[1] == "--help" || args[1] == "-h" {
-		fmt.Println(orchestrationHelp)
+		fmt.Fprintln(env.Stdout, orchestrationHelp)
 		return 0, nil
 	}
-	q := o.Request{Op: args[0] + "." + args[1], Caller: os.Getenv("DODO_PANE_UID"), Dispatch: os.Getenv("DODO_DISPATCH_ID")}
+	q := o.Request{Op: args[0] + "." + args[1], Caller: env.getenv("DODO_PANE_UID"), Dispatch: env.getenv("DODO_DISPATCH_ID")}
 	fs := flag.NewFlagSet(q.Op, flag.ContinueOnError)
 	g, _, _ := extractMuxGlobals(nil)
 	bindCommonMuxFlags(fs, &g)
@@ -103,7 +107,7 @@ func orchestrationCLI(args []string) (int, error) {
 	if wait {
 		q.Op = "task.show"
 	}
-	d, err := resolveMuxDaemon(g)
+	d, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -117,7 +121,7 @@ func orchestrationCLI(args []string) (int, error) {
 	var out o.Response
 	for {
 		out = o.Response{}
-		err = daemon.Control(ctx, d.SocketPath, o.Action, q, &out)
+		err = env.client().Control(ctx, d.SocketPath, o.Action, q, &out)
 		if err != nil {
 			if wait && ctx.Err() != nil {
 				code = 124

@@ -52,6 +52,11 @@ type muxCLIEnv struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Stdin  io.Reader
+	Client DaemonClient
+	Hooks  RuntimeHooks
+	Build  BuildInfo
+	Getenv func(string) string
+	Getwd  func() (string, error)
 }
 
 func defaultMuxCLIEnv() muxCLIEnv {
@@ -67,6 +72,7 @@ func runMuxCLI(args []string) (int, error) {
 }
 
 func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
+	env = env.normalized()
 	globals, rest, err := extractMuxGlobals(args)
 	if err != nil {
 		return 1, err
@@ -85,134 +91,95 @@ func runMuxCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	return code, err
 }
 
-func dispatchMuxSubcommand(globals muxGlobalOpts, sub string, subArgs []string, env muxCLIEnv) (int, error) {
-	switch sub {
-	case "help", "-h", "--help":
+type muxSubcommandFunc func(globals muxGlobalOpts, subArgs []string, env muxCLIEnv) (int, error)
+
+func buildMuxSubcommandRegistry() map[string]muxSubcommandFunc {
+	reg := make(map[string]muxSubcommandFunc, 80)
+	add := func(fn muxSubcommandFunc, names ...string) {
+		for _, n := range names {
+			reg[n] = fn
+		}
+	}
+	add(func(_ muxGlobalOpts, _ []string, env muxCLIEnv) (int, error) {
 		printMuxHelp(env.Stdout)
 		return 0, nil
-	case "start", "new-session", "new":
-		return muxCmdStart(globals, subArgs, env)
-	case "stop", "kill-daemon":
-		return muxCmdStop(globals, subArgs, env)
-	case "restart", "upgrade-restart":
-		return muxCmdRestart(globals, subArgs, env)
-	case "attach", "a":
-		return muxCmdAttach(globals, subArgs, env)
-	case "ls", "list":
-		return muxCmdList(globals, subArgs, env, "tree")
-	case "list-panes", "lsp", "panes":
-		return muxCmdList(globals, subArgs, env, "panes")
-	case "list-workspaces", "lsw", "windows", "ws":
-		return muxCmdList(globals, subArgs, env, "workspaces")
-	case "capture", "capture-pane", "cap":
-		return muxCmdCapture(globals, subArgs, env)
-	case "send", "send-keys":
-		return muxCmdSend(globals, subArgs, env)
-	case "wait":
-		return muxCmdWait(globals, subArgs, env)
-	case "exec", "run":
-		return muxCmdExec(globals, subArgs, env)
-	case "events":
-		return muxCmdEvents(globals, subArgs, env)
-	case "follow", "watch", "tail":
-		return muxCmdFollow(globals, subArgs, env)
-	case "shell-init":
-		return muxCmdShellInit(globals, subArgs, env)
-	case "split", "split-window", "sp":
-		return muxCmdSplit(globals, subArgs, env)
-	case "new-workspace", "new-window", "neww":
-		return muxCmdNewWorkspace(globals, subArgs, env)
-	case "focus", "select-pane", "selectp":
-		return muxCmdFocus(globals, subArgs, env)
-	case "zoom":
-		return muxCmdZoom(globals, subArgs, env)
-	case "resize", "resize-pane", "resizep":
-		return muxCmdResize(globals, subArgs, env)
-	case "layout", "select-layout":
-		return muxCmdLayout(globals, subArgs, env)
-	case "balance", "balance-layout":
-		return muxCmdBalanceLayout(globals, subArgs, env)
-	case "break-pane", "breakp":
-		return muxCmdBreakPane(globals, subArgs, env)
-	case "join-pane", "joinp":
-		return muxCmdJoinPane(globals, subArgs, env)
-	case "sync-panes", "sync-input", "synchronize-panes":
-		return muxCmdSyncInput(globals, subArgs, env)
-	case "popup", "display-popup":
-		return muxCmdPopup(globals, subArgs, env)
-	case "scripts", "list-scripts":
-		return muxCmdScripts(globals, subArgs, env)
-	case "run-script", "script":
-		return muxCmdRunScript(globals, subArgs, env)
-	case "prompt":
-		return muxCmdPrompt(globals, subArgs, env)
-	case "ports":
-		return muxCmdPorts(globals, subArgs, env)
-	case "ps", "overview", "status":
-		return muxCmdPS(globals, subArgs, env)
-	case "search-sessions", "search":
-		if globals.JSON {
+	}, "help", "-h", "--help")
+	add(muxCmdStart, "start", "new-session", "new")
+	add(muxCmdStop, "stop", "kill-daemon")
+	add(muxCmdRestart, "restart", "upgrade-restart")
+	add(muxCmdAttach, "attach", "a")
+	add(func(g muxGlobalOpts, a []string, e muxCLIEnv) (int, error) { return muxCmdList(g, a, e, "tree") }, "ls", "list")
+	add(func(g muxGlobalOpts, a []string, e muxCLIEnv) (int, error) { return muxCmdList(g, a, e, "panes") }, "list-panes", "lsp", "panes")
+	add(func(g muxGlobalOpts, a []string, e muxCLIEnv) (int, error) { return muxCmdList(g, a, e, "workspaces") }, "list-workspaces", "lsw", "windows", "ws")
+	add(muxCmdCapture, "capture", "capture-pane", "cap")
+	add(muxCmdSend, "send", "send-keys")
+	add(muxCmdWait, "wait")
+	add(muxCmdExec, "exec", "run")
+	add(muxCmdEvents, "events")
+	add(muxCmdFollow, "follow", "watch", "tail")
+	add(muxCmdShellInit, "shell-init")
+	add(muxCmdSplit, "split", "split-window", "sp")
+	add(muxCmdNewWorkspace, "new-workspace", "new-window", "neww")
+	add(muxCmdFocus, "focus", "select-pane", "selectp")
+	add(muxCmdZoom, "zoom")
+	add(muxCmdResize, "resize", "resize-pane", "resizep")
+	add(muxCmdLayout, "layout", "select-layout")
+	add(muxCmdBalanceLayout, "balance", "balance-layout")
+	add(muxCmdBreakPane, "break-pane", "breakp")
+	add(muxCmdJoinPane, "join-pane", "joinp")
+	add(muxCmdSyncInput, "sync-panes", "sync-input", "synchronize-panes")
+	add(muxCmdPopup, "popup", "display-popup")
+	add(muxCmdScripts, "scripts", "list-scripts")
+	add(muxCmdRunScript, "run-script", "script")
+	add(muxCmdPrompt, "prompt")
+	add(muxCmdPorts, "ports")
+	add(muxCmdPS, "ps", "overview", "status")
+	add(func(g muxGlobalOpts, subArgs []string, env muxCLIEnv) (int, error) {
+		if g.JSON {
 			subArgs = append([]string{"--json"}, subArgs...)
 		}
-		if globals.Dir != "" {
-			subArgs = append([]string{"--dir", globals.Dir}, subArgs...)
+		if g.Dir != "" {
+			subArgs = append([]string{"--dir", g.Dir}, subArgs...)
 		}
 		return runSearchSessionsCLIWithEnv(subArgs, env)
-	case "hide":
-		return muxCmdHide(globals, subArgs, env)
-	case "show", "restore":
-		return muxCmdShow(globals, subArgs, env)
-	case "toggle":
-		return muxCmdToggle(globals, subArgs, env)
-	case "new-tab":
-		return muxCmdNewTab(globals, subArgs, env)
-	case "list-tabs", "lst", "tabs":
-		return muxCmdListTabs(globals, subArgs, env)
-	case "switch-tab", "select-tab":
-		return muxCmdSwitchTab(globals, subArgs, env)
-	case "rename-tab":
-		return muxCmdRenameTab(globals, subArgs, env)
-	case "kill-tab":
-		return muxCmdKillTab(globals, subArgs, env)
-	case "rename-workspace", "rename-window":
-		return muxCmdRenameWorkspace(globals, subArgs, env)
-	case "rename-pane":
-		return muxCmdRenamePane(globals, subArgs, env)
-	case "respawn-pane", "respawnp":
-		return muxCmdRespawnPane(globals, subArgs, env)
-	case "swap-pane", "swapp":
-		return muxCmdSwapPane(globals, subArgs, env)
-	case "kill-pane", "killp":
-		return muxCmdKillPane(globals, subArgs, env)
-	case "kill-workspace", "kill-window", "killw":
-		return muxCmdKillWorkspace(globals, subArgs, env)
-	case "permissions", "perms":
-		return muxCmdPermissions(globals, subArgs, env)
-	case "approve", "perm":
-		return muxCmdApprove(globals, subArgs, env)
-	case "agent":
-		return muxCmdAgent(globals, subArgs, env)
-	case "open":
-		return muxCmdOpen(globals, subArgs, env)
-	case "dump-layout":
-		return muxCmdDumpLayout(globals, subArgs, env)
-	case "apply", "apply-layout":
-		return muxCmdApplyLayout(globals, subArgs, env)
-	case "save-session":
-		return muxCmdSaveSession(globals, subArgs, env)
-	case "restore-session":
-		return muxCmdRestoreSession(globals, subArgs, env)
-	case "batch":
-		return muxCmdBatch(globals, subArgs, env)
-	case "hook":
-		return runHookCLIWithGlobals(globals, subArgs, env)
-	case "inbox":
-		return runInboxCLIWithGlobals(globals, subArgs, env)
-	case "group":
-		return runGroupCLIWithGlobals(globals, subArgs, env)
-	default:
+	}, "search-sessions", "search")
+	add(muxCmdHide, "hide")
+	add(muxCmdShow, "show", "restore")
+	add(muxCmdToggle, "toggle")
+	add(muxCmdNewTab, "new-tab")
+	add(muxCmdListTabs, "list-tabs", "lst", "tabs")
+	add(muxCmdSwitchTab, "switch-tab", "select-tab")
+	add(muxCmdRenameTab, "rename-tab")
+	add(muxCmdKillTab, "kill-tab")
+	add(muxCmdRenameWorkspace, "rename-workspace", "rename-window")
+	add(muxCmdRenamePane, "rename-pane")
+	add(muxCmdRespawnPane, "respawn-pane", "respawnp")
+	add(muxCmdSwapPane, "swap-pane", "swapp")
+	add(muxCmdKillPane, "kill-pane", "killp")
+	add(muxCmdKillWorkspace, "kill-workspace", "kill-window", "killw")
+	add(muxCmdPermissions, "permissions", "perms")
+	add(muxCmdApprove, "approve", "perm")
+	add(muxCmdAgent, "agent")
+	add(muxCmdOpen, "open")
+	add(muxCmdDumpLayout, "dump-layout")
+	add(muxCmdApplyLayout, "apply", "apply-layout")
+	add(muxCmdSaveSession, "save-session")
+	add(muxCmdRestoreSession, "restore-session")
+	add(muxCmdBatch, "batch")
+	add(runHookCLIWithGlobals, "hook")
+	add(runInboxCLIWithGlobals, "inbox")
+	add(runGroupCLIWithGlobals, "group")
+	return reg
+}
+
+var muxSubcommandRegistry = buildMuxSubcommandRegistry()
+
+func dispatchMuxSubcommand(globals muxGlobalOpts, sub string, subArgs []string, env muxCLIEnv) (int, error) {
+	fn, ok := muxSubcommandRegistry[sub]
+	if !ok {
 		return 1, fmt.Errorf("unknown mux subcommand %q (run 'dodo mux help')", sub)
 	}
+	return fn(globals, subArgs, env)
 }
 
 func printMuxHelp(w io.Writer) {
@@ -360,7 +327,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	var out startResult
 
 	err = daemon.WithRegistryLock(runtimeDir, func() error {
-		list, listErr := daemon.ListInDir(runtimeDir)
+		list, listErr := env.client().ListInDir(runtimeDir)
 		if listErr != nil {
 			return listErr
 		}
@@ -401,7 +368,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		} else {
 			spawnArgs = append(spawnArgs, targetDir)
 		}
-		if err := daemon.SpawnAndWait(exe, spawnArgs, 8*time.Second); err != nil {
+		if err := env.client().SpawnAndWait(exe, spawnArgs, 8*time.Second); err != nil {
 			return err
 		}
 		out = startResult{
@@ -451,7 +418,7 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			g.ConfigPath = abs
 		}
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -459,7 +426,7 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if targetDir == "" {
 		targetDir, _, _ = daemon.ResolveTarget(g.Dir)
 	}
-	hooks := currentHooks()
+	hooks := env.runtimeHooks()
 	if hooks.AttachMux == nil {
 		return 1, errors.New("interactive attach runtime is not available")
 	}
@@ -488,7 +455,7 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(posArgs) > 0 && g.Dir == "" {
 		g.Dir = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -500,7 +467,7 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	var targetInfo *daemon.Info
 	if runtimeDir, rerr := daemon.RuntimeDir(g.ConfigPath); rerr == nil {
-		if list, lerr := daemon.ListInDir(runtimeDir); lerr == nil {
+		if list, lerr := env.client().ListInDir(runtimeDir); lerr == nil {
 			for i := range list {
 				if list[i].SocketPath == rd.SocketPath || (rd.DaemonID != "" && list[i].ID == rd.DaemonID) {
 					targetInfo = &list[i]
@@ -515,7 +482,7 @@ func muxCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			SocketPath: rd.SocketPath,
 			Root:       rd.Root,
 		}
-		if resp, perr := daemon.Ping(rd.SocketPath, 2*time.Second); perr == nil {
+		if resp, perr := env.client().Ping(rd.SocketPath, 2*time.Second); perr == nil {
 			if info.ID == "" {
 				info.ID = resp.ID
 			}
@@ -595,14 +562,14 @@ func muxCmdOpen(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			pathSpec = pathSpec[:idx]
 		}
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxOpenResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxOpen, daemon.MuxOpenRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxOpen, daemon.MuxOpenRequest{
 		Target: strings.TrimSpace(g.Target),
 		Path:   pathSpec,
 		Line:   line,

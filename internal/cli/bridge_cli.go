@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"time"
 
@@ -16,14 +15,19 @@ import (
 )
 
 func runDaemonSubcommandCLI(args []string) (int, error) {
+	return runDaemonSubcommandCLIWithEnv(args, defaultMuxCLIEnv())
+}
+
+func runDaemonSubcommandCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
+	env = env.normalized()
 	if len(args) == 0 {
 		return 1, errors.New("usage: dodo daemon bridge [--dir <path> | --daemon <id> | --socket <path>] [--auto-start]")
 	}
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
 	case "bridge":
-		return runDaemonBridgeCLI(args[1:], os.Stdin, os.Stdout, os.Stderr)
+		return runDaemonBridgeCLI(args[1:], env.Stdin, env.Stdout, env.Stderr)
 	case "help", "-h", "--help":
-		fmt.Fprintln(os.Stdout, "Usage: dodo daemon bridge [--dir <path> | --daemon <id> | --socket <path>] [--config <path>] [--auto-start]")
+		fmt.Fprintln(env.Stdout, "Usage: dodo daemon bridge [--dir <path> | --daemon <id> | --socket <path>] [--config <path>] [--auto-start]")
 		return 0, nil
 	default:
 		return 1, fmt.Errorf("unknown daemon subcommand %q (supported: bridge)", args[0])
@@ -58,7 +62,8 @@ func runDaemonBridgeCLI(args []string, stdin io.Reader, stdout io.Writer, stderr
 		SocketPath: socketPath,
 		Dir:        dir,
 	}
-	rd, err := resolveMuxDaemon(g)
+	env := muxCLIEnv{Stdin: stdin, Stdout: stdout, Stderr: stderr}
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil && autoStart && socketPath == "" && daemonID == "" {
 		startDir := strings.TrimSpace(dir)
 		if startDir == "" {
@@ -74,7 +79,7 @@ func runDaemonBridgeCLI(args []string, stdin io.Reader, stdout io.Writer, stderr
 			}
 			return code, errors.New("auto-start remote daemon failed")
 		}
-		rd, err = resolveMuxDaemon(g)
+		rd, err = resolveMuxDaemonWithEnv(g, env)
 	}
 	if err != nil {
 		return 1, err

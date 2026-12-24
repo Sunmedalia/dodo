@@ -1,0 +1,127 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"time"
+
+	"dodo/internal/daemon"
+)
+
+// ControlClient abstracts RPC calls and event subscriptions against a Dodo daemon.
+type ControlClient interface {
+	Control(ctx context.Context, sockPath, action string, req, resp any) error
+	Subscribe(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onEvent func(json.RawMessage) error) error
+}
+
+// DaemonRegistry abstracts daemon discovery, lifecycle control, and config notifications.
+type DaemonRegistry interface {
+	List(cfgPath string) ([]daemon.Info, error)
+	ListInDir(runtimeDir string) ([]daemon.Info, error)
+	Ping(sockPath string, timeout time.Duration) (daemon.WelcomeResponse, error)
+	ShutdownWithOptions(sockPath string, opts daemon.ShutdownOptions) error
+	SpawnAndWait(exe string, args []string, timeout time.Duration) error
+	NotifyConfigChanged(ctx context.Context, cfgPath, excludeID string)
+}
+
+// DaemonClient combines RPC and registry ports injected into CLI commands.
+type DaemonClient interface {
+	ControlClient
+	DaemonRegistry
+}
+
+type defaultDaemonClient struct{}
+
+func (defaultDaemonClient) Control(ctx context.Context, sockPath, action string, req, resp any) error {
+	return daemon.Control(ctx, sockPath, action, req, resp)
+}
+
+func (defaultDaemonClient) Subscribe(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onEvent func(json.RawMessage) error) error {
+	return daemon.Subscribe(ctx, sockPath, req, onEvent)
+}
+
+func (defaultDaemonClient) List(cfgPath string) ([]daemon.Info, error) {
+	return daemon.List(cfgPath)
+}
+
+func (defaultDaemonClient) ListInDir(runtimeDir string) ([]daemon.Info, error) {
+	return daemon.ListInDir(runtimeDir)
+}
+
+func (defaultDaemonClient) Ping(sockPath string, timeout time.Duration) (daemon.WelcomeResponse, error) {
+	return daemon.Ping(sockPath, timeout)
+}
+
+func (defaultDaemonClient) ShutdownWithOptions(sockPath string, opts daemon.ShutdownOptions) error {
+	return daemon.RequestShutdownWithOptions(sockPath, opts)
+}
+
+func (defaultDaemonClient) SpawnAndWait(exe string, args []string, timeout time.Duration) error {
+	return daemon.SpawnAndWait(exe, args, timeout)
+}
+
+func (defaultDaemonClient) NotifyConfigChanged(ctx context.Context, cfgPath, excludeID string) {
+	daemon.NotifyConfigChanged(ctx, cfgPath, excludeID)
+}
+
+func (e muxCLIEnv) client() DaemonClient {
+	if e.Client != nil {
+		return e.Client
+	}
+	return defaultDaemonClient{}
+}
+
+func (e muxCLIEnv) buildInfo() BuildInfo {
+	return normalizeBuildInfo(e.Build)
+}
+
+func (e muxCLIEnv) runtimeHooks() RuntimeHooks {
+	return e.Hooks
+}
+
+func (e muxCLIEnv) stdout() io.Writer {
+	if e.Stdout != nil {
+		return e.Stdout
+	}
+	return os.Stdout
+}
+
+func (e muxCLIEnv) stderr() io.Writer {
+	if e.Stderr != nil {
+		return e.Stderr
+	}
+	return os.Stderr
+}
+
+func (e muxCLIEnv) stdin() io.Reader {
+	if e.Stdin != nil {
+		return e.Stdin
+	}
+	return os.Stdin
+}
+
+func (e muxCLIEnv) getenv(key string) string {
+	if e.Getenv != nil {
+		return e.Getenv(key)
+	}
+	return os.Getenv(key)
+}
+
+func (e muxCLIEnv) getwd() (string, error) {
+	if e.Getwd != nil {
+		return e.Getwd()
+	}
+	return os.Getwd()
+}
+
+func (e muxCLIEnv) normalized() muxCLIEnv {
+	out := e
+	out.Stdout = e.stdout()
+	out.Stderr = e.stderr()
+	out.Stdin = e.stdin()
+	out.Client = e.client()
+	out.Build = e.buildInfo()
+	return out
+}

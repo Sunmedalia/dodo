@@ -67,8 +67,8 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 	a.spawnBG(func(ctx context.Context) {
 		catalog := discoverGroupCatalog(ctx, c, root)
 		// Reuse custom IDs from other members without copying any credentials.
-		if eng, err := a.mgr.GroupEngine(); err == nil {
-			if recent, err := eng.Store().MemberModels(c.AgentID); err == nil {
+		if gp := a.groupPort(); gp != nil {
+			if recent, err := gp.MemberModels(c.AgentID); err == nil {
 				for _, id := range recent {
 					catalog.add(id)
 				}

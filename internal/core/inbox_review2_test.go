@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -19,8 +20,8 @@ func review2Mgr(t *testing.T) *WorkspaceManager {
 	return m
 }
 
-func review2Drain(ch <-chan daemon.MuxEvent, typ string) []daemon.MuxEvent {
-	var out []daemon.MuxEvent
+func review2Drain(ch <-chan events.Event, typ string) []events.Event {
+	var out []events.Event
 	deadline := time.After(200 * time.Millisecond)
 	for {
 		select {

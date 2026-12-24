@@ -508,9 +508,9 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 			}
 			amend := bools["amend"]
 			root := ws.Root
-			backend := a.mgr.Backend()
+			backend := a.gitPort()
 			a.runCheckoutOpAsync(ws, "", "Committing", func(ctx context.Context) error {
-				return backend.GitCommit(ctx, root, msg, amend)
+				return backend.Commit(ctx, root, msg, amend)
 			}, func(err error) {
 				if err != nil {
 					a.ToastError("Commit failed: " + err.Error())
@@ -532,14 +532,14 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 		return
 	}
 	root := ws.Root
-	backend := a.mgr.Backend()
+	backend := a.gitPort()
 	switch kind {
 	case "fetch":
 		a.Toast("Fetching from remote…")
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 			defer cancel()
-			_, err := backend.GitFetch(ctx, root)
+			_, err := backend.Fetch(ctx, root)
 			if err == nil {
 				_ = ws.Review.RefreshFromGit(ctx)
 			}
@@ -557,7 +557,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 		})
 	case "pull":
 		a.runCheckoutOpAsync(ws, "", "Pulling (--ff-only)", func(ctx context.Context) error {
-			_, err := backend.GitPull(ctx, root)
+			_, err := backend.Pull(ctx, root)
 			return err
 		}, func(err error) {
 			if err != nil {
@@ -595,7 +595,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 				defer cancel()
-				_, err := backend.GitPush(ctx, root, setUpstream)
+				_, err := backend.Push(ctx, root, setUpstream)
 				if err == nil {
 					_ = ws.Review.RefreshFromGit(ctx)
 				}

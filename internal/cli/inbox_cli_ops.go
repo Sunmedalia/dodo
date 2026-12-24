@@ -131,7 +131,7 @@ func inboxCmdMark(g muxGlobalOpts, args []string, env muxCLIEnv, unread bool) (i
 	}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
-		if r, handled, err := callMuxInbox(g, req); handled {
+		if r, handled, err := callMuxInboxWithEnv(g, req, env); handled {
 			if err != nil {
 				return 1, err
 			}
@@ -217,7 +217,7 @@ func inboxCmdGet(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	req := daemon.MuxInboxRequest{Action: "get", MessageID: id, MessageRef: code}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
-		if r, handled, err := callMuxInbox(g, req); handled {
+		if r, handled, err := callMuxInboxWithEnv(g, req, env); handled {
 			if err != nil {
 				return 1, err
 			}
@@ -297,7 +297,7 @@ func inboxCmdDelete(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	req := daemon.MuxInboxRequest{Action: "delete", MessageRefs: pos, SkipInvalid: *skip}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
-		if r, handled, err := callMuxInbox(g, req); handled {
+		if r, handled, err := callMuxInboxWithEnv(g, req, env); handled {
 			if err != nil {
 				return 1, err
 			}
@@ -379,7 +379,7 @@ func inboxCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
-		if r, ok, err := callMuxInbox(g, req); ok {
+		if r, ok, err := callMuxInboxWithEnv(g, req, env); ok {
 			if err != nil {
 				return 1, err
 			}
@@ -426,7 +426,7 @@ func inboxCmdPath(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 0, nil
 	}
 	path := ""
-	if r, ok, err := callMuxInbox(g, daemon.MuxInboxRequest{Action: "path"}); ok && err == nil && r.Path != "" {
+	if r, ok, err := callMuxInboxWithEnv(g, daemon.MuxInboxRequest{Action: "path"}, env); ok && err == nil && r.Path != "" {
 		path = r.Path
 	}
 	if path == "" {
@@ -469,7 +469,7 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("--direct requires --to")
 	}
 	wsID := resolveWorkspaceIDFlag(*ws, *short)
-	d, err := resolveMuxDaemon(g)
+	d, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -480,7 +480,7 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if uid == "" && ref == "" {
 			return 1, errors.New("--for-pane requires Dodo pane environment")
 		}
-		if r, _, e := callMuxInbox(g, daemon.MuxInboxRequest{Action: "identity", Target: firstString(uid, ref)}); e == nil {
+		if r, _, e := callMuxInboxWithEnv(g, daemon.MuxInboxRequest{Action: "identity", Target: firstString(uid, ref)}, env); e == nil {
 			instance = r.Identity
 		}
 	}
@@ -500,7 +500,7 @@ func inboxCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	matchedAny := false
 	errStopWatch := errors.New("inbox watch: done")
-	err = daemon.Subscribe(ctx, d.SocketPath, subReq, func(raw json.RawMessage) error {
+	err = env.client().Subscribe(ctx, d.SocketPath, subReq, func(raw json.RawMessage) error {
 		var ev daemon.MuxEvent
 		if json.Unmarshal(raw, &ev) != nil || !wanted[ev.Type] {
 			return nil

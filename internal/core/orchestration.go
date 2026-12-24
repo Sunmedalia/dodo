@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -217,7 +216,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 		if t.Worktree == "new" {
 			root = m.root
 		}
-		head, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "HEAD").Output()
+		head, err := m.cmdRunner.Output(ctx, "", "git", "-C", root, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return loc, fmt.Errorf("cannot resolve git HEAD, use --worktree current for non-git projects: %w", err)
 		}

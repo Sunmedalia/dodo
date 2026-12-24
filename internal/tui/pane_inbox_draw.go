@@ -47,7 +47,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			ackLbl = " ok Ack All "
 		}
 		drawRightAction(ackLbl, a.styles.Raised.Foreground(a.palette.Success), func() {
-			n := a.mgr.AckInbox("human", 0, nil)
+			n := a.inboxPort().Ack("human", 0, nil)
 			a.Toast(fmt.Sprintf("Marked %d inbox message(s) read", n))
 		})
 	}

@@ -141,8 +141,8 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 				matches: shiftMatches(res.indices),
 			})
 		}
-		if eng, err := a.mgr.GroupEngine(); err == nil && v.groupID != "" {
-			if members, merr := eng.Store().ListMembers(v.groupID); merr == nil {
+		if gp := a.groupPort(); gp != nil && v.groupID != "" {
+			if members, merr := gp.ListMembers(v.groupID); merr == nil {
 				for _, m := range members {
 					var matches []int
 					if token != "" {

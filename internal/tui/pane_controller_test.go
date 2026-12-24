@@ -1,0 +1,130 @@
+package tui
+
+import (
+	"context"
+	"testing"
+
+	"dodo/internal/config"
+	"dodo/internal/core"
+	gitservice "dodo/internal/git"
+	"dodo/internal/group"
+	"dodo/internal/inbox"
+	o "dodo/internal/orchestration"
+)
+
+type stubPaneController struct {
+	kind         core.PaneKind
+	defaultFocus FocusTarget
+	reconciled   bool
+	drawn        bool
+}
+
+func (s *stubPaneController) Kind() core.PaneKind       { return s.kind }
+func (s *stubPaneController) DefaultFocus() FocusTarget { return s.defaultFocus }
+func (s *stubPaneController) ReconcileFocus(FocusTarget) FocusTarget {
+	s.reconciled = true
+	return s.defaultFocus
+}
+func (s *stubPaneController) Draw(*App, *core.Workspace, *core.Pane, core.Rect, bool) {
+	s.drawn = true
+}
+func (s *stubPaneController) HandleWheel(*App, *core.Workspace, *core.Pane, PaneWheelContext) {}
+func (s *stubPaneController) ComposerBuffer(*App, int) *composerBuffer                        { return nil }
+
+func TestPaneControllerRegistryComplete(t *testing.T) {
+	t.Parallel()
+	app := New(AppOptions{Config: config.Default()})
+	kinds := []core.PaneKind{
+		core.PaneAgent,
+		core.PaneTerminal,
+		core.PaneDiff,
+		core.PaneFiles,
+		core.PaneConfig,
+		core.PaneInbox,
+		core.PaneGroup,
+	}
+	for _, k := range kinds {
+		ctrl := app.paneController(k)
+		if ctrl == nil {
+			t.Fatalf("missing PaneController for %q", k)
+		}
+		if ctrl.Kind() != k {
+			t.Fatalf("controller Kind() = %q, want %q", ctrl.Kind(), k)
+		}
+	}
+
+	// Verify agent & group preserve scroll focus on reconcile.
+	if got := app.paneController(core.PaneAgent).ReconcileFocus(FocusAgentLog); got != FocusAgentLog {
+		t.Fatalf("agent reconcileFocus(FocusAgentLog) = %v, want FocusAgentLog", got)
+	}
+	if got := app.paneController(core.PaneGroup).ReconcileFocus(FocusGroupLog); got != FocusGroupLog {
+		t.Fatalf("group reconcileFocus(FocusGroupLog) = %v, want FocusGroupLog", got)
+	}
+
+	// Verify custom stub controller overrides cleanly (OCP).
+	stub := &stubPaneController{kind: core.PaneFiles, defaultFocus: FocusSidebar}
+	app.RegisterPaneController(stub)
+	if got := app.paneController(core.PaneFiles).ReconcileFocus(FocusDiff); got != FocusSidebar || !stub.reconciled {
+		t.Fatalf("custom stub not invoked: got=%v reconciled=%v", got, stub.reconciled)
+	}
+	app.paneController(core.PaneFiles).Draw(app, nil, nil, core.Rect{}, false)
+	if !stub.drawn {
+		t.Fatal("expected custom stub Draw to be invoked")
+	}
+}
+
+func TestTUIWithFakePorts(t *testing.T) {
+	t.Parallel()
+	gp := &fakeGroupPort{
+		groups:  map[string]group.Group{"g1": {ID: "g1", Topic: "old"}},
+		version: 7,
+	}
+	gitp := &fakeGitPort{
+		branches: []gitservice.Branch{{Name: "main", Current: true}},
+	}
+	inp := &fakeInboxPort{
+		latestID: 9,
+		msgs:     []inbox.Message{{ID: 9, Title: "hello"}},
+	}
+	catp := &fakeCatalogPort{
+		mcps: []config.DiscoveredMCPServer{{ID: "mcp-1"}},
+	}
+	orchp := &fakeOrchestrationPort{}
+	dh := &fakeDaemonHostPort{}
+
+	// Zero core.WorkspaceManager constructed!
+	app := New(AppOptions{
+		Config:        config.Default(),
+		Groups:        gp,
+		Git:           gitp,
+		Inbox:         inp,
+		Catalog:       catp,
+		Orchestration: orchp,
+		DaemonHost:    dh,
+	})
+
+	if app.mgr != nil {
+		t.Fatal("expected nil WorkspaceManager in pure fake-port test")
+	}
+	updated, err := app.groupPort().UpdateGroupTopic("g1", "new")
+	if err != nil || updated.Topic != "new" || gp.updatedTopic != "new" {
+		t.Fatalf("groupPort UpdateGroupTopic = (%+v, %v)", updated, err)
+	}
+	branches, err := app.gitPort().Branches(context.Background(), "/repo")
+	if err != nil || len(branches) != 1 || branches[0].Name != "main" {
+		t.Fatalf("gitPort Branches = (%+v, %v)", branches, err)
+	}
+	if id, msg := app.inboxPort().LatestNotice(); id != 9 || msg == nil || msg.Title != "hello" {
+		t.Fatalf("inboxPort LatestNotice = (%d, %+v)", id, msg)
+	}
+	if mcps := app.catalogPort().DiscoverWorkspaceMCP(context.Background(), "/repo", false); len(mcps) != 1 || mcps[0].ID != "mcp-1" {
+		t.Fatalf("catalogPort DiscoverWorkspaceMCP = %+v", mcps)
+	}
+	if _, err := app.orchPort().Orchestrate(context.Background(), o.Request{Op: "run.list"}); err != nil || len(orchp.calls) != 1 {
+		t.Fatalf("orchPort Orchestrate failed: err=%v calls=%d", err, len(orchp.calls))
+	}
+	app.host.MarkSessionDirty()
+	if dh.dirtyCalls != 1 {
+		t.Fatalf("daemon host dirtyCalls = %d, want 1", dh.dirtyCalls)
+	}
+}

@@ -280,7 +280,7 @@ func emitHookEvent(env muxCLIEnv, req daemon.MuxHookRequest, opts muxGlobalOpts,
 		opts.Dir = req.CWD
 	}
 
-	d, err := resolveHookDaemon(opts, req.CWD)
+	d, err := resolveHookDaemonWithEnv(opts, req.CWD, env)
 	if err != nil {
 		if strict {
 			return 1, err
@@ -294,7 +294,7 @@ func emitHookEvent(env muxCLIEnv, req daemon.MuxHookRequest, opts muxGlobalOpts,
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var resp daemon.MuxHookResponse
-	if err := daemon.Control(ctx, d.SocketPath, daemon.ActionMuxHook, req, &resp); err != nil {
+	if err := env.client().Control(ctx, d.SocketPath, daemon.ActionMuxHook, req, &resp); err != nil {
 		if strict {
 			return 1, err
 		}
@@ -438,7 +438,11 @@ func emitHookEvent(env muxCLIEnv, req daemon.MuxHookRequest, opts muxGlobalOpts,
 // inside a live Dodo daemon fall back to matching against each daemon's open
 // workspaces via ActionMuxList.
 func resolveHookDaemon(opts muxGlobalOpts, cwd string) (resolvedDaemon, error) {
-	d, err := resolveMuxDaemon(opts)
+	return resolveHookDaemonWithEnv(opts, cwd, defaultMuxCLIEnv())
+}
+
+func resolveHookDaemonWithEnv(opts muxGlobalOpts, cwd string, env muxCLIEnv) (resolvedDaemon, error) {
+	d, err := resolveMuxDaemonWithEnv(opts, env)
 	if err == nil {
 		return d, nil
 	}
@@ -456,7 +460,7 @@ func resolveHookDaemon(opts muxGlobalOpts, cwd string) (resolvedDaemon, error) {
 	if targetCanon == "" {
 		return d, err
 	}
-	list, listErr := daemon.List(opts.ConfigPath)
+	list, listErr := env.client().List(opts.ConfigPath)
 	if listErr != nil || len(list) == 0 {
 		return d, err
 	}
@@ -465,7 +469,7 @@ func resolveHookDaemon(opts muxGlobalOpts, cwd string) (resolvedDaemon, error) {
 	for _, info := range list {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		var muxList daemon.MuxListResponse
-		rpcErr := daemon.Control(ctx, info.SocketPath, daemon.ActionMuxList, nil, &muxList)
+		rpcErr := env.client().Control(ctx, info.SocketPath, daemon.ActionMuxList, nil, &muxList)
 		cancel()
 		if rpcErr != nil {
 			continue

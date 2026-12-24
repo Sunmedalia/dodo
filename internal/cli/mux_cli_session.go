@@ -28,14 +28,14 @@ func muxCmdDumpLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	if ws == "" && len(posArgs) > 0 {
 		ws = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var spec daemon.MuxLayoutSpec
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxDumpLayout, daemon.MuxTargetRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxDumpLayout, daemon.MuxTargetRequest{
 		Target: ws,
 	}, &spec); err != nil {
 		return 1, err
@@ -74,14 +74,14 @@ func muxCmdApplyLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return 1, fmt.Errorf("invalid layout JSON: %w", err)
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	var resp daemon.MuxApplyLayoutResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxApplyLayout, daemon.MuxApplyLayoutRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxApplyLayout, daemon.MuxApplyLayoutRequest{
 		Workspace:    ws,
 		NewWorkspace: newWS,
 		Force:        force,
@@ -134,14 +134,14 @@ func muxCmdBatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
 	defer cancel()
 	var resp daemon.MuxBatchResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBatch, daemon.MuxBatchRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxBatch, daemon.MuxBatchRequest{
 		Items:       items,
 		StopOnError: stopOnError,
 	}, &resp); err != nil {
@@ -203,14 +203,14 @@ func muxCmdSaveSession(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var resp daemon.MuxSessionSnapshotResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{
 		Path: outPath,
 	}, &resp); err != nil {
 		return 1, err
@@ -234,14 +234,14 @@ func muxCmdRestoreSession(g muxGlobalOpts, args []string, env muxCLIEnv) (int, e
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var resp daemon.MuxSessionSnapshotResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRestoreSession, daemon.MuxSessionSnapshotRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxRestoreSession, daemon.MuxSessionSnapshotRequest{
 		Path:  inPath,
 		Force: force,
 	}, &resp); err != nil {
@@ -270,14 +270,14 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if !daemon.Supported() {
 		return 1, daemon.ErrUnsupported
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	// 1. Persist full workbench snapshot before stopping old daemon (bounded timeout).
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var saveResp daemon.MuxSessionSnapshotResponse
-	if err := daemon.Control(saveCtx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp); err != nil {
+	if err := env.client().Control(saveCtx, rd.SocketPath, daemon.ActionMuxSaveSession, daemon.MuxSessionSnapshotRequest{}, &saveResp); err != nil {
 		if !g.JSON {
 			fmt.Fprintf(env.Stderr, "warning: pre-restart snapshot save failed (older daemon?): %v\n", err)
 		}
@@ -286,7 +286,7 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	// 2. Stop existing daemon cleanly (synthesizing Info when resolved via --socket/env).
 	var targetInfo *daemon.Info
 	if runtimeDir, rerr := daemon.RuntimeDir(g.ConfigPath); rerr == nil {
-		if list, lerr := daemon.ListInDir(runtimeDir); lerr == nil {
+		if list, lerr := env.client().ListInDir(runtimeDir); lerr == nil {
 			for i := range list {
 				if list[i].SocketPath == rd.SocketPath || (rd.DaemonID != "" && list[i].ID == rd.DaemonID) {
 					targetInfo = &list[i]
@@ -302,7 +302,7 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			SocketPath: rd.SocketPath,
 			Root:       rd.Root,
 		}
-		if resp, perr := daemon.Ping(rd.SocketPath, 2*time.Second); perr == nil {
+		if resp, perr := env.client().Ping(rd.SocketPath, 2*time.Second); perr == nil {
 			if info.ID == "" {
 				info.ID = resp.ID
 			}
@@ -361,14 +361,14 @@ func muxCmdPopup(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		v := false
 		closeOnExit = &v
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var resp daemon.MuxPopupResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPopup, daemon.MuxPopupRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxPopup, daemon.MuxPopupRequest{
 		Target:      g.Target,
 		Cmd:         cmdStr,
 		Dir:         cwd,

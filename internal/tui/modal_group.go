@@ -249,12 +249,12 @@ func (a *App) unarchiveGroup(groupID string) {
 }
 
 func (a *App) openGroupTopicModal(groupID, groupName string) {
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast(err.Error())
 		return
 	}
-	g, err := eng.Store().GetGroup(groupID)
+	g, err := gp.GetGroup(groupID)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -269,7 +269,7 @@ func (a *App) openGroupTopicModal(groupID, groupName string) {
 		Placeholder: "Group topic (empty clears topic)…",
 		Hint:        "Enter saves · ←/→ edit existing · Esc cancels",
 		OnSubmit: func(topic string) {
-			updated, err := eng.Store().UpdateGroupTopic(groupID, strings.TrimSpace(topic))
+			updated, err := gp.UpdateGroupTopic(groupID, strings.TrimSpace(topic))
 			if err != nil {
 				a.Toast("Topic update failed: " + err.Error())
 				return
@@ -591,11 +591,11 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 				return nil
 			}
 
-			eng, err := a.mgr.GroupEngine()
+			gp, err := requireGroupPort(a.groupPort())
 			if err != nil {
 				return err
 			}
-			g, err := eng.Store().CreateGroup(values["name"], values["topic"], 0, pol)
+			g, err := gp.CreateGroup(values["name"], values["topic"], 0, pol)
 			if err != nil {
 				return err
 			}

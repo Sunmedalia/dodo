@@ -16,16 +16,16 @@ const groupTimelinePageSize = 120
 // message in ascending group_seq order. If historyFromSeq points beyond the
 // current messages (for example after an external /clear reset group_seq to 1),
 // it falls back to the latest page.
-func loadGroupHistoryWindow(store *group.Store, groupID string, historyFromSeq int64) ([]group.Message, bool, error) {
+func loadGroupHistoryWindow(gp GroupPort, groupID string, historyFromSeq int64) ([]group.Message, bool, error) {
 	if historyFromSeq <= 0 {
-		return store.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
+		return gp.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
 	}
-	msgs, hasMore, err := store.ListMessagesFrom(groupID, historyFromSeq, 0)
+	msgs, hasMore, err := gp.ListMessagesFrom(groupID, historyFromSeq, 0)
 	if err != nil {
 		return nil, false, err
 	}
 	if len(msgs) == 0 {
-		return store.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
+		return gp.ListMessagesBefore(groupID, 0, groupTimelinePageSize)
 	}
 	return msgs, hasMore, nil
 }
@@ -34,12 +34,12 @@ func (a *App) loadEarlierGroupMessages(v *groupPaneView) {
 	if a.mgr == nil || v == nil || v.roundRef != "" || !v.hasMoreHistory || v.lastEarliestSeq <= 1 {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	prev, more, err := eng.Store().ListMessagesBefore(v.groupID, v.lastEarliestSeq, groupTimelinePageSize)
+	prev, more, err := gp.ListMessagesBefore(v.groupID, v.lastEarliestSeq, groupTimelinePageSize)
 	if err != nil {
 		a.Toast("Load earlier failed: " + err.Error())
 		return
@@ -67,12 +67,12 @@ func (a *App) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, f
 	if a.mgr == nil || v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
-	r, err := eng.Store().Round(v.groupID, roundRef)
+	r, err := gp.Round(v.groupID, roundRef)
 	if err != nil {
 		a.Toast(err.Error())
 		return
@@ -160,13 +160,13 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 		return
 	}
 	groupID := v.groupID
-	eng, err := a.mgr.GroupEngine()
+	gp, err := requireGroupPort(a.groupPort())
 	if err != nil {
 		a.Toast("Group error: " + err.Error())
 		return
 	}
 	gName := groupID
-	if g, gerr := eng.Store().GetGroup(groupID); gerr == nil {
+	if g, gerr := gp.GetGroup(groupID); gerr == nil {
 		gName = "#" + g.Name
 	}
 
@@ -184,7 +184,7 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 		var msgs []group.Message
 		var qerr error
 		if q == "" {
-			recent, _, err := eng.Store().ListMessagesBefore(groupID, 0, 30)
+			recent, _, err := gp.ListMessagesBefore(groupID, 0, 30)
 			qerr = err
 			// Reverse to newest-first to match search order.
 			for i, j := 0, len(recent)-1; i < j; i, j = i+1, j-1 {
@@ -192,7 +192,7 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 			}
 			msgs = recent
 		} else {
-			msgs, qerr = eng.Store().SearchMessages(groupID, q, 50)
+			msgs, qerr = gp.SearchMessages(groupID, q, 50)
 		}
 		if qerr != nil {
 			m.Items = nil

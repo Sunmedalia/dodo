@@ -20,7 +20,7 @@ func groupCmdContinue(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo group continue <group> [--round seq|code] [--hops 3]")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.continue", RoundRef: *round, Group: pos[0], ExtraHops: *hops})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.continue", RoundRef: *round, Group: pos[0], ExtraHops: *hops}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -45,7 +45,7 @@ func groupCmdStop(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) > 1 {
 		alias = pos[1]
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.stop", RoundRef: *round, Group: pos[0], Alias: alias})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.stop", RoundRef: *round, Group: pos[0], Alias: alias}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -69,7 +69,7 @@ func groupCmdCompact(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if len(pos) > 1 {
 		alias = pos[1]
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.compact", Group: pos[0], Alias: alias})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.compact", Group: pos[0], Alias: alias}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -93,7 +93,7 @@ func groupCmdClear(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo group clear <group>")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.clear", Group: pos[0]})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.clear", Group: pos[0]}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -128,7 +128,7 @@ func groupCmdRound(g muxGlobalOpts, op string, args []string, env muxCLIEnv) (in
 	if len(pos) > n {
 		req.RoundRef = pos[n]
 	}
-	resp, err := callGroupRPC(*opts, 0, req)
+	resp, err := callGroupRPCWithEnv(*opts, 0, req, env)
 	if err != nil {
 		return 1, err
 	}
@@ -164,13 +164,13 @@ func groupCmdDecisions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if len(pos) != 1 {
 		return 1, errors.New("usage: dodo group decisions <group> [--round seq|code] [--limit 20] [--all] [--json]")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:                "group.decisions",
 		Group:             pos[0],
 		RoundRef:          *round,
 		Limit:             *limit,
 		IncludeSuperseded: *showAll,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -216,13 +216,13 @@ func groupCmdDecision(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	if err != nil {
 		return 1, err
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:            "group.decision",
 		Group:         pos[0],
 		RoundRef:      *round,
 		Body:          body,
 		SupersedeRefs: supersedeRefs,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -252,11 +252,11 @@ func groupCmdSummaries(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if *limit < 0 {
 		return 1, errors.New("--limit must be non-negative")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:    "group.round_summaries",
 		Group: pos[0],
 		Limit: *limit,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -312,13 +312,13 @@ func groupCmdCritique(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error
 	if strings.TrimSpace(*targetsFlag) != "" {
 		targets = splitCSVAliases(*targetsFlag)
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:        "group.critique",
 		Group:     pos[0],
 		RoundRef:  roundRef,
 		Targets:   targets,
 		Anonymous: &anon,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -360,7 +360,7 @@ func groupCmdCouncil(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if *wait && *timeout > 0 {
 		rpcTimeout = *timeout + 10*time.Second
 	}
-	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, rpcTimeout, group.Request{
 		Op:        "group.council",
 		Group:     pos[0],
 		Reviewers: splitCSVAliases(*reviewersFlag),
@@ -369,7 +369,7 @@ func groupCmdCouncil(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 		Anonymous: &anon,
 		Wait:      *wait,
 		TimeoutMs: int(timeout.Milliseconds()),
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -439,11 +439,11 @@ func groupCmdGoal(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	grp := pos[0]
 	if strings.TrimSpace(*roundRef) != "" && len(pos) == 1 && !*useStdin && strings.TrimSpace(*bodyFile) == "" {
-		resp, err := callGroupRPC(*opts, 0, group.Request{
+		resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 			Op:       "group.goal",
 			Group:    grp,
 			RoundRef: strings.TrimSpace(*roundRef),
-		})
+		}, env)
 		if err != nil {
 			return 1, err
 		}
@@ -477,7 +477,7 @@ func groupCmdGoal(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if *wait && *timeout > 0 {
 		rpcTimeout = *timeout + 10*time.Second
 	}
-	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, rpcTimeout, group.Request{
 		Op:              "group.goal",
 		Group:           grp,
 		GoalCoordinator: coord,
@@ -489,7 +489,7 @@ func groupCmdGoal(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		},
 		Wait:      *wait,
 		TimeoutMs: int(timeout.Milliseconds()),
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}

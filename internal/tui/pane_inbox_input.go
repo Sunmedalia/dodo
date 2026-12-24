@@ -269,7 +269,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			a.copyInboxMessage(filtered[v.selected])
 		}
 	case "a":
-		n := a.mgr.AckInbox("human", 0, nil)
+		n := a.inboxPort().Ack("human", 0, nil)
 		if n > 0 {
 			a.Toast(fmt.Sprintf("Marked %d inbox message(s) read", n))
 		} else {

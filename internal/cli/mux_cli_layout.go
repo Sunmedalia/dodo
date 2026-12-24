@@ -61,14 +61,14 @@ func muxCmdSplit(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	focus := !detach
 
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxSplitResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSplit, daemon.MuxSplitRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxSplit, daemon.MuxSplitRequest{
 		Agent:  agent,
 		Target: effectivePaneTarget(g.Target, rd),
 		Axis:   axis,
@@ -117,7 +117,7 @@ func muxCmdNewWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	if title == "" && len(posArgs) > 0 {
 		title = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -131,7 +131,7 @@ func muxCmdNewWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var resp daemon.MuxNewWorkspaceResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxNewWorkspace, daemon.MuxNewWorkspaceRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxNewWorkspace, daemon.MuxNewWorkspaceRequest{
 		Title:     title,
 		Worktree:  worktree,
 		AgentID:   agentID,
@@ -172,14 +172,14 @@ func muxCmdFocus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxFocus, daemon.MuxTargetRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxFocus, daemon.MuxTargetRequest{
 		Target: effectivePaneTarget(target, rd),
 	}, &resp); err != nil {
 		return 1, err
@@ -218,14 +218,14 @@ func muxCmdZoom(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxZoomResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxZoom, daemon.MuxZoomRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxZoom, daemon.MuxZoomRequest{
 		Target: effectivePaneTarget(target, rd),
 		Mode:   mode,
 	}, &resp); err != nil {
@@ -269,14 +269,14 @@ func muxCmdResize(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if zoomToggle {
-		rd, err := resolveMuxDaemon(g)
+		rd, err := resolveMuxDaemonWithEnv(g, env)
 		if err != nil {
 			return 1, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		var resp daemon.MuxZoomResponse
-		if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxZoom, daemon.MuxZoomRequest{
+		if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxZoom, daemon.MuxZoomRequest{
 			Target: effectivePaneTarget(g.Target, rd),
 			Mode:   "toggle",
 		}, &resp); err != nil {
@@ -304,14 +304,14 @@ func muxCmdResize(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if dir == "" {
 		return 1, errors.New("resize requires a direction (-L, -R, -U, -D, or left|right|up|down)")
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxResize, daemon.MuxResizeRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxResize, daemon.MuxResizeRequest{
 		Target: effectivePaneTarget(g.Target, rd),
 		Dir:    dir,
 		Step:   step,
@@ -357,14 +357,14 @@ func muxCmdLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	case "tiled":
 		preset = "grid"
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxLayout, daemon.MuxLayoutRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxLayout, daemon.MuxLayoutRequest{
 		Workspace: ws,
 		Tab:       tab,
 		Preset:    preset,
@@ -399,14 +399,14 @@ func muxCmdKillPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxKillPane, daemon.MuxTargetRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxKillPane, daemon.MuxTargetRequest{
 		Target: effectivePaneTarget(target, rd),
 		Force:  force,
 	}, &resp); err != nil {
@@ -442,7 +442,7 @@ func muxCmdKillWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -453,7 +453,7 @@ func muxCmdKillWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxKillWorkspace, daemon.MuxTargetRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxKillWorkspace, daemon.MuxTargetRequest{
 		Target:         target,
 		Force:          force,
 		RemoveWorktree: removeWT,
@@ -491,14 +491,14 @@ func muxSimpleTargetAction(g muxGlobalOpts, args []string, env muxCLIEnv, name, 
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, action, daemon.MuxTargetRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, action, daemon.MuxTargetRequest{
 		Target: effectivePaneTarget(target, rd),
 	}, &resp); err != nil {
 		return 1, err
@@ -523,14 +523,14 @@ func muxCmdToggle(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(posArgs) == 0 {
 		return 1, errors.New("toggle requires a pane kind (terminal|diff|files|agent)")
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxToggle, daemon.MuxToggleRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxToggle, daemon.MuxToggleRequest{
 		Workspace: ws,
 		Kind:      posArgs[0],
 	}, &resp); err != nil {
@@ -567,14 +567,14 @@ func muxCmdRespawnPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRespawnPane, daemon.MuxTargetRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxRespawnPane, daemon.MuxTargetRequest{
 		Target: effectivePaneTarget(target, rd),
 		Force:  force,
 	}, &resp); err != nil {
@@ -607,14 +607,14 @@ func muxCmdSwapPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if strings.TrimSpace(dst) == "" {
 		return 1, errors.New("swap-pane requires a target pane (e.g. dodo mux swap-pane w1:t1:p2 or swap-pane w1:t1:p1 w1:t1:p2)")
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSwapPane, daemon.MuxSwapPaneRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxSwapPane, daemon.MuxSwapPaneRequest{
 		Source: effectivePaneTarget(src, rd),
 		Target: dst,
 	}, &resp); err != nil {
@@ -634,14 +634,14 @@ func muxCmdBalanceLayout(g muxGlobalOpts, args []string, env muxCLIEnv) (int, er
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBalanceLayout, daemon.MuxTargetRequest{Target: g.Target}, &resp); err != nil {
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxBalanceLayout, daemon.MuxTargetRequest{Target: g.Target}, &resp); err != nil {
 		return 1, err
 	}
 	if g.JSON {
@@ -670,14 +670,14 @@ func muxCmdBreakPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxBreakPaneResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxBreakPane, daemon.MuxBreakPaneRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxBreakPane, daemon.MuxBreakPaneRequest{
 		Target: effectivePaneTarget(target, rd),
 		Title:  title,
 	}, &resp); err != nil {
@@ -722,14 +722,14 @@ func muxCmdJoinPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if dst == "" && len(posArgs) > 1 {
 		dst = posArgs[1]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxOKResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxJoinPane, daemon.MuxJoinPaneRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxJoinPane, daemon.MuxJoinPaneRequest{
 		Source: src,
 		Target: dst,
 		Axis:   axis,
@@ -770,14 +770,14 @@ func muxCmdSyncInput(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	} else if off {
 		mode = "off"
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxSyncInputResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSyncInput, daemon.MuxSyncInputRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxSyncInput, daemon.MuxSyncInputRequest{
 		Target: g.Target,
 		Mode:   mode,
 	}, &resp); err != nil {

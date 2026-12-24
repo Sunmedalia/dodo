@@ -52,7 +52,7 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		f := false
 		reportBack = &f
 	}
-	resp, err := callGroupRPC(*opts, rpcTimeout, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, rpcTimeout, group.Request{
 		Op:              "group.send",
 		Discuss:         *discuss,
 		Any:             *anyMode || *firstMode,
@@ -64,7 +64,7 @@ func groupCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		ReportBack:      reportBack,
 		Wait:            *wait,
 		TimeoutMs:       int(timeout.Milliseconds()),
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -140,7 +140,7 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		f := false
 		reportBack = &f
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		HandoffTo:       targets,
 		HandoffExplicit: visited["handoff"],
 		ReportBack:      reportBack,
@@ -149,7 +149,7 @@ func groupCmdReply(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		DispatchID:      *dispID,
 		ReplyTo:         *replyTo,
 		Body:            body,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -194,12 +194,12 @@ func groupCmdPass(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if r == "" && len(pos) > 0 {
 		r = strings.TrimSpace(strings.Join(pos, " "))
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:         "group.pass",
 		Group:      *grp,
 		DispatchID: *dispID,
 		Reason:     r,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -233,11 +233,11 @@ func groupCmdClaim(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if strings.TrimSpace(*dispID) == "" {
 		return 1, errors.New("usage: dodo group claim --dispatch <gdsp_...> [--group <g>]")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:         "group.claim",
 		Group:      *grp,
 		DispatchID: *dispID,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -281,13 +281,13 @@ func groupCmdHistory(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if *since > 0 && *before > 0 {
 		return 1, errors.New("use either --since or --before, not both")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:        "group.history",
 		Group:     pos[0],
 		SinceSeq:  *since,
 		BeforeSeq: *before,
 		Limit:     *limit,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -315,12 +315,12 @@ func groupCmdSearch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 		return 1, errors.New("--limit must be non-negative")
 	}
 	query := strings.Join(pos[1:], " ")
-	resp, err := callGroupRPC(*opts, 0, group.Request{
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{
 		Op:    "group.search",
 		Group: pos[0],
 		Query: query,
 		Limit: *limit,
-	})
+	}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -348,7 +348,7 @@ func groupCmdExport(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo group export <group> [--out <file>]")
 	}
-	resp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.export", Group: pos[0]})
+	resp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.export", Group: pos[0]}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -378,7 +378,7 @@ func groupCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) == 0 {
 		return 1, errors.New("usage: dodo group watch <group>")
 	}
-	showResp, err := callGroupRPC(*opts, 0, group.Request{Op: "group.show", Group: pos[0]})
+	showResp, err := callGroupRPCWithEnv(*opts, 0, group.Request{Op: "group.show", Group: pos[0]}, env)
 	if err != nil {
 		return 1, err
 	}
@@ -386,7 +386,7 @@ func groupCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if showResp.Group != nil {
 		targetID = showResp.Group.ID
 	}
-	d, err := resolveMuxDaemon(*opts)
+	d, err := resolveMuxDaemonWithEnv(*opts, env)
 	if err != nil {
 		return 1, err
 	}
@@ -397,7 +397,7 @@ func groupCmdWatch(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		CallerPaneUID: strings.TrimSpace(os.Getenv("DODO_PANE_UID")),
 		CallerPaneRef: strings.TrimSpace(os.Getenv("DODO_PANE_REF")),
 	}
-	err = daemon.Subscribe(ctx, d.SocketPath, subReq, func(raw json.RawMessage) error {
+	err = env.client().Subscribe(ctx, d.SocketPath, subReq, func(raw json.RawMessage) error {
 		var ev daemon.MuxEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return nil

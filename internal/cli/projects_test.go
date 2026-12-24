@@ -20,7 +20,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := daemon.DaemonEndpoint(dir, cfg, "parent")
-	server, err := daemon.NewServer("parent", parent, filepath.Join(dir, "parent.json"), cfg, currentBuildInfo().Version, root)
+	server, err := daemon.NewServer("parent", parent, filepath.Join(dir, "parent.json"), cfg, defaultBuildInfo().Version, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestProjectSocketNestedDirectory(t *testing.T) {
 	if _, _, _, err := projectSocket(cfg, child, false, "", true); err == nil {
 		t.Fatal("explicit project must not select parent or duplicate an unreachable live daemon")
 	}
-	s, err := daemon.NewServer("child", nested, meta, cfg, currentBuildInfo().Version, child)
+	s, err := daemon.NewServer("child", nested, meta, cfg, defaultBuildInfo().Version, child)
 	if err != nil {
 		t.Fatal(err)
 	}

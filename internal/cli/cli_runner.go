@@ -205,6 +205,10 @@ type resolvedDaemon struct {
 }
 
 func resolveMuxDaemon(g muxGlobalOpts) (resolvedDaemon, error) {
+	return resolveMuxDaemonWithEnv(g, defaultMuxCLIEnv())
+}
+
+func resolveMuxDaemonWithEnv(g muxGlobalOpts, env muxCLIEnv) (resolvedDaemon, error) {
 	if strings.TrimSpace(g.Remote) != "" {
 		spec, err := daemon.ParseSSHRemote(g.Remote)
 		if err != nil {
@@ -235,15 +239,22 @@ func resolveMuxDaemon(g muxGlobalOpts) (resolvedDaemon, error) {
 	if strings.TrimSpace(g.SocketPath) != "" {
 		return resolvedDaemon{
 			SocketPath: g.SocketPath,
-			SameEnv:    g.SocketPath == os.Getenv("DODO_DAEMON_SOCK"),
+			SameEnv:    g.SocketPath == env.getenv("DODO_DAEMON_SOCK"),
 		}, nil
 	}
 
 	// If no explicit daemon/dir overrides were passed and we are inside a Dodo
 	// terminal pane, use its injected socket directly for zero-latency RPC.
-	envSock := strings.TrimSpace(os.Getenv("DODO_DAEMON_SOCK"))
-	envID := strings.TrimSpace(os.Getenv("DODO_DAEMON_ID"))
+	envSock := strings.TrimSpace(env.getenv("DODO_DAEMON_SOCK"))
+	envID := strings.TrimSpace(env.getenv("DODO_DAEMON_ID"))
 	if g.DaemonID == "" && g.Dir == "" && envSock != "" {
+		if env.Client != nil {
+			return resolvedDaemon{
+				SocketPath: envSock,
+				DaemonID:   envID,
+				SameEnv:    true,
+			}, nil
+		}
 		if _, err := os.Stat(envSock); err == nil {
 			return resolvedDaemon{
 				SocketPath: envSock,
@@ -253,7 +264,7 @@ func resolveMuxDaemon(g muxGlobalOpts) (resolvedDaemon, error) {
 		}
 	}
 
-	list, err := daemon.List(g.ConfigPath)
+	list, err := env.client().List(g.ConfigPath)
 	if err != nil {
 		return resolvedDaemon{}, err
 	}
@@ -318,7 +329,7 @@ func resolveMuxDaemon(g muxGlobalOpts) (resolvedDaemon, error) {
 		}
 	}
 
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd, err := env.getwd(); err == nil {
 		if match, ok := daemon.FindBestMatch(list, cwd); ok {
 			return resolvedDaemon{
 				SocketPath: match.SocketPath,

@@ -11,6 +11,10 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/events"
+	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/ports"
+	"dodo/internal/core/session"
 	gitservice "dodo/internal/git"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -293,21 +297,47 @@ type GlobalStats struct {
 	UnreadInbox        int
 }
 
+// WorkbenchObserver aggregates optional callbacks emitted by WorkspaceManager.
+// Embed NopWorkbenchObserver to override only the events you care about.
+type WorkbenchObserver interface {
+	OnChange()
+	OnTermOutput()
+	OnClipboard(text string)
+	OnTermNotify(title, body string)
+	OnTermProgress(p terminal.ProgressInfo)
+	OnLastPaneExited()
+}
+
+// NopWorkbenchObserver provides default no-op implementations of WorkbenchObserver.
+type NopWorkbenchObserver struct{}
+
+func (NopWorkbenchObserver) OnChange()                            {}
+func (NopWorkbenchObserver) OnTermOutput()                        {}
+func (NopWorkbenchObserver) OnClipboard(string)                   {}
+func (NopWorkbenchObserver) OnTermNotify(string, string)          {}
+func (NopWorkbenchObserver) OnTermProgress(terminal.ProgressInfo) {}
+func (NopWorkbenchObserver) OnLastPaneExited()                    {}
+
 // ManagerOptions configures a WorkspaceManager.
 type ManagerOptions struct {
-	Root            string
-	Config          config.Config
-	Backend         workspace.Backend
-	DaemonID        string
-	DaemonSock      string
-	InboxPath       string // optional override for shared inbox JSONL persistence
-	OnChange        func()
-	OnClipboard     func(string)
-	OnTermOutput    func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
-	OnTermClipboard func(text string)
-	OnTermNotify    func(title, body string)
-	OnTermProgress  func(p terminal.ProgressInfo)
-	SkipTermPTY     bool // for lightweight unit tests that don't spawn a shell
+	Root             string
+	Config           config.Config
+	Backend          workspace.Backend
+	DaemonID         string
+	DaemonSock       string
+	InboxPath        string // optional override for shared inbox JSONL persistence
+	SessionRepo      session.Repository
+	Clock            ports.Clock
+	CommandRunner    ports.CommandRunner
+	ProcessInspector ports.ProcessInspector
+	Observer         WorkbenchObserver
+	OnChange         func()
+	OnClipboard      func(string)
+	OnTermOutput     func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
+	OnTermClipboard  func(text string)
+	OnTermNotify     func(title, body string)
+	OnTermProgress   func(p terminal.ProgressInfo)
+	SkipTermPTY      bool // for lightweight unit tests that don't spawn a shell
 }
 
 // termDrainState groups PTY output drain channels and inspector goroutine state.
@@ -371,6 +401,10 @@ type WorkspaceManager struct {
 	root            string
 	cfg             config.Config
 	backend         workspace.Backend
+	sessionRepo     session.Repository
+	clock           ports.Clock
+	cmdRunner       ports.CommandRunner
+	procInspector   ports.ProcessInspector
 	daemonID        string
 	daemonSock      string
 	sessionPath     string
@@ -393,7 +427,9 @@ type WorkspaceManager struct {
 	lastPaneID     int
 	nextWSID       int
 	nextPaneID     int
-	events         *muxEventBus
+	events         *events.Bus
+	rpcRouterOnce  sync.Once
+	rpcRouter      *muxrpc.Router
 	inbox          *inbox.Store
 	injectCooldown time.Duration // defaults to inbox.DefaultInjectCooldown when <= 0
 	// inboxOwnedPanes: pane addresses this process owned (see noteInboxPanes).
@@ -430,6 +466,47 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if backend == nil {
 		backend = workspace.NewLocalBackendWithResolver(toolpath.NewResolver(cfg.ToolResolverConfig(opts.SkipTermPTY)))
 	}
+	sessRepo := opts.SessionRepo
+	if sessRepo == nil {
+		sessRepo = session.FileRepository{}
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	cmdRunner := opts.CommandRunner
+	if cmdRunner == nil {
+		cmdRunner = ports.ExecCommandRunner{}
+	}
+	procInspector := opts.ProcessInspector
+	if procInspector == nil {
+		procInspector = ports.OSProcessInspector{}
+	}
+	onChange := opts.OnChange
+	onClipboard := opts.OnClipboard
+	onTermOutput := opts.OnTermOutput
+	onTermNotify := opts.OnTermNotify
+	onTermProgress := opts.OnTermProgress
+	var onLastPaneExited func()
+	if opts.Observer != nil {
+		obs := opts.Observer
+		if onChange == nil {
+			onChange = obs.OnChange
+		}
+		if onClipboard == nil {
+			onClipboard = obs.OnClipboard
+		}
+		if onTermOutput == nil {
+			onTermOutput = obs.OnTermOutput
+		}
+		if onTermNotify == nil {
+			onTermNotify = obs.OnTermNotify
+		}
+		if onTermProgress == nil {
+			onTermProgress = obs.OnTermProgress
+		}
+		onLastPaneExited = obs.OnLastPaneExited
+	}
 	inboxPath := strings.TrimSpace(opts.InboxPath)
 	if inboxPath == "" && !opts.SkipTermPTY {
 		cfgDir := ""
@@ -447,16 +524,21 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		root:            root,
 		cfg:             cfg,
 		backend:         backend,
+		sessionRepo:     sessRepo,
+		clock:           clk,
+		cmdRunner:       cmdRunner,
+		procInspector:   procInspector,
 		daemonID:        opts.DaemonID,
 		daemonSock:      opts.DaemonSock,
-		onChange:        opts.OnChange,
-		onTermOutput:    opts.OnTermOutput,
+		onChange:        onChange,
+		onTermOutput:    onTermOutput,
 		onTermClipboard: opts.OnTermClipboard,
-		onTermNotify:    opts.OnTermNotify,
-		onTermProgress:  opts.OnTermProgress,
+		onTermNotify:    onTermNotify,
+		onTermProgress:  onTermProgress,
 		skipTermPTY:     opts.SkipTermPTY,
 		callbackHub: callbackHub{
-			onClipboard: opts.OnClipboard,
+			onClipboard:      onClipboard,
+			onLastPaneExited: onLastPaneExited,
 		},
 		termDrainState: termDrainState{
 			drainCh:         make(chan struct{}, 1),
@@ -477,7 +559,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		},
 		nextWSID:   1,
 		nextPaneID: 1,
-		events:     newMuxEventBus(),
+		events:     events.NewBus(events.WithClock(clk.Now)),
 		inbox:      inboxStore,
 		bgLifecycle: bgLifecycle{
 			bgCtx:    bgCtx,

@@ -400,24 +400,23 @@ func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
 	if a.cfg.FilePath != "" {
 		cfgDir = filepath.Dir(a.cfg.FilePath)
 	}
-	backend := a.mgr.Backend()
 	skillsCfg := a.cfg.NativeAgent.Skills
 	v.skillsSeq++
 	seq := v.skillsSeq
 	v.skillsLoading = true
+	cat := a.catalogPort()
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
-		cat := skills.Discover(ctx, skills.DiscoverOptions{
+		c := cat.DiscoverSkills(ctx, skills.DiscoverOptions{
 			WorkspaceRoot: wsRoot,
-			Backend:       backend,
 			ConfigDir:     cfgDir,
 			Config:        skillsCfg,
 		})
 		if bgCtx.Err() != nil {
 			return
 		}
-		found := cat.All()
+		found := c.All()
 		a.Post(func() {
 			if v.skillsSeq != seq {
 				return
@@ -441,9 +440,8 @@ func (a *App) refreshConfigSkills(v *configPaneView) {
 	if a.cfg.FilePath != "" {
 		cfgDir = filepath.Dir(a.cfg.FilePath)
 	}
-	cat := skills.Discover(context.Background(), skills.DiscoverOptions{
+	cat := a.catalogPort().DiscoverSkills(context.Background(), skills.DiscoverOptions{
 		WorkspaceRoot: wsRoot,
-		Backend:       a.mgr.Backend(),
 		ConfigDir:     cfgDir,
 		Config:        a.cfg.NativeAgent.Skills,
 	})

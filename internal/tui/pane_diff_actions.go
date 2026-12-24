@@ -63,13 +63,13 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 			return
 		}
 		root := ws.Root
-		backend := a.mgr.Backend()
+		backend := a.gitPort()
 		rev := ws.Review
 		v.mutating = true
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)
 			defer cancel()
-			err := backend.GitDiscardFile(ctx, root, gf)
+			err := backend.DiscardFile(ctx, root, gf)
 			if err == nil {
 				_ = rev.RefreshFromGit(ctx)
 			}

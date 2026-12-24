@@ -346,25 +346,8 @@ func (a *App) reconcileFocus() {
 	if p == nil {
 		return
 	}
-	switch p.Kind {
-	case core.PaneAgent:
-		if a.focus != FocusAgentInput && a.focus != FocusAgentLog {
-			a.focus = FocusAgentInput
-		}
-	case core.PaneTerminal:
-		a.focus = FocusTerminal
-	case core.PaneDiff:
-		a.focus = FocusDiff
-	case core.PaneFiles:
-		a.focus = FocusFiles
-	case core.PaneConfig:
-		a.focus = FocusConfig
-	case core.PaneInbox:
-		a.focus = FocusInbox
-	case core.PaneGroup:
-		if a.focus != FocusGroupInput && a.focus != FocusGroupLog {
-			a.focus = FocusGroupInput
-		}
+	if ctrl := a.paneController(p.Kind); ctrl != nil {
+		a.focus = ctrl.ReconcileFocus(a.focus)
 	}
 	a.syncTerminalFocus()
 }
@@ -482,21 +465,8 @@ func (a *App) drawCanvas() {
 		a.paneRects[id] = r
 		p.Rect = r
 		focused := vs.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil && a.formModal == nil
-		switch p.Kind {
-		case core.PaneAgent:
-			a.drawAgentPane(ws, p, r, focused)
-		case core.PaneTerminal:
-			a.drawTerminalPane(ws, p, r, focused)
-		case core.PaneDiff:
-			a.drawDiffPane(ws, p, r, focused)
-		case core.PaneFiles:
-			a.drawFilesPane(ws, p, r, focused)
-		case core.PaneConfig:
-			a.drawConfigPane(ws, p, r, focused)
-		case core.PaneInbox:
-			a.drawInboxPane(ws, p, r, focused)
-		case core.PaneGroup:
-			a.drawGroupPane(ws, p, r, focused)
+		if ctrl := a.paneController(p.Kind); ctrl != nil {
+			ctrl.Draw(a, ws, p, r, focused)
 		}
 	}
 	// A resize guide replaces all focus corners, including those away from

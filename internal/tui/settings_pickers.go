@@ -349,7 +349,7 @@ func (a *App) buildModelChoices(ag *core.AgentController) (choices []pickerChoic
 			lbl = "* " + lbl
 			rowBadge, rowStyle = "Active", "accent"
 		}
-		info := llm.ResolveModelInfo(mID, pc)
+		info := a.catalogPort().ResolveModelInfo(mID, pc)
 		detail := pc.EffectiveName(pID)
 		if !strings.EqualFold(display, mID) {
 			detail = mID + " · " + detail
@@ -470,7 +470,7 @@ func (a *App) fetchProviderModelsAsync(targetProvider string, onDone func(pid st
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
-		remote, err := llm.FetchModels(ctx, targetProvider, pc, key, "")
+		remote, err := a.catalogPort().FetchModels(ctx, targetProvider, pc, key, "")
 		if bgCtx.Err() != nil {
 			return
 		}

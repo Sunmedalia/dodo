@@ -181,7 +181,7 @@ func inboxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 
 	var resp daemon.MuxInboxResponse
 	if *fileOverride == "" {
-		if r, ok, err := callMuxInbox(g, req); ok {
+		if r, ok, err := callMuxInboxWithEnv(g, req, env); ok {
 			if err != nil {
 				return 1, err
 			}

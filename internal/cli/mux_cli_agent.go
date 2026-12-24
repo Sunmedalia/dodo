@@ -19,14 +19,14 @@ func muxCmdPermissions(g muxGlobalOpts, args []string, env muxCLIEnv) (int, erro
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxPermissionsResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{
 		Target: strings.TrimSpace(g.Target),
 	}, &resp); err != nil {
 		return 1, err
@@ -92,14 +92,14 @@ func muxCmdApprove(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	default:
 		return 1, errors.New("approve requires one of --allow, --always, --deny, or --cancel")
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxApproveResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxApprove, daemon.MuxApproveRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxApprove, daemon.MuxApproveRequest{
 		Target:       strings.TrimSpace(g.Target),
 		PermissionID: permID,
 		Decision:     decision,
@@ -135,14 +135,14 @@ func muxCmdAgent(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	}
 	op := posArgs[0]
 	val := strings.TrimSpace(strings.Join(posArgs[1:], " "))
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var resp daemon.MuxAgentResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxAgent, daemon.MuxAgentRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxAgent, daemon.MuxAgentRequest{
 		Target:     strings.TrimSpace(g.Target),
 		Op:         op,
 		Value:      val,
@@ -181,7 +181,7 @@ func muxCmdScripts(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -189,7 +189,7 @@ func muxCmdScripts(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var resp daemon.MuxScriptsResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxScripts, daemon.MuxScriptsRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxScripts, daemon.MuxScriptsRequest{
 		Workspace:         ws,
 		IncludeDiscovered: &inc,
 	}, &resp); err != nil {
@@ -244,7 +244,7 @@ func muxCmdRunScript(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	if err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -256,7 +256,7 @@ func muxCmdRunScript(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error)
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
 	defer cancel()
 	var resp daemon.MuxRunScriptResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxRunScript, daemon.MuxRunScriptRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxRunScript, daemon.MuxRunScriptRequest{
 		Workspace:         ws,
 		Name:              name,
 		Restart:           restart,

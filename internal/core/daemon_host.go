@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,8 +14,48 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/ports"
 	"dodo/internal/daemon"
 )
+
+// ManagedWorkbench is the narrow workbench port required by DaemonHost.
+// *WorkspaceManager satisfies this interface directly.
+type ManagedWorkbench interface {
+	Root() string
+	GlobalStats() GlobalStats
+	StructuralRevision() uint64
+	ResumeOrchestration()
+	HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error)
+	HandleSubscribeRPC(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
+	ReloadConfig(cfg config.Config)
+	SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
+	ClearSessionSnapshot() error
+}
+
+var _ ManagedWorkbench = (*WorkspaceManager)(nil)
+
+// ConfigReloader abstracts loading and watching layered configuration files.
+type ConfigReloader interface {
+	Load(globalPath, workspaceRoot string) (config.Config, error)
+	Watch(globalPath, workspaceRoot string) (*config.ConfigWatcher, error)
+}
+
+type defaultConfigReloader struct{}
+
+func (defaultConfigReloader) Load(globalPath, workspaceRoot string) (config.Config, error) {
+	config.InvalidateExternalThemeCache()
+	return config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    globalPath,
+		WorkspaceRoot: workspaceRoot,
+	})
+}
+
+func (defaultConfigReloader) Watch(globalPath, workspaceRoot string) (*config.ConfigWatcher, error) {
+	return config.NewConfigWatcher(config.LoadOptions{
+		GlobalPath:    globalPath,
+		WorkspaceRoot: workspaceRoot,
+	})
+}
 
 // StartupRestoreOptions controls how a newly started workbench or daemon
 // restores persisted session state and resumes a native agent session.
@@ -42,7 +83,8 @@ func RestoreStartupSession(ctx context.Context, mgr *WorkspaceManager, cfg confi
 	}
 	if !opts.NoSession && (opts.ForceRestore || cfg.SessionRestore != "off") {
 		snapPath := mgr.SessionSnapshotPath()
-		if snap, loadErr := LoadWorkbenchSnapshot(snapPath); loadErr == nil {
+		repo := mgr.SessionRepo()
+		if snap, loadErr := repo.Load(snapPath); loadErr == nil {
 			mode := cfg.SessionRestore
 			if opts.ForceRestore {
 				mode = "auto"
@@ -65,8 +107,7 @@ func RestoreStartupSession(ctx context.Context, mgr *WorkspaceManager, cfg confi
 				}
 			}
 		} else if !os.IsNotExist(loadErr) {
-			backupPath := fmt.Sprintf("%s.corrupt.%d", snapPath, time.Now().Unix())
-			if renErr := os.Rename(snapPath, backupPath); renErr == nil {
+			if backupPath, renErr := repo.BackupCorrupt(snapPath, time.Now()); renErr == nil {
 				out.StartupToast = fmt.Sprintf("Corrupt session snapshot backed up to %s", filepath.Base(backupPath))
 			} else {
 				out.StartupToast = "Corrupt session snapshot skipped: " + loadErr.Error()
@@ -120,23 +161,26 @@ type DaemonUIHooks struct {
 	OnConfigWatchError func(changedPath string, err error)
 }
 
-// DaemonHostOptions configures a DaemonHost wrapping a WorkspaceManager and daemon.Server.
+// DaemonHostOptions configures a DaemonHost wrapping a workbench and control server.
 type DaemonHostOptions struct {
 	Manager                   *WorkspaceManager
-	Server                    *daemon.Server
+	Workbench                 ManagedWorkbench
+	Server                    ports.ControlServer
 	Config                    config.Config
+	ConfigLoader              ConfigReloader
 	SessionAutoSave           bool
 	PauseAutoSaveUntilRestore bool
 	UI                        DaemonUIHooks
 }
 
-// DaemonHost owns the headless daemon lifecycle for a WorkspaceManager:
+// DaemonHost owns the headless daemon lifecycle for a ManagedWorkbench:
 // control/subscribe/shutdown RPC registration, state snapshots, config
 // reload/watching, and session snapshot auto-saving. It has zero UI/tcell
 // dependencies and can run standalone via RunHeadless or cooperate with a TUI.
 type DaemonHost struct {
-	mgr *WorkspaceManager
-	srv *daemon.Server
+	wb        ManagedWorkbench
+	srv       ports.ControlServer
+	cfgLoader ConfigReloader
 
 	cfgMu sync.RWMutex
 	cfg   config.Config
@@ -178,11 +222,20 @@ func (h *DaemonHost) getUI() DaemonUIHooks {
 	return ui
 }
 
-// NewDaemonHost constructs a DaemonHost bound to opts.Manager and opts.Server.
+// NewDaemonHost constructs a DaemonHost bound to opts.Workbench (or opts.Manager) and opts.Server.
 func NewDaemonHost(opts DaemonHostOptions) *DaemonHost {
+	wb := opts.Workbench
+	if wb == nil && opts.Manager != nil {
+		wb = opts.Manager
+	}
+	cfgLoader := opts.ConfigLoader
+	if cfgLoader == nil {
+		cfgLoader = defaultConfigReloader{}
+	}
 	return &DaemonHost{
-		mgr:             opts.Manager,
+		wb:              wb,
 		srv:             opts.Server,
+		cfgLoader:       cfgLoader,
 		cfg:             opts.Config,
 		sessionAutoSave: opts.SessionAutoSave,
 		pauseAutoSave:   opts.PauseAutoSaveUntilRestore,
@@ -193,17 +246,17 @@ func NewDaemonHost(opts DaemonHostOptions) *DaemonHost {
 }
 
 // InstallHandlers binds control, subscribe, and shutdown RPC handlers plus
-// initial daemon state onto the underlying daemon.Server. Safe to invoke before
+// initial daemon state onto the underlying ControlServer. Safe to invoke before
 // daemon.Server.Start so clients waking from SignalReady never race setup.
 func (h *DaemonHost) InstallHandlers() {
-	if h == nil || h.srv == nil || h.mgr == nil {
+	if h == nil || h.srv == nil || h.wb == nil {
 		return
 	}
-	h.mgr.ResumeOrchestration()
-	h.srv.SetControlHandler(h.mgr.HandleControlRPC)
-	h.srv.SetSubscribeHandler(h.mgr.HandleSubscribeRPC)
+	h.wb.ResumeOrchestration()
+	h.srv.SetControlHandler(h.wb.HandleControlRPC)
+	h.srv.SetSubscribeHandler(h.wb.HandleSubscribeRPC)
 	h.srv.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
-		stats := h.mgr.GlobalStats()
+		stats := h.wb.GlobalStats()
 		if opts.IdleOnly && !opts.Force {
 			attached := 0
 			if ui := h.getUI(); ui.AttachedClients != nil {
@@ -211,12 +264,12 @@ func (h *DaemonHost) InstallHandlers() {
 			}
 			if attached > 1 {
 				return &daemon.ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", h.mgr.Root(), attached),
+					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", h.wb.Root(), attached),
 				}
 			}
 			if attached == 1 {
 				return &daemon.ShutdownRefusedError{
-					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", h.mgr.Root()),
+					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", h.wb.Root()),
 				}
 			}
 			if stats.RunningAgents > 0 || stats.Terminals > 0 {
@@ -229,12 +282,12 @@ func (h *DaemonHost) InstallHandlers() {
 	h.UpdateState(0)
 }
 
-// UpdateState pushes live workspace/agent/attention counters to daemon.Server.
+// UpdateState pushes live workspace/agent/attention counters to ControlServer.
 func (h *DaemonHost) UpdateState(attachedClients int) {
-	if h == nil || h.srv == nil || h.mgr == nil {
+	if h == nil || h.srv == nil || h.wb == nil {
 		return
 	}
-	g := h.mgr.GlobalStats()
+	g := h.wb.GlobalStats()
 	agentErrors := 0
 	unreadDone := 0
 	if ui := h.getUI(); ui.SyncAttention != nil {
@@ -243,7 +296,7 @@ func (h *DaemonHost) UpdateState(attachedClients int) {
 	h.srv.UpdateState(daemon.StateSnapshot{
 		AgentErrors:        agentErrors,
 		UnreadDone:         unreadDone,
-		Root:               h.mgr.Root(),
+		Root:               h.wb.Root(),
 		Attached:           attachedClients > 0,
 		AttachedClients:    attachedClients,
 		Terminals:          g.Terminals,
@@ -296,7 +349,7 @@ func (h *DaemonHost) SetPreserveSnapshotOnExit() {
 
 // StartSessionAutoSave creates and starts the SessionAutoSaver when enabled.
 func (h *DaemonHost) StartSessionAutoSave() *SessionAutoSaver {
-	if h == nil || !h.sessionAutoSave || h.mgr == nil {
+	if h == nil || !h.sessionAutoSave || h.wb == nil {
 		return nil
 	}
 	h.saverMu.Lock()
@@ -304,7 +357,7 @@ func (h *DaemonHost) StartSessionAutoSave() *SessionAutoSaver {
 	if h.sessionSaver != nil {
 		return h.sessionSaver
 	}
-	saver := NewSessionAutoSaver(h.mgr, h.getUI().UIStateSnapshot)
+	saver := newSessionAutoSaverForWorkbench(h.wb, h.getUI().UIStateSnapshot)
 	if h.pauseAutoSave {
 		saver.SetPaused(true)
 	}
@@ -333,10 +386,10 @@ func (h *DaemonHost) MarkSessionDirty() {
 // HandleStructuralNotify checks whether StructuralRevision advanced and marks
 // the session snapshot dirty when it did.
 func (h *DaemonHost) HandleStructuralNotify(lastStructuralRev *uint64) bool {
-	if h == nil || h.mgr == nil {
+	if h == nil || h.wb == nil {
 		return false
 	}
-	cur := h.mgr.StructuralRevision()
+	cur := h.wb.StructuralRevision()
 	if lastStructuralRev != nil && cur == *lastStructuralRev {
 		return false
 	}
@@ -361,8 +414,8 @@ func (h *DaemonHost) FinishSessionAutoSave() {
 		if saver != nil {
 			saver.StopWithoutFlush()
 		}
-		if h.mgr != nil {
-			_ = h.mgr.ClearSessionSnapshot()
+		if h.wb != nil {
+			_ = h.wb.ClearSessionSnapshot()
 		}
 		return
 	}
@@ -375,7 +428,7 @@ func (h *DaemonHost) FinishSessionAutoSave() {
 }
 
 // StartConfigWatcher creates a ConfigWatcher for the configured global config
-// file scoped to workspaceRoot (or mgr.Root() when empty).
+// file scoped to workspaceRoot (or wb.Root() when empty).
 func (h *DaemonHost) StartConfigWatcher(workspaceRoot string) *config.ConfigWatcher {
 	if h == nil {
 		return nil
@@ -386,20 +439,17 @@ func (h *DaemonHost) StartConfigWatcher(workspaceRoot string) *config.ConfigWatc
 	if cfgPath == "" {
 		return nil
 	}
-	if strings.TrimSpace(workspaceRoot) == "" && h.mgr != nil {
-		workspaceRoot = h.mgr.Root()
+	if strings.TrimSpace(workspaceRoot) == "" && h.wb != nil {
+		workspaceRoot = h.wb.Root()
 	}
-	w, err := config.NewConfigWatcher(config.LoadOptions{
-		GlobalPath:    cfgPath,
-		WorkspaceRoot: workspaceRoot,
-	})
+	w, err := h.cfgLoader.Watch(cfgPath, workspaceRoot)
 	if err != nil {
 		return nil
 	}
 	return w
 }
 
-// ReloadConfig reloads layered config from disk and applies it to WorkspaceManager
+// ReloadConfig reloads layered config from disk and applies it to the workbench
 // (or forwards to UI.OnConfigLoaded when a TUI is attached).
 func (h *DaemonHost) ReloadConfig(workspaceRoot string, announce bool) {
 	if h == nil {
@@ -411,14 +461,10 @@ func (h *DaemonHost) ReloadConfig(workspaceRoot string, announce bool) {
 	if cfgPath == "" {
 		return
 	}
-	if strings.TrimSpace(workspaceRoot) == "" && h.mgr != nil {
-		workspaceRoot = h.mgr.Root()
+	if strings.TrimSpace(workspaceRoot) == "" && h.wb != nil {
+		workspaceRoot = h.wb.Root()
 	}
-	config.InvalidateExternalThemeCache()
-	fresh, err := config.LoadWithOptions(config.LoadOptions{
-		GlobalPath:    cfgPath,
-		WorkspaceRoot: workspaceRoot,
-	})
+	fresh, err := h.cfgLoader.Load(cfgPath, workspaceRoot)
 	if err != nil {
 		if ui := h.getUI(); ui.OnConfigWatchError != nil {
 			ui.OnConfigWatchError(cfgPath, err)
@@ -436,8 +482,8 @@ func (h *DaemonHost) applyLoadedConfig(fresh config.Config, announce bool) {
 		ui.OnConfigLoaded(fresh, announce)
 		return
 	}
-	if h.mgr != nil {
-		h.mgr.ReloadConfig(fresh)
+	if h.wb != nil {
+		h.wb.ReloadConfig(fresh)
 	}
 }
 
@@ -454,7 +500,7 @@ func (h *DaemonHost) Notify() {
 
 // RunHeadless runs a pure core daemon loop with zero TUI or tcell dependencies.
 func (h *DaemonHost) RunHeadless(ctx context.Context) error {
-	if h == nil || h.srv == nil || h.mgr == nil {
+	if h == nil || h.srv == nil || h.wb == nil {
 		return nil
 	}
 	h.InstallHandlers()
@@ -470,14 +516,14 @@ func (h *DaemonHost) RunHeadless(ctx context.Context) error {
 	signal.Notify(termSigCh, syscall.SIGTERM, os.Interrupt)
 	defer signal.Stop(termSigCh)
 
-	cfgWatcher := h.StartConfigWatcher(h.mgr.Root())
+	cfgWatcher := h.StartConfigWatcher(h.wb.Root())
 	var watchCh <-chan config.WatchEvent
 	if cfgWatcher != nil {
 		defer cfgWatcher.Close()
 		watchCh = cfgWatcher.Events()
 	}
 
-	lastStructuralRev := h.mgr.StructuralRevision()
+	lastStructuralRev := h.wb.StructuralRevision()
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 
@@ -495,9 +541,9 @@ func (h *DaemonHost) RunHeadless(ctx context.Context) error {
 		case <-tick.C:
 			h.UpdateState(0)
 		case <-h.srv.ReloadCh():
-			h.ReloadConfig(h.mgr.Root(), false)
+			h.ReloadConfig(h.wb.Root(), false)
 		case <-reloadSigCh:
-			h.ReloadConfig(h.mgr.Root(), true)
+			h.ReloadConfig(h.wb.Root(), true)
 		case wev, ok := <-watchCh:
 			if !ok {
 				watchCh = nil

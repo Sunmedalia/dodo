@@ -12,7 +12,7 @@ import (
 
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 )
@@ -203,7 +203,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 			return m.handleAgentInboxTool(ctx, wsID, paneID, agName, req)
 		})
 		p.Agent.SetMuxHooks(append(m.paneMuxEnvForLocked(ws, tab, p), termOpts.ExtraEnv...), func(evType, detail string) {
-			m.publishEvent(daemon.MuxEvent{
+			m.publishEvent(events.Event{
 				Type:        evType,
 				WorkspaceID: wsID,
 				TabID:       tabID,
@@ -276,7 +276,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		p.CustomTitle = ct
 	}
 	ws.Panes[id] = p
-	m.publishEvent(daemon.MuxEvent{
+	m.publishEvent(events.Event{
 		Type:        "pane.created",
 		WorkspaceID: ws.ID,
 		TabID:       tab.ID,
@@ -388,7 +388,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			},
 			OnProgress: func(info terminal.ProgressInfo) {
 				m.enqueueTermEvent(func() {
-					m.publishEvent(daemon.MuxEvent{
+					m.publishEvent(events.Event{
 						Type:        "pane.progress",
 						WorkspaceID: wsID,
 						TabID:       wsTabID,
@@ -412,7 +412,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					}
 				}
 				m.enqueueHighTermEvent(func() {
-					m.publishEvent(daemon.MuxEvent{
+					m.publishEvent(events.Event{
 						Type:        "pane.notify",
 						WorkspaceID: wsID,
 						TabID:       wsTabID,
@@ -440,7 +440,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			},
 			OnBell: func() {
 				m.enqueueTermEvent(func() {
-					m.publishEvent(daemon.MuxEvent{
+					m.publishEvent(events.Event{
 						Type:        "pane.bell",
 						WorkspaceID: wsID,
 						TabID:       wsTabID,
@@ -452,7 +452,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				clearedExt := p.externalAgent.Swap(nil) != nil
 				clearedDet := p.detectedAgent.Swap(nil) != nil
 				m.enqueueHighTermEvent(func() {
-					ev := daemon.MuxEvent{
+					ev := events.Event{
 						Type:        "pane.cmd_done",
 						WorkspaceID: wsID,
 						TabID:       wsTabID,
@@ -503,7 +503,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					go closePaneResources(closeFloating)
 				}
 				ec := info.Code
-				m.publishEvent(daemon.MuxEvent{
+				m.publishEvent(events.Event{
 					Type:        "pane.exited",
 					WorkspaceID: wsID,
 					TabID:       wsTabID,

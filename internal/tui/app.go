@@ -206,12 +206,17 @@ type paneDragState struct {
 // AppOptions configures a new TUI workbench instance.
 type AppOptions struct {
 	Manager                   *core.WorkspaceManager
+	Groups                    GroupPort
+	Git                       GitPort
+	Inbox                     InboxPort
+	Orchestration             OrchestrationPort
+	Catalog                   CatalogPort
 	Config                    config.Config
 	Screen                    tcell.Screen
 	ColorTTY                  *tty.ColorTty
 	Daemon                    *daemon.Server
 	Attach                    *attach.Host
-	DaemonHost                *core.DaemonHost
+	DaemonHost                DaemonHostPort
 	Headless                  bool
 	Version                   string
 	SessionAutoSave           bool
@@ -438,6 +443,12 @@ type App struct {
 	hookedRoot           string
 	hookedTools          []launchTool
 	mgr                  *core.WorkspaceManager
+	groups               GroupPort
+	git                  GitPort
+	inbox                InboxPort
+	orch                 OrchestrationPort
+	catalog              CatalogPort
+	paneControllers      map[core.PaneKind]PaneController
 	cfg                  config.Config
 	screen               renderSurface
 	rawScreen            tcell.Screen // non-nil only in standalone mode
@@ -445,7 +456,7 @@ type App struct {
 	colorSource          terminalColorSource
 	daemon               *daemon.Server
 	attach               *attach.Host
-	host                 *core.DaemonHost
+	host                 DaemonHostPort
 	headless             bool
 	version              string
 	sessionAutoSave      bool
@@ -482,6 +493,12 @@ func New(opts AppOptions) *App {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	a := &App{
 		mgr:                  opts.Manager,
+		groups:               opts.Groups,
+		git:                  opts.Git,
+		inbox:                opts.Inbox,
+		orch:                 opts.Orchestration,
+		catalog:              opts.Catalog,
+		paneControllers:      defaultPaneControllers(),
 		cfg:                  cfg,
 		screen:               newStandaloneScreen(opts.Screen),
 		rawScreen:            opts.Screen,
@@ -557,10 +574,27 @@ func New(opts AppOptions) *App {
 		a.ToastWithLevel(ToastInfo, opts.StartupToast, 6*time.Second)
 	}
 	if opts.Manager != nil {
+		if a.groups == nil {
+			a.groups = opts.Manager.Groups()
+		}
+		if a.git == nil {
+			a.git = opts.Manager.Git()
+		}
+		if a.inbox == nil {
+			a.inbox = opts.Manager.Inbox()
+		}
+		if a.orch == nil {
+			a.orch = opts.Manager.Orchestration()
+		}
+		if a.catalog == nil {
+			a.catalog = opts.Manager.Catalog()
+		}
 		opts.Manager.SetUIStateProvider(a.uiStateSnapshot)
 		a.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
-		if latestID, _ := opts.Manager.LatestInboxNotice(); latestID > 0 {
-			a.lastInboxNoticeID = latestID
+		if ip := a.inboxPort(); ip != nil {
+			if latestID, _ := ip.LatestNotice(); latestID > 0 {
+				a.lastInboxNoticeID = latestID
+			}
 		}
 		opts.Manager.SetClipboardHandler(a.enqueueTerminalClipboard)
 		if !opts.Headless {

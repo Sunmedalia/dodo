@@ -12,6 +12,7 @@ import (
 
 	"dodo/internal/agent"
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 )
 
@@ -314,7 +315,7 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 			sess.Close()
 		}
 	}
-	m.publishEvent(daemon.MuxEvent{
+	m.publishEvent(events.Event{
 		Type:        "script.started",
 		WorkspaceID: listed.WorkspaceID,
 		PaneID:      paneID,

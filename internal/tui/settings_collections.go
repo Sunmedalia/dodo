@@ -19,7 +19,7 @@ func (a *App) cachedWorkspaceMCP(v *configPaneView, wsRoot string) []config.Disc
 	if v.wsMCPDone && v.wsMCPRoot == wsRoot {
 		return v.wsMCP
 	}
-	v.wsMCP = tools.DiscoverWorkspaceMCP(context.Background(), a.mgr.Backend(), wsRoot, false)
+	v.wsMCP = a.catalogPort().DiscoverWorkspaceMCP(context.Background(), wsRoot, false)
 	v.wsMCPRoot = wsRoot
 	v.wsMCPDone = true
 	return v.wsMCP

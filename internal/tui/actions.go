@@ -158,7 +158,7 @@ func (a *App) closeWorkspace(wsID int) {
 	}
 	modal := a.modal
 	a.spawnBG(func(bgCtx context.Context) {
-		snap, err := gitservice.SnapshotWorktreeChanges(bgCtx, root)
+		snap, err := a.gitPort().SnapshotWorktreeChanges(bgCtx, root)
 		if bgCtx.Err() != nil {
 			return
 		}

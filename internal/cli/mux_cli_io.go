@@ -43,14 +43,14 @@ func muxCmdCapture(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if scrollback < 0 {
 		scrollback = -scrollback
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp daemon.MuxCaptureResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxCapture, daemon.MuxCaptureRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxCapture, daemon.MuxCaptureRequest{
 		Target:          effectivePaneTarget(g.Target, rd),
 		ScrollbackLines: scrollback,
 		LastLines:       lastLines,
@@ -142,7 +142,7 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("send requires text/key arguments, --stdin, or --enter")
 	}
 
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -154,7 +154,7 @@ func muxCmdSend(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	defer cancel()
 
 	var resp daemon.MuxSendResponse
-	err = daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxSend, daemon.MuxSendRequest{
+	err = env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxSend, daemon.MuxSendRequest{
 		Target:            effectivePaneTarget(g.Target, rd),
 		Args:              sendArgs,
 		Literal:           literal,
@@ -264,7 +264,7 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, errors.New("wait requires at least one of --match, --idle, --permission, --blocked, --stall, --error, --external-state, --external-agent-ready, --stable, or --exit")
 	}
 
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -272,7 +272,7 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	defer cancel()
 
 	var resp daemon.MuxWaitResponse
-	err = daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxWait, daemon.MuxWaitRequest{
+	err = env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxWait, daemon.MuxWaitRequest{
 		Target:             effectivePaneTarget(g.Target, rd),
 		Match:              matchRe,
 		Idle:               idle,
@@ -370,7 +370,7 @@ func muxCmdExec(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -383,7 +383,7 @@ func muxCmdExec(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	defer cancel()
 
 	var resp daemon.MuxExecResponse
-	err = daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxExec, daemon.MuxExecRequest{
+	err = env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxExec, daemon.MuxExecRequest{
 		Target:    target,
 		Command:   cmd,
 		TimeoutMs: int(timeout / time.Millisecond),
@@ -442,7 +442,7 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			types = append(types, t)
 		}
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -460,7 +460,7 @@ func muxCmdEvents(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			defer tCancel()
 		}
 	}
-	err = daemon.Subscribe(ctx, rd.SocketPath, daemon.MuxSubscribeRequest{
+	err = env.client().Subscribe(ctx, rd.SocketPath, daemon.MuxSubscribeRequest{
 		Kind:          "events",
 		Target:        strings.TrimSpace(g.Target),
 		Types:         types,
@@ -540,7 +540,7 @@ func muxCmdFollow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if target == "" && len(posArgs) > 0 {
 		target = posArgs[0]
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -558,7 +558,7 @@ func muxCmdFollow(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 			defer tCancel()
 		}
 	}
-	err = daemon.Subscribe(ctx, rd.SocketPath, daemon.MuxSubscribeRequest{
+	err = env.client().Subscribe(ctx, rd.SocketPath, daemon.MuxSubscribeRequest{
 		Kind:            "follow",
 		Target:          effectivePaneTarget(target, rd),
 		ANSI:            ansiOut,
@@ -625,7 +625,7 @@ func muxCmdPrompt(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	rd, err := resolveMuxDaemon(g)
+	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {
 		return 1, err
 	}
@@ -636,7 +636,7 @@ func muxCmdPrompt(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
 	defer cancel()
 	var resp daemon.MuxPromptResponse
-	if err := daemon.Control(ctx, rd.SocketPath, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
+	if err := env.client().Control(ctx, rd.SocketPath, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
 		Target:          effectivePaneTarget(g.Target, rd),
 		Prompt:          promptText,
 		Wait:            wait,

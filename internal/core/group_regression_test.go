@@ -18,6 +18,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
@@ -787,13 +788,13 @@ func TestGroupWorkspaceCloseAndOutputBurstCleanup(t *testing.T) {
 	}
 
 	for i := 0; i < 100; i++ {
-		m.publishEvent(daemon.MuxEvent{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
+		m.publishEvent(events.Event{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
 	}
 	if err := m.CloseWorkspace(ws2.ID); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 100; i++ {
-		m.publishEvent(daemon.MuxEvent{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
+		m.publishEvent(events.Event{Type: "pane.output", WorkspaceID: ws2.ID, PaneID: pVis.ID, Text: "burst"})
 	}
 
 	for deadline := time.Now().Add(3 * time.Second); ; {

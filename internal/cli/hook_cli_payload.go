@@ -433,7 +433,7 @@ func hookCmdStatus(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		Project:    *project,
 		ExtraPaths: extraPaths,
 	})
-	d, dErr := resolveMuxDaemon(g)
+	d, dErr := resolveMuxDaemonWithEnv(g, env)
 	if g.JSON {
 		type daemonStatus struct {
 			Reachable  bool   `json:"reachable"`
@@ -548,7 +548,7 @@ func hookCmdTest(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = config.Path()
 	}
-	d, dErr := resolveHookDaemon(opts, cwd)
+	d, dErr := resolveHookDaemonWithEnv(opts, cwd, env)
 	if dErr != nil {
 		fmt.Fprintf(env.Stdout, "  [FAIL] Dodo daemon not reachable: %v\n", dErr)
 		fmt.Fprintln(env.Stdout, "         → start Dodo in this project (without --no-daemon) before testing")

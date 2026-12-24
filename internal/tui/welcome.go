@@ -38,10 +38,10 @@ func (a *App) rememberView(id int) {
 }
 
 func (a *App) toolResolver() *toolpath.Resolver {
-	if a.mgr == nil || a.mgr.Backend() == nil {
+	if a.mgr == nil || a.catalogPort() == nil {
 		return nil
 	}
-	return a.mgr.Backend().ToolResolver()
+	return a.catalogPort().ToolResolver()
 }
 
 func probeHookedLaunchTools(root string, extra []string, resolver *toolpath.Resolver, detect func(config.HarnessDetectOptions) []config.ExternalHarnessStatus) []launchTool {
