@@ -793,15 +793,6 @@ func TestZoomedTerminalClearsBodyRectAndCrossPaneDragReleaseIgnored(t *testing.T
 }
 
 func TestInvalidKeybindingModifiersRejectedAndWarned(t *testing.T) {
-	for _, bad := range []string{"cmd+k", "super+t", "ctr+x", "ctrl+alt", "+k", "alt+"} {
-		if got := normalizeKeybindingKey(bad); got != "" {
-			t.Fatalf("expected invalid keybinding %q rejected, got %q", bad, got)
-		}
-	}
-	if got := normalizeKeybindingKey("Alt++"); got != "alt++" {
-		t.Fatalf("expected Alt++ normalized to alt++, got %q", got)
-	}
-
 	cfg := config.Default()
 	cfg.Keybindings = map[string]string{
 		"cmd+k": "app.quit",
@@ -817,37 +808,13 @@ func TestInvalidKeybindingModifiersRejectedAndWarned(t *testing.T) {
 	}
 }
 
-func TestMultiClientColorsNoCrossClientMixingAndSingleLinePaste(t *testing.T) {
+func TestAdaptiveThemeDetectionAndLiveColorWake(t *testing.T) {
 	if !isTerminalAdaptiveTheme(" Auto ") || !isTerminalAdaptiveTheme("TERMINAL-DEFAULT") {
 		t.Fatal("expected case/whitespace-insensitive adaptive theme detection")
 	}
-	if got := singleLinePaste("\r\nfoo\nbar\r\n"); got != "foo bar" {
-		t.Fatalf("singleLinePaste trailing newline regression: got %q", got)
-	}
-
-	// Client 1 has only FG (light text), Client 2 has only BG (light background).
-	// readTerminalColors must NOT mix Client 1's FG with Client 2's BG.
-	ct1 := terminal.NewColorTty(nil)
-	ct1.SetOnChange(nil)
-	// Simulate OSC 10 on client 1 only (light FG #eeeeee), OSC 11 on client 2 only (light BG #ffffff).
-	ct1 = terminal.NewColorTty(&stubReadTTY{data: "\x1b]10;rgb:eeee/eeee/eeee\a"})
-	buf := make([]byte, 64)
-	_, _ = ct1.Read(buf)
-	ct2 := terminal.NewColorTty(&stubReadTTY{data: "\x1b]11;rgb:ffff/ffff/ffff\a"})
-	_, _ = ct2.Read(buf)
 
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
 	defer mgr.Close()
-	app := New(AppOptions{Manager: mgr, Config: config.Default(), Screen: newMockScreen(t, 80, 24)})
-	app.mirror = newMirrorScreen()
-	app.mirror.clients = []*attachedClient{
-		{id: 1, colorTTY: ct1},
-		{id: 2, colorTTY: ct2},
-	}
-	got := app.readTerminalColors()
-	if got.Foreground != tcell.GetColor("#eeeeee") || got.Background.Valid() {
-		t.Fatalf("expected colors strictly from Client 1 without mixing Client 2 BG, got %+v", got)
-	}
 
 	// Verify P1-3: ColorTty OSC 11 reply immediately wakes app.notifyCh.
 	ctLive := terminal.NewColorTty(&stubReadTTY{data: "\x1b]11;rgb:fafa/f7f7/f2f2\a"})
@@ -856,6 +823,7 @@ func TestMultiClientColorsNoCrossClientMixingAndSingleLinePaste(t *testing.T) {
 	case <-app2.notifyCh:
 	default:
 	}
+	buf := make([]byte, 64)
 	_, _ = ctLive.Read(buf)
 	select {
 	case <-app2.notifyCh:

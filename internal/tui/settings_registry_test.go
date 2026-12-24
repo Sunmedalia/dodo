@@ -288,12 +288,6 @@ func TestSettingsReviewFixesDefaultsThemeSingleOverrideAndNoGlobalLeak(t *testin
 	if strings.Contains(string(globalRaw), "proj-rg") {
 		t.Fatalf("project tool override leaked into global config:\n%s", string(globalRaw))
 	}
-
-	// 5. Grapheme-safe CJK sliceDisplayColumns never splits double-width runes or drifts startCol.
-	vis, actualStart := sliceDisplayColumns(splitGraphemes("中文ABC"), 1, 4)
-	if actualStart != 2 || vis != "文AB" {
-		t.Fatalf("sliceDisplayColumns CJK mid-char = (%q, %d), want (\"文AB\", 2)", vis, actualStart)
-	}
 }
 
 func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {

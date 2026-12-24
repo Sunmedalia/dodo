@@ -292,15 +292,6 @@ func (f *File) RejectHunkEdit(hunkIdx int) (ByteEdit, bool) {
 	}, true
 }
 
-// RejectAllEdit computes the single whole-file ByteEdit reverting CurrText back to BaseText.
-func (f *File) RejectAllEdit() ByteEdit {
-	return ByteEdit{
-		Start: 0,
-		End:   len(f.CurrText),
-		Text:  f.BaseText,
-	}
-}
-
 // ApplyByteEdit applies a ByteEdit to text (utility for tests and pure-data pipelines).
 func ApplyByteEdit(src string, e ByteEdit) string {
 	return src[:e.Start] + e.Text + src[e.End:]

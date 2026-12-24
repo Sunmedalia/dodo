@@ -29,10 +29,6 @@ var ErrWorktreePartiallyCreated = errors.New("worktree partially created")
 // is already registered as a worktree.
 var ErrWorktreeExists = errors.New("worktree already registered")
 
-// ErrStagedChanges is returned by MergeWorktreeBranch when the target worktree
-// has staged changes.
-var ErrStagedChanges = errors.New("target worktree has staged changes; commit or unstage them before merging")
-
 var (
 	gitVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)`)
 	objectIDPattern   = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -519,108 +515,6 @@ func probeMergeTreeConflicts(ctx context.Context, repoRoot, baseRef, branch stri
 		return false, fmt.Errorf("%w (%v)", ErrMergeTreeUnsupported, err)
 	}
 	return false, err
-}
-
-// MergeWorktreeBranch merges the local branch into the current HEAD of
-// repoRoot using either `git merge --squash` or `git merge --no-edit`. branch
-// must name an existing local branch (short name or refs/heads/<name>); tags,
-// remote refs and other revisions are rejected, and a same-named tag cannot be
-// picked up by mistake.
-//
-// The merge is refused while repoRoot has staged changes, so that
-// AbortWorktreeMerge can always roll the index back to HEAD without losing work
-// staged beforehand. Unstaged edits to files the merge does not touch are kept.
-//
-// On a conflict git leaves repoRoot mid-merge (for squash merges there is no
-// MERGE_HEAD, only SQUASH_MSG and unmerged index entries). Callers should
-// resolve it or call AbortWorktreeMerge, which handles both modes.
-func MergeWorktreeBranch(ctx context.Context, repoRoot, branch string, squash bool) (string, error) {
-	branch, _, err := resolveLocalBranch(ctx, repoRoot, branch)
-	if err != nil {
-		return "", err
-	}
-	if staged, err := hasStagedChanges(ctx, repoRoot); err != nil {
-		return "", err
-	} else if staged {
-		return "", ErrStagedChanges
-	}
-	ref := "refs/heads/" + branch
-	args := []string{"merge", "--no-edit", "--", ref}
-	if squash {
-		args = []string{"merge", "--squash", "--", ref}
-	}
-	out, err := Run(ctx, repoRoot, args...)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
-// hasStagedChanges reports whether the index of repoRoot differs from HEAD.
-func hasStagedChanges(ctx context.Context, repoRoot string) (bool, error) {
-	_, err := runStdout(ctx, repoRoot, "diff", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--")
-	if err == nil {
-		return false, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && ctx.Err() == nil {
-		return true, nil
-	}
-	return false, err
-}
-
-// WorktreeMergeInProgress reports whether repoRoot has an unfinished regular
-// merge (MERGE_HEAD) or squash merge (SQUASH_MSG) that AbortWorktreeMerge can
-// undo. A squash merge counts as in progress until it is committed.
-func WorktreeMergeInProgress(ctx context.Context, repoRoot string) bool {
-	return MergeInProgress(ctx, repoRoot) || squashInProgress(ctx, repoRoot)
-}
-
-// AbortWorktreeMerge undoes a merge started by MergeWorktreeBranch. A regular
-// merge is aborted with `git merge --abort`. A squash merge has no MERGE_HEAD,
-// so it is rolled back with `git reset --merge`, which restores files the
-// merge touched (including conflicted ones) to HEAD while keeping unrelated
-// local modifications. MergeWorktreeBranch refuses to start with staged
-// changes, so none predate the merge; anything staged after the squash merge
-// started is reset too. A squash state left by some other tool is rolled back
-// the same way.
-func AbortWorktreeMerge(ctx context.Context, repoRoot string) error {
-	if MergeInProgress(ctx, repoRoot) {
-		return AbortMerge(ctx, repoRoot)
-	}
-	if !squashInProgress(ctx, repoRoot) {
-		return errors.New("no merge in progress")
-	}
-	if _, err := Run(ctx, repoRoot, "reset", "--merge"); err != nil {
-		return err
-	}
-	if path, err := gitPath(ctx, repoRoot, "SQUASH_MSG"); err == nil {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
-func squashInProgress(ctx context.Context, repoRoot string) bool {
-	path, err := gitPath(ctx, repoRoot, "SQUASH_MSG")
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(path)
-	return err == nil
-}
-
-func gitPath(ctx context.Context, repoRoot, name string) (string, error) {
-	out, err := runStdout(ctx, repoRoot, "rev-parse", "--git-path", name)
-	if err != nil {
-		return "", err
-	}
-	path := strings.TrimSpace(out)
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(repoRoot, path)
-	}
-	return path, nil
 }
 
 // resolveLocalBranch accepts a short branch name or refs/heads/<name>, checks

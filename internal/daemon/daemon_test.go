@@ -483,7 +483,7 @@ func TestServerAttachDetachPingAndCleanup(t *testing.T) {
 	}
 	done := make(chan attachRes, 1)
 	go func() {
-		notice, err := Attach(sockPath, sub, "", localTty)
+		notice, err := AttachWithOptions(sockPath, sub, "", localTty, AttachOptions{})
 		done <- attachRes{notice: notice, err: err}
 	}()
 
@@ -946,7 +946,7 @@ func TestRequestIdleShutdownRefusesAttachedAndTerminals(t *testing.T) {
 
 	// 1. Refuse when attached (even with 0 dirty docs and 0 terminals).
 	srv.UpdateState(StateSnapshot{Root: root, Attached: true, OpenDocs: 1, DirtyDocs: 0, Terminals: 0})
-	if err := RequestIdleShutdown(srv.SocketPath(), time.Second); !errors.Is(err, ErrShutdownRefused) {
+	if err := RequestShutdownWithOptions(srv.SocketPath(), ShutdownOptions{IdleOnly: true, Timeout: time.Second}); !errors.Is(err, ErrShutdownRefused) {
 		t.Fatalf("expected ErrShutdownRefused while attached, got %v", err)
 	}
 	select {
@@ -957,7 +957,7 @@ func TestRequestIdleShutdownRefusesAttachedAndTerminals(t *testing.T) {
 
 	// 2. Refuse when detached but running a terminal.
 	srv.UpdateState(StateSnapshot{Root: root, Attached: false, OpenDocs: 1, DirtyDocs: 0, Terminals: 1})
-	if err := RequestIdleShutdown(srv.SocketPath(), time.Second); !errors.Is(err, ErrShutdownRefused) {
+	if err := RequestShutdownWithOptions(srv.SocketPath(), ShutdownOptions{IdleOnly: true, Timeout: time.Second}); !errors.Is(err, ErrShutdownRefused) {
 		t.Fatalf("expected ErrShutdownRefused with running terminal, got %v", err)
 	}
 	select {
@@ -968,7 +968,7 @@ func TestRequestIdleShutdownRefusesAttachedAndTerminals(t *testing.T) {
 
 	// 2b. Refuse when detached but holding active forwarded ports.
 	srv.UpdateState(StateSnapshot{Root: root, Attached: false, OpenDocs: 1, DirtyDocs: 0, Terminals: 0, ForwardedPorts: 2})
-	if err := RequestIdleShutdown(srv.SocketPath(), time.Second); !errors.Is(err, ErrShutdownRefused) {
+	if err := RequestShutdownWithOptions(srv.SocketPath(), ShutdownOptions{IdleOnly: true, Timeout: time.Second}); !errors.Is(err, ErrShutdownRefused) {
 		t.Fatalf("expected ErrShutdownRefused with active forwarded ports, got %v", err)
 	}
 	select {
@@ -985,7 +985,7 @@ func TestRequestIdleShutdownRefusesAttachedAndTerminals(t *testing.T) {
 		}
 		return nil
 	})
-	if err := RequestIdleShutdown(srv.SocketPath(), time.Second); !errors.Is(err, ErrShutdownRefused) {
+	if err := RequestShutdownWithOptions(srv.SocketPath(), ShutdownOptions{IdleOnly: true, Timeout: time.Second}); !errors.Is(err, ErrShutdownRefused) {
 		t.Fatalf("expected atomic ErrShutdownRefused from handler, got %v", err)
 	}
 
@@ -993,8 +993,8 @@ func TestRequestIdleShutdownRefusesAttachedAndTerminals(t *testing.T) {
 	srv.SetShutdownHandlerWithOptions(func(force, idleOnly bool, _ time.Duration) error {
 		return nil
 	})
-	if err := RequestIdleShutdown(srv.SocketPath(), time.Second); err != nil {
-		t.Fatalf("expected RequestIdleShutdown to succeed when idle, got %v", err)
+	if err := RequestShutdownWithOptions(srv.SocketPath(), ShutdownOptions{IdleOnly: true, Timeout: time.Second}); err != nil {
+		t.Fatalf("expected idle shutdown to succeed when idle, got %v", err)
 	}
 	select {
 	case <-srv.ShutdownCh():
@@ -1079,11 +1079,8 @@ func TestLegacyDaemonWithoutIdleShutdownRefusedForIdleStop(t *testing.T) {
 	}
 
 	// Idle-only shutdown MUST refuse without sending ModeShutdown RPC.
-	if err := RequestIdleShutdown(sockPath, time.Second); !errors.Is(err, ErrShutdownRefused) {
+	if err := RequestShutdownWithOptions(sockPath, ShutdownOptions{IdleOnly: true, Timeout: time.Second}); !errors.Is(err, ErrShutdownRefused) {
 		t.Fatalf("expected ErrShutdownRefused for legacy daemon lacking IdleShutdown, got %v", err)
-	}
-	if err := StopIdleDaemon(list[0], time.Second); !errors.Is(err, ErrShutdownRefused) {
-		t.Fatalf("expected StopIdleDaemon to refuse legacy daemon lacking IdleShutdown, got %v", err)
 	}
 	if shutdownCalls.Load() != 0 {
 		t.Fatalf("must not send ModeShutdown to legacy daemon lacking IdleShutdown, got %d calls", shutdownCalls.Load())
@@ -1258,7 +1255,7 @@ func TestAttachWithOptionsForwardsWorkspaceMode(t *testing.T) {
 			go func() {
 				var aerr error
 				if tc.useLegacy {
-					_, aerr = Attach(sockPath, root, "", localTty)
+					_, aerr = AttachWithOptions(sockPath, root, "", localTty, AttachOptions{})
 				} else {
 					_, aerr = AttachWithOptions(sockPath, root, "", localTty, AttachOptions{WorkspaceMode: tc.sendMode})
 				}
@@ -1313,7 +1310,7 @@ func TestIdleShutdownProtectsRunningLanes(t *testing.T) {
 		ActiveLanes:   3,
 		RunningLanes:  2,
 	})
-	if err := RequestIdleShutdown(sockPath, time.Second); !errors.Is(err, ErrShutdownRefused) {
+	if err := RequestShutdownWithOptions(sockPath, ShutdownOptions{IdleOnly: true, Timeout: time.Second}); !errors.Is(err, ErrShutdownRefused) {
 		t.Fatalf("expected ErrShutdownRefused with RunningLanes=2, got %v", err)
 	} else if !strings.Contains(err.Error(), "2 running ADE lane(s)") {
 		t.Fatalf("unexpected refusal message: %v", err)
@@ -1325,9 +1322,6 @@ func TestIdleShutdownProtectsRunningLanes(t *testing.T) {
 	list, err := ListInDir(dir)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("expected daemon still listed, list=%+v err=%v", list, err)
-	}
-	if err := StopIdleDaemon(list[0], time.Second); !errors.Is(err, ErrShutdownRefused) {
-		t.Fatalf("expected StopIdleDaemon to refuse RunningLanes=2, got %v", err)
 	}
 
 	// 2. Direct server-side ModeShutdown{IdleOnly: true} (without client Ping precheck)
@@ -1371,8 +1365,8 @@ func TestIdleShutdownProtectsRunningLanes(t *testing.T) {
 		ActiveLanes:   3,
 		RunningLanes:  0,
 	})
-	if err := RequestIdleShutdown(sockPath, time.Second); err != nil {
-		t.Fatalf("expected RequestIdleShutdown to succeed when RunningLanes=0, got %v", err)
+	if err := RequestShutdownWithOptions(sockPath, ShutdownOptions{IdleOnly: true, Timeout: time.Second}); err != nil {
+		t.Fatalf("expected idle shutdown to succeed when RunningLanes=0, got %v", err)
 	}
 	select {
 	case <-srv.ShutdownCh():
@@ -1556,12 +1550,8 @@ func TestAttachedClientsStateAndIdleShutdown(t *testing.T) {
 	}
 
 	// Idle shutdown must refuse and mention the plural client count.
-	err = RequestIdleShutdown(sockPath, time.Second)
+	err = RequestShutdownWithOptions(sockPath, ShutdownOptions{IdleOnly: true, Timeout: time.Second})
 	if !errors.Is(err, ErrShutdownRefused) || !strings.Contains(err.Error(), "2 client terminals are currently attached") {
 		t.Fatalf("expected plural attached-client refusal, got %v", err)
-	}
-	err = StopIdleDaemon(list[0], time.Second)
-	if !errors.Is(err, ErrShutdownRefused) || !strings.Contains(err.Error(), "2 client terminals are currently attached") {
-		t.Fatalf("expected plural StopIdleDaemon refusal, got %v", err)
 	}
 }

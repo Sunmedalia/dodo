@@ -393,26 +393,3 @@ func ValidateTextPayload(content string, maxBytes int) error {
 	}
 	return nil
 }
-
-// SliceLines applies ACP's 1-based line and limit slicing semantics to text content.
-func SliceLines(content string, line, limit *int) string {
-	if line == nil && limit == nil {
-		return content
-	}
-	startIdx := 0
-	if line != nil && *line > 1 {
-		startIdx = *line - 1
-	}
-	lines := strings.SplitAfter(content, "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	if startIdx >= len(lines) {
-		return ""
-	}
-	endIdx := len(lines)
-	if limit != nil && *limit >= 0 && startIdx+*limit < endIdx {
-		endIdx = startIdx + *limit
-	}
-	return strings.Join(lines[startIdx:endIdx], "")
-}

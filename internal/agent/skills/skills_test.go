@@ -150,7 +150,7 @@ Run custom linter across repository.
 	}
 }
 
-func TestDisableCompatDirsAndCreateTemplate(t *testing.T) {
+func TestDisableCompatDirs(t *testing.T) {
 	ws := t.TempDir()
 	homeDir := t.TempDir()
 	writeTestSkill(t, filepath.Join(ws, ".claude", "skills"), "compat-only", "---\nname: compat-only\ndescription: hidden\n---\nBody")
@@ -162,27 +162,6 @@ func TestDisableCompatDirsAndCreateTemplate(t *testing.T) {
 	})
 	if _, ok := cat.FindAny("compat-only"); ok {
 		t.Fatalf("expected no compat-only skill when DisableCompatDirs=true, got %+v", cat.All())
-	}
-
-	targetDir := filepath.Join(ws, ".dodo", "skills")
-	created, err := CreateTemplate(targetDir, "My New Skill", "Run integration checks", ScopeWorkspace, ".dodo/skills")
-	if err != nil {
-		t.Fatalf("CreateTemplate: %v", err)
-	}
-	if created.ID != "my-new-skill" {
-		t.Fatalf("expected normalized slug my-new-skill, got %q", created.ID)
-	}
-	// Duplicate creation fails cleanly.
-	if _, err := CreateTemplate(targetDir, "My New Skill", "dup", ScopeWorkspace, ".dodo/skills"); err == nil {
-		t.Fatal("expected error creating duplicate skill")
-	}
-	cat2 := Discover(context.Background(), DiscoverOptions{
-		WorkspaceRoot: ws,
-		HomeDir:       homeDir,
-		Config:        config.NativeSkillsConfig{DisableCompatDirs: true},
-	})
-	if sk, ok := cat2.Find("my-new-skill"); !ok || sk.Description != "Run integration checks" {
-		t.Fatalf("rediscovered created skill failed: %+v (ok=%v)", sk, ok)
 	}
 }
 

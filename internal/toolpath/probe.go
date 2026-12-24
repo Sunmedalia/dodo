@@ -27,18 +27,6 @@ type ProbedDir struct {
 	Label string `json:"label"`
 }
 
-// StartBackgroundProbe starts a non-blocking Tier 6 probe so subsequent misses
-// find results already warmed without slowing down editor startup.
-func (r *Resolver) StartBackgroundProbe() {
-	cfg, _ := r.snapshot()
-	if cfg.DisableSystemProbe {
-		return
-	}
-	go func() {
-		_ = r.ProbedDirs()
-	}()
-}
-
 // ProbedDirs returns cached Tier 6 directories, running the probe at most once
 // (coalescing concurrent callers) until Refresh() is called. If Refresh() or
 // Configure() invalidates the probe while it is in-flight, stale results are

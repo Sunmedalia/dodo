@@ -68,10 +68,6 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 	})
 }
 
-func (a *App) showBranchModal(wsID int, root string, branches []gitservice.Branch) {
-	a.showBranchPicker(wsID, root, branches, nil)
-}
-
 func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Branch, anchor *core.Rect) {
 	var items []ModalItem
 	current := ""
@@ -522,14 +518,6 @@ func (a *App) selectPR(ws *core.Workspace, v *diffPaneView, number int) {
 	v.prDiffScroll = 0
 	v.prRowsCacheValid = false
 	a.ensurePR(ws, v)
-}
-
-func (a *App) togglePRView(ws *core.Workspace, v *diffPaneView) {
-	if v.tab == gitTabPRs {
-		a.setWorkbenchTab(ws, v, gitTabChanges)
-	} else {
-		a.setWorkbenchTab(ws, v, gitTabPRs)
-	}
 }
 
 // openPRView focuses the Diff pane and switches it to the PRs tab.

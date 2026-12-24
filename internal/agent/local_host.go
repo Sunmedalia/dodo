@@ -368,19 +368,6 @@ func SanitizedCommandEnv(extra ...string) []string {
 	return out
 }
 
-// EncodeTextLike re-applies the original file's BOM and CRLF line endings to
-// LF-normalized agent output so edits don't rewrite every line of a Windows file.
-func EncodeTextLike(normalized string, bom, crlf bool) []byte {
-	text := normalized
-	if crlf {
-		text = strings.ReplaceAll(text, "\n", "\r\n")
-	}
-	if bom {
-		return append([]byte{0xef, 0xbb, 0xbf}, text...)
-	}
-	return []byte(text)
-}
-
 // ProviderSecretEnvNames returns the apiKeyEnv variable names of all configured
 // providers, for LocalHostEnv.SecretEnv.
 func ProviderSecretEnvNames(na config.NativeAgentConfig) []string {

@@ -41,23 +41,23 @@ func TestGuardedInputChecksBeforePasteAndSubmit(t *testing.T) {
 	s := NewPipeSession(&buf, 80, 24, nil)
 	defer s.Close()
 	s.Feed([]byte("\x1b[?2004h"))
-	if err := s.SubmitGuarded("prompt", func() bool { return false }); err == nil || len(buf.Bytes()) != 0 {
+	if err := s.SubmitGuardedContext(context.Background(), "prompt", func() bool { return false }); err == nil || len(buf.Bytes()) != 0 {
 		t.Fatalf("unexpected paste: %q, %v", buf.String(), err)
 	}
 	calls := 0
-	err := s.SubmitGuarded("prompt", func() bool { calls++; return calls == 1 })
+	err := s.SubmitGuardedContext(context.Background(), "prompt", func() bool { calls++; return calls == 1 })
 	if err == nil || calls != 2 || !bytes.Contains(buf.Bytes(), []byte("prompt")) || bytes.Contains(buf.Bytes(), []byte("\r")) {
 		t.Fatalf("unexpected submit %q, %v", buf.String(), err)
 	}
 	if !s.LastSubmitAt().IsZero() {
 		t.Fatal("rejected job recorded a submission")
 	}
-	if err := s.SubmitGuarded("retry", func() bool { return true }); !errors.Is(err, ErrPendingInput) {
+	if err := s.SubmitGuardedContext(context.Background(), "retry", func() bool { return true }); !errors.Is(err, ErrPendingInput) {
 		t.Fatalf("retry error = %v, want ErrPendingInput", err)
 	}
 	s.Key(uv.Key{Code: uv.KeyEnter})
 	s.ResetAutonomousOutput()
-	if err := s.SubmitGuarded("ok", func() bool { return true }); err != nil || s.LastSubmitAt().IsZero() {
+	if err := s.SubmitGuardedContext(context.Background(), "ok", func() bool { return true }); err != nil || s.LastSubmitAt().IsZero() {
 		t.Fatal("accepted job missing submission", err)
 	}
 }
@@ -83,7 +83,7 @@ func TestGuardedInputIgnoresPassiveActivityAfterIdle(t *testing.T) {
 	if s.HasPendingPromptInput() {
 		t.Fatal("passive activity marked prompt pending")
 	}
-	if err := s.SubmitGuarded("hello", func() bool {
+	if err := s.SubmitGuardedContext(context.Background(), "hello", func() bool {
 		s.Blur()
 		s.Key(uv.Key{Code: uv.KeyPgUp})
 		s.Key(uv.Key{Code: uv.KeyPgDown})
@@ -100,7 +100,7 @@ func TestGuardedInputEscapeMidFlightAborts(t *testing.T) {
 	defer s1.Close()
 	s1.Feed([]byte("\x1b[?2004h"))
 	calls := 0
-	err := s1.SubmitGuarded("hello", func() bool {
+	err := s1.SubmitGuardedContext(context.Background(), "hello", func() bool {
 		calls++
 		if calls == 1 {
 			s1.Key(uv.Key{Code: uv.KeyEscape})
@@ -113,7 +113,7 @@ func TestGuardedInputEscapeMidFlightAborts(t *testing.T) {
 	if bytes.Contains(buf1.Bytes(), []byte("hello")) || s1.HasPendingPromptInput() {
 		t.Fatalf("unexpected state after pre-paste Esc: output=%q pending=%v", buf1.String(), s1.HasPendingPromptInput())
 	}
-	if err := s1.SubmitGuarded("after-esc", func() bool { return true }); err != nil {
+	if err := s1.SubmitGuardedContext(context.Background(), "after-esc", func() bool { return true }); err != nil {
 		t.Fatalf("expected subsequent submit after pre-paste Esc to succeed: %v", err)
 	}
 
@@ -123,7 +123,7 @@ func TestGuardedInputEscapeMidFlightAborts(t *testing.T) {
 	defer s2.Close()
 	s2.Feed([]byte("\x1b[?2004h"))
 	calls = 0
-	err = s2.SubmitGuarded("hello", func() bool {
+	err = s2.SubmitGuardedContext(context.Background(), "hello", func() bool {
 		calls++
 		if calls == 2 {
 			s2.Key(uv.Key{Code: uv.KeyEscape})
@@ -168,7 +168,7 @@ func TestGuardedInputProtectsDraftAcrossIdle(t *testing.T) {
 			if !s.HasPendingPromptInput() {
 				t.Fatal("expected pending prompt input")
 			}
-			if err := s.SubmitGuarded("hello", func() bool { return true }); !errors.Is(err, ErrPendingInput) {
+			if err := s.SubmitGuardedContext(context.Background(), "hello", func() bool { return true }); !errors.Is(err, ErrPendingInput) {
 				t.Fatalf("got %v, want ErrPendingInput", err)
 			}
 			if bytes.Contains(buf.Bytes(), []byte("hello")) {
@@ -184,7 +184,7 @@ func TestGuardedInputDetectsEditsBeforeEnter(t *testing.T) {
 	defer s.Close()
 	s.Feed([]byte("\x1b[?2004h"))
 	calls := 0
-	err := s.SubmitGuarded("hello", func() bool {
+	err := s.SubmitGuardedContext(context.Background(), "hello", func() bool {
 		calls++
 		if calls == 2 {
 			s.Paste("draft")
@@ -198,7 +198,7 @@ func TestGuardedInputDetectsEditsBeforeEnter(t *testing.T) {
 	if !bytes.Contains(got, []byte("hello")) || bytes.Contains(got, []byte("\r")) {
 		t.Fatalf("unexpected PTY output: %q", got)
 	}
-	if err := s.SubmitGuarded("retry", func() bool { return true }); !errors.Is(err, ErrPendingInput) {
+	if err := s.SubmitGuardedContext(context.Background(), "retry", func() bool { return true }); !errors.Is(err, ErrPendingInput) {
 		t.Fatalf("retry error = %v, want ErrPendingInput", err)
 	}
 }
@@ -229,13 +229,13 @@ func TestGuardedInputCtrlCClearsDraftAndStrandedPaste(t *testing.T) {
 			if s.HasPendingPromptInput() || !s.LastSubmitAt().IsZero() {
 				t.Fatalf("Ctrl+C did not clear draft/submit state (pending=%v, submit=%v)", s.HasPendingPromptInput(), s.LastSubmitAt())
 			}
-			if err := s.SubmitGuarded("after-draft", func() bool { return true }); err != nil {
+			if err := s.SubmitGuardedContext(context.Background(), "after-draft", func() bool { return true }); err != nil {
 				t.Fatalf("SubmitGuarded after Ctrl+C failed: %v", err)
 			}
 
 			// Stranded paste cleared by Ctrl+C.
 			calls := 0
-			err := s.SubmitGuarded("stranded", func() bool { calls++; return calls == 1 })
+			err := s.SubmitGuardedContext(context.Background(), "stranded", func() bool { calls++; return calls == 1 })
 			if err == nil || !s.HasPendingPromptInput() {
 				t.Fatalf("expected rejected Enter to leave pending input, got %v (pending=%v)", err, s.HasPendingPromptInput())
 			}
@@ -243,7 +243,7 @@ func TestGuardedInputCtrlCClearsDraftAndStrandedPaste(t *testing.T) {
 			if s.HasPendingPromptInput() || !s.LastSubmitAt().IsZero() {
 				t.Fatalf("Ctrl+C did not clear stranded paste state (pending=%v, submit=%v)", s.HasPendingPromptInput(), s.LastSubmitAt())
 			}
-			if err := s.SubmitGuarded("after-stranded", func() bool { return true }); err != nil {
+			if err := s.SubmitGuardedContext(context.Background(), "after-stranded", func() bool { return true }); err != nil {
 				t.Fatalf("SubmitGuarded after clearing stranded paste failed: %v", err)
 			}
 		})
@@ -260,7 +260,7 @@ func TestGuardedInputUnbracketedPasteLaunchDoesNotStickPending(t *testing.T) {
 			s.Close()
 			t.Fatalf("unbracketed paste %q left prompt pending", cmd)
 		}
-		if err := s.SubmitGuarded("hello", func() bool { return true }); err != nil {
+		if err := s.SubmitGuardedContext(context.Background(), "hello", func() bool { return true }); err != nil {
 			s.Close()
 			t.Fatalf("SubmitGuarded after %q failed: %v", cmd, err)
 		}
@@ -275,7 +275,7 @@ func TestGuardedInputDetectsConcurrentEditDuringSubmitDelay(t *testing.T) {
 	s.Feed([]byte("\x1b[?2004h"))
 	var calls atomic.Int32
 	done := make(chan struct{})
-	err := s.SubmitGuarded("hello", func() bool {
+	err := s.SubmitGuardedContext(context.Background(), "hello", func() bool {
 		if calls.Add(1) == 1 {
 			go func() {
 				defer close(done)

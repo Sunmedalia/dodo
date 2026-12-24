@@ -157,42 +157,6 @@ func (m *WorkspaceManager) ListGroups() ([]group.Group, error) {
 	return eng.Store().ListGroups()
 }
 
-// GroupSummary returns display label and aggregate badge status for a PaneGroup.
-func (m *WorkspaceManager) GroupSummary(groupID string) (name string, memberCount int, status string) {
-	m.groups.mu.Lock()
-	eng := m.groups.engine
-	m.groups.mu.Unlock()
-	if eng == nil {
-		return "Group", 0, ""
-	}
-	var g group.Group
-	var err error
-	if strings.TrimSpace(groupID) != "" {
-		g, err = eng.Store().GetGroup(groupID)
-	} else {
-		g, err = eng.Store().EnsureDefaultGroup(0)
-	}
-	if err != nil {
-		return "Group", 0, ""
-	}
-	members, _ := eng.Store().ListMembers(g.ID)
-	active, _ := eng.Store().ActiveDispatches(g.ID)
-	for _, d := range active {
-		if d.Status == group.DispatchPermission {
-			return "#" + g.Name, len(members), "permission"
-		}
-	}
-	for _, d := range active {
-		if d.Status == group.DispatchWorking || d.Status == group.DispatchDelivering || d.Status == group.DispatchQueued {
-			return "#" + g.Name, len(members), "running"
-		}
-	}
-	if g.LoopGuard.Paused {
-		return "#" + g.Name, len(members), "paused"
-	}
-	return "#" + g.Name, len(members), "idle"
-}
-
 // GroupMembers resolves live member state for all clients.
 func (m *WorkspaceManager) GroupMembers(ref string) ([]group.Member, error) {
 	eng, err := m.GroupEngine()

@@ -40,20 +40,6 @@ func (m *WorkspaceManager) PaneRefByID(paneID int) string {
 	return ""
 }
 
-// PaneRefByUID returns the canonical scoped pane ref for a persistent pane UID.
-func (m *WorkspaceManager) PaneRefByUID(uid string) string {
-	if m == nil || strings.TrimSpace(uid) == "" {
-		return ""
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ws, p, err := m.resolveTargetLocked(uid)
-	if err != nil || p == nil || ws == nil {
-		return ""
-	}
-	return p.ScopeRef(ws.ID)
-}
-
 type WorkspaceTabStatus struct {
 	ID           int
 	Index        int    // 1-based position in the workspace

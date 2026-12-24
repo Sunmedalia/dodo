@@ -47,23 +47,6 @@ func ProjectConfigPath(workspaceRoot string) string {
 	return ""
 }
 
-// SaveProjectPatches writes surgical JSONC patches into workspaceRoot's
-// project config (.dodo/config.jsonc by default, or existing .dodo/config.json).
-func SaveProjectPatches(workspaceRoot string, ops []JSONCPatch) (string, error) {
-	root := strings.TrimSpace(workspaceRoot)
-	if root == "" {
-		return "", fmt.Errorf("workspace root is required")
-	}
-	target := ProjectConfigPath(root)
-	if target == "" {
-		target = filepath.Join(root, ".dodo", "config.jsonc")
-	}
-	if err := PatchSettings(target, ops); err != nil {
-		return "", err
-	}
-	return target, nil
-}
-
 // LoadWithOptions resolves Dodo's layered configuration with graded workspace trust,
 // provenance tracking (Config.Sources), secret loading, and full validation.
 func LoadWithOptions(opts LoadOptions) (Config, error) {

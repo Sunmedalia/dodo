@@ -77,7 +77,7 @@ func TestRevisionFilesAndSnapshotsPreserveLiteralPaths(t *testing.T) {
 	if !seen[odd] || !seen["renamed.txt"] {
 		t.Fatal("NUL-delimited filename or rename was lost")
 	}
-	log, err := Log(ctx, dir, "")
+	log, err := LogLimit(ctx, dir, "", 40)
 	if err != nil || len(log) != 2 || len(log[0].Files) != 4 || len(log[1].Files) != 3 {
 		t.Fatal("log lacks per-commit file counts", log, err)
 	}
@@ -132,7 +132,7 @@ func TestLogReadsFileListsInOneCommand(t *testing.T) {
 	StageAll(ctx, dir)
 	Commit(ctx, dir, "move")
 	mustRun(t, ctx, dir, "merge", "-q", "--no-ff", "-m", "merge", "feature")
-	log, err := Log(ctx, dir, "")
+	log, err := LogLimit(ctx, dir, "", 40)
 	if err != nil || len(log) != 5 {
 		t.Fatal("log", log, err)
 	}
@@ -150,11 +150,11 @@ func TestLogReadsFileListsInOneCommand(t *testing.T) {
 		}
 	}
 	// File history follows the rename but still lists every changed file.
-	history, err := Log(ctx, dir, "moved.txt")
+	history, err := LogLimit(ctx, dir, "moved.txt", 40)
 	if err != nil || len(history) != 2 || history[0].Subject != "move" || len(history[0].Files) != 2 || len(history[1].Files) != len(names) {
 		t.Fatal("file history", history, err)
 	}
-	if missing, err := Log(ctx, dir, "missing.txt"); err != nil || len(missing) != 0 {
+	if missing, err := LogLimit(ctx, dir, "missing.txt", 40); err != nil || len(missing) != 0 {
 		t.Fatal("missing file history", missing, err)
 	}
 }

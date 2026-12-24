@@ -222,8 +222,6 @@ func IsSlowRepo(root string) bool {
 	return slowRepos.byRoot[root].slow
 }
 
-func isSlowRepo(root string) bool { return IsSlowRepo(root) }
-
 func markRepoSpeed(root string, elapsed time.Duration) {
 	recordRepoSpeed(root, elapsed, true)
 }
@@ -434,14 +432,9 @@ func Diff(ctx context.Context, root string, f File, staged bool) (string, error)
 	return Run(ctx, root, args...)
 }
 
-// Read the history and every commit's changed files with one git log. File
-// history first lists the followed commits, since --follow would otherwise
-// limit each file list to the followed path.
-func Log(ctx context.Context, root, path string) ([]Revision, error) {
-	return LogLimit(ctx, root, path, 40)
-}
-
 // LogLimit returns up to limit commits (default 40) with refs, date, and changed files.
+// File history first lists the followed commits, since --follow would otherwise
+// limit each file list to the followed path.
 func LogLimit(ctx context.Context, root, path string, limit int) ([]Revision, error) {
 	if limit <= 0 {
 		limit = 40

@@ -94,12 +94,7 @@ func TestPathGuardSecurity(t *testing.T) {
 	}
 }
 
-func TestSliceLinesAndValidatePayload(t *testing.T) {
-	content := "l1\nl2\nl3\nl4\n"
-	line2, lim2 := 2, 2
-	if got := SliceLines(content, &line2, &lim2); got != "l2\nl3\n" {
-		t.Fatalf("SliceLines got %q, want %q", got, "l2\nl3\n")
-	}
+func TestValidateTextPayload(t *testing.T) {
 	if err := ValidateTextPayload("hello\x00world", 1024); !errors.Is(err, ErrInvalidTextContent) {
 		t.Fatalf("expected NUL rejection, got %v", err)
 	}

@@ -28,12 +28,6 @@ type ProjectMemory struct {
 	Sources      []string
 }
 
-// LoadProjectMemory discovers repository instructions (DODO.md, AGENTS.md,
-// CLAUDE.md, .dodo/rules/*.md) and skill metadata stubs using bounded reads.
-func LoadProjectMemory(ctx context.Context, host agent.HostEnv) ProjectMemory {
-	return LoadProjectMemoryWithSkills(ctx, host, nil)
-}
-
 // LoadProjectMemoryWithSkills discovers repository instructions and formats
 // progressive-disclosure skill stubs from catalog (falling back to workspace scan when nil).
 func LoadProjectMemoryWithSkills(ctx context.Context, host agent.HostEnv, catalog *skills.Catalog) ProjectMemory {
@@ -162,16 +156,6 @@ func BuildSystemSections(mode string, host agent.HostEnv, pm ProjectMemory, repo
 // BuildSystemSectionsWithVerify assembles cache-friendly, layered system prompt sections.
 func BuildSystemSectionsWithVerify(mode, autoVerify string, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
 	return BuildSystemSectionsWithExtension(mode, autoVerify, RunOverlay{}, host, pm, repoMap, "")
-}
-
-// BuildSystemSectionsWithOverlay assembles cache-friendly, layered system prompt sections:
-//   - Section 0 (static, CachePoint=false): core Dodo Native Agent harness prompt + ACI rules
-//   - Section 1 (session-static, CachePoint=true): workspace env + AGENTS.md/rules/skills + session-pinned RepoMap
-//     (single cache breakpoint at the end of the static prefix covers Tools + Section 0 + Section 1)
-//   - Section 2 (dynamic, CachePoint=false): active mode, autoVerify, and optional Goal/Loop directives
-//     so switching modes or advancing iterations never invalidates the static prefix above it.
-func BuildSystemSectionsWithOverlay(mode, autoVerify string, overlay RunOverlay, host agent.HostEnv, pm ProjectMemory, repoMap string) []llm.SystemSection {
-	return BuildSystemSectionsWithExtension(mode, autoVerify, overlay, host, pm, repoMap, "")
 }
 
 // BuildSystemSectionsWithExtension assembles cache-friendly, layered system prompt sections,
@@ -906,14 +890,6 @@ func MicroCompactUpToWithTokens(messages []llm.Message, msgTokens []int, totalTo
 		return messages, msgTokens, totalTokens, 0
 	}
 	return out[:len(out):len(out)], outTokens[:len(outTokens):len(outTokens)], outTotal, compactedCount
-}
-
-// MicroCompact applies MicroCompactUpTo keeping the recent tail untouched.
-func MicroCompact(messages []llm.Message) ([]llm.Message, int) {
-	if len(messages) <= microCompactKeepTail {
-		return messages, 0
-	}
-	return MicroCompactUpTo(messages, len(messages)-microCompactKeepTail)
 }
 
 func estimateSingleMessageTokens(m llm.Message) int {

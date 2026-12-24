@@ -38,11 +38,12 @@ func TestProviderHeadersExpandEnvAndSecretAndAllowHeaderOnlyAuth(t *testing.T) {
 	}
 
 	// Empty apiKey succeeds when x-api-key is provided via expanded custom Headers!
-	prov, err := NewProviderWithSecrets("anthropic", cfg, "", "", map[string]string{
+	cfg = config.ExpandProviderConfigHeaders(cfg, map[string]string{
 		"anthropic_proxy": "sk-proxy-bound-987654",
 	})
+	prov, err := NewProvider("anthropic", cfg, "", "")
 	if err != nil {
-		t.Fatalf("NewProviderWithSecrets: %v", err)
+		t.Fatalf("NewProvider: %v", err)
 	}
 	prov.(*AnthropicProvider).httpClient.Transport = rt
 
@@ -94,11 +95,12 @@ func TestProviderHeadersNotDoubleExpanded(t *testing.T) {
 			"X-Secret-Literal": "${secret:literal_template}",
 		},
 	}
-	prov, err := NewProviderWithSecrets("anthropic", cfg, "sk-api", "", map[string]string{
+	cfg = config.ExpandProviderConfigHeaders(cfg, map[string]string{
 		"literal_template": "prefix-${env:SHOULD_NOT_EXPAND}-suffix",
 	})
+	prov, err := NewProvider("anthropic", cfg, "sk-api", "")
 	if err != nil {
-		t.Fatalf("NewProviderWithSecrets: %v", err)
+		t.Fatalf("NewProvider: %v", err)
 	}
 	prov.(*AnthropicProvider).httpClient.Transport = rt
 	_, _, err = prov.Stream(context.Background(), StreamRequest{

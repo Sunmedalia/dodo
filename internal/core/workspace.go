@@ -1321,14 +1321,6 @@ func (m *WorkspaceManager) hasPendingTerminalOutput() bool {
 // stutter TUI rendering.
 const maxRPCPreReadDrainBatches = 2
 
-type terminalDrainNotice struct {
-	wsID    int
-	wsTabID int
-	paneID  int
-	drained bool
-	more    bool
-}
-
 // drainTerminalTabVTMuLocked drains up to maxBytes of buffered PTY output from
 // tab while the caller already holds tab.VTMu. It returns whether any bytes
 // were fed into the VT emulator and whether more buffered bytes remain.
@@ -1342,60 +1334,6 @@ func (m *WorkspaceManager) drainTerminalTabVTMuLocked(tab *TerminalTab, maxBytes
 		return true, more
 	}
 	return false, more
-}
-
-// drainTerminalTabBoundedVTMuLocked drains at most maxBatches chunks of
-// DefaultTerminalDrainBytes while the caller holds tab.VTMu so high-throughput
-// PTY streams cannot starve locks during synchronous RPC pre-reads.
-func (m *WorkspaceManager) drainTerminalTabBoundedVTMuLocked(tab *TerminalTab, maxBatches int) (drained bool, more bool) {
-	if tab == nil || tab.Session == nil {
-		return false, false
-	}
-	if maxBatches <= 0 {
-		maxBatches = 1
-	}
-	for i := 0; i < maxBatches; i++ {
-		d, rem := m.drainTerminalTabVTMuLocked(tab, DefaultTerminalDrainBytes)
-		if d {
-			drained = true
-		}
-		more = rem
-		if !more {
-			break
-		}
-	}
-	return drained, more
-}
-
-// notifyTerminalDrained publishes pane.output events, triggers UI repaints, and
-// re-arms terminal data draining for tabs drained during synchronous RPC reads.
-// Must be called after releasing both tab.VTMu and m.mu.
-func (m *WorkspaceManager) notifyTerminalDrained(notices []terminalDrainNotice) {
-	if len(notices) == 0 {
-		return
-	}
-	anyDrained := false
-	anyMore := false
-	for _, n := range notices {
-		if n.drained {
-			anyDrained = true
-			m.publishEvent(daemon.MuxEvent{
-				Type:        "pane.output",
-				WorkspaceID: n.wsID,
-				TabID:       n.wsTabID,
-				PaneID:      n.paneID,
-			})
-		}
-		if n.more {
-			anyMore = true
-		}
-	}
-	if anyDrained {
-		m.emitChange()
-	}
-	if anyMore {
-		m.signalTerminalDataReady()
-	}
 }
 
 // drainTerminalTabSimple drains up to maxBytes of coalesced PTY output from tab into
@@ -1521,22 +1459,6 @@ func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
 		return m.customTermColors
 	}
 	return themeTerminalColors(m.cfg.Theme)
-}
-
-// SetTerminalDefaultColors updates the effective OSC 10/11/12 default colors
-// reported by all live and future child PTYs.
-func (m *WorkspaceManager) SetTerminalDefaultColors(fg, bg color.Color) {
-	isLight := false
-	if bg != nil {
-		r, g, b, _ := bg.RGBA()
-		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
-	}
-	m.SetTerminalThemeColors(TerminalThemeColors{
-		FG:           fg,
-		BG:           bg,
-		IsLight:      isLight,
-		IsLightKnown: bg != nil,
-	})
 }
 
 // SetTerminalThemeColors synchronizes the resolved theme's foreground,
@@ -3112,22 +3034,6 @@ func (m *WorkspaceManager) splitPaneWithOptsLocked(ws *Workspace, target *Pane, 
 	return p
 }
 
-// CloseActivePane closes the active pane (returns error if it's the last pane in the workspace).
-func (m *WorkspaceManager) CloseActivePane() error {
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("no active workspace")
-	}
-	err := m.closePaneLocked(ws, ws.ActivePaneID)
-	m.mu.Unlock()
-	if err == nil {
-		m.emitChange()
-	}
-	return err
-}
-
 // ClosePane closes a specific pane by ID in any workspace.
 func (m *WorkspaceManager) ClosePane(paneID int) error {
 	m.mu.Lock()
@@ -3429,50 +3335,6 @@ func (m *WorkspaceManager) ToggleZoom() bool {
 	m.mu.Unlock()
 	m.emitChange()
 	return zoomed
-}
-
-func (m *WorkspaceManager) Navigate(dir NavDir) bool {
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil || ws.ZoomedPaneID != 0 {
-		m.mu.Unlock()
-		return false
-	}
-	ids := ws.Layout.LeafIDs()
-	rects := make(map[int]Rect, len(ids))
-	for _, id := range ids {
-		if p := ws.Panes[id]; p != nil && p.Rect.W > 0 && p.Rect.H > 0 {
-			rects[id] = p.Rect
-		}
-	}
-	nextID, ok := NavigateRects(rects, ws.ActivePaneID, dir)
-	if ok {
-		if ws.ActivePaneID != 0 && ws.ActivePaneID != nextID {
-			m.lastPaneID = ws.ActivePaneID
-		}
-		ws.ActivePaneID = nextID
-		m.publishEvent(daemon.MuxEvent{Type: "pane.focused", WorkspaceID: ws.ID, TabID: ws.WorkspaceTab.ID, PaneID: nextID})
-	}
-	m.mu.Unlock()
-	if ok {
-		m.emitChange()
-	}
-	return ok
-}
-
-func (m *WorkspaceManager) ResizeActive(dir NavDir, delta float64) bool {
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return false
-	}
-	ok := ResizePane(ws.Layout, ws.ActivePaneID, dir, delta)
-	m.mu.Unlock()
-	if ok {
-		m.emitChange()
-	}
-	return ok
 }
 
 func (m *WorkspaceManager) FocusPane(paneID int) bool {

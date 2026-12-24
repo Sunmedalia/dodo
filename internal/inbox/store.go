@@ -304,15 +304,6 @@ func (m Message) MaxInjections() int {
 	return n
 }
 
-// TotalInjections reports how many turn-start injections msg received overall.
-func (m Message) TotalInjections() int {
-	n := 0
-	for _, c := range m.InjectCount {
-		n += c
-	}
-	return n
-}
-
 // IsLowPriority reports whether msg is an automatically generated lifecycle
 // notice (hook/permission/done or hook-sourced error). Retention evicts these
 // before agent-to-agent messages so status noise cannot push real mail out.
@@ -1018,21 +1009,6 @@ func (s *Store) ListWithMeta(f Filter) (msgs []Message, total int, truncated boo
 		truncated = true
 	}
 	return out, total, truncated
-}
-
-// Ack marks matching messages as read by reader. If ids is non-empty, only
-// those message IDs are marked (and every ID must be > 0); otherwise all
-// messages with ID <= upToID (or all messages if upToID == 0) are marked.
-func (s *Store) Ack(reader string, upToID uint64, ids []uint64) (int, error) {
-	return s.SetRead(ReadChange{Reader: reader, UpTo: upToID, IDs: ids})
-}
-
-// MarkInjected records inclusion in a turn-start hook separately from replies.
-func (s *Store) MarkInjected(reader string, ids []uint64) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	return s.SetRead(ReadChange{Reader: reader, IDs: ids, Injected: true})
 }
 
 type ReadChange struct {
@@ -1874,15 +1850,10 @@ func truncateUTF8(s string, maxBytes int) string {
 	return strings.ToValidUTF8(s[:limit], "") + ellipsis
 }
 
-// FormatDirectContext formats unread messages addressed to a harness as a
-// concise, clearly delimited context block safe to inject via hook output.
-func FormatDirectContext(agent string, msgs []Message) string {
-	return FormatDirectContextCounts(agent, msgs, nil)
-}
-
-// FormatDirectContextCounts is FormatDirectContext with explicit per-message
-// injection counts for the actual reader key (pane-addressed mail is tracked
-// under the pane, not the harness name). Missing entries fall back to agent.
+// FormatDirectContextCounts renders unread messages addressed to a harness as a
+// concise, clearly delimited context block safe to inject via hook output, with
+// explicit per-message injection counts for the actual reader key (pane-addressed
+// mail is tracked under the pane, not the harness name). Missing entries fall back to agent.
 func FormatDirectContextCounts(agent string, msgs []Message, counts map[uint64]int) string {
 	if len(msgs) == 0 {
 		return ""

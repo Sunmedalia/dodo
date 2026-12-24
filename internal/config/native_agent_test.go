@@ -267,7 +267,7 @@ func TestAgentMCPSecretsWorkspaceMCPAndUIConfig(t *testing.T) {
 		t.Fatalf("CloneNativeAgentConfig did not isolate nested state: %+v", clonedNA.MCPServers)
 	}
 	clonedSec := CloneAgentMCPSecrets(cfg.AgentMCPSecrets)
-	DeleteBoundMCPSecret(cfg.AgentMCPSecrets, githubGlobal)
+	delete(cfg.AgentMCPSecrets, MCPSecretBindingKey(githubGlobal))
 	if sec, _ := ResolveBoundMCPSecrets(githubGlobal, clonedSec); sec["Authorization"] != "Bearer ghp_secret" {
 		t.Fatalf("CloneAgentMCPSecrets did not isolate secret map: %v", sec)
 	}
@@ -522,9 +522,7 @@ func TestSaveAgentSecretsAndMCPSecretsPreserveSiblingsConcurrently(t *testing.T)
 		}()
 		go func() {
 			defer wg.Done()
-			if _, err := UpdateAgentMCPSecrets(cfgPath, func(cur map[string]BoundMCPSecret) map[string]BoundMCPSecret {
-				return SetBoundMCPSecret(cur, entry, "Authorization", "Bearer kept")
-			}); err != nil {
+			if err := SaveAgentMCPSecrets(cfgPath, SetBoundMCPSecret(nil, entry, "Authorization", "Bearer kept")); err != nil {
 				errs <- err
 			}
 		}()

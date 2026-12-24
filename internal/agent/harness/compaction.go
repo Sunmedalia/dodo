@@ -225,10 +225,6 @@ func combineCompactionFocus(callerFocus, sessionFocus string) string {
 	}
 }
 
-func (s *Session) generateSummary(ctx context.Context, provider llm.Provider, model string, modelInfo llm.ModelInfo, prefix []llm.Message, focus string) (string, error) {
-	return s.generateSummaryWithPrefix(ctx, provider, model, modelInfo, prefix, focus, nil)
-}
-
 func (s *Session) generateSummaryWithPrefix(ctx context.Context, provider llm.Provider, model string, modelInfo llm.ModelInfo, prefix []llm.Message, focus string, prefixCtx *compactionPrefixContext) (string, error) {
 	effBudget, effMaxOut := effectiveBudgets(modelInfo)
 	maxOut := min(4096, effMaxOut)

@@ -530,15 +530,6 @@ func (m *mirrorScreen) activeTermLocked() bool {
 	return false
 }
 
-func (m *mirrorScreen) anyFocused() bool {
-	for _, c := range m.clients {
-		if c.focused {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *mirrorScreen) find(id uint64) *attachedClient {
 	for _, c := range m.clients {
 		if c.id == id {
@@ -905,13 +896,6 @@ func (m *mirrorScreen) setMouseCapture(enabled bool) {
 
 func (m *mirrorScreen) showNotification(title, body string) {
 	op := clientCtrlOp{kind: clientCtrlNotify, title: title, body: body}
-	for _, c := range m.clients {
-		c.enqueueCtrl(op)
-	}
-}
-
-func (m *mirrorScreen) beep() {
-	op := clientCtrlOp{kind: clientCtrlBeep}
 	for _, c := range m.clients {
 		c.enqueueCtrl(op)
 	}

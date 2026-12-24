@@ -178,11 +178,6 @@ func (a *App) writeOSC52Support(text string, broadcast bool) osc52Support {
 	return osc52Unsupported
 }
 
-// writeOSC52 writes text to the host terminal clipboard via OSC 52.
-func (a *App) writeOSC52(text string, broadcast bool) bool {
-	return a.writeOSC52Support(text, broadcast) != osc52Unsupported
-}
-
 func (a *App) activeClientIsSSH() bool {
 	if a.mirror != nil {
 		if a.activeClientID != 0 {

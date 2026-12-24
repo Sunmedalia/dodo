@@ -51,7 +51,12 @@ func TestIssue50HookNoticesAndInjectionCap(t *testing.T) {
 	if injections != 3 {
 		t.Fatalf("want exactly 3 injections, got %d", injections)
 	}
-	if msg, _ := m.GetInbox(sent.Message.ID); msg.TotalInjections() != 3 {
+	msg, _ := m.GetInbox(sent.Message.ID)
+	totalInj := 0
+	for _, c := range msg.InjectCount {
+		totalInj += c
+	}
+	if totalInj != 3 {
 		t.Fatalf("injection count not observable: %+v", msg.InjectCount)
 	}
 }

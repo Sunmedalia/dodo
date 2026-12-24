@@ -559,10 +559,6 @@ func isExplicitReplyCapture(in SettleInput) bool {
 // Marked-envelope (BEGIN/END) active-dispatch captures also qualify as explicit
 // captures, while unmarked fallback captures (hook_stop, pty_capture,
 // native_turn) never auto-dispatch.
-func handoffTargets(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult) ([]Member, error) {
-	return handoffTargetsWithRole(in, members, self, pol, parsed, false)
-}
-
 func handoffTargetsWithRole(in SettleInput, members []Member, self Member, pol GroupPolicy, parsed ParseResult, isCoordinator bool) ([]Member, error) {
 	isExplicitCapture := isExplicitReplyCapture(in)
 	privileged := self.Admin || isCoordinator
@@ -600,12 +596,6 @@ func handoffTargetsWithRole(in SettleInput, members []Member, self Member, pol G
 // ContextMessagesOptions controls incremental context retrieval for a member turn.
 type ContextMessagesOptions struct {
 	WarmSession bool
-}
-
-// ContextMessages freezes independent reviews at the user's prompt. A summary
-// replays the selected round even when the reviewer has already seen part of it.
-func (s *Store) ContextMessages(id string, self Member, trigger Message, pol GroupPolicy) ([]Message, error) {
-	return s.ContextMessagesWithOptions(id, self, trigger, pol, ContextMessagesOptions{})
 }
 
 // ContextMessagesWithOptions retrieves relevant round messages, optionally

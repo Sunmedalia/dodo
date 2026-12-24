@@ -63,7 +63,7 @@ func TestRoundHandoffsAndBudget(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
-	if _, err = e.ContinueLoop(g.ID, 1); !errors.Is(err, ErrRoundFull) {
+	if _, err = e.ContinueRound(g.ID, "", 1); !errors.Is(err, ErrRoundFull) {
 		t.Fatal("continue bypassed budget", err)
 	}
 	if _, err = e.PostMessage(PostInput{GroupRef: g.ID, SenderType: SenderHuman, Body: "@bob go", ReplyToRef: m.Code}); !errors.Is(err, ErrRoundFull) {
@@ -86,7 +86,7 @@ func TestIndependentRoundAndSummary(t *testing.T) {
 		if _, err := e.Summarize(g.ID, start.Message.Code, "bob"); err == nil {
 			t.Fatal("summary started with outstanding reviews")
 		}
-		msgs, err := e.store.ContextMessages(g.ID, Member{}, start.Message, p)
+		msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{}, start.Message, p, ContextMessagesOptions{})
 		if err != nil || len(msgs) != 0 {
 			t.Fatal("leaked peer context", msgs, err)
 		}
@@ -104,7 +104,7 @@ func TestIndependentRoundAndSummary(t *testing.T) {
 	if err != nil || len(sum.Dispatches) != 1 || sum.Dispatches[0].MemberAlias != "bob" {
 		t.Fatal(sum, err)
 	}
-	msgs, err := e.store.ContextMessages(g.ID, Member{LastSeenSeq: 99}, sum.Message, p)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{LastSeenSeq: 99}, sum.Message, p, ContextMessagesOptions{})
 	if err != nil || len(msgs) != 3 {
 		t.Fatal(msgs, err)
 	}
@@ -282,7 +282,8 @@ func pausedRound(t *testing.T) (*Engine, Group) {
 
 func TestGroupAliasReused(t *testing.T) {
 	e, g := pausedRound(t)
-	old, err := e.store.RemoveMember(g.ID, "bob")
+	oldRes, err := e.store.stopDispatches(g.ID, "", "bob", "", "", true, memberStopRemove)
+	old := oldRes.Member
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestGroupAliasReused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := e.ContinueLoop(g.ID, 1)
+	res, err := e.ContinueRound(g.ID, "", 1)
 	if err == nil || len(res.Dispatches) > 0 {
 		t.Fatalf("paused handoff for %s resumed on replacement %s", old.PaneUID, other.PaneUID)
 	}
@@ -299,7 +300,7 @@ func TestGroupAliasReused(t *testing.T) {
 func TestGroupPauseLost(t *testing.T) {
 	e, g := pausedRound(t)
 	postRoundMessage(t, e, g, "unrelated human note", "")
-	r, err := e.ContinueLoop(g.ID, 1)
+	r, err := e.ContinueRound(g.ID, "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +321,7 @@ func TestGroupBudgetAcrossRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, resumeErr := e.ContinueLoop(g.ID, 1)
+	_, resumeErr := e.ContinueRound(g.ID, "", 1)
 	if r.Active != 1 || len(r.Dispatches) != 2 || !errors.Is(resumeErr, ErrRoundFull) {
 		t.Fatalf("round B used %d/%d, no active handoff. Continue blocked by A: %s", len(r.Dispatches), r.Budget, resumeErr)
 	}
@@ -334,7 +335,7 @@ func TestGroupSequentialFollowup(t *testing.T) {
 	followup := postRoundMessage(t, e, g, "@all sequential follow-up", root.Message.Code)
 	a, b := followup.Dispatches[0], followup.Dispatches[1]
 	first := replyInRound(t, e, a, "first review")
-	msgs, err := e.store.ContextMessages(g.ID, Member{ID: b.MemberID, PaneUID: b.PaneUID}, followup.Message, p)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{ID: b.MemberID, PaneUID: b.PaneUID}, followup.Message, p, ContextMessagesOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +373,7 @@ func TestGroupResumeSelectedRoundAfterRename(t *testing.T) {
 	e, g := pausedRound(t)
 	b := postRoundMessage(t, e, g, "@alice second", "")
 	replyInRound(t, e, b.Dispatches[0], "second handoff", "bob")
-	if _, err := e.ContinueLoop(g.ID, 1); err == nil {
+	if _, err := e.ContinueRound(g.ID, "", 1); err == nil {
 		t.Fatal("ambiguous resume")
 	}
 	bob, err := e.store.UpdateMember(g.ID, "bob", func(m *Member) error { m.Alias = "robert"; return nil })
@@ -435,7 +436,7 @@ func TestGroupSequentialReadCursor(t *testing.T) {
 	root := postRoundMessage(t, e, g, "@all sequential review", "")
 	first := replyInRound(t, e, root.Dispatches[0], "first answer")
 	other := postRoundMessage(t, e, g, "unrelated note", "")
-	msgs, err := e.store.ContextMessages(g.ID, Member{LastSeenSeq: other.Message.GroupSeq}, root.Message, p)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{LastSeenSeq: other.Message.GroupSeq}, root.Message, p, ContextMessagesOptions{})
 	if err != nil || len(msgs) != 1 || msgs[0].Code != first.Code {
 		t.Fatal(msgs, err)
 	}
@@ -599,7 +600,7 @@ func TestGroupDiscussOrderedAndBounded(t *testing.T) {
 	}
 	first := replyInRound(t, e, start.Dispatches[0], "@alice my evidence")
 	b := start.Dispatches[1]
-	msgs, err := e.store.ContextMessages(g.ID, Member{ID: b.MemberID, PaneUID: b.PaneUID}, start.Message, start.Group.Policy)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{ID: b.MemberID, PaneUID: b.PaneUID}, start.Message, start.Group.Policy, ContextMessagesOptions{})
 	if err != nil || len(msgs) != 1 || msgs[0].Code != first.Code {
 		t.Fatal(msgs, err)
 	}
@@ -634,12 +635,12 @@ func TestGroupFollowupKeepsReferenceAndSkipsSeenHistory(t *testing.T) {
 	other := postRoundMessage(t, e, g, "different round", "")
 	next := postRoundMessage(t, e, g, "@alice follow up", old.Code)
 	self := Member{ID: a.MemberID, PaneUID: a.PaneUID, LastSeenSeq: other.Message.GroupSeq}
-	msgs, err := e.store.ContextMessages(g.ID, self, next.Message, p)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, self, next.Message, p, ContextMessagesOptions{})
 	if err != nil || len(msgs) != 4 || msgs[0].Code != root.Message.Code || msgs[1].Code != old.Code || msgs[3].Code != fresh.Message.Code {
 		t.Fatal(msgs, err)
 	}
 	p.ContextWindowMsgs = 2
-	msgs, err = e.store.ContextMessages(g.ID, self, next.Message, p)
+	msgs, err = e.store.ContextMessagesWithOptions(g.ID, self, next.Message, p, ContextMessagesOptions{})
 	if err != nil || len(msgs) != 2 || msgs[0].Code != root.Message.Code || msgs[1].Code != old.Code {
 		t.Fatal(msgs, err)
 	}
@@ -673,14 +674,14 @@ func TestGroupSequentialFollowupSkipsAlreadySeenPeerReplies(t *testing.T) {
 	bobReply := replyInRound(t, e, start.Dispatches[0], "bob initial evidence")
 	aliceDisp := start.Dispatches[1]
 	// Alice sees Bob's reply during the initial sequential pass.
-	msgs, err := e.store.ContextMessages(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, start.Message, p)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, start.Message, p, ContextMessagesOptions{})
 	if err != nil || len(msgs) != 1 || msgs[0].Code != bobReply.Code {
 		t.Fatalf("expected bob reply in sequential pass, got %+v err=%v", msgs, err)
 	}
 	replyInRound(t, e, aliceDisp, "alice initial answer")
 	// On a follow-up in the same round, Alice should NOT re-receive bobReply (unless explicitly referenced).
 	followup := postRoundMessage(t, e, g, "@alice follow up", start.Message.Code)
-	msgs, err = e.store.ContextMessages(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, followup.Message, p)
+	msgs, err = e.store.ContextMessagesWithOptions(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, followup.Message, p, ContextMessagesOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -691,7 +692,7 @@ func TestGroupSequentialFollowupSkipsAlreadySeenPeerReplies(t *testing.T) {
 	}
 	// If the follow-up explicitly replies to bobReply, it MUST still be included.
 	direct := postRoundMessage(t, e, g, "@alice explain bob's point", bobReply.Code)
-	msgs, err = e.store.ContextMessages(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, direct.Message, p)
+	msgs, err = e.store.ContextMessagesWithOptions(g.ID, Member{ID: aliceDisp.MemberID, PaneUID: aliceDisp.PaneUID}, direct.Message, p, ContextMessagesOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +724,7 @@ func TestGroupSequentialDedupUsesFrozenRoundPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	parFollow := postRoundMessage(t, e, g, "@alice follow up", parStart.Message.Code)
-	msgs, err := e.store.ContextMessages(g.ID, Member{ID: aliceParDisp.MemberID, PaneUID: aliceParDisp.PaneUID}, parFollow.Message, seqPol)
+	msgs, err := e.store.ContextMessagesWithOptions(g.ID, Member{ID: aliceParDisp.MemberID, PaneUID: aliceParDisp.PaneUID}, parFollow.Message, seqPol, ContextMessagesOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +751,7 @@ func TestGroupSequentialDedupUsesFrozenRoundPolicy(t *testing.T) {
 	aliceDiscDisp := discStart.Dispatches[1]
 	replyInRound(t, e, aliceDiscDisp, "alice discuss reply")
 	discFollow := postRoundMessage(t, e, g, "@alice follow up", discStart.Message.Code)
-	msgs, err = e.store.ContextMessages(g.ID, Member{ID: aliceDiscDisp.MemberID, PaneUID: aliceDiscDisp.PaneUID}, discFollow.Message, parPol)
+	msgs, err = e.store.ContextMessagesWithOptions(g.ID, Member{ID: aliceDiscDisp.MemberID, PaneUID: aliceDiscDisp.PaneUID}, discFollow.Message, parPol, ContextMessagesOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

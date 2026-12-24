@@ -47,9 +47,6 @@ func TestBranchLifecycleTrackingAndWorktrees(t *testing.T) {
 	if err != nil || s.Upstream != "origin/main" {
 		t.Fatal(s, err)
 	}
-	if err := SetUpstream(ctx, root, "main", "refs/remotes/origin/main"); err != nil {
-		t.Fatal(err)
-	}
 	mustRun(t, ctx, root, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), "main")
 	branches, err = Branches(ctx, root)
 	if err != nil {

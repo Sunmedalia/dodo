@@ -105,7 +105,7 @@ func TestWindowsConPTYCloseAsyncWithActiveChildDoesNotBlock(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	closeStart := time.Now()
-	reapDone := s.CloseAsync()
+	reapDone := closeAsyncForTest(s)
 	detachElapsed := time.Since(closeStart)
 	if detachElapsed > 250*time.Millisecond {
 		t.Fatalf("CloseAsync blocked caller for %v while child process was active", detachElapsed)
@@ -205,7 +205,7 @@ func TestWindowsConPTYCloseAsyncWithPendingInputWriteDoesNotBlock(t *testing.T) 
 	time.Sleep(40 * time.Millisecond)
 
 	closeStart := time.Now()
-	reapDone := s.CloseAsync()
+	reapDone := closeAsyncForTest(s)
 	detachElapsed := time.Since(closeStart)
 	if detachElapsed > 150*time.Millisecond {
 		t.Fatalf("CloseAsync blocked caller for %v while ConPTY input write was pending", detachElapsed)

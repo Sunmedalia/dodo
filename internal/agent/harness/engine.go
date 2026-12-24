@@ -196,7 +196,6 @@ type Session struct {
 	homeDir             string
 	cfg                 config.NativeAgentConfig
 	cfgSnap             atomic.Pointer[config.NativeAgentConfig]
-	cfgVersion          atomic.Uint64
 	mcpSecrets          map[string]config.BoundMCPSecret
 	workspaceMCPTrusted bool
 	mcpAllocRev         uint64
@@ -234,7 +233,6 @@ type Session struct {
 	projectMem                 ProjectMemory
 	projectMemLoaded           bool
 	repoMapCache               string
-	repoMapAt                  time.Time
 	warmupMu                   sync.Mutex
 	warmupDone                 chan struct{}
 	microCompactCutoff         int
@@ -577,23 +575,10 @@ func (s *Session) ConnectMCPServersWithRevision(ctx context.Context, rev uint64)
 	return s.mcpMgr.ReconcileWithRevision(runCtx, rev, merged, secrets)
 }
 
-// ReconcileMCPServers hot-reloads MCP server connections without restarting the session.
-func (s *Session) ReconcileMCPServers(ctx context.Context, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret) []string {
-	rev := s.AllocateMCPRevision()
-	notes, _ := s.ReconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets)
-	return notes
-}
-
 // ReconcileMCPServersWithRevision hot-reloads MCP server connections using a monotonic
 // revision so out-of-order background reloads or post-Close discoveries are discarded.
 func (s *Session) ReconcileMCPServersWithRevision(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret) ([]string, bool) {
 	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, false, false)
-}
-
-// ReconcileMCPServersWithTrust hot-reloads MCP server connections while also
-// updating workspace MCP trust state and scrubbed provider secret env names.
-func (s *Session) ReconcileMCPServersWithTrust(ctx context.Context, rev uint64, cfg config.NativeAgentConfig, mcpSecrets map[string]config.BoundMCPSecret, workspaceTrusted bool) ([]string, bool) {
-	return s.reconcileMCPServersWithRevision(ctx, rev, cfg, mcpSecrets, true, workspaceTrusted)
 }
 
 // ReconcileMCPServersWithTrustRevision hot-reloads MCP server connections and updates
@@ -674,25 +659,12 @@ func (s *Session) ReconnectMCPServer(ctx context.Context, serverID string) (stri
 	return s.mcpMgr.ReconnectOne(ctx, serverID)
 }
 
-// DisconnectMCPServer disconnects one managed MCP server by ID.
-func (s *Session) DisconnectMCPServer(serverID string) {
-	s.mcpMgr.DisconnectOne(serverID)
-}
-
 // MCPStatus returns live status snapshots for all configured MCP servers.
 func (s *Session) MCPStatus() []tools.MCPServerStatus {
 	if s.mcpMgr == nil {
 		return nil
 	}
 	return s.mcpMgr.Snapshot()
-}
-
-// MCPResources returns all resources exposed by connected MCP servers.
-func (s *Session) MCPResources() []tools.MCPResourceDescriptor {
-	if s.mcpMgr == nil {
-		return nil
-	}
-	return s.mcpMgr.AllResources()
 }
 
 // MCPPrompts returns all prompt templates exposed by connected MCP servers.
@@ -817,12 +789,6 @@ func (s *Session) resolveSkillForModel(ctx context.Context, name string) (skills
 // user invocations (/skill, /<skill-name>, @skill:).
 func (s *Session) LoadSkillBody(ctx context.Context, name string) (skills.LoadedSkill, error) {
 	return s.loadSkillBody(ctx, name, false)
-}
-
-// LoadSkillBodyForModel loads an enabled skill for an autonomous model tool call
-// (load_skill), enforcing frontmatter disable-model-invocation restrictions.
-func (s *Session) LoadSkillBodyForModel(ctx context.Context, name string) (skills.LoadedSkill, error) {
-	return s.loadSkillBody(ctx, name, true)
 }
 
 func (s *Session) loadSkillBody(ctx context.Context, name string, forModel bool) (skills.LoadedSkill, error) {
@@ -1027,7 +993,6 @@ func (s *Session) applyWebPolicy(sections []llm.SystemSection, specs []llm.ToolS
 func (s *Session) publishConfigLocked() {
 	snap := config.CloneNativeAgentConfig(s.cfg)
 	s.cfgSnap.Store(&snap)
-	s.cfgVersion.Add(1)
 }
 
 // runtimeConfig returns the current immutable published config snapshot without
@@ -3032,7 +2997,6 @@ func (s *Session) ensureRepoMapWithFiles(ctx context.Context, files []string) st
 	s.mu.Lock()
 	if s.repoMapCache == "" {
 		s.repoMapCache = rm
-		s.repoMapAt = time.Now()
 	} else {
 		rm = s.repoMapCache
 	}

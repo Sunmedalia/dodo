@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
@@ -1029,49 +1028,6 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 
 	}
 	a.put(inner.X+1, hintY, max(0, inner.W-2), fitLabel(hint, max(0, inner.W-2)), a.styles.Surface.Foreground(a.palette.Muted))
-}
-
-// sliceDisplayColumns slices grapheme clusters starting at or just after
-// startCol (never splitting a wide CJK or emoji grapheme in half) and returns
-// both the visible text and the actual starting display column so cursor
-// positioning stays exact.
-func sliceDisplayColumns(clusters []string, startCol, maxCols int) (string, int) {
-	if maxCols <= 0 || len(clusters) == 0 {
-		return "", 0
-	}
-	var out strings.Builder
-	col := 0
-	actualStart := -1
-	written := 0
-	for _, cl := range clusters {
-		w := displayWidth(cl)
-		if col < startCol {
-			col += w
-			continue
-		}
-		if actualStart < 0 {
-			actualStart = col
-		}
-		if written+w > maxCols {
-			break
-		}
-		out.WriteString(cl)
-		written += w
-		col += w
-	}
-	if actualStart < 0 {
-		actualStart = col
-	}
-	return out.String(), actualStart
-}
-
-func isGraphemeSpace(g string) bool {
-	for _, r := range g {
-		if !unicode.IsSpace(r) {
-			return false
-		}
-	}
-	return g != ""
 }
 
 func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {

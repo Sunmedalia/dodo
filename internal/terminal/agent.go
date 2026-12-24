@@ -320,18 +320,6 @@ func (s *Session) Inspect(shell string) Inspection {
 	return InspectSnapshot(s.SnapshotMetadata(shell))
 }
 
-// InspectPTY resolves the foreground process group and AI agent identity for a
-// raw PTY master file descriptor and shell PID (used by the remote server).
-func InspectPTY(ptyFd uintptr, shellPID int, shell, title string) Inspection {
-	snap := MetadataSnapshot{
-		ShellPID:       shellPID,
-		ForegroundPGID: foregroundPGID(ptyFd),
-		Shell:          filepath.Base(shell),
-		Title:          title,
-	}
-	return InspectSnapshot(snap)
-}
-
 // DetectAgent classifies the foreground process group and optional OSC title
 // into a displayable foreground command and an optional known AI agent.
 func DetectAgent(shellPID, fgPGID int, procs []ProcessInfo, title, shell string) (foreground, agentID, agentName string) {

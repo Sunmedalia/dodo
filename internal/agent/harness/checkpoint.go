@@ -584,11 +584,6 @@ func (c *CheckpointStore) GCBlobs(grace time.Duration) (int, error) {
 	return gcCheckpointBlobsInRoot(c.rootDir, grace)
 }
 
-func gcWorkspaceCheckpointBlobs(baseDir, workspaceKey string, grace time.Duration) (int, error) {
-	rootDir := filepath.Join(defaultCheckpointBaseDir(baseDir), hashShort(workspaceKey))
-	return gcCheckpointBlobsInRoot(rootDir, grace)
-}
-
 func gcCheckpointBlobsInRoot(rootDir string, grace time.Duration) (int, error) {
 	blobsDir := filepath.Join(rootDir, "blobs")
 	sessDir := filepath.Join(rootDir, "sessions")

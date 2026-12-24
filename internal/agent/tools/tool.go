@@ -320,13 +320,6 @@ func (r *Registry) Get(name string) (Tool, bool) {
 	return t, ok
 }
 
-// Names returns registered tool names in registration order.
-func (r *Registry) Names() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return append([]string(nil), r.order...)
-}
-
 // StableSpecs returns the mode-invariant tool schema list for the primary
 // harness loop so switching between auto/plan/ask/bypass never mutates
 // the leading req.Tools array and never invalidates the provider KV prompt cache.

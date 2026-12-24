@@ -7,52 +7,6 @@ import (
 	"dodo/internal/daemon"
 )
 
-// ApplyLayoutPreset rearranges all visible panes in the active workspace tab
-// according to preset (main-left, even-h, even-v, grid, single).
-func (m *WorkspaceManager) ApplyLayoutPreset(preset LayoutPreset) error {
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil || ws.WorkspaceTab == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("no active workspace")
-	}
-	ids := ws.Layout.LeafIDs()
-	if len(ids) == 0 {
-		m.mu.Unlock()
-		return fmt.Errorf("no visible panes")
-	}
-	next, err := BuildPresetLayout(ids, preset)
-	if err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	ws.Layout = next
-	if preset == PresetSingle {
-		ws.ZoomedPaneID = ws.ActivePaneID
-	} else {
-		ws.ZoomedPaneID = 0
-	}
-	m.mu.Unlock()
-	m.emitChange()
-	return nil
-}
-
-// BalanceActiveLayout equalizes split ratios across the active tab's existing
-// BSP tree without changing pane positions or topology.
-func (m *WorkspaceManager) BalanceActiveLayout() bool {
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil || ws.WorkspaceTab == nil || ws.Layout == nil {
-		m.mu.Unlock()
-		return false
-	}
-	ws.Layout.BalanceRatios()
-	ws.ZoomedPaneID = 0
-	m.mu.Unlock()
-	m.emitChange()
-	return true
-}
-
 // SwapPanes swaps the layout slots of paneAID and paneBID within the same
 // workspace (including across different tabs of that workspace).
 func (m *WorkspaceManager) SwapPanes(paneAID, paneBID int) error {
@@ -304,16 +258,4 @@ func (m *WorkspaceManager) ToggleSyncInput() bool {
 	m.mu.Unlock()
 	m.emitChange()
 	return on
-}
-
-// SetSyncInput sets synchronized terminal input broadcasting for the active
-// workspace tab (or matching tab).
-func (m *WorkspaceManager) SetSyncInput(ws *Workspace, tab *WorkspaceTab, on bool) {
-	if ws == nil || tab == nil {
-		return
-	}
-	m.mu.Lock()
-	tab.SyncInput = on
-	m.mu.Unlock()
-	m.emitChange()
 }

@@ -103,10 +103,6 @@ func normalizeMRUPath(wsRoot, p string) string {
 	return filepath.ToSlash(filepath.Clean(p))
 }
 
-func (s *mruStore) Record(wsRoot, relPath string) {
-	s.record(wsRoot, relPath, false)
-}
-
 func (s *mruStore) record(wsRoot, relPath string, async bool) {
 	if s == nil {
 		return

@@ -320,11 +320,6 @@ func (m ModelInfo) HasPricing() bool {
 	return m.InputPricePerMTok > 0 || m.OutputPricePerMTok > 0 || m.CacheReadPricePerMTok > 0 || m.CacheWritePricePerMTok > 0 || m.CacheWrite1hPricePerMTok > 0
 }
 
-// BuiltinCatalog returns a copy of the built-in model metadata catalog.
-func BuiltinCatalog() []ModelInfo {
-	return slices.Clone(builtinModelCatalog)
-}
-
 // builtinModelCatalog is matched by longest ID prefix. Prices are USD per
 // million tokens and only filled in where they are known; entries with zero
 // prices (family fallbacks such as "claude-opus-4") deliberately report unknown

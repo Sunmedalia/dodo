@@ -372,7 +372,7 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	app.localMux = clipboard.MultiplexerNone
 	app.localTerm = "xterm-256color"
 
-	if !app.writeOSC52("hello-osc52", false) {
+	if app.writeOSC52Support("hello-osc52", false) == osc52Unsupported {
 		t.Fatal("expected writeOSC52 to succeed for xterm-256color")
 	}
 	if got := string(mt.Backend().GetClipboard()); got != "hello-osc52" {
@@ -439,7 +439,7 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	if !app.activeClientIsSSH() {
 		t.Fatal("expected activeClientIsSSH() to honor attachedClient.isSSH")
 	}
-	if !app.writeOSC52("fallback-direct", false) {
+	if app.writeOSC52Support("fallback-direct", false) == osc52Unsupported {
 		t.Fatal("expected writeOSC52 direct TTY fallback to succeed when !HasClipboard()")
 	}
 	wantFallback := clipboard.EncodeOSC52("fallback-direct")
@@ -450,7 +450,7 @@ func TestOSC52DirectTmuxPassthroughAndOnClipboardWiring(t *testing.T) {
 	// 2c. Non-broadcast writeOSC52 for a detached client ID must NOT leak/broadcast to other clients.
 	fallbackOut.Reset()
 	app.activeClientID = 999
-	if app.writeOSC52("should-not-broadcast", false) {
+	if app.writeOSC52Support("should-not-broadcast", false) != osc52Unsupported {
 		t.Fatal("expected writeOSC52 for detached activeClientID to return false")
 	}
 	if fallbackOut.String() != "" {
@@ -592,8 +592,8 @@ func TestConfigSaveKeybindingsRoundTrip(t *testing.T) {
 		"ctrl+space>v": "pane.split_right",
 		"ctrl+k":       "unbind",
 	}
-	if err := config.SaveKeybindings(cfgPath, want); err != nil {
-		t.Fatalf("SaveKeybindings failed: %v", err)
+	if err := config.PatchSettings(cfgPath, []config.JSONCPatch{{Path: []string{"keybindings"}, Value: want}}); err != nil {
+		t.Fatalf("PatchSettings failed: %v", err)
 	}
 	loaded, err := config.Load(cfgPath)
 	if err != nil {

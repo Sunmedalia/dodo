@@ -1530,13 +1530,6 @@ func (a *App) mutateExtraPaths(mutate func(paths []string) ([]string, error)) er
 	return nil
 }
 
-func (a *App) persistAgentReview(review config.AgentReviewConfig) error {
-	return a.mutateAgentReview(func(r *config.AgentReviewConfig) error {
-		*r = review
-		return nil
-	})
-}
-
 func (a *App) mutateAgentReview(mutate func(r *config.AgentReviewConfig) error) error {
 	if a.cfg.FilePath != "" {
 		if err := config.UpdateAgentReviewConfig(a.cfg.FilePath, mutate); err != nil {
@@ -1806,39 +1799,6 @@ func (a *App) applyThemeColorOverrideMemory(field, val string) {
 	if a.mgr != nil {
 		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
 	}
-}
-
-func (a *App) persistThemeOverrides(overrides config.Theme) error {
-	if a.cfg.FilePath != "" {
-		if err := config.SaveThemeOverrides(a.cfg.FilePath, overrides); err != nil {
-			return err
-		}
-		a.markConfigSelfWrite()
-		a.notifyConfigChanged(a.cfg.FilePath)
-	}
-	base := a.cfg.Theme.Clone()
-	if preset, ok := config.FindThemeInConfig(a.cfg.FilePath, base.Name); ok {
-		base = preset.Theme.Clone()
-	}
-	if v := strings.TrimSpace(overrides.Background); v != "" {
-		base.Background = v
-	}
-	if v := strings.TrimSpace(overrides.Foreground); v != "" {
-		base.Foreground = v
-	}
-	if v := strings.TrimSpace(overrides.Accent); v != "" {
-		base.Accent = v
-	}
-	if v := strings.TrimSpace(overrides.Syntax); v != "" {
-		base.Syntax = v
-	}
-	a.cfg.Theme = base
-	a.cfgRevision++
-	a.palette, a.styles = a.buildThemeCached(a.cfg.Theme, nil)
-	if a.mgr != nil {
-		a.mgr.UpdateConfigWithTerminalColors(a.cfg, a.paletteToTerminalColors())
-	}
-	return nil
 }
 
 func (a *App) resetThemeOverrides() error {

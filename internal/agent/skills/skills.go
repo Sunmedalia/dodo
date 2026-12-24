@@ -576,58 +576,6 @@ func FormatLoadedSkill(ls LoadedSkill) string {
 	return sb.String()
 }
 
-// CreateTemplate writes a starter SKILL.md under baseDir/<slug>/SKILL.md and returns its Skill descriptor.
-func CreateTemplate(baseDir, name, description string, scope Scope, sourceLabel string) (Skill, error) {
-	slug := NormalizeSlug(name)
-	if slug == "" {
-		return Skill{}, errors.New("skill name must contain at least one letter or digit")
-	}
-	desc := strings.TrimSpace(description)
-	if desc == "" {
-		desc = "Describe when and how Dodo Agent should use this skill."
-	}
-	displayName := strings.TrimSpace(name)
-	if displayName == "" {
-		displayName = slug
-	}
-	dir := filepath.Join(baseDir, slug)
-	filePath := filepath.Join(dir, "SKILL.md")
-	if _, err := os.Stat(filePath); err == nil {
-		return Skill{}, fmt.Errorf("skill %q already exists at %s", slug, filePath)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Skill{}, fmt.Errorf("create skill dir: %w", err)
-	}
-	content := fmt.Sprintf(`---
-name: %s
-description: %s
-user-invocable: true
----
-
-# %s
-
-## When to Use
-- %s
-
-## Instructions
-1. Inspect the relevant files before making changes.
-2. Follow repository conventions and verify changes with tests.
-`, slug, yamlSafeScalar(desc), displayName, desc)
-	if err := os.WriteFile(filePath, []byte(content), 0o644); err != nil {
-		return Skill{}, fmt.Errorf("write SKILL.md: %w", err)
-	}
-	return Skill{
-		ID:            slug,
-		Name:          slug,
-		Description:   desc,
-		Scope:         scope,
-		SourceLabel:   sourceLabel,
-		DirPath:       dir,
-		FilePath:      filePath,
-		UserInvocable: true,
-	}, nil
-}
-
 // Frontmatter represents parsed YAML frontmatter metadata from a SKILL.md document.
 type Frontmatter struct {
 	Name                   string
@@ -782,14 +730,6 @@ func unquoteYAML(s string) string {
 		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
 			return s[1 : len(s)-1]
 		}
-	}
-	return s
-}
-
-func yamlSafeScalar(s string) string {
-	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
-	if strings.ContainsAny(s, ":#[]{}&*!|>'\"%@`") {
-		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
 	}
 	return s
 }

@@ -48,16 +48,6 @@ type MCPServerStatus struct {
 	ConnectedAt          time.Time
 }
 
-// DiscoveredEntry returns the canonical DiscoveredMCPServer corresponding to s for credential binding.
-func (s MCPServerStatus) DiscoveredEntry() config.DiscoveredMCPServer {
-	return config.DiscoveredMCPServer{
-		ID:           s.ID,
-		Source:       s.Source,
-		BindingScope: s.BindingScope,
-		Config:       s.Config,
-	}
-}
-
 // MCPTestResult reports the outcome of a standalone MCP server smoke test.
 type MCPTestResult struct {
 	ServerID     string
@@ -1308,18 +1298,6 @@ func (m *MCPManager) Snapshot() []MCPServerStatus {
 	return out
 }
 
-// AllResources returns all resources advertised by currently connected MCP servers.
-func (m *MCPManager) AllResources() []MCPResourceDescriptor {
-	snaps := m.Snapshot()
-	var out []MCPResourceDescriptor
-	for _, s := range snaps {
-		if s.State == MCPStateConnected {
-			out = append(out, s.Resources...)
-		}
-	}
-	return out
-}
-
 // AllPrompts returns all prompts advertised by currently connected MCP servers.
 func (m *MCPManager) AllPrompts() []MCPPromptDescriptor {
 	snaps := m.Snapshot()
@@ -1411,14 +1389,6 @@ func (m *MCPManager) notifyChanged() {
 		return
 	}
 	m.onChange(m.Snapshot())
-}
-
-// TestMCPServer performs a standalone connect + discovery check without modifying any live session.
-func TestMCPServer(ctx context.Context, id string, cfg config.MCPServerConfig, secrets map[string]string, secretEnvNames []string) MCPTestResult {
-	return TestMCPServerWithOptions(ctx, id, cfg, ConnectMCPOptions{
-		Secrets:        secrets,
-		SecretEnvNames: secretEnvNames,
-	})
 }
 
 // TestMCPServerWithOptions performs a standalone connect + discovery check with explicit ConnectMCPOptions.

@@ -419,12 +419,6 @@ func RequestShutdown(sockPath string, force bool, timeout time.Duration) error {
 	return RequestShutdownWithOptions(sockPath, ShutdownOptions{Force: force, Timeout: timeout})
 }
 
-// RequestIdleShutdown asks a live daemon to exit only if it is completely idle
-// (detached, no running terminals, and no unsaved buffers).
-func RequestIdleShutdown(sockPath string, timeout time.Duration) error {
-	return RequestShutdownWithOptions(sockPath, ShutdownOptions{IdleOnly: true, Timeout: timeout})
-}
-
 // RequestShutdownWithOptions sends a ModeShutdown RPC carrying explicit ShutdownOptions.
 func RequestShutdownWithOptions(sockPath string, opts ShutdownOptions) error {
 	return requestShutdownWithOptions(sockPath, opts)
@@ -732,41 +726,6 @@ func StopDaemon(info Info, force bool, timeout time.Duration) error {
 // and waits for the process to exit before returning.
 func StopDaemonWithOptions(info Info, opts ShutdownOptions) error {
 	return stopDaemonWithOptions(info, opts)
-}
-
-// StopIdleDaemon stops a daemon only if it advertises IdleShutdown and has no
-// attached client, no running terminals, and no unsaved edits, refusing
-// atomically on the daemon before exit.
-func StopIdleDaemon(info Info, timeout time.Duration) error {
-	if info.ProtocolVersion != 0 && !info.IdleShutdown {
-		return &ShutdownRefusedError{
-			Message: fmt.Sprintf("cannot safely idle-stop older daemon for %s: daemon does not support atomic idle-shutdown checks; stop manually with 'dodo --kill-daemon'", info.Root),
-		}
-	}
-	if info.DirtyDocs > 0 {
-		return &UnsavedChangesError{Root: info.Root, DirtyDocs: info.DirtyDocs}
-	}
-	if info.Attached || info.AttachedClients > 0 {
-		return &ShutdownRefusedError{
-			Message: attachedRefusalMessage(info.Root, info.AttachedClients),
-		}
-	}
-	if info.Terminals > 0 {
-		return &ShutdownRefusedError{
-			Message: fmt.Sprintf("cannot stop active daemon for %s: %d running terminal(s)", info.Root, info.Terminals),
-		}
-	}
-	if info.ForwardedPorts > 0 {
-		return &ShutdownRefusedError{
-			Message: fmt.Sprintf("cannot stop active daemon for %s: %d forwarded port(s)", info.Root, info.ForwardedPorts),
-		}
-	}
-	if info.ActiveAgents > 0 || info.PendingPermissions > 0 || info.RunningLanes > 0 {
-		return &ShutdownRefusedError{
-			Message: activeWorkRefusalMessage(info.Root, info.ActiveAgents, info.PendingPermissions, info.RunningLanes),
-		}
-	}
-	return stopDaemonWithOptions(info, ShutdownOptions{IdleOnly: true, Timeout: timeout})
 }
 
 func attachedRefusalMessage(root string, attachedClients int) string {

@@ -73,35 +73,6 @@ func detectCommandInRoots(command, workspaceRoot, execCWD string, roots []string
 	return detectCrossWorkspace(trimmed, startDir, roots, 0, nil)
 }
 
-// ExtractCrossWorkspacePaths returns canonicalized external paths explicitly
-// referenced by command (and execCWD if outside workspaceRoot), resolving all
-// relative paths against the actual execution directory so sandbox write
-// allowances match the explicit external targets.
-func ExtractCrossWorkspacePaths(command, workspaceRoot, execCWD string) []string {
-	roots := collectWorkspaceRoots(workspaceRoot)
-	primaryRoot := primaryWorkspaceRoot(workspaceRoot)
-	var raw []string
-	startDir, outsideCWD := resolveStartDir(execCWD, primaryRoot, roots)
-	if outsideCWD && startDir != "" {
-		raw = append(raw, startDir)
-	}
-	trimmed := strings.TrimSpace(command)
-	if trimmed != "" {
-		detectCrossWorkspace(trimmed, startDir, roots, 0, &raw)
-	}
-	seen := make(map[string]bool, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, p := range raw {
-		p = strings.TrimSpace(p)
-		if p == "" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	return out
-}
-
 func primaryWorkspaceRoot(workspaceRoot string) string {
 	ws := strings.TrimSpace(workspaceRoot)
 	if ws == "" {
@@ -1094,19 +1065,6 @@ func resolveVirtualCD(target string, singleQuoted, startsQuoted bool, currentDir
 	return resolved, false, "", ""
 }
 
-func relToAnyRoot(target string, roots []string) string {
-	cand := cleanCrossPath(target)
-	for _, r := range roots {
-		if cand == r {
-			return ""
-		}
-		if strings.HasPrefix(cand, r+"/") {
-			return strings.TrimPrefix(cand, r+"/")
-		}
-	}
-	return ""
-}
-
 func extractNestedShellCommand(binLower, canonBin string, args []shellToken) (string, bool) {
 	if binLower == "eval" {
 		if len(args) == 0 {
@@ -1969,10 +1927,6 @@ func containsDotDotSegment(tok string) bool {
 		}
 	}
 	return false
-}
-
-func checkHomeOrEnvEscape(tok string, singleQuoted bool) (bool, string) {
-	return checkHomeOrEnvEscapeQuoted(tok, singleQuoted, singleQuoted)
 }
 
 func checkHomeOrEnvEscapeQuoted(tok string, singleQuoted, startsQuoted bool) (bool, string) {

@@ -134,13 +134,3 @@ func MergeInProgress(ctx context.Context, root string) bool {
 	_, err = os.Stat(path)
 	return err == nil
 }
-func SetUpstream(ctx context.Context, root, name, upstream string) error {
-	if err := ValidateBranch(ctx, root, name); err != nil {
-		return err
-	}
-	if _, err := resolveBranch(ctx, root, upstream); err != nil {
-		return err
-	}
-	_, err := Run(ctx, root, "branch", "--set-upstream-to="+upstream, "--", name)
-	return err
-}

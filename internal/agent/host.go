@@ -99,12 +99,6 @@ func ReadDiskBytes(host HostEnv, absPath string, maxBytes int64) (DiskBytes, err
 	return DiskBytes{Data: data, Hash: st.Hash, Exists: true}, nil
 }
 
-// ReadDiskText reads absPath (already PathGuard-resolved) from host.Backend().
-// A missing file returns Exists=false with a nil error; binary or oversized
-// files return acp.ErrInvalidTextContent / acp.ErrFileTooLarge.
-func ReadDiskText(host HostEnv, absPath string) (DiskText, error) {
-	return ReadDiskTextAs(host, absPath, "")
-}
 func ReadDiskTextAs(host HostEnv, absPath, hint string) (DiskText, error) {
 	return ReadDiskTextBounded(host, absPath, hint, acp.MaxReadFileBytes)
 }

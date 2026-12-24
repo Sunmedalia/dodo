@@ -151,7 +151,6 @@ type Backend interface {
 	GitFileHunks(ctx context.Context, root, path string, staged bool) ([]gitservice.Hunk, error)
 	GitStageHunk(ctx context.Context, root string, h gitservice.Hunk) error
 	GitUnstageHunk(ctx context.Context, root string, h gitservice.Hunk) error
-	GitDiscardHunk(ctx context.Context, root string, h gitservice.Hunk) error
 	GitDiscardFile(ctx context.Context, root string, f gitservice.File) error
 	GitCommit(ctx context.Context, root, message string, amend bool) error
 	GitFetch(ctx context.Context, root string) (string, error)
@@ -166,7 +165,6 @@ type Backend interface {
 	GitStashApply(ctx context.Context, root, ref string) error
 	GitStashDrop(ctx context.Context, root, ref string) error
 	GitViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error)
-	GitListPullRequests(ctx context.Context, root string, limit int) ([]gitservice.PRSummary, error)
 	GitListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error)
 	GitPullRequestDiff(ctx context.Context, root string, number int) (string, error)
 	GitCreatePullRequest(ctx context.Context, root string, opts gitservice.CreatePROptions) (string, error)
@@ -184,12 +182,10 @@ type Backend interface {
 	GitCloseIssue(ctx context.Context, root string, number int) error
 	GitReopenIssue(ctx context.Context, root string, number int) error
 	GitOpenIssue(ctx context.Context, root string, number int) error
-	GitReadBaseContent(ctx context.Context, root, relPath string) (string, bool, error)
 	GitReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error)
 	GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error)
 
 	// Integrated Terminal
-	StartTerminal(ctx context.Context, shell, dir string, w, h int, onOutput func([]byte), onExit func(error)) (*terminal.Session, error)
 	StartTerminalWithOptions(ctx context.Context, opts terminal.StartOptions) (*terminal.Session, error)
 
 	// Environment & Toolchain

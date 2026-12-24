@@ -163,11 +163,6 @@ func ValidAlias(raw string) bool {
 	return !reservedAliases[a]
 }
 
-// IsReservedAlias reports whether raw matches a reserved broadcast/system handle.
-func IsReservedAlias(raw string) bool {
-	return reservedAliases[NormalizeAlias(raw)]
-}
-
 // SanitizeAlias converts an arbitrary label (e.g. "Cursor Agent") into a valid
 // member alias slug, falling back to "agent" if empty or reserved.
 func SanitizeAlias(raw string) string {

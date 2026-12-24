@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/agent/tools"
@@ -497,10 +496,6 @@ func invalidArgsOutput(toolName, reason string) tools.ToolOutput {
 		Text: fmt.Sprintf("Tool %q was NOT executed: %s. Resend the call with arguments as a single valid JSON object matching the tool's input schema.",
 			toolName, reason),
 	}
-}
-
-func (s *Session) recordBeforeWrite(absPath string, prev agent.DiskText) error {
-	return s.cps().RecordBeforeWrite(absPath, prev)
 }
 
 func (s *Session) cancelWebCallsLocked() {

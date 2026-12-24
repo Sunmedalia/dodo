@@ -23,13 +23,12 @@ import (
 // workbench or a terminal, the session is rebuilt from the new HEAD instead
 // of being recomputed, and Accept/Reject verify the checkout before acting.
 type ReviewController struct {
-	encodings  sync.Map // absolute path to last agent-written encoding
-	mu         sync.RWMutex
-	root       string
-	backend    workspace.Backend
-	session    *review.Session
-	selfWrites *review.SelfWriteTracker
-	onChange   func()
+	encodings sync.Map // absolute path to last agent-written encoding
+	mu        sync.RWMutex
+	root      string
+	backend   workspace.Backend
+	session   *review.Session
+	onChange  func()
 	// onCheckout reports the branch seen by a successful status read so the
 	// manager can keep every task on this checkout labelled correctly.
 	onCheckout func(branch string)
@@ -85,11 +84,10 @@ var (
 
 func NewReviewController(root string, backend workspace.Backend, onChange func()) *ReviewController {
 	return &ReviewController{
-		root:       filepath.Clean(root),
-		backend:    backend,
-		session:    review.NewSession("ws", review.SourceNativeAgent, "dodo"),
-		selfWrites: review.NewSelfWriteTracker(0),
-		onChange:   onChange,
+		root:     filepath.Clean(root),
+		backend:  backend,
+		session:  review.NewSession("ws", review.SourceNativeAgent, "dodo"),
+		onChange: onChange,
 	}
 }
 
@@ -845,7 +843,6 @@ func (r *ReviewController) writeReviewData(absPath string, encoded []byte, shoul
 		}
 		return nil
 	}
-	r.selfWrites.Record(absPath, encoded)
 	_, err := r.backend.FileStore().SaveData(absPath, encoded, expected.hash, expected.exists, false)
 	if errors.Is(err, workspace.ErrConflict) {
 		return ErrFileChanged

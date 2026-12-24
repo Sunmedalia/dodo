@@ -1091,8 +1091,11 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 			Disabled:   true,
 		},
 	}
-	if err := config.SaveNativeAgent(cfgPath, app.cfg.NativeAgent); err != nil {
-		t.Fatalf("SaveNativeAgent fixture failed: %v", err)
+	if err := config.UpdateNativeAgentConfig(cfgPath, func(na *config.NativeAgentConfig) error {
+		*na = config.CloneNativeAgentConfig(app.cfg.NativeAgent)
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateNativeAgentConfig fixture failed: %v", err)
 	}
 
 	app.openConfigPane()

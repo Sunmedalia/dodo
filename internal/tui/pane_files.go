@@ -784,10 +784,6 @@ func (a *App) highlightedLineRuns(line string, spans []syntax.Span, baseSt tcell
 	return runs
 }
 
-func (a *App) drawHighlightedLine(x, y, maxW int, line string, spans []syntax.Span, bg tcell.Color) {
-	a.drawStyledHighlightedLine(x, y, maxW, line, spans, tcell.StyleDefault.Background(bg).Foreground(a.palette.FG))
-}
-
 func (a *App) drawStyledHighlightedLine(x, y, maxW int, line string, spans []syntax.Span, baseSt tcell.Style) {
 	if len(spans) == 0 {
 		a.put(x, y, maxW, strings.ReplaceAll(line, "\t", "  "), baseSt)

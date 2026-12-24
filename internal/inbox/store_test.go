@@ -71,7 +71,7 @@ func TestStorePostListMultiReaderAckAndPersistence(t *testing.T) {
 	}
 
 	// Ack by codex does NOT affect human's unread state.
-	n, err := st.Ack("codex", m2.ID, nil)
+	n, err := st.SetRead(ReadChange{Reader: "codex", UpTo: m2.ID})
 	if err != nil || n != 2 {
 		t.Fatalf("Ack(codex) = (%d, %v), want 2", n, err)
 	}
@@ -106,7 +106,7 @@ func TestStorePostListMultiReaderAckAndPersistence(t *testing.T) {
 	}
 
 	// FormatDirectContext renders concise structured summary.
-	ctxText := FormatDirectContext("codex", []Message{m2})
+	ctxText := FormatDirectContextCounts("codex", []Message{m2}, nil)
 	if !strings.Contains(ctxText, "for @codex") || !strings.Contains(ctxText, "Please review auth.go") || !strings.Contains(ctxText, "`dodo inbox ack <id>`") || strings.Contains(ctxText, "dodo inbox ack --reader") {
 		t.Fatalf("unexpected FormatDirectContext:\n%s", ctxText)
 	}
@@ -187,7 +187,7 @@ func TestStoreConcurrentMultiProcessPostUniqueIDsAndSingleAck(t *testing.T) {
 
 	// Single-ID ack marks strictly 1 message and leaves the other 23 unread.
 	targetID := msgs[procs/2].ID
-	n, err := st.Ack("codex", 0, []uint64{targetID})
+	n, err := st.SetRead(ReadChange{Reader: "codex", IDs: []uint64{targetID}})
 	if err != nil || n != 1 {
 		t.Fatalf("Ack single ID %d = (%d, %v), want (1, nil)", targetID, n, err)
 	}
@@ -209,13 +209,13 @@ func TestStoreAckZeroIDRejectedAndPreservesUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n, err := st.Ack("human", 0, []uint64{0}); err == nil || n != 0 {
+	if n, err := st.SetRead(ReadChange{Reader: "human", IDs: []uint64{0}}); err == nil || n != 0 {
 		t.Fatalf("expected Ack with ID 0 to fail without marking anything, got (%d, %v)", n, err)
 	}
 	if unread := st.UnreadCount("human", 0); unread != 2 {
 		t.Fatalf("expected both messages still unread (2) after Ack([0]), got %d", unread)
 	}
-	if n, err := st.Ack("human", 0, nil); err != nil || n != 2 {
+	if n, err := st.SetRead(ReadChange{Reader: "human"}); err != nil || n != 2 {
 		t.Fatalf("expected Ack all (nil ids) to mark 2, got (%d, %v)", n, err)
 	}
 	if unread := st.UnreadCount("human", 0); unread != 0 {
@@ -293,7 +293,7 @@ func TestSameAgentPaneDeliveryAndReply(t *testing.T) {
 	if err != nil || q.IsReadBy("codex") {
 		t.Fatal(err, q)
 	}
-	if _, err = st.MarkInjected("codex", []uint64{q.ID}); err != nil {
+	if _, err = st.SetRead(ReadChange{Reader: "codex", IDs: []uint64{q.ID}, Injected: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = st.Post(Message{From: "codex", ReplyTo: q.ID, Kind: "reply", Body: "yes"}); err != nil {
@@ -327,7 +327,7 @@ func TestInboxLegacyControlsAndSequence(t *testing.T) {
 	if err != nil || msg.ID != 10000 {
 		t.Fatal(msg, err)
 	}
-	if n, e := st.Ack("pi-1", 0, []uint64{9999}); e != nil || n != 0 {
+	if n, e := st.SetRead(ReadChange{Reader: "pi-1", IDs: []uint64{9999}}); e != nil || n != 0 {
 		t.Fatal(n, e)
 	}
 	if err := os.WriteFile(path, []byte(legacy+legacy), 0600); err != nil {
@@ -382,7 +382,7 @@ func TestSupersedesCollapsesOldMessageAndInjectDoesNotMarkRead(t *testing.T) {
 	}
 
 	// MarkInjected sets InjectedBy without marking ReadBy.
-	if n, err := st.MarkInjected("dodo", []uint64{orig.ID}); err != nil || n != 1 {
+	if n, err := st.SetRead(ReadChange{Reader: "dodo", IDs: []uint64{orig.ID}, Injected: true}); err != nil || n != 1 {
 		t.Fatalf("MarkInjected = (%d, %v), want (1, nil)", n, err)
 	}
 	gotOrig, ok := st.Get(orig.ID)
@@ -443,7 +443,7 @@ func TestSupersedesCollapsesOldMessageAndInjectDoesNotMarkRead(t *testing.T) {
 	}
 
 	// Unack clears InjectedBy even when message was only injected (not acked yet).
-	if n, err := reloaded.MarkInjected("dodo", []uint64{fixed.ID}); err != nil || n != 1 {
+	if n, err := reloaded.SetRead(ReadChange{Reader: "dodo", IDs: []uint64{fixed.ID}, Injected: true}); err != nil || n != 1 {
 		t.Fatalf("MarkInjected fixed = (%d, %v)", n, err)
 	}
 	if n, err := reloaded.Unack("dodo", []uint64{fixed.ID}); err != nil || n != 1 {
@@ -487,11 +487,11 @@ func TestStoreHotPathIndexesAndMultiStoreSync(t *testing.T) {
 	}
 
 	// Ack once, then repeat Ack (no-op) must NOT bump Version or rewrite file.
-	if n, err := s1.Ack("codex", first.ID, []uint64{first.ID}); err != nil || n != 1 {
+	if n, err := s1.SetRead(ReadChange{Reader: "codex", UpTo: first.ID, IDs: []uint64{first.ID}}); err != nil || n != 1 {
 		t.Fatalf("first Ack = (%d, %v), want (1, nil)", n, err)
 	}
 	vBefore := s1.Version()
-	if n, err := s1.Ack("codex", first.ID, []uint64{first.ID}); err != nil || n != 0 {
+	if n, err := s1.SetRead(ReadChange{Reader: "codex", UpTo: first.ID, IDs: []uint64{first.ID}}); err != nil || n != 0 {
 		t.Fatalf("noop Ack = (%d, %v), want (0, nil)", n, err)
 	}
 	if s1.Version() != vBefore {
@@ -555,7 +555,7 @@ func TestSidecarReadStateAndLazyCompaction(t *testing.T) {
 	}
 
 	// Ack updates sidecar .state.json without rewriting .jsonl.
-	if n, err := s1.Ack("codex", first.ID, []uint64{first.ID}); err != nil || n != 1 {
+	if n, err := s1.SetRead(ReadChange{Reader: "codex", UpTo: first.ID, IDs: []uint64{first.ID}}); err != nil || n != 1 {
 		t.Fatalf("Ack = (%d, %v), want (1, nil)", n, err)
 	}
 	afterAckInfo, err := os.Stat(path)

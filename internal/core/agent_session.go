@@ -2256,10 +2256,6 @@ func (a *AgentController) requestPermission(ctx context.Context, req acp.Request
 	}
 }
 
-func permissionRuleKey(toolName, title, rawInput string) string {
-	return permissionRuleKeyForCall("", toolName, title, rawInput)
-}
-
 func permissionRuleKeyForCall(toolCallID, toolName, title, rawInput string) string {
 	tn := strings.TrimSpace(toolName)
 	tl := strings.TrimSpace(title)
@@ -2712,8 +2708,6 @@ func (a *AgentController) replayLineageLocked(lineage []harness.SessionNode) {
 	}
 }
 
-// ToggleLatestCollapse toggles collapsed state on the last thinking/tool item.
-func (a *AgentController) ToggleLatestCollapse() { a.ToggleItem("") }
 func (a *AgentController) ToggleItem(id string) {
 	a.mu.Lock()
 	for i := len(a.items) - 1; i >= 0; i-- {

@@ -127,10 +127,10 @@ func TestEngineLoopGuardAndContinue(t *testing.T) {
 		t.Fatalf("expected 0 active dispatches when paused, got %+v", active)
 	}
 
-	// ContinueLoop should resume and enqueue the deferred @claude dispatch.
-	cres, err := eng.ContinueLoop(g.ID, 3)
+	// ContinueRound should resume and enqueue the deferred @claude dispatch.
+	cres, err := eng.ContinueRound(g.ID, "", 3)
 	if err != nil {
-		t.Fatalf("ContinueLoop: %v", err)
+		t.Fatalf("ContinueRound: %v", err)
 	}
 	if len(cres.Dispatches) != 1 || cres.Dispatches[0].MemberAlias != "claude" {
 		t.Fatalf("expected resumed dispatch for claude, got %+v", cres.Dispatches)

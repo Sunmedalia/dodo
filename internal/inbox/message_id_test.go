@@ -65,7 +65,7 @@ func TestMessageIDFormatParseGetUnackDelete(t *testing.T) {
 	}
 
 	// Ack & Unack by ID
-	if n, err := st.Ack("human", 0, []uint64{m1.ID}); err != nil || n != 1 {
+	if n, err := st.SetRead(ReadChange{Reader: "human", IDs: []uint64{m1.ID}}); err != nil || n != 1 {
 		t.Fatalf("Ack: n=%d err=%v", n, err)
 	}
 	if g1, _ := st.Get(m1.ID); !g1.IsReadBy("human") {
@@ -142,7 +142,7 @@ func TestInboxValidationTruncationNotFoundAckAndTagAliases(t *testing.T) {
 	}
 
 	// BUG-7 & BUG-3: Ack, Unack, and Delete on non-existent ID 99999 all return not-found error.
-	if _, err := st.Ack("human", 0, []uint64{99999}); err == nil {
+	if _, err := st.SetRead(ReadChange{Reader: "human", IDs: []uint64{99999}}); err == nil {
 		t.Fatal("expected Ack on non-existent ID 99999 to return error")
 	}
 	if _, err := st.Unack("human", []uint64{99999}); err == nil {

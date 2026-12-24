@@ -325,32 +325,3 @@ func resolveGitDirs(gitRoot string) (gitDir, common string) {
 	}
 	return gitDir, common
 }
-
-// ResolveGitWatchDirs returns existing Git metadata directories (.git, refs/heads,
-// refs/remotes) to watch for branch/commit/index changes, supporting both standard
-// repositories and linked Git worktrees.
-func ResolveGitWatchDirs(gitRoot string) []string {
-	gitDir, common := resolveGitDirs(gitRoot)
-	if gitDir == "" {
-		return nil
-	}
-	var candidates []string
-	for _, dir := range []string{gitDir, common} {
-		if dir != "" {
-			candidates = append(candidates, dir, filepath.Join(dir, "refs"), filepath.Join(dir, "refs", "heads"), filepath.Join(dir, "refs", "remotes"))
-		}
-	}
-	var dirs []string
-	seen := make(map[string]struct{}, len(candidates))
-	for _, c := range candidates {
-		c = filepath.Clean(c)
-		if _, dup := seen[c]; dup {
-			continue
-		}
-		if st, err := os.Stat(c); err == nil && st.IsDir() {
-			seen[c] = struct{}{}
-			dirs = append(dirs, c)
-		}
-	}
-	return dirs
-}

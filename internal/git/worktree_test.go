@@ -365,58 +365,9 @@ func TestInspectWorktreeMergeAndMergeBranch(t *testing.T) {
 		t.Fatalf("conflict probe mutated main worktree: dirty=%v err=%v", mainDirty, err)
 	}
 
-	// MergeWorktreeBranch validation.
-	if _, err := MergeWorktreeBranch(ctx, root, "", false); err == nil {
-		t.Fatal("expected MergeWorktreeBranch to reject empty branch")
-	}
-	if _, err := MergeWorktreeBranch(ctx, root, "--abort", false); err == nil {
-		t.Fatal("expected MergeWorktreeBranch to reject leading-dash branch")
-	}
-
-	// Clean normal merge (`squash == false`).
-	out, err := MergeWorktreeBranch(ctx, root, "feat/clean", false)
-	if err != nil {
-		t.Fatalf("MergeWorktreeBranch clean failed: %v", err)
-	}
-	if out == "" {
-		t.Fatal("expected non-empty merge output")
-	}
-	for _, name := range []string{"clean1.txt", "clean2.txt"} {
-		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
-			t.Fatalf("expected merged file %s in main worktree: %v", name, err)
-		}
-	}
-	if mainDirty, _, err := WorktreeDirty(ctx, root); err != nil || mainDirty {
-		t.Fatalf("expected clean main worktree after normal merge, dirty=%v err=%v", mainDirty, err)
-	}
-
-	// Remove merged clean worktree with deleteBranch=true (non-force -d should succeed now).
-	if err := RemoveWorktree(ctx, root, cleanWT.Path, false, true); err != nil {
-		t.Fatalf("expected clean removal + -d branch delete of merged worktree: %v", err)
-	}
-	if _, err := Run(ctx, root, "rev-parse", "--verify", "--quiet", "refs/heads/feat/clean"); err == nil {
-		t.Fatal("expected merged branch feat/clean to be deleted")
-	}
-
-	// Clean squash merge (`squash == true`).
-	headBeforeSquash := mustRun(t, ctx, root, "rev-parse", "HEAD")
-	squashOut, err := MergeWorktreeBranch(ctx, root, "feat/squash", true)
-	if err != nil {
-		t.Fatalf("MergeWorktreeBranch squash failed: %v", err)
-	}
-	if squashOut == "" {
-		t.Fatal("expected non-empty squash merge output")
-	}
-	headAfterSquash := mustRun(t, ctx, root, "rev-parse", "HEAD")
-	if headAfterSquash != headBeforeSquash {
-		t.Fatalf("squash merge should not advance HEAD before commit: before=%s after=%s", headBeforeSquash, headAfterSquash)
-	}
-	staged := mustRun(t, ctx, root, "diff", "--cached", "--name-only")
-	if !strings.Contains(staged, "squash1.txt") || !strings.Contains(staged, "squash2.txt") {
-		t.Fatalf("expected squashed files staged in index, got %q", staged)
-	}
-	if err := Commit(ctx, root, "squash feat/squash"); err != nil {
-		t.Fatalf("commit after squash merge failed: %v", err)
+	// Remove clean worktree fixture (and its unmerged branch).
+	if err := RemoveWorktree(ctx, root, cleanWT.Path, true, true); err != nil {
+		t.Fatalf("remove clean worktree: %v", err)
 	}
 	if mainDirty, _, err := WorktreeDirty(ctx, root); err != nil || mainDirty {
 		t.Fatalf("expected clean main worktree after committing squash merge, dirty=%v err=%v", mainDirty, err)
@@ -612,84 +563,15 @@ func TestMergeAndInspectPreferLocalBranchOverSameNamedTag(t *testing.T) {
 	// Also a tag named like the base branch.
 	mustRun(t, ctx, root, "tag", "main", "tagsrc")
 
+	if _, err := InspectWorktreeMerge(ctx, root, wt.Path, "lane", "main"); err != nil {
+		t.Fatalf("inspect with ambiguous names failed: %v", err)
+	}
 	st, err := InspectWorktreeMerge(ctx, root, wt.Path, "lane", "main")
 	if err != nil {
 		t.Fatalf("inspect with ambiguous names failed: %v", err)
 	}
 	if st.Ahead != 1 || st.Behind != 0 || st.MergeConflicts {
 		t.Fatalf("inspect used the tags instead of the branches: %+v", st)
-	}
-
-	for _, squash := range []bool{false, true} {
-		before := mustRun(t, ctx, root, "rev-parse", "HEAD")
-		if _, err := MergeWorktreeBranch(ctx, root, "lane", squash); err != nil {
-			t.Fatalf("merge squash=%v: %v", squash, err)
-		}
-		if _, err := os.Stat(filepath.Join(root, "from-tag.txt")); err == nil {
-			t.Fatalf("merge squash=%v merged the tag instead of the branch", squash)
-		}
-		if _, err := os.Stat(filepath.Join(root, "from-branch.txt")); err != nil {
-			t.Fatalf("merge squash=%v did not merge the branch: %v", squash, err)
-		}
-		if !squash {
-			if msg := mustRun(t, ctx, root, "log", "-1", "--format=%s"); strings.Contains(msg, "tag") {
-				t.Fatalf("unexpected merge subject %q", msg)
-			}
-			mustRun(t, ctx, root, "reset", "-q", "--hard", before)
-		}
-	}
-	if _, err := MergeWorktreeBranch(ctx, root, "no-such-branch", false); err == nil {
-		t.Fatal("expected error for missing local branch")
-	}
-}
-
-func TestAbortWorktreeMergeRecoversSquashConflict(t *testing.T) {
-	ctx, root := repository(t)
-	writeFile(t, root, "shared.txt", "base\n")
-	writeFile(t, root, "local.txt", "base\n")
-	commitAll(t, root, "base")
-
-	wt, err := AddWorktree(ctx, root, filepath.Join(t.TempDir(), "lane"), "lane", "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, wt.Path, "shared.txt", "lane\n")
-	commitAll(t, wt.Path, "lane edit")
-	writeFile(t, root, "shared.txt", "main\n")
-	commitAll(t, root, "main edit")
-	head := mustRun(t, ctx, root, "rev-parse", "HEAD")
-
-	// Unrelated, unstaged local work in the target must survive the abort.
-	writeFile(t, root, "local.txt", "wip\n")
-
-	for _, squash := range []bool{true, false} {
-		if _, err := MergeWorktreeBranch(ctx, root, "lane", squash); err == nil {
-			t.Fatalf("squash=%v: expected a conflict", squash)
-		}
-		if !WorktreeMergeInProgress(ctx, root) {
-			t.Fatalf("squash=%v: merge should be reported in progress", squash)
-		}
-		if err := AbortWorktreeMerge(ctx, root); err != nil {
-			t.Fatalf("squash=%v: abort failed: %v", squash, err)
-		}
-		if WorktreeMergeInProgress(ctx, root) {
-			t.Fatalf("squash=%v: merge still in progress after abort", squash)
-		}
-		if got := mustRun(t, ctx, root, "rev-parse", "HEAD"); got != head {
-			t.Fatalf("squash=%v: HEAD moved: %s", squash, got)
-		}
-		if b, _ := os.ReadFile(filepath.Join(root, "shared.txt")); string(b) != "main\n" {
-			t.Fatalf("squash=%v: conflicted file not restored: %q", squash, b)
-		}
-		if b, _ := os.ReadFile(filepath.Join(root, "local.txt")); string(b) != "wip\n" {
-			t.Fatalf("squash=%v: local work lost: %q", squash, b)
-		}
-		if got := mustRun(t, ctx, root, "status", "--porcelain"); got != "M local.txt" {
-			t.Fatalf("squash=%v: unexpected status after abort: %q", squash, got)
-		}
-	}
-	if err := AbortWorktreeMerge(ctx, root); err == nil {
-		t.Fatal("expected error when no merge is in progress")
 	}
 }
 
@@ -746,52 +628,6 @@ func TestAddWorktreeKeepsTrailingSpaceInPath(t *testing.T) {
 	}
 }
 
-func TestMergeWorktreeBranchRefusesStagedTargetSoAbortCannotLoseIt(t *testing.T) {
-	ctx, root := repository(t)
-	writeFile(t, root, "a.txt", "a\n")
-	commitAll(t, root, "base")
-	wt, err := AddWorktree(ctx, root, filepath.Join(t.TempDir(), "lane"), "lane", "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, wt.Path, "lane.txt", "lane\n")
-	commitAll(t, wt.Path, "lane work")
-
-	// The lane is a fast-forward of main, which git would happily squash on
-	// top of staged work; `reset --merge` on abort would then delete it.
-	writeFile(t, root, "wip.txt", "staged before merge\n")
-	if err := Stage(ctx, root, "wip.txt"); err != nil {
-		t.Fatal(err)
-	}
-	for _, squash := range []bool{true, false} {
-		if _, err := MergeWorktreeBranch(ctx, root, "lane", squash); !errors.Is(err, ErrStagedChanges) {
-			t.Fatalf("squash=%v: expected ErrStagedChanges, got %v", squash, err)
-		}
-		if WorktreeMergeInProgress(ctx, root) {
-			t.Fatalf("squash=%v: refused merge must not leave merge state", squash)
-		}
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "wip.txt")); err != nil || string(b) != "staged before merge\n" {
-		t.Fatalf("staged file changed: %q %v", b, err)
-	}
-
-	// Once the target is clean, a fast-forward squash can be aborted without
-	// touching unstaged edits.
-	mustRun(t, ctx, root, "reset", "-q", "--", "wip.txt")
-	if _, err := MergeWorktreeBranch(ctx, root, "lane", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := AbortWorktreeMerge(ctx, root); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "lane.txt")); err == nil {
-		t.Fatal("aborted squash left lane.txt behind")
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "wip.txt")); err != nil || string(b) != "staged before merge\n" {
-		t.Fatalf("untracked file lost on abort: %q %v", b, err)
-	}
-}
-
 func TestAddWorktreeDoesNotClaimAnotherLanesWorktree(t *testing.T) {
 	ctx, root := repository(t)
 	writeFile(t, root, "a.txt", "a\n")
@@ -833,26 +669,15 @@ func TestLaneMustBeExistingLocalBranch(t *testing.T) {
 		if _, err := InspectWorktreeMerge(ctx, root, "", lane, "main"); err == nil {
 			t.Errorf("InspectWorktreeMerge accepted non-branch lane %q", lane)
 		}
-		for _, squash := range []bool{false, true} {
-			if _, err := MergeWorktreeBranch(ctx, root, lane, squash); err == nil {
-				t.Errorf("MergeWorktreeBranch(squash=%v) accepted non-branch lane %q", squash, lane)
-			}
-		}
 	}
 	if got := mustRun(t, ctx, root, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("HEAD moved to %s", got)
-	}
-	if _, err := os.Stat(filepath.Join(root, "from-tag.txt")); err == nil {
-		t.Fatal("tag content merged")
 	}
 
 	// Full local refs and tag bases stay supported.
 	st, err := InspectWorktreeMerge(ctx, root, "", "refs/heads/lane", "refs/tags/only-tag")
 	if err != nil || st.Branch != "lane" || st.Behind != 1 || st.Ahead != 0 {
 		t.Fatalf("refs/heads lane with tag base: %+v %v", st, err)
-	}
-	if _, err := MergeWorktreeBranch(ctx, root, "refs/heads/lane", false); err != nil {
-		t.Fatalf("refs/heads lane must merge: %v", err)
 	}
 }
 

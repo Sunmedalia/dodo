@@ -3,7 +3,6 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -173,28 +172,7 @@ func TestBuiltinCatalogPricingGPT51To54AndGemini3(t *testing.T) {
 	}
 }
 
-type stubFailoverProvider struct {
-	id   string
-	err  error
-	text string
-}
-
-func (s *stubFailoverProvider) ID() string   { return s.id }
-func (s *stubFailoverProvider) Kind() string { return "anthropic" }
-func (s *stubFailoverProvider) Capabilities() ProviderCapabilities {
-	return ProviderCapabilities{SupportsTools: true}
-}
-func (s *stubFailoverProvider) Stream(_ context.Context, _ StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	if s.err != nil {
-		return Usage{}, "", s.err
-	}
-	if onEvent != nil {
-		onEvent(StreamEvent{Kind: EventTextDelta, Text: s.text})
-	}
-	return Usage{InputTokens: 10, OutputTokens: 5}, "end_turn", nil
-}
-
-func TestParseRetryAfterAndFallbackProvider(t *testing.T) {
+func TestParseRetryAfterAndShouldFallback(t *testing.T) {
 	h := http.Header{}
 	h.Set("retry-after-ms", "1500")
 	if d := parseRetryAfter(h); d != 1500*time.Millisecond {
@@ -217,28 +195,12 @@ func TestParseRetryAfterAndFallbackProvider(t *testing.T) {
 		t.Fatal("expected mid-stream api_error to be retryable")
 	}
 
-	// FallbackProvider should fail over on 529/rate-limit, but NOT on ErrContextOverflow.
-	primary := &stubFailoverProvider{id: "p1", err: &APIError{Provider: "p1", StatusCode: 529, Kind: ErrRateLimit, PreStream: true}}
-	backup := &stubFailoverProvider{id: "p2", text: "from-backup"}
-	failedOver := false
-	fb := NewFallbackProvider(primary, []FallbackCandidate{{Provider: backup, Model: "m2"}}, func(_, to, _ string, _ error) {
-		failedOver = to == "p2"
-	})
-	var out strings.Builder
-	_, stop, err := fb.Stream(context.Background(), StreamRequest{Model: "m1"}, func(ev StreamEvent) {
-		if ev.Kind == EventTextDelta {
-			out.WriteString(ev.Text)
-		}
-	})
-	if err != nil || stop != "end_turn" || !failedOver || out.String() != "from-backup" {
-		t.Fatalf("unexpected failover result: err=%v stop=%q failedOver=%v out=%q", err, stop, failedOver, out.String())
+	// ShouldFallback allows 529/rate-limit, rejects ErrContextOverflow.
+	if !ShouldFallback(&APIError{Provider: "p1", StatusCode: 529, Kind: ErrRateLimit, PreStream: true}) {
+		t.Fatal("expected ShouldFallback true for 529 rate limit")
 	}
-
-	overflowPrimary := &stubFailoverProvider{id: "p1", err: &APIError{Provider: "p1", StatusCode: 400, Kind: ErrContextOverflow}}
-	fb2 := NewFallbackProvider(overflowPrimary, []FallbackCandidate{{Provider: backup, Model: "m2"}}, nil)
-	_, _, err = fb2.Stream(context.Background(), StreamRequest{Model: "m1"}, nil)
-	if !errors.Is(err, ErrContextOverflow) {
-		t.Fatalf("context overflow must not fail over, got err=%v", err)
+	if ShouldFallback(&APIError{Provider: "p1", StatusCode: 400, Kind: ErrContextOverflow}) {
+		t.Fatal("expected ShouldFallback false for ErrContextOverflow")
 	}
 }
 
@@ -302,64 +264,6 @@ func TestEstimatePartTokensHandlesImageWithoutBase64Bomb(t *testing.T) {
 	}
 	if !isAnthropicCacheablePart(imgPart) {
 		t.Fatal("expected image part with non-empty Data to be recognized as Anthropic cacheable")
-	}
-}
-
-type recordingFailoverProvider struct {
-	id         string
-	err        error
-	calls      int
-	lastReq    StreamRequest
-	updatedCfg config.LLMProviderConfig
-}
-
-func (r *recordingFailoverProvider) ID() string   { return r.id }
-func (r *recordingFailoverProvider) Kind() string { return "anthropic" }
-func (r *recordingFailoverProvider) Capabilities() ProviderCapabilities {
-	return ProviderCapabilities{SupportsTools: true}
-}
-func (r *recordingFailoverProvider) UpdateConfig(cfg config.LLMProviderConfig) {
-	r.updatedCfg = cfg
-}
-func (r *recordingFailoverProvider) Stream(_ context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
-	r.calls++
-	r.lastReq = req
-	if r.err != nil {
-		return Usage{}, "", r.err
-	}
-	if onEvent != nil {
-		onEvent(StreamEvent{Kind: EventTextDelta, Text: "ok"})
-	}
-	return Usage{InputTokens: 5, OutputTokens: 2}, "end_turn", nil
-}
-
-func TestFallbackProviderClampsMaxOutputDedupsTriedAndUpdatesConfig(t *testing.T) {
-	primary := &recordingFailoverProvider{id: "p1", err: &APIError{Provider: "p1", StatusCode: 529, Kind: ErrRateLimit, PreStream: true}}
-	badDup := &recordingFailoverProvider{id: "p2", err: &APIError{Provider: "p2", StatusCode: 503, Kind: ErrRateLimit, PreStream: true}}
-	good := &recordingFailoverProvider{id: "p3"}
-
-	fb := NewFallbackProvider(primary, []FallbackCandidate{
-		{Provider: badDup, Model: "m-bad"},
-		{Provider: badDup, Model: "m-bad"}, // duplicate must be skipped via tried map
-		{Provider: good, Model: "m-small", ProviderCfg: config.LLMProviderConfig{MaxOutputTokens: 4096}},
-	}, nil)
-
-	// Verify ConfigUpdatable forwarding.
-	var up ConfigUpdatable = fb
-	up.UpdateConfig(config.LLMProviderConfig{PromptCacheTTL: "1h"})
-	if primary.updatedCfg.PromptCacheTTL != "1h" {
-		t.Fatalf("FallbackProvider.UpdateConfig did not forward to primary: %+v", primary.updatedCfg)
-	}
-
-	_, stop, err := fb.Stream(context.Background(), StreamRequest{Model: "m1", MaxOutputTokens: 32000}, nil)
-	if err != nil || stop != "end_turn" {
-		t.Fatalf("FallbackProvider.Stream failed: stop=%q err=%v", stop, err)
-	}
-	if badDup.calls != 1 {
-		t.Fatalf("duplicate failing fallback candidate was called %d times, want 1", badDup.calls)
-	}
-	if good.lastReq.MaxOutputTokens != 4096 {
-		t.Fatalf("expected backup MaxOutputTokens clamped to 4096, got %d", good.lastReq.MaxOutputTokens)
 	}
 }
 

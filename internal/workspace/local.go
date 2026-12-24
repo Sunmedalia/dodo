@@ -405,10 +405,6 @@ func (l *LocalBackend) GitUnstageHunk(ctx context.Context, root string, h gitser
 	return gitservice.UnstageHunk(l.toolCtx(ctx), root, h)
 }
 
-func (l *LocalBackend) GitDiscardHunk(ctx context.Context, root string, h gitservice.Hunk) error {
-	return gitservice.DiscardHunk(l.toolCtx(ctx), root, h)
-}
-
 func (l *LocalBackend) GitDiscardFile(ctx context.Context, root string, f gitservice.File) error {
 	return gitservice.DiscardFile(l.toolCtx(ctx), root, f)
 }
@@ -463,10 +459,6 @@ func (l *LocalBackend) GitStashDrop(ctx context.Context, root, ref string) error
 
 func (l *LocalBackend) GitViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error) {
 	return gitservice.ViewPullRequest(l.toolCtx(ctx), root, number)
-}
-
-func (l *LocalBackend) GitListPullRequests(ctx context.Context, root string, limit int) ([]gitservice.PRSummary, error) {
-	return gitservice.ListPullRequests(l.toolCtx(ctx), root, limit)
 }
 
 func (l *LocalBackend) GitListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error) {
@@ -541,16 +533,8 @@ func (l *LocalBackend) GitReadReviewBase(ctx context.Context, root, relPath stri
 	return gitservice.ReadReviewBase(l.toolCtx(ctx), root, relPath, fromHEAD)
 }
 
-func (l *LocalBackend) GitReadBaseContent(ctx context.Context, root, relPath string) (string, bool, error) {
-	return gitservice.ReadBaseContent(l.toolCtx(ctx), root, relPath)
-}
-
 func (l *LocalBackend) GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error) {
 	return gitservice.Diff(l.toolCtx(ctx), root, f, staged)
-}
-
-func (l *LocalBackend) StartTerminal(_ context.Context, shell, dir string, w, h int, onOutput func([]byte), onExit func(error)) (*terminal.Session, error) {
-	return terminal.Start(shell, dir, w, h, onOutput, onExit)
 }
 
 func (l *LocalBackend) StartTerminalWithOptions(_ context.Context, opts terminal.StartOptions) (*terminal.Session, error) {

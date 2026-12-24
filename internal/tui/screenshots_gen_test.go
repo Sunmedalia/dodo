@@ -226,7 +226,7 @@ func seedDemoAgentSession(t *testing.T, a *App, root string) {
 	if err != nil {
 		t.Fatalf("OpenSessionStore: %v", err)
 	}
-	t.Cleanup(func() { _ = harness.DeleteSession("", root, sessionID, "") })
+	t.Cleanup(func() { _ = os.Remove(store.Path()) })
 
 	uMsg := llm.Message{
 		Role: llm.RoleUser,

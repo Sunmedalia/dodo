@@ -30,8 +30,6 @@ const (
 var (
 	// ErrUnsupported is returned on platforms where background daemons are not supported.
 	ErrUnsupported = errors.New("background daemon mode is not supported on this platform")
-	// ErrProtocolMismatch indicates client and daemon speak incompatible protocol versions.
-	ErrProtocolMismatch = errors.New("dodo daemon protocol version mismatch")
 	// ErrUnsavedChanges indicates the daemon refused a shutdown request because
 	// one or more open buffers have unsaved modifications.
 	ErrUnsavedChanges = errors.New("background daemon has unsaved changes")

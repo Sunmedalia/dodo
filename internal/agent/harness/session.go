@@ -811,51 +811,6 @@ func (s *SessionStore) Fork(baseDir, workspaceKey, fromNodeID string) (*SessionS
 
 const sessionTitleMetaPrefix = "title:"
 
-// RenameSession appends a NodeMeta title override to an existing session JSONL file.
-func RenameSession(baseDir, workspaceKey, sessionID, title string) error {
-	title = strings.TrimSpace(strings.ReplaceAll(title, "\n", " "))
-	if title == "" {
-		return errors.New("session title cannot be empty")
-	}
-	if len(title) > 120 {
-		title = safeUTF8Prefix(title, 120)
-	}
-	exists, err := SessionExists(baseDir, workspaceKey, sessionID)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("session %q does not exist", sessionID)
-	}
-	st, err := OpenSessionStore(baseDir, workspaceKey, sessionID)
-	if err != nil {
-		return err
-	}
-	_, err = st.Append(SessionNode{
-		Kind:  NodeMeta,
-		Label: sessionTitleMetaPrefix + title,
-	})
-	return err
-}
-
-// DeleteSession removes a persisted session file and its scoped checkpoint index.
-func DeleteSession(baseDir, workspaceKey, sessionID, checkpointDir string) error {
-	if !ValidSessionID(sessionID) {
-		return ErrInvalidSessionID
-	}
-	wsHash := hashShort(workspaceKey)
-	cpIndexPath := checkpointSessionIndexPath(checkpointDir, workspaceKey, sessionID)
-	if err := os.Remove(cpIndexPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove session checkpoint index: %w", err)
-	}
-	sessPath := filepath.Join(defaultSessionBaseDir(baseDir), wsHash, sessionID+".jsonl")
-	if err := os.Remove(sessPath); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	_, _ = gcWorkspaceCheckpointBlobs(checkpointDir, workspaceKey, defaultBlobGCGrace)
-	return nil
-}
-
 func summarizeSessionNodes(sid, leafID string, nodes []SessionNode) SessionSummary {
 	sum := SessionSummary{
 		SessionID: sid,
@@ -921,16 +876,6 @@ func summarizeSessionNodes(sid, leafID string, nodes []SessionNode) SessionSumma
 		sum.Title = "Session " + sid[:min(8, len(sid))]
 	}
 	return sum
-}
-
-// LoadSessionPreview returns summary metadata and bounded transcript entries for History preview UI.
-func LoadSessionPreview(baseDir, workspaceKey, sessionID string, maxEntries int) (SessionSummary, []SessionPreviewEntry, error) {
-	st, err := OpenSessionStore(baseDir, workspaceKey, sessionID)
-	if err != nil {
-		return SessionSummary{}, nil, err
-	}
-	sum, entries := PreviewFromStore(st, maxEntries)
-	return sum, entries, nil
 }
 
 // PreviewFromStore extracts summary metadata and bounded transcript preview entries

@@ -885,11 +885,6 @@ func ResolveActiveNativeProvider(na NativeAgentConfig, secrets map[string]string
 	return "", LLMProviderConfig{}, ""
 }
 
-// ValidateEndpointURL validates an HTTP(S) provider or MCP endpoint URL.
-func ValidateEndpointURL(raw string, field string) error {
-	return validateEndpointURL(raw, field)
-}
-
 func validateEndpointURL(raw string, field string) error {
 	return validateEndpointURLOptions(raw, field, false)
 }
@@ -1295,14 +1290,6 @@ func SetBoundMCPSecret(store map[string]BoundMCPSecret, entry DiscoveredMCPServe
 	rec.Secrets = nextSecrets
 	store[key] = rec
 	return store
-}
-
-// DeleteBoundMCPSecret removes credentials bound specifically to entry's source and target.
-func DeleteBoundMCPSecret(store map[string]BoundMCPSecret, entry DiscoveredMCPServer) {
-	if store == nil {
-		return
-	}
-	delete(store, MCPSecretBindingKey(entry))
 }
 
 // CloneMCPServerConfig returns a deep copy of m with independent slices and maps.
@@ -1763,15 +1750,6 @@ func SaveAllAgentSecrets(configPath string, bundle AgentSecretsBundle) error {
 	return nil
 }
 
-// LoadAgentSecrets reads provider API keys from the owner-only sidecar file.
-func LoadAgentSecrets(configPath string) (map[string]string, error) {
-	bundle, err := LoadAllAgentSecrets(configPath)
-	if err != nil {
-		return nil, err
-	}
-	return bundle.Providers, nil
-}
-
 // SaveAgentSecrets atomically updates only the "providers" section of the 0600
 // secrets sidecar under both intra-process and cross-process locks, preserving
 // "mcpSecrets" (including migrating from a legacy config.json sidecar when
@@ -1818,44 +1796,6 @@ func SaveAgentMCPSecrets(configPath string, mcpSecrets map[string]BoundMCPSecret
 	return nil
 }
 
-// UpdateAgentMCPSecrets atomically reads, mutates, sanitizes, and persists only
-// the "mcpSecrets" section inside process + cross-process locks while leaving
-// "providers" intact.
-func UpdateAgentMCPSecrets(configPath string, mutate func(map[string]BoundMCPSecret) map[string]BoundMCPSecret) (map[string]BoundMCPSecret, error) {
-	var result map[string]BoundMCPSecret
-	err := updateSettingsMode(AgentSecretsPath(configPath), true, func(settings map[string]json.RawMessage) error {
-		cur := make(map[string]BoundMCPSecret)
-		for existing, raw := range settings {
-			if strings.EqualFold(existing, "mcpSecrets") {
-				var parsed map[string]BoundMCPSecret
-				if err := json.Unmarshal(raw, &parsed); err == nil {
-					cur = parsed
-				}
-				if existing != "mcpSecrets" {
-					delete(settings, existing)
-				}
-			}
-		}
-		next := mutate(cur)
-		cleaned, err := cleanBoundMCPSecrets(next)
-		if err != nil {
-			return err
-		}
-		encoded, err := json.Marshal(cleaned)
-		if err != nil {
-			return err
-		}
-		settings["mcpSecrets"] = encoded
-		result = CloneAgentMCPSecrets(cleaned)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	invalidateFileSecretCache()
-	return result, nil
-}
-
 // ValidateNativeAgent validates a NativeAgentConfig with the same normalization
 // rules used by Config.Load, so callers can reject invalid edits before persisting to disk.
 func ValidateNativeAgent(na NativeAgentConfig) error {
@@ -1868,16 +1808,6 @@ func ValidateNativeAgent(na NativeAgentConfig) error {
 		return fmt.Errorf("parse nativeAgent config: %w", err)
 	}
 	return c.normalizeNativeAgent()
-}
-
-// SaveNativeAgent persists the non-secret nativeAgent configuration atomically.
-func SaveNativeAgent(configPath string, na NativeAgentConfig) error {
-	if err := ValidateNativeAgent(na); err != nil {
-		return err
-	}
-	na = CloneNativeAgentConfig(na)
-	na.migrateModels()
-	return saveSettings(configPath, map[string]any{"nativeAgent": na})
 }
 
 // UpdateNativeAgentConfig reads the latest nativeAgent section on disk, applies

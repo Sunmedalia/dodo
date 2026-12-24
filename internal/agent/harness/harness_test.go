@@ -937,29 +937,6 @@ Always verify migrations and smoke tests before deploying.
 	if task := sess.Store().taskState(); task == nil || task.Goal != "/deploy-check check staging" {
 		t.Fatalf("expanded skill leaked into task goal: %+v", task)
 	}
-
-	// Rename, preview, and delete session lifecycle.
-	sid := sess.SessionID()
-	if err := RenameSession(sessDir, ws, sid, "Staging Deployment Audit"); err != nil {
-		t.Fatalf("RenameSession: %v", err)
-	}
-	sum, preview, err := LoadSessionPreview(sessDir, ws, sid, 20)
-	if err != nil {
-		t.Fatalf("LoadSessionPreview: %v", err)
-	}
-	if sum.Title != "Staging Deployment Audit" || !sum.CustomTitle || sum.TurnCount < 2 {
-		t.Fatalf("unexpected summary after rename: %+v", sum)
-	}
-	if len(preview) < 3 {
-		t.Fatalf("expected preview entries for user/thinking/tool/assistant, got %+v", preview)
-	}
-	if err := DeleteSession(sessDir, ws, sid, cpDir); err != nil {
-		t.Fatalf("DeleteSession: %v", err)
-	}
-	exists, err := SessionExists(sessDir, ws, sid)
-	if err != nil || exists {
-		t.Fatalf("expected session deleted, exists=%v err=%v", exists, err)
-	}
 }
 
 func TestHarnessLoadSkillDeduplication(t *testing.T) {
@@ -1140,107 +1117,6 @@ func TestHarnessLoadSkillParallelBatchForkAndSubagentHelper(t *testing.T) {
 	if hasActiveSkillInMessages(prunedMsgs, 0, "parallel-check") {
 		t.Fatal("expected pruned skill output to NOT be detected as active")
 	}
-}
-
-func TestDeleteSessionRemovesCheckpointIndexAndPropagatesError(t *testing.T) {
-	ws := t.TempDir()
-	targetFile := filepath.Join(ws, "hello.txt")
-	prev := agent.DiskText{Exists: true, Text: "before\n"}
-
-	// 1. Explicit checkpointDir: real CheckpointStore creates <cpDir>/<wsHash>/sessions/<sid>.json.
-	t.Run("explicit_checkpoint_dir", func(t *testing.T) {
-		sessDir := t.TempDir()
-		cpDir := t.TempDir()
-		st, err := OpenSessionStore(sessDir, ws, "sess-del-explicit")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = st.Append(SessionNode{Kind: NodeMessage, Message: &llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "hi"}}}})
-		cp, err := NewCheckpointStore(cpDir, ws, st.SessionID())
-		if err != nil {
-			t.Fatal(err)
-		}
-		cp.BeginTurn("t1", "edit", "")
-		if err := cp.RecordBeforeWrite(targetFile, prev); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := cp.CommitTurn(); err != nil {
-			t.Fatal(err)
-		}
-		cpIndex := checkpointSessionIndexPath(cpDir, ws, st.SessionID())
-		if _, err := os.Stat(cpIndex); err != nil {
-			t.Fatalf("expected checkpoint index on disk at %s: %v", cpIndex, err)
-		}
-
-		if err := DeleteSession(sessDir, ws, st.SessionID(), cpDir); err != nil {
-			t.Fatalf("DeleteSession: %v", err)
-		}
-		if _, err := os.Stat(cpIndex); !os.IsNotExist(err) {
-			t.Fatalf("expected checkpoint index %s removed, stat err=%v", cpIndex, err)
-		}
-		if exists, _ := SessionExists(sessDir, ws, st.SessionID()); exists {
-			t.Fatal("expected session jsonl removed")
-		}
-	})
-
-	// 2. Empty checkpointDir uses os.UserCacheDir() — verify default path matches NewCheckpointStore.
-	t.Run("default_cache_dir", func(t *testing.T) {
-		cacheRoot := t.TempDir()
-		t.Setenv("XDG_CACHE_HOME", cacheRoot)
-		t.Setenv("HOME", cacheRoot)
-		t.Setenv("LocalAppData", cacheRoot)
-
-		sessDir := t.TempDir()
-		st, err := OpenSessionStore(sessDir, ws, "sess-del-default")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = st.Append(SessionNode{Kind: NodeMessage, Message: &llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "hi"}}}})
-		cp, err := NewCheckpointStore("", ws, st.SessionID())
-		if err != nil {
-			t.Fatal(err)
-		}
-		cp.BeginTurn("t1", "edit", "")
-		if err := cp.RecordBeforeWrite(targetFile, prev); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := cp.CommitTurn(); err != nil {
-			t.Fatal(err)
-		}
-		cpIndex := checkpointSessionIndexPath("", ws, st.SessionID())
-		if _, err := os.Stat(cpIndex); err != nil {
-			t.Fatalf("expected default checkpoint index at %s: %v", cpIndex, err)
-		}
-		if err := DeleteSession(sessDir, ws, st.SessionID(), ""); err != nil {
-			t.Fatalf("DeleteSession default cache: %v", err)
-		}
-		if _, err := os.Stat(cpIndex); !os.IsNotExist(err) {
-			t.Fatalf("expected default checkpoint index %s removed, stat err=%v", cpIndex, err)
-		}
-	})
-
-	// 3. Removal error on checkpoint index must be returned (not swallowed) so UI can alert user.
-	t.Run("delete_error_propagated", func(t *testing.T) {
-		sessDir := t.TempDir()
-		cpDir := t.TempDir()
-		st, err := OpenSessionStore(sessDir, ws, "sess-del-fail")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = st.Append(SessionNode{Kind: NodeMessage, Message: &llm.Message{Role: llm.RoleUser, Parts: []llm.ContentPart{{Type: "text", Text: "hi"}}}})
-		cpIndex := checkpointSessionIndexPath(cpDir, ws, st.SessionID())
-		// Make cpIndex a non-empty directory so os.Remove deterministically fails across OSes/root.
-		if err := os.MkdirAll(filepath.Join(cpIndex, "blocker"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := DeleteSession(sessDir, ws, st.SessionID(), cpDir); err == nil {
-			t.Fatal("expected DeleteSession to return error when checkpoint index cannot be removed")
-		}
-		// Session file stays intact when checkpoint removal fails first, avoiding silent partial state.
-		if exists, _ := SessionExists(sessDir, ws, st.SessionID()); !exists {
-			t.Fatal("expected session file to remain when checkpoint deletion failed")
-		}
-	})
 }
 
 type harnessRoundTripper func(*http.Request) (*http.Response, error)

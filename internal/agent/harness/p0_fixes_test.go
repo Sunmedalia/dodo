@@ -104,10 +104,11 @@ func TestP0ImagePromptOrderAndLegacyPlaceholderRecovery(t *testing.T) {
 	}
 
 	// Re-open from disk (sanitized JSONL) and verify title & preview recover the real prompt.
-	sum, entries, err := LoadSessionPreview(baseDir, ws, "sess-img-order", 20)
+	st, err := OpenSessionStore(baseDir, ws, "sess-img-order")
 	if err != nil {
-		t.Fatalf("LoadSessionPreview: %v", err)
+		t.Fatalf("OpenSessionStore: %v", err)
 	}
+	sum, entries := PreviewFromStore(st, 20)
 	if !strings.Contains(sum.Title, "Explain why this button is misaligned") {
 		t.Fatalf("session title lost user prompt: %q", sum.Title)
 	}

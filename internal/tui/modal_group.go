@@ -308,10 +308,6 @@ func (a *App) confirmDeleteGroup(groupID, groupName string) {
 	)
 }
 
-func (a *App) openGroupSidebarMenu(groupID, groupName string, archived bool) {
-	a.openGroupSidebarMenuAt(nil, groupID, groupName, archived)
-}
-
 func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName string, archived bool) {
 	items := []ModalItem{
 		{Label: "Open group", Action: func() { a.openGroupPaneWithID(groupID) }},

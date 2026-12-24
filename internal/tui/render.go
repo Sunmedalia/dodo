@@ -882,13 +882,6 @@ func (a *App) dotSep() string {
 	return " · "
 }
 
-func (a *App) wideDotSep() string {
-	if a.ascii {
-		return "  |  "
-	}
-	return "  ·  "
-}
-
 func (a *App) ellipsis() string {
 	if a.ascii {
 		return "..."
@@ -1312,43 +1305,6 @@ func wrapStyledRunsPreserveSpace(runs []styledRun, firstW, contW int) [][]styled
 	}
 	lines = append(lines, cur)
 	return lines
-}
-
-// truncateStyledRuns fits runs into maxW cells, appending an ellipsis if clipped.
-func truncateStyledRuns(runs []styledRun, maxW int, ellipsis string, ellipsisSt tcell.Style) []styledRun {
-	if maxW <= 0 {
-		return nil
-	}
-	if runsDisplayWidth(runs) <= maxW {
-		return mergeStyledRuns(runs)
-	}
-	ew := displayWidth(ellipsis)
-	if maxW <= ew {
-		return []styledRun{{text: fitLabel(ellipsis, maxW), style: ellipsisSt}}
-	}
-	limit := maxW - ew
-	var out []styledRun
-	pos := 0
-	for _, r := range runs {
-		g := uniseg.NewGraphemes(r.text)
-		var sb strings.Builder
-		for g.Next() {
-			gw := max(1, g.Width())
-			if pos+gw > limit {
-				if sb.Len() > 0 {
-					out = append(out, styledRun{text: sb.String(), style: r.style})
-				}
-				out = append(out, styledRun{text: ellipsis, style: ellipsisSt})
-				return mergeStyledRuns(out)
-			}
-			sb.WriteString(g.Str())
-			pos += gw
-		}
-		if sb.Len() > 0 {
-			out = append(out, styledRun{text: sb.String(), style: r.style})
-		}
-	}
-	return mergeStyledRuns(out)
 }
 
 type composerClusterPos struct {

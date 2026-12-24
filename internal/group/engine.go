@@ -555,10 +555,6 @@ func (e *Engine) routeAgentMentionsTx(tx *sql.Tx, g *Group, msg Message, targets
 	return dispatches, nil, nil
 }
 
-func (e *Engine) ContinueLoop(groupRef string, extraHops int) (PostResult, error) {
-	return e.ContinueRound(groupRef, "", extraHops)
-}
-
 // ContinueRound resumes one discussion. An unqualified resume is only safe
 // when there is exactly one paused round.
 func (e *Engine) ContinueRound(groupRef, ref string, extraHops int) (PostResult, error) {
@@ -1749,16 +1745,6 @@ func (e *Engine) MarkDispatchStatus(dispatchID, status, errText string) (Dispatc
 		}
 	}
 	return d, changed, nil
-}
-
-// CancelDispatches only cancels scheduled work. Operator stops additionally
-// discard paused handoffs in their scope.
-func (e *Engine) CancelDispatches(groupRef, alias string) ([]Dispatch, error) {
-	r, err := e.store.stopDispatches(groupRef, "", alias, "", "", false, memberStopKeep)
-	if err == nil {
-		e.emitCancelled(r.Dispatches)
-	}
-	return r.Dispatches, err
 }
 
 func (e *Engine) emitCancelled(ds []Dispatch) {

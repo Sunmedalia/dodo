@@ -1075,12 +1075,6 @@ func (s *Store) UpdateMemberLastSeen(memberID, paneUID string, seq int64) error 
 	return err
 }
 
-// RemoveMember removes a member and cancels its outstanding work atomically.
-func (s *Store) RemoveMember(groupRef, alias string) (Member, error) {
-	r, err := s.stopDispatches(groupRef, "", alias, "", "", true, memberStopRemove)
-	return r.Member, err
-}
-
 type memberStopMode uint8
 
 const (

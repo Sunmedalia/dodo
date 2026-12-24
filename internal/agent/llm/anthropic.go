@@ -461,10 +461,6 @@ func mergeHeaderCSV(h http.Header, key, token string) {
 	h.Set(key, cur+","+token)
 }
 
-func encodeAnthropicSystem(sections []SystemSection) []map[string]any {
-	return encodeAnthropicSystemWithTTL(sections, "5m")
-}
-
 func encodeAnthropicSystemWithTTL(sections []SystemSection, cacheTTL string) []map[string]any {
 	var out []map[string]any
 	for _, s := range sections {
@@ -481,10 +477,6 @@ func encodeAnthropicSystemWithTTL(sections []SystemSection, cacheTTL string) []m
 		out = append(out, blk)
 	}
 	return out
-}
-
-func encodeAnthropicTools(tools []ToolSpec) []map[string]any {
-	return encodeAnthropicToolsWithTTL(tools, "5m")
 }
 
 func encodeAnthropicToolsWithTTL(tools []ToolSpec, cacheTTL string) []map[string]any {

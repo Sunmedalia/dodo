@@ -203,14 +203,6 @@ func (a *App) handleFocusEvent(e *tcell.EventFocus) bool {
 	return dirty
 }
 
-func singleLinePaste(s string) string {
-	s = strings.Trim(s, "\r\n")
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return s
-}
-
 func (a *App) clientPaste() *pasteState {
 	if a.mirror != nil && a.activeClientID != 0 {
 		if c := a.mirror.find(a.activeClientID); c != nil {

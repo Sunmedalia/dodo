@@ -363,21 +363,6 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 	return startSession(rw, f, cmd, local, nil, opts), nil
 }
 
-// StartBackend attaches a Session to a custom PTY Backend (such as a remote
-// PTY multiplexed over SSH) using the legacy streaming output callback.
-func StartBackend(b Backend, w, h int, output func([]byte), exited func(error)) (*Session, error) {
-	return StartBackendWithOptions(b, StartOptions{
-		Width:    w,
-		Height:   h,
-		OnOutput: output,
-		OnExited: func(info ExitInfo) {
-			if exited != nil {
-				exited(info.Err)
-			}
-		},
-	})
-}
-
 // StartBackendWithOptions attaches a Session to a custom PTY Backend with full configuration.
 func StartBackendWithOptions(b Backend, opts StartOptions) (*Session, error) {
 	if b == nil {
@@ -971,15 +956,10 @@ func (job inputJob) allowed() bool {
 	return true
 }
 
-// SubmitGuarded checks the target on the input writer before both paste and
-// Enter, including after queueing and the submit delay. Never fall back to
-// unbracketed raw input for an automated multi-line prompt.
-func (s *Session) SubmitGuarded(text string, guard func() bool) error {
-	return s.SubmitGuardedContext(context.Background(), text, guard)
-}
-
-// SubmitGuardedContext behaves like SubmitGuarded while aborting promptly if
+// SubmitGuardedContext checks the target on the input writer before both paste and
+// Enter, including after queueing and the submit delay, aborting promptly if
 // ctx is cancelled before enqueue, during the submit delay, or between write chunks.
+// Never fall back to unbracketed raw input for an automated multi-line prompt.
 func (s *Session) SubmitGuardedContext(ctx context.Context, text string, guard func() bool) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1257,17 +1237,6 @@ func (s *Session) EffectiveCWD() string {
 		}
 	}
 	return cwd
-}
-
-// TitleString returns the latest OSC window title safely from any goroutine.
-func (s *Session) TitleString() string {
-	if s == nil {
-		return ""
-	}
-	s.stateMu.RLock()
-	title := s.Title
-	s.stateMu.RUnlock()
-	return title
 }
 
 // BracketedPasteEnabled reports whether DEC ?2004 bracketed paste is active safely from any goroutine.
@@ -1831,27 +1800,6 @@ func (s *Session) HasOSC4Override(idx int) bool {
 	return s.osc4Override[idx]
 }
 
-// SetDefaultColors updates the VT emulator's default foreground, background,
-// and cursor colors so OSC 10/11/12 queries from child TUIs match the active
-// Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
-// built-in default (white foreground/cursor, black background).
-func (s *Session) SetDefaultColors(fg, bg color.Color) {
-	if s == nil || s.VT == nil {
-		return
-	}
-	s.VT.SetDefaultForegroundColor(fg)
-	s.VT.SetDefaultBackgroundColor(bg)
-	s.VT.SetDefaultCursorColor(fg)
-	s.bumpFeedSeq()
-	isLight := stdColorIsLight(bg)
-	prevLight := s.isLight
-	s.isLight = isLight
-	if s.ColorSchemeReporting && prevLight != isLight {
-		s.NoteInteraction()
-		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
-	}
-}
-
 // SetThemeColors updates default fg/bg/cursor, syncs the ANSI 0-15 indexed
 // color palette into charmbracelet/x/vt (preserving any explicit child OSC 4
 // overrides), bumps FeedSeq, and notifies child TUIs subscribed to DEC Mode
@@ -2147,18 +2095,4 @@ func (s *Session) Close() {
 	}
 	s.beginDetachIO()
 	s.reapProcess()
-}
-
-// CloseAsync immediately initiates non-blocking I/O teardown so the UI stays
-// responsive, then finishes process reaping, I/O goroutine drain, and VT close
-// in the background. The returned channel closes once teardown finishes.
-func (s *Session) CloseAsync() <-chan struct{} {
-	if s == nil {
-		ch := make(chan struct{})
-		close(ch)
-		return ch
-	}
-	s.beginDetachIO()
-	go s.reapProcess()
-	return s.reapDone
 }
