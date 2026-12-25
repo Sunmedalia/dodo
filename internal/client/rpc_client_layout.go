@@ -113,8 +113,31 @@ func toWorkspaceInfo(ws daemon.MuxWorkspaceInfo) appport.WorkspaceInfo {
 	return info
 }
 
+type rpcMuxTabInfo struct {
+	daemon.MuxTabInfo
+	SyncInput bool `json:"syncInput,omitempty"`
+}
+
+type rpcMuxPaneInfo struct {
+	daemon.MuxPaneInfo
+	ActiveTermTab int                       `json:"activeTermTab,omitempty"`
+	TermTabs      []appport.TerminalTabInfo `json:"termTabs,omitempty"`
+}
+
+type rpcMuxWorkspaceInfo struct {
+	daemon.MuxWorkspaceInfo
+	Floating *daemon.MuxFloatingPaneInfo `json:"floating,omitempty"`
+	Tabs     []rpcMuxTabInfo             `json:"tabs,omitempty"`
+	Panes    []rpcMuxPaneInfo            `json:"panes"`
+}
+
+type rpcMuxListResponse struct {
+	daemon.MuxListResponse
+	Workspaces []rpcMuxWorkspaceInfo `json:"workspaces"`
+}
+
 func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapshot, error) {
-	var raw daemon.MuxListResponse
+	var raw rpcMuxListResponse
 	if err := c.control(ctx, daemon.ActionMuxList, daemon.MuxListRequest{}, &raw); err != nil {
 		return appport.WorkspaceSnapshot{}, mapRPCErr(err)
 	}
@@ -128,11 +151,29 @@ func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapsh
 		ActiveWorkspaceID: raw.ActiveWSID,
 	}
 	for _, ws := range raw.Workspaces {
-		wsInfo := toWorkspaceInfo(ws)
+		wsInfo := toWorkspaceInfo(ws.MuxWorkspaceInfo)
+		if ws.Floating != nil {
+			fp := *ws.Floating
+			wsInfo.Floating = &fp
+		}
+		tabs := make([]appport.TabInfo, 0, len(ws.Tabs))
+		for _, t := range ws.Tabs {
+			ti := toTabInfo(t.MuxTabInfo)
+			ti.SyncInput = t.SyncInput
+			tabs = append(tabs, ti)
+		}
+		wsInfo.Tabs = tabs
 		for _, p := range ws.Panes {
-			pi := toPaneInfo(ws, p)
-			if p.PaneID == ws.ActivePaneID && ws.Active {
-				out.ActivePaneUID = p.UID
+			pi := toPaneInfo(ws.MuxWorkspaceInfo, p.MuxPaneInfo)
+			pi.ActiveTermTab = p.ActiveTermTab
+			if len(p.TermTabs) > 0 {
+				pi.TermTabs = append([]appport.TerminalTabInfo(nil), p.TermTabs...)
+			}
+			if p.PaneID == ws.ActivePaneID {
+				wsInfo.ActivePaneUID = p.UID
+				if ws.Active {
+					out.ActivePaneUID = p.UID
+				}
 			}
 			out.Panes = append(out.Panes, pi)
 		}
