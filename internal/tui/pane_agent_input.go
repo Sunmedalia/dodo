@@ -555,7 +555,11 @@ func (a *App) refreshAgentAutocomplete(ws *core.Workspace, v *agentPaneView) {
 				matches []int
 			}
 			var scored []scoredFile
-			for _, f := range ws.Files.AllFiles() {
+			var allFiles []string
+			if fc := workspaceFilesPort(ws); fc != nil {
+				allFiles = fc.AllFiles()
+			}
+			for _, f := range allFiles {
 				boost := a.fileMRUBoost(ws.Root, f)
 				if token == "" {
 					scored = append(scored, scoredFile{path: f, score: boost})

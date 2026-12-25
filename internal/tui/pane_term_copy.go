@@ -2,13 +2,9 @@ package tui
 
 import (
 	"fmt"
-	"regexp"
-	"strings"
-	"unicode"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -29,12 +25,6 @@ const (
 	termSelLine
 	termSelBlock
 )
-
-type termSearchMatch struct {
-	absRow   int
-	startCol int
-	endCol   int // exclusive
-}
 
 type termHintKind uint8
 
@@ -57,7 +47,7 @@ type termHint struct {
 
 type termPaneView struct {
 	contentRect    core.Rect
-	session        *terminal.Session
+	sessionToken   any
 	feedSeq        uint64
 	width          int
 	height         int
@@ -65,6 +55,7 @@ type termPaneView struct {
 	palette        Palette
 	sbLen          int
 	cells          []termCell
+	snapCells      []terminal.SnapshotCell
 	cursorHidden   bool
 	cursorX        int
 	cursorY        int
@@ -81,7 +72,7 @@ type termPaneView struct {
 	searchQuery    string
 	searchBackward bool
 	searchRegexErr string
-	matches        []termSearchMatch
+	matches        []core.TermSearchMatch
 	matchIdx       int
 	hints          []termHint
 	hintInput      string
@@ -106,7 +97,7 @@ func (v *termPaneView) isActive() bool {
 	return v != nil && v.mode != termModeLive
 }
 
-func (v *termPaneView) exitToLive(tab *core.TerminalTab) {
+func (v *termPaneView) exitToLive(tab TerminalTabPort) {
 	if v == nil {
 		return
 	}
@@ -116,7 +107,30 @@ func (v *termPaneView) exitToLive(tab *core.TerminalTab) {
 	v.hints = nil
 	v.hintInput = ""
 	if tab != nil {
-		tab.Scroll = 0
+		tab.ResetScroll()
+	}
+}
+
+func (v *termPaneView) selModeToTerminal() terminal.CopySelectionMode {
+	switch v.selMode {
+	case termSelChar:
+		return terminal.CopySelectChar
+	case termSelLine:
+		return terminal.CopySelectLine
+	case termSelBlock:
+		return terminal.CopySelectBlock
+	default:
+		return terminal.CopySelectNone
+	}
+}
+
+func (v *termPaneView) applySearchResult(res core.TermCopySearchResult) {
+	v.matches = res.Matches
+	v.matchIdx = res.MatchIdx
+	v.searchRegexErr = res.RegexErr
+	if len(res.Matches) > 0 && res.MatchIdx >= 0 {
+		v.cursorAbsRow = res.CursorAbsRow
+		v.cursorCol = res.CursorCol
 	}
 }
 
@@ -136,36 +150,30 @@ func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
 		a.Toast("Focus a terminal pane to use Copy Mode")
 		return
 	}
-	tab := p.ActiveTerminal()
+	tab := paneTerminalPort(p)
 	if tab == nil {
 		return
 	}
 	v := a.termView(p.ID)
-	tab.VTMu.Lock()
-	if tab.Session == nil {
-		tab.VTMu.Unlock()
+	st, ok := tab.CopyModeState()
+	if !ok {
 		return
 	}
-	sbLen := tab.Session.VT.ScrollbackLen()
-	vtH := tab.Session.VT.Height()
-	vtW := tab.Session.VT.Width()
-	cur := tab.Session.VT.CursorPosition()
-	tab.VTMu.Unlock()
 
 	if v.mode == termModeLive {
-		topAbs := max(0, sbLen-tab.Scroll)
-		if tab.Scroll == 0 {
-			v.cursorAbsRow = sbLen + cur.Y
-			v.cursorCol = cur.X
+		topAbs := max(0, st.SBLen-st.Scroll)
+		if st.Scroll == 0 {
+			v.cursorAbsRow = st.SBLen + st.CursorY
+			v.cursorCol = st.CursorX
 		} else {
-			v.cursorAbsRow = topAbs + vtH/2
+			v.cursorAbsRow = topAbs + st.Height/2
 			v.cursorCol = 0
 		}
 		v.selMode = termSelNone
 		v.pendingG = false
 	}
-	v.lastViewW = max(1, vtW)
-	v.lastViewH = max(1, vtH)
+	v.lastViewW = max(1, st.Width)
+	v.lastViewH = max(1, st.Height)
 
 	switch {
 	case startHints:
@@ -185,79 +193,6 @@ func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
 		v.matchIdx = -1
 	default:
 		v.mode = termModeCopy
-	}
-}
-
-func termAbsCellAtLocked(sess *terminal.Session, sbLen, absRow, col int) *uv.Cell {
-	if sess == nil || sess.VT == nil || absRow < 0 || col < 0 {
-		return nil
-	}
-	if absRow < sbLen {
-		return sess.VT.ScrollbackCellAt(col, absRow)
-	}
-	row := absRow - sbLen
-	if row < 0 || row >= sess.VT.Height() {
-		return nil
-	}
-	return sess.VT.CellAt(col, row)
-}
-
-// termRowRunesLocked returns a column-indexed slice of strings (width w) for absRow
-// along with trimmed plain text and per-column byte offsets for regex mapping.
-func termRowTextLocked(sess *terminal.Session, sbLen, absRow, w int) (text string, colOfByte []int, byteOfCol []int) {
-	var b strings.Builder
-	byteOfCol = make([]int, w+1)
-	lastNonSpace := 0
-	for col := 0; col < w; col++ {
-		byteOfCol[col] = b.Len()
-		cell := termAbsCellAtLocked(sess, sbLen, absRow, col)
-		if cell != nil && cell.Width == 0 {
-			continue
-		}
-		ch := " "
-		if cell != nil && cell.Content != "" {
-			ch = cell.Content
-		}
-		for range len(ch) {
-			colOfByte = append(colOfByte, col)
-		}
-		b.WriteString(ch)
-		if ch != " " {
-			lastNonSpace = b.Len()
-		}
-	}
-	byteOfCol[w] = b.Len()
-	full := b.String()
-	return full[:lastNonSpace], colOfByte, byteOfCol
-}
-
-func (v *termPaneView) clampAndFollow(tab *core.TerminalTab, sbLen, vtW, vtH int) {
-	totalRows := sbLen + vtH
-	if totalRows < 1 {
-		totalRows = 1
-	}
-	if v.cursorAbsRow < 0 {
-		v.cursorAbsRow = 0
-	} else if v.cursorAbsRow >= totalRows {
-		v.cursorAbsRow = totalRows - 1
-	}
-	if v.cursorCol < 0 {
-		v.cursorCol = 0
-	} else if vtW > 0 && v.cursorCol >= vtW {
-		v.cursorCol = vtW - 1
-	}
-	topAbs := sbLen - tab.Scroll
-	botAbs := topAbs + vtH - 1
-	if v.cursorAbsRow < topAbs {
-		tab.Scroll = sbLen - v.cursorAbsRow
-	} else if v.cursorAbsRow > botAbs {
-		tab.Scroll = sbLen - (v.cursorAbsRow - vtH + 1)
-	}
-	if tab.Scroll < 0 {
-		tab.Scroll = 0
-	}
-	if tab.Scroll > sbLen {
-		tab.Scroll = sbLen
 	}
 }
 
@@ -296,138 +231,15 @@ func (v *termPaneView) isCellSelected(absRow, col int) bool {
 	}
 }
 
-func (v *termPaneView) extractSelectionLocked(sess *terminal.Session, sbLen, w int) string {
-	if v.selMode == termSelNone || sess == nil {
-		return ""
-	}
-	r0, c0 := v.anchorAbsRow, v.anchorCol
-	r1, c1 := v.cursorAbsRow, v.cursorCol
-	if r0 > r1 || (r0 == r1 && c0 > c1) {
-		r0, c0, r1, c1 = r1, c1, r0, c0
-	}
-	blo, bhi := v.anchorCol, v.cursorCol
-	if blo > bhi {
-		blo, bhi = bhi, blo
-	}
-	var lines []string
-	for r := r0; r <= r1; r++ {
-		startC, endC := 0, w-1
-		switch v.selMode {
-		case termSelLine:
-			startC, endC = 0, w-1
-		case termSelBlock:
-			startC, endC = blo, min(bhi, w-1)
-		default:
-			if r == r0 {
-				startC = c0
-			}
-			if r == r1 {
-				endC = min(c1, w-1)
-			}
-		}
-		var b strings.Builder
-		for c := startC; c <= endC; c++ {
-			cell := termAbsCellAtLocked(sess, sbLen, r, c)
-			if cell != nil && cell.Width == 0 {
-				continue
-			}
-			if cell == nil || cell.Content == "" {
-				b.WriteByte(' ')
-			} else {
-				b.WriteString(cell.Content)
-			}
-		}
-		lines = append(lines, strings.TrimRight(b.String(), " "))
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (v *termPaneView) runRegexSearchLocked(sess *terminal.Session, sbLen, vtW, vtH int, incremental bool) {
-	v.matches = nil
-	v.matchIdx = -1
-	v.searchRegexErr = ""
-	q := v.searchQuery
-	if q == "" || sess == nil {
-		return
-	}
-	re, err := regexp.Compile("(?i)" + q)
-	if err != nil {
-		v.searchRegexErr = err.Error()
-		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(q))
-	}
-	totalRows := sbLen + vtH
-	startRow, endRow := 0, totalRows
-	// Keep live incremental typing responsive even with 100k-line scrollback by
-	// scanning a bounded 5,000-row window around the cursor; Enter scans everything.
-	const maxIncrementalRows = 5000
-	if incremental && totalRows > maxIncrementalRows {
-		startRow = max(0, v.cursorAbsRow-maxIncrementalRows/2)
-		endRow = startRow + maxIncrementalRows
-		if endRow > totalRows {
-			endRow = totalRows
-			startRow = max(0, endRow-maxIncrementalRows)
-		}
-	}
-	const maxMatches = 2000
-	for r := startRow; r < endRow && len(v.matches) < maxMatches; r++ {
-		line, colOfByte, _ := termRowTextLocked(sess, sbLen, r, vtW)
-		if line == "" {
-			continue
-		}
-		locs := re.FindAllStringIndex(line, -1)
-		for _, loc := range locs {
-			if loc[0] >= len(colOfByte) || loc[1] <= loc[0] {
-				continue
-			}
-			sc := colOfByte[loc[0]]
-			ec := colOfByte[min(loc[1]-1, len(colOfByte)-1)] + 1
-			v.matches = append(v.matches, termSearchMatch{
-				absRow:   r,
-				startCol: sc,
-				endCol:   ec,
-			})
-			if len(v.matches) >= maxMatches {
-				break
-			}
-		}
-	}
-	if len(v.matches) == 0 {
-		return
-	}
-	// Pick nearest match relative to current cursor in requested direction.
-	if v.searchBackward {
-		idx := len(v.matches) - 1
-		for i := len(v.matches) - 1; i >= 0; i-- {
-			m := v.matches[i]
-			if m.absRow < v.cursorAbsRow || (m.absRow == v.cursorAbsRow && m.startCol <= v.cursorCol) {
-				idx = i
-				break
-			}
-		}
-		v.matchIdx = idx
-	} else {
-		idx := 0
-		for i, m := range v.matches {
-			if m.absRow > v.cursorAbsRow || (m.absRow == v.cursorAbsRow && m.startCol >= v.cursorCol) {
-				idx = i
-				break
-			}
-		}
-		v.matchIdx = idx
-	}
-}
-
-func (v *termPaneView) jumpToMatch(tab *core.TerminalTab, sbLen, vtW, vtH int) {
+func (v *termPaneView) jumpToMatch(tab TerminalTabPort) {
 	if v.matchIdx < 0 || v.matchIdx >= len(v.matches) {
 		return
 	}
 	m := v.matches[v.matchIdx]
-	v.cursorAbsRow = m.absRow
-	v.cursorCol = m.startCol
-	v.clampAndFollow(tab, sbLen, vtW, vtH)
+	v.cursorAbsRow, v.cursorCol, _, _ = tab.ClampCopyCursor(m.AbsRow, m.StartCol)
 }
 
-func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *core.TerminalTab, v *termPaneView, e *tcell.EventKey, name string) {
+func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
 	switch v.mode {
 	case termModeHint:
 		a.handleTerminalHintKey(ws, p, tab, v, e, name)
@@ -437,15 +249,13 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 		return
 	}
 
-	tab.VTMu.Lock()
-	if tab.Session == nil {
-		tab.VTMu.Unlock()
+	st, ok := tab.CopyModeState()
+	if !ok {
 		return
 	}
-	sbLen := tab.Session.VT.ScrollbackLen()
-	vtW := max(1, tab.Session.VT.Width())
-	vtH := max(1, tab.Session.VT.Height())
-	promptRows := tab.Session.PromptRows()
+	sbLen := st.SBLen
+	vtH := max(1, st.Height)
+	promptRows := st.PromptRows
 
 	// Preserve case for plain Vi runes (normalizeKey lowercases KeyRune without Ctrl/Alt).
 	key := name
@@ -460,17 +270,13 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 	if v.pendingG {
 		v.pendingG = false
 		if key == "g" {
-			v.cursorAbsRow = 0
-			v.cursorCol = 0
-			v.clampAndFollow(tab, sbLen, vtW, vtH)
-			tab.VTMu.Unlock()
+			v.cursorAbsRow, v.cursorCol, _, _ = tab.ClampCopyCursor(0, 0)
 			return
 		}
 	}
 
 	switch key {
 	case "escape", "q", "ctrl+c":
-		tab.VTMu.Unlock()
 		if v.selMode != termSelNone && name == "escape" {
 			v.selMode = termSelNone
 			return
@@ -488,39 +294,31 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 	case "0", "home":
 		v.cursorCol = 0
 	case "^":
-		line, colOfByte, _ := termRowTextLocked(tab.Session, sbLen, v.cursorAbsRow, vtW)
-		v.cursorCol = 0
-		for i, r := range line {
-			if !unicode.IsSpace(r) && i < len(colOfByte) {
-				v.cursorCol = colOfByte[i]
-				break
-			}
-		}
+		v.cursorAbsRow, v.cursorCol, _, _ = tab.CopyWordMotion(core.TermCopyLineFirstNonBlank, v.cursorAbsRow, v.cursorCol)
+		return
 	case "$", "end":
-		line, colOfByte, _ := termRowTextLocked(tab.Session, sbLen, v.cursorAbsRow, vtW)
-		if len(line) > 0 && len(colOfByte) > 0 {
-			v.cursorCol = colOfByte[len(line)-1]
-		} else {
-			v.cursorCol = 0
-		}
+		v.cursorAbsRow, v.cursorCol, _, _ = tab.CopyWordMotion(core.TermCopyLineEnd, v.cursorAbsRow, v.cursorCol)
+		return
 	case "w":
-		v.moveWordForwardLocked(tab.Session, sbLen, vtW, vtH)
+		v.cursorAbsRow, v.cursorCol, _, _ = tab.CopyWordMotion(core.TermCopyWordForward, v.cursorAbsRow, v.cursorCol)
+		return
 	case "b":
-		v.moveWordBackwardLocked(tab.Session, sbLen, vtW)
+		v.cursorAbsRow, v.cursorCol, _, _ = tab.CopyWordMotion(core.TermCopyWordBackward, v.cursorAbsRow, v.cursorCol)
+		return
 	case "e":
-		v.moveWordEndLocked(tab.Session, sbLen, vtW, vtH)
+		v.cursorAbsRow, v.cursorCol, _, _ = tab.CopyWordMotion(core.TermCopyWordEnd, v.cursorAbsRow, v.cursorCol)
+		return
 	case "g":
 		v.pendingG = true
-		tab.VTMu.Unlock()
 		return
 	case "G":
 		v.cursorAbsRow = sbLen + vtH - 1
 	case "H":
-		v.cursorAbsRow = max(0, sbLen-tab.Scroll)
+		v.cursorAbsRow = max(0, sbLen-st.Scroll)
 	case "M":
-		v.cursorAbsRow = max(0, sbLen-tab.Scroll) + vtH/2
+		v.cursorAbsRow = max(0, sbLen-st.Scroll) + vtH/2
 	case "L":
-		v.cursorAbsRow = max(0, sbLen-tab.Scroll) + vtH - 1
+		v.cursorAbsRow = max(0, sbLen-st.Scroll) + vtH - 1
 	case "ctrl+u":
 		v.cursorAbsRow -= max(1, vtH/2)
 	case "ctrl+d":
@@ -578,22 +376,19 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 			v.anchorAbsRow = v.cursorAbsRow
 			v.anchorCol = v.cursorCol
 		}
-		copied := v.extractSelectionLocked(tab.Session, sbLen, vtW)
-		tab.VTMu.Unlock()
+		copied := tab.ExtractCopySelection(v.selModeToTerminal(), v.anchorAbsRow, v.anchorCol, v.cursorAbsRow, v.cursorCol)
 		if copied != "" {
 			a.copyToClipboardWithOSC52(copied, fmt.Sprintf("Copied %d chars", len(copied)))
 		}
 		v.exitToLive(tab)
 		return
 	case "/":
-		tab.VTMu.Unlock()
 		v.mode = termModeSearch
 		v.searchBackward = false
 		v.searchQuery = ""
 		v.searchRegexErr = ""
 		return
 	case "?":
-		tab.VTMu.Unlock()
 		v.mode = termModeSearch
 		v.searchBackward = true
 		v.searchQuery = ""
@@ -606,9 +401,8 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 				step = -1
 			}
 			v.matchIdx = (v.matchIdx + step + len(v.matches)) % len(v.matches)
-			v.jumpToMatch(tab, sbLen, vtW, vtH)
+			v.jumpToMatch(tab)
 		}
-		tab.VTMu.Unlock()
 		return
 	case "N":
 		if len(v.matches) > 0 {
@@ -617,50 +411,13 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab *c
 				step = 1
 			}
 			v.matchIdx = (v.matchIdx + step + len(v.matches)) % len(v.matches)
-			v.jumpToMatch(tab, sbLen, vtW, vtH)
+			v.jumpToMatch(tab)
 		}
-		tab.VTMu.Unlock()
 		return
 	case "o":
-		tab.VTMu.Unlock()
 		a.enterTerminalCopyMode(false, false, true)
 		return
 	}
 
-	v.clampAndFollow(tab, sbLen, vtW, vtH)
-	tab.VTMu.Unlock()
-}
-
-func isWordChar(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' || r == '/'
-}
-
-func (v *termPaneView) moveWordForwardLocked(sess *terminal.Session, sbLen, vtW, vtH int) {
-	line, colOfByte, byteOfCol := termRowTextLocked(sess, sbLen, v.cursorAbsRow, vtW)
-	pos := 0
-	if v.cursorCol < len(byteOfCol) {
-		pos = byteOfCol[v.cursorCol]
-	}
-	runes := []rune(line)
-	rIdx := len([]rune(line[:min(pos, len(line))]))
-	if rIdx < len(runes) {
-		inWord := isWordChar(runes[rIdx])
-		for rIdx < len(runes) && isWordChar(runes[rIdx]) == inWord && !unicode.IsSpace(runes[rIdx]) {
-			rIdx++
-		}
-		for rIdx < len(runes) && unicode.IsSpace(runes[rIdx]) {
-			rIdx++
-		}
-		if rIdx < len(runes) {
-			bOff := len(string(runes[:rIdx]))
-			if bOff < len(colOfByte) {
-				v.cursorCol = colOfByte[bOff]
-				return
-			}
-		}
-	}
-	if v.cursorAbsRow+1 < sbLen+vtH {
-		v.cursorAbsRow++
-		v.cursorCol = 0
-	}
+	v.cursorAbsRow, v.cursorCol, _, _ = tab.ClampCopyCursor(v.cursorAbsRow, v.cursorCol)
 }

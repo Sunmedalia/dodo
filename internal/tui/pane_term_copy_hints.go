@@ -11,91 +11,22 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"dodo/internal/core"
 	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
 )
 
-func (v *termPaneView) moveWordBackwardLocked(sess *terminal.Session, sbLen, vtW int) {
-	line, colOfByte, byteOfCol := termRowTextLocked(sess, sbLen, v.cursorAbsRow, vtW)
-	pos := 0
-	if v.cursorCol < len(byteOfCol) {
-		pos = byteOfCol[v.cursorCol]
-	}
-	runes := []rune(line)
-	rIdx := len([]rune(line[:min(pos, len(line))]))
-	if rIdx > 0 {
-		rIdx--
-		for rIdx > 0 && unicode.IsSpace(runes[rIdx]) {
-			rIdx--
-		}
-		inWord := isWordChar(runes[rIdx])
-		for rIdx > 0 && isWordChar(runes[rIdx-1]) == inWord && !unicode.IsSpace(runes[rIdx-1]) {
-			rIdx--
-		}
-		bOff := len(string(runes[:rIdx]))
-		if bOff < len(colOfByte) {
-			v.cursorCol = colOfByte[bOff]
-			return
-		}
-	}
-	if v.cursorAbsRow > 0 {
-		v.cursorAbsRow--
-		prevLine, prevCol, _ := termRowTextLocked(sess, sbLen, v.cursorAbsRow, vtW)
-		if len(prevLine) > 0 && len(prevCol) > 0 {
-			v.cursorCol = prevCol[len(prevLine)-1]
-		} else {
-			v.cursorCol = 0
-		}
-	}
-}
-
-func (v *termPaneView) moveWordEndLocked(sess *terminal.Session, sbLen, vtW, vtH int) {
-	line, colOfByte, byteOfCol := termRowTextLocked(sess, sbLen, v.cursorAbsRow, vtW)
-	pos := 0
-	if v.cursorCol < len(byteOfCol) {
-		pos = byteOfCol[v.cursorCol]
-	}
-	runes := []rune(line)
-	rIdx := len([]rune(line[:min(pos, len(line))]))
-	if rIdx+1 < len(runes) {
-		rIdx++
-		for rIdx < len(runes) && unicode.IsSpace(runes[rIdx]) {
-			rIdx++
-		}
-		if rIdx < len(runes) {
-			inWord := isWordChar(runes[rIdx])
-			for rIdx+1 < len(runes) && isWordChar(runes[rIdx+1]) == inWord && !unicode.IsSpace(runes[rIdx+1]) {
-				rIdx++
-			}
-			bOff := len(string(runes[:rIdx]))
-			if bOff < len(colOfByte) {
-				v.cursorCol = colOfByte[bOff]
-				return
-			}
-		}
-	}
-	if v.cursorAbsRow+1 < sbLen+vtH {
-		v.cursorAbsRow++
-		v.cursorCol = 0
-	}
-}
-
-func (a *App) handleTerminalSearchKey(tab *core.TerminalTab, v *termPaneView, e *tcell.EventKey, name string) {
+func (a *App) handleTerminalSearchKey(tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
 	switch name {
 	case "escape":
 		v.mode = termModeCopy
 		return
 	case "enter":
-		tab.VTMu.Lock()
-		sbLen := tab.Session.VT.ScrollbackLen()
-		vtW := max(1, tab.Session.VT.Width())
-		vtH := max(1, tab.Session.VT.Height())
-		v.runRegexSearchLocked(tab.Session, sbLen, vtW, vtH, false)
-		v.jumpToMatch(tab, sbLen, vtW, vtH)
-		tab.VTMu.Unlock()
+		res := tab.SearchCopyMode(v.searchQuery, v.cursorAbsRow, v.cursorCol, v.searchBackward, false)
+		if res.HasSession {
+			v.applySearchResult(res)
+		}
 		v.mode = termModeCopy
 		if len(v.matches) == 0 && v.searchQuery != "" {
 			a.Toast("Pattern not found: " + v.searchQuery)
@@ -114,17 +45,10 @@ func (a *App) handleTerminalSearchKey(tab *core.TerminalTab, v *termPaneView, e 
 		}
 	}
 	// Live incremental search update (bounded window for instant feedback).
-	tab.VTMu.Lock()
-	if tab.Session == nil {
-		tab.VTMu.Unlock()
-		return
+	res := tab.SearchCopyMode(v.searchQuery, v.cursorAbsRow, v.cursorCol, v.searchBackward, true)
+	if res.HasSession {
+		v.applySearchResult(res)
 	}
-	sbLen := tab.Session.VT.ScrollbackLen()
-	vtW := max(1, tab.Session.VT.Width())
-	vtH := max(1, tab.Session.VT.Height())
-	v.runRegexSearchLocked(tab.Session, sbLen, vtW, vtH, true)
-	v.jumpToMatch(tab, sbLen, vtW, vtH)
-	tab.VTMu.Unlock()
 }
 
 var (
@@ -153,98 +77,42 @@ func generateHintLabels(n int) []string {
 	return out
 }
 
-func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab *core.TerminalTab, v *termPaneView) {
+func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView) {
 	v.hints = nil
 	if tab == nil {
 		return
-	}
-	sess := tab.ActiveSession()
-	if sess == nil {
-		return
-	}
-	cwd := sess.EffectiveCWD()
-	if cwd == "" {
-		cwd = tab.Dir
-	}
-	if cwd == "" && ws != nil {
-		cwd = ws.Root
 	}
 	wsRoot := ""
 	if ws != nil {
 		wsRoot = ws.Root
 	}
-
-	type snapRow struct {
-		absRow    int
-		line      string
-		colOfByte []int
-		osc8      []termHint
-	}
-
-	// Snapshot visible rows and OSC 8 hyperlinks under VTMu, then release VTMu
-	// BEFORE running regex scans and os.Stat file path resolution.
-	tab.VTMu.Lock()
-	if tab.Session == nil {
-		tab.VTMu.Unlock()
+	snap, ok := tab.SnapshotHints(wsRoot)
+	if !ok {
 		return
 	}
-	sbLen := tab.Session.VT.ScrollbackLen()
-	vtW := max(1, tab.Session.VT.Width())
-	vtH := max(1, tab.Session.VT.Height())
-	topAbs := max(0, sbLen-tab.Scroll)
-
-	rows := make([]snapRow, 0, vtH)
-	for row := 0; row < vtH; row++ {
-		absRow := topAbs + row
-		var osc8 []termHint
-		for col := 0; col < vtW; {
-			cell := termAbsCellAtLocked(tab.Session, sbLen, absRow, col)
-			if cell != nil && cell.Link.URL != "" {
-				linkURL := cell.Link.URL
-				sc := col
-				for col < vtW {
-					c2 := termAbsCellAtLocked(tab.Session, sbLen, absRow, col)
-					if c2 == nil || c2.Link.URL != linkURL {
-						break
-					}
-					col++
-				}
-				osc8 = append(osc8, termHint{
-					kind:     termHintURL,
-					target:   linkURL,
-					display:  linkURL,
-					absRow:   absRow,
-					startCol: sc,
-					endCol:   col,
-				})
-				continue
-			}
-			col++
-		}
-		line, colOfByte, _ := termRowTextLocked(tab.Session, sbLen, absRow, vtW)
-		rows = append(rows, snapRow{
-			absRow:    absRow,
-			line:      line,
-			colOfByte: colOfByte,
-			osc8:      osc8,
-		})
-	}
-	tab.VTMu.Unlock()
+	cwd := snap.CWD
 
 	seenSpan := map[string]bool{}
 	var found []termHint
 
-	for _, sr := range rows {
-		absRow := sr.absRow
-		for _, link := range sr.osc8 {
-			key := fmt.Sprintf("%d:%d:%s", absRow, link.startCol, link.target)
+	for _, sr := range snap.Rows {
+		absRow := sr.AbsRow
+		for _, link := range sr.OSC8Links {
+			key := fmt.Sprintf("%d:%d:%s", absRow, link.StartCol, link.URL)
 			if !seenSpan[key] {
 				seenSpan[key] = true
-				found = append(found, link)
+				found = append(found, termHint{
+					kind:     termHintURL,
+					target:   link.URL,
+					display:  link.URL,
+					absRow:   link.AbsRow,
+					startCol: link.StartCol,
+					endCol:   link.EndCol,
+				})
 			}
 		}
-		line := sr.line
-		colOfByte := sr.colOfByte
+		line := sr.Line
+		colOfByte := sr.ColOfByte
 		if line == "" {
 			continue
 		}
@@ -360,7 +228,7 @@ func resolveHintFilePath(raw, cwd, wsRoot string) string {
 	return ""
 }
 
-func (a *App) handleTerminalHintKey(ws *core.Workspace, p *core.Pane, tab *core.TerminalTab, v *termPaneView, e *tcell.EventKey, name string) {
+func (a *App) handleTerminalHintKey(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
 	switch name {
 	case "escape", "ctrl+c":
 		v.exitToLive(tab)

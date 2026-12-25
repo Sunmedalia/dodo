@@ -308,7 +308,7 @@ func (a *App) hasActiveSpinner() bool {
 	}
 	if wq := a.workspaceQueryPort(); wq != nil {
 		for _, ws := range wq.Workspaces() {
-			if ws != nil && ws.Review != nil && ws.Review.Reloading() {
+			if rev := workspaceReviewPort(ws); rev != nil && rev.Reloading() {
 				return true
 			}
 		}

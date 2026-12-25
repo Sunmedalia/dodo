@@ -1,12 +1,22 @@
 package archcheck
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +102,129 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 		seen["internal/core/subpkg_bad.go"] != "import dodo/internal/daemon/subpkg" ||
 		seen["internal/core/service_session_ops.go"] != "import dodo/internal/daemon" {
 		t.Fatalf("unexpected violating files/targets: %+v", tmpVs)
+	}
+}
+
+func TestTUICoreRatchetZeroVTMuAndExactCeilings(t *testing.T) {
+	t.Parallel()
+
+	// 1. Hard invariant: cross-layer TerminalTab.VTMu and decoupled controller/terminal
+	//    ceilings must remain pinned at 0 in tuiDirectCoreRatchetCeilings.
+	for _, key := range []string{
+		"dodo/internal/core.TerminalTab.VTMu",
+		"dodo/internal/terminal.Session",
+		"dodo/internal/core.FilesController",
+		"dodo/internal/core.ReviewController",
+		"dodo/internal/core.TerminalTab",
+	} {
+		ceiling, ok := tuiDirectCoreRatchetCeilings[key]
+		if !ok {
+			t.Fatalf("missing required ratchet key %q", key)
+		}
+		if ceiling != 0 {
+			t.Fatalf("ratchet ceiling for %q must stay 0, got %d", key, ceiling)
+		}
+	}
+
+	// 2. Any direct TerminalTab.VTMu selection in internal/tui must fail production AnalyzePackage.
+	badVTMu := `package tui
+import "dodo/internal/core"
+func badLock(tab *core.TerminalTab) {
+	_ = tab.VTMu
+}
+`
+	vs := analyzeFixture(t, "dodo/internal/tui", "internal/tui/bad_vtmu.go", badVTMu)
+	sawVTMu := false
+	for _, v := range vs {
+		if v.Rule == "tui-core-coupling-ratchet" && strings.Contains(v.Target, "dodo/internal/core.TerminalTab.VTMu") {
+			sawVTMu = true
+			break
+		}
+	}
+	if !sawVTMu {
+		t.Fatalf("expected production ratchet to reject TerminalTab.VTMu selection in internal/tui, got %v", vs)
+	}
+
+	// 3. Live repo internal/tui counts must match tuiDirectCoreRatchetCeilings with zero slack
+	//    and strictly zero TerminalTab.VTMu selections.
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot resolve caller path")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	if realRoot, err := filepath.EvalSymlinks(repoRoot); err == nil {
+		repoRoot = realRoot
+	}
+
+	cmd := exec.Command("go", "list", "-export", "-json", "-deps", "./internal/tui")
+	cmd.Dir = repoRoot
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go list -export ./internal/tui failed: %v (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+
+	exportMap := make(map[string]string)
+	var tuiPkg listedPackage
+	dec := json.NewDecoder(&stdout)
+	for {
+		var pkg listedPackage
+		if err := dec.Decode(&pkg); err != nil {
+			if err == io.EOF {
+				break
+			}
+			t.Fatalf("decode go list output: %v", err)
+		}
+		if pkg.ImportPath != "" && pkg.Export != "" {
+			exportMap[pkg.ImportPath] = pkg.Export
+		}
+		if pkg.ImportPath == "dodo/internal/tui" {
+			tuiPkg = pkg
+		}
+	}
+
+	fset := token.NewFileSet()
+	gcImp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		if exp, ok := exportMap[path]; ok && exp != "" {
+			return os.Open(exp)
+		}
+		return nil, fmt.Errorf("no export data for %s", path)
+	})
+	imp := fallbackImporter{primary: gcImp, fallback: importer.Default()}
+
+	files := make([]*ast.File, 0, len(tuiPkg.GoFiles))
+	for _, name := range tuiPkg.GoFiles {
+		full := filepath.Join(tuiPkg.Dir, name)
+		f, err := parser.ParseFile(fset, full, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", full, err)
+		}
+		files = append(files, f)
+	}
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	if _, err := (&types.Config{Importer: imp}).Check("dodo/internal/tui", fset, files, info); err != nil {
+		t.Fatalf("type-check dodo/internal/tui: %v", err)
+	}
+
+	counts := CountTUICoreSelections(fset, repoRoot, files, info)
+	if got := counts["dodo/internal/core.TerminalTab.VTMu"]; got != 0 {
+		t.Fatalf("expected 0 cross-layer TerminalTab.VTMu accesses in internal/tui, got %d", got)
+	}
+	keys := make([]string, 0, len(tuiDirectCoreRatchetCeilings))
+	for k := range tuiDirectCoreRatchetCeilings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		want := tuiDirectCoreRatchetCeilings[k]
+		if got := counts[k]; got != want {
+			t.Errorf("ratchet ceiling mismatch for %s: live count=%d, ceiling=%d (keep zero slack)", k, got, want)
+		}
 	}
 }

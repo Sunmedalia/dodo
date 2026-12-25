@@ -509,13 +509,13 @@ func (a *App) drawDiffSideBySide(ws *core.Workspace, f *review.File, r core.Rect
 }
 
 func (a *App) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
-	if ws == nil || ws.Review == nil || v == nil || v.mutating {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil || v == nil || v.mutating {
 		return
 	}
 	v.refreshSeq++
 	seq := v.refreshSeq
 	v.refreshing = true
-	rev := ws.Review
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)
 		defer cancel()
@@ -539,14 +539,15 @@ func (a *App) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
 }
 
 func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *review.File) {
-	if ws == nil || f == nil || v.mutating {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil || f == nil || v.mutating {
 		return
 	}
-	if ws.Review.Reloading() {
+	if rev.Reloading() {
 		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
-	gf, ok := ws.Review.GitFileStatus(f.RelPath)
+	gf, ok := rev.GitFileStatus(f.RelPath)
 	if !ok {
 		gf = gitservice.File{Path: f.RelPath, Index: " ", Worktree: "M"}
 	}
@@ -556,7 +557,6 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 	if backend == nil {
 		return
 	}
-	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)
@@ -590,10 +590,11 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 }
 
 func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage bool) {
-	if ws == nil || v.mutating {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil || v.mutating {
 		return
 	}
-	if ws.Review.Reloading() {
+	if rev.Reloading() {
 		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
@@ -602,7 +603,6 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 	if backend == nil {
 		return
 	}
-	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)
@@ -636,14 +636,15 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 }
 
 func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File, hunkIdx int) {
-	if ws == nil || f == nil || v.mutating {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil || f == nil || v.mutating {
 		return
 	}
-	if ws.Review.Reloading() {
+	if rev.Reloading() {
 		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
-	gf, ok := ws.Review.GitFileStatus(f.RelPath)
+	gf, ok := rev.GitFileStatus(f.RelPath)
 	if !ok || gf.Untracked() || !f.BaseExists || !f.CurrExists {
 		// Untracked, newly created, or deleted files stage cleanly at file level.
 		a.toggleStageFileAsync(ws, v, f)
@@ -659,7 +660,6 @@ func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File
 	if backend == nil {
 		return
 	}
-	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)

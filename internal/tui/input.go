@@ -6,7 +6,6 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/tui/composer"
 	"dodo/internal/tui/tty"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -305,7 +304,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		if p.Kind != core.PaneTerminal {
 			return
 		}
-		tab := p.ActiveTerminal()
+		tab := paneTerminalPort(p)
 		if tab == nil || tab.IsExited() || text == "" {
 			return
 		}
@@ -313,10 +312,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 			a.Toast("Large paste truncated (input overflow) — cancelled for terminal safety")
 			return
 		}
-		tab.VTMu.Lock()
-		tab.Scroll = 0
-		sent := tab.SendInputLocked(uv.Key{}, strings.ReplaceAll(text, "\n", "\r"))
-		tab.VTMu.Unlock()
+		sent := tab.SendPaste(strings.ReplaceAll(text, "\n", "\r"))
 		if !sent {
 			a.Toast("Terminal unavailable or input buffer full — paste cancelled")
 		}

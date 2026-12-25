@@ -280,8 +280,8 @@ type themeState struct {
 type sidebarState struct {
 	focus               FocusTarget
 	windowFocused       bool
-	focusedTermTab      *core.TerminalTab
-	focusedTermSess     *terminal.Session
+	focusedTermTab      TerminalTabPort
+	focusedTermSess     any
 	sidebarOpen         bool
 	sidebarManual       bool
 	sidebarWidth        int // 0 = auto default; >0 = user-resized width within [min, max]

@@ -6,6 +6,9 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	gitservice "dodo/internal/git"
+	"dodo/internal/review"
+	"dodo/internal/terminal"
 )
 
 // WorkspaceOpsPort is the narrow consumer-owned port for workspace/tab/pane
@@ -82,8 +85,70 @@ type HostLifecyclePort interface {
 	SetLastPaneExitedHandler(fn func())
 }
 
-// Compile-time assertions confirming *core.WorkspaceManager satisfies the
-// narrow consumer-owned TUI ports (wired solely via compat_manager.go).
+// FilesPort is the narrow consumer-owned port for workspace file tree browsing
+// and read-only file preview snapshots.
+type FilesPort interface {
+	TreeRev() uint64
+	TreeRowsWithRev(filter string) ([]core.TreeRow, bool, uint64)
+	AllFiles() []string
+	ToggleDirState(path string) uint64
+	RefreshVisibleTreeWithGen(ctx context.Context, gen uint64) error
+	RefreshTree(ctx context.Context) error
+	NextOpenGen() uint64
+	OpenFileWithGen(ctx context.Context, path string, gen uint64) error
+	OpenFile(ctx context.Context, path string) error
+	Snapshot() core.FilePreviewSnapshot
+}
+
+// ReviewPort is the narrow consumer-owned port for workspace review snapshots,
+// git status queries, and hunk/file accept/reject/undo mutations.
+type ReviewPort interface {
+	Files() []*review.File
+	Summary() review.SessionSummary
+	Reloading() bool
+	Issues() []core.ReviewIssue
+	GitStatus() gitservice.Status
+	GitFileStatus(relPath string) (gitservice.File, bool)
+	RefreshFromGit(ctx context.Context) error
+	AcceptHunkByPath(absPath string, expectedRev uint64, hunkIdx int) (bool, error)
+	AcceptFileByPath(absPath string, expectedRev uint64) (bool, error)
+	UndoAcceptByPath(absPath string, expectedRev uint64) (bool, error)
+	RejectHunkByPath(absPath string, expectedRev uint64, hunkIdx int) error
+	RejectFileByPath(absPath string, expectedRev uint64) error
+}
+
+// TerminalTabPort is the narrow consumer-owned port for lock-safe terminal tab
+// rendering, input forwarding, scrolling, Copy Mode, and selection extraction.
+type TerminalTabPort interface {
+	ViewHeaderSnapshot(clearUnread bool) core.TermHeaderSnapshot
+	TitleSnapshot() (title string, custom bool)
+	ExitStatus() (exited bool, code int, err error)
+	IsExited() bool
+	IsDead() bool
+	HasLiveSession() bool
+	LiveSessionToken() any
+	ResetScroll()
+	DrainPendingOutput(maxBytes int) (drained int, more bool)
+	RenderFrame(req core.TermRenderRequest, cellsBuf []terminal.SnapshotCell) core.TermRenderResult
+	SendKey(key terminal.Key) bool
+	SendPaste(text string) bool
+	ScrollBy(delta int, respectAltScreen bool) bool
+	HandleWheel(relX, relY, delta int, dir terminal.WheelDirection, mods terminal.MouseMod, shiftHeld, inContent bool)
+	ForwardMouse(relX, relY int, btns, prevBtns terminal.MouseButtons, mods terminal.MouseMod) bool
+	HyperlinkAt(col, row int) string
+	FocusSession(token any)
+	BlurSession(token any)
+	ExtractViewportSelection(r core.Rect, sx, sy, ex, ey int) (string, bool)
+	CopyModeState() (core.TermCopyState, bool)
+	ClampCopyCursor(absRow, col int) (nextRow, nextCol, scroll int, ok bool)
+	CopyWordMotion(motion core.TermCopyWordMotion, absRow, col int) (nextRow, nextCol, scroll int, ok bool)
+	ExtractCopySelection(mode terminal.CopySelectionMode, anchorAbsRow, anchorCol, cursorAbsRow, cursorCol int) string
+	SearchCopyMode(query string, cursorAbsRow, cursorCol int, backward, incremental bool) core.TermCopySearchResult
+	SnapshotHints(wsRoot string) (core.TermHintsSnapshot, bool)
+}
+
+// Compile-time assertions confirming core types satisfy the narrow consumer-owned
+// TUI ports (manager ports wired solely via compat_manager.go).
 var (
 	_ WorkspaceOpsPort    = (*core.WorkspaceManager)(nil)
 	_ TerminalControlPort = (*core.WorkspaceManager)(nil)
@@ -91,7 +156,52 @@ var (
 	_ BranchSyncPort      = (*core.WorkspaceManager)(nil)
 	_ RuntimeConfigPort   = (*core.WorkspaceManager)(nil)
 	_ HostLifecyclePort   = (*core.WorkspaceManager)(nil)
+	_ FilesPort           = (*core.FilesController)(nil)
+	_ ReviewPort          = (*core.ReviewController)(nil)
+	_ TerminalTabPort     = (*core.TerminalTab)(nil)
 )
+
+func paneFilesCtrl(ws *core.Workspace, p *core.Pane) FilesPort {
+	if p != nil && p.Files != nil {
+		return p.Files
+	}
+	if ws != nil && ws.Files != nil {
+		return ws.Files
+	}
+	return nil
+}
+
+func workspaceFilesPort(ws *core.Workspace) FilesPort {
+	if ws == nil || ws.Files == nil {
+		return nil
+	}
+	return ws.Files
+}
+
+func workspaceReviewPort(ws *core.Workspace) ReviewPort {
+	if ws == nil || ws.Review == nil {
+		return nil
+	}
+	return ws.Review
+}
+
+func paneTerminalPort(p *core.Pane) TerminalTabPort {
+	if p == nil {
+		return nil
+	}
+	tab := p.ActiveTerminal()
+	if tab == nil {
+		return nil
+	}
+	return tab
+}
+
+func terminalTabPort(tab *core.TerminalTab) TerminalTabPort {
+	if tab == nil {
+		return nil
+	}
+	return tab
+}
 
 func (a *App) wsOpsPort() WorkspaceOpsPort {
 	if a.wsOps != nil {

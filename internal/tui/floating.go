@@ -34,7 +34,7 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	if ws == nil || fp == nil || !fp.Visible || fp.Pane == nil {
 		return
 	}
-	tab := fp.Pane.ActiveTerminal()
+	tab := paneTerminalPort(fp.Pane)
 	if tab != nil {
 		if exited, exitCode, exitErr := tab.ExitStatus(); exited && fp.CloseOnExit && exitCode == 0 && exitErr == nil {
 			a.layoutPort().ClosePopup(ws.ID)
@@ -75,12 +75,12 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 		return false
 	}
 	fp := vs.Floating
-	tab := fp.Pane.ActiveTerminal()
+	tab := paneTerminalPort(fp.Pane)
 	if name == "alt+space" {
 		a.layoutPort().HidePopup(ws.ID)
 		return true
 	}
-	if tab == nil || tab.IsExited() || tab.Session == nil {
+	if tab == nil || !tab.HasLiveSession() {
 		switch name {
 		case "escape", "enter", "q", "ctrl+d":
 			a.layoutPort().ClosePopup(ws.ID)
@@ -94,15 +94,14 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 	}
 	switch name {
 	case "shift+pageup":
-		tab.Scroll += 10
+		tab.ScrollBy(10, false)
 		return true
 	case "shift+pagedown":
-		tab.Scroll = max(0, tab.Scroll-10)
+		tab.ScrollBy(-10, false)
 		return true
 	}
-	tab.Scroll = 0
 	if uk, ok := tcellEventToUVKey(e); ok {
-		tab.Session.Key(uk)
+		tab.SendKey(uk)
 	}
 	return true
 }

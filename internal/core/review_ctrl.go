@@ -615,7 +615,6 @@ func (r *ReviewController) relPath(absPath string) string {
 	}
 	return filepath.ToSlash(absPath)
 }
-
 // Summary returns aggregate pending file/hunk/line counts.
 func (r *ReviewController) Summary() review.SessionSummary {
 	if r == nil {

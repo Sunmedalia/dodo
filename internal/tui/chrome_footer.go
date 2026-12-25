@@ -123,8 +123,8 @@ func (a *App) drawBottomBar() {
 				caret = " ^"
 			}
 			syncSuffix := ""
-			if ws.Review != nil {
-				if gst := ws.Review.GitStatus(); gst.Ahead > 0 || gst.Behind > 0 {
+			if rev := workspaceReviewPort(ws); rev != nil {
+				if gst := rev.GitStatus(); gst.Ahead > 0 || gst.Behind > 0 {
 					if a.ascii {
 						if gst.Ahead > 0 {
 							syncSuffix += fmt.Sprintf(" +%d", gst.Ahead)
