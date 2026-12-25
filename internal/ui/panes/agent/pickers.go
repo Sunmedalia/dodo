@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
@@ -46,6 +47,7 @@ func (m *Model) handleRewindPointsMsg(msg rewindPointsMsg, ctx pane.Context) {
 		m.setNotice(fmt.Sprintf("Rewind list failed: %v", msg.err), kit.ToneError, ctx)
 		return
 	}
+	m.depth.rewindCache = append(m.depth.rewindCache[:0], msg.points...)
 	items := make([]kit.PickerItem, 0, len(msg.points))
 	for _, pt := range msg.points {
 		id := pt.CheckpointID
@@ -67,6 +69,7 @@ func (m *Model) handleRewindPointsMsg(msg rewindPointsMsg, ctx pane.Context) {
 			CategoryTone: kit.ToneInfo,
 			Detail:       strings.TrimSpace(pt.CreatedAt + " " + pt.ID),
 			Keywords:     strings.Join(pt.Files, " "),
+			Data:         pt,
 		})
 	}
 	m.picker.EmptyText = "No rewind checkpoints available"
@@ -138,11 +141,20 @@ func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime
 	}
 	switch mode {
 	case pickerRewind:
+		if pt, ok := item.Data.(appport.RewindPointInfo); ok && m.advPort() != nil && pt.FilesCount > 0 {
+			m.openRewindConfirm(pt)
+			return nil
+		}
 		m.setNotice("Rewinding…", kit.ToneInfo, ctx)
 		return m.rewindAgentCmd(item.ID)
-	case pickerResume:
+	case pickerResume, pickerSessionSearch:
 		m.setNotice("Resuming session…", kit.ToneInfo, ctx)
 		return m.resumeAgentSessionCmd(item.ID)
+	case pickerHistory:
+		if raw, ok := item.Data.(string); ok && raw != "" {
+			m.composer.SetValue(raw)
+		}
+		return nil
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/appport"
 )
 
@@ -47,9 +48,11 @@ func PermissionToAppPort(wsID, paneID int, p *PendingPermission) appport.Permiss
 		ToolName:    p.ToolName,
 		Title:       p.Title,
 		Detail:      p.Detail,
+		FullDetail:  p.FullDetail,
 		Risk:        p.Risk,
 		CanAlways:   p.CanAlways(),
 		Options:     opts,
+		CreatedAt:   p.CreatedAt,
 	}
 }
 
@@ -99,8 +102,12 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 			Title:      it.Title,
 			ToolName:   it.ToolName,
 			ToolStatus: it.ToolStatus,
+			Args:       it.Args,
 			Summary:    it.Summary,
 			Detail:     it.Detail,
+			IsDiff:     it.IsDiff,
+			DurationMs: it.DurationMs,
+			Collapsed:  it.Collapsed,
 			Finished:   it.Finished,
 			CreatedAt:  it.CreatedAt,
 		})
@@ -108,6 +115,57 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 	perms := make([]appport.PermissionItem, 0, len(snap.Permissions))
 	for _, perm := range snap.Permissions {
 		perms = append(perms, PermissionToAppPort(wsID, paneID, perm))
+	}
+	var plan []appport.PlanEntryInfo
+	if len(snap.Plan) > 0 {
+		plan = make([]appport.PlanEntryInfo, 0, len(snap.Plan))
+		for _, pe := range snap.Plan {
+			plan = append(plan, appport.PlanEntryInfo{
+				Content:  pe.Content,
+				Priority: pe.Priority,
+				Status:   pe.Status,
+			})
+		}
+	}
+	var goalInfo *appport.GoalModeInfo
+	if snap.Goal != nil {
+		goalInfo = &appport.GoalModeInfo{
+			Objective:     snap.Goal.Config.Objective,
+			Status:        string(snap.Goal.Status),
+			Summary:       snap.Goal.Summary,
+			BlockerReason: snap.Goal.BlockerReason,
+			Iteration:     snap.Goal.Iteration,
+			MaxIterations: snap.Goal.Config.MaxIterations,
+			Active:        snap.Goal.IsActive(),
+			Resumable:     snap.Goal.IsResumable(),
+		}
+	}
+	var loopInfo *appport.LoopModeInfo
+	if snap.Loop != nil {
+		nextAt := ""
+		if !snap.Loop.NextRunAt.IsZero() {
+			nextAt = snap.Loop.NextRunAt.UTC().Format(time.RFC3339)
+		}
+		interval := ""
+		if snap.Loop.Config.Interval > 0 {
+			interval = snap.Loop.Config.Interval.String()
+		}
+		loopInfo = &appport.LoopModeInfo{
+			Prompt:        snap.Loop.Config.Prompt,
+			Kind:          string(snap.Loop.Config.Kind),
+			Interval:      interval,
+			Status:        string(snap.Loop.Status),
+			LastOutcome:   snap.Loop.LastOutcome,
+			Iteration:     snap.Loop.Iteration,
+			MaxIterations: snap.Loop.Config.MaxIterations,
+			Active:        snap.Loop.IsActive(),
+			Paused:        snap.Loop.Status == contract.LoopPaused,
+			NextRunAt:     nextAt,
+		}
+	}
+	var queued []string
+	if len(snap.Queued) > 0 {
+		queued = append([]string(nil), snap.Queued...)
 	}
 	return appport.AgentTranscriptSnapshot{
 		DaemonID:              daemonID,
@@ -137,6 +195,14 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 		OutputTokensPerSecond: snap.OutputTokensPerSecond,
 		SpeedEstimated:        snap.SpeedEstimated,
 		Revision:              ag.Revision(),
+		TurnStartedAt:         snap.TurnStartedAt,
+		ThinkingDisplay:       snap.ThinkingDisplay,
+		Verification:          snap.Verification,
+		Draft:                 snap.Draft,
+		Queued:                queued,
+		Plan:                  plan,
+		Goal:                  goalInfo,
+		Loop:                  loopInfo,
 		Items:                 items,
 		Permissions:           perms,
 	}
@@ -144,25 +210,32 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 
 // OpRequest carries a transport-free agent control command targeting a single AgentController.
 type OpRequest struct {
-	Op         string
-	Value      string
-	ProviderID string
-	FollowUp   bool
+	Op            string
+	Value         string
+	ProviderID    string
+	FollowUp      bool
+	RestoreFiles  *bool
+	RunMode       *appport.AgentRunModeRequest
+	AllWorkspaces bool
+	Limit         int
 }
 
 // OpResult carries the structured outcome of ExecuteOp.
 type OpResult struct {
-	OK           bool
-	WorkspaceID  int
-	PaneID       int
-	Op           string
-	Message      string
-	Mode         string
-	Model        string
-	AgentID      string
-	Capabilities *appport.AgentCapabilities
-	Sessions     []appport.AgentSessionSummary
-	RewindPoints []appport.RewindPointInfo
+	OK            bool
+	WorkspaceID   int
+	PaneID        int
+	Op            string
+	Message       string
+	Mode          string
+	Model         string
+	AgentID       string
+	Capabilities  *appport.AgentCapabilities
+	Sessions      []appport.AgentSessionSummary
+	RewindPoints  []appport.RewindPointInfo
+	SearchHits    []appport.AgentSessionSearchHit
+	SlashCommands []appport.SlashCommandInfo
+	MCPServers    []appport.MCPServerStatusInfo
 }
 
 // ExecuteOp executes a control operation against ag and returns appport-coded errors on invalid inputs.
@@ -235,6 +308,25 @@ func ExecuteOp(ctx context.Context, ag *AgentController, wsID, paneID int, req O
 		}
 		resp.Message = msg
 	case "rewind":
+		if req.RestoreFiles != nil {
+			pts := ag.ListRewindPoints()
+			var target *RewindPoint
+			val := strings.TrimSpace(req.Value)
+			for i := range pts {
+				if val == "" || pts[i].ID == val || pts[i].CheckpointID == val || pts[i].BeforeNodeID == val {
+					target = &pts[i]
+					break
+				}
+			}
+			if target != nil {
+				msg, err := ag.RewindToPoint(ctx, *target, *req.RestoreFiles)
+				if err != nil {
+					return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+				}
+				resp.Message = msg
+				break
+			}
+		}
 		msg, err := ag.RewindTo(ctx, req.Value)
 		if err != nil {
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
@@ -244,6 +336,13 @@ func ExecuteOp(ctx context.Context, ag *AgentController, wsID, paneID int, req O
 		sid := strings.TrimSpace(req.Value)
 		if sid == "" {
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, "session id is required for resume")
+		}
+		if strings.EqualFold(sid, "latest") {
+			sessions, err := ag.ListSessions(1)
+			if err != nil || len(sessions) == 0 {
+				return OpResult{}, appport.NewError(appport.CodeNotFound, "no saved sessions to resume")
+			}
+			sid = sessions[0].SessionID
 		}
 		if err := ag.ResumeSession(sid); err != nil {
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
@@ -299,8 +398,145 @@ func ExecuteOp(ctx context.Context, ag *AgentController, wsID, paneID int, req O
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = strings.TrimSpace(req.Value)
+	case "run_mode":
+		msg, err := executeRunModeOp(ag, req.RunMode)
+		if err != nil {
+			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		resp.Message = msg
+	case "search_sessions":
+		limit := req.Limit
+		if limit <= 0 {
+			limit = 20
+		}
+		hits, err := ag.SearchSessions(contract.SessionSearchOptions{
+			Query:         strings.TrimSpace(req.Value),
+			AllWorkspaces: req.AllWorkspaces,
+			Limit:         limit,
+		})
+		if err != nil {
+			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		out := make([]appport.AgentSessionSearchHit, 0, len(hits))
+		for _, h := range hits {
+			upd := ""
+			if !h.UpdatedAt.IsZero() {
+				upd = h.UpdatedAt.UTC().Format(time.RFC3339)
+			}
+			out = append(out, appport.AgentSessionSearchHit{
+				SessionID:    h.SessionID,
+				Title:        h.Title,
+				Snippet:      h.Snippet,
+				UpdatedAt:    upd,
+				WorkspaceKey: h.WorkspaceHash,
+			})
+		}
+		resp.SearchHits = out
+	case "slash_commands":
+		cmds := ag.AvailableSlashCommands()
+		out := make([]appport.SlashCommandInfo, 0, len(cmds))
+		for _, c := range cmds {
+			out = append(out, appport.SlashCommandInfo{
+				Name:        c.Name,
+				Description: c.Description,
+			})
+		}
+		resp.SlashCommands = out
+	case "mcp_status":
+		statuses := ag.MCPStatus()
+		out := make([]appport.MCPServerStatusInfo, 0, len(statuses))
+		for _, s := range statuses {
+			name := s.ID
+			if name == "" {
+				name = s.ServerName
+			}
+			out = append(out, appport.MCPServerStatusInfo{
+				Name:      name,
+				Transport: s.Config.Transport,
+				Status:    s.State,
+				Error:     s.LastError,
+				ToolCount: len(s.Tools),
+			})
+		}
+		resp.MCPServers = out
+	case "mcp_reconnect":
+		msg, err := ag.ReconnectMCPServer(ctx, strings.TrimSpace(req.Value))
+		if err != nil {
+			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		resp.Message = msg
 	default:
-		return OpResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown agent op "+req.Op+" (use cancel|mode|model|switch|queue|clear|compact|rewind|resume|capabilities|list_sessions|list_rewinds|effort|verify)")
+		return OpResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown agent op "+req.Op)
 	}
 	return resp, nil
+}
+
+func executeRunModeOp(ag *AgentController, rm *appport.AgentRunModeRequest) (string, error) {
+	if rm == nil {
+		return "", appport.NewError(appport.CodeInvalidArgument, "runMode payload is required")
+	}
+	kind := strings.ToLower(strings.TrimSpace(rm.Kind))
+	act := strings.ToLower(strings.TrimSpace(rm.Action))
+	switch kind {
+	case "goal":
+		switch act {
+		case "start":
+			cfg := contract.GoalConfig{
+				Objective:     strings.TrimSpace(rm.Prompt),
+				MaxIterations: rm.MaxIterations,
+			}
+			if err := ag.StartGoal(cfg, rm.FocusPaths); err != nil {
+				return "", err
+			}
+			return "goal started", nil
+		case "pause":
+			return "goal pausing", ag.PauseGoal()
+		case "resume":
+			return "goal resumed", ag.ResumeGoal(rm.ExtraIters)
+		case "stop":
+			return "goal stopped", ag.StopGoal()
+		default:
+			return "", appport.NewError(appport.CodeInvalidArgument, "unknown goal action "+act)
+		}
+	case "loop":
+		switch act {
+		case "start":
+			lk := contract.LoopKindContinuous
+			var interval time.Duration
+			if strings.EqualFold(rm.LoopKind, "periodic") || strings.TrimSpace(rm.Interval) != "" {
+				lk = contract.LoopKindPeriodic
+				if strings.TrimSpace(rm.Interval) != "" {
+					d, err := time.ParseDuration(strings.TrimSpace(rm.Interval))
+					if err != nil || d <= 0 {
+						return "", appport.NewError(appport.CodeInvalidArgument, "invalid loop interval "+rm.Interval)
+					}
+					interval = d
+				} else {
+					interval = 5 * time.Minute
+				}
+			}
+			cfg := contract.LoopConfig{
+				Prompt:        strings.TrimSpace(rm.Prompt),
+				Kind:          lk,
+				Interval:      interval,
+				MaxIterations: rm.MaxIterations,
+			}
+			if err := ag.StartLoop(cfg); err != nil {
+				return "", err
+			}
+			return "loop started", nil
+		case "pause":
+			return "loop paused", ag.PauseLoop()
+		case "resume":
+			return "loop resumed", ag.ResumeLoop()
+		case "trigger":
+			return "loop triggered", ag.TriggerLoopNow()
+		case "stop":
+			return "loop stopped", ag.StopLoop()
+		default:
+			return "", appport.NewError(appport.CodeInvalidArgument, "unknown loop action "+act)
+		}
+	default:
+		return "", appport.NewError(appport.CodeInvalidArgument, "unknown run_mode kind "+kind+" (use goal|loop)")
+	}
 }

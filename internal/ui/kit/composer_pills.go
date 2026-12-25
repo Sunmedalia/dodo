@@ -69,8 +69,19 @@ func (m *MultilineComposer) activePasteSentinel(r rune) (*FoldedPaste, bool) {
 	return nil, false
 }
 
+func pastePillLabel(p *FoldedPaste, expanded bool) string {
+	suffix := ""
+	if expanded {
+		suffix = " ▾"
+	}
+	if p.Lines <= 1 {
+		return fmt.Sprintf("[Pasted %d chars%s]", len([]rune(p.Text)), suffix)
+	}
+	return fmt.Sprintf("[Pasted %d lines%s]", p.Lines, suffix)
+}
+
 // DisplayText returns the human-visible text with collapsed paste pills formatted
-// as "[Pasted N lines]" and expanded pastes shown inline.
+// as "[Pasted N lines]" or "[Pasted N chars]" and expanded pastes shown inline.
 func (m *MultilineComposer) DisplayText() string {
 	if m == nil || len(m.runes) == 0 {
 		return ""
@@ -81,7 +92,7 @@ func (m *MultilineComposer) DisplayText() string {
 			if p.Expanded {
 				sb.WriteString(p.Text)
 			} else {
-				sb.WriteString(fmt.Sprintf("[Pasted %d lines]", p.Lines))
+				sb.WriteString(pastePillLabel(p, false))
 			}
 			continue
 		}
@@ -178,8 +189,14 @@ func (m *MultilineComposer) HandlePaste(text string) ComposerAction {
 	if threshold <= 0 {
 		threshold = defaultPasteFoldLines
 	}
+	charThreshold := m.PasteFoldChars
+	if charThreshold <= 0 {
+		charThreshold = defaultPasteFoldChars
+	}
 	lineCount := countPasteLines(clean)
-	if lineCount > threshold && m.nextPasteID < pasteSentinelLimit {
+	runeCount := len([]rune(clean))
+	if (lineCount > threshold || runeCount > charThreshold) && m.nextPasteID < pasteSentinelLimit {
+		m.recordUndo()
 		id := m.nextPasteID
 		m.nextPasteID++
 		m.pastes = append(m.pastes, &FoldedPaste{

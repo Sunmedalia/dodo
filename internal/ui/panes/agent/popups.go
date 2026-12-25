@@ -62,6 +62,10 @@ func (m *Model) syncComposerTriggers() runtime.Cmd {
 	case '/':
 		m.atPopup.open = false
 		m.updateSlashPopup(tr.Query)
+		if !m.depth.slashFetched && m.advPort() != nil {
+			m.depth.slashFetched = true
+			return m.listSlashCommandsCmd()
+		}
 		return nil
 	}
 
@@ -248,17 +252,45 @@ type slashCommandSpec struct {
 }
 
 var builtinSlashCommands = []slashCommandSpec{
+	{"/help", "", "Show commands & shortcuts"},
 	{"/mode", "[mode]", "Switch mode (auto|plan|ask|bypass)"},
 	{"/bypass", "", "Bypass approvals (YOLO)"},
 	{"/effort", "[level]", "Reasoning effort (off|low|medium|high|max)"},
 	{"/model", "[id]", "Switch provider/model"},
+	{"/verify", "[policy]", "Post-edit auto-verify (off|ask|auto)"},
+	{"/goal", "[objective]", "Autonomous goal run (start|pause|resume|stop)"},
+	{"/loop", "[interval] [prompt]", "Periodic/continuous loop (pause|resume|trigger|stop)"},
+	{"/plan", "", "Toggle plan progress bar"},
+	{"/think", "", "Cycle thinking display (collapsed|expanded|hidden)"},
 	{"/usage", "", "Show context, cache & token details"},
 	{"/clear", "", "Clear transcript history"},
 	{"/compact", "[focus]", "Compact conversation context"},
 	{"/cancel", "", "Cancel active agent turn"},
-	{"/rewind", "", "Open checkpoint rewind picker"},
-	{"/resume", "", "Open saved session picker"},
+	{"/rewind", "[id]", "Rewind checkpoint (code + conversation)"},
+	{"/resume", "[id|latest]", "Resume saved session (or 'latest')"},
+	{"/search", "[query]", "Full-text search across saved sessions"},
 	{"/queue", "<prompt>", "Queue follow-up prompt"},
+	{"/mcp", "[reconnect <srv>]", "Inspect or reconnect MCP servers"},
+	{"/copy", "", "Copy latest assistant reply"},
+	{"/paste", "", "Inspect or expand folded pastes"},
+	{"/switch", "<agent>", "Switch agent backend"},
+}
+
+func (m *Model) allSlashCommands() []slashCommandSpec {
+	out := make([]slashCommandSpec, 0, len(builtinSlashCommands)+len(m.depth.dynamicSlash))
+	seen := make(map[string]bool, len(builtinSlashCommands)+len(m.depth.dynamicSlash))
+	for _, s := range builtinSlashCommands {
+		seen[strings.ToLower(s.cmd)] = true
+		out = append(out, s)
+	}
+	for _, s := range m.depth.dynamicSlash {
+		key := strings.ToLower(s.cmd)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 type slashPopupState struct {
@@ -272,9 +304,9 @@ type slashPopupState struct {
 func (m *Model) updateSlashPopup(query string) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var matched []slashCommandSpec
-	for _, spec := range builtinSlashCommands {
-		name := strings.TrimPrefix(spec.cmd, "/")
-		if q == "" || strings.HasPrefix(name, q) || strings.Contains(name, q) {
+	for _, spec := range m.allSlashCommands() {
+		name := strings.TrimPrefix(strings.ToLower(spec.cmd), "/")
+		if q == "" || strings.HasPrefix(name, q) || strings.Contains(name, q) || strings.Contains(strings.ToLower(spec.desc), q) {
 			matched = append(matched, spec)
 		}
 	}

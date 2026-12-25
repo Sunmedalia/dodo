@@ -112,10 +112,11 @@ func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.A
 func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
 	var resp daemon.MuxPromptResponse
 	if err := c.control(ctx, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
-		Target:     req.Target,
-		Prompt:     req.Prompt,
-		FocusPaths: append([]string(nil), req.FocusPaths...),
-		Wait:       req.Wait,
+		Target:      req.Target,
+		Prompt:      req.Prompt,
+		FocusPaths:  append([]string(nil), req.FocusPaths...),
+		Attachments: append([]appport.PromptAttachment(nil), req.Attachments...),
+		Wait:        req.Wait,
 	}, &resp); err != nil {
 		return mapRPCErr(err)
 	}

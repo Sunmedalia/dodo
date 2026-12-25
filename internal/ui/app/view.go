@@ -85,6 +85,11 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		m.renderStatusBar(c.Sub(m.statusBarRect), m.hits, m.statusBarRect)
 	}
 
+	// Capture rendered pane cells before painting selection highlights & drag previews.
+	m.captureCanvasSnapshot(c)
+	m.renderSelectionOverlay(c)
+	m.renderDragDropOverlay(c)
+
 	// 7. Active Modal Overlay or Context Menu
 	if m.overlay != overlayNone {
 		m.renderOverlay(c, m.hits)

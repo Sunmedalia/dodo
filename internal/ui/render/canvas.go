@@ -86,6 +86,33 @@ func (c *Canvas) Bounds() layout.Rect {
 	return c.clip
 }
 
+// CellAt returns the current cell at screen coordinates (x, y) if the backing
+// Surface supports cell inspection.
+func (c *Canvas) CellAt(x, y int) (Cell, bool) {
+	if c == nil || c.surface == nil || !c.clip.Contains(x, y) {
+		return Cell{}, false
+	}
+	rs, ok := c.surface.(ReadableSurface)
+	if !ok {
+		return Cell{}, false
+	}
+	return rs.CellAt(x, y)
+}
+
+// StyleCell updates the style of the cell at (x, y) while preserving its rune
+// content, skipping trailing continuation cells of wide characters.
+func (c *Canvas) StyleCell(x, y int, st tcell.Style) {
+	cell, ok := c.CellAt(x, y)
+	if !ok || cell.Width == 0 {
+		return
+	}
+	mainc := cell.Main
+	if mainc == 0 {
+		mainc = ' '
+	}
+	c.surface.SetContent(x, y, mainc, cell.Comb, st)
+}
+
 // Width returns the clipped width of the canvas.
 func (c *Canvas) Width() int {
 	if c == nil || c.clip.W < 0 {

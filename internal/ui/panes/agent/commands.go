@@ -77,12 +77,13 @@ func (m *Model) fetchSnapshotCmd() runtime.Cmd {
 	}
 }
 
-func (m *Model) sendPromptCmd(prompt string, focusPaths []string) runtime.Cmd {
+func (m *Model) sendPromptCmd(prompt string, focusPaths []string, attachments []appport.PromptAttachment) runtime.Cmd {
 	port := m.agent
 	req := appport.PromptRequest{
-		Target:     m.paneUID,
-		Prompt:     prompt,
-		FocusPaths: slices.Clone(focusPaths),
+		Target:      m.paneUID,
+		Prompt:      prompt,
+		FocusPaths:  slices.Clone(focusPaths),
+		Attachments: slices.Clone(attachments),
 	}
 	if port == nil {
 		return nil
@@ -298,13 +299,18 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 		return m.executeSlashCommand(trimmed, ctx)
 	}
 
+	m.syncRemovedImageAttachments()
 	focusPaths := m.collectFocusPaths(text)
+	images := slices.Clone(m.depth.pendingImages)
+	m.depth.pendingImages = nil
 	m.composer.ClearAttachments()
 
 	if m.agent == nil {
 		m.setNotice("Agent port unavailable", kit.ToneError, ctx)
 		return nil
 	}
+
+	m.persistPromptHistory(text)
 
 	if m.turnActive {
 		m.queuedCount++
@@ -315,14 +321,14 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 		}
 		return m.queuePromptCmd(text, followUp)
 	}
-	return m.sendPromptCmd(text, focusPaths)
+	return m.sendPromptCmd(text, focusPaths, images)
 }
 
 func (m *Model) collectFocusPaths(submittedText string) []string {
 	var out []string
 	addUnique := func(p string) {
 		p = strings.TrimSpace(strings.TrimPrefix(p, "@"))
-		if p == "" || slices.Contains(out, p) {
+		if p == "" || strings.HasPrefix(p, "img:") || slices.Contains(out, p) {
 			return
 		}
 		out = append(out, p)
@@ -389,6 +395,10 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 	if m.agent == nil {
 		m.setNotice("Agent port unavailable", kit.ToneError, ctx)
 		return nil
+	}
+
+	if cmd, handled := m.executeDepthSlash(cmdName, arg, ctx); handled {
+		return cmd
 	}
 
 	switch cmdName {

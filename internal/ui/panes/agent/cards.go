@@ -51,6 +51,9 @@ type cardLayout struct {
 }
 
 func (c cardLayout) height() int {
+	if c.valid && c.totalHeight == 0 {
+		return 0
+	}
 	if c.totalHeight < 1 {
 		return 1
 	}
@@ -216,7 +219,13 @@ func (m *Model) buildAssistantCard(idx int, key string, item appport.TranscriptI
 }
 
 func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
-	expanded := m.expandedItems[key]
+	if m.depth.thinkingDisplay == "hidden" && !m.expandedItems[key] {
+		return cardLayout{valid: true, width: width, themeName: th.Name, totalHeight: 0}
+	}
+	expanded, hasManual := m.expandedItems[key]
+	if !hasManual && m.depth.thinkingDisplay == "expanded" {
+		expanded = true
+	}
 	railSt := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
 	hdrSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Bold(true)
 	bodySt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Italic(true)
@@ -229,6 +238,9 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 	meta := fmt.Sprintf("(%d lines)", lineCount)
 	if lineCount == 1 {
 		meta = "(1 line)"
+	}
+	if dur := formatDurationMs(item.DurationMs); dur != "" {
+		meta += " · " + dur
 	}
 	if !item.Finished && m.turnActive {
 		meta = m.spinnerGlyph() + " reasoning…"
@@ -287,6 +299,35 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 }
 
 func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
+	if gStart, gEnd, grouped := m.exploratoryGroupRunAt(idx); grouped {
+		gKey := itemKey(gStart, m.items[gStart])
+		if !m.expandedItems[gKey] {
+			if idx > gStart {
+				return cardLayout{valid: true, width: width, themeName: th.Name, totalHeight: 0}
+			}
+			count := gEnd - gStart + 1
+			var totalMs int64
+			for i := gStart; i <= gEnd; i++ {
+				totalMs += m.items[i].DurationMs
+			}
+			lbl := fmt.Sprintf("▸ Explored %d files/searches", count)
+			if dur := formatDurationMs(totalMs); dur != "" {
+				lbl += " · " + dur
+			}
+			row := transcriptRow{
+				itemIdx:    gStart,
+				itemID:     gKey,
+				prefix:     "▎ ",
+				prefixW:    2,
+				prefixSt:   tcell.StyleDefault.Foreground(th.Success).Background(th.Surface0),
+				runs:       []styledSpan{{text: lbl, style: th.MutedStyle()}},
+				plainText:  lbl,
+				toggleCard: true,
+			}
+			return cardLayout{valid: true, width: width, themeName: th.Name, rows: []transcriptRow{row}, totalHeight: 1}
+		}
+	}
+
 	expanded := m.expandedItems[key]
 	running := isToolRunning(item)
 	failed := isToolFailed(item)
@@ -350,6 +391,10 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 	if summary != "" {
 		hdrRuns = append(hdrRuns, styledSpan{text: "  " + summary, style: sumSt})
 		hdrPlain += "  " + summary
+	}
+	if dur := m.itemElapsedLabel(item); dur != "" {
+		hdrRuns = append(hdrRuns, styledSpan{text: "  " + dur, style: tagSt})
+		hdrPlain += "  " + dur
 	}
 	if chevron != "" {
 		hint := "  " + chevron

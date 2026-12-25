@@ -98,6 +98,18 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderComposerArea(canvas, m.lastHits, compRect, framed, th, ctx)
 	bottomY = compTopY
 
+	// 4b. Optional Plan/Todo progress bar & active /goal or /loop status banner.
+	if planH := m.planBarHeight(bottomY - topY); planH > 0 {
+		planRect := layout.Rect{X: bounds.X, Y: bottomY - planH, W: bounds.W, H: planH}
+		m.renderPlanBar(canvas, m.lastHits, planRect, th)
+		bottomY = planRect.Y
+	}
+	if rmH := m.runModeBannerHeight(bottomY - topY); rmH > 0 {
+		rmRect := layout.Rect{X: bounds.X, Y: bottomY - rmH, W: bounds.W, H: rmH}
+		m.renderRunModeBanner(canvas, m.lastHits, rmRect, th)
+		bottomY = rmRect.Y
+	}
+
 	// 5. Prominent interactive permission approval card above composer.
 	permH := m.permissionCardHeight(bounds.W, max(0, bottomY-topY-1))
 	if permH > 0 {
@@ -133,6 +145,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	if m.permDetailOpen {
 		m.renderPermissionDetailsModal(canvas, m.lastHits, bounds, th, ctx)
 	}
+	m.renderDepthOverlays(canvas, m.lastHits, th)
 }
 
 func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -381,6 +394,13 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
+	// Active Wave C2 depth modals own mouse interactions.
+	if m.hasDepthModal() {
+		if dcmd, handled := m.handleDepthModalMouse(ev, ctx); handled {
+			return dcmd
+		}
+	}
+
 	// Active modal picker owns all mouse interactions.
 	if m.activePicker != pickerNone && m.picker != nil {
 		act := m.picker.HandleMouse(ev, m.lastHits)
@@ -524,6 +544,14 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.composer.Focused = true
 		m.search.editing = false
 		return nil
+
+	default:
+		if handled, res := m.handleDepthHit(data, ctx); handled {
+			if cmd, ok := res.(runtime.Cmd); ok {
+				return cmd
+			}
+			return nil
+		}
 	}
 
 	return nil

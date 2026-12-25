@@ -177,44 +177,42 @@ type WorkbenchModel struct {
 	lastClickAt                time.Time
 	ignoreBackdropUntilRelease bool
 
-	// Interactive drag & layout sync state.
-	draggingSidebar         bool
-	hoverSidebarEdge        bool
-	dragTab                 tabDragState
-	dragDividerSnapshot     *kit.SplitDivider
-	lastSentSplitDivID      string
-	lastSentSplitRatio      float64
-	syncedLayoutWorkspaceID int
-	syncedLayoutTabID       int
-	syncedLayoutLeafIDs     []int
-	syncedSnapshotVer       uint64
-	presetIndex             int
+	// Interactive drag, selection & layout sync state.
+	draggingSidebar, hoverSidebarEdge          bool
+	dragTab                                    tabDragState
+	paneDrag                                   paneDragState
+	tabDrop                                    dropTarget
+	sel                                        shellSelectionState
+	dragDividerSnapshot                        *kit.SplitDivider
+	lastSentSplitDivID                         string
+	lastSentSplitRatio                         float64
+	syncedLayoutWorkspaceID, syncedLayoutTabID int
+	syncedLayoutLeafIDs                        []int
+	syncedSnapshotVer                          uint64
+	presetIndex                                int
 
 	// Modal & overlay widgets.
-	overlay             overlayKind
-	palette             *kit.FuzzyPicker
-	wsPicker            *kit.FuzzyPicker
-	newTabPicker        *kit.FuzzyPicker
-	newTabTargetWSRef   string
-	helpModal           *kit.Modal
-	helpScroll          int
-	promptModal         *kit.Modal
-	promptInput         composer.TextInput
-	promptKind          promptActionKind
-	promptLabel         string
-	promptTargetWSRef   string
-	promptTargetTabRef  string
-	promptTargetPaneUID string
-	quitModal           *kit.Modal
-	quitSelection       int
-	contextMenu         *kit.ContextMenu
-	confirmModal        *kit.ConfirmModal
-	formModal           *kit.FormModal
-	quickOpenPicker     *kit.FuzzyPicker
-	jumpPanePicker      *kit.FuzzyPicker
-	hiddenPanePicker    *kit.FuzzyPicker
-	agentSwitcher       *kit.FuzzyPicker
-	ops                 opsState
+	overlay                                                                 overlayKind
+	palette                                                                 *kit.FuzzyPicker
+	wsPicker                                                                *kit.FuzzyPicker
+	newTabPicker                                                            *kit.FuzzyPicker
+	newTabTargetWSRef                                                       string
+	helpModal                                                               *kit.Modal
+	helpScroll                                                              int
+	promptModal                                                             *kit.Modal
+	promptInput                                                             composer.TextInput
+	promptKind                                                              promptActionKind
+	promptLabel, promptTargetWSRef, promptTargetTabRef, promptTargetPaneUID string
+	quitModal                                                               *kit.Modal
+	quitSelection                                                           int
+	contextMenu                                                             *kit.ContextMenu
+	confirmModal                                                            *kit.ConfirmModal
+	formModal                                                               *kit.FormModal
+	quickOpenPicker                                                         *kit.FuzzyPicker
+	jumpPanePicker                                                          *kit.FuzzyPicker
+	hiddenPanePicker                                                        *kit.FuzzyPicker
+	agentSwitcher                                                           *kit.FuzzyPicker
+	ops                                                                     opsState
 
 	nowFn func() time.Time
 }
@@ -694,11 +692,11 @@ func actionRequiresRefresh(action string) bool {
 		"hide_pane", "show_pane", "rename_pane", "respawn_pane",
 		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
 		"new_tab", "switch_tab", "close_tab", "rename_tab", "move_tab",
+		"break_pane", "join_pane", "move_pane_root", "merge_tab",
 		"toggle_popup", "close_popup", "toggle_sync_input":
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 func (m *WorkbenchModel) applyOptimisticPopup(res *appport.PopupResult) {

@@ -43,6 +43,7 @@ type MultilineComposer struct {
 	Placeholder      string
 	Focused          bool
 	PasteFoldLines   int
+	PasteFoldChars   int
 	MaxHistory       int
 	AllowEmptySubmit bool
 	ShowScrollbar    bool
@@ -61,9 +62,11 @@ type MultilineComposer struct {
 	pastes      []*FoldedPaste
 	nextPasteID int
 
-	history []composerHistoryEntry
-	histIdx int
-	draft   composerHistoryEntry
+	history   []composerHistoryEntry
+	histIdx   int
+	draft     composerHistoryEntry
+	undoStack []composerUndoSnap
+	redoStack []composerUndoSnap
 }
 
 // NewMultilineComposer creates a MultilineComposer with default settings.
@@ -73,6 +76,7 @@ func NewMultilineComposer(id string) *MultilineComposer {
 		Prompt:         "❯ ",
 		Focused:        true,
 		PasteFoldLines: defaultPasteFoldLines,
+		PasteFoldChars: defaultPasteFoldChars,
 		MaxHistory:     defaultMaxHistory,
 		ShowScrollbar:  true,
 		preferredCol:   -1,
@@ -113,6 +117,7 @@ func (m *MultilineComposer) SetValue(text string) {
 	if m == nil {
 		return
 	}
+	m.recordUndo()
 	norm := normalizeMultiline(text)
 	m.runes = []rune(norm)
 	m.cursor = len(m.runes)
@@ -126,6 +131,9 @@ func (m *MultilineComposer) SetValue(text string) {
 func (m *MultilineComposer) Clear() {
 	if m == nil {
 		return
+	}
+	if len(m.runes) > 0 || len(m.pastes) > 0 {
+		m.recordUndo()
 	}
 	m.runes = nil
 	m.cursor = 0
@@ -145,6 +153,7 @@ func (m *MultilineComposer) Insert(text string) bool {
 	if clean == "" {
 		return false
 	}
+	m.recordUndo()
 	ins := []rune(clean)
 	out := make([]rune, 0, len(m.runes)+len(ins))
 	out = append(out, m.runes[:m.cursor]...)
@@ -185,6 +194,7 @@ func (m *MultilineComposer) Backspace() bool {
 	if m == nil || m.cursor <= 0 || len(m.runes) == 0 {
 		return false
 	}
+	m.recordUndo()
 	prev := composer.PrevGraphemeBoundary(m.runes, m.cursor)
 	m.runes = append(m.runes[:prev], m.runes[m.cursor:]...)
 	m.cursor = prev
@@ -198,6 +208,7 @@ func (m *MultilineComposer) Delete() bool {
 	if m == nil || m.cursor >= len(m.runes) {
 		return false
 	}
+	m.recordUndo()
 	next := composer.NextGraphemeBoundary(m.runes, m.cursor)
 	m.runes = append(m.runes[:m.cursor], m.runes[next:]...)
 	m.preferredCol = -1
@@ -218,6 +229,7 @@ func (m *MultilineComposer) DeleteWordBackward() bool {
 	if target >= m.cursor {
 		return false
 	}
+	m.recordUndo()
 	m.runes = append(m.runes[:target], m.runes[m.cursor:]...)
 	m.cursor = target
 	m.preferredCol = -1
@@ -234,6 +246,7 @@ func (m *MultilineComposer) KillToLineStart() bool {
 	if start >= m.cursor {
 		return false
 	}
+	m.recordUndo()
 	m.runes = append(m.runes[:start], m.runes[m.cursor:]...)
 	m.cursor = start
 	m.preferredCol = -1
@@ -250,6 +263,7 @@ func (m *MultilineComposer) KillToLineEnd() bool {
 	if end <= m.cursor {
 		return m.Delete()
 	}
+	m.recordUndo()
 	m.runes = append(m.runes[:m.cursor], m.runes[end:]...)
 	m.preferredCol = -1
 	m.pruneUnusedPastes()
@@ -431,6 +445,10 @@ func (m *MultilineComposer) HandleKey(ev *tcell.EventKey) ComposerAction {
 		return ComposerAction{Handled: true, Changed: m.KillToLineStart()}
 	case "ctrl+k":
 		return ComposerAction{Handled: true, Changed: m.KillToLineEnd()}
+	case "ctrl+z":
+		return ComposerAction{Handled: true, Changed: m.Undo()}
+	case "ctrl+y":
+		return ComposerAction{Handled: true, Changed: m.Redo()}
 	case "left":
 		m.MoveLeft()
 		return ComposerAction{Handled: true}

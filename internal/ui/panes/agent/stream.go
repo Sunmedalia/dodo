@@ -155,8 +155,24 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	m.costUSD = snap.CostUSD
 	m.outputTokensPerSecond = snap.OutputTokensPerSecond
 	m.speedEstimated = snap.SpeedEstimated
-	if !m.turnActive {
+	m.depth.turnStartedAt = snap.TurnStartedAt
+	if snap.ThinkingDisplay != "" && m.depth.thinkingDisplay == "" {
+		m.depth.thinkingDisplay = snap.ThinkingDisplay
+	}
+	m.depth.verification = snap.Verification
+	m.depth.plan = slices.Clone(snap.Plan)
+	m.depth.goal = snap.Goal
+	m.depth.loop = snap.Loop
+	if len(snap.Queued) > 0 {
+		m.queuedCount = len(snap.Queued)
+	} else if !m.turnActive {
 		m.queuedCount = 0
+	}
+	if snap.Draft != "" && snap.Draft != m.depth.draft {
+		m.depth.draft = snap.Draft
+		if m.composer != nil && m.composer.Empty() && !m.turnActive {
+			m.composer.SetValue(snap.Draft)
+		}
 	}
 
 	// Copy items defensively and rebuild O(1) ID lookup index.
@@ -368,5 +384,32 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 	if meta.OutputTokensPerSecond > 0 {
 		m.outputTokensPerSecond = meta.OutputTokensPerSecond
 		m.speedEstimated = meta.SpeedEstimated
+	}
+	if meta.TurnStartedAt != nil {
+		m.depth.turnStartedAt = *meta.TurnStartedAt
+	}
+	if meta.ThinkingDisplay != "" && m.depth.thinkingDisplay == "" {
+		m.depth.thinkingDisplay = meta.ThinkingDisplay
+	}
+	if meta.Verification != nil {
+		m.depth.verification = *meta.Verification
+	}
+	if meta.HasPlan {
+		m.depth.plan = slices.Clone(meta.Plan)
+	}
+	if meta.HasGoal {
+		m.depth.goal = meta.Goal
+	}
+	if meta.HasLoop {
+		m.depth.loop = meta.Loop
+	}
+	if meta.HasQueued {
+		m.queuedCount = len(meta.Queued)
+	}
+	if meta.Draft != nil && *meta.Draft != m.depth.draft {
+		m.depth.draft = *meta.Draft
+		if *meta.Draft != "" && m.composer != nil && m.composer.Empty() && !m.turnActive {
+			m.composer.SetValue(*meta.Draft)
+		}
 	}
 }

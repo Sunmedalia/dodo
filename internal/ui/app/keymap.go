@@ -85,6 +85,9 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		m.primaryDown = false
 		return m.cancelActiveDrags()
 	}
+	if m.sel.active {
+		m.clearShellSelection()
+	}
 	// Active modal overlays always intercept keys first.
 	if m.overlay != overlayNone {
 		m.prefixArmed = false

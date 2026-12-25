@@ -106,7 +106,7 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 				if curCol > 0 {
 					newLine(i)
 				}
-				hdr := fmt.Sprintf("[Pasted %d lines ▾]", p.Lines)
+				hdr := pastePillLabel(p, true)
 				hdrClip := render.Truncate(hdr, textW)
 				hw := render.MeasureWidth(hdrClip)
 				vl.lines[curRow].spans = append(vl.lines[curRow].spans, composerSpan{
@@ -129,7 +129,7 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 				newLine(i)
 				continue
 			}
-			lbl := fmt.Sprintf("[Pasted %d lines]", p.Lines)
+			lbl := pastePillLabel(p, false)
 			lbl = render.Truncate(lbl, textW)
 			lw := render.MeasureWidth(lbl)
 			if curCol > 0 && curCol+lw > textW {

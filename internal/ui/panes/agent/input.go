@@ -1,13 +1,17 @@
 package agent
 
 import (
+	"time"
+
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
 )
 
-func (m *Model) handlePaste(text string) runtime.Cmd {
+const doubleEscRewindWindow = 450 * time.Millisecond
+
+func (m *Model) handlePaste(text string, ctx pane.Context) runtime.Cmd {
 	if m.activePicker != pickerNone && m.picker != nil {
 		if m.picker.Input.Insert(text) {
 			m.picker.Refilter()
@@ -20,6 +24,9 @@ func (m *Model) handlePaste(text string) runtime.Cmd {
 	}
 	m.composerFocused = true
 	m.composer.Focused = true
+	if m.tryAttachDroppedPaths(text, ctx) {
+		return nil
+	}
 	act := m.composer.HandlePaste(text)
 	if act.Changed {
 		return m.syncComposerTriggers()
@@ -30,6 +37,11 @@ func (m *Model) handlePaste(text string) runtime.Cmd {
 func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	if ev == nil {
 		return nil
+	}
+
+	// 0. Active Wave C2 modals (/goal, /loop, rewind confirm, MCP/paste/help) own keys.
+	if m.hasDepthModal() {
+		return m.handleDepthModalKey(ev, ctx)
 	}
 
 	// 1. Active anchored header dropdown (Model / Mode) owns keys.
@@ -95,6 +107,23 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 	case "tab", "shift+tab":
 		return m.cycleModeCmd()
 
+	case "ctrl+r":
+		m.openHistoryPicker(ctx)
+		return nil
+
+	case "ctrl+v":
+		return m.readClipboardImageCmd()
+
+	case "ctrl+o":
+		m.cycleThinkingDisplay(ctx)
+		return nil
+
+	case "ctrl+t":
+		if len(m.depth.plan) > 0 {
+			m.depth.planExpanded = !m.depth.planExpanded
+		}
+		return nil
+
 	case "ctrl+g":
 		if text, ok := m.composer.Submit(); ok {
 			m.closeComposerPopups()
@@ -110,6 +139,7 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		if !m.composer.Empty() || len(m.composer.Attachments) > 0 {
 			m.composer.Clear()
 			m.composer.ClearAttachments()
+			m.depth.pendingImages = nil
 			m.closeComposerPopups()
 			m.setNotice("Draft cleared", kit.ToneNeutral, ctx)
 		}
@@ -120,6 +150,13 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			m.closeComposerPopups()
 			return nil
 		}
+		now := m.nowTime()
+		if m.composer.Empty() && !m.turnActive && !m.depth.lastEscAt.IsZero() && now.Sub(m.depth.lastEscAt) <= doubleEscRewindWindow {
+			m.depth.lastEscAt = time.Time{}
+			m.openRewindPicker()
+			return m.listRewindPointsCmd()
+		}
+		m.depth.lastEscAt = now
 		// Switch focus to transcript browsing mode so user can navigate & toggle cards.
 		m.composerFocused = false
 		m.composer.Focused = false
@@ -143,8 +180,21 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 	switch name {
 	case "i", "escape":
+		if name == "escape" && m.composer.Empty() && !m.turnActive {
+			now := m.nowTime()
+			if !m.depth.lastEscAt.IsZero() && now.Sub(m.depth.lastEscAt) <= doubleEscRewindWindow {
+				m.depth.lastEscAt = time.Time{}
+				m.composerFocused = true
+				m.composer.Focused = true
+				m.openRewindPicker()
+				return m.listRewindPointsCmd()
+			}
+		}
 		m.composerFocused = true
 		m.composer.Focused = true
+		return nil
+	case "ctrl+o", "t":
+		m.cycleThinkingDisplay(ctx)
 		return nil
 	case "/":
 		m.openSearch()

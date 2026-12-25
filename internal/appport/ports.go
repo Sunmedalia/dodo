@@ -84,8 +84,12 @@ type TranscriptItem struct {
 	Title      string    `json:"title,omitempty"`
 	ToolName   string    `json:"toolName,omitempty"`
 	ToolStatus string    `json:"toolStatus,omitempty"`
+	Args       string    `json:"args,omitempty"`
 	Summary    string    `json:"summary,omitempty"`
 	Detail     string    `json:"detail,omitempty"`
+	IsDiff     bool      `json:"isDiff,omitempty"`
+	DurationMs int64     `json:"durationMs,omitempty"`
+	Collapsed  bool      `json:"collapsed,omitempty"`
 	Finished   bool      `json:"finished,omitempty"`
 	CreatedAt  time.Time `json:"createdAt,omitempty"`
 }
@@ -107,9 +111,11 @@ type PermissionItem struct {
 	ToolName    string             `json:"toolName,omitempty"`
 	Title       string             `json:"title"`
 	Detail      string             `json:"detail,omitempty"`
+	FullDetail  string             `json:"fullDetail,omitempty"`
 	Risk        string             `json:"risk,omitempty"`
 	CanAlways   bool               `json:"canAlways,omitempty"`
 	Options     []PermissionOption `json:"options,omitempty"`
+	CreatedAt   time.Time          `json:"createdAt,omitempty"`
 }
 
 // AgentTranscriptSnapshot is an immutable structured view of one Agent pane.
@@ -141,16 +147,25 @@ type AgentTranscriptSnapshot struct {
 	OutputTokensPerSecond float64          `json:"outputTokensPerSecond,omitempty"`
 	SpeedEstimated        bool             `json:"speedEstimated,omitempty"`
 	Revision              uint64           `json:"revision"`
+	TurnStartedAt         time.Time        `json:"turnStartedAt,omitempty"`
+	ThinkingDisplay       string           `json:"thinkingDisplay,omitempty"`
+	Verification          string           `json:"verification,omitempty"`
+	Draft                 string           `json:"draft,omitempty"`
+	Queued                []string         `json:"queued,omitempty"`
+	Plan                  []PlanEntryInfo  `json:"plan,omitempty"`
+	Goal                  *GoalModeInfo    `json:"goal,omitempty"`
+	Loop                  *LoopModeInfo    `json:"loop,omitempty"`
 	Items                 []TranscriptItem `json:"items,omitempty"`
 	Permissions           []PermissionItem `json:"permissions,omitempty"`
 }
 
 // PromptRequest submits a user prompt to a target Agent pane.
 type PromptRequest struct {
-	Target     string   `json:"target"`
-	Prompt     string   `json:"prompt"`
-	FocusPaths []string `json:"focusPaths,omitempty"`
-	Wait       bool     `json:"wait,omitempty"`
+	Target      string             `json:"target"`
+	Prompt      string             `json:"prompt"`
+	FocusPaths  []string           `json:"focusPaths,omitempty"`
+	Attachments []PromptAttachment `json:"attachments,omitempty"`
+	Wait        bool               `json:"wait,omitempty"`
 }
 
 // ApprovalDecision submits a client's permission decision for a pending tool call.

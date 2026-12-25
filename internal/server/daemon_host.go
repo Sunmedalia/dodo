@@ -148,6 +148,7 @@ type DaemonHost struct {
 
 	clearSnapshotOnExit    atomic.Bool
 	preserveSnapshotOnExit atomic.Bool
+	activeEventSubs        atomic.Int64
 	finishOnce             sync.Once
 	finishErr              error
 	lastExitErr            atomic.Pointer[core.SessionExitError]
@@ -234,7 +235,18 @@ func (h *DaemonHost) installHandlers() {
 	}
 	h.wb.ResumeOrchestration()
 	h.srv.SetControlHandler(h.wb.HandleControlRPC)
-	h.srv.SetSubscribeHandler(h.wb.HandleSubscribeRPC)
+	h.srv.SetSubscribeHandler(func(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error {
+		trackClient := isWorkbenchEventSubscribe(payload)
+		if trackClient {
+			h.activeEventSubs.Add(1)
+			h.UpdateState(0)
+			defer func() {
+				h.activeEventSubs.Add(-1)
+				h.UpdateState(0)
+			}()
+		}
+		return h.wb.HandleSubscribeRPC(ctx, payload, emit)
+	})
 	ports.SetShutdownHandler(h.srv, func(opts ports.ShutdownRequest) error {
 		stats := h.wb.GlobalStats()
 		if opts.IdleOnly && !opts.Force {
@@ -242,6 +254,7 @@ func (h *DaemonHost) installHandlers() {
 			if ui := h.getUI(); ui.AttachedClients != nil {
 				attached = ui.AttachedClients()
 			}
+			attached = h.effectiveAttachedClients(attached)
 			if attached > 1 {
 				return &ports.ShutdownRefusedError{
 					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", h.wb.Root(), attached),
@@ -271,11 +284,36 @@ func (h *DaemonHost) sessionSnapshotProtected() bool {
 	return !h.sessionAutoSave || h.pauseAutoSave || (h.sessionSaver != nil && h.sessionSaver.IsPaused())
 }
 
+func (h *DaemonHost) effectiveAttachedClients(explicit int) int {
+	if explicit > 0 {
+		return explicit
+	}
+	if subs := int(h.activeEventSubs.Load()); subs > 0 {
+		return subs
+	}
+	return 0
+}
+
+func isWorkbenchEventSubscribe(payload json.RawMessage) bool {
+	var peek struct {
+		Kind string `json:"kind"`
+	}
+	if len(payload) == 0 {
+		return true
+	}
+	if err := json.Unmarshal(payload, &peek); err != nil {
+		return false
+	}
+	k := strings.ToLower(strings.TrimSpace(peek.Kind))
+	return k == "" || k == "events"
+}
+
 // UpdateState pushes live workspace/agent/attention counters to ControlServer.
 func (h *DaemonHost) UpdateState(attachedClients int) {
 	if h == nil || h.srv == nil || h.wb == nil {
 		return
 	}
+	attachedClients = h.effectiveAttachedClients(attachedClients)
 	g := h.wb.GlobalStats()
 	agentErrors := 0
 	unreadDone := 0

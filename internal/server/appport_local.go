@@ -88,10 +88,11 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 		return err
 	}
 	resp, err := c.disp.PromptPaneDomain(ctx, muxrpc.PromptRequest{
-		Target:     req.Target,
-		Prompt:     req.Prompt,
-		FocusPaths: append([]string(nil), req.FocusPaths...),
-		Wait:       req.Wait,
+		Target:      req.Target,
+		Prompt:      req.Prompt,
+		FocusPaths:  append([]string(nil), req.FocusPaths...),
+		Attachments: append([]appport.PromptAttachment(nil), req.Attachments...),
+		Wait:        req.Wait,
 	})
 	if err != nil {
 		return mapControlErr(err)

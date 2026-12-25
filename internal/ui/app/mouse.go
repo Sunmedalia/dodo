@@ -18,7 +18,7 @@ import (
 const doubleClickWindow = 400 * time.Millisecond
 
 func (m *WorkbenchModel) isDragActive() bool {
-	return m.draggingSidebar || m.dragTab.active || m.splitView.DraggingDivider != ""
+	return m.draggingSidebar || m.dragTab.active || m.paneDrag.active || m.sel.dragging || m.splitView.DraggingDivider != ""
 }
 
 func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
@@ -39,10 +39,13 @@ func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
 	if m.dragTab.active {
 		dt := m.dragTab
 		m.dragTab = tabDragState{}
+		m.tabDrop = dropTarget{}
 		if dt.dragging && dt.curIndex != dt.origIndex {
 			m.store.MoveLocalTab(dt.wsID, dt.tabID, dt.origIndex)
 		}
 	}
+	m.paneDrag = paneDragState{}
+	m.clearShellSelection()
 	m.mouseCapturePaneUID = ""
 	return runtime.Batch(cmds...)
 }
@@ -64,9 +67,17 @@ func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
 	if m.dragTab.active {
 		dt := m.dragTab
 		m.dragTab = tabDragState{}
-		if dt.dragging && dt.curIndex != dt.origIndex {
+		if m.tabDrop.kind == dropMergeTab {
+			cmds = append(cmds, m.finishTabCanvasDrop(dt))
+		} else if dt.dragging && dt.curIndex != dt.origIndex {
 			cmds = append(cmds, m.emitMoveTab(dt))
 		}
+	}
+	if m.paneDrag.active {
+		cmds = append(cmds, m.finishPaneDrag())
+	}
+	if m.sel.dragging || m.sel.armed {
+		cmds = append(cmds, m.finishShellSelection())
 	}
 	m.mouseCapturePaneUID = ""
 	return runtime.Batch(cmds...)
@@ -123,18 +134,51 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return nil
 	}
 
-	// 4. Continue active TopBar tab drag-to-reorder (local 60fps reorder; commit once on release).
+	// 4. Continue active TopBar tab drag-to-reorder or tab-to-canvas merge.
 	if m.dragTab.active {
 		if !primary {
 			dt := m.dragTab
 			m.dragTab = tabDragState{}
+			if m.tabDrop.kind == dropMergeTab {
+				return m.finishTabCanvasDrop(dt)
+			}
 			if dt.dragging && dt.curIndex != dt.origIndex {
 				return m.emitMoveTab(dt)
 			}
 			return nil
 		}
-		m.updateTabDrag(x)
+		m.updateTabCanvasDrop(x, y)
+		if m.tabDrop.kind == dropNone {
+			m.updateTabDrag(x)
+		}
 		return nil
+	}
+
+	// 4b. Continue active Pane Header drag-and-drop (split/swap/root/break/join).
+	if m.paneDrag.active {
+		if !primary {
+			return m.finishPaneDrag()
+		}
+		m.updatePaneDrag(x, y)
+		return nil
+	}
+
+	// 4c. Continue unified shell text selection drag (release copies to clipboard).
+	if m.sel.armed || m.sel.dragging {
+		if !primary {
+			wasDrag := m.sel.dragging
+			selCmd := m.finishShellSelection()
+			if wasDrag {
+				m.mouseCapturePaneUID = ""
+				return selCmd
+			}
+		} else {
+			scrollCmd := m.updateShellSelectionDrag(x, y)
+			if m.sel.dragging {
+				m.mouseCapturePaneUID = ""
+				return scrollCmd
+			}
+		}
 	}
 
 	// 5. Continue active pane mouse capture (drag selection, release, SGR mouse tracking)
@@ -256,11 +300,19 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	if (justPressed || !primary) && anyClick {
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
 			m.sidebarFocused = false
-			m.mouseCapturePaneUID = uid
 			var cmds []runtime.Cmd
 			if cmd := m.focusPaneByUID(uid); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
+			if justPressed {
+				if selCmd := m.beginShellSelectionPress(uid, x, y, ev.Modifiers()); selCmd != nil {
+					cmds = append(cmds, selCmd)
+				}
+				if ev.Modifiers()&tcell.ModShift != 0 {
+					return runtime.Batch(cmds...)
+				}
+			}
+			m.mouseCapturePaneUID = uid
 			if cmd := m.forwardToPaneUID(uid, msg); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -572,6 +624,7 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		if m.isDoubleClick(id) {
 			return m.toggleZoomPane(uid)
 		}
+		m.startPaneDrag(uid, m.hoverX, m.hoverY)
 		return m.focusPaneByUID(uid)
 	}
 	return nil

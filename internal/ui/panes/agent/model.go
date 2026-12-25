@@ -33,6 +33,8 @@ const (
 	pickerNone pickerMode = iota
 	pickerRewind
 	pickerResume
+	pickerHistory
+	pickerSessionSearch
 )
 
 type statusNotice struct {
@@ -164,6 +166,7 @@ type Model struct {
 	dropdown            *kit.ContextMenu
 	dropdownWaitRelease bool
 	cachedModels        []appport.ModelSummary
+	depth               depthState
 
 	// Cached geometry & hit-testing from latest View pass.
 	lastBounds       layout.Rect
@@ -291,10 +294,19 @@ func (m *Model) StatusIndicator() pane.StatusIndicator {
 		if lbl == "" || strings.EqualFold(lbl, "idle") || strings.EqualFold(lbl, "running") || strings.EqualFold(lbl, "active") {
 			lbl = "thinking"
 		}
+		if el := m.turnElapsedLabel(); el != "" {
+			lbl += " " + el
+		}
 		if m.queuedCount > 0 {
 			lbl = fmt.Sprintf("%s · ◷ %d", lbl, m.queuedCount)
 		}
 		return pane.StatusIndicator{Glyph: m.spinnerGlyph(), Label: lbl, Tone: "info"}
+	}
+	if m.depth.goal != nil && m.depth.goal.Active {
+		return pane.StatusIndicator{Glyph: "◎", Label: fmt.Sprintf("goal %d/%d", m.depth.goal.Iteration, m.depth.goal.MaxIterations), Tone: "accent"}
+	}
+	if m.depth.loop != nil && m.depth.loop.Active {
+		return pane.StatusIndicator{Glyph: "↻", Label: fmt.Sprintf("loop #%d", m.depth.loop.Iteration), Tone: "info"}
 	}
 	if m.lastError != "" {
 		return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}
@@ -317,7 +329,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open {
+	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() {
 		return true
 	}
 	return m.composerFocused
@@ -432,7 +444,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.lastBounds = layout.Rect{X: 0, Y: 0, W: ev.Width, H: ev.Height}
 		}
 	case runtime.PasteMsg:
-		cmd = m.handlePaste(ev.Text)
+		cmd = m.handlePaste(ev.Text, ctx)
 	case runtime.KeyMsg:
 		if ev.EventKey != nil {
 			cmd = m.handleKey(ev.EventKey, ctx)
@@ -440,6 +452,10 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	case runtime.MouseMsg:
 		if ev.EventMouse != nil {
 			cmd = m.handleMouse(ev.EventMouse, ctx)
+		}
+	default:
+		if dcmd, handled := m.handleDepthMsg(msg, ctx); handled {
+			cmd = dcmd
 		}
 	}
 
@@ -593,7 +609,13 @@ func (m *Model) toggleItemExpanded(key string) bool {
 	m.expandedItems[key] = !m.expandedItems[key]
 	for i, it := range m.items {
 		if itemKey(i, it) == key {
-			m.invalidateCard(i)
+			if gs, ge, grouped := m.exploratoryGroupRunAt(i); grouped {
+				for j := gs; j <= ge; j++ {
+					m.invalidateCard(j)
+				}
+			} else {
+				m.invalidateCard(i)
+			}
 			break
 		}
 	}

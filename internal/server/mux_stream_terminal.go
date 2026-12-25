@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"hash/fnv"
+	"strings"
 	"time"
 
 	"dodo/internal/appport"
@@ -375,4 +376,59 @@ func (d *ControlDispatcher) MoveTabDomain(req appport.MoveTabRequest) error {
 		return err
 	}
 	return d.k.MoveTab(req)
+}
+
+func (d *ControlDispatcher) MovePaneToRootSplitDomain(req appport.RootSplitMoveRequest) error {
+	if err := d.requireReady(); err != nil {
+		return err
+	}
+	ioPane, err := d.k.ResolvePaneForIO(req.Source)
+	if err != nil {
+		return err
+	}
+	src := ioPane.Pane
+	axis := core.SplitHorizontal
+	if strings.EqualFold(strings.TrimSpace(req.Axis), "vertical") || strings.EqualFold(strings.TrimSpace(req.Axis), "v") || strings.EqualFold(strings.TrimSpace(req.Axis), "down") {
+		axis = core.SplitVertical
+	}
+	ratio := req.Ratio
+	if ratio <= 0 {
+		ratio = 0.5
+	}
+	wsID := req.WorkspaceID
+	if wsID <= 0 {
+		wsID = src.WorkspaceID
+	}
+	tabID := req.TabID
+	if tabID <= 0 {
+		tabID = src.TabID
+	}
+	if _, err := d.m.Layouts().MovePaneToRootSplitIn(src.PaneID, wsID, tabID, axis, ratio, req.Before, true); err != nil {
+		return invalidControl(err.Error())
+	}
+	return nil
+}
+
+func (d *ControlDispatcher) MergeTabIntoPaneDomain(req appport.MergeTabRequest) error {
+	if err := d.requireReady(); err != nil {
+		return err
+	}
+	axis := core.SplitHorizontal
+	if strings.EqualFold(strings.TrimSpace(req.Axis), "vertical") || strings.EqualFold(strings.TrimSpace(req.Axis), "v") || strings.EqualFold(strings.TrimSpace(req.Axis), "down") {
+		axis = core.SplitVertical
+	}
+	ratio := req.Ratio
+	if ratio <= 0 {
+		ratio = 0.5
+	}
+	wsID := req.WorkspaceID
+	if wsID <= 0 {
+		if aw := d.m.ActiveWorkspace(); aw != nil {
+			wsID = aw.ID
+		}
+	}
+	if _, err := d.m.Layouts().MergeTabIntoPaneIn(wsID, req.SrcTabID, req.DstTabID, req.DstPaneID, axis, ratio, req.Before, true); err != nil {
+		return invalidControl(err.Error())
+	}
+	return nil
 }
