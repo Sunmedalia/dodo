@@ -159,7 +159,7 @@ func (ctrl *projectsController) syncOpenProjectPickers(updateItems bool) {
 	}
 	refreshView := func() {
 		refreshModal(a.modal)
-		for _, m := range a.modalStack {
+		for _, m := range a.modalCtrl.stack {
 			refreshModal(m)
 		}
 	}
@@ -179,7 +179,7 @@ func (c *projectsController) refreshProjects(remember bool) {
 	if c.projectClient() == nil || a.daemon.ConfigPath() == "" {
 		return
 	}
-	p := &a.projects
+	p := &c.panel
 	p.remember = p.remember || remember
 	if p.loading {
 		p.again = true
@@ -266,7 +266,7 @@ func (ctrl *projectsController) switchProject(root string) {
 		return
 	}
 	missing := err != nil || !st.IsDir()
-	for _, p := range a.projects.rows {
+	for _, p := range ctrl.panel.rows {
 		if p.Root != root {
 			continue
 		}
@@ -293,13 +293,13 @@ func (c *projectsController) cycleProject(delta int) bool {
 	if c.projectClient() == nil {
 		return false
 	}
-	if len(a.projects.rows) == 0 {
+	if len(c.panel.rows) == 0 {
 		c.refreshProjects(false)
 		a.Toast("Loading projects…")
 		return true
 	}
 	var roots []string
-	for _, p := range a.projects.rows {
+	for _, p := range c.panel.rows {
 		if p.Running() && p.Switchable() {
 			roots = append(roots, p.Root)
 		}
@@ -470,7 +470,7 @@ func (c *projectsController) openProject() {
 	var common string
 	openTarget := func(target string) {
 		a.modal = nil
-		a.modalStack = nil
+		a.modalCtrl.stack = nil
 		c.switchProject(target)
 	}
 	m := &Modal{
@@ -498,7 +498,7 @@ func (c *projectsController) openProject() {
 	}
 	m.OnInputChange = func(input string) {
 		userNavigated = false
-		m.Items, common = c.projectDirSuggestions(input, root, a.projects.rows)
+		m.Items, common = c.projectDirSuggestions(input, root, c.panel.rows)
 		m.Visible = m.Items
 		m.Selected = 0
 	}

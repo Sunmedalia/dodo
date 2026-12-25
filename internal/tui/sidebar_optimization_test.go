@@ -470,7 +470,7 @@ func TestUnifiedMenuSectionsDynamicShortcutsAndToggles(t *testing.T) {
 	a.mirror = newMirrorScreen()
 	a.mirror.clients = []*attachedClient{{id: 1, projectSwitch: true}}
 	a.activeClientID = 1
-	a.projects.rows = []daemon.Project{
+	a.projectsCtrl.panel.rows = []daemon.Project{
 		{Root: root, Socket: "cur", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: root + "-other", Socket: "other", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true, PendingPermissions: 2}},
 	}

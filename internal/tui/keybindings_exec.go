@@ -38,7 +38,7 @@ func (a *App) clientLockedPending() []*tcell.EventKey {
 			return c.lockedPending
 		}
 	}
-	return a.lockedPending
+	return a.termUI.lockedPending
 }
 
 func (a *App) setClientLockedPending(keys []*tcell.EventKey) {
@@ -48,7 +48,7 @@ func (a *App) setClientLockedPending(keys []*tcell.EventKey) {
 			return
 		}
 	}
-	a.lockedPending = keys
+	a.termUI.lockedPending = keys
 }
 
 func (a *App) unlockAllTerminalLocks() {
@@ -61,7 +61,7 @@ func (a *App) unlockAllTerminalLocks() {
 	}
 	a.termLocked = false
 	a.prefix = ""
-	a.lockedPending = nil
+	a.termUI.lockedPending = nil
 	a.Toast("Terminal unlocked")
 }
 
@@ -79,7 +79,7 @@ func (a *App) toggleTerminalLock() {
 
 func (a *App) sendLiteralPrefixToTerminal() bool {
 	p := a.currentPane()
-	if p == nil || p.Kind != core.PaneTerminal {
+	if p == nil || a.paneDesc(p).Kind != core.PaneTerminal {
 		return false
 	}
 	tab := paneTerminalPort(p)
@@ -143,8 +143,8 @@ func (a *App) executeKeyAction(action string) bool {
 		}
 		return true
 	case "pane.break":
-		if p := a.currentPane(); p != nil {
-			if _, err := a.breakPane(p.ID, ""); err != nil {
+		if vs := a.currentView(); vs.ActivePaneID > 0 {
+			if _, err := a.breakPane(vs.ActivePaneID, ""); err != nil {
 				a.Toast(err.Error())
 			} else {
 				a.SyncFocusWithActivePane()
@@ -255,8 +255,8 @@ func (a *App) executeKeyAction(action string) bool {
 		a.modalCtrl.openRenameTabModal()
 		return true
 	case "workbench.rename_workspace":
-		if ws := a.currentWorkspace(); ws != nil {
-			a.modalCtrl.openRenameWorkspaceModal(ws.ID)
+		if wsID := a.currentView().WSID; wsID > 0 {
+			a.modalCtrl.openRenameWorkspaceModal(wsID)
 		}
 		return true
 	case "pane.close":

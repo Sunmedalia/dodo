@@ -38,23 +38,23 @@ func (c *groupController) wakeGroupMembers(groupID string, aliases []string) {
 	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
 	}
-	if a.groupWaking == nil {
-		a.groupWaking = map[string]bool{}
+	if c.waking == nil {
+		c.waking = map[string]bool{}
 	}
-	if a.groupWaking[groupID] {
+	if c.waking[groupID] {
 		a.ToastInfo("Already waking offline member(s)…")
 		return
 	}
-	a.groupWaking[groupID] = true
+	c.waking[groupID] = true
 	post := a.modalCtrl.groupModalPostWithCleanup(func() {
-		delete(a.groupWaking, groupID)
+		delete(c.waking, groupID)
 		a.groupList = sidebarGroupList{}
 	})
 	a.ToastInfo("Waking offline member(s)…")
 	a.spawnBG(func(ctx context.Context) {
 		res, err := mp.WakeGroupMembers(ctx, groupID, aliases, config.BoolPtr(true))
 		post(func() {
-			for _, gv := range a.groupViews {
+			for _, gv := range c.views {
 				if gv != nil && gv.groupID == groupID {
 					gv.cacheValid = false
 				}
@@ -99,7 +99,7 @@ func (c *groupController) hideGroupMembers(groupID string, aliases []string) {
 		a.paneReturn = notificationReturn{}
 	}
 	a.groupList = sidebarGroupList{}
-	for _, gv := range a.groupViews {
+	for _, gv := range c.views {
 		if gv != nil && gv.groupID == groupID {
 			gv.cacheValid = false
 		}
@@ -328,7 +328,7 @@ func (c *groupController) confirmClearGroup(id string) {
 					a.Toast(err.Error())
 					return
 				}
-				for _, v := range a.groupViews {
+				for _, v := range c.views {
 					if v == nil || v.groupID != id {
 						continue
 					}

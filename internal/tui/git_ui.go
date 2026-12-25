@@ -36,8 +36,8 @@ func (ctrl *gitController) openBranchPicker(anchor *core.Rect) {
 		c := *anchor
 		anchorCopy = &c
 	}
-	a.branchPickerSeq++
-	seq := a.branchPickerSeq
+	ctrl.branchPickerSeq++
+	seq := ctrl.branchPickerSeq
 	a.spawnBG(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
@@ -46,7 +46,7 @@ func (ctrl *gitController) openBranchPicker(anchor *core.Rect) {
 			return
 		}
 		a.Post(func() {
-			if a.branchPickerSeq != seq || a.modal != nil || a.formModal != nil {
+			if ctrl.branchPickerSeq != seq || a.modal != nil || a.formModal != nil {
 				return
 			}
 			if curID, _ := wsListPort(a).ActiveWorkspaceTabID(); curID != wsID {
@@ -539,7 +539,7 @@ func (c *gitController) openPRView() {
 		return
 	}
 	a.SyncFocusWithActivePane()
-	v := a.diffView(p.ID)
+	v := a.diffView(a.paneDesc(p).ID)
 	a.diffCtrl.setWorkbenchTab(ws, v, gitTabPRs)
 }
 

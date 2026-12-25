@@ -474,7 +474,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 func (a *App) drawResizeGuide() {
 	if a.dragGroupRailPaneID != 0 {
 		var r core.Rect
-		for _, d := range a.groupRailDividers {
+		for _, d := range a.groupCtrl.railDividers {
 			if d.paneID == a.dragGroupRailPaneID {
 				r = d.rect
 				break

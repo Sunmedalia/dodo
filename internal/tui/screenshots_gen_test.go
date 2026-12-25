@@ -307,7 +307,7 @@ func attachDemoProjects(a *App, root string) {
 	a.mirror = newMirrorScreen()
 	a.mirror.clients = []*attachedClient{{id: 1, projectSwitch: true}}
 	a.activeClientID = 1
-	a.projects.rows = []daemon.Project{
+	a.projectsCtrl.panel.rows = []daemon.Project{
 		{
 			Root:   filepath.Join(filepath.Dir(root), "dodo"),
 			Socket: "cur",
@@ -447,7 +447,7 @@ func setupWorkbenchScene(t *testing.T) (*App, tcell.Screen, string, *core.Worksp
 	a.sidebarTabExpanded[sidebarTabKey{wsID: ws1.ID, tabID: tab1ID}] = true
 	attachDemoProjects(a, root)
 	// Align project row root with current workspace root so it resolves as current.
-	a.projects.rows[0].Root = root
+	a.projectsCtrl.panel.rows[0].Root = root
 	a.Draw()
 	return a, scr, root, ws1, tp
 }
@@ -543,7 +543,7 @@ func TestGenerateREADMEScreenshots(t *testing.T) {
 		ws1.Branch = "main"
 		a.mgr.RenameWorkspaceTab("Groups")
 		attachDemoProjects(a, root)
-		a.projects.rows[0].Root = root
+		a.projectsCtrl.panel.rows[0].Root = root
 
 		// Create live member panes in Tab 1 so the Members rail shows online status.
 		dodoPane := a.mgr.FocusKind(core.PaneAgent)

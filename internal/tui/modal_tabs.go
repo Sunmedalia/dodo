@@ -136,11 +136,8 @@ func (c *modalController) openRenamePaneModal(paneID int) {
 func (c *modalController) openRenameWorkspaceModal(wsID int) {
 	a := c.a
 	current := ""
-	for _, ws := range a.workspaceQueryPort().Workspaces() {
-		if ws.ID == wsID {
-			current = ws.DisplayTitle()
-			break
-		}
+	if desc, ok := a.workspaceDescByID(wsID); ok {
+		current = desc.Title
 	}
 	m := &Modal{
 		Title:       "Rename Workspace",
@@ -443,7 +440,7 @@ func (c *modalController) openQuickOpenModal() {
 		return
 	}
 	files := fc.AllFiles()
-	wsRoot := ws.Root
+	wsRoot := workspaceRootOf(a, ws)
 	items := make([]ModalItem, 0, len(files))
 	for _, rel := range files {
 		r := rel
@@ -463,9 +460,10 @@ func (c *modalController) openQuickOpenModal() {
 					return
 				}
 				fc := paneFilesCtrl(ws, fp)
-				fv := a.filesView(fp.ID)
+				fpID := a.paneDesc(fp).ID
+				fv := a.filesView(fpID)
 				a.focus = FocusFiles
-				a.filesCtrl.openFileAsync(fc, fp.ID, r, func() {
+				a.filesCtrl.openFileAsync(fc, fpID, r, func() {
 					fv.focusTree = false
 					fv.codeLine = 0
 					fv.codeScroll = 0
@@ -519,33 +517,32 @@ func (c *modalController) paneTypePickerItems(onPick func(core.PaneKind), onLaun
 const hookedLaunchToolsCacheTTL = 5 * time.Second
 
 func (c *modalController) invalidateHookedToolsCache() {
-	a := c.a
 	// Also invalidate in-flight probes, including hook changes that leave
 	// cfgRevision unchanged. Never offer a stale launch path while refreshing.
-	a.hookedProbe++
-	a.launchProbe++
-	a.launchChecked = false
-	a.launchTools = nil
-	a.hookedTools = nil
-	a.hookedChecked = false
+	c.hookedProbe++
+	c.launchProbe++
+	c.launchChecked = false
+	c.launchTools = nil
+	c.hookedTools = nil
+	c.hookedChecked = false
 }
 
 func (c *modalController) setHookedLaunchTools(root string, hooked []launchTool) {
 	a := c.a
-	a.hookedRoot = root
-	a.hookedTools = hooked
-	a.hookedCfgRev = a.cfgRevision
-	a.hookedAt = time.Now()
-	a.hookedChecked = true
+	c.hookedRoot = root
+	c.hookedTools = hooked
+	c.hookedCfgRev = a.cfgRevision
+	c.hookedAt = time.Now()
+	c.hookedChecked = true
 }
 
 func (c *modalController) hookedLaunchToolsFresh(root string) ([]launchTool, bool) {
 	a := c.a
-	if a.harnessDetectFn != nil {
+	if a.settingsCtrl.harnessDetectFn != nil {
 		return nil, false
 	}
-	if a.hookedChecked && a.hookedRoot == root && a.hookedCfgRev == a.cfgRevision && time.Since(a.hookedAt) < hookedLaunchToolsCacheTTL {
-		return a.hookedTools, true
+	if c.hookedChecked && c.hookedRoot == root && c.hookedCfgRev == a.cfgRevision && time.Since(c.hookedAt) < hookedLaunchToolsCacheTTL {
+		return c.hookedTools, true
 	}
 	return nil, false
 }
@@ -558,11 +555,11 @@ func (c *modalController) openPaneTypePicker(m *Modal, onPick func(core.PaneKind
 		c.openModal(m)
 		return
 	}
-	a.hookedProbe++
-	probe, rev := a.hookedProbe, a.cfgRevision
+	c.hookedProbe++
+	probe, rev := c.hookedProbe, a.cfgRevision
 	extra := append([]string(nil), a.cfg.ExtraPaths...)
 	resolver := a.toolResolver()
-	detect := a.harnessDetectFn
+	detect := a.settingsCtrl.harnessDetectFn
 	if !a.loopRunning.Load() {
 		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
 		c.setHookedLaunchTools(root, hooked)
@@ -571,8 +568,8 @@ func (c *modalController) openPaneTypePicker(m *Modal, onPick func(core.PaneKind
 		return
 	}
 	var cached []launchTool
-	if a.hookedRoot == root {
-		cached = a.hookedTools
+	if c.hookedRoot == root {
+		cached = c.hookedTools
 	}
 	m.Items = c.paneTypePickerItems(onPick, onLaunch, cached)
 	c.openModal(m)
@@ -584,7 +581,7 @@ func (c *modalController) openPaneTypePicker(m *Modal, onPick func(core.PaneKind
 		}
 		a.Post(func() {
 			c.runForModalClient(clientID, func() {
-				if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
+				if probe != c.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
 					return
 				}
 				c.setHookedLaunchTools(root, hooked)

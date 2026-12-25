@@ -188,7 +188,7 @@ func (c *agentController) drawAgentPane(ws *core.Workspace, p *core.Pane, r core
 	if p == nil || ag == nil {
 		return
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	v := a.agentView(paneID)
 	v.paneID = paneID
 	snap := v.agentSnapshot(ag)

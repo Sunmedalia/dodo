@@ -22,7 +22,7 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	second := &attachedClient{id: 2, projectSwitch: true}
 	a.mirror.clients = []*attachedClient{first, second}
 	a.activeClientID = 2
-	a.projects.names = map[string]string{root: "dodo"}
+	a.projectsCtrl.panel.names = map[string]string{root: "dodo"}
 	a.sidebarOpen = true
 	a.sidebarManual = true
 	a.openTopActionsDropdown(core.Rect{}, a.mgr.ActiveWorkspace(), 0, 0)
@@ -46,7 +46,7 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	}
 	p := live(beta)
 	p.Status.PendingPermissions = 2
-	a.projects.rows = []daemon.Project{p, live(root), {Root: "/stopped", Recent: true}}
+	a.projectsCtrl.panel.rows = []daemon.Project{p, live(root), {Root: "/stopped", Recent: true}}
 	a.ascii = true
 	a.Draw()
 
@@ -206,11 +206,11 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 		t.Fatalf("expected empty filtered dropdown before refresh: %+v", first.view.modal)
 	}
 	gamma := filepath.Join(root, "gamma")
-	a.projects.rows = []daemon.Project{
+	a.projectsCtrl.panel.rows = []daemon.Project{
 		{Root: root, Socket: "s1", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 	}
-	a.projects.names = map[string]string{root: "dodo", gamma: "gamma"}
+	a.projectsCtrl.panel.names = map[string]string{root: "dodo", gamma: "gamma"}
 	first.view.modal.Loading = true
 	a.projectsCtrl.syncOpenProjectPickers(false)
 	if first.view.modal.Loading {
@@ -227,12 +227,12 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 		a.modal.Selected = 1 // gamma
 	})
 	alpha := filepath.Join(root, "alpha")
-	a.projects.rows = []daemon.Project{
+	a.projectsCtrl.panel.rows = []daemon.Project{
 		{Root: alpha, Socket: "s0", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: root, Socket: "s1", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 	}
-	a.projects.names[alpha] = "alpha"
+	a.projectsCtrl.panel.names[alpha] = "alpha"
 	a.withClientView(first, func() {
 		a.modalCtrl.handleModalKey(nil, "ctrl+x")
 	})
@@ -247,16 +247,16 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 		t.Fatalf("picker selection drifted on refresh: got %+v", first.view.modal.Visible[first.view.modal.Selected])
 	}
 	// Initial loading -> loaded transition with empty input selects the first switchable other project (Option A).
-	a.projects.rows = nil
-	a.projects.loading = true
+	a.projectsCtrl.panel.rows = nil
+	a.projectsCtrl.panel.loading = true
 	a.withClientView(second, func() {
 		a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	})
 	if second.view.modal == nil || !second.view.modal.Loading || len(second.view.modal.Items) != 1 {
 		t.Fatalf("expected loading dropdown with only + Open Project…, got %+v", second.view.modal)
 	}
-	a.projects.loading = false
-	a.projects.rows = []daemon.Project{
+	a.projectsCtrl.panel.loading = false
+	a.projectsCtrl.panel.rows = []daemon.Project{
 		{Root: alpha, Socket: "s0", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: root, Socket: "s1", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
@@ -333,9 +333,9 @@ func TestProjectWorktreeQualifiers(t *testing.T) {
 	}
 	writeHead(root, "main")
 	writeHead(other, "fix-auth")
-	a.projects.names = map[string]string{root: "dodo", other: "dodo"}
-	a.projects.rows = []daemon.Project{{Root: root}, {Root: other}}
-	a.projects.qualifiers = projectQualifiers(a.projects.rows, a.projects.names)
+	a.projectsCtrl.panel.names = map[string]string{root: "dodo", other: "dodo"}
+	a.projectsCtrl.panel.rows = []daemon.Project{{Root: root}, {Root: other}}
+	a.projectsCtrl.panel.qualifiers = projectQualifiers(a.projectsCtrl.panel.rows, a.projectsCtrl.panel.names)
 	a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	a.Draw()
 	text := screenRegionText(scr, a.modal.rect.X, a.modal.rect.Y, a.modal.rect.W, a.modal.rect.H)
@@ -343,7 +343,7 @@ func TestProjectWorktreeQualifiers(t *testing.T) {
 		t.Fatalf("same project names need branches: %q", text)
 	}
 	writeHead(other, "main")
-	labels := projectQualifiers(a.projects.rows, a.projects.names)
+	labels := projectQualifiers(a.projectsCtrl.panel.rows, a.projectsCtrl.panel.names)
 	if labels[root] == labels[other] || labels[other] != "wt" {
 		t.Fatalf("identical branch fallback: %v", labels)
 	}
@@ -358,7 +358,7 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 	a.sidebarOpen = false
 	a.sidebarManual = true
 	a.ascii = true
-	a.projects.names = map[string]string{root: "dodo"}
+	a.projectsCtrl.panel.names = map[string]string{root: "dodo"}
 
 	live := func(path string, st daemon.WelcomeResponse) daemon.Project {
 		st.ProtocolVersion = daemon.ProtocolVersion
@@ -367,7 +367,7 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 	}
 
 	// Single project or idle siblings show no extra badge.
-	a.projects.rows = []daemon.Project{live(root, daemon.WelcomeResponse{}), live("/idle", daemon.WelcomeResponse{})}
+	a.projectsCtrl.panel.rows = []daemon.Project{live(root, daemon.WelcomeResponse{}), live("/idle", daemon.WelcomeResponse{})}
 	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "" || tone != toneDefault {
 		t.Fatalf("expected empty attention for idle projects, got %q %v", text, tone)
 	}
@@ -382,22 +382,22 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 	}
 
 	// Priority: pending > errors > done > running.
-	a.projects.rows = []daemon.Project{
+	a.projectsCtrl.panel.rows = []daemon.Project{
 		live(root, daemon.WelcomeResponse{PendingPermissions: 9}), // current project ignored
 		live("/run", daemon.WelcomeResponse{RunningLanes: 2}),
 	}
 	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "*2" || tone != toneInfo {
 		t.Fatalf("expected running badge, got %q %v", text, tone)
 	}
-	a.projects.rows = append(a.projects.rows, live("/done", daemon.WelcomeResponse{UnreadDone: 3}))
+	a.projectsCtrl.panel.rows = append(a.projectsCtrl.panel.rows, live("/done", daemon.WelcomeResponse{UnreadDone: 3}))
 	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "+3" || tone != toneSuccess {
 		t.Fatalf("expected done badge, got %q %v", text, tone)
 	}
-	a.projects.rows = append(a.projects.rows, live("/err", daemon.WelcomeResponse{AgentErrors: 1}))
+	a.projectsCtrl.panel.rows = append(a.projectsCtrl.panel.rows, live("/err", daemon.WelcomeResponse{AgentErrors: 1}))
 	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "x1" || tone != toneDanger {
 		t.Fatalf("expected error badge, got %q %v", text, tone)
 	}
-	a.projects.rows = append(a.projects.rows, live("/perm", daemon.WelcomeResponse{PendingPermissions: 2}))
+	a.projectsCtrl.panel.rows = append(a.projectsCtrl.panel.rows, live("/perm", daemon.WelcomeResponse{PendingPermissions: 2}))
 	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "!2" || tone != toneWarning {
 		t.Fatalf("expected pending badge, got %q %v", text, tone)
 	}
@@ -487,8 +487,8 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 	stopped := daemon.Project{Root: "/stopped", Recent: true, RecentIndex: 0}
 	missingRoot := daemon.CanonicalPath(filepath.Join(root, "missing"))
 	missing := daemon.Project{Root: missingRoot, Recent: true, RecentIndex: 2, Missing: true}
-	a.projects.rows = []daemon.Project{missing, oldIdle, stopped, mruIdle, errProj, cur}
-	a.projects.names = map[string]string{
+	a.projectsCtrl.panel.rows = []daemon.Project{missing, oldIdle, stopped, mruIdle, errProj, cur}
+	a.projectsCtrl.panel.names = map[string]string{
 		root:        "cur",
 		"/err":      "err",
 		"/mru-idle": "mru-idle",
@@ -580,7 +580,7 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 		t.Cleanup(func() { srv.Close() })
 		prevDaemon := a.daemon
 		a.daemon = srv
-		a.projects.rows = append(a.projects.rows, daemon.Project{Root: stoppedDir, Recent: true, RecentIndex: 0})
+		a.projectsCtrl.panel.rows = append(a.projectsCtrl.panel.rows, daemon.Project{Root: stoppedDir, Recent: true, RecentIndex: 0})
 		a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 		for i, it := range a.modal.Visible {
 			if it.Value == stoppedDir {
@@ -778,7 +778,7 @@ func TestOpenProjectPasteAndRestoredDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := daemon.CanonicalPath(dir)
-	a.projects.rows = []daemon.Project{{Root: target, Recent: true, Missing: true}}
+	a.projectsCtrl.panel.rows = []daemon.Project{{Root: target, Recent: true, Missing: true}}
 	a.projectsCtrl.openProject()
 	sendPasteSequence(a, `"恢复 pro"`)
 	if got := a.modal.Visible; len(got) != 1 || got[0].Label != "恢复 project/" {

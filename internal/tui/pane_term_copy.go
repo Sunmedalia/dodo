@@ -82,14 +82,13 @@ type termPaneView struct {
 }
 
 func (c *termController) termView(paneID int) *termPaneView {
-	a := c.a
-	if a.termViews == nil {
-		a.termViews = map[int]*termPaneView{}
+	if c.views == nil {
+		c.views = map[int]*termPaneView{}
 	}
-	v, ok := a.termViews[paneID]
+	v, ok := c.views[paneID]
 	if !ok {
 		v = &termPaneView{matchIdx: -1}
-		a.termViews[paneID] = v
+		c.views[paneID] = v
 	}
 	return v
 }
@@ -148,7 +147,8 @@ func (c *termController) enterTerminalCopyMode(startSearch, backward, startHints
 	} else {
 		p = vs.ActivePane
 	}
-	if p == nil || p.Kind != core.PaneTerminal {
+	pDesc := a.paneDesc(p)
+	if p == nil || pDesc.Kind != core.PaneTerminal {
 		a.Toast("Focus a terminal pane to use Copy Mode")
 		return
 	}
@@ -156,7 +156,7 @@ func (c *termController) enterTerminalCopyMode(startSearch, backward, startHints
 	if tab == nil {
 		return
 	}
-	v := c.termView(p.ID)
+	v := c.termView(pDesc.ID)
 	st, ok := tab.CopyModeState()
 	if !ok {
 		return

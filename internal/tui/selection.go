@@ -67,7 +67,8 @@ func (a *App) paneContentRect(p *core.Pane) core.Rect {
 	if p == nil {
 		return core.Rect{}
 	}
-	paneID := p.ID
+	desc := a.paneDesc(p)
+	paneID := desc.ID
 	pr := a.paneRect(p)
 	if pr.W <= 2 || pr.H <= 2 {
 		return core.Rect{}
@@ -75,11 +76,11 @@ func (a *App) paneContentRect(p *core.Pane) core.Rect {
 	if r := a.paneContentRects[paneID]; r.W > 0 && r.H > 0 {
 		return r
 	}
-	if p.Kind == core.PaneTerminal && !a.viewOverride {
-		if br := p.BodyRect; br.W > 0 && br.H > 0 {
+	if desc.Kind == core.PaneTerminal && !a.viewOverride {
+		if br := desc.BodyRect; br.W > 0 && br.H > 0 {
 			return br
 		}
-		if tv := a.termViews[paneID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
+		if tv := a.termUI.views[paneID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
 			return tv.contentRect
 		}
 	}
@@ -155,7 +156,7 @@ func (a *App) beginPendingSelection(x, y int, paneID int, paneKind core.PaneKind
 	a.sel.deferredClick = deferredClick
 
 	if paneKind == core.PaneAgent {
-		if av := a.agentViews[paneID]; av != nil && av.transcriptRect.Contains(x, y) && len(av.transcriptLines) > 0 {
+		if av := a.agentCtrl.views[paneID]; av != nil && av.transcriptRect.Contains(x, y) && len(av.transcriptLines) > 0 {
 			a.sel.clipRect = av.transcriptRect
 			clipRect = av.transcriptRect
 			line := max(0, min(len(av.transcriptLines)-1, av.lastStart+(y-clipRect.Y)))
@@ -256,7 +257,7 @@ func (a *App) tickDragAutoScroll() bool {
 	if !a.hasEdgeAutoScroll() {
 		return false
 	}
-	v := a.agentViews[a.sel.paneID]
+	v := a.agentCtrl.views[a.sel.paneID]
 	if v == nil || len(v.transcriptLines) <= v.lastViewportH {
 		return false
 	}
@@ -286,7 +287,7 @@ func (a *App) updateDragSelection(x, y int) {
 	a.sel.dragLastX = x
 	a.sel.dragLastY = y
 	if a.sel.logical {
-		if v := a.agentViews[a.sel.paneID]; v != nil && v.transcriptRect.W > 0 && v.transcriptRect.H > 0 {
+		if v := a.agentCtrl.views[a.sel.paneID]; v != nil && v.transcriptRect.W > 0 && v.transcriptRect.H > 0 {
 			a.sel.clipRect = v.transcriptRect
 		}
 	}
@@ -300,7 +301,7 @@ func (a *App) updateDragSelection(x, y int) {
 	a.sel.focusX = cx
 	a.sel.focusY = cy
 	if a.sel.logical {
-		if v := a.agentViews[a.sel.paneID]; v != nil && len(v.transcriptLines) > 0 {
+		if v := a.agentCtrl.views[a.sel.paneID]; v != nil && len(v.transcriptLines) > 0 {
 			maxScroll := max(0, len(v.transcriptLines)-v.lastViewportH)
 			if y < a.sel.clipRect.Y {
 				step := max(1, min(3, a.sel.clipRect.Y-y))
@@ -380,7 +381,7 @@ func sliceByDisplayCols(s string, startCol, endCol int) string {
 }
 
 func (a *App) extractLogicalTranscriptSelection() (string, bool) {
-	v := a.agentViews[a.sel.paneID]
+	v := a.agentCtrl.views[a.sel.paneID]
 	if v == nil || len(v.transcriptLines) == 0 {
 		return "", false
 	}
@@ -416,7 +417,7 @@ func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
 		return "", false
 	}
 	p := a.workspaceQueryPort().WorkspacePane(ws, a.sel.paneID)
-	if p == nil || p.Kind != core.PaneTerminal {
+	if p == nil || a.paneDesc(p).Kind != core.PaneTerminal {
 		return "", false
 	}
 	tab := paneTerminalPort(p)
@@ -472,7 +473,7 @@ func (a *App) drawSelectionOverlay() {
 	}
 	var sx, sy, ex, ey int
 	if a.sel.logical {
-		v := a.agentViews[a.sel.paneID]
+		v := a.agentCtrl.views[a.sel.paneID]
 		if v == nil || len(v.transcriptLines) == 0 {
 			return
 		}

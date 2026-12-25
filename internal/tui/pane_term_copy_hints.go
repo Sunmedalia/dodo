@@ -83,10 +83,7 @@ func (c *termController) populateTerminalHints(ws *core.Workspace, p *core.Pane,
 	if tab == nil {
 		return
 	}
-	wsRoot := ""
-	if ws != nil {
-		wsRoot = ws.Root
-	}
+	wsRoot := workspaceRootOf(c.a, ws)
 	snap, ok := tab.SnapshotHints(wsRoot)
 	if !ok {
 		return
@@ -275,8 +272,8 @@ func (c *termController) handleTerminalHintKey(ws *core.Workspace, p *core.Pane,
 	case termHintFile:
 		if sendToAgent {
 			ref := picked.target
-			if ws != nil {
-				if rel, err := filepath.Rel(ws.Root, picked.target); err == nil && !strings.HasPrefix(rel, "..") {
+			if wsRoot := workspaceRootOf(a, ws); wsRoot != "" {
+				if rel, err := filepath.Rel(wsRoot, picked.target); err == nil && !strings.HasPrefix(rel, "..") {
 					ref = rel
 				}
 			}
@@ -317,7 +314,7 @@ func (c *termController) openFileAtLine(ws *core.Workspace, path string, line in
 		return
 	}
 	snap := fc.Snapshot()
-	fv := a.filesView(fp.ID)
+	fv := a.filesView(a.paneDesc(fp).ID)
 	fv.syncOpenedFile(snap.RelPath)
 	fv.focusTree = false
 	fv.selAnchor = -1

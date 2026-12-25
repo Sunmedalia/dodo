@@ -175,13 +175,14 @@ func (ctrl *groupController) updateGroupAutocomplete(ws *core.Workspace, p *core
 			matches []int
 		}
 		var files []scored
+		wsRoot := workspaceRootOf(a, ws)
 		for _, f := range fc.AllFiles() {
 			if token == "" {
-				files = append(files, scored{path: f, score: a.fileMRUBoost(ws.Root, f)})
+				files = append(files, scored{path: f, score: a.fileMRUBoost(wsRoot, f)})
 				continue
 			}
 			if res := fuzzyScore(token, f, true); res.matched {
-				files = append(files, scored{path: f, score: res.score + a.fileMRUBoost(ws.Root, f), matches: res.indices})
+				files = append(files, scored{path: f, score: res.score + a.fileMRUBoost(wsRoot, f), matches: res.indices})
 			}
 		}
 		sort.SliceStable(files, func(i, j int) bool { return files[i].score > files[j].score })
@@ -216,8 +217,8 @@ func (c *groupController) acceptGroupAutocomplete(v *groupPaneView) {
 	}
 	chosen := v.acItems[v.acIdx]
 	if chosen.isFile && a.workspaceQueryPort() != nil {
-		if ws := a.workspaceQueryPort().ActiveWorkspace(); ws != nil {
-			a.recordMRUFile(ws.Root, strings.TrimPrefix(chosen.label, "@"))
+		if wsRoot := a.activeWorkspaceRoot(); wsRoot != "" {
+			a.recordMRUFile(wsRoot, strings.TrimPrefix(chosen.label, "@"))
 		}
 	}
 	v.recordUndo(editKindOther)
@@ -239,11 +240,15 @@ func (c *groupController) acceptGroupAutocomplete(v *groupPaneView) {
 func (c *groupController) handleGroupKey(e *tcell.EventKey, name string) {
 	a := c.a
 	vs := a.currentView()
-	if vs.WS == nil || vs.ActivePane == nil || vs.ActivePane.Kind != core.PaneGroup {
+	if vs.WS == nil || vs.ActivePane == nil || a.paneDesc(vs.ActivePane).Kind != core.PaneGroup {
 		return
 	}
 	p := vs.ActivePane
-	v := c.groupView(p.ID)
+	paneID := vs.ActivePaneID
+	if paneID <= 0 {
+		paneID = a.paneDesc(p).ID
+	}
+	v := c.groupView(paneID)
 
 	if a.focus == FocusGroupLog {
 		maxScroll := max(0, v.lastTotal-v.lastViewH)
@@ -289,7 +294,7 @@ func (c *groupController) handleGroupKey(e *tcell.EventKey, name string) {
 		case "p":
 			a.modalCtrl.openGroupPolicyModal(v.groupID)
 		case "s":
-			a.modalCtrl.openGroupSwitcherModal(p.ID)
+			a.modalCtrl.openGroupSwitcherModal(paneID)
 		case "]":
 			toggleGroupRail(v)
 		case "escape":

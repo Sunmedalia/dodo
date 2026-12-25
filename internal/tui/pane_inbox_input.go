@@ -61,10 +61,11 @@ func (c *inboxController) handleInboxKey(e *tcell.EventKey, name string) {
 		return
 	}
 	p := vs.ActivePane
-	if p == nil || p.Kind != core.PaneInbox {
+	pDesc := a.paneDesc(p)
+	if p == nil || pDesc.Kind != core.PaneInbox {
 		return
 	}
-	v := a.inboxView(p.ID)
+	v := a.inboxView(pDesc.ID)
 
 	// 1. Inline compose / reply input.
 	if v.composing {

@@ -64,7 +64,7 @@ func (c *diffController) confirmDiscardFile(ws *core.Workspace, v *diffPaneView,
 			a.Toast("Another Git operation is already running")
 			return
 		}
-		root := ws.Root
+		root := workspaceRootOf(a, ws)
 		backend := a.gitStagingPort()
 		if backend == nil {
 			return
@@ -191,8 +191,7 @@ func (c *diffController) runReviewMutationAsync(ws *core.Workspace, v *diffPaneV
 }
 
 func (c *diffController) hasRefreshingDiff() bool {
-	a := c.a
-	for _, dv := range a.diffViews {
+	for _, dv := range c.views {
 		if dv != nil && (dv.refreshing || dv.mutating) {
 			return true
 		}
@@ -224,11 +223,10 @@ func (c *diffController) handleDiffKey(e *tcell.EventKey, name string) {
 	if ws == nil || rev == nil {
 		return
 	}
-	p := vs.ActivePane
-	if p == nil {
+	if vs.ActivePane == nil || vs.ActivePaneID <= 0 {
 		return
 	}
-	v := a.diffView(p.ID)
+	v := a.diffView(vs.ActivePaneID)
 
 	// Route non-Changes tabs first.
 	switch v.tab {
@@ -467,10 +465,11 @@ func (c *diffController) handleDiffKey(e *tcell.EventKey, name string) {
 			fp := a.focusKind(core.PaneFiles)
 			if fp != nil {
 				fc := paneFilesCtrl(ws, fp)
-				fv := a.filesView(fp.ID)
+				fpID := a.paneDesc(fp).ID
+				fv := a.filesView(fpID)
 				a.focus = FocusFiles
-				a.recordMRUFile(ws.Root, rel)
-				a.filesCtrl.openFileAsync(fc, fp.ID, rel, func() {
+				a.recordMRUFile(workspaceRootOf(a, ws), rel)
+				a.filesCtrl.openFileAsync(fc, fpID, rel, func() {
 					fv.focusTree = false
 					fv.codeLine = targetLine
 					fv.codeScroll = max(0, targetLine-3)

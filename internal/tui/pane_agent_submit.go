@@ -35,8 +35,8 @@ func (c *agentController) acceptAgentAutocomplete(v *agentPaneView) {
 		}
 	} else {
 		replacement = mentionPath(chosen) + " "
-		if ws := a.workspaceQueryPort().ActiveWorkspace(); ws != nil {
-			a.recordMRUFile(ws.Root, chosen)
+		if wsRoot := a.activeWorkspaceRoot(); wsRoot != "" {
+			a.recordMRUFile(wsRoot, chosen)
 		}
 	}
 	v.recordUndo(editKindOther)
@@ -71,12 +71,9 @@ func (c *agentController) submitAgentInput(ws *core.Workspace, p *core.Pane, v *
 			if len(v.history) == 0 || v.history[len(v.history)-1] != expandedRaw {
 				v.history = append(v.history, expandedRaw)
 			}
-			if a.compHistory != nil {
-				wsRoot := ""
-				if ws != nil {
-					wsRoot = ws.Root
-				}
-				a.compHistory.append(wsRoot, expandedRaw, a.loopRunning.Load())
+			if a.composerCtrl.history != nil {
+				wsRoot := workspaceRootOf(a, ws)
+				a.composerCtrl.history.append(wsRoot, expandedRaw, a.loopRunning.Load())
 			}
 		}
 		v.resetAfterSubmit()

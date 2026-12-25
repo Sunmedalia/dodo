@@ -118,17 +118,12 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 // worktree workspaces can also remove their worktree, and closing the last
 // remaining workspace lets the user confirm closing & resetting or quitting.
 func (a *App) closeWorkspace(wsID int) {
-	workspaces := a.workspaceQueryPort().Workspaces()
-	var target *core.Workspace
-	for _, ws := range workspaces {
-		if ws.ID == wsID {
-			target = ws
-		}
-	}
-	if target == nil {
+	workspaces := a.wsDescPort().WorkspaceDescriptors()
+	target, ok := a.workspaceDescByID(wsID)
+	if !ok {
 		return
 	}
-	title := target.DisplayTitle()
+	title := target.Title
 	root := target.Root
 	isLast := len(workspaces) <= 1
 	detail := "All tabs, shells and agents of this workspace will be stopped"

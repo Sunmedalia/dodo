@@ -109,7 +109,7 @@ func TestWelcomeSelectionSurvivesLateDiscovery(t *testing.T) {
 	key := func(k tcell.Key) { a.HandleEvent(tcell.NewEventKey(k, "", tcell.ModNone)); a.Draw() }
 	key(tcell.KeyDown)
 	key(tcell.KeyDown)
-	a.launchTools = []launchTool{{id: "codex", label: "codex", path: "relative-path-must-not-run"}}
+	a.modalCtrl.launchTools = []launchTool{{id: "codex", label: "codex", path: "relative-path-must-not-run"}}
 	key(tcell.KeyEnter)
 	if a.mgr.ActiveWorkspace().ActivePane().Kind != core.PaneTerminal {
 		t.Fatal("late discovery changed selected action")

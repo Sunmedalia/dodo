@@ -308,8 +308,8 @@ func (c *modalController) resumeSessionAsync(ag AgentPanePort, sid string) {
 	if ag == nil || strings.TrimSpace(sid) == "" {
 		return
 	}
-	a.resumeSeq++
-	seq := a.resumeSeq
+	c.resumeSeq++
+	seq := c.resumeSeq
 	a.Toast("Resuming session " + sid + a.ellipsis())
 	a.spawnBG(func(bgCtx context.Context) {
 		err := ag.ResumeSession(sid)
@@ -317,7 +317,7 @@ func (c *modalController) resumeSessionAsync(ag AgentPanePort, sid string) {
 			return
 		}
 		a.Post(func() {
-			if a.resumeSeq != seq {
+			if c.resumeSeq != seq {
 				return
 			}
 			if err != nil {
@@ -334,8 +334,8 @@ func (c *modalController) resumeLatestSessionAsync(ag AgentPanePort) {
 	if ag == nil {
 		return
 	}
-	a.resumeSeq++
-	seq := a.resumeSeq
+	c.resumeSeq++
+	seq := c.resumeSeq
 	a.Toast("Resuming latest session" + a.ellipsis())
 	a.spawnBG(func(bgCtx context.Context) {
 		sid, err := ag.ResumeLatestSession()
@@ -343,7 +343,7 @@ func (c *modalController) resumeLatestSessionAsync(ag AgentPanePort) {
 			return
 		}
 		a.Post(func() {
-			if a.resumeSeq != seq {
+			if c.resumeSeq != seq {
 				return
 			}
 			if err != nil {

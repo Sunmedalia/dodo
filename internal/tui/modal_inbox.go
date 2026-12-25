@@ -17,16 +17,16 @@ func (c *modalController) syncInboxNotice() {
 		return
 	}
 	ver := a.inboxPort().Version()
-	if ver == a.lastInboxVer && !a.lastInboxPoll.IsZero() && time.Since(a.lastInboxPoll) < 500*time.Millisecond {
+	if ver == a.inboxCtrl.lastVer && !a.inboxCtrl.lastPoll.IsZero() && time.Since(a.inboxCtrl.lastPoll) < 500*time.Millisecond {
 		return
 	}
-	a.lastInboxVer = ver
-	a.lastInboxPoll = time.Now()
+	a.inboxCtrl.lastVer = ver
+	a.inboxCtrl.lastPoll = time.Now()
 	id, msg := a.inboxPort().LatestNotice()
-	if id == 0 || id <= a.lastInboxNoticeID || msg == nil {
+	if id == 0 || id <= a.inboxCtrl.lastNoticeID || msg == nil {
 		return
 	}
-	a.lastInboxNoticeID = id
+	a.inboxCtrl.lastNoticeID = id
 	if inbox.NormalizeRecipient(msg.From) == "human" {
 		return
 	}
@@ -149,9 +149,9 @@ func (c *modalController) postHumanInboxMessageWithReply(to, body string, replyT
 	wsID, wsTitle, paneID := 0, "", 0
 	if vs := a.currentView(); vs.WS != nil {
 		wsID = vs.WSID
-		wsTitle = vs.WS.DisplayTitle()
-		if p := vs.ActivePane; p != nil && p.Kind != core.PaneInbox {
-			paneID = p.ID
+		wsTitle = a.workspaceDesc(vs.WS).Title
+		if pDesc := a.paneDesc(vs.ActivePane); pDesc.ID > 0 && pDesc.Kind != core.PaneInbox {
+			paneID = pDesc.ID
 		}
 	}
 	if replyTo > 0 {

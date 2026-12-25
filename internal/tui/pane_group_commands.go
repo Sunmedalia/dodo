@@ -28,12 +28,9 @@ func (c *groupController) submitGroupInput(ws *core.Workspace, p *core.Pane, v *
 		if len(v.history) == 0 || v.history[len(v.history)-1] != raw {
 			v.history = append(v.history, raw)
 		}
-		if a.compHistory != nil {
-			wsRoot := ""
-			if ws != nil {
-				wsRoot = ws.Root
-			}
-			a.compHistory.append(wsRoot, raw, a.loopRunning.Load())
+		if a.composerCtrl.history != nil {
+			wsRoot := workspaceRootOf(a, ws)
+			a.composerCtrl.history.append(wsRoot, raw, a.loopRunning.Load())
 		}
 	}
 	v.resetAfterSubmit()
@@ -387,7 +384,7 @@ func (c *groupController) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cm
 		}
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
-			a.modalCtrl.openGroupCreateModal(p.ID)
+			a.modalCtrl.openGroupCreateModal(a.paneDesc(p).ID)
 			return
 		}
 		name := fields[0]
@@ -437,7 +434,7 @@ func (c *groupController) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cm
 		c.openGroupPaneWithID(g.ID)
 		a.Toast("Created #" + g.Name)
 	case "/presets":
-		a.modalCtrl.openGroupPresetsModal(p.ID)
+		a.modalCtrl.openGroupPresetsModal(a.paneDesc(p).ID)
 	case "/archive":
 		query := a.groupQueryPort()
 		if query == nil {
@@ -451,10 +448,10 @@ func (c *groupController) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cm
 			return
 		}
 		if sub == "list" || sub == "show" {
-			if !a.showArchivedGroups {
+			if !c.showArchived {
 				a.modalCtrl.toggleShowArchivedGroups()
 			}
-			a.modalCtrl.openGroupSwitcherModal(p.ID)
+			a.modalCtrl.openGroupSwitcherModal(a.paneDesc(p).ID)
 			return
 		}
 		if sub == "unarchive" || g.Archived {
@@ -465,7 +462,7 @@ func (c *groupController) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cm
 	case "/unarchive":
 		a.modalCtrl.unarchiveGroup(v.groupID)
 	case "/switch":
-		a.modalCtrl.openGroupSwitcherModal(p.ID)
+		a.modalCtrl.openGroupSwitcherModal(a.paneDesc(p).ID)
 	case "/topic":
 		messages := a.groupMessagingPort()
 		if messages == nil {
@@ -531,8 +528,8 @@ func (c *groupController) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cm
 			out = "group-export.md"
 		}
 		if !filepath.IsAbs(out) {
-			if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
-				out = filepath.Join(ws.Root, out)
+			if wsRoot := a.activeWorkspaceRoot(); wsRoot != "" {
+				out = filepath.Join(wsRoot, out)
 			}
 		}
 		save := func() {

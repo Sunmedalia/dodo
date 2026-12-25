@@ -419,8 +419,8 @@ func (c *settingsController) paletteSettingItems() []ModalItem {
 				Badge:  fallback(a.cfg.ActivityIcons, "auto"),
 				Action: func() {
 					c.openConfigPane()
-					if p := a.currentPane(); p != nil && p.Kind == core.PaneConfig {
-						c.configView(p.ID).push(configPageFrame{kind: configPageActivityIcons})
+					if desc := a.paneDesc(a.currentPane()); desc.ID > 0 && desc.Kind == core.PaneConfig {
+						c.configView(desc.ID).push(configPageFrame{kind: configPageActivityIcons})
 					}
 				},
 			})

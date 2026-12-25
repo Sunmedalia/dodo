@@ -216,12 +216,12 @@ func (ctrl *groupController) drawGroupScope(r core.Rect, v *groupPaneView, g gro
 			end = tx - 1
 		}
 		if membersRect.H == 0 {
-			if offline := countOfflineGroupMembers(rows); offline > 0 || a.groupWaking[g.ID] {
+			if offline := countOfflineGroupMembers(rows); offline > 0 || ctrl.waking[g.ID] {
 				wLabel := fmt.Sprintf(" ⚡ Wake %d ", offline)
 				if a.ascii {
 					wLabel = fmt.Sprintf(" * Wake %d ", offline)
 				}
-				if a.groupWaking[g.ID] {
+				if ctrl.waking[g.ID] {
 					wLabel = fmt.Sprintf(" %s Waking… ", spinnerGlyph(a.animFrame, a.ascii))
 					if a.ascii {
 						wLabel = fmt.Sprintf(" %s Waking... ", spinnerGlyph(a.animFrame, a.ascii))

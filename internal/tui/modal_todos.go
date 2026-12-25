@@ -249,9 +249,9 @@ func (c *modalController) captureTodoFetchSnapshot() todoFetchSnapshot {
 	return todoFetchSnapshot{
 		curRoot:    curRoot,
 		cfgPath:    cfgPath,
-		names:      a.projects.names,
+		names:      a.projectsCtrl.panel.names,
 		orch:       a.orchPort(),
-		crossTodos: a.crossTodos,
+		crossTodos: a.projectsCtrl.crossTodos,
 	}
 }
 

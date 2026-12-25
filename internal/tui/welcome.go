@@ -62,16 +62,17 @@ func (a *App) discoverLaunchTools() {
 	if !a.loopRunning.Load() || a.catalogPort() == nil {
 		return
 	}
+	mc := a.modalCtrl
 	root := a.activeWorkspaceRoot()
-	if a.launchChecked && a.launchRoot == root {
+	if mc.launchChecked && mc.launchRoot == root {
 		return
 	}
-	a.launchChecked, a.launchRoot = true, root
-	a.launchProbe++
-	launch, picker, rev := a.launchProbe, a.hookedProbe, a.cfgRevision
-	a.launchTools = nil
+	mc.launchChecked, mc.launchRoot = true, root
+	mc.launchProbe++
+	launch, picker, rev := mc.launchProbe, mc.hookedProbe, a.cfgRevision
+	mc.launchTools = nil
 	extra := append([]string(nil), a.cfg.ExtraPaths...)
-	detect := a.harnessDetectFn
+	detect := a.settingsCtrl.harnessDetectFn
 	resolver := a.toolResolver()
 	if resolver == nil {
 		return
@@ -99,13 +100,13 @@ func (a *App) discoverLaunchTools() {
 		}
 		if ctx.Err() == nil {
 			a.Post(func() {
-				if launch != a.launchProbe || rev != a.cfgRevision || a.launchRoot != root || a.activeWorkspaceRoot() != root {
+				if launch != mc.launchProbe || rev != a.cfgRevision || mc.launchRoot != root || a.activeWorkspaceRoot() != root {
 					return
 				}
-				a.launchTools = found
+				mc.launchTools = found
 				// Welcome may prime the picker, but never replace a newer result.
-				if picker == a.hookedProbe {
-					a.modalCtrl.setHookedLaunchTools(root, hooked)
+				if picker == mc.hookedProbe {
+					mc.setHookedLaunchTools(root, hooked)
 				}
 			})
 		}
@@ -113,7 +114,7 @@ func (a *App) discoverLaunchTools() {
 }
 
 func (a *App) launchChoices() []launchTool {
-	rows := append([]launchTool(nil), a.launchTools...)
+	rows := append([]launchTool(nil), a.modalCtrl.launchTools...)
 	rows = append(rows, launchTool{id: "native", label: config.NativeAgentID}, launchTool{id: "shell", label: "Terminal"}, launchTool{id: "workspace", label: "New workspace"}, launchTool{id: "resume", label: "Resume a conversation"})
 	if a.recentViews[1] != 0 {
 		statuses := a.frameWorkspaceStatuses()

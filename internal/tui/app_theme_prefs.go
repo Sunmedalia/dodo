@@ -140,13 +140,13 @@ func (a *App) SyncFocusWithActivePane() {
 		return
 	}
 	if !a.viewOverride {
-		if root := workspaceRootOf(a, ws); root != a.lastWatchedWorkspaceRoot {
-			prevRoot := a.lastWatchedWorkspaceRoot
-			a.lastWatchedWorkspaceRoot = root
-			if a.cfgWatcher != nil {
-				a.cfgWatcher.SetWorkspaceRoot(root)
+		if root := workspaceRootOf(a, ws); root != a.settingsCtrl.lastWatchedWorkspaceRoot {
+			prevRoot := a.settingsCtrl.lastWatchedWorkspaceRoot
+			a.settingsCtrl.lastWatchedWorkspaceRoot = root
+			if a.settingsCtrl.cfgWatcher != nil {
+				a.settingsCtrl.cfgWatcher.SetWorkspaceRoot(root)
 			}
-			for _, cv := range a.configViews {
+			for _, cv := range a.settingsCtrl.views {
 				if cv != nil {
 					cv.wsMCPDone = false
 					cv.trustCacheKey = ""
@@ -164,49 +164,49 @@ func (a *App) SyncFocusWithActivePane() {
 		if ctrl := a.paneController(sum.Kind); ctrl != nil {
 			a.focus = ctrl.DefaultFocus()
 		}
-	} else if ctrl := a.paneController(vs.ActivePane.Kind); ctrl != nil {
+	} else if ctrl := a.paneController(a.paneDesc(vs.ActivePane).Kind); ctrl != nil {
 		a.focus = ctrl.DefaultFocus()
 	}
 	a.termUI.syncTerminalFocus()
 }
 
 func (a *App) agentView(paneID int) *agentPaneView {
-	v, ok := a.agentViews[paneID]
+	v, ok := a.agentCtrl.views[paneID]
 	if !ok {
 		v = newAgentPaneView()
-		if a.compHistory != nil {
-			v.history = a.compHistory.TextsForWorkspace(a.activeWorkspaceRoot())
+		if a.composerCtrl.history != nil {
+			v.history = a.composerCtrl.history.TextsForWorkspace(a.activeWorkspaceRoot())
 		}
-		a.agentViews[paneID] = v
+		a.agentCtrl.views[paneID] = v
 	}
 	return v
 }
 
 func (a *App) diffView(paneID int) *diffPaneView {
-	v, ok := a.diffViews[paneID]
+	v, ok := a.diffCtrl.views[paneID]
 	if !ok {
 		v = &diffPaneView{
 			sideBySide: a.cfg.AgentReview.EffectiveViewMode() == "split",
 		}
-		a.diffViews[paneID] = v
+		a.diffCtrl.views[paneID] = v
 	}
 	return v
 }
 
 func (a *App) filesView(paneID int) *filesPaneView {
-	v, ok := a.filesViews[paneID]
+	v, ok := a.filesCtrl.views[paneID]
 	if !ok {
 		v = newFilesPaneView()
-		a.filesViews[paneID] = v
+		a.filesCtrl.views[paneID] = v
 	}
 	return v
 }
 
 func (a *App) inboxView(paneID int) *inboxPaneView {
-	v, ok := a.inboxViews[paneID]
+	v, ok := a.inboxCtrl.views[paneID]
 	if !ok {
 		v = &inboxPaneView{}
-		a.inboxViews[paneID] = v
+		a.inboxCtrl.views[paneID] = v
 	}
 	return v
 }
@@ -524,16 +524,16 @@ func (a *App) daemonUIHooks() core.DaemonUIHooks {
 			}
 		},
 		OnConfigLoaded: func(fresh config.Config, announce bool) {
-			a.configWatchErr = ""
-			a.configWatchErrPath = ""
+			a.settingsCtrl.configWatchErr = ""
+			a.settingsCtrl.configWatchErrPath = ""
 			a.applyLoadedConfig(fresh, announce)
 		},
 		OnConfigWatchError: func(changedPath string, err error) {
 			if err == nil {
 				return
 			}
-			a.configWatchErr = err.Error()
-			a.configWatchErrPath = changedPath
+			a.settingsCtrl.configWatchErr = err.Error()
+			a.settingsCtrl.configWatchErrPath = changedPath
 			a.Toast("Reload config failed: " + err.Error())
 		},
 		OnRequestShutdown: func(keepSession bool) {

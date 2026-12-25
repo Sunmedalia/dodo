@@ -213,9 +213,9 @@ func (c *modalController) openGroupAddMemberForm(groupID string, cand group.Agen
 
 func (c *modalController) toggleShowArchivedGroups() {
 	a := c.a
-	a.showArchivedGroups = !a.showArchivedGroups
+	a.groupCtrl.showArchived = !a.groupCtrl.showArchived
 	a.groupList = sidebarGroupList{}
-	if a.showArchivedGroups {
+	if a.groupCtrl.showArchived {
 		a.Toast("Showing archived groups")
 	} else {
 		a.Toast("Hiding archived groups")
@@ -369,7 +369,7 @@ func (ctrl *modalController) openGroupSidebarMenuAt(anchor *core.Rect, groupID, 
 		)
 	}
 	toggleLbl := "Show archived groups"
-	if a.showArchivedGroups {
+	if a.groupCtrl.showArchived {
 		toggleLbl = "Hide archived groups"
 	}
 	items = append(items,
@@ -460,7 +460,7 @@ func (c *modalController) openGroupSwitcherModal(paneID int) {
 		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	groups, err := a.groupQueryPort().ListGroupsWithOptions(a.showArchivedGroups)
+	groups, err := a.groupQueryPort().ListGroupsWithOptions(a.groupCtrl.showArchived)
 	if err != nil {
 		a.Toast("Failed to list groups: " + err.Error())
 		return
@@ -479,7 +479,7 @@ func (c *modalController) openGroupSwitcherModal(paneID int) {
 		},
 	)
 	toggleLabel := "Show archived groups"
-	if a.showArchivedGroups {
+	if a.groupCtrl.showArchived {
 		toggleLabel = "Hide archived groups"
 	}
 	items = append(items, ModalItem{

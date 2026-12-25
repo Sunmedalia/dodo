@@ -135,8 +135,7 @@ func (v *filesPaneView) selectedRange() (int, int, bool) {
 }
 
 func (c *filesController) hasLoadingFiles() bool {
-	a := c.a
-	for _, fv := range a.filesViews {
+	for _, fv := range c.views {
 		if fv != nil && (fv.openingPath != "" || fv.togglingPath != "") {
 			return true
 		}
@@ -231,7 +230,7 @@ func (c *filesController) drawFilesPane(ws *core.Workspace, p *core.Pane, r core
 	if ws == nil || p == nil || fc == nil {
 		return
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	v := a.filesView(paneID)
 	snap := fc.Snapshot()
 

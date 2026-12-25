@@ -64,8 +64,8 @@ func (ctrl *groupController) loadGroupModels(fm *FormModal, c group.AgentCandida
 	if wq := a.workspaceQueryPort(); wq != nil {
 		root = wq.Root()
 	}
-	if ws := a.currentView().WS; ws != nil {
-		root = ws.Root
+	if r := a.activeWorkspaceRoot(); r != "" {
+		root = r
 	}
 	post := a.modalCtrl.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {

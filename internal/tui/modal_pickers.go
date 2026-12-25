@@ -115,14 +115,15 @@ func (ctrl *modalController) openNewWorkspaceModal() {
 											a.Toast("Worktree error: " + err.Error())
 											return
 										}
-										if a.viewOverride && ws != nil {
-											a.switchWorkspaceByID(ws.ID)
+										desc := a.workspaceDesc(ws)
+										if a.viewOverride && desc.ID > 0 {
+											a.switchWorkspaceByID(desc.ID)
 										} else {
 											a.SyncFocusWithActivePane()
 										}
-										toastMsg := "Created worktree: " + ws.Branch
-										if st := ws.SetupStatus(); st != nil && st.Message != "" {
-											toastMsg += " · " + st.Message
+										toastMsg := "Created worktree: " + desc.Branch
+										if desc.SetupMessage != "" {
+											toastMsg += " · " + desc.SetupMessage
 										}
 										a.Toast(toastMsg)
 									}
@@ -145,12 +146,13 @@ func (ctrl *modalController) openNewWorkspaceModal() {
 				Detail: "Share the current repository root with a fresh Agent & Terminal",
 				Action: func() {
 					ws, _ := a.wsOpsPort().CreateSharedWorkspaceIn("", core.PaneAgent, !a.viewOverride)
-					if a.viewOverride && ws != nil {
-						a.switchWorkspaceByID(ws.ID)
+					desc := a.workspaceDesc(ws)
+					if a.viewOverride && desc.ID > 0 {
+						a.switchWorkspaceByID(desc.ID)
 					} else {
 						a.SyncFocusWithActivePane()
 					}
-					a.Toast("Created workspace: " + ws.DisplayTitle())
+					a.Toast("Created workspace: " + desc.Title)
 				},
 			},
 		},
@@ -338,11 +340,12 @@ func (ctrl *modalController) openThemePickerModal() {
 
 func (c *modalController) paletteScriptItems() []ModalItem {
 	a := c.a
-	ws := a.currentWorkspace()
-	if ws == nil {
+	wsID := a.currentView().WSID
+	if wsID <= 0 {
 		return nil
 	}
-	res, err := a.wsOpsPort().ListProjectScripts(ws.ScopeRef(), false)
+	wsRef := core.WorkspaceRef(wsID)
+	res, err := a.wsOpsPort().ListProjectScripts(wsRef, false)
 	if err != nil || len(res.Scripts) == 0 {
 		return nil
 	}
@@ -359,7 +362,7 @@ func (c *modalController) paletteScriptItems() []ModalItem {
 			Badge:  sc.Mode,
 			Value:  "script:" + sc.Name,
 			Action: func() {
-				c.runProjectScriptInTUI(ws.ScopeRef(), sc, false)
+				c.runProjectScriptInTUI(wsRef, sc, false)
 			},
 		})
 	}
@@ -368,12 +371,12 @@ func (c *modalController) paletteScriptItems() []ModalItem {
 
 func (c *modalController) openProjectScriptsModal() {
 	a := c.a
-	ws := a.currentWorkspace()
-	if ws == nil {
+	wsID := a.currentView().WSID
+	if wsID <= 0 {
 		a.Toast("No active workspace")
 		return
 	}
-	wsRef := ws.ScopeRef()
+	wsRef := core.WorkspaceRef(wsID)
 	res, err := a.wsOpsPort().ListProjectScripts(wsRef, true)
 	if err != nil {
 		a.Toast("Scripts error: " + err.Error())

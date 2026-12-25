@@ -315,9 +315,9 @@ func TestGroupTimelineClearRecoveryCacheRetentionTopAnchorAndArchiveShow(t *test
 	}
 
 	// /archive show must keep archived groups visible when already enabled.
-	a.showArchivedGroups = true
+	a.groupCtrl.showArchived = true
 	a.groupCtrl.handleGroupSlashCmd(p, v, "/archive", "show")
-	if !a.showArchivedGroups {
+	if !a.groupCtrl.showArchived {
 		t.Fatal("expected /archive show to keep showArchivedGroups=true")
 	}
 	a.modalCtrl.closeModalOrBack()

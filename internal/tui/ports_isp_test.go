@@ -53,6 +53,42 @@ func (s *stubAgentPanePort) Cancel()                            { s.cancelled = 
 func (s *stubAgentPanePort) SetAutoVerify(policy string) error  { s.autoVerify = policy; return nil }
 func (s *stubAgentPanePort) AutoVerify() string                 { return s.autoVerify }
 
+type stubWorkspaceDescriptorPort struct {
+	WorkspaceDescriptorPort
+	desc WorkspaceDescriptor
+}
+
+func (s *stubWorkspaceDescriptorPort) DescribeWorkspace(wsID int) (WorkspaceDescriptor, bool) {
+	if s.desc.ID == wsID {
+		return s.desc, true
+	}
+	return WorkspaceDescriptor{}, false
+}
+
+func (s *stubWorkspaceDescriptorPort) WorkspaceDescriptors() []WorkspaceDescriptor {
+	return []WorkspaceDescriptor{s.desc}
+}
+
+func (s *stubWorkspaceDescriptorPort) DescribeWorkspaceRef(*core.Workspace) WorkspaceDescriptor {
+	return s.desc
+}
+
+type stubPaneDescriptorPort struct {
+	PaneDescriptorPort
+	desc PaneDescriptor
+}
+
+func (s *stubPaneDescriptorPort) DescribePane(_, paneID int) (PaneDescriptor, bool) {
+	if s.desc.ID == paneID {
+		return s.desc, true
+	}
+	return PaneDescriptor{}, false
+}
+
+func (s *stubPaneDescriptorPort) DescribePaneRef(*core.Pane) PaneDescriptor {
+	return s.desc
+}
+
 func TestSplitISPPortsAndControllerOwnership(t *testing.T) {
 	t.Parallel()
 
@@ -63,13 +99,21 @@ func TestSplitISPPortsAndControllerOwnership(t *testing.T) {
 	viewSnap := &stubViewSnapshotPort{
 		snap: core.ViewSnapshot{WSID: 3, TabID: 1},
 	}
+	wsDesc := &stubWorkspaceDescriptorPort{
+		desc: WorkspaceDescriptor{ID: 3, Title: "narrow", Root: "/proj/narrow", Branch: "feat/isp", ScopeRef: "w3"},
+	}
+	paneDesc := &stubPaneDescriptorPort{
+		desc: PaneDescriptor{ID: 9, UID: "pn_9", Kind: core.PaneAgent},
+	}
 	popups := &stubPopupPort{}
 
 	app := New(AppOptions{
-		Config:        config.Default(),
-		WorkspaceList: wsList,
-		ViewSnapshot:  viewSnap,
-		Popup:         popups,
+		Config:               config.Default(),
+		WorkspaceList:        wsList,
+		ViewSnapshot:         viewSnap,
+		WorkspaceDescriptors: wsDesc,
+		PaneDescriptors:      paneDesc,
+		Popup:                popups,
 	})
 	defer app.Close()
 
@@ -79,12 +123,29 @@ func TestSplitISPPortsAndControllerOwnership(t *testing.T) {
 		app.composerCtrl == nil || app.projectsCtrl == nil {
 		t.Fatal("expected all domain controllers to be initialized on App")
 	}
+	if app.agentCtrl.views == nil || app.termUI.views == nil || app.diffCtrl.views == nil ||
+		app.filesCtrl.views == nil || app.settingsCtrl.views == nil || app.inboxCtrl.views == nil ||
+		app.groupCtrl.views == nil {
+		t.Fatal("expected domain controllers to own initialized pane view maps")
+	}
 
 	if got := wsListPort(app); got != wsList {
 		t.Fatalf("wsListPort did not return injected narrow WorkspaceListPort")
 	}
 	if got := viewSnapPort(app); got != viewSnap {
 		t.Fatalf("viewSnapPort did not return injected narrow ViewSnapshotPort")
+	}
+	if got := app.wsDescPort(); got != wsDesc {
+		t.Fatalf("wsDescPort did not return injected narrow WorkspaceDescriptorPort")
+	}
+	if got := app.paneDescPort(); got != paneDesc {
+		t.Fatalf("paneDescPort did not return injected narrow PaneDescriptorPort")
+	}
+	if d, ok := app.workspaceDescByID(3); !ok || d.Title != "narrow" || d.ScopeRef != "w3" {
+		t.Fatalf("workspaceDescByID(3) = %+v, %v", d, ok)
+	}
+	if d, ok := app.paneDescPort().DescribePane(3, 9); !ok || d.UID != "pn_9" || d.Kind != core.PaneAgent {
+		t.Fatalf("DescribePane(3, 9) = %+v, %v", d, ok)
 	}
 	if got := popupPort(app); got != popups {
 		t.Fatalf("popupPort did not return injected narrow PopupPort")

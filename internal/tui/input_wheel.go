@@ -62,7 +62,7 @@ func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMa
 		if p == nil || !a.paneRect(p).Contains(x, y) {
 			continue
 		}
-		if ctrl := a.paneController(p.Kind); ctrl != nil {
+		if ctrl := a.paneController(a.paneDesc(p).Kind); ctrl != nil {
 			ctrl.HandleWheel(a, ws, p, wc)
 		}
 		return
@@ -74,7 +74,7 @@ func handleAgentWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if delta == 0 {
 		return
 	}
-	v := a.agentView(p.ID)
+	v := a.agentView(a.paneDesc(p).ID)
 	if v.histSearchActive && len(v.histSearchHits) > 0 && v.histSearchRect.Contains(x, y) {
 		if delta < 0 && v.histSearchIdx > 0 {
 			v.histSearchIdx--
@@ -158,7 +158,7 @@ func handleDiffWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if delta == 0 {
 		return
 	}
-	dv := a.diffView(p.ID)
+	dv := a.diffView(a.paneDesc(p).ID)
 	switch dv.tab {
 	case gitTabPRs:
 		if dv.prListRect.Contains(x, y) {
@@ -211,7 +211,7 @@ func handleFilesWheel(a *App, ws *core.Workspace, p *core.Pane, w PaneWheelConte
 	if delta == 0 {
 		return
 	}
-	fv := a.filesView(p.ID)
+	fv := a.filesView(a.paneDesc(p).ID)
 	scrollTree := fv.focusTree
 	if fv.treeRect.Contains(x, y) {
 		scrollTree = true
@@ -233,17 +233,18 @@ func handleConfigWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if w.Delta == 0 {
 		return
 	}
-	cv := a.settingsCtrl.configView(p.ID)
+	paneID := a.paneDesc(p).ID
+	cv := a.settingsCtrl.configView(paneID)
 	cur := cv.current()
 	cur.selected = max(0, cur.selected+w.Delta)
-	a.settingsCtrl.syncConfigHighlight(cv, p.ID)
+	a.settingsCtrl.syncConfigHighlight(cv, paneID)
 }
 
 func handleInboxWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if w.Delta == 0 {
 		return
 	}
-	iv := a.inboxView(p.ID)
+	iv := a.inboxView(a.paneDesc(p).ID)
 	if iv.detailID != 0 {
 		iv.detailScroll = max(0, iv.detailScroll+w.Delta)
 	} else {
@@ -262,7 +263,7 @@ func handleGroupWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if delta == 0 {
 		return
 	}
-	gv := a.groupCtrl.groupView(p.ID)
+	gv := a.groupCtrl.groupView(a.paneDesc(p).ID)
 	if gv.histSearchActive && gv.histSearchRect.Contains(x, y) {
 		if delta < 0 && gv.histSearchIdx > 0 {
 			gv.histSearchIdx--

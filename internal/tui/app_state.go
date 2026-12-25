@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"dodo/internal/clipboard"
-	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
@@ -194,12 +193,10 @@ type themeState struct {
 	localTerm       string
 }
 
-// sidebarState holds layout focus, sidebar expansion/scroll, key prefix, and persistence stores.
+// sidebarState holds layout focus, sidebar expansion/scroll, key prefix, and MRU persistence.
 type sidebarState struct {
 	focus               FocusTarget
 	windowFocused       bool
-	focusedTermTab      TerminalTabPort
-	focusedTermSess     any
 	sidebarOpen         bool
 	sidebarManual       bool
 	sidebarWidth        int // 0 = auto default; >0 = user-resized width within [min, max]
@@ -213,38 +210,20 @@ type sidebarState struct {
 	launcher            launcherState
 	sidebarMode         sidebarMode
 	groupList           sidebarGroupList
-	showArchivedGroups  bool
 	sidebarAnchor       sidebarSelection
 	sidebarExpanded     map[int]bool           // workspaces explicitly expanded in sidebar
 	sidebarTabExpanded  map[sidebarTabKey]bool // multi-tab workspace tabs explicitly expanded to show panes
 	prefix              string                 // armed chord prefix (e.g. "ctrl+space")
 	bindings            map[string]string
 	termLocked          bool // Zellij-style passthrough lock for FocusTerminal
-	lockedPending       []*tcell.EventKey
-	paste               pasteState
 	keyRouter           *keyRouter
 	mru                 *mruStore
-	compHistory         *composerHistoryStore
 }
 
-// viewState holds per-pane/workspace view caches and external harness detection hook.
-type viewState struct {
-	agentViews      map[int]*agentPaneView
-	termViews       map[int]*termPaneView
-	diffViews       map[int]*diffPaneView
-	filesViews      map[int]*filesPaneView
-	configViews     map[int]*configPaneView
-	inboxViews      map[int]*inboxPaneView
-	groupViews      map[int]*groupPaneView
-	harnessDetectFn func(config.HarnessDetectOptions) []config.ExternalHarnessStatus
-}
-
-// modalState holds active modal overlay stack state.
+// modalState holds active top-level modal overlay pointers.
 type modalState struct {
-	modal         *Modal
-	modalStack    []*Modal
-	formModal     *FormModal
-	inModalAction bool
+	modal     *Modal
+	formModal *FormModal
 }
 
 // frameState holds per-frame layout snapshots, rectangles, and click hitboxes.
@@ -261,7 +240,6 @@ type frameState struct {
 	canvasRect         core.Rect
 	bottomBarRect      core.Rect
 	dividers           []core.Divider
-	groupRailDividers  []groupRailDividerHit
 	clicks             []clickTarget
 	rightClicks        []clickTarget
 	doubleClicks       []clickTarget
@@ -299,34 +277,25 @@ type dragState struct {
 	lastPaneHeaderID    int
 }
 
-// toastState holds transient notifications, inbox polling cursors, and clipboard sequencing.
+// toastState holds transient notifications and clipboard sequencing.
 type toastState struct {
-	paneReturn        notificationReturn
-	toast             string
-	toastLevel        ToastLevel
-	toastAt           time.Time
-	toastUntil        time.Time
-	toastHistory      []toastEntry
-	animFrame         int
-	lastInboxNoticeID uint64
-	lastInboxVer      uint64
-	lastInboxPoll     time.Time
-	clipSeq           atomic.Uint64
-	clipWriteMu       sync.Mutex
-	branchPickerSeq   uint64
-	resumeSeq         uint64
+	paneReturn   notificationReturn
+	toast        string
+	toastLevel   ToastLevel
+	toastAt      time.Time
+	toastUntil   time.Time
+	toastHistory []toastEntry
+	animFrame    int
+	clipSeq      atomic.Uint64
+	clipWriteMu  sync.Mutex
 }
 
-// attentionState holds per-pane attention rings, desktop notify override, and config watcher state.
+// attentionState holds per-pane attention rings and desktop notify override.
 type attentionState struct {
-	attention                paneAttentionTracker
-	attnFocusedScratch       map[int]bool
-	attnVisibleScratch       map[int]bool
-	notifyWriter             io.Writer // optional override for deterministic tests
-	cfgWatcher               *config.ConfigWatcher
-	configWatchErr           string
-	configWatchErrPath       string
-	lastWatchedWorkspaceRoot string
+	attention          paneAttentionTracker
+	attnFocusedScratch map[int]bool
+	attnVisibleScratch map[int]bool
+	notifyWriter       io.Writer // optional override for deterministic tests
 }
 
 // loopState holds event-loop channels, background task tracking, and multi-client attachment state.
@@ -335,7 +304,6 @@ type loopState struct {
 	termNotifyCh           chan struct{}
 	moreTermOutput         bool
 	termDataCh             chan struct{}
-	readyTabs              readyTabQueue
 	clipReadyCh            chan struct{}
 	pendingClipMu          sync.Mutex
 	pendingClipText        string
@@ -348,7 +316,6 @@ type loopState struct {
 	preserveSnapshotOnExit atomic.Bool
 	loopRunning            atomic.Bool
 	detachReq              bool
-	projects               projectPanel
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -364,7 +331,6 @@ type loopState struct {
 	screenMu           sync.Mutex
 
 	userNamePrompted bool
-	groupWaking      map[string]bool
 
 	viewOverride bool
 	viewWSID     int

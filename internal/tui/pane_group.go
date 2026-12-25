@@ -227,12 +227,11 @@ func newGroupPaneView() *groupPaneView {
 }
 
 func (c *groupController) groupView(paneID int) *groupPaneView {
-	a := c.a
-	v, ok := a.groupViews[paneID]
+	v, ok := c.views[paneID]
 	if !ok {
 		v = newGroupPaneView()
 		v.paneID = paneID
-		a.groupViews[paneID] = v
+		c.views[paneID] = v
 	}
 	return v
 }
@@ -261,7 +260,7 @@ func (c *groupController) openGroupPaneWithID(groupID string) {
 		a.viewTabID = targetTabID
 	}
 	if p != nil {
-		paneID := p.ID
+		paneID := a.paneDesc(p).ID
 		v := c.groupView(paneID)
 		if prevTabID != 0 {
 			v.returnTabID = prevTabID
@@ -291,7 +290,7 @@ func (c *groupController) resolvePaneGroup(p *core.Pane, v *groupPaneView) (grou
 	if err != nil {
 		return group.Group{}, nil, nil, nil, err
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	gid := gp.GroupPaneID(paneID)
 	if gid == "" {
 		gid = strings.TrimSpace(v.groupID)
@@ -460,7 +459,7 @@ func (c *groupController) drawGroupPane(ws *core.Workspace, p *core.Pane, r core
 	if p == nil || a.groupQueryPort() == nil {
 		return
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	v := c.groupView(paneID)
 	g, members, active, msgs, err := c.resolvePaneGroup(p, v)
 	roster := groupRoster(members, active)
@@ -516,11 +515,9 @@ func (c *groupController) drawGroupPane(ws *core.Workspace, p *core.Pane, r core
 						uids[d.PaneUID] = true
 					}
 				}
-				for _, pane := range a.workspaceQueryPort().PaneReferences() {
-					if pane != nil && uids[pane.UID] {
-						if state, _, _, _ := paneLiveState(pane); state == "running" {
-							a.tabPaneStatus.groupWorkingCount++
-						}
+				for _, st := range a.paneDescPort().AllPaneLiveStatuses() {
+					if uids[st.PaneUID] && st.State == "running" {
+						a.tabPaneStatus.groupWorkingCount++
 					}
 				}
 			}
@@ -546,7 +543,7 @@ func (c *groupController) drawGroupPane(ws *core.Workspace, p *core.Pane, r core
 		v.railRect = layout.members
 		v.railDivider = core.Rect{X: layout.members.X, Y: layout.members.Y, W: 1, H: layout.members.H}
 		if !a.inPopupRender {
-			a.groupRailDividers = append(a.groupRailDividers, groupRailDividerHit{
+			c.railDividers = append(c.railDividers, groupRailDividerHit{
 				paneID: paneID,
 				rect:   v.railDivider,
 				bounds: inner,

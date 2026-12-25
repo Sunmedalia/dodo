@@ -245,7 +245,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 
 	// 4. Wake members: partial failure warning + cache invalidation + error path.
 	gv := &groupPaneView{groupID: "g1", cacheValid: true}
-	app.groupViews[1] = gv
+	app.groupCtrl.views[1] = gv
 	mp.wakeFn = func(_ context.Context, _ string, _ []string, _ *bool) (group.WakeResult, error) {
 		return group.WakeResult{
 			Woken:  []group.Member{{Alias: "claude"}},

@@ -417,7 +417,7 @@ func (c *inboxController) drawInboxPane(ws *core.Workspace, p *core.Pane, r core
 	if p == nil {
 		return
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	v := a.inboxView(paneID)
 	all := c.inboxAllNewestFirst()
 	unread := 0

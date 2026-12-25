@@ -275,7 +275,7 @@ func (c *settingsController) popConfigPage(v *configPaneView) bool {
 
 func (c *settingsController) cancelConfigPaneThemePreview(paneID int) {
 	a := c.a
-	if v, ok := a.configViews[paneID]; ok && v != nil && v.themePreviewActive {
+	if v, ok := c.views[paneID]; ok && v != nil && v.themePreviewActive {
 		v.themePreviewActive = false
 		v.themePresets = nil
 		a.restoreThemePreview()

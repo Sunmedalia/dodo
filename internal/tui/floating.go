@@ -43,7 +43,8 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	}
 
 	rect := computeFloatingRect(w, h, fp.WidthPct, fp.HeightPct)
-	fp.Pane.Rect = rect
+	fpID := a.paneDesc(fp.Pane).ID
+	a.paneDescPort().SetPaneRect(vs.WSID, fpID, rect)
 	// Fill elevated backing behind the floating overlay so underlying canvas cells don't bleed through.
 	a.fill(rect, a.styles.Base)
 	// Clear any tiled-pane cursor or IME anchor before rendering the floating terminal.
@@ -88,7 +89,7 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 		}
 		return true
 	}
-	if v := a.termUI.termView(fp.Pane.ID); v.isActive() {
+	if v := a.termUI.termView(a.paneDesc(fp.Pane).ID); v.isActive() {
 		a.termUI.handleTerminalCopyModeKey(ws, fp.Pane, tab, v, e, name)
 		return true
 	}

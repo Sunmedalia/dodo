@@ -176,7 +176,8 @@ func (c *groupController) openGroupFileRef(ref group.FileRef) {
 		a.Toast("Workspace unavailable")
 		return
 	}
-	rel, exists, safe := resolveGroupFileRef(ws.Root, ref.Path)
+	wsRoot := workspaceRootOf(a, ws)
+	rel, exists, safe := resolveGroupFileRef(wsRoot, ref.Path)
 	if !safe {
 		a.Toast("Invalid file reference: " + ref.Path)
 		return
@@ -195,14 +196,15 @@ func (c *groupController) openGroupFileRef(ref group.FileRef) {
 		a.Toast("Files preview unavailable")
 		return
 	}
-	fv := a.filesView(fp.ID)
+	fpID := a.paneDesc(fp).ID
+	fv := a.filesView(fpID)
 	a.focus = FocusFiles
-	a.recordMRUFile(ws.Root, rel)
+	a.recordMRUFile(wsRoot, rel)
 	targetLine := 0
 	if ref.StartLine > 0 {
 		targetLine = ref.StartLine - 1
 	}
-	a.filesCtrl.openFileAsync(fc, fp.ID, rel, func() {
+	a.filesCtrl.openFileAsync(fc, fpID, rel, func() {
 		if fc.Snapshot().LoadErr != "" {
 			return
 		}
@@ -327,14 +329,14 @@ func (c *groupController) drawGroupWelcome(r core.Rect, g group.Group, members [
 				offline++
 			}
 		}
-		if (offline > 0 || a.groupWaking[g.ID]) && y+1 < r.Y+r.H {
+		if (offline > 0 || c.waking[g.ID]) && y+1 < r.Y+r.H {
 			y++
 			mark := "⚡"
 			if a.ascii {
 				mark = "*"
 			}
 			btn := fmt.Sprintf("[%s Wake all %d offline member(s)]", mark, offline)
-			if a.groupWaking[g.ID] {
+			if c.waking[g.ID] {
 				btn = fmt.Sprintf("[%s Waking offline member(s)…]", spinnerGlyph(a.animFrame, a.ascii))
 				if a.ascii {
 					btn = fmt.Sprintf("[%s Waking offline member(s)...]", spinnerGlyph(a.animFrame, a.ascii))

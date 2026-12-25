@@ -47,13 +47,13 @@ func (q *readyTabQueue) pop() (*core.TerminalTab, bool) {
 func (a *App) drainReadyTabs() bool {
 	start := time.Now()
 	for {
-		tab, ok := a.readyTabs.pop()
+		tab, ok := a.termUI.readyTabs.pop()
 		if !ok {
 			return false
 		}
 		if tab == nil {
 			if a.termCtrlPort().DrainAllTerminals(core.DefaultTerminalDrainBytes) {
-				a.readyTabs.add(nil)
+				a.termUI.readyTabs.add(nil)
 				return true
 			}
 		} else {
@@ -62,7 +62,7 @@ func (a *App) drainReadyTabs() bool {
 				a.NotifyTerm()
 			}
 			if more {
-				a.readyTabs.add(tab)
+				a.termUI.readyTabs.add(tab)
 				return true
 			}
 		}
