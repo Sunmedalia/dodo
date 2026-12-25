@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/core"
 	"dodo/internal/server/muxrpc"
 	"dodo/internal/terminal"
@@ -31,6 +32,7 @@ func kernelTabToMuxRPC(t core.KernelTabInfo) muxrpc.TabInfo {
 		Index:         t.Index,
 		Title:         t.Title,
 		Active:        t.Active,
+		SyncInput:     t.SyncInput,
 		ActivePaneID:  t.ActivePaneID,
 		ZoomedPaneID:  t.ZoomedPaneID,
 		PaneCount:     t.PaneCount,
@@ -102,6 +104,8 @@ func kernelPaneToMuxRPC(p core.KernelPaneInfo, inspect bool) muxrpc.PaneInfo {
 		BlockSummary:       p.BlockSummary,
 		GroupID:            p.GroupID,
 		State:              p.State,
+		ActiveTermTab:      p.ActiveTermTab,
+		TermTabs:           append([]appport.TerminalTabInfo(nil), p.TermTabs...),
 	}
 }
 
@@ -113,6 +117,11 @@ func kernelWorkspaceToMuxRPC(ws core.KernelWorkspaceInfo, inspect bool) muxrpc.W
 	panes := make([]muxrpc.PaneInfo, 0, len(ws.Panes))
 	for _, p := range ws.Panes {
 		panes = append(panes, kernelPaneToMuxRPC(p, inspect))
+	}
+	var floating *appport.FloatingPaneInfo
+	if ws.Floating != nil {
+		cp := *ws.Floating
+		floating = &cp
 	}
 	return muxrpc.WorkspaceInfo{
 		Ref:            ws.Ref,
@@ -130,6 +139,7 @@ func kernelWorkspaceToMuxRPC(ws core.KernelWorkspaceInfo, inspect bool) muxrpc.W
 		SetupState:     ws.SetupState,
 		SetupMessage:   ws.SetupMessage,
 		CopiedFiles:    append([]string(nil), ws.CopiedFiles...),
+		Floating:       floating,
 		Tabs:           tabs,
 		Panes:          panes,
 	}

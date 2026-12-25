@@ -125,10 +125,14 @@ func (d *ControlDispatcher) OpenFileDomain(ctx context.Context, req muxrpc.OpenF
 // --- Sync Input / Floating Popup ---
 
 func (d *ControlDispatcher) SyncInputDomain(req muxrpc.SyncInputRequest) (muxrpc.SyncInputResult, error) {
+	return d.SyncInputTabDomain(req.Target, "", req.Mode)
+}
+
+func (d *ControlDispatcher) SyncInputTabDomain(workspace, tab, mode string) (muxrpc.SyncInputResult, error) {
 	if err := d.requireReady(); err != nil {
 		return muxrpc.SyncInputResult{}, err
 	}
-	wsID, tabID, enabled, err := d.k.SetSyncInput(req.Target, req.Mode)
+	wsID, tabID, enabled, err := d.k.SetSyncInputTab(workspace, tab, mode)
 	if err != nil {
 		return muxrpc.SyncInputResult{}, err
 	}
@@ -166,9 +170,12 @@ func (d *ControlDispatcher) PopupDomain(req muxrpc.PopupRequest) (muxrpc.PopupRe
 	if pop.PaneID > 0 {
 		resp.Pane = &muxrpc.PaneInfo{
 			PaneID:      pop.PaneID,
+			UID:         pop.PaneUID,
 			WorkspaceID: pop.WorkspaceID,
 			Kind:        string(core.PaneTerminal),
 			Title:       pop.Title,
+			Width:       pop.Width,
+			Height:      pop.Height,
 		}
 	}
 	return resp, nil

@@ -3,6 +3,8 @@ package core
 import (
 	"strings"
 
+	"dodo/internal/appport"
+	"dodo/internal/core/termctrl"
 	"dodo/internal/review"
 	"dodo/internal/terminal"
 )
@@ -370,4 +372,330 @@ func (k *Kernel) TerminalShellPIDs(wsFilter string) (daemonID, root string, entr
 		}
 	}
 	return m.daemonID, m.root, entries, nil
+}
+
+// KernelTerminalFrameSnapshot pairs a captured TerminalFrame with pane routing
+// identity and monotonic sideband counters for deduplicated 60fps streaming.
+type KernelTerminalFrameSnapshot struct {
+	PaneID        int
+	Frame         appport.TerminalFrame
+	ClipboardSeq  uint64
+	ClipboardText string
+	NotifySeq     uint64
+	NotifyTitle   string
+	NotifyBody    string
+}
+
+// SnapshotTerminalFrame captures a full run-length encoded viewport frame for
+// target (optionally resizing when width > 0 && height > 0).
+func (k *Kernel) SnapshotTerminalFrame(target string, width, height int) (appport.TerminalFrame, error) {
+	snap, err := k.SnapshotTerminalFrameWithSideband(target, width, height)
+	if err != nil {
+		return appport.TerminalFrame{}, err
+	}
+	return snap.Frame, nil
+}
+
+// SnapshotTerminalFrameWithSideband captures a full TerminalFrame together with
+// pane routing metadata and OSC 52 / desktop-notification sideband sequence IDs.
+func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height int) (KernelTerminalFrameSnapshot, error) {
+	if err := k.requireManager(); err != nil {
+		return KernelTerminalFrameSnapshot{}, err
+	}
+	target = k.PreResolveAgentTarget(target)
+	k.FlushTargetTerminal(target)
+
+	m := k.m
+	m.mu.RLock()
+	_, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.RUnlock()
+		return KernelTerminalFrameSnapshot{}, err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return KernelTerminalFrameSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	paneID := p.ID
+	paneUID := p.UID
+	paneCustomTitle := strings.TrimSpace(p.CustomTitle)
+	paneRectW, paneRectH := p.Rect.W, p.Rect.H
+	t := p.ActiveTerminal()
+	m.mu.RUnlock()
+
+	if t == nil {
+		w, h := width, height
+		if w <= 0 {
+			w = max(1, paneRectW)
+		}
+		if h <= 0 {
+			h = max(1, paneRectH)
+		}
+		return KernelTerminalFrameSnapshot{
+			PaneID: paneID,
+			Frame: appport.TerminalFrame{
+				PaneUID: paneUID,
+				Width:   w,
+				Height:  h,
+				Full:    true,
+				Title:   paneCustomTitle,
+				Exited:  true,
+			},
+		}, nil
+	}
+
+	t.VTMu.Lock()
+	tabID := t.ID
+	tabTitle := t.Title
+	tabCustom := t.CustomTitle
+	exited := t.Exited
+	exitCode := t.ExitCode
+	sess := t.Session
+	if sess == nil {
+		t.VTMu.Unlock()
+		w, h := width, height
+		if w <= 0 {
+			w = max(1, paneRectW)
+		}
+		if h <= 0 {
+			h = max(1, paneRectH)
+		}
+		title := paneCustomTitle
+		if title == "" {
+			title = tabTitle
+		}
+		return KernelTerminalFrameSnapshot{
+			PaneID: paneID,
+			Frame: appport.TerminalFrame{
+				PaneUID:  paneUID,
+				TabID:    tabID,
+				Width:    w,
+				Height:   h,
+				Full:     true,
+				Title:    title,
+				Exited:   exited,
+				ExitCode: exitCode,
+			},
+		}, nil
+	}
+
+	w, h, allowResize := width, height, true
+	if w <= 0 || h <= 0 {
+		allowResize = false
+		_, vtW, vtH, _, _ := sess.VTGeometry()
+		w, h = vtW, vtH
+		if w <= 0 {
+			w = max(1, sess.Width)
+		}
+		if h <= 0 {
+			h = max(1, sess.Height)
+		}
+	}
+	vp, _ := sess.SnapshotViewport(w, h, 0, allowResize, nil)
+	modes := sess.ModeSnapshot()
+	prog := sess.ProgressState()
+	sideband := sess.SidebandState()
+	sessTitle := sess.TitleString()
+	t.VTMu.Unlock()
+
+	title := paneCustomTitle
+	if title == "" {
+		if tabCustom && strings.TrimSpace(tabTitle) != "" {
+			title = tabTitle
+		} else if strings.TrimSpace(sessTitle) != "" {
+			title = sessTitle
+		} else {
+			title = tabTitle
+		}
+	}
+	encodedModes := termctrl.EncodeTerminalModes(modes)
+	encodedModes.AltScreen = vp.AltScreen
+	encodedModes.CursorHidden = vp.CursorHidden
+	if !vp.CursorHidden {
+		encodedModes.CursorShape = uint8(vp.CursorShape)
+	}
+
+	rows := termctrl.EncodeViewportRows(vp.Cells, vp.Width, vp.Height, 0)
+	return KernelTerminalFrameSnapshot{
+		PaneID: paneID,
+		Frame: appport.TerminalFrame{
+			PaneUID:       paneUID,
+			TabID:         tabID,
+			FeedSeq:       vp.FeedSeq,
+			Width:         vp.Width,
+			Height:        vp.Height,
+			Full:          true,
+			Rows:          rows,
+			CursorX:       vp.CursorX,
+			CursorY:       vp.CursorY,
+			ScrollbackLen: vp.ScrollbackLen,
+			Title:         title,
+			Exited:        exited,
+			ExitCode:      exitCode,
+			Modes:         encodedModes,
+			ProgressState: uint8(prog.State),
+			ProgressValue: prog.Percent,
+		},
+		ClipboardSeq:  sideband.ClipboardSeq,
+		ClipboardText: sideband.ClipboardText,
+		NotifySeq:     sideband.NotifySeq,
+		NotifyTitle:   sideband.NotifyTitle,
+		NotifyBody:    sideband.NotifyBody,
+	}, nil
+}
+
+// FetchTerminalScrollback returns a styled range of scrollback/viewport rows
+// together with geometry and working-directory metadata for Copy Mode & scrolling.
+func (k *Kernel) FetchTerminalScrollback(req appport.TerminalScrollbackRequest) (appport.TerminalScrollbackPage, error) {
+	if err := k.requireManager(); err != nil {
+		return appport.TerminalScrollbackPage{}, err
+	}
+	target := k.PreResolveAgentTarget(req.Target)
+	k.FlushTargetTerminal(target)
+
+	m := k.m
+	m.mu.RLock()
+	ws, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.RUnlock()
+		return appport.TerminalScrollbackPage{}, err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return appport.TerminalScrollbackPage{}, appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	paneUID := p.UID
+	wsRoot := ws.Root
+	t := p.ActiveTerminal()
+	m.mu.RUnlock()
+
+	if t == nil {
+		return appport.TerminalScrollbackPage{
+			PaneUID: paneUID,
+			CWD:     wsRoot,
+		}, nil
+	}
+
+	t.VTMu.Lock()
+	sess := t.Session
+	dir := t.Dir
+	if sess == nil {
+		t.VTMu.Unlock()
+		cwd := dir
+		if cwd == "" {
+			cwd = wsRoot
+		}
+		return appport.TerminalScrollbackPage{
+			PaneUID: paneUID,
+			CWD:     cwd,
+		}, nil
+	}
+	w, h, sbLen, totalRows, startRow, numRows, cells := sess.SnapshotScrollbackRange(req.Offset, req.Limit)
+	cwd := sess.CWDString()
+	t.VTMu.Unlock()
+
+	if cwd == "" {
+		cwd = sess.EffectiveCWD()
+	}
+	if cwd == "" {
+		cwd = dir
+	}
+	if cwd == "" {
+		cwd = wsRoot
+	}
+	rows := termctrl.EncodeViewportRows(cells, w, numRows, startRow)
+	return appport.TerminalScrollbackPage{
+		PaneUID:       paneUID,
+		Width:         w,
+		Height:        h,
+		ScrollbackLen: sbLen,
+		TotalRows:     totalRows,
+		StartRow:      startRow,
+		CWD:           cwd,
+		Rows:          rows,
+	}, nil
+}
+
+// SendTerminalMouse forwards a structured mouse action into a terminal pane's
+// active PTY session.
+func (k *Kernel) SendTerminalMouse(req appport.TerminalMouseRequest) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	target := k.PreResolveAgentTarget(req.Target)
+
+	m := k.m
+	m.mu.RLock()
+	_, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.RUnlock()
+		return err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	t := p.ActiveTerminal()
+	m.mu.RUnlock()
+
+	if t == nil {
+		return appport.NewError(appport.CodeInvalidArgument, "target terminal pane has no running shell")
+	}
+	var mods terminal.MouseMod
+	if req.Shift {
+		mods |= terminal.MouseModShift
+	}
+	if req.Alt {
+		mods |= terminal.MouseModAlt
+	}
+	if req.Ctrl {
+		mods |= terminal.MouseModCtrl
+	}
+
+	t.VTMu.Lock()
+	defer t.VTMu.Unlock()
+	if t.Exited || t.Session == nil {
+		return appport.NewError(appport.CodeInvalidArgument, "target terminal pane has no running shell")
+	}
+	if err := t.Session.SendMouseAction(req.Kind, req.Button, req.X, req.Y, mods); err != nil {
+		return appport.NewError(appport.CodeInvalidArgument, err.Error())
+	}
+	return nil
+}
+
+// SendTerminalFocus forwards DEC ?1004 focus/blur notifications to target's active terminal session.
+func (k *Kernel) SendTerminalFocus(target string, focused bool) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	target = k.PreResolveAgentTarget(target)
+
+	m := k.m
+	m.mu.RLock()
+	_, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.RUnlock()
+		return err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	t := p.ActiveTerminal()
+	m.mu.RUnlock()
+
+	if t == nil {
+		return appport.NewError(appport.CodeInvalidArgument, "target terminal pane has no running shell")
+	}
+	t.VTMu.Lock()
+	defer t.VTMu.Unlock()
+	if t.Session == nil {
+		return appport.NewError(appport.CodeInvalidArgument, "target terminal pane has no running shell")
+	}
+	if focused {
+		t.Session.Focus()
+	} else {
+		t.Session.Blur()
+	}
+	return nil
 }

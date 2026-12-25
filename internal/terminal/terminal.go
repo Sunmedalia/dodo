@@ -182,6 +182,7 @@ type Session struct {
 	autoWindowBytes              int
 	autoWindowChunks             int
 	MouseReporting               bool
+	MouseSGR                     bool
 	BracketedPaste               bool
 	AltScreen                    bool
 	AltScroll                    bool
@@ -207,6 +208,11 @@ type Session struct {
 	osc133                       osc133Tracker
 	osc99                        osc99Tracker
 	progress                     ProgressInfo
+	lastClipboardSeq             uint64
+	lastClipboardText            string
+	lastNotifySeq                uint64
+	lastNotifyTitle              string
+	lastNotifyBody               string
 	onBell                       func()
 	onClipboard                  func(string)
 	onCommandFinished            func(exitCode int, hasCode bool)

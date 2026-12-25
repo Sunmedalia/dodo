@@ -19,6 +19,9 @@ var (
 	_ muxrpc.OrchestrationControlService = (*core.OrchestrationService)(nil)
 	_ muxrpc.DiagnosticsBackend          = (*DiagnosticsService)(nil)
 	_ muxrpc.WorkbenchDomainsBackend     = (*WorkbenchDomainService)(nil)
+	_ muxrpc.TerminalStreamBackend       = (*ControlDispatcher)(nil)
+	_ muxrpc.AgentStreamBackend          = (*ControlDispatcher)(nil)
+	_ muxrpc.TerminalStreamOpsBackend    = (*ControlDispatcher)(nil)
 )
 
 // ControlDispatcher is the inbound control-plane coordinator sitting above
@@ -73,6 +76,7 @@ func (d *ControlDispatcher) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterOrchestrationHandlers(r, d.m.Orchestration())
 	muxrpc.RegisterDiagnosticsHandlers(r, d.diag)
 	muxrpc.RegisterWorkbenchDomainHandlers(r, d.wb)
+	muxrpc.RegisterStreamHandlers(r, d)
 	return r
 }
 

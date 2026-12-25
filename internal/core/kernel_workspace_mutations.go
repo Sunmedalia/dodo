@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/events"
 )
 
 // KernelCreateTabOptions configures creating a new workspace tab.
@@ -44,6 +46,8 @@ type KernelPopupResult struct {
 	PaneID      int
 	PaneUID     string
 	Title       string
+	Width       int
+	Height      int
 }
 
 // --- Layout Presets, Balance, Sync Input, Popup ---
@@ -101,32 +105,210 @@ func (k *Kernel) BalanceLayout(wsTarget string) (ResolvedPane, error) {
 	return rp, nil
 }
 
-// SetSyncInput enables, disables, or toggles broadcast input on wsTarget's active tab.
+// SetSyncInput enables, disables, or toggles broadcast input on wsTarget's active tab
+// (or on the specific tab when wsTarget is a scoped tab ref or tab UID).
 func (k *Kernel) SetSyncInput(wsTarget, mode string) (wsID, tabID int, enabled bool, err error) {
+	return k.SetSyncInputTab(wsTarget, "", mode)
+}
+
+// SetSyncInputTab enables, disables, or toggles broadcast input on the resolved (workspace, tab).
+func (k *Kernel) SetSyncInputTab(wsSpec, tabSpec, mode string) (wsID, tabID int, enabled bool, err error) {
 	if err := k.requireManager(); err != nil {
 		return 0, 0, false, err
 	}
 	m := k.m
 	m.mu.Lock()
-	ws := k.findWorkspaceByTargetRLocked(wsTarget)
-	if ws == nil || ws.WorkspaceTab == nil {
+	wsTrim := strings.TrimSpace(wsSpec)
+	tabTrim := strings.TrimSpace(tabSpec)
+	if tabTrim == "" && wsTrim != "" {
+		if ValidEntityUID(wsTrim, UIDPrefixTab) {
+			wsTrim, tabTrim = "", wsTrim
+		} else if ref, ok := ParseScopedRef(wsTrim); ok && ref.Kind == ScopedRefTab {
+			wsTrim, tabTrim = "", wsTrim
+		}
+	}
+	ws, tab, rErr := k.resolveWorkspaceAndTabRLocked(wsTrim, tabTrim)
+	if rErr != nil {
 		m.mu.Unlock()
-		return 0, 0, false, appport.NewError(appport.CodeNotFound, "workspace not found")
+		return 0, 0, false, rErr
 	}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "on", "true", "1", "enable":
-		ws.WorkspaceTab.SyncInput = true
+		tab.SyncInput = true
 	case "off", "false", "0", "disable":
-		ws.WorkspaceTab.SyncInput = false
+		tab.SyncInput = false
 	default:
-		ws.WorkspaceTab.SyncInput = !ws.WorkspaceTab.SyncInput
+		tab.SyncInput = !tab.SyncInput
 	}
 	wsID = ws.ID
-	tabID = ws.WorkspaceTab.ID
-	enabled = ws.WorkspaceTab.SyncInput
+	tabID = tab.ID
+	enabled = tab.SyncInput
 	m.mu.Unlock()
 	m.emitChange()
 	return wsID, tabID, enabled, nil
+}
+
+// SetSplitRatio sets the exact split ratio (clamped to [0.15, 0.85]) on the BSP
+// divider separating LeftPaneID/RightPaneID or the matching ancestor split of
+// req.Target along req.Axis.
+func (k *Kernel) SetSplitRatio(req appport.SetSplitRatioRequest) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	var wantAxis SplitAxis
+	hasAxis := false
+	switch strings.ToLower(strings.TrimSpace(req.Axis)) {
+	case "":
+	case "horizontal", "h":
+		wantAxis = SplitHorizontal
+		hasAxis = true
+	case "vertical", "v":
+		wantAxis = SplitVertical
+		hasAxis = true
+	default:
+		return appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid split axis %q (expected horizontal or vertical)", req.Axis))
+	}
+
+	target := strings.TrimSpace(req.Target)
+	if target != "" {
+		target = k.PreResolveAgentTarget(target)
+	}
+
+	m := k.m
+	m.mu.Lock()
+	var ws *Workspace
+	var tab *WorkspaceTab
+	var splitNode *LayoutNode
+
+	if req.LeftPaneID > 0 && req.RightPaneID > 0 {
+		if strings.TrimSpace(req.Workspace) != "" || strings.TrimSpace(req.Tab) != "" {
+			var err error
+			ws, tab, err = k.resolveWorkspaceAndTabRLocked(req.Workspace, req.Tab)
+			if err != nil {
+				m.mu.Unlock()
+				return err
+			}
+			splitNode = findSeparatingSplitNode(tab.Layout, req.LeftPaneID, req.RightPaneID)
+		} else {
+			for _, candWS := range m.workspaces {
+				for _, candTab := range candWS.tabs {
+					if candTab == nil || candTab.Layout == nil {
+						continue
+					}
+					if n := findSeparatingSplitNode(candTab.Layout, req.LeftPaneID, req.RightPaneID); n != nil {
+						ws = candWS
+						tab = candTab
+						splitNode = n
+						break
+					}
+				}
+				if splitNode != nil {
+					break
+				}
+			}
+		}
+	} else if target != "" {
+		var p *Pane
+		var err error
+		ws, p, err = k.resolveTargetRLocked(target)
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		if p == nil || p.tab == nil || p.tab.Layout == nil {
+			m.mu.Unlock()
+			return appport.NewError(appport.CodeNotFound, "target pane has no split layout")
+		}
+		tab = p.tab
+		splitNode = findAncestorSplitNode(tab.Layout, p.ID, hasAxis, wantAxis)
+	} else {
+		var err error
+		ws, tab, err = k.resolveWorkspaceAndTabRLocked(req.Workspace, req.Tab)
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		if tab.Layout != nil && !tab.Layout.IsLeaf() {
+			if !hasAxis || tab.Layout.Axis == wantAxis {
+				splitNode = tab.Layout
+			} else if tab.ActivePaneID > 0 {
+				splitNode = findAncestorSplitNode(tab.Layout, tab.ActivePaneID, true, wantAxis)
+			}
+		}
+	}
+
+	if splitNode == nil || ws == nil || tab == nil {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeNotFound, "matching split divider not found")
+	}
+	clamped := clampRatio(req.Ratio)
+	splitNode.Ratio = clamped
+	wsID, tabID := ws.ID, tab.ID
+	m.mu.Unlock()
+
+	m.publishEvent(events.Event{
+		Type:        "layout.changed",
+		WorkspaceID: wsID,
+		TabID:       tabID,
+		Detail:      fmt.Sprintf("split_ratio=%.4f", clamped),
+	})
+	m.emitChange()
+	return nil
+}
+
+func findSeparatingSplitNode(root *LayoutNode, leftPaneID, rightPaneID int) *LayoutNode {
+	if root == nil || root.IsLeaf() {
+		return nil
+	}
+	leftHasL := root.Left.FindLeaf(leftPaneID) != nil
+	rightHasR := root.Right.FindLeaf(rightPaneID) != nil
+	if leftHasL && rightHasR {
+		return root
+	}
+	leftHasR := root.Left.FindLeaf(rightPaneID) != nil
+	rightHasL := root.Right.FindLeaf(leftPaneID) != nil
+	if leftHasR && rightHasL {
+		return root
+	}
+	if n := findSeparatingSplitNode(root.Left, leftPaneID, rightPaneID); n != nil {
+		return n
+	}
+	return findSeparatingSplitNode(root.Right, leftPaneID, rightPaneID)
+}
+
+func findAncestorSplitNode(root *LayoutNode, paneID int, filterAxis bool, axis SplitAxis) *LayoutNode {
+	if root == nil || paneID <= 0 {
+		return nil
+	}
+	var path []*LayoutNode
+	var walk func(*LayoutNode) bool
+	walk = func(cur *LayoutNode) bool {
+		if cur == nil {
+			return false
+		}
+		path = append(path, cur)
+		if cur.IsLeaf() {
+			if cur.PaneID == paneID {
+				return true
+			}
+			path = path[:len(path)-1]
+			return false
+		}
+		if walk(cur.Left) || walk(cur.Right) {
+			return true
+		}
+		path = path[:len(path)-1]
+		return false
+	}
+	if !walk(root) {
+		return nil
+	}
+	for i := len(path) - 2; i >= 0; i-- {
+		if !filterAxis || path[i].Axis == axis {
+			return path[i]
+		}
+	}
+	return nil
 }
 
 // Popup opens, toggles, or closes a floating terminal popup in opts.Target's workspace.
@@ -162,6 +344,8 @@ func (k *Kernel) Popup(opts KernelPopupOptions) (KernelPopupResult, error) {
 	}
 	if fp != nil {
 		res.Title = fp.Title
+		res.Width = fp.WidthPct
+		res.Height = fp.HeightPct
 		if fp.Pane != nil {
 			res.PaneID = fp.Pane.ID
 			res.PaneUID = fp.Pane.UID

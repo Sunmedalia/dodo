@@ -445,3 +445,258 @@ func (k *Kernel) CanDeliverGroupEvent(ev events.Event, verifiedCallerUID, caller
 	}
 	return true
 }
+
+// --- Terminal Sub-Tab Lifecycle & Agent Stream Helpers ---
+
+func terminalTabInfoSnapshot(t *TerminalTab, idx int, active bool) appport.TerminalTabInfo {
+	if t == nil {
+		return appport.TerminalTabInfo{Index: idx, Active: active}
+	}
+	t.VTMu.Lock()
+	title := t.Title
+	custom := t.CustomTitle
+	exited := t.Exited
+	exitCode := t.ExitCode
+	sess := t.Session
+	t.VTMu.Unlock()
+	if !custom && sess != nil {
+		if st := strings.TrimSpace(sess.TitleString()); st != "" {
+			title = st
+		}
+	}
+	return appport.TerminalTabInfo{
+		ID:          t.ID,
+		Index:       idx,
+		Title:       title,
+		CustomTitle: custom,
+		Active:      active,
+		Exited:      exited,
+		ExitCode:    exitCode,
+		UnreadAlert: t.UnreadAlert.Load(),
+	}
+}
+
+func terminalTabsSnapshotRLocked(p *Pane) (int, []appport.TerminalTabInfo) {
+	if p == nil || p.Kind != PaneTerminal || len(p.Terms) == 0 {
+		return 0, nil
+	}
+	activeIdx := p.ActiveTab
+	if activeIdx < 0 || activeIdx >= len(p.Terms) {
+		activeIdx = 0
+	}
+	tabs := make([]appport.TerminalTabInfo, 0, len(p.Terms))
+	for i, t := range p.Terms {
+		tabs = append(tabs, terminalTabInfoSnapshot(t, i, i == activeIdx))
+	}
+	return activeIdx, tabs
+}
+
+// ListTerminalTabs returns all live terminal sub-tabs inside target.
+func (k *Kernel) ListTerminalTabs(target string) ([]appport.TerminalTabInfo, error) {
+	if err := k.requireManager(); err != nil {
+		return nil, err
+	}
+	target = k.PreResolveAgentTarget(target)
+	m := k.m
+	m.mu.RLock()
+	_, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.RUnlock()
+		return nil, err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return nil, appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	_, tabs := terminalTabsSnapshotRLocked(p)
+	m.mu.RUnlock()
+	if tabs == nil {
+		return []appport.TerminalTabInfo{}, nil
+	}
+	return tabs, nil
+}
+
+// NewTerminalTab spawns and activates a new terminal sub-tab inside target.
+func (k *Kernel) NewTerminalTab(target, title string) (appport.TerminalTabInfo, error) {
+	if err := k.requireManager(); err != nil {
+		return appport.TerminalTabInfo{}, err
+	}
+	target = k.PreResolveAgentTarget(target)
+	m := k.m
+	m.mu.Lock()
+	ws, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.Unlock()
+		return appport.TerminalTabInfo{}, err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.Unlock()
+		return appport.TerminalTabInfo{}, appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	dir := ws.Root
+	if cur := p.ActiveTerminal(); cur != nil && cur.Dir != "" {
+		dir = cur.Dir
+	}
+	newTab := m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{
+		Dir:   dir,
+		Title: strings.TrimSpace(title),
+	})
+	idx := p.ActiveTab
+	wsID, paneID := ws.ID, p.ID
+	wsTabID := 0
+	if p.tab != nil {
+		wsTabID = p.tab.ID
+	}
+	info := terminalTabInfoSnapshot(newTab, idx, true)
+	m.mu.Unlock()
+
+	m.PublishPaneOutput(wsID, wsTabID, paneID)
+	m.emitChange()
+	return info, nil
+}
+
+// SwitchTerminalTab switches target's active terminal sub-tab to 0-based tabIndex.
+func (k *Kernel) SwitchTerminalTab(target string, tabIndex int) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	target = k.PreResolveAgentTarget(target)
+	m := k.m
+	m.mu.Lock()
+	ws, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	if tabIndex < 0 || tabIndex >= len(p.Terms) {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("terminal tab index %d out of range (0..%d)", tabIndex, max(0, len(p.Terms)-1)))
+	}
+	changed := p.ActiveTab != tabIndex
+	p.ActiveTab = tabIndex
+	wsID, paneID := ws.ID, p.ID
+	wsTabID := 0
+	if p.tab != nil {
+		wsTabID = p.tab.ID
+	}
+	m.mu.Unlock()
+
+	if changed {
+		m.PublishPaneOutput(wsID, wsTabID, paneID)
+		m.emitChange()
+	}
+	return nil
+}
+
+// CloseTerminalTab closes the terminal sub-tab at 0-based tabIndex inside target.
+func (k *Kernel) CloseTerminalTab(target string, tabIndex int) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	target = k.PreResolveAgentTarget(target)
+	m := k.m
+	m.mu.Lock()
+	ws, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	if tabIndex < 0 || tabIndex >= len(p.Terms) {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("terminal tab index %d out of range (0..%d)", tabIndex, max(0, len(p.Terms)-1)))
+	}
+	wsID, paneID := ws.ID, p.ID
+	wsTabID := 0
+	if p.tab != nil {
+		wsTabID = p.tab.ID
+	}
+	termTab := p.Terms[tabIndex]
+	_, closeErr := m.closeTerminalTabCascadeLocked(ws, p, termTab)
+	stillAlive := ws.Panes[paneID] != nil || (ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID)
+	m.mu.Unlock()
+
+	if closeErr != nil {
+		return appport.NewError(appport.CodeInvalidArgument, closeErr.Error())
+	}
+	if stillAlive {
+		m.PublishPaneOutput(wsID, wsTabID, paneID)
+	}
+	m.emitChange()
+	return nil
+}
+
+// RestartTerminalTab replaces target's active terminal sub-tab with a fresh shell,
+// preserving its sub-tab slot, working directory, and custom title.
+func (k *Kernel) RestartTerminalTab(target string) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	target = k.PreResolveAgentTarget(target)
+	m := k.m
+	m.mu.Lock()
+	ws, p, err := k.resolveTargetRLocked(target)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if p.Kind != PaneTerminal {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeInvalidArgument, "target pane is not a terminal pane")
+	}
+	var dir, customTitle string
+	var oldSess *terminal.Session
+	oldIdx := p.ActiveTab
+	if oldIdx < 0 || oldIdx >= len(p.Terms) {
+		oldIdx = 0
+	}
+	if old := p.ActiveTerminal(); old != nil {
+		dir = old.Dir
+		if tTitle, tCustom := old.TitleSnapshot(); tCustom {
+			customTitle = tTitle
+		}
+		old.VTMu.Lock()
+		oldSess = old.Session
+		old.Session = nil
+		old.VTMu.Unlock()
+	}
+	newTab := m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{
+		Dir:   dir,
+		Title: customTitle,
+	})
+	// Place newTab into oldIdx if replacing an existing slot so tab ordering is preserved.
+	if len(p.Terms) > 1 && oldIdx < len(p.Terms)-1 {
+		p.Terms[oldIdx] = newTab
+		p.Terms = p.Terms[:len(p.Terms)-1]
+		p.ActiveTab = oldIdx
+	}
+	wsID, paneID := ws.ID, p.ID
+	wsTabID := 0
+	if p.tab != nil {
+		wsTabID = p.tab.ID
+	}
+	m.mu.Unlock()
+
+	if oldSess != nil {
+		go oldSess.Close()
+	}
+	m.PublishPaneOutput(wsID, wsTabID, paneID)
+	m.emitChange()
+	return nil
+}
+
+// AgentRevision reports the current monotonic revision and liveness of agent paneID.
+func (k *Kernel) AgentRevision(paneID int) (uint64, bool) {
+	ag, ok := k.PaneAgent(paneID)
+	if !ok || ag == nil {
+		return 0, false
+	}
+	return ag.Revision(), true
+}

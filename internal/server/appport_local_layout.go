@@ -36,6 +36,7 @@ func tabInfoToAppPort(t muxrpc.TabInfo) appport.TabInfo {
 		ZoomedPaneID: t.ZoomedPaneID,
 		PaneCount:    t.PaneCount,
 		HiddenCount:  t.HiddenCount,
+		SyncInput:    t.SyncInput,
 		Layout:       layoutNodeSpecToAppPort(t.Layout),
 	}
 }
@@ -80,6 +81,8 @@ func paneInfoToAppPort(ws muxrpc.WorkspaceInfo, p muxrpc.PaneInfo) appport.PaneI
 		PendingPermissions: p.PendingPermissions,
 		Blocked:            p.Blocked,
 		BlockSummary:       p.BlockSummary,
+		ActiveTermTab:      p.ActiveTermTab,
+		TermTabs:           append([]appport.TerminalTabInfo(nil), p.TermTabs...),
 	}
 }
 
@@ -87,6 +90,11 @@ func workspaceInfoToAppPort(ws muxrpc.WorkspaceInfo) appport.WorkspaceInfo {
 	tabs := make([]appport.TabInfo, 0, len(ws.Tabs))
 	for _, t := range ws.Tabs {
 		tabs = append(tabs, tabInfoToAppPort(t))
+	}
+	var floating *appport.FloatingPaneInfo
+	if ws.Floating != nil {
+		cp := *ws.Floating
+		floating = &cp
 	}
 	info := appport.WorkspaceInfo{
 		ID:             ws.ID,
@@ -103,6 +111,7 @@ func workspaceInfoToAppPort(ws muxrpc.WorkspaceInfo) appport.WorkspaceInfo {
 		SetupState:     ws.SetupState,
 		SetupMessage:   ws.SetupMessage,
 		PendingReviews: ws.PendingReviews,
+		Floating:       floating,
 		Tabs:           tabs,
 	}
 	for _, p := range ws.Panes {

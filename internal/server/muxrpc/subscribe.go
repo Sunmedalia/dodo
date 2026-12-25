@@ -3,24 +3,31 @@ package muxrpc
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 )
 
-// SubscribeRequest carries transport-free subscription options for `mux events` and `mux follow`.
+// SubscribeRequest carries transport-free subscription options for `mux events`,
+// `mux follow`, live 60fps terminal streaming, and incremental agent streaming.
 type SubscribeRequest struct {
 	Kind             string
 	Target           string
 	Types            []string
 	Replay           bool
 	SinceSeq         uint64
+	SinceRevision    uint64
 	ExpectedDaemonID string
 	NoFollow         bool
 	Limit            int
 	ANSI             bool
 	ScrollbackLines  int
 	IncludeSnapshot  bool
+	Width            int
+	Height           int
+	MaxFPS           int
 	CallerPaneUID    string
 	CallerPaneRef    string
 }
@@ -36,6 +43,16 @@ type StreamEvent struct {
 // SubscribeBackend streams transport-free events and terminal follow updates.
 type SubscribeBackend interface {
 	SubscribeStream(ctx context.Context, peerPID int, req SubscribeRequest, onReady func() error, emit func(StreamEvent) error) error
+}
+
+// TerminalStreamBackend streams 60fps dirty-row TerminalFrame updates.
+type TerminalStreamBackend interface {
+	SubscribeTerminalStream(ctx context.Context, req appport.TerminalStreamRequest, onReady func() error, emit func(appport.TerminalFrame) error) error
+}
+
+// AgentStreamBackend streams incremental AgentStreamEvent updates.
+type AgentStreamBackend interface {
+	SubscribeAgentStream(ctx context.Context, target string, sinceRevision uint64, onReady func() error, emit func(appport.AgentStreamEvent) error) error
 }
 
 // SubscribeHandler translates daemon subscribe payloads and MuxEvent frames to SubscribeBackend.
@@ -93,18 +110,67 @@ func (h *SubscribeHandler) HandleSubscribeRPC(ctx context.Context, payload json.
 	if err := DecodeOptionalJSON(payload, &req); err != nil {
 		return InvalidControl(err.Error())
 	}
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	switch kind {
+	case daemon.SubscribeKindTerminal:
+		tb, ok := h.backend.(TerminalStreamBackend)
+		if !ok {
+			return InvalidControl("terminal streaming unavailable")
+		}
+		err := tb.SubscribeTerminalStream(ctx, appport.TerminalStreamRequest{
+			Target: req.Target,
+			Width:  req.Width,
+			Height: req.Height,
+			MaxFPS: req.MaxFPS,
+		}, func() error {
+			return emit(nil)
+		}, func(frame appport.TerminalFrame) error {
+			raw, mErr := json.Marshal(frame)
+			if mErr != nil {
+				return nil
+			}
+			return emit(raw)
+		})
+		if err != nil {
+			return MapDomainError(err)
+		}
+		return nil
+	case daemon.SubscribeKindAgent:
+		ab, ok := h.backend.(AgentStreamBackend)
+		if !ok {
+			return InvalidControl("agent streaming unavailable")
+		}
+		err := ab.SubscribeAgentStream(ctx, req.Target, req.SinceRevision, func() error {
+			return emit(nil)
+		}, func(ev appport.AgentStreamEvent) error {
+			raw, mErr := json.Marshal(ev)
+			if mErr != nil {
+				return nil
+			}
+			return emit(raw)
+		})
+		if err != nil {
+			return MapDomainError(err)
+		}
+		return nil
+	}
+
 	in := SubscribeRequest{
 		Kind:             req.Kind,
 		Target:           req.Target,
 		Types:            req.Types,
 		Replay:           req.Replay,
 		SinceSeq:         req.SinceSeq,
+		SinceRevision:    req.SinceRevision,
 		ExpectedDaemonID: req.ExpectedDaemonID,
 		NoFollow:         req.NoFollow,
 		Limit:            req.Limit,
 		ANSI:             req.ANSI,
 		ScrollbackLines:  req.ScrollbackLines,
 		IncludeSnapshot:  req.IncludeSnapshot,
+		Width:            req.Width,
+		Height:           req.Height,
+		MaxFPS:           req.MaxFPS,
 		CallerPaneUID:    req.CallerPaneUID,
 		CallerPaneRef:    req.CallerPaneRef,
 	}

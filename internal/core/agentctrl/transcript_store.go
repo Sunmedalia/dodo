@@ -21,6 +21,7 @@ type transcriptStore struct {
 	itemsVer  uint64
 	itemsSnap atomic.Pointer[cachedItemsSnap]
 	itemSeq   int
+	watchers  changeWatchHub
 }
 
 func (t *transcriptStore) init(ctrl *AgentController) {
