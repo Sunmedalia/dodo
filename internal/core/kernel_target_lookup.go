@@ -192,6 +192,9 @@ func (k *Kernel) resolveOpaqueUIDRLocked(raw string) (*Workspace, *Pane, bool, e
 					return ws, p, true, nil
 				}
 			}
+			if ws.Floating != nil && ws.Floating.Pane != nil && strings.EqualFold(ws.Floating.Pane.UID, s) {
+				return ws, ws.Floating.Pane, true, nil
+			}
 		}
 		return nil, nil, true, appport.NewError(appport.CodeNotFound, "pane uid "+s+" not found")
 	}

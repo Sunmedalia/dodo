@@ -1,0 +1,163 @@
+package app
+
+import (
+	"fmt"
+
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
+)
+
+func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
+	return []kit.PickerItem{
+		{ID: "split_right_terminal", Title: "Split Right (Terminal)", Category: "Split", CategoryTone: kit.ToneSuccess, Shortcut: "^B %", Keywords: "horizontal vertical pane shell"},
+		{ID: "split_right_agent", Title: "Split Right (Agent)", Category: "Split", CategoryTone: kit.ToneAccent, Shortcut: "^B V", Keywords: "ai chat pane"},
+		{ID: "split_down_terminal", Title: "Split Down (Terminal)", Category: "Split", CategoryTone: kit.ToneSuccess, Shortcut: "^B \"", Keywords: "horizontal shell pane"},
+		{ID: "split_down_agent", Title: "Split Down (Agent)", Category: "Split", CategoryTone: kit.ToneAccent, Shortcut: "^B S", Keywords: "ai chat pane"},
+		{ID: "pane_agent", Title: "Focus or Split Agent Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B a", Keywords: "new agent ai"},
+		{ID: "pane_terminal", Title: "Focus or Split Terminal Pane", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B t", Keywords: "new terminal shell"},
+		{ID: "pane_files", Title: "Focus or Split Files Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B f", Keywords: "new files tree viewer"},
+		{ID: "pane_diff", Title: "Focus or Split Diff Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
+		{ID: "toggle_zoom", Title: "Toggle Zoom Active Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B z", Keywords: "maximize fullscreen"},
+		{ID: "close_pane", Title: "Close Active Pane", Category: "Pane", CategoryTone: kit.ToneError, Shortcut: "^B x", Keywords: "kill pane"},
+		{ID: "swap_prev", Title: "Swap Pane Previous", Category: "Layout", CategoryTone: kit.ToneNeutral, Shortcut: "^B {", Keywords: "reorder move"},
+		{ID: "swap_next", Title: "Swap Pane Next", Category: "Layout", CategoryTone: kit.ToneNeutral, Shortcut: "^B }", Keywords: "reorder move"},
+		{ID: "balance_layout", Title: "Balance Layout Ratios", Category: "Layout", CategoryTone: kit.ToneInfo, Shortcut: "^B =", Keywords: "equalize bsp"},
+		{ID: "cycle_preset", Title: "Cycle Layout Preset", Category: "Layout", CategoryTone: kit.ToneInfo, Shortcut: "^B Space", Keywords: "main-left even-h even-v grid"},
+		{ID: "preset_main_left", Title: "Apply Preset: Main Left", Category: "Layout", CategoryTone: kit.ToneNeutral, Keywords: "preset"},
+		{ID: "preset_even_h", Title: "Apply Preset: Even Horizontal", Category: "Layout", CategoryTone: kit.ToneNeutral, Keywords: "preset columns"},
+		{ID: "preset_even_v", Title: "Apply Preset: Even Vertical", Category: "Layout", CategoryTone: kit.ToneNeutral, Keywords: "preset rows"},
+		{ID: "preset_grid", Title: "Apply Preset: Grid", Category: "Layout", CategoryTone: kit.ToneNeutral, Keywords: "preset tiles"},
+		{ID: "toggle_sidebar", Title: "Toggle Sidebar", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B e", Keywords: "explorer workspaces panel"},
+		{ID: "toggle_popup", Title: "Toggle Floating Popup", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B u", Keywords: "scratchpad modal overlay"},
+		{ID: "new_tab", Title: "New Tab", Category: "Tab", CategoryTone: kit.ToneSuccess, Shortcut: "^B c", Keywords: "create tab"},
+		{ID: "next_tab", Title: "Next Tab", Category: "Tab", CategoryTone: kit.ToneNeutral, Shortcut: "^B n", Keywords: "switch tab"},
+		{ID: "prev_tab", Title: "Previous Tab", Category: "Tab", CategoryTone: kit.ToneNeutral, Shortcut: "^B p", Keywords: "switch tab"},
+		{ID: "rename_tab", Title: "Rename Active Tab", Category: "Tab", CategoryTone: kit.ToneNeutral, Shortcut: "^B ,", Keywords: "title"},
+		{ID: "close_tab", Title: "Close Active Tab", Category: "Tab", CategoryTone: kit.ToneError, Shortcut: "^B &", Keywords: "kill tab"},
+		{ID: "switch_workspace", Title: "Switch Workspace", Category: "Workspace", CategoryTone: kit.ToneAccent, Shortcut: "^B w", Keywords: "project worktree"},
+		{ID: "new_workspace", Title: "New Workspace", Category: "Workspace", CategoryTone: kit.ToneSuccess, Shortcut: "^B W", Keywords: "create workspace"},
+		{ID: "rename_workspace", Title: "Rename Active Workspace", Category: "Workspace", CategoryTone: kit.ToneNeutral, Keywords: "title workspace"},
+		{ID: "cycle_theme", Title: "Cycle Theme (dark/light/high-contrast/auto)", Category: "Theme", CategoryTone: kit.ToneInfo, Shortcut: "^B m", Keywords: "color appearance"},
+		{ID: "theme_dark", Title: "Theme: Dark", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode"},
+		{ID: "theme_light", Title: "Theme: Light", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode"},
+		{ID: "theme_hc", Title: "Theme: High Contrast", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode accessible"},
+		{ID: "theme_auto", Title: "Theme: Auto (Terminal OSC 2031)", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode sync"},
+		{ID: "copy_mode", Title: "Enter Copy Mode", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B [", Keywords: "scrollback select yank"},
+		{ID: "pane_search", Title: "Search in Focused Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B /", Keywords: "find grep"},
+		{ID: "quick_hints", Title: "Quick Hints (URLs / Paths)", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B y", Keywords: "links jump copy"},
+		{ID: "new_term_tab", Title: "New Terminal Sub-Tab", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B T", Keywords: "shell subtab"},
+		{ID: "toggle_sync_input", Title: "Toggle Sync Input Broadcast", Category: "Pane", CategoryTone: kit.ToneWarning, Keywords: "synchronize panes broadcast"},
+		{ID: "refresh_snapshot", Title: "Refresh Workbench Snapshot", Category: "Session", CategoryTone: kit.ToneNeutral, Keywords: "sync reload"},
+		{ID: "show_help", Title: "Show Keybinding Help", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B ?", Keywords: "shortcuts cheatsheet"},
+		{ID: "detach", Title: "Detach Client", Category: "Session", CategoryTone: kit.ToneWarning, Shortcut: "^B d", Keywords: "leave disconnect"},
+		{ID: "quit_modal", Title: "Quit / Shutdown Daemon", Category: "Session", CategoryTone: kit.ToneError, Shortcut: "^B Q", Keywords: "exit stop"},
+	}
+}
+
+func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
+	switch id {
+	case "split_right_terminal":
+		return m.splitFocused("right", "terminal")
+	case "split_right_agent":
+		return m.splitFocused("right", "agent")
+	case "split_down_terminal":
+		return m.splitFocused("down", "terminal")
+	case "split_down_agent":
+		return m.splitFocused("down", "agent")
+	case "pane_agent":
+		return m.focusOrSplitKind("agent")
+	case "pane_terminal":
+		return m.focusOrSplitKind("terminal")
+	case "pane_files":
+		return m.focusOrSplitKind("files")
+	case "pane_diff":
+		return m.focusOrSplitKind("diff")
+	case "toggle_zoom":
+		return m.toggleZoomFocused()
+	case "close_pane":
+		return m.closeFocusedPane()
+	case "swap_prev":
+		return m.swapFocusedPane(-1)
+	case "swap_next":
+		return m.swapFocusedPane(1)
+	case "balance_layout":
+		return m.balanceLayout()
+	case "cycle_preset":
+		return m.cycleLayoutPreset()
+	case "preset_main_left":
+		return m.applyPreset("main-left")
+	case "preset_even_h":
+		return m.applyPreset("even-h")
+	case "preset_even_v":
+		return m.applyPreset("even-v")
+	case "preset_grid":
+		return m.applyPreset("grid")
+	case "toggle_sidebar":
+		m.store.ToggleSidebar()
+		if !m.store.SidebarOpen {
+			m.sidebarFocused = false
+		}
+		return m.syncPaneGeometries(false)
+	case "toggle_popup":
+		return m.togglePopup()
+	case "new_tab":
+		m.openNewTabPicker()
+		return nil
+	case "next_tab":
+		return m.switchTabOffset(1)
+	case "prev_tab":
+		return m.switchTabOffset(-1)
+	case "rename_tab":
+		m.openPrompt(promptRenameTab)
+		return nil
+	case "close_tab":
+		return m.closeActiveTab()
+	case "switch_workspace":
+		m.openWorkspaceSwitcher()
+		return nil
+	case "new_workspace":
+		m.openPrompt(promptNewWorkspace)
+		return nil
+	case "rename_workspace":
+		m.openPrompt(promptRenameWorkspace)
+		return nil
+	case "cycle_theme":
+		return m.cycleTheme()
+	case "theme_dark":
+		m.setThemeName("dark")
+		return m.pushToast(kit.ToastInfo, "Theme", "Switched to dark")
+	case "theme_light":
+		m.setThemeName("light")
+		return m.pushToast(kit.ToastInfo, "Theme", "Switched to light")
+	case "theme_hc":
+		m.setThemeName("high-contrast")
+		return m.pushToast(kit.ToastInfo, "Theme", "Switched to high-contrast")
+	case "theme_auto":
+		m.setThemeName("auto")
+		return m.pushToast(kit.ToastInfo, "Theme", fmt.Sprintf("Switched to auto (%s)", m.theme.Name))
+	case "copy_mode":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "copy_mode"})
+	case "pane_search":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "search"})
+	case "quick_hints":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "quick_hints"})
+	case "new_term_tab":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "new_term_tab"})
+	case "toggle_sync_input":
+		return m.toggleSyncInput()
+	case "refresh_snapshot":
+		return store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq())
+	case "show_help":
+		m.openHelpModal()
+		return nil
+	case "detach":
+		return runtime.Quit("detach")
+	case "quit_modal":
+		m.openQuitModal()
+		return nil
+	default:
+		return nil
+	}
+}

@@ -30,7 +30,7 @@ type CellColor struct {
 }
 
 // CellAttr packs SGR text attributes into a single comparable bitmask.
-type CellAttr uint8
+type CellAttr uint16
 
 const (
 	CellAttrBold CellAttr = 1 << iota
@@ -41,6 +41,10 @@ const (
 	CellAttrConceal
 	CellAttrStrikethrough
 	CellAttrUnderline
+	CellAttrCurlyUnderline
+	CellAttrDoubleUnderline
+	CellAttrDottedUnderline
+	CellAttrDashedUnderline
 )
 
 // CellStyle is a compact comparable representation of a VT cell's visual style.
@@ -218,8 +222,21 @@ func StyleFromUV(us uv.Style, s *Session) CellStyle {
 	if us.Attrs&uv.AttrStrikethrough != 0 {
 		attrs |= CellAttrStrikethrough
 	}
-	if us.Underline != uv.UnderlineNone {
+	switch us.Underline {
+	case uv.UnderlineSingle:
 		attrs |= CellAttrUnderline
+	case uv.UnderlineDouble:
+		attrs |= CellAttrUnderline | CellAttrDoubleUnderline
+	case uv.UnderlineCurly:
+		attrs |= CellAttrUnderline | CellAttrCurlyUnderline
+	case uv.UnderlineDotted:
+		attrs |= CellAttrUnderline | CellAttrDottedUnderline
+	case uv.UnderlineDashed:
+		attrs |= CellAttrUnderline | CellAttrDashedUnderline
+	default:
+		if us.Underline != uv.UnderlineNone {
+			attrs |= CellAttrUnderline
+		}
 	}
 	return CellStyle{
 		Fg:    ColorFromUV(us.Fg, s),

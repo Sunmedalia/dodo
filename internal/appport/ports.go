@@ -9,56 +9,59 @@ import (
 
 // WorkspaceInfo describes one workspace in a WorkbenchSnapshot.
 type WorkspaceInfo struct {
-	ID             int       `json:"id"`
-	Ref            string    `json:"ref"`
-	UID            string    `json:"uid,omitempty"`
-	Title          string    `json:"title"`
-	Root           string    `json:"root"`
-	Branch         string    `json:"branch,omitempty"`
-	IsWorktree     bool      `json:"isWorktree,omitempty"`
-	Active         bool      `json:"active,omitempty"`
-	ActiveTabID    int       `json:"activeTabId,omitempty"`
-	ActivePaneID   int       `json:"activePaneId,omitempty"`
-	ActivePaneUID  string    `json:"activePaneUid,omitempty"`
-	ZoomedPaneID   int       `json:"zoomedPaneId,omitempty"`
-	SetupState     string    `json:"setupState,omitempty"`
-	SetupMessage   string    `json:"setupMessage,omitempty"`
-	PendingReviews int       `json:"pendingReviews,omitempty"`
-	Tabs           []TabInfo `json:"tabs,omitempty"`
+	ID             int               `json:"id"`
+	Ref            string            `json:"ref"`
+	UID            string            `json:"uid,omitempty"`
+	Title          string            `json:"title"`
+	Root           string            `json:"root"`
+	Branch         string            `json:"branch,omitempty"`
+	IsWorktree     bool              `json:"isWorktree,omitempty"`
+	Active         bool              `json:"active,omitempty"`
+	ActiveTabID    int               `json:"activeTabId,omitempty"`
+	ActivePaneID   int               `json:"activePaneId,omitempty"`
+	ActivePaneUID  string            `json:"activePaneUid,omitempty"`
+	ZoomedPaneID   int               `json:"zoomedPaneId,omitempty"`
+	SetupState     string            `json:"setupState,omitempty"`
+	SetupMessage   string            `json:"setupMessage,omitempty"`
+	PendingReviews int               `json:"pendingReviews,omitempty"`
+	Floating       *FloatingPaneInfo `json:"floating,omitempty"`
+	Tabs           []TabInfo         `json:"tabs,omitempty"`
 }
 
 // PaneInfo describes one pane inside a workspace snapshot.
 type PaneInfo struct {
-	WorkspaceID        int    `json:"workspaceId"`
-	WorkspaceTitle     string `json:"workspaceTitle,omitempty"`
-	TabID              int    `json:"tabId,omitempty"`
-	TabIndex           int    `json:"tabIndex,omitempty"`
-	TabTitle           string `json:"tabTitle,omitempty"`
-	PaneID             int    `json:"paneId"`
-	Ref                string `json:"ref"`
-	UID                string `json:"uid"`
-	Kind               string `json:"kind"`
-	Title              string `json:"title"`
-	Branch             string `json:"branch,omitempty"`
-	CWD                string `json:"cwd,omitempty"`
-	Width              int    `json:"width,omitempty"`
-	Height             int    `json:"height,omitempty"`
-	Focused            bool   `json:"focused,omitempty"`
-	Zoomed             bool   `json:"zoomed,omitempty"`
-	Collapsed          bool   `json:"collapsed,omitempty"`
-	Foreground         string `json:"foreground,omitempty"`
-	AltScreen          bool   `json:"altScreen,omitempty"`
-	Exited             bool   `json:"exited,omitempty"`
-	ExitCode           int    `json:"exitCode,omitempty"`
-	State              string `json:"state,omitempty"`
-	AgentID            string `json:"agentId,omitempty"`
-	AgentState         string `json:"agentState,omitempty"`
-	AgentTurnActive    bool   `json:"agentTurnActive,omitempty"`
-	ExternalAgent      string `json:"externalAgent,omitempty"`
-	ExternalState      string `json:"externalState,omitempty"`
-	PendingPermissions int    `json:"pendingPermissions,omitempty"`
-	Blocked            bool   `json:"blocked,omitempty"`
-	BlockSummary       string `json:"blockSummary,omitempty"`
+	WorkspaceID        int               `json:"workspaceId"`
+	WorkspaceTitle     string            `json:"workspaceTitle,omitempty"`
+	TabID              int               `json:"tabId,omitempty"`
+	TabIndex           int               `json:"tabIndex,omitempty"`
+	TabTitle           string            `json:"tabTitle,omitempty"`
+	PaneID             int               `json:"paneId"`
+	Ref                string            `json:"ref"`
+	UID                string            `json:"uid"`
+	Kind               string            `json:"kind"`
+	Title              string            `json:"title"`
+	Branch             string            `json:"branch,omitempty"`
+	CWD                string            `json:"cwd,omitempty"`
+	Width              int               `json:"width,omitempty"`
+	Height             int               `json:"height,omitempty"`
+	Focused            bool              `json:"focused,omitempty"`
+	Zoomed             bool              `json:"zoomed,omitempty"`
+	Collapsed          bool              `json:"collapsed,omitempty"`
+	Foreground         string            `json:"foreground,omitempty"`
+	AltScreen          bool              `json:"altScreen,omitempty"`
+	Exited             bool              `json:"exited,omitempty"`
+	ExitCode           int               `json:"exitCode,omitempty"`
+	State              string            `json:"state,omitempty"`
+	AgentID            string            `json:"agentId,omitempty"`
+	AgentState         string            `json:"agentState,omitempty"`
+	AgentTurnActive    bool              `json:"agentTurnActive,omitempty"`
+	ExternalAgent      string            `json:"externalAgent,omitempty"`
+	ExternalState      string            `json:"externalState,omitempty"`
+	PendingPermissions int               `json:"pendingPermissions,omitempty"`
+	Blocked            bool              `json:"blocked,omitempty"`
+	BlockSummary       string            `json:"blockSummary,omitempty"`
+	ActiveTermTab      int               `json:"activeTermTab,omitempty"`
+	TermTabs           []TerminalTabInfo `json:"termTabs,omitempty"`
 }
 
 // WorkspaceSnapshot is an immutable point-in-time view of workspaces & panes.
@@ -111,25 +114,35 @@ type PermissionItem struct {
 
 // AgentTranscriptSnapshot is an immutable structured view of one Agent pane.
 type AgentTranscriptSnapshot struct {
-	DaemonID     string           `json:"daemonId,omitempty"`
-	WorkspaceID  int              `json:"workspaceId"`
-	PaneID       int              `json:"paneId"`
-	PaneUID      string           `json:"paneUid,omitempty"`
-	SessionID    string           `json:"sessionId,omitempty"`
-	InstanceID   string           `json:"instanceId,omitempty"`
-	AgentID      string           `json:"agentId,omitempty"`
-	ProviderID   string           `json:"providerId,omitempty"`
-	Model        string           `json:"model,omitempty"`
-	Mode         string           `json:"mode,omitempty"`
-	State        string           `json:"state,omitempty"`
-	TurnActive   bool             `json:"turnActive,omitempty"`
-	LastError    string           `json:"lastError,omitempty"`
-	InputTokens  int              `json:"inputTokens,omitempty"`
-	OutputTokens int              `json:"outputTokens,omitempty"`
-	CostUSD      float64          `json:"costUsd,omitempty"`
-	Revision     uint64           `json:"revision"`
-	Items        []TranscriptItem `json:"items,omitempty"`
-	Permissions  []PermissionItem `json:"permissions,omitempty"`
+	DaemonID              string           `json:"daemonId,omitempty"`
+	WorkspaceID           int              `json:"workspaceId"`
+	PaneID                int              `json:"paneId"`
+	PaneUID               string           `json:"paneUid,omitempty"`
+	SessionID             string           `json:"sessionId,omitempty"`
+	InstanceID            string           `json:"instanceId,omitempty"`
+	AgentID               string           `json:"agentId,omitempty"`
+	IsNative              bool             `json:"isNative,omitempty"`
+	ProviderID            string           `json:"providerId,omitempty"`
+	Model                 string           `json:"model,omitempty"`
+	Mode                  string           `json:"mode,omitempty"`
+	ReasoningEffort       string           `json:"reasoningEffort,omitempty"`
+	State                 string           `json:"state,omitempty"`
+	TurnActive            bool             `json:"turnActive,omitempty"`
+	LastError             string           `json:"lastError,omitempty"`
+	InputTokens           int              `json:"inputTokens,omitempty"`
+	OutputTokens          int              `json:"outputTokens,omitempty"`
+	LastPromptTokens      int              `json:"lastPromptTokens,omitempty"`
+	ContextWindow         int              `json:"contextWindow,omitempty"`
+	FallbackWindow        int              `json:"fallbackWindow,omitempty"`
+	PromptEstimated       bool             `json:"promptEstimated,omitempty"`
+	LastCacheRead         int              `json:"lastCacheRead,omitempty"`
+	HasPricing            bool             `json:"hasPricing,omitempty"`
+	CostUSD               float64          `json:"costUsd,omitempty"`
+	OutputTokensPerSecond float64          `json:"outputTokensPerSecond,omitempty"`
+	SpeedEstimated        bool             `json:"speedEstimated,omitempty"`
+	Revision              uint64           `json:"revision"`
+	Items                 []TranscriptItem `json:"items,omitempty"`
+	Permissions           []PermissionItem `json:"permissions,omitempty"`
 }
 
 // PromptRequest submits a user prompt to a target Agent pane.
@@ -451,27 +464,30 @@ type EventStreamPort interface {
 // WorkbenchClient bundles the purpose-segregated application ports implemented
 // identically by local in-process adapters and remote RPC clients.
 type WorkbenchClient struct {
-	Queries      WorkspaceQueryPort
-	Layout       LayoutCommandPort
-	Agent        AgentSessionPort
-	Approvals    ApprovalPort
-	Review       ReviewPort
-	Tasks        TaskPort
-	Terminal     TerminalIOPort
-	Events       EventStreamPort
-	Diagnostics  DiagnosticsPort
-	Restore      SessionRestorePort
-	Inbox        InboxPort
-	Groups       GroupPort
-	GroupMembers GroupMemberPort
-	Scripts      ScriptsPort
-	Files        FilesPort
-	Git          GitPort
-	Config       ConfigPort
+	Queries        WorkspaceQueryPort
+	Layout         LayoutCommandPort
+	Agent          AgentSessionPort
+	Approvals      ApprovalPort
+	Review         ReviewPort
+	Tasks          TaskPort
+	Terminal       TerminalIOPort
+	Events         EventStreamPort
+	Diagnostics    DiagnosticsPort
+	Restore        SessionRestorePort
+	Inbox          InboxPort
+	Groups         GroupPort
+	GroupMembers   GroupMemberPort
+	Scripts        ScriptsPort
+	Files          FilesPort
+	Git            GitPort
+	Config         ConfigPort
+	TerminalStream TerminalStreamPort
+	AgentStream    AgentStreamPort
+	Surface        WorkbenchSurfacePort
 }
 
 // MissingPorts returns the names of any nil sub-port fields on WorkbenchClient
-// in declaration order, or nil when all 17 sub-ports are populated.
+// in declaration order, or nil when all 20 sub-ports are populated.
 func (c WorkbenchClient) MissingPorts() []string {
 	var missing []string
 	if c.Queries == nil {
@@ -525,10 +541,19 @@ func (c WorkbenchClient) MissingPorts() []string {
 	if c.Config == nil {
 		missing = append(missing, "Config")
 	}
+	if c.TerminalStream == nil {
+		missing = append(missing, "TerminalStream")
+	}
+	if c.AgentStream == nil {
+		missing = append(missing, "AgentStream")
+	}
+	if c.Surface == nil {
+		missing = append(missing, "Surface")
+	}
 	return missing
 }
 
-// Complete reports whether all 17 sub-ports on WorkbenchClient are populated.
+// Complete reports whether all 20 sub-ports on WorkbenchClient are populated.
 func (c WorkbenchClient) Complete() bool {
 	return len(c.MissingPorts()) == 0
 }

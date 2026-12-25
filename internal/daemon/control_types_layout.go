@@ -240,6 +240,7 @@ type MuxJoinPaneRequest struct {
 
 type MuxSyncInputRequest struct {
 	Target string `json:"target,omitempty"`
+	Tab    string `json:"tab,omitempty"`
 	Mode   string `json:"mode,omitempty"` // "toggle" (default) | "on" | "off"
 }
 
@@ -306,17 +307,21 @@ type MuxBatchResponse struct {
 }
 
 type MuxSubscribeRequest struct {
-	Kind             string   `json:"kind"` // "events" | "follow"
+	Kind             string   `json:"kind"` // "events" | "follow" | "terminal" | "agent"
 	Target           string   `json:"target,omitempty"`
 	Types            []string `json:"types,omitempty"`
 	Replay           bool     `json:"replay,omitempty"`
 	SinceSeq         uint64   `json:"sinceSeq,omitempty"`
+	SinceRevision    uint64   `json:"sinceRevision,omitempty"`
 	ExpectedDaemonID string   `json:"expectedDaemonId,omitempty"`
 	NoFollow         bool     `json:"noFollow,omitempty"`
 	Limit            int      `json:"limit,omitempty"`
 	ANSI             bool     `json:"ansi,omitempty"`
 	ScrollbackLines  int      `json:"scrollbackLines,omitempty"`
 	IncludeSnapshot  bool     `json:"includeSnapshot,omitempty"`
+	Width            int      `json:"w,omitempty"`
+	Height           int      `json:"h,omitempty"`
+	MaxFPS           int      `json:"maxFps,omitempty"`
 	CallerPaneUID    string   `json:"callerPaneUid,omitempty"`
 	CallerPaneRef    string   `json:"callerPaneRef,omitempty"`
 }

@@ -45,23 +45,26 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		subscribeFn: opts.Subscribe,
 	}
 	return appport.WorkbenchClient{
-		Queries:      c,
-		Layout:       c,
-		Agent:        c,
-		Approvals:    c,
-		Review:       c,
-		Tasks:        c,
-		Terminal:     c,
-		Events:       c,
-		Diagnostics:  c,
-		Restore:      c,
-		Inbox:        c,
-		Groups:       c,
-		GroupMembers: c,
-		Scripts:      c,
-		Files:        c,
-		Git:          c,
-		Config:       c,
+		Queries:        c,
+		Layout:         c,
+		Agent:          c,
+		Approvals:      c,
+		Review:         c,
+		Tasks:          c,
+		Terminal:       c,
+		Events:         c,
+		Diagnostics:    c,
+		Restore:        c,
+		Inbox:          c,
+		Groups:         c,
+		GroupMembers:   c,
+		Scripts:        c,
+		Files:          c,
+		Git:            c,
+		Config:         c,
+		TerminalStream: c,
+		AgentStream:    c,
+		Surface:        c,
 	}
 }
 
@@ -73,6 +76,21 @@ func (c *RPCClient) control(ctx context.Context, action string, req, resp any) e
 		return c.controlFn(ctx, c.endpoint, action, req, resp)
 	}
 	return daemon.Control(ctx, c.endpoint, action, req, resp)
+}
+
+func (c *RPCClient) subscribe(
+	ctx context.Context,
+	req daemon.MuxSubscribeRequest,
+	onReady func(),
+	onEvent func(json.RawMessage) error,
+) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if c.subscribeFn != nil {
+		return c.subscribeFn(ctx, c.endpoint, req, onReady, onEvent)
+	}
+	return daemon.SubscribeWithReady(ctx, c.endpoint, req, onReady, onEvent)
 }
 
 func mapRPCErr(err error) error {
@@ -284,10 +302,6 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 	}
 	go func() {
 		defer close(ch)
-		subFn := c.subscribeFn
-		if subFn == nil {
-			subFn = daemon.SubscribeWithReady
-		}
 		var readyOnce sync.Once
 		signalReady := func(err error) bool {
 			sent := false
@@ -297,7 +311,7 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 			})
 			return sent
 		}
-		err := subFn(subCtx, c.endpoint, subReq, func() {
+		err := c.subscribe(subCtx, subReq, func() {
 			signalReady(nil)
 		}, func(raw json.RawMessage) error {
 			signalReady(nil)

@@ -525,23 +525,32 @@ func (s *Session) Paste(text string) {
 }
 
 func (s *Session) Mouse(m uv.MouseEvent) {
-	if s == nil || s.VT == nil || !s.MouseReporting {
+	if s == nil || s.VT == nil {
+		return
+	}
+	s.stateMu.RLock()
+	reporting := s.MouseReporting
+	allowRelease := s.mouseModes[ansi.ModeMouseNormal] ||
+		s.mouseModes[ansi.ModeMouseHighlight] ||
+		s.mouseModes[ansi.ModeMouseButtonEvent] ||
+		s.mouseModes[ansi.ModeMouseAnyEvent]
+	allowAnyMotion := s.mouseModes[ansi.ModeMouseAnyEvent]
+	allowDragMotion := s.mouseModes[ansi.ModeMouseButtonEvent] || allowAnyMotion
+	s.stateMu.RUnlock()
+	if !reporting {
 		return
 	}
 	switch ev := m.(type) {
 	case uv.MouseReleaseEvent:
-		if !s.mouseModes[ansi.ModeMouseNormal] &&
-			!s.mouseModes[ansi.ModeMouseHighlight] &&
-			!s.mouseModes[ansi.ModeMouseButtonEvent] &&
-			!s.mouseModes[ansi.ModeMouseAnyEvent] {
+		if !allowRelease {
 			return
 		}
 	case uv.MouseMotionEvent:
 		if ev.Button == uv.MouseNone {
-			if !s.mouseModes[ansi.ModeMouseAnyEvent] {
+			if !allowAnyMotion {
 				return
 			}
-		} else if !s.mouseModes[ansi.ModeMouseButtonEvent] && !s.mouseModes[ansi.ModeMouseAnyEvent] {
+		} else if !allowDragMotion {
 			return
 		}
 	}
@@ -551,7 +560,13 @@ func (s *Session) Mouse(m uv.MouseEvent) {
 
 // Focus notifies the child terminal of focus gain if DEC ?1004 is active.
 func (s *Session) Focus() {
-	if s != nil && s.FocusReporting {
+	if s == nil {
+		return
+	}
+	s.stateMu.RLock()
+	on := s.FocusReporting
+	s.stateMu.RUnlock()
+	if on {
 		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
 	}
@@ -559,7 +574,13 @@ func (s *Session) Focus() {
 
 // Blur notifies the child terminal of focus loss if DEC ?1004 is active.
 func (s *Session) Blur() {
-	if s != nil && s.FocusReporting {
+	if s == nil {
+		return
+	}
+	s.stateMu.RLock()
+	on := s.FocusReporting
+	s.stateMu.RUnlock()
+	if on {
 		s.NoteInteraction()
 		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
 	}

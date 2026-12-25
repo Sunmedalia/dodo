@@ -80,10 +80,13 @@ func TestSnapshotAndEventDTOJSONStability(t *testing.T) {
 
 	assertJSONRoundTrip(t, "AgentTranscriptSnapshot", AgentTranscriptSnapshot{
 		DaemonID: "dmn-1", WorkspaceID: 1, PaneID: 2, PaneUID: "pn_1",
-		SessionID: "sess_1", InstanceID: "inst_1", AgentID: "dodo",
-		ProviderID: "openai", Model: "gpt-5", Mode: "code", State: "running",
-		TurnActive: true, LastError: "warn", InputTokens: 100, OutputTokens: 50,
-		CostUSD: 0.0125, Revision: 9,
+		SessionID: "sess_1", InstanceID: "inst_1", AgentID: "dodo", IsNative: true,
+		ProviderID: "openai", Model: "gpt-5", Mode: "code", ReasoningEffort: "high",
+		State: "running", TurnActive: true, LastError: "warn",
+		InputTokens: 100, OutputTokens: 50, LastPromptTokens: 84000,
+		ContextWindow: 200000, FallbackWindow: 128000, PromptEstimated: false,
+		LastCacheRead: 78000, HasPricing: true, CostUSD: 0.0125,
+		OutputTokensPerSecond: 42.5, SpeedEstimated: false, Revision: 9,
 		Items: []TranscriptItem{{
 			ID: "it_1", Kind: "tool", Text: "ran tests", Title: "Bash",
 			ToolName: "run_command", ToolStatus: "done", Summary: "ok", Detail: "exit 0",
@@ -95,7 +98,7 @@ func TestSnapshotAndEventDTOJSONStability(t *testing.T) {
 			Detail: "go test ./...", Risk: "medium", CanAlways: true,
 			Options: []PermissionOption{{ID: "allow_once", Kind: "allow_once", Name: "Allow once"}},
 		}},
-	}, "daemonId", "workspaceId", "paneId", "paneUid", "costUsd", "revision", "items", "permissions")
+	}, "daemonId", "workspaceId", "paneId", "paneUid", "reasoningEffort", "lastPromptTokens", "contextWindow", "lastCacheRead", "costUsd", "revision", "items", "permissions")
 
 	assertJSONRoundTrip(t, "ReviewSnapshot", ReviewSnapshot{
 		WorkspaceID: 1, StateGen: 7,

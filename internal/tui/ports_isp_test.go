@@ -13,7 +13,7 @@ type stubWorkspaceListPort struct {
 	branchSum core.BranchDisplaySummary
 }
 
-func (s *stubWorkspaceListPort) Root() string                               { return s.root }
+func (s *stubWorkspaceListPort) Root() string                                { return s.root }
 func (s *stubWorkspaceListPort) BranchSummary(int) core.BranchDisplaySummary { return s.branchSum }
 func (s *stubWorkspaceListPort) WorkspaceStatuses() []core.WorkspaceStatus   { return nil }
 
@@ -47,11 +47,11 @@ type stubAgentPanePort struct {
 	autoVerify string
 }
 
-func (s *stubAgentPanePort) Snapshot() core.AgentSnapshot       { return s.snap }
-func (s *stubAgentPanePort) Revision() uint64                   { return 1 }
-func (s *stubAgentPanePort) Cancel()                            { s.cancelled = true }
-func (s *stubAgentPanePort) SetAutoVerify(policy string) error  { s.autoVerify = policy; return nil }
-func (s *stubAgentPanePort) AutoVerify() string                 { return s.autoVerify }
+func (s *stubAgentPanePort) Snapshot() core.AgentSnapshot      { return s.snap }
+func (s *stubAgentPanePort) Revision() uint64                  { return 1 }
+func (s *stubAgentPanePort) Cancel()                           { s.cancelled = true }
+func (s *stubAgentPanePort) SetAutoVerify(policy string) error { s.autoVerify = policy; return nil }
+func (s *stubAgentPanePort) AutoVerify() string                { return s.autoVerify }
 
 type stubWorkspaceDescriptorPort struct {
 	WorkspaceDescriptorPort

@@ -325,6 +325,7 @@ func (k *Kernel) ResizeTerminalPane(target string, cols, rows int) (ResolvedPane
 	if resizeErr != nil {
 		return ResolvedPane{}, appport.NewError(appport.CodeInvalidArgument, resizeErr.Error())
 	}
+	m.PublishPaneOutput(rp.WorkspaceID, rp.TabID, rp.PaneID)
 	return rp, nil
 }
 

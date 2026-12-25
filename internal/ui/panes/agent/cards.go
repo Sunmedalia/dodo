@@ -1,0 +1,580 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/tui/md"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/theme"
+	"github.com/gdamore/tcell/v3"
+)
+
+const (
+	maxInlineDiffRows   = 40
+	maxInlineDetailRows = 48
+)
+
+type styledSpan struct {
+	text  string
+	style tcell.Style
+}
+
+type transcriptRow struct {
+	itemIdx    int
+	itemID     string
+	prefix     string
+	prefixW    int
+	prefixSt   tcell.Style
+	fill       bool
+	fillSt     tcell.Style
+	mdLine     *md.RenderedLine
+	runs       []styledSpan
+	plainText  string
+	toggleCard bool
+	openPath   string
+}
+
+type cardLayout struct {
+	valid        bool
+	width        int
+	themeName    string
+	rows         []transcriptRow
+	diffView     *kit.DiffView
+	diffStartRow int
+	diffHeight   int
+	tailRows     []transcriptRow
+	totalHeight  int
+}
+
+func (c cardLayout) height() int {
+	if c.totalHeight < 1 {
+		return 1
+	}
+	return c.totalHeight
+}
+
+func (m *Model) buildCardLayout(idx, width int, th theme.Theme) cardLayout {
+	item := m.items[idx]
+	key := itemKey(idx, item)
+	switch item.Kind {
+	case "user":
+		return m.buildUserCard(idx, key, item, width, th)
+	case "assistant":
+		return m.buildAssistantCard(idx, key, item, width, th)
+	case "thinking":
+		return m.buildThinkingCard(idx, key, item, width, th)
+	case "tool":
+		return m.buildToolCard(idx, key, item, width, th)
+	case "error":
+		return m.buildBannerCard(idx, key, item, width, th, true)
+	default:
+		return m.buildBannerCard(idx, key, item, width, th, false)
+	}
+}
+
+func (m *Model) buildUserCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
+	bg := th.Surface0
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	railSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+	softRailSt := tcell.StyleDefault.Foreground(th.AccentSoft).Background(bg)
+	labelSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+	timeSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+
+	contentW := max(1, width-3)
+	hdrRuns := []styledSpan{{text: "You", style: labelSt}}
+	hdrPlain := "You"
+	if !item.CreatedAt.IsZero() {
+		ts := "  " + item.CreatedAt.Format("15:04")
+		hdrRuns = append(hdrRuns, styledSpan{text: ts, style: timeSt})
+		hdrPlain += ts
+	}
+
+	rows := []transcriptRow{{
+		itemIdx:   idx,
+		itemID:    key,
+		prefix:    "▎ ",
+		prefixW:   2,
+		prefixSt:  railSt,
+		fill:      true,
+		fillSt:    fillSt,
+		runs:      hdrRuns,
+		plainText: hdrPlain,
+	}}
+
+	for _, line := range render.WrapText(item.Text, contentW) {
+		rows = append(rows, transcriptRow{
+			itemIdx:   idx,
+			itemID:    key,
+			prefix:    "▎ ",
+			prefixW:   2,
+			prefixSt:  softRailSt,
+			fill:      true,
+			fillSt:    fillSt,
+			runs:      []styledSpan{{text: line, style: fillSt}},
+			plainText: line,
+		})
+	}
+	rows = append(rows, spacerRow(idx, key, th))
+
+	return cardLayout{
+		valid:       true,
+		width:       width,
+		themeName:   th.Name,
+		rows:        rows,
+		totalHeight: len(rows),
+	}
+}
+
+func (m *Model) buildAssistantCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
+	baseSt := th.BaseStyle()
+	dotSt := tcell.StyleDefault.Foreground(th.Info).Background(th.Surface0).Bold(true)
+	lblSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.Surface0).Bold(true)
+	mutedSt := th.MutedStyle()
+
+	label := "Assistant"
+	if m.model != "" {
+		label = "Assistant · " + m.model
+	}
+	hdrRuns := []styledSpan{
+		{text: "● ", style: dotSt},
+		{text: label, style: lblSt},
+	}
+	hdrPlain := "● " + label
+	if !item.CreatedAt.IsZero() {
+		ts := "  " + item.CreatedAt.Format("15:04")
+		hdrRuns = append(hdrRuns, styledSpan{text: ts, style: mutedSt})
+		hdrPlain += ts
+	}
+	if !item.Finished && m.turnActive {
+		tag := "  " + m.spinnerGlyph() + " streaming"
+		hdrRuns = append(hdrRuns, styledSpan{text: tag, style: th.InfoStyle()})
+		hdrPlain += tag
+	}
+
+	rows := []transcriptRow{{
+		itemIdx:   idx,
+		itemID:    key,
+		prefix:    " ",
+		prefixW:   1,
+		prefixSt:  baseSt,
+		runs:      hdrRuns,
+		plainText: hdrPlain,
+	}}
+
+	contentW := max(1, width-2)
+	if item.Text == "" {
+		if !item.Finished {
+			rows = append(rows, transcriptRow{
+				itemIdx:   idx,
+				itemID:    key,
+				prefix:    "  ",
+				prefixW:   2,
+				prefixSt:  baseSt,
+				runs:      []styledSpan{{text: "▍", style: th.AccentStyle()}},
+				plainText: "▍",
+			})
+		}
+	} else {
+		opts := md.RenderOpts{
+			AgentOutput: true,
+			Streaming:   !item.Finished,
+		}
+		mdLines := m.mdCache.RenderLines(key, item.Text, contentW, th, opts)
+		for i := range mdLines {
+			ln := mdLines[i]
+			rows = append(rows, transcriptRow{
+				itemIdx:   idx,
+				itemID:    key,
+				prefix:    "  ",
+				prefixW:   2,
+				prefixSt:  baseSt,
+				mdLine:    &ln,
+				plainText: ln.Text,
+			})
+		}
+	}
+	rows = append(rows, spacerRow(idx, key, th))
+
+	return cardLayout{
+		valid:       true,
+		width:       width,
+		themeName:   th.Name,
+		rows:        rows,
+		totalHeight: len(rows),
+	}
+}
+
+func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
+	expanded := m.expandedItems[key]
+	railSt := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
+	hdrSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Bold(true)
+	bodySt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Italic(true)
+
+	chevron := "▸ "
+	if expanded {
+		chevron = "▾ "
+	}
+	lineCount := countNonEmptyLines(item.Text)
+	meta := fmt.Sprintf("(%d lines)", lineCount)
+	if lineCount == 1 {
+		meta = "(1 line)"
+	}
+	if !item.Finished && m.turnActive {
+		meta = m.spinnerGlyph() + " reasoning…"
+	}
+	preview := ""
+	if !expanded {
+		if first := firstLinePreview(item.Text, max(12, width-28)); first != "" {
+			preview = "  " + first
+		}
+	}
+
+	hdrRuns := []styledSpan{
+		{text: chevron + "Thinking ", style: hdrSt},
+		{text: meta, style: th.MutedStyle()},
+	}
+	hdrPlain := chevron + "Thinking " + meta
+	if preview != "" {
+		hdrRuns = append(hdrRuns, styledSpan{text: preview, style: bodySt})
+		hdrPlain += preview
+	}
+
+	rows := []transcriptRow{{
+		itemIdx:    idx,
+		itemID:     key,
+		prefix:     "┆ ",
+		prefixW:    2,
+		prefixSt:   railSt,
+		runs:       hdrRuns,
+		plainText:  hdrPlain,
+		toggleCard: true,
+	}}
+
+	if expanded && strings.TrimSpace(item.Text) != "" {
+		contentW := max(1, width-3)
+		for _, ln := range render.WrapText(item.Text, contentW) {
+			rows = append(rows, transcriptRow{
+				itemIdx:   idx,
+				itemID:    key,
+				prefix:    "┆ ",
+				prefixW:   2,
+				prefixSt:  railSt,
+				runs:      []styledSpan{{text: ln, style: bodySt}},
+				plainText: ln,
+			})
+		}
+	}
+	rows = append(rows, spacerRow(idx, key, th))
+
+	return cardLayout{
+		valid:       true,
+		width:       width,
+		themeName:   th.Name,
+		rows:        rows,
+		totalHeight: len(rows),
+	}
+}
+
+func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
+	expanded := m.expandedItems[key]
+	running := isToolRunning(item)
+	failed := isToolFailed(item)
+
+	bg := th.Surface0
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+
+	statusCol := th.Success
+	statusGlyph := "✓"
+	if running {
+		statusCol = th.Info
+		statusGlyph = m.spinnerGlyph()
+	} else if failed {
+		statusCol = th.Error
+		statusGlyph = "✗"
+	}
+
+	railSt := tcell.StyleDefault.Foreground(statusCol).Background(bg).Bold(true)
+	glyphSt := tcell.StyleDefault.Foreground(statusCol).Background(bg).Bold(true)
+	nameSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg).Bold(true)
+	sumSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
+	tagSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+
+	toolName := strings.TrimSpace(item.ToolName)
+	if toolName == "" {
+		toolName = strings.TrimSpace(item.Title)
+	}
+	if toolName == "" {
+		toolName = "tool"
+	}
+
+	summary := strings.TrimSpace(item.Summary)
+	if summary == "" && item.Title != "" && item.Title != toolName {
+		summary = strings.TrimSpace(item.Title)
+	}
+	if summary == "" && item.Text != "" {
+		summary = firstLinePreview(item.Text, max(16, width-len(toolName)-14))
+	}
+
+	detail := item.Detail
+	if detail == "" {
+		detail = item.Text
+	}
+	hasDetail := strings.TrimSpace(detail) != ""
+	isDiff := hasDetail && isUnifiedDiff(detail)
+
+	chevron := ""
+	if hasDetail {
+		if expanded {
+			chevron = "▾ "
+		} else {
+			chevron = "▸ "
+		}
+	}
+
+	hdrRuns := []styledSpan{
+		{text: statusGlyph + " ", style: glyphSt},
+		{text: toolName, style: nameSt},
+	}
+	hdrPlain := statusGlyph + " " + toolName
+	if summary != "" {
+		hdrRuns = append(hdrRuns, styledSpan{text: "  " + summary, style: sumSt})
+		hdrPlain += "  " + summary
+	}
+	if chevron != "" {
+		hint := "  " + chevron
+		if isDiff && !expanded {
+			hint += "diff"
+		}
+		hdrRuns = append(hdrRuns, styledSpan{text: hint, style: tagSt})
+		hdrPlain += hint
+	}
+
+	openPath := extractToolFilePath(summary, detail)
+	rows := []transcriptRow{{
+		itemIdx:    idx,
+		itemID:     key,
+		prefix:     "▎ ",
+		prefixW:    2,
+		prefixSt:   railSt,
+		fill:       true,
+		fillSt:     fillSt,
+		runs:       hdrRuns,
+		plainText:  hdrPlain,
+		toggleCard: true,
+		openPath:   openPath,
+	}}
+
+	cl := cardLayout{
+		valid:     true,
+		width:     width,
+		themeName: th.Name,
+		rows:      rows,
+	}
+
+	if expanded && hasDetail {
+		if isDiff {
+			dv := m.getOrBuildToolDiff(key, openPath, detail)
+			diffRows := dv.RowCount()
+			shown := min(diffRows, maxInlineDiffRows)
+			cl.diffView = dv
+			cl.diffStartRow = len(rows)
+			cl.diffHeight = shown
+			if diffRows > shown {
+				more := fmt.Sprintf("… +%d more diff lines", diffRows-shown)
+				cl.tailRows = append(cl.tailRows, transcriptRow{
+					itemIdx:   idx,
+					itemID:    key,
+					prefix:    "│ ",
+					prefixW:   2,
+					prefixSt:  tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0),
+					runs:      []styledSpan{{text: more, style: th.MutedStyle()}},
+					plainText: more,
+				})
+			}
+		} else {
+			detailW := max(1, width-3)
+			detailRail := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
+			detailSt := th.SecondaryStyle()
+			wrapped := render.WrapText(detail, detailW)
+			limit := min(len(wrapped), maxInlineDetailRows)
+			for _, ln := range wrapped[:limit] {
+				cl.rows = append(cl.rows, transcriptRow{
+					itemIdx:   idx,
+					itemID:    key,
+					prefix:    "│ ",
+					prefixW:   2,
+					prefixSt:  detailRail,
+					runs:      []styledSpan{{text: ln, style: detailSt}},
+					plainText: ln,
+				})
+			}
+			if len(wrapped) > limit {
+				more := fmt.Sprintf("… +%d more lines", len(wrapped)-limit)
+				cl.rows = append(cl.rows, transcriptRow{
+					itemIdx:   idx,
+					itemID:    key,
+					prefix:    "│ ",
+					prefixW:   2,
+					prefixSt:  detailRail,
+					runs:      []styledSpan{{text: more, style: th.MutedStyle()}},
+					plainText: more,
+				})
+			}
+		}
+	}
+
+	cl.tailRows = append(cl.tailRows, spacerRow(idx, key, th))
+	cl.totalHeight = len(cl.rows) + cl.diffHeight + len(cl.tailRows)
+	return cl
+}
+
+func (m *Model) buildBannerCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme, isErr bool) cardLayout {
+	bg := th.Surface0
+	accent := th.Info
+	icon := "ℹ "
+	label := "System"
+	if isErr {
+		accent = th.Error
+		icon = "✗ "
+		label = "Error"
+	}
+	if item.Title != "" {
+		label = item.Title
+	}
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	railSt := tcell.StyleDefault.Foreground(accent).Background(bg).Bold(true)
+	textSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
+	if isErr {
+		textSt = tcell.StyleDefault.Foreground(th.Error).Background(bg)
+	}
+
+	contentW := max(1, width-3)
+	text := strings.TrimSpace(item.Text)
+	if text == "" {
+		text = strings.TrimSpace(item.Summary)
+	}
+	wrapped := render.WrapText(text, contentW)
+
+	rows := make([]transcriptRow, 0, len(wrapped)+2)
+	rows = append(rows, transcriptRow{
+		itemIdx:   idx,
+		itemID:    key,
+		prefix:    "▎ ",
+		prefixW:   2,
+		prefixSt:  railSt,
+		fill:      true,
+		fillSt:    fillSt,
+		runs:      []styledSpan{{text: icon + label, style: railSt}},
+		plainText: icon + label,
+	})
+	for _, ln := range wrapped {
+		rows = append(rows, transcriptRow{
+			itemIdx:   idx,
+			itemID:    key,
+			prefix:    "▎ ",
+			prefixW:   2,
+			prefixSt:  railSt,
+			fill:      true,
+			fillSt:    fillSt,
+			runs:      []styledSpan{{text: ln, style: textSt}},
+			plainText: ln,
+		})
+	}
+	rows = append(rows, spacerRow(idx, key, th))
+
+	return cardLayout{
+		valid:       true,
+		width:       width,
+		themeName:   th.Name,
+		rows:        rows,
+		totalHeight: len(rows),
+	}
+}
+
+func spacerRow(idx int, key string, th theme.Theme) transcriptRow {
+	return transcriptRow{
+		itemIdx:  idx,
+		itemID:   key,
+		prefixSt: th.BaseStyle(),
+	}
+}
+
+func (m *Model) getOrBuildToolDiff(key, path, diffText string) *kit.DiffView {
+	if dv, ok := m.toolDiffs[key]; ok {
+		dv.SetUnifiedDiff(path, diffText)
+		return dv
+	}
+	dv := kit.NewDiffView("agent-tool-diff:" + key)
+	dv.Mode = kit.DiffModeUnified
+	dv.ShowLineNumbers = true
+	dv.ShowScrollbar = false
+	dv.SetUnifiedDiff(path, diffText)
+	m.toolDiffs[key] = dv
+	return dv
+}
+
+func isUnifiedDiff(text string) bool {
+	if text == "" {
+		return false
+	}
+	hasMinus := false
+	hasPlus := false
+	for _, ln := range strings.Split(text, "\n") {
+		if strings.HasPrefix(ln, "diff --git ") || strings.HasPrefix(ln, "@@ ") {
+			return true
+		}
+		if strings.HasPrefix(ln, "--- ") {
+			hasMinus = true
+		}
+		if strings.HasPrefix(ln, "+++ ") {
+			hasPlus = true
+		}
+		if hasMinus && hasPlus {
+			return true
+		}
+	}
+	return false
+}
+
+func extractToolFilePath(summary, detail string) string {
+	for _, ln := range strings.Split(detail, "\n") {
+		if strings.HasPrefix(ln, "+++ ") {
+			p := strings.TrimSpace(strings.TrimPrefix(ln, "+++ "))
+			if idx := strings.IndexByte(p, '\t'); idx >= 0 {
+				p = p[:idx]
+			}
+			p = strings.TrimPrefix(p, "b/")
+			if p != "" && p != "/dev/null" {
+				return p
+			}
+		}
+	}
+	for _, tok := range strings.Fields(summary) {
+		clean := strings.Trim(tok, "`'\"(),:;")
+		if strings.Contains(clean, "/") && !strings.HasPrefix(clean, "http") {
+			return clean
+		}
+	}
+	return ""
+}
+
+func countNonEmptyLines(text string) int {
+	if strings.TrimSpace(text) == "" {
+		return 0
+	}
+	trimmed := strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	return strings.Count(trimmed, "\n") + 1
+}
+
+func firstLinePreview(text string, maxW int) string {
+	for _, ln := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(ln)
+		if t != "" {
+			return render.Truncate(t, maxW)
+		}
+	}
+	return ""
+}

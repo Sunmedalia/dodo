@@ -1,6 +1,7 @@
 package muxrpc
 
 import (
+	"dodo/internal/appport"
 	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
@@ -65,6 +66,8 @@ type PaneInfo struct {
 	BlockSource        string
 	BlockKind          string
 	BlockSummary       string
+	ActiveTermTab      int
+	TermTabs           []appport.TerminalTabInfo
 }
 
 // TabInfo carries transport-free tab metadata and live split layout.
@@ -78,6 +81,7 @@ type TabInfo struct {
 	Index         int
 	Title         string
 	Active        bool
+	SyncInput     bool
 	ActivePaneID  int
 	ZoomedPaneID  int
 	PaneCount     int
@@ -102,6 +106,7 @@ type WorkspaceInfo struct {
 	ActivePaneID   int
 	ZoomedPaneID   int
 	PendingReviews int
+	Floating       *appport.FloatingPaneInfo
 	Tabs           []TabInfo
 	Panes          []PaneInfo
 }
@@ -153,6 +158,10 @@ func paneInfoToDTO(p PaneInfo) daemon.MuxPaneInfo {
 		v := *p.LastExitCode
 		lastEC = &v
 	}
+	var termTabs []appport.TerminalTabInfo
+	if len(p.TermTabs) > 0 {
+		termTabs = append([]appport.TerminalTabInfo(nil), p.TermTabs...)
+	}
 	return daemon.MuxPaneInfo{
 		Ref:                p.Ref,
 		UID:                p.UID,
@@ -197,6 +206,8 @@ func paneInfoToDTO(p PaneInfo) daemon.MuxPaneInfo {
 		BlockSource:        p.BlockSource,
 		BlockKind:          p.BlockKind,
 		BlockSummary:       p.BlockSummary,
+		ActiveTermTab:      p.ActiveTermTab,
+		TermTabs:           termTabs,
 	}
 }
 
@@ -211,6 +222,7 @@ func tabInfoToDTO(t TabInfo) daemon.MuxTabInfo {
 		Index:         t.Index,
 		Title:         t.Title,
 		Active:        t.Active,
+		SyncInput:     t.SyncInput,
 		ActivePaneID:  t.ActivePaneID,
 		ZoomedPaneID:  t.ZoomedPaneID,
 		PaneCount:     t.PaneCount,
@@ -235,6 +247,11 @@ func workspaceInfoToDTO(ws WorkspaceInfo) daemon.MuxWorkspaceInfo {
 	if len(ws.CopiedFiles) > 0 {
 		copied = append([]string(nil), ws.CopiedFiles...)
 	}
+	var floating *daemon.MuxFloatingPaneInfo
+	if ws.Floating != nil {
+		cp := *ws.Floating
+		floating = &cp
+	}
 	return daemon.MuxWorkspaceInfo{
 		Ref:            ws.Ref,
 		UID:            ws.UID,
@@ -251,6 +268,7 @@ func workspaceInfoToDTO(ws WorkspaceInfo) daemon.MuxWorkspaceInfo {
 		ActivePaneID:   ws.ActivePaneID,
 		ZoomedPaneID:   ws.ZoomedPaneID,
 		PendingReviews: ws.PendingReviews,
+		Floating:       floating,
 		Tabs:           tabs,
 		Panes:          panes,
 	}

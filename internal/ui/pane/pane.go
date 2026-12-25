@@ -1,0 +1,72 @@
+package pane
+
+import (
+	"dodo/internal/appport"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/theme"
+)
+
+// Hint represents a short keybinding hint shown in the workbench StatusBar
+// when the pane is focused.
+type Hint struct {
+	Key   string
+	Label string
+}
+
+// Context carries immutable frame-scoped pane metadata and host callbacks
+// passed into every Update/View call on a pane.Model.
+type Context struct {
+	PaneID      int
+	PaneUID     string
+	WorkspaceID int
+	Title       string
+	Focused     bool
+	Zoomed      bool
+	MultiPane   bool // true when rendered inside a multi-pane split with a shell pane header bar
+	Width       int
+	Height      int
+	HoverX      int
+	HoverY      int
+	HasHover    bool
+	Theme       theme.Theme
+	// CopyText copies text to the host clipboard (OSC 52 + OS clipboard) and
+	// surfaces a short toast notice via the workbench shell.
+	CopyText func(text string)
+	// Notify surfaces a transient toast notice via the workbench shell.
+	Notify func(kind, text string)
+	// OpenFile optionally asks the workbench shell to open or focus a file path
+	// in the Files pane (e.g. from Agent tool cards or Terminal Quick Hints).
+	OpenFile func(path string, line int)
+}
+
+// FocusActionMsg is a pane-level control message dispatched by the workbench
+// shell in response to Ctrl+B prefix actions (e.g., enter Copy Mode, open
+// in-pane search, trigger Quick Hints, or toggle diff mode).
+type FocusActionMsg struct {
+	PaneUID string
+	Action  string // "copy_mode" | "search" | "quick_hints" | "new_term_tab" | "next_term_tab" | "prev_term_tab" | "close_term_tab" | "restart_term_tab" | "toggle_diff_mode" | "focus_composer" | "literal_ctrl_b"
+}
+
+// Model is the uniform MVU contract implemented by every vertical pane package
+// under internal/ui/panes/*. Sibling panes never import one another; the
+// workbench shell composes them strictly through this interface.
+type Model interface {
+	Kind() string
+	PaneUID() string
+	Title() string
+	Badge() string
+	Update(msg runtime.Msg, ctx Context) runtime.Cmd
+	View(canvas *render.Canvas, hits *render.HitMap, ctx Context)
+	// AcceptsRawKeys reports whether the pane wants raw keystrokes (such as
+	// Ctrl+C, Esc, vim keys, or typing in a terminal/composer) passed directly
+	// through while focused. Only the workbench Ctrl+B prefix intercepts keys
+	// when AcceptsRawKeys returns true.
+	AcceptsRawKeys() bool
+	// FooterHints returns concise contextual key hints for the StatusBar.
+	FooterHints() []Hint
+}
+
+// Factory constructs a pane.Model for a given pane kind and UID backed by
+// the narrow sub-ports inside client.
+type Factory func(kind, paneUID string, workspaceID int, client appport.WorkbenchClient) Model

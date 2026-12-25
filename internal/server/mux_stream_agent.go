@@ -1,0 +1,404 @@
+package server
+
+import (
+	"context"
+	"math"
+	"strings"
+	"time"
+
+	"dodo/internal/appport"
+	"dodo/internal/core"
+	"dodo/internal/core/agentctrl"
+)
+
+const (
+	agentStreamMinInterval = 16 * time.Millisecond
+	agentStreamHeartbeat   = 50 * time.Millisecond
+)
+
+// SubscribeAgentStream implements muxrpc.AgentStreamBackend, streaming an
+// initial AgentStreamEvent{Kind: "snapshot"} (when sinceRevision == 0 or state
+// diverged) followed by incremental "delta", "item", "permissions", and "meta"
+// updates driven by AgentController change notifications.
+func (d *ControlDispatcher) SubscribeAgentStream(
+	ctx context.Context,
+	target string,
+	sinceRevision uint64,
+	onReady func() error,
+	emit func(appport.AgentStreamEvent) error,
+) error {
+	if err := d.requireReady(); err != nil {
+		return err
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "agent"
+	}
+	ioPane, err := d.k.ResolvePaneForIO(target)
+	if err != nil {
+		return err
+	}
+	if ioPane.Pane.Kind != core.PaneAgent || ioPane.Agent == nil {
+		return invalidControl("target pane is not an agent pane")
+	}
+
+	wsID := ioPane.Pane.WorkspaceID
+	paneID := ioPane.Pane.PaneID
+	paneUID := ioPane.Pane.PaneUID
+	daemonID := d.k.DaemonID()
+	ag := ioPane.Agent
+
+	changeCh, unsubAgent := agentctrl.SubscribeChanges(ag)
+	defer unsubAgent()
+
+	evCh, unsubBus := d.k.Events().Subscribe(paneID, 64)
+	defer unsubBus()
+
+	prev := agentctrl.BuildTranscriptSnapshot(ag, daemonID, wsID, paneID, paneUID)
+	if onReady != nil {
+		if err := onReady(); err != nil {
+			return err
+		}
+	}
+
+	if sinceRevision == 0 || prev.Revision != sinceRevision {
+		snapCopy := cloneAgentTranscriptSnapshot(prev)
+		sanitizeAgentSnapshotFloats(&snapCopy)
+		if err := emit(appport.AgentStreamEvent{
+			PaneUID:  paneUID,
+			Revision: prev.Revision,
+			Kind:     "snapshot",
+			Snapshot: &snapCopy,
+		}); err != nil {
+			return err
+		}
+	}
+
+	lastEmit := time.Now()
+
+	flush := func() (done bool, err error) {
+		if _, alive := d.k.AgentRevision(paneID); !alive {
+			return true, nil
+		}
+		cur := agentctrl.BuildTranscriptSnapshot(ag, daemonID, wsID, paneID, paneUID)
+		eventsToEmit := diffAgentSnapshots(paneUID, prev, cur)
+		prev = cur
+		for _, ev := range eventsToEmit {
+			if err := emit(ev); err != nil {
+				return true, err
+			}
+			lastEmit = time.Now()
+		}
+		return false, nil
+	}
+
+	coalesceTimer := time.NewTimer(time.Hour)
+	if !coalesceTimer.Stop() {
+		select {
+		case <-coalesceTimer.C:
+		default:
+		}
+	}
+	defer coalesceTimer.Stop()
+	timerArmed := false
+
+	heartbeat := time.NewTicker(agentStreamHeartbeat)
+	defer heartbeat.Stop()
+
+	scheduleFlush := func() (done bool, err error) {
+		elapsed := time.Since(lastEmit)
+		if elapsed >= agentStreamMinInterval {
+			if timerArmed {
+				if !coalesceTimer.Stop() {
+					select {
+					case <-coalesceTimer.C:
+					default:
+					}
+				}
+				timerArmed = false
+			}
+			return flush()
+		}
+		if !timerArmed {
+			coalesceTimer.Reset(agentStreamMinInterval - elapsed)
+			timerArmed = true
+		}
+		return false, nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case _, ok := <-changeCh:
+			if !ok {
+				return nil
+			}
+			if done, err := scheduleFlush(); done || err != nil {
+				return err
+			}
+		case ev, ok := <-evCh:
+			if !ok {
+				return nil
+			}
+			if ev.PaneID != paneID {
+				continue
+			}
+			if ev.Type == "pane.closed" {
+				return nil
+			}
+			if done, err := scheduleFlush(); done || err != nil {
+				return err
+			}
+		case <-coalesceTimer.C:
+			timerArmed = false
+			if done, err := flush(); done || err != nil {
+				return err
+			}
+		case <-heartbeat.C:
+			if done, err := flush(); done || err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func sanitizeFiniteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func sanitizeAgentSnapshotFloats(s *appport.AgentTranscriptSnapshot) {
+	if s == nil {
+		return
+	}
+	s.CostUSD = sanitizeFiniteFloat(s.CostUSD)
+	s.OutputTokensPerSecond = sanitizeFiniteFloat(s.OutputTokensPerSecond)
+}
+
+func diffAgentSnapshots(
+	paneUID string,
+	prev, cur appport.AgentTranscriptSnapshot,
+) []appport.AgentStreamEvent {
+	// Structural reset (clear, rewind, session switch, or rewritten item identity)
+	// emits a fresh full snapshot so clients never drift.
+	structuralReset := cur.SessionID != prev.SessionID || len(cur.Items) < len(prev.Items)
+	if !structuralReset {
+		for i := range prev.Items {
+			if cur.Items[i].ID != prev.Items[i].ID || cur.Items[i].Kind != prev.Items[i].Kind {
+				structuralReset = true
+				break
+			}
+		}
+	}
+	rev := cur.Revision
+	if structuralReset {
+		snapCopy := cloneAgentTranscriptSnapshot(cur)
+		sanitizeAgentSnapshotFloats(&snapCopy)
+		return []appport.AgentStreamEvent{{
+			PaneUID:  paneUID,
+			Revision: rev,
+			Kind:     "snapshot",
+			Snapshot: &snapCopy,
+		}}
+	}
+
+	var out []appport.AgentStreamEvent
+
+	// Incremental updates to existing items.
+	for i := range prev.Items {
+		oldIt := prev.Items[i]
+		newIt := cur.Items[i]
+		if transcriptItemsEqual(oldIt, newIt) {
+			continue
+		}
+		if (newIt.Kind == "assistant" || newIt.Kind == "thinking") &&
+			transcriptItemNonTextEqual(oldIt, newIt) &&
+			len(newIt.Text) > len(oldIt.Text) &&
+			strings.HasPrefix(newIt.Text, oldIt.Text) {
+			out = append(out, appport.AgentStreamEvent{
+				PaneUID:    paneUID,
+				Revision:   rev,
+				Kind:       "delta",
+				ItemID:     newIt.ID,
+				ItemKind:   newIt.Kind,
+				AppendText: newIt.Text[len(oldIt.Text):],
+			})
+			if newIt.Finished != oldIt.Finished {
+				itCopy := newIt
+				out = append(out, appport.AgentStreamEvent{
+					PaneUID:  paneUID,
+					Revision: rev,
+					Kind:     "item",
+					ItemID:   newIt.ID,
+					ItemKind: newIt.Kind,
+					Item:     &itCopy,
+				})
+			}
+			continue
+		}
+		itCopy := newIt
+		out = append(out, appport.AgentStreamEvent{
+			PaneUID:  paneUID,
+			Revision: rev,
+			Kind:     "item",
+			ItemID:   newIt.ID,
+			ItemKind: newIt.Kind,
+			Item:     &itCopy,
+		})
+	}
+
+	// Newly appended items.
+	for i := len(prev.Items); i < len(cur.Items); i++ {
+		itCopy := cur.Items[i]
+		out = append(out, appport.AgentStreamEvent{
+			PaneUID:  paneUID,
+			Revision: rev,
+			Kind:     "item",
+			ItemID:   itCopy.ID,
+			ItemKind: itCopy.Kind,
+			Item:     &itCopy,
+		})
+	}
+
+	// Pending permissions diff.
+	if !permissionsEqual(prev.Permissions, cur.Permissions) {
+		out = append(out, appport.AgentStreamEvent{
+			PaneUID:     paneUID,
+			Revision:    rev,
+			Kind:        "permissions",
+			Permissions: clonePermissionItems(cur.Permissions),
+		})
+	}
+
+	// Lightweight turn/token/model/state metadata diff.
+	if agentMetaChanged(prev, cur) {
+		eff := cur.ReasoningEffort
+		out = append(out, appport.AgentStreamEvent{
+			PaneUID:  paneUID,
+			Revision: rev,
+			Kind:     "meta",
+			Meta: &appport.AgentMetaDelta{
+				State:                 cur.State,
+				TurnActive:            cur.TurnActive,
+				LastError:             cur.LastError,
+				IsNative:              cur.IsNative,
+				ProviderID:            cur.ProviderID,
+				Model:                 cur.Model,
+				Mode:                  cur.Mode,
+				ReasoningEffort:       &eff,
+				InputTokens:           cur.InputTokens,
+				OutputTokens:          cur.OutputTokens,
+				LastPromptTokens:      cur.LastPromptTokens,
+				ContextWindow:         cur.ContextWindow,
+				FallbackWindow:        cur.FallbackWindow,
+				PromptEstimated:       cur.PromptEstimated,
+				LastCacheRead:         cur.LastCacheRead,
+				HasPricing:            cur.HasPricing,
+				CostUSD:               sanitizeFiniteFloat(cur.CostUSD),
+				OutputTokensPerSecond: sanitizeFiniteFloat(cur.OutputTokensPerSecond),
+				SpeedEstimated:        cur.SpeedEstimated,
+			},
+		})
+	}
+
+	return out
+}
+
+func transcriptItemsEqual(a, b appport.TranscriptItem) bool {
+	return a.ID == b.ID &&
+		a.Kind == b.Kind &&
+		a.Text == b.Text &&
+		a.Title == b.Title &&
+		a.ToolName == b.ToolName &&
+		a.ToolStatus == b.ToolStatus &&
+		a.Summary == b.Summary &&
+		a.Detail == b.Detail &&
+		a.Finished == b.Finished &&
+		a.CreatedAt.Equal(b.CreatedAt)
+}
+
+func transcriptItemNonTextEqual(a, b appport.TranscriptItem) bool {
+	return a.ID == b.ID &&
+		a.Kind == b.Kind &&
+		a.Title == b.Title &&
+		a.ToolName == b.ToolName &&
+		a.ToolStatus == b.ToolStatus &&
+		a.Summary == b.Summary &&
+		a.Detail == b.Detail
+}
+
+func permissionsEqual(a, b []appport.PermissionItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		pa, pb := a[i], b[i]
+		if pa.ID != pb.ID ||
+			pa.InstanceID != pb.InstanceID ||
+			pa.WorkspaceID != pb.WorkspaceID ||
+			pa.PaneID != pb.PaneID ||
+			pa.AgentName != pb.AgentName ||
+			pa.ToolName != pb.ToolName ||
+			pa.Title != pb.Title ||
+			pa.Detail != pb.Detail ||
+			pa.Risk != pb.Risk ||
+			pa.CanAlways != pb.CanAlways ||
+			len(pa.Options) != len(pb.Options) {
+			return false
+		}
+		for j := range pa.Options {
+			if pa.Options[j] != pb.Options[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func agentMetaChanged(a, b appport.AgentTranscriptSnapshot) bool {
+	return a.State != b.State ||
+		a.TurnActive != b.TurnActive ||
+		a.LastError != b.LastError ||
+		a.IsNative != b.IsNative ||
+		a.ProviderID != b.ProviderID ||
+		a.Model != b.Model ||
+		a.Mode != b.Mode ||
+		a.ReasoningEffort != b.ReasoningEffort ||
+		a.InputTokens != b.InputTokens ||
+		a.OutputTokens != b.OutputTokens ||
+		a.LastPromptTokens != b.LastPromptTokens ||
+		a.ContextWindow != b.ContextWindow ||
+		a.FallbackWindow != b.FallbackWindow ||
+		a.PromptEstimated != b.PromptEstimated ||
+		a.LastCacheRead != b.LastCacheRead ||
+		a.HasPricing != b.HasPricing ||
+		a.CostUSD != b.CostUSD ||
+		a.OutputTokensPerSecond != b.OutputTokensPerSecond ||
+		a.SpeedEstimated != b.SpeedEstimated
+}
+
+func clonePermissionItems(in []appport.PermissionItem) []appport.PermissionItem {
+	out := make([]appport.PermissionItem, len(in))
+	for i, p := range in {
+		cp := p
+		if len(p.Options) > 0 {
+			cp.Options = append([]appport.PermissionOption(nil), p.Options...)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneAgentTranscriptSnapshot(s appport.AgentTranscriptSnapshot) appport.AgentTranscriptSnapshot {
+	cp := s
+	if len(s.Items) > 0 {
+		cp.Items = append([]appport.TranscriptItem(nil), s.Items...)
+	}
+	if len(s.Permissions) > 0 {
+		cp.Permissions = clonePermissionItems(s.Permissions)
+	}
+	return cp
+}

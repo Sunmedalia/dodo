@@ -28,6 +28,7 @@ func buildRuntimeHooks() cli.RuntimeHooks {
 	return cli.RuntimeHooks{
 		RunDaemonServer: runDaemonServer,
 		RunStandalone:   runStandalone,
+		RunStandaloneV2: runStandaloneV2,
 		AttachLocal:     runWithDaemon,
 		AttachRemote:    runRemoteAttach,
 		AttachMux:       attachMux,
@@ -120,6 +121,9 @@ func runWithDaemon(req cli.AttachLocalRequest) (int, error) {
 		return 1, err
 	}
 	build := cli.BuildInfo{Version: version, BuildID: buildID}
+	if req.UIVersion == cli.UIVersionV2 {
+		return runWithDaemonV2(req.ConfigPath, root, req.NoSession, req.ResumeID, build)
+	}
 	if req.ClientMode == cli.ClientModeStructured {
 		return runWithDaemonStructured(req.ConfigPath, root, req.NoSession, req.ResumeID, build)
 	}
@@ -160,6 +164,20 @@ func runWithDaemon(req cli.AttachLocalRequest) (int, error) {
 }
 
 func attachMux(req cli.AttachMuxRequest) (int, error) {
+	if req.UIVersion == cli.UIVersionV2 {
+		modeLabel := "v2"
+		if req.Remote != "" {
+			modeLabel = "v2/ssh"
+		}
+		return runV2Client(v2ClientRequest{
+			SocketPath: req.SocketPath,
+			ConfigPath: req.ConfigPath,
+			Root:       req.TargetDir,
+			RemoteHost: req.Remote,
+			ModeLabel:  modeLabel,
+			Stderr:     req.Stderr,
+		})
+	}
 	if req.Structured {
 		modeLabel := "structured"
 		if req.Remote != "" {
@@ -201,6 +219,15 @@ func attachMux(req cli.AttachMuxRequest) (int, error) {
 }
 
 func runRemoteAttach(req cli.AttachRemoteRequest) (int, error) {
+	if req.UIVersion == cli.UIVersionV2 {
+		return runV2Client(v2ClientRequest{
+			SocketPath: req.Endpoint,
+			RemoteHost: req.Host,
+			RemoteDir:  req.RemoteDir,
+			ModeLabel:  "v2/ssh",
+			Stderr:     os.Stderr,
+		})
+	}
 	if req.ClientMode == cli.ClientModeStructured {
 		return runStructuredClient(structuredClientRequest{
 			SocketPath: req.Endpoint,

@@ -10,16 +10,16 @@ import (
 )
 
 const (
-	DecisionsMaxBytes           = 2048
-	DecisionsFetchLimit         = 100
-	DecisionsHeader             = "\n<group_decisions>\nPinned human decisions (authoritative; follow unless superseded):\n"
-	DecisionsFooter             = "</group_decisions>\n"
-	RoundSummariesMaxBytes      = 2048
-	RoundSummaryAutoMaxBytes    = 1200
-	RoundSummaryManualMaxBytes  = 2048
-	RoundSummariesFetchLimit    = 50
-	RoundSummariesHeader        = "\n<group_round_summaries>\nEarlier round summaries (reference only):\n"
-	RoundSummariesFooter        = "</group_round_summaries>\n"
+	DecisionsMaxBytes          = 2048
+	DecisionsFetchLimit        = 100
+	DecisionsHeader            = "\n<group_decisions>\nPinned human decisions (authoritative; follow unless superseded):\n"
+	DecisionsFooter            = "</group_decisions>\n"
+	RoundSummariesMaxBytes     = 2048
+	RoundSummaryAutoMaxBytes   = 1200
+	RoundSummaryManualMaxBytes = 2048
+	RoundSummariesFetchLimit   = 50
+	RoundSummariesHeader       = "\n<group_round_summaries>\nEarlier round summaries (reference only):\n"
+	RoundSummariesFooter       = "</group_round_summaries>\n"
 )
 
 // PinnedDecisionsResult holds the rendered pinned decisions block and the

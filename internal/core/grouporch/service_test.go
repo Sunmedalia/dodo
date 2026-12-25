@@ -175,8 +175,8 @@ func (f *fakeHosts) PublishEvent(ev events.Event) {
 	f.events = append(f.events, ev)
 	f.mu.Unlock()
 }
-func (f *fakeHosts) EmitChange()           { f.mu.Lock(); f.changes++; f.mu.Unlock() }
-func (f *fakeHosts) EmitStreamPaint()      { f.mu.Lock(); f.paints++; f.mu.Unlock() }
+func (f *fakeHosts) EmitChange()             { f.mu.Lock(); f.changes++; f.mu.Unlock() }
+func (f *fakeHosts) EmitStreamPaint()        { f.mu.Lock(); f.paints++; f.mu.Unlock() }
 func (f *fakeHosts) CurrentEventSeq() uint64 { return 0 }
 func (f *fakeHosts) SpawnBG(fn func(context.Context)) {
 	go fn(context.Background())

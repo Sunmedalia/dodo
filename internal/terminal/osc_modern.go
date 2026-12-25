@@ -153,12 +153,16 @@ func (s *Session) handleOSC9(data []byte) bool {
 	}
 
 	msg := sanitizeNotificationText(string(body), maxNotificationBytes)
-	if msg != "" && s.onNotification != nil {
-		s.onNotification(Notification{
+	if msg != "" {
+		n := Notification{
 			Source:  "osc9",
 			Body:    msg,
 			Urgency: 1,
-		})
+		}
+		s.recordNotification(n.Title, n.Body)
+		if s.onNotification != nil {
+			s.onNotification(n)
+		}
 	}
 	return true
 }
@@ -174,13 +178,17 @@ func (s *Session) handleOSC777(data []byte) bool {
 	if len(parts) >= 4 {
 		body = sanitizeNotificationText(string(parts[3]), maxNotificationBytes)
 	}
-	if (title != "" || body != "") && s.onNotification != nil {
-		s.onNotification(Notification{
+	if title != "" || body != "" {
+		n := Notification{
 			Source:  "osc777",
 			Title:   title,
 			Body:    body,
 			Urgency: 1,
-		})
+		}
+		s.recordNotification(n.Title, n.Body)
+		if s.onNotification != nil {
+			s.onNotification(n)
+		}
 	}
 	return true
 }
@@ -292,8 +300,11 @@ func (s *Session) handleOSC99(data []byte) bool {
 	}
 	s.osc99.mu.Unlock()
 
-	if emit != nil && s.onNotification != nil {
-		s.onNotification(*emit)
+	if emit != nil {
+		s.recordNotification(emit.Title, emit.Body)
+		if s.onNotification != nil {
+			s.onNotification(*emit)
+		}
 	}
 	return true
 }

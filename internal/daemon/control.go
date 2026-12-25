@@ -147,12 +147,14 @@ type MuxPaneInfo struct {
 	// ExternalAgentStale is true when the cached hook state is contradicted by
 	// the live terminal (shell prompt, exited, or another foreground program);
 	// the unified State then ignores ExternalAgentState, matching `mux wait`.
-	ExternalAgentStale bool   `json:"externalAgentStale,omitempty"`
-	State              string `json:"state,omitempty"` // unified pane state: "idle" | "busy" | "running" | "completed" | "blocked" | "error" | "exited"
-	Blocked            bool   `json:"blocked,omitempty"`
-	BlockSource        string `json:"blockSource,omitempty"` // "native" | "hook" | "screen"
-	BlockKind          string `json:"blockKind,omitempty"`   // "permission" | "confirm" | "question" | "input"
-	BlockSummary       string `json:"blockSummary,omitempty"`
+	ExternalAgentStale bool                      `json:"externalAgentStale,omitempty"`
+	State              string                    `json:"state,omitempty"` // unified pane state: "idle" | "busy" | "running" | "completed" | "blocked" | "error" | "exited"
+	Blocked            bool                      `json:"blocked,omitempty"`
+	BlockSource        string                    `json:"blockSource,omitempty"` // "native" | "hook" | "screen"
+	BlockKind          string                    `json:"blockKind,omitempty"`   // "permission" | "confirm" | "question" | "input"
+	BlockSummary       string                    `json:"blockSummary,omitempty"`
+	ActiveTermTab      int                       `json:"activeTermTab,omitempty"`
+	TermTabs           []appport.TerminalTabInfo `json:"termTabs,omitempty"`
 }
 
 type MuxTabInfo struct {
@@ -165,6 +167,7 @@ type MuxTabInfo struct {
 	Index         int                `json:"index"`
 	Title         string             `json:"title"`
 	Active        bool               `json:"active"`
+	SyncInput     bool               `json:"syncInput,omitempty"`
 	ActivePaneID  int                `json:"activePaneId"`
 	ZoomedPaneID  int                `json:"zoomedPaneId,omitempty"`
 	PaneCount     int                `json:"paneCount"`
@@ -173,23 +176,24 @@ type MuxTabInfo struct {
 }
 
 type MuxWorkspaceInfo struct {
-	Ref            string        `json:"ref,omitempty"` // canonical workspace handle, e.g. "w1"
-	UID            string        `json:"uid,omitempty"` // opaque persistent workspace UID, e.g. "ws_a1b2c3d4"
-	ID             int           `json:"id"`
-	Title          string        `json:"title"`
-	Active         bool          `json:"active"`
-	Worktree       bool          `json:"worktree,omitempty"`
-	WorkRoot       string        `json:"workRoot,omitempty"`
-	Branch         string        `json:"branch,omitempty"`
-	SetupState     string        `json:"setupState,omitempty"`   // "" | "running" | "ok" | "failed" | "skipped_untrusted"
-	SetupMessage   string        `json:"setupMessage,omitempty"` // human summary of last copy/setup outcome
-	CopiedFiles    []string      `json:"copiedFiles,omitempty"`  // relative paths copied into the worktree
-	ActiveTabID    int           `json:"activeTabId,omitempty"`
-	ActivePaneID   int           `json:"activePaneId"`
-	ZoomedPaneID   int           `json:"zoomedPaneId,omitempty"`
-	PendingReviews int           `json:"pendingReviews,omitempty"`
-	Tabs           []MuxTabInfo  `json:"tabs,omitempty"`
-	Panes          []MuxPaneInfo `json:"panes"`
+	Ref            string               `json:"ref,omitempty"` // canonical workspace handle, e.g. "w1"
+	UID            string               `json:"uid,omitempty"` // opaque persistent workspace UID, e.g. "ws_a1b2c3d4"
+	ID             int                  `json:"id"`
+	Title          string               `json:"title"`
+	Active         bool                 `json:"active"`
+	Worktree       bool                 `json:"worktree,omitempty"`
+	WorkRoot       string               `json:"workRoot,omitempty"`
+	Branch         string               `json:"branch,omitempty"`
+	SetupState     string               `json:"setupState,omitempty"`   // "" | "running" | "ok" | "failed" | "skipped_untrusted"
+	SetupMessage   string               `json:"setupMessage,omitempty"` // human summary of last copy/setup outcome
+	CopiedFiles    []string             `json:"copiedFiles,omitempty"`  // relative paths copied into the worktree
+	ActiveTabID    int                  `json:"activeTabId,omitempty"`
+	ActivePaneID   int                  `json:"activePaneId"`
+	ZoomedPaneID   int                  `json:"zoomedPaneId,omitempty"`
+	PendingReviews int                  `json:"pendingReviews,omitempty"`
+	Floating       *MuxFloatingPaneInfo `json:"floating,omitempty"`
+	Tabs           []MuxTabInfo         `json:"tabs,omitempty"`
+	Panes          []MuxPaneInfo        `json:"panes"`
 }
 
 type MuxListRequest struct {

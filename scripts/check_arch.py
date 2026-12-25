@@ -137,11 +137,41 @@ INDEPENDENT_CLIENT_PKGS = {
     "dodo/cmd/dodo-tui",
 }
 
+PURE_UI_FRAMEWORK_PKGS = {
+    "dodo/internal/ui/theme",
+    "dodo/internal/ui/render",
+    "dodo/internal/ui/runtime",
+    "dodo/internal/ui/kit",
+}
+
+UI_PANES_PREFIX = "dodo/internal/ui/panes/"
+
 TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/ui": (
+        "dodo/internal/server",
+        "dodo/internal/daemon",
+        "dodo/internal/terminal",
+        "dodo/internal/agent",
+        "dodo/internal/group",
+        "dodo/internal/inbox",
+        "dodo/internal/orchestration",
+        "dodo/internal/git",
+        "dodo/internal/review",
+        "dodo/internal/search",
+        "dodo/internal/workspace",
+        "dodo/internal/cli",
+        "modernc.org/sqlite",
+        "github.com/creack/pty",
+        "github.com/charmbracelet/ultraviolet",
+        "github.com/charmbracelet/x/vt",
+        "dodo/internal/tui/clientapp",
+        "dodo/internal/tui/attach",
+    ),
     "dodo/internal/core": (
         "dodo/internal/daemon",
         "dodo/internal/server",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/agent/harness",
         "dodo/internal/agent/runtime",
@@ -150,6 +180,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/server": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/clipboard",
         "dodo/internal/agent/harness",
@@ -158,6 +189,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/cmd/dodo-server": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/clipboard",
         "github.com/gdamore/tcell",
     ),
@@ -172,6 +204,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/agentbackend": (
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
         "github.com/gdamore/tcell",
@@ -179,6 +212,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/agentport": (
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
         "dodo/internal/terminal",
@@ -188,6 +222,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/daemon": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/core",
         "dodo/internal/server",
         "dodo/internal/cli",
@@ -208,6 +243,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/terminal": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/core",
         "dodo/internal/cli",
         "dodo/internal/daemon",
@@ -217,6 +253,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/cli": (
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/clipboard",
         "modernc.org/sqlite",
         "github.com/creack/pty",
@@ -228,6 +265,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/terminal",
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
         "github.com/gdamore/tcell",
@@ -546,6 +584,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     "dodo/internal/core",
                     "dodo/internal/server",
                     "dodo/internal/tui",
+                    "dodo/internal/ui",
                     "dodo/internal/cli",
                     "dodo/internal/daemon",
                     "dodo/internal/inbox",
@@ -577,6 +616,8 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     "dodo/internal/workspace",
                     "modernc.org/sqlite",
                 ):
+                    if forbid == "dodo/internal/core" and dep == "dodo/internal/core/layout":
+                        continue
                     if has_prefix(dep, forbid):
                         errors.append(f"dep: independent client {path} must not transitively depend on {dep}")
 
@@ -585,6 +626,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     "dodo/internal/daemon",
                     "dodo/internal/server",
                     "dodo/internal/tui",
+                    "dodo/internal/ui",
                     "dodo/internal/cli",
                     "dodo/internal/clipboard",
                     "github.com/gdamore/tcell",
@@ -594,6 +636,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
             if path in SERVER_SUBPKGS_NO_CORE:
                 if dep == "dodo/internal/core" or any(has_prefix(dep, f) for f in (
                     "dodo/internal/tui",
+                    "dodo/internal/ui",
                     "dodo/internal/cli",
                     "dodo/internal/clipboard",
                     "github.com/gdamore/tcell",
@@ -632,6 +675,20 @@ def check_imports(root: pathlib.Path) -> list[str]:
             if path in NO_TERMINAL_TUI_SUBPKGS:
                 if has_prefix(dep, "dodo/internal/terminal"):
                     errors.append(f"dep: TUI subpackage {path} must not transitively depend on {dep}")
+
+            if has_prefix(path, "dodo/internal/ui"):
+                if dep == "dodo/internal/core" or dep == "dodo/internal/tui":
+                    errors.append(f"dep: next-gen UI package {path} must not transitively depend on {dep}")
+                if dep.startswith("dodo/internal/core/") and dep != "dodo/internal/core/layout":
+                    errors.append(f"dep: next-gen UI package {path} must not transitively depend on {dep}")
+
+            if path in PURE_UI_FRAMEWORK_PKGS:
+                if has_prefix(dep, "dodo/internal/appport"):
+                    errors.append(f"dep: pure UI framework {path} must not transitively depend on {dep}")
+
+            if path.startswith(UI_PANES_PREFIX):
+                if dep.startswith(UI_PANES_PREFIX) and not has_prefix(dep, path):
+                    errors.append(f"dep: UI pane {path} must not depend on sibling pane {dep}")
 
         # Test import rules
         for timp in test_imports:

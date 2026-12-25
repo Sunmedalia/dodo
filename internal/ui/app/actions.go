@@ -1,0 +1,493 @@
+package app
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/core/layout"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
+)
+
+// --- Workbench Action Helpers ---
+
+func (m *WorkbenchModel) activeWorkspaceRef() string {
+	ws := m.store.ActiveWorkspace()
+	if ws == nil {
+		return ""
+	}
+	if ws.Ref != "" {
+		return ws.Ref
+	}
+	if ws.ID > 0 {
+		return fmt.Sprintf("w%d", ws.ID)
+	}
+	return ""
+}
+
+func (m *WorkbenchModel) activeTabRef() string {
+	tab := m.store.ActiveTab()
+	if tab == nil {
+		return ""
+	}
+	if tab.Ref != "" {
+		return tab.Ref
+	}
+	if tab.Index > 0 {
+		return fmt.Sprintf("t%d", tab.Index)
+	}
+	if tab.ID > 0 {
+		return fmt.Sprintf("t%d", tab.ID)
+	}
+	return ""
+}
+
+func (m *WorkbenchModel) focusedPaneTarget() string {
+	if fp := m.store.FocusedPane(); fp != nil {
+		if fp.UID != "" {
+			return fp.UID
+		}
+		if fp.Ref != "" {
+			return fp.Ref
+		}
+	}
+	return m.store.FocusedPaneUID
+}
+
+func (m *WorkbenchModel) isFloatingPopupFocused() bool {
+	ws := m.store.ActiveWorkspace()
+	if ws == nil || ws.Floating == nil || !ws.Floating.Visible {
+		return false
+	}
+	return ws.Floating.PaneUID != "" && m.store.FocusedPaneUID == ws.Floating.PaneUID
+}
+
+func (m *WorkbenchModel) splitFocused(direction, kind string) runtime.Cmd {
+	focus := true
+	return store.SplitPaneCmd(m.opts.Client, appport.SplitRequest{
+		Target:    m.focusedPaneTarget(),
+		Direction: direction,
+		Kind:      kind,
+		Focus:     &focus,
+	})
+}
+
+func (m *WorkbenchModel) focusDirection(dir layout.NavDir) runtime.Cmd {
+	m.ensureSplitTreeFresh()
+	if m.splitView.Root == nil {
+		return nil
+	}
+	if fp := m.store.FocusedPane(); fp != nil {
+		m.splitView.FocusedPaneID = fp.PaneID
+	}
+	bounds := m.mainRect
+	if bounds.W <= 0 || bounds.H <= 0 {
+		w, h := max(80, m.width), max(24, m.height)
+		bounds = layout.Rect{X: 0, Y: 0, W: w, H: h}
+	}
+	leaves := m.splitView.Compute(bounds).Leaves
+	nextID, ok := navigateLeavesDeterministic(leaves, m.splitView.FocusedPaneID, dir)
+	if !ok || nextID <= 0 {
+		return nil
+	}
+	return m.focusPaneByID(nextID)
+}
+
+// navigateLeavesDeterministic matches layout.NavigateRects geometry while
+// breaking exact score ties deterministically (top-most, left-most, then paneID)
+// so Go map iteration order never causes nondeterministic focus jumps.
+func navigateLeavesDeterministic(rects map[int]layout.Rect, activeID int, dir layout.NavDir) (int, bool) {
+	cur, ok := rects[activeID]
+	if !ok {
+		return 0, false
+	}
+	ids := make([]int, 0, len(rects))
+	for id := range rects {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		ri, rj := rects[ids[i]], rects[ids[j]]
+		if ri.Y != rj.Y {
+			return ri.Y < rj.Y
+		}
+		if ri.X != rj.X {
+			return ri.X < rj.X
+		}
+		return ids[i] < ids[j]
+	})
+
+	curCX := cur.X + cur.W/2
+	curCY := cur.Y + cur.H/2
+	bestID := 0
+	bestScore := math.MaxFloat64
+	for _, id := range ids {
+		r := rects[id]
+		if id == activeID || r.W <= 0 || r.H <= 0 {
+			continue
+		}
+		cx := r.X + r.W/2
+		cy := r.Y + r.H/2
+		var primary, secondary int
+		switch dir {
+		case layout.DirLeft:
+			if r.X+r.W > cur.X+1 {
+				continue
+			}
+			primary = cur.X - (r.X + r.W)
+			secondary = absInt(cy - curCY)
+		case layout.DirRight:
+			if r.X < cur.X+cur.W-1 {
+				continue
+			}
+			primary = r.X - (cur.X + cur.W)
+			secondary = absInt(cy - curCY)
+		case layout.DirUp:
+			if r.Y+r.H > cur.Y+1 {
+				continue
+			}
+			primary = cur.Y - (r.Y + r.H)
+			secondary = absInt(cx - curCX)
+		case layout.DirDown:
+			if r.Y < cur.Y+cur.H-1 {
+				continue
+			}
+			primary = r.Y - (cur.Y + cur.H)
+			secondary = absInt(cx - curCX)
+		}
+		if primary < 0 {
+			primary = 0
+		}
+		score := float64(primary)*10 + float64(secondary)
+		if score < bestScore {
+			bestScore = score
+			bestID = id
+		}
+	}
+	return bestID, bestID != 0
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func (m *WorkbenchModel) focusPaneByID(paneID int) runtime.Cmd {
+	p := m.store.PaneByID(paneID)
+	if p == nil || p.UID == "" {
+		return nil
+	}
+	return m.focusPaneByUID(p.UID)
+}
+
+func (m *WorkbenchModel) focusPaneByUID(uid string) runtime.Cmd {
+	if uid == "" || uid == m.store.FocusedPaneUID {
+		return nil
+	}
+	prevWS := m.store.FocusedWorkspaceID
+	prevTab := m.store.FocusedTabID
+	prevZoom := m.store.EffectiveZoomPaneUID()
+	if !m.store.FocusPane(uid) {
+		return nil
+	}
+	m.sidebarFocused = false
+	var cmds []runtime.Cmd
+	crossed := m.store.FocusedWorkspaceID != prevWS || m.store.FocusedTabID != prevTab
+	unzoomed := false
+	if !crossed && prevZoom != "" && prevZoom != uid && !m.isFloatingPopupFocused() {
+		m.store.SetLocalZoom("")
+		m.clearActiveTabServerZoom()
+		unzoomed = true
+		if m.opts.Client.Layout != nil {
+			cmds = append(cmds, store.ZoomPaneCmd(m.opts.Client, prevZoom, "off"))
+		}
+	}
+	if crossed || unzoomed {
+		m.syncSplitTreeFromStore()
+		if geoCmd := m.syncPaneGeometries(false); geoCmd != nil {
+			cmds = append(cmds, geoCmd)
+		}
+	}
+	if p := m.store.PaneByUID(uid); p != nil {
+		m.splitView.FocusedPaneID = p.PaneID
+	}
+	if m.opts.Client.Layout != nil {
+		cmds = append(cmds, store.FocusPaneCmd(m.opts.Client, uid))
+	}
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) focusCyclePane(delta int) runtime.Cmd {
+	m.ensureSplitTreeFresh()
+	if m.splitView.Root == nil {
+		return nil
+	}
+	ids := m.splitView.Root.LeafIDs()
+	if len(ids) < 2 {
+		return nil
+	}
+	curID := 0
+	if fp := m.store.FocusedPane(); fp != nil {
+		curID = fp.PaneID
+	}
+	idx := 0
+	for i, id := range ids {
+		if id == curID {
+			idx = i
+			break
+		}
+	}
+	nextID := ids[(idx+delta+len(ids))%len(ids)]
+	return m.focusPaneByID(nextID)
+}
+
+func (m *WorkbenchModel) focusLastPane() runtime.Cmd {
+	if m.store.LastFocusedPaneUID == "" {
+		return nil
+	}
+	return m.focusPaneByUID(m.store.LastFocusedPaneUID)
+}
+
+func (m *WorkbenchModel) resizeFocused(dir layout.NavDir) runtime.Cmd {
+	m.ensureSplitTreeFresh()
+	if fp := m.store.FocusedPane(); fp != nil {
+		m.splitView.FocusedPaneID = fp.PaneID
+	}
+	m.splitView.ResizeFocused(dir, defaultResizeStep)
+	return store.ResizePaneCmd(m.opts.Client, appport.ResizePaneRequest{
+		Target:    m.focusedPaneTarget(),
+		Direction: navDirName(dir),
+		Step:      defaultResizeStep,
+	})
+}
+
+func navDirName(dir layout.NavDir) string {
+	switch dir {
+	case layout.DirLeft:
+		return "left"
+	case layout.DirRight:
+		return "right"
+	case layout.DirUp:
+		return "up"
+	case layout.DirDown:
+		return "down"
+	default:
+		return "right"
+	}
+}
+
+func (m *WorkbenchModel) toggleZoomFocused() runtime.Cmd {
+	return m.toggleZoomPane(m.focusedPaneTarget())
+}
+
+func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
+	if uid == "" {
+		return nil
+	}
+	currentlyZoomed := m.store.EffectiveZoomPaneUID() == uid
+	mode := "on"
+	if currentlyZoomed {
+		mode = "off"
+		m.store.SetLocalZoom("")
+		m.clearActiveTabServerZoom()
+	} else {
+		m.store.SetLocalZoom(uid)
+	}
+	geoCmd := m.syncPaneGeometries(false)
+	if m.opts.Client.Layout != nil {
+		return runtime.Batch(geoCmd, store.ZoomPaneCmd(m.opts.Client, uid, mode))
+	}
+	if currentlyZoomed {
+		return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane unzoomed"))
+	}
+	return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane zoomed"))
+}
+
+func (m *WorkbenchModel) closeFocusedPane() runtime.Cmd {
+	target := m.focusedPaneTarget()
+	if target == "" {
+		return nil
+	}
+	return store.ClosePaneCmd(m.opts.Client, target)
+}
+
+func (m *WorkbenchModel) swapFocusedPane(delta int) runtime.Cmd {
+	m.ensureSplitTreeFresh()
+	if m.splitView.Root == nil {
+		return nil
+	}
+	ids := m.splitView.Root.LeafIDs()
+	if len(ids) < 2 {
+		return nil
+	}
+	fp := m.store.FocusedPane()
+	if fp == nil {
+		return nil
+	}
+	idx := -1
+	for i, id := range ids {
+		if id == fp.PaneID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	dstID := ids[(idx+delta+len(ids))%len(ids)]
+	dst := m.store.PaneByID(dstID)
+	if dst == nil || dst.UID == "" {
+		return nil
+	}
+	return store.SwapPaneCmd(m.opts.Client, fp.UID, dst.UID)
+}
+
+func (m *WorkbenchModel) cycleLayoutPreset() runtime.Cmd {
+	preset := cyclePresets[m.presetIndex%len(cyclePresets)]
+	m.presetIndex = (m.presetIndex + 1) % len(cyclePresets)
+	return store.ApplyPresetCmd(m.opts.Client, m.activeWorkspaceRef(), m.activeTabRef(), preset)
+}
+
+func (m *WorkbenchModel) applyPreset(preset string) runtime.Cmd {
+	return store.ApplyPresetCmd(m.opts.Client, m.activeWorkspaceRef(), m.activeTabRef(), preset)
+}
+
+func (m *WorkbenchModel) balanceLayout() runtime.Cmd {
+	target := m.activeTabRef()
+	if ws := m.activeWorkspaceRef(); ws != "" && target != "" {
+		target = ws + ":" + target
+	} else if ws != "" {
+		target = ws
+	}
+	return store.BalanceLayoutCmd(m.opts.Client, target)
+}
+
+func (m *WorkbenchModel) switchTabOffset(delta int) runtime.Cmd {
+	ws := m.store.ActiveWorkspace()
+	if ws == nil || len(ws.Tabs) < 2 {
+		return nil
+	}
+	curTab := m.store.ActiveTab()
+	idx := 0
+	if curTab != nil {
+		for i, t := range ws.Tabs {
+			if t.ID == curTab.ID {
+				idx = i
+				break
+			}
+		}
+	}
+	next := ws.Tabs[(idx+delta+len(ws.Tabs))%len(ws.Tabs)]
+	return m.switchToTab(ws, next)
+}
+
+func (m *WorkbenchModel) switchTabNumber(oneBased int) runtime.Cmd {
+	ws := m.store.ActiveWorkspace()
+	if ws == nil || oneBased < 1 || oneBased > len(ws.Tabs) {
+		return nil
+	}
+	return m.switchToTab(ws, ws.Tabs[oneBased-1])
+}
+
+func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabInfo) runtime.Cmd {
+	if ws == nil {
+		return nil
+	}
+	m.sidebarFocused = false
+	m.mouseCapturePaneUID = ""
+	crossingWS := ws.ID != m.store.FocusedWorkspaceID
+	m.store.FocusWorkspaceTab(ws.ID, tab.ID)
+	m.syncSplitTreeFromStore()
+	geoCmd := m.syncPaneGeometries(false)
+	if m.opts.Client.Layout == nil {
+		return geoCmd
+	}
+	wsRef := ws.Ref
+	if wsRef == "" && ws.ID > 0 {
+		wsRef = fmt.Sprintf("w%d", ws.ID)
+	}
+	tabRef := tab.Ref
+	if tabRef == "" {
+		if tab.Index > 0 {
+			tabRef = fmt.Sprintf("t%d", tab.Index)
+		} else {
+			tabRef = fmt.Sprintf("t%d", tab.ID)
+		}
+	}
+	tabCmd := store.SwitchTabCmd(m.opts.Client, wsRef, tabRef)
+	if crossingWS && wsRef != "" {
+		return runtime.Batch(geoCmd, runtime.Sequence(store.SwitchWorkspaceCmd(m.opts.Client, wsRef), tabCmd))
+	}
+	return runtime.Batch(geoCmd, tabCmd)
+}
+
+func (m *WorkbenchModel) closeActiveTab() runtime.Cmd {
+	wsRef := m.activeWorkspaceRef()
+	tabRef := m.activeTabRef()
+	if tabRef == "" {
+		return nil
+	}
+	return store.CloseTabCmd(m.opts.Client, wsRef, tabRef, false)
+}
+
+func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd {
+	m.sidebarFocused = false
+	m.mouseCapturePaneUID = ""
+	m.store.FocusWorkspace(ws.ID)
+	m.syncSplitTreeFromStore()
+	geoCmd := m.syncPaneGeometries(false)
+	if m.opts.Client.Layout == nil {
+		return geoCmd
+	}
+	ref := ws.Ref
+	if ref == "" && ws.ID > 0 {
+		ref = fmt.Sprintf("w%d", ws.ID)
+	}
+	return runtime.Batch(geoCmd, store.SwitchWorkspaceCmd(m.opts.Client, ref))
+}
+
+func (m *WorkbenchModel) focusOrSplitKind(kind string) runtime.Cmd {
+	want := canonicalKind(kind)
+	for _, p := range m.activeTabAllPanes() {
+		if canonicalKind(p.Kind) == want {
+			return m.focusPaneByUID(p.UID)
+		}
+	}
+	return m.splitFocused("right", want)
+}
+
+func canonicalKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "review", "diff":
+		return "diff"
+	case "term", "terminal", "shell":
+		return "terminal"
+	case "file", "files", "code":
+		return "files"
+	default:
+		return strings.ToLower(strings.TrimSpace(kind))
+	}
+}
+
+func (m *WorkbenchModel) togglePopup() runtime.Cmd {
+	m.sidebarFocused = false
+	return store.TogglePopupCmd(m.opts.Client, appport.PopupRequest{
+		Workspace: m.activeWorkspaceRef(),
+		Toggle:    true,
+		WidthPct:  84,
+		HeightPct: 78,
+	})
+}
+
+func (m *WorkbenchModel) closePopup() runtime.Cmd {
+	return store.ClosePopupCmd(m.opts.Client, m.activeWorkspaceRef())
+}
+
+func (m *WorkbenchModel) toggleSyncInput() runtime.Cmd {
+	return store.ToggleSyncInputCmd(m.opts.Client, m.activeWorkspaceRef(), m.activeTabRef())
+}

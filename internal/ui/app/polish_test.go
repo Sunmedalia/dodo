@@ -1,0 +1,491 @@
+package app
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"github.com/gdamore/tcell/v3"
+)
+
+func TestMinimalistLayoutSinglePaneBorderlessAndMultiPaneNoTripleBorders(t *testing.T) {
+	fb := newFakeBackend()
+	// Start on Tab 2 (single pane: pn_diff) to verify borderless edge-to-edge single-pane mode.
+	fb.snap.Workspaces[0].ActiveTabID = 11
+	fb.snap.Workspaces[0].ActivePaneID = 4
+	fb.snap.Workspaces[0].ActivePaneUID = "pn_diff"
+	fb.snap.Workspaces[0].Tabs[0].Active = false
+	fb.snap.Workspaces[0].Tabs[1].Active = true
+	fb.snap.ActivePaneUID = "pn_diff"
+
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// 1. Single-pane mode fills mainRect edge-to-edge with zero outer box and surfaces TopBar split icons.
+	if m.paneRects["pn_diff"] != m.mainRect {
+		t.Fatalf("single-pane mode should fill mainRect edge-to-edge: pane=%+v main=%+v", m.paneRects["pn_diff"], m.mainRect)
+	}
+	topRow := h.RowText(0)
+	if !strings.Contains(topRow, "◧") || !strings.Contains(topRow, "+") || !strings.Contains(topRow, "◫") || !strings.Contains(topRow, "⬓") {
+		t.Fatalf("expected TopBar discoverability controls (◧, +, ◫, ⬓) in single-pane mode, got %q", topRow)
+	}
+
+	// Verify transparent native canvas background (ColorDefault) on base cells.
+	if cell, ok := h.Surface().CellAt(m.mainRect.X+1, m.mainRect.Y+1); !ok || cell.Style.GetBackground() != tcell.ColorDefault {
+		t.Fatalf("expected transparent ColorDefault background on main canvas, got %v", cell.Style.GetBackground())
+	}
+
+	// 2. Click TopBar "+" opens anchored New Tab dropdown right under "+"!
+	var plusHitX, plusHitY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:tab:new" {
+			plusHitX, plusHitY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if plusHitX == 0 {
+		t.Fatal("expected topbar:tab:new hit target")
+	}
+	h.SendMouse(plusHitX, plusHitY, tcell.ButtonPrimary, tcell.ModNone)
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "New Tab" {
+		t.Fatalf("clicking '+' should open anchored New Tab dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 3. Click TopBar "◫" opens anchored Split Right dropdown, Enter dispatches split right terminal!
+	var splitRX, splitRY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:split_right" {
+			splitRX, splitRY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	h.SendMouse(splitRX, splitRY, tcell.ButtonPrimary, tcell.ModNone)
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Split Right" {
+		t.Fatalf("clicking TopBar ◫ should open Split Right dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	h.DrainCmds(ctx)
+	if len(fb.splits) != 1 || fb.splits[0].Direction != "right" || fb.splits[0].Kind != "terminal" {
+		t.Fatalf("confirming Split Right dropdown should split right terminal, got %+v", fb.splits)
+	}
+
+	// 4. Switch to Tab 1 (3-pane split): verify shared 1-cell dividers with ZERO '│││' triple borders!
+	sendPrefix(h, tcell.KeyRune, '1', tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	view := h.ViewText()
+	if strings.Contains(view, "│││") || strings.Contains(view, "││") {
+		t.Fatalf("multi-pane split must use shared 1-cell dividers without double/triple borders:\n%s", view)
+	}
+	if !strings.Contains(view, "◫") || !strings.Contains(view, "⬓") || !strings.Contains(view, "⤢") {
+		t.Fatalf("multi-pane headers should expose split/zoom icon buttons:\n%s", view)
+	}
+}
+
+func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// 1. Click bottom "Menu ▴" opens upward ContextMenu; selecting Agent focuses/opens Agent.
+	var menuX, menuY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "status:menu" {
+			menuX, menuY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if menuX == 0 && menuY == 0 {
+		t.Fatal("expected status:menu hit target")
+	}
+	h.SendMouse(menuX, menuY, tcell.ButtonPrimary, tcell.ModNone)
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Menu" {
+		t.Fatalf("clicking Menu ▴ should open Menu dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 1b. Click TopBar workspace pill "main-app ▾" opens anchored Spaces dropdown.
+	h.Draw()
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:workspace" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			break
+		}
+	}
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Spaces" {
+		t.Fatalf("clicking workspace pill should open Spaces dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 1c. Click StatusBar "⎇ feat/u2 ▴" opens anchored Branch dropdown and loads branches asynchronously.
+	h.Draw()
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "status:branch" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			break
+		}
+	}
+	h.DrainCmds(ctx)
+	h.Draw()
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Branch" || !strings.Contains(h.ViewText(), "main") {
+		t.Fatalf("clicking branch pill should open Branch dropdown with branches, overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 1d. Click TopBar theme button opens anchored Theme dropdown.
+	h.Draw()
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:theme" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			break
+		}
+	}
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Theme" {
+		t.Fatalf("clicking theme button should open Theme dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 2. Right-click pane header opens Pane Context Menu.
+	h.Draw()
+	var hdrX, hdrY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "pane:header:pn_agent" {
+			hdrX, hdrY = tgt.Rect.X+3, tgt.Rect.Y
+			break
+		}
+	}
+	if hdrX == 0 {
+		t.Fatal("expected pane:header:pn_agent hit target")
+	}
+	h.SendMouse(hdrX, hdrY, tcell.ButtonSecondary, tcell.ModNone)
+	if m.ActiveOverlay() != "menu" {
+		t.Fatalf("right-click on pane header should open context menu, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 3. Sidebar "Agents" tab lists Agent panes across workspaces.
+	h.Draw()
+	var agentsX, agentsY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "sidebar:mode:agents" {
+			agentsX, agentsY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	h.SendMouse(agentsX, agentsY, tcell.ButtonPrimary, tcell.ModNone)
+	h.Draw()
+	if !strings.Contains(h.ViewText(), "Dodo Agent") {
+		t.Fatalf("expected Agents sidebar view to list Dodo Agent")
+	}
+
+	// 4. ^B 0 focuses sidebar for keyboard navigation and Esc returns focus cleanly.
+	sendPrefix(h, tcell.KeyRune, '0', tcell.ModNone)
+	if !m.sidebarFocused {
+		t.Fatal("expected ^B 0 to focus sidebar")
+	}
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Switch back to Spaces mode
+	if m.sidebarMode != sidebarModeSpaces {
+		t.Fatalf("expected Tab in focused sidebar to toggle back to Spaces mode")
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	if m.sidebarFocused {
+		t.Fatal("expected Esc to return focus from sidebar")
+	}
+
+	// 5. Hover over TopBar button updates hoverHitID cleanly without crashing.
+	h.Draw()
+	var sbBtnX, sbBtnY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:sidebar" {
+			sbBtnX, sbBtnY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
+	if m.hoverHitID != "topbar:sidebar" {
+		t.Fatalf("hoverHitID = %q, want topbar:sidebar", m.hoverHitID)
+	}
+	// Clicking topbar:sidebar toggles sidebar closed.
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
+	if m.Store().SidebarOpen {
+		t.Fatal("clicking ◧ should toggle sidebar closed")
+	}
+	_ = runtime.QuitMsg{}
+	_ = appport.PaneInfo{}
+}
+
+func TestDividerDragNoRPCFloodAndNoSnapBack(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	divs := m.splitView.LastLayout().Dividers
+	if len(divs) < 1 {
+		t.Fatal("expected at least 1 divider")
+	}
+	vDiv := divs[0]
+	h.SendMouse(vDiv.Rect.X, vDiv.Rect.Y+2, tcell.ButtonPrimary, tcell.ModNone)
+	// Rapid 10-step drag motion must NOT flood SetSplitRatio RPCs mid-drag.
+	for step := 1; step <= 10; step++ {
+		h.SendMouse(vDiv.Rect.X+step, vDiv.Rect.Y+2, tcell.ButtonPrimary, tcell.ModNone)
+	}
+	h.DrainCmds(ctx)
+	if len(fb.splitRatios) != 0 {
+		t.Fatalf("expected 0 mid-drag SetSplitRatio RPCs, got %d", len(fb.splitRatios))
+	}
+	draggedRatio := m.splitView.Root.Ratio
+	if draggedRatio <= 0.52 {
+		t.Fatalf("expected live local ratio to move > 0.52 while dragging, got %v", draggedRatio)
+	}
+
+	// Releasing emits ONE final SetSplitRatio RPC and does NOT snap back on immediate View().
+	h.SendMouse(vDiv.Rect.X+10, vDiv.Rect.Y+2, tcell.ButtonNone, tcell.ModNone)
+	h.Draw()
+	if m.splitView.Root.Ratio != draggedRatio {
+		t.Fatalf("divider snapped back after release: got %v, want %v", m.splitView.Root.Ratio, draggedRatio)
+	}
+	h.DrainCmds(ctx)
+	if len(fb.splitRatios) != 1 {
+		t.Fatalf("expected exactly 1 final SetSplitRatio RPC on release, got %d", len(fb.splitRatios))
+	}
+}
+
+func TestTabDragReorderWithoutCloseOrFreeze(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	rects := m.activeTabBar.ItemRects()
+	if len(rects) < 2 {
+		t.Fatalf("expected at least 2 tab rects, got %d", len(rects))
+	}
+	t0 := rects[0]
+	t1 := rects[1]
+
+	// Press tab 1 and drag rightward across tab 1's close icon and onto tab 2.
+	h.SendMouse(t0.X+2, t0.Y, tcell.ButtonPrimary, tcell.ModNone)
+	for x := t0.X + 3; x <= t1.X+t1.W/2; x++ {
+		h.SendMouse(x, t0.Y, tcell.ButtonPrimary, tcell.ModNone)
+		h.Draw()
+	}
+	if m.ActiveOverlay() != "" {
+		t.Fatalf("dragging tab must not open rename modal or any overlay, got %q", m.ActiveOverlay())
+	}
+	if len(fb.closeTabs) != 0 {
+		t.Fatalf("dragging tab over × must NEVER close tab, got %+v", fb.closeTabs)
+	}
+	// Release commits exactly ONE MoveTab RPC and keeps both tabs intact in reordered sequence.
+	h.SendMouse(t1.X+t1.W/2, t0.Y, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	ws := m.Store().ActiveWorkspace()
+	if len(ws.Tabs) != 2 || ws.Tabs[0].ID != 11 || ws.Tabs[1].ID != 10 {
+		t.Fatalf("expected tabs reordered to [11, 10], got %+v", ws.Tabs)
+	}
+	if len(fb.movedTabs) != 1 || fb.movedTabs[0].TabID != 10 || fb.movedTabs[0].NewIndex != 1 {
+		t.Fatalf("expected 1 MoveTab RPC (tab 10 -> index 1), got %+v", fb.movedTabs)
+	}
+}
+
+func TestPaneZoomAndMouseUnzoomButtons(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// 1. Click pane header zoom button [⤢] on pn_agent.
+	var zoomX, zoomY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "pane:zoom:pn_agent" {
+			zoomX, zoomY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if zoomX == 0 {
+		t.Fatal("expected pane:zoom:pn_agent hit target")
+	}
+	h.SendMouse(zoomX, zoomY, tcell.ButtonPrimary, tcell.ModNone)
+	// Micro-drag while pressed must NOT double-toggle zoom!
+	h.SendMouse(zoomX, zoomY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(zoomX, zoomY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+
+	if m.Store().EffectiveZoomPaneUID() != "pn_agent" {
+		t.Fatalf("expected pn_agent zoomed, got %q", m.Store().EffectiveZoomPaneUID())
+	}
+
+	// 2. While zoomed, both TopBar [⤢] (topbar:unzoom) and bottom StatusBar "⤢ Zoomed" (status:unzoom) exist!
+	var topUnzoomX, topUnzoomY int
+	hasStatusUnzoom := false
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:unzoom" {
+			topUnzoomX, topUnzoomY = tgt.Rect.X+1, tgt.Rect.Y
+		}
+		if tgt.ID == "status:unzoom" {
+			hasStatusUnzoom = true
+		}
+	}
+	if topUnzoomX == 0 || !hasStatusUnzoom {
+		t.Fatalf("expected both topbar:unzoom (%d) and status:unzoom (%v) when zoomed", topUnzoomX, hasStatusUnzoom)
+	}
+
+	// 3. Clicking topbar:unzoom cleanly restores multi-pane split.
+	h.SendMouse(topUnzoomX, topUnzoomY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(topUnzoomX, topUnzoomY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if m.Store().EffectiveZoomPaneUID() != "" {
+		t.Fatalf("clicking topbar:unzoom should clear zoom, got %q", m.Store().EffectiveZoomPaneUID())
+	}
+	if len(m.splitView.LastLayout().Dividers) == 0 {
+		t.Fatal("expected multi-pane dividers restored after unzoom")
+	}
+}
+
+func TestMinimalBottomBarAndBottomToastNotifications(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	h.Draw()
+
+	botRow := h.RowText(m.statusBarRect.Y)
+	if !strings.Contains(botRow, "Menu ▴") || !strings.Contains(botRow, "feat/u2") {
+		t.Fatalf("expected Menu ▴ and branch in bottom row, got %q", botRow)
+	}
+	for _, noisy := range []string{"Palette", "Help", "Split Right"} {
+		if strings.Contains(botRow, noisy) {
+			t.Fatalf("bottom bar at rest should not show distracting %q: %q", noisy, botRow)
+		}
+	}
+
+	// Pushing a toast renders it in the bottom StatusBar row, NOT as a floating top-right box.
+	m.pushToast(kit.ToastSuccess, "", "Saved cleanly")
+	h.Draw()
+	if !strings.Contains(h.RowText(m.statusBarRect.Y), "Saved cleanly") {
+		t.Fatalf("expected toast message in bottom StatusBar row, got %q", h.RowText(m.statusBarRect.Y))
+	}
+	if strings.Contains(h.RowText(2), "Saved cleanly") || strings.Contains(h.RowText(3), "Saved cleanly") {
+		t.Fatal("toast must not float at the top-right of the body")
+	}
+}
+
+func TestAppShellReviewRegressions(t *testing.T) {
+	// 1. defaultTitleForKind must not panic on empty or non-ASCII kind.
+	if got := defaultTitleForKind(""); got != "Pane" {
+		t.Fatalf("defaultTitleForKind(\"\") = %q, want Pane", got)
+	}
+	if got := defaultTitleForKind("自定义"); got == "" {
+		t.Fatal("defaultTitleForKind non-ASCII returned empty")
+	}
+
+	// 2. Cross-workspace focus & tab switch when both workspaces share Tab.ID == 1.
+	fb := newFakeBackend()
+	fb.snap = appport.WorkspaceSnapshot{
+		Version:           1,
+		ActiveWorkspaceID: 1,
+		ActivePaneUID:     "pn-w1",
+		Workspaces: []appport.WorkspaceInfo{
+			{
+				ID: 1, Ref: "w1", Title: "WS1", Active: true, ActiveTabID: 1, ActivePaneID: 1,
+				Tabs: []appport.TabInfo{
+					{ID: 1, WorkspaceID: 1, Index: 1, Ref: "w1:t1", Title: "T1", Active: true, ActivePaneID: 1,
+						Layout: &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn-w1"}},
+				},
+			},
+			{
+				ID: 2, Ref: "w2", Title: "WS2", Active: false, ActiveTabID: 1, ActivePaneID: 2,
+				Tabs: []appport.TabInfo{
+					{ID: 1, WorkspaceID: 2, Index: 1, Ref: "w2:t1", Title: "T1-W2", Active: true, ActivePaneID: 2,
+						Layout: &appport.LayoutNodeSpec{PaneID: 2, PaneUID: "pn-w2"}},
+				},
+			},
+		},
+		Panes: []appport.PaneInfo{
+			{WorkspaceID: 1, TabID: 1, PaneID: 1, UID: "pn-w1", Kind: "terminal", Title: "Term1"},
+			{WorkspaceID: 2, TabID: 1, PaneID: 2, UID: "pn-w2", Kind: "terminal", Title: "Term2"},
+		},
+	}
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// Cross-workspace focusPaneByUID must update splitView.Root to WS2's pane 2.
+	m.focusPaneByUID("pn-w2")
+	if m.Store().FocusedWorkspaceID != 2 || m.splitView.Root == nil || m.splitView.Root.PaneID != 2 {
+		t.Fatalf("cross-workspace focus left stale split tree: ws=%d root=%+v", m.Store().FocusedWorkspaceID, m.splitView.Root)
+	}
+
+	// switchToTab back to WS1's Tab 1 must switch to WS1 (not stay on WS2's Tab 1).
+	ws1 := fb.snap.Workspaces[0]
+	m.switchToTab(&ws1, ws1.Tabs[0])
+	if m.Store().FocusedWorkspaceID != 1 || m.splitView.Root == nil || m.splitView.Root.PaneID != 1 {
+		t.Fatalf("cross-workspace switchToTab targeted wrong workspace: ws=%d root=%+v", m.Store().FocusedWorkspaceID, m.splitView.Root)
+	}
+
+	// 3. Double-clicking already-active TopBar tab opens promptRenameTab.
+	h.Draw()
+	var tabX, tabY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.Kind == render.HitTab && strings.HasPrefix(tgt.ID, "tab:") {
+			tabX, tabY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if tabX == 0 && tabY == 0 {
+		t.Fatal("expected active tab hit target")
+	}
+	h.SendMouse(tabX, tabY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
+	h.SendMouse(tabX, tabY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
+	if m.ActiveOverlay() != "prompt" || m.promptKind != promptRenameTab {
+		t.Fatalf("double-clicking active tab should open rename prompt, got overlay=%q kind=%v", m.ActiveOverlay(), m.promptKind)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 4. SyncInput broadcasts keys to all visible tiled terminal panes and shows SYNC pill.
+	fb2 := newFakeBackend()
+	fb2.snap = appport.WorkspaceSnapshot{
+		Version:           1,
+		ActiveWorkspaceID: 1,
+		ActivePaneUID:     "pn-t1",
+		Workspaces: []appport.WorkspaceInfo{
+			{
+				ID: 1, Ref: "w1", Title: "WS1", Active: true, ActiveTabID: 1, ActivePaneID: 1,
+				Tabs: []appport.TabInfo{
+					{
+						ID: 1, WorkspaceID: 1, Index: 1, Ref: "w1:t1", Title: "T1", Active: true, SyncInput: true, ActivePaneID: 1,
+						Layout: &appport.LayoutNodeSpec{
+							Axis: "horizontal", Ratio: 0.5,
+							Left:  &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn-t1"},
+							Right: &appport.LayoutNodeSpec{PaneID: 2, PaneUID: "pn-t2"},
+						},
+					},
+				},
+			},
+		},
+		Panes: []appport.PaneInfo{
+			{WorkspaceID: 1, TabID: 1, PaneID: 1, UID: "pn-t1", Kind: "terminal", Title: "T1"},
+			{WorkspaceID: 1, TabID: 1, PaneID: 2, UID: "pn-t2", Kind: "terminal", Title: "T2"},
+		},
+	}
+	m2, h2, panes2 := newTestWorkbench(t, fb2, nil)
+	h2.Draw()
+	if !strings.Contains(h2.RowText(m2.statusBarRect.Y), "SYNC") {
+		t.Fatalf("expected SYNC indicator in StatusBar when tab.SyncInput=true, got %q", h2.RowText(m2.statusBarRect.Y))
+	}
+	h2.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
+	h2.DrainCmds(ctx)
+	if len(panes2["pn-t1"].keys) == 0 || len(panes2["pn-t2"].keys) == 0 {
+		t.Fatalf("expected SyncInput key broadcast to both terminals, got t1=%v t2=%v", panes2["pn-t1"].keys, panes2["pn-t2"].keys)
+	}
+}

@@ -59,6 +59,7 @@ type AttachLocalRequest struct {
 	NoSession  bool
 	ResumeID   string
 	ClientMode string
+	UIVersion  string
 }
 
 // AttachRemoteRequest carries parameters for interactive remote SSH attach.
@@ -67,6 +68,7 @@ type AttachRemoteRequest struct {
 	Host       string
 	RemoteDir  string
 	ClientMode string
+	UIVersion  string
 }
 
 // AttachMuxRequest carries parameters for `dodo mux attach`.
@@ -76,6 +78,7 @@ type AttachMuxRequest struct {
 	TargetDir  string
 	Remote     string
 	Structured bool
+	UIVersion  string
 	Stderr     io.Writer
 }
 
@@ -84,6 +87,7 @@ type AttachMuxRequest struct {
 type RuntimeHooks struct {
 	RunDaemonServer func(opts DaemonServeOptions) error
 	RunStandalone   func(cfg config.Config, target, resumeID string) error
+	RunStandaloneV2 func(cfg config.Config, target, resumeID string) error
 	AttachLocal     func(req AttachLocalRequest) (int, error)
 	AttachRemote    func(req AttachRemoteRequest) (int, error)
 	AttachMux       func(req AttachMuxRequest) (int, error)

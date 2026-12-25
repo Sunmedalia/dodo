@@ -76,6 +76,9 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 	// 1. Create a real Git repo with nested directories, text & binary files, and an initial commit.
 	repoDir := t.TempDir()
 	runGitCmd(t, repoDir, "init", "-b", "main")
+	runGitCmd(t, repoDir, "config", "user.name", "Test User")
+	runGitCmd(t, repoDir, "config", "user.email", "test@example.com")
+	runGitCmd(t, repoDir, "config", "commit.gpgsign", "false")
 	if err := os.MkdirAll(filepath.Join(repoDir, "pkg", "alpha"), 0o755); err != nil {
 		t.Fatal(err)
 	}

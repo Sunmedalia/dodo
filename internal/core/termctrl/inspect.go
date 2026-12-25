@@ -192,13 +192,13 @@ type ProbeCallbacks struct {
 
 // ProbeOutcome describes state updates and lifecycle events produced by EvaluateProbe.
 type ProbeOutcome struct {
-	Changed         bool
-	SetDetected     bool
-	Detected        *DetectedAgent
-	EmitBlocked     bool
-	BlockedDetail   string
-	EmitResumed     bool
-	ResumedDetail   string
+	Changed       bool
+	SetDetected   bool
+	Detected      *DetectedAgent
+	EmitBlocked   bool
+	BlockedDetail string
+	EmitResumed   bool
+	ResumedDetail string
 }
 
 // EvaluateProbe classifies one terminal pane's live foreground agent/command

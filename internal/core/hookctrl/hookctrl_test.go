@@ -56,25 +56,25 @@ func TestResolveTargetSessionOwnershipAndNestedCWD(t *testing.T) {
 	}
 
 	paneA := PaneSnapshot{
-		WorkspaceID:   1,
-		WorkspaceRoot: parentDir,
-		PaneID:        1,
-		IsTerminal:    true,
-		IsActiveWS:    true,
-		IsActivePane:  true,
-		TermCWD:       parentDir,
+		WorkspaceID:    1,
+		WorkspaceRoot:  parentDir,
+		PaneID:         1,
+		IsTerminal:     true,
+		IsActiveWS:     true,
+		IsActivePane:   true,
+		TermCWD:        parentDir,
 		CommandRunning: true,
-		External:      &ExternalAgentStatus{Agent: "claude", State: "running", SessionID: "s-A"},
+		External:       &ExternalAgentStatus{Agent: "claude", State: "running", SessionID: "s-A"},
 	}
 	paneB := PaneSnapshot{
-		WorkspaceID:   1,
-		WorkspaceRoot: parentDir,
-		PaneID:        2,
-		IsTerminal:    true,
-		IsActiveWS:    true,
-		TermCWD:       parentDir,
+		WorkspaceID:    1,
+		WorkspaceRoot:  parentDir,
+		PaneID:         2,
+		IsTerminal:     true,
+		IsActiveWS:     true,
+		TermCWD:        parentDir,
 		CommandRunning: true,
-		External:      &ExternalAgentStatus{Agent: "claude", State: "running", SessionID: "s-B"},
+		External:       &ExternalAgentStatus{Agent: "claude", State: "running", SessionID: "s-B"},
 	}
 	childAgent := PaneSnapshot{
 		WorkspaceID:   2,
@@ -104,12 +104,12 @@ func TestResolveTargetSessionOwnershipAndNestedCWD(t *testing.T) {
 	// Untargeted CWD inside nested child workspace routes to child workspace (wsID=2)
 	// when parent terminal pane is not already bound to the same agent.
 	plainParentTerm := PaneSnapshot{
-		WorkspaceID:   1,
-		WorkspaceRoot: parentDir,
-		PaneID:        1,
-		IsTerminal:    true,
-		IsActiveWS:    true,
-		IsActivePane:  true,
+		WorkspaceID:    1,
+		WorkspaceRoot:  parentDir,
+		PaneID:         1,
+		IsTerminal:     true,
+		IsActiveWS:     true,
+		IsActivePane:   true,
 		TermCWD:        parentDir,
 		CommandRunning: false,
 	}

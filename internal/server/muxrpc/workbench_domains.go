@@ -439,12 +439,25 @@ func appPortWorkspaceToDaemon(ws appport.WorkspaceInfo) daemon.MuxWorkspaceInfo 
 			UID:          t.UID,
 			Title:        t.Title,
 			Active:       t.Active,
+			SyncInput:    t.SyncInput,
 			ActivePaneID: t.ActivePaneID,
 			ZoomedPaneID: t.ZoomedPaneID,
 			PaneCount:    t.PaneCount,
 			HiddenCount:  t.HiddenCount,
 			Layout:       appPortLayoutNodeToDaemon(t.Layout),
 		})
+	}
+	var floating *daemon.MuxFloatingPaneInfo
+	if ws.Floating != nil {
+		floating = &daemon.MuxFloatingPaneInfo{
+			PaneID:  ws.Floating.PaneID,
+			PaneUID: ws.Floating.PaneUID,
+			Kind:    ws.Floating.Kind,
+			Title:   ws.Floating.Title,
+			Visible: ws.Floating.Visible,
+			Width:   ws.Floating.Width,
+			Height:  ws.Floating.Height,
+		}
 	}
 	return daemon.MuxWorkspaceInfo{
 		ID:             ws.ID,
@@ -461,6 +474,7 @@ func appPortWorkspaceToDaemon(ws appport.WorkspaceInfo) daemon.MuxWorkspaceInfo 
 		SetupState:     ws.SetupState,
 		SetupMessage:   ws.SetupMessage,
 		PendingReviews: ws.PendingReviews,
+		Floating:       floating,
 		Tabs:           tabs,
 	}
 }

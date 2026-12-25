@@ -14,10 +14,12 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/client"
+	"dodo/internal/clipboard"
 	"dodo/internal/daemon"
 	"dodo/internal/tui/attach"
 	"dodo/internal/tui/clientapp"
 	"dodo/internal/tui/tty"
+	uiapp "dodo/internal/ui/app"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -26,9 +28,20 @@ var (
 	buildID = "dev"
 )
 
+type v2RunOptions struct {
+	Client           appport.WorkbenchClient
+	ThemeName        string
+	ModeLabel        string
+	ClientID         string
+	OSC52Writer      io.Writer
+	OnShutdownDaemon func(ctx context.Context, force bool) error
+	Version          string
+}
+
 type runtimeDeps struct {
 	stdout            io.Writer
 	stderr            io.Writer
+	getenv            func(string) string
 	getwd             func() (string, error)
 	listDaemons       func(configPath string) ([]daemon.Info, error)
 	openTTY           func() (tcell.Tty, error)
@@ -38,12 +51,14 @@ type runtimeDeps struct {
 	notifyContext     func(parent context.Context) (context.Context, context.CancelFunc)
 	shutdownDaemon    func(endpoint string, opts daemon.ShutdownOptions) error
 	runStructured     func(ctx context.Context, opts clientapp.Options) (clientapp.ExitReason, error)
+	runV2             func(ctx context.Context, screen tcell.Screen, opts v2RunOptions) (string, error)
 }
 
 func defaultRuntimeDeps() runtimeDeps {
 	return runtimeDeps{
 		stdout:      os.Stdout,
 		stderr:      os.Stderr,
+		getenv:      os.Getenv,
 		getwd:       os.Getwd,
 		listDaemons: daemon.List,
 		openTTY:     tcell.NewDevTty,
@@ -62,7 +77,29 @@ func defaultRuntimeDeps() runtimeDeps {
 			err := app.Run(ctx)
 			return app.ExitReason(), err
 		},
+		runV2: func(ctx context.Context, screen tcell.Screen, opts v2RunOptions) (string, error) {
+			return uiapp.RunWithReason(ctx, screen, uiapp.Options{
+				Client:           opts.Client,
+				PaneFactory:      uiapp.DefaultPaneFactory(),
+				ThemeName:        opts.ThemeName,
+				ModeLabel:        opts.ModeLabel,
+				ClientID:         opts.ClientID,
+				OSC52Writer:      opts.OSC52Writer,
+				ClipboardCopy:    defaultClipboardCopy,
+				OnShutdownDaemon: opts.OnShutdownDaemon,
+				Version:          opts.Version,
+			})
+		},
 	}
+}
+
+func defaultClipboardCopy(text string) error {
+	if text == "" {
+		return nil
+	}
+	cb := &clipboard.Clipboard{}
+	cb.WritePlatformOnly(text)
+	return nil
 }
 
 func (d runtimeDeps) withDefaults() runtimeDeps {
@@ -72,6 +109,9 @@ func (d runtimeDeps) withDefaults() runtimeDeps {
 	}
 	if d.stderr == nil {
 		d.stderr = def.stderr
+	}
+	if d.getenv == nil {
+		d.getenv = def.getenv
 	}
 	if d.getwd == nil {
 		d.getwd = def.getwd
@@ -100,7 +140,17 @@ func (d runtimeDeps) withDefaults() runtimeDeps {
 	if d.runStructured == nil {
 		d.runStructured = def.runStructured
 	}
+	if d.runV2 == nil {
+		d.runV2 = def.runV2
+	}
 	return d
+}
+
+func v2ModeLabel(endpoint string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(endpoint)), "ssh://") {
+		return "v2/ssh"
+	}
+	return "v2"
 }
 
 func structuredModeLabel(endpoint string) string {
@@ -135,6 +185,7 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 		rootDir    string
 		configPath string
 		mode       string
+		uiFlag     string
 		themeFlag  string
 		clientID   string
 		showVer    bool
@@ -145,7 +196,8 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 	fs.StringVar(&rootDir, "root", "", "Find running daemon matching this project directory")
 	fs.StringVar(&configPath, "config", "", "Optional config path used for daemon discovery")
 	fs.StringVar(&mode, "mode", "structured", "Client mode: structured (independent RPC client) or attach (remote TTY)")
-	fs.StringVar(&themeFlag, "theme", "dark", "Structured client color theme: dark or light")
+	fs.StringVar(&uiFlag, "ui", "", "UI implementation: v1 (legacy clientapp) or v2 (next-gen workbench; env DODO_UI)")
+	fs.StringVar(&themeFlag, "theme", "dark", "Client color theme: dark, light (or auto, high-contrast with --ui=v2)")
 	fs.StringVar(&clientID, "client-id", "", "Optional client identifier for multi-client approval attribution")
 	fs.BoolVar(&showVer, "version", false, "Print version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -159,19 +211,62 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 		return 0, nil
 	}
 
+	uiSet := false
+	themeSet := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "ui":
+			uiSet = true
+		case "theme":
+			themeSet = true
+		}
+	})
+	rawUI := uiFlag
+	uiSource := "--ui"
+	if !uiSet {
+		if envUI := strings.TrimSpace(deps.getenv("DODO_UI")); envUI != "" {
+			rawUI = envUI
+			uiSource = "DODO_UI"
+		}
+	}
+	uiVal := strings.ToLower(strings.TrimSpace(rawUI))
+	switch uiVal {
+	case "", "v1", "v2":
+	default:
+		return 1, fmt.Errorf("unknown %s %q (expected v1 or v2)", uiSource, rawUI)
+	}
+
 	modeVal := strings.ToLower(strings.TrimSpace(mode))
 	if modeVal != "structured" && modeVal != "attach" {
 		return 1, fmt.Errorf("unknown --mode %q (expected structured or attach)", mode)
 	}
 	themeVal := strings.ToLower(strings.TrimSpace(themeFlag))
 	var themeName clientapp.ThemeName
-	switch themeVal {
-	case "", "dark":
-		themeName = clientapp.ThemeDark
-	case "light":
-		themeName = clientapp.ThemeLight
-	default:
-		return 1, fmt.Errorf("unknown --theme %q (expected dark or light)", themeFlag)
+	v2ThemeName := "auto"
+	if uiVal == "v2" {
+		if !themeSet {
+			v2ThemeName = "auto"
+		} else {
+			switch themeVal {
+			case "", "auto", "dark", "light", "high-contrast":
+				if themeVal == "" {
+					v2ThemeName = "auto"
+				} else {
+					v2ThemeName = themeVal
+				}
+			default:
+				return 1, fmt.Errorf("unknown --theme %q (expected dark, light, high-contrast, or auto)", themeFlag)
+			}
+		}
+	} else {
+		switch themeVal {
+		case "", "dark":
+			themeName = clientapp.ThemeDark
+		case "light":
+			themeName = clientapp.ThemeLight
+		default:
+			return 1, fmt.Errorf("unknown --theme %q (expected dark or light)", themeFlag)
+		}
 	}
 
 	endpoint := strings.TrimSpace(socketPath)
@@ -244,35 +339,83 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 			return 1, err
 		}
 		defer screen.Fini()
-		screen.EnableMouse(tcell.MouseButtonEvents)
+		if uiVal == "v2" {
+			screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
+		} else {
+			screen.EnableMouse(tcell.MouseButtonEvents)
+		}
 		screen.EnableFocus()
 		screen.EnablePaste()
+
+		var colorTTY *tty.ColorTty
+		if uiVal == "v2" {
+			if rawTty, ok := screen.Tty(); ok {
+				if ct, ok := rawTty.(*tty.ColorTty); ok {
+					colorTTY = ct
+					ct.RequestColors()
+					ct.EnableColorSchemeNotifications()
+					defer ct.DisableColorSchemeNotifications()
+				}
+			}
+		}
 
 		ctx, stop := deps.notifyContext(context.Background())
 		defer stop()
 
 		wbClient := deps.newClient(endpoint, client.Options{ClientID: clientID})
-		reason, err := deps.runStructured(ctx, clientapp.Options{
-			ClientID:  clientID,
-			ModeLabel: structuredModeLabel(endpoint),
-			Client:    wbClient,
-			Screen:    screen,
-			Theme:     themeName,
-			OnShutdownDaemon: func(_ context.Context, force bool) error {
-				return deps.shutdownDaemon(endpoint, daemon.ShutdownOptions{
-					Force:       force,
-					IdleOnly:    !force,
-					KeepSession: true,
-					Timeout:     5 * time.Second,
-				})
-			},
-		})
-		if err != nil {
-			return 1, fmt.Errorf("structured client (%s): %w (check 'dodo --list-daemons' or start 'dodo-server')", endpoint, err)
+		shutdownFn := func(_ context.Context, force bool) error {
+			return deps.shutdownDaemon(endpoint, daemon.ShutdownOptions{
+				Force:       force,
+				IdleOnly:    !force,
+				KeepSession: true,
+				Timeout:     5 * time.Second,
+			})
 		}
+
 		targetLabel := discoveredRoot
 		if targetLabel == "" {
 			targetLabel = endpoint
+		}
+
+		if uiVal == "v2" {
+			var oscW io.Writer
+			if colorTTY != nil {
+				oscW = colorTTY
+			}
+			reason, err := deps.runV2(ctx, screen, v2RunOptions{
+				Client:           wbClient,
+				ThemeName:        v2ThemeName,
+				ModeLabel:        v2ModeLabel(endpoint),
+				ClientID:         clientID,
+				OSC52Writer:      oscW,
+				OnShutdownDaemon: shutdownFn,
+				Version:          version,
+			})
+			if err != nil && !errors.Is(err, context.Canceled) {
+				return 1, fmt.Errorf("v2 workbench client (%s): %w (check 'dodo --list-daemons' or start 'dodo-server')", endpoint, err)
+			}
+			if reason == "" && errors.Is(err, context.Canceled) {
+				reason = "context canceled"
+			}
+			switch reason {
+			case "shutdown":
+				fmt.Fprintf(deps.stderr, "Stopped dodo daemon (%s).\n", targetLabel)
+			case "detach", "context canceled", "screen closed":
+				fmt.Fprintf(deps.stderr, "Detached from dodo daemon (%s). Backend continues running in background. Reattach with: dodo-tui --ui=v2 --socket %s\n", targetLabel, endpoint)
+			}
+			return 0, nil
+		}
+
+		reason, err := deps.runStructured(ctx, clientapp.Options{
+			ClientID:         clientID,
+			ModeLabel:        structuredModeLabel(endpoint),
+			Client:           wbClient,
+			Screen:           screen,
+			Theme:            themeName,
+			OnShutdownDaemon: shutdownFn,
+		})
+		if err != nil {
+			return 1, fmt.Errorf("structured client (%s): %w (check 'dodo --list-daemons' or start 'dodo-server')", endpoint, err)
 		}
 		switch reason {
 		case clientapp.ExitShutdown:

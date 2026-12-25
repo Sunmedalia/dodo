@@ -1,0 +1,481 @@
+package kit
+
+import (
+	"strings"
+	"unicode"
+
+	"dodo/internal/tui/composer"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/theme"
+	"github.com/gdamore/tcell/v3"
+)
+
+const (
+	defaultPasteFoldLines = 6
+	defaultMaxHistory     = 200
+	// Supplemental PUA-B avoids Nerd Font / Devicons / Codicons in BMP PUA (U+E000..U+F8FF).
+	pasteSentinelBase  = rune(0x10F000)
+	pasteSentinelLimit = 0x0EFF
+)
+
+// ComposerAction reports the result of processing a key or paste event.
+type ComposerAction struct {
+	Handled   bool
+	Changed   bool
+	Submitted bool
+	Text      string // full expanded text when Submitted == true
+}
+
+// MultilineComposer is an IME-safe multiline prompt editor supporting grapheme-
+// safe editing, wide CJK wrapping, exact Canvas.SetIMEAnchor cursor reporting,
+// large-paste folding pills, input history, attachment pills, and @ / trigger
+// query extraction.
+type MultilineComposer struct {
+	ID               string
+	Prompt           string
+	Placeholder      string
+	Focused          bool
+	PasteFoldLines   int
+	MaxHistory       int
+	AllowEmptySubmit bool
+	ShowScrollbar    bool
+	ZIndex           int
+	Attachments      []string
+
+	runes        []rune
+	cursor       int
+	preferredCol int
+	scrollY      int
+	lastTextW    int
+	lastViewH    int
+
+	pastes      []*FoldedPaste
+	nextPasteID int
+
+	history []string
+	histIdx int
+	draft   string
+}
+
+// NewMultilineComposer creates a MultilineComposer with default settings.
+func NewMultilineComposer(id string) *MultilineComposer {
+	return &MultilineComposer{
+		ID:             id,
+		Prompt:         "❯ ",
+		Focused:        true,
+		PasteFoldLines: defaultPasteFoldLines,
+		MaxHistory:     defaultMaxHistory,
+		ShowScrollbar:  true,
+		preferredCol:   -1,
+		nextPasteID:    1,
+	}
+}
+
+// Empty reports whether the buffer has no text (ignoring attachments).
+func (m *MultilineComposer) Empty() bool {
+	return m == nil || len(m.runes) == 0
+}
+
+// Cursor returns the current rune offset in the internal buffer.
+func (m *MultilineComposer) Cursor() int {
+	if m == nil {
+		return 0
+	}
+	return m.cursor
+}
+
+// SetCursor moves the cursor clamped to [0, len(runes)].
+func (m *MultilineComposer) SetCursor(pos int) {
+	if m == nil {
+		return
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(m.runes) {
+		pos = len(m.runes)
+	}
+	m.cursor = pos
+	m.preferredCol = -1
+}
+
+// SetValue replaces the buffer contents with plain text and places the cursor at the end.
+func (m *MultilineComposer) SetValue(text string) {
+	if m == nil {
+		return
+	}
+	norm := normalizeMultiline(text)
+	m.runes = []rune(norm)
+	m.cursor = len(m.runes)
+	m.preferredCol = -1
+	m.scrollY = 0
+	m.pastes = nil
+	m.histIdx = len(m.history)
+}
+
+// Clear resets text, cursor, and folded pastes (keeping history and attachments).
+func (m *MultilineComposer) Clear() {
+	if m == nil {
+		return
+	}
+	m.runes = nil
+	m.cursor = 0
+	m.preferredCol = -1
+	m.scrollY = 0
+	m.pastes = nil
+	m.nextPasteID = 1
+	m.histIdx = len(m.history)
+}
+
+// Insert inserts plain text at the cursor, preserving newlines and tabs.
+func (m *MultilineComposer) Insert(text string) bool {
+	if m == nil {
+		return false
+	}
+	clean := normalizeMultiline(text)
+	if clean == "" {
+		return false
+	}
+	ins := []rune(clean)
+	out := make([]rune, 0, len(m.runes)+len(ins))
+	out = append(out, m.runes[:m.cursor]...)
+	out = append(out, ins...)
+	out = append(out, m.runes[m.cursor:]...)
+	m.runes = out
+	m.cursor += len(ins)
+	m.preferredCol = -1
+	m.histIdx = len(m.history)
+	return true
+}
+
+func normalizeMultiline(s string) string {
+	if strings.ContainsRune(s, '\r') {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		s = strings.ReplaceAll(s, "\r", "\n")
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			sb.WriteRune(r)
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if r >= pasteSentinelBase && r < pasteSentinelBase+pasteSentinelLimit {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+// Backspace removes one grapheme cluster (or one folded paste pill) before cursor.
+func (m *MultilineComposer) Backspace() bool {
+	if m == nil || m.cursor <= 0 || len(m.runes) == 0 {
+		return false
+	}
+	prev := composer.PrevGraphemeBoundary(m.runes, m.cursor)
+	m.runes = append(m.runes[:prev], m.runes[m.cursor:]...)
+	m.cursor = prev
+	m.preferredCol = -1
+	m.pruneUnusedPastes()
+	return true
+}
+
+// Delete removes one grapheme cluster (or one folded paste pill) at cursor.
+func (m *MultilineComposer) Delete() bool {
+	if m == nil || m.cursor >= len(m.runes) {
+		return false
+	}
+	next := composer.NextGraphemeBoundary(m.runes, m.cursor)
+	m.runes = append(m.runes[:m.cursor], m.runes[next:]...)
+	m.preferredCol = -1
+	m.pruneUnusedPastes()
+	return true
+}
+
+// DeleteWordBackward deletes backward to the previous word boundary on the current line.
+func (m *MultilineComposer) DeleteWordBackward() bool {
+	if m == nil || m.cursor <= 0 {
+		return false
+	}
+	lineStart := m.currentLineStart()
+	if m.cursor == lineStart {
+		return m.Backspace()
+	}
+	target := lineStart + composer.PrevWordBoundary(m.runes[lineStart:m.cursor], m.cursor-lineStart)
+	if target >= m.cursor {
+		return false
+	}
+	m.runes = append(m.runes[:target], m.runes[m.cursor:]...)
+	m.cursor = target
+	m.preferredCol = -1
+	m.pruneUnusedPastes()
+	return true
+}
+
+// KillToLineStart deletes from cursor back to the start of the current logical line.
+func (m *MultilineComposer) KillToLineStart() bool {
+	if m == nil || m.cursor <= 0 {
+		return false
+	}
+	start := m.currentLineStart()
+	if start >= m.cursor {
+		return false
+	}
+	m.runes = append(m.runes[:start], m.runes[m.cursor:]...)
+	m.cursor = start
+	m.preferredCol = -1
+	m.pruneUnusedPastes()
+	return true
+}
+
+// KillToLineEnd deletes from cursor to the end of the current logical line.
+func (m *MultilineComposer) KillToLineEnd() bool {
+	if m == nil || m.cursor >= len(m.runes) {
+		return false
+	}
+	end := m.currentLineEnd()
+	if end <= m.cursor {
+		return m.Delete()
+	}
+	m.runes = append(m.runes[:m.cursor], m.runes[end:]...)
+	m.preferredCol = -1
+	m.pruneUnusedPastes()
+	return true
+}
+
+func (m *MultilineComposer) currentLineStart() int {
+	i := m.cursor
+	for i > 0 && m.runes[i-1] != '\n' {
+		i--
+	}
+	return i
+}
+
+func (m *MultilineComposer) currentLineEnd() int {
+	i := m.cursor
+	for i < len(m.runes) && m.runes[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+// MoveLeft moves one grapheme cluster left.
+func (m *MultilineComposer) MoveLeft() bool {
+	if m == nil || m.cursor <= 0 {
+		return false
+	}
+	m.cursor = composer.PrevGraphemeBoundary(m.runes, m.cursor)
+	m.preferredCol = -1
+	return true
+}
+
+// MoveRight moves one grapheme cluster right.
+func (m *MultilineComposer) MoveRight() bool {
+	if m == nil || m.cursor >= len(m.runes) {
+		return false
+	}
+	m.cursor = composer.NextGraphemeBoundary(m.runes, m.cursor)
+	m.preferredCol = -1
+	return true
+}
+
+// MoveWordLeft moves to the previous word boundary.
+func (m *MultilineComposer) MoveWordLeft() bool {
+	if m == nil || m.cursor <= 0 {
+		return false
+	}
+	m.cursor = composer.PrevWordBoundary(m.runes, m.cursor)
+	m.preferredCol = -1
+	return true
+}
+
+// MoveWordRight moves to the next word boundary.
+func (m *MultilineComposer) MoveWordRight() bool {
+	if m == nil || m.cursor >= len(m.runes) {
+		return false
+	}
+	m.cursor = composer.NextWordBoundary(m.runes, m.cursor)
+	m.preferredCol = -1
+	return true
+}
+
+// MoveHome moves cursor to the start of the current logical line.
+func (m *MultilineComposer) MoveHome() bool {
+	if m == nil {
+		return false
+	}
+	start := m.currentLineStart()
+	changed := m.cursor != start
+	m.cursor = start
+	m.preferredCol = -1
+	return changed
+}
+
+// MoveEnd moves cursor to the end of the current logical line.
+func (m *MultilineComposer) MoveEnd() bool {
+	if m == nil {
+		return false
+	}
+	end := m.currentLineEnd()
+	changed := m.cursor != end
+	m.cursor = end
+	m.preferredCol = -1
+	return changed
+}
+
+// MoveUp moves cursor up one visual line, or navigates to previous history when
+// already on the first line.
+func (m *MultilineComposer) MoveUp() bool {
+	if m == nil {
+		return false
+	}
+	vl := m.buildVisualLayout(m.effectiveWrapWidth(), theme.Theme{})
+	if vl.cursorRow <= 0 {
+		return m.HistoryPrev()
+	}
+	if m.preferredCol < 0 {
+		m.preferredCol = vl.cursorCol
+	}
+	for row := vl.cursorRow - 1; row >= 0; row-- {
+		next := closestRuneForCol(vl.lines[row], m.preferredCol)
+		if next != m.cursor {
+			m.cursor = next
+			return true
+		}
+	}
+	return m.HistoryPrev()
+}
+
+// MoveDown moves cursor down one visual line, or navigates to next history when
+// already on the last line.
+func (m *MultilineComposer) MoveDown() bool {
+	if m == nil {
+		return false
+	}
+	vl := m.buildVisualLayout(m.effectiveWrapWidth(), theme.Theme{})
+	if vl.cursorRow >= len(vl.lines)-1 {
+		return m.HistoryNext()
+	}
+	if m.preferredCol < 0 {
+		m.preferredCol = vl.cursorCol
+	}
+	for row := vl.cursorRow + 1; row < len(vl.lines); row++ {
+		next := closestRuneForCol(vl.lines[row], m.preferredCol)
+		if next != m.cursor {
+			m.cursor = next
+			return true
+		}
+	}
+	return m.HistoryNext()
+}
+
+func (m *MultilineComposer) effectiveWrapWidth() int {
+	if m.lastTextW > 0 {
+		return m.lastTextW
+	}
+	return 1 << 20
+}
+
+// Submit expands folded pastes, records history, clears the buffer, and returns
+// the submitted full text.
+func (m *MultilineComposer) Submit() (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	full := m.FullText()
+	if !m.AllowEmptySubmit && strings.TrimSpace(full) == "" && len(m.Attachments) == 0 {
+		return "", false
+	}
+	if strings.TrimSpace(full) != "" {
+		m.PushHistory(full)
+	}
+	m.Clear()
+	return full, true
+}
+
+// HandleKey processes multiline editing, navigation, history, newline, and submit keys.
+func (m *MultilineComposer) HandleKey(ev *tcell.EventKey) ComposerAction {
+	if m == nil || ev == nil {
+		return ComposerAction{}
+	}
+	name := NormalizeKey(ev)
+	switch name {
+	case "enter":
+		text, ok := m.Submit()
+		if ok {
+			return ComposerAction{Handled: true, Changed: true, Submitted: true, Text: text}
+		}
+		return ComposerAction{Handled: true}
+	case "shift+enter", "alt+enter", "ctrl+j":
+		return ComposerAction{Handled: true, Changed: m.Insert("\n")}
+	case "backspace":
+		return ComposerAction{Handled: true, Changed: m.Backspace()}
+	case "delete", "ctrl+d":
+		return ComposerAction{Handled: true, Changed: m.Delete()}
+	case "ctrl+w", "alt+backspace":
+		return ComposerAction{Handled: true, Changed: m.DeleteWordBackward()}
+	case "ctrl+u":
+		return ComposerAction{Handled: true, Changed: m.KillToLineStart()}
+	case "ctrl+k":
+		return ComposerAction{Handled: true, Changed: m.KillToLineEnd()}
+	case "left":
+		m.MoveLeft()
+		return ComposerAction{Handled: true}
+	case "right":
+		m.MoveRight()
+		return ComposerAction{Handled: true}
+	case "up":
+		prev := m.FullText()
+		m.MoveUp()
+		return ComposerAction{Handled: true, Changed: m.FullText() != prev}
+	case "down":
+		prev := m.FullText()
+		m.MoveDown()
+		return ComposerAction{Handled: true, Changed: m.FullText() != prev}
+	case "ctrl+left", "alt+b":
+		m.MoveWordLeft()
+		return ComposerAction{Handled: true}
+	case "ctrl+right", "alt+f":
+		m.MoveWordRight()
+		return ComposerAction{Handled: true}
+	case "home", "ctrl+a":
+		m.MoveHome()
+		return ComposerAction{Handled: true}
+	case "end", "ctrl+e":
+		m.MoveEnd()
+		return ComposerAction{Handled: true}
+	case "tab":
+		return ComposerAction{Handled: true, Changed: m.Insert("  ")}
+	default:
+		if s := ev.Str(); s != "" && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+			return ComposerAction{Handled: true, Changed: m.Insert(s)}
+		}
+	}
+	return ComposerAction{}
+}
+
+// HandleMouse toggles folded paste pills or removes attachment pills when clicked.
+func (m *MultilineComposer) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
+	if m == nil || ev == nil || hm == nil {
+		return false
+	}
+	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+		return false
+	}
+	x, y := ev.Position()
+	target, ok := hm.Hit(x, y)
+	if !ok || target.Kind != render.HitButton {
+		return false
+	}
+	if pasteID, ok := target.Data.(pastePillHit); ok && pasteID.composerID == m.ID {
+		return m.TogglePaste(pasteID.pasteID)
+	}
+	if att, ok := target.Data.(attachmentPillHit); ok && att.composerID == m.ID {
+		return m.RemoveAttachment(att.path)
+	}
+	return false
+}

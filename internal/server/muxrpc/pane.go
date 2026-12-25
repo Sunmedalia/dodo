@@ -104,6 +104,7 @@ type JoinPaneRequest struct {
 // SyncInputRequest toggles or sets broadcast terminal input for a workspace tab.
 type SyncInputRequest struct {
 	Target string
+	Tab    string
 	Mode   string
 }
 
@@ -404,7 +405,7 @@ func (h *PaneHandler) SyncInput(req daemon.MuxSyncInputRequest) (daemon.MuxSyncI
 	if h == nil || h.backend == nil {
 		return daemon.MuxSyncInputResponse{}, InvalidControl("pane service unavailable")
 	}
-	res, err := h.backend.SyncInputDomain(SyncInputRequest{Target: req.Target, Mode: req.Mode})
+	res, err := h.backend.SyncInputDomain(SyncInputRequest{Target: req.Target, Tab: req.Tab, Mode: req.Mode})
 	if err != nil {
 		return daemon.MuxSyncInputResponse{}, MapDomainError(err)
 	}
