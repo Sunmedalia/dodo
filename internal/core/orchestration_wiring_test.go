@@ -93,9 +93,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 		"t1": {Pane: "pn_w1", Root: wt1.Root, Base: base},
 	}}
 	eng := o.New(store, bindRT)
-	mgr.Orchestration().state.mu.Lock()
-	mgr.Orchestration().state.engine = eng
-	mgr.Orchestration().state.mu.Unlock()
+	mgr.Orchestration().SetEngine(eng)
 
 	runRes, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.create", Title: "verify-closure"})
 	if err != nil {
@@ -241,9 +239,7 @@ func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
 		"t1": {Pane: "pn_w1", Root: wt1.Root, Base: base},
 	}}
 	eng := o.New(store, bindRT)
-	mgr.Orchestration().state.mu.Lock()
-	mgr.Orchestration().state.engine = eng
-	mgr.Orchestration().state.mu.Unlock()
+	mgr.Orchestration().SetEngine(eng)
 
 	runRes, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.create", Title: "idem-run"})
 	if err != nil {

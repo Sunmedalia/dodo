@@ -1,4 +1,4 @@
-package core
+package orchsvc
 
 import (
 	"context"
@@ -7,17 +7,19 @@ import (
 	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
 	o "dodo/internal/orchestration"
 )
 
 type workerTool struct {
-	orch                             *OrchestrationService
+	orch                             *Service
 	name, op, desc, caller, dispatch string
 	read                             bool
 }
 
-func envVarValue(env []string, key string) string {
+// EnvVarValue extracts the trimmed value of the last matching KEY=VALUE entry in env.
+func EnvVarValue(env []string, key string) string {
 	prefix := key + "="
 	val := ""
 	for _, kv := range env {
@@ -28,9 +30,12 @@ func envVarValue(env []string, key string) string {
 	return strings.TrimSpace(val)
 }
 
-func (s *OrchestrationService) workerTools(uid string, env []string) []AgentHostTool {
-	dispatch := envVarValue(env, "DODO_DISPATCH_ID")
-	var list []AgentHostTool
+// WorkerTools returns the host-provided orchestration tools exposed to an agent
+// pane (coordinator tools when DODO_DISPATCH_ID is empty, or dispatched worker
+// tools when set).
+func (s *Service) WorkerTools(uid string, env []string) []agentport.HostTool {
+	dispatch := EnvVarValue(env, "DODO_DISPATCH_ID")
+	var list []agentport.HostTool
 	add := func(name, op, desc string, read bool) {
 		list = append(list, workerTool{s, name, op, desc, uid, dispatch, read})
 	}
@@ -48,9 +53,8 @@ func (s *OrchestrationService) workerTools(uid string, env []string) []AgentHost
 	return list
 }
 
-func (t workerTool) Name() string { return t.name }
-func (t workerTool) Kind() string { return "other" }
-
+func (t workerTool) Name() string        { return t.name }
+func (t workerTool) Kind() string        { return "other" }
 func (t workerTool) ReadOnly() bool      { return t.read }
 func (t workerTool) Description() string { return t.desc }
 
@@ -75,8 +79,8 @@ func (t workerTool) Schema() json.RawMessage {
 	}
 }
 
-func (t workerTool) Execute(ctx context.Context, ec *HostToolContext, b json.RawMessage) HostToolOutput {
-	fail := func(s string) HostToolOutput { return HostToolOutput{IsError: true, Text: s} }
+func (t workerTool) Execute(ctx context.Context, ec *agentport.HostToolContext, b json.RawMessage) agentport.HostToolOutput {
+	fail := func(s string) agentport.HostToolOutput { return agentport.HostToolOutput{IsError: true, Text: s} }
 	var in struct {
 		ID, Run, Agent, Spec, Worktree, Status, Summary, RequestID string
 		BaseCommit, TestCommand                                    string
@@ -94,7 +98,17 @@ func (t workerTool) Execute(ctx context.Context, ec *HostToolContext, b json.Raw
 			if ec.RequestPermission == nil {
 				return fail("worker action denied")
 			}
-			perm, err := ec.RequestPermission(ctx, acp.RequestPermissionParams{ToolCall: acp.ToolCallSummary{ToolCallID: o.ID("worker"), Title: t.name + " " + string(b), Kind: "execute"}, Options: []acp.PermissionOption{{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce}, {OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce}}})
+			perm, err := ec.RequestPermission(ctx, acp.RequestPermissionParams{
+				ToolCall: acp.ToolCallSummary{
+					ToolCallID: o.ID("worker"),
+					Title:      t.name + " " + string(b),
+					Kind:       "execute",
+				},
+				Options: []acp.PermissionOption{
+					{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce},
+					{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
+				},
+			})
 			if err != nil || perm.Outcome.Outcome != acp.OutcomeSelected || perm.Outcome.OptionID != "allow_once" {
 				return fail("worker action denied")
 			}
@@ -132,8 +146,8 @@ func (t workerTool) Execute(ctx context.Context, ec *HostToolContext, b json.Raw
 			return fail(err.Error())
 		}
 		if !wait || len(out.Tasks) != 1 || o.Terminal(out.Tasks[0].Status) || out.Tasks[0].Status == "unknown" || out.Tasks[0].Status == "blocked" || time.Now().After(until) {
-			b, _ := json.Marshal(out)
-			return HostToolOutput{Text: string(b)}
+			raw, _ := json.Marshal(out)
+			return agentport.HostToolOutput{Text: string(raw)}
 		}
 		select {
 		case <-ctx.Done():

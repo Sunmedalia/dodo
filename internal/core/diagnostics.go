@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"dodo/internal/appport"
-	o "dodo/internal/orchestration"
 )
 
 // DiagnosticsOptions configures non-sensitive metadata included in a local
@@ -279,41 +278,15 @@ func (d *DiagnosticsService) collectOrchestrationDiagnostics(ctx context.Context
 		return
 	}
 	m := d.m
-	orch := m.Orchestration()
-	orch.state.mu.Lock()
-	eng := orch.state.engine
-	orch.state.mu.Unlock()
-
-	var (
-		res o.Response
-		err error
-	)
-	if eng != nil {
-		dst.PendingNotices = eng.HasPendingNotices(ctx)
-		res, err = eng.Do(ctx, o.Request{Op: "run.list"})
-	} else if path := orch.orchestrationPath(); path != "" {
-		if _, statErr := os.Stat(path); statErr == nil {
-			st, openErr := o.OpenReadOnly(path)
-			if openErr != nil {
-				dst.ReadError = redactHomeInString(openErr.Error())
-				return
-			}
-			defer st.Close()
-			dst.PendingNotices = st.HasPendingNotices(ctx)
-			res, err = st.Do(ctx, o.Request{Op: "run.list"})
-		} else if !os.IsNotExist(statErr) {
-			dst.ReadError = redactHomeInString(statErr.Error())
-			return
-		} else {
-			return
-		}
-	} else {
-		return
-	}
+	res, pending, found, err := m.Orchestration().QueryReadOnly(ctx, "run.list", true)
 	if err != nil {
 		dst.ReadError = redactHomeInString(err.Error())
 		return
 	}
+	if !found {
+		return
+	}
+	dst.PendingNotices = pending
 	for _, r := range res.Runs {
 		if r.Status == "running" || r.Status == "blocked" {
 			dst.ActiveRuns++

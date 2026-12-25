@@ -129,7 +129,7 @@ exec -a codex /bin/cat > received
 	if p == nil {
 		t.Fatal("no pane")
 	}
-	w := workerRuntime{m}
+	w := m.Orchestration().launcher
 	until := time.Now().Add(5 * time.Second)
 	for {
 		_, s, _ := w.target(p.UID)
@@ -145,17 +145,17 @@ exec -a codex /bin/cat > received
 		time.Sleep(10 * time.Millisecond)
 	}
 	_, pty, _ := w.target(p.UID)
-	m.Orchestration().state.sessions.Store(p.UID, managedSession{pty: pty, agent: "codex", hook: "original"})
+	w.sessions.Store(p.UID, managedSession{pty: pty, agent: "codex", hook: "original"})
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", SessionID: "replacement", State: "completed", UpdatedAt: time.Now().Add(-2 * time.Second)})
-	if w.Wake(t.Context(), p.UID, "stale") {
+	if w.WakeWorker(t.Context(), p.UID, "stale") {
 		t.Fatal("woke replacement session")
 	}
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "claude", State: "completed", UpdatedAt: time.Now().Add(-2 * time.Second)})
-	if w.Wake(t.Context(), p.UID, "wrong") {
+	if w.WakeWorker(t.Context(), p.UID, "wrong") {
 		t.Fatal("woke wrong program")
 	}
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", SessionID: "original", State: "completed", UpdatedAt: time.Now().Add(-2 * time.Second)})
-	for !w.Wake(t.Context(), p.UID, "receipt") {
+	for !w.WakeWorker(t.Context(), p.UID, "receipt") {
 		if time.Now().After(until) {
 			t.Fatal("did not wake direct CLI")
 		}
@@ -189,7 +189,8 @@ func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T)
 	tab.VTMu.Unlock()
 	sess.Feed([]byte("\x1b[?2004h\x1b[?1004h\x1b[?1000h"))
 
-	m.Orchestration().state.sessions.Store(p.UID, managedSession{pty: sess, agent: "pi", hook: "s1"})
+	w := m.Orchestration().launcher
+	w.sessions.Store(p.UID, managedSession{pty: sess, agent: "pi", hook: "s1"})
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "pi", SessionID: "s1", State: "idle", UpdatedAt: time.Now().Add(-2 * time.Second)})
 
 	sess.Paste("previous")
@@ -205,8 +206,7 @@ func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T)
 		t.Fatal("expected passive UI interaction after idle reset")
 	}
 
-	w := workerRuntime{m}
-	if !w.Wake(t.Context(), p.UID, "wake-after-ui") {
+	if !w.WakeWorker(t.Context(), p.UID, "wake-after-ui") {
 		t.Fatal("expected Wake to succeed after passive UI activity")
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -219,11 +219,11 @@ func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T)
 
 	sess.ResetAutonomousOutput()
 	sess.Key(uv.Key{Code: 'd', Text: "d"})
-	if w.Wake(t.Context(), p.UID, "blocked-by-draft") {
+	if w.WakeWorker(t.Context(), p.UID, "blocked-by-draft") {
 		t.Fatal("Wake submitted over pending draft")
 	}
 	sess.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
-	if !w.Wake(t.Context(), p.UID, "wake-after-ctrlc") {
+	if !w.WakeWorker(t.Context(), p.UID, "wake-after-ctrlc") {
 		t.Fatal("expected Wake to recover after Ctrl+C")
 	}
 }
