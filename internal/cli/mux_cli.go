@@ -409,8 +409,10 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	var structured bool
 	var clientModeFlag string
+	var uiFlag string
 	fs.BoolVar(&structured, "structured", false, "attach using the independent structured RPC client (clientapp)")
 	fs.StringVar(&clientModeFlag, "client-mode", "", "interactive client UI mode: legacy or structured")
+	fs.StringVar(&uiFlag, "ui", "", "interactive UI version: v1 (legacy) or v2 (next-gen workbench; env fallback DODO_UI)")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -419,9 +421,13 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	clientModeSet := false
+	uiSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "client-mode" {
+		switch f.Name {
+		case "client-mode":
 			clientModeSet = true
+		case "ui":
+			uiSet = true
 		}
 	})
 	if clientModeSet {
@@ -432,6 +438,10 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		if structured && resolved == ClientModeLegacy {
 			return 2, errors.New("--structured cannot be combined with --client-mode=legacy")
 		}
+	}
+	uiVersion, uiErr := ResolveUIVersion(uiFlag, uiSet, env.getenv)
+	if uiErr != nil {
+		return 2, uiErr
 	}
 	if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
 		return 1, err
@@ -482,6 +492,7 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		TargetDir:  targetDir,
 		Remote:     g.Remote,
 		Structured: clientMode == ClientModeStructured,
+		UIVersion:  uiVersion,
 		Stderr:     env.Stderr,
 	})
 }

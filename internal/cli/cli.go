@@ -265,8 +265,10 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 
 	cfgFlag := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	clientModeFlag := fs.String("client-mode", "", "interactive client UI mode: legacy or structured (precedence: --client-mode > DODO_CLIENT_MODE > config clientMode > legacy)")
+	uiFlag := fs.String("ui", "", "interactive UI version: v1 (legacy) or v2 (next-gen workbench; env fallback DODO_UI)")
 	doctor := fs.Bool("doctor", false, "check toolchain and built-in dodo agent")
 	noDaemon := fs.Bool("no-daemon", false, "run directly in foreground without background daemon")
+	standaloneFlag := fs.Bool("standalone", false, "alias for --no-daemon: run directly in foreground without background daemon")
 	noSession := fs.Bool("no-session", false, "skip automatic session restoration on startup")
 	resumeFlag := fs.String("resume", "", "resume a saved Native Agent session on startup (session ID or 'latest')")
 	listDaemons := fs.Bool("list-daemons", false, "list running background project daemons")
@@ -361,12 +363,15 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 
 	configSet := false
 	clientModeSet := false
+	uiSet := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "config":
 			configSet = true
 		case "client-mode":
 			clientModeSet = true
+		case "ui":
+			uiSet = true
 		}
 	})
 
@@ -408,6 +413,11 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			return 2, err
 		}
 	}
+	if uiSet {
+		if _, err := ResolveUIVersion(*uiFlag, true, env.getenv); err != nil {
+			return 2, err
+		}
+	}
 
 	if *listDaemons {
 		if err := cmdListDaemons(env, cfgPath); err != nil {
@@ -429,9 +439,16 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	}
 
 	posArg := fs.Arg(0)
+	standalone := *noDaemon || *standaloneFlag
 	isInteractive := strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "")
 	clientMode := ClientModeLegacy
+	uiVersion := ""
 	if isInteractive {
+		var uiErr error
+		uiVersion, uiErr = ResolveUIVersion(*uiFlag, uiSet, env.getenv)
+		if uiErr != nil {
+			return 2, uiErr
+		}
 		var cfgClientMode string
 		if !clientModeSet && strings.TrimSpace(env.getenv("DODO_CLIENT_MODE")) == "" {
 			wsRoot := ""
@@ -449,7 +466,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		if err != nil {
 			return 2, err
 		}
-		if *noDaemon && clientMode == ClientModeStructured {
+		if standalone && clientMode == ClientModeStructured && uiVersion != UIVersionV2 {
 			return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon (pass --client-mode=legacy for standalone foreground mode)")
 		}
 		if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
@@ -476,9 +493,10 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			Host:       spec.Host,
 			RemoteDir:  spec.Dir,
 			ClientMode: clientMode,
+			UIVersion:  uiVersion,
 		})
 	}
-	if !*doctor && strings.TrimSpace(*agentRun) == "" && !*noDaemon && daemon.Supported() {
+	if !*doctor && strings.TrimSpace(*agentRun) == "" && !standalone && daemon.Supported() {
 		if hooks.AttachLocal == nil {
 			return 1, errors.New("interactive attach runtime is not available")
 		}
@@ -490,6 +508,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			NoSession:  *noSession,
 			ResumeID:   strings.TrimSpace(*resumeFlag),
 			ClientMode: clientMode,
+			UIVersion:  uiVersion,
 		})
 	}
 
@@ -556,7 +575,13 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			LoopFresh:         *agentLoopFresh,
 		})
 	}
-	if *noDaemon || !daemon.Supported() {
+	if standalone || !daemon.Supported() {
+		if uiVersion == UIVersionV2 {
+			if hooks.RunStandaloneV2 == nil {
+				return 1, errors.New("standalone v2 UI runtime is not available")
+			}
+			return 0, hooks.RunStandaloneV2(cfg, posArg, strings.TrimSpace(*resumeFlag))
+		}
 		if hooks.RunStandalone == nil {
 			return 1, errors.New("standalone UI runtime is not available")
 		}
@@ -571,6 +596,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		NoSession:  *noSession,
 		ResumeID:   strings.TrimSpace(*resumeFlag),
 		ClientMode: clientMode,
+		UIVersion:  uiVersion,
 	})
 }
 

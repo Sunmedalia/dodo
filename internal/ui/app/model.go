@@ -1,0 +1,501 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"dodo/internal/appport"
+	"dodo/internal/core/layout"
+	"dodo/internal/tui/composer"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
+	"dodo/internal/ui/theme"
+)
+
+type overlayKind uint8
+
+const (
+	overlayNone overlayKind = iota
+	overlayPalette
+	overlayHelp
+	overlayWorkspaces
+	overlayNewTab
+	overlayPrompt
+	overlayQuit
+)
+
+func (o overlayKind) String() string {
+	switch o {
+	case overlayPalette:
+		return "palette"
+	case overlayHelp:
+		return "help"
+	case overlayWorkspaces:
+		return "workspaces"
+	case overlayNewTab:
+		return "new_tab"
+	case overlayPrompt:
+		return "prompt"
+	case overlayQuit:
+		return "quit"
+	default:
+		return ""
+	}
+}
+
+type promptActionKind uint8
+
+const (
+	promptNone promptActionKind = iota
+	promptRenameTab
+	promptRenameWorkspace
+	promptNewWorkspace
+)
+
+type toastExpireMsg struct {
+	Now time.Time
+}
+
+type shutdownResultMsg struct {
+	Err error
+}
+
+// WorkbenchModel is the single-goroutine MVU root model for the next-gen Dodo
+// multi-pane BSP workbench shell. All state is exclusively owned by the UI loop
+// with zero mutexes in Update() or View().
+type WorkbenchModel struct {
+	opts            Options
+	paneFactory     pane.Factory
+	store           *store.ClientStore
+	themeName       string
+	terminalIsLight bool
+	theme           theme.Theme
+
+	width       int
+	height      int
+	prefixArmed bool
+
+	splitView       *kit.SplitView
+	activeTabBar    *kit.TabBar
+	toasts          *kit.ToastStack
+	hits            *render.HitMap
+	panes           map[string]pane.Model
+	paneSizes       map[string][2]int
+	paneRects       map[string]layout.Rect
+	agentRevisions  map[string]uint64
+	pendingFocusUID string
+	pendingPaneCmds []runtime.Cmd
+
+	// Cached layout geometry from most recent View() pass.
+	topBarRect      layout.Rect
+	sidebarRect     layout.Rect
+	sidebarEdgeRect layout.Rect
+	mainRect        layout.Rect
+	statusBarRect   layout.Rect
+	floatingBoxRect layout.Rect
+	floatingRect    layout.Rect
+	sidebarRows     []sidebarRow
+
+	// Interactive drag & layout sync state.
+	draggingSidebar     bool
+	hoverSidebarEdge    bool
+	dragDividerSnapshot *kit.SplitDivider
+	lastSentSplitDivID  string
+	lastSentSplitRatio  float64
+	syncedLayoutTabID   int
+	syncedLayoutLeafIDs []int
+	presetIndex         int
+
+	// Modal & overlay widgets.
+	overlay       overlayKind
+	palette       *kit.FuzzyPicker
+	wsPicker      *kit.FuzzyPicker
+	newTabPicker  *kit.FuzzyPicker
+	helpModal     *kit.Modal
+	helpScroll    int
+	promptModal   *kit.Modal
+	promptInput   composer.TextInput
+	promptKind    promptActionKind
+	promptLabel   string
+	quitModal     *kit.Modal
+	quitSelection int
+
+	nowFn func() time.Time
+}
+
+// New constructs a WorkbenchModel configured with opts.
+func New(opts Options) *WorkbenchModel {
+	factory := opts.PaneFactory
+	if factory == nil {
+		factory = DefaultPaneFactory()
+	}
+	themeName := normalizeThemeName(opts.ThemeName)
+	sv := kit.NewSplitView(nil)
+	sv.DrawPaneFrames = false
+
+	m := &WorkbenchModel{
+		opts:           opts,
+		paneFactory:    factory,
+		store:          store.NewClientStore(),
+		themeName:      themeName,
+		theme:          theme.Resolve(themeName, false),
+		splitView:      sv,
+		activeTabBar:   kit.NewTabBar("topbar:tabs"),
+		toasts:         kit.NewToastStack("workbench:toasts"),
+		hits:           render.NewHitMap(),
+		panes:          make(map[string]pane.Model),
+		paneSizes:      make(map[string][2]int),
+		paneRects:      make(map[string]layout.Rect),
+		agentRevisions: make(map[string]uint64),
+		nowFn:          time.Now,
+	}
+	m.initOverlays()
+	return m
+}
+
+func normalizeThemeName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "dark":
+		return "dark"
+	case "light":
+		return "light"
+	case "high-contrast", "high_contrast", "highcontrast", "hc":
+		return "high-contrast"
+	case "", "auto":
+		return "auto"
+	default:
+		return "dark"
+	}
+}
+
+func (m *WorkbenchModel) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *WorkbenchModel) setTerminalLight(isLight bool) {
+	m.terminalIsLight = isLight
+	if m.themeName == "auto" {
+		m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
+	}
+}
+
+func (m *WorkbenchModel) setThemeName(name string) {
+	m.themeName = normalizeThemeName(name)
+	m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
+}
+
+func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
+	order := []string{"dark", "light", "high-contrast", "auto"}
+	idx := 0
+	for i, name := range order {
+		if name == m.themeName {
+			idx = (i + 1) % len(order)
+			break
+		}
+	}
+	m.setThemeName(order[idx])
+	label := m.themeName
+	if m.themeName == "auto" {
+		label = fmt.Sprintf("auto (%s)", m.theme.Name)
+	}
+	return m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label)
+}
+
+// Store exposes the single-owner ClientStore.
+func (m *WorkbenchModel) Store() *store.ClientStore { return m.store }
+
+// Theme returns the currently active resolved Theme.
+func (m *WorkbenchModel) Theme() theme.Theme { return m.theme }
+
+// ThemeName returns the configured theme mode ("dark", "light", "high-contrast", "auto").
+func (m *WorkbenchModel) ThemeName() string { return m.themeName }
+
+// PrefixArmed reports whether tmux-style Ctrl+B prefix mode is currently armed.
+func (m *WorkbenchModel) PrefixArmed() bool { return m.prefixArmed }
+
+// ActiveOverlay returns the name of the active modal overlay, or "" if none is open.
+func (m *WorkbenchModel) ActiveOverlay() string { return m.overlay.String() }
+
+// PaneModel returns the cached pane.Model for uid, if instantiated.
+func (m *WorkbenchModel) PaneModel(uid string) pane.Model { return m.panes[uid] }
+
+// Init implements runtime.Model by fetching the initial workspace snapshot.
+func (m *WorkbenchModel) Init() runtime.Cmd {
+	return store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq())
+}
+
+// Subs implements runtime.Model by deriving on-demand daemon event and visible
+// pane subscriptions from the ClientStore.
+func (m *WorkbenchModel) Subs() runtime.SubSet {
+	visible := m.store.VisiblePanes()
+	return store.BuildSubsWithOptions(m.opts.Client, visible, m.paneSizes, store.StreamOptions{
+		InitialSeq:     m.store.LastEventSeq,
+		DaemonID:       m.store.DaemonID,
+		AgentRevisions: m.agentRevisions,
+	})
+}
+
+// Update implements runtime.Model on the single UI goroutine.
+func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
+	if msg == nil {
+		return m, nil
+	}
+	switch ev := msg.(type) {
+	case runtime.ResizeMsg:
+		if ev.Width > 0 {
+			m.width = ev.Width
+		}
+		if ev.Height > 0 {
+			m.height = ev.Height
+		}
+		return m, m.broadcastToVisiblePanes(ev)
+
+	case runtime.ColorSchemeMsg:
+		m.setTerminalLight(!ev.Dark)
+		return m, nil
+
+	case runtime.FocusMsg:
+		return m, m.broadcastToVisiblePanes(ev)
+
+	case runtime.FrameTickMsg:
+		m.toasts.Prune(ev.Now)
+		return m, m.forwardToFocusedPane(ev)
+
+	case toastExpireMsg:
+		m.toasts.Prune(ev.Now)
+		return m, nil
+
+	case runtime.ErrMsg:
+		if ev.Err != nil {
+			return m, m.pushToast(kit.ToastError, "Error", ev.Err.Error())
+		}
+		return m, nil
+
+	case runtime.QuitMsg:
+		return m, nil
+
+	case shutdownResultMsg:
+		if ev.Err != nil {
+			m.closeOverlay()
+			return m, m.pushToast(kit.ToastError, "Shutdown", ev.Err.Error())
+		}
+		return m, runtime.Quit("shutdown")
+
+	case store.WorkspaceSnapshotMsg:
+		return m, m.handleWorkspaceSnapshot(ev)
+
+	case store.EventEnvelopeMsg:
+		return m, m.handleEventEnvelope(ev)
+
+	case store.TerminalFrameMsg:
+		return m, m.handleTerminalFrame(ev)
+
+	case store.AgentStreamMsg:
+		return m, m.handleAgentStream(ev)
+
+	case store.ReconnectStateMsg:
+		m.store.ApplyReconnectState(ev)
+		return m, nil
+
+	case store.ActionResultMsg:
+		return m, m.handleActionResult(ev)
+
+	case runtime.KeyMsg:
+		return m, m.handleKey(ev)
+
+	case runtime.PasteMsg:
+		return m, m.handlePaste(ev)
+
+	case runtime.MouseMsg:
+		return m, m.handleMouse(ev)
+
+	case pane.FocusActionMsg:
+		return m, m.dispatchFocusAction(ev)
+
+	default:
+		return m, m.forwardToFocusedPane(msg)
+	}
+}
+
+func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg) runtime.Cmd {
+	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
+	if msg.Err != nil {
+		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
+	}
+	if !applied {
+		return nil
+	}
+	if m.pendingFocusUID != "" {
+		if m.store.FocusPane(m.pendingFocusUID) {
+			m.pendingFocusUID = ""
+		}
+	}
+	m.pruneClosedPanes()
+	m.syncSplitTreeFromStore()
+	if m.overlay == overlayWorkspaces {
+		m.populateWorkspacePicker()
+	}
+	return m.broadcastToVisiblePanes(msg)
+}
+
+func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
+	needsRefresh := m.store.ApplyEvent(msg.Event)
+	var cmds []runtime.Cmd
+	if msg.Event.PaneUID != "" {
+		if cmd := m.forwardToPaneUID(msg.Event.PaneUID, msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if needsRefresh {
+		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
+	}
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime.Cmd {
+	var cmds []runtime.Cmd
+	if msg.Frame.ClipboardOSC52 != "" {
+		if cmd := m.copyText(msg.Frame.ClipboardOSC52); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if msg.Frame.NotifyBody != "" || msg.Frame.NotifyTitle != "" {
+		title := msg.Frame.NotifyTitle
+		if title == "" {
+			title = "Terminal"
+		}
+		if cmd := m.pushToast(kit.ToastInfo, title, msg.Frame.NotifyBody); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if cmd := m.forwardToPaneUID(msg.PaneUID, msg); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd {
+	if msg.PaneUID != "" {
+		if msg.Event.ResyncRequired || msg.Event.Kind == "resync_required" {
+			m.agentRevisions[msg.PaneUID] = 0
+		} else {
+			rev := msg.Event.Revision
+			if msg.Event.Snapshot != nil && msg.Event.Snapshot.Revision > rev {
+				rev = msg.Event.Snapshot.Revision
+			}
+			if rev > m.agentRevisions[msg.PaneUID] {
+				m.agentRevisions[msg.PaneUID] = rev
+			}
+		}
+	}
+	return m.forwardToPaneUID(msg.PaneUID, msg)
+}
+
+func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.Cmd {
+	if msg.Err != nil {
+		return m.pushToast(kit.ToastError, msg.Action, msg.Err.Error())
+	}
+	var cmds []runtime.Cmd
+	if msg.Notice != "" && msg.Action != "set_split_ratio" && msg.Action != "focus_pane" && msg.Action != "resize_pane" {
+		cmds = append(cmds, m.pushToast(kit.ToastSuccess, "", msg.Notice))
+	}
+	switch msg.Action {
+	case "zoom_pane":
+		if msg.Zoomed != nil {
+			if *msg.Zoomed {
+				if msg.PaneUID != "" {
+					m.store.SetLocalZoom(msg.PaneUID)
+				}
+			} else {
+				m.store.SetLocalZoom("")
+				m.clearActiveTabServerZoom()
+			}
+		}
+	case "toggle_popup":
+		if msg.Popup != nil {
+			m.applyOptimisticPopup(msg.Popup)
+			if msg.Popup.Visible && msg.PaneUID != "" {
+				m.pendingFocusUID = msg.PaneUID
+				m.store.FocusPane(msg.PaneUID)
+			}
+		}
+	case "close_popup":
+		m.applyOptimisticPopup(&appport.PopupResult{OK: true, Visible: false})
+	case "split_pane", "new_tab", "new_workspace":
+		if msg.PaneUID != "" {
+			m.pendingFocusUID = msg.PaneUID
+		}
+	}
+	if actionRequiresRefresh(msg.Action) && m.splitView.DraggingDivider == "" {
+		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
+	}
+	return runtime.Batch(cmds...)
+}
+
+func actionRequiresRefresh(action string) bool {
+	switch action {
+	case "split_pane", "close_pane", "resize_pane", "set_split_ratio",
+		"zoom_pane", "swap_pane", "apply_preset", "balance_layout",
+		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
+		"new_tab", "switch_tab", "close_tab", "rename_tab",
+		"toggle_popup", "close_popup", "toggle_sync_input":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *WorkbenchModel) applyOptimisticPopup(res *appport.PopupResult) {
+	if res == nil {
+		return
+	}
+	ws := m.store.ActiveWorkspace()
+	if ws == nil {
+		return
+	}
+	for i := range m.store.Snapshot.Workspaces {
+		if m.store.Snapshot.Workspaces[i].ID == ws.ID {
+			if !res.Visible {
+				if m.store.Snapshot.Workspaces[i].Floating != nil {
+					m.store.Snapshot.Workspaces[i].Floating.Visible = false
+				}
+			} else if res.Floating != nil {
+				cp := *res.Floating
+				cp.Visible = true
+				m.store.Snapshot.Workspaces[i].Floating = &cp
+			}
+			break
+		}
+	}
+}
+
+func (m *WorkbenchModel) clearActiveTabServerZoom() {
+	ws := m.store.ActiveWorkspace()
+	tab := m.store.ActiveTab()
+	if ws == nil {
+		return
+	}
+	for i := range m.store.Snapshot.Workspaces {
+		w := &m.store.Snapshot.Workspaces[i]
+		if w.ID != ws.ID {
+			continue
+		}
+		w.ZoomedPaneID = 0
+		if tab != nil {
+			for j := range w.Tabs {
+				if w.Tabs[j].ID == tab.ID {
+					w.Tabs[j].ZoomedPaneID = 0
+					break
+				}
+			}
+		}
+		break
+	}
+}
