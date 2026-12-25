@@ -116,12 +116,8 @@ func TestWorkspaceManagerToolResolverWiringAndLiveMCPReconcile(t *testing.T) {
 	})
 	mgr.UpdateConfig(cfg3)
 	ag.SetMCPHTTPTransport(rt)
-	initRes, err := ag.openBackendRunner(context.Background(), "")
-	if err != nil {
-		t.Fatalf("openBackendRunner: %v", err)
-	}
-	if !ag.installBackendRunner(context.Background(), initRes, nil) {
-		t.Fatal("installBackendRunner failed")
+	if _, err := ag.OpenAndInstallSession(context.Background(), ""); err != nil {
+		t.Fatalf("OpenAndInstallSession: %v", err)
 	}
 
 	// Now hot-add an HTTP MCP server via UpdateConfig and verify ReconcileMCPServers connects it live!

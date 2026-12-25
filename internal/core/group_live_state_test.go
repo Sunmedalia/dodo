@@ -7,29 +7,27 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/config"
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/group"
 )
 
 func TestNativeLiveTurnActivityAndTurnIsolation(t *testing.T) {
-	a := &AgentController{
-		turnActive:    true,
-		state:         "thinking",
-		turnStartedAt: time.Now().Add(-3 * time.Second),
-		items: []TranscriptItem{
-			// Prior turn items must NEVER leak into current turn activity.
-			{Kind: ItemUser, Text: "old question"},
-			{Kind: ItemThinking, Text: "old secret thinking", Finished: true},
-			{Kind: ItemToolCall, ToolName: "Read", Title: "Read old.go", ToolStatus: "done", Finished: true},
-			{Kind: ItemAssistant, Text: "old reply", Finished: true},
-			// Current turn.
-			{Kind: ItemUser, Text: "new question"},
-			{Kind: ItemThinking, Text: strings.Repeat("思", 500), Finished: false},
-			{Kind: ItemToolCall, ToolName: "Read", Title: "Read a.go", ToolStatus: "done", Finished: true},
-			{Kind: ItemToolCall, ToolName: "Grep", Title: "Grep foo", ToolStatus: "running", Finished: false},
-		},
+	a := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
+	started := time.Now().Add(-3 * time.Second)
+	baseItems := []TranscriptItem{
+		// Prior turn items must NEVER leak into current turn activity.
+		{Kind: ItemUser, Text: "old question"},
+		{Kind: ItemThinking, Text: "old secret thinking", Finished: true},
+		{Kind: ItemToolCall, ToolName: "Read", Title: "Read old.go", ToolStatus: "done", Finished: true},
+		{Kind: ItemAssistant, Text: "old reply", Finished: true},
+		// Current turn.
+		{Kind: ItemUser, Text: "new question"},
+		{Kind: ItemThinking, Text: strings.Repeat("思", 500), Finished: false},
+		{Kind: ItemToolCall, ToolName: "Read", Title: "Read a.go", ToolStatus: "done", Finished: true},
+		{Kind: ItemToolCall, ToolName: "Grep", Title: "Grep foo", ToolStatus: "running", Finished: false},
 	}
+	a.SetLiveTurnStateForTest(true, "thinking", started, baseItems, nil)
 
 	act := a.LiveTurnActivity()
 	if !act.Active || !act.ThinkingActive {
@@ -46,21 +44,21 @@ func TestNativeLiveTurnActivityAndTurnIsolation(t *testing.T) {
 	}
 
 	// Add streaming assistant reply and permission request.
-	a.items = append(a.items, TranscriptItem{Kind: ItemAssistant, Text: "Draft answer...", Finished: false})
+	a.AppendItemForTest(TranscriptItem{Kind: ItemAssistant, Text: "Draft answer...", Finished: false})
 	act = a.LiveTurnActivity()
 	if act.StreamingReply != "Draft answer..." {
 		t.Fatalf("expected streaming reply, got %q", act.StreamingReply)
 	}
 
-	a.permissions = []*PendingPermission{{ToolName: "Bash", Title: "Run tests?", Detail: "go test ./..."}}
+	a.SetPermissionsForTest([]*PendingPermission{{ToolName: "Bash", Title: "Run tests?", Detail: "go test ./..."}})
 	act = a.LiveTurnActivity()
 	if act.PermissionTitle != "Run tests?" || act.PermissionTool != "Bash" {
 		t.Fatalf("unexpected permission info: %+v", act)
 	}
 
 	// Idle with no permissions returns zero value.
-	a.turnActive = false
-	a.permissions = nil
+	a.SetTurnActiveForTest(false)
+	a.SetPermissionsForTest(nil)
 	if idle := a.LiveTurnActivity(); idle.Active || idle.ThinkingText != "" || idle.StreamingReply != "" {
 		t.Fatalf("expected zero activity when idle, got %+v", idle)
 	}
@@ -142,46 +140,37 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 
 	// Native thinking -> tool -> writing -> permission.
 	ag := nativePane.Agent
-	ag.mu.Lock()
-	ag.turnActive = true
-	ag.state = "thinking"
-	ag.turnStartedAt = time.Now().Add(-2 * time.Second)
-	ag.items = []TranscriptItem{
+	started := time.Now().Add(-2 * time.Second)
+	items := []TranscriptItem{
 		{Kind: ItemUser, Text: "analyze repo"},
 		{Kind: ItemThinking, Text: "Inspecting layout first", Finished: false},
 	}
-	ag.mu.Unlock()
+	ag.SetLiveTurnStateForTest(true, "thinking", started, items, nil)
 
 	live := mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "thinking" || !strings.Contains(live.ThinkingPreview, "Inspecting layout first") {
 		t.Fatalf("expected native thinking live state, got %+v", live)
 	}
 
-	ag.mu.Lock()
-	ag.items = append(ag.items, TranscriptItem{Kind: ItemToolCall, ToolName: "Read", Title: "Read group.go", ToolStatus: "running", Finished: false})
-	ag.mu.Unlock()
+	items = append(items, TranscriptItem{Kind: ItemToolCall, ToolName: "Read", Title: "Read group.go", ToolStatus: "running", Finished: false})
+	ag.SetLiveTurnStateForTest(true, "thinking", started, items, nil)
 	live = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "tool" || live.PhaseLabel != "Read group.go" {
 		t.Fatalf("expected native tool live state, got %+v", live)
 	}
 
-	ag.mu.Lock()
-	ag.items[len(ag.items)-1].ToolStatus = "done"
-	ag.items[len(ag.items)-1].Finished = true
-	ag.items = append(ag.items, TranscriptItem{Kind: ItemAssistant, Text: "Here is my analysis", Finished: false})
-	ag.mu.Unlock()
+	items[len(items)-1].ToolStatus = "done"
+	items[len(items)-1].Finished = true
+	items = append(items, TranscriptItem{Kind: ItemAssistant, Text: "Here is my analysis", Finished: false})
+	ag.SetLiveTurnStateForTest(true, "thinking", started, items, nil)
 	live = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "writing" || live.ReplyPreview != "Here is my analysis" || !strings.Contains(live.ToolSummary, "1 file") {
 		t.Fatalf("expected native writing live state with tool summary, got %+v", live)
 	}
 
-	ag.mu.Lock()
-	ag.permissions = []*PendingPermission{{
-		ToolName: "Bash",
-		Title:    "Allow rm?",
-		respCh:   make(chan acp.RequestPermissionResult, 1),
-	}}
-	ag.mu.Unlock()
+	perm := agentctrl.NewPendingPermissionForTest("", "", "Allow rm?", nil)
+	perm.ToolName = "Bash"
+	ag.SetPermissionsForTest([]*PendingPermission{perm})
 	live = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "permission" || live.PermissionText != "Allow rm?" {
 		t.Fatalf("expected native permission live state, got %+v", live)
@@ -220,9 +209,7 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 			for j := 0; j < 50; j++ {
 				disp.updateGroupActivity(extUID, "gdsp_ext", "step")
 				disp.updateGroupPreview(extUID, "gdsp_ext", "text")
-				ag.mu.Lock()
-				ag.state = "running"
-				ag.mu.Unlock()
+				ag.SetStateForTest("running")
 			}
 		}()
 	}

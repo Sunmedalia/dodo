@@ -310,7 +310,7 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	if got := restarted.EffectiveEffort; got != "high" {
 		t.Fatalf("expected restarted EffectiveEffort=high after session resume, got %q", got)
 	}
-	if got := agentFor(restarted.PaneUID).summary().ReasoningEffort; got != "high" {
+	if got := agentFor(restarted.PaneUID).Summary().ReasoningEffort; got != "high" {
 		t.Fatalf("expected controller ReasoningEffort=high after session resume, got %q", got)
 	}
 
@@ -331,7 +331,7 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	if got := reopened.EffectiveEffort; got != "high" {
 		t.Fatalf("expected reopened EffectiveEffort=high after session resume, got %q", got)
 	}
-	if got := agentFor(reopened.PaneUID).summary().ReasoningEffort; got != "high" {
+	if got := agentFor(reopened.PaneUID).Summary().ReasoningEffort; got != "high" {
 		t.Fatalf("expected reopened controller ReasoningEffort=high after session resume, got %q", got)
 	}
 }

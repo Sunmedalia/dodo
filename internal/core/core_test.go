@@ -31,6 +31,17 @@ func (s *stubLLMProvider) Stream(_ context.Context, _ llm.StreamRequest, emit fu
 	return llm.Usage{InputTokens: 12, OutputTokens: 8}, "end_turn", nil
 }
 
+type noopCoreProvider struct{}
+
+func (noopCoreProvider) ID() string   { return "anthropic" }
+func (noopCoreProvider) Kind() string { return "anthropic" }
+func (noopCoreProvider) Capabilities() llm.ProviderCapabilities {
+	return llm.ProviderCapabilities{SupportsTools: true}
+}
+func (noopCoreProvider) Stream(_ context.Context, _ llm.StreamRequest, _ func(llm.StreamEvent)) (llm.Usage, string, error) {
+	return llm.Usage{}, "end_turn", nil
+}
+
 func TestLayoutBSPSplitResizeNavigateRemove(t *testing.T) {
 	root := &LayoutNode{PaneID: 1}
 	if !root.SplitLeaf(1, SplitHorizontal, 2, 0.5) {
@@ -43,7 +54,7 @@ func TestLayoutBSPSplitResizeNavigateRemove(t *testing.T) {
 	if len(ids) != 3 || ids[0] != 1 || ids[1] != 2 || ids[2] != 3 {
 		t.Fatalf("unexpected leaves: %v", ids)
 	}
-	rects, divs := root.Layout(Rect{0, 0, 100, 40}, 0)
+	rects, divs := root.Layout(Rect{X: 0, Y: 0, W: 100, H: 40}, 0)
 	if len(rects) != 3 || len(divs) != 2 {
 		t.Fatalf("unexpected layout: rects=%d divs=%d", len(rects), len(divs))
 	}

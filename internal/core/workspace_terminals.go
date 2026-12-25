@@ -251,7 +251,7 @@ func paneBlockStatus(p *Pane) (blocked bool, source, kind, summary, agentName, p
 		return false, "", "", "", "", ""
 	}
 	if p.Agent != nil {
-		snap := p.Agent.summary()
+		snap := p.Agent.Summary()
 		if len(snap.Permissions) > 0 {
 			perm := snap.Permissions[0]
 			return true, "native", "permission", perm.Title, snap.AgentName, perm.ID

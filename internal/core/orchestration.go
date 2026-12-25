@@ -380,7 +380,7 @@ func (w workerRuntime) matchesWorker(uid string, s *terminal.Session, st *Extern
 func (w workerRuntime) Inspect(l o.Location) (bool, bool, string) {
 	a, s, st := w.target(l.Pane)
 	if a != nil {
-		return true, len(a.summary().Permissions) > 0, a.SessionID()
+		return true, len(a.Summary().Permissions) > 0, a.SessionID()
 	}
 	if !w.matchesWorker(l.Pane, s, st, true) {
 		return false, false, ""
@@ -404,7 +404,7 @@ func (w workerRuntime) Stop(l o.Location) {
 func (w workerRuntime) Wake(ctx context.Context, uid, msg string) bool {
 	a, s, st := w.target(uid)
 	if a != nil {
-		if a.summary().TurnActive {
+		if a.Summary().TurnActive {
 			return a.Queue(msg, nil, true) == nil
 		}
 		return a.Send(msg, nil) == nil

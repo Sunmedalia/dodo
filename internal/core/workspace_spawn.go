@@ -34,7 +34,7 @@ func (m *WorkspaceManager) newEmptyWorkspaceLocked(title, root string, isWT bool
 		Files:      NewFilesController(root, m.backend),
 	}
 	checkoutRoot := ws.Root
-	ws.Review.onCheckout = func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) }
+	ws.Review.SetOnCheckout(func(branch string) { m.syncCheckoutBranch(checkoutRoot, branch) })
 	if ws.Files != nil {
 		fc := ws.Files
 		m.spawnBG(func(ctx context.Context) {
@@ -191,7 +191,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		p.Agent.SetOnFullCompact(func() {
 			m.Groups().clearGroupPaneSessionDigest(paneUID)
 		})
-		p.Agent.orchestrationTools = append(m.Orchestration().workerTools(paneUID, termOpts.ExtraEnv), m.Groups().groupTools(paneUID)...)
+		p.Agent.SetOrchestrationTools(append(m.Orchestration().workerTools(paneUID, termOpts.ExtraEnv), m.Groups().groupTools(paneUID)...))
 		isGroupMember := envVarValue(termOpts.ExtraEnv, "DODO_GROUP_ID") != ""
 		isDispatchedWorker := envVarValue(termOpts.ExtraEnv, "DODO_DISPATCH_ID") != ""
 		p.Agent.ConfigureToolScope(isGroupMember, false, isDispatchedWorker)
@@ -200,7 +200,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		})
 		p.Agent.SetInboxHandler(func(ctx context.Context, req agentport.InboxRequest) (string, error) {
 			agName := config.NativeAgentID
-			if snap := p.Agent.summary(); snap.AgentID != "" {
+			if snap := p.Agent.Summary(); snap.AgentID != "" {
 				agName = snap.AgentID
 			}
 			return m.Inbox().HandleAgentTool(ctx, wsID, paneID, agName, req)
@@ -217,7 +217,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 			switch evType {
 			case "agent.permission":
 				agID := config.NativeAgentID
-				if snap := p.Agent.summary(); snap.AgentID != "" {
+				if snap := p.Agent.Summary(); snap.AgentID != "" {
 					agID = snap.AgentID
 				}
 				title := "Permission requested"
@@ -236,7 +236,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 				})
 			case "agent.error":
 				agID := config.NativeAgentID
-				if snap := p.Agent.summary(); snap.AgentID != "" {
+				if snap := p.Agent.Summary(); snap.AgentID != "" {
 					agID = snap.AgentID
 				}
 				title := "Agent error"

@@ -84,14 +84,12 @@ func TestAppPortLocalVsRPCParityEdgeCases(t *testing.T) {
 		t.Fatalf("expected active agent pane, got %+v", agPane)
 	}
 	instID := agPane.Agent.InstanceID()
-	agPane.Agent.mu.Lock()
-	agPane.Agent.permissions = append(agPane.Agent.permissions, &PendingPermission{
+	agPane.Agent.SetPermissionsForTest([]*PendingPermission{{
 		ID:         instID + ":perm-empty-opts",
 		InstanceID: instID,
 		Title:      "Confirm action",
 		Options:    nil,
-	})
-	agPane.Agent.mu.Unlock()
+	}})
 	locPerms, lErr := local.Approvals.ListPermissions(ctx, "")
 	rpcPerms, rErr := rpc.Approvals.ListPermissions(ctx, "")
 	if lErr != nil || rErr != nil || len(locPerms) != 1 || len(rpcPerms) != 1 {

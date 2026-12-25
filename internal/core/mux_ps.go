@@ -117,7 +117,7 @@ func (mx *muxService) WorkspacePSDomain(ctx context.Context, req muxrpc.PSReques
 				}
 				if p.Agent != nil {
 					item.ActiveAgents++
-					as := p.Agent.summary()
+					as := p.Agent.Summary()
 					if as.TurnActive {
 						item.RunningAgents++
 					}

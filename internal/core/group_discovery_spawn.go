@@ -344,19 +344,19 @@ func bindGroupSession(store *group.Store, disp *groupDispatcher, mem group.Membe
 	syncNativeGroupToolScope(store, pane)
 	id, uid := mem.ID, mem.PaneUID
 	a := pane.Agent
-	a.mu.Lock()
-	a.onNewGroupSession = func(sessionID string) {
-		_ = store.SaveNativeSession(id, uid, sessionID)
-		if sessionID == "" && disp != nil {
-			disp.clearMemberSession(id)
-		}
-	}
-	a.onGroupCompact = func() {
-		if disp != nil {
-			disp.clearMemberSession(id)
-		}
-	}
-	a.mu.Unlock()
+	a.SetGroupSessionHooks(
+		func(sessionID string) {
+			_ = store.SaveNativeSession(id, uid, sessionID)
+			if sessionID == "" && disp != nil {
+				disp.clearMemberSession(id)
+			}
+		},
+		func() {
+			if disp != nil {
+				disp.clearMemberSession(id)
+			}
+		},
+	)
 }
 
 func (s *GroupService) bindRestoredGroupSessions(panes []*Pane) error {

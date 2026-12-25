@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/config"
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -94,11 +94,7 @@ func attachSpawnedNativeRunner(t *testing.T, m *WorkspaceManager, e *group.Engin
 		t.Fatalf("expected PaneAgent for %s", alias)
 	}
 	runner := &compactCountingRunner{}
-	pane.Agent.mu.Lock()
-	pane.Agent.runner = runner
-	pane.Agent.providerID = "local"
-	pane.Agent.model = "test"
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetRunnerForTest(runner, "local", "test")
 
 	mem, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
@@ -299,10 +295,7 @@ func TestAutoCompactOptInGuard(t *testing.T) {
 	}
 	mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
 
-	pane.Agent.mu.Lock()
-	pane.Agent.lastPrompt = 95000
-	pane.Agent.contextWindow = 100000
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("", "", 95000, 0, 100000, false)
 
 	_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
 	t.Cleanup(unsub)
@@ -347,10 +340,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		_, pane1, r1 := attachSpawnedNativeRunner(t, m, e, g, "a1")
 		_, _, _ = attachSpawnedNativeRunner(t, m, e, g, "a2")
 
-		pane1.Agent.mu.Lock()
-		pane1.Agent.lastPrompt = 90000
-		pane1.Agent.contextWindow = 100000
-		pane1.Agent.mu.Unlock()
+		pane1.Agent.SetPromptTelemetryForTest("", "", 90000, 0, 100000, false)
 
 		post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@a1 @a2 work"})
 		if err != nil || len(post.Dispatches) != 2 {
@@ -380,10 +370,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		_, pane1, r1 := attachSpawnedNativeRunner(t, m, e, g, "a1")
 		_, _, _ = attachSpawnedNativeRunner(t, m, e, g, "a2")
 
-		pane1.Agent.mu.Lock()
-		pane1.Agent.lastPrompt = 90000
-		pane1.Agent.contextWindow = 100000
-		pane1.Agent.mu.Unlock()
+		pane1.Agent.SetPromptTelemetryForTest("", "", 90000, 0, 100000, false)
 
 		post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@a1 start"})
 		if err != nil || len(post.Dispatches) != 1 {
@@ -415,10 +402,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		}
 		mem, pane1, r1 := attachSpawnedNativeRunner(t, m, e, g, "lead")
 
-		pane1.Agent.mu.Lock()
-		pane1.Agent.lastPrompt = 90000
-		pane1.Agent.contextWindow = 100000
-		pane1.Agent.mu.Unlock()
+		pane1.Agent.SetPromptTelemetryForTest("", "", 90000, 0, 100000, false)
 
 		goalRes, err := e.StartGroupGoal(group.GroupGoalInput{
 			GroupRef:    g.ID,
@@ -456,23 +440,17 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		}
 		mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "worker")
 
-		pane.Agent.mu.Lock()
-		pane.Agent.turnActive = true
-		pane.Agent.mu.Unlock()
+		pane.Agent.SetTurnActiveForTest(true)
 		if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
 			t.Fatal("expected compactGroupMemberIfIdle to reject active turn")
 		}
 
-		pane.Agent.mu.Lock()
-		pane.Agent.turnActive = false
-		pane.Agent.permissions = []*PendingPermission{{ID: "perm_1", respCh: make(chan acp.RequestPermissionResult, 1)}}
-		pane.Agent.mu.Unlock()
+		pane.Agent.SetTurnActiveForTest(false)
+		pane.Agent.SetPermissionsForTest([]*PendingPermission{agentctrl.NewPendingPermissionForTest("perm_1", "", "", nil)})
 		if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
 			t.Fatal("expected compactGroupMemberIfIdle to reject pending permission")
 		}
-		pane.Agent.mu.Lock()
-		pane.Agent.permissions = nil
-		pane.Agent.mu.Unlock()
+		pane.Agent.SetPermissionsForTest(nil)
 		if runner.count() != 0 {
 			t.Fatalf("expected 0 compactions when busy or blocked on permission, got %d", runner.count())
 		}
@@ -494,13 +472,8 @@ func TestAutoCompactAttachedPaneGuard(t *testing.T) {
 	ws := m.ActiveWorkspace()
 	natPane := ws.ActivePane()
 	natRunner := &compactCountingRunner{}
-	natPane.Agent.mu.Lock()
-	natPane.Agent.runner = natRunner
-	natPane.Agent.providerID = "local"
-	natPane.Agent.model = "test"
-	natPane.Agent.lastPrompt = 95000
-	natPane.Agent.contextWindow = 100000
-	natPane.Agent.mu.Unlock()
+	natPane.Agent.SetRunnerForTest(natRunner, "local", "test")
+	natPane.Agent.SetPromptTelemetryForTest("", "", 95000, 0, 100000, false)
 
 	natMem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
 		Group:  g.ID,
@@ -586,26 +559,14 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
 
 	// Fallback window resolution via KnownContextWindow when contextWindow == 0.
-	pane.Agent.mu.Lock()
-	pane.Agent.isNative = true
-	pane.Agent.providerID = "anthropic"
-	pane.Agent.model = "claude-sonnet-4-5"
-	pane.Agent.lastPrompt = 1234
-	pane.Agent.lastCacheRead = 567
-	pane.Agent.contextWindow = 0
-	pane.Agent.promptEstimated = true
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("anthropic", "claude-sonnet-4-5", 1234, 567, 0, true)
 	pTok, cTok, win, est := pane.Agent.PromptTelemetry()
 	if pTok != 1234 || cTok != 567 || win <= 0 || !est {
 		t.Fatalf("PromptTelemetry fallback = (%d, %d, %d, %v), want (1234, 567, >0, true)", pTok, cTok, win, est)
 	}
 
 	// Explicit contextWindow takes precedence.
-	pane.Agent.mu.Lock()
-	pane.Agent.lastPrompt = 50000
-	pane.Agent.contextWindow = 100000
-	pane.Agent.promptEstimated = false
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("", "", 50000, 567, 100000, false)
 	pTok, _, win, est = pane.Agent.PromptTelemetry()
 	if pTok != 50000 || win != 100000 || est {
 		t.Fatalf("PromptTelemetry explicit = (%d, %d, %v), want (50000, 100000, false)", pTok, win, est)
@@ -632,10 +593,7 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	}
 
 	// Round 2: 75% >= 70% -> triggers compact, clears digest, resets rounds, emits event.
-	pane.Agent.mu.Lock()
-	pane.Agent.lastPrompt = 75000
-	pane.Agent.contextWindow = 100000
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("", "", 75000, 567, 100000, false)
 	r2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead round 2"})
 	if err != nil {
 		t.Fatal(err)
@@ -915,10 +873,7 @@ func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
 	t.Cleanup(unsub)
 
 	// Turn 1 in round 1 at 50% prompt -> roundsSinceCompact == 1, no compact.
-	pane.Agent.mu.Lock()
-	pane.Agent.lastPrompt = 50000
-	pane.Agent.contextWindow = 100000
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("", "", 50000, 0, 100000, false)
 
 	t1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead turn 1"})
 	if err != nil {
@@ -934,9 +889,7 @@ func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
 	}
 
 	// Turn 2 follow-up inside the SAME round (ReplyToRef) at 60% -> roundsSinceCompact MUST remain 1.
-	pane.Agent.mu.Lock()
-	pane.Agent.lastPrompt = 60000
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("", "", 60000, 0, 100000, false)
 
 	t2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, ReplyToRef: t1.Message.Code, Body: "@lead turn 2"})
 	if err != nil {
@@ -955,9 +908,7 @@ func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
 	}
 
 	// Turn 3 follow-up inside the SAME round crosses 75% watermark -> triggers auto-compact!
-	pane.Agent.mu.Lock()
-	pane.Agent.lastPrompt = 75000
-	pane.Agent.mu.Unlock()
+	pane.Agent.SetPromptTelemetryForTest("", "", 75000, 0, 100000, false)
 
 	t3, err := e.PostMessage(group.PostInput{GroupRef: g.ID, ReplyToRef: t1.Message.Code, Body: "@lead turn 3"})
 	if err != nil {
@@ -1004,10 +955,7 @@ func TestAutoCompactWatermarkRoundingBoundary(t *testing.T) {
 			}
 			mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
 
-			pane.Agent.mu.Lock()
-			pane.Agent.lastPrompt = tc.prompt
-			pane.Agent.contextWindow = tc.window
-			pane.Agent.mu.Unlock()
+			pane.Agent.SetPromptTelemetryForTest("", "", tc.prompt, 0, tc.window, false)
 
 			_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
 			t.Cleanup(unsub)

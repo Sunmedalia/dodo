@@ -315,7 +315,7 @@ func (q *WorkspaceQueryService) GlobalStats() GlobalStats {
 		for _, p := range ws.Panes {
 			if p.Agent != nil {
 				g.ActiveAgents++
-				as := p.Agent.summary()
+				as := p.Agent.Summary()
 				if as.TurnActive {
 					g.RunningAgents++
 				}

@@ -46,11 +46,11 @@ func stringNameSet(names []string) map[string]bool {
 	return out
 }
 
-func runnerToolSets(t *testing.T, cr *customBackendRunner) (active map[string]bool, all map[string]bool) {
+func sessionToolSets(t *testing.T, sess AgentSession) (active map[string]bool, all map[string]bool) {
 	t.Helper()
-	cs, ok := cr.sess.(ConfigurableSession)
+	cs, ok := sess.(ConfigurableSession)
 	if !ok {
-		t.Fatalf("session %T does not implement ConfigurableSession", cr.sess)
+		t.Fatalf("session %T does not implement ConfigurableSession", sess)
 	}
 	act, def := cs.ToolNames()
 	active = stringNameSet(act)
@@ -97,12 +97,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("expected standalone PaneAgent")
 	}
 	standalonePane.Agent.SetProviderFactory(providerFn)
-	initStandalone, err := standalonePane.Agent.openBackendRunner(context.Background(), "")
+	standaloneSess, err := standalonePane.Agent.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("standalone openBackendRunner: %v", err)
+		t.Fatalf("standalone OpenDetachedSession: %v", err)
 	}
-	defer initStandalone.runner.Close()
-	standaloneSpecs, standaloneAll := runnerToolSets(t, initStandalone.runner)
+	defer standaloneSess.Close()
+	standaloneSpecs, standaloneAll := sessionToolSets(t, standaloneSess)
 	for _, name := range append(append([]string(nil), allWorkerNames...), allGroupNames...) {
 		if standaloneSpecs[name] {
 			t.Fatalf("standalone session leaked %q into StableSpecs", name)
@@ -129,12 +129,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("failed to create dispatched worker PaneAgent")
 	}
 	workerPane.Agent.SetProviderFactory(providerFn)
-	initWorker, err := workerPane.Agent.openBackendRunner(context.Background(), "")
+	workerSess, err := workerPane.Agent.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("worker openBackendRunner: %v", err)
+		t.Fatalf("worker OpenDetachedSession: %v", err)
 	}
-	defer initWorker.runner.Close()
-	workerSpecs, workerAll := runnerToolSets(t, initWorker.runner)
+	defer workerSess.Close()
+	workerSpecs, workerAll := sessionToolSets(t, workerSess)
 	for _, name := range dispatchedWorkerNames {
 		if !workerSpecs[name] {
 			t.Fatalf("dispatched worker missing %q in StableSpecs", name)
@@ -171,12 +171,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("missing peer PaneAgent")
 	}
 	peerPane.Agent.SetProviderFactory(providerFn)
-	initPeer, err := peerPane.Agent.openBackendRunner(context.Background(), "")
+	peerSess, err := peerPane.Agent.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("peer openBackendRunner: %v", err)
+		t.Fatalf("peer OpenDetachedSession: %v", err)
 	}
-	defer initPeer.runner.Close()
-	peerSpecs, peerAll := runnerToolSets(t, initPeer.runner)
+	defer peerSess.Close()
+	peerSpecs, peerAll := sessionToolSets(t, peerSess)
 	for _, name := range nonAdminGroupNames {
 		if !peerSpecs[name] {
 			t.Fatalf("non-admin group member missing %q in StableSpecs", name)
@@ -209,12 +209,12 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 		t.Fatal("missing admin PaneAgent")
 	}
 	adminPane.Agent.SetProviderFactory(providerFn)
-	initAdmin, err := adminPane.Agent.openBackendRunner(context.Background(), "")
+	adminSess, err := adminPane.Agent.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("admin openBackendRunner: %v", err)
+		t.Fatalf("admin OpenDetachedSession: %v", err)
 	}
-	defer initAdmin.runner.Close()
-	adminSpecs, _ := runnerToolSets(t, initAdmin.runner)
+	defer adminSess.Close()
+	adminSpecs, _ := sessionToolSets(t, adminSess)
 	for _, name := range allGroupNames {
 		if !adminSpecs[name] {
 			t.Fatalf("admin group member missing %q in StableSpecs", name)
@@ -250,17 +250,13 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	ws := mgr.ActiveWorkspace()
 	p := ws.ActivePane()
 	p.Agent.SetProviderFactory(providerFn)
-	initRes, err := p.Agent.openBackendRunner(context.Background(), "")
+	sess, err := p.Agent.OpenAndInstallSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("openBackendRunner: %v", err)
+		t.Fatalf("OpenAndInstallSession: %v", err)
 	}
-	if !p.Agent.installBackendRunner(context.Background(), initRes, nil) {
-		t.Fatal("installBackendRunner failed")
-	}
-	cr := p.Agent.runner.(*customBackendRunner)
 
 	// Configured MCP server + default "auto" mode must activate mcp_call before Turn 1.
-	specsBefore, _ := runnerToolSets(t, cr)
+	specsBefore, _ := sessionToolSets(t, sess)
 	if !specsBefore["mcp_tool_search"] || !specsBefore["mcp_call"] {
 		t.Fatalf("expected mcp_tool_search and mcp_call active before Turn 1 when MCP servers configured, got search=%v call=%v", specsBefore["mcp_tool_search"], specsBefore["mcp_call"])
 	}
@@ -287,7 +283,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGroupMember attach g1: %v", err)
 	}
-	specsAfterAttach, _ := runnerToolSets(t, cr)
+	specsAfterAttach, _ := sessionToolSets(t, sess)
 	for _, name := range []string{"GroupPost", "GroupPass", "GroupClaim", "GroupRead", "GroupMembers"} {
 		if !specsAfterAttach[name] {
 			t.Fatalf("attached pane missing %q after attach", name)
@@ -312,7 +308,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGroupMember attach g2: %v", err)
 	}
-	if specsAdmin, _ := runnerToolSets(t, cr); !specsAdmin["GroupSetHistory"] {
+	if specsAdmin, _ := sessionToolSets(t, sess); !specsAdmin["GroupSetHistory"] {
 		t.Fatal("admin attach in second group should promote GroupSetHistory")
 	}
 
@@ -330,7 +326,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	}
 
 	// Toggling admin off on g2 updates ToolScope() to isAdmin=false without busting active cache mid-session.
-	cs := cr.sess.(ConfigurableSession)
+	cs := sess.(ConfigurableSession)
 	activeBefore, _ := cs.ToolNames()
 	if _, err := mgr.Groups().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:  g2.ID,
@@ -354,14 +350,14 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	cfgNoMCP.AgentSecrets = map[string]string{"openai": "sk-test"}
 	ctrl := NewAgentController(t.TempDir(), cfgNoMCP, nil, nil, nil)
 	ctrl.SetProviderFactory(providerFn)
-	ctrl.orchestrationTools = mgr.Orchestration().workerTools("pn_manual", []string{"DODO_DISPATCH_ID=dp_9"})
+	ctrl.SetOrchestrationTools(mgr.Orchestration().workerTools("pn_manual", []string{"DODO_DISPATCH_ID=dp_9"}))
 	ctrl.SetMuxHooks([]string{"DODO_DISPATCH_ID=dp_9"}, nil)
-	initManual, err := ctrl.openBackendRunner(context.Background(), "")
+	manualSess, err := ctrl.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("manual openBackendRunner: %v", err)
+		t.Fatalf("manual OpenDetachedSession: %v", err)
 	}
-	defer initManual.runner.Close()
-	manualSpecs, _ := runnerToolSets(t, initManual.runner)
+	defer manualSess.Close()
+	manualSpecs, _ := sessionToolSets(t, manualSess)
 	if !manualSpecs["WorkerReport"] || manualSpecs["mcp_call"] {
 		t.Fatalf("unexpected specs on manual controller: WorkerReport=%v mcp_call=%v", manualSpecs["WorkerReport"], manualSpecs["mcp_call"])
 	}
@@ -371,7 +367,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	standaloneCap := &captureScopeProvider{}
 	standaloneTurn := NewAgentController(t.TempDir(), cfgNoMCP, nil, nil, nil)
 	defer standaloneTurn.Close()
-	standaloneTurn.orchestrationTools = append(mgr.Orchestration().workerTools("pn_turn", nil), mgr.Groups().groupTools("pn_turn")...)
+	standaloneTurn.SetOrchestrationTools(append(mgr.Orchestration().workerTools("pn_turn", nil), mgr.Groups().groupTools("pn_turn")...))
 	standaloneTurn.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
 		return standaloneCap, nil
 	})
@@ -420,12 +416,12 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 		t.Fatal("missing restarted admin pane")
 	}
 	restartedPane.Agent.SetProviderFactory(providerFn)
-	initRestarted, err := restartedPane.Agent.openBackendRunner(context.Background(), "")
+	restartedSess, err := restartedPane.Agent.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("restarted openBackendRunner: %v", err)
+		t.Fatalf("restarted OpenDetachedSession: %v", err)
 	}
-	defer initRestarted.runner.Close()
-	if restartedSpecs, _ := runnerToolSets(t, initRestarted.runner); !restartedSpecs["GroupSetHistory"] {
+	defer restartedSess.Close()
+	if restartedSpecs, _ := sessionToolSets(t, restartedSess); !restartedSpecs["GroupSetHistory"] {
 		t.Fatal("restarted admin member missing GroupSetHistory")
 	}
 
@@ -442,12 +438,12 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 		t.Fatal("missing reopened admin pane")
 	}
 	reopenedPane.Agent.SetProviderFactory(providerFn)
-	initReopened, err := reopenedPane.Agent.openBackendRunner(context.Background(), "")
+	reopenedSess, err := reopenedPane.Agent.OpenDetachedSession(context.Background(), "")
 	if err != nil {
-		t.Fatalf("reopened openBackendRunner: %v", err)
+		t.Fatalf("reopened OpenDetachedSession: %v", err)
 	}
-	defer initReopened.runner.Close()
-	if reopenedSpecs, _ := runnerToolSets(t, initReopened.runner); !reopenedSpecs["GroupSetHistory"] {
+	defer reopenedSess.Close()
+	if reopenedSpecs, _ := sessionToolSets(t, reopenedSess); !reopenedSpecs["GroupSetHistory"] {
 		t.Fatal("reopened admin member missing GroupSetHistory")
 	}
 }

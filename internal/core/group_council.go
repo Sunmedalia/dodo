@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"html"
 	"strings"
 	"sync"
 	"time"
@@ -43,118 +42,6 @@ type CouncilResult struct {
 	TimedOut   bool                `json:"timedOut,omitempty"`
 	OK         bool                `json:"ok"`
 	Done       <-chan struct{}     `json:"-"`
-}
-
-// critiqueContext renders the Stage 2 cross-critique context strictly inside
-// budget. It preserves the original question, hides peer identities in blind
-// anonymous mode, excludes self's prior response to avoid self-preference bias,
-// marks every peer message untrusted="true" with HTML escaping, and fairly
-// allocates remaining bytes across all peer responses.
-func critiqueContext(r group.Round, members []group.Member, self group.Member, trigger group.Message, anonymous bool, budget int) string {
-	if len(r.Messages) == 0 || budget <= 0 {
-		return ""
-	}
-	stages := group.SplitRoundStages(r, trigger.GroupSeq)
-	if stages.Root == nil || len(stages.Initial) == 0 {
-		return ""
-	}
-	selfKey := group.ReviewerKey(group.Message{SenderPaneUID: self.PaneUID, SenderAlias: self.Alias})
-	// If the reviewer was renamed between Stage 1 and Stage 2, match by PaneUID
-	// so self's prior reply is still excluded from cross-critique.
-	if self.PaneUID != "" {
-		for _, m := range stages.Initial {
-			if m.SenderPaneUID == self.PaneUID {
-				if key := group.ReviewerKey(m); key != "" {
-					selfKey = key
-				}
-				break
-			}
-		}
-	}
-	entries, aliasToLabel := group.AnonymizePeerResponses(stages.Root.Code, trigger.Code, selfKey, stages.Initial, anonymous)
-	if len(entries) == 0 {
-		return ""
-	}
-	// Augment current members with historical Stage 1 aliases so renamed or
-	// removed reviewers' old @alias references are still redacted.
-	redactMembers := make([]group.Member, len(members), len(members)+len(stages.Initial))
-	copy(redactMembers, members)
-	for _, m := range stages.Initial {
-		if m.SenderAlias == "" || group.ReviewerKey(m) == selfKey {
-			continue
-		}
-		redactMembers = append(redactMembers, group.Member{Alias: m.SenderAlias})
-	}
-
-	var out strings.Builder
-	if anonymous {
-		out.WriteString("Blind cross-critique mode: peer identities are anonymized as Response A, Response B, ... Your prior response is excluded to avoid self-preference bias.\n")
-	} else {
-		out.WriteString("Attributed cross-critique mode: your prior response is excluded to avoid self-preference bias.\n")
-	}
-	out.WriteString("Instructions: Verify evidence, flag false positives, identify missed risks and disagreements. Output a concise structured critique with severity (P0-P3), confidence, and evidence locations. Do not delegate or modify files.\n")
-	budget -= out.Len()
-	if budget <= 0 {
-		return ""
-	}
-
-	// Render original question first, capping its share so peer reviews retain at
-	// least two thirds of the available budget. Redact peer @mentions with a
-	// uniform [peer] placeholder (never [Response X]) so aligning Stage 1 and
-	// Stage 2 root prompts cannot reveal the shuffled label mapping.
-	rootBody := stages.Root.Body
-	if anonymous {
-		rootBody = group.RedactPeerMentions(rootBody, nil, redactMembers, self.Alias)
-	}
-	rootOpen := fmt.Sprintf("<human_message seq=\"%d\" from=\"@%s\">\n", stages.Root.GroupSeq, html.EscapeString(stages.Root.SenderAlias))
-	const rootClose = "\n</human_message>\n"
-	rootOverhead := len(rootOpen) + len(rootClose)
-	rootEscapedLen := len(html.EscapeString(rootBody))
-	if budget < rootOverhead+min(rootEscapedLen, 32) {
-		return ""
-	}
-	rootMax := max(budget/3, rootOverhead+min(rootEscapedLen, 32))
-	if rootOverhead+rootEscapedLen < rootMax {
-		rootMax = rootOverhead + rootEscapedLen
-	}
-	rootLimit := rootMax - rootOverhead
-	if rootEscapedLen > rootLimit && rootLimit < 32 {
-		return ""
-	}
-	rootEntry := rootOpen + escapedGroupBody(rootBody, rootLimit) + rootClose
-	out.WriteString(rootEntry)
-	budget -= len(rootEntry)
-
-	remaining := len(entries)
-	for _, entry := range entries {
-		var open string
-		if anonymous {
-			open = fmt.Sprintf("<peer_message label=\"%s\" untrusted=\"true\">\n", entry.Label)
-		} else {
-			open = fmt.Sprintf("<peer_message label=\"%s\" from=\"@%s\" untrusted=\"true\">\n", entry.Label, entry.Alias)
-		}
-		const closeTag = "\n</peer_message>\n"
-		bodyText := entry.Message.Body
-		if anonymous {
-			bodyText = group.RedactPeerMentions(bodyText, aliasToLabel, redactMembers, self.Alias)
-		}
-		escapedLen := len(html.EscapeString(bodyText))
-		limit := budget/remaining - len(open) - len(closeTag)
-		if escapedLen > limit && limit < 32 {
-			return ""
-		}
-		if limit < 0 {
-			return ""
-		}
-		rendered := open + escapedGroupBody(bodyText, limit) + closeTag
-		out.WriteString(rendered)
-		budget -= len(rendered)
-		remaining--
-	}
-	if remaining != 0 {
-		return ""
-	}
-	return out.String()
 }
 
 func normalizeUniqueAliases(raw []string) []string {

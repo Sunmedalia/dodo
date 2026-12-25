@@ -431,7 +431,7 @@ func TestAutoRoundSummaryNativeEndToEndAndCompactionSync(t *testing.T) {
 	_ = waitRoundSummary(t, e.Store(), g.ID, p3.Message.RoundSeq)
 
 	// Trigger FullCompaction on the live session -> clears digest -> Round 4 re-injects full <group_round_summaries>.
-	p.Agent.handleBackendEvent(AgentBackendEvent{
+	p.Agent.HandleBackendEvent(AgentBackendEvent{
 		Kind:           "compacted",
 		FullCompaction: true,
 		Text:           "Stage 2 full compact",

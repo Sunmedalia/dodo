@@ -18,6 +18,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"dodo/internal/config"
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
@@ -280,7 +281,7 @@ func TestGroupNoOperatorFallback(t *testing.T) {
 }
 
 type waitingGroupRunner struct {
-	agentRunner
+	agentctrl.Runner
 	started chan context.Context
 }
 
@@ -314,11 +315,7 @@ func liveGroupRunner(t *testing.T) (*WorkspaceManager, *group.Engine, group.Grou
 		t.Fatal("no native pane")
 	}
 	runner := &waitingGroupRunner{started: make(chan context.Context, 1)}
-	p.Agent.mu.Lock()
-	p.Agent.runner = runner
-	p.Agent.providerID = "local"
-	p.Agent.model = "test"
-	p.Agent.mu.Unlock()
+	p.Agent.SetRunnerForTest(runner, "local", "test")
 	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: p.UID, Source: group.SourceAttached, Alias: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -491,7 +488,7 @@ func TestGroupRemoveRenamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cur.Status != group.DispatchCancelled || ctx.Err() == nil {
-		t.Fatalf("removed renamed member, dispatch still %s, turn active=%v", cur.Status, p.Agent.summary().TurnActive)
+		t.Fatalf("removed renamed member, dispatch still %s, turn active=%v", cur.Status, p.Agent.Summary().TurnActive)
 	}
 }
 

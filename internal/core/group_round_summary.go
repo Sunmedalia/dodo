@@ -3,24 +3,19 @@ package core
 import (
 	"context"
 	"fmt"
-	"html"
 	"strings"
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/groupctx"
 	"dodo/internal/group"
-	"dodo/internal/textutil"
 )
 
 const (
-	groupRoundSummariesMaxBytes     = 2048
-	groupRoundSummaryAutoMaxBytes   = 1200
-	groupRoundSummaryManualMaxBytes = 2048
+	groupRoundSummaryAutoMaxBytes   = groupctx.RoundSummaryAutoMaxBytes
+	groupRoundSummaryManualMaxBytes = groupctx.RoundSummaryManualMaxBytes
 	groupRoundSummaryLLMTimeout     = 20 * time.Second
 	groupRoundSummaryLLMMaxTokens   = 512
-	groupRoundSummariesFetchLimit   = 50
-	groupRoundSummariesHeader       = "\n<group_round_summaries>\nEarlier round summaries (reference only):\n"
-	groupRoundSummariesFooter       = "</group_round_summaries>\n"
 )
 
 type roundSummariesResult struct {
@@ -29,23 +24,11 @@ type roundSummariesResult struct {
 }
 
 func truncateRoundSummaryUTF8(s string, maxBytes int) string {
-	s = strings.TrimSpace(strings.ToValidUTF8(s, ""))
-	if maxBytes <= 0 || s == "" {
-		return ""
-	}
-	return strings.TrimSpace(textutil.TruncateBytes(s, maxBytes))
+	return groupctx.TruncateRoundSummaryUTF8(s, maxBytes)
 }
 
 func compactSummarySnippet(raw string, maxBytes int) string {
-	raw = strings.TrimSpace(strings.ToValidUTF8(raw, ""))
-	if raw == "" || maxBytes <= 0 {
-		return ""
-	}
-	escaped := compressVerboseHistoryBody(raw, maxBytes)
-	escaped = compactEscapedBody(escaped, maxBytes)
-	plain := html.UnescapeString(escaped)
-	plain = strings.Join(strings.Fields(plain), " ")
-	return truncateRoundSummaryUTF8(plain, maxBytes)
+	return groupctx.CompactSummarySnippet(raw, maxBytes)
 }
 
 func (d *groupDispatcher) onDispatchEventForRoundSummary(groupID, detail, text string) {
@@ -240,172 +223,13 @@ func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group,
 }
 
 func buildExtractiveRoundSummary(r group.Round) string {
-	if len(r.Messages) == 0 {
-		return ""
-	}
-	var b strings.Builder
-
-	root := r.Messages[0]
-	if q := compactSummarySnippet(root.Body, 220); q != "" {
-		fmt.Fprintf(&b, "Question (@%s): %s\n", root.SenderAlias, q)
-	}
-
-	// Latest reply per agent alias in order of latest appearance.
-	latestByAlias := make(map[string]group.Message)
-	var aliasOrder []string
-	for _, m := range r.Messages {
-		if m.SenderType != group.SenderAgent || m.Intent == "summary" {
-			continue
-		}
-		key := group.NormalizeAlias(m.SenderAlias)
-		if key == "" {
-			continue
-		}
-		if _, exists := latestByAlias[key]; !exists {
-			aliasOrder = append(aliasOrder, key)
-		}
-		latestByAlias[key] = m
-	}
-	if len(aliasOrder) > 0 {
-		b.WriteString("Replies:\n")
-		for _, key := range aliasOrder {
-			m := latestByAlias[key]
-			snip := compactSummarySnippet(m.Body, 220)
-			if snip == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "- @%s: %s\n", m.SenderAlias, snip)
-		}
-	}
-
-	var files []string
-	seenFiles := make(map[string]bool)
-	var decisions []string
-	for _, m := range r.Messages {
-		for _, att := range m.Attachments {
-			ref := att.Path
-			if att.StartLine > 0 {
-				if att.EndLine > att.StartLine {
-					ref = fmt.Sprintf("%s:L%d-%d", att.Path, att.StartLine, att.EndLine)
-				} else {
-					ref = fmt.Sprintf("%s:L%d", att.Path, att.StartLine)
-				}
-			}
-			if ref != "" && !seenFiles[ref] {
-				seenFiles[ref] = true
-				files = append(files, ref)
-			}
-		}
-		if m.SenderType == group.SenderHuman && m.Intent == "decision" {
-			if snip := compactSummarySnippet(m.Body, 200); snip != "" {
-				decisions = append(decisions, fmt.Sprintf("#%d %s", m.GroupSeq, snip))
-			}
-		}
-	}
-	if len(files) > 0 {
-		fmt.Fprintf(&b, "Key files: %s\n", strings.Join(files, ", "))
-	}
-	if len(decisions) > 0 {
-		fmt.Fprintf(&b, "Decisions: %s\n", strings.Join(decisions, "; "))
-	}
-
-	latestDisp := make(map[string]group.Dispatch)
-	var dispOrder []string
-	for _, disp := range r.Dispatches {
-		if _, seen := latestDisp[disp.MemberAlias]; !seen {
-			dispOrder = append(dispOrder, disp.MemberAlias)
-		}
-		latestDisp[disp.MemberAlias] = disp
-	}
-	var openItems []string
-	for _, alias := range dispOrder {
-		disp := latestDisp[alias]
-		if disp.Status == group.DispatchReplied || disp.Status == group.DispatchSkipped {
-			continue
-		}
-		openItems = append(openItems, fmt.Sprintf("@%s (%s)", disp.MemberAlias, disp.Status))
-	}
-	if len(openItems) > 0 {
-		fmt.Fprintf(&b, "Open items: %s\n", strings.Join(openItems, ", "))
-	}
-
-	return truncateRoundSummaryUTF8(b.String(), groupRoundSummaryAutoMaxBytes)
+	return groupctx.BuildExtractiveRoundSummary(r)
 }
 
 func (d *groupDispatcher) renderGroupRoundSummaries(g group.Group, trigger group.Message, pol group.GroupPolicy, maxBudget int) roundSummariesResult {
-	if d == nil || d.engine == nil || trigger.RoundSeq <= 1 || maxBudget <= 0 {
+	if d == nil || d.engine == nil {
 		return roundSummariesResult{}
 	}
-	keepRaw := pol.RoundSummaryKeepRawRounds
-	if keepRaw <= 0 {
-		keepRaw = 2
-	}
-	cutoff, err := d.engine.Store().RoundSummaryCutoff(g.ID, trigger.RoundSeq, keepRaw)
-	if err != nil {
-		return roundSummariesResult{}
-	}
-
-	stored, err := d.engine.Store().ListRecentRoundSummaries(g.ID, trigger.RoundSeq, groupRoundSummariesFetchLimit)
-	if err != nil || len(stored) == 0 {
-		return roundSummariesResult{}
-	}
-	var selected []group.StoredRoundSummary
-	for _, s := range stored {
-		if (cutoff > 0 && s.RoundSeq < cutoff) || (s.Source == "summarize" && s.RoundSeq < trigger.RoundSeq) {
-			selected = append(selected, s)
-		}
-	}
-	if len(selected) == 0 {
-		return roundSummariesResult{}
-	}
-
-	quota := min(pol.ContextMaxBytes/5, groupRoundSummariesMaxBytes)
-	quota = min(quota, maxBudget)
-	remaining := quota - len(groupRoundSummariesHeader) - len(groupRoundSummariesFooter)
-	if quota <= 0 || remaining <= 0 {
-		return roundSummariesResult{}
-	}
-
-	var entries []string
-	total := len(selected)
-	for i := len(selected) - 1; i >= 0; i-- {
-		s := selected[i]
-		open := fmt.Sprintf("<round_summary round=\"#%d\" source=\"%s\">\n", s.RoundSeq, html.EscapeString(s.Source))
-		closeTag := "\n</round_summary>\n"
-		omittedReserve := 0
-		if omittedAfter := total - (len(entries) + 1); omittedAfter > 0 {
-			omittedReserve = len(fmt.Sprintf("(%d earlier round summary(ies) omitted)\n", omittedAfter))
-		}
-		escaped := html.EscapeString(s.SummaryText)
-		fullLen := len(open) + len(escaped) + len(closeTag)
-		if fullLen+omittedReserve <= remaining {
-			entries = append(entries, open+escaped+closeTag)
-			remaining -= fullLen
-			continue
-		}
-		if len(entries) == 0 {
-			limit := remaining - omittedReserve - len(open) - len(closeTag)
-			if limit < 32 {
-				return roundSummariesResult{}
-			}
-			entry := open + escapedGroupBody(s.SummaryText, limit) + closeTag
-			entries = append(entries, entry)
-			remaining -= len(entry)
-		}
-		break
-	}
-	if len(entries) == 0 {
-		return roundSummariesResult{}
-	}
-
-	var b strings.Builder
-	b.WriteString(groupRoundSummariesHeader)
-	if omitted := total - len(entries); omitted > 0 {
-		fmt.Fprintf(&b, "(%d earlier round summary(ies) omitted)\n", omitted)
-	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		b.WriteString(entries[i])
-	}
-	b.WriteString(groupRoundSummariesFooter)
-	return roundSummariesResult{block: b.String(), count: len(entries)}
+	res := groupctx.RenderRoundSummaries(d.engine.Store(), g, trigger, pol, maxBudget)
+	return roundSummariesResult{block: res.Block, count: res.Count}
 }
