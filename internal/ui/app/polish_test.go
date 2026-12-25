@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
 )
@@ -212,9 +213,166 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	// Clicking topbar:sidebar toggles sidebar closed.
 	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
 	if m.Store().SidebarOpen {
 		t.Fatal("clicking ◧ should toggle sidebar closed")
 	}
 	_ = runtime.QuitMsg{}
 	_ = appport.PaneInfo{}
+}
+
+func TestDividerDragNoRPCFloodAndNoSnapBack(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	divs := m.splitView.LastLayout().Dividers
+	if len(divs) < 1 {
+		t.Fatal("expected at least 1 divider")
+	}
+	vDiv := divs[0]
+	h.SendMouse(vDiv.Rect.X, vDiv.Rect.Y+2, tcell.ButtonPrimary, tcell.ModNone)
+	// Rapid 10-step drag motion must NOT flood SetSplitRatio RPCs mid-drag.
+	for step := 1; step <= 10; step++ {
+		h.SendMouse(vDiv.Rect.X+step, vDiv.Rect.Y+2, tcell.ButtonPrimary, tcell.ModNone)
+	}
+	h.DrainCmds(ctx)
+	if len(fb.splitRatios) != 0 {
+		t.Fatalf("expected 0 mid-drag SetSplitRatio RPCs, got %d", len(fb.splitRatios))
+	}
+	draggedRatio := m.splitView.Root.Ratio
+	if draggedRatio <= 0.52 {
+		t.Fatalf("expected live local ratio to move > 0.52 while dragging, got %v", draggedRatio)
+	}
+
+	// Releasing emits ONE final SetSplitRatio RPC and does NOT snap back on immediate View().
+	h.SendMouse(vDiv.Rect.X+10, vDiv.Rect.Y+2, tcell.ButtonNone, tcell.ModNone)
+	h.Draw()
+	if m.splitView.Root.Ratio != draggedRatio {
+		t.Fatalf("divider snapped back after release: got %v, want %v", m.splitView.Root.Ratio, draggedRatio)
+	}
+	h.DrainCmds(ctx)
+	if len(fb.splitRatios) != 1 {
+		t.Fatalf("expected exactly 1 final SetSplitRatio RPC on release, got %d", len(fb.splitRatios))
+	}
+}
+
+func TestTabDragReorderWithoutCloseOrFreeze(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	rects := m.activeTabBar.ItemRects()
+	if len(rects) < 2 {
+		t.Fatalf("expected at least 2 tab rects, got %d", len(rects))
+	}
+	t0 := rects[0]
+	t1 := rects[1]
+
+	// Press tab 1 and drag rightward across tab 1's close icon and onto tab 2.
+	h.SendMouse(t0.X+2, t0.Y, tcell.ButtonPrimary, tcell.ModNone)
+	for x := t0.X + 3; x <= t1.X+t1.W/2; x++ {
+		h.SendMouse(x, t0.Y, tcell.ButtonPrimary, tcell.ModNone)
+		h.Draw()
+	}
+	if m.ActiveOverlay() != "" {
+		t.Fatalf("dragging tab must not open rename modal or any overlay, got %q", m.ActiveOverlay())
+	}
+	if len(fb.closeTabs) != 0 {
+		t.Fatalf("dragging tab over × must NEVER close tab, got %+v", fb.closeTabs)
+	}
+	// Release commits exactly ONE MoveTab RPC and keeps both tabs intact in reordered sequence.
+	h.SendMouse(t1.X+t1.W/2, t0.Y, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	ws := m.Store().ActiveWorkspace()
+	if len(ws.Tabs) != 2 || ws.Tabs[0].ID != 11 || ws.Tabs[1].ID != 10 {
+		t.Fatalf("expected tabs reordered to [11, 10], got %+v", ws.Tabs)
+	}
+	if len(fb.movedTabs) != 1 || fb.movedTabs[0].TabID != 10 || fb.movedTabs[0].NewIndex != 1 {
+		t.Fatalf("expected 1 MoveTab RPC (tab 10 -> index 1), got %+v", fb.movedTabs)
+	}
+}
+
+func TestPaneZoomAndMouseUnzoomButtons(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// 1. Click pane header zoom button [⤢] on pn_agent.
+	var zoomX, zoomY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "pane:zoom:pn_agent" {
+			zoomX, zoomY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if zoomX == 0 {
+		t.Fatal("expected pane:zoom:pn_agent hit target")
+	}
+	h.SendMouse(zoomX, zoomY, tcell.ButtonPrimary, tcell.ModNone)
+	// Micro-drag while pressed must NOT double-toggle zoom!
+	h.SendMouse(zoomX, zoomY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(zoomX, zoomY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+
+	if m.Store().EffectiveZoomPaneUID() != "pn_agent" {
+		t.Fatalf("expected pn_agent zoomed, got %q", m.Store().EffectiveZoomPaneUID())
+	}
+
+	// 2. While zoomed, both TopBar [⤢] (topbar:unzoom) and bottom StatusBar "⤢ Zoomed" (status:unzoom) exist!
+	var topUnzoomX, topUnzoomY int
+	hasStatusUnzoom := false
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:unzoom" {
+			topUnzoomX, topUnzoomY = tgt.Rect.X+1, tgt.Rect.Y
+		}
+		if tgt.ID == "status:unzoom" {
+			hasStatusUnzoom = true
+		}
+	}
+	if topUnzoomX == 0 || !hasStatusUnzoom {
+		t.Fatalf("expected both topbar:unzoom (%d) and status:unzoom (%v) when zoomed", topUnzoomX, hasStatusUnzoom)
+	}
+
+	// 3. Clicking topbar:unzoom cleanly restores multi-pane split.
+	h.SendMouse(topUnzoomX, topUnzoomY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(topUnzoomX, topUnzoomY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if m.Store().EffectiveZoomPaneUID() != "" {
+		t.Fatalf("clicking topbar:unzoom should clear zoom, got %q", m.Store().EffectiveZoomPaneUID())
+	}
+	if len(m.splitView.LastLayout().Dividers) == 0 {
+		t.Fatal("expected multi-pane dividers restored after unzoom")
+	}
+}
+
+func TestMinimalBottomBarAndBottomToastNotifications(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	h.Draw()
+
+	botRow := h.RowText(m.statusBarRect.Y)
+	if !strings.Contains(botRow, "Menu ▴") || !strings.Contains(botRow, "feat/u2") {
+		t.Fatalf("expected Menu ▴ and branch in bottom row, got %q", botRow)
+	}
+	for _, noisy := range []string{"Palette", "Help", "Split Right"} {
+		if strings.Contains(botRow, noisy) {
+			t.Fatalf("bottom bar at rest should not show distracting %q: %q", noisy, botRow)
+		}
+	}
+
+	// Pushing a toast renders it in the bottom StatusBar row, NOT as a floating top-right box.
+	m.pushToast(kit.ToastSuccess, "", "Saved cleanly")
+	h.Draw()
+	if !strings.Contains(h.RowText(m.statusBarRect.Y), "Saved cleanly") {
+		t.Fatalf("expected toast message in bottom StatusBar row, got %q", h.RowText(m.statusBarRect.Y))
+	}
+	if strings.Contains(h.RowText(2), "Saved cleanly") || strings.Contains(h.RowText(3), "Saved cleanly") {
+		t.Fatal("toast must not float at the top-right of the body")
+	}
 }

@@ -260,6 +260,10 @@ func (c *RPCClient) SetSplitRatio(ctx context.Context, req appport.SetSplitRatio
 	return mapRPCErr(c.control(ctx, daemon.ActionMuxSetSplitRatio, daemon.MuxSetSplitRatioRequest(req), nil))
 }
 
+func (c *RPCClient) MoveTab(ctx context.Context, req appport.MoveTabRequest) error {
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxMoveTab, daemon.MuxMoveTabRequest(req), nil))
+}
+
 func (c *RPCClient) TogglePopup(ctx context.Context, req appport.PopupRequest) (appport.PopupResult, error) {
 	var resp rpcPopupResponse
 	if err := c.control(ctx, daemon.ActionMuxPopup, daemon.MuxPopupRequest{

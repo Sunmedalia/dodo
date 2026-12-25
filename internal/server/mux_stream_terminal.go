@@ -363,3 +363,10 @@ func (d *ControlDispatcher) SetSplitRatioDomain(req appport.SetSplitRatioRequest
 	}
 	return d.k.SetSplitRatio(req)
 }
+
+func (d *ControlDispatcher) MoveTabDomain(req appport.MoveTabRequest) error {
+	if err := d.requireReady(); err != nil {
+		return err
+	}
+	return d.k.MoveTab(req)
+}

@@ -307,13 +307,17 @@ func (s *SplitView) renderDividers(c *render.Canvas, hm *render.HitMap, dividers
 			s.drawSingleDivider(c, div, dividers, th, false)
 		}
 		if hm != nil {
+			divZ := s.ZIndex + 1
+			if divZ < 20 {
+				divZ = 20
+			}
 			hm.Add(render.HitTarget{
 				Rect:   div.Rect,
 				Kind:   render.HitDivider,
 				ID:     div.ID,
 				Index:  i,
 				Data:   div,
-				ZIndex: s.ZIndex + 1,
+				ZIndex: divZ,
 			})
 		}
 	}

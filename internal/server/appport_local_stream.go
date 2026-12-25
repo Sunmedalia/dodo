@@ -246,6 +246,13 @@ func (c *localAppClient) SetSplitRatio(ctx context.Context, req appport.SetSplit
 	return mapControlErr(c.disp.SetSplitRatioDomain(req))
 }
 
+func (c *localAppClient) MoveTab(ctx context.Context, req appport.MoveTabRequest) error {
+	if err := c.requireReady(ctx); err != nil {
+		return err
+	}
+	return mapControlErr(c.disp.MoveTabDomain(req))
+}
+
 func (c *localAppClient) TogglePopup(ctx context.Context, req appport.PopupRequest) (appport.PopupResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.PopupResult{}, err

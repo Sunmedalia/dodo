@@ -111,11 +111,13 @@ func (m *WorkbenchModel) isMultiPaneTab() bool {
 	if m.store.EffectiveZoomPaneUID() != "" {
 		return false
 	}
-	m.ensureSplitTreeFresh()
-	if m.splitView.Root == nil {
-		return false
+	if m.splitView.Root != nil {
+		return len(m.splitView.Root.LeafIDs()) > 1
 	}
-	return len(m.splitView.Root.LeafIDs()) > 1
+	if tab := m.store.ActiveTab(); tab != nil && tab.PaneCount > 1 {
+		return true
+	}
+	return len(m.activeTabFallbackPaneIDs()) > 1
 }
 
 func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused, zoomed bool, interactive bool) pane.Context {
@@ -305,10 +307,9 @@ func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
 
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
 	topRuleY, botRuleY = -1, -1
-	if bounds.H >= 20 {
+	if bounds.H >= 10 {
 		topRuleY = bounds.Y + 1
-		botRuleY = bounds.Y + bounds.H - 2
-		return layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: bounds.H - 4}, topRuleY, botRuleY
+		return layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: bounds.H - 3}, topRuleY, -1
 	}
 	if bounds.H >= 3 {
 		return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 2}, -1, -1
@@ -499,6 +500,7 @@ func (m *WorkbenchModel) syncSplitTreeFromStore() {
 	}
 	m.splitView.Root = root
 	m.syncedLayoutTabID = tabID
+	m.syncedSnapshotVer = m.store.Snapshot.Version
 	if root != nil {
 		m.syncedLayoutLeafIDs = root.LeafIDs()
 	} else {
@@ -515,6 +517,12 @@ func (m *WorkbenchModel) ensureSplitTreeFresh() {
 	if tab != nil {
 		tabID = tab.ID
 	}
+	// Preserve the existing live SplitView tree pointer when the snapshot
+	// version and active tab are unchanged so HitDivider.Node pointers and
+	// optimistic local drag ratios are never orphaned mid-frame.
+	if m.splitView.Root != nil && tabID == m.syncedLayoutTabID && m.syncedSnapshotVer == m.store.Snapshot.Version {
+		return
+	}
 	root := m.store.ActiveLayoutNode()
 	if root == nil {
 		ids := m.activeTabFallbackPaneIDs()
@@ -527,17 +535,14 @@ func (m *WorkbenchModel) ensureSplitTreeFresh() {
 	if root == nil {
 		m.splitView.Root = nil
 		m.syncedLayoutTabID = tabID
+		m.syncedSnapshotVer = m.store.Snapshot.Version
 		m.syncedLayoutLeafIDs = nil
 		return
 	}
-	newIDs := root.LeafIDs()
-	if m.splitView.Root == nil || tabID != m.syncedLayoutTabID || !slices.Equal(m.syncedLayoutLeafIDs, newIDs) {
-		m.splitView.Root = root
-		m.syncedLayoutTabID = tabID
-		m.syncedLayoutLeafIDs = newIDs
-		return
-	}
 	m.splitView.Root = root
+	m.syncedLayoutTabID = tabID
+	m.syncedSnapshotVer = m.store.Snapshot.Version
+	m.syncedLayoutLeafIDs = root.LeafIDs()
 }
 
 func (m *WorkbenchModel) activeTabFallbackPaneIDs() []int {

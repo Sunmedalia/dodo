@@ -229,10 +229,19 @@ type PopupResult struct {
 	Floating *FloatingPaneInfo `json:"floating,omitempty"`
 }
 
+// MoveTabRequest reorders TabID inside Workspace/WorkspaceID to 0-based NewIndex.
+type MoveTabRequest struct {
+	Workspace   string `json:"workspace,omitempty"`
+	WorkspaceID int    `json:"workspaceId,omitempty"`
+	TabID       int    `json:"tabId"`
+	NewIndex    int    `json:"newIndex"`
+}
+
 // WorkbenchSurfacePort controls interactive workbench surface elements beyond standard BSP pane commands:
-// smooth divider ratio dragging, floating popup panes, and tab terminal input broadcasting.
+// smooth divider ratio dragging, tab reordering, floating popup panes, and tab terminal input broadcasting.
 type WorkbenchSurfacePort interface {
 	SetSplitRatio(ctx context.Context, req SetSplitRatioRequest) error
+	MoveTab(ctx context.Context, req MoveTabRequest) error
 	TogglePopup(ctx context.Context, req PopupRequest) (PopupResult, error)
 	ClosePopup(ctx context.Context, workspace string) error
 	ToggleSyncInput(ctx context.Context, workspace, tab string) (bool, error)

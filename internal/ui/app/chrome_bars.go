@@ -185,8 +185,17 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			Interactive: true,
 		})
 
+		if m.store.EffectiveZoomPaneUID() != "" {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:unzoom",
+				Text:        "⤢ Zoomed",
+				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
+
 		ws := m.store.ActiveWorkspace()
-		perms, running, reviews := m.workspaceLiveCounts(ws)
+		perms, _, _ := m.workspaceLiveCounts(ws)
 		if perms > 0 {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:approvals",
@@ -195,71 +204,35 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 				Interactive: true,
 			})
 		}
-		if running > 0 {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:running",
-				Text:        fmt.Sprintf("● %d", running),
-				Tone:        kit.ToneNeutral,
-				Interactive: true,
-			})
-		}
-		if reviews > 0 {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:reviews",
-				Text:        fmt.Sprintf("Δ %d", reviews),
-				Tone:        kit.ToneNeutral,
-				Interactive: true,
-			})
-		}
 
-		if m.sidebarFocused {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				KeyHints: []kit.KeyHint{
-					{Key: "j/k", Label: "Move"},
-					{Key: "↵", Label: "Open"},
-					{Key: "Space", Label: "Expand"},
-					{Key: "n", Label: "New"},
-					{Key: "Esc", Label: "Back"},
-				},
-			})
-		} else if fp := m.store.FocusedPane(); fp != nil {
-			if pm := m.ensurePane(*fp); pm != nil {
-				hints := pm.FooterHints()
-				if len(hints) > 4 {
-					hints = hints[:4]
-				}
-				kh := make([]kit.KeyHint, 0, len(hints))
-				for _, h := range hints {
-					kh = append(kh, kit.KeyHint{Key: h.Key, Label: h.Label})
-				}
-				if len(kh) > 0 {
-					sb.Left = append(sb.Left, kit.StatusSegment{KeyHints: kh})
-				}
+		activeToasts := m.toasts.Active(m.now())
+		if len(activeToasts) > 0 {
+			latest := activeToasts[len(activeToasts)-1]
+			txt := latest.Message
+			if latest.Title != "" && txt != "" {
+				txt = latest.Title + ": " + txt
+			} else if latest.Title != "" {
+				txt = latest.Title
 			}
+			icon := "·"
+			tone := kit.ToneNeutral
+			switch latest.Level {
+			case kit.ToastSuccess:
+				icon = "✓"
+			case kit.ToastWarning:
+				icon = "⚠"
+				tone = kit.ToneWarning
+			case kit.ToastError:
+				icon = "✗"
+				tone = kit.ToneError
+			}
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:toast",
+				Text:        icon + " " + txt,
+				Tone:        tone,
+				Interactive: true,
+			})
 		}
-	}
-
-	activeToasts := m.toasts.Active(m.now())
-	if len(activeToasts) > 0 {
-		latest := activeToasts[len(activeToasts)-1]
-		txt := latest.Message
-		if latest.Title != "" && txt != "" {
-			txt = latest.Title + ": " + txt
-		} else if latest.Title != "" {
-			txt = latest.Title
-		}
-		tone := kit.ToneInfo
-		switch latest.Level {
-		case kit.ToastSuccess:
-			tone = kit.ToneSuccess
-		case kit.ToastWarning:
-			tone = kit.ToneWarning
-		case kit.ToastError:
-			tone = kit.ToneError
-		}
-		sb.Center = append(sb.Center, kit.StatusSegment{Text: txt, Tone: tone})
-	} else if m.store.EffectiveZoomPaneUID() != "" {
-		sb.Center = append(sb.Center, kit.StatusSegment{Badge: "ZOOMED", Tone: kit.ToneWarning})
 	}
 
 	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Branch != "" {
@@ -270,10 +243,6 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			Interactive: true,
 		})
 	}
-	sb.Right = append(sb.Right,
-		kit.StatusSegment{ID: "status:palette", Text: "^B : Palette", Interactive: true},
-		kit.StatusSegment{ID: "status:help", Text: "^B ? Help", Interactive: true},
-	)
 
 	sb.Render(c, hm, rect, th)
 }

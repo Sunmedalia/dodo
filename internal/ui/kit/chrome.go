@@ -338,6 +338,15 @@ type TabBar struct {
 	NewButtonLabel string
 	HitKind        render.HitKind
 	ZIndex         int
+	lastItemRects  []layout.Rect
+}
+
+// ItemRects returns the rendered screen rectangles of each tab from the latest Render pass.
+func (tb *TabBar) ItemRects() []layout.Rect {
+	if tb == nil {
+		return nil
+	}
+	return tb.lastItemRects
 }
 
 // NewTabBar constructs a TabBar defaulting to render.HitTab targets.
@@ -379,6 +388,7 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 	}
 	barSt := th.PanelStyle()
 	c.Fill(layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}, ' ', barSt)
+	tb.lastItemRects = tb.lastItemRects[:0]
 
 	x := rect.X
 	endX := rect.X + rect.W
@@ -465,9 +475,11 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 		}
 
 		tabW := x - startX
+		tabRect := layout.Rect{X: startX, Y: rect.Y, W: tabW, H: 1}
+		tb.lastItemRects = append(tb.lastItemRects, tabRect)
 		if hm != nil && tabW > 0 {
 			hm.Add(render.HitTarget{
-				Rect:   layout.Rect{X: startX, Y: rect.Y, W: tabW, H: 1},
+				Rect:   tabRect,
 				Kind:   kind,
 				ID:     item.ID,
 				Index:  i,

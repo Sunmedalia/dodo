@@ -78,6 +78,12 @@ func TestComposerFooterParityAndDropdowns(t *testing.T) {
 			t.Fatalf("expected composer footer to contain %q, got:\n%s", want, view)
 		}
 	}
+	if strings.Contains(view, "Enter send") || strings.Contains(view, "⇧↵ newline") {
+		t.Fatalf("composer box should not render Enter/newline hint text:\n%s", view)
+	}
+	if m.lastComposerRect.H != 3 {
+		t.Fatalf("expected compact 3-row empty framed composer (1 editor line + rounded border), got H=%d", m.lastComposerRect.H)
+	}
 
 	// 1. Clicking Mode opens upward anchored Mode dropdown; micro-drag/release does not dismiss it.
 	if m.lastModeRect.W == 0 {

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	defaultComposerPlaceholder = "Ask anything… (/ commands, @ files, ⇧↵ newline)"
+	defaultComposerPlaceholder = "Ask anything…"
 	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c] or type prompt…"
 )
 
@@ -146,13 +146,7 @@ func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.The
 			c.DrawText(rightX, rect.Y, tw, telemetry, th.MutedStyle())
 		}
 	}
-	if m.notice != nil && m.notice.text != "" {
-		nw := render.MeasureWidth(m.notice.text) + 2
-		if rightX-nw-1 > rect.X+10 {
-			rightX -= nw + 1
-			kit.DrawStatusChip(c, rightX, rect.Y, nw, "•", m.notice.text, m.notice.tone, th)
-		}
-	} else if m.queuedCount > 0 {
+	if m.queuedCount > 0 {
 		qLbl := "Queued"
 		if m.queuedCount > 1 {
 			qLbl = fmt.Sprintf("Queued %d", m.queuedCount)
@@ -248,9 +242,6 @@ func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, framed bo
 	if disp != "" {
 		lines = len(render.WrapText(disp, textW))
 	}
-	if lines < 2 && availH >= 10 {
-		lines = 2
-	}
 	if lines > 5 {
 		lines = 5
 	}
@@ -286,17 +277,6 @@ func (m *Model) renderComposerArea(c *render.Canvas, hits *render.HitMap, rect l
 			Fill:         true,
 			FillStyle:    th.BaseStyle(),
 		})
-		hint := "Enter send · ⇧↵ newline"
-		if m.turnActive {
-			hint = "Enter queue · Ctrl+C stop"
-		} else if !m.composerFocused {
-			hint = "Browse · i to type"
-		}
-		hw := render.MeasureWidth(hint)
-		botY := boxRect.Y + boxRect.H - 1
-		if boxRect.W > hw+6 {
-			c.DrawText(boxRect.X+boxRect.W-hw-3, botY, hw+2, " "+hint+" ", th.MutedStyle())
-		}
 	}
 
 	if editorRect.H <= 0 || editorRect.W <= 0 {

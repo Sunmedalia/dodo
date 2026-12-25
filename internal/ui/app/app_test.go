@@ -43,6 +43,7 @@ type fakeBackend struct {
 	closeTabs       []struct{ ws, tab string }
 	renameTabs      []struct{ ws, tab, title string }
 	splitRatios     []appport.SetSplitRatioRequest
+	movedTabs       []appport.MoveTabRequest
 	popupToggles    []appport.PopupRequest
 	popupCloses     []string
 	syncToggles     []struct{ ws, tab string }
@@ -293,6 +294,12 @@ func (f *fakeBackend) SetSplitRatio(_ context.Context, req appport.SetSplitRatio
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.splitRatios = append(f.splitRatios, req)
+	return nil
+}
+func (f *fakeBackend) MoveTab(_ context.Context, req appport.MoveTabRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.movedTabs = append(f.movedTabs, req)
 	return nil
 }
 func (f *fakeBackend) TogglePopup(_ context.Context, req appport.PopupRequest) (appport.PopupResult, error) {
@@ -799,7 +806,7 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 	h.Draw()
 
 	view := h.ViewText()
-	for _, want := range []string{"DODO", "main-app", "feat/u2", "connected", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files", "^B : Palette", "^B ? Help"} {
+	for _, want := range []string{"DODO", "main-app", "feat/u2", "connected", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected workbench view to contain %q", want)
 		}
@@ -811,6 +818,7 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 		t.Fatalf("invalid pn_term rect: %+v", termRect)
 	}
 	h.SendMouse(termRect.X+1, termRect.Y+1, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(termRect.X+1, termRect.Y+1, tcell.ButtonNone, tcell.ModNone)
 	h.DrainCmds(ctx)
 	if m.Store().FocusedPaneUID != "pn_term" {
 		t.Fatalf("click pn_term focused = %q, want pn_term", m.Store().FocusedPaneUID)

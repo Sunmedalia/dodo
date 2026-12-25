@@ -256,6 +256,38 @@ func (k *Kernel) SetSplitRatio(req appport.SetSplitRatioRequest) error {
 	return nil
 }
 
+// MoveTab reorders req.TabID within the resolved workspace to 0-based req.NewIndex.
+func (k *Kernel) MoveTab(req appport.MoveTabRequest) error {
+	if err := k.requireManager(); err != nil {
+		return err
+	}
+	if req.TabID <= 0 {
+		return appport.NewError(appport.CodeInvalidArgument, "tabId must be positive")
+	}
+	m := k.m
+	wsID := req.WorkspaceID
+	if wsID <= 0 {
+		m.mu.RLock()
+		ws, _, err := k.resolveWorkspaceAndTabRLocked(req.Workspace, "")
+		if err != nil {
+			m.mu.RUnlock()
+			return err
+		}
+		wsID = ws.ID
+		m.mu.RUnlock()
+	}
+	if !m.MoveWorkspaceTab(wsID, req.TabID, req.NewIndex) {
+		return nil
+	}
+	m.publishEvent(events.Event{
+		Type:        "tab.moved",
+		WorkspaceID: wsID,
+		TabID:       req.TabID,
+		Detail:      fmt.Sprintf("index=%d", req.NewIndex),
+	})
+	return nil
+}
+
 func findSeparatingSplitNode(root *LayoutNode, leftPaneID, rightPaneID int) *LayoutNode {
 	if root == nil || root.IsLeaf() {
 		return nil

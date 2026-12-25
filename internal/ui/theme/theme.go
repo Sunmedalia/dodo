@@ -102,86 +102,87 @@ func DarkTheme() Theme {
 }
 
 // LightTheme returns a restrained, monochrome-first light workbench theme on a
-// transparent native terminal canvas.
+// transparent native terminal canvas, aligned with DarkTheme's calm aesthetic.
 func LightTheme() Theme {
-	prefixBG := tcell.NewRGBColor(0x8E, 0x53, 0x09)
+	prefixBG := tcell.NewRGBColor(0x9A, 0x6A, 0x24)
 	return Theme{
 		Name:   "light",
 		IsDark: false,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
-		Surface2:      tcell.NewRGBColor(0xE8, 0xEB, 0xF0),
-		SurfaceAccent: tcell.NewRGBColor(0xDC, 0xE2, 0xEC),
-		ReferenceBG:   tcell.NewRGBColor(0xF8, 0xF9, 0xFB),
+		Surface2:      tcell.NewRGBColor(0xEA, 0xED, 0xF1),
+		SurfaceAccent: tcell.NewRGBColor(0xDF, 0xE4, 0xEC),
+		ReferenceBG:   tcell.NewRGBColor(0xF7, 0xF8, 0xFA),
 
-		TextPrimary:   tcell.NewRGBColor(0x18, 0x1B, 0x20),
-		TextSecondary: tcell.NewRGBColor(0x46, 0x4D, 0x56),
-		TextMuted:     tcell.NewRGBColor(0x57, 0x60, 0x6A),
-		TextInverted:  tcell.NewRGBColor(0xFF, 0xFF, 0xFF),
+		TextPrimary:   tcell.NewRGBColor(0x1C, 0x20, 0x26),
+		TextSecondary: tcell.NewRGBColor(0x4B, 0x52, 0x5C),
+		TextMuted:     tcell.NewRGBColor(0x5E, 0x66, 0x72),
+		TextInverted:  tcell.NewRGBColor(0xFA, 0xFB, 0xFC),
 
-		BorderFocused:   tcell.NewRGBColor(0x36, 0x63, 0xA6),
-		BorderUnfocused: tcell.NewRGBColor(0xC0, 0xC6, 0xCE),
-		BorderSubtle:    tcell.NewRGBColor(0xD6, 0xDC, 0xE3),
-		Divider:         tcell.NewRGBColor(0xCA, 0xD0, 0xD8),
-		DividerActive:   tcell.NewRGBColor(0x36, 0x63, 0xA6),
+		BorderFocused:   tcell.NewRGBColor(0x3D, 0x63, 0x94),
+		BorderUnfocused: tcell.NewRGBColor(0xC7, 0xCC, 0xD4),
+		BorderSubtle:    tcell.NewRGBColor(0xDB, 0xE0, 0xE6),
+		Divider:         tcell.NewRGBColor(0xD0, 0xD5, 0xDC),
+		DividerActive:   tcell.NewRGBColor(0x3D, 0x63, 0x94),
 
-		Accent:     tcell.NewRGBColor(0x36, 0x63, 0xA6),
-		AccentSoft: tcell.NewRGBColor(0x64, 0x85, 0xB5),
-		Success:    tcell.NewRGBColor(0x23, 0x74, 0x43),
-		Warning:    tcell.NewRGBColor(0x8A, 0x55, 0x0A),
-		Error:      tcell.NewRGBColor(0xB4, 0x33, 0x3D),
-		Info:       tcell.NewRGBColor(0x2D, 0x5E, 0x94),
+		Accent:     tcell.NewRGBColor(0x3D, 0x63, 0x94),
+		AccentSoft: tcell.NewRGBColor(0x69, 0x86, 0xAC),
+		Success:    tcell.NewRGBColor(0x28, 0x72, 0x49),
+		Warning:    tcell.NewRGBColor(0x8D, 0x5B, 0x16),
+		Error:      tcell.NewRGBColor(0xAD, 0x3A, 0x43),
+		Info:       tcell.NewRGBColor(0x34, 0x61, 0x91),
 
-		DiffAddBG:  tcell.NewRGBColor(0xE2, 0xF4, 0xE8),
-		DiffAddFG:  tcell.NewRGBColor(0x1A, 0x56, 0x31),
-		DiffDelBG:  tcell.NewRGBColor(0xFA, 0xE5, 0xE6),
-		DiffDelFG:  tcell.NewRGBColor(0x8F, 0x24, 0x2B),
-		DiffHunkBG: tcell.NewRGBColor(0xE4, 0xEC, 0xF6),
-		DiffHunkFG: tcell.NewRGBColor(0x26, 0x47, 0x7A),
+		DiffAddBG:  tcell.NewRGBColor(0xE6, 0xF3, 0xEA),
+		DiffAddFG:  tcell.NewRGBColor(0x1D, 0x57, 0x35),
+		DiffDelBG:  tcell.NewRGBColor(0xF7, 0xE7, 0xE8),
+		DiffDelFG:  tcell.NewRGBColor(0x8B, 0x29, 0x30),
+		DiffHunkBG: tcell.NewRGBColor(0xE8, 0xEE, 0xF5),
+		DiffHunkFG: tcell.NewRGBColor(0x2B, 0x4A, 0x74),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),
 	}
 }
 
-// HighContrastTheme returns an accessible AAA-grade high-contrast dark theme.
+// HighContrastTheme returns a crisp, monochrome-first AAA high-contrast dark
+// theme in the same restrained visual family as DarkTheme.
 func HighContrastTheme() Theme {
-	prefixBG := tcell.NewRGBColor(0xFF, 0xD6, 0x0A)
+	prefixBG := tcell.NewRGBColor(0xE2, 0xB8, 0x66)
 	return Theme{
 		Name:   "high-contrast",
 		IsDark: true,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
-		Surface2:      tcell.NewRGBColor(0x16, 0x1B, 0x22),
-		SurfaceAccent: tcell.NewRGBColor(0x19, 0x3F, 0x9E),
-		ReferenceBG:   tcell.NewRGBColor(0x00, 0x00, 0x00),
+		Surface2:      tcell.NewRGBColor(0x24, 0x29, 0x33),
+		SurfaceAccent: tcell.NewRGBColor(0x32, 0x3A, 0x49),
+		ReferenceBG:   tcell.NewRGBColor(0x0B, 0x0D, 0x11),
 
-		TextPrimary:   tcell.NewRGBColor(0xFF, 0xFF, 0xFF),
-		TextSecondary: tcell.NewRGBColor(0xE6, 0xED, 0xF3),
-		TextMuted:     tcell.NewRGBColor(0xC9, 0xD1, 0xD9),
-		TextInverted:  tcell.NewRGBColor(0x00, 0x00, 0x00),
+		TextPrimary:   tcell.NewRGBColor(0xF5, 0xF7, 0xFA),
+		TextSecondary: tcell.NewRGBColor(0xD2, 0xD8, 0xE2),
+		TextMuted:     tcell.NewRGBColor(0xB4, 0xBC, 0xC9),
+		TextInverted:  tcell.NewRGBColor(0x0B, 0x0D, 0x11),
 
-		BorderFocused:   tcell.NewRGBColor(0xFF, 0xD6, 0x0A),
-		BorderUnfocused: tcell.NewRGBColor(0x9C, 0xA3, 0xAF),
-		BorderSubtle:    tcell.NewRGBColor(0x6B, 0x72, 0x80),
-		Divider:         tcell.NewRGBColor(0x9C, 0xA3, 0xAF),
-		DividerActive:   tcell.NewRGBColor(0xFF, 0xD6, 0x0A),
+		BorderFocused:   tcell.NewRGBColor(0x9E, 0xC2, 0xF0),
+		BorderUnfocused: tcell.NewRGBColor(0x6E, 0x76, 0x85),
+		BorderSubtle:    tcell.NewRGBColor(0x4D, 0x54, 0x62),
+		Divider:         tcell.NewRGBColor(0x6E, 0x76, 0x85),
+		DividerActive:   tcell.NewRGBColor(0x9E, 0xC2, 0xF0),
 
-		Accent:     tcell.NewRGBColor(0x7C, 0xC4, 0xFF),
-		AccentSoft: tcell.NewRGBColor(0x4D, 0xA6, 0xFF),
-		Success:    tcell.NewRGBColor(0x5C, 0xE8, 0x7A),
-		Warning:    tcell.NewRGBColor(0xFF, 0xD6, 0x0A),
-		Error:      tcell.NewRGBColor(0xFF, 0x7B, 0x7B),
-		Info:       tcell.NewRGBColor(0x6B, 0xE4, 0xFF),
+		Accent:     tcell.NewRGBColor(0x9E, 0xC2, 0xF0),
+		AccentSoft: tcell.NewRGBColor(0x74, 0x99, 0xC7),
+		Success:    tcell.NewRGBColor(0x82, 0xDB, 0x9D),
+		Warning:    tcell.NewRGBColor(0xE8, 0xBE, 0x6B),
+		Error:      tcell.NewRGBColor(0xF2, 0x8B, 0x93),
+		Info:       tcell.NewRGBColor(0x92, 0xC2, 0xEE),
 
-		DiffAddBG:  tcell.NewRGBColor(0x0D, 0x35, 0x1A),
-		DiffAddFG:  tcell.NewRGBColor(0x9B, 0xFF, 0xAC),
-		DiffDelBG:  tcell.NewRGBColor(0x45, 0x0F, 0x14),
-		DiffDelFG:  tcell.NewRGBColor(0xFF, 0xB0, 0xB7),
-		DiffHunkBG: tcell.NewRGBColor(0x0F, 0x2D, 0x52),
-		DiffHunkFG: tcell.NewRGBColor(0x9A, 0xD8, 0xFF),
+		DiffAddBG:  tcell.NewRGBColor(0x13, 0x30, 0x1F),
+		DiffAddFG:  tcell.NewRGBColor(0x9C, 0xEE, 0xB3),
+		DiffDelBG:  tcell.NewRGBColor(0x38, 0x15, 0x19),
+		DiffDelFG:  tcell.NewRGBColor(0xFF, 0xA8, 0xAF),
+		DiffHunkBG: tcell.NewRGBColor(0x19, 0x26, 0x3A),
+		DiffHunkFG: tcell.NewRGBColor(0xAD, 0xD0, 0xF8),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),

@@ -313,6 +313,9 @@ func (f *fakeSurfacePort) record(name string) error {
 func (f *fakeSurfacePort) SetSplitRatio(_ context.Context, req appport.SetSplitRatioRequest) error {
 	return f.record("SetSplitRatio:" + req.Target)
 }
+func (f *fakeSurfacePort) MoveTab(_ context.Context, req appport.MoveTabRequest) error {
+	return f.record("MoveTab:" + req.Workspace)
+}
 func (f *fakeSurfacePort) TogglePopup(_ context.Context, req appport.PopupRequest) (appport.PopupResult, error) {
 	if err := f.record("TogglePopup:" + req.Workspace); err != nil {
 		return appport.PopupResult{}, err

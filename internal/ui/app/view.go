@@ -77,19 +77,12 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		m.renderFloatingPopup(c, m.hits, m.mainRect)
 	}
 
-	// 6. StatusBar
+	// 6. StatusBar (hosts calm minimal controls + all bottom toast messages)
 	if m.statusBarRect.H > 0 {
 		m.renderStatusBar(c.Sub(m.statusBarRect), m.hits, m.statusBarRect)
 	}
 
-	// 7. Floating Toast notifications
-	toastBounds := bodyRect
-	if toastBounds.H < 3 {
-		toastBounds = bounds
-	}
-	m.toasts.Render(c, m.hits, toastBounds, th, m.now())
-
-	// 8. Active Modal Overlay or Context Menu
+	// 7. Active Modal Overlay or Context Menu
 	if m.overlay != overlayNone {
 		m.renderOverlay(c, m.hits)
 	}
@@ -186,8 +179,23 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		rightX = cx - 1
 	}
 
-	// In single-pane / zoomed mode, surface direct one-click Split Right (◫) & Split Down (⬓) buttons!
+	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⬓) and Unzoom (⤢) buttons.
 	if !m.isMultiPaneTab() && m.store.FocusedPane() != nil {
+		if m.store.EffectiveZoomPaneUID() != "" {
+			unzoomW := kit.MeasureButton("⤢")
+			if rightX-unzoomW > x+6 {
+				ux := rightX - unzoomW
+				kit.DrawButton(c, hm, ux, rect.Y, unzoomW, kit.ButtonSpec{
+					ID:      "topbar:unzoom",
+					Label:   "⤢",
+					Tone:    kit.ToneWarning,
+					Hovered: m.hoverHitID == "topbar:unzoom",
+					Active:  true,
+					ZIndex:  10,
+				}, th)
+				rightX = ux
+			}
+		}
 		splitDownW := kit.MeasureButton("⬓")
 		if rightX-splitDownW > x+6 {
 			sx := rightX - splitDownW
@@ -296,7 +304,7 @@ func (m *WorkbenchModel) renderSidebarEdge(c *render.Canvas, hm *render.HitMap, 
 			Rect:   edge,
 			Kind:   render.HitSidebarEdge,
 			ID:     "sidebar:edge",
-			ZIndex: 10,
+			ZIndex: 21,
 		})
 	}
 }

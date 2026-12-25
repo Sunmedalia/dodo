@@ -379,6 +379,106 @@ func (s *ClientStore) ToggleLocalZoom(uid string) bool {
 	return true
 }
 
+// MoveLocalTab optimistically reorders tabID inside workspaceID to 0-based newIndex
+// so tab dragging renders smoothly at 60fps before the final MoveTab RPC persists it.
+func (s *ClientStore) MoveLocalTab(wsID, tabID, newIndex int) bool {
+	if s == nil || tabID <= 0 {
+		return false
+	}
+	for i := range s.Snapshot.Workspaces {
+		ws := &s.Snapshot.Workspaces[i]
+		if ws.ID != wsID {
+			continue
+		}
+		oldIdx := -1
+		for j, t := range ws.Tabs {
+			if t.ID == tabID {
+				oldIdx = j
+				break
+			}
+		}
+		if oldIdx < 0 || len(ws.Tabs) < 2 {
+			return false
+		}
+		if newIndex < 0 {
+			newIndex = 0
+		}
+		if newIndex >= len(ws.Tabs) {
+			newIndex = len(ws.Tabs) - 1
+		}
+		if newIndex == oldIdx {
+			return false
+		}
+		tab := ws.Tabs[oldIdx]
+		tabs := make([]appport.TabInfo, 0, len(ws.Tabs))
+		tabs = append(tabs, ws.Tabs[:oldIdx]...)
+		tabs = append(tabs, ws.Tabs[oldIdx+1:]...)
+		reordered := make([]appport.TabInfo, 0, len(ws.Tabs))
+		reordered = append(reordered, tabs[:newIndex]...)
+		reordered = append(reordered, tab)
+		reordered = append(reordered, tabs[newIndex:]...)
+		for k := range reordered {
+			reordered[k].Index = k + 1
+		}
+		ws.Tabs = reordered
+		return true
+	}
+	return false
+}
+
+// SetLocalSplitRatio optimistically updates the matching split node ratio in
+// the active tab's Snapshot layout tree so releasing a dragged divider never
+// snaps back while the SetSplitRatio RPC is in flight.
+func (s *ClientStore) SetLocalSplitRatio(leftPaneID, rightPaneID int, ratio float64) bool {
+	if s == nil || leftPaneID <= 0 || rightPaneID <= 0 {
+		return false
+	}
+	ws := s.ActiveWorkspace()
+	if ws == nil {
+		return false
+	}
+	for i := range s.Snapshot.Workspaces {
+		if s.Snapshot.Workspaces[i].ID != ws.ID {
+			continue
+		}
+		w := &s.Snapshot.Workspaces[i]
+		for j := range w.Tabs {
+			if w.Tabs[j].ID == s.FocusedTabID || (s.FocusedTabID == 0 && w.Tabs[j].Active) {
+				if updateLayoutNodeRatio(w.Tabs[j].Layout, leftPaneID, rightPaneID, ratio) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func updateLayoutNodeRatio(n *appport.LayoutNodeSpec, leftID, rightID int, ratio float64) bool {
+	if n == nil || n.PaneID > 0 {
+		return false
+	}
+	leftHasL := layoutInfoContains(n.Left, leftID)
+	rightHasR := layoutInfoContains(n.Right, rightID)
+	leftHasR := layoutInfoContains(n.Left, rightID)
+	rightHasL := layoutInfoContains(n.Right, leftID)
+	if (leftHasL && rightHasR) || (leftHasR && rightHasL) {
+		n.Ratio = ratio
+		return true
+	}
+	return updateLayoutNodeRatio(n.Left, leftID, rightID, ratio) ||
+		updateLayoutNodeRatio(n.Right, leftID, rightID, ratio)
+}
+
+func layoutInfoContains(n *appport.LayoutNodeSpec, paneID int) bool {
+	if n == nil {
+		return false
+	}
+	if n.PaneID == paneID {
+		return true
+	}
+	return layoutInfoContains(n.Left, paneID) || layoutInfoContains(n.Right, paneID)
+}
+
 // --- Internal helpers ---
 
 func (s *ClientStore) rebuildIndices() {

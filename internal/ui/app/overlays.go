@@ -174,6 +174,8 @@ func (m *WorkbenchModel) openQuitModal() {
 func (m *WorkbenchModel) closeOverlay() {
 	m.overlay = overlayNone
 	m.promptKind = promptNone
+	m.primaryDown = false
+	m.ignoreBackdropUntilRelease = false
 }
 
 func (m *WorkbenchModel) quitOptions() []quitOption {

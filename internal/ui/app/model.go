@@ -70,6 +70,17 @@ type shutdownResultMsg struct {
 	Err error
 }
 
+type tabDragState struct {
+	active    bool
+	dragging  bool
+	wsID      int
+	tabID     int
+	startX    int
+	lastX     int
+	origIndex int
+	curIndex  int
+}
+
 // WorkbenchModel is the single-goroutine MVU root model for the next-gen Dodo
 // multi-pane BSP workbench shell. All state is exclusively owned by the UI loop
 // with zero mutexes in Update() or View().
@@ -118,7 +129,8 @@ type WorkbenchModel struct {
 	sidebarScroll   int
 	sidebarExpanded map[int]bool
 
-	// Hover & double-click interaction state.
+	// Hover, press-edge & double-click interaction state.
+	primaryDown                bool
 	hoverHitID                 string
 	hoverX                     int
 	hoverY                     int
@@ -130,11 +142,13 @@ type WorkbenchModel struct {
 	// Interactive drag & layout sync state.
 	draggingSidebar     bool
 	hoverSidebarEdge    bool
+	dragTab             tabDragState
 	dragDividerSnapshot *kit.SplitDivider
 	lastSentSplitDivID  string
 	lastSentSplitRatio  float64
 	syncedLayoutTabID   int
 	syncedLayoutLeafIDs []int
+	syncedSnapshotVer   uint64
 	presetIndex         int
 
 	// Modal & overlay widgets.
@@ -326,7 +340,12 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case runtime.FocusMsg:
-		return m, m.broadcastToVisiblePanes(ev)
+		var dragCmd runtime.Cmd
+		if !ev.Focused {
+			m.primaryDown = false
+			dragCmd = m.finishActiveDrags()
+		}
+		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
 
 	case runtime.FrameTickMsg:
 		m.toasts.Prune(ev.Now)
@@ -526,7 +545,7 @@ func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.C
 			m.pendingFocusUID = msg.PaneUID
 		}
 	}
-	if actionRequiresRefresh(msg.Action) && m.splitView.DraggingDivider == "" {
+	if actionRequiresRefresh(msg.Action) && !m.isDragActive() {
 		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
 	}
 	return runtime.Batch(cmds...)
@@ -537,7 +556,7 @@ func actionRequiresRefresh(action string) bool {
 	case "split_pane", "close_pane", "resize_pane", "set_split_ratio",
 		"zoom_pane", "swap_pane", "apply_preset", "balance_layout",
 		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
-		"new_tab", "switch_tab", "close_tab", "rename_tab",
+		"new_tab", "switch_tab", "close_tab", "rename_tab", "move_tab",
 		"toggle_popup", "close_popup", "toggle_sync_input":
 		return true
 	default:

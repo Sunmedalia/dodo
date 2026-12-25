@@ -46,9 +46,10 @@ type Program struct {
 	opts          Options
 	frameInterval time.Duration
 
-	highPrioCh chan Msg
-	lowPrioCh  chan Msg
-	doneCh     chan struct{}
+	highPrioCh  chan Msg
+	lowPrioCh   chan Msg
+	pendingHigh Msg
+	doneCh      chan struct{}
 	doneOnce   sync.Once
 
 	hitMap       *render.HitMap
@@ -233,20 +234,23 @@ func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
 		}
 
 		// Priority 1: Always process high-priority input/resize/quit ahead of stream traffic.
-		select {
-		case msg := <-p.highPrioCh:
+		if msg, ok := p.popHighPrio(); ok {
+			msg = p.coalesceMouseMotion(msg)
 			if p.handleMsg(runCtx, msg) {
 				return nil
 			}
-			// Keep frame cadence responsive even under continuous high-priority input.
+			// Keep frame cadence responsive and prevent low-priority stream/RPC starvation
+			// even during continuous high-rate mouse motion or divider drags.
 			select {
 			case <-p.frameTimerCh:
 				p.clearFrameTimer()
 				p.renderFrame()
+				if p.drainLowPrioOnce(runCtx) {
+					return nil
+				}
 			default:
 			}
 			continue
-		default:
 		}
 
 		// Priority 2: Flush a coalesced dirty frame once its deadline has arrived.
@@ -264,6 +268,7 @@ func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
 			p.setExitReasonIfEmpty("context canceled")
 			return parentCtx.Err()
 		case msg := <-p.highPrioCh:
+			msg = p.coalesceMouseMotion(msg)
 			if p.handleMsg(runCtx, msg) {
 				return nil
 			}
@@ -279,6 +284,69 @@ func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
 			}
 		}
 	}
+}
+
+func (p *Program) popHighPrio() (Msg, bool) {
+	if p.pendingHigh != nil {
+		msg := p.pendingHigh
+		p.pendingHigh = nil
+		return msg, true
+	}
+	select {
+	case msg := <-p.highPrioCh:
+		return msg, true
+	default:
+		return nil, false
+	}
+}
+
+func isCoalescableMouseMove(msg Msg) (tcell.ButtonMask, bool) {
+	mm, ok := msg.(MouseMsg)
+	if !ok || mm.EventMouse == nil {
+		return 0, false
+	}
+	btns := mm.EventMouse.Buttons()
+	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
+		return 0, false
+	}
+	return btns, true
+}
+
+// coalesceMouseMotion collapses consecutive buffered mouse-motion events that
+// share the exact same button mask into the latest pointer position, preserving
+// every press, release, wheel, and non-mouse event in order.
+func (p *Program) coalesceMouseMotion(msg Msg) Msg {
+	btns, ok := isCoalescableMouseMove(msg)
+	if !ok {
+		return msg
+	}
+	for {
+		select {
+		case next := <-p.highPrioCh:
+			if nextBtns, ok := isCoalescableMouseMove(next); ok && nextBtns == btns {
+				msg = next
+				continue
+			}
+			p.pendingHigh = next
+			return msg
+		default:
+			return msg
+		}
+	}
+}
+
+func (p *Program) drainLowPrioOnce(runCtx context.Context) (quit bool) {
+	for range 4 {
+		select {
+		case lp := <-p.lowPrioCh:
+			if p.handleMsg(runCtx, lp) {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // drainLowPrioBurst coalesces additional immediately buffered low-priority messages

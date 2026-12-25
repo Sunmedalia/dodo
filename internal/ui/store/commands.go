@@ -108,6 +108,19 @@ func SetSplitRatioCmd(client appport.WorkbenchClient, req appport.SetSplitRatioR
 	}
 }
 
+// MoveTabCmd reorders a workspace tab to a new 0-based index via WorkbenchSurfacePort.
+func MoveTabCmd(client appport.WorkbenchClient, req appport.MoveTabRequest) runtime.Cmd {
+	return func(ctx context.Context) runtime.Msg {
+		if client.Surface == nil {
+			return unavailableSurfaceResult("move_tab")
+		}
+		if err := client.Surface.MoveTab(ensureContext(ctx), req); err != nil {
+			return ActionResultMsg{Action: "move_tab", Err: err}
+		}
+		return ActionResultMsg{Action: "move_tab"}
+	}
+}
+
 // ZoomPaneCmd zooms, unzooms, or toggles zoom on target asynchronously.
 // When mode is empty, "toggle" is used.
 func ZoomPaneCmd(client appport.WorkbenchClient, target, mode string) runtime.Cmd {

@@ -19,6 +19,7 @@ type TerminalStreamOpsBackend interface {
 	CloseTerminalTabDomain(target string, tabIndex int) error
 	RestartTerminalTabDomain(target string) error
 	SetSplitRatioDomain(req appport.SetSplitRatioRequest) error
+	MoveTabDomain(req appport.MoveTabRequest) error
 }
 
 // StreamOpsHandler adapts daemon terminal stream & surface control RPCs to TerminalStreamOpsBackend.
@@ -127,6 +128,16 @@ func (h *StreamOpsHandler) SetSplitRatio(req daemon.MuxSetSplitRatioRequest) (da
 	return daemon.MuxOKResponse{OK: true}, nil
 }
 
+func (h *StreamOpsHandler) MoveTab(req daemon.MuxMoveTabRequest) (daemon.MuxOKResponse, error) {
+	if h == nil || h.backend == nil {
+		return daemon.MuxOKResponse{}, InvalidControl("surface service unavailable")
+	}
+	if err := h.backend.MoveTabDomain(req); err != nil {
+		return daemon.MuxOKResponse{}, MapDomainError(err)
+	}
+	return daemon.MuxOKResponse{OK: true}, nil
+}
+
 // RegisterStreamHandlers registers terminal stream and surface control actions on r.
 func RegisterStreamHandlers(r *Router, backend TerminalStreamOpsBackend) {
 	h := NewStreamOpsHandler(backend)
@@ -156,5 +167,8 @@ func RegisterStreamHandlers(r *Router, backend TerminalStreamOpsBackend) {
 	})
 	HandleTyped(r, daemon.ActionMuxSetSplitRatio, func(_ context.Context, req daemon.MuxSetSplitRatioRequest) (daemon.MuxOKResponse, error) {
 		return h.SetSplitRatio(req)
+	})
+	HandleTyped(r, daemon.ActionMuxMoveTab, func(_ context.Context, req daemon.MuxMoveTabRequest) (daemon.MuxOKResponse, error) {
+		return h.MoveTab(req)
 	})
 }

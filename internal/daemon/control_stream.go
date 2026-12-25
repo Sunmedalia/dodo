@@ -21,6 +21,7 @@ const (
 	ActionMuxTermCloseTab   = "mux.term_close_tab"
 	ActionMuxTermRestartTab = "mux.term_restart_tab"
 	ActionMuxSetSplitRatio  = "mux.set_split_ratio"
+	ActionMuxMoveTab        = "mux.move_tab"
 )
 
 // Wire DTO aliases backed directly by pure-stdlib internal/appport types (zero duplication).
@@ -32,6 +33,7 @@ type (
 	MuxTerminalTabInfo           = appport.TerminalTabInfo
 	MuxAgentStreamEvent          = appport.AgentStreamEvent
 	MuxSetSplitRatioRequest      = appport.SetSplitRatioRequest
+	MuxMoveTabRequest            = appport.MoveTabRequest
 	MuxFloatingPaneInfo          = appport.FloatingPaneInfo
 	MuxPopupResult               = appport.PopupResult
 )

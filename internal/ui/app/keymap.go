@@ -87,6 +87,10 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 	if msg.EventKey == nil {
 		return nil
 	}
+	if m.isDragActive() && kit.NormalizeKey(msg.EventKey) == "escape" {
+		m.primaryDown = false
+		return m.finishActiveDrags()
+	}
 	// Active modal overlays always intercept keys first.
 	if m.overlay != overlayNone {
 		m.prefixArmed = false
@@ -510,7 +514,9 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 		return nil
 	}
 	currentlyZoomed := m.store.EffectiveZoomPaneUID() == uid
+	mode := "on"
 	if currentlyZoomed {
+		mode = "off"
 		m.store.SetLocalZoom("")
 		m.clearActiveTabServerZoom()
 	} else {
@@ -518,7 +524,7 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 	}
 	geoCmd := m.syncPaneGeometries(false)
 	if m.opts.Client.Layout != nil {
-		return runtime.Batch(geoCmd, store.ZoomPaneCmd(m.opts.Client, uid, "toggle"))
+		return runtime.Batch(geoCmd, store.ZoomPaneCmd(m.opts.Client, uid, mode))
 	}
 	if currentlyZoomed {
 		return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane unzoomed"))
