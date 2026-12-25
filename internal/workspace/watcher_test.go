@@ -57,6 +57,52 @@ func TestLocalWatcherCoalescingPriorityLimitAndAtomicSave(t *testing.T) {
 	if watched != 1 || degraded {
 		t.Fatalf("SyncDirs(1) = (%d, %v), want (1, false)", watched, degraded)
 	}
+
+	// In-place write to an existing file must emit a WatchWrite event.
+	waitPath := func(want string) WatchEvent {
+		t.Helper()
+		dl := time.After(2 * time.Second)
+		for {
+			select {
+			case batch, ok := <-w.Events():
+				if !ok {
+					t.Fatalf("events channel closed waiting for %s", want)
+				}
+				for _, ev := range batch.Events {
+					if filepath.Clean(ev.Path) == filepath.Clean(want) {
+						return ev
+					}
+				}
+			case <-dl:
+				t.Fatalf("timed out waiting for watch event on %s", want)
+			}
+		}
+	}
+
+	if err := os.WriteFile(target, []byte("v2-in-place"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ev := waitPath(target); ev.Op&(WatchWrite|WatchCreate) == 0 {
+		t.Fatalf("in-place write op = %v, want Write|Create", ev.Op)
+	}
+
+	// Atomic replacement of an existing file must also fire an event for target.
+	tmp2 := filepath.Join(dirA, ".tmp-replace")
+	if err := os.WriteFile(tmp2, []byte("v3-atomic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp2, target); err != nil {
+		t.Fatal(err)
+	}
+	waitPath(target)
+
+	// Removing target must fire a Remove event.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if ev := waitPath(target); ev.Op&WatchRemove == 0 {
+		t.Fatalf("remove op = %v, want Remove", ev.Op)
+	}
 }
 
 func TestProjectNameLinkedWorktree(t *testing.T) {

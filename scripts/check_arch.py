@@ -32,10 +32,11 @@ Checks:
    - pure/isolated TUI subpackages (tui/{tty,attach,md,color,fuzzy,table,composer}):
      transitive Deps cannot include parent internal/tui, internal/core, or internal/cli;
      tui/{tty,attach} also cannot transitively depend on internal/terminal
-   - internal/core/events: pure stdlib; cannot depend on any dodo/* internal
-     package, tcell, ultraviolet, x/vt, or x/ansi
-   - internal/core/{ports,session,muxrpc}: cannot transitively depend on exact
-     dodo/internal/core, tui, cli, terminal, clipboard, or tcell
+   - internal/core/{events,layout}: pure stdlib; cannot depend on any dodo/*
+     internal package, tcell, ultraviolet, x/vt, or x/ansi
+   - internal/core/{ports,session,muxrpc,layout,agentctrl,reviewctrl,hookctrl}:
+     cannot transitively depend on exact dodo/internal/core, tui, cli,
+     terminal, clipboard, or tcell
    - type-aware Go AST + go/types anti-bypass checks (`go run ./cmd/archcheck`):
      - internal/tui prod code cannot call (*group.Store).*,
        (*core.WorkspaceManager).{GroupEngine,Backend,HideGroupSessions,HideGroupSession},
@@ -109,6 +110,7 @@ NO_TERMINAL_TUI_SUBPKGS = {
 
 PURE_STDLIB_PKGS = {
     "dodo/internal/core/events",
+    "dodo/internal/core/layout",
     "dodo/internal/appport",
     "dodo/internal/textdiff",
     "dodo/internal/group/proto",
@@ -407,6 +409,10 @@ CORE_SUBPKGS_NO_CORE = {
     "dodo/internal/core/ports",
     "dodo/internal/core/session",
     "dodo/internal/core/muxrpc",
+    "dodo/internal/core/layout",
+    "dodo/internal/core/agentctrl",
+    "dodo/internal/core/reviewctrl",
+    "dodo/internal/core/hookctrl",
 }
 
 def check_anti_bypass(root: pathlib.Path) -> list[str]:
