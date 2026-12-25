@@ -61,10 +61,10 @@ import _ "dodo/internal/terminal"
 	}
 
 	wantRules := map[string]bool{
-		"core-struct-method-ratchet":  false,
-		"core-struct-field-ratchet":   false,
-		"core-prod-file-ratchet":      false,
-		"core-fanout-ratchet":         false,
+		"core-struct-method-ratchet":   false,
+		"core-struct-field-ratchet":    false,
+		"core-prod-file-ratchet":       false,
+		"core-fanout-ratchet":          false,
 		"core-terminal-spread-ratchet": false,
 	}
 	for _, v := range vs {

@@ -48,10 +48,10 @@ var (
 )
 
 const (
-	CodeUnsavedChanges     = "unsaved_changes"
-	CodeShutdownRefused    = "shutdown_refused"
-	CodeShutdownTimeout    = "shutdown_timeout"
-	CodeShutdownInProgress = "shutdown_in_progress"
+	CodeUnsavedChanges         = "unsaved_changes"
+	CodeShutdownRefused        = "shutdown_refused"
+	CodeShutdownTimeout        = "shutdown_timeout"
+	CodeShutdownInProgress     = "shutdown_in_progress"
 	CodeControlTimeout         = "timeout"
 	CodeControlCancelled       = "cancelled"
 	CodeControlNotFound        = "not_found"

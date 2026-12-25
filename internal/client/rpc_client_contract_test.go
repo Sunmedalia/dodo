@@ -185,7 +185,7 @@ func TestRPCClientQueriesLayoutAndTerminalWireFidelity(t *testing.T) {
 			case daemon.ActionMuxCapture:
 				return daemon.MuxCaptureResponse{
 					WorkspaceID: 2, PaneID: 12, PaneUID: "pn_12", Width: 100, Height: 30,
-					Cursor: &daemon.MuxCursorInfo{X: 4, Y: 2, Visible: true},
+					Cursor:    &daemon.MuxCursorInfo{X: 4, Y: 2, Visible: true},
 					AltScreen: true, Exited: false, FeedSeq: 77, Foreground: "zsh",
 					Text: "\x1b[32mok\x1b[0m", Lines: []string{"\x1b[32mok\x1b[0m"},
 				}, nil

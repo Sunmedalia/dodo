@@ -53,13 +53,17 @@ func newFakeHost(t *testing.T) *fakeHost {
 	return h
 }
 
-func (h *fakeHost) Root() string                  { return h.root }
-func (h *fakeHost) InboxPath() string             { return h.inboxPath }
-func (h *fakeHost) IsClosed() bool                { return h.closed.Load() }
-func (h *fakeHost) IsRootTrusted(string) bool     { return h.trusted.Load() }
-func (h *fakeHost) PublishEvent(ev events.Event)  { h.mu.Lock(); h.events = append(h.events, ev); h.mu.Unlock() }
-func (h *fakeHost) EmitChange()                   { h.mu.Lock(); h.emitCount++; h.mu.Unlock() }
-func (h *fakeHost) SignalGroupFeedback()          { h.mu.Lock(); h.signalCount++; h.mu.Unlock() }
+func (h *fakeHost) Root() string              { return h.root }
+func (h *fakeHost) InboxPath() string         { return h.inboxPath }
+func (h *fakeHost) IsClosed() bool            { return h.closed.Load() }
+func (h *fakeHost) IsRootTrusted(string) bool { return h.trusted.Load() }
+func (h *fakeHost) PublishEvent(ev events.Event) {
+	h.mu.Lock()
+	h.events = append(h.events, ev)
+	h.mu.Unlock()
+}
+func (h *fakeHost) EmitChange()          { h.mu.Lock(); h.emitCount++; h.mu.Unlock() }
+func (h *fakeHost) SignalGroupFeedback() { h.mu.Lock(); h.signalCount++; h.mu.Unlock() }
 func (h *fakeHost) NewBackgroundContext() (context.Context, context.CancelFunc, bool) {
 	if h.bgClosed.Load() {
 		return nil, nil, false
@@ -95,18 +99,21 @@ func (h *fakeHost) MarkRunTargetDeliveriesCompleted(runID, caller string) {
 }
 
 type fakeWorkers struct {
-	mu          sync.Mutex
-	launchReqs  []WorkerLaunchRequest
-	launchLoc   WorkerLocation
-	launchErr   error
-	inspectRes  struct{ alive, perm bool; session string }
-	stopped     []string
-	woken       [][2]string
-	wakeOK      bool
-	forgotten   []string
-	intRoot     string
-	intErr      error
-	intCalls    [][2]string
+	mu         sync.Mutex
+	launchReqs []WorkerLaunchRequest
+	launchLoc  WorkerLocation
+	launchErr  error
+	inspectRes struct {
+		alive, perm bool
+		session     string
+	}
+	stopped   []string
+	woken     [][2]string
+	wakeOK    bool
+	forgotten []string
+	intRoot   string
+	intErr    error
+	intCalls  [][2]string
 }
 
 func (w *fakeWorkers) LaunchWorker(_ context.Context, req WorkerLaunchRequest, bind func(WorkerLocation) error) (WorkerLocation, error) {
