@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
 )
 
 // Clock abstracts wall-clock time for deterministic domain logic and tests.
@@ -59,21 +59,21 @@ type ProcessInspector interface {
 	Alive(pid int) bool
 }
 
-// OSProcessInspector delegates PID liveness probing to daemon.ProcessAlive.
+// OSProcessInspector probes OS PID liveness directly via platform syscalls.
 type OSProcessInspector struct{}
 
 // Alive implements ProcessInspector.
 func (OSProcessInspector) Alive(pid int) bool {
-	return daemon.ProcessAlive(pid)
+	return processAlive(pid)
 }
 
 // ControlServer is the narrow transport port required by core.DaemonHost.
-// *daemon.Server satisfies this interface directly.
+// *daemon.Server satisfies this interface directly via appport type aliases.
 type ControlServer interface {
 	SetControlHandler(fn func(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error))
 	SetSubscribeHandler(fn func(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error)
-	SetShutdownOptionsHandler(fn func(opts daemon.ShutdownOptions) error)
-	UpdateState(st daemon.StateSnapshot)
+	SetShutdownOptionsHandler(fn func(opts appport.DaemonShutdownOptions) error)
+	UpdateState(st appport.DaemonStateSnapshot)
 	ShutdownCh() <-chan struct{}
 	ReloadCh() <-chan struct{}
 }
@@ -116,12 +116,12 @@ type DaemonState struct {
 }
 
 // SetShutdownHandler binds a transport-free shutdown callback onto srv,
-// translating daemon.ShutdownOptions and ShutdownRefusedError at the boundary.
+// translating appport.DaemonShutdownOptions and DaemonShutdownRefusedError at the boundary.
 func SetShutdownHandler(srv ControlServer, fn func(ShutdownRequest) error) {
 	if srv == nil || fn == nil {
 		return
 	}
-	srv.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
+	srv.SetShutdownOptionsHandler(func(opts appport.DaemonShutdownOptions) error {
 		err := fn(ShutdownRequest{
 			IdleOnly:    opts.IdleOnly,
 			Force:       opts.Force,
@@ -129,7 +129,7 @@ func SetShutdownHandler(srv ControlServer, fn func(ShutdownRequest) error) {
 		})
 		var refused *ShutdownRefusedError
 		if errors.As(err, &refused) && refused != nil {
-			return &daemon.ShutdownRefusedError{Message: refused.Message}
+			return &appport.DaemonShutdownRefusedError{Message: refused.Message}
 		}
 		return err
 	})
@@ -140,7 +140,7 @@ func UpdateControlState(srv ControlServer, st DaemonState) {
 	if srv == nil {
 		return
 	}
-	srv.UpdateState(daemon.StateSnapshot{
+	srv.UpdateState(appport.DaemonStateSnapshot{
 		AgentErrors:        st.AgentErrors,
 		UnreadDone:         st.UnreadDone,
 		Root:               st.Root,

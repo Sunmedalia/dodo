@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
 )
 
 // Compile-time port conformance assertions.
@@ -17,7 +17,7 @@ var (
 	_ Clock            = RealClock{}
 	_ CommandRunner    = ExecCommandRunner{}
 	_ ProcessInspector = OSProcessInspector{}
-	_ ControlServer    = (*daemon.Server)(nil)
+	_ ControlServer    = (*fakeControlServer)(nil)
 )
 
 func TestRealClockAndOSProcessInspector(t *testing.T) {
@@ -28,6 +28,9 @@ func TestRealClockAndOSProcessInspector(t *testing.T) {
 	insp := OSProcessInspector{}
 	if !insp.Alive(os.Getpid()) {
 		t.Fatal("OSProcessInspector reported current PID as dead")
+	}
+	if insp.Alive(0) {
+		t.Fatal("OSProcessInspector reported PID 0 as alive")
 	}
 	if insp.Alive(-1) {
 		t.Fatal("OSProcessInspector reported invalid PID -1 as alive")
@@ -60,20 +63,20 @@ func TestExecCommandRunner(t *testing.T) {
 }
 
 type fakeControlServer struct {
-	shutdownFn func(daemon.ShutdownOptions) error
-	lastState  daemon.StateSnapshot
+	shutdownFn func(appport.DaemonShutdownOptions) error
+	lastState  appport.DaemonStateSnapshot
 }
 
 func (f *fakeControlServer) SetControlHandler(func(context.Context, string, json.RawMessage) (json.RawMessage, error)) {
 }
 func (f *fakeControlServer) SetSubscribeHandler(func(context.Context, json.RawMessage, func(json.RawMessage) error) error) {
 }
-func (f *fakeControlServer) SetShutdownOptionsHandler(fn func(daemon.ShutdownOptions) error) {
+func (f *fakeControlServer) SetShutdownOptionsHandler(fn func(appport.DaemonShutdownOptions) error) {
 	f.shutdownFn = fn
 }
-func (f *fakeControlServer) UpdateState(st daemon.StateSnapshot) { f.lastState = st }
-func (f *fakeControlServer) ShutdownCh() <-chan struct{}         { return nil }
-func (f *fakeControlServer) ReloadCh() <-chan struct{}           { return nil }
+func (f *fakeControlServer) UpdateState(st appport.DaemonStateSnapshot) { f.lastState = st }
+func (f *fakeControlServer) ShutdownCh() <-chan struct{}                { return nil }
+func (f *fakeControlServer) ReloadCh() <-chan struct{}                  { return nil }
 
 func TestControlServerAdapters(t *testing.T) {
 	t.Parallel()
@@ -86,10 +89,13 @@ func TestControlServerAdapters(t *testing.T) {
 		}
 		return nil
 	})
-	err := srv.shutdownFn(daemon.ShutdownOptions{IdleOnly: true, KeepSession: true})
-	var refused *daemon.ShutdownRefusedError
+	err := srv.shutdownFn(appport.DaemonShutdownOptions{IdleOnly: true, KeepSession: true})
+	var refused *appport.DaemonShutdownRefusedError
 	if !errors.As(err, &refused) || refused.Message != "busy" {
-		t.Fatalf("expected daemon.ShutdownRefusedError(busy), got %v", err)
+		t.Fatalf("expected appport.DaemonShutdownRefusedError(busy), got %v", err)
+	}
+	if !errors.Is(err, appport.ErrDaemonShutdownRefused) {
+		t.Fatalf("expected error to unwrap to appport.ErrDaemonShutdownRefused, got %v", err)
 	}
 	if !gotReq.IdleOnly || !gotReq.KeepSession || gotReq.Force {
 		t.Fatalf("unexpected ShutdownRequest: %+v", gotReq)

@@ -71,3 +71,26 @@ func TestMapControlErrorMappings(t *testing.T) {
 		t.Fatalf("expected CodeInternal fallback, got %q", CodeOf(localFallback))
 	}
 }
+
+func TestDaemonShutdownRefusedError(t *testing.T) {
+	t.Parallel()
+
+	var nilErr *DaemonShutdownRefusedError
+	if nilErr.Error() != "" {
+		t.Fatalf("nil error string = %q, want empty", nilErr.Error())
+	}
+	empty := &DaemonShutdownRefusedError{}
+	if empty.Error() != ErrDaemonShutdownRefused.Error() {
+		t.Fatalf("empty error string = %q, want %q", empty.Error(), ErrDaemonShutdownRefused.Error())
+	}
+	if !errors.Is(empty, ErrDaemonShutdownRefused) {
+		t.Fatal("expected empty DaemonShutdownRefusedError to unwrap to ErrDaemonShutdownRefused")
+	}
+	custom := &DaemonShutdownRefusedError{Message: "2 clients attached"}
+	if custom.Error() != "2 clients attached" {
+		t.Fatalf("custom error string = %q", custom.Error())
+	}
+	if !errors.Is(custom, ErrDaemonShutdownRefused) {
+		t.Fatal("expected custom DaemonShutdownRefusedError to unwrap to ErrDaemonShutdownRefused")
+	}
+}

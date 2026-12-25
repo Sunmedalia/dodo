@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"dodo/internal/appport"
 )
 
 // AttachHandler owns authenticated ModeAttach connections accepted by Server.
@@ -20,32 +22,12 @@ type AttachHandler interface {
 }
 
 // StateSnapshot holds live workspace metadata reported by App to the daemon server.
-type StateSnapshot struct {
-	AgentErrors        int
-	UnreadDone         int
-	Root               string
-	Attached           bool
-	AttachedClients    int
-	OpenDocs           int
-	DirtyDocs          int
-	Terminals          int
-	ForwardedPorts     int
-	ActiveAgents       int
-	PendingPermissions int
-	PendingReviews     int
-	WorkspaceMode      string
-	ActiveLanes        int
-	RunningLanes       int
-	SessionProtected   bool
-}
+// Canonical pure-stdlib definition lives in dodo/internal/appport.
+type StateSnapshot = appport.DaemonStateSnapshot
 
 // ShutdownOptions carries parameters for ModeShutdown RPC requests.
-type ShutdownOptions struct {
-	Force       bool
-	IdleOnly    bool
-	KeepSession bool
-	Timeout     time.Duration
-}
+// Canonical pure-stdlib definition lives in dodo/internal/appport.
+type ShutdownOptions = appport.DaemonShutdownOptions
 
 // Server listens on a Unix domain socket and brokers client attach, ping, and
 // shutdown requests for a single Dodo workspace daemon.

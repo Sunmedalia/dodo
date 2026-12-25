@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dodo/internal/appport"
 )
 
 const (
@@ -37,7 +39,7 @@ var (
 	// one or more open buffers have unsaved modifications.
 	ErrUnsavedChanges = errors.New("background daemon has unsaved changes")
 	// ErrShutdownRefused indicates the daemon explicitly refused a shutdown request.
-	ErrShutdownRefused = errors.New("background daemon refused shutdown")
+	ErrShutdownRefused = appport.ErrDaemonShutdownRefused
 	// ErrShutdownTimeout indicates the shutdown check expired before shutdown started.
 	ErrShutdownTimeout = errors.New("timed out waiting for background daemon shutdown check")
 	// ErrShutdownInProgress indicates the daemon already committed to shutting down
@@ -80,18 +82,8 @@ func (e *UnsavedChangesError) Error() string {
 func (e *UnsavedChangesError) Unwrap() error { return ErrUnsavedChanges }
 
 // ShutdownRefusedError describes any non-unsaved explicit daemon shutdown refusal.
-type ShutdownRefusedError struct {
-	Message string
-}
-
-func (e *ShutdownRefusedError) Error() string {
-	if e.Message != "" {
-		return e.Message
-	}
-	return ErrShutdownRefused.Error()
-}
-
-func (e *ShutdownRefusedError) Unwrap() error { return ErrShutdownRefused }
+// Canonical pure-stdlib definition lives in dodo/internal/appport.
+type ShutdownRefusedError = appport.DaemonShutdownRefusedError
 
 // ShutdownTimeoutError indicates a shutdown request expired before the daemon
 // began shutting down; the daemon remains running.
