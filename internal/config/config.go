@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,47 @@ import (
 
 	"dodo/internal/toolpath"
 )
+
+const (
+	ClientModeLegacy     = "legacy"
+	ClientModeStructured = "structured"
+)
+
+// ErrInvalidClientMode is returned when clientMode is set to an unsupported value.
+var ErrInvalidClientMode = errors.New("invalid clientMode")
+
+// ValidClientMode reports whether mode is empty or a supported interactive
+// client UI mode ("legacy" or "structured").
+func ValidClientMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", ClientModeLegacy, ClientModeStructured:
+		return true
+	}
+	return false
+}
+
+// NormalizeClientMode normalizes a clientMode value ("legacy" or "structured"),
+// treating empty/whitespace as ClientModeLegacy.
+func NormalizeClientMode(raw string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case "", ClientModeLegacy:
+		return ClientModeLegacy, nil
+	case ClientModeStructured:
+		return ClientModeStructured, nil
+	default:
+		return "", fmt.Errorf("%w %q (must be %q or %q)", ErrInvalidClientMode, raw, ClientModeLegacy, ClientModeStructured)
+	}
+}
+
+// EffectiveClientMode returns the resolved interactive client mode ("legacy" or
+// "structured"), defaulting to "legacy" when unset.
+func (c Config) EffectiveClientMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.ClientMode), ClientModeStructured) {
+		return ClientModeStructured
+	}
+	return ClientModeLegacy
+}
 
 func ValidActivityIconMode(mode string) bool {
 	switch mode {
@@ -165,6 +207,7 @@ type Config struct {
 	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "prompt" (default) | "auto" | "off"
 	WindowSizePolicy           string                     `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
 	MultiClientMode            string                     `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
+	ClientMode                 string                     `json:"clientMode,omitempty"`       // "legacy" (default) | "structured"
 	ExtraPaths                 []string                   `json:"extraPaths,omitempty"`
 	Tools                      map[string]string          `json:"tools,omitempty"`
 	Theme                      Theme                      `json:"theme"`
@@ -208,6 +251,7 @@ func Default() Config {
 		SessionRestore:       "prompt",
 		WindowSizePolicy:     "smallest",
 		MultiClientMode:      "mirror",
+		ClientMode:           ClientModeLegacy,
 		Theme:                ThemePresets()[0].Theme,
 		Keybindings:          map[string]string{},
 		Agents:               DefaultAgents(),

@@ -370,7 +370,10 @@ func drawHeaderBar(scr tcell.Screen, w int, view LocalViewState, conn Connection
 	}
 	fillRow(scr, 0, w, th.HeaderBar)
 
-	badgeText, badgeStyle := connectionBadge(conn, th)
+	badgeText, badgeStyle := statusModeAndConnBadge(view.ModeLabel, conn, th, false)
+	if uniseg.StringWidth(badgeText)+12 >= w {
+		badgeText, badgeStyle = statusModeAndConnBadge(view.ModeLabel, conn, th, true)
+	}
 	rightW := 0
 	if badgeText != "" {
 		bw := uniseg.StringWidth(badgeText)
@@ -496,7 +499,7 @@ func contextualFooterHints(view LocalViewState, searchState SearchState, focused
 		if hasPerms {
 			return "y:allow once · a:always · n:deny · Ctrl+F:search · 1-7:views · Ctrl+P:cmd"
 		}
-		return "Ctrl+F:search · Alt+Y:copy turn · Tab:toggle · ↑/↓:scroll · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
+		return "Ctrl+F:search · Alt+Y:copy turn · Tab:toggle · ↑/↓:scroll · 1-7:views · Ctrl+P:cmd · Ctrl+Q:detach"
 	case ViewReview:
 		return "/:search · y:copy hunk · n/N:hunk · e:ctx · a/r/u:hunk · A/R:file · 1-7:views"
 	case ViewTerminal:
@@ -509,7 +512,7 @@ func contextualFooterHints(view LocalViewState, searchState SearchState, focused
 		}
 		return "Alt+hjkl:nav · Alt+\\/-:split · Alt+z:zoom · /:search · y:copy · i:term · 1-7:views"
 	case ViewInbox:
-		return "↑/↓:select · a:ack · r:refresh · 1-9,0:views · Ctrl+P:cmd · Ctrl+Q:quit"
+		return "↑/↓:select · a:ack · r:refresh · 1-9,0:views · Ctrl+P:cmd · Ctrl+Q:detach"
 	case ViewGroups:
 		return "↑/↓:select · Tab:members · p:post · c:create · a:add · x:remove · t:topic · r:refresh"
 	case ViewFiles:
@@ -519,16 +522,25 @@ func contextualFooterHints(view LocalViewState, searchState SearchState, focused
 	case ViewSettings:
 		return "↑/↓:select · Enter/Space:toggle/apply · Tab/m:models · r:reload · 1-9,0:views"
 	default:
-		return "1-9,0:views · Ctrl+F:search · Alt+Y:copy · Ctrl+P:cmd · [/]:ws · Ctrl+Q:quit"
+		return "1-9,0:views · Ctrl+F:search · Alt+Y:copy · Ctrl+P:cmd · [/]:ws · Ctrl+Q:detach"
 	}
 }
 
-func drawFooterBar(scr tcell.Screen, w, h int, hints, toast, lastErr string, searchState SearchState, th Theme) {
+func drawFooterBar(scr tcell.Screen, w, h int, hints, toast, lastErr string, searchState SearchState, modeLabel string, conn ConnectionStatus, th Theme) {
 	if scr == nil || w <= 0 || h < 1 {
 		return
 	}
 	y := h - 1
 	fillRow(scr, y, w, th.FooterBar)
+
+	availRight := w
+	if pill, pillStyle := footerConnPill(modeLabel, conn, th); pill != "" {
+		pw := uniseg.StringWidth(pill)
+		if pw+20 < w {
+			drawClippedText(scr, w-pw, y, pw, pill, pillStyle)
+			availRight = w - pw - 1
+		}
+	}
 
 	x := 0
 	if searchState.Active {
@@ -537,7 +549,7 @@ func drawFooterBar(scr tcell.Screen, w, h int, hints, toast, lastErr string, sea
 		if searchState.Query != "" && len(searchState.Matches) == 0 {
 			st = th.SearchNoMatch
 		}
-		drawClippedText(scr, x, y, w-x, counter, st)
+		drawClippedText(scr, x, y, max(0, availRight-x), counter, st)
 		x += uniseg.StringWidth(counter)
 	}
 
@@ -550,26 +562,26 @@ func drawFooterBar(scr tcell.Screen, w, h int, hints, toast, lastErr string, sea
 
 	if status != "" {
 		sep := " │ "
-		statusMax := max(12, w/2)
+		statusMax := max(12, availRight/2)
 		if uniseg.StringWidth(status) > statusMax {
 			status = truncateDisplayWidth(status, statusMax)
 		}
 		statusW := uniseg.StringWidth(sep) + uniseg.StringWidth(status)
-		hintW := max(0, w-x-statusW)
+		hintW := max(0, availRight-x-statusW)
 		if hintW > 0 {
 			drawClippedText(scr, x, y, hintW, hints, th.FooterHint)
 			x += min(hintW, uniseg.StringWidth(hints))
 		}
-		if x < w {
-			drawClippedText(scr, x, y, w-x, sep, th.FooterBar)
+		if x < availRight {
+			drawClippedText(scr, x, y, availRight-x, sep, th.FooterBar)
 			x += uniseg.StringWidth(sep)
 		}
-		if x < w {
-			drawClippedText(scr, x, y, w-x, status, statusStyle)
+		if x < availRight {
+			drawClippedText(scr, x, y, availRight-x, status, statusStyle)
 		}
 		return
 	}
-	drawClippedText(scr, x, y, w-x, hints, th.FooterHint)
+	drawClippedText(scr, x, y, max(0, availRight-x), hints, th.FooterHint)
 }
 
 func drawDraftBar(scr tcell.Screen, w, h int, draftText string, cursorPos int, showCursor bool, th Theme) {

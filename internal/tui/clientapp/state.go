@@ -3,6 +3,7 @@ package clientapp
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/tui/composer"
@@ -60,6 +61,7 @@ type PaneViewState struct {
 // client instance (never shared with other connected clients).
 type LocalViewState struct {
 	ClientID           string
+	ModeLabel          string
 	ActiveView         ViewMode
 	FocusedWorkspaceID int
 	FocusedTabID       int
@@ -87,7 +89,10 @@ type LocalViewState struct {
 	StatusNotice       string
 	ConnState          ConnectionState
 	ConnRetryAttempt   int
+	ConnMaxAttempts    int
+	ConnNextRetry      time.Duration
 	ConnLastError      string
+	ExitReason         ExitReason
 	SearchActive       bool
 	SearchEditing      bool
 	SearchLocked       bool

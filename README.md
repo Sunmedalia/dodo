@@ -151,11 +151,15 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 
 ```sh
 dodo .                                 # 启动工作台（macOS/Linux 默认由守护进程保活）
-dodo --no-daemon .                     # 前台运行，不启用守护进程
+dodo --client-mode=structured .        # 结构化前后端分离模式（纯无头 --daemon-no-tui 后端 + clientapp 前端）
+dodo --no-daemon .                     # 前台运行，不启用守护进程（需 legacy 模式）
 dodo --list-daemons                    # 查看运行中的守护进程
 dodo --kill-daemon .                   # 停止当前目录的守护进程
 dodo --doctor                          # 检查工具链与内置 dodo Agent
 dodo --agent-run "explain main.go"     # 无头运行内置 dodo
+dodo-server --root .                   # 独立启动纯无头后端守护进程（make build-all）
+dodo-tui .                             # 独立启动结构化 RPC 前端连接后端（make build-all）
+dodo-agent --prompt "explain main.go"  # 独立无头原生 Agent CLI（make build-all）
 ```
 
 ## 多项目控制台
@@ -252,27 +256,39 @@ dodo mux attach                                    # 重新附着到交互式 TU
 
 ## 架构
 
+dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并通过 `python3 scripts/check_arch.py` 强制守护包边界：
+
 ```
-┌──────────────────────────────────────────────────────────┐
-│  internal/tui      表现层：Chrome · 三视图侧栏 · 分组 Menu │
-│                    多面板（Agent · Terminal · Diff · Files │
-│                    Inbox · Groups · Settings · Floating）  │
-├──────────────────────────────────────────────────────────┤
-│  internal/core     无头编排内核：WorkspaceManager · 布局 · │
-│                    Agent 控制器 · Review · Files · mux RPC │
-├──────────────────────────────────────────────────────────┤
-│  agent · terminal · review · git · daemon · workspace     │
-│  group · groupmcp · orchestration · inbox · syntax ·      │
-│  search · config                                          │
-└──────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────┐   ┌──────────────────────────────────────┐
+│  独立结构化前端 (cmd/dodo-tui)        │   │  独立原生 Agent (cmd/dodo-agent &     │
+│  internal/tui/clientapp (纯 tcell)   │   │  sdk/agent 可嵌入 Go SDK)             │
+│  └─ internal/client (RPC 客户端)     │   │  └─ internal/agent/runtime           │
+│     零 core / agent / SQLite 依赖    │   │     零 core / tui / daemon 依赖       │
+└──────────────────┬──────────────────┘   └──────────────────────────────────────┘
+                   │ internal/appport (纯标准库端口) + daemon RPC / 事件流
+┌──────────────────▼─────────────────────────────────────────────────────────────┐
+│  纯无头后端 (cmd/dodo-server · dodo --daemon-serve --daemon-no-tui)             │
+│  internal/core: DaemonHost · WorkspaceManager · 布局 · Review · Files · mux RPC │
+│  零 internal/tui / tcell 依赖，支持多客户端独立焦点、事件重放与断线无损重连          │
+├────────────────────────────────────────────────────────────────────────────────┤
+│  agentbackend · terminal · review · git · daemon · workspace · group ·         │
+│  groupmcp · orchestration · inbox · syntax · search · config                   │
+└────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **`internal/core`** 完全不依赖终端 UI，可独立进行竞态单测。
-- **`internal/tui`** 基于 `tcell/v3`，只负责渲染与输入。
+| 组件 | 说明 |
+|---|---|
+| **`dodo`** | 统一入口二进制，默认 `legacy` 附着模式以保证向后兼容；可通过 `--client-mode=structured`、`DODO_CLIENT_MODE=structured` 或配置 `"clientMode": "structured"` 启用结构化模式（自动拉起 `--daemon-no-tui` 无头后端并连接 `clientapp` 前端） |
+| **`dodo-server`** | 纯无头后端守护进程（零 `internal/tui` / `tcell` 依赖），独立提供控制面 RPC、事件订阅、会话快照与多 Agent 编排 |
+| **`dodo-tui`** | 独立结构化 TUI 前端客户端（零 `internal/core` / `internal/agent` / SQLite 依赖），支持 `--mode structured\|attach`、清晰的状态栏模式/连接徽标、自动重连与显式 Detach / Shutdown Daemon 语义 |
+| **`dodo-agent`** | 独立无头原生 Agent CLI，支持 `--prompt`、`--goal`、`--loop`、`--json`、`--approve-stdin` 与 `--list-sessions` |
+| **`sdk/agent`** | 面向外部 Go 应用的可嵌入 Agent SDK（`NewSession` / `ResumeSession` / `ListSessions`），不暴露或依赖任何 `internal/*` 包 |
+
+更多解耦部署、配置优先级与迁移指南见[前后端解耦架构与独立组件](docs/usage.md#前后端解耦架构与独立组件)。
 
 ## 配置
 
-配置文件位于系统的用户配置目录下的 `dodo/config.json`：
+配置文件位于系统的用户配置目录下的 `dodo/config.json`（或 `config.jsonc`）：
 
 | 平台 | 路径 |
 |---|---|
@@ -281,15 +297,18 @@ dodo mux attach                                    # 重新附着到交互式 TU
 | Windows | `%AppData%\dodo\config.json` |
 
 - 完整示例见 [`config.example.json`](config.example.json)。
+- **前后端模式切换**：在配置中设置 `"clientMode": "structured"`（默认 `"legacy"`），生效优先级为 `--client-mode` > `DODO_CLIENT_MODE` > 配置 `clientMode` > 默认 `legacy`。
 - API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json` 中，也可在应用内通过 `/apikey` 设置。
 - 从 v0.1.2 起，模型保存在 `nativeAgent.providers.<id>.models` 下。旧配置可直接读取，下次保存内置 Agent 设置时会自动迁移。详见[模型与 API Key](docs/usage.md#模型与-api-key)。
 
 ## 开发
 
 ```sh
-make build           # 构建
+make build           # 构建一体化 dodo 二进制
+make build-all       # 同时构建全部 4 个解耦二进制：dodo、dodo-agent、dodo-server、dodo-tui
+make lint-arch       # 运行架构边界与文件/接口约束检查（scripts/check_arch.py）
 make test            # go test ./...
-make check           # go test -race ./... && go vet ./...
+make check           # scripts/check_arch.py + go test -race ./... + go vet ./...
 make build-windows   # 交叉构建 Windows 版本（含版本资源）
 ```
 

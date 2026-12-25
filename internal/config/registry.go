@@ -168,6 +168,18 @@ func SettingMetadata() []SettingMeta {
 			PaletteAction: true,
 		},
 		{
+			ID:          "clientMode",
+			Path:        []string{"clientMode"},
+			Category:    "general",
+			Label:       "Interactive Client Mode",
+			Description: "Interactive TUI client architecture: legacy (attached server TUI) or structured (decoupled RPC clientapp + headless --daemon-no-tui backend)",
+			Keywords:    []string{"client", "mode", "structured", "legacy", "headless", "rpc", "clientapp", "febe"},
+			Type:        "string",
+			Enum:        []string{ClientModeLegacy, ClientModeStructured},
+			Default:     ClientModeLegacy,
+			Scope:       "both",
+		},
+		{
 			ID:          "secretBackend",
 			Path:        []string{"secretBackend"},
 			Category:    "secrets",

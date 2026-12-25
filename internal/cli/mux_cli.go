@@ -408,7 +408,9 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	var structured bool
+	var clientModeFlag string
 	fs.BoolVar(&structured, "structured", false, "attach using the independent structured RPC client (clientapp)")
+	fs.StringVar(&clientModeFlag, "client-mode", "", "interactive client UI mode: legacy or structured")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -416,7 +418,22 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		}
 		return 1, err
 	}
-	if err := checkInteractiveLaunch(); err != nil {
+	clientModeSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "client-mode" {
+			clientModeSet = true
+		}
+	})
+	if clientModeSet {
+		resolved, modeErr := ResolveClientMode(clientModeFlag, true, env.getenv)
+		if modeErr != nil {
+			return 2, modeErr
+		}
+		if structured && resolved == ClientModeLegacy {
+			return 2, errors.New("--structured cannot be combined with --client-mode=legacy")
+		}
+	}
+	if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
 		return 1, err
 	}
 	if len(posArgs) > 0 && g.Dir == "" {
@@ -435,6 +452,26 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if targetDir == "" {
 		targetDir, _, _ = daemon.ResolveTarget(g.Dir)
 	}
+	clientMode := ClientModeStructured
+	if !structured {
+		var cfgClientMode string
+		if !clientModeSet && strings.TrimSpace(env.getenv("DODO_CLIENT_MODE")) == "" {
+			wsRoot := targetDir
+			if g.Remote != "" {
+				wsRoot = ""
+			}
+			var cfgErr error
+			cfgClientMode, cfgErr = resolveConfiguredClientMode(g.ConfigPath, wsRoot)
+			if cfgErr != nil {
+				return 2, cfgErr
+			}
+		}
+		var modeErr error
+		clientMode, modeErr = ResolveClientModeWithConfig(clientModeFlag, clientModeSet, env.getenv, cfgClientMode)
+		if modeErr != nil {
+			return 2, modeErr
+		}
+	}
 	hooks := env.runtimeHooks()
 	if hooks.AttachMux == nil {
 		return 1, errors.New("interactive attach runtime is not available")
@@ -444,7 +481,7 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		SocketPath: rd.SocketPath,
 		TargetDir:  targetDir,
 		Remote:     g.Remote,
-		Structured: structured,
+		Structured: clientMode == ClientModeStructured,
 		Stderr:     env.Stderr,
 	})
 }

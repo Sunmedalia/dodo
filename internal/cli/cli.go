@@ -36,6 +36,13 @@ func checkInteractiveLaunch() error { return CheckInteractiveLaunch() }
 // ("legacy" or "structured") from the --client-mode flag and DODO_CLIENT_MODE
 // environment variable fallback (default "legacy").
 func ResolveClientMode(flagVal string, flagSet bool, getenv func(string) string) (string, error) {
+	return ResolveClientModeWithConfig(flagVal, flagSet, getenv, "")
+}
+
+// ResolveClientModeWithConfig resolves and validates the interactive client UI
+// mode ("legacy" or "structured") using strict precedence:
+// --client-mode flag > DODO_CLIENT_MODE env > config clientMode > default ("legacy").
+func ResolveClientModeWithConfig(flagVal string, flagSet bool, getenv func(string) string, configVal string) (string, error) {
 	source := "--client-mode"
 	raw := flagVal
 	if !flagSet {
@@ -44,10 +51,14 @@ func ResolveClientMode(flagVal string, flagSet bool, getenv func(string) string)
 		} else {
 			raw = os.Getenv("DODO_CLIENT_MODE")
 		}
-		if strings.TrimSpace(raw) == "" {
+		if strings.TrimSpace(raw) != "" {
+			source = "DODO_CLIENT_MODE"
+		} else if strings.TrimSpace(configVal) != "" {
+			raw = configVal
+			source = "config clientMode"
+		} else {
 			return ClientModeLegacy, nil
 		}
-		source = "DODO_CLIENT_MODE"
 	}
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	switch norm {
@@ -56,6 +67,22 @@ func ResolveClientMode(flagVal string, flagSet bool, getenv func(string) string)
 	default:
 		return "", fmt.Errorf("invalid %s value %q (must be %q or %q)", source, raw, ClientModeLegacy, ClientModeStructured)
 	}
+}
+
+func resolveConfiguredClientMode(cfgPath, wsRoot string) (string, error) {
+	cfg, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    cfgPath,
+		WorkspaceRoot: wsRoot,
+		SkipEnvLayer:  true,
+	})
+	if err != nil {
+		if errors.Is(err, config.ErrInvalidClientMode) {
+			return "", err
+		}
+		// Do not block attaching to an already-running daemon on unrelated transient config edit errors.
+		return "", nil
+	}
+	return cfg.ClientMode, nil
 }
 
 // RepairStartupHooks refreshes external agent hook binaries for root.
@@ -70,7 +97,14 @@ func repairStartupHooks(root string) { RepairStartupHooks(root) }
 // ResolveRootArg turns an optional file/dir CLI argument into an absolute
 // workspace root directory path.
 func ResolveRootArg(arg string) (string, error) {
+	return resolveRootArgWithGetwd(arg, os.Getwd)
+}
+
+func resolveRootArgWithGetwd(arg string, getwd func() (string, error)) (string, error) {
 	if strings.TrimSpace(arg) == "" {
+		if getwd != nil {
+			return getwd()
+		}
 		return os.Getwd()
 	}
 	abs, err := filepath.Abs(arg)
@@ -230,7 +264,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(stderr)
 
 	cfgFlag := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
-	clientModeFlag := fs.String("client-mode", "", "interactive client UI mode: legacy or structured (default legacy, fallback DODO_CLIENT_MODE)")
+	clientModeFlag := fs.String("client-mode", "", "interactive client UI mode: legacy or structured (precedence: --client-mode > DODO_CLIENT_MODE > config clientMode > legacy)")
 	doctor := fs.Bool("doctor", false, "check toolchain and built-in dodo agent")
 	noDaemon := fs.Bool("no-daemon", false, "run directly in foreground without background daemon")
 	noSession := fs.Bool("no-session", false, "skip automatic session restoration on startup")
@@ -325,7 +359,23 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		return 0, nil
 	}
 
+	configSet := false
+	clientModeSet := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "config":
+			configSet = true
+		case "client-mode":
+			clientModeSet = true
+		}
+	})
+
 	cfgPath := *cfgFlag
+	if !configSet {
+		if envCfg := strings.TrimSpace(env.getenv("DODO_CONFIG")); envCfg != "" {
+			cfgPath = envCfg
+		}
+	}
 	if abs, err := filepath.Abs(cfgPath); err == nil {
 		cfgPath = abs
 	}
@@ -353,12 +403,6 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		return 0, nil
 	}
 
-	clientModeSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "client-mode" {
-			clientModeSet = true
-		}
-	})
 	if clientModeSet {
 		if _, err := ResolveClientMode(*clientModeFlag, true, env.getenv); err != nil {
 			return 2, err
@@ -388,13 +432,25 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	isInteractive := strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "")
 	clientMode := ClientModeLegacy
 	if isInteractive {
+		var cfgClientMode string
+		if !clientModeSet && strings.TrimSpace(env.getenv("DODO_CLIENT_MODE")) == "" {
+			wsRoot := ""
+			if strings.TrimSpace(*remoteFlag) == "" {
+				wsRoot, _ = resolveRootArgWithGetwd(posArg, env.getwd)
+			}
+			var cfgErr error
+			cfgClientMode, cfgErr = resolveConfiguredClientMode(cfgPath, wsRoot)
+			if cfgErr != nil {
+				return 2, cfgErr
+			}
+		}
 		var err error
-		clientMode, err = ResolveClientMode(*clientModeFlag, clientModeSet, env.getenv)
+		clientMode, err = ResolveClientModeWithConfig(*clientModeFlag, clientModeSet, env.getenv, cfgClientMode)
 		if err != nil {
 			return 2, err
 		}
 		if *noDaemon && clientMode == ClientModeStructured {
-			return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon")
+			return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon (pass --client-mode=legacy for standalone foreground mode)")
 		}
 		if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
 			return 1, err

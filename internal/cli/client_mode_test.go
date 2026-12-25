@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,6 +65,60 @@ func TestResolveClientModeParsingAndPrecedence(t *testing.T) {
 	}
 }
 
+func TestResolveClientModeWithConfigPrecedence(t *testing.T) {
+	t.Parallel()
+
+	envWith := func(val string) func(string) string {
+		return func(k string) string {
+			if k == "DODO_CLIENT_MODE" {
+				return val
+			}
+			return ""
+		}
+	}
+
+	cases := []struct {
+		name      string
+		flagVal   string
+		flagSet   bool
+		envVal    string
+		configVal string
+		want      string
+		wantErr   string
+	}{
+		{name: "all_unset_defaults_legacy", want: ClientModeLegacy},
+		{name: "config_structured", configVal: "structured", want: ClientModeStructured},
+		{name: "config_legacy", configVal: "legacy", want: ClientModeLegacy},
+		{name: "config_case_and_space", configVal: "  STRUCTURED  ", want: ClientModeStructured},
+		{name: "env_overrides_config_to_legacy", envVal: "legacy", configVal: "structured", want: ClientModeLegacy},
+		{name: "env_overrides_config_to_structured", envVal: "structured", configVal: "legacy", want: ClientModeStructured},
+		{name: "flag_overrides_env_and_config", flagVal: "legacy", flagSet: true, envVal: "structured", configVal: "structured", want: ClientModeLegacy},
+		{name: "flag_overrides_invalid_config_and_env", flagVal: "structured", flagSet: true, envVal: "bad", configVal: "worse", want: ClientModeStructured},
+		{name: "env_overrides_invalid_config", envVal: "legacy", configVal: "worse", want: ClientModeLegacy},
+		{name: "invalid_config_error", configVal: "hybrid", wantErr: "config clientMode"},
+		{name: "invalid_env_beats_valid_config", envVal: "badenv", configVal: "structured", wantErr: "DODO_CLIENT_MODE"},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveClientModeWithConfig(tc.flagVal, tc.flagSet, envWith(tc.envVal), tc.configVal)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ResolveClientModeWithConfig(%q, %v, %q, %q) = (%q, %v), want error containing %q",
+						tc.flagVal, tc.flagSet, tc.envVal, tc.configVal, got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("ResolveClientModeWithConfig(%q, %v, %q, %q) = (%q, %v), want (%q, nil)",
+					tc.flagVal, tc.flagSet, tc.envVal, tc.configVal, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 	t.Parallel()
 	if !daemon.Supported() {
@@ -78,6 +133,7 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 			stdout        bytes.Buffer
 			stderr        bytes.Buffer
 		)
+		isolatedCfg := filepath.Join(t.TempDir(), "nonexistent-config.json")
 		app := New(Options{
 			Build: BuildInfo{Version: "0.2.0", BuildID: "test"},
 			Hooks: RuntimeHooks{
@@ -100,8 +156,16 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 			Env: MuxCLIEnv{
 				Stdout: &stdout,
 				Stderr: &stderr,
-				Getenv: func(k string) string { return envMap[k] },
-				Getwd:  func() (string, error) { return "/repo/project", nil },
+				Getenv: func(k string) string {
+					if v, ok := envMap[k]; ok {
+						return v
+					}
+					if k == "DODO_CONFIG" {
+						return isolatedCfg
+					}
+					return ""
+				},
+				Getwd: func() (string, error) { return "/repo/project", nil },
 			},
 		})
 		return app, &gotLocal, &gotRemote, &ranStandalone, &stdout, &stderr
@@ -250,6 +314,156 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 		// Explicit --client-mode=invalid MUST still fail with exit code 2 even on non-interactive commands.
 		if code, err := app.Run([]string{"--client-mode=invalid", "--list-daemons"}); code != 2 || err == nil || !strings.Contains(err.Error(), "--client-mode") {
 			t.Fatalf("explicit invalid --client-mode on --list-daemons = (%d, %v), want exit 2", code, err)
+		}
+	})
+}
+
+func TestRootAndMuxAttachClientModeConfigPrecedence(t *testing.T) {
+	t.Parallel()
+	if !daemon.Supported() {
+		t.Skip("daemon attach not supported on this platform")
+	}
+
+	dir := t.TempDir()
+	globalCfg := filepath.Join(dir, "config.jsonc")
+	wsRoot := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(filepath.Join(wsRoot, ".dodo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalCfg, []byte(`{"clientMode": "structured"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCLI := func(envMap map[string]string, args ...string) (int, error, AttachLocalRequest, AttachRemoteRequest, AttachMuxRequest, bool) {
+		var (
+			gotLocal      AttachLocalRequest
+			gotRemote     AttachRemoteRequest
+			gotMux        AttachMuxRequest
+			ranStandalone bool
+			stdout        bytes.Buffer
+			stderr        bytes.Buffer
+		)
+		fc := &fakeDaemonClient{
+			daemons: []daemon.Info{{
+				ID:         "d-cfg",
+				Root:       daemon.CanonicalPath(wsRoot),
+				SocketPath: "/tmp/d-cfg.sock",
+			}},
+		}
+		app := New(Options{
+			Client: fc,
+			Hooks: RuntimeHooks{
+				AttachLocal: func(req AttachLocalRequest) (int, error) {
+					gotLocal = req
+					return 0, nil
+				},
+				AttachRemote: func(req AttachRemoteRequest) (int, error) {
+					gotRemote = req
+					return 0, nil
+				},
+				AttachMux: func(req AttachMuxRequest) (int, error) {
+					gotMux = req
+					return 0, nil
+				},
+				RunStandalone: func(config.Config, string, string) error {
+					ranStandalone = true
+					return nil
+				},
+			},
+			Env: MuxCLIEnv{
+				Stdout: &stdout,
+				Stderr: &stderr,
+				Getenv: func(k string) string { return envMap[k] },
+				Getwd:  func() (string, error) { return wsRoot, nil },
+			},
+		})
+		code, err := app.Run(args)
+		return code, err, gotLocal, gotRemote, gotMux, ranStandalone
+	}
+
+	t.Run("global_config_structured_routes_local_and_remote", func(t *testing.T) {
+		code, err, local, _, _, _ := runCLI(nil, "--config", globalCfg, wsRoot)
+		if code != 0 || err != nil || local.ClientMode != ClientModeStructured {
+			t.Fatalf("local config structured = (%d, %v, %+v)", code, err, local)
+		}
+		code, err, _, remote, _, _ := runCLI(nil, "--config", globalCfg, "--remote", "dev@example.com", "/srv/app")
+		if code != 0 || err != nil || remote.ClientMode != ClientModeStructured {
+			t.Fatalf("remote config structured = (%d, %v, %+v)", code, err, remote)
+		}
+	})
+
+	t.Run("env_overrides_config_and_flag_overrides_env", func(t *testing.T) {
+		code, err, local, _, _, _ := runCLI(map[string]string{"DODO_CLIENT_MODE": "legacy"}, "--config", globalCfg, wsRoot)
+		if code != 0 || err != nil || local.ClientMode != ClientModeLegacy {
+			t.Fatalf("env legacy override = (%d, %v, %+v)", code, err, local)
+		}
+		code, err, local, _, _, _ = runCLI(map[string]string{"DODO_CLIENT_MODE": "legacy"}, "--config", globalCfg, "--client-mode=structured", wsRoot)
+		if code != 0 || err != nil || local.ClientMode != ClientModeStructured {
+			t.Fatalf("flag structured override = (%d, %v, %+v)", code, err, local)
+		}
+	})
+
+	t.Run("project_config_overrides_global_config", func(t *testing.T) {
+		projDir := filepath.Join(t.TempDir(), "proj")
+		if err := os.MkdirAll(filepath.Join(projDir, ".dodo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projDir, ".dodo", "config.jsonc"), []byte(`{"clientMode": "legacy"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, err, local, _, _, _ := runCLI(nil, "--config", globalCfg, projDir)
+		if code != 0 || err != nil || local.ClientMode != ClientModeLegacy {
+			t.Fatalf("project legacy override = (%d, %v, %+v)", code, err, local)
+		}
+	})
+
+	t.Run("no_daemon_conflicts_with_config_structured_unless_overridden_legacy", func(t *testing.T) {
+		code, err, _, _, _, standalone := runCLI(nil, "--config", globalCfg, "--no-daemon", wsRoot)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "--no-daemon") || standalone {
+			t.Fatalf("config structured + --no-daemon = (%d, %v, standalone=%v), want exit 2", code, err, standalone)
+		}
+		code, err, _, _, _, standalone = runCLI(nil, "--config", globalCfg, "--no-daemon", "--client-mode=legacy", wsRoot)
+		if code != 0 || err != nil || !standalone {
+			t.Fatalf("config structured + --no-daemon + --client-mode=legacy = (%d, %v, standalone=%v), want standalone", code, err, standalone)
+		}
+	})
+
+	t.Run("invalid_config_clientMode_returns_exit_2_while_unrelated_syntax_error_allows_attach", func(t *testing.T) {
+		badModeCfg := filepath.Join(t.TempDir(), "badmode.json")
+		if err := os.WriteFile(badModeCfg, []byte(`{"clientMode": "quantum"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, err, local, _, _, _ := runCLI(nil, "--config", badModeCfg, wsRoot)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "clientMode") || local.ClientMode != "" {
+			t.Fatalf("invalid config clientMode = (%d, %v, %+v), want exit 2", code, err, local)
+		}
+
+		brokenJSONCfg := filepath.Join(t.TempDir(), "broken.json")
+		if err := os.WriteFile(brokenJSONCfg, []byte(`{"theme": {`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, err, local, _, _, _ = runCLI(nil, "--config", brokenJSONCfg, wsRoot)
+		if code != 0 || err != nil || local.ClientMode != ClientModeLegacy {
+			t.Fatalf("transient syntax error should not block attach: (%d, %v, %+v)", code, err, local)
+		}
+	})
+
+	t.Run("mux_attach_honors_config_env_and_flags", func(t *testing.T) {
+		code, err, _, _, muxReq, _ := runCLI(nil, "mux", "attach", "--config", globalCfg, "--socket", "/tmp/d-cfg.sock", wsRoot)
+		if code != 0 || err != nil || !muxReq.Structured {
+			t.Fatalf("mux attach config structured = (%d, %v, %+v)", code, err, muxReq)
+		}
+		code, err, _, _, muxReq, _ = runCLI(map[string]string{"DODO_CLIENT_MODE": "legacy"}, "mux", "attach", "--config", globalCfg, "--socket", "/tmp/d-cfg.sock", wsRoot)
+		if code != 0 || err != nil || muxReq.Structured {
+			t.Fatalf("mux attach env legacy = (%d, %v, %+v)", code, err, muxReq)
+		}
+		code, err, _, _, muxReq, _ = runCLI(map[string]string{"DODO_CLIENT_MODE": "legacy"}, "mux", "attach", "--config", globalCfg, "--socket", "/tmp/d-cfg.sock", "--structured", wsRoot)
+		if code != 0 || err != nil || !muxReq.Structured {
+			t.Fatalf("mux attach --structured override = (%d, %v, %+v)", code, err, muxReq)
+		}
+		code, err, _, _, _, _ = runCLI(nil, "mux", "attach", "--structured", "--client-mode=legacy", "--socket", "/tmp/d-cfg.sock", wsRoot)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "--structured") {
+			t.Fatalf("mux attach conflicting flags = (%d, %v), want exit 2", code, err)
 		}
 	})
 }

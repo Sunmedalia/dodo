@@ -14,11 +14,13 @@ import (
 // Options configures an independent structured TUI client.
 type Options struct {
 	ClientID             string
+	ModeLabel            string
 	Client               appport.WorkbenchClient
 	Screen               tcell.Screen
 	Theme                ThemeName
 	ClipboardCopy        func(text string) error
 	OSC52Writer          io.Writer
+	OnShutdownDaemon     func(ctx context.Context, force bool) error
 	ReconnectBaseDelay   time.Duration
 	ReconnectMaxDelay    time.Duration
 	MaxReconnectAttempts int
@@ -31,12 +33,15 @@ type App struct {
 	screen  tcell.Screen
 	queries appport.WorkspaceQueryPort
 
-	mu        sync.RWMutex
-	theme     Theme
-	view      LocalViewState
-	workspace appport.WorkspaceSnapshot
-	draft     draftController
-	status    statusController
+	mu               sync.RWMutex
+	theme            Theme
+	view             LocalViewState
+	workspace        appport.WorkspaceSnapshot
+	draft            draftController
+	status           statusController
+	onShutdownDaemon func(ctx context.Context, force bool) error
+	exitReason       ExitReason
+	quitCh           chan struct{}
 
 	// Cohesive sub-views (each depends ONLY on its narrow appport interface(s)).
 	agent       *agentView
@@ -72,8 +77,11 @@ func New(opts Options) *App {
 			clipboardCopy: opts.ClipboardCopy,
 			osc52Writer:   opts.OSC52Writer,
 		},
+		onShutdownDaemon: opts.OnShutdownDaemon,
+		quitCh:           make(chan struct{}, 1),
 		view: LocalViewState{
 			ClientID:         cid,
+			ModeLabel:        normalizeModeLabel(opts.ModeLabel),
 			ActiveView:       ViewAgent,
 			TermSelectedLine: -1,
 			ConnState:        ConnDisconnected,
@@ -99,7 +107,10 @@ func (a *App) ViewState() LocalViewState {
 	cs := a.reconnect.Status()
 	v.ConnState = cs.State
 	v.ConnRetryAttempt = cs.RetryAttempt
+	v.ConnMaxAttempts = cs.MaxAttempts
+	v.ConnNextRetry = cs.NextRetryIn
 	v.ConnLastError = cs.LastError
+	v.ExitReason = a.ExitReason()
 	return v
 }
 

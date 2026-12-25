@@ -15,6 +15,7 @@ import (
 type CLIOverrides struct {
 	Theme        string
 	DefaultAgent string
+	ClientMode   string
 	ProviderID   string
 	Model        string
 	Mode         string
@@ -242,12 +243,12 @@ var (
 	topLevelCanonicalKeys = []string{
 		"$schema", "userName", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
-		"sessionRestore", "windowSizePolicy", "multiClientMode", "extraPaths", "tools", "theme",
+		"sessionRestore", "windowSizePolicy", "multiClientMode", "clientMode", "extraPaths", "tools", "theme",
 		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "groupPresets", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "terminalScrollback",
-		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode",
+		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode", "clientMode",
 		"theme", "agentReview", "nativeAgent",
 	}
 	themeAllowlist = []string{
@@ -326,6 +327,14 @@ func applyEnvLayer(c *Config) {
 			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring invalid DODO_ACTIVITY_ICONS=%q", icons))
 		}
 	}
+	if clientMode := strings.TrimSpace(os.Getenv("DODO_CLIENT_MODE")); clientMode != "" {
+		if norm, err := NormalizeClientMode(clientMode); err == nil {
+			c.ClientMode = norm
+			c.Sources["clientMode"] = SourceEnv
+		} else {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring invalid DODO_CLIENT_MODE=%q: %v", clientMode, err))
+		}
+	}
 }
 
 func applyCLILayer(c *Config, cli *CLIOverrides) {
@@ -338,6 +347,10 @@ func applyCLILayer(c *Config, cli *CLIOverrides) {
 	if a := strings.TrimSpace(cli.DefaultAgent); a != "" {
 		c.DefaultAgent = a
 		c.Sources["defaultAgent"] = SourceCLI
+	}
+	if cm := strings.TrimSpace(cli.ClientMode); cm != "" {
+		c.ClientMode = cm
+		c.Sources["clientMode"] = SourceCLI
 	}
 	if p := strings.TrimSpace(cli.ProviderID); p != "" {
 		c.NativeAgent.DefaultProvider = p
@@ -427,6 +440,11 @@ func finalizeLoadedConfig(c *Config) error {
 	default:
 		return fmt.Errorf("multiClientMode must be mirror or independent")
 	}
+	normClientMode, err := NormalizeClientMode(c.ClientMode)
+	if err != nil {
+		return err
+	}
+	c.ClientMode = normClientMode
 	if err := validateToolsMap("tools", c.Tools); err != nil {
 		return err
 	}
