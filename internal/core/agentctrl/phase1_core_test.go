@@ -38,7 +38,7 @@ func TestMCPAllowAlwaysMatchesDifferentRawInputWhileBashRemainsExact(t *testing.
 	}
 	done1 := make(chan acp.RequestPermissionResult, 1)
 	go func() {
-		res, _ := ctrl.requestPermission(context.Background(), mcpReq1)
+		res, _ := ctrl.RequestPermission(context.Background(), mcpReq1)
 		done1 <- res
 	}()
 	deadline := time.Now().Add(2 * time.Second)
@@ -63,7 +63,7 @@ func TestMCPAllowAlwaysMatchesDifferentRawInputWhileBashRemainsExact(t *testing.
 	// 2. Call the SAME MCP tool with DIFFERENT arguments: must auto-approve!
 	mcpReq2 := mcpReq1
 	mcpReq2.ToolCall.RawInput = json.RawMessage(`{"q":"second-different-query"}`)
-	res2, err := ctrl.requestPermission(context.Background(), mcpReq2)
+	res2, err := ctrl.RequestPermission(context.Background(), mcpReq2)
 	if err != nil || res2.Outcome.OptionID != "allow_always" {
 		t.Fatalf("expected MCP Allow always to auto-approve different args, got res=%+v err=%v", res2, err)
 	}

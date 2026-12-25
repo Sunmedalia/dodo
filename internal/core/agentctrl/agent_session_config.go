@@ -25,7 +25,7 @@ func mcpConfigChanged(prev, next config.Config, root string) bool {
 	return !reflect.DeepEqual(prev.AgentMCPSecrets, next.AgentMCPSecrets)
 }
 
-func (a *AgentController) launchMCPReconcile(cr *customBackendRunner, cfg config.Config) {
+func (c *sessionConfig) launchMCPReconcile(cr *customBackendRunner, cfg config.Config) {
 	if cr == nil || cr.sess == nil {
 		return
 	}
@@ -43,26 +43,26 @@ func (a *AgentController) launchMCPReconcile(cr *customBackendRunner, cfg config
 		if !applied {
 			return
 		}
-		a.mu.Lock()
-		if !a.closed && a.runner == cr {
-			a.mcpStatuses = statuses
+		c.ctrl.mu.Lock()
+		if !c.ctrl.closed && c.ctrl.runner == cr {
+			c.mcpStatuses = statuses
 			for _, note := range notes {
 				if strings.TrimSpace(note) != "" {
-					a.appendSystemLocked(note)
+					c.ctrl.transcriptStore.appendSystemLocked(note)
 				}
 			}
 		}
-		a.mu.Unlock()
-		a.emitNotify()
+		c.ctrl.mu.Unlock()
+		c.ctrl.emitNotify()
 	}()
 }
 
 // MCPStatus returns the latest live MCP server status snapshots for the active session.
-func (a *AgentController) MCPStatus() []agentport.MCPServerStatus {
-	a.mu.RLock()
-	cr, _ := a.runner.(*customBackendRunner)
-	cached := append([]agentport.MCPServerStatus(nil), a.mcpStatuses...)
-	a.mu.RUnlock()
+func (c *sessionConfig) MCPStatus() []agentport.MCPServerStatus {
+	c.ctrl.mu.RLock()
+	cr, _ := c.ctrl.runner.(*customBackendRunner)
+	cached := append([]agentport.MCPServerStatus(nil), c.mcpStatuses...)
+	c.ctrl.mu.RUnlock()
 	if cr != nil && cr.sess != nil {
 		if ms, ok := cr.sess.(MCPSession); ok {
 			return ms.MCPStatus()
@@ -72,10 +72,10 @@ func (a *AgentController) MCPStatus() []agentport.MCPServerStatus {
 }
 
 // ReconnectMCPServer reconnects one managed MCP server on the active session.
-func (a *AgentController) ReconnectMCPServer(ctx context.Context, serverID string) (string, error) {
-	a.mu.RLock()
-	cr, _ := a.runner.(*customBackendRunner)
-	a.mu.RUnlock()
+func (c *sessionConfig) ReconnectMCPServer(ctx context.Context, serverID string) (string, error) {
+	c.ctrl.mu.RLock()
+	cr, _ := c.ctrl.runner.(*customBackendRunner)
+	c.ctrl.mu.RUnlock()
 	if cr == nil || cr.sess == nil {
 		return "", fmt.Errorf("no active native agent session (send a prompt first)")
 	}
@@ -85,85 +85,74 @@ func (a *AgentController) ReconnectMCPServer(ctx context.Context, serverID strin
 	}
 	msg, err := ms.ReconnectMCPServer(ctx, serverID)
 	statuses := ms.MCPStatus()
-	a.mu.Lock()
-	if !a.closed && a.runner == cr {
-		a.mcpStatuses = statuses
+	c.ctrl.mu.Lock()
+	if !c.ctrl.closed && c.ctrl.runner == cr {
+		c.mcpStatuses = statuses
 	}
-	a.mu.Unlock()
-	a.emitNotify()
+	c.ctrl.mu.Unlock()
+	c.ctrl.emitNotify()
 	return msg, err
 }
 
-func (a *AgentController) UpdateConfig(cfg config.Config) {
-	a.updateConfig(cfg, false)
+// UpdateConfig applies updated configuration, hot-reloading live policy and runner config.
+func (c *sessionConfig) UpdateConfig(cfg config.Config) {
+	c.updateConfig(cfg, false)
 }
 
 // ReloadConfig applies fresh configuration and forces MCP reconciliation so
 // manual reloads also pick up edits to workspace .mcp.json / .dodo/mcp.json.
-func (a *AgentController) ReloadConfig(cfg config.Config) {
-	a.updateConfig(cfg, true)
+func (c *sessionConfig) ReloadConfig(cfg config.Config) {
+	c.updateConfig(cfg, true)
 }
 
-func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool) {
-	a.mu.Lock()
-	prevCfg := a.cfg
-	a.cfg = cfg
-	a.cfgVersion++
-	mcpChanged := forceMCPReconcile || mcpConfigChanged(prevCfg, cfg, a.root)
+func (c *sessionConfig) updateConfig(cfg config.Config, forceMCPReconcile bool) {
+	c.ctrl.mu.Lock()
+	prevCfg := c.cfg
+	c.cfg = cfg
+	c.cfgVersion++
+	mcpChanged := forceMCPReconcile || mcpConfigChanged(prevCfg, cfg, c.ctrl.root)
 	na := cfg.NativeAgent
-	a.reasoningEffort = na.ReasoningEffort
-	thinkMode := na.UI.EffectiveThinkingDisplay()
-	for i := range a.items {
-		it := &a.items[i]
-		if it.Kind != ItemThinking || it.Manual {
-			continue
+	c.reasoningEffort = na.ReasoningEffort
+	c.ctrl.transcriptStore.applyThinkingDisplayLocked(na.UI.EffectiveThinkingDisplay())
+	if !c.isNative {
+		if agCfg, ok := cfg.Agents[c.agentID]; ok {
+			c.agentName = agCfg.EffectiveName(c.agentID)
 		}
-		if it.Finished {
-			it.Collapsed = thinkMode != config.ThinkingDisplayExpanded
-		} else {
-			it.Collapsed = thinkMode == config.ThinkingDisplayCollapsed
-		}
-	}
-	a.markItemsDirtyLocked()
-	if !a.isNative {
-		if agCfg, ok := cfg.Agents[a.agentID]; ok {
-			a.agentName = agCfg.EffectiveName(a.agentID)
-		}
-		a.mu.Unlock()
-		a.emitNotify()
+		c.ctrl.mu.Unlock()
+		c.ctrl.emitNotify()
 		return
 	}
-	if a.modelOverridden {
-		pc, ok := na.Providers[a.providerID]
-		_, wasConfigured := prevCfg.NativeAgent.FindModel(a.providerID, a.model)
-		m, configured := na.FindModel(a.providerID, a.model)
+	if c.modelOverridden {
+		pc, ok := na.Providers[c.providerID]
+		_, wasConfigured := prevCfg.NativeAgent.FindModel(c.providerID, c.model)
+		m, configured := na.FindModel(c.providerID, c.model)
 		if !ok || pc.Disabled || m.Disabled || (wasConfigured && !configured) {
-			a.modelOverridden = false
+			c.modelOverridden = false
 		}
 	}
-	if a.runner == nil {
-		if !a.modeOverridden {
+	if c.ctrl.runner == nil {
+		if !c.modeOverridden {
 			if m := na.EffectiveMode(); m != "" {
-				a.mode = m
+				c.mode = m
 			}
 		}
-		b := a.activeAgentBackendLocked()
-		if !a.modelOverridden && (b == nil || b.Capabilities().Kind == "native") {
+		b := c.activeAgentBackendLocked()
+		if !c.modelOverridden && (b == nil || b.Capabilities().Kind == "native") {
 			pid, _, mod := config.ResolveActiveNativeProvider(na, cfg.AgentSecrets)
-			a.providerID = pid
-			a.model = mod
+			c.providerID = pid
+			c.model = mod
 		}
-		if a.turnActive {
-			a.pendingProviderRebuild = true
+		if c.ctrl.turnTracker.turnActive {
+			c.pendingProviderRebuild = true
 		}
-		a.mu.Unlock()
-		a.emitNotify()
+		c.ctrl.mu.Unlock()
+		c.ctrl.emitNotify()
 		return
 	}
-	cr, _ := a.runner.(*customBackendRunner)
-	if a.turnActive {
-		a.pendingProviderRebuild = true
-		a.mu.Unlock()
+	cr, _ := c.ctrl.runner.(*customBackendRunner)
+	if c.ctrl.turnTracker.turnActive {
+		c.pendingProviderRebuild = true
+		c.ctrl.mu.Unlock()
 		if cr != nil && cr.sess != nil {
 			// Immediately hot-apply non-blocking security policies (Web disable,
 			// command permissions, sensitive file policy, sandbox, cost cap, hooks)
@@ -172,21 +161,21 @@ func (a *AgentController) updateConfig(cfg config.Config, forceMCPReconcile bool
 				cs.ApplyLivePolicy(cfg)
 			}
 			if mcpChanged {
-				a.launchMCPReconcile(cr, cfg)
+				c.launchMCPReconcile(cr, cfg)
 			}
 		}
-		a.emitNotify()
+		c.ctrl.emitNotify()
 		return
 	}
-	a.mu.Unlock()
+	c.ctrl.mu.Unlock()
 
 	if cr != nil {
-		a.syncBackendRunnerConfig(cr)
+		c.syncBackendRunnerConfig(cr)
 		if mcpChanged {
-			a.launchMCPReconcile(cr, cfg)
+			c.launchMCPReconcile(cr, cfg)
 		}
 	}
-	a.emitNotify()
+	c.ctrl.emitNotify()
 }
 
 type backendConfigApplyResult struct {
@@ -196,7 +185,7 @@ type backendConfigApplyResult struct {
 	effort     string
 }
 
-func (a *AgentController) applyConfigToBackendRunner(
+func (c *sessionConfig) applyConfigToBackendRunner(
 	cr *customBackendRunner,
 	cfg config.Config,
 	curProvID, curModel, curMode string,
@@ -242,8 +231,8 @@ func (a *AgentController) applyConfigToBackendRunner(
 }
 
 // installBackendRunner reconciles any config updates that arrived while
-// openBackendRunner was running before publishing cr as a.runner.
-func (a *AgentController) installBackendRunner(ctx context.Context, init backendRunnerInit, postInstallLocked func(cr *customBackendRunner)) bool {
+// openBackendRunner was running before publishing cr as c.ctrl.runner.
+func (c *sessionConfig) installBackendRunner(ctx context.Context, init backendRunnerInit, postInstallLocked func(cr *customBackendRunner)) bool {
 	cr := init.runner
 	appliedVer := init.cfgVersion
 	curProvID := init.providerID
@@ -252,71 +241,62 @@ func (a *AgentController) installBackendRunner(ctx context.Context, init backend
 	curEffort := init.effort
 	needMCPReconcile := false
 
-	a.rebuildMu.Lock()
-	defer a.rebuildMu.Unlock()
+	c.ctrl.rebuildMu.Lock()
+	defer c.ctrl.rebuildMu.Unlock()
 
 	for {
-		a.mu.Lock()
-		if a.closed || (ctx != nil && ctx.Err() != nil) {
-			a.mu.Unlock()
+		c.ctrl.mu.Lock()
+		if c.ctrl.closed || (ctx != nil && ctx.Err() != nil) {
+			c.ctrl.mu.Unlock()
 			cr.Close()
 			return false
 		}
-		targetVer := a.cfgVersion
+		targetVer := c.cfgVersion
 		if targetVer == appliedVer {
-			if a.turnActive && a.modeOverridden && a.mode != curMode {
-				selected := a.mode
-				a.mu.Unlock()
+			if c.ctrl.turnTracker.turnActive && c.modeOverridden && c.mode != curMode {
+				selected := c.mode
+				c.ctrl.mu.Unlock()
 				err := cr.SetMode(selected)
 				if err == nil {
 					curMode = selected
 					continue
 				}
 				cr.Close()
-				a.finishTurnError(err)
+				c.ctrl.turnTracker.finishTurnError(err)
 				return false
 			}
-			prev := a.runner
+			prev := c.ctrl.runner
 			var prevPB PermissionBrokerSession
 			var prevLocalPerms []*PendingPermission
 			if prev != nil && prev != cr {
-				prevPB, prevLocalPerms = a.takePermissionsForCancelLocked(prev)
-				a.mcpStatuses = nil
+				prevPB, prevLocalPerms = c.ctrl.permissionBroker.takePermissionsForCancelLocked(prev)
+				c.mcpStatuses = nil
 			}
-			a.runner = cr
+			c.ctrl.runner = cr
 			if cr != nil && cr.sess != nil {
 				if gl, ok := cr.sess.(GoalLoopSession); ok {
-					a.goalState = contract.CloneGoalState(gl.GoalState())
+					c.ctrl.turnTracker.goalState = contract.CloneGoalState(gl.GoalState())
 				}
 				if pb, ok := cr.sess.(PermissionBrokerSession); ok {
-					if sid := pb.InstanceID(); sid != "" {
-						a.instanceID = sid
-					}
+					c.ctrl.permissionBroker.setInstanceIDLocked(pb.InstanceID())
 				}
 			}
-			a.sessionSeq++
-			a.providerID = curProvID
-			a.model = curModel
-			a.mode = curMode
-			a.reasoningEffort = curEffort
-			a.appliedCfgVersion = appliedVer
-			a.pendingProviderRebuild = false
+			c.ctrl.sessionSeq++
+			c.providerID = curProvID
+			c.model = curModel
+			c.mode = curMode
+			c.reasoningEffort = curEffort
+			c.appliedCfgVersion = appliedVer
+			c.pendingProviderRebuild = false
 			if postInstallLocked != nil {
 				postInstallLocked(cr)
 			}
-			cfgSnap := a.cfg
-			scope := AgentToolScope{
-				IsGroupMember:      a.toolScopeGroupMember,
-				IsGroupAdmin:       a.toolScopeGroupAdmin,
-				IsDispatchedWorker: a.toolScopeDispatchedWorker,
-			}
-			if !scope.IsDispatchedWorker && envVarValue(a.muxEnv, "DODO_DISPATCH_ID") != "" {
-				scope.IsDispatchedWorker = true
-			}
-			staticExt := a.staticSystemExt
-			compFocus := a.compactionFocus
-			msgTTL := a.messageCacheTTL
-			a.mu.Unlock()
+			cfgSnap := c.cfg
+			scope := c.effectiveToolScopeLocked()
+			staticExt := c.staticSystemExt
+			compFocus := c.compactionFocus
+			msgTTL := c.messageCacheTTL
+			c.ctrl.mu.Unlock()
 
 			cancelPermissionsUnlocked(prevPB, prevLocalPerms)
 			if cr != nil && cr.sess != nil {
@@ -337,19 +317,19 @@ func (a *AgentController) installBackendRunner(ctx context.Context, init backend
 				prev.Close()
 			}
 			if needMCPReconcile {
-				a.launchMCPReconcile(cr, cfgSnap)
+				c.launchMCPReconcile(cr, cfgSnap)
 			}
 			return true
 		}
-		cfg := a.cfg
-		overridden := a.modelOverridden
-		modeOverridden := a.modeOverridden
-		overrideProvID := a.providerID
-		overrideModel := a.model
-		factory := a.providerFactory
-		a.mu.Unlock()
+		cfg := c.cfg
+		overridden := c.modelOverridden
+		modeOverridden := c.modeOverridden
+		overrideProvID := c.providerID
+		overrideModel := c.model
+		factory := c.providerFactory
+		c.ctrl.mu.Unlock()
 
-		res := a.applyConfigToBackendRunner(cr, cfg, overrideProvID, overrideModel, curMode, overridden, modeOverridden, factory)
+		res := c.applyConfigToBackendRunner(cr, cfg, overrideProvID, overrideModel, curMode, overridden, modeOverridden, factory)
 		curProvID = res.providerID
 		curModel = res.model
 		curMode = res.mode
@@ -359,57 +339,51 @@ func (a *AgentController) installBackendRunner(ctx context.Context, init backend
 	}
 }
 
-func (a *AgentController) syncBackendRunnerConfig(cr *customBackendRunner) {
+func (c *sessionConfig) syncBackendRunnerConfig(cr *customBackendRunner) {
 	if cr == nil {
 		return
 	}
-	a.rebuildMu.Lock()
-	defer a.rebuildMu.Unlock()
+	c.ctrl.rebuildMu.Lock()
+	defer c.ctrl.rebuildMu.Unlock()
 
 	for {
-		a.mu.Lock()
-		if a.closed || a.runner != cr || a.turnActive {
-			a.mu.Unlock()
+		c.ctrl.mu.Lock()
+		if c.ctrl.closed || c.ctrl.runner != cr || c.ctrl.turnTracker.turnActive {
+			c.ctrl.mu.Unlock()
 			return
 		}
-		targetVer := a.cfgVersion
-		if a.appliedCfgVersion == targetVer && !a.pendingProviderRebuild {
-			a.mu.Unlock()
+		targetVer := c.cfgVersion
+		if c.appliedCfgVersion == targetVer && !c.pendingProviderRebuild {
+			c.ctrl.mu.Unlock()
 			return
 		}
-		cfg := a.cfg
-		curProvID := a.providerID
-		curModel := a.model
-		curMode := a.mode
-		overridden := a.modelOverridden
-		modeOverridden := a.modeOverridden
-		factory := a.providerFactory
-		a.mu.Unlock()
+		cfg := c.cfg
+		curProvID := c.providerID
+		curModel := c.model
+		curMode := c.mode
+		overridden := c.modelOverridden
+		modeOverridden := c.modeOverridden
+		factory := c.providerFactory
+		c.ctrl.mu.Unlock()
 
-		res := a.applyConfigToBackendRunner(cr, cfg, curProvID, curModel, curMode, overridden, modeOverridden, factory)
+		res := c.applyConfigToBackendRunner(cr, cfg, curProvID, curModel, curMode, overridden, modeOverridden, factory)
 
-		a.mu.Lock()
-		if a.closed || a.runner != cr {
-			a.mu.Unlock()
+		c.ctrl.mu.Lock()
+		if c.ctrl.closed || c.ctrl.runner != cr {
+			c.ctrl.mu.Unlock()
 			return
 		}
-		a.providerID = res.providerID
-		a.model = res.model
-		if !a.modeOverridden {
-			a.mode = res.mode
+		c.providerID = res.providerID
+		c.model = res.model
+		if !c.modeOverridden {
+			c.mode = res.mode
 		}
-		if a.cfgVersion == targetVer {
-			a.appliedCfgVersion = targetVer
-			a.pendingProviderRebuild = false
-			a.mu.Unlock()
+		if c.cfgVersion == targetVer {
+			c.appliedCfgVersion = targetVer
+			c.pendingProviderRebuild = false
+			c.ctrl.mu.Unlock()
 			return
 		}
-		a.mu.Unlock()
+		c.ctrl.mu.Unlock()
 	}
-}
-
-func (a *AgentController) RunningNative() bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.turnActive && a.isNative
 }
