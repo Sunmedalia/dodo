@@ -1,0 +1,356 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	externalbackend "dodo/internal/agentbackend/external"
+	nativebackend "dodo/internal/agentbackend/native"
+	"dodo/internal/appport"
+	"dodo/internal/cli"
+	"dodo/internal/client"
+	"dodo/internal/clipboard"
+	"dodo/internal/config"
+	"dodo/internal/core"
+	"dodo/internal/daemon"
+	"dodo/internal/server"
+	"dodo/internal/tui/tty"
+	uiapp "dodo/internal/ui/app"
+	"github.com/gdamore/tcell/v3"
+)
+
+func runWithDaemonV2(cfgPath, root string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
+	cli.RepairStartupHooks(root)
+	return runWithDaemonV2With(cfgPath, root, noSession, resumeID, build, cli.ProjectSocketWithOptions, func(sockPath, cfgPath, root string) (int, error) {
+		return runV2Client(v2ClientRequest{
+			SocketPath: sockPath,
+			ConfigPath: cfgPath,
+			Root:       root,
+			ModeLabel:  "v2/headless",
+			Stderr:     os.Stderr,
+		})
+	})
+}
+
+func runWithDaemonV2With(
+	cfgPath, root string,
+	noSession bool,
+	resumeID string,
+	build cli.BuildInfo,
+	resolveSocket func(cfgPath, targetDir string, opts cli.ProjectSocketOptions) (string, bool, string, error),
+	runClient func(sockPath, cfgPath, root string) (int, error),
+) (int, error) {
+	var upgradeHint string
+	opts := cli.ProjectSocketOptions{
+		NoSession: noSession,
+		ResumeID:  resumeID,
+		Exact:     false,
+		NoTUI:     true,
+		Build:     build,
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		sock, existing, hint, err := resolveSocket(cfgPath, root, opts)
+		if err != nil {
+			return 1, err
+		}
+		upgradeHint = hint
+		code, attachErr := runClient(sock, cfgPath, root)
+		if attachErr != nil && attempt == 0 && existing && isRetryableStructuredAttachError(attachErr) {
+			upgradeHint = ""
+			continue
+		}
+		if upgradeHint != "" {
+			fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
+		}
+		if attachErr != nil {
+			return code, fmt.Errorf("v2 workbench client (%s): %w (verify daemon status with 'dodo --list-daemons' or restart via 'dodo mux start')", sock, attachErr)
+		}
+		return code, nil
+	}
+	return 1, errors.New("failed to attach v2 workbench client to daemon")
+}
+
+type v2ClientRequest struct {
+	SocketPath string
+	ConfigPath string
+	Root       string
+	RemoteHost string
+	RemoteDir  string
+	ModeLabel  string
+	Stderr     io.Writer
+}
+
+type v2ClientDeps struct {
+	openTTY        func() (tcell.Tty, error)
+	newScreen      func(devTty tcell.Tty) (tcell.Screen, *tty.ColorTty, error)
+	newClient      func(endpoint string, opts client.Options) appport.WorkbenchClient
+	notifyContext  func(parent context.Context) (context.Context, context.CancelFunc)
+	shutdownDaemon func(endpoint string, opts daemon.ShutdownOptions) error
+	clipboardCopy  func(string) error
+	runV2          func(ctx context.Context, screen tcell.Screen, opts uiapp.Options) (string, error)
+}
+
+func defaultV2ClientDeps() v2ClientDeps {
+	return v2ClientDeps{
+		openTTY: tcell.NewDevTty,
+		newScreen: func(devTty tcell.Tty) (tcell.Screen, *tty.ColorTty, error) {
+			colorTTY := tty.NewColorTty(tty.NewInputTty(devTty, os.Getenv("TERM")))
+			scr, err := tcell.NewTerminfoScreenFromTty(colorTTY)
+			if err != nil {
+				return nil, nil, err
+			}
+			return scr, colorTTY, nil
+		},
+		newClient: client.NewRPCClient,
+		notifyContext: func(parent context.Context) (context.Context, context.CancelFunc) {
+			return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+		},
+		shutdownDaemon: daemon.RequestShutdownWithOptions,
+		clipboardCopy:  defaultClipboardCopy,
+		runV2:          uiapp.RunWithReason,
+	}
+}
+
+func (d v2ClientDeps) withDefaults() v2ClientDeps {
+	def := defaultV2ClientDeps()
+	if d.openTTY == nil {
+		d.openTTY = def.openTTY
+	}
+	if d.newScreen == nil {
+		d.newScreen = def.newScreen
+	}
+	if d.newClient == nil {
+		d.newClient = def.newClient
+	}
+	if d.notifyContext == nil {
+		d.notifyContext = def.notifyContext
+	}
+	if d.shutdownDaemon == nil {
+		d.shutdownDaemon = def.shutdownDaemon
+	}
+	if d.clipboardCopy == nil {
+		d.clipboardCopy = def.clipboardCopy
+	}
+	if d.runV2 == nil {
+		d.runV2 = def.runV2
+	}
+	return d
+}
+
+func defaultClipboardCopy(text string) error {
+	if text == "" {
+		return nil
+	}
+	cb := &clipboard.Clipboard{}
+	cb.WritePlatformOnly(text)
+	return nil
+}
+
+func resolveV2ThemeFromConfig(cfg config.Config) string {
+	switch strings.ToLower(strings.TrimSpace(cfg.Theme.Mode)) {
+	case "dark":
+		return "dark"
+	case "light":
+		return "light"
+	case "high-contrast", "high_contrast", "highcontrast", "hc":
+		return "high-contrast"
+	default:
+		return "auto"
+	}
+}
+
+func runV2Client(req v2ClientRequest) (int, error) {
+	return runV2ClientWith(req, defaultV2ClientDeps())
+}
+
+func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
+	deps = deps.withDefaults()
+	stderr := req.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+
+	devTty, err := deps.openTTY()
+	if err != nil {
+		return 1, err
+	}
+	screen, colorTTY, err := deps.newScreen(devTty)
+	if err != nil {
+		_ = devTty.Close()
+		return 1, err
+	}
+	if err := screen.Init(); err != nil {
+		_ = devTty.Close()
+		return 1, err
+	}
+	defer screen.Fini()
+	if colorTTY != nil {
+		defer colorTTY.DisableColorSchemeNotifications()
+	}
+
+	themeName := "auto"
+	mouseCapture := true
+	if req.ConfigPath != "" || req.Root != "" {
+		if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
+			GlobalPath:    req.ConfigPath,
+			WorkspaceRoot: req.Root,
+		}); cfgErr == nil {
+			themeName = resolveV2ThemeFromConfig(cfg)
+			mouseCapture = cfg.MouseCapture
+		}
+	}
+
+	if mouseCapture {
+		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+	}
+	screen.EnablePaste()
+	screen.EnableFocus()
+	if colorTTY != nil {
+		colorTTY.RequestColors()
+		colorTTY.EnableColorSchemeNotifications()
+	}
+
+	modeLabel := strings.TrimSpace(req.ModeLabel)
+	if modeLabel == "" {
+		if req.RemoteHost != "" || strings.HasPrefix(strings.TrimSpace(req.SocketPath), "ssh://") {
+			modeLabel = "v2/ssh"
+		} else {
+			modeLabel = "v2/headless"
+		}
+	}
+
+	var oscWriter io.Writer
+	if colorTTY != nil {
+		oscWriter = colorTTY
+	}
+
+	ctx, stop := deps.notifyContext(context.Background())
+	defer stop()
+	cid := fmt.Sprintf("dodo-v2-%d", os.Getpid())
+	reason, runErr := deps.runV2(ctx, screen, uiapp.Options{
+		Client:        deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
+		PaneFactory:   uiapp.DefaultPaneFactory(),
+		ThemeName:     themeName,
+		ModeLabel:     modeLabel,
+		ClientID:      cid,
+		ClipboardCopy: deps.clipboardCopy,
+		OSC52Writer:   oscWriter,
+		Version:       version,
+		OnShutdownDaemon: func(_ context.Context, force bool) error {
+			return deps.shutdownDaemon(req.SocketPath, daemon.ShutdownOptions{
+				Force:       force,
+				IdleOnly:    !force,
+				KeepSession: true,
+				Timeout:     5 * time.Second,
+			})
+		},
+	})
+	if runErr != nil {
+		return 1, runErr
+	}
+	printV2ExitNotice(stderr, req, reason)
+	return 0, nil
+}
+
+func runStandaloneV2(cfg config.Config, target, resumeID string) error {
+	root, err := cli.ResolveRootArg(target)
+	if err != nil {
+		return err
+	}
+	devTty, err := tcell.NewDevTty()
+	if err != nil {
+		return err
+	}
+	cli.RepairStartupHooks(root)
+	inputTTY := tty.NewInputTty(devTty, os.Getenv("TERM"))
+	colorTTY := tty.NewColorTty(inputTTY)
+	screen, err := tcell.NewTerminfoScreenFromTty(colorTTY)
+	if err != nil {
+		_ = devTty.Close()
+		return err
+	}
+	if err = screen.Init(); err != nil {
+		_ = devTty.Close()
+		return err
+	}
+	defer screen.Fini()
+	defer colorTTY.DisableColorSchemeNotifications()
+
+	if cfg.MouseCapture {
+		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+	}
+	screen.EnablePaste()
+	screen.EnableFocus()
+	colorTTY.RequestColors()
+	colorTTY.EnableColorSchemeNotifications()
+
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:                  root,
+		Config:                cfg,
+		AgentBackend:          nativebackend.New(),
+		ExternalAgentBackends: externalbackend.DefaultBackends(),
+		Version:               version,
+		BuildID:               buildID,
+	})
+	defer mgr.Close()
+
+	_ = server.ApplyStartupResume(mgr, resumeID)
+	localClient := server.NewLocalAppClient(mgr)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return uiapp.Run(ctx, screen, uiapp.Options{
+		Client:        localClient,
+		PaneFactory:   uiapp.DefaultPaneFactory(),
+		ThemeName:     resolveV2ThemeFromConfig(cfg),
+		ModeLabel:     "v2/standalone",
+		ClientID:      fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
+		ClipboardCopy: defaultClipboardCopy,
+		OSC52Writer:   colorTTY,
+		Version:       version,
+	})
+}
+
+func printV2ExitNotice(w io.Writer, req v2ClientRequest, reason string) {
+	if w == nil {
+		return
+	}
+	switch reason {
+	case "shutdown":
+		if req.RemoteHost != "" {
+			if req.RemoteDir != "" {
+				fmt.Fprintf(w, "Stopped remote dodo daemon on %s (%s).\n", req.RemoteHost, req.RemoteDir)
+			} else {
+				fmt.Fprintf(w, "Stopped remote dodo daemon on %s.\n", req.RemoteHost)
+			}
+			return
+		}
+		if req.Root != "" {
+			fmt.Fprintf(w, "Stopped headless dodo daemon (%s).\n", req.Root)
+			return
+		}
+		fmt.Fprintln(w, "Stopped headless dodo daemon.")
+	case "detach", "context canceled", "screen closed":
+		if req.RemoteHost != "" {
+			if req.RemoteDir != "" {
+				fmt.Fprintf(w, "Detached from remote dodo daemon on %s (%s). Backend continues running. Reattach with: dodo --ui=v2 --remote %s %s\n", req.RemoteHost, req.RemoteDir, req.RemoteHost, req.RemoteDir)
+			} else {
+				fmt.Fprintf(w, "Detached from remote dodo daemon on %s. Backend continues running. Reattach with: dodo --ui=v2 --remote %s\n", req.RemoteHost, req.RemoteHost)
+			}
+			return
+		}
+		if req.Root != "" {
+			fmt.Fprintf(w, "Detached from headless dodo daemon (%s). Backend continues running in background. Reattach with: dodo --ui=v2 %s\n", req.Root, req.Root)
+			return
+		}
+		fmt.Fprintln(w, "Detached from headless dodo daemon. Backend continues running in background.")
+	}
+}

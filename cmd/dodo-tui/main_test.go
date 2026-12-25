@@ -422,3 +422,76 @@ func TestAttachModeWiringAndDetachHandling(t *testing.T) {
 		}
 	})
 }
+
+func TestUIVersionFlagAndV2Routing(t *testing.T) {
+	t.Run("invalid ui flag and env rejected", func(t *testing.T) {
+		var stderr bytes.Buffer
+		code, err := runWithDeps([]string{"--ui", "v9", "--socket", "/tmp/dodo.sock"}, runtimeDeps{stderr: &stderr})
+		if code != 1 || err == nil || !strings.Contains(err.Error(), `unknown --ui "v9"`) {
+			t.Fatalf("invalid --ui returned (%d, %v)", code, err)
+		}
+
+		code, err = runWithDeps([]string{"--socket", "/tmp/dodo.sock"}, runtimeDeps{
+			stderr: &stderr,
+			getenv: func(k string) string {
+				if k == "DODO_UI" {
+					return "bad"
+				}
+				return ""
+			},
+		})
+		if code != 1 || err == nil || !strings.Contains(err.Error(), `unknown DODO_UI "bad"`) {
+			t.Fatalf("invalid DODO_UI returned (%d, %v)", code, err)
+		}
+	})
+
+	t.Run("ui v2 flag and DODO_UI env dispatch runV2 with auto theme and notices", func(t *testing.T) {
+		var stderr bytes.Buffer
+		var gotOpts v2RunOptions
+		code, err := runWithDeps([]string{"--ui=v2", "--socket", "ssh://dev@host/repo", "--client-id", "c-v2"}, runtimeDeps{
+			stderr:    &stderr,
+			openTTY:   func() (tcell.Tty, error) { return &stubTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, error) { return newTestScreen(t), nil },
+			newClient: func(string, client.Options) appport.WorkbenchClient { return appport.WorkbenchClient{} },
+			runV2: func(_ context.Context, _ tcell.Screen, opts v2RunOptions) (string, error) {
+				gotOpts = opts
+				return "detach", nil
+			},
+		})
+		if code != 0 || err != nil {
+			t.Fatalf("--ui=v2 returned (%d, %v)", code, err)
+		}
+		if gotOpts.ThemeName != "auto" || gotOpts.ModeLabel != "v2/ssh" || gotOpts.ClientID != "c-v2" {
+			t.Fatalf("unexpected v2 opts: %+v", gotOpts)
+		}
+		if !strings.Contains(stderr.String(), "dodo-tui --ui=v2 --socket ssh://dev@host/repo") {
+			t.Fatalf("expected v2 reattach hint in stderr, got %q", stderr.String())
+		}
+
+		// DODO_UI=v2 env fallback with high-contrast theme + shutdown notice.
+		stderr.Reset()
+		gotOpts = v2RunOptions{}
+		code, err = runWithDeps([]string{"--theme", "high-contrast", "--socket", "/tmp/dodo.sock"}, runtimeDeps{
+			stderr: &stderr,
+			getenv: func(k string) string {
+				if k == "DODO_UI" {
+					return "v2"
+				}
+				return ""
+			},
+			openTTY:   func() (tcell.Tty, error) { return &stubTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, error) { return newTestScreen(t), nil },
+			newClient: func(string, client.Options) appport.WorkbenchClient { return appport.WorkbenchClient{} },
+			runV2: func(_ context.Context, _ tcell.Screen, opts v2RunOptions) (string, error) {
+				gotOpts = opts
+				return "shutdown", nil
+			},
+		})
+		if code != 0 || err != nil || gotOpts.ThemeName != "high-contrast" || gotOpts.ModeLabel != "v2" {
+			t.Fatalf("DODO_UI=v2 high-contrast = (%d, %v, opts=%+v)", code, err, gotOpts)
+		}
+		if !strings.Contains(stderr.String(), "Stopped dodo daemon (/tmp/dodo.sock)") {
+			t.Fatalf("expected stopped notice, got %q", stderr.String())
+		}
+	})
+}
