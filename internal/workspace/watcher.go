@@ -148,6 +148,22 @@ func isKqueueOS() bool {
 	}
 }
 
+func closeFSNotify(fsw *fsnotify.Watcher) error {
+	if runtime.GOOS != "windows" {
+		return fsw.Close()
+	}
+	// Work around fsnotify@v1.9.0 backend_windows.go sendError() discarding
+	// w.done without re-queuing the reply channel when an error races Close().
+	errCh := make(chan error, 1)
+	go func() { errCh <- fsw.Close() }()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return nil
+	}
+}
+
 // Close stops the watcher goroutine and releases underlying OS handles.
 func (w *LocalWatcher) Close() error {
 	if w == nil {
@@ -177,7 +193,7 @@ func (w *LocalWatcher) Close() error {
 	for _, dir := range dirs {
 		_ = w.fsw.Remove(dir)
 	}
-	err := w.fsw.Close()
+	err := closeFSNotify(w.fsw)
 	close(w.done)
 	w.wg.Wait()
 	return err

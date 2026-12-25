@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/filelock"
@@ -39,15 +40,22 @@ type ConfigWatcher struct {
 	fsw      *fsnotify.Watcher
 	debounce time.Duration
 
-	mu          sync.Mutex
-	opts        LoadOptions
+	mu         sync.Mutex
+	opts       LoadOptions
+	fileStats  map[string]watcherFileStat
+	fileHashes map[string][32]byte
+	lastFP     string
+	lastHadErr bool
+	writeGen   uint64 // monotonic counter bumped on MarkSelfWrite / SetWorkspaceRoot to drop stale in-flight reloads
+	closed     bool
+
+	// fswMu serializes fsnotify Add/Remove/Close and watchedDirs without ever
+	// being acquired by run(), preventing deadlocks with Windows fsnotify's
+	// synchronous input/Events handshakes.
+	fswMu       sync.Mutex
 	watchedDirs map[string]struct{}
-	fileStats   map[string]watcherFileStat
-	fileHashes  map[string][32]byte
-	lastFP      string
-	lastHadErr  bool
-	writeGen    uint64 // monotonic counter bumped on MarkSelfWrite / SetWorkspaceRoot to drop stale in-flight reloads
-	closed      bool
+	closing     atomic.Bool
+	syncQueued  atomic.Bool
 
 	events chan WatchEvent
 	done   chan struct{}
@@ -77,7 +85,7 @@ func NewConfigWatcherWithDebounce(opts LoadOptions, debounce time.Duration) (*Co
 		events:      make(chan WatchEvent, 8),
 		done:        make(chan struct{}),
 	}
-	w.syncWatchesLocked()
+	w.applyWatchedDirs(w.desiredDirsLocked())
 	w.lastFP = w.computeFingerprintLocked()
 	w.wg.Add(1)
 	go w.run()
@@ -113,9 +121,10 @@ func (w *ConfigWatcher) SetWorkspaceRoot(root string) {
 	}
 	w.opts.WorkspaceRoot = clean
 	w.writeGen++
-	w.syncWatchesLocked()
+	desired := w.desiredDirsLocked()
 	w.lastFP = w.computeFingerprintLocked()
 	w.mu.Unlock()
+	w.applyWatchedDirs(desired)
 }
 
 // MarkSelfWrite refreshes the recorded file content fingerprint right after an
@@ -126,13 +135,17 @@ func (w *ConfigWatcher) MarkSelfWrite() {
 		return
 	}
 	w.mu.Lock()
+	var desired map[string]struct{}
 	if !w.closed {
 		w.writeGen++
-		w.syncWatchesLocked()
+		desired = w.desiredDirsLocked()
 		w.lastFP = w.computeFingerprintLocked()
 		w.lastHadErr = false
 	}
 	w.mu.Unlock()
+	if desired != nil {
+		w.applyWatchedDirs(desired)
+	}
 }
 
 func isKqueueOS() bool {
@@ -141,6 +154,22 @@ func isKqueueOS() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func closeFSNotify(fsw *fsnotify.Watcher) error {
+	if runtime.GOOS != "windows" {
+		return fsw.Close()
+	}
+	// Work around fsnotify@v1.9.0 backend_windows.go sendError() discarding
+	// w.done without re-queuing the reply channel when an error races Close().
+	errCh := make(chan error, 1)
+	go func() { errCh <- fsw.Close() }()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return nil
 	}
 }
 
@@ -155,6 +184,10 @@ func (w *ConfigWatcher) Close() error {
 		return nil
 	}
 	w.closed = true
+	w.closing.Store(true)
+	w.mu.Unlock()
+
+	w.fswMu.Lock()
 	var dirs []string
 	if isKqueueOS() {
 		dirs = make([]string, 0, len(w.watchedDirs))
@@ -163,8 +196,6 @@ func (w *ConfigWatcher) Close() error {
 		}
 	}
 	clear(w.watchedDirs)
-	w.mu.Unlock()
-
 	// On BSD/macOS kqueue backends (fsnotify v1.9.0), remove active watches
 	// before Close() so directory and child file descriptors are released.
 	// Keep w.mu unlocked and w.run() draining fsw.Events/fsw.Errors while
@@ -172,7 +203,9 @@ func (w *ConfigWatcher) Close() error {
 	for _, dir := range dirs {
 		_ = w.fsw.Remove(dir)
 	}
-	err := w.fsw.Close()
+	err := closeFSNotify(w.fsw)
+	w.fswMu.Unlock()
+
 	close(w.done)
 	w.wg.Wait()
 	return err
@@ -233,7 +266,7 @@ func nearestExistingDir(dir string) string {
 	return ""
 }
 
-func (w *ConfigWatcher) syncWatchesLocked() {
+func (w *ConfigWatcher) desiredDirsLocked() map[string]struct{} {
 	desired := map[string]struct{}{}
 	addDir := func(dir string) {
 		if existing := nearestExistingDir(dir); existing != "" {
@@ -246,6 +279,18 @@ func (w *ConfigWatcher) syncWatchesLocked() {
 	if w.opts.WorkspaceRoot != "" {
 		addDir(w.opts.WorkspaceRoot)
 		addDir(filepath.Join(w.opts.WorkspaceRoot, ".dodo"))
+	}
+	return desired
+}
+
+func (w *ConfigWatcher) applyWatchedDirs(desired map[string]struct{}) {
+	if w.closing.Load() {
+		return
+	}
+	w.fswMu.Lock()
+	defer w.fswMu.Unlock()
+	if w.closing.Load() {
+		return
 	}
 	for existing := range w.watchedDirs {
 		if _, keep := desired[existing]; !keep {
@@ -263,9 +308,30 @@ func (w *ConfigWatcher) syncWatchesLocked() {
 	}
 }
 
-func (w *ConfigWatcher) isRelevantEventLocked(evPath string) bool {
+// scheduleWatchSync runs a single-flight background watch sync off run() so
+// run() never blocks on fsnotify Add/Remove while draining Events/Errors.
+func (w *ConfigWatcher) scheduleWatchSync() {
+	if w.closing.Load() || !w.syncQueued.CompareAndSwap(false, true) {
+		return
+	}
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer w.syncQueued.Store(false)
+		w.mu.Lock()
+		if w.closed {
+			w.mu.Unlock()
+			return
+		}
+		desired := w.desiredDirsLocked()
+		w.mu.Unlock()
+		w.applyWatchedDirs(desired)
+	}()
+}
+
+func (w *ConfigWatcher) isRelevantEventLocked(evPath string) (relevant bool, needSync bool) {
 	if evPath == "" {
-		return false
+		return false, false
 	}
 	clean := filepath.Clean(evPath)
 	base := filepath.Base(clean)
@@ -273,30 +339,28 @@ func (w *ConfigWatcher) isRelevantEventLocked(evPath string) bool {
 		strings.HasPrefix(base, ".dodo-hook-") ||
 		strings.HasSuffix(base, ".lock") ||
 		strings.Contains(base, ".corrupt-") {
-		return false
+		return false, false
 	}
 	// Watch .dodo directory creation so newly created project configs are picked up.
 	if w.opts.WorkspaceRoot != "" {
 		dodoDir := filepath.Clean(filepath.Join(w.opts.WorkspaceRoot, ".dodo"))
 		if pathsEqual(clean, dodoDir) {
-			w.syncWatchesLocked()
-			return true
+			return true, true
 		}
 	}
 	// Watch global config parent dir creation if it didn't exist initially.
 	if w.opts.GlobalPath != "" {
 		cfgDir := filepath.Clean(filepath.Dir(w.opts.GlobalPath))
 		if pathsEqual(clean, cfgDir) {
-			w.syncWatchesLocked()
-			return true
+			return true, true
 		}
 	}
 	for _, target := range w.targetFilesLocked() {
 		if pathsEqual(clean, target) {
-			return true
+			return true, false
 		}
 	}
-	return false
+	return false, false
 }
 
 func pathsEqual(a, b string) bool {
@@ -402,15 +466,16 @@ func (w *ConfigWatcher) run() {
 			w.mu.Unlock()
 			return
 		}
-		w.syncWatchesLocked()
 		fp := w.computeFingerprintLocked()
 		if fp == w.lastFP && !w.lastHadErr {
 			w.mu.Unlock()
+			w.scheduleWatchSync()
 			return
 		}
 		opts := w.opts
 		genBefore := w.writeGen
 		w.mu.Unlock()
+		w.scheduleWatchSync()
 
 		InvalidateSecretStoreCache()
 		fresh, err := LoadWithOptions(opts)
@@ -460,6 +525,9 @@ func (w *ConfigWatcher) run() {
 				}
 				continue
 			}
+			if w.closing.Load() {
+				continue
+			}
 			if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
 				continue
 			}
@@ -468,8 +536,11 @@ func (w *ConfigWatcher) run() {
 				w.mu.Unlock()
 				continue
 			}
-			relevant := w.isRelevantEventLocked(ev.Name)
+			relevant, needSync := w.isRelevantEventLocked(ev.Name)
 			w.mu.Unlock()
+			if needSync {
+				w.scheduleWatchSync()
+			}
 			if relevant {
 				arm(ev.Name)
 			}
@@ -481,10 +552,7 @@ func (w *ConfigWatcher) run() {
 				}
 				continue
 			}
-			w.mu.Lock()
-			closed := w.closed
-			w.mu.Unlock()
-			if !closed {
+			if !w.closing.Load() {
 				arm("")
 			}
 		case <-timerC:

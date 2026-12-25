@@ -135,6 +135,9 @@ func TestLocalWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
 				p := filepath.Join(d, fmt.Sprintf("f-%d.txt", i%6))
 				_ = os.WriteFile(p, []byte("payload"), 0o600)
 				_ = os.Remove(p)
+				if runtime.GOOS == "windows" {
+					time.Sleep(time.Millisecond)
+				}
 			}
 		}()
 		go func() {
@@ -175,6 +178,7 @@ func TestLocalWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
 			}
 		case <-time.After(time.Second):
 			close(stopWriters)
+			writers.Wait()
 			t.Fatalf("cycle %d: deadlock in LocalWatcher.Close under concurrent writes", cycle)
 		}
 

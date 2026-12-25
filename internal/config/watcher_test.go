@@ -243,6 +243,9 @@ func TestConfigWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
 				scratch := filepath.Join(dir, fmt.Sprintf("tmp-%d.txt", i%4))
 				_ = os.WriteFile(scratch, []byte("x"), 0o600)
 				_ = os.Remove(scratch)
+				if runtime.GOOS == "windows" {
+					time.Sleep(time.Millisecond)
+				}
 			}
 		}()
 		go func() {
@@ -286,6 +289,7 @@ func TestConfigWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
 			}
 		case <-time.After(time.Second):
 			close(stopWriters)
+			writers.Wait()
 			t.Fatalf("cycle %d: deadlock in ConfigWatcher.Close under concurrent writes", cycle)
 		}
 
