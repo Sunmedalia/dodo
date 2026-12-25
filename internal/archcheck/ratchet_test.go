@@ -39,7 +39,7 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 			if imp.Path == nil {
 				continue
 			}
-			if val, uerr := strconv.Unquote(imp.Path.Value); uerr == nil && val == "dodo/internal/daemon" {
+			if val, uerr := strconv.Unquote(imp.Path.Value); uerr == nil && isCoreDaemonImportPath(val) {
 				importsDaemon = true
 				break
 			}
@@ -67,6 +67,8 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 	write("diagnostics.go", "package core\nimport _ \"dodo/internal/appport\"\n")
 	// Non-allowlisted file importing daemon fails.
 	write("review_ops.go", "package core\nimport _ \"dodo/internal/daemon\"\n")
+	// Non-allowlisted file importing a daemon subpackage also fails.
+	write("subpkg_bad.go", "package core\nimport _ \"dodo/internal/daemon/subpkg\"\n")
 	// service_*.go file importing daemon always fails.
 	write("service_session_ops.go", "package core\nimport _ \"dodo/internal/daemon\"\n")
 	// Test files are exempt.
@@ -76,17 +78,19 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkCoreDaemonImportAllowlist(tmp): %v", err)
 	}
-	if len(tmpVs) != 2 {
-		t.Fatalf("expected 2 violations (review_ops.go and service_session_ops.go), got %d: %+v", len(tmpVs), tmpVs)
+	if len(tmpVs) != 3 {
+		t.Fatalf("expected 3 violations (review_ops.go, subpkg_bad.go, service_session_ops.go), got %d: %+v", len(tmpVs), tmpVs)
 	}
-	seen := map[string]bool{}
+	seen := map[string]string{}
 	for _, v := range tmpVs {
 		if v.Rule != "core-no-direct-daemon-import" {
 			t.Fatalf("unexpected rule %+v", v)
 		}
-		seen[v.File] = true
+		seen[v.File] = v.Target
 	}
-	if !seen["internal/core/review_ops.go"] || !seen["internal/core/service_session_ops.go"] {
-		t.Fatalf("unexpected violating files: %+v", tmpVs)
+	if seen["internal/core/review_ops.go"] != "import dodo/internal/daemon" ||
+		seen["internal/core/subpkg_bad.go"] != "import dodo/internal/daemon/subpkg" ||
+		seen["internal/core/service_session_ops.go"] != "import dodo/internal/daemon" {
+		t.Fatalf("unexpected violating files/targets: %+v", tmpVs)
 	}
 }

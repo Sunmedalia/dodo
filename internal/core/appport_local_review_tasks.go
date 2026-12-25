@@ -12,11 +12,16 @@ func (c *localAppClient) ListReviewFiles(ctx context.Context, workspaceID int) (
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewSnapshot{}, err
 	}
-	res, err := c.m.ListReviewSnapshot(workspaceID)
+	snap, err := c.m.ListReviewSnapshot(workspaceID)
 	if err != nil {
 		return appport.ReviewSnapshot{}, mapControlErr(err)
 	}
-	return res.Snapshot, nil
+	for i := range snap.Files {
+		if snap.Files[i].Hunks == nil {
+			snap.Files[i].Hunks = []appport.ReviewHunk{}
+		}
+	}
+	return snap, nil
 }
 
 func (c *localAppClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {

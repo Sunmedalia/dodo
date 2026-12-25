@@ -161,7 +161,11 @@ func (c *localAppClient) RetryInboxSchedule(ctx context.Context, id uint64, ref 
 	inb := c.m.Inbox()
 	rec, err := inb.RetrySchedule(ctx, muxrpc.InboxMessageLookup{MessageID: id, MessageRef: ref})
 	if err != nil {
-		return appport.InboxDeliveryResult{Path: inb.Path(), Delivery: rec}, mapControlErr(err)
+		path := ""
+		if rec != nil {
+			path = inb.Path()
+		}
+		return appport.InboxDeliveryResult{Path: path, Delivery: rec}, mapControlErr(err)
 	}
 	return appport.InboxDeliveryResult{Path: inb.Path(), Delivery: rec, Affected: 1}, nil
 }
@@ -460,6 +464,9 @@ func (c *localAppClient) ListPorts(ctx context.Context, workspace string) (apppo
 	res, err := c.m.ListListeningPorts(workspace)
 	if err != nil {
 		return appport.PortsListResult{}, mapControlErr(err)
+	}
+	if res.Ports == nil {
+		res.Ports = []appport.PortInfo{}
 	}
 	return res, nil
 }

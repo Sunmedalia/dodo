@@ -197,16 +197,32 @@ func TestSessionHandlerWirePayloadsAndErrors(t *testing.T) {
 }
 
 type fakeReviewBackend struct {
-	snap      ReviewSnapshotResult
-	listErr   error
-	ctxRes    appport.ReviewHunkContext
-	ctxErr    error
-	decideOut ReviewDecisionOutcome
-	decideErr error
+	workspaceID  int
+	hasReview    bool
+	stateGen     uint64
+	files        []appport.ReviewFileSummary
+	materialized []int
+	listErr      error
+	ctxRes       appport.ReviewHunkContext
+	ctxErr       error
+	decideOut    ReviewDecisionOutcome
+	decideErr    error
 }
 
-func (f *fakeReviewBackend) ListReviewSnapshot(int) (ReviewSnapshotResult, error) {
-	return f.snap, f.listErr
+func (f *fakeReviewBackend) OpenReviewSnapshot(int) (ReviewSnapshotHandle, error) {
+	if f.listErr != nil {
+		return ReviewSnapshotHandle{}, f.listErr
+	}
+	return ReviewSnapshotHandle{
+		WorkspaceID: f.workspaceID,
+		HasReview:   f.hasReview,
+		StateGen:    f.stateGen,
+		FileCount:   len(f.files),
+		FileAt: func(index int) appport.ReviewFileSummary {
+			f.materialized = append(f.materialized, index)
+			return f.files[index]
+		},
+	}, nil
 }
 func (f *fakeReviewBackend) ExpandReviewContext(appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
 	return f.ctxRes, f.ctxErr
@@ -218,17 +234,13 @@ func (f *fakeReviewBackend) DecideReview(appport.ReviewHunkDecision) (ReviewDeci
 func TestReviewHandlerChunkingPaginationAndStalePayload(t *testing.T) {
 	t.Parallel()
 	fb := &fakeReviewBackend{
-		snap: ReviewSnapshotResult{
-			HasReview: true,
-			Snapshot: appport.ReviewSnapshot{
-				WorkspaceID: 2,
-				StateGen:    7,
-				Files: []appport.ReviewFileSummary{
-					{Path: "/a.go", RelPath: "a.go", Status: "pending", Diff: "short"},
-					{Path: "/b.go", RelPath: "b.go", Status: "pending", Diff: strings.Repeat("Z", 1200)},
-					{Path: "/c.go", RelPath: "c.go", Status: "accepted", Diff: "tail"},
-				},
-			},
+		workspaceID: 2,
+		hasReview:   true,
+		stateGen:    7,
+		files: []appport.ReviewFileSummary{
+			{Path: "/a.go", RelPath: "a.go", Status: "pending", Diff: "short"},
+			{Path: "/b.go", RelPath: "b.go", Status: "pending", Diff: strings.Repeat("Z", 1200)},
+			{Path: "/c.go", RelPath: "c.go", Status: "accepted", Diff: "tail"},
 		},
 		ctxRes: appport.ReviewHunkContext{
 			WorkspaceID: 2,
@@ -253,16 +265,30 @@ func TestReviewHandlerChunkingPaginationAndStalePayload(t *testing.T) {
 		t.Fatalf("unexpected paginated review result: pages=%d files=%d", pages, len(collected.Files))
 	}
 
-	// Stale stateGen on continuation page returns CodeControlStale.
+	// Stale stateGen on continuation page returns CodeControlStale without materializing any file.
+	fb.materialized = nil
 	_, err = h.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: 2, FileOffset: 1, ExpectedStateGen: 6})
 	var ce *daemon.ControlError
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlStale {
 		t.Fatalf("stale page cursor: got %v, want CodeControlStale", err)
 	}
-	// Negative cursor returns CodeControlInvalid.
-	_, err = h.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: 2, FileOffset: -1})
-	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlInvalid {
-		t.Fatalf("negative cursor: got %v, want CodeControlInvalid", err)
+	if len(fb.materialized) != 0 {
+		t.Fatalf("stale cursor materialized files %v, want none", fb.materialized)
+	}
+	// Negative / out-of-range cursors fail fast without materializing any file.
+	for _, badReq := range []daemon.MuxReviewListRequest{
+		{WorkspaceID: 2, FileOffset: -1},
+		{WorkspaceID: 2, ByteOffset: -1},
+		{WorkspaceID: 2, FileOffset: 3, ExpectedStateGen: 7},
+	} {
+		fb.materialized = nil
+		_, err = h.ReviewList(badReq)
+		if !errors.As(err, &ce) || ce.Code != daemon.CodeControlInvalid {
+			t.Fatalf("bad cursor %+v: got %v, want CodeControlInvalid", badReq, err)
+		}
+		if len(fb.materialized) != 0 {
+			t.Fatalf("bad cursor %+v materialized files %v, want none", badReq, fb.materialized)
+		}
 	}
 
 	// Stale decision attaches MuxReviewDecideResponse JSON payload onto ControlError.
@@ -287,6 +313,63 @@ func TestReviewHandlerChunkingPaginationAndStalePayload(t *testing.T) {
 	ctxResp, err := h.ReviewContext(daemon.MuxReviewContextRequest{WorkspaceID: 2, Path: "/a.go", Direction: "up"})
 	if err != nil || len(ctxResp.Above) != 1 || ctxResp.Above[0].Text != "line1" {
 		t.Fatalf("review context = (%+v, %v)", ctxResp, err)
+	}
+}
+
+func TestReviewHandlerLazyPageMaterialization(t *testing.T) {
+	t.Parallel()
+	fb := &fakeReviewBackend{
+		workspaceID: 4,
+		hasReview:   true,
+		stateGen:    11,
+		files: []appport.ReviewFileSummary{
+			{Path: "/f0.go", RelPath: "f0.go", Status: "pending", Diff: strings.Repeat("a", 180)},
+			{Path: "/f1.go", RelPath: "f1.go", Status: "pending", Diff: strings.Repeat("b", 1200)},
+			{Path: "/f2.go", RelPath: "f2.go", Status: "pending", Diff: strings.Repeat("c", 180)},
+			{Path: "/f3.go", RelPath: "f3.go", Status: "pending", Diff: strings.Repeat("d", 180)},
+			{Path: "/f4.go", RelPath: "f4.go", Status: "pending", Diff: strings.Repeat("e", 180)},
+		},
+	}
+	h := NewReviewHandler(fb)
+	h.maxPageBytes = 420
+
+	// 1. Page 0 fits f0, inspects f1 (overflow), and must NOT materialize f2..f4.
+	p0, err := h.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: 4})
+	if err != nil || len(p0.Files) != 1 || p0.NextFile != 1 || p0.NextByte != 0 {
+		t.Fatalf("page 0 = (%+v, %v)", p0, err)
+	}
+	if len(fb.materialized) != 2 || fb.materialized[0] != 0 || fb.materialized[1] != 1 {
+		t.Fatalf("page 0 materialized %v, want [0 1]", fb.materialized)
+	}
+
+	// 2. Chunked continuation on oversized f1 must ONLY materialize f1.
+	fb.materialized = nil
+	p1, err := h.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: 4, ExpectedStateGen: 11, FileOffset: 1})
+	if err != nil || len(p1.FileChunk) == 0 || p1.NextFile != 1 || p1.NextByte == 0 {
+		t.Fatalf("page 1 chunk = (%+v, %v)", p1, err)
+	}
+	if len(fb.materialized) != 1 || fb.materialized[0] != 1 {
+		t.Fatalf("chunk page materialized %v, want [1]", fb.materialized)
+	}
+
+	// 3. Starting directly at FileOffset=3 must NEVER materialize f0..f2.
+	fb.materialized = nil
+	p3, err := h.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: 4, ExpectedStateGen: 11, FileOffset: 3})
+	if err != nil || len(p3.Files) == 0 {
+		t.Fatalf("page from offset 3 = (%+v, %v)", p3, err)
+	}
+	for _, idx := range fb.materialized {
+		if idx < 3 {
+			t.Fatalf("offset-3 page materialized earlier index %d (all=%v)", idx, fb.materialized)
+		}
+	}
+
+	// 4. Workspace without ReviewController returns empty response with 0 materializations.
+	fb.hasReview = false
+	fb.materialized = nil
+	empty, err := h.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: 4, FileOffset: 1})
+	if err != nil || empty.WorkspaceID != 4 || len(fb.materialized) != 0 {
+		t.Fatalf("no-review response = (%+v, %v), materialized=%v", empty, err, fb.materialized)
 	}
 }
 

@@ -326,48 +326,69 @@ func findTrackedReviewFile(rc *ReviewController, targetPath string) (*review.Fil
 	return nil, targetPath
 }
 
-// ListReviewSnapshot returns an immutable, transport-free review snapshot for workspaceID.
-func (m *WorkspaceManager) ListReviewSnapshot(workspaceID int) (muxrpc.ReviewSnapshotResult, error) {
+func buildReviewFileSummary(f *review.File) appport.ReviewFileSummary {
+	status := "accepted"
+	if f.Pending() {
+		status = "pending"
+	}
+	// Hash the reviewed snapshot bytes so Diff and ContentHash always
+	// represent the exact same reviewed content (preventing diff/hash tearing).
+	contentHash := reviewSnapshotContentHash(f)
+	hunks, totalOld, totalNew := buildReviewHunks(f)
+	return appport.ReviewFileSummary{
+		Path:          f.AbsPath,
+		RelPath:       f.RelPath,
+		Status:        status,
+		Added:         f.Added,
+		Removed:       f.Removed,
+		Revision:      f.Rev,
+		ContentHash:   contentHash,
+		Diff:          formatReviewFileDiff(f),
+		Hunks:         hunks,
+		TotalOldLines: totalOld,
+		TotalNewLines: totalNew,
+		CanUndo:       f.CanUndo(),
+	}
+}
+
+// OpenReviewSnapshot captures an immutable review file list handle for workspaceID
+// without hashing or formatting diffs until each file is requested by index.
+func (m *WorkspaceManager) OpenReviewSnapshot(workspaceID int) (muxrpc.ReviewSnapshotHandle, error) {
 	ws, err := m.resolveReviewWorkspace(workspaceID)
 	if err != nil {
-		return muxrpc.ReviewSnapshotResult{}, err
-	}
-	out := muxrpc.ReviewSnapshotResult{
-		Snapshot: appport.ReviewSnapshot{WorkspaceID: ws.ID},
+		return muxrpc.ReviewSnapshotHandle{}, err
 	}
 	if ws.Review == nil {
-		return out, nil
+		return muxrpc.ReviewSnapshotHandle{WorkspaceID: ws.ID}, nil
 	}
 	stateGen, files := ws.Review.SnapshotFiles()
-	out.HasReview = true
-	out.Snapshot.StateGen = stateGen
-	if len(files) == 0 {
+	return muxrpc.ReviewSnapshotHandle{
+		WorkspaceID: ws.ID,
+		HasReview:   true,
+		StateGen:    stateGen,
+		FileCount:   len(files),
+		FileAt: func(index int) appport.ReviewFileSummary {
+			return buildReviewFileSummary(files[index])
+		},
+	}, nil
+}
+
+// ListReviewSnapshot returns an immutable, transport-free review snapshot for workspaceID.
+func (m *WorkspaceManager) ListReviewSnapshot(workspaceID int) (appport.ReviewSnapshot, error) {
+	handle, err := m.OpenReviewSnapshot(workspaceID)
+	if err != nil {
+		return appport.ReviewSnapshot{}, err
+	}
+	out := appport.ReviewSnapshot{
+		WorkspaceID: handle.WorkspaceID,
+		StateGen:    handle.StateGen,
+	}
+	if !handle.HasReview || handle.FileCount == 0 {
 		return out, nil
 	}
-	out.Snapshot.Files = make([]appport.ReviewFileSummary, 0, len(files))
-	for _, f := range files {
-		status := "accepted"
-		if f.Pending() {
-			status = "pending"
-		}
-		// Hash the reviewed snapshot bytes so Diff and ContentHash always
-		// represent the exact same reviewed content (preventing diff/hash tearing).
-		contentHash := reviewSnapshotContentHash(f)
-		hunks, totalOld, totalNew := buildReviewHunks(f)
-		out.Snapshot.Files = append(out.Snapshot.Files, appport.ReviewFileSummary{
-			Path:          f.AbsPath,
-			RelPath:       f.RelPath,
-			Status:        status,
-			Added:         f.Added,
-			Removed:       f.Removed,
-			Revision:      f.Rev,
-			ContentHash:   contentHash,
-			Diff:          formatReviewFileDiff(f),
-			Hunks:         hunks,
-			TotalOldLines: totalOld,
-			TotalNewLines: totalNew,
-			CanUndo:       f.CanUndo(),
-		})
+	out.Files = make([]appport.ReviewFileSummary, 0, handle.FileCount)
+	for i := 0; i < handle.FileCount; i++ {
+		out.Files = append(out.Files, handle.FileAt(i))
 	}
 	return out, nil
 }

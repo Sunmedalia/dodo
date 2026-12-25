@@ -12,11 +12,15 @@ import (
 // comfortably inside a single daemon frame alongside envelope and page metadata.
 const maxReviewPageBytes = 3 << 20
 
-// ReviewSnapshotResult bundles a workspace's review snapshot with whether the
-// workspace has an initialized review controller.
-type ReviewSnapshotResult struct {
-	Snapshot  appport.ReviewSnapshot
-	HasReview bool
+// ReviewSnapshotHandle represents an immutable, lazily materialized review
+// snapshot for one workspace. Callers validate cursors and StateGen against
+// FileCount before materializing only the files needed for the current page.
+type ReviewSnapshotHandle struct {
+	WorkspaceID int
+	HasReview   bool
+	StateGen    uint64
+	FileCount   int
+	FileAt      func(index int) appport.ReviewFileSummary
 }
 
 // ReviewDecisionOutcome carries the domain outcome of a file or hunk review
@@ -31,7 +35,7 @@ type ReviewDecisionOutcome struct {
 
 // ReviewBackend exposes transport-free structured review queries and decisions.
 type ReviewBackend interface {
-	ListReviewSnapshot(workspaceID int) (ReviewSnapshotResult, error)
+	OpenReviewSnapshot(workspaceID int) (ReviewSnapshotHandle, error)
 	ExpandReviewContext(req appport.ReviewContextRequest) (appport.ReviewHunkContext, error)
 	DecideReview(req appport.ReviewHunkDecision) (ReviewDecisionOutcome, error)
 }
@@ -110,38 +114,42 @@ func reviewFileToDTO(f appport.ReviewFileSummary) daemon.MuxReviewFile {
 }
 
 // ReviewList handles `mux.review.list` including frame-safe page chunking and
-// stateGen cursor validation.
+// stateGen cursor validation, materializing files lazily only for the active page.
 func (h *ReviewHandler) ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
 	if h == nil || h.backend == nil {
 		return daemon.MuxReviewListResponse{}, InvalidControl("review service unavailable")
 	}
-	snapRes, err := h.backend.ListReviewSnapshot(req.WorkspaceID)
+	snap, err := h.backend.OpenReviewSnapshot(req.WorkspaceID)
 	if err != nil {
 		return daemon.MuxReviewListResponse{}, MapDomainError(err)
 	}
-	resp := daemon.MuxReviewListResponse{WorkspaceID: snapRes.Snapshot.WorkspaceID}
-	if !snapRes.HasReview {
+	resp := daemon.MuxReviewListResponse{WorkspaceID: snap.WorkspaceID}
+	if !snap.HasReview {
 		return resp, nil
 	}
-	stateGen := snapRes.Snapshot.StateGen
-	files := snapRes.Snapshot.Files
-	resp.StateGen = stateGen
+	resp.StateGen = snap.StateGen
 
 	if req.FileOffset < 0 || req.ByteOffset < 0 {
 		return resp, InvalidControl("invalid review cursor")
 	}
 	if req.FileOffset != 0 || req.ByteOffset != 0 {
-		if req.ExpectedStateGen != stateGen {
+		if req.ExpectedStateGen != snap.StateGen {
 			return resp, StaleControl("review changed while reading pages")
 		}
-		if req.FileOffset >= len(files) {
+		if req.FileOffset >= snap.FileCount {
 			return resp, InvalidControl("invalid review cursor")
 		}
 	}
+	if snap.FileCount == 0 {
+		return resp, nil
+	}
+	if snap.FileAt == nil {
+		return resp, InvalidControl("review snapshot reader unavailable")
+	}
 	pageLimit := h.pageLimit()
 	remaining := pageLimit
-	for i := req.FileOffset; i < len(files); i++ {
-		file := reviewFileToDTO(files[i])
+	for i := req.FileOffset; i < snap.FileCount; i++ {
+		file := reviewFileToDTO(snap.FileAt(i))
 		// Count JSON escapes, line metadata and both representations of the diff.
 		raw, err := json.Marshal(file)
 		if err != nil {
@@ -162,7 +170,7 @@ func (h *ReviewHandler) ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxR
 			resp.FileChunk = raw[req.ByteOffset:end]
 			if end < len(raw) {
 				resp.NextFile, resp.NextByte = i, end
-			} else if i+1 < len(files) {
+			} else if i+1 < snap.FileCount {
 				resp.NextFile = i + 1
 			}
 			break

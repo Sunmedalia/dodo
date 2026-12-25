@@ -11,7 +11,15 @@ import (
 )
 
 func permissionToAppPort(wsID, paneID int, p *PendingPermission) appport.PermissionItem {
-	pi := appport.PermissionItem{
+	opts := make([]appport.PermissionOption, 0, len(p.Options))
+	for _, o := range p.Options {
+		opts = append(opts, appport.PermissionOption{
+			ID:   o.OptionID,
+			Kind: o.Kind,
+			Name: o.Name,
+		})
+	}
+	return appport.PermissionItem{
 		ID:          p.ID,
 		InstanceID:  p.InstanceID,
 		WorkspaceID: wsID,
@@ -22,15 +30,8 @@ func permissionToAppPort(wsID, paneID int, p *PendingPermission) appport.Permiss
 		Detail:      p.Detail,
 		Risk:        p.Risk,
 		CanAlways:   p.CanAlways(),
+		Options:     opts,
 	}
-	for _, o := range p.Options {
-		pi.Options = append(pi.Options, appport.PermissionOption{
-			ID:   o.OptionID,
-			Kind: o.Kind,
-			Name: o.Name,
-		})
-	}
-	return pi
 }
 
 // ListPermissions lists pending agent approval requests for target (or across
