@@ -1,0 +1,477 @@
+package terminal
+
+import (
+	"slices"
+
+	"dodo/internal/appport"
+	"dodo/internal/ui/theme"
+	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
+)
+
+// termCell is one expanded display cell in the local styled row buffer.
+// Width is 1 for normal cells, 2 for the leading cell of a wide CJK/emoji
+// grapheme, and 0 for the trailing continuation cell of a wide glyph.
+type termCell struct {
+	mainc rune
+	comb  []rune
+	width int
+	style tcell.Style
+	url   string
+}
+
+// styledRow stores both the compact TerminalRun wire representation (for fast
+// re-decoding on theme switches) and the expanded cell slice for O(1) rendering
+// and selection/copy operations.
+type styledRow struct {
+	runs   []appport.TerminalRun
+	cells  []termCell
+	baseFG tcell.Color
+	baseBG tcell.Color
+	width  int
+	valid  bool
+}
+
+// rowBuffer maintains the 60fps dirty-row live viewport grid alongside an
+// on-demand cache of fetched scrollback rows indexed by absolute row number
+// [0, sbLen + liveHeight).
+type rowBuffer struct {
+	width       int
+	height      int
+	sbLen       int
+	totalRows   int
+	cwd         string
+	liveRows    []styledRow
+	sbRows      map[int]*styledRow
+	sbStale     bool
+	lastBaseFG  tcell.Color
+	lastBaseBG  tcell.Color
+	hasLiveData bool
+}
+
+func newRowBuffer() *rowBuffer {
+	return &rowBuffer{
+		sbRows: make(map[int]*styledRow),
+	}
+}
+
+func resolveThemeBaseColors(th theme.Theme) (fg, bg tcell.Color) {
+	if th.Name == "" {
+		th = theme.DarkTheme()
+	}
+	return th.TextPrimary, th.Surface0
+}
+
+func cloneRuns(runs []appport.TerminalRun) []appport.TerminalRun {
+	if len(runs) == 0 {
+		return nil
+	}
+	out := make([]appport.TerminalRun, len(runs))
+	copy(out, runs)
+	return out
+}
+
+func sanitizeRunGrapheme(str string, gw int) (string, int) {
+	for _, r := range str {
+		if r < 0x20 || r == 0x7f {
+			return " ", 1
+		}
+	}
+	if gw < 0 {
+		gw = 0
+	}
+	if gw > 2 {
+		gw = 2
+	}
+	return str, gw
+}
+
+func expandRuns(runs []appport.TerminalRun, width int, baseFG, baseBG tcell.Color) []termCell {
+	if width <= 0 {
+		return nil
+	}
+	baseStyle := tcell.StyleDefault.Foreground(baseFG).Background(baseBG)
+	cells := make([]termCell, width)
+	blank := termCell{mainc: ' ', width: 1, style: baseStyle}
+	for i := range cells {
+		cells[i] = blank
+	}
+
+	col := 0
+	for _, run := range runs {
+		if col >= width {
+			break
+		}
+		if run.Text == "" {
+			continue
+		}
+		fg := theme.DecodeTermColor(run.FG, baseFG)
+		bg := theme.DecodeTermColor(run.BG, baseBG)
+		st := theme.ApplyTermAttrs(tcell.StyleDefault.Foreground(fg).Background(bg), run.Attrs)
+		if run.URL != "" {
+			st = st.Url(run.URL)
+		}
+
+		if isPrintableASCII(run.Text) {
+			for i := 0; i < len(run.Text) && col < width; i++ {
+				cells[col] = termCell{
+					mainc: rune(run.Text[i]),
+					width: 1,
+					style: st,
+					url:   run.URL,
+				}
+				col++
+			}
+			continue
+		}
+
+		g := uniseg.NewGraphemes(run.Text)
+		for g.Next() && col < width {
+			str, gw := sanitizeRunGrapheme(g.Str(), g.Width())
+			if gw == 0 {
+				continue
+			}
+			if gw == 2 && col+1 >= width {
+				cells[col] = termCell{
+					mainc: ' ',
+					width: 1,
+					style: st,
+					url:   run.URL,
+				}
+				col++
+				break
+			}
+			runes := []rune(str)
+			if len(runes) == 0 {
+				continue
+			}
+			var comb []rune
+			if len(runes) > 1 {
+				comb = slices.Clone(runes[1:])
+			}
+			cells[col] = termCell{
+				mainc: runes[0],
+				comb:  comb,
+				width: gw,
+				style: st,
+				url:   run.URL,
+			}
+			if gw == 2 {
+				cells[col+1] = termCell{
+					mainc: 0,
+					width: 0,
+					style: st,
+					url:   run.URL,
+				}
+				col += 2
+			} else {
+				col++
+			}
+		}
+	}
+	return cells
+}
+
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *styledRow) setRuns(runs []appport.TerminalRun, width int, baseFG, baseBG tcell.Color) {
+	r.runs = cloneRuns(runs)
+	r.width = width
+	r.baseFG = baseFG
+	r.baseBG = baseBG
+	r.cells = expandRuns(r.runs, width, baseFG, baseBG)
+	r.valid = true
+}
+
+func (r *styledRow) ensureTheme(width int, baseFG, baseBG tcell.Color) []termCell {
+	if width <= 0 {
+		return nil
+	}
+	if !r.valid || r.width != width || r.baseFG != baseFG || r.baseBG != baseBG {
+		r.width = width
+		r.baseFG = baseFG
+		r.baseBG = baseBG
+		r.cells = expandRuns(r.runs, width, baseFG, baseBG)
+		r.valid = true
+	}
+	return r.cells
+}
+
+func inferRowWidth(runs []appport.TerminalRun) int {
+	w := 0
+	for _, run := range runs {
+		if isPrintableASCII(run.Text) {
+			w += len(run.Text)
+			continue
+		}
+		w += uniseg.StringWidth(run.Text)
+	}
+	return w
+}
+
+// applyFrame applies either a Full=true viewport frame or an incremental
+// DirtyRows patch into the local styled row buffer.
+func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbChanged bool) {
+	baseFG, baseBG := resolveThemeBaseColors(th)
+	b.lastBaseFG = baseFG
+	b.lastBaseBG = baseBG
+
+	w := frame.Width
+	if w <= 0 {
+		w = b.width
+	}
+	if w <= 0 {
+		for _, r := range frame.Rows {
+			if rw := inferRowWidth(r.Runs); rw > w {
+				w = rw
+			}
+		}
+	}
+	h := frame.Height
+	if h <= 0 {
+		h = b.height
+		for _, r := range frame.Rows {
+			if r.Y+1 > h {
+				h = r.Y + 1
+			}
+		}
+	}
+
+	if frame.Full {
+		b.width = w
+		b.height = h
+		if h > 0 {
+			b.liveRows = make([]styledRow, h)
+			for i := range b.liveRows {
+				b.liveRows[i].setRuns(nil, w, baseFG, baseBG)
+			}
+		} else {
+			b.liveRows = nil
+		}
+	} else {
+		widthChanged := w > 0 && w != b.width
+		if w > 0 {
+			b.width = w
+		}
+		if h > 0 && h != b.height {
+			prev := b.liveRows
+			next := make([]styledRow, h)
+			copied := min(len(prev), h)
+			copy(next[:copied], prev[:copied])
+			for i := copied; i < h; i++ {
+				next[i].setRuns(nil, b.width, baseFG, baseBG)
+			}
+			b.liveRows = next
+			b.height = h
+		} else if len(b.liveRows) < h {
+			next := make([]styledRow, h)
+			copy(next, b.liveRows)
+			for i := len(b.liveRows); i < h; i++ {
+				next[i].setRuns(nil, b.width, baseFG, baseBG)
+			}
+			b.liveRows = next
+			b.height = h
+		}
+		if widthChanged {
+			for i := range b.liveRows {
+				b.liveRows[i].valid = false
+			}
+		}
+	}
+
+	for _, dr := range frame.Rows {
+		if dr.Y < 0 {
+			continue
+		}
+		if dr.Y >= len(b.liveRows) {
+			if frame.Height > 0 {
+				continue
+			}
+			grow := make([]styledRow, dr.Y+1)
+			copy(grow, b.liveRows)
+			for i := len(b.liveRows); i < len(grow); i++ {
+				grow[i].setRuns(nil, b.width, baseFG, baseBG)
+			}
+			b.liveRows = grow
+			b.height = len(grow)
+		}
+		b.liveRows[dr.Y].setRuns(dr.Runs, b.width, baseFG, baseBG)
+	}
+
+	newSB := frame.ScrollbackLen
+	if frame.Modes.AltScreen {
+		newSB = 0
+	}
+	if newSB < 0 {
+		newSB = 0
+	}
+	if newSB != b.sbLen {
+		sbChanged = true
+		b.sbLen = newSB
+		b.sbStale = true
+		if newSB == 0 {
+			clear(b.sbRows)
+			b.sbStale = false
+		}
+	}
+	b.totalRows = b.sbLen + b.height
+	b.hasLiveData = true
+	return sbChanged
+}
+
+// applyScrollbackPage stores fetched scrollback/viewport rows into the cache.
+func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th theme.Theme) {
+	baseFG, baseBG := resolveThemeBaseColors(th)
+	b.lastBaseFG = baseFG
+	b.lastBaseBG = baseBG
+
+	if b.sbStale {
+		clear(b.sbRows)
+		b.sbStale = false
+	}
+	if page.CWD != "" {
+		b.cwd = page.CWD
+	}
+	w := page.Width
+	if w <= 0 {
+		w = b.width
+	}
+	if w <= 0 {
+		for _, r := range page.Rows {
+			if rw := inferRowWidth(r.Runs); rw > w {
+				w = rw
+			}
+		}
+	}
+	if w > 0 && b.width == 0 {
+		b.width = w
+	}
+	if page.Height > 0 && b.height == 0 {
+		b.height = page.Height
+	}
+	if page.ScrollbackLen >= 0 {
+		if page.ScrollbackLen != b.sbLen {
+			clear(b.sbRows)
+		}
+		b.sbLen = page.ScrollbackLen
+	}
+	if page.TotalRows > 0 {
+		b.totalRows = page.TotalRows
+	} else {
+		b.totalRows = b.sbLen + b.height
+	}
+	if len(page.Rows) == 0 {
+		return
+	}
+
+	// Detect whether fake/legacy rows use 0-based relative Y offsets vs absolute Y.
+	relativeY := page.StartRow > 0
+	if relativeY {
+		for _, dr := range page.Rows {
+			if dr.Y >= page.StartRow {
+				relativeY = false
+				break
+			}
+		}
+	}
+
+	for _, dr := range page.Rows {
+		absY := dr.Y
+		if relativeY {
+			absY = page.StartRow + dr.Y
+		}
+		if absY < 0 {
+			continue
+		}
+		row := &styledRow{}
+		row.setRuns(dr.Runs, max(1, w), baseFG, baseBG)
+		b.sbRows[absY] = row
+	}
+}
+
+func (b *rowBuffer) clearScrollback() {
+	clear(b.sbRows)
+	b.sbStale = false
+}
+
+func (b *rowBuffer) totalRowCount(fallbackH int) int {
+	h := b.height
+	if h <= 0 {
+		h = fallbackH
+	}
+	total := b.sbLen + h
+	if b.totalRows > total {
+		total = b.totalRows
+	}
+	if total < 1 {
+		return 1
+	}
+	return total
+}
+
+// rowAt returns the styledRow for absolute row index absRow in [0, totalRows),
+// preferring live viewport rows for indices >= sbLen when live data exists.
+func (b *rowBuffer) rowAt(absRow int) *styledRow {
+	if absRow < 0 {
+		return nil
+	}
+	if b.hasLiveData && absRow >= b.sbLen {
+		liveY := absRow - b.sbLen
+		if liveY >= 0 && liveY < len(b.liveRows) {
+			return &b.liveRows[liveY]
+		}
+	}
+	if r, ok := b.sbRows[absRow]; ok {
+		return r
+	}
+	if !b.hasLiveData && absRow >= b.sbLen {
+		liveY := absRow - b.sbLen
+		if liveY >= 0 && liveY < len(b.liveRows) {
+			return &b.liveRows[liveY]
+		}
+	}
+	return nil
+}
+
+// missingScrollbackRange checks whether any scrollback rows in [topAbs, topAbs+viewH)
+// are absent or stale and computes a buffered fetch window (offset, limit).
+func (b *rowBuffer) missingScrollbackRange(topAbs, viewH int) (offset, limit int, needed bool) {
+	if b.sbLen <= 0 || viewH <= 0 {
+		return 0, 0, false
+	}
+	endAbs := min(b.sbLen, topAbs+viewH)
+	if topAbs < 0 {
+		topAbs = 0
+	}
+	if topAbs >= endAbs {
+		return 0, 0, false
+	}
+	if !b.sbStale {
+		missing := false
+		for r := topAbs; r < endAbs; r++ {
+			if _, ok := b.sbRows[r]; !ok {
+				missing = true
+				break
+			}
+		}
+		if !missing {
+			return 0, 0, false
+		}
+	}
+	const padBefore = 64
+	const padAfter = 64
+	offset = max(0, topAbs-padBefore)
+	end := min(b.sbLen, endAbs+padAfter)
+	limit = max(viewH, end-offset)
+	if limit > 512 {
+		limit = 512
+	}
+	return offset, limit, true
+}
