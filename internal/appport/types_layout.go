@@ -24,6 +24,7 @@ type TabInfo struct {
 	ZoomedPaneID int             `json:"zoomedPaneId,omitempty"`
 	PaneCount    int             `json:"paneCount,omitempty"`
 	HiddenCount  int             `json:"hiddenCount,omitempty"`
+	SyncInput    bool            `json:"syncInput,omitempty"`
 	Layout       *LayoutNodeSpec `json:"layout,omitempty"`
 }
 

@@ -23,8 +23,9 @@ type WorkspaceInfo struct {
 	ZoomedPaneID   int       `json:"zoomedPaneId,omitempty"`
 	SetupState     string    `json:"setupState,omitempty"`
 	SetupMessage   string    `json:"setupMessage,omitempty"`
-	PendingReviews int       `json:"pendingReviews,omitempty"`
-	Tabs           []TabInfo `json:"tabs,omitempty"`
+	PendingReviews int               `json:"pendingReviews,omitempty"`
+	Floating       *FloatingPaneInfo `json:"floating,omitempty"`
+	Tabs           []TabInfo         `json:"tabs,omitempty"`
 }
 
 // PaneInfo describes one pane inside a workspace snapshot.
@@ -57,8 +58,10 @@ type PaneInfo struct {
 	ExternalAgent      string `json:"externalAgent,omitempty"`
 	ExternalState      string `json:"externalState,omitempty"`
 	PendingPermissions int    `json:"pendingPermissions,omitempty"`
-	Blocked            bool   `json:"blocked,omitempty"`
-	BlockSummary       string `json:"blockSummary,omitempty"`
+	Blocked            bool              `json:"blocked,omitempty"`
+	BlockSummary       string            `json:"blockSummary,omitempty"`
+	ActiveTermTab      int               `json:"activeTermTab,omitempty"`
+	TermTabs           []TerminalTabInfo `json:"termTabs,omitempty"`
 }
 
 // WorkspaceSnapshot is an immutable point-in-time view of workspaces & panes.
@@ -466,8 +469,11 @@ type WorkbenchClient struct {
 	GroupMembers GroupMemberPort
 	Scripts      ScriptsPort
 	Files        FilesPort
-	Git          GitPort
-	Config       ConfigPort
+	Git            GitPort
+	Config         ConfigPort
+	TerminalStream TerminalStreamPort
+	AgentStream    AgentStreamPort
+	Surface        WorkbenchSurfacePort
 }
 
 // MissingPorts returns the names of any nil sub-port fields on WorkbenchClient

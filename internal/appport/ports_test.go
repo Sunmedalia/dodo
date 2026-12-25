@@ -57,28 +57,34 @@ type stubWorkbenchClient struct {
 	FilesPort
 	GitPort
 	ConfigPort
+	TerminalStreamPort
+	AgentStreamPort
+	WorkbenchSurfacePort
 }
 
 func fullStubWorkbenchClient() WorkbenchClient {
 	s := &stubWorkbenchClient{}
 	return WorkbenchClient{
-		Queries:      s,
-		Layout:       s,
-		Agent:        s,
-		Approvals:    s,
-		Review:       s,
-		Tasks:        s,
-		Terminal:     s,
-		Events:       s,
-		Diagnostics:  s,
-		Restore:      s,
-		Inbox:        s,
-		Groups:       s,
-		GroupMembers: s,
-		Scripts:      s,
-		Files:        s,
-		Git:          s,
-		Config:       s,
+		Queries:        s,
+		Layout:         s,
+		Agent:          s,
+		Approvals:      s,
+		Review:         s,
+		Tasks:          s,
+		Terminal:       s,
+		Events:         s,
+		Diagnostics:    s,
+		Restore:        s,
+		Inbox:          s,
+		Groups:         s,
+		GroupMembers:   s,
+		Scripts:        s,
+		Files:          s,
+		Git:            s,
+		Config:         s,
+		TerminalStream: s,
+		AgentStream:    s,
+		Surface:        s,
 	}
 }
 
@@ -86,17 +92,24 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 	t.Parallel()
 
 	wbType := reflect.TypeOf(WorkbenchClient{})
-	if wbType.NumField() != 17 {
-		t.Fatalf("WorkbenchClient field count = %d, want 17", wbType.NumField())
+	if wbType.NumField() != 20 {
+		t.Fatalf("WorkbenchClient field count = %d, want 20", wbType.NumField())
 	}
 
-	var expectedFields []string
+	var expectedRequired []string
+	optionalStreamFields := map[string]bool{
+		"TerminalStream": true,
+		"AgentStream":    true,
+		"Surface":        true,
+	}
 	ctxType := reflect.TypeOf((*context.Context)(nil)).Elem()
 	errType := reflect.TypeOf((*error)(nil)).Elem()
 
 	for i := 0; i < wbType.NumField(); i++ {
 		f := wbType.Field(i)
-		expectedFields = append(expectedFields, f.Name)
+		if !optionalStreamFields[f.Name] {
+			expectedRequired = append(expectedRequired, f.Name)
+		}
 		if f.Type.Kind() != reflect.Interface {
 			t.Fatalf("WorkbenchClient.%s must be an interface, got %s", f.Name, f.Type.Kind())
 		}
@@ -115,13 +128,13 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		}
 	}
 
-	// Zero-value WorkbenchClient reports all 17 fields in declaration order.
+	// Zero-value WorkbenchClient reports required fields in declaration order.
 	var empty WorkbenchClient
 	if empty.Complete() {
 		t.Fatal("empty WorkbenchClient must not report Complete()")
 	}
-	if got := empty.MissingPorts(); !reflect.DeepEqual(got, expectedFields) {
-		t.Fatalf("empty MissingPorts() = %v, want %v", got, expectedFields)
+	if got := empty.MissingPorts(); !reflect.DeepEqual(got, expectedRequired) {
+		t.Fatalf("empty MissingPorts() = %v, want %v", got, expectedRequired)
 	}
 
 	// Fully populated WorkbenchClient reports Complete() == true and no missing ports.
@@ -133,9 +146,12 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		t.Fatalf("full WorkbenchClient MissingPorts() = %v, want empty", missing)
 	}
 
-	// Clearing any single sub-port makes Complete() false and reports exactly that field.
+	// Clearing any single required sub-port makes Complete() false and reports exactly that field.
 	for i := 0; i < wbType.NumField(); i++ {
 		fieldName := wbType.Field(i).Name
+		if optionalStreamFields[fieldName] {
+			continue
+		}
 		partial := fullStubWorkbenchClient()
 		v := reflect.ValueOf(&partial).Elem()
 		v.Field(i).Set(reflect.Zero(wbType.Field(i).Type))
