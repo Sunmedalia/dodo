@@ -412,10 +412,24 @@ func (f *fakeBackend) StreamAgent(ctx context.Context, target string, _ uint64) 
 
 // Stubs for the remaining 14 ports to guarantee a complete 20-port WorkbenchClient.
 type fakeAgentPort struct{ appport.AgentSessionPort }
+
+func (fakeAgentPort) AgentSnapshot(context.Context, string) (appport.AgentTranscriptSnapshot, error) {
+	return appport.AgentTranscriptSnapshot{}, nil
+}
+
 type fakeApprovalPort struct{ appport.ApprovalPort }
 type fakeReviewPort struct{ appport.ReviewPort }
+
+func (fakeReviewPort) ListReviewFiles(context.Context, int) (appport.ReviewSnapshot, error) {
+	return appport.ReviewSnapshot{}, nil
+}
+
 type fakeTaskPort struct{ appport.TaskPort }
 type fakeTerminalPort struct{ appport.TerminalIOPort }
+
+func (fakeTerminalPort) ResizeTerminal(context.Context, string, int, int) error         { return nil }
+func (fakeTerminalPort) SendTerminalKeys(context.Context, appport.TerminalSendRequest) error { return nil }
+
 type fakeDiagnosticsPort struct{ appport.DiagnosticsPort }
 type fakeRestorePort struct{ appport.SessionRestorePort }
 type fakeInboxPort struct{ appport.InboxPort }
@@ -423,6 +437,13 @@ type fakeGroupPort struct{ appport.GroupPort }
 type fakeGroupMemberPort struct{ appport.GroupMemberPort }
 type fakeScriptsPort struct{ appport.ScriptsPort }
 type fakeFilesPort struct{ appport.FilesPort }
+
+func (fakeFilesPort) ListFilesTree(context.Context, appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
+	return appport.FilesTreeResult{}, nil
+}
+func (fakeFilesPort) ReadFilePreview(context.Context, appport.FilePreviewRequest) (appport.FilePreviewResult, error) {
+	return appport.FilePreviewResult{}, nil
+}
 type fakeGitPort struct{ appport.GitPort }
 type fakeConfigPort struct{ appport.ConfigPort }
 
@@ -567,7 +588,12 @@ func TestCtrlBPrefixArmingEscCancelLiteralPassthroughAndRawKeys(t *testing.T) {
 	}
 
 	// 5. Fallback / non-raw-key pane also receives keys cleanly when prefix is not armed.
-	m2 := New(Options{Client: fb.client(), PaneFactory: DefaultPaneFactory()})
+	m2 := New(Options{
+		Client: fb.client(),
+		PaneFactory: func(kind, uid string, wsID int, _ appport.WorkbenchClient) pane.Model {
+			return NewFallbackPane(kind, uid, wsID)
+		},
+	})
 	h2 := runtime.NewTestHarness(m2, 100, 30)
 	h2.DrainCmds(context.Background())
 	h2.Draw()

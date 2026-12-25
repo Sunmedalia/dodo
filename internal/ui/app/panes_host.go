@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,8 +12,58 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
+	"dodo/internal/ui/panes/files"
 	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
 )
+
+type paneCmdMsg struct {
+	paneUID string
+	inner   runtime.Msg
+}
+
+type pendingOpenFile struct {
+	path string
+	line int
+}
+
+func wrapPaneCmd(uid string, cmd runtime.Cmd) runtime.Cmd {
+	if uid == "" || cmd == nil {
+		return cmd
+	}
+	return func(ctx context.Context) runtime.Msg {
+		msg := cmd(ctx)
+		if msg == nil {
+			return nil
+		}
+		switch m := msg.(type) {
+		case runtime.BatchMsg:
+			out := make(runtime.BatchMsg, 0, len(m))
+			for _, sub := range m {
+				if sub != nil {
+					out = append(out, wrapPaneCmd(uid, sub))
+				}
+			}
+			return out
+		case runtime.SequenceMsg:
+			out := make(runtime.SequenceMsg, 0, len(m))
+			for _, sub := range m {
+				if sub != nil {
+					out = append(out, wrapPaneCmd(uid, sub))
+				}
+			}
+			return out
+		case paneCmdMsg,
+			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg,
+			store.WorkspaceSnapshotMsg, store.EventEnvelopeMsg, store.TerminalFrameMsg,
+			store.AgentStreamMsg, store.ReconnectStateMsg, store.ActionResultMsg,
+			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg:
+			return msg
+		default:
+			return paneCmdMsg{paneUID: uid, inner: msg}
+		}
+	}
+}
 
 // --- Pane Caching, Context & Routing ---
 
@@ -120,7 +171,7 @@ func (m *WorkbenchModel) forwardToPaneUID(uid string, msg runtime.Msg) runtime.C
 	zoomed := m.store.EffectiveZoomPaneUID() == info.UID
 	ctx := m.paneContextFor(*info, 0, 0, focused, zoomed, true)
 	m.pendingPaneCmds = m.pendingPaneCmds[:0]
-	cmd := pm.Update(msg, ctx)
+	cmd := wrapPaneCmd(uid, pm.Update(msg, ctx))
 	if len(m.pendingPaneCmds) == 0 {
 		return cmd
 	}
@@ -190,17 +241,148 @@ func (m *WorkbenchModel) lookupPaneInfo(uid string) *appport.PaneInfo {
 }
 
 func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
 	label := path
 	if line > 0 {
 		label = fmt.Sprintf("%s:%d", path, line)
 	}
 	var cmds []runtime.Cmd
-	if cmd := m.focusOrSplitKind("files"); cmd != nil {
+	for _, p := range m.store.VisiblePanes() {
+		if canonicalKind(p.Kind) == "files" {
+			if cmd := m.focusPaneByUID(p.UID); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if cmd := m.forwardToPaneUID(p.UID, files.OpenFileMsg{PaneUID: p.UID, Path: path, Line: line}); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			cmds = append(cmds, m.pushToast(kit.ToastInfo, "Open File", label))
+			return runtime.Batch(cmds...)
+		}
+	}
+	m.pendingOpenFile = &pendingOpenFile{path: path, line: line}
+	if cmd := m.splitFocused("right", "files"); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	if label != "" {
-		cmds = append(cmds, m.pushToast(kit.ToastInfo, "Open File", label))
+	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Open File", label))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
+	if m.pendingOpenFile == nil {
+		return nil
 	}
+	for _, p := range m.store.VisiblePanes() {
+		if canonicalKind(p.Kind) == "files" {
+			req := m.pendingOpenFile
+			m.pendingOpenFile = nil
+			return m.forwardToPaneUID(p.UID, files.OpenFileMsg{
+				PaneUID: p.UID,
+				Path:    req.path,
+				Line:    req.line,
+			})
+		}
+	}
+	return nil
+}
+
+// syncPaneGeometries recomputes inner pane rects/sizes from the current viewport
+// dimensions and BSP layout tree so visible panes (especially terminals) receive
+// exact inner dimensions immediately on resize, split, zoom, or sidebar toggle.
+func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
+	if m.width <= 0 || m.height < 3 {
+		return nil
+	}
+	bodyRect := layout.Rect{X: 0, Y: 1, W: m.width, H: m.height - 2}
+	mainRect := bodyRect
+	if m.store.SidebarOpen && bodyRect.W >= 40 {
+		sw := m.store.SidebarWidth
+		if sw < store.MinSidebarWidth {
+			sw = store.MinSidebarWidth
+		}
+		maxSW := min(store.MaxSidebarWidth, bodyRect.W/2)
+		if sw > maxSW {
+			sw = maxSW
+		}
+		mainRect = layout.Rect{X: bodyRect.X + sw + 1, Y: bodyRect.Y, W: bodyRect.W - sw - 1, H: bodyRect.H}
+	}
+
+	m.ensureSplitTreeFresh()
+	m.splitView.ZoomedPaneID = 0
+	if zoomUID := m.store.EffectiveZoomPaneUID(); zoomUID != "" {
+		if zp := m.store.PaneByUID(zoomUID); zp != nil {
+			m.splitView.ZoomedPaneID = zp.PaneID
+		}
+	}
+	m.splitView.FocusedPaneID = 0
+	if !m.isFloatingPopupFocused() {
+		if fp := m.store.FocusedPane(); fp != nil {
+			m.splitView.FocusedPaneID = fp.PaneID
+		}
+	}
+
+	var cmds []runtime.Cmd
+	updateInner := func(uid string, rect layout.Rect) {
+		if uid == "" || rect.W <= 0 || rect.H <= 0 {
+			return
+		}
+		inner := rect
+		if rect.W >= 4 && rect.H >= 3 {
+			inner = layout.Rect{X: rect.X + 1, Y: rect.Y + 1, W: rect.W - 2, H: rect.H - 2}
+		}
+		if inner.W <= 0 || inner.H <= 0 {
+			return
+		}
+		prev, had := m.paneSizes[uid]
+		sz := [2]int{inner.W, inner.H}
+		m.paneRects[uid] = inner
+		m.paneSizes[uid] = sz
+		if forceNotify || !had || prev != sz {
+			if cmd := m.forwardToPaneUID(uid, runtime.ResizeMsg{Width: inner.W, Height: inner.H}); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+	}
+
+	if m.splitView.Root != nil && mainRect.W > 0 && mainRect.H > 0 {
+		res := m.splitView.Compute(mainRect)
+		ids := make([]int, 0, len(res.Leaves))
+		for id := range res.Leaves {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			info := m.store.PaneByID(id)
+			if info == nil {
+				continue
+			}
+			updateInner(info.UID, res.Leaves[id])
+		}
+	}
+
+	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Floating != nil && ws.Floating.Visible && mainRect.W >= 10 && mainRect.H >= 5 {
+		f := ws.Floating
+		w := f.Width
+		if w <= 0 {
+			w = mainRect.W * 80 / 100
+		}
+		h := f.Height
+		if h <= 0 {
+			h = mainRect.H * 75 / 100
+		}
+		w = min(max(24, w), mainRect.W-2)
+		h = min(max(6, h), mainRect.H-2)
+		boxRect := clampRect(layout.Rect{
+			X: mainRect.X + (mainRect.W-w)/2,
+			Y: mainRect.Y + (mainRect.H-h)/2,
+			W: w,
+			H: h,
+		}, mainRect)
+		updateInner(f.PaneUID, boxRect)
+	}
+
 	return runtime.Batch(cmds...)
 }
 

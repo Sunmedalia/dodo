@@ -8,18 +8,33 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
+	"dodo/internal/ui/panes/agent"
+	"dodo/internal/ui/panes/files"
+	"dodo/internal/ui/panes/review"
+	"dodo/internal/ui/panes/terminal"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
 
-// DefaultPaneFactory returns the default pane.Factory for the workbench shell.
-// Unregistered pane kinds resolve to a clean built-in fallback placeholder pane
-// until concrete vertical panes (agent, terminal, review, files) are wired.
+// DefaultPaneFactory returns the default pane.Factory for the workbench shell,
+// wiring all concrete Wave U2 vertical panes (agent, terminal, review/diff,
+// files) and falling back cleanly to FallbackPane for Wave U3/custom kinds.
 func DefaultPaneFactory() pane.Factory {
-	return func(kind, paneUID string, workspaceID int, _ appport.WorkbenchClient) pane.Model {
-		return NewFallbackPane(kind, paneUID, workspaceID)
+	return func(kind, paneUID string, workspaceID int, client appport.WorkbenchClient) pane.Model {
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "agent":
+			return agent.New(paneUID, workspaceID, client.Agent, client.Approvals, client.Files)
+		case "terminal", "term", "shell":
+			return terminal.New(paneUID, workspaceID, client.Terminal, client.TerminalStream)
+		case "diff", "review":
+			return review.New(paneUID, workspaceID, client.Review)
+		case "files", "file", "code":
+			return files.New(paneUID, workspaceID, client.Files)
+		default:
+			return NewFallbackPane(kind, paneUID, workspaceID)
+		}
 	}
 }
 

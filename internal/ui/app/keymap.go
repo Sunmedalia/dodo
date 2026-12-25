@@ -198,7 +198,7 @@ func (m *WorkbenchModel) handlePrefixKey(ev *tcell.EventKey) runtime.Cmd {
 		return nil
 	case "e":
 		m.store.ToggleSidebar()
-		return nil
+		return m.syncPaneGeometries(false)
 	case "a":
 		return m.focusOrSplitKind("agent")
 	case "t":
@@ -500,13 +500,14 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 	} else {
 		m.store.SetLocalZoom(uid)
 	}
+	geoCmd := m.syncPaneGeometries(false)
 	if m.opts.Client.Layout != nil {
-		return store.ZoomPaneCmd(m.opts.Client, uid, "toggle")
+		return runtime.Batch(geoCmd, store.ZoomPaneCmd(m.opts.Client, uid, "toggle"))
 	}
 	if currentlyZoomed {
-		return m.pushToast(kit.ToastInfo, "Zoom", "Pane unzoomed")
+		return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane unzoomed"))
 	}
-	return m.pushToast(kit.ToastInfo, "Zoom", "Pane zoomed")
+	return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane zoomed"))
 }
 
 func (m *WorkbenchModel) closeFocusedPane() runtime.Cmd {

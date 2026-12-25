@@ -7,11 +7,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/cli"
 	"dodo/internal/client"
+	"dodo/internal/config"
+	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/server"
 	"dodo/internal/tui/tty"
 	uiapp "dodo/internal/ui/app"
 	"github.com/gdamore/tcell/v3"
@@ -155,4 +159,100 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 			t.Fatalf("runWithDaemonV2With = (%d, %v, attempts=%d)", code, err, attempts)
 		}
 	})
+}
+
+func TestV2RealLocalAppClientEndToEndWithDefaultPaneFactory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hello.go"), []byte("package demo\n\nfunc Hello() string { return \"hi\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:    root,
+		Config:  cfg,
+		Version: "test",
+		BuildID: "test",
+	})
+	defer mgr.Close()
+
+	localClient := server.NewLocalAppClient(mgr)
+	if !localClient.Complete() {
+		t.Fatalf("localAppClient incomplete; missing ports: %v", localClient.MissingPorts())
+	}
+
+	mt := vt.NewMockTerm(vt.MockOptSize{X: 120, Y: 36})
+	scr, err := tcell.NewTerminfoScreenFromTty(mt)
+	if err != nil {
+		t.Fatalf("NewTerminfoScreenFromTty: %v", err)
+	}
+	if err := scr.Init(); err != nil {
+		t.Fatalf("scr.Init: %v", err)
+	}
+	defer scr.Fini()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	type res struct {
+		reason string
+		err    error
+	}
+	done := make(chan res, 1)
+	go func() {
+		reason, runErr := uiapp.RunWithReason(ctx, scr, uiapp.Options{
+			Client:      localClient,
+			PaneFactory: uiapp.DefaultPaneFactory(),
+			ThemeName:   "dark",
+			ModeLabel:   "v2/e2e",
+			ClientID:    "e2e-test",
+			Version:     "test",
+		})
+		done <- res{reason: reason, err: runErr}
+	}()
+
+	// Wait briefly for initial snapshot + subscriptions to connect, then drive real ^B chords.
+	time.Sleep(150 * time.Millisecond)
+
+	sendPrefix := func(k tcell.Key, ch string, mod tcell.ModMask) {
+		scr.EventQ() <- tcell.NewEventKey(tcell.KeyCtrlB, "", tcell.ModCtrl)
+		scr.EventQ() <- tcell.NewEventKey(k, ch, mod)
+	}
+
+	// Open Files pane (^B f), open Diff Review pane (^B g), toggle sidebar (^B e),
+	// toggle zoom (^B z), open & close Help (^B ? + Esc), open & close Palette (^B : + Esc), then detach (^B d).
+	sendPrefix(tcell.KeyRune, "f", tcell.ModNone)
+	time.Sleep(80 * time.Millisecond)
+	sendPrefix(tcell.KeyRune, "g", tcell.ModNone)
+	time.Sleep(80 * time.Millisecond)
+	sendPrefix(tcell.KeyRune, "e", tcell.ModNone)
+	sendPrefix(tcell.KeyRune, "z", tcell.ModNone)
+	sendPrefix(tcell.KeyRune, "z", tcell.ModNone)
+	sendPrefix(tcell.KeyRune, "?", tcell.ModNone)
+	scr.EventQ() <- tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone)
+	sendPrefix(tcell.KeyRune, ":", tcell.ModNone)
+	scr.EventQ() <- tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone)
+	time.Sleep(80 * time.Millisecond)
+	sendPrefix(tcell.KeyRune, "d", tcell.ModNone)
+
+	select {
+	case out := <-done:
+		if out.err != nil || out.reason != "detach" {
+			t.Fatalf("v2 end-to-end RunWithReason = (%q, %v), want ('detach', nil)", out.reason, out.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for v2 end-to-end RunWithReason to detach cleanly")
+	}
+
+	snap, err := localClient.Queries.ListWorkspaces(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspaces after e2e: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, p := range snap.Panes {
+		kinds[p.Kind] = true
+	}
+	if !kinds["files"] || !kinds["diff"] {
+		t.Fatalf("expected ^B f and ^B g to create real files & diff panes, got kinds=%v", kinds)
+	}
 }

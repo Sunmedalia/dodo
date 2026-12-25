@@ -33,94 +33,112 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	x, y := ev.Position()
 	btns := ev.Buttons()
 	primary := btns&tcell.ButtonPrimary != 0
+	anyClick := btns&(tcell.ButtonPrimary|tcell.ButtonMiddle|tcell.ButtonSecondary) != 0
 
 	// 3. Continue active sidebar right-edge resize drag.
 	if m.draggingSidebar {
 		if !primary {
 			m.draggingSidebar = false
-			return nil
+			return m.syncPaneGeometries(false)
 		}
 		m.store.SetSidebarWidth(x)
-		return nil
+		return m.syncPaneGeometries(false)
 	}
 
 	// 4. Continue active BSP split divider live drag.
 	if m.splitView.DraggingDivider != "" {
 		res := m.splitView.HandleMouse(ev, m.hits)
 		if m.splitView.DraggingDivider == "" {
-			cmd := m.emitSplitRatioIfChanged(m.dragDividerSnapshot, true)
+			ratioCmd := m.emitSplitRatioIfChanged(m.dragDividerSnapshot, true)
 			m.dragDividerSnapshot = nil
 			m.lastSentSplitDivID = ""
-			return cmd
+			return runtime.Batch(ratioCmd, m.syncPaneGeometries(false))
 		}
 		if res.Resized {
-			return m.emitSplitRatioIfChanged(m.dragDividerSnapshot, false)
+			return runtime.Batch(m.emitSplitRatioIfChanged(m.dragDividerSnapshot, false), m.syncPaneGeometries(false))
 		}
 		return nil
 	}
 
-	// 5. Mouse wheel events route to the pane under the cursor.
-	if btns&(tcell.WheelUp|tcell.WheelDown) != 0 {
+	// 5. Continue active pane mouse capture (drag selection, release, SGR mouse tracking).
+	if m.mouseCapturePaneUID != "" {
+		uid := m.mouseCapturePaneUID
+		if !anyClick {
+			m.mouseCapturePaneUID = ""
+			return m.forwardToPaneUID(uid, msg)
+		}
+		target, ok := m.hits.Hit(x, y)
+		if ok && m.isShellOwnedHit(target) && !m.paneRects[uid].Contains(x, y) {
+			m.mouseCapturePaneUID = ""
+		} else {
+			return m.forwardToPaneUID(uid, msg)
+		}
+	}
+
+	// 6. Mouse wheel events route to the pane under the cursor.
+	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
 			return m.forwardToPaneUID(uid, msg)
 		}
 		return nil
 	}
 
-	// 6. Buttonless motion updates divider & sidebar-edge hover highlights.
-	if !primary {
+	// 7. Buttonless motion updates divider & sidebar-edge hover highlights and
+	// forwards hover motion to the pane under cursor when not on shell chrome.
+	if !anyClick {
 		target, ok := m.hits.Hit(x, y)
 		m.hoverSidebarEdge = ok && target.Kind == render.HitSidebarEdge
 		m.splitView.HandleMouse(ev, m.hits)
+		if ok && m.isShellOwnedHit(target) {
+			return nil
+		}
+		if uid := m.paneUIDAtPoint(x, y); uid != "" {
+			return m.forwardToPaneUID(uid, msg)
+		}
 		return nil
 	}
 
-	// 7. Primary click dispatch against the declarative HitMap.
+	// 8. Click dispatch: TopBar tabs & shell-owned chrome first, then panes.
+	if primary && m.topBarRect.Contains(x, y) {
+		if tabRes := m.activeTabBar.HandleMouse(ev, m.hits); tabRes.Handled {
+			return m.handleTopBarTabClick(tabRes)
+		}
+	}
+
 	target, ok := m.hits.Hit(x, y)
-	if !ok {
-		return nil
-	}
-
-	// TopBar tab selection / close buttons.
-	if tabRes := m.activeTabBar.HandleMouse(ev, m.hits); tabRes.Handled {
-		return m.handleTopBarTabClick(tabRes)
-	}
-
-	switch target.Kind {
-	case render.HitSidebarEdge:
-		m.draggingSidebar = true
-		m.hoverSidebarEdge = true
-		return nil
-
-	case render.HitStatusPill:
-		return m.handleStatusPillClick(target.ID)
-
-	case render.HitButton:
-		return m.handleButtonClick(target.ID)
-
-	case render.HitSidebarItem:
-		return m.handleSidebarClick(target)
-
-	case render.HitDivider:
-		div, isDiv := target.Data.(kit.SplitDivider)
-		if !isDiv || div.Node == nil {
+	if ok && primary && m.isShellOwnedHit(target) {
+		switch target.Kind {
+		case render.HitSidebarEdge:
+			m.draggingSidebar = true
+			m.hoverSidebarEdge = true
+			return nil
+		case render.HitStatusPill:
+			return m.handleStatusPillClick(target.ID)
+		case render.HitButton:
+			return m.handleButtonClick(target.ID)
+		case render.HitSidebarItem:
+			return m.handleSidebarClick(target)
+		case render.HitDivider:
+			div, isDiv := target.Data.(kit.SplitDivider)
+			if !isDiv || div.Node == nil {
+				return nil
+			}
+			divCopy := div
+			m.dragDividerSnapshot = &divCopy
+			m.lastSentSplitDivID = divCopy.ID
+			m.lastSentSplitRatio = divCopy.Node.Ratio
+			res := m.splitView.HandleMouse(ev, m.hits)
+			if res.Resized {
+				return runtime.Batch(m.emitSplitRatioIfChanged(m.dragDividerSnapshot, false), m.syncPaneGeometries(false))
+			}
 			return nil
 		}
-		divCopy := div
-		m.dragDividerSnapshot = &divCopy
-		m.lastSentSplitDivID = divCopy.ID
-		m.lastSentSplitRatio = divCopy.Node.Ratio
-		res := m.splitView.HandleMouse(ev, m.hits)
-		if res.Resized {
-			return m.emitSplitRatioIfChanged(m.dragDividerSnapshot, false)
-		}
-		return nil
+	}
 
-	case render.HitPane:
-		uid := m.paneUIDFromHit(target)
-		if uid == "" {
-			return nil
-		}
+	// Route any pane click (including clicks on pane-internal buttons, list rows,
+	// composer inputs, diff controls, or terminal cells) to the owning pane.
+	if uid := m.paneUIDAtPoint(x, y); uid != "" {
+		m.mouseCapturePaneUID = uid
 		var cmds []runtime.Cmd
 		if cmd := m.focusPaneByUID(uid); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -132,6 +150,29 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	}
 
 	return nil
+}
+
+func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
+	switch target.Kind {
+	case render.HitSidebarEdge, render.HitDivider:
+		return true
+	case render.HitTab:
+		return strings.HasPrefix(target.ID, "topbar:") || strings.HasPrefix(target.ID, "tab:")
+	case render.HitStatusPill:
+		return target.ID == "topbar:workspace" || target.ID == "topbar:theme" ||
+			target.ID == "status:palette" || target.ID == "status:help"
+	case render.HitButton:
+		return target.ID == "popup:close" ||
+			strings.HasPrefix(target.ID, "pane:zoom:") ||
+			strings.HasPrefix(target.ID, "pane:close:")
+	case render.HitSidebarItem:
+		if _, isShellRow := target.Data.(sidebarRow); isShellRow {
+			return true
+		}
+		return strings.HasPrefix(target.ID, "sidebar:")
+	default:
+		return false
+	}
 }
 
 func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult) runtime.Cmd {
@@ -201,17 +242,24 @@ func (m *WorkbenchModel) paneUIDFromHit(target render.HitTarget) string {
 }
 
 func (m *WorkbenchModel) paneUIDAtPoint(x, y int) string {
+	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Floating != nil && ws.Floating.Visible && m.floatingBoxRect.Contains(x, y) {
+		return ws.Floating.PaneUID
+	}
 	if target, ok := m.hits.Hit(x, y); ok && target.Kind == render.HitPane {
 		if uid := m.paneUIDFromHit(target); uid != "" {
 			return uid
 		}
 	}
-	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Floating != nil && ws.Floating.Visible && m.floatingBoxRect.Contains(x, y) {
-		return ws.Floating.PaneUID
-	}
 	for uid, rect := range m.paneRects {
 		if rect.Contains(x, y) {
 			return uid
+		}
+	}
+	for id, rect := range m.splitView.LastLayout().Leaves {
+		if rect.Contains(x, y) {
+			if p := m.store.PaneByID(id); p != nil && p.UID != "" {
+				return p.UID
+			}
 		}
 	}
 	return ""

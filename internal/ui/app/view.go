@@ -219,6 +219,9 @@ func (m *WorkbenchModel) connectionBadge() (string, kit.BadgeTone) {
 		if m.store.HasSnapshot && m.store.LastError == nil {
 			return "● connected", kit.ToneSuccess
 		}
+		if !m.store.HasSnapshot && m.store.LastError == nil {
+			return "◐ connecting", kit.ToneWarning
+		}
 		return "✗ offline", kit.ToneError
 	}
 }
@@ -386,7 +389,11 @@ func (m *WorkbenchModel) drawPaneHeaderOnTopBorder(
 	x := leftX
 	kindLbl := paneKindShortLabel(info.Kind)
 	if rightX-x > render.MeasureWidth(kindLbl)+3 {
-		x += kit.DrawBadge(c, x, y, rightX-x, kindLbl, paneKindTone(info.Kind), th) + 1
+		x += kit.DrawBadge(c, x, y, rightX-x, kindLbl, paneKindTone(info.Kind), th)
+		if x < rightX {
+			c.SetCell(x, y, ' ', th.BaseStyle())
+			x++
+		}
 	}
 	if x < rightX {
 		titleSt := th.SecondaryStyle()
@@ -397,9 +404,13 @@ func (m *WorkbenchModel) drawPaneHeaderOnTopBorder(
 	}
 	if pm != nil {
 		if badge := strings.TrimSpace(pm.Badge()); badge != "" && x+2 < rightX {
+			c.SetCell(x, y, ' ', th.BaseStyle())
 			x++
-			c.DrawTextEllipsis(x, y, rightX-x, "· "+badge, th.MutedStyle())
+			x += c.DrawTextEllipsis(x, y, rightX-x, "· "+badge, th.MutedStyle())
 		}
+	}
+	if x < rightX {
+		c.SetCell(x, y, ' ', th.BaseStyle())
 	}
 }
 

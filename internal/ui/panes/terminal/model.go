@@ -266,13 +266,13 @@ func (m *Model) FooterHints() []pane.Hint {
 	if m.exited {
 		return []pane.Hint{
 			{Key: "Enter/r", Label: "Restart"},
-			{Key: "C-b [", Label: "Copy"},
+			{Key: "^B [", Label: "Copy"},
 		}
 	}
 	return []pane.Hint{
-		{Key: "C-b [", Label: "Copy"},
-		{Key: "C-b y", Label: "Hints"},
-		{Key: "C-b c", Label: "New Tab"},
+		{Key: "^B [", Label: "Copy"},
+		{Key: "^B y", Label: "Hints"},
+		{Key: "^B T", Label: "Term Tab"},
 	}
 }
 

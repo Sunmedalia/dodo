@@ -96,7 +96,7 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.applyPreset("grid")
 	case "toggle_sidebar":
 		m.store.ToggleSidebar()
-		return nil
+		return m.syncPaneGeometries(false)
 	case "toggle_popup":
 		return m.togglePopup()
 	case "new_tab":

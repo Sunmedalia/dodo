@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"dodo/internal/tui/composer"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
+	"dodo/internal/ui/panes/files"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
@@ -87,8 +89,10 @@ type WorkbenchModel struct {
 	paneSizes       map[string][2]int
 	paneRects       map[string]layout.Rect
 	agentRevisions  map[string]uint64
-	pendingFocusUID string
-	pendingPaneCmds []runtime.Cmd
+	pendingFocusUID     string
+	pendingPaneCmds     []runtime.Cmd
+	pendingOpenFile     *pendingOpenFile
+	mouseCapturePaneUID string
 
 	// Cached layout geometry from most recent View() pass.
 	topBarRect      layout.Rect
@@ -235,11 +239,40 @@ func (m *WorkbenchModel) Init() runtime.Cmd {
 // pane subscriptions from the ClientStore.
 func (m *WorkbenchModel) Subs() runtime.SubSet {
 	visible := m.store.VisiblePanes()
-	return store.BuildSubsWithOptions(m.opts.Client, visible, m.paneSizes, store.StreamOptions{
+	subs := store.BuildSubsWithOptions(m.opts.Client, visible, m.paneSizes, store.StreamOptions{
 		InitialSeq:     m.store.LastEventSeq,
 		DaemonID:       m.store.DaemonID,
 		AgentRevisions: m.agentRevisions,
 	})
+	if m.needsAnimationTick(visible) {
+		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
+			ticker := time.NewTicker(120 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					send(runtime.FrameTickMsg{Now: now})
+				}
+			}
+		}
+	}
+	return subs
+}
+
+func (m *WorkbenchModel) needsAnimationTick(visible []appport.PaneInfo) bool {
+	for _, p := range visible {
+		if p.AgentTurnActive {
+			return true
+		}
+		if pm := m.panes[p.UID]; pm != nil {
+			if strings.Contains(pm.Badge(), "thinking") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Update implements runtime.Model on the single UI goroutine.
@@ -255,6 +288,9 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		if ev.Height > 0 {
 			m.height = ev.Height
 		}
+		if cmd := m.syncPaneGeometries(true); cmd != nil {
+			return m, cmd
+		}
 		return m, m.broadcastToVisiblePanes(ev)
 
 	case runtime.ColorSchemeMsg:
@@ -266,7 +302,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 
 	case runtime.FrameTickMsg:
 		m.toasts.Prune(ev.Now)
-		return m, m.forwardToFocusedPane(ev)
+		return m, m.broadcastToVisiblePanes(ev)
 
 	case toastExpireMsg:
 		m.toasts.Prune(ev.Now)
@@ -319,6 +355,15 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 	case pane.FocusActionMsg:
 		return m, m.dispatchFocusAction(ev)
 
+	case paneCmdMsg:
+		return m, m.forwardToPaneUID(ev.paneUID, ev.inner)
+
+	case files.OpenFileMsg:
+		if ev.PaneUID != "" {
+			return m, m.forwardToPaneUID(ev.PaneUID, ev)
+		}
+		return m, m.openFileInFilesPane(ev.Path, ev.Line)
+
 	default:
 		return m, m.forwardToFocusedPane(msg)
 	}
@@ -342,7 +387,10 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	if m.overlay == overlayWorkspaces {
 		m.populateWorkspacePicker()
 	}
-	return m.broadcastToVisiblePanes(msg)
+	geoCmd := m.syncPaneGeometries(false)
+	bcastCmd := m.broadcastToVisiblePanes(msg)
+	openCmd := m.flushPendingOpenFile()
+	return runtime.Batch(geoCmd, bcastCmd, openCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -375,7 +423,11 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 			cmds = append(cmds, cmd)
 		}
 	}
-	if cmd := m.forwardToPaneUID(msg.PaneUID, msg); cmd != nil {
+	forwarded := msg
+	forwarded.Frame.ClipboardOSC52 = ""
+	forwarded.Frame.NotifyTitle = ""
+	forwarded.Frame.NotifyBody = ""
+	if cmd := m.forwardToPaneUID(msg.PaneUID, forwarded); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	return runtime.Batch(cmds...)

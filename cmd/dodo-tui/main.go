@@ -14,10 +14,12 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/client"
+	"dodo/internal/clipboard"
 	"dodo/internal/daemon"
 	"dodo/internal/tui/attach"
 	"dodo/internal/tui/clientapp"
 	"dodo/internal/tui/tty"
+	uiapp "dodo/internal/ui/app"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -75,10 +77,29 @@ func defaultRuntimeDeps() runtimeDeps {
 			err := app.Run(ctx)
 			return app.ExitReason(), err
 		},
-		runV2: func(context.Context, tcell.Screen, v2RunOptions) (string, error) {
-			return "", errors.New("ui=v2 standalone runner is pending check_arch core/layout exemption for dodo-tui; use 'dodo --ui=v2'")
+		runV2: func(ctx context.Context, screen tcell.Screen, opts v2RunOptions) (string, error) {
+			return uiapp.RunWithReason(ctx, screen, uiapp.Options{
+				Client:        opts.Client,
+				PaneFactory:   uiapp.DefaultPaneFactory(),
+				ThemeName:     opts.ThemeName,
+				ModeLabel:     opts.ModeLabel,
+				ClientID:      opts.ClientID,
+				OSC52Writer:   opts.OSC52Writer,
+				ClipboardCopy: defaultClipboardCopy,
+				OnShutdownDaemon: opts.OnShutdownDaemon,
+				Version:       opts.Version,
+			})
 		},
 	}
+}
+
+func defaultClipboardCopy(text string) error {
+	if text == "" {
+		return nil
+	}
+	cb := &clipboard.Clipboard{}
+	cb.WritePlatformOnly(text)
+	return nil
 }
 
 func (d runtimeDeps) withDefaults() runtimeDeps {

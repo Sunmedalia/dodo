@@ -494,4 +494,50 @@ func TestUIVersionFlagAndV2Routing(t *testing.T) {
 			t.Fatalf("expected stopped notice, got %q", stderr.String())
 		}
 	})
+
+	t.Run("default runV2 wires real uiapp.RunWithReason and detaches cleanly", func(t *testing.T) {
+		var stderr bytes.Buffer
+		scr := newTestScreen(t)
+		listed := make(chan struct{}, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		go func() {
+			<-listed
+			scr.EventQ() <- tcell.NewEventKey(tcell.KeyCtrlB, "", tcell.ModCtrl)
+			scr.EventQ() <- tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone)
+		}()
+
+		code, err := runWithDeps([]string{"--ui=v2", "--socket", "/tmp/dodo.sock"}, runtimeDeps{
+			stderr:    &stderr,
+			openTTY:   func() (tcell.Tty, error) { return &stubTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, error) { return scr, nil },
+			notifyContext: func(context.Context) (context.Context, context.CancelFunc) {
+				return ctx, cancel
+			},
+			newClient: func(string, client.Options) appport.WorkbenchClient {
+				return appport.WorkbenchClient{
+					Queries: &fakeQueries{
+						snap: appport.WorkspaceSnapshot{
+							DaemonID:          "d-v2",
+							ActiveWorkspaceID: 1,
+							Workspaces:        []appport.WorkspaceInfo{{ID: 1, Ref: "w1", Title: "main", Active: true}},
+						},
+						onListing: func() {
+							select {
+							case listed <- struct{}{}:
+							default:
+							}
+						},
+					},
+				}
+			},
+		})
+		if code != 0 || err != nil {
+			t.Fatalf("default runV2 returned (%d, %v)", code, err)
+		}
+		if !strings.Contains(stderr.String(), "dodo-tui --ui=v2 --socket /tmp/dodo.sock") {
+			t.Fatalf("expected v2 detach notice on stderr, got %q", stderr.String())
+		}
+	})
 }
