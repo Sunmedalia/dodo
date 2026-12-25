@@ -3,9 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"os"
-
-	o "dodo/internal/orchestration"
 )
 
 type agentRestoreTask struct {
@@ -218,29 +215,8 @@ func (w managerSessionWorkbench) recordRestoredWorkerVerification(ctx context.Co
 	if m == nil || report == nil {
 		return
 	}
-	orch := m.Orchestration()
-	orch.state.mu.Lock()
-	eng := orch.state.engine
-	orch.state.mu.Unlock()
-	var out o.Response
-	var err error
-	if eng != nil {
-		out, err = eng.Do(ctx, o.Request{Op: "run.active"})
-	} else if path := orch.orchestrationPath(); path != "" {
-		if _, statErr := os.Stat(path); statErr == nil {
-			if st, openErr := o.OpenReadOnly(path); openErr == nil {
-				defer st.Close()
-				out, err = st.Do(ctx, o.Request{Op: "run.active"})
-			} else {
-				return
-			}
-		} else {
-			return
-		}
-	} else {
-		return
-	}
-	if err != nil {
+	out, _, found, err := m.Orchestration().QueryReadOnly(ctx, "run.active", false)
+	if err != nil || !found {
 		return
 	}
 	for _, r := range out.Runs {

@@ -64,9 +64,7 @@ func TestDiagnosticsSummaryIncludesHealthAndExcludesSensitiveData(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr.Orchestration().state.mu.Lock()
-	mgr.Orchestration().state.engine = eng
-	mgr.Orchestration().state.mu.Unlock()
+	mgr.Orchestration().SetEngine(eng)
 
 	summary := mgr.Diagnostics().Summary(ctx, DiagnosticsOptions{
 		Version: "0.2.0",
