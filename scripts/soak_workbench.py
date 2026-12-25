@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -47,9 +48,16 @@ while running:
 """
 
 
+def format_shell_cmd(argv: list[str]) -> str:
+    if os.name == "nt":
+        return subprocess.list2cmdline(argv)
+    return " ".join(shlex.quote(arg) for arg in argv)
+
+
 def build_isolated_env(home_dir: Path, cfg_dir: Path, daemon_dir: Path) -> dict[str, str]:
     env = dict(os.environ)
     for key in (
+        "DODO_CONFIG_DIR",
         "DODO_DAEMON_SOCK",
         "DODO_DAEMON_ID",
         "DODO_WORKSPACE_ID",
@@ -67,7 +75,11 @@ def build_isolated_env(home_dir: Path, cfg_dir: Path, daemon_dir: Path) -> dict[
         env.pop(key, None)
     env.update(
         HOME=str(home_dir),
+        USERPROFILE=str(home_dir),
         XDG_CONFIG_HOME=str(cfg_dir),
+        DODO_CONFIG_DIR=str(cfg_dir),
+        APPDATA=str(cfg_dir),
+        LOCALAPPDATA=str(cfg_dir),
         DODO_DAEMON_DIR=str(daemon_dir),
         TERM="xterm-256color",
     )
@@ -297,12 +309,19 @@ def run_soak(args: argparse.Namespace) -> dict[str, object]:
             extra_ws_ref = ws_resp.get("workspace", {}).get("ref", "w2")
 
             # Switch back to w1 and spawn sustained high-output PTYs.
-            run_cli(binary, env, "mux", "--config", str(config_path), "--dir", str(proj_dir), "focus", "w1")
+            proc_focus, _ = run_cli(
+                binary, env, "mux", "--config", str(config_path), "--dir", str(proj_dir), "focus", "w1"
+            )
+            if proc_focus.returncode != 0:
+                raise AssertionError(
+                    f"focus w1 proj-{p_idx} failed (rc={proc_focus.returncode}):\n"
+                    f"stdout: {proc_focus.stdout}\nstderr: {proc_focus.stderr}"
+                )
             pane_refs: list[str] = []
             for t_idx in range(1, args.ptys_per_project + 1):
                 axis_flag = "-x" if t_idx % 2 == 1 else "-v"
                 label = f"p{p_idx}t{t_idx}"
-                cmd = f"{sys.executable} {emitter_path} {run_token} {label}"
+                cmd = format_shell_cmd([sys.executable, str(emitter_path), run_token, label])
                 proc_sp, _ = run_cli(
                     binary, env,
                     "mux", "--config", str(config_path), "--dir", str(proj_dir), "--json",

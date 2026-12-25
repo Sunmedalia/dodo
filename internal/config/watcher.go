@@ -135,6 +135,15 @@ func (w *ConfigWatcher) MarkSelfWrite() {
 	w.mu.Unlock()
 }
 
+func isKqueueOS() bool {
+	switch runtime.GOOS {
+	case "darwin", "freebsd", "openbsd", "netbsd", "dragonfly":
+		return true
+	default:
+		return false
+	}
+}
+
 // Close stops the watcher goroutine and releases fsnotify handles.
 func (w *ConfigWatcher) Close() error {
 	if w == nil {
@@ -146,15 +155,25 @@ func (w *ConfigWatcher) Close() error {
 		return nil
 	}
 	w.closed = true
-	close(w.done)
-	// Remove active watches before closing fsnotify so BSD/macOS kqueue
-	// backends release every watched directory and child file descriptor.
-	for dir := range w.watchedDirs {
+	var dirs []string
+	if isKqueueOS() {
+		dirs = make([]string, 0, len(w.watchedDirs))
+		for dir := range w.watchedDirs {
+			dirs = append(dirs, dir)
+		}
+	}
+	clear(w.watchedDirs)
+	w.mu.Unlock()
+
+	// On BSD/macOS kqueue backends (fsnotify v1.9.0), remove active watches
+	// before Close() so directory and child file descriptors are released.
+	// Keep w.mu unlocked and w.run() draining fsw.Events/fsw.Errors while
+	// Remove() and Close() execute so unbuffered sends cannot deadlock.
+	for _, dir := range dirs {
 		_ = w.fsw.Remove(dir)
-		delete(w.watchedDirs, dir)
 	}
 	err := w.fsw.Close()
-	w.mu.Unlock()
+	close(w.done)
 	w.wg.Wait()
 	return err
 }
@@ -414,7 +433,7 @@ func (w *ConfigWatcher) run() {
 		case w.events <- ev:
 		case <-w.done:
 		default:
-			// Drop stale queued event and enqueue latest.
+			// Drop stale queued event and enqueue latest without blocking Close.
 			select {
 			case <-w.events:
 			default:
@@ -422,32 +441,52 @@ func (w *ConfigWatcher) run() {
 			select {
 			case w.events <- ev:
 			case <-w.done:
+			default:
 			}
 		}
 	}
 
+	eventsCh := w.fsw.Events
+	errorsCh := w.fsw.Errors
 	for {
 		select {
 		case <-w.done:
 			return
-		case ev, ok := <-w.fsw.Events:
+		case ev, ok := <-eventsCh:
 			if !ok {
-				return
+				eventsCh = nil
+				if errorsCh == nil {
+					return
+				}
+				continue
 			}
 			if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
 				continue
 			}
 			w.mu.Lock()
+			if w.closed {
+				w.mu.Unlock()
+				continue
+			}
 			relevant := w.isRelevantEventLocked(ev.Name)
 			w.mu.Unlock()
 			if relevant {
 				arm(ev.Name)
 			}
-		case _, ok := <-w.fsw.Errors:
+		case _, ok := <-errorsCh:
 			if !ok {
-				return
+				errorsCh = nil
+				if eventsCh == nil {
+					return
+				}
+				continue
 			}
-			arm("")
+			w.mu.Lock()
+			closed := w.closed
+			w.mu.Unlock()
+			if !closed {
+				arm("")
+			}
 		case <-timerC:
 			flush()
 		}

@@ -109,6 +109,7 @@ def resolve_baseline_from_tag(tag: str, repo: str, cache_dir: Path | None, tmp_r
 def build_isolated_env(home_dir: Path, cfg_dir: Path, daemon_dir: Path) -> dict[str, str]:
     env = dict(os.environ)
     for key in (
+        "DODO_CONFIG_DIR",
         "DODO_DAEMON_SOCK",
         "DODO_DAEMON_ID",
         "DODO_WORKSPACE_ID",
@@ -126,7 +127,11 @@ def build_isolated_env(home_dir: Path, cfg_dir: Path, daemon_dir: Path) -> dict[
         env.pop(key, None)
     env.update(
         HOME=str(home_dir),
+        USERPROFILE=str(home_dir),
         XDG_CONFIG_HOME=str(cfg_dir),
+        DODO_CONFIG_DIR=str(cfg_dir),
+        APPDATA=str(cfg_dir),
+        LOCALAPPDATA=str(cfg_dir),
         DODO_DAEMON_DIR=str(daemon_dir),
         TERM="xterm-256color",
     )

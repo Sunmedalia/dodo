@@ -1,8 +1,11 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -87,5 +90,130 @@ func TestProjectNameLinkedWorktree(t *testing.T) {
 	}
 	if got := ProjectName(wt); got != filepath.Base(repo) {
 		t.Fatalf("absolute commondir with trailing slash = %q, want %q", got, filepath.Base(repo))
+	}
+}
+
+func countWorkspaceTestOpenFDs() (int, bool) {
+	for _, dir := range []string{"/dev/fd", "/proc/self/fd"} {
+		f, err := os.Open(dir)
+		if err != nil {
+			continue
+		}
+		names, rerr := f.Readdirnames(-1)
+		_ = f.Close()
+		if rerr == nil {
+			return len(names), true
+		}
+	}
+	return 0, false
+}
+
+func TestLocalWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
+	runCycle := func(cycle int) {
+		dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+		w, err := NewLocalWatcherWithOptions(8, 10*time.Millisecond)
+		if err != nil {
+			t.Fatalf("cycle %d: NewLocalWatcherWithOptions: %v", cycle, err)
+		}
+		if watched, degraded := w.SyncDirs(dirs); watched != len(dirs) || degraded {
+			_ = w.Close()
+			t.Fatalf("cycle %d: SyncDirs = (%d, %v), want (%d, false)", cycle, watched, degraded, len(dirs))
+		}
+
+		stopWriters := make(chan struct{})
+		var writers sync.WaitGroup
+		writers.Add(2)
+		go func() {
+			defer writers.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stopWriters:
+					return
+				default:
+				}
+				d := dirs[i%len(dirs)]
+				p := filepath.Join(d, fmt.Sprintf("f-%d.txt", i%6))
+				_ = os.WriteFile(p, []byte("payload"), 0o600)
+				_ = os.Remove(p)
+			}
+		}()
+		go func() {
+			defer writers.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stopWriters:
+					return
+				default:
+				}
+				if i%2 == 0 {
+					w.SyncDirs(dirs[:2])
+				} else {
+					w.SyncDirs(dirs)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+
+		time.Sleep(35 * time.Millisecond)
+
+		closeDone := make(chan error, 1)
+		t0 := time.Now()
+		go func() {
+			closeDone <- w.Close()
+		}()
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				close(stopWriters)
+				writers.Wait()
+				t.Fatalf("cycle %d: Close returned error: %v", cycle, err)
+			}
+			if elapsed := time.Since(t0); elapsed >= time.Second {
+				close(stopWriters)
+				writers.Wait()
+				t.Fatalf("cycle %d: Close took %v, expected < 1s", cycle, elapsed)
+			}
+		case <-time.After(time.Second):
+			close(stopWriters)
+			t.Fatalf("cycle %d: deadlock in LocalWatcher.Close under concurrent writes", cycle)
+		}
+
+		if err := w.Close(); err != nil {
+			close(stopWriters)
+			writers.Wait()
+			t.Fatalf("cycle %d: second Close failed: %v", cycle, err)
+		}
+		for range w.Events() {
+		}
+
+		close(stopWriters)
+		writers.Wait()
+	}
+
+	// Warm up one cycle so runtime/kqueue one-time FDs are included in baseline.
+	runCycle(0)
+	runtime.GC()
+	baseFD, fdSupported := countWorkspaceTestOpenFDs()
+
+	for cycle := 1; cycle <= 5; cycle++ {
+		runCycle(cycle)
+	}
+
+	if fdSupported {
+		deadline := time.Now().Add(time.Second)
+		gotFD := 0
+		for {
+			runtime.GC()
+			if cur, ok := countWorkspaceTestOpenFDs(); ok {
+				gotFD = cur
+				if cur <= baseFD+4 {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("LocalWatcher FD leak across 5 cycles: fds=%d (base=%d)", gotFD, baseFD)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 }

@@ -5,13 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +41,7 @@ func loadSoakConfig(t *testing.T) soakConfig {
 		clients:    3,
 		burstBytes: 2048,
 		burstEvery: 15 * time.Millisecond,
-		maxP95:     1 * time.Second,
+		maxP95:     defaultSoakMaxP95,
 	}
 	if testing.Short() {
 		cfg.duration = 450 * time.Millisecond
@@ -76,247 +73,6 @@ func loadSoakConfig(t *testing.T) soakConfig {
 	parseInt("DODO_SOAK_CLIENTS", &cfg.clients)
 	parseInt("DODO_SOAK_BURST_BYTES", &cfg.burstBytes)
 	return cfg
-}
-
-type soakPipeTermBackend struct {
-	pr          *io.PipeReader
-	pw          *io.PipeWriter
-	closeCh     chan struct{}
-	once        sync.Once
-	resizeCount atomic.Int64
-	bytesOut    atomic.Int64
-}
-
-func newSoakPipeTermBackend() *soakPipeTermBackend {
-	pr, pw := io.Pipe()
-	return &soakPipeTermBackend{pr: pr, pw: pw, closeCh: make(chan struct{})}
-}
-
-func (b *soakPipeTermBackend) Read(p []byte) (int, error)  { return b.pr.Read(p) }
-func (b *soakPipeTermBackend) Write(p []byte) (int, error) { return len(p), nil }
-func (b *soakPipeTermBackend) Resize(int, int) error       { b.resizeCount.Add(1); return nil }
-func (b *soakPipeTermBackend) Wait() error                 { <-b.closeCh; return nil }
-func (b *soakPipeTermBackend) stopWrites()                 { _ = b.pw.Close() }
-func (b *soakPipeTermBackend) Close() error {
-	b.once.Do(func() {
-		close(b.closeCh)
-		_ = b.pw.Close()
-		_ = b.pr.Close()
-	})
-	return nil
-}
-func (b *soakPipeTermBackend) Inspect(string, string) (terminal.Inspection, bool) {
-	return terminal.Inspection{}, false
-}
-
-type soakWSBackend struct {
-	*workspace.LocalBackend
-	mu       sync.Mutex
-	backends []*soakPipeTermBackend
-}
-
-func (m *soakWSBackend) StartTerminalWithOptions(_ context.Context, opts terminal.StartOptions) (*terminal.Session, error) {
-	tb := newSoakPipeTermBackend()
-	m.mu.Lock()
-	m.backends = append(m.backends, tb)
-	m.mu.Unlock()
-	return terminal.StartBackendWithOptions(tb, opts)
-}
-
-func (m *soakWSBackend) snapshotBackends() []*soakPipeTermBackend {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]*soakPipeTermBackend(nil), m.backends...)
-}
-
-type soakAttachSession struct {
-	id   int
-	conn net.Conn
-	wsID int
-	tab  int
-}
-
-// soakAttachHandler exercises real daemon.Server ModeAttach frames (Hello,
-// Resize, ClientBye, Detach) and synchronized independent client view tracking
-// on top of WorkspaceManager without importing internal/tui.
-type soakAttachHandler struct {
-	srv     *daemon.Server
-	mgr     *WorkspaceManager
-	mu      sync.Mutex
-	nextID  int
-	clients map[int]*soakAttachSession
-	closed  bool
-	wg      sync.WaitGroup
-}
-
-func newSoakAttachHandler(srv *daemon.Server, mgr *WorkspaceManager) *soakAttachHandler {
-	return &soakAttachHandler{srv: srv, mgr: mgr, clients: make(map[int]*soakAttachSession)}
-}
-
-func (h *soakAttachHandler) attachedCount() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.clients)
-}
-
-func (h *soakAttachHandler) syncVisibleViews() {
-	h.mu.Lock()
-	views := make([]TabViewRef, 0, len(h.clients))
-	for _, c := range h.clients {
-		views = append(views, TabViewRef{WorkspaceID: c.wsID, TabID: c.tab})
-	}
-	h.mu.Unlock()
-	h.mgr.SetVisibleViews(views)
-	h.mgr.SetUIAttached(len(views) > 0)
-}
-
-func (h *soakAttachHandler) HandleAttach(conn net.Conn, hello daemon.HelloRequest) {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		_ = h.srv.WriteWelcome(conn, false, "closing")
-		_ = conn.Close()
-		return
-	}
-	h.nextID++
-	cid := h.nextID
-	sess := &soakAttachSession{id: cid, conn: conn, wsID: hello.ViewWorkspace, tab: hello.ViewTab}
-	h.clients[cid] = sess
-	h.wg.Add(1)
-	h.mu.Unlock()
-	h.syncVisibleViews()
-
-	h.srv.MarkFirstAttach()
-	if err := h.srv.WriteWelcome(conn, true, ""); err != nil {
-		h.removeClient(cid)
-		_ = conn.Close()
-		h.wg.Done()
-		return
-	}
-	go func() {
-		defer h.wg.Done()
-		defer func() {
-			h.removeClient(cid)
-			_ = conn.Close()
-		}()
-		for {
-			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			typ, payload, err := daemon.ReadFrame(conn)
-			if err != nil {
-				return
-			}
-			switch typ {
-			case daemon.FrameResize:
-				var rp daemon.ResizePayload
-				if err := daemon.DecodeJSONFrame(payload, &rp); err == nil && rp.Width > 0 && rp.Height > 0 {
-					vs := h.mgr.ViewSnapshotFor(sess.wsID, sess.tab)
-					if vs.ActivePane != nil && vs.ActivePane.Kind == PaneTerminal {
-						if tt := vs.ActivePane.ActiveTerminal(); tt != nil {
-							tt.VTMu.Lock()
-							if tt.Session != nil {
-								_ = tt.Session.Resize(max(20, rp.Width/2), max(8, rp.Height-2))
-							}
-							_, _ = tt.DrainOutputLocked(TermDrainBudgetBytes)
-							tt.VTMu.Unlock()
-						}
-					}
-					_ = daemon.WriteFrame(conn, daemon.FrameStdout, []byte("ok"))
-				}
-			case daemon.FrameClientBye:
-				_ = daemon.WriteJSONFrame(conn, daemon.FrameDetach, daemon.DetachPayload{Reason: daemon.DetachBackground})
-				return
-			}
-		}
-	}()
-}
-
-func (h *soakAttachHandler) removeClient(cid int) {
-	h.mu.Lock()
-	delete(h.clients, cid)
-	h.mu.Unlock()
-	h.syncVisibleViews()
-}
-
-func (h *soakAttachHandler) Close() {
-	h.mu.Lock()
-	h.closed = true
-	conns := make([]net.Conn, 0, len(h.clients))
-	for _, c := range h.clients {
-		conns = append(conns, c.conn)
-	}
-	h.clients = map[int]*soakAttachSession{}
-	h.mu.Unlock()
-	h.mgr.SetVisibleViews(nil)
-	h.mgr.SetUIAttached(false)
-	for _, c := range conns {
-		_ = c.Close()
-	}
-	h.wg.Wait()
-}
-
-type soakLatencyRecorder struct {
-	mu      sync.Mutex
-	samples []time.Duration
-}
-
-func (r *soakLatencyRecorder) Record(d time.Duration) {
-	r.mu.Lock()
-	r.samples = append(r.samples, d)
-	r.mu.Unlock()
-}
-
-func (r *soakLatencyRecorder) Summary() (count int, p50, p95, maxVal time.Duration) {
-	r.mu.Lock()
-	cp := append([]time.Duration(nil), r.samples...)
-	r.mu.Unlock()
-	if len(cp) == 0 {
-		return 0, 0, 0, 0
-	}
-	slices.Sort(cp)
-	pct := func(p float64) time.Duration {
-		return cp[min(max(int(float64(len(cp)-1)*p), 0), len(cp)-1)]
-	}
-	return len(cp), pct(0.50), pct(0.95), cp[len(cp)-1]
-}
-
-// countOpenFDs reads descriptor names without stat/lstat so macOS /dev/fd and
-// Linux /proc/self/fd both report exact open FD counts reliably.
-func countOpenFDs() (int, bool) {
-	for _, dir := range []string{"/dev/fd", "/proc/self/fd"} {
-		f, err := os.Open(dir)
-		if err != nil {
-			continue
-		}
-		names, rerr := f.Readdirnames(-1)
-		_ = f.Close()
-		if rerr == nil {
-			return len(names), true
-		}
-	}
-	return 0, false
-}
-
-func waitForBoundedResources(baseG, maxGDelta, baseFD int, fdSupported bool, maxFDDelta int, timeout time.Duration) (gotG, gotFD int, ok bool) {
-	deadline := time.Now().Add(timeout)
-	for {
-		runtime.GC()
-		runtime.Gosched()
-		gotG = runtime.NumGoroutine()
-		fdOK := true
-		if fdSupported {
-			if cur, okRead := countOpenFDs(); okRead {
-				gotFD = cur
-				fdOK = cur <= baseFD+maxFDDelta
-			}
-		}
-		if gotG <= baseG+maxGDelta && fdOK {
-			return gotG, gotFD, true
-		}
-		if time.Now().After(deadline) {
-			return gotG, gotFD, false
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 }
 
 type soakProject struct {
@@ -354,10 +110,17 @@ func buildSoakProject(t *testing.T, sockRoot string, idx, ptysPerProject int) *s
 			}
 		},
 	})
-	mgr.SetSessionSnapshotPath(filepath.Join(root, "soak-session.json"))
+	// Store snapshots outside the watched project root so autosave does not
+	// churn the config/workspace watchers during soak runs.
+	snapDir := t.TempDir()
+	mgr.SetSessionSnapshotPath(filepath.Join(snapDir, "soak-session.json"))
 
 	ws1 := mgr.ActiveWorkspace()
 	ws2, p2 := mgr.CreateSharedWorkspaceIn(fmt.Sprintf("proj%d-ws2", idx), PaneTerminal, false)
+	if ws1 == nil || ws1.WorkspaceTab == nil || ws2 == nil || ws2.WorkspaceTab == nil {
+		mgr.Close()
+		t.Fatalf("buildSoakProject %d: failed to initialize workspaces", idx)
+	}
 	var termPanes []*Pane
 	if p1 := mgr.FocusKindIn(ws1.ID, ws1.WorkspaceTab.ID, PaneTerminal); p1 != nil {
 		termPanes = append(termPanes, p1)
@@ -366,15 +129,31 @@ func buildSoakProject(t *testing.T, sockRoot string, idx, ptysPerProject int) *s
 		termPanes = append(termPanes, p2)
 	}
 	wsList := []*Workspace{ws1, ws2}
-	for len(termPanes) < ptysPerProject {
-		targetWS := wsList[len(termPanes)%len(wsList)]
-		if len(termPanes)%2 == 0 {
-			if p, _ := mgr.NewWorkspaceTabIn(targetWS.ID, PaneTerminal, false); p != nil {
-				termPanes = append(termPanes, p)
-			}
-		} else if p, err := mgr.SplitActiveIn(targetWS.ID, targetWS.WorkspaceTab.ID, SplitHorizontal, PaneTerminal); err == nil && p != nil {
-			termPanes = append(termPanes, p)
+	maxAttempts := max(ptysPerProject*2, 4)
+	for attempt := 0; len(termPanes) < ptysPerProject; attempt++ {
+		if attempt >= maxAttempts {
+			mgr.Close()
+			t.Fatalf("buildSoakProject %d: created only %d/%d terminal panes after %d attempts", idx, len(termPanes), ptysPerProject, attempt)
 		}
+		targetWS := wsList[attempt%len(wsList)]
+		if targetWS == nil || targetWS.WorkspaceTab == nil {
+			mgr.Close()
+			t.Fatalf("buildSoakProject %d: target workspace %d missing active tab", idx, attempt%len(wsList))
+		}
+		var (
+			p    *Pane
+			serr error
+		)
+		if attempt%2 == 0 {
+			p, _ = mgr.NewWorkspaceTabIn(targetWS.ID, PaneTerminal, false)
+		} else {
+			p, serr = mgr.SplitActiveIn(targetWS.ID, targetWS.WorkspaceTab.ID, SplitHorizontal, PaneTerminal)
+		}
+		if serr != nil || p == nil {
+			mgr.Close()
+			t.Fatalf("buildSoakProject %d: failed creating terminal pane %d/%d: pane=%v err=%v", idx, len(termPanes)+1, ptysPerProject, p, serr)
+		}
+		termPanes = append(termPanes, p)
 	}
 
 	var views []TabViewRef
@@ -469,9 +248,18 @@ func runSoakAttachCycle(sockPath string, view TabViewRef, step int, attachLat, r
 		return err
 	}
 	typ, payload, err := daemon.ReadFrame(conn)
+	if err != nil {
+		return fmt.Errorf("attach handshake read welcome: %w", err)
+	}
+	if typ != daemon.FrameWelcome {
+		return fmt.Errorf("attach handshake: expected FrameWelcome (%d), got frame type %d", daemon.FrameWelcome, typ)
+	}
 	var welcome daemon.WelcomeResponse
-	if err != nil || typ != daemon.FrameWelcome || daemon.DecodeJSONFrame(payload, &welcome) != nil || !welcome.OK {
-		return err
+	if err := daemon.DecodeJSONFrame(payload, &welcome); err != nil {
+		return fmt.Errorf("attach handshake: decode welcome: %w", err)
+	}
+	if !welcome.OK {
+		return fmt.Errorf("attach handshake refused: %s", welcome.Error)
 	}
 	attachLat.Record(time.Since(t0))
 	ops.Add(1)
@@ -736,7 +524,9 @@ func TestRealPTYMultiWorkspaceLifecycleLeakCheck(t *testing.T) {
 			mgr.Close()
 			t.Fatalf("pane %d missing live PTY session", i)
 		}
-		cmd := fmt.Sprintf("i=0; while [ $i -lt 40 ]; do printf 'REAL_PTY_%d_LINE_%%d\\n' $i; i=$((i+1)); done; echo REAL_PTY_DONE_%d", i, i)
+		// Split the completion marker across printf args so PTY command echo
+		// never matches the expected output token before execution completes.
+		cmd := fmt.Sprintf("i=0; while [ $i -lt 40 ]; do printf 'REAL_PTY_%d_LINE_%%d\\n' $i; i=$((i+1)); done; printf 'REAL_PTY_%%s_%d\\n' DONE", i, i)
 		tab.VTMu.Lock()
 		if tab.Session != nil {
 			_ = tab.Session.SendInput(cmd, terminal.InputOptions{Submit: true})
