@@ -5,6 +5,12 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      ref:
+        description: 'Optional git ref or commit SHA to check out'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -28,6 +34,8 @@ jobs:
         shell: bash
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

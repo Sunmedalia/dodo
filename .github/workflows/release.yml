@@ -3,112 +3,406 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1.18)'
+        required: true
+        type: string
+      skip_checks:
+        description: 'Skip CI checks (emergency override)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  gate:
+    name: Resolve tag and check CI status
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      release_ref: ${{ steps.resolve.outputs.release_ref }}
+      release_sha: ${{ steps.resolve.outputs.release_sha }}
+      checks_already_green: ${{ steps.resolve.outputs.checks_already_green }}
+      run_checks: ${{ steps.resolve.outputs.run_checks }}
+    steps:
+      - name: Resolve release tag and check existing CI runs
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+          INPUT_SKIP_CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_checks || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          REQUIRED_CHECKS = (
+              "Check (ubuntu-latest)",
+              "Check (macos-latest)",
+              "Check (windows-latest)",
+          )
+          ALLOWED_WORKFLOW_EVENTS = {
+              ".github/workflows/ci.yml": {"push", "workflow_dispatch"},
+              ".github/workflows/release.yml": {"push"},
+          }
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+
+          if event_name == "workflow_dispatch":
+              raw_tag = os.environ.get("INPUT_TAG", "").strip()
+              if raw_tag.startswith("refs/tags/"):
+                  raw_tag = raw_tag.removeprefix("refs/tags/")
+          else:
+              raw_tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", raw_tag):
+              raise SystemExit(
+                  f"Invalid release tag {raw_tag!r}; expected semantic version tag vX.Y.Z (e.g. v0.1.18)"
+              )
+
+          release_tag = raw_tag
+          release_ref = f"refs/tags/{release_tag}"
+          skip_checks = (
+              event_name == "workflow_dispatch"
+              and os.environ.get("INPUT_SKIP_CHECKS", "").strip().lower() == "true"
+          )
+
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "dodo-release-gate",
+          }
+
+          def gh_get_with_headers(url: str):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8")), resp.headers
+
+          def gh_get(url: str):
+              data, _ = gh_get_with_headers(url)
+              return data
+
+          def gh_get_paginated(url: str, key: str, max_pages: int = 10):
+              items = []
+              next_url = url
+              for _ in range(max_pages):
+                  if not next_url:
+                      break
+                  data, resp_headers = gh_get_with_headers(next_url)
+                  items.extend(data.get(key) or [])
+                  link = resp_headers.get("Link") or ""
+                  match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+                  next_url = match.group(1) if match else None
+              return items
+
+          # Resolve the exact tagged commit SHA (peeling annotated tag objects).
+          encoded_tag = urllib.parse.quote(release_tag, safe="")
+          try:
+              ref_data = gh_get(f"{api}/repos/{repo}/git/ref/tags/{encoded_tag}")
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"Failed to look up {release_ref} in {repo}: HTTP {exc.code}") from exc
+          if not isinstance(ref_data, dict) or ref_data.get("ref") != release_ref:
+              raise SystemExit(f"Tag {release_ref} not found in {repo}")
+
+          obj = ref_data.get("object") or {}
+          for _ in range(5):
+              if obj.get("type") == "commit":
+                  break
+              if obj.get("type") != "tag":
+                  raise SystemExit(f"Unsupported git object type {obj.get('type')!r} for {release_ref}")
+              tag_data = gh_get(f"{api}/repos/{repo}/git/tags/{obj['sha']}")
+              obj = tag_data.get("object") or {}
+
+          release_sha = obj.get("sha", "")
+          if obj.get("type") != "commit" or not re.fullmatch(r"[0-9a-f]{40}", release_sha):
+              raise SystemExit(f"Could not peel {release_ref} to a commit SHA")
+
+          passed: dict[str, str] = {}
+          run_cache: dict[str, dict] = {}
+
+          def get_run(run_id: str) -> dict:
+              if run_id not in run_cache:
+                  run_cache[run_id] = gh_get(f"{api}/repos/{repo}/actions/runs/{run_id}")
+              return run_cache[run_id]
+
+          def run_matches_commit(run: dict) -> bool:
+              if run.get("head_sha") != release_sha:
+                  return False
+              allowed = ALLOWED_WORKFLOW_EVENTS.get(run.get("path", ""))
+              return bool(allowed and run.get("event") in allowed)
+
+          def canonical_check_name(name: str) -> str | None:
+              for req in REQUIRED_CHECKS:
+                  if name == req or name == f"checks / {req}":
+                      return req
+              return None
+
+          if not skip_checks:
+              try:
+                  # 1. Inspect GitHub Actions check-runs on the exact tagged commit SHA.
+                  check_runs = gh_get_paginated(
+                      f"{api}/repos/{repo}/commits/{release_sha}/check-runs?per_page=100",
+                      "check_runs",
+                  )
+                  for cr in check_runs:
+                      if (cr.get("app") or {}).get("slug") != "github-actions":
+                          continue
+                      if cr.get("status") != "completed" or cr.get("conclusion") != "success":
+                          continue
+                      canon = canonical_check_name(cr.get("name") or "")
+                      if not canon or canon in passed:
+                          continue
+                      url_hint = cr.get("details_url") or cr.get("html_url") or ""
+                      m = re.search(r"/actions/runs/(\d+)", url_hint)
+                      if not m:
+                          continue
+                      run_id = m.group(1)
+                      run = get_run(run_id)
+                      if run_matches_commit(run):
+                          passed[canon] = f"check-run {cr.get('id')} ({run.get('path')} run #{run_id})"
+
+                  # 2. Fall back to workflow-runs/jobs API for ci.yml and tag-push release.yml.
+                  if len(passed) < len(REQUIRED_CHECKS):
+                      for wf_file in ("ci.yml", "release.yml"):
+                          if len(passed) == len(REQUIRED_CHECKS):
+                              break
+                          try:
+                              runs = gh_get_paginated(
+                                  f"{api}/repos/{repo}/actions/workflows/{wf_file}/runs?head_sha={release_sha}&per_page=100",
+                                  "workflow_runs",
+                              )
+                          except urllib.error.HTTPError as exc:
+                              if exc.code == 404:
+                                  continue
+                              raise
+                          for run in runs:
+                              if len(passed) == len(REQUIRED_CHECKS):
+                                  break
+                              if not run_matches_commit(run):
+                                  continue
+                              run_id = str(run["id"])
+                              jobs = gh_get_paginated(
+                                  f"{api}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
+                                  "jobs",
+                              )
+                              for job in jobs:
+                                  if job.get("status") != "completed" or job.get("conclusion") != "success":
+                                      continue
+                                  canon = canonical_check_name(job.get("name") or "")
+                                  if canon and canon not in passed:
+                                      passed[canon] = f"workflow-run #{run_id} job {job.get('id')}"
+              except Exception as exc:
+                  print(
+                      f"::warning::Failed to query prior CI checks for {release_sha}: {exc}; running full CI checks.",
+                      file=sys.stderr,
+                  )
+                  passed.clear()
+
+          checks_already_green = (not skip_checks) and all(c in passed for c in REQUIRED_CHECKS)
+          run_checks = (not skip_checks) and (not checks_already_green)
+
+          print(f"Release tag: {release_tag} ({release_ref})")
+          print(f"Resolved commit SHA: {release_sha}")
+          if skip_checks:
+              print("CI gate: skipped via workflow_dispatch skip_checks=true")
+          elif checks_already_green:
+              print("CI gate: all required checks already green on this exact commit; skipping redundant CI run.")
+              for name in REQUIRED_CHECKS:
+                  print(f"  [PASS] {name}: {passed[name]}")
+          else:
+              missing = [c for c in REQUIRED_CHECKS if c not in passed]
+              print(f"CI gate: missing green checks {missing}; running reusable CI workflow.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"release_tag={release_tag}\n")
+              out.write(f"release_ref={release_ref}\n")
+              out.write(f"release_sha={release_sha}\n")
+              out.write(f"checks_already_green={'true' if checks_already_green else 'false'}\n")
+              out.write(f"run_checks={'true' if run_checks else 'false'}\n")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as summary:
+                  summary.write(f"### Release Gate (`{release_tag}`)\n\n")
+                  summary.write(f"- **Tag ref**: `{release_ref}`\n")
+                  summary.write(f"- **Commit SHA**: `{release_sha}`\n")
+                  summary.write(f"- **CI already green**: `{str(checks_already_green).lower()}`\n")
+                  summary.write(f"- **Run CI checks**: `{str(run_checks).lower()}`\n")
+          PY
+
   checks:
+    needs: gate
+    if: ${{ needs.gate.outputs.run_checks == 'true' }}
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.gate.outputs.release_ref }}
 
   package:
-    needs: checks
+    needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: darwin
-            arch: amd64
-          - os: darwin
-            arch: arm64
-          - os: linux
-            arch: amd64
-          - os: linux
-            arch: arm64
-          - os: windows
-            arch: amd64
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.release_ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build release archive
+      - name: Build, verify, and checksum all release archives
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.gate.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
         shell: bash
         run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          if [ "$actual_sha" != "$RELEASE_SHA" ]; then
+            echo "Checked-out HEAD ($actual_sha) does not match resolved tag commit ($RELEASE_SHA)" >&2
+            exit 1
+          fi
           python3 scripts/release_signing.py validate
-          python3 scripts/package_release.py --version "$RELEASE_TAG" --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+          targets=(
+            "darwin amd64"
+            "darwin arm64"
+            "linux amd64"
+            "linux arm64"
+            "windows amd64"
+          )
+          for target in "${targets[@]}"; do
+            read -r os arch <<< "$target"
+            echo "::group::Packaging ${os}/${arch}"
+            python3 scripts/package_release.py --version "$RELEASE_TAG" --os "$os" --arch "$arch"
+            echo "::endgroup::"
+          done
+          python3 scripts/verify_release.py dist/*.tar.gz dist/*.zip
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          archives = sorted(list(Path("dist").glob("*.tar.gz")) + list(Path("dist").glob("*.zip")))
+          version = os.environ["RELEASE_TAG"].removeprefix("v")
+          expected = {
+              f"dodo_{version}_darwin_amd64.tar.gz",
+              f"dodo_{version}_darwin_arm64.tar.gz",
+              f"dodo_{version}_linux_amd64.tar.gz",
+              f"dodo_{version}_linux_arm64.tar.gz",
+              f"dodo_{version}_windows_amd64.zip",
+          }
+          if {p.name for p in archives} != expected:
+              raise SystemExit(f"Expected archives {sorted(expected)}, found {[p.name for p in archives]}")
+          Path("dist/SHA256SUMS").write_text(
+              "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in archives),
+              encoding="utf-8",
+          )
+          PY
+          (cd dist && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: dodo-${{ matrix.os }}-${{ matrix.arch }}
+          name: dodo-release-dist
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    needs: [checks, package]
+    needs: [gate, checks, package]
+    if: ${{ always() && !cancelled() && needs.gate.result == 'success' && needs.package.result == 'success' && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && needs.gate.outputs.run_checks == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.release_ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
       - uses: actions/download-artifact@v4
         with:
-          pattern: dodo-*
+          name: dodo-release-dist
           path: dist
-          merge-multiple: true
-      - name: Check archives, generate SHA-256 checksums, and sign manifest
+      - name: Verify archives, verify SHA-256 checksums, and sign manifest
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.gate.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
           DODO_RELEASE_SIGNING_KEY: ${{ secrets.DODO_RELEASE_SIGNING_KEY }}
           DODO_RELEASE_COSIGN_KEY: ${{ secrets.DODO_RELEASE_COSIGN_KEY }}
         shell: bash
         run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          if [ "$actual_sha" != "$RELEASE_SHA" ]; then
+            echo "Checked-out HEAD ($actual_sha) does not match resolved tag commit ($RELEASE_SHA)" >&2
+            exit 1
+          fi
           python3 scripts/verify_release.py dist/*.tar.gz dist/*.zip
           python3 - <<'PY'
-          import hashlib
           import os
           from pathlib import Path
-          archives = sorted(list(Path('dist').glob('*.tar.gz')) + list(Path('dist').glob('*.zip')))
-          version = os.environ['RELEASE_TAG'].removeprefix('v')
+
+          archives = sorted(list(Path("dist").glob("*.tar.gz")) + list(Path("dist").glob("*.zip")))
+          version = os.environ["RELEASE_TAG"].removeprefix("v")
           expected = {
-              f'dodo_{version}_darwin_amd64.tar.gz',
-              f'dodo_{version}_darwin_arm64.tar.gz',
-              f'dodo_{version}_linux_amd64.tar.gz',
-              f'dodo_{version}_linux_arm64.tar.gz',
-              f'dodo_{version}_windows_amd64.zip',
+              f"dodo_{version}_darwin_amd64.tar.gz",
+              f"dodo_{version}_darwin_arm64.tar.gz",
+              f"dodo_{version}_linux_amd64.tar.gz",
+              f"dodo_{version}_linux_arm64.tar.gz",
+              f"dodo_{version}_windows_amd64.zip",
           }
           if {p.name for p in archives} != expected:
-              raise SystemExit(f'Expected archives {sorted(expected)}, found {[p.name for p in archives]}')
-          Path('dist/SHA256SUMS').write_text(''.join(
-              f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in archives
-          ), encoding='utf-8')
+              raise SystemExit(f"Expected archives {sorted(expected)}, found {[p.name for p in archives]}")
+          sum_lines = [
+              ln.strip()
+              for ln in Path("dist/SHA256SUMS").read_text(encoding="utf-8").splitlines()
+              if ln.strip()
+          ]
+          sum_files = [ln.split("  ", 1)[1] for ln in sum_lines if "  " in ln]
+          if len(sum_lines) != len(expected) or set(sum_files) != expected:
+              raise SystemExit(f"SHA256SUMS entries {sum_files} do not match expected {sorted(expected)}")
           PY
-          cd dist
-          sha256sum --check SHA256SUMS
-          cd ..
+          (cd dist && sha256sum --check SHA256SUMS)
           python3 scripts/release_signing.py sign-release --sums dist/SHA256SUMS --sig dist/SHA256SUMS.sig
       - name: Create release with all assets, then publish
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.gate.outputs.release_tag }}
         shell: bash
         run: |
+          set -euo pipefail
           python3 scripts/release_signing.py verify-assets --sums dist/SHA256SUMS --sig dist/SHA256SUMS.sig
           notes="docs/releases/${RELEASE_TAG}.md"
           if [ -f "$notes" ]; then
