@@ -1,0 +1,496 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"dodo/internal/appport"
+	"dodo/internal/core/layout"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
+	"dodo/internal/ui/theme"
+)
+
+var _ pane.Model = (*Model)(nil)
+
+var spinnerFrames = [...]string{"◐", "◓", "◑", "◒"}
+
+const (
+	defaultNoticeDuration = 3500 * time.Millisecond
+	spinnerTickInterval   = 120 * time.Millisecond
+	wheelScrollStep       = 3
+)
+
+type pickerMode uint8
+
+const (
+	pickerNone pickerMode = iota
+	pickerRewind
+	pickerResume
+)
+
+type statusNotice struct {
+	text      string
+	tone      kit.BadgeTone
+	expiresAt time.Time
+}
+
+type toggleCardHit struct {
+	itemID  string
+	itemIdx int
+}
+
+type openFileHit struct {
+	path string
+	line int
+}
+
+type approvalButtonHit struct {
+	permissionID string
+	decision     string
+}
+
+type jumpLatestHit struct{}
+
+type searchActionHit struct {
+	action string // "prev" | "next" | "close"
+}
+
+type atPopupHit struct {
+	index int
+}
+
+type slashPopupHit struct {
+	index int
+}
+
+type composerAreaHit struct{}
+
+// Model implements pane.Model for the modern streaming Agent conversation pane.
+// All state is owned exclusively by the MVU UI loop; async port I/O runs inside
+// runtime.Cmd closures capturing immutable inputs.
+type Model struct {
+	paneUID     string
+	workspaceID int
+
+	agent     appport.AgentSessionPort
+	approvals appport.ApprovalPort
+	files     appport.FilesPort
+
+	// Canonical agent transcript and telemetry state.
+	hasSnapshot     bool
+	snapshotFetched bool
+	snapshotLoading bool
+	revision        uint64
+	sessionID       string
+	agentID         string
+	providerID      string
+	model           string
+	mode            string
+	state           string
+	turnActive      bool
+	lastError       string
+	inputTokens     int
+	outputTokens    int
+	costUSD         float64
+
+	items         []appport.TranscriptItem
+	itemIndexByID map[string]int
+	permissions   []appport.PermissionItem
+
+	// Interactive client-local view state.
+	composer        *kit.MultilineComposer
+	composerFocused bool
+	mdCache         *kit.MarkdownCache
+	expandedItems   map[string]bool
+	toolDiffs       map[string]*kit.DiffView
+	cards           []cardLayout
+	cardOffsets     []int
+	totalRows       int
+	selectedItem    int
+
+	scrollOffset int
+	followBottom bool
+
+	// Animation and transient feedback.
+	spinIdx         int
+	lastTickAt      time.Time
+	notice          *statusNotice
+	queuedCount     int
+	resolvingPermID string
+
+	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers.
+	search       searchState
+	atPopup      atPopupState
+	slashPopup   slashPopupState
+	activePicker pickerMode
+	picker       *kit.FuzzyPicker
+	pickerBusy   bool
+
+	// Cached geometry & hit-testing from latest View pass.
+	lastBounds       layout.Rect
+	lastViewportRect layout.Rect
+	lastComposerRect layout.Rect
+	lastCardWidth    int
+	lastThemeName    string
+	lastHits         *render.HitMap
+}
+
+// New constructs a streaming Agent pane bound strictly to narrow application ports.
+func New(
+	paneUID string,
+	workspaceID int,
+	agent appport.AgentSessionPort,
+	approvals appport.ApprovalPort,
+	files appport.FilesPort,
+) *Model {
+	comp := kit.NewMultilineComposer("agent-composer:" + paneUID)
+	comp.Prompt = "❯ "
+	comp.Placeholder = defaultComposerPlaceholder
+	comp.Focused = true
+	comp.ZIndex = 10
+
+	return &Model{
+		paneUID:         paneUID,
+		workspaceID:     workspaceID,
+		agent:           agent,
+		approvals:       approvals,
+		files:           files,
+		composer:        comp,
+		composerFocused: true,
+		mdCache:         kit.NewMarkdownCache(512),
+		itemIndexByID:   make(map[string]int),
+		expandedItems:   make(map[string]bool),
+		toolDiffs:       make(map[string]*kit.DiffView),
+		selectedItem:    -1,
+		followBottom:    true,
+		lastHits:        render.NewHitMap(),
+	}
+}
+
+// InitCmd returns the initial fallback snapshot fetch command if no snapshot has loaded yet.
+func (m *Model) InitCmd() runtime.Cmd {
+	if m == nil || m.agent == nil || m.hasSnapshot || m.snapshotLoading {
+		return nil
+	}
+	m.snapshotLoading = true
+	m.snapshotFetched = true
+	return m.fetchSnapshotCmd()
+}
+
+// Kind implements pane.Model.
+func (m *Model) Kind() string { return "agent" }
+
+// PaneUID implements pane.Model.
+func (m *Model) PaneUID() string {
+	if m == nil {
+		return ""
+	}
+	return m.paneUID
+}
+
+// Title implements pane.Model.
+func (m *Model) Title() string {
+	if m == nil {
+		return "Agent"
+	}
+	if name := strings.TrimSpace(m.agentID); name != "" {
+		return name
+	}
+	if mod := strings.TrimSpace(m.model); mod != "" {
+		return mod
+	}
+	return "Agent"
+}
+
+// Badge implements pane.Model.
+func (m *Model) Badge() string {
+	if m == nil {
+		return ""
+	}
+	if len(m.permissions) > 0 {
+		return fmt.Sprintf("⚠ %d", len(m.permissions))
+	}
+	if m.turnActive {
+		return m.spinnerGlyph() + " thinking"
+	}
+	if m.lastError != "" {
+		return "✗ error"
+	}
+	return ""
+}
+
+// AcceptsRawKeys implements pane.Model.
+// Returns true while the composer, inline search bar, or an inline picker is active
+// so typing, Ctrl+C, Esc, and shortcuts flow directly into the pane while Ctrl+B
+// remains intercepted at the workbench shell level.
+func (m *Model) AcceptsRawKeys() bool {
+	if m == nil {
+		return false
+	}
+	if m.activePicker != pickerNone || m.search.active || m.atPopup.open || m.slashPopup.open {
+		return true
+	}
+	return m.composerFocused
+}
+
+// FooterHints implements pane.Model.
+func (m *Model) FooterHints() []pane.Hint {
+	if m == nil {
+		return nil
+	}
+	if m.activePicker != pickerNone {
+		return []pane.Hint{
+			{Key: "↑/↓", Label: "Navigate"},
+			{Key: "Enter", Label: "Select"},
+			{Key: "Esc", Label: "Cancel"},
+		}
+	}
+	if m.search.active {
+		return []pane.Hint{
+			{Key: "n/N", Label: "Next/Prev"},
+			{Key: "Enter", Label: "Find"},
+			{Key: "Esc", Label: "Close Search"},
+		}
+	}
+	if len(m.permissions) > 0 {
+		return []pane.Hint{
+			{Key: "1/a", Label: "Allow"},
+			{Key: "2/A", Label: "Always"},
+			{Key: "3/r", Label: "Reject"},
+			{Key: "4/c", Label: "Cancel"},
+		}
+	}
+	if m.composerFocused {
+		sendLabel := "Send"
+		cancelLabel := "Clear"
+		if m.turnActive {
+			sendLabel = "Queue"
+			cancelLabel = "Stop"
+		}
+		return []pane.Hint{
+			{Key: "Enter", Label: sendLabel},
+			{Key: "⇧↵", Label: "Newline"},
+			{Key: "Ctrl+C", Label: cancelLabel},
+			{Key: "PgUp/Dn", Label: "Scroll"},
+			{Key: "Esc", Label: "Browse"},
+		}
+	}
+	return []pane.Hint{
+		{Key: "↑/↓", Label: "Select"},
+		{Key: "Enter", Label: "Toggle Card"},
+		{Key: "/", Label: "Search"},
+		{Key: "i", Label: "Composer"},
+	}
+}
+
+// Update implements pane.Model.
+func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
+	if m == nil || msg == nil {
+		return nil
+	}
+
+	var initCmd runtime.Cmd
+	if _, isStream := msg.(store.AgentStreamMsg); !isStream {
+		if _, isSnap := msg.(agentSnapshotMsg); !isSnap {
+			initCmd = m.maybeInitialFetch()
+		}
+	}
+
+	var cmd runtime.Cmd
+	switch ev := msg.(type) {
+	case store.AgentStreamMsg:
+		cmd = m.handleStreamMsg(ev)
+	case agentSnapshotMsg:
+		cmd = m.handleSnapshotMsg(ev, ctx)
+	case agentActionMsg:
+		cmd = m.handleActionMsg(ev, ctx)
+	case approvalResolvedMsg:
+		cmd = m.handleApprovalResolvedMsg(ev, ctx)
+	case rewindPointsMsg:
+		m.handleRewindPointsMsg(ev, ctx)
+	case agentSessionsMsg:
+		m.handleAgentSessionsMsg(ev, ctx)
+	case fileTreeMsg:
+		m.handleFileTreeMsg(ev)
+	case pane.FocusActionMsg:
+		cmd = m.handleFocusAction(ev)
+	case runtime.FrameTickMsg:
+		m.handleFrameTick(ev.Now)
+	case runtime.ResizeMsg:
+		if ev.Width > 0 && ev.Height > 0 {
+			m.lastBounds = layout.Rect{X: 0, Y: 0, W: ev.Width, H: ev.Height}
+		}
+	case runtime.PasteMsg:
+		cmd = m.handlePaste(ev.Text)
+	case runtime.KeyMsg:
+		if ev.EventKey != nil {
+			cmd = m.handleKey(ev.EventKey, ctx)
+		}
+	case runtime.MouseMsg:
+		if ev.EventMouse != nil {
+			cmd = m.handleMouse(ev.EventMouse, ctx)
+		}
+	}
+
+	return runtime.Batch(initCmd, cmd)
+}
+
+func (m *Model) maybeInitialFetch() runtime.Cmd {
+	if m.agent == nil || m.hasSnapshot || m.snapshotFetched || m.snapshotLoading {
+		return nil
+	}
+	m.snapshotLoading = true
+	m.snapshotFetched = true
+	return m.fetchSnapshotCmd()
+}
+
+func (m *Model) handleFrameTick(now time.Time) {
+	if m.notice != nil && !m.notice.expiresAt.IsZero() && !now.Before(m.notice.expiresAt) {
+		m.notice = nil
+	}
+	if !m.turnActive && !m.hasRunningTool() {
+		return
+	}
+	if m.lastTickAt.IsZero() || now.Sub(m.lastTickAt) >= spinnerTickInterval {
+		m.lastTickAt = now
+		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
+		// Invalidate ONLY currently running tool cards so historical cards stay cached.
+		for i, it := range m.items {
+			if it.Kind == "tool" && isToolRunning(it) {
+				m.invalidateCard(i)
+			}
+		}
+	}
+}
+
+func (m *Model) hasRunningTool() bool {
+	for _, it := range m.items {
+		if it.Kind == "tool" && isToolRunning(it) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) spinnerGlyph() string {
+	return spinnerFrames[m.spinIdx%len(spinnerFrames)]
+}
+
+func (m *Model) handleFocusAction(msg pane.FocusActionMsg) runtime.Cmd {
+	if msg.PaneUID != "" && m.paneUID != "" && msg.PaneUID != m.paneUID {
+		return nil
+	}
+	switch msg.Action {
+	case "search":
+		m.openSearch()
+		return nil
+	case "focus_composer":
+		m.search.active = false
+		m.search.editing = false
+		m.activePicker = pickerNone
+		m.composerFocused = true
+		m.composer.Focused = true
+		return nil
+	case "literal_ctrl_b":
+		m.composerFocused = true
+		m.composer.Focused = true
+		m.composer.MoveLeft()
+		return m.syncComposerTriggers()
+	}
+	return nil
+}
+
+func (m *Model) setNotice(text string, tone kit.BadgeTone, ctx pane.Context) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	m.notice = &statusNotice{
+		text:      text,
+		tone:      tone,
+		expiresAt: time.Now().Add(defaultNoticeDuration),
+	}
+	if ctx.Notify != nil {
+		kind := "info"
+		switch tone {
+		case kit.ToneSuccess:
+			kind = "success"
+		case kit.ToneWarning:
+			kind = "warning"
+		case kit.ToneError:
+			kind = "error"
+		}
+		ctx.Notify(kind, text)
+	}
+}
+
+func (m *Model) clampSelection() {
+	if len(m.items) == 0 {
+		m.selectedItem = -1
+		return
+	}
+	if m.selectedItem >= len(m.items) {
+		m.selectedItem = len(m.items) - 1
+	}
+}
+
+func (m *Model) hasOverlayFocus() bool {
+	return m.activePicker != pickerNone || m.search.active
+}
+
+// MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.
+func (m *Model) MarkdownCacheStats() kit.MarkdownCacheStats {
+	if m == nil || m.mdCache == nil {
+		return kit.MarkdownCacheStats{}
+	}
+	return m.mdCache.Stats()
+}
+
+func resolveTheme(th theme.Theme) theme.Theme {
+	if th.Name == "" && !th.IsDark {
+		return theme.DarkTheme()
+	}
+	return th
+}
+
+func itemKey(idx int, item appport.TranscriptItem) string {
+	if item.ID != "" {
+		return item.ID
+	}
+	return fmt.Sprintf("#%d:%s", idx, item.Kind)
+}
+
+func isToolRunning(item appport.TranscriptItem) bool {
+	st := strings.ToLower(strings.TrimSpace(item.ToolStatus))
+	if st == "running" || st == "pending" || st == "in_progress" {
+		return true
+	}
+	return st == "" && !item.Finished
+}
+
+func isToolFailed(item appport.TranscriptItem) bool {
+	st := strings.ToLower(strings.TrimSpace(item.ToolStatus))
+	return st == "failed" || st == "error" || st == "denied" || st == "rejected" || st == "canceled" || st == "cancelled"
+}
+
+func (m *Model) toggleItemExpanded(key string) bool {
+	if key == "" {
+		return false
+	}
+	m.expandedItems[key] = !m.expandedItems[key]
+	for i, it := range m.items {
+		if itemKey(i, it) == key {
+			m.invalidateCard(i)
+			break
+		}
+	}
+	if m.search.active && m.search.query != "" {
+		m.search.dirty = true
+	}
+	return m.expandedItems[key]
+}
