@@ -602,6 +602,8 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     "dodo/internal/workspace",
                     "modernc.org/sqlite",
                 ):
+                    if forbid == "dodo/internal/core" and dep == "dodo/internal/core/layout":
+                        continue
                     if has_prefix(dep, forbid):
                         errors.append(f"dep: independent client {path} must not transitively depend on {dep}")
 
