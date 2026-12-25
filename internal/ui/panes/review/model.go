@@ -11,6 +11,7 @@ import (
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
+	"github.com/gdamore/tcell/v3"
 )
 
 const (
@@ -31,24 +32,27 @@ const (
 // Internal async messages produced by Model's runtime.Cmds.
 type reviewListLoadedMsg struct {
 	paneUID  string
+	wsID     int
 	seq      uint64
 	snapshot appport.ReviewSnapshot
 	err      error
 }
 
 type reviewDecisionDoneMsg struct {
-	paneUID string
-	wsID    int
-	path    string
-	relPath string
-	hunkIdx int
-	action  string
-	result  appport.ReviewDecisionResult
-	err     error
+	paneUID  string
+	wsID     int
+	path     string
+	relPath  string
+	revision uint64
+	hunkIdx  int
+	action   string
+	result   appport.ReviewDecisionResult
+	err      error
 }
 
 type reviewContextExpandedMsg struct {
 	paneUID string
+	wsID    int
 	path    string
 	rev     uint64
 	hunkIdx int
@@ -87,6 +91,10 @@ type Model struct {
 	bannerText  string
 	bannerTone  kit.BadgeTone
 	bannerStale bool
+
+	decisionInFlight string
+	expandingKey     string
+	lastMouseBtns    tcell.ButtonMask
 
 	lastWidth  int
 	lastHeight int
@@ -302,6 +310,10 @@ func (m *Model) effectiveWorkspaceID(ctx pane.Context) int {
 }
 
 func (m *Model) resetWorkspaceState() {
+	m.loadSeq++
+	m.loading = false
+	m.decisionInFlight = ""
+	m.expandingKey = ""
 	m.snapshot = appport.ReviewSnapshot{WorkspaceID: m.workspaceID}
 	m.files = nil
 	m.selected = -1
@@ -341,6 +353,15 @@ func (m *Model) handleFocusAction(act pane.FocusActionMsg, ctx pane.Context) run
 func (m *Model) handleListLoaded(msg reviewListLoadedMsg, ctx pane.Context) runtime.Cmd {
 	if msg.seq != 0 && msg.seq < m.loadSeq {
 		return nil
+	}
+	curWS := m.effectiveWorkspaceID(ctx)
+	if curWS > 0 {
+		if msg.wsID > 0 && msg.wsID != curWS {
+			return nil
+		}
+		if msg.snapshot.WorkspaceID > 0 && msg.snapshot.WorkspaceID != curWS {
+			return nil
+		}
 	}
 	m.loading = false
 	m.hasLoaded = true
@@ -416,6 +437,14 @@ func (m *Model) pruneExpanded() {
 }
 
 func (m *Model) handleDecisionDone(msg reviewDecisionDoneMsg, ctx pane.Context) runtime.Cmd {
+	decKey := fmt.Sprintf("%s#%d", msg.path, msg.revision)
+	if m.decisionInFlight == decKey {
+		m.decisionInFlight = ""
+	}
+	curWS := m.effectiveWorkspaceID(ctx)
+	if msg.wsID > 0 && curWS > 0 && msg.wsID != curWS {
+		return nil
+	}
 	if msg.err != nil {
 		if appport.IsCode(msg.err, appport.CodeStalePrecondition) {
 			text := fmt.Sprintf("Stale review precondition (%s): %s — refreshed", msg.relPath, msg.err.Error())
@@ -459,11 +488,18 @@ func (m *Model) handleDecisionDone(msg reviewDecisionDoneMsg, ctx pane.Context) 
 }
 
 func (m *Model) handleContextExpanded(msg reviewContextExpandedMsg, ctx pane.Context) runtime.Cmd {
+	key := expandKey(msg.path, msg.rev, msg.hunkIdx)
+	if m.expandingKey == key {
+		m.expandingKey = ""
+	}
+	curWS := m.effectiveWorkspaceID(ctx)
+	if msg.wsID > 0 && curWS > 0 && msg.wsID != curWS {
+		return nil
+	}
 	if msg.err != nil {
 		m.setBanner(kit.ToneError, "Expand context failed: "+msg.err.Error(), false, ctx)
 		return nil
 	}
-	key := expandKey(msg.path, msg.rev, msg.hunkIdx)
 	cur := m.expanded[key]
 	if len(msg.res.Above) > 0 {
 		mergedAbove := make([]appport.ReviewDiffLine, 0, len(msg.res.Above)+len(cur.Above))

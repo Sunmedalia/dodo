@@ -28,6 +28,8 @@ type atPopupState struct {
 func (m *Model) closeComposerPopups() {
 	m.atPopup.open = false
 	m.atPopup.loading = false
+	m.atPopup.fetchedQuery = ""
+	m.atPopup.errText = ""
 	m.slashPopup.open = false
 	m.slashPopup.userNavigated = false
 }

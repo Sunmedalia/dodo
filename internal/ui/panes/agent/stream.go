@@ -23,9 +23,14 @@ func (m *Model) handleStreamMsg(msg store.AgentStreamMsg) runtime.Cmd {
 
 	ev := msg.Event
 	if ev.ResyncRequired || ev.Kind == "resync_required" {
-		if m.agent != nil && !m.snapshotLoading {
-			m.snapshotLoading = true
-			return m.fetchSnapshotCmd()
+		m.resyncPending = true
+		if m.agent != nil {
+			if !m.snapshotLoading {
+				m.snapshotLoading = true
+				m.resyncQueued = false
+				return m.fetchSnapshotCmd()
+			}
+			m.resyncQueued = true
 		}
 		return nil
 	}
@@ -33,24 +38,40 @@ func (m *Model) handleStreamMsg(msg store.AgentStreamMsg) runtime.Cmd {
 	switch ev.Kind {
 	case "snapshot":
 		if ev.Snapshot != nil {
+			if !m.resyncPending && ev.Revision > 0 && ev.Revision < m.revision {
+				return nil
+			}
+			m.resyncPending = false
 			m.applySnapshot(*ev.Snapshot, ev.Revision)
 		}
 	case "delta":
+		if m.isStaleIncrementalEvent(ev.Revision) {
+			return nil
+		}
 		m.applyDelta(ev)
 		if !m.hasSnapshot {
 			return m.maybeInitialFetch()
 		}
 	case "item":
+		if m.isStaleIncrementalEvent(ev.Revision) {
+			return nil
+		}
 		m.applyItem(ev)
 		if !m.hasSnapshot {
 			return m.maybeInitialFetch()
 		}
 	case "permissions":
+		if m.isStaleIncrementalEvent(ev.Revision) {
+			return nil
+		}
 		m.applyPermissions(ev.Permissions)
 		if ev.Revision > m.revision {
 			m.revision = ev.Revision
 		}
 	case "meta":
+		if m.isStaleIncrementalEvent(ev.Revision) {
+			return nil
+		}
 		if ev.Meta != nil {
 			m.applyMeta(*ev.Meta, ev.Revision)
 		}
@@ -58,21 +79,47 @@ func (m *Model) handleStreamMsg(msg store.AgentStreamMsg) runtime.Cmd {
 	return nil
 }
 
+func (m *Model) isStaleIncrementalEvent(evRev uint64) bool {
+	if evRev == 0 {
+		return false
+	}
+	// A full snapshot at snapshotRevision already contains every delta/item/meta
+	// up through snapshotRevision; drop duplicate/stale events <= snapshotRevision
+	// or strictly older than the latest applied stream revision.
+	if m.snapshotRevision > 0 && evRev <= m.snapshotRevision {
+		return true
+	}
+	return m.revision > 0 && evRev < m.revision
+}
+
 func (m *Model) handleSnapshotMsg(msg agentSnapshotMsg, ctx pane.Context) runtime.Cmd {
 	m.snapshotLoading = false
+	followUp := m.resyncQueued
+	m.resyncQueued = false
 	if msg.err != nil {
 		m.setNotice(fmt.Sprintf("Snapshot error: %v", msg.err), kit.ToneError, ctx)
+		if followUp && m.agent != nil {
+			m.snapshotLoading = true
+			return m.fetchSnapshotCmd()
+		}
 		return nil
 	}
-	// Do not clobber a newer live stream revision with an older fallback snapshot.
-	if m.revision > 0 && msg.snap.Revision < m.revision {
+	// Do not clobber a newer live stream revision with an older fallback snapshot,
+	// unless an explicit resync_required requested full authoritative recovery.
+	if !m.resyncPending && m.revision > 0 && msg.snap.Revision < m.revision {
 		return nil
 	}
-	if len(m.items) > 0 && len(msg.snap.Items) == 0 && msg.snap.Revision == 0 {
+	if !m.resyncPending && len(m.items) > 0 && len(msg.snap.Items) == 0 && msg.snap.Revision == 0 {
 		m.hasSnapshot = true
 		return nil
 	}
+	m.resyncPending = false
 	m.applySnapshot(msg.snap, msg.snap.Revision)
+	if followUp && m.agent != nil {
+		m.resyncPending = true
+		m.snapshotLoading = true
+		return m.fetchSnapshotCmd()
+	}
 	return nil
 }
 
@@ -84,6 +131,7 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	} else {
 		m.revision = snap.Revision
 	}
+	m.snapshotRevision = m.revision
 	m.sessionID = snap.SessionID
 	if snap.AgentID != "" {
 		m.agentID = snap.AgentID
@@ -114,9 +162,21 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	// Copy items defensively and rebuild O(1) ID lookup index.
 	m.items = slices.Clone(snap.Items)
 	clear(m.itemIndexByID)
+	liveKeys := make(map[string]struct{}, len(m.items))
 	for i, it := range m.items {
 		if it.ID != "" {
 			m.itemIndexByID[it.ID] = i
+		}
+		liveKeys[itemKey(i, it)] = struct{}{}
+	}
+	for k := range m.toolDiffs {
+		if _, alive := liveKeys[k]; !alive {
+			delete(m.toolDiffs, k)
+		}
+	}
+	for k := range m.expandedItems {
+		if _, alive := liveKeys[k]; !alive {
+			delete(m.expandedItems, k)
 		}
 	}
 	m.applyPermissions(snap.Permissions)

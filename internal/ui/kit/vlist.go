@@ -71,12 +71,25 @@ func (v *VirtualList) SetCount(n int) {
 	if n < 0 {
 		n = 0
 	}
-	wasAtBottom := v.FollowBottom && v.AtBottom()
 	prevCount := v.count
+	wasAtBottom := false
+	if v.FollowBottom {
+		if prevCount == 0 {
+			wasAtBottom = true
+		} else if v.Measure == nil {
+			wasAtBottom = v.AtBottom()
+		} else if !v.dirtyHeights && len(v.offsets) == prevCount+1 {
+			// Compute bottom status strictly from already-cached offsets so we never
+			// invoke v.Measure on stale indices after a caller shrank its backing slice.
+			prevTotal := v.offsets[prevCount]
+			prevMax := max(0, prevTotal-v.effectiveViewportH())
+			wasAtBottom = v.ScrollOffset >= prevMax
+		}
+	}
 	v.count = n
 
 	if v.Measure != nil {
-		if n < prevCount || len(v.offsets) != prevCount+1 {
+		if n < prevCount || v.dirtyHeights || len(v.offsets) != prevCount+1 {
 			v.dirtyHeights = true
 		} else if n > prevCount {
 			// Append only newly added items in O(delta).
@@ -130,25 +143,34 @@ func (v *VirtualList) InvalidateFrom(index int) {
 	if v == nil || v.Measure == nil {
 		return
 	}
-	if index <= 0 || len(v.offsets) < index+1 {
-		v.dirtyHeights = true
-		return
-	}
 	if index >= v.count {
 		return
 	}
-	wasAtBottom := v.FollowBottom && v.AtBottom()
-	v.offsets = v.offsets[:index+1]
-	total := v.offsets[index]
-	for i := index; i < v.count; i++ {
-		h := v.Measure(i)
-		if h < 1 {
-			h = 1
+	wasAtBottom := false
+	if v.FollowBottom {
+		if !v.dirtyHeights && len(v.offsets) == v.count+1 {
+			prevMax := max(0, v.offsets[v.count]-v.effectiveViewportH())
+			wasAtBottom = v.ScrollOffset >= prevMax
+		} else if v.count <= 1 && v.ScrollOffset == 0 {
+			wasAtBottom = true
 		}
-		total += h
-		v.offsets = append(v.offsets, total)
 	}
-	v.dirtyHeights = false
+	if v.dirtyHeights || index <= 0 || len(v.offsets) < index+1 {
+		v.dirtyHeights = true
+		v.ensureOffsets()
+	} else {
+		v.offsets = v.offsets[:index+1]
+		total := v.offsets[index]
+		for i := index; i < v.count; i++ {
+			h := v.Measure(i)
+			if h < 1 {
+				h = 1
+			}
+			total += h
+			v.offsets = append(v.offsets, total)
+		}
+		v.dirtyHeights = false
+	}
 	if wasAtBottom {
 		v.ScrollToBottom()
 	} else {
@@ -391,13 +413,34 @@ func (v *VirtualList) PageUp() bool {
 	}
 	vpH := max(1, v.effectiveViewportH())
 	prevSel, prevOff := v.Selection, v.ScrollOffset
+	prevTop := 0
+	if prevSel >= 0 && prevSel < v.count {
+		prevTop, _ = v.ItemSpan(prevSel)
+	}
 	v.ScrollOffset -= vpH
 	v.clampScroll(vpH)
-	if v.Selection >= 0 {
-		top, _ := v.ItemSpan(v.Selection)
-		targetRow := max(0, top-vpH)
-		v.Selection = v.itemAtRow(targetRow)
-		v.EnsureVisible()
+	if prevSel >= 0 {
+		if v.ScrollOffset < prevOff && v.itemAtRow(v.ScrollOffset) == prevSel {
+			// Scrolling upward inside an already-selected item taller than the viewport.
+			v.Selection = prevSel
+		} else if v.ScrollOffset == prevOff {
+			v.Selection = 0
+		} else {
+			targetRow := max(0, min(v.ScrollOffset+vpH-1, prevTop-vpH))
+			nextSel := v.itemAtRow(targetRow)
+			if nextSel > prevSel {
+				nextSel = prevSel
+			}
+			v.Selection = nextSel
+		}
+		if v.Selection != prevSel {
+			top, h := v.ItemSpan(v.Selection)
+			if h <= vpH {
+				v.EnsureVisible()
+			} else if v.ScrollOffset < top {
+				v.ScrollOffset = top
+			}
+		}
 	}
 	return v.Selection != prevSel || v.ScrollOffset != prevOff
 }
@@ -409,13 +452,35 @@ func (v *VirtualList) PageDown() bool {
 	}
 	vpH := max(1, v.effectiveViewportH())
 	prevSel, prevOff := v.Selection, v.ScrollOffset
+	prevTop := 0
+	if prevSel >= 0 && prevSel < v.count {
+		prevTop, _ = v.ItemSpan(prevSel)
+	}
 	v.ScrollOffset += vpH
 	v.clampScroll(vpH)
-	if v.Selection >= 0 {
-		top, _ := v.ItemSpan(v.Selection)
-		targetRow := min(max(0, v.TotalHeight()-1), top+vpH)
-		v.Selection = v.itemAtRow(targetRow)
-		v.EnsureVisible()
+	if prevSel >= 0 {
+		if v.ScrollOffset > prevOff && v.itemAtRow(v.ScrollOffset) == prevSel {
+			// Scrolling downward inside an already-selected item taller than the viewport.
+			v.Selection = prevSel
+		} else if v.ScrollOffset == prevOff {
+			v.Selection = v.count - 1
+		} else {
+			maxRow := max(0, v.TotalHeight()-1)
+			targetRow := min(maxRow, max(v.ScrollOffset, prevTop+vpH))
+			nextSel := v.itemAtRow(targetRow)
+			if nextSel < prevSel {
+				nextSel = prevSel
+			}
+			v.Selection = nextSel
+		}
+		if v.Selection != prevSel {
+			top, h := v.ItemSpan(v.Selection)
+			if h <= vpH {
+				v.EnsureVisible()
+			} else if v.ScrollOffset > top+h-1 {
+				v.ScrollOffset = top
+			}
+		}
 	}
 	return v.Selection != prevSel || v.ScrollOffset != prevOff
 }

@@ -394,18 +394,19 @@ func TestRPCClientWorkbenchSurfacePortWireFidelity(t *testing.T) {
 		t.Fatalf("ClosePopup req payload = %v", m)
 	}
 
-	// 4. ToggleSyncInput target resolution & bool decoding
+	// 4. ToggleSyncInput target/tab forwarding & bool decoding
 	syncCases := []struct {
 		ws, tab    string
 		wantTarget any
+		wantTab    any
 		syncResp   bool
 	}{
-		{"w1", "t2", "w1:t2", true},
-		{"w1", "", "w1", false},
-		{"", "w1:t2", "w1:t2", true},
-		{"w1", "tb_3d7e10a4", "tb_3d7e10a4", false},
-		{"w1", "w1:t2", "w1:t2", true},
-		{"", "", nil, false},
+		{"w1", "t2", "w1", "t2", true},
+		{"w1", "", "w1", nil, false},
+		{"", "w1:t2", nil, "w1:t2", true},
+		{"w1", "tb_3d7e10a4", "w1", "tb_3d7e10a4", false},
+		{"1", "2", "1", "2", true},
+		{"", "", nil, nil, false},
 	}
 	for _, tc := range syncCases {
 		syncState = tc.syncResp
@@ -420,8 +421,8 @@ func TestRPCClientWorkbenchSurfacePortWireFidelity(t *testing.T) {
 			t.Fatalf("ToggleSyncInput action = %q, want %q", ft.lastCall(t).action, daemon.ActionMuxSyncInput)
 		}
 		m := decodeJSONMap(t, ft.lastCall(t).reqRaw)
-		if m["target"] != tc.wantTarget || m["mode"] != "toggle" {
-			t.Fatalf("ToggleSyncInput(%q, %q) req payload = %v, want target=%v mode=toggle", tc.ws, tc.tab, m, tc.wantTarget)
+		if m["target"] != tc.wantTarget || m["tab"] != tc.wantTab || m["mode"] != "toggle" {
+			t.Fatalf("ToggleSyncInput(%q, %q) req payload = %v, want target=%v tab=%v mode=toggle", tc.ws, tc.tab, m, tc.wantTarget, tc.wantTab)
 		}
 	}
 }

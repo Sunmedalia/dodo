@@ -11,6 +11,7 @@ import (
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
+	"github.com/gdamore/tcell/v3"
 )
 
 const (
@@ -47,22 +48,26 @@ const (
 // Internal async messages produced by Model's runtime.Cmds.
 type treeLoadedMsg struct {
 	paneUID string
+	wsID    int
 	seq     uint64
 	result  appport.FilesTreeResult
 	err     error
 }
 
 type previewLoadedMsg struct {
-	paneUID  string
-	seq      uint64
-	path     string
-	jumpLine int
-	result   appport.FilePreviewResult
-	err      error
+	paneUID        string
+	wsID           int
+	seq            uint64
+	path           string
+	jumpLine       int
+	preserveScroll bool
+	result         appport.FilePreviewResult
+	err            error
 }
 
 type searchLoadedMsg struct {
 	paneUID string
+	wsID    int
 	seq     uint64
 	query   string
 	result  appport.FileSearchResult
@@ -109,8 +114,9 @@ type Model struct {
 	leftRect      layout.Rect
 	rightRect     layout.Rect
 
-	noticeText string
-	noticeTone kit.BadgeTone
+	noticeText    string
+	noticeTone    kit.BadgeTone
+	lastMouseBtns tcell.ButtonMask
 
 	lastWidth  int
 	lastHeight int
@@ -377,6 +383,11 @@ func (m *Model) isNarrow(width int) bool {
 }
 
 func (m *Model) resetWorkspaceState() {
+	m.treeSeq++
+	m.previewSeq++
+	m.searchSeq++
+	m.loadingTree = false
+	m.previewLoading = false
 	m.tree = appport.FilesTreeResult{WorkspaceID: m.workspaceID}
 	clear(m.expanded)
 	m.treeList.SetCount(0)
@@ -385,6 +396,7 @@ func (m *Model) resetWorkspaceState() {
 	m.previewLoaded = false
 	m.previewErr = ""
 	m.previewJumpLine = 0
+	m.codeView.StartLine = 1
 	m.codeView.SetContent("", "")
 	m.filterQuery = ""
 	m.searchQuery = ""
@@ -406,8 +418,8 @@ func (m *Model) handleEventEnvelope(ev appport.EventEnvelope, ctx pane.Context) 
 		strings.HasPrefix(ev.Type, "review.") {
 		treeCmd := m.loadTreeCmd(wsID)
 		var prevCmd runtime.Cmd
-		if p := previewDisplayPath(m.preview); p != "" {
-			prevCmd = m.loadPreviewCmd(wsID, p, 0)
+		if p := previewDisplayPath(m.preview); p != "" && m.previewLoaded {
+			prevCmd = m.loadPreviewOptsCmd(wsID, p, 0, true)
 		}
 		return runtime.Batch(treeCmd, prevCmd)
 	}
@@ -450,6 +462,15 @@ func (m *Model) handleOpenFileMsg(msg OpenFileMsg, ctx pane.Context) runtime.Cmd
 func (m *Model) handleTreeLoaded(msg treeLoadedMsg, ctx pane.Context) runtime.Cmd {
 	if msg.seq != 0 && msg.seq < m.treeSeq {
 		return nil
+	}
+	curWS := m.effectiveWorkspaceID(ctx)
+	if curWS > 0 {
+		if msg.wsID > 0 && msg.wsID != curWS {
+			return nil
+		}
+		if msg.result.WorkspaceID > 0 && msg.result.WorkspaceID != curWS {
+			return nil
+		}
 	}
 	m.loadingTree = false
 	m.hasTree = true
@@ -501,12 +522,25 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 	if msg.seq != 0 && msg.seq < m.previewSeq {
 		return nil
 	}
+	curWS := m.effectiveWorkspaceID(ctx)
+	if curWS > 0 {
+		if msg.wsID > 0 && msg.wsID != curWS {
+			return nil
+		}
+		if msg.result.WorkspaceID > 0 && msg.result.WorkspaceID != curWS {
+			return nil
+		}
+	}
 	m.previewLoading = false
 	if msg.err != nil {
+		m.preview = appport.FilePreviewResult{Path: msg.path, RelPath: msg.path}
+		m.previewLoaded = false
 		m.previewErr = msg.err.Error()
 		m.setNotice(kit.ToneError, "Preview failed: "+msg.err.Error(), ctx)
 		return nil
 	}
+	prevPath := previewDisplayPath(m.preview)
+	prevScrollY := m.codeView.ScrollY
 	m.preview = msg.result
 	m.preview.Lines = append([]string(nil), msg.result.Lines...)
 	m.previewLoaded = true
@@ -514,12 +548,14 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 	m.previewJumpLine = msg.jumpLine
 
 	if m.preview.Binary {
+		m.codeView.StartLine = 1
 		m.codeView.SetContent("", "")
 		return nil
 	}
 
 	langPath := previewDisplayPath(m.preview)
 	content := strings.Join(m.preview.Lines, "\n")
+	m.codeView.StartLine = max(1, m.preview.StartLine)
 	m.codeView.SetContent(langPath, content)
 
 	if m.showingSearch && m.searchQuery != "" {
@@ -532,6 +568,9 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 		startLine := max(1, m.preview.StartLine)
 		targetIdx := max(0, msg.jumpLine-startLine)
 		m.codeView.ScrollToLine(targetIdx)
+	} else if msg.preserveScroll && prevPath != "" && prevPath == langPath {
+		m.codeView.ScrollY = prevScrollY
+		m.codeView.ClampScroll()
 	} else {
 		m.codeView.Top()
 	}
@@ -541,6 +580,15 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 func (m *Model) handleSearchLoaded(msg searchLoadedMsg, ctx pane.Context) runtime.Cmd {
 	if msg.seq != 0 && msg.seq < m.searchSeq {
 		return nil
+	}
+	curWS := m.effectiveWorkspaceID(ctx)
+	if curWS > 0 {
+		if msg.wsID > 0 && msg.wsID != curWS {
+			return nil
+		}
+		if msg.result.WorkspaceID > 0 && msg.result.WorkspaceID != curWS {
+			return nil
+		}
 	}
 	if msg.err != nil {
 		m.setNotice(kit.ToneError, "Search failed: "+msg.err.Error(), ctx)

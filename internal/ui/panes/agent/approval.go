@@ -18,9 +18,6 @@ func canAllowAlways(perm appport.PermissionItem) bool {
 	if perm.CanAlways {
 		return true
 	}
-	if len(perm.Options) == 0 {
-		return true
-	}
 	for _, opt := range perm.Options {
 		if strings.EqualFold(opt.Kind, "allow_always") || strings.EqualFold(opt.ID, "allow_always") {
 			return true

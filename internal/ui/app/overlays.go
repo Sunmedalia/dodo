@@ -76,18 +76,30 @@ func (m *WorkbenchModel) initOverlays() {
 func (m *WorkbenchModel) openCommandPalette() {
 	m.palette.SetItems(m.commandPaletteItems())
 	m.palette.Reset()
+	m.prefixArmed = false
 	m.overlay = overlayPalette
+	if m.primaryDown {
+		m.ignoreBackdropUntilRelease = true
+	}
 }
 
 func (m *WorkbenchModel) openHelpModal() {
 	m.helpScroll = 0
+	m.prefixArmed = false
 	m.overlay = overlayHelp
+	if m.primaryDown {
+		m.ignoreBackdropUntilRelease = true
+	}
 }
 
 func (m *WorkbenchModel) openWorkspaceSwitcher() {
 	m.populateWorkspacePicker()
 	m.wsPicker.Reset()
+	m.prefixArmed = false
 	m.overlay = overlayWorkspaces
+	if m.primaryDown {
+		m.ignoreBackdropUntilRelease = true
+	}
 }
 
 func (m *WorkbenchModel) populateWorkspacePicker() {
@@ -136,24 +148,43 @@ func (m *WorkbenchModel) populateWorkspacePicker() {
 }
 
 func (m *WorkbenchModel) openNewTabPicker() {
+	m.openNewTabPickerFor("")
+}
+
+func (m *WorkbenchModel) openNewTabPickerFor(wsRef string) {
 	m.newTabPicker.Reset()
+	m.newTabTargetWSRef = wsRef
+	m.prefixArmed = false
 	m.overlay = overlayNewTab
+	if m.primaryDown {
+		m.ignoreBackdropUntilRelease = true
+	}
 }
 
 func (m *WorkbenchModel) openPrompt(kind promptActionKind) {
+	m.openPromptFor(kind, "", "", "")
+}
+
+func (m *WorkbenchModel) openPromptFor(kind promptActionKind, wsRef, tabRef, initialTitle string) {
 	m.promptKind = kind
+	m.promptTargetWSRef = wsRef
+	m.promptTargetTabRef = tabRef
 	m.promptInput.Clear()
 	switch kind {
 	case promptRenameTab:
-		m.promptModal.Title = "Rename Active Tab"
+		m.promptModal.Title = "Rename Tab"
 		m.promptLabel = "New tab title:"
-		if tab := m.store.ActiveTab(); tab != nil {
+		if initialTitle != "" {
+			m.promptInput.SetValueSelected(initialTitle)
+		} else if tab := m.store.ActiveTab(); tab != nil {
 			m.promptInput.SetValueSelected(tab.Title)
 		}
 	case promptRenameWorkspace:
 		m.promptModal.Title = "Rename Workspace"
 		m.promptLabel = "New workspace title:"
-		if ws := m.store.ActiveWorkspace(); ws != nil {
+		if initialTitle != "" {
+			m.promptInput.SetValueSelected(initialTitle)
+		} else if ws := m.store.ActiveWorkspace(); ws != nil {
 			m.promptInput.SetValueSelected(ws.Title)
 		}
 	case promptNewWorkspace:
@@ -163,18 +194,29 @@ func (m *WorkbenchModel) openPrompt(kind promptActionKind) {
 		m.promptModal.Title = "New Git Branch"
 		m.promptLabel = "Branch name:"
 	}
+	m.prefixArmed = false
 	m.overlay = overlayPrompt
+	if m.primaryDown {
+		m.ignoreBackdropUntilRelease = true
+	}
 }
 
 func (m *WorkbenchModel) openQuitModal() {
 	m.quitSelection = 0
+	m.prefixArmed = false
 	m.overlay = overlayQuit
+	if m.primaryDown {
+		m.ignoreBackdropUntilRelease = true
+	}
 }
 
 func (m *WorkbenchModel) closeOverlay() {
 	m.overlay = overlayNone
 	m.promptKind = promptNone
-	m.primaryDown = false
+	m.promptTargetWSRef = ""
+	m.promptTargetTabRef = ""
+	m.newTabTargetWSRef = ""
+	m.prefixArmed = false
 	m.ignoreBackdropUntilRelease = false
 }
 
@@ -194,6 +236,7 @@ func (m *WorkbenchModel) quitOptions() []quitOption {
 }
 
 func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
+	m.primaryDown = false
 	switch m.overlay {
 	case overlayPalette:
 		act := m.palette.HandleKey(ev)
@@ -232,10 +275,14 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 			return nil
 		}
 		if act.Confirmed {
+			wsRef := m.newTabTargetWSRef
+			if wsRef == "" {
+				wsRef = m.activeWorkspaceRef()
+			}
 			m.closeOverlay()
 			focus := true
 			return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
-				Workspace: m.activeWorkspaceRef(),
+				Workspace: wsRef,
 				Kind:      act.Item.ID,
 				Focus:     &focus,
 			})
@@ -332,15 +379,15 @@ func (m *WorkbenchModel) handleOverlayPaste(text string) runtime.Cmd {
 	return nil
 }
 
-func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
-	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse, justPressed bool) runtime.Cmd {
+	btns := ev.Buttons()
+	primary := btns&tcell.ButtonPrimary != 0
+	if !primary {
 		m.ignoreBackdropUntilRelease = false
-	} else if m.ignoreBackdropUntilRelease {
-		x, y := ev.Position()
-		if target, ok := m.hits.Hit(x, y); !ok || target.Kind == render.HitBackdrop {
-			return nil
-		}
-		m.ignoreBackdropUntilRelease = false
+	} else if m.ignoreBackdropUntilRelease || !justPressed {
+		// Ignore held-button drag motion over overlays so opening an overlay or
+		// transitioning between overlays never self-dismisses or misfires items.
+		return nil
 	}
 	switch m.overlay {
 	case overlayPalette:
@@ -376,10 +423,14 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
 			return nil
 		}
 		if act.Confirmed {
+			wsRef := m.newTabTargetWSRef
+			if wsRef == "" {
+				wsRef = m.activeWorkspaceRef()
+			}
 			m.closeOverlay()
 			focus := true
 			return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
-				Workspace: m.activeWorkspaceRef(),
+				Workspace: wsRef,
 				Kind:      act.Item.ID,
 				Focus:     &focus,
 			})
@@ -389,9 +440,9 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
 			m.closeOverlay()
 			return nil
 		}
-		if ev.Buttons()&tcell.WheelDown != 0 {
+		if btns&tcell.WheelDown != 0 {
 			m.helpScroll += 2
-		} else if ev.Buttons()&tcell.WheelUp != 0 {
+		} else if btns&tcell.WheelUp != 0 {
 			m.helpScroll = max(0, m.helpScroll-2)
 		}
 	case overlayPrompt:
@@ -403,7 +454,7 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
 			m.closeOverlay()
 			return nil
 		}
-		if ev.Buttons()&tcell.ButtonPrimary != 0 {
+		if justPressed {
 			x, y := ev.Position()
 			if target, ok := m.hits.Hit(x, y); ok && target.Kind == render.HitButton && strings.HasPrefix(target.ID, "quit:") {
 				opts := m.quitOptions()
@@ -430,15 +481,26 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
 func (m *WorkbenchModel) submitPrompt() runtime.Cmd {
 	val := strings.TrimSpace(m.promptInput.Value())
 	kind := m.promptKind
+	wsRef := m.promptTargetWSRef
+	tabRef := m.promptTargetTabRef
 	m.closeOverlay()
 	if val == "" {
 		return nil
 	}
 	switch kind {
 	case promptRenameTab:
-		return store.RenameTabCmd(m.opts.Client, m.activeWorkspaceRef(), m.activeTabRef(), val)
+		if wsRef == "" {
+			wsRef = m.activeWorkspaceRef()
+		}
+		if tabRef == "" {
+			tabRef = m.activeTabRef()
+		}
+		return store.RenameTabCmd(m.opts.Client, wsRef, tabRef, val)
 	case promptRenameWorkspace:
-		return store.RenameWorkspaceCmd(m.opts.Client, m.activeWorkspaceRef(), val)
+		if wsRef == "" {
+			wsRef = m.activeWorkspaceRef()
+		}
+		return store.RenameWorkspaceCmd(m.opts.Client, wsRef, val)
 	case promptNewWorkspace:
 		return store.NewWorkspaceCmd(m.opts.Client, val)
 	case promptNewBranch:

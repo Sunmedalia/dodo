@@ -96,16 +96,15 @@ type WorkbenchModel struct {
 	height      int
 	prefixArmed bool
 
-	splitView       *kit.SplitView
-	activeTabBar    *kit.TabBar
-	toasts          *kit.ToastStack
-	hits            *render.HitMap
-	panes           map[string]pane.Model
-	paneSizes       map[string][2]int
-	paneRects       map[string]layout.Rect
-	agentRevisions  map[string]uint64
+	splitView           *kit.SplitView
+	activeTabBar        *kit.TabBar
+	toasts              *kit.ToastStack
+	hits                *render.HitMap
+	panes               map[string]pane.Model
+	paneSizes           map[string][2]int
+	paneRects           map[string]layout.Rect
+	agentRevisions      map[string]uint64
 	pendingFocusUID     string
-	pendingPaneCmds     []runtime.Cmd
 	pendingOpenFile     *pendingOpenFile
 	mouseCapturePaneUID string
 
@@ -140,31 +139,35 @@ type WorkbenchModel struct {
 	ignoreBackdropUntilRelease bool
 
 	// Interactive drag & layout sync state.
-	draggingSidebar     bool
-	hoverSidebarEdge    bool
-	dragTab             tabDragState
-	dragDividerSnapshot *kit.SplitDivider
-	lastSentSplitDivID  string
-	lastSentSplitRatio  float64
-	syncedLayoutTabID   int
-	syncedLayoutLeafIDs []int
-	syncedSnapshotVer   uint64
-	presetIndex         int
+	draggingSidebar         bool
+	hoverSidebarEdge        bool
+	dragTab                 tabDragState
+	dragDividerSnapshot     *kit.SplitDivider
+	lastSentSplitDivID      string
+	lastSentSplitRatio      float64
+	syncedLayoutWorkspaceID int
+	syncedLayoutTabID       int
+	syncedLayoutLeafIDs     []int
+	syncedSnapshotVer       uint64
+	presetIndex             int
 
 	// Modal & overlay widgets.
-	overlay       overlayKind
-	palette       *kit.FuzzyPicker
-	wsPicker      *kit.FuzzyPicker
-	newTabPicker  *kit.FuzzyPicker
-	helpModal     *kit.Modal
-	helpScroll    int
-	promptModal   *kit.Modal
-	promptInput   composer.TextInput
-	promptKind    promptActionKind
-	promptLabel   string
-	quitModal     *kit.Modal
-	quitSelection int
-	contextMenu   *kit.ContextMenu
+	overlay            overlayKind
+	palette            *kit.FuzzyPicker
+	wsPicker           *kit.FuzzyPicker
+	newTabPicker       *kit.FuzzyPicker
+	newTabTargetWSRef  string
+	helpModal          *kit.Modal
+	helpScroll         int
+	promptModal        *kit.Modal
+	promptInput        composer.TextInput
+	promptKind         promptActionKind
+	promptLabel        string
+	promptTargetWSRef  string
+	promptTargetTabRef string
+	quitModal          *kit.Modal
+	quitSelection      int
+	contextMenu        *kit.ContextMenu
 
 	nowFn func() time.Time
 }
@@ -180,15 +183,15 @@ func New(opts Options) *WorkbenchModel {
 	sv.DrawPaneFrames = false
 
 	m := &WorkbenchModel{
-		opts:           opts,
-		paneFactory:    factory,
-		store:          store.NewClientStore(),
-		themeName:      themeName,
-		theme:          theme.Resolve(themeName, false),
-		splitView:      sv,
-		activeTabBar:   kit.NewTabBar("topbar:tabs"),
-		toasts:         kit.NewToastStack("workbench:toasts"),
-		hits:           render.NewHitMap(),
+		opts:            opts,
+		paneFactory:     factory,
+		store:           store.NewClientStore(),
+		themeName:       themeName,
+		theme:           theme.Resolve(themeName, false),
+		splitView:       sv,
+		activeTabBar:    kit.NewTabBar("topbar:tabs"),
+		toasts:          kit.NewToastStack("workbench:toasts"),
+		hits:            render.NewHitMap(),
 		panes:           make(map[string]pane.Model),
 		paneSizes:       make(map[string][2]int),
 		paneRects:       make(map[string]layout.Rect),
@@ -285,6 +288,7 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 		InitialSeq:     m.store.LastEventSeq,
 		DaemonID:       m.store.DaemonID,
 		AgentRevisions: m.agentRevisions,
+		NextRefreshSeq: m.store.NextRefreshSeq,
 	})
 	if m.needsAnimationTick(visible) {
 		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
@@ -330,8 +334,8 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		if ev.Height > 0 {
 			m.height = ev.Height
 		}
-		if cmd := m.syncPaneGeometries(true); cmd != nil {
-			return m, cmd
+		if m.width > 0 && m.height >= 3 {
+			return m, m.syncPaneGeometries(true)
 		}
 		return m, m.broadcastToVisiblePanes(ev)
 
@@ -343,6 +347,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		var dragCmd runtime.Cmd
 		if !ev.Focused {
 			m.primaryDown = false
+			m.prefixArmed = false
 			dragCmd = m.finishActiveDrags()
 		}
 		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
@@ -512,7 +517,11 @@ func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd
 
 func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.Cmd {
 	if msg.Err != nil {
-		return m.pushToast(kit.ToastError, msg.Action, msg.Err.Error())
+		toastCmd := m.pushToast(kit.ToastError, msg.Action, msg.Err.Error())
+		if msg.Action == "set_split_ratio" || msg.Action == "move_tab" {
+			return runtime.Batch(toastCmd, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
+		}
+		return toastCmd
 	}
 	var cmds []runtime.Cmd
 	if msg.Notice != "" && msg.Action != "set_split_ratio" && msg.Action != "focus_pane" && msg.Action != "resize_pane" {
@@ -536,11 +545,23 @@ func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.C
 			if msg.Popup.Visible && msg.PaneUID != "" {
 				m.pendingFocusUID = msg.PaneUID
 				m.store.FocusPane(msg.PaneUID)
+				m.sidebarFocused = false
+			}
+			if geoCmd := m.syncPaneGeometries(false); geoCmd != nil {
+				cmds = append(cmds, geoCmd)
 			}
 		}
 	case "close_popup":
 		m.applyOptimisticPopup(&appport.PopupResult{OK: true, Visible: false})
-	case "split_pane", "new_tab", "new_workspace":
+	case "split_pane":
+		if m.store.EffectiveZoomPaneUID() != "" {
+			m.store.SetLocalZoom("")
+			m.clearActiveTabServerZoom()
+		}
+		if msg.PaneUID != "" {
+			m.pendingFocusUID = msg.PaneUID
+		}
+	case "new_tab", "new_workspace":
 		if msg.PaneUID != "" {
 			m.pendingFocusUID = msg.PaneUID
 		}

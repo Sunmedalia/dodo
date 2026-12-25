@@ -252,8 +252,11 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 			})
 		},
 	})
-	if runErr != nil {
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		return 1, runErr
+	}
+	if reason == "" && errors.Is(runErr, context.Canceled) {
+		reason = "context canceled"
 	}
 	printV2ExitNotice(stderr, req, reason)
 	return 0, nil
@@ -307,7 +310,7 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return uiapp.Run(ctx, screen, uiapp.Options{
+	err = uiapp.Run(ctx, screen, uiapp.Options{
 		Client:        localClient,
 		PaneFactory:   uiapp.DefaultPaneFactory(),
 		ThemeName:     resolveV2ThemeFromConfig(cfg),
@@ -317,6 +320,10 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 		OSC52Writer:   colorTTY,
 		Version:       version,
 	})
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
 }
 
 func printV2ExitNotice(w io.Writer, req v2ClientRequest, reason string) {

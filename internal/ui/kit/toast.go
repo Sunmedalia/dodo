@@ -74,6 +74,9 @@ func (ts *ToastStack) Push(level ToastLevel, title, message string, now time.Tim
 	if ts.nextID <= 0 {
 		ts.nextID = 1
 	}
+	if !now.IsZero() {
+		ts.Prune(now)
+	}
 	id := ts.nextID
 	ts.nextID++
 	ts.items = append(ts.items, Toast{
@@ -84,6 +87,13 @@ func (ts *ToastStack) Push(level ToastLevel, title, message string, now time.Tim
 		CreatedAt: now,
 		Duration:  dur,
 	})
+	maxCap := max(ts.MaxVisible*4, 32)
+	if len(ts.items) > maxCap {
+		drop := len(ts.items) - maxCap
+		copy(ts.items, ts.items[drop:])
+		clear(ts.items[len(ts.items)-drop:])
+		ts.items = ts.items[:maxCap]
+	}
 	return id
 }
 
@@ -99,7 +109,9 @@ func (ts *ToastStack) Dismiss(id int) bool {
 	}
 	for i, item := range ts.items {
 		if item.ID == id {
-			ts.items = append(ts.items[:i], ts.items[i+1:]...)
+			copy(ts.items[i:], ts.items[i+1:])
+			ts.items[len(ts.items)-1] = Toast{}
+			ts.items = ts.items[:len(ts.items)-1]
 			return true
 		}
 	}
@@ -109,6 +121,7 @@ func (ts *ToastStack) Dismiss(id int) bool {
 // Clear removes all active toasts.
 func (ts *ToastStack) Clear() {
 	if ts != nil {
+		clear(ts.items)
 		ts.items = nil
 	}
 }
@@ -127,6 +140,7 @@ func (ts *ToastStack) Prune(now time.Time) int {
 		}
 		kept = append(kept, item)
 	}
+	clear(ts.items[len(kept):])
 	ts.items = kept
 	return removed
 }
@@ -209,6 +223,9 @@ func (ts *ToastStack) Render(c *render.Canvas, hm *render.HitMap, bounds layout.
 	}
 
 	y := bounds.Y + 1
+	if bounds.H == 3 {
+		y = bounds.Y
+	}
 	x := bounds.X + bounds.W - cardW - 1
 	if x < bounds.X {
 		x = bounds.X

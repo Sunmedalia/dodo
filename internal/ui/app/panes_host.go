@@ -105,6 +105,11 @@ func (m *WorkbenchModel) pruneClosedPanes() {
 			delete(m.agentRevisions, uid)
 		}
 	}
+	if m.mouseCapturePaneUID != "" {
+		if _, ok := alive[m.mouseCapturePaneUID]; !ok {
+			m.mouseCapturePaneUID = ""
+		}
+	}
 }
 
 func (m *WorkbenchModel) isMultiPaneTab() bool {
@@ -120,7 +125,7 @@ func (m *WorkbenchModel) isMultiPaneTab() bool {
 	return len(m.activeTabFallbackPaneIDs()) > 1
 }
 
-func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused, zoomed bool, interactive bool) pane.Context {
+func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused, zoomed bool, appendCmd func(runtime.Cmd)) pane.Context {
 	if w <= 0 || h <= 0 {
 		if sz, ok := m.paneSizes[info.UID]; ok {
 			if w <= 0 {
@@ -152,20 +157,20 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		HasHover:    m.hasHover,
 		Theme:       m.theme,
 	}
-	if interactive {
+	if appendCmd != nil {
 		ctx.CopyText = func(text string) {
 			if cmd := m.copyText(text); cmd != nil {
-				m.pendingPaneCmds = append(m.pendingPaneCmds, cmd)
+				appendCmd(cmd)
 			}
 		}
 		ctx.Notify = func(kind, text string) {
 			if cmd := m.pushToast(toastLevelFromKind(kind), "", text); cmd != nil {
-				m.pendingPaneCmds = append(m.pendingPaneCmds, cmd)
+				appendCmd(cmd)
 			}
 		}
 		ctx.OpenFile = func(path string, line int) {
 			if cmd := m.openFileInFilesPane(path, line); cmd != nil {
-				m.pendingPaneCmds = append(m.pendingPaneCmds, cmd)
+				appendCmd(cmd)
 			}
 		}
 	}
@@ -186,18 +191,19 @@ func (m *WorkbenchModel) forwardToPaneUID(uid string, msg runtime.Msg) runtime.C
 	}
 	focused := m.store.FocusedPaneUID == info.UID
 	zoomed := m.store.EffectiveZoomPaneUID() == info.UID
-	ctx := m.paneContextFor(*info, 0, 0, focused, zoomed, true)
-	m.pendingPaneCmds = m.pendingPaneCmds[:0]
+	var pending []runtime.Cmd
+	ctx := m.paneContextFor(*info, 0, 0, focused, zoomed, func(c runtime.Cmd) {
+		pending = append(pending, c)
+	})
 	cmd := wrapPaneCmd(uid, pm.Update(msg, ctx))
-	if len(m.pendingPaneCmds) == 0 {
+	if len(pending) == 0 {
 		return cmd
 	}
-	all := make([]runtime.Cmd, 0, 1+len(m.pendingPaneCmds))
+	all := make([]runtime.Cmd, 0, 1+len(pending))
 	if cmd != nil {
 		all = append(all, cmd)
 	}
-	all = append(all, m.pendingPaneCmds...)
-	m.pendingPaneCmds = m.pendingPaneCmds[:0]
+	all = append(all, pending...)
 	return runtime.Batch(all...)
 }
 
@@ -257,6 +263,53 @@ func (m *WorkbenchModel) lookupPaneInfo(uid string) *appport.PaneInfo {
 	return nil
 }
 
+func (m *WorkbenchModel) activeTabAllPanes() []appport.PaneInfo {
+	ws := m.store.ActiveWorkspace()
+	if ws == nil {
+		return nil
+	}
+	tab := m.store.ActiveTab()
+	var out []appport.PaneInfo
+	seen := make(map[string]struct{})
+	add := func(p appport.PaneInfo) {
+		if p.UID == "" || p.Collapsed {
+			return
+		}
+		if _, dup := seen[p.UID]; dup {
+			return
+		}
+		seen[p.UID] = struct{}{}
+		out = append(out, p)
+	}
+	if tab != nil && tab.Layout != nil {
+		var walk func(*appport.LayoutNodeSpec)
+		walk = func(n *appport.LayoutNodeSpec) {
+			if n == nil {
+				return
+			}
+			if n.Left == nil && n.Right == nil {
+				if n.PaneUID != "" {
+					if p := m.store.PaneByUID(n.PaneUID); p != nil {
+						add(*p)
+					}
+				} else if n.PaneID > 0 {
+					if p := m.store.PaneByID(n.PaneID); p != nil {
+						add(*p)
+					}
+				}
+				return
+			}
+			walk(n.Left)
+			walk(n.Right)
+		}
+		walk(tab.Layout)
+	}
+	for _, p := range m.store.VisiblePanes() {
+		add(p)
+	}
+	return out
+}
+
 func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -267,7 +320,7 @@ func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd 
 		label = fmt.Sprintf("%s:%d", path, line)
 	}
 	var cmds []runtime.Cmd
-	for _, p := range m.store.VisiblePanes() {
+	for _, p := range m.activeTabAllPanes() {
 		if canonicalKind(p.Kind) == "files" {
 			if cmd := m.focusPaneByUID(p.UID); cmd != nil {
 				cmds = append(cmds, cmd)
@@ -484,6 +537,10 @@ func (m *WorkbenchModel) syncSplitTreeFromStore() {
 	if m.splitView.DraggingDivider != "" {
 		return
 	}
+	wsID := 0
+	if ws := m.store.ActiveWorkspace(); ws != nil {
+		wsID = ws.ID
+	}
 	tab := m.store.ActiveTab()
 	tabID := 0
 	if tab != nil {
@@ -499,6 +556,7 @@ func (m *WorkbenchModel) syncSplitTreeFromStore() {
 		}
 	}
 	m.splitView.Root = root
+	m.syncedLayoutWorkspaceID = wsID
 	m.syncedLayoutTabID = tabID
 	m.syncedSnapshotVer = m.store.Snapshot.Version
 	if root != nil {
@@ -512,15 +570,22 @@ func (m *WorkbenchModel) ensureSplitTreeFresh() {
 	if m.splitView.DraggingDivider != "" {
 		return
 	}
+	wsID := 0
+	if ws := m.store.ActiveWorkspace(); ws != nil {
+		wsID = ws.ID
+	}
 	tab := m.store.ActiveTab()
 	tabID := 0
 	if tab != nil {
 		tabID = tab.ID
 	}
 	// Preserve the existing live SplitView tree pointer when the snapshot
-	// version and active tab are unchanged so HitDivider.Node pointers and
-	// optimistic local drag ratios are never orphaned mid-frame.
-	if m.splitView.Root != nil && tabID == m.syncedLayoutTabID && m.syncedSnapshotVer == m.store.Snapshot.Version {
+	// version, active workspace, and active tab are unchanged so HitDivider.Node
+	// pointers and optimistic local drag ratios are never orphaned mid-frame.
+	if m.splitView.Root != nil &&
+		wsID == m.syncedLayoutWorkspaceID &&
+		tabID == m.syncedLayoutTabID &&
+		m.syncedSnapshotVer == m.store.Snapshot.Version {
 		return
 	}
 	root := m.store.ActiveLayoutNode()
@@ -534,12 +599,14 @@ func (m *WorkbenchModel) ensureSplitTreeFresh() {
 	}
 	if root == nil {
 		m.splitView.Root = nil
+		m.syncedLayoutWorkspaceID = wsID
 		m.syncedLayoutTabID = tabID
 		m.syncedSnapshotVer = m.store.Snapshot.Version
 		m.syncedLayoutLeafIDs = nil
 		return
 	}
 	m.splitView.Root = root
+	m.syncedLayoutWorkspaceID = wsID
 	m.syncedLayoutTabID = tabID
 	m.syncedSnapshotVer = m.store.Snapshot.Version
 	m.syncedLayoutLeafIDs = root.LeafIDs()

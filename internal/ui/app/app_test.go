@@ -284,10 +284,10 @@ func (f *fakeBackend) BalanceLayout(_ context.Context, target string) error {
 	f.balances = append(f.balances, target)
 	return nil
 }
-func (f *fakeBackend) HidePane(context.Context, string) error         { return nil }
-func (f *fakeBackend) ShowPane(context.Context, string) error         { return nil }
+func (f *fakeBackend) HidePane(context.Context, string) error           { return nil }
+func (f *fakeBackend) ShowPane(context.Context, string) error           { return nil }
 func (f *fakeBackend) RenamePane(context.Context, string, string) error { return nil }
-func (f *fakeBackend) RespawnPane(context.Context, string) error      { return nil }
+func (f *fakeBackend) RespawnPane(context.Context, string) error        { return nil }
 
 // WorkbenchSurfacePort
 func (f *fakeBackend) SetSplitRatio(_ context.Context, req appport.SetSplitRatioRequest) error {
@@ -434,8 +434,10 @@ func (fakeReviewPort) ListReviewFiles(context.Context, int) (appport.ReviewSnaps
 type fakeTaskPort struct{ appport.TaskPort }
 type fakeTerminalPort struct{ appport.TerminalIOPort }
 
-func (fakeTerminalPort) ResizeTerminal(context.Context, string, int, int) error         { return nil }
-func (fakeTerminalPort) SendTerminalKeys(context.Context, appport.TerminalSendRequest) error { return nil }
+func (fakeTerminalPort) ResizeTerminal(context.Context, string, int, int) error { return nil }
+func (fakeTerminalPort) SendTerminalKeys(context.Context, appport.TerminalSendRequest) error {
+	return nil
+}
 
 type fakeDiagnosticsPort struct{ appport.DiagnosticsPort }
 type fakeRestorePort struct{ appport.SessionRestorePort }
@@ -451,6 +453,7 @@ func (fakeFilesPort) ListFilesTree(context.Context, appport.FilesTreeRequest) (a
 func (fakeFilesPort) ReadFilePreview(context.Context, appport.FilePreviewRequest) (appport.FilePreviewResult, error) {
 	return appport.FilePreviewResult{}, nil
 }
+
 type fakeGitPort struct{ appport.GitPort }
 
 func (fakeGitPort) GitBranches(context.Context, appport.GitTargetRequest) (appport.GitBranchesResult, error) {
@@ -465,6 +468,7 @@ func (fakeGitPort) GitBranches(context.Context, appport.GitTargetRequest) (apppo
 func (fakeGitPort) GitBranchAction(context.Context, appport.GitBranchActionRequest) (appport.GitActionResult, error) {
 	return appport.GitActionResult{OK: true}, nil
 }
+
 type fakeConfigPort struct{ appport.ConfigPort }
 
 // --- Recording Fake Pane ---

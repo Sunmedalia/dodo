@@ -82,7 +82,7 @@ func (m *Modal) LastBoxRect() layout.Rect {
 
 // ComputeRect calculates the centered, clamped outer rectangle inside parent.
 func (m *Modal) ComputeRect(parent layout.Rect) layout.Rect {
-	if parent.W <= 0 || parent.H <= 0 {
+	if m == nil || parent.W <= 0 || parent.H <= 0 {
 		return layout.Rect{}
 	}
 	w := m.Width

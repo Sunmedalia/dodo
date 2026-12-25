@@ -1,10 +1,13 @@
 package store
 
 import (
+	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 )
 
 const (
@@ -42,7 +45,7 @@ type ClientStore struct {
 
 	// Internal sequence tracking and O(1) lookup indices rebuilt on snapshot apply.
 	lastRefreshSeq uint64
-	nextRefreshSeq uint64
+	nextRefreshSeq atomic.Uint64
 	wsIndexByID    map[int]int
 	paneIndexByUID map[string]int
 	paneIndexByID  map[int]int
@@ -66,16 +69,24 @@ func (s *ClientStore) LastRefreshSeq() uint64 {
 }
 
 // NextRefreshSeq allocates the next strictly increasing refresh sequence number
-// for passing to RefreshCmd.
+// for passing to RefreshCmd. Safe for concurrent invocation from background resync workers.
 func (s *ClientStore) NextRefreshSeq() uint64 {
 	if s == nil {
 		return 1
 	}
-	if s.nextRefreshSeq < s.lastRefreshSeq {
-		s.nextRefreshSeq = s.lastRefreshSeq
+	return s.nextRefreshSeq.Add(1)
+}
+
+func (s *ClientStore) advanceNextRefreshSeq(minVal uint64) {
+	for {
+		cur := s.nextRefreshSeq.Load()
+		if cur >= minVal {
+			return
+		}
+		if s.nextRefreshSeq.CompareAndSwap(cur, minVal) {
+			return
+		}
 	}
-	s.nextRefreshSeq++
-	return s.nextRefreshSeq
 }
 
 // ApplyWorkspaceSnapshotMsg applies a WorkspaceSnapshotMsg to the store.
@@ -107,9 +118,7 @@ func (s *ClientStore) ApplyWorkspaceSnapshot(snap appport.WorkspaceSnapshot, seq
 	if seq > s.lastRefreshSeq {
 		s.lastRefreshSeq = seq
 	}
-	if s.nextRefreshSeq < s.lastRefreshSeq {
-		s.nextRefreshSeq = s.lastRefreshSeq
-	}
+	s.advanceNextRefreshSeq(s.lastRefreshSeq)
 
 	prevFocused := s.FocusedPaneUID
 	prevWS := s.FocusedWorkspaceID
@@ -193,7 +202,8 @@ func NeedsWorkspaceRefresh(ev appport.EventEnvelope) bool {
 	switch {
 	case strings.HasPrefix(ev.Type, "workspace."),
 		strings.HasPrefix(ev.Type, "tab."),
-		strings.HasPrefix(ev.Type, "popup."):
+		strings.HasPrefix(ev.Type, "popup."),
+		strings.HasPrefix(ev.Type, "layout."):
 		return true
 	case ev.Type == "pane.output" || ev.Type == "pane.snapshot":
 		return false
@@ -430,11 +440,13 @@ func (s *ClientStore) MoveLocalTab(wsID, tabID, newIndex int) bool {
 // the active tab's Snapshot layout tree so releasing a dragged divider never
 // snaps back while the SetSplitRatio RPC is in flight.
 func (s *ClientStore) SetLocalSplitRatio(leftPaneID, rightPaneID int, ratio float64) bool {
-	if s == nil || leftPaneID <= 0 || rightPaneID <= 0 {
+	if s == nil || leftPaneID <= 0 || rightPaneID <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
 		return false
 	}
+	ratio = layout.ClampRatio(ratio)
 	ws := s.ActiveWorkspace()
-	if ws == nil {
+	tab := s.ActiveTab()
+	if ws == nil || tab == nil {
 		return false
 	}
 	for i := range s.Snapshot.Workspaces {
@@ -443,10 +455,8 @@ func (s *ClientStore) SetLocalSplitRatio(leftPaneID, rightPaneID int, ratio floa
 		}
 		w := &s.Snapshot.Workspaces[i]
 		for j := range w.Tabs {
-			if w.Tabs[j].ID == s.FocusedTabID || (s.FocusedTabID == 0 && w.Tabs[j].Active) {
-				if updateLayoutNodeRatio(w.Tabs[j].Layout, leftPaneID, rightPaneID, ratio) {
-					return true
-				}
+			if w.Tabs[j].ID == tab.ID {
+				return updateLayoutNodeRatio(w.Tabs[j].Layout, leftPaneID, rightPaneID, ratio)
 			}
 		}
 	}

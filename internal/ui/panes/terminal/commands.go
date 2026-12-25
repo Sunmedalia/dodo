@@ -74,7 +74,8 @@ func (m *Model) syncResizeCmd(ctx pane.Context) runtime.Cmd {
 		}
 		return nil
 	}
-	if cols == m.lastSentCols && rows == m.lastSentRows {
+	if (cols == m.lastSentCols && rows == m.lastSentRows) ||
+		(cols == m.lastFailedCols && rows == m.lastFailedRows) {
 		return nil
 	}
 	return m.dispatchResizeCmd(cols, rows)
@@ -234,10 +235,12 @@ func (m *Model) switchTerminalTabCmd(tabIndex int) runtime.Cmd {
 	if tabIndex < len(m.tabs) {
 		m.activeTabIdx = tabIndex
 		m.activeTabID = m.tabs[tabIndex].ID
+		m.switchingToTabID = m.tabs[tabIndex].ID
 		for i := range m.tabs {
 			m.tabs[i].Active = i == tabIndex
 		}
 	}
+	m.forwardedMouseHeld = false
 	m.exitOverlayToLive()
 	m.buf.clearScrollback()
 	m.scrollOffset = 0
@@ -274,6 +277,7 @@ func (m *Model) restartTerminalTabCmd() runtime.Cmd {
 	}
 	m.exited = false
 	m.exitCode = 0
+	m.forwardedMouseHeld = false
 	m.exitOverlayToLive()
 	m.buf.clearScrollback()
 	m.scrollOffset = 0

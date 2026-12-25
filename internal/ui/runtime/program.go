@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
-	"strings"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +18,7 @@ const (
 	defaultInputQueueSize = 128
 	defaultMsgQueueSize   = 256
 	maxLowPrioBurst       = 32
+	maxPasteBytes         = 4 * 1024 * 1024
 )
 
 // Options configures Program scheduling and terminal integration.
@@ -46,11 +47,14 @@ type Program struct {
 	opts          Options
 	frameInterval time.Duration
 
-	highPrioCh  chan Msg
-	lowPrioCh   chan Msg
-	pendingHigh Msg
-	doneCh      chan struct{}
-	doneOnce   sync.Once
+	highPrioCh       chan Msg
+	lowPrioCh        chan Msg
+	pendingHigh      Msg
+	doneCh           chan struct{}
+	doneOnce         sync.Once
+	lastMouseButtons tcell.ButtonMask
+	lastMouseMods    tcell.ModMask
+	hasLastMouse     bool
 
 	hitMap       *render.HitMap
 	subMgr       *SubManager
@@ -65,6 +69,7 @@ type Program struct {
 
 	reasonMu   sync.Mutex
 	exitReason string
+	panicErr   error
 }
 
 // NewProgram creates a Program ready to run model on screen.
@@ -163,6 +168,26 @@ func (p *Program) setExitReasonIfEmpty(reason string) {
 	p.reasonMu.Unlock()
 }
 
+func (p *Program) recordPanic(r any, runCancel context.CancelFunc) {
+	p.reasonMu.Lock()
+	if p.panicErr == nil {
+		p.panicErr = fmt.Errorf("runtime panic: %v", r)
+	}
+	if p.exitReason == "" {
+		p.exitReason = "panic"
+	}
+	p.reasonMu.Unlock()
+	if runCancel != nil {
+		runCancel()
+	}
+}
+
+func (p *Program) getPanicErr() error {
+	p.reasonMu.Lock()
+	defer p.reasonMu.Unlock()
+	return p.panicErr
+}
+
 func isHighPriorityMsg(msg Msg) bool {
 	switch msg.(type) {
 	case KeyMsg, MouseMsg, PasteMsg, ResizeMsg, FocusMsg, ColorSchemeMsg, QuitMsg:
@@ -197,12 +222,20 @@ func (p *Program) Run(ctx context.Context) error {
 	p.subMgr = NewSubManager(runCtx, func(subCtx context.Context, msg Msg) {
 		p.deliverSubMsg(runCtx, subCtx, msg)
 	})
+	p.subMgr.SetPanicHandler(func(r any) {
+		p.recordPanic(r, runCancel)
+	})
 
 	// Start screen event translator goroutine.
 	evQ := p.screen.EventQ()
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
+		defer func() {
+			if r := recover(); r != nil {
+				p.recordPanic(r, runCancel)
+			}
+		}()
 		p.readScreenEvents(runCtx, evQ)
 	}()
 
@@ -218,17 +251,24 @@ func (p *Program) Run(ctx context.Context) error {
 
 	// Initialize model, sync initial subscriptions, and paint frame 1 immediately.
 	if initCmd := p.model.Init(); initCmd != nil {
-		p.dispatchCmd(runCtx, initCmd)
+		p.dispatchCmd(runCtx, runCancel, initCmd)
 	}
 	p.subMgr.Sync(p.model.Subs())
 	p.renderFrame()
 
-	return p.eventLoop(runCtx, ctx)
+	err := p.eventLoop(runCtx, runCancel, ctx)
+	if pErr := p.getPanicErr(); pErr != nil {
+		return pErr
+	}
+	return err
 }
 
-func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
+func (p *Program) eventLoop(runCtx context.Context, runCancel context.CancelFunc, parentCtx context.Context) error {
 	for {
 		if runCtx.Err() != nil {
+			if pErr := p.getPanicErr(); pErr != nil {
+				return pErr
+			}
 			p.setExitReasonIfEmpty("context canceled")
 			return parentCtx.Err()
 		}
@@ -236,7 +276,7 @@ func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
 		// Priority 1: Always process high-priority input/resize/quit ahead of stream traffic.
 		if msg, ok := p.popHighPrio(); ok {
 			msg = p.coalesceMouseMotion(msg)
-			if p.handleMsg(runCtx, msg) {
+			if p.handleMsg(runCtx, runCancel, msg) {
 				return nil
 			}
 			// Keep frame cadence responsive and prevent low-priority stream/RPC starvation
@@ -245,7 +285,7 @@ func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
 			case <-p.frameTimerCh:
 				p.clearFrameTimer()
 				p.renderFrame()
-				if p.drainLowPrioOnce(runCtx) {
+				if p.drainLowPrioOnce(runCtx, runCancel) {
 					return nil
 				}
 			default:
@@ -265,21 +305,24 @@ func (p *Program) eventLoop(runCtx, parentCtx context.Context) error {
 		// Priority 3: Wait for next event, timer tick, or cancellation.
 		select {
 		case <-runCtx.Done():
+			if pErr := p.getPanicErr(); pErr != nil {
+				return pErr
+			}
 			p.setExitReasonIfEmpty("context canceled")
 			return parentCtx.Err()
 		case msg := <-p.highPrioCh:
 			msg = p.coalesceMouseMotion(msg)
-			if p.handleMsg(runCtx, msg) {
+			if p.handleMsg(runCtx, runCancel, msg) {
 				return nil
 			}
 		case <-p.frameTimerCh:
 			p.clearFrameTimer()
 			p.renderFrame()
 		case msg := <-p.lowPrioCh:
-			if p.handleMsg(runCtx, msg) {
+			if p.handleMsg(runCtx, runCancel, msg) {
 				return nil
 			}
-			if p.drainLowPrioBurst(runCtx) {
+			if p.drainLowPrioBurst(runCtx, runCancel) {
 				return nil
 			}
 		}
@@ -300,30 +343,36 @@ func (p *Program) popHighPrio() (Msg, bool) {
 	}
 }
 
-func isCoalescableMouseMove(msg Msg) (tcell.ButtonMask, bool) {
+func isCoalescableMouseMove(msg Msg) (tcell.ButtonMask, tcell.ModMask, bool) {
 	mm, ok := msg.(MouseMsg)
 	if !ok || mm.EventMouse == nil {
-		return 0, false
+		return 0, 0, false
 	}
 	btns := mm.EventMouse.Buttons()
 	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	return btns, true
+	return btns, mm.EventMouse.Modifiers(), true
 }
 
-// coalesceMouseMotion collapses consecutive buffered mouse-motion events that
-// share the exact same button mask into the latest pointer position, preserving
-// every press, release, wheel, and non-mouse event in order.
+// coalesceMouseMotion collapses consecutive buffered pure mouse-motion events
+// that share the exact same button mask and modifier state as the previously
+// delivered MouseMsg, preserving every press, release, modifier change, wheel,
+// and non-mouse event in order.
 func (p *Program) coalesceMouseMotion(msg Msg) Msg {
-	btns, ok := isCoalescableMouseMove(msg)
+	btns, mods, ok := isCoalescableMouseMove(msg)
 	if !ok {
+		return msg
+	}
+	// Never coalesce a button-state or modifier transition (press/release edge);
+	// its exact origin coordinates must be delivered intact.
+	if !p.hasLastMouse || btns != p.lastMouseButtons || mods != p.lastMouseMods {
 		return msg
 	}
 	for {
 		select {
 		case next := <-p.highPrioCh:
-			if nextBtns, ok := isCoalescableMouseMove(next); ok && nextBtns == btns {
+			if nextBtns, nextMods, ok := isCoalescableMouseMove(next); ok && nextBtns == btns && nextMods == mods {
 				msg = next
 				continue
 			}
@@ -335,11 +384,11 @@ func (p *Program) coalesceMouseMotion(msg Msg) Msg {
 	}
 }
 
-func (p *Program) drainLowPrioOnce(runCtx context.Context) (quit bool) {
+func (p *Program) drainLowPrioOnce(runCtx context.Context, runCancel context.CancelFunc) (quit bool) {
 	for range 4 {
 		select {
 		case lp := <-p.lowPrioCh:
-			if p.handleMsg(runCtx, lp) {
+			if p.handleMsg(runCtx, runCancel, lp) {
 				return true
 			}
 		default:
@@ -351,13 +400,14 @@ func (p *Program) drainLowPrioOnce(runCtx context.Context) (quit bool) {
 
 // drainLowPrioBurst coalesces additional immediately buffered low-priority messages
 // while yielding immediately to any high-priority message, frame deadline, or cancellation.
-func (p *Program) drainLowPrioBurst(runCtx context.Context) (quit bool) {
+func (p *Program) drainLowPrioBurst(runCtx context.Context, runCancel context.CancelFunc) (quit bool) {
 	for range maxLowPrioBurst - 1 {
 		select {
 		case <-runCtx.Done():
 			return false
 		case hp := <-p.highPrioCh:
-			return p.handleMsg(runCtx, hp)
+			hp = p.coalesceMouseMotion(hp)
+			return p.handleMsg(runCtx, runCancel, hp)
 		case <-p.frameTimerCh:
 			p.clearFrameTimer()
 			p.renderFrame()
@@ -366,7 +416,7 @@ func (p *Program) drainLowPrioBurst(runCtx context.Context) (quit bool) {
 		}
 		select {
 		case lp := <-p.lowPrioCh:
-			if p.handleMsg(runCtx, lp) {
+			if p.handleMsg(runCtx, runCancel, lp) {
 				return true
 			}
 		default:
@@ -376,7 +426,7 @@ func (p *Program) drainLowPrioBurst(runCtx context.Context) (quit bool) {
 	return false
 }
 
-func (p *Program) handleMsg(runCtx context.Context, msg Msg) (quit bool) {
+func (p *Program) handleMsg(runCtx context.Context, runCancel context.CancelFunc, msg Msg) (quit bool) {
 	if msg == nil {
 		return false
 	}
@@ -388,6 +438,15 @@ func (p *Program) handleMsg(runCtx context.Context, msg Msg) (quit bool) {
 		}
 		p.setExitReason(m.Reason)
 		return true
+	case MouseMsg:
+		if m.EventMouse != nil {
+			btns := m.EventMouse.Buttons()
+			if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) == 0 {
+				p.lastMouseButtons = btns
+				p.lastMouseMods = m.EventMouse.Modifiers()
+				p.hasLastMouse = true
+			}
+		}
 	case ResizeMsg:
 		if m.Width <= 0 || m.Height <= 0 {
 			m.Width, m.Height = p.screen.Size()
@@ -402,7 +461,7 @@ func (p *Program) handleMsg(runCtx context.Context, msg Msg) (quit bool) {
 	}
 	p.subMgr.Sync(p.model.Subs())
 	if cmd != nil {
-		p.dispatchCmd(runCtx, cmd)
+		p.dispatchCmd(runCtx, runCancel, cmd)
 	}
 	p.dirty = true
 	p.armFrameTimer()
@@ -457,17 +516,16 @@ func (p *Program) renderFrame() {
 
 	if p.colorTty != nil {
 		p.colorTty.BeginSyncFrame()
+		// ShowCursor already emits the visible cursor position; pass hasAnchor=false
+		// so EndSyncFrame flushes atomically without rewriting visible cursor sequences.
+		// Deferred so a panic in Sync()/Show() never leaves colorTty capturing terminal reset sequences.
+		defer p.colorTty.EndSyncFrame(w, h, anchorX, anchorY, false)
 	}
 	if p.needSync {
 		p.screen.Sync()
 		p.needSync = false
 	} else {
 		p.screen.Show()
-	}
-	if p.colorTty != nil {
-		// ShowCursor already emits the visible cursor position; pass hasAnchor=false
-		// so EndSyncFrame flushes atomically without rewriting visible cursor sequences.
-		p.colorTty.EndSyncFrame(w, h, anchorX, anchorY, false)
 	}
 
 	p.dirty = false
@@ -478,18 +536,23 @@ func (p *Program) renderFrame() {
 	}
 }
 
-func (p *Program) dispatchCmd(runCtx context.Context, cmd Cmd) {
+func (p *Program) dispatchCmd(runCtx context.Context, runCancel context.CancelFunc, cmd Cmd) {
 	if cmd == nil || runCtx.Err() != nil {
 		return
 	}
 	p.cmdWG.Add(1)
 	go func() {
 		defer p.cmdWG.Done()
-		p.execCmd(runCtx, cmd, false)
+		defer func() {
+			if r := recover(); r != nil {
+				p.recordPanic(r, runCancel)
+			}
+		}()
+		p.execCmd(runCtx, runCancel, cmd, false)
 	}()
 }
 
-func (p *Program) execCmd(runCtx context.Context, cmd Cmd, inSequence bool) {
+func (p *Program) execCmd(runCtx context.Context, runCancel context.CancelFunc, cmd Cmd, inSequence bool) {
 	if cmd == nil || runCtx.Err() != nil {
 		return
 	}
@@ -509,7 +572,12 @@ func (p *Program) execCmd(runCtx context.Context, cmd Cmd, inSequence bool) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					p.execCmd(runCtx, subCmd, true)
+					defer func() {
+						if r := recover(); r != nil {
+							p.recordPanic(r, runCancel)
+						}
+					}()
+					p.execCmd(runCtx, runCancel, subCmd, true)
 				}()
 			}
 			wg.Wait()
@@ -517,7 +585,7 @@ func (p *Program) execCmd(runCtx context.Context, cmd Cmd, inSequence bool) {
 		}
 		for _, sub := range m {
 			if sub != nil {
-				p.dispatchCmd(runCtx, sub)
+				p.dispatchCmd(runCtx, runCancel, sub)
 			}
 		}
 	case SequenceMsg:
@@ -525,7 +593,7 @@ func (p *Program) execCmd(runCtx context.Context, cmd Cmd, inSequence bool) {
 			if runCtx.Err() != nil {
 				return
 			}
-			p.execCmd(runCtx, sub, true)
+			p.execCmd(runCtx, runCancel, sub, true)
 		}
 	default:
 		p.deliverCmdMsg(runCtx, msg, inSequence)
@@ -559,180 +627,5 @@ func (p *Program) deliverSubMsg(runCtx, subCtx context.Context, msg Msg) {
 	case p.lowPrioCh <- msg:
 	case <-subCtx.Done():
 	case <-runCtx.Done():
-	}
-}
-
-type colorSchemeEvent interface {
-	ColorScheme() tty.ColorScheme
-}
-
-type darkModeEvent interface {
-	Dark() bool
-}
-
-func (p *Program) readScreenEvents(runCtx context.Context, evQ chan tcell.Event) {
-	if evQ == nil {
-		return
-	}
-	var (
-		pasting  bool
-		pasteBuf strings.Builder
-	)
-
-	sendHigh := func(msg Msg) bool {
-		select {
-		case p.highPrioCh <- msg:
-			return true
-		case <-runCtx.Done():
-			return false
-		}
-	}
-
-	for {
-		select {
-		case <-runCtx.Done():
-			return
-		case ev, ok := <-evQ:
-			if !ok {
-				sendHigh(QuitMsg{Reason: "screen closed"})
-				return
-			}
-			switch e := ev.(type) {
-			case *tcell.EventPaste:
-				if e.Start() {
-					pasting = true
-					pasteBuf.Reset()
-				} else if e.End() && pasting {
-					text := pasteBuf.String()
-					pasteBuf.Reset()
-					pasting = false
-					if !sendHigh(PasteMsg{Text: text}) {
-						return
-					}
-				}
-			case *tcell.EventKey:
-				if !e.Pressed() {
-					continue
-				}
-				if pasting {
-					appendPasteKey(&pasteBuf, e)
-					continue
-				}
-				if !sendHigh(KeyMsg{EventKey: e}) {
-					return
-				}
-			case *tcell.EventMouse:
-				if !sendHigh(MouseMsg{EventMouse: e}) {
-					return
-				}
-			case *tcell.EventResize:
-				w, h := e.Size()
-				if !sendHigh(ResizeMsg{Width: w, Height: h}) {
-					return
-				}
-			case *tcell.EventFocus:
-				if !sendHigh(FocusMsg{Focused: e.Focused}) {
-					return
-				}
-			case *tcell.EventInterrupt:
-				if !p.handleInterruptEvent(e, sendHigh) {
-					return
-				}
-			case colorSchemeEvent:
-				switch e.ColorScheme() {
-				case tty.ColorSchemeDark:
-					if !sendHigh(ColorSchemeMsg{Dark: true}) {
-						return
-					}
-				case tty.ColorSchemeLight:
-					if !sendHigh(ColorSchemeMsg{Dark: false}) {
-						return
-					}
-				}
-			case darkModeEvent:
-				if !sendHigh(ColorSchemeMsg{Dark: e.Dark()}) {
-					return
-				}
-			}
-		}
-	}
-}
-
-func (p *Program) handleInterruptEvent(e *tcell.EventInterrupt, sendHigh func(Msg) bool) bool {
-	if e == nil {
-		return true
-	}
-	switch d := e.Data().(type) {
-	case ColorSchemeMsg:
-		return sendHigh(d)
-	case tty.ColorScheme:
-		switch d {
-		case tty.ColorSchemeDark:
-			return sendHigh(ColorSchemeMsg{Dark: true})
-		case tty.ColorSchemeLight:
-			return sendHigh(ColorSchemeMsg{Dark: false})
-		}
-	case Msg:
-		if d != nil {
-			return sendHigh(d)
-		}
-	}
-	return true
-}
-
-func appendPasteKey(buf *strings.Builder, ev *tcell.EventKey) {
-	switch ev.Key() {
-	case tcell.KeyRune:
-		buf.WriteString(ev.Str())
-	case tcell.KeyEnter:
-		buf.WriteByte('\n')
-	case tcell.KeyTab:
-		buf.WriteByte('\t')
-	}
-}
-
-func (p *Program) attachColorTty(runCtx context.Context) {
-	ct := p.opts.ColorTty
-	if ct == nil && p.screen != nil {
-		if rawTty, ok := p.screen.Tty(); ok {
-			if found, ok := rawTty.(*tty.ColorTty); ok {
-				ct = found
-			}
-		}
-	}
-	if ct == nil {
-		return
-	}
-	p.colorTty = ct
-	var (
-		mu       sync.Mutex
-		hasLast  bool
-		lastDark bool
-	)
-	ct.SetOnChange(func() {
-		isLight, known := tty.DetectedLightMode(ct.ColorScheme(), ct.DefaultColors(), tty.ColorsFromEnv())
-		if !known {
-			return
-		}
-		dark := !isLight
-		mu.Lock()
-		changed := !hasLast || lastDark != dark
-		hasLast = true
-		lastDark = dark
-		mu.Unlock()
-		if !changed {
-			return
-		}
-		select {
-		case p.highPrioCh <- ColorSchemeMsg{Dark: dark}:
-		case <-runCtx.Done():
-		}
-	})
-}
-
-func (p *Program) detachColorTty() {
-	if p.colorTty != nil {
-		p.colorTty.SetOnChange(nil)
-		p.colorTty = nil
 	}
 }

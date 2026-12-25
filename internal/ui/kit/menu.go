@@ -55,7 +55,8 @@ type ContextMenu struct {
 	Scroll     int
 	ZIndex     int
 
-	lastBoxRect layout.Rect
+	lastBoxRect      layout.Rect
+	ensureSelVisible bool
 }
 
 // NewContextMenu constructs a ContextMenu with sensible defaults.
@@ -84,6 +85,7 @@ func (m *ContextMenu) Open(title string, anchorX, anchorY int, openUpward bool, 
 	m.Hovered = -1
 	m.Scroll = 0
 	m.Selected = m.initialSelection()
+	m.ensureSelVisible = true
 }
 
 // SetItems updates the active menu's items in place (e.g., when async dropdown data arrives).
@@ -95,6 +97,7 @@ func (m *ContextMenu) SetItems(items []MenuItem) {
 	m.Hovered = -1
 	m.Scroll = 0
 	m.Selected = m.initialSelection()
+	m.ensureSelVisible = true
 }
 
 // LastBoxRect returns the menu outer rectangle computed during the most recent Render.
@@ -147,10 +150,12 @@ func (m *ContextMenu) moveSelection(delta int) {
 	if cur < 0 || cur >= n {
 		if delta > 0 {
 			m.Selected = m.firstSelectable()
+			m.ensureSelVisible = true
 		} else {
 			for i := n - 1; i >= 0; i-- {
 				if m.isSelectable(i) {
 					m.Selected = i
+					m.ensureSelVisible = true
 					return
 				}
 			}
@@ -161,6 +166,7 @@ func (m *ContextMenu) moveSelection(delta int) {
 		cand := (cur + delta*step + n*step) % n
 		if m.isSelectable(cand) {
 			m.Selected = cand
+			m.ensureSelVisible = true
 			return
 		}
 	}
@@ -307,26 +313,32 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 	if m.Scroll < 0 {
 		m.Scroll = 0
 	}
-	if m.Selected >= 0 && m.Selected < len(m.Items) {
+	if m.ensureSelVisible && m.Selected >= 0 && m.Selected < len(m.Items) {
 		if m.Selected < m.Scroll {
 			m.Scroll = m.Selected
 		} else if m.Selected >= m.Scroll+inner.H {
 			m.Scroll = m.Selected - inner.H + 1
 		}
 	}
+	m.ensureSelVisible = false
 
+	innerCanvas := c.Sub(inner)
 	for vi := 0; vi < inner.H && m.Scroll+vi < len(m.Items); vi++ {
 		i := m.Scroll + vi
 		it := m.Items[i]
 		rowY := inner.Y + vi
 		rowRect := layout.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}
 		if it.Divider {
-			c.DrawHLine(inner.X, rowY, contentW, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg))
+			innerCanvas.DrawHLine(inner.X, rowY, contentW, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg))
 			continue
 		}
 		if it.Header {
 			hdrSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg).Bold(true)
-			c.DrawTextEllipsis(inner.X+1, rowY, max(1, contentW-2), it.Label, hdrSt)
+			if contentW <= 2 {
+				innerCanvas.DrawTextEllipsis(inner.X, rowY, contentW, it.Label, hdrSt)
+			} else {
+				innerCanvas.DrawTextEllipsis(inner.X+1, rowY, contentW-2, it.Label, hdrSt)
+			}
 			continue
 		}
 

@@ -376,15 +376,34 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	}
 	dv.lastRect = rect
 	dv.lastViewH = rect.H
-	total := dv.RowCount()
-	dv.clampScroll(rect.H)
 
 	c.Fill(rect, ' ', th.BaseStyle())
 
+	// Determine effective layout mode up front so row count, scroll clamping,
+	// scrollbar scale, and search highlights stay consistent on narrow viewports.
+	useSplit := dv.Mode == DiffModeSplit && rect.W >= 12
+	total := len(dv.unified)
+	if useSplit {
+		total = len(dv.split)
+	}
 	contentRect := rect
 	hasScrollbar := dv.ShowScrollbar && total > rect.H && rect.W > 1
 	if hasScrollbar {
 		contentRect.W--
+		if useSplit && contentRect.W < 12 {
+			useSplit = false
+			total = len(dv.unified)
+		}
+	}
+	maxOff := max(0, total-rect.H)
+	if dv.ScrollY > maxOff {
+		dv.ScrollY = maxOff
+	}
+	if dv.ScrollY < 0 {
+		dv.ScrollY = 0
+	}
+
+	if hasScrollbar {
 		sbRect := layout.Rect{X: rect.X + contentRect.W, Y: rect.Y, W: 1, H: rect.H}
 		trackSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0)
 		thumbSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0)
@@ -402,14 +421,33 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	if total == 0 || contentRect.W <= 0 {
 		return
 	}
-	if dv.Mode == DiffModeSplit && contentRect.W >= 12 {
+	if useSplit {
 		dv.renderSplit(c, contentRect, th)
 	} else {
-		dv.renderUnified(c, contentRect, th)
+		fallbackUnifiedMatches := dv.Mode == DiffModeSplit && dv.searchQuery != ""
+		dv.renderUnified(c, contentRect, th, fallbackUnifiedMatches)
 	}
 }
 
-func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (dv *DiffView) unifiedMatchesAt(idx int, text string, inlineFallback bool) []lineSearchSpan {
+	if !inlineFallback {
+		return dv.matchesFor(idx, 0)
+	}
+	if dv.searchQuery == "" || text == "" {
+		return nil
+	}
+	found := findLineMatches([]string{text}, dv.searchQuery)
+	if len(found) == 0 {
+		return nil
+	}
+	out := make([]lineSearchSpan, 0, len(found))
+	for _, m := range found {
+		out = append(out, lineSearchSpan{start: m.StartByte, end: m.EndByte})
+	}
+	return out
+}
+
+func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
 	numDigits := len(strconv.Itoa(max(1, dv.maxLineNum)))
 	showNums := dv.ShowLineNumbers && rect.W > numDigits*2+6
 	matchSt := th.BadgeStyle(th.AccentSoft)
@@ -426,13 +464,13 @@ func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.T
 		if ln.Kind == DiffLineHunk {
 			st := th.DiffHunkStyle()
 			c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', st)
-			drawSyntaxClippedLine(c, rect.X, sy, rect.W, dv.ScrollX, ln.Text, nil, dv.matchesFor(idx, 0), st, matchSt, activeMatchSt, nil)
+			drawSyntaxClippedLine(c, rect.X, sy, rect.W, dv.ScrollX, ln.Text, nil, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback), st, matchSt, activeMatchSt, nil)
 			continue
 		}
 		if ln.Kind == DiffLineFileHeader || ln.Kind == DiffLineMeta {
 			st := th.PanelStyle().Bold(ln.Kind == DiffLineFileHeader)
 			c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', st)
-			drawSyntaxClippedLine(c, rect.X, sy, rect.W, dv.ScrollX, ln.Text, nil, dv.matchesFor(idx, 0), st, matchSt, activeMatchSt, nil)
+			drawSyntaxClippedLine(c, rect.X, sy, rect.W, dv.ScrollX, ln.Text, nil, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback), st, matchSt, activeMatchSt, nil)
 			continue
 		}
 
@@ -463,7 +501,7 @@ func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.T
 		if rem > 0 {
 			drawSyntaxClippedLine(
 				c, x, sy, rem, dv.ScrollX,
-				ln.Text, ln.Spans, dv.matchesFor(idx, 0),
+				ln.Text, ln.Spans, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback),
 				baseSt, matchSt, activeMatchSt,
 				func(tok syntax.TokenKind) tcell.Style {
 					return SyntaxStyle(th, tok, bg)

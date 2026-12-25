@@ -31,6 +31,7 @@ func toTabInfo(t daemon.MuxTabInfo) appport.TabInfo {
 		UID:          t.UID,
 		Title:        t.Title,
 		Active:       t.Active,
+		SyncInput:    t.SyncInput,
 		ActivePaneID: t.ActivePaneID,
 		ZoomedPaneID: t.ZoomedPaneID,
 		PaneCount:    t.PaneCount,
@@ -79,6 +80,8 @@ func toPaneInfo(ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) appport.PaneIn
 		PendingPermissions: p.PendingPermissions,
 		Blocked:            p.Blocked,
 		BlockSummary:       p.BlockSummary,
+		ActiveTermTab:      p.ActiveTermTab,
+		TermTabs:           append([]appport.TerminalTabInfo(nil), p.TermTabs...),
 	}
 }
 
@@ -86,6 +89,11 @@ func toWorkspaceInfo(ws daemon.MuxWorkspaceInfo) appport.WorkspaceInfo {
 	tabs := make([]appport.TabInfo, 0, len(ws.Tabs))
 	for _, t := range ws.Tabs {
 		tabs = append(tabs, toTabInfo(t))
+	}
+	var floating *appport.FloatingPaneInfo
+	if ws.Floating != nil {
+		cp := *ws.Floating
+		floating = &cp
 	}
 	info := appport.WorkspaceInfo{
 		ID:             ws.ID,
@@ -102,6 +110,7 @@ func toWorkspaceInfo(ws daemon.MuxWorkspaceInfo) appport.WorkspaceInfo {
 		SetupState:     ws.SetupState,
 		SetupMessage:   ws.SetupMessage,
 		PendingReviews: ws.PendingReviews,
+		Floating:       floating,
 		Tabs:           tabs,
 	}
 	for _, p := range ws.Panes {
@@ -113,31 +122,8 @@ func toWorkspaceInfo(ws daemon.MuxWorkspaceInfo) appport.WorkspaceInfo {
 	return info
 }
 
-type rpcMuxTabInfo struct {
-	daemon.MuxTabInfo
-	SyncInput bool `json:"syncInput,omitempty"`
-}
-
-type rpcMuxPaneInfo struct {
-	daemon.MuxPaneInfo
-	ActiveTermTab int                       `json:"activeTermTab,omitempty"`
-	TermTabs      []appport.TerminalTabInfo `json:"termTabs,omitempty"`
-}
-
-type rpcMuxWorkspaceInfo struct {
-	daemon.MuxWorkspaceInfo
-	Floating *daemon.MuxFloatingPaneInfo `json:"floating,omitempty"`
-	Tabs     []rpcMuxTabInfo             `json:"tabs,omitempty"`
-	Panes    []rpcMuxPaneInfo            `json:"panes"`
-}
-
-type rpcMuxListResponse struct {
-	daemon.MuxListResponse
-	Workspaces []rpcMuxWorkspaceInfo `json:"workspaces"`
-}
-
 func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapshot, error) {
-	var raw rpcMuxListResponse
+	var raw daemon.MuxListResponse
 	if err := c.control(ctx, daemon.ActionMuxList, daemon.MuxListRequest{}, &raw); err != nil {
 		return appport.WorkspaceSnapshot{}, mapRPCErr(err)
 	}
@@ -151,24 +137,9 @@ func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapsh
 		ActiveWorkspaceID: raw.ActiveWSID,
 	}
 	for _, ws := range raw.Workspaces {
-		wsInfo := toWorkspaceInfo(ws.MuxWorkspaceInfo)
-		if ws.Floating != nil {
-			fp := *ws.Floating
-			wsInfo.Floating = &fp
-		}
-		tabs := make([]appport.TabInfo, 0, len(ws.Tabs))
-		for _, t := range ws.Tabs {
-			ti := toTabInfo(t.MuxTabInfo)
-			ti.SyncInput = t.SyncInput
-			tabs = append(tabs, ti)
-		}
-		wsInfo.Tabs = tabs
+		wsInfo := toWorkspaceInfo(ws)
 		for _, p := range ws.Panes {
-			pi := toPaneInfo(ws.MuxWorkspaceInfo, p.MuxPaneInfo)
-			pi.ActiveTermTab = p.ActiveTermTab
-			if len(p.TermTabs) > 0 {
-				pi.TermTabs = append([]appport.TerminalTabInfo(nil), p.TermTabs...)
-			}
+			pi := toPaneInfo(ws, p)
 			if p.PaneID == ws.ActivePaneID {
 				wsInfo.ActivePaneUID = p.UID
 				if ws.Active {

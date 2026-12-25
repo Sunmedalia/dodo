@@ -297,6 +297,13 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return m.forwardTerminalMouse(tx, ty, btns, prevBtns, mod)
 	}
 
+	// In alt-screen apps without DEC mouse tracking (e.g., less, man, git diff),
+	// forward wheel events so backend AltScroll translates them into arrow keys.
+	if m.modes.AltScreen && m.mode == modeLive && !m.exited && m.scrollOffset == 0 && !m.dragActive &&
+		mod&tcell.ModShift == 0 && inBody && btns&(tcell.WheelUp|tcell.WheelDown) != 0 {
+		return m.forwardTerminalMouse(tx, ty, btns, prevBtns, mod)
+	}
+
 	// Local history wheel scrolling.
 	if btns&tcell.WheelUp != 0 {
 		if m.modes.AltScreen || m.buf.sbLen <= 0 {

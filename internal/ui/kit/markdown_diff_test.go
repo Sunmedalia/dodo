@@ -249,3 +249,28 @@ func TestDiffViewUnifiedAndSplitHunksAndSearch(t *testing.T) {
 		t.Fatal("expected NextMatch to succeed in split mode")
 	}
 }
+
+func TestMarkdownViewScrollbarDoesNotThrashCache(t *testing.T) {
+	th := theme.DarkTheme()
+	cache := NewMarkdownCache(32)
+	mv := NewMarkdownView("md-scroll", cache)
+	mv.ShowScrollbar = true
+	mv.SetContent("doc-1", strings.Repeat("Paragraph line for scrolling.\n\n", 12))
+
+	buf := render.NewBufferSurface(30, 6)
+	c := render.NewCanvas(buf)
+	hm := render.NewHitMap()
+	rect := layout.Rect{X: 0, Y: 0, W: 30, H: 6}
+
+	mv.Render(c, hm, rect, th)
+	missesAfterFirst := cache.Stats().Misses
+	mv.Render(c, hm, rect, th)
+	mv.Render(c, hm, rect, th)
+	stats := cache.Stats()
+	if stats.Misses != missesAfterFirst {
+		t.Fatalf("expected 0 cache misses on repeated scrollable frames, got %d -> %d (hits=%d)", missesAfterFirst, stats.Misses, stats.Hits)
+	}
+	if stats.Hits < 4 {
+		t.Fatalf("expected cache hits on repeated frames, got %+v", stats)
+	}
+}

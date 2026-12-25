@@ -60,6 +60,15 @@ func (m *MultilineComposer) pruneUnusedPastes() {
 	m.pastes = kept
 }
 
+func (m *MultilineComposer) activePasteSentinel(r rune) (*FoldedPaste, bool) {
+	if id, ok := isPasteSentinel(r); ok {
+		if p := m.pasteByID(id); p != nil {
+			return p, true
+		}
+	}
+	return nil, false
+}
+
 // DisplayText returns the human-visible text with collapsed paste pills formatted
 // as "[Pasted N lines]" and expanded pastes shown inline.
 func (m *MultilineComposer) DisplayText() string {
@@ -68,13 +77,11 @@ func (m *MultilineComposer) DisplayText() string {
 	}
 	var sb strings.Builder
 	for _, r := range m.runes {
-		if id, ok := isPasteSentinel(r); ok {
-			if p := m.pasteByID(id); p != nil {
-				if p.Expanded {
-					sb.WriteString(p.Text)
-				} else {
-					sb.WriteString(fmt.Sprintf("[Pasted %d lines]", p.Lines))
-				}
+		if p, ok := m.activePasteSentinel(r); ok {
+			if p.Expanded {
+				sb.WriteString(p.Text)
+			} else {
+				sb.WriteString(fmt.Sprintf("[Pasted %d lines]", p.Lines))
 			}
 			continue
 		}
@@ -90,10 +97,8 @@ func (m *MultilineComposer) FullText() string {
 	}
 	var sb strings.Builder
 	for _, r := range m.runes {
-		if id, ok := isPasteSentinel(r); ok {
-			if p := m.pasteByID(id); p != nil {
-				sb.WriteString(p.Text)
-			}
+		if p, ok := m.activePasteSentinel(r); ok {
+			sb.WriteString(p.Text)
 			continue
 		}
 		sb.WriteRune(r)
@@ -256,7 +261,7 @@ func (m *MultilineComposer) InlineAttachments() []string {
 		}
 		j := i + 1
 		for j < n && !unicode.IsSpace(m.runes[j]) {
-			if _, isSent := isPasteSentinel(m.runes[j]); isSent {
+			if _, isSent := m.activePasteSentinel(m.runes[j]); isSent {
 				break
 			}
 			j++

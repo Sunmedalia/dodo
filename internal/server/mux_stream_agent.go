@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -60,9 +61,9 @@ func (d *ControlDispatcher) SubscribeAgentStream(
 		}
 	}
 
-	emittedRev := prev.Revision
 	if sinceRevision == 0 || prev.Revision != sinceRevision {
 		snapCopy := cloneAgentTranscriptSnapshot(prev)
+		sanitizeAgentSnapshotFloats(&snapCopy)
 		if err := emit(appport.AgentStreamEvent{
 			PaneUID:  paneUID,
 			Revision: prev.Revision,
@@ -74,21 +75,13 @@ func (d *ControlDispatcher) SubscribeAgentStream(
 	}
 
 	lastEmit := time.Now()
-	nextRev := func(snapRev uint64) uint64 {
-		if snapRev > emittedRev {
-			emittedRev = snapRev
-		} else {
-			emittedRev++
-		}
-		return emittedRev
-	}
 
 	flush := func() (done bool, err error) {
 		if _, alive := d.k.AgentRevision(paneID); !alive {
 			return true, nil
 		}
 		cur := agentctrl.BuildTranscriptSnapshot(ag, daemonID, wsID, paneID, paneUID)
-		eventsToEmit := diffAgentSnapshots(paneUID, prev, cur, nextRev)
+		eventsToEmit := diffAgentSnapshots(paneUID, prev, cur)
 		prev = cur
 		for _, ev := range eventsToEmit {
 			if err := emit(ev); err != nil {
@@ -137,11 +130,17 @@ func (d *ControlDispatcher) SubscribeAgentStream(
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-changeCh:
+		case _, ok := <-changeCh:
+			if !ok {
+				return nil
+			}
 			if done, err := scheduleFlush(); done || err != nil {
 				return err
 			}
-		case ev := <-evCh:
+		case ev, ok := <-evCh:
+			if !ok {
+				return nil
+			}
 			if ev.PaneID != paneID {
 				continue
 			}
@@ -164,10 +163,24 @@ func (d *ControlDispatcher) SubscribeAgentStream(
 	}
 }
 
+func sanitizeFiniteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func sanitizeAgentSnapshotFloats(s *appport.AgentTranscriptSnapshot) {
+	if s == nil {
+		return
+	}
+	s.CostUSD = sanitizeFiniteFloat(s.CostUSD)
+	s.OutputTokensPerSecond = sanitizeFiniteFloat(s.OutputTokensPerSecond)
+}
+
 func diffAgentSnapshots(
 	paneUID string,
 	prev, cur appport.AgentTranscriptSnapshot,
-	nextRev func(uint64) uint64,
 ) []appport.AgentStreamEvent {
 	// Structural reset (clear, rewind, session switch, or rewritten item identity)
 	// emits a fresh full snapshot so clients never drift.
@@ -180,10 +193,10 @@ func diffAgentSnapshots(
 			}
 		}
 	}
+	rev := cur.Revision
 	if structuralReset {
-		rev := nextRev(cur.Revision)
 		snapCopy := cloneAgentTranscriptSnapshot(cur)
-		snapCopy.Revision = rev
+		sanitizeAgentSnapshotFloats(&snapCopy)
 		return []appport.AgentStreamEvent{{
 			PaneUID:  paneUID,
 			Revision: rev,
@@ -207,7 +220,7 @@ func diffAgentSnapshots(
 			strings.HasPrefix(newIt.Text, oldIt.Text) {
 			out = append(out, appport.AgentStreamEvent{
 				PaneUID:    paneUID,
-				Revision:   nextRev(cur.Revision),
+				Revision:   rev,
 				Kind:       "delta",
 				ItemID:     newIt.ID,
 				ItemKind:   newIt.Kind,
@@ -217,7 +230,7 @@ func diffAgentSnapshots(
 				itCopy := newIt
 				out = append(out, appport.AgentStreamEvent{
 					PaneUID:  paneUID,
-					Revision: nextRev(cur.Revision),
+					Revision: rev,
 					Kind:     "item",
 					ItemID:   newIt.ID,
 					ItemKind: newIt.Kind,
@@ -229,7 +242,7 @@ func diffAgentSnapshots(
 		itCopy := newIt
 		out = append(out, appport.AgentStreamEvent{
 			PaneUID:  paneUID,
-			Revision: nextRev(cur.Revision),
+			Revision: rev,
 			Kind:     "item",
 			ItemID:   newIt.ID,
 			ItemKind: newIt.Kind,
@@ -242,7 +255,7 @@ func diffAgentSnapshots(
 		itCopy := cur.Items[i]
 		out = append(out, appport.AgentStreamEvent{
 			PaneUID:  paneUID,
-			Revision: nextRev(cur.Revision),
+			Revision: rev,
 			Kind:     "item",
 			ItemID:   itCopy.ID,
 			ItemKind: itCopy.Kind,
@@ -254,7 +267,7 @@ func diffAgentSnapshots(
 	if !permissionsEqual(prev.Permissions, cur.Permissions) {
 		out = append(out, appport.AgentStreamEvent{
 			PaneUID:     paneUID,
-			Revision:    nextRev(cur.Revision),
+			Revision:    rev,
 			Kind:        "permissions",
 			Permissions: clonePermissionItems(cur.Permissions),
 		})
@@ -265,7 +278,7 @@ func diffAgentSnapshots(
 		eff := cur.ReasoningEffort
 		out = append(out, appport.AgentStreamEvent{
 			PaneUID:  paneUID,
-			Revision: nextRev(cur.Revision),
+			Revision: rev,
 			Kind:     "meta",
 			Meta: &appport.AgentMetaDelta{
 				State:                 cur.State,
@@ -284,8 +297,8 @@ func diffAgentSnapshots(
 				PromptEstimated:       cur.PromptEstimated,
 				LastCacheRead:         cur.LastCacheRead,
 				HasPricing:            cur.HasPricing,
-				CostUSD:               cur.CostUSD,
-				OutputTokensPerSecond: cur.OutputTokensPerSecond,
+				CostUSD:               sanitizeFiniteFloat(cur.CostUSD),
+				OutputTokensPerSecond: sanitizeFiniteFloat(cur.OutputTokensPerSecond),
 				SpeedEstimated:        cur.SpeedEstimated,
 			},
 		})

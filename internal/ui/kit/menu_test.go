@@ -141,3 +141,30 @@ func TestTransparentModalPreservesCanvasBackdrop(t *testing.T) {
 		t.Fatalf("expected transparent native background outside modal, got %v", cell.Style.GetBackground())
 	}
 }
+
+func TestContextMenuMouseWheelScrollPersistsAcrossRender(t *testing.T) {
+	th := theme.DarkTheme()
+	cm := NewContextMenu("m-wheel")
+	cm.MaxHeight = 6
+	items := make([]MenuItem, 12)
+	for i := range items {
+		items[i] = MenuItem{ID: "i", Label: "Item"}
+	}
+	cm.Open("Menu", 2, 2, false, items)
+
+	buf := render.NewBufferSurface(40, 20)
+	c := render.NewCanvas(buf)
+	hm := render.NewHitMap()
+	box := cm.Render(c, hm, th)
+
+	ev := tcell.NewEventMouse(box.X+2, box.Y+2, tcell.WheelDown, tcell.ModNone)
+	cm.HandleMouse(ev, hm)
+	if cm.Scroll == 0 {
+		t.Fatal("expected WheelDown to advance ContextMenu.Scroll")
+	}
+	scrolled := cm.Scroll
+	cm.Render(c, hm, th)
+	if cm.Scroll != scrolled {
+		t.Fatalf("Render() snapped ContextMenu.Scroll back from %d to %d", scrolled, cm.Scroll)
+	}
+}

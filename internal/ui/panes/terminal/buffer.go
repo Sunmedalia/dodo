@@ -36,17 +36,18 @@ type styledRow struct {
 // on-demand cache of fetched scrollback rows indexed by absolute row number
 // [0, sbLen + liveHeight).
 type rowBuffer struct {
-	width       int
-	height      int
-	sbLen       int
-	totalRows   int
-	cwd         string
-	liveRows    []styledRow
-	sbRows      map[int]*styledRow
-	sbStale     bool
-	lastBaseFG  tcell.Color
-	lastBaseBG  tcell.Color
-	hasLiveData bool
+	width           int
+	height          int
+	sbLen           int
+	totalRows       int
+	cwd             string
+	liveRows        []styledRow
+	sbRows          map[int]*styledRow
+	sbStale         bool
+	lastLiveFeedSeq uint64
+	lastBaseFG      tcell.Color
+	lastBaseBG      tcell.Color
+	hasLiveData     bool
 }
 
 func newRowBuffer() *rowBuffer {
@@ -320,6 +321,13 @@ func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbC
 			clear(b.sbRows)
 			b.sbStale = false
 		}
+	} else if newSB > 0 && len(frame.Rows) > 0 && frame.FeedSeq > 0 && frame.FeedSeq != b.lastLiveFeedSeq {
+		// When the backend scrollback ring buffer is at capacity, new output rolls
+		// lines off the top without changing sbLen; mark cached scrollback stale.
+		b.sbStale = true
+	}
+	if frame.FeedSeq > 0 {
+		b.lastLiveFeedSeq = frame.FeedSeq
 	}
 	b.totalRows = b.sbLen + b.height
 	b.hasLiveData = true
@@ -372,15 +380,7 @@ func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th 
 	}
 
 	// Detect whether fake/legacy rows use 0-based relative Y offsets vs absolute Y.
-	relativeY := page.StartRow > 0
-	if relativeY {
-		for _, dr := range page.Rows {
-			if dr.Y >= page.StartRow {
-				relativeY = false
-				break
-			}
-		}
-	}
+	relativeY := page.StartRow > 0 && page.Rows[0].Y == 0
 
 	for _, dr := range page.Rows {
 		absY := dr.Y
@@ -393,6 +393,28 @@ func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th 
 		row := &styledRow{}
 		row.setRuns(dr.Runs, max(1, w), baseFG, baseBG)
 		b.sbRows[absY] = row
+	}
+	const maxScrollbackCacheRows = 2048
+	if len(b.sbRows) > maxScrollbackCacheRows {
+		center := page.StartRow + len(page.Rows)/2
+		for len(b.sbRows) > maxScrollbackCacheRows {
+			var farKey int
+			farDist := -1
+			for k := range b.sbRows {
+				d := k - center
+				if d < 0 {
+					d = -d
+				}
+				if d > farDist {
+					farDist = d
+					farKey = k
+				}
+			}
+			if farDist < 0 {
+				break
+			}
+			delete(b.sbRows, farKey)
+		}
 	}
 }
 

@@ -646,6 +646,41 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		return nil
 	case "r":
 		m.sidebarFocused = false
+		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
+			row := rows[m.sidebarIdx]
+			switch row.Kind {
+			case sidebarRowWorkspace:
+				if ws := m.workspaceByID(row.WorkspaceID); ws != nil {
+					wsRef := ws.Ref
+					if wsRef == "" && ws.ID > 0 {
+						wsRef = fmt.Sprintf("w%d", ws.ID)
+					}
+					m.openPromptFor(promptRenameWorkspace, wsRef, "", ws.Title)
+					return nil
+				}
+			case sidebarRowTab:
+				if ws := m.workspaceByID(row.WorkspaceID); ws != nil {
+					wsRef := ws.Ref
+					if wsRef == "" && ws.ID > 0 {
+						wsRef = fmt.Sprintf("w%d", ws.ID)
+					}
+					for _, tab := range ws.Tabs {
+						if tab.ID == row.TabID {
+							tabRef := tab.Ref
+							if tabRef == "" {
+								if tab.Index > 0 {
+									tabRef = fmt.Sprintf("t%d", tab.Index)
+								} else {
+									tabRef = fmt.Sprintf("t%d", tab.ID)
+								}
+							}
+							m.openPromptFor(promptRenameTab, wsRef, tabRef, tab.Title)
+							return nil
+						}
+					}
+				}
+			}
+		}
 		m.openPrompt(promptRenameWorkspace)
 		return nil
 	}

@@ -149,7 +149,8 @@ func (m *Model) scanVisibleHints() []quickHint {
 			if strings.HasPrefix(full, "http://") || strings.HasPrefix(full, "https://") {
 				continue
 			}
-			if sub[0] >= 3 && strings.Contains(line[max(0, sub[0]-8):sub[0]], "://") {
+			prefix := line[max(0, sub[0]-8):sub[0]]
+			if strings.Contains(prefix, "http://") || strings.Contains(prefix, "https://") {
 				continue
 			}
 			if sub[0] >= len(colOfByte) {

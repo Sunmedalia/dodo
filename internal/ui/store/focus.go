@@ -23,6 +23,11 @@ func (s *ClientStore) FocusPane(uid string) bool {
 			s.FocusedTabID = p.TabID
 			s.LocalZoomPaneUID = ""
 		}
+		// Focusing a different tiled pane in the same tab unzooms so the newly
+		// focused pane becomes visible and subscribed.
+		if s.LocalZoomPaneUID != "" && s.LocalZoomPaneUID != uid {
+			s.LocalZoomPaneUID = ""
+		}
 		s.FocusedPaneUID = uid
 		return true
 	}
@@ -61,6 +66,45 @@ func (s *ClientStore) FocusWorkspace(wsID int) bool {
 	s.FocusedTabID = defaultTabID(ws)
 
 	nextPane := s.selectPaneInWorkspaceTab(ws, s.ActiveTab())
+	if prevPane != "" && prevPane != nextPane && s.PaneByUID(prevPane) != nil {
+		s.LastFocusedPaneUID = prevPane
+	}
+	s.FocusedPaneUID = nextPane
+	return true
+}
+
+// FocusWorkspaceTab switches client-local focus explicitly to (wsID, tabID)
+// so per-workspace tab ID collisions never resolve to the wrong workspace.
+func (s *ClientStore) FocusWorkspaceTab(wsID, tabID int) bool {
+	if s == nil || wsID <= 0 || tabID <= 0 {
+		return false
+	}
+	ws := s.workspaceByID(wsID)
+	if ws == nil {
+		return false
+	}
+	var targetTab *appport.TabInfo
+	for i := range ws.Tabs {
+		if ws.Tabs[i].ID == tabID {
+			cp := ws.Tabs[i]
+			targetTab = &cp
+			break
+		}
+	}
+	if targetTab == nil {
+		return false
+	}
+	prevPane := s.FocusedPaneUID
+	if s.FocusedWorkspaceID != ws.ID || s.FocusedTabID != targetTab.ID {
+		s.LocalZoomPaneUID = ""
+	}
+	s.FocusedWorkspaceID = ws.ID
+	s.FocusedTabID = targetTab.ID
+
+	nextPane := s.FocusedPaneUID
+	if !s.isPaneValidInTab(nextPane, ws, targetTab) {
+		nextPane = s.selectPaneInWorkspaceTab(ws, targetTab)
+	}
 	if prevPane != "" && prevPane != nextPane && s.PaneByUID(prevPane) != nil {
 		s.LastFocusedPaneUID = prevPane
 	}

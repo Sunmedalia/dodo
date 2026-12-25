@@ -309,6 +309,12 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
+	x, y := ev.Position()
+	btns := ev.Buttons()
+	prevBtns := m.lastMouseBtns
+	m.lastMouseBtns = btns
+	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
+
 	// Active anchored header dropdown owns mouse hover/click/wheel events.
 	if m.dropdownKind != dropdownNone {
 		if cmd, handled := m.handleDropdownMouse(ev, ctx); handled {
@@ -329,9 +335,6 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
-	x, y := ev.Position()
-	btns := ev.Buttons()
-
 	// Mouse wheel scrolling over transcript viewport.
 	if btns&tcell.WheelUp != 0 {
 		if m.lastViewportRect.Contains(x, y) || m.lastBounds.Contains(x, y) {
@@ -350,6 +353,26 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
+	target, ok := m.lastHits.Hit(x, y)
+	if ok && target.Kind == render.HitScrollTrack && target.ID == "agent:scroll:"+m.paneUID && target.Rect.H > 0 {
+		viewH := m.viewportHeight()
+		maxOff := m.maxScroll(viewH)
+		if maxOff <= 0 || target.Rect.H == 1 {
+			m.scrollOffset = 0
+			m.followBottom = true
+			return nil
+		}
+		relY := y - target.Rect.Y
+		m.scrollOffset = (relY*maxOff + (target.Rect.H-1)/2) / (target.Rect.H - 1)
+		m.clampScroll(viewH)
+		m.followBottom = m.scrollOffset >= maxOff
+		return nil
+	}
+
+	if !primaryPressed {
+		return nil
+	}
+
 	// Composer paste/attachment pills take priority when clicked.
 	if m.composer.HandleMouse(ev, m.lastHits) {
 		m.composerFocused = true
@@ -357,7 +380,6 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return m.syncComposerTriggers()
 	}
 
-	target, ok := m.lastHits.Hit(x, y)
 	if !ok {
 		return nil
 	}
@@ -425,21 +447,6 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.composerFocused = true
 		m.composer.Focused = true
 		m.search.editing = false
-		return nil
-	}
-
-	if target.Kind == render.HitScrollTrack && target.ID == "agent:scroll:"+m.paneUID && target.Rect.H > 0 {
-		viewH := m.viewportHeight()
-		maxOff := m.maxScroll(viewH)
-		if maxOff <= 0 || target.Rect.H == 1 {
-			m.scrollOffset = 0
-			m.followBottom = true
-			return nil
-		}
-		relY := y - target.Rect.Y
-		m.scrollOffset = (relY*maxOff + (target.Rect.H-1)/2) / (target.Rect.H - 1)
-		m.clampScroll(viewH)
-		m.followBottom = m.scrollOffset >= maxOff
 		return nil
 	}
 

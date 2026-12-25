@@ -3,6 +3,8 @@ package app
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
@@ -68,7 +70,10 @@ func NewFallbackPane(kind, paneUID string, workspaceID int) *FallbackPane {
 }
 
 func defaultTitleForKind(kind string) string {
-	switch kind {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	switch k {
+	case "":
+		return "Pane"
 	case "agent":
 		return "dodo"
 	case "terminal":
@@ -78,7 +83,11 @@ func defaultTitleForKind(kind string) string {
 	case "diff", "review":
 		return "Diff"
 	default:
-		return strings.ToUpper(kind[:1]) + kind[1:]
+		r, sz := utf8.DecodeRuneInString(k)
+		if r == utf8.RuneError && sz == 0 {
+			return "Pane"
+		}
+		return string(unicode.ToUpper(r)) + k[sz:]
 	}
 }
 

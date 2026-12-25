@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -343,9 +344,14 @@ func extractInlineAtPaths(text string) []string {
 }
 
 func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
-	cmdName, arg, _ := strings.Cut(line, " ")
+	trimmed := strings.TrimSpace(line)
+	cmdName := trimmed
+	arg := ""
+	if idx := strings.IndexFunc(trimmed, unicode.IsSpace); idx >= 0 {
+		cmdName = trimmed[:idx]
+		arg = strings.TrimSpace(trimmed[idx:])
+	}
 	cmdName = strings.ToLower(strings.TrimSpace(cmdName))
-	arg = strings.TrimSpace(arg)
 
 	if m.agent == nil {
 		m.setNotice("Agent port unavailable", kit.ToneError, ctx)

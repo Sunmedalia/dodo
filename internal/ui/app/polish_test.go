@@ -7,6 +7,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
+	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
 )
@@ -374,5 +375,117 @@ func TestMinimalBottomBarAndBottomToastNotifications(t *testing.T) {
 	}
 	if strings.Contains(h.RowText(2), "Saved cleanly") || strings.Contains(h.RowText(3), "Saved cleanly") {
 		t.Fatal("toast must not float at the top-right of the body")
+	}
+}
+
+func TestAppShellReviewRegressions(t *testing.T) {
+	// 1. defaultTitleForKind must not panic on empty or non-ASCII kind.
+	if got := defaultTitleForKind(""); got != "Pane" {
+		t.Fatalf("defaultTitleForKind(\"\") = %q, want Pane", got)
+	}
+	if got := defaultTitleForKind("自定义"); got == "" {
+		t.Fatal("defaultTitleForKind non-ASCII returned empty")
+	}
+
+	// 2. Cross-workspace focus & tab switch when both workspaces share Tab.ID == 1.
+	fb := newFakeBackend()
+	fb.snap = appport.WorkspaceSnapshot{
+		Version:           1,
+		ActiveWorkspaceID: 1,
+		ActivePaneUID:     "pn-w1",
+		Workspaces: []appport.WorkspaceInfo{
+			{
+				ID: 1, Ref: "w1", Title: "WS1", Active: true, ActiveTabID: 1, ActivePaneID: 1,
+				Tabs: []appport.TabInfo{
+					{ID: 1, WorkspaceID: 1, Index: 1, Ref: "w1:t1", Title: "T1", Active: true, ActivePaneID: 1,
+						Layout: &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn-w1"}},
+				},
+			},
+			{
+				ID: 2, Ref: "w2", Title: "WS2", Active: false, ActiveTabID: 1, ActivePaneID: 2,
+				Tabs: []appport.TabInfo{
+					{ID: 1, WorkspaceID: 2, Index: 1, Ref: "w2:t1", Title: "T1-W2", Active: true, ActivePaneID: 2,
+						Layout: &appport.LayoutNodeSpec{PaneID: 2, PaneUID: "pn-w2"}},
+				},
+			},
+		},
+		Panes: []appport.PaneInfo{
+			{WorkspaceID: 1, TabID: 1, PaneID: 1, UID: "pn-w1", Kind: "terminal", Title: "Term1"},
+			{WorkspaceID: 2, TabID: 1, PaneID: 2, UID: "pn-w2", Kind: "terminal", Title: "Term2"},
+		},
+	}
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// Cross-workspace focusPaneByUID must update splitView.Root to WS2's pane 2.
+	m.focusPaneByUID("pn-w2")
+	if m.Store().FocusedWorkspaceID != 2 || m.splitView.Root == nil || m.splitView.Root.PaneID != 2 {
+		t.Fatalf("cross-workspace focus left stale split tree: ws=%d root=%+v", m.Store().FocusedWorkspaceID, m.splitView.Root)
+	}
+
+	// switchToTab back to WS1's Tab 1 must switch to WS1 (not stay on WS2's Tab 1).
+	ws1 := fb.snap.Workspaces[0]
+	m.switchToTab(&ws1, ws1.Tabs[0])
+	if m.Store().FocusedWorkspaceID != 1 || m.splitView.Root == nil || m.splitView.Root.PaneID != 1 {
+		t.Fatalf("cross-workspace switchToTab targeted wrong workspace: ws=%d root=%+v", m.Store().FocusedWorkspaceID, m.splitView.Root)
+	}
+
+	// 3. Double-clicking already-active TopBar tab opens promptRenameTab.
+	h.Draw()
+	var tabX, tabY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.Kind == render.HitTab && strings.HasPrefix(tgt.ID, "tab:") {
+			tabX, tabY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if tabX == 0 && tabY == 0 {
+		t.Fatal("expected active tab hit target")
+	}
+	h.SendMouse(tabX, tabY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
+	h.SendMouse(tabX, tabY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
+	if m.ActiveOverlay() != "prompt" || m.promptKind != promptRenameTab {
+		t.Fatalf("double-clicking active tab should open rename prompt, got overlay=%q kind=%v", m.ActiveOverlay(), m.promptKind)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 4. SyncInput broadcasts keys to all visible tiled terminal panes and shows SYNC pill.
+	fb2 := newFakeBackend()
+	fb2.snap = appport.WorkspaceSnapshot{
+		Version:           1,
+		ActiveWorkspaceID: 1,
+		ActivePaneUID:     "pn-t1",
+		Workspaces: []appport.WorkspaceInfo{
+			{
+				ID: 1, Ref: "w1", Title: "WS1", Active: true, ActiveTabID: 1, ActivePaneID: 1,
+				Tabs: []appport.TabInfo{
+					{
+						ID: 1, WorkspaceID: 1, Index: 1, Ref: "w1:t1", Title: "T1", Active: true, SyncInput: true, ActivePaneID: 1,
+						Layout: &appport.LayoutNodeSpec{
+							Axis: "horizontal", Ratio: 0.5,
+							Left:  &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn-t1"},
+							Right: &appport.LayoutNodeSpec{PaneID: 2, PaneUID: "pn-t2"},
+						},
+					},
+				},
+			},
+		},
+		Panes: []appport.PaneInfo{
+			{WorkspaceID: 1, TabID: 1, PaneID: 1, UID: "pn-t1", Kind: "terminal", Title: "T1"},
+			{WorkspaceID: 1, TabID: 1, PaneID: 2, UID: "pn-t2", Kind: "terminal", Title: "T2"},
+		},
+	}
+	m2, h2, panes2 := newTestWorkbench(t, fb2, nil)
+	h2.Draw()
+	if !strings.Contains(h2.RowText(m2.statusBarRect.Y), "SYNC") {
+		t.Fatalf("expected SYNC indicator in StatusBar when tab.SyncInput=true, got %q", h2.RowText(m2.statusBarRect.Y))
+	}
+	h2.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
+	h2.DrainCmds(ctx)
+	if len(panes2["pn-t1"].keys) == 0 || len(panes2["pn-t2"].keys) == 0 {
+		t.Fatalf("expected SyncInput key broadcast to both terminals, got t1=%v t2=%v", panes2["pn-t1"].keys, panes2["pn-t2"].keys)
 	}
 }

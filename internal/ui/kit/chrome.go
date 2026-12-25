@@ -404,7 +404,7 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 	kind := tb.hitKind()
 
 	for i, item := range tb.Items {
-		if x >= tabEndX {
+		if x+1 >= tabEndX {
 			break
 		}
 		active := i == tb.ActiveIndex

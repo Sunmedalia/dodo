@@ -69,7 +69,7 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 
 	th := m.theme
 	bg := th.PopupBG()
-	const popupZ = 50
+	const popupZ = 80
 	if hm != nil {
 		hm.Add(render.HitTarget{
 			Rect:   boxRect,
@@ -145,7 +145,7 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 		Height:         inner.H,
 	}
 	if pm := m.ensurePane(info); pm != nil {
-		ctx := m.paneContextFor(info, inner.W, inner.H, focused, false, false)
+		ctx := m.paneContextFor(info, inner.W, inner.H, focused, false, nil)
 		ctx.MultiPane = false
 		pm.View(c.Sub(inner), hm, ctx)
 	}
@@ -189,6 +189,15 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:unzoom",
 				Text:        "⤢ Zoomed",
+				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
+
+		if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:sync_input",
+				Text:        "⇄ SYNC",
 				Tone:        kit.ToneWarning,
 				Interactive: true,
 			})

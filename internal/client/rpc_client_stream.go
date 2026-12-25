@@ -303,23 +303,11 @@ func (c *RPCClient) ClosePopup(ctx context.Context, workspace string) error {
 	}, nil))
 }
 
-func syncInputTarget(workspace, tab string) string {
-	ws := strings.TrimSpace(workspace)
-	tb := strings.TrimSpace(tab)
-	switch {
-	case tb == "":
-		return ws
-	case ws == "" || strings.Contains(tb, ":") || daemon.ValidEntityUID(tb, daemon.UIDPrefixTab):
-		return tb
-	default:
-		return ws + ":" + tb
-	}
-}
-
 func (c *RPCClient) ToggleSyncInput(ctx context.Context, workspace, tab string) (bool, error) {
 	var resp daemon.MuxSyncInputResponse
 	if err := c.control(ctx, daemon.ActionMuxSyncInput, daemon.MuxSyncInputRequest{
-		Target: syncInputTarget(workspace, tab),
+		Target: strings.TrimSpace(workspace),
+		Tab:    strings.TrimSpace(tab),
 		Mode:   "toggle",
 	}, &resp); err != nil {
 		return false, mapRPCErr(err)

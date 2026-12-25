@@ -209,6 +209,9 @@ func (m *WorkbenchModel) handleGitBranchesLoaded(msg gitBranchesLoadedMsg) {
 	if m.overlay != overlayMenu || m.contextMenu.Title != "Branch" {
 		return
 	}
+	if ws := m.store.ActiveWorkspace(); ws == nil || (msg.wsID > 0 && ws.ID != msg.wsID) {
+		return
+	}
 	if msg.err != nil {
 		m.contextMenu.SetItems([]kit.MenuItem{
 			{ID: "git:err", Label: "Git unavailable", Detail: msg.err.Error(), Disabled: true},
@@ -306,8 +309,8 @@ func (m *WorkbenchModel) openTabContextMenu(ws *appport.WorkspaceInfo, tab apppo
 		{ID: "tab:rename", Label: "Rename", Icon: "✎", Shortcut: "^B ,", Data: data},
 		{ID: "tab:new", Label: "+ Tab", Shortcut: "^B c", Data: data},
 		{Divider: true},
-		{ID: "split_right_terminal", Label: "Split Right", Icon: "◫", Shortcut: "^B v"},
-		{ID: "split_down_terminal", Label: "Split Down", Icon: "⬓", Shortcut: "^B s"},
+		{ID: "tab:split_right", Label: "Split Right", Icon: "◫", Shortcut: "^B v", Data: data},
+		{ID: "tab:split_down", Label: "Split Down", Icon: "⬓", Shortcut: "^B s", Data: data},
 		{Divider: true},
 		{ID: "tab:close", Label: "Close", Icon: "×", Shortcut: "^B &", Tone: kit.ToneError, Disabled: !closable, Data: data},
 	}
@@ -363,8 +366,8 @@ func (m *WorkbenchModel) openSidebarContextMenu(row sidebarRow, anchorX, anchorY
 		items := []kit.MenuItem{
 			{ID: "ws:switch", Label: "Switch", Icon: "→", Data: data},
 			{ID: "ws:toggle", Label: expandLbl, Icon: "▾", Data: data},
-			{ID: "new_tab", Label: "+ Tab", Shortcut: "^B c"},
-			{ID: "rename_workspace", Label: "Rename", Icon: "✎"},
+			{ID: "ws:new_tab", Label: "+ Tab", Shortcut: "^B c", Data: data},
+			{ID: "ws:rename", Label: "Rename", Icon: "✎", Data: data},
 			{Divider: true},
 			{ID: "new_workspace", Label: "+ Space", Shortcut: "^B W"},
 		}
@@ -401,20 +404,48 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 			Kind:      data.kind,
 			Focus:     &focus,
 		})
-	case item.ID == "tab:new":
-		m.openNewTabPicker()
+	case item.ID == "tab:new" || item.ID == "ws:new_tab":
+		m.openNewTabPickerFor(data.wsRef)
+		return nil
+	case item.ID == "ws:rename":
+		title := ""
+		if ws := m.workspaceByID(data.wsID); ws != nil {
+			title = ws.Title
+		}
+		m.openPromptFor(promptRenameWorkspace, data.wsRef, "", title)
 		return nil
 	case item.ID == "tab:rename":
+		title := ""
 		if ws := m.workspaceByID(data.wsID); ws != nil {
 			for _, tab := range ws.Tabs {
 				if tab.ID == data.tabID {
-					_ = m.switchToTab(ws, tab)
+					title = tab.Title
 					break
 				}
 			}
 		}
-		m.openPrompt(promptRenameTab)
+		m.openPromptFor(promptRenameTab, data.wsRef, data.tabRef, title)
 		return nil
+	case item.ID == "tab:split_right" || item.ID == "tab:split_down":
+		dir := "right"
+		if item.ID == "tab:split_down" {
+			dir = "down"
+		}
+		target := ""
+		if ws := m.workspaceByID(data.wsID); ws != nil {
+			for _, tab := range ws.Tabs {
+				if tab.ID == data.tabID && tab.ActivePaneID > 0 {
+					if p := m.store.PaneByID(tab.ActivePaneID); p != nil {
+						target = p.UID
+					}
+					break
+				}
+			}
+		}
+		if target == "" {
+			return m.splitFocused(dir, "terminal")
+		}
+		return m.splitPaneUID(target, dir, "terminal")
 	case item.ID == "tab:close":
 		if data.tabRef != "" {
 			return store.CloseTabCmd(m.opts.Client, data.wsRef, data.tabRef, false)
@@ -471,7 +502,17 @@ func (m *WorkbenchModel) switchGitBranchCmd(wsID int, branch string) runtime.Cmd
 		return nil
 	}
 	port := m.opts.Client.Git
-	wsRef := m.activeWorkspaceRef()
+	wsRef := ""
+	if ws := m.workspaceByID(wsID); ws != nil {
+		if ws.Ref != "" {
+			wsRef = ws.Ref
+		} else if ws.ID > 0 {
+			wsRef = fmt.Sprintf("w%d", ws.ID)
+		}
+	}
+	if wsRef == "" {
+		wsRef = m.activeWorkspaceRef()
+	}
 	return func(ctx context.Context) runtime.Msg {
 		res, err := port.GitBranchAction(ctx, appport.GitBranchActionRequest{
 			Workspace:   wsRef,

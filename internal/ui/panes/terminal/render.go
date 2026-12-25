@@ -389,15 +389,16 @@ func (m *Model) renderHintTags(canvas *render.Canvas, body layout.Rect, th theme
 		if dy < 0 || dy >= body.H {
 			continue
 		}
-		col := clampInt(h.startCol, 0, max(0, body.W-1))
 		tag := strings.ToUpper(h.label)
+		if len(tag) > body.W {
+			continue
+		}
+		col := clampInt(h.startCol, 0, max(0, body.W-len(tag)))
 		st := urlBadge
 		if h.kind == hintKindFile {
 			st = fileBadge
 		}
-		if col+len(tag) <= body.W {
-			canvas.DrawText(body.X+col, body.Y+dy, len(tag), tag, st)
-		}
+		canvas.DrawText(body.X+col, body.Y+dy, len(tag), tag, st)
 	}
 }
 

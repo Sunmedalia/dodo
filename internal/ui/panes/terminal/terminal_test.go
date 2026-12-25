@@ -1487,3 +1487,64 @@ func TestZeroForbiddenDependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalResyncPreservesModesAltScreenWheelAndWideByteOfCol(t *testing.T) {
+	h := newTermHarness(80, 24)
+	m := h.m
+
+	// Deliver live alt-screen frame with MouseMode=0 (like less/man).
+	h.send(store.TerminalFrameMsg{
+		PaneUID: "pn_term_1",
+		Frame: appport.TerminalFrame{
+			PaneUID:       "pn_term_1",
+			FeedSeq:       10,
+			Width:         80,
+			Height:        24,
+			Full:          true,
+			CursorX:       5,
+			CursorY:       3,
+			ScrollbackLen: 0,
+			Modes:         appport.TerminalModes{AltScreen: true, MouseMode: 0},
+			Rows:          []appport.TerminalDirtyRow{{Y: 0, Runs: []appport.TerminalRun{{Text: "less view"}}}},
+		},
+	})
+	h.draw()
+
+	// ResyncRequired frame must NOT wipe AltScreen or CursorX/Y.
+	h.send(store.TerminalFrameMsg{
+		PaneUID: "pn_term_1",
+		Frame: appport.TerminalFrame{
+			PaneUID:        "pn_term_1",
+			ResyncRequired: true,
+			ResyncReason:   appport.ResyncReasonBufferOverflow,
+		},
+	})
+	if !m.modes.AltScreen || m.cursorX != 5 || m.cursorY != 3 {
+		t.Fatalf("ResyncRequired corrupted state: alt=%v cur=(%d,%d)", m.modes.AltScreen, m.cursorX, m.cursorY)
+	}
+
+	// WheelDown in alt-screen with MouseMode==0 must forward to SendTerminalMouse for AltScroll.
+	h.send(runtime.MouseMsg{EventMouse: tcell.NewEventMouse(10, 5, tcell.WheelDown, tcell.ModNone)})
+	h.stream.mu.Lock()
+	mouseCount := len(h.stream.mouseReqs)
+	h.stream.mu.Unlock()
+	if mouseCount == 0 {
+		t.Fatal("expected alt-screen wheel event forwarded to SendTerminalMouse when MouseMode==0")
+	}
+
+	// Wide-character byteOfCol must map both leading and trailing columns of '中' to the same start byte.
+	buf := newRowBuffer()
+	buf.applyFrame(appport.TerminalFrame{
+		Width:  6,
+		Height: 1,
+		Full:   true,
+		Rows:   []appport.TerminalDirtyRow{{Y: 0, Runs: []appport.TerminalRun{{Text: "a中b"}}}},
+	}, theme.DarkTheme())
+	plain, _, byteOfCol := buf.rowPlainText(0, 6)
+	if plain != "a中b" {
+		t.Fatalf("plain = %q, want %q", plain, "a中b")
+	}
+	if byteOfCol[1] != 1 || byteOfCol[2] != 1 || byteOfCol[3] != 4 {
+		t.Fatalf("wide-char byteOfCol corrupted: got %v, want [0 1 1 4 ...]", byteOfCol)
+	}
+}

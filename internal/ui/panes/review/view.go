@@ -428,16 +428,13 @@ func (m *Model) renderDiffBody(c *render.Canvas, rect layout.Rect, th theme.Them
 	}
 	if m.diffView.RowCount() == 0 {
 		f, ok := m.SelectedFile()
-		sub := ""
 		if ok {
 			_, lbl := statusBadge(f.Status)
-			sub = fmt.Sprintf("%s · %s", displayPath(f), lbl)
-		}
-		if m.pendingCount() == 0 {
-			m.renderEmptyState(c, rect, th, sub)
-		} else {
+			sub := fmt.Sprintf("%s · %s", displayPath(f), lbl)
 			m.renderCenteredMessage(c, rect, th, "No diff hunks for "+displayPath(f), sub)
+			return
 		}
+		m.renderEmptyState(c, rect, th, "")
 		return
 	}
 	m.diffView.Render(c, m.hits, rect, th)

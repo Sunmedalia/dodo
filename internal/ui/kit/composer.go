@@ -13,8 +13,9 @@ import (
 const (
 	defaultPasteFoldLines = 6
 	defaultMaxHistory     = 200
-	pasteSentinelBase     = rune(0xE100)
-	pasteSentinelLimit    = 0x0EFF
+	// Supplemental PUA-B avoids Nerd Font / Devicons / Codicons in BMP PUA (U+E000..U+F8FF).
+	pasteSentinelBase  = rune(0x10F000)
+	pasteSentinelLimit = 0x0EFF
 )
 
 // ComposerAction reports the result of processing a key or paste event.
@@ -160,6 +161,9 @@ func normalizeMultiline(s string) string {
 			continue
 		}
 		if unicode.IsControl(r) {
+			continue
+		}
+		if r >= pasteSentinelBase && r < pasteSentinelBase+pasteSentinelLimit {
 			continue
 		}
 		sb.WriteRune(r)
@@ -336,8 +340,14 @@ func (m *MultilineComposer) MoveUp() bool {
 	if m.preferredCol < 0 {
 		m.preferredCol = vl.cursorCol
 	}
-	m.cursor = closestRuneForCol(vl.lines[vl.cursorRow-1], m.preferredCol)
-	return true
+	for row := vl.cursorRow - 1; row >= 0; row-- {
+		next := closestRuneForCol(vl.lines[row], m.preferredCol)
+		if next != m.cursor {
+			m.cursor = next
+			return true
+		}
+	}
+	return m.HistoryPrev()
 }
 
 // MoveDown moves cursor down one visual line, or navigates to next history when
@@ -353,8 +363,14 @@ func (m *MultilineComposer) MoveDown() bool {
 	if m.preferredCol < 0 {
 		m.preferredCol = vl.cursorCol
 	}
-	m.cursor = closestRuneForCol(vl.lines[vl.cursorRow+1], m.preferredCol)
-	return true
+	for row := vl.cursorRow + 1; row < len(vl.lines); row++ {
+		next := closestRuneForCol(vl.lines[row], m.preferredCol)
+		if next != m.cursor {
+			m.cursor = next
+			return true
+		}
+	}
+	return m.HistoryNext()
 }
 
 func (m *MultilineComposer) effectiveWrapWidth() int {

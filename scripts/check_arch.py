@@ -161,12 +161,17 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/workspace",
         "dodo/internal/cli",
         "modernc.org/sqlite",
+        "github.com/creack/pty",
+        "github.com/charmbracelet/ultraviolet",
         "github.com/charmbracelet/x/vt",
+        "dodo/internal/tui/clientapp",
+        "dodo/internal/tui/attach",
     ),
     "dodo/internal/core": (
         "dodo/internal/daemon",
         "dodo/internal/server",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/agent/harness",
         "dodo/internal/agent/runtime",
@@ -175,6 +180,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/server": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/clipboard",
         "dodo/internal/agent/harness",
@@ -183,6 +189,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/cmd/dodo-server": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/clipboard",
         "github.com/gdamore/tcell",
     ),
@@ -197,6 +204,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/agentbackend": (
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
         "github.com/gdamore/tcell",
@@ -204,6 +212,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/agentport": (
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
         "dodo/internal/terminal",
@@ -213,6 +222,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/daemon": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/core",
         "dodo/internal/server",
         "dodo/internal/cli",
@@ -233,6 +243,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/terminal": (
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/core",
         "dodo/internal/cli",
         "dodo/internal/daemon",
@@ -242,6 +253,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/cli": (
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/clipboard",
         "modernc.org/sqlite",
         "github.com/creack/pty",
@@ -253,6 +265,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/terminal",
         "dodo/internal/core",
         "dodo/internal/tui",
+        "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
         "github.com/gdamore/tcell",
@@ -571,6 +584,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     "dodo/internal/core",
                     "dodo/internal/server",
                     "dodo/internal/tui",
+                    "dodo/internal/ui",
                     "dodo/internal/cli",
                     "dodo/internal/daemon",
                     "dodo/internal/inbox",
@@ -612,6 +626,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     "dodo/internal/daemon",
                     "dodo/internal/server",
                     "dodo/internal/tui",
+                    "dodo/internal/ui",
                     "dodo/internal/cli",
                     "dodo/internal/clipboard",
                     "github.com/gdamore/tcell",
@@ -621,6 +636,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
             if path in SERVER_SUBPKGS_NO_CORE:
                 if dep == "dodo/internal/core" or any(has_prefix(dep, f) for f in (
                     "dodo/internal/tui",
+                    "dodo/internal/ui",
                     "dodo/internal/cli",
                     "dodo/internal/clipboard",
                     "github.com/gdamore/tcell",

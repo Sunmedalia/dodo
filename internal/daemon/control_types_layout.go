@@ -240,6 +240,7 @@ type MuxJoinPaneRequest struct {
 
 type MuxSyncInputRequest struct {
 	Target string `json:"target,omitempty"`
+	Tab    string `json:"tab,omitempty"`
 	Mode   string `json:"mode,omitempty"` // "toggle" (default) | "on" | "off"
 }
 

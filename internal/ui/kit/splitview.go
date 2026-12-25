@@ -166,6 +166,17 @@ func computeSplitRec(n *layout.LayoutNode, bounds layout.Rect, path string, out 
 		out.LeafOrder = append(out.LeafOrder, n.PaneID)
 		return
 	}
+	if n.Left == nil && n.Right == nil {
+		return
+	}
+	if n.Left == nil {
+		computeSplitRec(n.Right, bounds, path+"R", out)
+		return
+	}
+	if n.Right == nil {
+		computeSplitRec(n.Left, bounds, path+"L", out)
+		return
+	}
 	ratio := layout.ClampRatio(n.Ratio)
 	if n.Axis == layout.SplitHorizontal {
 		if bounds.W < 3 {
@@ -459,7 +470,7 @@ func (s *SplitView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) SplitMo
 	if !primary {
 		newHover := ""
 		if ok && target.Kind == render.HitDivider {
-			if _, isOurs := target.Data.(SplitDivider); isOurs {
+			if div, isOurs := target.Data.(SplitDivider); isOurs && s.ownsNode(div.Node) {
 				newHover = target.ID
 			}
 		}
@@ -477,7 +488,7 @@ func (s *SplitView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) SplitMo
 	switch target.Kind {
 	case render.HitDivider:
 		div, ok := target.Data.(SplitDivider)
-		if !ok || div.Node == nil {
+		if !ok || div.Node == nil || !s.ownsNode(div.Node) {
 			return SplitMouseResult{}
 		}
 		s.DraggingDivider = div.ID
@@ -493,6 +504,9 @@ func (s *SplitView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) SplitMo
 		paneID, ok := target.Data.(int)
 		if !ok {
 			paneID = target.Index
+		}
+		if s.Root == nil || s.Root.FindLeaf(paneID) == nil {
+			return SplitMouseResult{}
 		}
 		if paneID > 0 {
 			s.FocusedPaneID = paneID
@@ -521,4 +535,21 @@ func (s *SplitView) ResizeFocused(dir layout.NavDir, delta float64) bool {
 		return false
 	}
 	return layout.ResizePane(s.Root, s.FocusedPaneID, dir, delta)
+}
+
+func (s *SplitView) ownsNode(target *layout.LayoutNode) bool {
+	if s == nil || s.Root == nil || target == nil {
+		return false
+	}
+	return treeContainsNode(s.Root, target)
+}
+
+func treeContainsNode(cur, target *layout.LayoutNode) bool {
+	if cur == nil {
+		return false
+	}
+	if cur == target {
+		return true
+	}
+	return treeContainsNode(cur.Left, target) || treeContainsNode(cur.Right, target)
 }

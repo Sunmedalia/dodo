@@ -18,6 +18,7 @@ func (m *Model) syncCardSliceLen() {
 		extra := make([]cardLayout, n-len(m.cards))
 		m.cards = append(m.cards, extra...)
 	} else if len(m.cards) > n {
+		clear(m.cards[n:])
 		m.cards = m.cards[:n]
 	}
 }

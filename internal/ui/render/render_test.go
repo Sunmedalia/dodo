@@ -355,3 +355,32 @@ func TestDrawBoxNarrowTitleSubtitleNeverCorruptsCorners(t *testing.T) {
 	}
 }
 
+type recordingScreen struct {
+	tcell.Screen
+	w, h  int
+	cells map[[2]int]rune
+}
+
+func (s *recordingScreen) Size() (int, int) { return s.w, s.h }
+func (s *recordingScreen) SetContent(x, y int, mainc rune, _ []rune, _ tcell.Style) {
+	if s.cells == nil {
+		s.cells = make(map[[2]int]rune)
+	}
+	s.cells[[2]int{x, y}] = mainc
+}
+
+func TestScreenSurfaceRepairsOverwrittenWideGlyph(t *testing.T) {
+	scr := &recordingScreen{w: 10, h: 2}
+	surf := NewScreenSurface(scr)
+
+	// Draw wide CJK char '中' spanning columns (2,0) and (3,0).
+	surf.SetContent(2, 0, '中', nil, tcell.StyleDefault)
+	// Overlay border '│' at column (3,0) must repair (2,0) to ' '.
+	surf.SetContent(3, 0, '│', nil, tcell.StyleDefault)
+	if got := scr.cells[[2]int{2, 0}]; got != ' ' {
+		t.Fatalf("expected wide-char left half at (2,0) repaired to space, got %q", got)
+	}
+	if got := scr.cells[[2]int{3, 0}]; got != '│' {
+		t.Fatalf("expected overlay cell '│' at (3,0), got %q", got)
+	}
+}

@@ -370,8 +370,13 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
 	wsID := m.effectiveWorkspaceID(ctx)
 	narrow := m.isNarrow(ctx.Width)
+	btns := ev.Buttons()
+	prevBtns := m.lastMouseBtns
+	m.lastMouseBtns = btns
+	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
+	isWheel := btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0
 
-	if !(narrow && m.narrowPreview) {
+	if !(narrow && m.narrowPreview) && (isWheel || primaryPressed) {
 		if m.showingSearch {
 			if handled, idx := m.searchList.HandleMouse(ev, m.hits); handled {
 				m.focus = focusTree
@@ -402,7 +407,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
-	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+	if !primaryPressed {
 		return nil
 	}
 	x, y := ev.Position()
@@ -542,7 +547,7 @@ func (m *Model) autoPreviewSelected(ctx pane.Context) runtime.Cmd {
 		return nil
 	}
 	key := entryKey(ent)
-	if key == "" || (m.previewLoaded && previewDisplayPath(m.preview) == key) {
+	if key == "" || (m.previewLoaded && m.previewErr == "" && previewDisplayPath(m.preview) == key) {
 		return nil
 	}
 	return m.loadPreviewCmd(m.effectiveWorkspaceID(ctx), key, 0)
@@ -616,6 +621,7 @@ func (m *Model) loadTreeCmd(wsID int) runtime.Cmd {
 		res, err := port.ListFilesTree(ctx, req)
 		return treeLoadedMsg{
 			paneUID: paneUID,
+			wsID:    wsID,
 			seq:     seq,
 			result:  res,
 			err:     err,
@@ -624,15 +630,24 @@ func (m *Model) loadTreeCmd(wsID int) runtime.Cmd {
 }
 
 func (m *Model) loadPreviewCmd(wsID int, filePath string, jumpLine int) runtime.Cmd {
+	return m.loadPreviewOptsCmd(wsID, filePath, jumpLine, false)
+}
+
+func (m *Model) loadPreviewOptsCmd(wsID int, filePath string, jumpLine int, preserveScroll bool) runtime.Cmd {
 	if m.port == nil || strings.TrimSpace(filePath) == "" {
 		return nil
 	}
 	m.previewSeq++
 	seq := m.previewSeq
 	m.previewLoading = true
+	startLine := 0
+	if jumpLine > 200 {
+		startLine = max(1, jumpLine-100)
+	}
 	req := appport.FilePreviewRequest{
 		WorkspaceID: wsID,
 		Path:        filePath,
+		StartLine:   startLine,
 	}
 	paneUID := m.paneUID
 	port := m.port
@@ -642,12 +657,14 @@ func (m *Model) loadPreviewCmd(wsID int, filePath string, jumpLine int) runtime.
 		}
 		res, err := port.ReadFilePreview(ctx, req)
 		return previewLoadedMsg{
-			paneUID:  paneUID,
-			seq:      seq,
-			path:     filePath,
-			jumpLine: jumpLine,
-			result:   res,
-			err:      err,
+			paneUID:        paneUID,
+			wsID:           wsID,
+			seq:            seq,
+			path:           filePath,
+			jumpLine:       jumpLine,
+			preserveScroll: preserveScroll,
+			result:         res,
+			err:            err,
 		}
 	}
 }
@@ -672,6 +689,7 @@ func (m *Model) searchFilesCmd(wsID int, query string) runtime.Cmd {
 		res, err := port.SearchFiles(ctx, req)
 		return searchLoadedMsg{
 			paneUID: paneUID,
+			wsID:    wsID,
 			seq:     seq,
 			query:   query,
 			result:  res,

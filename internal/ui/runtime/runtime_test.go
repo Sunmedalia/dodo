@@ -436,7 +436,7 @@ func (m *priorityModel) Update(msg Msg) (Model, Cmd) {
 	return m, nil
 }
 func (m *priorityModel) View(*render.Canvas, *render.HitMap) {}
-func (m *priorityModel) Subs() SubSet                      { return nil }
+func (m *priorityModel) Subs() SubSet                        { return nil }
 
 func TestPrioritizedInputAheadOfStreamBurst(t *testing.T) {
 	scr := newFakeScreen(40, 5)
@@ -900,7 +900,7 @@ func (m *seqQuitModel) Update(msg Msg) (Model, Cmd) {
 	return m, nil
 }
 func (m *seqQuitModel) View(*render.Canvas, *render.HitMap) {}
-func (m *seqQuitModel) Subs() SubSet                      { return nil }
+func (m *seqQuitModel) Subs() SubSet                        { return nil }
 
 func TestProgramSequenceDeliversWorkBeforeQuit(t *testing.T) {
 	scr := newFakeScreen(20, 5)
@@ -943,3 +943,87 @@ func TestSubManagerActiveKeysAndNilSub(t *testing.T) {
 	}
 }
 
+func TestCoalesceMouseMotionPreservesPressAndReleaseOrigins(t *testing.T) {
+	prog := NewProgram(nil, nil, Options{})
+	press := MouseMsg{EventMouse: tcell.NewEventMouse(40, 10, tcell.ButtonPrimary, tcell.ModNone)}
+	drag1 := MouseMsg{EventMouse: tcell.NewEventMouse(43, 10, tcell.ButtonPrimary, tcell.ModNone)}
+	drag2 := MouseMsg{EventMouse: tcell.NewEventMouse(48, 10, tcell.ButtonPrimary, tcell.ModNone)}
+	prog.highPrioCh <- drag1
+	prog.highPrioCh <- drag2
+
+	// Press edge (no prior mouse state) must NOT be coalesced into drag coordinates.
+	got := prog.coalesceMouseMotion(press).(MouseMsg)
+	gx, gy := got.EventMouse.Position()
+	if gx != 40 || gy != 10 {
+		t.Fatalf("press origin lost: got (%d,%d), want (40,10)", gx, gy)
+	}
+
+	// Simulate press having been delivered; subsequent drags with identical buttons/mods coalesce to latest.
+	prog.hasLastMouse = true
+	prog.lastMouseButtons = tcell.ButtonPrimary
+	prog.lastMouseMods = tcell.ModNone
+	next, ok := prog.popHighPrio()
+	if !ok {
+		t.Fatal("expected queued drag1")
+	}
+	gotDrag := prog.coalesceMouseMotion(next).(MouseMsg)
+	dx, dy := gotDrag.EventMouse.Position()
+	if dx != 48 || dy != 10 {
+		t.Fatalf("drags did not coalesce to latest: got (%d,%d), want (48,10)", dx, dy)
+	}
+}
+
+func TestAppendPasteKeyHandlesLegacyCtrlJAndKittyCtrlJ(t *testing.T) {
+	var buf strings.Builder
+	var prevCR bool
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone), &prevCR)
+	// Legacy LF -> KeyCtrlJ
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyCtrlJ, "", tcell.ModNone), &prevCR)
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), &prevCR)
+	// Kitty/advanced LF -> KeyRune("j") with ModCtrl
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModCtrl), &prevCR)
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), &prevCR)
+	// CRLF -> KeyEnter followed by KeyCtrlJ collapses into one '\n'
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), &prevCR)
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyCtrlJ, "", tcell.ModNone), &prevCR)
+	appendPasteKey(&buf, tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), &prevCR)
+
+	if got := buf.String(); got != "a\nb\nc\nd" {
+		t.Fatalf("appendPasteKey = %q, want %q", got, "a\nb\nc\nd")
+	}
+}
+
+func TestSubManagerReSubscribesAfterSelfExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var runs atomic.Int32
+	doneFirst := make(chan struct{})
+	mgr := NewSubManager(ctx, func(context.Context, Msg) {})
+	sub := func(_ context.Context, _ func(Msg)) {
+		if runs.Add(1) == 1 {
+			close(doneFirst)
+		}
+	}
+	mgr.Sync(SubSet{"term:p1": sub})
+	<-doneFirst
+	// Wait briefly for cleanup defer to clear m.active["term:p1"].
+	deadline := time.Now().Add(time.Second)
+	for mgr.ActiveCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if mgr.ActiveCount() != 0 {
+		t.Fatalf("expected self-exited sub to clear active slot, got %d", mgr.ActiveCount())
+	}
+	doneSecond := make(chan struct{})
+	mgr.Sync(SubSet{"term:p1": func(_ context.Context, _ func(Msg)) {
+		runs.Add(1)
+		close(doneSecond)
+	}})
+	select {
+	case <-doneSecond:
+	case <-time.After(time.Second):
+		t.Fatal("expected SubManager.Sync to restart self-exited subscription key")
+	}
+	mgr.StopAll()
+}

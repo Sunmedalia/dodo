@@ -14,14 +14,39 @@ type Surface interface {
 	SetContent(x, y int, mainc rune, combc []rune, st tcell.Style)
 }
 
-// ScreenSurface adapts a tcell.Screen to Surface with nil safety.
+// ScreenSurface adapts a tcell.Screen to Surface with nil safety and
+// per-frame wide-character boundary repair.
 type ScreenSurface struct {
 	screen tcell.Screen
+	w      int
+	h      int
+	widths []uint8
+	styles []tcell.Style
 }
 
 // NewScreenSurface wraps a tcell.Screen as a Surface.
 func NewScreenSurface(scr tcell.Screen) *ScreenSurface {
-	return &ScreenSurface{screen: scr}
+	s := &ScreenSurface{screen: scr}
+	if scr != nil {
+		s.ensureTracking()
+	}
+	return s
+}
+
+func (s *ScreenSurface) ensureTracking() (int, int) {
+	w, h := s.screen.Size()
+	if w <= 0 || h <= 0 {
+		s.w, s.h = 0, 0
+		s.widths = nil
+		s.styles = nil
+		return 0, 0
+	}
+	if s.w != w || s.h != h || len(s.widths) != w*h {
+		s.w, s.h = w, h
+		s.widths = make([]uint8, w*h)
+		s.styles = make([]tcell.Style, w*h)
+	}
+	return w, h
 }
 
 // Size returns the underlying screen's width and height.
@@ -32,10 +57,65 @@ func (s *ScreenSurface) Size() (int, int) {
 	return s.screen.Size()
 }
 
-// SetContent forwards cell content writes to the underlying tcell.Screen.
+// SetContent forwards cell content writes to the underlying tcell.Screen,
+// repairing adjacent wide-character cells that would otherwise overwrite
+// column x when tcell draws a width-2 glyph starting at x-1.
 func (s *ScreenSurface) SetContent(x, y int, mainc rune, combc []rune, st tcell.Style) {
 	if s == nil || s.screen == nil {
 		return
+	}
+	w, h := s.ensureTracking()
+	if x < 0 || y < 0 || x >= w || y >= h {
+		return
+	}
+	if mainc == 0 {
+		mainc = ' '
+		combc = nil
+	}
+	gw := uint8(1)
+	if len(combc) > 0 || mainc < 0x20 || mainc > 0x7e {
+		var sb strings.Builder
+		sb.WriteRune(mainc)
+		for _, r := range combc {
+			sb.WriteRune(r)
+		}
+		if w2 := GraphemeWidth(sb.String()); w2 > 1 {
+			gw = 2
+		}
+	}
+
+	idx := y*w + x
+	// If (x, y) is the trailing continuation half of a wide glyph at (x-1, y),
+	// clear the leading cell so tcell does not draw the wide glyph over column x.
+	if s.widths[idx] == 3 && x > 0 {
+		prevSt := s.styles[idx-1]
+		s.widths[idx-1] = 1
+		s.screen.SetContent(x-1, y, ' ', nil, prevSt)
+	} else if s.widths[idx] == 2 && x+1 < w {
+		nextSt := s.styles[idx+1]
+		s.widths[idx+1] = 1
+		s.screen.SetContent(x+1, y, ' ', nil, nextSt)
+	}
+
+	if gw == 2 {
+		if x+1 >= w {
+			s.widths[idx] = 1
+			s.styles[idx] = st
+			s.screen.SetContent(x, y, ' ', nil, st)
+			return
+		}
+		if s.widths[idx+1] == 2 && x+2 < w {
+			afterSt := s.styles[idx+2]
+			s.widths[idx+2] = 1
+			s.screen.SetContent(x+2, y, ' ', nil, afterSt)
+		}
+		s.widths[idx] = 2
+		s.styles[idx] = st
+		s.widths[idx+1] = 3 // marker for trailing continuation cell
+		s.styles[idx+1] = st
+	} else {
+		s.widths[idx] = 1
+		s.styles[idx] = st
 	}
 	s.screen.SetContent(x, y, mainc, combc, st)
 }

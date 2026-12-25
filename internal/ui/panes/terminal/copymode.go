@@ -32,6 +32,7 @@ func (m *Model) enterCopyMode(startSearch bool) runtime.Cmd {
 		m.pendingG = false
 		m.dragActive = false
 		m.dragMoved = false
+		m.forwardedMouseHeld = false
 	}
 
 	if startSearch {

@@ -9,20 +9,20 @@ import (
 
 // WorkspaceInfo describes one workspace in a WorkbenchSnapshot.
 type WorkspaceInfo struct {
-	ID             int       `json:"id"`
-	Ref            string    `json:"ref"`
-	UID            string    `json:"uid,omitempty"`
-	Title          string    `json:"title"`
-	Root           string    `json:"root"`
-	Branch         string    `json:"branch,omitempty"`
-	IsWorktree     bool      `json:"isWorktree,omitempty"`
-	Active         bool      `json:"active,omitempty"`
-	ActiveTabID    int       `json:"activeTabId,omitempty"`
-	ActivePaneID   int       `json:"activePaneId,omitempty"`
-	ActivePaneUID  string    `json:"activePaneUid,omitempty"`
-	ZoomedPaneID   int       `json:"zoomedPaneId,omitempty"`
-	SetupState     string    `json:"setupState,omitempty"`
-	SetupMessage   string    `json:"setupMessage,omitempty"`
+	ID             int               `json:"id"`
+	Ref            string            `json:"ref"`
+	UID            string            `json:"uid,omitempty"`
+	Title          string            `json:"title"`
+	Root           string            `json:"root"`
+	Branch         string            `json:"branch,omitempty"`
+	IsWorktree     bool              `json:"isWorktree,omitempty"`
+	Active         bool              `json:"active,omitempty"`
+	ActiveTabID    int               `json:"activeTabId,omitempty"`
+	ActivePaneID   int               `json:"activePaneId,omitempty"`
+	ActivePaneUID  string            `json:"activePaneUid,omitempty"`
+	ZoomedPaneID   int               `json:"zoomedPaneId,omitempty"`
+	SetupState     string            `json:"setupState,omitempty"`
+	SetupMessage   string            `json:"setupMessage,omitempty"`
 	PendingReviews int               `json:"pendingReviews,omitempty"`
 	Floating       *FloatingPaneInfo `json:"floating,omitempty"`
 	Tabs           []TabInfo         `json:"tabs,omitempty"`
@@ -30,34 +30,34 @@ type WorkspaceInfo struct {
 
 // PaneInfo describes one pane inside a workspace snapshot.
 type PaneInfo struct {
-	WorkspaceID        int    `json:"workspaceId"`
-	WorkspaceTitle     string `json:"workspaceTitle,omitempty"`
-	TabID              int    `json:"tabId,omitempty"`
-	TabIndex           int    `json:"tabIndex,omitempty"`
-	TabTitle           string `json:"tabTitle,omitempty"`
-	PaneID             int    `json:"paneId"`
-	Ref                string `json:"ref"`
-	UID                string `json:"uid"`
-	Kind               string `json:"kind"`
-	Title              string `json:"title"`
-	Branch             string `json:"branch,omitempty"`
-	CWD                string `json:"cwd,omitempty"`
-	Width              int    `json:"width,omitempty"`
-	Height             int    `json:"height,omitempty"`
-	Focused            bool   `json:"focused,omitempty"`
-	Zoomed             bool   `json:"zoomed,omitempty"`
-	Collapsed          bool   `json:"collapsed,omitempty"`
-	Foreground         string `json:"foreground,omitempty"`
-	AltScreen          bool   `json:"altScreen,omitempty"`
-	Exited             bool   `json:"exited,omitempty"`
-	ExitCode           int    `json:"exitCode,omitempty"`
-	State              string `json:"state,omitempty"`
-	AgentID            string `json:"agentId,omitempty"`
-	AgentState         string `json:"agentState,omitempty"`
-	AgentTurnActive    bool   `json:"agentTurnActive,omitempty"`
-	ExternalAgent      string `json:"externalAgent,omitempty"`
-	ExternalState      string `json:"externalState,omitempty"`
-	PendingPermissions int    `json:"pendingPermissions,omitempty"`
+	WorkspaceID        int               `json:"workspaceId"`
+	WorkspaceTitle     string            `json:"workspaceTitle,omitempty"`
+	TabID              int               `json:"tabId,omitempty"`
+	TabIndex           int               `json:"tabIndex,omitempty"`
+	TabTitle           string            `json:"tabTitle,omitempty"`
+	PaneID             int               `json:"paneId"`
+	Ref                string            `json:"ref"`
+	UID                string            `json:"uid"`
+	Kind               string            `json:"kind"`
+	Title              string            `json:"title"`
+	Branch             string            `json:"branch,omitempty"`
+	CWD                string            `json:"cwd,omitempty"`
+	Width              int               `json:"width,omitempty"`
+	Height             int               `json:"height,omitempty"`
+	Focused            bool              `json:"focused,omitempty"`
+	Zoomed             bool              `json:"zoomed,omitempty"`
+	Collapsed          bool              `json:"collapsed,omitempty"`
+	Foreground         string            `json:"foreground,omitempty"`
+	AltScreen          bool              `json:"altScreen,omitempty"`
+	Exited             bool              `json:"exited,omitempty"`
+	ExitCode           int               `json:"exitCode,omitempty"`
+	State              string            `json:"state,omitempty"`
+	AgentID            string            `json:"agentId,omitempty"`
+	AgentState         string            `json:"agentState,omitempty"`
+	AgentTurnActive    bool              `json:"agentTurnActive,omitempty"`
+	ExternalAgent      string            `json:"externalAgent,omitempty"`
+	ExternalState      string            `json:"externalState,omitempty"`
+	PendingPermissions int               `json:"pendingPermissions,omitempty"`
 	Blocked            bool              `json:"blocked,omitempty"`
 	BlockSummary       string            `json:"blockSummary,omitempty"`
 	ActiveTermTab      int               `json:"activeTermTab,omitempty"`
@@ -464,21 +464,21 @@ type EventStreamPort interface {
 // WorkbenchClient bundles the purpose-segregated application ports implemented
 // identically by local in-process adapters and remote RPC clients.
 type WorkbenchClient struct {
-	Queries      WorkspaceQueryPort
-	Layout       LayoutCommandPort
-	Agent        AgentSessionPort
-	Approvals    ApprovalPort
-	Review       ReviewPort
-	Tasks        TaskPort
-	Terminal     TerminalIOPort
-	Events       EventStreamPort
-	Diagnostics  DiagnosticsPort
-	Restore      SessionRestorePort
-	Inbox        InboxPort
-	Groups       GroupPort
-	GroupMembers GroupMemberPort
-	Scripts      ScriptsPort
-	Files        FilesPort
+	Queries        WorkspaceQueryPort
+	Layout         LayoutCommandPort
+	Agent          AgentSessionPort
+	Approvals      ApprovalPort
+	Review         ReviewPort
+	Tasks          TaskPort
+	Terminal       TerminalIOPort
+	Events         EventStreamPort
+	Diagnostics    DiagnosticsPort
+	Restore        SessionRestorePort
+	Inbox          InboxPort
+	Groups         GroupPort
+	GroupMembers   GroupMemberPort
+	Scripts        ScriptsPort
+	Files          FilesPort
 	Git            GitPort
 	Config         ConfigPort
 	TerminalStream TerminalStreamPort

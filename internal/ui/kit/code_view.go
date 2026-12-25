@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"dodo/internal/core/layout"
 	"dodo/internal/syntax"
@@ -74,6 +75,7 @@ type CodeView struct {
 	ID              string
 	ShowLineNumbers bool
 	ShowScrollbar   bool
+	StartLine       int // 1-based line number of lines[0]; <= 1 defaults to 1
 	TabWidth        int
 	WheelStep       int
 	ZIndex          int
@@ -231,35 +233,78 @@ func findLineMatches(lines []string, query string) []SearchMatch {
 	}
 	lowerQ := strings.ToLower(query)
 	qLen := len(lowerQ)
+	qRunes := []rune(lowerQ)
 	var out []SearchMatch
 	for lineIdx, line := range lines {
-		lowerL := strings.ToLower(line)
-		// Byte-index mapping holds for ASCII and equal-length lowercase UTF-8;
-		// guard bounds in case Unicode case-folding changes byte length.
-		if len(lowerL) != len(line) {
-			pos := 0
-			for pos <= len(line)-len(query) {
-				if strings.EqualFold(line[pos:pos+len(query)], query) {
-					out = append(out, SearchMatch{Line: lineIdx, StartByte: pos, EndByte: pos + len(query)})
-					pos += len(query)
-				} else {
-					pos++
+		// Fast path only when every byte in both line and query is ASCII.
+		if isASCIIString(line) && isASCIIString(query) {
+			lowerL := strings.ToLower(line)
+			offset := 0
+			for offset <= len(lowerL)-qLen {
+				found := strings.Index(lowerL[offset:], lowerQ)
+				if found < 0 {
+					break
 				}
+				start := offset + found
+				out = append(out, SearchMatch{Line: lineIdx, StartByte: start, EndByte: start + qLen})
+				offset = start + qLen
 			}
 			continue
 		}
-		offset := 0
-		for offset <= len(lowerL)-qLen {
-			found := strings.Index(lowerL[offset:], lowerQ)
-			if found < 0 {
-				break
+		// Rune-safe case-insensitive search preserving exact UTF-8 byte boundaries.
+		type runePos struct {
+			start int
+			end   int
+			r     rune
+		}
+		var rpos []runePos
+		for pos := 0; pos < len(line); {
+			r, sz := utf8.DecodeRuneInString(line[pos:])
+			rpos = append(rpos, runePos{start: pos, end: pos + sz, r: r})
+			pos += sz
+		}
+		if len(rpos) == 0 || len(qRunes) == 0 {
+			continue
+		}
+		for i := 0; i < len(rpos); {
+			// Match against case-folded substring starting at rune i.
+			matchedEnd := -1
+			var folded strings.Builder
+			for j := i; j < len(rpos); j++ {
+				folded.WriteString(strings.ToLower(string(rpos[j].r)))
+				s := folded.String()
+				if len(s) == len(lowerQ) {
+					if s == lowerQ {
+						matchedEnd = j
+					}
+					break
+				}
+				if len(s) > len(lowerQ) || !strings.HasPrefix(lowerQ, s) {
+					break
+				}
 			}
-			start := offset + found
-			out = append(out, SearchMatch{Line: lineIdx, StartByte: start, EndByte: start + qLen})
-			offset = start + qLen
+			if matchedEnd >= i {
+				out = append(out, SearchMatch{
+					Line:      lineIdx,
+					StartByte: rpos[i].start,
+					EndByte:   rpos[matchedEnd].end,
+				})
+				i = matchedEnd + 1
+			} else {
+				i++
+			}
 		}
 	}
 	return out
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func (cv *CodeView) effectiveViewH() int {
@@ -282,6 +327,14 @@ func (cv *CodeView) clampScroll(viewH int) {
 			cv.ScrollY = maxY
 		}
 	}
+}
+
+// ClampScroll clamps ScrollY to the valid range for the current content and viewport height.
+func (cv *CodeView) ClampScroll() {
+	if cv == nil {
+		return
+	}
+	cv.clampScroll(cv.effectiveViewH())
 }
 
 // ScrollBy shifts vertical scroll by dy lines.
@@ -393,8 +446,12 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 		return
 	}
 
+	baseLine := cv.StartLine
+	if baseLine < 1 {
+		baseLine = 1
+	}
 	gutterW := 0
-	numDigits := len(strconv.Itoa(max(1, len(cv.lines))))
+	numDigits := len(strconv.Itoa(max(1, baseLine+len(cv.lines)-1)))
 	if cv.ShowLineNumbers && contentRect.W > numDigits+3 {
 		gutterW = numDigits + 3 // "<num> │ "
 	}
@@ -412,7 +469,7 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 		}
 		sy := contentRect.Y + row
 		if gutterW > 0 {
-			numStr := fmt.Sprintf("%*d ", numDigits, lineIdx+1)
+			numStr := fmt.Sprintf("%*d ", numDigits, baseLine+lineIdx)
 			c.DrawText(contentRect.X, sy, numDigits+1, numStr, numSt)
 			c.SetCell(contentRect.X+numDigits+1, sy, '│', sepSt)
 			c.SetCell(contentRect.X+numDigits+2, sy, ' ', baseSt)
@@ -486,12 +543,12 @@ func drawSyntaxClippedLine(
 
 	for g.Next() {
 		str := g.Str()
-		gw := g.Width()
-		if gw <= 0 {
-			gw = 1
-		}
+		gw := render.GraphemeWidth(str)
 		startByte := bytePos
 		bytePos += len(str)
+		if gw <= 0 {
+			continue
+		}
 
 		if col+gw <= scrollX {
 			col += gw

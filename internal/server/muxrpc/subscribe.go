@@ -127,7 +127,7 @@ func (h *SubscribeHandler) HandleSubscribeRPC(ctx context.Context, payload json.
 		}, func(frame appport.TerminalFrame) error {
 			raw, mErr := json.Marshal(frame)
 			if mErr != nil {
-				return nil
+				return mErr
 			}
 			return emit(raw)
 		})
@@ -145,7 +145,7 @@ func (h *SubscribeHandler) HandleSubscribeRPC(ctx context.Context, payload json.
 		}, func(ev appport.AgentStreamEvent) error {
 			raw, mErr := json.Marshal(ev)
 			if mErr != nil {
-				return nil
+				return mErr
 			}
 			return emit(raw)
 		})

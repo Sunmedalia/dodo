@@ -55,11 +55,11 @@ func (b *rowBuffer) rowPlainText(absRow, fallbackW int) (line string, colOfByte 
 	byteOfCol = make([]int, len(cells))
 	for col := 0; col <= lastNonSpace; col++ {
 		c := cells[col]
-		byteOfCol[col] = sb.Len()
 		if c.width == 0 {
 			continue
 		}
 		startByte := sb.Len()
+		byteOfCol[col] = startByte
 		ch := c.mainc
 		if ch == 0 {
 			ch = ' '
@@ -77,7 +77,11 @@ func (b *rowBuffer) rowPlainText(absRow, fallbackW int) (line string, colOfByte 
 		}
 	}
 	endByte := sb.Len()
-	for col := lastNonSpace + 1; col < len(cells); col++ {
+	tailStart := lastNonSpace + 1
+	if cells[lastNonSpace].width == 2 && tailStart < len(cells) {
+		tailStart++
+	}
+	for col := tailStart; col < len(cells); col++ {
 		byteOfCol[col] = endByte
 	}
 	return sb.String(), colOfByte, byteOfCol

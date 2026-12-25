@@ -37,16 +37,16 @@ type fakeAgentPort struct {
 		prompt   string
 		followUp bool
 	}
-	canceled    []string
-	cleared     []string
-	compacted   []string
-	modes       []string
-	models      [][2]string
-	rewindPts   []appport.RewindPointInfo
-	rewound     []string
-	sessions    []appport.AgentSessionSummary
-	resumed     []string
-	actionErr   error
+	canceled  []string
+	cleared   []string
+	compacted []string
+	modes     []string
+	models    [][2]string
+	rewindPts []appport.RewindPointInfo
+	rewound   []string
+	sessions  []appport.AgentSessionSummary
+	resumed   []string
+	actionErr error
 }
 
 func (f *fakeAgentPort) AgentSnapshot(_ context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
@@ -207,12 +207,12 @@ func (f *fakeFilesPort) SearchFiles(_ context.Context, _ appport.FileSearchReque
 // --- Test Harness Adapter wrapping pane.Model into runtime.Model ---
 
 type paneHarnessAdapter struct {
-	model     *Model
-	ctx       pane.Context
-	runInit   bool
-	notices   []string
-	opened    []string
-	copied    []string
+	model   *Model
+	ctx     pane.Context
+	runInit bool
+	notices []string
+	opened  []string
+	copied  []string
 }
 
 func newHarness(m *Model, w, h int, runInit bool) (*runtime.TestHarness, *paneHarnessAdapter) {
@@ -537,6 +537,7 @@ func TestThinkingAndToolCollapseExpandWithDiffView(t *testing.T) {
 		t.Fatal("missing HitTarget for agent:toggle:t1")
 	}
 	h.SendMouse(toolHit.Rect.X+2, toolHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(toolHit.Rect.X+2, toolHit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
 
 	expandedView := h.ViewText()
 	if !strings.Contains(expandedView, "@@ -1,3 +1,3 @@") || !strings.Contains(expandedView, "const val = 2") {
@@ -566,6 +567,7 @@ func TestThinkingAndToolCollapseExpandWithDiffView(t *testing.T) {
 		t.Fatal("expected open file HitTarget on tool card")
 	}
 	h.SendMouse(openHit.Rect.X, openHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(openHit.Rect.X, openHit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
 	if len(ad.opened) != 1 || ad.opened[0] != "internal/demo.go:1" {
 		t.Fatalf("OpenFile callbacks = %#v, want [internal/demo.go:1]", ad.opened)
 	}
@@ -573,6 +575,7 @@ func TestThinkingAndToolCollapseExpandWithDiffView(t *testing.T) {
 	// Click tool card again to collapse.
 	toolHit, _ = findHitByID(h.HitMap(), "agent:toggle:t1")
 	h.SendMouse(toolHit.Rect.X+2, toolHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(toolHit.Rect.X+2, toolHit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
 	if strings.Contains(h.ViewText(), "@@ -1,3 +1,3 @@") {
 		t.Fatal("expected tool card to collapse after second click")
 	}
@@ -1318,5 +1321,67 @@ func TestEdgeCasesSmallSizesPastePermissionsAndPopups(t *testing.T) {
 		if !strings.Contains(h.ViewText(), "fatal: boom") {
 			t.Fatalf("expected expanded plain tool detail:\n%s", h.ViewText())
 		}
+	}
+}
+
+func TestAgentResyncAcceptsAuthoritativeSnapshotAndDedupsDeltasAndCanAlways(t *testing.T) {
+	ctx := context.Background()
+	agPort := &fakeAgentPort{
+		snapshot: appport.AgentTranscriptSnapshot{
+			PaneUID:  "pn-resync",
+			Revision: 5,
+			Items: []appport.TranscriptItem{
+				{ID: "a1", Kind: "assistant", Text: "Recovered", Finished: true},
+			},
+		},
+	}
+	m := New("pn-resync", 1, agPort, nil, nil)
+	h, _ := newHarness(m, 80, 20, false)
+
+	// Advance client revision beyond authoritative snapshot revision.
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-resync",
+		Event: appport.AgentStreamEvent{
+			PaneUID:    "pn-resync",
+			Revision:   10,
+			Kind:       "delta",
+			ItemID:     "a1",
+			ItemKind:   "assistant",
+			AppendText: "Partial",
+		},
+	})
+	// resync_required must accept authoritative snapshot even with Revision=5 < 10.
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-resync",
+		Event: appport.AgentStreamEvent{
+			PaneUID:        "pn-resync",
+			Kind:           "resync_required",
+			ResyncRequired: true,
+		},
+	})
+	h.DrainCmds(ctx)
+	if len(m.items) != 1 || m.items[0].Text != "Recovered" {
+		t.Fatalf("resync snapshot dropped: items=%+v", m.items)
+	}
+
+	// Duplicate delta at revision <= snapshotRevision must be ignored.
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-resync",
+		Event: appport.AgentStreamEvent{
+			PaneUID:    "pn-resync",
+			Revision:   5,
+			Kind:       "delta",
+			ItemID:     "a1",
+			ItemKind:   "assistant",
+			AppendText: "DUP",
+		},
+	})
+	if m.items[0].Text != "Recovered" {
+		t.Fatalf("duplicate delta applied after snapshot: got %q", m.items[0].Text)
+	}
+
+	// canAllowAlways must respect CanAlways=false even when Options is empty.
+	if canAllowAlways(appport.PermissionItem{ID: "p1", CanAlways: false}) {
+		t.Fatal("canAllowAlways should return false when CanAlways=false and Options is empty")
 	}
 }

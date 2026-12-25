@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"dodo/internal/appport"
@@ -241,7 +242,12 @@ func (k *Kernel) SetSplitRatio(req appport.SetSplitRatioRequest) error {
 		m.mu.Unlock()
 		return appport.NewError(appport.CodeNotFound, "matching split divider not found")
 	}
-	clamped := clampRatio(req.Ratio)
+	ratio := req.Ratio
+	if math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		m.mu.Unlock()
+		return appport.NewError(appport.CodeInvalidArgument, "split ratio must be a finite number")
+	}
+	clamped := clampRatio(ratio)
 	splitNode.Ratio = clamped
 	wsID, tabID := ws.ID, tab.ID
 	m.mu.Unlock()
@@ -266,15 +272,19 @@ func (k *Kernel) MoveTab(req appport.MoveTabRequest) error {
 	}
 	m := k.m
 	wsID := req.WorkspaceID
+	m.mu.RLock()
 	if wsID <= 0 {
-		m.mu.RLock()
 		ws, _, err := k.resolveWorkspaceAndTabRLocked(req.Workspace, "")
 		if err != nil {
 			m.mu.RUnlock()
 			return err
 		}
 		wsID = ws.ID
-		m.mu.RUnlock()
+	}
+	_, oldIdx := m.findWorkspaceTabLocked(wsID, req.TabID)
+	m.mu.RUnlock()
+	if oldIdx < 0 {
+		return appport.NewError(appport.CodeNotFound, fmt.Sprintf("tab %d not found in workspace %d", req.TabID, wsID))
 	}
 	if !m.MoveWorkspaceTab(wsID, req.TabID, req.NewIndex) {
 		return nil

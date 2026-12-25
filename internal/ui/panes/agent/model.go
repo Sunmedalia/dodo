@@ -13,6 +13,7 @@ import (
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"dodo/internal/ui/theme"
+	"github.com/gdamore/tcell/v3"
 )
 
 var _ pane.Model = (*Model)(nil)
@@ -86,7 +87,11 @@ type Model struct {
 	hasSnapshot           bool
 	snapshotFetched       bool
 	snapshotLoading       bool
+	resyncPending         bool
+	resyncQueued          bool
 	revision              uint64
+	snapshotRevision      uint64
+	lastMouseBtns         tcell.ButtonMask
 	sessionID             string
 	agentID               string
 	isNative              bool
@@ -382,9 +387,11 @@ func (m *Model) handleFrameTick(now time.Time) {
 	if m.lastTickAt.IsZero() || now.Sub(m.lastTickAt) >= spinnerTickInterval {
 		m.lastTickAt = now
 		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
-		// Invalidate ONLY currently running tool cards so historical cards stay cached.
+		// Invalidate currently running tool cards and unfinished streaming cards
+		// so spinner glyphs animate smoothly while historical cards stay cached.
 		for i, it := range m.items {
-			if it.Kind == "tool" && isToolRunning(it) {
+			if (it.Kind == "tool" && isToolRunning(it)) ||
+				(m.turnActive && !it.Finished && (it.Kind == "assistant" || it.Kind == "thinking")) {
 				m.invalidateCard(i)
 			}
 		}

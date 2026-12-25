@@ -55,6 +55,8 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		m.sidebarRect = layout.Rect{X: bodyRect.X, Y: bodyRect.Y, W: sw, H: bodyRect.H}
 		m.sidebarEdgeRect = layout.Rect{X: bodyRect.X + sw, Y: bodyRect.Y, W: 1, H: bodyRect.H}
 		m.mainRect = layout.Rect{X: bodyRect.X + sw + 1, Y: bodyRect.Y, W: bodyRect.W - sw - 1, H: bodyRect.H}
+	} else {
+		m.sidebarFocused = false
 	}
 
 	// 1. TopBar
@@ -344,9 +346,9 @@ func (m *WorkbenchModel) renderMainBSP(c *render.Canvas, hm *render.HitMap, rect
 }
 
 // renderLeafPane paints a single pane cleanly without redundant 4-sided boxes:
-// - Single-pane / zoomed mode fills rect edge-to-edge with zero outer frame.
-// - Multi-pane mode uses SplitView's shared 1-cell dividers plus a sleek 1-row
-//   pane header bar with focus accent bar and hoverable split/zoom/close icons.
+//   - Single-pane / zoomed mode fills rect edge-to-edge with zero outer frame.
+//   - Multi-pane mode uses SplitView's shared 1-cell dividers plus a sleek 1-row
+//     pane header bar with focus accent bar and hoverable split/zoom/close icons.
 func (m *WorkbenchModel) renderLeafPane(
 	c *render.Canvas,
 	hm *render.HitMap,
@@ -376,7 +378,7 @@ func (m *WorkbenchModel) renderLeafPane(
 	m.paneSizes[info.UID] = [2]int{inner.W, inner.H}
 
 	if pm != nil {
-		ctx := m.paneContextFor(info, inner.W, inner.H, focused, zoomed, false)
+		ctx := m.paneContextFor(info, inner.W, inner.H, focused, zoomed, nil)
 		ctx.MultiPane = multiPane
 		pm.View(c.Sub(inner), hm, ctx)
 	}

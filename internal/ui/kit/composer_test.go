@@ -259,4 +259,27 @@ func TestComposerWordEditingAndAtomicPasteBackspace(t *testing.T) {
 	if !mc.ExpandPasteInline(id) || len(mc.Pastes()) != 0 || mc.FullText() != "pre "+large {
 		t.Fatalf("ExpandPasteInline failed: full=%q pastes=%d", mc.FullText(), len(mc.Pastes()))
 	}
+
+	// Nerd Font / Devicons / Codicons in BMP PUA (U+E600..U+EBFF) must pass through uncorrupted.
+	mc.Clear()
+	nerd := "go \uE626 icon \uEA80 ok"
+	mc.Insert(nerd)
+	if got := mc.FullText(); got != nerd {
+		t.Fatalf("Nerd Font runes corrupted: got %q, want %q", got, nerd)
+	}
+	if got := mc.DisplayText(); got != nerd {
+		t.Fatalf("Nerd Font DisplayText corrupted: got %q, want %q", got, nerd)
+	}
+
+	// MoveDown must advance past an expanded paste pill instead of getting stuck.
+	mc.Clear()
+	mc.Insert("top\n")
+	mc.HandlePaste(large)
+	mc.Insert("\nbottom")
+	pid := mc.Pastes()[0].ID
+	mc.TogglePaste(pid)
+	mc.SetCursor(4) // positioned at the expanded paste sentinel
+	if !mc.MoveDown() || mc.Cursor() <= 4 {
+		t.Fatalf("MoveDown stuck before expanded paste pill: cursor=%d", mc.Cursor())
+	}
 }

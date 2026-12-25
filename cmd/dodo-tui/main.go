@@ -79,15 +79,15 @@ func defaultRuntimeDeps() runtimeDeps {
 		},
 		runV2: func(ctx context.Context, screen tcell.Screen, opts v2RunOptions) (string, error) {
 			return uiapp.RunWithReason(ctx, screen, uiapp.Options{
-				Client:        opts.Client,
-				PaneFactory:   uiapp.DefaultPaneFactory(),
-				ThemeName:     opts.ThemeName,
-				ModeLabel:     opts.ModeLabel,
-				ClientID:      opts.ClientID,
-				OSC52Writer:   opts.OSC52Writer,
-				ClipboardCopy: defaultClipboardCopy,
+				Client:           opts.Client,
+				PaneFactory:      uiapp.DefaultPaneFactory(),
+				ThemeName:        opts.ThemeName,
+				ModeLabel:        opts.ModeLabel,
+				ClientID:         opts.ClientID,
+				OSC52Writer:      opts.OSC52Writer,
+				ClipboardCopy:    defaultClipboardCopy,
 				OnShutdownDaemon: opts.OnShutdownDaemon,
-				Version:       opts.Version,
+				Version:          opts.Version,
 			})
 		},
 	}
@@ -391,8 +391,11 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 				OnShutdownDaemon: shutdownFn,
 				Version:          version,
 			})
-			if err != nil {
+			if err != nil && !errors.Is(err, context.Canceled) {
 				return 1, fmt.Errorf("v2 workbench client (%s): %w (check 'dodo --list-daemons' or start 'dodo-server')", endpoint, err)
+			}
+			if reason == "" && errors.Is(err, context.Canceled) {
+				reason = "context canceled"
 			}
 			switch reason {
 			case "shutdown":

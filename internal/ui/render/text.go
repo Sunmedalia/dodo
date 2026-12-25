@@ -15,7 +15,24 @@ func isPrintableASCII(s string) bool {
 	return true
 }
 
-// GraphemeWidth returns the terminal cell display width of a single grapheme cluster.
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func displayGraphemeWidth(str string, rawW int) int {
+	if hasControlRune(str) {
+		return 1
+	}
+	return rawW
+}
+
+// GraphemeWidth returns the terminal cell display width of a single grapheme cluster,
+// matching Canvas.DrawText's control-character sanitization (width 1 for C0/DEL).
 func GraphemeWidth(grapheme string) int {
 	if len(grapheme) == 0 {
 		return 0
@@ -23,10 +40,14 @@ func GraphemeWidth(grapheme string) int {
 	if len(grapheme) == 1 && grapheme[0] >= 0x20 && grapheme[0] <= 0x7e {
 		return 1
 	}
+	if hasControlRune(grapheme) {
+		return 1
+	}
 	return uniseg.StringWidth(grapheme)
 }
 
-// MeasureWidth returns the terminal cell display width of text using grapheme clusters.
+// MeasureWidth returns the terminal cell display width of text using grapheme clusters,
+// matching Canvas.DrawText (sanitized control characters occupy 1 cell).
 func MeasureWidth(text string) int {
 	if len(text) == 0 {
 		return 0
@@ -34,7 +55,15 @@ func MeasureWidth(text string) int {
 	if isPrintableASCII(text) {
 		return len(text)
 	}
-	return uniseg.StringWidth(text)
+	if !hasControlRune(text) {
+		return uniseg.StringWidth(text)
+	}
+	w := 0
+	g := uniseg.NewGraphemes(text)
+	for g.Next() {
+		w += displayGraphemeWidth(g.Str(), g.Width())
+	}
+	return w
 }
 
 // ClipText truncates text on a grapheme-cluster boundary so its display width is <= maxW,
@@ -56,7 +85,7 @@ func ClipText(text string, maxW int) string {
 	w := 0
 	g := uniseg.NewGraphemes(text)
 	for g.Next() {
-		gw := g.Width()
+		gw := displayGraphemeWidth(g.Str(), g.Width())
 		if w+gw > maxW {
 			break
 		}
@@ -92,7 +121,7 @@ func Truncate(text string, maxW int) string {
 	w := 0
 	g := uniseg.NewGraphemes(text)
 	for g.Next() {
-		gw := g.Width()
+		gw := displayGraphemeWidth(g.Str(), g.Width())
 		if w+gw > limit {
 			break
 		}

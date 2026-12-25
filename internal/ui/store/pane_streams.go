@@ -82,9 +82,7 @@ func drainTerminalFrames(
 			if frame.PaneUID == "" {
 				frame.PaneUID = paneUID
 			}
-			if frame.Exited {
-				exited = true
-			}
+			exited = frame.Exited
 			send(TerminalFrameMsg{PaneUID: paneUID, Frame: frame})
 		}
 	}
@@ -166,9 +164,7 @@ func drainTerminalFollow(
 			if !emit {
 				continue
 			}
-			if frame.Exited {
-				exited = true
-			}
+			exited = frame.Exited
 			send(TerminalFrameMsg{PaneUID: paneUID, Frame: frame})
 		}
 	}

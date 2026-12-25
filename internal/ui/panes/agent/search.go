@@ -40,6 +40,7 @@ func (m *Model) openSearch() {
 	m.search.active = true
 	m.search.editing = true
 	m.search.dirty = true
+	m.composerFocused = false
 	m.composer.Focused = false
 }
 
@@ -94,36 +95,61 @@ func (m *Model) recomputeSearchMatches() {
 		if text == "" {
 			return
 		}
-		lowerL := strings.ToLower(text)
-		if len(lowerL) != len(text) {
-			pos := 0
-			for pos <= len(text)-len(m.search.query) {
-				if strings.EqualFold(text[pos:pos+len(m.search.query)], m.search.query) {
-					m.search.matches = append(m.search.matches, searchMatch{
-						virtualRow: vRow,
-						startByte:  pos,
-						endByte:    pos + len(m.search.query),
-					})
-					pos += len(m.search.query)
-				} else {
-					pos++
+		if isASCIIAgentStr(text) && isASCIIAgentStr(m.search.query) {
+			lowerL := strings.ToLower(text)
+			off := 0
+			for off <= len(lowerL)-qLen {
+				found := strings.Index(lowerL[off:], lowerQ)
+				if found < 0 {
+					break
 				}
+				start := off + found
+				m.search.matches = append(m.search.matches, searchMatch{
+					virtualRow: vRow,
+					startByte:  start,
+					endByte:    start + qLen,
+				})
+				off = start + qLen
 			}
 			return
 		}
-		off := 0
-		for off <= len(lowerL)-qLen {
-			found := strings.Index(lowerL[off:], lowerQ)
-			if found < 0 {
-				break
+		type runeSpan struct {
+			start int
+			end   int
+			r     rune
+		}
+		var spans []runeSpan
+		for pos := 0; pos < len(text); {
+			r, sz := utf8.DecodeRuneInString(text[pos:])
+			spans = append(spans, runeSpan{start: pos, end: pos + sz, r: r})
+			pos += sz
+		}
+		for i := 0; i < len(spans); {
+			matchedEnd := -1
+			var folded strings.Builder
+			for j := i; j < len(spans); j++ {
+				folded.WriteString(strings.ToLower(string(spans[j].r)))
+				s := folded.String()
+				if len(s) == len(lowerQ) {
+					if s == lowerQ {
+						matchedEnd = j
+					}
+					break
+				}
+				if len(s) > len(lowerQ) || !strings.HasPrefix(lowerQ, s) {
+					break
+				}
 			}
-			start := off + found
-			m.search.matches = append(m.search.matches, searchMatch{
-				virtualRow: vRow,
-				startByte:  start,
-				endByte:    start + qLen,
-			})
-			off = start + qLen
+			if matchedEnd >= i {
+				m.search.matches = append(m.search.matches, searchMatch{
+					virtualRow: vRow,
+					startByte:  spans[i].start,
+					endByte:    spans[matchedEnd].end,
+				})
+				i = matchedEnd + 1
+			} else {
+				i++
+			}
 		}
 	}
 
@@ -318,4 +344,13 @@ func (m *Model) renderSearchBar(c *render.Canvas, hits *render.HitMap, rect layo
 	if paneFocused && m.search.editing {
 		c.SetIMEAnchor(x+min(drawn, avail-1), rect.Y)
 	}
+}
+
+func isASCIIAgentStr(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

@@ -9,13 +9,59 @@ import (
 )
 
 // ActiveLayoutNode converts the active tab's authoritative BSP LayoutNodeSpec into
-// a *layout.LayoutNode suitable for SplitView rendering.
+// a *layout.LayoutNode suitable for SplitView rendering, resolving UID-only leaves
+// to their numeric PaneID.
 func (s *ClientStore) ActiveLayoutNode() *layout.LayoutNode {
 	tab := s.ActiveTab()
 	if tab == nil || tab.Layout == nil {
 		return nil
 	}
-	return LayoutSpecToNode(tab.Layout)
+	return s.layoutSpecToNode(tab.Layout)
+}
+
+func (s *ClientStore) layoutSpecToNode(spec *appport.LayoutNodeSpec) *layout.LayoutNode {
+	if spec == nil {
+		return nil
+	}
+	if spec.Left == nil && spec.Right == nil {
+		id := spec.PaneID
+		if id <= 0 && spec.PaneUID != "" {
+			if p := s.PaneByUID(spec.PaneUID); p != nil {
+				id = p.PaneID
+			}
+		}
+		if id <= 0 {
+			return nil
+		}
+		return &layout.LayoutNode{PaneID: id}
+	}
+	left := s.layoutSpecToNode(spec.Left)
+	right := s.layoutSpecToNode(spec.Right)
+	switch {
+	case left == nil && right == nil:
+		return nil
+	case left == nil:
+		return right
+	case right == nil:
+		return left
+	}
+	axis := layout.SplitHorizontal
+	switch strings.ToLower(strings.TrimSpace(spec.Axis)) {
+	case "vertical", "v":
+		axis = layout.SplitVertical
+	}
+	ratio := spec.Ratio
+	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		ratio = 0.5
+	} else {
+		ratio = layout.ClampRatio(ratio)
+	}
+	return &layout.LayoutNode{
+		Axis:  axis,
+		Ratio: ratio,
+		Left:  left,
+		Right: right,
+	}
 }
 
 // EffectiveZoomPaneUID returns the currently zoomed pane UID for the active tab,
@@ -126,7 +172,7 @@ func LayoutSpecToNode(spec *appport.LayoutNodeSpec) *layout.LayoutNode {
 		return nil
 	}
 	if spec.Left == nil && spec.Right == nil {
-		if spec.PaneID <= 0 && spec.PaneUID == "" {
+		if spec.PaneID <= 0 {
 			return nil
 		}
 		return &layout.LayoutNode{PaneID: spec.PaneID}

@@ -257,7 +257,12 @@ func (p *FuzzyPicker) Render(c *render.Canvas, hm *render.HitMap, rect layout.Re
 
 	if len(p.filtered) == 0 {
 		emptySt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
-		c.DrawTextEllipsis(listRect.X+1, listRect.Y, max(1, listRect.W-2), p.EmptyText, emptySt)
+		lc := c.Sub(listRect)
+		if listRect.W <= 2 {
+			lc.DrawTextEllipsis(listRect.X, listRect.Y, listRect.W, p.EmptyText, emptySt)
+		} else {
+			lc.DrawTextEllipsis(listRect.X+1, listRect.Y, listRect.W-2, p.EmptyText, emptySt)
+		}
 		return
 	}
 
@@ -336,7 +341,10 @@ func drawClippedInput(c *render.Canvas, x, y, maxW, scrollX int, text string, st
 	g := uniseg.NewGraphemes(text)
 	for g.Next() {
 		str := g.Str()
-		gw := max(1, g.Width())
+		gw := render.GraphemeWidth(str)
+		if gw <= 0 {
+			continue
+		}
 		if col+gw <= scrollX {
 			col += gw
 			continue
@@ -455,8 +463,12 @@ func drawFuzzyHighlightedText(
 	g := uniseg.NewGraphemes(text)
 	for g.Next() {
 		str := g.Str()
-		gw := max(1, g.Width())
+		gw := render.GraphemeWidth(str)
 		rCount := utf8.RuneCountInString(str)
+		if gw <= 0 {
+			runeIdx += rCount
+			continue
+		}
 		if col+gw > maxW {
 			if maxW-col >= 1 {
 				c.SetCell(x+col, y, '…', baseSt)
@@ -538,6 +550,15 @@ func (p *FuzzyPicker) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) Picke
 					Item:      p.filtered[idx].Item,
 				}
 			}
+			return PickerAction{Handled: true}
+		}
+	}
+	// Consume any remaining clicks/scrolls inside the modal or its backdrop so
+	// events never leak through to panes underneath an open picker.
+	if p.Modal != nil && hm != nil {
+		x, y := ev.Position()
+		if target, ok := hm.Hit(x, y); ok && target.ID == p.Modal.ID &&
+			(target.Kind == render.HitModal || target.Kind == render.HitBackdrop) {
 			return PickerAction{Handled: true}
 		}
 	}

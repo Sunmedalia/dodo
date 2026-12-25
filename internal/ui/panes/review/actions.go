@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
@@ -177,18 +178,26 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	if w <= 0 {
 		w = m.lastWidth
 	}
+	btns := ev.Buttons()
+	prevBtns := m.lastMouseBtns
+	m.lastMouseBtns = btns
+	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
+	isWheel := btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0
+
 	if m.isQueueVisible(w) {
-		if handled, clickedIdx := m.fileList.HandleMouse(ev, m.hits); handled {
-			if clickedIdx >= 0 && clickedIdx < len(m.files) {
-				m.selectFile(clickedIdx)
+		if isWheel || primaryPressed {
+			if handled, clickedIdx := m.fileList.HandleMouse(ev, m.hits); handled {
+				if clickedIdx >= 0 && clickedIdx < len(m.files) {
+					m.selectFile(clickedIdx)
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 	if m.diffView.HandleMouse(ev, m.hits) {
 		return nil
 	}
-	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+	if !primaryPressed {
 		return nil
 	}
 	x, y := ev.Position()
@@ -381,6 +390,7 @@ func (m *Model) refreshCmd(wsID int) runtime.Cmd {
 		snap, err := port.ListReviewFiles(ctx, wsID)
 		return reviewListLoadedMsg{
 			paneUID:  paneUID,
+			wsID:     wsID,
 			seq:      seq,
 			snapshot: snap,
 			err:      err,
@@ -396,6 +406,11 @@ func (m *Model) decideFileCmd(action string, ctx pane.Context) runtime.Cmd {
 	if !ok {
 		return nil
 	}
+	decKey := fmt.Sprintf("%s#%d", f.Path, f.Revision)
+	if m.decisionInFlight == decKey {
+		return nil
+	}
+	m.decisionInFlight = decKey
 	wsID := m.effectiveWorkspaceID(ctx)
 	if wsID <= 0 {
 		wsID = m.snapshot.WorkspaceID
@@ -409,6 +424,7 @@ func (m *Model) decideFileCmd(action string, ctx pane.Context) runtime.Cmd {
 	}
 	paneUID := m.paneUID
 	relPath := displayPath(f)
+	rev := f.Revision
 	port := m.port
 	return func(cmdCtx context.Context) runtime.Msg {
 		if cmdCtx == nil {
@@ -416,14 +432,15 @@ func (m *Model) decideFileCmd(action string, ctx pane.Context) runtime.Cmd {
 		}
 		res, err := port.DecideReviewFile(cmdCtx, dec)
 		return reviewDecisionDoneMsg{
-			paneUID: paneUID,
-			wsID:    wsID,
-			path:    dec.Path,
-			relPath: relPath,
-			hunkIdx: -1,
-			action:  action,
-			result:  res,
-			err:     err,
+			paneUID:  paneUID,
+			wsID:     wsID,
+			path:     dec.Path,
+			relPath:  relPath,
+			revision: rev,
+			hunkIdx:  -1,
+			action:   action,
+			result:   res,
+			err:      err,
 		}
 	}
 }
@@ -443,6 +460,11 @@ func (m *Model) decideHunkCmd(action string, ctx pane.Context) runtime.Cmd {
 		}
 		hunkIdx = 0
 	}
+	decKey := fmt.Sprintf("%s#%d", f.Path, f.Revision)
+	if m.decisionInFlight == decKey {
+		return nil
+	}
+	m.decisionInFlight = decKey
 	wsID := m.effectiveWorkspaceID(ctx)
 	if wsID <= 0 {
 		wsID = m.snapshot.WorkspaceID
@@ -457,6 +479,7 @@ func (m *Model) decideHunkCmd(action string, ctx pane.Context) runtime.Cmd {
 	}
 	paneUID := m.paneUID
 	relPath := displayPath(f)
+	rev := f.Revision
 	port := m.port
 	return func(cmdCtx context.Context) runtime.Msg {
 		if cmdCtx == nil {
@@ -464,14 +487,15 @@ func (m *Model) decideHunkCmd(action string, ctx pane.Context) runtime.Cmd {
 		}
 		res, err := port.DecideReviewHunk(cmdCtx, dec)
 		return reviewDecisionDoneMsg{
-			paneUID: paneUID,
-			wsID:    wsID,
-			path:    dec.Path,
-			relPath: relPath,
-			hunkIdx: hunkIdx,
-			action:  action,
-			result:  res,
-			err:     err,
+			paneUID:  paneUID,
+			wsID:     wsID,
+			path:     dec.Path,
+			relPath:  relPath,
+			revision: rev,
+			hunkIdx:  hunkIdx,
+			action:   action,
+			result:   res,
+			err:      err,
 		}
 	}
 }
@@ -491,11 +515,19 @@ func (m *Model) expandContextCmd(ctx pane.Context) runtime.Cmd {
 		}
 		hunkIdx = 0
 	}
+	key := expandKey(f.Path, f.Revision, hunkIdx)
+	if m.expandingKey == key {
+		return nil
+	}
+	existing := m.expanded[key]
+	if existing.HasAbove && existing.RemainingAbove == 0 && existing.HasBelow && existing.RemainingBelow == 0 {
+		m.setBanner(kit.ToneInfo, "No additional context lines remaining", false, ctx)
+		return nil
+	}
 	wsID := m.effectiveWorkspaceID(ctx)
 	if wsID <= 0 {
 		wsID = m.snapshot.WorkspaceID
 	}
-	existing := m.expanded[expandKey(f.Path, f.Revision, hunkIdx)]
 	dir := "both"
 	offset := max(len(existing.Above), len(existing.Below))
 	if existing.HasAbove && existing.RemainingAbove == 0 && (!existing.HasBelow || existing.RemainingBelow > 0) {
@@ -504,8 +536,18 @@ func (m *Model) expandContextCmd(ctx pane.Context) runtime.Cmd {
 	} else if existing.HasBelow && existing.RemainingBelow == 0 && (!existing.HasAbove || existing.RemainingAbove > 0) {
 		dir = "up"
 		offset = len(existing.Above)
+	} else if len(existing.Above) != len(existing.Below) {
+		// Expand the shorter side first so asymmetric offsets never skip lines.
+		if len(existing.Above) < len(existing.Below) {
+			dir = "up"
+			offset = len(existing.Above)
+		} else {
+			dir = "down"
+			offset = len(existing.Below)
+		}
 	}
 
+	m.expandingKey = key
 	req := appport.ReviewContextRequest{
 		WorkspaceID: wsID,
 		Path:        f.Path,
@@ -524,6 +566,7 @@ func (m *Model) expandContextCmd(ctx pane.Context) runtime.Cmd {
 		res, err := port.ExpandReviewContext(cmdCtx, req)
 		return reviewContextExpandedMsg{
 			paneUID: paneUID,
+			wsID:    wsID,
 			path:    req.Path,
 			rev:     rev,
 			hunkIdx: hunkIdx,

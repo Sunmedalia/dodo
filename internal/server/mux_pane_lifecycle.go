@@ -125,7 +125,7 @@ func (d *ControlDispatcher) OpenFileDomain(ctx context.Context, req muxrpc.OpenF
 // --- Sync Input / Floating Popup ---
 
 func (d *ControlDispatcher) SyncInputDomain(req muxrpc.SyncInputRequest) (muxrpc.SyncInputResult, error) {
-	return d.SyncInputTabDomain(req.Target, "", req.Mode)
+	return d.SyncInputTabDomain(req.Target, req.Tab, req.Mode)
 }
 
 func (d *ControlDispatcher) SyncInputTabDomain(workspace, tab, mode string) (muxrpc.SyncInputResult, error) {

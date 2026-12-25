@@ -100,9 +100,9 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 			newLine(i)
 			continue
 		}
-		if id, ok := isPasteSentinel(r); ok {
-			p := m.pasteByID(id)
-			if p != nil && p.Expanded {
+		if p, ok := m.activePasteSentinel(r); ok {
+			id := p.ID
+			if p.Expanded {
 				if curCol > 0 {
 					newLine(i)
 				}
@@ -114,8 +114,8 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 				})
 				for _, pl := range strings.Split(p.Text, "\n") {
 					newLine(i)
-					for _, wl := range render.WrapText(pl, textW) {
-						if curCol > 0 {
+					for wi, wl := range render.WrapText(pl, textW) {
+						if wi > 0 {
 							newLine(i)
 						}
 						ww := render.MeasureWidth(wl)
@@ -129,10 +129,7 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 				newLine(i)
 				continue
 			}
-			lbl := "[Pasted]"
-			if p != nil {
-				lbl = fmt.Sprintf("[Pasted %d lines]", p.Lines)
-			}
+			lbl := fmt.Sprintf("[Pasted %d lines]", p.Lines)
 			lbl = render.Truncate(lbl, textW)
 			lw := render.MeasureWidth(lbl)
 			if curCol > 0 && curCol+lw > textW {
@@ -147,10 +144,10 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 			continue
 		}
 
-		// Plain text chunk up to next newline or paste sentinel.
+		// Plain text chunk up to next newline or active paste sentinel.
 		j := i + 1
 		for j < n && m.runes[j] != '\n' {
-			if _, isSent := isPasteSentinel(m.runes[j]); isSent {
+			if _, isSent := m.activePasteSentinel(m.runes[j]); isSent {
 				break
 			}
 			j++
@@ -163,13 +160,14 @@ func (m *MultilineComposer) buildVisualLayout(textW int, th theme.Theme) compose
 			str := g.Str()
 			rCount := utf8.RuneCountInString(str)
 			disp := str
-			gw := g.Width()
+			gw := render.GraphemeWidth(str)
 			if str == "\t" {
 				disp = "  "
 				gw = 2
 			}
 			if gw <= 0 {
-				gw = 1
+				rPos += rCount
+				continue
 			}
 			if curCol > 0 && curCol+gw > textW {
 				newLine(rPos)

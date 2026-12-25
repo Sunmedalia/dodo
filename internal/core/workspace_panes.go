@@ -331,8 +331,11 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 	if wsIdx < 0 {
 		return false, nil
 	}
-	if _, stillExists := ws.Panes[p.ID]; !stillExists {
-		return false, nil
+	isFloating := ws.Floating != nil && ws.Floating.Pane == p
+	if !isFloating {
+		if _, stillExists := ws.Panes[p.ID]; !stillExists {
+			return false, nil
+		}
 	}
 	if target != nil {
 		targetIdx := -1
@@ -361,6 +364,17 @@ func (m *WorkspaceManager) closeTerminalTabCascadeLocked(ws *Workspace, p *Pane,
 			}
 			return false, nil
 		}
+	}
+	if isFloating {
+		ws.Floating = nil
+		go closePaneResources(p)
+		m.publishEvent(events.Event{
+			Type:        "pane.closed",
+			WorkspaceID: ws.ID,
+			PaneID:      p.ID,
+			PaneUID:     p.UID,
+		})
+		return false, nil
 	}
 	if p.tab != nil && (p.tab.hiddenIndex(p.ID) >= 0 || len(p.tab.Layout.LeafIDs()) > 1) {
 		return false, m.closePaneLocked(ws, p.ID)

@@ -7,15 +7,21 @@ import (
 )
 
 type activeSub struct {
+	gen    uint64
 	cancel context.CancelFunc
 }
 
 // SubManager reconciles keyed background subscriptions returned by Model.Subs().
 // Sync and StopAll must be invoked from the UI goroutine; subscription goroutines
 // are tracked via WaitGroup so StopAll guarantees zero goroutine leaks on shutdown.
+// If a subscription exits on its own, its active slot is automatically cleared so
+// subsequent Sync calls can re-establish it when still requested.
 type SubManager struct {
 	parentCtx context.Context
 	deliver   func(subCtx context.Context, msg Msg)
+	onPanic   func(r any)
+	mu        sync.Mutex
+	nextGen   uint64
 	active    map[string]activeSub
 	wg        sync.WaitGroup
 }
@@ -32,14 +38,25 @@ func NewSubManager(parentCtx context.Context, deliver func(subCtx context.Contex
 	}
 }
 
+// SetPanicHandler registers a callback invoked if a subscription goroutine panics.
+func (m *SubManager) SetPanicHandler(fn func(r any)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onPanic = fn
+	m.mu.Unlock()
+}
+
 // Sync reconciles active subscriptions against next:
 //   - Keys missing from next (or mapped to nil) are canceled and removed.
-//   - New non-nil keys are started with a dedicated child context.
-//   - Existing unchanged keys remain running uninterrupted.
+//   - New non-nil keys (or keys whose previous goroutine exited) are started with a dedicated child context.
+//   - Existing running keys remain uninterrupted.
 func (m *SubManager) Sync(next SubSet) {
 	if m == nil {
 		return
 	}
+	m.mu.Lock()
 	// Cancel removed or nilled subscriptions.
 	for key, entry := range m.active {
 		if fn, ok := next[key]; !ok || fn == nil {
@@ -49,6 +66,7 @@ func (m *SubManager) Sync(next SubSet) {
 	}
 	// Start newly added subscriptions (unless parent is already canceled).
 	if m.parentCtx.Err() != nil {
+		m.mu.Unlock()
 		return
 	}
 	for key, fn := range next {
@@ -59,12 +77,26 @@ func (m *SubManager) Sync(next SubSet) {
 			continue
 		}
 		subCtx, cancel := context.WithCancel(m.parentCtx)
-		m.active[key] = activeSub{cancel: cancel}
+		m.nextGen++
+		gen := m.nextGen
+		m.active[key] = activeSub{gen: gen, cancel: cancel}
+		subKey := key
 		subFn := fn
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
 			defer cancel()
+			defer func() {
+				m.mu.Lock()
+				if cur, ok := m.active[subKey]; ok && cur.gen == gen {
+					delete(m.active, subKey)
+				}
+				panicHandler := m.onPanic
+				m.mu.Unlock()
+				if r := recover(); r != nil && panicHandler != nil {
+					panicHandler(r)
+				}
+			}()
 			send := func(msg Msg) {
 				if msg == nil || subCtx.Err() != nil || m.deliver == nil {
 					return
@@ -74,6 +106,7 @@ func (m *SubManager) Sync(next SubSet) {
 			subFn(subCtx, send)
 		}()
 	}
+	m.mu.Unlock()
 }
 
 // StopAll cancels all remaining subscriptions and blocks until every started
@@ -82,16 +115,23 @@ func (m *SubManager) StopAll() {
 	if m == nil {
 		return
 	}
+	m.mu.Lock()
 	for key, entry := range m.active {
 		entry.cancel()
 		delete(m.active, key)
 	}
+	m.mu.Unlock()
 	m.wg.Wait()
 }
 
 // ActiveKeys returns the sorted list of currently active subscription keys.
 func (m *SubManager) ActiveKeys() []string {
-	if m == nil || len(m.active) == 0 {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.active) == 0 {
 		return nil
 	}
 	keys := make([]string, 0, len(m.active))
@@ -107,5 +147,7 @@ func (m *SubManager) ActiveCount() int {
 	if m == nil {
 		return 0
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return len(m.active)
 }

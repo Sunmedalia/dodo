@@ -17,12 +17,21 @@ const defaultMarkdownCacheCap = 512
 // MarkdownCacheKey identifies the rendering inputs that determine a cached
 // Markdown layout result for an item.
 type MarkdownCacheKey struct {
-	ItemID      string
-	Width       int
-	ContentLen  int
-	ThemeName   string
-	AgentOutput bool
-	Streaming   bool
+	ItemID           string
+	Width            int
+	ContentLen       int
+	ThemeName        string
+	IsDark           bool
+	Transparent      bool
+	AgentOutput      bool
+	Streaming        bool
+	AllowFrontmatter bool
+	ShowCodeLineNums bool
+}
+
+type mdCacheSlotKey struct {
+	itemID string
+	width  int
 }
 
 // MarkdownCacheStats tracks cache performance metrics for diagnostics and testing.
@@ -44,17 +53,17 @@ type mdCacheEntry struct {
 type mdRendererKey struct {
 	themeName   string
 	isDark      bool
+	transparent bool
 	agentOutput bool
 }
 
-// MarkdownCache wraps internal/tui/md with a memoized per-item cache keyed by
-// (itemID, width, contentLen, themeName) plus incremental streaming tail state
-// so 60fps streaming updates only re-layout the active tail block and never
-// re-parse historical transcript messages.
+// MarkdownCache wraps internal/tui/md with a memoized per-(itemID, width) cache
+// plus incremental streaming tail state so 60fps streaming updates only re-layout
+// the active tail block and scrollable width probes never thrash cache entries.
 type MarkdownCache struct {
 	MaxEntries int
 
-	entries   map[string]*mdCacheEntry
+	entries   map[mdCacheSlotKey]*mdCacheEntry
 	renderers map[mdRendererKey]*md.Renderer
 	accessSeq uint64
 	stats     MarkdownCacheStats
@@ -67,7 +76,7 @@ func NewMarkdownCache(maxEntries int) *MarkdownCache {
 	}
 	return &MarkdownCache{
 		MaxEntries: maxEntries,
-		entries:    make(map[string]*mdCacheEntry),
+		entries:    make(map[mdCacheSlotKey]*mdCacheEntry),
 		renderers:  make(map[mdRendererKey]*md.Renderer),
 	}
 }
@@ -125,7 +134,12 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 	if mc.renderers == nil {
 		mc.renderers = make(map[mdRendererKey]*md.Renderer)
 	}
-	rk := mdRendererKey{themeName: th.Name, isDark: th.IsDark, agentOutput: agentOutput}
+	rk := mdRendererKey{
+		themeName:   th.Name,
+		isDark:      th.IsDark,
+		transparent: th.Surface0 == tcell.ColorDefault,
+		agentOutput: agentOutput,
+	}
 	if r, ok := mc.renderers[rk]; ok {
 		return r
 	}
@@ -134,7 +148,7 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 	return r
 }
 
-// RenderLines returns memoized md.RenderedLine rows for (itemID, width, len(content), th.Name).
+// RenderLines returns memoized md.RenderedLine rows for (itemID, width, len(content), th).
 // Historical unchanged items return in O(1); streaming prefix appends update only
 // the unfrozen tail block via md.StreamingState.
 func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme.Theme, opts md.RenderOpts) []md.RenderedLine {
@@ -146,29 +160,39 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 		return r.Render(content, width, opts, nil)
 	}
 	if mc.entries == nil {
-		mc.entries = make(map[string]*mdCacheEntry)
+		mc.entries = make(map[mdCacheSlotKey]*mdCacheEntry)
 	}
 	mc.accessSeq++
+	transparent := th.Surface0 == tcell.ColorDefault
 	key := MarkdownCacheKey{
-		ItemID:      itemID,
-		Width:       width,
-		ContentLen:  len(content),
-		ThemeName:   th.Name,
-		AgentOutput: opts.AgentOutput,
-		Streaming:   opts.Streaming,
+		ItemID:           itemID,
+		Width:            width,
+		ContentLen:       len(content),
+		ThemeName:        th.Name,
+		IsDark:           th.IsDark,
+		Transparent:      transparent,
+		AgentOutput:      opts.AgentOutput,
+		Streaming:        opts.Streaming,
+		AllowFrontmatter: opts.AllowFrontmatter,
+		ShowCodeLineNums: opts.ShowCodeLineNums,
 	}
+	slot := mdCacheSlotKey{itemID: itemID, width: width}
 
 	if itemID != "" {
-		if entry, ok := mc.entries[itemID]; ok {
+		if entry, ok := mc.entries[slot]; ok {
 			if entry.key == key && entry.content == content {
 				entry.lastAccess = mc.accessSeq
 				mc.stats.Hits++
 				return entry.lines
 			}
-			// Incremental streaming fast-path: same layout width & theme, appended content.
+			// Incremental streaming fast-path: same layout width, theme & options, appended content.
 			sameLayout := entry.key.Width == width &&
 				entry.key.ThemeName == th.Name &&
-				entry.key.AgentOutput == opts.AgentOutput
+				entry.key.IsDark == th.IsDark &&
+				entry.key.Transparent == transparent &&
+				entry.key.AgentOutput == opts.AgentOutput &&
+				entry.key.AllowFrontmatter == opts.AllowFrontmatter &&
+				entry.key.ShowCodeLineNums == opts.ShowCodeLineNums
 			if sameLayout && len(content) > len(entry.content) && strings.HasPrefix(content, entry.content) {
 				r := mc.rendererFor(th, opts.AgentOutput)
 				lines := r.Render(content, width, opts, &entry.streamState)
@@ -179,7 +203,7 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 				mc.stats.IncrementalUpdates++
 				return lines
 			}
-			// Width, theme, or rewritten text invalidated the entry.
+			// Theme, options, or rewritten text invalidated the entry.
 			r := mc.rendererFor(th, opts.AgentOutput)
 			entry.streamState = md.StreamingState{}
 			lines := r.Render(content, width, opts, &entry.streamState)
@@ -201,7 +225,7 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 	entry.lines = r.Render(content, width, opts, &entry.streamState)
 	mc.stats.Misses++
 	if itemID != "" {
-		mc.entries[itemID] = entry
+		mc.entries[slot] = entry
 		mc.evictIfNeeded()
 	}
 	return entry.lines
@@ -213,20 +237,20 @@ func (mc *MarkdownCache) evictIfNeeded() {
 		limit = defaultMarkdownCacheCap
 	}
 	for len(mc.entries) > limit {
-		var oldestID string
+		var oldestKey mdCacheSlotKey
 		var oldestSeq uint64
 		first := true
-		for id, e := range mc.entries {
+		for k, e := range mc.entries {
 			if first || e.lastAccess < oldestSeq {
-				oldestID = id
+				oldestKey = k
 				oldestSeq = e.lastAccess
 				first = false
 			}
 		}
-		if oldestID == "" {
+		if first {
 			break
 		}
-		delete(mc.entries, oldestID)
+		delete(mc.entries, oldestKey)
 	}
 }
 
@@ -235,18 +259,27 @@ func (mc *MarkdownCache) FrozenByteOffset(itemID string) int {
 	if mc == nil {
 		return 0
 	}
-	if entry, ok := mc.entries[itemID]; ok {
-		return entry.streamState.FrozenByteOffset()
+	best := 0
+	var bestAccess uint64
+	for k, entry := range mc.entries {
+		if k.itemID == itemID && entry.lastAccess >= bestAccess {
+			bestAccess = entry.lastAccess
+			best = entry.streamState.FrozenByteOffset()
+		}
 	}
-	return 0
+	return best
 }
 
-// Invalidate removes a single item from the cache.
+// Invalidate removes all cached width variants of itemID from the cache.
 func (mc *MarkdownCache) Invalidate(itemID string) {
 	if mc == nil || mc.entries == nil {
 		return
 	}
-	delete(mc.entries, itemID)
+	for k := range mc.entries {
+		if k.itemID == itemID {
+			delete(mc.entries, k)
+		}
+	}
 }
 
 // Clear flushes all cached Markdown layouts and resets renderer caches.

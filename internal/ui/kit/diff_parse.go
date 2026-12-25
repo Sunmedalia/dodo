@@ -197,6 +197,12 @@ func parseUnifiedDiff(diffText, tabSpaces string) ([]DiffLine, string, int) {
 		case inHunk:
 			text := strings.ReplaceAll(raw, "\t", tabSpaces)
 			out = append(out, DiffLine{Kind: DiffLineContext, OldLine: oldLine, NewLine: newLine, Text: text})
+			if oldLine > maxNum {
+				maxNum = oldLine
+			}
+			if newLine > maxNum {
+				maxNum = newLine
+			}
 			oldLine++
 			newLine++
 

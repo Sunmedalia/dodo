@@ -192,7 +192,10 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev := <-evCh:
+		case ev, ok := <-evCh:
+			if !ok {
+				return nil
+			}
 			if ev.PaneID != paneID {
 				continue
 			}
@@ -202,7 +205,10 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 			// Drain already queued events for this pane to avoid redundant wakeups.
 			for draining := true; draining; {
 				select {
-				case next := <-evCh:
+				case next, nextOK := <-evCh:
+					if !nextOK {
+						return nil
+					}
 					if next.PaneID == paneID && next.Type == "pane.closed" {
 						return nil
 					}

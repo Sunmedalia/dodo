@@ -42,6 +42,7 @@ func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
 			cmds = append(cmds, m.emitMoveTab(dt))
 		}
 	}
+	m.mouseCapturePaneUID = ""
 	return runtime.Batch(cmds...)
 }
 
@@ -63,10 +64,13 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	wasPrimary := m.primaryDown
 	m.primaryDown = primary
 	justPressed := primary && !wasPrimary
+	if anyClick {
+		m.prefixArmed = false
+	}
 
 	// 1. Active modal overlays or context menus capture mouse events exclusively.
 	if m.overlay != overlayNone {
-		return m.handleOverlayMouse(ev)
+		return m.handleOverlayMouse(ev, justPressed)
 	}
 
 	// 2. Continue active sidebar right-edge resize drag (local 60fps updates; sync PTYs once on release).
@@ -107,19 +111,14 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return nil
 	}
 
-	// 5. Continue active pane mouse capture (drag selection, release, SGR mouse tracking).
+	// 5. Continue active pane mouse capture (drag selection, release, SGR mouse tracking)
+	// until button release even if the pointer crosses onto shell chrome.
 	if m.mouseCapturePaneUID != "" {
 		uid := m.mouseCapturePaneUID
 		if !anyClick {
 			m.mouseCapturePaneUID = ""
-			return m.forwardToPaneUID(uid, msg)
 		}
-		target, ok := m.hits.Hit(x, y)
-		if ok && m.isShellOwnedHit(target) && !m.paneRects[uid].Contains(x, y) {
-			m.mouseCapturePaneUID = ""
-		} else {
-			return m.forwardToPaneUID(uid, msg)
-		}
+		return m.forwardToPaneUID(uid, msg)
 	}
 
 	// 6. Mouse wheel events: sidebar scrolls independently, otherwise route to pane under cursor.
@@ -326,11 +325,11 @@ func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult, x, y int) 
 		return store.CloseTabCmd(m.opts.Client, wsRef, tabRef, false)
 	}
 	activeTab := m.store.ActiveTab()
-	if activeTab != nil && activeTab.ID == tab.ID && m.isDoubleClick(res.ID) {
+	isDouble := m.isDoubleClick(res.ID)
+	if activeTab != nil && activeTab.ID == tab.ID && isDouble {
 		m.openPrompt(promptRenameTab)
 		return nil
 	}
-	m.isDoubleClick(res.ID)
 	if len(ws.Tabs) > 1 {
 		m.dragTab = tabDragState{
 			active:    true,
@@ -431,6 +430,8 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 		if zUID := m.store.EffectiveZoomPaneUID(); zUID != "" {
 			return m.toggleZoomPane(zUID)
 		}
+	case "status:sync_input":
+		return m.toggleSyncInput()
 	case "status:toast":
 		m.toasts.Clear()
 	case "status:palette":

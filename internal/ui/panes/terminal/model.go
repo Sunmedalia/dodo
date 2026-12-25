@@ -96,16 +96,19 @@ type Model struct {
 	progressValue int
 
 	// Multi-tab sub-bar state.
-	tabs         []appport.TerminalTabInfo
-	activeTabIdx int
-	activeTabID  int
-	tabsQueried  bool
+	tabs             []appport.TerminalTabInfo
+	activeTabIdx     int
+	activeTabID      int
+	switchingToTabID int
+	tabsQueried      bool
 
 	// Geometry & coalesced resize RPC state.
 	paneW          int
 	paneH          int
 	lastSentCols   int
 	lastSentRows   int
+	lastFailedCols int
+	lastFailedRows int
 	resizeInFlight bool
 	inFlightCols   int
 	inFlightRows   int
@@ -391,10 +394,18 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 
 	case termResizeDoneMsg:
 		m.resizeInFlight = false
-		m.lastSentCols = ev.cols
-		m.lastSentRows = ev.rows
+		if ev.err == nil {
+			m.lastSentCols = ev.cols
+			m.lastSentRows = ev.rows
+			m.lastFailedCols = 0
+			m.lastFailedRows = 0
+		} else {
+			m.lastFailedCols = ev.cols
+			m.lastFailedRows = ev.rows
+		}
 		if m.pendingCols > 0 && m.pendingRows > 0 &&
-			(m.pendingCols != m.lastSentCols || m.pendingRows != m.lastSentRows) {
+			(m.pendingCols != m.lastSentCols || m.pendingRows != m.lastSentRows) &&
+			(m.pendingCols != m.lastFailedCols || m.pendingRows != m.lastFailedRows) {
 			cols, rows := m.pendingCols, m.pendingRows
 			m.pendingCols, m.pendingRows = 0, 0
 			addCmd(m.dispatchResizeCmd(cols, rows))
@@ -427,6 +438,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 
 	case termActionDoneMsg:
+		if ev.action == "switch_term_tab" {
+			m.switchingToTabID = 0
+		}
 		if ev.err != nil {
 			if ev.action == "restart_term_tab" {
 				m.exited = true
@@ -464,16 +478,54 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	}
 
 	frame := msg.Frame
+	if frame.ResyncRequired {
+		// Preserve current terminal modes, cursor, and live rows; mark scrollback
+		// stale, allow a previously failed resize to retry, and request a fresh sync.
+		m.buf.sbStale = true
+		m.forwardedMouseHeld = false
+		m.lastFailedCols = 0
+		m.lastFailedRows = 0
+		var resyncCmds []runtime.Cmd
+		if m.scrollOffset > 0 || m.mode == modeCopy || m.mode == modeSearch {
+			resyncCmds = append(resyncCmds, m.maybeFetchScrollbackCmd())
+		}
+		if m.stream != nil {
+			resyncCmds = append(resyncCmds, m.listTabsCmd())
+		}
+		return runtime.Batch(resyncCmds...)
+	}
+
+	// Suppress stale in-flight frames from the previous sub-tab while switching.
+	if m.switchingToTabID != 0 {
+		if frame.TabID != 0 && frame.TabID != m.switchingToTabID {
+			return nil
+		}
+		if frame.TabID == m.switchingToTabID {
+			m.switchingToTabID = 0
+		}
+	}
+
+	// Enforce monotonic FeedSeq for non-full incremental frames on the same tab.
+	if !frame.Full && frame.FeedSeq > 0 && m.feedSeq > 0 && frame.FeedSeq < m.feedSeq &&
+		(frame.TabID == 0 || m.activeTabID == 0 || frame.TabID == m.activeTabID) {
+		return nil
+	}
+
 	prevTabID := m.activeTabID
 	prevAlt := m.modes.AltScreen
 
 	sbChanged := m.buf.applyFrame(frame, ctx.Theme)
-	m.feedSeq = frame.FeedSeq
+	if frame.FeedSeq > 0 || frame.Full {
+		m.feedSeq = frame.FeedSeq
+	}
 	m.cursorX = frame.CursorX
 	m.cursorY = frame.CursorY
 	m.modes = frame.Modes
 	m.exited = frame.Exited
 	m.exitCode = frame.ExitCode
+	if m.modes.MouseMode == 0 || m.exited || (frame.TabID != 0 && prevTabID != 0 && frame.TabID != prevTabID) {
+		m.forwardedMouseHeld = false
+	}
 	if frame.Title != "" {
 		m.frameTitle = frame.Title
 	}
@@ -589,6 +641,7 @@ func (m *Model) exitOverlayToLive() {
 	m.hints = nil
 	m.hintInput = ""
 	m.scrollOffset = 0
+	m.forwardedMouseHeld = false
 }
 
 func formatProgressBadge(state uint8, value int) string {
