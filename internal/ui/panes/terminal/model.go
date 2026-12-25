@@ -178,18 +178,22 @@ func (m *Model) PaneUID() string { return m.paneUID }
 
 // Title implements pane.Model.
 func (m *Model) Title() string {
-	base := strings.TrimSpace(m.frameTitle)
+	cwd := ""
+	if m.buf != nil {
+		cwd = m.buf.cwd
+	}
+	base := cleanTermDisplayTitle(m.frameTitle, cwd)
 	if base == "" && m.activeTabIdx >= 0 && m.activeTabIdx < len(m.tabs) {
-		base = strings.TrimSpace(m.tabs[m.activeTabIdx].Title)
+		base = cleanTermDisplayTitle(m.tabs[m.activeTabIdx].Title, cwd)
 	}
 	if base == "" {
-		base = strings.TrimSpace(m.paneTitle)
+		base = cleanTermDisplayTitle(m.paneTitle, cwd)
 	}
 	if base == "" {
-		base = strings.TrimSpace(m.foreground)
+		base = cleanProcessTitle(m.foreground)
 	}
 	if base == "" {
-		base = "Terminal"
+		base = "Term"
 	}
 	if len(m.tabs) > 1 {
 		idx := m.activeTabIdx
@@ -199,6 +203,62 @@ func (m *Model) Title() string {
 		return fmt.Sprintf("%s (%d/%d)", base, idx+1, len(m.tabs))
 	}
 	return base
+}
+
+func cleanTermDisplayTitle(raw, cwd string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" || looksLikeAutoTermRef(t) || looksLikeHostOrPath(t, cwd) {
+		return ""
+	}
+	return t
+}
+
+func cleanProcessTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(s, "/\\"); idx >= 0 && idx+1 < len(s) {
+		s = s[idx+1:]
+	}
+	return strings.TrimPrefix(s, "-")
+}
+
+func looksLikeAutoTermRef(title string) bool {
+	rest, ok := strings.CutPrefix(title, "Term ")
+	if !ok || rest == "" {
+		return false
+	}
+	parts := strings.Split(rest, ":")
+	last := parts[len(parts)-1]
+	if len(last) < 2 || (last[0] != 'p' && last[0] != 'P') {
+		return false
+	}
+	for i := 1; i < len(last); i++ {
+		if last[i] < '0' || last[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func looksLikeHostOrPath(title, cwd string) bool {
+	c := strings.TrimSpace(cwd)
+	if c != "" && (title == c || strings.HasSuffix(title, ":"+c) || strings.HasSuffix(title, ": "+c)) {
+		return true
+	}
+	if title == "~" || strings.HasPrefix(title, "/") || strings.HasPrefix(title, "~/") {
+		return true
+	}
+	if at := strings.IndexByte(title, '@'); at > 0 {
+		if colon := strings.IndexByte(title[at:], ':'); colon > 0 {
+			rest := strings.TrimSpace(title[at+colon+1:])
+			if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "~") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Badge implements pane.Model, surfacing mode badges ([COPY], [HINTS]), exit

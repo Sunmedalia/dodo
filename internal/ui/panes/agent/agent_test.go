@@ -313,7 +313,7 @@ func TestInitialSnapshotFallbackAndHeaderTelemetry(t *testing.T) {
 
 	view := h.ViewText()
 	for _, want := range []string{
-		"● idle",
+		"● dodo-coder",
 		"dodo-coder",
 		"claude-sonnet-4",
 		"code",
@@ -330,6 +330,12 @@ func TestInitialSnapshotFallbackAndHeaderTelemetry(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("rendered view missing %q:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "● idle") {
+		t.Fatalf("idle state should use status light without redundant 'idle' text:\n%s", view)
+	}
+	if ind := m.StatusIndicator(); ind.Glyph != "●" || ind.Label != "" || ind.Tone != "success" {
+		t.Fatalf("idle StatusIndicator = %+v, want green light with empty label", ind)
 	}
 	if m.Title() != "dodo-coder" {
 		t.Fatalf("Title = %q, want dodo-coder", m.Title())
@@ -476,8 +482,11 @@ func TestIncrementalDeltaStreamingAndMarkdownCache(t *testing.T) {
 		},
 	})
 	viewDone := h.ViewText()
-	if !strings.Contains(viewDone, "✓ Bash") || !strings.Contains(viewDone, "● idle") || !strings.Contains(viewDone, "2.4k/900 tok") {
+	if !strings.Contains(viewDone, "✓ Bash") || !strings.Contains(viewDone, "● dodo") || !strings.Contains(viewDone, "2.4k/900 tok") {
 		t.Fatalf("post-completion view mismatch:\n%s", viewDone)
+	}
+	if strings.Contains(viewDone, "● idle") {
+		t.Fatalf("idle state should use green light only without 'idle' word:\n%s", viewDone)
 	}
 
 	// Resync event triggers fallback AgentSnapshot fetch.

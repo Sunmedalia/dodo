@@ -49,12 +49,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	topY := bounds.Y
 	bottomY := bounds.Y + bounds.H
 
-	// 1. Inline metadata bar (1 row) + subtle hairline when vertical space permits.
-	headerRect := layout.Rect{X: bounds.X, Y: topY, W: bounds.W, H: 1}
-	m.renderHeaderBar(canvas, headerRect, th, ctx)
-	topY++
-	if bottomY-topY >= 7 {
-		canvas.DrawHLine(bounds.X, topY, bounds.W, '─', th.RuleStyle())
+	// 1. Inline metadata bar (single-pane only; multi-pane uses the shell pane header bar).
+	if !ctx.MultiPane {
+		headerRect := layout.Rect{X: bounds.X, Y: topY, W: bounds.W, H: 1}
+		m.renderHeaderBar(canvas, headerRect, th, ctx)
 		topY++
 	}
 
@@ -158,26 +156,38 @@ func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.The
 		}
 	}
 
-	// Left side: quiet colored status dot + title (single-pane only) + model + mode.
+	// Left side: status light + title + optional non-idle state label.
 	x := rect.X + 1
 	limitX := max(x, rightX-1)
+
+	title := m.Title()
+	if title == "Agent" && strings.TrimSpace(ctx.Title) != "" {
+		title = strings.TrimSpace(ctx.Title)
+	}
 
 	stateIcon, stateLabel, stateTone := m.headerStateChip()
 	if x < limitX {
 		if len(m.permissions) > 0 {
 			x += kit.DrawBadge(c, x, rect.Y, limitX-x, stateIcon+" "+stateLabel, stateTone, th) + 1
+			if title != "" && x < limitX {
+				c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
+			}
 		} else {
-			x += kit.DrawStatusChip(c, x, rect.Y, limitX-x, stateIcon, stateLabel, stateTone, th) + 1
-		}
-	}
-
-	if !ctx.MultiPane {
-		title := m.Title()
-		if title == "Agent" && strings.TrimSpace(ctx.Title) != "" {
-			title = strings.TrimSpace(ctx.Title)
-		}
-		if title != "" && x < limitX {
-			c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
+			x += kit.DrawStatusChip(c, x, rect.Y, limitX-x, stateIcon, "", stateTone, th) + 1
+			if title != "" && x < limitX {
+				x += c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
+			}
+			if stateLabel != "" && x+2 < limitX {
+				suffix := stateLabel
+				if title != "" {
+					suffix = " · " + stateLabel
+				}
+				lblSt := th.StatusChipStyle(kit.ToneColor(stateTone, th))
+				if stateTone == kit.ToneError || stateTone == kit.ToneWarning {
+					lblSt = lblSt.Bold(true)
+				}
+				c.DrawTextEllipsis(x, rect.Y, limitX-x, suffix, lblSt)
+			}
 		}
 	}
 }
@@ -199,7 +209,7 @@ func (m *Model) headerStateChip() (icon, label string, tone kit.BadgeTone) {
 	if m.lastError != "" {
 		return "✗", "error", kit.ToneError
 	}
-	return "●", "idle", kit.ToneSuccess
+	return "●", "", kit.ToneSuccess
 }
 
 func (m *Model) formatTelemetry() string {

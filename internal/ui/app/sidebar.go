@@ -249,10 +249,7 @@ func agentAttentionRank(p appport.PaneInfo) int {
 }
 
 func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, zoomUID string) sidebarRow {
-	title := p.Title
-	if title == "" {
-		title = defaultTitleForKind(p.Kind)
-	}
+	title := displayPaneTitle(p, m.panes[p.UID])
 	state := p.AgentState
 	if p.AgentTurnActive && state == "" {
 		state = "running"
@@ -375,17 +372,15 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	x := rect.X
 	endX := rect.X + rect.W
 
-	// Right-aligned "+" create workspace button.
-	plusW := kit.MeasureButton("+")
-	if endX-plusW > x+8 {
+	// Right-aligned "+" create workspace button (compact when narrow so "Spaces Agents +" fits untruncated).
+	plusW := compactIconWidth("+")
+	if rect.W >= 20 && endX-plusW-1 > x+8 {
+		px := endX - plusW - 1
+		m.drawCompactIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
+		endX = px
+	} else if endX-plusW > x+8 {
 		px := endX - plusW
-		kit.DrawButton(c, hm, px, rect.Y, plusW, kit.ButtonSpec{
-			ID:      "sidebar:new_ws_top",
-			Label:   "+",
-			Tone:    kit.ToneNeutral,
-			Hovered: m.hoverHitID == "sidebar:new_ws_top",
-			ZIndex:  6,
-		}, th)
+		m.drawCompactIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
 		endX = px
 	}
 

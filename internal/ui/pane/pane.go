@@ -14,6 +14,21 @@ type Hint struct {
 	Label string
 }
 
+// StatusIndicator describes a compact status light and optional short state
+// label surfaced in the workbench multi-pane header bar. When Label is empty
+// (e.g. idle/ready), only the colored indicator glyph is shown.
+type StatusIndicator struct {
+	Glyph string
+	Label string
+	Tone  string // "success" | "info" | "warning" | "error" | ""
+}
+
+// StatusIndicatorProvider is an optional interface implemented by panes that
+// expose a live status indicator light for the workbench pane header bar.
+type StatusIndicatorProvider interface {
+	StatusIndicator() StatusIndicator
+}
+
 // Context carries immutable frame-scoped pane metadata and host callbacks
 // passed into every Update/View call on a pane.Model.
 type Context struct {

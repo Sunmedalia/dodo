@@ -146,7 +146,7 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		PaneID:      info.PaneID,
 		PaneUID:     info.UID,
 		WorkspaceID: info.WorkspaceID,
-		Title:       info.Title,
+		Title:       displayPaneTitle(info, m.panes[info.UID]),
 		Focused:     focused,
 		Zoomed:      zoomed,
 		MultiPane:   m.isMultiPaneTab(),

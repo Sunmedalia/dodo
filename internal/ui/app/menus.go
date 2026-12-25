@@ -259,7 +259,7 @@ func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int
 			continue
 		}
 		icon := "●"
-		det := "idle"
+		det := ""
 		if p.PendingPermissions > 0 {
 			icon = "⚠"
 			det = fmt.Sprintf("%d pending", p.PendingPermissions)
@@ -267,10 +267,7 @@ func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int
 			icon = "◐"
 			det = "running"
 		}
-		lbl := p.Title
-		if lbl == "" {
-			lbl = "dodo"
-		}
+		lbl := displayPaneTitle(p, m.panes[p.UID])
 		items = append(items, kit.MenuItem{
 			ID:      "agent:jump:" + p.UID,
 			Label:   lbl,
@@ -341,10 +338,7 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 		{Divider: true},
 		{ID: "pane:close", Label: "Close", Icon: "×", Shortcut: "^B x", Tone: kit.ToneError, Data: data},
 	}
-	title := info.Title
-	if title == "" {
-		title = defaultTitleForKind(info.Kind)
-	}
+	title := displayPaneTitle(info, m.panes[info.UID])
 	m.contextMenu.Open(title, anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
 }

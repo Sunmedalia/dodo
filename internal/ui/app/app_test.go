@@ -810,10 +810,13 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 	h.Draw()
 
 	view := h.ViewText()
-	for _, want := range []string{"DODO", "main-app", "feat/u2", "connected", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
+	for _, want := range []string{"DODO", "main-app", "feat/u2", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected workbench view to contain %q", want)
 		}
+	}
+	if strings.Contains(h.RowText(0), "connected") {
+		t.Fatalf("healthy TopBar should omit noisy 'connected' text, got %q", h.RowText(0))
 	}
 
 	// 1. Click inside pn_term -> focuses pn_term and forwards MouseMsg.

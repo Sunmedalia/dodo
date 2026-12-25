@@ -10,6 +10,7 @@ import (
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/store"
+	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -151,76 +152,62 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		x++
 	}
 
-	// Right-aligned quiet controls: Theme icon, compact connection chip, single-pane split buttons.
+	// Right-aligned quiet controls: Theme icon, degraded connection status (hidden when connected),
+	// and single-pane split/unzoom icons.
 	rightX := endX
+	if rightX > x+6 {
+		rightX-- // 1-cell breathing margin on far right
+	}
 
 	themeIcon := m.themeIconGlyph()
-	themeW := kit.MeasureButton(themeIcon)
+	themeW := compactIconWidth(themeIcon)
 	if rightX-themeW > x+4 {
-		tx := rightX - themeW
-		kit.DrawButton(c, hm, tx, rect.Y, themeW, kit.ButtonSpec{
-			ID:      "topbar:theme",
-			Label:   themeIcon,
-			Tone:    kit.ToneNeutral,
-			Hovered: m.hoverHitID == "topbar:theme",
-			ZIndex:  10,
-		}, th)
-		rightX = tx
+		rightX -= themeW
+		m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:theme", themeIcon, kit.ToneNeutral, false, 10)
 	}
 
 	connIcon, connLabel, connTone := m.connectionStatus()
-	connText := connIcon + " " + connLabel
-	connW := render.MeasureWidth(connText)
-	if rightX-connW-2 > x+8 {
-		cx := rightX - connW - 1
-		kit.DrawStatusChip(c, cx, rect.Y, connW, connIcon, connLabel, connTone, th)
-		rightX = cx - 1
-	} else if rightX-2 > x+4 {
-		cx := rightX - 2
-		kit.DrawStatusChip(c, cx, rect.Y, 1, connIcon, "", connTone, th)
-		rightX = cx - 1
+	if connIcon != "" || connLabel != "" {
+		connText := connIcon
+		if connLabel != "" {
+			connText = connIcon + " " + connLabel
+		}
+		connW := render.MeasureWidth(connText)
+		if rightX-connW-2 > x+8 {
+			cx := rightX - connW - 1
+			kit.DrawStatusChip(c, cx, rect.Y, connW, connIcon, connLabel, connTone, th)
+			rightX = cx - 1
+		} else if connIcon != "" && rightX-2 > x+4 {
+			cx := rightX - 2
+			kit.DrawStatusChip(c, cx, rect.Y, 1, connIcon, "", connTone, th)
+			rightX = cx - 1
+		}
 	}
 
 	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⬓) and Unzoom (⤢) buttons.
 	if !m.isMultiPaneTab() && m.store.FocusedPane() != nil {
+		if rightX > x+8 {
+			rightX--
+		}
 		if m.store.EffectiveZoomPaneUID() != "" {
-			unzoomW := kit.MeasureButton("⤢")
+			unzoomW := compactIconWidth("⤢")
 			if rightX-unzoomW > x+6 {
-				ux := rightX - unzoomW
-				kit.DrawButton(c, hm, ux, rect.Y, unzoomW, kit.ButtonSpec{
-					ID:      "topbar:unzoom",
-					Label:   "⤢",
-					Tone:    kit.ToneWarning,
-					Hovered: m.hoverHitID == "topbar:unzoom",
-					Active:  true,
-					ZIndex:  10,
-				}, th)
-				rightX = ux
+				rightX -= unzoomW
+				m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:unzoom", "⤢", kit.ToneWarning, true, 10)
 			}
 		}
-		splitDownW := kit.MeasureButton("⬓")
+		splitDownW := compactIconWidth("⬓")
 		if rightX-splitDownW > x+6 {
-			sx := rightX - splitDownW
-			kit.DrawButton(c, hm, sx, rect.Y, splitDownW, kit.ButtonSpec{
-				ID:      "topbar:split_down",
-				Label:   "⬓",
-				Tone:    kit.ToneNeutral,
-				Hovered: m.hoverHitID == "topbar:split_down",
-				ZIndex:  10,
-			}, th)
-			rightX = sx
+			rightX -= splitDownW
+			m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:split_down", "⬓", kit.ToneNeutral, false, 10)
 		}
-		splitRightW := kit.MeasureButton("◫")
+		splitRightW := compactIconWidth("◫")
 		if rightX-splitRightW > x+6 {
-			sx := rightX - splitRightW
-			kit.DrawButton(c, hm, sx, rect.Y, splitRightW, kit.ButtonSpec{
-				ID:      "topbar:split_right",
-				Label:   "◫",
-				Tone:    kit.ToneNeutral,
-				Hovered: m.hoverHitID == "topbar:split_right",
-				ZIndex:  10,
-			}, th)
-			rightX = sx - 1
+			rightX -= splitRightW
+			m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:split_right", "◫", kit.ToneNeutral, false, 10)
+		}
+		if rightX > x+2 {
+			rightX--
 		}
 	}
 
@@ -272,7 +259,7 @@ func (m *WorkbenchModel) themeIconGlyph() string {
 func (m *WorkbenchModel) connectionStatus() (icon, label string, tone kit.BadgeTone) {
 	switch m.store.ConnState {
 	case store.ConnConnected:
-		return "●", "connected", kit.ToneSuccess
+		return "", "", kit.ToneSuccess
 	case store.ConnConnecting:
 		return "◐", "connecting", kit.ToneWarning
 	case store.ConnReconnecting:
@@ -282,7 +269,7 @@ func (m *WorkbenchModel) connectionStatus() (icon, label string, tone kit.BadgeT
 		return "◐", "reconnecting", kit.ToneWarning
 	default:
 		if m.store.HasSnapshot && m.store.LastError == nil {
-			return "●", "connected", kit.ToneSuccess
+			return "", "", kit.ToneSuccess
 		}
 		if !m.store.HasSnapshot && m.store.LastError == nil {
 			return "◐", "connecting", kit.ToneWarning
@@ -416,45 +403,56 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 	}
 	x++
 
-	// Right-aligned hoverable action buttons: [◫] split right, [⬓] split down, [⤢] zoom, [×] close.
-	drawIcon := func(id, glyph string, tone kit.BadgeTone, active bool) {
-		bw := kit.MeasureButton(glyph)
-		if rightX-bw <= x+4 {
-			return
+	// Reveal compact action icons only on the focused pane or when hovering the header.
+	headerHovered := m.overlay == overlayNone && m.hasHover && rect.Contains(m.hoverX, m.hoverY)
+	if focused || headerHovered || zoomed {
+		if rightX > x+6 {
+			rightX-- // 1-cell breathing margin before vertical divider or edge
 		}
-		rightX -= bw
-		kit.DrawButton(c, hm, rightX, rect.Y, bw, kit.ButtonSpec{
-			ID:      id,
-			Label:   glyph,
-			Tone:    tone,
-			Hovered: m.hoverHitID == id,
-			Active:  active,
-			ZIndex:  baseZ + 5,
-		}, th)
-	}
-	drawIcon("pane:close:"+info.UID, "×", kit.ToneError, false)
-	drawIcon("pane:zoom:"+info.UID, "⤢", kit.ToneWarning, zoomed)
-	drawIcon("pane:split_h:"+info.UID, "⬓", kit.ToneNeutral, false)
-	drawIcon("pane:split_v:"+info.UID, "◫", kit.ToneNeutral, false)
-
-	// Left-aligned quiet kind glyph + title + quiet live badge.
-	glyph := paneKindGlyph(info.Kind)
-	glyphFG := th.TextMuted
-	if focused {
-		glyphFG = th.TextSecondary
-	}
-	if x+2 < rightX {
-		c.DrawText(x, rect.Y, 2, glyph+" ", tcell.StyleDefault.Foreground(glyphFG).Background(th.Surface0))
-		x += 2
+		drawIcon := func(id, glyph string, tone kit.BadgeTone, active bool) {
+			bw := compactIconWidth(glyph)
+			if rightX-bw <= x+4 {
+				return
+			}
+			rightX -= bw
+			m.drawCompactIconButton(c, hm, rightX, rect.Y, id, glyph, tone, active, baseZ+5)
+		}
+		drawIcon("pane:close:"+info.UID, "×", kit.ToneError, false)
+		drawIcon("pane:zoom:"+info.UID, "⤢", kit.ToneWarning, zoomed)
+		drawIcon("pane:split_h:"+info.UID, "⬓", kit.ToneNeutral, false)
+		drawIcon("pane:split_v:"+info.UID, "◫", kit.ToneNeutral, false)
+		if rightX > x+2 {
+			rightX--
+		}
+	} else if rightX > x+1 {
+		rightX--
 	}
 
-	title := info.Title
-	if title == "" && pm != nil {
-		title = pm.Title()
+	// Left-aligned status light (for agents) or quiet kind glyph + clean display title.
+	ind, hasInd := m.paneHeaderStatus(info, pm)
+	if hasInd {
+		glyphFG := statusToneColor(ind.Tone, th)
+		if x+2 < rightX {
+			st := th.StatusChipStyle(glyphFG)
+			if ind.Tone == "warning" || ind.Tone == "error" {
+				st = st.Bold(true)
+			}
+			c.DrawText(x, rect.Y, 2, ind.Glyph+" ", st)
+			x += 2
+		}
+	} else {
+		glyph := paneKindGlyph(info.Kind)
+		glyphFG := th.TextMuted
+		if focused {
+			glyphFG = th.TextSecondary
+		}
+		if x+2 < rightX {
+			c.DrawText(x, rect.Y, 2, glyph+" ", tcell.StyleDefault.Foreground(glyphFG).Background(th.Surface0))
+			x += 2
+		}
 	}
-	if title == "" {
-		title = defaultTitleForKind(info.Kind)
-	}
+
+	title := displayPaneTitle(info, pm)
 	if x < rightX {
 		titleSt := th.MutedStyle()
 		if focused {
@@ -463,19 +461,131 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 		x += c.DrawTextEllipsis(x, rect.Y, rightX-x, title, titleSt)
 	}
 
-	if pm != nil {
-		if badge := strings.TrimSpace(pm.Badge()); badge != "" && x+2 < rightX {
-			x++
-			badgeSt := th.MutedStyle()
-			if strings.Contains(badge, "⚠") || strings.Contains(badge, "COPY") {
+	badgeText := ""
+	badgeSt := th.MutedStyle()
+	isAgentKind := strings.EqualFold(strings.TrimSpace(info.Kind), "agent")
+	if pm != nil && !isAgentKind {
+		if b := strings.TrimSpace(pm.Badge()); b != "" {
+			badgeText = b
+			if strings.Contains(b, "⚠") || strings.Contains(b, "COPY") {
 				badgeSt = th.WarningStyle().Bold(true)
-			} else if strings.Contains(badge, "error") || strings.Contains(badge, "EXITED") {
+			} else if strings.Contains(b, "error") || strings.Contains(b, "EXITED") {
 				badgeSt = th.ErrorStyle()
-			} else if strings.Contains(badge, "thinking") {
+			} else if strings.Contains(b, "thinking") {
 				badgeSt = th.InfoStyle()
 			}
-			c.DrawTextEllipsis(x, rect.Y, rightX-x, "· "+badge, badgeSt)
 		}
+	}
+	if badgeText == "" && hasInd && ind.Label != "" {
+		badgeText = ind.Label
+		badgeSt = th.StatusChipStyle(statusToneColor(ind.Tone, th))
+		if ind.Tone == "warning" || ind.Tone == "error" {
+			badgeSt = badgeSt.Bold(true)
+		}
+	}
+	if badgeText != "" && x+3 < rightX {
+		c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+badgeText, badgeSt)
+	}
+}
+
+func compactIconWidth(glyph string) int {
+	gw := render.MeasureWidth(glyph)
+	if gw < 1 {
+		gw = 1
+	}
+	return gw + 1
+}
+
+// drawCompactIconButton renders a quiet 2-cell icon button (" " + glyph) with
+// muted ink at rest and a crisp Surface2 highlight on hover.
+func (m *WorkbenchModel) drawCompactIconButton(
+	c *render.Canvas,
+	hm *render.HitMap,
+	x, y int,
+	id, glyph string,
+	tone kit.BadgeTone,
+	active bool,
+	zIndex int,
+) {
+	th := m.theme
+	gw := max(1, render.MeasureWidth(glyph))
+	bw := gw + 1
+	hovered := m.hoverHitID == id
+	st := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0)
+	switch {
+	case active:
+		st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.SurfaceAccent).Bold(true)
+	case hovered:
+		fg := th.TextPrimary
+		if tone == kit.ToneError {
+			fg = th.Error
+		}
+		st = tcell.StyleDefault.Foreground(fg).Background(th.Surface2).Bold(true)
+	}
+	c.SetCell(x, y, ' ', th.BaseStyle())
+	c.DrawText(x+1, y, gw, glyph, st)
+	if hm != nil && id != "" {
+		hm.Add(render.HitTarget{
+			Rect:   layout.Rect{X: x, Y: y, W: bw, H: 1},
+			Kind:   render.HitButton,
+			ID:     id,
+			ZIndex: zIndex,
+		})
+	}
+}
+
+func (m *WorkbenchModel) paneHeaderStatus(info appport.PaneInfo, pm pane.Model) (pane.StatusIndicator, bool) {
+	if sp, ok := pm.(pane.StatusIndicatorProvider); ok {
+		ind := sp.StatusIndicator()
+		if ind.Glyph != "" {
+			return ind, true
+		}
+	}
+	kind := strings.ToLower(strings.TrimSpace(info.Kind))
+	if kind == "agent" {
+		if info.PendingPermissions > 0 {
+			lbl := "approval"
+			if info.PendingPermissions > 1 {
+				lbl = fmt.Sprintf("approval (%d)", info.PendingPermissions)
+			}
+			return pane.StatusIndicator{Glyph: "⚠", Label: lbl, Tone: "warning"}, true
+		}
+		if info.AgentTurnActive || strings.EqualFold(info.AgentState, "running") || strings.EqualFold(info.AgentState, "thinking") {
+			return pane.StatusIndicator{Glyph: "◐", Label: "thinking", Tone: "info"}, true
+		}
+		if strings.EqualFold(info.AgentState, "error") {
+			return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}, true
+		}
+		return pane.StatusIndicator{Glyph: "●", Tone: "success"}, true
+	}
+	if (kind == "terminal" || kind == "term" || kind == "shell") && strings.TrimSpace(info.ExternalAgent) != "" {
+		st := strings.ToLower(strings.TrimSpace(info.ExternalState))
+		switch {
+		case info.PendingPermissions > 0 || st == "permission":
+			return pane.StatusIndicator{Glyph: "⚠", Label: "approval", Tone: "warning"}, true
+		case st == "running":
+			return pane.StatusIndicator{Glyph: "◐", Label: "running", Tone: "info"}, true
+		case st == "error":
+			return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}, true
+		default:
+			return pane.StatusIndicator{Glyph: "●", Tone: "success"}, true
+		}
+	}
+	return pane.StatusIndicator{}, false
+}
+
+func statusToneColor(tone string, th theme.Theme) tcell.Color {
+	switch tone {
+	case "success":
+		return th.Success
+	case "info":
+		return th.Info
+	case "warning":
+		return th.Warning
+	case "error":
+		return th.Error
+	default:
+		return th.TextSecondary
 	}
 }
 

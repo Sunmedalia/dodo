@@ -248,6 +248,43 @@ func (m *Model) Badge() string {
 	return ""
 }
 
+// StatusIndicator implements pane.StatusIndicatorProvider so the workbench
+// multi-pane header bar shows a clean colored status light (green dot only
+// when idle, without noisy "idle" text).
+func (m *Model) StatusIndicator() pane.StatusIndicator {
+	if m == nil {
+		return pane.StatusIndicator{Glyph: "●", Tone: "success"}
+	}
+	if len(m.permissions) > 0 {
+		lbl := "approval"
+		if len(m.permissions) > 1 {
+			lbl = fmt.Sprintf("approval (%d)", len(m.permissions))
+		}
+		return pane.StatusIndicator{Glyph: "⚠", Label: lbl, Tone: "warning"}
+	}
+	if m.turnActive {
+		lbl := strings.TrimSpace(m.state)
+		if lbl == "" || strings.EqualFold(lbl, "idle") || strings.EqualFold(lbl, "running") || strings.EqualFold(lbl, "active") {
+			lbl = "thinking"
+		}
+		if m.queuedCount > 0 {
+			lbl = fmt.Sprintf("%s · ◷ %d", lbl, m.queuedCount)
+		}
+		return pane.StatusIndicator{Glyph: m.spinnerGlyph(), Label: lbl, Tone: "info"}
+	}
+	if m.lastError != "" {
+		return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}
+	}
+	if m.queuedCount > 0 {
+		qLbl := "Queued"
+		if m.queuedCount > 1 {
+			qLbl = fmt.Sprintf("Queued %d", m.queuedCount)
+		}
+		return pane.StatusIndicator{Glyph: "●", Label: qLbl, Tone: "success"}
+	}
+	return pane.StatusIndicator{Glyph: "●", Tone: "success"}
+}
+
 // AcceptsRawKeys implements pane.Model.
 // Returns true while the composer, inline search bar, or an inline picker is active
 // so typing, Ctrl+C, Esc, and shortcuts flow directly into the pane while Ctrl+B
