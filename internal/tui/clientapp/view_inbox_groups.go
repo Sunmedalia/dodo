@@ -4,12 +4,26 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
+	"github.com/gdamore/tcell/v3"
 )
 
-// groupsViewController holds client-isolated state for group member management.
-type groupsViewController struct {
+// groupsInboxView is a cohesive, independently testable sub-view for Multi-Agent
+// Groups and Shared Inbox depending strictly on appport.GroupPort, optional
+// appport.GroupMemberPort, and appport.InboxPort.
+type groupsInboxView struct {
+	mu                sync.RWMutex
+	groupsPort        appport.GroupPort
+	membersPort       appport.GroupMemberPort
+	inboxPort         appport.InboxPort
+	cb                viewCallbacks
+	inbox             appport.InboxListResult
+	selectedInboxIdx  int
+	groups            []appport.GroupSummary
+	selectedGroupIdx  int
+	groupDetail       appport.GroupDetailResult
 	includeArchived   bool
 	focusMembers      bool
 	selectedMemberIdx int
@@ -17,47 +31,82 @@ type groupsViewController struct {
 	showingCandidates bool
 }
 
-func (a *App) groupMembersPort() appport.GroupMemberPort {
-	if a.client.GroupMembers != nil {
-		return a.client.GroupMembers
+func newGroupsInboxView(groups appport.GroupPort, members appport.GroupMemberPort, inbox appport.InboxPort, cb viewCallbacks) *groupsInboxView {
+	return &groupsInboxView{
+		groupsPort:  groups,
+		membersPort: members,
+		inboxPort:   inbox,
+		cb:          cb,
 	}
-	if mp, ok := a.client.Groups.(appport.GroupMemberPort); ok {
+}
+
+func (v *groupsInboxView) members() appport.GroupMemberPort {
+	if v.membersPort != nil {
+		return v.membersPort
+	}
+	if mp, ok := v.groupsPort.(appport.GroupMemberPort); ok {
 		return mp
 	}
 	return nil
 }
 
+// Selection returns the current Inbox and Group cursor indices.
+func (v *groupsInboxView) Selection() (inboxIdx, groupIdx int) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.selectedInboxIdx, v.selectedGroupIdx
+}
+
+// InboxSnapshot returns a thread-safe copy of the loaded inbox list.
+func (v *groupsInboxView) InboxSnapshot() appport.InboxListResult {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	cp := v.inbox
+	cp.Messages = append([]appport.InboxMessage(nil), cp.Messages...)
+	return cp
+}
+
+// GroupDetail returns a thread-safe copy of the currently loaded group detail.
+func (v *groupsInboxView) GroupDetail() appport.GroupDetailResult {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	cp := v.groupDetail
+	cp.Members = append([]appport.GroupMemberSummary(nil), cp.Members...)
+	cp.Messages = append([]appport.GroupMessageSummary(nil), cp.Messages...)
+	return cp
+}
+
 // RefreshInbox loads shared inbox messages via appport.InboxPort.
-func (a *App) RefreshInbox(ctx context.Context) error {
-	if a.client.Inbox == nil {
+func (v *groupsInboxView) RefreshInbox(ctx context.Context) error {
+	if v.inboxPort == nil {
 		return nil
 	}
-	res, err := a.client.Inbox.ListInbox(ctx, appport.InboxListRequest{
+	res, err := v.inboxPort.ListInbox(ctx, appport.InboxListRequest{
 		AllWorkspaces: true,
 		Limit:         100,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.inbox = res
-	if a.view.SelectedInboxIdx >= len(res.Messages) {
-		a.view.SelectedInboxIdx = max(0, len(res.Messages)-1)
+	v.mu.Lock()
+	v.inbox = res
+	if v.selectedInboxIdx >= len(res.Messages) {
+		v.selectedInboxIdx = max(0, len(res.Messages)-1)
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 	return nil
 }
 
 // AckSelectedInbox marks the currently selected inbox message as read.
-func (a *App) AckSelectedInbox(ctx context.Context) error {
-	if a.client.Inbox == nil {
+func (v *groupsInboxView) AckSelectedInbox(ctx context.Context) error {
+	if v.inboxPort == nil {
 		return appport.NewError(appport.CodeUnavailable, "inbox port unavailable")
 	}
-	a.mu.RLock()
-	idx := a.view.SelectedInboxIdx
-	msgs := a.inbox.Messages
-	a.mu.RUnlock()
+	v.mu.RLock()
+	idx := v.selectedInboxIdx
+	msgs := v.inbox.Messages
+	v.mu.RUnlock()
 	if idx < 0 || idx >= len(msgs) {
 		return appport.NewError(appport.CodeNotFound, "no inbox message selected")
 	}
@@ -68,187 +117,208 @@ func (a *App) AckSelectedInbox(ctx context.Context) error {
 	} else {
 		req.IDs = []uint64{m.ID}
 	}
-	if _, err := a.client.Inbox.AckInbox(ctx, req); err != nil {
-		a.setError(err)
+	if _, err := v.inboxPort.AckInbox(ctx, req); err != nil {
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Marked inbox message read")
-	a.mu.Unlock()
-	return a.RefreshInbox(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Marked inbox message read")
+	return v.RefreshInbox(ctx)
+}
+
+// HandleInboxKey processes single-rune shortcuts for the Inbox view.
+func (v *groupsInboxView) HandleInboxKey(ctx context.Context, str string) bool {
+	switch str {
+	case "a":
+		_ = v.AckSelectedInbox(ctx)
+		return true
+	case "r":
+		_ = v.RefreshInbox(ctx)
+		return true
+	}
+	return false
+}
+
+// MoveInboxSelection adjusts the selected inbox message index.
+func (v *groupsInboxView) MoveInboxSelection(delta int) {
+	v.mu.Lock()
+	if n := len(v.inbox.Messages); n > 0 {
+		v.selectedInboxIdx = max(0, min(n-1, v.selectedInboxIdx+delta))
+	}
+	v.mu.Unlock()
 }
 
 // RefreshGroups loads project groups and the selected group's recent messages via appport.GroupPort.
-func (a *App) RefreshGroups(ctx context.Context) error {
-	if a.client.Groups == nil {
+func (v *groupsInboxView) RefreshGroups(ctx context.Context) error {
+	if v.groupsPort == nil {
 		return nil
 	}
-	a.mu.RLock()
-	includeArchived := a.groupCtrl.includeArchived
-	a.mu.RUnlock()
+	v.mu.RLock()
+	includeArchived := v.includeArchived
+	v.mu.RUnlock()
 
-	listed, err := a.client.Groups.ListGroups(ctx, includeArchived)
+	listed, err := v.groupsPort.ListGroups(ctx, includeArchived)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.groups = listed.Groups
+	v.mu.Lock()
+	v.groups = listed.Groups
 	if len(listed.Groups) == 0 {
-		a.view.SelectedGroupIdx = 0
-		a.groupDetail = appport.GroupDetailResult{}
-		a.groupCtrl.selectedMemberIdx = 0
-		a.mu.Unlock()
+		v.selectedGroupIdx = 0
+		v.groupDetail = appport.GroupDetailResult{}
+		v.selectedMemberIdx = 0
+		v.mu.Unlock()
 		return nil
 	}
-	if a.view.SelectedGroupIdx >= len(listed.Groups) {
-		a.view.SelectedGroupIdx = len(listed.Groups) - 1
+	if v.selectedGroupIdx >= len(listed.Groups) {
+		v.selectedGroupIdx = len(listed.Groups) - 1
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 
-	a.loadSelectedGroupDetail(ctx)
+	v.loadSelectedGroupDetail(ctx)
 	return nil
 }
 
-func (a *App) selectedGroupID() string {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	idx := a.view.SelectedGroupIdx
-	if idx >= 0 && idx < len(a.groups) {
-		return a.groups[idx].ID
+func (v *groupsInboxView) selectedGroupID() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	idx := v.selectedGroupIdx
+	if idx >= 0 && idx < len(v.groups) {
+		return v.groups[idx].ID
 	}
 	return ""
 }
 
-func (a *App) loadSelectedGroupDetail(ctx context.Context) {
-	if a.client.Groups == nil {
+func (v *groupsInboxView) loadSelectedGroupDetail(ctx context.Context) {
+	if v.groupsPort == nil {
 		return
 	}
-	groupID := a.selectedGroupID()
+	groupID := v.selectedGroupID()
 	if groupID == "" {
-		a.mu.Lock()
-		a.groupDetail = appport.GroupDetailResult{}
-		a.groupCtrl.selectedMemberIdx = 0
-		a.mu.Unlock()
+		v.mu.Lock()
+		v.groupDetail = appport.GroupDetailResult{}
+		v.selectedMemberIdx = 0
+		v.mu.Unlock()
 		return
 	}
-	detail, err := a.client.Groups.GetGroup(ctx, groupID, 40)
+	detail, err := v.groupsPort.GetGroup(ctx, groupID, 40)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return
 	}
-	a.mu.Lock()
-	if a.view.SelectedGroupIdx >= 0 && a.view.SelectedGroupIdx < len(a.groups) && a.groups[a.view.SelectedGroupIdx].ID == groupID {
-		a.groupDetail = detail
-		if a.groupCtrl.selectedMemberIdx >= len(detail.Members) {
-			a.groupCtrl.selectedMemberIdx = max(0, len(detail.Members)-1)
+	v.mu.Lock()
+	if v.selectedGroupIdx >= 0 && v.selectedGroupIdx < len(v.groups) && v.groups[v.selectedGroupIdx].ID == groupID {
+		v.groupDetail = detail
+		if v.selectedMemberIdx >= len(detail.Members) {
+			v.selectedMemberIdx = max(0, len(detail.Members)-1)
 		}
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 }
 
-// GroupDetail returns a thread-safe copy of the currently loaded group detail.
-func (a *App) GroupDetail() appport.GroupDetailResult {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	cp := a.groupDetail
-	cp.Members = append([]appport.GroupMemberSummary(nil), cp.Members...)
-	cp.Messages = append([]appport.GroupMessageSummary(nil), cp.Messages...)
-	return cp
+// CreateGroup creates a new group channel and refreshes the group list.
+func (v *groupsInboxView) CreateGroup(ctx context.Context, name string) error {
+	if v.groupsPort == nil || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	if _, err := v.groupsPort.CreateGroup(ctx, appport.GroupCreateRequest{Name: name}); err != nil {
+		v.cb.err(err)
+		return err
+	}
+	v.cb.notice("Created group #" + name)
+	return v.RefreshGroups(ctx)
 }
 
 // PostSelectedGroupMessage posts body to the currently selected group channel.
-func (a *App) PostSelectedGroupMessage(ctx context.Context, body string) error {
-	if a.client.Groups == nil {
+func (v *groupsInboxView) PostSelectedGroupMessage(ctx context.Context, body string) error {
+	if v.groupsPort == nil {
 		return appport.NewError(appport.CodeUnavailable, "group port unavailable")
 	}
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return nil
 	}
-	groupID := a.selectedGroupID()
+	groupID := v.selectedGroupID()
 	if groupID == "" {
 		err := appport.NewError(appport.CodeNotFound, "no group selected")
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	if _, err := a.client.Groups.PostGroupMessage(ctx, appport.GroupPostRequest{
+	if _, err := v.groupsPort.PostGroupMessage(ctx, appport.GroupPostRequest{
 		Group: groupID,
 		Body:  body,
 	}); err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Posted message to group")
-	a.mu.Unlock()
-	return a.RefreshGroups(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Posted message to group")
+	return v.RefreshGroups(ctx)
 }
 
 // RefreshGroupCandidates loads discoverable agent candidates eligible to join the selected group.
-func (a *App) RefreshGroupCandidates(ctx context.Context) ([]appport.GroupCandidate, error) {
-	mp := a.groupMembersPort()
+func (v *groupsInboxView) RefreshGroupCandidates(ctx context.Context) ([]appport.GroupCandidate, error) {
+	mp := v.members()
 	if mp == nil {
 		return nil, appport.NewError(appport.CodeUnavailable, "group member port unavailable")
 	}
-	groupID := a.selectedGroupID()
+	groupID := v.selectedGroupID()
 	if groupID == "" {
 		return nil, appport.NewError(appport.CodeNotFound, "no group selected")
 	}
 	cands, err := mp.ListGroupCandidates(ctx, groupID)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return nil, err
 	}
-	a.mu.Lock()
-	a.groupCtrl.candidates = cands
-	a.groupCtrl.showingCandidates = true
-	a.groupCtrl.focusMembers = true
-	a.groupCtrl.selectedMemberIdx = 0
-	a.lastErr = ""
-	a.mu.Unlock()
+	v.mu.Lock()
+	v.candidates = cands
+	v.showingCandidates = true
+	v.focusMembers = true
+	v.selectedMemberIdx = 0
+	v.mu.Unlock()
+	v.cb.clearErr()
 	return cands, nil
 }
 
 // AddMemberToSelectedGroup adds or attaches a member to the currently selected group.
-func (a *App) AddMemberToSelectedGroup(ctx context.Context, req appport.GroupAddMemberRequest) (appport.GroupMemberSummary, error) {
-	mp := a.groupMembersPort()
+func (v *groupsInboxView) AddMemberToSelectedGroup(ctx context.Context, req appport.GroupAddMemberRequest) (appport.GroupMemberSummary, error) {
+	mp := v.members()
 	if mp == nil {
 		return appport.GroupMemberSummary{}, appport.NewError(appport.CodeUnavailable, "group member port unavailable")
 	}
 	if req.Group == "" {
-		req.Group = a.selectedGroupID()
+		req.Group = v.selectedGroupID()
 	}
 	if req.Group == "" {
 		return appport.GroupMemberSummary{}, appport.NewError(appport.CodeNotFound, "no group selected")
 	}
 	mem, err := mp.AddGroupMember(ctx, req)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return appport.GroupMemberSummary{}, err
 	}
-	a.mu.Lock()
-	a.groupCtrl.showingCandidates = false
-	a.lastErr = ""
-	a.setToastLocked("Added @" + mem.Alias + " to group")
-	a.mu.Unlock()
-	_ = a.RefreshGroups(ctx)
+	v.mu.Lock()
+	v.showingCandidates = false
+	v.mu.Unlock()
+	v.cb.clearErr()
+	v.cb.notice("Added @" + mem.Alias + " to group")
+	_ = v.RefreshGroups(ctx)
 	return mem, nil
 }
 
 // RemoveSelectedGroupMember removes the currently highlighted member from the selected group.
-func (a *App) RemoveSelectedGroupMember(ctx context.Context, closePane bool) error {
-	mp := a.groupMembersPort()
+func (v *groupsInboxView) RemoveSelectedGroupMember(ctx context.Context, closePane bool) error {
+	mp := v.members()
 	if mp == nil {
 		return appport.NewError(appport.CodeUnavailable, "group member port unavailable")
 	}
-	a.mu.RLock()
-	groupID := a.groupDetail.Group.ID
-	idx := a.groupCtrl.selectedMemberIdx
-	members := a.groupDetail.Members
-	a.mu.RUnlock()
+	v.mu.RLock()
+	groupID := v.groupDetail.Group.ID
+	idx := v.selectedMemberIdx
+	members := v.groupDetail.Members
+	v.mu.RUnlock()
 	if groupID == "" || idx < 0 || idx >= len(members) {
 		return appport.NewError(appport.CodeNotFound, "no group member selected")
 	}
@@ -258,70 +328,71 @@ func (a *App) RemoveSelectedGroupMember(ctx context.Context, closePane bool) err
 		Alias:     alias,
 		ClosePane: closePane,
 	}); err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice("Removed @" + alias + " from group")
-	return a.RefreshGroups(ctx)
+	v.cb.notice("Removed @" + alias + " from group")
+	return v.RefreshGroups(ctx)
 }
 
 // UpdateSelectedGroupTopic edits the selected group's topic.
-func (a *App) UpdateSelectedGroupTopic(ctx context.Context, topic string) error {
-	mp := a.groupMembersPort()
+func (v *groupsInboxView) UpdateSelectedGroupTopic(ctx context.Context, topic string) error {
+	mp := v.members()
 	if mp == nil {
 		return appport.NewError(appport.CodeUnavailable, "group member port unavailable")
 	}
-	groupID := a.selectedGroupID()
+	groupID := v.selectedGroupID()
 	if groupID == "" {
 		return appport.NewError(appport.CodeNotFound, "no group selected")
 	}
 	if _, err := mp.UpdateGroupTopic(ctx, groupID, topic); err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice("Updated group topic")
-	return a.RefreshGroups(ctx)
+	v.cb.notice("Updated group topic")
+	return v.RefreshGroups(ctx)
 }
 
 // ToggleArchiveSelectedGroup archives or unarchives the currently selected group.
-func (a *App) ToggleArchiveSelectedGroup(ctx context.Context) error {
-	mp := a.groupMembersPort()
+func (v *groupsInboxView) ToggleArchiveSelectedGroup(ctx context.Context) error {
+	mp := v.members()
 	if mp == nil {
 		return appport.NewError(appport.CodeUnavailable, "group member port unavailable")
 	}
-	a.mu.RLock()
-	idx := a.view.SelectedGroupIdx
-	if idx < 0 || idx >= len(a.groups) {
-		a.mu.RUnlock()
+	v.mu.RLock()
+	idx := v.selectedGroupIdx
+	if idx < 0 || idx >= len(v.groups) {
+		v.mu.RUnlock()
 		return appport.NewError(appport.CodeNotFound, "no group selected")
 	}
-	g := a.groups[idx]
-	a.mu.RUnlock()
+	g := v.groups[idx]
+	v.mu.RUnlock()
 	nextArchive := !g.Archived
 	if _, err := mp.ArchiveGroup(ctx, g.ID, nextArchive); err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
 	if nextArchive {
-		a.setNotice("Archived #" + g.Name)
+		v.cb.notice("Archived #" + g.Name)
 	} else {
-		a.setNotice("Unarchived #" + g.Name)
+		v.cb.notice("Unarchived #" + g.Name)
 	}
-	return a.RefreshGroups(ctx)
+	return v.RefreshGroups(ctx)
 }
 
-func (a *App) handleGroupsEnter(ctx context.Context) {
-	a.mu.RLock()
-	showingCands := a.groupCtrl.showingCandidates
-	idx := a.groupCtrl.selectedMemberIdx
-	cands := a.groupCtrl.candidates
-	groupID := a.groupDetail.Group.ID
-	a.mu.RUnlock()
+// HandleGroupsEnter adds the selected candidate when the candidate picker is open.
+func (v *groupsInboxView) HandleGroupsEnter(ctx context.Context) {
+	v.mu.RLock()
+	showingCands := v.showingCandidates
+	idx := v.selectedMemberIdx
+	cands := v.candidates
+	groupID := v.groupDetail.Group.ID
+	v.mu.RUnlock()
 	if !showingCands || groupID == "" || idx < 0 || idx >= len(cands) {
 		return
 	}
 	cand := cands[idx]
-	_, _ = a.AddMemberToSelectedGroup(ctx, appport.GroupAddMemberRequest{
+	_, _ = v.AddMemberToSelectedGroup(ctx, appport.GroupAddMemberRequest{
 		Group:           groupID,
 		AgentID:         cand.AgentID,
 		Pane:            cand.PaneUID,
@@ -330,133 +401,131 @@ func (a *App) handleGroupsEnter(ctx context.Context) {
 	})
 }
 
-func (a *App) toggleGroupsFocus() {
-	a.mu.Lock()
-	if a.groupCtrl.showingCandidates {
-		a.groupCtrl.showingCandidates = false
+// ToggleGroupsFocus switches keyboard focus between the group list and members list.
+func (v *groupsInboxView) ToggleGroupsFocus() {
+	v.mu.Lock()
+	if v.showingCandidates {
+		v.showingCandidates = false
 	} else {
-		a.groupCtrl.focusMembers = !a.groupCtrl.focusMembers
+		v.focusMembers = !v.focusMembers
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 }
 
-func (a *App) handleGroupsKey(ctx context.Context, str string) bool {
+// HandleGroupsKey processes single-rune shortcuts for the Groups view.
+func (v *groupsInboxView) HandleGroupsKey(ctx context.Context, str string) bool {
 	switch str {
 	case "c":
-		a.openPrompt("create_group", "New Group Name", promptBinding{})
+		v.cb.prompt("create_group", "New Group Name", promptBinding{})
 		return true
 	case "p":
-		a.openPrompt("post_group", "Message to Group", promptBinding{})
+		v.cb.prompt("post_group", "Message to Group", promptBinding{})
 		return true
 	case "t":
-		a.openPrompt("group_topic", "Update Group Topic", promptBinding{})
+		v.cb.prompt("group_topic", "Update Group Topic", promptBinding{})
 		return true
 	case "a":
-		if _, err := a.RefreshGroupCandidates(ctx); err != nil {
-			a.openPrompt("group_add_member", "Add Member (agentId or alias=agentId)", promptBinding{})
+		if _, err := v.RefreshGroupCandidates(ctx); err != nil {
+			v.cb.prompt("group_add_member", "Add Member (agentId or alias=agentId)", promptBinding{})
 		}
 		return true
 	case "x":
-		_ = a.RemoveSelectedGroupMember(ctx, false)
+		_ = v.RemoveSelectedGroupMember(ctx, false)
 		return true
 	case "A":
-		_ = a.ToggleArchiveSelectedGroup(ctx)
+		_ = v.ToggleArchiveSelectedGroup(ctx)
 		return true
 	case "H":
-		a.mu.Lock()
-		a.groupCtrl.includeArchived = !a.groupCtrl.includeArchived
-		a.mu.Unlock()
-		_ = a.RefreshGroups(ctx)
+		v.mu.Lock()
+		v.includeArchived = !v.includeArchived
+		v.mu.Unlock()
+		_ = v.RefreshGroups(ctx)
 		return true
 	case "S":
-		if gid := a.selectedGroupID(); gid != "" && a.client.Groups != nil {
-			if n, err := a.client.Groups.StopGroup(ctx, gid); err != nil {
-				a.setError(err)
+		if gid := v.selectedGroupID(); gid != "" && v.groupsPort != nil {
+			if n, err := v.groupsPort.StopGroup(ctx, gid); err != nil {
+				v.cb.err(err)
 			} else {
-				a.setNotice(fmt.Sprintf("Stopped %d active group dispatch(es)", n))
+				v.cb.notice(fmt.Sprintf("Stopped %d active group dispatch(es)", n))
 			}
 		}
 		return true
 	case "w":
-		if gid := a.selectedGroupID(); gid != "" {
-			if mp := a.groupMembersPort(); mp != nil {
+		if gid := v.selectedGroupID(); gid != "" {
+			if mp := v.members(); mp != nil {
 				if res, err := mp.WakeGroupMembers(ctx, gid, nil); err != nil {
-					a.setError(err)
+					v.cb.err(err)
 				} else {
-					a.setNotice(fmt.Sprintf("Woke %d member(s)", len(res.Woken)))
-					_ = a.RefreshGroups(ctx)
+					v.cb.notice(fmt.Sprintf("Woke %d member(s)", len(res.Woken)))
+					_ = v.RefreshGroups(ctx)
 				}
 			}
 		}
 		return true
 	case "r":
-		_ = a.RefreshGroups(ctx)
+		_ = v.RefreshGroups(ctx)
 		return true
 	}
 	return false
 }
 
-func (a *App) moveGroupsSelection(ctx context.Context, delta int) {
+// MoveGroupsSelection moves the selected group or member/candidate entry.
+func (v *groupsInboxView) MoveGroupsSelection(ctx context.Context, delta int) {
 	groupChanged := false
-	a.mu.Lock()
-	if a.groupCtrl.focusMembers {
-		n := len(a.groupDetail.Members)
-		if a.groupCtrl.showingCandidates {
-			n = len(a.groupCtrl.candidates)
+	v.mu.Lock()
+	if v.focusMembers {
+		n := len(v.groupDetail.Members)
+		if v.showingCandidates {
+			n = len(v.candidates)
 		}
 		if n > 0 {
-			a.groupCtrl.selectedMemberIdx = max(0, min(n-1, a.groupCtrl.selectedMemberIdx+delta))
+			v.selectedMemberIdx = max(0, min(n-1, v.selectedMemberIdx+delta))
 		}
-	} else if n := len(a.groups); n > 0 {
-		next := max(0, min(n-1, a.view.SelectedGroupIdx+delta))
-		if next != a.view.SelectedGroupIdx {
-			a.view.SelectedGroupIdx = next
-			a.groupCtrl.selectedMemberIdx = 0
-			a.groupCtrl.showingCandidates = false
+	} else if n := len(v.groups); n > 0 {
+		next := max(0, min(n-1, v.selectedGroupIdx+delta))
+		if next != v.selectedGroupIdx {
+			v.selectedGroupIdx = next
+			v.selectedMemberIdx = 0
+			v.showingCandidates = false
 			groupChanged = true
 		}
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 	if groupChanged {
-		a.loadSelectedGroupDetail(ctx)
+		v.loadSelectedGroupDetail(ctx)
 	}
 }
 
-func (a *App) drawInboxInRect(r Rect) {
-	if r.H <= 0 || r.W <= 0 {
+// DrawInbox renders the shared Inbox list into r.
+func (v *groupsInboxView) DrawInbox(scr tcell.Screen, r Rect, th Theme) {
+	if scr == nil || r.H <= 0 || r.W <= 0 {
 		return
 	}
-	a.mu.RLock()
-	box := a.inbox
-	sel := a.view.SelectedInboxIdx
-	th := a.theme
-	a.mu.RUnlock()
+	v.mu.RLock()
+	box := v.inbox
+	sel := v.selectedInboxIdx
+	v.mu.RUnlock()
 	if th.Name == "" {
 		th = DarkTheme()
 	}
 
 	hdr := fmt.Sprintf("Inbox (%d total · %d unread) — ↑/↓:select  a:ack  r:refresh", box.Total, box.Unread)
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
+	drawClippedText(scr, r.X, r.Y, r.W, hdr, th.TitleActive)
 	if r.H < 2 {
 		return
 	}
 	if len(box.Messages) == 0 {
-		drawClippedText(a.screen, r.X, r.Y+1, r.W, "(no inbox messages)", th.Muted)
+		drawClippedText(scr, r.X, r.Y+1, r.W, "(no inbox messages)", th.Muted)
 		return
 	}
 	bodyH := r.H - 1
-	start := max(0, sel-(bodyH/2))
-	if start+bodyH > len(box.Messages) {
-		start = max(0, len(box.Messages)-bodyH)
-	}
+	start := listWindow(len(box.Messages), sel, bodyH)
 	y := r.Y + 1
 	for i := start; i < len(box.Messages) && y < r.Y+r.H; i++ {
 		m := box.Messages[i]
-		mark := "  "
-		st := th.Base
+		mark, st := "  ", th.Base
 		if i == sel {
-			mark = "> "
-			st = th.Selected
+			mark, st = "> ", th.Selected
 		}
 		id := m.Code
 		if id == "" {
@@ -466,36 +535,36 @@ func (a *App) drawInboxInRect(r Rect) {
 		if summary == "" {
 			summary = oneLinePreview(m.Body, r.W-30)
 		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s%s [%s -> %s] (%s) %s", mark, id, m.From, m.To, m.Kind, summary), st)
+		drawClippedText(scr, r.X, y, r.W, fmt.Sprintf("%s%s [%s -> %s] (%s) %s", mark, id, m.From, m.To, m.Kind, summary), st)
 		y++
 	}
 }
 
-func (a *App) drawGroupsInRect(r Rect) {
-	if r.H <= 0 || r.W <= 0 {
+// DrawGroups renders the Multi-Agent Groups list, members/candidates, and messages into r.
+func (v *groupsInboxView) DrawGroups(scr tcell.Screen, r Rect, th Theme) {
+	if scr == nil || r.H <= 0 || r.W <= 0 {
 		return
 	}
-	a.mu.RLock()
-	groups := a.groups
-	sel := a.view.SelectedGroupIdx
-	detail := a.groupDetail
-	focusMembers := a.groupCtrl.focusMembers
-	memSel := a.groupCtrl.selectedMemberIdx
-	showingCands := a.groupCtrl.showingCandidates
-	cands := append([]appport.GroupCandidate(nil), a.groupCtrl.candidates...)
-	th := a.theme
-	a.mu.RUnlock()
+	v.mu.RLock()
+	groups := append([]appport.GroupSummary(nil), v.groups...)
+	sel := v.selectedGroupIdx
+	detail := v.groupDetail
+	focusMembers := v.focusMembers
+	memSel := v.selectedMemberIdx
+	showingCands := v.showingCandidates
+	cands := append([]appport.GroupCandidate(nil), v.candidates...)
+	v.mu.RUnlock()
 	if th.Name == "" {
 		th = DarkTheme()
 	}
 
 	hdr := fmt.Sprintf("Groups (%d) — ↑/↓:select  Tab:members  p:post  c:create  a:add  x:remove  t:topic  A:archive  r:refresh", len(groups))
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
+	drawClippedText(scr, r.X, r.Y, r.W, hdr, th.TitleActive)
 	if r.H < 2 {
 		return
 	}
 	if len(groups) == 0 {
-		drawClippedText(a.screen, r.X, r.Y+1, r.W, "(no groups; press 'c' to create one)", th.Muted)
+		drawClippedText(scr, r.X, r.Y+1, r.W, "(no groups; press 'c' to create one)", th.Muted)
 		return
 	}
 	listW := max(22, r.W*26/100)
@@ -503,10 +572,7 @@ func (a *App) drawGroupsInRect(r Rect) {
 		listW = r.W
 	}
 	bodyH := r.H - 1
-	listStart := max(0, sel-(bodyH/2))
-	if listStart+bodyH > len(groups) {
-		listStart = max(0, len(groups)-bodyH)
-	}
+	listStart := listWindow(len(groups), sel, bodyH)
 	y := r.Y + 1
 	for i := listStart; i < len(groups) && y < r.Y+r.H; i++ {
 		g := groups[i]
@@ -523,24 +589,24 @@ func (a *App) drawGroupsInRect(r Rect) {
 		if g.Archived {
 			arch = " [arch]"
 		}
-		drawClippedText(a.screen, r.X, y, listW, fmt.Sprintf("%s#%s (%d)%s", mark, g.Name, g.MemberCount, arch), st)
+		drawClippedText(scr, r.X, y, listW, fmt.Sprintf("%s#%s (%d)%s", mark, g.Name, g.MemberCount, arch), st)
 		y++
 	}
 	if r.W < 52 {
 		return
 	}
 	for sepY := r.Y + 1; sepY < r.Y+r.H; sepY++ {
-		a.screen.Put(r.X+listW, sepY, "│", th.Divider)
+		scr.Put(r.X+listW, sepY, "│", th.Divider)
 	}
 	msgX := r.X + listW + 1
 	msgW := r.W - listW - 1
 	my := r.Y + 1
 	if detail.Group.ID != "" {
-		drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("#%s · %s (%d members)", detail.Group.Name, detail.Group.Topic, len(detail.Members)), th.TitleActive)
+		drawClippedText(scr, msgX, my, msgW, fmt.Sprintf("#%s · %s (%d members)", detail.Group.Name, detail.Group.Topic, len(detail.Members)), th.TitleActive)
 		my++
 	}
 	if showingCands {
-		drawClippedText(a.screen, msgX, my, msgW, "Add Member Candidates (Enter:add · Tab:close):", th.Info)
+		drawClippedText(scr, msgX, my, msgW, "Add Member Candidates (Enter:add · Tab:close):", th.Info)
 		my++
 		for i, c := range cands {
 			if my >= r.Y+r.H {
@@ -550,7 +616,7 @@ func (a *App) drawGroupsInRect(r Rect) {
 			if i == memSel {
 				mark, st = "> ", th.Selected
 			}
-			drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("%s@%s (%s · %s)", mark, c.SuggestedAlias, c.AgentID, c.Kind), st)
+			drawClippedText(scr, msgX, my, msgW, fmt.Sprintf("%s@%s (%s · %s)", mark, c.SuggestedAlias, c.AgentID, c.Kind), st)
 			my++
 		}
 		return
@@ -561,7 +627,7 @@ func (a *App) drawGroupsInRect(r Rect) {
 		if focusMembers {
 			memHdr = "Members [focused · x:remove]:"
 		}
-		drawClippedText(a.screen, msgX, my, msgW, memHdr, th.Info)
+		drawClippedText(scr, msgX, my, msgW, memHdr, th.Info)
 		my++
 		for i := 0; i < memCap && my < r.Y+r.H; i++ {
 			mem := detail.Members[i]
@@ -569,7 +635,7 @@ func (a *App) drawGroupsInRect(r Rect) {
 			if focusMembers && i == memSel {
 				mark, st = "> ", th.Selected
 			}
-			drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("%s@%s (%s · %s %s)", mark, mem.Alias, mem.AgentID, mem.Status, mem.PaneRef), st)
+			drawClippedText(scr, msgX, my, msgW, fmt.Sprintf("%s@%s (%s · %s %s)", mark, mem.Alias, mem.AgentID, mem.Status, mem.PaneRef), st)
 			my++
 		}
 	}
@@ -583,7 +649,7 @@ func (a *App) drawGroupsInRect(r Rect) {
 		if my >= r.Y+r.H {
 			break
 		}
-		drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("@%s: %s", m.SenderAlias, oneLinePreview(m.Body, msgW-len(m.SenderAlias)-3)), th.Base)
+		drawClippedText(scr, msgX, my, msgW, fmt.Sprintf("@%s: %s", m.SenderAlias, oneLinePreview(m.Body, msgW-len(m.SenderAlias)-3)), th.Base)
 		my++
 	}
 }

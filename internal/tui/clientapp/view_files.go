@@ -5,12 +5,18 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
+	"github.com/gdamore/tcell/v3"
 )
 
-// filesViewController holds client-isolated state for the interactive Files view.
-type filesViewController struct {
+// filesView is a cohesive, independently testable sub-view for workspace files
+// and content search that depends strictly on appport.FilesPort.
+type filesView struct {
+	mu            sync.RWMutex
+	port          appport.FilesPort
+	cb            viewCallbacks
 	workspaceID   int
 	tree          appport.FilesTreeResult
 	expanded      map[string]bool
@@ -25,12 +31,20 @@ type filesViewController struct {
 	showingSearch bool
 }
 
-func (f *filesViewController) expandedList() []string {
-	if len(f.expanded) == 0 {
+func newFilesView(port appport.FilesPort, cb viewCallbacks) *filesView {
+	return &filesView{
+		port:     port,
+		cb:       cb,
+		expanded: make(map[string]bool),
+	}
+}
+
+func (v *filesView) expandedListLocked() []string {
+	if len(v.expanded) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(f.expanded))
-	for p, ok := range f.expanded {
+	out := make([]string, 0, len(v.expanded))
+	for p, ok := range v.expanded {
 		if ok && p != "" {
 			out = append(out, p)
 		}
@@ -39,329 +53,324 @@ func (f *filesViewController) expandedList() []string {
 	return out
 }
 
-func (f *filesViewController) resetForWorkspace(wsID int) {
-	if f.workspaceID == wsID {
+func (v *filesView) resetForWorkspaceLocked(wsID int) {
+	if v.workspaceID == wsID {
 		return
 	}
-	f.workspaceID = wsID
-	f.tree = appport.FilesTreeResult{WorkspaceID: wsID}
-	f.expanded = make(map[string]bool)
-	f.filter = ""
-	f.selectedIdx = 0
-	f.preview = appport.FilePreviewResult{}
-	f.previewScroll = 0
-	f.searchQuery = ""
-	f.searchResult = appport.FileSearchResult{}
-	f.searchIdx = 0
-	f.showingSearch = false
+	v.workspaceID = wsID
+	v.tree = appport.FilesTreeResult{WorkspaceID: wsID}
+	v.expanded = make(map[string]bool)
+	v.filter = ""
+	v.selectedIdx = 0
+	v.preview = appport.FilePreviewResult{}
+	v.previewScroll = 0
+	v.searchQuery = ""
+	v.searchResult = appport.FileSearchResult{}
+	v.searchIdx = 0
+	v.showingSearch = false
 }
 
-// FilesState returns thread-safe copies of the Files view tree, preview, and search results.
-func (a *App) FilesState() (appport.FilesTreeResult, appport.FilePreviewResult, appport.FileSearchResult) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	tree := a.files.tree
+// State returns thread-safe copies of the Files view tree, preview, and search results.
+func (v *filesView) State() (appport.FilesTreeResult, appport.FilePreviewResult, appport.FileSearchResult) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	tree := v.tree
 	tree.Entries = append([]appport.FilesTreeEntry(nil), tree.Entries...)
-	prev := a.files.preview
+	prev := v.preview
 	prev.Lines = append([]string(nil), prev.Lines...)
-	sr := a.files.searchResult
+	sr := v.searchResult
 	sr.Hits = append([]appport.FileSearchHit(nil), sr.Hits...)
 	return tree, prev, sr
 }
 
-// RefreshFiles fetches the focused workspace's file tree via appport.FilesPort.
-func (a *App) RefreshFiles(ctx context.Context) error {
-	if a.client.Files == nil {
+// Refresh fetches the focused workspace's file tree via appport.FilesPort.
+func (v *filesView) Refresh(ctx context.Context, wsID int) error {
+	if v.port == nil {
 		return nil
 	}
-	a.mu.Lock()
-	wsID := a.view.FocusedWorkspaceID
-	a.files.resetForWorkspace(wsID)
-	expanded := a.files.expandedList()
-	filter := a.files.filter
-	a.mu.Unlock()
+	v.mu.Lock()
+	v.resetForWorkspaceLocked(wsID)
+	expanded := v.expandedListLocked()
+	filter := v.filter
+	v.mu.Unlock()
 
-	tree, err := a.client.Files.ListFilesTree(ctx, appport.FilesTreeRequest{
+	tree, err := v.port.ListFilesTree(ctx, appport.FilesTreeRequest{
 		WorkspaceID: wsID,
 		Filter:      filter,
 		Expanded:    expanded,
 		Limit:       1000,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
 
 	var previewRel string
-	a.mu.Lock()
-	if a.files.workspaceID != wsID {
-		a.mu.Unlock()
+	v.mu.Lock()
+	if v.workspaceID != wsID {
+		v.mu.Unlock()
 		return nil
 	}
-	a.files.tree = tree
+	v.tree = tree
 	if len(tree.Entries) == 0 {
-		a.files.selectedIdx = 0
+		v.selectedIdx = 0
 	} else {
-		if a.files.selectedIdx >= len(tree.Entries) {
-			a.files.selectedIdx = len(tree.Entries) - 1
+		if v.selectedIdx >= len(tree.Entries) {
+			v.selectedIdx = len(tree.Entries) - 1
 		}
-		if !a.files.showingSearch && !tree.Entries[a.files.selectedIdx].Dir {
-			previewRel = tree.Entries[a.files.selectedIdx].RelPath
+		if !v.showingSearch && !tree.Entries[v.selectedIdx].Dir {
+			previewRel = tree.Entries[v.selectedIdx].RelPath
 		}
 	}
-	a.lastErr = ""
-	a.mu.Unlock()
+	v.mu.Unlock()
+	v.cb.clearErr()
 
 	if previewRel != "" {
-		_ = a.OpenFilePreview(ctx, previewRel, 0)
+		_ = v.OpenPreview(ctx, wsID, previewRel, 0)
 	}
 	return nil
 }
 
-// OpenFilePreview loads a bounded read-only file preview for relPath via appport.FilesPort.
-func (a *App) OpenFilePreview(ctx context.Context, relPath string, jumpLine int) error {
-	if a.client.Files == nil {
+// OpenPreview loads a bounded read-only file preview for relPath via appport.FilesPort.
+func (v *filesView) OpenPreview(ctx context.Context, wsID int, relPath string, jumpLine int) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "files port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	a.mu.RUnlock()
-
-	prev, err := a.client.Files.ReadFilePreview(ctx, appport.FilePreviewRequest{
+	prev, err := v.port.ReadFilePreview(ctx, appport.FilePreviewRequest{
 		WorkspaceID: wsID,
 		Path:        relPath,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.files.preview = prev
+	v.mu.Lock()
+	v.preview = prev
 	if jumpLine > 0 {
-		a.files.previewScroll = max(0, jumpLine-3)
+		v.previewScroll = max(0, jumpLine-3)
 	} else {
-		a.files.previewScroll = 0
+		v.previewScroll = 0
 	}
-	a.lastErr = ""
-	a.mu.Unlock()
+	v.mu.Unlock()
+	v.cb.clearErr()
 	return nil
 }
 
-// ToggleSelectedFileOrDir expands/collapses a selected directory or previews a selected file/hit.
-func (a *App) ToggleSelectedFileOrDir(ctx context.Context) error {
-	if a.client.Files == nil {
+// ToggleSelected expands/collapses a selected directory or previews a selected file/hit.
+func (v *filesView) ToggleSelected(ctx context.Context, wsID int) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "files port unavailable")
 	}
-	a.mu.Lock()
-	if a.files.showingSearch {
-		idx := a.files.searchIdx
-		hits := a.files.searchResult.Hits
-		a.mu.Unlock()
+	v.mu.Lock()
+	if v.showingSearch {
+		idx := v.searchIdx
+		hits := v.searchResult.Hits
+		v.mu.Unlock()
 		if idx >= 0 && idx < len(hits) {
 			h := hits[idx]
-			return a.OpenFilePreview(ctx, h.RelPath, h.Line)
+			return v.OpenPreview(ctx, wsID, h.RelPath, h.Line)
 		}
 		return nil
 	}
-	idx := a.files.selectedIdx
-	entries := a.files.tree.Entries
+	idx := v.selectedIdx
+	entries := v.tree.Entries
 	if idx < 0 || idx >= len(entries) {
-		a.mu.Unlock()
+		v.mu.Unlock()
 		return nil
 	}
 	ent := entries[idx]
 	if ent.Dir {
-		if a.files.expanded == nil {
-			a.files.expanded = make(map[string]bool)
+		if v.expanded == nil {
+			v.expanded = make(map[string]bool)
 		}
-		if a.files.expanded[ent.RelPath] {
-			delete(a.files.expanded, ent.RelPath)
+		if v.expanded[ent.RelPath] {
+			delete(v.expanded, ent.RelPath)
 		} else {
-			a.files.expanded[ent.RelPath] = true
+			v.expanded[ent.RelPath] = true
 		}
-		a.mu.Unlock()
-		return a.RefreshFiles(ctx)
+		v.mu.Unlock()
+		return v.Refresh(ctx, wsID)
 	}
 	relPath := ent.RelPath
-	a.mu.Unlock()
-	return a.OpenFilePreview(ctx, relPath, 0)
+	v.mu.Unlock()
+	return v.OpenPreview(ctx, wsID, relPath, 0)
 }
 
-// FilterFiles sets a path filter on the Files tree and refreshes.
-func (a *App) FilterFiles(ctx context.Context, filter string) error {
-	a.mu.Lock()
-	a.files.filter = strings.TrimSpace(filter)
-	a.files.showingSearch = false
-	a.files.selectedIdx = 0
-	a.mu.Unlock()
-	return a.RefreshFiles(ctx)
+// Filter sets a path filter on the Files tree and refreshes.
+func (v *filesView) Filter(ctx context.Context, wsID int, filter string) error {
+	v.mu.Lock()
+	v.filter = strings.TrimSpace(filter)
+	v.showingSearch = false
+	v.selectedIdx = 0
+	v.mu.Unlock()
+	return v.Refresh(ctx, wsID)
 }
 
-// SearchWorkspaceFiles searches file content across the focused workspace via appport.FilesPort.
-func (a *App) SearchWorkspaceFiles(ctx context.Context, query string) error {
-	if a.client.Files == nil {
+// Search searches file content across the workspace via appport.FilesPort.
+func (v *filesView) Search(ctx context.Context, wsID int, query string) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "files port unavailable")
 	}
 	q := strings.TrimSpace(query)
 	if q == "" {
-		a.mu.Lock()
-		a.files.showingSearch = false
-		a.files.searchQuery = ""
-		a.files.searchResult = appport.FileSearchResult{}
-		a.files.searchIdx = 0
-		a.mu.Unlock()
+		v.mu.Lock()
+		v.showingSearch = false
+		v.searchQuery = ""
+		v.searchResult = appport.FileSearchResult{}
+		v.searchIdx = 0
+		v.mu.Unlock()
 		return nil
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	a.mu.RUnlock()
-
-	res, err := a.client.Files.SearchFiles(ctx, appport.FileSearchRequest{
+	res, err := v.port.SearchFiles(ctx, appport.FileSearchRequest{
 		WorkspaceID: wsID,
 		Query:       q,
 		Limit:       200,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
 	var topHit *appport.FileSearchHit
-	a.mu.Lock()
-	a.files.searchQuery = q
-	a.files.searchResult = res
-	a.files.searchIdx = 0
-	a.files.showingSearch = true
-	a.lastErr = ""
-	a.setToastLocked(fmt.Sprintf("Found %d match(es) for %q", len(res.Hits), q))
+	v.mu.Lock()
+	v.searchQuery = q
+	v.searchResult = res
+	v.searchIdx = 0
+	v.showingSearch = true
 	if len(res.Hits) > 0 {
 		h := res.Hits[0]
 		topHit = &h
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
+	v.cb.clearErr()
+	v.cb.notice(fmt.Sprintf("Found %d match(es) for %q", len(res.Hits), q))
 	if topHit != nil {
-		_ = a.OpenFilePreview(ctx, topHit.RelPath, topHit.Line)
+		_ = v.OpenPreview(ctx, wsID, topHit.RelPath, topHit.Line)
 	}
 	return nil
 }
 
-func (a *App) handleFilesKey(ctx context.Context, str string) bool {
+// HandleKey processes single-rune shortcuts for the Files view.
+func (v *filesView) HandleKey(ctx context.Context, wsID int, str string) bool {
 	switch str {
 	case "o", "l":
-		_ = a.ToggleSelectedFileOrDir(ctx)
+		_ = v.ToggleSelected(ctx, wsID)
 		return true
 	case "h":
-		a.collapseSelectedDir(ctx)
+		v.CollapseSelectedDir(ctx, wsID)
 		return true
 	case "f":
-		a.openPrompt("files_filter", "Filter Files by Path (blank clears)", promptBinding{})
+		v.cb.prompt("files_filter", "Filter Files by Path (blank clears)", promptBinding{})
 		return true
 	case "s":
-		a.openPrompt("files_search", "Search Workspace Content", promptBinding{})
+		v.cb.prompt("files_search", "Search Workspace Content", promptBinding{})
 		return true
 	case "c":
-		a.mu.Lock()
-		a.files.filter = ""
-		a.files.showingSearch = false
-		a.files.searchQuery = ""
-		a.files.searchResult = appport.FileSearchResult{}
-		a.files.searchIdx = 0
-		a.setToastLocked("Cleared file filter & search")
-		a.mu.Unlock()
-		_ = a.RefreshFiles(ctx)
+		v.mu.Lock()
+		v.filter = ""
+		v.showingSearch = false
+		v.searchQuery = ""
+		v.searchResult = appport.FileSearchResult{}
+		v.searchIdx = 0
+		v.mu.Unlock()
+		v.cb.notice("Cleared file filter & search")
+		_ = v.Refresh(ctx, wsID)
 		return true
 	case "r":
-		_ = a.RefreshFiles(ctx)
+		_ = v.Refresh(ctx, wsID)
 		return true
 	case "J":
-		a.scrollFilePreview(6)
+		v.ScrollPreview(6)
 		return true
 	case "K":
-		a.scrollFilePreview(-6)
+		v.ScrollPreview(-6)
 		return true
 	}
 	return false
 }
 
-func (a *App) collapseSelectedDir(ctx context.Context) {
-	a.mu.Lock()
-	if a.files.showingSearch {
-		a.files.showingSearch = false
-		a.mu.Unlock()
+// CollapseSelectedDir exits search mode or collapses an expanded directory entry.
+func (v *filesView) CollapseSelectedDir(ctx context.Context, wsID int) {
+	v.mu.Lock()
+	if v.showingSearch {
+		v.showingSearch = false
+		v.mu.Unlock()
 		return
 	}
-	idx := a.files.selectedIdx
-	if idx < 0 || idx >= len(a.files.tree.Entries) {
-		a.mu.Unlock()
+	idx := v.selectedIdx
+	if idx < 0 || idx >= len(v.tree.Entries) {
+		v.mu.Unlock()
 		return
 	}
-	ent := a.files.tree.Entries[idx]
-	if ent.Dir && a.files.expanded[ent.RelPath] {
-		delete(a.files.expanded, ent.RelPath)
-		a.mu.Unlock()
-		_ = a.RefreshFiles(ctx)
+	ent := v.tree.Entries[idx]
+	if ent.Dir && v.expanded[ent.RelPath] {
+		delete(v.expanded, ent.RelPath)
+		v.mu.Unlock()
+		_ = v.Refresh(ctx, wsID)
 		return
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 }
 
-func (a *App) scrollFilePreview(delta int) {
-	a.mu.Lock()
-	next := a.files.previewScroll + delta
+// ScrollPreview adjusts the vertical scroll offset of the file preview pane.
+func (v *filesView) ScrollPreview(delta int) {
+	v.mu.Lock()
+	next := v.previewScroll + delta
 	if next < 0 {
 		next = 0
 	}
-	maxScroll := max(0, len(a.files.preview.Lines)-max(1, a.files.previewBodyH))
+	maxScroll := max(0, len(v.preview.Lines)-max(1, v.previewBodyH))
 	if next > maxScroll {
 		next = maxScroll
 	}
-	a.files.previewScroll = next
-	a.mu.Unlock()
+	v.previewScroll = next
+	v.mu.Unlock()
 }
 
-func (a *App) moveFilesSelection(ctx context.Context, delta int) {
+// MoveSelection moves the highlighted tree entry or search hit and auto-previews files.
+func (v *filesView) MoveSelection(ctx context.Context, wsID int, delta int) {
 	var openRel string
 	var jumpLine int
-	a.mu.Lock()
-	if a.files.showingSearch {
-		if n := len(a.files.searchResult.Hits); n > 0 {
-			next := max(0, min(n-1, a.files.searchIdx+delta))
-			if next != a.files.searchIdx {
-				a.files.searchIdx = next
-				openRel = a.files.searchResult.Hits[next].RelPath
-				jumpLine = a.files.searchResult.Hits[next].Line
+	v.mu.Lock()
+	if v.showingSearch {
+		if n := len(v.searchResult.Hits); n > 0 {
+			next := max(0, min(n-1, v.searchIdx+delta))
+			if next != v.searchIdx {
+				v.searchIdx = next
+				openRel = v.searchResult.Hits[next].RelPath
+				jumpLine = v.searchResult.Hits[next].Line
 			}
 		}
-	} else if n := len(a.files.tree.Entries); n > 0 {
-		next := max(0, min(n-1, a.files.selectedIdx+delta))
-		if next != a.files.selectedIdx {
-			a.files.selectedIdx = next
-			if !a.files.tree.Entries[next].Dir {
-				openRel = a.files.tree.Entries[next].RelPath
+	} else if n := len(v.tree.Entries); n > 0 {
+		next := max(0, min(n-1, v.selectedIdx+delta))
+		if next != v.selectedIdx {
+			v.selectedIdx = next
+			if !v.tree.Entries[next].Dir {
+				openRel = v.tree.Entries[next].RelPath
 			}
 		}
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 	if openRel != "" {
-		_ = a.OpenFilePreview(ctx, openRel, jumpLine)
+		_ = v.OpenPreview(ctx, wsID, openRel, jumpLine)
 	}
 }
 
-func (a *App) drawFilesInRect(r Rect) {
-	if r.H <= 0 || r.W <= 0 {
+// Draw renders the Files tree / search results and right-hand file preview into r.
+func (v *filesView) Draw(scr tcell.Screen, r Rect, th Theme) {
+	if scr == nil || r.H <= 0 || r.W <= 0 {
 		return
 	}
-	a.mu.Lock()
-	a.files.previewBodyH = max(1, r.H-2)
-	tree := a.files.tree
-	selIdx := a.files.selectedIdx
-	filter := a.files.filter
-	prev := a.files.preview
-	prevScroll := a.files.previewScroll
-	showingSearch := a.files.showingSearch
-	searchRes := a.files.searchResult
-	searchIdx := a.files.searchIdx
-	th := a.theme
-	a.mu.Unlock()
+	v.mu.Lock()
+	v.previewBodyH = max(1, r.H-2)
+	tree := v.tree
+	selIdx := v.selectedIdx
+	filter := v.filter
+	prev := v.preview
+	prevScroll := v.previewScroll
+	showingSearch := v.showingSearch
+	searchRes := v.searchResult
+	searchIdx := v.searchIdx
+	v.mu.Unlock()
 	if th.Name == "" {
 		th = DarkTheme()
 	}
@@ -373,7 +382,7 @@ func (a *App) drawFilesInRect(r Rect) {
 		hdr += fmt.Sprintf(" [filter:%s]", filter)
 	}
 	hdr += " — ↑/↓:select  Enter/o:open/toggle  f:filter  s:search  c:clear  r:refresh"
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
+	drawClippedText(scr, r.X, r.Y, r.W, hdr, th.TitleActive)
 	if r.H < 2 {
 		return
 	}
@@ -387,12 +396,9 @@ func (a *App) drawFilesInRect(r Rect) {
 
 	if showingSearch {
 		if len(searchRes.Hits) == 0 {
-			drawClippedText(a.screen, r.X, y, listW, "(no content matches)", th.Muted)
+			drawClippedText(scr, r.X, y, listW, "(no content matches)", th.Muted)
 		} else {
-			start := max(0, searchIdx-bodyH/2)
-			if start+bodyH > len(searchRes.Hits) {
-				start = max(0, len(searchRes.Hits)-bodyH)
-			}
+			start := listWindow(len(searchRes.Hits), searchIdx, bodyH)
 			for i := start; i < len(searchRes.Hits) && y < r.Y+r.H; i++ {
 				h := searchRes.Hits[i]
 				mark, st := "  ", th.Base
@@ -400,18 +406,15 @@ func (a *App) drawFilesInRect(r Rect) {
 					mark, st = "> ", th.Selected
 				}
 				line := fmt.Sprintf("%s%s:%d %s", mark, h.RelPath, h.Line, strings.TrimSpace(h.Text))
-				drawClippedText(a.screen, r.X, y, listW, line, st)
+				drawClippedText(scr, r.X, y, listW, line, st)
 				y++
 			}
 		}
 	} else {
 		if len(tree.Entries) == 0 {
-			drawClippedText(a.screen, r.X, y, listW, "(no files; press r to refresh)", th.Muted)
+			drawClippedText(scr, r.X, y, listW, "(no files; press r to refresh)", th.Muted)
 		} else {
-			start := max(0, selIdx-bodyH/2)
-			if start+bodyH > len(tree.Entries) {
-				start = max(0, len(tree.Entries)-bodyH)
-			}
+			start := listWindow(len(tree.Entries), selIdx, bodyH)
 			for i := start; i < len(tree.Entries) && y < r.Y+r.H; i++ {
 				e := tree.Entries[i]
 				mark, st := "  ", th.Base
@@ -429,7 +432,7 @@ func (a *App) drawFilesInRect(r Rect) {
 					}
 				}
 				indent := strings.Repeat("  ", min(e.Depth, 8))
-				drawClippedText(a.screen, r.X, y, listW, mark+indent+icon+e.Name, st)
+				drawClippedText(scr, r.X, y, listW, mark+indent+icon+e.Name, st)
 				y++
 			}
 		}
@@ -439,13 +442,13 @@ func (a *App) drawFilesInRect(r Rect) {
 		return
 	}
 	for sepY := r.Y + 1; sepY < r.Y+r.H; sepY++ {
-		a.screen.Put(r.X+listW, sepY, "│", th.Divider)
+		scr.Put(r.X+listW, sepY, "│", th.Divider)
 	}
 	px := r.X + listW + 1
 	pw := r.W - listW - 1
 	py := r.Y + 1
 	if prev.RelPath == "" {
-		drawClippedText(a.screen, px, py, pw, "(select a file to preview)", th.Muted)
+		drawClippedText(scr, px, py, pw, "(select a file to preview)", th.Muted)
 		return
 	}
 	meta := fmt.Sprintf("%s (%d lines", prev.RelPath, prev.TotalLines)
@@ -456,16 +459,16 @@ func (a *App) drawFilesInRect(r Rect) {
 		meta += " · truncated"
 	}
 	meta += ")"
-	drawClippedText(a.screen, px, py, pw, meta, th.TitleActive)
+	drawClippedText(scr, px, py, pw, meta, th.TitleActive)
 	py++
 	if prev.Binary {
-		drawClippedText(a.screen, px, py, pw, fmt.Sprintf("[binary file · %d bytes]", prev.Size), th.Warning)
+		drawClippedText(scr, px, py, pw, fmt.Sprintf("[binary file · %d bytes]", prev.Size), th.Warning)
 		return
 	}
 	startLine := max(1, prev.StartLine)
 	for i := prevScroll; i < len(prev.Lines) && py < r.Y+r.H; i++ {
 		ln := fmt.Sprintf("%4d │ %s", startLine+i, prev.Lines[i])
-		drawClippedText(a.screen, px, py, pw, ln, th.Base)
+		drawClippedText(scr, px, py, pw, ln, th.Base)
 		py++
 	}
 }

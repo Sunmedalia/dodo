@@ -4,91 +4,271 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"dodo/internal/tui/md"
-	"github.com/gdamore/tcell/v3"
 )
 
-// CancelFocused cancels the active turn on the focused Agent pane.
-func (a *App) CancelFocused(ctx context.Context) error {
-	if a.client.Agent == nil {
-		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if target == "" {
-		target = "agent"
-	}
-	if _, err := a.client.Agent.CancelAgent(ctx, target); err != nil {
-		a.setError(err)
-		return err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Cancel requested")
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+type agentPaneState struct {
+	scrollOffset  int
+	expandedItems map[string]bool
 }
 
-// SubmitDraft sends the client's local draft text to the focused Agent pane
-// and clears the draft on success.
-func (a *App) SubmitDraft(ctx context.Context) error {
-	a.mu.RLock()
-	draft := strings.TrimSpace(a.view.DraftText)
-	target := a.view.FocusedPaneUID
-	turnActive := a.agent.TurnActive
-	a.mu.RUnlock()
-	if draft == "" {
-		return nil
+// agentView is a cohesive, independently testable sub-view for Agent transcripts
+// and tool approvals depending strictly on appport.AgentSessionPort and
+// appport.ApprovalPort.
+type agentView struct {
+	mu         sync.RWMutex
+	port       appport.AgentSessionPort
+	approvals  appport.ApprovalPort
+	cb         viewCallbacks
+	onRefresh  func(context.Context) error
+	minSeq     uint64
+	snapshot   appport.AgentTranscriptSnapshot
+	snapshots  map[string]appport.AgentTranscriptSnapshot
+	paneStates map[string]*agentPaneState
+	mdRenderer *md.Renderer
+	lineCount  int
+	bodyH      int
+	renderW    int
+}
+
+func newAgentView(port appport.AgentSessionPort, approvals appport.ApprovalPort, th Theme, cb viewCallbacks, onRefresh func(context.Context) error) *agentView {
+	return &agentView{
+		port:       port,
+		approvals:  approvals,
+		cb:         cb,
+		onRefresh:  onRefresh,
+		snapshots:  make(map[string]appport.AgentTranscriptSnapshot),
+		paneStates: make(map[string]*agentPaneState),
+		mdRenderer: newClientMDRendererWithTheme(th),
 	}
-	if a.client.Agent == nil {
+}
+
+func (v *agentView) ensurePaneStateLocked(paneUID string) *agentPaneState {
+	if v.paneStates == nil {
+		v.paneStates = make(map[string]*agentPaneState)
+	}
+	if paneUID == "" {
+		paneUID = "_default"
+	}
+	st, ok := v.paneStates[paneUID]
+	if !ok {
+		st = &agentPaneState{expandedItems: make(map[string]bool)}
+		v.paneStates[paneUID] = st
+	}
+	return st
+}
+
+func (v *agentView) refreshAfterMutation(ctx context.Context, target string) error {
+	if v.onRefresh != nil {
+		return v.onRefresh(ctx)
+	}
+	_, err := v.RefreshPanes(ctx, []string{target}, target, 0)
+	return err
+}
+
+// SetTheme updates the markdown renderer to match th.
+func (v *agentView) SetTheme(th Theme) {
+	v.mu.Lock()
+	v.mdRenderer = newClientMDRendererWithTheme(th)
+	v.mu.Unlock()
+}
+
+// BeginFocus records the minimum refresh sequence eligible to overwrite snapshots.
+func (v *agentView) BeginFocus(seq uint64) {
+	v.mu.Lock()
+	if seq > v.minSeq {
+		v.minSeq = seq
+	}
+	v.mu.Unlock()
+}
+
+// SelectPane switches active cached transcript state to paneUID and advances minSeq.
+func (v *agentView) SelectPane(paneUID string, seq uint64) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if seq > v.minSeq {
+		v.minSeq = seq
+	}
+	v.snapshot = v.snapshots[paneUID]
+	return v.ensurePaneStateLocked(paneUID).scrollOffset
+}
+
+// Snapshot returns the latest cached focused AgentTranscriptSnapshot.
+func (v *agentView) Snapshot() appport.AgentTranscriptSnapshot {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.snapshot
+}
+
+// HasPermissions reports whether the focused agent snapshot has pending approvals.
+func (v *agentView) HasPermissions() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return len(v.snapshot.Permissions) > 0
+}
+
+// ScrollOffset returns the saved scroll offset for paneUID.
+func (v *agentView) ScrollOffset(paneUID string) int {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	key := paneUID
+	if key == "" {
+		key = "_default"
+	}
+	if st := v.paneStates[key]; st != nil {
+		return st.scrollOffset
+	}
+	return 0
+}
+
+// SetScroll sets the scroll offset for paneUID.
+func (v *agentView) SetScroll(paneUID string, offset int) int {
+	if offset < 0 {
+		offset = 0
+	}
+	v.mu.Lock()
+	st := v.ensurePaneStateLocked(paneUID)
+	st.scrollOffset = offset
+	v.mu.Unlock()
+	return offset
+}
+
+// ScrollDelta adjusts scroll offset for paneUID within rendered bounds.
+func (v *agentView) ScrollDelta(paneUID string, delta int) int {
+	v.mu.Lock()
+	st := v.ensurePaneStateLocked(paneUID)
+	next := st.scrollOffset + delta
+	if next < 0 {
+		next = 0
+	}
+	limit := v.lineCount
+	if limit == 0 {
+		limit = len(v.snapshot.Items)
+	}
+	maxScroll := max(0, limit-max(1, v.bodyH))
+	if next > maxScroll {
+		next = maxScroll
+	}
+	st.scrollOffset = next
+	v.mu.Unlock()
+	return next
+}
+
+// RefreshPanes loads snapshots for visible agent panes via appport.AgentSessionPort.
+func (v *agentView) RefreshPanes(ctx context.Context, targets []string, focusedPaneUID string, seq uint64) (discoveredPaneUID string, transientErr error) {
+	if v.port == nil {
+		return "", nil
+	}
+	if len(targets) == 0 {
+		target := focusedPaneUID
+		if target == "" {
+			target = "agent"
+		}
+		targets = []string{target}
+	}
+	for _, target := range targets {
+		agSnap, err := v.port.AgentSnapshot(ctx, target)
+		if err != nil {
+			if transientErr == nil && isTransientRPCError(err) {
+				transientErr = err
+			}
+			continue
+		}
+		v.mu.Lock()
+		if seq != 0 && seq < v.minSeq {
+			v.mu.Unlock()
+			return discoveredPaneUID, nil
+		}
+		if agSnap.PaneUID != "" {
+			v.snapshots[agSnap.PaneUID] = agSnap
+		}
+		if target == focusedPaneUID || focusedPaneUID == "" || target == "agent" {
+			v.snapshot = agSnap
+			if agSnap.PaneUID != "" && focusedPaneUID == "" {
+				discoveredPaneUID = agSnap.PaneUID
+			}
+			if len(agSnap.Items) == 0 {
+				paneKey := focusedPaneUID
+				if paneKey == "" {
+					paneKey = agSnap.PaneUID
+				}
+				v.ensurePaneStateLocked(paneKey).scrollOffset = 0
+			}
+		}
+		v.mu.Unlock()
+		v.cb.invalidateSearch(ViewAgent)
+	}
+	return discoveredPaneUID, transientErr
+}
+
+// Cancel cancels the active turn on the target Agent pane.
+func (v *agentView) Cancel(ctx context.Context, target string) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
 	}
 	if target == "" {
 		target = "agent"
 	}
-	var err error
+	if _, err := v.port.CancelAgent(ctx, target); err != nil {
+		v.cb.err(err)
+		return err
+	}
+	v.cb.clearErr()
+	v.cb.persistentNotice("Cancel requested")
+	return v.refreshAfterMutation(ctx, target)
+}
+
+// SubmitDraft sends or queues draft text to the target Agent pane.
+func (v *agentView) SubmitDraft(ctx context.Context, target, draft string) (queued bool, err error) {
+	draft = strings.TrimSpace(draft)
+	if draft == "" {
+		return false, nil
+	}
+	if v.port == nil {
+		return false, appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	if target == "" {
+		target = "agent"
+	}
+	v.mu.RLock()
+	turnActive := v.snapshot.TurnActive
+	v.mu.RUnlock()
+
 	if turnActive {
-		_, err = a.client.Agent.QueuePrompt(ctx, target, draft, false)
+		_, err = v.port.QueuePrompt(ctx, target, draft, false)
 	} else {
-		err = a.client.Agent.SendPrompt(ctx, appport.PromptRequest{
+		err = v.port.SendPrompt(ctx, appport.PromptRequest{
 			Target: target,
 			Prompt: draft,
 		})
 	}
 	if err != nil {
-		a.setError(err)
-		return err
+		v.cb.err(err)
+		return false, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.draftGen++
-	a.draftInput.Clear()
-	a.view.DraftText = ""
-	a.saveViewToFocusedPaneStateLocked()
+	v.cb.clearErr()
 	if turnActive {
-		a.setPersistentNoticeLocked("Steer prompt queued")
+		v.cb.persistentNotice("Steer prompt queued")
 	} else {
-		a.setPersistentNoticeLocked("Prompt sent")
+		v.cb.persistentNotice("Prompt sent")
 	}
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	return turnActive, nil
 }
 
-// CycleAgentMode cycles through auto -> plan -> ask -> bypass on the focused Agent pane.
-func (a *App) CycleAgentMode(ctx context.Context) error {
-	if a.client.Agent == nil {
+// CycleMode cycles auto -> plan -> ask -> bypass on the target Agent pane.
+func (v *agentView) CycleMode(ctx context.Context, target string) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
 	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	cur := a.agent.Mode
-	a.mu.RUnlock()
 	if target == "" {
 		target = "agent"
 	}
+	v.mu.RLock()
+	cur := v.snapshot.Mode
+	v.mu.RUnlock()
 	next := map[string]string{
 		"auto":   "plan",
 		"plan":   "ask",
@@ -98,134 +278,217 @@ func (a *App) CycleAgentMode(ctx context.Context) error {
 	if next == "" {
 		next = "auto"
 	}
-	res, err := a.client.Agent.SetAgentMode(ctx, target, next)
+	res, err := v.port.SetAgentMode(ctx, target, next)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
 	if res.Mode != "" {
 		next = res.Mode
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Mode: " + next)
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Mode: " + next)
+	return v.refreshAfterMutation(ctx, target)
 }
 
-// CompactFocused triggers conversation compaction on the focused Agent pane.
-func (a *App) CompactFocused(ctx context.Context, focus string) (string, error) {
-	if a.client.Agent == nil {
-		return "", appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+// SetModel applies a provider/model spec on the target Agent pane.
+func (v *agentView) SetModel(ctx context.Context, target, spec string) error {
+	if v.port == nil || strings.TrimSpace(spec) == "" {
+		return nil
 	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if target == "" {
-		target = "agent"
+	prov, mod := "", strings.TrimSpace(spec)
+	if p, m, ok := strings.Cut(mod, "/"); ok {
+		prov, mod = strings.TrimSpace(p), strings.TrimSpace(m)
 	}
-	res, err := a.client.Agent.CompactAgent(ctx, target, focus)
+	return v.SetProviderModel(ctx, target, prov, mod)
+}
+
+// SetProviderModel applies explicit provider and model IDs on target.
+func (v *agentView) SetProviderModel(ctx context.Context, target, prov, mod string) error {
+	if v.port == nil {
+		return nil
+	}
+	res, err := v.port.SetAgentModel(ctx, target, prov, mod)
 	if err != nil {
-		a.setError(err)
-		return "", err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(res.Message)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
-	return res.Message, nil
-}
-
-// RewindFocused triggers conversation/checkpoint rewind on the focused Agent pane.
-func (a *App) RewindFocused(ctx context.Context, checkpointID string) (string, error) {
-	if a.client.Agent == nil {
-		return "", appport.NewError(appport.CodeUnavailable, "agent port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if target == "" {
-		target = "agent"
-	}
-	res, err := a.client.Agent.RewindAgent(ctx, target, checkpointID)
-	if err != nil {
-		a.setError(err)
-		return "", err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(res.Message)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
-	return res.Message, nil
-}
-
-// ClearFocusedAgent clears the focused Agent conversation.
-func (a *App) ClearFocusedAgent(ctx context.Context) error {
-	if a.client.Agent == nil {
-		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if target == "" {
-		target = "agent"
-	}
-	if _, err := a.client.Agent.ClearAgent(ctx, target); err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.ScrollOffset = 0
-	a.saveViewToFocusedPaneStateLocked()
-	a.setPersistentNoticeLocked("Conversation cleared")
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	shown := res.Model
+	if shown == "" {
+		shown = mod
+	}
+	v.cb.notice("Model: " + shown)
+	return v.refreshAfterMutation(ctx, target)
 }
 
-// ToggleLatestBlock expands or collapses the most recent thinking/tool block in the focused agent pane.
-func (a *App) ToggleLatestBlock() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	st := a.ensurePaneStateLocked(a.view.FocusedPaneUID)
-	for i := len(a.agent.Items) - 1; i >= 0; i-- {
-		it := a.agent.Items[i]
+// ResumeSession resumes a saved agent session ID on target.
+func (v *agentView) ResumeSession(ctx context.Context, target, sessionID string) error {
+	if v.port == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	res, err := v.port.ResumeAgentSession(ctx, target, sessionID)
+	if err != nil {
+		v.cb.err(err)
+		return err
+	}
+	msg := res.Message
+	if msg == "" {
+		msg = "Resumed session " + sessionID
+	}
+	v.cb.notice(msg)
+	return v.refreshAfterMutation(ctx, target)
+}
+
+// OpenResumeSessionPrompt lists saved sessions and requests a modal prompt.
+func (v *agentView) OpenResumeSessionPrompt(ctx context.Context, target string) {
+	if v.port == nil {
+		return
+	}
+	sessions, err := v.port.ListAgentSessions(ctx, target)
+	if err != nil {
+		v.cb.err(err)
+		return
+	}
+	lines := make([]string, 0, len(sessions))
+	for _, s := range sessions {
+		lines = append(lines, fmt.Sprintf("%s · %s (%d msgs)", s.ID, s.Title, s.MessageCount))
+	}
+	if len(lines) == 0 {
+		lines = []string{"(no saved sessions)"}
+	}
+	v.cb.prompt("resume_session", "Resume Session ID", promptBinding{lines: lines})
+}
+
+// OpenRewindPointsPrompt lists checkpoints and requests a modal prompt.
+func (v *agentView) OpenRewindPointsPrompt(ctx context.Context, target string) {
+	if v.port == nil {
+		return
+	}
+	pts, err := v.port.ListRewindPoints(ctx, target)
+	if err != nil {
+		v.cb.err(err)
+		return
+	}
+	lines := make([]string, 0, len(pts))
+	for _, pt := range pts {
+		lines = append(lines, fmt.Sprintf("%s · %d files · %s", pt.ID, pt.FilesCount, oneLinePreview(pt.Prompt, 42)))
+	}
+	if len(lines) == 0 {
+		lines = []string{"(no rewind points)"}
+	}
+	v.cb.prompt("rewind_checkpoint", "Rewind Checkpoint ID (blank = latest)", promptBinding{lines: lines})
+}
+
+// ShowCapabilities fetches backend capabilities and shows them as a notice.
+func (v *agentView) ShowCapabilities(ctx context.Context, target string) {
+	if v.port == nil {
+		return
+	}
+	caps, err := v.port.AgentCapabilities(ctx, target)
+	if err != nil {
+		v.cb.err(err)
+		return
+	}
+	v.cb.notice(fmt.Sprintf("%s (%s) resume=%v rewind=%v compact=%v goal=%v loop=%v",
+		caps.Name, caps.Kind, caps.SupportsResume, caps.SupportsRewind, caps.SupportsCompact, caps.SupportsGoal, caps.SupportsLoop))
+}
+
+// Compact triggers conversation compaction on target.
+func (v *agentView) Compact(ctx context.Context, target, focus string) (string, error) {
+	if v.port == nil {
+		return "", appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	if target == "" {
+		target = "agent"
+	}
+	res, err := v.port.CompactAgent(ctx, target, focus)
+	if err != nil {
+		v.cb.err(err)
+		return "", err
+	}
+	v.cb.clearErr()
+	v.cb.persistentNotice(res.Message)
+	_ = v.refreshAfterMutation(ctx, target)
+	return res.Message, nil
+}
+
+// Rewind triggers checkpoint rewind on target.
+func (v *agentView) Rewind(ctx context.Context, target, checkpointID string) (string, error) {
+	if v.port == nil {
+		return "", appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	if target == "" {
+		target = "agent"
+	}
+	res, err := v.port.RewindAgent(ctx, target, checkpointID)
+	if err != nil {
+		v.cb.err(err)
+		return "", err
+	}
+	v.cb.clearErr()
+	v.cb.persistentNotice(res.Message)
+	_ = v.refreshAfterMutation(ctx, target)
+	return res.Message, nil
+}
+
+// Clear clears the conversation on target and resets scroll offset.
+func (v *agentView) Clear(ctx context.Context, target string) error {
+	if v.port == nil {
+		return appport.NewError(appport.CodeUnavailable, "agent port unavailable")
+	}
+	reqTarget := target
+	if reqTarget == "" {
+		reqTarget = "agent"
+	}
+	if _, err := v.port.ClearAgent(ctx, reqTarget); err != nil {
+		v.cb.err(err)
+		return err
+	}
+	v.SetScroll(target, 0)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Conversation cleared")
+	return v.refreshAfterMutation(ctx, reqTarget)
+}
+
+// ToggleLatestBlock expands or collapses the most recent thinking/tool block.
+func (v *agentView) ToggleLatestBlock(paneUID string) bool {
+	v.mu.Lock()
+	st := v.ensurePaneStateLocked(paneUID)
+	toggled := false
+	for i := len(v.snapshot.Items) - 1; i >= 0; i-- {
+		it := v.snapshot.Items[i]
 		if it.Kind == "thinking" || it.Kind == "tool" {
 			key := it.ID
 			if key == "" {
 				key = fmt.Sprintf("idx:%d", i)
 			}
-			st.ExpandedItems[key] = !st.ExpandedItems[key]
-			if a.search.Active && a.search.View == ViewAgent {
-				a.recomputeSearchLocked(true)
-			}
-			return true
+			st.expandedItems[key] = !st.expandedItems[key]
+			toggled = true
+			break
 		}
 	}
-	return false
+	v.mu.Unlock()
+	if toggled {
+		v.cb.invalidateSearch(ViewAgent)
+	}
+	return toggled
 }
 
-// ResolveTopPermission resolves the first pending permission on the focused
-// agent pane using this client's ClientID for multi-client deduplication.
-func (a *App) ResolveTopPermission(ctx context.Context, decision string) (appport.ApprovalResult, error) {
-	if a.client.Approvals == nil {
+// ResolveTopPermission resolves the first pending permission on the focused agent pane.
+func (v *agentView) ResolveTopPermission(ctx context.Context, target, clientID, decision string) (appport.ApprovalResult, error) {
+	if v.approvals == nil {
 		return appport.ApprovalResult{}, appport.NewError(appport.CodeUnavailable, "approval port unavailable")
 	}
-	a.mu.RLock()
-	clientID := a.view.ClientID
-	target := a.view.FocusedPaneUID
+	v.mu.RLock()
 	var permID string
-	if len(a.agent.Permissions) > 0 {
-		permID = a.agent.Permissions[0].ID
+	if len(v.snapshot.Permissions) > 0 {
+		permID = v.snapshot.Permissions[0].ID
 	}
-	a.mu.RUnlock()
+	v.mu.RUnlock()
 	if permID == "" {
 		return appport.ApprovalResult{}, appport.NewError(appport.CodeNotFound, "no pending permission")
 	}
-
-	res, err := a.client.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
+	res, err := v.approvals.ResolvePermission(ctx, appport.ApprovalDecision{
 		Target:       target,
 		PermissionID: permID,
 		Decision:     decision,
@@ -233,290 +496,16 @@ func (a *App) ResolveTopPermission(ctx context.Context, decision string) (apppor
 	})
 	if err != nil {
 		if appport.IsCode(err, appport.CodeAlreadyResolved) {
-			a.mu.Lock()
-			a.lastErr = ""
-			a.setPersistentNoticeLocked("Already resolved by " + res.ResolvedBy)
-			a.mu.Unlock()
-			_ = a.RefreshFocused(ctx)
+			v.cb.clearErr()
+			v.cb.persistentNotice("Already resolved by " + res.ResolvedBy)
+			_ = v.refreshAfterMutation(ctx, target)
 			return res, err
 		}
-		a.setError(err)
+		v.cb.err(err)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Permission " + decision)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Permission " + decision)
+	_ = v.refreshAfterMutation(ctx, target)
 	return res, nil
-}
-
-type agentRenderedLine struct {
-	itemIdx int
-	indent  int
-	mdLine  *md.RenderedLine
-	plain   string
-	style   tcell.Style
-}
-
-func renderedMDLineText(ml md.RenderedLine) string {
-	if len(ml.Runs) == 0 {
-		return ml.Text
-	}
-	var b strings.Builder
-	for _, run := range ml.Runs {
-		b.WriteString(run.Text)
-	}
-	return b.String()
-}
-
-func (a *App) buildAgentLinesLocked(ag appport.AgentTranscriptSnapshot, expanded map[string]bool, width int) []agentRenderedLine {
-	th := a.theme
-	if th.Name == "" {
-		th = DarkTheme()
-	}
-	mdr := a.mdRenderer
-	if mdr == nil {
-		mdr = newClientMDRendererWithTheme(th)
-	}
-	return buildAgentLines(ag, expanded, width, th, mdr)
-}
-
-func buildAgentLines(ag appport.AgentTranscriptSnapshot, expanded map[string]bool, width int, th Theme, mdr *md.Renderer) []agentRenderedLine {
-	if width <= 0 {
-		width = 80
-	}
-	if mdr == nil {
-		mdr = newClientMDRendererWithTheme(th)
-	}
-	var allLines []agentRenderedLine
-	addPlain := func(itemIdx, indent int, text string, st tcell.Style) {
-		allLines = append(allLines, agentRenderedLine{itemIdx: itemIdx, indent: indent, plain: text, style: st})
-	}
-	for i, it := range ag.Items {
-		key := it.ID
-		if key == "" {
-			key = fmt.Sprintf("idx:%d", i)
-		}
-		isExp := expanded[key]
-		switch it.Kind {
-		case "thinking":
-			badge := "▸"
-			if isExp {
-				badge = "▾"
-			}
-			addPlain(i, 0, fmt.Sprintf("%s thinking: %s", badge, oneLinePreview(it.Text, width-14)), th.Muted)
-			if isExp {
-				for _, ln := range strings.Split(it.Text, "\n") {
-					addPlain(i, 2, ln, th.Muted)
-				}
-			}
-		case "tool":
-			badge := "▸"
-			if isExp {
-				badge = "▾"
-			}
-			title := it.Title
-			if title == "" {
-				title = it.ToolName
-			}
-			stStyle := th.ToolNeutral
-			if it.ToolStatus == "failed" {
-				stStyle = th.Danger
-			} else if it.ToolStatus == "running" {
-				stStyle = th.Warning
-			}
-			line := fmt.Sprintf("%s [%s] %s", badge, it.ToolStatus, title)
-			if it.Summary != "" {
-				line += " · " + it.Summary
-			}
-			addPlain(i, 0, line, stStyle)
-			if isExp && it.Detail != "" {
-				for _, ln := range strings.Split(it.Detail, "\n") {
-					dStyle := th.Muted
-					if strings.HasPrefix(ln, "+") {
-						dStyle = th.DiffAdd
-					} else if strings.HasPrefix(ln, "-") {
-						dStyle = th.DiffDel
-					}
-					addPlain(i, 2, ln, dStyle)
-				}
-			}
-		case "error":
-			addPlain(i, 0, "error: "+oneLinePreview(it.Text, width-8), th.Danger)
-		case "user":
-			for li, ln := range strings.Split(it.Text, "\n") {
-				if li == 0 {
-					addPlain(i, 0, "user: "+ln, th.UserRole)
-				} else {
-					addPlain(i, 2, ln, th.UserRole)
-				}
-			}
-		case "assistant":
-			mdLines := mdr.Render(it.Text, max(8, width-2), md.RenderOpts{AgentOutput: true}, nil)
-			if len(mdLines) == 0 {
-				addPlain(i, 0, "assistant: ", th.Base)
-			} else {
-				for li := range mdLines {
-					ml := mdLines[li]
-					indent := 2
-					if li == 0 {
-						indent = 0
-					}
-					allLines = append(allLines, agentRenderedLine{
-						itemIdx: i,
-						indent:  indent,
-						mdLine:  &ml,
-						plain:   renderedMDLineText(ml),
-					})
-				}
-			}
-		default:
-			prefix := it.Kind + ": "
-			for li, ln := range strings.Split(it.Text, "\n") {
-				if li == 0 {
-					addPlain(i, 0, prefix+ln, th.Base)
-				} else {
-					addPlain(i, 2, ln, th.Base)
-				}
-			}
-		}
-	}
-	return allLines
-}
-
-func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
-	if r.H <= 0 || r.W <= 0 {
-		return
-	}
-	a.mu.RLock()
-	ag := a.agent
-	if paneUID != "" && a.agents != nil {
-		if cached, ok := a.agents[paneUID]; ok {
-			ag = cached
-		}
-	}
-	st := a.paneStates[paneUID]
-	scroll := a.view.ScrollOffset
-	if st != nil && paneUID != a.view.FocusedPaneUID {
-		scroll = st.ScrollOffset
-	}
-	var expanded map[string]bool
-	if st != nil && len(st.ExpandedItems) > 0 {
-		expanded = make(map[string]bool, len(st.ExpandedItems))
-		for k, v := range st.ExpandedItems {
-			expanded[k] = v
-		}
-	}
-	th := a.theme
-	mdr := a.mdRenderer
-	searchActive := a.search.Active && a.search.View == ViewAgent && (a.search.PaneUID == "" || a.search.PaneUID == paneUID)
-	var searchMatches []SearchMatch
-	searchCur := -1
-	if searchActive {
-		searchMatches = append([]SearchMatch(nil), a.search.Matches...)
-		searchCur = a.search.Current
-	}
-	a.mu.RUnlock()
-	if th.Name == "" {
-		th = DarkTheme()
-	}
-	if mdr == nil {
-		mdr = newClientMDRendererWithTheme(th)
-	}
-
-	y := r.Y
-	hdrStyle := th.TitleInactive
-	if focused {
-		hdrStyle = th.TitleActive
-	}
-	meta := fmt.Sprintf("Agent %s (%s) state=%s items=%d perms=%d tok=%d/%d",
-		ag.Model, ag.Mode, ag.State, len(ag.Items), len(ag.Permissions), ag.InputTokens, ag.OutputTokens)
-	if ag.CostUSD > 0 {
-		meta += fmt.Sprintf(" $%.4f", ag.CostUSD)
-	}
-	drawClippedText(a.screen, r.X, y, r.W, meta, hdrStyle)
-	y++
-
-	// Render pending permission approval cards prominently.
-	for _, p := range ag.Permissions {
-		if y >= r.Y+r.H {
-			break
-		}
-		opts := "y:once n:deny"
-		if p.CanAlways {
-			opts = "y:once a:always n:deny"
-		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("[PERMISSION %s] %s (%s) — %s", p.ID, p.Title, p.ToolName, opts), th.Permission)
-		y++
-		if p.Detail != "" && y < r.Y+r.H {
-			drawClippedText(a.screen, r.X+2, y, r.W-2, strings.ReplaceAll(p.Detail, "\n", " "), th.Muted)
-			y++
-		}
-	}
-
-	bodyH := r.Y + r.H - y
-	if bodyH <= 0 {
-		return
-	}
-
-	allLines := buildAgentLines(ag, expanded, r.W, th, mdr)
-
-	maxScroll := max(0, len(allLines)-bodyH)
-	if scroll > maxScroll {
-		scroll = maxScroll
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
-	if focused {
-		a.mu.Lock()
-		widthChanged := a.agentRenderW != r.W
-		a.agentLineCount = len(allLines)
-		a.agentBodyH = bodyH
-		a.agentRenderW = r.W
-		if widthChanged && a.search.Active && a.search.View == ViewAgent {
-			a.recomputeSearchLocked(true)
-			searchMatches = append([]SearchMatch(nil), a.search.Matches...)
-			searchCur = a.search.Current
-		}
-		if a.view.ScrollOffset > maxScroll && (len(allLines) > 0 || a.view.ConnState == ConnConnected) {
-			a.view.ScrollOffset = maxScroll
-			a.saveViewToFocusedPaneStateLocked()
-		}
-		a.mu.Unlock()
-	}
-	for idx := scroll; idx < len(allLines) && y < r.Y+r.H; idx++ {
-		ln := allLines[idx]
-		x := r.X + ln.indent
-		availW := r.W - ln.indent
-		if availW <= 0 {
-			continue
-		}
-		if ln.mdLine != nil {
-			drawRenderedMDLine(a.screen, x, y, availW, *ln.mdLine)
-		} else {
-			drawClippedText(a.screen, x, y, availW, ln.plain, ln.style)
-		}
-		if searchActive && len(searchMatches) > 0 {
-			var lineMatches []SearchMatch
-			curLocal := -1
-			for mi, m := range searchMatches {
-				if m.LineIdx == idx {
-					if mi == searchCur {
-						curLocal = len(lineMatches)
-					}
-					lineMatches = append(lineMatches, m)
-				}
-			}
-			if len(lineMatches) > 0 {
-				highlightLineMatches(a.screen, x, y, availW, ln.plain, lineMatches, curLocal, 0, th)
-			}
-		}
-		y++
-	}
-}
-
-func oneLinePreview(s string, maxChars int) string {
-	return truncateDisplayWidth(s, maxChars)
 }

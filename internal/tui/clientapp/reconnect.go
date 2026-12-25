@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/appport"
@@ -31,27 +33,6 @@ type ConnectionStatus struct {
 	State        ConnectionState
 	RetryAttempt int
 	LastError    string
-}
-
-// ConnectionStatus returns a thread-safe snapshot of the live daemon connection state.
-func (a *App) ConnectionStatus() ConnectionStatus {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	st := a.view.ConnState
-	if st == "" {
-		st = ConnDisconnected
-	}
-	return ConnectionStatus{
-		State:        st,
-		RetryAttempt: a.view.ConnRetryAttempt,
-		LastError:    a.view.ConnLastError,
-	}
-}
-
-func (a *App) setConnectionStatusLocked(state ConnectionState, attempt int, lastErr string) {
-	a.view.ConnState = state
-	a.view.ConnRetryAttempt = attempt
-	a.view.ConnLastError = lastErr
 }
 
 // reconnectBackoff computes bounded exponential retry delays.
@@ -112,11 +93,11 @@ func isTransientRPCError(err error) bool {
 	}
 }
 
-func (a *App) connectionBadgeLocked(th Theme) (string, tcell.Style) {
-	switch a.view.ConnState {
+func connectionBadge(cs ConnectionStatus, th Theme) (string, tcell.Style) {
+	switch cs.State {
 	case ConnReconnecting:
-		if a.view.ConnRetryAttempt > 0 {
-			return fmt.Sprintf(" ◐ reconnecting #%d ", a.view.ConnRetryAttempt), th.ConnReconnecting
+		if cs.RetryAttempt > 0 {
+			return fmt.Sprintf(" ◐ reconnecting #%d ", cs.RetryAttempt), th.ConnReconnecting
 		}
 		return " ◐ reconnecting ", th.ConnReconnecting
 	case ConnDisconnected:
@@ -126,116 +107,150 @@ func (a *App) connectionBadgeLocked(th Theme) (string, tcell.Style) {
 	}
 }
 
-func (a *App) drawConnectionBanner(y, w int, th Theme) {
-	if a.screen == nil || y < 0 || w <= 0 {
+func drawConnectionBanner(scr tcell.Screen, y, w int, cs ConnectionStatus, th Theme) {
+	if scr == nil || y < 0 || w <= 0 {
 		return
 	}
-	a.mu.RLock()
-	st := a.view.ConnState
-	attempt := a.view.ConnRetryAttempt
-	lastErr := a.view.ConnLastError
-	a.mu.RUnlock()
-
-	switch st {
+	switch cs.State {
 	case ConnReconnecting:
-		fillRow(a.screen, y, w, th.ConnBannerWarn)
-		prefix := fmt.Sprintf(" Reconnecting to daemon (attempt #%d)...", max(1, attempt))
+		fillRow(scr, y, w, th.ConnBannerWarn)
+		prefix := fmt.Sprintf(" Reconnecting to daemon (attempt #%d)...", max(1, cs.RetryAttempt))
 		msg := prefix
-		if lastErr != "" {
+		if cs.LastError != "" {
 			avail := w - uniseg.StringWidth(prefix) - 1
 			if avail >= 4 {
-				msg += " " + truncateDisplayWidth(lastErr, avail)
+				msg += " " + truncateDisplayWidth(cs.LastError, avail)
 			}
 		}
-		drawClippedText(a.screen, 0, y, w, msg, th.ConnBannerWarn)
+		drawClippedText(scr, 0, y, w, msg, th.ConnBannerWarn)
 	case ConnDisconnected:
-		fillRow(a.screen, y, w, th.ConnBannerError)
+		fillRow(scr, y, w, th.ConnBannerError)
 		prefix := " Disconnected from daemon"
 		suffix := " · Ctrl+R:retry"
 		msg := prefix
-		if lastErr != "" {
+		if cs.LastError != "" {
 			avail := w - uniseg.StringWidth(prefix) - uniseg.StringWidth(suffix) - 2
 			if avail >= 4 {
-				msg += ": " + truncateDisplayWidth(lastErr, avail)
+				msg += ": " + truncateDisplayWidth(cs.LastError, avail)
 			}
 		}
 		msg += suffix
-		drawClippedText(a.screen, 0, y, w, msg, th.ConnBannerError)
+		drawClippedText(scr, 0, y, w, msg, th.ConnBannerError)
 	default:
-		rule := strings.Repeat("─", w)
-		drawClippedText(a.screen, 0, y, w, rule, th.Divider)
+		drawClippedText(scr, 0, y, w, strings.Repeat("─", w), th.Divider)
 	}
 }
 
-// ResyncPreservingLocalState performs a full snapshot refresh after reconnect or
-// daemon restart while strictly preserving client-local draft text, cursor,
-// focus, view mode, and scroll offsets.
-func (a *App) ResyncPreservingLocalState(ctx context.Context) error {
-	a.mu.RLock()
-	savedDraftGen := a.draftGen
-	savedDraft := a.view.DraftText
-	savedCursor := a.draftInput.Cursor()
-	savedView := a.view.ActiveView
-	savedWS := a.view.FocusedWorkspaceID
-	savedTab := a.view.FocusedTabID
-	savedPane := a.view.FocusedPaneUID
-	savedScroll := a.view.ScrollOffset
-	savedTermScroll := a.view.TermScrollOffset
-	savedTermSel := a.view.TermSelectedLine
-	savedReviewScroll := a.reviewScroll
-	a.mu.RUnlock()
-
-	if err := a.Refresh(ctx); err != nil {
-		return err
-	}
-
-	a.mu.Lock()
-	// Restore local draft text & cursor only when no concurrent draft mutation occurred.
-	if a.draftGen == savedDraftGen {
-		if a.draftInput.Value() != savedDraft {
-			a.draftInput.SetValue(savedDraft)
-		}
-		a.draftInput.SetCursor(savedCursor)
-		a.view.DraftText = a.draftInput.Value()
-	}
-	a.view.ActiveView = savedView
-	// Preserve focus & scroll when the workspace/pane still exists after resync.
-	if savedWS != 0 && a.view.FocusedWorkspaceID == savedWS {
-		if savedTab != 0 {
-			for _, ws := range a.workspace.Workspaces {
-				if ws.ID == savedWS {
-					for _, tab := range ws.Tabs {
-						if tab.ID == savedTab {
-							a.view.FocusedTabID = savedTab
-							break
-						}
-					}
-					break
-				}
-			}
-		}
-	}
-	if savedPane != "" && a.view.FocusedPaneUID == savedPane {
-		a.view.ScrollOffset = savedScroll
-		a.view.TermScrollOffset = savedTermScroll
-		a.view.TermSelectedLine = savedTermSel
-	}
-	if a.reviewScroll == 0 && savedReviewScroll > 0 {
-		a.reviewScroll = savedReviewScroll
-	}
-	a.saveViewToFocusedPaneStateLocked()
-	clear(a.termSyncedSizes)
-	a.view.ResyncCount++
-	a.setConnectionStatusLocked(ConnConnected, 0, "")
-	a.lastErr = ""
-	a.mu.Unlock()
-	return nil
+type reconnectHooks struct {
+	screen              tcell.Screen
+	viewState           func() LocalViewState
+	paneInfo            func(uid string) (appport.PaneInfo, bool)
+	isTerminalExited    func(uid string) bool
+	setFollowedPaneUID  func(uid string)
+	startTerminalFollow func(ctx context.Context, paneUID string, redrawCh chan<- struct{}, endedCh chan<- string) (func(), error)
+	startResizeWorker   func(ctx context.Context)
+	clearSyncedSizes    func()
+	refresh             func(ctx context.Context) error
+	refreshFocused      func(ctx context.Context) error
+	resyncPreserving    func(ctx context.Context) error
+	draw                func()
+	handleKey           func(ctx context.Context, ev *tcell.EventKey) bool
+	handleMouse         func(ctx context.Context, ev *tcell.EventMouse) bool
+	handlePaste         func(ctx context.Context, ev *tcell.EventPaste)
+	isPasteActive       func() bool
+	appendPasteKey      func(ev *tcell.EventKey)
+	recordEvent         func(ev appport.EventEnvelope) (needFull, needFocused, needFollowReset bool)
+	setToastWake        func(ch chan struct{})
+	toastUntil          func() time.Time
+	expireToast         func(now time.Time)
+	setToast            func(msg string)
+	setPersistentNotice func(msg string)
+	setError            func(msg string)
+	canManualReconnect  func() bool
 }
 
-// runEventLoop drives the interactive TUI loop with automatic reconnect backoff,
+// reconnectController owns connection status, refresh sequence ordering,
+// exponential backoff, FollowPane re-subscription, and the main Run event loop.
+// It depends strictly on appport.EventStreamPort.
+type reconnectController struct {
+	mu           sync.RWMutex
+	eventsPort   appport.EventStreamPort
+	baseDelay    time.Duration
+	maxDelay     time.Duration
+	maxAttempts  int
+	state        ConnectionState
+	retryAttempt int
+	lastError    string
+	listSeq      atomic.Uint64
+	focusSeq     atomic.Uint64
+}
+
+func newReconnectController(eventsPort appport.EventStreamPort, baseDelay, maxDelay time.Duration, maxAttempts int) *reconnectController {
+	return &reconnectController{
+		eventsPort:  eventsPort,
+		baseDelay:   baseDelay,
+		maxDelay:    maxDelay,
+		maxAttempts: maxAttempts,
+		state:       ConnDisconnected,
+	}
+}
+
+// Status returns a thread-safe snapshot of the live daemon connection state.
+func (r *reconnectController) Status() ConnectionStatus {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	st := r.state
+	if st == "" {
+		st = ConnDisconnected
+	}
+	return ConnectionStatus{
+		State:        st,
+		RetryAttempt: r.retryAttempt,
+		LastError:    r.lastError,
+	}
+}
+
+// SetStatus updates the live daemon connection state.
+func (r *reconnectController) SetStatus(state ConnectionState, attempt int, lastErr string) {
+	r.mu.Lock()
+	r.state = state
+	r.retryAttempt = attempt
+	r.lastError = lastErr
+	r.mu.Unlock()
+}
+
+// MarkConnectedIfInitial marks the client connected if still in initial disconnected state.
+func (r *reconnectController) MarkConnectedIfInitial() {
+	r.mu.Lock()
+	if r.state == "" || r.state == ConnDisconnected {
+		r.state = ConnConnected
+		r.retryAttempt = 0
+		r.lastError = ""
+	}
+	r.mu.Unlock()
+}
+
+// MarkRefreshError records a ListWorkspaces error and transitions Connected -> Reconnecting on transient failures.
+func (r *reconnectController) MarkRefreshError(err error) {
+	if err == nil {
+		return
+	}
+	r.mu.Lock()
+	r.lastError = err.Error()
+	if r.state == ConnConnected && isTransientRPCError(err) {
+		r.state = ConnReconnecting
+	}
+	r.mu.Unlock()
+}
+
+func (r *reconnectController) NextListSeq() uint64    { return r.listSeq.Add(1) }
+func (r *reconnectController) CurrentListSeq() uint64 { return r.listSeq.Load() }
+func (r *reconnectController) NextFocusSeq() uint64   { return r.focusSeq.Add(1) }
+
+// RunEventLoop drives the interactive TUI loop with automatic reconnect backoff,
 // full snapshot resync on recovery, and FollowPane re-subscription.
-func (a *App) runEventLoop(ctx context.Context) error {
-	if a.screen == nil {
+func (r *reconnectController) RunEventLoop(ctx context.Context, h reconnectHooks) error {
+	if h.screen == nil {
 		return appport.NewError(appport.CodeInvalidArgument, "screen is required")
 	}
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -247,37 +262,20 @@ func (a *App) runEventLoop(ctx context.Context) error {
 	rpcErrCh := make(chan error, 4)
 	toastWake := make(chan struct{}, 1)
 
-	a.mu.Lock()
-	a.toastTimerWake = toastWake
-	baseDelay := a.reconnectBaseDelay
-	maxDelay := a.reconnectMaxDelay
-	maxAttempts := a.maxReconnectAttempts
-	a.mu.Unlock()
-	defer func() {
-		a.mu.Lock()
-		if a.toastTimerWake == toastWake {
-			a.toastTimerWake = nil
-		}
-		a.mu.Unlock()
-	}()
+	h.setToastWake(toastWake)
+	defer h.setToastWake(nil)
 
-	a.startAsyncRefreshWorkerWithErrs(runCtx, coalescer, redrawCh, rpcErrCh)
-	a.startTerminalResizeWorker(runCtx)
+	startAsyncRefreshWorker(runCtx, coalescer, h.refresh, h.refreshFocused, redrawCh, rpcErrCh)
+	h.startResizeWorker(runCtx)
 
-	if err := a.Refresh(runCtx); err != nil {
-		a.mu.Lock()
-		a.setConnectionStatusLocked(ConnDisconnected, 0, err.Error())
-		a.mu.Unlock()
+	if err := h.refresh(runCtx); err != nil {
+		r.SetStatus(ConnDisconnected, 0, err.Error())
 		return err
 	}
-	a.Draw()
+	h.draw()
 
-	requestRefresh := func(full bool) {
-		coalescer.Request(full)
-	}
-
-	backoff := newReconnectBackoff(baseDelay, maxDelay)
-	followBackoff := newReconnectBackoff(baseDelay, maxDelay)
+	backoff := newReconnectBackoff(r.baseDelay, r.maxDelay)
+	followBackoff := newReconnectBackoff(r.baseDelay, r.maxDelay)
 	var (
 		evCh                <-chan appport.EventEnvelope
 		unsub               func()
@@ -326,8 +324,6 @@ func (a *App) runEventLoop(ctx context.Context) error {
 		followBackoffActive = true
 		stopTimer(&followTimer, &followRetryCh)
 		if !transient {
-			// Non-transient FollowPane errors (e.g. unsupported/not found) stay parked
-			// until pane focus changes or full reconnect recovery resets backoff.
 			return
 		}
 		delay, _ := followBackoff.Next()
@@ -336,9 +332,7 @@ func (a *App) runEventLoop(ctx context.Context) error {
 	}
 
 	armToastTimer := func() {
-		a.mu.RLock()
-		until := a.toastUntil
-		a.mu.RUnlock()
+		until := h.toastUntil()
 		stopTimer(&toastTimer, &toastCh)
 		if until.IsZero() {
 			return
@@ -358,27 +352,19 @@ func (a *App) runEventLoop(ctx context.Context) error {
 		}
 		followedPaneUID = ""
 		followStartedAt = time.Time{}
-		a.mu.Lock()
-		a.followedPaneUID = ""
-		a.mu.Unlock()
+		h.setFollowedPaneUID("")
 	}
 
 	syncFollow := func() {
-		a.mu.RLock()
-		view := a.view
-		p := a.paneByUIDLocked(view.FocusedPaneUID)
-		var paneCopy appport.PaneInfo
-		hasPane := false
-		termExited := false
-		if p != nil {
-			paneCopy = *p
-			hasPane = true
-			termExited = paneCopy.Exited || paneCopy.State == "exited" || a.terminals[paneCopy.UID].Exited
-		}
-		reconnecting := view.ConnState == ConnReconnecting || view.ConnState == ConnDisconnected
-		a.mu.RUnlock()
-		if reconnecting {
+		view := h.viewState()
+		cs := r.Status()
+		if cs.State == ConnReconnecting || cs.State == ConnDisconnected {
 			return
+		}
+		paneCopy, hasPane := h.paneInfo(view.FocusedPaneUID)
+		termExited := false
+		if hasPane {
+			termExited = paneCopy.Exited || paneCopy.State == "exited" || h.isTerminalExited(paneCopy.UID)
 		}
 		wantUID := ""
 		if hasPane && paneCopy.Kind == "terminal" && !termExited && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
@@ -396,11 +382,10 @@ func (a *App) runEventLoop(ctx context.Context) error {
 			return
 		}
 		if followBackoffActive && followRetryPaneUID == wantUID {
-			// Backoff timer is active for this pane; avoid synchronous UI-thread re-dialing.
 			return
 		}
 		stopFollow()
-		cancel, err := a.startTerminalFollow(runCtx, wantUID, redrawCh, followEndedCh)
+		cancel, err := h.startTerminalFollow(runCtx, wantUID, redrawCh, followEndedCh)
 		if err != nil {
 			scheduleFollowRetry(wantUID, isTransientRPCError(err))
 			return
@@ -408,9 +393,7 @@ func (a *App) runEventLoop(ctx context.Context) error {
 		followCancel = cancel
 		followedPaneUID = wantUID
 		followStartedAt = time.Now()
-		a.mu.Lock()
-		a.followedPaneUID = wantUID
-		a.mu.Unlock()
+		h.setFollowedPaneUID(wantUID)
 	}
 
 	defer func() {
@@ -436,35 +419,28 @@ func (a *App) runEventLoop(ctx context.Context) error {
 		if err != nil {
 			errMsg = err.Error()
 		}
-		// Non-transient errors (e.g. unauthorized/unsupported) transition straight to Disconnected.
 		if err != nil && !isTransientRPCError(err) {
 			needReconnect = false
 			stopTimer(&reconnectTimer, &reconnectCh)
-			a.mu.Lock()
-			a.setConnectionStatusLocked(ConnDisconnected, backoff.attempt, errMsg)
-			a.lastErr = errMsg
-			a.mu.Unlock()
+			r.SetStatus(ConnDisconnected, backoff.attempt, errMsg)
+			h.setError(errMsg)
 			return
 		}
-		if maxAttempts > 0 && backoff.attempt >= maxAttempts {
+		if r.maxAttempts > 0 && backoff.attempt >= r.maxAttempts {
 			needReconnect = false
 			stopTimer(&reconnectTimer, &reconnectCh)
-			a.mu.Lock()
-			a.setConnectionStatusLocked(ConnDisconnected, backoff.attempt, errMsg)
-			a.lastErr = errMsg
-			a.mu.Unlock()
+			r.SetStatus(ConnDisconnected, backoff.attempt, errMsg)
+			h.setError(errMsg)
 			return
 		}
 
 		needReconnect = true
 		delay, attempt := backoff.Next()
-		a.mu.Lock()
-		a.setConnectionStatusLocked(ConnReconnecting, attempt, errMsg)
-		a.setPersistentNoticeLocked(fmt.Sprintf("Reconnecting (attempt #%d)...", attempt))
+		r.SetStatus(ConnReconnecting, attempt, errMsg)
+		h.setPersistentNotice(fmt.Sprintf("Reconnecting (attempt #%d)...", attempt))
 		if errMsg != "" {
-			a.lastErr = errMsg
+			h.setError(errMsg)
 		}
-		a.mu.Unlock()
 
 		stopTimer(&reconnectTimer, &reconnectCh)
 		reconnectTimer = time.NewTimer(delay)
@@ -472,12 +448,11 @@ func (a *App) runEventLoop(ctx context.Context) error {
 	}
 
 	connectAndResync := func(isRecovery bool) bool {
-		// 1. Re-subscribe event stream first (when available) so events emitted during resync are buffered.
 		var nextEvCh <-chan appport.EventEnvelope
 		var nextUnsub func()
-		if a.client.Events != nil {
-			vs := a.ViewState()
-			ch, cancel, err := a.client.Events.SubscribeEvents(runCtx, appport.SubscribeRequest{
+		if r.eventsPort != nil {
+			vs := h.viewState()
+			ch, cancel, err := r.eventsPort.SubscribeEvents(runCtx, appport.SubscribeRequest{
 				SinceSeq:         vs.LastEventSeq,
 				ExpectedDaemonID: vs.DaemonID,
 				Replay:           true,
@@ -490,9 +465,8 @@ func (a *App) runEventLoop(ctx context.Context) error {
 			nextUnsub = cancel
 		}
 
-		// 2. On recovery, perform full snapshot resync while preserving client-local state.
 		if isRecovery {
-			if err := a.ResyncPreservingLocalState(runCtx); err != nil {
+			if err := h.resyncPreserving(runCtx); err != nil {
 				if nextUnsub != nil {
 					nextUnsub()
 				}
@@ -511,24 +485,20 @@ func (a *App) runEventLoop(ctx context.Context) error {
 		if isRecovery {
 			stopFollow()
 			resetFollowBackoff()
-			a.mu.Lock()
-			a.setConnectionStatusLocked(ConnConnected, 0, "")
-			a.setToastLocked("Reconnected")
-			a.lastErr = ""
-			a.mu.Unlock()
+			r.SetStatus(ConnConnected, 0, "")
+			h.setToast("Reconnected")
+			h.setError("")
 			armToastTimer()
 			syncFollow()
 		} else {
-			a.mu.Lock()
-			a.setConnectionStatusLocked(ConnConnected, 0, "")
-			a.mu.Unlock()
+			r.SetStatus(ConnConnected, 0, "")
 		}
 		return true
 	}
 
-	if a.client.Events != nil {
+	if r.eventsPort != nil {
 		if !connectAndResync(false) {
-			a.Draw()
+			h.draw()
 		}
 	}
 	syncFollow()
@@ -542,20 +512,12 @@ func (a *App) runEventLoop(ctx context.Context) error {
 		case <-toastCh:
 			toastTimer = nil
 			toastCh = nil
-			a.mu.Lock()
-			if !a.toastUntil.IsZero() && !time.Now().Before(a.toastUntil) {
-				if a.view.StatusNotice == a.toastText {
-					a.view.StatusNotice = ""
-				}
-				a.toastText = ""
-				a.toastUntil = time.Time{}
-			}
-			a.mu.Unlock()
-			a.Draw()
+			h.expireToast(time.Now())
+			h.draw()
 		case err := <-rpcErrCh:
 			if err != nil && isTransientRPCError(err) && !needReconnect {
 				scheduleReconnect(err)
-				a.Draw()
+				h.draw()
 			}
 		case endedUID := <-followEndedCh:
 			if endedUID == followedPaneUID {
@@ -564,100 +526,87 @@ func (a *App) runEventLoop(ctx context.Context) error {
 					followBackoff.Reset()
 				}
 				stopFollow()
-				a.mu.RLock()
-				p := a.paneByUIDLocked(endedUID)
-				termExited := p == nil || p.Exited || p.State == "exited" || a.terminals[endedUID].Exited
-				a.mu.RUnlock()
+				p, ok := h.paneInfo(endedUID)
+				termExited := !ok || p.Exited || p.State == "exited" || h.isTerminalExited(endedUID)
 				if !termExited {
-					// Bounded backoff prevents a 30ms refresh->redraw->FollowPane retry storm.
 					scheduleFollowRetry(endedUID, true)
 				}
-				requestRefresh(true)
+				coalescer.Request(true)
 			}
-			a.Draw()
+			h.draw()
 		case <-followRetryCh:
 			followRetryCh = nil
 			followTimer = nil
 			followBackoffActive = false
 			syncFollow()
-			a.Draw()
+			h.draw()
 		case <-redrawCh:
 			syncFollow()
-			a.Draw()
+			h.draw()
 		case <-reconnectCh:
 			reconnectCh = nil
 			reconnectTimer = nil
 			connectAndResync(true)
-			a.Draw()
+			h.draw()
 		case ev, ok := <-evCh:
 			if !ok {
 				scheduleReconnect(appport.NewError(appport.CodeUnavailable, "event stream closed"))
-				a.Draw()
+				h.draw()
 				continue
 			}
-			needFull, needFocused, needFollowReset := a.recordEvent(ev)
+			needFull, needFocused, needFollowReset := h.recordEvent(ev)
 			if needFollowReset {
 				stopFollow()
 				resetFollowBackoff()
-				a.mu.Lock()
-				clear(a.termSyncedSizes)
-				a.mu.Unlock()
+				h.clearSyncedSizes()
 			}
 			if needFull {
-				requestRefresh(true)
+				coalescer.Request(true)
 			} else if needFocused {
-				requestRefresh(false)
+				coalescer.Request(false)
 			}
-		case ev, ok := <-a.screen.EventQ():
+		case ev, ok := <-h.screen.EventQ():
 			if !ok {
 				return nil
 			}
 			switch e := ev.(type) {
 			case *tcell.EventResize:
-				a.screen.Sync()
-				a.Draw()
+				h.screen.Sync()
+				h.draw()
 			case *tcell.EventPaste:
-				a.handlePasteEvent(runCtx, e)
-				a.Draw()
+				h.handlePaste(runCtx, e)
+				h.draw()
 			case *tcell.EventMouse:
-				if a.handleMouse(runCtx, e) {
+				if h.handleMouse(runCtx, e) {
 					syncFollow()
-					a.Draw()
+					h.draw()
 				}
 			case *tcell.EventKey:
-				if a.pasteActive {
-					a.appendPasteKey(e)
+				if h.isPasteActive() {
+					h.appendPasteKey(e)
 					continue
 				}
-				// Intercept manual Ctrl+R BEFORE handleKey when degraded/disconnected
-				// (and not inside modal overlays, terminal focus, or search editing)
-				// so Refresh cannot mask the dead stream or skip event re-subscription.
 				if e.Key() == tcell.KeyCtrlR {
-					a.mu.RLock()
-					canManualReconnect := a.view.Overlay == OverlayNone && !a.view.TermFocusMode && !a.search.Editing
-					connState := a.view.ConnState
-					a.mu.RUnlock()
-					if canManualReconnect && (needReconnect || (evCh == nil && a.client.Events != nil) || connState != ConnConnected) {
+					cs := r.Status()
+					if h.canManualReconnect() && (needReconnect || (evCh == nil && r.eventsPort != nil) || cs.State != ConnConnected) {
 						backoff.Reset()
 						stopTimer(&reconnectTimer, &reconnectCh)
 						connectAndResync(true)
 						syncFollow()
-						a.Draw()
+						h.draw()
 						continue
 					}
 				}
-				if quit := a.handleKey(runCtx, e); quit {
+				if quit := h.handleKey(runCtx, e); quit {
 					return nil
 				}
-				// If an interactive Refresh (e.g. Ctrl+R while connected) hit a transient
-				// RPC error, enter the automatic backoff reconnect loop immediately.
 				if !needReconnect {
-					if cs := a.ConnectionStatus(); cs.State == ConnReconnecting {
+					if cs := r.Status(); cs.State == ConnReconnecting {
 						scheduleReconnect(appport.NewError(appport.CodeUnavailable, cs.LastError))
 					}
 				}
 				syncFollow()
-				a.Draw()
+				h.draw()
 			}
 		}
 	}

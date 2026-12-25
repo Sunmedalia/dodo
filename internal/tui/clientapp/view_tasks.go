@@ -5,139 +5,240 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
 )
 
-// CreateRun creates a new orchestration run and refreshes the task list.
-func (a *App) CreateRun(ctx context.Context, title string) (string, error) {
-	if a.client.Tasks == nil {
+// tasksView is a cohesive, independently testable sub-view for orchestration
+// runs, tasks, workers, and decision gates depending strictly on appport.TaskPort.
+type tasksView struct {
+	mu           sync.RWMutex
+	port         appport.TaskPort
+	cb           viewCallbacks
+	onRefresh    func(context.Context) error
+	minSeq       uint64
+	runs         []appport.RunSummary
+	selectedRun  int
+	selectedTask int
+	scroll       int
+}
+
+func newTasksView(port appport.TaskPort, cb viewCallbacks, onRefresh func(context.Context) error) *tasksView {
+	return &tasksView{
+		port:      port,
+		cb:        cb,
+		onRefresh: onRefresh,
+	}
+}
+
+func (v *tasksView) refreshAfterMutation(ctx context.Context) error {
+	if v.onRefresh != nil {
+		return v.onRefresh(ctx)
+	}
+	return v.Refresh(ctx, 0)
+}
+
+// Runs returns a thread-safe copy of cached orchestration runs.
+func (v *tasksView) Runs() []appport.RunSummary {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return append([]appport.RunSummary(nil), v.runs...)
+}
+
+// Selection returns the currently selected run and task indices.
+func (v *tasksView) Selection() (runIdx, taskIdx int) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.selectedRun, v.selectedTask
+}
+
+// BeginFocus records the minimum refresh sequence eligible to overwrite runs.
+func (v *tasksView) BeginFocus(seq uint64) {
+	v.mu.Lock()
+	if seq > v.minSeq {
+		v.minSeq = seq
+	}
+	v.mu.Unlock()
+}
+
+// Refresh reloads orchestration runs via appport.TaskPort.
+func (v *tasksView) Refresh(ctx context.Context, seq uint64) error {
+	if v.port == nil {
+		return nil
+	}
+	runs, err := v.port.ListRuns(ctx)
+	if err != nil {
+		return err
+	}
+	v.mu.Lock()
+	if seq != 0 && seq < v.minSeq {
+		v.mu.Unlock()
+		return nil
+	}
+	v.runs = runs
+	if len(runs) == 0 {
+		v.selectedRun = 0
+		v.selectedTask = 0
+	} else {
+		if v.selectedRun >= len(runs) {
+			v.selectedRun = len(runs) - 1
+		}
+		tasks := runs[v.selectedRun].Tasks
+		if len(tasks) == 0 {
+			v.selectedTask = 0
+		} else if v.selectedTask >= len(tasks) {
+			v.selectedTask = len(tasks) - 1
+		}
+	}
+	v.mu.Unlock()
+	return nil
+}
+
+// SelectedRun returns the currently highlighted RunSummary.
+func (v *tasksView) SelectedRun() (appport.RunSummary, bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.selectedRun < 0 || v.selectedRun >= len(v.runs) {
+		return appport.RunSummary{}, false
+	}
+	return v.runs[v.selectedRun], true
+}
+
+// SelectedTask returns the currently highlighted RunSummary and TaskSummary.
+func (v *tasksView) SelectedTask() (appport.RunSummary, appport.TaskSummary, bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.selectedRun < 0 || v.selectedRun >= len(v.runs) {
+		return appport.RunSummary{}, appport.TaskSummary{}, false
+	}
+	run := v.runs[v.selectedRun]
+	if v.selectedTask < 0 || v.selectedTask >= len(run.Tasks) {
+		return run, appport.TaskSummary{}, false
+	}
+	return run, run.Tasks[v.selectedTask], true
+}
+
+// CreateRun creates a new orchestration run and refreshes.
+func (v *tasksView) CreateRun(ctx context.Context, title string) (string, error) {
+	if v.port == nil {
 		return "", appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	id, err := a.client.Tasks.CreateRun(ctx, title)
+	id, err := v.port.CreateRun(ctx, title)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return "", err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Created run " + id)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Created run " + id)
+	_ = v.refreshAfterMutation(ctx)
 	return id, nil
 }
 
 // CreateTask creates a new task inside the selected run.
-func (a *App) CreateTask(ctx context.Context, title, spec, agent string) (appport.RunActionResult, error) {
-	if a.client.Tasks == nil {
+func (v *tasksView) CreateTask(ctx context.Context, title, spec, agent string) (appport.RunActionResult, error) {
+	if v.port == nil {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	run, ok := a.selectedRun()
+	run, ok := v.SelectedRun()
 	if !ok {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, "no run selected")
 	}
-	return a.createTask(ctx, run.ID, title, spec, agent)
+	return v.CreateTaskForRun(ctx, run.ID, title, spec, agent)
 }
 
-func (a *App) createTask(ctx context.Context, runID, title, spec, agent string) (appport.RunActionResult, error) {
-	if a.client.Tasks == nil {
+// CreateTaskForRun creates a new task inside the explicitly identified runID.
+func (v *tasksView) CreateTaskForRun(ctx context.Context, runID, title, spec, agent string) (appport.RunActionResult, error) {
+	if v.port == nil {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
 	if strings.TrimSpace(agent) == "" {
 		agent = "dodo"
 	}
-	res, err := a.client.Tasks.CreateTask(ctx, appport.CreateTaskRequest{
+	res, err := v.port.CreateTask(ctx, appport.CreateTaskRequest{
 		RunID: runID,
 		Title: title,
 		Spec:  spec,
 		Agent: agent,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Created task " + res.TaskID)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Created task " + res.TaskID)
+	_ = v.refreshAfterMutation(ctx)
 	return res, nil
 }
 
 // StartSelectedWorker launches a worker for the currently selected task.
-func (a *App) StartSelectedWorker(ctx context.Context) (appport.RunActionResult, error) {
-	if a.client.Tasks == nil {
+func (v *tasksView) StartSelectedWorker(ctx context.Context) (appport.RunActionResult, error) {
+	if v.port == nil {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	run, task, ok := a.selectedTask()
+	run, task, ok := v.SelectedTask()
 	if !ok {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, "no task selected")
 	}
-	res, err := a.client.Tasks.StartWorker(ctx, appport.StartWorkerRequest{
+	res, err := v.port.StartWorker(ctx, appport.StartWorkerRequest{
 		RunID:    run.ID,
 		TaskID:   task.ID,
 		Agent:    task.Agent,
 		Worktree: task.Worktree,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Started worker " + res.WorkerID)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Started worker " + res.WorkerID)
+	_ = v.refreshAfterMutation(ctx)
 	return res, nil
 }
 
 // StopSelectedWorker stops the active worker for the selected task.
-func (a *App) StopSelectedWorker(ctx context.Context) error {
-	if a.client.Tasks == nil {
+func (v *tasksView) StopSelectedWorker(ctx context.Context) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	_, task, ok := a.selectedTask()
+	_, task, ok := v.SelectedTask()
 	if !ok || task.WorkerID == "" {
 		return appport.NewError(appport.CodeNotFound, "selected task has no active worker")
 	}
-	if err := a.client.Tasks.StopWorker(ctx, task.WorkerID); err != nil {
-		a.setError(err)
+	if err := v.port.StopWorker(ctx, task.WorkerID); err != nil {
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Stopped worker " + task.WorkerID)
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Stopped worker " + task.WorkerID)
+	return v.refreshAfterMutation(ctx)
 }
 
 // RetrySelectedTask retries the selected task inside its run.
-func (a *App) RetrySelectedTask(ctx context.Context) error {
-	if a.client.Tasks == nil {
+func (v *tasksView) RetrySelectedTask(ctx context.Context) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	run, task, ok := a.selectedTask()
+	run, task, ok := v.SelectedTask()
 	if !ok {
 		return appport.NewError(appport.CodeNotFound, "no task selected")
 	}
-	if err := a.client.Tasks.RetryTask(ctx, run.ID, task.ID, task.Agent); err != nil {
-		a.setError(err)
+	if err := v.port.RetryTask(ctx, run.ID, task.ID, task.Agent); err != nil {
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Retried task " + task.ID)
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Retried task " + task.ID)
+	return v.refreshAfterMutation(ctx)
 }
 
 // ResolveSelectedGate resolves the first open decision gate on the selected task.
-func (a *App) ResolveSelectedGate(ctx context.Context, choice string) error {
-	if a.client.Tasks == nil {
+func (v *tasksView) ResolveSelectedGate(ctx context.Context, choice string) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	_, task, ok := a.selectedTask()
+	_, task, ok := v.SelectedTask()
 	if !ok {
 		return appport.NewError(appport.CodeNotFound, "no task selected")
 	}
@@ -157,13 +258,17 @@ func (a *App) ResolveSelectedGate(ctx context.Context, choice string) error {
 		for i, opt := range openGate.Options {
 			lines = append(lines, fmt.Sprintf("%d. %s", i+1, opt))
 		}
-		a.openPrompt("resolve_gate", "Answer gate "+openGate.ID, promptBinding{gate: *openGate, lines: lines})
+		v.cb.prompt("resolve_gate", "Answer gate "+openGate.ID, promptBinding{gate: *openGate, lines: lines})
 		return nil
 	}
-	return a.resolveGate(ctx, *openGate, choice)
+	return v.ResolveGate(ctx, *openGate, choice)
 }
 
-func (a *App) resolveGate(ctx context.Context, gate appport.GateSummary, choice string) error {
+// ResolveGate resolves gate with the validated 1-based choice or freeform answer.
+func (v *tasksView) ResolveGate(ctx context.Context, gate appport.GateSummary, choice string) error {
+	if v.port == nil {
+		return appport.NewError(appport.CodeUnavailable, "task port unavailable")
+	}
 	if len(gate.Options) > 0 {
 		n, err := strconv.Atoi(choice)
 		if err != nil {
@@ -176,124 +281,169 @@ func (a *App) resolveGate(ctx context.Context, gate appport.GateSummary, choice 
 		}
 		if n < 1 || n > len(gate.Options) {
 			err := appport.NewError(appport.CodeInvalidArgument, "choose one of the listed gate options")
-			a.setError(err)
+			v.cb.err(err)
 			return err
 		}
 		choice = strconv.Itoa(n)
 	}
-	if err := a.client.Tasks.ResolveGate(ctx, gate.ID, choice); err != nil {
-		a.setError(err)
+	if err := v.port.ResolveGate(ctx, gate.ID, choice); err != nil {
+		v.cb.err(err)
 		return err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(fmt.Sprintf("Resolved gate %s: %s", gate.ID, choice))
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice(fmt.Sprintf("Resolved gate %s: %s", gate.ID, choice))
+	return v.refreshAfterMutation(ctx)
 }
 
-func (a *App) previewIntegration(ctx context.Context) {
-	run, ok := a.selectedRun()
-	if !ok || a.client.Tasks == nil {
+// PreviewIntegration loads the integration diff fingerprint and opens the confirmation prompt.
+func (v *tasksView) PreviewIntegration(ctx context.Context) {
+	run, ok := v.SelectedRun()
+	if !ok || v.port == nil {
 		return
 	}
-	diff, err := a.client.Tasks.DiffRun(ctx, run.ID)
+	diff, err := v.port.DiffRun(ctx, run.ID)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return
 	}
 	if diff.TreeHash == "" {
-		a.setError(appport.NewError(appport.CodeUnsupported, "daemon did not return a review fingerprint"))
+		v.cb.err(appport.NewError(appport.CodeUnsupported, "daemon did not return a review fingerprint"))
 		return
 	}
-	a.openPrompt("integrate_run", "Review integration "+run.ID, promptBinding{runID: run.ID, treeHash: diff.TreeHash, lines: []string{diff.Output}})
+	v.cb.prompt("integrate_run", "Review integration "+run.ID, promptBinding{
+		runID:    run.ID,
+		treeHash: diff.TreeHash,
+		lines:    []string{diff.Output},
+	})
 }
 
-func (a *App) integrateRun(ctx context.Context, runID, hash string) (appport.RunActionResult, error) {
-	res, err := a.client.Tasks.IntegrateRun(ctx, runID, hash)
+// IntegrateRun integrates runID using its reviewed tree hash.
+func (v *tasksView) IntegrateRun(ctx context.Context, runID, hash string) (appport.RunActionResult, error) {
+	if v.port == nil {
+		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
+	}
+	res, err := v.port.IntegrateRun(ctx, runID, hash)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Integrated run " + runID)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Integrated run " + runID)
+	_ = v.refreshAfterMutation(ctx)
 	return res, nil
 }
 
 // VerifySelectedRun executes safe checks or confirmed project tests on the selected run.
-func (a *App) VerifySelectedRun(ctx context.Context, testCmd string, confirmed bool) (appport.RunActionResult, error) {
-	if a.client.Tasks == nil {
+func (v *tasksView) VerifySelectedRun(ctx context.Context, testCmd string, confirmed bool) (appport.RunActionResult, error) {
+	if v.port == nil {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	run, ok := a.selectedRun()
+	run, ok := v.SelectedRun()
 	if !ok {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, "no run selected")
 	}
-	return a.verifyRun(ctx, run.ID, testCmd, confirmed)
+	return v.VerifyRun(ctx, run.ID, testCmd, confirmed)
 }
 
-func (a *App) verifyRun(ctx context.Context, runID, testCmd string, confirmed bool) (appport.RunActionResult, error) {
-	if a.client.Tasks == nil {
+// VerifyRun executes verification for an explicitly identified runID.
+func (v *tasksView) VerifyRun(ctx context.Context, runID, testCmd string, confirmed bool) (appport.RunActionResult, error) {
+	if v.port == nil {
 		return appport.RunActionResult{}, appport.NewError(appport.CodeUnavailable, "task port unavailable")
 	}
-	res, err := a.client.Tasks.VerifyRun(ctx, appport.VerifyRunRequest{
+	res, err := v.port.VerifyRun(ctx, appport.VerifyRunRequest{
 		RunID:       runID,
 		TestCommand: strings.TrimSpace(testCmd),
 		Confirmed:   confirmed,
 	})
 	if err != nil {
-		a.setError(err)
-		_ = a.RefreshFocused(ctx)
+		v.cb.err(err)
+		_ = v.refreshAfterMutation(ctx)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Verified run " + runID)
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice("Verified run " + runID)
+	_ = v.refreshAfterMutation(ctx)
 	return res, nil
 }
 
-func (a *App) selectedRun() (appport.RunSummary, bool) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.view.SelectedRunIdx < 0 || a.view.SelectedRunIdx >= len(a.runs) {
-		return appport.RunSummary{}, false
+// HandleKey processes single-rune shortcuts for the Tasks view.
+func (v *tasksView) HandleKey(ctx context.Context, str string) bool {
+	switch str {
+	case "c":
+		v.cb.prompt("create_run", "New Orchestration Run Title", promptBinding{})
+		return true
+	case "t":
+		if run, ok := v.SelectedRun(); ok {
+			v.cb.prompt("create_task", "New task for "+run.ID, promptBinding{runID: run.ID})
+		}
+		return true
+	case "s":
+		_, _ = v.StartSelectedWorker(ctx)
+		return true
+	case "x":
+		_ = v.StopSelectedWorker(ctx)
+		return true
+	case "R":
+		_ = v.RetrySelectedTask(ctx)
+		return true
+	case "g":
+		_ = v.ResolveSelectedGate(ctx, "")
+		return true
+	case "I":
+		v.PreviewIntegration(ctx)
+		return true
+	case "V":
+		if run, ok := v.SelectedRun(); ok {
+			v.cb.prompt("verify_run", "Verify "+run.ID, promptBinding{
+				runID: run.ID,
+				lines: []string{run.Integration, "Enter a test command or leave blank for whitespace checks."},
+			})
+		}
+		return true
 	}
-	return a.runs[a.view.SelectedRunIdx], true
+	return false
 }
 
-func (a *App) selectedTask() (appport.RunSummary, appport.TaskSummary, bool) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.view.SelectedRunIdx < 0 || a.view.SelectedRunIdx >= len(a.runs) {
-		return appport.RunSummary{}, appport.TaskSummary{}, false
+// MoveSelection moves the selected task or advances across runs.
+func (v *tasksView) MoveSelection(delta int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.runs) == 0 {
+		return
 	}
-	run := a.runs[a.view.SelectedRunIdx]
-	if a.view.SelectedTaskIdx < 0 || a.view.SelectedTaskIdx >= len(run.Tasks) {
-		return run, appport.TaskSummary{}, false
+	run := v.runs[v.selectedRun]
+	if delta > 0 && v.selectedTask+1 < len(run.Tasks) {
+		v.selectedTask = min(len(run.Tasks)-1, v.selectedTask+delta)
+	} else if delta < 0 && v.selectedTask > 0 {
+		v.selectedTask = max(0, v.selectedTask+delta)
+	} else {
+		step := 1
+		if delta < 0 {
+			step = -1
+		}
+		nextRun := max(0, min(len(v.runs)-1, v.selectedRun+step))
+		if nextRun != v.selectedRun {
+			v.selectedRun = nextRun
+			v.selectedTask = 0
+		}
 	}
-	return run, run.Tasks[a.view.SelectedTaskIdx], true
 }
 
-func (a *App) drawTasksInRect(r Rect) {
-	a.mu.RLock()
-	runs := a.runs
-	selRun := a.view.SelectedRunIdx
-	selTask := a.view.SelectedTaskIdx
-	th := a.theme
-	a.mu.RUnlock()
+// Draw renders the orchestration runs and tasks list into r.
+func (v *tasksView) Draw(scr tcell.Screen, r Rect, th Theme) {
+	if scr == nil || r.H <= 0 || r.W <= 0 {
+		return
+	}
+	v.mu.RLock()
+	runs := append([]appport.RunSummary(nil), v.runs...)
+	selRun := v.selectedRun
+	selTask := v.selectedTask
+	v.mu.RUnlock()
 	if th.Name == "" {
 		th = DarkTheme()
 	}
 
-	if r.H <= 0 || r.W <= 0 {
-		return
-	}
-	drawClippedText(a.screen, r.X, r.Y, r.W,
+	drawClippedText(scr, r.X, r.Y, r.W,
 		fmt.Sprintf("Orchestration runs (%d) — c:run t:task s:start x:stop R:retry g:gate I:integrate V:verify", len(runs)),
 		th.TitleActive)
 	if r.H < 2 {
@@ -309,11 +459,9 @@ func (a *App) drawTasksInRect(r Rect) {
 	var rows []taskRow
 	selRowIdx := 0
 	for i, run := range runs {
-		cur := "  "
-		st := th.Base
+		cur, st := "  ", th.Base
 		if i == selRun {
-			cur = "> "
-			st = th.Selected
+			cur, st = "> ", th.Selected
 		}
 		vBadge := ""
 		if run.Verification != nil {
@@ -339,11 +487,9 @@ func (a *App) drawTasksInRect(r Rect) {
 		})
 		if i == selRun {
 			for ti, tk := range run.Tasks {
-				tMark := "    "
-				tStyle := th.Base
+				tMark, tStyle := "    ", th.Base
 				if ti == selTask {
-					tMark = "  ▶ "
-					tStyle = th.Base.Bold(true)
+					tMark, tStyle = "  ▶ ", th.Base.Bold(true)
 					selRowIdx = len(rows)
 				}
 				openGates := 0
@@ -382,8 +528,8 @@ func (a *App) drawTasksInRect(r Rect) {
 	}
 
 	bodyH := r.H - 1
-	a.mu.Lock()
-	scroll := a.taskScroll
+	v.mu.Lock()
+	scroll := v.scroll
 	if selRowIdx < scroll {
 		scroll = selRowIdx
 	} else if selRowIdx >= scroll+bodyH {
@@ -396,13 +542,13 @@ func (a *App) drawTasksInRect(r Rect) {
 	if scroll < 0 {
 		scroll = 0
 	}
-	a.taskScroll = scroll
-	a.mu.Unlock()
+	v.scroll = scroll
+	v.mu.Unlock()
 
 	y := r.Y + 1
 	for idx := scroll; idx < len(rows) && y < r.Y+r.H; idx++ {
 		row := rows[idx]
-		drawClippedText(a.screen, r.X+row.indent, y, max(0, r.W-row.indent), row.text, row.style)
+		drawClippedText(scr, r.X+row.indent, y, max(0, r.W-row.indent), row.text, row.style)
 		y++
 	}
 }

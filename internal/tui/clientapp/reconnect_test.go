@@ -223,16 +223,13 @@ func TestClientAppReconnectResyncPreservesLocalState(t *testing.T) {
 		return svc.followCalls >= 1
 	})
 	waitForCondition(t, 2*time.Second, "initial terminal snapshot loaded", func() bool {
-		app.mu.RLock()
-		defer app.mu.RUnlock()
-		return len(app.terminals["pn_t3"].Lines) >= 20
+		app.terminal.mu.RLock()
+		defer app.terminal.mu.RUnlock()
+		return len(app.terminal.terminals["pn_t3"].Lines) >= 20
 	})
 
 	app.SetDraft("unsent draft across restart")
-	app.mu.Lock()
-	app.view.TermScrollOffset = 5
-	app.saveViewToFocusedPaneStateLocked()
-	app.mu.Unlock()
+	app.terminal.SetScrollOffset("pn_t3", 5)
 
 	// Simulate daemon crash/restart with 2 transient subscribe failures and 1 transient ListWorkspaces failure.
 	svc.dropConnection(2, 1, "daemon-v2")
@@ -427,9 +424,7 @@ func TestClientAppManualCtrlRReconnectRecovery(t *testing.T) {
 	subsBefore := svc.subCalls
 	svc.rMu.Unlock()
 
-	app.mu.Lock()
-	app.view.Overlay = OverlayDiagnostics
-	app.mu.Unlock()
+	app.overlay.SetMode(OverlayDiagnostics)
 	scr.EventQ() <- tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl)
 	time.Sleep(30 * time.Millisecond)
 	if app.ConnectionStatus().State != ConnDisconnected {
@@ -437,9 +432,7 @@ func TestClientAppManualCtrlRReconnectRecovery(t *testing.T) {
 	}
 
 	// Close overlay and press manual Ctrl+R: must reset backoff, re-subscribe evCh, and do 1 resync.
-	app.mu.Lock()
-	app.view.Overlay = OverlayNone
-	app.mu.Unlock()
+	app.overlay.Close()
 	scr.EventQ() <- tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl)
 
 	waitForCondition(t, 2*time.Second, "manual Ctrl+R reconnected and re-subscribed", func() bool {
@@ -516,9 +509,7 @@ func TestClientAppFollowPaneBackoffPreventsStorm(t *testing.T) {
 
 	// Once backoff timer fires and server recovers, FollowPane succeeds.
 	waitForCondition(t, 2*time.Second, "FollowPane recovered after backoff", func() bool {
-		app.mu.RLock()
-		defer app.mu.RUnlock()
-		return app.followedPaneUID == "pn_t3"
+		return app.terminal.FollowedPaneUID() == "pn_t3"
 	})
 
 	// Also verify immediate unexpected stream drops (EOF without RPC error) do NOT
@@ -563,7 +554,7 @@ func TestClientAppWorkbenchBSPDrawRaceAndConcurrentDraftResync(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 40; i++ {
 			app.mu.Lock()
-			if p := app.paneByUIDLocked("pn_t2"); p != nil {
+			if p := findPaneByUID(app.workspace, "pn_t2"); p != nil {
 				if i%2 == 0 {
 					p.State = "exited"
 					p.Exited = true
@@ -583,14 +574,14 @@ func TestClientAppWorkbenchBSPDrawRaceAndConcurrentDraftResync(t *testing.T) {
 	// 2. ResyncPreservingLocalState preserves mid-draft cursor when unchanged.
 	app.SetDraft("hello world")
 	app.mu.Lock()
-	app.draftInput.SetCursor(5)
+	app.draft.input.SetCursor(5)
 	app.mu.Unlock()
 	if err := app.ResyncPreservingLocalState(ctx); err != nil {
 		t.Fatal(err)
 	}
 	app.mu.RLock()
 	gotDraft := app.view.DraftText
-	gotCursor := app.draftInput.Cursor()
+	gotCursor := app.draft.input.Cursor()
 	app.mu.RUnlock()
 	if gotDraft != "hello world" || gotCursor != 5 {
 		t.Fatalf("expected draft 'hello world' with cursor 5 preserved, got (%q, %d)", gotDraft, gotCursor)

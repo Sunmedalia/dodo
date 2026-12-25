@@ -308,11 +308,11 @@ func TestClientAppFocusIsolationVTResizeComposerAndDomains(t *testing.T) {
 
 	// 7. Desired terminal size preserves synced resize dimensions over stale capture dims,
 	// and horizontal draft slicing keeps long prompts visible without panic.
-	app.mu.Lock()
-	app.terminals["pn_t"] = appport.TerminalCapture{PaneUID: "pn_t", Width: 80, Height: 24}
-	app.termSyncedSizes["pn_t"] = [2]int{120, 35}
-	gotW, gotH := app.desiredTerminalSizeLocked("pn_t")
-	app.mu.Unlock()
+	app.terminal.mu.Lock()
+	app.terminal.terminals["pn_t"] = appport.TerminalCapture{PaneUID: "pn_t", Width: 80, Height: 24}
+	app.terminal.syncedSizes["pn_t"] = [2]int{120, 35}
+	app.terminal.mu.Unlock()
+	gotW, gotH := app.terminal.DesiredSize("pn_t", nil)
 	if gotW != 120 || gotH != 35 {
 		t.Fatalf("desiredTerminalSizeLocked = %dx%d, want 120x35", gotW, gotH)
 	}

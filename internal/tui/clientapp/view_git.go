@@ -2,8 +2,8 @@ package clientapp
 
 import (
 	"context"
-	"fmt"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 )
@@ -15,177 +15,229 @@ const (
 	gitTabWorktrees = "worktrees"
 )
 
-// gitViewController holds client-isolated state for the interactive Git & Worktree view.
-type gitViewController struct {
-	workspaceID int
-	tab         string
-	status      appport.GitStatusResult
-	diff        appport.GitDiffResult
-	diffScroll  int
-	diffBodyH   int
-	branches    appport.GitBranchesResult
-	commits     appport.GitLogResult
-	worktrees   appport.WorktreeListResult
-	selectedIdx int
+// gitView is a cohesive, independently testable sub-view for Git status, diff,
+// branches, log, and worktrees depending strictly on appport.GitPort and
+// appport.WorkspaceQueryPort.
+type gitView struct {
+	mu                 sync.RWMutex
+	port               appport.GitPort
+	queries            appport.WorkspaceQueryPort
+	cb                 viewCallbacks
+	onWorkspacesChange func(ctx context.Context, selectWSID int)
+	workspaceID        int
+	tab                string
+	status             appport.GitStatusResult
+	diff               appport.GitDiffResult
+	diffScroll         int
+	diffBodyH          int
+	branches           appport.GitBranchesResult
+	commits            appport.GitLogResult
+	worktrees          appport.WorktreeListResult
+	selectedIdx        int
 }
 
-func (g *gitViewController) activeTab() string {
-	switch g.tab {
+func newGitView(port appport.GitPort, queries appport.WorkspaceQueryPort, cb viewCallbacks, onWorkspacesChange func(ctx context.Context, selectWSID int)) *gitView {
+	return &gitView{
+		port:               port,
+		queries:            queries,
+		cb:                 cb,
+		onWorkspacesChange: onWorkspacesChange,
+	}
+}
+
+func (v *gitView) activeTabLocked() string {
+	switch v.tab {
 	case gitTabBranches, gitTabLog, gitTabWorktrees:
-		return g.tab
+		return v.tab
 	default:
 		return gitTabStatus
 	}
 }
 
-func (g *gitViewController) resetForWorkspace(wsID int) {
-	if g.workspaceID == wsID {
+func (v *gitView) resetForWorkspaceLocked(wsID int) {
+	if v.workspaceID == wsID {
 		return
 	}
-	g.workspaceID = wsID
-	g.status = appport.GitStatusResult{WorkspaceID: wsID}
-	g.diff = appport.GitDiffResult{}
-	g.diffScroll = 0
-	g.branches = appport.GitBranchesResult{WorkspaceID: wsID}
-	g.commits = appport.GitLogResult{WorkspaceID: wsID}
-	g.selectedIdx = 0
+	v.workspaceID = wsID
+	v.status = appport.GitStatusResult{WorkspaceID: wsID}
+	v.diff = appport.GitDiffResult{}
+	v.diffScroll = 0
+	v.branches = appport.GitBranchesResult{WorkspaceID: wsID}
+	v.commits = appport.GitLogResult{WorkspaceID: wsID}
+	v.selectedIdx = 0
 }
 
-// GitState returns thread-safe snapshots of Git status, branches, commits, and worktrees.
-func (a *App) GitState() (appport.GitStatusResult, appport.GitBranchesResult, appport.GitLogResult, appport.WorktreeListResult) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	st := a.git.status
+func (v *gitView) resolveWorkspaceID(ctx context.Context, wsID int) int {
+	if wsID > 0 {
+		return wsID
+	}
+	v.mu.RLock()
+	cur := v.workspaceID
+	v.mu.RUnlock()
+	if cur > 0 {
+		return cur
+	}
+	if v.queries != nil {
+		if snap, err := v.queries.ListWorkspaces(ctx); err == nil {
+			if snap.ActiveWorkspaceID > 0 {
+				return snap.ActiveWorkspaceID
+			}
+			if len(snap.Workspaces) > 0 {
+				return snap.Workspaces[0].ID
+			}
+		}
+	}
+	return 0
+}
+
+func (v *gitView) notifyWorkspacesChanged(ctx context.Context, selectWSID int) {
+	if v.onWorkspacesChange != nil {
+		v.onWorkspacesChange(ctx, selectWSID)
+		return
+	}
+	if selectWSID > 0 {
+		v.mu.Lock()
+		v.resetForWorkspaceLocked(selectWSID)
+		v.mu.Unlock()
+	} else if v.queries != nil {
+		_, _ = v.queries.ListWorkspaces(ctx)
+	}
+}
+
+// State returns thread-safe snapshots of Git status, branches, commits, and worktrees.
+func (v *gitView) State() (appport.GitStatusResult, appport.GitBranchesResult, appport.GitLogResult, appport.WorktreeListResult) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	st := v.status
 	st.Files = append([]appport.GitFileStatus(nil), st.Files...)
-	br := a.git.branches
+	br := v.branches
 	br.Branches = append([]appport.GitBranchInfo(nil), br.Branches...)
-	lg := a.git.commits
+	lg := v.commits
 	lg.Commits = append([]appport.GitCommitSummary(nil), lg.Commits...)
-	wt := a.git.worktrees
+	wt := v.worktrees
 	wt.Worktrees = append([]appport.WorktreeInfo(nil), wt.Worktrees...)
 	return st, br, lg, wt
 }
 
-// SetGitTab switches the active sub-tab in the Git view ("status"|"branches"|"log"|"worktrees").
-func (a *App) SetGitTab(ctx context.Context, tab string) error {
-	a.mu.Lock()
-	a.git.tab = tab
-	a.git.selectedIdx = 0
-	a.git.diffScroll = 0
-	a.mu.Unlock()
-	return a.RefreshGit(ctx)
+// SetTab switches the active sub-tab ("status"|"branches"|"log"|"worktrees") and refreshes.
+func (v *gitView) SetTab(ctx context.Context, wsID int, tab string) error {
+	v.mu.Lock()
+	v.tab = tab
+	v.selectedIdx = 0
+	v.diffScroll = 0
+	v.mu.Unlock()
+	return v.Refresh(ctx, wsID)
 }
 
-// RefreshGit loads status plus the active sub-tab data (diff, branches, log, or worktrees).
-func (a *App) RefreshGit(ctx context.Context) error {
-	if a.client.Git == nil {
+// Refresh loads status plus the active sub-tab data (diff, branches, log, or worktrees).
+func (v *gitView) Refresh(ctx context.Context, wsID int) error {
+	if v.port == nil {
 		return nil
 	}
-	a.mu.Lock()
-	wsID := a.view.FocusedWorkspaceID
-	a.git.resetForWorkspace(wsID)
-	tab := a.git.activeTab()
-	a.mu.Unlock()
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	v.mu.Lock()
+	v.resetForWorkspaceLocked(wsID)
+	tab := v.activeTabLocked()
+	v.mu.Unlock()
 
 	target := appport.GitTargetRequest{WorkspaceID: wsID}
-	st, err := a.client.Git.GitStatus(ctx, target)
+	st, err := v.port.GitStatus(ctx, target)
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
 
 	var diffFile *appport.GitFileStatus
-	a.mu.Lock()
-	a.git.status = st
+	v.mu.Lock()
+	v.status = st
 	if tab == gitTabStatus {
 		if len(st.Files) == 0 {
-			a.git.selectedIdx = 0
-			a.git.diff = appport.GitDiffResult{}
+			v.selectedIdx = 0
+			v.diff = appport.GitDiffResult{}
 		} else {
-			if a.git.selectedIdx >= len(st.Files) {
-				a.git.selectedIdx = len(st.Files) - 1
+			if v.selectedIdx >= len(st.Files) {
+				v.selectedIdx = len(st.Files) - 1
 			}
-			f := st.Files[a.git.selectedIdx]
+			f := st.Files[v.selectedIdx]
 			diffFile = &f
 		}
 	}
-	a.lastErr = ""
-	a.mu.Unlock()
+	v.mu.Unlock()
+	v.cb.clearErr()
 
 	switch tab {
 	case gitTabStatus:
 		if diffFile != nil {
-			a.loadGitDiffForFile(ctx, wsID, *diffFile)
+			v.loadDiffForFile(ctx, wsID, *diffFile)
 		}
 	case gitTabBranches:
-		br, bErr := a.client.Git.GitBranches(ctx, target)
+		br, bErr := v.port.GitBranches(ctx, target)
 		if bErr != nil {
-			a.setError(bErr)
+			v.cb.err(bErr)
 			return bErr
 		}
-		a.mu.Lock()
-		a.git.branches = br
-		if a.git.selectedIdx >= len(br.Branches) {
-			a.git.selectedIdx = max(0, len(br.Branches)-1)
+		v.mu.Lock()
+		v.branches = br
+		if v.selectedIdx >= len(br.Branches) {
+			v.selectedIdx = max(0, len(br.Branches)-1)
 		}
-		a.mu.Unlock()
+		v.mu.Unlock()
 	case gitTabLog:
-		lg, lErr := a.client.Git.GitLog(ctx, appport.GitLogRequest{WorkspaceID: wsID, Limit: 40})
+		lg, lErr := v.port.GitLog(ctx, appport.GitLogRequest{WorkspaceID: wsID, Limit: 40})
 		if lErr != nil {
-			a.setError(lErr)
+			v.cb.err(lErr)
 			return lErr
 		}
-		a.mu.Lock()
-		a.git.commits = lg
-		if a.git.selectedIdx >= len(lg.Commits) {
-			a.git.selectedIdx = max(0, len(lg.Commits)-1)
+		v.mu.Lock()
+		v.commits = lg
+		if v.selectedIdx >= len(lg.Commits) {
+			v.selectedIdx = max(0, len(lg.Commits)-1)
 		}
-		a.mu.Unlock()
+		v.mu.Unlock()
 	case gitTabWorktrees:
-		wt, wErr := a.client.Git.ListWorktrees(ctx, target)
+		wt, wErr := v.port.ListWorktrees(ctx, target)
 		if wErr != nil {
-			a.setError(wErr)
+			v.cb.err(wErr)
 			return wErr
 		}
-		a.mu.Lock()
-		a.git.worktrees = wt
-		if a.git.selectedIdx >= len(wt.Worktrees) {
-			a.git.selectedIdx = max(0, len(wt.Worktrees)-1)
+		v.mu.Lock()
+		v.worktrees = wt
+		if v.selectedIdx >= len(wt.Worktrees) {
+			v.selectedIdx = max(0, len(wt.Worktrees)-1)
 		}
-		a.mu.Unlock()
+		v.mu.Unlock()
 	}
 	return nil
 }
 
-func (a *App) loadGitDiffForFile(ctx context.Context, wsID int, f appport.GitFileStatus) {
-	if a.client.Git == nil {
+func (v *gitView) loadDiffForFile(ctx context.Context, wsID int, f appport.GitFileStatus) {
+	if v.port == nil {
 		return
 	}
-	staged := f.Staged && !f.Changed
-	res, err := a.client.Git.GitDiff(ctx, appport.GitDiffRequest{
+	res, err := v.port.GitDiff(ctx, appport.GitDiffRequest{
 		WorkspaceID: wsID,
 		Path:        f.Path,
-		Staged:      staged,
+		Staged:      f.Staged && !f.Changed,
 	})
 	if err != nil {
 		return
 	}
-	a.mu.Lock()
-	a.git.diff = res
-	a.git.diffScroll = 0
-	a.mu.Unlock()
+	v.mu.Lock()
+	v.diff = res
+	v.diffScroll = 0
+	v.mu.Unlock()
 }
 
-// StageToggleSelectedGitFile stages or unstages the currently selected status file.
-func (a *App) StageToggleSelectedGitFile(ctx context.Context) error {
-	if a.client.Git == nil {
+// StageToggleSelected stages or unstages the currently selected status file.
+func (v *gitView) StageToggleSelected(ctx context.Context, wsID int) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	idx := a.git.selectedIdx
-	files := a.git.status.Files
-	a.mu.RUnlock()
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	v.mu.RLock()
+	idx := v.selectedIdx
+	files := v.status.Files
+	v.mu.RUnlock()
 	if idx < 0 || idx >= len(files) {
 		return appport.NewError(appport.CodeNotFound, "no modified file selected")
 	}
@@ -194,155 +246,148 @@ func (a *App) StageToggleSelectedGitFile(ctx context.Context) error {
 	if f.Staged && !f.Changed {
 		op = "unstage"
 	}
-	res, err := a.client.Git.GitStage(ctx, appport.GitStageRequest{
+	res, err := v.port.GitStage(ctx, appport.GitStageRequest{
 		WorkspaceID: wsID,
 		Op:          op,
 		Path:        f.Path,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice(res.Message)
-	return a.RefreshGit(ctx)
+	v.cb.notice(res.Message)
+	return v.Refresh(ctx, wsID)
 }
 
-// StageAllGitFiles stages every change in the focused workspace.
-func (a *App) StageAllGitFiles(ctx context.Context) error {
-	if a.client.Git == nil {
+// StageAll stages or unstages all changes in the workspace (op: "stage_all" | "unstage_all").
+func (v *gitView) StageAll(ctx context.Context, wsID int, op string) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	a.mu.RUnlock()
-	res, err := a.client.Git.GitStage(ctx, appport.GitStageRequest{WorkspaceID: wsID, Op: "stage_all"})
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	res, err := v.port.GitStage(ctx, appport.GitStageRequest{WorkspaceID: wsID, Op: op})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice(res.Message)
-	return a.RefreshGit(ctx)
+	v.cb.notice(res.Message)
+	return v.Refresh(ctx, wsID)
 }
 
-// UnstageAllGitFiles unstages every staged file in the focused workspace.
-func (a *App) UnstageAllGitFiles(ctx context.Context) error {
-	if a.client.Git == nil {
+// Commit creates a Git commit in the workspace.
+func (v *gitView) Commit(ctx context.Context, wsID int, message string) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	a.mu.RUnlock()
-	res, err := a.client.Git.GitStage(ctx, appport.GitStageRequest{WorkspaceID: wsID, Op: "unstage_all"})
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	res, err := v.port.GitCommit(ctx, appport.GitCommitRequest{WorkspaceID: wsID, Message: message})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice(res.Message)
-	return a.RefreshGit(ctx)
+	v.cb.notice(res.Message)
+	return v.Refresh(ctx, wsID)
 }
 
-// CommitGitChanges creates a Git commit in the focused workspace.
-func (a *App) CommitGitChanges(ctx context.Context, message string) error {
-	if a.client.Git == nil {
+// CreateBranch creates (and optionally checks out) a branch in the workspace.
+func (v *gitView) CreateBranch(ctx context.Context, wsID int, name string, switchTo bool) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	a.mu.RUnlock()
-	res, err := a.client.Git.GitCommit(ctx, appport.GitCommitRequest{
-		WorkspaceID: wsID,
-		Message:     message,
-	})
-	if err != nil {
-		a.setError(err)
-		return err
-	}
-	a.setNotice(res.Message)
-	return a.RefreshGit(ctx)
-}
-
-// CreateGitBranch creates (and optionally checks out) a branch in the focused workspace.
-func (a *App) CreateGitBranch(ctx context.Context, name string, switchTo bool) error {
-	if a.client.Git == nil {
-		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
-	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	a.mu.RUnlock()
-	res, err := a.client.Git.GitBranchAction(ctx, appport.GitBranchActionRequest{
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	res, err := v.port.GitBranchAction(ctx, appport.GitBranchActionRequest{
 		WorkspaceID: wsID,
 		Op:          "create",
 		Name:        name,
 		SwitchTo:    switchTo,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice(res.Message)
-	_ = a.Refresh(ctx)
-	return a.RefreshGit(ctx)
+	v.cb.notice(res.Message)
+	v.notifyWorkspacesChanged(ctx, 0)
+	return v.Refresh(ctx, wsID)
 }
 
-// SwitchSelectedBranch switches the focused workspace to the currently selected local branch.
-func (a *App) SwitchSelectedBranch(ctx context.Context) error {
-	if a.client.Git == nil {
+// SwitchSelectedBranch switches the workspace to the currently selected local branch.
+func (v *gitView) SwitchSelectedBranch(ctx context.Context, wsID int) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	idx := a.git.selectedIdx
-	branches := a.git.branches.Branches
-	a.mu.RUnlock()
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	v.mu.RLock()
+	idx := v.selectedIdx
+	branches := v.branches.Branches
+	v.mu.RUnlock()
 	if idx < 0 || idx >= len(branches) {
 		return appport.NewError(appport.CodeNotFound, "no branch selected")
 	}
-	br := branches[idx]
-	res, err := a.client.Git.GitBranchAction(ctx, appport.GitBranchActionRequest{
+	res, err := v.port.GitBranchAction(ctx, appport.GitBranchActionRequest{
 		WorkspaceID: wsID,
 		Op:          "switch",
-		Name:        br.Name,
+		Name:        branches[idx].Name,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice(res.Message)
-	_ = a.Refresh(ctx)
-	return a.RefreshGit(ctx)
+	v.cb.notice(res.Message)
+	v.notifyWorkspacesChanged(ctx, 0)
+	return v.Refresh(ctx, wsID)
 }
 
-// CreateWorktreeWorkspace creates an isolated Git worktree workspace and focuses it locally.
-func (a *App) CreateWorktreeWorkspace(ctx context.Context, name string) (appport.WorkspaceInfo, error) {
-	if a.client.Git == nil {
-		return appport.WorkspaceInfo{}, appport.NewError(appport.CodeUnavailable, "git port unavailable")
+// DeleteSelectedBranch deletes the currently selected branch.
+func (v *gitView) DeleteSelectedBranch(ctx context.Context, wsID int) {
+	if v.port == nil {
+		return
 	}
-	ws, err := a.client.Git.CreateWorktree(ctx, appport.WorktreeCreateRequest{
-		Name:    name,
-		NoSetup: false,
+	wsID = v.resolveWorkspaceID(ctx, wsID)
+	v.mu.RLock()
+	idx := v.selectedIdx
+	branches := v.branches.Branches
+	v.mu.RUnlock()
+	if idx < 0 || idx >= len(branches) {
+		return
+	}
+	res, err := v.port.GitBranchAction(ctx, appport.GitBranchActionRequest{
+		WorkspaceID: wsID,
+		Op:          "delete",
+		Name:        branches[idx].Name,
 	})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
+		return
+	}
+	v.cb.notice(res.Message)
+	_ = v.Refresh(ctx, wsID)
+}
+
+// CreateWorktree creates an isolated Git worktree workspace and focuses it locally.
+func (v *gitView) CreateWorktree(ctx context.Context, name string) (appport.WorkspaceInfo, error) {
+	if v.port == nil {
+		return appport.WorkspaceInfo{}, appport.NewError(appport.CodeUnavailable, "git port unavailable")
+	}
+	ws, err := v.port.CreateWorktree(ctx, appport.WorktreeCreateRequest{Name: name})
+	if err != nil {
+		v.cb.err(err)
 		return ws, err
 	}
-	a.setNotice("Created worktree " + ws.Title)
-	_ = a.Refresh(ctx)
-	if ws.ID > 0 {
-		_ = a.SelectWorkspace(ctx, ws.ID)
-	}
-	_ = a.RefreshGit(ctx)
+	v.cb.notice("Created worktree " + ws.Title)
+	v.notifyWorkspacesChanged(ctx, ws.ID)
+	_ = v.Refresh(ctx, ws.ID)
 	return ws, nil
 }
 
 // RemoveSelectedWorktree closes and removes the selected non-main Git worktree.
-func (a *App) RemoveSelectedWorktree(ctx context.Context, force bool) error {
-	if a.client.Git == nil {
+func (v *gitView) RemoveSelectedWorktree(ctx context.Context, wsID int, force bool) error {
+	if v.port == nil {
 		return appport.NewError(appport.CodeUnavailable, "git port unavailable")
 	}
-	a.mu.RLock()
-	idx := a.git.selectedIdx
-	wts := a.git.worktrees.Worktrees
-	a.mu.RUnlock()
+	v.mu.RLock()
+	idx := v.selectedIdx
+	wts := v.worktrees.Worktrees
+	v.mu.RUnlock()
 	if idx < 0 || idx >= len(wts) {
 		return appport.NewError(appport.CodeNotFound, "no worktree selected")
 	}
@@ -351,23 +396,21 @@ func (a *App) RemoveSelectedWorktree(ctx context.Context, force bool) error {
 	if wt.WorkspaceRef != "" {
 		target = wt.WorkspaceRef
 	}
-	res, err := a.client.Git.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{
-		Target: target,
-		Force:  force,
-	})
+	res, err := v.port.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{Target: target, Force: force})
 	if err != nil {
-		a.setError(err)
+		v.cb.err(err)
 		return err
 	}
-	a.setNotice(res.Message)
-	_ = a.Refresh(ctx)
-	return a.RefreshGit(ctx)
+	v.cb.notice(res.Message)
+	v.notifyWorkspacesChanged(ctx, 0)
+	return v.Refresh(ctx, wsID)
 }
 
-func (a *App) cycleGitTab(ctx context.Context) {
-	a.mu.RLock()
-	cur := a.git.activeTab()
-	a.mu.RUnlock()
+// CycleTab advances through Status -> Branches -> Log -> Worktrees.
+func (v *gitView) CycleTab(ctx context.Context, wsID int) {
+	v.mu.RLock()
+	cur := v.activeTabLocked()
+	v.mu.RUnlock()
 	order := []string{gitTabStatus, gitTabBranches, gitTabLog, gitTabWorktrees}
 	next := order[0]
 	for i, t := range order {
@@ -376,357 +419,138 @@ func (a *App) cycleGitTab(ctx context.Context) {
 			break
 		}
 	}
-	_ = a.SetGitTab(ctx, next)
+	_ = v.SetTab(ctx, wsID, next)
 }
 
-func (a *App) handleGitEnter(ctx context.Context) {
-	a.mu.RLock()
-	tab := a.git.activeTab()
-	idx := a.git.selectedIdx
-	wts := a.git.worktrees.Worktrees
-	a.mu.RUnlock()
+// HandleEnter performs the default Enter action on the active Git sub-tab.
+func (v *gitView) HandleEnter(ctx context.Context, wsID int) {
+	v.mu.RLock()
+	tab := v.activeTabLocked()
+	idx := v.selectedIdx
+	wts := v.worktrees.Worktrees
+	v.mu.RUnlock()
 	switch tab {
 	case gitTabStatus:
-		_ = a.StageToggleSelectedGitFile(ctx)
+		_ = v.StageToggleSelected(ctx, wsID)
 	case gitTabBranches:
-		_ = a.SwitchSelectedBranch(ctx)
+		_ = v.SwitchSelectedBranch(ctx, wsID)
 	case gitTabWorktrees:
 		if idx >= 0 && idx < len(wts) && wts[idx].WorkspaceID > 0 {
-			_ = a.SelectWorkspace(ctx, wts[idx].WorkspaceID)
-			a.setNotice("Switched to workspace " + wts[idx].WorkspaceRef)
+			v.notifyWorkspacesChanged(ctx, wts[idx].WorkspaceID)
+			v.cb.notice("Switched to workspace " + wts[idx].WorkspaceRef)
 		}
 	}
 }
 
-func (a *App) handleGitKey(ctx context.Context, str string) bool {
-	a.mu.RLock()
-	tab := a.git.activeTab()
-	a.mu.RUnlock()
+// HandleKey processes single-rune shortcuts for the Git view.
+func (v *gitView) HandleKey(ctx context.Context, wsID int, str string) bool {
+	v.mu.RLock()
+	tab := v.activeTabLocked()
+	v.mu.RUnlock()
 	switch str {
 	case "r":
-		_ = a.RefreshGit(ctx)
+		_ = v.Refresh(ctx, wsID)
 		return true
 	case "b":
-		_ = a.SetGitTab(ctx, gitTabBranches)
+		_ = v.SetTab(ctx, wsID, gitTabBranches)
 		return true
 	case "l":
-		_ = a.SetGitTab(ctx, gitTabLog)
+		_ = v.SetTab(ctx, wsID, gitTabLog)
 		return true
 	case "w":
-		_ = a.SetGitTab(ctx, gitTabWorktrees)
+		_ = v.SetTab(ctx, wsID, gitTabWorktrees)
 		return true
 	case "c":
-		a.openPrompt("git_commit", "Git Commit Message", promptBinding{})
+		v.cb.prompt("git_commit", "Git Commit Message", promptBinding{})
 		return true
 	case "s":
 		if tab == gitTabStatus {
-			_ = a.StageToggleSelectedGitFile(ctx)
+			_ = v.StageToggleSelected(ctx, wsID)
 		} else {
-			_ = a.SetGitTab(ctx, gitTabStatus)
+			_ = v.SetTab(ctx, wsID, gitTabStatus)
 		}
 		return true
 	case "S":
 		if tab == gitTabStatus {
-			_ = a.StageAllGitFiles(ctx)
+			_ = v.StageAll(ctx, wsID, "stage_all")
 			return true
 		}
 	case "U":
 		if tab == gitTabStatus {
-			_ = a.UnstageAllGitFiles(ctx)
+			_ = v.StageAll(ctx, wsID, "unstage_all")
 			return true
 		}
 	case "n":
 		if tab == gitTabWorktrees {
-			a.openPrompt("git_create_worktree", "New Worktree Name", promptBinding{})
+			v.cb.prompt("git_create_worktree", "New Worktree Name", promptBinding{})
 			return true
 		}
-		a.openPrompt("git_create_branch", "New Branch Name (creates & switches)", promptBinding{})
+		v.cb.prompt("git_create_branch", "New Branch Name (creates & switches)", promptBinding{})
 		return true
 	case "D":
 		if tab == gitTabWorktrees {
-			_ = a.RemoveSelectedWorktree(ctx, false)
+			_ = v.RemoveSelectedWorktree(ctx, wsID, false)
 			return true
 		}
 		if tab == gitTabBranches {
-			a.deleteSelectedBranch(ctx)
+			v.DeleteSelectedBranch(ctx, wsID)
 			return true
 		}
 	case "J":
-		a.scrollGitDiff(6)
+		v.ScrollDiff(6)
 		return true
 	case "K":
-		a.scrollGitDiff(-6)
+		v.ScrollDiff(-6)
 		return true
 	}
 	return false
 }
 
-func (a *App) deleteSelectedBranch(ctx context.Context) {
-	if a.client.Git == nil {
-		return
-	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	idx := a.git.selectedIdx
-	branches := a.git.branches.Branches
-	a.mu.RUnlock()
-	if idx < 0 || idx >= len(branches) {
-		return
-	}
-	res, err := a.client.Git.GitBranchAction(ctx, appport.GitBranchActionRequest{
-		WorkspaceID: wsID,
-		Op:          "delete",
-		Name:        branches[idx].Name,
-	})
-	if err != nil {
-		a.setError(err)
-		return
-	}
-	a.setNotice(res.Message)
-	_ = a.RefreshGit(ctx)
-}
-
-func (a *App) scrollGitDiff(delta int) {
-	a.mu.Lock()
-	lines := strings.Split(a.git.diff.Diff, "\n")
-	next := a.git.diffScroll + delta
+// ScrollDiff scrolls the right-hand diff viewport on the Status sub-tab.
+func (v *gitView) ScrollDiff(delta int) {
+	v.mu.Lock()
+	lines := strings.Split(v.diff.Diff, "\n")
+	next := v.diffScroll + delta
 	if next < 0 {
 		next = 0
 	}
-	maxScroll := max(0, len(lines)-max(1, a.git.diffBodyH))
+	maxScroll := max(0, len(lines)-max(1, v.diffBodyH))
 	if next > maxScroll {
 		next = maxScroll
 	}
-	a.git.diffScroll = next
-	a.mu.Unlock()
+	v.diffScroll = next
+	v.mu.Unlock()
 }
 
-func (a *App) moveGitSelection(ctx context.Context, delta int) {
+// MoveSelection moves the selected row within the active Git sub-tab.
+func (v *gitView) MoveSelection(ctx context.Context, wsID int, delta int) {
+	wsID = v.resolveWorkspaceID(ctx, wsID)
 	var diffFile *appport.GitFileStatus
-	var wsID int
-	a.mu.Lock()
-	tab := a.git.activeTab()
-	wsID = a.view.FocusedWorkspaceID
+	v.mu.Lock()
+	tab := v.activeTabLocked()
 	var n int
 	switch tab {
 	case gitTabStatus:
-		n = len(a.git.status.Files)
+		n = len(v.status.Files)
 	case gitTabBranches:
-		n = len(a.git.branches.Branches)
+		n = len(v.branches.Branches)
 	case gitTabLog:
-		n = len(a.git.commits.Commits)
+		n = len(v.commits.Commits)
 	case gitTabWorktrees:
-		n = len(a.git.worktrees.Worktrees)
+		n = len(v.worktrees.Worktrees)
 	}
 	if n > 0 {
-		next := max(0, min(n-1, a.git.selectedIdx+delta))
-		if next != a.git.selectedIdx {
-			a.git.selectedIdx = next
+		next := max(0, min(n-1, v.selectedIdx+delta))
+		if next != v.selectedIdx {
+			v.selectedIdx = next
 			if tab == gitTabStatus {
-				f := a.git.status.Files[next]
+				f := v.status.Files[next]
 				diffFile = &f
 			}
 		}
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 	if diffFile != nil {
-		a.loadGitDiffForFile(ctx, wsID, *diffFile)
-	}
-}
-
-func (a *App) drawGitInRect(r Rect) {
-	if r.H <= 0 || r.W <= 0 {
-		return
-	}
-	a.mu.Lock()
-	a.git.diffBodyH = max(1, r.H-2)
-	tab := a.git.activeTab()
-	st := a.git.status
-	diff := a.git.diff
-	diffScroll := a.git.diffScroll
-	br := a.git.branches
-	lg := a.git.commits
-	wt := a.git.worktrees
-	sel := a.git.selectedIdx
-	th := a.theme
-	a.mu.Unlock()
-	if th.Name == "" {
-		th = DarkTheme()
-	}
-
-	branchLabel := st.Branch
-	if branchLabel == "" {
-		branchLabel = "(detached)"
-	}
-	tabStrip := func(name, label string) string {
-		if tab == name {
-			return "[" + label + "]"
-		}
-		return label
-	}
-	hdr := fmt.Sprintf("Git (%s ↑%d ↓%d) · %s %s %s %s — Tab:sub-tab  r:refresh",
-		branchLabel, st.Ahead, st.Behind,
-		tabStrip(gitTabStatus, "Status"),
-		tabStrip(gitTabBranches, "Branches"),
-		tabStrip(gitTabLog, "Log"),
-		tabStrip(gitTabWorktrees, "Worktrees"),
-	)
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
-	if r.H < 2 {
-		return
-	}
-	body := Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
-	switch tab {
-	case gitTabStatus:
-		a.drawGitStatusTab(body, st, diff, diffScroll, sel, th)
-	case gitTabBranches:
-		a.drawGitBranchesTab(body, br, sel, th)
-	case gitTabLog:
-		a.drawGitLogTab(body, lg, sel, th)
-	case gitTabWorktrees:
-		a.drawGitWorktreesTab(body, wt, sel, th)
-	}
-}
-
-func listWindow(total, sel, height int) int {
-	if total <= height || height <= 0 {
-		return 0
-	}
-	start := max(0, sel-height/2)
-	if start+height > total {
-		start = max(0, total-height)
-	}
-	return start
-}
-
-func (a *App) drawGitStatusTab(r Rect, st appport.GitStatusResult, diff appport.GitDiffResult, diffScroll, sel int, th Theme) {
-	listW := max(24, r.W*36/100)
-	if r.W < 54 {
-		listW = r.W
-	}
-	y := r.Y
-	if len(st.Files) == 0 {
-		drawClippedText(a.screen, r.X, y, listW, "(working tree clean)", th.Success)
-	} else {
-		start := listWindow(len(st.Files), sel, r.H)
-		for i := start; i < len(st.Files) && y < r.Y+r.H; i++ {
-			f := st.Files[i]
-			mark, style := "  ", th.Base
-			if i == sel {
-				mark, style = "> ", th.Selected
-			}
-			badge := "[M]"
-			switch {
-			case f.Conflicted:
-				badge = "[!]"
-			case f.Untracked:
-				badge = "[?]"
-			case f.Staged && f.Changed:
-				badge = "[SM]"
-			case f.Staged:
-				badge = "[S]"
-			}
-			drawClippedText(a.screen, r.X, y, listW, fmt.Sprintf("%s%s %s", mark, badge, f.Path), style)
-			y++
-		}
-	}
-	if r.W < 54 {
-		return
-	}
-	for sepY := r.Y; sepY < r.Y+r.H; sepY++ {
-		a.screen.Put(r.X+listW, sepY, "│", th.Divider)
-	}
-	dx, dw, dy := r.X+listW+1, r.W-listW-1, r.Y
-	if diff.Path == "" || diff.Diff == "" {
-		drawClippedText(a.screen, dx, dy, dw, "(select a changed file to inspect diff)", th.Muted)
-		return
-	}
-	scope := "unstaged"
-	if diff.Staged {
-		scope = "staged"
-	}
-	drawClippedText(a.screen, dx, dy, dw, fmt.Sprintf("Diff: %s (%s)", diff.Path, scope), th.TitleActive)
-	dy++
-	lines := strings.Split(diff.Diff, "\n")
-	for i := diffScroll; i < len(lines) && dy < r.Y+r.H; i++ {
-		ln := lines[i]
-		style := th.DiffCtx
-		if strings.HasPrefix(ln, "@@") {
-			style = th.DiffHunk
-		} else if strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++") {
-			style = th.DiffAdd
-		} else if strings.HasPrefix(ln, "-") && !strings.HasPrefix(ln, "---") {
-			style = th.DiffDel
-		}
-		drawClippedText(a.screen, dx, dy, dw, ln, style)
-		dy++
-	}
-}
-
-func (a *App) drawGitBranchesTab(r Rect, br appport.GitBranchesResult, sel int, th Theme) {
-	if len(br.Branches) == 0 {
-		drawClippedText(a.screen, r.X, r.Y, r.W, "(no branches)", th.Muted)
-		return
-	}
-	y := r.Y
-	for i := listWindow(len(br.Branches), sel, r.H); i < len(br.Branches) && y < r.Y+r.H; i++ {
-		b := br.Branches[i]
-		mark, st, cur, tag := "  ", th.Base, " ", ""
-		if i == sel {
-			mark, st = "> ", th.Selected
-		} else if b.Current {
-			st = th.Success
-		}
-		if b.Current {
-			cur = "*"
-		}
-		if b.Remote {
-			tag = " [remote]"
-		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s%s %s%s · %s %s", mark, cur, b.Name, tag, b.Hash, b.Subject), st)
-		y++
-	}
-}
-
-func (a *App) drawGitLogTab(r Rect, lg appport.GitLogResult, sel int, th Theme) {
-	if len(lg.Commits) == 0 {
-		drawClippedText(a.screen, r.X, r.Y, r.W, "(no commits)", th.Muted)
-		return
-	}
-	y := r.Y
-	for i := listWindow(len(lg.Commits), sel, r.H); i < len(lg.Commits) && y < r.Y+r.H; i++ {
-		c := lg.Commits[i]
-		mark, st, refs := "  ", th.Base, ""
-		if i == sel {
-			mark, st = "> ", th.Selected
-		}
-		if c.Refs != "" {
-			refs = " (" + c.Refs + ")"
-		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s%s%s · %s · %s — %s", mark, c.Hash, refs, c.Age, c.Author, c.Subject), st)
-		y++
-	}
-}
-
-func (a *App) drawGitWorktreesTab(r Rect, wt appport.WorktreeListResult, sel int, th Theme) {
-	if len(wt.Worktrees) == 0 {
-		drawClippedText(a.screen, r.X, r.Y, r.W, "(no worktrees)", th.Muted)
-		return
-	}
-	y := r.Y
-	for i := listWindow(len(wt.Worktrees), sel, r.H); i < len(wt.Worktrees) && y < r.Y+r.H; i++ {
-		w := wt.Worktrees[i]
-		mark, st, kind, wsTag := "  ", th.Base, "[wt]", ""
-		if i == sel {
-			mark, st = "> ", th.Selected
-		}
-		if w.IsMain {
-			kind = "[main]"
-		}
-		if w.WorkspaceRef != "" {
-			wsTag = " (" + w.WorkspaceRef + ")"
-		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("%s%s%s %s — %s", mark, kind, wsTag, w.Branch, w.Path), st)
-		y++
+		v.loadDiffForFile(ctx, wsID, *diffFile)
 	}
 }

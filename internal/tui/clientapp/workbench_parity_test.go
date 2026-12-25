@@ -488,9 +488,7 @@ func TestClientAppFullWorkbenchParity(t *testing.T) {
 
 	// 4. Interactive terminal input mode, key forwarding, ANSI draw, and Ctrl+\ exit.
 	app.SetView(ViewTerminal)
-	app.mu.Lock()
-	app.switchFocusedPaneLocked("pn_t2")
-	app.mu.Unlock()
+	app.switchFocusedPane("pn_t2")
 	_ = app.RefreshFocused(ctx)
 	app.EnterTerminalFocus()
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "l", tcell.ModNone))
@@ -508,7 +506,7 @@ func TestClientAppFullWorkbenchParity(t *testing.T) {
 	}
 
 	// 5. Fuzzy command palette + Diagnostics overlay + Restore Report overlay.
-	cmds := app.filteredPaletteCommands("diag")
+	cmds := app.palette.FilteredCommands("diag")
 	if len(cmds) == 0 || cmds[0].ID != "diagnostics" {
 		t.Fatalf("expected fuzzy palette match for 'diag', got %+v", cmds)
 	}
@@ -532,7 +530,7 @@ func TestClientAppFullWorkbenchParity(t *testing.T) {
 	defer cancelW()
 	coalescer := newRefreshCoalescer()
 	redrawCh := make(chan struct{}, 4)
-	app.startAsyncRefreshWorker(wCtx, coalescer, redrawCh)
+	startAsyncRefreshWorker(wCtx, coalescer, app.Refresh, app.RefreshFocused, redrawCh, nil)
 	for i := 0; i < 10; i++ {
 		coalescer.Request(false)
 	}
@@ -576,9 +574,7 @@ func TestClientAppP0AndP1Regressions(t *testing.T) {
 	if app.EnterTerminalFocus() || app.ViewState().TermFocusMode {
 		t.Fatal("expected EnterTerminalFocus to refuse non-terminal focused pane")
 	}
-	app.mu.Lock()
-	app.switchFocusedPaneLocked("pn_t2")
-	app.mu.Unlock()
+	app.switchFocusedPane("pn_t2")
 	app.SetView(ViewWorkbench)
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone))
 	if !app.ViewState().TermFocusMode {
@@ -636,11 +632,10 @@ func TestClientAppP0AndP1Regressions(t *testing.T) {
 	// 5. ExpandSelectedHunkContext("both") on Hunk #0 (ContextAbove==0, ContextBelow==10)
 	//    must only query "down" (no redundant "up" request) and advance offset properly.
 	app.SetView(ViewReview)
-	app.mu.Lock()
-	app.view.SelectedReviewIdx = 0
-	app.view.SelectedHunkIdx = 0
+	app.review.SetSelection(0, 0)
+	mock.mu.Lock()
 	mock.expandedReqs = nil
-	app.mu.Unlock()
+	mock.mu.Unlock()
 	if _, err := app.ExpandSelectedHunkContext(ctx, "both", 5); err != nil {
 		t.Fatalf("ExpandSelectedHunkContext both: %v", err)
 	}

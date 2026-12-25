@@ -3,58 +3,281 @@ package clientapp
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
-	"github.com/rivo/uniseg"
 )
 
-// EnterTerminalFocus activates interactive terminal key forwarding mode when
-// the focused pane is a live (non-exited) terminal pane.
-func (a *App) EnterTerminalFocus() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	p := a.paneByUIDLocked(a.view.FocusedPaneUID)
-	if p == nil || p.Kind != "terminal" {
-		a.setPersistentNoticeLocked("Focus a terminal pane to enter input mode")
+type termPaneState struct {
+	scrollOffset int
+	selectedLine int
+	inputMode    bool
+}
+
+// terminalView is a cohesive, independently testable sub-view for terminal pane
+// rendering, input forwarding, scrolling, VT emulation, and live FollowPane
+// streaming depending strictly on appport.TerminalIOPort.
+type terminalView struct {
+	mu                 sync.RWMutex
+	port               appport.TerminalIOPort
+	cb                 viewCallbacks
+	minSeq             uint64
+	terminal           appport.TerminalCapture
+	terminals          map[string]appport.TerminalCapture
+	paneStates         map[string]*termPaneState
+	lineCount          int
+	bodyH              int
+	vts                map[string]*clientVTBuffer
+	syncedSizes        map[string][2]int
+	pendingResizes     map[string][2]int
+	resizeWakeCh       chan struct{}
+	resizeWorkerActive bool
+	followedPaneUID    string
+}
+
+func newTerminalView(port appport.TerminalIOPort, cb viewCallbacks) *terminalView {
+	return &terminalView{
+		port:        port,
+		cb:          cb,
+		terminals:   make(map[string]appport.TerminalCapture),
+		paneStates:  make(map[string]*termPaneState),
+		vts:         make(map[string]*clientVTBuffer),
+		syncedSizes: make(map[string][2]int),
+	}
+}
+
+func (v *terminalView) ensurePaneStateLocked(paneUID string) *termPaneState {
+	if v.paneStates == nil {
+		v.paneStates = make(map[string]*termPaneState)
+	}
+	if paneUID == "" {
+		paneUID = "_default"
+	}
+	st, ok := v.paneStates[paneUID]
+	if !ok {
+		st = &termPaneState{selectedLine: -1}
+		v.paneStates[paneUID] = st
+	}
+	return st
+}
+
+// BeginFocus records the minimum refresh sequence eligible to overwrite captures.
+func (v *terminalView) BeginFocus(seq uint64) {
+	v.mu.Lock()
+	if seq > v.minSeq {
+		v.minSeq = seq
+	}
+	v.mu.Unlock()
+}
+
+// SelectPane updates active terminal capture cache for paneUID.
+func (v *terminalView) SelectPane(paneUID string) {
+	v.mu.Lock()
+	v.terminal = v.terminals[paneUID]
+	v.ensurePaneStateLocked(paneUID)
+	v.mu.Unlock()
+}
+
+// PaneState returns the isolated scroll, selected line, and input mode for paneUID.
+func (v *terminalView) PaneState(paneUID string) (scrollOffset, selectedLine int, inputMode bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	key := paneUID
+	if key == "" {
+		key = "_default"
+	}
+	if st := v.paneStates[key]; st != nil {
+		return st.scrollOffset, st.selectedLine, st.inputMode
+	}
+	return 0, -1, false
+}
+
+// SetScrollOffset updates the terminal scroll offset for paneUID.
+func (v *terminalView) SetScrollOffset(paneUID string, offset int) {
+	if offset < 0 {
+		offset = 0
+	}
+	v.mu.Lock()
+	v.ensurePaneStateLocked(paneUID).scrollOffset = offset
+	v.mu.Unlock()
+}
+
+// SetSelectedLine updates the highlighted terminal line index for paneUID.
+func (v *terminalView) SetSelectedLine(paneUID string, line int) {
+	v.mu.Lock()
+	v.ensurePaneStateLocked(paneUID).selectedLine = line
+	v.mu.Unlock()
+}
+
+// IsInputMode reports whether paneUID is currently in interactive terminal input mode.
+func (v *terminalView) IsInputMode(paneUID string) bool {
+	_, _, mode := v.PaneState(paneUID)
+	return mode
+}
+
+// IsExited reports whether paneUID's cached terminal capture has exited.
+func (v *terminalView) IsExited(paneUID string) bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.terminals[paneUID].Exited
+}
+
+// FollowedPaneUID returns the currently followed terminal pane UID.
+func (v *terminalView) FollowedPaneUID() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.followedPaneUID
+}
+
+// SetFollowedPaneUID sets the currently followed terminal pane UID.
+func (v *terminalView) SetFollowedPaneUID(uid string) {
+	v.mu.Lock()
+	v.followedPaneUID = uid
+	v.mu.Unlock()
+}
+
+// ClearSyncedSizes clears cached terminal resize dimensions so next Draw re-syncs.
+func (v *terminalView) ClearSyncedSizes() {
+	v.mu.Lock()
+	clear(v.syncedSizes)
+	v.mu.Unlock()
+}
+
+// EnterFocus activates interactive terminal key forwarding mode for a live terminal pane.
+func (v *terminalView) EnterFocus(pane *appport.PaneInfo) bool {
+	if pane == nil || pane.Kind != "terminal" {
+		v.cb.persistentNotice("Focus a terminal pane to enter input mode")
 		return false
 	}
-	term := a.terminal
-	if a.terminals != nil {
-		if cached, ok := a.terminals[p.UID]; ok {
-			term = cached
-		}
+	v.mu.Lock()
+	term := v.terminal
+	if cached, ok := v.terminals[pane.UID]; ok {
+		term = cached
 	}
-	if term.Exited || p.State == "exited" {
-		a.setPersistentNoticeLocked("Cannot enter input mode: terminal exited")
+	if term.Exited || pane.State == "exited" {
+		v.mu.Unlock()
+		v.cb.persistentNotice("Cannot enter input mode: terminal exited")
 		return false
 	}
-	a.view.TermFocusMode = true
-	a.saveViewToFocusedPaneStateLocked()
-	a.setPersistentNoticeLocked("Terminal input mode (Ctrl+\\ to exit)")
+	v.ensurePaneStateLocked(pane.UID).inputMode = true
+	v.mu.Unlock()
+	v.cb.persistentNotice("Terminal input mode (Ctrl+\\ to exit)")
 	return true
 }
 
-// ExitTerminalFocus leaves interactive terminal key forwarding mode.
-func (a *App) ExitTerminalFocus() {
-	a.mu.Lock()
-	a.view.TermFocusMode = false
-	a.saveViewToFocusedPaneStateLocked()
-	a.setPersistentNoticeLocked("Exited terminal input mode")
-	a.mu.Unlock()
+// ExitFocus leaves interactive terminal key forwarding mode for paneUID.
+func (v *terminalView) ExitFocus(paneUID string) {
+	v.mu.Lock()
+	v.ensurePaneStateLocked(paneUID).inputMode = false
+	v.mu.Unlock()
+	v.cb.persistentNotice("Exited terminal input mode")
 }
 
-// ForwardTerminalKey converts one tcell key event into an appport TerminalSendRequest
-// and forwards it directly to the focused terminal pane.
-func (a *App) ForwardTerminalKey(ctx context.Context, ev *tcell.EventKey) error {
-	if a.client.Terminal == nil || ev == nil {
+// Scroll adjusts the terminal scrollback offset for paneUID.
+func (v *terminalView) Scroll(paneUID string, delta int) {
+	v.mu.Lock()
+	st := v.ensurePaneStateLocked(paneUID)
+	next := st.scrollOffset + delta
+	if next < 0 {
+		next = 0
+	}
+	if v.bodyH > 0 {
+		maxScroll := max(0, v.lineCount-v.bodyH)
+		if next > maxScroll {
+			next = maxScroll
+		}
+	}
+	st.scrollOffset = next
+	v.mu.Unlock()
+}
+
+// MoveSelection moves the selected terminal line cursor and keeps it inside the viewport.
+func (v *terminalView) MoveSelection(paneUID string, delta int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	term := v.terminal
+	if paneUID != "" {
+		if cached, ok := v.terminals[paneUID]; ok {
+			term = cached
+		}
+	}
+	n := len(term.Lines)
+	if n == 0 {
+		return
+	}
+	st := v.ensurePaneStateLocked(paneUID)
+	cur := st.selectedLine
+	if cur < 0 || cur >= n {
+		cur = n - 1
+	} else {
+		cur = max(0, min(n-1, cur+delta))
+	}
+	st.selectedLine = cur
+	bodyH := v.bodyH
+	if bodyH <= 0 {
+		bodyH = 16
+	}
+	start := max(0, n-bodyH-st.scrollOffset)
+	if cur < start {
+		st.scrollOffset = max(0, n-bodyH-cur)
+	} else if cur >= start+bodyH {
+		st.scrollOffset = max(0, n-cur-1)
+	}
+}
+
+// RefreshPanes captures terminal screens for visible terminal panes via appport.TerminalIOPort.
+func (v *terminalView) RefreshPanes(ctx context.Context, targets []string, focusedPaneUID string, seq uint64) error {
+	if v.port == nil {
 		return nil
 	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
+	if len(targets) == 0 && focusedPaneUID != "" {
+		targets = []string{focusedPaneUID}
+	}
+	var transientErr error
+	for _, target := range targets {
+		v.mu.RLock()
+		followedWithVT := target != "" && target == v.followedPaneUID && v.vts[target] != nil
+		v.mu.RUnlock()
+		if followedWithVT {
+			continue
+		}
+		capSnap, err := v.port.CapturePaneANSI(ctx, target, 40)
+		if err != nil {
+			capSnap, err = v.port.CapturePane(ctx, target, 40)
+		}
+		if err != nil {
+			if transientErr == nil && isTransientRPCError(err) {
+				transientErr = err
+			}
+			continue
+		}
+		v.mu.Lock()
+		if seq != 0 && seq < v.minSeq {
+			v.mu.Unlock()
+			return nil
+		}
+		if target == v.followedPaneUID && v.vts[target] != nil {
+			v.mu.Unlock()
+			continue
+		}
+		v.terminals[target] = capSnap
+		if target == focusedPaneUID || focusedPaneUID == "" {
+			v.terminal = capSnap
+		}
+		v.mu.Unlock()
+		v.cb.invalidateSearch(ViewTerminal)
+	}
+	return transientErr
+}
+
+// ForwardKey converts one tcell key event into an appport TerminalSendRequest
+// and forwards it directly to target.
+func (v *terminalView) ForwardKey(ctx context.Context, target string, ev *tcell.EventKey) error {
+	if v.port == nil || ev == nil {
+		return nil
+	}
 	if target == "" {
 		return appport.NewError(appport.CodeNotFound, "no focused terminal pane")
 	}
@@ -119,67 +342,166 @@ func (a *App) ForwardTerminalKey(ctx context.Context, ev *tcell.EventKey) error 
 	default:
 		return nil
 	}
-	if err := a.client.Terminal.SendTerminalKeys(ctx, req); err != nil {
-		a.setError(err)
+	if err := v.port.SendTerminalKeys(ctx, req); err != nil {
+		v.cb.err(err)
 		return err
 	}
 	return nil
 }
 
-// SendTerminalPaste forwards bracketed paste text into the focused terminal pane.
-func (a *App) SendTerminalPaste(ctx context.Context, text string) error {
-	if a.client.Terminal == nil || text == "" {
+// SendPaste forwards bracketed paste text into target.
+func (v *terminalView) SendPaste(ctx context.Context, target, text string) error {
+	if v.port == nil || text == "" {
 		return nil
 	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
 	if target == "" {
 		return appport.NewError(appport.CodeNotFound, "no focused terminal pane")
 	}
-	return a.client.Terminal.SendTerminalKeys(ctx, appport.TerminalSendRequest{
+	return v.port.SendTerminalKeys(ctx, appport.TerminalSendRequest{
 		Target: target,
 		Args:   []string{text},
 		Paste:  true,
 	})
 }
 
-func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
-	a.mu.RLock()
-	term := a.terminal
-	if paneUID != "" && a.terminals != nil {
-		if cached, ok := a.terminals[paneUID]; ok {
+// CollectSearchMatches scans ANSI-stripped lines of paneUID for lowerQ.
+func (v *terminalView) CollectSearchMatches(paneUID, lowerQ string) []SearchMatch {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	term := v.terminal
+	if paneUID != "" {
+		if cached, ok := v.terminals[paneUID]; ok {
 			term = cached
 		}
 	}
-	termScroll := a.view.TermScrollOffset
-	termSel := a.view.TermSelectedLine
-	if paneUID != "" && paneUID != a.view.FocusedPaneUID {
-		if st := a.paneStates[paneUID]; st != nil {
-			termScroll = st.TermScrollOffset
-			termSel = st.TermSelectedLine
+	var out []SearchMatch
+	for li, raw := range term.Lines {
+		plain := stripANSI(raw)
+		for _, span := range findLineMatches(plain, lowerQ) {
+			out = append(out, SearchMatch{
+				View:    ViewTerminal,
+				PaneUID: paneUID,
+				LineIdx: li,
+				ColByte: span[0],
+				LenByte: span[1],
+				Text:    plain,
+				Snippet: plain[span[0] : span[0]+span[1]],
+			})
 		}
 	}
-	inputMode := a.view.TermFocusMode && focused
-	th := a.theme
-	searchActive := a.search.Active && a.search.View == ViewTerminal && (a.search.PaneUID == "" || a.search.PaneUID == paneUID)
-	var searchMatches []SearchMatch
-	searchCur := -1
-	if searchActive {
-		searchMatches = append([]SearchMatch(nil), a.search.Matches...)
-		searchCur = a.search.Current
+	return out
+}
+
+// ScrollToMatch selects and centers lineIdx in paneUID.
+func (v *terminalView) ScrollToMatch(paneUID string, lineIdx int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	term := v.terminal
+	if paneUID != "" {
+		if cached, ok := v.terminals[paneUID]; ok {
+			term = cached
+		}
 	}
-	a.mu.RUnlock()
+	bodyH := v.bodyH
+	if bodyH <= 0 {
+		bodyH = 16
+	}
+	total := len(term.Lines)
+	maxScroll := max(0, total-bodyH)
+	desiredStart := max(0, min(maxScroll, lineIdx-bodyH/2))
+	st := v.ensurePaneStateLocked(paneUID)
+	st.scrollOffset = max(0, total-bodyH-desiredStart)
+	st.selectedLine = lineIdx
+}
+
+// ExtractCopyText returns the selected, cursor, or last non-empty visible terminal line.
+func (v *terminalView) ExtractCopyText(paneUID string) (string, string) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	term := v.terminal
+	if paneUID != "" {
+		if cached, ok := v.terminals[paneUID]; ok {
+			term = cached
+		}
+	}
+	if len(term.Lines) == 0 {
+		return "", ""
+	}
+	key := paneUID
+	if key == "" {
+		key = "_default"
+	}
+	var scroll int
+	selectedLine := -1
+	if st := v.paneStates[key]; st != nil {
+		scroll = st.scrollOffset
+		selectedLine = st.selectedLine
+	}
+	if selectedLine >= 0 && selectedLine < len(term.Lines) {
+		line := strings.TrimRight(stripANSI(term.Lines[selectedLine]), " ")
+		if line != "" {
+			return line, "terminal line"
+		}
+	}
+	if scroll == 0 {
+		viewportStart := 0
+		if term.Height > 0 && len(term.Lines) > term.Height {
+			viewportStart = len(term.Lines) - term.Height
+		}
+		curIdx := viewportStart + term.CursorY
+		if curIdx >= 0 && curIdx < len(term.Lines) {
+			if line := strings.TrimRight(stripANSI(term.Lines[curIdx]), " "); line != "" {
+				return line, "terminal line"
+			}
+		}
+	}
+	bodyH := v.bodyH
+	if bodyH <= 0 {
+		bodyH = len(term.Lines)
+	}
+	start := max(0, len(term.Lines)-bodyH-scroll)
+	end := min(len(term.Lines)-1, start+bodyH-1)
+	for i := end; i >= start; i-- {
+		if line := strings.TrimRight(stripANSI(term.Lines[i]), " "); line != "" {
+			return line, "terminal line"
+		}
+	}
+	return "", ""
+}
+
+// Draw renders the terminal pane header, ANSI lines, search highlights, and cursor into r.
+func (v *terminalView) Draw(scr tcell.Screen, r Rect, paneUID string, focused bool, th Theme, search SearchViewOverlay) {
+	if scr == nil || r.H <= 0 || r.W <= 0 {
+		return
+	}
+	v.mu.RLock()
+	term := v.terminal
+	if paneUID != "" {
+		if cached, ok := v.terminals[paneUID]; ok {
+			term = cached
+		}
+	}
+	key := paneUID
+	if key == "" {
+		key = "_default"
+	}
+	termScroll := 0
+	termSel := -1
+	paneInputMode := false
+	if st := v.paneStates[key]; st != nil {
+		termScroll = st.scrollOffset
+		termSel = st.selectedLine
+		paneInputMode = st.inputMode
+	}
+	v.mu.RUnlock()
+
 	if th.Name == "" {
 		th = DarkTheme()
 	}
-
-	if r.H <= 0 || r.W <= 0 {
-		return
-	}
+	inputMode := paneInputMode && focused
 	bodyH := r.H - 1
 	if bodyH > 0 && paneUID != "" && !term.Exited {
-		a.queueTerminalResize(paneUID, r.W, bodyH)
+		v.QueueResize(paneUID, r.W, bodyH)
 	}
 
 	hdr := "Terminal capture"
@@ -203,7 +525,7 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 	if inputMode {
 		hdrStyle = th.TermInput
 	}
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, hdrStyle)
+	drawClippedText(scr, r.X, r.Y, r.W, hdr, hdrStyle)
 
 	if bodyH <= 0 {
 		return
@@ -216,14 +538,14 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 		termScroll = maxScroll
 	}
 	if focused {
-		a.mu.Lock()
-		a.termLineCount = len(lines)
-		a.termBodyH = bodyH
-		if !inputMode && a.view.TermScrollOffset > maxScroll {
-			a.view.TermScrollOffset = maxScroll
-			a.saveViewToFocusedPaneStateLocked()
+		v.mu.Lock()
+		v.lineCount = len(lines)
+		v.bodyH = bodyH
+		st := v.ensurePaneStateLocked(paneUID)
+		if !inputMode && st.scrollOffset > maxScroll {
+			st.scrollOffset = maxScroll
 		}
-		a.mu.Unlock()
+		v.mu.Unlock()
 	}
 	start := max(0, len(lines)-bodyH-termScroll)
 	for i := 0; i < bodyH && start+i < len(lines); i++ {
@@ -233,23 +555,23 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 		if !inputMode && focused && termSel == lineIdx {
 			baseStyle = th.TermLineSel
 			for x := r.X; x < r.X+r.W; x++ {
-				a.screen.Put(x, rowY, " ", baseStyle)
+				scr.Put(x, rowY, " ", baseStyle)
 			}
 		}
-		drawANSILineStyled(a.screen, r.X, rowY, r.W, lines[lineIdx], baseStyle)
-		if searchActive && len(searchMatches) > 0 {
+		drawANSILineStyled(scr, r.X, rowY, r.W, lines[lineIdx], baseStyle)
+		if search.Active && len(search.Matches) > 0 {
 			var lineMatches []SearchMatch
 			curLocal := -1
-			for mi, m := range searchMatches {
+			for mi, m := range search.Matches {
 				if m.LineIdx == lineIdx {
-					if mi == searchCur {
+					if mi == search.Current {
 						curLocal = len(lineMatches)
 					}
 					lineMatches = append(lineMatches, m)
 				}
 			}
 			if len(lineMatches) > 0 {
-				highlightLineMatches(a.screen, r.X, rowY, r.W, stripANSI(lines[lineIdx]), lineMatches, curLocal, 0, th)
+				highlightLineMatches(scr, r.X, rowY, r.W, stripANSI(lines[lineIdx]), lineMatches, curLocal, 0, th)
 			}
 		}
 	}
@@ -261,191 +583,11 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 		cx := r.X + term.CursorX
 		cy := r.Y + 1 + (viewportStart + term.CursorY) - start
 		if cx >= r.X && cx < r.X+r.W && cy >= r.Y+1 && cy < r.Y+r.H {
-			ch, st, _ := a.screen.Get(cx, cy)
+			ch, st, _ := scr.Get(cx, cy)
 			if ch == "" {
 				ch = " "
 			}
-			a.screen.Put(cx, cy, ch, st.Reverse(true))
+			scr.Put(cx, cy, ch, st.Reverse(true))
 		}
 	}
-}
-
-// drawANSILine renders one line with lightweight SGR escape parsing so terminal
-// colors, bold, dim, and reverse attributes display faithfully without core/terminal deps.
-func drawANSILine(scr tcell.Screen, x0, y, maxW int, line string) {
-	drawANSILineStyled(scr, x0, y, maxW, line, tcell.StyleDefault)
-}
-
-func drawANSILineStyled(scr tcell.Screen, x0, y, maxW int, line string, baseStyle tcell.Style) {
-	if scr == nil || maxW <= 0 || y < 0 {
-		return
-	}
-	sw, sh := scr.Size()
-	if y >= sh || x0 >= sw {
-		return
-	}
-	limit := min(x0+maxW, sw)
-	style := baseStyle
-	x := x0
-	i := 0
-	for i < len(line) && x < limit {
-		if line[i] == 0x1b {
-			if i+1 >= len(line) {
-				break
-			}
-			switch line[i+1] {
-			case '[': // CSI sequence: ESC [ params/intermediates final(0x40..0x7E)
-				j := i + 2
-				for j < len(line) && (line[j] < 0x40 || line[j] > 0x7e) {
-					j++
-				}
-				if j < len(line) {
-					if line[j] == 'm' {
-						style = applySGRWithBase(style, baseStyle, line[i+2:j])
-					}
-					i = j + 1
-				} else {
-					i = len(line)
-				}
-			case ']': // OSC sequence: ESC ] ... (BEL | ST)
-				j := i + 2
-				for j < len(line) {
-					if line[j] == 0x07 {
-						j++
-						break
-					}
-					if line[j] == 0x1b && j+1 < len(line) && line[j+1] == '\\' {
-						j += 2
-						break
-					}
-					j++
-				}
-				i = j
-			case 'P', '^', '_', 'X': // DCS, PM, APC, SOS: terminated by ST (ESC \)
-				j := i + 2
-				for j < len(line) {
-					if line[j] == 0x1b && j+1 < len(line) && line[j+1] == '\\' {
-						j += 2
-						break
-					}
-					j++
-				}
-				i = j
-			case '(', ')', '*', '+', '#', '%': // 3-byte charset / DEC sequences (e.g. ESC ( B)
-				if i+2 < len(line) {
-					i += 3
-				} else {
-					i = len(line)
-				}
-			default: // 2-byte escape sequence (e.g. ESC 7, ESC 8, ESC =, ESC >)
-				i += 2
-			}
-			continue
-		}
-		// Find next ESC or end of string for grapheme segmentation.
-		// Because line[i] != 0x1b, nextEsc is either -1 or >= 1, guaranteeing progress.
-		nextEsc := strings.IndexByte(line[i:], 0x1b)
-		var seg string
-		if nextEsc < 0 {
-			seg = line[i:]
-			i = len(line)
-		} else {
-			seg = line[i : i+nextEsc]
-			i += nextEsc
-		}
-		g := uniseg.NewGraphemes(seg)
-		for g.Next() && x < limit {
-			str := g.Str()
-			if str == "\t" {
-				str = " "
-			}
-			for _, r := range str {
-				if r < 32 || r == 127 {
-					str = " "
-					break
-				}
-			}
-			gw := g.Width()
-			if gw < 1 {
-				gw = 1
-			}
-			if x+gw > limit {
-				break
-			}
-			scr.Put(x, y, str, style)
-			x += gw
-		}
-	}
-}
-
-func applySGRWithBase(style, baseStyle tcell.Style, params string) tcell.Style {
-	if params == "" || params == "0" {
-		return baseStyle
-	}
-	parts := strings.Split(params, ";")
-	for i := 0; i < len(parts); i++ {
-		code, err := strconv.Atoi(parts[i])
-		if err != nil {
-			continue
-		}
-		switch {
-		case code == 0:
-			style = baseStyle
-		case code == 1:
-			style = style.Bold(true)
-		case code == 2:
-			style = style.Dim(true)
-		case code == 7:
-			style = style.Reverse(true)
-		case code == 22:
-			style = style.Bold(false).Dim(false)
-		case code == 27:
-			style = style.Reverse(false)
-		case code >= 30 && code <= 37:
-			style = style.Foreground(tcell.PaletteColor(code - 30))
-		case code == 39:
-			style = style.Foreground(baseStyle.GetForeground())
-		case code >= 40 && code <= 47:
-			style = style.Background(tcell.PaletteColor(code - 40))
-		case code == 49:
-			style = style.Background(baseStyle.GetBackground())
-		case code >= 90 && code <= 97:
-			style = style.Foreground(tcell.PaletteColor(code - 90 + 8))
-		case code >= 100 && code <= 107:
-			style = style.Background(tcell.PaletteColor(code - 100 + 8))
-		case (code == 38 || code == 48) && i+2 < len(parts) && parts[i+1] == "5":
-			if idx, err := strconv.Atoi(parts[i+2]); err == nil && idx >= 0 && idx <= 255 {
-				if code == 38 {
-					style = style.Foreground(tcell.PaletteColor(idx))
-				} else {
-					style = style.Background(tcell.PaletteColor(idx))
-				}
-			}
-			i += 2
-		case (code == 38 || code == 48) && i+4 < len(parts) && parts[i+1] == "2":
-			r, err1 := strconv.Atoi(parts[i+2])
-			g, err2 := strconv.Atoi(parts[i+3])
-			b, err3 := strconv.Atoi(parts[i+4])
-			if err1 == nil && err2 == nil && err3 == nil {
-				c := tcell.NewRGBColor(clampByte(r), clampByte(g), clampByte(b))
-				if code == 38 {
-					style = style.Foreground(c)
-				} else {
-					style = style.Background(c)
-				}
-			}
-			i += 4
-		}
-	}
-	return style
-}
-
-func clampByte(v int) int32 {
-	if v < 0 {
-		return 0
-	}
-	if v > 255 {
-		return 255
-	}
-	return int32(v)
 }

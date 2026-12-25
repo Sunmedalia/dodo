@@ -3,83 +3,232 @@ package clientapp
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"dodo/internal/appport"
-	"github.com/rivo/uniseg"
 )
 
 func reviewExpandKey(path string, rev uint64, hunkIdx int) string {
 	return fmt.Sprintf("%s#%d#%d", path, rev, hunkIdx)
 }
 
-func (a *App) scrollReview(up bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	visible := a.reviewBodyH
-	if visible <= 0 && a.screen != nil {
-		_, height := a.screen.Size()
-		visible = max(1, height-8)
+// reviewView is a cohesive, independently testable sub-view for workspace file
+// diff review and hunk decisions depending strictly on appport.ReviewPort.
+type reviewView struct {
+	mu            sync.RWMutex
+	port          appport.ReviewPort
+	cb            viewCallbacks
+	onRefresh     func(context.Context) error
+	minSeq        uint64
+	snapshot      appport.ReviewSnapshot
+	selectedFile  int
+	selectedHunk  int
+	scroll        int
+	bodyH         int
+	expandedHunks map[string]expandedHunkContext
+}
+
+func newReviewView(port appport.ReviewPort, cb viewCallbacks, onRefresh func(context.Context) error) *reviewView {
+	return &reviewView{
+		port:          port,
+		cb:            cb,
+		onRefresh:     onRefresh,
+		expandedHunks: make(map[string]expandedHunkContext),
+	}
+}
+
+func (v *reviewView) refreshAfterMutation(ctx context.Context, wsID int) error {
+	if v.onRefresh != nil {
+		return v.onRefresh(ctx)
+	}
+	return v.Refresh(ctx, wsID, 0)
+}
+
+// Snapshot returns the latest cached ReviewSnapshot.
+func (v *reviewView) Snapshot() appport.ReviewSnapshot {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.snapshot
+}
+
+// Selection returns the currently selected file and hunk indices.
+func (v *reviewView) Selection() (fileIdx, hunkIdx int) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.selectedFile, v.selectedHunk
+}
+
+// SetSelection explicitly positions the review file and hunk cursors.
+func (v *reviewView) SetSelection(fileIdx, hunkIdx int) {
+	v.mu.Lock()
+	v.selectedFile = max(0, fileIdx)
+	v.selectedHunk = max(0, hunkIdx)
+	v.mu.Unlock()
+}
+
+// ScrollOffset returns the current hunk diff scroll offset.
+func (v *reviewView) ScrollOffset() int {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.scroll
+}
+
+// RestoreScrollIfZero restores a saved scroll offset after resync when reset to zero.
+func (v *reviewView) RestoreScrollIfZero(saved int) {
+	v.mu.Lock()
+	if v.scroll == 0 && saved > 0 {
+		v.scroll = saved
+	}
+	v.mu.Unlock()
+}
+
+// BeginFocus resets workspace-scoped review state when wsID changes and updates minSeq.
+func (v *reviewView) BeginFocus(seq uint64, wsID int) {
+	v.mu.Lock()
+	if seq > v.minSeq {
+		v.minSeq = seq
+	}
+	if v.snapshot.WorkspaceID != wsID {
+		v.snapshot = appport.ReviewSnapshot{WorkspaceID: wsID}
+		v.selectedFile, v.selectedHunk, v.scroll = 0, 0, 0
+		clear(v.expandedHunks)
+	}
+	v.mu.Unlock()
+}
+
+// Refresh fetches pending review files for wsID via appport.ReviewPort.
+func (v *reviewView) Refresh(ctx context.Context, wsID int, seq uint64) error {
+	if v.port == nil || wsID <= 0 {
+		return nil
+	}
+	revSnap, err := v.port.ListReviewFiles(ctx, wsID)
+	if err != nil {
+		return err
+	}
+	v.mu.Lock()
+	if seq != 0 && seq < v.minSeq {
+		v.mu.Unlock()
+		return nil
+	}
+	if v.snapshot.WorkspaceID != revSnap.WorkspaceID || v.snapshot.StateGen != revSnap.StateGen {
+		v.scroll = 0
+	}
+	v.snapshot = revSnap
+	if len(v.expandedHunks) > 0 {
+		valid := make(map[string]struct{}, len(revSnap.Files)*2)
+		for _, rf := range revSnap.Files {
+			for hi := range rf.Hunks {
+				valid[reviewExpandKey(rf.Path, rf.Revision, hi)] = struct{}{}
+			}
+		}
+		for k := range v.expandedHunks {
+			if _, ok := valid[k]; !ok {
+				delete(v.expandedHunks, k)
+			}
+		}
+	}
+	if len(revSnap.Files) == 0 {
+		v.selectedFile = 0
+		v.selectedHunk = 0
+	} else {
+		if v.selectedFile >= len(revSnap.Files) {
+			v.selectedFile = len(revSnap.Files) - 1
+		}
+		f := revSnap.Files[v.selectedFile]
+		if len(f.Hunks) == 0 {
+			v.selectedHunk = 0
+		} else if v.selectedHunk >= len(f.Hunks) {
+			v.selectedHunk = len(f.Hunks) - 1
+		}
+	}
+	v.mu.Unlock()
+	v.cb.invalidateSearch(ViewReview)
+	return nil
+}
+
+// Scroll scrolls the active review hunk diff up or down.
+func (v *reviewView) Scroll(up bool, screenH int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	visible := v.bodyH
+	if visible <= 0 && screenH > 0 {
+		visible = max(1, screenH-8)
 	}
 	if visible <= 0 {
 		visible = 1
 	}
-	fi, hi := a.view.SelectedReviewIdx, a.view.SelectedHunkIdx
-	if fi < 0 || fi >= len(a.review.Files) {
+	fi, hi := v.selectedFile, v.selectedHunk
+	if fi < 0 || fi >= len(v.snapshot.Files) {
 		return
 	}
-	f := a.review.Files[fi]
+	f := v.snapshot.Files[fi]
 	if hi < 0 || hi >= len(f.Hunks) {
 		return
 	}
-	exp := a.expandedHunks[reviewExpandKey(f.Path, f.Revision, hi)]
+	exp := v.expandedHunks[reviewExpandKey(f.Path, f.Revision, hi)]
 	last := max(0, len(exp.Above)+len(f.Hunks[hi].Lines)+len(exp.Below)-visible)
 	step := min(5, visible)
 	if up {
 		step = -step
 	}
-	a.reviewScroll = max(0, min(last, min(last, a.reviewScroll)+step))
+	v.scroll = max(0, min(last, min(last, v.scroll)+step))
+}
+
+// MoveFileSelection moves the selected file index by delta.
+func (v *reviewView) MoveFileSelection(delta int) {
+	v.mu.Lock()
+	if n := len(v.snapshot.Files); n > 0 {
+		next := max(0, min(n-1, v.selectedFile+delta))
+		if next != v.selectedFile {
+			v.selectedFile = next
+			v.scroll = 0
+			v.selectedHunk = 0
+		}
+	}
+	v.mu.Unlock()
 }
 
 // NextHunk advances the selected hunk cursor in the current review file.
-func (a *App) NextHunk() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.view.SelectedReviewIdx < 0 || a.view.SelectedReviewIdx >= len(a.review.Files) {
+func (v *reviewView) NextHunk() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.selectedFile < 0 || v.selectedFile >= len(v.snapshot.Files) {
 		return
 	}
-	f := a.review.Files[a.view.SelectedReviewIdx]
-	if a.view.SelectedHunkIdx+1 < len(f.Hunks) {
-		a.view.SelectedHunkIdx++
-		a.reviewScroll = 0
+	f := v.snapshot.Files[v.selectedFile]
+	if v.selectedHunk+1 < len(f.Hunks) {
+		v.selectedHunk++
+		v.scroll = 0
 	}
 }
 
 // PrevHunk moves the selected hunk cursor backward in the current review file.
-func (a *App) PrevHunk() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.view.SelectedHunkIdx > 0 {
-		a.view.SelectedHunkIdx--
-		a.reviewScroll = 0
+func (v *reviewView) PrevHunk() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.selectedHunk > 0 {
+		v.selectedHunk--
+		v.scroll = 0
 	}
 }
 
-// ExpandSelectedHunkContext loads additional unchanged context lines around the
-// selected hunk via appport.ReviewPort.ExpandReviewContext and caches them locally.
-func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, lines int) (appport.ReviewHunkContext, error) {
-	if a.client.Review == nil {
+// ExpandSelectedContext loads additional unchanged context lines around the selected hunk.
+func (v *reviewView) ExpandSelectedContext(ctx context.Context, wsID int, direction string, lines int) (appport.ReviewHunkContext, error) {
+	if v.port == nil {
 		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	fIdx := a.view.SelectedReviewIdx
-	hIdx := a.view.SelectedHunkIdx
-	files := a.review.Files
+	v.mu.RLock()
+	fIdx := v.selectedFile
+	hIdx := v.selectedHunk
+	files := v.snapshot.Files
 	var existing expandedHunkContext
-	if fIdx >= 0 && fIdx < len(files) && a.expandedHunks != nil {
-		existing = a.expandedHunks[reviewExpandKey(files[fIdx].Path, files[fIdx].Revision, hIdx)]
+	if fIdx >= 0 && fIdx < len(files) && v.expandedHunks != nil {
+		existing = v.expandedHunks[reviewExpandKey(files[fIdx].Path, files[fIdx].Revision, hIdx)]
 	}
-	a.mu.RUnlock()
+	if wsID <= 0 {
+		wsID = v.snapshot.WorkspaceID
+	}
+	v.mu.RUnlock()
 
 	if fIdx < 0 || fIdx >= len(files) {
 		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeNotFound, "no review file selected")
@@ -92,11 +241,12 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 	if lines <= 0 {
 		lines = 15
 	}
-	var merged appport.ReviewHunkContext
-	merged.WorkspaceID = wsID
-	merged.Path = f.Path
-	merged.HunkIndex = hIdx
-	merged.Direction = direction
+	merged := appport.ReviewHunkContext{
+		WorkspaceID: wsID,
+		Path:        f.Path,
+		HunkIndex:   hIdx,
+		Direction:   direction,
+	}
 
 	gotUp, gotDown := false, false
 	if direction == "both" {
@@ -109,7 +259,7 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 			remDown = existing.RemainingBelow
 		}
 		if remUp > 0 {
-			upRes, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+			upRes, err := v.port.ExpandReviewContext(ctx, appport.ReviewContextRequest{
 				WorkspaceID: wsID,
 				Path:        f.Path,
 				HunkIndex:   hIdx,
@@ -118,17 +268,15 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 				Offset:      len(existing.Above),
 			})
 			if err != nil {
-				a.setError(err)
+				v.cb.err(err)
 				return upRes, err
 			}
 			merged.Above = upRes.Above
 			merged.RemainingAbove = upRes.RemainingAbove
 			gotUp = true
-		} else {
-			merged.RemainingAbove = 0
 		}
 		if remDown > 0 {
-			downRes, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+			downRes, err := v.port.ExpandReviewContext(ctx, appport.ReviewContextRequest{
 				WorkspaceID: wsID,
 				Path:        f.Path,
 				HunkIndex:   hIdx,
@@ -137,21 +285,19 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 				Offset:      len(existing.Below),
 			})
 			if err != nil {
-				a.setError(err)
+				v.cb.err(err)
 				return downRes, err
 			}
 			merged.Below = downRes.Below
 			merged.RemainingBelow = downRes.RemainingBelow
 			gotDown = true
-		} else {
-			merged.RemainingBelow = 0
 		}
 	} else {
 		offset := len(existing.Above)
 		if direction == "down" {
 			offset = len(existing.Below)
 		}
-		res, err := a.client.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
+		res, err := v.port.ExpandReviewContext(ctx, appport.ReviewContextRequest{
 			WorkspaceID: wsID,
 			Path:        f.Path,
 			HunkIndex:   hIdx,
@@ -160,7 +306,7 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 			Offset:      offset,
 		})
 		if err != nil {
-			a.setError(err)
+			v.cb.err(err)
 			return res, err
 		}
 		merged = res
@@ -169,11 +315,11 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 	}
 
 	key := reviewExpandKey(f.Path, f.Revision, hIdx)
-	a.mu.Lock()
-	if a.expandedHunks == nil {
-		a.expandedHunks = make(map[string]expandedHunkContext)
+	v.mu.Lock()
+	if v.expandedHunks == nil {
+		v.expandedHunks = make(map[string]expandedHunkContext)
 	}
-	cur := a.expandedHunks[key]
+	cur := v.expandedHunks[key]
 	if len(merged.Above) > 0 {
 		cur.Above = append(append([]appport.ReviewDiffLine(nil), merged.Above...), cur.Above...)
 	}
@@ -191,34 +337,32 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 		cur.RemainingBelow = merged.RemainingBelow
 		cur.HasBelow = true
 	}
-	a.expandedHunks[key] = cur
-	if a.search.Active && a.search.View == ViewReview {
-		a.recomputeSearchLocked(true)
-	}
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(merged.Above), len(merged.Below)))
-	a.mu.Unlock()
+	v.expandedHunks[key] = cur
+	v.mu.Unlock()
+	v.cb.invalidateSearch(ViewReview)
+	v.cb.clearErr()
+	v.cb.persistentNotice(fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(merged.Above), len(merged.Below)))
 	return merged, nil
 }
 
-// DecideSelectedHunk applies a hunk-level or undo/file decision ("accept_hunk" |
-// "reject_hunk" | "undo_accept" | "accept_file" | "reject_file") with full
-// revision and content-hash stale preconditions.
-func (a *App) DecideSelectedHunk(ctx context.Context, action string) (appport.ReviewDecisionResult, error) {
-	if a.client.Review == nil {
+// DecideSelectedHunk applies a hunk-level or undo decision with stale preconditions.
+func (v *reviewView) DecideSelectedHunk(ctx context.Context, wsID int, action string) (appport.ReviewDecisionResult, error) {
+	if v.port == nil {
 		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	fIdx := a.view.SelectedReviewIdx
-	hIdx := a.view.SelectedHunkIdx
-	files := a.review.Files
-	a.mu.RUnlock()
+	v.mu.RLock()
+	fIdx := v.selectedFile
+	hIdx := v.selectedHunk
+	files := v.snapshot.Files
+	if wsID <= 0 {
+		wsID = v.snapshot.WorkspaceID
+	}
+	v.mu.RUnlock()
 	if fIdx < 0 || fIdx >= len(files) {
 		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeNotFound, "no review file selected")
 	}
 	f := files[fIdx]
-	res, err := a.client.Review.DecideReviewHunk(ctx, appport.ReviewHunkDecision{
+	res, err := v.port.DecideReviewHunk(ctx, appport.ReviewHunkDecision{
 		WorkspaceID:      wsID,
 		Path:             f.Path,
 		HunkIndex:        hIdx,
@@ -228,40 +372,37 @@ func (a *App) DecideSelectedHunk(ctx context.Context, action string) (appport.Re
 	})
 	if err != nil {
 		if appport.IsCode(err, appport.CodeStalePrecondition) {
-			_ = a.RefreshFocused(ctx)
-			a.mu.Lock()
-			a.lastErr = ""
-			a.setPersistentNoticeLocked("File changed on disk — refreshed review")
-			a.mu.Unlock()
+			_ = v.refreshAfterMutation(ctx, wsID)
+			v.cb.clearErr()
+			v.cb.persistentNotice("File changed on disk — refreshed review")
 			return res, err
 		}
-		a.setError(err)
+		v.cb.err(err)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(fmt.Sprintf("Review %s: %s#%d", action, f.RelPath, hIdx))
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice(fmt.Sprintf("Review %s: %s#%d", action, f.RelPath, hIdx))
+	_ = v.refreshAfterMutation(ctx, wsID)
 	return res, nil
 }
 
-// DecideSelectedReview accepts or rejects the selected review file using its
-// snapshot revision and disk SHA-256 precondition so stale edits are caught.
-func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.ReviewDecisionResult, error) {
-	if a.client.Review == nil {
+// DecideSelectedFile accepts or rejects the selected review file with stale preconditions.
+func (v *reviewView) DecideSelectedFile(ctx context.Context, wsID int, action string) (appport.ReviewDecisionResult, error) {
+	if v.port == nil {
 		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeUnavailable, "review port unavailable")
 	}
-	a.mu.RLock()
-	wsID := a.view.FocusedWorkspaceID
-	idx := a.view.SelectedReviewIdx
-	files := a.review.Files
-	a.mu.RUnlock()
+	v.mu.RLock()
+	idx := v.selectedFile
+	files := v.snapshot.Files
+	if wsID <= 0 {
+		wsID = v.snapshot.WorkspaceID
+	}
+	v.mu.RUnlock()
 	if idx < 0 || idx >= len(files) {
 		return appport.ReviewDecisionResult{}, appport.NewError(appport.CodeNotFound, "no review file selected")
 	}
 	f := files[idx]
-	res, err := a.client.Review.DecideReviewFile(ctx, appport.ReviewDecision{
+	res, err := v.port.DecideReviewFile(ctx, appport.ReviewDecision{
 		WorkspaceID:      wsID,
 		Path:             f.Path,
 		Action:           action,
@@ -270,203 +411,47 @@ func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.
 	})
 	if err != nil {
 		if appport.IsCode(err, appport.CodeStalePrecondition) {
-			_ = a.RefreshFocused(ctx)
-			a.mu.Lock()
-			a.lastErr = ""
-			a.setPersistentNoticeLocked("File changed on disk — refreshed review")
-			a.mu.Unlock()
+			_ = v.refreshAfterMutation(ctx, wsID)
+			v.cb.clearErr()
+			v.cb.persistentNotice("File changed on disk — refreshed review")
 			return res, err
 		}
-		a.setError(err)
+		v.cb.err(err)
 		return res, err
 	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(fmt.Sprintf("Review %s: %s", action, f.RelPath))
-	a.mu.Unlock()
-	_ = a.RefreshFocused(ctx)
+	v.cb.clearErr()
+	v.cb.persistentNotice(fmt.Sprintf("Review %s: %s", action, f.RelPath))
+	_ = v.refreshAfterMutation(ctx, wsID)
 	return res, nil
 }
 
-func (a *App) drawReviewInRect(r Rect) {
-	if r.H <= 0 || r.W <= 0 {
-		return
+// HandleKey processes single-rune shortcuts for the Review view.
+func (v *reviewView) HandleKey(ctx context.Context, wsID int, str string) bool {
+	switch str {
+	case "n":
+		v.NextHunk()
+		return true
+	case "N":
+		v.PrevHunk()
+		return true
+	case "e":
+		_, _ = v.ExpandSelectedContext(ctx, wsID, "both", 15)
+		return true
+	case "a":
+		_, _ = v.DecideSelectedHunk(ctx, wsID, "accept_hunk")
+		return true
+	case "r":
+		_, _ = v.DecideSelectedHunk(ctx, wsID, "reject_hunk")
+		return true
+	case "u":
+		_, _ = v.DecideSelectedHunk(ctx, wsID, "undo_accept")
+		return true
+	case "A":
+		_, _ = v.DecideSelectedFile(ctx, wsID, "accept")
+		return true
+	case "R":
+		_, _ = v.DecideSelectedFile(ctx, wsID, "reject")
+		return true
 	}
-	a.mu.RLock()
-	rev := a.review
-	selFile := a.view.SelectedReviewIdx
-	selHunk := a.view.SelectedHunkIdx
-	scroll := a.reviewScroll
-	var expanded map[string]expandedHunkContext
-	if len(a.expandedHunks) > 0 {
-		expanded = make(map[string]expandedHunkContext, len(a.expandedHunks))
-		for k, v := range a.expandedHunks {
-			expanded[k] = expandedHunkContext{
-				Above:          append([]appport.ReviewDiffLine(nil), v.Above...),
-				Below:          append([]appport.ReviewDiffLine(nil), v.Below...),
-				RemainingAbove: v.RemainingAbove,
-				RemainingBelow: v.RemainingBelow,
-				HasAbove:       v.HasAbove,
-				HasBelow:       v.HasBelow,
-			}
-		}
-	}
-	th := a.theme
-	searchActive := a.search.Active && a.search.View == ViewReview
-	var searchMatches []SearchMatch
-	searchCur := -1
-	if searchActive {
-		searchMatches = append([]SearchMatch(nil), a.search.Matches...)
-		searchCur = a.search.Current
-	}
-	a.mu.RUnlock()
-	if th.Name == "" {
-		th = DarkTheme()
-	}
-	hdr := fmt.Sprintf("Review files (%d) — /:search y:copy n/N:hunk PgUp/Dn:scroll e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
-	if r.H < 2 {
-		return
-	}
-
-	// Split file list on the left and structured hunk diff viewport on the right when wide enough.
-	listW := r.W
-	var diffR Rect
-	if r.W < 56 && len(rev.Files) > 0 {
-		listW = 0
-		diffR = Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
-	}
-	if r.W >= 56 {
-		listW = max(24, r.W*30/100)
-		diffR = Rect{X: r.X + listW + 1, Y: r.Y + 1, W: r.W - listW - 1, H: r.H - 1}
-		for y := r.Y + 1; y < r.Y+r.H; y++ {
-			a.screen.Put(r.X+listW, y, "│", th.Divider)
-		}
-	}
-
-	y := r.Y + 1
-	firstFile := max(0, selFile-(r.H-2))
-	for i := firstFile; i < len(rev.Files); i++ {
-		f := rev.Files[i]
-		if listW == 0 || y >= r.Y+r.H {
-			break
-		}
-		cur := "  "
-		st := th.Base
-		if i == selFile {
-			cur = "> "
-			st = th.Selected
-		}
-		undoTag := ""
-		if f.CanUndo {
-			undoTag = " [undo]"
-		}
-		drawClippedText(a.screen, r.X, y, listW, fmt.Sprintf("%s%s [%s +%d/-%d]%s", cur, f.RelPath, f.Status, f.Added, f.Removed, undoTag), st)
-		y++
-	}
-
-	if diffR.W <= 0 || selFile < 0 || selFile >= len(rev.Files) {
-		return
-	}
-	a.mu.Lock()
-	a.reviewBodyH = max(1, diffR.H-2)
-	a.mu.Unlock()
-	f := rev.Files[selFile]
-	dy := diffR.Y
-	drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%s (rev:%d hunks:%d)", f.RelPath, f.Revision, len(f.Hunks)), th.TitleActive)
-	dy++
-	if len(f.Hunks) == 0 {
-		drawClippedText(a.screen, diffR.X, dy, diffR.W, "(no pending hunks)", th.Muted)
-		return
-	}
-	// Anchor the selected header even when the preceding hunk fills the screen.
-	for hi := selHunk; hi < len(f.Hunks); hi++ {
-		h := f.Hunks[hi]
-		if dy >= diffR.Y+diffR.H {
-			break
-		}
-		isSel := hi == selHunk
-		hStyle := th.DiffHunk
-		marker := "  "
-		if isSel {
-			marker = "▶ "
-			hStyle = th.DiffHunkHi
-		}
-		exp := expanded[reviewExpandKey(f.Path, f.Revision, hi)]
-		remUp := h.ContextAbove
-		remDown := h.ContextBelow
-		if exp.HasAbove {
-			remUp = exp.RemainingAbove
-		}
-		if exp.HasBelow {
-			remDown = exp.RemainingBelow
-		}
-		hunkHdrBase := fmt.Sprintf("Hunk #%d %s", hi+1, h.Header)
-		hunkHdr := fmt.Sprintf("%s%s (+%d -%d · ↑%d/↓%d ctx)", marker, hunkHdrBase, h.Added, h.Removed, remUp, remDown)
-		drawClippedText(a.screen, diffR.X, dy, diffR.W, hunkHdr, hStyle)
-		if searchActive && len(searchMatches) > 0 {
-			var hdrMatches []SearchMatch
-			curLocal := -1
-			for mi, m := range searchMatches {
-				if m.FileIdx == selFile && m.HunkIdx == hi && m.LineIdx == -1 {
-					if mi == searchCur {
-						curLocal = len(hdrMatches)
-					}
-					hdrMatches = append(hdrMatches, m)
-				}
-			}
-			if len(hdrMatches) > 0 {
-				highlightLineMatches(a.screen, diffR.X, dy, diffR.W, hunkHdrBase, hdrMatches, curLocal, uniseg.StringWidth(marker), th)
-			}
-		}
-		dy++
-		skip := 0
-		if isSel {
-			skip = min(scroll, max(0, len(exp.Above)+len(h.Lines)+len(exp.Below)-max(1, diffR.Y+diffR.H-dy)))
-		}
-		lineIdx := 0
-		drawLines := func(lines []appport.ReviewDiffLine) {
-			n := min(len(lines), skip)
-			skip -= n
-			lineIdx += n
-			for _, ln := range lines[n:] {
-				curLineIdx := lineIdx
-				lineIdx++
-				if dy >= diffR.Y+diffR.H {
-					return
-				}
-				prefix := " "
-				lStyle := th.DiffCtx
-				switch ln.Kind {
-				case "add":
-					prefix = "+"
-					lStyle = th.DiffAdd
-				case "del":
-					prefix = "-"
-					lStyle = th.DiffDel
-				}
-				gutter := fmt.Sprintf("%4d %s", max(ln.NewLine, ln.OldLine), prefix)
-				drawClippedText(a.screen, diffR.X, dy, diffR.W, gutter+ln.Text, lStyle)
-				if searchActive && len(searchMatches) > 0 {
-					var lineMatches []SearchMatch
-					curLocal := -1
-					for mi, m := range searchMatches {
-						if m.FileIdx == selFile && m.HunkIdx == hi && m.LineIdx == curLineIdx {
-							if mi == searchCur {
-								curLocal = len(lineMatches)
-							}
-							lineMatches = append(lineMatches, m)
-						}
-					}
-					if len(lineMatches) > 0 {
-						highlightLineMatches(a.screen, diffR.X, dy, diffR.W, ln.Text, lineMatches, curLocal, uniseg.StringWidth(gutter), th)
-					}
-				}
-				dy++
-			}
-		}
-		drawLines(exp.Above)
-		drawLines(h.Lines)
-		drawLines(exp.Below)
-	}
+	return false
 }
