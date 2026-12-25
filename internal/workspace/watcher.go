@@ -9,14 +9,25 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/fsnotify/fsnotify"
 )
 
 const (
 	defaultWatcherDebounce = 100 * time.Millisecond
 	maxBatchUniquePaths    = 512
 )
+
+type watchBackendEvent struct {
+	Path string
+	Op   WatchOp
+}
+
+type watchBackend interface {
+	Add(dir string) error
+	Remove(dir string) error
+	Events() <-chan watchBackendEvent
+	Errors() <-chan error
+	Close() error
+}
 
 func defaultMaxWatchedDirs() int {
 	if runtime.GOOS == "darwin" {
@@ -26,10 +37,10 @@ func defaultMaxWatchedDirs() int {
 	return 2048
 }
 
-// LocalWatcher wraps fsnotify with a strict directory watch cap, priority-ordered
-// sync, debounced event coalescing, and non-blocking overflow handling.
+// LocalWatcher wraps a platform watch backend with a strict directory watch cap,
+// priority-ordered sync, debounced event coalescing, and non-blocking overflow handling.
 type LocalWatcher struct {
-	fsw      *fsnotify.Watcher
+	backend  watchBackend
 	maxDirs  int
 	debounce time.Duration
 
@@ -39,11 +50,10 @@ type LocalWatcher struct {
 	closing atomic.Bool
 
 	events chan WatchBatch
-	done   chan struct{}
 	wg     sync.WaitGroup
 }
 
-// NewLocalWatcher constructs a bounded fsnotify watcher for local workspaces.
+// NewLocalWatcher constructs a bounded watcher for local workspaces.
 func NewLocalWatcher() (*LocalWatcher, error) {
 	return NewLocalWatcherWithOptions(defaultMaxWatchedDirs(), defaultWatcherDebounce)
 }
@@ -56,17 +66,16 @@ func NewLocalWatcherWithOptions(maxDirs int, debounce time.Duration) (*LocalWatc
 	if debounce <= 0 {
 		debounce = defaultWatcherDebounce
 	}
-	fsw, err := fsnotify.NewWatcher()
+	backend, err := newWatchBackend(maxDirs)
 	if err != nil {
 		return nil, err
 	}
 	w := &LocalWatcher{
-		fsw:      fsw,
+		backend:  backend,
 		maxDirs:  maxDirs,
 		debounce: debounce,
 		watched:  make(map[string]struct{}),
 		events:   make(chan WatchBatch, 32),
-		done:     make(chan struct{}),
 	}
 	w.wg.Add(1)
 	go w.run()
@@ -120,7 +129,7 @@ func (w *LocalWatcher) SyncDirs(dirs []string) (int, bool) {
 	// Remove directories no longer desired first to free FDs before adding new ones.
 	for existing := range w.watched {
 		if _, keep := desiredSet[existing]; !keep {
-			_ = w.fsw.Remove(existing)
+			_ = w.backend.Remove(existing)
 			delete(w.watched, existing)
 		}
 	}
@@ -130,38 +139,13 @@ func (w *LocalWatcher) SyncDirs(dirs []string) (int, bool) {
 		if _, ok := w.watched[dir]; ok {
 			continue
 		}
-		if err := w.fsw.Add(dir); err != nil {
+		if err := w.backend.Add(dir); err != nil {
 			degraded = true
 			continue
 		}
 		w.watched[dir] = struct{}{}
 	}
 	return len(w.watched), degraded
-}
-
-func isKqueueOS() bool {
-	switch runtime.GOOS {
-	case "darwin", "freebsd", "openbsd", "netbsd", "dragonfly":
-		return true
-	default:
-		return false
-	}
-}
-
-func closeFSNotify(fsw *fsnotify.Watcher) error {
-	if runtime.GOOS != "windows" {
-		return fsw.Close()
-	}
-	// Work around fsnotify@v1.9.0 backend_windows.go sendError() discarding
-	// w.done without re-queuing the reply channel when an error races Close().
-	errCh := make(chan error, 1)
-	go func() { errCh <- fsw.Close() }()
-	select {
-	case err := <-errCh:
-		return err
-	case <-time.After(500 * time.Millisecond):
-		return nil
-	}
 }
 
 // Close stops the watcher goroutine and releases underlying OS handles.
@@ -176,25 +160,14 @@ func (w *LocalWatcher) Close() error {
 	}
 	w.closed = true
 	w.closing.Store(true)
-	var dirs []string
-	if isKqueueOS() {
-		dirs = make([]string, 0, len(w.watched))
-		for dir := range w.watched {
-			dirs = append(dirs, dir)
-		}
-	}
 	clear(w.watched)
 	w.mu.Unlock()
 
-	// On BSD/macOS kqueue backends (fsnotify v1.9.0), remove active watches
-	// before Close() so directory and child file descriptors are released.
-	// Keep w.mu unlocked and w.run() draining fsw.Events/fsw.Errors while
-	// Remove() and Close() execute so unbuffered sends cannot deadlock.
-	for _, dir := range dirs {
-		_ = w.fsw.Remove(dir)
-	}
-	err := closeFSNotify(w.fsw)
-	close(w.done)
+	// Keep w.mu unlocked and w.run() draining backend events/errors while
+	// backend.Close() executes so unbuffered sends cannot deadlock.
+	// backend.Close() guarantees both Events() and Errors() are closed before
+	// returning, after which w.run() drains and exits cleanly.
+	err := w.backend.Close()
 	w.wg.Wait()
 	return err
 }
@@ -251,7 +224,6 @@ func (w *LocalWatcher) run() {
 
 		select {
 		case w.events <- batch:
-		case <-w.done:
 		default:
 			if !w.closing.Load() {
 				// Channel full: collapse future delivery into an overflow rescan signal.
@@ -261,43 +233,34 @@ func (w *LocalWatcher) run() {
 		}
 	}
 
-	eventsCh := w.fsw.Events
-	errorsCh := w.fsw.Errors
-	for {
+	eventsCh := w.backend.Events()
+	errorsCh := w.backend.Errors()
+	for eventsCh != nil || errorsCh != nil {
 		select {
-		case <-w.done:
-			return
 		case ev, ok := <-eventsCh:
 			if !ok {
 				eventsCh = nil
-				if errorsCh == nil {
-					return
-				}
 				continue
 			}
 			if w.closing.Load() {
 				continue
 			}
-			op := convertWatchOp(ev.Op)
-			if op == 0 || ev.Name == "" {
+			if ev.Op == 0 || ev.Path == "" {
 				continue
 			}
-			path := filepath.Clean(ev.Name)
+			path := filepath.Clean(ev.Path)
 			if !overflow {
 				if _, exists := pending[path]; !exists && len(pending) >= maxBatchUniquePaths {
 					overflow = true
 					clear(pending)
 				} else {
-					pending[path] |= op
+					pending[path] |= ev.Op
 				}
 			}
 			armTimer()
 		case _, ok := <-errorsCh:
 			if !ok {
 				errorsCh = nil
-				if eventsCh == nil {
-					return
-				}
 				continue
 			}
 			if w.closing.Load() {
@@ -309,23 +272,6 @@ func (w *LocalWatcher) run() {
 			flush()
 		}
 	}
-}
-
-func convertWatchOp(op fsnotify.Op) WatchOp {
-	var out WatchOp
-	if op.Has(fsnotify.Create) {
-		out |= WatchCreate
-	}
-	if op.Has(fsnotify.Write) {
-		out |= WatchWrite
-	}
-	if op.Has(fsnotify.Remove) {
-		out |= WatchRemove
-	}
-	if op.Has(fsnotify.Rename) {
-		out |= WatchRename
-	}
-	return out
 }
 
 // ProjectName keeps linked worktrees under the name of their main checkout.
