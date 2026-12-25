@@ -8,77 +8,39 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-// OpenDiagnostics fetches a redacted DiagnosticsSummary and displays the overlay.
-func (a *App) OpenDiagnostics(ctx context.Context) {
-	if a.client.Diagnostics == nil {
-		a.setError(appport.NewError(appport.CodeUnavailable, "diagnostics port unavailable"))
-		return
-	}
-	diag, err := a.client.Diagnostics.Diagnostics(ctx)
-	if err != nil {
-		a.setError(err)
-		return
-	}
-	a.mu.Lock()
-	a.diagnostics = &diag
-	a.view.Overlay = OverlayDiagnostics
-	a.lastErr = ""
-	a.mu.Unlock()
-}
-
-// OpenRestoreReport fetches the latest RestoreStatus and displays the overlay.
-func (a *App) OpenRestoreReport(ctx context.Context) {
-	if a.client.Restore == nil {
-		a.setError(appport.NewError(appport.CodeUnavailable, "restore port unavailable"))
-		return
-	}
-	st, err := a.client.Restore.RestoreReport(ctx)
-	if err != nil {
-		a.setError(err)
-		return
-	}
-	a.mu.Lock()
-	a.restoreStatus = &st
-	a.view.Overlay = OverlayRestore
-	a.lastErr = ""
-	a.mu.Unlock()
-}
-
 func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	if ev == nil {
 		return false
 	}
-	a.mu.RLock()
-	overlay := a.view.Overlay
-	termFocus := a.view.TermFocusMode
-	activeView := a.view.ActiveView
-	draftEmpty := a.view.DraftText == ""
-	searchActive := a.search.Active
-	searchEditing := a.search.Editing
-	focusedPane := a.paneByUIDLocked(a.view.FocusedPaneUID)
-	focusedIsTerminal := focusedPane != nil && focusedPane.Kind == "terminal"
-	a.mu.RUnlock()
-
 	// 1. Active modal overlay takes priority.
-	if overlay != OverlayNone {
-		a.handleOverlayKey(ctx, overlay, ev)
+	if a.overlay.Mode() != OverlayNone {
+		a.overlay.HandleKey(ctx, ev)
 		return false
 	}
 
+	a.mu.RLock()
+	activeView := a.view.ActiveView
+	paneUID := a.view.FocusedPaneUID
+	wsID := a.view.FocusedWorkspaceID
+	draftEmpty := a.view.DraftText == ""
+	focusedPane := findPaneByUID(a.workspace, paneUID)
+	focusedIsTerminal := focusedPane != nil && focusedPane.Kind == "terminal"
+	a.mu.RUnlock()
+
 	// 2. Interactive terminal focus mode forwards keys directly to PTY until Ctrl+\ or Ctrl+].
-	if termFocus {
+	if a.terminal.IsInputMode(paneUID) {
 		if ev.Key() == tcell.KeyFS || ev.Key() == tcell.KeyGS ||
 			(ev.Key() == tcell.KeyRune && ev.Modifiers()&tcell.ModCtrl != 0 && (ev.Str() == `\` || ev.Str() == "]")) {
-			a.ExitTerminalFocus()
+			a.terminal.ExitFocus(paneUID)
 			return false
 		}
-		_ = a.ForwardTerminalKey(ctx, ev)
+		_ = a.terminal.ForwardKey(ctx, paneUID, ev)
 		return false
 	}
 
 	// 3. Incremental search input mode captures typing until Enter locks or Esc clears.
-	if searchEditing {
-		quit, _ := a.handleSearchEditKey(ev)
+	if a.search.Editing() {
+		quit, _ := a.search.HandleEditKey(ev)
 		return quit
 	}
 
@@ -86,49 +48,49 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	if ev.Modifiers()&tcell.ModAlt != 0 && ev.Key() == tcell.KeyRune {
 		switch ev.Str() {
 		case "h":
-			_ = a.FocusDirection(ctx, "left")
+			_ = a.layout.FocusDirection(ctx, "left")
 			return false
 		case "l":
-			_ = a.FocusDirection(ctx, "right")
+			_ = a.layout.FocusDirection(ctx, "right")
 			return false
 		case "k":
-			_ = a.FocusDirection(ctx, "up")
+			_ = a.layout.FocusDirection(ctx, "up")
 			return false
 		case "j":
-			_ = a.FocusDirection(ctx, "down")
+			_ = a.layout.FocusDirection(ctx, "down")
 			return false
 		case "H":
-			_ = a.ResizeFocusedPane(ctx, "left", 0.05)
+			_ = a.layout.ResizeFocusedPane(ctx, "left", 0.05)
 			return false
 		case "L":
-			_ = a.ResizeFocusedPane(ctx, "right", 0.05)
+			_ = a.layout.ResizeFocusedPane(ctx, "right", 0.05)
 			return false
 		case "K":
-			_ = a.ResizeFocusedPane(ctx, "up", 0.05)
+			_ = a.layout.ResizeFocusedPane(ctx, "up", 0.05)
 			return false
 		case "J":
-			_ = a.ResizeFocusedPane(ctx, "down", 0.05)
+			_ = a.layout.ResizeFocusedPane(ctx, "down", 0.05)
 			return false
 		case `\`:
-			_, _ = a.SplitFocused(ctx, "right", "terminal")
+			_, _ = a.layout.SplitFocused(ctx, "right", "terminal")
 			return false
 		case "-":
-			_, _ = a.SplitFocused(ctx, "down", "terminal")
+			_, _ = a.layout.SplitFocused(ctx, "down", "terminal")
 			return false
 		case "w":
-			_ = a.CloseFocusedPane(ctx)
+			_ = a.layout.CloseFocusedPane(ctx)
 			return false
 		case "z":
-			_, _ = a.ZoomFocusedPane(ctx)
+			_, _ = a.layout.ZoomFocusedPane(ctx)
 			return false
 		case "t":
-			_, _ = a.NewTab(ctx, "terminal", "Term")
+			_, _ = a.layout.NewTab(ctx, "terminal", "Term")
 			return false
 		case "[":
-			_ = a.SwitchTab(ctx, "prev")
+			_ = a.layout.SwitchTab(ctx, "prev")
 			return false
 		case "]":
-			_ = a.SwitchTab(ctx, "next")
+			_ = a.layout.SwitchTab(ctx, "next")
 			return false
 		case "y", "Y":
 			_, _ = a.CopySelection()
@@ -139,38 +101,34 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	// 5. Global control keys.
 	switch ev.Key() {
 	case tcell.KeyEscape:
-		if searchActive {
-			a.ClearSearch()
+		if a.search.Active() {
+			a.search.Clear()
 		}
 		return false
 	case tcell.KeyCtrlC, tcell.KeyCtrlQ:
 		return true
 	case tcell.KeyCtrlF:
-		a.StartSearch()
+		a.search.Start()
 		return false
 	case tcell.KeyCtrlP:
-		a.mu.Lock()
-		a.view.Overlay = OverlayPalette
-		a.view.PaletteQuery = ""
-		a.view.PaletteIdx = 0
-		a.mu.Unlock()
+		a.overlay.OpenPalette()
 		return false
 	case tcell.KeyCtrlR:
 		_ = a.Refresh(ctx)
 		return false
 	case tcell.KeyCtrlX:
-		_ = a.CancelFocused(ctx)
+		_ = a.agent.Cancel(ctx, paneUID)
 		return false
 	case tcell.KeyTab:
 		switch activeView {
 		case ViewAgent, ViewWorkbench:
-			a.ToggleLatestBlock()
+			a.agent.ToggleLatestBlock(paneUID)
 		case ViewGit:
-			a.cycleGitTab(ctx)
+			a.git.CycleTab(ctx, wsID)
 		case ViewSettings:
-			a.toggleSettingsSection()
+			a.settings.ToggleSection()
 		case ViewGroups:
-			a.toggleGroupsFocus()
+			a.groupsInbox.ToggleGroupsFocus()
 		}
 		return false
 	case tcell.KeyPgUp, tcell.KeyPgDn:
@@ -178,13 +136,13 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		if ev.Key() == tcell.KeyPgUp {
 			delta = -6
 		}
-		a.scrollActiveView(ctx, activeView, delta)
+		scrollActiveView(ctx, a, activeView, paneUID, delta)
 		return false
 	case tcell.KeyUp:
-		a.moveSelection(ctx, -1)
+		moveActiveSelection(ctx, a, -1)
 		return false
 	case tcell.KeyDown:
-		a.moveSelection(ctx, 1)
+		moveActiveSelection(ctx, a, 1)
 		return false
 	case tcell.KeyEnter:
 		if draftEmpty {
@@ -193,16 +151,16 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 				a.EnterTerminalFocus()
 				return false
 			case activeView == ViewFiles:
-				_ = a.ToggleSelectedFileOrDir(ctx)
+				_ = a.files.ToggleSelected(ctx, wsID)
 				return false
 			case activeView == ViewGit:
-				a.handleGitEnter(ctx)
+				a.git.HandleEnter(ctx, wsID)
 				return false
 			case activeView == ViewSettings:
-				_ = a.ActivateSelectedSetting(ctx)
+				_ = a.settings.ActivateSelected(ctx)
 				return false
 			case activeView == ViewGroups:
-				a.handleGroupsEnter(ctx)
+				a.groupsInbox.HandleGroupsEnter(ctx)
 				return false
 			}
 		}
@@ -212,39 +170,31 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		tcell.KeyBackspace, tcell.KeyDelete, tcell.KeyCtrlA, tcell.KeyCtrlE,
 		tcell.KeyCtrlU, tcell.KeyCtrlW, tcell.KeyCtrlK, tcell.KeyCtrlD:
 		a.mu.Lock()
-		a.draftInput.SyncFrom(a.view.DraftText)
-		if handled, changed := a.draftInput.HandleKey(ev, draftKeyName(ev)); handled {
-			if changed {
-				a.draftGen++
-				a.view.DraftText = a.draftInput.Value()
-			}
-			a.saveViewToFocusedPaneStateLocked()
+		if val, handled := a.draft.handleEditKey(a.view.DraftText, ev); handled {
+			a.view.DraftText = val
 		}
 		a.mu.Unlock()
 		return false
 	case tcell.KeyRune:
 		str := ev.Str()
-		if draftEmpty {
-			if a.handleShortcutRune(ctx, activeView, str) {
-				return false
-			}
+		if draftEmpty && handleShortcutRune(ctx, a, activeView, str) {
+			return false
 		}
 		a.mu.Lock()
-		a.draftInput.SyncFrom(a.view.DraftText)
-		if a.draftInput.Insert(str) {
-			a.draftGen++
-		}
-		a.view.DraftText = a.draftInput.Value()
-		a.saveViewToFocusedPaneStateLocked()
+		a.view.DraftText = a.draft.insert(a.view.DraftText, str)
 		a.mu.Unlock()
 	}
 	return false
 }
 
-func (a *App) scrollActiveView(ctx context.Context, activeView ViewMode, delta int) {
+func scrollActiveView(ctx context.Context, a *App, activeView ViewMode, paneUID string, delta int) {
+	screenH := 0
+	if a.screen != nil {
+		_, screenH = a.screen.Size()
+	}
 	if activeView == ViewWorkbench {
 		a.mu.RLock()
-		p := a.paneByUIDLocked(a.view.FocusedPaneUID)
+		p := findPaneByUID(a.workspace, paneUID)
 		kind := ""
 		if p != nil {
 			kind = p.Kind
@@ -252,45 +202,28 @@ func (a *App) scrollActiveView(ctx context.Context, activeView ViewMode, delta i
 		a.mu.RUnlock()
 		switch kind {
 		case "terminal":
-			a.scrollTerminal(-delta)
+			a.terminal.Scroll(paneUID, -delta)
 			return
 		case "diff":
-			a.scrollReview(delta < 0)
+			a.review.Scroll(delta < 0, screenH)
 			return
 		}
 	}
 	switch activeView {
 	case ViewReview:
-		a.scrollReview(delta < 0)
+		a.review.Scroll(delta < 0, screenH)
 	case ViewTerminal:
-		a.scrollTerminal(-delta)
+		a.terminal.Scroll(paneUID, -delta)
 	case ViewFiles:
-		a.scrollFilePreview(delta)
+		a.files.ScrollPreview(delta)
 	case ViewGit:
-		a.scrollGitDiff(delta)
+		a.git.ScrollDiff(delta)
 	default:
-		a.moveSelection(ctx, delta)
+		moveActiveSelection(ctx, a, delta)
 	}
 }
 
-func (a *App) scrollTerminal(delta int) {
-	a.mu.Lock()
-	next := a.view.TermScrollOffset + delta
-	if next < 0 {
-		next = 0
-	}
-	if a.termBodyH > 0 {
-		maxScroll := max(0, a.termLineCount-a.termBodyH)
-		if next > maxScroll {
-			next = maxScroll
-		}
-	}
-	a.view.TermScrollOffset = next
-	a.saveViewToFocusedPaneStateLocked()
-	a.mu.Unlock()
-}
-
-func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str string) bool {
+func handleShortcutRune(ctx context.Context, a *App, activeView ViewMode, str string) bool {
 	switch str {
 	case "1":
 		a.SetView(ViewAgent)
@@ -310,11 +243,11 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 		return true
 	case "6":
 		a.SetView(ViewInbox)
-		_ = a.RefreshInbox(ctx)
+		_ = a.groupsInbox.RefreshInbox(ctx)
 		return true
 	case "7":
 		a.SetView(ViewGroups)
-		_ = a.RefreshGroups(ctx)
+		_ = a.groupsInbox.RefreshGroups(ctx)
 		return true
 	case "8":
 		a.SetView(ViewFiles)
@@ -326,40 +259,41 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 		return true
 	case "0":
 		a.SetView(ViewSettings)
-		_ = a.RefreshConfig(ctx)
+		_ = a.settings.Refresh(ctx)
 		return true
 	case "[":
-		a.cycleWorkspace(ctx, -1)
+		cycleWorkspace(ctx, a, -1)
 		return true
 	case "]":
-		a.cycleWorkspace(ctx, 1)
+		cycleWorkspace(ctx, a, 1)
 		return true
 	}
 
 	a.mu.RLock()
-	searchLocked := a.search.Active && a.search.Locked && a.search.Query != ""
-	focusedPane := a.paneByUIDLocked(a.view.FocusedPaneUID)
+	wsID := a.view.FocusedWorkspaceID
+	paneUID := a.view.FocusedPaneUID
+	focusedPane := findPaneByUID(a.workspace, paneUID)
 	focusedIsAgent := focusedPane == nil || focusedPane.Kind == "agent"
-	isAgentFocus := activeView == ViewAgent || (activeView == ViewWorkbench && focusedIsAgent)
-	hasPerms := len(a.agent.Permissions) > 0
+	focusedIsTerminal := focusedPane != nil && focusedPane.Kind == "terminal"
 	a.mu.RUnlock()
 
+	isAgentFocus := activeView == ViewAgent || (activeView == ViewWorkbench && focusedIsAgent)
+
 	// Do not intercept plain '/' or 'y' on Agent panes so users can freely type
-	// slash commands (/compact, /help) and prompts starting with 'y'. Agent panes
-	// expose search via Ctrl+F and copy via Alt+Y / command palette.
+	// slash commands (/compact, /help) and prompts starting with 'y'.
 	if !isAgentFocus && str == "/" {
-		if a.StartSearch() {
+		if a.search.Start() {
 			return true
 		}
 	}
 
-	if searchLocked {
+	if a.search.Locked() {
 		switch str {
 		case "n":
-			a.NextSearchMatch()
+			a.search.Next()
 			return true
 		case "N":
-			a.PrevSearchMatch()
+			a.search.Prev()
 			return true
 		case "y":
 			if !isAgentFocus {
@@ -369,8 +303,7 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 		}
 	}
 
-	// Pending agent tool permissions remain actionable on the Agent pane when not searching.
-	if hasPerms && isAgentFocus {
+	if a.agent.HasPermissions() && isAgentFocus {
 		switch str {
 		case "y":
 			_, _ = a.ResolveTopPermission(ctx, "allow_once")
@@ -394,320 +327,233 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 
 	switch activeView {
 	case ViewReview:
-		switch str {
-		case "n":
-			a.NextHunk()
-			return true
-		case "N":
-			a.PrevHunk()
-			return true
-		case "e":
-			_, _ = a.ExpandSelectedHunkContext(ctx, "both", 15)
-			return true
-		case "a":
-			_, _ = a.DecideSelectedHunk(ctx, "accept_hunk")
-			return true
-		case "r":
-			_, _ = a.DecideSelectedHunk(ctx, "reject_hunk")
-			return true
-		case "u":
-			_, _ = a.DecideSelectedHunk(ctx, "undo_accept")
-			return true
-		case "A":
-			_, _ = a.DecideSelectedReview(ctx, "accept")
-			return true
-		case "R":
-			_, _ = a.DecideSelectedReview(ctx, "reject")
-			return true
-		}
+		return a.review.HandleKey(ctx, wsID, str)
 	case ViewTasks:
-		switch str {
-		case "c":
-			a.openPrompt("create_run", "New Orchestration Run Title", promptBinding{})
-			return true
-		case "t":
-			if run, ok := a.selectedRun(); ok {
-				a.openPrompt("create_task", "New task for "+run.ID, promptBinding{runID: run.ID})
-			}
-			return true
-		case "s":
-			_, _ = a.StartSelectedWorker(ctx)
-			return true
-		case "x":
-			_ = a.StopSelectedWorker(ctx)
-			return true
-		case "R":
-			_ = a.RetrySelectedTask(ctx)
-			return true
-		case "g":
-			_ = a.ResolveSelectedGate(ctx, "")
-			return true
-		case "I":
-			a.previewIntegration(ctx)
-			return true
-		case "V":
-			if run, ok := a.selectedRun(); ok {
-				a.openPrompt("verify_run", "Verify "+run.ID, promptBinding{runID: run.ID, lines: []string{run.Integration, "Enter a test command or leave blank for whitespace checks."}})
-			}
-			return true
-		}
+		return a.tasks.HandleKey(ctx, str)
 	case ViewTerminal:
 		if str == "i" {
 			a.EnterTerminalFocus()
 			return true
 		}
 	case ViewInbox:
-		switch str {
-		case "a":
-			_ = a.AckSelectedInbox(ctx)
-			return true
-		case "r":
-			_ = a.RefreshInbox(ctx)
-			return true
-		}
+		return a.groupsInbox.HandleInboxKey(ctx, str)
 	case ViewGroups:
-		return a.handleGroupsKey(ctx, str)
+		return a.groupsInbox.HandleGroupsKey(ctx, str)
 	case ViewFiles:
-		return a.handleFilesKey(ctx, str)
+		return a.files.HandleKey(ctx, wsID, str)
 	case ViewGit:
-		return a.handleGitKey(ctx, str)
+		return a.git.HandleKey(ctx, wsID, str)
 	case ViewSettings:
-		return a.handleSettingsKey(ctx, str)
+		return a.settings.HandleKey(ctx, str)
 	case ViewWorkbench:
-		if str == "i" {
-			a.mu.RLock()
-			p := a.paneByUIDLocked(a.view.FocusedPaneUID)
-			isTerm := p != nil && p.Kind == "terminal"
-			a.mu.RUnlock()
-			if isTerm {
-				a.EnterTerminalFocus()
-				return true
-			}
+		if str == "i" && focusedIsTerminal {
+			a.EnterTerminalFocus()
+			return true
 		}
 	}
 	return false
 }
 
-func (a *App) moveSelection(ctx context.Context, delta int) {
+func moveActiveSelection(ctx context.Context, a *App, delta int) {
 	a.mu.RLock()
 	av := a.view.ActiveView
+	wsID := a.view.FocusedWorkspaceID
+	paneUID := a.view.FocusedPaneUID
 	a.mu.RUnlock()
+
 	switch av {
 	case ViewGroups:
-		a.moveGroupsSelection(ctx, delta)
-		return
+		a.groupsInbox.MoveGroupsSelection(ctx, delta)
 	case ViewFiles:
-		a.moveFilesSelection(ctx, delta)
-		return
+		a.files.MoveSelection(ctx, wsID, delta)
 	case ViewGit:
-		a.moveGitSelection(ctx, delta)
-		return
+		a.git.MoveSelection(ctx, wsID, delta)
 	case ViewSettings:
-		a.moveSettingsSelection(delta)
-		return
-	}
-	a.mu.Lock()
-	switch a.view.ActiveView {
+		a.settings.MoveSelection(delta)
 	case ViewAgent, ViewWorkbench:
-		next := a.view.ScrollOffset + delta
-		if next < 0 {
-			next = 0
-		}
-		limit := a.agentLineCount
-		if limit == 0 {
-			limit = len(a.agent.Items)
-		}
-		maxScroll := max(0, limit-max(1, a.agentBodyH))
-		if next > maxScroll {
-			next = maxScroll
-		}
-		a.view.ScrollOffset = next
-		a.saveViewToFocusedPaneStateLocked()
+		a.agent.ScrollDelta(paneUID, delta)
 	case ViewTerminal:
-		term := a.terminal
-		if a.view.FocusedPaneUID != "" && a.terminals != nil {
-			if cached, ok := a.terminals[a.view.FocusedPaneUID]; ok {
-				term = cached
-			}
-		}
-		if n := len(term.Lines); n > 0 {
-			cur := a.view.TermSelectedLine
-			if cur < 0 || cur >= n {
-				cur = n - 1
-			} else {
-				cur = max(0, min(n-1, cur+delta))
-			}
-			a.view.TermSelectedLine = cur
-			bodyH := a.termBodyH
-			if bodyH <= 0 {
-				bodyH = 16
-			}
-			start := max(0, n-bodyH-a.view.TermScrollOffset)
-			if cur < start {
-				a.view.TermScrollOffset = max(0, n-bodyH-cur)
-			} else if cur >= start+bodyH {
-				a.view.TermScrollOffset = max(0, n-cur-1)
-			}
-			a.saveViewToFocusedPaneStateLocked()
-		}
+		a.terminal.MoveSelection(paneUID, delta)
 	case ViewInbox:
-		if n := len(a.inbox.Messages); n > 0 {
-			a.view.SelectedInboxIdx = max(0, min(n-1, a.view.SelectedInboxIdx+delta))
-		}
+		a.groupsInbox.MoveInboxSelection(delta)
 	case ViewReview:
-		if n := len(a.review.Files); n > 0 {
-			next := max(0, min(n-1, a.view.SelectedReviewIdx+delta))
-			if next != a.view.SelectedReviewIdx {
-				a.view.SelectedReviewIdx = next
-				a.reviewScroll = 0
-				a.view.SelectedHunkIdx = 0
-			}
-		}
+		a.review.MoveFileSelection(delta)
 	case ViewTasks:
-		if len(a.runs) == 0 {
-			a.mu.Unlock()
-			return
-		}
-		run := a.runs[a.view.SelectedRunIdx]
-		if delta > 0 && a.view.SelectedTaskIdx+1 < len(run.Tasks) {
-			a.view.SelectedTaskIdx = min(len(run.Tasks)-1, a.view.SelectedTaskIdx+delta)
-		} else if delta < 0 && a.view.SelectedTaskIdx > 0 {
-			a.view.SelectedTaskIdx = max(0, a.view.SelectedTaskIdx+delta)
-		} else {
-			step := 1
-			if delta < 0 {
-				step = -1
-			}
-			nextRun := max(0, min(len(a.runs)-1, a.view.SelectedRunIdx+step))
-			if nextRun != a.view.SelectedRunIdx {
-				a.view.SelectedRunIdx = nextRun
-				a.view.SelectedTaskIdx = 0
-			}
-		}
+		a.tasks.MoveSelection(delta)
 	}
-	a.mu.Unlock()
 }
 
-func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
+func handleMouseEvent(ctx context.Context, a *App, ev *tcell.EventMouse) bool {
 	if ev == nil {
 		return false
 	}
 	btns := ev.Buttons()
-	if btns&tcell.WheelUp != 0 {
+	if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
+		delta := 3
+		if btns&tcell.WheelUp != 0 {
+			delta = -3
+		}
 		a.mu.RLock()
 		av := a.view.ActiveView
+		paneUID := a.view.FocusedPaneUID
 		a.mu.RUnlock()
-		a.scrollActiveView(ctx, av, -3)
-		return true
-	}
-	if btns&tcell.WheelDown != 0 {
-		a.mu.RLock()
-		av := a.view.ActiveView
-		a.mu.RUnlock()
-		a.scrollActiveView(ctx, av, 3)
+		scrollActiveView(ctx, a, av, paneUID, delta)
 		return true
 	}
 	if btns&tcell.Button1 == 0 {
 		return false
 	}
 	mx, my := ev.Position()
-	a.mu.RLock()
-	rects := append([]PaneRect(nil), a.lastPaneRects...)
-	a.mu.RUnlock()
-	for _, pr := range rects {
-		if pr.Rect.Contains(mx, my) && pr.PaneUID != "" {
-			// Multi-client focus isolation: clicking a pane updates ONLY this
-			// client's local focus without mutating server focus for other clients.
-			a.mu.Lock()
-			a.switchFocusedPaneLocked(pr.PaneUID)
-			a.mu.Unlock()
-			_ = a.RefreshFocused(ctx)
-			return true
-		}
+	if paneUID, ok := a.layout.PaneAt(mx, my); ok {
+		// Multi-client focus isolation: clicking a pane updates ONLY this client's local focus.
+		a.switchFocusedPane(paneUID)
+		_ = a.RefreshFocused(ctx)
+		return true
 	}
 	return false
 }
 
-func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
+func handlePasteEvent(ctx context.Context, a *App, ev *tcell.EventPaste) {
 	if ev == nil {
 		return
 	}
 	if ev.Start() {
-		a.pasteBuf.Reset()
-		a.pasteActive = true
-		a.pastePrevCR = false
+		a.draft.startPaste()
 		return
 	}
-	if !a.pasteActive {
+	text, ok := a.draft.finishPaste()
+	if !ok {
 		return
 	}
-	text := a.pasteBuf.String()
-	a.pasteBuf.Reset()
-	a.pasteActive = false
-	a.pastePrevCR = false
-	if text == "" {
+	if a.overlay.HandlePaste(text) {
 		return
 	}
 	a.mu.RLock()
-	overlay := a.view.Overlay
-	termFocus := a.view.TermFocusMode
-	searchEditing := a.search.Editing
+	paneUID := a.view.FocusedPaneUID
 	a.mu.RUnlock()
-
 	switch {
-	case overlay == OverlayPrompt:
-		a.mu.Lock()
-		a.view.PromptValue += strings.ReplaceAll(text, "\n", " ")
-		a.mu.Unlock()
-	case overlay == OverlayPalette:
-		a.mu.Lock()
-		a.view.PaletteQuery += strings.ReplaceAll(text, "\n", " ")
-		a.view.PaletteIdx = 0
-		a.mu.Unlock()
-	case overlay != OverlayNone:
-		// Ignore pastes while viewing read-only overlays.
-	case termFocus:
-		_ = a.SendTerminalPaste(ctx, text)
-	case searchEditing:
-		a.mu.Lock()
-		a.search.Query += strings.ReplaceAll(text, "\n", " ")
-		a.recomputeSearchLocked(false)
-		a.scrollToCurrentMatchLocked()
-		a.syncSearchToViewLocked()
-		a.mu.Unlock()
+	case a.terminal.IsInputMode(paneUID):
+		_ = a.terminal.SendPaste(ctx, paneUID, text)
+	case a.search.Editing():
+		a.search.AppendQuery(text)
 	default:
 		a.mu.Lock()
-		a.draftInput.SyncFrom(a.view.DraftText)
-		if a.draftInput.Insert(text) {
-			a.draftGen++
-		}
-		a.view.DraftText = a.draftInput.Value()
-		a.saveViewToFocusedPaneStateLocked()
+		a.view.DraftText = a.draft.insert(a.view.DraftText, text)
 		a.mu.Unlock()
 	}
 }
 
-func (a *App) appendPasteKey(ev *tcell.EventKey) {
-	if ev == nil {
+func executePromptAction(ctx context.Context, a *App, action, val string, binding promptBinding) {
+	if a.settings.ApplyPrompt(ctx, action, val) {
 		return
 	}
-	switch ev.Key() {
-	case tcell.KeyEnter:
-		a.pasteBuf.WriteByte('\n')
-		a.pastePrevCR = true
-	case tcell.KeyCtrlJ:
-		if a.pastePrevCR {
-			a.pastePrevCR = false
-			return
+	a.mu.RLock()
+	paneUID := a.view.FocusedPaneUID
+	wsID := a.view.FocusedWorkspaceID
+	a.mu.RUnlock()
+
+	switch action {
+	case "new_workspace":
+		if val != "" {
+			_, _ = a.layout.CreateWorkspace(ctx, val)
 		}
-		a.pasteBuf.WriteByte('\n')
-	case tcell.KeyTab:
-		a.pasteBuf.WriteByte('\t')
-		a.pastePrevCR = false
-	case tcell.KeyRune:
-		a.pasteBuf.WriteString(ev.Str())
-		a.pastePrevCR = false
-	default:
-		a.pastePrevCR = false
+	case "create_run":
+		if val != "" {
+			_, _ = a.tasks.CreateRun(ctx, val)
+		}
+	case "create_task":
+		if val != "" {
+			_, _ = a.tasks.CreateTaskForRun(ctx, binding.runID, val, "", "dodo")
+		}
+	case "verify_run":
+		_, _ = a.tasks.VerifyRun(ctx, binding.runID, val, val != "")
+	case "integrate_run":
+		if val == "yes" {
+			_, _ = a.tasks.IntegrateRun(ctx, binding.runID, binding.treeHash)
+		}
+	case "resolve_gate":
+		if val != "" {
+			_ = a.tasks.ResolveGate(ctx, binding.gate, val)
+		}
+	case "rename_pane":
+		if val != "" {
+			_ = a.layout.RenameFocusedPane(ctx, val)
+		}
+	case "rename_tab":
+		if val != "" {
+			_ = a.layout.RenameActiveTab(ctx, val)
+		}
+	case "rename_workspace":
+		if val != "" {
+			_ = a.layout.RenameFocusedWorkspace(ctx, val)
+		}
+	case "set_model":
+		if val != "" {
+			_ = a.agent.SetModel(ctx, paneUID, val)
+		}
+	case "resume_session":
+		if val != "" {
+			_ = a.agent.ResumeSession(ctx, paneUID, val)
+		}
+	case "rewind_checkpoint":
+		_, _ = a.agent.Rewind(ctx, paneUID, val)
+	case "create_group":
+		if val != "" {
+			_ = a.groupsInbox.CreateGroup(ctx, val)
+		}
+	case "post_group":
+		if val != "" {
+			_ = a.groupsInbox.PostSelectedGroupMessage(ctx, val)
+		}
+	case "files_filter":
+		_ = a.files.Filter(ctx, wsID, val)
+	case "files_search":
+		_ = a.files.Search(ctx, wsID, val)
+	case "git_commit":
+		if val != "" {
+			_ = a.git.Commit(ctx, wsID, val)
+		}
+	case "git_create_branch":
+		if val != "" {
+			_ = a.git.CreateBranch(ctx, wsID, val, true)
+		}
+	case "git_create_worktree":
+		if val != "" {
+			_, _ = a.git.CreateWorktree(ctx, val)
+		}
+	case "group_topic":
+		_ = a.groupsInbox.UpdateSelectedGroupTopic(ctx, val)
+	case "group_add_member":
+		if val != "" {
+			alias, agentID := "", val
+			if left, right, ok := strings.Cut(val, "="); ok {
+				alias = strings.TrimSpace(left)
+				agentID = strings.TrimSpace(right)
+			}
+			_, _ = a.groupsInbox.AddMemberToSelectedGroup(ctx, appport.GroupAddMemberRequest{
+				AgentID:         agentID,
+				Alias:           alias,
+				AutoSuffixAlias: true,
+			})
+		}
 	}
+}
+
+func cycleWorkspace(ctx context.Context, a *App, delta int) {
+	a.mu.RLock()
+	wss := a.workspace.Workspaces
+	curID := a.view.FocusedWorkspaceID
+	a.mu.RUnlock()
+	if len(wss) < 2 {
+		return
+	}
+	idx := 0
+	for i, ws := range wss {
+		if ws.ID == curID {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta + len(wss)) % len(wss)
+	_ = a.SelectWorkspace(ctx, wss[next].ID)
 }

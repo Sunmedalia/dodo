@@ -3,7 +3,6 @@ package clientapp
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/tui/md"
@@ -324,9 +323,9 @@ func (a *App) SetTheme(name ThemeName) {
 	th := ResolveTheme(name)
 	a.mu.Lock()
 	a.theme = th
-	a.mdRenderer = newClientMDRendererWithTheme(th)
-	a.setToastLocked("Theme: " + string(th.Name))
+	a.status.setToast(&a.view, "Theme: "+string(th.Name))
 	a.mu.Unlock()
+	a.agent.SetTheme(th)
 }
 
 // ToggleTheme switches between Dark and Light presets.
@@ -338,9 +337,9 @@ func (a *App) ToggleTheme() ThemeName {
 	}
 	th := ResolveTheme(next)
 	a.theme = th
-	a.mdRenderer = newClientMDRendererWithTheme(th)
-	a.setToastLocked("Theme: " + string(th.Name))
+	a.status.setToast(&a.view, "Theme: "+string(th.Name))
 	a.mu.Unlock()
+	a.agent.SetTheme(th)
 	return next
 }
 
@@ -365,23 +364,19 @@ func fillRow(scr tcell.Screen, y, w int, style tcell.Style) {
 	}
 }
 
-func (a *App) drawHeaderBar(w int, view LocalViewState, th Theme) {
-	if a.screen == nil || w <= 0 {
+func drawHeaderBar(scr tcell.Screen, w int, view LocalViewState, conn ConnectionStatus, searchState SearchState, th Theme) {
+	if scr == nil || w <= 0 {
 		return
 	}
-	fillRow(a.screen, 0, w, th.HeaderBar)
+	fillRow(scr, 0, w, th.HeaderBar)
 
-	a.mu.RLock()
-	badgeText, badgeStyle := a.connectionBadgeLocked(th)
-	searchState := a.search
-	a.mu.RUnlock()
-
+	badgeText, badgeStyle := connectionBadge(conn, th)
 	rightW := 0
 	if badgeText != "" {
 		bw := uniseg.StringWidth(badgeText)
 		if bw+2 < w {
 			rx := w - bw
-			drawClippedText(a.screen, rx, 0, bw, badgeText, badgeStyle)
+			drawClippedText(scr, rx, 0, bw, badgeText, badgeStyle)
 			rightW = bw + 1
 		}
 	}
@@ -394,7 +389,7 @@ func (a *App) drawHeaderBar(w int, view LocalViewState, th Theme) {
 			if searchState.Query != "" && len(searchState.Matches) == 0 {
 				st = th.SearchNoMatch
 			}
-			drawClippedText(a.screen, cx, 0, cw, counter, st)
+			drawClippedText(scr, cx, 0, cw, counter, st)
 			rightW += cw + 1
 		}
 	}
@@ -402,20 +397,20 @@ func (a *App) drawHeaderBar(w int, view LocalViewState, th Theme) {
 	header := fmt.Sprintf("dodo-tui [%s] · view:%s · ws:%d · daemon:%s · seq:%d",
 		view.ClientID, view.ActiveView, view.FocusedWorkspaceID, view.DaemonID, view.LastEventSeq)
 	avail := max(1, w-rightW)
-	drawClippedText(a.screen, 0, 0, avail, header, th.HeaderBar)
+	drawClippedText(scr, 0, 0, avail, header, th.HeaderBar)
 }
 
-func (a *App) drawWorkspaceTabBar(w int, view LocalViewState, workspaces []appport.WorkspaceInfo, tabs []appport.TabInfo, th Theme) {
-	if a.screen == nil || w <= 0 {
+func drawWorkspaceTabBar(scr tcell.Screen, w int, view LocalViewState, workspaces []appport.WorkspaceInfo, tabs []appport.TabInfo, th Theme) {
+	if scr == nil || w <= 0 {
 		return
 	}
-	fillRow(a.screen, 1, w, th.TabBar)
+	fillRow(scr, 1, w, th.TabBar)
 	x := 0
 	drawSeg := func(text string, st tcell.Style) {
 		if x >= w || text == "" {
 			return
 		}
-		drawClippedText(a.screen, x, 1, w-x, text, st)
+		drawClippedText(scr, x, 1, w-x, text, st)
 		x += uniseg.StringWidth(text)
 	}
 	drawSeg("Workspaces: ", th.TabBar)
@@ -483,22 +478,22 @@ func truncateDisplayWidth(s string, maxCols int) string {
 	return b.String()
 }
 
-func (a *App) contextualFooterHintsLocked() string {
-	if a.search.Active {
-		if a.search.Editing {
+func contextualFooterHints(view LocalViewState, searchState SearchState, focusedPaneKind string, hasPerms bool) string {
+	if searchState.Active {
+		if searchState.Editing {
 			return "Type query · Enter:lock · ↑/↓:jump · Esc:clear"
 		}
-		if a.search.View == ViewAgent {
+		if searchState.View == ViewAgent {
 			return "Ctrl+F:search · n/N:match · Alt+Y:copy match · Esc:clear"
 		}
 		return "/:search · n/N:match · y:copy match · Esc:clear"
 	}
-	if a.view.TermFocusMode {
+	if view.TermFocusMode {
 		return "TERMINAL INPUT · Ctrl+\\ or Ctrl+]:exit"
 	}
-	switch a.view.ActiveView {
+	switch view.ActiveView {
 	case ViewAgent:
-		if len(a.agent.Permissions) > 0 {
+		if hasPerms {
 			return "y:allow once · a:always · n:deny · Ctrl+F:search · 1-7:views · Ctrl+P:cmd"
 		}
 		return "Ctrl+F:search · Alt+Y:copy turn · Tab:toggle · ↑/↓:scroll · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
@@ -509,8 +504,7 @@ func (a *App) contextualFooterHintsLocked() string {
 	case ViewTasks:
 		return "c:run · t:task · s/x:worker · R:retry · g:gate · I:integrate · V:verify · 1-7:views"
 	case ViewWorkbench:
-		p := a.paneByUIDLocked(a.view.FocusedPaneUID)
-		if p == nil || p.Kind == "agent" {
+		if focusedPaneKind == "" || focusedPaneKind == "agent" {
 			return "Alt+hjkl:nav · Alt+\\/-:split · Alt+z:zoom · Ctrl+F:search · Alt+Y:copy · 1-7:views"
 		}
 		return "Alt+hjkl:nav · Alt+\\/-:split · Alt+z:zoom · /:search · y:copy · i:term · 1-7:views"
@@ -529,19 +523,12 @@ func (a *App) contextualFooterHintsLocked() string {
 	}
 }
 
-func (a *App) drawFooterBar(w, h int, th Theme) {
-	if a.screen == nil || w <= 0 || h < 1 {
+func drawFooterBar(scr tcell.Screen, w, h int, hints, toast, lastErr string, searchState SearchState, th Theme) {
+	if scr == nil || w <= 0 || h < 1 {
 		return
 	}
 	y := h - 1
-	fillRow(a.screen, y, w, th.FooterBar)
-
-	a.mu.RLock()
-	hints := a.contextualFooterHintsLocked()
-	toast := a.activeToastLocked(time.Now())
-	lastErr := a.lastErr
-	searchState := a.search
-	a.mu.RUnlock()
+	fillRow(scr, y, w, th.FooterBar)
 
 	x := 0
 	if searchState.Active {
@@ -550,7 +537,7 @@ func (a *App) drawFooterBar(w, h int, th Theme) {
 		if searchState.Query != "" && len(searchState.Matches) == 0 {
 			st = th.SearchNoMatch
 		}
-		drawClippedText(a.screen, x, y, w-x, counter, st)
+		drawClippedText(scr, x, y, w-x, counter, st)
 		x += uniseg.StringWidth(counter)
 	}
 
@@ -570,17 +557,48 @@ func (a *App) drawFooterBar(w, h int, th Theme) {
 		statusW := uniseg.StringWidth(sep) + uniseg.StringWidth(status)
 		hintW := max(0, w-x-statusW)
 		if hintW > 0 {
-			drawClippedText(a.screen, x, y, hintW, hints, th.FooterHint)
+			drawClippedText(scr, x, y, hintW, hints, th.FooterHint)
 			x += min(hintW, uniseg.StringWidth(hints))
 		}
 		if x < w {
-			drawClippedText(a.screen, x, y, w-x, sep, th.FooterBar)
+			drawClippedText(scr, x, y, w-x, sep, th.FooterBar)
 			x += uniseg.StringWidth(sep)
 		}
 		if x < w {
-			drawClippedText(a.screen, x, y, w-x, status, statusStyle)
+			drawClippedText(scr, x, y, w-x, status, statusStyle)
 		}
 		return
 	}
-	drawClippedText(a.screen, x, y, w-x, hints, th.FooterHint)
+	drawClippedText(scr, x, y, w-x, hints, th.FooterHint)
+}
+
+func drawDraftBar(scr tcell.Screen, w, h int, draftText string, cursorPos int, showCursor bool, th Theme) {
+	if scr == nil || h < 2 || w <= 0 {
+		return
+	}
+	prefix := "Draft> "
+	availW := max(1, w-len(prefix))
+	runes := []rune(draftText)
+	if cursorPos < 0 {
+		cursorPos = 0
+	}
+	if cursorPos > len(runes) {
+		cursorPos = len(runes)
+	}
+	cursorCol := uniseg.StringWidth(string(runes[:cursorPos]))
+	scrollCols := 0
+	if cursorCol >= availW {
+		scrollCols = cursorCol - availW + 1
+	}
+	visibleText, droppedCols := sliceFromDisplayCol(draftText, scrollCols)
+	drawClippedText(scr, 0, h-2, len(prefix), prefix, th.DraftPrefix)
+	drawClippedText(scr, len(prefix), h-2, max(0, w-len(prefix)), visibleText, th.DraftText)
+	cx := len(prefix) + cursorCol - droppedCols
+	if showCursor && cx >= len(prefix) && cx < w {
+		ch, st, _ := scr.Get(cx, h-2)
+		if ch == "" {
+			ch = " "
+		}
+		scr.Put(cx, h-2, ch, st.Reverse(true))
+	}
 }

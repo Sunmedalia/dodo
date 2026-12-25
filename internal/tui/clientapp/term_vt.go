@@ -12,69 +12,76 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-func (a *App) ensureTerminalVTLocked(paneUID string, cols, rows int) *clientVTBuffer {
-	if a.termVTs == nil {
-		a.termVTs = make(map[string]*clientVTBuffer)
+func (v *terminalView) ensureVTLocked(paneUID string, cols, rows int) *clientVTBuffer {
+	if v.vts == nil {
+		v.vts = make(map[string]*clientVTBuffer)
 	}
-	if a.terminals == nil {
-		a.terminals = make(map[string]appport.TerminalCapture)
+	if v.terminals == nil {
+		v.terminals = make(map[string]appport.TerminalCapture)
 	}
-	buf, ok := a.termVTs[paneUID]
+	buf, ok := v.vts[paneUID]
 	if !ok {
 		buf = newClientVTBuffer(cols, rows)
-		a.termVTs[paneUID] = buf
+		v.vts[paneUID] = buf
 	} else if cols >= 20 && rows >= 4 {
 		buf.Resize(cols, rows)
 	}
 	return buf
 }
 
-// desiredTerminalSizeLocked returns the target viewport dimensions for paneUID,
-// preferring the client's synced resize size over pre-resize capture dimensions.
-func (a *App) desiredTerminalSizeLocked(paneUID string) (int, int) {
-	if sz, ok := a.termSyncedSizes[paneUID]; ok && sz[0] >= 20 && sz[1] >= 4 {
+// DesiredSize returns the target viewport dimensions for paneUID, preferring
+// the client's synced resize dimensions over pre-resize capture dimensions.
+func (v *terminalView) DesiredSize(paneUID string, paneHint *appport.PaneInfo) (int, int) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.desiredSizeLocked(paneUID, paneHint)
+}
+
+func (v *terminalView) desiredSizeLocked(paneUID string, paneHint *appport.PaneInfo) (int, int) {
+	if sz, ok := v.syncedSizes[paneUID]; ok && sz[0] >= 20 && sz[1] >= 4 {
 		return sz[0], sz[1]
 	}
-	if capSnap, ok := a.terminals[paneUID]; ok && capSnap.Width >= 20 && capSnap.Height >= 4 {
+	if capSnap, ok := v.terminals[paneUID]; ok && capSnap.Width >= 20 && capSnap.Height >= 4 {
 		return capSnap.Width, capSnap.Height
 	}
-	if p := a.paneByUIDLocked(paneUID); p != nil && p.Width >= 20 && p.Height >= 4 {
-		return p.Width, p.Height
+	if paneHint != nil && paneHint.Width >= 20 && paneHint.Height >= 4 {
+		return paneHint.Width, paneHint.Height
 	}
 	return 80, 24
 }
 
-func (a *App) queueTerminalResize(paneUID string, cols, rows int) {
-	if paneUID == "" || cols < 20 || rows < 4 || a.client.Terminal == nil {
+// QueueResize coalesces terminal resize notifications onto the background resize worker.
+func (v *terminalView) QueueResize(paneUID string, cols, rows int) {
+	if paneUID == "" || cols < 20 || rows < 4 || v.port == nil {
 		return
 	}
-	a.mu.Lock()
-	if a.termSyncedSizes == nil {
-		a.termSyncedSizes = make(map[string][2]int)
+	v.mu.Lock()
+	if v.syncedSizes == nil {
+		v.syncedSizes = make(map[string][2]int)
 	}
-	if buf, ok := a.termVTs[paneUID]; ok && buf != nil {
+	if buf, ok := v.vts[paneUID]; ok && buf != nil {
 		buf.Resize(cols, rows)
 	}
-	if capSnap, ok := a.terminals[paneUID]; ok {
+	if capSnap, ok := v.terminals[paneUID]; ok {
 		capSnap.Width, capSnap.Height = cols, rows
-		a.terminals[paneUID] = capSnap
-		if a.view.FocusedPaneUID == paneUID {
-			a.terminal.Width, a.terminal.Height = cols, rows
+		v.terminals[paneUID] = capSnap
+		if v.terminal.PaneUID == paneUID {
+			v.terminal.Width, v.terminal.Height = cols, rows
 		}
 	}
 	want := [2]int{cols, rows}
-	if a.termSyncedSizes[paneUID] == want {
-		a.mu.Unlock()
+	if v.syncedSizes[paneUID] == want {
+		v.mu.Unlock()
 		return
 	}
-	a.termSyncedSizes[paneUID] = want
-	if a.resizeWorkerActive {
-		if a.pendingResizes == nil {
-			a.pendingResizes = make(map[string][2]int)
+	v.syncedSizes[paneUID] = want
+	if v.resizeWorkerActive {
+		if v.pendingResizes == nil {
+			v.pendingResizes = make(map[string][2]int)
 		}
-		a.pendingResizes[paneUID] = want
-		wake := a.resizeWakeCh
-		a.mu.Unlock()
+		v.pendingResizes[paneUID] = want
+		wake := v.resizeWakeCh
+		v.mu.Unlock()
 		if wake != nil {
 			select {
 			case wake <- struct{}{}:
@@ -83,34 +90,35 @@ func (a *App) queueTerminalResize(paneUID string, cols, rows int) {
 		}
 		return
 	}
-	a.mu.Unlock()
+	v.mu.Unlock()
 
 	// Fallback when Draw() is called outside Run() (e.g. unit tests): sync directly.
-	if err := a.client.Terminal.ResizeTerminal(context.Background(), paneUID, cols, rows); err != nil {
-		a.mu.Lock()
-		if a.termSyncedSizes[paneUID] == want {
-			delete(a.termSyncedSizes, paneUID)
+	if err := v.port.ResizeTerminal(context.Background(), paneUID, cols, rows); err != nil {
+		v.mu.Lock()
+		if v.syncedSizes[paneUID] == want {
+			delete(v.syncedSizes, paneUID)
 		}
-		a.mu.Unlock()
+		v.mu.Unlock()
 	}
 }
 
-func (a *App) startTerminalResizeWorker(ctx context.Context) {
+// StartResizeWorker runs an off-UI goroutine that sends coalesced ResizeTerminal RPCs.
+func (v *terminalView) StartResizeWorker(ctx context.Context) {
 	wake := make(chan struct{}, 1)
-	a.mu.Lock()
-	a.pendingResizes = make(map[string][2]int)
-	a.resizeWakeCh = wake
-	a.resizeWorkerActive = true
-	a.mu.Unlock()
+	v.mu.Lock()
+	v.pendingResizes = make(map[string][2]int)
+	v.resizeWakeCh = wake
+	v.resizeWorkerActive = true
+	v.mu.Unlock()
 	go func() {
 		defer func() {
-			a.mu.Lock()
-			if a.resizeWakeCh == wake {
-				a.resizeWorkerActive = false
-				a.resizeWakeCh = nil
-				a.pendingResizes = nil
+			v.mu.Lock()
+			if v.resizeWakeCh == wake {
+				v.resizeWorkerActive = false
+				v.resizeWakeCh = nil
+				v.pendingResizes = nil
 			}
-			a.mu.Unlock()
+			v.mu.Unlock()
 		}()
 		for {
 			select {
@@ -118,28 +126,28 @@ func (a *App) startTerminalResizeWorker(ctx context.Context) {
 				return
 			case <-wake:
 				for {
-					a.mu.Lock()
-					if len(a.pendingResizes) == 0 {
-						a.mu.Unlock()
+					v.mu.Lock()
+					if len(v.pendingResizes) == 0 {
+						v.mu.Unlock()
 						break
 					}
-					batch := a.pendingResizes
-					a.pendingResizes = make(map[string][2]int)
-					a.mu.Unlock()
+					batch := v.pendingResizes
+					v.pendingResizes = make(map[string][2]int)
+					v.mu.Unlock()
 
 					for uid, sz := range batch {
 						if ctx.Err() != nil {
 							return
 						}
-						if a.client.Terminal == nil || uid == "" || sz[0] < 20 || sz[1] < 4 {
+						if v.port == nil || uid == "" || sz[0] < 20 || sz[1] < 4 {
 							continue
 						}
-						if err := a.client.Terminal.ResizeTerminal(ctx, uid, sz[0], sz[1]); err != nil {
-							a.mu.Lock()
-							if a.termSyncedSizes[uid] == sz {
-								delete(a.termSyncedSizes, uid)
+						if err := v.port.ResizeTerminal(ctx, uid, sz[0], sz[1]); err != nil {
+							v.mu.Lock()
+							if v.syncedSizes[uid] == sz {
+								delete(v.syncedSizes, uid)
 							}
-							a.mu.Unlock()
+							v.mu.Unlock()
 						}
 					}
 				}
@@ -148,8 +156,135 @@ func (a *App) startTerminalResizeWorker(ctx context.Context) {
 	}()
 }
 
-func newClientMDRenderer() *md.Renderer {
-	return newClientMDRendererWithTheme(DarkTheme())
+// StartFollow subscribes to live FollowPane output for paneUID and updates the
+// client's cached VT capture off the UI goroutine.
+func (v *terminalView) StartFollow(
+	ctx context.Context,
+	paneUID string,
+	paneHint *appport.PaneInfo,
+	focusedPane func() string,
+	onExited func(paneUID string),
+	redrawCh chan<- struct{},
+	endedCh chan<- string,
+) (func(), error) {
+	if v.port == nil || paneUID == "" {
+		return nil, appport.NewError(appport.CodeUnavailable, "terminal follow unavailable")
+	}
+	followCtx, followCancel := context.WithCancel(ctx)
+	ch, subCancel, err := v.port.FollowPane(followCtx, appport.TerminalFollowRequest{
+		Target:          paneUID,
+		ScrollbackLines: 200,
+		ANSI:            true,
+		IncludeSnapshot: true,
+	})
+	if err != nil {
+		followCancel()
+		return nil, err
+	}
+	cancel := func() {
+		followCancel()
+		if subCancel != nil {
+			subCancel()
+		}
+	}
+	go func() {
+		defer func() {
+			if followCtx.Err() == nil && endedCh != nil {
+				select {
+				case endedCh <- paneUID:
+				default:
+				}
+			}
+		}()
+		for {
+			select {
+			case <-followCtx.Done():
+				return
+			case ev, ok := <-ch:
+				if !ok {
+					return
+				}
+				curFocused := ""
+				if focusedPane != nil {
+					curFocused = focusedPane()
+				}
+				if ev.Type == "pane.snapshot" {
+					v.mu.Lock()
+					capSnap := v.terminals[paneUID]
+					initW, initH := v.desiredSizeLocked(paneUID, paneHint)
+					vtBuf := v.ensureVTLocked(paneUID, initW, initH)
+					vtBuf.Reset(ev.Text, initW, initH)
+					lines, w, h, cx, cy := vtBuf.Snapshot()
+					capSnap.PaneUID = paneUID
+					capSnap.ANSI = true
+					capSnap.Width, capSnap.Height = w, h
+					capSnap.CursorX, capSnap.CursorY = cx, cy
+					capSnap.CursorVisible = true
+					capSnap.Text = strings.Join(lines, "\n")
+					capSnap.Lines = lines
+					v.terminals[paneUID] = capSnap
+					if curFocused == paneUID {
+						v.terminal = capSnap
+					}
+					v.mu.Unlock()
+					v.cb.invalidateSearch(ViewTerminal)
+				} else if ev.Type == "pane.output" && ev.Text != "" {
+					v.mu.Lock()
+					capSnap := v.terminals[paneUID]
+					initW, initH := v.desiredSizeLocked(paneUID, paneHint)
+					vtBuf := v.ensureVTLocked(paneUID, initW, initH)
+					if ev.Detail == "append_lines" || !strings.ContainsRune(ev.Text, '\r') {
+						vtBuf.FeedLineChunk(ev.Text)
+					} else {
+						vtBuf.Feed(ev.Text)
+					}
+					lines, w, h, cx, cy := vtBuf.Snapshot()
+					capSnap.PaneUID = paneUID
+					capSnap.ANSI = true
+					capSnap.Width, capSnap.Height = w, h
+					capSnap.CursorX, capSnap.CursorY = cx, cy
+					capSnap.CursorVisible = true
+					capSnap.Lines = lines
+					capSnap.Text = strings.Join(lines, "\n")
+					v.terminals[paneUID] = capSnap
+					if curFocused == paneUID {
+						v.terminal = capSnap
+					}
+					v.mu.Unlock()
+					v.cb.invalidateSearch(ViewTerminal)
+				} else if ev.Type == "pane.exited" {
+					leftInput := false
+					v.mu.Lock()
+					capSnap := v.terminals[paneUID]
+					capSnap.Exited = true
+					if ev.ExitCode != nil {
+						capSnap.ExitCode = *ev.ExitCode
+					}
+					v.terminals[paneUID] = capSnap
+					if curFocused == paneUID {
+						v.terminal = capSnap
+						st := v.ensurePaneStateLocked(paneUID)
+						if st.inputMode {
+							st.inputMode = false
+							leftInput = true
+						}
+					}
+					v.mu.Unlock()
+					if onExited != nil {
+						onExited(paneUID)
+					}
+					if leftInput {
+						v.cb.persistentNotice("Terminal exited — left input mode")
+					}
+				}
+				select {
+				case redrawCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return cancel, nil
 }
 
 func drawRenderedMDLine(scr tcell.Screen, x0, y, maxW int, line md.RenderedLine) {
@@ -240,7 +375,6 @@ func (b *clientVTBuffer) Feed(chunk string) {
 
 // FeedLineChunk appends an LF-joined line-diff payload emitted by FollowPane's
 // pane.output event without staircasing or concatenating onto the previous line.
-// If chunk contains raw carriage returns, it is fed directly into the VT emulator.
 func (b *clientVTBuffer) FeedLineChunk(chunk string) {
 	if chunk == "" {
 		return
@@ -291,7 +425,6 @@ func (b *clientVTBuffer) Snapshot() (lines []string, cols, rows, curX, curY int)
 	if !b.em.IsAltScreen() {
 		sb := b.em.Scrollback()
 		sbLen := b.em.ScrollbackLen()
-		// Cap retained client scrollback lines to keep redraws fast.
 		sbStart := 0
 		const maxScrollback = 1000
 		if sbLen > maxScrollback {

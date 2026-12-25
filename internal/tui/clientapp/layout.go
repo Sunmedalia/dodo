@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
@@ -154,333 +155,120 @@ func absInt(v int) int {
 	return v
 }
 
-// --- Layout, Tab, and Workspace Command Methods ---
-
-func (a *App) SplitFocused(ctx context.Context, direction, kind string) (appport.PaneInfo, error) {
-	if a.client.Layout == nil {
-		return appport.PaneInfo{}, appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	pane, err := a.client.Layout.SplitPane(ctx, appport.SplitRequest{
-		Target:    target,
-		Direction: direction,
-		Kind:      kind,
-	})
-	if err != nil {
-		a.setError(err)
-		return appport.PaneInfo{}, err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	if pane.UID != "" {
-		a.switchFocusedPaneLocked(pane.UID)
-	}
-	a.view.ActiveView = ViewWorkbench
-	a.setPersistentNoticeLocked(fmt.Sprintf("Split %s (%s)", direction, pane.Kind))
-	a.mu.Unlock()
-	_ = a.Refresh(ctx)
-	return pane, nil
+type layoutHooks struct {
+	snapshot         func() (appport.WorkspaceSnapshot, LocalViewState)
+	onFocusPane      func(paneUID string)
+	onFocusTab       func(tabID int, paneUID string)
+	onFocusWorkspace func(wsID int, paneUID string)
+	onSetView        func(mode ViewMode)
+	onRefresh        func(context.Context) error
+	onRefreshFocused func(context.Context) error
 }
 
-func (a *App) CloseFocusedPane(ctx context.Context) error {
-	if a.client.Layout == nil {
-		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if target == "" {
-		return appport.NewError(appport.CodeNotFound, "no focused pane")
-	}
-	if err := a.client.Layout.ClosePane(ctx, target); err != nil {
-		a.setError(err)
-		return err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.setPersistentNoticeLocked("Closed pane")
-	a.mu.Unlock()
-	return a.Refresh(ctx)
+// layoutController owns BSP layout geometry, hit-testing, and workspace/tab/pane
+// mutations depending strictly on appport.LayoutCommandPort.
+type layoutController struct {
+	mu            sync.RWMutex
+	port          appport.LayoutCommandPort
+	cb            viewCallbacks
+	hooks         layoutHooks
+	lastPaneRects []PaneRect
 }
 
-func (a *App) ZoomFocusedPane(ctx context.Context) (appport.ZoomPaneResult, error) {
-	if a.client.Layout == nil {
-		return appport.ZoomPaneResult{}, appport.NewError(appport.CodeUnavailable, "layout port unavailable")
+func newLayoutController(port appport.LayoutCommandPort, cb viewCallbacks, hooks layoutHooks) *layoutController {
+	return &layoutController{
+		port:  port,
+		cb:    cb,
+		hooks: hooks,
 	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	res, err := a.client.Layout.ZoomPane(ctx, target, "toggle")
-	if err != nil {
-		a.setError(err)
-		return res, err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	if res.Zoomed {
-		a.setPersistentNoticeLocked("Pane zoomed")
-	} else {
-		a.setPersistentNoticeLocked("Pane unzoomed")
-	}
-	a.mu.Unlock()
-	_ = a.Refresh(ctx)
-	return res, nil
 }
 
-func (a *App) ResizeFocusedPane(ctx context.Context, dir string, step float64) error {
-	if a.client.Layout == nil {
-		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	a.mu.RLock()
-	target := a.view.FocusedPaneUID
-	a.mu.RUnlock()
-	if err := a.client.Layout.ResizePane(ctx, appport.ResizePaneRequest{
-		Target:    target,
-		Direction: dir,
-		Step:      step,
-	}); err != nil {
-		a.setError(err)
-		return err
-	}
-	return a.Refresh(ctx)
+func (c *layoutController) SetLastPaneRects(rects []PaneRect) {
+	c.mu.Lock()
+	c.lastPaneRects = rects
+	c.mu.Unlock()
 }
 
-func (a *App) BalanceFocusedLayout(ctx context.Context) error {
-	if a.client.Layout == nil {
-		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	a.mu.RLock()
-	target := a.focusedWorkspaceRefLocked()
-	a.mu.RUnlock()
-	if err := a.client.Layout.BalanceLayout(ctx, target); err != nil {
-		a.setError(err)
-		return err
-	}
-	a.mu.Lock()
-	a.setPersistentNoticeLocked("Layout balanced")
-	a.mu.Unlock()
-	return a.Refresh(ctx)
+func (c *layoutController) LastPaneRects() []PaneRect {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]PaneRect(nil), c.lastPaneRects...)
 }
 
-func (a *App) NewTab(ctx context.Context, kind, title string) (appport.NewTabResult, error) {
-	if a.client.Layout == nil {
-		return appport.NewTabResult{}, appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	a.mu.RLock()
-	wsRef := a.focusedWorkspaceRefLocked()
-	a.mu.RUnlock()
-	res, err := a.client.Layout.NewTab(ctx, appport.NewTabRequest{
-		Workspace: wsRef,
-		Kind:      kind,
-		Title:     title,
-	})
-	if err != nil {
-		a.setError(err)
-		return res, err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.FocusedTabID = res.Tab.ID
-	if res.Pane.UID != "" {
-		a.switchFocusedPaneLocked(res.Pane.UID)
-	}
-	a.setPersistentNoticeLocked(fmt.Sprintf("Opened tab %s", res.Tab.Title))
-	a.mu.Unlock()
-	_ = a.Refresh(ctx)
-	return res, nil
-}
-
-func (a *App) SwitchTab(ctx context.Context, tabSpec string) error {
-	a.mu.Lock()
-	ws := a.focusedWorkspaceLocked()
-	if ws == nil || len(ws.Tabs) == 0 {
-		a.mu.Unlock()
-		return appport.NewError(appport.CodeNotFound, "no tabs in focused workspace")
-	}
-	curIdx := 0
-	curTab := a.activeTabLocked()
-	if curTab != nil {
-		for i := range ws.Tabs {
-			if ws.Tabs[i].ID == curTab.ID {
-				curIdx = i
-				break
-			}
+// PaneAt returns the PaneUID under screen coordinates (x, y), if any.
+func (c *layoutController) PaneAt(x, y int) (string, bool) {
+	c.mu.RLock()
+	rects := append([]PaneRect(nil), c.lastPaneRects...)
+	c.mu.RUnlock()
+	for _, pr := range rects {
+		if pr.Rect.Contains(x, y) && pr.PaneUID != "" {
+			return pr.PaneUID, true
 		}
 	}
-	spec := strings.TrimSpace(tabSpec)
-	targetIdx := -1
-	switch strings.ToLower(spec) {
-	case "next":
-		targetIdx = (curIdx + 1) % len(ws.Tabs)
-	case "prev":
-		targetIdx = (curIdx - 1 + len(ws.Tabs)) % len(ws.Tabs)
-	default:
-		for i, t := range ws.Tabs {
-			if strings.EqualFold(t.Ref, spec) || strings.EqualFold(t.UID, spec) ||
-				strings.EqualFold(t.Title, spec) || fmt.Sprintf("t%d", t.ID) == strings.ToLower(spec) ||
-				fmt.Sprintf("%d", t.Index) == spec {
-				targetIdx = i
-				break
-			}
-		}
-	}
-	if targetIdx < 0 || targetIdx >= len(ws.Tabs) {
-		a.mu.Unlock()
-		return appport.NewError(appport.CodeNotFound, "tab not found: "+tabSpec)
-	}
-	chosen := ws.Tabs[targetIdx]
-	// Multi-client focus isolation: switching tabs updates ONLY this client's
-	// local FocusedTabID/FocusedPaneUID without mutating server active tab.
-	a.view.FocusedTabID = chosen.ID
-	var nextPaneUID string
-	for _, p := range a.workspace.Panes {
-		if p.WorkspaceID == ws.ID && p.TabID == chosen.ID && p.PaneID == chosen.ActivePaneID {
-			nextPaneUID = p.UID
-			break
-		}
-	}
-	if nextPaneUID == "" {
-		for _, p := range a.workspace.Panes {
-			if p.WorkspaceID == ws.ID && p.TabID == chosen.ID {
-				nextPaneUID = p.UID
-				break
-			}
-		}
-	}
-	if nextPaneUID != "" {
-		a.switchFocusedPaneLocked(nextPaneUID)
-	}
-	a.lastErr = ""
-	a.setPersistentNoticeLocked(fmt.Sprintf("Switched to tab %s", chosen.Title))
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
+	return "", false
 }
 
-func (a *App) CloseActiveTab(ctx context.Context) error {
-	if a.client.Layout == nil {
-		return appport.NewError(appport.CodeUnavailable, "layout port unavailable")
+// DrawWorkbenchBSP renders the active tab's BSP tree and caches pane hit rects.
+func (c *layoutController) DrawWorkbenchBSP(
+	scr tcell.Screen,
+	body Rect,
+	ws appport.WorkspaceSnapshot,
+	view LocalViewState,
+	th Theme,
+	drawPane func(kind, uid string, inner Rect, focused bool),
+	fallback func(Rect),
+) []PaneRect {
+	if th.Name == "" {
+		th = DarkTheme()
 	}
-	a.mu.RLock()
-	wsRef := a.focusedWorkspaceRefLocked()
-	tabSpec := ""
-	if tab := a.activeTabLocked(); tab != nil {
-		tabSpec = tab.Ref
-		if tabSpec == "" {
-			tabSpec = fmt.Sprintf("t%d", tab.ID)
+	activeWS := findWorkspace(ws, view.FocusedWorkspaceID)
+	wsActivePaneID := 0
+	if activeWS != nil {
+		wsActivePaneID = activeWS.ActivePaneID
+	}
+	tab := findActiveTab(activeWS, view.FocusedTabID)
+	if tab == nil || tab.Layout == nil {
+		if fallback != nil {
+			fallback(body)
 		}
-	}
-	a.mu.RUnlock()
-	if _, err := a.client.Layout.CloseTab(ctx, wsRef, tabSpec, false); err != nil {
-		a.setError(err)
-		return err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.FocusedTabID = 0
-	a.switchFocusedPaneLocked("")
-	a.setPersistentNoticeLocked("Closed tab")
-	a.mu.Unlock()
-	return a.Refresh(ctx)
-}
-
-func (a *App) CreateWorkspace(ctx context.Context, title string) (appport.WorkspaceInfo, error) {
-	if a.client.Layout == nil {
-		return appport.WorkspaceInfo{}, appport.NewError(appport.CodeUnavailable, "layout port unavailable")
-	}
-	ws, err := a.client.Layout.NewWorkspace(ctx, title)
-	if err != nil {
-		a.setError(err)
-		return ws, err
-	}
-	a.mu.Lock()
-	a.lastErr = ""
-	a.view.FocusedWorkspaceID = ws.ID
-	if ws.ActivePaneUID != "" {
-		a.switchFocusedPaneLocked(ws.ActivePaneUID)
-	}
-	a.setPersistentNoticeLocked("Created workspace " + ws.Title)
-	a.mu.Unlock()
-	_ = a.Refresh(ctx)
-	return ws, nil
-}
-
-func (a *App) FocusDirection(ctx context.Context, dir string) error {
-	a.mu.Lock()
-	rects := append([]PaneRect(nil), a.lastPaneRects...)
-	focused := a.view.FocusedPaneUID
-	a.mu.Unlock()
-	neighbor, ok := FindDirectionalNeighbor(rects, focused, dir)
-	if !ok || neighbor.PaneUID == "" {
+		c.SetLastPaneRects(nil)
 		return nil
 	}
-	// Multi-client focus isolation: keep navigation strictly client-local
-	// instead of mutating server global focus for other attached clients.
-	a.mu.Lock()
-	a.switchFocusedPaneLocked(neighbor.PaneUID)
-	a.mu.Unlock()
-	return a.RefreshFocused(ctx)
-}
 
-func (a *App) focusedWorkspaceLocked() *appport.WorkspaceInfo {
-	for i := range a.workspace.Workspaces {
-		if a.workspace.Workspaces[i].ID == a.view.FocusedWorkspaceID {
-			return &a.workspace.Workspaces[i]
+	var rects []PaneRect
+	if tab.ZoomedPaneID > 0 {
+		if zp := findPaneByID(ws, tab.ZoomedPaneID); zp != nil {
+			rects = []PaneRect{{PaneID: zp.PaneID, PaneUID: zp.UID, Rect: body}}
 		}
 	}
-	if len(a.workspace.Workspaces) > 0 {
-		return &a.workspace.Workspaces[0]
+	if len(rects) == 0 {
+		rects = ComputeBSP(tab.Layout, body)
 	}
-	return nil
-}
 
-func (a *App) focusedWorkspaceRefLocked() string {
-	if ws := a.focusedWorkspaceLocked(); ws != nil {
-		if ws.Ref != "" {
-			return ws.Ref
+	for _, pr := range rects {
+		p := findPaneByUID(ws, pr.PaneUID)
+		if p == nil && pr.PaneID > 0 {
+			p = findPaneByID(ws, pr.PaneID)
 		}
-		return fmt.Sprintf("w%d", ws.ID)
-	}
-	return ""
-}
-
-func (a *App) activeTabLocked() *appport.TabInfo {
-	ws := a.focusedWorkspaceLocked()
-	if ws == nil || len(ws.Tabs) == 0 {
-		return nil
-	}
-	if a.view.FocusedTabID > 0 {
-		for i := range ws.Tabs {
-			if ws.Tabs[i].ID == a.view.FocusedTabID {
-				return &ws.Tabs[i]
-			}
+		if p == nil {
+			continue
 		}
-	}
-	for i := range ws.Tabs {
-		if ws.Tabs[i].Active || ws.Tabs[i].ID == ws.ActiveTabID {
-			return &ws.Tabs[i]
+		isFocused := p.UID == view.FocusedPaneUID || (view.FocusedPaneUID == "" && wsActivePaneID > 0 && p.PaneID == wsActivePaneID)
+		zoomMark := ""
+		if p.Zoomed {
+			zoomMark = " [Z]"
+		}
+		title := fmt.Sprintf("%s (%s · %s)%s", p.Title, p.Kind, p.State, zoomMark)
+		inner := drawBox(scr, pr.Rect, title, isFocused, th)
+		if inner.W <= 0 || inner.H <= 0 {
+			continue
+		}
+		if drawPane != nil {
+			drawPane(p.Kind, p.UID, inner, isFocused)
 		}
 	}
-	return &ws.Tabs[0]
-}
-
-func (a *App) paneByIDLocked(paneID int) *appport.PaneInfo {
-	for i := range a.workspace.Panes {
-		if a.workspace.Panes[i].PaneID == paneID {
-			return &a.workspace.Panes[i]
-		}
-	}
-	return nil
-}
-
-func (a *App) paneByUIDLocked(uid string) *appport.PaneInfo {
-	for i := range a.workspace.Panes {
-		if a.workspace.Panes[i].UID == uid {
-			return &a.workspace.Panes[i]
-		}
-	}
-	return nil
+	c.SetLastPaneRects(rects)
+	return rects
 }
 
 // --- Screen Drawing Primitives ---
@@ -574,99 +362,4 @@ func drawBox(scr tcell.Screen, r Rect, title string, focused bool, th Theme) Rec
 		drawClippedText(scr, r.X+2, r.Y, r.W-4, " "+title+" ", titleStyle)
 	}
 	return Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
-}
-
-func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
-	a.mu.RLock()
-	ws := a.focusedWorkspaceLocked()
-	wsActivePaneID := 0
-	if ws != nil {
-		wsActivePaneID = ws.ActivePaneID
-	}
-	var (
-		hasTab       bool
-		tabLayout    *appport.LayoutNodeSpec
-		zoomedPaneID int
-	)
-	if tab := a.activeTabLocked(); tab != nil && tab.Layout != nil {
-		hasTab = true
-		tabLayout = tab.Layout
-		zoomedPaneID = tab.ZoomedPaneID
-	}
-	focusedUID := a.view.FocusedPaneUID
-	th := a.theme
-	a.mu.RUnlock()
-	if th.Name == "" {
-		th = DarkTheme()
-	}
-
-	if !hasTab || tabLayout == nil {
-		// Fallback to focused view when server snapshot carries no BSP tree.
-		a.drawSingleActiveView(body)
-		return nil
-	}
-
-	var rects []PaneRect
-	if zoomedPaneID > 0 {
-		a.mu.RLock()
-		var zoomedPane appport.PaneInfo
-		hasZoomed := false
-		if zp := a.paneByIDLocked(zoomedPaneID); zp != nil {
-			zoomedPane = *zp
-			hasZoomed = true
-		}
-		a.mu.RUnlock()
-		if hasZoomed {
-			rects = []PaneRect{{PaneID: zoomedPane.PaneID, PaneUID: zoomedPane.UID, Rect: body}}
-		}
-	}
-	if len(rects) == 0 {
-		rects = ComputeBSP(tabLayout, body)
-	}
-
-	for _, pr := range rects {
-		a.mu.RLock()
-		var p appport.PaneInfo
-		found := false
-		if ptr := a.paneByUIDLocked(pr.PaneUID); ptr != nil {
-			p = *ptr
-			found = true
-		} else if pr.PaneID > 0 {
-			if ptr := a.paneByIDLocked(pr.PaneID); ptr != nil {
-				p = *ptr
-				found = true
-			}
-		}
-		a.mu.RUnlock()
-		if !found {
-			continue
-		}
-		isFocused := p.UID == focusedUID || (focusedUID == "" && wsActivePaneID > 0 && p.PaneID == wsActivePaneID)
-		zoomMark := ""
-		if p.Zoomed {
-			zoomMark = " [Z]"
-		}
-		title := fmt.Sprintf("%s (%s · %s)%s", p.Title, p.Kind, p.State, zoomMark)
-		inner := drawBox(a.screen, pr.Rect, title, isFocused, th)
-		if inner.W <= 0 || inner.H <= 0 {
-			continue
-		}
-		switch p.Kind {
-		case "agent":
-			a.drawAgentInRect(inner, p.UID, isFocused)
-		case "diff":
-			a.drawReviewInRect(inner)
-		case "terminal":
-			a.drawTerminalInRect(inner, p.UID, isFocused)
-		case "files":
-			a.drawFilesInRect(inner)
-		case "config":
-			a.drawSettingsInRect(inner)
-		case "group":
-			a.drawGroupsInRect(inner)
-		default:
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, fmt.Sprintf("Pane %s (%s)", p.Ref, p.Kind), th.Base)
-		}
-	}
-	return rects
 }

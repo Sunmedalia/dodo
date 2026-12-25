@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
@@ -18,35 +19,176 @@ type promptBinding struct {
 	scroll   int
 }
 
-func (a *App) openPrompt(action, title string, binding promptBinding) {
-	if a.screen != nil && len(binding.lines) > 0 {
-		w, _ := a.screen.Size()
-		binding.lines = wrapPromptLines(binding.lines, max(1, min(w-4, 72)-2))
-	}
-	a.mu.Lock()
-	a.prompt = binding
-	a.view.Overlay = OverlayPrompt
-	a.view.PromptAction = action
-	a.view.PromptTitle = title
-	a.view.PromptValue = ""
-	a.mu.Unlock()
+// overlayController owns modal overlays (command palette, text prompt,
+// diagnostics, and restore report), depending strictly on appport.DiagnosticsPort
+// and appport.SessionRestorePort.
+type overlayController struct {
+	mu            sync.RWMutex
+	diagPort      appport.DiagnosticsPort
+	restorePort   appport.SessionRestorePort
+	palette       *paletteController
+	cb            viewCallbacks
+	onPromptExec  func(ctx context.Context, action, val string, binding promptBinding)
+	mode          OverlayMode
+	paletteQuery  string
+	paletteIdx    int
+	promptAction  string
+	promptTitle   string
+	promptValue   string
+	prompt        promptBinding
+	diagnostics   *appport.DiagnosticsSummary
+	restoreStatus *appport.RestoreStatus
 }
 
-func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tcell.EventKey) {
-	if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlQ {
-		a.mu.Lock()
-		a.view.Overlay = OverlayNone
-		a.prompt = promptBinding{}
-		a.mu.Unlock()
+func newOverlayController(
+	diag appport.DiagnosticsPort,
+	restore appport.SessionRestorePort,
+	palette *paletteController,
+	cb viewCallbacks,
+	onPromptExec func(ctx context.Context, action, val string, binding promptBinding),
+) *overlayController {
+	return &overlayController{
+		diagPort:     diag,
+		restorePort:  restore,
+		palette:      palette,
+		cb:           cb,
+		onPromptExec: onPromptExec,
+	}
+}
+
+// Mode returns the currently active OverlayMode.
+func (o *overlayController) Mode() OverlayMode {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.mode
+}
+
+// SetMode explicitly sets the active overlay mode.
+func (o *overlayController) SetMode(mode OverlayMode) {
+	o.mu.Lock()
+	o.mode = mode
+	if mode == OverlayNone {
+		o.prompt = promptBinding{}
+	}
+	o.mu.Unlock()
+}
+
+// Close dismisses any active modal overlay.
+func (o *overlayController) Close() {
+	o.SetMode(OverlayNone)
+}
+
+// ApplyToViewState copies overlay state fields onto a LocalViewState snapshot.
+func (o *overlayController) ApplyToViewState(v *LocalViewState) {
+	o.mu.RLock()
+	v.Overlay = o.mode
+	v.PaletteQuery = o.paletteQuery
+	v.PaletteIdx = o.paletteIdx
+	v.PromptAction = o.promptAction
+	v.PromptTitle = o.promptTitle
+	v.PromptValue = o.promptValue
+	o.mu.RUnlock()
+}
+
+// OpenPalette opens the fuzzy command palette overlay.
+func (o *overlayController) OpenPalette() {
+	o.mu.Lock()
+	o.mode = OverlayPalette
+	o.paletteQuery = ""
+	o.paletteIdx = 0
+	o.mu.Unlock()
+}
+
+// OpenPrompt opens a modal prompt overlay wrapped for screenWidth.
+func (o *overlayController) OpenPrompt(screenWidth int, action, title string, binding promptBinding) {
+	if screenWidth > 0 && len(binding.lines) > 0 {
+		binding.lines = wrapPromptLines(binding.lines, max(1, min(screenWidth-4, 72)-2))
+	}
+	o.mu.Lock()
+	o.prompt = binding
+	o.mode = OverlayPrompt
+	o.promptAction = action
+	o.promptTitle = title
+	o.promptValue = ""
+	o.mu.Unlock()
+}
+
+// OpenDiagnostics fetches a redacted DiagnosticsSummary and displays the overlay.
+func (o *overlayController) OpenDiagnostics(ctx context.Context) {
+	if o.diagPort == nil {
+		o.cb.err(appport.NewError(appport.CodeUnavailable, "diagnostics port unavailable"))
 		return
+	}
+	diag, err := o.diagPort.Diagnostics(ctx)
+	if err != nil {
+		o.cb.err(err)
+		return
+	}
+	o.mu.Lock()
+	o.diagnostics = &diag
+	o.mode = OverlayDiagnostics
+	o.mu.Unlock()
+	o.cb.clearErr()
+}
+
+// OpenRestoreReport fetches the latest RestoreStatus and displays the overlay.
+func (o *overlayController) OpenRestoreReport(ctx context.Context) {
+	if o.restorePort == nil {
+		o.cb.err(appport.NewError(appport.CodeUnavailable, "restore port unavailable"))
+		return
+	}
+	st, err := o.restorePort.RestoreReport(ctx)
+	if err != nil {
+		o.cb.err(err)
+		return
+	}
+	o.mu.Lock()
+	o.restoreStatus = &st
+	o.mode = OverlayRestore
+	o.mu.Unlock()
+	o.cb.clearErr()
+}
+
+// HandlePaste delivers pasted text into prompt or palette overlays if open.
+// Returns true if an overlay consumed (or suppressed) the paste.
+func (o *overlayController) HandlePaste(text string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch o.mode {
+	case OverlayNone:
+		return false
+	case OverlayPrompt:
+		o.promptValue += strings.ReplaceAll(text, "\n", " ")
+		return true
+	case OverlayPalette:
+		o.paletteQuery += strings.ReplaceAll(text, "\n", " ")
+		o.paletteIdx = 0
+		return true
+	default:
+		// Ignore pastes while viewing read-only overlays.
+		return true
+	}
+}
+
+// HandleKey processes keyboard input when an overlay is active.
+func (o *overlayController) HandleKey(ctx context.Context, ev *tcell.EventKey) bool {
+	o.mu.RLock()
+	overlay := o.mode
+	o.mu.RUnlock()
+	if overlay == OverlayNone || ev == nil {
+		return false
+	}
+	if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlQ {
+		o.Close()
+		return true
 	}
 	switch overlay {
 	case OverlayPalette:
-		a.mu.Lock()
-		q := a.view.PaletteQuery
-		idx := a.view.PaletteIdx
-		a.mu.Unlock()
-		cmds := a.filteredPaletteCommands(q)
+		o.mu.RLock()
+		q := o.paletteQuery
+		idx := o.paletteIdx
+		o.mu.RUnlock()
+		cmds := o.palette.FilteredCommands(q)
 		switch ev.Key() {
 		case tcell.KeyUp:
 			if idx > 0 {
@@ -63,21 +205,19 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 				idx = 0
 			}
 		case tcell.KeyEnter:
-			a.mu.Lock()
-			a.view.Overlay = OverlayNone
-			a.mu.Unlock()
+			o.Close()
 			if idx >= 0 && idx < len(cmds) {
 				cmds[idx].Run(ctx)
 			}
-			return
+			return true
 		case tcell.KeyRune:
 			q += ev.Str()
 			idx = 0
 		}
-		a.mu.Lock()
-		a.view.PaletteQuery = q
-		a.view.PaletteIdx = idx
-		a.mu.Unlock()
+		o.mu.Lock()
+		o.paletteQuery = q
+		o.paletteIdx = idx
+		o.mu.Unlock()
 	case OverlayPrompt:
 		switch ev.Key() {
 		case tcell.KeyUp, tcell.KeyDown, tcell.KeyPgUp, tcell.KeyPgDn:
@@ -88,177 +228,87 @@ func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tce
 			if ev.Key() == tcell.KeyUp || ev.Key() == tcell.KeyPgUp {
 				step = -step
 			}
-			a.mu.Lock()
-			a.prompt.scroll = max(0, min(len(a.prompt.lines)-1, a.prompt.scroll+step))
-			a.mu.Unlock()
+			o.mu.Lock()
+			o.prompt.scroll = max(0, min(len(o.prompt.lines)-1, o.prompt.scroll+step))
+			o.mu.Unlock()
 		case tcell.KeyBackspace:
-			a.mu.Lock()
-			if len(a.view.PromptValue) > 0 {
-				rs := []rune(a.view.PromptValue)
-				a.view.PromptValue = string(rs[:len(rs)-1])
+			o.mu.Lock()
+			if len(o.promptValue) > 0 {
+				rs := []rune(o.promptValue)
+				o.promptValue = string(rs[:len(rs)-1])
 			}
-			a.mu.Unlock()
+			o.mu.Unlock()
 		case tcell.KeyEnter:
-			a.mu.Lock()
-			action := a.view.PromptAction
-			binding := a.prompt
-			a.prompt = promptBinding{}
-			val := strings.TrimSpace(a.view.PromptValue)
-			a.view.Overlay = OverlayNone
-			a.mu.Unlock()
-			a.executePromptAction(ctx, action, val, binding)
+			o.mu.Lock()
+			action := o.promptAction
+			binding := o.prompt
+			o.prompt = promptBinding{}
+			val := strings.TrimSpace(o.promptValue)
+			o.mode = OverlayNone
+			o.mu.Unlock()
+			if o.onPromptExec != nil {
+				o.onPromptExec(ctx, action, val, binding)
+			}
 		case tcell.KeyRune:
-			a.mu.Lock()
-			a.view.PromptValue += ev.Str()
-			a.mu.Unlock()
+			o.mu.Lock()
+			o.promptValue += ev.Str()
+			o.mu.Unlock()
 		}
 	case OverlayRestore:
-		if ev.Key() == tcell.KeyRune && a.client.Restore != nil {
+		if ev.Key() == tcell.KeyRune && o.restorePort != nil {
 			switch ev.Str() {
 			case "r":
-				st, err := a.client.Restore.RetryFailedRestore(ctx)
+				st, err := o.restorePort.RetryFailedRestore(ctx)
 				if err != nil {
-					a.setError(err)
-					return
+					o.cb.err(err)
+					return true
 				}
-				a.mu.Lock()
-				a.lastErr = ""
-				a.restoreStatus = &st
-				a.setToastLocked("Retried failed restore items")
-				a.mu.Unlock()
+				o.mu.Lock()
+				o.restoreStatus = &st
+				o.mu.Unlock()
+				o.cb.clearErr()
+				o.cb.notice("Retried failed restore items")
 			case "k":
-				res, err := a.client.Restore.DisposeSession(ctx, "keep")
+				res, err := o.restorePort.DisposeSession(ctx, "keep")
 				if err != nil {
-					a.setError(err)
-					return
+					o.cb.err(err)
+					return true
 				}
-				a.mu.Lock()
-				a.lastErr = ""
-				a.setToastLocked(res.Message)
-				a.view.Overlay = OverlayNone
-				a.mu.Unlock()
+				o.Close()
+				o.cb.clearErr()
+				o.cb.notice(res.Message)
 			case "b":
-				res, err := a.client.Restore.DisposeSession(ctx, "backup_and_clear")
+				res, err := o.restorePort.DisposeSession(ctx, "backup_and_clear")
 				if err != nil {
-					a.setError(err)
-					return
+					o.cb.err(err)
+					return true
 				}
-				a.mu.Lock()
-				a.lastErr = ""
-				a.setToastLocked(res.Message)
-				a.view.Overlay = OverlayNone
-				a.mu.Unlock()
+				o.Close()
+				o.cb.clearErr()
+				o.cb.notice(res.Message)
 			}
 		}
 	}
+	return true
 }
 
-func (a *App) executePromptAction(ctx context.Context, action, val string, binding promptBinding) {
-	switch action {
-	case "new_workspace":
-		if val != "" {
-			_, _ = a.CreateWorkspace(ctx, val)
-		}
-	case "create_run":
-		if val != "" {
-			_, _ = a.CreateRun(ctx, val)
-		}
-	case "create_task":
-		if val != "" {
-			_, _ = a.createTask(ctx, binding.runID, val, "", "dodo")
-		}
-	case "verify_run":
-		_, _ = a.verifyRun(ctx, binding.runID, val, val != "")
-	case "integrate_run":
-		if val == "yes" {
-			_, _ = a.integrateRun(ctx, binding.runID, binding.treeHash)
-		}
-	case "resolve_gate":
-		if val != "" {
-			_ = a.resolveGate(ctx, binding.gate, val)
-		}
-	case "rename_pane":
-		if val != "" {
-			_ = a.RenameFocusedPane(ctx, val)
-		}
-	case "rename_tab":
-		if val != "" {
-			_ = a.RenameActiveTab(ctx, val)
-		}
-	case "rename_workspace":
-		if val != "" {
-			_ = a.RenameFocusedWorkspace(ctx, val)
-		}
-	case "set_model":
-		if val != "" && a.client.Agent != nil {
-			prov, mod := "", val
-			if p, m, ok := strings.Cut(val, "/"); ok {
-				prov, mod = strings.TrimSpace(p), strings.TrimSpace(m)
-			}
-			a.mu.RLock()
-			target := a.view.FocusedPaneUID
-			a.mu.RUnlock()
-			if res, err := a.client.Agent.SetAgentModel(ctx, target, prov, mod); err != nil {
-				a.setError(err)
-			} else {
-				shown := res.Model
-				if shown == "" {
-					shown = val
-				}
-				a.setNotice("Model: " + shown)
-				_ = a.RefreshFocused(ctx)
-			}
-		}
-	case "resume_session":
-		if val != "" && a.client.Agent != nil {
-			a.mu.RLock()
-			target := a.view.FocusedPaneUID
-			a.mu.RUnlock()
-			if res, err := a.client.Agent.ResumeAgentSession(ctx, target, val); err != nil {
-				a.setError(err)
-			} else {
-				msg := res.Message
-				if msg == "" {
-					msg = "Resumed session " + val
-				}
-				a.setNotice(msg)
-				_ = a.RefreshFocused(ctx)
-			}
-		}
-	case "rewind_checkpoint":
-		_, _ = a.RewindFocused(ctx, val)
-	case "create_group":
-		if val != "" && a.client.Groups != nil {
-			if _, err := a.client.Groups.CreateGroup(ctx, appport.GroupCreateRequest{Name: val}); err != nil {
-				a.setError(err)
-			} else {
-				a.setNotice("Created group #" + val)
-				_ = a.RefreshGroups(ctx)
-			}
-		}
-	case "post_group":
-		if val != "" {
-			_ = a.PostSelectedGroupMessage(ctx, val)
-		}
-	default:
-		a.executeDomainPromptAction(ctx, action, val)
+// Draw renders the active modal overlay centered inside (w, h).
+func (o *overlayController) Draw(scr tcell.Screen, w, h int, th Theme) {
+	if scr == nil || w < 20 || h < 8 {
+		return
 	}
-}
+	o.mu.RLock()
+	overlay := o.mode
+	pQuery := o.paletteQuery
+	pIdx := o.paletteIdx
+	prTitle := o.promptTitle
+	prVal := o.promptValue
+	binding := o.prompt
+	diag := o.diagnostics
+	rest := o.restoreStatus
+	o.mu.RUnlock()
 
-func (a *App) drawOverlay(w, h int) {
-	a.mu.RLock()
-	overlay := a.view.Overlay
-	pQuery := a.view.PaletteQuery
-	pIdx := a.view.PaletteIdx
-	prTitle := a.view.PromptTitle
-	prVal := a.view.PromptValue
-	binding := a.prompt
-	diag := a.diagnostics
-	rest := a.restoreStatus
-	th := a.theme
-	a.mu.RUnlock()
-
-	if overlay == OverlayNone || w < 20 || h < 8 {
+	if overlay == OverlayNone {
 		return
 	}
 	if th.Name == "" {
@@ -269,14 +319,14 @@ func (a *App) drawOverlay(w, h int) {
 	box := Rect{X: (w - bw) / 2, Y: (h - bh) / 2, W: bw, H: bh}
 	for y := box.Y; y < box.Y+box.H; y++ {
 		for x := box.X; x < box.X+box.W; x++ {
-			a.screen.Put(x, y, " ", th.OverlayBG)
+			scr.Put(x, y, " ", th.OverlayBG)
 		}
 	}
 	switch overlay {
 	case OverlayPalette:
-		inner := drawBox(a.screen, box, "Command Palette (Esc to close)", true, th)
-		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+pQuery, th.OverlayBG.Bold(true))
-		cmds := a.filteredPaletteCommands(pQuery)
+		inner := drawBox(scr, box, "Command Palette (Esc to close)", true, th)
+		drawClippedText(scr, inner.X, inner.Y, inner.W, "> "+pQuery, th.OverlayBG.Bold(true))
+		cmds := o.palette.FilteredCommands(pQuery)
 		maxRows := max(1, inner.H-1)
 		start := 0
 		if pIdx >= maxRows {
@@ -291,17 +341,15 @@ func (a *App) drawOverlay(w, h int) {
 			if y >= inner.Y+inner.H {
 				break
 			}
-			st := th.OverlayBG
-			mark := "  "
+			st, mark := th.OverlayBG, "  "
 			if i == pIdx {
-				mark = "▶ "
-				st = th.OverlaySelection
+				mark, st = "▶ ", th.OverlaySelection
 			}
-			drawClippedText(a.screen, inner.X, y, inner.W, mark+c.Label, st)
+			drawClippedText(scr, inner.X, y, inner.W, mark+c.Label, st)
 		}
 	case OverlayPrompt:
-		inner := drawBox(a.screen, box, prTitle, true, th)
-		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+prVal, th.OverlayBG.Bold(true))
+		inner := drawBox(scr, box, prTitle, true, th)
+		drawClippedText(scr, inner.X, inner.Y, inner.W, "> "+prVal, th.OverlayBG.Bold(true))
 		hint := "Enter: confirm · Esc: cancel"
 		if binding.treeHash != "" {
 			hint = "Type yes to integrate · Esc: cancel"
@@ -309,17 +357,17 @@ func (a *App) drawOverlay(w, h int) {
 		if len(binding.lines) > inner.H-2 {
 			hint += " · ↑/↓ scroll"
 		}
-		drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, hint, th.Muted)
+		drawClippedText(scr, inner.X, inner.Y+1, inner.W, hint, th.Muted)
 		for i, line := range binding.lines[binding.scroll:] {
 			if i >= inner.H-2 {
 				break
 			}
-			drawClippedText(a.screen, inner.X, inner.Y+2+i, inner.W, line, th.OverlayBG)
+			drawClippedText(scr, inner.X, inner.Y+2+i, inner.W, line, th.OverlayBG)
 		}
 	case OverlayDiagnostics:
-		inner := drawBox(a.screen, box, "Diagnostics Summary (Esc to close)", true, th)
+		inner := drawBox(scr, box, "Diagnostics Summary (Esc to close)", true, th)
 		if diag == nil {
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No diagnostics data", th.OverlayBG)
+			drawClippedText(scr, inner.X, inner.Y, inner.W, "No diagnostics data", th.OverlayBG)
 			return
 		}
 		lines := []string{
@@ -333,26 +381,26 @@ func (a *App) drawOverlay(w, h int) {
 			if inner.Y+i >= inner.Y+inner.H {
 				break
 			}
-			drawClippedText(a.screen, inner.X, inner.Y+i, inner.W, ln, th.OverlayBG)
+			drawClippedText(scr, inner.X, inner.Y+i, inner.W, ln, th.OverlayBG)
 		}
 	case OverlayRestore:
-		inner := drawBox(a.screen, box, "Session Restore Report (r:retry k:keep b:backup+clear Esc:close)", true, th)
+		inner := drawBox(scr, box, "Session Restore Report (r:retry k:keep b:backup+clear Esc:close)", true, th)
 		if rest == nil {
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No restore report available", th.OverlayBG)
+			drawClippedText(scr, inner.X, inner.Y, inner.W, "No restore report available", th.OverlayBG)
 			return
 		}
 		y := inner.Y
-		drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("Snapshot: %s (pauseAutoSave=%v)", rest.Path, rest.PauseAutoSave), th.OverlayBG.Bold(true))
+		drawClippedText(scr, inner.X, y, inner.W, fmt.Sprintf("Snapshot: %s (pauseAutoSave=%v)", rest.Path, rest.PauseAutoSave), th.OverlayBG.Bold(true))
 		y++
 		if rest.Report != nil {
-			drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("Succeeded=%d Skipped=%d Failed=%d NeedsVerifyWorkers=%d",
+			drawClippedText(scr, inner.X, y, inner.W, fmt.Sprintf("Succeeded=%d Skipped=%d Failed=%d NeedsVerifyWorkers=%d",
 				rest.Report.Succeeded, rest.Report.Skipped, rest.Report.Failed, rest.Report.NeedsVerifyWorkers), th.OverlayBG)
 			y++
 			for _, it := range rest.Report.Items {
 				if y >= inner.Y+inner.H {
 					break
 				}
-				drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("[%s] %s · %s (%s)", it.Status, it.Category, it.Label, it.Detail), th.Muted)
+				drawClippedText(scr, inner.X, y, inner.W, fmt.Sprintf("[%s] %s · %s (%s)", it.Status, it.Category, it.Label, it.Detail), th.Muted)
 				y++
 			}
 		}

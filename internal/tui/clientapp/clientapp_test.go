@@ -326,9 +326,9 @@ func TestIndependentClientAppWithPureMockService(t *testing.T) {
 		t.Fatalf("expected client A approval applied, got res=%+v err=%v", resA, err)
 	}
 	// Simulate Client B still holding stale cached permission ID from before refresh.
-	appB.mu.Lock()
-	appB.agent.Permissions = []appport.PermissionItem{{ID: "inst1:perm-1", InstanceID: "inst1"}}
-	appB.mu.Unlock()
+	appB.agent.mu.Lock()
+	appB.agent.snapshot.Permissions = []appport.PermissionItem{{ID: "inst1:perm-1", InstanceID: "inst1"}}
+	appB.agent.mu.Unlock()
 	resB, errB := appB.ResolveTopPermission(ctx, "allow_once")
 	if !appport.IsCode(errB, appport.CodeAlreadyResolved) || resB.Applied || !resB.AlreadyResolved {
 		t.Fatalf("expected CodeAlreadyResolved for late client B approval, got res=%+v err=%v", resB, errB)
@@ -438,9 +438,9 @@ func TestClientAppResyncDownwardSeqEmptyPermAndConcurrentDraw(t *testing.T) {
 	}
 
 	// 2. Empty permissions must fail locally with CodeNotFound instead of wildcard resolution.
-	app.mu.Lock()
-	app.agent.Permissions = nil
-	app.mu.Unlock()
+	app.agent.mu.Lock()
+	app.agent.snapshot.Permissions = nil
+	app.agent.mu.Unlock()
 	if _, err := app.ResolveTopPermission(ctx, "allow_once"); !appport.IsCode(err, appport.CodeNotFound) {
 		t.Fatalf("expected CodeNotFound when no permission pending, got %v", err)
 	}

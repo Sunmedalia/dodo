@@ -152,9 +152,7 @@ func TestClientAppSearchAgentTerminalReview(t *testing.T) {
 	}
 
 	// 2. Terminal view search with ANSI-stripped matching and highlight.
-	app.mu.Lock()
-	app.switchFocusedPaneLocked("pn_t2")
-	app.mu.Unlock()
+	app.switchFocusedPane("pn_t2")
 	app.SetView(ViewTerminal)
 	if err := app.RefreshFocused(ctx); err != nil {
 		t.Fatalf("RefreshFocused terminal: %v", err)
@@ -223,10 +221,7 @@ func TestClientAppSearchAgentTerminalReview(t *testing.T) {
 	}
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
 	// Confirm normal hunk navigation still works after search cleared.
-	app.mu.Lock()
-	app.view.SelectedReviewIdx = 0
-	app.view.SelectedHunkIdx = 0
-	app.mu.Unlock()
+	app.review.SetSelection(0, 0)
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone))
 	if app.ViewState().SelectedHunkIdx != 1 {
 		t.Fatalf("expected normal review hunk 'n' after Esc, got hunk %d", app.ViewState().SelectedHunkIdx)
@@ -321,9 +316,7 @@ func TestClientAppCopyAndOSC52(t *testing.T) {
 	}
 
 	// (d) Terminal selected line copy via Up + 'y' (ANSI stripped).
-	app.mu.Lock()
-	app.switchFocusedPaneLocked("pn_t2")
-	app.mu.Unlock()
+	app.switchFocusedPane("pn_t2")
 	app.SetView(ViewTerminal)
 	if err := app.RefreshFocused(ctx); err != nil {
 		t.Fatalf("RefreshFocused: %v", err)
@@ -548,15 +541,13 @@ func TestClientAppToastDoesNotClobberPersistentNotice(t *testing.T) {
 	if _, err := app.CopySelection(); err != nil {
 		t.Fatal(err)
 	}
-	app.mu.Lock()
-	app.switchFocusedPaneLocked("pn_t2")
-	app.mu.Unlock()
+	app.switchFocusedPane("pn_t2")
 	if !app.EnterTerminalFocus() {
 		t.Fatal("expected EnterTerminalFocus to succeed")
 	}
 	app.mu.RLock()
-	activeAfterFuture := app.activeToastLocked(time.Now().Add(10 * time.Second))
-	toastUntilZero := app.toastUntil.IsZero()
+	activeAfterFuture := app.status.activeToast(app.view.StatusNotice, time.Now().Add(10*time.Second))
+	toastUntilZero := app.status.toastUntil.IsZero()
 	app.mu.RUnlock()
 	if !toastUntilZero || !strings.Contains(activeAfterFuture, "Terminal input mode") {
 		t.Fatalf("persistent notice was clobbered: untilZero=%v active=%q", toastUntilZero, activeAfterFuture)
@@ -564,10 +555,10 @@ func TestClientAppToastDoesNotClobberPersistentNotice(t *testing.T) {
 
 	// 2. Even a direct StatusNotice write while an expired toastUntil exists must stay visible.
 	app.mu.Lock()
-	app.setToastLocked("temporary toast")
-	app.toastUntil = time.Now().Add(-time.Second)
+	app.status.setToast(&app.view, "temporary toast")
+	app.status.toastUntil = time.Now().Add(-time.Second)
 	app.view.StatusNotice = "direct status update"
-	got := app.activeToastLocked(time.Now())
+	got := app.status.activeToast(app.view.StatusNotice, time.Now())
 	app.mu.Unlock()
 	if got != "direct status update" {
 		t.Fatalf("expired toastUntil hid direct StatusNotice write: got %q", got)
