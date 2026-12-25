@@ -176,7 +176,7 @@ func (s *LayoutCommandService) BreakPaneIn(paneID int, tabTitle string, activate
 	}
 	m := s.m
 	m.mu.Lock()
-	ws, p, err := m.mux().findPaneByIDLocked(paneID)
+	ws, p, err := m.Kernel().findPaneByIDRLocked(paneID)
 	if err != nil {
 		m.mu.Unlock()
 		return nil, err
@@ -244,12 +244,12 @@ func (s *LayoutCommandService) JoinPaneIn(srcPaneID, dstPaneID int, axis SplitAx
 	}
 	m := s.m
 	m.mu.Lock()
-	wsSrc, pSrc, err := m.mux().findPaneByIDLocked(srcPaneID)
+	wsSrc, pSrc, err := m.Kernel().findPaneByIDRLocked(srcPaneID)
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
 	}
-	wsDst, pDst, err := m.mux().findPaneByIDLocked(dstPaneID)
+	wsDst, pDst, err := m.Kernel().findPaneByIDRLocked(dstPaneID)
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
@@ -344,7 +344,7 @@ func (s *LayoutCommandService) MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabI
 	}
 	m := s.m
 	m.mu.Lock()
-	wsSrc, pSrc, err := m.mux().findPaneByIDLocked(srcPaneID)
+	wsSrc, pSrc, err := m.Kernel().findPaneByIDRLocked(srcPaneID)
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err

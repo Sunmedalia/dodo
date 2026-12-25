@@ -408,7 +408,7 @@ def check_interface_sizes(root: pathlib.Path) -> list[str]:
 CORE_SUBPKGS_NO_CORE = {
     "dodo/internal/core/ports",
     "dodo/internal/core/session",
-    "dodo/internal/core/muxrpc",
+    "dodo/internal/server/muxrpc",
     "dodo/internal/core/layout",
     "dodo/internal/core/agentctrl",
     "dodo/internal/core/reviewctrl",

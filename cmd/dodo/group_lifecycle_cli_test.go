@@ -13,6 +13,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/server"
 )
 
 func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
@@ -69,7 +70,7 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 		t.Fatalf("daemon.NewServer: %v", err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 
 	runJSON := func(args ...string) string {

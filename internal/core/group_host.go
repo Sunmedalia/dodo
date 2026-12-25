@@ -157,7 +157,7 @@ func (h *managerGroupWorkspaceHost) WorkspaceRootForPane(paneUID string) string 
 	h.m.mu.RLock()
 	defer h.m.mu.RUnlock()
 	if uid := strings.TrimSpace(paneUID); uid != "" {
-		if ws, _, err := h.m.mux().resolveTargetLocked(uid); err == nil && ws != nil {
+		if ws, _, err := h.m.Kernel().resolveTargetRLocked(uid); err == nil && ws != nil {
 			return ws.Root
 		}
 		return ""

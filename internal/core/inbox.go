@@ -85,7 +85,7 @@ func (l managerInboxLocator) paneInfoLocked(ws *Workspace, p *Pane) InboxPaneInf
 
 func (l managerInboxLocator) ResolvePane(target string) (InboxPaneInfo, error) {
 	l.m.mu.RLock()
-	ws, p, err := l.m.mux().resolveTargetLocked(target)
+	ws, p, err := l.m.Kernel().resolveTargetRLocked(target)
 	if err != nil || ws == nil {
 		l.m.mu.RUnlock()
 		return InboxPaneInfo{}, err
@@ -93,7 +93,7 @@ func (l managerInboxLocator) ResolvePane(target string) (InboxPaneInfo, error) {
 	info := l.paneInfoLocked(ws, p)
 	l.m.mu.RUnlock()
 	if info.ExternalAgent != "" && info.PaneID > 0 {
-		info.ExternalStale = l.m.mux().paneExternalAgentStale(info.PaneID, info.ExternalAgent)
+		info.ExternalStale = l.m.Kernel().PaneExternalAgentStale(info.PaneID, info.ExternalAgent)
 	}
 	return info, nil
 }
@@ -180,7 +180,7 @@ func (l managerInboxLocator) MatchingAgentPanes(name string) []InboxPaneInfo {
 	l.m.mu.RUnlock()
 	for i := range cands {
 		if cands[i].ExternalAgent != "" && cands[i].PaneID > 0 {
-			cands[i].ExternalStale = l.m.mux().paneExternalAgentStale(cands[i].PaneID, cands[i].ExternalAgent)
+			cands[i].ExternalStale = l.m.Kernel().PaneExternalAgentStale(cands[i].PaneID, cands[i].ExternalAgent)
 		}
 	}
 	return cands

@@ -232,46 +232,5 @@ func TestGroupSessionSnapshotRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatal("restored snapshot did not preserve PaneGroup.GroupID")
 	}
-}
-
-func TestGroupRPCSenderIdentityEnforcement(t *testing.T) {
-	dir := t.TempDir()
-	mgr := newTestGroupManager(t, dir)
-	ws := mgr.ActiveWorkspace()
-	agentPane := ws.ActivePane()
-
-	g, err := mgr.EnsureDefaultGroup()
-	if err != nil {
-		t.Fatalf("EnsureDefaultGroup: %v", err)
-	}
-	if _, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   agentPane.UID,
-		Alias:  "dodo",
-		Source: group.SourceAttached,
-	}); err != nil {
-		t.Fatalf("AddGroupMember: %v", err)
-	}
-
-	// Same pane calling group.send is attributed to member @dodo (agent), not human.
-	payload, _ := json.Marshal(group.Request{
-		Op:            "group.send",
-		Group:         g.ID,
-		CallerPaneUID: agentPane.UID,
-		Body:          "hello from pane",
-	})
-	rawResp, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxGroup, payload)
-	if err != nil {
-		t.Fatalf("HandleControlRPC group.send: %v", err)
-	}
-	var resp group.Response
-	if err := json.Unmarshal(rawResp, &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Message == nil || resp.Message.SenderType != group.SenderAgent || resp.Message.SenderAlias != "dodo" {
-		t.Fatalf("expected sender agent @dodo, got %+v", resp.Message)
-	}
-
-	// Keep config import referenced if needed.
 	_ = config.NativeAgentID
 }

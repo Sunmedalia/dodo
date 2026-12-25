@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"dodo/internal/config"
-	"dodo/internal/core/muxrpc"
 )
 
 func TestPaneRectAndTerminalTabSnapshotsConcurrentRaceFree(t *testing.T) {
@@ -44,7 +43,7 @@ func TestPaneRectAndTerminalTabSnapshotsConcurrentRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
-			_ = mgr.mux().ListWorkspacesDomain(muxrpc.ListRequest{})
+			_ = mgr.Kernel().SnapshotWorkspaces("", "")
 		}
 	}()
 	go func() {

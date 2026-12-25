@@ -6,11 +6,11 @@ import (
 	"dodo/internal/agent/contract"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
-	"dodo/internal/core"
 	gitservice "dodo/internal/git"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
 	o "dodo/internal/orchestration"
+	"dodo/internal/server"
 	"dodo/internal/toolpath"
 )
 
@@ -109,5 +109,5 @@ type fakeDaemonHostPort struct {
 
 func (f *fakeDaemonHostPort) MarkSessionDirty()    { f.dirtyCalls++ }
 func (f *fakeDaemonHostPort) RequestShutdown(bool) { f.shutdownCalls++ }
-func (f *fakeDaemonHostPort) SetUIHooks(core.DaemonUIHooks) {
+func (f *fakeDaemonHostPort) SetUIHooks(server.DaemonUIHooks) {
 }

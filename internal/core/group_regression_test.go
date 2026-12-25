@@ -22,7 +22,7 @@ import (
 	"dodo/internal/core/events"
 	"dodo/internal/core/groupctx"
 	"dodo/internal/core/grouporch"
-	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/hookctrl"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
@@ -80,7 +80,7 @@ func TestGroupLateStop(t *testing.T) {
 	ch := make(chan string, 1)
 	disp.RegisterHookStopSignalForTest(b.ID, ch)
 	disp.SetPendingGroupContext(b.PaneUID, b.ID, "second")
-	req := muxrpc.HookRequest{SessionID: "s", Message: "[dispatch " + b.ID + "]", Payload: map[string]any{"turn_id": "turn-b"}}
+	req := hookctrl.Request{SessionID: "s", Message: "[dispatch " + b.ID + "]", Payload: map[string]any{"turn_id": "turn-b"}}
 	if m.Groups().takePendingGroupContext(b.PaneUID, req) != "second" {
 		t.Fatal("context not bound")
 	}
@@ -726,7 +726,7 @@ func TestGroupAGYStopHookAndCRLF(t *testing.T) {
 	ch := make(chan string, 1)
 	disp.RegisterHookStopSignalForTest(d.ID, ch)
 	disp.SetPendingGroupContextEntry(d.PaneUID, d.ID, "ctx", true)
-	req := muxrpc.HookRequest{SessionID: "conv-1", Message: "[dispatch " + d.ID + "]", Payload: map[string]any{"conversationId": "conv-1"}}
+	req := hookctrl.Request{SessionID: "conv-1", Message: "[dispatch " + d.ID + "]", Payload: map[string]any{"conversationId": "conv-1"}}
 	if m.Groups().takePendingGroupContext(d.PaneUID, req) != "ctx" {
 		t.Fatal("context not bound")
 	}

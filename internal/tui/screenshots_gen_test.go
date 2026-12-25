@@ -21,6 +21,7 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
+	"dodo/internal/server"
 	"dodo/internal/terminal"
 )
 
@@ -327,7 +328,7 @@ func sendHook(t *testing.T, mgr *core.WorkspaceManager, req daemon.MuxHookReques
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, raw); err != nil {
+	if _, err := server.NewControlDispatcher(mgr).HandleControlRPC(context.Background(), daemon.ActionMuxHook, raw); err != nil {
 		t.Fatalf("ActionMuxHook(%s): %v", req.Event, err)
 	}
 }

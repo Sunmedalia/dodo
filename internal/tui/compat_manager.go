@@ -1,6 +1,9 @@
 package tui
 
-import "dodo/internal/core"
+import (
+	"dodo/internal/core"
+	"dodo/internal/server"
+)
 
 // compat_manager.go is the sole compatibility adapter in internal/tui permitted
 // to reference (*core.WorkspaceManager) methods directly (enforced by
@@ -39,7 +42,7 @@ func wireManagerPorts(a *App, mgr *core.WorkspaceManager) {
 		a.ports.diagnostics = compatDiagnostics(mgr)
 	}
 	if a.ports.wsOps == nil {
-		a.ports.wsOps = mgr
+		a.ports.wsOps = compatWorkspaceOps(mgr)
 	}
 	if a.termUI != nil && a.termUI.ctrl == nil {
 		a.termUI.ctrl = mgr
@@ -148,17 +151,25 @@ func compatDiagnostics(mgr *core.WorkspaceManager) DiagnosticsPort {
 	if mgr == nil {
 		return nil
 	}
-	if svc := mgr.Diagnostics(); svc != nil {
+	if svc := server.NewDiagnosticsService(mgr); svc != nil {
 		return svc
 	}
 	return nil
+}
+
+type compatWorkspaceOpsAdapter struct {
+	*core.WorkspaceManager
+	*server.ControlDispatcher
 }
 
 func compatWorkspaceOps(mgr *core.WorkspaceManager) WorkspaceOpsPort {
 	if mgr == nil {
 		return nil
 	}
-	return mgr
+	return compatWorkspaceOpsAdapter{
+		WorkspaceManager:  mgr,
+		ControlDispatcher: server.NewControlDispatcher(mgr),
+	}
 }
 
 func compatTermCtrl(mgr *core.WorkspaceManager) TerminalControlPort {

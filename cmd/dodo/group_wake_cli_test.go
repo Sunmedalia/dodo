@@ -12,6 +12,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/server"
 )
 
 func TestGroupCLIWake(t *testing.T) {
@@ -33,7 +34,7 @@ func TestGroupCLIWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 	defer srv.Close()
 
@@ -119,7 +120,7 @@ func TestGroupCLIHide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 	defer srv.Close()
 

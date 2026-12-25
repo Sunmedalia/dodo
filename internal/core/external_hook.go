@@ -7,7 +7,6 @@ import (
 
 	"dodo/internal/core/events"
 	"dodo/internal/core/hookctrl"
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 )
@@ -75,20 +74,20 @@ func paneSnapshotForHookLocked(ws *Workspace, p *Pane, activeWSID int, now time.
 	return snap
 }
 
-type muxHookHost struct {
-	mx *muxService
+type kernelHookHost struct {
+	k *Kernel
 }
 
-func (h *muxHookHost) ApplyHookTelemetry(req hookctrl.Request, agentName string, cls hookctrl.ExternalHookClassification, now time.Time) (hookctrl.ResolvedTarget, bool) {
-	mx := h.mx
-	m := mx.m
+func (h *kernelHookHost) ApplyHookTelemetry(req hookctrl.Request, agentName string, cls hookctrl.ExternalHookClassification, now time.Time) (hookctrl.ResolvedTarget, bool) {
+	k := h.k
+	m := k.m
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	var explicit *hookctrl.PaneSnapshot
 	if target := strings.TrimSpace(req.Target); target != "" {
-		if ws, p, err := mx.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
+		if ws, p, err := k.resolveTargetRLocked(target); err == nil && ws != nil && p != nil {
 			s := paneSnapshotForHookLocked(ws, p, m.activeWSID, now)
 			explicit = &s
 		}
@@ -194,12 +193,12 @@ func (h *muxHookHost) ApplyHookTelemetry(req hookctrl.Request, agentName string,
 	}, true
 }
 
-func (h *muxHookHost) PublishEvent(ev events.Event) {
-	h.mx.m.publishEvent(ev)
+func (h *kernelHookHost) PublishEvent(ev events.Event) {
+	h.k.m.publishEvent(ev)
 }
 
-func (h *muxHookHost) RefreshReviewAsync(wsID int) {
-	m := h.mx.m
+func (h *kernelHookHost) RefreshReviewAsync(wsID int) {
+	m := h.k.m
 	m.mu.RLock()
 	var rev *ReviewController
 	if ws := m.workspaceByIDLocked(wsID); ws != nil {
@@ -214,74 +213,35 @@ func (h *muxHookHost) RefreshReviewAsync(wsID int) {
 	}
 }
 
-func (h *muxHookHost) PostInbox(msg inbox.Message) inbox.Message {
-	return h.mx.m.PostInbox(msg)
+func (h *kernelHookHost) PostInbox(msg inbox.Message) inbox.Message {
+	return h.k.m.PostInbox(msg)
 }
 
-func (h *muxHookHost) InboxStore() *inbox.Store {
-	return h.mx.m.inbox
+func (h *kernelHookHost) InboxStore() *inbox.Store {
+	return h.k.m.inbox
 }
 
-func (h *muxHookHost) TakePendingGroupContext(paneUID string, req hookctrl.Request) string {
-	return h.mx.m.Groups().takePendingGroupContext(paneUID, muxrpc.HookRequest{
-		Message:   req.Message,
-		SessionID: req.SessionID,
-		Payload:   req.Payload,
-	})
+func (h *kernelHookHost) TakePendingGroupContext(paneUID string, req hookctrl.Request) string {
+	return h.k.m.Groups().takePendingGroupContext(paneUID, req)
 }
 
-func (h *muxHookHost) ClearGroupSessionDigest(paneUID string) {
-	h.mx.m.Groups().clearGroupPaneSessionDigest(paneUID)
+func (h *kernelHookHost) ClearGroupSessionDigest(paneUID string) {
+	h.k.m.Groups().clearGroupPaneSessionDigest(paneUID)
 }
 
-func (h *muxHookHost) NotifyGroupHookStop(paneUID, message string, payload map[string]any) {
-	h.mx.m.Groups().notifyGroupHookStop(paneUID, message, payload)
+func (h *kernelHookHost) NotifyGroupHookStop(paneUID, message string, payload map[string]any) {
+	h.k.m.Groups().notifyGroupHookStop(paneUID, message, payload)
 }
 
-func (h *muxHookHost) EmitChange() {
-	h.mx.m.emitChange()
+func (h *kernelHookHost) EmitChange() {
+	h.k.m.emitChange()
 }
 
 // ProcessExternalHook evaluates and dispatches an external CLI agent lifecycle
-// hook event without daemon wire DTOs.
-func (mx *muxService) ProcessExternalHook(ctx context.Context, req muxrpc.HookRequest) (muxrpc.HookResult, error) {
-	hreq := hookctrl.Request{
-		Target:            req.Target,
-		TargetFromEnv:     req.TargetFromEnv,
-		RequireAgentMatch: req.RequireAgentMatch,
-		Agent:             req.Agent,
-		Event:             req.Event,
-		Tool:              req.Tool,
-		Message:           req.Message,
-		FilePath:          req.FilePath,
-		SessionID:         req.SessionID,
-		CWD:               req.CWD,
-		FromHook:          req.FromHook,
-		DeliverInbox:      req.DeliverInbox,
-		AcceptContext:     req.AcceptContext,
-		Payload:           req.Payload,
+// hook event without daemon or muxrpc DTOs.
+func (k *Kernel) ProcessExternalHook(ctx context.Context, req hookctrl.Request) (hookctrl.Result, error) {
+	if err := k.requireManager(); err != nil {
+		return hookctrl.Result{}, err
 	}
-	if req.PiPolicy != nil {
-		hreq.PiPolicy = &hookctrl.PiPolicyPayload{
-			Fields:     req.PiPolicy.Fields,
-			Incomplete: req.PiPolicy.Incomplete,
-		}
-	}
-	res, err := hookctrl.Process(ctx, &muxHookHost{mx: mx}, hreq)
-	if err != nil {
-		return muxrpc.HookResult{}, err
-	}
-	return muxrpc.HookResult{
-		OK:                res.OK,
-		WorkspaceID:       res.WorkspaceID,
-		PaneID:            res.PaneID,
-		Agent:             res.Agent,
-		State:             res.State,
-		InboxID:           res.InboxID,
-		Decision:          res.Decision,
-		Reason:            res.Reason,
-		Feedback:          res.Feedback,
-		AdditionalContext: res.AdditionalContext,
-		PiPolicyChecked:   res.PiPolicyChecked,
-	}, nil
+	return hookctrl.Process(ctx, &kernelHookHost{k: k}, req)
 }

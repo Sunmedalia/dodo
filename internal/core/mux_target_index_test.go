@@ -43,23 +43,23 @@ func TestFindTabCanonicalRefsRejectLegacyNumericAndAtSyntax(t *testing.T) {
 	// Canonical t<ID>, w<WS>:t<ID>, and tb_<UID> resolve deterministically.
 	for _, tab := range ws.tabs {
 		for _, spec := range []string{"t" + strconv.Itoa(tab.ID), tab.ScopeRef(ws.ID), tab.UID} {
-			if got := mgr.mux().findTabInWorkspaceLocked(ws, spec); got != tab {
+			if got, _ := mgr.Kernel().findTabInWorkspaceStrictRLocked(ws, spec); got != tab {
 				t.Fatalf("canonical spec %q should resolve to tab %d, got %+v", spec, tab.ID, got)
 			}
 		}
 		// Legacy @ID and bare numeric selectors must be rejected.
 		for _, legacy := range []string{"@" + strconv.Itoa(tab.ID), strconv.Itoa(tab.ID)} {
-			if got := mgr.mux().findTabInWorkspaceLocked(ws, legacy); got != nil {
+			if got, _ := mgr.Kernel().findTabInWorkspaceStrictRLocked(ws, legacy); got != nil {
 				t.Fatalf("legacy spec %q must not resolve, got %+v", legacy, got)
 			}
 		}
 	}
 
 	// Unknown refs and titles resolve to nothing.
-	if got := mgr.mux().findTabInWorkspaceLocked(ws, "t99"); got != nil {
+	if got, _ := mgr.Kernel().findTabInWorkspaceStrictRLocked(ws, "t99"); got != nil {
 		t.Fatalf("expected no tab for t99, got %+v", got)
 	}
-	if got := mgr.mux().findTabInWorkspaceLocked(ws, "no-such-title"); got != nil {
+	if got, _ := mgr.Kernel().findTabInWorkspaceStrictRLocked(ws, "no-such-title"); got != nil {
 		t.Fatalf("expected no tab for an unknown title, got %+v", got)
 	}
 }

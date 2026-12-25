@@ -1,10 +1,6 @@
 package core
 
-import (
-	"time"
-
-	"dodo/internal/core/session"
-)
+import "dodo/internal/core/session"
 
 // SessionAutoSaver periodically persists workbench snapshots using debouncing
 // on state changes plus a periodic fallback timer, and supports synchronous
@@ -30,32 +26,6 @@ func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *
 		}, session.AutoSaverOptions{
 			Debounce: defaultSessionDebounce,
 			Periodic: defaultSessionPeriodic,
-		}),
-	}
-}
-
-func newSessionAutoSaverForWorkbench(wb ManagedWorkbench, uiFn func() *WorkbenchUIState, onSaveErr func(error), debounce, periodic time.Duration) *SessionAutoSaver {
-	if wb == nil {
-		return &SessionAutoSaver{}
-	}
-	if debounce <= 0 {
-		debounce = defaultSessionDebounce
-	}
-	if periodic <= 0 {
-		periodic = defaultSessionPeriodic
-	}
-	return &SessionAutoSaver{
-		inner: session.NewAutoSaver(func() error {
-			var ui *WorkbenchUIState
-			if uiFn != nil {
-				ui = uiFn()
-			}
-			_, _, err := wb.SaveWorkbenchSnapshot("", ui)
-			return err
-		}, session.AutoSaverOptions{
-			Debounce:    debounce,
-			Periodic:    periodic,
-			OnSaveError: onSaveErr,
 		}),
 	}
 }

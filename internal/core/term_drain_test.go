@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 	"dodo/internal/workspace"
@@ -297,8 +296,8 @@ func TestOSCNotificationDuringConcurrentSnapshotAndWritersDoesNotDeadlock(t *tes
 		defer wg.Done()
 		for i := 0; i < 40; i++ {
 			_ = mgr.DumpWorkbenchSnapshot(nil)
-			_ = mgr.muxList(daemon.MuxListRequest{})
-			_, _ = mgr.muxCapture(daemon.MuxCaptureRequest{Target: "term"})
+			_ = mgr.Kernel().SnapshotWorkspaces("", "")
+			_, _ = mgr.Kernel().CapturePaneEnriched(KernelCaptureRequest{Target: "term"}, 0, "")
 		}
 	}()
 

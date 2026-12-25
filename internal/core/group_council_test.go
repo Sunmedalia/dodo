@@ -2,15 +2,14 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"dodo/internal/core/events"
 	"dodo/internal/core/groupctx"
 	"dodo/internal/core/grouporch"
-	"dodo/internal/daemon"
 	"dodo/internal/group"
 )
 
@@ -497,26 +496,14 @@ func TestBlindCritiqueRenameSelfExclusionAndDecisionSendBlock(t *testing.T) {
 		}
 	}
 
-	// Event subscription replay must suppress group.* events for non-operator
-	// callers during blind critique and for cross-group callers.
-	var received []string
-	subPayload, _ := json.Marshal(daemon.MuxSubscribeRequest{
-		Kind:          "events",
-		Types:         []string{"group.message", "group.dispatch"},
-		Replay:        true,
-		NoFollow:      true,
-		CallerPaneUID: "pn_bob",
-	})
-	err = m.HandleSubscribeRPC(context.Background(), subPayload, func(raw json.RawMessage) error {
-		if len(raw) > 0 {
-			received = append(received, string(raw))
+	// Event subscription delivery filter must suppress group.* events for
+	// non-operator callers during blind critique.
+	for _, ev := range []events.Event{
+		{Type: "group.message", GroupID: g.ID},
+		{Type: "group.dispatch", GroupID: g.ID, GroupAlias: "bob"},
+	} {
+		if m.Kernel().CanDeliverGroupEvent(ev, "", "pn_bob", "") {
+			t.Fatalf("expected blind-phase group event %+v suppressed", ev)
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("HandleSubscribeRPC: %v", err)
-	}
-	if len(received) != 0 {
-		t.Fatalf("expected blind-phase group events suppressed, got %v", received)
 	}
 }

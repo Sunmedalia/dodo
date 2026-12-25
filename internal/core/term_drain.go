@@ -183,7 +183,7 @@ func (h managerDrainHost) PendingTerminalTabs(wsTarget string) []termctrl.DrainT
 	var tabs []termctrl.DrainTab
 	var filterWS *Workspace
 	if wsTarget != "" {
-		filterWS = m.mux().findWorkspaceByTargetLocked(wsTarget)
+		filterWS = m.Kernel().findWorkspaceByTargetRLocked(wsTarget)
 	}
 	for _, ws := range m.workspaces {
 		if filterWS != nil && ws != filterWS {
@@ -218,7 +218,7 @@ func (h managerDrainHost) ResolvePendingTarget(target string) (termctrl.DrainTar
 	m := h.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	ws, p, err := m.mux().resolveTargetLocked(target)
+	ws, p, err := m.Kernel().resolveTargetRLocked(target)
 	if err != nil || p == nil || p.Kind != PaneTerminal {
 		return termctrl.DrainTarget{}, false
 	}

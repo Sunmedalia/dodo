@@ -14,6 +14,7 @@ import (
 	"dodo/internal/group"
 	"dodo/internal/inbox"
 	o "dodo/internal/orchestration"
+	"dodo/internal/server"
 	"dodo/internal/toolpath"
 )
 
@@ -360,12 +361,12 @@ type SessionPort interface {
 
 // DiagnosticsPort abstracts redacted local health diagnostics queries from TUI.
 type DiagnosticsPort interface {
-	Summary(ctx context.Context, opts core.DiagnosticsOptions) core.DiagnosticsSummary
+	Summary(ctx context.Context, opts server.DiagnosticsOptions) server.DiagnosticsSummary
 }
 
-// DaemonHostPort abstracts the core headless daemon host lifecycle used by tui.App.
+// DaemonHostPort abstracts the server headless daemon host lifecycle used by tui.App.
 type DaemonHostPort interface {
-	SetUIHooks(ui core.DaemonUIHooks)
+	SetUIHooks(ui server.DaemonUIHooks)
 	InstallHandlers()
 	UpdateState(attachedClients int)
 	RequestShutdown(keepSession bool)
@@ -408,8 +409,8 @@ var (
 	_ PopupPort          = (*core.LayoutCommandService)(nil)
 	_ LayoutCommandPort  = (*core.LayoutCommandService)(nil)
 	_ SessionPort        = (*core.SessionService)(nil)
-	_ DiagnosticsPort    = (*core.DiagnosticsService)(nil)
-	_ DaemonHostPort     = (*core.DaemonHost)(nil)
+	_ DiagnosticsPort    = (*server.DiagnosticsService)(nil)
+	_ DaemonHostPort     = (*server.DaemonHost)(nil)
 )
 
 func (a *App) groupPort() GroupPort {

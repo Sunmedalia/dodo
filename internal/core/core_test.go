@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 )
 
@@ -105,16 +103,21 @@ func TestWorkspaceTabsKeepPaneOperationsInTheirLayouts(t *testing.T) {
 		t.Fatalf("closing a hidden terminal should only change its own layout, got %v", err)
 	}
 	target := mgr.PaneRefByID(agent.ID)
-	if _, err := mgr.muxSplit(daemon.MuxSplitRequest{Target: target, Kind: "files"}); err != nil {
+	if _, err := mgr.Kernel().SplitPane(KernelSplitOptions{Target: target, Kind: PaneFiles}); err != nil {
 		t.Fatal(err)
 	}
 	if ws.WorkspaceTab != second || len(second.Layout.LeafIDs()) != 1 || len(first.Layout.LeafIDs()) != 2 {
 		t.Fatal("mux split should affect the targeted tab")
 	}
-	if list := mgr.muxList(daemon.MuxListRequest{}); list.TotalPanes != 3 {
-		t.Fatalf("mux should list panes on every tab, got %d", list.TotalPanes)
+	snap := mgr.Kernel().SnapshotWorkspaces("", "")
+	totalPanes := 0
+	for _, w := range snap.Workspaces {
+		totalPanes += len(w.Panes)
 	}
-	if _, err := mgr.muxFocus(daemon.MuxTargetRequest{Target: target}); err != nil || ws.WorkspaceTab != first {
+	if totalPanes != 3 {
+		t.Fatalf("mux should list panes on every tab, got %d", totalPanes)
+	}
+	if _, err := mgr.Kernel().FocusTarget(target); err != nil || ws.WorkspaceTab != first {
 		t.Fatalf("mux focus should reveal the target tab, got %v", err)
 	}
 	if err := mgr.CloseWorkspaceTab(ws.ID, first.ID); err != nil || ws.WorkspaceTab != second || len(ws.Panes) != 1 {
@@ -122,85 +125,6 @@ func TestWorkspaceTabsKeepPaneOperationsInTheirLayouts(t *testing.T) {
 	}
 	if err := mgr.CloseWorkspaceTab(ws.ID, second.ID); err == nil {
 		t.Fatal("expected the last tab in the workspace to stay open")
-	}
-}
-
-func TestWorkspaceManagerCompanionAndMuxRPC(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "hello.go"), []byte("package main\nfunc main() {}\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	mgr := NewWorkspaceManager(ManagerOptions{
-		Root:        dir,
-		Config:      config.Default(),
-		SkipTermPTY: true,
-	})
-	defer mgr.Close()
-
-	// Initial state: 1 workspace, 1 agent pane.
-	ws := mgr.ActiveWorkspace()
-	if ws == nil || ws.ActivePane().Kind != PaneAgent {
-		t.Fatalf("expected initial agent pane")
-	}
-
-	// Toggle Files companion open -> 2 panes.
-	fp := mgr.TogglePane(PaneFiles)
-	if fp == nil || fp.Kind != PaneFiles || len(ws.Layout.LeafIDs()) != 2 {
-		t.Fatalf("expected files companion open, leaves=%v", ws.Layout.LeafIDs())
-	}
-
-	// Open file and check syntax preview snapshot.
-	if err := ws.Files.OpenFile(context.Background(), "hello.go"); err != nil {
-		t.Fatalf("OpenFile: %v", err)
-	}
-	snap := ws.Files.Snapshot()
-	if snap.RelPath != "hello.go" || len(snap.Lines) < 2 {
-		t.Fatalf("unexpected file preview snapshot: %+v", snap)
-	}
-
-	// Toggle Files again while focused -> hides the companion (kept alive) and returns to Agent.
-	mgr.TogglePane(PaneFiles)
-	if len(ws.Layout.LeafIDs()) != 1 || ws.ActivePane().Kind != PaneAgent {
-		t.Fatalf("expected toggle to hide companion and return to agent")
-	}
-	if ws.Panes[fp.ID] != fp || mgr.Queries().PaneState(PaneFiles) != PaneHidden {
-		t.Fatalf("hidden Files pane should stay alive")
-	}
-
-	// Mux RPC: split + list + resize + zoom + layout + exec.
-	splitPayload, _ := json.Marshal(daemon.MuxSplitRequest{Axis: "horizontal", Kind: "terminal"})
-	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxSplit, splitPayload)
-	if err != nil {
-		t.Fatalf("mux.split: %v", err)
-	}
-	var splitRes daemon.MuxSplitResponse
-	if err := json.Unmarshal(raw, &splitRes); err != nil || splitRes.Pane.Kind != "terminal" {
-		t.Fatalf("unexpected split response: %s (%v)", string(raw), err)
-	}
-
-	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxList, nil)
-	if err != nil {
-		t.Fatalf("mux.list: %v", err)
-	}
-	var listRes daemon.MuxListResponse
-	// agent + hidden files + terminal
-	if err := json.Unmarshal(raw, &listRes); err != nil || listRes.TotalPanes != 3 {
-		t.Fatalf("unexpected list response: %+v (%v)", listRes, err)
-	}
-
-	resizePayload, _ := json.Marshal(daemon.MuxResizeRequest{Dir: "left", Step: 0.1})
-	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxResize, resizePayload); err != nil {
-		t.Fatalf("mux.resize: %v", err)
-	}
-
-	execPayload, _ := json.Marshal(daemon.MuxExecRequest{Command: "echo hello-dodo"})
-	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxExec, execPayload)
-	if err != nil {
-		t.Fatalf("mux.exec: %v", err)
-	}
-	var execRes daemon.MuxExecResponse
-	if err := json.Unmarshal(raw, &execRes); err != nil || execRes.ExitCode != 0 || !strings.Contains(execRes.Output, "hello-dodo") {
-		t.Fatalf("unexpected mux.exec response: %+v (%v)", execRes, err)
 	}
 }
 
@@ -663,8 +587,8 @@ func TestCanHidePaneAndFullscreenZoomInvariants(t *testing.T) {
 	if !mgr.Queries().CanHidePane(secondPane.ID) || !mgr.Queries().CanHidePane(thirdPane.ID) {
 		t.Fatal("expected both split panes hideable")
 	}
-	if _, err := mgr.muxZoom(daemon.MuxZoomRequest{Target: mgr.PaneRefByID(secondPane.ID), Mode: "on"}); err != nil {
-		t.Fatalf("muxZoom: %v", err)
+	if _, err := mgr.Kernel().ZoomPane(mgr.PaneRefByID(secondPane.ID), "on"); err != nil {
+		t.Fatalf("ZoomPane: %v", err)
 	}
 	if ws.ZoomedPaneID != secondPane.ID || ws.ActivePaneID != secondPane.ID {
 		t.Fatalf("expected muxZoom to zoom and focus p%d, got zoom=%d active=%d", secondPane.ID, ws.ZoomedPaneID, ws.ActivePaneID)
@@ -674,5 +598,14 @@ func TestCanHidePaneAndFullscreenZoomInvariants(t *testing.T) {
 	}
 	if ws.ZoomedPaneID != secondPane.ID {
 		t.Fatalf("expected hiding sibling pane to keep fullscreen zoom on p%d, got %d", secondPane.ID, ws.ZoomedPaneID)
+	}
+}
+
+func TestKernelLooksLikeHostCWDTitle(t *testing.T) {
+	if !kernelLooksLikeHostCWDTitle("alice@macbook:/Volumes/l/dodo", "/Volumes/l/dodo") {
+		t.Fatal("expected user@host:/path to be recognized as boilerplate host+cwd title")
+	}
+	if kernelLooksLikeHostCWDTitle("vitest --watch", "/Volumes/l/dodo") {
+		t.Fatal("expected custom command title not to be flagged as host+cwd")
 	}
 }

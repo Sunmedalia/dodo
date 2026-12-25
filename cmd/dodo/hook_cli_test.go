@@ -13,6 +13,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/server"
 )
 
 func TestHookCLIConfigAndInstallUninstallRoundTrip(t *testing.T) {
@@ -175,7 +176,7 @@ func TestHookCLIEmitEndToEndWithDaemonAndDenyDecision(t *testing.T) {
 	defer mgr.Close()
 	termPane := mgr.FocusKind(core.PaneTerminal)
 	termRef := mgr.PaneRefByID(termPane.ID)
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 
 	// 1. Claude Code stdin JSON -> triggers configured PreToolUse deny hook -> exit 0 + Claude permissionDecision JSON.
@@ -327,7 +328,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	defer mgr.Close()
 	termPane := mgr.FocusKind(core.PaneTerminal)
 	termRef := mgr.PaneRefByID(termPane.ID)
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 
 	// 1. AGY camelCase PreToolUse -> exit 0 + protojson {"decision":"deny","reason":...}
@@ -428,7 +429,7 @@ func TestHookCLIAGYProtocolAndPiOpenCodeEmit(t *testing.T) {
 	}
 
 	// 4. `dodo mux events --timeout` exits with unified timeout code 124 (matching `mux wait`).
-	srv.SetSubscribeHandler(mgr.HandleSubscribeRPC)
+	srv.SetSubscribeHandler(server.NewControlDispatcher(mgr).HandleSubscribeRPC)
 	out.Reset()
 	code, err = cli.MuxCmdEvents(cli.MuxGlobalOpts{SocketPath: sockPath, JSON: true}, []string{"--types", "agent.permission", "--timeout", "80ms"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != cli.MuxExitTimeout {

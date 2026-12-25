@@ -10,6 +10,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/server"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -491,10 +492,10 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
-// daemonUIHooks exposes App presentation callbacks to core.DaemonHost so RPC
-// handling, shutdown checks, and auto-saving live in core without duplicating logic.
-func (a *App) daemonUIHooks() core.DaemonUIHooks {
-	return core.DaemonUIHooks{
+// daemonUIHooks exposes App presentation callbacks to server.DaemonHost so RPC
+// handling, shutdown checks, and auto-saving live in server without duplicating logic.
+func (a *App) daemonUIHooks() server.DaemonUIHooks {
+	return server.DaemonUIHooks{
 		AttachedClients: a.attachedClientCount,
 		SyncAttention: func(attachedClients int) (int, int) {
 			if attachedClients == 0 {

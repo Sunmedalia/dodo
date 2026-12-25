@@ -12,6 +12,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/server"
 )
 
 func TestGroupCLICritiqueAndCouncil(t *testing.T) {
@@ -50,7 +51,7 @@ func TestGroupCLICritiqueAndCouncil(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 
 	run := func(args ...string) (int, string, error) {
