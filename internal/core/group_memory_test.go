@@ -35,7 +35,7 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 		t.Helper()
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		_, p, err := m.mux().resolveTargetLocked(uid)
+		_, p, err := m.Kernel().resolveTargetRLocked(uid)
 		if err != nil || p == nil || p.Agent == nil {
 			t.Fatal("missing agent", err)
 		}
@@ -196,7 +196,7 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 	}
 	// A turn accepted by sendTurn can still fail during async initialization.
 	m.mu.RLock()
-	_, pane, err := m.mux().resolveTargetLocked(got.PaneUID)
+	_, pane, err := m.Kernel().resolveTargetRLocked(got.PaneUID)
 	m.mu.RUnlock()
 	if err != nil || pane == nil || pane.Agent == nil {
 		t.Fatal("missing reopened pane", err)

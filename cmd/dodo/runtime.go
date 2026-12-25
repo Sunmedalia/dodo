@@ -16,6 +16,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/server"
 	"dodo/internal/terminal"
 	"dodo/internal/tui"
 	"dodo/internal/tui/attach"
@@ -100,7 +101,7 @@ func runStandalone(cfg config.Config, target, resumeID string) error {
 	})
 	defer mgr.Close()
 
-	startupToast := core.ApplyStartupResume(mgr, resumeID)
+	startupToast := server.ApplyStartupResume(mgr, resumeID)
 	app := tui.New(tui.AppOptions{
 		Manager:      mgr,
 		Config:       cfg,
@@ -337,7 +338,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 	}
 
 	if opts.NoTUI {
-		var hostPtr atomic.Pointer[core.DaemonHost]
+		var hostPtr atomic.Pointer[server.DaemonHost]
 		mgr := core.NewWorkspaceManager(core.ManagerOptions{
 			Root:                  root,
 			Config:                cfg,
@@ -355,7 +356,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 		})
 		defer mgr.Close()
 
-		restore := core.RestoreStartupSession(context.Background(), mgr, cfg, core.StartupRestoreOptions{
+		restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
 			NoSession:    opts.NoSession,
 			ForceRestore: opts.RestoreSession,
 			Headless:     true,
@@ -371,7 +372,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 		srv.SetBuildIdentity(buildID, daemon.CurrentBinaryHash())
 		defer srv.Close()
 
-		host := core.NewDaemonHost(core.DaemonHostOptions{
+		host := server.NewDaemonHost(server.DaemonHostOptions{
 			Manager:                   mgr,
 			Server:                    srv,
 			Config:                    cfg,
@@ -423,7 +424,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 	})
 	defer mgr.Close()
 
-	restore := core.RestoreStartupSession(context.Background(), mgr, cfg, core.StartupRestoreOptions{
+	restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
 		NoSession:    opts.NoSession,
 		ForceRestore: opts.RestoreSession,
 		Headless:     opts.Headless,
@@ -465,7 +466,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 	return app.RunDaemon(context.Background())
 }
 
-func logHeadlessRestoreSummary(w *os.File, prefix string, restore core.StartupRestoreResult) {
+func logHeadlessRestoreSummary(w *os.File, prefix string, restore server.StartupRestoreResult) {
 	if w == nil {
 		return
 	}

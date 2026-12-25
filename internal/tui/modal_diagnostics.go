@@ -7,9 +7,10 @@ import (
 	"time"
 
 	"dodo/internal/core"
+	"dodo/internal/server"
 )
 
-func formatDiagnosticsLines(d core.DiagnosticsSummary) []string {
+func formatDiagnosticsLines(d server.DiagnosticsSummary) []string {
 	ver := strings.TrimSpace(d.Version)
 	if ver == "" {
 		ver = "unknown"
@@ -86,7 +87,7 @@ func (c *modalController) openDiagnosticsModal() {
 		lastExit = a.lastSessionExitErr.Load()
 	}
 	diagCtx, diagCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	d := dp.Summary(diagCtx, core.DiagnosticsOptions{
+	d := dp.Summary(diagCtx, server.DiagnosticsOptions{
 		Version:     a.version,
 		LastExitErr: lastExit,
 	})

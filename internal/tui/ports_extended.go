@@ -9,6 +9,7 @@ import (
 	"dodo/internal/daemon"
 	gitservice "dodo/internal/git"
 	"dodo/internal/review"
+	"dodo/internal/server"
 	"dodo/internal/terminal"
 )
 
@@ -256,8 +257,8 @@ type TerminalTabPort interface {
 var (
 	_ WorkspaceLifecyclePort = (*core.WorkspaceManager)(nil)
 	_ TabOpsPort             = (*core.WorkspaceManager)(nil)
-	_ WorkspaceScriptPort    = (*core.WorkspaceManager)(nil)
-	_ WorkspaceOpsPort       = (*core.WorkspaceManager)(nil)
+	_ WorkspaceScriptPort    = (*server.ControlDispatcher)(nil)
+	_ WorkspaceOpsPort       = compatWorkspaceOpsAdapter{}
 	_ TerminalControlPort    = (*core.WorkspaceManager)(nil)
 	_ NavigationPort         = (*core.WorkspaceManager)(nil)
 	_ BranchSyncPort         = (*core.WorkspaceManager)(nil)

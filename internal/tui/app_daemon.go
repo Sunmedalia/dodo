@@ -12,8 +12,8 @@ import (
 
 	"dodo/internal/clipboard"
 	"dodo/internal/config"
-	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/server"
 	"dodo/internal/tui/attach"
 	"github.com/gdamore/tcell/v3"
 )
@@ -255,7 +255,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 	defer detachAllClients(daemon.DetachShutdown)
 
 	if a.host == nil && a.mgr != nil {
-		a.host = core.NewDaemonHost(core.DaemonHostOptions{
+		a.host = server.NewDaemonHost(server.DaemonHostOptions{
 			Manager:                   a.mgr,
 			Server:                    a.daemon,
 			Config:                    a.cfg,

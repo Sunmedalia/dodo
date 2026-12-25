@@ -111,7 +111,7 @@ func (m *WorkspaceManager) applyPaneRenameLocked(p *Pane, trimmed string) {
 			}
 			t.VTMu.Lock()
 			t.CustomTitle = false
-			if t.Session != nil && t.Session.Title != "" && !looksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
+			if t.Session != nil && t.Session.Title != "" && !kernelLooksLikeHostCWDTitle(t.Session.Title, t.Session.CWD) {
 				t.Title = t.Session.Title
 			} else {
 				t.Title = fallback

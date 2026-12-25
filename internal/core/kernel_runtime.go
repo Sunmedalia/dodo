@@ -4,12 +4,21 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/events"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 )
+
+// KernelAgentPane pairs a pane's workspace/pane identity with its thread-safe AgentController.
+type KernelAgentPane struct {
+	WorkspaceID int
+	PaneID      int
+	Agent       *AgentController
+}
 
 // --- Terminal Drain, Environment, Live Safe Handles ---
 
@@ -204,6 +213,64 @@ func (k *Kernel) WorkspacePrimaryAgent(wsID int) (*AgentController, bool) {
 		}
 	}
 	return nil, false
+}
+
+// AgentPanes returns a lock-free snapshot of all live native AgentController panes.
+func (k *Kernel) AgentPanes() []KernelAgentPane {
+	if k == nil || k.m == nil {
+		return nil
+	}
+	k.m.mu.RLock()
+	defer k.m.mu.RUnlock()
+	var out []KernelAgentPane
+	for _, ws := range k.m.workspaces {
+		for _, tab := range ws.tabs {
+			for _, id := range tab.allPaneIDs() {
+				if p := ws.Panes[id]; p != nil && p.Agent != nil {
+					out = append(out, KernelAgentPane{
+						WorkspaceID: ws.ID,
+						PaneID:      p.ID,
+						Agent:       p.Agent,
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// WorkspaceReview resolves wsID (or the active workspace when wsID <= 0) and
+// returns its ID, root path, and thread-safe ReviewController.
+func (k *Kernel) WorkspaceReview(wsID int) (int, string, *ReviewController, error) {
+	if err := k.requireManager(); err != nil {
+		return 0, "", nil, err
+	}
+	k.m.mu.RLock()
+	defer k.m.mu.RUnlock()
+	var ws *Workspace
+	if wsID > 0 {
+		ws = k.findWorkspaceByIDRLocked(wsID)
+		if ws == nil {
+			return 0, "", nil, appport.NewError(appport.CodeNotFound, fmt.Sprintf("workspace %d not found", wsID))
+		}
+	} else {
+		ws = k.activeWorkspaceRLocked()
+		if ws == nil {
+			return 0, "", nil, appport.NewError(appport.CodeNotFound, "no active workspace")
+		}
+	}
+	return ws.ID, ws.Root, ws.Review, nil
+}
+
+// SetInjectCooldown configures the minimum cooldown between hook inbox context
+// injections (used by tests to verify injection cadence without sleeping).
+func (k *Kernel) SetInjectCooldown(d time.Duration) {
+	if k == nil || k.m == nil {
+		return
+	}
+	k.m.mu.Lock()
+	k.m.injectCooldown = d
+	k.m.mu.Unlock()
 }
 
 // WorkspaceRootMap returns a snapshot mapping cleaned (and symlink-resolved)

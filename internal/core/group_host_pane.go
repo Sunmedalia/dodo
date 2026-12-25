@@ -10,7 +10,6 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/grouporch"
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -27,7 +26,7 @@ func (h *managerGroupPaneHost) ResolvePane(ref string) (grouporch.PaneInfo, bool
 	}
 	h.m.mu.RLock()
 	defer h.m.mu.RUnlock()
-	ws, p, err := h.m.mux().resolveTargetLocked(ref)
+	ws, p, err := h.m.Kernel().resolveTargetRLocked(ref)
 	if err != nil || p == nil || ws == nil {
 		return grouporch.PaneInfo{}, false
 	}
@@ -275,7 +274,7 @@ func (h *managerGroupPaneHost) CloseGroupOwnedPanes(groupID string) {
 
 func (h *managerGroupPaneHost) SetPaneCustomTitle(paneUID, title string) {
 	h.m.mu.Lock()
-	if _, p, err := h.m.mux().resolveTargetLocked(paneUID); err == nil && p != nil {
+	if _, p, err := h.m.Kernel().resolveTargetRLocked(paneUID); err == nil && p != nil {
 		p.CustomTitle = title
 	}
 	h.m.mu.Unlock()
@@ -283,7 +282,7 @@ func (h *managerGroupPaneHost) SetPaneCustomTitle(paneUID, title string) {
 
 func (h *managerGroupPaneHost) ClearPaneOwnerGroup(paneUID, groupID string) {
 	h.m.mu.Lock()
-	if _, p, err := h.m.mux().resolveTargetLocked(paneUID); err == nil && p != nil && p.OwnerGroupID == groupID {
+	if _, p, err := h.m.Kernel().resolveTargetRLocked(paneUID); err == nil && p != nil && p.OwnerGroupID == groupID {
 		p.OwnerGroupID = ""
 	}
 	h.m.mu.Unlock()
@@ -338,7 +337,7 @@ func (h *managerGroupPaneHost) GroupSessionOwnerID(paneID int) string {
 func (h *managerGroupPaneHost) HideGroupSession(id int, groupID, groupTitle string) error {
 	m := h.m
 	m.mu.Lock()
-	ws, p, err := m.mux().findPaneByIDLocked(id)
+	ws, p, err := m.Kernel().findPaneByIDRLocked(id)
 	if err != nil {
 		m.mu.Unlock()
 		return err
@@ -415,7 +414,7 @@ func (h *managerGroupPaneHost) HideGroupSession(id int, groupID, groupTitle stri
 
 func (h *managerGroupPaneHost) MarkRestoredMemberPane(paneUID, groupID string, managedHidden bool) {
 	h.m.mu.Lock()
-	if _, p, err := h.m.mux().resolveTargetLocked(paneUID); err == nil && p != nil {
+	if _, p, err := h.m.Kernel().resolveTargetRLocked(paneUID); err == nil && p != nil {
 		p.OwnerGroupID = groupID
 		if managedHidden && p.tab != nil {
 			if i := p.tab.hiddenIndex(p.ID); i >= 0 {
@@ -433,11 +432,11 @@ type managerGroupTerminalIOHost struct {
 }
 
 func (h *managerGroupTerminalIOHost) CapturePane(req grouporch.PaneCaptureRequest) (grouporch.PaneCaptureResult, error) {
-	capRes, err := h.m.mux().CapturePaneDomain(muxrpc.CaptureRequest{
+	capRes, err := h.m.Kernel().CapturePaneEnriched(KernelCaptureRequest{
 		Target:          req.Target,
 		ScrollbackLines: req.ScrollbackLines,
 		JoinWrapped:     req.JoinWrapped,
-	})
+	}, 0, "")
 	if err != nil {
 		return grouporch.PaneCaptureResult{}, err
 	}
@@ -448,18 +447,18 @@ func (h *managerGroupTerminalIOHost) CapturePane(req grouporch.PaneCaptureReques
 	return grouporch.PaneCaptureResult{
 		Text:               capRes.Text,
 		Lines:              capRes.Lines,
-		Kind:               paneKindToGroupOrch(PaneKind(capRes.Kind)),
-		Exited:             capRes.Exited,
-		Blocked:            capRes.Blocked,
-		Idle:               capRes.Idle,
-		ExternalAgent:      capRes.ExternalAgent,
-		ExternalAgentState: capRes.ExternalAgentState,
+		Kind:               paneKindToGroupOrch(capRes.Info.Kind),
+		Exited:             capRes.Info.Exited,
+		Blocked:            capRes.Info.Blocked,
+		Idle:               capRes.Info.Idle,
+		ExternalAgent:      capRes.Info.ExternalAgent,
+		ExternalAgentState: capRes.Info.ExternalAgentState,
 		DetectedAgentID:    detID,
 	}, nil
 }
 
 func (h *managerGroupTerminalIOHost) WaitPaneWithOutput(ctx context.Context, req grouporch.PaneWaitRequest, onOutput func(string) bool) (grouporch.PaneWaitResult, error) {
-	wr, err := h.m.mux().waitPaneWithOutput(ctx, muxrpc.WaitRequest{
+	wr, err := h.m.Kernel().WaitPane(ctx, KernelWaitRequest{
 		Target:               req.Target,
 		Idle:                 req.Idle,
 		Blocked:              req.Blocked,
@@ -477,7 +476,7 @@ func (h *managerGroupTerminalIOHost) WaitPaneWithOutput(ctx context.Context, req
 		HasPreEventSeq:       req.HasPreEventSeq,
 	}, onOutput)
 	if err != nil {
-		var wte *muxrpc.WaitTimeoutError
+		var wte *KernelWaitTimeoutError
 		if errors.As(err, &wte) && wte != nil {
 			return grouporch.PaneWaitResult{}, appport.WrapError(appport.CodeTimeout, wte.Error(), err)
 		}
@@ -502,7 +501,7 @@ func (h *managerGroupTerminalIOHost) CaptureTerminalScreen(paneUID string, sessi
 	}
 	h.m.mu.RLock()
 	defer h.m.mu.RUnlock()
-	_, p, err := h.m.mux().resolveTargetLocked(paneUID)
+	_, p, err := h.m.Kernel().resolveTargetRLocked(paneUID)
 	if err != nil || p == nil {
 		return nil, false
 	}
@@ -521,7 +520,7 @@ func (h *managerGroupTerminalIOHost) ClearExternalSessionID(paneUID string, prev
 		return
 	}
 	h.m.mu.RLock()
-	_, p, err := h.m.mux().resolveTargetLocked(paneUID)
+	_, p, err := h.m.Kernel().resolveTargetRLocked(paneUID)
 	h.m.mu.RUnlock()
 	if err != nil || p == nil {
 		return

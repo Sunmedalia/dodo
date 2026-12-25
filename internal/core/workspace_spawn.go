@@ -196,7 +196,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		isDispatchedWorker := envVarValue(termOpts.ExtraEnv, "DODO_DISPATCH_ID") != ""
 		p.Agent.ConfigureToolScope(isGroupMember, false, isDispatchedWorker)
 		p.Agent.SetCommandPIDHook(func(pid int) func() {
-			return m.Groups().registerAgentCmdPID(pid, paneUID)
+			return m.Groups().RegisterAgentCmdPID(pid, paneUID)
 		})
 		p.Agent.SetInboxHandler(func(ctx context.Context, req agentport.InboxRequest) (string, error) {
 			agName := config.NativeAgentID

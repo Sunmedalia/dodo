@@ -13,12 +13,12 @@ func (s *LayoutCommandService) SwapPanes(paneAID, paneBID int) error {
 	}
 	m := s.m
 	m.mu.Lock()
-	wsA, pA, err := m.mux().findPaneByIDLocked(paneAID)
+	wsA, pA, err := m.Kernel().findPaneByIDRLocked(paneAID)
 	if err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	wsB, pB, err := m.mux().findPaneByIDLocked(paneBID)
+	wsB, pB, err := m.Kernel().findPaneByIDRLocked(paneBID)
 	if err != nil {
 		m.mu.Unlock()
 		return err

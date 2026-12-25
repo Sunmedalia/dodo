@@ -14,6 +14,7 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/groupmcp"
+	"dodo/internal/server"
 )
 
 func TestMCPGroupEndToEndAndAuth(t *testing.T) {
@@ -40,7 +41,7 @@ func TestMCPGroupEndToEndAndAuth(t *testing.T) {
 		t.Fatalf("daemon.NewServer: %v", err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 
 	eng, err := mgr.GroupEngine()

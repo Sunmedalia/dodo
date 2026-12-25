@@ -1,9 +1,6 @@
 package core
 
-import (
-	"dodo/internal/core/inboxsvc"
-	"dodo/internal/core/muxrpc"
-)
+import "dodo/internal/core/inboxsvc"
 
 // Re-export InboxService, ports, and delivery tracking types from
 // internal/core/inboxsvc so all internal/core and external callers remain
@@ -26,8 +23,6 @@ const (
 	DeliveryAcked          = inboxsvc.DeliveryAcked
 	DeliveryCompleted      = inboxsvc.DeliveryCompleted
 )
-
-var _ muxrpc.InboxBackend = (*InboxService)(nil)
 
 // NewInboxService constructs an InboxService backed by injected ports.
 func NewInboxService(opts InboxServiceOptions) *InboxService {

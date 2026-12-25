@@ -50,6 +50,7 @@ type KernelPaneInfo struct {
 	ExternalAgentState     string
 	ExternalAgentMsg       string
 	ExternalAgentUpdatedMs int64
+	ExternalAgentStale     bool
 	DetectedAgent          *DetectedTerminalAgent
 	Blocked                bool
 	BlockSource            string
@@ -602,10 +603,10 @@ func kernelComputeUnifiedPaneState(info KernelPaneInfo) string {
 		if info.Exited {
 			return "exited"
 		}
-		if info.Blocked || info.ExternalAgentState == "permission" {
+		if info.Blocked || (info.ExternalAgentState == "permission" && !info.ExternalAgentStale) {
 			return "blocked"
 		}
-		if info.ExternalAgent != "" && info.ExternalAgentState != "" {
+		if info.ExternalAgent != "" && info.ExternalAgentState != "" && !info.ExternalAgentStale {
 			return info.ExternalAgentState
 		}
 		if info.DetectedAgent != nil && info.DetectedAgent.Agent != "" {

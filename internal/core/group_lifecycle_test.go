@@ -267,7 +267,7 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 		t.Helper()
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		_, p, err := m.mux().resolveTargetLocked(uid)
+		_, p, err := m.Kernel().resolveTargetRLocked(uid)
 		if err != nil || p == nil || p.Agent == nil {
 			t.Fatal("missing agent", err)
 		}

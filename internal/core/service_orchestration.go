@@ -9,10 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/core/orchsvc"
 	gitservice "dodo/internal/git"
 	"dodo/internal/terminal"
@@ -71,7 +69,7 @@ func (m *WorkspaceManager) WorkerPaneID(uid string) int {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, p, err := m.mux().resolveTargetLocked(uid)
+	_, p, err := m.Kernel().resolveTargetRLocked(uid)
 	if err != nil {
 		return 0
 	}
@@ -83,8 +81,7 @@ func (s *OrchestrationService) Orchestrate(ctx context.Context, req orchsvc.Requ
 	if s == nil || s.Service == nil {
 		return orchsvc.Response{}, errors.New("orchestration service unavailable")
 	}
-	out, err := s.Service.Orchestrate(ctx, req)
-	return out, mapOrchDomainErr(err)
+	return s.Service.Orchestrate(ctx, req)
 }
 
 // Resume triggers lazy orchestration engine recovery if an orchestration DB exists.
@@ -125,8 +122,7 @@ func (s *OrchestrationService) runGit(ctx context.Context, e *orchsvc.Engine, q 
 	if s == nil || s.Service == nil {
 		return orchsvc.Response{}, errors.New("orchestration service unavailable")
 	}
-	out, err := s.Service.RunGit(ctx, e, q)
-	return out, mapOrchDomainErr(err)
+	return s.Service.RunGit(ctx, e, q)
 }
 
 func (s *OrchestrationService) refreshRunsVerificationStaleness(ctx context.Context, e *orchsvc.Engine, runs []*orchsvc.Run, activeOnly bool) {
@@ -134,17 +130,6 @@ func (s *OrchestrationService) refreshRunsVerificationStaleness(ctx context.Cont
 		return
 	}
 	s.Service.RefreshRunsVerificationStaleness(ctx, e, runs, activeOnly)
-}
-
-func mapOrchDomainErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ae *appport.AppError
-	if errors.As(err, &ae) && ae != nil {
-		return muxrpc.MapDomainError(err)
-	}
-	return err
 }
 
 func envVarValue(env []string, key string) string {
@@ -315,7 +300,7 @@ func (w *managerWorkerLauncher) LaunchWorker(ctx context.Context, req orchsvc.Wo
 	m.mu.RLock()
 	root := m.root
 	if req.Coordinator != "" {
-		if caller, _, e := m.mux().resolveTargetLocked(req.Coordinator); e == nil {
+		if caller, _, e := m.Kernel().resolveTargetRLocked(req.Coordinator); e == nil {
 			ws = caller
 			root = caller.Root
 		} else if req.WorktreeMode == "current" || req.WorktreeMode == "new-child" {
@@ -326,7 +311,7 @@ func (w *managerWorkerLauncher) LaunchWorker(ctx context.Context, req orchsvc.Wo
 		ws = m.activeWorkspaceLocked()
 	}
 	if strings.HasPrefix(req.WorktreeMode, "existing:") {
-		ws, err = m.mux().resolveWorkspaceTargetLocked(strings.TrimPrefix(req.WorktreeMode, "existing:"))
+		ws, err = m.Kernel().resolveWorkspaceTargetRLocked(strings.TrimPrefix(req.WorktreeMode, "existing:"))
 	}
 	m.mu.RUnlock()
 	if err != nil {
@@ -405,7 +390,7 @@ func (w *managerWorkerLauncher) target(uid string) (*AgentController, *terminal.
 	m := w.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, p, err := m.mux().resolveTargetLocked(uid)
+	_, p, err := m.Kernel().resolveTargetRLocked(uid)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -489,7 +474,7 @@ func (w *managerWorkerLauncher) WakeWorker(ctx context.Context, uid, msg string)
 	// Capture mutable VT state under the same lock as terminal rendering.
 	m := w.m
 	m.mu.RLock()
-	_, p, err := m.mux().resolveTargetLocked(uid)
+	_, p, err := m.Kernel().resolveTargetRLocked(uid)
 	if err != nil || p.ActiveTerminal() == nil {
 		m.mu.RUnlock()
 		return false

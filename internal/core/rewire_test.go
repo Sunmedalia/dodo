@@ -18,7 +18,6 @@ import (
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
@@ -522,7 +521,7 @@ func TestMuxCaptureBoundedDrainAndPostUnlockNotifications(t *testing.T) {
 	// Allow generous headroom under -race on contended CI runners where feeding 1 MiB into the VT takes several seconds.
 	done := make(chan error, 1)
 	go func() {
-		_, err := mgr.muxCapture(daemon.MuxCaptureRequest{Target: mgr.PaneRefByID(tp.ID)})
+		_, err := mgr.Kernel().CapturePaneEnriched(KernelCaptureRequest{Target: mgr.PaneRefByID(tp.ID)}, 0, "")
 		done <- err
 	}()
 	select {

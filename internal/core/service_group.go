@@ -5,9 +5,8 @@ import (
 	"errors"
 	"sync"
 
-	"dodo/internal/appport"
 	"dodo/internal/core/grouporch"
-	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/hookctrl"
 	"dodo/internal/core/orchsvc"
 	"dodo/internal/core/ports"
 	"dodo/internal/group"
@@ -86,35 +85,22 @@ func (m *WorkspaceManager) Groups() *GroupService {
 	return m.groupSvc
 }
 
-func mapGroupDomainErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ae *appport.AppError
-	if errors.As(err, &ae) && ae != nil {
-		return muxrpc.MapDomainError(err)
-	}
-	return err
-}
-
 // Group executes a group request for an in-process caller (peerPID = 0).
 func (s *GroupService) Group(ctx context.Context, req group.Request) (group.Response, error) {
 	svc := s.init()
 	if svc == nil {
 		return group.Response{}, errGroupServiceUnavailable
 	}
-	out, err := svc.Group(ctx, req)
-	return out, mapGroupDomainErr(err)
+	return svc.Group(ctx, req)
 }
 
-// GroupWithPeerPID implements muxrpc.GroupControlService using the transport peer PID.
+// GroupWithPeerPID executes a group request using the transport peer PID.
 func (s *GroupService) GroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
 	svc := s.init()
 	if svc == nil {
 		return group.Response{}, errGroupServiceUnavailable
 	}
-	out, err := svc.GroupWithPeerPID(ctx, peerPID, req)
-	return out, mapGroupDomainErr(err)
+	return svc.GroupWithPeerPID(ctx, peerPID, req)
 }
 
 // DeleteGroup stops active dispatches, deletes the group, and publishes group.deleted.
@@ -123,8 +109,7 @@ func (s *GroupService) DeleteGroup(ref string) (group.Group, error) {
 	if svc == nil {
 		return group.Group{}, errGroupServiceUnavailable
 	}
-	out, err := svc.DeleteGroup(ref)
-	return out, mapGroupDomainErr(err)
+	return svc.DeleteGroup(ref)
 }
 
 // --- Unexported core-internal compatibility hooks ---
@@ -176,7 +161,7 @@ func (s *GroupService) groupCallerInfo(store *group.Store, req group.Request) ([
 	return svc.GroupCallerInfo(store, req)
 }
 
-func (s *GroupService) takePendingGroupContext(uid string, req muxrpc.HookRequest) string {
+func (s *GroupService) takePendingGroupContext(uid string, req hookctrl.Request) string {
 	if svc := s.init(); svc != nil {
 		return svc.TakePendingGroupContext(uid, grouporch.HookRequest{
 			Message:   req.Message,
@@ -237,7 +222,9 @@ func (s *GroupService) groupTools(paneUID string) []AgentHostTool {
 	return nil
 }
 
-func (s *GroupService) registerAgentCmdPID(pid int, paneUID string) func() {
+// RegisterAgentCmdPID registers an active host command PID owned by paneUID
+// for Unix peer-credential identity resolution and returns a cleanup callback.
+func (s *GroupService) RegisterAgentCmdPID(pid int, paneUID string) func() {
 	if svc := s.init(); svc != nil {
 		return svc.RegisterAgentCmdPID(pid, paneUID)
 	}

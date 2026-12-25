@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
 )
 
 func TestWorkbenchSnapshotRoundTripHiddenPanesCWDsAndWorktree(t *testing.T) {
@@ -54,15 +53,15 @@ func TestWorkbenchSnapshotRoundTripHiddenPanesCWDsAndWorktree(t *testing.T) {
 	ws1.WorkspaceTab.SyncInput = true
 
 	// Add a second workspace tab with Files pane open to README.md.
-	if _, err := mgr.muxNewTab(daemon.MuxNewTabRequest{Title: "review", Kind: "files"}); err != nil {
-		t.Fatalf("muxNewTab failed: %v", err)
+	if _, _, err := mgr.Kernel().CreateTab(KernelCreateTabOptions{Title: "review", Kind: PaneFiles}); err != nil {
+		t.Fatalf("CreateTab failed: %v", err)
 	}
 	if fp := ws1.ActivePane(); fp != nil && fp.Files != nil {
 		_ = fp.Files.OpenFile(context.Background(), "README.md")
 	}
 	// Switch back to tab 1 so tab 1 is active.
-	if _, err := mgr.muxSwitchTab(daemon.MuxSwitchTabRequest{Tab: "t1"}); err != nil {
-		t.Fatalf("muxSwitchTab failed: %v", err)
+	if _, err := mgr.Kernel().SwitchTab("", "t1"); err != nil {
+		t.Fatalf("SwitchTab failed: %v", err)
 	}
 
 	// Workspace 2: attach existing worktree directory.

@@ -3,7 +3,6 @@ package core
 import (
 	"strings"
 
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/core/session"
 )
 
@@ -16,8 +15,6 @@ type (
 	SessionService        = session.SessionService
 	SnapshotLoadMetadata  = session.LoadMetadata
 )
-
-var _ muxrpc.SessionBackend = (*SessionService)(nil)
 
 // NewSessionService constructs a SessionService wired with narrow ports.
 func NewSessionService(opts SessionServiceOptions) *SessionService {
@@ -62,7 +59,7 @@ func (w managerSessionWorkbench) CheckBusyForRestore() (bool, string) {
 	defer w.m.mu.RUnlock()
 	for _, ws := range w.m.workspaces {
 		for _, p := range ws.Panes {
-			if busy, reason := paneBusyForMuxLocked(p); busy {
+			if busy, reason := kernelPaneBusyRLocked(p); busy {
 				return true, reason
 			}
 		}

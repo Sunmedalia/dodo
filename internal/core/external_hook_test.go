@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/hookctrl"
 )
 
 func TestClassifyExternalHookEvent(t *testing.T) {
@@ -70,19 +70,15 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 	defer unsub()
 
 	// 1. Report PreToolUse from Claude Code -> marks terminal pane running in stats & sidebar.
-	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+	resp, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PreToolUse",
 		Tool:    "Bash",
 		Message: "go test ./...",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("mux.hook PreToolUse failed: %v", err)
-	}
-	var resp daemon.MuxHookResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		t.Fatal(err)
 	}
 	if !resp.OK || resp.PaneID != termPane.ID || resp.State != "running" {
 		t.Fatalf("unexpected hook response: %+v", resp)
@@ -95,13 +91,13 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 	}
 
 	// 2. Report PermissionRequest -> increments pending permissions and makes JumpToPendingPermission find the terminal pane.
-	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+	if _, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PermissionRequest",
 		Tool:    "Bash",
 		Message: "Allow running git push?",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("mux.hook PermissionRequest failed: %v", err)
 	}
 	if g := mgr.GlobalStats(); g.PendingPermissions != 1 || g.RunningAgents != 0 {
@@ -113,33 +109,26 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 	}
 
 	// Verify pane list reflects external agent status.
-	listRaw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxList, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var listRes daemon.MuxListResponse
-	if err := json.Unmarshal(listRaw, &listRes); err != nil {
-		t.Fatal(err)
-	}
+	listRes := mgr.Kernel().SnapshotWorkspaces("", "")
 	foundTerm := false
 	for _, p := range listRes.Workspaces[0].Panes {
 		if p.PaneID == termPane.ID {
 			foundTerm = true
 			if p.ExternalAgent != "claude" || p.ExternalAgentState != "permission" || p.PendingPermissions != 1 {
-				t.Fatalf("unexpected external agent fields in mux.list: %+v", p)
+				t.Fatalf("unexpected external agent fields in SnapshotWorkspaces: %+v", p)
 			}
 		}
 	}
 	if !foundTerm {
-		t.Fatal("terminal pane missing from mux.list")
+		t.Fatal("terminal pane missing from SnapshotWorkspaces")
 	}
 
 	// 3. Report SessionEnd -> clears external agent status.
-	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+	if _, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 		Target: termRef,
 		Agent:  "claude",
 		Event:  "SessionEnd",
-	})); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if ext := termPane.ExternalAgentStatus(); ext != nil {
@@ -190,19 +179,15 @@ func TestMuxHookEvaluatesConfiguredAgentPreToolHook(t *testing.T) {
 	termPane := mgr.FocusKind(PaneTerminal)
 	termRef := mgr.PaneRefByID(termPane.ID)
 
-	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+	resp, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 		Target:  termRef,
 		Agent:   "claude",
 		Event:   "PreToolUse",
 		Tool:    "Bash",
 		Message: "rm -rf /",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("mux.hook failed: %v", err)
-	}
-	var resp daemon.MuxHookResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		t.Fatal(err)
 	}
 	if resp.Decision != "deny" || resp.Reason != "blocked bash" {
 		t.Fatalf("expected PreToolUse deny decision from configured hook, got %+v", resp)
@@ -250,19 +235,15 @@ func TestMuxHookClaudePostToolUseEditTriggersPostEditAndCWDTargetsNonTerminalWor
 	}
 	mgr.SwitchWorkspaceByIndex(1)
 
-	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+	resp, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 		Agent:    "claude",
 		Event:    "PostToolUse",
 		Tool:     "Edit",
 		FilePath: filepath.Join(dir2, "main.go"),
 		CWD:      dir2,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("mux.hook PostToolUse failed: %v", err)
-	}
-	var resp daemon.MuxHookResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		t.Fatal(err)
 	}
 	if resp.WorkspaceID != ws2.ID {
 		t.Fatalf("expected CWD %q to route to ws2 (%d), got workspace %d", dir2, ws2.ID, resp.WorkspaceID)
@@ -299,22 +280,18 @@ func TestMuxHookPostToolUseReadDoesNotTriggerPostEditWhileEditAndWriteDo(t *test
 	termPane := mgr.FocusKind(PaneTerminal)
 	termRef := mgr.PaneRefByID(termPane.ID)
 
-	sendPost := func(tool string) daemon.MuxHookResponse {
+	sendPost := func(tool string) hookctrl.Result {
 		t.Helper()
-		raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+		resp, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 			Target:   termRef,
 			Agent:    "claude",
 			Event:    "PostToolUse",
 			Tool:     tool,
 			FilePath: filepath.Join(dir, "main.go"),
 			CWD:      dir,
-		}))
+		})
 		if err != nil {
 			t.Fatalf("mux.hook PostToolUse/%s failed: %v", tool, err)
-		}
-		var resp daemon.MuxHookResponse
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			t.Fatal(err)
 		}
 		return resp
 	}
@@ -392,18 +369,14 @@ func TestMuxHookNestedParentChildWorkspaceRoutesToChildAndRunsHookInChildDir(t *
 
 	wantChildDir := canonicalHookPath(childDir)
 	for _, cwd := range []string{childDir, grandchildDir} {
-		raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
+		resp, err := mgr.Kernel().ProcessExternalHook(context.Background(), hookctrl.Request{
 			Agent: "claude",
 			Event: "PostToolUse",
 			Tool:  "Bash",
 			CWD:   cwd,
-		}))
+		})
 		if err != nil {
 			t.Fatalf("mux.hook CWD=%q failed: %v", cwd, err)
-		}
-		var resp daemon.MuxHookResponse
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			t.Fatal(err)
 		}
 		if resp.WorkspaceID != ws2.ID {
 			t.Fatalf("CWD=%q: expected nested child workspace %d, got workspace %d", cwd, ws2.ID, resp.WorkspaceID)

@@ -13,6 +13,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/server"
 )
 
 func TestGroupCLIRoundTrip(t *testing.T) {
@@ -37,7 +38,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		t.Fatalf("daemon.NewServer: %v", err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 
 	run := func(stdin string, args ...string) (int, string) {
@@ -236,7 +237,7 @@ func TestGroupCLIWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(m.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(m).HandleControlRPC)
 	srv.Start(0)
 	e, err := m.GroupEngine()
 	if err != nil {
@@ -283,7 +284,7 @@ func TestGroupCLIDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(m.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(m).HandleControlRPC)
 	srv.Start(0)
 
 	e, err := m.GroupEngine()
@@ -393,7 +394,7 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 	e, err := mgr.GroupEngine()
 	if err != nil {
@@ -496,7 +497,7 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(mgr.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(mgr).HandleControlRPC)
 	srv.Start(0)
 	e, err := mgr.GroupEngine()
 	if err != nil {
@@ -639,7 +640,7 @@ func TestGroupCLIMemoryPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	srv.SetControlHandler(m.HandleControlRPC)
+	srv.SetControlHandler(server.NewControlDispatcher(m).HandleControlRPC)
 	srv.Start(0)
 
 	e, err := m.GroupEngine()

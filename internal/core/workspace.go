@@ -335,6 +335,7 @@ type ManagerOptions struct {
 	DaemonID              string
 	DaemonSock            string
 	InboxPath             string // optional override for shared inbox JSONL persistence
+	EventBus              *events.Bus
 	SessionRepo           session.Repository
 	Clock                 ports.Clock
 	CommandRunner         ports.CommandRunner
@@ -379,8 +380,6 @@ type callbackHub struct {
 type WorkspaceManager struct {
 	orchSvc         *OrchestrationService
 	groupSvc        *GroupService
-	muxSvc          *muxService
-	workbenchSvc    *WorkbenchDomainService
 	layoutSvc       *LayoutCommandService
 	querySvc        *WorkspaceQueryService
 	mu              sync.RWMutex
@@ -502,6 +501,10 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	if err != nil {
 		inboxStore, _ = inbox.Open("", inbox.DefaultMaxMessages)
 	}
+	evBus := opts.EventBus
+	if evBus == nil {
+		evBus = events.NewBus(events.WithClock(clk.Now))
+	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	m := &WorkspaceManager{
 		root:            root,
@@ -534,7 +537,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		termEvents: newTermEventQueue(),
 		nextWSID:   1,
 		nextPaneID: 1,
-		events:     events.NewBus(events.WithClock(clk.Now)),
+		events:     evBus,
 		inbox:      inboxStore,
 		bgLifecycle: bgLifecycle{
 			bgCtx:    bgCtx,
@@ -549,8 +552,6 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		cmdRunner:     cmdRunner,
 	}
 	m.orchSvc = newOrchestrationService(m)
-	m.muxSvc = &muxService{m: m}
-	m.workbenchSvc = &WorkbenchDomainService{m: m}
 	m.layoutSvc = &LayoutCommandService{m: m}
 	m.querySvc = &WorkspaceQueryService{mgr: m}
 	m.sessionSvc = NewSessionService(SessionServiceOptions{

@@ -10,6 +10,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/server"
 	"dodo/internal/terminal"
 	"dodo/internal/tui/attach"
 	"dodo/internal/tui/tty"
@@ -282,7 +283,7 @@ func New(opts AppOptions) *App {
 	}
 	if opts.Daemon != nil && opts.Manager != nil {
 		if a.host == nil {
-			a.host = core.NewDaemonHost(core.DaemonHostOptions{
+			a.host = server.NewDaemonHost(server.DaemonHostOptions{
 				Manager:                   opts.Manager,
 				Server:                    opts.Daemon,
 				Config:                    cfg,

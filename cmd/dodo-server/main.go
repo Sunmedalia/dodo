@@ -15,6 +15,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
+	"dodo/internal/server"
 )
 
 var (
@@ -164,7 +165,7 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		extBackends = externalbackend.DefaultBackends()
 	}
 
-	var hostPtr atomic.Pointer[core.DaemonHost]
+	var hostPtr atomic.Pointer[server.DaemonHost]
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:                  root,
 		Config:                cfg,
@@ -182,7 +183,7 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 	})
 	defer mgr.Close()
 
-	restore := core.RestoreStartupSession(ctx, mgr, cfg, core.StartupRestoreOptions{
+	restore := server.RestoreStartupSession(ctx, mgr, cfg, server.StartupRestoreOptions{
 		NoSession:    f.noSession,
 		ForceRestore: f.restoreSession,
 		Headless:     true,
@@ -207,7 +208,7 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 	srv.SetBuildIdentity(buildID, daemon.CurrentBinaryHash())
 	defer srv.Close()
 
-	host := core.NewDaemonHost(core.DaemonHostOptions{
+	host := server.NewDaemonHost(server.DaemonHostOptions{
 		Manager:                   mgr,
 		Server:                    srv,
 		Config:                    cfg,
