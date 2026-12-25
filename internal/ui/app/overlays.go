@@ -603,7 +603,12 @@ func (m *WorkbenchModel) renderQuitModal(c *render.Canvas, hm *render.HitMap) {
 			if selected {
 				body.SetCell(rect.X, y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
 			}
-			bw := kit.DrawBadge(body, x, y, max(0, rect.X+rect.W-x), strings.ToUpper(opt.Key), opt.Tone, th)
+			keyLbl := " " + strings.ToUpper(opt.Key) + " "
+			keySt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2).Bold(true)
+			if opt.Tone == kit.ToneError && selected {
+				keySt = tcell.StyleDefault.Foreground(th.Error).Background(th.Surface2).Bold(true)
+			}
+			bw := body.DrawText(x, y, max(0, rect.X+rect.W-x), keyLbl, keySt)
 			x += bw + 1
 			if x < rect.X+rect.W {
 				lw := body.DrawTextEllipsis(x, y, rect.X+rect.W-x, opt.Label, rowSt)

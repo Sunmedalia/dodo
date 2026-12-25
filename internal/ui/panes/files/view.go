@@ -547,7 +547,11 @@ func (m *Model) drawStaticChip(c *render.Canvas, rightEdge, minX, y int, label s
 		return rightEdge
 	}
 	x := rightEdge - w
-	c.DrawText(x, y, w, tag, th.StatusChipStyle(kit.ToneColor(tone, th)))
+	st := th.MutedStyle()
+	if tone == kit.ToneWarning || tone == kit.ToneError {
+		st = th.StatusChipStyle(kit.ToneColor(tone, th))
+	}
+	c.DrawText(x, y, w, tag, st)
 	return x
 }
 

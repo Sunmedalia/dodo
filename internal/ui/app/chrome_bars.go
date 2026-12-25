@@ -199,7 +199,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:running",
 				Text:        fmt.Sprintf("● %d", running),
-				Tone:        kit.ToneInfo,
+				Tone:        kit.ToneNeutral,
 				Interactive: true,
 			})
 		}
@@ -207,7 +207,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:reviews",
 				Text:        fmt.Sprintf("Δ %d", reviews),
-				Tone:        kit.ToneInfo,
+				Tone:        kit.ToneNeutral,
 				Interactive: true,
 			})
 		}
@@ -266,7 +266,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		sb.Right = append(sb.Right, kit.StatusSegment{
 			ID:          "status:branch",
 			Text:        "⎇ " + ws.Branch + " ▴",
-			Tone:        kit.ToneInfo,
+			Tone:        kit.ToneNeutral,
 			Interactive: true,
 		})
 	}

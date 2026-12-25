@@ -198,8 +198,11 @@ func MeasureButton(label string) int {
 	return render.MeasureWidth(label) + 2
 }
 
-// DrawButton renders an interactive button at (x, y) within maxW cells and
-// registers a HitButton target in hm when ID != "".
+// DrawButton renders a calm, monochrome-first interactive button at (x, y):
+//   - Rest: transparent native background with quiet neutral TextSecondary ink
+//   - Hover: subtle Surface2 slate tint + crisp TextPrimary (or soft Error tint on destructive buttons)
+//   - Active: refined SurfaceAccent tint + crisp bold TextPrimary
+//   - Primary: understated high-contrast neutral CTA (inverted ink on TextPrimary, or Accent when hovered)
 func DrawButton(c *render.Canvas, hm *render.HitMap, x, y, maxW int, spec ButtonSpec, th theme.Theme) int {
 	if c == nil || maxW <= 0 || spec.Label == "" {
 		return 0
@@ -207,29 +210,21 @@ func DrawButton(c *render.Canvas, hm *render.HitMap, x, y, maxW int, spec Button
 	var st tcell.Style
 	switch {
 	case spec.Primary:
-		tone := spec.Tone
-		if tone == ToneNeutral {
-			tone = ToneAccent
+		if spec.Hovered {
+			st = th.BadgeStyle(th.Accent)
+		} else {
+			st = tcell.StyleDefault.Foreground(th.TextInverted).Background(th.TextPrimary).Bold(true)
 		}
-		st = th.BadgeStyle(ToneColor(tone, th))
 	case spec.Active:
-		fg := th.Accent
-		if spec.Tone != ToneNeutral {
-			fg = ToneColor(spec.Tone, th)
-		}
-		st = tcell.StyleDefault.Foreground(fg).Background(th.SurfaceAccent).Bold(true)
+		st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.SurfaceAccent).Bold(true)
 	case spec.Hovered:
 		fg := th.TextPrimary
-		if spec.Tone != ToneNeutral {
-			fg = ToneColor(spec.Tone, th)
+		if spec.Tone == ToneError {
+			fg = th.Error
 		}
 		st = tcell.StyleDefault.Foreground(fg).Background(th.Surface2).Bold(true)
 	default:
-		fg := th.TextSecondary
-		if spec.Tone != ToneNeutral {
-			fg = ToneColor(spec.Tone, th)
-		}
-		st = tcell.StyleDefault.Foreground(fg).Background(th.Surface0)
+		st = tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.Surface0)
 	}
 
 	var w int
@@ -509,7 +504,7 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 			DrawButton(c, hm, x, rect.Y, endX-x, ButtonSpec{
 				ID:      newID,
 				Label:   newLabel,
-				Tone:    ToneAccent,
+				Tone:    ToneNeutral,
 				Hovered: tb.HoverID != "" && tb.HoverID == newID,
 				ZIndex:  tb.ZIndex + 1,
 				Data:    tabNewHit{barID: tb.ID},
@@ -709,12 +704,12 @@ func (sb *StatusBar) drawSegment(c *render.Canvas, hm *render.HitMap, x, y, maxW
 		}
 		rem := maxW - used
 		st := th.PanelStyle().Foreground(th.TextSecondary)
-		if seg.Tone != ToneNeutral {
+		if seg.Tone == ToneWarning || seg.Tone == ToneError {
 			st = th.PanelStyle().Foreground(ToneColor(seg.Tone, th))
 		}
 		if hovered {
 			fg := th.TextPrimary
-			if seg.Tone != ToneNeutral {
+			if seg.Tone == ToneError || seg.Tone == ToneWarning {
 				fg = ToneColor(seg.Tone, th)
 			}
 			st = tcell.StyleDefault.Foreground(fg).Background(th.Surface2).Bold(true)

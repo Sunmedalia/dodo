@@ -138,26 +138,22 @@ func previewDisplayPath(prev appport.FilePreviewResult) string {
 	return strings.TrimSpace(prev.Path)
 }
 
-// entryIcon returns a 1-cell Unicode glyph and semantic foreground color for a tree row.
+// entryIcon returns a 1-cell Unicode glyph and restrained foreground color for a tree row.
 func entryIcon(ent appport.FilesTreeEntry, expanded bool, th theme.Theme) (string, tcell.Color) {
 	if ent.Dir {
 		if expanded {
-			return "▾", th.Accent
+			return "▾", th.TextSecondary
 		}
-		return "▸", th.Info
+		return "▸", th.TextMuted
 	}
 	ext := strings.ToLower(path.Ext(entryLabel(ent)))
 	switch ext {
-	case ".go":
-		return "◈", th.Info
-	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
-		return "◇", th.Warning
-	case ".py", ".rs", ".rb", ".java", ".c", ".cc", ".cpp", ".h", ".sh", ".zsh":
-		return "◆", th.Accent
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".rb", ".java", ".c", ".cc", ".cpp", ".h", ".sh", ".zsh":
+		return "·", th.TextSecondary
 	case ".json", ".yaml", ".yml", ".toml", ".ini", ".env", ".lock":
-		return "▪", th.Success
+		return "▪", th.TextMuted
 	case ".md", ".txt", ".rst":
-		return "≡", th.TextSecondary
+		return "≡", th.TextMuted
 	default:
 		return "•", th.TextMuted
 	}

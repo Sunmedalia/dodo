@@ -363,7 +363,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 		kit.DrawButton(c, hm, rect.X+1, footY, max(1, rect.W-2), kit.ButtonSpec{
 			ID:      "sidebar:new_ws",
 			Label:   "+ New Workspace",
-			Tone:    kit.ToneAccent,
+			Tone:    kit.ToneNeutral,
 			Hovered: m.hoverHitID == "sidebar:new_ws",
 			ZIndex:  6,
 		}, th)
@@ -382,7 +382,7 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 		kit.DrawButton(c, hm, px, rect.Y, plusW, kit.ButtonSpec{
 			ID:      "sidebar:new_ws_top",
 			Label:   "+",
-			Tone:    kit.ToneAccent,
+			Tone:    kit.ToneNeutral,
 			Hovered: m.hoverHitID == "sidebar:new_ws_top",
 			ZIndex:  6,
 		}, th)
@@ -392,7 +392,7 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 		ID:      "sidebar:mode:spaces",
 		Label:   "Spaces",
-		Tone:    kit.ToneAccent,
+		Tone:    kit.ToneNeutral,
 		Hovered: m.hoverHitID == "sidebar:mode:spaces",
 		Active:  m.sidebarMode == sidebarModeSpaces,
 		ZIndex:  6,
@@ -401,7 +401,7 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 		kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 			ID:      "sidebar:mode:agents",
 			Label:   "Agents",
-			Tone:    kit.ToneAccent,
+			Tone:    kit.ToneNeutral,
 			Hovered: m.hoverHitID == "sidebar:mode:agents",
 			Active:  m.sidebarMode == sidebarModeAgents,
 			ZIndex:  6,
@@ -503,18 +503,22 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 
 	case sidebarRowPane:
 		if row.Zoomed {
-			drawRightChip("⤢", kit.ToneWarning)
+			drawRightChip("⤢", kit.ToneNeutral)
 		}
 		if row.Permissions > 0 {
 			drawRightChip(fmt.Sprintf("⚠%d", row.Permissions), kit.ToneWarning)
 		} else if strings.EqualFold(row.PaneState, "running") {
-			drawRightChip("●", kit.ToneInfo)
+			drawRightChip("●", kit.ToneSuccess)
 		}
 		if row.TreePrefix != "" && x < rightX {
 			x += c.DrawTextEllipsis(x, rect.Y, rightX-x, row.TreePrefix, tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(bg))
 		}
 		icon := paneKindGlyph(row.PaneKind)
-		icSt := tcell.StyleDefault.Foreground(kit.ToneColor(paneKindTone(row.PaneKind), th)).Background(bg)
+		icFG := th.TextMuted
+		if kbdSelected || row.Active {
+			icFG = th.TextSecondary
+		}
+		icSt := tcell.StyleDefault.Foreground(icFG).Background(bg)
 		if x+2 < rightX {
 			c.DrawText(x, rect.Y, 2, icon+" ", icSt)
 			x += 2

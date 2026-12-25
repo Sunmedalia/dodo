@@ -124,7 +124,7 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 
 	// Brand + active workspace switcher pill.
 	if x+5 < endX {
-		brandW := c.DrawText(x, rect.Y, min(5, endX-x), " DODO", th.AccentStyle())
+		brandW := c.DrawText(x, rect.Y, min(5, endX-x), " DODO", th.BaseStyle().Bold(true))
 		x += brandW
 	}
 	ws := m.store.ActiveWorkspace()
@@ -427,14 +427,14 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 	drawIcon("pane:split_h:"+info.UID, "⬓", kit.ToneNeutral, false)
 	drawIcon("pane:split_v:"+info.UID, "◫", kit.ToneNeutral, false)
 
-	// Left-aligned semantic kind glyph + title + quiet live badge.
+	// Left-aligned quiet kind glyph + title + quiet live badge.
 	glyph := paneKindGlyph(info.Kind)
-	glyphFG := kit.ToneColor(paneKindTone(info.Kind), th)
-	if !focused {
-		glyphFG = th.TextMuted
+	glyphFG := th.TextMuted
+	if focused {
+		glyphFG = th.TextSecondary
 	}
 	if x+2 < rightX {
-		c.DrawText(x, rect.Y, 2, glyph+" ", tcell.StyleDefault.Foreground(glyphFG).Background(th.Surface0).Bold(focused))
+		c.DrawText(x, rect.Y, 2, glyph+" ", tcell.StyleDefault.Foreground(glyphFG).Background(th.Surface0))
 		x += 2
 	}
 

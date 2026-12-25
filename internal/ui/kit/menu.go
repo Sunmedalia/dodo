@@ -359,17 +359,20 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 		}
 
 		icon := it.Icon
-		icTone := it.Tone
 		if icon == "" && it.Checked {
 			icon = "✓"
-			if icTone == ToneNeutral {
-				icTone = ToneSuccess
-			}
 		}
 		if icon != "" && x < endX {
-			icFG := th.TextSecondary
-			if icTone != ToneNeutral && !it.Disabled {
-				icFG = ToneColor(icTone, th)
+			icFG := th.TextMuted
+			switch {
+			case it.Disabled:
+				icFG = th.TextMuted
+			case it.Checked:
+				icFG = th.Accent
+			case (active || hovered) && it.Tone == ToneError:
+				icFG = th.Error
+			case active || hovered:
+				icFG = th.TextPrimary
 			}
 			icSt := tcell.StyleDefault.Foreground(icFG).Background(rowBG)
 			if active || it.Checked {
@@ -384,8 +387,8 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 
 		if x < endX {
 			lblSt := rowSt
-			if it.Tone == ToneError && !it.Disabled && !active {
-				lblSt = tcell.StyleDefault.Foreground(th.Error).Background(rowBG)
+			if it.Tone == ToneError && !it.Disabled && (active || hovered) {
+				lblSt = tcell.StyleDefault.Foreground(th.Error).Background(rowBG).Bold(active)
 			}
 			lw := c.DrawTextEllipsis(x, rowY, endX-x, it.Label, lblSt)
 			x += lw

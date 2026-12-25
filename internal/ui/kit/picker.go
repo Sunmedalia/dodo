@@ -396,10 +396,22 @@ func (p *FuzzyPicker) renderMatchRow(c *render.Canvas, rect layout.Rect, m Picke
 	}
 	rightLimit := endX - shortcutW
 
-	// Category badge pill.
+	// Subtle monochrome category tag (no loud rainbow badge column).
 	if m.Item.Category != "" && x < rightLimit {
-		bw := DrawBadge(c, x, rect.Y, rightLimit-x, m.Item.Category, m.Item.CategoryTone, th)
-		x += bw + 1
+		catW := min(10, rightLimit-x)
+		catSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG)
+		if selected {
+			catSt = tcell.StyleDefault.Foreground(th.TextSecondary).Background(rowBG)
+		}
+		drawn := c.DrawTextEllipsis(x, rect.Y, catW, m.Item.Category, catSt)
+		if drawn < catW && catW <= 10 {
+			x += catW
+		} else {
+			x += drawn
+		}
+		if x < rightLimit {
+			x++
+		}
 	}
 
 	// Title with fuzzy match highlight indices.

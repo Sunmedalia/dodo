@@ -57,86 +57,88 @@ type Theme struct {
 	PrefixFG tcell.Color
 }
 
-// DarkTheme returns the curated default dark workbench theme.
+// DarkTheme returns a restrained, monochrome-first dark workbench theme on a
+// transparent native terminal canvas with one calm steel-blue accent.
 func DarkTheme() Theme {
-	prefixBG := tcell.NewRGBColor(0xE3, 0xB3, 0x41)
+	prefixBG := tcell.NewRGBColor(0xD4, 0xA6, 0x56)
 	return Theme{
 		Name:   "dark",
 		IsDark: true,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
-		Surface2:      tcell.NewRGBColor(0x22, 0x28, 0x34),
-		SurfaceAccent: tcell.NewRGBColor(0x23, 0x37, 0x54),
+		Surface2:      tcell.NewRGBColor(0x22, 0x26, 0x2E),
+		SurfaceAccent: tcell.NewRGBColor(0x2B, 0x31, 0x3D),
 		ReferenceBG:   tcell.NewRGBColor(0x13, 0x16, 0x1C),
 
-		TextPrimary:   tcell.NewRGBColor(0xE6, 0xED, 0xF3),
-		TextSecondary: tcell.NewRGBColor(0xB1, 0xBA, 0xC4),
-		TextMuted:     tcell.NewRGBColor(0x8E, 0x99, 0xA8),
-		TextInverted:  tcell.NewRGBColor(0x0F, 0x13, 0x1A),
+		TextPrimary:   tcell.NewRGBColor(0xE6, 0xE8, 0xEC),
+		TextSecondary: tcell.NewRGBColor(0xA6, 0xAD, 0xB8),
+		TextMuted:     tcell.NewRGBColor(0x88, 0x90, 0x9E),
+		TextInverted:  tcell.NewRGBColor(0x11, 0x13, 0x18),
 
-		BorderFocused:   tcell.NewRGBColor(0x6C, 0xB6, 0xFF),
-		BorderUnfocused: tcell.NewRGBColor(0x3B, 0x44, 0x54),
-		BorderSubtle:    tcell.NewRGBColor(0x2A, 0x31, 0x3D),
-		Divider:         tcell.NewRGBColor(0x30, 0x38, 0x46),
-		DividerActive:   tcell.NewRGBColor(0x6C, 0xB6, 0xFF),
+		BorderFocused:   tcell.NewRGBColor(0x82, 0xA8, 0xD9),
+		BorderUnfocused: tcell.NewRGBColor(0x36, 0x3B, 0x45),
+		BorderSubtle:    tcell.NewRGBColor(0x28, 0x2C, 0x34),
+		Divider:         tcell.NewRGBColor(0x2E, 0x33, 0x3D),
+		DividerActive:   tcell.NewRGBColor(0x82, 0xA8, 0xD9),
 
-		Accent:     tcell.NewRGBColor(0x6C, 0xB6, 0xFF),
-		AccentSoft: tcell.NewRGBColor(0x3B, 0x6F, 0xA0),
-		Success:    tcell.NewRGBColor(0x56, 0xD3, 0x64),
-		Warning:    tcell.NewRGBColor(0xE3, 0xB3, 0x41),
-		Error:      tcell.NewRGBColor(0xF8, 0x71, 0x71),
-		Info:       tcell.NewRGBColor(0x58, 0xD1, 0xEB),
+		Accent:     tcell.NewRGBColor(0x82, 0xA8, 0xD9),
+		AccentSoft: tcell.NewRGBColor(0x52, 0x6D, 0x8F),
+		Success:    tcell.NewRGBColor(0x6E, 0xC1, 0x88),
+		Warning:    tcell.NewRGBColor(0xD4, 0xA6, 0x56),
+		Error:      tcell.NewRGBColor(0xDF, 0x72, 0x7A),
+		Info:       tcell.NewRGBColor(0x7E, 0xA8, 0xD4),
 
-		DiffAddBG:  tcell.NewRGBColor(0x16, 0x2B, 0x20),
-		DiffAddFG:  tcell.NewRGBColor(0x7E, 0xE7, 0x87),
-		DiffDelBG:  tcell.NewRGBColor(0x2F, 0x19, 0x1C),
-		DiffDelFG:  tcell.NewRGBColor(0xFF, 0xA1, 0x98),
-		DiffHunkBG: tcell.NewRGBColor(0x1B, 0x28, 0x3A),
-		DiffHunkFG: tcell.NewRGBColor(0x79, 0xC0, 0xFF),
+		DiffAddBG:  tcell.NewRGBColor(0x16, 0x28, 0x1F),
+		DiffAddFG:  tcell.NewRGBColor(0x86, 0xD6, 0x9A),
+		DiffDelBG:  tcell.NewRGBColor(0x2B, 0x19, 0x1C),
+		DiffDelFG:  tcell.NewRGBColor(0xEC, 0x99, 0x9E),
+		DiffHunkBG: tcell.NewRGBColor(0x1D, 0x24, 0x30),
+		DiffHunkFG: tcell.NewRGBColor(0x8F, 0xB4, 0xE0),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),
 	}
 }
 
-// LightTheme returns the curated daylight workbench theme.
+// LightTheme returns a restrained, monochrome-first light workbench theme on a
+// transparent native terminal canvas.
 func LightTheme() Theme {
-	prefixBG := tcell.NewRGBColor(0x9A, 0x4D, 0x00)
+	prefixBG := tcell.NewRGBColor(0x8E, 0x53, 0x09)
 	return Theme{
 		Name:   "light",
 		IsDark: false,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
-		Surface2:      tcell.NewRGBColor(0xE3, 0xE8, 0xEF),
-		SurfaceAccent: tcell.NewRGBColor(0xD6, 0xE7, 0xFF),
+		Surface2:      tcell.NewRGBColor(0xE8, 0xEB, 0xF0),
+		SurfaceAccent: tcell.NewRGBColor(0xDC, 0xE2, 0xEC),
 		ReferenceBG:   tcell.NewRGBColor(0xF8, 0xF9, 0xFB),
 
-		TextPrimary:   tcell.NewRGBColor(0x1B, 0x20, 0x28),
-		TextSecondary: tcell.NewRGBColor(0x42, 0x4A, 0x53),
-		TextMuted:     tcell.NewRGBColor(0x54, 0x5E, 0x6A),
+		TextPrimary:   tcell.NewRGBColor(0x18, 0x1B, 0x20),
+		TextSecondary: tcell.NewRGBColor(0x46, 0x4D, 0x56),
+		TextMuted:     tcell.NewRGBColor(0x57, 0x60, 0x6A),
 		TextInverted:  tcell.NewRGBColor(0xFF, 0xFF, 0xFF),
 
-		BorderFocused:   tcell.NewRGBColor(0x09, 0x69, 0xDA),
-		BorderUnfocused: tcell.NewRGBColor(0xB8, 0xC1, 0xCC),
-		BorderSubtle:    tcell.NewRGBColor(0xD4, 0xDB, 0xE3),
-		Divider:         tcell.NewRGBColor(0xC8, 0xD1, 0xDC),
-		DividerActive:   tcell.NewRGBColor(0x09, 0x69, 0xDA),
+		BorderFocused:   tcell.NewRGBColor(0x36, 0x63, 0xA6),
+		BorderUnfocused: tcell.NewRGBColor(0xC0, 0xC6, 0xCE),
+		BorderSubtle:    tcell.NewRGBColor(0xD6, 0xDC, 0xE3),
+		Divider:         tcell.NewRGBColor(0xCA, 0xD0, 0xD8),
+		DividerActive:   tcell.NewRGBColor(0x36, 0x63, 0xA6),
 
-		Accent:     tcell.NewRGBColor(0x09, 0x69, 0xDA),
-		AccentSoft: tcell.NewRGBColor(0x4B, 0x8B, 0xE0),
-		Success:    tcell.NewRGBColor(0x1A, 0x7F, 0x37),
-		Warning:    tcell.NewRGBColor(0x8A, 0x53, 0x00),
-		Error:      tcell.NewRGBColor(0xCF, 0x22, 0x2E),
-		Info:       tcell.NewRGBColor(0x05, 0x50, 0xAE),
+		Accent:     tcell.NewRGBColor(0x36, 0x63, 0xA6),
+		AccentSoft: tcell.NewRGBColor(0x64, 0x85, 0xB5),
+		Success:    tcell.NewRGBColor(0x23, 0x74, 0x43),
+		Warning:    tcell.NewRGBColor(0x8A, 0x55, 0x0A),
+		Error:      tcell.NewRGBColor(0xB4, 0x33, 0x3D),
+		Info:       tcell.NewRGBColor(0x2D, 0x5E, 0x94),
 
-		DiffAddBG:  tcell.NewRGBColor(0xDC, 0xFC, 0xE7),
-		DiffAddFG:  tcell.NewRGBColor(0x14, 0x53, 0x2D),
-		DiffDelBG:  tcell.NewRGBColor(0xFE, 0xE2, 0xE2),
-		DiffDelFG:  tcell.NewRGBColor(0x99, 0x1B, 0x1B),
-		DiffHunkBG: tcell.NewRGBColor(0xDB, 0xEA, 0xFE),
-		DiffHunkFG: tcell.NewRGBColor(0x1E, 0x3A, 0x8A),
+		DiffAddBG:  tcell.NewRGBColor(0xE2, 0xF4, 0xE8),
+		DiffAddFG:  tcell.NewRGBColor(0x1A, 0x56, 0x31),
+		DiffDelBG:  tcell.NewRGBColor(0xFA, 0xE5, 0xE6),
+		DiffDelFG:  tcell.NewRGBColor(0x8F, 0x24, 0x2B),
+		DiffHunkBG: tcell.NewRGBColor(0xE4, 0xEC, 0xF6),
+		DiffHunkFG: tcell.NewRGBColor(0x26, 0x47, 0x7A),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),
