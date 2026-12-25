@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 )
@@ -37,7 +38,7 @@ func TestInboxDeliverySidecarPersistenceRPCAndWorkerCompletion(t *testing.T) {
 	})
 
 	// 1. Send fails scheduler -> DeliveryScheduleFailed persisted to sidecar.
-	sendResp, err := svc1.HandleRPC(daemon.MuxInboxRequest{
+	sendResp, err := muxrpc.NewInboxHandler(svc1).Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action: "send",
 		From:   "coord",
 		To:     "worker:wk_42",
@@ -64,13 +65,14 @@ func TestInboxDeliverySidecarPersistenceRPCAndWorkerCompletion(t *testing.T) {
 		Locator:       loc,
 		Orchestration: orch,
 	})
-	pendingResp, err := svc2.HandleRPC(daemon.MuxInboxRequest{Action: "pending_retries"})
+	h2 := muxrpc.NewInboxHandler(svc2)
+	pendingResp, err := h2.Inbox(context.Background(), daemon.MuxInboxRequest{Action: "pending_retries"})
 	if err != nil || len(pendingResp.Deliveries) != 1 || pendingResp.Deliveries[0].DisplayID != msgID {
 		t.Fatalf("expected persisted pending retry after restart, got %+v err=%v", pendingResp, err)
 	}
 
 	// 3. Retry schedule via RPC succeeds and persists DeliveryScheduled.
-	retryResp, err := svc2.HandleRPC(daemon.MuxInboxRequest{Action: "retry_schedule", MessageRef: msgID})
+	retryResp, err := h2.Inbox(context.Background(), daemon.MuxInboxRequest{Action: "retry_schedule", MessageRef: msgID})
 	if err != nil || retryResp.Delivery == nil || retryResp.Delivery.State != string(DeliveryScheduled) {
 		t.Fatalf("retry_schedule failed: resp=%+v err=%v", retryResp, err)
 	}
@@ -84,13 +86,14 @@ func TestInboxDeliverySidecarPersistenceRPCAndWorkerCompletion(t *testing.T) {
 		t.Fatalf("reopen inbox 3: %v", err)
 	}
 	svc3 := NewInboxService(InboxServiceOptions{Store: st3, Locator: loc, Orchestration: orch})
-	delResp, err := svc3.HandleRPC(daemon.MuxInboxRequest{Action: "delivery", MessageRef: msgID})
+	h3 := muxrpc.NewInboxHandler(svc3)
+	delResp, err := h3.Inbox(context.Background(), daemon.MuxInboxRequest{Action: "delivery", MessageRef: msgID})
 	if err != nil || delResp.Delivery == nil || delResp.Delivery.State != string(DeliveryCompleted) {
 		t.Fatalf("expected completed delivery persisted across restart, got %+v err=%v", delResp, err)
 	}
 
 	// 5. SkipInvalid delete prunes deliveries cleanly.
-	delOp, err := svc3.HandleRPC(daemon.MuxInboxRequest{
+	delOp, err := h3.Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action:      "delete",
 		SkipInvalid: true,
 		MessageRefs: []string{msgID, "msg_nonexistent"},
@@ -127,7 +130,8 @@ func TestInboxNonRecipientAckAndFailedCompletionPreserveScheduleFailed(t *testin
 		Orchestration: orch,
 	})
 
-	sendResp, err := svc.HandleRPC(daemon.MuxInboxRequest{
+	h := muxrpc.NewInboxHandler(svc)
+	sendResp, err := h.Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action: "send",
 		From:   "coord",
 		To:     "worker:wk_99",
@@ -141,7 +145,7 @@ func TestInboxNonRecipientAckAndFailedCompletionPreserveScheduleFailed(t *testin
 	msgID := sendResp.Message.DisplayID()
 
 	// 1. Human inspecting/acking the worker message in TUI must NOT clobber DeliveryScheduleFailed.
-	if _, err := svc.HandleRPC(daemon.MuxInboxRequest{
+	if _, err := h.Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action:     "ack",
 		MessageRef: msgID,
 		Reader:     "human",

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"dodo/internal/config"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 )
 
@@ -24,9 +25,10 @@ func TestReviewListPagesFitDaemonFramesAndPreserveHunks(t *testing.T) {
 	large := strings.Repeat("x", 2200000) + "<&界"
 	add("b.txt", large)
 	add("c.txt", "last")
+	reviewRPC := muxrpc.NewReviewHandler(m)
 	count := 0
 	got, err := daemon.CollectReviewPages(t.Context(), ws.ID, func(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
-		page, err := m.muxReviewList(req)
+		page, err := reviewRPC.ReviewList(req)
 		if err != nil {
 			return page, err
 		}
@@ -46,7 +48,7 @@ func TestReviewListPagesFitDaemonFramesAndPreserveHunks(t *testing.T) {
 	for _, f := range got.Files {
 		if f.RelPath == "b.txt" && len(f.Hunks) == 1 && len(f.Hunks[0].Lines) == 1 && f.Hunks[0].Lines[0].Text == large && strings.Contains(f.Diff, large) {
 			add("d.txt", "another")
-			_, err = m.muxReviewList(daemon.MuxReviewListRequest{WorkspaceID: ws.ID, ExpectedStateGen: got.StateGen, FileOffset: 1})
+			_, err = reviewRPC.ReviewList(daemon.MuxReviewListRequest{WorkspaceID: ws.ID, ExpectedStateGen: got.StateGen, FileOffset: 1})
 			var ce *daemon.ControlError
 			if !errors.As(err, &ce) || ce.Code != daemon.CodeControlStale {
 				t.Fatalf("stale continuation: %v", err)

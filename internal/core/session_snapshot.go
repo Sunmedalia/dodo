@@ -328,3 +328,30 @@ func WriteWorkbenchSnapshotAtomic(path string, snap daemon.WorkbenchSnapshot) er
 func LoadWorkbenchSnapshot(path string) (daemon.WorkbenchSnapshot, error) {
 	return (session.FileRepository{}).Load(path)
 }
+
+func dumpLiveLayoutTreeLocked(ws *Workspace, n *LayoutNode) *daemon.MuxLayoutNodeSpec {
+	if n == nil {
+		return nil
+	}
+	if n.IsLeaf() {
+		spec := &daemon.MuxLayoutNodeSpec{PaneID: n.PaneID}
+		if ws != nil {
+			if p := ws.Panes[n.PaneID]; p != nil {
+				spec.UID = p.UID
+				spec.Kind = string(p.Kind)
+				spec.Title = p.CustomTitle
+			}
+		}
+		return spec
+	}
+	axis := "horizontal"
+	if n.Axis == SplitVertical {
+		axis = "vertical"
+	}
+	return &daemon.MuxLayoutNodeSpec{
+		Axis:  axis,
+		Ratio: n.Ratio,
+		Left:  dumpLiveLayoutTreeLocked(ws, n.Left),
+		Right: dumpLiveLayoutTreeLocked(ws, n.Right),
+	}
+}

@@ -2,63 +2,19 @@ package core
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/inbox"
 )
 
-func inboxMessageToDTO(m inbox.Message) daemon.MuxInboxMessage {
-	return daemon.MuxInboxMessage{
-		ID:               m.ID,
-		Code:             m.Code,
-		Timestamp:        m.Timestamp,
-		WorkspaceID:      m.WorkspaceID,
-		Workspace:        m.Workspace,
-		PaneID:           m.PaneID,
-		PaneRef:          m.PaneRef,
-		PaneTag:          m.PaneTag,
-		ReplyTo:          m.ReplyTo,
-		ReplyToCode:      m.ReplyToCode,
-		Supersedes:       m.Supersedes,
-		SupersedesCode:   m.SupersedesCode,
-		SupersededBy:     m.SupersededBy,
-		SupersededByCode: m.SupersededByCode,
-		From:             m.From,
-		To:               m.To,
-		Kind:             m.Kind,
-		Event:            m.Event,
-		Title:            m.Title,
-		Body:             m.Body,
-		FilePath:         m.FilePath,
-		RecipientName:    m.RecipientName,
-		RecipientRef:     m.RecipientRef,
-		InjectedBy:       m.InjectedBy,
-		InjectCount:      m.InjectCount,
-		Expired:          m.Expired,
-		ExpiredReason:    m.ExpiredReason,
-		RepliedBy:        m.RepliedBy,
-		ReadBy:           m.ReadBy,
-	}
-}
+var _ muxrpc.InboxBackend = (*InboxService)(nil)
 
-func inboxMessagesToDTO(msgs []inbox.Message) []daemon.MuxInboxMessage {
-	if len(msgs) == 0 {
-		return nil
-	}
-	out := make([]daemon.MuxInboxMessage, len(msgs))
-	for i, m := range msgs {
-		out[i] = inboxMessageToDTO(m)
-	}
-	return out
-}
-
-func deliveryRecordToDTO(rec InboxDeliveryRecord) *daemon.MuxInboxDeliveryRecord {
-	return &daemon.MuxInboxDeliveryRecord{
+func inboxDeliveryRecordToAppPort(rec InboxDeliveryRecord) appport.InboxDeliveryRecord {
+	return appport.InboxDeliveryRecord{
 		MessageID: rec.MessageID,
 		DisplayID: rec.DisplayID,
 		State:     string(rec.State),
@@ -71,183 +27,144 @@ func deliveryRecordToDTO(rec InboxDeliveryRecord) *daemon.MuxInboxDeliveryRecord
 	}
 }
 
-func inboxControlErr(err error) error {
+func inboxDomainErr(err error) error {
 	if err == nil {
 		return nil
 	}
 	if strings.Contains(err.Error(), "not found") {
-		return notFoundControl(err.Error())
+		return appport.NewError(appport.CodeNotFound, err.Error())
 	}
-	return invalidControl(err.Error())
+	return appport.NewError(appport.CodeInvalidArgument, err.Error())
 }
 
-// Inbox implements muxrpc.InboxControlService by forwarding directly to HandleRPC.
-func (s *InboxService) Inbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	return s.HandleRPC(req)
+// Available reports whether the backing inbox store is initialized.
+func (s *InboxService) Available() bool {
+	return s != nil && s.store != nil
 }
 
-func (m *WorkspaceManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	return m.Inbox().HandleRPC(req)
+// ResolveIdentity returns the canonical inbox pane identity for target.
+func (s *InboxService) ResolveIdentity(target string) (string, error) {
+	if !s.Available() {
+		return "", appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
+	if s.locator == nil {
+		return "", appport.NewError(appport.CodeInvalidArgument, "unknown inbox pane")
+	}
+	info, err := s.locator.ResolvePane(target)
+	if err != nil || (info.PaneID == 0 && info.PaneUID == "" && info.PaneRef == "") {
+		return "", appport.NewError(appport.CodeInvalidArgument, "unknown inbox pane")
+	}
+	return info.PaneName, nil
 }
 
-// HandleRPC executes a `dodo mux inbox` / `dodo inbox` RPC request through
-// InboxService's single unified delivery, ack, and event pipeline.
-func (s *InboxService) HandleRPC(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	if s == nil || s.store == nil {
-		return daemon.MuxInboxResponse{}, invalidControl("shared inbox is unavailable")
+// GetMessage retrieves one inbox message and its optional delivery status record.
+func (s *InboxService) GetMessage(lookup muxrpc.InboxMessageLookup) (inbox.Message, *appport.InboxDeliveryRecord, error) {
+	if !s.Available() {
+		return inbox.Message{}, nil, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
-	action := strings.ToLower(strings.TrimSpace(req.Action))
-	if action == "" {
-		action = "list"
+	id, err := inbox.ResolveToolGetID(s, lookup.MessageID, lookup.MessageRef, lookup.IDs, lookup.MessageRefs)
+	if err != nil {
+		return inbox.Message{}, nil, inboxDomainErr(err)
 	}
-	if action == "scoped-ack" || action == "scoped-unack" {
-		action = strings.TrimPrefix(action, "scoped-")
+	msg, ok := s.Get(id)
+	if !ok {
+		return inbox.Message{}, nil, appport.NewError(appport.CodeNotFound, fmt.Sprintf("inbox message %s not found", inbox.FormatMessageID(id)))
 	}
-	switch action {
-	case "identity":
-		if s.locator == nil {
-			return daemon.MuxInboxResponse{}, invalidControl("unknown inbox pane")
-		}
-		info, err := s.locator.ResolvePane(req.Target)
-		if err != nil || (info.PaneID == 0 && info.PaneUID == "" && info.PaneRef == "") {
-			return daemon.MuxInboxResponse{}, invalidControl("unknown inbox pane")
-		}
-		return daemon.MuxInboxResponse{OK: true, Identity: info.PaneName}, nil
-
-	case "path":
-		return daemon.MuxInboxResponse{
-			OK:   true,
-			Path: s.Path(),
-		}, nil
-
-	case "get":
-		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		msg, ok := s.Get(id)
-		if !ok {
-			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", inbox.FormatMessageID(id)))
-		}
-		var delDTO *daemon.MuxInboxDeliveryRecord
-		if rec, found := s.DeliveryStatus(msg.DisplayID()); found {
-			delDTO = deliveryRecordToDTO(rec)
-		}
-		dto := inboxMessageToDTO(msg)
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     s.Path(),
-			Message:  &dto,
-			Delivery: delDTO,
-		}, nil
-
-	case "delivery":
-		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		ref := strings.TrimSpace(req.MessageRef)
-		if ref == "" {
-			ref = inbox.FormatMessageID(id)
-		}
-		rec, ok := s.DeliveryStatus(ref)
-		if !ok {
-			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", ref))
-		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     s.Path(),
-			Delivery: deliveryRecordToDTO(rec),
-		}, nil
-
-	case "pending_retries", "pending-retries":
-		recs := s.PendingScheduleRetries()
-		dtos := make([]daemon.MuxInboxDeliveryRecord, 0, len(recs))
-		for _, rec := range recs {
-			dtos = append(dtos, *deliveryRecordToDTO(rec))
-		}
-		return daemon.MuxInboxResponse{
-			OK:         true,
-			Path:       s.Path(),
-			Deliveries: dtos,
-			Total:      len(dtos),
-		}, nil
-
-	case "retry_schedule", "retry-schedule":
-		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		ref := strings.TrimSpace(req.MessageRef)
-		if ref == "" {
-			ref = inbox.FormatMessageID(id)
-		}
-		rec, rerr := s.RetryScheduleNotification(context.Background(), ref)
-		if rerr != nil {
-			res := daemon.MuxInboxResponse{OK: false, Path: s.Path(), Delivery: deliveryRecordToDTO(rec)}
-			ce := inboxControlErr(rerr)
-			if raw, merr := json.Marshal(res); merr == nil {
-				var ctrlErr *daemon.ControlError
-				if errors.As(ce, &ctrlErr) && ctrlErr != nil {
-					ctrlErr.Payload = raw
-				}
-			}
-			return res, ce
-		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     s.Path(),
-			Delivery: deliveryRecordToDTO(rec),
-			Affected: 1,
-		}, nil
-
-	case "complete":
-		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.MessageRefs)
-		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
-		}
-		ref := strings.TrimSpace(req.MessageRef)
-		if ref == "" {
-			ref = inbox.FormatMessageID(id)
-		}
-		if !s.MarkDeliveryCompleted(ref) {
-			return daemon.MuxInboxResponse{}, notFoundControl(fmt.Sprintf("inbox message %s not found", ref))
-		}
-		rec, _ := s.DeliveryStatus(ref)
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     s.Path(),
-			Delivery: deliveryRecordToDTO(rec),
-			Affected: 1,
-		}, nil
-
-	case "list":
-		return s.handleRPCList(req)
-
-	case "send":
-		return s.handleRPCSend(req)
-
-	case "ack", "unack":
-		return s.handleRPCAck(action, req)
-
-	case "delete":
-		return s.handleRPCDelete(req)
-
-	case "clear":
-		return s.handleRPCClear(req)
-
-	default:
-		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("unknown inbox action %q (expected list|get|send|ack|unack|delete|clear|path|delivery|pending_retries|retry_schedule|complete)", req.Action))
+	var del *appport.InboxDeliveryRecord
+	if rec, found := s.DeliveryStatus(msg.DisplayID()); found {
+		ap := inboxDeliveryRecordToAppPort(rec)
+		del = &ap
 	}
+	return msg, del, nil
 }
 
-func (s *InboxService) handleRPCList(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+// DeliveryByRef resolves a message lookup and returns its delivery tracking record.
+func (s *InboxService) DeliveryByRef(lookup muxrpc.InboxMessageLookup) (appport.InboxDeliveryRecord, error) {
+	if !s.Available() {
+		return appport.InboxDeliveryRecord{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
+	id, err := inbox.ResolveToolGetID(s, lookup.MessageID, lookup.MessageRef, lookup.IDs, lookup.MessageRefs)
+	if err != nil {
+		return appport.InboxDeliveryRecord{}, inboxDomainErr(err)
+	}
+	ref := strings.TrimSpace(lookup.MessageRef)
+	if ref == "" {
+		ref = inbox.FormatMessageID(id)
+	}
+	rec, ok := s.DeliveryStatus(ref)
+	if !ok {
+		return appport.InboxDeliveryRecord{}, appport.NewError(appport.CodeNotFound, fmt.Sprintf("inbox message %s not found", ref))
+	}
+	return inboxDeliveryRecordToAppPort(rec), nil
+}
+
+// PendingRetries returns all pending schedule-notification retries as transport-free records.
+func (s *InboxService) PendingRetries() []appport.InboxDeliveryRecord {
+	recs := s.PendingScheduleRetries()
+	out := make([]appport.InboxDeliveryRecord, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, inboxDeliveryRecordToAppPort(rec))
+	}
+	return out
+}
+
+// RetrySchedule re-attempts orchestration scheduling notification for one message.
+// When scheduling fails after resolving the message, the updated delivery record
+// is returned alongside the error so callers/RPC adapters can surface it.
+func (s *InboxService) RetrySchedule(ctx context.Context, lookup muxrpc.InboxMessageLookup) (*appport.InboxDeliveryRecord, error) {
+	if !s.Available() {
+		return nil, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
+	id, err := inbox.ResolveToolGetID(s, lookup.MessageID, lookup.MessageRef, lookup.IDs, lookup.MessageRefs)
+	if err != nil {
+		return nil, inboxDomainErr(err)
+	}
+	ref := strings.TrimSpace(lookup.MessageRef)
+	if ref == "" {
+		ref = inbox.FormatMessageID(id)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rec, rerr := s.RetryScheduleNotification(ctx, ref)
+	ap := inboxDeliveryRecordToAppPort(rec)
+	if rerr != nil {
+		return &ap, inboxDomainErr(rerr)
+	}
+	return &ap, nil
+}
+
+// CompleteDelivery marks the resolved message's delivery record completed.
+func (s *InboxService) CompleteDelivery(lookup muxrpc.InboxMessageLookup) (appport.InboxDeliveryRecord, error) {
+	if !s.Available() {
+		return appport.InboxDeliveryRecord{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
+	id, err := inbox.ResolveToolGetID(s, lookup.MessageID, lookup.MessageRef, lookup.IDs, lookup.MessageRefs)
+	if err != nil {
+		return appport.InboxDeliveryRecord{}, inboxDomainErr(err)
+	}
+	ref := strings.TrimSpace(lookup.MessageRef)
+	if ref == "" {
+		ref = inbox.FormatMessageID(id)
+	}
+	if !s.MarkDeliveryCompleted(ref) {
+		return appport.InboxDeliveryRecord{}, appport.NewError(appport.CodeNotFound, fmt.Sprintf("inbox message %s not found", ref))
+	}
+	rec, _ := s.DeliveryStatus(ref)
+	return inboxDeliveryRecordToAppPort(rec), nil
+}
+
+// ListMessages queries inbox messages with workspace, recipient, cursor, and unread scoping.
+func (s *InboxService) ListMessages(req appport.InboxListRequest) (muxrpc.InboxListOutcome, error) {
+	if !s.Available() {
+		return muxrpc.InboxListOutcome{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
 	if req.Limit < 0 {
-		return daemon.MuxInboxResponse{}, invalidControl(fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
+		return muxrpc.InboxListOutcome{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
 	}
 	sinceID, rerr := inbox.ResolveSinceID(s, req.SinceID, req.SinceRef)
 	if rerr != nil {
-		return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		return muxrpc.InboxListOutcome{}, inboxDomainErr(rerr)
 	}
 	wsID := 0
 	if !req.AllWorkspaces {
@@ -301,20 +218,23 @@ func (s *InboxService) handleRPCList(req daemon.MuxInboxRequest) (daemon.MuxInbo
 		f.To = reader
 	}
 	msgs, total, truncated := s.ListWithMeta(f)
-	return daemon.MuxInboxResponse{
-		OK:        true,
-		Path:      s.Path(),
-		Messages:  inboxMessagesToDTO(msgs),
+	return muxrpc.InboxListOutcome{
+		Messages:  msgs,
 		Total:     total,
 		Truncated: truncated,
 		Unread:    s.UnreadForFilter(f, reader),
 	}, nil
 }
 
-func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+// SendMessage validates sender/target identity, posts a message through the
+// unified delivery pipeline, and returns delivery tracking and warnings.
+func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSendOutcome, error) {
+	if !s.Available() {
+		return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
 	title, body, kind, perr := inbox.PrepareToolSend(req.Title, req.Body, req.Kind)
 	if perr != nil {
-		return daemon.MuxInboxResponse{}, invalidControl(perr.Error())
+		return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, perr.Error())
 	}
 	wsID := req.WorkspaceID
 	wsTitle := ""
@@ -323,7 +243,7 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 		if req.SenderPane != "" {
 			sender, err := s.locator.ResolvePane(req.SenderPane)
 			if err != nil || (sender.PaneID == 0 && sender.PaneUID == "" && sender.PaneRef == "") {
-				return daemon.MuxInboxResponse{}, invalidControl("invalid sender pane")
+				return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid sender pane")
 			}
 			paneID = sender.PaneID
 			if wsID <= 0 && !inbox.IsPaneAddress(req.To) && req.Target == "" && sender.WorkspaceID > 0 {
@@ -332,7 +252,7 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 			}
 			if sender.PaneName != "" {
 				if req.From != "" && inbox.NormalizeRecipient(req.From) != sender.PaneName {
-					return daemon.MuxInboxResponse{}, invalidControl("sender does not match pane identity")
+					return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "sender does not match pane identity")
 				}
 				req.From = sender.PaneName
 			} else if req.From == "" {
@@ -342,7 +262,7 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 		if req.To == "" && req.Target != "" {
 			target, err := s.locator.ResolvePane(req.Target)
 			if err != nil || (target.PaneID == 0 && target.PaneUID == "" && target.PaneRef == "") || (wsID > 0 && wsID != target.WorkspaceID) {
-				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+				return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid or conflicting inbox target")
 			}
 			wsID = target.WorkspaceID
 			wsTitle = target.WorkspaceName
@@ -350,7 +270,7 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 		} else if inbox.IsPaneAddress(req.To) {
 			target, err := s.locator.ResolvePane(inbox.NormalizeRecipient(req.To))
 			if err != nil || (target.PaneID == 0 && target.PaneUID == "" && target.PaneRef == "") || (wsID > 0 && wsID != target.WorkspaceID) {
-				return daemon.MuxInboxResponse{}, invalidControl("invalid or conflicting inbox target")
+				return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid or conflicting inbox target")
 			}
 			wsID = target.WorkspaceID
 			wsTitle = target.WorkspaceName
@@ -399,28 +319,29 @@ func (s *InboxService) handleRPCSend(req daemon.MuxInboxRequest) (daemon.MuxInbo
 		FilePath:       req.FilePath,
 	})
 	if err != nil && saved.ID == 0 {
-		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		return muxrpc.InboxSendOutcome{}, inboxDomainErr(err)
 	}
 	warning := s.DeliveryWarning(saved)
 	if err != nil {
 		warning = strings.TrimSpace(warning + " " + err.Error())
 	}
-	var delDTO *daemon.MuxInboxDeliveryRecord
+	var del *appport.InboxDeliveryRecord
 	if rec, found := s.DeliveryStatus(saved.DisplayID()); found {
-		delDTO = deliveryRecordToDTO(rec)
+		ap := inboxDeliveryRecordToAppPort(rec)
+		del = &ap
 	}
-	dto := inboxMessageToDTO(saved)
-	return daemon.MuxInboxResponse{
-		OK:       true,
-		Path:     s.Path(),
-		Message:  &dto,
-		Affected: 1,
-		Delivery: delDTO,
+	return muxrpc.InboxSendOutcome{
+		Message:  saved,
+		Delivery: del,
 		Warning:  warning,
 	}, nil
 }
 
-func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+// AckMessages marks messages read or unread for the resolved reader identity.
+func (s *InboxService) AckMessages(req muxrpc.InboxAckInput) (appport.InboxMutationResult, error) {
+	if !s.Available() {
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
 	reader := strings.TrimSpace(req.Reader)
 	inferredFromPane := false
 	unnamedPane := false
@@ -451,23 +372,23 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 		}
 	}
 	if !inbox.ValidIdentity(reader) {
-		return daemon.MuxInboxResponse{}, invalidControl("ack/unack requires a valid reader")
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "ack/unack requires a valid reader")
 	}
 	ids, upToID, rerr := inbox.ResolveToolTargets(s, req.IDs, req.MessageRefs, req.UpToID, req.UpToRef, req.MessageID, req.MessageRef)
 	if rerr != nil {
-		return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		return appport.InboxMutationResult{}, inboxDomainErr(rerr)
 	}
 	if req.WorkspaceID < 0 || (req.AllMessages && (len(ids) > 0 || upToID > 0)) || (len(ids) > 0 && upToID > 0) {
-		return daemon.MuxInboxResponse{}, invalidControl("invalid inbox read scope")
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "invalid inbox read scope")
 	}
 	if len(ids) == 0 && upToID == 0 && !req.AllMessages {
-		return daemon.MuxInboxResponse{}, invalidControl("specify IDs, --up-to or --all")
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "specify IDs, --up-to or --all")
 	}
 	requireKnown := !inferredFromPane
 	mark := func(reader string, ids []uint64, upTo uint64, known bool) (int, error) {
 		return s.commitRead(inbox.ReadChange{
-			Reader: reader, IDs: ids, UpTo: upTo, WorkspaceID: req.WorkspaceID, Unread: action == "unack", RequireKnown: known,
-		}, action == "ack")
+			Reader: reader, IDs: ids, UpTo: upTo, WorkspaceID: req.WorkspaceID, Unread: req.Unread, RequireKnown: known,
+		}, !req.Unread)
 	}
 	var n int
 	var err error
@@ -526,7 +447,7 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 		s.emitChange()
 	}
 	if err != nil {
-		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		return appport.InboxMutationResult{}, inboxDomainErr(err)
 	}
 	unreadRem := s.UnreadCount(reader, req.WorkspaceID)
 	if unnamedPane && senderPaneUID != "" && !strings.EqualFold(reader, senderPaneUID) {
@@ -540,8 +461,7 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 			}
 		}
 	}
-	return daemon.MuxInboxResponse{
-		OK:       true,
+	return appport.InboxMutationResult{
 		Path:     s.Path(),
 		Identity: reader,
 		Affected: n,
@@ -549,53 +469,56 @@ func (s *InboxService) handleRPCAck(action string, req daemon.MuxInboxRequest) (
 	}, nil
 }
 
-func (s *InboxService) handleRPCDelete(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
+// DeleteMessages removes messages by numeric IDs or display codes.
+func (s *InboxService) DeleteMessages(req muxrpc.InboxDeleteInput) (appport.InboxMutationResult, error) {
+	if !s.Available() {
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
 	if req.SkipInvalid {
 		n, skipped, err := s.store.DeleteAvailable(req.MessageRefs)
 		if err != nil {
-			return daemon.MuxInboxResponse{}, inboxControlErr(err)
+			return appport.InboxMutationResult{}, inboxDomainErr(err)
 		}
 		if n > 0 {
 			s.pruneMissingDeliveries(false)
 			s.emitChange()
 		}
-		return daemon.MuxInboxResponse{OK: true, Path: s.Path(), Affected: n, Skipped: skipped}, nil
+		return appport.InboxMutationResult{Path: s.Path(), Affected: n, Skipped: skipped}, nil
 	}
 	ids, _, rerr := inbox.ResolveToolTargets(s, req.IDs, req.MessageRefs, 0, "", req.MessageID, req.MessageRef)
 	if rerr != nil {
-		return daemon.MuxInboxResponse{}, inboxControlErr(rerr)
+		return appport.InboxMutationResult{}, inboxDomainErr(rerr)
 	}
 	if len(ids) == 0 {
-		return daemon.MuxInboxResponse{}, invalidControl("inbox delete requires at least one message id")
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "inbox delete requires at least one message id")
 	}
 	n, err := s.DeleteErr(ids)
 	if err != nil {
-		return daemon.MuxInboxResponse{}, inboxControlErr(err)
+		return appport.InboxMutationResult{}, inboxDomainErr(err)
 	}
-	return daemon.MuxInboxResponse{
-		OK:       true,
+	return appport.InboxMutationResult{
 		Path:     s.Path(),
 		Affected: n,
 	}, nil
 }
 
-func (s *InboxService) handleRPCClear(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-	if req.AllWorkspaces {
+// ClearMessages removes all messages in one workspace or across all workspaces.
+func (s *InboxService) ClearMessages(workspaceID int, target string, allWorkspaces bool) (appport.InboxMutationResult, error) {
+	if !s.Available() {
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+	}
+	if allWorkspaces {
 		n, err := s.ClearErr(0)
 		if err != nil {
-			return daemon.MuxInboxResponse{}, err
+			return appport.InboxMutationResult{}, err
 		}
-		return daemon.MuxInboxResponse{
-			OK:       true,
-			Path:     s.Path(),
-			Affected: n,
-		}, nil
+		return appport.InboxMutationResult{Path: s.Path(), Affected: n}, nil
 	}
-	wsID := req.WorkspaceID
-	if wsID <= 0 && strings.TrimSpace(req.Target) != "" && s.locator != nil {
-		info, err := s.locator.ResolvePane(req.Target)
+	wsID := workspaceID
+	if wsID <= 0 && strings.TrimSpace(target) != "" && s.locator != nil {
+		info, err := s.locator.ResolvePane(target)
 		if err != nil {
-			return daemon.MuxInboxResponse{}, err
+			return appport.InboxMutationResult{}, err
 		}
 		wsID = info.WorkspaceID
 	}
@@ -604,17 +527,13 @@ func (s *InboxService) handleRPCClear(req daemon.MuxInboxRequest) (daemon.MuxInb
 		wsID = actWS
 	}
 	if wsID <= 0 {
-		return daemon.MuxInboxResponse{}, invalidControl("cannot determine workspace to clear; specify --workspace or pass --all")
+		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "cannot determine workspace to clear; specify --workspace or pass --all")
 	}
 	n, err := s.ClearErr(wsID)
 	if err != nil {
-		return daemon.MuxInboxResponse{}, err
+		return appport.InboxMutationResult{}, err
 	}
-	return daemon.MuxInboxResponse{
-		OK:       true,
-		Path:     s.Path(),
-		Affected: n,
-	}, nil
+	return appport.InboxMutationResult{Path: s.Path(), Affected: n}, nil
 }
 
 // UnreadForFilter counts unread messages for reader using the exact recipient,

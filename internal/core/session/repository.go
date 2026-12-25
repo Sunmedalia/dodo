@@ -525,6 +525,29 @@ func (r *MemoryRepository) backupCopyBytesLocked(path, label string, data []byte
 	return backupPath
 }
 
+// CountLayoutLeaves returns the number of leaf panes in a layout node tree.
+func CountLayoutLeaves(n *daemon.MuxLayoutNodeSpec) int {
+	if n == nil {
+		return 0
+	}
+	if n.Left != nil && n.Right != nil {
+		return CountLayoutLeaves(n.Left) + CountLayoutLeaves(n.Right)
+	}
+	return 1
+}
+
+// CountSnapshotLayout counts total tabs, visible panes, and hidden panes across snap.
+func CountSnapshotLayout(snap WorkbenchSnapshot) (tabs, panes, hidden int) {
+	for _, ws := range snap.Workspaces {
+		tabs += len(ws.Tabs)
+		for _, t := range ws.Tabs {
+			panes += CountLayoutLeaves(t.Layout)
+			hidden += len(t.HiddenPanes)
+		}
+	}
+	return tabs, panes, hidden
+}
+
 // Count returns the number of stored entries.
 func (r *MemoryRepository) Count() int {
 	r.mu.RLock()

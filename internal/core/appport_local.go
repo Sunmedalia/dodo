@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 )
 
@@ -56,6 +57,10 @@ func (c *localAppClient) requireReady(ctx context.Context) error {
 func mapControlErr(err error) error {
 	if err == nil {
 		return nil
+	}
+	var ae *appport.AppError
+	if errors.As(err, &ae) && ae != nil {
+		return err
 	}
 	var ce *daemon.ControlError
 	if errors.As(err, &ce) && ce != nil {
@@ -108,50 +113,11 @@ func (c *localAppClient) AgentSnapshot(ctx context.Context, target string) (appp
 	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentTranscriptSnapshot{}, err
 	}
-	resp, err := c.m.muxAgentSnapshot(daemon.MuxAgentSnapshotRequest{Target: target})
+	snap, err := c.m.AgentTranscriptSnapshot(target)
 	if err != nil {
 		return appport.AgentTranscriptSnapshot{}, mapControlErr(err)
 	}
-	items := make([]appport.TranscriptItem, 0, len(resp.Items))
-	for _, it := range resp.Items {
-		items = append(items, appport.TranscriptItem{
-			ID:         it.ID,
-			Kind:       it.Kind,
-			Text:       it.Text,
-			Title:      it.Title,
-			ToolName:   it.ToolName,
-			ToolStatus: it.ToolStatus,
-			Summary:    it.Summary,
-			Detail:     it.Detail,
-			Finished:   it.Finished,
-			CreatedAt:  it.CreatedAt,
-		})
-	}
-	perms := make([]appport.PermissionItem, 0, len(resp.Permissions))
-	for _, p := range resp.Permissions {
-		perms = append(perms, daemonPermToAppPort(p))
-	}
-	return appport.AgentTranscriptSnapshot{
-		DaemonID:     resp.DaemonID,
-		WorkspaceID:  resp.WorkspaceID,
-		PaneID:       resp.PaneID,
-		PaneUID:      resp.PaneUID,
-		SessionID:    resp.SessionID,
-		InstanceID:   resp.InstanceID,
-		AgentID:      resp.AgentID,
-		ProviderID:   resp.ProviderID,
-		Model:        resp.Model,
-		Mode:         resp.Mode,
-		State:        resp.State,
-		TurnActive:   resp.TurnActive,
-		LastError:    resp.LastError,
-		InputTokens:  resp.InputTokens,
-		OutputTokens: resp.OutputTokens,
-		CostUSD:      resp.CostUSD,
-		Revision:     resp.Revision,
-		Items:        items,
-		Permissions:  perms,
-	}, nil
+	return snap, nil
 }
 
 func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
@@ -180,7 +146,7 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 	return nil
 }
 
-func daemonAgentActionToAppPort(resp daemon.MuxAgentResponse) appport.AgentActionResult {
+func agentOpResultToAppPort(resp muxrpc.AgentOpResult) appport.AgentActionResult {
 	return appport.AgentActionResult{
 		OK:          resp.OK,
 		WorkspaceID: resp.WorkspaceID,
@@ -193,135 +159,103 @@ func daemonAgentActionToAppPort(resp daemon.MuxAgentResponse) appport.AgentActio
 	}
 }
 
-func (c *localAppClient) agentAction(ctx context.Context, req daemon.MuxAgentRequest) (appport.AgentActionResult, error) {
+func (c *localAppClient) agentAction(ctx context.Context, req muxrpc.AgentOpRequest) (appport.AgentActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentActionResult{}, err
 	}
-	resp, err := c.m.muxAgent(ctx, req)
+	resp, err := c.m.ExecuteAgentOp(ctx, req)
 	if err != nil {
 		return appport.AgentActionResult{}, mapControlErr(err)
 	}
-	return daemonAgentActionToAppPort(resp), nil
+	return agentOpResultToAppPort(resp), nil
 }
 
 func (c *localAppClient) CancelAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "cancel"})
 }
 
 func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "mode", Value: mode})
 }
 
 func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
 }
 
 func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
 }
 
 func (c *localAppClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "clear"})
 }
 
 func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "compact", Value: focus})
 }
 
 func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"})
+	resp, err := c.m.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_rewinds"})
 	if err != nil {
 		return nil, mapControlErr(err)
 	}
-	out := make([]appport.RewindPointInfo, 0, len(resp.RewindPoints))
-	for _, pt := range resp.RewindPoints {
-		out = append(out, appport.RewindPointInfo{
-			ID:           pt.ID,
-			CheckpointID: pt.CheckpointID,
-			BeforeNodeID: pt.BeforeNodeID,
-			Prompt:       pt.Prompt,
-			CreatedAt:    pt.CreatedAt,
-			FilesCount:   pt.FilesCount,
-			Files:        append([]string(nil), pt.Files...),
-		})
+	if resp.RewindPoints == nil {
+		return []appport.RewindPointInfo{}, nil
 	}
-	return out, nil
+	return resp.RewindPoints, nil
 }
 
 func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "rewind", Value: checkpointID})
 }
 
 func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"})
+	resp, err := c.m.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_sessions"})
 	if err != nil {
 		return nil, mapControlErr(err)
 	}
-	out := make([]appport.AgentSessionSummary, 0, len(resp.Sessions))
-	for _, s := range resp.Sessions {
-		out = append(out, appport.AgentSessionSummary{
-			ID:           s.ID,
-			Title:        s.Title,
-			ProviderID:   s.ProviderID,
-			Model:        s.Model,
-			MessageCount: s.MessageCount,
-			UpdatedAt:    s.UpdatedAt,
-		})
+	if resp.Sessions == nil {
+		return []appport.AgentSessionSummary{}, nil
 	}
-	return out, nil
+	return resp.Sessions, nil
 }
 
 func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "resume", Value: sessionID})
 }
 
 func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentCapabilities{}, err
 	}
-	resp, err := c.m.muxAgent(ctx, daemon.MuxAgentRequest{Target: target, Op: "capabilities"})
+	resp, err := c.m.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "capabilities"})
 	if err != nil {
 		return appport.AgentCapabilities{}, mapControlErr(err)
 	}
 	if resp.Capabilities == nil {
 		return appport.AgentCapabilities{}, nil
 	}
-	cp := resp.Capabilities
-	return appport.AgentCapabilities{
-		Name:                    cp.Name,
-		Kind:                    cp.Kind,
-		SupportsResume:          cp.SupportsResume,
-		SupportsApproval:        cp.SupportsApproval,
-		SupportsRewind:          cp.SupportsRewind,
-		SupportsCompact:         cp.SupportsCompact,
-		SupportsGoal:            cp.SupportsGoal,
-		SupportsLoop:            cp.SupportsLoop,
-		SupportsStreamingEvents: cp.SupportsStreamingEvents,
-		HostInbox:               cp.HostInbox,
-		HostGroup:               cp.HostGroup,
-		HostOrchestration:       cp.HostOrchestration,
-	}, nil
+	return *resp.Capabilities, nil
 }
 
 func (c *localAppClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := c.m.muxPermissions(daemon.MuxPermissionsRequest{Target: target})
+	perms, err := c.m.ListPermissions(target)
 	if err != nil {
 		return nil, mapControlErr(err)
 	}
-	out := make([]appport.PermissionItem, 0, len(resp.Permissions))
-	for _, p := range resp.Permissions {
-		out = append(out, daemonPermToAppPort(p))
+	if perms == nil {
+		return []appport.PermissionItem{}, nil
 	}
-	return out, nil
+	return perms, nil
 }
 
 func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
@@ -332,7 +266,7 @@ func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.Appr
 	if clientID == "" {
 		clientID = "local-client"
 	}
-	resp, err := c.m.muxApprove(daemon.MuxApproveRequest{
+	res, err := c.m.ResolveApproval(appport.ApprovalDecision{
 		Target:       dec.Target,
 		PermissionID: dec.PermissionID,
 		Decision:     dec.Decision,
@@ -341,21 +275,10 @@ func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.Appr
 	if err != nil {
 		return appport.ApprovalResult{}, mapControlErr(err)
 	}
-	res := appport.ApprovalResult{
-		WorkspaceID:     resp.WorkspaceID,
-		PaneID:          resp.PaneID,
-		PermissionID:    resp.PermissionID,
-		InstanceID:      resp.InstanceID,
-		Decision:        resp.Decision,
-		ResolvedBy:      resp.ResolvedBy,
-		Applied:         resp.OK,
-		AlreadyResolved: resp.AlreadyResolved,
-		Reason:          resp.Reason,
-	}
-	if resp.AlreadyResolved {
+	if res.AlreadyResolved {
 		msg := "permission already resolved"
-		if resp.ResolvedBy != "" {
-			msg += " by " + resp.ResolvedBy
+		if res.ResolvedBy != "" {
+			msg += " by " + res.ResolvedBy
 		}
 		return res, appport.NewError(appport.CodeAlreadyResolved, msg)
 	}
@@ -447,26 +370,6 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxS
 		return nil, func() {}, err
 	}
 	return ch, cancel, nil
-}
-
-func daemonPermToAppPort(p daemon.MuxPermissionInfo) appport.PermissionItem {
-	opts := make([]appport.PermissionOption, 0, len(p.Options))
-	for _, o := range p.Options {
-		opts = append(opts, appport.PermissionOption{ID: o.ID, Kind: o.Kind, Name: o.Name})
-	}
-	return appport.PermissionItem{
-		ID:          p.ID,
-		InstanceID:  p.InstanceID,
-		WorkspaceID: p.WorkspaceID,
-		PaneID:      p.PaneID,
-		AgentName:   p.AgentName,
-		ToolName:    p.ToolName,
-		Title:       p.Title,
-		Detail:      p.Detail,
-		Risk:        p.Risk,
-		CanAlways:   p.CanAlways,
-		Options:     opts,
-	}
 }
 
 func daemonEventToAppPort(ev daemon.MuxEvent) appport.EventEnvelope {

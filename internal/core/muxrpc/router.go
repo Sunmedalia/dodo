@@ -54,7 +54,7 @@ func HandleTyped[Req, Resp any](r *Router, action string, fn func(context.Contex
 		}
 		res, err := fn(ctx, req)
 		if err != nil {
-			return nil, err
+			return nil, MapDomainError(err)
 		}
 		return MarshalControl(res)
 	})

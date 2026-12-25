@@ -285,44 +285,35 @@ func checkTUIAppCompositeLit(fset *token.FileSet, root string, lit *ast.Composit
 // coreDaemonImportAllowlist enumerates the only internal/core production files
 // permitted to directly import dodo/internal/daemon transport DTOs.
 var coreDaemonImportAllowlist = map[string]bool{
-	"internal/core/appport_local.go":              true,
-	"internal/core/appport_local_domains.go":      true,
-	"internal/core/appport_local_layout.go":       true,
-	"internal/core/appport_local_review_tasks.go": true,
-	"internal/core/appport_local_system.go":       true,
-	"internal/core/daemon_host.go":                true,
-	"internal/core/diagnostics.go":                true,
-	"internal/core/external_hook.go":              true,
-	"internal/core/external_hook_dispatch.go":     true,
-	"internal/core/group_dispatch.go":             true,
-	"internal/core/group_dispatch_run.go":         true,
-	"internal/core/group_rpc.go":                  true,
-	"internal/core/group_terminal.go":             true,
-	"internal/core/inbox_rpc.go":                  true,
-	"internal/core/mux_agent.go":                  true,
-	"internal/core/mux_capture.go":                true,
-	"internal/core/mux_events.go":                 true,
-	"internal/core/mux_exec.go":                   true,
-	"internal/core/mux_ids.go":                    true,
-	"internal/core/mux_layout_spec.go":            true,
-	"internal/core/mux_pane.go":                   true,
-	"internal/core/mux_ports.go":                  true,
-	"internal/core/mux_prompt.go":                 true,
-	"internal/core/mux_ps.go":                     true,
-	"internal/core/mux_review_rpc.go":             true,
-	"internal/core/mux_rpc.go":                    true,
-	"internal/core/mux_scripts.go":                true,
-	"internal/core/mux_send.go":                   true,
-	"internal/core/mux_session_rpc.go":            true,
-	"internal/core/mux_structured_rpc.go":         true,
-	"internal/core/mux_wait.go":                   true,
-	"internal/core/mux_workspace.go":              true,
-	"internal/core/session_restore.go":            true,
-	"internal/core/session_snapshot.go":           true,
+	"internal/core/appport_local.go":         true,
+	"internal/core/appport_local_domains.go": true,
+	"internal/core/appport_local_layout.go":  true,
+	"internal/core/daemon_host.go":           true,
+	"internal/core/group_dispatch_run.go":    true,
+	"internal/core/group_terminal.go":        true,
+	"internal/core/mux_capture.go":           true,
+	"internal/core/mux_events.go":            true,
+	"internal/core/mux_exec.go":              true,
+	"internal/core/mux_layout_spec.go":       true,
+	"internal/core/mux_pane.go":              true,
+	"internal/core/mux_prompt.go":            true,
+	"internal/core/mux_ps.go":                true,
+	"internal/core/mux_rpc.go":               true,
+	"internal/core/mux_scripts.go":           true,
+	"internal/core/mux_send.go":              true,
+	"internal/core/mux_wait.go":              true,
+	"internal/core/mux_workspace.go":         true,
+	"internal/core/session_restore.go":       true,
+	"internal/core/session_snapshot.go":      true,
+}
+
+func isCoreDaemonImportPath(pathVal string) bool {
+	return pathVal == "dodo/internal/daemon" || strings.HasPrefix(pathVal, "dodo/internal/daemon/")
 }
 
 // checkCoreDaemonImportAllowlist uses Go's AST parser (ImportsOnly) to verify
-// that no non-allowlisted internal/core production file imports dodo/internal/daemon.
+// that no non-allowlisted internal/core production file imports dodo/internal/daemon
+// (or any subpackage under dodo/internal/daemon/).
 func checkCoreDaemonImportAllowlist(root string) ([]Violation, error) {
 	coreDir := filepath.Join(root, "internal", "core")
 	entries, err := os.ReadDir(coreDir)
@@ -350,7 +341,7 @@ func checkCoreDaemonImportAllowlist(root string) ([]Violation, error) {
 				continue
 			}
 			pathVal, err := strconv.Unquote(imp.Path.Value)
-			if err != nil || pathVal != "dodo/internal/daemon" {
+			if err != nil || !isCoreDaemonImportPath(pathVal) {
 				continue
 			}
 			if strings.HasPrefix(name, "service_") || !coreDaemonImportAllowlist[rel] {
@@ -359,7 +350,7 @@ func checkCoreDaemonImportAllowlist(root string) ([]Violation, error) {
 					Rule:        "core-no-direct-daemon-import",
 					File:        rel,
 					Line:        pos.Line,
-					Target:      "import dodo/internal/daemon",
+					Target:      "import " + pathVal,
 					Recommended: "keep transport DTOs in mux/appport adapter files, not core business/service files",
 				})
 			}

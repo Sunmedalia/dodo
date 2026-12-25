@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
 	o "dodo/internal/orchestration"
 )
 
@@ -348,11 +348,11 @@ func (m *WorkspaceManager) collectOrchestrationDiagnostics(ctx context.Context, 
 	}
 }
 
-func (m *WorkspaceManager) muxDiagnostics(ctx context.Context, _ daemon.MuxDiagnosticsRequest) (daemon.MuxDiagnosticsResponse, error) {
-	sum := m.DiagnosticsSummary(ctx, DiagnosticsOptions{})
-	blocked := make([]daemon.MuxBlockedTaskDiagnostic, 0, len(sum.Orchestration.BlockedTasks))
+// ToAppPort converts DiagnosticsSummary to the transport-free appport model.
+func (sum DiagnosticsSummary) ToAppPort() appport.DiagnosticsSummary {
+	blocked := make([]appport.BlockedTaskDiagnostic, 0, len(sum.Orchestration.BlockedTasks))
 	for _, b := range sum.Orchestration.BlockedTasks {
-		blocked = append(blocked, daemon.MuxBlockedTaskDiagnostic{
+		blocked = append(blocked, appport.BlockedTaskDiagnostic{
 			RunID:      b.RunID,
 			TaskID:     b.TaskID,
 			DispatchID: b.DispatchID,
@@ -362,14 +362,14 @@ func (m *WorkspaceManager) muxDiagnostics(ctx context.Context, _ daemon.MuxDiagn
 			OpenGateID: b.OpenGateID,
 		})
 	}
-	return daemon.MuxDiagnosticsResponse{
+	return appport.DiagnosticsSummary{
 		CapturedAt:  sum.CapturedAt,
 		Version:     sum.Version,
 		BuildID:     sum.BuildID,
 		DaemonID:    sum.DaemonID,
 		ProjectName: sum.ProjectName,
 		Workspaces:  sum.Workspaces,
-		Session: daemon.MuxSessionDiagnostics{
+		Session: appport.SessionDiagnostics{
 			SnapshotPath:         sum.Session.SnapshotPath,
 			LastSaveAt:           sum.Session.LastSaveAt,
 			LastSaveError:        sum.Session.LastSaveError,
@@ -384,22 +384,27 @@ func (m *WorkspaceManager) muxDiagnostics(ctx context.Context, _ daemon.MuxDiagn
 			RestoreFailed:        sum.Session.RestoreFailed,
 			NeedsVerifyWorkers:   sum.Session.NeedsVerifyWorkers,
 		},
-		Events: daemon.MuxEventDiagnostics{
+		Events: appport.EventDiagnostics{
 			CurrentSeq:        sum.Events.CurrentSeq,
 			SeqGapCount:       sum.Events.SeqGapCount,
 			DaemonChangeCount: sum.Events.DaemonChangeCount,
 		},
-		Inbox: daemon.MuxInboxDiagnostics{
+		Inbox: appport.InboxDiagnostics{
 			TotalMessages:          sum.Inbox.TotalMessages,
 			UnreadCount:            sum.Inbox.UnreadCount,
 			PendingScheduleRetries: append([]string(nil), sum.Inbox.PendingScheduleRetries...),
 		},
-		Orchestration: daemon.MuxOrchestrationDiagnostics{
+		Orchestration: appport.OrchestrationDiagnostics{
 			ActiveRuns:         sum.Orchestration.ActiveRuns,
 			PendingNotices:     sum.Orchestration.PendingNotices,
 			PausedIntegrations: append([]string(nil), sum.Orchestration.PausedIntegrations...),
 			BlockedTasks:       blocked,
 			ReadError:          sum.Orchestration.ReadError,
 		},
-	}, nil
+	}
+}
+
+// DiagnosticsSnapshot implements muxrpc.DiagnosticsBackend without daemon wire DTOs.
+func (d *DiagnosticsService) DiagnosticsSnapshot(ctx context.Context) appport.DiagnosticsSummary {
+	return d.Summary(ctx, DiagnosticsOptions{}).ToAppPort()
 }

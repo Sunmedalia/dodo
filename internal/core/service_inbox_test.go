@@ -11,6 +11,7 @@ import (
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 )
@@ -308,12 +309,13 @@ func TestInboxServiceContractMemoryAndFile(t *testing.T) {
 			}
 
 			// 6. RPC error code mapping: invalid vs not_found.
-			_, err = svc.HandleRPC(daemon.MuxInboxRequest{Action: "get", MessageID: 99999})
+			inbRPC := muxrpc.NewInboxHandler(svc)
+			_, err = inbRPC.Inbox(context.Background(), daemon.MuxInboxRequest{Action: "get", MessageID: 99999})
 			var ce *daemon.ControlError
 			if !errors.As(err, &ce) || ce.Code != daemon.CodeControlNotFound {
 				t.Fatalf("missing get err = %v, want CodeControlNotFound", err)
 			}
-			_, err = svc.HandleRPC(daemon.MuxInboxRequest{Action: "send", From: "human"})
+			_, err = inbRPC.Inbox(context.Background(), daemon.MuxInboxRequest{Action: "send", From: "human"})
 			if !errors.As(err, &ce) || ce.Code != daemon.CodeControlInvalid {
 				t.Fatalf("empty send err = %v, want CodeControlInvalid", err)
 			}
@@ -390,7 +392,7 @@ func TestInboxServiceParityWithWorkspaceManager(t *testing.T) {
 	ch, unsub := mgr.events.Subscribe(0, 16)
 	defer unsub()
 
-	resp, err := mgr.Inbox().HandleRPC(daemon.MuxInboxRequest{
+	resp, err := muxrpc.NewInboxHandler(mgr.Inbox()).Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action: "send",
 		From:   "human",
 		To:     "dodo",
@@ -449,7 +451,8 @@ func TestInboxEventsTrackCommittedWrites(t *testing.T) {
 			changes := 0
 			orch := &fakeInboxOrch{targets: map[string]struct{ runID, target string }{"task:t1": {"run-1", "pn_pi1"}}, notifyErr: errors.New("scheduler unavailable")}
 			svc := NewInboxService(InboxServiceOptions{Store: st, Locator: newFakeInboxPaneLocator(), Orchestration: orch, Publisher: bus, OnChange: func() { changes++ }})
-			resp, err := svc.HandleRPC(daemon.MuxInboxRequest{Action: "send", From: "dodo", To: "task:t1", Kind: "question", Title: "hello"})
+			inbRPC := muxrpc.NewInboxHandler(svc)
+			resp, err := inbRPC.Inbox(context.Background(), daemon.MuxInboxRequest{Action: "send", From: "dodo", To: "task:t1", Kind: "question", Title: "hello"})
 			if err != nil || !resp.OK || resp.Message == nil || !strings.Contains(resp.Warning, orch.notifyErr.Error()) {
 				t.Fatalf("stored post must return a delivery warning: %+v, %v", resp, err)
 			}
@@ -468,13 +471,13 @@ func TestInboxEventsTrackCommittedWrites(t *testing.T) {
 			drainBusEvents(ch)
 			changes = 0
 			req := daemon.MuxInboxRequest{Action: "ack", SenderPane: "pn_unnamed", IDs: []uint64{one.ID, two.ID}}
-			_, err = svc.HandleRPC(req)
+			_, err = inbRPC.Inbox(context.Background(), req)
 			evs = drainBusEvents(ch)
 			m, _ := st.Get(one.ID)
 			if err == nil || !m.IsReadBy("pn_unnamed") || len(evs) != 1 || evs[0].Type != "inbox.acked" || evs[0].InboxID != one.DisplayID() || changes != 1 {
 				t.Fatalf("partial ack: err=%v events=%v changes=%d", err, evs, changes)
 			}
-			if _, err = svc.HandleRPC(req); err != nil {
+			if _, err = inbRPC.Inbox(context.Background(), req); err != nil {
 				t.Fatal(err)
 			}
 			if evs = drainBusEvents(ch); len(evs) != 1 || evs[0].InboxID != two.DisplayID() || changes != 2 {

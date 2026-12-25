@@ -180,7 +180,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 			return nil
 		}
 	}
-	verifiedCallerUID := m.verifiedCallerPaneUID(ctx)
+	verifiedCallerUID := m.verifiedCallerPaneUID(daemon.ControlPeerPID(ctx))
 	emitEvent := func(ev events.Event) (bool, error) {
 		if filterPaneID > 0 && ev.PaneID != filterPaneID {
 			return false, nil

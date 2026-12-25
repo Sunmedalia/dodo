@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -620,7 +620,7 @@ func hookField(payload map[string]any, keys ...string) string {
 	return ""
 }
 
-func (m *WorkspaceManager) takePendingGroupContext(uid string, req daemon.MuxHookRequest) string {
+func (m *WorkspaceManager) takePendingGroupContext(uid string, req muxrpc.HookRequest) string {
 	m.groups.mu.Lock()
 	d := m.groups.dispatcher
 	m.groups.mu.Unlock()

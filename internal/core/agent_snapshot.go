@@ -3,7 +3,7 @@ package core
 import (
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
 )
 
 func itemKindString(k ItemKind) string {
@@ -25,35 +25,10 @@ func itemKindString(k ItemKind) string {
 	}
 }
 
-func dumpLiveLayoutTreeLocked(ws *Workspace, n *LayoutNode) *daemon.MuxLayoutNodeSpec {
-	if n == nil {
-		return nil
-	}
-	if n.IsLeaf() {
-		spec := &daemon.MuxLayoutNodeSpec{PaneID: n.PaneID}
-		if ws != nil {
-			if p := ws.Panes[n.PaneID]; p != nil {
-				spec.UID = p.UID
-				spec.Kind = string(p.Kind)
-				spec.Title = p.CustomTitle
-			}
-		}
-		return spec
-	}
-	axis := "horizontal"
-	if n.Axis == SplitVertical {
-		axis = "vertical"
-	}
-	return &daemon.MuxLayoutNodeSpec{
-		Axis:  axis,
-		Ratio: n.Ratio,
-		Left:  dumpLiveLayoutTreeLocked(ws, n.Left),
-		Right: dumpLiveLayoutTreeLocked(ws, n.Right),
-	}
-}
-
-func (m *WorkspaceManager) muxAgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error) {
-	target := strings.TrimSpace(req.Target)
+// AgentTranscriptSnapshot captures a structured, immutable transcript and
+// pending-permission snapshot of the target agent pane without daemon DTOs.
+func (m *WorkspaceManager) AgentTranscriptSnapshot(target string) (appport.AgentTranscriptSnapshot, error) {
+	target = strings.TrimSpace(target)
 	if target == "" {
 		target = "agent"
 	}
@@ -61,20 +36,20 @@ func (m *WorkspaceManager) muxAgentSnapshot(req daemon.MuxAgentSnapshotRequest) 
 	ws, p, err := m.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxAgentSnapshotResponse{}, err
+		return appport.AgentTranscriptSnapshot{}, err
 	}
 	if p == nil || p.Kind != PaneAgent || p.Agent == nil {
 		m.mu.RUnlock()
-		return daemon.MuxAgentSnapshotResponse{}, invalidControl("target pane is not an agent pane")
+		return appport.AgentTranscriptSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "target pane is not an agent pane")
 	}
 	ag := p.Agent
 	wsID, paneID, paneUID, daemonID := ws.ID, p.ID, p.UID, m.daemonID
 	m.mu.RUnlock()
 
 	snap := ag.Snapshot()
-	items := make([]daemon.MuxTranscriptItem, 0, len(snap.Items))
+	items := make([]appport.TranscriptItem, 0, len(snap.Items))
 	for _, it := range snap.Items {
-		items = append(items, daemon.MuxTranscriptItem{
+		items = append(items, appport.TranscriptItem{
 			ID:         it.ID,
 			Kind:       itemKindString(it.Kind),
 			Text:       it.Text,
@@ -87,11 +62,11 @@ func (m *WorkspaceManager) muxAgentSnapshot(req daemon.MuxAgentSnapshotRequest) 
 			CreatedAt:  it.CreatedAt,
 		})
 	}
-	perms := make([]daemon.MuxPermissionInfo, 0, len(snap.Permissions))
+	perms := make([]appport.PermissionItem, 0, len(snap.Permissions))
 	for _, perm := range snap.Permissions {
-		perms = append(perms, permissionToDTO(wsID, paneID, perm))
+		perms = append(perms, permissionToAppPort(wsID, paneID, perm))
 	}
-	return daemon.MuxAgentSnapshotResponse{
+	return appport.AgentTranscriptSnapshot{
 		DaemonID:     daemonID,
 		WorkspaceID:  wsID,
 		PaneID:       paneID,

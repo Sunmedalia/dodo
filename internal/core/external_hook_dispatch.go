@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"dodo/internal/agent/hooks"
+	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
 )
@@ -26,10 +27,11 @@ func isReadOnlyHookTool(tool string) bool {
 	}
 }
 
-// muxHook handles `ActionMuxHook` RPC calls emitted by `dodo hook` / `dodo mux hook`.
-func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error) {
+// ProcessExternalHook evaluates and dispatches an external CLI agent lifecycle
+// hook event without daemon wire DTOs.
+func (m *WorkspaceManager) ProcessExternalHook(ctx context.Context, req muxrpc.HookRequest) (muxrpc.HookResult, error) {
 	if strings.TrimSpace(req.Event) == "" {
-		return daemon.MuxHookResponse{}, invalidControl("hook event is required")
+		return muxrpc.HookResult{}, appport.NewError(appport.CodeInvalidArgument, "hook event is required")
 	}
 	agentName := strings.TrimSpace(req.Agent)
 	if agentName == "" {
@@ -46,9 +48,9 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		m.mu.Unlock()
 		// Older clients expect a successful no-op for untargeted hooks.
 		if req.Target == "" && !req.RequireAgentMatch && !req.TargetFromEnv && isSharedDaemonHookAgent(agentName) {
-			return daemon.MuxHookResponse{OK: true}, nil
+			return muxrpc.HookResult{OK: true}, nil
 		}
-		return daemon.MuxHookResponse{}, notFoundControl("no matching workspace or pane for hook")
+		return muxrpc.HookResult{}, appport.NewError(appport.CodeNotFound, "no matching workspace or pane for hook")
 	}
 	wsID := ws.ID
 	wsTitle := ws.DisplayTitle()
@@ -236,7 +238,7 @@ func (m *WorkspaceManager) muxHook(ctx context.Context, req daemon.MuxHookReques
 		}()
 	}
 
-	resp := daemon.MuxHookResponse{
+	resp := muxrpc.HookResult{
 		OK:          true,
 		WorkspaceID: wsID,
 		PaneID:      paneID,

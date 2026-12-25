@@ -173,7 +173,21 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 	if includePorts {
 		if pres, err := m.ListListeningPorts(wsFilter); err == nil {
 			for _, pt := range pres.Ports {
-				portsByWS[pt.WorkspaceID] = append(portsByWS[pt.WorkspaceID], pt)
+				portsByWS[pt.WorkspaceID] = append(portsByWS[pt.WorkspaceID], daemon.MuxPortInfo{
+					WorkspaceRef:   pt.WorkspaceRef,
+					WorkspaceID:    pt.WorkspaceID,
+					WorkspaceTitle: pt.WorkspaceTitle,
+					PaneRef:        pt.PaneRef,
+					PaneUID:        pt.PaneUID,
+					PaneID:         pt.PaneID,
+					PaneTitle:      pt.PaneTitle,
+					Proto:          pt.Proto,
+					Address:        pt.Address,
+					Port:           pt.Port,
+					PID:            pt.PID,
+					Process:        pt.Process,
+					URL:            pt.URL,
+				})
 			}
 		}
 	}
