@@ -170,7 +170,7 @@ func TestReplayLineageRestoresFormattedToolTitlesAndSummaries(t *testing.T) {
 	}
 
 	ac.mu.Lock()
-	ac.replayHistoryItemsLocked(history)
+	ac.transcriptStore.replayHistoryLocked(history, ac.root, ac.sessionConfig.cfg.NativeAgent.UI.EffectiveShowToolArgs())
 	ac.mu.Unlock()
 
 	snap := ac.Snapshot()

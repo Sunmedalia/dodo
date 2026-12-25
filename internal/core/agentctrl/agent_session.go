@@ -2,15 +2,12 @@ package agentctrl
 
 import (
 	"context"
-	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"dodo/internal/acp"
 	"dodo/internal/agent/contract"
-	"dodo/internal/agentport"
 	"dodo/internal/config"
 	"dodo/internal/core/reviewctrl"
 	"dodo/internal/workspace"
@@ -168,133 +165,43 @@ type cachedItemsSnap struct {
 	items    []TranscriptItem // immutable, capacity-capped [:n:n]
 }
 
-// AgentController provides the conversation & tool-execution state machine
-// backed by Dodo's built-in agent (dodo).
+// AgentController coordinates the conversation & tool-execution state machine
+// backed by Dodo's built-in agent (dodo), delegating cohesive domain state to
+// transcriptStore, permissionBroker, turnTracker, and sessionConfig under mu.
 type AgentController struct {
 	mu           sync.RWMutex
+	rebuildMu    sync.Mutex
 	root         string
-	cfg          config.Config
 	backend      workspace.Backend
 	review       *reviewctrl.ReviewController
 	notify       func()
 	streamNotify func()
+	rev          atomic.Uint64
+	closed       bool
+	switching    bool
+	runner       Runner
+	sessionSeq   int
 
-	agentID           string
-	agentName         string
-	isNative          bool
-	providerID        string
-	model             string
-	mode              string
-	reasoningEffort   string
-	state             string
-	turnActive        bool
-	runtimeDrivenTurn bool
-	turnStartedAt     time.Time
-	completedAt       time.Time
-	allowedRules      map[string]bool
-	items             []TranscriptItem
-	itemsVer          uint64
-	itemsSnap         atomic.Pointer[cachedItemsSnap]
-	modelMetaCache    atomic.Pointer[cachedAgentModelMeta]
-	plan              []acp.PlanEntry
-	goalState         *contract.GoalState
-	loopState         *contract.LoopState
-	turnDoneCh        chan struct{}
-	permissions       []*PendingPermission
-	inputTokens       int
-	outputTokens      int
-	outputRate        float64
-	speedEstimated    bool
-	lastError         string
-	seq               int
-
-	steering, followUps       []string
-	sessionSeq                int
-	draft                     string
-	lastPrompt, contextWindow int
-	promptEstimated           bool
-	lastCacheRead             int
-	cacheReadTokens           int
-	cacheWriteTokens          int
-	costUSD                   float64
-	verification              string
-	closed                    bool
-	switching                 bool
-	modeOverridden            bool
-	modelOverridden           bool
-	pendingProviderRebuild    bool
-	cfgVersion                uint64
-	appliedCfgVersion         uint64
-	rebuildMu                 sync.Mutex
-	cancel                    context.CancelFunc
-	runner                    Runner
-	agentBackend              AgentBackend
-	instanceID                string
-	resolvedPerms             map[string]PermissionResolveResult
-	providerFactory           ProviderFactoryFn
-	muxEnv                    []string
-	onMuxEvent                func(eventType, detail string)
-	onCommandPID              func(pid int) func()
-	onNewGroupSession         func(sessionID string)
-	onGroupCompact            func()
-	onFullCompact             func()
-	staticSystemExt           string
-	compactionFocus           string
-	messageCacheTTL           string
-	orchestrationTools        []AgentHostTool
-	toolScopeGroupMember      bool
-	toolScopeGroupAdmin       bool
-	toolScopeDispatchedWorker bool
-	inboxHandler              func(ctx context.Context, req agentport.InboxRequest) (string, error)
-	mcpHTTPTransport          http.RoundTripper
-	mcpStatuses               []agentport.MCPServerStatus
-	rev                       atomic.Uint64
+	transcriptStore
+	permissionBroker
+	turnTracker
+	sessionConfig
+	agentTestHooks
 }
 
 func NewAgentController(root string, cfg config.Config, backend workspace.Backend, rev *reviewctrl.ReviewController, notify func()) *AgentController {
 	ac := &AgentController{
-		root:            root,
-		cfg:             cfg,
-		backend:         backend,
-		review:          rev,
-		notify:          notify,
-		agentID:         config.NativeAgentID,
-		agentName:       config.NativeAgentID,
-		isNative:        true,
-		mode:            cfg.NativeAgent.EffectiveMode(),
-		reasoningEffort: cfg.NativeAgent.ReasoningEffort,
-		state:           "ready",
-		instanceID:      newControllerInstanceID(),
-		allowedRules:    map[string]bool{},
-		resolvedPerms:   map[string]PermissionResolveResult{},
+		root:    root,
+		backend: backend,
+		review:  rev,
+		notify:  notify,
 	}
-	pid, _, mod := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
-	ac.providerID = pid
-	ac.model = mod
-	if ac.mode == "" {
-		ac.mode = "auto"
-	}
+	ac.transcriptStore.init(ac)
+	ac.permissionBroker.init(ac)
+	ac.turnTracker.init(ac)
+	ac.sessionConfig.init(ac, cfg)
+	ac.agentTestHooks.init(ac)
 	return ac
-}
-
-// SetProviderFactory overrides LLM provider construction (primarily for deterministic unit tests).
-func (a *AgentController) SetProviderFactory(fn ProviderFactoryFn) {
-	a.mu.Lock()
-	a.providerFactory = fn
-	a.mu.Unlock()
-}
-
-// SetMCPHTTPTransport overrides the HTTP transport used by managed HTTP MCP servers (primarily for tests).
-func (a *AgentController) SetMCPHTTPTransport(rt http.RoundTripper) {
-	a.mu.Lock()
-	a.mcpHTTPTransport = rt
-	cr, _ := a.runner.(*customBackendRunner)
-	a.mu.Unlock()
-	if cr != nil && cr.sess != nil {
-		if ms, ok := cr.sess.(MCPSession); ok {
-			ms.SetMCPHTTPTransport(rt)
-		}
-	}
 }
 
 // SetOnFullCompact registers a callback invoked outside a.mu whenever the
@@ -304,7 +211,7 @@ func (a *AgentController) SetOnFullCompact(fn func()) {
 		return
 	}
 	a.mu.Lock()
-	a.onFullCompact = fn
+	a.sessionConfig.onFullCompact = fn
 	a.mu.Unlock()
 }
 
@@ -315,8 +222,8 @@ func (a *AgentController) SetGroupSessionHooks(onNewSession func(sessionID strin
 		return
 	}
 	a.mu.Lock()
-	a.onNewGroupSession = onNewSession
-	a.onGroupCompact = onCompact
+	a.sessionConfig.onNewGroupSession = onNewSession
+	a.sessionConfig.onGroupCompact = onCompact
 	a.mu.Unlock()
 }
 
@@ -327,7 +234,7 @@ func (a *AgentController) SetOrchestrationTools(tools []AgentHostTool) {
 		return
 	}
 	a.mu.Lock()
-	a.orchestrationTools = append([]AgentHostTool(nil), tools...)
+	a.sessionConfig.orchestrationTools = append([]AgentHostTool(nil), tools...)
 	a.mu.Unlock()
 }
 
@@ -338,25 +245,7 @@ func (a *AgentController) ConfigureGroupSession(staticExt, compactionFocus, mess
 	if a == nil {
 		return false
 	}
-	staticExt = strings.TrimSpace(staticExt)
-	compactionFocus = strings.TrimSpace(compactionFocus)
-	messageCacheTTL = strings.TrimSpace(messageCacheTTL)
-	a.mu.Lock()
-	a.staticSystemExt = staticExt
-	a.compactionFocus = compactionFocus
-	a.messageCacheTTL = messageCacheTTL
-	cr, _ := a.runner.(*customBackendRunner)
-	b := a.activeAgentBackendLocked()
-	realNative := a.isNative && (b == nil || b.Capabilities().Kind == "native")
-	a.mu.Unlock()
-	if cr != nil && cr.sess != nil {
-		if cs, ok := cr.sess.(ConfigurableSession); ok {
-			cs.SetStaticSystemExtension(staticExt)
-			cs.SetCompactionFocus(compactionFocus)
-			cs.SetMessageCacheTTL(messageCacheTTL)
-		}
-	}
-	return realNative
+	return a.sessionConfig.configureGroupSession(staticExt, compactionFocus, messageCacheTTL)
 }
 
 // ToolScope returns the controller's (isGroupMember, isGroupAdmin, isDispatchedWorker) scope flags.
@@ -366,7 +255,7 @@ func (a *AgentController) ToolScope() (isGroupMember, isGroupAdmin, isDispatched
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.toolScopeGroupMember, a.toolScopeGroupAdmin, a.toolScopeDispatchedWorker
+	return a.sessionConfig.toolScopeGroupMember, a.sessionConfig.toolScopeGroupAdmin, a.sessionConfig.toolScopeDispatchedWorker
 }
 
 // ConfigureToolScope configures which orchestration/group tool schemas are exposed
@@ -376,48 +265,7 @@ func (a *AgentController) ConfigureToolScope(isGroupMember, isGroupAdmin, isDisp
 	if a == nil {
 		return
 	}
-	a.mu.Lock()
-	a.toolScopeGroupMember = isGroupMember
-	a.toolScopeGroupAdmin = isGroupAdmin
-	a.toolScopeDispatchedWorker = isDispatchedWorker
-	cr, _ := a.runner.(*customBackendRunner)
-	a.mu.Unlock()
-	if cr != nil && cr.sess != nil {
-		if cs, ok := cr.sess.(ConfigurableSession); ok {
-			cs.ActivateDeferredTools(ScopedDeferredToolNames(AgentToolScope{
-				IsGroupMember:      isGroupMember,
-				IsGroupAdmin:       isGroupAdmin,
-				IsDispatchedWorker: isDispatchedWorker,
-			})...)
-		}
-	}
-}
-
-// SetMuxHooks injects daemon/pane environment variables for child commands and
-// installs an event callback for mux wait/subscribe consumers.
-func (a *AgentController) SetMuxHooks(env []string, onEvent func(eventType, detail string)) {
-	a.mu.Lock()
-	a.muxEnv = append([]string(nil), env...)
-	a.onMuxEvent = onEvent
-	if envVarValue(env, "DODO_DISPATCH_ID") != "" {
-		a.toolScopeDispatchedWorker = true
-	}
-	cr, _ := a.runner.(*customBackendRunner)
-	scope := AgentToolScope{
-		IsGroupMember:      a.toolScopeGroupMember,
-		IsGroupAdmin:       a.toolScopeGroupAdmin,
-		IsDispatchedWorker: a.toolScopeDispatchedWorker,
-	}
-	envCopy := append([]string(nil), a.muxEnv...)
-	a.mu.Unlock()
-	if cr != nil && cr.sess != nil {
-		if cs, ok := cr.sess.(ConfigurableSession); ok {
-			cs.SetExtraEnv(envCopy)
-			if scope.IsDispatchedWorker {
-				cs.ActivateDeferredTools(ScopedDeferredToolNames(scope)...)
-			}
-		}
-	}
+	a.sessionConfig.configureToolScope(isGroupMember, isGroupAdmin, isDispatchedWorker)
 }
 
 // MuxEnv returns a defensive copy of the environment variables injected into
@@ -428,23 +276,7 @@ func (a *AgentController) MuxEnv() []string {
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return append([]string(nil), a.muxEnv...)
-}
-
-// SetCommandPIDHook registers a callback invoked with the PID of each direct
-// child command spawned by the native agent so the daemon can attribute peer
-// Unix-socket RPCs to this pane even if DODO_PANE_UID/REF are unset.
-func (a *AgentController) SetCommandPIDHook(fn func(pid int) func()) {
-	a.mu.Lock()
-	a.onCommandPID = fn
-	a.mu.Unlock()
-}
-
-// SetInboxHandler binds the shared workbench inbox to this agent's native Inbox tool.
-func (a *AgentController) SetInboxHandler(fn func(ctx context.Context, req agentport.InboxRequest) (string, error)) {
-	a.mu.Lock()
-	a.inboxHandler = fn
-	a.mu.Unlock()
+	return append([]string(nil), a.sessionConfig.muxEnv...)
 }
 
 // Revision returns a monotonically increasing state revision counter.
@@ -455,15 +287,6 @@ func (a *AgentController) Revision() uint64 {
 	return a.rev.Load()
 }
 
-func (a *AgentController) emitMuxEvent(eventType, detail string) {
-	a.mu.RLock()
-	fn := a.onMuxEvent
-	a.mu.RUnlock()
-	if fn != nil {
-		fn(eventType, detail)
-	}
-}
-
 // SetStreamNotify registers a lightweight repaint callback used for high-frequency
 // streaming deltas (text/thinking/tool-tail) so callers can avoid triggering
 // structural session saves or daemon stats recomputation on every token.
@@ -471,6 +294,15 @@ func (a *AgentController) SetStreamNotify(fn func()) {
 	a.mu.Lock()
 	a.streamNotify = fn
 	a.mu.Unlock()
+}
+
+func (a *AgentController) emitMuxEvent(eventType, detail string) {
+	a.mu.RLock()
+	fn := a.sessionConfig.onMuxEvent
+	a.mu.RUnlock()
+	if fn != nil {
+		fn(eventType, detail)
+	}
 }
 
 func (a *AgentController) emitNotify() {
@@ -491,5 +323,25 @@ func (a *AgentController) emitStreamNotify() {
 	}
 	if a.notify != nil {
 		a.notify()
+	}
+}
+
+// Close shuts down the active loop/turn, cancels pending permissions, and closes the runner.
+func (a *AgentController) Close() {
+	a.turnTracker.stopLoopController(true)
+	a.mu.Lock()
+	a.closed = true
+	if a.turnTracker.cancel != nil {
+		a.turnTracker.cancel()
+	}
+	a.turnTracker.signalTurnDoneLocked()
+	r := a.runner
+	pb, localPerms := a.permissionBroker.takePermissionsForCancelLocked(r)
+	a.runner = nil
+	a.sessionConfig.mcpStatuses = nil
+	a.mu.Unlock()
+	cancelPermissionsUnlocked(pb, localPerms)
+	if r != nil {
+		r.Close()
 	}
 }

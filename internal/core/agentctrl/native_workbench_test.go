@@ -82,7 +82,7 @@ func TestWorkbenchQueueCancelAndMode(t *testing.T) {
 
 func TestWorkbenchEvents(t *testing.T) {
 	a := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
-	emit := a.handleBackendEvent
+	emit := a.HandleBackendEvent
 	emit(AgentBackendEvent{Kind: "thinking_delta", Text: "summary"})
 	if a.Snapshot().Items[0].Collapsed {
 		t.Fatal("should stream")
@@ -100,7 +100,7 @@ func TestWorkbenchEvents(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = a.requestPermission(c, acp.RequestPermissionParams{Options: []acp.PermissionOption{{OptionID: "once", Kind: acp.PermissionAllowOnce}}})
+		_, _ = a.RequestPermission(c, acp.RequestPermissionParams{Options: []acp.PermissionOption{{OptionID: "once", Kind: acp.PermissionAllowOnce}}})
 	}()
 	for len(a.Snapshot().Permissions) == 0 && c.Err() == nil {
 		time.Sleep(time.Millisecond)
@@ -136,8 +136,8 @@ func TestLegacyAliasACPAgentSelectedByController(t *testing.T) {
 func TestSubagentTerminalStatus(t *testing.T) {
 	for outcome, want := range map[string]string{"completed": "done", "failed": "failed", "partial": "stopped", "cancelled": "stopped", "budget_exceeded": "stopped"} {
 		a := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
-		a.handleBackendEvent(AgentBackendEvent{Kind: "subagent_start", SubagentID: "child", SubagentRole: "review", Text: "check"})
-		a.handleBackendEvent(AgentBackendEvent{Kind: "subagent_done", SubagentID: "child", IsError: outcome == "cancelled" || outcome == "failed", SubagentStatus: outcome})
+		a.HandleBackendEvent(AgentBackendEvent{Kind: "subagent_start", SubagentID: "child", SubagentRole: "review", Text: "check"})
+		a.HandleBackendEvent(AgentBackendEvent{Kind: "subagent_done", SubagentID: "child", IsError: outcome == "cancelled" || outcome == "failed", SubagentStatus: outcome})
 		item := a.Snapshot().Items[0]
 		if item.ToolStatus != want || (want == "stopped" && !strings.Contains(item.Title, strings.ReplaceAll(outcome, "_", " "))) {
 			t.Errorf("%s: %s %s", outcome, item.ToolStatus, item.Title)

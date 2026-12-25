@@ -134,7 +134,7 @@ func TestAllowAlwaysRuleMemoryAndPermissionTimeout(t *testing.T) {
 	// First request approved with allow_always.
 	done := make(chan acp.RequestPermissionResult, 1)
 	go func() {
-		res, err := ac.requestPermission(context.Background(), req)
+		res, err := ac.RequestPermission(context.Background(), req)
 		if err != nil {
 			t.Errorf("requestPermission: %v", err)
 		}
@@ -151,7 +151,7 @@ func TestAllowAlwaysRuleMemoryAndPermissionTimeout(t *testing.T) {
 	}
 
 	// Second identical request must be auto-approved immediately without blocking.
-	res, err := ac.requestPermission(context.Background(), req)
+	res, err := ac.RequestPermission(context.Background(), req)
 	if err != nil || res.Outcome.OptionID != "always" {
 		t.Fatalf("expected auto-approved allow_always rule, got (%+v, %v)", res, err)
 	}
@@ -161,7 +161,7 @@ func TestAllowAlwaysRuleMemoryAndPermissionTimeout(t *testing.T) {
 	req2.ToolCall.RawInput = json.RawMessage(`{"command":"rm -rf build"}`)
 	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := ac.requestPermission(shortCtx, req2); err == nil {
+	if _, err := ac.RequestPermission(shortCtx, req2); err == nil {
 		t.Fatal("expected timeout error when permission goes unanswered")
 	}
 }
@@ -169,7 +169,7 @@ func TestAllowAlwaysRuleMemoryAndPermissionTimeout(t *testing.T) {
 func TestRedactedThinkingCreatesCollapsedItem(t *testing.T) {
 	ac := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
 	defer ac.Close()
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "thinking_done", Redacted: true, DurationMs: 120})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "thinking_done", Redacted: true, DurationMs: 120})
 	items := ac.Snapshot().Items
 	if len(items) != 1 || items[0].Kind != ItemThinking || !items[0].Collapsed || !strings.Contains(items[0].Text, "redacted") {
 		t.Fatalf("expected standalone redacted thinking item, got %+v", items)
@@ -449,13 +449,13 @@ func TestNativeStepResetRemovesOnlyTheFailedAttempt(t *testing.T) {
 	ac := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
 	defer ac.Close()
 
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "previous", Text: "prior committed text"})
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "thinking_delta", TurnID: "turn", MessageID: "failed", Text: "partial thought"})
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "failed", Text: "partial reply"})
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "tool_start", TurnID: "turn", MessageID: "failed", ToolCallID: "speculative", ToolName: "Read"})
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "step_reset", TurnID: "turn", MessageID: "failed"})
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "retry", Text: "complete reply"})
-	ac.handleBackendEvent(AgentBackendEvent{Kind: "turn_done", TurnID: "turn", StopReason: acp.StopReasonEndTurn})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "previous", Text: "prior committed text"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "thinking_delta", TurnID: "turn", MessageID: "failed", Text: "partial thought"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "failed", Text: "partial reply"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "tool_start", TurnID: "turn", MessageID: "failed", ToolCallID: "speculative", ToolName: "Read"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "step_reset", TurnID: "turn", MessageID: "failed"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "text_delta", TurnID: "turn", MessageID: "retry", Text: "complete reply"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "turn_done", TurnID: "turn", StopReason: acp.StopReasonEndTurn})
 
 	items := ac.Snapshot().Items
 	if len(items) != 2 || items[0].Text != "prior committed text" || items[1].Text != "complete reply" {
