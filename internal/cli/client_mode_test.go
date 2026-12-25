@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/daemon"
@@ -247,6 +250,136 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 		// Explicit --client-mode=invalid MUST still fail with exit code 2 even on non-interactive commands.
 		if code, err := app.Run([]string{"--client-mode=invalid", "--list-daemons"}); code != 2 || err == nil || !strings.Contains(err.Error(), "--client-mode") {
 			t.Fatalf("explicit invalid --client-mode on --list-daemons = (%d, %v), want exit 2", code, err)
+		}
+	})
+}
+
+type recordingRegistry struct {
+	fakeDaemonClient
+	project      daemon.Project
+	projectFound bool
+	spawnCalls   int
+	lastExe      string
+	lastArgs     []string
+}
+
+func (r *recordingRegistry) ProjectForRoot(string, string) (daemon.Project, bool, error) {
+	return r.project, r.projectFound, nil
+}
+
+func (r *recordingRegistry) SpawnAndWait(exe string, args []string, _ time.Duration) error {
+	r.spawnCalls++
+	r.lastExe = exe
+	r.lastArgs = append([]string(nil), args...)
+	return nil
+}
+
+func TestProjectSocketWithOptionsNoTUIAndReuse(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	targetDir := t.TempDir()
+
+	t.Run("no_tui_spawns_headless_daemon_no_tui_flag", func(t *testing.T) {
+		t.Parallel()
+		reg := &recordingRegistry{}
+		sock, existing, _, err := projectSocketWithRegistry(reg, cfgPath, targetDir, ProjectSocketOptions{
+			NoSession: true,
+			ResumeID:  "sess-7",
+			NoTUI:     true,
+			Build:     BuildInfo{Version: "0.2.0", BuildID: "b1"},
+		})
+		if err != nil {
+			t.Fatalf("projectSocketWithRegistry: %v", err)
+		}
+		if existing {
+			t.Fatal("expected existing=false when spawning fresh daemon")
+		}
+		if sock == "" || reg.spawnCalls != 1 {
+			t.Fatalf("expected 1 spawn and non-empty sock, got calls=%d sock=%q", reg.spawnCalls, sock)
+		}
+		if !slices.Contains(reg.lastArgs, "--daemon-serve") || !slices.Contains(reg.lastArgs, "--daemon-no-tui") {
+			t.Fatalf("expected --daemon-serve and --daemon-no-tui in spawn args, got %v", reg.lastArgs)
+		}
+		if !slices.Contains(reg.lastArgs, "--no-session") || !slices.Contains(reg.lastArgs, "--resume") || !slices.Contains(reg.lastArgs, "sess-7") {
+			t.Fatalf("expected --no-session and --resume sess-7 in spawn args, got %v", reg.lastArgs)
+		}
+	})
+
+	t.Run("legacy_default_omits_daemon_no_tui_flag", func(t *testing.T) {
+		t.Parallel()
+		reg := &recordingRegistry{}
+		_, existing, _, err := projectSocketWithRegistry(reg, cfgPath, targetDir, ProjectSocketOptions{
+			NoTUI: false,
+			Build: BuildInfo{Version: "0.2.0", BuildID: "b1"},
+		})
+		if err != nil {
+			t.Fatalf("projectSocketWithRegistry: %v", err)
+		}
+		if existing || reg.spawnCalls != 1 {
+			t.Fatalf("expected fresh spawn, got existing=%v calls=%d", existing, reg.spawnCalls)
+		}
+		if slices.Contains(reg.lastArgs, "--daemon-no-tui") {
+			t.Fatalf("did not expect --daemon-no-tui when NoTUI=false, got %v", reg.lastArgs)
+		}
+	})
+
+	t.Run("reuses_existing_matching_daemon_even_when_no_tui_set", func(t *testing.T) {
+		t.Parallel()
+		canonTarget := daemon.CanonicalPath(targetDir)
+		reg := &recordingRegistry{
+			fakeDaemonClient: fakeDaemonClient{
+				daemons: []daemon.Info{{
+					ID:         "existing-1",
+					Root:       canonTarget,
+					SocketPath: "/tmp/existing-1.sock",
+					Version:    "0.2.0",
+					BuildID:    "b1",
+				}},
+			},
+		}
+		sock, existing, _, err := projectSocketWithRegistry(reg, cfgPath, targetDir, ProjectSocketOptions{
+			NoTUI: true,
+			Build: BuildInfo{Version: "0.2.0", BuildID: "b1"},
+		})
+		if err != nil {
+			t.Fatalf("projectSocketWithRegistry reuse: %v", err)
+		}
+		if !existing || sock != "/tmp/existing-1.sock" || reg.spawnCalls != 0 {
+			t.Fatalf("expected reuse of existing daemon without spawn, got sock=%q existing=%v spawnCalls=%d", sock, existing, reg.spawnCalls)
+		}
+	})
+
+	t.Run("exact_mode_reuses_running_project_or_spawns_no_tui", func(t *testing.T) {
+		t.Parallel()
+		canonTarget := daemon.CanonicalPath(targetDir)
+		regReuse := &recordingRegistry{
+			projectFound: true,
+			project: daemon.Project{
+				Root:   canonTarget,
+				Socket: "/tmp/exact-running.sock",
+				ID:     "p1",
+				Status: daemon.WelcomeResponse{
+					ID:              "p1",
+					ProjectSwitch:   true,
+					ProtocolVersion: daemon.ProtocolVersion,
+				},
+			},
+		}
+		sock, existing, _, err := projectSocketWithRegistry(regReuse, cfgPath, targetDir, ProjectSocketOptions{
+			Exact: true,
+			NoTUI: true,
+		})
+		if err != nil || !existing || sock != "/tmp/exact-running.sock" || regReuse.spawnCalls != 0 {
+			t.Fatalf("exact reuse got sock=%q existing=%v calls=%d err=%v", sock, existing, regReuse.spawnCalls, err)
+		}
+
+		regSpawn := &recordingRegistry{}
+		_, existing, _, err = projectSocketWithRegistry(regSpawn, cfgPath, targetDir, ProjectSocketOptions{
+			Exact: true,
+			NoTUI: true,
+		})
+		if err != nil || existing || regSpawn.spawnCalls != 1 || !slices.Contains(regSpawn.lastArgs, "--daemon-no-tui") {
+			t.Fatalf("exact spawn got existing=%v calls=%d args=%v err=%v", existing, regSpawn.spawnCalls, regSpawn.lastArgs, err)
 		}
 	})
 }

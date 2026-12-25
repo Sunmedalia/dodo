@@ -102,18 +102,41 @@ func ClearDaemonSessionSnapshot(cfgPath, root string) {
 	}
 }
 
+// ProjectSocketOptions configures how ProjectSocketWithOptions locates or spawns
+// a background project daemon.
+type ProjectSocketOptions struct {
+	NoSession bool
+	ResumeID  string
+	Exact     bool
+	NoTUI     bool
+	Build     BuildInfo
+}
+
 // ProjectSocket returns the daemon socket serving targetDir (reusing a matching
 // daemon or spawning a new one under the registry lock). When exact is true,
 // nested child directories never silently match a parent project daemon.
 func ProjectSocket(cfgPath, targetDir string, noSession bool, resumeID string, exact bool, build BuildInfo) (string, bool, string, error) {
-	return projectSocketWithRegistry(defaultDaemonClient{}, cfgPath, targetDir, noSession, resumeID, exact, build)
+	return ProjectSocketWithOptions(cfgPath, targetDir, ProjectSocketOptions{
+		NoSession: noSession,
+		ResumeID:  resumeID,
+		Exact:     exact,
+		Build:     build,
+	})
 }
 
-func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, noSession bool, resumeID string, exact bool, build BuildInfo) (string, bool, string, error) {
+// ProjectSocketWithOptions returns the daemon socket serving targetDir, reusing
+// an existing matching daemon if running or spawning a new one under the registry
+// lock. When opts.NoTUI is true, a newly spawned daemon runs with --daemon-no-tui
+// so zero legacy tui.App code is instantiated in the backend server.
+func ProjectSocketWithOptions(cfgPath, targetDir string, opts ProjectSocketOptions) (string, bool, string, error) {
+	return projectSocketWithRegistry(defaultDaemonClient{}, cfgPath, targetDir, opts)
+}
+
+func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, opts ProjectSocketOptions) (string, bool, string, error) {
 	if reg == nil {
 		reg = defaultDaemonClient{}
 	}
-	build = normalizeBuildInfo(build)
+	build := normalizeBuildInfo(opts.Build)
 	runtimeDir, err := daemon.RuntimeDir(cfgPath)
 	if err != nil {
 		return "", false, "", err
@@ -122,7 +145,7 @@ func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, no
 	var existing bool
 	var upgradeHint string
 	err = reg.WithRegistryLock(runtimeDir, func() error {
-		if exact {
+		if opts.Exact {
 			// Re-resolve under the registry lock, including paths from old history.
 			targetDir = daemon.CanonicalPath(targetDir)
 			if st, err := os.Stat(targetDir); err != nil || !st.IsDir() {
@@ -173,11 +196,14 @@ func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, no
 			"--daemon-meta", metaPath,
 			"--config", cfgPath,
 		}
-		if noSession {
+		if opts.NoTUI {
+			spawnArgs = append(spawnArgs, "--daemon-no-tui")
+		}
+		if opts.NoSession {
 			spawnArgs = append(spawnArgs, "--no-session")
 		}
-		if resumeID != "" {
-			spawnArgs = append(spawnArgs, "--resume", resumeID)
+		if opts.ResumeID != "" {
+			spawnArgs = append(spawnArgs, "--resume", opts.ResumeID)
 		}
 		spawnArgs = append(spawnArgs, targetDir)
 		return reg.SpawnAndWait(exe, spawnArgs, 8*time.Second)

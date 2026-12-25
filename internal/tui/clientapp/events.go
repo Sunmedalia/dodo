@@ -113,7 +113,10 @@ func (a *App) recordEvent(ev appport.EventEnvelope) (needFull bool, needFocused 
 		strings.HasPrefix(ev.Type, "review.") ||
 		strings.HasPrefix(ev.Type, "task.") ||
 		strings.HasPrefix(ev.Type, "run.") ||
-		strings.HasPrefix(ev.Type, "gate."):
+		strings.HasPrefix(ev.Type, "gate.") ||
+		strings.HasPrefix(ev.Type, "git.") ||
+		strings.HasPrefix(ev.Type, "config.") ||
+		strings.HasPrefix(ev.Type, "group."):
 		return false, true, false
 	}
 	return false, false, false

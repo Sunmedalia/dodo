@@ -658,6 +658,12 @@ func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
 			a.drawReviewInRect(inner)
 		case "terminal":
 			a.drawTerminalInRect(inner, p.UID, isFocused)
+		case "files":
+			a.drawFilesInRect(inner)
+		case "config":
+			a.drawSettingsInRect(inner)
+		case "group":
+			a.drawGroupsInRect(inner)
 		default:
 			drawClippedText(a.screen, inner.X, inner.Y, inner.W, fmt.Sprintf("Pane %s (%s)", p.Ref, p.Kind), th.Base)
 		}

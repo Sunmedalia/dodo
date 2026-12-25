@@ -240,6 +240,8 @@ func (a *App) executePromptAction(ctx context.Context, action, val string, bindi
 		if val != "" {
 			_ = a.PostSelectedGroupMessage(ctx, val)
 		}
+	default:
+		a.executeDomainPromptAction(ctx, action, val)
 	}
 }
 

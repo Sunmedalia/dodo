@@ -47,6 +47,14 @@ func (a *App) paletteCommands() []paletteCommand {
 		{ID: "view-terminal", Label: "View: Terminal", Run: func(ctx context.Context) { a.SetView(ViewTerminal); _ = a.RefreshFocused(ctx) }},
 		{ID: "view-inbox", Label: "View: Shared Inbox", Run: func(ctx context.Context) { a.SetView(ViewInbox); _ = a.RefreshInbox(ctx) }},
 		{ID: "view-groups", Label: "View: Multi-Agent Groups", Run: func(ctx context.Context) { a.SetView(ViewGroups); _ = a.RefreshGroups(ctx) }},
+		{ID: "view-files", Label: "View: Workspace Files & Search", Run: func(ctx context.Context) { a.SetView(ViewFiles); _ = a.RefreshFiles(ctx) }},
+		{ID: "view-git", Label: "View: Git & Worktrees", Run: func(ctx context.Context) { a.SetView(ViewGit); _ = a.RefreshGit(ctx) }},
+		{ID: "view-settings", Label: "View: Settings & Models", Run: func(ctx context.Context) { a.SetView(ViewSettings); _ = a.RefreshConfig(ctx) }},
+		{ID: "files-search", Label: "Files: Search Workspace Content...", Run: func(context.Context) { a.SetView(ViewFiles); a.openPrompt("files_search", "Search Workspace Content", promptBinding{}) }},
+		{ID: "git-commit", Label: "Git: Commit Staged Changes...", Run: func(context.Context) { a.openPrompt("git_commit", "Git Commit Message", promptBinding{}) }},
+		{ID: "git-branch", Label: "Git: Create & Switch Branch...", Run: func(context.Context) { a.openPrompt("git_create_branch", "New Branch Name (creates & switches)", promptBinding{}) }},
+		{ID: "git-worktree", Label: "Git: Create Worktree Workspace...", Run: func(context.Context) { a.openPrompt("git_create_worktree", "New Worktree Name", promptBinding{}) }},
+		{ID: "config-reload", Label: "Settings: Reload Config from Disk", Run: func(ctx context.Context) { _, _ = a.ReloadServerConfig(ctx) }},
 		{ID: "agent-mode", Label: "Agent: Cycle Mode (auto/plan/ask/bypass)", Run: func(ctx context.Context) { _ = a.CycleAgentMode(ctx) }},
 		{ID: "agent-model", Label: "Agent: Switch Model (provider/model)...", Run: func(context.Context) {
 			a.openPrompt("set_model", "Set Model (provider/model or model)", promptBinding{})
