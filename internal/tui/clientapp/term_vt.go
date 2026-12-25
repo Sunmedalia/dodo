@@ -149,35 +149,7 @@ func (a *App) startTerminalResizeWorker(ctx context.Context) {
 }
 
 func newClientMDRenderer() *md.Renderer {
-	pal := md.Palette{
-		FG:            tcell.ColorDefault,
-		Muted:         tcell.ColorGray,
-		Disabled:      tcell.ColorDarkGray,
-		Border:        tcell.ColorDarkGray,
-		Accent:        tcell.ColorAqua,
-		Info:          tcell.ColorTeal,
-		Success:       tcell.ColorGreen,
-		Warning:       tcell.ColorYellow,
-		CodeBG:        tcell.ColorDefault,
-		TableHeaderBG: tcell.ColorDefault,
-		InlineCodeFG:  tcell.ColorAqua,
-	}
-	styles := md.Styles{
-		Base:        tcell.StyleDefault,
-		Surface:     tcell.StyleDefault,
-		Muted:       tcell.StyleDefault.Dim(true),
-		Border:      tcell.StyleDefault.Dim(true),
-		Accent:      tcell.StyleDefault.Foreground(tcell.ColorAqua),
-		Info:        tcell.StyleDefault.Foreground(tcell.ColorTeal),
-		Success:     tcell.StyleDefault.Foreground(tcell.ColorGreen),
-		QuoteBar:    tcell.StyleDefault.Dim(true),
-		CodeBlock:   tcell.StyleDefault.Foreground(tcell.ColorSilver),
-		InlineCode:  tcell.StyleDefault.Foreground(tcell.ColorAqua).Bold(true),
-		TableHeader: tcell.StyleDefault.Bold(true),
-		DiffAdd:     tcell.StyleDefault.Foreground(tcell.ColorGreen),
-		DiffDel:     tcell.StyleDefault.Foreground(tcell.ColorRed),
-	}
-	return md.NewRenderer(pal, styles, md.Callbacks{}, true)
+	return newClientMDRendererWithTheme(DarkTheme())
 }
 
 func drawRenderedMDLine(scr tcell.Screen, x0, y, maxW int, line md.RenderedLine) {

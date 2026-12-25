@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"dodo/internal/appport"
-	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
 func reviewExpandKey(path string, rev uint64, hunkIdx int) string {
@@ -308,9 +308,20 @@ func (a *App) drawReviewInRect(r Rect) {
 			}
 		}
 	}
+	th := a.theme
+	searchActive := a.search.Active && a.search.View == ViewReview
+	var searchMatches []SearchMatch
+	searchCur := -1
+	if searchActive {
+		searchMatches = append([]SearchMatch(nil), a.search.Matches...)
+		searchCur = a.search.Current
+	}
 	a.mu.RUnlock()
-	hdr := fmt.Sprintf("Review files (%d) — n/N:hunk PgUp/Dn:scroll e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, tcell.StyleDefault.Bold(true))
+	if th.Name == "" {
+		th = DarkTheme()
+	}
+	hdr := fmt.Sprintf("Review files (%d) — /:search y:copy n/N:hunk PgUp/Dn:scroll e:expand a/r:hunk u:undo A/R:file", len(rev.Files))
+	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
 	if r.H < 2 {
 		return
 	}
@@ -326,7 +337,7 @@ func (a *App) drawReviewInRect(r Rect) {
 		listW = max(24, r.W*30/100)
 		diffR = Rect{X: r.X + listW + 1, Y: r.Y + 1, W: r.W - listW - 1, H: r.H - 1}
 		for y := r.Y + 1; y < r.Y+r.H; y++ {
-			a.screen.Put(r.X+listW, y, "│", tcell.StyleDefault.Dim(true))
+			a.screen.Put(r.X+listW, y, "│", th.Divider)
 		}
 	}
 
@@ -338,10 +349,10 @@ func (a *App) drawReviewInRect(r Rect) {
 			break
 		}
 		cur := "  "
-		st := tcell.StyleDefault
+		st := th.Base
 		if i == selFile {
 			cur = "> "
-			st = tcell.StyleDefault.Bold(true).Foreground(tcell.ColorAqua)
+			st = th.Selected
 		}
 		undoTag := ""
 		if f.CanUndo {
@@ -359,10 +370,10 @@ func (a *App) drawReviewInRect(r Rect) {
 	a.mu.Unlock()
 	f := rev.Files[selFile]
 	dy := diffR.Y
-	drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%s (rev:%d hunks:%d)", f.RelPath, f.Revision, len(f.Hunks)), tcell.StyleDefault.Bold(true))
+	drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%s (rev:%d hunks:%d)", f.RelPath, f.Revision, len(f.Hunks)), th.TitleActive)
 	dy++
 	if len(f.Hunks) == 0 {
-		drawClippedText(a.screen, diffR.X, dy, diffR.W, "(no pending hunks)", tcell.StyleDefault.Dim(true))
+		drawClippedText(a.screen, diffR.X, dy, diffR.W, "(no pending hunks)", th.Muted)
 		return
 	}
 	// Anchor the selected header even when the preceding hunk fills the screen.
@@ -372,11 +383,11 @@ func (a *App) drawReviewInRect(r Rect) {
 			break
 		}
 		isSel := hi == selHunk
-		hStyle := tcell.StyleDefault.Foreground(tcell.ColorTeal)
+		hStyle := th.DiffHunk
 		marker := "  "
 		if isSel {
 			marker = "▶ "
-			hStyle = hStyle.Bold(true)
+			hStyle = th.DiffHunkHi
 		}
 		exp := expanded[reviewExpandKey(f.Path, f.Revision, hi)]
 		remUp := h.ContextAbove
@@ -387,32 +398,67 @@ func (a *App) drawReviewInRect(r Rect) {
 		if exp.HasBelow {
 			remDown = exp.RemainingBelow
 		}
-		drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%sHunk #%d %s (+%d -%d · ↑%d/↓%d ctx)", marker, hi+1, h.Header, h.Added, h.Removed, remUp, remDown), hStyle)
+		hunkHdrBase := fmt.Sprintf("Hunk #%d %s", hi+1, h.Header)
+		hunkHdr := fmt.Sprintf("%s%s (+%d -%d · ↑%d/↓%d ctx)", marker, hunkHdrBase, h.Added, h.Removed, remUp, remDown)
+		drawClippedText(a.screen, diffR.X, dy, diffR.W, hunkHdr, hStyle)
+		if searchActive && len(searchMatches) > 0 {
+			var hdrMatches []SearchMatch
+			curLocal := -1
+			for mi, m := range searchMatches {
+				if m.FileIdx == selFile && m.HunkIdx == hi && m.LineIdx == -1 {
+					if mi == searchCur {
+						curLocal = len(hdrMatches)
+					}
+					hdrMatches = append(hdrMatches, m)
+				}
+			}
+			if len(hdrMatches) > 0 {
+				highlightLineMatches(a.screen, diffR.X, dy, diffR.W, hunkHdrBase, hdrMatches, curLocal, uniseg.StringWidth(marker), th)
+			}
+		}
 		dy++
 		skip := 0
 		if isSel {
 			skip = min(scroll, max(0, len(exp.Above)+len(h.Lines)+len(exp.Below)-max(1, diffR.Y+diffR.H-dy)))
 		}
+		lineIdx := 0
 		drawLines := func(lines []appport.ReviewDiffLine) {
 			n := min(len(lines), skip)
 			skip -= n
+			lineIdx += n
 			for _, ln := range lines[n:] {
+				curLineIdx := lineIdx
+				lineIdx++
 				if dy >= diffR.Y+diffR.H {
 					return
 				}
 				prefix := " "
-				lStyle := tcell.StyleDefault
+				lStyle := th.DiffCtx
 				switch ln.Kind {
 				case "add":
 					prefix = "+"
-					lStyle = tcell.StyleDefault.Foreground(tcell.ColorGreen)
+					lStyle = th.DiffAdd
 				case "del":
 					prefix = "-"
-					lStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
-				default:
-					lStyle = tcell.StyleDefault.Dim(true)
+					lStyle = th.DiffDel
 				}
-				drawClippedText(a.screen, diffR.X, dy, diffR.W, fmt.Sprintf("%4d %s%s", max(ln.NewLine, ln.OldLine), prefix, ln.Text), lStyle)
+				gutter := fmt.Sprintf("%4d %s", max(ln.NewLine, ln.OldLine), prefix)
+				drawClippedText(a.screen, diffR.X, dy, diffR.W, gutter+ln.Text, lStyle)
+				if searchActive && len(searchMatches) > 0 {
+					var lineMatches []SearchMatch
+					curLocal := -1
+					for mi, m := range searchMatches {
+						if m.FileIdx == selFile && m.HunkIdx == hi && m.LineIdx == curLineIdx {
+							if mi == searchCur {
+								curLocal = len(lineMatches)
+							}
+							lineMatches = append(lineMatches, m)
+						}
+					}
+					if len(lineMatches) > 0 {
+						highlightLineMatches(a.screen, diffR.X, dy, diffR.W, ln.Text, lineMatches, curLocal, uniseg.StringWidth(gutter), th)
+					}
+				}
 				dy++
 			}
 		}

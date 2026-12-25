@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"github.com/gdamore/tcell/v3"
 )
 
 // RefreshInbox loads shared inbox messages via appport.InboxPort.
@@ -160,15 +159,19 @@ func (a *App) drawInboxInRect(r Rect) {
 	a.mu.RLock()
 	box := a.inbox
 	sel := a.view.SelectedInboxIdx
+	th := a.theme
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
 	hdr := fmt.Sprintf("Inbox (%d total · %d unread) — ↑/↓:select  a:ack  r:refresh", box.Total, box.Unread)
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, tcell.StyleDefault.Bold(true))
+	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
 	if r.H < 2 {
 		return
 	}
 	if len(box.Messages) == 0 {
-		drawClippedText(a.screen, r.X, r.Y+1, r.W, "(no inbox messages)", tcell.StyleDefault.Dim(true))
+		drawClippedText(a.screen, r.X, r.Y+1, r.W, "(no inbox messages)", th.Muted)
 		return
 	}
 	bodyH := r.H - 1
@@ -180,10 +183,10 @@ func (a *App) drawInboxInRect(r Rect) {
 	for i := start; i < len(box.Messages) && y < r.Y+r.H; i++ {
 		m := box.Messages[i]
 		mark := "  "
-		st := tcell.StyleDefault
+		st := th.Base
 		if i == sel {
 			mark = "> "
-			st = st.Bold(true).Foreground(tcell.ColorAqua)
+			st = th.Selected
 		}
 		id := m.Code
 		if id == "" {
@@ -206,15 +209,19 @@ func (a *App) drawGroupsInRect(r Rect) {
 	groups := a.groups
 	sel := a.view.SelectedGroupIdx
 	detail := a.groupDetail
+	th := a.theme
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
 	hdr := fmt.Sprintf("Groups (%d) — ↑/↓:select  p:post  c:create  r:refresh", len(groups))
-	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, tcell.StyleDefault.Bold(true))
+	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, th.TitleActive)
 	if r.H < 2 {
 		return
 	}
 	if len(groups) == 0 {
-		drawClippedText(a.screen, r.X, r.Y+1, r.W, "(no groups; press 'c' to create one)", tcell.StyleDefault.Dim(true))
+		drawClippedText(a.screen, r.X, r.Y+1, r.W, "(no groups; press 'c' to create one)", th.Muted)
 		return
 	}
 	listW := max(22, r.W*28/100)
@@ -230,10 +237,10 @@ func (a *App) drawGroupsInRect(r Rect) {
 	for i := listStart; i < len(groups) && y < r.Y+r.H; i++ {
 		g := groups[i]
 		mark := "  "
-		st := tcell.StyleDefault
+		st := th.Base
 		if i == sel {
 			mark = "> "
-			st = st.Bold(true).Foreground(tcell.ColorAqua)
+			st = th.Selected
 		}
 		drawClippedText(a.screen, r.X, y, listW, fmt.Sprintf("%s#%s (%d)", mark, g.Name, g.MemberCount), st)
 		y++
@@ -242,13 +249,13 @@ func (a *App) drawGroupsInRect(r Rect) {
 		return
 	}
 	for sepY := r.Y + 1; sepY < r.Y+r.H; sepY++ {
-		a.screen.Put(r.X+listW, sepY, "│", tcell.StyleDefault.Dim(true))
+		a.screen.Put(r.X+listW, sepY, "│", th.Divider)
 	}
 	msgX := r.X + listW + 1
 	msgW := r.W - listW - 1
 	my := r.Y + 1
 	if detail.Group.ID != "" {
-		drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("#%s · %s (%d members)", detail.Group.Name, detail.Group.Topic, len(detail.Members)), tcell.StyleDefault.Bold(true))
+		drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("#%s · %s (%d members)", detail.Group.Name, detail.Group.Topic, len(detail.Members)), th.TitleActive)
 		my++
 	}
 	msgs := detail.Messages
@@ -261,7 +268,7 @@ func (a *App) drawGroupsInRect(r Rect) {
 		if my >= r.Y+r.H {
 			break
 		}
-		drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("@%s: %s", m.SenderAlias, oneLinePreview(m.Body, msgW-len(m.SenderAlias)-3)), tcell.StyleDefault)
+		drawClippedText(a.screen, msgX, my, msgW, fmt.Sprintf("@%s: %s", m.SenderAlias, oneLinePreview(m.Body, msgW-len(m.SenderAlias)-3)), th.Base)
 		my++
 	}
 }

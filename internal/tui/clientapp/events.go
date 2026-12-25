@@ -51,7 +51,7 @@ func (c *refreshCoalescer) Take() (full, focused bool) {
 // and refreshing snapshots. Used directly by callers/tests and by the async
 // coalescing worker.
 func (a *App) ApplyEvent(ctx context.Context, ev appport.EventEnvelope) error {
-	needFull, needFocused := a.recordEvent(ev)
+	needFull, needFocused, _ := a.recordEvent(ev)
 	if needFull {
 		return a.Refresh(ctx)
 	}
@@ -62,8 +62,8 @@ func (a *App) ApplyEvent(ctx context.Context, ev appport.EventEnvelope) error {
 }
 
 // recordEvent updates sequence tracking and resync flags under a.mu and reports
-// whether a full workspace refresh or focused-pane refresh is needed.
-func (a *App) recordEvent(ev appport.EventEnvelope) (needFull bool, needFocused bool) {
+// whether a full workspace refresh, focused-pane refresh, or FollowPane reset is needed.
+func (a *App) recordEvent(ev appport.EventEnvelope) (needFull bool, needFocused bool, needFollowReset bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -89,39 +89,43 @@ func (a *App) recordEvent(ev appport.EventEnvelope) (needFull bool, needFocused 
 		if reason == "" && daemonChanged {
 			reason = "daemon_changed"
 		}
-		a.view.StatusNotice = "Resynced: " + reason
-		return true, false
+		a.setToastLocked("Resynced: " + reason)
+		return true, false, true
 	}
 
 	switch {
 	case strings.HasPrefix(ev.Type, "workspace.") ||
 		ev.Type == "pane.created" || ev.Type == "pane.closed" || ev.Type == "pane.focused" ||
 		ev.Type == "pane.layout" || ev.Type == "tab.created" || ev.Type == "tab.closed" || ev.Type == "tab.switched":
-		return true, false
+		return true, false, false
 	case ev.Type == "pane.output":
 		if ev.PaneUID != "" && ev.PaneUID == a.followedPaneUID {
-			return false, false
+			return false, false, false
 		}
-		return false, true
+		return false, true, false
 	case ev.Type == "pane.exited":
-		return true, false
+		return true, false, false
 	case ev.Type == "pane.snapshot":
-		return false, true
+		return false, true, false
 	case strings.HasPrefix(ev.Type, "pane."):
-		return true, false
+		return true, false, false
 	case strings.HasPrefix(ev.Type, "agent.") ||
 		strings.HasPrefix(ev.Type, "review.") ||
 		strings.HasPrefix(ev.Type, "task.") ||
 		strings.HasPrefix(ev.Type, "run.") ||
 		strings.HasPrefix(ev.Type, "gate."):
-		return false, true
+		return false, true, false
 	}
-	return false, false
+	return false, false, false
 }
 
 // startAsyncRefreshWorker drains coalesced refresh signals off the UI goroutine
 // so slow RPCs never stall keyboard input or rendering.
 func (a *App) startAsyncRefreshWorker(ctx context.Context, coalescer *refreshCoalescer, redrawCh chan<- struct{}) {
+	a.startAsyncRefreshWorkerWithErrs(ctx, coalescer, redrawCh, nil)
+}
+
+func (a *App) startAsyncRefreshWorkerWithErrs(ctx context.Context, coalescer *refreshCoalescer, redrawCh chan<- struct{}, rpcErrCh chan<- error) {
 	go func() {
 		var (
 			timer   *time.Timer
@@ -143,10 +147,17 @@ func (a *App) startAsyncRefreshWorker(ctx context.Context, coalescer *refreshCoa
 
 		flush := func() {
 			full, focused := coalescer.Take()
+			var err error
 			if full {
-				_ = a.Refresh(ctx)
+				err = a.Refresh(ctx)
 			} else if focused {
-				_ = a.RefreshFocused(ctx)
+				err = a.RefreshFocused(ctx)
+			}
+			if err != nil && ctx.Err() == nil && rpcErrCh != nil && isTransientRPCError(err) {
+				select {
+				case rpcErrCh <- err:
+				default:
+				}
 			}
 			select {
 			case redrawCh <- struct{}{}:
@@ -230,6 +241,9 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 					if a.view.FocusedPaneUID == paneUID {
 						a.terminal = capSnap
 					}
+					if a.search.Active && a.search.View == ViewTerminal {
+						a.recomputeSearchLocked(true)
+					}
 					a.mu.Unlock()
 				} else if ev.Type == "pane.output" && ev.Text != "" {
 					a.mu.Lock()
@@ -252,6 +266,9 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 					a.terminals[paneUID] = capSnap
 					if a.view.FocusedPaneUID == paneUID {
 						a.terminal = capSnap
+					}
+					if a.search.Active && a.search.View == ViewTerminal {
+						a.recomputeSearchLocked(true)
 					}
 					a.mu.Unlock()
 				} else if ev.Type == "pane.exited" {

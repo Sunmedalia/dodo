@@ -17,13 +17,46 @@ import (
 // CheckInteractiveLaunch refuses starting an interactive Dodo UI inside an
 // existing Dodo terminal pane.
 func CheckInteractiveLaunch() error {
-	if strings.TrimSpace(os.Getenv("DODO_PANE_REF")) != "" || strings.TrimSpace(os.Getenv("DODO_PANE_UID")) != "" {
+	return checkInteractiveLaunchWithGetenv(os.Getenv)
+}
+
+func checkInteractiveLaunchWithGetenv(getenv func(string) string) error {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if strings.TrimSpace(getenv("DODO_PANE_REF")) != "" || strings.TrimSpace(getenv("DODO_PANE_UID")) != "" {
 		return errors.New("cannot start a nested Dodo UI inside a Dodo pane. Use dodo mux split or open Dodo in an external terminal")
 	}
 	return nil
 }
 
 func checkInteractiveLaunch() error { return CheckInteractiveLaunch() }
+
+// ResolveClientMode resolves and validates the interactive client UI mode
+// ("legacy" or "structured") from the --client-mode flag and DODO_CLIENT_MODE
+// environment variable fallback (default "legacy").
+func ResolveClientMode(flagVal string, flagSet bool, getenv func(string) string) (string, error) {
+	source := "--client-mode"
+	raw := flagVal
+	if !flagSet {
+		if getenv != nil {
+			raw = getenv("DODO_CLIENT_MODE")
+		} else {
+			raw = os.Getenv("DODO_CLIENT_MODE")
+		}
+		if strings.TrimSpace(raw) == "" {
+			return ClientModeLegacy, nil
+		}
+		source = "DODO_CLIENT_MODE"
+	}
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case ClientModeLegacy, ClientModeStructured:
+		return norm, nil
+	default:
+		return "", fmt.Errorf("invalid %s value %q (must be %q or %q)", source, raw, ClientModeLegacy, ClientModeStructured)
+	}
+}
 
 // RepairStartupHooks refreshes external agent hook binaries for root.
 func RepairStartupHooks(root string) {
@@ -171,6 +204,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(stderr)
 
 	cfgFlag := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
+	clientModeFlag := fs.String("client-mode", "", "interactive client UI mode: legacy or structured (default legacy, fallback DODO_CLIENT_MODE)")
 	doctor := fs.Bool("doctor", false, "check toolchain and built-in dodo agent")
 	noDaemon := fs.Bool("no-daemon", false, "run directly in foreground without background daemon")
 	noSession := fs.Bool("no-session", false, "skip automatic session restoration on startup")
@@ -293,6 +327,20 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		return 0, nil
 	}
 
+	clientModeSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "client-mode" {
+			clientModeSet = true
+		}
+	})
+	clientMode, err := ResolveClientMode(*clientModeFlag, clientModeSet, env.getenv)
+	if err != nil {
+		return 2, err
+	}
+	if *noDaemon && clientMode == ClientModeStructured {
+		return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon")
+	}
+
 	if *listDaemons {
 		if err := cmdListDaemons(env, cfgPath); err != nil {
 			return 1, err
@@ -314,7 +362,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 
 	posArg := fs.Arg(0)
 	if strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "") {
-		if err := CheckInteractiveLaunch(); err != nil {
+		if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
 			return 1, err
 		}
 	}
@@ -333,7 +381,12 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		if hooks.AttachRemote == nil {
 			return 1, errors.New("remote attach runtime is not available")
 		}
-		return hooks.AttachRemote(daemon.FormatSSHRemoteEndpoint(spec), spec.Host, spec.Dir)
+		return hooks.AttachRemote(AttachRemoteRequest{
+			Endpoint:   daemon.FormatSSHRemoteEndpoint(spec),
+			Host:       spec.Host,
+			RemoteDir:  spec.Dir,
+			ClientMode: clientMode,
+		})
 	}
 	if !*doctor && strings.TrimSpace(*agentRun) == "" && !*noDaemon && daemon.Supported() {
 		if hooks.AttachLocal == nil {
@@ -341,7 +394,13 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		}
 		// Do not block attaching to an already-running daemon on a transient config edit error;
 		// the daemon validates and displays reload banners cleanly on its own.
-		return hooks.AttachLocal(cfgPath, posArg, *noSession, strings.TrimSpace(*resumeFlag))
+		return hooks.AttachLocal(AttachLocalRequest{
+			ConfigPath: cfgPath,
+			TargetArg:  posArg,
+			NoSession:  *noSession,
+			ResumeID:   strings.TrimSpace(*resumeFlag),
+			ClientMode: clientMode,
+		})
 	}
 
 	wsRoot, _ := ResolveRootArg(posArg)
@@ -416,7 +475,13 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	if hooks.AttachLocal == nil {
 		return 1, errors.New("interactive attach runtime is not available")
 	}
-	return hooks.AttachLocal(cfgPath, posArg, *noSession, strings.TrimSpace(*resumeFlag))
+	return hooks.AttachLocal(AttachLocalRequest{
+		ConfigPath: cfgPath,
+		TargetArg:  posArg,
+		NoSession:  *noSession,
+		ResumeID:   strings.TrimSpace(*resumeFlag),
+		ClientMode: clientMode,
+	})
 }
 
 func cmdListDaemons(env muxCLIEnv, cfgPath string) error {

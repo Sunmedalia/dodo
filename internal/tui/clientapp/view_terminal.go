@@ -151,13 +151,26 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 		}
 	}
 	termScroll := a.view.TermScrollOffset
+	termSel := a.view.TermSelectedLine
 	if paneUID != "" && paneUID != a.view.FocusedPaneUID {
 		if st := a.paneStates[paneUID]; st != nil {
 			termScroll = st.TermScrollOffset
+			termSel = st.TermSelectedLine
 		}
 	}
 	inputMode := a.view.TermFocusMode && focused
+	th := a.theme
+	searchActive := a.search.Active && a.search.View == ViewTerminal && (a.search.PaneUID == "" || a.search.PaneUID == paneUID)
+	var searchMatches []SearchMatch
+	searchCur := -1
+	if searchActive {
+		searchMatches = append([]SearchMatch(nil), a.search.Matches...)
+		searchCur = a.search.Current
+	}
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
 	if r.H <= 0 || r.W <= 0 {
 		return
@@ -181,9 +194,12 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 		}
 		hdr += " (i: input mode)"
 	}
-	hdrStyle := tcell.StyleDefault.Bold(true)
+	hdrStyle := th.TitleInactive
+	if focused {
+		hdrStyle = th.TitleActive
+	}
 	if inputMode {
-		hdrStyle = hdrStyle.Foreground(tcell.ColorGreen)
+		hdrStyle = th.TermInput
 	}
 	drawClippedText(a.screen, r.X, r.Y, r.W, hdr, hdrStyle)
 
@@ -209,7 +225,31 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 	}
 	start := max(0, len(lines)-bodyH-termScroll)
 	for i := 0; i < bodyH && start+i < len(lines); i++ {
-		drawANSILine(a.screen, r.X, r.Y+1+i, r.W, lines[start+i])
+		lineIdx := start + i
+		rowY := r.Y + 1 + i
+		baseStyle := th.Base
+		if !inputMode && focused && termSel == lineIdx {
+			baseStyle = th.TermLineSel
+			for x := r.X; x < r.X+r.W; x++ {
+				a.screen.Put(x, rowY, " ", baseStyle)
+			}
+		}
+		drawANSILineStyled(a.screen, r.X, rowY, r.W, lines[lineIdx], baseStyle)
+		if searchActive && len(searchMatches) > 0 {
+			var lineMatches []SearchMatch
+			curLocal := -1
+			for mi, m := range searchMatches {
+				if m.LineIdx == lineIdx {
+					if mi == searchCur {
+						curLocal = len(lineMatches)
+					}
+					lineMatches = append(lineMatches, m)
+				}
+			}
+			if len(lineMatches) > 0 {
+				highlightLineMatches(a.screen, r.X, rowY, r.W, stripANSI(lines[lineIdx]), lineMatches, curLocal, 0, th)
+			}
+		}
 	}
 	if inputMode && term.CursorVisible {
 		viewportStart := 0
@@ -231,6 +271,10 @@ func (a *App) drawTerminalInRect(r Rect, paneUID string, focused bool) {
 // drawANSILine renders one line with lightweight SGR escape parsing so terminal
 // colors, bold, dim, and reverse attributes display faithfully without core/terminal deps.
 func drawANSILine(scr tcell.Screen, x0, y, maxW int, line string) {
+	drawANSILineStyled(scr, x0, y, maxW, line, tcell.StyleDefault)
+}
+
+func drawANSILineStyled(scr tcell.Screen, x0, y, maxW int, line string, baseStyle tcell.Style) {
 	if scr == nil || maxW <= 0 || y < 0 {
 		return
 	}
@@ -239,7 +283,7 @@ func drawANSILine(scr tcell.Screen, x0, y, maxW int, line string) {
 		return
 	}
 	limit := min(x0+maxW, sw)
-	style := tcell.StyleDefault
+	style := baseStyle
 	x := x0
 	i := 0
 	for i < len(line) && x < limit {
@@ -255,7 +299,7 @@ func drawANSILine(scr tcell.Screen, x0, y, maxW int, line string) {
 				}
 				if j < len(line) {
 					if line[j] == 'm' {
-						style = applySGR(style, line[i+2:j])
+						style = applySGRWithBase(style, baseStyle, line[i+2:j])
 					}
 					i = j + 1
 				} else {
@@ -332,9 +376,9 @@ func drawANSILine(scr tcell.Screen, x0, y, maxW int, line string) {
 	}
 }
 
-func applySGR(style tcell.Style, params string) tcell.Style {
+func applySGRWithBase(style, baseStyle tcell.Style, params string) tcell.Style {
 	if params == "" || params == "0" {
-		return tcell.StyleDefault
+		return baseStyle
 	}
 	parts := strings.Split(params, ";")
 	for i := 0; i < len(parts); i++ {
@@ -344,7 +388,7 @@ func applySGR(style tcell.Style, params string) tcell.Style {
 		}
 		switch {
 		case code == 0:
-			style = tcell.StyleDefault
+			style = baseStyle
 		case code == 1:
 			style = style.Bold(true)
 		case code == 2:

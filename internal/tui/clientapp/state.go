@@ -42,6 +42,7 @@ type expandedHunkContext struct {
 type PaneViewState struct {
 	ScrollOffset     int
 	TermScrollOffset int
+	TermSelectedLine int
 	DraftText        string
 	ExpandedItems    map[string]bool
 	TermInputMode    bool
@@ -57,6 +58,7 @@ type LocalViewState struct {
 	FocusedPaneUID     string
 	ScrollOffset       int
 	TermScrollOffset   int
+	TermSelectedLine   int
 	DraftText          string
 	SelectedReviewIdx  int
 	SelectedHunkIdx    int
@@ -75,6 +77,15 @@ type LocalViewState struct {
 	DaemonID           string
 	ResyncCount        int
 	StatusNotice       string
+	ConnState          ConnectionState
+	ConnRetryAttempt   int
+	ConnLastError      string
+	SearchActive       bool
+	SearchEditing      bool
+	SearchLocked       bool
+	SearchQuery        string
+	SearchMatchIdx     int
+	SearchMatchTotal   int
 }
 
 func (a *App) ensurePaneStateLocked(paneUID string) *PaneViewState {
@@ -86,7 +97,10 @@ func (a *App) ensurePaneStateLocked(paneUID string) *PaneViewState {
 	}
 	st, ok := a.paneStates[paneUID]
 	if !ok {
-		st = &PaneViewState{ExpandedItems: make(map[string]bool)}
+		st = &PaneViewState{
+			TermSelectedLine: -1,
+			ExpandedItems:    make(map[string]bool),
+		}
 		a.paneStates[paneUID] = st
 	}
 	return st
@@ -96,6 +110,7 @@ func (a *App) syncFocusedPaneStateToViewLocked() {
 	st := a.ensurePaneStateLocked(a.view.FocusedPaneUID)
 	a.view.ScrollOffset = st.ScrollOffset
 	a.view.TermScrollOffset = st.TermScrollOffset
+	a.view.TermSelectedLine = st.TermSelectedLine
 	a.view.TermFocusMode = st.TermInputMode
 }
 
@@ -103,6 +118,7 @@ func (a *App) saveViewToFocusedPaneStateLocked() {
 	st := a.ensurePaneStateLocked(a.view.FocusedPaneUID)
 	st.ScrollOffset = a.view.ScrollOffset
 	st.TermScrollOffset = a.view.TermScrollOffset
+	st.TermSelectedLine = a.view.TermSelectedLine
 	st.DraftText = a.view.DraftText
 	st.TermInputMode = a.view.TermFocusMode
 }
@@ -118,4 +134,7 @@ func (a *App) switchFocusedPaneLocked(paneUID string) {
 	a.agent = a.agents[paneUID]
 	a.terminal = a.terminals[paneUID]
 	a.syncFocusedPaneStateToViewLocked()
+	if a.search.Active && a.search.PaneUID != "" && paneUID != "" && a.search.PaneUID != paneUID {
+		a.clearSearchLocked()
+	}
 }

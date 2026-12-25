@@ -247,6 +247,140 @@ func (a *App) ResolveTopPermission(ctx context.Context, decision string) (apppor
 	return res, nil
 }
 
+type agentRenderedLine struct {
+	itemIdx int
+	indent  int
+	mdLine  *md.RenderedLine
+	plain   string
+	style   tcell.Style
+}
+
+func renderedMDLineText(ml md.RenderedLine) string {
+	if len(ml.Runs) == 0 {
+		return ml.Text
+	}
+	var b strings.Builder
+	for _, run := range ml.Runs {
+		b.WriteString(run.Text)
+	}
+	return b.String()
+}
+
+func (a *App) buildAgentLinesLocked(ag appport.AgentTranscriptSnapshot, expanded map[string]bool, width int) []agentRenderedLine {
+	th := a.theme
+	if th.Name == "" {
+		th = DarkTheme()
+	}
+	mdr := a.mdRenderer
+	if mdr == nil {
+		mdr = newClientMDRendererWithTheme(th)
+	}
+	return buildAgentLines(ag, expanded, width, th, mdr)
+}
+
+func buildAgentLines(ag appport.AgentTranscriptSnapshot, expanded map[string]bool, width int, th Theme, mdr *md.Renderer) []agentRenderedLine {
+	if width <= 0 {
+		width = 80
+	}
+	if mdr == nil {
+		mdr = newClientMDRendererWithTheme(th)
+	}
+	var allLines []agentRenderedLine
+	addPlain := func(itemIdx, indent int, text string, st tcell.Style) {
+		allLines = append(allLines, agentRenderedLine{itemIdx: itemIdx, indent: indent, plain: text, style: st})
+	}
+	for i, it := range ag.Items {
+		key := it.ID
+		if key == "" {
+			key = fmt.Sprintf("idx:%d", i)
+		}
+		isExp := expanded[key]
+		switch it.Kind {
+		case "thinking":
+			badge := "▸"
+			if isExp {
+				badge = "▾"
+			}
+			addPlain(i, 0, fmt.Sprintf("%s thinking: %s", badge, oneLinePreview(it.Text, width-14)), th.Muted)
+			if isExp {
+				for _, ln := range strings.Split(it.Text, "\n") {
+					addPlain(i, 2, ln, th.Muted)
+				}
+			}
+		case "tool":
+			badge := "▸"
+			if isExp {
+				badge = "▾"
+			}
+			title := it.Title
+			if title == "" {
+				title = it.ToolName
+			}
+			stStyle := th.ToolNeutral
+			if it.ToolStatus == "failed" {
+				stStyle = th.Danger
+			} else if it.ToolStatus == "running" {
+				stStyle = th.Warning
+			}
+			line := fmt.Sprintf("%s [%s] %s", badge, it.ToolStatus, title)
+			if it.Summary != "" {
+				line += " · " + it.Summary
+			}
+			addPlain(i, 0, line, stStyle)
+			if isExp && it.Detail != "" {
+				for _, ln := range strings.Split(it.Detail, "\n") {
+					dStyle := th.Muted
+					if strings.HasPrefix(ln, "+") {
+						dStyle = th.DiffAdd
+					} else if strings.HasPrefix(ln, "-") {
+						dStyle = th.DiffDel
+					}
+					addPlain(i, 2, ln, dStyle)
+				}
+			}
+		case "error":
+			addPlain(i, 0, "error: "+oneLinePreview(it.Text, width-8), th.Danger)
+		case "user":
+			for li, ln := range strings.Split(it.Text, "\n") {
+				if li == 0 {
+					addPlain(i, 0, "user: "+ln, th.UserRole)
+				} else {
+					addPlain(i, 2, ln, th.UserRole)
+				}
+			}
+		case "assistant":
+			mdLines := mdr.Render(it.Text, max(8, width-2), md.RenderOpts{AgentOutput: true}, nil)
+			if len(mdLines) == 0 {
+				addPlain(i, 0, "assistant: ", th.Base)
+			} else {
+				for li := range mdLines {
+					ml := mdLines[li]
+					indent := 2
+					if li == 0 {
+						indent = 0
+					}
+					allLines = append(allLines, agentRenderedLine{
+						itemIdx: i,
+						indent:  indent,
+						mdLine:  &ml,
+						plain:   renderedMDLineText(ml),
+					})
+				}
+			}
+		default:
+			prefix := it.Kind + ": "
+			for li, ln := range strings.Split(it.Text, "\n") {
+				if li == 0 {
+					addPlain(i, 0, prefix+ln, th.Base)
+				} else {
+					addPlain(i, 2, ln, th.Base)
+				}
+			}
+		}
+	}
+	return allLines
+}
+
 func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 	if r.H <= 0 || r.W <= 0 {
 		return
@@ -270,16 +404,27 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 			expanded[k] = v
 		}
 	}
+	th := a.theme
 	mdr := a.mdRenderer
+	searchActive := a.search.Active && a.search.View == ViewAgent && (a.search.PaneUID == "" || a.search.PaneUID == paneUID)
+	var searchMatches []SearchMatch
+	searchCur := -1
+	if searchActive {
+		searchMatches = append([]SearchMatch(nil), a.search.Matches...)
+		searchCur = a.search.Current
+	}
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 	if mdr == nil {
-		mdr = newClientMDRenderer()
+		mdr = newClientMDRendererWithTheme(th)
 	}
 
 	y := r.Y
-	hdrStyle := tcell.StyleDefault.Bold(true)
+	hdrStyle := th.TitleInactive
 	if focused {
-		hdrStyle = hdrStyle.Foreground(tcell.ColorAqua)
+		hdrStyle = th.TitleActive
 	}
 	meta := fmt.Sprintf("Agent %s (%s) state=%s items=%d perms=%d tok=%d/%d",
 		ag.Model, ag.Mode, ag.State, len(ag.Items), len(ag.Permissions), ag.InputTokens, ag.OutputTokens)
@@ -294,15 +439,14 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 		if y >= r.Y+r.H {
 			break
 		}
-		permStyle := tcell.StyleDefault.Bold(true).Foreground(tcell.ColorYellow)
 		opts := "y:once n:deny"
 		if p.CanAlways {
 			opts = "y:once a:always n:deny"
 		}
-		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("[PERMISSION %s] %s (%s) — %s", p.ID, p.Title, p.ToolName, opts), permStyle)
+		drawClippedText(a.screen, r.X, y, r.W, fmt.Sprintf("[PERMISSION %s] %s (%s) — %s", p.ID, p.Title, p.ToolName, opts), th.Permission)
 		y++
 		if p.Detail != "" && y < r.Y+r.H {
-			drawClippedText(a.screen, r.X+2, y, r.W-2, strings.ReplaceAll(p.Detail, "\n", " "), tcell.StyleDefault.Dim(true))
+			drawClippedText(a.screen, r.X+2, y, r.W-2, strings.ReplaceAll(p.Detail, "\n", " "), th.Muted)
 			y++
 		}
 	}
@@ -312,102 +456,7 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 		return
 	}
 
-	// Flatten rendered lines across all transcript items (with real Markdown
-	// wrapping for assistant blocks) so scrolling works cleanly inside long items.
-	type agentLine struct {
-		indent int
-		mdLine *md.RenderedLine
-		text   string
-		style  tcell.Style
-	}
-	var allLines []agentLine
-	addPlain := func(indent int, text string, st tcell.Style) {
-		allLines = append(allLines, agentLine{indent: indent, text: text, style: st})
-	}
-	for i, it := range ag.Items {
-		key := it.ID
-		if key == "" {
-			key = fmt.Sprintf("idx:%d", i)
-		}
-		isExp := expanded[key]
-		switch it.Kind {
-		case "thinking":
-			badge := "▸"
-			if isExp {
-				badge = "▾"
-			}
-			addPlain(0, fmt.Sprintf("%s thinking: %s", badge, oneLinePreview(it.Text, r.W-14)), tcell.StyleDefault.Dim(true))
-			if isExp {
-				for _, ln := range strings.Split(it.Text, "\n") {
-					addPlain(2, ln, tcell.StyleDefault.Dim(true))
-				}
-			}
-		case "tool":
-			badge := "▸"
-			if isExp {
-				badge = "▾"
-			}
-			title := it.Title
-			if title == "" {
-				title = it.ToolName
-			}
-			stStyle := tcell.StyleDefault.Foreground(tcell.ColorSilver)
-			if it.ToolStatus == "failed" {
-				stStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
-			} else if it.ToolStatus == "running" {
-				stStyle = tcell.StyleDefault.Foreground(tcell.ColorYellow)
-			}
-			line := fmt.Sprintf("%s [%s] %s", badge, it.ToolStatus, title)
-			if it.Summary != "" {
-				line += " · " + it.Summary
-			}
-			addPlain(0, line, stStyle)
-			if isExp && it.Detail != "" {
-				for _, ln := range strings.Split(it.Detail, "\n") {
-					dStyle := tcell.StyleDefault.Dim(true)
-					if strings.HasPrefix(ln, "+") {
-						dStyle = tcell.StyleDefault.Foreground(tcell.ColorGreen)
-					} else if strings.HasPrefix(ln, "-") {
-						dStyle = tcell.StyleDefault.Foreground(tcell.ColorRed)
-					}
-					addPlain(2, ln, dStyle)
-				}
-			}
-		case "error":
-			addPlain(0, "error: "+oneLinePreview(it.Text, r.W-8), tcell.StyleDefault.Foreground(tcell.ColorRed))
-		case "user":
-			for li, ln := range strings.Split(it.Text, "\n") {
-				if li == 0 {
-					addPlain(0, "user: "+ln, tcell.StyleDefault.Bold(true))
-				} else {
-					addPlain(2, ln, tcell.StyleDefault.Bold(true))
-				}
-			}
-		case "assistant":
-			mdLines := mdr.Render(it.Text, max(8, r.W-2), md.RenderOpts{AgentOutput: true}, nil)
-			if len(mdLines) == 0 {
-				addPlain(0, "assistant: ", tcell.StyleDefault)
-			} else {
-				for li := range mdLines {
-					ml := mdLines[li]
-					if li == 0 {
-						allLines = append(allLines, agentLine{indent: 0, mdLine: &ml})
-					} else {
-						allLines = append(allLines, agentLine{indent: 2, mdLine: &ml})
-					}
-				}
-			}
-		default:
-			prefix := it.Kind + ": "
-			for li, ln := range strings.Split(it.Text, "\n") {
-				if li == 0 {
-					addPlain(0, prefix+ln, tcell.StyleDefault)
-				} else {
-					addPlain(2, ln, tcell.StyleDefault)
-				}
-			}
-		}
-	}
+	allLines := buildAgentLines(ag, expanded, r.W, th, mdr)
 
 	maxScroll := max(0, len(allLines)-bodyH)
 	if scroll > maxScroll {
@@ -420,6 +469,7 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 		a.mu.Lock()
 		a.agentLineCount = len(allLines)
 		a.agentBodyH = bodyH
+		a.agentRenderW = r.W
 		if a.view.ScrollOffset > maxScroll {
 			a.view.ScrollOffset = maxScroll
 			a.saveViewToFocusedPaneStateLocked()
@@ -436,7 +486,22 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 		if ln.mdLine != nil {
 			drawRenderedMDLine(a.screen, x, y, availW, *ln.mdLine)
 		} else {
-			drawClippedText(a.screen, x, y, availW, ln.text, ln.style)
+			drawClippedText(a.screen, x, y, availW, ln.plain, ln.style)
+		}
+		if searchActive && len(searchMatches) > 0 {
+			var lineMatches []SearchMatch
+			curLocal := -1
+			for mi, m := range searchMatches {
+				if m.LineIdx == idx {
+					if mi == searchCur {
+						curLocal = len(lineMatches)
+					}
+					lineMatches = append(lineMatches, m)
+				}
+			}
+			if len(lineMatches) > 0 {
+				highlightLineMatches(a.screen, x, y, availW, ln.plain, lineMatches, curLocal, 0, th)
+			}
 		}
 		y++
 	}

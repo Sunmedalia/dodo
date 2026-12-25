@@ -59,6 +59,9 @@ func (a *App) paletteCommands() []paletteCommand {
 		{ID: "agent-clear", Label: "Agent: Clear Conversation", Run: func(ctx context.Context) { _ = a.ClearFocusedAgent(ctx) }},
 		{ID: "group-create", Label: "Group: Create New Group...", Run: func(context.Context) { a.openPrompt("create_group", "New Group Name", promptBinding{}) }},
 		{ID: "group-post", Label: "Group: Post Message to Selected Group...", Run: func(context.Context) { a.openPrompt("post_group", "Message to Group", promptBinding{}) }},
+		{ID: "search-pane", Label: "Search: Find in Active Pane (/)", Run: func(context.Context) { a.StartSearch() }},
+		{ID: "copy-selection", Label: "Copy: Active Match / Turn / Hunk / Line (y)", Run: func(context.Context) { _, _ = a.CopySelection() }},
+		{ID: "theme-toggle", Label: "Theme: Toggle Dark / Light", Run: func(context.Context) { a.ToggleTheme() }},
 		{ID: "diagnostics", Label: "Diagnostics Summary", Run: func(ctx context.Context) { a.OpenDiagnostics(ctx) }},
 		{ID: "restore-report", Label: "Session Restore Report", Run: func(ctx context.Context) { a.OpenRestoreReport(ctx) }},
 	}
@@ -319,6 +322,6 @@ func (a *App) showAgentCapabilities(ctx context.Context) {
 func (a *App) setNotice(msg string) {
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = msg
+	a.setToastLocked(msg)
 	a.mu.Unlock()
 }

@@ -543,15 +543,20 @@ func wrapPromptLines(lines []string, width int) []string {
 	return out
 }
 
-func drawBox(scr tcell.Screen, r Rect, title string, focused bool) Rect {
+func drawBox(scr tcell.Screen, r Rect, title string, focused bool, th Theme) Rect {
 	if r.W < 2 || r.H < 2 {
 		return Rect{}
 	}
-	border := tcell.StyleDefault.Dim(true)
-	titleStyle := tcell.StyleDefault.Bold(true)
+	if th.Name == "" {
+		th = DarkTheme()
+	}
+	border := th.BorderInactive
+	titleStyle := th.TitleInactive
+	tl, tr, bl, br := "┌", "┐", "└", "┘"
 	if focused {
-		border = tcell.StyleDefault.Foreground(tcell.ColorAqua)
-		titleStyle = tcell.StyleDefault.Foreground(tcell.ColorAqua).Bold(true)
+		border = th.BorderActive
+		titleStyle = th.TitleActive
+		tl, tr, bl, br = "╭", "╮", "╰", "╯"
 	}
 	for x := r.X + 1; x < r.X+r.W-1; x++ {
 		scr.Put(x, r.Y, "─", border)
@@ -561,10 +566,10 @@ func drawBox(scr tcell.Screen, r Rect, title string, focused bool) Rect {
 		scr.Put(r.X, y, "│", border)
 		scr.Put(r.X+r.W-1, y, "│", border)
 	}
-	scr.Put(r.X, r.Y, "┌", border)
-	scr.Put(r.X+r.W-1, r.Y, "┐", border)
-	scr.Put(r.X, r.Y+r.H-1, "└", border)
-	scr.Put(r.X+r.W-1, r.Y+r.H-1, "┘", border)
+	scr.Put(r.X, r.Y, tl, border)
+	scr.Put(r.X+r.W-1, r.Y, tr, border)
+	scr.Put(r.X, r.Y+r.H-1, bl, border)
+	scr.Put(r.X+r.W-1, r.Y+r.H-1, br, border)
 	if title != "" && r.W > 4 {
 		drawClippedText(scr, r.X+2, r.Y, r.W-4, " "+title+" ", titleStyle)
 	}
@@ -576,7 +581,11 @@ func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
 	ws := a.focusedWorkspaceLocked()
 	tab := a.activeTabLocked()
 	focusedUID := a.view.FocusedPaneUID
+	th := a.theme
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
 	if tab == nil || tab.Layout == nil {
 		// Fallback to focused view when server snapshot carries no BSP tree.
@@ -613,7 +622,7 @@ func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
 			zoomMark = " [Z]"
 		}
 		title := fmt.Sprintf("%s (%s · %s)%s", p.Title, p.Kind, p.State, zoomMark)
-		inner := drawBox(a.screen, pr.Rect, title, isFocused)
+		inner := drawBox(a.screen, pr.Rect, title, isFocused, th)
 		if inner.W <= 0 || inner.H <= 0 {
 			continue
 		}
@@ -625,7 +634,7 @@ func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
 		case "terminal":
 			a.drawTerminalInRect(inner, p.UID, isFocused)
 		default:
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, fmt.Sprintf("Pane %s (%s)", p.Ref, p.Kind), tcell.StyleDefault)
+			drawClippedText(a.screen, inner.X, inner.Y, inner.W, fmt.Sprintf("Pane %s (%s)", p.Ref, p.Kind), th.Base)
 		}
 	}
 	return rects

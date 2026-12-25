@@ -284,14 +284,18 @@ func (a *App) drawTasksInRect(r Rect) {
 	runs := a.runs
 	selRun := a.view.SelectedRunIdx
 	selTask := a.view.SelectedTaskIdx
+	th := a.theme
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
 	if r.H <= 0 || r.W <= 0 {
 		return
 	}
 	drawClippedText(a.screen, r.X, r.Y, r.W,
 		fmt.Sprintf("Orchestration runs (%d) — c:run t:task s:start x:stop R:retry g:gate I:integrate V:verify", len(runs)),
-		tcell.StyleDefault.Bold(true))
+		th.TitleActive)
 	if r.H < 2 {
 		return
 	}
@@ -306,10 +310,10 @@ func (a *App) drawTasksInRect(r Rect) {
 	selRowIdx := 0
 	for i, run := range runs {
 		cur := "  "
-		st := tcell.StyleDefault
+		st := th.Base
 		if i == selRun {
 			cur = "> "
-			st = st.Bold(true).Foreground(tcell.ColorAqua)
+			st = th.Selected
 		}
 		vBadge := ""
 		if run.Verification != nil {
@@ -336,10 +340,10 @@ func (a *App) drawTasksInRect(r Rect) {
 		if i == selRun {
 			for ti, tk := range run.Tasks {
 				tMark := "    "
-				tStyle := tcell.StyleDefault
+				tStyle := th.Base
 				if ti == selTask {
 					tMark = "  ▶ "
-					tStyle = tStyle.Bold(true)
+					tStyle = th.Base.Bold(true)
 					selRowIdx = len(rows)
 				}
 				openGates := 0
@@ -371,7 +375,7 @@ func (a *App) drawTasksInRect(r Rect) {
 					if len(tk.Result.Unresolved) > 0 {
 						summary += " · unresolved=" + strings.Join(tk.Result.Unresolved, "; ")
 					}
-					rows = append(rows, taskRow{indent: 6, text: summary, style: tcell.StyleDefault.Dim(true)})
+					rows = append(rows, taskRow{indent: 6, text: summary, style: th.Muted})
 				}
 			}
 		}

@@ -2,7 +2,7 @@ package clientapp
 
 import (
 	"context"
-	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -16,9 +16,15 @@ import (
 
 // Options configures an independent structured TUI client.
 type Options struct {
-	ClientID string
-	Client   appport.WorkbenchClient
-	Screen   tcell.Screen
+	ClientID             string
+	Client               appport.WorkbenchClient
+	Screen               tcell.Screen
+	Theme                ThemeName
+	ClipboardCopy        func(text string) error
+	OSC52Writer          io.Writer
+	ReconnectBaseDelay   time.Duration
+	ReconnectMaxDelay    time.Duration
+	MaxReconnectAttempts int
 }
 
 // App is a standalone structured TUI client that depends strictly on
@@ -28,42 +34,52 @@ type App struct {
 	client appport.WorkbenchClient
 	screen tcell.Screen
 
-	mu                 sync.RWMutex
-	listSeq            uint64
-	focusSeq           uint64
-	view               LocalViewState
-	draftInput         composer.TextInput
-	mdRenderer         *md.Renderer
-	paneStates         map[string]*PaneViewState
-	workspace          appport.WorkspaceSnapshot
-	agent              appport.AgentTranscriptSnapshot
-	agents             map[string]appport.AgentTranscriptSnapshot
-	agentLineCount     int
-	agentBodyH         int
-	reviewScroll       int
-	reviewBodyH        int
-	review             appport.ReviewSnapshot
-	expandedHunks      map[string]expandedHunkContext
-	runs               []appport.RunSummary
-	taskScroll         int
-	inbox              appport.InboxListResult
-	groups             []appport.GroupSummary
-	groupDetail        appport.GroupDetailResult
-	terminal           appport.TerminalCapture
-	terminals          map[string]appport.TerminalCapture
-	termLineCount      int
-	termBodyH          int
-	termVTs            map[string]*clientVTBuffer
-	termSyncedSizes    map[string][2]int
-	pendingResizes     map[string][2]int
-	resizeWakeCh       chan struct{}
-	resizeWorkerActive bool
-	followedPaneUID    string
-	diagnostics        *appport.DiagnosticsSummary
-	restoreStatus      *appport.RestoreStatus
-	lastPaneRects      []PaneRect
-	lastErr            string
-	prompt             promptBinding
+	mu                   sync.RWMutex
+	listSeq              uint64
+	focusSeq             uint64
+	theme                Theme
+	view                 LocalViewState
+	search               SearchState
+	draftInput           composer.TextInput
+	mdRenderer           *md.Renderer
+	paneStates           map[string]*PaneViewState
+	workspace            appport.WorkspaceSnapshot
+	agent                appport.AgentTranscriptSnapshot
+	agents               map[string]appport.AgentTranscriptSnapshot
+	agentLineCount       int
+	agentBodyH           int
+	agentRenderW         int
+	reviewScroll         int
+	reviewBodyH          int
+	review               appport.ReviewSnapshot
+	expandedHunks        map[string]expandedHunkContext
+	runs                 []appport.RunSummary
+	taskScroll           int
+	inbox                appport.InboxListResult
+	groups               []appport.GroupSummary
+	groupDetail          appport.GroupDetailResult
+	terminal             appport.TerminalCapture
+	terminals            map[string]appport.TerminalCapture
+	termLineCount        int
+	termBodyH            int
+	termVTs              map[string]*clientVTBuffer
+	termSyncedSizes      map[string][2]int
+	pendingResizes       map[string][2]int
+	resizeWakeCh         chan struct{}
+	resizeWorkerActive   bool
+	followedPaneUID      string
+	diagnostics          *appport.DiagnosticsSummary
+	restoreStatus        *appport.RestoreStatus
+	lastPaneRects        []PaneRect
+	lastErr              string
+	prompt               promptBinding
+	clipboardCopy        func(text string) error
+	osc52Writer          io.Writer
+	reconnectBaseDelay   time.Duration
+	reconnectMaxDelay    time.Duration
+	maxReconnectAttempts int
+	toastUntil           time.Time
+	toastTimerWake       chan struct{}
 
 	// Bracketed paste accumulator (accessed strictly on Run's UI goroutine).
 	pasteActive bool
@@ -77,19 +93,29 @@ func New(opts Options) *App {
 	if cid == "" {
 		cid = "dodo-tui"
 	}
+	th := ResolveTheme(opts.Theme)
 	return &App{
-		client:          opts.Client,
-		screen:          opts.Screen,
-		mdRenderer:      newClientMDRenderer(),
-		paneStates:      make(map[string]*PaneViewState),
-		agents:          make(map[string]appport.AgentTranscriptSnapshot),
-		expandedHunks:   make(map[string]expandedHunkContext),
-		terminals:       make(map[string]appport.TerminalCapture),
-		termVTs:         make(map[string]*clientVTBuffer),
-		termSyncedSizes: make(map[string][2]int),
+		client:               opts.Client,
+		screen:               opts.Screen,
+		theme:                th,
+		mdRenderer:           newClientMDRendererWithTheme(th),
+		paneStates:           make(map[string]*PaneViewState),
+		agents:               make(map[string]appport.AgentTranscriptSnapshot),
+		expandedHunks:        make(map[string]expandedHunkContext),
+		terminals:            make(map[string]appport.TerminalCapture),
+		termVTs:              make(map[string]*clientVTBuffer),
+		termSyncedSizes:      make(map[string][2]int),
+		search:               SearchState{Current: -1},
+		clipboardCopy:        opts.ClipboardCopy,
+		osc52Writer:          opts.OSC52Writer,
+		reconnectBaseDelay:   opts.ReconnectBaseDelay,
+		reconnectMaxDelay:    opts.ReconnectMaxDelay,
+		maxReconnectAttempts: opts.MaxReconnectAttempts,
 		view: LocalViewState{
-			ClientID:   cid,
-			ActiveView: ViewAgent,
+			ClientID:         cid,
+			ActiveView:       ViewAgent,
+			TermSelectedLine: -1,
+			ConnState:        ConnDisconnected,
 		},
 	}
 }
@@ -124,7 +150,12 @@ func (a *App) SetScroll(offset int) {
 // SetView switches the active panel ("agent" | "review" | "tasks" | "terminal" | "workbench").
 func (a *App) SetView(mode ViewMode) {
 	a.mu.Lock()
-	a.view.ActiveView = mode
+	if a.view.ActiveView != mode {
+		a.view.ActiveView = mode
+		if a.search.Active && a.activeSearchViewLocked() != a.search.View {
+			a.clearSearchLocked()
+		}
+	}
 	a.mu.Unlock()
 }
 
@@ -186,12 +217,19 @@ func (a *App) Refresh(ctx context.Context) error {
 	}
 	if err != nil {
 		a.lastErr = err.Error()
+		a.view.ConnLastError = err.Error()
+		if a.view.ConnState == ConnConnected && isTransientRPCError(err) {
+			a.view.ConnState = ConnReconnecting
+		}
 		a.mu.Unlock()
 		return err
 	}
 	a.workspace = snap
 	if snap.DaemonID != "" {
 		a.view.DaemonID = snap.DaemonID
+	}
+	if a.view.ConnState == "" || a.view.ConnState == ConnDisconnected {
+		a.setConnectionStatusLocked(ConnConnected, 0, "")
 	}
 	wsExists := false
 	for _, ws := range snap.Workspaces {
@@ -362,6 +400,7 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 		return true
 	}
 
+	var transientErr error
 	if a.client.Agent != nil {
 		if len(visibleAgents) == 0 {
 			target := paneUID
@@ -388,7 +427,12 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 						a.saveViewToFocusedPaneStateLocked()
 					}
 				}
+				if a.search.Active && a.search.View == ViewAgent {
+					a.recomputeSearchLocked(true)
+				}
 				a.mu.Unlock()
+			} else if transientErr == nil && isTransientRPCError(err) {
+				transientErr = err
 			}
 		}
 	}
@@ -428,7 +472,12 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 					a.view.SelectedHunkIdx = len(f.Hunks) - 1
 				}
 			}
+			if a.search.Active && a.search.View == ViewReview {
+				a.recomputeSearchLocked(true)
+			}
 			a.mu.Unlock()
+		} else if transientErr == nil && isTransientRPCError(err) {
+			transientErr = err
 		}
 	}
 	if a.client.Tasks != nil {
@@ -452,6 +501,8 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 				}
 			}
 			a.mu.Unlock()
+		} else if transientErr == nil && isTransientRPCError(err) {
+			transientErr = err
 		}
 	}
 	if a.client.Terminal != nil && (activeView == ViewTerminal || activeView == ViewWorkbench) {
@@ -483,11 +534,16 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 				if target == paneUID || paneUID == "" {
 					a.terminal = capSnap
 				}
+				if a.search.Active && a.search.View == ViewTerminal {
+					a.recomputeSearchLocked(true)
+				}
 				a.mu.Unlock()
+			} else if transientErr == nil && isTransientRPCError(err) {
+				transientErr = err
 			}
 		}
 	}
-	return nil
+	return transientErr
 }
 
 // AgentSnapshot returns the latest cached AgentTranscriptSnapshot.
@@ -519,44 +575,34 @@ func (a *App) Draw() {
 	a.mu.RLock()
 	view := a.view
 	ws := a.workspace
-	lastErr := a.lastErr
-	activeWS := a.focusedWorkspaceLocked()
+	th := a.theme
+	searchState := a.search
+	var activeTabs []appport.TabInfo
+	if activeWS := a.focusedWorkspaceLocked(); activeWS != nil {
+		activeTabs = append([]appport.TabInfo(nil), activeWS.Tabs...)
+	}
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
 	w, h := a.screen.Size()
 	a.screen.Clear()
 
-	hdrStyle := tcell.StyleDefault.Bold(true)
-	header := fmt.Sprintf("dodo-tui [%s] · view:%s · ws:%d · daemon:%s · seq:%d",
-		view.ClientID, view.ActiveView, view.FocusedWorkspaceID, view.DaemonID, view.LastEventSeq)
-	drawClippedText(a.screen, 0, 0, w, header, hdrStyle)
+	// Row 0: Header bar with live connection status pill and search match counter.
+	a.drawHeaderBar(w, view, th)
 
 	// Row 1: Workspaces strip + active workspace Tabs strip.
-	var wsLabels []string
-	for _, item := range ws.Workspaces {
-		mark := " "
-		if item.ID == view.FocusedWorkspaceID {
-			mark = "*"
+	a.drawWorkspaceTabBar(w, view, ws.Workspaces, activeTabs, th)
+
+	// Row 2: Active search bar, connection status banner, or subtle divider.
+	if h > 2 {
+		if searchState.Active {
+			drawSearchBar(a.screen, 2, w, searchState, th)
+		} else {
+			a.drawConnectionBanner(2, w, th)
 		}
-		branch := ""
-		if item.Branch != "" {
-			branch = " (" + item.Branch + ")"
-		}
-		wsLabels = append(wsLabels, fmt.Sprintf("[%s%d:%s%s]", mark, item.ID, item.Title, branch))
 	}
-	barLine := "Workspaces: " + strings.Join(wsLabels, " ")
-	if activeWS != nil && len(activeWS.Tabs) > 0 {
-		var tabLabels []string
-		for _, t := range activeWS.Tabs {
-			tMark := " "
-			if t.ID == view.FocusedTabID || (view.FocusedTabID == 0 && t.Active) {
-				tMark = "*"
-			}
-			tabLabels = append(tabLabels, fmt.Sprintf("(%s%d:%s)", tMark, t.Index, t.Title))
-		}
-		barLine += "  | Tabs: " + strings.Join(tabLabels, " ")
-	}
-	drawClippedText(a.screen, 0, 1, w, barLine, tcell.StyleDefault)
 
 	body := Rect{X: 0, Y: 3, W: w, H: max(0, h-5)}
 	var paneRects []PaneRect
@@ -589,9 +635,10 @@ func (a *App) Draw() {
 			scrollCols = cursorCol - availW + 1
 		}
 		visibleText, droppedCols := sliceFromDisplayCol(draftText, scrollCols)
-		drawClippedText(a.screen, 0, h-2, w, prefix+visibleText, tcell.StyleDefault)
+		drawClippedText(a.screen, 0, h-2, len(prefix), prefix, th.DraftPrefix)
+		drawClippedText(a.screen, len(prefix), h-2, max(0, w-len(prefix)), visibleText, th.DraftText)
 		cx := len(prefix) + cursorCol - droppedCols
-		if cx >= len(prefix) && cx < w && view.Overlay == OverlayNone && !view.TermFocusMode {
+		if cx >= len(prefix) && cx < w && view.Overlay == OverlayNone && !view.TermFocusMode && !searchState.Editing {
 			ch, st, _ := a.screen.Get(cx, h-2)
 			if ch == "" {
 				ch = " "
@@ -599,12 +646,8 @@ func (a *App) Draw() {
 			a.screen.Put(cx, h-2, ch, st.Reverse(true))
 		}
 	}
-	status := view.StatusNotice
-	if lastErr != "" {
-		status = "Error: " + lastErr
-	}
 	if h >= 1 {
-		drawClippedText(a.screen, 0, h-1, w, "1:Agent 2:Review 3:Tasks 4:Term 5:BSP 6:Inbox 7:Groups | Ctrl+P:Cmd | [/]:WS | Alt+hjkl:Nav | Ctrl+Q:Quit | "+status, tcell.StyleDefault)
+		a.drawFooterBar(w, h, th)
 	}
 
 	a.drawOverlay(w, h)
@@ -638,222 +681,7 @@ func (a *App) drawSingleActiveView(body Rect) {
 // All tcell.Screen mutations occur exclusively on Run's main goroutine while
 // coalesced snapshot refreshes execute off-thread so input stays responsive.
 func (a *App) Run(ctx context.Context) error {
-	if a.screen == nil {
-		return appport.NewError(appport.CodeInvalidArgument, "screen is required")
-	}
-	runCtx, runCancel := context.WithCancel(ctx)
-	defer runCancel()
-
-	coalescer := newRefreshCoalescer()
-	redrawCh := make(chan struct{}, 4)
-	followEndedCh := make(chan string, 4)
-	a.startAsyncRefreshWorker(runCtx, coalescer, redrawCh)
-	a.startTerminalResizeWorker(runCtx)
-
-	if err := a.Refresh(runCtx); err != nil {
-		return err
-	}
-	a.Draw()
-
-	requestRefresh := func(full bool) {
-		coalescer.Request(full)
-	}
-
-	var (
-		evCh             <-chan appport.EventEnvelope
-		unsub            func()
-		followCancel     func()
-		followedPaneUID  string
-		reconnectTimer   *time.Timer
-		reconnectCh      <-chan time.Time
-		reconnectBackoff = 250 * time.Millisecond
-		disconnected     bool
-	)
-	const maxBackoff = 5 * time.Second
-
-	stopFollow := func() {
-		if followCancel != nil {
-			followCancel()
-			followCancel = nil
-		}
-		followedPaneUID = ""
-		a.mu.Lock()
-		a.followedPaneUID = ""
-		a.mu.Unlock()
-	}
-
-	syncFollow := func() {
-		a.mu.RLock()
-		view := a.view
-		p := a.paneByUIDLocked(view.FocusedPaneUID)
-		termExited := false
-		if p != nil {
-			termExited = p.Exited || p.State == "exited" || a.terminals[p.UID].Exited
-		}
-		a.mu.RUnlock()
-		wantUID := ""
-		if p != nil && p.Kind == "terminal" && !termExited && (view.ActiveView == ViewTerminal || view.ActiveView == ViewWorkbench) {
-			wantUID = p.UID
-		}
-		if wantUID == followedPaneUID {
-			return
-		}
-		stopFollow()
-		if wantUID != "" {
-			if cancel, ok := a.startTerminalFollow(runCtx, wantUID, redrawCh, followEndedCh); ok {
-				followCancel = cancel
-				followedPaneUID = wantUID
-				a.mu.Lock()
-				a.followedPaneUID = wantUID
-				a.mu.Unlock()
-			}
-		}
-	}
-
-	stopReconnect := func() {
-		if reconnectTimer != nil {
-			if !reconnectTimer.Stop() {
-				select {
-				case <-reconnectTimer.C:
-				default:
-				}
-			}
-			reconnectTimer = nil
-			reconnectCh = nil
-		}
-	}
-	defer func() {
-		stopReconnect()
-		stopFollow()
-		if unsub != nil {
-			unsub()
-		}
-	}()
-
-	scheduleReconnect := func(err error) {
-		if a.client.Events == nil {
-			return
-		}
-		disconnected = true
-		if unsub != nil {
-			unsub()
-			unsub = nil
-		}
-		evCh = nil
-		a.mu.Lock()
-		a.view.StatusNotice = "Disconnected; reconnecting..."
-		if err != nil {
-			a.lastErr = err.Error()
-		}
-		a.mu.Unlock()
-		stopReconnect()
-		reconnectTimer = time.NewTimer(reconnectBackoff)
-		reconnectCh = reconnectTimer.C
-		reconnectBackoff *= 2
-		if reconnectBackoff > maxBackoff {
-			reconnectBackoff = maxBackoff
-		}
-	}
-
-	subscribe := func() bool {
-		if a.client.Events == nil {
-			return false
-		}
-		vs := a.ViewState()
-		ch, cancel, err := a.client.Events.SubscribeEvents(runCtx, appport.SubscribeRequest{
-			SinceSeq:         vs.LastEventSeq,
-			ExpectedDaemonID: vs.DaemonID,
-			Replay:           true,
-		})
-		if err != nil {
-			scheduleReconnect(err)
-			return false
-		}
-		evCh = ch
-		unsub = cancel
-		reconnectBackoff = 250 * time.Millisecond
-		if disconnected {
-			disconnected = false
-			stopFollow()
-			a.mu.Lock()
-			clear(a.termSyncedSizes)
-			a.view.StatusNotice = "Reconnected"
-			a.lastErr = ""
-			a.mu.Unlock()
-			requestRefresh(true)
-			syncFollow()
-		}
-		return true
-	}
-
-	if a.client.Events != nil {
-		if !subscribe() {
-			a.Draw()
-		}
-	}
-	syncFollow()
-
-	for {
-		select {
-		case <-runCtx.Done():
-			return nil
-		case endedUID := <-followEndedCh:
-			if endedUID == followedPaneUID {
-				stopFollow()
-				// Refresh workspace state asynchronously (coalesced) instead of
-				// immediately re-subscribing in a tight loop on exited terminals.
-				requestRefresh(true)
-			}
-			a.Draw()
-		case <-redrawCh:
-			syncFollow()
-			a.Draw()
-		case <-reconnectCh:
-			reconnectCh = nil
-			reconnectTimer = nil
-			subscribe()
-			a.Draw()
-		case ev, ok := <-evCh:
-			if !ok {
-				scheduleReconnect(nil)
-				a.Draw()
-				continue
-			}
-			needFull, needFocused := a.recordEvent(ev)
-			if needFull {
-				requestRefresh(true)
-			} else if needFocused {
-				requestRefresh(false)
-			}
-		case ev, ok := <-a.screen.EventQ():
-			if !ok {
-				return nil
-			}
-			switch e := ev.(type) {
-			case *tcell.EventResize:
-				a.screen.Sync()
-				a.Draw()
-			case *tcell.EventPaste:
-				a.handlePasteEvent(runCtx, e)
-				a.Draw()
-			case *tcell.EventMouse:
-				if a.handleMouse(runCtx, e) {
-					syncFollow()
-					a.Draw()
-				}
-			case *tcell.EventKey:
-				if a.pasteActive {
-					a.appendPasteKey(e)
-					continue
-				}
-				if quit := a.handleKey(runCtx, e); quit {
-					return nil
-				}
-				syncFollow()
-				a.Draw()
-			}
-		}
-	}
+	return a.runEventLoop(ctx)
 }
 
 func (a *App) cycleWorkspace(ctx context.Context, delta int) {
