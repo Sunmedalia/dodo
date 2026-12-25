@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"dodo/internal/config"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 	"dodo/internal/orchestration"
@@ -160,7 +161,7 @@ func TestRPCCompatibilityErrorCodesAndBatchSemantics(t *testing.T) {
 		Repo:      repo,
 		Path:      "/mem/compat-rpc.json",
 	})
-	_, err = busySvc.RestoreSession(ctx, daemon.MuxSessionSnapshotRequest{Force: false})
+	_, err = muxrpc.NewSessionHandler(busySvc).RestoreSession(ctx, daemon.MuxSessionSnapshotRequest{Force: false})
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlBusy {
 		t.Fatalf("busy restore: expected %q, got %v", daemon.CodeControlBusy, err)
 	}

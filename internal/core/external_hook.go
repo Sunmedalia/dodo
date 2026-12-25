@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/terminal"
 )
 
@@ -383,7 +383,7 @@ func canBindSharedHook(p *Pane, now time.Time) bool {
 	return paneHasRecentTerminalActivity(p, now)
 }
 
-func (m *WorkspaceManager) resolveHookTargetLocked(req daemon.MuxHookRequest, agentName string, cls ExternalHookClassification) (*Workspace, *Pane) {
+func (m *WorkspaceManager) resolveHookTargetLocked(req muxrpc.HookRequest, agentName string, cls ExternalHookClassification) (*Workspace, *Pane) {
 	now := time.Now()
 	target := strings.TrimSpace(req.Target)
 	sessID := strings.TrimSpace(req.SessionID)

@@ -25,24 +25,6 @@ func (m *WorkspaceManager) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLa
 	return spec, nil
 }
 
-func (m *WorkspaceManager) muxSaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	return m.Sessions().SaveSession(req)
-}
-
-func (m *WorkspaceManager) muxRestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-	return m.Sessions().RestoreSession(ctx, req)
-}
-
-func countLayoutLeaves(n *daemon.MuxLayoutNodeSpec) int {
-	if n == nil {
-		return 0
-	}
-	if n.Left != nil && n.Right != nil {
-		return countLayoutLeaves(n.Left) + countLayoutLeaves(n.Right)
-	}
-	return 1
-}
-
 func validateLayoutNodeSpec(n *daemon.MuxLayoutNodeSpec, baseRoot string) error {
 	if n == nil {
 		return fmt.Errorf("layout node cannot be nil")

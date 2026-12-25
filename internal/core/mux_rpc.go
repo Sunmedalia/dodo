@@ -93,9 +93,6 @@ func (a managerRPCAdapter) RenameTab(req daemon.MuxRenameRequest) (daemon.MuxOKR
 func (a managerRPCAdapter) KillTab(req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error) {
 	return a.m.muxKillTab(req)
 }
-func (a managerRPCAdapter) Ports(req daemon.MuxPortsRequest) (daemon.MuxPortsResponse, error) {
-	return a.m.muxPorts(req)
-}
 func (a managerRPCAdapter) PS(ctx context.Context, req daemon.MuxPSRequest) (daemon.MuxPSResponse, error) {
 	return a.m.muxPS(ctx, req)
 }
@@ -120,48 +117,23 @@ func (a managerRPCAdapter) Scripts(req daemon.MuxScriptsRequest) (daemon.MuxScri
 func (a managerRPCAdapter) RunScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error) {
 	return a.m.muxRunScript(ctx, req)
 }
-func (a managerRPCAdapter) Permissions(req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error) {
-	return a.m.muxPermissions(req)
-}
-func (a managerRPCAdapter) Approve(req daemon.MuxApproveRequest) (daemon.MuxApproveResponse, error) {
-	return a.m.muxApprove(req)
-}
-func (a managerRPCAdapter) Agent(ctx context.Context, req daemon.MuxAgentRequest) (daemon.MuxAgentResponse, error) {
-	return a.m.muxAgent(ctx, req)
-}
-func (a managerRPCAdapter) AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error) {
-	return a.m.muxAgentSnapshot(req)
-}
-func (a managerRPCAdapter) ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
-	return a.m.muxReviewList(req)
-}
-func (a managerRPCAdapter) ReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
-	return a.m.muxReviewDecide(req)
-}
-func (a managerRPCAdapter) ReviewContext(req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error) {
-	return a.m.muxReviewContext(req)
-}
-func (a managerRPCAdapter) Hook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error) {
-	return a.m.muxHook(ctx, req)
-}
-func (a managerRPCAdapter) Diagnostics(ctx context.Context, req daemon.MuxDiagnosticsRequest) (daemon.MuxDiagnosticsResponse, error) {
-	return a.m.muxDiagnostics(ctx, req)
-}
 
 func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	r := muxrpc.NewRouter(muxrpc.RecoverMiddleware())
 	ad := managerRPCAdapter{m: m}
 	muxrpc.RegisterPaneHandlers(r, ad)
 	muxrpc.RegisterWorkspaceHandlers(r, ad)
+	muxrpc.RegisterPortsHandlers(r, m)
 	muxrpc.RegisterIOHandlers(r, ad)
 	muxrpc.RegisterLayoutHandlers(r, m)
 	muxrpc.RegisterSessionHandlers(r, m.Sessions())
-	muxrpc.RegisterAgentHandlers(r, ad)
-	muxrpc.RegisterReviewHandlers(r, ad)
+	muxrpc.RegisterAgentHandlers(r, m)
+	muxrpc.RegisterHookHandlers(r, m)
+	muxrpc.RegisterReviewHandlers(r, m)
 	muxrpc.RegisterInboxHandlers(r, m.Inbox())
 	muxrpc.RegisterGroupHandlers(r, m.Groups())
 	muxrpc.RegisterOrchestrationHandlers(r, m.Orchestration())
-	muxrpc.RegisterDiagnosticsHandlers(r, ad)
+	muxrpc.RegisterDiagnosticsHandlers(r, m.Diagnostics())
 	return r
 }
 

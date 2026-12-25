@@ -43,7 +43,6 @@ type WorkspaceControlService interface {
 	SwitchTab(req daemon.MuxSwitchTabRequest) (daemon.MuxOKResponse, error)
 	RenameTab(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error)
 	KillTab(req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error)
-	Ports(req daemon.MuxPortsRequest) (daemon.MuxPortsResponse, error)
 	PS(ctx context.Context, req daemon.MuxPSRequest) (daemon.MuxPSResponse, error)
 }
 
@@ -64,49 +63,15 @@ type LayoutControlService interface {
 	ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error)
 }
 
-// SessionControlService manages persisted workbench snapshots.
-type SessionControlService interface {
-	SaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
-	RestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error)
-	RestoreReport() (daemon.MuxRestoreStatusResponse, error)
-	RetryRestore(ctx context.Context) (daemon.MuxRestoreStatusResponse, error)
-	DisposeSession(req daemon.MuxSessionDisposeRequest) (daemon.MuxSessionDisposeResponse, error)
-}
-
-// AgentControlService handles agent permissions, snapshots, actions, and external hooks.
-type AgentControlService interface {
-	Permissions(req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error)
-	Approve(req daemon.MuxApproveRequest) (daemon.MuxApproveResponse, error)
-	Agent(ctx context.Context, req daemon.MuxAgentRequest) (daemon.MuxAgentResponse, error)
-	AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error)
-	Hook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error)
-}
-
-// ReviewControlService handles structured workspace diff review inspection and decisions.
-type ReviewControlService interface {
-	ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error)
-	ReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error)
-	ReviewContext(req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error)
-}
-
-// InboxControlService handles shared inbox RPC actions.
-type InboxControlService interface {
-	Inbox(req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error)
-}
-
-// GroupControlService handles multi-agent group RPC actions.
+// GroupControlService handles multi-agent group RPC actions with the peer PID
+// extracted at the daemon transport boundary (0 for in-process callers).
 type GroupControlService interface {
-	Group(ctx context.Context, req group.Request) (group.Response, error)
+	GroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error)
 }
 
 // OrchestrationControlService handles orchestration workflow RPC actions.
 type OrchestrationControlService interface {
 	Orchestrate(ctx context.Context, req orchestration.Request) (orchestration.Response, error)
-}
-
-// DiagnosticsControlService handles redacted local diagnostics RPC actions.
-type DiagnosticsControlService interface {
-	Diagnostics(ctx context.Context, req daemon.MuxDiagnosticsRequest) (daemon.MuxDiagnosticsResponse, error)
 }
 
 // RegisterPaneHandlers registers pane control actions on r.
@@ -194,9 +159,6 @@ func RegisterWorkspaceHandlers(r *Router, svc WorkspaceControlService) {
 	HandleTyped(r, daemon.ActionMuxKillTab, func(_ context.Context, req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error) {
 		return svc.KillTab(req)
 	})
-	HandleTyped(r, daemon.ActionMuxPorts, func(_ context.Context, req daemon.MuxPortsRequest) (daemon.MuxPortsResponse, error) {
-		return svc.Ports(req)
-	})
 	HandleTyped(r, daemon.ActionMuxPS, svc.PS)
 }
 
@@ -223,61 +185,12 @@ func RegisterLayoutHandlers(r *Router, svc LayoutControlService) {
 	HandleTyped(r, daemon.ActionMuxApplyLayout, svc.ApplyLayout)
 }
 
-// RegisterSessionHandlers registers session snapshot actions on r.
-func RegisterSessionHandlers(r *Router, svc SessionControlService) {
-	HandleTyped(r, daemon.ActionMuxSaveSession, func(_ context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
-		return svc.SaveSession(req)
-	})
-	HandleTyped(r, daemon.ActionMuxRestoreSession, svc.RestoreSession)
-	HandleTyped(r, daemon.ActionMuxRestoreReport, func(_ context.Context, _ struct{}) (daemon.MuxRestoreStatusResponse, error) {
-		return svc.RestoreReport()
-	})
-	HandleTyped(r, daemon.ActionMuxRetryRestore, func(ctx context.Context, _ struct{}) (daemon.MuxRestoreStatusResponse, error) {
-		return svc.RetryRestore(ctx)
-	})
-	HandleTyped(r, daemon.ActionMuxSessionDispose, func(_ context.Context, req daemon.MuxSessionDisposeRequest) (daemon.MuxSessionDisposeResponse, error) {
-		return svc.DisposeSession(req)
-	})
-}
-
-// RegisterAgentHandlers registers agent control and hook actions on r.
-func RegisterAgentHandlers(r *Router, svc AgentControlService) {
-	HandleTyped(r, daemon.ActionMuxPermissions, func(_ context.Context, req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error) {
-		return svc.Permissions(req)
-	})
-	HandleTyped(r, daemon.ActionMuxApprove, func(_ context.Context, req daemon.MuxApproveRequest) (daemon.MuxApproveResponse, error) {
-		return svc.Approve(req)
-	})
-	HandleTyped(r, daemon.ActionMuxAgent, svc.Agent)
-	HandleTyped(r, daemon.ActionMuxAgentSnapshot, func(_ context.Context, req daemon.MuxAgentSnapshotRequest) (daemon.MuxAgentSnapshotResponse, error) {
-		return svc.AgentSnapshot(req)
-	})
-	HandleTyped(r, daemon.ActionMuxHook, svc.Hook)
-}
-
-// RegisterReviewHandlers registers structured file review RPC actions on r.
-func RegisterReviewHandlers(r *Router, svc ReviewControlService) {
-	HandleTyped(r, daemon.ActionMuxReviewList, func(_ context.Context, req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
-		return svc.ReviewList(req)
-	})
-	HandleTyped(r, daemon.ActionMuxReviewDecide, func(_ context.Context, req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
-		return svc.ReviewDecide(req)
-	})
-	HandleTyped(r, daemon.ActionMuxReviewContext, func(_ context.Context, req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error) {
-		return svc.ReviewContext(req)
-	})
-}
-
-// RegisterInboxHandlers registers shared inbox actions on r.
-func RegisterInboxHandlers(r *Router, svc InboxControlService) {
-	HandleTyped(r, daemon.ActionMuxInbox, func(_ context.Context, req daemon.MuxInboxRequest) (daemon.MuxInboxResponse, error) {
-		return svc.Inbox(req)
-	})
-}
-
-// RegisterGroupHandlers registers multi-agent group actions on r.
+// RegisterGroupHandlers registers multi-agent group actions on r, extracting
+// Unix-socket peer credentials at the daemon transport boundary.
 func RegisterGroupHandlers(r *Router, svc GroupControlService) {
-	HandleTyped(r, daemon.ActionMuxGroup, svc.Group)
+	HandleTyped(r, daemon.ActionMuxGroup, func(ctx context.Context, req group.Request) (group.Response, error) {
+		return svc.GroupWithPeerPID(ctx, daemon.ControlPeerPID(ctx), req)
+	})
 }
 
 // RegisterOrchestrationHandlers registers workflow orchestration actions on r.
@@ -309,9 +222,4 @@ func RegisterOrchestrationHandlers(r *Router, svc OrchestrationControlService) {
 		}
 		return MarshalControl(res)
 	})
-}
-
-// RegisterDiagnosticsHandlers registers local redacted diagnostics queries on r.
-func RegisterDiagnosticsHandlers(r *Router, svc DiagnosticsControlService) {
-	HandleTyped(r, daemon.ActionMuxDiagnostics, svc.Diagnostics)
 }

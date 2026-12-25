@@ -32,9 +32,14 @@ func (s *GroupService) engine() (*group.Engine, error) {
 	return s.mgr.GroupEngine()
 }
 
-// Group implements muxrpc.GroupControlService.
+// Group executes a group request for an in-process caller (peerPID = 0).
 func (s *GroupService) Group(ctx context.Context, req group.Request) (group.Response, error) {
 	return s.mgr.muxGroup(ctx, req)
+}
+
+// GroupWithPeerPID implements muxrpc.GroupControlService using the transport peer PID.
+func (s *GroupService) GroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
+	return s.mgr.muxGroupWithPeerPID(ctx, peerPID, req)
 }
 
 func (s *GroupService) EnsureDefaultGroup() (group.Group, error) {

@@ -6,42 +6,67 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 )
 
-// --- AI-Agent Native Control Plane ---
+func permissionToAppPort(wsID, paneID int, p *PendingPermission) appport.PermissionItem {
+	pi := appport.PermissionItem{
+		ID:          p.ID,
+		InstanceID:  p.InstanceID,
+		WorkspaceID: wsID,
+		PaneID:      paneID,
+		AgentName:   p.AgentName,
+		ToolName:    p.ToolName,
+		Title:       p.Title,
+		Detail:      p.Detail,
+		Risk:        p.Risk,
+		CanAlways:   p.CanAlways(),
+	}
+	for _, o := range p.Options {
+		pi.Options = append(pi.Options, appport.PermissionOption{
+			ID:   o.OptionID,
+			Kind: o.Kind,
+			Name: o.Name,
+		})
+	}
+	return pi
+}
 
-func (m *WorkspaceManager) muxPermissions(req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error) {
+// ListPermissions lists pending agent approval requests for target (or across
+// all workspaces when target is empty) in transport-free appport form.
+func (m *WorkspaceManager) ListPermissions(target string) ([]appport.PermissionItem, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var out []daemon.MuxPermissionInfo
-	if strings.TrimSpace(req.Target) != "" {
-		ws, p, err := m.resolveTargetLocked(req.Target)
+	var out []appport.PermissionItem
+	if strings.TrimSpace(target) != "" {
+		ws, p, err := m.resolveTargetLocked(target)
 		if err != nil {
-			return daemon.MuxPermissionsResponse{}, err
+			return nil, err
 		}
 		if p.Agent != nil {
 			for _, perm := range p.Agent.Snapshot().Permissions {
-				out = append(out, permissionToDTO(ws.ID, p.ID, perm))
+				out = append(out, permissionToAppPort(ws.ID, p.ID, perm))
 			}
 		}
-		return daemon.MuxPermissionsResponse{Permissions: out}, nil
+		return out, nil
 	}
 	for _, ws := range m.workspaces {
 		for _, tab := range ws.tabs {
 			for _, id := range tab.allPaneIDs() {
 				if p := ws.Panes[id]; p != nil && p.Agent != nil {
 					for _, perm := range p.Agent.Snapshot().Permissions {
-						out = append(out, permissionToDTO(ws.ID, p.ID, perm))
+						out = append(out, permissionToAppPort(ws.ID, p.ID, perm))
 					}
 				}
 			}
 		}
 	}
-	return daemon.MuxPermissionsResponse{Permissions: out}, nil
+	return out, nil
 }
 
-func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxApproveResponse, error) {
+// ResolveApproval applies a permission decision to a pending agent approval request.
+func (m *WorkspaceManager) ResolveApproval(req appport.ApprovalDecision) (appport.ApprovalResult, error) {
 	decision := strings.ToLower(strings.TrimSpace(req.Decision))
 	switch decision {
 	case "allow", "allow_once", "once", "yes", "y":
@@ -53,7 +78,7 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 	case "cancel":
 		decision = "cancel"
 	default:
-		return daemon.MuxApproveResponse{}, invalidControl("invalid decision " + req.Decision + " (use allow|always|deny|cancel)")
+		return appport.ApprovalResult{}, appport.NewError(appport.CodeInvalidArgument, "invalid decision "+req.Decision+" (use allow|always|deny|cancel)")
 	}
 
 	m.mu.RLock()
@@ -65,7 +90,7 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 		ws, p, err := m.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.RUnlock()
-			return daemon.MuxApproveResponse{}, err
+			return appport.ApprovalResult{}, err
 		}
 		targetWS, targetPane = ws, p
 	} else {
@@ -117,8 +142,8 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 					if prev, ok := p.Agent.LookupResolvedPermission(pid); ok {
 						wsID, paneID := ws.ID, p.ID
 						m.mu.RUnlock()
-						return daemon.MuxApproveResponse{
-							OK:              false,
+						return appport.ApprovalResult{
+							Applied:         false,
 							WorkspaceID:     wsID,
 							PaneID:          paneID,
 							PermissionID:    prev.PermissionID,
@@ -134,12 +159,12 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 		}
 		if hasScope && hasAnyAgent && !hasMatchingInst {
 			m.mu.RUnlock()
-			return daemon.MuxApproveResponse{}, staleControl("permission belongs to a different execution instance (stale)")
+			return appport.ApprovalResult{}, appport.NewError(appport.CodeStalePrecondition, "permission belongs to a different execution instance (stale)")
 		}
 	}
 	if targetPane == nil || targetPane.Agent == nil {
 		m.mu.RUnlock()
-		return daemon.MuxApproveResponse{}, notFoundControl("no agent pane with pending permission found")
+		return appport.ApprovalResult{}, appport.NewError(appport.CodeNotFound, "no agent pane with pending permission found")
 	}
 	agentCtrl := targetPane.Agent
 	wsID, paneID := targetWS.ID, targetPane.ID
@@ -159,8 +184,8 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 	}
 	res := agentCtrl.ResolvePermissionWithResult(permID, decision, actor)
 	if res.AlreadyResolved {
-		return daemon.MuxApproveResponse{
-			OK:              false,
+		return appport.ApprovalResult{
+			Applied:         false,
 			WorkspaceID:     wsID,
 			PaneID:          paneID,
 			PermissionID:    res.PermissionID,
@@ -174,15 +199,15 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 	if !res.Applied {
 		switch res.Reason {
 		case "not_found":
-			return daemon.MuxApproveResponse{}, notFoundControl("pending permission not found")
+			return appport.ApprovalResult{}, appport.NewError(appport.CodeNotFound, "pending permission not found")
 		case "instance_mismatch":
-			return daemon.MuxApproveResponse{}, staleControl("permission belongs to a different execution instance (stale)")
+			return appport.ApprovalResult{}, appport.NewError(appport.CodeStalePrecondition, "permission belongs to a different execution instance (stale)")
 		default:
-			return daemon.MuxApproveResponse{}, invalidControl("could not resolve permission (" + res.Reason + ")")
+			return appport.ApprovalResult{}, appport.NewError(appport.CodeInvalidArgument, "could not resolve permission ("+res.Reason+")")
 		}
 	}
-	return daemon.MuxApproveResponse{
-		OK:           true,
+	return appport.ApprovalResult{
+		Applied:      true,
 		WorkspaceID:  wsID,
 		PaneID:       paneID,
 		PermissionID: res.PermissionID,
@@ -192,7 +217,8 @@ func (m *WorkspaceManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxA
 	}, nil
 }
 
-func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequest) (daemon.MuxAgentResponse, error) {
+// ExecuteAgentOp runs a transport-free control operation against a target agent pane.
+func (m *WorkspaceManager) ExecuteAgentOp(ctx context.Context, req muxrpc.AgentOpRequest) (muxrpc.AgentOpResult, error) {
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
 		target = "agent"
@@ -203,7 +229,7 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 	ws, p, err := m.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxAgentResponse{}, err
+		return muxrpc.AgentOpResult{}, err
 	}
 	wsID, paneID := ws.ID, p.ID
 	if op == "capabilities" {
@@ -216,13 +242,13 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 			agentID = ext.Agent
 			m.mu.RUnlock()
 			caps = m.AgentCapabilitiesFor(agentID)
-			return daemon.MuxAgentResponse{
+			return muxrpc.AgentOpResult{
 				OK:          true,
 				WorkspaceID: wsID,
 				PaneID:      paneID,
 				Op:          op,
 				AgentID:     agentID,
-				Capabilities: &daemon.MuxAgentCapabilities{
+				Capabilities: &appport.AgentCapabilities{
 					Name:                    caps.Name,
 					Kind:                    caps.Kind,
 					SupportsResume:          caps.SupportsResume,
@@ -239,16 +265,16 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 			}, nil
 		} else {
 			m.mu.RUnlock()
-			return daemon.MuxAgentResponse{}, invalidControl(fmt.Sprintf("pane p%d is not an agent pane", p.ID))
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("pane p%d is not an agent pane", p.ID))
 		}
 		m.mu.RUnlock()
-		return daemon.MuxAgentResponse{
+		return muxrpc.AgentOpResult{
 			OK:          true,
 			WorkspaceID: wsID,
 			PaneID:      paneID,
 			Op:          op,
 			AgentID:     agentID,
-			Capabilities: &daemon.MuxAgentCapabilities{
+			Capabilities: &appport.AgentCapabilities{
 				Name:                    caps.Name,
 				Kind:                    caps.Kind,
 				SupportsResume:          caps.SupportsResume,
@@ -266,12 +292,12 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 	}
 	if p.Kind != PaneAgent || p.Agent == nil {
 		m.mu.RUnlock()
-		return daemon.MuxAgentResponse{}, invalidControl(fmt.Sprintf("pane p%d is not an agent pane", p.ID))
+		return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("pane p%d is not an agent pane", p.ID))
 	}
 	ag := p.Agent
 	m.mu.RUnlock()
 
-	resp := daemon.MuxAgentResponse{
+	resp := muxrpc.AgentOpResult{
 		OK:          true,
 		WorkspaceID: wsID,
 		PaneID:      paneID,
@@ -283,10 +309,10 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 		resp.Message = "cancelled"
 	case "mode":
 		if strings.TrimSpace(req.Value) == "" {
-			return daemon.MuxAgentResponse{}, invalidControl("mode value is required (auto|plan|ask|review|bypass)")
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, "mode value is required (auto|plan|ask|review|bypass)")
 		}
 		if err := ag.SetMode(strings.TrimSpace(req.Value)); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Mode = ag.Snapshot().Mode
 	case "model":
@@ -298,70 +324,70 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 			}
 		}
 		if model == "" {
-			return daemon.MuxAgentResponse{}, invalidControl("model value is required (e.g. provider/model or model-id)")
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, "model value is required (e.g. provider/model or model-id)")
 		}
 		if provID == "" {
 			provID = ag.Snapshot().ProviderID
 		}
 		if err := ag.SetNativeProviderModel(provID, model); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		snap := ag.Snapshot()
 		resp.Model = snap.Model
 	case "switch":
 		if strings.TrimSpace(req.Value) == "" {
-			return daemon.MuxAgentResponse{}, invalidControl("agent id is required")
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, "agent id is required")
 		}
 		if err := ag.SwitchAgent(strings.TrimSpace(req.Value)); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.AgentID = ag.Snapshot().AgentID
 	case "queue":
 		if strings.TrimSpace(req.Value) == "" {
-			return daemon.MuxAgentResponse{}, invalidControl("queue prompt is required")
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, "queue prompt is required")
 		}
 		if err := ag.Queue(req.Value, nil, req.FollowUp); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = "queued"
 	case "clear":
 		if err := ag.Clear(); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = "cleared"
 	case "compact":
 		msg, err := ag.CompactWithFocus(ctx, req.Value)
 		if err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = msg
 	case "rewind":
 		msg, err := ag.RewindTo(ctx, req.Value)
 		if err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = msg
 	case "resume":
 		sid := strings.TrimSpace(req.Value)
 		if sid == "" {
-			return daemon.MuxAgentResponse{}, invalidControl("session id is required for resume")
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, "session id is required for resume")
 		}
 		if err := ag.ResumeSession(sid); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = "resumed " + sid
 	case "list_sessions":
 		sessions, err := ag.ListSessions(30)
 		if err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
-		out := make([]daemon.MuxAgentSessionSummary, 0, len(sessions))
+		out := make([]appport.AgentSessionSummary, 0, len(sessions))
 		for _, s := range sessions {
 			updated := ""
 			if !s.UpdatedAt.IsZero() {
 				updated = s.UpdatedAt.UTC().Format(time.RFC3339)
 			}
-			out = append(out, daemon.MuxAgentSessionSummary{
+			out = append(out, appport.AgentSessionSummary{
 				ID:           s.SessionID,
 				Title:        s.Title,
 				ProviderID:   s.Provider,
@@ -373,13 +399,13 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 		resp.Sessions = out
 	case "list_rewinds":
 		pts := ag.ListRewindPoints()
-		out := make([]daemon.MuxAgentRewindPoint, 0, len(pts))
+		out := make([]appport.RewindPointInfo, 0, len(pts))
 		for _, pt := range pts {
 			created := ""
 			if !pt.CreatedAt.IsZero() {
 				created = pt.CreatedAt.UTC().Format(time.RFC3339)
 			}
-			out = append(out, daemon.MuxAgentRewindPoint{
+			out = append(out, appport.RewindPointInfo{
 				ID:           pt.ID,
 				CheckpointID: pt.CheckpointID,
 				BeforeNodeID: pt.BeforeNodeID,
@@ -392,16 +418,16 @@ func (m *WorkspaceManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequ
 		resp.RewindPoints = out
 	case "effort":
 		if err := ag.SetReasoningEffort(strings.TrimSpace(req.Value)); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = ag.Snapshot().ReasoningEffort
 	case "verify":
 		if err := ag.SetAutoVerify(strings.TrimSpace(req.Value)); err != nil {
-			return daemon.MuxAgentResponse{}, invalidControl(err.Error())
+			return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = strings.TrimSpace(req.Value)
 	default:
-		return daemon.MuxAgentResponse{}, invalidControl("unknown agent op " + req.Op + " (use cancel|mode|model|switch|queue|clear|compact|rewind|resume|capabilities|list_sessions|list_rewinds|effort|verify)")
+		return muxrpc.AgentOpResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown agent op "+req.Op+" (use cancel|mode|model|switch|queue|clear|compact|rewind|resume|capabilities|list_sessions|list_rewinds|effort|verify)")
 	}
 	return resp, nil
 }

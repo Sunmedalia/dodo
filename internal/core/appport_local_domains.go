@@ -4,11 +4,13 @@ import (
 	"context"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/inbox"
 )
 
-func daemonInboxMsgToAppPort(m daemon.MuxInboxMessage) appport.InboxMessage {
+func inboxMsgToAppPort(m inbox.Message) appport.InboxMessage {
 	return appport.InboxMessage{
 		ID:               m.ID,
 		Code:             m.Code,
@@ -39,262 +41,152 @@ func daemonInboxMsgToAppPort(m daemon.MuxInboxMessage) appport.InboxMessage {
 	}
 }
 
-func daemonInboxDeliveryToAppPort(d *daemon.MuxInboxDeliveryRecord) *appport.InboxDeliveryRecord {
-	if d == nil {
-		return nil
-	}
-	return &appport.InboxDeliveryRecord{
-		MessageID: d.MessageID,
-		DisplayID: d.DisplayID,
-		State:     d.State,
-		RunID:     d.RunID,
-		Target:    d.Target,
-		Kind:      d.Kind,
-		LastError: d.LastError,
-		Attempts:  d.Attempts,
-		UpdatedAt: d.UpdatedAt,
-	}
-}
-
 func (c *localAppClient) ListInbox(ctx context.Context, req appport.InboxListRequest) (appport.InboxListResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxListResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxListResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{
-		Action:            "list",
-		Target:            req.Target,
-		WorkspaceID:       req.WorkspaceID,
-		AllWorkspaces:     req.AllWorkspaces,
-		From:              req.From,
-		To:                req.To,
-		DirectOnly:        req.DirectOnly,
-		Kind:              req.Kind,
-		Reader:            req.Reader,
-		UnreadOnly:        req.UnreadOnly,
-		IncludeSuperseded: req.IncludeSuperseded,
-		SinceID:           req.SinceID,
-		SinceRef:          req.SinceRef,
-		Limit:             req.Limit,
-	})
+	inb := c.m.Inbox()
+	out, err := inb.ListMessages(req)
 	if err != nil {
 		return appport.InboxListResult{}, mapControlErr(err)
 	}
-	msgs := make([]appport.InboxMessage, 0, len(resp.Messages))
-	for _, m := range resp.Messages {
-		msgs = append(msgs, daemonInboxMsgToAppPort(m))
+	msgs := make([]appport.InboxMessage, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		msgs = append(msgs, inboxMsgToAppPort(m))
 	}
 	return appport.InboxListResult{
-		Path:      resp.Path,
+		Path:      inb.Path(),
 		Messages:  msgs,
-		Total:     resp.Total,
-		Truncated: resp.Truncated,
-		Unread:    resp.Unread,
+		Total:     out.Total,
+		Truncated: out.Truncated,
+		Unread:    out.Unread,
 	}, nil
 }
 
 func (c *localAppClient) GetInboxMessage(ctx context.Context, id uint64, ref string) (appport.InboxMessageResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxMessageResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxMessageResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{Action: "get", MessageID: id, MessageRef: ref})
+	inb := c.m.Inbox()
+	msg, del, err := inb.GetMessage(muxrpc.InboxMessageLookup{MessageID: id, MessageRef: ref})
 	if err != nil {
 		return appport.InboxMessageResult{}, mapControlErr(err)
 	}
-	var msg *appport.InboxMessage
-	if resp.Message != nil {
-		m := daemonInboxMsgToAppPort(*resp.Message)
-		msg = &m
-	}
+	ap := inboxMsgToAppPort(msg)
 	return appport.InboxMessageResult{
-		Path:     resp.Path,
-		Message:  msg,
-		Delivery: daemonInboxDeliveryToAppPort(resp.Delivery),
-		Warning:  resp.Warning,
+		Path:     inb.Path(),
+		Message:  &ap,
+		Delivery: del,
 	}, nil
 }
 
 func (c *localAppClient) SendInboxMessage(ctx context.Context, req appport.InboxSendRequest) (appport.InboxMessageResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxMessageResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxMessageResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{
-		Action:        "send",
-		SenderPane:    req.SenderPane,
-		Target:        req.Target,
-		WorkspaceID:   req.WorkspaceID,
-		From:          req.From,
-		To:            req.To,
-		Kind:          req.Kind,
-		Event:         req.Event,
-		Title:         req.Title,
-		Body:          req.Body,
-		FilePath:      req.FilePath,
-		ReplyTo:       req.ReplyTo,
-		ReplyToRef:    req.ReplyToRef,
-		Supersedes:    req.Supersedes,
-		SupersedesRef: req.SupersedesRef,
-	})
+	inb := c.m.Inbox()
+	out, err := inb.SendMessage(req)
 	if err != nil {
 		return appport.InboxMessageResult{}, mapControlErr(err)
 	}
-	var msg *appport.InboxMessage
-	if resp.Message != nil {
-		m := daemonInboxMsgToAppPort(*resp.Message)
-		msg = &m
-	}
+	ap := inboxMsgToAppPort(out.Message)
 	return appport.InboxMessageResult{
-		Path:     resp.Path,
-		Message:  msg,
-		Delivery: daemonInboxDeliveryToAppPort(resp.Delivery),
-		Warning:  resp.Warning,
+		Path:     inb.Path(),
+		Message:  &ap,
+		Delivery: out.Delivery,
+		Warning:  out.Warning,
 	}, nil
 }
 
 func (c *localAppClient) AckInbox(ctx context.Context, req appport.InboxAckRequest) (appport.InboxMutationResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxMutationResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxMutationResult{}, mapControlErr(ctx.Err())
-	}
-	action := "ack"
-	if req.Unread {
-		action = "unack"
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{
-		Action:      action,
-		AllMessages: req.AllMessages,
-		SenderPane:  req.SenderPane,
-		Target:      req.Target,
-		WorkspaceID: req.WorkspaceID,
-		Reader:      req.Reader,
-		UpToID:      req.UpToID,
-		UpToRef:     req.UpToRef,
-		IDs:         append([]uint64(nil), req.IDs...),
-		MessageRefs: append([]string(nil), req.MessageRefs...),
-	})
+	res, err := c.m.Inbox().AckMessages(muxrpc.InboxAckInput{InboxAckRequest: req})
 	if err != nil {
 		return appport.InboxMutationResult{}, mapControlErr(err)
 	}
-	return appport.InboxMutationResult{
-		Path:     resp.Path,
-		Identity: resp.Identity,
-		Affected: resp.Affected,
-		Unread:   resp.Unread,
-		Skipped:  append([]string(nil), resp.Skipped...),
-	}, nil
+	return res, nil
 }
 
 func (c *localAppClient) DeleteInbox(ctx context.Context, req appport.InboxDeleteRequest) (appport.InboxMutationResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxMutationResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxMutationResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{
-		Action:      "delete",
-		SkipInvalid: req.SkipInvalid,
-		IDs:         append([]uint64(nil), req.IDs...),
-		MessageRefs: append([]string(nil), req.MessageRefs...),
-	})
+	res, err := c.m.Inbox().DeleteMessages(muxrpc.InboxDeleteInput{InboxDeleteRequest: req})
 	if err != nil {
 		return appport.InboxMutationResult{}, mapControlErr(err)
 	}
-	return appport.InboxMutationResult{
-		Path:     resp.Path,
-		Affected: resp.Affected,
-		Skipped:  append([]string(nil), resp.Skipped...),
-	}, nil
+	return res, nil
 }
 
 func (c *localAppClient) ClearInbox(ctx context.Context, workspaceID int, allWorkspaces bool) (appport.InboxMutationResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxMutationResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxMutationResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{
-		Action:        "clear",
-		WorkspaceID:   workspaceID,
-		AllWorkspaces: allWorkspaces,
-	})
+	res, err := c.m.Inbox().ClearMessages(workspaceID, "", allWorkspaces)
 	if err != nil {
 		return appport.InboxMutationResult{}, mapControlErr(err)
 	}
-	return appport.InboxMutationResult{Path: resp.Path, Affected: resp.Affected}, nil
+	return res, nil
 }
 
 func (c *localAppClient) InboxPath(ctx context.Context) (string, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return "", err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return "", mapControlErr(ctx.Err())
+	inb := c.m.Inbox()
+	if !inb.Available() {
+		return "", appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{Action: "path"})
-	if err != nil {
-		return "", mapControlErr(err)
-	}
-	return resp.Path, nil
+	return inb.Path(), nil
 }
 
 func (c *localAppClient) InboxDelivery(ctx context.Context, id uint64, ref string) (appport.InboxDeliveryResult, error) {
-	return c.inboxDeliveryAction(ctx, "delivery", id, ref)
+	if err := c.requireReady(ctx); err != nil {
+		return appport.InboxDeliveryResult{}, err
+	}
+	inb := c.m.Inbox()
+	rec, err := inb.DeliveryByRef(muxrpc.InboxMessageLookup{MessageID: id, MessageRef: ref})
+	if err != nil {
+		return appport.InboxDeliveryResult{}, mapControlErr(err)
+	}
+	return appport.InboxDeliveryResult{Path: inb.Path(), Delivery: &rec}, nil
 }
 
 func (c *localAppClient) RetryInboxSchedule(ctx context.Context, id uint64, ref string) (appport.InboxDeliveryResult, error) {
-	return c.inboxDeliveryAction(ctx, "retry_schedule", id, ref)
+	if err := c.requireReady(ctx); err != nil {
+		return appport.InboxDeliveryResult{}, err
+	}
+	inb := c.m.Inbox()
+	rec, err := inb.RetrySchedule(ctx, muxrpc.InboxMessageLookup{MessageID: id, MessageRef: ref})
+	if err != nil {
+		return appport.InboxDeliveryResult{Path: inb.Path(), Delivery: rec}, mapControlErr(err)
+	}
+	return appport.InboxDeliveryResult{Path: inb.Path(), Delivery: rec, Affected: 1}, nil
 }
 
 func (c *localAppClient) CompleteInboxDelivery(ctx context.Context, id uint64, ref string) (appport.InboxDeliveryResult, error) {
-	return c.inboxDeliveryAction(ctx, "complete", id, ref)
-}
-
-func (c *localAppClient) inboxDeliveryAction(ctx context.Context, action string, id uint64, ref string) (appport.InboxDeliveryResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxDeliveryResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxDeliveryResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{Action: action, MessageID: id, MessageRef: ref})
+	inb := c.m.Inbox()
+	rec, err := inb.CompleteDelivery(muxrpc.InboxMessageLookup{MessageID: id, MessageRef: ref})
 	if err != nil {
-		return appport.InboxDeliveryResult{Path: resp.Path, Delivery: daemonInboxDeliveryToAppPort(resp.Delivery)}, mapControlErr(err)
+		return appport.InboxDeliveryResult{}, mapControlErr(err)
 	}
-	return appport.InboxDeliveryResult{
-		Path:     resp.Path,
-		Delivery: daemonInboxDeliveryToAppPort(resp.Delivery),
-		Affected: resp.Affected,
-	}, nil
+	return appport.InboxDeliveryResult{Path: inb.Path(), Delivery: &rec, Affected: 1}, nil
 }
 
 func (c *localAppClient) PendingInboxRetries(ctx context.Context) (appport.InboxPendingRetriesResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.InboxPendingRetriesResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.InboxPendingRetriesResult{}, mapControlErr(ctx.Err())
+	inb := c.m.Inbox()
+	if !inb.Available() {
+		return appport.InboxPendingRetriesResult{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
-	resp, err := c.m.muxInbox(daemon.MuxInboxRequest{Action: "pending_retries"})
-	if err != nil {
-		return appport.InboxPendingRetriesResult{}, mapControlErr(err)
-	}
-	out := make([]appport.InboxDeliveryRecord, 0, len(resp.Deliveries))
-	for i := range resp.Deliveries {
-		out = append(out, *daemonInboxDeliveryToAppPort(&resp.Deliveries[i]))
-	}
-	return appport.InboxPendingRetriesResult{Path: resp.Path, Deliveries: out}, nil
+	return appport.InboxPendingRetriesResult{Path: inb.Path(), Deliveries: inb.PendingRetries()}, nil
 }
 
 // --- GroupPort ---
@@ -562,37 +454,12 @@ func (c *localAppClient) RunScript(ctx context.Context, req appport.RunScriptReq
 }
 
 func (c *localAppClient) ListPorts(ctx context.Context, workspace string) (appport.PortsListResult, error) {
-	if err := c.requireManager(); err != nil {
+	if err := c.requireReady(ctx); err != nil {
 		return appport.PortsListResult{}, err
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return appport.PortsListResult{}, mapControlErr(ctx.Err())
-	}
-	resp, err := c.m.muxPorts(daemon.MuxPortsRequest{Workspace: workspace})
+	res, err := c.m.ListListeningPorts(workspace)
 	if err != nil {
 		return appport.PortsListResult{}, mapControlErr(err)
 	}
-	ports := make([]appport.PortInfo, 0, len(resp.Ports))
-	for _, p := range resp.Ports {
-		ports = append(ports, appport.PortInfo{
-			WorkspaceRef:   p.WorkspaceRef,
-			WorkspaceID:    p.WorkspaceID,
-			WorkspaceTitle: p.WorkspaceTitle,
-			PaneRef:        p.PaneRef,
-			PaneUID:        p.PaneUID,
-			PaneID:         p.PaneID,
-			PaneTitle:      p.PaneTitle,
-			Proto:          p.Proto,
-			Address:        p.Address,
-			Port:           p.Port,
-			PID:            p.PID,
-			Process:        p.Process,
-			URL:            p.URL,
-		})
-	}
-	return appport.PortsListResult{
-		DaemonID: resp.DaemonID,
-		Root:     resp.Root,
-		Ports:    ports,
-	}, nil
+	return res, nil
 }

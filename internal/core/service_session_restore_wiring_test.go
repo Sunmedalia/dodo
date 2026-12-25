@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
@@ -70,7 +71,8 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 	}
 
 	// RestoreReport RPC returns the merged report.
-	statusResp, err := svc.RestoreReport()
+	sessRPC := muxrpc.NewSessionHandler(svc)
+	statusResp, err := sessRPC.RestoreReport()
 	if err != nil {
 		t.Fatalf("RestoreReport: %v", err)
 	}
@@ -79,7 +81,7 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 	}
 
 	// RetryRestore RPC retries retryable items and updates stored report.
-	retryResp, err := svc.RetryRestore(context.Background())
+	retryResp, err := sessRPC.RetryRestore(context.Background())
 	if err != nil {
 		t.Fatalf("RetryRestore: %v", err)
 	}
@@ -90,7 +92,7 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 	// Future version snapshot produces structured disposal options in RPC payload.
 	futureRaw := []byte(`{"version":999,"projectRoot":"/proj","workspaces":[]}`)
 	repo.SeedRaw(path, futureRaw)
-	_, err = svc.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{Path: path})
+	_, err = sessRPC.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{Path: path})
 	var ce *daemon.ControlError
 	if !errors.As(err, &ce) || len(ce.Payload) == 0 {
 		t.Fatalf("expected ControlError with structured payload, got %v", err)
@@ -107,7 +109,7 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 	}
 
 	// Dispose backup_and_clear creates backup, removes original, and unpauses auto-save.
-	dispResp, err := svc.DisposeSession(daemon.MuxSessionDisposeRequest{Action: "backup_and_clear"})
+	dispResp, err := sessRPC.DisposeSession(daemon.MuxSessionDisposeRequest{Action: "backup_and_clear"})
 	if err != nil {
 		t.Fatalf("DisposeSession backup_and_clear: %v", err)
 	}

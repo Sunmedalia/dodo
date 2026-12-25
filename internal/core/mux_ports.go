@@ -4,14 +4,14 @@ import (
 	"sort"
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
 	"dodo/internal/terminal"
 )
 
 // ListListeningPorts scans the process trees of live terminal panes in the
 // target workspace (or all workspaces when wsTarget is empty) and attributes
 // each listening TCP port to its owning workspace and pane.
-func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (daemon.MuxPortsResponse, error) {
+func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (appport.PortsListResult, error) {
 	type panePIDEntry struct {
 		wsID      int
 		wsRef     string
@@ -30,7 +30,7 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (daemon.MuxPortsR
 		filterWS, err = m.resolveWorkspaceTargetLocked(wsTarget)
 		if err != nil {
 			m.mu.RUnlock()
-			return daemon.MuxPortsResponse{}, err
+			return appport.PortsListResult{}, err
 		}
 	}
 	var entries []panePIDEntry
@@ -79,10 +79,10 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (daemon.MuxPortsR
 	m.mu.RUnlock()
 
 	byRoot := terminal.ListeningPortsForPIDTrees(rootPIDs)
-	var ports []daemon.MuxPortInfo
+	var ports []appport.PortInfo
 	for _, ent := range entries {
 		for _, lp := range byRoot[ent.shellPID] {
-			ports = append(ports, daemon.MuxPortInfo{
+			ports = append(ports, appport.PortInfo{
 				WorkspaceRef:   ent.wsRef,
 				WorkspaceID:    ent.wsID,
 				WorkspaceTitle: ent.wsTitle,
@@ -108,13 +108,9 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (daemon.MuxPortsR
 		}
 		return ports[i].PaneID < ports[j].PaneID
 	})
-	return daemon.MuxPortsResponse{
+	return appport.PortsListResult{
 		DaemonID: daemonID,
 		Root:     root,
 		Ports:    ports,
 	}, nil
-}
-
-func (m *WorkspaceManager) muxPorts(req daemon.MuxPortsRequest) (daemon.MuxPortsResponse, error) {
-	return m.ListListeningPorts(req.Workspace)
 }

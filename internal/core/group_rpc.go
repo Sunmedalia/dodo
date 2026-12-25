@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -140,12 +139,11 @@ func (m *WorkspaceManager) agentCmdPaneUID(pid int) string {
 	return uid
 }
 
-// verifiedCallerPaneUID resolves the Unix-socket peer PID back to a managed
+// verifiedCallerPaneUID resolves a Unix-socket peer PID back to a managed
 // pane UID by walking the ancestor chain across native-agent command PIDs and
 // terminal shell PIDs (with a session-ID fallback for reparented children).
-// Returns "" for in-process callers (peerPID == os.Getpid()) and external shells.
-func (m *WorkspaceManager) verifiedCallerPaneUID(ctx context.Context) string {
-	peerPID := daemon.ControlPeerPID(ctx)
+// Returns "" for in-process callers (peerPID <= 0 or peerPID == os.Getpid()) and external shells.
+func (m *WorkspaceManager) verifiedCallerPaneUID(peerPID int) string {
 	if m == nil || peerPID <= 0 || peerPID == os.Getpid() {
 		return ""
 	}
@@ -254,7 +252,11 @@ func (m *WorkspaceManager) authorizeGroupRPC(store *group.Store, op string, req 
 }
 
 func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
-	if verified := m.verifiedCallerPaneUID(ctx); verified != "" {
+	return m.muxGroupWithPeerPID(ctx, 0, req)
+}
+
+func (m *WorkspaceManager) muxGroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
+	if verified := m.verifiedCallerPaneUID(peerPID); verified != "" {
 		req.CallerPaneUID = verified
 		req.CallerPaneRef = ""
 	}

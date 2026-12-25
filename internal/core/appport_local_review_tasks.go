@@ -4,74 +4,23 @@ import (
 	"context"
 
 	"dodo/internal/appport"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/orchestration"
 )
-
-func daemonReviewLinesToAppPort(lines []daemon.MuxReviewDiffLine) []appport.ReviewDiffLine {
-	if len(lines) == 0 {
-		return nil
-	}
-	out := make([]appport.ReviewDiffLine, 0, len(lines))
-	for _, l := range lines {
-		out = append(out, appport.ReviewDiffLine{
-			Kind:    l.Kind,
-			OldLine: l.OldLine,
-			NewLine: l.NewLine,
-			Text:    l.Text,
-		})
-	}
-	return out
-}
 
 func (c *localAppClient) ListReviewFiles(ctx context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewSnapshot{}, err
 	}
-	resp, err := daemon.CollectReviewPages(ctx, workspaceID, c.m.muxReviewList)
+	res, err := c.m.ListReviewSnapshot(workspaceID)
 	if err != nil {
 		return appport.ReviewSnapshot{}, mapControlErr(err)
 	}
-	out := appport.ReviewSnapshot{WorkspaceID: resp.WorkspaceID, StateGen: resp.StateGen}
-	for _, f := range resp.Files {
-		hunks := make([]appport.ReviewHunk, 0, len(f.Hunks))
-		for _, h := range f.Hunks {
-			hunks = append(hunks, appport.ReviewHunk{
-				Index:        h.Index,
-				ID:           h.ID,
-				Status:       h.Status,
-				OldStart:     h.OldStart,
-				OldCount:     h.OldCount,
-				NewStart:     h.NewStart,
-				NewCount:     h.NewCount,
-				Added:        h.Added,
-				Removed:      h.Removed,
-				Header:       h.Header,
-				Lines:        daemonReviewLinesToAppPort(h.Lines),
-				ContextAbove: h.ContextAbove,
-				ContextBelow: h.ContextBelow,
-			})
-		}
-		out.Files = append(out.Files, appport.ReviewFileSummary{
-			Path:          f.Path,
-			RelPath:       f.RelPath,
-			Status:        f.Status,
-			Added:         f.Added,
-			Removed:       f.Removed,
-			Revision:      f.Revision,
-			ContentHash:   f.ContentHash,
-			Diff:          f.Diff,
-			Hunks:         hunks,
-			TotalOldLines: f.TotalOldLines,
-			TotalNewLines: f.TotalNewLines,
-			CanUndo:       f.CanUndo,
-		})
-	}
-	return out, nil
+	return res.Snapshot, nil
 }
 
 func (c *localAppClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {
-	return c.decideReview(ctx, daemon.MuxReviewDecideRequest{
+	return c.decideReview(ctx, appport.ReviewHunkDecision{
 		WorkspaceID:      dec.WorkspaceID,
 		Path:             dec.Path,
 		Action:           dec.Action,
@@ -84,66 +33,43 @@ func (c *localAppClient) ExpandReviewContext(ctx context.Context, req appport.Re
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewHunkContext{}, err
 	}
-	resp, err := c.m.muxReviewContext(daemon.MuxReviewContextRequest{
-		WorkspaceID: req.WorkspaceID,
-		Path:        req.Path,
-		HunkIndex:   req.HunkIndex,
-		Direction:   req.Direction,
-		Lines:       req.Lines,
-		Offset:      req.Offset,
-	})
+	resp, err := c.m.ExpandReviewContext(req)
 	if err != nil {
 		return appport.ReviewHunkContext{}, mapControlErr(err)
 	}
-	return appport.ReviewHunkContext{
-		WorkspaceID:    resp.WorkspaceID,
-		Path:           resp.Path,
-		HunkIndex:      resp.HunkIndex,
-		Direction:      resp.Direction,
-		Above:          daemonReviewLinesToAppPort(resp.Above),
-		Below:          daemonReviewLinesToAppPort(resp.Below),
-		RemainingAbove: resp.RemainingAbove,
-		RemainingBelow: resp.RemainingBelow,
-	}, nil
+	return resp, nil
 }
 
 func (c *localAppClient) DecideReviewHunk(ctx context.Context, dec appport.ReviewHunkDecision) (appport.ReviewDecisionResult, error) {
-	return c.decideReview(ctx, daemon.MuxReviewDecideRequest{
-		WorkspaceID:      dec.WorkspaceID,
-		Path:             dec.Path,
-		HunkIndex:        dec.HunkIndex,
-		Action:           dec.Action,
-		ExpectedRevision: dec.ExpectedRevision,
-		ExpectedHash:     dec.ExpectedHash,
-	})
+	return c.decideReview(ctx, dec)
 }
 
-func (c *localAppClient) decideReview(ctx context.Context, req daemon.MuxReviewDecideRequest) (appport.ReviewDecisionResult, error) {
+func (c *localAppClient) decideReview(ctx context.Context, req appport.ReviewHunkDecision) (appport.ReviewDecisionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewDecisionResult{}, err
 	}
-	resp, err := c.m.muxReviewDecide(req)
+	out, err := c.m.DecideReview(req)
 	if err != nil {
-		if resp.Stale {
+		if out.Stale {
 			return appport.ReviewDecisionResult{
 				Applied: false,
-				Path:    resp.Path,
-				Action:  resp.Action,
-				Message: resp.Message,
-			}, appport.WrapError(appport.CodeStalePrecondition, resp.Message, err)
+				Path:    out.Path,
+				Action:  out.Action,
+				Message: out.Message,
+			}, appport.WrapError(appport.CodeStalePrecondition, out.Message, err)
 		}
 		return appport.ReviewDecisionResult{
 			Applied: false,
 			Path:    req.Path,
 			Action:  req.Action,
-			Message: err.Error(),
+			Message: muxrpc.ErrorMessage(err),
 		}, mapControlErr(err)
 	}
 	return appport.ReviewDecisionResult{
-		Applied: resp.OK,
-		Path:    resp.Path,
-		Action:  resp.Action,
-		Message: resp.Message,
+		Applied: out.Applied,
+		Path:    out.Path,
+		Action:  out.Action,
+		Message: out.Message,
 	}, nil
 }
 

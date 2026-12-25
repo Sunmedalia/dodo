@@ -229,21 +229,22 @@ func TestSessionServiceStandalonePolicies(t *testing.T) {
 	}
 
 	// 6. RPC RestoreSession returns not_found when absent, busy when active, and succeeds with Force.
-	_, err = svc.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{})
+	sessRPC := muxrpc.NewSessionHandler(svc)
+	_, err = sessRPC.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{})
 	var ce *daemon.ControlError
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlNotFound {
 		t.Fatalf("expected CodeControlNotFound on missing snapshot, got %v", err)
 	}
-	if _, err := svc.SaveSession(daemon.MuxSessionSnapshotRequest{}); err != nil {
+	if _, err := sessRPC.SaveSession(daemon.MuxSessionSnapshotRequest{}); err != nil {
 		t.Fatalf("SaveSession failed: %v", err)
 	}
 	wb.busy = true
 	wb.busyReason = "agent is running"
-	_, err = svc.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{Force: false})
+	_, err = sessRPC.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{Force: false})
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlBusy {
 		t.Fatalf("expected CodeControlBusy when busy and force=false, got %v", err)
 	}
-	restResp, err := svc.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{Force: true})
+	restResp, err := sessRPC.RestoreSession(context.Background(), daemon.MuxSessionSnapshotRequest{Force: true})
 	if err != nil || !restResp.OK {
 		t.Fatalf("expected Force restore to succeed, got resp=%+v err=%v", restResp, err)
 	}

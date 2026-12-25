@@ -3,7 +3,6 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +11,9 @@ import (
 	"runtime"
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/review"
 	"dodo/internal/workspace"
 )
@@ -21,8 +21,36 @@ import (
 const (
 	reviewAbsentHash   = "absent"
 	maxReviewHashBytes = 16 << 20 // 16 MiB cap prevents FIFO/huge-file DoS
-	maxReviewPageBytes = 3 << 20  // Leave space for the daemon envelope and page metadata.
 )
+
+func canonicalPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	path = filepath.Clean(path)
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(real)
+	}
+	cur := path
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return filepath.Clean(real)
+		}
+	}
+}
 
 func hashReviewBytes(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -40,11 +68,11 @@ func pathWithinRoot(root, absPath string) bool {
 	if strings.TrimSpace(root) == "" || strings.TrimSpace(absPath) == "" || !filepath.IsAbs(absPath) {
 		return false
 	}
-	canonRoot := daemon.CanonicalPath(root)
+	canonRoot := canonicalPath(root)
 	cleanPath := filepath.Clean(absPath)
 	// Walk existing ancestor path to detect dangling symlink components under root.
 	dir := filepath.Dir(cleanPath)
-	parentCanon := daemon.CanonicalPath(dir)
+	parentCanon := canonicalPath(dir)
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		parentCanon = resolved
 	} else if !os.IsNotExist(err) {
@@ -144,7 +172,7 @@ func splitReviewTextLines(text string) []string {
 	return lines
 }
 
-func buildReviewHunks(f *review.File) ([]daemon.MuxReviewHunk, int, int) {
+func buildReviewHunks(f *review.File) ([]appport.ReviewHunk, int, int) {
 	if f == nil {
 		return nil, 0, 0
 	}
@@ -154,7 +182,7 @@ func buildReviewHunks(f *review.File) ([]daemon.MuxReviewHunk, int, int) {
 	if len(f.Hunks) == 0 {
 		return nil, totalOld, totalNew
 	}
-	hunks := make([]daemon.MuxReviewHunk, 0, len(f.Hunks))
+	hunks := make([]appport.ReviewHunk, 0, len(f.Hunks))
 	for i, h := range f.Hunks {
 		oldCount := max(0, h.DisplayOldHi-h.DisplayOldLo)
 		newCount := max(0, h.DisplayNewHi-h.DisplayNewLo)
@@ -181,24 +209,24 @@ func buildReviewHunks(f *review.File) ([]daemon.MuxReviewHunk, int, int) {
 			ctxBelow = 0
 		}
 
-		lines := make([]daemon.MuxReviewDiffLine, 0, len(h.Rows))
+		lines := make([]appport.ReviewDiffLine, 0, len(h.Rows))
 		for _, row := range h.Rows {
 			if row.Removed {
-				lines = append(lines, daemon.MuxReviewDiffLine{
+				lines = append(lines, appport.ReviewDiffLine{
 					Kind:    "del",
 					OldLine: row.OldNum,
 					Text:    row.OldLine,
 				})
 			}
 			if row.Added {
-				lines = append(lines, daemon.MuxReviewDiffLine{
+				lines = append(lines, appport.ReviewDiffLine{
 					Kind:    "add",
 					NewLine: row.NewNum,
 					Text:    row.NewLine,
 				})
 			}
 			if !row.Removed && !row.Added {
-				lines = append(lines, daemon.MuxReviewDiffLine{
+				lines = append(lines, appport.ReviewDiffLine{
 					Kind:    "context",
 					OldLine: row.OldNum,
 					NewLine: row.NewNum,
@@ -206,7 +234,7 @@ func buildReviewHunks(f *review.File) ([]daemon.MuxReviewHunk, int, int) {
 				})
 			}
 		}
-		hunks = append(hunks, daemon.MuxReviewHunk{
+		hunks = append(hunks, appport.ReviewHunk{
 			Index:        i,
 			ID:           h.ID,
 			Status:       "pending",
@@ -270,11 +298,11 @@ func (m *WorkspaceManager) resolveReviewWorkspace(wsID int) (*Workspace, error) 
 		if ws := m.workspaceByIDLocked(wsID); ws != nil {
 			return ws, nil
 		}
-		return nil, notFoundControl(fmt.Sprintf("workspace %d not found", wsID))
+		return nil, appport.NewError(appport.CodeNotFound, fmt.Sprintf("workspace %d not found", wsID))
 	}
 	ws := m.activeWorkspaceLocked()
 	if ws == nil {
-		return nil, notFoundControl("no active workspace")
+		return nil, appport.NewError(appport.CodeNotFound, "no active workspace")
 	}
 	return ws, nil
 }
@@ -298,31 +326,26 @@ func findTrackedReviewFile(rc *ReviewController, targetPath string) (*review.Fil
 	return nil, targetPath
 }
 
-func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
-	ws, err := m.resolveReviewWorkspace(req.WorkspaceID)
+// ListReviewSnapshot returns an immutable, transport-free review snapshot for workspaceID.
+func (m *WorkspaceManager) ListReviewSnapshot(workspaceID int) (muxrpc.ReviewSnapshotResult, error) {
+	ws, err := m.resolveReviewWorkspace(workspaceID)
 	if err != nil {
-		return daemon.MuxReviewListResponse{}, err
+		return muxrpc.ReviewSnapshotResult{}, err
 	}
-	resp := daemon.MuxReviewListResponse{WorkspaceID: ws.ID}
+	out := muxrpc.ReviewSnapshotResult{
+		Snapshot: appport.ReviewSnapshot{WorkspaceID: ws.ID},
+	}
 	if ws.Review == nil {
-		return resp, nil
+		return out, nil
 	}
 	stateGen, files := ws.Review.SnapshotFiles()
-	resp.StateGen = stateGen
-	if req.FileOffset < 0 || req.ByteOffset < 0 {
-		return resp, invalidControl("invalid review cursor")
+	out.HasReview = true
+	out.Snapshot.StateGen = stateGen
+	if len(files) == 0 {
+		return out, nil
 	}
-	if req.FileOffset != 0 || req.ByteOffset != 0 {
-		if req.ExpectedStateGen != stateGen {
-			return resp, staleControl("review changed while reading pages")
-		}
-		if req.FileOffset >= len(files) {
-			return resp, invalidControl("invalid review cursor")
-		}
-	}
-	remaining := maxReviewPageBytes
-	for i := req.FileOffset; i < len(files); i++ {
-		f := files[i]
+	out.Snapshot.Files = make([]appport.ReviewFileSummary, 0, len(files))
+	for _, f := range files {
 		status := "accepted"
 		if f.Pending() {
 			status = "pending"
@@ -331,7 +354,7 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 		// represent the exact same reviewed content (preventing diff/hash tearing).
 		contentHash := reviewSnapshotContentHash(f)
 		hunks, totalOld, totalNew := buildReviewHunks(f)
-		file := daemon.MuxReviewFile{
+		out.Snapshot.Files = append(out.Snapshot.Files, appport.ReviewFileSummary{
 			Path:          f.AbsPath,
 			RelPath:       f.RelPath,
 			Status:        status,
@@ -344,62 +367,37 @@ func (m *WorkspaceManager) muxReviewList(req daemon.MuxReviewListRequest) (daemo
 			TotalOldLines: totalOld,
 			TotalNewLines: totalNew,
 			CanUndo:       f.CanUndo(),
-		}
-		// Count JSON escapes, line metadata and both representations of the diff.
-		raw, err := json.Marshal(file)
-		if err != nil {
-			return resp, err
-		}
-		if len(raw)+1 > remaining && len(resp.Files) > 0 {
-			resp.NextFile = i
-			break
-		}
-		if len(raw)+1 > maxReviewPageBytes || req.ByteOffset != 0 {
-			if req.ByteOffset >= len(raw) {
-				return resp, invalidControl("invalid review byte offset")
-			}
-			// []byte is base64 encoded on the wire. Split even a single long
-			// line losslessly, and never present a partial hunk as actionable.
-			end := min(len(raw), req.ByteOffset+maxReviewPageBytes*3/4)
-			resp.FileChunk = raw[req.ByteOffset:end]
-			if end < len(raw) {
-				resp.NextFile, resp.NextByte = i, end
-			} else if i+1 < len(files) {
-				resp.NextFile = i + 1
-			}
-			break
-		}
-		remaining -= len(raw) + 1
-		resp.Files = append(resp.Files, file)
+		})
 	}
-	return resp, nil
+	return out, nil
 }
 
-func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) (daemon.MuxReviewContextResponse, error) {
+// ExpandReviewContext returns additional unchanged context lines around one review hunk.
+func (m *WorkspaceManager) ExpandReviewContext(req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
 	ws, err := m.resolveReviewWorkspace(req.WorkspaceID)
 	if err != nil {
-		return daemon.MuxReviewContextResponse{}, err
+		return appport.ReviewHunkContext{}, err
 	}
 	if ws.Review == nil {
-		return daemon.MuxReviewContextResponse{}, notFoundControl("workspace has no review controller")
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeNotFound, "workspace has no review controller")
 	}
 	targetPath := strings.TrimSpace(req.Path)
 	if targetPath == "" {
-		return daemon.MuxReviewContextResponse{}, invalidControl("path is required")
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeInvalidArgument, "path is required")
 	}
 	f, absPath := findTrackedReviewFile(ws.Review, targetPath)
 	if f == nil {
-		return daemon.MuxReviewContextResponse{}, notFoundControl("reviewed file not found: " + targetPath)
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeNotFound, "reviewed file not found: "+targetPath)
 	}
 	if req.HunkIndex < 0 || req.HunkIndex >= len(f.Hunks) {
-		return daemon.MuxReviewContextResponse{}, invalidControl(fmt.Sprintf("hunk index %d out of range [0,%d)", req.HunkIndex, len(f.Hunks)))
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("hunk index %d out of range [0,%d)", req.HunkIndex, len(f.Hunks)))
 	}
 	dir := strings.ToLower(strings.TrimSpace(req.Direction))
 	if dir == "" {
 		dir = "both"
 	}
 	if dir != "up" && dir != "down" && dir != "both" {
-		return daemon.MuxReviewContextResponse{}, invalidControl("invalid direction " + req.Direction + " (use up|down|both)")
+		return appport.ReviewHunkContext{}, appport.NewError(appport.CodeInvalidArgument, "invalid direction "+req.Direction+" (use up|down|both)")
 	}
 	count := req.Lines
 	if count <= 0 {
@@ -409,7 +407,7 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 		count = 200
 	}
 	if f.TooLarge {
-		return daemon.MuxReviewContextResponse{
+		return appport.ReviewHunkContext{
 			WorkspaceID: ws.ID,
 			Path:        absPath,
 			HunkIndex:   req.HunkIndex,
@@ -432,7 +430,7 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 		belowMax = f.Hunks[req.HunkIndex+1].DisplayNewLo
 	}
 
-	resp := daemon.MuxReviewContextResponse{
+	resp := appport.ReviewHunkContext{
 		WorkspaceID:    ws.ID,
 		Path:           absPath,
 		HunkIndex:      req.HunkIndex,
@@ -445,7 +443,7 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 		loNew := max(aboveMin, hiNew-count)
 		oldShift := h.DisplayOldLo - h.DisplayNewLo
 		for nl := loNew; nl < hiNew && nl < len(newLines); nl++ {
-			resp.Above = append(resp.Above, daemon.MuxReviewDiffLine{
+			resp.Above = append(resp.Above, appport.ReviewDiffLine{
 				Kind:    "context",
 				OldLine: max(1, nl+oldShift+1),
 				NewLine: nl + 1,
@@ -462,7 +460,7 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 		hiNew := min(belowMax, loNew+count)
 		oldShift := h.DisplayOldHi - h.DisplayNewHi
 		for nl := loNew; nl < hiNew && nl < len(newLines); nl++ {
-			resp.Below = append(resp.Below, daemon.MuxReviewDiffLine{
+			resp.Below = append(resp.Below, appport.ReviewDiffLine{
 				Kind:    "context",
 				OldLine: max(1, nl+oldShift+1),
 				NewLine: nl + 1,
@@ -474,71 +472,51 @@ func (m *WorkspaceManager) muxReviewContext(req daemon.MuxReviewContextRequest) 
 	return resp, nil
 }
 
-func staleReviewErr(resp daemon.MuxReviewDecideResponse, msg string) (daemon.MuxReviewDecideResponse, error) {
-	ce := &daemon.ControlError{Code: daemon.CodeControlStale, Message: msg}
-	if raw, err := json.Marshal(resp); err == nil {
-		ce.Payload = raw
-	}
-	return resp, ce
+func staleReviewOutcome(path, action, detail, errMsg string) (muxrpc.ReviewDecisionOutcome, error) {
+	return muxrpc.ReviewDecisionOutcome{
+		Applied: false,
+		Path:    path,
+		Action:  action,
+		Stale:   true,
+		Message: detail,
+	}, appport.NewError(appport.CodeStalePrecondition, errMsg)
 }
 
-func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (daemon.MuxReviewDecideResponse, error) {
+// DecideReview applies a file-level or hunk-level review decision with
+// optimistic revision and on-disk content-hash precondition checks.
+func (m *WorkspaceManager) DecideReview(req appport.ReviewHunkDecision) (muxrpc.ReviewDecisionOutcome, error) {
 	ws, err := m.resolveReviewWorkspace(req.WorkspaceID)
 	if err != nil {
-		return daemon.MuxReviewDecideResponse{}, err
+		return muxrpc.ReviewDecisionOutcome{}, err
 	}
 	if ws.Review == nil {
-		return daemon.MuxReviewDecideResponse{}, notFoundControl("workspace has no review controller")
+		return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeNotFound, "workspace has no review controller")
 	}
 	targetPath := strings.TrimSpace(req.Path)
 	if targetPath == "" {
-		return daemon.MuxReviewDecideResponse{}, invalidControl("path is required")
+		return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeInvalidArgument, "path is required")
 	}
 	matchedFile, absPath := findTrackedReviewFile(ws.Review, targetPath)
 	if matchedFile == nil {
-		return daemon.MuxReviewDecideResponse{}, notFoundControl("reviewed file not found: " + targetPath)
+		return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeNotFound, "reviewed file not found: "+targetPath)
 	}
 	matchedRev := matchedFile.Rev
 	if req.ExpectedRevision != 0 && matchedRev != req.ExpectedRevision {
-		return staleReviewErr(daemon.MuxReviewDecideResponse{
-			OK:      false,
-			Path:    absPath,
-			Action:  req.Action,
-			Stale:   true,
-			Message: "review revision changed since snapshot",
-		}, "stale review revision")
+		return staleReviewOutcome(absPath, req.Action, "review revision changed since snapshot", "stale review revision")
 	}
 	expectedHash := strings.TrimSpace(req.ExpectedHash)
 	if expectedHash == "" {
 		expectedHash = reviewSnapshotContentHash(matchedFile)
 	}
 	if expectedHash != reviewSnapshotContentHash(matchedFile) {
-		return staleReviewErr(daemon.MuxReviewDecideResponse{
-			OK:      false,
-			Path:    absPath,
-			Action:  req.Action,
-			Stale:   true,
-			Message: "review snapshot content changed since list",
-		}, "stale review snapshot hash")
+		return staleReviewOutcome(absPath, req.Action, "review snapshot content changed since list", "stale review snapshot hash")
 	}
 	curHash, hashErr := reviewSafeDiskHash(ws.Root, absPath, matchedFile.Binary)
 	if hashErr != nil {
-		return staleReviewErr(daemon.MuxReviewDecideResponse{
-			OK:      false,
-			Path:    absPath,
-			Action:  req.Action,
-			Stale:   true,
-			Message: hashErr.Error(),
-		}, "stale review file: "+hashErr.Error())
+		return staleReviewOutcome(absPath, req.Action, hashErr.Error(), "stale review file: "+hashErr.Error())
 	}
 	if curHash != expectedHash {
-		return staleReviewErr(daemon.MuxReviewDecideResponse{
-			OK:      false,
-			Path:    absPath,
-			Action:  req.Action,
-			Stale:   true,
-			Message: "file content changed on disk since review snapshot",
-		}, "stale review content hash")
+		return staleReviewOutcome(absPath, req.Action, "file content changed on disk since review snapshot", "stale review content hash")
 	}
 
 	effectiveRev := req.ExpectedRevision
@@ -546,14 +524,14 @@ func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (d
 		effectiveRev = matchedRev
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
-	mapReviewActionErr := func(err error) (daemon.MuxReviewDecideResponse, error) {
+	mapReviewActionErr := func(err error) (muxrpc.ReviewDecisionOutcome, error) {
 		if errors.Is(err, ErrCheckoutChanged) || errors.Is(err, ErrFileChanged) {
-			return staleReviewErr(daemon.MuxReviewDecideResponse{OK: false, Path: absPath, Action: action, Stale: true, Message: err.Error()}, "stale review: "+err.Error())
+			return staleReviewOutcome(absPath, action, err.Error(), "stale review: "+err.Error())
 		}
 		if errors.Is(err, ErrReviewReloading) {
-			return daemon.MuxReviewDecideResponse{}, busyControl(err.Error())
+			return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeBusy, err.Error())
 		}
-		return daemon.MuxReviewDecideResponse{}, invalidControl(err.Error())
+		return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 	}
 
 	switch action {
@@ -563,61 +541,49 @@ func (m *WorkspaceManager) muxReviewDecide(req daemon.MuxReviewDecideRequest) (d
 			return mapReviewActionErr(err)
 		}
 		if !ok {
-			return staleReviewErr(daemon.MuxReviewDecideResponse{
-				OK:      false,
-				Path:    absPath,
-				Action:  action,
-				Stale:   true,
-				Message: "review file no longer matches expected revision",
-			}, "stale review revision")
+			return staleReviewOutcome(absPath, action, "review file no longer matches expected revision", "stale review revision")
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: action + ":" + matchedFile.RelPath})
-		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: "accepted"}, nil
+		return muxrpc.ReviewDecisionOutcome{Applied: true, Path: absPath, Action: action, Message: "accepted"}, nil
 	case "reject", "reject_file":
 		if err := ws.Review.RejectFileByPath(absPath, effectiveRev); err != nil {
 			return mapReviewActionErr(err)
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: action + ":" + matchedFile.RelPath})
-		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: "rejected"}, nil
+		return muxrpc.ReviewDecisionOutcome{Applied: true, Path: absPath, Action: action, Message: "rejected"}, nil
 	case "accept_hunk":
 		if req.HunkIndex < 0 || req.HunkIndex >= len(matchedFile.Hunks) {
-			return daemon.MuxReviewDecideResponse{}, invalidControl(fmt.Sprintf("hunk index %d out of range", req.HunkIndex))
+			return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("hunk index %d out of range", req.HunkIndex))
 		}
 		ok, err := ws.Review.AcceptHunkByPath(absPath, effectiveRev, req.HunkIndex)
 		if err != nil {
 			return mapReviewActionErr(err)
 		}
 		if !ok {
-			return staleReviewErr(daemon.MuxReviewDecideResponse{
-				OK:      false,
-				Path:    absPath,
-				Action:  action,
-				Stale:   true,
-				Message: "review hunk could not be accepted",
-			}, "stale review hunk")
+			return staleReviewOutcome(absPath, action, "review hunk could not be accepted", "stale review hunk")
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: fmt.Sprintf("accept_hunk:%s#%d", matchedFile.RelPath, req.HunkIndex)})
-		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: fmt.Sprintf("accepted hunk %d", req.HunkIndex)}, nil
+		return muxrpc.ReviewDecisionOutcome{Applied: true, Path: absPath, Action: action, Message: fmt.Sprintf("accepted hunk %d", req.HunkIndex)}, nil
 	case "reject_hunk":
 		if req.HunkIndex < 0 || req.HunkIndex >= len(matchedFile.Hunks) {
-			return daemon.MuxReviewDecideResponse{}, invalidControl(fmt.Sprintf("hunk index %d out of range", req.HunkIndex))
+			return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("hunk index %d out of range", req.HunkIndex))
 		}
 		if err := ws.Review.RejectHunkByPath(absPath, effectiveRev, req.HunkIndex); err != nil {
 			return mapReviewActionErr(err)
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: fmt.Sprintf("reject_hunk:%s#%d", matchedFile.RelPath, req.HunkIndex)})
-		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: fmt.Sprintf("rejected hunk %d", req.HunkIndex)}, nil
+		return muxrpc.ReviewDecisionOutcome{Applied: true, Path: absPath, Action: action, Message: fmt.Sprintf("rejected hunk %d", req.HunkIndex)}, nil
 	case "undo_accept":
 		ok, err := ws.Review.UndoAcceptByPath(absPath, effectiveRev)
 		if err != nil {
 			return mapReviewActionErr(err)
 		}
 		if !ok {
-			return daemon.MuxReviewDecideResponse{}, invalidControl("no accepted baseline available to undo")
+			return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeInvalidArgument, "no accepted baseline available to undo")
 		}
 		m.publishEvent(events.Event{Type: "review.updated", WorkspaceID: ws.ID, Detail: "undo_accept:" + matchedFile.RelPath})
-		return daemon.MuxReviewDecideResponse{OK: true, Path: absPath, Action: action, Message: "undid accept"}, nil
+		return muxrpc.ReviewDecisionOutcome{Applied: true, Path: absPath, Action: action, Message: "undid accept"}, nil
 	default:
-		return daemon.MuxReviewDecideResponse{}, invalidControl("invalid review action " + req.Action + " (expected accept|reject|accept_file|reject_file|accept_hunk|reject_hunk|undo_accept)")
+		return muxrpc.ReviewDecisionOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid review action "+req.Action+" (expected accept|reject|accept_file|reject_file|accept_hunk|reject_hunk|undo_accept)")
 	}
 }
