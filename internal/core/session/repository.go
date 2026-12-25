@@ -10,33 +10,26 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/appport"
 	"dodo/internal/atomicfile"
-	"dodo/internal/daemon"
 )
 
 // WorkbenchSnapshot and its layout spec aliases expose the persisted workbench
-// snapshot schema so core session/layout logic does not import daemon transport
-// packages directly.
+// snapshot schema from pure-stdlib appport without importing daemon transport.
 type (
-	WorkbenchSnapshot = daemon.WorkbenchSnapshot
-	LayoutSpec        = daemon.MuxLayoutSpec
-	TabLayoutSpec     = daemon.MuxTabLayoutSpec
-	LayoutNodeSpec    = daemon.MuxLayoutNodeSpec
-	HiddenPaneSpec    = daemon.MuxHiddenPaneSpec
-	TerminalTabSpec   = daemon.MuxTerminalTabSpec
+	WorkbenchSnapshot = appport.WorkbenchSnapshot
+	LayoutSpec        = appport.MuxLayoutSpec
+	TabLayoutSpec     = appport.MuxTabLayoutSpec
+	LayoutNodeSpec    = appport.MuxLayoutNodeSpec
+	HiddenPaneSpec    = appport.MuxHiddenPaneSpec
+	TerminalTabSpec   = appport.MuxTerminalTabSpec
 )
-
-// DefaultSnapshotPath returns the per-project session snapshot file path under
-// the user's Dodo config directory (leaving the repository clean).
-func DefaultSnapshotPath(cfgDir, projectRoot string) string {
-	return daemon.DefaultSessionSnapshotPath(cfgDir, projectRoot)
-}
 
 // Repository abstracts workbench snapshot persistence so core session logic
 // can run against atomic files in production or in-memory fakes in unit tests.
 type Repository interface {
-	Load(path string) (daemon.WorkbenchSnapshot, error)
-	Save(path string, snap daemon.WorkbenchSnapshot) error
+	Load(path string) (WorkbenchSnapshot, error)
+	Save(path string, snap WorkbenchSnapshot) error
 	Remove(path string) error
 	BackupCorrupt(path string, now time.Time) (string, error)
 }
@@ -100,7 +93,7 @@ func normalizeLegacyPaneKind(raw string) (string, bool) {
 	}
 }
 
-func validateAndNormalizeLayoutNode(n *daemon.MuxLayoutNodeSpec, migrate bool) error {
+func validateAndNormalizeLayoutNode(n *LayoutNodeSpec, migrate bool) error {
 	if n == nil {
 		return fmt.Errorf("%w: missing layout node", ErrUnsupportedSnapshotLayout)
 	}
@@ -128,8 +121,8 @@ func validateAndNormalizeLayoutNode(n *daemon.MuxLayoutNodeSpec, migrate bool) e
 	return nil
 }
 
-func decodeAndMigrateSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, int, error) {
-	var snap daemon.WorkbenchSnapshot
+func decodeAndMigrateSnapshotBytes(data []byte) (WorkbenchSnapshot, int, error) {
+	var snap WorkbenchSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return snap, 0, fmt.Errorf("%w: decode session snapshot: %w", ErrInvalidSnapshot, err)
 	}
@@ -154,20 +147,20 @@ func decodeAndMigrateSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, int, 
 			maxWSID = ws.WorkspaceID
 		}
 		if migrate && len(ws.Tabs) == 0 {
-			ws.Tabs = []daemon.MuxTabLayoutSpec{{
+			ws.Tabs = []TabLayoutSpec{{
 				TabID:  1,
 				Active: true,
-				Layout: &daemon.MuxLayoutNodeSpec{Kind: "agent", Focused: true},
+				Layout: &LayoutNodeSpec{Kind: "agent", Focused: true},
 			}}
 		}
 		for ti := range ws.Tabs {
 			tab := &ws.Tabs[ti]
 			if err := validateAndNormalizeLayoutNode(tab.Layout, migrate); err != nil {
-				return daemon.WorkbenchSnapshot{}, 0, err
+				return WorkbenchSnapshot{}, 0, err
 			}
 			for hi := range tab.HiddenPanes {
 				if err := validateAndNormalizeLayoutNode(&tab.HiddenPanes[hi].Pane, migrate); err != nil {
-					return daemon.WorkbenchSnapshot{}, 0, err
+					return WorkbenchSnapshot{}, 0, err
 				}
 			}
 		}
@@ -188,7 +181,7 @@ func decodeAndMigrateSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, int, 
 	return snap, migratedFrom, nil
 }
 
-func decodeSnapshotBytes(data []byte) (daemon.WorkbenchSnapshot, error) {
+func decodeSnapshotBytes(data []byte) (WorkbenchSnapshot, error) {
 	snap, _, err := decodeAndMigrateSnapshotBytes(data)
 	return snap, err
 }
@@ -200,14 +193,14 @@ type LoadWithMigrationOptions struct {
 
 // LoadWithMigration loads path from repo, validating schema version & layout
 // and preserving a readable pre-migration copy before upgrading v1/v2 snapshots.
-func LoadWithMigration(repo Repository, path string, now time.Time) (daemon.WorkbenchSnapshot, LoadMetadata, error) {
+func LoadWithMigration(repo Repository, path string, now time.Time) (WorkbenchSnapshot, LoadMetadata, error) {
 	return LoadWithMigrationWithOptions(repo, path, now, LoadWithMigrationOptions{})
 }
 
 // LoadWithMigrationWithOptions loads and validates a snapshot with configurable
 // pre-migration backup (e.g. SkipBackup=true in prompt mode before the user
 // confirms restoring).
-func LoadWithMigrationWithOptions(repo Repository, path string, now time.Time, opts LoadWithMigrationOptions) (daemon.WorkbenchSnapshot, LoadMetadata, error) {
+func LoadWithMigrationWithOptions(repo Repository, path string, now time.Time, opts LoadWithMigrationOptions) (WorkbenchSnapshot, LoadMetadata, error) {
 	var meta LoadMetadata
 	var raw []byte
 	var readErr error
@@ -224,11 +217,11 @@ func LoadWithMigrationWithOptions(repo Repository, path string, now time.Time, o
 		return snap, meta, err
 	}
 	if readErr != nil {
-		return daemon.WorkbenchSnapshot{}, meta, readErr
+		return WorkbenchSnapshot{}, meta, readErr
 	}
 	snap, migratedFrom, err := decodeAndMigrateSnapshotBytes(raw)
 	if err != nil {
-		return daemon.WorkbenchSnapshot{}, meta, err
+		return WorkbenchSnapshot{}, meta, err
 	}
 	if migratedFrom > 0 {
 		meta.OriginalVersion = migratedFrom
@@ -238,13 +231,13 @@ func LoadWithMigrationWithOptions(repo Repository, path string, now time.Time, o
 			if bmb, ok := repo.(BytesMigrationBackuper); ok {
 				backupPath, berr := bmb.BackupCopyBytes(path, label, raw, now)
 				if berr != nil {
-					return daemon.WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
+					return WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
 				}
 				meta.MigrationBackup = backupPath
 			} else if mb, ok := repo.(MigrationBackuper); ok {
 				backupPath, berr := mb.BackupCopy(path, label, now)
 				if berr != nil {
-					return daemon.WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
+					return WorkbenchSnapshot{}, meta, fmt.Errorf("backup pre-migration v%d snapshot: %w", migratedFrom, berr)
 				}
 				meta.MigrationBackup = backupPath
 			}
@@ -260,10 +253,10 @@ func LoadWithMigrationWithOptions(repo Repository, path string, now time.Time, o
 type FileRepository struct{}
 
 // Load reads and validates a workbench snapshot from path.
-func (FileRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
+func (FileRepository) Load(path string) (WorkbenchSnapshot, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return daemon.WorkbenchSnapshot{}, err
+		return WorkbenchSnapshot{}, err
 	}
 	return decodeSnapshotBytes(data)
 }
@@ -288,7 +281,7 @@ func disambiguateBackupFilePath(base string) string {
 }
 
 // Save atomically writes snap to path with 0600 permissions.
-func (FileRepository) Save(path string, snap daemon.WorkbenchSnapshot) error {
+func (FileRepository) Save(path string, snap WorkbenchSnapshot) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -444,7 +437,7 @@ func (r *MemoryRepository) ReadRawForLoad(path string) ([]byte, error) {
 }
 
 // Load implements Repository with full deep-copy isolation via JSON decode.
-func (r *MemoryRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
+func (r *MemoryRepository) Load(path string) (WorkbenchSnapshot, error) {
 	r.mu.RLock()
 	loadErr := r.LoadErr
 	data, ok := r.raw[path]
@@ -453,16 +446,16 @@ func (r *MemoryRepository) Load(path string) (daemon.WorkbenchSnapshot, error) {
 	}
 	r.mu.RUnlock()
 	if loadErr != nil {
-		return daemon.WorkbenchSnapshot{}, loadErr
+		return WorkbenchSnapshot{}, loadErr
 	}
 	if !ok {
-		return daemon.WorkbenchSnapshot{}, os.ErrNotExist
+		return WorkbenchSnapshot{}, os.ErrNotExist
 	}
 	return decodeSnapshotBytes(data)
 }
 
 // Save implements Repository with full deep-copy isolation via JSON encode.
-func (r *MemoryRepository) Save(path string, snap daemon.WorkbenchSnapshot) error {
+func (r *MemoryRepository) Save(path string, snap WorkbenchSnapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.SaveErr != nil {
@@ -540,7 +533,7 @@ func (r *MemoryRepository) backupCopyBytesLocked(path, label string, data []byte
 }
 
 // CountLayoutLeaves returns the number of leaf panes in a layout node tree.
-func CountLayoutLeaves(n *daemon.MuxLayoutNodeSpec) int {
+func CountLayoutLeaves(n *LayoutNodeSpec) int {
 	if n == nil {
 		return 0
 	}

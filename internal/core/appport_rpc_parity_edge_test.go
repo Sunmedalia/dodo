@@ -110,14 +110,14 @@ func TestAppPortLocalVsRPCParityEdgeCases(t *testing.T) {
 	}
 
 	// And when RetryInboxSchedule fails after resolving a tracked message (rec != nil), both return Path and Delivery.
-	orch := &stubInboxOrch{runID: "run_p2", target: "pn_w99", notifyErr: errors.New("scheduler down")}
+	orch := &parityStubInboxOrch{runID: "run_p2", target: "pn_w99", notifyErr: errors.New("scheduler down")}
 	inb := mgr.Inbox()
-	inb.orch = orch
+	inb.SetOrchestrationForTest(orch)
 	sent, err := inb.PostErr(inbox.Message{From: "coord", To: "human", Kind: "dispatch", Title: "retry", Body: "payload"})
 	if sent.ID == 0 {
 		t.Fatalf("seed message failed: %v", err)
 	}
-	inb.recordDelivery(InboxDeliveryRecord{
+	inb.RecordDeliveryForTest(InboxDeliveryRecord{
 		MessageID: sent.ID,
 		DisplayID: sent.DisplayID(),
 		State:     DeliveryScheduleFailed,
@@ -134,4 +134,18 @@ func TestAppPortLocalVsRPCParityEdgeCases(t *testing.T) {
 	if locFail.Path != inb.Path() || rpcFail.Path != inb.Path() || locFail.Delivery == nil || rpcFail.Delivery == nil {
 		t.Fatalf("failed RetryInboxSchedule payload parity mismatch: local=%+v rpc=%+v", locFail, rpcFail)
 	}
+}
+
+type parityStubInboxOrch struct {
+	runID     string
+	target    string
+	notifyErr error
+}
+
+func (s *parityStubInboxOrch) ResolveRecipient(_ context.Context, _ string) (string, string, error) {
+	return s.runID, s.target, nil
+}
+
+func (s *parityStubInboxOrch) NotifyMessage(_, _, _, _ string) error {
+	return s.notifyErr
 }

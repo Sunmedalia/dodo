@@ -1,4 +1,4 @@
-package core
+package inboxsvc
 
 import (
 	"context"
@@ -7,11 +7,10 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/core/events"
-	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/hookctrl"
+	"dodo/internal/core/layout"
 	"dodo/internal/inbox"
 )
-
-var _ muxrpc.InboxBackend = (*InboxService)(nil)
 
 func inboxDeliveryRecordToAppPort(rec InboxDeliveryRecord) appport.InboxDeliveryRecord {
 	return appport.InboxDeliveryRecord{
@@ -58,7 +57,7 @@ func (s *InboxService) ResolveIdentity(target string) (string, error) {
 }
 
 // GetMessage retrieves one inbox message and its optional delivery status record.
-func (s *InboxService) GetMessage(lookup muxrpc.InboxMessageLookup) (inbox.Message, *appport.InboxDeliveryRecord, error) {
+func (s *InboxService) GetMessage(lookup InboxMessageLookup) (inbox.Message, *appport.InboxDeliveryRecord, error) {
 	if !s.Available() {
 		return inbox.Message{}, nil, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
@@ -79,7 +78,7 @@ func (s *InboxService) GetMessage(lookup muxrpc.InboxMessageLookup) (inbox.Messa
 }
 
 // DeliveryByRef resolves a message lookup and returns its delivery tracking record.
-func (s *InboxService) DeliveryByRef(lookup muxrpc.InboxMessageLookup) (appport.InboxDeliveryRecord, error) {
+func (s *InboxService) DeliveryByRef(lookup InboxMessageLookup) (appport.InboxDeliveryRecord, error) {
 	if !s.Available() {
 		return appport.InboxDeliveryRecord{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
@@ -111,7 +110,7 @@ func (s *InboxService) PendingRetries() []appport.InboxDeliveryRecord {
 // RetrySchedule re-attempts orchestration scheduling notification for one message.
 // When scheduling fails after resolving the message, the updated delivery record
 // is returned alongside the error so callers/RPC adapters can surface it.
-func (s *InboxService) RetrySchedule(ctx context.Context, lookup muxrpc.InboxMessageLookup) (*appport.InboxDeliveryRecord, error) {
+func (s *InboxService) RetrySchedule(ctx context.Context, lookup InboxMessageLookup) (*appport.InboxDeliveryRecord, error) {
 	if !s.Available() {
 		return nil, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
@@ -135,7 +134,7 @@ func (s *InboxService) RetrySchedule(ctx context.Context, lookup muxrpc.InboxMes
 }
 
 // CompleteDelivery marks the resolved message's delivery record completed.
-func (s *InboxService) CompleteDelivery(lookup muxrpc.InboxMessageLookup) (appport.InboxDeliveryRecord, error) {
+func (s *InboxService) CompleteDelivery(lookup InboxMessageLookup) (appport.InboxDeliveryRecord, error) {
 	if !s.Available() {
 		return appport.InboxDeliveryRecord{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
@@ -155,16 +154,16 @@ func (s *InboxService) CompleteDelivery(lookup muxrpc.InboxMessageLookup) (apppo
 }
 
 // ListMessages queries inbox messages with workspace, recipient, cursor, and unread scoping.
-func (s *InboxService) ListMessages(req appport.InboxListRequest) (muxrpc.InboxListOutcome, error) {
+func (s *InboxService) ListMessages(req appport.InboxListRequest) (InboxListOutcome, error) {
 	if !s.Available() {
-		return muxrpc.InboxListOutcome{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+		return InboxListOutcome{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
 	if req.Limit < 0 {
-		return muxrpc.InboxListOutcome{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
+		return InboxListOutcome{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid limit %d: must be >= 0", req.Limit))
 	}
 	sinceID, rerr := inbox.ResolveSinceID(s, req.SinceID, req.SinceRef)
 	if rerr != nil {
-		return muxrpc.InboxListOutcome{}, inboxDomainErr(rerr)
+		return InboxListOutcome{}, inboxDomainErr(rerr)
 	}
 	wsID := 0
 	if !req.AllWorkspaces {
@@ -218,7 +217,7 @@ func (s *InboxService) ListMessages(req appport.InboxListRequest) (muxrpc.InboxL
 		f.To = reader
 	}
 	msgs, total, truncated := s.ListWithMeta(f)
-	return muxrpc.InboxListOutcome{
+	return InboxListOutcome{
 		Messages:  msgs,
 		Total:     total,
 		Truncated: truncated,
@@ -228,13 +227,13 @@ func (s *InboxService) ListMessages(req appport.InboxListRequest) (muxrpc.InboxL
 
 // SendMessage validates sender/target identity, posts a message through the
 // unified delivery pipeline, and returns delivery tracking and warnings.
-func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSendOutcome, error) {
+func (s *InboxService) SendMessage(req appport.InboxSendRequest) (InboxSendOutcome, error) {
 	if !s.Available() {
-		return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
+		return InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
 	title, body, kind, perr := inbox.PrepareToolSend(req.Title, req.Body, req.Kind)
 	if perr != nil {
-		return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, perr.Error())
+		return InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, perr.Error())
 	}
 	wsID := req.WorkspaceID
 	wsTitle := ""
@@ -243,7 +242,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 		if req.SenderPane != "" {
 			sender, err := s.locator.ResolvePane(req.SenderPane)
 			if err != nil || (sender.PaneID == 0 && sender.PaneUID == "" && sender.PaneRef == "") {
-				return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid sender pane")
+				return InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid sender pane")
 			}
 			paneID = sender.PaneID
 			if wsID <= 0 && !inbox.IsPaneAddress(req.To) && req.Target == "" && sender.WorkspaceID > 0 {
@@ -252,7 +251,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 			}
 			if sender.PaneName != "" {
 				if req.From != "" && inbox.NormalizeRecipient(req.From) != sender.PaneName {
-					return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "sender does not match pane identity")
+					return InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "sender does not match pane identity")
 				}
 				req.From = sender.PaneName
 			} else if req.From == "" {
@@ -262,7 +261,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 		if req.To == "" && req.Target != "" {
 			target, err := s.locator.ResolvePane(req.Target)
 			if err != nil || (target.PaneID == 0 && target.PaneUID == "" && target.PaneRef == "") || (wsID > 0 && wsID != target.WorkspaceID) {
-				return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid or conflicting inbox target")
+				return InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid or conflicting inbox target")
 			}
 			wsID = target.WorkspaceID
 			wsTitle = target.WorkspaceName
@@ -270,7 +269,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 		} else if inbox.IsPaneAddress(req.To) {
 			target, err := s.locator.ResolvePane(inbox.NormalizeRecipient(req.To))
 			if err != nil || (target.PaneID == 0 && target.PaneUID == "" && target.PaneRef == "") || (wsID > 0 && wsID != target.WorkspaceID) {
-				return muxrpc.InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid or conflicting inbox target")
+				return InboxSendOutcome{}, appport.NewError(appport.CodeInvalidArgument, "invalid or conflicting inbox target")
 			}
 			wsID = target.WorkspaceID
 			wsTitle = target.WorkspaceName
@@ -319,7 +318,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 		FilePath:       req.FilePath,
 	})
 	if err != nil && saved.ID == 0 {
-		return muxrpc.InboxSendOutcome{}, inboxDomainErr(err)
+		return InboxSendOutcome{}, inboxDomainErr(err)
 	}
 	warning := s.DeliveryWarning(saved)
 	if err != nil {
@@ -330,7 +329,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 		ap := inboxDeliveryRecordToAppPort(rec)
 		del = &ap
 	}
-	return muxrpc.InboxSendOutcome{
+	return InboxSendOutcome{
 		Message:  saved,
 		Delivery: del,
 		Warning:  warning,
@@ -338,7 +337,7 @@ func (s *InboxService) SendMessage(req appport.InboxSendRequest) (muxrpc.InboxSe
 }
 
 // AckMessages marks messages read or unread for the resolved reader identity.
-func (s *InboxService) AckMessages(req muxrpc.InboxAckInput) (appport.InboxMutationResult, error) {
+func (s *InboxService) AckMessages(req InboxAckInput) (appport.InboxMutationResult, error) {
 	if !s.Available() {
 		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
@@ -470,7 +469,7 @@ func (s *InboxService) AckMessages(req muxrpc.InboxAckInput) (appport.InboxMutat
 }
 
 // DeleteMessages removes messages by numeric IDs or display codes.
-func (s *InboxService) DeleteMessages(req muxrpc.InboxDeleteInput) (appport.InboxMutationResult, error) {
+func (s *InboxService) DeleteMessages(req InboxDeleteInput) (appport.InboxMutationResult, error) {
 	if !s.Available() {
 		return appport.InboxMutationResult{}, appport.NewError(appport.CodeInvalidArgument, "shared inbox is unavailable")
 	}
@@ -553,7 +552,7 @@ func (s *InboxService) UnreadForFilter(f inbox.Filter, reader string) int {
 }
 
 func agentSupportsInboxInjection(agentName string) bool {
-	if supportsHookContextInjection(agentName) {
+	if hookctrl.SupportsContextInjection(agentName) {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(agentName), "pi")
@@ -570,7 +569,7 @@ func (s *InboxService) DeliveryWarning(msg inbox.Message) string {
 		return ""
 	}
 	checkCandidate := func(c InboxPaneInfo) (bool, string) {
-		if c.PaneKind == PaneAgent {
+		if c.PaneKind == layout.PaneAgent {
 			return true, ""
 		}
 		if c.ExternalAgent == "" {

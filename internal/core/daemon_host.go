@@ -58,25 +58,11 @@ func (defaultConfigReloader) Watch(globalPath, workspaceRoot string) (*config.Co
 	})
 }
 
-// StartupRestoreOptions controls how a newly started workbench or daemon
-// restores persisted session state and resumes a native agent session.
-type StartupRestoreOptions struct {
-	NoSession    bool
-	ForceRestore bool
-	Headless     bool
-	ResumeID     string
-}
-
-// StartupRestoreResult summarizes restored UI layout state, restore boundaries,
-// disposal options on incompatible snapshots, and startup notices.
-type StartupRestoreResult struct {
-	SidebarOpen     *bool
-	SidebarWidth    int
-	PauseAutoSave   bool
-	StartupToast    string
-	DisposalOptions []string
-	Report          RestoreReport
-}
+// Re-export startup restore option/result types from internal/core/session.
+type (
+	StartupRestoreOptions = session.StartupRestoreOptions
+	StartupRestoreResult  = session.StartupRestoreResult
+)
 
 // RestoreStartupSession loads and restores the saved workbench snapshot (backing
 // up corrupt files) and applies an optional --resume native agent session ID.

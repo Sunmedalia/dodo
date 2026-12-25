@@ -4,34 +4,18 @@ import (
 	"context"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
 
-// SessionSaveResult summarizes a persisted workbench snapshot without daemon DTOs.
-type SessionSaveResult struct {
-	Path        string
-	Workspaces  int
-	Tabs        int
-	Panes       int
-	HiddenPanes int
-}
+// SessionSaveResult and SessionRestoreResult alias internal/core/session types
+// so *session.SessionService satisfies SessionBackend directly without importing daemon.
+type (
+	SessionSaveResult    = session.SessionSaveResult
+	SessionRestoreResult = session.SessionRestoreResult
+)
 
-// SessionRestoreResult summarizes a session restore attempt, including recovery
-// metadata populated when snapshot loading or restoration fails.
-type SessionRestoreResult struct {
-	OK                bool
-	Path              string
-	Workspaces        int
-	Tabs              int
-	Panes             int
-	HiddenPanes       int
-	Resumed           int
-	Warnings          []string
-	Report            *appport.RestoreReport
-	PauseAutoSave     bool
-	DisposalOptions   []string
-	SnapshotErrorKind string
-}
+var _ SessionBackend = (*session.SessionService)(nil)
 
 // SessionBackend exposes transport-free session persistence and recovery operations.
 type SessionBackend interface {

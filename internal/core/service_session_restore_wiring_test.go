@@ -47,9 +47,9 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 	}
 
 	// Simulate an async restore item arriving during RestoreStartup before merge.
-	staleGen := svc.beginAsyncRestoreRun()
-	gen := svc.beginAsyncRestoreRun()
-	svc.recordAsyncRestoreItem(gen, RestoreReportItem{
+	staleGen := svc.BeginAsyncRestoreRun()
+	gen := svc.BeginAsyncRestoreRun()
+	svc.RecordAsyncRestoreItem(gen, RestoreReportItem{
 		Category:  "session",
 		ID:        "sess-async",
 		Label:     "sess-async",
@@ -59,13 +59,13 @@ func TestSessionServiceRestoreAsyncMergeAndRPCRetryDispose(t *testing.T) {
 		SessionID: "sess-async",
 	})
 	// Stale generation item from an older restore run must be ignored.
-	svc.recordAsyncRestoreItem(staleGen, RestoreReportItem{
+	svc.RecordAsyncRestoreItem(staleGen, RestoreReportItem{
 		Category: "session",
 		ID:       "sess-stale",
 		Label:    "sess-stale",
 		Status:   "failed",
 	})
-	merged := svc.mergeSyncRestoreReport(&wb.restoreRes.Report)
+	merged := svc.MergeSyncRestoreReport(&wb.restoreRes.Report)
 	if merged.Succeeded != 1 || merged.Failed != 2 || len(merged.Items) != 3 {
 		t.Fatalf("expected sync+async merged report (1 ok, 2 failed), got %+v", merged)
 	}
@@ -145,13 +145,13 @@ func TestRestoreRetryPreservesNewerItemsAndReports(t *testing.T) {
 	for _, replace := range []bool{false, true} {
 		wb := &retryWorkbench{fakeSessionWorkbench: &fakeSessionWorkbench{}}
 		svc := NewSessionService(SessionServiceOptions{Workbench: wb})
-		gen := svc.beginAsyncRestoreRun()
-		svc.recordAsyncRestoreItem(gen, RestoreReportItem{ID: "old", Status: "failed", Retryable: true})
+		gen := svc.BeginAsyncRestoreRun()
+		svc.RecordAsyncRestoreItem(gen, RestoreReportItem{ID: "old", Status: "failed", Retryable: true})
 		wb.duringRetry = func() {
 			if replace {
-				gen = svc.beginAsyncRestoreRun()
+				gen = svc.BeginAsyncRestoreRun()
 			}
-			svc.recordAsyncRestoreItem(gen, RestoreReportItem{ID: "late", Status: "failed", Retryable: true})
+			svc.RecordAsyncRestoreItem(gen, RestoreReportItem{ID: "late", Status: "failed", Retryable: true})
 		}
 		got, err := svc.RetryFailedRestore(t.Context())
 		report := svc.LastRestoreReport()

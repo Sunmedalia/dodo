@@ -148,11 +148,14 @@ func TestSessionServiceStandalonePolicies(t *testing.T) {
 		Clock:     fixedClock{t: now},
 	})
 
-	// Default path uses cfgDir + projectRoot; SetPath overrides it.
+	// Default path uses cfgDir + projectRoot and matches daemon.DefaultSessionSnapshotPath; SetPath overrides it.
 	defaultPath := svc.Path()
 	wantDefault := DefaultSessionSnapshotPath("/etc/dodo", "/workspace/demo")
 	if defaultPath != wantDefault {
 		t.Fatalf("default Path() = %q, want %q", defaultPath, wantDefault)
+	}
+	if daemonDefault := daemon.DefaultSessionSnapshotPath("/etc/dodo", "/workspace/demo"); wantDefault != daemonDefault {
+		t.Fatalf("DefaultSessionSnapshotPath parity mismatch: session=%q daemon=%q", wantDefault, daemonDefault)
 	}
 	customPath := "/mem/demo-session.json"
 	svc.SetPath(customPath)
@@ -933,7 +936,7 @@ func TestSessionRestoreBoundariesFutureProtectionAndRetry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("recovered\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	retried := mgr.Sessions().wb.RetryFailedRestoreItems(context.Background(), &restored.Report)
+	retried := managerSessionWorkbench{m: mgr}.RetryFailedRestoreItems(context.Background(), &restored.Report)
 	if retried.Failed != 0 {
 		t.Fatalf("expected 0 failed items after retry, got %+v", retried)
 	}

@@ -1,4 +1,4 @@
-package core
+package gitworkbench
 
 import (
 	"context"
@@ -29,6 +29,15 @@ func (f *fakeGitStagingBackend) GitCommit(_ context.Context, _ string, msg strin
 	return nil
 }
 
+type fakeWorktreeRemover struct {
+	removedRoot string
+}
+
+func (f *fakeWorktreeRemover) RemoveWorktree(_ context.Context, root string, _ *gitservice.WorktreeSnapshot) error {
+	f.removedRoot = root
+	return nil
+}
+
 func TestGitWorkbenchServiceDelegatesAndSnapshots(t *testing.T) {
 	t.Parallel()
 	fb := &fakeGitBranchBackend{
@@ -36,13 +45,15 @@ func TestGitWorkbenchServiceDelegatesAndSnapshots(t *testing.T) {
 		merging:  true,
 	}
 	fs := &fakeGitStagingBackend{}
-	svc := &GitWorkbenchService{
-		branches: fb,
-		staging:  fs,
-		snapshot: func(context.Context, string) (gitservice.WorktreeSnapshot, error) {
+	fw := &fakeWorktreeRemover{}
+	svc := NewGitWorkbenchService(GitOptions{
+		Branches:  fb,
+		Staging:   fs,
+		Worktrees: fw,
+		Snapshot: func(context.Context, string) (gitservice.WorktreeSnapshot, error) {
 			return gitservice.WorktreeSnapshot{}, nil
 		},
-	}
+	})
 
 	branches, err := svc.Branches(context.Background(), "/repo")
 	if err != nil || len(branches) != 1 || branches[0].Name != "main" {
@@ -57,9 +68,15 @@ func TestGitWorkbenchServiceDelegatesAndSnapshots(t *testing.T) {
 	if _, err := svc.SnapshotWorktreeChanges(context.Background(), "/repo"); err != nil {
 		t.Fatalf("SnapshotWorktreeChanges: %v", err)
 	}
+	if err := svc.RemoveWorktree(context.Background(), "/repo-wt", nil); err != nil || fw.removedRoot != "/repo-wt" {
+		t.Fatalf("RemoveWorktree failed: err=%v root=%q", err, fw.removedRoot)
+	}
 
 	var nilSvc GitWorkbenchService
 	if _, err := nilSvc.Branches(context.Background(), "/repo"); err == nil {
 		t.Fatal("expected error when backend is nil")
+	}
+	if err := nilSvc.RemoveWorktree(context.Background(), "/repo-wt", nil); err == nil {
+		t.Fatal("expected error when worktree remover is nil")
 	}
 }

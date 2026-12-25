@@ -1,4 +1,4 @@
-package core
+package gitworkbench
 
 import (
 	"context"
@@ -38,20 +38,20 @@ func (f *fakeCatalogBackend) ValidateProvider(string, config.LLMProviderConfig, 
 
 func TestCatalogServiceInjectableDiscovery(t *testing.T) {
 	t.Parallel()
-	svc := &CatalogService{
-		discoverMCP: func(context.Context, workspace.Backend, string, bool) []config.DiscoveredMCPServer {
+	svc := NewCatalogService(CatalogOptions{
+		DiscoverMCP: func(context.Context, workspace.Backend, string, bool) []config.DiscoveredMCPServer {
 			return []config.DiscoveredMCPServer{{ID: "srv1"}}
 		},
-		discoverSkills: func(context.Context, skills.DiscoverOptions) *skills.Catalog {
+		DiscoverSkills: func(context.Context, skills.DiscoverOptions) *skills.Catalog {
 			return &skills.Catalog{}
 		},
-		fetchModels: func(context.Context, string, config.LLMProviderConfig, string, string) ([]agentport.RemoteModel, error) {
+		FetchModels: func(context.Context, string, config.LLMProviderConfig, string, string) ([]agentport.RemoteModel, error) {
 			return []agentport.RemoteModel{{ID: "m1"}}, nil
 		},
-		resolveModelInfo: func(string, config.LLMProviderConfig) agentport.ModelInfo {
+		ResolveModelInfo: func(string, config.LLMProviderConfig) agentport.ModelInfo {
 			return agentport.ModelInfo{ContextWindow: 128000}
 		},
-	}
+	})
 
 	if mcp := svc.DiscoverWorkspaceMCP(context.Background(), "/repo", false); len(mcp) != 1 || mcp[0].ID != "srv1" {
 		t.Fatalf("unexpected MCP discovery: %+v", mcp)
@@ -75,7 +75,7 @@ func TestCatalogServiceDelegatesToCatalogBackend(t *testing.T) {
 		models: []agentport.RemoteModel{{ID: "remote-1"}},
 		info:   agentport.ModelInfo{ID: "remote-1", ContextWindow: 256000},
 	}
-	svc := &CatalogService{catalog: cb}
+	svc := NewCatalogService(CatalogOptions{Catalog: cb})
 	if mcp := svc.DiscoverWorkspaceMCP(context.Background(), "/repo", false); len(mcp) != 1 || mcp[0].ID != "ws-mcp" {
 		t.Fatalf("DiscoverWorkspaceMCP = %+v", mcp)
 	}

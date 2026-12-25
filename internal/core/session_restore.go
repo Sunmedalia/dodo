@@ -10,14 +10,8 @@ import (
 	"dodo/internal/core/session"
 )
 
-// RestoreOptions customizes how RestoreWorkbenchSnapshot reconstructs state.
-type RestoreOptions struct {
-	// AsyncAgents runs potentially slow session resumes and git branch probes in
-	// a background goroutine so daemon startup never blocks SignalReady().
-	AsyncAgents bool
-	// AsyncViews restores file previews in the background and schedules visible shells first with up to four shell workers.
-	AsyncViews bool
-}
+// RestoreOptions aliases session.RestoreOptions for API compatibility.
+type RestoreOptions = session.RestoreOptions
 
 // SetSessionRestoredHandler registers a callback for successful restores,
 // including restores inside mux.batch. It runs outside the workbench lock.

@@ -40,7 +40,7 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 	// a file the user opens immediately after attaching.
 	var restoreGen uint64
 	if m.sessionSvc != nil {
-		restoreGen = m.sessionSvc.currentRestoreGen()
+		restoreGen = m.sessionSvc.CurrentRestoreGen()
 	}
 	for _, fo := range fileTasks {
 		if opts.AsyncViews {
@@ -63,7 +63,7 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 						item.Detail = err.Error()
 						item.Retryable = true
 					}
-					m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
+					m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
 				}
 				if ctx.Err() == nil {
 					m.emitChange()
@@ -140,7 +140,7 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 							res.Warnings = append(res.Warnings, fmt.Sprintf("check agent session %s: %v", at.sessionID, existErr))
 							res.Report.Add(item)
 						} else if m.sessionSvc != nil {
-							m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
+							m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
 						}
 						continue
 					}
@@ -159,7 +159,7 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 							res.Warnings = append(res.Warnings, fmt.Sprintf("agent session %s no longer exists in storage", at.sessionID))
 							res.Report.Add(item)
 						} else if m.sessionSvc != nil {
-							m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
+							m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
 						}
 						continue
 					}
@@ -180,7 +180,7 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 						res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
 						res.Report.Add(item)
 					} else if m.sessionSvc != nil {
-						m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
+						m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
 					}
 				} else {
 					item := RestoreReportItem{
@@ -196,7 +196,7 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 						res.ResumedAgent++
 						res.Report.Add(item)
 					} else if m.sessionSvc != nil {
-						m.sessionSvc.recordAsyncRestoreItem(restoreGen, item)
+						m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
 					}
 				}
 			}

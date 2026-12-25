@@ -6,50 +6,22 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/inboxsvc"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 )
 
-// InboxMessageLookup identifies one inbox message across numeric ID, display code,
-// or single-element list parameters accepted by CLI/RPC callers.
-type InboxMessageLookup struct {
-	MessageID   uint64
-	MessageRef  string
-	IDs         []uint64
-	MessageRefs []string
-}
+// Inbox request/outcome aliases expose internal/core/inboxsvc types so
+// *inboxsvc.InboxService satisfies InboxBackend directly without importing daemon.
+type (
+	InboxMessageLookup = inboxsvc.InboxMessageLookup
+	InboxListOutcome   = inboxsvc.InboxListOutcome
+	InboxSendOutcome   = inboxsvc.InboxSendOutcome
+	InboxAckInput      = inboxsvc.InboxAckInput
+	InboxDeleteInput   = inboxsvc.InboxDeleteInput
+)
 
-// InboxListOutcome returns raw inbox domain messages plus pagination/unread counts.
-type InboxListOutcome struct {
-	Messages  []inbox.Message
-	Total     int
-	Truncated bool
-	Unread    int
-}
-
-// InboxSendOutcome returns the persisted inbox message, optional delivery state,
-// and any auto-delivery advisory warning.
-type InboxSendOutcome struct {
-	Message  inbox.Message
-	Delivery *appport.InboxDeliveryRecord
-	Warning  string
-}
-
-// InboxAckInput carries transport-free ack/unack parameters including legacy
-// singular messageId/messageRef selectors.
-type InboxAckInput struct {
-	appport.InboxAckRequest
-	MessageID  uint64
-	MessageRef string
-}
-
-// InboxDeleteInput carries transport-free delete parameters including legacy
-// singular messageId/messageRef selectors.
-type InboxDeleteInput struct {
-	appport.InboxDeleteRequest
-	MessageID  uint64
-	MessageRef string
-}
+var _ InboxBackend = (*inboxsvc.InboxService)(nil)
 
 // InboxBackend exposes transport-free shared inbox operations.
 type InboxBackend interface {

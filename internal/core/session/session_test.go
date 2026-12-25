@@ -9,38 +9,36 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"dodo/internal/daemon"
 )
 
-func sampleNestedSnapshot() daemon.WorkbenchSnapshot {
+func sampleNestedSnapshot() WorkbenchSnapshot {
 	open := true
-	return daemon.WorkbenchSnapshot{
+	return WorkbenchSnapshot{
 		Version:      3,
 		ProjectRoot:  "/proj",
 		SidebarOpen:  &open,
 		SidebarWidth: 28,
-		Workspaces: []daemon.MuxLayoutSpec{
+		Workspaces: []LayoutSpec{
 			{
 				Workspace: "main",
 				Root:      "/proj",
-				Tabs: []daemon.MuxTabLayoutSpec{
+				Tabs: []TabLayoutSpec{
 					{
 						TabID:  1,
 						Title:  "tab-one",
 						Active: true,
-						Layout: &daemon.MuxLayoutNodeSpec{
+						Layout: &LayoutNodeSpec{
 							Axis:  "horizontal",
 							Ratio: 0.5,
-							Left:  &daemon.MuxLayoutNodeSpec{NodeID: 1, Kind: "agent", Title: "lead"},
-							Right: &daemon.MuxLayoutNodeSpec{
+							Left:  &LayoutNodeSpec{NodeID: 1, Kind: "agent", Title: "lead"},
+							Right: &LayoutNodeSpec{
 								NodeID: 2,
 								Kind:   "terminal",
-								Terms:  []daemon.MuxTerminalTabSpec{{Title: "shell-1", Dir: "/proj", Active: true}},
+								Terms:  []TerminalTabSpec{{Title: "shell-1", Dir: "/proj", Active: true}},
 							},
 						},
-						HiddenPanes: []daemon.MuxHiddenPaneSpec{
-							{Pane: daemon.MuxLayoutNodeSpec{NodeID: 3, Kind: "files", File: "README.md"}, Siblings: []int{1}},
+						HiddenPanes: []HiddenPaneSpec{
+							{Pane: LayoutNodeSpec{NodeID: 3, Kind: "files", File: "README.md"}, Siblings: []int{1}},
 						},
 					},
 				},
@@ -112,7 +110,7 @@ func runRepositoryContractTests(t *testing.T, newRepo func(t *testing.T) (repo R
 	t.Run("empty workspaces rejected and backup readable", func(t *testing.T) {
 		t.Parallel()
 		repo, path, seedCorrupt, readRaw := newRepo(t)
-		if err := repo.Save(path, daemon.WorkbenchSnapshot{Version: 3}); err != nil {
+		if err := repo.Save(path, WorkbenchSnapshot{Version: 3}); err != nil {
 			t.Fatalf("Save empty: %v", err)
 		}
 		if _, err := repo.Load(path); err == nil {

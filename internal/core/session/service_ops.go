@@ -1,4 +1,4 @@
-package core
+package session
 
 import (
 	"context"
@@ -8,11 +8,33 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/core/muxrpc"
-	"dodo/internal/core/session"
 )
 
-var _ muxrpc.SessionBackend = (*SessionService)(nil)
+// SessionSaveResult summarizes a persisted workbench snapshot without daemon DTOs.
+type SessionSaveResult struct {
+	Path        string
+	Workspaces  int
+	Tabs        int
+	Panes       int
+	HiddenPanes int
+}
+
+// SessionRestoreResult summarizes a session restore attempt, including recovery
+// metadata populated when snapshot loading or restoration fails.
+type SessionRestoreResult struct {
+	OK                bool
+	Path              string
+	Workspaces        int
+	Tabs              int
+	Panes             int
+	HiddenPanes       int
+	Resumed           int
+	Warnings          []string
+	Report            *appport.RestoreReport
+	PauseAutoSave     bool
+	DisposalOptions   []string
+	SnapshotErrorKind string
+}
 
 func restoreReportToAppPort(r *RestoreReport) *appport.RestoreReport {
 	if r == nil {
@@ -47,13 +69,13 @@ func restoreReportToAppPort(r *RestoreReport) *appport.RestoreReport {
 }
 
 // SaveSnapshot persists the current workbench snapshot and returns transport-free layout counts.
-func (s *SessionService) SaveSnapshot(path string) (muxrpc.SessionSaveResult, error) {
+func (s *SessionService) SaveSnapshot(path string) (SessionSaveResult, error) {
 	savedPath, snap, err := s.Save(path, nil)
 	if err != nil {
-		return muxrpc.SessionSaveResult{}, appport.NewError(appport.CodeInvalidArgument, "save session failed: "+err.Error())
+		return SessionSaveResult{}, appport.NewError(appport.CodeInvalidArgument, "save session failed: "+err.Error())
 	}
-	tabs, panes, hidden := session.CountSnapshotLayout(snap)
-	return muxrpc.SessionSaveResult{
+	tabs, panes, hidden := CountSnapshotLayout(snap)
+	return SessionSaveResult{
 		Path:        savedPath,
 		Workspaces:  len(snap.Workspaces),
 		Tabs:        tabs,
@@ -64,22 +86,22 @@ func (s *SessionService) SaveSnapshot(path string) (muxrpc.SessionSaveResult, er
 
 // RestoreSnapshot loads, migrates, validates busy preconditions, and restores a
 // persisted workbench snapshot, returning recovery guidance on failure.
-func (s *SessionService) RestoreSnapshot(ctx context.Context, rawPath string, force bool) (muxrpc.SessionRestoreResult, error) {
+func (s *SessionService) RestoreSnapshot(ctx context.Context, rawPath string, force bool) (SessionRestoreResult, error) {
 	path := strings.TrimSpace(rawPath)
 	isDefaultPath := path == "" || path == s.Path()
 	if path == "" {
 		path = s.Path()
 	}
-	snap, meta, err := session.LoadWithMigration(s.Repo(), path, s.clock.Now())
+	snap, meta, err := LoadWithMigration(s.Repo(), path, s.clock.Now())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return muxrpc.SessionRestoreResult{}, appport.NewError(appport.CodeNotFound, "no saved session snapshot found at "+path)
+			return SessionRestoreResult{}, appport.NewError(appport.CodeNotFound, "no saved session snapshot found at "+path)
 		}
 		errKind, disposals, _ := classifySnapshotLoadError(err, path, nil, s.clock.Now())
 		if len(disposals) > 0 && isDefaultPath {
 			s.setLastRestoreState(&RestoreReport{}, disposals, true, errKind)
 		}
-		return muxrpc.SessionRestoreResult{
+		return SessionRestoreResult{
 			OK:                false,
 			Path:              path,
 			PauseAutoSave:     len(disposals) > 0 && isDefaultPath,
@@ -89,7 +111,7 @@ func (s *SessionService) RestoreSnapshot(ctx context.Context, rawPath string, fo
 	}
 	if !force && s.wb != nil {
 		if busy, reason := s.wb.CheckBusyForRestore(); busy {
-			return muxrpc.SessionRestoreResult{}, appport.NewError(appport.CodeBusy, "cannot restore session while "+reason+" (pass force=true to override)")
+			return SessionRestoreResult{}, appport.NewError(appport.CodeBusy, "cannot restore session while "+reason+" (pass force=true to override)")
 		}
 	}
 	res, err := s.Restore(ctx, snap)
@@ -102,7 +124,7 @@ func (s *SessionService) RestoreSnapshot(ctx context.Context, rawPath string, fo
 		if isDefaultPath {
 			s.setLastRestoreState(&RestoreReport{}, disposals, true, "restore_failed")
 		}
-		return muxrpc.SessionRestoreResult{
+		return SessionRestoreResult{
 			OK:                false,
 			Path:              path,
 			PauseAutoSave:     isDefaultPath,
@@ -113,7 +135,7 @@ func (s *SessionService) RestoreSnapshot(ctx context.Context, rawPath string, fo
 	res.Report.MigratedFrom = meta.MigratedFrom
 	res.Report.MigrationBackup = meta.MigrationBackup
 	s.setLastRestoreState(&res.Report, nil, false, "")
-	return muxrpc.SessionRestoreResult{
+	return SessionRestoreResult{
 		OK:          true,
 		Path:        path,
 		Workspaces:  res.Workspaces,

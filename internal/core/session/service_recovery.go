@@ -1,4 +1,4 @@
-package core
+package session
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/core/session"
 )
 
 // LastSaveStatus returns the timestamp and error string (empty on success) of
@@ -66,10 +65,6 @@ func (s *SessionService) LastRestoreState() (report *RestoreReport, disposals []
 	return report, append([]string(nil), s.lastDisposals...), s.pauseAutoSave, s.lastErrKind
 }
 
-func (s *SessionService) setLastRestoreReport(r *RestoreReport, disposals []string) {
-	s.setLastRestoreState(r, disposals, len(disposals) > 0, "")
-}
-
 func (s *SessionService) setLastRestoreState(r *RestoreReport, disposals []string, pauseAutoSave bool, errKind string) {
 	if s == nil {
 		return
@@ -88,13 +83,14 @@ func (s *SessionService) setLastRestoreState(r *RestoreReport, disposals []strin
 	s.restoreGen++
 	s.mu.Unlock()
 	if pauseAutoSave {
-		if n, ok := s.wb.(sessionPausedNotifier); ok {
+		if n, ok := s.wb.(SessionPausedNotifier); ok {
 			n.NotifySessionPaused()
 		}
 	}
 }
 
-func (s *SessionService) currentRestoreGen() uint64 {
+// CurrentRestoreGen returns the monotonic restore generation counter.
+func (s *SessionService) CurrentRestoreGen() uint64 {
 	if s == nil {
 		return 0
 	}
@@ -103,10 +99,10 @@ func (s *SessionService) currentRestoreGen() uint64 {
 	return s.restoreGen
 }
 
-// beginAsyncRestoreRun resets restore state before spawning async file/agent
-// restore tasks so concurrent recordAsyncRestoreItem calls accumulate cleanly
+// BeginAsyncRestoreRun resets restore state before spawning async file/agent
+// restore tasks so concurrent RecordAsyncRestoreItem calls accumulate cleanly
 // without being clobbered when RestoreWithOptions returns.
-func (s *SessionService) beginAsyncRestoreRun() uint64 {
+func (s *SessionService) BeginAsyncRestoreRun() uint64 {
 	if s == nil {
 		return 0
 	}
@@ -121,9 +117,9 @@ func (s *SessionService) beginAsyncRestoreRun() uint64 {
 	return gen
 }
 
-// mergeSyncRestoreReport merges synchronous restore items into s.lastRestore
+// MergeSyncRestoreReport merges synchronous restore items into s.lastRestore
 // while preserving any asynchronous items already recorded concurrently.
-func (s *SessionService) mergeSyncRestoreReport(syncReport *RestoreReport) RestoreReport {
+func (s *SessionService) MergeSyncRestoreReport(syncReport *RestoreReport) RestoreReport {
 	if s == nil {
 		if syncReport == nil {
 			return RestoreReport{}
@@ -165,7 +161,9 @@ func (s *SessionService) mergeSyncRestoreReport(syncReport *RestoreReport) Resto
 	return merged
 }
 
-func (s *SessionService) recordAsyncRestoreItem(gen uint64, item RestoreReportItem) {
+// RecordAsyncRestoreItem appends an asynchronously completed restore item if
+// gen still matches the active restore generation.
+func (s *SessionService) RecordAsyncRestoreItem(gen uint64, item RestoreReportItem) {
 	if s == nil {
 		return
 	}
@@ -229,7 +227,7 @@ func (s *SessionService) Dispose(action string) (backupPath string, pauseAutoSav
 		s.pauseAutoSave = true
 		s.restoreGen++
 		s.mu.Unlock()
-		if n, ok := s.wb.(sessionPausedNotifier); ok {
+		if n, ok := s.wb.(SessionPausedNotifier); ok {
 			n.NotifySessionPaused()
 		}
 		return "", true, nil
@@ -240,7 +238,7 @@ func (s *SessionService) Dispose(action string) (backupPath string, pauseAutoSav
 		s.lastErrKind = ""
 		s.restoreGen++
 		s.mu.Unlock()
-		if n, ok := s.wb.(sessionResumedNotifier); ok {
+		if n, ok := s.wb.(SessionResumedNotifier); ok {
 			n.NotifySessionResumed()
 		}
 		return "", false, nil
@@ -267,7 +265,7 @@ func (s *SessionService) Dispose(action string) (backupPath string, pauseAutoSav
 		s.lastErrKind = ""
 		s.restoreGen++
 		s.mu.Unlock()
-		if n, ok := s.wb.(sessionResumedNotifier); ok {
+		if n, ok := s.wb.(SessionResumedNotifier); ok {
 			n.NotifySessionResumed()
 		}
 		return bp, false, nil
@@ -276,21 +274,21 @@ func (s *SessionService) Dispose(action string) (backupPath string, pauseAutoSav
 	}
 }
 
-func classifySnapshotLoadError(loadErr error, snapPath string, repo session.Repository, now time.Time) (errKind string, disposals []string, toast string) {
+func classifySnapshotLoadError(loadErr error, snapPath string, repo Repository, now time.Time) (errKind string, disposals []string, toast string) {
 	switch {
-	case errors.Is(loadErr, session.ErrFutureSnapshotVersion):
+	case errors.Is(loadErr, ErrFutureSnapshotVersion):
 		return "future_version", []string{
 			"Keep future-version snapshot intact (auto-save paused)",
 			"Upgrade Dodo to restore this snapshot",
 			"Start fresh with --no-session",
 		}, fmt.Sprintf("Snapshot requires a newer Dodo version: %v (auto-save paused; original preserved)", loadErr)
-	case errors.Is(loadErr, session.ErrUnsupportedSnapshotLayout):
+	case errors.Is(loadErr, ErrUnsupportedSnapshotLayout):
 		return "unsupported_layout", []string{
 			"Keep snapshot intact (auto-save paused)",
 			"Inspect or repair layout in " + snapPath,
 			"Start fresh with --no-session",
 		}, fmt.Sprintf("Unsupported snapshot layout: %v (auto-save paused; original preserved)", loadErr)
-	case !errors.Is(loadErr, session.ErrInvalidSnapshot):
+	case !errors.Is(loadErr, ErrInvalidSnapshot):
 		return "unreadable", []string{
 			"Keep snapshot intact (auto-save paused)",
 			"Check file permissions on " + snapPath,
@@ -331,7 +329,7 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 		if opts.ForceRestore {
 			mode = "auto"
 		}
-		if snap, meta, loadErr := session.LoadWithMigrationWithOptions(repo, snapPath, s.clock.Now(), session.LoadWithMigrationOptions{
+		if snap, meta, loadErr := LoadWithMigrationWithOptions(repo, snapPath, s.clock.Now(), LoadWithMigrationOptions{
 			SkipBackup: mode == "prompt",
 		}); loadErr == nil {
 			switch mode {
@@ -347,14 +345,14 @@ func (s *SessionService) RestoreStartup(ctx context.Context, cfg config.Config, 
 				s.setLastRestoreState(&out.Report, out.DisposalOptions, true, "prompt")
 				out.StartupToast = "Saved session available — Ctrl+K -> Restore Last Snapshot (auto-save paused)"
 			default: // "auto"
-				s.beginAsyncRestoreRun()
+				s.BeginAsyncRestoreRun()
 				if res, restErr := s.RestoreWithOptions(ctx, snap, RestoreOptions{
 					AsyncAgents: true,
 					AsyncViews:  !opts.Headless,
 				}); restErr == nil {
 					res.Report.MigratedFrom = meta.MigratedFrom
 					res.Report.MigrationBackup = meta.MigrationBackup
-					out.Report = s.mergeSyncRestoreReport(&res.Report)
+					out.Report = s.MergeSyncRestoreReport(&res.Report)
 					out.SidebarOpen = res.SidebarOpen
 					out.SidebarWidth = res.SidebarWidth
 					out.StartupToast = fmt.Sprintf("Restored session (%d workspace(s), %d tab(s), %d pane(s))", res.Workspaces, res.Tabs, res.Panes)
