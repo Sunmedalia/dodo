@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -35,6 +36,7 @@ type LocalWatcher struct {
 	mu      sync.Mutex
 	watched map[string]struct{}
 	closed  bool
+	closing atomic.Bool
 
 	events chan WatchBatch
 	done   chan struct{}
@@ -137,6 +139,31 @@ func (w *LocalWatcher) SyncDirs(dirs []string) (int, bool) {
 	return len(w.watched), degraded
 }
 
+func isKqueueOS() bool {
+	switch runtime.GOOS {
+	case "darwin", "freebsd", "openbsd", "netbsd", "dragonfly":
+		return true
+	default:
+		return false
+	}
+}
+
+func closeFSNotify(fsw *fsnotify.Watcher) error {
+	if runtime.GOOS != "windows" {
+		return fsw.Close()
+	}
+	// Work around fsnotify@v1.9.0 backend_windows.go sendError() discarding
+	// w.done without re-queuing the reply channel when an error races Close().
+	errCh := make(chan error, 1)
+	go func() { errCh <- fsw.Close() }()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return nil
+	}
+}
+
 // Close stops the watcher goroutine and releases underlying OS handles.
 func (w *LocalWatcher) Close() error {
 	if w == nil {
@@ -148,9 +175,26 @@ func (w *LocalWatcher) Close() error {
 		return nil
 	}
 	w.closed = true
-	close(w.done)
-	err := w.fsw.Close()
+	w.closing.Store(true)
+	var dirs []string
+	if isKqueueOS() {
+		dirs = make([]string, 0, len(w.watched))
+		for dir := range w.watched {
+			dirs = append(dirs, dir)
+		}
+	}
+	clear(w.watched)
 	w.mu.Unlock()
+
+	// On BSD/macOS kqueue backends (fsnotify v1.9.0), remove active watches
+	// before Close() so directory and child file descriptors are released.
+	// Keep w.mu unlocked and w.run() draining fsw.Events/fsw.Errors while
+	// Remove() and Close() execute so unbuffered sends cannot deadlock.
+	for _, dir := range dirs {
+		_ = w.fsw.Remove(dir)
+	}
+	err := closeFSNotify(w.fsw)
+	close(w.done)
 	w.wg.Wait()
 	return err
 }
@@ -187,7 +231,7 @@ func (w *LocalWatcher) run() {
 
 	flush := func() {
 		timerC = nil
-		if len(pending) == 0 && !overflow {
+		if w.closing.Load() || (len(pending) == 0 && !overflow) {
 			return
 		}
 		batch := WatchBatch{Overflow: overflow}
@@ -209,19 +253,30 @@ func (w *LocalWatcher) run() {
 		case w.events <- batch:
 		case <-w.done:
 		default:
-			// Channel full: collapse future delivery into an overflow rescan signal.
-			overflow = true
-			armTimer()
+			if !w.closing.Load() {
+				// Channel full: collapse future delivery into an overflow rescan signal.
+				overflow = true
+				armTimer()
+			}
 		}
 	}
 
+	eventsCh := w.fsw.Events
+	errorsCh := w.fsw.Errors
 	for {
 		select {
 		case <-w.done:
 			return
-		case ev, ok := <-w.fsw.Events:
+		case ev, ok := <-eventsCh:
 			if !ok {
-				return
+				eventsCh = nil
+				if errorsCh == nil {
+					return
+				}
+				continue
+			}
+			if w.closing.Load() {
+				continue
 			}
 			op := convertWatchOp(ev.Op)
 			if op == 0 || ev.Name == "" {
@@ -237,9 +292,16 @@ func (w *LocalWatcher) run() {
 				}
 			}
 			armTimer()
-		case _, ok := <-w.fsw.Errors:
+		case _, ok := <-errorsCh:
 			if !ok {
-				return
+				errorsCh = nil
+				if eventsCh == nil {
+					return
+				}
+				continue
+			}
+			if w.closing.Load() {
+				continue
 			}
 			overflow = true
 			armTimer()

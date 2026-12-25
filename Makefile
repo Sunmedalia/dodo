@@ -1,4 +1,4 @@
-.PHONY: build build-all build-windows test check check-modules lint-arch run bench clean
+.PHONY: build build-all build-windows test check check-modules lint-arch run bench soak test-upgrade-compat clean
 
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
@@ -38,6 +38,23 @@ check:
 
 bench:
 	go test ./internal/agent/harness ./internal/agent/tools ./internal/review ./internal/search -run '^$$' -bench . -benchmem -count=3
+
+SOAK_ARGS ?= --quick
+
+soak:
+	go test -race -count=1 -v ./internal/core -run 'Test(MultiProjectMultiPTYConcurrentSoak|RealPTYMultiWorkspaceLifecycleLeakCheck)'
+	@bin=$$(mktemp "$${TMPDIR:-/tmp}/dodo-soak-bin.XXXXXX"); \
+	trap 'rm -f "$$bin"' EXIT; \
+	go build -trimpath -ldflags "$(LDFLAGS)" -o "$$bin" ./cmd/dodo && \
+	python3 scripts/soak_workbench.py --bin "$$bin" $(SOAK_ARGS)
+
+test-upgrade-compat:
+	go test -race -count=1 ./internal/core -run 'Test(RPCCompatibility|CrossVersion|WorkbenchSnapshot)'
+	go test -race -count=1 ./internal/cli -run 'Test(CLICompatibility|CLIUpgradeCompat)'
+	@bin=$$(mktemp "$${TMPDIR:-/tmp}/dodo-compat-bin.XXXXXX"); \
+	trap 'rm -f "$$bin"' EXIT; \
+	go build -trimpath -ldflags "$(LDFLAGS)" -o "$$bin" ./cmd/dodo && \
+	python3 scripts/test_upgrade_compat.py --candidate-bin "$$bin" $(if $(BASELINE_BIN),--baseline-bin "$(BASELINE_BIN)") $(if $(BASELINE_TAG),--baseline-tag "$(BASELINE_TAG)")
 
 clean:
 	rm -f dodo dodo.exe dodo-agent dodo-server dodo-tui cmd/dodo/rsrc_windows_*.syso coverage.out

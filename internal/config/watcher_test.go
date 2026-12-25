@@ -1,10 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -185,6 +187,149 @@ func TestWatcherFingerprintReusesCachedHashForUnmodifiedFiles(t *testing.T) {
 		w.mu.Unlock()
 		if fpAfter == fpBefore {
 			t.Fatal("expected equal-length mtime-preserving atomic replace to invalidate ConfigWatcher hash cache")
+		}
+	}
+}
+
+func countConfigTestOpenFDs() (int, bool) {
+	for _, dir := range []string{"/dev/fd", "/proc/self/fd"} {
+		f, err := os.Open(dir)
+		if err != nil {
+			continue
+		}
+		names, rerr := f.Readdirnames(-1)
+		_ = f.Close()
+		if rerr == nil {
+			return len(names), true
+		}
+	}
+	return 0, false
+}
+
+func TestConfigWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
+	runCycle := func(cycle int) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.jsonc")
+		wsRoot := filepath.Join(dir, "ws")
+		if err := os.MkdirAll(filepath.Join(wsRoot, ".dodo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, []byte(`{"theme":{"name":"dodo"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := NewConfigWatcherWithDebounce(LoadOptions{
+			GlobalPath:    cfgPath,
+			WorkspaceRoot: wsRoot,
+			SkipEnvLayer:  true,
+		}, 10*time.Millisecond)
+		if err != nil {
+			t.Fatalf("cycle %d: NewConfigWatcherWithDebounce: %v", cycle, err)
+		}
+
+		stopWriters := make(chan struct{})
+		var writers sync.WaitGroup
+		writers.Add(2)
+		go func() {
+			defer writers.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stopWriters:
+					return
+				default:
+				}
+				_ = os.WriteFile(cfgPath, []byte(fmt.Sprintf(`{"theme":{"name":"theme-%d"}}`, i%5)), 0o600)
+				_ = os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(fmt.Sprintf(`{"nativeAgent":{"maxStepsPerTurn":%d}}`, 10+i%5)), 0o600)
+				scratch := filepath.Join(dir, fmt.Sprintf("tmp-%d.txt", i%4))
+				_ = os.WriteFile(scratch, []byte("x"), 0o600)
+				_ = os.Remove(scratch)
+				if runtime.GOOS == "windows" {
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}()
+		go func() {
+			defer writers.Done()
+			altWS := filepath.Join(dir, "ws-alt")
+			_ = os.MkdirAll(altWS, 0o755)
+			for i := 0; ; i++ {
+				select {
+				case <-stopWriters:
+					return
+				default:
+				}
+				if i%2 == 0 {
+					w.SetWorkspaceRoot(altWS)
+				} else {
+					w.SetWorkspaceRoot(wsRoot)
+				}
+				w.MarkSelfWrite()
+				time.Sleep(time.Millisecond)
+			}
+		}()
+
+		time.Sleep(35 * time.Millisecond)
+
+		closeDone := make(chan error, 1)
+		t0 := time.Now()
+		go func() {
+			closeDone <- w.Close()
+		}()
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				close(stopWriters)
+				writers.Wait()
+				t.Fatalf("cycle %d: Close returned error: %v", cycle, err)
+			}
+			if elapsed := time.Since(t0); elapsed >= time.Second {
+				close(stopWriters)
+				writers.Wait()
+				t.Fatalf("cycle %d: Close took %v, expected < 1s", cycle, elapsed)
+			}
+		case <-time.After(time.Second):
+			close(stopWriters)
+			writers.Wait()
+			t.Fatalf("cycle %d: deadlock in ConfigWatcher.Close under concurrent writes", cycle)
+		}
+
+		// Close must be idempotent and close the Events channel.
+		if err := w.Close(); err != nil {
+			close(stopWriters)
+			writers.Wait()
+			t.Fatalf("cycle %d: second Close failed: %v", cycle, err)
+		}
+		for range w.Events() {
+		}
+
+		close(stopWriters)
+		writers.Wait()
+	}
+
+	// Warm up one cycle so runtime/kqueue one-time FDs are included in baseline.
+	runCycle(0)
+	runtime.GC()
+	baseFD, fdSupported := countConfigTestOpenFDs()
+
+	for cycle := 1; cycle <= 5; cycle++ {
+		runCycle(cycle)
+	}
+
+	if fdSupported {
+		deadline := time.Now().Add(time.Second)
+		gotFD := 0
+		for {
+			runtime.GC()
+			if cur, ok := countConfigTestOpenFDs(); ok {
+				gotFD = cur
+				if cur <= baseFD+4 {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("ConfigWatcher FD leak across 5 cycles: fds=%d (base=%d)", gotFD, baseFD)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 }
