@@ -109,7 +109,7 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 1b. Click TopBar workspace pill "main-app ▾" opens anchored Workspaces dropdown.
+	// 1b. Click TopBar workspace pill "main-app ▾" opens anchored Spaces dropdown.
 	h.Draw()
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "topbar:workspace" {
@@ -117,12 +117,12 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 			break
 		}
 	}
-	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Workspaces" {
-		t.Fatalf("clicking workspace pill should open Workspaces dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Spaces" {
+		t.Fatalf("clicking workspace pill should open Spaces dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 1c. Click StatusBar "⎇ feat/u2 ▴" opens anchored Git Branch dropdown and loads branches asynchronously.
+	// 1c. Click StatusBar "⎇ feat/u2 ▴" opens anchored Branch dropdown and loads branches asynchronously.
 	h.Draw()
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "status:branch" {
@@ -132,8 +132,8 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.DrainCmds(ctx)
 	h.Draw()
-	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Git Branch" || !strings.Contains(h.ViewText(), "main") {
-		t.Fatalf("clicking branch pill should open Git Branch dropdown with branches, overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Branch" || !strings.Contains(h.ViewText(), "main") {
+		t.Fatalf("clicking branch pill should open Branch dropdown with branches, overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 

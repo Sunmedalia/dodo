@@ -70,7 +70,24 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		return
 	}
 
-	// 3. Rounded bordered multiline composer docked at the bottom.
+	// 3. Legacy-parity composer footer bar (Model · Mode · Effort · CTX · CACHE · tok/s).
+	footerH := agentFooterHeight(bounds.W, availH)
+	if footerH > 0 {
+		footerRect := layout.Rect{X: bounds.X, Y: bottomY - footerH, W: bounds.W, H: footerH}
+		m.renderComposerFooter(canvas, m.lastHits, footerRect, th, ctx)
+		bottomY = footerRect.Y
+		availH = bottomY - topY
+	} else {
+		m.lastModelRect = layout.Rect{}
+		m.lastModeRect = layout.Rect{}
+		m.lastEffortRect = layout.Rect{}
+		m.lastUsageRect = layout.Rect{}
+	}
+	if availH <= 0 {
+		return
+	}
+
+	// 4. Rounded bordered multiline composer docked right above the footer bar.
 	compEditorH, framed := m.computeComposerHeight(bounds.W, availH)
 	compTotalH := compEditorH
 	if framed {
@@ -82,7 +99,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderComposerArea(canvas, m.lastHits, compRect, framed, th, ctx)
 	bottomY = compTopY
 
-	// 4. Prominent interactive permission approval card above composer.
+	// 5. Prominent interactive permission approval card above composer.
 	permH := m.permissionCardHeight(bounds.W, max(0, bottomY-topY-1))
 	if permH > 0 {
 		permRect := layout.Rect{X: bounds.X, Y: bottomY - permH, W: bounds.W, H: permH}
@@ -90,7 +107,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		bottomY = permRect.Y
 	}
 
-	// 5. Streaming transcript viewport occupies remaining center space.
+	// 6. Streaming transcript viewport occupies remaining center space.
 	vpH := bottomY - topY
 	if vpH > 0 {
 		vpRect := layout.Rect{X: bounds.X, Y: topY, W: bounds.W, H: vpH}
@@ -99,14 +116,14 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.lastViewportRect = layout.Rect{}
 	}
 
-	// 6. Floating @file or /slash popups anchored above composer/permission area.
+	// 7. Floating @file or /slash popups anchored above composer/permission area.
 	if m.atPopup.open {
 		m.renderAtPopup(canvas, m.lastHits, bounds, bottomY, th)
 	} else if m.slashPopup.open {
 		m.renderSlashPopup(canvas, m.lastHits, bounds, bottomY, th)
 	}
 
-	// 7. Modal fuzzy pickers (/rewind, /resume) and anchored header dropdowns (Model/Mode) on top.
+	// 8. Modal fuzzy pickers (/rewind, /resume) and anchored footer dropdowns (Model/Mode/Effort/Session).
 	if m.activePicker != pickerNone && m.picker != nil {
 		m.picker.Focused = ctx.Focused
 		m.picker.RenderModal(canvas, m.lastHits, th)
@@ -166,39 +183,8 @@ func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.The
 			title = strings.TrimSpace(ctx.Title)
 		}
 		if title != "" && x < limitX {
-			x += c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused)) + 1
+			c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
 		}
-	}
-
-	if m.model != "" && x < limitX {
-		lbl := m.model + " ▾"
-		bw := min(kit.MeasureButton(lbl), limitX-x)
-		btnRect := layout.Rect{X: x, Y: rect.Y, W: bw, H: 1}
-		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
-		x += kit.DrawButton(c, m.lastHits, x, rect.Y, limitX-x, kit.ButtonSpec{
-			ID:      "agent:model:" + m.paneUID,
-			Label:   lbl,
-			Tone:    kit.ToneAccent,
-			Hovered: hovered,
-			Active:  m.dropdownKind == dropdownModel,
-			ZIndex:  15,
-			Data:    headerDropdownHit{kind: dropdownModel},
-		}, th) + 1
-	}
-	if m.mode != "" && x < limitX {
-		lbl := m.mode + " ▾"
-		bw := min(kit.MeasureButton(lbl), limitX-x)
-		btnRect := layout.Rect{X: x, Y: rect.Y, W: bw, H: 1}
-		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
-		kit.DrawButton(c, m.lastHits, x, rect.Y, limitX-x, kit.ButtonSpec{
-			ID:      "agent:mode:" + m.paneUID,
-			Label:   lbl,
-			Tone:    kit.ToneNeutral,
-			Hovered: hovered,
-			Active:  m.dropdownKind == dropdownMode,
-			ZIndex:  15,
-			Data:    headerDropdownHit{kind: dropdownMode},
-		}, th)
 	}
 }
 
@@ -398,11 +384,17 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 
 	switch data := target.Data.(type) {
 	case headerDropdownHit:
-		if data.kind == dropdownModel {
-			return m.openModelDropdown(target.Rect.X, target.Rect.Y+1)
-		}
-		if data.kind == dropdownMode {
-			m.openModeDropdown(target.Rect.X, target.Rect.Y+1)
+		switch data.kind {
+		case dropdownModel:
+			return m.openModelDropdown(target.Rect.X, target.Rect.Y, true)
+		case dropdownMode:
+			m.openModeDropdown(target.Rect.X, target.Rect.Y, true)
+			return nil
+		case dropdownEffort:
+			m.openEffortDropdown(target.Rect.X, target.Rect.Y, true)
+			return nil
+		case dropdownUsage:
+			m.openUsageDropdown(target.Rect.X, target.Rect.Y, true)
 			return nil
 		}
 		return nil

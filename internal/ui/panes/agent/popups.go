@@ -242,11 +242,14 @@ type slashCommandSpec struct {
 }
 
 var builtinSlashCommands = []slashCommandSpec{
+	{"/mode", "[mode]", "Switch mode (auto|plan|ask|bypass)"},
+	{"/bypass", "", "Bypass approvals (YOLO)"},
+	{"/effort", "[level]", "Reasoning effort (off|low|medium|high|max)"},
+	{"/model", "[id]", "Switch provider/model"},
+	{"/usage", "", "Show context, cache & token details"},
 	{"/clear", "", "Clear transcript history"},
 	{"/compact", "[focus]", "Compact conversation context"},
 	{"/cancel", "", "Cancel active agent turn"},
-	{"/mode", "<mode>", "Switch agent operating mode"},
-	{"/model", "<id>", "Switch model (provider/model)"},
 	{"/rewind", "", "Open checkpoint rewind picker"},
 	{"/resume", "", "Open saved session picker"},
 	{"/queue", "<prompt>", "Queue follow-up prompt"},

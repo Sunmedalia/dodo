@@ -70,13 +70,13 @@ func NewFallbackPane(kind, paneUID string, workspaceID int) *FallbackPane {
 func defaultTitleForKind(kind string) string {
 	switch kind {
 	case "agent":
-		return "Agent"
+		return "dodo"
 	case "terminal":
 		return "Terminal"
 	case "files":
 		return "Files"
 	case "diff", "review":
-		return "Diff Review"
+		return "Diff"
 	default:
 		return strings.ToUpper(kind[:1]) + kind[1:]
 	}

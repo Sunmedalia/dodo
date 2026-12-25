@@ -146,6 +146,19 @@ func (m *Model) compactAgentCmd(focus string) runtime.Cmd {
 	}
 }
 
+func (m *Model) cycleModeCmd() runtime.Cmd {
+	next := "plan"
+	switch strings.ToLower(strings.TrimSpace(m.mode)) {
+	case "", "auto":
+		next = "plan"
+	case "plan":
+		next = "ask"
+	default:
+		next = "auto"
+	}
+	return m.setModeCmd(next)
+}
+
 func (m *Model) setModeCmd(mode string) runtime.Cmd {
 	port := m.agent
 	target := m.paneUID
@@ -354,15 +367,43 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 
 	case "/mode":
 		if arg == "" {
-			m.setNotice("Usage: /mode <mode>", kit.ToneWarning, ctx)
+			ax, ay := m.anchorForDropdown(dropdownMode)
+			m.openModeDropdown(ax, ay, false)
 			return nil
 		}
 		return m.setModeCmd(arg)
 
+	case "/bypass":
+		return m.setModeCmd("bypass")
+
+	case "/effort":
+		if arg == "" {
+			ax, ay := m.anchorForDropdown(dropdownEffort)
+			m.openEffortDropdown(ax, ay, false)
+			return nil
+		}
+		norm := strings.ToLower(strings.TrimSpace(arg))
+		switch norm {
+		case "default", "off", "low", "medium", "high", "max":
+			cmd := m.setEffortCmd(norm)
+			if cmd == nil {
+				m.setNotice("Effort: "+norm, kit.ToneSuccess, ctx)
+			}
+			return cmd
+		default:
+			m.setNotice("Usage: /effort default|off|low|medium|high|max", kit.ToneWarning, ctx)
+			return nil
+		}
+
+	case "/usage":
+		ax, ay := m.anchorForDropdown(dropdownUsage)
+		m.openUsageDropdown(ax, ay, false)
+		return nil
+
 	case "/model":
 		if arg == "" {
-			m.setNotice("Usage: /model <id>", kit.ToneWarning, ctx)
-			return nil
+			ax, ay := m.anchorForDropdown(dropdownModel)
+			return m.openModelDropdown(ax, ay, false)
 		}
 		prov, mod := parseModelSpec(arg)
 		return m.setModelCmd(prov, mod)

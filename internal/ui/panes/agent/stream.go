@@ -88,15 +88,25 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	if snap.AgentID != "" {
 		m.agentID = snap.AgentID
 	}
+	m.isNative = snap.IsNative
 	m.providerID = snap.ProviderID
 	m.model = snap.Model
 	m.mode = snap.Mode
+	m.reasoningEffort = snap.ReasoningEffort
 	m.state = snap.State
 	m.turnActive = snap.TurnActive
 	m.lastError = snap.LastError
 	m.inputTokens = snap.InputTokens
 	m.outputTokens = snap.OutputTokens
+	m.lastPromptTokens = snap.LastPromptTokens
+	m.contextWindow = snap.ContextWindow
+	m.fallbackWindow = snap.FallbackWindow
+	m.promptEstimated = snap.PromptEstimated
+	m.lastCacheRead = snap.LastCacheRead
+	m.hasPricing = snap.HasPricing
 	m.costUSD = snap.CostUSD
+	m.outputTokensPerSecond = snap.OutputTokensPerSecond
+	m.speedEstimated = snap.SpeedEstimated
 	if !m.turnActive {
 		m.queuedCount = 0
 	}
@@ -238,6 +248,9 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 		m.queuedCount = 0
 	}
 	m.lastError = meta.LastError
+	if meta.IsNative {
+		m.isNative = true
+	}
 	if meta.ProviderID != "" {
 		m.providerID = meta.ProviderID
 	}
@@ -247,13 +260,34 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 	if meta.Mode != "" {
 		m.mode = meta.Mode
 	}
+	if meta.ReasoningEffort != nil {
+		m.reasoningEffort = *meta.ReasoningEffort
+	}
 	if meta.InputTokens > 0 {
 		m.inputTokens = meta.InputTokens
 	}
 	if meta.OutputTokens > 0 {
 		m.outputTokens = meta.OutputTokens
 	}
+	if meta.LastPromptTokens > 0 {
+		m.lastPromptTokens = meta.LastPromptTokens
+		m.promptEstimated = meta.PromptEstimated
+		m.lastCacheRead = meta.LastCacheRead
+	}
+	if meta.ContextWindow > 0 {
+		m.contextWindow = meta.ContextWindow
+	}
+	if meta.FallbackWindow > 0 {
+		m.fallbackWindow = meta.FallbackWindow
+	}
+	if meta.HasPricing {
+		m.hasPricing = true
+	}
 	if meta.CostUSD > 0 {
 		m.costUSD = meta.CostUSD
+	}
+	if meta.OutputTokensPerSecond > 0 {
+		m.outputTokensPerSecond = meta.OutputTokensPerSecond
+		m.speedEstimated = meta.SpeedEstimated
 	}
 }

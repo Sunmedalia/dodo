@@ -92,6 +92,9 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 	}
 
 	switch name {
+	case "tab", "shift+tab":
+		return m.cycleModeCmd()
+
 	case "ctrl+c":
 		if m.turnActive {
 			m.setNotice("Cancelling…", kit.ToneWarning, ctx)

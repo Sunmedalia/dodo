@@ -83,21 +83,31 @@ type Model struct {
 	config    appport.ConfigPort
 
 	// Canonical agent transcript and telemetry state.
-	hasSnapshot     bool
-	snapshotFetched bool
-	snapshotLoading bool
-	revision        uint64
-	sessionID       string
-	agentID         string
-	providerID      string
-	model           string
-	mode            string
-	state           string
-	turnActive      bool
-	lastError       string
-	inputTokens     int
-	outputTokens    int
-	costUSD         float64
+	hasSnapshot           bool
+	snapshotFetched       bool
+	snapshotLoading       bool
+	revision              uint64
+	sessionID             string
+	agentID               string
+	isNative              bool
+	providerID            string
+	model                 string
+	mode                  string
+	reasoningEffort       string
+	state                 string
+	turnActive            bool
+	lastError             string
+	inputTokens           int
+	outputTokens          int
+	lastPromptTokens      int
+	contextWindow         int
+	fallbackWindow        int
+	promptEstimated       bool
+	lastCacheRead         int
+	hasPricing            bool
+	costUSD               float64
+	outputTokensPerSecond float64
+	speedEstimated        bool
 
 	items         []appport.TranscriptItem
 	itemIndexByID map[string]int
@@ -124,21 +134,26 @@ type Model struct {
 	queuedCount     int
 	resolvingPermID string
 
-	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, header dropdowns.
-	search       searchState
-	atPopup      atPopupState
-	slashPopup   slashPopupState
-	activePicker pickerMode
-	picker       *kit.FuzzyPicker
-	pickerBusy   bool
-	dropdownKind headerDropdownKind
-	dropdown     *kit.ContextMenu
-	cachedModels []appport.ModelSummary
+	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, footer dropdowns.
+	search              searchState
+	atPopup             atPopupState
+	slashPopup          slashPopupState
+	activePicker        pickerMode
+	picker              *kit.FuzzyPicker
+	pickerBusy          bool
+	dropdownKind        headerDropdownKind
+	dropdown            *kit.ContextMenu
+	dropdownWaitRelease bool
+	cachedModels        []appport.ModelSummary
 
 	// Cached geometry & hit-testing from latest View pass.
 	lastBounds       layout.Rect
 	lastViewportRect layout.Rect
 	lastComposerRect layout.Rect
+	lastModelRect    layout.Rect
+	lastModeRect     layout.Rect
+	lastEffortRect   layout.Rect
+	lastUsageRect    layout.Rect
 	lastCardWidth    int
 	lastThemeName    string
 	lastHits         *render.HitMap
@@ -323,6 +338,8 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.handleFileTreeMsg(ev)
 	case configLoadedMsg:
 		m.handleConfigLoaded(ev)
+	case effortUpdatedMsg:
+		m.handleEffortUpdated(ev, ctx)
 	case pane.FocusActionMsg:
 		cmd = m.handleFocusAction(ev)
 	case runtime.FrameTickMsg:

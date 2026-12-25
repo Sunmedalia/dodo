@@ -262,20 +262,31 @@ func diffAgentSnapshots(
 
 	// Lightweight turn/token/model/state metadata diff.
 	if agentMetaChanged(prev, cur) {
+		eff := cur.ReasoningEffort
 		out = append(out, appport.AgentStreamEvent{
 			PaneUID:  paneUID,
 			Revision: nextRev(cur.Revision),
 			Kind:     "meta",
 			Meta: &appport.AgentMetaDelta{
-				State:        cur.State,
-				TurnActive:   cur.TurnActive,
-				LastError:    cur.LastError,
-				ProviderID:   cur.ProviderID,
-				Model:        cur.Model,
-				Mode:         cur.Mode,
-				InputTokens:  cur.InputTokens,
-				OutputTokens: cur.OutputTokens,
-				CostUSD:      cur.CostUSD,
+				State:                 cur.State,
+				TurnActive:            cur.TurnActive,
+				LastError:             cur.LastError,
+				IsNative:              cur.IsNative,
+				ProviderID:            cur.ProviderID,
+				Model:                 cur.Model,
+				Mode:                  cur.Mode,
+				ReasoningEffort:       &eff,
+				InputTokens:           cur.InputTokens,
+				OutputTokens:          cur.OutputTokens,
+				LastPromptTokens:      cur.LastPromptTokens,
+				ContextWindow:         cur.ContextWindow,
+				FallbackWindow:        cur.FallbackWindow,
+				PromptEstimated:       cur.PromptEstimated,
+				LastCacheRead:         cur.LastCacheRead,
+				HasPricing:            cur.HasPricing,
+				CostUSD:               cur.CostUSD,
+				OutputTokensPerSecond: cur.OutputTokensPerSecond,
+				SpeedEstimated:        cur.SpeedEstimated,
 			},
 		})
 	}
@@ -338,12 +349,22 @@ func agentMetaChanged(a, b appport.AgentTranscriptSnapshot) bool {
 	return a.State != b.State ||
 		a.TurnActive != b.TurnActive ||
 		a.LastError != b.LastError ||
+		a.IsNative != b.IsNative ||
 		a.ProviderID != b.ProviderID ||
 		a.Model != b.Model ||
 		a.Mode != b.Mode ||
+		a.ReasoningEffort != b.ReasoningEffort ||
 		a.InputTokens != b.InputTokens ||
 		a.OutputTokens != b.OutputTokens ||
-		a.CostUSD != b.CostUSD
+		a.LastPromptTokens != b.LastPromptTokens ||
+		a.ContextWindow != b.ContextWindow ||
+		a.FallbackWindow != b.FallbackWindow ||
+		a.PromptEstimated != b.PromptEstimated ||
+		a.LastCacheRead != b.LastCacheRead ||
+		a.HasPricing != b.HasPricing ||
+		a.CostUSD != b.CostUSD ||
+		a.OutputTokensPerSecond != b.OutputTokensPerSecond ||
+		a.SpeedEstimated != b.SpeedEstimated
 }
 
 func clonePermissionItems(in []appport.PermissionItem) []appport.PermissionItem {

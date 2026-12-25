@@ -114,25 +114,35 @@ type PermissionItem struct {
 
 // AgentTranscriptSnapshot is an immutable structured view of one Agent pane.
 type AgentTranscriptSnapshot struct {
-	DaemonID     string           `json:"daemonId,omitempty"`
-	WorkspaceID  int              `json:"workspaceId"`
-	PaneID       int              `json:"paneId"`
-	PaneUID      string           `json:"paneUid,omitempty"`
-	SessionID    string           `json:"sessionId,omitempty"`
-	InstanceID   string           `json:"instanceId,omitempty"`
-	AgentID      string           `json:"agentId,omitempty"`
-	ProviderID   string           `json:"providerId,omitempty"`
-	Model        string           `json:"model,omitempty"`
-	Mode         string           `json:"mode,omitempty"`
-	State        string           `json:"state,omitempty"`
-	TurnActive   bool             `json:"turnActive,omitempty"`
-	LastError    string           `json:"lastError,omitempty"`
-	InputTokens  int              `json:"inputTokens,omitempty"`
-	OutputTokens int              `json:"outputTokens,omitempty"`
-	CostUSD      float64          `json:"costUsd,omitempty"`
-	Revision     uint64           `json:"revision"`
-	Items        []TranscriptItem `json:"items,omitempty"`
-	Permissions  []PermissionItem `json:"permissions,omitempty"`
+	DaemonID              string           `json:"daemonId,omitempty"`
+	WorkspaceID           int              `json:"workspaceId"`
+	PaneID                int              `json:"paneId"`
+	PaneUID               string           `json:"paneUid,omitempty"`
+	SessionID             string           `json:"sessionId,omitempty"`
+	InstanceID            string           `json:"instanceId,omitempty"`
+	AgentID               string           `json:"agentId,omitempty"`
+	IsNative              bool             `json:"isNative,omitempty"`
+	ProviderID            string           `json:"providerId,omitempty"`
+	Model                 string           `json:"model,omitempty"`
+	Mode                  string           `json:"mode,omitempty"`
+	ReasoningEffort       string           `json:"reasoningEffort,omitempty"`
+	State                 string           `json:"state,omitempty"`
+	TurnActive            bool             `json:"turnActive,omitempty"`
+	LastError             string           `json:"lastError,omitempty"`
+	InputTokens           int              `json:"inputTokens,omitempty"`
+	OutputTokens          int              `json:"outputTokens,omitempty"`
+	LastPromptTokens      int              `json:"lastPromptTokens,omitempty"`
+	ContextWindow         int              `json:"contextWindow,omitempty"`
+	FallbackWindow        int              `json:"fallbackWindow,omitempty"`
+	PromptEstimated       bool             `json:"promptEstimated,omitempty"`
+	LastCacheRead         int              `json:"lastCacheRead,omitempty"`
+	HasPricing            bool             `json:"hasPricing,omitempty"`
+	CostUSD               float64          `json:"costUsd,omitempty"`
+	OutputTokensPerSecond float64          `json:"outputTokensPerSecond,omitempty"`
+	SpeedEstimated        bool             `json:"speedEstimated,omitempty"`
+	Revision              uint64           `json:"revision"`
+	Items                 []TranscriptItem `json:"items,omitempty"`
+	Permissions           []PermissionItem `json:"permissions,omitempty"`
 }
 
 // PromptRequest submits a user prompt to a target Agent pane.

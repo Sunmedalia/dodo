@@ -62,8 +62,8 @@ type ContextMenu struct {
 func NewContextMenu(id string) *ContextMenu {
 	return &ContextMenu{
 		ID:        id,
-		MinWidth:  22,
-		MaxWidth:  48,
+		MinWidth:  16,
+		MaxWidth:  42,
 		MaxHeight: 18,
 		Selected:  -1,
 		Hovered:   -1,
@@ -83,7 +83,7 @@ func (m *ContextMenu) Open(title string, anchorX, anchorY int, openUpward bool, 
 	m.Items = append([]MenuItem(nil), items...)
 	m.Hovered = -1
 	m.Scroll = 0
-	m.Selected = m.firstSelectable()
+	m.Selected = m.initialSelection()
 }
 
 // SetItems updates the active menu's items in place (e.g., when async dropdown data arrives).
@@ -94,7 +94,7 @@ func (m *ContextMenu) SetItems(items []MenuItem) {
 	m.Items = append([]MenuItem(nil), items...)
 	m.Hovered = -1
 	m.Scroll = 0
-	m.Selected = m.firstSelectable()
+	m.Selected = m.initialSelection()
 }
 
 // LastBoxRect returns the menu outer rectangle computed during the most recent Render.
@@ -118,6 +118,15 @@ func (m *ContextMenu) isSelectable(idx int) bool {
 	}
 	it := m.Items[idx]
 	return !it.Divider && !it.Header && !it.Disabled
+}
+
+func (m *ContextMenu) initialSelection() int {
+	for i, it := range m.Items {
+		if it.Checked && m.isSelectable(i) {
+			return i
+		}
+	}
+	return m.firstSelectable()
 }
 
 func (m *ContextMenu) firstSelectable() int {
