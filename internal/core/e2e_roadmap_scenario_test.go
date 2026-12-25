@@ -362,14 +362,14 @@ func TestE2ETwoProjectMultiWorkerRecoveryAndIntegrationScenario(t *testing.T) {
 	}
 
 	// === STEP 5: Overlap conflict pauses integration -> resolve -> isolated integrate & verify -> group trace -> origin untouched ===
-	if _, err := mgrA2.runGit(ctx, engA2, reviewedIntegration(t, mgrA2, engA2, runA.RunID)); err == nil || !strings.Contains(err.Error(), "overlap.go") {
+	if _, err := mgrA2.Orchestration().runGit(ctx, engA2, reviewedIntegration(t, mgrA2, engA2, runA.RunID)); err == nil || !strings.Contains(err.Error(), "overlap.go") {
 		t.Fatalf("step 5 expected integration paused with overlap.go conflict, got %v", err)
 	}
 	// Resolve overlapping change -> integrate into isolated worktree -> run confirmed project tests.
 	if err := os.Remove(filepath.Join(wtClient.Root, "overlap.go")); err != nil {
 		t.Fatal(err)
 	}
-	intResp, err := mgrA2.runGit(ctx, engA2, reviewedIntegration(t, mgrA2, engA2, runA.RunID))
+	intResp, err := mgrA2.Orchestration().runGit(ctx, engA2, reviewedIntegration(t, mgrA2, engA2, runA.RunID))
 	if err != nil || intResp.Output == "" {
 		t.Fatalf("step 5 integration after resolving overlap failed: resp=%+v err=%v", intResp, err)
 	}
@@ -377,7 +377,7 @@ func TestE2ETwoProjectMultiWorkerRecoveryAndIntegrationScenario(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		verifyCmd = "if not exist api.go exit /b 1 & if not exist client.go exit /b 1 & if not exist overlap.go exit /b 1"
 	}
-	verifyResp, err := mgrA2.runGit(ctx, engA2, o.Request{
+	verifyResp, err := mgrA2.Orchestration().runGit(ctx, engA2, o.Request{
 		Op:          "run.verify",
 		ID:          runA.RunID,
 		TestCommand: verifyCmd,

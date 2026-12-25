@@ -120,7 +120,7 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	_, disp, err := mgr.groupEngine()
+	_, disp, err := mgr.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +131,11 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 	}
 
 	// Queued and delivering states.
-	qLive := mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_q", PaneUID: nativePane.UID, Status: group.DispatchQueued})
+	qLive := mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_q", PaneUID: nativePane.UID, Status: group.DispatchQueued})
 	if qLive.Phase != "queued" || qLive.PhaseLabel != "Queued" {
 		t.Fatalf("unexpected queued live state: %+v", qLive)
 	}
-	delLive := mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_d", PaneUID: nativePane.UID, Status: group.DispatchDelivering})
+	delLive := mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_d", PaneUID: nativePane.UID, Status: group.DispatchDelivering})
 	if delLive.Phase != "delivering" || delLive.PhaseLabel != "Delivering…" {
 		t.Fatalf("unexpected delivering live state: %+v", delLive)
 	}
@@ -152,7 +152,7 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 	}
 	ag.mu.Unlock()
 
-	live := mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
+	live := mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "thinking" || !strings.Contains(live.ThinkingPreview, "Inspecting layout first") {
 		t.Fatalf("expected native thinking live state, got %+v", live)
 	}
@@ -160,7 +160,7 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 	ag.mu.Lock()
 	ag.items = append(ag.items, TranscriptItem{Kind: ItemToolCall, ToolName: "Read", Title: "Read group.go", ToolStatus: "running", Finished: false})
 	ag.mu.Unlock()
-	live = mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
+	live = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "tool" || live.PhaseLabel != "Read group.go" {
 		t.Fatalf("expected native tool live state, got %+v", live)
 	}
@@ -170,7 +170,7 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 	ag.items[len(ag.items)-1].Finished = true
 	ag.items = append(ag.items, TranscriptItem{Kind: ItemAssistant, Text: "Here is my analysis", Finished: false})
 	ag.mu.Unlock()
-	live = mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
+	live = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "writing" || live.ReplyPreview != "Here is my analysis" || !strings.Contains(live.ToolSummary, "1 file") {
 		t.Fatalf("expected native writing live state with tool summary, got %+v", live)
 	}
@@ -182,7 +182,7 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 		respCh:   make(chan acp.RequestPermissionResult, 1),
 	}}
 	ag.mu.Unlock()
-	live = mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
+	live = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, MemberAlias: "dodo", Status: group.DispatchWorking})
 	if live.Phase != "permission" || live.PermissionText != "Allow rm?" {
 		t.Fatalf("expected native permission live state, got %+v", live)
 	}
@@ -191,16 +191,16 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 	extUID := "pn_ext_codex"
 	disp.setPendingGroupContextEntry(extUID, "gdsp_ext", "", true)
 	disp.updateGroupActivity(extUID, "gdsp_ext", "Scanning auth middleware")
-	extLive := mgr.GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, MemberAlias: "codex", Status: group.DispatchWorking})
+	extLive := mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, MemberAlias: "codex", Status: group.DispatchWorking})
 	if extLive.Phase != "thinking" || extLive.ThinkingPreview != "Scanning auth middleware" {
 		t.Fatalf("expected external activity thinking state, got %+v", extLive)
 	}
 	disp.updateGroupPreview(extUID, "gdsp_ext", "Partial codex answer")
-	extLive = mgr.GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, MemberAlias: "codex", Status: group.DispatchWorking})
+	extLive = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, MemberAlias: "codex", Status: group.DispatchWorking})
 	if extLive.Phase != "writing" || extLive.ReplyPreview != "Partial codex answer" {
 		t.Fatalf("expected external writing state, got %+v", extLive)
 	}
-	if got := mgr.GroupReplyPreview(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, Status: group.DispatchWorking}); got != "Partial codex answer" {
+	if got := mgr.Groups().GroupReplyPreview(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, Status: group.DispatchWorking}); got != "Partial codex answer" {
 		t.Fatalf("GroupReplyPreview mismatch: %q", got)
 	}
 
@@ -211,8 +211,8 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				_ = mgr.GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, Status: group.DispatchWorking})
-				_ = mgr.GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, Status: group.DispatchWorking})
+				_ = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "d_n", PaneUID: nativePane.UID, Status: group.DispatchWorking})
+				_ = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, Status: group.DispatchWorking})
 			}
 		}()
 		go func() {

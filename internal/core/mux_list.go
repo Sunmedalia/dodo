@@ -97,7 +97,7 @@ func defaultTerminalPaneTitle(ref string, paneID int) string {
 	return fmt.Sprintf("Term p%d", paneID)
 }
 
-func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (tabID, tabIdx int, tabTitle string) {
+func (mx *muxService) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (tabID, tabIdx int, tabTitle string) {
 	if tab == nil {
 		return 0, 0, ""
 	}
@@ -109,8 +109,9 @@ func (m *WorkspaceManager) paneTabMetaLocked(ws *Workspace, tab *WorkspaceTab) (
 	return tab.ID, 0, tabTitleLocked(ws, tab)
 }
 
-func (m *WorkspaceManager) paneInfoLocked(ws *Workspace, p *Pane) (muxrpc.PaneInfo, *terminal.MetadataSnapshot) {
-	tabID, tabIdx, tabTitle := m.paneTabMetaLocked(ws, p.tab)
+func (mx *muxService) paneInfoLocked(ws *Workspace, p *Pane) (muxrpc.PaneInfo, *terminal.MetadataSnapshot) {
+	m := mx.m
+	tabID, tabIdx, tabTitle := mx.paneTabMetaLocked(ws, p.tab)
 	info := muxrpc.PaneInfo{
 		Ref:            PaneRef(ws.ID, tabID, p.ID),
 		UID:            p.UID,
@@ -301,7 +302,7 @@ func computeUnifiedPaneState(info muxrpc.PaneInfo) string {
 	}
 }
 
-func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []muxrpc.TabInfo {
+func (mx *muxService) wsTabsInfoLocked(ws *Workspace) []muxrpc.TabInfo {
 	tabs := make([]muxrpc.TabInfo, 0, len(ws.tabs))
 	for i, tab := range ws.tabs {
 		tabs = append(tabs, muxrpc.TabInfo{
@@ -324,13 +325,14 @@ func (m *WorkspaceManager) wsTabsInfoLocked(ws *Workspace) []muxrpc.TabInfo {
 	return tabs
 }
 
-func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (muxrpc.WorkspaceInfo, []paneInspectTask) {
+func (mx *muxService) wsInfoWithInspectLocked(ws *Workspace) (muxrpc.WorkspaceInfo, []paneInspectTask) {
+	m := mx.m
 	panes := make([]muxrpc.PaneInfo, 0, len(ws.Panes))
 	var tasks []paneInspectTask
 	for _, tab := range ws.tabs {
 		for _, id := range tab.allPaneIDs() {
 			if p := ws.Panes[id]; p != nil {
-				info, meta := m.paneInfoLocked(ws, p)
+				info, meta := mx.paneInfoLocked(ws, p)
 				panes = append(panes, info)
 				if meta != nil {
 					custom := strings.TrimSpace(p.CustomTitle) != ""
@@ -372,7 +374,7 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (muxrpc.Worksp
 		ActivePaneID:   ws.ActivePaneID,
 		ZoomedPaneID:   ws.ZoomedPaneID,
 		PendingReviews: pendingReviews,
-		Tabs:           m.wsTabsInfoLocked(ws),
+		Tabs:           mx.wsTabsInfoLocked(ws),
 		Panes:          panes,
 	}
 	if st := ws.SetupStatus(); st != nil {
@@ -386,7 +388,8 @@ func (m *WorkspaceManager) wsInfoWithInspectLocked(ws *Workspace) (muxrpc.Worksp
 }
 
 // ListWorkspacesDomain returns transport-free workspace, tab, and pane metadata.
-func (m *WorkspaceManager) ListWorkspacesDomain(req muxrpc.ListRequest) muxrpc.ListResult {
+func (mx *muxService) ListWorkspacesDomain(req muxrpc.ListRequest) muxrpc.ListResult {
+	m := mx.m
 	m.termDrain.FlushAll(req.Workspace)
 	m.mu.RLock()
 	res := muxrpc.ListResult{
@@ -403,11 +406,11 @@ func (m *WorkspaceManager) ListWorkspacesDomain(req muxrpc.ListRequest) muxrpc.L
 	var allTasks []paneInspectTask
 	for _, ws := range m.workspaces {
 		if req.Workspace != "" {
-			if m.findWorkspaceByTargetLocked(req.Workspace) != ws {
+			if mx.findWorkspaceByTargetLocked(req.Workspace) != ws {
 				continue
 			}
 		}
-		wi, wsTasks := m.wsInfoWithInspectLocked(ws)
+		wi, wsTasks := mx.wsInfoWithInspectLocked(ws)
 		wsIdx := len(res.Workspaces)
 		if hasKind {
 			var filtered []muxrpc.PaneInfo

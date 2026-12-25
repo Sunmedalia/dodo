@@ -67,7 +67,7 @@ func (c *localAppClient) AgentSnapshot(ctx context.Context, target string) (appp
 	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentTranscriptSnapshot{}, err
 	}
-	snap, err := c.m.AgentTranscriptSnapshot(target)
+	snap, err := c.m.mux().AgentTranscriptSnapshot(target)
 	if err != nil {
 		return appport.AgentTranscriptSnapshot{}, mapControlErr(err)
 	}
@@ -78,7 +78,7 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	resp, err := c.m.PromptPaneDomain(ctx, muxrpc.PromptRequest{
+	resp, err := c.m.mux().PromptPaneDomain(ctx, muxrpc.PromptRequest{
 		Target:     req.Target,
 		Prompt:     req.Prompt,
 		FocusPaths: append([]string(nil), req.FocusPaths...),
@@ -117,7 +117,7 @@ func (c *localAppClient) agentAction(ctx context.Context, req muxrpc.AgentOpRequ
 	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentActionResult{}, err
 	}
-	resp, err := c.m.ExecuteAgentOp(ctx, req)
+	resp, err := c.m.mux().ExecuteAgentOp(ctx, req)
 	if err != nil {
 		return appport.AgentActionResult{}, mapControlErr(err)
 	}
@@ -152,7 +152,7 @@ func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([
 	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := c.m.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_rewinds"})
+	resp, err := c.m.mux().ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_rewinds"})
 	if err != nil {
 		return nil, mapControlErr(err)
 	}
@@ -170,7 +170,7 @@ func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) (
 	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := c.m.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_sessions"})
+	resp, err := c.m.mux().ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_sessions"})
 	if err != nil {
 		return nil, mapControlErr(err)
 	}
@@ -188,7 +188,7 @@ func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (
 	if err := c.requireReady(ctx); err != nil {
 		return appport.AgentCapabilities{}, err
 	}
-	resp, err := c.m.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "capabilities"})
+	resp, err := c.m.mux().ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "capabilities"})
 	if err != nil {
 		return appport.AgentCapabilities{}, mapControlErr(err)
 	}
@@ -202,7 +202,7 @@ func (c *localAppClient) ListPermissions(ctx context.Context, target string) ([]
 	if err := c.requireReady(ctx); err != nil {
 		return nil, err
 	}
-	perms, err := c.m.ListPermissions(target)
+	perms, err := c.m.mux().ListPermissions(target)
 	if err != nil {
 		return nil, mapControlErr(err)
 	}
@@ -220,7 +220,7 @@ func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.Appr
 	if clientID == "" {
 		clientID = "local-client"
 	}
-	res, err := c.m.ResolveApproval(appport.ApprovalDecision{
+	res, err := c.m.mux().ResolveApproval(appport.ApprovalDecision{
 		Target:       dec.Target,
 		PermissionID: dec.PermissionID,
 		Decision:     dec.Decision,
@@ -292,7 +292,7 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq muxrpc.Subs
 	}
 	go func() {
 		defer close(ch)
-		err := c.m.SubscribeStream(subCtx, 0, subReq, func() error {
+		err := c.m.mux().SubscribeStream(subCtx, 0, subReq, func() error {
 			if !readySent {
 				readySent = true
 				ready <- nil

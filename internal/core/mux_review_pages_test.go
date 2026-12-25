@@ -25,7 +25,7 @@ func TestReviewListPagesFitDaemonFramesAndPreserveHunks(t *testing.T) {
 	large := strings.Repeat("x", 2200000) + "<&界"
 	add("b.txt", large)
 	add("c.txt", "last")
-	reviewRPC := muxrpc.NewReviewHandler(m)
+	reviewRPC := muxrpc.NewReviewHandler(m.mux())
 	count := 0
 	got, err := daemon.CollectReviewPages(t.Context(), ws.ID, func(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
 		page, err := reviewRPC.ReviewList(req)

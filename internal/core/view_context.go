@@ -25,7 +25,11 @@ func (m *WorkspaceManager) SetVisibleViews(views []TabViewRef) {
 }
 
 // ActiveViewContext returns the currently selected (workspaceID, tabID).
-func (m *WorkspaceManager) ActiveViewContext() (wsID, tabID int) {
+func (q *WorkspaceQueryService) ActiveViewContext() (wsID, tabID int) {
+	if q == nil || q.mgr == nil {
+		return 0, 0
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	ws := m.activeWorkspaceLocked()
@@ -36,6 +40,11 @@ func (m *WorkspaceManager) ActiveViewContext() (wsID, tabID int) {
 		return ws.ID, ws.WorkspaceTab.ID
 	}
 	return ws.ID, 0
+}
+
+// ActiveViewContext returns the currently selected (workspaceID, tabID).
+func (m *WorkspaceManager) ActiveViewContext() (wsID, tabID int) {
+	return m.Queries().ActiveViewContext()
 }
 
 // ViewSnapshot holds a read-only resolved (workspace, tab) context captured
@@ -57,7 +66,11 @@ type ViewSnapshot struct {
 
 // ViewSnapshotFor resolves (wsID, tabID) read-only under m.mu.RLock(), falling
 // back to the manager's active workspace/tab when wsID <= 0 or no longer exists.
-func (m *WorkspaceManager) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
+func (q *WorkspaceQueryService) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
+	if q == nil || q.mgr == nil {
+		return ViewSnapshot{}
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -124,9 +137,18 @@ func (m *WorkspaceManager) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
 	return snap
 }
 
+// ViewSnapshotFor resolves (wsID, tabID) read-only under m.mu.RLock().
+func (m *WorkspaceManager) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
+	return m.Queries().ViewSnapshotFor(wsID, tabID)
+}
+
 // WorkspaceTabsFor returns the tab status strip for wsID, marking activeTabID
 // as Active read-only without mutating ws.WorkspaceTab.
-func (m *WorkspaceManager) WorkspaceTabsFor(wsID, activeTabID int) (int, []WorkspaceTabStatus) {
+func (q *WorkspaceQueryService) WorkspaceTabsFor(wsID, activeTabID int) (int, []WorkspaceTabStatus) {
+	if q == nil || q.mgr == nil {
+		return 0, nil
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -165,7 +187,11 @@ func (m *WorkspaceManager) WorkspaceTabsFor(wsID, activeTabID int) (int, []Works
 
 // WorkspaceIDAtSlot returns the workspace ID for a 1-based slot index (Alt+1..9)
 // read-only without mutating m.activeWSID.
-func (m *WorkspaceManager) WorkspaceIDAtSlot(slot int) int {
+func (q *WorkspaceQueryService) WorkspaceIDAtSlot(slot int) int {
+	if q == nil || q.mgr == nil {
+		return 0
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	idx := slot - 1
@@ -177,7 +203,11 @@ func (m *WorkspaceManager) WorkspaceIDAtSlot(slot int) int {
 
 // LivePaneIDs returns the set of all currently alive pane IDs across every
 // workspace (including hidden panes and floating popups) safely under m.mu.RLock().
-func (m *WorkspaceManager) LivePaneIDs() map[int]struct{} {
+func (q *WorkspaceQueryService) LivePaneIDs() map[int]struct{} {
+	if q == nil || q.mgr == nil {
+		return nil
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	live := make(map[int]struct{})

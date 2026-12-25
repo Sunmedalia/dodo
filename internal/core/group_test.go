@@ -95,7 +95,7 @@ func TestGroupAttachDoesNotClosePaneOnRemove(t *testing.T) {
 		t.Fatalf("unexpected attached member: %+v", mem)
 	}
 
-	if _, err := mgr.RemoveGroupMember(g.ID, "dodo", true); err != nil {
+	if _, err := mgr.Groups().RemoveGroupMember(g.ID, "dodo", true); err != nil {
 		t.Fatalf("RemoveGroupMember: %v", err)
 	}
 	// Attached pane MUST remain alive even when closePane=true.
@@ -132,7 +132,7 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 		Body:        "Check CI too",
 	})
 
-	eng, disp, err := mgr.groupEngine()
+	eng, disp, err := mgr.Groups().groupEngine()
 	if err != nil {
 		t.Fatalf("groupEngine: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 	}
 
 	// Fire Hook Stop with a different body; should NOT double post.
-	mgr.notifyGroupHookStop(termPane.UID, "tier-2 stop reply", nil)
+	mgr.Groups().notifyGroupHookStop(termPane.UID, "tier-2 stop reply", nil)
 	time.Sleep(groupHookGraceWindow + 100*time.Millisecond)
 
 	msgs, _ := eng.Store().ListMessages(g.ID, 0, 20)
@@ -217,7 +217,7 @@ func TestGroupSessionSnapshotRoundTrip(t *testing.T) {
 	}
 
 	mgr2 := newTestGroupManager(t, dir)
-	if _, err := mgr2.RestoreWorkbenchSnapshot(context.Background(), snap); err != nil {
+	if _, err := mgr2.Sessions().Restore(context.Background(), snap); err != nil {
 		t.Fatalf("RestoreWorkbenchSnapshot: %v", err)
 	}
 	found := false

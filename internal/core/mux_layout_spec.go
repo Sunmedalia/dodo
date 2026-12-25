@@ -12,11 +12,12 @@ import (
 )
 
 // DumpLayoutSpec captures the live layout specification of the target workspace.
-func (m *WorkspaceManager) DumpLayoutSpec(target string) (session.LayoutSpec, error) {
+func (mx *muxService) DumpLayoutSpec(target string) (session.LayoutSpec, error) {
+	m := mx.m
 	m.termDrain.FlushAll(target)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	ws := m.findWorkspaceByTargetLocked(target)
+	ws := mx.findWorkspaceByTargetLocked(target)
 	if ws == nil {
 		return session.LayoutSpec{}, notFoundControl("workspace not found")
 	}
@@ -59,7 +60,8 @@ func validateLayoutNodeSpec(n *session.LayoutNodeSpec, baseRoot string) error {
 }
 
 // ApplyLayoutSpec replaces or creates a workspace matching req.Spec.
-func (m *WorkspaceManager) ApplyLayoutSpec(ctx context.Context, req muxrpc.ApplyLayoutInput) (muxrpc.WorkspaceInfo, error) {
+func (mx *muxService) ApplyLayoutSpec(ctx context.Context, req muxrpc.ApplyLayoutInput) (muxrpc.WorkspaceInfo, error) {
+	m := mx.m
 	spec := req.Spec
 	if len(spec.Tabs) == 0 {
 		return muxrpc.WorkspaceInfo{}, invalidControl("layout spec requires at least one tab")
@@ -67,7 +69,7 @@ func (m *WorkspaceManager) ApplyLayoutSpec(ctx context.Context, req muxrpc.Apply
 	validateRoot := m.root
 	if !req.NewWorkspace {
 		m.mu.RLock()
-		existingWS := m.findWorkspaceByTargetLocked(req.Workspace)
+		existingWS := mx.findWorkspaceByTargetLocked(req.Workspace)
 		if existingWS != nil {
 			validateRoot = existingWS.Root
 		}
@@ -116,7 +118,7 @@ func (m *WorkspaceManager) ApplyLayoutSpec(ctx context.Context, req muxrpc.Apply
 
 	m.mu.Lock()
 	if !req.NewWorkspace {
-		ws = m.findWorkspaceByTargetLocked(req.Workspace)
+		ws = mx.findWorkspaceByTargetLocked(req.Workspace)
 		if ws == nil {
 			m.mu.Unlock()
 			return muxrpc.WorkspaceInfo{}, notFoundControl("workspace not found")
@@ -217,7 +219,7 @@ func (m *WorkspaceManager) ApplyLayoutSpec(ctx context.Context, req muxrpc.Apply
 	}
 	ws.WorkspaceTab = activeTab
 	m.activeWSID = ws.ID
-	wi, tasks := m.wsInfoWithInspectLocked(ws)
+	wi, tasks := mx.wsInfoWithInspectLocked(ws)
 	m.mu.Unlock()
 
 	for _, old := range toClose {

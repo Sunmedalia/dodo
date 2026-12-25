@@ -383,13 +383,14 @@ func canBindSharedHook(p *Pane, now time.Time) bool {
 	return paneHasRecentTerminalActivity(p, now)
 }
 
-func (m *WorkspaceManager) resolveHookTargetLocked(req muxrpc.HookRequest, agentName string, cls ExternalHookClassification) (*Workspace, *Pane) {
+func (mx *muxService) resolveHookTargetLocked(req muxrpc.HookRequest, agentName string, cls ExternalHookClassification) (*Workspace, *Pane) {
+	m := mx.m
 	now := time.Now()
 	target := strings.TrimSpace(req.Target)
 	sessID := strings.TrimSpace(req.SessionID)
 
 	if target != "" {
-		if ws, p, err := m.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
+		if ws, p, err := mx.resolveTargetLocked(target); err == nil && ws != nil && p != nil {
 			// Explicit -t/--target always wins unconditionally.
 			if !req.TargetFromEnv {
 				return ws, p

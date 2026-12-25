@@ -7,16 +7,16 @@ import (
 	"dodo/internal/group"
 )
 
-func (m *WorkspaceManager) groupRPCCandidates(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	cands, err := m.ListGroupCandidates(req.Group)
+func (s *GroupService) groupRPCCandidates(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	cands, err := s.ListGroupCandidates(req.Group)
 	if err != nil {
 		return group.Response{}, invalidControl(err.Error())
 	}
 	return group.Response{OK: true, Candidates: cands}, nil
 }
 
-func (m *WorkspaceManager) groupRPCAddMember(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	mem, err := m.AddGroupMember(ctx, group.AddMemberRequest{
+func (s *GroupService) groupRPCAddMember(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	mem, err := s.AddGroupMember(ctx, group.AddMemberRequest{
 		Group:            req.Group,
 		AgentID:          req.AgentID,
 		Pane:             req.Pane,
@@ -39,7 +39,7 @@ func (m *WorkspaceManager) groupRPCAddMember(ctx context.Context, _ *group.Engin
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (m *WorkspaceManager) groupRPCUpdateMember(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCUpdateMember(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	upd := group.UpdateMemberRequest{
 		Group:    req.Group,
 		Member:   req.Alias,
@@ -86,7 +86,7 @@ func (m *WorkspaceManager) groupRPCUpdateMember(ctx context.Context, eng *group.
 		adm := *req.Admin
 		upd.Admin = &adm
 	}
-	_, uid, operator, err := m.groupCallerInfo(eng.Store(), req)
+	_, uid, operator, err := s.groupCallerInfo(eng.Store(), req)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
@@ -95,41 +95,41 @@ func (m *WorkspaceManager) groupRPCUpdateMember(ctx context.Context, eng *group.
 		if upd != historyOnly || upd.SkipHistory == nil || req.CallerIsMCP {
 			return group.Response{}, invalidControl("only the operator may edit other member settings")
 		}
-		mem, err := m.setHistoryByAdmin(eng.Store(), uid, upd.Group, upd.Member, !*upd.SkipHistory)
+		mem, err := s.setHistoryByAdmin(eng.Store(), uid, upd.Group, upd.Member, !*upd.SkipHistory)
 		if err != nil {
 			return group.Response{}, mapGroupErr(err)
 		}
 		return group.Response{OK: true, Member: &mem}, nil
 	}
-	mem, err := m.UpdateGroupMember(ctx, upd)
+	mem, err := s.UpdateGroupMember(ctx, upd)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (m *WorkspaceManager) groupRPCRemoveMember(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	mem, err := m.RemoveGroupMember(req.Group, req.Alias, req.ClosePane)
+func (s *GroupService) groupRPCRemoveMember(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	mem, err := s.RemoveGroupMember(req.Group, req.Alias, req.ClosePane)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (m *WorkspaceManager) groupRPCReopenMember(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	mem, err := m.ReopenGroupMember(ctx, req.Group, req.Alias, req.ManagedHidden)
+func (s *GroupService) groupRPCReopenMember(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	mem, err := s.ReopenGroupMember(ctx, req.Group, req.Alias, req.ManagedHidden)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (m *WorkspaceManager) groupRPCWake(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCWake(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	targets := append([]string(nil), req.Targets...)
 	if strings.TrimSpace(req.Alias) != "" {
 		targets = append(targets, strings.TrimSpace(req.Alias))
 	}
-	res, err := m.WakeGroupMembers(ctx, req.Group, targets, req.ManagedHidden)
+	res, err := s.WakeGroupMembers(ctx, req.Group, targets, req.ManagedHidden)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
@@ -140,12 +140,12 @@ func (m *WorkspaceManager) groupRPCWake(ctx context.Context, _ *group.Engine, _ 
 	}, nil
 }
 
-func (m *WorkspaceManager) groupRPCHide(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCHide(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	targets := append([]string(nil), req.Targets...)
 	if strings.TrimSpace(req.Alias) != "" {
 		targets = append(targets, strings.TrimSpace(req.Alias))
 	}
-	res, err := m.HideGroupSessions(req.Group, targets)
+	res, err := s.HideGroupSessions(req.Group, targets)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}

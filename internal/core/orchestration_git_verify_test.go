@@ -141,7 +141,7 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 	}
 
 	// 1. Overlapping change pauses integration and lists the conflicting path.
-	if _, err := mgr.runGit(ctx, engine2, reviewedIntegration(t, mgr, engine2, runResp.RunID)); err == nil || !strings.Contains(err.Error(), "shared.txt") {
+	if _, err := mgr.Orchestration().runGit(ctx, engine2, reviewedIntegration(t, mgr, engine2, runResp.RunID)); err == nil || !strings.Contains(err.Error(), "shared.txt") {
 		t.Fatalf("expected overlapping conflict on shared.txt, got %v", err)
 	}
 
@@ -150,14 +150,14 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 	if err := os.WriteFile(filepath.Join(wt2.Root, "client.txt"), []byte("client change\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	intResp, err := mgr.runGit(ctx, engine2, reviewedIntegration(t, mgr, engine2, runResp.RunID))
+	intResp, err := mgr.Orchestration().runGit(ctx, engine2, reviewedIntegration(t, mgr, engine2, runResp.RunID))
 	if err != nil || intResp.Output == "" {
 		t.Fatalf("expected clean integration after resolving overlap, got resp=%+v err=%v", intResp, err)
 	}
 	intRoot := intResp.Output
 
 	// 3. Unconfirmed test command is refused.
-	if _, err := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: "true", Confirmed: false}); err == nil || !strings.Contains(err.Error(), "confirmation") {
+	if _, err := mgr.Orchestration().runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: "true", Confirmed: false}); err == nil || !strings.Contains(err.Error(), "confirmation") {
 		t.Fatalf("expected unconfirmed test command refusal, got %v", err)
 	}
 
@@ -168,13 +168,13 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 		failCmd = "echo boom & exit /b 7"
 		passCmd = "if not exist shared.txt exit /b 1 & if not exist client.txt exit /b 1"
 	}
-	failResp, failErr := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: failCmd, Confirmed: true})
+	failResp, failErr := mgr.Orchestration().runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: failCmd, Confirmed: true})
 	if failErr == nil || failResp.Verification == nil || failResp.Verification.Passed || failResp.Verification.ExitCode != 7 || !failResp.Verification.WhitespaceOK {
 		t.Fatalf("expected structured test failure, got resp=%+v err=%v", failResp, failErr)
 	}
 
 	// 5. Confirmed passing test records Passed=true, ExitCode=0, VerifiedTreeHash.
-	passResp, passErr := mgr.runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: passCmd, Confirmed: true})
+	passResp, passErr := mgr.Orchestration().runGit(ctx, engine2, o.Request{Op: "run.verify", ID: runResp.RunID, TestCommand: passCmd, Confirmed: true})
 	if passErr != nil || passResp.Verification == nil || !passResp.Verification.Passed || passResp.Verification.ExitCode != 0 || passResp.Verification.VerifiedTreeHash == "" {
 		t.Fatalf("expected passing verification, got resp=%+v err=%v", passResp, passErr)
 	}
@@ -225,7 +225,7 @@ func (r *verifyBindRuntime) Wake(context.Context, string, string) bool {
 
 func reviewedIntegration(t *testing.T, mgr *WorkspaceManager, e *o.Engine, id string) o.Request {
 	t.Helper()
-	diff, err := mgr.runGit(t.Context(), e, o.Request{Op: "run.diff", ID: id})
+	diff, err := mgr.Orchestration().runGit(t.Context(), e, o.Request{Op: "run.diff", ID: id})
 	if err != nil || diff.TreeHash == "" {
 		t.Fatalf("review integration: %v", err)
 	}

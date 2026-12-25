@@ -340,8 +340,8 @@ func (m *WorkspaceManager) Close() {
 		return
 	}
 	m.termDrain.StopBackground()
-	m.stopGroupFeedback()
-	m.closeGroups()
+	m.Orchestration().stopGroupFeedback()
+	m.Groups().closeGroups()
 	m.bgMu.Lock()
 	m.bgClosed = true
 	cancel := m.bgCancel

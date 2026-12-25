@@ -13,7 +13,8 @@ import (
 
 // --- Split ---
 
-func (m *WorkspaceManager) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.PaneInfo, error) {
+func (mx *muxService) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.PaneInfo, error) {
+	m := mx.m
 	axis := SplitHorizontal
 	if strings.EqualFold(strings.TrimSpace(req.Axis), "vertical") {
 		axis = SplitVertical
@@ -31,14 +32,14 @@ func (m *WorkspaceManager) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.Pane
 		ratio = 0.50
 	}
 
-	req.Target = m.preResolveAgentPredicate(req.Target)
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	opts := terminalSpawnOpts{
 		Title: strings.TrimSpace(req.Title),
 		Cmd:   strings.TrimSpace(req.Cmd),
 	}
 	if req.Agent != "" {
 		m.mu.RLock()
-		ws, _, err := m.resolveTargetLocked(req.Target)
+		ws, _, err := mx.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.RUnlock()
 			return muxrpc.PaneInfo{}, err
@@ -46,12 +47,12 @@ func (m *WorkspaceManager) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.Pane
 		root := ws.Root
 		extraPaths := append([]string(nil), m.cfg.ExtraPaths...)
 		m.mu.RUnlock()
-		if err := m.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
+		if err := mx.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
 			return muxrpc.PaneInfo{}, err
 		}
 	}
 	m.mu.Lock()
-	ws, target, err := m.resolveTargetLocked(req.Target)
+	ws, target, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.PaneInfo{}, err
@@ -75,7 +76,7 @@ func (m *WorkspaceManager) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.Pane
 	if req.Focus != nil && !*req.Focus {
 		tab.ActivePaneID = prevActive
 	}
-	info, meta := m.paneInfoLocked(ws, p)
+	info, meta := mx.paneInfoLocked(ws, p)
 	m.mu.Unlock()
 
 	if meta != nil {
@@ -91,10 +92,11 @@ func (m *WorkspaceManager) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.Pane
 
 // --- Focus / Zoom / Resize / Layout ---
 
-func (m *WorkspaceManager) FocusTargetDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) FocusTargetDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -126,15 +128,16 @@ func (m *WorkspaceManager) FocusTargetDomain(req muxrpc.TargetRequest) (muxrpc.O
 	}, nil
 }
 
-func (m *WorkspaceManager) ZoomPaneDomain(req muxrpc.ZoomRequest) (muxrpc.ZoomResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) ZoomPaneDomain(req muxrpc.ZoomRequest) (muxrpc.ZoomResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.ZoomResult{}, err
 	}
-	m.ensureVisibleLocked(p)
+	m.Layouts().ensureVisibleLocked(p)
 	tab := p.tab
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "on":
@@ -162,14 +165,15 @@ func (m *WorkspaceManager) ZoomPaneDomain(req muxrpc.ZoomRequest) (muxrpc.ZoomRe
 	return resp, nil
 }
 
-func (m *WorkspaceManager) ResizePaneDomain(req muxrpc.ResizeRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) ResizePaneDomain(req muxrpc.ResizeRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	if req.Cols != 0 || req.Rows != 0 {
 		if req.Cols <= 0 || req.Rows <= 0 || req.Cols > 65535 || req.Rows > 65535 {
 			return muxrpc.OKResult{}, invalidControl(fmt.Sprintf("invalid terminal dimensions %dx%d (expected 1..65535)", req.Cols, req.Rows))
 		}
-		req.Target = m.preResolveAgentPredicate(req.Target)
+		req.Target = mx.preResolveAgentPredicate(req.Target)
 		m.mu.RLock()
-		ws, p, err := m.resolveTargetLocked(req.Target)
+		ws, p, err := mx.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.RUnlock()
 			return muxrpc.OKResult{}, err
@@ -228,9 +232,9 @@ func (m *WorkspaceManager) ResizePaneDomain(req muxrpc.ResizeRequest) (muxrpc.OK
 	if step <= 0 {
 		step = 0.05
 	}
-	req.Target = m.preResolveAgentPredicate(req.Target)
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -253,7 +257,8 @@ func (m *WorkspaceManager) ResizePaneDomain(req muxrpc.ResizeRequest) (muxrpc.OK
 	}, nil
 }
 
-func (m *WorkspaceManager) ApplyLayoutPresetDomain(req muxrpc.LayoutPresetRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) ApplyLayoutPresetDomain(req muxrpc.LayoutPresetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	preset := LayoutPreset(strings.ToLower(strings.TrimSpace(req.Preset)))
 	switch preset {
 	case "columns":
@@ -262,7 +267,7 @@ func (m *WorkspaceManager) ApplyLayoutPresetDomain(req muxrpc.LayoutPresetReques
 		preset = PresetEvenV
 	}
 	m.mu.Lock()
-	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
+	ws, tab, err := mx.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -288,10 +293,11 @@ func (m *WorkspaceManager) ApplyLayoutPresetDomain(req muxrpc.LayoutPresetReques
 
 // --- Kill Pane (with Busy Safety Guard) ---
 
-func (m *WorkspaceManager) KillPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) KillPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -314,15 +320,16 @@ func (m *WorkspaceManager) KillPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKRe
 
 // --- Hide / Show / Toggle (Dodo Keep-Alive Companion Feature) ---
 
-func (m *WorkspaceManager) HidePaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) HidePaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
 	}
-	if err := m.hidePaneLocked(p); err != nil {
+	if err := m.Layouts().hidePaneLocked(p); err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, invalidControl(err.Error())
 	}
@@ -332,10 +339,11 @@ func (m *WorkspaceManager) HidePaneDomain(req muxrpc.TargetRequest) (muxrpc.OKRe
 	return muxrpc.OKResult{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
 }
 
-func (m *WorkspaceManager) ShowPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) ShowPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -347,13 +355,14 @@ func (m *WorkspaceManager) ShowPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKRe
 	return muxrpc.OKResult{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
 }
 
-func (m *WorkspaceManager) TogglePaneDomain(req muxrpc.ToggleRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) TogglePaneDomain(req muxrpc.ToggleRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	kind, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 	if !ok {
 		return muxrpc.OKResult{}, invalidControl("unknown pane kind " + req.Kind)
 	}
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	ws := mx.findWorkspaceByTargetLocked(req.Workspace)
 	if ws == nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, notFoundControl("workspace not found")
@@ -367,13 +376,13 @@ func (m *WorkspaceManager) TogglePaneDomain(req muxrpc.ToggleRequest) (muxrpc.OK
 		if p.tab != nil {
 			tabID = p.tab.ID
 		}
-		if err := m.hidePaneLocked(p); err != nil {
+		if err := m.Layouts().hidePaneLocked(p); err != nil {
 			m.mu.Unlock()
 			return muxrpc.OKResult{}, invalidControl(err.Error())
 		}
 		msg = "hidden"
 	} else {
-		p := m.openKindLocked(ws, kind)
+		p := m.Layouts().openKindLocked(ws, kind)
 		paneID = p.ID
 		paneUID = p.UID
 		if p.tab != nil {
@@ -397,10 +406,11 @@ func (m *WorkspaceManager) TogglePaneDomain(req muxrpc.ToggleRequest) (muxrpc.OK
 	}, nil
 }
 
-func (m *WorkspaceManager) RenamePaneDomain(req muxrpc.RenameRequest) (muxrpc.OKResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) RenamePaneDomain(req muxrpc.RenameRequest) (muxrpc.OKResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -413,10 +423,11 @@ func (m *WorkspaceManager) RenamePaneDomain(req muxrpc.RenameRequest) (muxrpc.OK
 	return muxrpc.OKResult{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
 }
 
-func (m *WorkspaceManager) RespawnPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) RespawnPaneDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -456,19 +467,20 @@ func (m *WorkspaceManager) RespawnPaneDomain(req muxrpc.TargetRequest) (muxrpc.O
 	return muxrpc.OKResult{OK: true, WorkspaceID: wsID, PaneID: paneID}, nil
 }
 
-func (m *WorkspaceManager) SwapPaneDomain(req muxrpc.SwapPaneRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) SwapPaneDomain(req muxrpc.SwapPaneRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	if strings.TrimSpace(req.Target) == "" {
 		return muxrpc.OKResult{}, invalidControl("swap-pane requires a target pane")
 	}
-	req.Source = m.preResolveAgentPredicate(req.Source)
-	req.Target = m.preResolveAgentPredicate(req.Target)
+	req.Source = mx.preResolveAgentPredicate(req.Source)
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.Lock()
-	wsA, pA, err := m.resolveTargetLocked(req.Source)
+	wsA, pA, err := mx.resolveTargetLocked(req.Source)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
 	}
-	wsB, pB, err := m.resolveTargetLocked(req.Target)
+	wsB, pB, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -481,8 +493,8 @@ func (m *WorkspaceManager) SwapPaneDomain(req muxrpc.SwapPaneRequest) (muxrpc.OK
 		m.mu.Unlock()
 		return muxrpc.OKResult{OK: true, WorkspaceID: wsA.ID, PaneID: pA.ID}, nil
 	}
-	m.ensureVisibleLocked(pA)
-	m.ensureVisibleLocked(pB)
+	m.Layouts().ensureVisibleLocked(pA)
+	m.Layouts().ensureVisibleLocked(pB)
 	leafA := pA.tab.Layout.FindLeaf(pA.ID)
 	leafB := pB.tab.Layout.FindLeaf(pB.ID)
 	if leafA == nil || leafB == nil {
@@ -514,7 +526,8 @@ func (m *WorkspaceManager) SwapPaneDomain(req muxrpc.SwapPaneRequest) (muxrpc.OK
 
 // --- Open File in Files Pane ---
 
-func (m *WorkspaceManager) OpenFileDomain(ctx context.Context, req muxrpc.OpenFileRequest) (muxrpc.OpenFileResult, error) {
+func (mx *muxService) OpenFileDomain(ctx context.Context, req muxrpc.OpenFileRequest) (muxrpc.OpenFileResult, error) {
+	m := mx.m
 	if strings.TrimSpace(req.Path) == "" {
 		return muxrpc.OpenFileResult{}, invalidControl("file path is required")
 	}
@@ -523,7 +536,7 @@ func (m *WorkspaceManager) OpenFileDomain(ctx context.Context, req muxrpc.OpenFi
 	var p *Pane
 	if strings.TrimSpace(req.Target) != "" {
 		var err error
-		ws, p, err = m.resolveTargetLocked(req.Target)
+		ws, p, err = mx.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.Unlock()
 			return muxrpc.OpenFileResult{}, err
@@ -536,7 +549,7 @@ func (m *WorkspaceManager) OpenFileDomain(ctx context.Context, req muxrpc.OpenFi
 		}
 	}
 	if p == nil || p.Kind != PaneFiles {
-		p = m.openKindLocked(ws, PaneFiles)
+		p = m.Layouts().openKindLocked(ws, PaneFiles)
 	} else {
 		m.focusPaneLocked(ws, p)
 	}
@@ -562,9 +575,10 @@ func (m *WorkspaceManager) OpenFileDomain(ctx context.Context, req muxrpc.OpenFi
 
 // --- Balance / Break / Join / Sync Input / Floating Popup ---
 
-func (m *WorkspaceManager) BalanceLayoutDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) BalanceLayoutDomain(req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Target)
+	ws := mx.findWorkspaceByTargetLocked(req.Target)
 	if ws == nil || ws.WorkspaceTab == nil || ws.Layout == nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, notFoundControl("workspace not found")
@@ -585,10 +599,11 @@ func (m *WorkspaceManager) BalanceLayoutDomain(req muxrpc.TargetRequest) (muxrpc
 	}, nil
 }
 
-func (m *WorkspaceManager) BreakPaneDomain(req muxrpc.BreakPaneRequest) (muxrpc.BreakPaneResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) BreakPaneDomain(req muxrpc.BreakPaneRequest) (muxrpc.BreakPaneResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.BreakPaneResult{}, err
@@ -596,7 +611,7 @@ func (m *WorkspaceManager) BreakPaneDomain(req muxrpc.BreakPaneRequest) (muxrpc.
 	wsID, paneID := ws.ID, p.ID
 	m.mu.RUnlock()
 
-	newTab, err := m.BreakPane(paneID, req.Title)
+	newTab, err := m.Layouts().BreakPane(paneID, req.Title)
 	if err != nil {
 		return muxrpc.BreakPaneResult{}, invalidControl(err.Error())
 	}
@@ -627,7 +642,7 @@ func (m *WorkspaceManager) BreakPaneDomain(req muxrpc.BreakPaneRequest) (muxrpc.
 				}
 			}
 			if pp := w.Panes[paneID]; pp != nil {
-				paneInfo, _ = m.paneInfoLocked(w, pp)
+				paneInfo, _ = mx.paneInfoLocked(w, pp)
 			}
 			break
 		}
@@ -641,19 +656,20 @@ func (m *WorkspaceManager) BreakPaneDomain(req muxrpc.BreakPaneRequest) (muxrpc.
 	}, nil
 }
 
-func (m *WorkspaceManager) JoinPaneDomain(req muxrpc.JoinPaneRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) JoinPaneDomain(req muxrpc.JoinPaneRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	if strings.TrimSpace(req.Source) == "" {
 		return muxrpc.OKResult{}, invalidControl("source pane target is required")
 	}
-	req.Source = m.preResolveAgentPredicate(req.Source)
-	req.Target = m.preResolveAgentPredicate(req.Target)
+	req.Source = mx.preResolveAgentPredicate(req.Source)
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
-	wsSrc, pSrc, err := m.resolveTargetLocked(req.Source)
+	wsSrc, pSrc, err := mx.resolveTargetLocked(req.Source)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.OKResult{}, err
 	}
-	_, pDst, err := m.resolveTargetLocked(req.Target)
+	_, pDst, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.OKResult{}, err
@@ -666,13 +682,13 @@ func (m *WorkspaceManager) JoinPaneDomain(req muxrpc.JoinPaneRequest) (muxrpc.OK
 	case "vertical", "v", "down", "up", "rows":
 		axis = SplitVertical
 	}
-	if err := m.JoinPane(srcID, dstID, axis, req.Ratio, req.Before); err != nil {
+	if err := m.Layouts().JoinPane(srcID, dstID, axis, req.Ratio, req.Before); err != nil {
 		return muxrpc.OKResult{}, invalidControl(err.Error())
 	}
 	paneRef := m.PaneRefByID(srcID)
 	tabID := 0
 	m.mu.RLock()
-	if _, sp, err := m.findPaneByIDLocked(srcID); err == nil && sp != nil && sp.tab != nil {
+	if _, sp, err := mx.findPaneByIDLocked(srcID); err == nil && sp != nil && sp.tab != nil {
 		tabID = sp.tab.ID
 	}
 	m.mu.RUnlock()
@@ -688,9 +704,10 @@ func (m *WorkspaceManager) JoinPaneDomain(req muxrpc.JoinPaneRequest) (muxrpc.OK
 	}, nil
 }
 
-func (m *WorkspaceManager) SyncInputDomain(req muxrpc.SyncInputRequest) (muxrpc.SyncInputResult, error) {
+func (mx *muxService) SyncInputDomain(req muxrpc.SyncInputRequest) (muxrpc.SyncInputResult, error) {
+	m := mx.m
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Target)
+	ws := mx.findWorkspaceByTargetLocked(req.Target)
 	if ws == nil || ws.WorkspaceTab == nil {
 		m.mu.Unlock()
 		return muxrpc.SyncInputResult{}, notFoundControl("workspace not found")
@@ -714,9 +731,10 @@ func (m *WorkspaceManager) SyncInputDomain(req muxrpc.SyncInputRequest) (muxrpc.
 	return resp, nil
 }
 
-func (m *WorkspaceManager) PopupDomain(req muxrpc.PopupRequest) (muxrpc.PopupResult, error) {
+func (mx *muxService) PopupDomain(req muxrpc.PopupRequest) (muxrpc.PopupResult, error) {
+	m := mx.m
 	m.mu.RLock()
-	ws := m.findWorkspaceByTargetLocked(req.Target)
+	ws := mx.findWorkspaceByTargetLocked(req.Target)
 	wsID := 0
 	if ws != nil {
 		wsID = ws.ID

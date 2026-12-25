@@ -253,17 +253,7 @@ func tabStatusLocked(ws *Workspace, tab *WorkspaceTab, index int) WorkspaceTabSt
 }
 
 func (m *WorkspaceManager) WorkspaceTabs() (workspaceID int, tabs []WorkspaceTabStatus) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		return 0, nil
-	}
-	tabs = make([]WorkspaceTabStatus, 0, len(ws.tabs))
-	for i, tab := range ws.tabs {
-		tabs = append(tabs, tabStatusLocked(ws, tab, i))
-	}
-	return ws.ID, tabs
+	return m.Queries().WorkspaceTabs()
 }
 
 // tabBaseTitleLocked derives the default (un-numbered) title from the tab's first pane.
@@ -371,104 +361,7 @@ func (m *WorkspaceManager) CycleWorkspaceTab(delta int) bool {
 
 // ActiveWorkspaceTabID returns the active workspace and tab IDs.
 func (m *WorkspaceManager) ActiveWorkspaceTabID() (workspaceID, tabID int) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		return 0, 0
-	}
-	return ws.ID, ws.WorkspaceTab.ID
-}
-
-// TabActivity reports whether closing tabID would stop a running agent turn or pending permission.
-func (m *WorkspaceManager) TabActivity(workspaceID, tabID int) (busy bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, ws := range m.workspaces {
-		if ws.ID != workspaceID {
-			continue
-		}
-		for _, tab := range ws.tabs {
-			if tab.ID == tabID {
-				for _, id := range tab.allPaneIDs() {
-					if paneBusy(ws.Panes[id]) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// WorkspaceActivity reports whether closing the workspace would stop a running agent turn or pending permission.
-func (m *WorkspaceManager) WorkspaceActivity(workspaceID int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, ws := range m.workspaces {
-		if ws.ID == workspaceID {
-			for _, p := range ws.Panes {
-				if paneBusy(p) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// CanHidePane reports whether paneID is currently visible and can be hidden
-// without leaving its tab with zero visible panes.
-func (m *WorkspaceManager) CanHidePane(paneID int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, ws := range m.workspaces {
-		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
-			return p.tab.hiddenIndex(paneID) < 0 && len(p.tab.Layout.LeafIDs()) > 1
-		}
-	}
-	return false
-}
-
-// CanClosePane reports whether paneID can currently be closed without closing
-// the sole remaining pane in the workspace.
-func (m *WorkspaceManager) CanClosePane(paneID int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, ws := range m.workspaces {
-		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
-			if p.tab.hiddenIndex(paneID) >= 0 || len(p.tab.Layout.LeafIDs()) > 1 || len(ws.tabs) > 1 {
-				return true
-			}
-			for _, h := range p.tab.Hidden {
-				if h != nil && ws.Panes[h.PaneID] != nil {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return false
-}
-
-// CanCloseWorkspaceTab reports whether closing tabID in workspaceID is allowed.
-func (m *WorkspaceManager) CanCloseWorkspaceTab(workspaceID, tabID int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ws, idx := m.findWorkspaceTabLocked(workspaceID, tabID)
-	return idx >= 0 && len(ws.tabs) > 1
-}
-
-// PaneBusy reports whether closing paneID would stop a running agent turn or pending agent permission.
-func (m *WorkspaceManager) PaneBusy(paneID int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, ws := range m.workspaces {
-		if p := ws.Panes[paneID]; p != nil {
-			return paneBusy(p)
-		}
-	}
-	return false
+	return m.Queries().ActiveWorkspaceTabID()
 }
 
 func paneBusy(p *Pane) bool {
@@ -489,10 +382,6 @@ func paneBusy(p *Pane) bool {
 	return false
 }
 
-func (m *WorkspaceManager) NewWorkspaceTab() {
-	m.NewWorkspaceTabWithKind(PaneAgent)
-}
-
 func (m *WorkspaceManager) NewWorkspaceTabWithKind(kind PaneKind) *Pane {
 	if kind == "" {
 		kind = PaneAgent
@@ -508,76 +397,6 @@ func (m *WorkspaceManager) NewWorkspaceTabWithKind(kind PaneKind) *Pane {
 		m.emitChange()
 	}
 	return p
-}
-
-// FocusOrOpenTabWithKind focuses an existing pane of kind in the active workspace
-// (searching the active tab first, then other tabs, restoring hidden panes if needed)
-// or opens a new workspace tab for kind. prevTabID is non-zero when switching from
-// a different tab so callers can offer an Esc-to-return flow.
-func (m *WorkspaceManager) FocusOrOpenTabWithKind(kind PaneKind) (pane *Pane, prevTabID int, openedNewTab bool) {
-	if kind == "" {
-		kind = PaneAgent
-	}
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return nil, 0, false
-	}
-	curTab := ws.WorkspaceTab
-	curTabID := 0
-	if curTab != nil {
-		curTabID = curTab.ID
-	}
-
-	findInTab := func(tab *WorkspaceTab) *Pane {
-		if tab == nil {
-			return nil
-		}
-		for _, id := range tab.Layout.LeafIDs() {
-			if p := ws.Panes[id]; p != nil && p.Kind == kind {
-				return p
-			}
-		}
-		if idx := tab.hiddenIndexByKind(kind); idx >= 0 {
-			if p := ws.Panes[tab.Hidden[idx].PaneID]; p != nil {
-				m.ensureVisibleLocked(p)
-				return p
-			}
-		}
-		return nil
-	}
-
-	if p := findInTab(curTab); p != nil {
-		if curTab.ZoomedPaneID != 0 && curTab.ZoomedPaneID != p.ID {
-			curTab.ZoomedPaneID = 0
-		}
-		curTab.ActivePaneID = p.ID
-		m.mu.Unlock()
-		m.emitChange()
-		return p, 0, false
-	}
-
-	for _, tab := range ws.tabs {
-		if tab == curTab {
-			continue
-		}
-		if p := findInTab(tab); p != nil {
-			ws.WorkspaceTab = tab
-			if tab.ZoomedPaneID != 0 && tab.ZoomedPaneID != p.ID {
-				tab.ZoomedPaneID = 0
-			}
-			tab.ActivePaneID = p.ID
-			m.mu.Unlock()
-			m.emitChange()
-			return p, curTabID, false
-		}
-	}
-
-	p := m.newWorkspaceTabLocked(ws, kind)
-	m.mu.Unlock()
-	m.emitChange()
-	return p, curTabID, true
 }
 
 func (m *WorkspaceManager) SwitchWorkspaceTab(workspaceID, tabID int) bool {

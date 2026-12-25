@@ -19,23 +19,24 @@ import (
 
 // ExecCommandDomain runs a shell command either directly in the workspace CWD
 // or inside an interactive terminal pane.
-func (m *WorkspaceManager) ExecCommandDomain(ctx context.Context, req muxrpc.ExecRequest) (muxrpc.ExecResult, error) {
+func (mx *muxService) ExecCommandDomain(ctx context.Context, req muxrpc.ExecRequest) (muxrpc.ExecResult, error) {
+	m := mx.m
 	if strings.TrimSpace(req.Command) == "" {
 		return muxrpc.ExecResult{}, invalidControl("command is required")
 	}
 	if req.InPane {
-		return m.execCommandInPane(ctx, req)
+		return mx.execCommandInPane(ctx, req)
 	}
 
 	if strings.TrimSpace(req.Target) != "" {
-		req.Target = m.preResolveAgentPredicate(req.Target)
+		req.Target = mx.preResolveAgentPredicate(req.Target)
 	}
 	m.mu.RLock()
 	var ws *Workspace
 	var p *Pane
 	var err error
 	if strings.TrimSpace(req.Target) != "" {
-		ws, p, err = m.resolveTargetLocked(req.Target)
+		ws, p, err = mx.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.RUnlock()
 			return muxrpc.ExecResult{}, err
@@ -100,7 +101,8 @@ func (m *WorkspaceManager) ExecCommandDomain(ctx context.Context, req muxrpc.Exe
 	}, nil
 }
 
-func (m *WorkspaceManager) execCommandInPane(ctx context.Context, req muxrpc.ExecRequest) (muxrpc.ExecResult, error) {
+func (mx *muxService) execCommandInPane(ctx context.Context, req muxrpc.ExecRequest) (muxrpc.ExecResult, error) {
+	m := mx.m
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 60 * time.Second
@@ -109,7 +111,7 @@ func (m *WorkspaceManager) execCommandInPane(ctx context.Context, req muxrpc.Exe
 	deadline := start.Add(timeout)
 
 	if strings.TrimSpace(req.Target) != "" {
-		req.Target = m.preResolveAgentPredicate(req.Target)
+		req.Target = mx.preResolveAgentPredicate(req.Target)
 	}
 	m.mu.Lock()
 	var ws *Workspace
@@ -117,7 +119,7 @@ func (m *WorkspaceManager) execCommandInPane(ctx context.Context, req muxrpc.Exe
 	var err error
 	created := false
 	if strings.TrimSpace(req.Target) != "" {
-		ws, p, err = m.resolveTargetLocked(req.Target)
+		ws, p, err = mx.resolveTargetLocked(req.Target)
 		if err != nil {
 			if !req.Create {
 				m.mu.Unlock()
@@ -176,7 +178,7 @@ func (m *WorkspaceManager) execCommandInPane(ctx context.Context, req muxrpc.Exe
 		// Wait briefly for the newly spawned shell's startup scripts to finish and reach prompt.
 		initTimeout := min(time.Until(deadline), 3*time.Second)
 		if initTimeout > 0 {
-			_, _ = m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
+			_, _ = mx.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 				Target:    targetSpec,
 				Idle:      true,
 				TimeoutMs: int(initTimeout / time.Millisecond),
@@ -212,7 +214,7 @@ func (m *WorkspaceManager) execCommandInPane(ctx context.Context, req muxrpc.Exe
 	var lastCap muxrpc.CaptureResult
 	haveCap := false
 	for {
-		cap, err := m.CapturePaneDomain(muxrpc.CaptureRequest{
+		cap, err := mx.CapturePaneDomain(muxrpc.CaptureRequest{
 			Target:          targetSpec,
 			ScrollbackLines: 2000,
 			JoinWrapped:     true,

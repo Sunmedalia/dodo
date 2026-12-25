@@ -77,7 +77,7 @@ func TestWorkspaceTabsKeepPaneOperationsInTheirLayouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr.ToggleZoom()
-	mgr.NewWorkspaceTab()
+	mgr.NewWorkspaceTabWithKind(PaneAgent)
 	second := ws.WorkspaceTab
 	if second == first || ws.ActivePane() == agent || len(ws.Layout.LeafIDs()) != 1 {
 		t.Fatal("expected an independent tab with its own Agent")
@@ -152,7 +152,7 @@ func TestWorkspaceManagerCompanionAndMuxRPC(t *testing.T) {
 	if len(ws.Layout.LeafIDs()) != 1 || ws.ActivePane().Kind != PaneAgent {
 		t.Fatalf("expected toggle to hide companion and return to agent")
 	}
-	if ws.Panes[fp.ID] != fp || mgr.PaneState(PaneFiles) != PaneHidden {
+	if ws.Panes[fp.ID] != fp || mgr.Queries().PaneState(PaneFiles) != PaneHidden {
 		t.Fatalf("hidden Files pane should stay alive")
 	}
 
@@ -213,7 +213,7 @@ func TestHidePaneKeepsResourcesAndRestoresInPlace(t *testing.T) {
 		t.Fatal("expected TogglePane to focus visible terminal first")
 	}
 	mgr.TogglePane(PaneTerminal)
-	if mgr.PaneState(PaneTerminal) != PaneHidden || ws.Panes[term.ID] != term || ws.ActivePaneID != diff.ID {
+	if mgr.Queries().PaneState(PaneTerminal) != PaneHidden || ws.Panes[term.ID] != term || ws.ActivePaneID != diff.ID {
 		t.Fatalf("terminal should be hidden but alive, focus on its sibling; active=%d", ws.ActivePaneID)
 	}
 	if got := ws.Layout.LeafIDs(); len(got) != 2 {
@@ -247,7 +247,7 @@ func TestHidePaneKeepsResourcesAndRestoresInPlace(t *testing.T) {
 	if err := mgr.ClosePane(diff.ID); err != nil {
 		t.Fatal(err)
 	}
-	mgr.TogglePaneVisibility(PaneTerminal)
+	mgr.Layouts().TogglePaneVisibility(PaneTerminal)
 	if got := ws.Layout.LeafIDs(); len(got) != 2 || got[1] != term.ID {
 		t.Fatalf("expected fallback placement, got %v", got)
 	}
@@ -257,7 +257,7 @@ func TestHidePaneKeepsResourcesAndRestoresInPlace(t *testing.T) {
 	if err := mgr.ClosePane(term.ID); err != nil || ws.Panes[term.ID] != nil || len(ws.Hidden) != 0 {
 		t.Fatalf("closing a hidden pane should remove it, err=%v", err)
 	}
-	mgr.NewWorkspaceTab()
+	mgr.NewWorkspaceTabWithKind(PaneAgent)
 	second := ws.WorkspaceTab
 	mgr.TogglePane(PaneFiles)
 	files := ws.ActivePane()
@@ -275,8 +275,8 @@ func TestWorkspaceTabTitlesAndCycling(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	ws := mgr.ActiveWorkspace()
 	first := ws.WorkspaceTab
-	mgr.NewWorkspaceTab()
-	mgr.NewWorkspaceTab()
+	mgr.NewWorkspaceTabWithKind(PaneAgent)
+	mgr.NewWorkspaceTabWithKind(PaneAgent)
 	if mgr.CycleWorkspaceTab(1); ws.WorkspaceTab != first {
 		t.Fatal("next tab should wrap to the first")
 	}
@@ -395,19 +395,19 @@ func TestAddTerminalTabRestoresHiddenAndSpawnsNewTab(t *testing.T) {
 	if termPane == nil || len(termPane.Terms) != 1 {
 		t.Fatalf("expected 1 terminal tab initially, got %v", termPane)
 	}
-	if err := mgr.HideActivePane(); err != nil {
+	if err := mgr.Layouts().HideActivePane(); err != nil {
 		t.Fatalf("HideActivePane: %v", err)
 	}
-	if mgr.PaneState(PaneTerminal) != PaneHidden {
-		t.Fatalf("expected terminal to be hidden, got %v", mgr.PaneState(PaneTerminal))
+	if mgr.Queries().PaneState(PaneTerminal) != PaneHidden {
+		t.Fatalf("expected terminal to be hidden, got %v", mgr.Queries().PaneState(PaneTerminal))
 	}
 
-	tab := mgr.AddTerminalTab()
+	tab := mgr.AddTerminalTabIn(0, 0)
 	if tab == nil {
 		t.Fatal("expected AddTerminalTab to create a new terminal tab")
 	}
-	if mgr.PaneState(PaneTerminal) != PaneVisible {
-		t.Fatalf("expected terminal to be restored visible, got %v", mgr.PaneState(PaneTerminal))
+	if mgr.Queries().PaneState(PaneTerminal) != PaneVisible {
+		t.Fatalf("expected terminal to be restored visible, got %v", mgr.Queries().PaneState(PaneTerminal))
 	}
 	if len(termPane.Terms) != 2 {
 		t.Fatalf("expected 2 terminal tabs after AddTerminalTab on hidden terminal, got %d", len(termPane.Terms))
@@ -453,7 +453,7 @@ func TestFocusOrOpenTabWithKind(t *testing.T) {
 	defer mgr.Close()
 
 	wsID, tab1ID := mgr.ActiveWorkspaceTabID()
-	p1, prevID, opened := mgr.FocusOrOpenTabWithKind(PaneInbox)
+	p1, _, prevID, opened := mgr.FocusOrOpenTabWithKindIn(0, 0, PaneInbox, true)
 	if p1 == nil || p1.Kind != PaneInbox || !opened || prevID != tab1ID {
 		t.Fatalf("expected new Inbox tab from tab %d, got pane=%+v prev=%d opened=%v", tab1ID, p1, prevID, opened)
 	}
@@ -463,7 +463,7 @@ func TestFocusOrOpenTabWithKind(t *testing.T) {
 	}
 
 	// Calling again while already on Inbox focuses in place without duplicating tabs.
-	p2, prevID2, opened2 := mgr.FocusOrOpenTabWithKind(PaneInbox)
+	p2, _, prevID2, opened2 := mgr.FocusOrOpenTabWithKindIn(0, 0, PaneInbox, true)
 	if p2 != p1 || opened2 || prevID2 != 0 {
 		t.Fatalf("expected FocusOrOpenTabWithKind to reuse active Inbox pane, got pane=%+v prev=%d opened=%v", p2, prevID2, opened2)
 	}
@@ -472,7 +472,7 @@ func TestFocusOrOpenTabWithKind(t *testing.T) {
 	if !mgr.SwitchWorkspaceTab(wsID, tab1ID) {
 		t.Fatal("failed switching back to tab 1")
 	}
-	p3, prevID3, opened3 := mgr.FocusOrOpenTabWithKind(PaneInbox)
+	p3, _, prevID3, opened3 := mgr.FocusOrOpenTabWithKindIn(0, 0, PaneInbox, true)
 	if p3 != p1 || opened3 || prevID3 != tab1ID {
 		t.Fatalf("expected switch to existing Inbox tab from tab %d, got pane=%+v prev=%d opened=%v", tab1ID, p3, prevID3, opened3)
 	}
@@ -627,19 +627,19 @@ func TestCanHidePaneAndFullscreenZoomInvariants(t *testing.T) {
 	agent := ws.ActivePane()
 
 	// Single pane in single tab: neither closable nor hideable.
-	if mgr.CanHidePane(agent.ID) {
+	if mgr.Queries().CanHidePane(agent.ID) {
 		t.Fatal("sole pane must not be hideable")
 	}
-	if mgr.CanClosePane(agent.ID) {
+	if mgr.Queries().CanClosePane(agent.ID) {
 		t.Fatal("sole pane in sole tab must not be closable")
 	}
 
 	// Open second tab -> sole pane in tab 2 is closable (closes tab), but still not hideable.
 	secondPane := mgr.NewWorkspaceTabWithKind(PaneTerminal)
-	if !mgr.CanClosePane(secondPane.ID) {
+	if !mgr.Queries().CanClosePane(secondPane.ID) {
 		t.Fatal("sole pane in multi-tab workspace should be closable")
 	}
-	if mgr.CanHidePane(secondPane.ID) {
+	if mgr.Queries().CanHidePane(secondPane.ID) {
 		t.Fatal("sole visible pane in tab 2 must not be hideable")
 	}
 
@@ -649,7 +649,7 @@ func TestCanHidePaneAndFullscreenZoomInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !mgr.CanHidePane(secondPane.ID) || !mgr.CanHidePane(thirdPane.ID) {
+	if !mgr.Queries().CanHidePane(secondPane.ID) || !mgr.Queries().CanHidePane(thirdPane.ID) {
 		t.Fatal("expected both split panes hideable")
 	}
 	if _, err := mgr.muxZoom(daemon.MuxZoomRequest{Target: mgr.PaneRefByID(secondPane.ID), Mode: "on"}); err != nil {

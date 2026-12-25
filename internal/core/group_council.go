@@ -180,8 +180,8 @@ func normalizeUniqueAliases(raw []string) []string {
 // If any stage fails to gather enough replies, hits budget/deadline limits, or
 // is cancelled via /stop, a SenderSystem notice is posted and subsequent stages
 // are gracefully skipped.
-func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest) (CouncilResult, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) StartCouncil(ctx context.Context, req CouncilRequest) (CouncilResult, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return CouncilResult{}, err
 	}
@@ -250,7 +250,7 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 	stage1Res, err := eng.PostMessage(group.PostInput{
 		GroupRef:         g.ID,
 		SenderType:       group.SenderHuman,
-		SenderAlias:      m.EffectiveUserName(),
+		SenderAlias:      s.mgr.EffectiveUserName(),
 		Intent:           group.IntentCouncil,
 		Targets:          reviewers,
 		ForceIndependent: true,
@@ -416,7 +416,7 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			return
 		}
 		if councilCtx.Err() != nil {
-			_, _ = m.StopRoundDispatches(stage1Res.Group.ID, rootCode, "")
+			_, _ = s.StopRoundDispatches(stage1Res.Group.ID, rootCode, "")
 			checkTransition("stage 2")
 			return
 		}
@@ -482,7 +482,7 @@ func (m *WorkspaceManager) StartCouncil(ctx context.Context, req CouncilRequest)
 			return
 		}
 		if councilCtx.Err() != nil {
-			_, _ = m.StopRoundDispatches(stage1Res.Group.ID, rootCode, "")
+			_, _ = s.StopRoundDispatches(stage1Res.Group.ID, rootCode, "")
 			checkTransition("stage 3")
 			return
 		}

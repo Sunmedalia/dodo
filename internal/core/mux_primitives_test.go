@@ -64,7 +64,7 @@ func TestBreakJoinSwapSyncAndPopupPrimitivesAndRPC(t *testing.T) {
 	}
 
 	// Swap cycle via public API
-	if !mgr.SwapActivePaneCycle(1) {
+	if !mgr.Layouts().SwapActivePaneCycle(1) {
 		t.Fatal("SwapActivePaneCycle failed")
 	}
 	leaves := ws.Layout.LeafIDs()
@@ -198,7 +198,7 @@ func TestMovePaneToRootSplitIn(t *testing.T) {
 	tabID := ws.WorkspaceTab.ID
 
 	// Promote C from nested right-bottom [A | (B / C)] to full-width bottom [(A | B) / C].
-	if _, err := mgr.MovePaneToRootSplitIn(pC.ID, ws.ID, tabID, SplitVertical, 0.65, false, true); err != nil {
+	if _, err := mgr.Layouts().MovePaneToRootSplitIn(pC.ID, ws.ID, tabID, SplitVertical, 0.65, false, true); err != nil {
 		t.Fatalf("MovePaneToRootSplitIn bottom: %v", err)
 	}
 	root := ws.WorkspaceTab.Layout
@@ -213,7 +213,7 @@ func TestMovePaneToRootSplitIn(t *testing.T) {
 	}
 
 	// Promote C to full-height left [C | (A | B)].
-	if _, err := mgr.MovePaneToRootSplitIn(pC.ID, ws.ID, tabID, SplitHorizontal, 0.35, true, true); err != nil {
+	if _, err := mgr.Layouts().MovePaneToRootSplitIn(pC.ID, ws.ID, tabID, SplitHorizontal, 0.35, true, true); err != nil {
 		t.Fatalf("MovePaneToRootSplitIn left: %v", err)
 	}
 	root = ws.WorkspaceTab.Layout
@@ -223,7 +223,7 @@ func TestMovePaneToRootSplitIn(t *testing.T) {
 
 	// Single-pane tab cannot root-split its sole leaf.
 	soloPane := mgr.NewWorkspaceTabWithKind(PaneTerminal)
-	if _, err := mgr.MovePaneToRootSplitIn(soloPane.ID, ws.ID, ws.WorkspaceTab.ID, SplitHorizontal, 0.5, false, true); err == nil {
+	if _, err := mgr.Layouts().MovePaneToRootSplitIn(soloPane.ID, ws.ID, ws.WorkspaceTab.ID, SplitHorizontal, 0.5, false, true); err == nil {
 		t.Fatal("expected error root-splitting sole visible pane of a tab")
 	}
 }
@@ -243,7 +243,7 @@ func TestMergeTabIntoPaneIn(t *testing.T) {
 	// 1. Single-pane tab merged into tab1's pane A on the right.
 	pB := mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	tab2ID := ws.WorkspaceTab.ID
-	if _, err := mgr.MergeTabIntoPaneIn(ws.ID, tab2ID, tab1.ID, pA.ID, SplitHorizontal, 0.50, false, true); err != nil {
+	if _, err := mgr.Layouts().MergeTabIntoPaneIn(ws.ID, tab2ID, tab1.ID, pA.ID, SplitHorizontal, 0.50, false, true); err != nil {
 		t.Fatalf("MergeTabIntoPaneIn single-pane: %v", err)
 	}
 	if _, tabs := mgr.WorkspaceTabs(); len(tabs) != 1 {
@@ -270,7 +270,7 @@ func TestMergeTabIntoPaneIn(t *testing.T) {
 	if err := mgr.HidePane(pE.ID); err != nil {
 		t.Fatalf("expected HidePane(pE) to succeed: %v", err)
 	}
-	if _, err := mgr.MergeTabIntoPaneIn(ws.ID, tab3ID, tab1.ID, pB.ID, SplitVertical, 0.50, false, true); err != nil {
+	if _, err := mgr.Layouts().MergeTabIntoPaneIn(ws.ID, tab3ID, tab1.ID, pB.ID, SplitVertical, 0.50, false, true); err != nil {
 		t.Fatalf("MergeTabIntoPaneIn multi-pane: %v", err)
 	}
 	if _, tabs := mgr.WorkspaceTabs(); len(tabs) != 1 {
@@ -289,7 +289,7 @@ func TestMergeTabIntoPaneIn(t *testing.T) {
 	// 3. Root-level merge (dstPaneID == 0) wraps tab1's root on top.
 	pF := mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	tab4ID := ws.WorkspaceTab.ID
-	if _, err := mgr.MergeTabIntoPaneIn(ws.ID, tab4ID, tab1.ID, 0, SplitVertical, 0.35, true, true); err != nil {
+	if _, err := mgr.Layouts().MergeTabIntoPaneIn(ws.ID, tab4ID, tab1.ID, 0, SplitVertical, 0.35, true, true); err != nil {
 		t.Fatalf("MergeTabIntoPaneIn root: %v", err)
 	}
 	if tab1.Layout.Axis != SplitVertical || tab1.Layout.Left == nil || !tab1.Layout.Left.IsLeaf() || tab1.Layout.Left.PaneID != pF.ID {

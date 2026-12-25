@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane, error) {
+func (mx *muxService) resolveTargetLocked(target string) (*Workspace, *Pane, error) {
+	m := mx.m
 	t := strings.TrimSpace(target)
 	low := strings.ToLower(t)
 
@@ -23,20 +24,20 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	}
 
 	// 1.1 Canonical opaque entity UIDs: pn_<hex>, tb_<hex>, ws_<hex>.
-	if ws, p, matched, err := m.resolveOpaqueUIDLocked(t); matched {
+	if ws, p, matched, err := mx.resolveOpaqueUIDLocked(t); matched {
 		return ws, p, err
 	}
 
 	// 1.2 Canonical scoped stable handles: w<N>:t<N>:p<N>, w<N>:t<N>, w<N>.
 	if ref, ok := ParseScopedRef(t); ok {
-		return m.resolveScopedRefLocked(ref)
+		return mx.resolveScopedRefLocked(ref)
 	}
 
 	// 2. Relative / directional targets (tmux & WezTerm style).
 	switch low {
 	case "last", "{last}":
 		if m.lastPaneID > 0 {
-			if ws, p, err := m.findPaneByIDLocked(m.lastPaneID); err == nil {
+			if ws, p, err := mx.findPaneByIDLocked(m.lastPaneID); err == nil {
 				return ws, p, nil
 			}
 		}
@@ -91,7 +92,7 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	}
 
 	// 3. Predicate selectors (Kitty-inspired): uid:<id>, ref:<ref>, agent:<id>, title:<substr>, cwd:<substr>, state:<busy|idle|perm|hidden|exited>, kind:<k>.
-	if ws, p, matched, err := m.resolvePredicateTargetLocked(t); matched {
+	if ws, p, matched, err := mx.resolvePredicateTargetLocked(t); matched {
 		return ws, p, err
 	}
 
@@ -99,11 +100,11 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	if colon := strings.IndexByte(t, ':'); colon >= 0 {
 		wsPart := strings.TrimSpace(t[:colon])
 		panePart := strings.TrimSpace(t[colon+1:])
-		ws := m.findWorkspaceByTargetLocked(wsPart)
+		ws := mx.findWorkspaceByTargetLocked(wsPart)
 		if ws == nil {
 			return nil, nil, notFoundControl("workspace " + wsPart + " not found")
 		}
-		return m.resolvePaneInWorkspaceLocked(ws, panePart)
+		return mx.resolvePaneInWorkspaceLocked(ws, panePart)
 	}
 
 	// 5. Pane kind alias (searches active tab visible -> active tab hidden -> other tabs -> other workspaces).
@@ -122,7 +123,7 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	}
 
 	// 6. Workspace target (canonical wN, ws_<hex>, title, or branch).
-	if ws := m.findWorkspaceByTargetLocked(t); ws != nil {
+	if ws := mx.findWorkspaceByTargetLocked(t); ws != nil {
 		if p := ws.ActivePane(); p != nil {
 			return ws, p, nil
 		}
@@ -141,12 +142,12 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 		return nil, nil, invalidControl(fmt.Sprintf("unscoped tab ref %q requires a workspace scope (e.g. w1:%s)", t, t))
 	}
 	if ws := m.activeWorkspaceLocked(); ws != nil {
-		if p := m.findPaneByTitleInWorkspaceLocked(ws, t); p != nil {
+		if p := mx.findPaneByTitleInWorkspaceLocked(ws, t); p != nil {
 			return ws, p, nil
 		}
 	}
 	for _, ws := range m.workspaces {
-		if p := m.findPaneByTitleInWorkspaceLocked(ws, t); p != nil {
+		if p := mx.findPaneByTitleInWorkspaceLocked(ws, t); p != nil {
 			return ws, p, nil
 		}
 	}
@@ -154,7 +155,8 @@ func (m *WorkspaceManager) resolveTargetLocked(target string) (*Workspace, *Pane
 	return nil, nil, notFoundControl("target " + t + " not found")
 }
 
-func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane, bool, error) {
+func (mx *muxService) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane, bool, error) {
+	m := mx.m
 	s := strings.TrimSpace(raw)
 	if ValidEntityUID(s, UIDPrefixPane) {
 		for _, ws := range m.workspaces {
@@ -180,7 +182,7 @@ func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane
 						p, err := tabActivePaneLocked(ws, tab)
 						return ws, p, true, err
 					}
-					rws, p, err := m.resolvePaneInTabLocked(ws, tab, panePart)
+					rws, p, err := mx.resolvePaneInTabLocked(ws, tab, panePart)
 					return rws, p, true, err
 				}
 			}
@@ -202,7 +204,8 @@ func (m *WorkspaceManager) resolveOpaqueUIDLocked(raw string) (*Workspace, *Pane
 	return nil, nil, false, nil
 }
 
-func (m *WorkspaceManager) resolveScopedRefLocked(ref ScopedRef) (*Workspace, *Pane, error) {
+func (mx *muxService) resolveScopedRefLocked(ref ScopedRef) (*Workspace, *Pane, error) {
+	m := mx.m
 	var ws *Workspace
 	for _, cand := range m.workspaces {
 		if cand.ID == ref.WorkspaceID {
@@ -239,7 +242,8 @@ func (m *WorkspaceManager) resolveScopedRefLocked(ref ScopedRef) (*Workspace, *P
 	}
 }
 
-func (m *WorkspaceManager) findPaneByIDLocked(id int) (*Workspace, *Pane, error) {
+func (mx *muxService) findPaneByIDLocked(id int) (*Workspace, *Pane, error) {
+	m := mx.m
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[id]; p != nil {
 			return ws, p, nil
@@ -248,7 +252,8 @@ func (m *WorkspaceManager) findPaneByIDLocked(id int) (*Workspace, *Pane, error)
 	return nil, nil, notFoundControl(fmt.Sprintf("pane p%d not found", id))
 }
 
-func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *Pane, bool, error) {
+func (mx *muxService) resolvePredicateTargetLocked(t string) (*Workspace, *Pane, bool, error) {
+	m := mx.m
 	colon := strings.IndexByte(t, ':')
 	if colon <= 0 {
 		return nil, nil, false, nil
@@ -267,7 +272,7 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 		if strings.ContainsAny(val, ":.") {
 			return nil, nil, true, invalidControl("invalid uid " + val)
 		}
-		ws, p, matched, err := m.resolveOpaqueUIDLocked(val)
+		ws, p, matched, err := mx.resolveOpaqueUIDLocked(val)
 		if matched {
 			return ws, p, true, err
 		}
@@ -278,7 +283,7 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 		if !ok {
 			return nil, nil, true, invalidControl("invalid scoped ref " + val)
 		}
-		ws, p, err := m.resolveScopedRefLocked(ref)
+		ws, p, err := mx.resolveScopedRefLocked(ref)
 		return ws, p, true, err
 	}
 	valLow := strings.ToLower(val)
@@ -301,7 +306,7 @@ func (m *WorkspaceManager) resolvePredicateTargetLocked(t string) (*Workspace, *
 				if p == nil {
 					continue
 				}
-				info, _ := m.paneInfoLocked(ws, p)
+				info, _ := mx.paneInfoLocked(ws, p)
 				switch prefix {
 				case "kind":
 					if k, ok := NormalizePaneKind(valLow); ok && p.Kind == k {
@@ -372,7 +377,7 @@ func tabActivePaneLocked(ws *Workspace, tab *WorkspaceTab) (*Pane, error) {
 	return nil, notFoundControl("tab has no panes")
 }
 
-func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceTab, panePart string) (*Workspace, *Pane, error) {
+func (mx *muxService) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceTab, panePart string) (*Workspace, *Pane, error) {
 	if panePart == "" || strings.EqualFold(panePart, "active") {
 		p, err := tabActivePaneLocked(ws, tab)
 		return ws, p, err
@@ -415,7 +420,7 @@ func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceT
 	low := strings.ToLower(panePart)
 	for _, id := range tab.allPaneIDs() {
 		if p := ws.Panes[id]; p != nil {
-			info, _ := m.paneInfoLocked(ws, p)
+			info, _ := mx.paneInfoLocked(ws, p)
 			if strings.EqualFold(info.Title, panePart) || (len(low) >= 2 && strings.Contains(strings.ToLower(info.Title), low)) {
 				return ws, p, nil
 			}
@@ -424,7 +429,7 @@ func (m *WorkspaceManager) resolvePaneInTabLocked(ws *Workspace, tab *WorkspaceT
 	return nil, nil, notFoundControl("pane " + panePart + " not found in tab")
 }
 
-func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart string) (*Workspace, *Pane, error) {
+func (mx *muxService) resolvePaneInWorkspaceLocked(ws *Workspace, panePart string) (*Workspace, *Pane, error) {
 	if panePart == "" || strings.EqualFold(panePart, "active") {
 		p := ws.ActivePane()
 		if p == nil {
@@ -459,9 +464,9 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		if isAllDigits(tabPart) {
 			return nil, nil, invalidControl(fmt.Sprintf("bare numeric tab target %q is not supported; use %s:t<N>", tabPart, ws.ScopeRef()))
 		}
-		tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart)
+		tb, err := mx.findTabInWorkspaceStrictLocked(ws, tabPart)
 		if err == nil && tb != nil {
-			return m.resolvePaneInTabLocked(ws, tb, rest)
+			return mx.resolvePaneInTabLocked(ws, tb, rest)
 		}
 		if isExplicitTabLocator(tabPart) || (err != nil && strings.Contains(err.Error(), "ambiguous")) {
 			return nil, nil, err
@@ -492,21 +497,21 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 		tabPart := strings.TrimSpace(panePart[:dot])
 		rest := strings.TrimSpace(panePart[dot+1:])
 		if isAllDigits(tabPart) {
-			if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
+			if p := mx.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
 				return ws, p, nil
 			}
 			return nil, nil, invalidControl(fmt.Sprintf("bare numeric tab target %q is not supported; use %s:t<N>", tabPart, ws.ScopeRef()))
 		}
-		tb, err := m.findTabInWorkspaceStrictLocked(ws, tabPart)
+		tb, err := mx.findTabInWorkspaceStrictLocked(ws, tabPart)
 		if err != nil {
 			if !isExplicitTabLocator(tabPart) && !strings.Contains(err.Error(), "ambiguous") {
-				if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
+				if p := mx.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
 					return ws, p, nil
 				}
 			}
 			return nil, nil, err
 		}
-		return m.resolvePaneInTabLocked(ws, tb, rest)
+		return mx.resolvePaneInTabLocked(ws, tb, rest)
 	}
 
 	// Kind alias.
@@ -522,12 +527,12 @@ func (m *WorkspaceManager) resolvePaneInWorkspaceLocked(ws *Workspace, panePart 
 	}
 
 	// Pane title match.
-	if p := m.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
+	if p := mx.findPaneByTitleInWorkspaceLocked(ws, panePart); p != nil {
 		return ws, p, nil
 	}
 
 	// Fallback: unique tab title match inside workspace (e.g. "w1:logs").
-	if tb, err := m.findTabInWorkspaceStrictLocked(ws, panePart); err == nil && tb != nil {
+	if tb, err := mx.findTabInWorkspaceStrictLocked(ws, panePart); err == nil && tb != nil {
 		p, pErr := tabActivePaneLocked(ws, tb)
 		return ws, p, pErr
 	}

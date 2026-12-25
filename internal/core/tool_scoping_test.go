@@ -121,7 +121,7 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 
 	// 2. Dispatched worker native session (DODO_DISPATCH_ID=dp_1):
 	//    has WorkerReport, NoticeAck, WorkerList, TaskStatus, TaskWait and NO Group* tools.
-	workerPane, _ := mgr.newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{
+	workerPane, _ := mgr.Layouts().newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{
 		Title:    "worker",
 		ExtraEnv: []string{"DODO_DISPATCH_ID=dp_1"},
 	})
@@ -166,7 +166,7 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGroupMember peer: %v", err)
 	}
-	peerPane := mgr.PaneReferences()[mgr.WorkerPaneID(peerMem.PaneUID)]
+	peerPane := mgr.Queries().PaneReferences()[mgr.WorkerPaneID(peerMem.PaneUID)]
 	if peerPane == nil || peerPane.Agent == nil {
 		t.Fatal("missing peer PaneAgent")
 	}
@@ -204,7 +204,7 @@ func TestToolScopingStandaloneWorkerAndGroupSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGroupMember lead: %v", err)
 	}
-	adminPane := mgr.PaneReferences()[mgr.WorkerPaneID(adminMem.PaneUID)]
+	adminPane := mgr.Queries().PaneReferences()[mgr.WorkerPaneID(adminMem.PaneUID)]
 	if adminPane == nil || adminPane.Agent == nil {
 		t.Fatal("missing admin PaneAgent")
 	}
@@ -318,7 +318,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 
 	// Toggling admin off on g1 still leaves pane admin because it is admin in g2.
 	off := false
-	if _, err := mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+	if _, err := mgr.Groups().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:  g1.ID,
 		Member: mem1.ID,
 		Admin:  &off,
@@ -332,7 +332,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	// Toggling admin off on g2 updates ToolScope() to isAdmin=false without busting active cache mid-session.
 	cs := cr.sess.(ConfigurableSession)
 	activeBefore, _ := cs.ToolNames()
-	if _, err := mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+	if _, err := mgr.Groups().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:  g2.ID,
 		Member: mem2.ID,
 		Admin:  &off,
@@ -354,7 +354,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	cfgNoMCP.AgentSecrets = map[string]string{"openai": "sk-test"}
 	ctrl := NewAgentController(t.TempDir(), cfgNoMCP, nil, nil, nil)
 	ctrl.SetProviderFactory(providerFn)
-	ctrl.orchestrationTools = mgr.workerTools("pn_manual", []string{"DODO_DISPATCH_ID=dp_9"})
+	ctrl.orchestrationTools = mgr.Orchestration().workerTools("pn_manual", []string{"DODO_DISPATCH_ID=dp_9"})
 	ctrl.SetMuxHooks([]string{"DODO_DISPATCH_ID=dp_9"}, nil)
 	initManual, err := ctrl.openBackendRunner(context.Background(), "")
 	if err != nil {
@@ -371,7 +371,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	standaloneCap := &captureScopeProvider{}
 	standaloneTurn := NewAgentController(t.TempDir(), cfgNoMCP, nil, nil, nil)
 	defer standaloneTurn.Close()
-	standaloneTurn.orchestrationTools = append(mgr.workerTools("pn_turn", nil), mgr.groupTools("pn_turn")...)
+	standaloneTurn.orchestrationTools = append(mgr.Orchestration().workerTools("pn_turn", nil), mgr.Groups().groupTools("pn_turn")...)
 	standaloneTurn.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
 		return standaloneCap, nil
 	})
@@ -406,7 +406,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 		t.Fatalf("AddGroupMember spawned-peer: %v", err)
 	}
 	on := true
-	restartedAdmin, err := mgr.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+	restartedAdmin, err := mgr.Groups().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:   g1.ID,
 		Member:  spawnedPeer.ID,
 		Admin:   &on,
@@ -415,7 +415,7 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateGroupMember restart admin=true: %v", err)
 	}
-	restartedPane := mgr.PaneReferences()[mgr.WorkerPaneID(restartedAdmin.PaneUID)]
+	restartedPane := mgr.Queries().PaneReferences()[mgr.WorkerPaneID(restartedAdmin.PaneUID)]
 	if restartedPane == nil || restartedPane.Agent == nil {
 		t.Fatal("missing restarted admin pane")
 	}
@@ -433,11 +433,11 @@ func TestToolScopingAttachAdminToggleAndMCPCallPreTurn1(t *testing.T) {
 	if err := mgr.ClosePane(restartedPane.ID); err != nil {
 		t.Fatalf("ClosePane: %v", err)
 	}
-	reopened, err := mgr.ReopenGroupMember(context.Background(), g1.ID, restartedAdmin.ID, nil)
+	reopened, err := mgr.Groups().ReopenGroupMember(context.Background(), g1.ID, restartedAdmin.ID, nil)
 	if err != nil {
 		t.Fatalf("ReopenGroupMember: %v", err)
 	}
-	reopenedPane := mgr.PaneReferences()[mgr.WorkerPaneID(reopened.PaneUID)]
+	reopenedPane := mgr.Queries().PaneReferences()[mgr.WorkerPaneID(reopened.PaneUID)]
 	if reopenedPane == nil || reopenedPane.Agent == nil {
 		t.Fatal("missing reopened admin pane")
 	}

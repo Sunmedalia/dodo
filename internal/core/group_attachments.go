@@ -36,7 +36,7 @@ func (d *groupDispatcher) workspaceRootForMember(paneUID string) string {
 	d.mgr.mu.RLock()
 	defer d.mgr.mu.RUnlock()
 	if uid := strings.TrimSpace(paneUID); uid != "" {
-		if ws, _, err := d.mgr.resolveTargetLocked(uid); err == nil && ws != nil {
+		if ws, _, err := d.mgr.mux().resolveTargetLocked(uid); err == nil && ws != nil {
 			return ws.Root
 		}
 		return ""

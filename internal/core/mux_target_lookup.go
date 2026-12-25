@@ -7,7 +7,7 @@ import (
 	"dodo/internal/terminal"
 )
 
-func (m *WorkspaceManager) findPaneByTitleInWorkspaceLocked(ws *Workspace, title string) *Pane {
+func (mx *muxService) findPaneByTitleInWorkspaceLocked(ws *Workspace, title string) *Pane {
 	low := strings.ToLower(strings.TrimSpace(title))
 	if low == "" {
 		return nil
@@ -19,7 +19,7 @@ func (m *WorkspaceManager) findPaneByTitleInWorkspaceLocked(ws *Workspace, title
 			if p == nil {
 				continue
 			}
-			info, _ := m.paneInfoLocked(ws, p)
+			info, _ := mx.paneInfoLocked(ws, p)
 			tLow := strings.ToLower(info.Title)
 			if tLow == low {
 				return p
@@ -53,12 +53,12 @@ func isExplicitTabLocator(spec string) bool {
 	return false
 }
 
-func (m *WorkspaceManager) findTabInWorkspaceLocked(ws *Workspace, spec string) *WorkspaceTab {
-	tab, _ := m.findTabInWorkspaceStrictLocked(ws, spec)
+func (mx *muxService) findTabInWorkspaceLocked(ws *Workspace, spec string) *WorkspaceTab {
+	tab, _ := mx.findTabInWorkspaceStrictLocked(ws, spec)
 	return tab
 }
 
-func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec string) (*WorkspaceTab, error) {
+func (mx *muxService) findTabInWorkspaceStrictLocked(ws *Workspace, spec string) (*WorkspaceTab, error) {
 	if ws == nil {
 		return nil, notFoundControl("workspace not found")
 	}
@@ -140,7 +140,8 @@ func (m *WorkspaceManager) findTabInWorkspaceStrictLocked(ws *Workspace, spec st
 // omitted and tabSpec is a globally unambiguous canonical tab handle ("w2:t1"
 // or "tb_<hex>"), it locates the owning workspace across all workspaces rather
 // than restricting lookup to the currently active workspace.
-func (m *WorkspaceManager) resolveWorkspaceAndTabLocked(wsSpec, tabSpec string) (*Workspace, *WorkspaceTab, error) {
+func (mx *muxService) resolveWorkspaceAndTabLocked(wsSpec, tabSpec string) (*Workspace, *WorkspaceTab, error) {
+	m := mx.m
 	wsTrim := strings.TrimSpace(wsSpec)
 	tabTrim := strings.TrimSpace(tabSpec)
 	if wsTrim == "" && tabTrim != "" {
@@ -155,7 +156,7 @@ func (m *WorkspaceManager) resolveWorkspaceAndTabLocked(wsSpec, tabSpec string) 
 			return nil, nil, notFoundControl("tab " + tabTrim + " not found")
 		}
 		if ref, ok := ParseScopedRef(tabTrim); ok && ref.Kind == ScopedRefTab {
-			ws := m.findWorkspaceByIDLocked(ref.WorkspaceID)
+			ws := mx.findWorkspaceByIDLocked(ref.WorkspaceID)
 			if ws == nil {
 				return nil, nil, notFoundControl("workspace " + WorkspaceRef(ref.WorkspaceID) + " not found")
 			}
@@ -167,18 +168,19 @@ func (m *WorkspaceManager) resolveWorkspaceAndTabLocked(wsSpec, tabSpec string) 
 			return nil, nil, notFoundControl("tab " + tabTrim + " not found")
 		}
 	}
-	ws := m.findWorkspaceByTargetLocked(wsTrim)
+	ws := mx.findWorkspaceByTargetLocked(wsTrim)
 	if ws == nil {
 		return nil, nil, notFoundControl("workspace not found")
 	}
-	tab, err := m.findTabInWorkspaceStrictLocked(ws, tabTrim)
+	tab, err := mx.findTabInWorkspaceStrictLocked(ws, tabTrim)
 	if err != nil {
 		return nil, nil, err
 	}
 	return ws, tab, nil
 }
 
-func (m *WorkspaceManager) findWorkspaceByIDLocked(id int) *Workspace {
+func (mx *muxService) findWorkspaceByIDLocked(id int) *Workspace {
+	m := mx.m
 	for _, ws := range m.workspaces {
 		if ws.ID == id {
 			return ws
@@ -187,9 +189,9 @@ func (m *WorkspaceManager) findWorkspaceByIDLocked(id int) *Workspace {
 	return nil
 }
 
-func (m *WorkspaceManager) resolveWorkspaceTargetLocked(target string) (*Workspace, error) {
+func (mx *muxService) resolveWorkspaceTargetLocked(target string) (*Workspace, error) {
 	t := strings.TrimSpace(target)
-	ws := m.findWorkspaceByTargetLocked(t)
+	ws := mx.findWorkspaceByTargetLocked(t)
 	if ws == nil {
 		if t == "" {
 			return nil, notFoundControl("no active workspace")
@@ -199,7 +201,8 @@ func (m *WorkspaceManager) resolveWorkspaceTargetLocked(target string) (*Workspa
 	return ws, nil
 }
 
-func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace {
+func (mx *muxService) findWorkspaceByTargetLocked(target string) *Workspace {
+	m := mx.m
 	t := strings.TrimSpace(target)
 	if t == "" || strings.EqualFold(t, "active") {
 		return m.activeWorkspaceLocked()
@@ -215,7 +218,7 @@ func (m *WorkspaceManager) findWorkspaceByTargetLocked(target string) *Workspace
 	}
 	// Canonical workspace ref (w<N>).
 	if id, ok := parsePrefixedPositiveInt(t, 'w'); ok {
-		return m.findWorkspaceByIDLocked(id)
+		return mx.findWorkspaceByIDLocked(id)
 	}
 	low := strings.ToLower(t)
 	for _, ws := range m.workspaces {
@@ -300,7 +303,8 @@ func activeTerminalMatchesExternalAgent(p *Pane, t *TerminalTab, extAgent string
 // preResolveAgentPredicate resolves `agent:<id>` selectors against live
 // terminal-hosted AI agents (e.g. Claude Code / Codex running inside a PTY)
 // without holding m.mu during OS process-table inspection.
-func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
+func (mx *muxService) preResolveAgentPredicate(target string) string {
+	m := mx.m
 	trimmed := strings.TrimSpace(target)
 	colon := strings.IndexByte(trimmed, ':')
 	if colon <= 0 || !strings.EqualFold(strings.TrimSpace(trimmed[:colon]), "agent") {
@@ -312,7 +316,7 @@ func (m *WorkspaceManager) preResolveAgentPredicate(target string) string {
 	}
 	// Fast path: already matches a PaneAgent or pane title under lock.
 	m.mu.RLock()
-	if _, _, err := m.resolveTargetLocked(trimmed); err == nil {
+	if _, _, err := mx.resolveTargetLocked(trimmed); err == nil {
 		m.mu.RUnlock()
 		return target
 	}

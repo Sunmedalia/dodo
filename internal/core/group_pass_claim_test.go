@@ -96,7 +96,7 @@ func TestGroupNativeToolsPassClaimAndRPC(t *testing.T) {
 	if err != nil || len(race.Dispatches) != 2 {
 		t.Fatal(race, err)
 	}
-	aliceTools := m.groupTools("pn_alice")
+	aliceTools := m.Groups().groupTools("pn_alice")
 	var claimTool, passTool func(json.RawMessage) string
 	for _, tl := range aliceTools {
 		switch tl.Name() {
@@ -138,7 +138,7 @@ func TestGroupNativeToolsPassClaimAndRPC(t *testing.T) {
 	doneCh := make(chan group.Response, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		resp, rerr := m.muxGroup(context.Background(), group.Request{
+		resp, rerr := m.Groups().muxGroup(context.Background(), group.Request{
 			Op:        "group.send",
 			Group:     g.ID,
 			Any:       true,
@@ -175,7 +175,7 @@ func TestGroupNativeToolsPassClaimAndRPC(t *testing.T) {
 	if err != nil || len(ds) != 2 {
 		t.Fatal(ds, err)
 	}
-	claimResp, err := m.muxGroup(context.Background(), group.Request{
+	claimResp, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.claim",
 		Group:         g.ID,
 		DispatchID:    ds[0].ID,
@@ -214,7 +214,7 @@ func TestGroupEnvelopePassClaimAndPeerSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Native envelope for bob includes peer pass status, GroupClaim, and GroupPass.
-	envNative := m.groups.dispatcher.buildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], true)
+	envNative := m.Groups().state.dispatcher.buildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], true)
 	for _, want := range []string{"Already passed on this message: @alice (busy).", "GroupClaim", "GroupPass"} {
 		if !strings.Contains(envNative, want) {
 			t.Fatalf("native envelope missing %q:\n%s", want, envNative)
@@ -222,19 +222,19 @@ func TestGroupEnvelopePassClaimAndPeerSkipped(t *testing.T) {
 	}
 	// Codex marked envelope includes PASS-<id> and single-responder guidance.
 	codexMem := group.Member{ID: members[1].ID, Alias: "codex", AgentID: "codex", PaneUID: "pn_bob"}
-	envCodex := m.groups.dispatcher.buildContextEnvelope(g, members, codexMem, race.Message, race.Dispatches[1], false)
+	envCodex := m.Groups().state.dispatcher.buildContextEnvelope(g, members, codexMem, race.Message, race.Dispatches[1], false)
 	if !strings.Contains(envCodex, "PASS-"+race.Dispatches[1].ID) || !strings.Contains(envCodex, "first reply wins") {
 		t.Fatalf("codex envelope missing pass/any hints:\n%s", envCodex)
 	}
 	// External CLI envelope includes dodo group claim & dodo group pass.
-	envCLI := m.groups.dispatcher.buildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], false)
+	envCLI := m.Groups().state.dispatcher.buildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], false)
 	if !strings.Contains(envCLI, "dodo group claim") || !strings.Contains(envCLI, "dodo group pass") {
 		t.Fatalf("cli envelope missing claim/pass commands:\n%s", envCLI)
 	}
 	// Independent mode omits PASS and Claim hints.
 	indPol := group.DefaultPolicy()
 	indPol.DispatchMode = group.DispatchModeIndependent
-	envInd := m.groups.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, members[1], race.Message, race.Dispatches[1], true)
+	envInd := m.Groups().state.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, members[1], race.Message, race.Dispatches[1], true)
 	if strings.Contains(envInd, "GroupPass") || strings.Contains(envInd, "Already passed") {
 		t.Fatalf("independent envelope must omit pass info:\n%s", envInd)
 	}
@@ -244,7 +244,7 @@ func TestAnyAcquireBypassesSequentialLimitAndSurgicalCancel(t *testing.T) {
 	m, e, g := groupFixture(t)
 	g.Policy.DispatchMode = group.DispatchModeSequential
 	g.Policy.MaxParallelAgents = 2
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	if !d.acquire(context.Background(), g, group.IntentAny) {
 		t.Fatal("first acquire failed")
 	}

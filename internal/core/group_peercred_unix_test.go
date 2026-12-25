@@ -88,7 +88,7 @@ print(data.decode())
 
 	host := agent.NewLocalHostEnv(dir, false, true)
 	host.OnCommandPID = func(pid int) func() {
-		return mgr.registerAgentCmdPID(pid, agentPane.UID)
+		return mgr.Groups().registerAgentCmdPID(pid, agentPane.UID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -151,7 +151,7 @@ print(data.decode())
 		t.Fatal("timed out waiting for blind independent dispatch to start")
 	}
 	fakePeerPID := 424242
-	cleanupPID := mgr.registerAgentCmdPID(fakePeerPID, agentPane.UID)
+	cleanupPID := mgr.Groups().registerAgentCmdPID(fakePeerPID, agentPane.UID)
 	defer cleanupPID()
 	subCtx, subCancel := context.WithCancel(daemon.WithControlPeerPID(context.Background(), fakePeerPID))
 	defer subCancel()

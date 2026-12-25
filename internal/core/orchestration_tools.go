@@ -12,7 +12,7 @@ import (
 )
 
 type workerTool struct {
-	mgr                              *WorkspaceManager
+	orch                             *OrchestrationService
 	name, op, desc, caller, dispatch string
 	read                             bool
 }
@@ -28,11 +28,11 @@ func envVarValue(env []string, key string) string {
 	return strings.TrimSpace(val)
 }
 
-func (m *WorkspaceManager) workerTools(uid string, env []string) []AgentHostTool {
+func (s *OrchestrationService) workerTools(uid string, env []string) []AgentHostTool {
 	dispatch := envVarValue(env, "DODO_DISPATCH_ID")
 	var list []AgentHostTool
 	add := func(name, op, desc string, read bool) {
-		list = append(list, workerTool{m, name, op, desc, uid, dispatch, read})
+		list = append(list, workerTool{s, name, op, desc, uid, dispatch, read})
 	}
 	if dispatch == "" {
 		add("WorkerStart", "worker.start", "Start a supervised worker with spec and agent. Omit run to create a run. Wait for notifications.", false)
@@ -127,7 +127,7 @@ func (t workerTool) Execute(ctx context.Context, ec *HostToolContext, b json.Raw
 	}
 	until := time.Now().Add(30 * time.Second)
 	for {
-		out, err := t.mgr.Orchestrate(ctx, q)
+		out, err := t.orch.Orchestrate(ctx, q)
 		if err != nil {
 			return fail(err.Error())
 		}

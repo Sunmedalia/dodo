@@ -3,42 +3,69 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/muxrpc"
 )
 
-func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
+// muxService is the cohesive mux control coordinator owned by WorkspaceManager.
+// It owns target resolution, control RPC routing, pane/workspace/capture/list/
+// send/wait/exec/prompt/ps/scripts/events/layout/ports/review/agent/hook RPC
+// domains, directly backing internal/core/muxrpc handlers without thin adapters.
+type muxService struct {
+	m          *WorkspaceManager
+	routerOnce sync.Once
+	router     *muxrpc.Router
+	psCache    psCacheState
+}
+
+func (m *WorkspaceManager) mux() *muxService {
+	if m == nil {
+		return nil
+	}
+	if m.muxSvc == nil {
+		return &muxService{m: m}
+	}
+	return m.muxSvc
+}
+
+func (mx *muxService) buildRPCRouter() *muxrpc.Router {
 	r := muxrpc.NewRouter(muxrpc.RecoverMiddleware())
-	muxrpc.RegisterPaneHandlers(r, m)
-	muxrpc.RegisterWorkspaceHandlers(r, m)
-	muxrpc.RegisterPSHandlers(r, m)
-	muxrpc.RegisterPortsHandlers(r, m)
-	muxrpc.RegisterIOHandlers(r, m)
-	muxrpc.RegisterScriptsHandlers(r, m)
-	muxrpc.RegisterLayoutHandlers(r, m)
-	muxrpc.RegisterSessionHandlers(r, m.Sessions())
-	muxrpc.RegisterAgentHandlers(r, m)
-	muxrpc.RegisterHookHandlers(r, m)
-	muxrpc.RegisterReviewHandlers(r, m)
-	muxrpc.RegisterInboxHandlers(r, m.Inbox())
-	muxrpc.RegisterGroupHandlers(r, m.Groups())
-	muxrpc.RegisterOrchestrationHandlers(r, m.Orchestration())
-	muxrpc.RegisterDiagnosticsHandlers(r, m.Diagnostics())
-	muxrpc.RegisterWorkbenchDomainHandlers(r, m)
+	muxrpc.RegisterPaneHandlers(r, mx)
+	muxrpc.RegisterWorkspaceHandlers(r, mx)
+	muxrpc.RegisterPSHandlers(r, mx)
+	muxrpc.RegisterPortsHandlers(r, mx)
+	muxrpc.RegisterIOHandlers(r, mx)
+	muxrpc.RegisterScriptsHandlers(r, mx)
+	muxrpc.RegisterLayoutHandlers(r, mx)
+	muxrpc.RegisterSessionHandlers(r, mx.m.Sessions())
+	muxrpc.RegisterAgentHandlers(r, mx)
+	muxrpc.RegisterHookHandlers(r, mx)
+	muxrpc.RegisterReviewHandlers(r, mx)
+	muxrpc.RegisterInboxHandlers(r, mx.m.Inbox())
+	muxrpc.RegisterGroupHandlers(r, mx.m.Groups())
+	muxrpc.RegisterOrchestrationHandlers(r, mx.m.Orchestration())
+	muxrpc.RegisterDiagnosticsHandlers(r, mx.m.Diagnostics())
+	muxrpc.RegisterWorkbenchDomainHandlers(r, mx.m.workbenchDomains())
 	return r
 }
 
-func (m *WorkspaceManager) ensureRPCRouter() *muxrpc.Router {
-	m.rpcRouterOnce.Do(func() {
-		m.rpcRouter = m.buildRPCRouter()
+func (mx *muxService) ensureRPCRouter() *muxrpc.Router {
+	mx.routerOnce.Do(func() {
+		mx.router = mx.buildRPCRouter()
 	})
-	return m.rpcRouter
+	return mx.router
+}
+
+// HandleControlRPC dispatches all `dodo mux` control actions through muxService.
+func (mx *muxService) HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
+	return mx.ensureRPCRouter().Dispatch(ctx, action, payload)
 }
 
 // HandleControlRPC implements ControlServer.SetControlHandler for all `dodo mux` actions.
 func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
-	return m.ensureRPCRouter().Dispatch(ctx, action, payload)
+	return m.mux().HandleControlRPC(ctx, action, payload)
 }
 
 func invalidControl(msg string) error {

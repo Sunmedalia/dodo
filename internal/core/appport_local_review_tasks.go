@@ -12,7 +12,7 @@ func (c *localAppClient) ListReviewFiles(ctx context.Context, workspaceID int) (
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewSnapshot{}, err
 	}
-	snap, err := c.m.ListReviewSnapshot(workspaceID)
+	snap, err := c.m.mux().ListReviewSnapshot(workspaceID)
 	if err != nil {
 		return appport.ReviewSnapshot{}, mapControlErr(err)
 	}
@@ -38,7 +38,7 @@ func (c *localAppClient) ExpandReviewContext(ctx context.Context, req appport.Re
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewHunkContext{}, err
 	}
-	resp, err := c.m.ExpandReviewContext(req)
+	resp, err := c.m.mux().ExpandReviewContext(req)
 	if err != nil {
 		return appport.ReviewHunkContext{}, mapControlErr(err)
 	}
@@ -53,7 +53,7 @@ func (c *localAppClient) decideReview(ctx context.Context, req appport.ReviewHun
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ReviewDecisionResult{}, err
 	}
-	out, err := c.m.DecideReview(req)
+	out, err := c.m.mux().DecideReview(req)
 	if err != nil {
 		if out.Stale {
 			return appport.ReviewDecisionResult{

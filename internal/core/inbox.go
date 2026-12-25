@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"dodo/internal/agentport"
 	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 )
@@ -86,7 +85,7 @@ func (l managerInboxLocator) paneInfoLocked(ws *Workspace, p *Pane) InboxPaneInf
 
 func (l managerInboxLocator) ResolvePane(target string) (InboxPaneInfo, error) {
 	l.m.mu.RLock()
-	ws, p, err := l.m.resolveTargetLocked(target)
+	ws, p, err := l.m.mux().resolveTargetLocked(target)
 	if err != nil || ws == nil {
 		l.m.mu.RUnlock()
 		return InboxPaneInfo{}, err
@@ -94,7 +93,7 @@ func (l managerInboxLocator) ResolvePane(target string) (InboxPaneInfo, error) {
 	info := l.paneInfoLocked(ws, p)
 	l.m.mu.RUnlock()
 	if info.ExternalAgent != "" && info.PaneID > 0 {
-		info.ExternalStale = l.m.paneExternalAgentStale(info.PaneID, info.ExternalAgent)
+		info.ExternalStale = l.m.mux().paneExternalAgentStale(info.PaneID, info.ExternalAgent)
 	}
 	return info, nil
 }
@@ -181,7 +180,7 @@ func (l managerInboxLocator) MatchingAgentPanes(name string) []InboxPaneInfo {
 	l.m.mu.RUnlock()
 	for i := range cands {
 		if cands[i].ExternalAgent != "" && cands[i].PaneID > 0 {
-			cands[i].ExternalStale = l.m.paneExternalAgentStale(cands[i].PaneID, cands[i].ExternalAgent)
+			cands[i].ExternalStale = l.m.mux().paneExternalAgentStale(cands[i].PaneID, cands[i].ExternalAgent)
 		}
 	}
 	return cands
@@ -191,7 +190,7 @@ func (l managerInboxLocator) MatchingAgentPanes(name string) []InboxPaneInfo {
 type managerInboxOrch struct{ m *WorkspaceManager }
 
 func (o managerInboxOrch) ResolveRecipient(ctx context.Context, addr string) (string, string, error) {
-	e, err := o.m.engine()
+	e, err := o.m.Orchestration().engine()
 	if err != nil {
 		return "", "", err
 	}
@@ -199,7 +198,7 @@ func (o managerInboxOrch) ResolveRecipient(ctx context.Context, addr string) (st
 }
 
 func (o managerInboxOrch) NotifyMessage(runID, target, msgID, kind string) error {
-	e, err := o.m.engine()
+	e, err := o.m.Orchestration().engine()
 	if err != nil {
 		return err
 	}
@@ -221,103 +220,16 @@ func (m *WorkspaceManager) Inbox() *InboxService {
 	return m.inboxSvc
 }
 
-// InboxPath returns the backing JSONL file path of the shared inbox (or "" in-memory).
-func (m *WorkspaceManager) InboxPath() string { return m.Inbox().Path() }
-
 // PostInbox appends a message via the unified InboxService delivery pipeline.
 func (m *WorkspaceManager) PostInbox(msg inbox.Message) inbox.Message { return m.Inbox().Post(msg) }
-
-func (m *WorkspaceManager) postInboxErr(msg inbox.Message) (inbox.Message, error) {
-	return m.Inbox().PostErr(msg)
-}
 
 // ListInbox returns inbox messages matching filter in ascending ID order.
 func (m *WorkspaceManager) ListInbox(f inbox.Filter) []inbox.Message { return m.Inbox().List(f) }
 
-// ListInboxWithMeta returns matching inbox messages plus total matching count and truncation flag.
-func (m *WorkspaceManager) ListInboxWithMeta(f inbox.Filter) ([]inbox.Message, int, bool) {
-	return m.Inbox().ListWithMeta(f)
-}
-
-// AckInbox marks messages as read for reader and notifies attached UI clients.
-func (m *WorkspaceManager) AckInbox(reader string, upToID uint64, ids []uint64) int {
-	return m.Inbox().Ack(reader, upToID, ids)
-}
-
-func (m *WorkspaceManager) ackInboxErr(reader string, upToID uint64, ids []uint64) (int, error) {
-	return m.Inbox().AckErr(reader, upToID, ids)
-}
-
 // GetInbox retrieves a single inbox message by ID.
 func (m *WorkspaceManager) GetInbox(id uint64) (inbox.Message, bool) { return m.Inbox().Get(id) }
-
-// ResolveInboxID resolves a generated message code ("msg_...") or numeric ID.
-func (m *WorkspaceManager) ResolveInboxID(ref string) (uint64, error) {
-	return m.Inbox().ResolveID(ref)
-}
-
-// ResolveInboxIDs resolves generated message codes or numeric IDs.
-func (m *WorkspaceManager) ResolveInboxIDs(refs []string) ([]uint64, error) {
-	return m.Inbox().ResolveIDs(refs)
-}
-
-// UnackInbox marks the specified message IDs as unread for reader.
-func (m *WorkspaceManager) UnackInbox(reader string, ids []uint64) int {
-	return m.Inbox().Unack(reader, ids)
-}
-
-// DeleteInbox deletes specific inbox messages by ID and notifies UI clients.
-func (m *WorkspaceManager) DeleteInbox(ids []uint64) int { return m.Inbox().Delete(ids) }
-
-func (m *WorkspaceManager) deleteInboxErr(ids []uint64) (int, error) {
-	return m.Inbox().DeleteErr(ids)
-}
-
-// ClearInbox removes inbox messages (all when workspaceID <= 0, or scoped to workspaceID).
-func (m *WorkspaceManager) ClearInbox(workspaceID int) int { return m.Inbox().Clear(workspaceID) }
-
-func (m *WorkspaceManager) clearInboxErr(workspaceID int) (int, error) {
-	return m.Inbox().ClearErr(workspaceID)
-}
 
 // UnreadInboxCount returns unread messages for reader across all or one workspace.
 func (m *WorkspaceManager) UnreadInboxCount(reader string, workspaceID int) int {
 	return m.Inbox().UnreadCount(reader, workspaceID)
-}
-
-// InboxVersion returns the in-process mutation counter for the shared inbox.
-func (m *WorkspaceManager) InboxVersion() uint64 { return m.Inbox().Version() }
-
-// LatestInboxNotice returns the latest message ID and copy for TUI toast triggers.
-func (m *WorkspaceManager) LatestInboxNotice() (uint64, *inbox.Message) {
-	return m.Inbox().LatestNotice()
-}
-
-func (m *WorkspaceManager) handleAgentInboxTool(ctx context.Context, wsID, paneID int, agentName string, req agentport.InboxRequest) (string, error) {
-	return m.Inbox().HandleAgentTool(ctx, wsID, paneID, agentName, req)
-}
-
-func (m *WorkspaceManager) noteInboxPanes(addrs ...string) { m.Inbox().NoteOwnedPanes(addrs...) }
-
-func (m *WorkspaceManager) sweepDeadPaneInbox() int { return m.Inbox().SweepDeadPanes() }
-
-// FocusPaneByID switches to the workspace & tab containing paneID and focuses it.
-func (m *WorkspaceManager) FocusPaneByID(paneID int) (*Workspace, *Pane) {
-	if paneID <= 0 {
-		return nil, nil
-	}
-	m.mu.Lock()
-	for _, ws := range m.workspaces {
-		if p := ws.Panes[paneID]; p != nil {
-			m.focusPaneLocked(ws, p)
-			if p.tab != nil {
-				p.tab.ZoomedPaneID = 0
-			}
-			m.mu.Unlock()
-			m.emitChange()
-			return ws, p
-		}
-	}
-	m.mu.Unlock()
-	return nil, nil
 }

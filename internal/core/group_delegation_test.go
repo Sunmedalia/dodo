@@ -38,7 +38,7 @@ func TestDelegationReportAndGoalCoordinatorEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(gres.Group, members, lead, gres.Message, gres.Dispatches[0], true)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(gres.Group, members, lead, gres.Message, gres.Dispatches[0], true)
 	if !strings.Contains(env, `<group_goal round="#`) || !strings.Contains(env, `Ship feature &lt;X&gt; &amp; tests`) {
 		t.Fatalf("expected escaped <group_goal> tag in coordinator envelope, got:\n%s", env)
 	}
@@ -111,7 +111,7 @@ func TestDelegationReportAndGoalCoordinatorEnvelope(t *testing.T) {
 		t.Fatalf("expected callback message and dispatch, got round messages=%+v dispatches=%+v", r.Messages, r.Dispatches)
 	}
 
-	cbEnv := m.groups.dispatcher.buildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
+	cbEnv := m.Groups().state.dispatcher.buildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
 	if !strings.Contains(cbEnv, `<delegation_report batch="`+leadReply.BatchID+`" wave="1/4">`) {
 		t.Fatalf("expected <delegation_report> header, got:\n%s", cbEnv)
 	}
@@ -164,7 +164,7 @@ func TestDelegationReportIncludesTaskResultAndCallbackOnlyInGoalRound(t *testing
 	// Seed two succeeded tasks in orchestration DB:
 	// - one in normal non-goal round (no SourceGroupCoordinatorID)
 	// - one in Goal round (with SourceGroupCoordinatorID = lead.ID)
-	orchPath := m.orchestrationPath()
+	orchPath := m.Orchestration().orchestrationPath()
 	s, err := o.Open(orchPath)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestDelegationReportIncludesTaskResultAndCallbackOnlyInGoalRound(t *testing
 		}
 	}
 	members, _ := e.Store().ListMembers(g.ID)
-	cbEnv := m.groups.dispatcher.buildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
+	cbEnv := m.Groups().state.dispatcher.buildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
 	if !strings.Contains(cbEnv, "- task "+goalWorker.TaskID+" (codex): cancelled") {
 		t.Fatalf("expected task outcome line in delegation report, got:\n%s", cbEnv)
 	}
@@ -289,7 +289,7 @@ func TestNonAdminGoalCoordinatorStandaloneGroupPostInheritsRound(t *testing.T) {
 	}
 	// Non-admin @lead calls standalone GroupPost omitting BOTH dispatch and reply_to.
 	raw, _ := json.Marshal(map[string]any{"group": g.ID, "body": "@alice handle subtask"})
-	out := m.groupTools(lead.PaneUID)[0].Execute(context.Background(), nil, raw)
+	out := m.Groups().groupTools(lead.PaneUID)[0].Execute(context.Background(), nil, raw)
 	if out.IsError {
 		t.Fatalf("standalone GroupPost failed: %s", out.Text)
 	}

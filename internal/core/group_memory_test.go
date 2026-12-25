@@ -34,7 +34,7 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 		t.Helper()
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		_, p, err := m.resolveTargetLocked(uid)
+		_, p, err := m.mux().resolveTargetLocked(uid)
 		if err != nil || p == nil || p.Agent == nil {
 			t.Fatal("missing agent", err)
 		}
@@ -61,7 +61,7 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 	if err := m.ClosePane(m.WorkerPaneID(mem.PaneUID)); err != nil {
 		t.Fatal(err)
 	}
-	got, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	got, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,14 +92,14 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 	m.Close()
 	m = NewWorkspaceManager(ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true})
 	t.Cleanup(m.Close)
-	if _, err := m.RestoreWorkbenchSnapshot(t.Context(), snap); err != nil {
+	if _, err := m.Sessions().Restore(t.Context(), snap); err != nil {
 		t.Fatal(err)
 	}
 	reopened = agent(got.PaneUID)
 	if reopened.SessionID() != session {
 		t.Fatal("snapshot did not resume original session")
 	}
-	if hidden := m.HiddenPanes(); len(hidden) != 1 || !hidden[0].GroupManaged {
+	if hidden := m.Queries().HiddenPanes(); len(hidden) != 1 || !hidden[0].GroupManaged {
 		t.Fatalf("legacy snapshot lost group ownership: %+v", hidden)
 	}
 	if mode := reopened.Snapshot().Mode; mode != "bypass" {
@@ -119,7 +119,7 @@ func TestGroupReopenRestoresNativeSession(t *testing.T) {
 	if err := m.ClosePane(m.WorkerPaneID(got.PaneUID)); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	fresh, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
 	if err != nil || fresh.SessionResumed || agent(fresh.PaneUID).SessionID() != "" {
 		t.Fatal("reopened cleared session", err)
 	}
@@ -157,7 +157,7 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 	if _, err := e.Store().UpdateMember(g.ID, mem.ID, func(x *group.Member) error { x.Alias = "author"; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	got, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	got, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
 	if err != nil || got.SessionResumed {
 		t.Fatal(got, err)
 	}
@@ -176,7 +176,7 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 		}
 		for _, member := range ms {
 			if member.ID == mem.ID {
-				return m.groups.dispatcher.buildContextEnvelope(g, ms, member, r.Message, r.Dispatches[0], native)
+				return m.Groups().state.dispatcher.buildContextEnvelope(g, ms, member, r.Message, r.Dispatches[0], native)
 			}
 		}
 		t.Fatal("missing member")
@@ -195,7 +195,7 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 	}
 	// A turn accepted by sendTurn can still fail during async initialization.
 	m.mu.RLock()
-	_, pane, err := m.resolveTargetLocked(got.PaneUID)
+	_, pane, err := m.mux().resolveTargetLocked(got.PaneUID)
 	m.mu.RUnlock()
 	if err != nil || pane == nil || pane.Agent == nil {
 		t.Fatal("missing reopened pane", err)
@@ -204,7 +204,7 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 		return nil, errors.New("provider unavailable")
 	})
 	job := groupDispatchJob{g: g, trigger: next.Message, dispatch: next.Dispatches[0], ctx: t.Context()}
-	m.groups.dispatcher.runJob(job)
+	m.Groups().state.dispatcher.runJob(job)
 	failed, err := e.Store().GetDispatch(job.dispatch.ID)
 	if err != nil || failed.Status != group.DispatchFailed {
 		t.Fatal("expected initialization failure", failed, err)
@@ -238,7 +238,7 @@ func TestGroupHistoryClipsLongReplyAndRetainsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.Policy.ContextMaxBytes = 1024
-	context := m.groups.dispatcher.buildContextEnvelope(g, members, group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}, msg, b, false)
+	context := m.Groups().state.dispatcher.buildContextEnvelope(g, members, group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}, msg, b, false)
 	for _, want := range []string{"prior question", "prior answer", "(truncated)", "&lt;&amp;", "@bob continue"} {
 		if !strings.Contains(context, want) {
 			t.Fatalf("missing %s in %s", want, context)
@@ -266,7 +266,7 @@ func TestGroupHistoryFitsWithoutTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 	self := group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}
-	prompt := m.groups.dispatcher.buildContextEnvelope(g, members, self, msg, b, false)
+	prompt := m.Groups().state.dispatcher.buildContextEnvelope(g, members, self, msg, b, false)
 	if !strings.Contains(prompt, answer) || !strings.Contains(prompt, "@alice question") {
 		t.Fatal("history truncated despite sufficient space")
 	}

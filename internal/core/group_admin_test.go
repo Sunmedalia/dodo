@@ -30,7 +30,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, dodoMem, start.Message, start.Dispatches[0], true)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, dodoMem, start.Message, start.Dispatches[0], true)
 	if !strings.Contains(env, "Group Admin") || !strings.Contains(env, "@dodo (admin)") || !strings.Contains(env, "handoff_to: []") {
 		t.Fatalf("expected admin envelope details, got:\n%s", env)
 	}
@@ -41,7 +41,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliceRaw, _ := json.Marshal(map[string]any{"group": g.ID, "dispatch": aliceStart.Dispatches[0].ID, "body": "@all ping"})
-	aliceOut := m.groupTools("pn_alice")[0].Execute(context.Background(), nil, aliceRaw)
+	aliceOut := m.Groups().groupTools("pn_alice")[0].Execute(context.Background(), nil, aliceRaw)
 	if aliceOut.IsError {
 		t.Fatal(aliceOut.Text)
 	}
@@ -55,7 +55,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 
 	// Admin reply with @all via GroupPost dispatches to alice & bob (not self).
 	dodoRaw, _ := json.Marshal(map[string]any{"group": g.ID, "dispatch": start.Dispatches[0].ID, "body": "@all roll call"})
-	dodoOut := m.groupTools("pn_dodo")[0].Execute(context.Background(), nil, dodoRaw)
+	dodoOut := m.Groups().groupTools("pn_dodo")[0].Execute(context.Background(), nil, dodoRaw)
 	if dodoOut.IsError {
 		t.Fatal(dodoOut.Text)
 	}
@@ -70,7 +70,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	// Admin standalone GroupPost (no dispatch) inherits active round and suppresses via handoff_to: [].
 	dodoFollow := postWorking(t, e, g, "@dodo coordinate")
 	standaloneSuppressed, _ := json.Marshal(map[string]any{"group": g.ID, "body": "@all fyi only", "handoff_to": []string{}})
-	supOut := m.groupTools("pn_dodo")[0].Execute(context.Background(), nil, standaloneSuppressed)
+	supOut := m.Groups().groupTools("pn_dodo")[0].Execute(context.Background(), nil, standaloneSuppressed)
 	if supOut.IsError {
 		t.Fatal(supOut.Text)
 	}
@@ -83,7 +83,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}
 	// Standalone Admin GroupPost mentioning @alice inherits dodoFollow's round.
 	standaloneTask, _ := json.Marshal(map[string]any{"group": g.ID, "body": "@alice check tests"})
-	taskOut := m.groupTools("pn_dodo")[0].Execute(context.Background(), nil, standaloneTask)
+	taskOut := m.Groups().groupTools("pn_dodo")[0].Execute(context.Background(), nil, standaloneTask)
 	if taskOut.IsError {
 		t.Fatal(taskOut.Text)
 	}
@@ -99,7 +99,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}
 
 	// group.send RPC: admin can dispatch @all as SenderAgent; non-admin gets warning.
-	sendAdmin, err := m.muxGroup(context.Background(), group.Request{
+	sendAdmin, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -108,7 +108,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if err != nil || sendAdmin.Message.SenderType != group.SenderAgent || len(sendAdmin.Dispatches) != 2 {
 		t.Fatalf("expected admin group.send @all to dispatch 2 peers, got %+v err=%v", sendAdmin, err)
 	}
-	sendPeer, err := m.muxGroup(context.Background(), group.Request{
+	sendPeer, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_alice",
@@ -124,7 +124,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if _, err := e.Store().UpdateGroupPolicy(g.ID, pol); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -136,16 +136,16 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}
 
 	// Toggle admin clears session digest.
-	m.groups.dispatcher.recordSettledSession(g.ID, dodoMem.ID, dodoMem.PaneUID, "h1", "h2")
+	m.Groups().state.dispatcher.recordSettledSession(g.ID, dodoMem.ID, dodoMem.PaneUID, "h1", "h2")
 	off := false
-	if _, err := m.UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
+	if _, err := m.Groups().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:  g.ID,
 		Member: dodoMem.ID,
 		Admin:  &off,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.groups.dispatcher.sessionDigest(dodoMem.ID, dodoMem.PaneUID); ok {
+	if _, ok := m.Groups().state.dispatcher.sessionDigest(dodoMem.ID, dodoMem.PaneUID); ok {
 		t.Fatal("expected session digest cleared after toggling admin")
 	}
 
@@ -153,14 +153,14 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	indPol := group.DefaultPolicy()
 	indPol.DispatchMode = group.DispatchModeIndependent
 	dodoMem.Admin = true
-	indEnv := m.groups.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, dodoMem, start.Message, start.Dispatches[0], true)
+	indEnv := m.Groups().state.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, dodoMem, start.Message, start.Dispatches[0], true)
 	if strings.Contains(indEnv, "handoff_to") {
 		t.Fatalf("independent envelope must not advertise handoff_to:\n%s", indEnv)
 	}
 
 	// P2-3a: External CLI (isNative=false) non-admin broadcast hint uses --handoff, not handoff_to.
 	aliceMem := group.Member{Alias: "alice", AgentID: "claude", PaneUID: "pn_alice"}
-	cliEnv := m.groups.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: group.DefaultPolicy()}, members, aliceMem, aliceStart.Message, aliceStart.Dispatches[0], false)
+	cliEnv := m.Groups().state.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: group.DefaultPolicy()}, members, aliceMem, aliceStart.Message, aliceStart.Dispatches[0], false)
 	if !strings.Contains(cliEnv, "--handoff") || strings.Contains(cliEnv, "in handoff_to") {
 		t.Fatalf("expected external CLI envelope to reference --handoff, got:\n%s", cliEnv)
 	}
@@ -177,7 +177,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if _, _, err := e.MarkDispatchStatus(permPost.Dispatches[0].ID, group.DispatchPermission, "approve"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -190,14 +190,14 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 
 	// Admin running group.send without --reply-to during an active /discuss
 	// dispatch inherits that round and cannot delegate.
-	if _, err := m.StopGroupDispatches(g.ID, ""); err != nil {
+	if _, err := m.Groups().StopGroupDispatches(g.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	disc, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Discuss: true, Body: "@dodo @alice compare"})
 	if err != nil || len(disc.Dispatches) != 2 {
 		t.Fatalf("discuss post failed: %+v err=%v", disc, err)
 	}
-	discSend, err := m.muxGroup(context.Background(), group.Request{
+	discSend, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -257,7 +257,7 @@ func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
 
 	// Standalone GroupPost targeting g2 without dispatch/reply_to inherits g2's /discuss round.
 	raw, _ := json.Marshal(map[string]any{"group": g2.ID, "body": "@alice try delegate from g2"})
-	out := m.groupTools("pn_dodo")[0].Execute(context.Background(), nil, raw)
+	out := m.Groups().groupTools("pn_dodo")[0].Execute(context.Background(), nil, raw)
 	if out.IsError {
 		t.Fatal(out.Text)
 	}
@@ -273,7 +273,7 @@ func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
 	}
 
 	// Standalone group.send targeting g2 without ReplyTo also inherits g2's /discuss round.
-	sendResp, err := m.muxGroup(context.Background(), group.Request{
+	sendResp, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g2.ID,
 		CallerPaneUID: "pn_dodo",
@@ -289,7 +289,7 @@ func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
 
 func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	m, e, g := groupFixture(t)
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 
 	agyMem, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
@@ -516,12 +516,12 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	setAdmin(true)
 	skip := true
 	req := group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: &skip}
-	resp, err := m.muxGroup(t.Context(), req)
+	resp, err := m.Groups().muxGroup(t.Context(), req)
 	if err != nil || resp.Member == nil || !resp.Member.SkipHistory || resp.Member.PaneUID != "" {
 		t.Fatalf("admin edit: %+v %v", resp, err)
 	}
 	read := group.Request{Op: "group.history", CallerPaneUID: "pn_bob", Group: g.ID}
-	if _, err := m.muxGroup(t.Context(), read); err == nil {
+	if _, err := m.Groups().muxGroup(t.Context(), read); err == nil {
 		t.Fatal("history still accessible")
 	}
 	skip = false
@@ -542,14 +542,14 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	} {
 		bad := req
 		change(&bad)
-		if _, err := m.muxGroup(t.Context(), bad); err == nil {
+		if _, err := m.Groups().muxGroup(t.Context(), bad); err == nil {
 			t.Fatalf("accepted forbidden update: %+v", bad)
 		}
 	}
 	raw, _ := json.Marshal(map[string]any{"group": g.ID, "alias": "bob", "enabled": true})
 	call := func(uid string) bool {
 		t.Helper()
-		for _, tool := range m.groupTools(uid) {
+		for _, tool := range m.Groups().groupTools(uid) {
 			if tool.Name() == "GroupSetHistory" {
 				return !tool.Execute(t.Context(), nil, raw).IsError
 			}
@@ -560,7 +560,7 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	if call("pn_bob") || !call("pn_alice") {
 		t.Fatal("unexpected native tool permissions")
 	}
-	if _, err := m.muxGroup(t.Context(), read); err != nil {
+	if _, err := m.Groups().muxGroup(t.Context(), read); err != nil {
 		t.Fatal(err)
 	}
 	// Admin targeting a missing alias gets ErrMemberNotFound (not unauthorized).
@@ -579,21 +579,21 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 			break
 		}
 	}
-	m.groups.dispatcher.recordSettledSession(g.ID, bobID, "pn_bob", "static-hash", "decisions-hash")
-	if _, ok := m.groups.dispatcher.sessionDigest(bobID, "pn_bob"); !ok {
+	m.Groups().state.dispatcher.recordSettledSession(g.ID, bobID, "pn_bob", "static-hash", "decisions-hash")
+	if _, ok := m.Groups().state.dispatcher.sessionDigest(bobID, "pn_bob"); !ok {
 		t.Fatal("expected seeded session digest")
 	}
-	if _, err := m.muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: ptrBool(true)}); err != nil {
+	if _, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: ptrBool(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.groups.dispatcher.sessionDigest(bobID, "pn_bob"); ok {
+	if _, ok := m.Groups().state.dispatcher.sessionDigest(bobID, "pn_bob"); ok {
 		t.Fatal("expected session digest cleared after SkipHistory toggle")
 	}
 	setAdmin(false)
 	if call("pn_alice") {
 		t.Fatal("revoked admin retained permission")
 	}
-	if _, err := m.muxGroup(t.Context(), req); err == nil {
+	if _, err := m.Groups().muxGroup(t.Context(), req); err == nil {
 		t.Fatal("revoked admin retained CLI permission")
 	}
 }

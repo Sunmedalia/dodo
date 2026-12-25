@@ -15,8 +15,8 @@ import (
 )
 
 // ListGroupsWithOptions returns groups, optionally including archived groups.
-func (m *WorkspaceManager) ListGroupsWithOptions(includeArchived bool) ([]group.Group, error) {
-	eng, _, err := m.groupEngine()
+func (s *GroupService) ListGroupsWithOptions(includeArchived bool) ([]group.Group, error) {
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return nil, err
 	}
@@ -25,13 +25,13 @@ func (m *WorkspaceManager) ListGroupsWithOptions(includeArchived bool) ([]group.
 
 // ListLoadedGroups lists groups only if the group engine is already initialized,
 // avoiding lazy SQLite creation when groups have not been used in this session.
-func (m *WorkspaceManager) ListLoadedGroups(includeArchived bool) ([]group.Group, bool, error) {
-	if m == nil {
+func (s *GroupService) ListLoadedGroups(includeArchived bool) ([]group.Group, bool, error) {
+	if s == nil {
 		return nil, false, nil
 	}
-	m.groups.mu.Lock()
-	eng := m.groups.engine
-	m.groups.mu.Unlock()
+	s.state.mu.Lock()
+	eng := s.state.engine
+	s.state.mu.Unlock()
 	if eng == nil {
 		return nil, false, nil
 	}
@@ -41,8 +41,8 @@ func (m *WorkspaceManager) ListLoadedGroups(includeArchived bool) ([]group.Group
 
 // ArchiveGroup marks groupRef archived first (blocking new dispatches) and then
 // cancels any active dispatches for that group.
-func (m *WorkspaceManager) ArchiveGroup(groupRef string) (group.Group, error) {
-	eng, _, err := m.groupEngine()
+func (s *GroupService) ArchiveGroup(groupRef string) (group.Group, error) {
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return group.Group{}, err
 	}
@@ -50,14 +50,14 @@ func (m *WorkspaceManager) ArchiveGroup(groupRef string) (group.Group, error) {
 	if err != nil {
 		return group.Group{}, err
 	}
-	_, stopErr := m.StopGroupDispatches(g.ID, "")
-	m.publishGroupEvent("group.updated", g.ID, "", "archived", g.Name)
+	_, stopErr := s.StopGroupDispatches(g.ID, "")
+	s.publishGroupEvent("group.updated", g.ID, "", "archived", g.Name)
 	return g, stopErr
 }
 
 // UnarchiveGroup restores an archived group to the active list.
-func (m *WorkspaceManager) UnarchiveGroup(groupRef string) (group.Group, error) {
-	eng, _, err := m.groupEngine()
+func (s *GroupService) UnarchiveGroup(groupRef string) (group.Group, error) {
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return group.Group{}, err
 	}
@@ -65,7 +65,7 @@ func (m *WorkspaceManager) UnarchiveGroup(groupRef string) (group.Group, error) 
 	if err != nil {
 		return group.Group{}, err
 	}
-	m.publishGroupEvent("group.updated", g.ID, "", "unarchived", g.Name)
+	s.publishGroupEvent("group.updated", g.ID, "", "unarchived", g.Name)
 	return g, nil
 }
 
@@ -80,7 +80,8 @@ func normalizeWorktreeMode(raw string) (string, error) {
 	}
 }
 
-func (m *WorkspaceManager) validateSpawnLaunchConfig(agentID, providerOverride, modelOverride, effort string) (string, string, string, error) {
+func (s *GroupService) validateSpawnLaunchConfig(agentID, providerOverride, modelOverride, effort string) (string, string, string, error) {
+	m := s.mgr
 	agentID = strings.ToLower(strings.TrimSpace(agentID))
 	prov := strings.TrimSpace(providerOverride)
 	model := strings.TrimSpace(modelOverride)
@@ -112,11 +113,12 @@ func (m *WorkspaceManager) validateSpawnLaunchConfig(agentID, providerOverride, 
 // UpdateGroupMember updates a member's metadata and (for spawned members) launch configuration
 // while preserving the member's ID and group_member_memory entry.
 // When req.Restart is true on a spawned member, its pane is restarted to apply the new configuration.
-func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.UpdateMemberRequest) (group.Member, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) UpdateGroupMember(ctx context.Context, req group.UpdateMemberRequest) (group.Member, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.Member{}, err
 	}
+	m := s.mgr
 	g, err := eng.Store().GetGroup(req.Group)
 	if err != nil {
 		return group.Member{}, err
@@ -258,7 +260,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		launchChanged := newProv != mem.ProviderOverride || newModel != mem.ModelOverride || newEffort != mem.ReasoningEffort
 		if launchChanged || req.Restart {
-			newProv, newModel, newEffort, err = m.validateSpawnLaunchConfig(mem.AgentID, newProv, newModel, newEffort)
+			newProv, newModel, newEffort, err = s.validateSpawnLaunchConfig(mem.AgentID, newProv, newModel, newEffort)
 			if err != nil {
 				return group.Member{}, err
 			}
@@ -326,7 +328,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		})
 	}
 
-	preEnriched := m.enrichMembers(g.ID, []group.Member{mem})[0]
+	preEnriched := s.enrichMembers(g.ID, []group.Member{mem})[0]
 	if !req.Restart || mem.Source != group.SourceSpawned {
 		updated, err := commitMetadata(worktreeChanged)
 		if err != nil {
@@ -336,7 +338,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 			disp.clearGroupSessions(g.ID)
 			if updated.PaneUID != "" {
 				m.mu.RLock()
-				_, p, rerr := m.resolveTargetLocked(updated.PaneUID)
+				_, p, rerr := m.mux().resolveTargetLocked(updated.PaneUID)
 				m.mu.RUnlock()
 				if rerr == nil && p != nil {
 					syncNativeGroupToolScope(eng.Store(), p)
@@ -347,13 +349,13 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		}
 		if updated.Source == group.SourceSpawned && updated.Alias != mem.Alias && updated.PaneUID != "" {
 			m.mu.Lock()
-			if _, p, rerr := m.resolveTargetLocked(updated.PaneUID); rerr == nil && p != nil {
+			if _, p, rerr := m.mux().resolveTargetLocked(updated.PaneUID); rerr == nil && p != nil {
 				p.CustomTitle = updated.Alias
 			}
 			m.mu.Unlock()
 		}
-		m.publishGroupEvent("group.member", g.ID, updated.Alias, "updated", updated.Role)
-		return m.enrichMembers(g.ID, []group.Member{updated})[0], nil
+		s.publishGroupEvent("group.member", g.ID, updated.Alias, "updated", updated.Role)
+		return s.enrichMembers(g.ID, []group.Member{updated})[0], nil
 	}
 
 	// Offline spawned member with Restart requested: commit edits (clearing stale
@@ -367,7 +369,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 			disp.clearGroupSessions(g.ID)
 			if updated.PaneUID != "" {
 				m.mu.RLock()
-				_, p, rerr := m.resolveTargetLocked(updated.PaneUID)
+				_, p, rerr := m.mux().resolveTargetLocked(updated.PaneUID)
 				m.mu.RUnlock()
 				if rerr == nil && p != nil {
 					syncNativeGroupToolScope(eng.Store(), p)
@@ -376,7 +378,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 		} else if skipHistoryChanged {
 			disp.clearMemberSession(mem.ID)
 		}
-		return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, updated.ID, nil)
+		return s.reopenGroupMemberHeld(ctx, eng, disp, g.ID, updated.ID, nil)
 	}
 
 	// Online spawned member: stop dispatches and spawn the replacement pane BEFORE
@@ -390,7 +392,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	oldPaneID := 0
 	if mem.PaneUID != "" {
 		m.mu.RLock()
-		if _, p, rerr := m.resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil {
+		if _, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil {
 			oldPaneID = p.ID
 		}
 		m.mu.RUnlock()
@@ -404,7 +406,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if worktreeChanged {
 		wsUIDHint = ""
 	}
-	targetPane, wsUID, binding, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
+	targetPane, wsUID, binding, err := s.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
 		memberID:         mem.ID,
 		alias:            newAlias,
@@ -472,7 +474,7 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	if binding != nil {
 		disp.bindTerminal(rebound.ID, *binding)
 	}
-	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.CanClosePane(oldPaneID) {
+	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.Queries().CanClosePane(oldPaneID) {
 		_ = m.ClosePane(oldPaneID)
 	}
 	if adminChanged {
@@ -480,8 +482,8 @@ func (m *WorkspaceManager) UpdateGroupMember(ctx context.Context, req group.Upda
 	} else if skipHistoryChanged {
 		disp.clearMemberSession(mem.ID)
 	}
-	m.publishGroupEvent("group.member", g.ID, rebound.Alias, "restarted", rebound.AgentID)
-	result := m.enrichMembers(g.ID, []group.Member{rebound})[0]
+	s.publishGroupEvent("group.member", g.ID, rebound.Alias, "restarted", rebound.AgentID)
+	result := s.enrichMembers(g.ID, []group.Member{rebound})[0]
 	result.SessionResumed = resumed
 	return result, nil
 }
@@ -510,11 +512,12 @@ func groupCompactCommand(agentID string) string {
 
 // ClearGroup stops active turns, clears group history and session digests, and
 // resets online group-spawned member panes (never touching attached user panes).
-func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) ClearGroup(ctx context.Context, groupRef string) (int, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return 0, err
 	}
+	m := s.mgr
 	g, err := eng.Store().GetGroup(groupRef)
 	if err != nil {
 		return 0, err
@@ -522,7 +525,7 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 	if g.Archived {
 		return 0, group.ErrGroupArchived
 	}
-	if _, err := m.StopGroupDispatches(g.ID, ""); err != nil {
+	if _, err := s.StopGroupDispatches(g.ID, ""); err != nil {
 		return 0, err
 	}
 	if err := eng.Store().ClearMessages(g.ID); err != nil {
@@ -540,7 +543,7 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 				continue
 			}
 			m.mu.RLock()
-			_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+			_, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID)
 			var kind PaneKind
 			var ag *AgentController
 			var sess *terminal.Session
@@ -615,19 +618,20 @@ func (m *WorkspaceManager) ClearGroup(ctx context.Context, groupRef string) (int
 		}
 		wg.Wait()
 	}
-	m.publishGroupEvent("group.updated", g.ID, "", "cleared", "")
+	s.publishGroupEvent("group.updated", g.ID, "", "cleared", "")
 	return int(resetCount.Load()), nil
 }
 
 // compactGroupMemberIfIdle safely compacts a single online, idle, group-spawned
 // member and invalidates its cached static-context digest. Attached user panes
 // are never compacted.
-func (m *WorkspaceManager) compactGroupMemberIfIdle(ctx context.Context, disp *groupDispatcher, mem group.Member) bool {
+func (s *GroupService) compactGroupMemberIfIdle(ctx context.Context, disp *groupDispatcher, mem group.Member) bool {
 	if disp == nil || mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
 		return false
 	}
+	m := s.mgr
 	m.mu.RLock()
-	_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+	_, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID)
 	var kind PaneKind
 	var ag *AgentController
 	var sess *terminal.Session
@@ -677,8 +681,8 @@ func (m *WorkspaceManager) compactGroupMemberIfIdle(ctx context.Context, disp *g
 
 // CompactGroupMembers triggers compaction on online group-spawned members (or a
 // single named alias) and invalidates their cached static-context digests.
-func (m *WorkspaceManager) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return 0, err
 	}
@@ -711,7 +715,7 @@ func (m *WorkspaceManager) CompactGroupMembers(ctx context.Context, groupRef, al
 
 	compacted := 0
 	for _, mem := range selected {
-		if m.compactGroupMemberIfIdle(ctx, disp, mem) {
+		if s.compactGroupMemberIfIdle(ctx, disp, mem) {
 			compacted++
 		}
 	}

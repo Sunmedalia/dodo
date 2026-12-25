@@ -15,14 +15,15 @@ import (
 
 // StartGroupTask records the creation receipt first and links the task back to
 // the originating group round so terminal/blocked updates flow back idempotently.
-func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error) {
+func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error) {
 	if q.Op != "worker.start" || q.Worktree != "new" || !o.SupportsWorkerAgent(q.Agent) {
 		return o.Response{}, errors.New("invalid group worker request")
 	}
-	eng, err := m.GroupEngine()
+	eng, err := s.engine()
 	if err != nil {
 		return o.Response{}, err
 	}
+	m := s.mgr
 	msg, err := eng.Store().GetMessageByRef(id, root)
 	if err != nil {
 		return o.Response{}, err
@@ -51,18 +52,18 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 			guardKey = q.ID
 		}
 	}
-	m.holdGroupTaskCreated(guardKey)
+	s.holdGroupTaskCreated(guardKey)
 	released := false
 	release := func() {
 		if !released {
 			released = true
-			m.releaseGroupTaskCreated(guardKey)
-			m.signalGroupFeedback()
+			s.releaseGroupTaskCreated(guardKey)
+			s.signalGroupFeedback()
 		}
 	}
 	defer release()
 
-	out, err := m.Orchestrate(ctx, q)
+	out, err := m.Orchestration().Orchestrate(ctx, q)
 	if err != nil {
 		return out, err
 	}
@@ -94,7 +95,7 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 				}
 				return
 			case <-tick.C:
-				res, err := m.Orchestrate(watch, o.Request{Op: "task.show", Run: out.RunID, ID: out.TaskID})
+				res, err := m.Orchestration().Orchestrate(watch, o.Request{Op: "task.show", Run: out.RunID, ID: out.TaskID})
 				if err != nil || len(res.Tasks) != 1 {
 					continue
 				}
@@ -105,7 +106,7 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 				case "succeeded", "failed", "cancelled", "blocked", "unknown":
 					// Let the serialized serveGroupFeedback loop post the durable update
 					// so feedback cannot race out of order or bypass shutdown ordering.
-					m.signalGroupFeedback()
+					s.signalGroupFeedback()
 				default:
 					continue
 				}
@@ -116,47 +117,51 @@ func (m *WorkspaceManager) StartGroupTask(ctx context.Context, id, root string, 
 	return out, nil
 }
 
-func (m *WorkspaceManager) holdGroupTaskCreated(key string) {
-	m.orch.mu.Lock()
-	if m.orch.pendingCreated == nil {
-		m.orch.pendingCreated = make(map[string]int)
+func (s *GroupService) holdGroupTaskCreated(key string) {
+	st := &s.mgr.Orchestration().state
+	st.mu.Lock()
+	if st.pendingCreated == nil {
+		st.pendingCreated = make(map[string]int)
 	}
-	m.orch.pendingCreated[key]++
-	m.orch.mu.Unlock()
+	st.pendingCreated[key]++
+	st.mu.Unlock()
 }
 
-func (m *WorkspaceManager) releaseGroupTaskCreated(key string) {
-	m.orch.mu.Lock()
-	if m.orch.pendingCreated[key] <= 1 {
-		delete(m.orch.pendingCreated, key)
+func (s *GroupService) releaseGroupTaskCreated(key string) {
+	st := &s.mgr.Orchestration().state
+	st.mu.Lock()
+	if st.pendingCreated[key] <= 1 {
+		delete(st.pendingCreated, key)
 	} else {
-		m.orch.pendingCreated[key]--
+		st.pendingCreated[key]--
 	}
-	m.orch.mu.Unlock()
+	st.mu.Unlock()
 }
 
-func (m *WorkspaceManager) isGroupTaskPendingCreated(t *o.Task) bool {
+func (s *GroupService) isGroupTaskPendingCreated(t *o.Task) bool {
 	if t == nil {
 		return false
 	}
-	m.orch.mu.Lock()
-	defer m.orch.mu.Unlock()
-	if len(m.orch.pendingCreated) == 0 {
+	st := &s.mgr.Orchestration().state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.pendingCreated) == 0 {
 		return false
 	}
-	if m.orch.pendingCreated[t.ID] > 0 {
+	if st.pendingCreated[t.ID] > 0 {
 		return true
 	}
-	if d := t.Current(); d != nil && d.RequestID != "" && m.orch.pendingCreated["req:"+d.RequestID] > 0 {
+	if d := t.Current(); d != nil && d.RequestID != "" && st.pendingCreated["req:"+d.RequestID] > 0 {
 		return true
 	}
 	return false
 }
 
-func (m *WorkspaceManager) signalGroupFeedback() {
-	m.orch.mu.Lock()
-	ch := m.orch.feedbackKick
-	m.orch.mu.Unlock()
+func (s *GroupService) signalGroupFeedback() {
+	st := &s.mgr.Orchestration().state
+	st.mu.Lock()
+	ch := st.feedbackKick
+	st.mu.Unlock()
 	if ch == nil {
 		return
 	}
@@ -166,13 +171,14 @@ func (m *WorkspaceManager) signalGroupFeedback() {
 	}
 }
 
-func (m *WorkspaceManager) serveGroupFeedback(ctx context.Context, e *o.Engine) {
-	m.orch.mu.Lock()
-	kick := m.orch.feedbackKick
-	m.orch.mu.Unlock()
+func (s *GroupService) serveGroupFeedback(ctx context.Context, e *o.Engine) {
+	st := &s.mgr.Orchestration().state
+	st.mu.Lock()
+	kick := st.feedbackKick
+	st.mu.Unlock()
 	// Flush immediately on startup to recover any group-linked tasks that
 	// reached a terminal or blocked state before a daemon restart.
-	m.flushGroupFeedback(ctx, e)
+	s.flushGroupFeedback(ctx, e)
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
@@ -180,14 +186,15 @@ func (m *WorkspaceManager) serveGroupFeedback(ctx context.Context, e *o.Engine) 
 		case <-ctx.Done():
 			return
 		case <-kick:
-			m.flushGroupFeedback(ctx, e)
+			s.flushGroupFeedback(ctx, e)
 		case <-tick.C:
-			m.flushGroupFeedback(ctx, e)
+			s.flushGroupFeedback(ctx, e)
 		}
 	}
 }
 
-func (m *WorkspaceManager) flushGroupFeedback(ctx context.Context, e *o.Engine) {
+func (s *GroupService) flushGroupFeedback(ctx context.Context, e *o.Engine) {
+	m := s.mgr
 	if ctx.Err() != nil || m.closed.Load() {
 		return
 	}
@@ -199,19 +206,20 @@ func (m *WorkspaceManager) flushGroupFeedback(ctx context.Context, e *o.Engine) 
 		if ctx.Err() != nil || m.closed.Load() {
 			return
 		}
-		if m.isGroupTaskPendingCreated(c.Task) {
+		if s.isGroupTaskPendingCreated(c.Task) {
 			continue
 		}
-		m.postGroupTaskFeedback(ctx, e, c.RunID, c.Task)
+		s.postGroupTaskFeedback(ctx, e, c.RunID, c.Task)
 	}
 }
 
-func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engine, runID string, snapshot *o.Task) {
+func (s *GroupService) postGroupTaskFeedback(ctx context.Context, e *o.Engine, runID string, snapshot *o.Task) {
+	m := s.mgr
 	if ctx.Err() != nil || m.closed.Load() || snapshot == nil {
 		return
 	}
 	taskID := snapshot.ID
-	eng, err := m.GroupEngine()
+	eng, err := s.engine()
 	if err != nil {
 		return
 	}
@@ -238,7 +246,7 @@ func (m *WorkspaceManager) postGroupTaskFeedback(ctx context.Context, e *o.Engin
 	if d := t.Current(); d != nil && t.Status != "blocked" && t.Status != "unknown" && d.Root != "" && d.Base != "" && (d.Root != preRoot || d.Base != preBase) {
 		diffStat = workerDiffStat(ctx, d)
 	}
-	body := m.buildGroupTaskFeedbackBody(runID, t, diffStat)
+	body := s.buildGroupTaskFeedbackBody(runID, t, diffStat)
 	// Always post as SenderSystem so feedback never wakes agents automatically.
 	posted, postErr := eng.PostMessage(group.PostInput{
 		GroupRef:   t.SourceGroupID,
@@ -267,7 +275,7 @@ func cleanWorkerFeedbackText(raw string, maxBytes int) string {
 	return truncateUTF8(strings.ToValidUTF8(strings.TrimSpace(raw), ""), maxBytes)
 }
 
-func (m *WorkspaceManager) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffStat string) string {
+func (s *GroupService) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffStat string) string {
 	d := t.Current()
 	agent := t.Agent
 	if agent == "" && d != nil {

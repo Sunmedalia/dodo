@@ -168,7 +168,7 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 	} {
 		t.Run(tc.agent+"-"+tc.want, func(t *testing.T) {
 			m, e, g := groupFixture(t)
-			p, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
+			p, _ := m.Layouts().newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
 			backend := newGroupTestBackend(tc.agent, 4242)
 			sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 			if err != nil {
@@ -189,7 +189,7 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := m.groups.dispatcher
+			d := m.Groups().state.dispatcher
 			d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess, approvalTimeout: 650 * time.Millisecond})
 			if tc.midTurn {
 				feed("› Ask Codex")
@@ -229,7 +229,7 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 					// Leave the menu visible to model a stale permission signal.
 					reply := "BEGIN-" + dsp.ID + "\r\n\r\nfinished\r\n\r\nEND-" + dsp.ID
 					if tc.completion == group.CaptureHookStop {
-						m.notifyGroupHookStop(p.UID, "done", map[string]any{"last_assistant_message": reply})
+						m.Groups().notifyGroupHookStop(p.UID, "done", map[string]any{"last_assistant_message": reply})
 					} else {
 						feed(reply + "\r\n" + tc.screen)
 					}
@@ -279,7 +279,7 @@ exec sleep 30
 	if err != nil || mem.PrivilegeMode != "full" || mem.LaunchWarning == "" {
 		t.Fatal(mem, err)
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	timeout := func() time.Duration {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -287,12 +287,12 @@ exec sleep 30
 	}
 	mode := "default"
 	edit := group.UpdateMemberRequest{Group: g.ID, Member: mem.ID, PrivilegeMode: &mode}
-	saved, err := m.UpdateGroupMember(t.Context(), edit)
+	saved, err := m.Groups().UpdateGroupMember(t.Context(), edit)
 	if err != nil || saved.PaneUID != mem.PaneUID || saved.PrivilegeMode != mode || timeout() != 30*time.Second {
 		t.Fatal(saved, err)
 	}
 	edit.Restart = true
-	restarted, err := m.UpdateGroupMember(t.Context(), edit)
+	restarted, err := m.Groups().UpdateGroupMember(t.Context(), edit)
 	if err != nil || restarted.PaneUID == mem.PaneUID || restarted.LaunchWarning != "" || timeout() != 0 {
 		t.Fatal(restarted, err)
 	}
@@ -316,7 +316,7 @@ func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
 		t.Helper()
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		_, p, err := m.resolveTargetLocked(uid)
+		_, p, err := m.mux().resolveTargetLocked(uid)
 		if err != nil || p == nil || p.Agent == nil {
 			t.Fatalf("missing native agent pane %s: %v", uid, err)
 		}
@@ -343,14 +343,14 @@ func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
 	// Edit without restart only updates saved preference.
 	mode := "default"
 	edit := group.UpdateMemberRequest{Group: g.ID, Member: mem.ID, PrivilegeMode: &mode}
-	saved, err := m.UpdateGroupMember(t.Context(), edit)
+	saved, err := m.Groups().UpdateGroupMember(t.Context(), edit)
 	if err != nil || saved.PaneUID != mem.PaneUID || saved.PrivilegeMode != "default" || agentMode(saved.PaneUID) != "bypass" {
 		t.Fatalf("unexpected non-restart edit: saved=%+v err=%v", saved, err)
 	}
 
 	// Edit with restart applies default ("ask").
 	edit.Restart = true
-	restartedDef, err := m.UpdateGroupMember(t.Context(), edit)
+	restartedDef, err := m.Groups().UpdateGroupMember(t.Context(), edit)
 	if err != nil || restartedDef.PaneUID == mem.PaneUID || restartedDef.PrivilegeMode != "default" || agentMode(restartedDef.PaneUID) != "ask" {
 		t.Fatalf("expected restart to apply default/ask: got=%+v err=%v", restartedDef, err)
 	}
@@ -358,7 +358,7 @@ func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
 	// Edit with restart switches back to full ("bypass").
 	fullMode := "full"
 	edit.PrivilegeMode = &fullMode
-	restartedFull, err := m.UpdateGroupMember(t.Context(), edit)
+	restartedFull, err := m.Groups().UpdateGroupMember(t.Context(), edit)
 	if err != nil || restartedFull.PaneUID == restartedDef.PaneUID || restartedFull.PrivilegeMode != "full" || agentMode(restartedFull.PaneUID) != "bypass" {
 		t.Fatalf("expected restart to apply full/bypass: got=%+v err=%v", restartedFull, err)
 	}
@@ -367,7 +367,7 @@ func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
 	if err := m.ClosePane(m.WorkerPaneID(restartedFull.PaneUID)); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, restartedFull.ID, nil)
+	reopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, restartedFull.ID, nil)
 	if err != nil || reopened.PrivilegeMode != "full" || agentMode(reopened.PaneUID) != "bypass" {
 		t.Fatalf("expected reopened full/bypass: got=%+v err=%v", reopened, err)
 	}
@@ -387,13 +387,13 @@ func TestGroupNativeDodoBypassLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyReopened, err := m.ReopenGroupMember(t.Context(), g.ID, legacy.ID, nil)
+	legacyReopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, legacy.ID, nil)
 	if err != nil || legacyReopened.PrivilegeMode != "full" || agentMode(legacyReopened.PaneUID) != "bypass" {
 		t.Fatalf("expected legacy reopened full/bypass: got=%+v err=%v", legacyReopened, err)
 	}
 
 	// Preset-created dodo defaults to full ("bypass").
-	presetRes, err := m.CreateGroupFromPreset(t.Context(), "preset-test", "", "dodo-only", 0, nil, nil)
+	presetRes, err := m.Groups().CreateGroupFromPreset(t.Context(), "preset-test", "", "dodo-only", 0, nil, nil)
 	if err != nil || len(presetRes.Added) != 1 || presetRes.Added[0].PrivilegeMode != "full" || agentMode(presetRes.Added[0].PaneUID) != "bypass" {
 		t.Fatalf("expected preset dodo full/bypass: res=%+v err=%v", presetRes, err)
 	}
@@ -424,14 +424,14 @@ func TestGroupBypassStaysSeparateAfterSnapshotRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	room := m.NewWorkspaceTabWithKind(PaneGroup)
-	m.BindGroupPane(room.ID, g.ID, "#"+g.Name)
+	m.Groups().BindGroupPane(room.ID, g.ID, "#"+g.Name)
 	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
 		Group: g.ID, AgentID: config.NativeAgentID, Alias: "reviewer", ManagedHidden: config.BoolPtr(false),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := m.HideGroupSessions(g.ID, nil); err != nil || len(res.Hidden) != 1 {
+	if res, err := m.Groups().HideGroupSessions(g.ID, nil); err != nil || len(res.Hidden) != 1 {
 		t.Fatalf("hide: %+v, %v", res, err)
 	}
 	path := filepath.Join(root, "workbench.json")
@@ -445,10 +445,10 @@ func TestGroupBypassStaysSeparateAfterSnapshotRestore(t *testing.T) {
 	}
 	m = NewWorkspaceManager(opts)
 	t.Cleanup(m.Close)
-	if _, err := m.RestoreWorkbenchSnapshot(t.Context(), snap); err != nil {
+	if _, err := m.Sessions().Restore(t.Context(), snap); err != nil {
 		t.Fatal(err)
 	}
-	member := m.PaneReferences()[m.WorkerPaneID(mem.PaneUID)]
+	member := m.Queries().PaneReferences()[m.WorkerPaneID(mem.PaneUID)]
 	if member == nil || member.Agent.Snapshot().Mode != "bypass" {
 		t.Fatal("restored member lost bypass")
 	}

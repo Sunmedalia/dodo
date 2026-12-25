@@ -108,7 +108,7 @@ func TestCrossVersionSnapshotRollbackUnknownFieldsAndFutureProtection(t *testing
 	mgr := NewWorkspaceManager(ManagerOptions{Root: root, Config: config.Default(), SkipTermPTY: true})
 	defer mgr.Close()
 
-	res, err := mgr.RestoreWorkbenchSnapshot(ctx, loaded)
+	res, err := mgr.Sessions().Restore(ctx, loaded)
 	if err != nil {
 		t.Fatalf("RestoreWorkbenchSnapshot failed: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestCrossVersionSnapshotRollbackUnknownFieldsAndFutureProtection(t *testing
 		t.Fatal("expected daemon state SessionProtected=true for future-version snapshot")
 	}
 
-	diag := mgr2.DiagnosticsSummary(ctx, DiagnosticsOptions{Version: "0.1.18", BuildID: "compat"})
+	diag := mgr2.Diagnostics().Summary(ctx, DiagnosticsOptions{Version: "0.1.18", BuildID: "compat"})
 	if !diag.Session.PauseAutoSave || diag.Session.DisposalOptionsCount == 0 {
 		t.Fatalf("expected diagnostics to surface paused auto-save & disposal options, got %+v", diag.Session)
 	}

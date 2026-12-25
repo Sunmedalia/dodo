@@ -29,7 +29,8 @@ type groupSpawnSpec struct {
 	admin            bool
 }
 
-func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupSpawnSpec) (*Pane, string, *groupTerminalBinding, error) {
+func (s *GroupService) spawnGroupMemberPane(ctx context.Context, spec groupSpawnSpec) (*Pane, string, *groupTerminalBinding, error) {
+	m := s.mgr
 	agentID := strings.ToLower(strings.TrimSpace(spec.agentID))
 	if agentID == "" {
 		return nil, "", nil, errors.New("agentId is required to spawn a group member")
@@ -256,7 +257,7 @@ func (m *WorkspaceManager) spawnGroupMemberPane(ctx context.Context, spec groupS
 		})
 	} else {
 		m.mu.Unlock()
-		targetPane, _ = m.newTabIn(targetWS.ID, kind, false, opts)
+		targetPane, _ = m.Layouts().newTabIn(targetWS.ID, kind, false, opts)
 		m.mu.Lock()
 	}
 	m.mu.Unlock()
@@ -358,17 +359,18 @@ func bindGroupSession(store *group.Store, disp *groupDispatcher, mem group.Membe
 	a.mu.Unlock()
 }
 
-func (m *WorkspaceManager) bindRestoredGroupSessions(panes []*Pane) error {
-	if len(panes) == 0 {
+func (s *GroupService) bindRestoredGroupSessions(panes []*Pane) error {
+	if len(panes) == 0 || s == nil || s.mgr == nil {
 		return nil
 	}
+	m := s.mgr
 	// Workbench restore also runs for projects that have never used groups.
-	if _, err := os.Stat(m.groupDBPath()); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(s.groupDBPath()); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	eng, disp, err := m.groupEngine()
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return err
 	}

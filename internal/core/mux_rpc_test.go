@@ -75,7 +75,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		t.Fatalf("muxHide failed: %v", err)
 	}
 	mgr.mu.RLock()
-	_, resolvedHidden, err := mgr.resolveTargetLocked("term")
+	_, resolvedHidden, err := mgr.mux().resolveTargetLocked("term")
 	mgr.mu.RUnlock()
 	if err != nil || resolvedHidden == nil || resolvedHidden.ID != termID {
 		t.Fatalf("expected -t term to find hidden terminal p%d, got %v err=%v", termID, resolvedHidden, err)
@@ -95,7 +95,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 	}
 	for _, tc := range cases {
 		mgr.mu.RLock()
-		_, p, err := mgr.resolveTargetLocked(tc.spec)
+		_, p, err := mgr.mux().resolveTargetLocked(tc.spec)
 		mgr.mu.RUnlock()
 		if err != nil || p == nil || p.ID != tc.wantID {
 			t.Fatalf("resolveTargetLocked(%q) = %v, %v; want p%d", tc.spec, p, err, tc.wantID)
@@ -107,7 +107,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		t.Fatalf("muxShow failed: %v", err)
 	}
 	mgr.mu.RLock()
-	_, lastP, err := mgr.resolveTargetLocked("last")
+	_, lastP, err := mgr.mux().resolveTargetLocked("last")
 	mgr.mu.RUnlock()
 	if err != nil || lastP == nil || lastP.ID != ag1.ID {
 		t.Fatalf("expected 'last' to resolve to %%%d, got %v err=%v", ag1.ID, lastP, err)
@@ -505,8 +505,8 @@ func TestMuxReviewRegressions(t *testing.T) {
 	termPane := ws.Panes[sp.Pane.PaneID]
 	termPane.ActiveTerminal().Exited = true
 	mgr.mu.RLock()
-	_, busyP, busyErr := mgr.resolveTargetLocked("state:busy")
-	_, exitP, exitErr := mgr.resolveTargetLocked("state:exited")
+	_, busyP, busyErr := mgr.mux().resolveTargetLocked("state:busy")
+	_, exitP, exitErr := mgr.mux().resolveTargetLocked("state:exited")
 	mgr.mu.RUnlock()
 	if busyErr == nil && busyP != nil && busyP.ID == termPane.ID {
 		t.Fatal("state:busy must not match an exited terminal pane")
@@ -784,7 +784,7 @@ func TestMuxWaitExternalStateReadyUnifiedStateAndKillPaneGuard(t *testing.T) {
 		t.Fatal("terminal pane not found in muxList")
 	}
 	mgr.mu.RLock()
-	_, resolvedIdle, err := mgr.resolveTargetLocked("state:idle")
+	_, resolvedIdle, err := mgr.mux().resolveTargetLocked("state:idle")
 	mgr.mu.RUnlock()
 	if err != nil || resolvedIdle == nil {
 		t.Fatalf("expected state:idle to match completed external agent pane, err=%v", err)

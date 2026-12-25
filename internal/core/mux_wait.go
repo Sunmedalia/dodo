@@ -13,13 +13,14 @@ import (
 )
 
 // WaitPaneDomain waits until a target pane satisfies any requested condition in req.
-func (m *WorkspaceManager) WaitPaneDomain(ctx context.Context, req muxrpc.WaitRequest) (muxrpc.WaitResult, error) {
-	return m.waitPaneWithOutput(ctx, req, nil)
+func (mx *muxService) WaitPaneDomain(ctx context.Context, req muxrpc.WaitRequest) (muxrpc.WaitResult, error) {
+	return mx.waitPaneWithOutput(ctx, req, nil)
 }
 
 // An in-process consumer can inspect changed output and recognize a complete
 // answer without a second polling loop or an extra terminal capture.
-func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.WaitRequest, onOutput func(string) bool) (muxrpc.WaitResult, error) {
+func (mx *muxService) waitPaneWithOutput(ctx context.Context, req muxrpc.WaitRequest, onOutput func(string) bool) (muxrpc.WaitResult, error) {
+	m := mx.m
 	var re *regexp.Regexp
 	if req.Match != "" {
 		var err error
@@ -50,9 +51,9 @@ func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.Wa
 	stableDur := time.Duration(req.StableMs) * time.Millisecond
 
 	// Resolve target pane ID upfront so we can subscribe to its events directly.
-	req.Target = m.preResolveAgentPredicate(req.Target)
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
-	initWS, initPane, err := m.resolveTargetLocked(req.Target)
+	initWS, initPane, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.WaitResult{}, err
@@ -130,7 +131,7 @@ func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.Wa
 		// Fast-skip CaptureScreen when only matching text and FeedSeq has not advanced.
 		needCapture := !haveCap || req.Idle || req.Exit || req.Permission || req.Blocked || req.Error || len(wantExtStates) > 0 || stableDur > 0 || stallDur > 0
 		if !needCapture {
-			curSeq := m.paneCurrentSeq(targetPaneID)
+			curSeq := mx.paneCurrentSeq(targetPaneID)
 			if curSeq == 0 || !hasSeq || curSeq != lastSeq {
 				needCapture = true
 			}
@@ -138,7 +139,7 @@ func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.Wa
 
 		outputMatched := false
 		if needCapture {
-			cap, err := m.CapturePaneDomain(muxrpc.CaptureRequest{
+			cap, err := mx.CapturePaneDomain(muxrpc.CaptureRequest{
 				Target:          targetSpec,
 				ScrollbackLines: req.ScrollbackLines,
 				LastLines:       req.LastLines,
@@ -239,7 +240,7 @@ func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.Wa
 				if sc.State == "blocked" && req.ScrollbackLines != 0 && cap.ScrollbackLen > 0 {
 					// A dismissed startup menu can remain in scrollback.
 					// Recheck only the live screen before pausing a turn.
-					live, err := m.CapturePaneDomain(muxrpc.CaptureRequest{Target: targetSpec, JoinWrapped: req.JoinWrapped})
+					live, err := mx.CapturePaneDomain(muxrpc.CaptureRequest{Target: targetSpec, JoinWrapped: req.JoinWrapped})
 					if err != nil {
 						return muxrpc.WaitResult{}, err
 					}
@@ -334,7 +335,7 @@ func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.Wa
 		}
 		extStale := cap.Kind == string(PaneTerminal) && cap.ExternalAgent != "" &&
 			(len(wantExtStates) > 0 || req.Idle) &&
-			m.paneExternalAgentStale(targetPaneID, cap.ExternalAgent)
+			mx.paneExternalAgentStale(targetPaneID, cap.ExternalAgent)
 		blockedForReady := (cap.Blocked || cap.PendingPermissions > 0) && cap.ExternalAgentState != "permission" &&
 			(req.ExternalAgentReady || cap.ExternalAgentState == "idle" || cap.ExternalAgentState == "completed")
 		if !matched && len(wantExtStates) > 0 && cap.ExternalAgent != "" && !extStale && wantExtStates[cap.ExternalAgentState] && !blockedForReady {
@@ -540,7 +541,8 @@ func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.Wa
 	}
 }
 
-func (m *WorkspaceManager) paneCurrentSeq(paneID int) uint64 {
+func (mx *muxService) paneCurrentSeq(paneID int) uint64 {
+	m := mx.m
 	m.mu.RLock()
 	var termTab *TerminalTab
 	var agentSeq uint64
@@ -575,7 +577,8 @@ func (m *WorkspaceManager) paneCurrentSeq(paneID int) uint64 {
 // ExternalAgentStatus is contradicted by its live terminal state (exited,
 // back at an idle shell prompt, or running a different foreground command
 // such as `make` or another CLI agent).
-func (m *WorkspaceManager) paneExternalAgentStale(paneID int, extAgent string) bool {
+func (mx *muxService) paneExternalAgentStale(paneID int, extAgent string) bool {
+	m := mx.m
 	if strings.TrimSpace(extAgent) == "" {
 		return false
 	}

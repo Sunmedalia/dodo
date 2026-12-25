@@ -40,7 +40,7 @@ func TestGroupPresetsCreateAndPartialSkip(t *testing.T) {
 	})
 	t.Cleanup(m.Close)
 
-	presets := m.ListGroupPresets()
+	presets := m.Groups().ListGroupPresets()
 	foundMixed := false
 	for _, p := range presets {
 		if p.ID == "mixed" {
@@ -51,7 +51,7 @@ func TestGroupPresetsCreateAndPartialSkip(t *testing.T) {
 		t.Fatalf("expected mixed preset in ListGroupPresets, got %+v", presets)
 	}
 
-	res, err := m.CreateGroupFromPreset(t.Context(), "preset-room", "", "mixed", 0, nil, nil)
+	res, err := m.Groups().CreateGroupFromPreset(t.Context(), "preset-room", "", "mixed", 0, nil, nil)
 	if err != nil {
 		t.Fatalf("CreateGroupFromPreset: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestUpdateGroupMemberHotEditAndRestart(t *testing.T) {
 
 	// Reject invalid effort.
 	badEffort := "warp-speed"
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:           g.ID,
 		Member:          mem.ID,
 		ReasoningEffort: &badEffort,
@@ -121,7 +121,7 @@ func TestUpdateGroupMemberHotEditAndRestart(t *testing.T) {
 
 	// Reject unavailable model.
 	badModel := "anthropic/does-not-exist"
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:         g.ID,
 		Member:        mem.ID,
 		ModelOverride: &badModel,
@@ -134,7 +134,7 @@ func TestUpdateGroupMemberHotEditAndRestart(t *testing.T) {
 	newProv := "anthropic"
 	newEffort := "high"
 	newRole := "Lead Reviewer"
-	saved, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	saved, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:            g.ID,
 		Member:           mem.ID,
 		NewAlias:         "lead",
@@ -156,7 +156,7 @@ func TestUpdateGroupMemberHotEditAndRestart(t *testing.T) {
 	}
 
 	// Restart edit replaces the pane with the new model & effort while preserving member ID & memory.
-	restarted, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	restarted, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:   g.ID,
 		Member:  saved.ID,
 		Restart: true,
@@ -186,7 +186,7 @@ func TestUpdateGroupMemberHotEditAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:           g.ID,
 		Member:          att.ID,
 		ReasoningEffort: &newEffort,
@@ -220,20 +220,20 @@ func TestArchiveGroupCancelsDispatchesAndUnarchives(t *testing.T) {
 	if d.Status != group.DispatchCancelled {
 		t.Fatalf("expected dispatch cancelled on archive, got %s", d.Status)
 	}
-	active, _ := m.ListGroups()
+	active, _ := m.Groups().ListGroups()
 	if len(active) != 0 {
 		t.Fatalf("expected 0 active groups, got %+v", active)
 	}
-	all, _ := m.ListGroupsWithOptions(true)
+	all, _ := m.Groups().ListGroupsWithOptions(true)
 	if len(all) != 1 || !all[0].Archived {
 		t.Fatalf("expected 1 archived group, got %+v", all)
 	}
 
-	unarchived, err := m.UnarchiveGroup(g.ID)
+	unarchived, err := m.Groups().UnarchiveGroup(g.ID)
 	if err != nil || unarchived.Archived {
 		t.Fatalf("UnarchiveGroup failed: %+v err=%v", unarchived, err)
 	}
-	active, _ = m.ListGroups()
+	active, _ = m.Groups().ListGroups()
 	if len(active) != 1 || active[0].ID != g.ID {
 		t.Fatalf("expected group restored to active list, got %+v", active)
 	}
@@ -267,7 +267,7 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 		t.Helper()
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		_, p, err := m.resolveTargetLocked(uid)
+		_, p, err := m.mux().resolveTargetLocked(uid)
 		if err != nil || p == nil || p.Agent == nil {
 			t.Fatal("missing agent", err)
 		}
@@ -292,7 +292,7 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	}
 
 	newEffort := "high"
-	restarted, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	restarted, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:           g.ID,
 		Member:          mem.ID,
 		ReasoningEffort: &newEffort,
@@ -318,7 +318,7 @@ func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *test
 	if err := m.ClosePane(m.WorkerPaneID(restarted.PaneUID)); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	reopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
 	if err != nil {
 		t.Fatalf("ReopenGroupMember: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestArchivedGroupRejectsMutationsAndEnsureDefaultSkipsArchived(t *testing.T
 	if _, err := eng.Store().UpdateGroupTopic(g.ID, "nope"); !errors.Is(err, group.ErrGroupArchived) {
 		t.Fatalf("expected ErrGroupArchived on UpdateGroupTopic, got %v", err)
 	}
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: "alice", NewAlias: "al"}); !errors.Is(err, group.ErrGroupArchived) {
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: "alice", NewAlias: "al"}); !errors.Is(err, group.ErrGroupArchived) {
 		t.Fatalf("expected ErrGroupArchived on UpdateGroupMember, got %v", err)
 	}
 
@@ -399,7 +399,7 @@ func TestUpdateGroupMemberRejectsMalformedModelSlash(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := "anthropic/"
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
 		Group:         g.ID,
 		Member:        mem.ID,
 		ModelOverride: &bad,
@@ -449,18 +449,18 @@ func TestStoreUpdateMemberPersistsSourceAndArchivedRejectsMembers(t *testing.T) 
 func TestGroupHistoryPerMember(t *testing.T) {
 	m, _, g := groupFixture(t)
 	for _, skip := range []bool{true, false} {
-		_, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: "bob", SkipHistory: &skip})
+		_, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: "bob", SkipHistory: &skip})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, alias := range []string{"alice", "bob"} {
 			uid := "pn_" + alias
 			deny := alias == "bob" && skip
-			_, err = m.muxGroup(t.Context(), group.Request{Op: "group.history", Group: g.ID, CallerPaneUID: uid, CallerIsMCP: true})
+			_, err = m.Groups().muxGroup(t.Context(), group.Request{Op: "group.history", Group: g.ID, CallerPaneUID: uid, CallerIsMCP: true})
 			if (err != nil) != deny {
 				t.Fatalf("%s history deny=%v err=%v", alias, deny, err)
 			}
-			tool := groupTool{mgr: m, name: "GroupRead", uid: uid}
+			tool := groupTool{svc: m.Groups(), name: "GroupRead", uid: uid}
 			out := tool.Execute(t.Context(), nil, []byte(`{"group":"`+g.ID+`"}`))
 			if out.IsError != deny {
 				t.Fatalf("%s GroupRead deny=%v output=%s", alias, deny, out.Text)
@@ -483,7 +483,7 @@ func TestDeleteGroupClosesOwnedPanesOnly(t *testing.T) {
 	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "attached", AgentID: "pi", PaneUID: attached.UID, Source: group.SourceAttached}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.DeleteGroup(g.ID); err != nil {
+	if _, err := m.Groups().DeleteGroup(g.ID); err != nil {
 		t.Fatal(err)
 	}
 	if m.WorkerPaneID(hidden.UID) != 0 || m.WorkerPaneID(owned.UID) != 0 || m.WorkerPaneID(attached.UID) == 0 {
@@ -503,7 +503,7 @@ func TestDeleteGroupClosesOwnedPanesOnly(t *testing.T) {
 	onlyHidden.OwnerGroupID = g2.ID
 	ws2.WorkspaceTab.Hidden = append(ws2.WorkspaceTab.Hidden, &HiddenPane{PaneID: onlyHidden.ID, GroupManaged: true})
 	m.mu.Unlock()
-	if _, err := m.DeleteGroup(g2.ID); err != nil {
+	if _, err := m.Groups().DeleteGroup(g2.ID); err != nil {
 		t.Fatal(err)
 	}
 	if m.WorkerPaneID(onlyVis.UID) != 0 || m.WorkerPaneID(onlyHidden.UID) != 0 {

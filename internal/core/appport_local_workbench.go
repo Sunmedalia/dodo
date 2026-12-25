@@ -13,7 +13,7 @@ func (c *localAppClient) ListFilesTree(ctx context.Context, req appport.FilesTre
 	if err := c.requireReady(ctx); err != nil {
 		return appport.FilesTreeResult{}, err
 	}
-	res, err := c.m.WorkbenchFilesTree(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchFilesTree(ctx, req)
 	if err != nil {
 		return appport.FilesTreeResult{}, mapControlErr(err)
 	}
@@ -24,7 +24,7 @@ func (c *localAppClient) ReadFilePreview(ctx context.Context, req appport.FilePr
 	if err := c.requireReady(ctx); err != nil {
 		return appport.FilePreviewResult{}, err
 	}
-	res, err := c.m.WorkbenchFilePreview(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchFilePreview(ctx, req)
 	if err != nil {
 		return appport.FilePreviewResult{}, mapControlErr(err)
 	}
@@ -35,7 +35,7 @@ func (c *localAppClient) SearchFiles(ctx context.Context, req appport.FileSearch
 	if err := c.requireReady(ctx); err != nil {
 		return appport.FileSearchResult{}, err
 	}
-	res, err := c.m.WorkbenchFilesSearch(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchFilesSearch(ctx, req)
 	if err != nil {
 		return appport.FileSearchResult{}, mapControlErr(err)
 	}
@@ -48,7 +48,7 @@ func (c *localAppClient) GitStatus(ctx context.Context, req appport.GitTargetReq
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitStatusResult{}, err
 	}
-	res, err := c.m.WorkbenchGitStatus(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitStatus(ctx, req)
 	if err != nil {
 		return appport.GitStatusResult{}, mapControlErr(err)
 	}
@@ -59,7 +59,7 @@ func (c *localAppClient) GitDiff(ctx context.Context, req appport.GitDiffRequest
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitDiffResult{}, err
 	}
-	res, err := c.m.WorkbenchGitDiff(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitDiff(ctx, req)
 	if err != nil {
 		return appport.GitDiffResult{}, mapControlErr(err)
 	}
@@ -70,7 +70,7 @@ func (c *localAppClient) GitStage(ctx context.Context, req appport.GitStageReque
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitActionResult{}, err
 	}
-	res, err := c.m.WorkbenchGitStage(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitStage(ctx, req)
 	if err != nil {
 		return appport.GitActionResult{}, mapControlErr(err)
 	}
@@ -81,7 +81,7 @@ func (c *localAppClient) GitCommit(ctx context.Context, req appport.GitCommitReq
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitActionResult{}, err
 	}
-	res, err := c.m.WorkbenchGitCommit(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitCommit(ctx, req)
 	if err != nil {
 		return appport.GitActionResult{}, mapControlErr(err)
 	}
@@ -92,7 +92,7 @@ func (c *localAppClient) GitBranches(ctx context.Context, req appport.GitTargetR
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitBranchesResult{}, err
 	}
-	res, err := c.m.WorkbenchGitBranches(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitBranches(ctx, req)
 	if err != nil {
 		return appport.GitBranchesResult{}, mapControlErr(err)
 	}
@@ -103,7 +103,7 @@ func (c *localAppClient) GitBranchAction(ctx context.Context, req appport.GitBra
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitActionResult{}, err
 	}
-	res, err := c.m.WorkbenchGitBranchAction(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitBranchAction(ctx, req)
 	if err != nil {
 		return appport.GitActionResult{}, mapControlErr(err)
 	}
@@ -114,7 +114,7 @@ func (c *localAppClient) GitLog(ctx context.Context, req appport.GitLogRequest) 
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitLogResult{}, err
 	}
-	res, err := c.m.WorkbenchGitLog(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchGitLog(ctx, req)
 	if err != nil {
 		return appport.GitLogResult{}, mapControlErr(err)
 	}
@@ -125,7 +125,7 @@ func (c *localAppClient) ListWorktrees(ctx context.Context, req appport.GitTarge
 	if err := c.requireReady(ctx); err != nil {
 		return appport.WorktreeListResult{}, err
 	}
-	res, err := c.m.WorkbenchListWorktrees(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchListWorktrees(ctx, req)
 	if err != nil {
 		return appport.WorktreeListResult{}, mapControlErr(err)
 	}
@@ -136,7 +136,7 @@ func (c *localAppClient) CreateWorktree(ctx context.Context, req appport.Worktre
 	if err := c.requireReady(ctx); err != nil {
 		return appport.WorkspaceInfo{}, err
 	}
-	res, err := c.m.WorkbenchCreateWorktree(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchCreateWorktree(ctx, req)
 	if err != nil {
 		return appport.WorkspaceInfo{}, mapControlErr(err)
 	}
@@ -147,7 +147,7 @@ func (c *localAppClient) RemoveWorktree(ctx context.Context, req appport.Worktre
 	if err := c.requireReady(ctx); err != nil {
 		return appport.GitActionResult{}, err
 	}
-	res, err := c.m.WorkbenchRemoveWorktree(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchRemoveWorktree(ctx, req)
 	if err != nil {
 		return appport.GitActionResult{}, mapControlErr(err)
 	}
@@ -160,7 +160,7 @@ func (c *localAppClient) GetConfig(ctx context.Context) (appport.ConfigSnapshot,
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ConfigSnapshot{}, err
 	}
-	res, err := c.m.WorkbenchGetConfig(ctx)
+	res, err := c.m.workbenchDomains().WorkbenchGetConfig(ctx)
 	if err != nil {
 		return appport.ConfigSnapshot{}, mapControlErr(err)
 	}
@@ -171,7 +171,7 @@ func (c *localAppClient) UpdateConfig(ctx context.Context, req appport.ConfigUpd
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ConfigSnapshot{}, err
 	}
-	res, err := c.m.WorkbenchUpdateConfig(ctx, req)
+	res, err := c.m.workbenchDomains().WorkbenchUpdateConfig(ctx, req)
 	if err != nil {
 		return appport.ConfigSnapshot{}, mapControlErr(err)
 	}
@@ -182,7 +182,7 @@ func (c *localAppClient) ReloadConfig(ctx context.Context) (appport.ConfigSnapsh
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ConfigSnapshot{}, err
 	}
-	res, err := c.m.WorkbenchReloadConfig(ctx)
+	res, err := c.m.workbenchDomains().WorkbenchReloadConfig(ctx)
 	if err != nil {
 		return appport.ConfigSnapshot{}, mapControlErr(err)
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 type groupTool struct {
-	mgr             *WorkspaceManager
+	svc             *GroupService
 	name, desc, uid string
 	readOnly        bool
 }
@@ -26,14 +26,14 @@ func isActiveGoalCoordForMsg(eng *group.Engine, groupID, msgCode, memberID strin
 	return gerr == nil && goal != nil && goal.CoordinatorMemberID == memberID
 }
 
-func (m *WorkspaceManager) groupTools(paneUID string) []AgentHostTool {
+func (s *GroupService) groupTools(paneUID string) []AgentHostTool {
 	return []AgentHostTool{
-		groupTool{mgr: m, name: "GroupPost", desc: "Post a message or reply to an Agent Group you belong to (optionally mentioning @alias).", uid: paneUID, readOnly: false},
-		groupTool{mgr: m, name: "GroupPass", desc: "Thoughtfully pass (stay silent) on an active Agent Group dispatch instead of replying.", uid: paneUID, readOnly: false},
-		groupTool{mgr: m, name: "GroupClaim", desc: "Atomically claim a single-responder (/any) Agent Group dispatch before starting work.", uid: paneUID, readOnly: false},
-		groupTool{mgr: m, name: "GroupRead", desc: "Read recent or incremental messages from an Agent Group.", uid: paneUID, readOnly: true},
-		groupTool{mgr: m, name: "GroupSetHistory", desc: "Group admins only. Enable or disable a member's chat history for future tasks and group reads.", uid: paneUID},
-		groupTool{mgr: m, name: "GroupMembers", desc: "List members, aliases, roles, and live status in an Agent Group.", uid: paneUID, readOnly: true},
+		groupTool{svc: s, name: "GroupPost", desc: "Post a message or reply to an Agent Group you belong to (optionally mentioning @alias).", uid: paneUID, readOnly: false},
+		groupTool{svc: s, name: "GroupPass", desc: "Thoughtfully pass (stay silent) on an active Agent Group dispatch instead of replying.", uid: paneUID, readOnly: false},
+		groupTool{svc: s, name: "GroupClaim", desc: "Atomically claim a single-responder (/any) Agent Group dispatch before starting work.", uid: paneUID, readOnly: false},
+		groupTool{svc: s, name: "GroupRead", desc: "Read recent or incremental messages from an Agent Group.", uid: paneUID, readOnly: true},
+		groupTool{svc: s, name: "GroupSetHistory", desc: "Group admins only. Enable or disable a member's chat history for future tasks and group reads.", uid: paneUID},
+		groupTool{svc: s, name: "GroupMembers", desc: "List members, aliases, roles, and live status in an Agent Group.", uid: paneUID, readOnly: true},
 	}
 }
 
@@ -63,7 +63,7 @@ func (t groupTool) Schema() json.RawMessage {
 
 func (t groupTool) Execute(_ context.Context, ec *HostToolContext, raw json.RawMessage) HostToolOutput {
 	fail := func(msg string) HostToolOutput { return HostToolOutput{IsError: true, Text: msg} }
-	eng, disp, err := t.mgr.groupEngine()
+	eng, disp, err := t.svc.groupEngine()
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -90,7 +90,7 @@ func (t groupTool) Execute(_ context.Context, ec *HostToolContext, raw json.RawM
 		if in.Enabled == nil || grp == "" || alias == "" {
 			return fail("group, alias and enabled are required")
 		}
-		mem, err := t.mgr.setHistoryByAdmin(eng.Store(), t.uid, grp, alias, *in.Enabled)
+		mem, err := t.svc.setHistoryByAdmin(eng.Store(), t.uid, grp, alias, *in.Enabled)
 		if err != nil {
 			return fail(err.Error())
 		}
@@ -135,7 +135,7 @@ func (t groupTool) Execute(_ context.Context, ec *HostToolContext, raw json.RawM
 		if err != nil {
 			return fail(err.Error())
 		}
-		members = t.mgr.enrichMembers(g.ID, members)
+		members = t.svc.enrichMembers(g.ID, members)
 		for i := range members {
 			members[i].ID = ""
 			members[i].PaneUID = ""

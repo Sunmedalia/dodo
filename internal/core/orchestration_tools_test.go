@@ -7,7 +7,7 @@ import (
 
 func TestWorkerToolsExposePerToolExactSchemas(t *testing.T) {
 	m := &WorkspaceManager{}
-	coordTools := m.workerTools("pn_1", nil)
+	coordTools := m.Orchestration().workerTools("pn_1", nil)
 	if len(coordTools) != 7 {
 		t.Fatalf("expected 7 coordinator worker tools, got %d", len(coordTools))
 	}
@@ -36,7 +36,7 @@ func TestWorkerToolsExposePerToolExactSchemas(t *testing.T) {
 		t.Fatalf("NoticeAck should only have id property, got %+v", ackProps)
 	}
 	// Worker mode toolset must expose WorkerReport with structured M2 evidence fields and required ["status", "summary"].
-	workerTools := m.workerTools("pn_2", []string{"DODO_DISPATCH_ID=dp_1"})
+	workerTools := m.Orchestration().workerTools("pn_2", []string{"DODO_DISPATCH_ID=dp_1"})
 	foundReport := false
 	wantReportProps := []string{"status", "summary", "baseCommit", "changedPaths", "testCommand", "exitCode", "evidence", "artifacts", "unresolved"}
 	for _, tl := range workerTools {

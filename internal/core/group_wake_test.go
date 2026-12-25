@@ -24,7 +24,7 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 		t.Fatalf("EffectiveUserName = %q", got)
 	}
 
-	eng, disp, err := m.groupEngine()
+	eng, disp, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,13 +82,13 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := m.WakeGroupMembers(cancelled, g.ID, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := m.Groups().WakeGroupMembers(cancelled, g.ID, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled wake should not launch any panes: %v", err)
 	}
-	if _, err := m.WakeGroupMembers(t.Context(), g.ID, []string{",", ""}, nil); !errors.Is(err, group.ErrMemberNotFound) {
+	if _, err := m.Groups().WakeGroupMembers(t.Context(), g.ID, []string{",", ""}, nil); !errors.Is(err, group.ErrMemberNotFound) {
 		t.Fatalf("empty explicit targets should not wake everyone: %v", err)
 	}
-	res, err := m.WakeGroupMembers(context.Background(), g.ID, nil, config.BoolPtr(true))
+	res, err := m.Groups().WakeGroupMembers(context.Background(), g.ID, nil, config.BoolPtr(true))
 	if err != nil {
 		t.Fatalf("WakeGroupMembers: %v", err)
 	}
@@ -104,18 +104,18 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 	if len(res.Failed) != 1 || res.Failed[0].Alias != "broken" {
 		t.Fatalf("expected [broken] failure, got %+v", res.Failed)
 	}
-	subset, err := m.WakeGroupMembers(t.Context(), g.ID, []string{"@Online,@off1", online.ID}, nil)
+	subset, err := m.Groups().WakeGroupMembers(t.Context(), g.ID, []string{"@Online,@off1", online.ID}, nil)
 	if err != nil || subset.AlreadyOnline != 2 || len(subset.Failed) != 0 || subset.AlreadyWaking != 0 {
 		t.Fatalf("expected exactly two distinct selected members: %+v err=%v", subset, err)
 	}
 
 	// Unknown explicit alias returns ErrMemberNotFound.
-	if _, err := m.WakeGroupMembers(context.Background(), g.ID, []string{"missing"}, nil); !errors.Is(err, group.ErrMemberNotFound) {
+	if _, err := m.Groups().WakeGroupMembers(context.Background(), g.ID, []string{"missing"}, nil); !errors.Is(err, group.ErrMemberNotFound) {
 		t.Fatalf("expected ErrMemberNotFound, got %v", err)
 	}
 
 	// Verify XML attribute escaping for custom userName with quotes/angle brackets.
-	sendResp, err := m.muxGroup(context.Background(), group.Request{
+	sendResp, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:    "group.send",
 		Group: g.ID,
 		Body:  "@online ping",
@@ -135,7 +135,7 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 	if _, err := m.ArchiveGroup(g.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.WakeGroupMembers(context.Background(), g.ID, nil, nil); !errors.Is(err, group.ErrGroupArchived) {
+	if _, err := m.Groups().WakeGroupMembers(context.Background(), g.ID, nil, nil); !errors.Is(err, group.ErrGroupArchived) {
 		t.Fatalf("expected ErrGroupArchived, got %v", err)
 	}
 }
@@ -149,7 +149,7 @@ func TestHideGroupSessions(t *testing.T) {
 	})
 	defer m.Close()
 
-	eng, _, err := m.groupEngine()
+	eng, _, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestHideGroupSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := m.HideGroupSessions(g.ID, nil)
+	res, err := m.Groups().HideGroupSessions(g.ID, nil)
 	if err != nil {
 		t.Fatalf("HideGroupSessions: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestHideGroupSessions(t *testing.T) {
 	}
 
 	// Second run reports all online members already hidden.
-	res2, err := m.HideGroupSessions(g.ID, nil)
+	res2, err := m.Groups().HideGroupSessions(g.ID, nil)
 	if err != nil {
 		t.Fatalf("second HideGroupSessions: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestHideGroupSessions(t *testing.T) {
 	}
 
 	// Unknown explicit alias returns ErrMemberNotFound.
-	if _, err := m.HideGroupSessions(g.ID, []string{"nope"}); !errors.Is(err, group.ErrMemberNotFound) {
+	if _, err := m.Groups().HideGroupSessions(g.ID, []string{"nope"}); !errors.Is(err, group.ErrMemberNotFound) {
 		t.Fatalf("expected ErrMemberNotFound, got %v", err)
 	}
 }

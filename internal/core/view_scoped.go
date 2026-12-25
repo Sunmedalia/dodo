@@ -9,7 +9,8 @@ import (
 	"dodo/internal/core/events"
 )
 
-func (m *WorkspaceManager) resolveWorkspaceTabLocked(wsID, tabID int) (*Workspace, *WorkspaceTab) {
+func (s *LayoutCommandService) resolveWorkspaceTabLocked(wsID, tabID int) (*Workspace, *WorkspaceTab) {
+	m := s.m
 	var ws *Workspace
 	if wsID > 0 {
 		for _, cand := range m.workspaces {
@@ -71,17 +72,18 @@ func findPaneByKindInTab(ws *Workspace, tab *WorkspaceTab, kind PaneKind) *Pane 
 	return nil
 }
 
-func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab, kind PaneKind, compact ...bool) *Pane {
+func (s *LayoutCommandService) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab, kind PaneKind, compact ...bool) *Pane {
+	m := s.m
 	tab.ZoomedPaneID = 0
 	p := findPaneByKindInTab(ws, tab, kind)
 	if p == nil {
 		if idx := tab.hiddenIndexByKind(kind); idx >= 0 {
 			p = ws.Panes[tab.Hidden[idx].PaneID]
-			m.ensureVisibleLocked(p)
+			s.ensureVisibleLocked(p)
 		}
 	}
 	if p == nil {
-		target, axis, ratio := m.companionSlotLocked(tab)
+		target, axis, ratio := s.companionSlotLocked(tab)
 		if len(compact) > 0 && compact[0] && tab.Layout.IsLeaf() {
 			axis = SplitVertical
 		}
@@ -99,11 +101,15 @@ func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab,
 
 // FocusPaneInTab focuses paneID inside its owning tab (restoring if hidden)
 // WITHOUT changing global m.activeWSID or ws.WorkspaceTab.
-func (m *WorkspaceManager) FocusPaneInTab(paneID int) bool {
+func (s *LayoutCommandService) FocusPaneInTab(paneID int) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.Lock()
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
-			m.ensureVisibleLocked(p)
+			s.ensureVisibleLocked(p)
 			p.tab.ActivePaneID = p.ID
 			if p.tab.ZoomedPaneID != p.ID {
 				p.tab.ZoomedPaneID = 0
@@ -120,8 +126,8 @@ func (m *WorkspaceManager) FocusPaneInTab(paneID int) bool {
 
 // RestorePaneInTab brings a hidden pane back into its tab and focuses it
 // without mutating global m.activeWSID or ws.WorkspaceTab.
-func (m *WorkspaceManager) RestorePaneInTab(paneID int) bool {
-	return m.FocusPaneInTab(paneID)
+func (s *LayoutCommandService) RestorePaneInTab(paneID int) bool {
+	return s.FocusPaneInTab(paneID)
 }
 
 // FocusPaneByIDIn focuses paneID and returns its owning workspace, tab ID, and pane.
@@ -129,10 +135,11 @@ func (m *WorkspaceManager) RestorePaneInTab(paneID int) bool {
 // ws.WorkspaceTab are left untouched so other attached clients are not disturbed.
 // Apply zoom under the same lock as focus so synced input never sees an
 // intermediate unzoomed tab when returning from a notification.
-func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal, zoom bool) (*Workspace, int, *Pane) {
-	if paneID <= 0 {
+func (s *LayoutCommandService) FocusPaneByIDIn(paneID int, mutateGlobal, zoom bool) (*Workspace, int, *Pane) {
+	if s == nil || s.m == nil || paneID <= 0 {
 		return nil, 0, nil
 	}
+	m := s.m
 	m.mu.Lock()
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil {
@@ -143,7 +150,7 @@ func (m *WorkspaceManager) FocusPaneByIDIn(paneID int, mutateGlobal, zoom bool) 
 			if mutateGlobal {
 				m.focusPaneLocked(ws, p)
 			} else if p.tab != nil {
-				m.ensureVisibleLocked(p)
+				s.ensureVisibleLocked(p)
 				p.tab.ActivePaneID = p.ID
 				m.publishEvent(events.Event{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
 			}
@@ -202,7 +209,7 @@ func (m *WorkspaceManager) JumpToPendingPermissionIn(mutateGlobal bool) (*Worksp
 				if mutateGlobal {
 					m.focusPaneLocked(ws, p)
 				} else {
-					m.ensureVisibleLocked(p)
+					m.Layouts().ensureVisibleLocked(p)
 					tab.ActivePaneID = p.ID
 				}
 				tab.ZoomedPaneID = 0
@@ -217,10 +224,14 @@ func (m *WorkspaceManager) JumpToPendingPermissionIn(mutateGlobal bool) (*Worksp
 }
 
 // PaneStateFor reports whether kind is visible, hidden, or absent in (wsID, tabID).
-func (m *WorkspaceManager) PaneStateFor(wsID, tabID int, kind PaneKind) PaneVisibility {
+func (q *WorkspaceQueryService) PaneStateFor(wsID, tabID int, kind PaneKind) PaneVisibility {
+	if q == nil || q.mgr == nil {
+		return PaneAbsent
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := m.Layouts().resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		return PaneAbsent
 	}
@@ -234,10 +245,14 @@ func (m *WorkspaceManager) PaneStateFor(wsID, tabID int, kind PaneKind) PaneVisi
 }
 
 // HiddenPanesFor returns the hidden panes of (wsID, tabID), most recent last.
-func (m *WorkspaceManager) HiddenPanesFor(wsID, tabID int) []HiddenPane {
+func (q *WorkspaceQueryService) HiddenPanesFor(wsID, tabID int) []HiddenPane {
+	if q == nil || q.mgr == nil {
+		return nil
+	}
+	m := q.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	_, tab := m.Layouts().resolveWorkspaceTabLocked(wsID, tabID)
 	if tab == nil {
 		return nil
 	}
@@ -249,65 +264,81 @@ func (m *WorkspaceManager) HiddenPanesFor(wsID, tabID int) []HiddenPane {
 }
 
 // TogglePaneIn toggles kind within (wsID, tabID) without mutating global active context.
-func (m *WorkspaceManager) TogglePaneIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
+func (s *LayoutCommandService) TogglePaneIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
+	if s == nil || s.m == nil {
+		return nil
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return nil
 	}
 	if p := findPaneByKindInTab(ws, tab, kind); p != nil && tab.ActivePaneID == p.ID && len(tab.Layout.LeafIDs()) > 1 {
-		_ = m.hidePaneLocked(p)
+		_ = s.hidePaneLocked(p)
 		active := activePaneInTab(ws, tab)
 		m.mu.Unlock()
 		m.emitChange()
 		return active
 	}
-	p := m.openKindInTabLocked(ws, tab, kind, compact...)
+	p := s.openKindInTabLocked(ws, tab, kind, compact...)
 	m.mu.Unlock()
 	m.emitChange()
 	return p
 }
 
 // TogglePaneVisibilityIn toggles kind visibility within (wsID, tabID).
-func (m *WorkspaceManager) TogglePaneVisibilityIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
+func (s *LayoutCommandService) TogglePaneVisibilityIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
+	if s == nil || s.m == nil {
+		return nil
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return nil
 	}
 	if p := findPaneByKindInTab(ws, tab, kind); p != nil && len(tab.Layout.LeafIDs()) > 1 {
-		_ = m.hidePaneLocked(p)
+		_ = s.hidePaneLocked(p)
 		active := activePaneInTab(ws, tab)
 		m.mu.Unlock()
 		m.emitChange()
 		return active
 	}
-	p := m.openKindInTabLocked(ws, tab, kind, compact...)
+	p := s.openKindInTabLocked(ws, tab, kind, compact...)
 	m.mu.Unlock()
 	m.emitChange()
 	return p
 }
 
 // FocusKindIn ensures a pane of kind is visible and focused in (wsID, tabID).
-func (m *WorkspaceManager) FocusKindIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
+func (s *LayoutCommandService) FocusKindIn(wsID, tabID int, kind PaneKind, compact ...bool) *Pane {
+	if s == nil || s.m == nil {
+		return nil
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return nil
 	}
-	p := m.openKindInTabLocked(ws, tab, kind, compact...)
+	p := s.openKindInTabLocked(ws, tab, kind, compact...)
 	m.mu.Unlock()
 	m.emitChange()
 	return p
 }
 
 // HideActivePaneIn hides the focused pane of (wsID, tabID).
-func (m *WorkspaceManager) HideActivePaneIn(wsID, tabID int) error {
+func (s *LayoutCommandService) HideActivePaneIn(wsID, tabID int) error {
+	if s == nil || s.m == nil {
+		return errLayoutUnavailable
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return fmt.Errorf("no active workspace")
@@ -317,7 +348,7 @@ func (m *WorkspaceManager) HideActivePaneIn(wsID, tabID int) error {
 		m.mu.Unlock()
 		return fmt.Errorf("pane p%d not found", tab.ActivePaneID)
 	}
-	err := m.hidePaneLocked(p)
+	err := s.hidePaneLocked(p)
 	m.mu.Unlock()
 	if err == nil {
 		m.emitChange()
@@ -326,9 +357,13 @@ func (m *WorkspaceManager) HideActivePaneIn(wsID, tabID int) error {
 }
 
 // ToggleZoomIn maximizes or restores the active pane in (wsID, tabID).
-func (m *WorkspaceManager) ToggleZoomIn(wsID, tabID int) bool {
+func (s *LayoutCommandService) ToggleZoomIn(wsID, tabID int) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return false
@@ -345,9 +380,13 @@ func (m *WorkspaceManager) ToggleZoomIn(wsID, tabID int) bool {
 }
 
 // NavigateIn moves pane focus spatially within (wsID, tabID).
-func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir, canvas Rect) bool {
+func (s *LayoutCommandService) NavigateIn(wsID, tabID int, dir NavDir, canvas Rect) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil || tab.ZoomedPaneID != 0 {
 		m.mu.Unlock()
 		return false
@@ -371,9 +410,13 @@ func (m *WorkspaceManager) NavigateIn(wsID, tabID int, dir NavDir, canvas Rect) 
 }
 
 // ResizeActiveIn adjusts the focused pane's split ratio in (wsID, tabID).
-func (m *WorkspaceManager) ResizeActiveIn(wsID, tabID int, dir NavDir, delta float64) bool {
+func (s *LayoutCommandService) ResizeActiveIn(wsID, tabID int, dir NavDir, delta float64) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return false
@@ -388,10 +431,11 @@ func (m *WorkspaceManager) ResizeActiveIn(wsID, tabID int, dir NavDir, delta flo
 
 // SetDividerRatio updates a live split LayoutNode's ratio under WorkspaceManager's
 // lock, rejecting NaN/Inf, leaf nodes, and detached nodes before notifying listeners.
-func (m *WorkspaceManager) SetDividerRatio(node *LayoutNode, ratio float64) bool {
-	if m == nil || node == nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+func (s *LayoutCommandService) SetDividerRatio(node *LayoutNode, ratio float64) bool {
+	if s == nil || s.m == nil || node == nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
 		return false
 	}
+	m := s.m
 	ratio = clampRatio(ratio)
 	m.mu.Lock()
 	if node.IsLeaf() {
@@ -428,8 +472,11 @@ func (m *WorkspaceManager) SetDividerRatio(node *LayoutNode, ratio float64) bool
 }
 
 // SplitActiveIn splits the active pane of (wsID, tabID) along axis with kind.
-func (m *WorkspaceManager) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind) (*Pane, error) {
-	return m.splitActiveIn(wsID, tabID, axis, kind, terminalSpawnOpts{})
+func (s *LayoutCommandService) SplitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind) (*Pane, error) {
+	if s == nil || s.m == nil {
+		return nil, errLayoutUnavailable
+	}
+	return s.splitActiveIn(wsID, tabID, axis, kind, terminalSpawnOpts{})
 }
 
 // SplitProgramIn starts a resolved executable directly in a new terminal split.
@@ -437,12 +484,13 @@ func (m *WorkspaceManager) SplitProgramIn(wsID, tabID int, axis SplitAxis, path,
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("expected absolute program path")
 	}
-	return m.splitActiveIn(wsID, tabID, axis, PaneTerminal, terminalSpawnOpts{program: path, Title: title})
+	return m.Layouts().splitActiveIn(wsID, tabID, axis, PaneTerminal, terminalSpawnOpts{program: path, Title: title})
 }
 
-func (m *WorkspaceManager) splitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind, opts terminalSpawnOpts) (*Pane, error) {
+func (s *LayoutCommandService) splitActiveIn(wsID, tabID int, axis SplitAxis, kind PaneKind, opts terminalSpawnOpts) (*Pane, error) {
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("no active workspace")
@@ -462,7 +510,7 @@ func (m *WorkspaceManager) splitActiveIn(wsID, tabID int, axis SplitAxis, kind P
 // AddTerminalTabIn adds a new shell sub-tab to the active/first terminal in (wsID, tabID).
 func (m *WorkspaceManager) AddTerminalTabIn(wsID, tabID int) *TerminalTab {
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := m.Layouts().resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return nil
@@ -474,11 +522,11 @@ func (m *WorkspaceManager) AddTerminalTabIn(wsID, tabID int) *TerminalTab {
 	if p == nil {
 		if idx := tab.hiddenIndexByKind(PaneTerminal); idx >= 0 {
 			p = ws.Panes[tab.Hidden[idx].PaneID]
-			m.ensureVisibleLocked(p)
+			m.Layouts().ensureVisibleLocked(p)
 		}
 	}
 	if p == nil {
-		p = m.openKindInTabLocked(ws, tab, PaneTerminal)
+		p = m.Layouts().openKindInTabLocked(ws, tab, PaneTerminal)
 		m.mu.Unlock()
 		m.emitChange()
 		if p == nil {

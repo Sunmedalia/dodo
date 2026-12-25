@@ -22,48 +22,60 @@ type groupState struct {
 	closed     bool
 }
 
-func (m *WorkspaceManager) groupDBPath() string {
-	path := m.InboxPath()
+func (s *GroupService) groupDBPath() string {
+	m := s.mgr
+	path := m.Inbox().Path()
 	if path == "" {
 		path = inbox.DefaultPath("", m.root)
 	}
 	return filepath.Join(filepath.Dir(filepath.Dir(path)), "groups", strings.TrimSuffix(filepath.Base(path), ".jsonl")+".db")
 }
 
-func (m *WorkspaceManager) groupEngine() (*group.Engine, *groupDispatcher, error) {
-	m.groups.mu.Lock()
-	defer m.groups.mu.Unlock()
-	if m.closed.Load() || m.groups.closed {
+func (s *GroupService) groupEngine() (*group.Engine, *groupDispatcher, error) {
+	if s == nil || s.mgr == nil {
+		return nil, nil, errGroupServiceUnavailable
+	}
+	m := s.mgr
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+	if m.closed.Load() || s.state.closed {
 		return nil, nil, errors.New("workspace closed")
 	}
-	if m.groups.engine != nil {
-		return m.groups.engine, m.groups.dispatcher, nil
+	if s.state.engine != nil {
+		return s.state.engine, s.state.dispatcher, nil
 	}
-	store, err := group.Open(m.groupDBPath())
+	store, err := group.Open(s.groupDBPath())
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := store.RecoverWithLiveness(m.procInspector.Alive); err != nil {
+	procInsp := s.procInspector
+	if procInsp == nil {
+		procInsp = m.procInspector
+	}
+	if err := store.RecoverWithLiveness(procInsp.Alive); err != nil {
 		_ = store.Close()
 		return nil, nil, err
 	}
-	disp := newGroupDispatcher(m)
+	disp := newGroupDispatcher(s)
 	eng := group.NewEngine(store, disp)
 	disp.engine = eng
 	disp.start()
-	m.groups.engine = eng
-	m.groups.dispatcher = disp
+	s.state.engine = eng
+	s.state.dispatcher = disp
 	return eng, disp, nil
 }
 
-func (m *WorkspaceManager) closeGroups() {
-	m.groups.mu.Lock()
-	m.groups.closed = true
-	disp := m.groups.dispatcher
-	eng := m.groups.engine
-	m.groups.dispatcher = nil
-	m.groups.engine = nil
-	m.groups.mu.Unlock()
+func (s *GroupService) closeGroups() {
+	if s == nil {
+		return
+	}
+	s.state.mu.Lock()
+	s.state.closed = true
+	disp := s.state.dispatcher
+	eng := s.state.engine
+	s.state.dispatcher = nil
+	s.state.engine = nil
+	s.state.mu.Unlock()
 	if disp != nil {
 		disp.stop()
 	}
@@ -72,17 +84,12 @@ func (m *WorkspaceManager) closeGroups() {
 	}
 }
 
-// GroupEngine exposes the lazily initialized group engine (primarily for TUI/tests).
-func (m *WorkspaceManager) GroupEngine() (*group.Engine, error) {
-	eng, _, err := m.groupEngine()
-	return eng, err
-}
-
 // BindGroupPane safely updates a PaneGroup's bound group ID and display title under m.mu.
-func (m *WorkspaceManager) BindGroupPane(paneID int, groupID, title string) bool {
-	if m == nil || paneID <= 0 {
+func (s *GroupService) BindGroupPane(paneID int, groupID, title string) bool {
+	if s == nil || s.mgr == nil || paneID <= 0 {
 		return false
 	}
+	m := s.mgr
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, ws := range m.workspaces {
@@ -98,10 +105,11 @@ func (m *WorkspaceManager) BindGroupPane(paneID int, groupID, title string) bool
 }
 
 // GroupPaneID safely reads a PaneGroup's bound group ID under m.mu.
-func (m *WorkspaceManager) GroupPaneID(paneID int) string {
-	if m == nil || paneID <= 0 {
+func (s *GroupService) GroupPaneID(paneID int) string {
+	if s == nil || s.mgr == nil || paneID <= 0 {
 		return ""
 	}
+	m := s.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, ws := range m.workspaces {
@@ -114,10 +122,11 @@ func (m *WorkspaceManager) GroupPaneID(paneID int) string {
 
 // GroupSessionOwnerID safely reads the owning group ID of a spawned group
 // member pane (terminal or native agent) under m.mu.
-func (m *WorkspaceManager) GroupSessionOwnerID(paneID int) string {
-	if m == nil || paneID <= 0 {
+func (s *GroupService) GroupSessionOwnerID(paneID int) string {
+	if s == nil || s.mgr == nil || paneID <= 0 {
 		return ""
 	}
+	m := s.mgr
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, ws := range m.workspaces {
@@ -129,11 +138,12 @@ func (m *WorkspaceManager) GroupSessionOwnerID(paneID int) string {
 }
 
 // EnsureDefaultGroup ensures at least one group exists (creating #general) and returns it.
-func (m *WorkspaceManager) EnsureDefaultGroup() (group.Group, error) {
-	eng, _, err := m.groupEngine()
+func (s *GroupService) EnsureDefaultGroup() (group.Group, error) {
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return group.Group{}, err
 	}
+	m := s.mgr
 	wsID := 0
 	m.mu.RLock()
 	if ws := m.activeWorkspaceLocked(); ws != nil {
@@ -144,8 +154,8 @@ func (m *WorkspaceManager) EnsureDefaultGroup() (group.Group, error) {
 }
 
 // ListGroups returns all non-archived groups.
-func (m *WorkspaceManager) ListGroups() ([]group.Group, error) {
-	eng, _, err := m.groupEngine()
+func (s *GroupService) ListGroups() ([]group.Group, error) {
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +163,8 @@ func (m *WorkspaceManager) ListGroups() ([]group.Group, error) {
 }
 
 // GroupMembers resolves live member state for all clients.
-func (m *WorkspaceManager) GroupMembers(ref string) ([]group.Member, error) {
-	eng, err := m.GroupEngine()
+func (s *GroupService) GroupMembers(ref string) ([]group.Member, error) {
+	eng, err := s.engine()
 	if err != nil {
 		return nil, err
 	}
@@ -162,18 +172,19 @@ func (m *WorkspaceManager) GroupMembers(ref string) ([]group.Member, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.enrichMembers(ref, members), nil
+	return s.enrichMembers(ref, members), nil
 }
 
 // enrichMembers populates live runtime telemetry fields on each member.
 // Must NOT be called while holding WorkspaceManager.mu.
-func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member) []group.Member {
-	if len(members) == 0 {
+func (s *GroupService) enrichMembers(groupID string, members []group.Member) []group.Member {
+	if len(members) == 0 || s == nil || s.mgr == nil {
 		return members
 	}
-	m.groups.mu.Lock()
-	eng, dispatcher := m.groups.engine, m.groups.dispatcher
-	m.groups.mu.Unlock()
+	m := s.mgr
+	s.state.mu.Lock()
+	eng, dispatcher := s.state.engine, s.state.dispatcher
+	s.state.mu.Unlock()
 	bindings := make(map[string]groupTerminalBinding)
 	if dispatcher != nil {
 		dispatcher.mu.Lock()
@@ -219,7 +230,7 @@ func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member)
 			out[i] = mem
 			continue
 		}
-		ws, p, err := m.resolveTargetLocked(mem.PaneUID)
+		ws, p, err := m.mux().resolveTargetLocked(mem.PaneUID)
 		if err != nil || p == nil {
 			if mem.Status == "" {
 				mem.Status = "offline"
@@ -294,11 +305,12 @@ func (m *WorkspaceManager) enrichMembers(groupID string, members []group.Member)
 // ListGroupCandidates returns all agents discoverable for joining groupRef:
 // running agent panes (Attach), built-in dodo native agent (Spawn), and
 // installed external CLIs detected on the host (Spawn).
-func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error) {
-	eng, _, err := m.groupEngine()
+func (s *GroupService) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error) {
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return nil, err
 	}
+	m := s.mgr
 	boundByPane := map[string]string{}
 	if strings.TrimSpace(groupRef) != "" {
 		if members, merr := eng.Store().ListMembers(groupRef); merr == nil {
@@ -475,7 +487,7 @@ func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCa
 			case "running_pane":
 				if c.AgentID != config.NativeAgentID {
 					m.mu.RLock()
-					_, p, err := m.resolveTargetLocked(c.PaneUID)
+					_, p, err := m.mux().resolveTargetLocked(c.PaneUID)
 					var s *terminal.Session
 					if err == nil && p != nil && p.ActiveTerminal() != nil {
 						s = p.ActiveTerminal().ActiveSession()
@@ -504,11 +516,12 @@ func windowsAgentExecutable(path, id string) bool {
 
 // AddGroupMember adds an agent to a group either by attaching an existing live
 // pane or by spawning a managed native/external-CLI pane (optionally in a new worktree).
-func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.Member{}, err
 	}
+	m := s.mgr
 	g, err := eng.Store().GetGroup(req.Group)
 	if err != nil {
 		return group.Member{}, err
@@ -568,7 +581,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 			return group.Member{}, errors.New("pane target is required when attaching an existing agent")
 		}
 		m.mu.RLock()
-		ws, p, rerr := m.resolveTargetLocked(req.Pane)
+		ws, p, rerr := m.mux().resolveTargetLocked(req.Pane)
 		if rerr != nil || p == nil {
 			m.mu.RUnlock()
 			if rerr == nil {
@@ -636,11 +649,11 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 			disp.bindTerminal(mem.ID, bound)
 		}
 		m.mu.RLock()
-		_, attachedPane, _ := m.resolveTargetLocked(paneUID)
+		_, attachedPane, _ := m.mux().resolveTargetLocked(paneUID)
 		m.mu.RUnlock()
 		syncNativeGroupToolScope(eng.Store(), attachedPane)
-		m.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
-		return m.enrichMembers(g.ID, []group.Member{mem})[0], nil
+		s.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
+		return s.enrichMembers(g.ID, []group.Member{mem})[0], nil
 	}
 
 	// Spawn mode.
@@ -658,7 +671,7 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		displayName = "Dodo"
 	}
 
-	targetPane, wsUID, binding, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
+	targetPane, wsUID, binding, err := s.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
 		memberID:         memberID,
 		alias:            alias,
@@ -709,6 +722,6 @@ func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemb
 		targetPane.CustomTitle = mem.Alias
 		m.mu.Unlock()
 	}
-	m.publishGroupEvent("group.member", g.ID, mem.Alias, "spawned", mem.AgentID)
-	return m.enrichMembers(g.ID, []group.Member{mem})[0], nil
+	s.publishGroupEvent("group.member", g.ID, mem.Alias, "spawned", mem.AgentID)
+	return s.enrichMembers(g.ID, []group.Member{mem})[0], nil
 }

@@ -111,8 +111,8 @@ func VerifyConfirmedWorktree(ctx context.Context, root string, confirmed *gitser
 // refreshRunsVerificationStaleness compares persisted verification tree hashes
 // against live integration/worker worktree fingerprints, marking and persisting
 // any drifted or missing VerificationRecord as stale.
-func (m *WorkspaceManager) refreshRunsVerificationStaleness(ctx context.Context, e *o.Engine, runs []*o.Run, activeOnly bool) {
-	if m == nil || e == nil || len(runs) == 0 {
+func (s *OrchestrationService) refreshRunsVerificationStaleness(ctx context.Context, e *o.Engine, runs []*o.Run, activeOnly bool) {
+	if s == nil || s.mgr == nil || e == nil || len(runs) == 0 {
 		return
 	}
 	for _, r := range runs {
@@ -181,8 +181,8 @@ func workerChangedPaths(ctx context.Context, d *o.Dispatch) ([]string, error) {
 // collectWorkerDoneEvidence populates non-hashed AutoBaseCommit / AutoChangedPaths
 // on a worker.done request directly from the dispatch's live worktree without
 // mutating caller fields hashed for RequestID idempotency or buffering binary diffs.
-func (m *WorkspaceManager) collectWorkerDoneEvidence(ctx context.Context, e *o.Engine, q *o.Request) {
-	if m == nil || e == nil || q == nil || q.Op != "worker.done" || strings.TrimSpace(q.Dispatch) == "" {
+func (s *OrchestrationService) collectWorkerDoneEvidence(ctx context.Context, e *o.Engine, q *o.Request) {
+	if s == nil || s.mgr == nil || e == nil || q == nil || q.Op != "worker.done" || strings.TrimSpace(q.Dispatch) == "" {
 		return
 	}
 	if strings.TrimSpace(q.BaseCommit) != "" && len(q.ChangedPaths) > 0 {
@@ -256,9 +256,10 @@ func runConfirmedProjectTest(ctx context.Context, root, command string) (exitCod
 	return 0, truncateVerifyOutput(raw), nil
 }
 
-func (m *WorkspaceManager) runGit(ctx context.Context, e *o.Engine, q o.Request) (o.Response, error) {
-	m.orch.integration.Lock()
-	defer m.orch.integration.Unlock()
+func (s *OrchestrationService) runGit(ctx context.Context, e *o.Engine, q o.Request) (o.Response, error) {
+	s.state.integration.Lock()
+	defer s.state.integration.Unlock()
+	m := s.mgr
 	runID := strings.TrimSpace(q.ID)
 	if runID == "" {
 		runID = strings.TrimSpace(q.Run)

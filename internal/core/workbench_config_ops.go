@@ -14,10 +14,11 @@ import (
 
 // --- Config & Model Catalog Domain Operations ---
 
-func (m *WorkspaceManager) WorkbenchGetConfig(ctx context.Context) (appport.ConfigSnapshot, error) {
+func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (appport.ConfigSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.ConfigSnapshot{}, ctx.Err()
 	}
+	m := s.m
 	cfg := m.Config()
 	root := m.Root()
 
@@ -98,10 +99,11 @@ func (m *WorkspaceManager) WorkbenchGetConfig(ctx context.Context) (appport.Conf
 	}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchUpdateConfig(ctx context.Context, req appport.ConfigUpdateRequest) (appport.ConfigSnapshot, error) {
+func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req appport.ConfigUpdateRequest) (appport.ConfigSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.ConfigSnapshot{}, ctx.Err()
 	}
+	m := s.m
 	cfg := m.Config()
 	root := m.Root()
 	next := cfg
@@ -222,7 +224,7 @@ func (m *WorkspaceManager) WorkbenchUpdateConfig(ctx context.Context, req apppor
 
 	m.UpdateConfig(next)
 	m.publishEvent(events.Event{Type: "config.updated", Detail: "updated"})
-	return m.WorkbenchGetConfig(ctx)
+	return s.WorkbenchGetConfig(ctx)
 }
 
 func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateRequest, next config.Config) error {
@@ -297,10 +299,11 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 	return nil
 }
 
-func (m *WorkspaceManager) WorkbenchReloadConfig(ctx context.Context) (appport.ConfigSnapshot, error) {
+func (s *WorkbenchDomainService) WorkbenchReloadConfig(ctx context.Context) (appport.ConfigSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.ConfigSnapshot{}, ctx.Err()
 	}
+	m := s.m
 	cfg := m.Config()
 	root := m.Root()
 	if strings.TrimSpace(cfg.FilePath) != "" {
@@ -317,5 +320,5 @@ func (m *WorkspaceManager) WorkbenchReloadConfig(ctx context.Context) (appport.C
 		m.ReloadConfig(cfg)
 	}
 	m.publishEvent(events.Event{Type: "config.updated", Detail: "reloaded"})
-	return m.WorkbenchGetConfig(ctx)
+	return s.WorkbenchGetConfig(ctx)
 }

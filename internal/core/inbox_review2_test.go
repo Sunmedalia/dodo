@@ -71,7 +71,7 @@ func TestReview2_SweepExpiresForeignPaneMail(t *testing.T) {
 	if err := m.ClosePane(victim.ID); err != nil {
 		t.Fatal(err)
 	}
-	m.sweepDeadPaneInbox()
+	m.Inbox().SweepDeadPanes()
 	if got, _ := m.GetInbox(foreign.ID); got.Expired {
 		t.Errorf("regression: closing local pane expired mail to foreign pane pn_otherproc (reason=%q)", got.ExpiredReason)
 	}
@@ -186,7 +186,7 @@ func TestReview3_CloseWorkspaceTabExpiresPaneMail(t *testing.T) {
 	m := review2Mgr(t)
 	m.FocusKind(PaneTerminal)
 	ws := m.ActiveWorkspace()
-	m.NewWorkspaceTab()
+	m.NewWorkspaceTabWithKind(PaneAgent)
 	tab := ws.WorkspaceTab
 	p := ws.ActivePane()
 	if tab == nil || p == nil {
@@ -273,7 +273,7 @@ func TestReview3_AckInboxEmitsAckedEvent(t *testing.T) {
 	}
 	ch, cancel := m.events.Subscribe(0, 64)
 	defer cancel()
-	if n := m.AckInbox("human", 0, []uint64{sent.Message.ID}); n != 1 {
+	if n := m.Inbox().Ack("human", 0, []uint64{sent.Message.ID}); n != 1 {
 		t.Fatalf("AckInbox affected=%d want 1", n)
 	}
 	evs := review2Drain(ch, "inbox.acked")

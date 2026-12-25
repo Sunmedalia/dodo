@@ -107,7 +107,7 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 	if g := mgr.GlobalStats(); g.PendingPermissions != 1 || g.RunningAgents != 0 {
 		t.Fatalf("expected 1 pending permission in GlobalStats, got %+v", g)
 	}
-	_, jp, perm := mgr.JumpToPendingPermission()
+	_, _, jp, perm := mgr.JumpToPendingPermissionIn(true)
 	if jp == nil || jp.ID != termPane.ID || perm == nil || perm.AgentName != "claude" {
 		t.Fatalf("expected JumpToPendingPermission to focus terminal pane %d, got pane=%+v perm=%+v", termPane.ID, jp, perm)
 	}

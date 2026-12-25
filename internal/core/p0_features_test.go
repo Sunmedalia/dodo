@@ -79,7 +79,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 		"ref:w1:t1:p2":  p2.ID,
 		"w1:t1.term":    p2.ID,
 	} {
-		_, got, rerr := mgr.resolveTargetLocked(target)
+		_, got, rerr := mgr.mux().resolveTargetLocked(target)
 		if rerr != nil || got == nil || got.ID != wantID {
 			t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want paneID=%d", target, got, rerr, wantID)
 		}
@@ -91,7 +91,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 		mgr.mu.RLock()
 		defer mgr.mu.RUnlock()
 		for _, legacy := range []string{"%2", "@2", "1a", "1:1b", "tag:1a", "1"} {
-			_, _, rerr := mgr.resolveTargetLocked(legacy)
+			_, _, rerr := mgr.mux().resolveTargetLocked(legacy)
 			if rerr == nil {
 				t.Fatalf("expected legacy target %q to be rejected", legacy)
 			}
@@ -103,7 +103,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 			"term":     p2.ID,
 			"active":   p3.ID,
 		} {
-			_, got, rerr := mgr.resolveTargetLocked(target)
+			_, got, rerr := mgr.mux().resolveTargetLocked(target)
 			if rerr != nil || got == nil || got.ID != wantID {
 				t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want paneID=%d", target, got, rerr, wantID)
 			}
@@ -122,12 +122,12 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 		SkipTermPTY: true,
 	})
 	defer mgr2.Close()
-	if _, err := mgr2.RestoreWorkbenchSnapshot(context.Background(), snap); err != nil {
+	if _, err := mgr2.Sessions().Restore(context.Background(), snap); err != nil {
 		t.Fatalf("RestoreWorkbenchSnapshot: %v", err)
 	}
 	mgr2.mu.RLock()
-	_, restoredP2, err2 := mgr2.resolveTargetLocked(p2.UID)
-	_, restoredP3, err3 := mgr2.resolveTargetLocked("w1:t2:p3")
+	_, restoredP2, err2 := mgr2.mux().resolveTargetLocked(p2.UID)
+	_, restoredP3, err3 := mgr2.mux().resolveTargetLocked("w1:t2:p3")
 	mgr2.mu.RUnlock()
 	if err2 != nil || restoredP2 == nil || restoredP2.ID != p2.ID || restoredP2.UID != p2.UID {
 		t.Fatalf("restored p2 mismatch: got (%v, %v), want id=%d uid=%s", restoredP2, err2, p2.ID, p2.UID)

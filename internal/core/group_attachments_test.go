@@ -338,7 +338,7 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
 	if !strings.Contains(env, "<group_decisions>") || !strings.Contains(env, `<referenced_files untrusted="true">`) {
 		t.Fatalf("expected both <group_decisions> and <referenced_files untrusted=\"true\"> in envelope:\n%s", env)
 	}
@@ -352,7 +352,7 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 	task := trig.Message
 	task.SenderType = group.SenderAgent
 	task.SenderAlias = "pi"
-	limited := m.groups.dispatcher.buildContextEnvelope(g, members, alice, task, trig.Dispatches[0], false)
+	limited := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, task, trig.Dispatches[0], false)
 	if strings.Contains(limited, "PHASE1_SHARED_DECISION") || strings.Contains(limited, "kickoff discussion") || strings.Contains(limited, "Discussion context:") || !strings.Contains(limited, task.Body) {
 		t.Fatalf("expected only the current handoff without group history: %s", limited)
 	}

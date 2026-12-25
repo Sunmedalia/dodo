@@ -189,21 +189,21 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		paneID := id
 		paneUID := p.UID
 		p.Agent.SetOnFullCompact(func() {
-			m.clearGroupPaneSessionDigest(paneUID)
+			m.Groups().clearGroupPaneSessionDigest(paneUID)
 		})
-		p.Agent.orchestrationTools = append(m.workerTools(paneUID, termOpts.ExtraEnv), m.groupTools(paneUID)...)
+		p.Agent.orchestrationTools = append(m.Orchestration().workerTools(paneUID, termOpts.ExtraEnv), m.Groups().groupTools(paneUID)...)
 		isGroupMember := envVarValue(termOpts.ExtraEnv, "DODO_GROUP_ID") != ""
 		isDispatchedWorker := envVarValue(termOpts.ExtraEnv, "DODO_DISPATCH_ID") != ""
 		p.Agent.ConfigureToolScope(isGroupMember, false, isDispatchedWorker)
 		p.Agent.SetCommandPIDHook(func(pid int) func() {
-			return m.registerAgentCmdPID(pid, paneUID)
+			return m.Groups().registerAgentCmdPID(pid, paneUID)
 		})
 		p.Agent.SetInboxHandler(func(ctx context.Context, req agentport.InboxRequest) (string, error) {
 			agName := config.NativeAgentID
 			if snap := p.Agent.summary(); snap.AgentID != "" {
 				agName = snap.AgentID
 			}
-			return m.handleAgentInboxTool(ctx, wsID, paneID, agName, req)
+			return m.Inbox().HandleAgentTool(ctx, wsID, paneID, agName, req)
 		})
 		p.Agent.SetMuxHooks(append(m.paneMuxEnvForLocked(ws, tab, p), termOpts.ExtraEnv...), func(evType, detail string) {
 			m.publishEvent(events.Event{

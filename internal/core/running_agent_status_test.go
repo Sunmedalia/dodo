@@ -38,10 +38,10 @@ func TestIdleTerminalPaneIsNotBusyAndDetectedAgentPopulatesSidebarStatus(t *test
 	wsID, tabID := mgr.ActiveWorkspaceTabID()
 
 	// Fresh idle terminal tab must NOT be reported as busy or running.
-	if mgr.PaneBusy(termPane.ID) {
+	if mgr.Queries().PaneBusy(termPane.ID) {
 		t.Fatal("expected idle terminal pane not to be busy")
 	}
-	if mgr.TabActivity(wsID, tabID) {
+	if mgr.Queries().TabActivity(wsID, tabID) {
 		t.Fatal("expected idle terminal tab not to have activity")
 	}
 	statuses := mgr.WorkspaceStatuses()
@@ -76,8 +76,8 @@ func TestIdleTerminalPaneIsNotBusyAndDetectedAgentPopulatesSidebarStatus(t *test
 	if foundTab.RunningCount != 0 {
 		t.Fatalf("expected unhooked detected agent RunningCount=0, got %d", foundTab.RunningCount)
 	}
-	if mgr.PaneBusy(termPane.ID) || mgr.GlobalStats().RunningAgents != 0 {
-		t.Fatalf("expected unhooked detected agent not busy and RunningAgents=0, got busy=%v stats=%+v", mgr.PaneBusy(termPane.ID), mgr.GlobalStats())
+	if mgr.Queries().PaneBusy(termPane.ID) || mgr.GlobalStats().RunningAgents != 0 {
+		t.Fatalf("expected unhooked detected agent not busy and RunningAgents=0, got busy=%v stats=%+v", mgr.Queries().PaneBusy(termPane.ID), mgr.GlobalStats())
 	}
 	if len(foundTab.Panes) != 1 || foundTab.Panes[0].AgentName != "OMP" || foundTab.Panes[0].State != "" || foundTab.Panes[0].Running {
 		t.Fatalf("unexpected PaneStatus for unhooked OMP: %+v", foundTab.Panes)
@@ -90,7 +90,7 @@ func TestIdleTerminalPaneIsNotBusyAndDetectedAgentPopulatesSidebarStatus(t *test
 		CommandActive: true,
 		UpdatedAt:     time.Now(),
 	})
-	if mgr.PaneBusy(termPane.ID) || mgr.WorkspaceStatuses()[0].RunningCount != 0 || mgr.GlobalStats().RunningAgents != 0 {
+	if mgr.Queries().PaneBusy(termPane.ID) || mgr.WorkspaceStatuses()[0].RunningCount != 0 || mgr.GlobalStats().RunningAgents != 0 {
 		t.Fatalf("expected plain terminal command ignored for pane running status")
 	}
 
@@ -101,7 +101,7 @@ func TestIdleTerminalPaneIsNotBusyAndDetectedAgentPopulatesSidebarStatus(t *test
 		Tool:      "Bash",
 		UpdatedAt: time.Now(),
 	})
-	if !mgr.PaneBusy(termPane.ID) || !mgr.TabActivity(wsID, tabID) {
+	if !mgr.Queries().PaneBusy(termPane.ID) || !mgr.Queries().TabActivity(wsID, tabID) {
 		t.Fatal("expected running external agent to mark pane and tab busy")
 	}
 	statuses = mgr.WorkspaceStatuses()

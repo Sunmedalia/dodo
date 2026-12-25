@@ -98,7 +98,7 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orchPath := m1.orchestrationPath()
+	orchPath := m1.Orchestration().orchestrationPath()
 	m1.Close()
 
 	// Seed orchestration DB directly with:
@@ -232,17 +232,17 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 	}
 
 	// Concurrent flush/post calls must be strictly idempotent (still 4 messages total).
-	e2, err := m2.engine()
+	e2, err := m2.Orchestration().engine()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
-			m2.flushGroupFeedback(t.Context(), e2)
-			m2.postGroupTaskFeedback(t.Context(), e2, succeeded.RunID, &o.Task{ID: succeeded.TaskID})
-			m2.postGroupTaskFeedback(t.Context(), e2, blocked.RunID, &o.Task{ID: blocked.TaskID})
-			m2.postGroupTaskFeedback(t.Context(), e2, cancelled.RunID, &o.Task{ID: cancelled.TaskID})
+			m2.Groups().flushGroupFeedback(t.Context(), e2)
+			m2.Groups().postGroupTaskFeedback(t.Context(), e2, succeeded.RunID, &o.Task{ID: succeeded.TaskID})
+			m2.Groups().postGroupTaskFeedback(t.Context(), e2, blocked.RunID, &o.Task{ID: blocked.TaskID})
+			m2.Groups().postGroupTaskFeedback(t.Context(), e2, cancelled.RunID, &o.Task{ID: cancelled.TaskID})
 		})
 	}
 	wg.Wait()
@@ -289,7 +289,7 @@ func TestGroupTaskStartPersistsGroupLinkage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := m.StartGroupTask(t.Context(), g.ID, start.Message.Code, o.Request{
+	out, err := m.Groups().StartGroupTask(t.Context(), g.ID, start.Message.Code, o.Request{
 		Op:        "worker.start",
 		Agent:     "dodo",
 		Spec:      "test linkage",
@@ -309,7 +309,7 @@ func TestGroupTaskStartPersistsGroupLinkage(t *testing.T) {
 	if len(r.Dispatches) != 0 {
 		t.Fatalf("expected no dispatches, got %+v", r.Dispatches)
 	}
-	shown, err := m.Orchestrate(t.Context(), o.Request{Op: "task.show", Run: out.RunID, ID: out.TaskID})
+	shown, err := m.Orchestration().Orchestrate(t.Context(), o.Request{Op: "task.show", Run: out.RunID, ID: out.TaskID})
 	if err != nil || len(shown.Tasks) != 1 {
 		t.Fatalf("task.show failed: %+v err=%v", shown, err)
 	}
@@ -338,7 +338,7 @@ func TestTruncateDiffStatAndPermissionBlockedBody(t *testing.T) {
 	}
 
 	m := &WorkspaceManager{}
-	body := m.buildGroupTaskFeedbackBody("run_1", &o.Task{
+	body := m.Groups().buildGroupTaskFeedbackBody("run_1", &o.Task{
 		ID:     "task_1",
 		Agent:  "codex",
 		Status: "blocked",
