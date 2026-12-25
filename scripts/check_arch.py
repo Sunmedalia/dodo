@@ -3,12 +3,12 @@
 
 Checks:
 1. File-size ratchet for production Go files (cmd/, internal/, sdk/):
-   - warn when > 800 lines
-   - fail when > 850 lines (zero grandfathered files)
+   - warn when > 750 lines
+   - fail when > 800 lines (zero grandfathered files)
    - reject mechanical _partN.go filenames
 2. Interface-size guardrail for production Go files (cmd/, internal/, sdk/)
    via Go AST (`go/parser` + `go/ast`):
-   - reject any single interface declaring > 35 direct methods so fat
+   - reject any single interface declaring > 20 direct methods so fat
      uncomposed interfaces cannot return (composed facade interfaces that
      embed focused sub-interfaces remain allowed)
 3. Direct `Imports`, transitive `Deps`, and selected `TestImports` boundary rules
@@ -54,9 +54,9 @@ import subprocess
 import sys
 import tempfile
 
-SOFT_LIMIT = 800
-HARD_LIMIT = 850
-MAX_INTERFACE_DIRECT_METHODS = 35
+SOFT_LIMIT = 750
+HARD_LIMIT = 800
+MAX_INTERFACE_DIRECT_METHODS = 20
 MECHANICAL_SPLIT_RE = re.compile(r"_part\d+\.go$")
 
 BANNED_GLOBAL = (
