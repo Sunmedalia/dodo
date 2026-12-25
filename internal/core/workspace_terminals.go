@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"dodo/internal/core/termctrl"
@@ -17,138 +15,9 @@ const DefaultTerminalDrainBytes = termctrl.DefaultDrainBytes
 // DetectedTerminalAgent aliases termctrl.DetectedAgent for internal/core compatibility.
 type DetectedTerminalAgent = termctrl.DetectedAgent
 
-// TerminalTab represents one live PTY session inside a Terminal pane.
-// Note: TerminalTab mirrors termctrl.Tab and delegates all runtime operations
-// (drain, view, copy, theme) to internal/core/termctrl. Its struct definition
-// remains here solely so untouched package-internal callers (workspace_spawn.go)
-// can continue setting unexported startup/scope fields until a follow-up wave
-// migrates them to termctrl.Tab's exported methods.
-type TerminalTab struct {
-	ID            int
-	Title         string
-	CustomTitle   bool
-	Dir           string
-	VTMu          sync.Mutex
-	Session       *terminal.Session
-	Exited        bool
-	ExitCode      int
-	ExitErr       error
-	Scroll        int // lines scrolled up into scrollback (0 = live bottom)
-	UnreadAlert   atomic.Bool
-	startingAt    time.Time // protected by VTMu
-	pendingInput  []startupInput
-	pendingBytes  int
-	inputOverflow bool
-
-	wsID    int
-	wsTabID int
-	paneID  int
-}
-
-type startupInput struct {
-	key   terminal.Key
-	paste string
-}
-
-func (i startupInput) send(s *terminal.Session) {
-	termctrl.SendStartupInput(s, i.key, i.paste)
-}
-
-// StartingAtLocked returns zero unless the shell is starting. Caller holds VTMu.
-func (t *TerminalTab) StartingAtLocked() time.Time { return t.startingAt }
-
-// SendInputLocked preserves ordering across startup. Discard the entire pending
-// batch on overflow so Enter cannot submit a partially buffered command.
-// Caller holds VTMu. A non-empty paste takes precedence over key.
-func (t *TerminalTab) SendInputLocked(key terminal.Key, paste string) bool {
-	if t.Exited {
-		return false
-	}
-	in := startupInput{key, paste}
-	if t.Session != nil {
-		in.send(t.Session)
-		return true
-	}
-	if t.startingAt.IsZero() || t.inputOverflow {
-		return false
-	}
-	if len(t.pendingInput) >= termctrl.MaxStartupPendingInputs || t.pendingBytes+len(paste)+len(key.Text) > termctrl.MaxStartupPendingBytes {
-		t.pendingInput = nil
-		t.inputOverflow = true
-		return false
-	}
-	t.pendingBytes += len(paste) + len(key.Text)
-	t.pendingInput = append(t.pendingInput, in)
-	return true
-}
-
-// ActiveSession returns a thread-safe snapshot of the tab's terminal session.
-func (t *TerminalTab) ActiveSession() *terminal.Session {
-	if t == nil {
-		return nil
-	}
-	t.VTMu.Lock()
-	sess := t.Session
-	t.VTMu.Unlock()
-	return sess
-}
-
-// IsExited reports whether the terminal tab's process has exited.
-func (t *TerminalTab) IsExited() bool {
-	if t == nil {
-		return true
-	}
-	t.VTMu.Lock()
-	exited := t.Exited
-	t.VTMu.Unlock()
-	return exited
-}
-
-// ExitStatus returns a thread-safe snapshot of the tab's exit state.
-func (t *TerminalTab) ExitStatus() (exited bool, code int, err error) {
-	if t == nil {
-		return true, 0, nil
-	}
-	t.VTMu.Lock()
-	exited, code, err = t.Exited, t.ExitCode, t.ExitErr
-	t.VTMu.Unlock()
-	return exited, code, err
-}
-
-// SetExited records process exit state under VTMu.
-func (t *TerminalTab) SetExited(code int, err error) {
-	if t == nil {
-		return
-	}
-	t.VTMu.Lock()
-	t.Exited = true
-	t.ExitCode = code
-	t.ExitErr = err
-	t.VTMu.Unlock()
-}
-
-// TitleSnapshot returns a thread-safe snapshot of the tab's title and whether
-// it is a user-assigned custom title.
-func (t *TerminalTab) TitleSnapshot() (title string, custom bool) {
-	if t == nil {
-		return "", false
-	}
-	t.VTMu.Lock()
-	title, custom = t.Title, t.CustomTitle
-	t.VTMu.Unlock()
-	return title, custom
-}
-
-// SetTitleState updates the tab's title and CustomTitle flag under VTMu.
-func (t *TerminalTab) SetTitleState(title string, custom bool) {
-	if t == nil {
-		return
-	}
-	t.VTMu.Lock()
-	t.Title = title
-	t.CustomTitle = custom
-	t.VTMu.Unlock()
-}
+// TerminalTab aliases termctrl.Tab as the single source of truth for live PTY
+// sessions inside Terminal panes.
+type TerminalTab = termctrl.Tab
 
 type terminalStart struct {
 	ws   *Workspace

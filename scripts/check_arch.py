@@ -14,11 +14,16 @@ Checks:
 3. Direct `Imports`, transitive `Deps`, and selected `TestImports` boundary rules
    via `go list -json ./...`:
    - no package may import cview or cbind
-   - internal/core: transitive Deps cannot include tui, cli, tcell, clipboard;
-     direct Imports cannot include dodo/internal/daemon, ultraviolet,
-     image/color, agent/llm, or agent/tools
-   - internal/daemon: transitive Deps cannot include tui, core, cli, terminal,
-     clipboard, tcell, ultraviolet, x/vt, x/ansi
+   - internal/core: transitive Deps cannot include daemon, server, tui, cli,
+     tcell, clipboard, agent/harness, or agent/runtime; direct Imports cannot
+     include dodo/internal/daemon, dodo/internal/server, dodo/internal/acp,
+     dodo/internal/agent (exact), agent/contract, agent/skills, agent/llm,
+     agent/tools, atomicfile, search, ultraviolet, or image/color
+   - internal/server: transitive Deps cannot include tui, cli, clipboard,
+     agent/harness, agent/runtime, or tcell; direct Imports cannot include
+     ultraviolet, image/color, agent/llm, or agent/tools
+   - internal/daemon: transitive Deps cannot include tui, core, server, cli,
+     terminal, clipboard, tcell, ultraviolet, x/vt, x/ansi
    - internal/terminal: transitive Deps cannot include tui, core, cli, daemon,
      clipboard, tcell
    - internal/cli: transitive Deps cannot include core, tui, clipboard, tcell;
@@ -34,9 +39,13 @@ Checks:
      tui/{tty,attach} also cannot transitively depend on internal/terminal
    - internal/core/{events,layout}: pure stdlib; cannot depend on any dodo/*
      internal package, tcell, ultraviolet, x/vt, or x/ansi
-   - internal/core/{ports,session,muxrpc,layout,agentctrl,reviewctrl,hookctrl}:
-     cannot transitively depend on exact dodo/internal/core, tui, cli,
-     terminal, clipboard, or tcell
+   - all 13 internal/core/* subpackages (events, layout, ports, session,
+     inboxsvc, gitworkbench, termctrl, orchsvc, grouporch, groupctx,
+     agentctrl, reviewctrl, hookctrl): strict DAG — cannot transitively
+     depend on exact dodo/internal/core, dodo/internal/daemon,
+     dodo/internal/server, tui, cli, clipboard, or tcell
+   - non-terminal core subpackages + internal/server/muxrpc: cannot
+     transitively depend on internal/terminal (or internal/core)
    - type-aware Go AST + go/types anti-bypass checks (`go run ./cmd/archcheck`):
      - internal/tui prod code cannot call (*group.Store).*,
        (*core.WorkspaceManager).{GroupEngine,Backend,HideGroupSessions,HideGroupSession},
@@ -130,12 +139,22 @@ INDEPENDENT_CLIENT_PKGS = {
 
 TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/core": (
+        "dodo/internal/daemon",
+        "dodo/internal/server",
         "dodo/internal/tui",
         "dodo/internal/cli",
         "dodo/internal/agent/harness",
         "dodo/internal/agent/runtime",
         "github.com/gdamore/tcell",
         "dodo/internal/clipboard",
+    ),
+    "dodo/internal/server": (
+        "dodo/internal/tui",
+        "dodo/internal/cli",
+        "dodo/internal/clipboard",
+        "dodo/internal/agent/harness",
+        "dodo/internal/agent/runtime",
+        "github.com/gdamore/tcell",
     ),
     "dodo/cmd/dodo-server": (
         "dodo/internal/tui",
@@ -144,6 +163,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/tui/clientapp": (
         "dodo/internal/core",
+        "dodo/internal/server",
         "dodo/internal/agent",
         "dodo/internal/daemon",
         "dodo/internal/cli",
@@ -169,6 +189,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/daemon": (
         "dodo/internal/tui",
         "dodo/internal/core",
+        "dodo/internal/server",
         "dodo/internal/cli",
         "dodo/internal/terminal",
         "dodo/internal/inbox",
@@ -216,10 +237,22 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
 DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/core": (
         "dodo/internal/daemon",
-        "github.com/charmbracelet/ultraviolet",
-        "image/color",
+        "dodo/internal/server",
+        "dodo/internal/acp",
+        "dodo/internal/agent/contract",
+        "dodo/internal/agent/skills",
         "dodo/internal/agent/llm",
         "dodo/internal/agent/tools",
+        "dodo/internal/atomicfile",
+        "dodo/internal/search",
+        "github.com/charmbracelet/ultraviolet",
+        "image/color",
+    ),
+    "dodo/internal/server": (
+        "dodo/internal/agent/llm",
+        "dodo/internal/agent/tools",
+        "github.com/charmbracelet/ultraviolet",
+        "image/color",
     ),
     "dodo/cmd/dodo-agent": (
         "dodo/internal/agent/harness",
@@ -238,6 +271,9 @@ DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
 }
 
 DIRECT_EXACT_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/core": (
+        "dodo/internal/agent",
+    ),
     "dodo/internal/cli": (
         "dodo/internal/terminal",
         "dodo/internal/group",
@@ -406,14 +442,38 @@ def check_interface_sizes(root: pathlib.Path) -> list[str]:
 
 
 CORE_SUBPKGS_NO_CORE = {
+    "dodo/internal/core/events",
+    "dodo/internal/core/layout",
     "dodo/internal/core/ports",
     "dodo/internal/core/session",
-    "dodo/internal/server/muxrpc",
-    "dodo/internal/core/layout",
+    "dodo/internal/core/inboxsvc",
+    "dodo/internal/core/gitworkbench",
+    "dodo/internal/core/termctrl",
+    "dodo/internal/core/orchsvc",
+    "dodo/internal/core/grouporch",
+    "dodo/internal/core/groupctx",
     "dodo/internal/core/agentctrl",
     "dodo/internal/core/reviewctrl",
     "dodo/internal/core/hookctrl",
+}
+
+CORE_SUBPKGS_NO_TERMINAL = {
+    "dodo/internal/core/events",
+    "dodo/internal/core/layout",
+    "dodo/internal/core/ports",
+    "dodo/internal/core/session",
+    "dodo/internal/core/inboxsvc",
+    "dodo/internal/core/gitworkbench",
+    "dodo/internal/core/orchsvc",
     "dodo/internal/core/groupctx",
+    "dodo/internal/core/agentctrl",
+    "dodo/internal/core/reviewctrl",
+    "dodo/internal/core/hookctrl",
+    "dodo/internal/server/muxrpc",
+}
+
+SERVER_SUBPKGS_NO_CORE = {
+    "dodo/internal/server/muxrpc",
 }
 
 def check_anti_bypass(root: pathlib.Path) -> list[str]:
@@ -484,6 +544,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
             if any(has_prefix(path, pfx) for pfx in NATIVE_AGENT_PREFIXES):
                 for forbid in (
                     "dodo/internal/core",
+                    "dodo/internal/server",
                     "dodo/internal/tui",
                     "dodo/internal/cli",
                     "dodo/internal/daemon",
@@ -503,6 +564,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
             if any(has_prefix(path, pfx) for pfx in INDEPENDENT_CLIENT_PKGS):
                 for forbid in (
                     "dodo/internal/core",
+                    "dodo/internal/server",
                     "dodo/internal/agent",
                     "dodo/internal/cli",
                     "dodo/internal/terminal",
@@ -520,13 +582,27 @@ def check_imports(root: pathlib.Path) -> list[str]:
 
             if path in CORE_SUBPKGS_NO_CORE:
                 if dep == "dodo/internal/core" or any(has_prefix(dep, f) for f in (
+                    "dodo/internal/daemon",
+                    "dodo/internal/server",
                     "dodo/internal/tui",
                     "dodo/internal/cli",
-                    "dodo/internal/terminal",
                     "dodo/internal/clipboard",
                     "github.com/gdamore/tcell",
                 )):
                     errors.append(f"dep: core subpackage {path} must not transitively depend on {dep}")
+
+            if path in SERVER_SUBPKGS_NO_CORE:
+                if dep == "dodo/internal/core" or any(has_prefix(dep, f) for f in (
+                    "dodo/internal/tui",
+                    "dodo/internal/cli",
+                    "dodo/internal/clipboard",
+                    "github.com/gdamore/tcell",
+                )):
+                    errors.append(f"dep: server subpackage {path} must not transitively depend on {dep}")
+
+            if path in CORE_SUBPKGS_NO_TERMINAL:
+                if has_prefix(dep, "dodo/internal/terminal"):
+                    errors.append(f"dep: non-terminal subpackage {path} must not transitively depend on {dep}")
 
             for owner_prefix, forbidden_list in TRANSITIVE_FORBIDDEN.items():
                 if has_prefix(path, owner_prefix):

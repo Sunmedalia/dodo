@@ -328,10 +328,8 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		Title:       title,
 		CustomTitle: customTitle,
 		Dir:         dir,
-		wsID:        ws.ID,
-		wsTabID:     wsTabID,
-		paneID:      p.ID,
 	}
+	tab.SetScope(ws.ID, wsTabID, p.ID)
 	if !m.skipTermPTY {
 		env := m.paneMuxEnvForLocked(ws, p.tab, p)
 		if len(spawnOpts.ExtraEnv) > 0 {
@@ -520,7 +518,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			},
 		}
 		if spawnOpts.interactive || spawnOpts.startQueue != nil {
-			tab.startingAt = time.Now()
+			tab.BeginStartup(time.Now())
 			p.Terms = append(p.Terms, tab)
 			p.ActiveTab = len(p.Terms) - 1
 			// Publish the layout immediately. Queued starts run after releasing
@@ -549,16 +547,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					return
 				}
 				tab.VTMu.Lock()
-				tab.startingAt = time.Time{}
-				if err != nil {
-					tab.Exited, tab.ExitErr = true, err
-				} else {
-					tab.Session = sess
-					for _, in := range tab.pendingInput {
-						in.send(sess)
-					}
-				}
-				tab.pendingInput = nil
+				tab.CompleteStartupLocked(sess, err)
 				tab.VTMu.Unlock()
 				close(sessionReady)
 				if sess != nil && sess.HasPendingOutput() {

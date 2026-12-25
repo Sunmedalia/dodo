@@ -148,7 +148,8 @@ func BenchmarkTerminalWake(b *testing.B) {
 }
 
 func TestStartupInputOverflowCancelsBatch(t *testing.T) {
-	tab := &TerminalTab{startingAt: time.Now()}
+	tab := &TerminalTab{}
+	tab.BeginStartup(time.Now())
 	tab.VTMu.Lock()
 	defer tab.VTMu.Unlock()
 	for range 128 {
@@ -156,7 +157,7 @@ func TestStartupInputOverflowCancelsBatch(t *testing.T) {
 			t.Fatal("early rejection")
 		}
 	}
-	if tab.SendInputLocked(uv.Key{Code: 'b'}, "") || tab.SendInputLocked(uv.Key{Code: uv.KeyEnter}, "") || len(tab.pendingInput) != 0 {
+	if tab.SendInputLocked(uv.Key{Code: 'b'}, "") || tab.SendInputLocked(uv.Key{Code: uv.KeyEnter}, "") || tab.PendingInputLenLocked() != 0 {
 		t.Fatal("overflow retained partial command")
 	}
 }

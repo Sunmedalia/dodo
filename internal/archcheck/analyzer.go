@@ -178,6 +178,11 @@ func CheckModule(root string) ([]Violation, error) {
 		return nil, err
 	}
 	all = append(all, coreDaemonVs...)
+	coreRatchetVs, err := checkCoreArchitectureRatchets(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, coreRatchetVs...)
 
 	sortViolations(all)
 	return all, nil

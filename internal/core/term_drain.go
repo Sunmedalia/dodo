@@ -18,60 +18,6 @@ const (
 	maxRPCPreReadDrainBatches = termctrl.MaxRPCPreReadDrainBatches
 )
 
-// DrainOutputLocked consumes up to maxBytes of buffered PTY output and feeds it
-// into tab.Session.VT. The caller MUST hold tab.VTMu.
-func (t *TerminalTab) DrainOutputLocked(maxBytes int) (drained int, more bool) {
-	if t == nil {
-		return 0, false
-	}
-	return termctrl.DrainSessionOutputLocked(t.Session, maxBytes)
-}
-
-// FlushOutputLocked drains pending PTY output up to maxChunks * chunkBytes into
-// tab.Session.VT. The caller MUST hold tab.VTMu.
-func (t *TerminalTab) FlushOutputLocked(chunkBytes, maxChunks int) (total int, more bool) {
-	if t == nil {
-		return 0, false
-	}
-	return termctrl.FlushSessionOutputLocked(t.Session, chunkBytes, maxChunks)
-}
-
-// DrainOutput acquires VTMu and drains up to maxBytes of buffered PTY output.
-func (t *TerminalTab) DrainOutput(maxBytes int) (drained int, more bool) {
-	if t == nil {
-		return 0, false
-	}
-	t.VTMu.Lock()
-	drained, more = t.DrainOutputLocked(maxBytes)
-	t.VTMu.Unlock()
-	return drained, more
-}
-
-// FlushOutput acquires VTMu and drains up to maxChunks * chunkBytes of buffered PTY output.
-func (t *TerminalTab) FlushOutput(chunkBytes, maxChunks int) (total int, more bool) {
-	if t == nil {
-		return 0, false
-	}
-	t.VTMu.Lock()
-	total, more = t.FlushOutputLocked(chunkBytes, maxChunks)
-	t.VTMu.Unlock()
-	return total, more
-}
-
-// HasPendingOutput reports whether the tab's live session has buffered PTY output.
-func (t *TerminalTab) HasPendingOutput() bool {
-	sess := t.ActiveSession()
-	return sess != nil && sess.HasPendingOutput()
-}
-
-// TabScope returns the workspace, workspace-tab, and pane IDs owning this tab.
-func (t *TerminalTab) TabScope() (wsID, wsTabID, paneID int) {
-	if t == nil {
-		return 0, 0, 0
-	}
-	return t.wsID, t.wsTabID, t.paneID
-}
-
 var (
 	_ termctrl.DrainTab  = (*TerminalTab)(nil)
 	_ termctrl.DrainHost = managerDrainHost{}
@@ -194,14 +140,14 @@ func (h managerDrainHost) PendingTerminalTabs(wsTarget string) []termctrl.DrainT
 				continue
 			}
 			for _, t := range p.Terms {
-				if t != nil && t.Session != nil && t.Session.HasPendingOutput() {
+				if t != nil && t.HasPendingOutput() {
 					tabs = append(tabs, t)
 				}
 			}
 		}
 		if ws.Floating != nil && ws.Floating.Pane != nil {
 			for _, t := range ws.Floating.Pane.Terms {
-				if t != nil && t.Session != nil && t.Session.HasPendingOutput() {
+				if t != nil && t.HasPendingOutput() {
 					tabs = append(tabs, t)
 				}
 			}
@@ -223,7 +169,7 @@ func (h managerDrainHost) ResolvePendingTarget(target string) (termctrl.DrainTar
 		return termctrl.DrainTarget{}, false
 	}
 	t := p.ActiveTerminal()
-	if t == nil || t.Session == nil || !t.Session.HasPendingOutput() {
+	if t == nil || !t.HasPendingOutput() {
 		return termctrl.DrainTarget{}, false
 	}
 	wsID, wsTabID := 0, 0
@@ -259,7 +205,7 @@ func (h managerDrainHost) CollectAllPendingTargets(uiAttached bool) ([]termctrl.
 				wsTabID = p.tab.ID
 			}
 			for _, tab := range p.Terms {
-				if tab == nil || tab.Session == nil || !tab.Session.HasPendingOutput() {
+				if tab == nil || !tab.HasPendingOutput() {
 					continue
 				}
 				if uiAttached && m.isTabVisibleLocked(ws, p, tab) {
@@ -277,7 +223,7 @@ func (h managerDrainHost) CollectAllPendingTargets(uiAttached bool) ([]termctrl.
 		if ws.Floating != nil && ws.Floating.Pane != nil {
 			fp := ws.Floating.Pane
 			for _, tab := range fp.Terms {
-				if tab == nil || tab.Session == nil || !tab.Session.HasPendingOutput() {
+				if tab == nil || !tab.HasPendingOutput() {
 					continue
 				}
 				if uiAttached && m.isTabVisibleLocked(ws, fp, tab) {
@@ -309,9 +255,10 @@ func (h managerDrainHost) CollectDirtyTargets(dirty []termctrl.DrainTab, uiAttac
 		if !ok || tab == nil {
 			continue
 		}
+		tabWSID, _, tabPaneID := tab.TabScope()
 		var ws *Workspace
 		for _, cand := range m.workspaces {
-			if cand != nil && cand.ID == tab.wsID {
+			if cand != nil && cand.ID == tabWSID {
 				ws = cand
 				break
 			}
@@ -319,8 +266,8 @@ func (h managerDrainHost) CollectDirtyTargets(dirty []termctrl.DrainTab, uiAttac
 		if ws == nil {
 			continue
 		}
-		p := ws.Panes[tab.paneID]
-		if p == nil && ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == tab.paneID {
+		p := ws.Panes[tabPaneID]
+		if p == nil && ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == tabPaneID {
 			p = ws.Floating.Pane
 		}
 		if p == nil || p.Kind != PaneTerminal {
@@ -333,7 +280,7 @@ func (h managerDrainHost) CollectDirtyTargets(dirty []termctrl.DrainTab, uiAttac
 				break
 			}
 		}
-		if !found || tab.Session == nil || !tab.Session.HasPendingOutput() {
+		if !found || !tab.HasPendingOutput() {
 			continue
 		}
 		if uiAttached && m.isTabVisibleLocked(ws, p, tab) {

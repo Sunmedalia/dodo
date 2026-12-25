@@ -3,6 +3,7 @@ package termctrl
 import (
 	"time"
 
+	"dodo/internal/core/layout"
 	"dodo/internal/terminal"
 )
 
@@ -393,4 +394,10 @@ func (t *Tab) ExtractViewportSelectionRect(x, y, w, h, sx, sy, ex, ey int) (stri
 	t.VTMu.Lock()
 	defer t.VTMu.Unlock()
 	return ExtractSessionViewportSelectionLocked(t.Session, x, y, w, h, sx, sy, ex, ey, t.Scroll)
+}
+
+// ExtractViewportSelection extracts drag-selected text from the visible
+// viewport rectangle r with ordered screen coordinates (sx, sy) -> (ex, ey).
+func (t *Tab) ExtractViewportSelection(r layout.Rect, sx, sy, ex, ey int) (string, bool) {
+	return t.ExtractViewportSelectionRect(r.X, r.Y, r.W, r.H, sx, sy, ex, ey)
 }
