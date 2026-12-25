@@ -6,11 +6,11 @@ import (
 	"strings"
 
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
-func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []configItem {
-	navGlyph := a.navGlyph()
+func (ctrl *settingsController) buildProviderDetailConfigItems(v *configPaneView, pID string) []configItem {
+	a := ctrl.a
+	navGlyph := ctrl.navGlyph()
 	pc, ok := a.cfg.NativeAgent.Providers[pID]
 	if !ok {
 		return []configItem{{label: "Provider not found: " + pID, badgeStyle: "warning", action: func() { v.pop() }}}
@@ -274,7 +274,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []co
 			},
 		}...)
 	}
-	items = append(items, a.buildProviderModelsConfigItems(v, pID)...)
+	items = append(items, ctrl.buildProviderModelsConfigItems(v, pID)...)
 	return append(items, []configItem{
 		{
 			id:         "provider." + pID + ".enabled",
@@ -285,7 +285,7 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []co
 			badgeStyle: boolBadgeStyle(!pc.Disabled),
 			action: func() {
 				next := !pc.Disabled
-				if err := a.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
+				if err := ctrl.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
 					cur := resolveEditableProvider(c, pID, pc)
 					c.Providers[pID] = cur
 					c.SetProviderDisabled(pID, next)
@@ -311,9 +311,9 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []co
 				if len(boundModels) > 0 {
 					details = append(details, fmt.Sprintf("Models:   %d bound model(s) will also be removed", len(boundModels)))
 				}
-				a.openConfirmDetailsModal("Delete Provider?", details, "Yes, delete "+pID, func() {
+				a.modalCtrl.openConfirmDetailsModal("Delete Provider?", details, "Yes, delete "+pID, func() {
 					var removedModels int
-					if err := a.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
+					if err := ctrl.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
 						removedModels = c.RemoveProviderCascade(pID)
 					}); err != nil {
 						a.Toast("Delete provider failed: " + err.Error())
@@ -337,9 +337,10 @@ func (a *App) buildProviderDetailConfigItems(v *configPaneView, pID string) []co
 	}...)
 }
 
-func (a *App) buildProviderHeadersConfigItems(v *configPaneView, pID string) []configItem {
+func (ctrl *settingsController) buildProviderHeadersConfigItems(v *configPaneView, pID string) []configItem {
+	a := ctrl.a
 	pc := a.cfg.NativeAgent.Providers[pID]
-	return a.buildStringMapItems(
+	return ctrl.buildStringMapItems(
 		v,
 		"Providers",
 		pID+" HTTP Header",
@@ -356,11 +357,12 @@ func (a *App) buildProviderHeadersConfigItems(v *configPaneView, pID string) []c
 	)
 }
 
-func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []configItem {
-	navGlyph := a.navGlyph()
+func (c *settingsController) buildProviderModelsConfigItems(v *configPaneView, pID string) []configItem {
+	a := c.a
+	navGlyph := c.navGlyph()
 	models := a.cfg.NativeAgent.ModelsForProvider(pID)
 	activePID, _, activeModel := config.ResolveActiveNativeProvider(a.cfg.NativeAgent, a.cfg.AgentSecrets)
-	if ag := a.activeAgent(); ag != nil {
+	if ag := a.modalCtrl.activeAgent(); ag != nil {
 		snap := ag.Snapshot()
 		if snap.ProviderID != "" {
 			activePID = snap.ProviderID
@@ -410,19 +412,20 @@ func (a *App) buildProviderModelsConfigItems(v *configPaneView, pID string) []co
 				v.push(configPageFrame{kind: configPageModelDetail, providerID: pID, modelID: mc.ID})
 			},
 			deleteAction: func() {
-				a.confirmDeleteModel(pID, mc.ID, nil)
+				c.confirmDeleteModel(pID, mc.ID, nil)
 			},
 		})
 	}
 	return items
 }
 
-func (a *App) confirmDeleteModel(pID, mID string, onDeleted func()) {
-	a.openConfirmDetailsModal("Remove Model?", []string{
+func (ctrl *settingsController) confirmDeleteModel(pID, mID string, onDeleted func()) {
+	a := ctrl.a
+	a.modalCtrl.openConfirmDetailsModal("Remove Model?", []string{
 		"Model:    " + mID,
 		"Provider: " + pID,
 	}, "Yes, remove "+mID, func() {
-		if err := a.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
+		if err := ctrl.persistModelAvailabilityChange(func(c *config.NativeAgentConfig) {
 			c.RemoveModel(pID, mID)
 		}); err != nil {
 			a.Toast("Remove model failed: " + err.Error())
@@ -435,7 +438,8 @@ func (a *App) confirmDeleteModel(pID, mID string, onDeleted func()) {
 	})
 }
 
-func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string, ag *core.AgentController) []configItem {
+func (c *settingsController) buildAddModelConfigItems(v *configPaneView, paneID int, pID string, ag AgentPanePort) []configItem {
+	a := c.a
 	pc, ok := a.cfg.NativeAgent.Providers[pID]
 	if !ok || pc.Disabled {
 		return []configItem{{label: "Provider unavailable", action: func() { v.pop() }}}
@@ -457,7 +461,7 @@ func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string
 			badgeStyle: "accent",
 			keywords:   "fetch live remote models api discover",
 			action: func() {
-				a.fetchConfigPaneModels(paneID, pID)
+				c.fetchConfigPaneModels(paneID, pID)
 			},
 		},
 		{
@@ -482,7 +486,7 @@ func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string
 							v.setEditError("Model already configured")
 							return false
 						}
-						if err := a.commitConfiguredModels(ag, config.ModelConfig{
+						if err := c.commitConfiguredModels(ag, config.ModelConfig{
 							ID:       mID,
 							Provider: pID,
 						}); err != nil {
@@ -543,7 +547,7 @@ func (a *App) buildAddModelConfigItems(v *configPaneView, paneID int, pID string
 					a.Toast("Select models first")
 					return
 				}
-				if err := a.commitConfiguredModels(ag, batch...); err != nil {
+				if err := c.commitConfiguredModels(ag, batch...); err != nil {
 					a.Toast("Save failed: " + err.Error())
 					return
 				}

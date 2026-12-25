@@ -42,10 +42,10 @@ func TestWorkbenchResponsiveRoundTrip(t *testing.T) {
 	if a.canvasRect != origin {
 		t.Fatal("original layout not restored")
 	}
-	a.openCommandPalette()
+	a.modalCtrl.openCommandPalette()
 	for _, it := range a.modal.Items {
 		if it.Label == "Toggle Zen Mode" {
-			a.dismissAllModals()
+			a.modalCtrl.dismissAllModals()
 			it.Action()
 			a.Draw()
 			if len(a.paneRects) != 1 || a.sidebarRect.W != 0 || a.topBarRect.H != 0 || ws.ZoomedPaneID != 0 {
@@ -114,7 +114,7 @@ func TestWelcomeSelectionSurvivesLateDiscovery(t *testing.T) {
 	if a.mgr.ActiveWorkspace().ActivePane().Kind != core.PaneTerminal {
 		t.Fatal("late discovery changed selected action")
 	}
-	if got := a.fitFilePath("internal/很长的目录/preview.go", 13); !strings.HasSuffix(got, "preview.go") || displayWidth(got) > 13 {
+	if got := a.filesCtrl.fitFilePath("internal/很长的目录/preview.go", 13); !strings.HasSuffix(got, "preview.go") || displayWidth(got) > 13 {
 		t.Fatalf("path label %q", got)
 	}
 }
@@ -128,7 +128,7 @@ func TestAgentSwitcherPrioritySearchAndFocus(t *testing.T) {
 	blocked.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission"})
 	a.switchWorkspaceByID(first.ID)
 	a.Draw()
-	a.openAgentSwitcher("")
+	a.agentCtrl.openAgentSwitcher("")
 	a.Draw()
 	if a.modal == nil || len(a.modal.Visible) != 3 || a.modal.Visible[0].Badge != "Approval" || a.modal.Visible[1].Badge != "Working" {
 		t.Fatalf("expected approval first, then working agent:\n%s", screenText(scr))
@@ -138,11 +138,11 @@ func TestAgentSwitcherPrioritySearchAndFocus(t *testing.T) {
 	if len(a.modal.Visible) != 1 {
 		t.Fatalf("expected one workspace match: %+v", a.modal.Visible)
 	}
-	a.activateModalItem(0)
+	a.modalCtrl.activateModalItem(0)
 	if a.mgr.ActiveWorkspace().ActivePane() != blocked {
 		t.Fatal("jump did not activate blocked agent")
 	}
-	a.openAgentSwitcher("running")
+	a.agentCtrl.openAgentSwitcher("running")
 	if a.mgr.ActiveWorkspace().ActivePane() != running {
 		t.Fatal("single working agent must open directly")
 	}
@@ -151,15 +151,15 @@ func TestAgentSwitcherPrioritySearchAndFocus(t *testing.T) {
 func TestAgentSwitcherOmitsShellAndRestoresHidden(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 140, 36)
 	term := a.mgr.FocusKind(core.PaneTerminal)
-	a.openAgentSwitcher("")
+	a.agentCtrl.openAgentSwitcher("")
 	if len(a.modal.Items) != 1 {
 		t.Fatal("shell listed as agent")
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	term.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "codex", AgentName: "codex", CommandActive: true})
 	a.hideActivePane()
 	a.Draw()
-	a.openAgentSwitcher("")
+	a.agentCtrl.openAgentSwitcher("")
 	for _, item := range a.modal.Visible {
 		if item.Label == "codex" {
 			if item.Badge != "Open" || !strings.Contains(item.Detail, "hidden") {
@@ -275,7 +275,7 @@ func TestAgentUsageAlwaysVisible(t *testing.T) {
 		scr.Clear()
 		a.clicks = nil
 		footer := agentFooterHeight(width, 20)
-		a.drawAgentComposer(core.Rect{Y: 12, W: width, H: 2 + footer}, p.ID, p.Agent, snap, a.agentView(p.ID), true, 0, footer)
+		a.agentCtrl.drawAgentComposer(core.Rect{Y: 12, W: width, H: 2 + footer}, p.ID, p.Agent, snap, a.agentView(p.ID), true, 0, footer)
 		text := screenText(scr)
 		y := 13 + footer
 		row := strings.Split(text, "\n")[y]
@@ -408,7 +408,7 @@ func TestReviewBadgeMatchesCurrentWorkspace(t *testing.T) {
 func TestSidebarDetectedAgentActivity(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 140, 40)
 	term := a.mgr.FocusKind(core.PaneTerminal)
-	a.setSidebarMode(sidebarAgents)
+	a.groupCtrl.setSidebarMode(sidebarAgents)
 	for _, tc := range []struct {
 		running      bool
 		glyph, label string
@@ -1064,7 +1064,7 @@ func TestAgentUsageNarrowSplit(t *testing.T) {
 	snap := core.AgentSnapshot{LastPrompt: 200000, ContextWindow: 200000, LastCacheRead: 200000, Model: "very-long-custom-model-id", Mode: "bypass", ReasoningEffort: "medium", IsNative: true}
 	for _, footer := range []int{1, 2} {
 		scr.Clear()
-		a.drawAgentComposer(core.Rect{Y: 12, W: 31, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
+		a.agentCtrl.drawAgentComposer(core.Rect{Y: 12, W: 31, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
 		row := strings.Split(screenText(scr), "\n")[13+footer]
 		if strings.Count(row, "100%") != 2 || footer == 2 && v.effortRect.W == 0 {
 			t.Fatalf("footer=%d: missing metrics or effort in %q", footer, row)
@@ -1084,7 +1084,7 @@ func TestCompletionReturnButton(t *testing.T) {
 			_, target := a.mgr.CreateSharedWorkspaceIn("other", core.PaneAgent, false)
 			a.attention.ensureInit()
 			a.attention.unreadDone[target.ID] = true
-			a.openAgentSwitcher("done")
+			a.agentCtrl.openAgentSwitcher("done")
 			if a.currentPane() != target {
 				t.Fatal("did not focus completion")
 			}
@@ -1134,7 +1134,7 @@ func TestZenPermissionReturnShortcut(t *testing.T) {
 		t.Fatal("shortcut did not return in Zen mode")
 	}
 	chord(tcell.KeyRune, "p")
-	a.focusAgentPane(origin.ID)
+	a.agentCtrl.focusAgentPane(origin.ID)
 	a.Draw()
 	if a.paneReturn.from != 0 {
 		t.Fatal("manual focus change in Zen mode left a stale return")

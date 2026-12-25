@@ -13,9 +13,10 @@ import (
 
 // Use the same hook-backed states as the status bar. A detected CLI without
 // lifecycle evidence can still be focused, but is never labelled as idle.
-func (a *App) openAgentSwitcher(filter string) {
+func (c *agentController) openAgentSwitcher(filter string) {
+	a := c.a
 	if filter == "done" || filter == "permission" || filter == "running" {
-		a.openAgentStatusDropdown(filter, nil, false)
+		c.openAgentStatusDropdown(filter, nil, false)
 		return
 	}
 	title := "Agents"
@@ -47,7 +48,7 @@ func (a *App) openAgentSwitcher(filter string) {
 					Value:    fmt.Sprintf("%s %s %s", p.AgentName, ws.Branch, p.Ref),
 					MRUBoost: priority,
 					Action: func() {
-						a.focusAgentPane(p.ID)
+						c.focusAgentPane(p.ID)
 					},
 				})
 			}
@@ -57,10 +58,11 @@ func (a *App) openAgentSwitcher(filter string) {
 		a.Toast("No matching agents")
 		return
 	}
-	a.openModal(&Modal{Title: title, Filterable: true, Items: items, Placeholder: "Find agent, workspace, branch or status", Hint: "Enter Focus   Esc Back"})
+	a.modalCtrl.openModal(&Modal{Title: title, Filterable: true, Items: items, Placeholder: "Find agent, workspace, branch or status", Hint: "Enter Focus   Esc Back"})
 }
 
-func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDropdown bool) {
+func (ctrl *agentController) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDropdown bool) {
+	a := ctrl.a
 	if a.workspaceQueryPort() == nil {
 		return
 	}
@@ -114,9 +116,9 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 							},
 							OnRightClick: func(_ core.Rect) {
 								a.ackListedCompletion(paneID, info.at)
-								a.dismissAllModals()
+								a.modalCtrl.dismissAllModals()
 								if len(a.attention.unreadDone) > 0 {
-									a.openAgentStatusDropdown("done", anchorCopy, true)
+									ctrl.openAgentStatusDropdown("done", anchorCopy, true)
 								}
 							},
 						},
@@ -189,13 +191,13 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 		}
 		m.OnKey = func(_ *tcell.EventKey, name string) bool {
 			if m.Input == "" && (name == "a" || name == "ctrl+a") {
-				a.dismissAllModals()
+				a.modalCtrl.dismissAllModals()
 				confirmListed()
 				return true
 			}
 			return false
 		}
-		a.openModal(m)
+		a.modalCtrl.openModal(m)
 
 	case "permission":
 		var items []ModalItem
@@ -211,8 +213,8 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 					}
 					paneID := p.ID
 					permCount := 1
-					if paneObj != nil && paneObj.Agent != nil {
-						if c := paneObj.Agent.AttentionSummary().PermissionCount; c > 0 {
+					if ag := paneAgentPort(paneObj); ag != nil {
+						if c := ag.AttentionSummary().PermissionCount; c > 0 {
 							permCount = c
 						}
 					}
@@ -265,7 +267,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 			items[0].Action()
 			return
 		}
-		a.openModal(&Modal{
+		a.modalCtrl.openModal(&Modal{
 			Title:       fmt.Sprintf("Permissions (%d)", totalPerms),
 			Filterable:  true,
 			Dropdown:    anchorCopy != nil,
@@ -335,7 +337,7 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 			items[0].Action()
 			return
 		}
-		a.openModal(&Modal{
+		a.modalCtrl.openModal(&Modal{
 			Title:       fmt.Sprintf("Working (%d)", len(items)),
 			Filterable:  true,
 			Dropdown:    anchorCopy != nil,
@@ -349,7 +351,8 @@ func (a *App) openAgentStatusDropdown(filter string, anchor *core.Rect, forceDro
 	}
 }
 
-func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, onlyPerm bool, anchor core.Rect, forceDropdown bool) {
+func (c *agentController) openGroupStatusDropdown(groupID string, active []group.Dispatch, onlyPerm bool, anchor core.Rect, forceDropdown bool) {
+	a := c.a
 	if a.groupDispatchPort() == nil || (onlyPerm && a.groupMemberPort() == nil) || strings.TrimSpace(groupID) == "" {
 		return
 	}
@@ -412,7 +415,7 @@ func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, o
 			Badge:      badge,
 			Value:      disp.MemberAlias + " " + disp.Status,
 			Action: func() {
-				a.jumpToLiveGroupMember(group.Member{GroupID: groupID, Alias: disp.MemberAlias, PaneUID: disp.PaneUID})
+				a.groupCtrl.jumpToLiveGroupMember(group.Member{GroupID: groupID, Alias: disp.MemberAlias, PaneUID: disp.PaneUID})
 			},
 		})
 	}
@@ -433,7 +436,7 @@ func (a *App) openGroupStatusDropdown(groupID string, active []group.Dispatch, o
 	if onlyPerm {
 		title = fmt.Sprintf("Group approvals (%d)", len(items))
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       title,
 		Filterable:  true,
 		Dropdown:    true,
@@ -491,13 +494,15 @@ func agentPaneLabel(p core.PaneStatus) string {
 	return label
 }
 
-func (a *App) focusAgentPane(id int) {
-	if !a.focusPaneByID(id, false) {
+func (c *agentController) focusAgentPane(id int) {
+	a := c.a
+	if !c.focusPaneByID(id, false) {
 		a.Toast("Agent pane closed")
 	}
 }
 
-func (a *App) focusPaneByID(id int, zoom bool) bool {
+func (c *agentController) focusPaneByID(id int, zoom bool) bool {
+	a := c.a
 	if a.layoutPort() == nil {
 		return false
 	}

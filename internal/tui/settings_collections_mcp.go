@@ -70,9 +70,10 @@ func parseToolOverrideInput(raw string) (toolID, target string, err error) {
 	return toolID, rest, nil
 }
 
-func (a *App) buildMCPEnvConfigItems(v *configPaneView, mcpID string) []configItem {
+func (ctrl *settingsController) buildMCPEnvConfigItems(v *configPaneView, mcpID string) []configItem {
+	a := ctrl.a
 	srv := a.cfg.NativeAgent.MCPServers[mcpID]
-	return a.buildStringMapItems(
+	return ctrl.buildStringMapItems(
 		v,
 		"MCP",
 		"MCP "+mcpID+" Env",
@@ -92,9 +93,10 @@ func (a *App) buildMCPEnvConfigItems(v *configPaneView, mcpID string) []configIt
 	)
 }
 
-func (a *App) buildMCPHeadersConfigItems(v *configPaneView, mcpID string) []configItem {
+func (ctrl *settingsController) buildMCPHeadersConfigItems(v *configPaneView, mcpID string) []configItem {
+	a := ctrl.a
 	srv := a.cfg.NativeAgent.MCPServers[mcpID]
-	return a.buildStringMapItems(
+	return ctrl.buildStringMapItems(
 		v,
 		"MCP",
 		"MCP "+mcpID+" Header",
@@ -114,7 +116,8 @@ func (a *App) buildMCPHeadersConfigItems(v *configPaneView, mcpID string) []conf
 	)
 }
 
-func (a *App) openManageBoundMCPSecretsModal(v *configPaneView, entry config.DiscoveredMCPServer) {
+func (c *settingsController) openManageBoundMCPSecretsModal(v *configPaneView, entry config.DiscoveredMCPServer) {
+	a := c.a
 	bound, rebindReq := config.ResolveBoundMCPSecrets(entry, a.cfg.AgentMCPSecrets)
 	var keys []string
 	for k := range bound {
@@ -264,7 +267,7 @@ func (a *App) openManageBoundMCPSecretsModal(v *configPaneView, entry config.Dis
 			},
 		})
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Bound MCP Secrets: " + entry.ID,
 		Hint:        "Target: " + config.MCPTargetIdentity(entry.Config),
 		Items:       items,
@@ -273,7 +276,8 @@ func (a *App) openManageBoundMCPSecretsModal(v *configPaneView, entry config.Dis
 	})
 }
 
-func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
+func (c *settingsController) buildExtraPathsConfigItems(v *configPaneView) []configItem {
+	a := c.a
 	items := make([]configItem, 0, len(a.cfg.ExtraPaths)+1)
 	for _, raw := range a.cfg.ExtraPaths {
 		p := raw
@@ -334,7 +338,8 @@ func (a *App) buildExtraPathsConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
+func (c *settingsController) buildToolsConfigItems(v *configPaneView) []configItem {
+	a := c.a
 	ids := make([]string, 0, len(a.cfg.Tools))
 	for id := range a.cfg.Tools {
 		ids = append(ids, id)
@@ -399,7 +404,8 @@ func (a *App) buildToolsConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) buildTrustedFoldersConfigItems(v *configPaneView) []configItem {
+func (c *settingsController) buildTrustedFoldersConfigItems(v *configPaneView) []configItem {
+	a := c.a
 	wsRoot := a.activeWorkspaceRoot()
 	items := make([]configItem, 0, len(a.cfg.TrustedFolders)+1)
 	for _, tf := range a.cfg.TrustedFolders {

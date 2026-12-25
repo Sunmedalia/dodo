@@ -15,16 +15,16 @@ import (
 func TestTasksTableRefresh(t *testing.T) {
 	a, s, _, _ := newTestApp(t, 120, 36)
 	m := newTasksModal()
-	a.openModal(m)
+	a.modalCtrl.openModal(m)
 	now := time.Now()
 	r := &o.Run{ID: "run-1", Title: "Build", Status: "running", Tasks: []*o.Task{
 		{ID: "api", Title: "API [red]", Agent: "codex", Status: "running", Reason: "retry", Attempts: []*o.Dispatch{{Started: now.Add(-7 * time.Second)}}},
 	}}
-	a.updateTasks(m, []*o.Run{r}, nil, now)
+	a.modalCtrl.updateTasks(m, []*o.Run{r}, nil, now)
 	a.Draw()
 	a.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
 	other := &o.Run{ID: "run-2", Title: "Other", Tasks: []*o.Task{{ID: "api", Title: "Other job"}}}
-	a.updateTasks(m, []*o.Run{other, r}, nil, now.Add(time.Second))
+	a.modalCtrl.updateTasks(m, []*o.Run{other, r}, nil, now.Add(time.Second))
 	a.Draw()
 	if m.Selected != 3 {
 		t.Fatalf("selection %d", m.Selected)
@@ -48,11 +48,11 @@ func TestTasksTableRefresh(t *testing.T) {
 	if a.modal == nil || !strings.Contains(a.modal.Title, "API [red]") {
 		t.Fatal("wrong action on filtered row")
 	}
-	a.updateTasks(m, nil, errors.New("offline"), now)
+	a.modalCtrl.updateTasks(m, nil, errors.New("offline"), now)
 	if len(m.Visible) != 0 || m.BodyLines[0] != "offline" {
 		t.Fatal("stale tasks after error")
 	}
-	a.updateTasks(m, nil, nil, now)
+	a.modalCtrl.updateTasks(m, nil, nil, now)
 	if len(m.Visible) != 0 || !strings.Contains(m.BodyLines[0], "dodo worker") {
 		t.Fatal("empty state")
 	}
@@ -63,12 +63,12 @@ func TestTasksTableWidths(t *testing.T) {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			a, s, _, _ := newTestApp(t, size[0], size[1])
 			m := newTasksModal()
-			a.openModal(m)
+			a.modalCtrl.openModal(m)
 			run := &o.Run{ID: "group", Title: "Build"}
 			for i := range 20 {
 				run.Tasks = append(run.Tasks, &o.Task{ID: fmt.Sprint(i), Title: "检查🧪 " + strings.Repeat("x", 100), Agent: "codex", Status: "blocked"})
 			}
-			a.updateTasks(m, []*o.Run{run}, nil, time.Now())
+			a.modalCtrl.updateTasks(m, []*o.Run{run}, nil, time.Now())
 			m.Selected = 20
 			a.Draw()
 			lines := strings.Split(screenText(s), "\n")

@@ -10,7 +10,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, gutterW, codeW, selLo, selHi int, hasSel bool) {
+func (c *filesController) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, gutterW, codeW, selLo, selHi int, hasSel bool) {
+	a := c.a
 	total := len(snap.Lines)
 	if v.followCode {
 		if v.codeLine < v.codeScroll {
@@ -67,7 +68,7 @@ func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePrevie
 		if !revSel && lineIdx < len(snap.LineSpans) {
 			spans = snap.LineSpans[lineIdx]
 		}
-		runs := a.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
+		runs := c.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
 		wrapped := [][]styledRun{{}}
 		if len(runs) > 0 {
 			wrapped = wrapStyledRunsPreserveSpace(runs, codeW, codeW)
@@ -101,7 +102,8 @@ func (a *App) drawFilesCodeWrapped(r core.Rect, paneID int, snap core.FilePrevie
 	a.drawScrollbar(r.X+r.W-1, r.Y, r.H, total, v.codeScroll, r.H)
 }
 
-func (a *App) highlightedLineRuns(line string, spans []syntax.Span, baseSt tcell.Style) []styledRun {
+func (c *filesController) highlightedLineRuns(line string, spans []syntax.Span, baseSt tcell.Style) []styledRun {
+	a := c.a
 	if line == "" {
 		return nil
 	}
@@ -138,7 +140,8 @@ func (a *App) highlightedLineRuns(line string, spans []syntax.Span, baseSt tcell
 	return runs
 }
 
-func (a *App) drawStyledHighlightedLine(x, y, maxW int, line string, spans []syntax.Span, baseSt tcell.Style) {
+func (c *filesController) drawStyledHighlightedLine(x, y, maxW int, line string, spans []syntax.Span, baseSt tcell.Style) {
+	a := c.a
 	if len(spans) == 0 {
 		a.put(x, y, maxW, strings.ReplaceAll(line, "\t", "  "), baseSt)
 		return
@@ -179,7 +182,8 @@ func (a *App) drawStyledHighlightedLine(x, y, maxW int, line string, spans []syn
 	}
 }
 
-func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
+func (c *filesController) handleFilesKey(e *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
 	ws := vs.WS
 	if ws == nil {
@@ -190,7 +194,8 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 	if p == nil || fc == nil {
 		return
 	}
-	v := a.filesView(p.ID)
+	paneID := vs.ActivePaneID
+	v := a.filesView(paneID)
 
 	// Active filter typing inside file tree
 	if v.filterMode {
@@ -226,9 +231,9 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			snap := fc.Snapshot()
 			v.syncOpenedFile(snap.RelPath)
 			if isMarkdownFile(snap.RelPath) && !v.mdRawMode {
-				a.findNextInMarkdownPreview(snap, v)
+				c.findNextInMarkdownPreview(snap, v)
 			} else {
-				a.findNextInFile(snap, v, true)
+				c.findNextInFile(snap, v, true)
 			}
 		default:
 			v.searchInput.SyncFrom(v.searchQuery)
@@ -277,7 +282,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			if v.treeIdx >= 0 && v.treeIdx < len(entries) {
 				ent := entries[v.treeIdx]
 				if ent.Dir && ent.Expanded {
-					a.toggleDirAsync(fc, p.ID, ent.Path)
+					c.toggleDirAsync(fc, paneID, ent.Path)
 					return
 				}
 				if ent.Depth > 0 {
@@ -295,10 +300,10 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 			if v.treeIdx >= 0 && v.treeIdx < len(entries) {
 				ent := entries[v.treeIdx]
 				if ent.Dir {
-					a.toggleDirAsync(fc, p.ID, ent.Path)
+					c.toggleDirAsync(fc, paneID, ent.Path)
 				} else {
-					a.recordMRUFile(ws.Root, ent.Path)
-					a.openFileAsync(fc, p.ID, ent.Path, func() {
+					a.recordMRUFile(workspaceRootOf(a, ws), ent.Path)
+					c.openFileAsync(fc, paneID, ent.Path, func() {
 						v.codeLine = 0
 						v.codeScroll = 0
 						v.horizScroll = 0
@@ -444,9 +449,9 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 		}
 	case "n":
 		if inMDPreview {
-			a.findNextInMarkdownPreview(snap, v)
+			c.findNextInMarkdownPreview(snap, v)
 		} else {
-			a.findNextInFile(snap, v, true)
+			c.findNextInFile(snap, v, true)
 		}
 	case "v":
 		if inMDPreview {
@@ -469,7 +474,7 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 					ref = fmt.Sprintf("%s:L%d", ref, v.codeLine+1)
 				}
 			}
-			a.sendRefToAgent(ws, ref)
+			c.sendRefToAgent(ws, ref)
 		}
 	default:
 		if !inMDPreview && !v.wrap {
@@ -483,7 +488,8 @@ func (a *App) handleFilesKey(e *tcell.EventKey, name string) {
 	}
 }
 
-func (a *App) ensureMarkdownPreviewCache(snap core.FilePreviewSnapshot, v *filesPaneView, w int) []renderedLine {
+func (c *filesController) ensureMarkdownPreviewCache(snap core.FilePreviewSnapshot, v *filesPaneView, w int) []renderedLine {
+	a := c.a
 	if w < 3 {
 		w = 3
 	}
@@ -501,12 +507,13 @@ func (a *App) ensureMarkdownPreviewCache(snap core.FilePreviewSnapshot, v *files
 	return v.mdCacheRows
 }
 
-func (a *App) drawFilesMarkdownPreview(r core.Rect, snap core.FilePreviewSnapshot, v *filesPaneView, paneID int) {
+func (c *filesController) drawFilesMarkdownPreview(r core.Rect, snap core.FilePreviewSnapshot, v *filesPaneView, paneID int) {
+	a := c.a
 	if r.W < 4 || r.H <= 0 {
 		return
 	}
 	w := max(3, r.W-3)
-	rows := a.ensureMarkdownPreviewCache(snap, v, w)
+	rows := c.ensureMarkdownPreviewCache(snap, v, w)
 	total := len(rows)
 	maxScroll := max(0, total-r.H)
 	if v.mdScroll > maxScroll {
@@ -542,7 +549,8 @@ func (a *App) drawFilesMarkdownPreview(r core.Rect, snap core.FilePreviewSnapsho
 	a.drawScrollbar(r.X+r.W-1, r.Y, r.H, total, v.mdScroll, r.H)
 }
 
-func (a *App) findNextInMarkdownPreview(snap core.FilePreviewSnapshot, v *filesPaneView) {
+func (c *filesController) findNextInMarkdownPreview(snap core.FilePreviewSnapshot, v *filesPaneView) {
+	a := c.a
 	q := strings.ToLower(strings.TrimSpace(v.searchQuery))
 	if q == "" {
 		return
@@ -554,7 +562,7 @@ func (a *App) findNextInMarkdownPreview(snap core.FilePreviewSnapshot, v *filesP
 	if w < 3 {
 		w = 80
 	}
-	rows := a.ensureMarkdownPreviewCache(snap, v, w)
+	rows := c.ensureMarkdownPreviewCache(snap, v, w)
 	if len(rows) == 0 {
 		return
 	}
@@ -575,7 +583,8 @@ func (a *App) findNextInMarkdownPreview(snap core.FilePreviewSnapshot, v *filesP
 	a.Toast("No match for " + v.searchQuery)
 }
 
-func (a *App) findNextInFile(snap core.FilePreviewSnapshot, v *filesPaneView, forward bool) {
+func (c *filesController) findNextInFile(snap core.FilePreviewSnapshot, v *filesPaneView, forward bool) {
+	a := c.a
 	q := strings.ToLower(strings.TrimSpace(v.searchQuery))
 	if q == "" || len(snap.Lines) == 0 {
 		return
@@ -597,12 +606,13 @@ func (a *App) findNextInFile(snap core.FilePreviewSnapshot, v *filesPaneView, fo
 }
 
 // sendRefToAgent inserts @path or @path:L1-L2 directly into the active Agent composer and focuses it.
-func (a *App) sendRefToAgent(ws *core.Workspace, ref string) {
+func (c *filesController) sendRefToAgent(ws *core.Workspace, ref string) {
+	a := c.a
 	ap := a.focusKind(core.PaneAgent)
 	if ap == nil {
 		return
 	}
-	av := a.agentView(ap.ID)
+	av := a.agentView(a.currentView().ActivePaneID)
 	if len(av.input) > 0 && av.input[len(av.input)-1] != ' ' {
 		av.insertText(" ")
 	}
@@ -612,7 +622,8 @@ func (a *App) sendRefToAgent(ws *core.Workspace, ref string) {
 }
 
 // Show the basename before spending columns on its parents.
-func (a *App) fitFilePath(path string, width int) string {
+func (c *filesController) fitFilePath(path string, width int) string {
+	a := c.a
 	if displayWidth(path) <= width {
 		return path
 	}

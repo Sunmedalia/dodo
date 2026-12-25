@@ -9,8 +9,9 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) buildGroupLiveBodyRows(live core.GroupDispatchLive, bodyW int) []renderedLine {
-	dimSt := a.processDimStyle()
+func (c *groupController) buildGroupLiveBodyRows(live core.GroupDispatchLive, bodyW int) []renderedLine {
+	a := c.a
+	dimSt := a.agentCtrl.processDimStyle()
 	var rows []renderedLine
 	if live.Phase == "permission" {
 		msg := strings.TrimSpace(live.PermissionText)
@@ -34,7 +35,7 @@ func (a *App) buildGroupLiveBodyRows(live core.GroupDispatchLive, bodyW int) []r
 			}
 			rows = append(rows, renderedLine{text: a.fit(dot+live.ToolSummary, bodyW), style: dimSt})
 		}
-		streamRows := a.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: live.ReplyPreview}, bodyW, "", true)
+		streamRows := a.agentCtrl.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: live.ReplyPreview}, bodyW, "", true)
 		rows = append(rows, streamRows...)
 		return rows
 	}
@@ -81,10 +82,11 @@ func (a *App) buildGroupLiveBodyRows(live core.GroupDispatchLive, bodyW int) []r
 	return rows
 }
 
-func (a *App) drawGroupLiveCard(r core.Rect, y, bodyW int, g group.Group, v *groupPaneView, b groupMessageBlock) {
+func (c *groupController) drawGroupLiveCard(r core.Rect, y, bodyW int, g group.Group, v *groupPaneView, b groupMessageBlock) {
+	a := c.a
 	live := b.live
 	d := b.liveDispatch
-	aliasCol := a.groupAliasColor(live.MemberAlias)
+	aliasCol := c.groupAliasColor(live.MemberAlias)
 	rowW := max(0, r.W-2)
 
 	if y >= r.Y && y < r.Y+r.H {
@@ -130,7 +132,7 @@ func (a *App) drawGroupLiveCard(r core.Rect, y, bodyW int, g group.Group, v *gro
 			sx := endX - sw
 			a.put(sx, y, sw, stopLbl, bg.Foreground(a.palette.Muted))
 			a.registerClick(core.Rect{X: sx, Y: y, W: sw, H: 1}, func() {
-				a.groupStop(g.ID, v.roundRef, d.MemberAlias)
+				c.groupStop(g.ID, v.roundRef, d.MemberAlias)
 			})
 			endX = sx - 2
 		}
@@ -146,7 +148,7 @@ func (a *App) drawGroupLiveCard(r core.Rect, y, bodyW int, g group.Group, v *gro
 		aliasStr := "@" + live.MemberAlias
 		aw := a.put(x, y, max(0, endX-x), a.fit(aliasStr, max(0, endX-x)), bg.Foreground(aliasCol).Bold(true))
 		if d.PaneUID != "" && aw > 0 {
-			a.registerClick(core.Rect{X: x, Y: y, W: aw, H: 1}, func() { a.focusPaneByUID(d.PaneUID) })
+			a.registerClick(core.Rect{X: x, Y: y, W: aw, H: 1}, func() { c.focusPaneByUID(d.PaneUID) })
 		}
 		x += aw
 		phaseText := a.cleanASCII(live.PhaseLabel)
@@ -175,12 +177,13 @@ func (a *App) drawGroupLiveCard(r core.Rect, y, bodyW int, g group.Group, v *gro
 		}
 		a.drawRenderedLine(r.X+3, y+i, bodyW, line)
 		if d.PaneUID != "" && live.Phase == "permission" {
-			a.registerClick(core.Rect{X: r.X + 1, Y: y + i, W: rowW, H: 1}, func() { a.focusPaneByUID(d.PaneUID) })
+			a.registerClick(core.Rect{X: r.X + 1, Y: y + i, W: rowW, H: 1}, func() { c.focusPaneByUID(d.PaneUID) })
 		}
 	}
 }
 
-func (a *App) drawGroupRoundDivider(r core.Rect, v *groupPaneView, div groupRoundDivider) {
+func (c *groupController) drawGroupRoundDivider(r core.Rect, v *groupPaneView, div groupRoundDivider) {
+	a := c.a
 	if r.W <= 4 {
 		return
 	}
@@ -212,16 +215,17 @@ func (a *App) drawGroupRoundDivider(r core.Rect, v *groupPaneView, div groupRoun
 	}
 	seqStr := strconv.FormatInt(div.roundSeq, 10)
 	a.registerClick(r, func() {
-		a.focusGroupRound(v, seqStr, false)
+		c.focusGroupRound(v, seqStr, false)
 	})
 }
 
-func (a *App) drawGroupCompactEventRow(r core.Rect, v *groupPaneView, kind groupMessageKind, m group.Message) {
+func (c *groupController) drawGroupCompactEventRow(r core.Rect, v *groupPaneView, kind groupMessageKind, m group.Message) {
+	a := c.a
 	if r.W <= 0 {
 		return
 	}
 	msgCopy := m
-	openMenu := func() { a.openGroupMessageMenu(v, r, msgCopy) }
+	openMenu := func() { c.openGroupMessageMenu(v, r, msgCopy) }
 	a.registerRightClick(r, openMenu)
 
 	meta := fmt.Sprintf("#%d", m.GroupSeq)
@@ -276,7 +280,7 @@ func (a *App) drawGroupCompactEventRow(r core.Rect, v *groupPaneView, kind group
 			st = a.styles.Base.Foreground(a.palette.Info)
 		}
 		text = bodyLine
-		a.registerClick(r, func() { a.openTasks() })
+		a.registerClick(r, func() { a.modalCtrl.openTasks() })
 	case msgKindCouncilStage:
 		icon = "◆ "
 		if a.ascii {
@@ -318,7 +322,8 @@ func (a *App) drawGroupCompactEventRow(r core.Rect, v *groupPaneView, kind group
 	}
 }
 
-func (a *App) drawGroupFoldedQuietOutcomes(r core.Rect, outcomes []group.Dispatch) {
+func (c *groupController) drawGroupFoldedQuietOutcomes(r core.Rect, outcomes []group.Dispatch) {
+	a := c.a
 	if r.W <= 0 || len(outcomes) == 0 {
 		return
 	}
@@ -352,13 +357,14 @@ func (a *App) drawGroupFoldedQuietOutcomes(r core.Rect, outcomes []group.Dispatc
 	a.put(r.X, r.Y, r.W, a.fit(prefix+strings.Join(parts, a.dotSep()), r.W), a.styles.Muted)
 }
 
-func (a *App) drawGroupMessageHeader(r core.Rect, v *groupPaneView, m group.Message) {
-	a.drawGroupMessageHeaderStyled(r, v, m, classifyGroupMessage(m, nil), false, false)
+func (c *groupController) drawGroupMessageHeader(r core.Rect, v *groupPaneView, m group.Message) {
+	c.drawGroupMessageHeaderStyled(r, v, m, classifyGroupMessage(m, nil), false, false)
 }
 
-func (a *App) drawGroupMessageHeaderStyled(r core.Rect, v *groupPaneView, m group.Message, kind groupMessageKind, isAdmin bool, onSurface bool) {
+func (c *groupController) drawGroupMessageHeaderStyled(r core.Rect, v *groupPaneView, m group.Message, kind groupMessageKind, isAdmin bool, onSurface bool) {
+	a := c.a
 	msgCopy := m
-	openMenu := func() { a.openGroupMessageMenu(v, r, msgCopy) }
+	openMenu := func() { c.openGroupMessageMenu(v, r, msgCopy) }
 	// Register right-click across the full header row for message actions.
 	a.registerRightClick(r, openMenu)
 
@@ -369,7 +375,7 @@ func (a *App) drawGroupMessageHeaderStyled(r core.Rect, v *groupPaneView, m grou
 		mutedSt = a.styles.Surface.Foreground(a.palette.Muted)
 	}
 
-	name, style := "@"+m.SenderAlias, baseSt.Foreground(a.groupAliasColor(m.SenderAlias)).Bold(true)
+	name, style := "@"+m.SenderAlias, baseSt.Foreground(c.groupAliasColor(m.SenderAlias)).Bold(true)
 	switch m.SenderType {
 	case group.SenderHuman:
 		humanName := strings.TrimSpace(m.SenderAlias)
@@ -480,7 +486,7 @@ func (a *App) drawGroupMessageHeaderStyled(r core.Rect, v *groupPaneView, m grou
 	}
 	nw := a.put(r.X, r.Y, max(0, end-r.X), a.fit(name, max(0, end-r.X)), style)
 	if m.SenderType == group.SenderAgent && m.SenderPaneUID != "" && nw > 0 {
-		a.registerClick(core.Rect{X: r.X, Y: r.Y, W: nw, H: 1}, func() { a.focusPaneByUID(m.SenderPaneUID) })
+		a.registerClick(core.Rect{X: r.X, Y: r.Y, W: nw, H: 1}, func() { c.focusPaneByUID(m.SenderPaneUID) })
 	}
 	x := r.X + nw
 	if badgeText != "" && end-x > 3 {

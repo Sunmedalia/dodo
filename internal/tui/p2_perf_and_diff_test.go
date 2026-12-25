@@ -24,7 +24,7 @@ func TestTranscriptCollapsedExplorationGroupNoPerFrameRebuild(t *testing.T) {
 		},
 	}
 	r := core.Rect{X: 0, Y: 0, W: 90, H: 20}
-	app.drawAgentTranscript(r, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, pane.Agent)
 	if len(v.groupCache) != 1 {
 		t.Fatalf("expected 1 cached exploration group, got %d", len(v.groupCache))
 	}
@@ -38,13 +38,13 @@ func TestTranscriptCollapsedExplorationGroupNoPerFrameRebuild(t *testing.T) {
 	const sentinel = "__UNTOUCHED_GROUP_ROW__"
 	v.transcriptLines[0] = sentinel
 
-	app.drawAgentTranscript(r, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, pane.Agent)
 	if v.transcriptLines[0] != sentinel {
 		t.Fatalf("identical frame rebuilt collapsed exploration group row: got %q", v.transcriptLines[0])
 	}
 
 	snap.Items[2].Text += "\nMore streaming text."
-	app.drawAgentTranscript(r, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, pane.Agent)
 	if v.transcriptLines[0] != sentinel {
 		t.Fatalf("trailing streaming delta rebuilt prefix exploration group row: got %q", v.transcriptLines[0])
 	}
@@ -63,7 +63,7 @@ func TestTranscriptStreamingSkipsCodeBlockScanAndReleasesMdState(t *testing.T) {
 		TurnActive: true,
 		Items:      []core.TranscriptItem{{ID: "a1", Kind: core.ItemAssistant, Text: md}},
 	}
-	app.drawAgentTranscript(r, streamingSnap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, streamingSnap, v, pane.Agent)
 	cb := v.cache["a1"]
 	if len(cb.codeBlocks) != 0 {
 		t.Fatalf("expected codeBlocks skipped while streaming, got %d", len(cb.codeBlocks))
@@ -77,7 +77,7 @@ func TestTranscriptStreamingSkipsCodeBlockScanAndReleasesMdState(t *testing.T) {
 		TurnActive: false,
 		Items:      []core.TranscriptItem{{ID: "a1", Kind: core.ItemAssistant, Text: md}},
 	}
-	app.drawAgentTranscript(r, doneSnap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, doneSnap, v, pane.Agent)
 	cb = v.cache["a1"]
 	if len(cb.codeBlocks) != 1 || !strings.Contains(cb.codeBlocks[0].code, "func main()") {
 		t.Fatalf("expected finalized codeBlocks populated, got %+v", cb.codeBlocks)
@@ -124,14 +124,14 @@ func TestThinkingIncrementalWrapMatchesFullWrapAndReleasesState(t *testing.T) {
 			CreatedAt: time.Now(),
 		}},
 	}
-	app.drawAgentTranscript(r, liveSnap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, liveSnap, v, pane.Agent)
 	if v.cache["th1"].thinkState == nil {
 		t.Fatal("expected thinkState active while thinking is unfinished")
 	}
 
 	liveSnap.Items[0].Finished = true
 	liveSnap.TurnActive = false
-	app.drawAgentTranscript(r, liveSnap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(r, liveSnap, v, pane.Agent)
 	if v.cache["th1"].thinkState != nil {
 		t.Fatal("expected thinkState released once thinking is finished")
 	}
@@ -141,7 +141,7 @@ func TestBuiltInEditDiffStatBadgeAndInlinePreview(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 100, 30)
 	// Match both parenthesized native tool title and unparenthesized format.
 	for _, title := range []string{"Edit foo.go (+3 -1)", "MultiEdit internal/a.go (+12 -4)", "Edit bar.go  +2 −1"} {
-		row := app.renderToolHeaderLine("● ", title, "", "", 80, app.styles.Success)
+		row := app.agentCtrl.renderToolHeaderLine("● ", title, "", "", 80, app.styles.Success)
 		var sawAdd, sawDel bool
 		for _, rn := range row.runs {
 			if strings.Contains(rn.text, "+") && rn.style == app.styles.Success.Bold(true) {
@@ -166,7 +166,7 @@ func TestBuiltInEditDiffStatBadgeAndInlinePreview(t *testing.T) {
 		Collapsed:  false,
 		Detail:     "@@ -1,3 +1,3 @@\n package main\n-var x = 1\n+var x = 2",
 	}
-	bodyRows := app.renderToolBodyRows(it, 80)
+	bodyRows := app.agentCtrl.renderToolBodyRows(it, 80)
 	var sawPlusMarker, sawMinusMarker bool
 	for _, row := range bodyRows {
 		for _, rn := range row.runs {
@@ -255,13 +255,13 @@ func TestTranscriptWidthChangeDefersOffscreenReflowAndUpdatesVisibleCodeAnchors(
 	snap := core.AgentSnapshot{Items: items}
 
 	// Render at W=100 (w=97) pinned to bottom.
-	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 100, H: 14}, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 100, H: 14}, snap, v, pane.Agent)
 	if v.cache["a0"].width != 97 || v.cache["u29"].width != 97 {
 		t.Fatalf("unexpected initial widths: a0=%d u29=%d", v.cache["a0"].width, v.cache["u29"].width)
 	}
 
 	// Resize narrower to W=60 (w=57): visible tail reflows, off-screen a0 stays cached at 97.
-	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 60, H: 14}, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 60, H: 14}, snap, v, pane.Agent)
 	if v.cache["u29"].width != 57 {
 		t.Fatalf("expected visible tail u29 reflowed to 57, got %d", v.cache["u29"].width)
 	}
@@ -272,7 +272,7 @@ func TestTranscriptWidthChangeDefersOffscreenReflowAndUpdatesVisibleCodeAnchors(
 	// Scroll to top: a0 lazily reflows to 57 and registers a value-type copy click target.
 	app.clicks = app.clicks[:0]
 	v.scrollLines = 10000
-	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 60, H: 14}, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 60, H: 14}, snap, v, pane.Agent)
 	if v.cache["a0"].width != 57 {
 		t.Fatalf("expected scrolled-in a0 reflowed to 57, got %d", v.cache["a0"].width)
 	}
@@ -303,7 +303,7 @@ func TestValueTypeClickTargetsExecuteWithoutClosures(t *testing.T) {
 	snap := core.AgentSnapshot{Items: items}
 	v.scrollLines = 10000
 	app.clicks = app.clicks[:0]
-	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 90, H: 12}, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 90, H: 12}, snap, v, pane.Agent)
 
 	var gotToggle, gotCopy, gotBottom bool
 	var bottomTarget clickTarget
@@ -355,7 +355,7 @@ func TestTranscriptWideningReflowsAllPulledInVisibleBlocksInSingleFrame(t *testi
 	snap := core.AgentSnapshot{Items: items}
 
 	// Initial render narrow (W=30 -> w=27) pinned at bottom.
-	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 30, H: 15}, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 30, H: 15}, snap, v, pane.Agent)
 	if got := v.cache["a39"].width; got != 27 {
 		t.Fatalf("expected narrow width 27 for a39, got %d", got)
 	}
@@ -364,7 +364,7 @@ func TestTranscriptWideningReflowsAllPulledInVisibleBlocksInSingleFrame(t *testi
 	}
 
 	// Widen drastically to W=120 (w=117) in a SINGLE frame.
-	app.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 120, H: 15}, snap, v, pane.Agent)
+	app.agentCtrl.drawAgentTranscript(core.Rect{X: 0, Y: 0, W: 120, H: 15}, snap, v, pane.Agent)
 
 	// Walk backward from the last item counting lines from v.lastStart..v.lastStart+15;
 	// every visible item (including earlier ones pulled in by shortening) must be reflowed to 117.

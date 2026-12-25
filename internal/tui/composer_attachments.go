@@ -216,7 +216,8 @@ func splitShellPathTokensForOS(s string, goos string) []string {
 	return out
 }
 
-func (a *App) tryAttachDraggedPaths(ws *core.Workspace, v *agentPaneView, raw string) bool {
+func (c *composerController) tryAttachDraggedPaths(ws *core.Workspace, v *agentPaneView, raw string) bool {
+	a := c.a
 	paths := parseDraggedPaths(raw)
 	if len(paths) == 0 {
 		return false
@@ -396,7 +397,8 @@ func (v *agentPaneView) takeCoreImageAttachments() ([]core.ImageAttachment, []st
 	return images, extraFiles
 }
 
-func (a *App) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
+func (c *composerController) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
+	a := c.a
 	if a.workspaceQueryPort() == nil {
 		return nil, nil
 	}
@@ -411,22 +413,24 @@ func (a *App) liveAgentView(paneID int) (*core.Workspace, *agentPaneView) {
 	return curWS, a.agentView(paneID)
 }
 
-func (a *App) applyClipboardPasteText(paneID int, text string) {
-	curWS, av := a.liveAgentView(paneID)
+func (c *composerController) applyClipboardPasteText(paneID int, text string) {
+	a := c.a
+	curWS, av := c.liveAgentView(paneID)
 	if curWS == nil || av == nil {
 		return
 	}
-	if !a.tryAttachDraggedPaths(curWS, av, text) {
+	if !c.tryAttachDraggedPaths(curWS, av, text) {
 		av.recordUndo(editKindOther)
 		av.insertPastedText(text)
 		av.histIdx = -1
 		av.desiredCol = -1
-		a.refreshAgentAutocomplete(curWS, av)
+		a.agentCtrl.refreshAgentAutocomplete(curWS, av)
 	}
 }
 
-func (a *App) applyClipboardPasteImage(paneID int, data []byte, mime string) {
-	curWS, av := a.liveAgentView(paneID)
+func (c *composerController) applyClipboardPasteImage(paneID int, data []byte, mime string) {
+	a := c.a
+	curWS, av := c.liveAgentView(paneID)
 	if curWS == nil || av == nil {
 		return
 	}
@@ -437,11 +441,12 @@ func (a *App) applyClipboardPasteImage(paneID int, data []byte, mime string) {
 	a.Toast(fmt.Sprintf("Attached clipboard image (%d KB)", max(1, len(data)/1024)))
 }
 
-func (a *App) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agentPaneView) {
+func (c *composerController) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agentPaneView) {
+	a := c.a
 	paneID := p.ID
 	if a.activeClientIsSSH() {
 		if text := a.clip.Internal(); text != "" {
-			a.applyClipboardPasteText(paneID, text)
+			c.applyClipboardPasteText(paneID, text)
 		} else {
 			a.Toast("Clipboard is empty")
 		}
@@ -450,13 +455,13 @@ func (a *App) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agen
 	go func() {
 		if data, mime, ok := clipboard.ReadImage(); ok {
 			a.Post(func() {
-				a.applyClipboardPasteImage(paneID, data, mime)
+				c.applyClipboardPasteImage(paneID, data, mime)
 			})
 			return
 		}
 		if text, _ := a.clip.Read(); text != "" {
 			a.Post(func() {
-				a.applyClipboardPasteText(paneID, text)
+				c.applyClipboardPasteText(paneID, text)
 			})
 			return
 		}
@@ -466,7 +471,8 @@ func (a *App) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agen
 	}()
 }
 
-func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
+func (c *composerController) applyGroupClipboardPasteText(paneID int, text string) {
+	a := c.a
 	if a.workspaceQueryPort() == nil {
 		return
 	}
@@ -478,11 +484,11 @@ func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
 	if curPane == nil || curPane.Kind != core.PaneGroup {
 		return
 	}
-	gv := a.groupView(paneID)
+	gv := a.groupCtrl.groupView(paneID)
 	if gv.histSearchActive {
 		if gv.histSearchInput.Insert(text) {
 			gv.histSearchIdx = 0
-			a.refreshHistorySearchFor(curWS, &gv.composerBuffer)
+			c.refreshHistorySearchFor(curWS, &gv.composerBuffer)
 		}
 		return
 	}
@@ -490,14 +496,15 @@ func (a *App) applyGroupClipboardPasteText(paneID int, text string) {
 	gv.insertPastedText(text)
 	gv.histIdx = -1
 	gv.desiredCol = -1
-	a.updateGroupAutocomplete(curWS, curPane, gv)
+	a.groupCtrl.updateGroupAutocomplete(curWS, curPane, gv)
 }
 
-func (a *App) pasteClipboardToGroupComposer(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+func (c *composerController) pasteClipboardToGroupComposer(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+	a := c.a
 	paneID := p.ID
 	if a.activeClientIsSSH() {
 		if text := a.clip.Internal(); text != "" {
-			a.applyGroupClipboardPasteText(paneID, text)
+			c.applyGroupClipboardPasteText(paneID, text)
 		} else {
 			a.Toast("Clipboard is empty")
 		}
@@ -506,7 +513,7 @@ func (a *App) pasteClipboardToGroupComposer(ws *core.Workspace, p *core.Pane, v 
 	go func() {
 		if text, _ := a.clip.Read(); text != "" {
 			a.Post(func() {
-				a.applyGroupClipboardPasteText(paneID, text)
+				c.applyGroupClipboardPasteText(paneID, text)
 			})
 			return
 		}

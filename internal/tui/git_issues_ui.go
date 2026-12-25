@@ -52,17 +52,17 @@ var issueStateTabs = []struct {
 	{gitservice.IssueStateAll, "All"},
 }
 
-func (a *App) issueStateFor(root string) *issueState {
-	if a.issueStates == nil {
-		a.issueStates = map[string]*issueState{}
+func (c *gitController) issueStateFor(root string) *issueState {
+	if c.issueStates == nil {
+		c.issueStates = map[string]*issueState{}
 	}
-	st := a.issueStates[root]
+	st := c.issueStates[root]
 	if st == nil {
 		st = &issueState{
 			details: map[int]*issueDetail{},
 			lists:   map[gitservice.IssueState]*issueListCache{},
 		}
-		a.issueStates[root] = st
+		c.issueStates[root] = st
 	}
 	return st
 }
@@ -80,21 +80,21 @@ func (st *issueState) listFor(state gitservice.IssueState) *issueListCache {
 	return lc
 }
 
-func (a *App) invalidateIssueDetails(root string) {
-	if st := a.issueStates[root]; st != nil {
+func (c *gitController) invalidateIssueDetails(root string) {
+	if st := c.issueStates[root]; st != nil {
 		st.details = map[int]*issueDetail{}
 	}
 }
 
-func (a *App) invalidateAllIssueState(root string) {
-	if st := a.issueStates[root]; st != nil {
+func (c *gitController) invalidateAllIssueState(root string) {
+	if st := c.issueStates[root]; st != nil {
 		st.details = map[int]*issueDetail{}
 		st.lists = map[gitservice.IssueState]*issueListCache{}
 	}
 }
 
-func (a *App) hasLoadingIssues() bool {
-	for _, st := range a.issueStates {
+func (c *gitController) hasLoadingIssues() bool {
+	for _, st := range c.issueStates {
 		if st == nil {
 			continue
 		}
@@ -113,7 +113,8 @@ func (a *App) hasLoadingIssues() bool {
 }
 
 // openIssuesView focuses the Git workbench pane and switches it to the Issues tab.
-func (a *App) openIssuesView() {
+func (c *gitController) openIssuesView() {
+	a := c.a
 	p := a.focusKind(core.PaneDiff)
 	ws := a.currentWorkspace()
 	if p == nil || ws == nil {
@@ -121,35 +122,38 @@ func (a *App) openIssuesView() {
 	}
 	a.SyncFocusWithActivePane()
 	v := a.diffView(p.ID)
-	a.setWorkbenchTab(ws, v, gitTabIssues)
+	a.diffCtrl.setWorkbenchTab(ws, v, gitTabIssues)
 }
 
-func (a *App) ensureIssues(ws *core.Workspace, v *diffPaneView) {
+func (c *gitController) ensureIssues(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
 	if ws == nil || v == nil {
 		return
 	}
-	st := a.issueStateFor(ws.Root)
+	root := workspaceRootOf(a, ws)
+	st := c.issueStateFor(root)
 	curState := gitservice.NormalizeIssueState(v.issueState)
 	v.issueState = curState
 	lc := st.listFor(curState)
 	if (!lc.fetched && !lc.loading) || (lc.search != v.issueSearchQuery && !lc.loading) {
-		a.fetchIssueList(ws.Root, curState, lc.limit, v.issueSearchQuery)
+		c.fetchIssueList(root, curState, lc.limit, v.issueSearchQuery)
 	}
 	if v.issueNumber == 0 && lc.fetched && len(lc.items) > 0 {
 		v.issueNumber = lc.items[0].Number
 	}
 	if v.issueNumber > 0 {
 		if d := st.details[v.issueNumber]; d == nil {
-			a.fetchIssueDetail(ws.Root, v.issueNumber)
+			c.fetchIssueDetail(root, v.issueNumber)
 		}
 	}
 }
 
-func (a *App) fetchIssueList(root string, state gitservice.IssueState, limit int, search string) {
+func (c *gitController) fetchIssueList(root string, state gitservice.IssueState, limit int, search string) {
+	a := c.a
 	state = gitservice.NormalizeIssueState(state)
-	st := a.issueStateFor(root)
+	st := c.issueStateFor(root)
 	lc := st.listFor(state)
-	lc.seq = a.nextPRSeq()
+	lc.seq = c.nextPRSeq()
 	lc.loading = true
 	lc.limit = limit
 	lc.search = search
@@ -167,7 +171,7 @@ func (a *App) fetchIssueList(root string, state gitservice.IssueState, limit int
 			return
 		}
 		a.Post(func() {
-			cur := a.issueStateFor(root).listFor(state)
+			cur := c.issueStateFor(root).listFor(state)
 			if cur.seq != seq {
 				return
 			}
@@ -177,12 +181,13 @@ func (a *App) fetchIssueList(root string, state gitservice.IssueState, limit int
 	})
 }
 
-func (a *App) fetchIssueDetail(root string, number int) {
+func (c *gitController) fetchIssueDetail(root string, number int) {
+	a := c.a
 	if number <= 0 {
 		return
 	}
-	st := a.issueStateFor(root)
-	d := &issueDetail{seq: a.nextPRSeq(), loading: true}
+	st := c.issueStateFor(root)
+	d := &issueDetail{seq: c.nextPRSeq(), loading: true}
 	st.details[number] = d
 	seq := d.seq
 	backend := a.gitIssuePort()
@@ -194,7 +199,7 @@ func (a *App) fetchIssueDetail(root string, number int) {
 			return
 		}
 		a.Post(func() {
-			cur := a.issueStateFor(root).details[number]
+			cur := c.issueStateFor(root).details[number]
 			if cur == nil || cur.seq != seq {
 				return
 			}
@@ -203,14 +208,14 @@ func (a *App) fetchIssueDetail(root string, number int) {
 	})
 }
 
-func (a *App) selectIssue(ws *core.Workspace, v *diffPaneView, number int) {
+func (c *gitController) selectIssue(ws *core.Workspace, v *diffPaneView, number int) {
 	v.issueNumber = number
 	v.issueScroll = 0
 	v.issueRowsCacheValid = false
-	a.ensureIssues(ws, v)
+	c.ensureIssues(ws, v)
 }
 
-func (a *App) switchIssueStateFilter(ws *core.Workspace, v *diffPaneView, state gitservice.IssueState) {
+func (c *gitController) switchIssueStateFilter(ws *core.Workspace, v *diffPaneView, state gitservice.IssueState) {
 	state = gitservice.NormalizeIssueState(state)
 	if v.issueState == state {
 		return
@@ -219,16 +224,17 @@ func (a *App) switchIssueStateFilter(ws *core.Workspace, v *diffPaneView, state 
 	v.issueListIdx = 0
 	v.issueListScroll = 0
 	v.issueNumber = 0
-	a.ensureIssues(ws, v)
+	c.ensureIssues(ws, v)
 }
 
-func (a *App) drawIssuesView(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool) {
+func (c *gitController) drawIssuesView(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool) {
+	a := c.a
 	a.fill(r, a.styles.Base)
 	if r.W < 10 || r.H < 4 {
 		return
 	}
-	a.ensureIssues(ws, v)
-	st := a.issueStateFor(ws.Root)
+	c.ensureIssues(ws, v)
+	st := c.issueStateFor(workspaceRootOf(a, ws))
 	curState := gitservice.NormalizeIssueState(v.issueState)
 	lc := st.listFor(curState)
 
@@ -248,7 +254,7 @@ func (a *App) drawIssuesView(ws *core.Workspace, r core.Rect, v *diffPaneView, f
 		}
 		w := a.drawPill(x, r.Y, lbl, ps)
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() {
-			a.switchIssueStateFilter(ws, v, stItem)
+			c.switchIssueStateFilter(ws, v, stItem)
 		})
 		x += w + 1
 	}
@@ -259,7 +265,7 @@ func (a *App) drawIssuesView(ws *core.Workspace, r core.Rect, v *diffPaneView, f
 		rx -= nw
 		a.drawPill(rx, r.Y, newLbl, a.styles.Surface.Foreground(a.palette.Success))
 		a.registerClick(core.Rect{X: rx, Y: r.Y, W: nw, H: 1}, func() {
-			a.openCreateIssueModal(ws)
+			c.openCreateIssueModal(ws)
 		})
 		rx--
 	}
@@ -292,33 +298,34 @@ func (a *App) drawIssuesView(ws *core.Workspace, r core.Rect, v *diffPaneView, f
 		if body.H >= 14 {
 			listH := min(9, max(4, body.H/3))
 			listR := core.Rect{X: body.X, Y: body.Y, W: body.W, H: listH}
-			a.drawIssueListPanel(ws, listR, lc, v, focused && v.issueFocusList)
+			c.drawIssueListPanel(ws, listR, lc, v, focused && v.issueFocusList)
 			g := a.glyphs()
 			a.put(body.X, body.Y+listH, body.W, strings.Repeat(g.h, body.W), a.styles.Border)
 			detailR := core.Rect{X: body.X, Y: body.Y + listH + 1, W: body.W, H: max(0, body.H-listH-1)}
-			a.drawIssueDetailPanel(ws, detailR, st, v, focused && !v.issueFocusList, false)
+			c.drawIssueDetailPanel(ws, detailR, st, v, focused && !v.issueFocusList, false)
 			return
 		}
 		if v.issueFocusList {
-			a.drawIssueListPanel(ws, body, lc, v, focused)
+			c.drawIssueListPanel(ws, body, lc, v, focused)
 			return
 		}
-		a.drawIssueDetailPanel(ws, body, st, v, focused, true)
+		c.drawIssueDetailPanel(ws, body, st, v, focused, true)
 		return
 	}
 
 	listW := min(46, max(28, body.W*38/100))
 	listR := core.Rect{X: body.X, Y: body.Y, W: listW, H: body.H}
-	a.drawIssueListPanel(ws, listR, lc, v, focused && v.issueFocusList)
+	c.drawIssueListPanel(ws, listR, lc, v, focused && v.issueFocusList)
 	g := a.glyphs()
 	for y := body.Y; y < body.Y+body.H; y++ {
 		a.put(body.X+listW, y, 1, g.v, a.styles.Border)
 	}
 	detailR := core.Rect{X: body.X + listW + 1, Y: body.Y, W: body.W - listW - 1, H: body.H}
-	a.drawIssueDetailPanel(ws, detailR, st, v, focused && !v.issueFocusList, false)
+	c.drawIssueDetailPanel(ws, detailR, st, v, focused && !v.issueFocusList, false)
 }
 
-func (a *App) issueStateGlyph(state string) (string, tcell.Style) {
+func (c *gitController) issueStateGlyph(state string) (string, tcell.Style) {
+	a := c.a
 	if strings.EqualFold(state, "CLOSED") {
 		if a.ascii {
 			return "C", a.styles.Info
@@ -331,7 +338,8 @@ func (a *App) issueStateGlyph(state string) (string, tcell.Style) {
 	return "●", a.styles.Success
 }
 
-func (a *App) drawIssueListPanel(ws *core.Workspace, r core.Rect, lc *issueListCache, v *diffPaneView, focused bool) {
+func (c *gitController) drawIssueListPanel(ws *core.Workspace, r core.Rect, lc *issueListCache, v *diffPaneView, focused bool) {
+	a := c.a
 	v.issueListRect = r
 	a.fill(r, a.styles.Surface)
 	if r.W < 6 || r.H < 2 {
@@ -400,7 +408,7 @@ func (a *App) drawIssueListPanel(ws *core.Workspace, r core.Rect, lc *issueListC
 			h := min(perItem, r.Y+r.H-y)
 			a.fill(core.Rect{X: r.X, Y: y, W: contentW, H: h}, rowSt)
 		}
-		glyph, gSt := a.issueStateGlyph(s.State)
+		glyph, gSt := c.issueStateGlyph(s.State)
 		if selected {
 			gSt = rowSt.Foreground(gSt.GetForeground()).Bold(true)
 		}
@@ -433,7 +441,7 @@ func (a *App) drawIssueListPanel(ws *core.Workspace, r core.Rect, lc *issueListC
 		a.registerClick(core.Rect{X: r.X, Y: y, W: contentW, H: min(perItem, r.Y+r.H-y)}, func() {
 			v.issueListIdx = capturedIdx
 			v.issueFocusList = false
-			a.selectIssue(ws, v, capturedNum)
+			c.selectIssue(ws, v, capturedNum)
 		})
 		y += perItem
 	}
@@ -445,7 +453,7 @@ func (a *App) drawIssueListPanel(ws *core.Workspace, r core.Rect, lc *issueListC
 			moreLbl := fmt.Sprintf("  %s Load %d more (m)", a.ellipsis(), issuePageSize)
 			a.put(r.X+1, y, contentW-1, a.fit(moreLbl, contentW-1), a.styles.Surface.Foreground(a.palette.Accent))
 			a.registerClick(core.Rect{X: r.X, Y: y, W: contentW, H: 1}, func() {
-				a.fetchIssueList(ws.Root, gitservice.NormalizeIssueState(v.issueState), lc.limit+issuePageSize, v.issueSearchQuery)
+				c.fetchIssueList(workspaceRootOf(a, ws), gitservice.NormalizeIssueState(v.issueState), lc.limit+issuePageSize, v.issueSearchQuery)
 			})
 		}
 	}

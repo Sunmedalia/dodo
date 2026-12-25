@@ -13,7 +13,8 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+func (c *groupController) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+	a := c.a
 	rawInput := string(v.input)
 	savedChunks := clonePastedChunks(v.pastedChunks)
 	savedUndo := v.undoStack
@@ -49,7 +50,7 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 		arg := strings.TrimSpace(raw[len(first):])
 		if cmd != "/discuss" && cmd != "/any" {
 			recordHistory()
-			a.handleGroupSlashCmd(p, v, cmd, arg)
+			c.handleGroupSlashCmd(p, v, cmd, arg)
 			return
 		}
 		if cmd == "/discuss" {
@@ -108,7 +109,8 @@ func (a *App) submitGroupInput(ws *core.Workspace, p *core.Pane, v *groupPaneVie
 	}
 }
 
-func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg string) {
+func (c *groupController) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg string) {
+	a := c.a
 	switch cmd {
 	case "/round":
 		query := a.groupQueryPort()
@@ -118,7 +120,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		trimmed := strings.TrimSpace(arg)
 		if trimmed == "" {
-			a.openGroupRoundPickerModal(v)
+			a.modalCtrl.openGroupRoundPickerModal(v)
 			return
 		}
 		if trimmed == "all" {
@@ -151,7 +153,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		v.scrollLines = 0
 		a.Toast("Filter: " + v.timelineFilter.label())
 	case "/search":
-		a.openGroupSearchModal(v, arg)
+		c.openGroupSearchModal(v, arg)
 	case "/retry", "/summarize":
 		dispatch := a.groupDispatchPort()
 		if dispatch == nil {
@@ -161,9 +163,9 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		trimmed := strings.TrimSpace(arg)
 		if trimmed == "" {
 			if cmd == "/retry" {
-				a.openGroupRetryPickerModal(v)
+				a.modalCtrl.openGroupRetryPickerModal(v)
 			} else {
-				a.openGroupSummarizePickerModal(v)
+				a.modalCtrl.openGroupSummarizePickerModal(v)
 			}
 			return
 		}
@@ -177,7 +179,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			ref = fields[1]
 		}
 		if cmd == "/retry" {
-			a.confirmGroupRetry(a.groupQueryPort(), v.groupID, ref, fields[0])
+			a.modalCtrl.confirmGroupRetry(a.groupQueryPort(), v.groupID, ref, fields[0])
 			return
 		}
 		if _, err := dispatch.Summarize(v.groupID, ref, fields[0]); err != nil {
@@ -213,7 +215,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if strings.TrimSpace(arg) == "" {
-			a.openGroupGoalModal(v)
+			a.modalCtrl.openGroupGoalModal(v)
 			return
 		}
 		coord, maxWaves, objective, err := parseGroupGoalSlashArgs(arg)
@@ -241,7 +243,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if strings.TrimSpace(arg) == "" {
-			a.openGroupCouncilModal(v)
+			a.modalCtrl.openGroupCouncilModal(v)
 			return
 		}
 		req, err := parseCouncilSlashArgs(v.groupID, arg)
@@ -263,7 +265,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if strings.TrimSpace(arg) == "" {
-			a.openGroupDecisionsModal(v)
+			a.modalCtrl.openGroupDecisionsModal(v)
 			return
 		}
 		supersedeRefs, body, err := parseDecisionSlashArgs(arg)
@@ -307,7 +309,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			}
 		}
 	case "/decisions":
-		a.openGroupDecisionsModal(v)
+		a.modalCtrl.openGroupDecisionsModal(v)
 	case "/task":
 		query := a.groupQueryPort()
 		if query == nil {
@@ -315,18 +317,18 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if strings.TrimSpace(arg) == "" {
-			a.openTasks()
+			a.modalCtrl.openTasks()
 			return
 		}
-		a.confirmGroupTask(query, v.groupID, v.roundRef, arg)
+		a.modalCtrl.confirmGroupTask(query, v.groupID, v.roundRef, arg)
 	case "/tasks":
-		a.openTasks()
+		a.modalCtrl.openTasks()
 	case "/add":
-		a.openGroupAddMemberModal(v.groupID)
+		a.modalCtrl.openGroupAddMemberModal(v.groupID)
 	case "/wake", "/reopen":
-		a.wakeGroupMembers(v.groupID, strings.Fields(arg))
+		c.wakeGroupMembers(v.groupID, strings.Fields(arg))
 	case "/hide":
-		a.hideGroupMembers(v.groupID, strings.Fields(arg))
+		c.hideGroupMembers(v.groupID, strings.Fields(arg))
 	case "/admin":
 		members := a.groupMemberPort()
 		if members == nil {
@@ -335,7 +337,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
-			a.openGroupAdminPickerModal(v)
+			a.modalCtrl.openGroupAdminPickerModal(v)
 			return
 		}
 		if len(fields) > 2 {
@@ -371,12 +373,12 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 	case "/remove", "/kick":
 		if strings.TrimSpace(arg) == "" {
-			a.openGroupRemovePickerModal(v)
+			a.modalCtrl.openGroupRemovePickerModal(v)
 			return
 		}
-		a.confirmRemoveGroupMember(v.groupID, arg)
+		a.modalCtrl.confirmRemoveGroupMember(v.groupID, arg)
 	case "/members":
-		a.openGroupManage(v)
+		c.openGroupManage(v)
 	case "/new":
 		messages := a.groupMessagingPort()
 		if messages == nil {
@@ -385,7 +387,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		fields := strings.Fields(arg)
 		if len(fields) == 0 {
-			a.openGroupCreateModal(p.ID)
+			a.modalCtrl.openGroupCreateModal(p.ID)
 			return
 		}
 		name := fields[0]
@@ -406,7 +408,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		topic := strings.Join(topicParts, " ")
 		if presetID != "" {
-			post := a.groupModalPost()
+			post := a.modalCtrl.groupModalPost()
 			a.Toast("Creating group from preset " + presetID + "…")
 			a.spawnBG(func(ctx context.Context) {
 				res, err := messages.CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, nil)
@@ -416,7 +418,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 						return
 					}
 					a.groupList = sidebarGroupList{}
-					a.openGroupPaneWithID(res.Group.ID)
+					c.openGroupPaneWithID(res.Group.ID)
 					if len(res.Skipped) > 0 {
 						a.Toast(fmt.Sprintf("Created #%s (%d added, %d skipped)", res.Group.Name, len(res.Added), len(res.Skipped)))
 					} else {
@@ -432,10 +434,10 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		a.groupList = sidebarGroupList{}
-		a.openGroupPaneWithID(g.ID)
+		c.openGroupPaneWithID(g.ID)
 		a.Toast("Created #" + g.Name)
 	case "/presets":
-		a.openGroupPresetsModal(p.ID)
+		a.modalCtrl.openGroupPresetsModal(p.ID)
 	case "/archive":
 		query := a.groupQueryPort()
 		if query == nil {
@@ -450,20 +452,20 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		if sub == "list" || sub == "show" {
 			if !a.showArchivedGroups {
-				a.toggleShowArchivedGroups()
+				a.modalCtrl.toggleShowArchivedGroups()
 			}
-			a.openGroupSwitcherModal(p.ID)
+			a.modalCtrl.openGroupSwitcherModal(p.ID)
 			return
 		}
 		if sub == "unarchive" || g.Archived {
-			a.unarchiveGroup(g.ID)
+			a.modalCtrl.unarchiveGroup(g.ID)
 			return
 		}
-		a.confirmArchiveGroup(g.ID, g.Name)
+		a.modalCtrl.confirmArchiveGroup(g.ID, g.Name)
 	case "/unarchive":
-		a.unarchiveGroup(v.groupID)
+		a.modalCtrl.unarchiveGroup(v.groupID)
 	case "/switch":
-		a.openGroupSwitcherModal(p.ID)
+		a.modalCtrl.openGroupSwitcherModal(p.ID)
 	case "/topic":
 		messages := a.groupMessagingPort()
 		if messages == nil {
@@ -471,7 +473,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			return
 		}
 		if strings.TrimSpace(arg) == "" {
-			a.openGroupTopicModal(v.groupID, "")
+			a.modalCtrl.openGroupTopicModal(v.groupID, "")
 			return
 		}
 		if _, err := messages.UpdateGroupTopic(v.groupID, arg); err != nil {
@@ -484,9 +486,9 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		if n, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && n > 0 {
 			hops = n
 		}
-		a.groupContinue(v.groupID, v.roundRef, hops)
+		c.groupContinue(v.groupID, v.roundRef, hops)
 	case "/stop", "/cancel":
-		a.groupStop(v.groupID, v.roundRef, arg)
+		c.groupStop(v.groupID, v.roundRef, arg)
 	case "/compact":
 		members := a.groupMemberPort()
 		if members == nil {
@@ -495,7 +497,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 		}
 		id := v.groupID
 		alias := strings.TrimSpace(arg)
-		post := a.groupModalPost()
+		post := a.modalCtrl.groupModalPost()
 		a.Toast("Compacting group member session(s)…")
 		a.spawnBG(func(ctx context.Context) {
 			n, err := members.CompactGroupMembers(ctx, id, alias)
@@ -512,7 +514,7 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			})
 		})
 	case "/policy":
-		a.openGroupPolicyModal(v.groupID)
+		a.modalCtrl.openGroupPolicyModal(v.groupID)
 	case "/export":
 		query := a.groupQueryPort()
 		if query == nil {
@@ -541,20 +543,21 @@ func (a *App) handleGroupSlashCmd(p *core.Pane, v *groupPaneView, cmd, arg strin
 			a.Toast("Exported to " + out)
 		}
 		if _, err := os.Lstat(out); err == nil {
-			a.openConfirmModal("Replace existing export?", out, "Replace", save)
+			a.modalCtrl.openConfirmModal("Replace existing export?", out, "Replace", save)
 		} else {
 			save()
 		}
 	case "/clear":
-		a.confirmClearGroup(v.groupID)
+		c.confirmClearGroup(v.groupID)
 	case "/help":
-		a.openGroupHelpModal(p, v)
+		a.modalCtrl.openGroupHelpModal(p, v)
 	default:
 		a.Toast("Unknown group command: " + cmd)
 	}
 }
 
-func (a *App) groupContinue(groupID, roundRef string, hops int) {
+func (c *groupController) groupContinue(groupID, roundRef string, hops int) {
+	a := c.a
 	gp := a.groupDispatchPort()
 	if gp == nil {
 		return
@@ -567,7 +570,8 @@ func (a *App) groupContinue(groupID, roundRef string, hops int) {
 	a.Toast(fmt.Sprintf("Resumed (%d dispatch(es))", len(res.Dispatches)))
 }
 
-func (a *App) groupStop(groupID, roundRef, alias string) {
+func (c *groupController) groupStop(groupID, roundRef, alias string) {
+	a := c.a
 	if a.groupDispatchPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -580,7 +584,8 @@ func (a *App) groupStop(groupID, roundRef, alias string) {
 	a.Toast(fmt.Sprintf("Stopped %d dispatch(es)", len(cancelled)))
 }
 
-func (a *App) openGroupManage(v *groupPaneView) {
+func (c *groupController) openGroupManage(v *groupPaneView) {
+	a := c.a
 	if v == nil {
 		return
 	}
@@ -596,8 +601,8 @@ func (a *App) openGroupManage(v *groupPaneView) {
 		v.railScroll = 0
 		v.railFilterFocus = true
 		a.focus = FocusGroupInput
-		a.syncTerminalFocus()
+		a.termUI.syncTerminalFocus()
 		return
 	}
-	a.openGroupMembers(v.groupID)
+	c.openGroupMembers(v.groupID)
 }

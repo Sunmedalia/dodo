@@ -28,14 +28,14 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	a.openTopActionsDropdown(core.Rect{}, a.mgr.ActiveWorkspace(), 0, 0)
 	for i, it := range a.modal.Visible {
 		if it.Label == "+ Project" {
-			a.activateModalItem(i)
+			a.modalCtrl.activateModalItem(i)
 			break
 		}
 	}
 	if a.modal == nil || a.modal.Title != "Open Project" || a.modal.OnSubmit == nil {
 		t.Fatal("Menu should open the project path prompt")
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	live := func(path string) daemon.Project {
 		return daemon.Project{Root: path, Socket: "test", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}}
@@ -132,19 +132,19 @@ func TestProjectSidebarAndClientIsolation(t *testing.T) {
 	}
 	a.modal.Input = "beta"
 	a.modal.refilter()
-	if len(a.modal.Visible) == 0 || a.modal.Visible[0].Label != "beta" || !a.activateModalItem(0) || second.switchRoot != daemon.CanonicalPath(beta) || first.switchRoot != "" || !a.detachReq {
+	if len(a.modal.Visible) == 0 || a.modal.Visible[0].Label != "beta" || !a.modalCtrl.activateModalItem(0) || second.switchRoot != daemon.CanonicalPath(beta) || first.switchRoot != "" || !a.detachReq {
 		t.Fatal("wrong target or client")
 	}
 	second.switchRoot = ""
-	if !a.cycleProject(-1) || second.switchRoot != daemon.CanonicalPath(beta) {
+	if !a.projectsCtrl.cycleProject(-1) || second.switchRoot != daemon.CanonicalPath(beta) {
 		t.Fatal("cycle should skip stopped projects")
 	}
 	second.projectSwitch = false
 	if a.executeKeyAction("project.switch") {
 		t.Fatal("legacy client switched")
 	}
-	a.dismissAllModals()
-	a.openProject()
+	a.modalCtrl.dismissAllModals()
+	a.projectsCtrl.openProject()
 	if a.modal != nil {
 		t.Fatal("legacy client should not open project modal")
 	}
@@ -192,13 +192,13 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 	a.ensureClientView(first)
 	a.ensureClientView(second)
 
-	a.toastForClient(first.id, "Project switch failed: nope")
+	a.projectsCtrl.toastForClient(first.id, "Project switch failed: nope")
 	if first.view.toast != "Project switch failed: nope" || second.view.toast != "" {
 		t.Fatalf("targeted toast leaked or missed: first=%q second=%q", first.view.toast, second.view.toast)
 	}
 
 	a.withClientView(first, func() {
-		a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+		a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 		a.modal.Input = "gamma"
 		a.modal.refilter()
 	})
@@ -212,11 +212,11 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 	}
 	a.projects.names = map[string]string{root: "dodo", gamma: "gamma"}
 	first.view.modal.Loading = true
-	a.syncOpenProjectPickers(false)
+	a.projectsCtrl.syncOpenProjectPickers(false)
 	if first.view.modal.Loading {
 		t.Fatal("failed refresh must clear picker loading state")
 	}
-	a.syncOpenProjectPickers(true)
+	a.projectsCtrl.syncOpenProjectPickers(true)
 	if len(first.view.modal.Visible) != 1 || first.view.modal.Visible[0].Label != "gamma" {
 		t.Fatalf("open dropdown did not live-refresh: %+v", first.view.modal.Visible)
 	}
@@ -234,11 +234,11 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 	}
 	a.projects.names[alpha] = "alpha"
 	a.withClientView(first, func() {
-		a.handleModalKey(nil, "ctrl+x")
+		a.modalCtrl.handleModalKey(nil, "ctrl+x")
 	})
-	a.syncOpenProjectPickers(true)
+	a.projectsCtrl.syncOpenProjectPickers(true)
 	a.withClientView(first, func() {
-		a.closeModalOrBack()
+		a.modalCtrl.closeModalOrBack()
 	})
 	if len(first.view.modal.Visible) != 4 {
 		t.Errorf("picker behind stop confirmation missed refresh")
@@ -250,7 +250,7 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 	a.projects.rows = nil
 	a.projects.loading = true
 	a.withClientView(second, func() {
-		a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+		a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	})
 	if second.view.modal == nil || !second.view.modal.Loading || len(second.view.modal.Items) != 1 {
 		t.Fatalf("expected loading dropdown with only + Open Project…, got %+v", second.view.modal)
@@ -261,7 +261,7 @@ func TestProjectToastAndPickerRefreshIndependent(t *testing.T) {
 		{Root: root, Socket: "s1", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 		{Root: gamma, Socket: "s2", Status: daemon.WelcomeResponse{ProtocolVersion: daemon.ProtocolVersion, ProjectSwitch: true}},
 	}
-	a.syncOpenProjectPickers(true)
+	a.projectsCtrl.syncOpenProjectPickers(true)
 	if got := second.view.modal.Visible[second.view.modal.Selected]; got.Active || got.Value != alpha {
 		t.Fatalf("loading transition should select first other switchable project (alpha), got %+v", got)
 	}
@@ -336,7 +336,7 @@ func TestProjectWorktreeQualifiers(t *testing.T) {
 	a.projects.names = map[string]string{root: "dodo", other: "dodo"}
 	a.projects.rows = []daemon.Project{{Root: root}, {Root: other}}
 	a.projects.qualifiers = projectQualifiers(a.projects.rows, a.projects.names)
-	a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+	a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	a.Draw()
 	text := screenRegionText(scr, a.modal.rect.X, a.modal.rect.Y, a.modal.rect.W, a.modal.rect.H)
 	if strings.Count(text, "dodo") != 2 || !strings.Contains(text, "main") || !strings.Contains(text, "fix-auth") {
@@ -368,7 +368,7 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 
 	// Single project or idle siblings show no extra badge.
 	a.projects.rows = []daemon.Project{live(root, daemon.WelcomeResponse{}), live("/idle", daemon.WelcomeResponse{})}
-	if text, tone := a.otherProjectsAttention(); text != "" || tone != toneDefault {
+	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "" || tone != toneDefault {
 		t.Fatalf("expected empty attention for idle projects, got %q %v", text, tone)
 	}
 	a.Draw()
@@ -386,19 +386,19 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 		live(root, daemon.WelcomeResponse{PendingPermissions: 9}), // current project ignored
 		live("/run", daemon.WelcomeResponse{RunningLanes: 2}),
 	}
-	if text, tone := a.otherProjectsAttention(); text != "*2" || tone != toneInfo {
+	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "*2" || tone != toneInfo {
 		t.Fatalf("expected running badge, got %q %v", text, tone)
 	}
 	a.projects.rows = append(a.projects.rows, live("/done", daemon.WelcomeResponse{UnreadDone: 3}))
-	if text, tone := a.otherProjectsAttention(); text != "+3" || tone != toneSuccess {
+	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "+3" || tone != toneSuccess {
 		t.Fatalf("expected done badge, got %q %v", text, tone)
 	}
 	a.projects.rows = append(a.projects.rows, live("/err", daemon.WelcomeResponse{AgentErrors: 1}))
-	if text, tone := a.otherProjectsAttention(); text != "x1" || tone != toneDanger {
+	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "x1" || tone != toneDanger {
 		t.Fatalf("expected error badge, got %q %v", text, tone)
 	}
 	a.projects.rows = append(a.projects.rows, live("/perm", daemon.WelcomeResponse{PendingPermissions: 2}))
-	if text, tone := a.otherProjectsAttention(); text != "!2" || tone != toneWarning {
+	if text, tone := a.projectsCtrl.otherProjectsAttention(); text != "!2" || tone != toneWarning {
 		t.Fatalf("expected pending badge, got %q %v", text, tone)
 	}
 
@@ -413,7 +413,7 @@ func TestProjectCollapsedSidebarTopBarAndAttentionBadge(t *testing.T) {
 	if a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects {
 		t.Fatalf("clicking collapsed top bar where project button sat should not open project dropdown: %+v", a.modal)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// Expanding the sidebar restores the project button and cross-project badge.
 	a.toggleSidebar()
@@ -497,7 +497,7 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 		missingRoot: "missing",
 	}
 
-	items := a.buildProjectPickerItems(switchProjects)
+	items := a.projectsCtrl.buildProjectPickerItems(switchProjects)
 	wantOrder := []string{root, "/err", "/mru-idle", "/old-idle", "/stopped", missingRoot, ""}
 	if len(items) != len(wantOrder) {
 		t.Fatalf("got %d items, want %d: %+v", len(items), len(wantOrder), items)
@@ -520,7 +520,7 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 	}
 
 	// Ctrl+X on running current project opens Stop Project confirmation with detach warning.
-	a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+	a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	a.modal.Selected = 0
 	a.HandleEvent(tcell.NewEventKey(tcell.KeyCtrlX, "", tcell.ModNone))
 	if a.modal == nil || !a.modal.Confirm || !strings.HasPrefix(a.modal.Title, "Stop Project") {
@@ -550,7 +550,7 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 
 	// Single current project selects "+ Open Project…" initially.
 	onlyCurrent := []ModalItem{{Label: "cur", Value: root, Active: true}, {Label: "+ Open Project…", Value: ""}}
-	if idx := a.initialProjectSelection(switchProjects, onlyCurrent); idx != 1 {
+	if idx := a.projectsCtrl.initialProjectSelection(switchProjects, onlyCurrent); idx != 1 {
 		t.Fatalf("expected initialProjectSelection on + Open Project… (idx 1), got %d", idx)
 	}
 
@@ -581,7 +581,7 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 		prevDaemon := a.daemon
 		a.daemon = srv
 		a.projects.rows = append(a.projects.rows, daemon.Project{Root: stoppedDir, Recent: true, RecentIndex: 0})
-		a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+		a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 		for i, it := range a.modal.Visible {
 			if it.Value == stoppedDir {
 				a.modal.Selected = i
@@ -617,10 +617,10 @@ func TestProjectOrderingBadgesAndInlineActions(t *testing.T) {
 	}
 
 	// Activating a Missing project opens Directory Not Found confirm modal.
-	a.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
+	a.projectsCtrl.openProjectDropdown(core.Rect{X: 5, Y: 0, W: 16, H: 1})
 	for i, it := range a.modal.Visible {
 		if it.Value == missingRoot {
-			a.activateModalItem(i)
+			a.modalCtrl.activateModalItem(i)
 			break
 		}
 	}
@@ -665,7 +665,7 @@ func TestOpenProjectSmartBrowserAndTabCompletion(t *testing.T) {
 		}
 	}
 
-	a.openProject()
+	a.projectsCtrl.openProject()
 	if a.modal == nil || a.modal.Title != "Open Project" {
 		t.Fatalf("expected Open Project modal, got %+v", a.modal)
 	}
@@ -707,7 +707,7 @@ func TestOpenProjectSmartBrowserAndTabCompletion(t *testing.T) {
 	a.detachReq = false
 
 	// Re-open for quoted prefix, Tab completion, and invalid path checks.
-	a.openProject()
+	a.projectsCtrl.openProject()
 	a.modal.Input = `"` + filepath.Join(parent, "proj-") + `"`
 	a.modal.OnInputChange(a.modal.Input)
 	if len(a.modal.Visible) != 3 {
@@ -779,7 +779,7 @@ func TestOpenProjectPasteAndRestoredDirectory(t *testing.T) {
 	}
 	target := daemon.CanonicalPath(dir)
 	a.projects.rows = []daemon.Project{{Root: target, Recent: true, Missing: true}}
-	a.openProject()
+	a.projectsCtrl.openProject()
 	sendPasteSequence(a, `"恢复 pro"`)
 	if got := a.modal.Visible; len(got) != 1 || got[0].Label != "恢复 project/" {
 		t.Fatalf("stale suggestions after paste: %+v", got)
@@ -805,7 +805,7 @@ func TestOpenProjectCompletionUsesAllMatches(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "project-beta"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	a.openProject()
+	a.projectsCtrl.openProject()
 	sendPasteSequence(a, "proj")
 	a.HandleEvent(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
 	if got, want := a.modal.Input, shortenHomePath(filepath.Join(root, "project-")); got != want {

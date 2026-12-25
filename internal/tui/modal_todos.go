@@ -236,7 +236,8 @@ type todoFetchSnapshot struct {
 	crossTodos CrossProjectTodoPort
 }
 
-func (a *App) captureTodoFetchSnapshot() todoFetchSnapshot {
+func (c *modalController) captureTodoFetchSnapshot() todoFetchSnapshot {
+	a := c.a
 	var curRoot string
 	if q := a.workspaceQueryPort(); q != nil {
 		curRoot = daemon.CanonicalPath(q.Root())
@@ -345,13 +346,14 @@ func fetchCrossProjectTodosWithSnapshot(ctx context.Context, snapCfg todoFetchSn
 	return append(snaps, remote...)
 }
 
-func (a *App) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot {
-	return fetchCrossProjectTodosWithSnapshot(ctx, a.captureTodoFetchSnapshot())
+func (c *modalController) fetchCrossProjectTodos(ctx context.Context) []ProjectTodoSnapshot {
+	return fetchCrossProjectTodosWithSnapshot(ctx, c.captureTodoFetchSnapshot())
 }
 
 // runForModalClient runs fn against the client view that opened targetModal
 // (handling independent multi-client mode without losing modal ownership).
-func (a *App) runForModalClient(clientID uint64, fn func()) {
+func (ctrl *modalController) runForModalClient(clientID uint64, fn func()) {
+	a := ctrl.a
 	if a.isIndependentMultiClient() && a.mirror != nil {
 		if c := a.mirror.find(clientID); c != nil {
 			a.withClientView(c, fn)
@@ -363,7 +365,8 @@ func (a *App) runForModalClient(clientID uint64, fn func()) {
 
 // openCrossProjectTodos opens the unified cross-project todo modal with
 // optional project/assignee/status filtering.
-func (a *App) openCrossProjectTodos(filter TodoFilter) {
+func (c *modalController) openCrossProjectTodos(filter TodoFilter) {
+	a := c.a
 	m := &Modal{
 		Title:       "Cross-Project Todos",
 		Placeholder: "Filter by project, agent, status, or task…",
@@ -373,8 +376,8 @@ func (a *App) openCrossProjectTodos(filter TodoFilter) {
 		Loading:     true,
 		mouseSelect: true,
 	}
-	a.openModal(m)
-	fetchSnap := a.captureTodoFetchSnapshot()
+	c.openModal(m)
+	fetchSnap := c.captureTodoFetchSnapshot()
 	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
 		snaps := fetchCrossProjectTodosWithSnapshot(ctx, fetchSnap)
@@ -382,17 +385,17 @@ func (a *App) openCrossProjectTodos(filter TodoFilter) {
 			return
 		}
 		a.Post(func() {
-			a.runForModalClient(clientID, func() {
+			c.runForModalClient(clientID, func() {
 				if a.modal != m {
 					return
 				}
-				a.populateCrossProjectTodosModal(m, snaps, filter)
+				c.populateCrossProjectTodosModal(m, snaps, filter)
 			})
 		})
 	})
 }
 
-func (a *App) populateCrossProjectTodosModal(m *Modal, snaps []ProjectTodoSnapshot, filter TodoFilter) {
+func (c *modalController) populateCrossProjectTodosModal(m *Modal, snaps []ProjectTodoSnapshot, filter TodoFilter) {
 	m.Loading = false
 	allItems, offline := AggregateProjectTodos(snaps)
 	filtered := FilterTodos(allItems, filter)
@@ -422,7 +425,7 @@ func (a *App) populateCrossProjectTodosModal(m *Modal, snaps []ProjectTodoSnapsh
 			Detail: detail,
 			Badge:  string(item.Category),
 			Value:  strings.Join([]string{item.ProjectName, item.Assignee, string(item.Category), item.Status, item.Title, item.TaskID, item.RunID, item.DecisionRef}, " "),
-			Action: func() { a.openTodoItemAction(item) },
+			Action: func() { c.openTodoItemAction(item) },
 		})
 	}
 	if len(m.Items) == 0 {
@@ -431,27 +434,29 @@ func (a *App) populateCrossProjectTodosModal(m *Modal, snaps []ProjectTodoSnapsh
 	m.refilter()
 }
 
-func (a *App) openTodoItemAction(item TodoItem) {
+func (c *modalController) openTodoItemAction(item TodoItem) {
+	a := c.a
 	curRoot := ""
 	if q := a.workspaceQueryPort(); q != nil {
 		curRoot = daemon.CanonicalPath(q.Root())
 	}
 	itemRoot := daemon.CanonicalPath(item.ProjectRoot)
 	if curRoot != "" && itemRoot != "" && itemRoot != curRoot {
-		a.switchProject(itemRoot)
+		a.projectsCtrl.switchProject(itemRoot)
 		return
 	}
 	if item.Run != nil && item.Task != nil {
-		a.taskActions(item.Run, item.Task)
+		c.taskActions(item.Run, item.Task)
 		return
 	}
-	a.jumpToTodoPaneByUID(item, false)
+	c.jumpToTodoPaneByUID(item, false)
 }
 
 // jumpToTodoPaneByUID locates a task's bound pane strictly by stable PaneUID.
 // If the target pane was closed/deleted, it reports the exact reason instead
 // of jumping to an unrelated same-named pane.
-func (a *App) jumpToTodoPaneByUID(item TodoItem, openDiff bool) bool {
+func (c *modalController) jumpToTodoPaneByUID(item TodoItem, openDiff bool) bool {
+	a := c.a
 	q := a.workspaceQueryPort()
 	if q == nil || strings.TrimSpace(item.PaneUID) == "" {
 		a.ToastWarn(fmt.Sprintf("Task %s has no bound pane (worktree: %s)", item.TaskID, item.WorktreeRoot))
@@ -462,7 +467,7 @@ func (a *App) jumpToTodoPaneByUID(item TodoItem, openDiff bool) bool {
 		a.ToastWarn(fmt.Sprintf("Target pane %s was deleted or closed; not jumping to same-named panes", item.PaneUID))
 		return false
 	}
-	a.focusAgentPane(id)
+	a.agentCtrl.focusAgentPane(id)
 	if openDiff {
 		a.focusKind(core.PaneDiff)
 		a.SyncFocusWithActivePane()

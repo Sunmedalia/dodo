@@ -334,8 +334,8 @@ func paneLiveState(p *core.Pane) (state, agentLabel, detail string, completedAt 
 	if p == nil {
 		return "idle", "", "", time.Time{}
 	}
-	if p.Agent != nil {
-		sum := p.Agent.AttentionSummary()
+	if ag := paneAgentPort(p); ag != nil {
+		sum := ag.AttentionSummary()
 		label := sum.AgentName
 		if label == "" {
 			label = "dodo"
@@ -695,7 +695,7 @@ func (a *App) rememberNotificationJump(from core.ViewSnapshot, to int) {
 
 func (a *App) focusNotificationPane(id int) bool {
 	from := a.currentView()
-	if !a.focusPaneByID(id, false) {
+	if !a.agentCtrl.focusPaneByID(id, false) {
 		return false
 	}
 	a.rememberNotificationJump(from, id)
@@ -705,11 +705,11 @@ func (a *App) focusNotificationPane(id int) bool {
 func (a *App) returnFromNotification() {
 	jump := a.paneReturn
 	if jump.groupID != "" && jump.to == a.currentView().ActivePaneID {
-		a.hideGroupSession(jump.to, jump.groupID)
+		a.groupCtrl.hideGroupSession(jump.to, jump.groupID)
 		return
 	}
 	a.paneReturn = notificationReturn{}
-	if jump.from > 0 && jump.to == a.currentView().ActivePaneID && !a.focusPaneByID(jump.from, jump.zoomed) {
+	if jump.from > 0 && jump.to == a.currentView().ActivePaneID && !a.agentCtrl.focusPaneByID(jump.from, jump.zoomed) {
 		a.Toast("Previous pane closed")
 	}
 }

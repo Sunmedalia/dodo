@@ -11,7 +11,8 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
+func (ctrl *modalController) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
+	a := ctrl.a
 	if v == nil {
 		return
 	}
@@ -41,14 +42,14 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 				Value:  cmd.name + " " + cmd.usage + " " + cmd.desc + " " + string(cmd.category),
 				Action: func() {
 					if runSafe {
-						a.handleGroupSlashCmd(p, v, cmd.name, "")
+						a.groupCtrl.handleGroupSlashCmd(p, v, cmd.name, "")
 						return
 					}
 					v.input = []rune(cmd.name + " ")
 					v.cursor = len(v.input)
 					v.railFilterFocus = false
 					a.focus = FocusGroupInput
-					a.syncTerminalFocus()
+					a.termUI.syncTerminalFocus()
 				},
 			})
 		}
@@ -64,7 +65,7 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 		ModalItem{Label: "s", Detail: "Switch group", Badge: "key"},
 		ModalItem{Label: "]", Detail: "Collapse or expand right member rail", Badge: "key"},
 	)
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		mouseSelect: true,
 		Wide:        true,
 		Filterable:  true,
@@ -75,7 +76,8 @@ func (a *App) openGroupHelpModal(p *core.Pane, v *groupPaneView) {
 	})
 }
 
-func (a *App) openGroupRoundPickerModal(v *groupPaneView) {
+func (c *modalController) openGroupRoundPickerModal(v *groupPaneView) {
+	a := c.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -172,10 +174,11 @@ func (a *App) openGroupRoundPickerModal(v *groupPaneView) {
 	if len(items) == 0 {
 		m.BodyLines = []string{"No discussions yet. Send a message to start Round #1."}
 	}
-	a.openModal(m)
+	c.openModal(m)
 }
 
-func (a *App) openGroupCouncilModal(v *groupPaneView) {
+func (c *modalController) openGroupCouncilModal(v *groupPaneView) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -262,10 +265,11 @@ func (a *App) openGroupCouncilModal(v *groupPaneView) {
 			fm.Fields[i].picker = true
 		}
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 }
 
-func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
+func (c *modalController) openGroupSummarizePickerModal(v *groupPaneView) {
+	a := c.a
 	if a.groupDispatchPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -308,7 +312,7 @@ func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		mouseSelect: true,
 		Filterable:  true,
 		Title:       "Summarize Round · Choose Member",
@@ -318,7 +322,8 @@ func (a *App) openGroupSummarizePickerModal(v *groupPaneView) {
 	})
 }
 
-func (a *App) openGroupRemovePickerModal(v *groupPaneView) {
+func (c *modalController) openGroupRemovePickerModal(v *groupPaneView) {
+	a := c.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -345,11 +350,11 @@ func (a *App) openGroupRemovePickerModal(v *groupPaneView) {
 			Badge:  "remove",
 			Value:  m.Alias + " " + m.AgentID + " " + m.Role,
 			Action: func() {
-				a.confirmRemoveGroupTarget(v.groupID, m)
+				c.confirmRemoveGroupTarget(v.groupID, m)
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		mouseSelect: true,
 		Filterable:  true,
 		Title:       "Remove Member",
@@ -359,7 +364,8 @@ func (a *App) openGroupRemovePickerModal(v *groupPaneView) {
 	})
 }
 
-func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
+func (c *modalController) openGroupAdminPickerModal(v *groupPaneView) {
+	a := c.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -418,7 +424,7 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		mouseSelect: true,
 		Filterable:  true,
 		Title:       "Group Admins",
@@ -428,7 +434,8 @@ func (a *App) openGroupAdminPickerModal(v *groupPaneView) {
 	})
 }
 
-func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
+func (ctrl *modalController) openGroupRetryPickerModal(v *groupPaneView) {
+	a := ctrl.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -473,7 +480,7 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 		return
 	}
 	if len(cands) == 1 {
-		a.confirmGroupDispatchRetry(a.groupDispatchPort(), cands[0].msg, cands[0].disp)
+		ctrl.confirmGroupDispatchRetry(a.groupDispatchPort(), cands[0].msg, cands[0].disp)
 		return
 	}
 	items := make([]ModalItem, 0, len(cands))
@@ -490,11 +497,11 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 			BadgeTone: toneDanger,
 			Value:     cand.disp.MemberAlias + " " + cand.disp.Status + " " + cand.msg.Body,
 			Action: func() {
-				a.confirmGroupDispatchRetry(a.groupDispatchPort(), cand.msg, cand.disp)
+				ctrl.confirmGroupDispatchRetry(a.groupDispatchPort(), cand.msg, cand.disp)
 			},
 		})
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		mouseSelect: true,
 		Wide:        true,
 		Filterable:  true,
@@ -506,13 +513,14 @@ func (a *App) openGroupRetryPickerModal(v *groupPaneView) {
 }
 
 // Independent clients keep their modals on the client view between frames.
-func (a *App) groupModalPost() func(func()) {
-	return a.groupModalPostWithCleanup(nil)
+func (c *modalController) groupModalPost() func(func()) {
+	return c.groupModalPostWithCleanup(nil)
 }
 
 // Shared state must be released on the UI loop even if the initiating
 // independent client has disconnected before its result arrives.
-func (a *App) groupModalPostWithCleanup(cleanup func()) func(func()) {
+func (ctrl *modalController) groupModalPostWithCleanup(cleanup func()) func(func()) {
+	a := ctrl.a
 	independent, id := a.viewOverride, a.activeClientID
 	return func(fn func()) {
 		a.Post(func() {

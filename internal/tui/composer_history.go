@@ -307,22 +307,23 @@ func (v *composerBuffer) redo() bool {
 
 // --- Reverse History Search (Ctrl+R) ---
 
-func (a *App) startHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
+func (c *composerController) startHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
 	v.histSearchActive = true
 	v.histSearchDraft = string(v.input)
 	v.histSearchDraftCursor = v.cursor
 	v.histSearchInput.Clear()
 	v.histSearchIdx = 0
-	a.refreshHistorySearchFor(ws, v)
+	c.refreshHistorySearchFor(ws, v)
 }
 
-func (a *App) startHistorySearch(ws *core.Workspace, v *agentPaneView) {
+func (c *composerController) startHistorySearch(ws *core.Workspace, v *agentPaneView) {
 	v.acMode = ""
 	v.acItems = nil
-	a.startHistorySearchFor(ws, &v.composerBuffer)
+	c.startHistorySearchFor(ws, &v.composerBuffer)
 }
 
-func (a *App) refreshHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
+func (c *composerController) refreshHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
+	a := c.a
 	wsRoot := ""
 	if ws != nil {
 		wsRoot = ws.Root
@@ -333,11 +334,11 @@ func (a *App) refreshHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
 	}
 }
 
-func (a *App) refreshHistorySearch(ws *core.Workspace, v *agentPaneView) {
-	a.refreshHistorySearchFor(ws, &v.composerBuffer)
+func (c *composerController) refreshHistorySearch(ws *core.Workspace, v *agentPaneView) {
+	c.refreshHistorySearchFor(ws, &v.composerBuffer)
 }
 
-func (a *App) acceptHistorySearchFor(v *composerBuffer, after func()) {
+func (c *composerController) acceptHistorySearchFor(v *composerBuffer, after func()) {
 	if v.histSearchIdx >= 0 && v.histSearchIdx < len(v.histSearchHits) {
 		v.recordUndo(editKindOther)
 		v.input = []rune(v.histSearchHits[v.histSearchIdx].text)
@@ -355,13 +356,14 @@ func (a *App) acceptHistorySearchFor(v *composerBuffer, after func()) {
 	}
 }
 
-func (a *App) acceptHistorySearch(ws *core.Workspace, v *agentPaneView) {
-	a.acceptHistorySearchFor(&v.composerBuffer, func() {
-		a.refreshAgentAutocomplete(ws, v)
+func (c *composerController) acceptHistorySearch(ws *core.Workspace, v *agentPaneView) {
+	a := c.a
+	c.acceptHistorySearchFor(&v.composerBuffer, func() {
+		a.agentCtrl.refreshAgentAutocomplete(ws, v)
 	})
 }
 
-func (a *App) cancelHistorySearchFor(v *composerBuffer) {
+func (c *composerController) cancelHistorySearchFor(v *composerBuffer) {
 	v.input = []rune(v.histSearchDraft)
 	v.cursor = min(len(v.input), max(0, v.histSearchDraftCursor))
 	v.histSearchActive = false
@@ -369,17 +371,18 @@ func (a *App) cancelHistorySearchFor(v *composerBuffer) {
 	v.histSearchRect = core.Rect{}
 }
 
-func (a *App) cancelHistorySearch(v *agentPaneView) {
-	a.cancelHistorySearchFor(&v.composerBuffer)
+func (c *composerController) cancelHistorySearch(v *agentPaneView) {
+	c.cancelHistorySearchFor(&v.composerBuffer)
 }
 
-func (a *App) drawAgentHistorySearch(compRect core.Rect, ws *core.Workspace, v *agentPaneView) {
-	a.drawComposerHistorySearch(1, compRect, &v.composerBuffer, func() {
-		a.acceptHistorySearch(ws, v)
+func (c *composerController) drawAgentHistorySearch(compRect core.Rect, ws *core.Workspace, v *agentPaneView) {
+	c.drawComposerHistorySearch(1, compRect, &v.composerBuffer, func() {
+		c.acceptHistorySearch(ws, v)
 	})
 }
 
-func (a *App) drawComposerHistorySearch(minY int, compRect core.Rect, v *composerBuffer, onAccept func()) {
+func (c *composerController) drawComposerHistorySearch(minY int, compRect core.Rect, v *composerBuffer, onAccept func()) {
+	a := c.a
 	v.histSearchRect = core.Rect{}
 	topBound := max(1, minY)
 	maxRows := min(5, compRect.Y-topBound-3)

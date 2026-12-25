@@ -12,7 +12,8 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) openGroupAddMemberModal(groupID string) {
+func (ctrl *modalController) openGroupAddMemberModal(groupID string) {
+	a := ctrl.a
 	mp := a.groupMemberPort()
 	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
@@ -25,8 +26,8 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 		Placeholder: "Search running panes or recognized agents…",
 		Hint:        "Enter configure & add   Esc cancel",
 	}
-	a.openModal(m)
-	post := a.groupModalPost()
+	ctrl.openModal(m)
+	post := ctrl.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
 		cands, err := mp.ListGroupCandidates(groupID)
 		post(func() {
@@ -84,7 +85,7 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 							a.Toast(cand.Unavailable)
 							return
 						}
-						a.openGroupAddMemberForm(groupID, cand)
+						ctrl.openGroupAddMemberForm(groupID, cand)
 					},
 				})
 			}
@@ -97,7 +98,8 @@ func (a *App) openGroupAddMemberModal(groupID string) {
 	})
 }
 
-func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) {
+func (c *modalController) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) {
+	a := c.a
 	fields := []FormField{
 		newTextField("alias", "Alias (@handle)", "e.g. claude, reviewer", cand.SuggestedAlias, true),
 		newTextField("role", "Role (optional)", "e.g. Security reviewer, Test writer", "", false),
@@ -173,7 +175,7 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 			if mp == nil {
 				return errGroupUnavailable
 			}
-			post := a.groupModalPost()
+			post := c.groupModalPost()
 			a.Toast("Adding @" + alias + "…")
 			a.spawnBG(func(ctx context.Context) {
 				mem, err := mp.AddGroupMember(ctx, req)
@@ -203,13 +205,14 @@ func (a *App) openGroupAddMemberForm(groupID string, cand group.AgentCandidate) 
 	if cand.Kind == "running_pane" {
 		fm.Subtitle = "Attach to the running session with its current settings"
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 	if cand.Kind == "installed_cli" && filepath.IsAbs(cand.BinaryPath) {
-		a.loadGroupModels(fm, cand)
+		a.groupCtrl.loadGroupModels(fm, cand)
 	}
 }
 
-func (a *App) toggleShowArchivedGroups() {
+func (c *modalController) toggleShowArchivedGroups() {
+	a := c.a
 	a.showArchivedGroups = !a.showArchivedGroups
 	a.groupList = sidebarGroupList{}
 	if a.showArchivedGroups {
@@ -219,7 +222,8 @@ func (a *App) toggleShowArchivedGroups() {
 	}
 }
 
-func (a *App) confirmArchiveGroup(groupID, groupName string) {
+func (c *modalController) confirmArchiveGroup(groupID, groupName string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -231,7 +235,7 @@ func (a *App) confirmArchiveGroup(groupID, groupName string) {
 	if !strings.HasPrefix(label, "#") {
 		label = "#" + label
 	}
-	a.openConfirmModal(
+	c.openConfirmModal(
 		"Archive "+label+"?",
 		"Active dispatches will be cancelled. History and members are preserved and can be restored anytime.",
 		"Archive",
@@ -247,7 +251,8 @@ func (a *App) confirmArchiveGroup(groupID, groupName string) {
 	)
 }
 
-func (a *App) unarchiveGroup(groupID string) {
+func (c *modalController) unarchiveGroup(groupID string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -261,7 +266,8 @@ func (a *App) unarchiveGroup(groupID string) {
 	a.Toast("Unarchived #" + g.Name)
 }
 
-func (a *App) openGroupTopicModal(groupID, groupName string) {
+func (c *modalController) openGroupTopicModal(groupID, groupName string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -296,10 +302,11 @@ func (a *App) openGroupTopicModal(groupID, groupName string) {
 		},
 	}
 	m.textInput.SetValueSelected(g.Topic)
-	a.openModal(m)
+	c.openModal(m)
 }
 
-func (a *App) confirmDeleteGroup(groupID, groupName string) {
+func (c *modalController) confirmDeleteGroup(groupID, groupName string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -311,7 +318,7 @@ func (a *App) confirmDeleteGroup(groupID, groupName string) {
 	if !strings.HasPrefix(label, "#") {
 		label = "#" + label
 	}
-	a.openConfirmModal(
+	c.openConfirmModal(
 		"Delete "+label+"?",
 		"Stop dispatches, close group-created agents and permanently delete history. Attached panes stay open.",
 		"Delete group",
@@ -327,36 +334,37 @@ func (a *App) confirmDeleteGroup(groupID, groupName string) {
 	)
 }
 
-func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName string, archived bool) {
+func (ctrl *modalController) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName string, archived bool) {
+	a := ctrl.a
 	items := []ModalItem{
-		{Label: "Open group", Action: func() { a.openGroupPaneWithID(groupID) }},
-		{Label: "Manage members…", Action: func() { a.openGroupMembers(groupID) }},
-		{Label: "Edit topic…", Action: func() { a.openGroupTopicModal(groupID, groupName) }},
-		{Label: "Group policy…", Action: func() { a.openGroupPolicyModal(groupID) }},
+		{Label: "Open group", Action: func() { a.groupCtrl.openGroupPaneWithID(groupID) }},
+		{Label: "Manage members…", Action: func() { a.groupCtrl.openGroupMembers(groupID) }},
+		{Label: "Edit topic…", Action: func() { ctrl.openGroupTopicModal(groupID, groupName) }},
+		{Label: "Group policy…", Action: func() { ctrl.openGroupPolicyModal(groupID) }},
 	}
 	if archived {
 		items = append(items, ModalItem{
 			Label:  "Unarchive group",
 			Detail: "Restore to active list",
-			Action: func() { a.unarchiveGroup(groupID) },
+			Action: func() { ctrl.unarchiveGroup(groupID) },
 		})
 	} else {
 		items = append(items,
 			ModalItem{
 				Label:  "Wake offline members",
 				Detail: "Reopen all offline member panes in background",
-				Action: func() { a.wakeGroupMembers(groupID, nil) },
+				Action: func() { a.groupCtrl.wakeGroupMembers(groupID, nil) },
 			},
 			ModalItem{
 				Label:  "Hide all member panes",
 				Detail: "Keep visible member sessions running in background",
-				Action: func() { a.hideGroupMembers(groupID, nil) },
+				Action: func() { a.groupCtrl.hideGroupMembers(groupID, nil) },
 			},
-			ModalItem{Label: "Clear chat history…", warning: true, Action: func() { a.confirmClearGroup(groupID) }},
+			ModalItem{Label: "Clear chat history…", warning: true, Action: func() { a.groupCtrl.confirmClearGroup(groupID) }},
 			ModalItem{
 				Label:  "Archive group…",
 				Detail: "Cancel active dispatches and hide from active list",
-				Action: func() { a.confirmArchiveGroup(groupID, groupName) },
+				Action: func() { ctrl.confirmArchiveGroup(groupID, groupName) },
 			},
 		)
 	}
@@ -367,13 +375,13 @@ func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName strin
 	items = append(items,
 		ModalItem{
 			Label:  toggleLbl,
-			Action: func() { a.toggleShowArchivedGroups() },
+			Action: func() { ctrl.toggleShowArchivedGroups() },
 		},
 		ModalItem{
 			Label:   "Delete group…",
 			warning: true,
 			Detail:  "Permanently delete this group and its history",
-			Action:  func() { a.confirmDeleteGroup(groupID, groupName) },
+			Action:  func() { ctrl.confirmDeleteGroup(groupID, groupName) },
 		},
 	)
 	var anchorCopy *core.Rect
@@ -381,7 +389,7 @@ func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName strin
 		c := *anchor
 		anchorCopy = &c
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		mouseSelect: true,
 		Title:       groupName,
 		Dropdown:    anchorCopy != nil,
@@ -391,7 +399,8 @@ func (a *App) openGroupSidebarMenuAt(anchor *core.Rect, groupID, groupName strin
 	})
 }
 
-func (a *App) openGroupPresetsModal(paneID int) {
+func (c *modalController) openGroupPresetsModal(paneID int) {
+	a := c.a
 	if a.groupQueryPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -427,7 +436,7 @@ func (a *App) openGroupPresetsModal(paneID int) {
 			Detail: detail,
 			Badge:  badge,
 			Value:  p.ID + " " + detail,
-			Action: func() { a.openGroupCreateModalWithPreset(paneID, p.ID) },
+			Action: func() { c.openGroupCreateModalWithPreset(paneID, p.ID) },
 		})
 	}
 	m := &Modal{
@@ -442,10 +451,11 @@ func (a *App) openGroupPresetsModal(paneID int) {
 	if len(items) == 0 {
 		m.BodyLines = []string{"No group presets available."}
 	}
-	a.openModal(m)
+	c.openModal(m)
 }
 
-func (a *App) openGroupSwitcherModal(paneID int) {
+func (c *modalController) openGroupSwitcherModal(paneID int) {
+	a := c.a
 	if a.groupQueryPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -460,12 +470,12 @@ func (a *App) openGroupSwitcherModal(paneID int) {
 		ModalItem{
 			Label:  "+ New Group…",
 			Detail: "Create a new multi-agent channel (optional preset)",
-			Action: func() { a.openGroupCreateModal(paneID) },
+			Action: func() { c.openGroupCreateModal(paneID) },
 		},
 		ModalItem{
 			Label:  "Presets…",
 			Detail: "Create a group from a built-in or configured preset",
-			Action: func() { a.openGroupPresetsModal(paneID) },
+			Action: func() { c.openGroupPresetsModal(paneID) },
 		},
 	)
 	toggleLabel := "Show archived groups"
@@ -475,8 +485,8 @@ func (a *App) openGroupSwitcherModal(paneID int) {
 	items = append(items, ModalItem{
 		Label: toggleLabel,
 		Action: func() {
-			a.toggleShowArchivedGroups()
-			a.openGroupSwitcherModal(paneID)
+			c.toggleShowArchivedGroups()
+			c.openGroupSwitcherModal(paneID)
 		},
 	})
 	for _, grp := range groups {
@@ -492,14 +502,14 @@ func (a *App) openGroupSwitcherModal(paneID int) {
 			buttons = append(buttons, modalButton{
 				label: "Unarchive",
 				action: func() {
-					a.unarchiveGroup(g.ID)
-					a.openGroupSwitcherModal(paneID)
+					c.unarchiveGroup(g.ID)
+					c.openGroupSwitcherModal(paneID)
 				},
 			})
 		} else {
 			buttons = append(buttons, modalButton{
 				label:  "Archive",
-				action: func() { a.confirmArchiveGroup(g.ID, g.Name) },
+				action: func() { c.confirmArchiveGroup(g.ID, g.Name) },
 			})
 		}
 		items = append(items, ModalItem{
@@ -509,11 +519,11 @@ func (a *App) openGroupSwitcherModal(paneID int) {
 			buttons: buttons,
 			Value:   g.Name + " " + g.Topic,
 			Action: func() {
-				a.openGroupPaneWithID(g.ID)
+				a.groupCtrl.openGroupPaneWithID(g.ID)
 			},
 		})
 	}
-	a.openModal(&Modal{mouseSelect: true,
+	c.openModal(&Modal{mouseSelect: true,
 		Wide:        true,
 		Title:       "Agent Groups",
 		Filterable:  true,
@@ -523,11 +533,12 @@ func (a *App) openGroupSwitcherModal(paneID int) {
 	})
 }
 
-func (a *App) openGroupCreateModal(paneID int) {
-	a.openGroupCreateModalWithPreset(paneID, "")
+func (c *modalController) openGroupCreateModal(paneID int) {
+	c.openGroupCreateModalWithPreset(paneID, "")
 }
 
-func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
+func (c *modalController) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -606,7 +617,7 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 					MaxAgentHops: &pol.MaxAgentHops,
 					DispatchMode: &pol.DispatchMode,
 				}
-				post := a.groupModalPost()
+				post := c.groupModalPost()
 				a.Toast("Creating group from preset " + presetID + "…")
 				a.spawnBG(func(ctx context.Context) {
 					res, err := a.groupMessagingPort().CreateGroupFromPreset(ctx, name, topic, presetID, 0, nil, &patch)
@@ -616,7 +627,7 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 							return
 						}
 						a.groupList = sidebarGroupList{}
-						a.openGroupPaneWithID(res.Group.ID)
+						a.groupCtrl.openGroupPaneWithID(res.Group.ID)
 						if len(res.Skipped) > 0 {
 							a.Toast(fmt.Sprintf("Created #%s (%d added, %d skipped)", res.Group.Name, len(res.Added), len(res.Skipped)))
 						} else {
@@ -636,7 +647,7 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 				return err
 			}
 			a.groupList = sidebarGroupList{}
-			a.openGroupPaneWithID(g.ID)
+			a.groupCtrl.openGroupPaneWithID(g.ID)
 			a.Toast("Created #" + g.Name)
 			return nil
 		},
@@ -682,5 +693,5 @@ func (a *App) openGroupCreateModalWithPreset(paneID int, initialPreset string) {
 			}
 		}
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 }

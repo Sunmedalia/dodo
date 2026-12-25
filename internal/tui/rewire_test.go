@@ -446,7 +446,7 @@ func TestConfigKeybindingsRemapUnbindAndPaletteBadges(t *testing.T) {
 	}
 
 	// Command Palette badge reflects the remapped shortcut.
-	app.openCommandPalette()
+	app.modalCtrl.openCommandPalette()
 	foundTerm := false
 	for _, it := range app.modal.Items {
 		if it.Label == "Toggle Terminal" {
@@ -481,13 +481,13 @@ func TestSettingsBoundMCPSecretsAndToolsOverridesUI(t *testing.T) {
 	defer mgr.Close()
 	scr := newMockScreen(t, 120, 36)
 	app := New(AppOptions{Manager: mgr, Config: cfg, Screen: scr})
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	p := app.mgr.ActiveWorkspace().ActivePane()
-	cv := app.configView(p.ID)
+	cv := app.settingsCtrl.configView(p.ID)
 
 	// 1. Open MCP Servers -> select github -> Set Bound Secret / Token.
 	cv.push(configPageFrame{kind: configPageMCP})
-	items := app.buildConfigItems(cv, p.ID)
+	items := app.settingsCtrl.buildConfigItems(cv, p.ID)
 	if len(items) == 0 || !strings.Contains(items[0].label, "github") {
 		t.Fatalf("expected github MCP item, got %+v", items)
 	}
@@ -527,7 +527,7 @@ func TestSettingsBoundMCPSecretsAndToolsOverridesUI(t *testing.T) {
 	}
 
 	// Verify UI shows key name / count, never raw secret value.
-	itemsAfter := app.buildConfigItems(cv, p.ID)
+	itemsAfter := app.settingsCtrl.buildConfigItems(cv, p.ID)
 	if !strings.Contains(itemsAfter[0].detail, "1 secret") || strings.Contains(itemsAfter[0].detail, "ghp_super_secret_123") {
 		t.Fatalf("unexpected MCP item detail after secret bind: %q", itemsAfter[0].detail)
 	}
@@ -560,7 +560,7 @@ func TestSettingsBoundMCPSecretsAndToolsOverridesUI(t *testing.T) {
 
 	// 2. Navigate to Tool Path Overrides and add an override using a cross-platform absolute path.
 	cv.push(configPageFrame{kind: configPageTools})
-	toolItems := app.buildConfigItems(cv, p.ID)
+	toolItems := app.settingsCtrl.buildConfigItems(cv, p.ID)
 	toolItems[len(toolItems)-1].action()
 	if cv.edit == nil {
 		t.Fatal("expected inline edit for tool override")
@@ -707,13 +707,13 @@ func TestClearBoundMCPSecretsDoesNotDeleteOtherScopes(t *testing.T) {
 	}
 
 	app := New(AppOptions{Manager: mgr, Config: cfg, Screen: newMockScreen(t, 120, 36)})
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	p := app.mgr.ActiveWorkspace().ActivePane()
-	cv := app.configView(p.ID)
+	cv := app.settingsCtrl.configView(p.ID)
 	cv.push(configPageFrame{kind: configPageMCP})
 
 	// Open modal for the workspace-scoped entry (which shadows global and has a stale ws binding).
-	items := app.buildConfigItems(cv, p.ID)
+	items := app.settingsCtrl.buildConfigItems(cv, p.ID)
 	if len(items) == 0 || !strings.Contains(items[0].label, "github") {
 		t.Fatalf("expected github MCP item, got %+v", items)
 	}

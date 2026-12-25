@@ -99,7 +99,7 @@ func (a *App) Draw() {
 	if a.mirror != nil {
 		a.mirror.setTheme(a.styles.Surface, a.styles.Border, a.styles.Surface.Foreground(a.palette.Muted), a.ascii)
 	}
-	a.syncInboxNotice()
+	a.modalCtrl.syncInboxNotice()
 	a.curView = core.ViewSnapshot{}
 	a.curView = a.currentView()
 	if a.paneReturn.to != a.curView.ActivePaneID {
@@ -112,7 +112,7 @@ func (a *App) Draw() {
 	a.launcher.visible = false
 	a.reconcileFocus()
 	a.syncPaneAttention()
-	a.syncTerminalFocus()
+	a.termUI.syncTerminalFocus()
 	w, h := a.screen.Size()
 	a.clicks = a.clicks[:0]
 	a.rightClicks = a.rightClicks[:0]
@@ -204,9 +204,9 @@ func (a *App) Draw() {
 	}
 
 	if a.modal != nil {
-		a.drawModal(w, h)
+		a.modalCtrl.drawModal(w, h)
 	} else if a.formModal != nil {
-		a.drawFormModal(w, h)
+		a.gitCtrl.drawFormModal(w, h)
 	}
 
 	if s, ok := a.screen.(imeAnchorSurface); ok {
@@ -219,14 +219,16 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.groupViews)+len(a.prStates)+len(a.issueStates)+len(a.historyStates)+len(a.attention.lastState) == 0 {
+	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.groupViews)+a.gitCtrl.cachedRootCount()+len(a.attention.lastState) == 0 {
 		return
 	}
-	live := a.workspaceQueryPort().LivePaneIDs()
+	live := paneQueryPort(a).LivePaneIDs()
 	liveRoots := make(map[string]struct{})
-	for _, ws := range a.workspaceQueryPort().Workspaces() {
-		if ws.Root != "" {
-			liveRoots[ws.Root] = struct{}{}
+	if q := wsListPort(a); q != nil {
+		for _, st := range q.WorkspaceStatuses() {
+			if root := q.BranchSummary(st.WorkspaceID).Root; root != "" {
+				liveRoots[root] = struct{}{}
+			}
 		}
 	}
 	for id, av := range a.agentViews {
@@ -253,7 +255,7 @@ func (a *App) pruneClosedPaneViews() {
 	for id, v := range a.configViews {
 		if _, ok := live[id]; !ok {
 			if v != nil && v.themePreviewActive {
-				a.cancelConfigPaneThemePreview(id)
+				a.settingsCtrl.cancelConfigPaneThemePreview(id)
 			}
 			delete(a.configViews, id)
 		}
@@ -272,21 +274,7 @@ func (a *App) pruneClosedPaneViews() {
 			}
 		}
 	}
-	for root := range a.prStates {
-		if _, ok := liveRoots[root]; !ok {
-			delete(a.prStates, root)
-		}
-	}
-	for root := range a.issueStates {
-		if _, ok := liveRoots[root]; !ok {
-			delete(a.issueStates, root)
-		}
-	}
-	for root := range a.historyStates {
-		if _, ok := liveRoots[root]; !ok {
-			delete(a.historyStates, root)
-		}
-	}
+	a.gitCtrl.pruneStaleRoots(liveRoots)
 	a.attention.prune(live)
 }
 
@@ -349,7 +337,7 @@ func (a *App) reconcileFocus() {
 	if ctrl := a.paneController(p.Kind); ctrl != nil {
 		a.focus = ctrl.ReconcileFocus(a.focus)
 	}
-	a.syncTerminalFocus()
+	a.termUI.syncTerminalFocus()
 }
 
 func (a *App) registerClick(r core.Rect, fn func()) {

@@ -231,19 +231,28 @@ type CatalogPort interface {
 	ToolResolver() *toolpath.Resolver
 }
 
-// WorkspaceQueryPort is the narrow readonly query port for workspace list,
-// active view/pane details, branch status, and global counters.
-type WorkspaceQueryPort interface {
+// WorkspaceListPort is the narrow readonly query port for workspace inventory,
+// active workspace/tab selection, and branch metadata.
+type WorkspaceListPort interface {
 	Root() string
 	WorkspaceStatuses() []core.WorkspaceStatus
 	WorkspaceTabs() (int, []core.WorkspaceTabStatus)
 	WorkspaceTabsFor(wsID, activeTabID int) (int, []core.WorkspaceTabStatus)
 	ActiveWorkspaceTabID() (int, int)
 	WorkspaceBranch(ws *core.Workspace) string
-	ViewSnapshotFor(wsID, tabID int) core.ViewSnapshot
-	WorkspacePane(ws *core.Workspace, id int) *core.Pane
 	ActiveWorkspace() *core.Workspace
 	Workspaces() []*core.Workspace
+	WorkspaceActivity(workspaceID int) bool
+	WorkspaceIDAtSlot(slot int) int
+	BranchSummary(wsID int) core.BranchDisplaySummary
+	CanCloseWorkspaceTab(wsID, tabID int) bool
+	TabActivity(wsID, tabID int) bool
+}
+
+// PaneQueryPort is the narrow readonly query port for pane lookup, titles,
+// visibility states, references, and display summaries.
+type PaneQueryPort interface {
+	WorkspacePane(ws *core.Workspace, id int) *core.Pane
 	WorkerPaneID(uid string) int
 	PaneRefByID(paneID int) string
 	PaneCustomTitle(paneID int) string
@@ -251,25 +260,35 @@ type WorkspaceQueryPort interface {
 	WorkspacePaneReferences(ws *core.Workspace) map[int]*core.Pane
 	CanClosePane(paneID int) bool
 	CanHidePane(paneID int) bool
-	CanCloseWorkspaceTab(wsID, tabID int) bool
 	PaneBusy(paneID int) bool
-	TabActivity(wsID, tabID int) bool
-	GlobalStats() core.GlobalStats
-	StructuralRevision() uint64
-	WorkspaceActivity(workspaceID int) bool
-	ActiveViewContext() (wsID, tabID int)
-	WorkspaceIDAtSlot(slot int) int
 	LivePaneIDs() map[int]struct{}
 	PaneDisplayTitle(paneID int) string
 	PaneStateFor(wsID, tabID int, kind core.PaneKind) core.PaneVisibility
 	HiddenPanesFor(wsID, tabID int) []core.HiddenPane
 	PaneSummary(paneID int) (core.PaneDisplaySummary, bool)
-	BranchSummary(wsID int) core.BranchDisplaySummary
 }
 
-// LayoutCommandPort is the narrow command port for pane layout, focus, split,
-// zoom, drag-drop rearrangement, and floating popup operations.
-type LayoutCommandPort interface {
+// ViewSnapshotPort is the narrow readonly query port for atomic view snapshots,
+// global stats, structural revision counters, and active view coordinates.
+type ViewSnapshotPort interface {
+	ViewSnapshotFor(wsID, tabID int) core.ViewSnapshot
+	GlobalStats() core.GlobalStats
+	StructuralRevision() uint64
+	ActiveViewContext() (wsID, tabID int)
+}
+
+// WorkspaceQueryPort composes the narrow readonly workspace/pane/view query
+// ports for backward compatibility. Callers that only need one slice should
+// depend on WorkspaceListPort, PaneQueryPort, or ViewSnapshotPort.
+type WorkspaceQueryPort interface {
+	WorkspaceListPort
+	PaneQueryPort
+	ViewSnapshotPort
+}
+
+// PaneVisibilityPort is the narrow command port for hiding, restoring, closing,
+// focusing, toggling, and zooming panes.
+type PaneVisibilityPort interface {
 	HidePane(paneID int) error
 	HideActivePaneIn(wsID, tabID int) error
 	RestorePane(paneID int) bool
@@ -282,6 +301,11 @@ type LayoutCommandPort interface {
 	TogglePaneIn(wsID, tabID int, kind core.PaneKind, compact ...bool) *core.Pane
 	TogglePaneVisibilityIn(wsID, tabID int, kind core.PaneKind, compact ...bool) *core.Pane
 	ToggleZoomIn(wsID, tabID int) bool
+}
+
+// PaneSplitPort is the narrow command port for spatial navigation, resizing,
+// splitting, layout presets, balancing, and swapping panes.
+type PaneSplitPort interface {
 	NavigateIn(wsID, tabID int, dir core.NavDir, canvas core.Rect) bool
 	ResizeActiveIn(wsID, tabID int, dir core.NavDir, delta float64) bool
 	SetDividerRatio(node *core.LayoutNode, ratio float64) bool
@@ -290,14 +314,33 @@ type LayoutCommandPort interface {
 	BalanceLayoutIn(wsID, tabID int) bool
 	SwapActivePaneCycleIn(wsID, tabID int, delta int) bool
 	SwapPanes(paneAID, paneBID int) error
+}
+
+// TabLayoutPort is the narrow command port for breaking, joining, moving, and
+// merging panes across tabs and toggling synchronized input.
+type TabLayoutPort interface {
 	BreakPaneIn(paneID int, tabTitle string, activateGlobal bool) (*core.WorkspaceTab, error)
 	JoinPaneIn(srcPaneID, dstPaneID int, axis core.SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error)
 	MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabID int, axis core.SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error)
 	MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID int, axis core.SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error)
 	ToggleSyncInputIn(wsID, tabID int) bool
+}
+
+// PopupPort is the narrow command port for opening, hiding, and closing
+// floating popup panes.
+type PopupPort interface {
 	OpenOrTogglePopup(opts core.PopupOptions) (*core.FloatingPane, error)
 	HidePopup(wsID int) bool
 	ClosePopup(wsID int) bool
+}
+
+// LayoutCommandPort composes the narrow pane-visibility, split, tab-layout,
+// and popup command ports for backward compatibility.
+type LayoutCommandPort interface {
+	PaneVisibilityPort
+	PaneSplitPort
+	TabLayoutPort
+	PopupPort
 }
 
 // SessionPort abstracts manual session snapshot save/load/restore, reporting,
@@ -355,7 +398,14 @@ var (
 	_ InboxPort          = (*core.InboxService)(nil)
 	_ OrchestrationPort  = (*core.OrchestrationService)(nil)
 	_ CatalogPort        = (*core.CatalogService)(nil)
+	_ WorkspaceListPort  = (*core.WorkspaceQueryService)(nil)
+	_ PaneQueryPort      = (*core.WorkspaceQueryService)(nil)
+	_ ViewSnapshotPort   = (*core.WorkspaceQueryService)(nil)
 	_ WorkspaceQueryPort = (*core.WorkspaceQueryService)(nil)
+	_ PaneVisibilityPort = (*core.LayoutCommandService)(nil)
+	_ PaneSplitPort      = (*core.LayoutCommandService)(nil)
+	_ TabLayoutPort      = (*core.LayoutCommandService)(nil)
+	_ PopupPort          = (*core.LayoutCommandService)(nil)
 	_ LayoutCommandPort  = (*core.LayoutCommandService)(nil)
 	_ SessionPort        = (*core.SessionService)(nil)
 	_ DiagnosticsPort    = (*core.DiagnosticsService)(nil)
@@ -474,11 +524,60 @@ func (a *App) workspaceQueryPort() WorkspaceQueryPort {
 	return compatQueries(a.mgr)
 }
 
+func wsListPort(a *App) WorkspaceListPort {
+	if a.wsList != nil {
+		return a.wsList
+	}
+	return a.workspaceQueryPort()
+}
+
+func paneQueryPort(a *App) PaneQueryPort {
+	if a.paneQuery != nil {
+		return a.paneQuery
+	}
+	return a.workspaceQueryPort()
+}
+
+func viewSnapPort(a *App) ViewSnapshotPort {
+	if a.viewSnap != nil {
+		return a.viewSnap
+	}
+	return a.workspaceQueryPort()
+}
+
 func (a *App) layoutPort() LayoutCommandPort {
 	if a.layout != nil {
 		return a.layout
 	}
 	return compatLayouts(a.mgr)
+}
+
+func paneVisibilityPort(a *App) PaneVisibilityPort {
+	if a.paneVisibility != nil {
+		return a.paneVisibility
+	}
+	return a.layoutPort()
+}
+
+func paneSplitPort(a *App) PaneSplitPort {
+	if a.paneSplit != nil {
+		return a.paneSplit
+	}
+	return a.layoutPort()
+}
+
+func tabLayoutPort(a *App) TabLayoutPort {
+	if a.tabLayout != nil {
+		return a.tabLayout
+	}
+	return a.layoutPort()
+}
+
+func popupPort(a *App) PopupPort {
+	if a.popup != nil {
+		return a.popup
+	}
+	return a.layoutPort()
 }
 
 func (a *App) sessionPort() SessionPort {
@@ -527,4 +626,43 @@ func mustStoreVersion(gp GroupQueryPort) uint64 {
 		return 0
 	}
 	return v
+}
+
+// workspaceBranchSummary resolves immutable workspace metadata (ID, Title, Root,
+// Branch, IsWorktree) through WorkspaceListPort without unsafely reading fields
+// on concrete *core.Workspace pointers.
+func workspaceBranchSummary(a *App, ws *core.Workspace) core.BranchDisplaySummary {
+	if a != nil {
+		if q := wsListPort(a); q != nil {
+			vs := a.currentView()
+			if ws == nil || vs.WS == ws {
+				if sum := q.BranchSummary(vs.WSID); sum.WorkspaceID > 0 || sum.Root != "" {
+					return sum
+				}
+			}
+			if ws != nil {
+				for _, st := range q.WorkspaceStatuses() {
+					if viewSnapPort(a).ViewSnapshotFor(st.WorkspaceID, 0).WS == ws {
+						if sum := q.BranchSummary(st.WorkspaceID); sum.WorkspaceID > 0 || sum.Root != "" {
+							return sum
+						}
+					}
+				}
+			}
+		}
+	}
+	if ws == nil {
+		return core.BranchDisplaySummary{}
+	}
+	return core.BranchDisplaySummary{
+		WorkspaceID: ws.ID,
+		Title:       ws.DisplayTitle(),
+		Root:        ws.Root,
+		Branch:      ws.Branch,
+		IsWorktree:  ws.IsWorktree,
+	}
+}
+
+func workspaceRootOf(a *App, ws *core.Workspace) string {
+	return workspaceBranchSummary(a, ws).Root
 }

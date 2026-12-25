@@ -226,7 +226,8 @@ func newGroupPaneView() *groupPaneView {
 	return &groupPaneView{railOpen: true, groupDraft: groupDraft{composerBuffer: newComposerBuffer()}}
 }
 
-func (a *App) groupView(paneID int) *groupPaneView {
+func (c *groupController) groupView(paneID int) *groupPaneView {
+	a := c.a
 	v, ok := a.groupViews[paneID]
 	if !ok {
 		v = newGroupPaneView()
@@ -236,11 +237,12 @@ func (a *App) groupView(paneID int) *groupPaneView {
 	return v
 }
 
-func (a *App) openGroupPane() {
-	a.openGroupPaneWithID("")
+func (c *groupController) openGroupPane() {
+	c.openGroupPaneWithID("")
 }
 
-func (a *App) openGroupPaneWithID(groupID string) {
+func (c *groupController) openGroupPaneWithID(groupID string) {
+	a := c.a
 	if a.groupQueryPort() == nil || a.navPort() == nil {
 		return
 	}
@@ -259,12 +261,13 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		a.viewTabID = targetTabID
 	}
 	if p != nil {
-		v := a.groupView(p.ID)
+		paneID := p.ID
+		v := c.groupView(paneID)
 		if prevTabID != 0 {
 			v.returnTabID = prevTabID
 		}
 		if g.ID == "" {
-			if id := gp.GroupPaneID(p.ID); id != "" {
+			if id := gp.GroupPaneID(paneID); id != "" {
 				g, _ = gp.GetGroup(id)
 			}
 			if g.ID == "" && a.groupMessagingPort() != nil {
@@ -273,13 +276,14 @@ func (a *App) openGroupPaneWithID(groupID string) {
 		}
 		if g.ID != "" {
 			v.bind(g.ID)
-			gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+			gp.BindGroupPane(paneID, g.ID, "#"+g.Name)
 		}
 	}
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []group.Member, []group.Dispatch, []group.Message, error) {
+func (c *groupController) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []group.Member, []group.Dispatch, []group.Message, error) {
+	a := c.a
 	if a.groupMemberPort() == nil || a.groupDispatchPort() == nil {
 		return group.Group{}, nil, nil, nil, errGroupUnavailable
 	}
@@ -287,7 +291,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	if err != nil {
 		return group.Group{}, nil, nil, nil, err
 	}
-	gid := gp.GroupPaneID(p.ID)
+	paneID := p.ID
+	gid := gp.GroupPaneID(paneID)
 	if gid == "" {
 		gid = strings.TrimSpace(v.groupID)
 	}
@@ -305,8 +310,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 		}
 	}
 	v.bind(g.ID)
-	if gp.GroupPaneID(p.ID) != g.ID {
-		gp.BindGroupPane(p.ID, g.ID, "#"+g.Name)
+	if gp.GroupPaneID(paneID) != g.ID {
+		gp.BindGroupPane(paneID, g.ID, "#"+g.Name)
 	}
 	members, err := a.groupMemberPort().GroupMembers(g.ID)
 	if err != nil {
@@ -395,7 +400,8 @@ func (a *App) resolvePaneGroup(p *core.Pane, v *groupPaneView) (group.Group, []g
 	return g, members, active, msgs, nil
 }
 
-func (a *App) groupAliasColor(alias string) tcell.Color {
+func (c *groupController) groupAliasColor(alias string) tcell.Color {
+	a := c.a
 	if strings.EqualFold(alias, a.cfg.EffectiveUserName()) {
 		return a.palette.FG
 	}
@@ -421,7 +427,8 @@ func (a *App) groupAliasColor(alias string) tcell.Color {
 	return palette[sum%len(palette)]
 }
 
-func (a *App) groupMemberGlyph(status string) (string, tcell.Color) {
+func (c *groupController) groupMemberGlyph(status string) (string, tcell.Color) {
+	a := c.a
 	switch status {
 	case "working", "delivering":
 		return spinnerGlyph(a.animFrame, a.ascii), a.palette.Info
@@ -448,12 +455,14 @@ func (a *App) groupMemberGlyph(status string) (string, tcell.Color) {
 	}
 }
 
-func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+func (c *groupController) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := c.a
 	if p == nil || a.groupQueryPort() == nil {
 		return
 	}
-	v := a.groupView(p.ID)
-	g, members, active, msgs, err := a.resolvePaneGroup(p, v)
+	paneID := p.ID
+	v := c.groupView(paneID)
+	g, members, active, msgs, err := c.resolvePaneGroup(p, v)
 	roster := groupRoster(members, active)
 	title := "◆ Group"
 	if a.ascii {
@@ -490,13 +499,13 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		}
 	}
 
-	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
+	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, paneID, a.paneAttentionFor(paneID))
 	if err == nil && a.singlePaneTab() && r == a.canvasRect {
 		gid := g.ID
 		switch {
 		case hasPerm:
-			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, true, rect, false) }
-			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, true, rect, true) }
+			a.tabPaneStatus.onClick = func(rect core.Rect) { a.agentCtrl.openGroupStatusDropdown(gid, active, true, rect, false) }
+			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.agentCtrl.openGroupStatusDropdown(gid, active, true, rect, true) }
 		case hasWork:
 			// Queued turns can share a pane, or have no live pane at all.
 			// Only suppress the global count for agents covered by this badge.
@@ -515,8 +524,8 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 					}
 				}
 			}
-			a.tabPaneStatus.onClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, false, rect, false) }
-			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.openGroupStatusDropdown(gid, active, false, rect, true) }
+			a.tabPaneStatus.onClick = func(rect core.Rect) { a.agentCtrl.openGroupStatusDropdown(gid, active, false, rect, false) }
+			a.tabPaneStatus.onRightClick = func(rect core.Rect) { a.agentCtrl.openGroupStatusDropdown(gid, active, false, rect, true) }
 		}
 	}
 	v.logRect, v.inputRect, v.acRect = core.Rect{}, core.Rect{}, core.Rect{}
@@ -538,7 +547,7 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		v.railDivider = core.Rect{X: layout.members.X, Y: layout.members.Y, W: 1, H: layout.members.H}
 		if !a.inPopupRender {
 			a.groupRailDividers = append(a.groupRailDividers, groupRailDividerHit{
-				paneID: p.ID,
+				paneID: paneID,
 				rect:   v.railDivider,
 				bounds: inner,
 			})
@@ -546,15 +555,15 @@ func (a *App) drawGroupPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	} else {
 		v.railFilterFocus = false
 	}
-	a.drawGroupMembers(layout, v, g, roster, focused)
-	a.drawGroupScope(layout.scope, v, g, roster, layout.members, inner.W)
+	c.drawGroupMembers(layout, v, g, roster, focused)
+	c.drawGroupScope(layout.scope, v, g, roster, layout.members, inner.W)
 	if layout.topic.H > 0 {
 		a.put(layout.topic.X+1, layout.topic.Y, layout.topic.W-2, a.fit(g.Topic, layout.topic.W-2), a.styles.Muted)
 	}
 	v.activeDispatches = active
-	a.drawGroupTimeline(v, g, msgs, members)
+	c.drawGroupTimeline(v, g, msgs, members)
 	if layout.pause.H > 0 {
-		a.drawGroupPause(layout.pause, g, v)
+		c.drawGroupPause(layout.pause, g, v)
 	}
-	a.drawGroupComposer(layout, ws, p, v, g, members, focused && a.focus == FocusGroupInput && !v.railFilterFocus)
+	c.drawGroupComposer(layout, ws, p, v, g, members, focused && a.focus == FocusGroupInput && !v.railFilterFocus)
 }

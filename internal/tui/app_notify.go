@@ -164,7 +164,7 @@ func (a *App) restoreSessionSnapshotNow() {
 		_, disposals, _, _ := sp.LastRestoreState()
 		a.Toast("Restore session failed: " + err.Error())
 		if len(disposals) > 0 {
-			a.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
+			a.modalCtrl.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
 		}
 		return
 	}
@@ -177,7 +177,7 @@ func (a *App) restoreSessionSnapshotNow() {
 		}
 		_, _, _ = sp.Dispose("keep")
 		a.Toast("Restore session failed: " + err.Error())
-		a.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
+		a.modalCtrl.openRestoreReportModal(sp.LastRestoreReport(), disposals, err.Error())
 		return
 	}
 	res.Report.MigratedFrom = meta.MigratedFrom
@@ -198,7 +198,7 @@ func (a *App) restoreSessionSnapshotNow() {
 	}
 	a.Toast(msg)
 	if res.Report.Failed > 0 || res.Report.NeedsVerifyWorkers > 0 {
-		a.openRestoreReportModal(&res.Report, nil, msg)
+		a.modalCtrl.openRestoreReportModal(&res.Report, nil, msg)
 	}
 }
 
@@ -323,7 +323,7 @@ func (a *App) openToastHistoryModal() {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Notification & Toast History",
 		Placeholder: "Filter notifications" + a.ellipsis(),
 		Hint:        "Enter copies entry" + a.dotSep() + "Esc closes",
@@ -396,12 +396,17 @@ func (a *App) spawnBG(fn func(context.Context)) {
 }
 
 func (a *App) activeWorkspaceRoot() string {
-	q := a.workspaceQueryPort()
+	q := wsListPort(a)
 	if q == nil {
 		return ""
 	}
-	if ws := a.currentWorkspace(); ws != nil {
-		return ws.Root
+	if vs := a.currentView(); vs.WSID > 0 {
+		if root := q.BranchSummary(vs.WSID).Root; root != "" {
+			return root
+		}
+	}
+	if root := q.BranchSummary(0).Root; root != "" {
+		return root
 	}
 	return q.Root()
 }
@@ -514,7 +519,7 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 			dv.sideBySide = split
 		}
 	}
-	a.invalidateConfigMCPCache()
+	a.settingsCtrl.invalidateConfigMCPCache()
 	if rc := a.runtimeCfgPort(); rc != nil {
 		tc := a.paletteToTerminalColors()
 		if forceMCPReconcile {
@@ -535,9 +540,9 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 			cv.modCountKey = ""
 			cv.searchableKey = ""
 			cv.themePresets = nil
-			a.refreshConfigHarnessesAsync(cv)
+			a.settingsCtrl.refreshConfigHarnessesAsync(cv)
 			if cv.skillsDone {
-				a.refreshConfigSkills(cv)
+				a.settingsCtrl.refreshConfigSkills(cv)
 			}
 		}
 	}
@@ -620,7 +625,7 @@ func (a *App) applyLoadedConfig(fresh config.Config, announce bool) []string {
 // reloads the effective layered config so Sources and project overrides stay accurate.
 func (a *App) bumpConfigRevision() {
 	a.cfgRevision++
-	a.invalidateHookedToolsCache()
+	a.modalCtrl.invalidateHookedToolsCache()
 	for _, cv := range a.configViews {
 		if cv != nil {
 			cv.modCountKey = ""

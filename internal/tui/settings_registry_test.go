@@ -68,46 +68,46 @@ func TestSettingsRegistryGlobalSearchModifiedFilterResetAndInlineValidation(t *t
 }
 `
 	app, cfgPath, _ := newSettingsTestApp(t, initial)
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 
 	// 1. Cross-category global search from root via '/'
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone), "/")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone), "/")
 	for _, ch := range "max steps" {
-		app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+		app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
-	vis := app.visibleConfigItems(cv, cfgPane.ID)
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	vis := app.settingsCtrl.visibleConfigItems(cv, cfgPane.ID)
 	if len(vis) == 0 || !strings.Contains(vis[0].label, "[Safety] Max Steps per Turn") {
 		t.Fatalf("expected global search hit '[Safety] Max Steps per Turn', got %+v", vis)
 	}
 
 	// 2. Open inline editor on hit, test invalid value populates red inline validation errMsg!
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	if cv.edit == nil {
 		t.Fatal("expected inline editor open")
 	}
 	// Replace value with invalid "999999"
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
 	for _, ch := range "999999" {
-		app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+		app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	if cv.edit == nil || cv.edit.errMsg == "" {
 		t.Fatalf("expected inline validation error keeping editor open, got edit=%+v", cv.edit)
 	}
 	// Cursor editing: clear -> type "50" -> Home -> Left (clamped) -> Right -> insert "1" -> "510"? Let's type "30", Home, Right, Backspace, type "6" => "60".
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
 	for _, ch := range "30" {
-		app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+		app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), "home")
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), "right")
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyBackspace2, "", tcell.ModNone), "backspace")
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "6", tcell.ModNone), "6")
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), "home")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), "right")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyBackspace2, "", tcell.ModNone), "backspace")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "6", tcell.ModNone), "6")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	if cv.edit != nil {
 		t.Fatalf("expected editor closed after valid submit, err=%q", cv.edit.errMsg)
 	}
@@ -116,7 +116,7 @@ func TestSettingsRegistryGlobalSearchModifiedFilterResetAndInlineValidation(t *t
 	}
 
 	// 3. Single-key 'r' Reset to Default restores default AND preserves JSONC comment!
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), "r")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), "r")
 	if app.cfg.NativeAgent.MaxStepsPerTurn != 0 {
 		t.Fatalf("expected MaxStepsPerTurn reset to 0, got %d", app.cfg.NativeAgent.MaxStepsPerTurn)
 	}
@@ -126,12 +126,12 @@ func TestSettingsRegistryGlobalSearchModifiedFilterResetAndInlineValidation(t *t
 	}
 
 	// 4. Clear search & toggle 'm' Modified-only filter -> finds terminalScrollback (25000).
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), "m")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), "m")
 	if !cv.modifiedOnly {
 		t.Fatal("expected modifiedOnly=true")
 	}
-	modItems := app.visibleConfigItems(cv, cfgPane.ID)
+	modItems := app.settingsCtrl.visibleConfigItems(cv, cfgPane.ID)
 	foundScrollback := false
 	for _, it := range modItems {
 		if strings.Contains(it.label, "Terminal Scrollback") {
@@ -151,9 +151,9 @@ func TestSettingsPersistErrorsNotSwallowedReloadSyncsDiffAndParentTrust(t *testi
 	if err := app.persistTrustedFolders([]string{parentDir}); err != nil {
 		t.Fatal(err)
 	}
-	app.openConfigPane()
-	cv := app.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
-	genItems := app.buildGeneralConfigItems(cv)
+	app.settingsCtrl.openConfigPane()
+	cv := app.settingsCtrl.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
+	genItems := app.settingsCtrl.buildGeneralConfigItems(cv)
 	foundParentTrust := false
 	for _, it := range genItems {
 		if it.label == "Trust Current Workspace" {
@@ -185,7 +185,7 @@ func TestSettingsPersistErrorsNotSwallowedReloadSyncsDiffAndParentTrust(t *testi
 		t.Fatal(err)
 	}
 	prevAutoCompact := app.cfg.NativeAgent.EffectiveAutoCompact()
-	safetyItems := app.buildSafetyConfigItems(cv)
+	safetyItems := app.settingsCtrl.buildSafetyConfigItems(cv)
 	safetyItems[0].action() // Auto-Compact Context
 	if !strings.Contains(app.toast, "Save failed") {
 		t.Fatalf("expected Save failed toast on corrupt config, got %q", app.toast)
@@ -195,7 +195,7 @@ func TestSettingsPersistErrorsNotSwallowedReloadSyncsDiffAndParentTrust(t *testi
 	}
 
 	// 4. Command Palette includes declarative registry actions!
-	app.openCommandPalette()
+	app.modalCtrl.openCommandPalette()
 	foundPaletteSetting := false
 	for _, it := range app.modal.Items {
 		if strings.Contains(it.Label, "Setting: Toggle Mouse Capture") {
@@ -210,11 +210,11 @@ func TestSettingsPersistErrorsNotSwallowedReloadSyncsDiffAndParentTrust(t *testi
 
 func TestSettingsReviewFixesDefaultsThemeSingleOverrideAndNoGlobalLeak(t *testing.T) {
 	app, cfgPath, wsDir := newSettingsTestApp(t, `{}`)
-	app.openConfigPane()
-	cv := app.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
+	app.settingsCtrl.openConfigPane()
+	cv := app.settingsCtrl.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
 
 	// 1. Clean default config must report Modified:0 (requireCommandPermission default is false).
-	if mod := app.countModifiedSettings(cv); mod != 0 {
+	if mod := app.settingsCtrl.countModifiedSettings(cv); mod != 0 {
 		t.Fatalf("expected clean default config to have 0 modified settings, got %d", mod)
 	}
 
@@ -248,7 +248,7 @@ func TestSettingsReviewFixesDefaultsThemeSingleOverrideAndNoGlobalLeak(t *testin
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, it := range app.buildSafetyConfigItems(cv) {
+	for _, it := range app.settingsCtrl.buildSafetyConfigItems(cv) {
 		if it.id == "nativeAgent.subagentModel" && it.reset != nil {
 			it.reset()
 		}
@@ -292,10 +292,10 @@ func TestSettingsReviewFixesDefaultsThemeSingleOverrideAndNoGlobalLeak(t *testin
 
 func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	app, cfgPath, _ := newSettingsTestApp(t, `{}`)
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 
 	findItem := func(items []configItem, id string) *configItem {
 		for i := range items {
@@ -312,12 +312,12 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	}
 
 	// 1. Global search from Settings root for "provider" surfaces + Add Provider… without unconfigured preset clutter.
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone), "/")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone), "/")
 	for _, ch := range "add provider" {
-		app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+		app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
-	searchVis := app.visibleConfigItems(cv, cfgPane.ID)
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	searchVis := app.settingsCtrl.visibleConfigItems(cv, cfgPane.ID)
 	addHit := findItem(searchVis, "provider.add")
 	if addHit == nil {
 		t.Fatalf("expected global search for 'add provider' to find provider.add, got %+v", searchVis)
@@ -325,33 +325,33 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	if findItem(searchVis, "provider.ollama") != nil {
 		t.Fatalf("did not expect unconfigured ollama provider in search results: %+v", searchVis)
 	}
-	app.handleConfigKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
+	app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
 
 	addHit.action()
 	if cv.current().kind != configPageNewProvider || cv.newProvider.id != "" || cv.newProvider.baseURL != "" || cv.newProvider.kind != "openai-chat" {
 		t.Fatalf("unexpected provider draft %+v", cv.newProvider)
 	}
 	typeIntoEdit := func(s string) {
-		app.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
+		app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
 		for _, ch := range s {
-			app.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+			app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 		}
-		app.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+		app.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	}
 
-	findItem(app.buildConfigItems(cv, cfgPane.ID), "newProvider.id").action()
+	findItem(app.settingsCtrl.buildConfigItems(cv, cfgPane.ID), "newProvider.id").action()
 	typeIntoEdit("anthropic")
-	findItem(app.buildConfigItems(cv, cfgPane.ID), "newProvider.baseURL").action()
+	findItem(app.settingsCtrl.buildConfigItems(cv, cfgPane.ID), "newProvider.baseURL").action()
 	typeIntoEdit("https://api.anthropic.com")
 	cv.newProvider.kind = "anthropic"
 	// Fill API Key (Secret) and click Save Provider & Add Models…
-	newItems := app.buildConfigItems(cv, cfgPane.ID)
+	newItems := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(newItems, "newProvider.apiKey").action()
 	if cv.edit == nil || !cv.edit.secret {
 		t.Fatalf("expected masked secret inline edit for API key")
 	}
 	typeIntoEdit("sk-ant-test-12345")
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	newItems = app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(newItems, "newProvider.createAndModels").action()
 
 	// Transitions straight to Add Model page for "anthropic" with provider & secret saved!
@@ -369,13 +369,13 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	cv.remotePID = "anthropic"
 	cv.remoteModels = []contract.RemoteModel{{ID: "claude-sonnet-4-6"}, {ID: "claude-opus-4-6"}}
 	for _, id := range []string{"addModel.item.claude-sonnet-4-6", "addModel.item.claude-opus-4-6", "addModel.save"} {
-		findItem(app.buildConfigItems(cv, cfgPane.ID), id).action()
+		findItem(app.settingsCtrl.buildConfigItems(cv, cfgPane.ID), id).action()
 	}
 	if cv.current().kind != configPageProviderDetail {
 		t.Fatal("expected provider detail after batch save")
 	}
-	findItem(app.buildConfigItems(cv, cfgPane.ID), "provider.anthropic.model.add").action()
-	addModItems := app.buildConfigItems(cv, cfgPane.ID)
+	findItem(app.settingsCtrl.buildConfigItems(cv, cfgPane.ID), "provider.anthropic.model.add").action()
+	addModItems := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(addModItems, "addModel.custom").action()
 	typeIntoEdit("claude-custom-x")
 
@@ -392,29 +392,29 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 
 	cv.openNewProviderPage()
 	// Duplicate ID ("anthropic") is rejected inline.
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	newItems = app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(newItems, "newProvider.id").action()
 	typeIntoEdit("anthropic")
 	if cv.edit == nil || cv.edit.errMsg == "" {
 		t.Fatalf("expected duplicate provider ID 'anthropic' rejected inline")
 	}
 	typeIntoEdit("anthropic-relay")
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	newItems = app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(newItems, "newProvider.baseURL").action()
 	typeIntoEdit("https://relay.example.com")
-	newItems = app.buildConfigItems(cv, cfgPane.ID)
+	newItems = app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(newItems, "newProvider.createAndModels").action()
 	cv.pop()
 	if cv.current().kind != configPageProviderDetail || cv.current().providerID != "anthropic-relay" {
 		t.Fatalf("expected ProviderDetail(anthropic-relay), got %+v", cv.current())
 	}
 	// Provider Detail keeps item 0 as Base URL and exposes API Key (Secret).
-	detailItems := app.buildConfigItems(cv, cfgPane.ID)
+	detailItems := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	if len(detailItems) == 0 || detailItems[0].id != "provider.anthropic-relay.baseURL" {
 		t.Fatalf("expected item 0 to stay Base URL, got %+v", detailItems)
 	}
 	// Bind the same model ID ("claude-sonnet-4-6") to the second provider instance too!
-	if err := app.commitConfiguredModels(nil, config.ModelConfig{ID: "claude-sonnet-4-6", Provider: "anthropic-relay"}); err != nil {
+	if err := app.settingsCtrl.commitConfiguredModels(nil, config.ModelConfig{ID: "claude-sonnet-4-6", Provider: "anthropic-relay"}); err != nil {
 		t.Fatalf("commitConfiguredModel on second provider failed: %v", err)
 	}
 	if len(app.cfg.NativeAgent.EffectiveModels()) != 4 {
@@ -423,7 +423,7 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 
 	// 6. Model details update limits without changing the provider.
 	cv.push(configPageFrame{kind: configPageModelDetail, providerID: "anthropic-relay", modelID: "claude-sonnet-4-6"})
-	mdItems := app.buildConfigItems(cv, cfgPane.ID)
+	mdItems := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(mdItems, "modelDetail.limits").action()
 	typeIntoEdit("180000 32000")
 	gotModel, found := app.cfg.NativeAgent.FindModel("anthropic-relay", "claude-sonnet-4-6")
@@ -432,7 +432,7 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	}
 	// Activate the custom model.
 	cv.push(configPageFrame{kind: configPageModelDetail, providerID: "anthropic", modelID: "claude-custom-x"})
-	findItem(app.buildConfigItems(cv, cfgPane.ID), "modelDetail.setActive").action()
+	findItem(app.settingsCtrl.buildConfigItems(cv, cfgPane.ID), "modelDetail.setActive").action()
 	if app.cfg.NativeAgent.DefaultProvider != "anthropic" || app.cfg.NativeAgent.DefaultModel != "claude-custom-x" {
 		t.Fatalf("expected anthropic/claude-custom-x activated, got %q/%q", app.cfg.NativeAgent.DefaultProvider, app.cfg.NativeAgent.DefaultModel)
 	}
@@ -450,14 +450,14 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 
 	// 7. Opening New Provider while modifiedOnly=true clears modifiedOnly; LAN plain http:// requires Allow Insecure HTTP toggle ON.
 	cv.modifiedOnly = true
-	app.openNewProviderConfigPane()
+	app.settingsCtrl.openNewProviderConfigPane()
 	if cv.modifiedOnly {
 		t.Fatalf("expected openNewProviderConfigPane to clear modifiedOnly")
 	}
 	if cv.current().kind != configPageNewProvider {
 		t.Fatal("expected new provider")
 	}
-	lanItems := app.visibleConfigItems(cv, cfgPane.ID)
+	lanItems := app.settingsCtrl.visibleConfigItems(cv, cfgPane.ID)
 	if len(lanItems) < 5 {
 		t.Fatalf("expected full New Provider form visible, got %d items", len(lanItems))
 	}
@@ -465,7 +465,7 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	typeIntoEdit("lan-vllm")
 	findItem(lanItems, "newProvider.baseURL").action()
 	typeIntoEdit("http://192.168.1.10:8000/v1")
-	lanItems = app.buildConfigItems(cv, cfgPane.ID)
+	lanItems = app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	createBtn := findItem(lanItems, "newProvider.createAndModels")
 	if createBtn.badge != "Enable HTTP" {
 		t.Fatalf("expected warning badge 'Enable HTTP' before allowing insecure HTTP, got %q", createBtn.badge)
@@ -475,8 +475,8 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 		t.Fatalf("expected http:// LAN provider rejected while allowInsecureHTTP is false")
 	}
 	findItem(lanItems, "provider.advanced").action()
-	findItem(app.buildConfigItems(cv, cfgPane.ID), "newProvider.allowInsecureHTTP").action()
-	lanItems = app.buildConfigItems(cv, cfgPane.ID)
+	findItem(app.settingsCtrl.buildConfigItems(cv, cfgPane.ID), "newProvider.allowInsecureHTTP").action()
+	lanItems = app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(lanItems, "newProvider.createAndModels").action()
 	if p, exists := app.cfg.NativeAgent.Providers["lan-vllm"]; !exists || !p.AllowInsecureHTTP {
 		t.Fatalf("expected lan-vllm created with AllowInsecureHTTP=true, got exists=%v p=%+v", exists, p)
@@ -484,12 +484,12 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 
 	// 8. Deleting the active provider ("anthropic") cascades removal of its bound models, secret, and selects a replacement.
 	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "anthropic"})
-	antDetail := app.buildConfigItems(cv, cfgPane.ID)
+	antDetail := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 	findItem(antDetail, "provider.anthropic.delete").action()
 	if app.modal == nil {
 		t.Fatal("expected confirm delete modal")
 	}
-	app.activateModalItem(0)
+	app.modalCtrl.activateModalItem(0)
 	if _, exists := app.cfg.NativeAgent.Providers["anthropic"]; exists {
 		t.Fatalf("expected anthropic deleted from providers")
 	}
@@ -513,18 +513,18 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	if err := app2.persistTrustedFolders([]string{wsDir2}); err != nil {
 		t.Fatal(err)
 	}
-	app2.openConfigPane()
+	app2.settingsCtrl.openConfigPane()
 	p2 := app2.mgr.ActiveWorkspace().ActivePane()
-	cv2 := app2.configView(p2.ID)
+	cv2 := app2.settingsCtrl.configView(p2.ID)
 	cv2.push(configPageFrame{kind: configPageProviderDetail, providerID: "proj-gw"})
 	cv2.current().advanced = true
-	projDetail := app2.buildConfigItems(cv2, p2.ID)
+	projDetail := app2.settingsCtrl.buildConfigItems(cv2, p2.ID)
 	findItem(projDetail, "provider.proj-gw.name").action()
-	app2.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
+	app2.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModCtrl), "ctrl+u")
 	for _, ch := range "Project Gateway" {
-		app2.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
+		app2.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone), string(ch))
 	}
-	app2.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	app2.settingsCtrl.handleConfigKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	if cv2.edit != nil {
 		t.Fatalf("expected editing project-defined custom provider to succeed, err=%q", cv2.edit.errMsg)
 	}
@@ -535,14 +535,14 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 
 func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 	app, _, _ := newSettingsTestApp(t, `{}`)
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 
 	checkConcise := func(pageName string, skipIDs map[string]bool) {
 		t.Helper()
-		for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
+		for _, it := range app.settingsCtrl.buildConfigItems(cv, cfgPane.ID) {
 			if skipIDs[it.id] {
 				continue
 			}
@@ -566,7 +566,7 @@ func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 		{"theme", configPageTheme},
 	} {
 		cv.push(configPageFrame{kind: page.kind})
-		for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
+		for _, it := range app.settingsCtrl.buildConfigItems(cv, cfgPane.ID) {
 			if strings.HasPrefix(it.id, "theme.preset.") || it.id == "trust.current" || it.id == "configFile" {
 				continue // dynamic paths / preset descriptions live outside static labels
 			}
@@ -588,7 +588,7 @@ func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 	app.Draw()
 	scr.Clear()
 	narrow := core.Rect{X: 0, Y: 0, W: 44, H: 18}
-	app.drawConfigPane(ws, cfgPane, narrow, true)
+	app.settingsCtrl.drawConfigPane(ws, cfgPane, narrow, true)
 	txt := screenText(scr)
 	// Verify truncated item rows leave >= 2 blank spaces before right-side badges.
 	checkedTruncatedRow := false
@@ -616,7 +616,7 @@ func TestSettingsConciseDetailsAndBadgeSpacing(t *testing.T) {
 
 func TestSettingsShortTitles(t *testing.T) {
 	a, _, _ := newSettingsTestApp(t, "{}")
-	items := a.buildRootConfigItems(newConfigPaneView(), a.activeAgent())
+	items := a.settingsCtrl.buildRootConfigItems(newConfigPaneView(), a.modalCtrl.activeAgent())
 	want := strings.Fields("General Model Mode Effort Display Providers Safety Hooks MCP Skills Theme Sessions Reload")
 	if len(items) != len(want) {
 		t.Fatalf("got %d settings entries, want %d", len(items), len(want))
@@ -640,7 +640,7 @@ func TestProviderDeletionPersistsCredentialedFallback(t *testing.T) {
 	}
 	cv := newConfigPaneView()
 	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "a"})
-	for _, it := range app.buildProviderDetailConfigItems(cv, "a") {
+	for _, it := range app.settingsCtrl.buildProviderDetailConfigItems(cv, "a") {
 		if it.id == "provider.a.delete" {
 			it.action()
 			break
@@ -649,7 +649,7 @@ func TestProviderDeletionPersistsCredentialedFallback(t *testing.T) {
 	if app.modal == nil {
 		t.Fatal("missing confirmation")
 	}
-	app.activateModalItem(0)
+	app.modalCtrl.activateModalItem(0)
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -661,9 +661,9 @@ func TestProviderDeletionPersistsCredentialedFallback(t *testing.T) {
 
 func TestSettingsNativeWebToggle(t *testing.T) {
 	app, _, _ := newSettingsTestApp(t, `{"nativeAgent":{"web":{"searchProvider":"duckduckgo"}}}`)
-	app.openConfigPane()
-	cv := app.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
-	for _, it := range app.buildSafetyConfigItems(cv) {
+	app.settingsCtrl.openConfigPane()
+	cv := app.settingsCtrl.configView(app.mgr.ActiveWorkspace().ActivePane().ID)
+	for _, it := range app.settingsCtrl.buildSafetyConfigItems(cv) {
 		if it.id != "nativeAgent.web.enabled" {
 			continue
 		}

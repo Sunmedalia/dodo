@@ -9,7 +9,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, rows []groupMemberRow, focused bool) {
+func (c *groupController) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, rows []groupMemberRow, focused bool) {
+	a := c.a
 	listTop := r.Y + 1
 	availH := r.H - 2
 	if availH <= 0 {
@@ -55,7 +56,7 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 		if v != nil {
 			v.railFilterFocus = true
 			a.focus = FocusGroupInput
-			a.syncTerminalFocus()
+			a.termUI.syncTerminalFocus()
 		}
 	})
 	textAvail := max(0, rightEnd-textX)
@@ -86,12 +87,12 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 		return
 	}
 	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || a.groupWaking[g.ID]) && cardsH >= 4 {
-		if a.drawGroupBulkBanner(r.X+1, cardsTop, r.W-1, g.ID, offline, visible) {
+		if c.drawGroupBulkBanner(r.X+1, cardsTop, r.W-1, g.ID, offline, visible) {
 			cardsTop++
 			cardsH--
 		}
 	}
-	filtered := a.filterGroupMembers(rows, query)
+	filtered := c.filterGroupMembers(rows, query)
 	if v != nil {
 		v.railRows = rows
 		if len(filtered) == 0 {
@@ -112,7 +113,7 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 		a.put(r.X+2, msgY, r.W-3, a.fit(msg, r.W-3), a.styles.Muted)
 		if msgY+1 < cardsTop+cardsH {
 			w := a.put(r.X+2, msgY+1, r.W-3, "+ Add member", a.styles.Accent)
-			a.registerClick(core.Rect{X: r.X + 2, Y: msgY + 1, W: w, H: 1}, func() { a.openGroupAddMemberModal(g.ID) })
+			a.registerClick(core.Rect{X: r.X + 2, Y: msgY + 1, W: w, H: 1}, func() { a.modalCtrl.openGroupAddMemberModal(g.ID) })
 		}
 		return
 	}
@@ -159,7 +160,7 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 			break
 		}
 		selected := v != nil && v.railFilterFocus && i == v.railSelected
-		a.drawGroupManageCard(r.X+1, y, cardFillW, cardW, cardH, cardsTop, clipBottom, g.ID, m, selected)
+		c.drawGroupManageCard(r.X+1, y, cardFillW, cardW, cardH, cardsTop, clipBottom, g.ID, m, selected)
 	}
 	if overflow && v != nil {
 		a.drawInteractiveScrollbar(r.X+r.W-1, cardsTop, cardsH, totalH, scroll, cardsH, func(top int) {
@@ -168,13 +169,14 @@ func (a *App) drawGroupManageTab(r core.Rect, v *groupPaneView, g group.Group, r
 	}
 }
 
-func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBottom int, id string, m groupMemberRow, selected bool) {
+func (c *groupController) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBottom int, id string, m groupMemberRow, selected bool) {
+	a := c.a
 	visTop := max(y, clipTop)
 	visBot := min(y+cardH, clipBottom)
 	if visBot <= visTop || cardW <= 0 {
 		return
 	}
-	glyph, col := a.groupMemberGlyph(m.Status)
+	glyph, col := c.groupMemberGlyph(m.Status)
 	cardBg := a.styles.Base
 	if selected {
 		cardBg = a.styles.Raised
@@ -200,8 +202,8 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 	cardX := fillX + 1
 	visRect := core.Rect{X: fillX, Y: visTop, W: fillW, H: visBot - visTop}
 	// Clicking or right-clicking the card body opens the member menu.
-	a.registerClick(visRect, func() { a.openGroupMemberMenu(visRect, id, m.Member) })
-	a.registerRightClick(visRect, func() { a.openGroupMemberMenu(visRect, id, m.Member) })
+	a.registerClick(visRect, func() { a.modalCtrl.openGroupMemberMenu(visRect, id, m.Member) })
+	a.registerRightClick(visRect, func() { a.modalCtrl.openGroupMemberMenu(visRect, id, m.Member) })
 
 	online := m.Status != "offline" && m.PaneRef != ""
 	// Row 0: glyph + @alias + optional agentId + right-aligned semantic status.
@@ -232,7 +234,7 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		}
 		a.put(cardX, y, 2, glyph, cardBg.Foreground(col))
 		aliasAvail := max(1, aliasEnd-(cardX+2))
-		aw := a.put(cardX+2, y, aliasAvail, a.fit("@"+m.Alias, aliasAvail), cardBg.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
+		aw := a.put(cardX+2, y, aliasAvail, a.fit("@"+m.Alias, aliasAvail), cardBg.Foreground(c.groupAliasColor(m.Alias)).Bold(true))
 		badgeX := cardX + 2 + aw + 1
 		if m.Admin {
 			badge := "★"
@@ -261,7 +263,7 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		if modelRow >= clipTop && modelRow < clipBottom {
 			innerX := cardX + 2
 			innerW := max(0, cardW-2)
-			a.drawGroupMemberModelRow(innerX, modelRow, innerW, cardBg, m)
+			c.drawGroupMemberModelRow(innerX, modelRow, innerW, cardBg, m)
 		}
 	}
 
@@ -274,16 +276,16 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		}
 		var btns []actBtn
 		if online {
-			btns = append(btns, actBtn{"Open", cardBg.Foreground(a.palette.Accent).Bold(true), func() { a.jumpToGroupMember(m.Member) }})
+			btns = append(btns, actBtn{"Open", cardBg.Foreground(a.palette.Accent).Bold(true), func() { c.jumpToGroupMember(m.Member) }})
 			if !m.Hidden {
-				btns = append(btns, actBtn{"Hide", cardBg.Foreground(a.palette.FG), func() { a.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), id) }})
+				btns = append(btns, actBtn{"Hide", cardBg.Foreground(a.palette.FG), func() { c.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), id) }})
 			}
 		} else {
-			btns = append(btns, actBtn{"Reopen", cardBg.Foreground(a.palette.Accent).Bold(true), func() { a.reopenGroupMember(m.Member, true) }})
+			btns = append(btns, actBtn{"Reopen", cardBg.Foreground(a.palette.Accent).Bold(true), func() { c.reopenGroupMember(m.Member, true) }})
 		}
 		btns = append(btns,
-			actBtn{"Edit", cardBg.Foreground(a.palette.FG), func() { a.editGroupMember(m.Member) }},
-			actBtn{"Remove", cardBg.Foreground(a.palette.Danger), func() { a.confirmRemoveGroupTarget(id, m.Member) }},
+			actBtn{"Edit", cardBg.Foreground(a.palette.FG), func() { c.editGroupMember(m.Member) }},
+			actBtn{"Remove", cardBg.Foreground(a.palette.Danger), func() { a.modalCtrl.confirmRemoveGroupTarget(id, m.Member) }},
 		)
 		gap := 2
 		totalW := 0
@@ -312,7 +314,8 @@ func (a *App) drawGroupManageCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 	}
 }
 
-func (a *App) drawGroupMemberModelRow(innerX, y, innerW int, cardBg tcell.Style, m groupMemberRow) {
+func (c *groupController) drawGroupMemberModelRow(innerX, y, innerW int, cardBg tcell.Style, m groupMemberRow) {
+	a := c.a
 	if innerW <= 0 {
 		return
 	}
@@ -323,14 +326,14 @@ func (a *App) drawGroupMemberModelRow(innerX, y, innerW int, cardBg tcell.Style,
 		modelSt = cardBg.Foreground(a.palette.Muted)
 	}
 	explicitEffort := m.effectiveEffort() != ""
-	effortStr, effortSt := a.memberEffortBadge(m, cardBg, innerW < 23)
+	effortStr, effortSt := c.memberEffortBadge(m, cardBg, innerW < 23)
 	effortW := displayWidth(effortStr)
 
 	if !explicitEffort && effortW > 0 {
 		// Only show implicit default effort if it doesn't force needless truncation
 		// of the model name (or show compact "def" when the model tail fits).
 		if displayWidth(modelStr)+1+effortW > innerW {
-			compactStr, compactSt := a.memberEffortBadge(m, cardBg, true)
+			compactStr, compactSt := c.memberEffortBadge(m, cardBg, true)
 			cw := displayWidth(compactStr)
 			tail := modelStr
 			if idx := strings.LastIndex(modelStr, "/"); idx >= 0 && idx+1 < len(modelStr) {
@@ -359,13 +362,14 @@ func (a *App) drawGroupMemberModelRow(innerX, y, innerW int, cardBg tcell.Style,
 	}
 }
 
-func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBottom int, id string, m groupMemberRow) {
+func (c *groupController) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBottom int, id string, m groupMemberRow) {
+	a := c.a
 	visTop := max(y, clipTop)
 	visBot := min(y+cardH, clipBottom)
 	if visBot <= visTop || cardW <= 0 {
 		return
 	}
-	glyph, col := a.groupMemberGlyph(m.Status)
+	glyph, col := c.groupMemberGlyph(m.Status)
 	cardBg := a.styles.Base
 	if m.needsAttention() {
 		cardBg = a.styles.Surface
@@ -381,7 +385,7 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 
 	cardX := fillX + 1
 	// Register card hit first so the remove button on row 0 wins.
-	a.groupMemberHit(core.Rect{X: fillX, Y: visTop, W: fillW, H: visBot - visTop}, id, m.Member)
+	c.groupMemberHit(core.Rect{X: fillX, Y: visTop, W: fillW, H: visBot - visTop}, id, m.Member)
 
 	// Row 0: status glyph + @alias + optional agent ID + remove button.
 	if y >= clipTop && y < clipBottom {
@@ -395,7 +399,7 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		aliasAvail := max(1, rmX-(cardX+2)-1)
 		aliasStr := "@" + m.Alias
 		drawnAlias := a.fit(aliasStr, aliasAvail)
-		aw := a.put(cardX+2, y, aliasAvail, drawnAlias, cardBg.Foreground(a.groupAliasColor(m.Alias)).Bold(true))
+		aw := a.put(cardX+2, y, aliasAvail, drawnAlias, cardBg.Foreground(c.groupAliasColor(m.Alias)).Bold(true))
 		badgeX := cardX + 2 + aw + 1
 		if m.Admin {
 			badge := "★"
@@ -416,7 +420,7 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		}
 		btn := core.Rect{X: rmX, Y: y, W: rmW, H: 1}
 		a.put(btn.X, btn.Y, btn.W, rmLabel, cardBg.Foreground(a.palette.Muted))
-		a.registerClick(btn, func() { a.confirmRemoveGroupTarget(id, m.Member) })
+		a.registerClick(btn, func() { a.modalCtrl.confirmRemoveGroupTarget(id, m.Member) })
 	}
 
 	// Row 1 (3-row card): model + right-aligned thinking intensity badge.
@@ -427,7 +431,7 @@ func (a *App) drawGroupMemberCard(fillX, y, fillW, cardW, cardH, clipTop, clipBo
 		if modelRow >= clipTop && modelRow < clipBottom {
 			innerX := cardX + 2
 			innerW := max(0, cardW-2)
-			a.drawGroupMemberModelRow(innerX, modelRow, innerW, cardBg, m)
+			c.drawGroupMemberModelRow(innerX, modelRow, innerW, cardBg, m)
 		}
 	}
 

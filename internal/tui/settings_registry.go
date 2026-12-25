@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
-func (a *App) navGlyph() string {
+func (c *settingsController) navGlyph() string {
+	a := c.a
 	if a.ascii {
 		return ">"
 	}
@@ -18,7 +18,8 @@ func (a *App) navGlyph() string {
 
 // settingSourceTag returns a compact provenance tag when a setting was supplied
 // by project config, environment variable, or CLI flag.
-func (a *App) settingSourceTag(id string) string {
+func (c *settingsController) settingSourceTag(id string) string {
+	a := c.a
 	if len(a.cfg.Sources) == 0 {
 		return ""
 	}
@@ -34,7 +35,8 @@ func (a *App) settingSourceTag(id string) string {
 	}
 }
 
-func (a *App) makeResetAction(id, label string, fallbackReset func() error) func() {
+func (c *settingsController) makeResetAction(id, label string, fallbackReset func() error) func() {
+	a := c.a
 	return func() {
 		if meta, ok := config.LookupSettingMeta(id); ok && len(meta.Path) > 0 && a.cfg.FilePath != "" {
 			if err := a.resetSettingPath(meta.Path); err != nil {
@@ -54,8 +56,9 @@ func (a *App) makeResetAction(id, label string, fallbackReset func() error) func
 	}
 }
 
-func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) []configItem {
-	navGlyph := a.navGlyph()
+func (c *settingsController) buildRootConfigItems(v *configPaneView, ag AgentPanePort) []configItem {
+	a := c.a
+	navGlyph := c.navGlyph()
 	na := a.cfg.NativeAgent
 	providers := na.Providers
 
@@ -95,7 +98,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 		provStyle = "warning"
 	}
 
-	if _, insecure := a.cachedSecretsPermissions(v); insecure {
+	if _, insecure := c.cachedSecretsPermissions(v); insecure {
 		provBadge = "! perms"
 		provStyle = "warning"
 	}
@@ -134,7 +137,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badge:      modelBadge + " " + navGlyph,
 			badgeStyle: modelStyle,
 			keywords:   "model models llm switch add",
-			action:     func() { a.openModelPickerModal() },
+			action:     func() { a.modalCtrl.openModelPickerModal() },
 		},
 		{
 			id:         "page.mode",
@@ -186,7 +189,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			keywords:   "safety budgets compact sandbox permission sensitive steps cost context subagent",
 			action:     func() { v.push(configPageFrame{kind: configPageSafety}) },
 		},
-		a.rootHooksSummaryItem(v, navGlyph),
+		c.rootHooksSummaryItem(v, navGlyph),
 		{
 			id:         "page.mcp",
 			category:   "MCP",
@@ -206,7 +209,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badgeStyle: "muted",
 			keywords:   "skills skill.md compat dirs",
 			action: func() {
-				a.refreshConfigSkillsAsync(v)
+				c.refreshConfigSkillsAsync(v)
 				v.push(configPageFrame{kind: configPageSkills})
 			},
 		},
@@ -218,7 +221,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badge:      themeLabel + " " + navGlyph,
 			badgeStyle: "accent",
 			keywords:   "theme color palette dark light background foreground accent",
-			action:     func() { a.enterThemeConfigPage(v, configPageTheme, a.activeThemeName()) },
+			action:     func() { c.enterThemeConfigPage(v, configPageTheme, a.activeThemeName()) },
 		},
 		{
 			id:         "page.sessions",
@@ -229,7 +232,7 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 			badgeStyle: "muted",
 			keywords:   "saved sessions resume history",
 			action: func() {
-				a.refreshConfigSessionsAsync(v, ag)
+				c.refreshConfigSessionsAsync(v, ag)
 				v.push(configPageFrame{kind: configPageSessions})
 			},
 		},
@@ -248,14 +251,15 @@ func (a *App) buildRootConfigItems(v *configPaneView, ag *core.AgentController) 
 	return items
 }
 
-func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
-	navGlyph := a.navGlyph()
+func (ctrl *settingsController) buildGeneralConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
+	navGlyph := ctrl.navGlyph()
 	def := config.Default()
 	iconMode := fallback(a.cfg.ActivityIcons, "auto")
 	viewMode := a.cfg.AgentReview.EffectiveViewMode()
 
 	wsRoot := a.activeWorkspaceRoot()
-	wsTrusted, wsDirectTrusted, trustParent := a.cachedWorkspaceTrustDetail(v, wsRoot)
+	wsTrusted, wsDirectTrusted, trustParent := ctrl.cachedWorkspaceTrustDetail(v, wsRoot)
 	trustBadge := boolBadge(wsTrusted)
 	if wsTrusted && !wsDirectTrusted {
 		trustBadge = "ON (parent)"
@@ -291,7 +295,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Display name in groups",
 			badge:      a.cfg.EffectiveUserName(),
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("userName"),
+			sourceTag:  ctrl.settingSourceTag("userName"),
 			modified:   a.cfg.HasConfiguredUserName() && !strings.EqualFold(a.cfg.EffectiveUserName(), config.DefaultUserName),
 			keywords:   "user name profile alias identity human",
 			action: func() {
@@ -310,7 +314,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("userName", "User Name", func() error { return a.persistUserName(config.DefaultUserName) }),
+			reset: ctrl.makeResetAction("userName", "User Name", func() error { return a.persistUserName(config.DefaultUserName) }),
 		},
 		{
 			id:         "nativeAgent.enabled",
@@ -319,7 +323,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Native coding agent",
 			badge:      boolBadge(a.cfg.NativeAgent.IsEnabled()),
 			badgeStyle: boolBadgeStyle(a.cfg.NativeAgent.IsEnabled()),
-			sourceTag:  a.settingSourceTag("nativeAgent.enabled"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.enabled"),
 			modified:   !a.cfg.NativeAgent.IsEnabled(),
 			keywords:   "native agent enabled built-in dodo",
 			action: func() {
@@ -330,7 +334,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Built-in Dodo agent: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.enabled", "Built-in Dodo Agent", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.enabled", "Built-in Dodo Agent", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.Enabled = nil; return nil })
 			}),
 		},
@@ -341,11 +345,11 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Icon glyph set",
 			badge:      iconMode + " " + navGlyph,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("activityIcons"),
+			sourceTag:  ctrl.settingSourceTag("activityIcons"),
 			modified:   iconMode != def.ActivityIcons,
 			keywords:   "activity icons nerd unicode ascii",
 			action:     func() { v.push(configPageFrame{kind: configPageActivityIcons}) },
-			reset:      a.makeResetAction("activityIcons", "Activity Icons", func() error { return a.persistActivityIcons(def.ActivityIcons) }),
+			reset:      ctrl.makeResetAction("activityIcons", "Activity Icons", func() error { return a.persistActivityIcons(def.ActivityIcons) }),
 		},
 		{
 			id:         "mouseCapture",
@@ -354,7 +358,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Clicks, wheel & drag",
 			badge:      boolBadge(a.cfg.MouseCapture),
 			badgeStyle: boolBadgeStyle(a.cfg.MouseCapture),
-			sourceTag:  a.settingSourceTag("mouseCapture"),
+			sourceTag:  ctrl.settingSourceTag("mouseCapture"),
 			modified:   a.cfg.MouseCapture != def.MouseCapture,
 			keywords:   "mouse capture click scroll",
 			action: func() {
@@ -365,7 +369,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Mouse capture: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("mouseCapture", "Mouse Capture", func() error { return a.persistMouseCapture(def.MouseCapture) }),
+			reset: ctrl.makeResetAction("mouseCapture", "Mouse Capture", func() error { return a.persistMouseCapture(def.MouseCapture) }),
 		},
 		{
 			id:         "sidebarShowPanes",
@@ -374,13 +378,13 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Show pane tree in rail",
 			badge:      boolBadge(a.cfg.SidebarShowPanes),
 			badgeStyle: boolBadgeStyle(a.cfg.SidebarShowPanes),
-			sourceTag:  a.settingSourceTag("sidebarShowPanes"),
+			sourceTag:  ctrl.settingSourceTag("sidebarShowPanes"),
 			modified:   a.cfg.SidebarShowPanes != def.SidebarShowPanes,
 			keywords:   "sidebar pane panes tree agent status",
 			action: func() {
 				a.toggleSidebarShowPanes()
 			},
-			reset: a.makeResetAction("sidebarShowPanes", "Show Panes in Sidebar", func() error {
+			reset: ctrl.makeResetAction("sidebarShowPanes", "Show Panes in Sidebar", func() error {
 				if err := a.persistSidebarShowPanes(def.SidebarShowPanes); err != nil {
 					return err
 				}
@@ -399,7 +403,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "OSC desktop alerts",
 			badge:      a.cfg.EffectiveDesktopNotifications(),
 			badgeStyle: boolBadgeStyle(a.cfg.EffectiveDesktopNotifications() != "off"),
-			sourceTag:  a.settingSourceTag("desktopNotifications"),
+			sourceTag:  ctrl.settingSourceTag("desktopNotifications"),
 			modified:   a.cfg.EffectiveDesktopNotifications() != def.EffectiveDesktopNotifications(),
 			keywords:   "notifications desktop osc bell alerts",
 			action: func() {
@@ -419,7 +423,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Desktop notifications: " + next)
 			},
-			reset: a.makeResetAction("desktopNotifications", "Desktop Notifications", func() error { return a.persistDesktopNotifications(def.DesktopNotifications) }),
+			reset: ctrl.makeResetAction("desktopNotifications", "Desktop Notifications", func() error { return a.persistDesktopNotifications(def.DesktopNotifications) }),
 		},
 		{
 			id:         "terminalScrollback",
@@ -428,7 +432,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Lines per terminal",
 			badge:      strconv.Itoa(a.cfg.TerminalScrollback),
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("terminalScrollback"),
+			sourceTag:  ctrl.settingSourceTag("terminalScrollback"),
 			modified:   a.cfg.TerminalScrollback != def.TerminalScrollback,
 			keywords:   "terminal scrollback buffer history lines",
 			action: func() {
@@ -453,7 +457,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("terminalScrollback", "Terminal Scrollback", func() error { return a.persistTerminalScrollback(def.TerminalScrollback) }),
+			reset: ctrl.makeResetAction("terminalScrollback", "Terminal Scrollback", func() error { return a.persistTerminalScrollback(def.TerminalScrollback) }),
 		},
 		{
 			id:         "shell",
@@ -462,7 +466,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Terminal shell binary",
 			badge:      fallback(shortenHomePath(a.cfg.Shell), "default"),
 			badgeStyle: "muted",
-			sourceTag:  a.settingSourceTag("shell"),
+			sourceTag:  ctrl.settingSourceTag("shell"),
 			modified:   a.cfg.Shell != "" && a.cfg.Shell != def.Shell,
 			keywords:   "shell zsh bash fish terminal",
 			action: func() {
@@ -481,7 +485,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("shell", "Default Shell", func() error { return a.persistShell("") }),
+			reset: ctrl.makeResetAction("shell", "Default Shell", func() error { return a.persistShell("") }),
 		},
 		{
 			id:         "shellArgs",
@@ -490,7 +494,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     formatArgsJSON(a.cfg.ShellArgs),
 			badge:      fmt.Sprintf("%d arg(s)", len(a.cfg.ShellArgs)),
 			badgeStyle: "muted",
-			sourceTag:  a.settingSourceTag("shellArgs"),
+			sourceTag:  ctrl.settingSourceTag("shellArgs"),
 			modified:   len(a.cfg.ShellArgs) > 0,
 			keywords:   "shell args flags login",
 			action: func() {
@@ -513,7 +517,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("shellArgs", "Shell Arguments", func() error { return a.persistShellArgs(nil) }),
+			reset: ctrl.makeResetAction("shellArgs", "Shell Arguments", func() error { return a.persistShellArgs(nil) }),
 		},
 		{
 			id:         "extraPaths",
@@ -522,11 +526,11 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Extra CLI search dirs",
 			badge:      extraSummary + " " + navGlyph,
 			badgeStyle: "muted",
-			sourceTag:  a.settingSourceTag("extraPaths"),
+			sourceTag:  ctrl.settingSourceTag("extraPaths"),
 			modified:   len(a.cfg.ExtraPaths) > 0,
 			keywords:   "extra path directories bin homebrew",
 			action:     func() { v.push(configPageFrame{kind: configPageExtraPaths}) },
-			reset:      a.makeResetAction("extraPaths", "Extra PATH Directories", func() error { return a.persistExtraPaths(nil) }),
+			reset:      ctrl.makeResetAction("extraPaths", "Extra PATH Directories", func() error { return a.persistExtraPaths(nil) }),
 		},
 		{
 			id:         "tools",
@@ -535,11 +539,11 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Custom tool binaries",
 			badge:      toolsSummary + " " + navGlyph,
 			badgeStyle: "muted",
-			sourceTag:  a.settingSourceTag("tools"),
+			sourceTag:  ctrl.settingSourceTag("tools"),
 			modified:   len(a.cfg.Tools) > 0,
 			keywords:   "tools git rg gh binary path overrides",
 			action:     func() { v.push(configPageFrame{kind: configPageTools}) },
-			reset:      a.makeResetAction("tools", "Tool Path Overrides", func() error { return a.persistTools(nil) }),
+			reset:      ctrl.makeResetAction("tools", "Tool Path Overrides", func() error { return a.persistTools(nil) }),
 		},
 		{
 			id:         "agentReview.defaultViewMode",
@@ -548,7 +552,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "Unified or split",
 			badge:      viewMode,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("agentReview.defaultViewMode"),
+			sourceTag:  ctrl.settingSourceTag("agentReview.defaultViewMode"),
 			modified:   viewMode != "unified",
 			keywords:   "diff review split unified side-by-side",
 			action: func() {
@@ -565,7 +569,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Diff view mode: " + nextMode)
 			},
-			reset: a.makeResetAction("agentReview.defaultViewMode", "Diff View Mode", func() error {
+			reset: ctrl.makeResetAction("agentReview.defaultViewMode", "Diff View Mode", func() error {
 				return a.mutateAgentReview(func(r *config.AgentReviewConfig) error {
 					r.DefaultViewMode = ""
 					return nil
@@ -579,7 +583,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 			detail:     "File or OS keychain",
 			badge:      backendLabel,
 			badgeStyle: "muted",
-			sourceTag:  a.settingSourceTag("secretBackend"),
+			sourceTag:  ctrl.settingSourceTag("secretBackend"),
 			modified:   backendLabel != "file",
 			keywords:   "secret backend keychain file credentials",
 			action: func() {
@@ -596,7 +600,7 @@ func (a *App) buildGeneralConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Secret backend: " + next)
 			},
-			reset: a.makeResetAction("secretBackend", "Secret Backend", func() error { return a.persistSecretBackend("file") }),
+			reset: ctrl.makeResetAction("secretBackend", "Secret Backend", func() error { return a.persistSecretBackend("file") }),
 		},
 		{
 			id:         "trust.current",

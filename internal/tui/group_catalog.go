@@ -44,7 +44,8 @@ func (c *groupCatalog) restrict(id string, levels []string) {
 	c.levels[id] = levels
 }
 
-func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
+func (ctrl *groupController) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
+	a := ctrl.a
 	var model, effort *FormField
 	for i := range fm.Fields {
 		f := &fm.Fields[i]
@@ -66,7 +67,7 @@ func (a *App) loadGroupModels(fm *FormModal, c group.AgentCandidate) {
 	if ws := a.currentView().WS; ws != nil {
 		root = ws.Root
 	}
-	post := a.groupModalPost()
+	post := a.modalCtrl.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
 		catalog := discoverGroupCatalog(ctx, c, root)
 		// Reuse custom IDs from other members without copying any credentials.

@@ -53,11 +53,11 @@ func (a *App) drawWorkspaceTab(x, y, workspaceID int, tab core.WorkspaceTabStatu
 	})
 	if tabActive {
 		a.registerDoubleClick(tabRect, func() {
-			a.openRenameTabModalFor(workspaceID, tabID)
+			a.modalCtrl.openRenameTabModalFor(workspaceID, tabID)
 		})
 	}
 	a.registerRightClick(tabRect, func() {
-		a.openTabContextMenu(tabRect, workspaceID, tabID)
+		a.modalCtrl.openTabContextMenu(tabRect, workspaceID, tabID)
 	})
 	if tab.Active && closable {
 		glyph := "×"
@@ -105,7 +105,7 @@ type sidebarEntry struct {
 
 func (a *App) sidebarEntries() []sidebarEntry {
 	if a.sidebarMode == sidebarGroups {
-		return a.groupSidebarEntries()
+		return a.groupCtrl.groupSidebarEntries()
 	}
 	statuses := a.frameWorkspaceStatuses()
 	var viewWSID, viewTabID, viewPaneID int

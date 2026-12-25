@@ -35,7 +35,7 @@ func TestThinkingStreamingWindowCapFoldedSummaryHiddenAndToggle(t *testing.T) {
 			{ID: "t1", Kind: core.ItemThinking, Text: sb.String(), Finished: false, Collapsed: false, CreatedAt: time.Now().Add(-2 * time.Second)},
 		},
 	}
-	app.drawAgentTranscript(r, liveSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, liveSnap, v, p.Agent)
 	txt := screenText(scr)
 	if !strings.Contains(txt, "+6 earlier lines") {
 		t.Fatalf("expected compact 6-line live preview window with earlier count:\n%s", txt)
@@ -49,7 +49,7 @@ func TestThinkingStreamingWindowCapFoldedSummaryHiddenAndToggle(t *testing.T) {
 		},
 	}
 	scr.Clear()
-	app.drawAgentTranscript(r, doneSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, doneSnap, v, p.Agent)
 	txt = screenText(scr)
 	if !strings.Contains(txt, "First insight about config") || !strings.Contains(txt, "2.4s") {
 		t.Fatalf("expected folded thinking header with summary and duration:\n%s", txt)
@@ -59,7 +59,7 @@ func TestThinkingStreamingWindowCapFoldedSummaryHiddenAndToggle(t *testing.T) {
 	hiddenSnap := doneSnap
 	hiddenSnap.ThinkingDisplay = config.ThinkingDisplayHidden
 	scr.Clear()
-	app.drawAgentTranscript(r, hiddenSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, hiddenSnap, v, p.Agent)
 	if len(v.blocks) != 0 {
 		t.Fatalf("expected 0 blocks in hidden thinking mode, got %v", v.blocks)
 	}
@@ -75,7 +75,7 @@ func TestThinkingStreamingWindowCapFoldedSummaryHiddenAndToggle(t *testing.T) {
 	}
 	v.expanded = nil
 	scr.Clear()
-	app.drawAgentTranscript(r, groupSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, groupSnap, v, p.Agent)
 	if len(v.blocks) != 1 || v.blocks[0] != "group:r1" || !strings.Contains(screenText(scr), "Explored") {
 		t.Fatalf("expected exploration group to bridge collapsed thinking, blocks=%v\n%s", v.blocks, screenText(scr))
 	}
@@ -143,8 +143,8 @@ func TestComposerMultilineCursorNavigationAndSettingsPersistence(t *testing.T) {
 	}
 
 	// /effort and /thinking persist to config.json.
-	app.applyEffortPreference(p.Agent, "high")
-	app.applyThinkingDisplayPreference(p.Agent, "hidden")
+	app.modalCtrl.applyEffortPreference(p.Agent, "high")
+	app.modalCtrl.applyThinkingDisplayPreference(p.Agent, "hidden")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("expected config.json to be written: %v", err)
@@ -165,7 +165,7 @@ func TestComposerMultilineCursorNavigationAndSettingsPersistence(t *testing.T) {
 	}
 
 	// Selecting "off" persists explicit "off" rather than collapsing to "".
-	app.applyEffortPreference(p.Agent, "off")
+	app.modalCtrl.applyEffortPreference(p.Agent, "off")
 	raw, err = os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestComposerContextAndCacheUsageMeters(t *testing.T) {
 	for _, w := range []int{40, 54, 90} {
 		scr.Clear()
 		footer := agentFooterHeight(w, 20)
-		app.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
+		app.agentCtrl.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, snap, v, true, 0, footer)
 		txt := screenText(scr)
 		if !strings.Contains(txt, "CTX 0%") || !strings.Contains(txt, "CACHE -") || strings.Contains(txt, "0/0") || !strings.Contains(txt, snap.Model) || !strings.Contains(txt, "auto") {
 			t.Fatal(txt)
@@ -284,36 +284,36 @@ func TestComposerContextAndCacheUsageMeters(t *testing.T) {
 	snap.LastPrompt = 84000
 	snap.LastCacheRead = 78000
 	scr.Clear()
-	app.drawAgentComposer(core.Rect{Y: 20, W: 54, H: 3}, p.ID, p.Agent, snap, v, true, 0, 1)
+	app.agentCtrl.drawAgentComposer(core.Rect{Y: 20, W: 54, H: 3}, p.ID, p.Agent, snap, v, true, 0, 1)
 	if !strings.Contains(screenText(scr), "42%") {
 		t.Fatal(screenText(scr))
 	}
 	unknown := snap
 	unknown.ContextWindow = 0
-	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "-" || cache != "93%" {
+	if ctx, cache, _ := app.agentCtrl.agentUsageValues(unknown); ctx != "-" || cache != "93%" {
 		t.Fatalf("unknown window: %s %s", ctx, cache)
 	}
 	unknown.FallbackWindow = 200000
-	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "~42%" || cache != "93%" {
+	if ctx, cache, _ := app.agentCtrl.agentUsageValues(unknown); ctx != "~42%" || cache != "93%" {
 		t.Fatalf("fallback window: %s %s", ctx, cache)
 	}
 	for _, w := range []int{40, 90} {
 		scr.Clear()
 		footer := agentFooterHeight(w, 20)
-		app.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, unknown, v, true, 0, footer)
+		app.agentCtrl.drawAgentComposer(core.Rect{Y: 20, W: w, H: 2 + footer}, p.ID, p.Agent, unknown, v, true, 0, footer)
 		if text := screenText(scr); !strings.Contains(text, "CTX ~42%") || !strings.Contains(text, "CACHE 93%") {
 			t.Fatal(text)
 		}
 	}
-	app.openUsage(unknown)
+	app.agentCtrl.openUsage(unknown)
 	if txt := strings.Join(app.modal.BodyLines, " "); !strings.Contains(txt, "~42%  84k/200k (default window)") {
 		t.Fatal(txt)
 	}
 	unknown.PromptEstimated = true
-	if ctx, cache, _ := app.agentUsageValues(unknown); ctx != "~42%" || cache != "-" {
+	if ctx, cache, _ := app.agentCtrl.agentUsageValues(unknown); ctx != "~42%" || cache != "-" {
 		t.Fatalf("estimated usage: %s %s", ctx, cache)
 	}
-	app.openUsage(snap)
+	app.agentCtrl.openUsage(snap)
 	txt := strings.Join(app.modal.BodyLines, " ")
 	if !strings.Contains(txt, "93%  78k/84k") || !strings.Contains(txt, "42%  84k/200k") {
 		t.Fatal(txt)
@@ -348,7 +348,7 @@ func TestAnchoredDropdownsForModeEffortModelSplitAndBranch(t *testing.T) {
 	for idx, it := range app.modal.Visible {
 		if strings.Contains(it.Label, "bypass") {
 			foundBypass = true
-			app.activateModalItem(idx)
+			app.modalCtrl.activateModalItem(idx)
 			break
 		}
 	}
@@ -387,7 +387,7 @@ func TestAnchoredDropdownsForModeEffortModelSplitAndBranch(t *testing.T) {
 
 	// 4. Split button click opens anchored Split dropdown below pane header.
 	splitAnchor := core.Rect{X: 110, Y: 1, W: 3, H: 1}
-	app.openSplitDropdown(core.SplitHorizontal, splitAnchor)
+	app.modalCtrl.openSplitDropdown(core.SplitHorizontal, splitAnchor)
 	if app.modal == nil || !app.modal.Dropdown {
 		t.Fatalf("expected anchored Split dropdown, got %+v", app.modal)
 	}
@@ -402,7 +402,7 @@ func TestAnchoredDropdownsForModeEffortModelSplitAndBranch(t *testing.T) {
 
 	// 5. Branch dropdown -> Confirm dialog -> Esc returns to Branch dropdown (back one level), second Esc closes.
 	branchAnchor := core.Rect{X: 40, Y: 0, W: 10, H: 1}
-	app.showBranchPicker(ws.ID, ws.Root, []gitservice.Branch{
+	app.gitCtrl.showBranchPicker(ws.ID, ws.Root, []gitservice.Branch{
 		{Name: "main", Current: true, Hash: "abc1234"},
 		{Name: "feat-ui", Hash: "def5678"},
 	}, &branchAnchor)
@@ -455,7 +455,7 @@ func TestConfigPaneHierarchicalNavigationEscBackAndBypassMode(t *testing.T) {
 	if cfgPane == nil || cfgPane.Kind != core.PaneConfig || app.focus != FocusConfig {
 		t.Fatalf("expected focused PaneConfig, got pane=%+v focus=%v", cfgPane, app.focus)
 	}
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 	app.Draw()
 
 	// Drill into Mode -> select "plan" -> Esc back to Settings root.
@@ -536,7 +536,7 @@ func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 	v := app.agentView(p.ID)
 
 	// 1. Configured catalog with >12 items shows a Search box immediately in the Model dropdown.
-	app.openModelDropdown(v.modelRect)
+	app.modalCtrl.openModelDropdown(v.modelRect)
 	if app.modal == nil || !app.modal.Dropdown || !app.modal.Filterable {
 		t.Fatalf("expected filterable Model dropdown, got %+v", app.modal)
 	}
@@ -581,7 +581,7 @@ func TestModelDropdownSearchBoxWhenExceedingVisibleRows(t *testing.T) {
 		{ID: "mini-1", Provider: "custom"},
 		{ID: "mini-2", Provider: "custom"},
 	}
-	app.openModelDropdown(v.modelRect)
+	app.modalCtrl.openModelDropdown(v.modelRect)
 	app.Draw()
 	if len(app.modal.Items) > 12 {
 		t.Fatalf("expected compact item list (<=12), got %d", len(app.modal.Items))
@@ -605,10 +605,10 @@ func TestConfigPaneModelSearchBoxOnOverflow(t *testing.T) {
 			Provider: "openai",
 		})
 	}
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 	cv.push(configPageFrame{kind: configPageProviderDetail, providerID: "openai"})
 	app.Draw()
 
@@ -675,7 +675,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 	if cfgPane == nil || cfgPane.Kind != core.PaneConfig || app.focus != FocusConfig {
 		t.Fatalf("expected /hooks to open Config pane, got pane=%+v focus=%v", cfgPane, app.focus)
 	}
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 	if cv.current().kind != configPageHooks {
 		t.Fatalf("expected configPageHooks active, got %v", cv.current().kind)
 	}
@@ -802,11 +802,11 @@ func TestConfigPaneHooksRepairAndUninstallAllConfirmation(t *testing.T) {
 		return config.DetectExternalHarnesses(opts)
 	}
 
-	app.openHooksConfigPane()
+	app.settingsCtrl.openHooksConfigPane()
 	ws := app.mgr.ActiveWorkspace()
-	cv := app.configView(ws.ActivePane().ID)
+	cv := app.settingsCtrl.configView(ws.ActivePane().ID)
 	cv.hookProjectScope = true
-	app.refreshConfigHarnesses(cv)
+	app.settingsCtrl.refreshConfigHarnesses(cv)
 	app.Draw()
 
 	txt := screenText(scr)
@@ -815,7 +815,7 @@ func TestConfigPaneHooksRepairAndUninstallAllConfirmation(t *testing.T) {
 	}
 
 	// Click/Enter on legacy Claude row -> opens Manage modal -> Repair / Upgrade Hooks (item 0).
-	items := app.buildHooksConfigItems(cv)
+	items := app.settingsCtrl.buildHooksConfigItems(cv)
 	claudeIdx := -1
 	for i, it := range items {
 		if strings.Contains(it.label, "Claude") {
@@ -840,7 +840,7 @@ func TestConfigPaneHooksRepairAndUninstallAllConfirmation(t *testing.T) {
 	}
 
 	// Now trigger "Uninstall All Dodo Hooks" -> must ask confirmation listing BOTH files.
-	items = app.buildHooksConfigItems(cv)
+	items = app.settingsCtrl.buildHooksConfigItems(cv)
 	unallIdx := -1
 	for i, it := range items {
 		if strings.Contains(it.label, "Uninstall All Dodo Hooks") {
@@ -906,11 +906,11 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if txt := screenText(scr); !strings.Contains(txt, "⚙ Settings") || !strings.Contains(txt, "General") || !strings.Contains(txt, "MCP") || !strings.Contains(txt, "Skills") {
 		t.Fatalf("expected unified Settings sections rendered:\n%s", txt)
 	}
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 
 	findItem := func(needle string) int {
 		t.Helper()
-		items := app.buildConfigItems(cv, cfgPane.ID)
+		items := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 		for i, it := range items {
 			if strings.Contains(it.label, needle) {
 				return i
@@ -972,13 +972,13 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 
 	// 3. Verify ACP settings (Default Agent & ACP Agents) are completely absent from General and Global Search.
 	cv.push(configPageFrame{kind: configPageGeneral})
-	for _, it := range app.buildConfigItems(cv, cfgPane.ID) {
+	for _, it := range app.settingsCtrl.buildConfigItems(cv, cfgPane.ID) {
 		if it.id == "defaultAgent" || strings.Contains(it.label, "Default Agent") {
 			t.Fatalf("expected removed Default Agent setting to be absent from General, got %+v", it)
 		}
 	}
 	cv.pop()
-	for _, it := range app.allSearchableSettings(cv, cfgPane.ID) {
+	for _, it := range app.settingsCtrl.allSearchableSettings(cv, cfgPane.ID) {
 		if it.id == "defaultAgent" || strings.Contains(strings.ToUpper(it.category), "ACP") || strings.Contains(strings.ToUpper(it.label), "ACP") {
 			t.Fatalf("unexpected ACP setting exposed in global search: %+v", it)
 		}
@@ -991,7 +991,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if app.modal == nil || !strings.Contains(app.modal.Title, "Add Dodo Lifecycle Hook") {
 		t.Fatalf("expected Add Dodo Lifecycle Hook event modal, got %+v", app.modal)
 	}
-	app.activateModalItem(2) // PostEdit
+	app.modalCtrl.activateModalItem(2) // PostEdit
 	typeInline("gofmt -w $DODO_FILE")
 	if len(app.cfg.NativeAgent.Hooks) != 1 || app.cfg.NativeAgent.Hooks[0].Event != "PostEdit" || app.cfg.NativeAgent.Hooks[0].Command != "gofmt" {
 		t.Fatalf("expected PostEdit lifecycle hook persisted, got %+v", app.cfg.NativeAgent.Hooks)
@@ -1002,7 +1002,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if app.modal == nil || !strings.Contains(app.modal.Title, "Lifecycle Hook: PostEdit") {
 		t.Fatalf("expected Lifecycle Hook manage modal, got %+v", app.modal)
 	}
-	app.activateModalItem(0) // Disable Hook
+	app.modalCtrl.activateModalItem(0) // Disable Hook
 	if !app.cfg.NativeAgent.Hooks[0].Disabled {
 		t.Fatal("expected lifecycle hook disabled")
 	}
@@ -1019,7 +1019,7 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	if delIdx < 0 {
 		t.Fatalf("expected Delete Hook option in modal: %+v", app.modal.Visible)
 	}
-	app.activateModalItem(delIdx)
+	app.modalCtrl.activateModalItem(delIdx)
 	if app.modal == nil || !app.modal.Confirm {
 		t.Fatalf("expected confirm modal before deleting lifecycle hook, got %+v", app.modal)
 	}
@@ -1039,14 +1039,14 @@ func TestSettingsPaneUnifiedConfigAgentsMCPHooksAndSkills(t *testing.T) {
 	}
 	cv.current().selected = findItem("demo-mcp")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.activateModalItem(0) // Disable Server
+	app.modalCtrl.activateModalItem(0) // Disable Server
 	if !app.cfg.NativeAgent.MCPServers["demo-mcp"].Disabled {
 		t.Fatal("expected demo-mcp disabled")
 	}
 	cv.pop()
 
 	// 6. Skills: discover and toggle workspace demo-skill OFF.
-	app.refreshConfigSkills(cv)
+	app.settingsCtrl.refreshConfigSkills(cv)
 	cv.push(configPageFrame{kind: configPageSkills})
 	cv.current().selected = findItem("demo-skill")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
@@ -1098,13 +1098,13 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 		t.Fatalf("UpdateNativeAgentConfig fixture failed: %v", err)
 	}
 
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	cfgPane := ws.ActivePane()
-	cv := app.configView(cfgPane.ID)
+	cv := app.settingsCtrl.configView(cfgPane.ID)
 
 	findItem := func(substr string) int {
-		items := app.buildConfigItems(cv, cfgPane.ID)
+		items := app.settingsCtrl.buildConfigItems(cv, cfgPane.ID)
 		for i, it := range items {
 			if strings.Contains(it.label, substr) {
 				return i
@@ -1139,14 +1139,14 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 	cv.push(configPageFrame{kind: configPageHooks})
 	cv.current().selected = findItem("[dodo] PostEdit")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.activateModalItem(findModalItem("Edit Command"))
+	app.modalCtrl.activateModalItem(findModalItem("Edit Command"))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	if app.cfg.NativeAgent.Hooks[0].Command != "/tmp/My Hooks/check.sh" {
 		t.Fatalf("hook command corrupted: %q", app.cfg.NativeAgent.Hooks[0].Command)
 	}
 	cv.current().selected = findItem("[dodo] PostEdit")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.activateModalItem(findModalItem("Edit Arguments"))
+	app.modalCtrl.activateModalItem(findModalItem("Edit Arguments"))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	if !reflect.DeepEqual(app.cfg.NativeAgent.Hooks[0].Args, wantArgs) {
 		t.Fatalf("hook args corrupted on round-trip: got %#v want %#v", app.cfg.NativeAgent.Hooks[0].Args, wantArgs)
@@ -1157,11 +1157,11 @@ func TestSettingsLosslessArgsRoundTripMCPOverwriteGuardAndDiffControls(t *testin
 	cv.push(configPageFrame{kind: configPageMCP})
 	cv.current().selected = findItem("fs")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.activateModalItem(findModalItem("Edit Command"))
+	app.modalCtrl.activateModalItem(findModalItem("Edit Command"))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	cv.current().selected = findItem("fs")
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.activateModalItem(findModalItem("Edit Arguments"))
+	app.modalCtrl.activateModalItem(findModalItem("Edit Arguments"))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	gotFS := app.cfg.NativeAgent.MCPServers["fs"]
 	if gotFS.Command != "/usr/local/My Bin/mcp" || !reflect.DeepEqual(gotFS.Args, wantArgs) || gotFS.Env["TOKEN"] != "keep" || gotFS.TimeoutSec != 45 || !gotFS.Disabled {
@@ -1216,7 +1216,7 @@ func TestAgentScrollHintClearsSplitWideGlyph(t *testing.T) {
 			v := newAgentPaneView()
 			v.scrollLines = 1
 			surface.Fill(' ', app.styles.Base)
-			app.drawAgentTranscript(r, snap, v, p.Agent)
+			app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 			for x, want := range map[int]string{hintX - 2: "a", hintX - 1: " ", hintX + 1: "↓"} {
 				if got, _, w := surface.Get(x, r.H-1); got != want || w != 1 {
 					t.Fatalf("column %d: got %q width %d, want %q width 1", x, got, w, want)
@@ -1224,7 +1224,7 @@ func TestAgentScrollHintClearsSplitWideGlyph(t *testing.T) {
 			}
 			v.scrollLines = 0
 			surface.Fill(' ', app.styles.Base)
-			app.drawAgentTranscript(r, snap, v, p.Agent)
+			app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 			if got, _, w := surface.Get(hintX-1, r.H-2); got != "界" || w != 2 {
 				t.Fatalf("after scrolling: got %q width %d", got, w)
 			}

@@ -309,7 +309,8 @@ type FormModal struct {
 	cancelRect core.Rect
 }
 
-func (a *App) openFormModal(fm *FormModal) {
+func (c *gitController) openFormModal(fm *FormModal) {
+	a := c.a
 	if fm == nil {
 		return
 	}
@@ -324,18 +325,20 @@ func (a *App) openFormModal(fm *FormModal) {
 			}
 		}
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.formModal = fm
 }
 
-func (a *App) closeFormModal() {
+func (c *gitController) closeFormModal() {
+	a := c.a
 	if a.formModal != nil && a.formModal.OnCancel != nil {
 		a.formModal.OnCancel()
 	}
 	a.formModal = nil
 }
 
-func (a *App) submitFormModal() {
+func (c *gitController) submitFormModal() {
+	a := c.a
 	fm := a.formModal
 	if fm == nil {
 		return
@@ -365,17 +368,18 @@ func (a *App) submitFormModal() {
 	a.formModal = nil
 }
 
-func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
+func (c *gitController) handleFormModalKey(e *tcell.EventKey, name string) {
+	a := c.a
 	fm := a.formModal
 	if fm == nil {
 		return
 	}
 	switch name {
 	case "escape":
-		a.closeFormModal()
+		c.closeFormModal()
 		return
 	case "ctrl+enter", "alt+enter", "ctrl+s":
-		a.submitFormModal()
+		c.submitFormModal()
 		return
 	case "tab":
 		if len(fm.Fields) == 1 && fm.FocusIdx == 0 && fm.Fields[0].Kind == FormFieldMultiline {
@@ -427,7 +431,7 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 		}
 		if name == "enter" {
 			if fm.FocusIdx == len(fm.Fields)-1 {
-				a.submitFormModal()
+				c.submitFormModal()
 			} else {
 				fm.FocusIdx++
 			}
@@ -444,7 +448,7 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 			f.BoolVal = !f.BoolVal
 		case "enter":
 			if fm.FocusIdx == len(fm.Fields)-1 {
-				a.submitFormModal()
+				c.submitFormModal()
 			} else {
 				f.BoolVal = !f.BoolVal
 			}
@@ -461,14 +465,14 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 			}
 		case "enter":
 			if fm.FocusIdx == len(fm.Fields)-1 {
-				a.submitFormModal()
+				c.submitFormModal()
 			} else {
 				fm.FocusIdx++
 			}
 		}
 	case FormFieldMultiline:
 		if name == "ctrl+v" {
-			a.pasteClipboardToFormField(fm, fm.FocusIdx)
+			c.pasteClipboardToFormField(fm, fm.FocusIdx)
 			return
 		}
 		if handleMultilineKey(f, e, name) {
@@ -477,7 +481,8 @@ func (a *App) handleFormModalKey(e *tcell.EventKey, name string) {
 	}
 }
 
-func (a *App) pasteClipboardToFormField(fm *FormModal, fieldIdx int) {
+func (c *gitController) pasteClipboardToFormField(fm *FormModal, fieldIdx int) {
+	a := c.a
 	if a.activeClientIsSSH() {
 		if text := a.clip.Internal(); text != "" {
 			if fieldIdx >= 0 && fieldIdx < len(fm.Fields) && fm.Fields[fieldIdx].mlInsertText(text) {

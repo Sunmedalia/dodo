@@ -46,18 +46,18 @@ func TestFloatingPopupCopyModeSurvivalMouseIsolationAndCloseButton(t *testing.T)
 
 	// 1. Copy Mode routes to the visible floating popup even though underlying BSP pane is Agent,
 	//    and survives subsequent Draw() calls (not pruned by pruneClosedPaneViews).
-	app.enterTerminalCopyMode(false, false, false)
-	v := app.termView(fp.Pane.ID)
+	app.termUI.enterTerminalCopyMode(false, false, false)
+	v := app.termUI.termView(fp.Pane.ID)
 	if !v.isActive() {
 		t.Fatal("expected enterTerminalCopyMode to activate Copy Mode on floating popup")
 	}
 	app.Draw()
-	if !app.termView(fp.Pane.ID).isActive() {
+	if !app.termUI.termView(fp.Pane.ID).isActive() {
 		t.Fatal("floating popup termView was pruned across Draw()")
 	}
 	// Exit Copy Mode via handleKey('q').
 	app.handleKey(tcell.NewEventKey(tcell.KeyRune, "q", tcell.ModNone))
-	if app.termView(fp.Pane.ID).isActive() {
+	if app.termUI.termView(fp.Pane.ID).isActive() {
 		t.Fatal("expected 'q' in popup Copy Mode to return to live mode")
 	}
 	app.Draw()

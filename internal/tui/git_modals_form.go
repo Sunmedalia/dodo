@@ -10,7 +10,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
+func (c *gitController) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
+	a := c.a
 	fm := a.formModal
 	if fm == nil {
 		return false
@@ -53,15 +54,15 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 		return false
 	}
 	if !fm.rect.Contains(mx, my) {
-		a.closeFormModal()
+		c.closeFormModal()
 		return true
 	}
 	if fm.submitRect.Contains(mx, my) {
-		a.submitFormModal()
+		c.submitFormModal()
 		return true
 	}
 	if fm.cancelRect.Contains(mx, my) {
-		a.closeFormModal()
+		c.closeFormModal()
 		return true
 	}
 	for i := range fm.ExtraButtons {
@@ -127,7 +128,8 @@ func (a *App) handleFormModalMouse(e *tcell.EventMouse, pressed bool) bool {
 	return true
 }
 
-func (a *App) drawFormModal(screenW, screenH int) {
+func (c *gitController) drawFormModal(screenW, screenH int) {
+	a := c.a
 	fm := a.formModal
 	if fm == nil || screenW < 20 || screenH < 10 {
 		return
@@ -446,11 +448,12 @@ func (a *App) drawFormModal(screenW, screenH int) {
 
 // runCheckoutOpAsync runs an operation that may change HEAD or the working tree
 // inside BeginCheckoutOp, refreshes the review & invalidates PR/history caches.
-func (a *App) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label string, op func(ctx context.Context) error, onDone func(error)) {
+func (c *gitController) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label string, op func(ctx context.Context) error, onDone func(error)) {
+	a := c.a
 	if ws == nil {
 		return
 	}
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	finish, err := a.branchSyncPort().BeginCheckoutOp(root)
 	if err != nil {
 		a.Toast(err.Error())
@@ -473,8 +476,8 @@ func (a *App) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label strin
 			return
 		}
 		a.Post(func() {
-			a.invalidatePRDetails(root)
-			a.invalidateHistoryState(root)
+			c.invalidatePRDetails(root)
+			c.invalidateHistoryState(root)
 			if onDone != nil {
 				onDone(opErr)
 			}
@@ -482,7 +485,8 @@ func (a *App) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label strin
 	})
 }
 
-func (a *App) openCommitModal(ws *core.Workspace) {
+func (c *gitController) openCommitModal(ws *core.Workspace) {
+	a := c.a
 	if ws == nil {
 		return
 	}
@@ -496,7 +500,7 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 		}
 	}
 	sub := fmt.Sprintf("Branch: %s · %d staged file(s)", fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "detached"), stagedCount)
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       "Git Commit",
 		Subtitle:    sub,
 		SubmitLabel: "Commit",
@@ -511,9 +515,9 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 				msg += "\n\n" + body
 			}
 			amend := bools["amend"]
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitStagingPort()
-			a.runCheckoutOpAsync(ws, "", "Committing", func(ctx context.Context) error {
+			c.runCheckoutOpAsync(ws, "", "Committing", func(ctx context.Context) error {
 				return backend.Commit(ctx, root, msg, amend)
 			}, func(err error) {
 				if err != nil {
@@ -531,11 +535,12 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 	})
 }
 
-func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
+func (c *gitController) runGitSyncOp(ws *core.Workspace, kind string) {
+	a := c.a
 	if ws == nil {
 		return
 	}
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	backend := a.gitStagingPort()
 	switch kind {
 	case "fetch":
@@ -553,7 +558,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 				return
 			}
 			a.Post(func() {
-				a.invalidateHistoryState(root)
+				c.invalidateHistoryState(root)
 				if err != nil {
 					a.ToastError("Fetch failed: " + err.Error())
 				} else {
@@ -562,7 +567,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			})
 		})
 	case "pull":
-		a.runCheckoutOpAsync(ws, "", "Pulling (--ff-only)", func(ctx context.Context) error {
+		c.runCheckoutOpAsync(ws, "", "Pulling (--ff-only)", func(ctx context.Context) error {
 			_, err := backend.Pull(ctx, root)
 			return err
 		}, func(err error) {
@@ -578,7 +583,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			a.Toast("Branch switch in progress — wait before pushing")
 			return
 		}
-		if a.gitPushing != nil && a.gitPushing[root] {
+		if c.gitPushing != nil && c.gitPushing[root] {
 			a.Toast("A git push is already running for this checkout")
 			return
 		}
@@ -592,15 +597,15 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 		if setUpstream {
 			detail = fmt.Sprintf("Run `git push -u <remote> HEAD` for branch %s", fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "HEAD"))
 		}
-		a.openConfirmModal("Push to Remote?", detail, "Push now", func() {
-			if a.gitPushing != nil && a.gitPushing[root] {
+		a.modalCtrl.openConfirmModal("Push to Remote?", detail, "Push now", func() {
+			if c.gitPushing != nil && c.gitPushing[root] {
 				a.Toast("A git push is already running for this checkout")
 				return
 			}
-			if a.gitPushing == nil {
-				a.gitPushing = map[string]bool{}
+			if c.gitPushing == nil {
+				c.gitPushing = map[string]bool{}
 			}
-			a.gitPushing[root] = true
+			c.gitPushing[root] = true
 			a.Toast("Pushing to remote…")
 			a.spawnBG(func(bgCtx context.Context) {
 				ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
@@ -613,8 +618,8 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 					return
 				}
 				a.Post(func() {
-					delete(a.gitPushing, root)
-					a.invalidateHistoryState(root)
+					delete(c.gitPushing, root)
+					c.invalidateHistoryState(root)
 					if err != nil {
 						a.ToastError("Push failed: " + err.Error())
 					} else if setUpstream {

@@ -12,7 +12,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) arrow(collapsed bool) string {
+func (c *agentController) arrow(collapsed bool) string {
+	a := c.a
 	if a.ascii {
 		if collapsed {
 			return ">"
@@ -118,26 +119,28 @@ func tailByDisplayWidth(s string, maxW int) string {
 	return string(runes[start:])
 }
 
-func (a *App) renderLiveItemHeader(it core.TranscriptItem, w int, dur string) renderedLine {
+func (c *agentController) renderLiveItemHeader(it core.TranscriptItem, w int, dur string) renderedLine {
 	switch it.Kind {
 	case core.ItemThinking:
-		return a.renderThinkingHeaderLine(it, w, dur)
+		return c.renderThinkingHeaderLine(it, w, dur)
 	case core.ItemToolCall:
-		return a.renderToolItemHeaderLine(it, w, dur)
+		return c.renderToolItemHeaderLine(it, w, dur)
 	default:
 		return renderedLine{}
 	}
 }
 
-func (a *App) processDimStyle() tcell.Style {
+func (c *agentController) processDimStyle() tcell.Style {
+	a := c.a
 	if a.palette.NoColor {
 		return a.styles.Base.Dim(true)
 	}
 	return a.styles.Base.Foreground(a.palette.Disabled).Dim(true)
 }
 
-func (a *App) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
-	dimSt := a.processDimStyle()
+func (c *agentController) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
+	a := c.a
+	dimSt := c.processDimStyle()
 	if !it.Finished {
 		spin := spinnerGlyph(a.animFrame, a.ascii)
 		text := fitLabelASCII("  "+spin+" Thinking"+dur, w, a.ascii)
@@ -167,12 +170,13 @@ func (a *App) renderThinkingHeaderLine(it core.TranscriptItem, w int, dur string
 			}
 		}
 	} else {
-		header = "  " + a.arrow(false) + " " + baseLabel
+		header = "  " + c.arrow(false) + " " + baseLabel
 	}
 	return renderedLine{text: fitLabelASCII(header, w, a.ascii), style: dimSt}
 }
 
-func (a *App) renderToolItemHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
+func (c *agentController) renderToolItemHeaderLine(it core.TranscriptItem, w int, dur string) renderedLine {
+	a := c.a
 	icon, st := "  ● ", a.styles.Success
 	if a.ascii {
 		icon = "  * "
@@ -205,10 +209,11 @@ func (a *App) renderToolItemHeaderLine(it core.TranscriptItem, w int, dur string
 			inlineSummary = strings.TrimSpace(it.Summary)
 		}
 	}
-	return a.renderToolHeaderLine(icon, title, inlineSummary, dur, w, st)
+	return c.renderToolHeaderLine(icon, title, inlineSummary, dur, w, st)
 }
 
-func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, streaming bool) []renderedLine {
+func (c *agentController) transcriptRows(it core.TranscriptItem, w int, thinkMode string, streaming bool) []renderedLine {
+	a := c.a
 	var rows []renderedLine
 	add := func(text string, st tcell.Style) { rows = append(rows, renderedLine{text: text, style: st}) }
 	wrap := func(text, prefix string, st tcell.Style) {
@@ -297,9 +302,9 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 			ShowCodeLineNums: true,
 		})...)
 	case core.ItemThinking:
-		rows = append(rows, a.renderThinkingRows(it, w, thinkMode, dur, nil)...)
+		rows = append(rows, c.renderThinkingRows(it, w, thinkMode, dur, nil)...)
 	case core.ItemToolCall:
-		rows = append(rows, a.renderToolItemHeaderLine(it, w, dur))
+		rows = append(rows, c.renderToolItemHeaderLine(it, w, dur))
 		if it.Collapsed {
 			if it.ToolStatus != "done" || !exploration(it) || displayWidth(strings.TrimSpace(it.Summary)) > 36 {
 				if sum := strings.TrimSpace(it.Summary); sum != "" {
@@ -307,7 +312,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 					if a.ascii {
 						conn = "    `- "
 					}
-					sumSt := a.processDimStyle()
+					sumSt := c.processDimStyle()
 					if it.ToolStatus == "failed" {
 						sumSt = a.styles.Danger
 					}
@@ -318,7 +323,7 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 				}
 			}
 		} else {
-			rows = append(rows, a.renderToolBodyRows(it, w)...)
+			rows = append(rows, c.renderToolBodyRows(it, w)...)
 		}
 	case core.ItemSystem:
 		pfx := "· "
@@ -340,13 +345,14 @@ func (a *App) transcriptRows(it core.TranscriptItem, w int, thinkMode string, st
 	return rows
 }
 
-func (a *App) renderThinkingRows(it core.TranscriptItem, w int, thinkMode, dur string, state *streamingThinkingState) []renderedLine {
+func (c *agentController) renderThinkingRows(it core.TranscriptItem, w int, thinkMode, dur string, state *streamingThinkingState) []renderedLine {
+	a := c.a
 	bar := "    ┆ "
 	if a.ascii {
 		bar = "    | "
 	}
-	dimSt := a.processDimStyle()
-	rows := []renderedLine{a.renderThinkingHeaderLine(it, w, dur)}
+	dimSt := c.processDimStyle()
+	rows := []renderedLine{c.renderThinkingHeaderLine(it, w, dur)}
 	if !it.Collapsed && strings.TrimSpace(it.Text) != "" {
 		bodyLines := wrapThinkingIncremental(it.Text, max(1, w-displayWidth(bar)), state)
 		// During live streaming in stream_collapse mode (unless manually expanded),
@@ -374,7 +380,8 @@ func (a *App) renderThinkingRows(it core.TranscriptItem, w int, thinkMode, dur s
 	return rows
 }
 
-func (a *App) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w int, st tcell.Style) renderedLine {
+func (c *agentController) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w int, st tcell.Style) renderedLine {
+	a := c.a
 	baseTitle := title
 	addedStat, removedStat := "", ""
 	if m := toolDiffStatRe.FindStringSubmatch(title); len(m) == 4 {
@@ -425,7 +432,7 @@ func (a *App) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w i
 			styledRun{text: " " + removedStat, style: a.styles.Danger.Bold(true)},
 		)
 	}
-	quietSt := a.processDimStyle()
+	quietSt := c.processDimStyle()
 	if sumText != "" {
 		runs = append(runs, styledRun{text: sumText, style: quietSt})
 	}
@@ -436,7 +443,8 @@ func (a *App) renderToolHeaderLine(prefix, title, inlineSummary, dur string, w i
 }
 
 // Only the change marker needs color, even when the line wraps.
-func (a *App) agentDiffRuns(line string, base tcell.Style) []styledRun {
+func (c *agentController) agentDiffRuns(line string, base tcell.Style) []styledRun {
+	a := c.a
 	if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
 		return []styledRun{{text: line, style: base}}
 	}
@@ -477,7 +485,8 @@ func redundantArgKeys(toolName string, isDiff bool) map[string]bool {
 	return nil
 }
 
-func (a *App) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
+func (c *agentController) renderInlineDiffRows(rawLines []string, w int) []renderedLine {
+	a := c.a
 	firstConn, contConn := "    ⎿ ", "      "
 	if a.ascii {
 		firstConn, contConn = "    `- ", "       "

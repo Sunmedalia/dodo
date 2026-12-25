@@ -17,7 +17,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) handleTerminalSearchKey(tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
+func (c *termController) handleTerminalSearchKey(tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
+	a := c.a
 	switch name {
 	case "escape":
 		v.mode = termModeCopy
@@ -77,7 +78,7 @@ func generateHintLabels(n int) []string {
 	return out
 }
 
-func (a *App) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView) {
+func (c *termController) populateTerminalHints(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView) {
 	v.hints = nil
 	if tab == nil {
 		return
@@ -228,7 +229,8 @@ func resolveHintFilePath(raw, cwd, wsRoot string) string {
 	return ""
 }
 
-func (a *App) handleTerminalHintKey(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
+func (c *termController) handleTerminalHintKey(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
+	a := c.a
 	switch name {
 	case "escape", "ctrl+c":
 		v.exitToLive(tab)
@@ -281,22 +283,23 @@ func (a *App) handleTerminalHintKey(ws *core.Workspace, p *core.Pane, tab Termin
 			if picked.line > 0 {
 				ref = fmt.Sprintf("%s:%d", ref, picked.line)
 			}
-			a.sendRefToAgent(ws, ref)
+			a.filesCtrl.sendRefToAgent(ws, ref)
 			return
 		}
-		a.openFileAtLine(ws, picked.target, picked.line)
+		c.openFileAtLine(ws, picked.target, picked.line)
 	case termHintURL:
 		if sendToAgent {
-			a.copyToClipboardWithOSC52(picked.target, "Copied URL")
+			c.copyToClipboardWithOSC52(picked.target, "Copied URL")
 			return
 		}
-		a.openTerminalURL(picked.target)
+		c.openTerminalURL(picked.target)
 	}
 }
 
 // openFileAtLine opens path inside the workspace Files pane and jumps directly
 // to line (1-based) when line > 0.
-func (a *App) openFileAtLine(ws *core.Workspace, path string, line int) {
+func (c *termController) openFileAtLine(ws *core.Workspace, path string, line int) {
+	a := c.a
 	if ws == nil || strings.TrimSpace(path) == "" {
 		return
 	}
@@ -333,7 +336,8 @@ func (a *App) openFileAtLine(ws *core.Workspace, path string, line int) {
 	}
 }
 
-func (a *App) activeClientEnv(key string) string {
+func (ctrl *termController) activeClientEnv(key string) string {
+	a := ctrl.a
 	if a.mirror != nil {
 		if a.activeClientID != 0 {
 			if c := a.mirror.find(a.activeClientID); c != nil {
@@ -351,7 +355,8 @@ func (a *App) activeClientEnv(key string) string {
 	return os.Getenv(key)
 }
 
-func (a *App) openTerminalURL(rawURL string) {
+func (c *termController) openTerminalURL(rawURL string) {
+	a := c.a
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Scheme == "" {
 		a.Toast("Invalid URL")
@@ -363,12 +368,12 @@ func (a *App) openTerminalURL(rawURL string) {
 		return
 	}
 	cleanURL := u.String()
-	if a.activeClientEnv("SSH_TTY") != "" || a.activeClientEnv("SSH_CONNECTION") != "" {
-		a.copyToClipboardWithOSC52(cleanURL, "SSH session — copied URL to clipboard")
+	if c.activeClientEnv("SSH_TTY") != "" || c.activeClientEnv("SSH_CONNECTION") != "" {
+		c.copyToClipboardWithOSC52(cleanURL, "SSH session — copied URL to clipboard")
 		return
 	}
 	if err := launchExternalURL(cleanURL); err != nil {
-		a.copyToClipboardWithOSC52(cleanURL, "Copied URL (open failed)")
+		c.copyToClipboardWithOSC52(cleanURL, "Copied URL (open failed)")
 		return
 	}
 	a.Toast("Opened " + fitLabel(cleanURL, 48))
@@ -393,15 +398,17 @@ func launchExternalURL(rawURL string) error {
 
 // copyToClipboardWithOSC52 writes text to the local OS clipboard AND forwards
 // OSC 52 to standalone / all attached daemon clients.
-func (a *App) copyToClipboardWithOSC52(text, label string) {
+func (c *termController) copyToClipboardWithOSC52(text, label string) {
+	a := c.a
 	if text == "" {
 		return
 	}
 	a.copyToClipboard(text, label)
-	a.forwardOSC52ToClients(text)
+	c.forwardOSC52ToClients(text)
 }
 
-func (a *App) forwardOSC52ToClients(text string) {
+func (c *termController) forwardOSC52ToClients(text string) {
+	a := c.a
 	if text == "" {
 		return
 	}
@@ -421,7 +428,7 @@ func (a *App) HandleTermClipboard(text string) {
 		return
 	}
 	a.Post(func() {
-		a.copyToClipboardWithOSC52(text, "Synced terminal clipboard (OSC 52)")
+		a.termUI.copyToClipboardWithOSC52(text, "Synced terminal clipboard (OSC 52)")
 	})
 }
 

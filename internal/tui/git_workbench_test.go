@@ -18,7 +18,7 @@ func TestGitWorkbenchTabsPRStateFilterDiffAndSendToAgent(t *testing.T) {
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/wb")
 
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	openLC := st.listFor(gitservice.PRStateOpen)
 	openLC.fetched = true
 	openLC.items = []gitservice.PRSummary{
@@ -121,7 +121,7 @@ func TestGitWorkbenchIssuesTabLifecycleAndSendToAgent(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 150, 42)
 	ws := app.mgr.ActiveWorkspace()
 
-	ist := app.issueStateFor(ws.Root)
+	ist := app.gitCtrl.issueStateFor(ws.Root)
 	openLC := ist.listFor(gitservice.IssueStateOpen)
 	openLC.fetched = true
 	openLC.items = []gitservice.IssueSummary{
@@ -169,7 +169,7 @@ func TestGitWorkbenchIssuesTabLifecycleAndSendToAgent(t *testing.T) {
 	}
 
 	// Select #15 again and send to Agent ('A').
-	app.selectIssue(ws, v, 15)
+	app.gitCtrl.selectIssue(ws, v, 15)
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "A", tcell.ModNone))
 	agPane := ws.FindPaneByKind(core.PaneAgent)
 	if got := string(app.agentView(agPane.ID).input); !strings.Contains(got, "Issue #15") || !strings.Contains(got, "Support merged PRs and Issues") {
@@ -232,7 +232,7 @@ func TestFormModalValidationNavigationAndSubmit(t *testing.T) {
 	var gotTitle, gotBody, gotMethod string
 	var gotDraft bool
 
-	app.openFormModal(&FormModal{
+	app.gitCtrl.openFormModal(&FormModal{
 		Title:       "Test PR Form",
 		SubmitLabel: "Create",
 		Fields: []FormField{
@@ -357,10 +357,10 @@ func TestGitWorkbenchChangesStageUndoAcceptFilterAndASCII(t *testing.T) {
 	app.ascii = true
 	p := ws.FindPaneByKind(core.PaneDiff)
 	v := app.diffView(p.ID)
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	st.listFor(gitservice.PRStateOpen).fetched = true
 	st.details[prKey(0, "main")] = &prDetail{}
-	ist := app.issueStateFor(ws.Root)
+	ist := app.gitCtrl.issueStateFor(ws.Root)
 	ist.listFor(gitservice.IssueStateOpen).fetched = true
 	for _, tab := range []gitWorkbenchTab{gitTabChanges, gitTabPRs, gitTabIssues} {
 		v.tab = tab
@@ -421,7 +421,7 @@ func TestBottomBarBranchFollowsExternalGitSwitch(t *testing.T) {
 func TestPR29ReviewFixesFormModalDismissAndUTF8Truncate(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 120, 36)
 	canceled := false
-	app.openFormModal(&FormModal{
+	app.gitCtrl.openFormModal(&FormModal{
 		Title:    "Test Form",
 		Fields:   []FormField{newTextField("a", "A", "", "", false)},
 		OnCancel: func() { canceled = true },
@@ -429,7 +429,7 @@ func TestPR29ReviewFixesFormModalDismissAndUTF8Truncate(t *testing.T) {
 	if app.formModal == nil {
 		t.Fatal("expected formModal open")
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 	if app.formModal != nil || !canceled {
 		t.Fatalf("expected dismissAllModals to clear and cancel formModal, modal=%v canceled=%v", app.formModal, canceled)
 	}

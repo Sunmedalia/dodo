@@ -66,7 +66,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// releases from injecting ghost mouse releases into a terminal.
 	ws := vs.WS
 	if !anyPressed {
-		hoverDirty := a.handleAgentPasteHover(x, y)
+		hoverDirty := a.composerCtrl.handleAgentPasteHover(x, y)
 		if !shiftHeld && btns&ptyClickButtonsMask == 0 && prevBtns&ptyClickButtonsMask == 0 && ws != nil {
 			for _, id := range vs.LeafIDs {
 				p := a.workspaceQueryPort().WorkspacePane(ws, id)
@@ -205,11 +205,18 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 
 	// 3. Find pane under pointer (if any) and check whether click landed in its content area.
 	var hitPane *core.Pane
+	var hitPaneID int
+	var hitPaneKind core.PaneKind
 	var hitContent core.Rect
 	if ws != nil {
+		pq := paneQueryPort(a)
 		for _, id := range vs.LeafIDs {
-			if p := a.workspaceQueryPort().WorkspacePane(ws, id); p != nil && a.paneRect(p).Contains(x, y) {
+			if p := pq.WorkspacePane(ws, id); p != nil && a.paneRect(p).Contains(x, y) {
 				hitPane = p
+				hitPaneID = id
+				if sum, ok := pq.PaneSummary(id); ok {
+					hitPaneKind = sum.Kind
+				}
 				hitContent = a.paneContentRect(p)
 				break
 			}
@@ -217,26 +224,26 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	}
 
 	// 3.5 Ctrl/Meta+Click opens an OSC 8 hyperlink embedded at the clicked terminal cell.
-	if hitPane != nil && hitPane.Kind == core.PaneTerminal && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
-		v := a.termView(hitPane.ID)
+	if hitPane != nil && hitPaneKind == core.PaneTerminal && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+		v := a.termUI.termView(hitPaneID)
 		if tab := paneTerminalPort(hitPane); tab != nil && v.lastInnerRect.Contains(x, y) {
 			col := x - v.lastInnerRect.X
 			row := y - v.lastInnerRect.Y
 			if linkURL := tab.HyperlinkAt(col, row); linkURL != "" {
-				a.focusPane(hitPane.ID)
+				a.focusPane(hitPaneID)
 				a.SyncFocusWithActivePane()
-				a.openTerminalURL(linkURL)
+				a.termUI.openTerminalURL(linkURL)
 				return true
 			}
 		}
 	}
 
 	// 4. PTY mouse forwarding for Terminal content clicks (Shift bypasses to local drag-select).
-	if hitPane != nil && hitPane.Kind == core.PaneTerminal && hitContent.Contains(x, y) && !shiftHeld {
-		a.focusPane(hitPane.ID)
+	if hitPane != nil && hitPaneKind == core.PaneTerminal && hitContent.Contains(x, y) && !shiftHeld {
+		a.focusPane(hitPaneID)
 		a.SyncFocusWithActivePane()
 		if a.forwardPTYMouseToPane(hitPane, x, y, btns, prevBtns, mods) {
-			a.ptyMousePaneID = hitPane.ID
+			a.ptyMousePaneID = hitPaneID
 			a.ptyMouseClientID = a.activeClientID
 			return true
 		}
@@ -259,7 +266,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.lastPaneHeaderID = 0
 			a.focusPane(ph.paneID)
 			a.SyncFocusWithActivePane()
-			a.openRenamePaneModal(ph.paneID)
+			a.modalCtrl.openRenamePaneModal(ph.paneID)
 			return true
 		}
 		a.lastChromeAt = now
@@ -348,16 +355,16 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 	// (if the user releases without moving, matchedClick executes cleanly; if they
 	// drag, text is selected and copied on release without toggling underlying rows).
 	if hitPane != nil {
-		a.focusPane(hitPane.ID)
+		a.focusPane(hitPaneID)
 		a.SyncFocusWithActivePane()
 		if hasMatchedClick {
-			if hitPane.Kind == core.PaneAgent {
-				if av := a.agentViews[hitPane.ID]; av != nil && av.pastePreviewRect.Contains(x, y) {
+			if hitPaneKind == core.PaneAgent {
+				if av := a.agentViews[hitPaneID]; av != nil && av.pastePreviewRect.Contains(x, y) {
 					matchedClick.run(a)
 					return true
 				}
-			} else if hitPane.Kind == core.PaneGroup {
-				if gv := a.groupViews[hitPane.ID]; gv != nil && gv.pastePreviewRect.Contains(x, y) {
+			} else if hitPaneKind == core.PaneGroup {
+				if gv := a.groupViews[hitPaneID]; gv != nil && gv.pastePreviewRect.Contains(x, y) {
 					matchedClick.run(a)
 					return true
 				}
@@ -369,7 +376,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 				mc := matchedClick
 				selClick = func() { mc.run(a) }
 			}
-			a.beginPendingSelection(x, y, hitPane, hitContent, selClick)
+			a.beginPendingSelection(x, y, hitPaneID, hitPaneKind, hitContent, selClick)
 			return true
 		}
 		return true

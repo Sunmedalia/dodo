@@ -81,7 +81,8 @@ var inboxFilterKinds = []struct {
 // openInboxPane opens or focuses the Agent Inbox as its own workspace tab
 // (or focuses an existing Inbox pane in the current workspace), remembering
 // the previous tab so Esc returns cleanly.
-func (a *App) openInboxPane() {
+func (c *inboxController) openInboxPane() {
+	a := c.a
 	if a.navPort() == nil {
 		return
 	}
@@ -91,7 +92,7 @@ func (a *App) openInboxPane() {
 		a.viewTabID = targetTabID
 	}
 	if p != nil {
-		v := a.inboxView(p.ID)
+		v := a.inboxView(a.currentView().ActivePaneID)
 		if prevTabID != 0 {
 			v.returnTabID = prevTabID
 		}
@@ -99,13 +100,14 @@ func (a *App) openInboxPane() {
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
+func (c *inboxController) closeInboxPane(p *core.Pane, v *inboxPaneView) {
+	a := c.a
 	if p == nil || a.layoutPort() == nil || a.workspaceQueryPort() == nil {
 		return
 	}
 	vs := a.currentView()
 	if len(vs.LeafIDs) > 1 {
-		a.closePane(p.ID)
+		a.closePane(vs.ActivePaneID)
 		return
 	}
 	wsID, tabID := vs.WSID, vs.TabID
@@ -122,7 +124,8 @@ func (a *App) closeInboxPane(p *core.Pane, v *inboxPaneView) {
 	}
 }
 
-func (a *App) inboxAllNewestFirst() []inbox.Message {
+func (c *inboxController) inboxAllNewestFirst() []inbox.Message {
+	a := c.a
 	if a.inboxPort() == nil {
 		return nil
 	}
@@ -189,7 +192,8 @@ func findInboxMessageByID(msgs []inbox.Message, id uint64) (inbox.Message, bool)
 	return inbox.Message{}, false
 }
 
-func (a *App) inboxKindColor(kind string) tcell.Color {
+func (c *inboxController) inboxKindColor(kind string) tcell.Color {
+	a := c.a
 	switch kind {
 	case "permission":
 		return a.palette.Warning
@@ -227,7 +231,8 @@ func inboxRouteLabel(m inbox.Message) string {
 	return from + "→@" + m.To
 }
 
-func (a *App) inboxParticipantLabel(raw string) string {
+func (c *inboxController) inboxParticipantLabel(raw string) string {
+	a := c.a
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "agent"
@@ -238,15 +243,17 @@ func (a *App) inboxParticipantLabel(raw string) string {
 	return s
 }
 
-func (a *App) inboxRouteDisplay(m inbox.Message) string {
-	from := a.inboxParticipantLabel(m.From)
+func (c *inboxController) inboxRouteDisplay(m inbox.Message) string {
+	a := c.a
+	from := c.inboxParticipantLabel(m.From)
 	if m.IsBroadcast() {
 		return from
 	}
-	return from + a.arrowRight() + "@" + a.inboxParticipantLabel(m.To)
+	return from + a.arrowRight() + "@" + c.inboxParticipantLabel(m.To)
 }
 
-func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
+func (c *inboxController) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
+	a := c.a
 	if v == nil {
 		return
 	}
@@ -257,7 +264,8 @@ func (a *App) openInboxDetail(v *inboxPaneView, msg inbox.Message) {
 	v.detailScroll = 0
 }
 
-func (a *App) inboxPaneLabel(msg inbox.Message) string {
+func (c *inboxController) inboxPaneLabel(msg inbox.Message) string {
+	a := c.a
 	if msg.PaneID > 0 && a.workspaceQueryPort() != nil {
 		if ref := a.workspaceQueryPort().PaneRefByID(msg.PaneID); ref != "" {
 			return ref
@@ -275,7 +283,8 @@ func (a *App) inboxPaneLabel(msg inbox.Message) string {
 	return ""
 }
 
-func (a *App) jumpToInboxPane(msg inbox.Message) {
+func (c *inboxController) jumpToInboxPane(msg inbox.Message) {
+	a := c.a
 	if a.inboxPort() == nil || a.layoutPort() == nil {
 		return
 	}
@@ -287,17 +296,18 @@ func (a *App) jumpToInboxPane(msg inbox.Message) {
 		return
 	}
 	if a.focusNotificationPane(msg.PaneID) {
-		a.Toast(fmt.Sprintf("Focused %s [%s]", a.inboxPaneLabel(msg), msg.From))
+		a.Toast(fmt.Sprintf("Focused %s [%s]", c.inboxPaneLabel(msg), msg.From))
 		return
 	}
-	a.Toast(fmt.Sprintf("Source pane %s is no longer open", a.inboxPaneLabel(msg)))
+	a.Toast(fmt.Sprintf("Source pane %s is no longer open", c.inboxPaneLabel(msg)))
 }
 
-func (a *App) startInboxCompose(v *inboxPaneView, replyTo string) {
-	a.startInboxComposeReply(v, replyTo, 0)
+func (c *inboxController) startInboxCompose(v *inboxPaneView, replyTo string) {
+	c.startInboxComposeReply(v, replyTo, 0)
 }
 
-func (a *App) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID uint64) {
+func (c *inboxController) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID uint64) {
+	a := c.a
 	if v == nil {
 		return
 	}
@@ -323,7 +333,8 @@ func (a *App) startInboxComposeReply(v *inboxPaneView, replyTo string, replyToID
 	}
 }
 
-func (a *App) toggleInboxMessageRead(msg inbox.Message) {
+func (c *inboxController) toggleInboxMessageRead(msg inbox.Message) {
+	a := c.a
 	if a.inboxPort() == nil || msg.ID == 0 {
 		return
 	}
@@ -336,7 +347,8 @@ func (a *App) toggleInboxMessageRead(msg inbox.Message) {
 	}
 }
 
-func (a *App) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
+func (c *inboxController) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
+	a := c.a
 	if a.inboxPort() == nil || msg.ID == 0 {
 		return
 	}
@@ -352,11 +364,12 @@ func (a *App) deleteInboxMessage(v *inboxPaneView, msg inbox.Message) {
 	}
 }
 
-func (a *App) confirmClearInbox() {
+func (c *inboxController) confirmClearInbox() {
+	a := c.a
 	if a.inboxPort() == nil {
 		return
 	}
-	a.openConfirmModal(
+	a.modalCtrl.openConfirmModal(
 		"Clear Agent Inbox?",
 		"All messages in the shared inbox will be removed",
 		"Clear inbox",
@@ -367,7 +380,8 @@ func (a *App) confirmClearInbox() {
 	)
 }
 
-func (a *App) copyInboxMessage(msg inbox.Message) {
+func (c *inboxController) copyInboxMessage(msg inbox.Message) {
+	a := c.a
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[%s] %s", inboxRouteLabel(msg), msg.Summary())
 	if body := strings.TrimSpace(msg.Body); body != "" && body != strings.TrimSpace(msg.Title) {
@@ -377,7 +391,8 @@ func (a *App) copyInboxMessage(msg inbox.Message) {
 	a.copyToClipboard(sb.String(), fmt.Sprintf("message %s", msg.DisplayID()))
 }
 
-func (a *App) retryInboxScheduleNotification(msg inbox.Message) {
+func (c *inboxController) retryInboxScheduleNotification(msg inbox.Message) {
+	a := c.a
 	ip := a.inboxPort()
 	if ip == nil || msg.ID == 0 {
 		return
@@ -397,12 +412,14 @@ func (a *App) retryInboxScheduleNotification(msg inbox.Message) {
 	})
 }
 
-func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+func (c *inboxController) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := c.a
 	if p == nil {
 		return
 	}
-	v := a.inboxView(p.ID)
-	all := a.inboxAllNewestFirst()
+	paneID := p.ID
+	v := a.inboxView(paneID)
+	all := c.inboxAllNewestFirst()
 	unread := 0
 	for _, m := range all {
 		if !m.IsReadBy("human") {
@@ -442,14 +459,14 @@ func (a *App) drawInboxPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badge = "Esc clear"
 	}
 
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, true, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, true, paneID)
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}
 
 	if inDetail {
-		a.drawInboxDetailView(p, v, all, detailMsg, inner, focused)
+		c.drawInboxDetailView(paneID, v, all, detailMsg, inner, focused)
 	} else {
-		a.drawInboxListView(p, v, all, unread, inner, focused)
+		c.drawInboxListView(paneID, v, all, unread, inner, focused)
 	}
 }

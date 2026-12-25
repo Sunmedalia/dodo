@@ -108,11 +108,11 @@ func TestTUIWithFakePorts(t *testing.T) {
 	if app.mgr != nil {
 		t.Fatal("expected nil WorkspaceManager in pure fake-port test")
 	}
-	app.unarchiveGroup("g1")
+	app.modalCtrl.unarchiveGroup("g1")
 	if gp.unarchived != "g1" {
 		t.Fatalf("unarchived %q", gp.unarchived)
 	}
-	app.openGroupTopicModal("g1", "team")
+	app.modalCtrl.openGroupTopicModal("g1", "team")
 	if app.modal == nil || app.modal.Input != "old" || app.modal.OnSubmit == nil {
 		t.Fatal("expected topic editor prefilled from group port")
 	}
@@ -162,7 +162,7 @@ func TestWorkflowsPreferNarrowPorts(t *testing.T) {
 	messages := &fakeGroupPort{groups: map[string]group.Group{"g1": {ID: "g1", Name: "team"}}}
 	app := New(AppOptions{GroupMessaging: messages})
 	defer app.Close()
-	app.unarchiveGroup("g1")
+	app.modalCtrl.unarchiveGroup("g1")
 	if messages.unarchived != "g1" {
 		t.Fatal("standalone messaging port was bypassed")
 	}
@@ -173,18 +173,18 @@ func TestWorkflowsPreferNarrowPorts(t *testing.T) {
 	fallback := &fakeGroupPort{}
 	mixed := New(AppOptions{Groups: fallback, GroupQuery: query, GroupDispatches: dispatch, GroupMessaging: messages, Git: &fakeGitPort{}, GitPRs: pr})
 	defer mixed.Close()
-	mixed.openGroupTopicModal("g1", "team")
+	mixed.modalCtrl.openGroupTopicModal("g1", "team")
 	if mixed.modal == nil || mixed.modal.Input != "read from query" {
 		t.Fatal("topic did not use query port")
 	}
 	mixed.modal.OnSubmit("edited")
-	mixed.groupStop("g1", "round", "alias")
+	mixed.groupCtrl.groupStop("g1", "round", "alias")
 	if messages.updatedTopic != "edited" || dispatch.stopped != "g1" || fallback.updatedTopic != "" {
 		t.Fatal("group action bypassed injected port")
 	}
-	mixed.fetchPRDetail("/repo", "pr-7", 7)
+	mixed.gitCtrl.fetchPRDetail("/repo", "pr-7", 7)
 	drainOnePost(t, mixed)
-	if pr.number != 7 || mixed.prStateFor("/repo").details["pr-7"].pr == nil {
+	if pr.number != 7 || mixed.gitCtrl.prStateFor("/repo").details["pr-7"].pr == nil {
 		t.Fatal("PR details skipped injected GitPRPort")
 	}
 }

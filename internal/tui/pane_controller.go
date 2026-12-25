@@ -75,7 +75,7 @@ func (agentPaneController) ReconcileFocus(cur FocusTarget) FocusTarget {
 	return FocusAgentInput
 }
 func (agentPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawAgentPane(ws, p, r, focused)
+	a.agentCtrl.drawAgentPane(ws, p, r, focused)
 }
 func (agentPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleAgentWheel(a, p, w)
@@ -93,7 +93,7 @@ func (termPaneController) Kind() core.PaneKind                    { return core.
 func (termPaneController) DefaultFocus() FocusTarget              { return FocusTerminal }
 func (termPaneController) ReconcileFocus(FocusTarget) FocusTarget { return FocusTerminal }
 func (termPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawTerminalPane(ws, p, r, focused)
+	a.termUI.drawTerminalPane(ws, p, r, focused)
 }
 func (termPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleTermWheel(a, p, w)
@@ -106,7 +106,7 @@ func (diffPaneController) Kind() core.PaneKind                    { return core.
 func (diffPaneController) DefaultFocus() FocusTarget              { return FocusDiff }
 func (diffPaneController) ReconcileFocus(FocusTarget) FocusTarget { return FocusDiff }
 func (diffPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawDiffPane(ws, p, r, focused)
+	a.diffCtrl.drawDiffPane(ws, p, r, focused)
 }
 func (diffPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleDiffWheel(a, p, w)
@@ -119,7 +119,7 @@ func (filesPaneController) Kind() core.PaneKind                    { return core
 func (filesPaneController) DefaultFocus() FocusTarget              { return FocusFiles }
 func (filesPaneController) ReconcileFocus(FocusTarget) FocusTarget { return FocusFiles }
 func (filesPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawFilesPane(ws, p, r, focused)
+	a.filesCtrl.drawFilesPane(ws, p, r, focused)
 }
 func (filesPaneController) HandleWheel(a *App, ws *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleFilesWheel(a, ws, p, w)
@@ -132,7 +132,7 @@ func (configPaneController) Kind() core.PaneKind                    { return cor
 func (configPaneController) DefaultFocus() FocusTarget              { return FocusConfig }
 func (configPaneController) ReconcileFocus(FocusTarget) FocusTarget { return FocusConfig }
 func (configPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawConfigPane(ws, p, r, focused)
+	a.settingsCtrl.drawConfigPane(ws, p, r, focused)
 }
 func (configPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleConfigWheel(a, p, w)
@@ -145,7 +145,7 @@ func (inboxPaneController) Kind() core.PaneKind                    { return core
 func (inboxPaneController) DefaultFocus() FocusTarget              { return FocusInbox }
 func (inboxPaneController) ReconcileFocus(FocusTarget) FocusTarget { return FocusInbox }
 func (inboxPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawInboxPane(ws, p, r, focused)
+	a.inboxCtrl.drawInboxPane(ws, p, r, focused)
 }
 func (inboxPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleInboxWheel(a, p, w)
@@ -163,7 +163,7 @@ func (groupPaneController) ReconcileFocus(cur FocusTarget) FocusTarget {
 	return FocusGroupInput
 }
 func (groupPaneController) Draw(a *App, ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	a.drawGroupPane(ws, p, r, focused)
+	a.groupCtrl.drawGroupPane(ws, p, r, focused)
 }
 func (groupPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, w PaneWheelContext) {
 	handleGroupWheel(a, p, w)

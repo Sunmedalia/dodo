@@ -73,8 +73,9 @@ func resolveEditableProvider(c *config.NativeAgentConfig, pID string, fallbackCf
 	return cur
 }
 
-func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
-	navGlyph := a.navGlyph()
+func (c *settingsController) buildEndpointsConfigItems(v *configPaneView) []configItem {
+	a := c.a
+	navGlyph := c.navGlyph()
 	providers := a.cfg.NativeAgent.Providers
 	items := []configItem{
 		{
@@ -90,7 +91,7 @@ func (a *App) buildEndpointsConfigItems(v *configPaneView) []configItem {
 			},
 		},
 	}
-	items = append(items, a.secretPermissionItems(v)...)
+	items = append(items, c.secretPermissionItems(v)...)
 	for _, pid := range config.SortedProviderIDs(providers) {
 		pID := pid
 		pc := providers[pid]
@@ -155,7 +156,8 @@ func advancedProviderItem(v *configPaneView) configItem {
 	return configItem{id: "provider.advanced", category: "Providers", label: "Advanced", badge: badge, action: func() { v.current().advanced = !v.current().advanced }}
 }
 
-func (a *App) buildNewProviderConfigItems(v *configPaneView) []configItem {
+func (ctrl *settingsController) buildNewProviderConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
 	d := &v.newProvider
 	if d.kind == "" {
 		d.kind = "openai-chat"
@@ -189,7 +191,7 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView) []configItem {
 		createBadge, createStyle = "Enable HTTP", "warning"
 		createDetail = "Enable HTTP in Advanced"
 	} else if canCreate {
-		createBadge, createStyle = "Next "+a.navGlyph(), "success"
+		createBadge, createStyle = "Next "+ctrl.navGlyph(), "success"
 		createDetail = "Save & add models"
 	}
 
@@ -400,7 +402,8 @@ func (a *App) buildNewProviderConfigItems(v *configPaneView) []configItem {
 
 // The settings view has access to saved credentials. Resolve ambiguous
 // replacements here before writing the new default pair to disk.
-func (a *App) persistModelAvailabilityChange(change func(*config.NativeAgentConfig)) error {
+func (c *settingsController) persistModelAvailabilityChange(change func(*config.NativeAgentConfig)) error {
+	a := c.a
 	return a.persistNativeConfig(func(n *config.NativeAgentConfig) error {
 		previous := n.DefaultProvider
 		change(n)

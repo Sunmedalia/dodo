@@ -12,9 +12,9 @@ import (
 
 func TestGroupTimelinePaginationAndAnchorStability(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -76,10 +76,10 @@ func TestGroupTimelinePaginationAndAnchorStability(t *testing.T) {
 
 func TestGroupSearchSlashCommandAndBrowseShortcut(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -96,11 +96,11 @@ func TestGroupSearchSlashCommandAndBrowseShortcut(t *testing.T) {
 	// Autocomplete /search and press Enter.
 	v.input = []rune("/search")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	if v.acMode != "/" || len(v.acItems) != 1 || strings.TrimSpace(v.acItems[0].label) != "/search" {
 		t.Fatalf("expected /search autocomplete item, got mode=%q items=%+v", v.acMode, v.acItems)
 	}
-	a.handleGroupKey(nil, "enter")
+	a.groupCtrl.handleGroupKey(nil, "enter")
 	if a.modal == nil || !strings.Contains(a.modal.Title, "Search") {
 		t.Fatalf("expected search modal, got %+v", a.modal)
 	}
@@ -118,9 +118,9 @@ func TestGroupSearchSlashCommandAndBrowseShortcut(t *testing.T) {
 	}
 
 	// '/' shortcut in FocusGroupLog opens the search modal.
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.focus = FocusGroupLog
-	a.handleGroupKey(nil, "/")
+	a.groupCtrl.handleGroupKey(nil, "/")
 	if a.modal == nil || !strings.Contains(a.modal.Title, "Search") {
 		t.Fatalf("expected search modal from '/' shortcut, got %+v", a.modal)
 	}
@@ -128,9 +128,9 @@ func TestGroupSearchSlashCommandAndBrowseShortcut(t *testing.T) {
 
 func TestGroupMessageHeaderMenuActions(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -181,9 +181,9 @@ func TestGroupMessageHeaderMenuActions(t *testing.T) {
 
 func TestGroupLiveActivityAndRoundElapsedDisplay(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -222,9 +222,9 @@ func TestGroupLiveActivityAndRoundElapsedDisplay(t *testing.T) {
 			started: time.Now().Add(-5 * time.Second),
 		},
 	}
-	a.drawGroupScope(core.Rect{X: 0, Y: 0, W: 100, H: 1}, v, group.Group{Name: "general", Policy: group.DefaultPolicy()}, rows, core.Rect{}, 100)
-	a.drawGroupActivity(core.Rect{X: 0, Y: 1, W: 80, H: 1}, v.groupID, rows)
-	a.drawGroupMemberCard(0, 2, 30, 28, 3, 2, 5, v.groupID, rows[0])
+	a.groupCtrl.drawGroupScope(core.Rect{X: 0, Y: 0, W: 100, H: 1}, v, group.Group{Name: "general", Policy: group.DefaultPolicy()}, rows, core.Rect{}, 100)
+	a.groupCtrl.drawGroupActivity(core.Rect{X: 0, Y: 1, W: 80, H: 1}, v.groupID, rows)
+	a.groupCtrl.drawGroupMemberCard(0, 2, 30, 28, 3, 2, 5, v.groupID, rows[0])
 	scr.Show()
 	txt := screenText(scr)
 	if !strings.Contains(txt, "12s") || !strings.Contains(txt, "Decisions 1") {
@@ -240,9 +240,9 @@ func TestGroupLiveActivityAndRoundElapsedDisplay(t *testing.T) {
 
 func TestGroupTimelineClearRecoveryCacheRetentionTopAnchorAndArchiveShow(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -316,11 +316,11 @@ func TestGroupTimelineClearRecoveryCacheRetentionTopAnchorAndArchiveShow(t *test
 
 	// /archive show must keep archived groups visible when already enabled.
 	a.showArchivedGroups = true
-	a.handleGroupSlashCmd(p, v, "/archive", "show")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/archive", "show")
 	if !a.showArchivedGroups {
 		t.Fatal("expected /archive show to keep showArchivedGroups=true")
 	}
-	a.closeModalOrBack()
+	a.modalCtrl.closeModalOrBack()
 
 	// Timeline cache tracks Store.Version() and refreshes on mutation.
 	v1 := v.cacheVersion

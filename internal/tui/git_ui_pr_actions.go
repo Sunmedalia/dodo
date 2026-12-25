@@ -11,14 +11,15 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) checkoutPRAsync(ws *core.Workspace, number int) {
+func (c *gitController) checkoutPRAsync(ws *core.Workspace, number int) {
+	a := c.a
 	if ws == nil || number <= 0 {
 		return
 	}
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	backend := a.gitPRPort()
-	a.openConfirmModal(fmt.Sprintf("Checkout PR #%d?", number), fmt.Sprintf("Run `gh pr checkout %d` in %s", number, root), fmt.Sprintf("Checkout PR #%d", number), func() {
-		a.runCheckoutOpAsync(ws, "", fmt.Sprintf("Checking out PR #%d", number), func(ctx context.Context) error {
+	a.modalCtrl.openConfirmModal(fmt.Sprintf("Checkout PR #%d?", number), fmt.Sprintf("Run `gh pr checkout %d` in %s", number, root), fmt.Sprintf("Checkout PR #%d", number), func() {
+		c.runCheckoutOpAsync(ws, "", fmt.Sprintf("Checking out PR #%d", number), func(ctx context.Context) error {
 			return backend.CheckoutPullRequest(ctx, root, number)
 		}, func(err error) {
 			if err != nil {
@@ -30,7 +31,8 @@ func (a *App) checkoutPRAsync(ws *core.Workspace, number int) {
 	})
 }
 
-func (a *App) confirmTogglePRState(ws *core.Workspace, pr *gitservice.PullRequest) {
+func (c *gitController) confirmTogglePRState(ws *core.Workspace, pr *gitservice.PullRequest) {
+	a := c.a
 	if ws == nil || pr == nil {
 		return
 	}
@@ -46,10 +48,10 @@ func (a *App) confirmTogglePRState(ws *core.Workspace, pr *gitservice.PullReques
 		title = fmt.Sprintf("Close PR #%d?", pr.Number)
 		btn = fmt.Sprintf("Close #%d", pr.Number)
 	}
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	num := pr.Number
 	backend := a.gitPRPort()
-	a.openConfirmModal(title, pr.Title, btn, func() {
+	a.modalCtrl.openConfirmModal(title, pr.Title, btn, func() {
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 			defer cancel()
@@ -67,7 +69,7 @@ func (a *App) confirmTogglePRState(ws *core.Workspace, pr *gitservice.PullReques
 					a.ToastError("PR update failed: " + err.Error())
 					return
 				}
-				a.invalidateAllPRState(root)
+				c.invalidateAllPRState(root)
 				if closing {
 					a.ToastSuccess(fmt.Sprintf("Closed PR #%d", num))
 				} else {
@@ -78,7 +80,7 @@ func (a *App) confirmTogglePRState(ws *core.Workspace, pr *gitservice.PullReques
 	})
 }
 
-func (a *App) sendPRToAgent(pr *gitservice.PullRequest) {
+func (c *gitController) sendPRToAgent(pr *gitservice.PullRequest) {
 	if pr == nil {
 		return
 	}
@@ -92,7 +94,7 @@ func (a *App) sendPRToAgent(pr *gitservice.PullRequest) {
 		body = truncateRunes(body, 2000, "\n...(truncated)")
 		fmt.Fprintf(&sb, "\nDescription:\n%s\n", body)
 	}
-	a.prefillAgentComposer(sb.String(), fmt.Sprintf("Loaded PR #%d into Agent composer", pr.Number))
+	c.prefillAgentComposer(sb.String(), fmt.Sprintf("Loaded PR #%d into Agent composer", pr.Number))
 }
 
 func truncateRunes(s string, maxRunes int, suffix string) string {
@@ -104,8 +106,9 @@ func truncateRunes(s string, maxRunes int, suffix string) string {
 }
 
 // openPRByNumberModal asks for a PR number, reaching PRs beyond the loaded list.
-func (a *App) openPRByNumberModal(ws *core.Workspace, v *diffPaneView) {
-	a.openModal(&Modal{
+func (c *gitController) openPRByNumberModal(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Open Pull Request",
 		Placeholder: "PR number (e.g. 123)…",
 		Hint:        "Enter shows the PR in the Git Workbench · Esc cancels",
@@ -116,7 +119,7 @@ func (a *App) openPRByNumberModal(ws *core.Workspace, v *diffPaneView) {
 				return
 			}
 			v.prFocusList = false
-			a.selectPR(ws, v, n)
+			c.selectPR(ws, v, n)
 		},
 	})
 }
@@ -130,8 +133,10 @@ func humanEnum(s, def string) string {
 }
 
 // handlePRKey handles keys while the Git Workbench shows the PRs tab.
-func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey, name string) {
-	st := a.prStateFor(ws.Root)
+func (c *gitController) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey, name string) {
+	a := c.a
+	root := workspaceRootOf(a, ws)
+	st := c.prStateFor(root)
 	curState := gitservice.NormalizePRState(v.prState)
 	lc := st.listFor(curState)
 
@@ -141,13 +146,13 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			v.prSearchOn = false
 			v.prSearchQuery = ""
 			v.prSearchInput.Clear()
-			a.fetchPRListState(ws.Root, curState, lc.limit, "")
+			c.fetchPRListState(root, curState, lc.limit, "")
 		case "enter":
 			v.prSearchOn = false
 			v.prSearchQuery = strings.TrimSpace(v.prSearchInput.Value())
 			v.prListIdx = 0
 			v.prListScroll = 0
-			a.fetchPRListState(ws.Root, curState, lc.limit, v.prSearchQuery)
+			c.fetchPRListState(root, curState, lc.limit, v.prSearchQuery)
 		default:
 			_, _ = v.prSearchInput.HandleKey(e, name)
 		}
@@ -157,24 +162,24 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 		switch e.Str() {
 		case "1":
-			a.setWorkbenchTab(ws, v, gitTabChanges)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 			return
 		case "2":
-			a.setWorkbenchTab(ws, v, gitTabHistory)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabHistory)
 			return
 		case "3":
 			return
 		case "4", "i":
-			a.setWorkbenchTab(ws, v, gitTabIssues)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabIssues)
 			return
 		case "[":
-			a.setWorkbenchTab(ws, v, gitTabHistory)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabHistory)
 			return
 		case "]":
-			a.setWorkbenchTab(ws, v, gitTabIssues)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabIssues)
 			return
 		case "#":
-			a.openPRByNumberModal(ws, v)
+			c.openPRByNumberModal(ws, v)
 			return
 		case "/":
 			v.prSearchOn = true
@@ -188,52 +193,52 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 					break
 				}
 			}
-			a.switchPRStateFilter(ws, v, prStateTabs[nextIdx].state)
+			c.switchPRStateFilter(ws, v, prStateTabs[nextIdx].state)
 			return
 		case "C":
-			a.openCreatePRModal(ws)
+			c.openCreatePRModal(ws)
 			return
 		case "d":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
 				v.prShowDiff = !v.prShowDiff
 				v.prFocusList = false
 				if v.prShowDiff {
-					a.ensurePRDiff(ws.Root, d.pr.Number)
+					c.ensurePRDiff(root, d.pr.Number)
 				}
 			}
 			return
 		case "x":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-				a.checkoutPRAsync(ws, d.pr.Number)
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
+				c.checkoutPRAsync(ws, d.pr.Number)
 			}
 			return
 		case "M":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-				a.openMergePRModal(ws, d.pr)
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
+				c.openMergePRModal(ws, d.pr)
 			}
 			return
 		case "R":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-				a.openReviewPRModal(ws, d.pr)
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
+				c.openReviewPRModal(ws, d.pr)
 			}
 			return
 		case "a":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-				a.openCommentPRModal(ws, d.pr)
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
+				c.openCommentPRModal(ws, d.pr)
 			}
 			return
 		case "X":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-				a.confirmTogglePRState(ws, d.pr)
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
+				c.confirmTogglePRState(ws, d.pr)
 			}
 			return
 		case "A":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
-				a.sendPRToAgent(d.pr)
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
+				c.sendPRToAgent(d.pr)
 			}
 			return
 		case "y":
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil && d.pr.URL != "" {
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil && d.pr.URL != "" {
 				a.copyToClipboard(d.pr.URL, "PR URL")
 			}
 			return
@@ -245,16 +250,16 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		if v.prSearchQuery != "" {
 			v.prSearchQuery = ""
 			v.prSearchInput.Clear()
-			a.fetchPRListState(ws.Root, curState, lc.limit, "")
+			c.fetchPRListState(root, curState, lc.limit, "")
 			return
 		}
 		if v.prShowDiff {
 			v.prShowDiff = false
 			return
 		}
-		a.setWorkbenchTab(ws, v, gitTabChanges)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 	case "p":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 	case "tab":
 		v.prFocusList = !v.prFocusList
 	case "h", "left":
@@ -263,7 +268,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		v.prFocusList = false
 	case "enter":
 		if v.prFocusList && v.prListIdx >= 0 && v.prListIdx < len(lc.items) {
-			a.selectPR(ws, v, lc.items[v.prListIdx].Number)
+			c.selectPR(ws, v, lc.items[v.prListIdx].Number)
 			v.prFocusList = false
 		}
 	case "g":
@@ -274,7 +279,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 				v.prScroll += 10000
 			}
 		} else {
-			a.refreshPR(ws, v)
+			c.refreshPR(ws, v)
 			a.Toast("Refreshing pull requests…")
 		}
 	case "shift+g", "end":
@@ -294,7 +299,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			v.prListManualScroll = false
 			if v.prListIdx+1 < len(lc.items) {
 				v.prListIdx++
-				a.selectPR(ws, v, lc.items[v.prListIdx].Number)
+				c.selectPR(ws, v, lc.items[v.prListIdx].Number)
 			}
 		} else if v.prShowDiff {
 			v.prDiffScroll++
@@ -306,7 +311,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			v.prListManualScroll = false
 			if v.prListIdx > 0 {
 				v.prListIdx--
-				a.selectPR(ws, v, lc.items[v.prListIdx].Number)
+				c.selectPR(ws, v, lc.items[v.prListIdx].Number)
 			}
 		} else if v.prShowDiff {
 			v.prDiffScroll = max(0, v.prDiffScroll-1)
@@ -321,7 +326,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 		} else if len(lc.items) > 0 {
 			v.prListManualScroll = false
 			v.prListIdx = min(len(lc.items)-1, v.prListIdx+8)
-			a.selectPR(ws, v, lc.items[v.prListIdx].Number)
+			c.selectPR(ws, v, lc.items[v.prListIdx].Number)
 		}
 	case "pageup", "ctrl+u":
 		if v.prShowDiff {
@@ -330,25 +335,24 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			v.prScroll = max(0, v.prScroll-12)
 		} else if len(lc.items) > 0 {
 			v.prListIdx = max(0, v.prListIdx-8)
-			a.selectPR(ws, v, lc.items[v.prListIdx].Number)
+			c.selectPR(ws, v, lc.items[v.prListIdx].Number)
 		}
 	case "c":
 		if v.prNumber != 0 {
-			a.selectPR(ws, v, 0)
+			c.selectPR(ws, v, 0)
 		}
 	case "m":
 		if !lc.loading && len(lc.items) >= lc.limit {
-			a.fetchPRListState(ws.Root, curState, lc.limit+prPageSize, v.prSearchQuery)
+			c.fetchPRListState(root, curState, lc.limit+prPageSize, v.prSearchQuery)
 		}
 	case "w":
 		number := v.prNumber
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+		if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
 			number = d.pr.Number
 		} else if number == 0 {
 			a.Toast("No pull request loaded for this branch")
 			return
 		}
-		root := ws.Root
 		backend := a.gitPRPort()
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
@@ -369,7 +373,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			step = -1
 		}
 		if v.prShowDiff {
-			if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+			if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
 				if df := st.diffs[d.pr.Number]; df != nil && len(df.files) > 0 {
 					v.prDiffFileIdx = (v.prDiffFileIdx + step + len(df.files)) % len(df.files)
 					v.prDiffScroll = 0
@@ -381,7 +385,7 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			return
 		}
 		idx := -1
-		if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+		if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
 			for i, s := range lc.items {
 				if s.Number == d.pr.Number {
 					idx = i
@@ -393,13 +397,14 @@ func (a *App) handlePRKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey
 			next = len(lc.items) - 1
 		}
 		v.prListIdx = next
-		a.selectPR(ws, v, lc.items[next].Number)
+		c.selectPR(ws, v, lc.items[next].Number)
 	}
 }
 
 // drawReviewIssues lists changed files left out of the review (their baseline
 // could not be read safely) above the diff and returns the remaining area.
-func (a *App) drawReviewIssues(r core.Rect, issues []core.ReviewIssue) core.Rect {
+func (c *gitController) drawReviewIssues(r core.Rect, issues []core.ReviewIssue) core.Rect {
+	a := c.a
 	rows := min(len(issues), 3) + 1
 	if r.H-rows < 3 {
 		rows = 1

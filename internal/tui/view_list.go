@@ -233,7 +233,7 @@ func (a *App) drawTreeRows(v *viewTree, r core.Rect, rows []core.TreeRow, select
 			width := max(1, r.W-displayWidth(prefix)-1)
 			name := ent.Name
 			if filtered {
-				name = a.fitFilePath(name, width)
+				name = a.filesCtrl.fitFilePath(name, width)
 			} else {
 				name = a.fit(name, width)
 			}

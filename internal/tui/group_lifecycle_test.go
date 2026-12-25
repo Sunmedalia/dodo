@@ -63,7 +63,7 @@ func TestGroupEditMemberFormSpawnedAndAttached(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app.editGroupMember(mem)
+	app.groupCtrl.editGroupMember(mem)
 	fm := app.formModal
 	if fm == nil {
 		t.Fatal("expected editGroupMember to open FormModal")
@@ -109,7 +109,7 @@ func TestGroupEditMemberFormSpawnedAndAttached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.editGroupMember(att)
+	app.groupCtrl.editGroupMember(att)
 	for _, f := range app.formModal.Fields {
 		if f.Key == "model" || f.Key == "effort" || f.Key == "worktree" || f.Key == "apply" {
 			t.Fatalf("attached member edit form must not expose %q", f.Key)
@@ -123,21 +123,21 @@ func TestGroupArchiveSidebarSwitcherAndSlashAutocomplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.openGroupPaneWithID(g1.ID)
+	app.groupCtrl.openGroupPaneWithID(g1.ID)
 	ws := mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := app.groupView(p.ID)
+	v := app.groupCtrl.groupView(p.ID)
 
 	// Slash command autocomplete includes /presets and /archive.
 	v.input = []rune("/pre")
 	v.cursor = len(v.input)
-	app.updateGroupAutocomplete(ws, p, v)
+	app.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	if len(v.acItems) == 0 || !strings.HasPrefix(v.acItems[0].insert, "/presets") {
 		t.Fatalf("expected /presets autocomplete, got %+v", v.acItems)
 	}
 	v.input = []rune("/arc")
 	v.cursor = len(v.input)
-	app.updateGroupAutocomplete(ws, p, v)
+	app.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	if len(v.acItems) == 0 || !strings.HasPrefix(v.acItems[0].insert, "/archive") {
 		t.Fatalf("expected /archive autocomplete, got %+v", v.acItems)
 	}
@@ -147,16 +147,16 @@ func TestGroupArchiveSidebarSwitcherAndSlashAutocomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.groupList = sidebarGroupList{}
-	if entries := app.groupSidebarEntries(); len(entries) != 0 {
+	if entries := app.groupCtrl.groupSidebarEntries(); len(entries) != 0 {
 		t.Fatalf("expected archived group hidden from sidebar, got %+v", entries)
 	}
-	app.toggleShowArchivedGroups()
-	entries := app.groupSidebarEntries()
+	app.modalCtrl.toggleShowArchivedGroups()
+	entries := app.groupCtrl.groupSidebarEntries()
 	if len(entries) != 1 || !entries[0].groupArchived {
 		t.Fatalf("expected archived group visible when toggled, got %+v", entries)
 	}
 
-	app.openGroupSwitcherModal(p.ID)
+	app.modalCtrl.openGroupSwitcherModal(p.ID)
 	if app.modal == nil {
 		t.Fatal("expected switcher modal")
 	}
@@ -171,7 +171,7 @@ func TestGroupArchiveSidebarSwitcherAndSlashAutocomplete(t *testing.T) {
 	}
 
 	// Create modal offers presets.
-	app.openGroupCreateModal(p.ID)
+	app.modalCtrl.openGroupCreateModal(p.ID)
 	if app.formModal == nil {
 		t.Fatal("expected create group FormModal")
 	}

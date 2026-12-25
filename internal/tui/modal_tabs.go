@@ -10,15 +10,16 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) openWorkspaceTabsModal() {
-	a.openWorkspaceTabsPicker(nil)
+func (c *modalController) openWorkspaceTabsModal() {
+	c.openWorkspaceTabsPicker(nil)
 }
 
-func (a *App) openWorkspaceTabsDropdown(anchor core.Rect) {
-	a.openWorkspaceTabsPicker(&anchor)
+func (c *modalController) openWorkspaceTabsDropdown(anchor core.Rect) {
+	c.openWorkspaceTabsPicker(&anchor)
 }
 
-func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
+func (ctrl *modalController) openWorkspaceTabsPicker(anchor *core.Rect) {
+	a := ctrl.a
 	wsID, tabs := a.currentWorkspaceTabs()
 	items := make([]ModalItem, 0, len(tabs))
 	selected := 0
@@ -53,7 +54,7 @@ func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
 	if anchorCopy != nil {
 		title = "Tabs"
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Filter tabs…",
 		Hint:        "Click or Enter to switch · Alt+, / Alt+. cycle · Esc cancels",
@@ -66,12 +67,14 @@ func (a *App) openWorkspaceTabsPicker(anchor *core.Rect) {
 	})
 }
 
-func (a *App) openRenameTabModal() {
+func (c *modalController) openRenameTabModal() {
+	a := c.a
 	vs := a.currentView()
-	a.openRenameTabModalFor(vs.WSID, vs.TabID)
+	c.openRenameTabModalFor(vs.WSID, vs.TabID)
 }
 
-func (a *App) openRenameTabModalFor(wsID, tabID int) {
+func (c *modalController) openRenameTabModalFor(wsID, tabID int) {
+	a := c.a
 	current := ""
 	_, tabs := a.workspaceQueryPort().WorkspaceTabsFor(wsID, tabID)
 	for _, t := range tabs {
@@ -97,11 +100,12 @@ func (a *App) openRenameTabModalFor(wsID, tabID int) {
 		},
 	}
 	m.textInput.SetValueSelected(current)
-	a.openModal(m)
+	c.openModal(m)
 }
 
 // openRenamePaneModal renames a pane; an empty name restores its automatic title.
-func (a *App) openRenamePaneModal(paneID int) {
+func (c *modalController) openRenamePaneModal(paneID int) {
+	a := c.a
 	if paneID <= 0 {
 		return
 	}
@@ -125,11 +129,12 @@ func (a *App) openRenamePaneModal(paneID int) {
 		},
 	}
 	m.textInput.SetValueSelected(current)
-	a.openModal(m)
+	c.openModal(m)
 }
 
 // openRenameWorkspaceModal renames a workspace; an empty name restores the auto name.
-func (a *App) openRenameWorkspaceModal(wsID int) {
+func (c *modalController) openRenameWorkspaceModal(wsID int) {
+	a := c.a
 	current := ""
 	for _, ws := range a.workspaceQueryPort().Workspaces() {
 		if ws.ID == wsID {
@@ -147,23 +152,24 @@ func (a *App) openRenameWorkspaceModal(wsID int) {
 		},
 	}
 	m.textInput.SetValueSelected(current)
-	a.openModal(m)
+	c.openModal(m)
 }
 
-func (a *App) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
+func (c *modalController) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
+	a := c.a
 	anchorCopy := anchor
 	items := []ModalItem{
 		{
 			Label:  "Rename Tab…",
 			Detail: "Edit custom title for this tab",
-			Action: func() { a.openRenameTabModalFor(wsID, tabID) },
+			Action: func() { c.openRenameTabModalFor(wsID, tabID) },
 		},
 		{
 			Label:  "New Tab…",
 			Detail: "Open a new tab in this workspace",
 			Action: func() {
 				a.switchWorkspaceByID(wsID)
-				a.openNewTabPickerModal()
+				c.openNewTabPickerModal()
 			},
 		},
 	}
@@ -174,7 +180,7 @@ func (a *App) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
 			Action: func() { a.closeWorkspaceTab(wsID, tabID) },
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Tab Actions",
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -183,20 +189,21 @@ func (a *App) openTabContextMenu(anchor core.Rect, wsID, tabID int) {
 	})
 }
 
-func (a *App) openWorkspaceContextMenu(anchor core.Rect, wsID int) {
+func (c *modalController) openWorkspaceContextMenu(anchor core.Rect, wsID int) {
+	a := c.a
 	anchorCopy := anchor
 	items := []ModalItem{
 		{
 			Label:  "Rename Workspace…",
 			Detail: "Edit custom name for this workspace",
-			Action: func() { a.openRenameWorkspaceModal(wsID) },
+			Action: func() { c.openRenameWorkspaceModal(wsID) },
 		},
 		{
 			Label:  "New Tab…",
 			Detail: "Open a new tab in this workspace",
 			Action: func() {
 				a.switchWorkspaceByID(wsID)
-				a.openNewTabPickerModal()
+				c.openNewTabPickerModal()
 			},
 		},
 		{
@@ -205,7 +212,7 @@ func (a *App) openWorkspaceContextMenu(anchor core.Rect, wsID int) {
 			Action: func() { a.closeWorkspace(wsID) },
 		},
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Workspace Actions",
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -214,7 +221,8 @@ func (a *App) openWorkspaceContextMenu(anchor core.Rect, wsID int) {
 	})
 }
 
-func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hidden bool) {
+func (c *modalController) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hidden bool) {
+	a := c.a
 	anchorCopy := anchor
 	var items []ModalItem
 	if hidden {
@@ -254,7 +262,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 	items = append(items, ModalItem{
 		Label:  "Rename Pane…",
 		Detail: "Set or clear a custom title for this pane",
-		Action: func() { a.openRenamePaneModal(paneID) },
+		Action: func() { c.openRenamePaneModal(paneID) },
 	})
 	if a.workspaceQueryPort().CanClosePane(paneID) {
 		items = append(items, ModalItem{
@@ -263,7 +271,7 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 			Action: func() { a.closePane(paneID) },
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Pane Actions",
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -272,7 +280,8 @@ func (a *App) openPaneContextMenu(anchor core.Rect, wsID, tabID, paneID int, hid
 	})
 }
 
-func (a *App) openJumpPaneModal() {
+func (c *modalController) openJumpPaneModal() {
+	a := c.a
 	if a.workspaceQueryPort() == nil {
 		return
 	}
@@ -319,7 +328,7 @@ func (a *App) openJumpPaneModal() {
 		a.Toast("No panes available")
 		return
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Jump to Pane",
 		Placeholder: "Type pane ref (e.g. w1:t1:p2) or name…",
 		Filterable:  true,
@@ -327,7 +336,8 @@ func (a *App) openJumpPaneModal() {
 	})
 }
 
-func (a *App) openHiddenPanesModal() {
+func (c *modalController) openHiddenPanesModal() {
+	a := c.a
 	hidden := a.hiddenPanes()
 	if len(hidden) == 0 {
 		a.Toast("No hidden panes in this tab")
@@ -349,7 +359,7 @@ func (a *App) openHiddenPanesModal() {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Restore Hidden Pane",
 		Placeholder: "Filter…",
 		Hint:        "Enter restores to its previous slot · Esc cancels",
@@ -360,11 +370,11 @@ func (a *App) openHiddenPanesModal() {
 }
 
 // openConfirmModal asks before a destructive action. Extra items offer alternative actions.
-func (a *App) openConfirmModal(title, detail, yesLabel string, onYes func(), extra ...ModalItem) {
+func (c *modalController) openConfirmModal(title, detail, yesLabel string, onYes func(), extra ...ModalItem) {
 	items := []ModalItem{{Label: yesLabel, Detail: detail, Badge: "y", Action: onYes}}
 	items = append(items, extra...)
 	items = append(items, ModalItem{Label: "Cancel", Badge: "n", Action: func() {}})
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       title,
 		Placeholder: detail,
 		Hint:        "y / Enter confirm · n / Esc cancel",
@@ -376,11 +386,11 @@ func (a *App) openConfirmModal(title, detail, yesLabel string, onYes func(), ext
 
 // openConfirmDetailsModal asks before a destructive action while showing a
 // multi-line breakdown of the affected files/items above the confirm buttons.
-func (a *App) openConfirmDetailsModal(title string, bodyLines []string, yesLabel string, onYes func(), extra ...ModalItem) {
+func (c *modalController) openConfirmDetailsModal(title string, bodyLines []string, yesLabel string, onYes func(), extra ...ModalItem) {
 	items := []ModalItem{{Label: yesLabel, Badge: "y", Action: onYes}}
 	items = append(items, extra...)
 	items = append(items, ModalItem{Label: "Cancel", Badge: "n", Action: func() {}})
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       title,
 		BodyLines:   bodyLines,
 		Hint:        "y / Enter confirm · n / Esc cancel",
@@ -393,8 +403,8 @@ func (a *App) openConfirmDetailsModal(title string, bodyLines []string, yesLabel
 
 // openInfoModal displays a multi-line operation summary or diagnostic report
 // that can be dismissed with Enter, Esc, y, or n.
-func (a *App) openInfoModal(title string, bodyLines []string) {
-	a.openModal(&Modal{
+func (c *modalController) openInfoModal(title string, bodyLines []string) {
+	c.openModal(&Modal{
 		Title:     title,
 		BodyLines: bodyLines,
 		Hint:      "Enter / Esc close",
@@ -425,7 +435,8 @@ func paneKindLabel(kind core.PaneKind) string {
 	return string(kind)
 }
 
-func (a *App) openQuickOpenModal() {
+func (c *modalController) openQuickOpenModal() {
+	a := c.a
 	ws := a.currentWorkspace()
 	fc := workspaceFilesPort(ws)
 	if ws == nil || fc == nil {
@@ -454,7 +465,7 @@ func (a *App) openQuickOpenModal() {
 				fc := paneFilesCtrl(ws, fp)
 				fv := a.filesView(fp.ID)
 				a.focus = FocusFiles
-				a.openFileAsync(fc, fp.ID, r, func() {
+				a.filesCtrl.openFileAsync(fc, fp.ID, r, func() {
 					fv.focusTree = false
 					fv.codeLine = 0
 					fv.codeScroll = 0
@@ -464,7 +475,7 @@ func (a *App) openQuickOpenModal() {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Quick Open File (Read-Only)",
 		Placeholder: "Fuzzy filter workspace files" + a.ellipsis(),
 		Hint:        "Click or Enter opens file in Read-Only preview" + a.dotSep() + "Esc cancels",
@@ -475,7 +486,7 @@ func (a *App) openQuickOpenModal() {
 	})
 }
 
-func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(launchTool), hooked []launchTool) []ModalItem {
+func (c *modalController) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(launchTool), hooked []launchTool) []ModalItem {
 	choices := []struct {
 		label string
 		kind  core.PaneKind
@@ -507,7 +518,8 @@ func (a *App) paneTypePickerItems(onPick func(core.PaneKind), onLaunch func(laun
 
 const hookedLaunchToolsCacheTTL = 5 * time.Second
 
-func (a *App) invalidateHookedToolsCache() {
+func (c *modalController) invalidateHookedToolsCache() {
+	a := c.a
 	// Also invalidate in-flight probes, including hook changes that leave
 	// cfgRevision unchanged. Never offer a stale launch path while refreshing.
 	a.hookedProbe++
@@ -518,7 +530,8 @@ func (a *App) invalidateHookedToolsCache() {
 	a.hookedChecked = false
 }
 
-func (a *App) setHookedLaunchTools(root string, hooked []launchTool) {
+func (c *modalController) setHookedLaunchTools(root string, hooked []launchTool) {
+	a := c.a
 	a.hookedRoot = root
 	a.hookedTools = hooked
 	a.hookedCfgRev = a.cfgRevision
@@ -526,7 +539,8 @@ func (a *App) setHookedLaunchTools(root string, hooked []launchTool) {
 	a.hookedChecked = true
 }
 
-func (a *App) hookedLaunchToolsFresh(root string) ([]launchTool, bool) {
+func (c *modalController) hookedLaunchToolsFresh(root string) ([]launchTool, bool) {
+	a := c.a
 	if a.harnessDetectFn != nil {
 		return nil, false
 	}
@@ -536,11 +550,12 @@ func (a *App) hookedLaunchToolsFresh(root string) ([]launchTool, bool) {
 	return nil, false
 }
 
-func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch func(launchTool)) {
+func (c *modalController) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch func(launchTool)) {
+	a := c.a
 	root := a.activeWorkspaceRoot()
-	if cached, fresh := a.hookedLaunchToolsFresh(root); fresh {
-		m.Items = a.paneTypePickerItems(onPick, onLaunch, cached)
-		a.openModal(m)
+	if cached, fresh := c.hookedLaunchToolsFresh(root); fresh {
+		m.Items = c.paneTypePickerItems(onPick, onLaunch, cached)
+		c.openModal(m)
 		return
 	}
 	a.hookedProbe++
@@ -550,17 +565,17 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 	detect := a.harnessDetectFn
 	if !a.loopRunning.Load() {
 		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
-		a.setHookedLaunchTools(root, hooked)
-		m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
-		a.openModal(m)
+		c.setHookedLaunchTools(root, hooked)
+		m.Items = c.paneTypePickerItems(onPick, onLaunch, hooked)
+		c.openModal(m)
 		return
 	}
 	var cached []launchTool
 	if a.hookedRoot == root {
 		cached = a.hookedTools
 	}
-	m.Items = a.paneTypePickerItems(onPick, onLaunch, cached)
-	a.openModal(m)
+	m.Items = c.paneTypePickerItems(onPick, onLaunch, cached)
+	c.openModal(m)
 	clientID := a.activeClientID
 	a.spawnBG(func(ctx context.Context) {
 		hooked := probeHookedLaunchTools(root, extra, resolver, detect)
@@ -568,11 +583,11 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 			return
 		}
 		a.Post(func() {
-			a.runForModalClient(clientID, func() {
+			c.runForModalClient(clientID, func() {
 				if probe != a.hookedProbe || rev != a.cfgRevision || a.activeWorkspaceRoot() != root {
 					return
 				}
-				a.setHookedLaunchTools(root, hooked)
+				c.setHookedLaunchTools(root, hooked)
 				if a.modal != m {
 					return
 				}
@@ -580,7 +595,7 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 				if m.Selected >= 0 && m.Selected < len(m.Visible) {
 					selLabel = m.Visible[m.Selected].Label
 				}
-				m.Items = a.paneTypePickerItems(onPick, onLaunch, hooked)
+				m.Items = c.paneTypePickerItems(onPick, onLaunch, hooked)
 				m.refilter()
 				if selLabel != "" {
 					for i, it := range m.Visible {
@@ -595,10 +610,10 @@ func (a *App) openPaneTypePicker(m *Modal, onPick func(core.PaneKind), onLaunch 
 	})
 }
 
-func (a *App) openNewTabPickerModal() {
-	a.openNewTabPicker(nil)
+func (c *modalController) openNewTabPickerModal() {
+	c.openNewTabPicker(nil)
 }
 
-func (a *App) openNewTabDropdown(anchor core.Rect) {
-	a.openNewTabPicker(&anchor)
+func (c *modalController) openNewTabDropdown(anchor core.Rect) {
+	c.openNewTabPicker(&anchor)
 }

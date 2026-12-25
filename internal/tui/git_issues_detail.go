@@ -9,7 +9,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawIssueDetailPanel(ws *core.Workspace, r core.Rect, st *issueState, v *diffPaneView, focused bool, narrow bool) {
+func (c *gitController) drawIssueDetailPanel(ws *core.Workspace, r core.Rect, st *issueState, v *diffPaneView, focused bool, narrow bool) {
+	a := c.a
 	v.issueDetailRect = r
 	a.fill(r, a.styles.Base)
 	if r.W < 8 || r.H < 3 {
@@ -42,7 +43,7 @@ func (a *App) drawIssueDetailPanel(ws *core.Workspace, r core.Rect, st *issueSta
 			x += pw + 1
 		}
 		pill(" Comment ", a.styles.Surface.Foreground(a.palette.Accent), func() {
-			a.openCommentIssueModal(ws, iss)
+			c.openCommentIssueModal(ws, iss)
 		})
 		toggleLbl := " Close "
 		toggleSt := a.styles.Surface.Foreground(a.palette.Danger)
@@ -51,13 +52,13 @@ func (a *App) drawIssueDetailPanel(ws *core.Workspace, r core.Rect, st *issueSta
 			toggleSt = a.styles.Surface.Foreground(a.palette.Success)
 		}
 		pill(toggleLbl, toggleSt, func() {
-			a.confirmToggleIssueState(ws, iss)
+			c.confirmToggleIssueState(ws, iss)
 		})
 		pill(" Web ", a.styles.Surface.Foreground(a.palette.Muted), func() {
-			a.openIssueInBrowserAsync(ws.Root, iss.Number)
+			c.openIssueInBrowserAsync(workspaceRootOf(a, ws), iss.Number)
 		})
 		pill(" "+a.arrowRight()+"Agent ", a.styles.Surface.Foreground(a.palette.Info).Bold(true), func() {
-			a.sendIssueToAgent(iss)
+			c.sendIssueToAgent(iss)
 		})
 	} else {
 		a.put(x, r.Y, max(0, r.X+r.W-x-1), a.fit("Issue Detail", max(0, r.X+r.W-x-1)), a.styles.Raised.Foreground(a.palette.Muted))
@@ -84,7 +85,7 @@ func (a *App) drawIssueDetailPanel(ws *core.Workspace, r core.Rect, st *issueSta
 	if !loading && v.issueRowsCacheValid && v.issueRowsCacheKey == cacheKey {
 		rows = v.issueCachedRows
 	} else {
-		rows = a.buildIssueDetailRows(v.issueNumber, d, w, focused)
+		rows = c.buildIssueDetailRows(v.issueNumber, d, w, focused)
 		if !loading {
 			v.issueRowsCacheKey = cacheKey
 			v.issueCachedRows = rows
@@ -109,7 +110,8 @@ func (a *App) drawIssueDetailPanel(ws *core.Workspace, r core.Rect, st *issueSta
 	a.drawScrollbar(bodyR.X+bodyR.W-1, bodyR.Y, bodyR.H, total, v.issueScroll, bodyR.H)
 }
 
-func (a *App) buildIssueDetailRows(number int, d *issueDetail, w int, focused bool) []richDetailRow {
+func (c *gitController) buildIssueDetailRows(number int, d *issueDetail, w int, focused bool) []richDetailRow {
+	a := c.a
 	var rows []richDetailRow
 	addText := func(text string, style tcell.Style) {
 		rows = append(rows, richDetailRow{line: renderedLine{text: text, style: style}})

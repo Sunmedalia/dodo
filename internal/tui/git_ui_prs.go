@@ -12,7 +12,7 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) switchPRStateFilter(ws *core.Workspace, v *diffPaneView, state gitservice.PRState) {
+func (c *gitController) switchPRStateFilter(ws *core.Workspace, v *diffPaneView, state gitservice.PRState) {
 	state = gitservice.NormalizePRState(state)
 	if v.prState == state {
 		return
@@ -22,10 +22,11 @@ func (a *App) switchPRStateFilter(ws *core.Workspace, v *diffPaneView, state git
 	v.prListScroll = 0
 	v.prShowDiff = false
 	v.prAutoSelectFirst = true
-	a.ensurePR(ws, v)
+	c.ensurePR(ws, v)
 }
 
-func (a *App) prStateGlyph(state string, isDraft bool) (string, tcell.Style) {
+func (c *gitController) prStateGlyph(state string, isDraft bool) (string, tcell.Style) {
+	a := c.a
 	st := strings.ToUpper(state)
 	switch {
 	case isDraft && st == "OPEN":
@@ -51,7 +52,8 @@ func (a *App) prStateGlyph(state string, isDraft bool) (string, tcell.Style) {
 	}
 }
 
-func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, v *diffPaneView, focused bool) {
+func (c *gitController) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, v *diffPaneView, focused bool) {
+	a := c.a
 	v.prListRect = r
 	a.fill(r, a.styles.Surface)
 	if r.W < 6 || r.H < 2 {
@@ -83,7 +85,7 @@ func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, 
 		return
 	}
 
-	_, activeDetail := a.prSelection(ws, v)
+	_, activeDetail := c.prSelection(ws, v)
 	activeNum := v.prNumber
 	if activeDetail != nil && activeDetail.pr != nil {
 		activeNum = activeDetail.pr.Number
@@ -128,7 +130,7 @@ func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, 
 			h := min(perItem, r.Y+r.H-y)
 			a.fill(core.Rect{X: r.X, Y: y, W: contentW, H: h}, rowSt)
 		}
-		glyph, gSt := a.prStateGlyph(s.State, s.IsDraft)
+		glyph, gSt := c.prStateGlyph(s.State, s.IsDraft)
 		if selected {
 			gSt = rowSt.Foreground(gSt.GetForeground()).Bold(true)
 		}
@@ -167,7 +169,7 @@ func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, 
 		a.registerClick(core.Rect{X: r.X, Y: y, W: contentW, H: min(perItem, r.Y+r.H-y)}, func() {
 			v.prListIdx = capturedIdx
 			v.prFocusList = false
-			a.selectPR(ws, v, capturedNum)
+			c.selectPR(ws, v, capturedNum)
 		})
 		y += perItem
 	}
@@ -179,21 +181,22 @@ func (a *App) drawPRListPanel(ws *core.Workspace, r core.Rect, lc *prListCache, 
 			moreLbl := fmt.Sprintf("  %s Load %d more (m)", a.ellipsis(), prPageSize)
 			a.put(r.X+1, y, contentW-1, a.fit(moreLbl, contentW-1), a.styles.Surface.Foreground(a.palette.Accent))
 			a.registerClick(core.Rect{X: r.X, Y: y, W: contentW, H: 1}, func() {
-				a.fetchPRListState(ws.Root, gitservice.NormalizePRState(v.prState), lc.limit+prPageSize, v.prSearchQuery)
+				c.fetchPRListState(workspaceRootOf(a, ws), gitservice.NormalizePRState(v.prState), lc.limit+prPageSize, v.prSearchQuery)
 			})
 		}
 	}
 	a.drawScrollbar(r.X+r.W-1, r.Y+1, listH, len(lc.items), v.prListScroll, visibleItems)
 }
 
-func (a *App) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool, narrow bool) {
+func (c *gitController) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool, narrow bool) {
+	a := c.a
 	v.prDetailRect = r
 	a.fill(r, a.styles.Base)
 	if r.W < 8 || r.H < 3 {
 		return
 	}
 	branch := a.workspaceQueryPort().WorkspaceBranch(ws)
-	key, d := a.prSelection(ws, v)
+	key, d := c.prSelection(ws, v)
 
 	// Sub-header action bar for PR detail
 	hdrR := core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}
@@ -230,24 +233,24 @@ func (a *App) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView
 		pill(" Overview ", ovSt, func() { v.prShowDiff = false })
 		pill(fmt.Sprintf(" Files(%d) ", activePR.ChangedFiles), dfSt, func() {
 			v.prShowDiff = true
-			a.ensurePRDiff(ws.Root, activePR.Number)
+			c.ensurePRDiff(workspaceRootOf(a, ws), activePR.Number)
 		})
 		pill(" Checkout ", a.styles.Surface.Foreground(a.palette.Info), func() {
-			a.checkoutPRAsync(ws, activePR.Number)
+			c.checkoutPRAsync(ws, activePR.Number)
 		})
 		if strings.EqualFold(activePR.State, "OPEN") {
 			pill(" Merge ", a.styles.Surface.Foreground(a.palette.Success).Bold(true), func() {
-				a.openMergePRModal(ws, activePR)
+				c.openMergePRModal(ws, activePR)
 			})
 			pill(" Review ", a.styles.Surface.Foreground(a.palette.Accent), func() {
-				a.openReviewPRModal(ws, activePR)
+				c.openReviewPRModal(ws, activePR)
 			})
 		}
 		pill(" Comment ", a.styles.Surface.Foreground(a.palette.Muted), func() {
-			a.openCommentPRModal(ws, activePR)
+			c.openCommentPRModal(ws, activePR)
 		})
 		pill(" "+a.arrowRight()+"Agent ", a.styles.Surface.Foreground(a.palette.Info).Bold(true), func() {
-			a.sendPRToAgent(activePR)
+			c.sendPRToAgent(activePR)
 		})
 	} else {
 		lbl := "Current branch: " + fallback(branch, "(detached)")
@@ -264,7 +267,7 @@ func (a *App) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView
 
 	// PR Files / Diff sub-view
 	if v.prShowDiff && activePR != nil {
-		a.drawPRDiffSubView(ws, bodyR, activePR, v)
+		c.drawPRDiffSubView(ws, bodyR, activePR, v)
 		return
 	}
 
@@ -286,7 +289,7 @@ func (a *App) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView
 	if !loading && v.prRowsCacheValid && v.prRowsCacheKey == cacheKey {
 		rows = v.prCachedRows
 	} else {
-		rows = a.buildPRDetailRows(ws, v, d, branch, w, focused)
+		rows = c.buildPRDetailRows(ws, v, d, branch, w, focused)
 		if !loading {
 			v.prRowsCacheKey = cacheKey
 			v.prCachedRows = rows
@@ -314,7 +317,8 @@ func (a *App) drawPRDetailPanel(ws *core.Workspace, r core.Rect, v *diffPaneView
 	a.drawScrollbar(bodyR.X+bodyR.W-1, bodyR.Y, bodyR.H, total, v.prScroll, bodyR.H)
 }
 
-func (a *App) buildPRDetailRows(ws *core.Workspace, v *diffPaneView, d *prDetail, branch string, w int, focused bool) []richDetailRow {
+func (ctrl *gitController) buildPRDetailRows(ws *core.Workspace, v *diffPaneView, d *prDetail, branch string, w int, focused bool) []richDetailRow {
+	a := ctrl.a
 	var rows []richDetailRow
 	addText := func(text string, style tcell.Style, click func()) {
 		rows = append(rows, richDetailRow{line: renderedLine{text: text, style: style}, click: click})
@@ -339,7 +343,7 @@ func (a *App) buildPRDetailRows(ws *core.Workspace, v *diffPaneView, d *prDetail
 
 	if v.prNumber != 0 {
 		addText(a.arrowLeft()+" Back to current branch PR (c)", base.Foreground(a.palette.Accent), func() {
-			a.selectPR(ws, v, 0)
+			ctrl.selectPR(ws, v, 0)
 		})
 	}
 
@@ -499,8 +503,9 @@ func (a *App) buildPRDetailRows(ws *core.Workspace, v *diffPaneView, d *prDetail
 	return rows
 }
 
-func (a *App) drawPRDiffSubView(ws *core.Workspace, r core.Rect, pr *gitservice.PullRequest, v *diffPaneView) {
-	df := a.ensurePRDiff(ws.Root, pr.Number)
+func (c *gitController) drawPRDiffSubView(ws *core.Workspace, r core.Rect, pr *gitservice.PullRequest, v *diffPaneView) {
+	a := c.a
+	df := c.ensurePRDiff(workspaceRootOf(a, ws), pr.Number)
 	muted := a.styles.Base.Foreground(a.palette.Muted)
 	if df.loading {
 		a.put(r.X+2, r.Y+1, max(0, r.W-4), spinnerGlyph(a.animFrame, a.ascii)+fmt.Sprintf(" Loading diff for PR #%d", pr.Number)+a.ellipsis(), muted)
@@ -566,10 +571,11 @@ func (a *App) drawPRDiffSubView(ws *core.Workspace, r core.Rect, pr *gitservice.
 	g := a.glyphs()
 	a.put(diffR.X, diffR.Y, diffR.W, strings.Repeat(g.h, diffR.W), a.styles.Border)
 	contentR := core.Rect{X: diffR.X, Y: diffR.Y + 1, W: diffR.W, H: diffR.H - 1}
-	a.drawParsedPatchFile(contentR, df, v.prDiffFileIdx, &v.prDiffScroll)
+	c.drawParsedPatchFile(contentR, df, v.prDiffFileIdx, &v.prDiffScroll)
 }
 
-func (a *App) drawParsedPatchFile(r core.Rect, df *prDiffCache, fileIdx int, scroll *int) {
+func (c *gitController) drawParsedPatchFile(r core.Rect, df *prDiffCache, fileIdx int, scroll *int) {
+	a := c.a
 	if r.H <= 0 || r.W < 6 || df == nil || fileIdx < 0 || fileIdx >= len(df.files) {
 		return
 	}
@@ -624,21 +630,21 @@ func (a *App) drawParsedPatchFile(r core.Rect, df *prDiffCache, fileIdx int, scr
 						gutter:   fmt.Sprintf("%*d %s - ", numW, ln.OldNum, blank),
 						gutterSt: a.styles.DiffDel,
 						baseSt:   a.styles.DiffDel,
-						codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffDel, tcell.ColorDefault),
+						codeRuns: a.diffCtrl.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffDel, tcell.ColorDefault),
 					})
 				case gitservice.PatchLineAdd:
 					rows = append(rows, unifiedRow{
 						gutter:   fmt.Sprintf("%s %*d + ", blank, numW, ln.NewNum),
 						gutterSt: a.styles.DiffAdd,
 						baseSt:   a.styles.DiffAdd,
-						codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffAdd, tcell.ColorDefault),
+						codeRuns: a.diffCtrl.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.DiffAdd, tcell.ColorDefault),
 					})
 				default:
 					rows = append(rows, unifiedRow{
 						gutter:   fmt.Sprintf("%*d %*d   ", numW, ln.OldNum, numW, ln.NewNum),
 						gutterSt: a.styles.Base.Foreground(a.palette.Disabled),
 						baseSt:   a.styles.Base,
-						codeRuns: a.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.Base, tcell.ColorDefault),
+						codeRuns: a.diffCtrl.buildDiffCodeRuns(ln.Text, syn, nil, a.styles.Base, tcell.ColorDefault),
 					})
 				}
 			}

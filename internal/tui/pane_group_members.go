@@ -11,26 +11,29 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) jumpToLiveGroupMember(m group.Member) {
+func (c *groupController) jumpToLiveGroupMember(m group.Member) {
+	a := c.a
 	if m.PaneUID == "" {
 		a.Toast("@" + m.Alias + " has no bound pane")
 		return
 	}
-	if a.focusPaneByUID(m.PaneUID) && m.GroupID != "" {
+	if c.focusPaneByUID(m.PaneUID) && m.GroupID != "" {
 		a.paneReturn.groupID = m.GroupID
 		a.paneReturn.to = a.workspaceQueryPort().WorkerPaneID(m.PaneUID)
 	}
 }
 
-func (a *App) jumpToGroupMember(m group.Member) {
+func (c *groupController) jumpToGroupMember(m group.Member) {
+	a := c.a
 	if m.Status == "offline" || m.PaneUID == "" || m.PaneRef == "" || a.workspaceQueryPort().WorkerPaneID(m.PaneUID) == 0 {
-		a.reopenGroupMember(m, true)
+		c.reopenGroupMember(m, true)
 		return
 	}
-	a.jumpToLiveGroupMember(m)
+	c.jumpToLiveGroupMember(m)
 }
 
-func (a *App) wakeGroupMembers(groupID string, aliases []string) {
+func (c *groupController) wakeGroupMembers(groupID string, aliases []string) {
+	a := c.a
 	mp := a.groupMemberPort()
 	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
@@ -43,7 +46,7 @@ func (a *App) wakeGroupMembers(groupID string, aliases []string) {
 		return
 	}
 	a.groupWaking[groupID] = true
-	post := a.groupModalPostWithCleanup(func() {
+	post := a.modalCtrl.groupModalPostWithCleanup(func() {
 		delete(a.groupWaking, groupID)
 		a.groupList = sidebarGroupList{}
 	})
@@ -81,7 +84,8 @@ func (a *App) wakeGroupMembers(groupID string, aliases []string) {
 	})
 }
 
-func (a *App) hideGroupMembers(groupID string, aliases []string) {
+func (c *groupController) hideGroupMembers(groupID string, aliases []string) {
+	a := c.a
 	mp := a.groupMemberPort()
 	if mp == nil || strings.TrimSpace(groupID) == "" {
 		return
@@ -115,7 +119,8 @@ func (a *App) hideGroupMembers(groupID string, aliases []string) {
 	}
 }
 
-func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
+func (c *groupController) reopenGroupMember(m group.Member, focusPane bool) {
+	a := c.a
 	mp := a.groupMemberPort()
 	if mp == nil || m.GroupID == "" || (m.ID == "" && m.Alias == "") {
 		return
@@ -129,7 +134,7 @@ func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
 		h := true
 		forceHidden = &h
 	}
-	post := a.groupModalPost()
+	post := a.modalCtrl.groupModalPost()
 	a.Toast("Reopening @" + m.Alias + "…")
 	a.spawnBG(func(ctx context.Context) {
 		reopened, err := mp.ReopenGroupMember(ctx, m.GroupID, ref, forceHidden)
@@ -145,13 +150,14 @@ func (a *App) reopenGroupMember(m group.Member, focusPane bool) {
 				a.Toast("Reopened @" + reopened.Alias + " · group context on next request")
 			}
 			if focusPane {
-				a.jumpToLiveGroupMember(reopened)
+				c.jumpToLiveGroupMember(reopened)
 			}
 		})
 	})
 }
 
-func (a *App) hideGroupSession(id int, groupID string) {
+func (c *groupController) hideGroupSession(id int, groupID string) {
+	a := c.a
 	mp := a.groupMemberPort()
 	if mp == nil {
 		return
@@ -163,13 +169,14 @@ func (a *App) hideGroupSession(id int, groupID string) {
 	jump := a.paneReturn
 	a.paneReturn = notificationReturn{}
 	qp := a.groupQueryPort()
-	if jump.to != id || qp == nil || qp.GroupPaneID(jump.from) != groupID || !a.focusPaneByID(jump.from, jump.zoomed) {
-		a.openGroupPaneWithID(groupID)
+	if jump.to != id || qp == nil || qp.GroupPaneID(jump.from) != groupID || !a.agentCtrl.focusPaneByID(jump.from, jump.zoomed) {
+		c.openGroupPaneWithID(groupID)
 	}
 	a.Toast("Session hidden · still running")
 }
 
-func (a *App) focusPaneByUID(uid string) bool {
+func (c *groupController) focusPaneByUID(uid string) bool {
+	a := c.a
 	if a.workspaceQueryPort() == nil || strings.TrimSpace(uid) == "" {
 		return false
 	}
@@ -179,7 +186,7 @@ func (a *App) focusPaneByUID(uid string) bool {
 		a.Toast("Member pane is offline or closed")
 		return false
 	}
-	if a.focusPaneByID(id, false) {
+	if a.agentCtrl.focusPaneByID(id, false) {
 		a.rememberNotificationJump(from, id)
 		if from.ActivePaneID != id && a.groupQueryPort() != nil {
 			a.paneReturn.groupID = a.groupQueryPort().GroupPaneID(from.ActivePaneID)
@@ -306,13 +313,14 @@ func parseDecisionSlashArgs(arg string) (supersedeRefs []string, body string, er
 	return nil, "", nil
 }
 
-func (a *App) confirmClearGroup(id string) {
+func (c *groupController) confirmClearGroup(id string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	a.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
-		post := a.groupModalPost()
+	a.modalCtrl.openConfirmModal("Clear this group?", "Cancel dispatches, delete messages, and reset spawned member sessions.", "Clear history", func() {
+		post := a.modalCtrl.groupModalPost()
 		a.spawnBG(func(ctx context.Context) {
 			resetCount, err := a.groupMessagingPort().ClearGroup(ctx, id)
 			post(func() {

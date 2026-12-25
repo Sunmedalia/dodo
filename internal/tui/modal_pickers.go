@@ -10,7 +10,8 @@ import (
 	"dodo/internal/daemon"
 )
 
-func (a *App) openNewTabPicker(anchor *core.Rect) {
+func (ctrl *modalController) openNewTabPicker(anchor *core.Rect) {
+	a := ctrl.a
 	var anchorCopy *core.Rect
 	if anchor != nil {
 		c := *anchor
@@ -20,7 +21,7 @@ func (a *App) openNewTabPicker(anchor *core.Rect) {
 	if anchorCopy == nil {
 		title = "New Tab — Choose Pane Type"
 	}
-	a.openPaneTypePicker(&Modal{
+	ctrl.openPaneTypePicker(&Modal{
 		Title:       title,
 		Placeholder: "Select pane type…",
 		Hint:        "Click or Enter to open tab · Esc cancels",
@@ -33,19 +34,20 @@ func (a *App) openNewTabPicker(anchor *core.Rect) {
 	}, func(tool launchTool) { a.activateLaunch(tool, "") })
 }
 
-func (a *App) openSplitPickerModal(axis core.SplitAxis) {
-	a.openSplitPicker(axis, nil)
+func (c *modalController) openSplitPickerModal(axis core.SplitAxis) {
+	c.openSplitPicker(axis, nil)
 }
 
-func (a *App) openSplitDropdown(axis core.SplitAxis, anchor core.Rect) {
-	a.openSplitPicker(axis, &anchor)
+func (c *modalController) openSplitDropdown(axis core.SplitAxis, anchor core.Rect) {
+	c.openSplitPicker(axis, &anchor)
 }
 
 // splitPickerTitlePrefix starts every split picker title; the pane header
 // uses it to recognize an open split dropdown and render its pressed button.
 const splitPickerTitlePrefix = "Split "
 
-func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
+func (c *modalController) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
+	a := c.a
 	dirLbl := "Right"
 	if axis == core.SplitVertical {
 		dirLbl = "Down"
@@ -54,7 +56,7 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 	if anchor == nil {
 		title = splitPickerTitlePrefix + dirLbl + " — Choose Pane Type"
 	}
-	a.openPaneTypePicker(&Modal{
+	c.openPaneTypePicker(&Modal{
 		Title:       title,
 		Placeholder: "Select pane type…",
 		Hint:        "Click or Enter to split · Esc cancels",
@@ -65,7 +67,7 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 	}, func(kind core.PaneKind) {
 		wsID, tabID := a.viewScope()
 		p, _ := a.layoutPort().SplitActiveIn(wsID, tabID, axis, kind)
-		a.initConfigPane(p)
+		a.settingsCtrl.initConfigPane(p)
 		a.SyncFocusWithActivePane()
 	}, func(tool launchTool) {
 		wsID, tabID := a.viewScope()
@@ -77,8 +79,9 @@ func (a *App) openSplitPicker(axis core.SplitAxis, anchor *core.Rect) {
 	})
 }
 
-func (a *App) openNewWorkspaceModal() {
-	a.openModal(&Modal{
+func (ctrl *modalController) openNewWorkspaceModal() {
+	a := ctrl.a
+	ctrl.openModal(&Modal{
 		Title:       "New Workspace",
 		Placeholder: "Choose isolation mode" + a.ellipsis(),
 		Hint:        "Git Worktree isolates branch, files, terminal cwd & diff review",
@@ -90,7 +93,7 @@ func (a *App) openNewWorkspaceModal() {
 				Detail: "Create an isolated branch & directory under .worktrees/",
 				Badge:  "Recommended",
 				Action: func() {
-					a.openModal(&Modal{
+					ctrl.openModal(&Modal{
 						Title:       "Create Git Worktree",
 						Placeholder: "Branch / workspace name (e.g. fix-auth)…",
 						Hint:        "Enter creates worktree & opens Agent · Esc cancels",
@@ -154,21 +157,22 @@ func (a *App) openNewWorkspaceModal() {
 	})
 }
 
-func (a *App) openModelPickerModal() {
-	a.openModelPicker(nil)
+func (c *modalController) openModelPickerModal() {
+	c.openModelPicker(nil)
 }
 
-func (a *App) openModelDropdown(anchor core.Rect) {
-	a.openModelPicker(&anchor)
+func (c *modalController) openModelDropdown(anchor core.Rect) {
+	c.openModelPicker(&anchor)
 }
 
-func (a *App) openModelPicker(anchor *core.Rect) {
+func (ctrl *modalController) openModelPicker(anchor *core.Rect) {
+	a := ctrl.a
 	if len(a.cfg.NativeAgent.Providers) == 0 {
-		a.openNewProviderConfigPane()
+		a.settingsCtrl.openNewProviderConfigPane()
 		return
 	}
-	ag := a.activeAgent()
-	choices, selected, activePID := a.buildModelChoices(ag)
+	ag := ctrl.activeAgent()
+	choices, selected, activePID := a.settingsCtrl.buildModelChoices(ag)
 	items := make([]ModalItem, 0, len(choices)+3)
 	for _, c := range choices {
 		items = append(items, c.toModalItem())
@@ -178,7 +182,7 @@ func (a *App) openModelPicker(anchor *core.Rect) {
 		c := *anchor
 		anchorCopy = &c
 	}
-	enabledProviders := a.enabledProviderIDs()
+	enabledProviders := ctrl.enabledProviderIDs()
 	if len(enabledProviders) > 0 {
 		targetPID := activePID
 		if targetPID == "" {
@@ -190,10 +194,10 @@ func (a *App) openModelPicker(anchor *core.Rect) {
 			Badge:  "Add",
 			Action: func() {
 				if len(enabledProviders) == 1 {
-					a.openAddModelConfigPane(enabledProviders[0])
+					a.settingsCtrl.openAddModelConfigPane(enabledProviders[0])
 					return
 				}
-				a.openAddModelProviderPicker(targetPID)
+				ctrl.openAddModelProviderPicker(targetPID)
 			},
 		})
 	}
@@ -202,13 +206,13 @@ func (a *App) openModelPicker(anchor *core.Rect) {
 			Label:  "+ Add Provider…",
 			Detail: "Set protocol, endpoint and credentials",
 			Badge:  "New",
-			Action: a.openNewProviderConfigPane,
+			Action: a.settingsCtrl.openNewProviderConfigPane,
 		},
 		ModalItem{
 			Label:  "Manage Models & Providers…",
 			Detail: "Open Settings → Providers",
 			Badge:  "Settings",
-			Action: a.openModelsConfigPane,
+			Action: a.settingsCtrl.openModelsConfigPane,
 		},
 	)
 	title := "Select Model"
@@ -219,7 +223,7 @@ func (a *App) openModelPicker(anchor *core.Rect) {
 	if len(choices) == 0 {
 		hint = "No models configured yet · Add a Provider and Model to start"
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Search models…",
 		Hint:        hint,
@@ -232,8 +236,9 @@ func (a *App) openModelPicker(anchor *core.Rect) {
 	})
 }
 
-func (a *App) openAPIKeyModal() {
-	infos := a.collectAPIKeyChoices()
+func (c *modalController) openAPIKeyModal() {
+	a := c.a
+	infos := a.settingsCtrl.collectAPIKeyChoices()
 	items := make([]ModalItem, 0, len(infos)+1)
 	for _, info := range infos {
 		pID := info.providerID
@@ -242,7 +247,7 @@ func (a *App) openAPIKeyModal() {
 			Detail: info.detail,
 			Badge:  info.badge,
 			Action: func() {
-				a.openModal(&Modal{
+				c.openModal(&Modal{
 					Title:       "Set API Key for " + pID,
 					Placeholder: "Paste API key (empty clears saved key)…",
 					Hint:        "Saved securely to 0600 secret store & hot-applied · Esc cancels",
@@ -274,9 +279,9 @@ func (a *App) openAPIKeyModal() {
 		Label:  "+ Add Provider…",
 		Detail: "Set protocol, endpoint and credentials",
 		Badge:  "New",
-		Action: a.openNewProviderConfigPane,
+		Action: a.settingsCtrl.openNewProviderConfigPane,
 	})
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Configure Provider API Key",
 		Placeholder: "Select provider…",
 		Filterable:  true,
@@ -285,7 +290,8 @@ func (a *App) openAPIKeyModal() {
 	})
 }
 
-func (a *App) openThemePickerModal() {
+func (ctrl *modalController) openThemePickerModal() {
+	a := ctrl.a
 	active := a.activeThemeName()
 	presets := config.AllThemePresets(a.cfg.FilePath)
 	choices := selectableThemes(presets, active)
@@ -296,7 +302,7 @@ func (a *App) openThemePickerModal() {
 	for i, p := range choices {
 		name := p.Theme.Name
 		byKey[strings.ToLower(name)] = p
-		c := a.themeChoice(p, active)
+		c := a.settingsCtrl.themeChoice(p, active)
 		if c.active {
 			selected = i
 		}
@@ -305,7 +311,7 @@ func (a *App) openThemePickerModal() {
 		item.Action = func() { committed = true; c.action() }
 		items = append(items, item)
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       "Switch Theme",
 		Placeholder: "Search themes and modes…",
 		Hint:        "↑/↓ live preview · * active · Enter save · Esc restore",
@@ -330,7 +336,8 @@ func (a *App) openThemePickerModal() {
 	})
 }
 
-func (a *App) paletteScriptItems() []ModalItem {
+func (c *modalController) paletteScriptItems() []ModalItem {
+	a := c.a
 	ws := a.currentWorkspace()
 	if ws == nil {
 		return nil
@@ -352,14 +359,15 @@ func (a *App) paletteScriptItems() []ModalItem {
 			Badge:  sc.Mode,
 			Value:  "script:" + sc.Name,
 			Action: func() {
-				a.runProjectScriptInTUI(ws.ScopeRef(), sc, false)
+				c.runProjectScriptInTUI(ws.ScopeRef(), sc, false)
 			},
 		})
 	}
 	return out
 }
 
-func (a *App) openProjectScriptsModal() {
+func (c *modalController) openProjectScriptsModal() {
+	a := c.a
 	ws := a.currentWorkspace()
 	if ws == nil {
 		a.Toast("No active workspace")
@@ -396,19 +404,19 @@ func (a *App) openProjectScriptsModal() {
 			Value:  sc.Name,
 			Action: func() {
 				if !sc.Trusted {
-					a.openConfirmModal(
+					c.openConfirmModal(
 						fmt.Sprintf("Run script %q?", sc.Name),
 						fmt.Sprintf("Workspace is not trusted. Run %q (%s)?", sc.Cmd, sc.Source),
 						"Run once",
-						func() { a.runProjectScriptInTUI(wsRef, sc, true) },
+						func() { c.runProjectScriptInTUI(wsRef, sc, true) },
 					)
 					return
 				}
-				a.runProjectScriptInTUI(wsRef, sc, false)
+				c.runProjectScriptInTUI(wsRef, sc, false)
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Project Scripts",
 		Placeholder: "Filter scripts…",
 		Hint:        "Enter runs in managed terminal / popup · config scripts override discovered scripts",
@@ -418,7 +426,8 @@ func (a *App) openProjectScriptsModal() {
 	})
 }
 
-func (a *App) runProjectScriptInTUI(wsRef string, sc daemon.MuxScriptInfo, allowUntrusted bool) {
+func (c *modalController) runProjectScriptInTUI(wsRef string, sc daemon.MuxScriptInfo, allowUntrusted bool) {
+	a := c.a
 	allowDisc := true
 	resp, err := a.wsOpsPort().RunProjectScript(context.Background(), daemon.MuxRunScriptRequest{
 		Workspace:         wsRef,

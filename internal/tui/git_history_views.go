@@ -10,7 +10,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Revision, v *diffPaneView, focused bool, narrow bool) {
+func (c *gitController) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Revision, v *diffPaneView, focused bool, narrow bool) {
+	a := c.a
 	if r.W < 8 || r.H < 4 {
 		return
 	}
@@ -127,7 +128,7 @@ func (a *App) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Re
 	}
 
 	cf := rv.Files[v.histFileIdx]
-	cc := a.ensureCommitComparison(ws.Root, rv.Hash, cf)
+	cc := c.ensureCommitComparison(workspaceRootOf(a, ws), rv.Hash, cf)
 	if cc.loading {
 		a.put(contentR.X+2, contentR.Y, max(0, contentR.W-4), spinnerGlyph(a.animFrame, a.ascii)+" Loading diff for "+cf.Path+a.ellipsis(), a.styles.Base.Foreground(a.palette.Muted))
 		return
@@ -144,13 +145,14 @@ func (a *App) drawCommitDetail(ws *core.Workspace, r core.Rect, rv gitservice.Re
 		a.put(contentR.X+2, contentR.Y, max(0, contentR.W-4), "(no textual diff in this file)", a.styles.Base.Foreground(a.palette.Muted))
 		return
 	}
-	a.drawReadOnlyReviewFileDiff(contentR, cc, &v.histDiffScr, v.sideBySide)
+	c.drawReadOnlyReviewFileDiff(contentR, cc, &v.histDiffScr, v.sideBySide)
 }
 
 // drawReadOnlyReviewFileDiff renders a syntax-highlighted unified or split diff
 // for a historical commit file without Accept/Reject controls, caching syntax
 // spans and built rows per (split, palette, ascii) so redraws stay O(viewportH).
-func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, scroll *int, wantSplit bool) {
+func (c *gitController) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, scroll *int, wantSplit bool) {
+	a := c.a
 	f := cc.file
 	split := wantSplit && r.W >= 44
 	key := commitDiffRowsKey{split: split, palette: a.palette, ascii: a.ascii}
@@ -190,9 +192,9 @@ func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, sc
 						if dr.Removed {
 							sr.leftSt = a.styles.DiffDel
 							sr.leftGutterSt = a.styles.DiffDel
-							sr.leftRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
+							sr.leftRuns = a.diffCtrl.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
 						} else {
-							sr.leftRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), nil, a.styles.Base, tcell.ColorDefault)
+							sr.leftRuns = a.diffCtrl.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), nil, a.styles.Base, tcell.ColorDefault)
 						}
 					}
 					if dr.NewNum > 0 {
@@ -200,9 +202,9 @@ func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, sc
 						if dr.Added {
 							sr.rightSt = a.styles.DiffAdd
 							sr.rightGutterSt = a.styles.DiffAdd
-							sr.rightRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
+							sr.rightRuns = a.diffCtrl.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
 						} else {
-							sr.rightRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
+							sr.rightRuns = a.diffCtrl.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
 						}
 					}
 					rows = append(rows, sr)
@@ -224,7 +226,7 @@ func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, sc
 							gutter:   fmt.Sprintf("%*d %s - ", numW, dr.OldNum, blank),
 							gutterSt: a.styles.DiffDel,
 							baseSt:   a.styles.DiffDel,
-							codeRuns: a.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG),
+							codeRuns: a.diffCtrl.buildDiffCodeRuns(dr.OldLine, synAt(cc.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG),
 						})
 					}
 					if dr.Added {
@@ -232,7 +234,7 @@ func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, sc
 							gutter:   fmt.Sprintf("%s %*d + ", blank, numW, dr.NewNum),
 							gutterSt: a.styles.DiffAdd,
 							baseSt:   a.styles.DiffAdd,
-							codeRuns: a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG),
+							codeRuns: a.diffCtrl.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG),
 						})
 					}
 					if !dr.Removed && !dr.Added {
@@ -240,7 +242,7 @@ func (a *App) drawReadOnlyReviewFileDiff(r core.Rect, cc *commitCompareCache, sc
 							gutter:   fmt.Sprintf("%*d %*d   ", numW, dr.OldNum, numW, dr.NewNum),
 							gutterSt: a.styles.Base.Foreground(a.palette.Disabled),
 							baseSt:   a.styles.Base,
-							codeRuns: a.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault),
+							codeRuns: a.diffCtrl.buildDiffCodeRuns(dr.NewLine, synAt(cc.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault),
 						})
 					}
 				}
@@ -334,7 +336,8 @@ func filterBranches(branches []gitservice.Branch, query string) []gitservice.Bra
 	return out
 }
 
-func (a *App) drawHistoryBranches(ws *core.Workspace, r core.Rect, st *gitHistoryState, v *diffPaneView, focused bool) {
+func (c *gitController) drawHistoryBranches(ws *core.Workspace, r core.Rect, st *gitHistoryState, v *diffPaneView, focused bool) {
+	a := c.a
 	v.histListRect = r
 	muted := a.styles.Base.Foreground(a.palette.Muted)
 	if !st.branchesFetched && st.branchesLoading {
@@ -415,7 +418,8 @@ func (a *App) drawHistoryBranches(ws *core.Workspace, r core.Rect, st *gitHistor
 		branchCopy := b
 		a.registerClick(rowR, func() {
 			if v.histBranchIdx == bi && !branchCopy.Remote && !branchCopy.Current {
-				a.confirmSwitchBranch(ws.ID, ws.Root, branchCopy)
+				wsInfo := workspaceBranchSummary(a, ws)
+				c.confirmSwitchBranch(wsInfo.WorkspaceID, wsInfo.Root, branchCopy)
 			}
 			v.histBranchIdx = bi
 		})
@@ -423,7 +427,8 @@ func (a *App) drawHistoryBranches(ws *core.Workspace, r core.Rect, st *gitHistor
 	a.drawScrollbar(r.X+r.W-1, r.Y, rowsH, len(branches), v.histBranchScr, rowsH)
 }
 
-func (a *App) drawHistoryStashes(ws *core.Workspace, r core.Rect, st *gitHistoryState, v *diffPaneView, focused bool) {
+func (c *gitController) drawHistoryStashes(ws *core.Workspace, r core.Rect, st *gitHistoryState, v *diffPaneView, focused bool) {
+	a := c.a
 	v.histListRect = r
 	muted := a.styles.Base.Foreground(a.palette.Muted)
 	if !st.stashesFetched && st.stashesLoading {

@@ -189,3 +189,75 @@ func compatHostLife(mgr *core.WorkspaceManager) HostLifecyclePort {
 	}
 	return mgr
 }
+
+func paneAgentPort(p *core.Pane) AgentPanePort {
+	if p == nil || p.Agent == nil {
+		return nil
+	}
+	return p.Agent
+}
+
+func workspacePrimaryAgentPort(ws *core.Workspace) AgentPanePort {
+	if ws == nil {
+		return nil
+	}
+	ag := ws.PrimaryAgent()
+	if ag == nil {
+		return nil
+	}
+	return ag
+}
+
+func paneFilesCtrl(ws *core.Workspace, p *core.Pane) FilesPort {
+	if p != nil && p.Files != nil {
+		return p.Files
+	}
+	if ws != nil && ws.Files != nil {
+		return ws.Files
+	}
+	return nil
+}
+
+func workspaceFilesPort(ws *core.Workspace) FilesPort {
+	if ws == nil || ws.Files == nil {
+		return nil
+	}
+	return ws.Files
+}
+
+func workspaceReviewPort(ws *core.Workspace) ReviewPort {
+	if ws == nil || ws.Review == nil {
+		return nil
+	}
+	return ws.Review
+}
+
+func paneTerminalPort(p *core.Pane) TerminalTabPort {
+	if p == nil {
+		return nil
+	}
+	tab := p.ActiveTerminal()
+	if tab == nil {
+		return nil
+	}
+	return tab
+}
+
+func paneTermRenderPort(p *core.Pane) TerminalRenderPort {
+	return paneTerminalPort(p)
+}
+
+func paneTermInputPort(p *core.Pane) TerminalInputPort {
+	return paneTerminalPort(p)
+}
+
+func paneTermCopyPort(p *core.Pane) TerminalCopyPort {
+	return paneTerminalPort(p)
+}
+
+func terminalTabPort(tab *core.TerminalTab) TerminalTabPort {
+	if tab == nil {
+		return nil
+	}
+	return tab
+}

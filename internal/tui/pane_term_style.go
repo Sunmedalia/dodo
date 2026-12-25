@@ -46,17 +46,18 @@ func colorLuminanceDiff(a, b tcell.Color) int {
 	return lb - la
 }
 
-func (a *App) termCellStyle(cs terminal.CellStyle) tcell.Style {
+func (ctrl *termController) termCellStyle(cs terminal.CellStyle) tcell.Style {
+	a := ctrl.a
 	fg := a.palette.FG
 	bg := a.palette.BG
 	if !a.palette.NoColor {
 		if cs.Fg.Kind != terminal.CellColorDefault {
-			if c := a.termColorToTcell(cs.Fg); c.Valid() {
+			if c := ctrl.termColorToTcell(cs.Fg); c.Valid() {
 				fg = c
 			}
 		}
 		if cs.Bg.Kind != terminal.CellColorDefault {
-			if c := a.termColorToTcell(cs.Bg); c.Valid() {
+			if c := ctrl.termColorToTcell(cs.Bg); c.Valid() {
 				bg = c
 			}
 		}
@@ -121,7 +122,8 @@ func (a *App) termCellStyle(cs terminal.CellStyle) tcell.Style {
 	return st
 }
 
-func (a *App) resolveANSIIndex(idx int) tcell.Color {
+func (c *termController) resolveANSIIndex(idx int) tcell.Color {
+	a := c.a
 	if idx < 0 || idx > 255 {
 		return tcell.ColorDefault
 	}
@@ -138,10 +140,10 @@ func (a *App) resolveANSIIndex(idx int) tcell.Color {
 	return tcell.NewRGBColor(int32(r), int32(g), int32(b))
 }
 
-func (a *App) termColorToTcell(c terminal.CellColor) tcell.Color {
+func (ctrl *termController) termColorToTcell(c terminal.CellColor) tcell.Color {
 	switch c.Kind {
 	case terminal.CellColorIndexed:
-		return a.resolveANSIIndex(int(c.Index))
+		return ctrl.resolveANSIIndex(int(c.Index))
 	case terminal.CellColorRGB:
 		return tcell.NewRGBColor(int32(c.R), int32(c.G), int32(c.B))
 	default:

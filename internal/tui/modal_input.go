@@ -10,7 +10,8 @@ import (
 
 // drawDropdown renders a compact menu anchored directly below (or above) m.Anchor
 // so clicking controls like branch, split, mode, effort, and model stays contextual.
-func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
+func (c *modalController) drawDropdown(screenW, screenH int, m *Modal) {
+	a := c.a
 	anchor := *m.Anchor
 
 	maxDropdownRows := 12
@@ -218,15 +219,17 @@ func (a *App) drawDropdown(screenW, screenH int, m *Modal) {
 	}
 }
 
-func (a *App) activateModalItem(idx int) bool {
+func (c *modalController) activateModalItem(idx int) bool {
+	a := c.a
 	prev := a.modal
 	if prev == nil || !prev.isSelectable(idx) || prev.Visible[idx].Action == nil {
 		return false
 	}
-	return a.activateModalAction(prev.Visible[idx].Action)
+	return c.activateModalAction(prev.Visible[idx].Action)
 }
 
-func (a *App) activateModalAction(action func()) bool {
+func (c *modalController) activateModalAction(action func()) bool {
+	a := c.a
 	prev := a.modal
 	a.modal = nil
 	a.inModalAction = true
@@ -240,7 +243,8 @@ func (a *App) activateModalAction(action func()) bool {
 	return true
 }
 
-func (a *App) handleModalKey(e *tcell.EventKey, name string) {
+func (c *modalController) handleModalKey(e *tcell.EventKey, name string) {
+	a := c.a
 	m := a.modal
 	if m == nil {
 		return
@@ -298,10 +302,10 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 	if m.Confirm {
 		switch name {
 		case "y":
-			a.activateModalItem(0)
+			c.activateModalItem(0)
 			return
 		case "n":
-			a.closeModalOrBack()
+			c.closeModalOrBack()
 			return
 		}
 	}
@@ -315,7 +319,7 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 			m.notifyHighlight()
 			return
 		}
-		a.closeModalOrBack()
+		c.closeModalOrBack()
 	case "up", "ctrl+p":
 		m.stepSelection(-1)
 	case "down", "ctrl+n":
@@ -326,10 +330,10 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 		m.stepSelection(8)
 	case "enter":
 		if m.Confirm {
-			a.activateModalItem(m.Selected)
+			c.activateModalItem(m.Selected)
 			return
 		}
-		if a.activateModalItem(m.Selected) {
+		if c.activateModalItem(m.Selected) {
 			return
 		}
 		if m.OnSubmit != nil {
@@ -370,7 +374,8 @@ func (a *App) handleModalKey(e *tcell.EventKey, name string) {
 	}
 }
 
-func (a *App) openCommandPalette() {
+func (c *modalController) openCommandPalette() {
+	a := c.a
 	items := []ModalItem{
 		{Label: "Toggle Terminal", Detail: "Open / focus / hide (kept alive) the terminal pane", Badge: a.shortcutBadge("pane.terminal", ""), Action: func() {
 			a.togglePane(core.PaneTerminal)
@@ -382,44 +387,44 @@ func (a *App) openCommandPalette() {
 		{Label: "Toggle Files (Read-Only)", Detail: "Open / focus / hide read-only file browser & viewer", Badge: a.shortcutBadge("pane.files", ""), Action: func() {
 			a.togglePane(core.PaneFiles)
 		}},
-		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Badge: a.shortcutBadge("git.branches", ""), Action: a.openBranchModal},
-		{Label: "Git: History & Branches", Detail: "Browse commits, commit diffs, branches, and stashes", Badge: a.shortcutBadge("git.history", ""), Action: a.openHistoryView},
-		{Label: "Git: Pull Requests", Detail: "Browse Open/Merged/Closed PRs, PR diffs, reviews, and actions (gh)", Badge: a.shortcutBadge("git.pr", ""), Action: a.openPRView},
-		{Label: "Git: Issues", Detail: "Browse Open/Closed GitHub issues, comments, and send to Agent (gh)", Badge: a.shortcutBadge("git.issues", ""), Action: a.openIssuesView},
-		{Label: "Git: Commit Staged Changes…", Detail: "Commit staged changes (with optional amend)", Badge: a.shortcutBadge("git.commit", ""), Action: func() { a.openCommitModal(a.currentWorkspace()) }},
-		{Label: "Git: Fetch", Detail: "Fetch latest refs from remote (`git fetch --prune`)", Badge: a.shortcutBadge("git.fetch", ""), Action: func() { a.runGitSyncOp(a.currentWorkspace(), "fetch") }},
-		{Label: "Git: Pull", Detail: "Fast-forward pull from upstream (`git pull --ff-only`)", Badge: a.shortcutBadge("git.pull", ""), Action: func() { a.runGitSyncOp(a.currentWorkspace(), "pull") }},
-		{Label: "Git: Push", Detail: "Push current branch to remote", Badge: a.shortcutBadge("git.push", ""), Action: func() { a.runGitSyncOp(a.currentWorkspace(), "push") }},
-		{Label: "Git: Stash Changes…", Detail: "Save tracked local changes onto the stash stack", Badge: a.shortcutBadge("git.stash", ""), Action: func() { a.openStashPushModal(a.currentWorkspace()) }},
-		{Label: "Git: Create Pull Request…", Detail: "Open a new pull request from the current branch (gh)", Badge: a.shortcutBadge("git.pr_create", ""), Action: func() { a.openCreatePRModal(a.currentWorkspace()) }},
-		{Label: "Git: Create Issue…", Detail: "Open a new GitHub issue in this repository (gh)", Badge: a.shortcutBadge("git.issue_create", ""), Action: func() { a.openCreateIssueModal(a.currentWorkspace()) }},
+		{Label: "Git: Local Branches…", Detail: "List local branches and switch this workspace's checkout", Badge: a.shortcutBadge("git.branches", ""), Action: a.gitCtrl.openBranchModal},
+		{Label: "Git: History & Branches", Detail: "Browse commits, commit diffs, branches, and stashes", Badge: a.shortcutBadge("git.history", ""), Action: a.gitCtrl.openHistoryView},
+		{Label: "Git: Pull Requests", Detail: "Browse Open/Merged/Closed PRs, PR diffs, reviews, and actions (gh)", Badge: a.shortcutBadge("git.pr", ""), Action: a.gitCtrl.openPRView},
+		{Label: "Git: Issues", Detail: "Browse Open/Closed GitHub issues, comments, and send to Agent (gh)", Badge: a.shortcutBadge("git.issues", ""), Action: a.gitCtrl.openIssuesView},
+		{Label: "Git: Commit Staged Changes…", Detail: "Commit staged changes (with optional amend)", Badge: a.shortcutBadge("git.commit", ""), Action: func() { a.gitCtrl.openCommitModal(a.currentWorkspace()) }},
+		{Label: "Git: Fetch", Detail: "Fetch latest refs from remote (`git fetch --prune`)", Badge: a.shortcutBadge("git.fetch", ""), Action: func() { a.gitCtrl.runGitSyncOp(a.currentWorkspace(), "fetch") }},
+		{Label: "Git: Pull", Detail: "Fast-forward pull from upstream (`git pull --ff-only`)", Badge: a.shortcutBadge("git.pull", ""), Action: func() { a.gitCtrl.runGitSyncOp(a.currentWorkspace(), "pull") }},
+		{Label: "Git: Push", Detail: "Push current branch to remote", Badge: a.shortcutBadge("git.push", ""), Action: func() { a.gitCtrl.runGitSyncOp(a.currentWorkspace(), "push") }},
+		{Label: "Git: Stash Changes…", Detail: "Save tracked local changes onto the stash stack", Badge: a.shortcutBadge("git.stash", ""), Action: func() { a.gitCtrl.openStashPushModal(a.currentWorkspace()) }},
+		{Label: "Git: Create Pull Request…", Detail: "Open a new pull request from the current branch (gh)", Badge: a.shortcutBadge("git.pr_create", ""), Action: func() { a.gitCtrl.openCreatePRModal(a.currentWorkspace()) }},
+		{Label: "Git: Create Issue…", Detail: "Open a new GitHub issue in this repository (gh)", Badge: a.shortcutBadge("git.issue_create", ""), Action: func() { a.gitCtrl.openCreateIssueModal(a.currentWorkspace()) }},
 		{Label: "Hide Pane", Detail: "Hide the focused pane but keep it running", Badge: a.shortcutBadge("pane.hide", ""), Action: a.hideActivePane},
-		{Label: "Restore Hidden Pane…", Detail: "Bring back a hidden pane of this tab", Action: a.openHiddenPanesModal},
+		{Label: "Restore Hidden Pane…", Detail: "Bring back a hidden pane of this tab", Action: c.openHiddenPanesModal},
 		{Label: "Close Pane", warning: true, Detail: "Destroy the focused pane (stops its shell / agent)", Badge: a.shortcutBadge("pane.close", ""), Action: a.closeActivePane},
 		{Label: "Quick Open File", Detail: "Fuzzy open a file into Read-Only preview", Badge: a.shortcutBadge("app.quickOpen", ""), Action: func() {
-			a.openQuickOpenModal()
+			c.openQuickOpenModal()
 		}},
-		{Label: "Run Project Script…", Detail: "Run a configured (.dodo/config.jsonc) or discovered (package.json / Makefile) project script", Action: a.openProjectScriptsModal},
-		{Label: "Workspaces & Worktrees Overview…", Detail: "Cross-worktree dashboard: Git status, Agent/blocked state, Diffs & listening ports", Action: a.openWorktreeDashboardModal},
-		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("tab.new", ""), Action: a.openNewTabPickerModal},
+		{Label: "Run Project Script…", Detail: "Run a configured (.dodo/config.jsonc) or discovered (package.json / Makefile) project script", Action: c.openProjectScriptsModal},
+		{Label: "Workspaces & Worktrees Overview…", Detail: "Cross-worktree dashboard: Git status, Agent/blocked state, Diffs & listening ports", Action: c.openWorktreeDashboardModal},
+		{Label: "New Tab (Choose Pane…)", Detail: "Open a new tab with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("tab.new", ""), Action: c.openNewTabPickerModal},
 		{Label: "Next Tab", Detail: "Switch to the next tab of this workspace", Badge: a.shortcutBadge("tab.next", ""), Action: func() { a.cycleWorkspaceTab(1) }},
 		{Label: "Previous Tab", Detail: "Switch to the previous tab of this workspace", Badge: a.shortcutBadge("tab.prev", ""), Action: func() { a.cycleWorkspaceTab(-1) }},
-		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: a.openWorkspaceTabsModal},
-		{Label: "Jump to Agent…", Detail: "Find a running, blocked, or completed agent across workspaces", Action: func() { a.openAgentSwitcher("") }},
-		{Label: "Jump to Pane…", Detail: "Locate & focus any pane by title or ref (e.g. w1:t1:p2)", Action: a.openJumpPaneModal},
-		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: a.openRenameTabModal},
+		{Label: "Switch Tab…", Detail: "Choose a tab in this workspace", Action: c.openWorkspaceTabsModal},
+		{Label: "Jump to Agent…", Detail: "Find a running, blocked, or completed agent across workspaces", Action: func() { a.agentCtrl.openAgentSwitcher("") }},
+		{Label: "Jump to Pane…", Detail: "Locate & focus any pane by title or ref (e.g. w1:t1:p2)", Action: c.openJumpPaneModal},
+		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: c.openRenameTabModal},
 		{Label: "Rename Pane", Detail: "Name the focused pane (empty restores auto name)", Action: func() {
 			if p := a.currentPane(); p != nil {
-				a.openRenamePaneModal(p.ID)
+				c.openRenamePaneModal(p.ID)
 			}
 		}},
 		{Label: "Close Tab", warning: true, Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
 		{Label: "New Workspace", Detail: "Start an isolated workspace in a shared root or Git worktree", Badge: a.shortcutBadge("workspace.new", ""), Action: func() {
-			a.openNewWorkspaceModal()
+			c.openNewWorkspaceModal()
 		}},
 		{Label: "Rename Workspace", Detail: "Name the current workspace (empty restores auto name)", Action: func() {
 			if ws := a.currentWorkspace(); ws != nil {
-				a.openRenameWorkspaceModal(ws.ID)
+				c.openRenameWorkspaceModal(ws.ID)
 			}
 		}},
 		{Label: "Close Workspace", warning: true, Detail: "Close the current workspace and all of its tabs", Action: func() {
@@ -431,61 +436,61 @@ func (a *App) openCommandPalette() {
 			a.addTerminalTab()
 			a.SyncFocusWithActivePane()
 		}},
-		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.openConfigPane},
+		{Label: "Settings…", Detail: "Open unified Settings (general, model, mode, safety, hooks, MCP, skills & theme)", Badge: a.shortcutBadge("app.settings", "/settings"), Action: a.settingsCtrl.openConfigPane},
 		{Label: "Set User Name…", Detail: "Choose your display name for groups and notifications", Action: func() { a.openUserNamePromptModal(false) }},
-		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/codex/Cursor/OpenCode/pi/agy) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.openHooksConfigPane},
-		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.openInboxPane},
-		{Label: "Open Agent Group…", Detail: "Multi-agent @mention chat room (attach panes or launch CLIs)", Badge: a.shortcutBadge("pane.group", "Alt+G"), Action: a.openGroupPane},
-		{Label: "New Agent Group…", Detail: "Create a new multi-agent chat channel", Action: func() { a.openGroupCreateModal(0) }},
-		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: a.openSendInboxModal},
+		{Label: "Settings: Hooks…", Detail: "Detect installed harnesses (Claude/Gemini/codex/Cursor/OpenCode/pi/agy) & manage hooks", Badge: a.shortcutBadge("app.hooks", "/hooks"), Action: a.settingsCtrl.openHooksConfigPane},
+		{Label: "Open Agent Inbox…", Detail: "Open shared hook alerts & cross-harness messages in a tab", Badge: a.shortcutBadge("pane.inbox", ""), Action: a.inboxCtrl.openInboxPane},
+		{Label: "Open Agent Group…", Detail: "Multi-agent @mention chat room (attach panes or launch CLIs)", Badge: a.shortcutBadge("pane.group", "Alt+G"), Action: a.groupCtrl.openGroupPane},
+		{Label: "New Agent Group…", Detail: "Create a new multi-agent chat channel", Action: func() { c.openGroupCreateModal(0) }},
+		{Label: "Send Message to Agent Inbox…", Detail: "Post a broadcast or direct @agent message to all harnesses", Badge: "/inbox", Action: c.openSendInboxModal},
 		{Label: "Notification & Toast History…", Detail: "Review recent status, warning, and error toasts", Action: a.openToastHistoryModal},
 		{Label: "Switch Model", Detail: "Switch active configured LLM model (saved to config.json)", Badge: "/model", Action: func() {
-			a.openModelPickerModal()
+			c.openModelPickerModal()
 		}},
-		{Label: "Add LLM Provider…", Detail: "Set protocol, endpoint and credentials", Action: a.openNewProviderConfigPane},
+		{Label: "Add LLM Provider…", Detail: "Set protocol, endpoint and credentials", Action: a.settingsCtrl.openNewProviderConfigPane},
 		{Label: "Add LLM Model…", Detail: "Bind a model to a configured provider (live /models, or custom ID)", Action: func() {
-			a.openAddModelConfigPane("")
+			a.settingsCtrl.openAddModelConfigPane("")
 		}},
-		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: a.openEffortPickerModal},
-		{Label: "Set Thinking Display…", Detail: "stream_collapse / expanded / collapsed / hidden", Badge: "/thinking", Action: a.openThinkingDisplayModal},
+		{Label: "Set Reasoning Effort…", Detail: "Configure off / low / medium / high / max reasoning budget", Badge: "/effort", Action: c.openEffortPickerModal},
+		{Label: "Set Thinking Display…", Detail: "stream_collapse / expanded / collapsed / hidden", Badge: "/thinking", Action: c.openThinkingDisplayModal},
 		{Label: "Toggle Latest Thinking Block", Detail: "Expand or collapse the most recent thinking chain", Badge: a.shortcutBadge("agent.toggleThinking", "Ctrl+O"), Action: func() {
-			if ag := a.activeAgent(); ag != nil {
+			if ag := c.activeAgent(); ag != nil {
 				ag.ToggleLatestThinking()
 			}
 		}},
 		{Label: "Set Provider API Key", Detail: "Save or clear API key in 0600 .agent-secrets.json", Action: func() {
-			a.openAPIKeyModal()
+			c.openAPIKeyModal()
 		}},
-		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/resume", Action: a.openSessionsModal},
-		{Label: "Search Agent Sessions (Full-Text)…", Detail: "Full-text search across saved Agent session transcripts & tool outputs", Action: a.openSessionSearchModal},
+		{Label: "Resume Saved Session…", Detail: "Continue a previous Native Agent conversation in this workspace", Badge: "/resume", Action: c.openSessionsModal},
+		{Label: "Search Agent Sessions (Full-Text)…", Detail: "Full-text search across saved Agent session transcripts & tool outputs", Action: c.openSessionSearchModal},
 		{Label: "Reload Config", Detail: "Reload config.json & secrets and hot-apply to live sessions", Badge: a.shortcutBadge("app.reloadConfig", ""), Action: func() {
 			a.reloadConfig(true)
 		}},
 		{Label: "Switch Theme", Detail: "Preview colors · Auto · Terminal Default", Badge: a.activeThemeBadge(), Action: func() {
-			a.openThemePickerModal()
+			c.openThemePickerModal()
 		}},
 	}
-	items = append(items, a.paletteScriptItems()...)
-	items = append(items, a.paletteSettingItems()...)
+	items = append(items, c.paletteScriptItems()...)
+	items = append(items, a.settingsCtrl.paletteSettingItems()...)
 	items = append(items,
 		ModalItem{Label: "Jump to Pending Permission", Detail: "Focus the agent waiting for approval", Badge: a.shortcutBadge("agent.jumpPermission", ""), Action: func() {
 			a.jumpToPermission()
 		}},
 		ModalItem{Label: "Split Right (Choose Pane…)", Detail: "Split horizontally with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitRight", ""), Action: func() {
-			a.openSplitPickerModal(core.SplitHorizontal)
+			c.openSplitPickerModal(core.SplitHorizontal)
 		}},
 		ModalItem{Label: "Split Down (Choose Pane…)", Detail: "Split vertically with Terminal / Files / Diff / Agent / Settings", Badge: a.shortcutBadge("pane.splitDown", ""), Action: func() {
-			a.openSplitPickerModal(core.SplitVertical)
+			c.openSplitPickerModal(core.SplitVertical)
 		}},
-		ModalItem{Label: "Tasks", Detail: "Inspect runs, workers and decisions", Action: a.openTasks},
-		ModalItem{Label: "Cross-Project Todos", Detail: "Approvals, unknown workers, failed runs & pending reviews across projects", Action: func() { a.openCrossProjectTodos(TodoFilter{}) }},
+		ModalItem{Label: "Tasks", Detail: "Inspect runs, workers and decisions", Action: c.openTasks},
+		ModalItem{Label: "Cross-Project Todos", Detail: "Approvals, unknown workers, failed runs & pending reviews across projects", Action: func() { c.openCrossProjectTodos(TodoFilter{}) }},
 		ModalItem{Label: "Toggle Zen Mode", Detail: "Show only the focused pane in this client", Action: func() { a.zen = !a.zen; a.SyncFocusWithActivePane() }},
 		ModalItem{Label: "Toggle Pane Fullscreen", Detail: "Fullscreen (zoom) or restore active pane", Badge: a.shortcutBadge("view.toggleZoom", ""), Action: a.toggleZoom},
 		ModalItem{Label: "Toggle Workspace Sidebar", Detail: "Show or hide the left workspace list", Badge: a.shortcutBadge("view.toggleSidebar", ""), Action: a.toggleSidebar},
 	)
-	if ag := a.activeAgent(); ag != nil {
+	if ag := c.activeAgent(); ag != nil {
 		items = append(items,
-			ModalItem{Label: "Agent: Session Details", Detail: "Context, cache, tokens, cost and reasoning effort", Action: func() { a.openUsage(ag.Snapshot()) }},
+			ModalItem{Label: "Agent: Session Details", Detail: "Context, cache, tokens, cost and reasoning effort", Action: func() { a.agentCtrl.openUsage(ag.Snapshot()) }},
 			ModalItem{Label: "Agent: Clear Conversation", Detail: "Reset current Agent session", Action: func() {
 				if err := ag.Clear(); err != nil {
 					a.Toast(err.Error())
@@ -494,7 +499,7 @@ func (a *App) openCommandPalette() {
 				a.Toast("Conversation cleared")
 			}},
 			ModalItem{Label: "Agent: Rewind Turn / Checkpoint…", Detail: "Select a turn or checkpoint to restore conversation & files", Badge: "Esc Esc · /rewind", Action: func() {
-				a.openRewindModal(ag)
+				c.openRewindModal(ag)
 			}},
 		)
 	}
@@ -554,13 +559,13 @@ func (a *App) openCommandPalette() {
 			a.toggleMultiClientMode()
 		}},
 		ModalItem{Label: "Terminal: Enter Copy Mode", Detail: "Vi scrollback navigation, visual selection & copy", Badge: "Ctrl+Space [", Action: func() {
-			a.enterTerminalCopyMode(false, false, false)
+			a.termUI.enterTerminalCopyMode(false, false, false)
 		}},
 		ModalItem{Label: "Terminal: Search Scrollback (Regex)", Detail: "Regex search across full terminal scrollback", Badge: "Ctrl+Space /", Action: func() {
-			a.enterTerminalCopyMode(true, false, false)
+			a.termUI.enterTerminalCopyMode(true, false, false)
 		}},
 		ModalItem{Label: "Terminal: Quick-Hint URLs & Files", Detail: "Jump to file:line in Files pane or open URL", Badge: "Ctrl+Space u", Action: func() {
-			a.enterTerminalCopyMode(false, false, true)
+			a.termUI.enterTerminalCopyMode(false, false, true)
 		}},
 		ModalItem{Label: "Session: Save Workbench Snapshot", Detail: "Persist workspaces, tabs, hidden panes, CWDs & Agent sessions", Action: func() {
 			a.saveSessionSnapshotNow()
@@ -569,10 +574,10 @@ func (a *App) openCommandPalette() {
 			a.restoreSessionSnapshotNow()
 		}},
 		ModalItem{Label: "Session: View Restore Report & Retry Failed Items", Detail: "Inspect restored boundaries, retry failed items, or handle protected snapshots", Action: func() {
-			a.openCurrentRestoreReportModal()
+			c.openCurrentRestoreReportModal()
 		}},
 		ModalItem{Label: "Diagnostics: Show Local Health Summary", Detail: "Inspect redacted session, event, inbox retry, and orchestration health", Action: func() {
-			a.openDiagnosticsModal()
+			c.openDiagnosticsModal()
 		}},
 	)
 	if a.sessionSaver != nil && a.sessionSaver.IsPaused() {
@@ -591,12 +596,12 @@ func (a *App) openCommandPalette() {
 			},
 		})
 	}
-	if a.projectClient() != nil {
+	if a.projectsCtrl.projectClient() != nil {
 		items = append(items,
-			ModalItem{Label: switchProjects, Detail: "Search running and recent projects", Badge: a.shortcutBadge("project.switch", ""), Action: func() { a.projectPicker(switchProjects) }},
-			ModalItem{Label: "Open Project…", Detail: "Open a directory in this terminal", Action: a.openProject},
-			ModalItem{Label: stopProjects, Detail: "Stop a project and its terminals", Action: func() { a.projectPicker(stopProjects) }},
-			ModalItem{Label: forgetProjects, Detail: "Forget a project without stopping it", Action: func() { a.projectPicker(forgetProjects) }},
+			ModalItem{Label: switchProjects, Detail: "Search running and recent projects", Badge: a.shortcutBadge("project.switch", ""), Action: func() { a.projectsCtrl.projectPicker(switchProjects) }},
+			ModalItem{Label: "Open Project…", Detail: "Open a directory in this terminal", Action: a.projectsCtrl.openProject},
+			ModalItem{Label: stopProjects, Detail: "Stop a project and its terminals", Action: func() { a.projectsCtrl.projectPicker(stopProjects) }},
+			ModalItem{Label: forgetProjects, Detail: "Forget a project without stopping it", Action: func() { a.projectsCtrl.projectPicker(forgetProjects) }},
 		)
 	}
 	if a.daemon != nil {
@@ -614,7 +619,7 @@ func (a *App) openCommandPalette() {
 		}})
 	}
 
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Command Palette",
 		Placeholder: "Type a command…",
 		Hint:        "↑/↓ navigate · Enter run · Esc close",

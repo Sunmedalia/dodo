@@ -161,7 +161,8 @@ type richDetailRow struct {
 	click func()
 }
 
-func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+func (c *diffController) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || p == nil || rev == nil {
 		return
@@ -214,7 +215,7 @@ func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focuse
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}
-	a.drawDiffTabs(ws, core.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: 1}, v, len(files))
+	a.gitCtrl.drawDiffTabs(ws, core.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: 1}, v, len(files))
 	inner = core.Rect{X: inner.X, Y: inner.Y + 1, W: inner.W, H: inner.H - 1}
 
 	// Reset per-frame mouse hitboxes before dispatching to active tab.
@@ -230,26 +231,27 @@ func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focuse
 
 	switch v.tab {
 	case gitTabHistory:
-		a.drawGitHistoryTab(ws, inner, v, focused)
+		a.gitCtrl.drawGitHistoryTab(ws, inner, v, focused)
 		return
 	case gitTabPRs:
-		a.drawPRView(ws, inner, v, focused)
+		a.gitCtrl.drawPRView(ws, inner, v, focused)
 		return
 	case gitTabIssues:
-		a.drawIssuesView(ws, inner, v, focused)
+		a.gitCtrl.drawIssuesView(ws, inner, v, focused)
 		return
 	}
 
 	// Tab 1: Changes (Diff Review + Local Git Staging & Sync)
-	a.drawChangesTab(ws, inner, files, v, focused)
+	c.drawChangesTab(ws, inner, files, v, focused)
 }
 
-func (a *App) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review.File, v *diffPaneView, focused bool) {
+func (c *diffController) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review.File, v *diffPaneView, focused bool) {
+	a := c.a
 	if r.W < 8 || r.H < 4 {
 		return
 	}
 	// Action toolbar row: Filter + Staging/Commit/Sync pills.
-	a.drawChangesToolbar(ws, core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, allFiles, v, focused)
+	c.drawChangesToolbar(ws, core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, allFiles, v, focused)
 	body := core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: max(0, r.H-2)}
 	hintR := core.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}
 
@@ -274,7 +276,7 @@ func (a *App) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review
 	}
 	if rev != nil {
 		if issues := rev.Issues(); len(issues) > 0 {
-			body = a.drawReviewIssues(body, issues)
+			body = a.gitCtrl.drawReviewIssues(body, issues)
 		}
 	}
 
@@ -304,25 +306,26 @@ func (a *App) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review
 	narrow := body.W < 48
 	if narrow {
 		if v.focusFiles {
-			a.drawDiffFileList(ws, body, files, v, focused)
+			c.drawDiffFileList(ws, body, files, v, focused)
 			return
 		}
-		a.drawDiffContent(ws, body, curFile, len(files), v, focused, true)
+		c.drawDiffContent(ws, body, curFile, len(files), v, focused, true)
 		return
 	}
 
 	listW := min(30, max(20, body.W/3))
 	listR := core.Rect{X: body.X, Y: body.Y, W: listW, H: body.H}
-	a.drawDiffFileList(ws, listR, files, v, focused && v.focusFiles)
+	c.drawDiffFileList(ws, listR, files, v, focused && v.focusFiles)
 	g := a.glyphs()
 	for y := body.Y; y < body.Y+body.H; y++ {
 		a.put(body.X+listW, y, 1, g.v, a.styles.Border)
 	}
 	diffR := core.Rect{X: body.X + listW + 1, Y: body.Y, W: body.W - listW - 1, H: body.H}
-	a.drawDiffContent(ws, diffR, curFile, len(files), v, focused && !v.focusFiles, false)
+	c.drawDiffContent(ws, diffR, curFile, len(files), v, focused && !v.focusFiles, false)
 }
 
-func (a *App) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*review.File, v *diffPaneView, focused bool) {
+func (c *diffController) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*review.File, v *diffPaneView, focused bool) {
+	a := c.a
 	a.fill(r, a.styles.Raised)
 	if r.W < 8 {
 		return
@@ -373,23 +376,23 @@ func (a *App) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*re
 		commitLbl = fmt.Sprintf(" Commit(%d) ", stagedCount)
 	}
 	pills := []actionPill{
-		{label: pushLbl, style: a.styles.Surface.Foreground(a.palette.Info), click: func() { a.runGitSyncOp(ws, "push") }},
-		{label: pullLbl, style: a.styles.Surface.Foreground(a.palette.Info), click: func() { a.runGitSyncOp(ws, "pull") }},
-		{label: " Fetch ", style: a.styles.Surface.Foreground(a.palette.Muted), click: func() { a.runGitSyncOp(ws, "fetch") }},
-		{label: " Stash ", style: a.styles.Surface.Foreground(a.palette.Muted), click: func() { a.openStashPushModal(ws) }},
-		{label: commitLbl, style: commitSt, click: func() { a.openCommitModal(ws) }},
+		{label: pushLbl, style: a.styles.Surface.Foreground(a.palette.Info), click: func() { a.gitCtrl.runGitSyncOp(ws, "push") }},
+		{label: pullLbl, style: a.styles.Surface.Foreground(a.palette.Info), click: func() { a.gitCtrl.runGitSyncOp(ws, "pull") }},
+		{label: " Fetch ", style: a.styles.Surface.Foreground(a.palette.Muted), click: func() { a.gitCtrl.runGitSyncOp(ws, "fetch") }},
+		{label: " Stash ", style: a.styles.Surface.Foreground(a.palette.Muted), click: func() { a.gitCtrl.openStashPushModal(ws) }},
+		{label: commitLbl, style: commitSt, click: func() { a.gitCtrl.openCommitModal(ws) }},
 	}
 	if unstagedCount > 0 {
 		pills = append(pills, actionPill{
 			label: " +StageAll ",
 			style: a.styles.Surface.Foreground(a.palette.Success),
-			click: func() { a.stageOrUnstageAllAsync(ws, v, true) },
+			click: func() { c.stageOrUnstageAllAsync(ws, v, true) },
 		})
 	} else if stagedCount > 0 {
 		pills = append(pills, actionPill{
 			label: " -UnstageAll ",
 			style: a.styles.Surface.Foreground(a.palette.Warning),
-			click: func() { a.stageOrUnstageAllAsync(ws, v, false) },
+			click: func() { c.stageOrUnstageAllAsync(ws, v, false) },
 		})
 	}
 
@@ -484,7 +487,8 @@ func gitStatusBadge(gf gitservice.File, ok bool) (string, string) {
 	}
 }
 
-func (a *App) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.File, v *diffPaneView, focused bool) {
+func (c *diffController) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.File, v *diffPaneView, focused bool) {
+	a := c.a
 	v.fileRect = r
 	a.fill(r, a.styles.Surface)
 	if r.W < 4 || r.H < 1 {
@@ -562,10 +566,10 @@ func (a *App) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.
 		remW := r.X + contentW - px
 		if remW >= sw+6 {
 			avail := max(2, remW-sw-2)
-			a.put(px, y, avail, a.fitFilePath(f.RelPath, avail), st)
+			a.put(px, y, avail, a.filesCtrl.fitFilePath(f.RelPath, avail), st)
 			a.put(r.X+contentW-sw-1, y, sw, stat, st.Foreground(a.palette.Info))
 		} else if remW > 1 {
-			a.put(px, y, remW-1, a.fitFilePath(f.RelPath, remW-1), st)
+			a.put(px, y, remW-1, a.filesCtrl.fitFilePath(f.RelPath, remW-1), st)
 		}
 
 		capturedIdx := idx
@@ -582,7 +586,8 @@ func (a *App) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.
 	}
 }
 
-func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, fileCount int, v *diffPaneView, focused bool, narrow bool) {
+func (c *diffController) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, fileCount int, v *diffPaneView, focused bool, narrow bool) {
+	a := c.a
 	v.diffRect = r
 	if r.W < 6 || r.H < 3 {
 		return
@@ -619,7 +624,7 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 				a.drawPill(rx, r.Y, stLbl, stStyle)
 				fileCopy := f
 				a.registerClick(core.Rect{X: rx, Y: r.Y, W: pw, H: 1}, func() {
-					a.toggleStageFileAsync(ws, v, fileCopy)
+					c.toggleStageFileAsync(ws, v, fileCopy)
 				})
 				rx--
 			}
@@ -650,7 +655,7 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 	hdr := fmt.Sprintf("%s (%d hunks%s%s)", f.RelPath, len(f.Hunks), extraMode, "")
 	if avail := rx - x; avail > 2 {
 		if displayWidth(hdr) > avail {
-			hdr = a.fitFilePath(f.RelPath, avail)
+			hdr = a.filesCtrl.fitFilePath(f.RelPath, avail)
 		}
 		a.put(x, r.Y, avail, hdr, a.styles.Raised.Bold(true))
 	}
@@ -658,11 +663,11 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 	if bodyR.H <= 0 {
 		return
 	}
-	a.ensureDiffRowsCache(bodyR.W, f, v, effectiveSplit)
+	c.ensureDiffRowsCache(bodyR.W, f, v, effectiveSplit)
 
 	if effectiveSplit {
-		a.drawDiffSideBySide(ws, f, bodyR, v)
+		c.drawDiffSideBySide(ws, f, bodyR, v)
 		return
 	}
-	a.drawDiffUnified(ws, f, bodyR, v)
+	c.drawDiffUnified(ws, f, bodyR, v)
 }

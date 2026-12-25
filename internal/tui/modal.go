@@ -320,9 +320,10 @@ func (m *Modal) refilter() {
 	m.clampSelection()
 }
 
-func (a *App) openModal(m *Modal) {
+func (c *modalController) openModal(m *Modal) {
+	a := c.a
 	if !a.inModalAction {
-		a.dismissAllModals()
+		c.dismissAllModals()
 	} else if a.modal != nil && a.modal != m && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
 	}
@@ -337,7 +338,8 @@ func (a *App) openModal(m *Modal) {
 	a.modal = m
 }
 
-func (a *App) closeModalOrBack() {
+func (c *modalController) closeModalOrBack() {
+	a := c.a
 	if a.modal != nil && a.modal.formOwner != nil {
 		a.formModal = a.modal.formOwner
 		a.modal = nil
@@ -354,7 +356,8 @@ func (a *App) closeModalOrBack() {
 	a.modal = nil
 }
 
-func (a *App) dismissAllModals() {
+func (c *modalController) dismissAllModals() {
+	a := c.a
 	if a.formModal != nil && a.formModal.OnCancel != nil {
 		a.formModal.OnCancel()
 	}
@@ -391,13 +394,14 @@ func ensureModalBodyWrapped(m *Modal, width int) []string {
 	return out
 }
 
-func (a *App) drawModal(screenW, screenH int) {
+func (c *modalController) drawModal(screenW, screenH int) {
+	a := c.a
 	m := a.modal
 	if m == nil {
 		return
 	}
 	if m.Dropdown && m.Anchor != nil {
-		a.drawDropdown(screenW, screenH, m)
+		c.drawDropdown(screenW, screenH, m)
 		return
 	}
 	w := min(78, screenW-2, max(36, screenW-8))

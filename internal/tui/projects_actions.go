@@ -12,7 +12,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) confirmStopProject(p daemon.Project) {
+func (c *projectsController) confirmStopProject(p daemon.Project) {
+	a := c.a
 	name := a.projects.name(p.Root)
 	lines := []string{
 		shortenHomePath(p.Root),
@@ -22,19 +23,21 @@ func (a *App) confirmStopProject(p daemon.Project) {
 	if p.Root == a.workspaceQueryPort().Root() {
 		lines = append([]string{"This is the current project. Stopping it will detach this terminal."}, lines...)
 	}
-	a.openConfirmDetailsModal("Stop Project · "+name, lines, "Stop", func() { a.projectAction(p, false) })
+	a.modalCtrl.openConfirmDetailsModal("Stop Project · "+name, lines, "Stop", func() { c.projectAction(p, false) })
 }
 
-func (a *App) confirmRemoveMissingProject(p daemon.Project) {
-	a.openConfirmDetailsModal(
+func (c *projectsController) confirmRemoveMissingProject(p daemon.Project) {
+	a := c.a
+	a.modalCtrl.openConfirmDetailsModal(
 		"Directory Not Found",
 		[]string{shortenHomePath(p.Root), "This directory no longer exists on disk."},
 		"Remove",
-		func() { a.projectAction(p, true) },
+		func() { c.projectAction(p, true) },
 	)
 }
 
-func (a *App) projectAction(p daemon.Project, remove bool) {
+func (c *projectsController) projectAction(p daemon.Project, remove bool) {
+	a := c.a
 	cfg := a.daemon.ConfigPath()
 	clientID := a.activeClientID
 	name := a.projects.name(p.Root)
@@ -68,15 +71,15 @@ func (a *App) projectAction(p daemon.Project, remove bool) {
 		}
 		a.Post(func() {
 			if err != nil {
-				a.toastForClient(clientID, err.Error())
+				c.toastForClient(clientID, err.Error())
 			} else if remove {
-				a.toastForClient(clientID, "Removed "+name+" from recent")
+				c.toastForClient(clientID, "Removed "+name+" from recent")
 			} else if stopped {
-				a.toastForClient(clientID, "Stopped "+name)
+				c.toastForClient(clientID, "Stopped "+name)
 			} else {
-				a.toastForClient(clientID, "Stopping "+name)
+				c.toastForClient(clientID, "Stopping "+name)
 			}
-			a.refreshProjects(false)
+			c.refreshProjects(false)
 		})
 	})
 }
@@ -139,7 +142,8 @@ func sortedProjectsForPicker(rows []daemon.Project, currentRoot string) []daemon
 	return sorted
 }
 
-func (a *App) otherProjectsAttention() (string, badgeTone) {
+func (c *projectsController) otherProjectsAttention() (string, badgeTone) {
+	a := c.a
 	var pending, errs, done, running int
 	current := a.workspaceQueryPort().Root()
 	for _, p := range a.projects.rows {
@@ -171,15 +175,17 @@ func (a *App) otherProjectsAttention() (string, badgeTone) {
 	}
 }
 
-func (a *App) projectDropdownOpenAt(x, y int) bool {
+func (c *projectsController) projectDropdownOpenAt(x, y int) bool {
+	a := c.a
 	return a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects && a.modal.Anchor != nil && a.modal.Anchor.X == x && a.modal.Anchor.Y == y
 }
 
-func (a *App) drawTopBarProjectButton(x, y, maxW int) int {
+func (c *projectsController) drawTopBarProjectButton(x, y, maxW int) int {
+	a := c.a
 	if maxW < 4 {
 		return 0
 	}
-	open := a.projectDropdownOpenAt(x, y)
+	open := c.projectDropdownOpenAt(x, y)
 	arrow := " ▾"
 	if open {
 		arrow = " ▴"
@@ -193,7 +199,7 @@ func (a *App) drawTopBarProjectButton(x, y, maxW int) int {
 	}
 	arrowW := displayWidth(arrow)
 
-	attnText, attnTone := a.otherProjectsAttention()
+	attnText, attnTone := c.otherProjectsAttention()
 	badgeW := 0
 	if attnText != "" && maxW >= displayWidth(attnText)+arrowW+5 {
 		badgeW = 1 + displayWidth(attnText)
@@ -217,25 +223,26 @@ func (a *App) drawTopBarProjectButton(x, y, maxW int) int {
 		cx += a.put(cx, y, displayWidth(attnText), attnText, a.badgeToneStyle(baseSt, attnTone))
 	}
 	a.put(cx, y, arrowW, arrow, baseSt)
-	a.registerClick(rect, func() { a.openProjectDropdown(rect) })
-	a.registerRightClick(rect, func() { a.openCurrentProjectContextMenu(rect) })
+	a.registerClick(rect, func() { c.openProjectDropdown(rect) })
+	a.registerRightClick(rect, func() { c.openCurrentProjectContextMenu(rect) })
 	return rectW
 }
 
-func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
+func (c *projectsController) openCurrentProjectContextMenu(anchor core.Rect) {
+	a := c.a
 	anchorCopy := anchor
 	root := a.workspaceQueryPort().Root()
 	items := []ModalItem{
 		{
 			Label:  "Open Project…",
 			Detail: "Browse or enter another directory",
-			Action: a.openProject,
+			Action: c.openProject,
 		},
 		{
 			Label:  "Switch Project…",
 			Detail: "Search running and recent projects",
 			Badge:  a.shortcutBadge("project.switch", ""),
-			Action: func() { a.projectPicker(switchProjects) },
+			Action: func() { c.projectPicker(switchProjects) },
 		},
 		{
 			Label:  "Copy Project Path",
@@ -249,7 +256,7 @@ func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
 			Action: func() {
 				for _, p := range a.projects.rows {
 					if p.Root == root && p.Running() {
-						a.confirmStopProject(p)
+						c.confirmStopProject(p)
 						return
 					}
 				}
@@ -257,7 +264,7 @@ func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
 			},
 		},
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       a.projects.name(root),
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -266,7 +273,8 @@ func (a *App) openCurrentProjectContextMenu(anchor core.Rect) {
 	})
 }
 
-func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
+func (c *projectsController) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
+	a := c.a
 	anchorCopy := anchor
 	current := p.Root == a.workspaceQueryPort().Root()
 	var items []ModalItem
@@ -274,7 +282,7 @@ func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
 		items = append(items, ModalItem{
 			Label:  "Switch to Project",
 			Detail: shortenHomePath(p.Root),
-			Action: func() { a.switchProject(p.Root) },
+			Action: func() { c.switchProject(p.Root) },
 		})
 	}
 	if p.Running() {
@@ -282,14 +290,14 @@ func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
 			Label:   "Stop Project…",
 			warning: true,
 			Detail:  "Stop daemon, terminals, and agents",
-			Action:  func() { a.confirmStopProject(p) },
+			Action:  func() { c.confirmStopProject(p) },
 		})
 	}
 	if p.Recent {
 		items = append(items, ModalItem{
 			Label:  "Remove from Recent",
 			Detail: "Forget this entry from history",
-			Action: func() { a.projectAction(p, true) },
+			Action: func() { c.projectAction(p, true) },
 		})
 	}
 	items = append(items, ModalItem{
@@ -297,7 +305,7 @@ func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
 		Detail: shortenHomePath(p.Root),
 		Action: func() { a.copyToClipboard(p.Root, "project path") },
 	})
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       a.projects.name(p.Root),
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -306,7 +314,8 @@ func (a *App) openProjectItemContextMenu(anchor core.Rect, p daemon.Project) {
 	})
 }
 
-func (a *App) initialProjectSelection(mode string, items []ModalItem) int {
+func (c *projectsController) initialProjectSelection(mode string, items []ModalItem) int {
+	a := c.a
 	if mode != switchProjects || len(items) == 0 {
 		return 0
 	}
@@ -330,7 +339,8 @@ func (a *App) initialProjectSelection(mode string, items []ModalItem) int {
 	return 0
 }
 
-func (a *App) buildProjectPickerItems(mode string) []ModalItem {
+func (c *projectsController) buildProjectPickerItems(mode string) []ModalItem {
+	a := c.a
 	rows := sortedProjectsForPicker(a.projects.rows, a.workspaceQueryPort().Root())
 	var items []ModalItem
 	for _, p := range rows {
@@ -338,7 +348,7 @@ func (a *App) buildProjectPickerItems(mode string) []ModalItem {
 			continue
 		}
 		current := p.Root == a.workspaceQueryPort().Root()
-		badge, tone := a.projectBadge(p)
+		badge, tone := c.projectBadge(p)
 		if current {
 			switch tone {
 			case toneWarning, toneDanger:
@@ -358,7 +368,7 @@ func (a *App) buildProjectPickerItems(mode string) []ModalItem {
 		var onRightClick func(core.Rect)
 		if mode == switchProjects {
 			onRightClick = func(anchor core.Rect) {
-				a.openProjectItemContextMenu(anchor, proj)
+				c.openProjectItemContextMenu(anchor, proj)
 			}
 		}
 		items = append(items, ModalItem{
@@ -372,40 +382,41 @@ func (a *App) buildProjectPickerItems(mode string) []ModalItem {
 			Action: func() {
 				switch mode {
 				case stopProjects:
-					a.confirmStopProject(proj)
+					c.confirmStopProject(proj)
 				case forgetProjects:
-					a.projectAction(proj, true)
+					c.projectAction(proj, true)
 				default:
-					a.switchProject(proj.Root)
+					c.switchProject(proj.Root)
 				}
 			},
 		})
 	}
 	if mode == switchProjects {
-		items = append(items, ModalItem{Label: "+ Open Project…", BadgeTone: toneAccent, Action: a.openProject})
+		items = append(items, ModalItem{Label: "+ Open Project…", BadgeTone: toneAccent, Action: c.openProject})
 	}
 	return items
 }
 
-func (a *App) projectPicker(mode string) {
-	a.openProjectPicker(mode, nil)
+func (c *projectsController) projectPicker(mode string) {
+	c.openProjectPicker(mode, nil)
 }
 
-func (a *App) openProjectDropdown(anchor core.Rect) {
-	a.openProjectPicker(switchProjects, &anchor)
+func (c *projectsController) openProjectDropdown(anchor core.Rect) {
+	c.openProjectPicker(switchProjects, &anchor)
 }
 
-func (a *App) openProjectPicker(mode string, anchor *core.Rect) {
-	if a.projectClient() == nil {
+func (ctrl *projectsController) openProjectPicker(mode string, anchor *core.Rect) {
+	a := ctrl.a
+	if ctrl.projectClient() == nil {
 		return
 	}
-	a.refreshProjects(false)
-	items := a.buildProjectPickerItems(mode)
+	ctrl.refreshProjects(false)
+	items := ctrl.buildProjectPickerItems(mode)
 	if len(items) == 0 && !a.projects.loading {
 		a.Toast("No matching projects")
 		return
 	}
-	selected := a.initialProjectSelection(mode, items)
+	selected := ctrl.initialProjectSelection(mode, items)
 	var anchorCopy *core.Rect
 	if anchor != nil {
 		c := *anchor
@@ -437,20 +448,20 @@ func (a *App) openProjectPicker(mode string, anchor *core.Rect) {
 				}
 				if p.Running() {
 					a.inModalAction = true
-					a.confirmStopProject(p)
+					ctrl.confirmStopProject(p)
 					a.inModalAction = false
 					if a.modal != nil && a.modal != m {
 						a.modalStack = append(a.modalStack, m)
 					}
 				} else if p.Recent {
-					a.projectAction(p, true)
+					ctrl.projectAction(p, true)
 				}
 				return true
 			}
 			return true
 		}
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		projectMode: mode,
 		Title:       mode,
 		Filterable:  true,
@@ -466,7 +477,8 @@ func (a *App) openProjectPicker(mode string, anchor *core.Rect) {
 	})
 }
 
-func (a *App) projectBadge(p daemon.Project) (string, badgeTone) {
+func (c *projectsController) projectBadge(p daemon.Project) (string, badgeTone) {
+	a := c.a
 	s := p.Status
 	pick := func(u, v string) string {
 		if a.ascii {

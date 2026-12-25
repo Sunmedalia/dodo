@@ -95,16 +95,16 @@ func (a *App) executeKeyAction(action string) bool {
 		a.setClientPrefix("ctrl+space")
 		return true
 	case "app.settings":
-		a.openConfigPane()
+		a.settingsCtrl.openConfigPane()
 		return true
 	case "app.hooks":
-		a.openHooksConfigPane()
+		a.settingsCtrl.openHooksConfigPane()
 		return true
 	case "app.reload_config":
 		a.reloadConfig(true)
 		return true
 	case "app.switch_theme":
-		a.openThemePickerModal()
+		a.modalCtrl.openThemePickerModal()
 		return true
 	case "pane.hide":
 		a.hideActivePane()
@@ -153,51 +153,51 @@ func (a *App) executeKeyAction(action string) bool {
 		}
 		return true
 	case "terminal.copy_mode":
-		a.enterTerminalCopyMode(false, false, false)
+		a.termUI.enterTerminalCopyMode(false, false, false)
 		return true
 	case "terminal.copy_search":
-		a.enterTerminalCopyMode(true, false, false)
+		a.termUI.enterTerminalCopyMode(true, false, false)
 		return true
 	case "terminal.quick_hints":
-		a.enterTerminalCopyMode(false, false, true)
+		a.termUI.enterTerminalCopyMode(false, false, true)
 		return true
 	case "agent.toggle_thinking":
-		if ag := a.activeAgent(); ag != nil {
+		if ag := a.modalCtrl.activeAgent(); ag != nil {
 			ag.ToggleLatestThinking()
 		}
 		return true
 	case "git.branches":
-		a.openBranchModal()
+		a.gitCtrl.openBranchModal()
 		return true
 	case "git.pr":
-		a.openPRView()
+		a.gitCtrl.openPRView()
 		return true
 	case "git.issues":
-		a.openIssuesView()
+		a.gitCtrl.openIssuesView()
 		return true
 	case "git.history":
-		a.openHistoryView()
+		a.gitCtrl.openHistoryView()
 		return true
 	case "git.commit":
-		a.openCommitModal(a.currentWorkspace())
+		a.gitCtrl.openCommitModal(a.currentWorkspace())
 		return true
 	case "git.fetch":
-		a.runGitSyncOp(a.currentWorkspace(), "fetch")
+		a.gitCtrl.runGitSyncOp(a.currentWorkspace(), "fetch")
 		return true
 	case "git.pull":
-		a.runGitSyncOp(a.currentWorkspace(), "pull")
+		a.gitCtrl.runGitSyncOp(a.currentWorkspace(), "pull")
 		return true
 	case "git.push":
-		a.runGitSyncOp(a.currentWorkspace(), "push")
+		a.gitCtrl.runGitSyncOp(a.currentWorkspace(), "push")
 		return true
 	case "git.stash":
-		a.openStashPushModal(a.currentWorkspace())
+		a.gitCtrl.openStashPushModal(a.currentWorkspace())
 		return true
 	case "git.pr_create":
-		a.openCreatePRModal(a.currentWorkspace())
+		a.gitCtrl.openCreatePRModal(a.currentWorkspace())
 		return true
 	case "git.issue_create":
-		a.openCreateIssueModal(a.currentWorkspace())
+		a.gitCtrl.openCreateIssueModal(a.currentWorkspace())
 		return true
 	case "workbench.quit":
 		if a.daemon != nil {
@@ -207,10 +207,10 @@ func (a *App) executeKeyAction(action string) bool {
 		}
 		return true
 	case "workbench.command_palette":
-		a.openCommandPalette()
+		a.modalCtrl.openCommandPalette()
 		return true
 	case "workbench.quick_open":
-		a.openQuickOpenModal()
+		a.modalCtrl.openQuickOpenModal()
 		return true
 	case "workbench.toggle_sidebar":
 		a.toggleSidebar()
@@ -237,10 +237,10 @@ func (a *App) executeKeyAction(action string) bool {
 		a.togglePane(core.PaneFiles)
 		return true
 	case "workbench.new_workspace":
-		a.openNewWorkspaceModal()
+		a.modalCtrl.openNewWorkspaceModal()
 		return true
 	case "workbench.new_tab":
-		a.openNewTabPickerModal()
+		a.modalCtrl.openNewTabPickerModal()
 		return true
 	case "workbench.prev_tab":
 		a.cycleWorkspaceTab(-1)
@@ -252,11 +252,11 @@ func (a *App) executeKeyAction(action string) bool {
 		a.closeActiveTab()
 		return true
 	case "workbench.rename_tab":
-		a.openRenameTabModal()
+		a.modalCtrl.openRenameTabModal()
 		return true
 	case "workbench.rename_workspace":
 		if ws := a.currentWorkspace(); ws != nil {
-			a.openRenameWorkspaceModal(ws.ID)
+			a.modalCtrl.openRenameWorkspaceModal(ws.ID)
 		}
 		return true
 	case "pane.close":
@@ -266,15 +266,15 @@ func (a *App) executeKeyAction(action string) bool {
 		a.toggleZoom()
 		return true
 	case "project.switch":
-		if a.projectClient() == nil {
+		if a.projectsCtrl.projectClient() == nil {
 			return false
 		}
-		a.projectPicker(switchProjects)
+		a.projectsCtrl.projectPicker(switchProjects)
 		return true
 	case "project.prev":
-		return a.cycleProject(-1)
+		return a.projectsCtrl.cycleProject(-1)
 	case "project.next":
-		return a.cycleProject(1)
+		return a.projectsCtrl.cycleProject(1)
 	case "workbench.jump_back":
 		a.returnFromNotification()
 		return true
@@ -282,16 +282,16 @@ func (a *App) executeKeyAction(action string) bool {
 		a.jumpToPermission()
 		return true
 	case "workbench.open_inbox":
-		a.openInboxPane()
+		a.inboxCtrl.openInboxPane()
 		return true
 	case "workbench.open_group":
-		a.openGroupPane()
+		a.groupCtrl.openGroupPane()
 		return true
 	case "pane.split_right":
-		a.openSplitPickerModal(core.SplitHorizontal)
+		a.modalCtrl.openSplitPickerModal(core.SplitHorizontal)
 		return true
 	case "pane.split_down":
-		a.openSplitPickerModal(core.SplitVertical)
+		a.modalCtrl.openSplitPickerModal(core.SplitVertical)
 		return true
 	case "pane.nav_left":
 		wsID, tabID := a.viewScope()

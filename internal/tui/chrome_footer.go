@@ -151,7 +151,7 @@ func (a *App) drawBottomBar() {
 					rx -= bw
 					a.drawPill(rx, r.Y, brLabel, a.styles.Chrome.Foreground(a.palette.Info).Bold(true))
 					branchRect := core.Rect{X: rx, Y: r.Y, W: bw, H: 1}
-					a.registerClick(branchRect, func() { a.openBranchDropdown(branchRect) })
+					a.registerClick(branchRect, func() { a.gitCtrl.openBranchDropdown(branchRect) })
 				}
 			}
 		}
@@ -199,7 +199,7 @@ func (a *App) drawBottomBar() {
 		msg := a.warnGlyph() + " Config error: " + a.cleanASCII(a.configWatchErr)
 		w := a.put(x, r.Y, avail, a.fit(msg, avail), a.styles.Chrome.Foreground(a.palette.Danger).Bold(true))
 		if w > 0 {
-			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.openConfigPane() })
+			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.settingsCtrl.openConfigPane() })
 		}
 	}
 
@@ -237,24 +237,24 @@ func (a *App) drawBottomBar() {
 		summary(
 			fmt.Sprintf("%d blocked", stats.PendingPermissions),
 			a.styles.Chrome.Foreground(a.palette.Warning),
-			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, false) },
-			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, true) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("permission", &rect, false) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("permission", &rect, true) },
 		)
 	}
 	if n := len(a.attention.unreadDone); n > 0 {
 		summary(
 			fmt.Sprintf("%d done", n),
 			a.styles.Chrome.Foreground(a.palette.Success),
-			func(rect core.Rect) { a.openAgentStatusDropdown("done", &rect, false) },
-			func(rect core.Rect) { a.openAgentStatusDropdown("done", &rect, true) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("done", &rect, false) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("done", &rect, true) },
 		)
 	}
 	if stats.RunningAgents > 0 {
 		summary(
 			fmt.Sprintf("%d active", stats.RunningAgents),
 			a.styles.Chrome.Foreground(a.palette.Info),
-			func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) },
-			func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("running", &rect, false) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("running", &rect, true) },
 		)
 	}
 }

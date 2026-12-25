@@ -99,8 +99,8 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 	a, scr, mt, _ := newTestApp(t, 150, 18)
 	ws := a.mgr.ActiveWorkspace()
 	agent := ws.ActivePane()
-	a.openGroupPane()
-	v := a.groupView(ws.ActivePane().ID)
+	a.groupCtrl.openGroupPane()
+	v := a.groupCtrl.groupView(ws.ActivePane().ID)
 	live, _ := a.mgr.GroupEngine()
 	e := group.NewEngine(live.Store(), nil)
 	for i := 0; i < 14; i++ {
@@ -143,7 +143,7 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 	if !strings.Contains(screenText(scr), "Filter") || !strings.Contains(screenText(scr), "@reviewer13") {
 		t.Fatalf("expected Manage tab with filter and permission-first member:\n%s", screenText(scr))
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	mt.SetSize(vt.Coord{X: 40, Y: 15})
 	scr.Sync()
 	a.Draw()
@@ -151,7 +151,7 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 	if a.modal == nil || len(a.modal.Items) != 15 {
 		t.Fatal("narrow member picker lost members")
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.Draw()
 	clickGroupText(t, a, scr, "Needs approval")
 	if ws.ActivePane() != agent {
@@ -161,8 +161,8 @@ func TestGroupMemberOverflowAndApproval(t *testing.T) {
 
 func TestGroupRoundPreviewAndRetry(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 150, 30)
-	a.openGroupPane()
-	v := a.groupView(a.mgr.ActiveWorkspace().ActivePane().ID)
+	a.groupCtrl.openGroupPane()
+	v := a.groupCtrl.groupView(a.mgr.ActiveWorkspace().ActivePane().ID)
 	live, _ := a.mgr.GroupEngine()
 	e := group.NewEngine(live.Store(), nil)
 	for _, alias := range []string{"codex", "claude"} {
@@ -220,7 +220,7 @@ func TestGroupRoundPreviewAndRetry(t *testing.T) {
 	if !strings.Contains(strings.Join(a.modal.BodyLines, " "), res.Message.Body) {
 		t.Fatal("retry confirmation changed target")
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.Draw()
 	if text := screenText(scr); strings.Count(text, "@claude timeout") != 2 || strings.Count(text, "[Retry]") != 1 {
 		t.Fatal("only the latest attempt in the same round should be retryable", text)
@@ -229,10 +229,10 @@ func TestGroupRoundPreviewAndRetry(t *testing.T) {
 
 func TestGroupScrollAndCompletions(t *testing.T) {
 	a, scr, mt, _ := newTestApp(t, 80, 22)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := a.mgr.GroupEngine()
 	post := func(body string) {
 		if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: body, SenderType: group.SenderAgent, SenderAlias: "codex"}); err != nil {
@@ -254,7 +254,7 @@ func TestGroupScrollAndCompletions(t *testing.T) {
 	}
 	v.input = []rune(strings.Repeat("换行", 45) + " @")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	for _, sz := range []vt.Coord{{X: 140, Y: 24}, {X: 40, Y: 10}, {X: 80, Y: 20}} {
 		mt.SetSize(sz)
 		scr.Sync()
@@ -276,7 +276,7 @@ func TestGroupPausedRoundsAndRoster(t *testing.T) {
 	g := group.Group{LoopGuard: group.LoopGuardState{Paused: true, Pending: []group.PendingTrigger{{RoundSeq: 3}, {RoundSeq: 7}}}}
 	r := core.Rect{X: 2, Y: 5, W: 38, H: 1}
 	a.ascii = true
-	a.drawGroupPause(r, g, v)
+	a.groupCtrl.drawGroupPause(r, g, v)
 	clickGroupText(t, a, scr, "Select round")
 	if a.modal == nil || len(a.modal.Items) != 2 {
 		t.Fatal("expected paused round selector")
@@ -299,8 +299,8 @@ func TestGroupResumeDoesNotFollowAChangedPause(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 80, 18)
 	preset, _ := config.FindTheme("github-light")
 	a.palette, a.styles = buildTheme(preset.Theme)
-	a.openGroupPane()
-	id := a.groupView(a.mgr.ActiveWorkspace().ActivePane().ID).groupID
+	a.groupCtrl.openGroupPane()
+	id := a.groupCtrl.groupView(a.mgr.ActiveWorkspace().ActivePane().ID).groupID
 	live, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -350,18 +350,18 @@ func TestGroupResumeDoesNotFollowAChangedPause(t *testing.T) {
 
 func TestGroupIndependentTabsAndMemberRemoval(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 140, 32)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	first := ws.ActivePane()
-	v := a.groupView(first.ID)
+	v := a.groupCtrl.groupView(first.ID)
 	v.input = []rune("draft")
-	a.handleGroupSlashCmd(first, v, "/new", "review")
+	a.groupCtrl.handleGroupSlashCmd(first, v, "/new", "review")
 	second := ws.ActivePane()
 	if first.ID == second.ID || first.GroupID == second.GroupID {
 		t.Fatal("new group replaced original")
 	}
-	a.openGroupPaneWithID(first.GroupID)
-	if ws.ActivePane() != first || string(a.groupView(first.ID).input) != "draft" {
+	a.groupCtrl.openGroupPaneWithID(first.GroupID)
+	if ws.ActivePane() != first || string(a.groupCtrl.groupView(first.ID).input) != "draft" {
 		t.Fatal("did not reuse original group")
 	}
 	e, _ := a.mgr.GroupEngine()
@@ -381,13 +381,13 @@ func TestGroupIndependentTabsAndMemberRemoval(t *testing.T) {
 func TestGroupAddFields(t *testing.T) {
 	a, _ := newTestGroupApp(t)
 	for _, agent := range []string{"dodo", "pi", "agy", "codex", "claude", "grok"} {
-		a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: agent, Kind: "installed_cli"})
+		a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: agent, Kind: "installed_cli"})
 		fields := a.formModal.Fields
 		if fields[2].Key != "model" || fields[3].Key != "effort" || len(fields[3].Options) < 3 {
 			t.Fatal(agent)
 		}
 	}
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", Kind: "running_pane"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", Kind: "running_pane"})
 	if len(a.formModal.Fields) != 4 || a.formModal.Fields[2].Key != "history" || a.formModal.Fields[3].Key != "admin" {
 		t.Fatal("attached pane should keep its launch settings and add history and admin toggles")
 	}
@@ -411,12 +411,12 @@ func TestGroupModelCatalog(t *testing.T) {
 			t.Fatal(ids)
 		}
 		a, _ := newTestGroupApp(t)
-		a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: tc.agent, Kind: "installed_cli"})
+		a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: tc.agent, Kind: "installed_cli"})
 		fm := a.formModal
 		fm.FocusIdx = 2
 		field := &fm.Fields[2]
 		field.Options = append([]string{""}, ids...)
-		a.handleFormModalKey(nil, "down")
+		a.gitCtrl.handleFormModalKey(nil, "down")
 		if field.TextValue() != tc.want {
 			t.Fatal(field.TextValue())
 		}
@@ -425,11 +425,11 @@ func TestGroupModelCatalog(t *testing.T) {
 
 func TestGroupSidebarAndBackground(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 150, 32)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	first := ws.ActivePane()
-	v := a.groupView(first.ID)
-	a.handleGroupSlashCmd(first, v, "/new", "review")
+	v := a.groupCtrl.groupView(first.ID)
+	a.groupCtrl.handleGroupSlashCmd(first, v, "/new", "review")
 	second := ws.ActivePane()
 	a.Draw()
 	chooseSidebar(t, a, scr, "Groups")
@@ -451,18 +451,18 @@ func TestGroupSidebarAndBackground(t *testing.T) {
 	if a.formModal == nil {
 		t.Fatal("missing create form")
 	}
-	a.closeFormModal()
+	a.gitCtrl.closeFormModal()
 	for _, hidden := range []bool{true, false} {
 		mem, err := a.mgr.AddGroupMember(t.Context(), group.AddMemberRequest{AgentID: "dodo", Group: second.GroupID, Alias: fmt.Sprintf("test%v", hidden), ManagedHidden: &hidden})
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.openGroupPaneWithID(second.GroupID)
+		a.groupCtrl.openGroupPaneWithID(second.GroupID)
 		id := a.mgr.WorkerPaneID(mem.PaneUID)
 		origin := ws.Panes[id]
 		for i := 0; i < 2; i++ {
 			a.Draw()
-			a.openGroupMembers(second.GroupID)
+			a.groupCtrl.openGroupMembers(second.GroupID)
 			a.Draw()
 			if !strings.Contains(screenText(scr), "Manage members") {
 				t.Fatal(screenText(scr))
@@ -499,7 +499,7 @@ func TestGroupSidebarAndBackground(t *testing.T) {
 
 func TestGroupFormMousePicker(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 24)
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", DisplayName: "Pi", SuggestedAlias: "review", Kind: "installed_cli"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", DisplayName: "Pi", SuggestedAlias: "review", Kind: "installed_cli"})
 	fm := a.formModal
 	fm.Fields[2].Options = []string{"", "provider/fast", "provider/smart"}
 	for _, tc := range []struct {
@@ -519,7 +519,7 @@ func TestGroupFormMousePicker(t *testing.T) {
 	}
 	a.Draw()
 	clickText(t, a, scr, fm.Fields[2].rect.Y, "Model")
-	a.handleModalKey(nil, "escape")
+	a.modalCtrl.handleModalKey(nil, "escape")
 	if a.formModal != fm || fm.Fields[2].TextValue() != "provider/smart" {
 		t.Fatal("lost model on cancel")
 	}
@@ -531,10 +531,10 @@ func TestGroupCatalogArrivesDuringPicker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"model-a","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"max"}]},{"slug":"model-b","visibility":"hide"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli", BinaryPath: filepath.Join(dir, "codex")})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli", BinaryPath: filepath.Join(dir, "codex")})
 	fm := a.formModal
 	fm.FocusIdx = 2
-	a.handleFormModalKey(nil, "enter")
+	a.gitCtrl.handleFormModalKey(nil, "enter")
 	drainPosts(t, a)
 	a.Draw()
 	if a.modal == nil || len(a.modal.Visible) != 3 {
@@ -548,10 +548,10 @@ func TestGroupCatalogArrivesDuringPicker(t *testing.T) {
 
 func TestGroupMemberEditFromManagement(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 125, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := a.mgr.GroupEngine()
 	m, err := e.Store().AddMember(group.Member{AgentID: "pi", Alias: "tester", GroupID: v.groupID, PaneUID: "pn_offline"}, false)
 	if err != nil {
@@ -560,8 +560,8 @@ func TestGroupMemberEditFromManagement(t *testing.T) {
 	a.Draw()
 	v.input = []rune("/members")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
-	a.handleGroupKey(nil, "enter")
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.handleGroupKey(nil, "enter")
 	a.Draw()
 	if a.modal != nil || v.railTab != groupRailTabManage || !v.railFilterFocus {
 		t.Fatalf("expected inline Manage tab focused after /members: modal=%v tab=%v filterFocus=%v", a.modal, v.railTab, v.railFilterFocus)
@@ -572,7 +572,7 @@ func TestGroupMemberEditFromManagement(t *testing.T) {
 	}
 	a.formModal.Fields[0].input.SetValue("reviewer")
 	a.formModal.Fields[1].input.SetValue("QA")
-	a.submitFormModal()
+	a.gitCtrl.submitFormModal()
 	members, err := e.Store().ListMembers(v.groupID)
 	if err != nil || len(members) != 1 || members[0].ID != m.ID || members[0].Alias != "reviewer" || members[0].Role != "QA" {
 		t.Fatal(members, err)
@@ -607,10 +607,10 @@ func TestGroupCatalogDoesNotClobberOtherPicker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"model-a","supported_reasoning_levels":[{"effort":"low"}]}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli", BinaryPath: filepath.Join(dir, "codex")})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli", BinaryPath: filepath.Join(dir, "codex")})
 	fm := a.formModal
 	fm.FocusIdx = 4
-	a.handleFormModalKey(nil, "enter")
+	a.gitCtrl.handleFormModalKey(nil, "enter")
 	if a.modal == nil || a.modal.Title != "Workspace" {
 		t.Fatalf("expected Workspace picker, got %+v", a.modal)
 	}
@@ -623,10 +623,10 @@ func TestGroupCatalogDoesNotClobberOtherPicker(t *testing.T) {
 
 func TestGroupCustomModelIDFuzzyMatchNotDiscarded(t *testing.T) {
 	a, _ := newTestGroupApp(t)
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", DisplayName: "Pi", Kind: "installed_cli"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "pi", DisplayName: "Pi", Kind: "installed_cli"})
 	fm := a.formModal
 	fm.FocusIdx = 2
-	a.handleFormModalKey(nil, "enter")
+	a.gitCtrl.handleFormModalKey(nil, "enter")
 	if a.modal == nil {
 		t.Fatal("expected Model picker")
 	}
@@ -635,7 +635,7 @@ func TestGroupCustomModelIDFuzzyMatchNotDiscarded(t *testing.T) {
 	if len(a.modal.Visible) == 0 || a.modal.Visible[0].Label != "Enter custom model ID…" {
 		t.Fatalf("expected fuzzy match on custom item, got %+v", a.modal.Visible)
 	}
-	a.handleModalKey(nil, "enter")
+	a.modalCtrl.handleModalKey(nil, "enter")
 	if a.formModal != fm || fm.Fields[2].TextValue() != "test" {
 		t.Fatalf("custom model ID discarded: form=%v val=%q", a.formModal == fm, fm.Fields[2].TextValue())
 	}
@@ -701,10 +701,10 @@ func TestGroupRightSidebarCollapseDragScrollAndMeta(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 160, 18)
 	a.sidebarOpen = false
 	a.sidebarManual = true
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	live, _ := a.mgr.GroupEngine()
 	e := group.NewEngine(live.Store(), nil)
 
@@ -839,10 +839,10 @@ func TestGroupSidebarManageTabAndReopenOfflineMember(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 150, 22)
 	a.sidebarOpen = false
 	a.sidebarManual = true
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	grpPane := ws.ActivePane()
-	v := a.groupView(grpPane.ID)
+	v := a.groupCtrl.groupView(grpPane.ID)
 	e, _ := a.mgr.GroupEngine()
 
 	// Smart slash-separated model truncation keeps the model name visible.
@@ -901,7 +901,7 @@ func TestGroupSidebarManageTabAndReopenOfflineMember(t *testing.T) {
 	// Focus filter box and filter by reasoning effort.
 	clickGroupText(t, a, scr, "Filter")
 	for _, r := range "high" {
-		a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone), string(r))
+		a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone), string(r))
 	}
 	a.Draw()
 	filteredTxt := screenText(scr)
@@ -909,11 +909,11 @@ func TestGroupSidebarManageTabAndReopenOfflineMember(t *testing.T) {
 		t.Fatalf("expected filter 'high' to keep only @helper:\n%s", filteredTxt)
 	}
 	// Escape clears filter first, second Escape unfocuses.
-	a.handleGroupKey(nil, "escape")
+	a.groupCtrl.handleGroupKey(nil, "escape")
 	if len(v.railFilter) != 0 || !v.railFilterFocus {
 		t.Fatalf("expected first Esc to clear filter while keeping focus: filter=%q focus=%v", string(v.railFilter), v.railFilterFocus)
 	}
-	a.handleGroupKey(nil, "escape")
+	a.groupCtrl.handleGroupKey(nil, "escape")
 	if v.railFilterFocus {
 		t.Fatal("expected second Esc to unfocus filter")
 	}
@@ -942,8 +942,8 @@ func TestGroupSidebarManageTabAndReopenOfflineMember(t *testing.T) {
 
 func TestGroupManageKeyboardScroll(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 150, 18)
-	a.openGroupPane()
-	v := a.groupView(a.mgr.ActiveWorkspace().ActivePane().ID)
+	a.groupCtrl.openGroupPane()
+	v := a.groupCtrl.groupView(a.mgr.ActiveWorkspace().ActivePane().ID)
 	eng, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -955,17 +955,17 @@ func TestGroupManageKeyboardScroll(t *testing.T) {
 		}
 	}
 	a.Draw()
-	a.openGroupManage(v)
+	a.groupCtrl.openGroupManage(v)
 	a.Draw()
 	for i := 0; i < 13; i++ {
-		a.handleGroupKey(nil, "down")
+		a.groupCtrl.handleGroupKey(nil, "down")
 		a.Draw()
 	}
 	if v.railSelected != 13 || !strings.Contains(screenText(scr), "@reviewer13") {
 		t.Fatalf("selected=%d scroll=%d, last visible=%v", v.railSelected, v.railScroll, strings.Contains(screenText(scr), "@reviewer13"))
 	}
 	for i := 0; i < 13; i++ {
-		a.handleGroupKey(nil, "up")
+		a.groupCtrl.handleGroupKey(nil, "up")
 		a.Draw()
 	}
 	if v.railScroll != 0 || v.railSelected != 0 {
@@ -975,12 +975,12 @@ func TestGroupManageKeyboardScroll(t *testing.T) {
 
 func TestGroupNarrowResizeRestoresComposer(t *testing.T) {
 	a, scr, mt, _ := newTestApp(t, 150, 22)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	a.Draw()
-	a.openGroupManage(v)
+	a.groupCtrl.openGroupManage(v)
 	a.Draw()
 	mt.SetSize(vt.Coord{X: 40, Y: 22})
 	scr.Sync()
@@ -994,9 +994,9 @@ func TestGroupNarrowResizeRestoresComposer(t *testing.T) {
 
 func TestGroupManageEnterUsesDisplayedOrder(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 150, 30)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	live, _ := a.mgr.GroupEngine()
 	e := group.NewEngine(live.Store(), nil)
 	for _, alias := range []string{"alice", "bob"} {
@@ -1027,13 +1027,13 @@ func TestGroupManageEnterUsesDisplayedOrder(t *testing.T) {
 	}
 	v.roundRef = next.Message.Code
 	a.Draw()
-	a.openGroupManage(v)
+	a.groupCtrl.openGroupManage(v)
 	a.Draw()
 	if len(v.railRows) != 2 || v.railRows[0].Alias != "bob" {
 		t.Fatalf("expected bob first in focused round: %+v", v.railRows)
 	}
 	shown := v.railRows[v.railSelected].Alias
-	a.handleGroupKey(nil, "enter")
+	a.groupCtrl.handleGroupKey(nil, "enter")
 	if a.modal == nil {
 		t.Fatal("no menu")
 	}
@@ -1044,16 +1044,16 @@ func TestGroupManageEnterUsesDisplayedOrder(t *testing.T) {
 
 func TestGroupIndependentRailState(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 150, 30)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	id := a.mgr.ActiveWorkspace().ActivePane().ID
 	a.cfg.MultiClientMode = "independent"
 	a.mirror = newMirrorScreen()
 	first := &attachedClient{id: 1, width: 150, height: 30}
 	second := &attachedClient{id: 2, width: 150, height: 30}
 	a.mirror.clients = []*attachedClient{first, second}
-	a.withClientView(first, func() { v := a.groupView(id); v.railWidth = 39; v.railFilter = []rune("alice") })
+	a.withClientView(first, func() { v := a.groupCtrl.groupView(id); v.railWidth = 39; v.railFilter = []rune("alice") })
 	a.withClientView(second, func() {
-		v := a.groupView(id)
+		v := a.groupCtrl.groupView(id)
 		if v.railWidth == 39 || len(v.railFilter) > 0 {
 			t.Fatal("rail settings leaked across clients")
 		}
@@ -1077,30 +1077,30 @@ func TestGroupCodexPrivilegePicker(t *testing.T) {
 			t.Fatalf("missing privilege picker, want %s", want)
 		}
 	}
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "installed_cli"})
 	check("full")
-	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "workspace-write"})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "workspace-write"})
 	check("workspace-write")
-	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned})
 	check("full")
-	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "legacy-unknown"})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "legacy-unknown"})
 	check("default")
-	a.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceAttached})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "codex", Source: group.SourceAttached})
 	check("")
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "running_pane"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "codex", Kind: "running_pane"})
 	check("")
 	options = []string{"full", "default"}
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "agy", Kind: "installed_cli"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "agy", Kind: "installed_cli"})
 	check("full")
-	a.editGroupMember(group.Member{AgentID: "claude", Source: group.SourceSpawned, PrivilegeMode: "default"})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "claude", Source: group.SourceSpawned, PrivilegeMode: "default"})
 	check("default")
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "native"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "native"})
 	check("full")
-	a.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "running_pane"})
+	a.modalCtrl.openGroupAddMemberForm("id", group.AgentCandidate{AgentID: "dodo", Kind: "running_pane"})
 	check("")
-	a.editGroupMember(group.Member{AgentID: "dodo", Source: group.SourceSpawned})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "dodo", Source: group.SourceSpawned})
 	check("full")
-	a.editGroupMember(group.Member{AgentID: "dodo", Source: group.SourceSpawned, PrivilegeMode: "default"})
+	a.groupCtrl.editGroupMember(group.Member{AgentID: "dodo", Source: group.SourceSpawned, PrivilegeMode: "default"})
 	check("default")
 }
 
@@ -1124,14 +1124,14 @@ func TestGroupReplyToSpecificMessageAndTranscript(t *testing.T) {
 	}
 	v := newGroupPaneView()
 	v.bind(g.ID)
-	a.openGroupMessageMenu(v, core.Rect{}, answer.Message)
+	a.groupCtrl.openGroupMessageMenu(v, core.Rect{}, answer.Message)
 	a.modal.Items[1].Action()
 	if v.roundRef != answer.Message.Code || string(v.input) != "@alice " {
 		t.Fatal(v.roundRef, string(v.input))
 	}
 	v.input = append(v.input, []rune("why?")...)
 	v.round = nil
-	a.submitGroupInput(nil, nil, v)
+	a.groupCtrl.submitGroupInput(nil, nil, v)
 	if v.roundRef != root.Message.Code {
 		t.Fatalf("expected roundRef reset to root %s when v.round was nil, got %s", root.Message.Code, v.roundRef)
 	}
@@ -1140,7 +1140,7 @@ func TestGroupReplyToSpecificMessageAndTranscript(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	v.logRect = core.Rect{W: 80}
-	a.drawGroupTimeline(v, g, r.Messages, nil)
+	a.groupCtrl.drawGroupTimeline(v, g, r.Messages, nil)
 	human := v.rendered[root.Message.Code]
 	reply := v.rendered[answer.Message.Code]
 	if len(human) == 0 || !human[0].fill || len(reply) == 0 || len(reply[0].runs) == 0 {
@@ -1159,29 +1159,29 @@ func TestGroupDiscussPreview(t *testing.T) {
 	v := newGroupPaneView()
 
 	v.input = []rune("/discuss\n@alice @bob compare")
-	if got, _ := a.groupPreview(v, g, members, 80); !strings.HasPrefix(got, "Discuss  @alice ") || !strings.Contains(got, "@bob") {
+	if got, _ := a.groupCtrl.groupPreview(v, g, members, 80); !strings.HasPrefix(got, "Discuss  @alice ") || !strings.Contains(got, "@bob") {
 		t.Fatalf("unexpected newline discuss preview: %q", got)
 	}
 
 	v.input = []rune("/discuss @alice @bob @typo compare")
-	if got, _ := a.groupPreview(v, g, members, 80); got != "Unknown @typo" {
+	if got, _ := a.groupCtrl.groupPreview(v, g, members, 80); got != "Unknown @typo" {
 		t.Fatalf("unexpected unknown mention preview: %q", got)
 	}
 
 	ind := g
 	ind.Policy.DispatchMode = group.DispatchModeIndependent
 	v.input = []rune("/discuss @alice @bob compare")
-	if got, _ := a.groupPreview(v, ind, members, 80); got != "Discussions require a parallel or sequential group" {
+	if got, _ := a.groupCtrl.groupPreview(v, ind, members, 80); got != "Discussions require a parallel or sequential group" {
 		t.Fatalf("unexpected independent group discuss preview: %q", got)
 	}
 }
 
 func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 120, 34)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.currentView().WS
 	p := a.currentPane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	a.focus = FocusGroupInput
 	a.Draw()
 	if v.inputAreaRect.H != 3 {
@@ -1189,19 +1189,19 @@ func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	}
 
 	// Undo/Redo & word delete.
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), "h")
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), "e")
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), " ")
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "w", tcell.ModNone), "w")
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlW, "", tcell.ModCtrl), "ctrl+w")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), "h")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), "e")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), " ")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyRune, "w", tcell.ModNone), "w")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlW, "", tcell.ModCtrl), "ctrl+w")
 	if string(v.input) != "he " {
 		t.Fatalf("expected ctrl+w to delete word, got %q", string(v.input))
 	}
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModCtrl), "ctrl+z")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlZ, "", tcell.ModCtrl), "ctrl+z")
 	if string(v.input) != "he w" {
 		t.Fatalf("expected ctrl+z to undo word delete, got %q", string(v.input))
 	}
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlY, "", tcell.ModCtrl), "ctrl+y")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlY, "", tcell.ModCtrl), "ctrl+y")
 	if string(v.input) != "he " {
 		t.Fatalf("expected ctrl+y to redo word delete, got %q", string(v.input))
 	}
@@ -1213,7 +1213,7 @@ func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	if len(v.pastedChunks) != 1 || !strings.Contains(string(v.input), "[Pasted text #1 +6 lines]") {
 		t.Fatalf("expected collapsed paste token, got input=%q chunks=%+v", string(v.input), v.pastedChunks)
 	}
-	a.submitGroupInput(ws, p, v)
+	a.groupCtrl.submitGroupInput(ws, p, v)
 	eng, _ := a.mgr.GroupEngine()
 	msgs, _ := eng.Store().ListMessages(v.groupID, 0, 10)
 	if len(msgs) != 1 || msgs[0].Body != longPaste {
@@ -1223,32 +1223,32 @@ func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	// Visual-line Up/Down inside multi-line input before cycling history.
 	v.input = []rune("first\nsecond")
 	v.cursor = len(v.input)
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone), "up")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone), "up")
 	if v.cursor != 5 || v.histIdx != -1 {
 		t.Fatalf("expected Up to move within multiline draft, got cursor=%d histIdx=%d", v.cursor, v.histIdx)
 	}
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), "down")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), "down")
 	if v.cursor != len(v.input) {
 		t.Fatalf("expected Down to return to second line, got cursor=%d", v.cursor)
 	}
 
 	// Ctrl+R reverse history search finds submitted message.
 	v.clearDraft()
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl), "ctrl+r")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl), "ctrl+r")
 	if !v.histSearchActive || len(v.histSearchHits) == 0 {
 		t.Fatalf("expected ctrl+r history search active with hits, got active=%v hits=%d", v.histSearchActive, len(v.histSearchHits))
 	}
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), "enter")
 	if v.histSearchActive || string(v.input) != longPaste {
 		t.Fatalf("expected history search accept to restore %q, got active=%v input=%q", longPaste, v.histSearchActive, string(v.input))
 	}
 
 	// activePaneClaimsInlineCtrlP protects Ctrl+P while group history search is open.
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl), "ctrl+r")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl), "ctrl+r")
 	if !a.activePaneClaimsInlineCtrlP() {
 		t.Fatal("expected activePaneClaimsInlineCtrlP() true while group Ctrl+R search is active")
 	}
-	a.handleGroupKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
+	a.groupCtrl.handleGroupKey(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), "escape")
 
 	// Failed submit (/discuss @onlyone) restores draft and does not pollute history;
 	// successful submit clears undoStack and deduplicates consecutive history entries.
@@ -1258,21 +1258,21 @@ func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	v.input = []rune("/discuss @onlyone")
 	v.cursor = len(v.input)
 	v.recordUndo(editKindOther)
-	a.submitGroupInput(ws, p, v)
+	a.groupCtrl.submitGroupInput(ws, p, v)
 	if string(v.input) != "/discuss @onlyone" || len(v.history) != histBefore {
 		t.Fatalf("expected failed /discuss to restore draft without recording history: input=%q hist=%d want=%d", string(v.input), len(v.history), histBefore)
 	}
 	v.input = []rune("same msg")
 	v.cursor = len(v.input)
 	v.recordUndo(editKindOther)
-	a.submitGroupInput(ws, p, v)
+	a.groupCtrl.submitGroupInput(ws, p, v)
 	if len(v.undoStack) != 0 {
 		t.Fatalf("expected undoStack cleared after successful submit, got %d", len(v.undoStack))
 	}
 	histAfter1 := len(v.history)
 	v.input = []rune("same msg")
 	v.cursor = len(v.input)
-	a.submitGroupInput(ws, p, v)
+	a.groupCtrl.submitGroupInput(ws, p, v)
 	if len(v.history) != histAfter1 {
 		t.Fatalf("expected duplicate consecutive history entry skipped: got %d want %d", len(v.history), histAfter1)
 	}
@@ -1280,11 +1280,11 @@ func TestGroupComposerMatchesDodoFeatures(t *testing.T) {
 	// Autocomplete populates fuzzy match indices and accept is undoable via Ctrl+Z.
 	v.input = []rune("/dis")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	if v.acMode != "/" || len(v.acItems) == 0 || len(v.acItems[0].matches) == 0 {
 		t.Fatalf("expected slash autocomplete matches populated, got mode=%q items=%+v", v.acMode, v.acItems)
 	}
-	a.acceptGroupAutocomplete(v)
+	a.groupCtrl.acceptGroupAutocomplete(v)
 	if !strings.HasPrefix(string(v.input), "/discuss ") {
 		t.Fatalf("expected accepted autocomplete '/discuss ', got %q", string(v.input))
 	}
@@ -1322,12 +1322,12 @@ func TestGroupAdminSlashCommand(t *testing.T) {
 	v := newGroupPaneView()
 	v.bind(g.ID)
 
-	a.handleGroupSlashCmd(nil, v, "/admin", "@dodo")
+	a.groupCtrl.handleGroupSlashCmd(nil, v, "/admin", "@dodo")
 	members, err := e.Store().ListMembers(g.ID)
 	if err != nil || len(members) != 1 || !members[0].Admin {
 		t.Fatalf("expected /admin @dodo to grant admin, got %+v err=%v", members, err)
 	}
-	a.handleGroupSlashCmd(nil, v, "/admin", "@dodo off")
+	a.groupCtrl.handleGroupSlashCmd(nil, v, "/admin", "@dodo off")
 	members, err = e.Store().ListMembers(g.ID)
 	if err != nil || len(members) != 1 || members[0].Admin {
 		t.Fatalf("expected /admin @dodo off to revoke admin, got %+v err=%v", members, err)
@@ -1336,9 +1336,9 @@ func TestGroupAdminSlashCommand(t *testing.T) {
 
 func TestGroupAdminBadgeCustomAliasMembersAndManage(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 140, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)

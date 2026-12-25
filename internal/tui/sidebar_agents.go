@@ -106,21 +106,21 @@ func (a *App) drawAgentRow(r core.Rect, clipTop, clipBottom int, e sidebarEntry,
 		a.registerClick(core.Rect{X: r.X, Y: r.Y, W: max(1, r.W-closeW), H: 1}, func() {
 			a.sidebarIdx = idx
 			a.sidebarFollowCursor = true
-			a.focusAgentPane(e.paneID)
+			a.agentCtrl.focusAgentPane(e.paneID)
 		})
 		if row1Visible {
 			a.registerClick(core.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: 1}, func() {
 				a.sidebarIdx = idx
 				a.sidebarFollowCursor = true
-				a.focusAgentPane(e.paneID)
+				a.agentCtrl.focusAgentPane(e.paneID)
 			})
 		}
 	} else {
 		a.registerClick(clickR, func() {
 			a.sidebarIdx = idx
 			a.sidebarFollowCursor = true
-			a.focusAgentPane(e.paneID)
+			a.agentCtrl.focusAgentPane(e.paneID)
 		})
 	}
-	a.registerRightClick(visR, func() { a.openPaneContextMenu(visR, e.wsID, e.tabID, e.paneID, e.pane.Hidden) })
+	a.registerRightClick(visR, func() { a.modalCtrl.openPaneContextMenu(visR, e.wsID, e.tabID, e.paneID, e.pane.Hidden) })
 }

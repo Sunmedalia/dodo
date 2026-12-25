@@ -12,7 +12,8 @@ import (
 	"dodo/internal/config"
 )
 
-func (a *App) cachedWorkspaceMCP(v *configPaneView, wsRoot string) []config.DiscoveredMCPServer {
+func (c *settingsController) cachedWorkspaceMCP(v *configPaneView, wsRoot string) []config.DiscoveredMCPServer {
+	a := c.a
 	if v == nil || wsRoot == "" || a.catalogPort() == nil {
 		return nil
 	}
@@ -25,13 +26,14 @@ func (a *App) cachedWorkspaceMCP(v *configPaneView, wsRoot string) []config.Disc
 	return v.wsMCP
 }
 
-func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
+func (ctrl *settingsController) buildMCPConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
 	wsRoot := a.activeWorkspaceRoot()
 	var activeWSMCP []config.DiscoveredMCPServer
 	var untrustedWSMCP []config.DiscoveredMCPServer
 	if wsRoot != "" && a.catalogPort() != nil {
-		wsMCP := a.cachedWorkspaceMCP(v, wsRoot)
-		if trusted, _, _ := a.cachedWorkspaceTrustDetail(v, wsRoot); trusted {
+		wsMCP := ctrl.cachedWorkspaceMCP(v, wsRoot)
+		if trusted, _, _ := ctrl.cachedWorkspaceTrustDetail(v, wsRoot); trusted {
 			activeWSMCP = wsMCP
 		} else {
 			untrustedWSMCP = wsMCP
@@ -40,7 +42,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	entries := config.MergeMCPServers(a.cfg.NativeAgent.MCPServers, activeWSMCP)
 
 	liveByID := map[string]contract.MCPServerStatus{}
-	if ag := a.activeAgent(); ag != nil {
+	if ag := a.modalCtrl.activeAgent(); ag != nil {
 		for _, st := range ag.MCPStatus() {
 			liveByID[st.ID] = st
 		}
@@ -109,7 +111,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 			sourceTag:  srcTag,
 			modified:   true,
 			keywords:   "mcp server " + sid + " " + tr,
-			action:     func() { a.openManageMCPServerModal(v, ent, live, hasLive) },
+			action:     func() { ctrl.openManageMCPServerModal(v, ent, live, hasLive) },
 		})
 	}
 
@@ -123,7 +125,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 			badge:      "untrusted",
 			badgeStyle: "warning",
 			sourceTag:  "[project]",
-			action:     func() { a.openManageMCPServerModal(v, ent, contract.MCPServerStatus{}, false) },
+			action:     func() { ctrl.openManageMCPServerModal(v, ent, contract.MCPServerStatus{}, false) },
 		})
 	}
 
@@ -229,7 +231,8 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) openManageMCPServerModal(v *configPaneView, entry config.DiscoveredMCPServer, live contract.MCPServerStatus, hasLive bool) {
+func (ctrl *settingsController) openManageMCPServerModal(v *configPaneView, entry config.DiscoveredMCPServer, live contract.MCPServerStatus, hasLive bool) {
+	a := ctrl.a
 	id := entry.ID
 	srv := entry.Config
 	isGlobal := entry.EffectiveSource() == "global"
@@ -455,7 +458,7 @@ func (a *App) openManageMCPServerModal(v *configPaneView, entry config.Discovere
 			Label:  "Bound Secrets (0600)…",
 			Detail: "Inspect, add, or rebind SHA-256 target-bound secrets for ${secret:KEY}",
 			Badge:  secretBadge,
-			Action: func() { a.openManageBoundMCPSecretsModal(v, entry) },
+			Action: func() { ctrl.openManageBoundMCPSecretsModal(v, entry) },
 		},
 	)
 	hasScopedStale := false
@@ -488,7 +491,7 @@ func (a *App) openManageMCPServerModal(v *configPaneView, entry config.Discovere
 			},
 		})
 	}
-	if ag := a.activeAgent(); ag != nil && !srv.Disabled {
+	if ag := a.modalCtrl.activeAgent(); ag != nil && !srv.Disabled {
 		items = append(items, ModalItem{
 			Label:  "Reconnect Server",
 			Detail: "Reconnect this MCP server in the active native agent session",
@@ -544,7 +547,7 @@ func (a *App) openManageMCPServerModal(v *configPaneView, entry config.Discovere
 				Detail: "Remove this server from nativeAgent.mcpServers in config.json",
 				Badge:  "Delete",
 				Action: func() {
-					a.openConfirmDetailsModal(
+					a.modalCtrl.openConfirmDetailsModal(
 						"Delete MCP Server?",
 						[]string{"Server: " + id, "Target: " + fallback(target, "(unset)")},
 						"Yes, delete "+id,
@@ -572,7 +575,7 @@ func (a *App) openManageMCPServerModal(v *configPaneView, entry config.Discovere
 		)
 	}
 	items = append(items, ModalItem{Label: "Cancel", Badge: "Esc", Action: func() {}})
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "MCP Server: " + id,
 		BodyLines:   bodyLines,
 		Hint:        "Enter select · Esc cancel",

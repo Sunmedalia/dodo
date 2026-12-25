@@ -9,17 +9,17 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
+func (c *settingsController) handleConfigKey(ev *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
-	ws := vs.WS
-	if ws == nil {
+	if vs.WS == nil || vs.ActivePaneID == 0 {
 		return
 	}
-	p := vs.ActivePane
-	if p == nil || p.Kind != core.PaneConfig {
+	paneID := vs.ActivePaneID
+	if sum, ok := paneQueryPort(a).PaneSummary(paneID); !ok || sum.Kind != core.PaneConfig {
 		return
 	}
-	v := a.configView(p.ID)
+	v := c.configView(paneID)
 	cur := v.current()
 
 	// 1. Inline editor active — full grapheme-safe cursor navigation & mid-string editing via TextInput
@@ -56,23 +56,23 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			v.globalSearch = false
 			cur.selected = 0
 			cur.scroll = 0
-			a.syncConfigHighlight(v, p.ID)
+			c.syncConfigHighlight(v, paneID)
 			return
 		case "enter":
 			cur.filtering = false
-			a.syncConfigHighlight(v, p.ID)
+			c.syncConfigHighlight(v, paneID)
 			return
 		case "up", "ctrl+p":
 			if cur.selected > 0 {
 				cur.selected--
-				a.syncConfigHighlight(v, p.ID)
+				c.syncConfigHighlight(v, paneID)
 			}
 			return
 		case "down", "ctrl+n":
-			visible := a.visibleConfigItems(v, p.ID)
+			visible := c.visibleConfigItems(v, paneID)
 			if cur.selected+1 < len(visible) {
 				cur.selected++
-				a.syncConfigHighlight(v, p.ID)
+				c.syncConfigHighlight(v, paneID)
 			}
 			return
 		case "backspace":
@@ -83,7 +83,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
-				a.syncConfigHighlight(v, p.ID)
+				c.syncConfigHighlight(v, paneID)
 			}
 			return
 		default:
@@ -92,14 +92,14 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 				cur.filter = cur.filterInput.Value()
 				cur.selected = 0
 				cur.scroll = 0
-				a.syncConfigHighlight(v, p.ID)
+				c.syncConfigHighlight(v, paneID)
 			}
 			return
 		}
 	}
 
 	// 3. Normal Settings list navigation
-	visible := a.visibleConfigItems(v, p.ID)
+	visible := c.visibleConfigItems(v, paneID)
 	if cur.selected >= len(visible) {
 		cur.selected = max(0, len(visible)-1)
 	}
@@ -120,53 +120,53 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			v.globalSearch = false
 			cur.selected = 0
 			cur.scroll = 0
-			a.syncConfigHighlight(v, p.ID)
+			c.syncConfigHighlight(v, paneID)
 			return
 		}
 		if v.modifiedOnly {
 			v.modifiedOnly = false
 			cur.selected = 0
 			cur.scroll = 0
-			a.syncConfigHighlight(v, p.ID)
+			c.syncConfigHighlight(v, paneID)
 			return
 		}
-		if a.popConfigPage(v) {
+		if c.popConfigPage(v) {
 			return
 		}
-		if a.workspaceQueryPort().CanClosePane(p.ID) {
-			a.closePane(p.ID)
+		if paneQueryPort(a).CanClosePane(paneID) {
+			a.closePane(paneID)
 		}
 	case "backspace", "left", "h":
 		if v.globalSearch {
 			v.globalSearch = false
 			cur.filter = ""
 			cur.filterInput.Clear()
-			a.syncConfigHighlight(v, p.ID)
+			c.syncConfigHighlight(v, paneID)
 			return
 		}
-		a.popConfigPage(v)
+		c.popConfigPage(v)
 	case "up", "k":
 		if cur.selected > 0 {
 			cur.selected--
-			a.syncConfigHighlightWithVisible(v, visible)
+			c.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "down", "j", "ctrl+n":
 		if cur.selected+1 < len(visible) {
 			cur.selected++
-			a.syncConfigHighlightWithVisible(v, visible)
+			c.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "pageup", "pgup":
 		cur.selected = max(0, cur.selected-8)
-		a.syncConfigHighlightWithVisible(v, visible)
+		c.syncConfigHighlightWithVisible(v, visible)
 	case "pagedown", "pgdn":
 		if len(visible) > 0 {
 			cur.selected = min(len(visible)-1, cur.selected+8)
-			a.syncConfigHighlightWithVisible(v, visible)
+			c.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "home":
 		cur.selected = 0
 		cur.scroll = 0
-		a.syncConfigHighlightWithVisible(v, visible)
+		c.syncConfigHighlightWithVisible(v, visible)
 	case "g":
 		if ev.Str() == "G" {
 			if len(visible) > 0 {
@@ -176,11 +176,11 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 			cur.selected = 0
 			cur.scroll = 0
 		}
-		a.syncConfigHighlightWithVisible(v, visible)
+		c.syncConfigHighlightWithVisible(v, visible)
 	case "shift+g", "end":
 		if len(visible) > 0 {
 			cur.selected = len(visible) - 1
-			a.syncConfigHighlightWithVisible(v, visible)
+			c.syncConfigHighlightWithVisible(v, visible)
 		}
 	case "enter", "right", "l", " ":
 		if len(visible) > 0 && visible[cur.selected].action != nil {
@@ -200,7 +200,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		}
 	case "f":
 		if cur.kind == configPageAddModel && cur.providerID != "" {
-			a.fetchConfigPaneModels(p.ID, cur.providerID)
+			c.fetchConfigPaneModels(paneID, cur.providerID)
 		}
 	case "/":
 		cur.filtering = true
@@ -208,7 +208,7 @@ func (a *App) handleConfigKey(ev *tcell.EventKey, name string) {
 		v.modifiedOnly = !v.modifiedOnly
 		cur.selected = 0
 		cur.scroll = 0
-		a.syncConfigHighlight(v, p.ID)
+		c.syncConfigHighlight(v, paneID)
 	case "r":
 		if len(visible) > 0 {
 			if visible[cur.selected].reset != nil {
@@ -225,7 +225,8 @@ func isThemeConfigPage(k configPageKind) bool {
 }
 
 // Keep the full catalog for legacy Auto targets, even when filtering the picker.
-func (a *App) configThemePresets(v *configPaneView, active string) (all, visible []config.ThemePreset) {
+func (c *settingsController) configThemePresets(v *configPaneView, active string) (all, visible []config.ThemePreset) {
+	a := c.a
 	if v.themePresets == nil {
 		v.themePresets = config.AllThemePresets(a.cfg.FilePath)
 		v.themeChoices = selectableThemes(v.themePresets, active)
@@ -233,11 +234,11 @@ func (a *App) configThemePresets(v *configPaneView, active string) (all, visible
 	return v.themePresets, v.themeChoices
 }
 
-func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
+func (c *settingsController) enterThemeConfigPage(v *configPaneView, kind configPageKind, selectedName string) {
 	v.themePreviewActive = true
 	v.themePresets = nil
 	v.push(configPageFrame{kind: kind})
-	_, visible := a.configThemePresets(v, selectedName)
+	_, visible := c.configThemePresets(v, selectedName)
 	idx := 0
 	for _, pr := range visible {
 		if kind != configPageTheme && strings.EqualFold(pr.Theme.Name, "auto") {
@@ -251,7 +252,8 @@ func (a *App) enterThemeConfigPage(v *configPaneView, kind configPageKind, selec
 	}
 }
 
-func (a *App) popConfigPage(v *configPaneView) bool {
+func (c *settingsController) popConfigPage(v *configPaneView) bool {
+	a := c.a
 	if v == nil {
 		return false
 	}
@@ -271,7 +273,8 @@ func (a *App) popConfigPage(v *configPaneView) bool {
 	return true
 }
 
-func (a *App) cancelConfigPaneThemePreview(paneID int) {
+func (c *settingsController) cancelConfigPaneThemePreview(paneID int) {
+	a := c.a
 	if v, ok := a.configViews[paneID]; ok && v != nil && v.themePreviewActive {
 		v.themePreviewActive = false
 		v.themePresets = nil
@@ -279,10 +282,11 @@ func (a *App) cancelConfigPaneThemePreview(paneID int) {
 	}
 }
 
-func (a *App) configCacheKey(v *configPaneView) string {
+func (c *settingsController) configCacheKey(v *configPaneView) string {
+	a := c.a
 	wsRoot := a.activeWorkspaceRoot()
 	var agKey string
-	if ag := a.activeAgent(); ag != nil {
+	if ag := a.modalCtrl.activeAgent(); ag != nil {
 		snap := ag.Snapshot()
 		var mcpSig strings.Builder
 		for _, st := range ag.MCPStatus() {
@@ -313,18 +317,18 @@ func (a *App) configCacheKey(v *configPaneView) string {
 	)
 }
 
-func (a *App) cachedSearchableSettings(v *configPaneView, paneID int) []configItem {
+func (c *settingsController) cachedSearchableSettings(v *configPaneView, paneID int) []configItem {
 	if v == nil {
-		return a.allSearchableSettings(v, paneID)
+		return c.allSearchableSettings(v, paneID)
 	}
-	key := a.configCacheKey(v)
+	key := c.configCacheKey(v)
 	if v.searchableKey == key && v.searchableCache != nil {
 		return v.searchableCache
 	}
-	items := a.allSearchableSettings(v, paneID)
+	items := c.allSearchableSettings(v, paneID)
 	// Recompute key after building because allSearchableSettings lazily
 	// populates cached flags (wsMCPDone, secPermDone) on first draw.
-	key = a.configCacheKey(v)
+	key = c.configCacheKey(v)
 	v.searchableCache = items
 	v.searchableKey = key
 	v.modifiedCount = len(filterConfigItems(items, "", true, true))
@@ -332,19 +336,19 @@ func (a *App) cachedSearchableSettings(v *configPaneView, paneID int) []configIt
 	return items
 }
 
-func (a *App) cachedModifiedCount(v *configPaneView, paneID int) int {
+func (c *settingsController) cachedModifiedCount(v *configPaneView, paneID int) int {
 	if v == nil {
-		return len(filterConfigItems(a.allSearchableSettings(v, paneID), "", true, true))
+		return len(filterConfigItems(c.allSearchableSettings(v, paneID), "", true, true))
 	}
-	key := a.configCacheKey(v)
+	key := c.configCacheKey(v)
 	if v.modCountKey == key {
 		return v.modifiedCount
 	}
-	_ = a.cachedSearchableSettings(v, paneID)
+	_ = c.cachedSearchableSettings(v, paneID)
 	return v.modifiedCount
 }
 
-func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
+func (c *settingsController) syncConfigHighlight(v *configPaneView, paneID int) {
 	if v == nil {
 		return
 	}
@@ -352,10 +356,11 @@ func (a *App) syncConfigHighlight(v *configPaneView, paneID int) {
 	if !isThemeConfigPage(cur.kind) {
 		return
 	}
-	a.syncConfigHighlightWithVisible(v, a.visibleConfigItems(v, paneID))
+	c.syncConfigHighlightWithVisible(v, c.visibleConfigItems(v, paneID))
 }
 
-func (a *App) syncConfigHighlightWithVisible(v *configPaneView, visible []configItem) {
+func (c *settingsController) syncConfigHighlightWithVisible(v *configPaneView, visible []configItem) {
+	a := c.a
 	if v == nil {
 		return
 	}

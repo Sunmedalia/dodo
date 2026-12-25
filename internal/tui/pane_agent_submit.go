@@ -10,7 +10,8 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) acceptAgentAutocomplete(v *agentPaneView) {
+func (c *agentController) acceptAgentAutocomplete(v *agentPaneView) {
+	a := c.a
 	if v.acIdx < 0 || v.acIdx >= len(v.acItems) {
 		v.acMode = ""
 		v.acItems = nil
@@ -54,7 +55,8 @@ func (a *App) acceptAgentAutocomplete(v *agentPaneView) {
 	v.acRect = core.Rect{}
 }
 
-func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneView, follow bool) {
+func (c *agentController) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneView, follow bool) {
+	a := c.a
 	raw := strings.TrimSpace(string(v.input))
 	if raw == "" && len(v.attachments) == 0 {
 		return
@@ -85,7 +87,12 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 		v.acRect = core.Rect{}
 		v.scrollLines = 0
 	}()
-	snap := p.Agent.Snapshot()
+	ag := paneAgentPort(p)
+	if ag == nil {
+		accepted = false
+		return
+	}
+	snap := ag.Snapshot()
 	// Handle built-in slash commands locally; allow UI-only / live-safe commands even while a turn is running.
 	if strings.HasPrefix(raw, "/") {
 		fields := strings.Fields(raw)
@@ -98,7 +105,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 		}
 		switch cmd {
 		case "/clear":
-			if err := p.Agent.Clear(); err != nil {
+			if err := ag.Clear(); err != nil {
 				accepted = false
 				a.Toast(err.Error())
 				return
@@ -107,85 +114,84 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			return
 		case "/mode":
 			if arg == "" {
-				a.openModeDropdown(p.Agent, anchorPtr(v.modeRect))
+				a.modalCtrl.openModeDropdown(ag, anchorPtr(v.modeRect))
 			} else {
-				accepted = a.changeMode(p.Agent, arg)
+				accepted = c.changeMode(ag, arg)
 			}
 			return
 		case "/bypass":
-			accepted = a.changeMode(p.Agent, "bypass")
+			accepted = c.changeMode(ag, "bypass")
 			return
 		case "/effort":
 			if arg != "" {
-				accepted = a.applyEffortPreference(p.Agent, arg)
+				accepted = a.modalCtrl.applyEffortPreference(ag, arg)
 			} else {
-				a.openEffortPicker(anchorPtr(v.effortRect))
+				a.modalCtrl.openEffortPicker(anchorPtr(v.effortRect))
 			}
 			return
 		case "/verify":
 			if arg != "" {
-				accepted = a.applyVerifyPreference(p.Agent, arg)
+				accepted = a.modalCtrl.applyVerifyPreference(ag, arg)
 			} else {
-				a.openVerifyPolicyModal(p.Agent)
+				a.modalCtrl.openVerifyPolicyModal(ag)
 			}
 			return
 		case "/thinking":
 			if arg != "" {
-				accepted = a.applyThinkingDisplayPreference(p.Agent, arg)
+				accepted = a.modalCtrl.applyThinkingDisplayPreference(ag, arg)
 			} else {
-				a.openThinkingDisplayModal()
+				a.modalCtrl.openThinkingDisplayModal()
 			}
 			return
 		case "/config", "/settings":
-			a.openConfigPane()
+			a.settingsCtrl.openConfigPane()
 			return
 		case "/hooks", "/hook":
-			a.openHooksConfigPane()
+			a.settingsCtrl.openHooksConfigPane()
 			return
 		case "/inbox":
 			if strings.TrimSpace(arg) != "" {
-				if !a.postHumanInboxText(arg) {
+				if !a.modalCtrl.postHumanInboxText(arg) {
 					accepted = false
 				}
 			} else {
-				a.openInboxPane()
+				a.inboxCtrl.openInboxPane()
 			}
 			return
 		case "/group":
-			a.openGroupPane()
+			a.groupCtrl.openGroupPane()
 			return
 		case "/goal":
-			accepted = a.handleAgentGoalCmd(p.Agent, arg)
+			accepted = a.modalCtrl.handleAgentGoalCmd(ag, arg)
 			return
 		case "/loop":
-			accepted = a.handleAgentLoopCmd(p.Agent, arg)
+			accepted = a.modalCtrl.handleAgentLoopCmd(ag, arg)
 			return
 		case "/sessions", "/resume":
 			if strings.EqualFold(strings.TrimSpace(arg), "latest") {
-				a.resumeLatestSessionAsync(p.Agent)
+				a.modalCtrl.resumeLatestSessionAsync(ag)
 			} else if arg != "" {
-				a.resumeSessionAsync(p.Agent, arg)
+				a.modalCtrl.resumeSessionAsync(ag, arg)
 			} else {
-				a.openSessionsModal()
+				a.modalCtrl.openSessionsModal()
 			}
 			return
 		case "/model":
-			a.openModelPicker(anchorPtr(v.modelRect))
+			a.modalCtrl.openModelPicker(anchorPtr(v.modelRect))
 			return
 		case "/apikey":
-			a.openAPIKeyModal()
+			a.modalCtrl.openAPIKeyModal()
 			return
 		case "/theme":
-			a.openThemePickerModal()
+			a.modalCtrl.openThemePickerModal()
 			return
 		case "/worktree":
-			a.openNewWorkspaceModal()
+			a.modalCtrl.openNewWorkspaceModal()
 			return
 		case "/rewind":
 			targetID := strings.TrimSpace(arg)
-			ag := p.Agent
 			if targetID == "" {
-				a.openRewindModal(ag)
+				a.modalCtrl.openRewindModal(ag)
 				return
 			}
 			a.spawnBG(func(bgCtx context.Context) {
@@ -204,7 +210,6 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			return
 		case "/compact":
 			focusArg := arg
-			ag := p.Agent
 			a.spawnBG(func(bgCtx context.Context) {
 				msg, err := ag.CompactWithFocus(bgCtx, focusArg)
 				if bgCtx.Err() != nil {
@@ -220,7 +225,7 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			})
 			return
 		case "/help":
-			p.Agent.AppendSystem("Shortcuts: Alt+T Terminal | Alt+D Diff | Alt+F Files (again = hide, kept alive) | Alt+A Agent | Alt+W Close Pane | Alt+N New Workspace | Alt+1..9 Switch Workspace | Alt+Shift+N New Tab | Alt+,/Alt+. Switch Tab | Alt+Shift+W Close Tab | Alt+Z Zoom | Alt+P Permissions | Ctrl+K Command Palette | Ctrl+P Quick Open | Ctrl+Space tmux prefix")
+			ag.AppendSystem("Shortcuts: Alt+T Terminal | Alt+D Diff | Alt+F Files (again = hide, kept alive) | Alt+A Agent | Alt+W Close Pane | Alt+N New Workspace | Alt+1..9 Switch Workspace | Alt+Shift+N New Tab | Alt+,/Alt+. Switch Tab | Alt+Shift+W Close Tab | Alt+Z Zoom | Alt+P Permissions | Ctrl+K Command Palette | Ctrl+P Quick Open | Ctrl+Space tmux prefix")
 			return
 		}
 	}
@@ -246,9 +251,9 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 			v.attachments = savedAttachments
 			return
 		}
-		err = p.Agent.Queue(sendText, refs, follow)
+		err = ag.Queue(sendText, refs, follow)
 	} else {
-		err = p.Agent.SendWithAttachments(sendText, refs, images)
+		err = ag.SendWithAttachments(sendText, refs, images)
 	}
 	if err != nil {
 		accepted = false
@@ -264,7 +269,8 @@ func (a *App) submitAgentInput(ws *core.Workspace, p *core.Pane, v *agentPaneVie
 	}
 }
 
-func (a *App) changeMode(ag *core.AgentController, mode string) bool {
+func (c *agentController) changeMode(ag AgentPanePort, mode string) bool {
+	a := c.a
 	var err error
 	if mode == "" {
 		mode, err = ag.CycleMode()
@@ -347,7 +353,8 @@ func moveComposerCursorLine(v *agentPaneView, delta int) bool {
 	return v.moveCursorLine(delta)
 }
 
-func (a *App) resolvePermissionWithToast(ag *core.AgentController, id, decision string) {
+func (c *agentController) resolvePermissionWithToast(ag AgentPanePort, id, decision string) {
+	a := c.a
 	if ag == nil || id == "" {
 		return
 	}
@@ -380,7 +387,8 @@ func isSlashCmdAllowedWhileRunning(cmd string) bool {
 	}
 }
 
-func (a *App) yankAgentSelection(snap core.AgentSnapshot, v *agentPaneView, codeOnly bool) {
+func (c *agentController) yankAgentSelection(snap core.AgentSnapshot, v *agentPaneView, codeOnly bool) {
+	a := c.a
 	copyCodeByID := func(codeID string) bool {
 		if !strings.HasPrefix(codeID, "code:") {
 			return false
@@ -472,7 +480,7 @@ func (a *App) yankAgentSelection(snap core.AgentSnapshot, v *agentPaneView, code
 			}
 		} else if strings.HasPrefix(v.selected, "group:") {
 			firstID := strings.TrimPrefix(v.selected, "group:")
-			thinkMode := a.effectiveThinkingDisplay(snap)
+			thinkMode := c.effectiveThinkingDisplay(snap)
 			var lines []string
 			for i, it := range snap.Items {
 				if it.ID != firstID {

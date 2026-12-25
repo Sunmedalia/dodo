@@ -121,7 +121,7 @@ func (a *App) mdRenderer(agentOutput bool) *md.Renderer {
 		SyntaxStyle:      a.palette.syntaxStyle,
 		AgentSyntaxStyle: mutedPal.syntaxStyle,
 		AgentDiffRuns: func(line string, base tcell.Style) []md.StyledRun {
-			return toMDRuns(a.agentDiffRuns(line, base))
+			return toMDRuns(a.agentCtrl.agentDiffRuns(line, base))
 		},
 		ASCII:  a.ascii,
 		DotSep: a.dotSep(),

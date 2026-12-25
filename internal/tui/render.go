@@ -86,7 +86,7 @@ func (a *App) drawRenderedLine(x, y, maxW int, line renderedLine) {
 		return
 	}
 	if len(line.spans) > 0 {
-		a.drawStyledHighlightedLine(x, y, maxW, line.text, line.spans, line.style)
+		a.filesCtrl.drawStyledHighlightedLine(x, y, maxW, line.text, line.spans, line.style)
 		return
 	}
 	a.put(x, y, maxW, line.text, line.style)
@@ -453,7 +453,7 @@ func (a *App) drawPaneFrameDetailed(r core.Rect, title, badge string, badgeSt tc
 		}
 		label := a.fit(cleanTitle, avail)
 		if tiled && strings.HasPrefix(cleanTitle, "◇ ") && displayWidth(cleanTitle) > avail && avail > 3 {
-			label = "◇ " + a.fitFilePath(strings.TrimPrefix(cleanTitle, "◇ "), avail-2)
+			label = "◇ " + a.filesCtrl.fitFilePath(strings.TrimPrefix(cleanTitle, "◇ "), avail-2)
 		}
 		rendered := " " + label + " "
 		tw := a.put(titleX, r.Y, avail+2, rendered, tSt)

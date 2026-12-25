@@ -9,7 +9,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.PendingPermission) {
+func (c *agentController) openPermissionDetailsModal(ag AgentPanePort, perm *core.PendingPermission) {
+	a := c.a
 	if perm == nil {
 		return
 	}
@@ -22,7 +23,7 @@ func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.Pe
 			Detail: "Approve this request one time",
 			Badge:  "a / Alt+Y",
 			Action: func() {
-				a.resolvePermissionWithToast(ag, pid, "allow_once")
+				c.resolvePermissionWithToast(ag, pid, "allow_once")
 			},
 		},
 	}
@@ -32,7 +33,7 @@ func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.Pe
 			Detail: "Remember approval for this exact command/tool in this session",
 			Badge:  "A",
 			Action: func() {
-				a.resolvePermissionWithToast(ag, pid, "allow_always")
+				c.resolvePermissionWithToast(ag, pid, "allow_always")
 			},
 		})
 	}
@@ -41,7 +42,7 @@ func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.Pe
 		Detail: "Deny execution and return rejection to the agent",
 		Badge:  "r / Alt+R",
 		Action: func() {
-			a.resolvePermissionWithToast(ag, pid, "reject")
+			c.resolvePermissionWithToast(ag, pid, "reject")
 		},
 	})
 	if copyText != "" {
@@ -74,35 +75,35 @@ func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.Pe
 		OnKey: func(e *tcell.EventKey, name string) bool {
 			switch name {
 			case "alt+y":
-				a.dismissAllModals()
-				a.resolvePermissionWithToast(ag, pid, "allow_once")
+				a.modalCtrl.dismissAllModals()
+				c.resolvePermissionWithToast(ag, pid, "allow_once")
 				return true
 			case "alt+shift+y":
 				if perm.CanAlways() {
-					a.dismissAllModals()
-					a.resolvePermissionWithToast(ag, pid, "allow_always")
+					a.modalCtrl.dismissAllModals()
+					c.resolvePermissionWithToast(ag, pid, "allow_always")
 					return true
 				}
 			case "alt+r":
-				a.dismissAllModals()
-				a.resolvePermissionWithToast(ag, pid, "reject")
+				a.modalCtrl.dismissAllModals()
+				c.resolvePermissionWithToast(ag, pid, "reject")
 				return true
 			}
 			if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 				switch e.Str() {
 				case "a":
-					a.dismissAllModals()
-					a.resolvePermissionWithToast(ag, pid, "allow_once")
+					a.modalCtrl.dismissAllModals()
+					c.resolvePermissionWithToast(ag, pid, "allow_once")
 					return true
 				case "A":
 					if perm.CanAlways() {
-						a.dismissAllModals()
-						a.resolvePermissionWithToast(ag, pid, "allow_always")
+						a.modalCtrl.dismissAllModals()
+						c.resolvePermissionWithToast(ag, pid, "allow_always")
 						return true
 					}
 				case "r":
-					a.dismissAllModals()
-					a.resolvePermissionWithToast(ag, pid, "reject")
+					a.modalCtrl.dismissAllModals()
+					c.resolvePermissionWithToast(ag, pid, "reject")
 					return true
 				case "c":
 					if copyText != "" {
@@ -110,14 +111,14 @@ func (a *App) openPermissionDetailsModal(ag *core.AgentController, perm *core.Pe
 						return true
 					}
 				case "q":
-					a.closeModalOrBack()
+					a.modalCtrl.closeModalOrBack()
 					return true
 				}
 			}
 			return false
 		},
 	}
-	a.openModal(modal)
+	a.modalCtrl.openModal(modal)
 }
 
 func anchorPtr(r core.Rect) *core.Rect {
@@ -128,14 +129,15 @@ func anchorPtr(r core.Rect) *core.Rect {
 	return &c
 }
 
-func (a *App) drawAgentComposer(r core.Rect, paneID int, ag *core.AgentController, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int) {
+func (c *agentController) drawAgentComposer(r core.Rect, paneID int, ag AgentPanePort, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int) {
 	inputW := max(1, r.W-4)
 	mentionList := v.mentionsCached()
 	wrapped, curLineIdx, curCol := v.wrapComposerCached(inputW)
-	a.drawAgentComposerPrepared(r, paneID, ag, snap, v, focused, extra, footerH, mentionList, wrapped, curLineIdx, curCol)
+	c.drawAgentComposerPrepared(r, paneID, ag, snap, v, focused, extra, footerH, mentionList, wrapped, curLineIdx, curCol)
 }
 
-func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentController, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int, mentionList []string, wrapped []string, curLineIdx, curCol int) {
+func (c *agentController) drawAgentComposerPrepared(r core.Rect, paneID int, ag AgentPanePort, snap core.AgentSnapshot, v *agentPaneView, focused bool, extra, footerH int, mentionList []string, wrapped []string, curLineIdx, curCol int) {
+	a := c.a
 	if footerH < 1 {
 		footerH = 1
 	}
@@ -239,7 +241,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		}
 		v.inputScroll = max(0, min(maxScroll, v.inputScroll))
 		for i, line := range wrapped[v.inputScroll:min(len(wrapped), v.inputScroll+visible)] {
-			a.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, &v.composerBuffer, FocusAgentInput)
+			a.composerCtrl.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, &v.composerBuffer, FocusAgentInput)
 		}
 		if maxScroll > 0 {
 			a.drawInteractiveScrollbar(r.X+r.W-1, r.Y, v.inputAreaRect.H, len(wrapped), v.inputScroll, visible, func(topOffset int) {
@@ -287,7 +289,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		effort = "Effort"
 	}
 	effort += caret
-	ctx, cache, ctxStyle := a.agentUsageValues(snap)
+	ctx, cache, ctxStyle := c.agentUsageValues(snap)
 	speed := ""
 	if snap.IsNative && a.cfg.NativeAgent.UI.EffectiveShowTokenSpeed() && snap.OutputTokensPerSecond > 0 {
 		speed = fmt.Sprintf("%.1f tok/s", snap.OutputTokensPerSecond)
@@ -342,7 +344,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			if displayWidth(label+caret) <= limit {
 				label += caret
 			}
-			v.modelRect = putSeg(a.fit(label, limit), st, func(rect core.Rect) { focusThisPane(); a.openModelDropdown(rect) })
+			v.modelRect = putSeg(a.fit(label, limit), st, func(rect core.Rect) { focusThisPane(); a.modalCtrl.openModelDropdown(rect) })
 			if snap.Mode != "" {
 				putSep()
 			}
@@ -357,9 +359,9 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 			focusThisPane()
 			target := ag
 			if target == nil {
-				target = a.activeAgent()
+				target = a.modalCtrl.activeAgent()
 			}
-			a.openModeDropdown(target, &rect)
+			a.modalCtrl.openModeDropdown(target, &rect)
 		})
 	}
 	maxFX = right
@@ -374,7 +376,7 @@ func (a *App) drawAgentComposerPrepared(r core.Rect, paneID int, ag *core.AgentC
 		}
 		if right-fx >= displayWidth(sep+effort)+1+usageWidth {
 			putSeg(sep, a.styles.Muted, nil)
-			v.effortRect = putSeg(effort, a.styles.Muted, func(rect core.Rect) { focusThisPane(); a.openEffortDropdown(rect) })
+			v.effortRect = putSeg(effort, a.styles.Muted, func(rect core.Rect) { focusThisPane(); a.modalCtrl.openEffortDropdown(rect) })
 		}
 	}
 	if fx > left {
@@ -403,7 +405,8 @@ func agentFooterHeight(width, height int) int {
 
 // The footer always shows utilization. A fallback budget or estimated prompt
 // makes CTX approximate, but only an estimated prompt affects CACHE.
-func (a *App) agentUsageValues(snap core.AgentSnapshot) (ctx, cache string, style tcell.Style) {
+func (c *agentController) agentUsageValues(snap core.AgentSnapshot) (ctx, cache string, style tcell.Style) {
+	a := c.a
 	style = a.styles.Base
 	ctx = "-"
 	if window := cmp.Or(snap.ContextWindow, snap.FallbackWindow); window > 0 {
@@ -426,13 +429,14 @@ func (a *App) agentUsageValues(snap core.AgentSnapshot) (ctx, cache string, styl
 	return ctx, cache, style
 }
 
-func (a *App) openUsage(snap core.AgentSnapshot) {
+func (c *agentController) openUsage(snap core.AgentSnapshot) {
+	a := c.a
 	effort := snap.ReasoningEffort
 	if effort == "" {
 		effort = "default"
 	}
 	var lines []string
-	ctx, cache, _ := a.agentUsageValues(snap)
+	ctx, cache, _ := c.agentUsageValues(snap)
 	if snap.ContextWindow > 0 {
 		lines = append(lines, fmt.Sprintf("CTX      %s  %s/%s", ctx, formatCompactTokens(snap.LastPrompt), formatCompactTokens(snap.ContextWindow)))
 	} else if snap.FallbackWindow > 0 {
@@ -447,9 +451,9 @@ func (a *App) openUsage(snap core.AgentSnapshot) {
 	if snap.HasPricing {
 		lines = append(lines, fmt.Sprintf("Cost     $%.4f", snap.CostUSD))
 	}
-	change := ModalItem{Label: "Change effort", Action: func() { a.openEffortPicker(nil) }}
+	change := ModalItem{Label: "Change effort", Action: func() { a.modalCtrl.openEffortPicker(nil) }}
 	lines = append(lines, "Effort   "+effort)
-	a.openModal(&Modal{Title: "Session details", ScrollableBody: true, BodyLines: lines, Items: []ModalItem{change}, Hint: "Enter Change effort   Esc Close", mouseSelect: true})
+	a.modalCtrl.openModal(&Modal{Title: "Session details", ScrollableBody: true, BodyLines: lines, Items: []ModalItem{change}, Hint: "Enter Change effort   Esc Close", mouseSelect: true})
 }
 
 func formatCompactTokens(n int) string {
@@ -492,7 +496,8 @@ func usageGaugePercentAndFill(used, total, barW int) (pct, filled int) {
 	return pct, filled
 }
 
-func (a *App) drawAgentAutocomplete(compRect core.Rect, v *agentPaneView) {
+func (c *agentController) drawAgentAutocomplete(compRect core.Rect, v *agentPaneView) {
+	a := c.a
 	v.acRect = core.Rect{}
 	count := min(6, len(v.acItems), compRect.Y-3)
 	if count <= 0 {
@@ -522,7 +527,7 @@ func (a *App) drawAgentAutocomplete(compRect core.Rect, v *agentPaneView) {
 		itemIdx := idx
 		a.registerClick(core.Rect{X: inner.X, Y: inner.Y + i, W: inner.W, H: 1}, func() {
 			v.acIdx = itemIdx
-			a.acceptAgentAutocomplete(v)
+			c.acceptAgentAutocomplete(v)
 		})
 	}
 }

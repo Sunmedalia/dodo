@@ -103,7 +103,7 @@ func TestDiffPaneShowsPullRequestDetails(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 140, 40)
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/x")
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	st.details[prKey(0, "feat/x")] = &prDetail{pr: &gitservice.PullRequest{
 		Number: 42, Title: "Add PR view", State: "OPEN", Author: "alice", HeadRef: "feat/x", BaseRef: "main",
 		ReviewDecision: "APPROVED", Mergeable: "MERGEABLE", Additions: 5, Deletions: 1, ChangedFiles: 2,
@@ -142,26 +142,26 @@ func TestPRDetailFollowsEachPaneSelection(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 140, 40)
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/x")
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	st.listFor(gitservice.PRStateOpen).fetched = true
 	st.details[prKey(41, "")] = &prDetail{pr: &gitservice.PullRequest{Number: 41}}
 	st.details[prKey(0, "feat/x")] = &prDetail{pr: &gitservice.PullRequest{Number: 42}}
 
 	other := &diffPaneView{prNumber: 41}
 	branchMode := &diffPaneView{}
-	if _, d := app.prSelection(ws, other); d.pr.Number != 41 {
+	if _, d := app.gitCtrl.prSelection(ws, other); d.pr.Number != 41 {
 		t.Fatalf("pane showing #41 got #%d", d.pr.Number)
 	}
-	if _, d := app.prSelection(ws, branchMode); d.pr.Number != 42 {
+	if _, d := app.gitCtrl.prSelection(ws, branchMode); d.pr.Number != 42 {
 		t.Fatalf("branch-mode pane got #%d", d.pr.Number)
 	}
 
 	// After a branch switch the branch-mode pane misses the cache and refetches.
 	app.mgr.SetWorkspaceBranch(ws.ID, "main")
-	if _, d := app.prSelection(ws, branchMode); d != nil {
+	if _, d := app.gitCtrl.prSelection(ws, branchMode); d != nil {
 		t.Fatal("a new branch must not reuse the old branch's PR")
 	}
-	app.ensurePR(ws, branchMode)
+	app.gitCtrl.ensurePR(ws, branchMode)
 	d := st.details[prKey(0, "main")]
 	if d == nil || !d.loading {
 		t.Fatal("expected a fetch for the new branch")
@@ -169,8 +169,8 @@ func TestPRDetailFollowsEachPaneSelection(t *testing.T) {
 
 	// Invalidation drops in-flight entries; a stale result cannot land.
 	staleSeq := d.seq
-	app.invalidatePRDetails(ws.Root)
-	app.ensurePR(ws, branchMode)
+	app.gitCtrl.invalidatePRDetails(ws.Root)
+	app.gitCtrl.ensurePR(ws, branchMode)
 	if nd := st.details[prKey(0, "main")]; nd == nil || nd.seq <= staleSeq {
 		t.Fatal("refetch must use a newer request id")
 	}
@@ -219,7 +219,7 @@ func TestMouseWheelScrollsPRView(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 140, 30)
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/x")
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	st.listFor(gitservice.PRStateOpen).fetched = true
 	st.details[prKey(0, "feat/x")] = &prDetail{pr: &gitservice.PullRequest{
 		Number: 1, Title: "Long", State: "OPEN", Body: strings.Repeat("line\n", 80),

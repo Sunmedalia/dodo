@@ -128,7 +128,7 @@ func formatLiveElapsed(started time.Time) string {
 	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-func (a *App) collectTimelineActiveDispatches(v *groupPaneView, g group.Group) []group.Dispatch {
+func (c *groupController) collectTimelineActiveDispatches(v *groupPaneView, g group.Group) []group.Dispatch {
 	seen := make(map[string]bool)
 	var out []group.Dispatch
 	add := func(list []group.Dispatch) {
@@ -158,7 +158,8 @@ func (a *App) collectTimelineActiveDispatches(v *groupPaneView, g group.Group) [
 	return out
 }
 
-func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Message, members []group.Member) {
+func (c *groupController) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Message, members []group.Member) {
+	a := c.a
 	r := v.logRect
 	bodyW := max(1, r.W-4)
 	if v.renderW != bodyW || v.renderPalette != a.palette || v.renderASCII != a.ascii || len(v.rendered) > max(480, len(msgs)*2) || v.rendered == nil {
@@ -167,7 +168,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	}
 	v.lastViewH = r.H
 
-	activeDisps := a.collectTimelineActiveDispatches(v, g)
+	activeDisps := c.collectTimelineActiveDispatches(v, g)
 
 	// Build intent/admin lookup maps across the loaded messages.
 	intentByCode := make(map[string]string, len(msgs))
@@ -201,7 +202,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 
 	if len(msgs) == 0 && len(activeDisps) == 0 {
 		v.lastTotal, v.scrollLines, v.anchorScroll = 0, 0, 0
-		a.drawGroupWelcome(r, g, members)
+		c.drawGroupWelcome(r, g, members)
 		return
 	}
 
@@ -227,7 +228,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 	showLive := v.timelineFilter != groupFilterTasks && len(activeDisps) > 0
 	if len(msgs) > 0 && len(filtered) == 0 && !showLive {
 		v.lastTotal, v.scrollLines, v.anchorScroll = 0, 0, 0
-		a.drawGroupEmptyFilter(r, v)
+		c.drawGroupEmptyFilter(r, v)
 		return
 	}
 
@@ -317,9 +318,9 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			switch m.SenderType {
 			case group.SenderHuman:
 				// The header already carries the timestamp.
-				body = a.transcriptRows(core.TranscriptItem{Kind: core.ItemUser, Text: m.Body}, bodyW, "", false)
+				body = a.agentCtrl.transcriptRows(core.TranscriptItem{Kind: core.ItemUser, Text: m.Body}, bodyW, "", false)
 			case group.SenderAgent:
-				body = a.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: m.Body}, bodyW, "", false)
+				body = a.agentCtrl.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: m.Body}, bodyW, "", false)
 			default:
 				body = a.renderSimpleMarkdown(m.Body, bodyW)
 			}
@@ -375,7 +376,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 					StartedAt:   d.StartedAt,
 				}
 			}
-			body := a.buildGroupLiveBodyRows(live, bodyW)
+			body := c.buildGroupLiveBodyRows(live, bodyW)
 			if total > 0 && !(showLoadEarlier && total == 1) {
 				total++
 			}
@@ -413,7 +414,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		a.fill(rowRect, a.styles.Surface)
 		a.put(rowRect.X+1, rowRect.Y, max(0, rowRect.W-2), a.fit(btnLabel, max(0, rowRect.W-2)), a.styles.Surface.Foreground(a.palette.Accent).Bold(true))
 		a.registerClick(rowRect, func() {
-			a.loadEarlierGroupMessages(v)
+			c.loadEarlierGroupMessages(v)
 		})
 	}
 
@@ -427,7 +428,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 		y := r.Y + b.top - start
 		if b.isDivider {
 			if y >= r.Y && y < r.Y+r.H && b.roundDivider != nil {
-				a.drawGroupRoundDivider(core.Rect{X: r.X + 1, Y: y, W: max(0, r.W-2), H: 1}, v, *b.roundDivider)
+				c.drawGroupRoundDivider(core.Rect{X: r.X + 1, Y: y, W: max(0, r.W-2), H: 1}, v, *b.roundDivider)
 			}
 			continue
 		}
@@ -435,12 +436,12 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			if y+len(b.body) < r.Y {
 				continue
 			}
-			a.drawGroupLiveCard(r, y, bodyW, g, v, b)
+			c.drawGroupLiveCard(r, y, bodyW, g, v, b)
 			continue
 		}
 		if b.kind == msgKindSummaryTrigger || b.kind == msgKindTask || b.kind == msgKindCouncilStage || b.kind == msgKindCallback || b.kind == msgKindSystemQuiet {
 			if y >= r.Y && y < r.Y+r.H {
-				a.drawGroupCompactEventRow(core.Rect{X: r.X + 1, Y: y, W: max(0, r.W-2), H: 1}, v, b.kind, b.msg)
+				c.drawGroupCompactEventRow(core.Rect{X: r.X + 1, Y: y, W: max(0, r.W-2), H: 1}, v, b.kind, b.msg)
 			}
 			continue
 		}
@@ -478,10 +479,10 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 				hdrX = r.X + 3
 				hdrW = max(0, rowW-2)
 			}
-			a.drawGroupMessageHeaderStyled(core.Rect{X: hdrX, Y: y, W: hdrW, H: 1}, v, b.msg, b.kind, b.admin, isDecision || isSummary)
+			c.drawGroupMessageHeaderStyled(core.Rect{X: hdrX, Y: y, W: hdrW, H: 1}, v, b.msg, b.kind, b.admin, isDecision || isSummary)
 		}
 		y++
-		bar := a.styles.Base.Foreground(a.groupAliasColor(b.msg.SenderAlias))
+		bar := a.styles.Base.Foreground(c.groupAliasColor(b.msg.SenderAlias))
 		if isDecision {
 			bar = a.styles.Surface.Foreground(a.palette.Success).Bold(true)
 		} else if isSummary {
@@ -532,7 +533,7 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 				if b.msg.SenderType == group.SenderAgent {
 					a.put(r.X+1, y, 1, a.glyphs().v, bar)
 				}
-				a.drawGroupAttachments(core.Rect{X: r.X + 3, Y: y, W: bodyW, H: 1}, b.msg.Attachments)
+				c.drawGroupAttachments(core.Rect{X: r.X + 3, Y: y, W: bodyW, H: 1}, b.msg.Attachments)
 			}
 			y += b.attRows
 		}
@@ -542,19 +543,19 @@ func (a *App) drawGroupTimeline(v *groupPaneView, g group.Group, msgs []group.Me
 			}
 			latest := last[attemptKey{b.msg.RoundSeq, d.MemberID, d.PaneUID}] == d.ID
 			retry := b.msg.SenderType == group.SenderHuman && latest && (d.Status == group.DispatchFailed || d.Status == group.DispatchTimeout)
-			a.drawGroupFailure(core.Rect{X: r.X + 3, Y: y + i, W: bodyW, H: 1}, b.msg, d, retry)
+			c.drawGroupFailure(core.Rect{X: r.X + 3, Y: y + i, W: bodyW, H: 1}, b.msg, d, retry)
 		}
 		y += len(b.realErrors)
 		if b.foldedQuiet {
 			if y >= r.Y && y < r.Y+r.H {
-				a.drawGroupFoldedQuietOutcomes(core.Rect{X: r.X + 3, Y: y, W: bodyW, H: 1}, b.quietOutcomes)
+				c.drawGroupFoldedQuietOutcomes(core.Rect{X: r.X + 3, Y: y, W: bodyW, H: 1}, b.quietOutcomes)
 			}
 		} else {
 			for i, d := range b.quietOutcomes {
 				if y+i < r.Y || y+i >= r.Y+r.H {
 					continue
 				}
-				a.drawGroupFailure(core.Rect{X: r.X + 3, Y: y + i, W: bodyW, H: 1}, b.msg, d, false)
+				c.drawGroupFailure(core.Rect{X: r.X + 3, Y: y + i, W: bodyW, H: 1}, b.msg, d, false)
 			}
 		}
 	}

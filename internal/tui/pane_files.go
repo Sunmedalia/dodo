@@ -134,7 +134,8 @@ func (v *filesPaneView) selectedRange() (int, int, bool) {
 	return lo, hi, true
 }
 
-func (a *App) hasLoadingFiles() bool {
+func (c *filesController) hasLoadingFiles() bool {
+	a := c.a
 	for _, fv := range a.filesViews {
 		if fv != nil && (fv.openingPath != "" || fv.togglingPath != "") {
 			return true
@@ -143,7 +144,8 @@ func (a *App) hasLoadingFiles() bool {
 	return false
 }
 
-func (a *App) toggleDirAsync(fc FilesPort, paneID int, path string) {
+func (c *filesController) toggleDirAsync(fc FilesPort, paneID int, path string) {
+	a := c.a
 	if fc == nil || path == "" {
 		return
 	}
@@ -180,7 +182,8 @@ func (a *App) toggleDirAsync(fc FilesPort, paneID int, path string) {
 	})
 }
 
-func (a *App) openFileAsync(fc FilesPort, paneID int, path string, onDone func()) {
+func (c *filesController) openFileAsync(fc FilesPort, paneID int, path string, onDone func()) {
+	a := c.a
 	if fc == nil || path == "" {
 		return
 	}
@@ -222,12 +225,14 @@ func (a *App) openFileAsync(fc FilesPort, paneID int, path string, onDone func()
 	})
 }
 
-func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+func (c *filesController) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := c.a
 	fc := paneFilesCtrl(ws, p)
 	if ws == nil || p == nil || fc == nil {
 		return
 	}
-	v := a.filesView(p.ID)
+	paneID := p.ID
+	v := a.filesView(paneID)
 	snap := fc.Snapshot()
 
 	fileMark := "◇"
@@ -252,7 +257,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badgeSt = a.styles.Warning.Bold(true)
 	}
 
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, true, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, true, paneID)
 	if inner.W < 6 || inner.H < 2 {
 		return
 	}
@@ -263,25 +268,26 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	if narrow {
 		if v.focusTree || snap.RelPath == "" {
 			v.focusTree = true
-			a.drawFilesTree(inner, p.ID, fc, v, focused)
+			c.drawFilesTree(inner, paneID, fc, v, focused)
 			return
 		}
-		a.drawFilesCode(inner, ws, p, fc, snap, v, focused, true)
+		c.drawFilesCode(inner, ws, paneID, fc, snap, v, focused, true)
 		return
 	}
 
 	treeW := min(26, inner.W/3)
 	treeR := core.Rect{X: inner.X, Y: inner.Y, W: treeW, H: inner.H}
-	a.drawFilesTree(treeR, p.ID, fc, v, focused && v.focusTree)
+	c.drawFilesTree(treeR, paneID, fc, v, focused && v.focusTree)
 	g := a.glyphs()
 	for y := inner.Y; y < inner.Y+inner.H; y++ {
 		a.put(inner.X+treeW, y, 1, g.v, a.styles.Border)
 	}
 	codeR := core.Rect{X: inner.X + treeW + 1, Y: inner.Y, W: inner.W - treeW - 1, H: inner.H}
-	a.drawFilesCode(codeR, ws, p, fc, snap, v, focused && !v.focusTree, false)
+	c.drawFilesCode(codeR, ws, paneID, fc, snap, v, focused && !v.focusTree, false)
 }
 
-func (a *App) drawFilesTree(r core.Rect, paneID int, fc FilesPort, v *filesPaneView, focused bool) {
+func (c *filesController) drawFilesTree(r core.Rect, paneID int, fc FilesPort, v *filesPaneView, focused bool) {
+	a := c.a
 	v.treeRect = r
 	a.fill(r, a.styles.Surface)
 	y := r.Y
@@ -351,12 +357,12 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc FilesPort, v *filesPaneV
 		a.registerClick(rowR, func() {
 			v.treeIdx = capturedIdx
 			if captured.Dir {
-				a.toggleDirAsync(fc, paneID, captured.Path)
+				c.toggleDirAsync(fc, paneID, captured.Path)
 			} else {
-				if ws := a.workspaceQueryPort().ActiveWorkspace(); ws != nil {
-					a.recordMRUFile(ws.Root, captured.Path)
+				if root := a.activeWorkspaceRoot(); root != "" {
+					a.recordMRUFile(root, captured.Path)
 				}
-				a.openFileAsync(fc, paneID, captured.Path, func() {
+				c.openFileAsync(fc, paneID, captured.Path, func() {
 					v.codeLine = 0
 					v.codeScroll = 0
 					v.horizScroll = 0
@@ -378,7 +384,8 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc FilesPort, v *filesPaneV
 	}
 }
 
-func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ FilesPort, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, narrow bool) {
+func (c *filesController) drawFilesCode(r core.Rect, ws *core.Workspace, paneID int, _ FilesPort, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, narrow bool) {
+	a := c.a
 	v.codeRect = r
 	v.syncOpenedFile(snap.RelPath)
 	if r.W < 6 || r.H < 2 {
@@ -446,7 +453,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ Fil
 					ref = fmt.Sprintf("%s:L%d-L%d", ref, lo+1, hi+1)
 					v.selAnchor = -1
 				}
-				a.sendRefToAgent(ws, ref)
+				c.sendRefToAgent(ws, ref)
 			})
 			rightLimit = rx - 1
 		}
@@ -471,7 +478,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ Fil
 					pathLbl += fmt.Sprintf("%s+%d", a.dotSep(), v.horizScroll)
 				}
 			}
-			a.put(bx, y, avail, a.fitFilePath(pathLbl, avail), a.styles.Raised.Foreground(a.palette.Muted))
+			a.put(bx, y, avail, c.fitFilePath(pathLbl, avail), a.styles.Raised.Foreground(a.palette.Muted))
 		}
 		y++
 		h--
@@ -521,7 +528,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ Fil
 	}
 
 	if isMarkdownFile(snap.RelPath) && !v.mdRawMode {
-		a.drawFilesMarkdownPreview(core.Rect{X: r.X, Y: y, W: r.W, H: h}, snap, v, p.ID)
+		c.drawFilesMarkdownPreview(core.Rect{X: r.X, Y: y, W: r.W, H: h}, snap, v, paneID)
 		return
 	}
 
@@ -550,7 +557,7 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ Fil
 	selLo, selHi, hasSel := v.selectedRange()
 
 	if v.wrap {
-		a.drawFilesCodeWrapped(core.Rect{X: r.X, Y: y, W: r.W, H: viewH}, p.ID, snap, v, focused, gutterW, codeW, selLo, selHi, hasSel)
+		c.drawFilesCodeWrapped(core.Rect{X: r.X, Y: y, W: r.W, H: viewH}, paneID, snap, v, focused, gutterW, codeW, selLo, selHi, hasSel)
 	} else {
 		if v.followCode {
 			if v.codeLine < v.codeScroll {
@@ -610,15 +617,14 @@ func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ Fil
 			}
 			baseSt := tcell.StyleDefault.Background(bg).Foreground(a.palette.FG)
 			if v.horizScroll == 0 {
-				a.drawStyledHighlightedLine(r.X+gutterW, lineY, codeW, snap.Lines[lineIdx], spans, baseSt)
+				c.drawStyledHighlightedLine(r.X+gutterW, lineY, codeW, snap.Lines[lineIdx], spans, baseSt)
 			} else {
-				runs := a.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
+				runs := c.highlightedLineRuns(snap.Lines[lineIdx], spans, baseSt)
 				a.drawStyledRunsSlice(r.X+gutterW, lineY, codeW, v.horizScroll, runs, baseSt.Foreground(a.palette.Muted))
 			}
 			clickedLine := lineIdx
-			paneID := p.ID
 			a.registerClick(core.Rect{X: r.X, Y: lineY, W: max(0, r.W-1), H: 1}, func() {
-				a.layoutPort().FocusPane(paneID)
+				paneVisibilityPort(a).FocusPane(paneID)
 				a.focus = FocusFiles
 				v.focusTree = false
 				v.codeLine = clickedLine

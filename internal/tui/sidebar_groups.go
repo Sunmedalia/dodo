@@ -19,7 +19,8 @@ const (
 
 var sidebarNames = [sidebarModeCount]string{"Spaces", "Agents", "Groups"}
 
-func (a *App) setSidebarMode(mode sidebarMode) {
+func (c *groupController) setSidebarMode(mode sidebarMode) {
+	a := c.a
 	if a.sidebarMode == mode {
 		return
 	}
@@ -32,7 +33,8 @@ func (a *App) setSidebarMode(mode sidebarMode) {
 	a.selectCurrentSidebarEntry()
 }
 
-func (a *App) sidebarAgentsAttention() (string, badgeTone) {
+func (c *groupController) sidebarAgentsAttention() (string, badgeTone) {
+	a := c.a
 	pick := func(uni, ascii string) string {
 		if a.ascii {
 			return ascii
@@ -57,7 +59,8 @@ func (a *App) sidebarAgentsAttention() (string, badgeTone) {
 	return "", toneDefault
 }
 
-func (a *App) refreshLoadedGroupList() {
+func (c *groupController) refreshLoadedGroupList() {
+	a := c.a
 	if a.groupQueryPort() == nil {
 		return
 	}
@@ -74,8 +77,9 @@ func (a *App) refreshLoadedGroupList() {
 	a.groupList.updated = time.Now()
 }
 
-func (a *App) sidebarGroupsAttention() (string, badgeTone) {
-	a.refreshLoadedGroupList()
+func (c *groupController) sidebarGroupsAttention() (string, badgeTone) {
+	a := c.a
+	c.refreshLoadedGroupList()
 	pick := func(uni, ascii string) string {
 		if a.ascii {
 			return ascii
@@ -90,7 +94,8 @@ func (a *App) sidebarGroupsAttention() (string, badgeTone) {
 	return "", toneDefault
 }
 
-func (a *App) sidebarAgentCount() int {
+func (c *groupController) sidebarAgentCount() int {
+	a := c.a
 	n := 0
 	for _, st := range a.frameWorkspaceStatuses() {
 		for _, tab := range st.Tabs {
@@ -104,13 +109,14 @@ func (a *App) sidebarAgentCount() int {
 	return n
 }
 
-func (a *App) openSidebarModeDropdown(anchor core.Rect) {
-	a.refreshLoadedGroupList()
+func (c *groupController) openSidebarModeDropdown(anchor core.Rect) {
+	a := c.a
+	c.refreshLoadedGroupList()
 	anchorCopy := anchor
 	wsCount := len(a.frameWorkspaceStatuses())
-	agentCount := a.sidebarAgentCount()
-	agentGlyph, agentTone := a.sidebarAgentsAttention()
-	groupGlyph, groupTone := a.sidebarGroupsAttention()
+	agentCount := c.sidebarAgentCount()
+	agentGlyph, agentTone := c.sidebarAgentsAttention()
+	groupGlyph, groupTone := c.sidebarGroupsAttention()
 
 	items := make([]ModalItem, 0, sidebarModeCount)
 	for mode, label := range sidebarNames {
@@ -150,7 +156,7 @@ func (a *App) openSidebarModeDropdown(anchor core.Rect) {
 			BadgeTone: tone,
 			Active:    m == a.sidebarMode,
 			Action: func() {
-				a.setSidebarMode(m)
+				c.setSidebarMode(m)
 				a.focusSidebar()
 			},
 		})
@@ -163,11 +169,12 @@ func (a *App) openSidebarModeDropdown(anchor core.Rect) {
 		Selected:    int(a.sidebarMode),
 		mouseSelect: true,
 	}
-	a.openModal(menu)
+	a.modalCtrl.openModal(menu)
 	menu.Selected = int(a.sidebarMode)
 }
 
-func (a *App) drawSidebarTabs(r core.Rect) {
+func (c *groupController) drawSidebarTabs(r core.Rect) {
+	a := c.a
 	r.H = 1
 	barSt := a.styles.Surface
 	a.fill(r, barSt)
@@ -205,10 +212,10 @@ func (a *App) drawSidebarTabs(r core.Rect) {
 			quickGlyph = "/"
 		}
 		quickSt = barSt.Foreground(a.palette.Muted)
-		quickFn = func() { a.openAgentSwitcher("") }
+		quickFn = func() { a.agentCtrl.openAgentSwitcher("") }
 	case sidebarGroups:
 		quickGlyph = "+"
-		quickFn = func() { a.openGroupCreateModal(0) }
+		quickFn = func() { a.modalCtrl.openGroupCreateModal(0) }
 	}
 	if quickW > 0 && qx > r.X {
 		gw := displayWidth(quickGlyph)
@@ -221,8 +228,8 @@ func (a *App) drawSidebarTabs(r core.Rect) {
 		return
 	}
 
-	agentGlyph, agentTone := a.sidebarAgentsAttention()
-	groupGlyph, groupTone := a.sidebarGroupsAttention()
+	agentGlyph, agentTone := c.sidebarAgentsAttention()
+	groupGlyph, groupTone := c.sidebarGroupsAttention()
 
 	// Narrow fallback: dropdown mode selector when inline tabs cannot fit.
 	if availW < 20 {
@@ -256,8 +263,8 @@ func (a *App) drawSidebarTabs(r core.Rect) {
 		if cx+caretW <= end {
 			a.put(cx, r.Y, caretW, caret, st)
 		}
-		a.registerClick(dropR, func() { a.openSidebarModeDropdown(dropR) })
-		a.registerRightClick(dropR, func() { a.openSidebarModeDropdown(dropR) })
+		a.registerClick(dropR, func() { c.openSidebarModeDropdown(dropR) })
+		a.registerRightClick(dropR, func() { c.openSidebarModeDropdown(dropR) })
 		return
 	}
 
@@ -340,10 +347,10 @@ func (a *App) drawSidebarTabs(r core.Rect) {
 			a.put(cx, r.Y, max(0, x+tw-cx), glyph, gst)
 		}
 		a.registerClick(tabR, func() {
-			a.setSidebarMode(m)
+			c.setSidebarMode(m)
 			a.focusSidebar()
 		})
-		a.registerRightClick(tabR, func() { a.openSidebarModeDropdown(tabR) })
+		a.registerRightClick(tabR, func() { c.openSidebarModeDropdown(tabR) })
 		x += tw
 	}
 }
@@ -355,7 +362,8 @@ type sidebarGroupList struct {
 	includeArchived bool
 }
 
-func (a *App) groupSidebarEntries() []sidebarEntry {
+func (c *groupController) groupSidebarEntries() []sidebarEntry {
+	a := c.a
 	// Groups can also be changed by a different client or the CLI.
 	if time.Since(a.groupList.updated) > time.Second || a.groupList.includeArchived != a.showArchivedGroups {
 		a.groupList.groups, a.groupList.err = a.groupQueryPort().ListGroupsWithOptions(a.showArchivedGroups)
@@ -387,7 +395,8 @@ func (a *App) groupSidebarEntries() []sidebarEntry {
 	return entries
 }
 
-func (a *App) drawGroupRow(r core.Rect, clipTop, clipBottom int, e sidebarEntry, idx int, focused bool) {
+func (c *groupController) drawGroupRow(r core.Rect, clipTop, clipBottom int, e sidebarEntry, idx int, focused bool) {
+	a := c.a
 	top := max(r.Y, clipTop)
 	bot := min(r.Y+r.H, clipBottom)
 	if top >= bot {
@@ -417,7 +426,7 @@ func (a *App) drawGroupRow(r core.Rect, clipTop, clipBottom int, e sidebarEntry,
 	a.registerClick(visR, func() {
 		a.sidebarIdx = idx
 		a.sidebarFollowCursor = true
-		a.openGroupPaneWithID(e.groupID)
+		c.openGroupPaneWithID(e.groupID)
 	})
-	a.registerRightClick(visR, func() { a.openGroupSidebarMenuAt(&visR, e.groupID, e.groupName, e.groupArchived) })
+	a.registerRightClick(visR, func() { a.modalCtrl.openGroupSidebarMenuAt(&visR, e.groupID, e.groupName, e.groupArchived) })
 }

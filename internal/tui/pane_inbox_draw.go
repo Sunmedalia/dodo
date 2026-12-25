@@ -10,7 +10,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Message, unread int, inner core.Rect, focused bool) {
+func (c *inboxController) drawInboxListView(paneID int, v *inboxPaneView, all []inbox.Message, unread int, inner core.Rect, focused bool) {
+	a := c.a
 	v.detailRect = core.Rect{}
 	g := a.glyphs()
 	y := inner.Y
@@ -28,7 +29,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		rx -= w
 		a.drawPill(rx, y, label, st)
 		a.registerClick(core.Rect{X: rx, Y: y, W: w, H: 1}, func() {
-			a.focusPane(p.ID)
+			a.focusPane(paneID)
 			a.SyncFocusWithActivePane()
 			fn()
 		})
@@ -39,7 +40,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		if a.ascii {
 			clearLbl = " x Clear "
 		}
-		drawRightAction(clearLbl, a.styles.Raised.Foreground(a.palette.Muted), a.confirmClearInbox)
+		drawRightAction(clearLbl, a.styles.Raised.Foreground(a.palette.Muted), c.confirmClearInbox)
 	}
 	if unread > 0 {
 		ackLbl := " ✓ Ack All "
@@ -52,7 +53,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		})
 	}
 	drawRightAction(" + Send ", a.styles.AccentPill, func() {
-		a.startInboxCompose(v, "")
+		c.startInboxCompose(v, "")
 	})
 
 	fx := inner.X + 1
@@ -72,7 +73,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 		a.drawPill(fx, y, lbl, st)
 		key := fk.key
 		a.registerClick(core.Rect{X: fx, Y: y, W: w, H: 1}, func() {
-			a.focusPane(p.ID)
+			a.focusPane(paneID)
 			a.SyncFocusWithActivePane()
 			v.filterKind = key
 			v.selected = 0
@@ -162,7 +163,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 					lbl := " + Send a Message "
 					bw := a.drawPill(inner.X+2, btnY, lbl, a.styles.AccentPill)
 					a.registerClick(core.Rect{X: inner.X + 2, Y: btnY, W: bw, H: 1}, func() {
-						a.startInboxCompose(v, "")
+						c.startInboxCompose(v, "")
 					})
 				}
 			}
@@ -221,7 +222,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			}
 
 			// Right side of line 1: timestamp + kind/new badge.
-			kindColor := a.inboxKindColor(m.Kind)
+			kindColor := c.inboxKindColor(m.Kind)
 			tsStr := formatInboxTime(m.Timestamp)
 			kindTag := m.Kind
 			if kindTag == "" {
@@ -257,7 +258,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			} else {
 				cx += 2
 			}
-			iconStr := a.inboxKindIcon(m.Kind) + " "
+			iconStr := a.modalCtrl.inboxKindIcon(m.Kind) + " "
 			cx += a.put(cx, curY, max(0, line1End-cx), iconStr, baseSt.Foreground(kindColor).Bold(true))
 
 			idDisplay := m.DisplayID()
@@ -269,7 +270,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			idTag := idDisplay + " "
 			cx += a.put(cx, curY, max(0, line1End-cx), idTag, baseSt.Foreground(a.palette.Muted).Bold(isUnread))
 
-			routeStr := "[" + a.inboxRouteDisplay(m) + "] "
+			routeStr := "[" + c.inboxRouteDisplay(m) + "] "
 			cx += a.put(cx, curY, max(0, line1End-cx), routeStr, baseSt.Foreground(a.palette.Accent).Bold(true))
 
 			sumSt := baseSt.Foreground(a.palette.FG)
@@ -302,7 +303,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 				if m.Workspace != "" {
 					meta = append(meta, m.Workspace)
 				}
-				if pLbl := a.inboxPaneLabel(m); pLbl != "" {
+				if pLbl := c.inboxPaneLabel(m); pLbl != "" {
 					meta = append(meta, "["+pLbl+"]")
 				}
 				if m.FilePath != "" {
@@ -321,11 +322,11 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 			rowIdx := idx
 			msgCopy := m
 			a.registerClick(rowRect, func() {
-				a.focusPane(p.ID)
+				a.focusPane(paneID)
 				a.SyncFocusWithActivePane()
 				v.selected = rowIdx
 				v.selectedID = msgCopy.ID
-				a.openInboxDetail(v, msgCopy)
+				c.openInboxDetail(v, msgCopy)
 			})
 			curY += rowH
 		}
@@ -347,7 +348,7 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 	}
 
 	if composeH > 0 {
-		a.drawInboxComposeBar(v, core.Rect{X: inner.X, Y: listBottom, W: inner.W, H: composeH}, focused)
+		c.drawInboxComposeBar(v, core.Rect{X: inner.X, Y: listBottom, W: inner.W, H: composeH}, focused)
 	}
 
 	hint := "Enter open · n send · r reply · m read/unread · d del · o pane · a ack all · / search · Esc close"
@@ -359,7 +360,8 @@ func (a *App) drawInboxListView(p *core.Pane, v *inboxPaneView, all []inbox.Mess
 	a.put(inner.X+1, bottomY, max(0, inner.W-2), a.fit(a.cleanASCII(hint), max(0, inner.W-2)), a.styles.Muted)
 }
 
-func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Message, msg inbox.Message, inner core.Rect, focused bool) {
+func (c *inboxController) drawInboxDetailView(paneID int, v *inboxPaneView, all []inbox.Message, msg inbox.Message, inner core.Rect, focused bool) {
+	a := c.a
 	v.listRect = core.Rect{}
 	g := a.glyphs()
 	y := inner.Y
@@ -374,7 +376,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	}
 	bw := a.drawPill(inner.X+1, y, backLbl, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 	a.registerClick(core.Rect{X: inner.X + 1, Y: y, W: bw, H: 1}, func() {
-		a.focusPane(p.ID)
+		a.focusPane(paneID)
 		a.SyncFocusWithActivePane()
 		v.detailID = 0
 		v.detailScroll = 0
@@ -409,7 +411,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			if curIdx+1 < len(all) {
 				nextMsg := all[curIdx+1]
 				a.registerClick(core.Rect{X: rx, Y: y, W: nw, H: 1}, func() {
-					a.openInboxDetail(v, nextMsg)
+					c.openInboxDetail(v, nextMsg)
 				})
 			}
 			rx -= pw + 1
@@ -421,7 +423,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			if curIdx > 0 {
 				prevMsg := all[curIdx-1]
 				a.registerClick(core.Rect{X: rx, Y: y, W: pw, H: 1}, func() {
-					a.openInboxDetail(v, prevMsg)
+					c.openInboxDetail(v, prevMsg)
 				})
 			}
 			rx--
@@ -429,12 +431,12 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	}
 
 	// Kind pill + position indicator in nav bar.
-	kindColor := a.inboxKindColor(msg.Kind)
+	kindColor := c.inboxKindColor(msg.Kind)
 	kindTag := msg.Kind
 	if kindTag == "" {
 		kindTag = "message"
 	}
-	kindPill := fmt.Sprintf(" %s %s ", a.inboxKindIcon(msg.Kind), kindTag)
+	kindPill := fmt.Sprintf(" %s %s ", a.modalCtrl.inboxKindIcon(msg.Kind), kindTag)
 	kx := inner.X + 1 + bw + 2
 	if kx+displayWidth(kindPill) < rx {
 		kx += a.drawPill(kx, y, kindPill, a.styles.Surface.Foreground(kindColor).Bold(true)) + 1
@@ -467,14 +469,14 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	// Metadata card (compact 2-3 lines on Surface background).
 	toText := "All harnesses (broadcast)"
 	if !msg.IsBroadcast() {
-		toText = "@" + a.inboxParticipantLabel(msg.To)
+		toText = "@" + c.inboxParticipantLabel(msg.To)
 	}
 	timeText := ""
 	if !msg.Timestamp.IsZero() {
 		timeText = msg.Timestamp.Local().Format("2006-01-02 15:04:05")
 	}
 	var metaLines []string
-	lineA := fmt.Sprintf("ID: %s   From: %s   To: %s", msg.DisplayID(), a.inboxParticipantLabel(msg.From), toText)
+	lineA := fmt.Sprintf("ID: %s   From: %s   To: %s", msg.DisplayID(), c.inboxParticipantLabel(msg.From), toText)
 	if rd := msg.ReplyDisplayID(); rd != "" {
 		lineA += "   ReplyTo: " + rd
 	}
@@ -490,7 +492,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if msg.Workspace != "" {
 		details = append(details, "Workspace: "+msg.Workspace)
 	}
-	if pLbl := a.inboxPaneLabel(msg); pLbl != "" {
+	if pLbl := c.inboxPaneLabel(msg); pLbl != "" {
 		details = append(details, "Pane: "+pLbl)
 	}
 	if msg.FilePath != "" {
@@ -499,7 +501,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	if len(msg.ReadBy) > 0 {
 		readers := make([]string, 0, len(msg.ReadBy))
 		for reader := range msg.ReadBy {
-			readers = append(readers, a.inboxParticipantLabel(reader))
+			readers = append(readers, c.inboxParticipantLabel(reader))
 		}
 		sort.Strings(readers)
 		details = append(details, "Read by: "+strings.Join(readers, ", "))
@@ -580,7 +582,7 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 	}
 
 	if composeH > 0 {
-		a.drawInboxComposeBar(v, core.Rect{X: inner.X, Y: bodyBottom, W: inner.W, H: composeH}, focused)
+		c.drawInboxComposeBar(v, core.Rect{X: inner.X, Y: bodyBottom, W: inner.W, H: composeH}, focused)
 	}
 
 	if actionBarH > 0 {
@@ -596,21 +598,21 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			}
 			a.drawPill(ax, ay, lbl, st)
 			a.registerClick(core.Rect{X: ax, Y: ay, W: w, H: 1}, func() {
-				a.focusPane(p.ID)
+				a.focusPane(paneID)
 				a.SyncFocusWithActivePane()
 				fn()
 			})
 			ax += w + 1
 		}
 		if msg.PaneID > 0 {
-			pLbl := a.inboxPaneLabel(msg)
+			pLbl := c.inboxPaneLabel(msg)
 			drawBtn(" g Jump "+pLbl+" ", a.styles.AccentPill, func() {
-				a.jumpToInboxPane(msg)
+				c.jumpToInboxPane(msg)
 			})
 		}
 		if sender := inbox.NormalizeRecipient(msg.From); sender != "" && sender != "human" {
 			drawBtn(" r Reply @"+sender+" ", a.styles.Raised.Foreground(a.palette.Accent).Bold(true), func() {
-				a.startInboxComposeReply(v, msg.From, msg.ID)
+				c.startInboxComposeReply(v, msg.From, msg.ID)
 			})
 		}
 		readLbl := " m Unread "
@@ -618,16 +620,16 @@ func (a *App) drawInboxDetailView(p *core.Pane, v *inboxPaneView, all []inbox.Me
 			readLbl = " m Read "
 		}
 		drawBtn(readLbl, a.styles.Raised.Foreground(a.palette.FG), func() {
-			a.toggleInboxMessageRead(msg)
+			c.toggleInboxMessageRead(msg)
 		})
 		drawBtn(" y Copy ", a.styles.Raised.Foreground(a.palette.FG), func() {
-			a.copyInboxMessage(msg)
+			c.copyInboxMessage(msg)
 		})
 		drawBtn(" d Del ", a.styles.Raised.Foreground(a.palette.Danger), func() {
-			a.deleteInboxMessage(v, msg)
+			c.deleteInboxMessage(v, msg)
 		})
 		drawBtn(" n New ", a.styles.Raised.Foreground(a.palette.FG), func() {
-			a.startInboxCompose(v, "")
+			c.startInboxCompose(v, "")
 		})
 	}
 

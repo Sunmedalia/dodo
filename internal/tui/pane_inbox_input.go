@@ -8,7 +8,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
+func (c *inboxController) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
+	a := c.a
 	if r.H < 3 || r.W < 10 {
 		return
 	}
@@ -52,7 +53,8 @@ func (a *App) drawInboxComposeBar(v *inboxPaneView, r core.Rect, focused bool) {
 	}
 }
 
-func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
+func (c *inboxController) handleInboxKey(e *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
 	ws := vs.WS
 	if ws == nil {
@@ -80,11 +82,11 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 					a.Toast("Reply message cannot be empty")
 					return
 				}
-				if !a.postHumanInboxMessageWithReply(v.composeTo, body, v.composeReplyTo) {
+				if !a.modalCtrl.postHumanInboxMessageWithReply(v.composeTo, body, v.composeReplyTo) {
 					return
 				}
 			} else {
-				if !a.postHumanInboxText(body) {
+				if !a.modalCtrl.postHumanInboxText(body) {
 					return
 				}
 			}
@@ -102,7 +104,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		return
 	}
 
-	all := a.inboxAllNewestFirst()
+	all := c.inboxAllNewestFirst()
 
 	// 2. Detail view controls.
 	if v.detailID != 0 {
@@ -132,37 +134,37 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			if e.Str() == "G" {
 				v.detailScroll += 10000
 			} else {
-				a.jumpToInboxPane(msg)
+				c.jumpToInboxPane(msg)
 			}
 		case "o", "enter":
-			a.jumpToInboxPane(msg)
+			c.jumpToInboxPane(msg)
 		case "r":
 			if e.Str() == "R" {
-				a.retryInboxScheduleNotification(msg)
+				c.retryInboxScheduleNotification(msg)
 			} else {
-				a.startInboxComposeReply(v, msg.From, msg.ID)
+				c.startInboxComposeReply(v, msg.From, msg.ID)
 			}
 		case "shift+r":
-			a.retryInboxScheduleNotification(msg)
+			c.retryInboxScheduleNotification(msg)
 		case "m":
-			a.toggleInboxMessageRead(msg)
+			c.toggleInboxMessageRead(msg)
 		case "d", "delete":
-			a.deleteInboxMessage(v, msg)
+			c.deleteInboxMessage(v, msg)
 		case "n":
-			a.startInboxCompose(v, "")
+			c.startInboxCompose(v, "")
 		case "y":
-			a.copyInboxMessage(msg)
+			c.copyInboxMessage(msg)
 		case "[":
 			for i, m := range all {
 				if m.ID == msg.ID && i > 0 {
-					a.openInboxDetail(v, all[i-1])
+					c.openInboxDetail(v, all[i-1])
 					break
 				}
 			}
 		case "]":
 			for i, m := range all {
 				if m.ID == msg.ID && i+1 < len(all) {
-					a.openInboxDetail(v, all[i+1])
+					c.openInboxDetail(v, all[i+1])
 					break
 				}
 			}
@@ -223,7 +225,7 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 			v.scroll = 0
 			return
 		}
-		a.closeInboxPane(p, v)
+		c.closeInboxPane(p, v)
 	case "/":
 		v.searching = true
 	case "j", "down", "ctrl+n":
@@ -248,39 +250,39 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		v.setSelectedIndex(filtered, len(filtered)-1)
 	case "enter", "space", "l", "right":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.openInboxDetail(v, filtered[v.selected])
+			c.openInboxDetail(v, filtered[v.selected])
 		}
 	case "o":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.jumpToInboxPane(filtered[v.selected])
+			c.jumpToInboxPane(filtered[v.selected])
 		}
 	case "n":
-		a.startInboxCompose(v, "")
+		c.startInboxCompose(v, "")
 	case "r":
 		if e.Str() == "R" && v.selected >= 0 && v.selected < len(filtered) {
-			a.retryInboxScheduleNotification(filtered[v.selected])
+			c.retryInboxScheduleNotification(filtered[v.selected])
 			return
 		}
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.startInboxComposeReply(v, filtered[v.selected].From, filtered[v.selected].ID)
+			c.startInboxComposeReply(v, filtered[v.selected].From, filtered[v.selected].ID)
 		} else {
-			a.startInboxCompose(v, "")
+			c.startInboxCompose(v, "")
 		}
 	case "shift+r":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.retryInboxScheduleNotification(filtered[v.selected])
+			c.retryInboxScheduleNotification(filtered[v.selected])
 		}
 	case "m":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.toggleInboxMessageRead(filtered[v.selected])
+			c.toggleInboxMessageRead(filtered[v.selected])
 		}
 	case "d", "delete":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.deleteInboxMessage(v, filtered[v.selected])
+			c.deleteInboxMessage(v, filtered[v.selected])
 		}
 	case "y":
 		if v.selected >= 0 && v.selected < len(filtered) {
-			a.copyInboxMessage(filtered[v.selected])
+			c.copyInboxMessage(filtered[v.selected])
 		}
 	case "a":
 		n := a.inboxPort().Ack("human", 0, nil)
@@ -315,11 +317,11 @@ func (a *App) handleInboxKey(e *tcell.EventKey, name string) {
 		v.scroll = 0
 	case "shift+c":
 		if len(all) > 0 {
-			a.confirmClearInbox()
+			c.confirmClearInbox()
 		}
 	case "c":
 		if e.Str() == "C" && len(all) > 0 {
-			a.confirmClearInbox()
+			c.confirmClearInbox()
 		}
 	}
 }
