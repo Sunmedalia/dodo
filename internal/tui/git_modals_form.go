@@ -464,8 +464,10 @@ func (a *App) runCheckoutOpAsync(ws *core.Workspace, fallbackBranch, label strin
 		// If a checkout/merge/stash operation failed after mutating the worktree
 		// (e.g. merge conflicts while HEAD did not move), refresh the diff view
 		// so conflicted files appear immediately.
-		if opErr != nil && ws.Review != nil {
-			_ = ws.Review.RefreshFromGit(ctx)
+		if opErr != nil {
+			if rev := workspaceReviewPort(ws); rev != nil {
+				_ = rev.RefreshFromGit(ctx)
+			}
 		}
 		if bgCtx.Err() != nil {
 			return
@@ -484,11 +486,13 @@ func (a *App) openCommitModal(ws *core.Workspace) {
 	if ws == nil {
 		return
 	}
-	st := ws.Review.GitStatus()
 	stagedCount := 0
-	for _, f := range st.Files {
-		if f.Staged() {
-			stagedCount++
+	if rev := workspaceReviewPort(ws); rev != nil {
+		st := rev.GitStatus()
+		for _, f := range st.Files {
+			if f.Staged() {
+				stagedCount++
+			}
 		}
 	}
 	sub := fmt.Sprintf("Branch: %s · %d staged file(s)", fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "detached"), stagedCount)
@@ -541,7 +545,9 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			defer cancel()
 			_, err := backend.Fetch(ctx, root)
 			if err == nil {
-				_ = ws.Review.RefreshFromGit(ctx)
+				if rev := workspaceReviewPort(ws); rev != nil {
+					_ = rev.RefreshFromGit(ctx)
+				}
 			}
 			if bgCtx.Err() != nil {
 				return
@@ -567,7 +573,8 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			}
 		})
 	case "push":
-		if ws.Review.Reloading() {
+		rev := workspaceReviewPort(ws)
+		if rev != nil && rev.Reloading() {
 			a.Toast("Branch switch in progress — wait before pushing")
 			return
 		}
@@ -575,9 +582,12 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 			a.Toast("A git push is already running for this checkout")
 			return
 		}
-		st := ws.Review.GitStatus()
-		setUpstream := st.Upstream == ""
-		target := fallback(st.Upstream, "remote (set upstream)")
+		upstream := ""
+		if rev != nil {
+			upstream = rev.GitStatus().Upstream
+		}
+		setUpstream := upstream == ""
+		target := fallback(upstream, "remote (set upstream)")
 		detail := fmt.Sprintf("Run `git push` to %s for branch %s", target, fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "HEAD"))
 		if setUpstream {
 			detail = fmt.Sprintf("Run `git push -u <remote> HEAD` for branch %s", fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "HEAD"))
@@ -596,8 +606,8 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 				ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 				defer cancel()
 				_, err := backend.Push(ctx, root, setUpstream)
-				if err == nil {
-					_ = ws.Review.RefreshFromGit(ctx)
+				if err == nil && rev != nil {
+					_ = rev.RefreshFromGit(ctx)
 				}
 				if bgCtx.Err() != nil {
 					return
@@ -610,7 +620,7 @@ func (a *App) runGitSyncOp(ws *core.Workspace, kind string) {
 					} else if setUpstream {
 						a.ToastSuccess("Pushed & set upstream tracking")
 					} else {
-						a.ToastSuccess("Pushed to " + fallback(st.Upstream, "remote"))
+						a.ToastSuccess("Pushed to " + fallback(upstream, "remote"))
 					}
 				})
 			})

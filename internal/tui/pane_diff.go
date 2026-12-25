@@ -162,12 +162,13 @@ type richDetailRow struct {
 }
 
 func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	if ws == nil || p == nil || ws.Review == nil {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || p == nil || rev == nil {
 		return
 	}
 	v := a.diffView(p.ID)
-	files := ws.Review.Files()
-	sum := ws.Review.Summary()
+	files := rev.Files()
+	sum := rev.Summary()
 
 	diffMark := "Δ"
 	if a.ascii {
@@ -178,7 +179,7 @@ func (a *App) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.Rect, focuse
 	badgeSt := a.styles.Muted
 	switch v.tab {
 	case gitTabChanges:
-		if v.refreshing || ws.Review.Reloading() {
+		if v.refreshing || rev.Reloading() {
 			badge = spinnerGlyph(a.animFrame, a.ascii) + " refreshing"
 			badgeSt = a.styles.Accent.Bold(true)
 		} else if sum.PendingFiles > 0 {
@@ -264,14 +265,17 @@ func (a *App) drawChangesTab(ws *core.Workspace, r core.Rect, allFiles []*review
 	if body.H < 2 {
 		return
 	}
-	if ws.Review.Reloading() {
+	rev := workspaceReviewPort(ws)
+	if rev != nil && rev.Reloading() {
 		a.fill(body, a.styles.Base)
 		a.put(body.X+2, body.Y+1, max(0, body.W-4), spinnerGlyph(a.animFrame, a.ascii)+" Branch switch in progress: reloading the review baseline"+a.ellipsis(), a.styles.Muted)
 		a.put(body.X+2, body.Y+2, max(0, body.W-4), "Accept / Reject are disabled until it finishes.", a.styles.Muted)
 		return
 	}
-	if issues := ws.Review.Issues(); len(issues) > 0 {
-		body = a.drawReviewIssues(body, issues)
+	if rev != nil {
+		if issues := rev.Issues(); len(issues) > 0 {
+			body = a.drawReviewIssues(body, issues)
+		}
 	}
 
 	files := filterReviewFiles(allFiles, v.filterQuery)
@@ -323,7 +327,10 @@ func (a *App) drawChangesToolbar(ws *core.Workspace, r core.Rect, allFiles []*re
 	if r.W < 8 {
 		return
 	}
-	st := ws.Review.GitStatus()
+	var st gitservice.Status
+	if rev := workspaceReviewPort(ws); rev != nil {
+		st = rev.GitStatus()
+	}
 	stagedCount, unstagedCount := 0, 0
 	for _, gf := range st.Files {
 		if gf.Staged() {
@@ -516,6 +523,7 @@ func (a *App) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.
 		contentW--
 	}
 
+	rev := workspaceReviewPort(ws)
 	for row := 0; row < min(listH, len(files)-v.fileScroll); row++ {
 		idx := v.fileScroll + row
 		f := files[idx]
@@ -527,7 +535,11 @@ func (a *App) drawDiffFileList(ws *core.Workspace, r core.Rect, files []*review.
 			a.fill(rowR, st)
 		}
 
-		gf, hasGF := ws.Review.GitFileStatus(f.RelPath)
+		var gf gitservice.File
+		var hasGF bool
+		if rev != nil {
+			gf, hasGF = rev.GitFileStatus(f.RelPath)
+		}
 		code, kind := gitStatusBadge(gf, hasGF)
 		badgeSt := st
 		switch kind {
@@ -593,22 +605,24 @@ func (a *App) drawDiffContent(ws *core.Workspace, r core.Rect, f *review.File, f
 
 	// Right-side file quick action pills: [Stage/Unstage] [Split/Unified] [Open]
 	rx := r.X + r.W
-	if gf, ok := ws.Review.GitFileStatus(f.RelPath); ok {
-		stLbl := " Stage "
-		stStyle := a.styles.Surface.Foreground(a.palette.Success)
-		if gf.Staged() && !gf.Changed() {
-			stLbl = " Unstage "
-			stStyle = a.styles.Surface.Foreground(a.palette.Warning)
-		}
-		pw := displayWidth(stLbl)
-		if rx-pw > x+10 {
-			rx -= pw
-			a.drawPill(rx, r.Y, stLbl, stStyle)
-			fileCopy := f
-			a.registerClick(core.Rect{X: rx, Y: r.Y, W: pw, H: 1}, func() {
-				a.toggleStageFileAsync(ws, v, fileCopy)
-			})
-			rx--
+	if rev := workspaceReviewPort(ws); rev != nil {
+		if gf, ok := rev.GitFileStatus(f.RelPath); ok {
+			stLbl := " Stage "
+			stStyle := a.styles.Surface.Foreground(a.palette.Success)
+			if gf.Staged() && !gf.Changed() {
+				stLbl = " Unstage "
+				stStyle = a.styles.Surface.Foreground(a.palette.Warning)
+			}
+			pw := displayWidth(stLbl)
+			if rx-pw > x+10 {
+				rx -= pw
+				a.drawPill(rx, r.Y, stLbl, stStyle)
+				fileCopy := f
+				a.registerClick(core.Rect{X: rx, Y: r.Y, W: pw, H: 1}, func() {
+					a.toggleStageFileAsync(ws, v, fileCopy)
+				})
+				rx--
+			}
 		}
 	}
 	modeLbl := "Unified"

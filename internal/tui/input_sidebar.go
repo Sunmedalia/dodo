@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"dodo/internal/core"
-	uv "github.com/charmbracelet/ultraviolet"
+	"dodo/internal/terminal"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -282,16 +282,30 @@ func (a *App) setClientMouseBtns(btns tcell.ButtonMask) {
 	a.lastMouseBtns = btns
 }
 
-func tcellMouseModsToUV(m tcell.ModMask) uv.KeyMod {
-	var out uv.KeyMod
+func tcellMouseModsToTerm(m tcell.ModMask) terminal.MouseMod {
+	var out terminal.MouseMod
 	if m&tcell.ModShift != 0 {
-		out |= uv.ModShift
+		out |= terminal.MouseModShift
 	}
 	if m&tcell.ModAlt != 0 {
-		out |= uv.ModAlt
+		out |= terminal.MouseModAlt
 	}
 	if m&tcell.ModCtrl != 0 {
-		out |= uv.ModCtrl
+		out |= terminal.MouseModCtrl
+	}
+	return out
+}
+
+func tcellMouseBtnsToTerm(b tcell.ButtonMask) terminal.MouseButtons {
+	var out terminal.MouseButtons
+	if b&tcell.ButtonPrimary != 0 {
+		out |= terminal.MouseBtnLeft
+	}
+	if b&tcell.ButtonSecondary != 0 {
+		out |= terminal.MouseBtnRight
+	}
+	if b&tcell.ButtonMiddle != 0 {
+		out |= terminal.MouseBtnMiddle
 	}
 	return out
 }
@@ -302,7 +316,7 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 	if p == nil || p.Kind != core.PaneTerminal {
 		return false
 	}
-	tab := p.ActiveTerminal()
+	tab := paneTerminalPort(p)
 	if tab == nil {
 		return false
 	}
@@ -310,50 +324,6 @@ func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell
 	if r.W <= 0 || r.H <= 0 {
 		return false
 	}
-
-	tab.VTMu.Lock()
-	defer tab.VTMu.Unlock()
-	if tab.Exited || tab.Session == nil || !tab.Session.MouseReporting {
-		return false
-	}
-
 	cx, cy := clampToRect(x, y, r)
-	relX := cx - r.X
-	relY := cy - r.Y
-	uvMod := tcellMouseModsToUV(mod)
-
-	btnMap := []struct {
-		mask tcell.ButtonMask
-		btn  uv.MouseButton
-	}{
-		{tcell.ButtonPrimary, uv.MouseLeft},
-		{tcell.ButtonSecondary, uv.MouseRight},
-		{tcell.ButtonMiddle, uv.MouseMiddle},
-	}
-
-	sentEdge := false
-	for _, bm := range btnMap {
-		wasDown := prevBtns&bm.mask != 0
-		isDown := btns&bm.mask != 0
-		if isDown && !wasDown {
-			tab.Session.Mouse(uv.MouseClickEvent{X: relX, Y: relY, Button: bm.btn, Mod: uvMod})
-			sentEdge = true
-		} else if !isDown && wasDown {
-			tab.Session.Mouse(uv.MouseReleaseEvent{X: relX, Y: relY, Button: bm.btn, Mod: uvMod})
-			sentEdge = true
-		}
-	}
-	if !sentEdge {
-		heldBtn := uv.MouseNone
-		switch {
-		case btns&tcell.ButtonPrimary != 0:
-			heldBtn = uv.MouseLeft
-		case btns&tcell.ButtonSecondary != 0:
-			heldBtn = uv.MouseRight
-		case btns&tcell.ButtonMiddle != 0:
-			heldBtn = uv.MouseMiddle
-		}
-		tab.Session.Mouse(uv.MouseMotionEvent{X: relX, Y: relY, Button: heldBtn, Mod: uvMod})
-	}
-	return true
+	return tab.ForwardMouse(cx-r.X, cy-r.Y, tcellMouseBtnsToTerm(btns), tcellMouseBtnsToTerm(prevBtns), tcellMouseModsToTerm(mod))
 }

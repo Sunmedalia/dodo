@@ -6,7 +6,6 @@ import (
 	"unicode"
 
 	"dodo/internal/core"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/rivo/uniseg"
 )
 
@@ -419,94 +418,11 @@ func (a *App) extractTerminalSelectionText(sx, sy, ex, ey int) (string, bool) {
 	if p == nil || p.Kind != core.PaneTerminal {
 		return "", false
 	}
-	tab := p.ActiveTerminal()
+	tab := paneTerminalPort(p)
 	if tab == nil {
 		return "", false
 	}
-	r := a.sel.clipRect
-
-	tab.VTMu.Lock()
-	defer tab.VTMu.Unlock()
-	if tab.Session == nil || tab.Session.VT == nil {
-		return "", false
-	}
-	sbLen := tab.Session.VT.ScrollbackLen()
-	scroll := tab.Scroll
-	if tab.Session.AltScreen {
-		scroll = 0
-		sbLen = 0
-	} else if scroll > sbLen {
-		scroll = sbLen
-	}
-
-	var out strings.Builder
-	for y := sy; y <= ey; y++ {
-		if y < r.Y || y >= r.Y+r.H {
-			continue
-		}
-		startCol := 0
-		endCol := r.W - 1
-		if y == sy {
-			startCol = max(0, sx-r.X)
-		}
-		if y == ey {
-			endCol = min(r.W-1, ex-r.X)
-		}
-		rowIdx := y - r.Y
-
-		cellAt := func(col int) *uv.Cell {
-			if scroll > 0 {
-				sbRow := sbLen - scroll + rowIdx
-				if sbRow < sbLen {
-					return tab.Session.VT.ScrollbackCellAt(col, sbRow)
-				}
-				return tab.Session.VT.CellAt(col, sbRow-sbLen)
-			}
-			return tab.Session.VT.CellAt(col, rowIdx)
-		}
-
-		if startCol > 0 {
-			if c := cellAt(startCol); c != nil && c.Width == 0 {
-				if prev := cellAt(startCol - 1); prev != nil && prev.Width == 2 {
-					startCol--
-				}
-			}
-		}
-
-		var line strings.Builder
-		lastNonBlankEnd := 0
-		for col := startCol; col <= endCol; col++ {
-			cell := cellAt(col)
-			if cell == nil {
-				line.WriteByte(' ')
-				continue
-			}
-			if cell.Width == 0 {
-				continue
-			}
-			ch := cell.Content
-			if ch == "" {
-				ch = " "
-			}
-			line.WriteString(ch)
-			if strings.TrimSpace(ch) != "" {
-				lastNonBlankEnd = col + max(1, cell.Width)
-			}
-		}
-
-		// Soft-wrap heuristic: if this row continues to the right edge and is
-		// followed by another selected row starting at col 0, join without '\n'.
-		softWrapped := y < ey && endCol == r.W-1 && lastNonBlankEnd >= r.W
-		rowStr := line.String()
-		if !softWrapped {
-			rowStr = strings.TrimRight(rowStr, " ")
-		}
-		out.WriteString(rowStr)
-		if y < ey && !softWrapped {
-			out.WriteByte('\n')
-		}
-	}
-	return out.String(), true
+	return tab.ExtractViewportSelection(a.sel.clipRect, sx, sy, ex, ey)
 }
 
 func (a *App) extractScreenSelectionText(sx, sy, ex, ey int) string {

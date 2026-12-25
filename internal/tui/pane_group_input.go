@@ -167,14 +167,14 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 		}
 	}
 
-	if ws != nil && ws.Files != nil {
+	if fc := workspaceFilesPort(ws); fc != nil {
 		type scored struct {
 			path    string
 			score   int
 			matches []int
 		}
 		var files []scored
-		for _, f := range ws.Files.AllFiles() {
+		for _, f := range fc.AllFiles() {
 			if token == "" {
 				files = append(files, scored{path: f, score: a.fileMRUBoost(ws.Root, f)})
 				continue

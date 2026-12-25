@@ -38,14 +38,15 @@ func matchGitHunkForLine(hunks []gitservice.Hunk, oneBasedLine int) (gitservice.
 }
 
 func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.File) {
-	if ws == nil || f == nil || v.mutating {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil || f == nil || v.mutating {
 		return
 	}
-	if ws.Review.Reloading() {
+	if rev.Reloading() {
 		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
-	gf, ok := ws.Review.GitFileStatus(f.RelPath)
+	gf, ok := rev.GitFileStatus(f.RelPath)
 	if ok && gf.Staged() && !gf.Changed() {
 		a.Toast("File has only staged changes; press s to unstage first")
 		return
@@ -58,7 +59,7 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 		detail = "Permanently delete untracked file " + f.RelPath
 	}
 	a.openConfirmModal("Discard File Changes?", detail, "Discard "+f.RelPath, func() {
-		if v.mutating || ws.Review.Reloading() {
+		if v.mutating || rev.Reloading() {
 			a.Toast("Another Git operation is already running")
 			return
 		}
@@ -67,7 +68,6 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 		if backend == nil {
 			return
 		}
-		rev := ws.Review
 		v.mutating = true
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, diffAsyncTimeout)
@@ -93,10 +93,11 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 }
 
 func (a *App) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target *review.File, hunkIdx int, action string) {
-	if ws == nil || target == nil || v == nil {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil || target == nil || v == nil {
 		return
 	}
-	if ws.Review.Reloading() {
+	if rev.Reloading() {
 		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
@@ -106,7 +107,6 @@ func (a *App) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target
 	absPath := target.AbsPath
 	fileRev := target.Rev
 	startFile, startFilter := v.fileIdx, v.filterQuery
-	rev := ws.Review
 	v.mutating = true
 	a.spawnBG(func(bgCtx context.Context) {
 		var (
@@ -215,7 +215,8 @@ func (a *App) setWorkbenchTab(ws *core.Workspace, v *diffPaneView, tab gitWorkbe
 func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 	vs := a.currentView()
 	ws := vs.WS
-	if ws == nil || ws.Review == nil {
+	rev := workspaceReviewPort(ws)
+	if ws == nil || rev == nil {
 		return
 	}
 	p := vs.ActivePane
@@ -308,7 +309,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 		a.refreshDiffAsync(ws, v)
 		return
 	}
-	files := filterReviewFiles(ws.Review.Files(), v.filterQuery)
+	files := filterReviewFiles(rev.Files(), v.filterQuery)
 	if name == "escape" {
 		if v.filterQuery != "" {
 			v.filterQuery = ""

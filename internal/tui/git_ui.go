@@ -186,7 +186,9 @@ func (a *App) checkoutBranch(root, def string) string {
 // reviewIssueCount counts files left out of the Diff review of the active task on root.
 func (a *App) reviewIssueCount(root string) int {
 	if ws := a.currentWorkspace(); ws != nil && ws.Root == root {
-		return len(ws.Review.Issues())
+		if rev := workspaceReviewPort(ws); rev != nil {
+			return len(rev.Issues())
+		}
 	}
 	return 0
 }
@@ -565,11 +567,13 @@ func (a *App) drawDiffTabs(ws *core.Workspace, r core.Rect, v *diffPaneView, cha
 
 	if rest := r.X + r.W - x; rest > 6 {
 		hint := "1-4 tabs"
-		if st := ws.Review.GitStatus(); st.Ahead > 0 || st.Behind > 0 {
-			if a.ascii {
-				hint = fmt.Sprintf("+%d/-%d · 1-4", st.Ahead, st.Behind)
-			} else {
-				hint = fmt.Sprintf("↑%d ↓%d · 1-4", st.Ahead, st.Behind)
+		if rev := workspaceReviewPort(ws); rev != nil {
+			if st := rev.GitStatus(); st.Ahead > 0 || st.Behind > 0 {
+				if a.ascii {
+					hint = fmt.Sprintf("+%d/-%d · 1-4", st.Ahead, st.Behind)
+				} else {
+					hint = fmt.Sprintf("↑%d ↓%d · 1-4", st.Ahead, st.Behind)
+				}
 			}
 		}
 		hw := min(rest-1, displayWidth(hint))

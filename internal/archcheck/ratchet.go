@@ -31,13 +31,13 @@ var tuiMgrFieldCompatFiles = map[string]bool{
 // workflows migrate to narrow ports or internal/tui/clientapp.
 var tuiDirectCoreRatchetCeilings = map[string]int{
 	"dodo/internal/core.AgentController":  78,
-	"dodo/internal/core.ReviewController": 39,
-	"dodo/internal/core.FilesController":  17,
-	"dodo/internal/core.TerminalTab":      230,
-	"dodo/internal/core.TerminalTab.VTMu": 68,
-	"dodo/internal/terminal.Session":      64,
-	"dodo/internal/core.Workspace":        190,
-	"dodo/internal/core.Pane":             296,
+	"dodo/internal/core.ReviewController": 0,
+	"dodo/internal/core.FilesController":  0,
+	"dodo/internal/core.TerminalTab":      0,
+	"dodo/internal/core.TerminalTab.VTMu": 0,
+	"dodo/internal/terminal.Session":      0,
+	"dodo/internal/core.Workspace":        149,
+	"dodo/internal/core.Pane":             281,
 }
 
 type ratchetHit struct {

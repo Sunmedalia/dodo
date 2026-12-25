@@ -39,8 +39,8 @@ type filesPaneView struct {
 	treeRect core.Rect
 	codeRect core.Rect
 
-	// Cached tree rows keyed by (FilesController ptr, TreeRev, filter)
-	treeCacheFC        *core.FilesController
+	// Cached tree rows keyed by (FilesPort, TreeRev, filter)
+	treeCacheFC        FilesPort
 	treeCacheRev       uint64
 	treeCacheFilter    string
 	treeCacheValid     bool
@@ -90,7 +90,7 @@ func (v *filesPaneView) syncOpenedFile(relPath string) {
 	v.horizScroll = 0
 }
 
-func (v *filesPaneView) treeRowsCached(fc *core.FilesController) ([]core.TreeRow, bool) {
+func (v *filesPaneView) treeRowsCached(fc FilesPort) ([]core.TreeRow, bool) {
 	if fc == nil {
 		return nil, false
 	}
@@ -134,16 +134,6 @@ func (v *filesPaneView) selectedRange() (int, int, bool) {
 	return lo, hi, true
 }
 
-func paneFilesCtrl(ws *core.Workspace, p *core.Pane) *core.FilesController {
-	if p != nil && p.Files != nil {
-		return p.Files
-	}
-	if ws != nil {
-		return ws.Files
-	}
-	return nil
-}
-
 func (a *App) hasLoadingFiles() bool {
 	for _, fv := range a.filesViews {
 		if fv != nil && (fv.openingPath != "" || fv.togglingPath != "") {
@@ -153,7 +143,7 @@ func (a *App) hasLoadingFiles() bool {
 	return false
 }
 
-func (a *App) toggleDirAsync(fc *core.FilesController, paneID int, path string) {
+func (a *App) toggleDirAsync(fc FilesPort, paneID int, path string) {
 	if fc == nil || path == "" {
 		return
 	}
@@ -190,7 +180,7 @@ func (a *App) toggleDirAsync(fc *core.FilesController, paneID int, path string) 
 	})
 }
 
-func (a *App) openFileAsync(fc *core.FilesController, paneID int, path string, onDone func()) {
+func (a *App) openFileAsync(fc FilesPort, paneID int, path string, onDone func()) {
 	if fc == nil || path == "" {
 		return
 	}
@@ -291,7 +281,7 @@ func (a *App) drawFilesPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	a.drawFilesCode(codeR, ws, p, fc, snap, v, focused && !v.focusTree, false)
 }
 
-func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v *filesPaneView, focused bool) {
+func (a *App) drawFilesTree(r core.Rect, paneID int, fc FilesPort, v *filesPaneView, focused bool) {
 	v.treeRect = r
 	a.fill(r, a.styles.Surface)
 	y := r.Y
@@ -388,7 +378,7 @@ func (a *App) drawFilesTree(r core.Rect, paneID int, fc *core.FilesController, v
 	}
 }
 
-func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ *core.FilesController, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, narrow bool) {
+func (a *App) drawFilesCode(r core.Rect, ws *core.Workspace, p *core.Pane, _ FilesPort, snap core.FilePreviewSnapshot, v *filesPaneView, focused bool, narrow bool) {
 	v.codeRect = r
 	v.syncOpenedFile(snap.RelPath)
 	if r.W < 6 || r.H < 2 {

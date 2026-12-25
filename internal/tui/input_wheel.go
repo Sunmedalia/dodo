@@ -2,6 +2,7 @@ package tui
 
 import (
 	"dodo/internal/core"
+	"dodo/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/gdamore/tcell/v3"
 )
@@ -120,46 +121,36 @@ func handleAgentWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	v.scrollBy(-delta) // wheel up -> increase scroll offset from bottom
 }
 
+func uvWheelToTerm(b uv.MouseButton) terminal.WheelDirection {
+	switch b {
+	case uv.MouseWheelUp:
+		return terminal.WheelUp
+	case uv.MouseWheelDown:
+		return terminal.WheelDown
+	case uv.MouseWheelLeft:
+		return terminal.WheelLeft
+	case uv.MouseWheelRight:
+		return terminal.WheelRight
+	default:
+		return terminal.WheelNone
+	}
+}
+
 func handleTermWheel(a *App, p *core.Pane, w PaneWheelContext) {
-	delta, x, y := w.Delta, w.X, w.Y
-	t := p.ActiveTerminal()
+	t := paneTerminalPort(p)
 	if t == nil {
 		return
 	}
 	r := a.paneContentRect(p)
-	t.VTMu.Lock()
-	if t.Session == nil {
-		t.VTMu.Unlock()
-		return
-	}
-	if t.Session.MouseReporting && !w.ShiftHeld && r.Contains(x, y) {
-		t.Session.Mouse(uv.MouseWheelEvent{
-			X:      x - r.X,
-			Y:      y - r.Y,
-			Button: w.UVWheel,
-			Mod:    tcellMouseModsToUV(w.Mods),
-		})
-		t.VTMu.Unlock()
-		return
-	}
-	if t.Session.AltScreen {
-		if t.Session.AltScroll && delta != 0 {
-			key := uv.KeyUp
-			if delta > 0 {
-				key = uv.KeyDown
-			}
-			for range 3 {
-				t.Session.Key(uv.Key{Code: key})
-			}
-		}
-		t.VTMu.Unlock()
-		return
-	}
-	if delta != 0 {
-		sbLen := t.Session.VT.ScrollbackLen()
-		t.Scroll = max(0, min(sbLen, t.Scroll-delta))
-	}
-	t.VTMu.Unlock()
+	t.HandleWheel(
+		w.X-r.X,
+		w.Y-r.Y,
+		w.Delta,
+		uvWheelToTerm(w.UVWheel),
+		tcellMouseModsToTerm(w.Mods),
+		w.ShiftHeld,
+		r.Contains(w.X, w.Y),
+	)
 }
 
 func handleDiffWheel(a *App, p *core.Pane, w PaneWheelContext) {

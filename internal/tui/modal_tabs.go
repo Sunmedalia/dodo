@@ -427,10 +427,11 @@ func paneKindLabel(kind core.PaneKind) string {
 
 func (a *App) openQuickOpenModal() {
 	ws := a.currentWorkspace()
-	if ws == nil || ws.Files == nil {
+	fc := workspaceFilesPort(ws)
+	if ws == nil || fc == nil {
 		return
 	}
-	files := ws.Files.AllFiles()
+	files := fc.AllFiles()
 	wsRoot := ws.Root
 	items := make([]ModalItem, 0, len(files))
 	for _, rel := range files {
