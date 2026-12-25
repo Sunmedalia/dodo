@@ -30,10 +30,14 @@ type flakyReconnectService struct {
 	daemonID        string
 	failListLeft    int
 	failSubLeft     int
+	failFollowLeft  int
+	dropFollowImmed bool
 	subErr          error
+	beforeListHook  func()
 	listCalls       int
 	subCalls        int
 	followCalls     int
+	curEvCh         chan appport.EventEnvelope
 	curEvCancel     func()
 	curFollowCancel func()
 	termLinesByPane map[string][]string
@@ -68,6 +72,8 @@ func newFlakyReconnectService() *flakyReconnectService {
 func (f *flakyReconnectService) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapshot, error) {
 	f.rMu.Lock()
 	f.listCalls++
+	hook := f.beforeListHook
+	f.beforeListHook = nil
 	if f.failListLeft > 0 {
 		f.failListLeft--
 		f.rMu.Unlock()
@@ -75,6 +81,9 @@ func (f *flakyReconnectService) ListWorkspaces(ctx context.Context) (appport.Wor
 	}
 	did := f.daemonID
 	f.rMu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	snap, err := f.parityMockClient.ListWorkspaces(ctx)
 	snap.DaemonID = did
 	return snap, err
@@ -99,12 +108,22 @@ func (f *flakyReconnectService) CapturePaneANSI(ctx context.Context, uid string,
 func (f *flakyReconnectService) FollowPane(_ context.Context, req appport.TerminalFollowRequest) (<-chan appport.EventEnvelope, func(), error) {
 	f.rMu.Lock()
 	f.followCalls++
+	if f.failFollowLeft > 0 {
+		f.failFollowLeft--
+		f.rMu.Unlock()
+		return nil, nil, appport.NewError(appport.CodeUnavailable, "follow stream unavailable")
+	}
+	dropNow := f.dropFollowImmed
 	ch := make(chan appport.EventEnvelope, 8)
 	var once sync.Once
 	cancel := func() { once.Do(func() { close(ch) }) }
 	lines := append([]string(nil), f.termLinesByPane[req.Target]...)
 	f.curFollowCancel = cancel
 	f.rMu.Unlock()
+	if dropNow {
+		cancel()
+		return ch, cancel, nil
+	}
 	if req.IncludeSnapshot && len(lines) > 0 {
 		ch <- appport.EventEnvelope{Type: "pane.snapshot", PaneUID: req.Target, Text: strings.Join(lines, "\n")}
 	}
@@ -127,6 +146,7 @@ func (f *flakyReconnectService) SubscribeEvents(_ context.Context, _ appport.Sub
 	ch := make(chan appport.EventEnvelope, 16)
 	var once sync.Once
 	cancel := func() { once.Do(func() { close(ch) }) }
+	f.curEvCh = ch
 	f.curEvCancel = cancel
 	f.rMu.Unlock()
 	return ch, cancel, nil
@@ -361,5 +381,231 @@ func TestClientAppReconnectBackoffDisconnectedAndAgentScrollPreservation(t *test
 	})
 	if got := app3.ViewState().DraftText; got != "draft during rpc outage" {
 		t.Fatalf("draft lost after RPC-only reconnect: got %q", got)
+	}
+}
+
+func TestClientAppManualCtrlRReconnectRecovery(t *testing.T) {
+	svc := newFlakyReconnectService()
+	client := svc.client()
+	client.Queries = svc
+	client.Terminal = svc
+	client.Events = svc
+
+	scr := newMockScreen(t, 120, 24)
+	// Use a long reconnect delay and MaxReconnectAttempts=1 so only manual Ctrl+R can recover.
+	app := New(Options{
+		ClientID:             "ctrlr-tui",
+		Client:               client,
+		Screen:               scr,
+		ReconnectBaseDelay:   10 * time.Millisecond,
+		ReconnectMaxDelay:    50 * time.Millisecond,
+		MaxReconnectAttempts: 1,
+	})
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Run(runCtx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitForCondition(t, 2*time.Second, "initial connect", func() bool {
+		return app.ConnectionStatus().State == ConnConnected
+	})
+
+	// Drop connection and fail automatic retry so client lands in ConnDisconnected with evCh==nil.
+	svc.dropConnection(2, 0, "daemon-manual-v2")
+	waitForCondition(t, 2*time.Second, "disconnected after max reconnect attempts", func() bool {
+		return app.ConnectionStatus().State == ConnDisconnected
+	})
+
+	// Recover mock daemon, then verify Ctrl+R in overlay is NOT hijacked for reconnect.
+	svc.rMu.Lock()
+	svc.failSubLeft = 0
+	listsBefore := svc.listCalls
+	subsBefore := svc.subCalls
+	svc.rMu.Unlock()
+
+	app.mu.Lock()
+	app.view.Overlay = OverlayDiagnostics
+	app.mu.Unlock()
+	scr.EventQ() <- tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl)
+	time.Sleep(30 * time.Millisecond)
+	if app.ConnectionStatus().State != ConnDisconnected {
+		t.Fatal("Ctrl+R inside modal overlay must not trigger manual reconnect")
+	}
+
+	// Close overlay and press manual Ctrl+R: must reset backoff, re-subscribe evCh, and do 1 resync.
+	app.mu.Lock()
+	app.view.Overlay = OverlayNone
+	app.mu.Unlock()
+	scr.EventQ() <- tcell.NewEventKey(tcell.KeyCtrlR, "", tcell.ModCtrl)
+
+	waitForCondition(t, 2*time.Second, "manual Ctrl+R reconnected and re-subscribed", func() bool {
+		svc.rMu.Lock()
+		subs := svc.subCalls
+		svc.rMu.Unlock()
+		return app.ConnectionStatus().State == ConnConnected && app.ViewState().DaemonID == "daemon-manual-v2" && subs == subsBefore+1
+	})
+	svc.rMu.Lock()
+	listsAfter := svc.listCalls
+	evCh := svc.curEvCh
+	svc.rMu.Unlock()
+	if listsAfter != listsBefore+1 {
+		t.Fatalf("expected exactly 1 Refresh during manual Ctrl+R reconnect (no duplicate), got %d", listsAfter-listsBefore)
+	}
+	// Prove evCh is live by pushing a new event and observing LastEventSeq advance.
+	evCh <- appport.EventEnvelope{DaemonID: "daemon-manual-v2", Seq: 77, Type: "agent.turn_end"}
+	waitForCondition(t, 2*time.Second, "event delivered on re-subscribed evCh", func() bool {
+		return app.ViewState().LastEventSeq == 77
+	})
+}
+
+func TestClientAppFollowPaneBackoffPreventsStorm(t *testing.T) {
+	svc := newFlakyReconnectService()
+	svc.rMu.Lock()
+	svc.failFollowLeft = 100
+	svc.rMu.Unlock()
+	client := svc.client()
+	client.Queries = svc
+	client.Terminal = svc
+	client.Events = svc
+
+	scr := newMockScreen(t, 120, 24)
+	app := New(Options{
+		ClientID:           "follow-backoff",
+		Client:             client,
+		Screen:             scr,
+		ReconnectBaseDelay: 80 * time.Millisecond,
+		ReconnectMaxDelay:  300 * time.Millisecond,
+	})
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Run(runCtx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitForCondition(t, 2*time.Second, "initial connect", func() bool {
+		return app.ConnectionStatus().State == ConnConnected
+	})
+	if err := app.SelectWorkspace(runCtx, 2); err != nil {
+		t.Fatal(err)
+	}
+	scr.EventQ() <- tcell.NewEventKey(tcell.KeyRune, "4", tcell.ModNone)
+
+	waitForCondition(t, 2*time.Second, "first FollowPane attempt", func() bool {
+		svc.rMu.Lock()
+		defer svc.rMu.Unlock()
+		return svc.followCalls >= 1
+	})
+	// Flood redraw/key events while backoff is active: must NOT trigger synchronous re-dials.
+	for i := 0; i < 15; i++ {
+		scr.EventQ() <- tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone)
+	}
+	time.Sleep(50 * time.Millisecond)
+	svc.rMu.Lock()
+	callsDuringBackoff := svc.followCalls
+	svc.failFollowLeft = 0
+	svc.rMu.Unlock()
+	if callsDuringBackoff > 2 {
+		t.Fatalf("FollowPane retry storm during backoff: got %d calls in 50ms, want <= 2", callsDuringBackoff)
+	}
+
+	// Once backoff timer fires and server recovers, FollowPane succeeds.
+	waitForCondition(t, 2*time.Second, "FollowPane recovered after backoff", func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.followedPaneUID == "pn_t3"
+	})
+
+	// Also verify immediate unexpected stream drops (EOF without RPC error) do NOT
+	// spin in a 30ms refresh->redraw->FollowPane storm.
+	svc.rMu.Lock()
+	svc.dropFollowImmed = true
+	callsBeforeDrop := svc.followCalls
+	folCancel := svc.curFollowCancel
+	svc.curFollowCancel = nil
+	svc.rMu.Unlock()
+	if folCancel != nil {
+		folCancel()
+	}
+	time.Sleep(110 * time.Millisecond)
+	svc.rMu.Lock()
+	callsAfterDrop := svc.followCalls - callsBeforeDrop
+	svc.dropFollowImmed = false
+	svc.rMu.Unlock()
+	if callsAfterDrop > 2 {
+		t.Fatalf("unexpected FollowPane EOF drop caused retry storm: %d retries in 110ms, want <= 2", callsAfterDrop)
+	}
+}
+
+func TestClientAppWorkbenchBSPDrawRaceAndConcurrentDraftResync(t *testing.T) {
+	ctx := context.Background()
+	svc := newFlakyReconnectService()
+	client := svc.client()
+	client.Queries = svc
+	client.Terminal = svc
+
+	scr := newMockScreen(t, 120, 26)
+	app := New(Options{ClientID: "race-bsp", Client: client, Screen: scr})
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Concurrent drawWorkbenchBSP + pane.exited mutations must be race-free under -race.
+	app.SetView(ViewWorkbench)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			app.mu.Lock()
+			if p := app.paneByUIDLocked("pn_t2"); p != nil {
+				if i%2 == 0 {
+					p.State = "exited"
+					p.Exited = true
+				} else {
+					p.State = "idle"
+					p.Exited = false
+				}
+			}
+			app.mu.Unlock()
+		}
+	}()
+	for i := 0; i < 40; i++ {
+		app.Draw()
+	}
+	wg.Wait()
+
+	// 2. ResyncPreservingLocalState preserves mid-draft cursor when unchanged.
+	app.SetDraft("hello world")
+	app.mu.Lock()
+	app.draftInput.SetCursor(5)
+	app.mu.Unlock()
+	if err := app.ResyncPreservingLocalState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app.mu.RLock()
+	gotDraft := app.view.DraftText
+	gotCursor := app.draftInput.Cursor()
+	app.mu.RUnlock()
+	if gotDraft != "hello world" || gotCursor != 5 {
+		t.Fatalf("expected draft 'hello world' with cursor 5 preserved, got (%q, %d)", gotDraft, gotCursor)
+	}
+
+	// 3. Concurrent SetDraft while Refresh is in-flight must NOT be clobbered by ResyncPreservingLocalState.
+	svc.rMu.Lock()
+	svc.beforeListHook = func() {
+		app.SetDraft("concurrent newer draft")
+	}
+	svc.rMu.Unlock()
+	if err := app.ResyncPreservingLocalState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.ViewState().DraftText; got != "concurrent newer draft" {
+		t.Fatalf("ResyncPreservingLocalState clobbered concurrent SetDraft: got %q", got)
 	}
 }

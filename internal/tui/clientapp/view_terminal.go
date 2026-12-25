@@ -18,7 +18,7 @@ func (a *App) EnterTerminalFocus() bool {
 	defer a.mu.Unlock()
 	p := a.paneByUIDLocked(a.view.FocusedPaneUID)
 	if p == nil || p.Kind != "terminal" {
-		a.view.StatusNotice = "Focus a terminal pane to enter input mode"
+		a.setPersistentNoticeLocked("Focus a terminal pane to enter input mode")
 		return false
 	}
 	term := a.terminal
@@ -28,12 +28,12 @@ func (a *App) EnterTerminalFocus() bool {
 		}
 	}
 	if term.Exited || p.State == "exited" {
-		a.view.StatusNotice = "Cannot enter input mode: terminal exited"
+		a.setPersistentNoticeLocked("Cannot enter input mode: terminal exited")
 		return false
 	}
 	a.view.TermFocusMode = true
 	a.saveViewToFocusedPaneStateLocked()
-	a.view.StatusNotice = "Terminal input mode (Ctrl+\\ to exit)"
+	a.setPersistentNoticeLocked("Terminal input mode (Ctrl+\\ to exit)")
 	return true
 }
 
@@ -42,7 +42,7 @@ func (a *App) ExitTerminalFocus() {
 	a.mu.Lock()
 	a.view.TermFocusMode = false
 	a.saveViewToFocusedPaneStateLocked()
-	a.view.StatusNotice = "Exited terminal input mode"
+	a.setPersistentNoticeLocked("Exited terminal input mode")
 	a.mu.Unlock()
 }
 
@@ -95,6 +95,8 @@ func (a *App) ForwardTerminalKey(ctx context.Context, ev *tcell.EventKey) error 
 		req.Args = []string{"C-z"}
 	case tcell.KeyCtrlL:
 		req.Args = []string{"C-l"}
+	case tcell.KeyCtrlR:
+		req.Args = []string{"C-r"}
 	case tcell.KeyCtrlA:
 		req.Args = []string{"C-a"}
 	case tcell.KeyCtrlE:
@@ -402,11 +404,11 @@ func applySGRWithBase(style, baseStyle tcell.Style, params string) tcell.Style {
 		case code >= 30 && code <= 37:
 			style = style.Foreground(tcell.PaletteColor(code - 30))
 		case code == 39:
-			style = style.Foreground(tcell.ColorDefault)
+			style = style.Foreground(baseStyle.GetForeground())
 		case code >= 40 && code <= 47:
 			style = style.Background(tcell.PaletteColor(code - 40))
 		case code == 49:
-			style = style.Background(tcell.ColorDefault)
+			style = style.Background(baseStyle.GetBackground())
 		case code >= 90 && code <= 97:
 			style = style.Foreground(tcell.PaletteColor(code - 90 + 8))
 		case code >= 100 && code <= 107:

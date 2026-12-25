@@ -255,11 +255,24 @@ func transcriptItemCopyText(it appport.TranscriptItem) string {
 
 func (a *App) setToastLocked(msg string) {
 	a.view.StatusNotice = msg
+	a.toastText = msg
 	if msg == "" {
 		a.toastUntil = time.Time{}
-		return
+	} else {
+		a.toastUntil = time.Now().Add(defaultToastDuration)
 	}
-	a.toastUntil = time.Now().Add(defaultToastDuration)
+	if a.toastTimerWake != nil {
+		select {
+		case a.toastTimerWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (a *App) setPersistentNoticeLocked(msg string) {
+	a.view.StatusNotice = msg
+	a.toastText = ""
+	a.toastUntil = time.Time{}
 	if a.toastTimerWake != nil {
 		select {
 		case a.toastTimerWake <- struct{}{}:
@@ -272,7 +285,9 @@ func (a *App) activeToastLocked(now time.Time) string {
 	if a.view.StatusNotice == "" {
 		return ""
 	}
-	if !a.toastUntil.IsZero() && now.After(a.toastUntil) {
+	// Only expire notices that originated from setToastLocked; direct or persistent
+	// StatusNotice writes are never hidden by an older toastUntil timestamp.
+	if !a.toastUntil.IsZero() && a.view.StatusNotice == a.toastText && now.After(a.toastUntil) {
 		return ""
 	}
 	return a.view.StatusNotice

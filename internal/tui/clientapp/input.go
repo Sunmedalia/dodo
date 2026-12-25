@@ -130,6 +130,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		case "]":
 			_ = a.SwitchTab(ctx, "next")
 			return false
+		case "y", "Y":
+			_, _ = a.CopySelection()
+			return false
 		}
 	}
 
@@ -142,6 +145,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return false
 	case tcell.KeyCtrlC, tcell.KeyCtrlQ:
 		return true
+	case tcell.KeyCtrlF:
+		a.StartSearch()
+		return false
 	case tcell.KeyCtrlP:
 		a.mu.Lock()
 		a.view.Overlay = OverlayPalette
@@ -187,6 +193,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		a.draftInput.SyncFrom(a.view.DraftText)
 		if handled, changed := a.draftInput.HandleKey(ev, draftKeyName(ev)); handled {
 			if changed {
+				a.draftGen++
 				a.view.DraftText = a.draftInput.Value()
 			}
 			a.saveViewToFocusedPaneStateLocked()
@@ -202,7 +209,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		a.mu.Lock()
 		a.draftInput.SyncFrom(a.view.DraftText)
-		a.draftInput.Insert(str)
+		if a.draftInput.Insert(str) {
+			a.draftGen++
+		}
 		a.view.DraftText = a.draftInput.Value()
 		a.saveViewToFocusedPaneStateLocked()
 		a.mu.Unlock()
@@ -287,18 +296,24 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 	case "]":
 		a.cycleWorkspace(ctx, 1)
 		return true
-	case "/":
-		if a.StartSearch() {
-			return true
-		}
 	}
 
 	a.mu.RLock()
 	searchLocked := a.search.Active && a.search.Locked && a.search.Query != ""
 	focusedPane := a.paneByUIDLocked(a.view.FocusedPaneUID)
 	focusedIsAgent := focusedPane == nil || focusedPane.Kind == "agent"
+	isAgentFocus := activeView == ViewAgent || (activeView == ViewWorkbench && focusedIsAgent)
 	hasPerms := len(a.agent.Permissions) > 0
 	a.mu.RUnlock()
+
+	// Do not intercept plain '/' or 'y' on Agent panes so users can freely type
+	// slash commands (/compact, /help) and prompts starting with 'y'. Agent panes
+	// expose search via Ctrl+F and copy via Alt+Y / command palette.
+	if !isAgentFocus && str == "/" {
+		if a.StartSearch() {
+			return true
+		}
+	}
 
 	if searchLocked {
 		switch str {
@@ -309,13 +324,15 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 			a.PrevSearchMatch()
 			return true
 		case "y":
-			_, _ = a.CopySelection()
-			return true
+			if !isAgentFocus {
+				_, _ = a.CopySelection()
+				return true
+			}
 		}
 	}
 
-	// Pending agent tool permissions take precedence on the Agent pane when not searching.
-	if hasPerms && (activeView == ViewAgent || (activeView == ViewWorkbench && focusedIsAgent)) {
+	// Pending agent tool permissions remain actionable on the Agent pane when not searching.
+	if hasPerms && isAgentFocus {
 		switch str {
 		case "y":
 			_, _ = a.ResolveTopPermission(ctx, "allow_once")
@@ -329,9 +346,9 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 		}
 	}
 
-	if str == "y" {
+	if str == "y" && !isAgentFocus {
 		switch activeView {
-		case ViewAgent, ViewReview, ViewTerminal, ViewWorkbench:
+		case ViewReview, ViewTerminal, ViewWorkbench:
 			_, _ = a.CopySelection()
 			return true
 		}
@@ -622,7 +639,9 @@ func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
 	default:
 		a.mu.Lock()
 		a.draftInput.SyncFrom(a.view.DraftText)
-		a.draftInput.Insert(text)
+		if a.draftInput.Insert(text) {
+			a.draftGen++
+		}
 		a.view.DraftText = a.draftInput.Value()
 		a.saveViewToFocusedPaneStateLocked()
 		a.mu.Unlock()

@@ -37,6 +37,7 @@ type App struct {
 	mu                   sync.RWMutex
 	listSeq              uint64
 	focusSeq             uint64
+	draftGen             uint64
 	theme                Theme
 	view                 LocalViewState
 	search               SearchState
@@ -78,6 +79,7 @@ type App struct {
 	reconnectBaseDelay   time.Duration
 	reconnectMaxDelay    time.Duration
 	maxReconnectAttempts int
+	toastText            string
 	toastUntil           time.Time
 	toastTimerWake       chan struct{}
 
@@ -130,6 +132,7 @@ func (a *App) ViewState() LocalViewState {
 // SetDraft updates this client's uncommitted prompt draft without touching other clients.
 func (a *App) SetDraft(text string) {
 	a.mu.Lock()
+	a.draftGen++
 	a.draftInput.SetValue(text)
 	a.view.DraftText = a.draftInput.Value()
 	a.saveViewToFocusedPaneStateLocked()

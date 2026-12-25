@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
 func typeRunes(ctx context.Context, app *App, s string) {
@@ -85,12 +87,24 @@ func TestClientAppSearchAgentTerminalReview(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 
-	// 1. Agent view incremental search, Enter lock, n/N wrap, highlight, Esc clear.
+	// 1. Agent view: plain '/' and 'y' must type into Draft (e.g. /compact, yes),
+	// while Ctrl+F starts incremental search, Enter locks, n/N wraps, Esc clears.
 	app.SetView(ViewAgent)
 	app.Draw()
-	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone))
+	typeRunes(ctx, app, "/compact")
+	if got := app.ViewState().DraftText; got != "/compact" {
+		t.Fatalf("expected '/' on Agent view to type into draft, got %q", got)
+	}
+	app.SetDraft("")
+	typeRunes(ctx, app, "yes")
+	if got := app.ViewState().DraftText; got != "yes" {
+		t.Fatalf("expected 'y' on Agent view to type into draft, got %q", got)
+	}
+	app.SetDraft("")
+
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlF, "", tcell.ModCtrl))
 	if st := app.SearchState(); !st.Active || !st.Editing {
-		t.Fatalf("expected active editing search after '/', got %+v", st)
+		t.Fatalf("expected active editing search after Ctrl+F, got %+v", st)
 	}
 	typeRunes(ctx, app, "alpha")
 	if st := app.SearchState(); len(st.Matches) != 4 || st.Current != 0 {
@@ -267,12 +281,12 @@ func TestClientAppCopyAndOSC52(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 
-	// (a) Active agent turn copy via 'y'.
+	// (a) Active agent turn copy via Alt+Y (plain 'y' stays available for typing prompts).
 	app.SetView(ViewAgent)
 	app.Draw()
-	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "y", tcell.ModNone))
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "y", tcell.ModAlt))
 	if len(copied) != 1 || copied[0] != "Root cause: missing nil check in handler" {
-		t.Fatalf("expected active agent turn copied, got %#v", copied)
+		t.Fatalf("expected active agent turn copied via Alt+Y, got %#v", copied)
 	}
 	if !strings.Contains(app.ViewState().StatusNotice, "Copied agent turn") {
 		t.Fatalf("expected agent copy toast, got %q", app.ViewState().StatusNotice)
@@ -282,13 +296,13 @@ func TestClientAppCopyAndOSC52(t *testing.T) {
 		t.Fatalf("expected copy toast rendered in footer:\n%s", screenDump(scr))
 	}
 
-	// (b) Current search match copy via 'y'.
-	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "/", tcell.ModNone))
+	// (b) Current search match copy via Ctrl+F -> Enter -> Alt+Y on Agent view.
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlF, "", tcell.ModCtrl))
 	typeRunes(ctx, app, "nil check")
 	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "y", tcell.ModNone))
+	app.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, "y", tcell.ModAlt))
 	if len(copied) != 2 || !strings.Contains(copied[1], "nil check") {
-		t.Fatalf("expected search match line copied, got %#v", copied)
+		t.Fatalf("expected search match line copied via Alt+Y, got %#v", copied)
 	}
 	if !strings.Contains(app.ViewState().StatusNotice, "Copied search match") {
 		t.Fatalf("expected search match copy toast, got %q", app.ViewState().StatusNotice)
@@ -391,6 +405,11 @@ func TestClientAppDarkAndLightThemes(t *testing.T) {
 	}
 
 	// Verify contextual footer hints adapt per view and search mode.
+	appLight.SetView(ViewAgent)
+	appLight.Draw()
+	if !strings.Contains(screenDump(scrLight), "Ctrl+F:search") || !strings.Contains(screenDump(scrLight), "Alt+Y:copy turn") {
+		t.Fatalf("expected contextual agent footer hint with Ctrl+F/Alt+Y:\n%s", screenDump(scrLight))
+	}
 	appLight.SetView(ViewReview)
 	appLight.Draw()
 	if !strings.Contains(screenDump(scrLight), "y:copy hunk") {
@@ -453,4 +472,144 @@ func TestClientAppConcurrentSearchCopyThemeDraw(t *testing.T) {
 		app.Draw()
 	}
 	wg.Wait()
+}
+
+func TestClientAppSearchRecomputeOnResizeToggleAndReviewExpand(t *testing.T) {
+	ctx := context.Background()
+	mock := newParityMockClient()
+	mock.agentSnaps["pn_a1"] = appport.AgentTranscriptSnapshot{
+		PaneUID: "pn_a1", Model: "gpt-5", Mode: "auto", State: "ready",
+		Items: []appport.TranscriptItem{
+			{ID: "tl1", Kind: "tool", ToolName: "Edit", Title: "Edit foo.go", ToolStatus: "done", Detail: "+hiddenNeedleInDetail"},
+			{ID: "as1", Kind: "assistant", Text: "prefix word word word word word word word word word word wrapTarget"},
+		},
+	}
+
+	scr := newMockScreen(t, 120, 26)
+	app := New(Options{ClientID: "recompute-tui", Client: mock.client(), Screen: scr})
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ToggleLatestBlock expands tool detail and immediately recomputes Agent search matches.
+	app.SetView(ViewAgent)
+	app.Draw()
+	app.SetSearchQuery("hiddenNeedleInDetail")
+	if got := len(app.SearchState().Matches); got != 0 {
+		t.Fatalf("expected 0 matches while tool block collapsed, got %d", got)
+	}
+	if !app.ToggleLatestBlock() {
+		t.Fatal("expected ToggleLatestBlock to expand tool item")
+	}
+	if got := len(app.SearchState().Matches); got != 1 {
+		t.Fatalf("expected 1 match after ToggleLatestBlock expanded detail, got %d", got)
+	}
+
+	// 2. Width change (ViewAgent 120 cols -> ViewWorkbench split ~58 cols) recomputes wrapped LineIdx.
+	app.SetSearchQuery("wrapTarget")
+	wideLine := app.SearchState().Matches[0].LineIdx
+	app.SetView(ViewWorkbench)
+	app.Draw()
+	narrowLine := app.SearchState().Matches[0].LineIdx
+	if narrowLine <= wideLine {
+		t.Fatalf("expected wrapped match LineIdx to advance when switching to narrower BSP pane: wide=%d narrow=%d", wideLine, narrowLine)
+	}
+
+	// 3. ExpandSelectedHunkContext immediately recomputes Review search matches.
+	app.SetView(ViewReview)
+	app.NextHunk()
+	app.SetSearchQuery("expanded context line")
+	if got := len(app.SearchState().Matches); got != 0 {
+		t.Fatalf("expected 0 matches before expanding review context, got %d", got)
+	}
+	if _, err := app.ExpandSelectedHunkContext(ctx, "up", 5); err != nil {
+		t.Fatalf("ExpandSelectedHunkContext: %v", err)
+	}
+	if got := len(app.SearchState().Matches); got != 1 {
+		t.Fatalf("expected 1 review match immediately after ExpandSelectedHunkContext, got %d", got)
+	}
+}
+
+func TestClientAppToastDoesNotClobberPersistentNotice(t *testing.T) {
+	ctx := context.Background()
+	mock := newParityMockClient()
+	scr := newMockScreen(t, 120, 24)
+	app := New(Options{
+		ClientID:      "toast-tui",
+		Client:        mock.client(),
+		Screen:        scr,
+		ClipboardCopy: func(string) error { return nil },
+	})
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Copy toast sets toastUntil, then EnterTerminalFocus sets persistent notice clearing toastUntil.
+	if _, err := app.CopySelection(); err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.switchFocusedPaneLocked("pn_t2")
+	app.mu.Unlock()
+	if !app.EnterTerminalFocus() {
+		t.Fatal("expected EnterTerminalFocus to succeed")
+	}
+	app.mu.RLock()
+	activeAfterFuture := app.activeToastLocked(time.Now().Add(10 * time.Second))
+	toastUntilZero := app.toastUntil.IsZero()
+	app.mu.RUnlock()
+	if !toastUntilZero || !strings.Contains(activeAfterFuture, "Terminal input mode") {
+		t.Fatalf("persistent notice was clobbered: untilZero=%v active=%q", toastUntilZero, activeAfterFuture)
+	}
+
+	// 2. Even a direct StatusNotice write while an expired toastUntil exists must stay visible.
+	app.mu.Lock()
+	app.setToastLocked("temporary toast")
+	app.toastUntil = time.Now().Add(-time.Second)
+	app.view.StatusNotice = "direct status update"
+	got := app.activeToastLocked(time.Now())
+	app.mu.Unlock()
+	if got != "direct status update" {
+		t.Fatalf("expired toastUntil hid direct StatusNotice write: got %q", got)
+	}
+}
+
+func TestClientAppUnicodeSGRAndDisplayWidthEdgeCases(t *testing.T) {
+	// 1. Multi-rune Unicode case fold (U+0130 'İ' -> "i\u0307") keeps exact byte offsets without drift.
+	plain := "İabc İdef"
+	spans := findLineMatches(plain, "def")
+	if len(spans) != 1 || plain[spans[0][0]:spans[0][0]+spans[0][1]] != "def" {
+		t.Fatalf("U+0130 byte offset drifted for 'def': spans=%v slice=%q", spans, plain)
+	}
+	spansFold := findLineMatches(plain, strings.ToLower("İa"))
+	if len(spansFold) != 1 || plain[spansFold[0][0]:spansFold[0][0]+spansFold[0][1]] != "İa" {
+		t.Fatalf("U+0130 multi-rune fold mismatch: spans=%v", spansFold)
+	}
+
+	// 2. highlightLineMatches does not write a 2-column CJK grapheme starting at limit-1.
+	scr := newMockScreen(t, 10, 4)
+	th := DarkTheme()
+	cjk := "a中"
+	cjkSpans := findLineMatches(cjk, "中")
+	drawClippedText(scr, 0, 0, 2, cjk, th.Base)
+	highlightLineMatches(scr, 0, 0, 2, cjk, []SearchMatch{{ColByte: cjkSpans[0][0], LenByte: cjkSpans[0][1]}}, 0, 0, th)
+	if _, st, _ := scr.Get(1, 0); st == th.SearchMatchCurrent {
+		t.Fatal("highlightLineMatches overwrote column limit-1 with clipped 2-cell CJK rune")
+	}
+
+	// 3. applySGRWithBase resets SGR 39/49 to baseStyle fg/bg instead of tcell.ColorDefault.
+	baseSt := tcell.StyleDefault.Foreground(tcell.NewRGBColor(210, 220, 230)).Background(tcell.NewRGBColor(35, 52, 78))
+	drawANSILineStyled(scr, 0, 1, 10, "\x1b[31;42mR\x1b[39;49mB", baseSt)
+	_, stR, _ := scr.Get(0, 1)
+	_, stB, _ := scr.Get(1, 1)
+	if stR.GetForeground() == baseSt.GetForeground() || stB.GetForeground() != baseSt.GetForeground() || stB.GetBackground() != baseSt.GetBackground() {
+		t.Fatalf("SGR 39/49 did not restore baseStyle fg/bg: stR=%+v stB=%+v base=%+v", stR, stB, baseSt)
+	}
+
+	// 4. truncateDisplayWidth bounds wide CJK text by terminal display cell width.
+	wide := "连接中断：数据库连接超时请重试"
+	trunc := truncateDisplayWidth(wide, 10)
+	if w := uniseg.StringWidth(trunc); w > 10 || !strings.HasSuffix(trunc, "…") {
+		t.Fatalf("truncateDisplayWidth(%q, 10) = %q (width=%d), want <= 10 with ellipsis", wide, trunc, w)
+	}
 }

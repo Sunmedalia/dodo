@@ -22,7 +22,7 @@ func (a *App) CreateRun(ctx context.Context, title string) (string, error) {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Created run " + id
+	a.setPersistentNoticeLocked("Created run " + id)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return id, nil
@@ -59,7 +59,7 @@ func (a *App) createTask(ctx context.Context, runID, title, spec, agent string) 
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Created task " + res.TaskID
+	a.setPersistentNoticeLocked("Created task " + res.TaskID)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil
@@ -86,7 +86,7 @@ func (a *App) StartSelectedWorker(ctx context.Context) (appport.RunActionResult,
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Started worker " + res.WorkerID
+	a.setPersistentNoticeLocked("Started worker " + res.WorkerID)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil
@@ -107,7 +107,7 @@ func (a *App) StopSelectedWorker(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Stopped worker " + task.WorkerID
+	a.setPersistentNoticeLocked("Stopped worker " + task.WorkerID)
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -127,7 +127,7 @@ func (a *App) RetrySelectedTask(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Retried task " + task.ID
+	a.setPersistentNoticeLocked("Retried task " + task.ID)
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -187,7 +187,7 @@ func (a *App) resolveGate(ctx context.Context, gate appport.GateSummary, choice 
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Resolved gate %s: %s", gate.ID, choice)
+	a.setPersistentNoticeLocked(fmt.Sprintf("Resolved gate %s: %s", gate.ID, choice))
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -217,7 +217,7 @@ func (a *App) integrateRun(ctx context.Context, runID, hash string) (appport.Run
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Integrated run " + runID
+	a.setPersistentNoticeLocked("Integrated run " + runID)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil
@@ -251,7 +251,7 @@ func (a *App) verifyRun(ctx context.Context, runID, testCmd string, confirmed bo
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Verified run " + runID
+	a.setPersistentNoticeLocked("Verified run " + runID)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil

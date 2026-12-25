@@ -185,9 +185,9 @@ func (a *App) startAsyncRefreshWorkerWithErrs(ctx context.Context, coalescer *re
 
 // startTerminalFollow subscribes to live FollowPane output for paneUID and
 // updates the client's cached terminal capture off the UI goroutine.
-func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh chan<- struct{}, endedCh chan<- string) (func(), bool) {
+func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh chan<- struct{}, endedCh chan<- string) (func(), error) {
 	if a.client.Terminal == nil || paneUID == "" {
-		return nil, false
+		return nil, appport.NewError(appport.CodeUnavailable, "terminal follow unavailable")
 	}
 	followCtx, followCancel := context.WithCancel(ctx)
 	ch, subCancel, err := a.client.Terminal.FollowPane(followCtx, appport.TerminalFollowRequest{
@@ -198,7 +198,7 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 	})
 	if err != nil {
 		followCancel()
-		return nil, false
+		return nil, err
 	}
 	cancel := func() {
 		followCancel()
@@ -291,7 +291,7 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 					if a.view.FocusedPaneUID == paneUID && a.view.TermFocusMode {
 						a.view.TermFocusMode = false
 						a.saveViewToFocusedPaneStateLocked()
-						a.view.StatusNotice = "Terminal exited — left input mode"
+						a.setPersistentNoticeLocked("Terminal exited — left input mode")
 					}
 					a.mu.Unlock()
 				}
@@ -302,5 +302,5 @@ func (a *App) startTerminalFollow(ctx context.Context, paneUID string, redrawCh 
 			}
 		}
 	}()
-	return cancel, true
+	return cancel, nil
 }

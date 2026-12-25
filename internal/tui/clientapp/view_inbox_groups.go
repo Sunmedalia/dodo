@@ -55,7 +55,7 @@ func (a *App) AckSelectedInbox(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Marked inbox message read"
+	a.setPersistentNoticeLocked("Marked inbox message read")
 	a.mu.Unlock()
 	return a.RefreshInbox(ctx)
 }
@@ -147,7 +147,7 @@ func (a *App) PostSelectedGroupMessage(ctx context.Context, body string) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Posted message to group"
+	a.setPersistentNoticeLocked("Posted message to group")
 	a.mu.Unlock()
 	return a.RefreshGroups(ctx)
 }

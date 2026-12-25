@@ -3,6 +3,7 @@ package clientapp
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"dodo/internal/appport"
 	"github.com/gdamore/tcell/v3"
@@ -374,16 +375,24 @@ func (a *App) collectReviewMatchesLocked(lowerQ string) []SearchMatch {
 	return out
 }
 
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
 // findLineMatches finds all non-overlapping case-insensitive byte spans [start, length]
-// of lowerQuery inside plain.
+// of lowerQuery inside plain, preserving exact UTF-8 rune boundaries even across
+// multi-rune or byte-length-changing Unicode case folds (such as U+0130 'İ').
 func findLineMatches(plain, lowerQuery string) [][2]int {
 	if plain == "" || lowerQuery == "" {
 		return nil
 	}
-	// Map rune-by-rune lowercase safely so byte offsets remain valid inside plain
-	// even if Unicode case folding changes UTF-8 byte lengths.
-	lower := strings.ToLower(plain)
-	if len(lower) == len(plain) {
+	if isASCIIString(plain) && isASCIIString(lowerQuery) {
+		lower := strings.ToLower(plain)
 		var spans [][2]int
 		off := 0
 		for off <= len(lower)-len(lowerQuery) {
@@ -397,36 +406,41 @@ func findLineMatches(plain, lowerQuery string) [][2]int {
 		}
 		return spans
 	}
-	// Fallback when Unicode case-folding changes byte length: match on rune slices.
-	pRunes := []rune(plain)
-	qRunes := []rune(lowerQuery)
-	if len(qRunes) == 0 || len(qRunes) > len(pRunes) {
-		return nil
+
+	var folded strings.Builder
+	folded.Grow(len(plain))
+	origStart := make([]int, 0, len(plain))
+	origEnd := make([]int, 0, len(plain))
+	for byteIdx, r := range plain {
+		rLen := utf8.RuneLen(r)
+		if rLen < 1 {
+			rLen = 1
+		}
+		f := strings.ToLower(string(r))
+		folded.WriteString(f)
+		for k := 0; k < len(f); k++ {
+			origStart = append(origStart, byteIdx)
+			origEnd = append(origEnd, byteIdx+rLen)
+		}
 	}
-	byteOffsets := make([]int, len(pRunes)+1)
-	b := 0
-	for i, r := range pRunes {
-		byteOffsets[i] = b
-		b += len(string(r))
-	}
-	byteOffsets[len(pRunes)] = b
+	foldedStr := folded.String()
 	var spans [][2]int
-	for i := 0; i <= len(pRunes)-len(qRunes); {
-		matched := true
-		for j := range qRunes {
-			if strings.ToLower(string(pRunes[i+j])) != string(qRunes[j]) {
-				matched = false
-				break
-			}
+	off := 0
+	lastOrigEnd := 0
+	for off <= len(foldedStr)-len(lowerQuery) {
+		idx := strings.Index(foldedStr[off:], lowerQuery)
+		if idx < 0 {
+			break
 		}
-		if matched {
-			s := byteOffsets[i]
-			e := byteOffsets[i+len(qRunes)]
+		fStart := off + idx
+		fEnd := fStart + len(lowerQuery)
+		s := origStart[fStart]
+		e := origEnd[fEnd-1]
+		if s >= lastOrigEnd && e > s && e <= len(plain) {
 			spans = append(spans, [2]int{s, e - s})
-			i += len(qRunes)
-		} else {
-			i++
+			lastOrigEnd = e
 		}
+		off = fEnd
 	}
 	return spans
 }
@@ -527,7 +541,11 @@ func drawSearchBar(scr tcell.Screen, y, w int, st SearchState, th Theme) {
 
 	hint := "  Enter:lock · Esc:clear · ↑/↓:jump"
 	if st.Locked {
-		hint = "  n/N:next/prev · y:copy · /:new · Esc:clear"
+		if st.View == ViewAgent {
+			hint = "  n/N:next/prev · Alt+Y:copy · Ctrl+F:new · Esc:clear"
+		} else {
+			hint = "  n/N:next/prev · y:copy · /:new · Esc:clear"
+		}
 	}
 	if x < w {
 		drawClippedText(scr, x, y, w-x, hint, th.HeaderMeta)
@@ -554,7 +572,7 @@ func highlightLineMatches(scr tcell.Screen, x0, y, maxW int, plain string, match
 		if gw < 1 {
 			gw = 1
 		}
-		if x0+col >= limit {
+		if x0+col+gw > limit {
 			break
 		}
 		matched := false

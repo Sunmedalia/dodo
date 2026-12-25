@@ -214,4 +214,39 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 			t.Fatalf("--help missing -client-mode flag: code=%d err=%v stderr=%q", code, err, stderr.String())
 		}
 	})
+
+	t.Run("non_interactive_commands_ignore_bad_env_but_validate_explicit_flag", func(t *testing.T) {
+		t.Parallel()
+		fc := &fakeDaemonClient{daemons: nil}
+		var stdout, stderr bytes.Buffer
+		app := New(Options{
+			Client: fc,
+			Env: MuxCLIEnv{
+				Stdout: &stdout,
+				Stderr: &stderr,
+				Getenv: func(k string) string {
+					if k == "DODO_CLIENT_MODE" {
+						return "totally_invalid"
+					}
+					return ""
+				},
+				Getwd: func() (string, error) { return t.TempDir(), nil },
+			},
+		})
+		// --list-daemons and --kill-all-daemons keep working despite invalid DODO_CLIENT_MODE env.
+		if code, err := app.Run([]string{"--list-daemons"}); code != 0 || err != nil {
+			t.Fatalf("--list-daemons with invalid DODO_CLIENT_MODE = (%d, %v)", code, err)
+		}
+		if code, err := app.Run([]string{"--kill-all-daemons"}); code != 0 || err != nil {
+			t.Fatalf("--kill-all-daemons with invalid DODO_CLIENT_MODE = (%d, %v)", code, err)
+		}
+		// --doctor keeps working even with invalid DODO_CLIENT_MODE env and --no-daemon.
+		if code, err := app.Run([]string{"--doctor", "--no-daemon"}); code != 0 || err != nil {
+			t.Fatalf("--doctor --no-daemon with invalid DODO_CLIENT_MODE = (%d, %v)", code, err)
+		}
+		// Explicit --client-mode=invalid MUST still fail with exit code 2 even on non-interactive commands.
+		if code, err := app.Run([]string{"--client-mode=invalid", "--list-daemons"}); code != 2 || err == nil || !strings.Contains(err.Error(), "--client-mode") {
+			t.Fatalf("explicit invalid --client-mode on --list-daemons = (%d, %v), want exit 2", code, err)
+		}
+	})
 }

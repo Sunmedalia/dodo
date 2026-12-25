@@ -333,12 +333,10 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			clientModeSet = true
 		}
 	})
-	clientMode, err := ResolveClientMode(*clientModeFlag, clientModeSet, env.getenv)
-	if err != nil {
-		return 2, err
-	}
-	if *noDaemon && clientMode == ClientModeStructured {
-		return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon")
+	if clientModeSet {
+		if _, err := ResolveClientMode(*clientModeFlag, true, env.getenv); err != nil {
+			return 2, err
+		}
 	}
 
 	if *listDaemons {
@@ -361,7 +359,17 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	}
 
 	posArg := fs.Arg(0)
-	if strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "") {
+	isInteractive := strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "")
+	clientMode := ClientModeLegacy
+	if isInteractive {
+		var err error
+		clientMode, err = ResolveClientMode(*clientModeFlag, clientModeSet, env.getenv)
+		if err != nil {
+			return 2, err
+		}
+		if *noDaemon && clientMode == ClientModeStructured {
+			return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon")
+		}
 		if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
 			return 1, err
 		}

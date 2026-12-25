@@ -27,7 +27,7 @@ func (a *App) CancelFocused(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Cancel requested"
+	a.setPersistentNoticeLocked("Cancel requested")
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -64,13 +64,14 @@ func (a *App) SubmitDraft(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
+	a.draftGen++
 	a.draftInput.Clear()
 	a.view.DraftText = ""
 	a.saveViewToFocusedPaneStateLocked()
 	if turnActive {
-		a.view.StatusNotice = "Steer prompt queued"
+		a.setPersistentNoticeLocked("Steer prompt queued")
 	} else {
-		a.view.StatusNotice = "Prompt sent"
+		a.setPersistentNoticeLocked("Prompt sent")
 	}
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
@@ -107,7 +108,7 @@ func (a *App) CycleAgentMode(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Mode: " + next
+	a.setPersistentNoticeLocked("Mode: " + next)
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -130,7 +131,7 @@ func (a *App) CompactFocused(ctx context.Context, focus string) (string, error) 
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = res.Message
+	a.setPersistentNoticeLocked(res.Message)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res.Message, nil
@@ -154,7 +155,7 @@ func (a *App) RewindFocused(ctx context.Context, checkpointID string) (string, e
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = res.Message
+	a.setPersistentNoticeLocked(res.Message)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res.Message, nil
@@ -179,7 +180,7 @@ func (a *App) ClearFocusedAgent(ctx context.Context) error {
 	a.lastErr = ""
 	a.view.ScrollOffset = 0
 	a.saveViewToFocusedPaneStateLocked()
-	a.view.StatusNotice = "Conversation cleared"
+	a.setPersistentNoticeLocked("Conversation cleared")
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -197,6 +198,9 @@ func (a *App) ToggleLatestBlock() bool {
 				key = fmt.Sprintf("idx:%d", i)
 			}
 			st.ExpandedItems[key] = !st.ExpandedItems[key]
+			if a.search.Active && a.search.View == ViewAgent {
+				a.recomputeSearchLocked(true)
+			}
 			return true
 		}
 	}
@@ -231,7 +235,7 @@ func (a *App) ResolveTopPermission(ctx context.Context, decision string) (apppor
 		if appport.IsCode(err, appport.CodeAlreadyResolved) {
 			a.mu.Lock()
 			a.lastErr = ""
-			a.view.StatusNotice = "Already resolved by " + res.ResolvedBy
+			a.setPersistentNoticeLocked("Already resolved by " + res.ResolvedBy)
 			a.mu.Unlock()
 			_ = a.RefreshFocused(ctx)
 			return res, err
@@ -241,7 +245,7 @@ func (a *App) ResolveTopPermission(ctx context.Context, decision string) (apppor
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Permission " + decision
+	a.setPersistentNoticeLocked("Permission " + decision)
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil
@@ -467,10 +471,16 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 	}
 	if focused {
 		a.mu.Lock()
+		widthChanged := a.agentRenderW != r.W
 		a.agentLineCount = len(allLines)
 		a.agentBodyH = bodyH
 		a.agentRenderW = r.W
-		if a.view.ScrollOffset > maxScroll {
+		if widthChanged && a.search.Active && a.search.View == ViewAgent {
+			a.recomputeSearchLocked(true)
+			searchMatches = append([]SearchMatch(nil), a.search.Matches...)
+			searchCur = a.search.Current
+		}
+		if a.view.ScrollOffset > maxScroll && (len(allLines) > 0 || a.view.ConnState == ConnConnected) {
 			a.view.ScrollOffset = maxScroll
 			a.saveViewToFocusedPaneStateLocked()
 		}
@@ -508,13 +518,5 @@ func (a *App) drawAgentInRect(r Rect, paneUID string, focused bool) {
 }
 
 func oneLinePreview(s string, maxChars int) string {
-	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if maxChars <= 4 {
-		return s
-	}
-	rs := []rune(s)
-	if len(rs) > maxChars {
-		return string(rs[:maxChars-1]) + "…"
-	}
-	return s
+	return truncateDisplayWidth(s, maxChars)
 }

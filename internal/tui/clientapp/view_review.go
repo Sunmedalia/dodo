@@ -192,8 +192,11 @@ func (a *App) ExpandSelectedHunkContext(ctx context.Context, direction string, l
 		cur.HasBelow = true
 	}
 	a.expandedHunks[key] = cur
+	if a.search.Active && a.search.View == ViewReview {
+		a.recomputeSearchLocked(true)
+	}
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(merged.Above), len(merged.Below))
+	a.setPersistentNoticeLocked(fmt.Sprintf("Expanded context (+%d↑/+%d↓)", len(merged.Above), len(merged.Below)))
 	a.mu.Unlock()
 	return merged, nil
 }
@@ -228,7 +231,7 @@ func (a *App) DecideSelectedHunk(ctx context.Context, action string) (appport.Re
 			_ = a.RefreshFocused(ctx)
 			a.mu.Lock()
 			a.lastErr = ""
-			a.view.StatusNotice = "File changed on disk — refreshed review"
+			a.setPersistentNoticeLocked("File changed on disk — refreshed review")
 			a.mu.Unlock()
 			return res, err
 		}
@@ -237,7 +240,7 @@ func (a *App) DecideSelectedHunk(ctx context.Context, action string) (appport.Re
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Review %s: %s#%d", action, f.RelPath, hIdx)
+	a.setPersistentNoticeLocked(fmt.Sprintf("Review %s: %s#%d", action, f.RelPath, hIdx))
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil
@@ -270,7 +273,7 @@ func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.
 			_ = a.RefreshFocused(ctx)
 			a.mu.Lock()
 			a.lastErr = ""
-			a.view.StatusNotice = "File changed on disk — refreshed review"
+			a.setPersistentNoticeLocked("File changed on disk — refreshed review")
 			a.mu.Unlock()
 			return res, err
 		}
@@ -279,7 +282,7 @@ func (a *App) DecideSelectedReview(ctx context.Context, action string) (appport.
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Review %s: %s", action, f.RelPath)
+	a.setPersistentNoticeLocked(fmt.Sprintf("Review %s: %s", action, f.RelPath))
 	a.mu.Unlock()
 	_ = a.RefreshFocused(ctx)
 	return res, nil

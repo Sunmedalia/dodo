@@ -452,10 +452,44 @@ func (a *App) drawWorkspaceTabBar(w int, view LocalViewState, workspaces []apppo
 	}
 }
 
+// truncateDisplayWidth normalizes newlines/whitespace and truncates s by display
+// cell width (uniseg.StringWidth) so wide CJK/emoji text fits inside maxCols cells.
+func truncateDisplayWidth(s string, maxCols int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if maxCols <= 0 || s == "" {
+		return ""
+	}
+	if uniseg.StringWidth(s) <= maxCols {
+		return s
+	}
+	if maxCols == 1 {
+		return "…"
+	}
+	var b strings.Builder
+	cols := 0
+	g := uniseg.NewGraphemes(s)
+	for g.Next() {
+		gw := g.Width()
+		if gw < 1 {
+			gw = 1
+		}
+		if cols+gw > maxCols-1 {
+			break
+		}
+		b.WriteString(g.Str())
+		cols += gw
+	}
+	b.WriteRune('…')
+	return b.String()
+}
+
 func (a *App) contextualFooterHintsLocked() string {
 	if a.search.Active {
 		if a.search.Editing {
 			return "Type query · Enter:lock · ↑/↓:jump · Esc:clear"
+		}
+		if a.search.View == ViewAgent {
+			return "Ctrl+F:search · n/N:match · Alt+Y:copy match · Esc:clear"
 		}
 		return "/:search · n/N:match · y:copy match · Esc:clear"
 	}
@@ -465,9 +499,9 @@ func (a *App) contextualFooterHintsLocked() string {
 	switch a.view.ActiveView {
 	case ViewAgent:
 		if len(a.agent.Permissions) > 0 {
-			return "y:allow once · a:always · n:deny · /:search · 1-7:views · Ctrl+P:cmd"
+			return "y:allow once · a:always · n:deny · Ctrl+F:search · 1-7:views · Ctrl+P:cmd"
 		}
-		return "/:search · y:copy turn · Tab:toggle · ↑/↓:scroll · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
+		return "Ctrl+F:search · Alt+Y:copy turn · Tab:toggle · ↑/↓:scroll · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
 	case ViewReview:
 		return "/:search · y:copy hunk · n/N:hunk · e:ctx · a/r/u:hunk · A/R:file · 1-7:views"
 	case ViewTerminal:
@@ -475,13 +509,17 @@ func (a *App) contextualFooterHintsLocked() string {
 	case ViewTasks:
 		return "c:run · t:task · s/x:worker · R:retry · g:gate · I:integrate · V:verify · 1-7:views"
 	case ViewWorkbench:
+		p := a.paneByUIDLocked(a.view.FocusedPaneUID)
+		if p == nil || p.Kind == "agent" {
+			return "Alt+hjkl:nav · Alt+\\/-:split · Alt+z:zoom · Ctrl+F:search · Alt+Y:copy · 1-7:views"
+		}
 		return "Alt+hjkl:nav · Alt+\\/-:split · Alt+z:zoom · /:search · y:copy · i:term · 1-7:views"
 	case ViewInbox:
 		return "↑/↓:select · a:ack · r:refresh · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
 	case ViewGroups:
 		return "↑/↓:select · p:post · c:create · r:refresh · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
 	default:
-		return "1-7:views · /:search · y:copy · Ctrl+P:cmd · [/]:ws · Ctrl+Q:quit"
+		return "1-7:views · Ctrl+F:search · Alt+Y:copy · Ctrl+P:cmd · [/]:ws · Ctrl+Q:quit"
 	}
 }
 
@@ -521,7 +559,7 @@ func (a *App) drawFooterBar(w, h int, th Theme) {
 		sep := " │ "
 		statusMax := max(12, w/2)
 		if uniseg.StringWidth(status) > statusMax {
-			status = oneLinePreview(status, statusMax)
+			status = truncateDisplayWidth(status, statusMax)
 		}
 		statusW := uniseg.StringWidth(sep) + uniseg.StringWidth(status)
 		hintW := max(0, w-x-statusW)
