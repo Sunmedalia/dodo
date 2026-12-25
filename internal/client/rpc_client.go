@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 
@@ -73,40 +72,7 @@ func (c *RPCClient) control(ctx context.Context, action string, req, resp any) e
 }
 
 func mapRPCErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ce *daemon.ControlError
-	if errors.As(err, &ce) && ce != nil {
-		switch ce.Code {
-		case daemon.CodeControlNotFound:
-			return appport.WrapError(appport.CodeNotFound, ce.Message, err)
-		case daemon.CodeControlStale:
-			return appport.WrapError(appport.CodeStalePrecondition, ce.Message, err)
-		case daemon.CodeControlBusy:
-			if strings.Contains(strings.ToLower(ce.Message), "stale") {
-				return appport.WrapError(appport.CodeStalePrecondition, ce.Message, err)
-			}
-			return appport.WrapError(appport.CodeBusy, ce.Message, err)
-		case daemon.CodeControlTimeout:
-			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
-		case daemon.CodeControlCancelled:
-			return appport.WrapError(appport.CodeCancelled, ce.Message, err)
-		case daemon.CodeControlUnsupported:
-			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
-		case daemon.CodeControlInternal:
-			return appport.WrapError(appport.CodeInternal, ce.Message, err)
-		default:
-			return appport.WrapError(appport.CodeInvalidArgument, ce.Message, err)
-		}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return appport.WrapError(appport.CodeTimeout, err.Error(), err)
-	}
-	if errors.Is(err, context.Canceled) {
-		return appport.WrapError(appport.CodeCancelled, err.Error(), err)
-	}
-	return appport.WrapError(appport.CodeUnavailable, err.Error(), err)
+	return appport.MapControlError(err, appport.CodeUnavailable)
 }
 
 func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {

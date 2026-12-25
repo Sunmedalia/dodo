@@ -59,7 +59,11 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 		}
 	}
 
-	// 2. Non-allowlisted and service_*.go files importing dodo/internal/daemon must fail.
+	if len(coreDaemonImportAllowlist) != 0 {
+		t.Fatalf("expected coreDaemonImportAllowlist to remain empty (0 entries), got %d: %+v", len(coreDaemonImportAllowlist), coreDaemonImportAllowlist)
+	}
+
+	// 2. Any production file in internal/core importing dodo/internal/daemon must fail.
 	tmpRoot := t.TempDir()
 	coreDir := filepath.Join(tmpRoot, "internal", "core")
 	if err := os.MkdirAll(coreDir, 0o755); err != nil {
@@ -71,10 +75,10 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Allowed file in allowlist passes.
-	write("mux_rpc.go", "package core\nimport _ \"dodo/internal/daemon\"\n")
 	// Clean migrated files pass without importing daemon.
 	write("diagnostics.go", "package core\nimport _ \"dodo/internal/appport\"\n")
+	// Previously allowlisted file importing daemon now fails.
+	write("mux_rpc.go", "package core\nimport _ \"dodo/internal/daemon\"\n")
 	// Non-allowlisted file importing daemon fails.
 	write("review_ops.go", "package core\nimport _ \"dodo/internal/daemon\"\n")
 	// Non-allowlisted file importing a daemon subpackage also fails.
@@ -88,8 +92,8 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkCoreDaemonImportAllowlist(tmp): %v", err)
 	}
-	if len(tmpVs) != 3 {
-		t.Fatalf("expected 3 violations (review_ops.go, subpkg_bad.go, service_session_ops.go), got %d: %+v", len(tmpVs), tmpVs)
+	if len(tmpVs) != 4 {
+		t.Fatalf("expected 4 violations (mux_rpc.go, review_ops.go, subpkg_bad.go, service_session_ops.go), got %d: %+v", len(tmpVs), tmpVs)
 	}
 	seen := map[string]string{}
 	for _, v := range tmpVs {
@@ -98,7 +102,8 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 		}
 		seen[v.File] = v.Target
 	}
-	if seen["internal/core/review_ops.go"] != "import dodo/internal/daemon" ||
+	if seen["internal/core/mux_rpc.go"] != "import dodo/internal/daemon" ||
+		seen["internal/core/review_ops.go"] != "import dodo/internal/daemon" ||
 		seen["internal/core/subpkg_bad.go"] != "import dodo/internal/daemon/subpkg" ||
 		seen["internal/core/service_session_ops.go"] != "import dodo/internal/daemon" {
 		t.Fatalf("unexpected violating files/targets: %+v", tmpVs)

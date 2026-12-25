@@ -350,39 +350,10 @@ type ManagerOptions struct {
 	SkipTermPTY           bool // for lightweight unit tests that don't spawn a shell
 }
 
-// termDrainState groups PTY output drain channels and inspector goroutine state.
-type termDrainState struct {
-	uiAttached      atomic.Bool
-	drainOnce       sync.Once
-	drainStopOnce   sync.Once
-	drainStarted    atomic.Bool
-	drainClosed     atomic.Bool
-	drainCh         chan struct{}
-	drainStop       chan struct{}
-	drainDone       chan struct{}
-	dirtyDrainMu    sync.Mutex
-	dirtyDrainTabs  map[*TerminalTab]struct{}
-	dirtyDrainScan  atomic.Bool
-	termDrainOnce   sync.Once
-	termDrainCh     chan struct{}
-	termDrainStop   chan struct{}
-	termDrainDone   chan struct{}
+// termInspectState tracks the background terminal foreground/agent inspector goroutine.
+type termInspectState struct {
 	termInspectStop chan struct{}
 	termInspectDone chan struct{}
-}
-
-// termEventState groups bounded high/low-priority terminal event queues.
-type termEventState struct {
-	termEventOnce         sync.Once
-	termEventStopOnce     sync.Once
-	termEventStarted      atomic.Bool
-	termEventClosed       atomic.Bool
-	termHighEventCh       chan func()
-	termEventCh           chan func()
-	termHighEventsDropped atomic.Uint64
-	termLowEventsDropped  atomic.Uint64
-	termEventStop         chan struct{}
-	termEventDone         chan struct{}
 }
 
 // bgLifecycle tracks background workspace goroutines for clean shutdown.
@@ -430,8 +401,9 @@ type WorkspaceManager struct {
 	onTermProgress  func(terminal.ProgressInfo)
 	skipTermPTY     bool
 
-	termDrainState
-	termEventState
+	termDrain  *termDrainCoordinator
+	termEvents *termEventQueue
+	termInspectState
 
 	workspaces     []*Workspace
 	visibleViews   []TabViewRef
@@ -558,23 +530,11 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 			onClipboard:      onClipboard,
 			onLastPaneExited: onLastPaneExited,
 		},
-		termDrainState: termDrainState{
-			drainCh:         make(chan struct{}, 1),
-			drainStop:       make(chan struct{}),
-			drainDone:       make(chan struct{}),
-			dirtyDrainTabs:  make(map[*TerminalTab]struct{}),
-			termDrainCh:     make(chan struct{}, 1),
-			termDrainStop:   make(chan struct{}),
-			termDrainDone:   make(chan struct{}),
+		termInspectState: termInspectState{
 			termInspectStop: make(chan struct{}),
 			termInspectDone: make(chan struct{}),
 		},
-		termEventState: termEventState{
-			termHighEventCh: make(chan func(), 256),
-			termEventCh:     make(chan func(), 256),
-			termEventStop:   make(chan struct{}),
-			termEventDone:   make(chan struct{}),
-		},
+		termEvents: newTermEventQueue(),
 		nextWSID:   1,
 		nextPaneID: 1,
 		events:     events.NewBus(events.WithClock(clk.Now)),
@@ -584,6 +544,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 			bgCancel: bgCancel,
 		},
 	}
+	m.termDrain = newTermDrainCoordinator(m)
 	m.structuralRev.Store(1)
 	m.sessionSvc = NewSessionService(SessionServiceOptions{
 		Workbench: managerSessionWorkbench{m: m},
@@ -629,7 +590,7 @@ func (m *WorkspaceManager) StructuralRevision() uint64 {
 
 func (m *WorkspaceManager) emitChange() {
 	m.structuralRev.Add(1)
-	m.nudgeBackgroundDrainIfStarted()
+	m.termDrain.NudgeIfStarted()
 	if m.onChange != nil {
 		m.onChange()
 	}
@@ -724,18 +685,12 @@ func (m *WorkspaceManager) SetReadyTabHandler(fn func(*TerminalTab)) {
 	m.cbMu.Lock()
 	m.onTermDataReady = fn
 	m.cbMu.Unlock()
-	if !m.hasPendingTerminalOutput() {
+	if !m.termDrain.HasPendingOutput() {
 		return
 	}
 	if fn != nil {
 		fn(nil)
 		return
 	}
-	if !m.closed.Load() {
-		m.ensureHeadlessDrainer()
-		select {
-		case m.termDrainCh <- struct{}{}:
-		default:
-		}
-	}
+	m.termDrain.WakeHeadlessDrainer()
 }

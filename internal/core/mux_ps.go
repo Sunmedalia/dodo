@@ -8,7 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 	gitservice "dodo/internal/git"
 )
 
@@ -19,13 +20,32 @@ type psCacheState struct {
 	at           time.Time
 	wsFilter     string
 	includePorts bool
-	resp         daemon.MuxPSResponse
+	resp         muxrpc.PSResult
 }
 
-// WorkspacePSOverview aggregates cross-worktree status (Git dirty/ahead/behind,
+func (c *psCacheState) get(wsFilter string, includePorts bool) (muxrpc.PSResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && time.Since(c.at) < muxPSCacheTTL &&
+		c.wsFilter == wsFilter && c.includePorts == includePorts {
+		return clonePSResult(c.resp), true
+	}
+	return muxrpc.PSResult{}, false
+}
+
+func (c *psCacheState) set(wsFilter string, includePorts bool, resp muxrpc.PSResult) {
+	c.mu.Lock()
+	c.at = time.Now()
+	c.wsFilter = wsFilter
+	c.includePorts = includePorts
+	c.resp = clonePSResult(resp)
+	c.mu.Unlock()
+}
+
+// WorkspacePSDomain aggregates cross-worktree status (Git dirty/ahead/behind,
 // Diff review counts, aggregated Agent & blocked state, setup state, and
 // listening ports) using bounded concurrency and a short TTL cache.
-func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.MuxPSRequest) (daemon.MuxPSResponse, error) {
+func (m *WorkspaceManager) WorkspacePSDomain(ctx context.Context, req muxrpc.PSRequest) (muxrpc.PSResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -36,18 +56,13 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 	wsFilter := strings.TrimSpace(req.Workspace)
 
 	if !req.NoCache {
-		m.psCache.mu.Lock()
-		if !m.psCache.at.IsZero() && time.Since(m.psCache.at) < muxPSCacheTTL &&
-			m.psCache.wsFilter == wsFilter && m.psCache.includePorts == includePorts {
-			cached := cloneMuxPSResponse(m.psCache.resp)
-			m.psCache.mu.Unlock()
+		if cached, ok := m.psCache.get(wsFilter, includePorts); ok {
 			return cached, nil
 		}
-		m.psCache.mu.Unlock()
 	}
 
 	type wsSnap struct {
-		info    daemon.MuxWorkspacePSInfo
+		info    muxrpc.WorkspacePSInfo
 		baseRef string
 	}
 
@@ -58,7 +73,7 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 		filterWS, err = m.resolveWorkspaceTargetLocked(wsFilter)
 		if err != nil {
 			m.mu.RUnlock()
-			return daemon.MuxPSResponse{}, err
+			return muxrpc.PSResult{}, err
 		}
 	}
 	daemonID := m.daemonID
@@ -68,7 +83,7 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 		if filterWS != nil && ws != filterWS {
 			continue
 		}
-		item := daemon.MuxWorkspacePSInfo{
+		item := muxrpc.WorkspacePSInfo{
 			DaemonID:   daemonID,
 			Ref:        ws.ScopeRef(),
 			UID:        ws.UID,
@@ -169,25 +184,11 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 	m.mu.RUnlock()
 
 	// Collect listening ports once if requested.
-	portsByWS := map[int][]daemon.MuxPortInfo{}
+	portsByWS := map[int][]appport.PortInfo{}
 	if includePorts {
 		if pres, err := m.ListListeningPorts(wsFilter); err == nil {
 			for _, pt := range pres.Ports {
-				portsByWS[pt.WorkspaceID] = append(portsByWS[pt.WorkspaceID], daemon.MuxPortInfo{
-					WorkspaceRef:   pt.WorkspaceRef,
-					WorkspaceID:    pt.WorkspaceID,
-					WorkspaceTitle: pt.WorkspaceTitle,
-					PaneRef:        pt.PaneRef,
-					PaneUID:        pt.PaneUID,
-					PaneID:         pt.PaneID,
-					PaneTitle:      pt.PaneTitle,
-					Proto:          pt.Proto,
-					Address:        pt.Address,
-					Port:           pt.Port,
-					PID:            pt.PID,
-					Process:        pt.Process,
-					URL:            pt.URL,
-				})
+				portsByWS[pt.WorkspaceID] = append(portsByWS[pt.WorkspaceID], pt)
 			}
 		}
 	}
@@ -242,7 +243,7 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 	}
 	wg.Wait()
 
-	out := make([]daemon.MuxWorkspacePSInfo, len(snaps))
+	out := make([]muxrpc.WorkspacePSInfo, len(snaps))
 	for i, sn := range snaps {
 		item := sn.info
 		gr := gitResults[i]
@@ -258,28 +259,23 @@ func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req daemon.M
 		out[i] = item
 	}
 
-	resp := daemon.MuxPSResponse{
+	resp := muxrpc.PSResult{
 		DaemonID:   daemonID,
 		Root:       repoRoot,
 		Workspaces: out,
 	}
-	m.psCache.mu.Lock()
-	m.psCache.at = time.Now()
-	m.psCache.wsFilter = wsFilter
-	m.psCache.includePorts = includePorts
-	m.psCache.resp = cloneMuxPSResponse(resp)
-	m.psCache.mu.Unlock()
+	m.psCache.set(wsFilter, includePorts, resp)
 	return resp, nil
 }
 
-func cloneMuxPSResponse(in daemon.MuxPSResponse) daemon.MuxPSResponse {
+func clonePSResult(in muxrpc.PSResult) muxrpc.PSResult {
 	out := in
 	if len(in.Workspaces) > 0 {
-		out.Workspaces = make([]daemon.MuxWorkspacePSInfo, len(in.Workspaces))
+		out.Workspaces = make([]muxrpc.WorkspacePSInfo, len(in.Workspaces))
 		for i, ws := range in.Workspaces {
 			cp := ws
 			if len(ws.Ports) > 0 {
-				cp.Ports = append([]daemon.MuxPortInfo(nil), ws.Ports...)
+				cp.Ports = append([]appport.PortInfo(nil), ws.Ports...)
 			}
 			out.Workspaces[i] = cp
 		}
@@ -287,6 +283,7 @@ func cloneMuxPSResponse(in daemon.MuxPSResponse) daemon.MuxPSResponse {
 	return out
 }
 
-func (m *WorkspaceManager) muxPS(ctx context.Context, req daemon.MuxPSRequest) (daemon.MuxPSResponse, error) {
-	return m.WorkspacePSOverview(ctx, req)
+// WorkspacePSOverview is a compatibility wrapper preserving internal/tui.WorkspaceOpsPort.
+func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req muxrpc.PSRequestDTO) (muxrpc.PSResponseDTO, error) {
+	return muxrpc.NewPSHandler(m).PS(ctx, req)
 }

@@ -156,18 +156,19 @@ print(data.decode())
 	subCtx, subCancel := context.WithCancel(daemon.WithControlPeerPID(context.Background(), fakePeerPID))
 	defer subCancel()
 	var seen []json.RawMessage
-	err = mgr.handleSubscribeEvents(subCtx, daemon.MuxSubscribeRequest{
+	subPayload, _ := json.Marshal(daemon.MuxSubscribeRequest{
 		Types:    []string{"group.message"},
 		Replay:   true,
 		NoFollow: true,
-	}, func(raw json.RawMessage) error {
+	})
+	err = mgr.HandleSubscribeRPC(subCtx, subPayload, func(raw json.RawMessage) error {
 		if len(raw) > 0 {
 			seen = append(seen, raw)
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("handleSubscribeEvents: %v", err)
+		t.Fatalf("HandleSubscribeRPC: %v", err)
 	}
 	if len(seen) != 0 {
 		t.Fatalf("expected peer-PID blind filter to suppress group.message replay, got %d event(s)", len(seen))

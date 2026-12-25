@@ -8,6 +8,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core/events"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -212,7 +213,7 @@ func TestReview3_CloseWorkspaceTabExpiresPaneMail(t *testing.T) {
 // Review3 #3: stale permission hook must clear hook-sourced Blocked so State is not stuck in "blocked".
 func TestReview3_StalePermissionHookClearsBlockedState(t *testing.T) {
 	busy := false
-	info := daemon.MuxPaneInfo{
+	info := muxrpc.PaneInfo{
 		Kind:               string(PaneTerminal),
 		ExternalAgent:      "claude",
 		ExternalAgentState: "permission",

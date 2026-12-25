@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"time"
 
@@ -75,4 +76,83 @@ type ControlServer interface {
 	UpdateState(st daemon.StateSnapshot)
 	ShutdownCh() <-chan struct{}
 	ReloadCh() <-chan struct{}
+}
+
+// ShutdownRequest carries transport-free daemon shutdown flags for DaemonHost.
+type ShutdownRequest struct {
+	IdleOnly    bool
+	Force       bool
+	KeepSession bool
+}
+
+// ShutdownRefusedError reports that an idle-only shutdown was refused because
+// clients, terminals, or agents are still active.
+type ShutdownRefusedError struct {
+	Message string
+}
+
+func (e *ShutdownRefusedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+// DaemonState carries transport-free live counters published to ControlServer.
+type DaemonState struct {
+	AgentErrors        int
+	UnreadDone         int
+	Root               string
+	Attached           bool
+	AttachedClients    int
+	Terminals          int
+	ActiveAgents       int
+	PendingPermissions int
+	PendingReviews     int
+	WorkspaceMode      string
+	ActiveLanes        int
+	RunningLanes       int
+	SessionProtected   bool
+}
+
+// SetShutdownHandler binds a transport-free shutdown callback onto srv,
+// translating daemon.ShutdownOptions and ShutdownRefusedError at the boundary.
+func SetShutdownHandler(srv ControlServer, fn func(ShutdownRequest) error) {
+	if srv == nil || fn == nil {
+		return
+	}
+	srv.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
+		err := fn(ShutdownRequest{
+			IdleOnly:    opts.IdleOnly,
+			Force:       opts.Force,
+			KeepSession: opts.KeepSession,
+		})
+		var refused *ShutdownRefusedError
+		if errors.As(err, &refused) && refused != nil {
+			return &daemon.ShutdownRefusedError{Message: refused.Message}
+		}
+		return err
+	})
+}
+
+// UpdateControlState pushes a transport-free DaemonState snapshot onto srv.
+func UpdateControlState(srv ControlServer, st DaemonState) {
+	if srv == nil {
+		return
+	}
+	srv.UpdateState(daemon.StateSnapshot{
+		AgentErrors:        st.AgentErrors,
+		UnreadDone:         st.UnreadDone,
+		Root:               st.Root,
+		Attached:           st.Attached,
+		AttachedClients:    st.AttachedClients,
+		Terminals:          st.Terminals,
+		ActiveAgents:       st.ActiveAgents,
+		PendingPermissions: st.PendingPermissions,
+		PendingReviews:     st.PendingReviews,
+		WorkspaceMode:      st.WorkspaceMode,
+		ActiveLanes:        st.ActiveLanes,
+		RunningLanes:       st.RunningLanes,
+		SessionProtected:   st.SessionProtected,
+	})
 }

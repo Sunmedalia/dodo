@@ -42,6 +42,10 @@ func MapDomainError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var wte *WaitTimeoutError
+	if errors.As(err, &wte) && wte != nil {
+		return ControlErrorWithPayload(daemon.CodeControlTimeout, wte.Error(), waitResultToDTO(wte.Result))
+	}
 	var ce *daemon.ControlError
 	if errors.As(err, &ce) && ce != nil {
 		return ce

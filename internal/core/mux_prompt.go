@@ -2,11 +2,11 @@ package core
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/terminal"
 )
 
@@ -14,13 +14,13 @@ const (
 	defaultPromptTimeoutMs = 10 * 60 * 1000 // 10m
 )
 
-// muxPrompt provides a first-class agent prompting primitive that works across
-// both built-in dodo Agent panes and external CLI agents running inside Terminal
-// panes, optionally waiting and classifying completion vs blocked vs stalled.
-func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRequest) (daemon.MuxPromptResponse, error) {
+// PromptPaneDomain provides a first-class agent prompting primitive that works
+// across both built-in dodo Agent panes and external CLI agents running inside
+// Terminal panes, optionally waiting and classifying completion vs blocked vs stalled.
+func (m *WorkspaceManager) PromptPaneDomain(ctx context.Context, req muxrpc.PromptRequest) (muxrpc.PromptResult, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
-		return daemon.MuxPromptResponse{}, invalidControl("prompt text is required")
+		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
 	}
 
 	target := strings.TrimSpace(req.Target)
@@ -33,7 +33,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	ws, p, err := m.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxPromptResponse{}, err
+		return muxrpc.PromptResult{}, err
 	}
 	kind := p.Kind
 	wsID := ws.ID
@@ -57,15 +57,15 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	switch kind {
 	case PaneAgent:
 		if agentCtrl == nil {
-			return daemon.MuxPromptResponse{}, invalidControl("agent pane has no controller")
+			return muxrpc.PromptResult{}, invalidControl("agent pane has no controller")
 		}
 		preFeedSeq = agentCtrl.Revision()
 		if err := agentCtrl.Send(prompt, req.FocusPaths); err != nil {
-			return daemon.MuxPromptResponse{}, invalidControl(err.Error())
+			return muxrpc.PromptResult{}, invalidControl(err.Error())
 		}
 	case PaneTerminal:
 		if termSess == nil {
-			return daemon.MuxPromptResponse{}, invalidControl("terminal pane has no running shell/agent")
+			return muxrpc.PromptResult{}, invalidControl("terminal pane has no running shell/agent")
 		}
 		preFeedSeq = termSess.CurrentFeedSeq()
 		preCmdSeq = termSess.OSC133State().CmdSeq
@@ -77,14 +77,14 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 		select {
 		case <-time.After(submitDelay):
 		case <-ctx.Done():
-			return daemon.MuxPromptResponse{}, ctx.Err()
+			return muxrpc.PromptResult{}, ctx.Err()
 		}
 		termSess.SendEnter()
 	default:
-		return daemon.MuxPromptResponse{}, invalidControl("cannot prompt pane of kind " + string(kind))
+		return muxrpc.PromptResult{}, invalidControl("cannot prompt pane of kind " + string(kind))
 	}
 
-	res := daemon.MuxPromptResponse{
+	res := muxrpc.PromptResult{
 		OK:           true,
 		WorkspaceRef: wsRef,
 		PaneRef:      paneRef,
@@ -97,7 +97,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 
 	if !req.Wait {
 		if req.Capture {
-			if cap, cerr := m.muxCapture(daemon.MuxCaptureRequest{
+			if cap, cerr := m.CapturePaneDomain(muxrpc.CaptureRequest{
 				Target:          paneRef,
 				ScrollbackLines: req.ScrollbackLines,
 				LastLines:       req.LastLines,
@@ -114,7 +114,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	if timeoutMs <= 0 {
 		timeoutMs = defaultPromptTimeoutMs
 	}
-	wres, werr := m.muxWait(ctx, daemon.MuxWaitRequest{
+	wres, werr := m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 		Target:               paneRef,
 		Idle:                 true,
 		Blocked:              true,
@@ -134,8 +134,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 		HasPreEventSeq:       true,
 	})
 	if werr != nil {
-		var ce *daemon.ControlError
-		if errors.As(werr, &ce) && ce.Code == daemon.CodeControlTimeout {
+		if appport.IsCode(werr, appport.CodeTimeout) {
 			res.OK = false
 			res.State = "timeout"
 			res.ElapsedMs = wres.ElapsedMs
@@ -162,7 +161,7 @@ func (m *WorkspaceManager) muxPrompt(ctx context.Context, req daemon.MuxPromptRe
 	return res, nil
 }
 
-func extractPromptReply(cap *daemon.MuxCaptureResponse) string {
+func extractPromptReply(cap *muxrpc.CaptureResult) string {
 	if cap == nil {
 		return ""
 	}

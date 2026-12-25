@@ -134,7 +134,7 @@ func (m *WorkspaceManager) newTabIn(wsID int, kind PaneKind, activateGlobal bool
 	}
 	tab := &WorkspaceTab{ID: ws.nextTabID}
 	ws.nextTabID++
-	opts.interactive = m.uiAttached.Load()
+	opts.interactive = m.termDrain.UIAttached()
 	p := m.newPaneWithOptsLocked(ws, tab, kind, opts)
 	tab.Layout = &LayoutNode{PaneID: p.ID}
 	tab.ActivePaneID = p.ID
@@ -592,7 +592,7 @@ func (m *WorkspaceManager) focusOrOpenTab(wsID, tabID int, kind PaneKind, groupI
 
 	newTab := &WorkspaceTab{ID: ws.nextTabID}
 	ws.nextTabID++
-	p := m.newPaneWithOptsLocked(ws, newTab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
+	p := m.newPaneWithOptsLocked(ws, newTab, kind, terminalSpawnOpts{interactive: m.termDrain.UIAttached()})
 	p.GroupID = groupID
 	newTab.Layout = &LayoutNode{PaneID: p.ID}
 	newTab.ActivePaneID = p.ID

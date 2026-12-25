@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -345,7 +345,7 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 			return nil
 		}
 		if member.AgentID == "codex" || approvalTimeout > 0 {
-			cap, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: member.PaneUID})
+			cap, err := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{Target: member.PaneUID})
 			if err != nil || cap.Exited {
 				return errors.New("agent terminal exited or unavailable during startup")
 			}

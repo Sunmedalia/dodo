@@ -14,7 +14,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core/ports"
-	"dodo/internal/daemon"
+	"dodo/internal/core/session"
 )
 
 // ManagedWorkbench is the narrow workbench port required by DaemonHost.
@@ -29,7 +29,7 @@ type ManagedWorkbench interface {
 	HandleSubscribeRPC(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error
 	ReloadConfig(cfg config.Config)
 	SessionSnapshotPath() string
-	SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error)
+	SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, session.WorkbenchSnapshot, error)
 	ClearSessionSnapshot() error
 }
 
@@ -224,7 +224,7 @@ func (h *DaemonHost) installHandlers() {
 	h.wb.ResumeOrchestration()
 	h.srv.SetControlHandler(h.wb.HandleControlRPC)
 	h.srv.SetSubscribeHandler(h.wb.HandleSubscribeRPC)
-	h.srv.SetShutdownOptionsHandler(func(opts daemon.ShutdownOptions) error {
+	ports.SetShutdownHandler(h.srv, func(opts ports.ShutdownRequest) error {
 		stats := h.wb.GlobalStats()
 		if opts.IdleOnly && !opts.Force {
 			attached := 0
@@ -232,17 +232,17 @@ func (h *DaemonHost) installHandlers() {
 				attached = ui.AttachedClients()
 			}
 			if attached > 1 {
-				return &daemon.ShutdownRefusedError{
+				return &ports.ShutdownRefusedError{
 					Message: fmt.Sprintf("cannot stop active daemon for %s: %d client terminals are currently attached", h.wb.Root(), attached),
 				}
 			}
 			if attached == 1 {
-				return &daemon.ShutdownRefusedError{
+				return &ports.ShutdownRefusedError{
 					Message: fmt.Sprintf("cannot stop active daemon for %s: client terminal is currently attached", h.wb.Root()),
 				}
 			}
 			if stats.RunningAgents > 0 || stats.Terminals > 0 {
-				return &daemon.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
+				return &ports.ShutdownRefusedError{Message: "daemon has active agents or terminals"}
 			}
 		}
 		h.RequestShutdown(opts.KeepSession)
@@ -271,7 +271,7 @@ func (h *DaemonHost) UpdateState(attachedClients int) {
 	if ui := h.getUI(); ui.SyncAttention != nil {
 		agentErrors, unreadDone = ui.SyncAttention(attachedClients)
 	}
-	h.srv.UpdateState(daemon.StateSnapshot{
+	ports.UpdateControlState(h.srv, ports.DaemonState{
 		AgentErrors:        agentErrors,
 		UnreadDone:         unreadDone,
 		Root:               h.wb.Root(),

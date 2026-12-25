@@ -426,7 +426,7 @@ func TestBackgroundDrainTracksDirtyTabsWithoutFullScan(t *testing.T) {
 
 	mgr.SetUIAttached(true)
 	// When no tab is marked dirty, collectBackgroundDrainTargets returns nil immediately.
-	if targets := mgr.collectBackgroundDrainTargets(); len(targets) != 0 {
+	if targets := mgr.termDrain.collectTargets(); len(targets) != 0 {
 		t.Fatalf("expected empty drain targets when no dirty tabs, got %d", len(targets))
 	}
 
@@ -446,7 +446,7 @@ func TestBackgroundDrainTracksDirtyTabsWithoutFullScan(t *testing.T) {
 	for time.Now().Before(deadline) && !tab.Session.HasPendingOutput() {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := mgr.collectBackgroundDrainTargets(); len(got) != 0 {
+	if got := mgr.termDrain.collectTargets(); len(got) != 0 {
 		t.Fatalf("visible tab should not be drained by background worker, got %d", len(got))
 	}
 
@@ -490,7 +490,7 @@ func TestTerminalEventPriorityAndDropCounters(t *testing.T) {
 	// Block the worker briefly so both queues accumulate deterministically.
 	release := make(chan struct{})
 	entered := make(chan struct{})
-	mgr.enqueueTermEvent(func() {
+	mgr.termEvents.Enqueue(func() {
 		close(entered)
 		<-release
 	})
@@ -508,12 +508,12 @@ func TestTerminalEventPriorityAndDropCounters(t *testing.T) {
 
 	// Fill low-priority queue beyond capacity (256) to verify drop accounting.
 	for i := 0; i < 300; i++ {
-		mgr.enqueueTermEvent(record("low"))
+		mgr.termEvents.Enqueue(record("low"))
 	}
-	mgr.enqueueHighTermEvent(record("high-1"))
-	mgr.enqueueHighTermEvent(record("high-2"))
+	mgr.termEvents.EnqueueHigh(record("high-1"))
+	mgr.termEvents.EnqueueHigh(record("high-2"))
 	close(release)
-	mgr.stopTermEventWorker()
+	mgr.termEvents.Stop()
 
 	highDrops, lowDrops := mgr.TermEventDrops()
 	if highDrops != 0 {

@@ -7,16 +7,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/session"
 )
 
-func (m *WorkspaceManager) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLayoutSpec, error) {
-	m.flushAllPendingTerminals(req.Target)
+// DumpLayoutSpec captures the live layout specification of the target workspace.
+func (m *WorkspaceManager) DumpLayoutSpec(target string) (session.LayoutSpec, error) {
+	m.termDrain.FlushAll(target)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	ws := m.findWorkspaceByTargetLocked(req.Target)
+	ws := m.findWorkspaceByTargetLocked(target)
 	if ws == nil {
-		return daemon.MuxLayoutSpec{}, notFoundControl("workspace not found")
+		return session.LayoutSpec{}, notFoundControl("workspace not found")
 	}
 	spec := dumpWorkspaceSpecLocked(ws)
 	if spec.Workspace == "" {
@@ -25,7 +27,7 @@ func (m *WorkspaceManager) DumpLayout(req daemon.MuxTargetRequest) (daemon.MuxLa
 	return spec, nil
 }
 
-func validateLayoutNodeSpec(n *daemon.MuxLayoutNodeSpec, baseRoot string) error {
+func validateLayoutNodeSpec(n *session.LayoutNodeSpec, baseRoot string) error {
 	if n == nil {
 		return fmt.Errorf("layout node cannot be nil")
 	}
@@ -56,10 +58,11 @@ func validateLayoutNodeSpec(n *daemon.MuxLayoutNodeSpec, baseRoot string) error 
 	return nil
 }
 
-func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyLayoutRequest) (daemon.MuxApplyLayoutResponse, error) {
+// ApplyLayoutSpec replaces or creates a workspace matching req.Spec.
+func (m *WorkspaceManager) ApplyLayoutSpec(ctx context.Context, req muxrpc.ApplyLayoutInput) (muxrpc.WorkspaceInfo, error) {
 	spec := req.Spec
 	if len(spec.Tabs) == 0 {
-		return daemon.MuxApplyLayoutResponse{}, invalidControl("layout spec requires at least one tab")
+		return muxrpc.WorkspaceInfo{}, invalidControl("layout spec requires at least one tab")
 	}
 	validateRoot := m.root
 	if !req.NewWorkspace {
@@ -70,7 +73,7 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 		}
 		m.mu.RUnlock()
 		if existingWS == nil {
-			return daemon.MuxApplyLayoutResponse{}, notFoundControl("workspace not found")
+			return muxrpc.WorkspaceInfo{}, notFoundControl("workspace not found")
 		}
 	}
 	for i, ts := range spec.Tabs {
@@ -79,7 +82,7 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 			checkRoot = "" // worktree directory does not exist yet
 		}
 		if err := validateLayoutNodeSpec(ts.Layout, checkRoot); err != nil {
-			return daemon.MuxApplyLayoutResponse{}, invalidControl(fmt.Sprintf("tab %d: %v", i+1, err))
+			return muxrpc.WorkspaceInfo{}, invalidControl(fmt.Sprintf("tab %d: %v", i+1, err))
 		}
 	}
 
@@ -89,7 +92,7 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 		if strings.TrimSpace(spec.Worktree) != "" {
 			ws, _, err = m.CreateWorktreeWorkspace(ctx, spec.Worktree, "", PaneAgent)
 			if err != nil {
-				return daemon.MuxApplyLayoutResponse{}, invalidControl(err.Error())
+				return muxrpc.WorkspaceInfo{}, invalidControl(err.Error())
 			}
 			if title := strings.TrimSpace(spec.Workspace); title != "" {
 				m.RenameWorkspace(ws.ID, title)
@@ -116,13 +119,13 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 		ws = m.findWorkspaceByTargetLocked(req.Workspace)
 		if ws == nil {
 			m.mu.Unlock()
-			return daemon.MuxApplyLayoutResponse{}, notFoundControl("workspace not found")
+			return muxrpc.WorkspaceInfo{}, notFoundControl("workspace not found")
 		}
 		if !req.Force {
 			for _, oldPane := range ws.Panes {
 				if busy, reason := paneBusyForMuxLocked(oldPane); busy {
 					m.mu.Unlock()
-					return daemon.MuxApplyLayoutResponse{}, busyControl(reason)
+					return muxrpc.WorkspaceInfo{}, busyControl(reason)
 				}
 			}
 		}
@@ -137,7 +140,7 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 		}
 		if !stillPresent {
 			m.mu.Unlock()
-			return daemon.MuxApplyLayoutResponse{}, notFoundControl("workspace was closed during layout apply")
+			return muxrpc.WorkspaceInfo{}, notFoundControl("workspace was closed during layout apply")
 		}
 	}
 	// Snapshot existing panes to tear down cleanly outside the lock.
@@ -149,8 +152,8 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 	ws.WorkspaceTab = nil
 	ws.nextTabID = 1
 
-	var buildNode func(tab *WorkspaceTab, ns *daemon.MuxLayoutNodeSpec) *LayoutNode
-	buildNode = func(tab *WorkspaceTab, ns *daemon.MuxLayoutNodeSpec) *LayoutNode {
+	var buildNode func(tab *WorkspaceTab, ns *session.LayoutNodeSpec) *LayoutNode
+	buildNode = func(tab *WorkspaceTab, ns *session.LayoutNodeSpec) *LayoutNode {
 		if ns.Left != nil && ns.Right != nil {
 			axis := SplitHorizontal
 			if strings.EqualFold(strings.TrimSpace(ns.Axis), "vertical") {
@@ -226,7 +229,7 @@ func (m *WorkspaceManager) ApplyLayout(ctx context.Context, req daemon.MuxApplyL
 	for _, fo := range filesToOpen {
 		_ = fo.fc.OpenFile(ctx, fo.path)
 	}
-	applyInspectTasks([]*daemon.MuxWorkspaceInfo{&wi}, tasks)
+	applyInspectTasks([]*muxrpc.WorkspaceInfo{&wi}, tasks)
 	m.emitChange()
-	return daemon.MuxApplyLayoutResponse{OK: true, Workspace: wi}, nil
+	return wi, nil
 }

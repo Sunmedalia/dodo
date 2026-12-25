@@ -81,6 +81,16 @@ func (e *ControlError) Error() string {
 	return e.Code
 }
 
+// ControlCode returns the wire error code and human message so transport-agnostic
+// error mappers (such as appport.MapControlError) can translate ControlError
+// without importing internal/daemon.
+func (e *ControlError) ControlCode() (code, message string, ok bool) {
+	if e == nil {
+		return "", "", false
+	}
+	return e.Code, e.Message, true
+}
+
 type MuxAgentBadge struct {
 	Completed bool   `json:"completed,omitempty"`
 	ID        string `json:"id"`

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -579,7 +580,7 @@ func TestCodexCompletionFallback(t *testing.T) {
 	if ps.State != "done" || n != 0 {
 		t.Fatalf("status %+v", ps)
 	}
-	if state := computeUnifiedPaneState(daemon.MuxPaneInfo{Kind: "terminal", DetectedAgent: detectedAgentBadge("codex", "Codex", &again)}); state != "completed" {
+	if state := computeUnifiedPaneState(muxrpc.PaneInfo{Kind: "terminal", DetectedAgent: detectedAgentBadge("codex", "Codex", &again)}); state != "completed" {
 		t.Fatal(state)
 	}
 	next := *running

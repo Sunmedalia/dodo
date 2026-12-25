@@ -5,7 +5,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/core/muxrpc"
-	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
 )
@@ -383,20 +382,6 @@ func (c *localAppClient) ClearGroup(ctx context.Context, groupRef string) (int, 
 
 // --- ScriptsPort ---
 
-func daemonScriptToAppPort(s daemon.MuxScriptInfo) appport.ScriptInfo {
-	return appport.ScriptInfo{
-		Name:        s.Name,
-		Cmd:         s.Cmd,
-		CWD:         s.CWD,
-		Env:         s.Env,
-		Mode:        s.Mode,
-		Title:       s.Title,
-		Description: s.Description,
-		Source:      s.Source,
-		Trusted:     s.Trusted,
-	}
-}
-
 func (c *localAppClient) ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error) {
 	if err := c.requireManager(); err != nil {
 		return appport.ScriptsListResult{}, err
@@ -404,21 +389,14 @@ func (c *localAppClient) ListScripts(ctx context.Context, workspace string) (app
 	if ctx != nil && ctx.Err() != nil {
 		return appport.ScriptsListResult{}, mapControlErr(ctx.Err())
 	}
-	resp, err := c.m.muxScripts(daemon.MuxScriptsRequest{Workspace: workspace})
+	res, err := c.m.ListScriptsDomain(workspace, true)
 	if err != nil {
 		return appport.ScriptsListResult{}, mapControlErr(err)
 	}
-	scripts := make([]appport.ScriptInfo, 0, len(resp.Scripts))
-	for _, s := range resp.Scripts {
-		scripts = append(scripts, daemonScriptToAppPort(s))
+	if res.Scripts == nil {
+		res.Scripts = []appport.ScriptInfo{}
 	}
-	return appport.ScriptsListResult{
-		WorkspaceRef:     resp.WorkspaceRef,
-		WorkspaceID:      resp.WorkspaceID,
-		WorkspaceRoot:    resp.WorkspaceRoot,
-		WorkspaceTrusted: resp.WorkspaceTrusted,
-		Scripts:          scripts,
-	}, nil
+	return res, nil
 }
 
 func (c *localAppClient) RunScript(ctx context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error) {
@@ -428,7 +406,7 @@ func (c *localAppClient) RunScript(ctx context.Context, req appport.RunScriptReq
 	if ctx != nil && ctx.Err() != nil {
 		return appport.RunScriptResult{}, mapControlErr(ctx.Err())
 	}
-	resp, err := c.m.muxRunScript(ctx, daemon.MuxRunScriptRequest{
+	res, err := c.m.RunScriptDomain(ctx, muxrpc.RunScriptInput{
 		Workspace:         req.Workspace,
 		Name:              req.Name,
 		Restart:           req.Restart,
@@ -441,20 +419,7 @@ func (c *localAppClient) RunScript(ctx context.Context, req appport.RunScriptReq
 	if err != nil {
 		return appport.RunScriptResult{}, mapControlErr(err)
 	}
-	return appport.RunScriptResult{
-		OK:           resp.OK,
-		WorkspaceRef: resp.WorkspaceRef,
-		WorkspaceID:  resp.WorkspaceID,
-		PaneRef:      resp.PaneRef,
-		PaneUID:      resp.PaneUID,
-		PaneID:       resp.PaneID,
-		Script:       daemonScriptToAppPort(resp.Script),
-		Reused:       resp.Reused,
-		Popup:        resp.Popup,
-		ExitCode:     resp.ExitCode,
-		Output:       resp.Output,
-		ElapsedMs:    resp.ElapsedMs,
-	}, nil
+	return res, nil
 }
 
 func (c *localAppClient) ListPorts(ctx context.Context, workspace string) (appport.PortsListResult, error) {

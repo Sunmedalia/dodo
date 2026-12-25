@@ -1,6 +1,8 @@
 package core
 
 import (
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"dodo/internal/core/events"
@@ -15,6 +17,11 @@ const (
 	// maxTermFlushChunks caps on-demand synchronous drains (for mux capture /
 	// wait / info) at 1 MiB per call.
 	maxTermFlushChunks = 16
+
+	// maxRPCPreReadDrainBatches bounds synchronous RPC pre-read draining
+	// (2 * 64 KiB = 128 KiB max per pane) so high-throughput PTY floods cannot
+	// starve m.mu or stutter TUI rendering.
+	maxRPCPreReadDrainBatches = 2
 
 	bgDrainHeadlessInterval = 5 * time.Millisecond
 	bgDrainAttachedInterval = 30 * time.Millisecond
@@ -60,314 +67,99 @@ func (t *TerminalTab) FlushOutputLocked(chunkBytes, maxChunks int) (total int, m
 	return total, more
 }
 
-// SetUIAttached tells the WorkspaceManager whether an interactive TUI event
-// loop is actively rendering visible terminals. When true, visible terminals
-// are drained inline during frame rendering (zero VTMu contention) while
-// hidden/background terminals are consumed by the background drain loop without
-// triggering foreground UI Notify(). When false (headless daemon or core-only
-// tests), all terminals are consumed by the background drain loop.
-func (m *WorkspaceManager) SetUIAttached(attached bool) {
-	if m == nil {
+type pendingDrainTarget struct {
+	wsID    int
+	wsTabID int
+	paneID  int
+	tab     *TerminalTab
+}
+
+// termDrainCoordinator owns PTY output draining across both UI-attached
+// (visible-inline + background-hidden) and headless modes.
+type termDrainCoordinator struct {
+	m *WorkspaceManager
+
+	uiAttached    atomic.Bool
+	drainOnce     sync.Once
+	drainStopOnce sync.Once
+	drainStarted  atomic.Bool
+	drainClosed   atomic.Bool
+	drainCh       chan struct{}
+	drainStop     chan struct{}
+	drainDone     chan struct{}
+
+	dirtyMu   sync.Mutex
+	dirtyTabs map[*TerminalTab]struct{}
+	dirtyScan atomic.Bool
+
+	headlessOnce sync.Once
+	headlessCh   chan struct{}
+	headlessStop chan struct{}
+	headlessDone chan struct{}
+}
+
+func newTermDrainCoordinator(m *WorkspaceManager) *termDrainCoordinator {
+	return &termDrainCoordinator{
+		m:            m,
+		drainCh:      make(chan struct{}, 1),
+		drainStop:    make(chan struct{}),
+		drainDone:    make(chan struct{}),
+		dirtyTabs:    make(map[*TerminalTab]struct{}),
+		headlessCh:   make(chan struct{}, 1),
+		headlessStop: make(chan struct{}),
+		headlessDone: make(chan struct{}),
+	}
+}
+
+func (c *termDrainCoordinator) UIAttached() bool {
+	return c != nil && c.uiAttached.Load()
+}
+
+func (c *termDrainCoordinator) Closed() bool {
+	return c == nil || c.drainClosed.Load()
+}
+
+func (c *termDrainCoordinator) SetUIAttached(attached bool) {
+	if c == nil {
 		return
 	}
-	prev := m.uiAttached.Swap(attached)
+	prev := c.uiAttached.Swap(attached)
 	if prev && !attached {
-		m.dirtyDrainScan.Store(true)
-		m.nudgeBackgroundDrain()
+		c.dirtyScan.Store(true)
+		c.Nudge()
 	}
 }
 
-// PublishPaneOutput emits a coalesced pane.output mux event for a terminal pane.
-func (m *WorkspaceManager) PublishPaneOutput(wsID, wsTabID, paneID int) {
-	if m == nil {
+func (c *termDrainCoordinator) MarkDirty(tab *TerminalTab) {
+	if c == nil || tab == nil {
 		return
 	}
-	m.publishEvent(events.Event{
-		Type:        "pane.output",
-		WorkspaceID: wsID,
-		TabID:       wsTabID,
-		PaneID:      paneID,
-	})
+	c.dirtyMu.Lock()
+	if c.dirtyTabs == nil {
+		c.dirtyTabs = make(map[*TerminalTab]struct{})
+	}
+	c.dirtyTabs[tab] = struct{}{}
+	c.dirtyMu.Unlock()
 }
 
-func (m *WorkspaceManager) emitTermOutput() {
-	if m.onTermOutput != nil {
-		m.onTermOutput()
+func (c *termDrainCoordinator) OnDataReady(wsID, paneID int, tab *TerminalTab) {
+	if c == nil || c.m == nil {
 		return
 	}
-	m.emitChange()
-}
-
-// TabViewRef identifies a (workspace, workspace-tab) currently viewed by an
-// attached client in grouped-session independent view mode.
-type TabViewRef struct {
-	WorkspaceID int
-	TabID       int
-}
-
-// SetVisibleViews updates the set of (workspace, tab) pairs currently displayed
-// across all attached TUI clients in independent-view mode. Passing nil/empty
-// reverts visibility gating to the single active workspace & tab.
-func (m *WorkspaceManager) SetVisibleViews(views []TabViewRef) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	if len(views) == 0 {
-		m.visibleViews = nil
-	} else {
-		m.visibleViews = append(m.visibleViews[:0], views...)
-	}
-	m.mu.Unlock()
-	m.nudgeBackgroundDrainIfStarted()
-}
-
-// ActiveViewContext returns the currently selected (workspaceID, tabID).
-func (m *WorkspaceManager) ActiveViewContext() (wsID, tabID int) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		return 0, 0
-	}
-	if ws.WorkspaceTab != nil {
-		return ws.ID, ws.WorkspaceTab.ID
-	}
-	return ws.ID, 0
-}
-
-// ViewSnapshot holds a read-only resolved (workspace, tab) context captured
-// under m.mu.RLock() so TUI rendering and independent multi-client views never
-// mutate shared m.activeWSID/ws.WorkspaceTab or read ws.WorkspaceTab unlocked.
-type ViewSnapshot struct {
-	WS           *Workspace
-	Tab          *WorkspaceTab
-	WSID         int
-	TabID        int
-	Layout       *LayoutNode
-	LeafIDs      []int
-	ActivePaneID int
-	ZoomedPaneID int
-	SyncInput    bool
-	ActivePane   *Pane
-	Floating     *FloatingPane
-}
-
-// ViewSnapshotFor resolves (wsID, tabID) read-only under m.mu.RLock(), falling
-// back to the manager's active workspace/tab when wsID <= 0 or no longer exists.
-func (m *WorkspaceManager) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	var ws *Workspace
-	if wsID > 0 {
-		for _, cand := range m.workspaces {
-			if cand.ID == wsID {
-				ws = cand
-				break
-			}
-		}
-	}
-	if ws == nil {
-		ws = m.activeWorkspaceLocked()
-	}
-	if ws == nil {
-		return ViewSnapshot{}
-	}
-	var tab *WorkspaceTab
-	if tabID > 0 {
-		for _, t := range ws.tabs {
-			if t.ID == tabID {
-				tab = t
-				break
-			}
-		}
-	}
-	if tab == nil {
-		tab = ws.WorkspaceTab
-	}
-	if tab == nil && len(ws.tabs) > 0 {
-		tab = ws.tabs[0]
-	}
-	var fpCopy *FloatingPane
-	if ws.Floating != nil {
-		cp := *ws.Floating
-		fpCopy = &cp
-	}
-	snap := ViewSnapshot{
-		WS:       ws,
-		Tab:      tab,
-		WSID:     ws.ID,
-		Floating: fpCopy,
-	}
-	if tab != nil {
-		snap.TabID = tab.ID
-		snap.Layout = tab.Layout
-		snap.LeafIDs = tab.Layout.LeafIDs()
-		snap.ActivePaneID = tab.ActivePaneID
-		snap.ZoomedPaneID = tab.ZoomedPaneID
-		snap.SyncInput = tab.SyncInput
-		if p := ws.Panes[tab.ActivePaneID]; p != nil {
-			snap.ActivePane = p
-		} else {
-			for _, id := range snap.LeafIDs {
-				if p := ws.Panes[id]; p != nil {
-					snap.ActivePane = p
-					snap.ActivePaneID = id
-					break
-				}
-			}
-		}
-	}
-	return snap
-}
-
-// WorkspaceTabsFor returns the tab status strip for wsID, marking activeTabID
-// as Active read-only without mutating ws.WorkspaceTab.
-func (m *WorkspaceManager) WorkspaceTabsFor(wsID, activeTabID int) (int, []WorkspaceTabStatus) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	var ws *Workspace
-	if wsID > 0 {
-		for _, cand := range m.workspaces {
-			if cand.ID == wsID {
-				ws = cand
-				break
-			}
-		}
-	}
-	if ws == nil {
-		ws = m.activeWorkspaceLocked()
-	}
-	if ws == nil {
-		return 0, nil
-	}
-	effectiveTab := ws.WorkspaceTab
-	if activeTabID > 0 {
-		for _, t := range ws.tabs {
-			if t.ID == activeTabID {
-				effectiveTab = t
-				break
-			}
-		}
-	}
-	tabs := make([]WorkspaceTabStatus, 0, len(ws.tabs))
-	for i, tab := range ws.tabs {
-		ts := tabStatusLocked(ws, tab, i)
-		ts.Active = tab == effectiveTab
-		tabs = append(tabs, ts)
-	}
-	return ws.ID, tabs
-}
-
-// WorkspaceIDAtSlot returns the workspace ID for a 1-based slot index (Alt+1..9)
-// read-only without mutating m.activeWSID.
-func (m *WorkspaceManager) WorkspaceIDAtSlot(slot int) int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	idx := slot - 1
-	if idx < 0 || idx >= len(m.workspaces) {
-		return 0
-	}
-	return m.workspaces[idx].ID
-}
-
-// LivePaneIDs returns the set of all currently alive pane IDs across every
-// workspace (including hidden panes and floating popups) safely under m.mu.RLock().
-func (m *WorkspaceManager) LivePaneIDs() map[int]struct{} {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	live := make(map[int]struct{})
-	for _, ws := range m.workspaces {
-		for id := range ws.Panes {
-			live[id] = struct{}{}
-		}
-		if ws.Floating != nil && ws.Floating.Pane != nil {
-			live[ws.Floating.Pane.ID] = struct{}{}
-		}
-	}
-	return live
-}
-
-// isTabVisibleLocked reports whether tab is currently rendered on screen across
-// all 4 visibility layers: active workspace (or any client's viewed workspace
-// tab in independent-view mode), active workspace tab, non-hidden BSP leaf not
-// occluded by zoom, and active terminal sub-tab.
-func (m *WorkspaceManager) isTabVisibleLocked(ws *Workspace, p *Pane, tab *TerminalTab) bool {
-	if ws == nil || p == nil || tab == nil {
-		return false
-	}
-	if len(m.visibleViews) > 0 {
-		matchedWS := false
-		matchedTab := false
-		for _, v := range m.visibleViews {
-			if v.WorkspaceID == ws.ID {
-				matchedWS = true
-				if p.tab != nil && (v.TabID == 0 || v.TabID == p.tab.ID) {
-					matchedTab = true
-					break
-				}
-			}
-		}
-		if !matchedWS {
-			return false
-		}
-		if ws.Floating != nil && ws.Floating.Pane == p {
-			return ws.Floating.Visible && p.ActiveTerminal() == tab
-		}
-		if !matchedTab || p.tab == nil {
-			return false
-		}
-	} else {
-		if ws.ID != m.activeWSID {
-			return false
-		}
-		if ws.Floating != nil && ws.Floating.Pane == p {
-			return ws.Floating.Visible && p.ActiveTerminal() == tab
-		}
-		if p.tab == nil || p.tab != ws.WorkspaceTab {
-			return false
-		}
-	}
-	if p.tab.hiddenIndex(p.ID) >= 0 {
-		return false
-	}
-	if p.tab.Layout == nil || p.tab.Layout.FindLeaf(p.ID) == nil {
-		return false
-	}
-	if p.tab.ZoomedPaneID > 0 && p.tab.ZoomedPaneID != p.ID {
-		return false
-	}
-	return p.ActiveTerminal() == tab
-}
-
-func (m *WorkspaceManager) markTabDirtyForDrain(tab *TerminalTab) {
-	if m == nil || tab == nil {
-		return
-	}
-	m.dirtyDrainMu.Lock()
-	if m.dirtyDrainTabs == nil {
-		m.dirtyDrainTabs = make(map[*TerminalTab]struct{})
-	}
-	m.dirtyDrainTabs[tab] = struct{}{}
-	m.dirtyDrainMu.Unlock()
-}
-
-func (m *WorkspaceManager) onTerminalDataReady(wsID, paneID int, tab *TerminalTab) {
 	// Mark dirty before visibility checks so if a visible terminal switches to
 	// hidden/background before the next UI frame drains it, the background
 	// worker already tracks it without a full workspace scan.
-	m.markTabDirtyForDrain(tab)
+	c.MarkDirty(tab)
 	// Ensure the background drain worker is running as soon as any session
 	// emits output, so if a visible terminal switches to hidden/background
 	// before the next UI frame drains it, emitChange()'s nudge always wakes
 	// the worker instead of letting the 512 KiB buffer stall.
-	m.startBackgroundDrain()
+	c.StartBackground()
 
+	m := c.m
 	m.mu.RLock()
 	visible := false
-	if m.uiAttached.Load() {
+	if c.uiAttached.Load() {
 		for _, ws := range m.workspaces {
 			if ws.ID == wsID {
 				p := ws.Panes[paneID]
@@ -385,129 +177,164 @@ func (m *WorkspaceManager) onTerminalDataReady(wsID, paneID int, tab *TerminalTa
 		m.emitTermOutput()
 		return
 	}
-	m.nudgeBackgroundDrain()
+	c.Nudge()
 }
 
-func (m *WorkspaceManager) onTerminalDataReadyLocked(ws *Workspace, p *Pane, tab *TerminalTab) {
-	m.markTabDirtyForDrain(tab)
-	m.startBackgroundDrain()
-	if m.uiAttached.Load() && m.isTabVisibleLocked(ws, p, tab) {
-		m.emitTermOutput()
+func (c *termDrainCoordinator) OnDataReadyLocked(ws *Workspace, p *Pane, tab *TerminalTab) {
+	if c == nil || c.m == nil {
 		return
 	}
-	m.nudgeBackgroundDrain()
+	c.MarkDirty(tab)
+	c.StartBackground()
+	if c.uiAttached.Load() && c.m.isTabVisibleLocked(ws, p, tab) {
+		c.m.emitTermOutput()
+		return
+	}
+	c.Nudge()
 }
 
-func (m *WorkspaceManager) startTermEventWorker() {
-	m.termEventOnce.Do(func() {
-		m.termEventStarted.Store(true)
-		go m.runTermEventWorker()
+func (c *termDrainCoordinator) StartBackground() {
+	if c == nil {
+		return
+	}
+	c.drainOnce.Do(func() {
+		c.drainStarted.Store(true)
+		go c.runBackground()
 	})
 }
 
-func (m *WorkspaceManager) enqueueHighTermEvent(fn func()) {
-	if m == nil || fn == nil || m.termEventClosed.Load() {
+func (c *termDrainCoordinator) Nudge() {
+	if c == nil || c.drainClosed.Load() {
 		return
 	}
-	if m.termHighEventCh == nil {
-		m.enqueueTermEvent(fn)
-		return
-	}
-	m.startTermEventWorker()
+	c.StartBackground()
 	select {
-	case m.termHighEventCh <- fn:
+	case c.drainCh <- struct{}{}:
 	default:
-		// Bounded queue: drop newest under extreme notification flood so VT.Write never blocks.
-		m.termHighEventsDropped.Add(1)
 	}
 }
 
-func (m *WorkspaceManager) enqueueTermEvent(fn func()) {
-	if m == nil || fn == nil || m.termEventClosed.Load() {
+func (c *termDrainCoordinator) NudgeIfStarted() {
+	if c == nil || !c.drainStarted.Load() || c.drainClosed.Load() {
 		return
 	}
-	m.startTermEventWorker()
 	select {
-	case m.termEventCh <- fn:
+	case c.drainCh <- struct{}{}:
 	default:
-		// Bounded queue: drop newest under extreme notification flood so VT.Write never blocks.
-		m.termLowEventsDropped.Add(1)
 	}
 }
 
-// TermEventDrops returns the counts of dropped high- and low-priority terminal events.
-func (m *WorkspaceManager) TermEventDrops() (high, low uint64) {
-	if m == nil {
-		return 0, 0
+func (c *termDrainCoordinator) StopBackground() {
+	if c == nil {
+		return
 	}
-	return m.termHighEventsDropped.Load(), m.termLowEventsDropped.Load()
+	c.drainClosed.Store(true)
+	c.drainStopOnce.Do(func() {
+		close(c.drainStop)
+	})
+	if c.drainStarted.Load() {
+		<-c.drainDone
+	}
 }
 
-func (m *WorkspaceManager) runTermEventWorker() {
-	defer close(m.termEventDone)
-	drainRemaining := func() {
-		for {
-			select {
-			case fn := <-m.termHighEventCh:
-				if fn != nil {
-					fn()
-				}
-			default:
-				for {
-					select {
-					case fn := <-m.termEventCh:
-						if fn != nil {
-							fn()
+func (c *termDrainCoordinator) SignalHeadlessReady() {
+	if c == nil || c.m == nil || c.m.closed.Load() {
+		return
+	}
+	c.m.cbMu.RLock()
+	fn := c.m.onTermDataReady
+	c.m.cbMu.RUnlock()
+	if fn != nil {
+		fn(nil)
+		return
+	}
+	c.WakeHeadlessDrainer()
+}
+
+func (c *termDrainCoordinator) WakeHeadlessDrainer() {
+	if c == nil || c.m == nil || c.m.closed.Load() {
+		return
+	}
+	c.EnsureHeadlessDrainer()
+	select {
+	case c.headlessCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *termDrainCoordinator) EnsureHeadlessDrainer() {
+	if c == nil {
+		return
+	}
+	c.headlessOnce.Do(func() {
+		go func() {
+			defer close(c.headlessDone)
+			for {
+				select {
+				case <-c.headlessStop:
+					return
+				case <-c.headlessCh:
+					for !c.m.closed.Load() {
+						// If an external UI loop took ownership, stop draining in background.
+						c.m.cbMu.RLock()
+						hasExternal := c.m.onTermDataReady != nil
+						c.m.cbMu.RUnlock()
+						if hasExternal {
+							break
 						}
-					default:
-						return
+						if !c.DrainAll(DefaultTerminalDrainBytes) {
+							break
+						}
 					}
 				}
 			}
-		}
-	}
-	for {
-		// Always service queued high-priority lifecycle events ahead of bell/progress bursts.
-		select {
-		case fn := <-m.termHighEventCh:
-			if fn != nil {
-				fn()
-			}
-			continue
-		default:
-		}
-		select {
-		case <-m.termEventStop:
-			drainRemaining()
-			return
-		case fn := <-m.termHighEventCh:
-			if fn != nil {
-				fn()
-			}
-		case fn := <-m.termEventCh:
-			if fn != nil {
-				fn()
-			}
-		}
-	}
+		}()
+	})
 }
 
-func (m *WorkspaceManager) stopTermEventWorker() {
-	if m == nil {
+func (c *termDrainCoordinator) StopHeadlessDrainer() {
+	if c == nil {
 		return
 	}
-	m.termEventClosed.Store(true)
-	m.termEventStopOnce.Do(func() {
-		close(m.termEventStop)
-	})
-	if m.termEventStarted.Load() {
-		<-m.termEventDone
+	close(c.headlessStop)
+	// Ensure headlessOnce won't spawn a new goroutine after Close, and wait if it did.
+	drainerStarted := true
+	c.headlessOnce.Do(func() { drainerStarted = false })
+	if drainerStarted {
+		<-c.headlessDone
 	}
 }
 
-// flushAllPendingTerminals drains pending PTY output across all terminal tabs
-// (optionally filtered to a single workspace target) WITHOUT holding m.mu.
-func (m *WorkspaceManager) flushAllPendingTerminals(wsTarget string) {
+func (c *termDrainCoordinator) HasPendingOutput() bool {
+	if c == nil || c.m == nil {
+		return false
+	}
+	c.m.mu.RLock()
+	var tabs []*TerminalTab
+	for _, ws := range c.m.workspaces {
+		for _, p := range ws.Panes {
+			tabs = append(tabs, p.Terms...)
+		}
+	}
+	c.m.mu.RUnlock()
+	for _, tab := range tabs {
+		tab.VTMu.Lock()
+		sess := tab.Session
+		tab.VTMu.Unlock()
+		if sess != nil && sess.HasPendingOutput() {
+			return true
+		}
+	}
+	return false
+}
+
+// FlushAll drains pending PTY output across all terminal tabs (optionally
+// filtered to a single workspace target) WITHOUT holding m.mu.
+func (c *termDrainCoordinator) FlushAll(wsTarget string) {
+	if c == nil || c.m == nil {
+		return
+	}
+	m := c.m
 	m.mu.RLock()
 	var tabs []*TerminalTab
 	var filterWS *Workspace
@@ -544,10 +371,14 @@ func (m *WorkspaceManager) flushAllPendingTerminals(wsTarget string) {
 	}
 }
 
-// flushTargetTerminal drains pending PTY output for the resolved terminal
-// target WITHOUT holding m.mu, capped at maxRPCPreReadDrainBatches so continuous
-// PTY floods cannot starve muxCapture or UI rendering.
-func (m *WorkspaceManager) flushTargetTerminal(target string) {
+// FlushTarget drains pending PTY output for the resolved terminal target
+// WITHOUT holding m.mu, capped at maxRPCPreReadDrainBatches so continuous PTY
+// floods cannot starve CapturePaneDomain or UI rendering.
+func (c *termDrainCoordinator) FlushTarget(target string) {
+	if c == nil || c.m == nil {
+		return
+	}
+	m := c.m
 	m.mu.RLock()
 	ws, p, err := m.resolveTargetLocked(target)
 	var tab *TerminalTab
@@ -576,60 +407,12 @@ func (m *WorkspaceManager) flushTargetTerminal(target string) {
 		m.emitChange()
 	}
 	if more {
-		m.signalTerminalDataReady()
+		c.SignalHeadlessReady()
 	}
 }
 
-func (m *WorkspaceManager) startBackgroundDrain() {
-	m.drainOnce.Do(func() {
-		m.drainStarted.Store(true)
-		go m.runBackgroundTermDrain()
-	})
-}
-
-func (m *WorkspaceManager) nudgeBackgroundDrain() {
-	if m == nil || m.drainClosed.Load() {
-		return
-	}
-	m.startBackgroundDrain()
-	select {
-	case m.drainCh <- struct{}{}:
-	default:
-	}
-}
-
-func (m *WorkspaceManager) nudgeBackgroundDrainIfStarted() {
-	if m == nil || !m.drainStarted.Load() || m.drainClosed.Load() {
-		return
-	}
-	select {
-	case m.drainCh <- struct{}{}:
-	default:
-	}
-}
-
-func (m *WorkspaceManager) stopBackgroundDrain() {
-	if m == nil {
-		return
-	}
-	m.drainClosed.Store(true)
-	m.drainStopOnce.Do(func() {
-		close(m.drainStop)
-	})
-	if m.drainStarted.Load() {
-		<-m.drainDone
-	}
-}
-
-type pendingDrainTarget struct {
-	wsID    int
-	wsTabID int
-	paneID  int
-	tab     *TerminalTab
-}
-
-func (m *WorkspaceManager) runBackgroundTermDrain() {
-	defer close(m.drainDone)
+func (c *termDrainCoordinator) runBackground() {
+	defer close(c.drainDone)
 
 	paceTimer := time.NewTimer(time.Hour)
 	if !paceTimer.Stop() {
@@ -643,7 +426,7 @@ func (m *WorkspaceManager) runBackgroundTermDrain() {
 
 	armPace := func() {
 		interval := bgDrainHeadlessInterval
-		if m.uiAttached.Load() {
+		if c.uiAttached.Load() {
 			interval = bgDrainAttachedInterval
 		}
 		if paceArmed {
@@ -659,20 +442,19 @@ func (m *WorkspaceManager) runBackgroundTermDrain() {
 	}
 
 	drainOnce := func() {
-		targets := m.collectBackgroundDrainTargets()
+		targets := c.collectTargets()
 		anyMore := false
 		for _, item := range targets {
 			select {
-			case <-m.drainStop:
+			case <-c.drainStop:
 				return
 			default:
 			}
-			drained, more := m.DrainTerminalTab(item.wsID, item.wsTabID, item.paneID, item.tab, TermDrainBudgetBytes)
+			_, more := c.DrainTab(item.wsID, item.wsTabID, item.paneID, item.tab, TermDrainBudgetBytes)
 			if more {
-				m.markTabDirtyForDrain(item.tab)
+				c.MarkDirty(item.tab)
 				anyMore = true
 			}
-			_ = drained
 		}
 		if anyMore {
 			armPace()
@@ -681,9 +463,9 @@ func (m *WorkspaceManager) runBackgroundTermDrain() {
 
 	for {
 		select {
-		case <-m.drainStop:
+		case <-c.drainStop:
 			return
-		case <-m.drainCh:
+		case <-c.drainCh:
 			drainOnce()
 		case <-paceTimer.C:
 			paceArmed = false
@@ -692,13 +474,14 @@ func (m *WorkspaceManager) runBackgroundTermDrain() {
 	}
 }
 
-func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget {
-	uiAttached := m.uiAttached.Load()
+func (c *termDrainCoordinator) collectTargets() []pendingDrainTarget {
+	uiAttached := c.uiAttached.Load()
+	m := c.m
 
-	if m.dirtyDrainScan.Swap(false) {
-		m.dirtyDrainMu.Lock()
-		clear(m.dirtyDrainTabs)
-		m.dirtyDrainMu.Unlock()
+	if c.dirtyScan.Swap(false) {
+		c.dirtyMu.Lock()
+		clear(c.dirtyTabs)
+		c.dirtyMu.Unlock()
 
 		m.mu.RLock()
 		var targets []pendingDrainTarget
@@ -747,30 +530,21 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 			}
 		}
 		m.mu.RUnlock()
-		if len(requeue) > 0 {
-			m.dirtyDrainMu.Lock()
-			if m.dirtyDrainTabs == nil {
-				m.dirtyDrainTabs = make(map[*TerminalTab]struct{}, len(requeue))
-			}
-			for _, tab := range requeue {
-				m.dirtyDrainTabs[tab] = struct{}{}
-			}
-			m.dirtyDrainMu.Unlock()
-		}
+		c.requeueDirty(requeue)
 		return targets
 	}
 
-	m.dirtyDrainMu.Lock()
-	if len(m.dirtyDrainTabs) == 0 {
-		m.dirtyDrainMu.Unlock()
+	c.dirtyMu.Lock()
+	if len(c.dirtyTabs) == 0 {
+		c.dirtyMu.Unlock()
 		return nil
 	}
-	dirty := make([]*TerminalTab, 0, len(m.dirtyDrainTabs))
-	for tab := range m.dirtyDrainTabs {
+	dirty := make([]*TerminalTab, 0, len(c.dirtyTabs))
+	for tab := range c.dirtyTabs {
 		dirty = append(dirty, tab)
 	}
-	clear(m.dirtyDrainTabs)
-	m.dirtyDrainMu.Unlock()
+	clear(c.dirtyTabs)
+	c.dirtyMu.Unlock()
 
 	m.mu.RLock()
 	var targets []pendingDrainTarget
@@ -823,38 +597,171 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 	}
 	m.mu.RUnlock()
 
-	if len(requeue) > 0 {
-		m.dirtyDrainMu.Lock()
-		if m.dirtyDrainTabs == nil {
-			m.dirtyDrainTabs = make(map[*TerminalTab]struct{}, len(requeue))
-		}
-		for _, tab := range requeue {
-			m.dirtyDrainTabs[tab] = struct{}{}
-		}
-		m.dirtyDrainMu.Unlock()
-	}
+	c.requeueDirty(requeue)
 	return targets
 }
 
-// DrainTerminalTab consumes up to maxBytes of buffered output for tab, feeds it
-// into VT under tab.VTMu, and publishes a coalesced pane.output event if bytes
-// were drained. It never triggers foreground UI Notify().
-func (m *WorkspaceManager) DrainTerminalTab(wsID, wsTabID, paneID int, tab *TerminalTab, maxBytes int) (drained int, more bool) {
+func (c *termDrainCoordinator) requeueDirty(tabs []*TerminalTab) {
+	if len(tabs) == 0 {
+		return
+	}
+	c.dirtyMu.Lock()
+	if c.dirtyTabs == nil {
+		c.dirtyTabs = make(map[*TerminalTab]struct{}, len(tabs))
+	}
+	for _, tab := range tabs {
+		c.dirtyTabs[tab] = struct{}{}
+	}
+	c.dirtyMu.Unlock()
+}
+
+func (c *termDrainCoordinator) DrainTab(wsID, wsTabID, paneID int, tab *TerminalTab, maxBytes int) (drained int, more bool) {
 	if tab == nil {
 		return 0, false
 	}
 	tab.VTMu.Lock()
 	drained, more = tab.DrainOutputLocked(maxBytes)
 	tab.VTMu.Unlock()
-	if drained > 0 {
-		m.PublishPaneOutput(wsID, wsTabID, paneID)
+	if drained > 0 && c != nil && c.m != nil {
+		c.m.PublishPaneOutput(wsID, wsTabID, paneID)
 	}
 	return drained, more
+}
+
+func (c *termDrainCoordinator) DrainReadyTab(tab *TerminalTab) (bool, bool) {
+	if tab == nil {
+		return false, false
+	}
+	n, more := c.DrainTab(tab.wsID, tab.wsTabID, tab.paneID, tab, TermDrainBudgetBytes)
+	return n > 0, more
+}
+
+func (c *termDrainCoordinator) drainTabSimple(tab *TerminalTab, maxBytes int) (drained bool, more bool) {
+	if tab == nil {
+		return false, false
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultTerminalDrainBytes
+	}
+	tab.VTMu.Lock()
+	n, more := tab.DrainOutputLocked(maxBytes)
+	tab.VTMu.Unlock()
+	if n > 0 && c != nil && c.m != nil {
+		c.m.publishEvent(events.Event{
+			Type:        "pane.output",
+			WorkspaceID: tab.wsID,
+			TabID:       tab.wsTabID,
+			PaneID:      tab.paneID,
+		})
+		c.m.emitChange()
+		return true, more
+	}
+	return false, more
+}
+
+func (c *termDrainCoordinator) FlushTab(tab *TerminalTab) {
+	if tab == nil {
+		return
+	}
+	for {
+		_, more := c.drainTabSimple(tab, DefaultTerminalDrainBytes)
+		if !more {
+			return
+		}
+	}
+}
+
+func (c *termDrainCoordinator) DrainAll(maxBytesPerTab int) bool {
+	if c == nil || c.m == nil {
+		return false
+	}
+	if maxBytesPerTab <= 0 {
+		maxBytesPerTab = DefaultTerminalDrainBytes
+	}
+	c.m.mu.RLock()
+	var tabs []*TerminalTab
+	for _, ws := range c.m.workspaces {
+		for _, p := range ws.Panes {
+			tabs = append(tabs, p.Terms...)
+		}
+	}
+	c.m.mu.RUnlock()
+
+	anyMore := false
+	for _, tab := range tabs {
+		_, more := c.drainTabSimple(tab, maxBytesPerTab)
+		if more {
+			anyMore = true
+		}
+	}
+	return anyMore
+}
+
+// SetUIAttached tells the WorkspaceManager whether an interactive TUI event
+// loop is actively rendering visible terminals. When true, visible terminals
+// are drained inline during frame rendering (zero VTMu contention) while
+// hidden/background terminals are consumed by the background drain loop without
+// triggering foreground UI Notify().
+func (m *WorkspaceManager) SetUIAttached(attached bool) {
+	if m == nil {
+		return
+	}
+	m.termDrain.SetUIAttached(attached)
+}
+
+// PublishPaneOutput emits a coalesced pane.output mux event for a terminal pane.
+func (m *WorkspaceManager) PublishPaneOutput(wsID, wsTabID, paneID int) {
+	if m == nil {
+		return
+	}
+	m.publishEvent(events.Event{
+		Type:        "pane.output",
+		WorkspaceID: wsID,
+		TabID:       wsTabID,
+		PaneID:      paneID,
+	})
+}
+
+func (m *WorkspaceManager) emitTermOutput() {
+	if m.onTermOutput != nil {
+		m.onTermOutput()
+		return
+	}
+	m.emitChange()
+}
+
+// DrainTerminalTab consumes up to maxBytes of buffered output for tab, feeds it
+// into VT under tab.VTMu, and publishes a coalesced pane.output event if bytes
+// were drained. It never triggers foreground UI Notify().
+func (m *WorkspaceManager) DrainTerminalTab(wsID, wsTabID, paneID int, tab *TerminalTab, maxBytes int) (drained int, more bool) {
+	if m == nil {
+		return 0, false
+	}
+	return m.termDrain.DrainTab(wsID, wsTabID, paneID, tab, maxBytes)
 }
 
 // DrainReadyTab publishes output without triggering a session snapshot or
 // daemon state update for every write.
 func (m *WorkspaceManager) DrainReadyTab(tab *TerminalTab) (bool, bool) {
-	n, more := m.DrainTerminalTab(tab.wsID, tab.wsTabID, tab.paneID, tab, TermDrainBudgetBytes)
-	return n > 0, more
+	if m == nil {
+		return false, false
+	}
+	return m.termDrain.DrainReadyTab(tab)
+}
+
+// FlushTerminalTab drains all currently buffered PTY output for tab.
+func (m *WorkspaceManager) FlushTerminalTab(tab *TerminalTab) {
+	if m == nil {
+		return
+	}
+	m.termDrain.FlushTab(tab)
+}
+
+// DrainAllTerminals drains up to maxBytesPerTab of coalesced PTY output across
+// every live terminal tab and reports whether any tab still has buffered bytes.
+func (m *WorkspaceManager) DrainAllTerminals(maxBytesPerTab int) bool {
+	if m == nil {
+		return false
+	}
+	return m.termDrain.DrainAll(maxBytesPerTab)
 }

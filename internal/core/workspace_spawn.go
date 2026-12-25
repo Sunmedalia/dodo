@@ -373,7 +373,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			DisableShellIntegration: disableSI,
 			DirectProgram:           spawnOpts.program != "",
 			OnDataReady: func() {
-				m.onTerminalDataReady(wsID, paneID, tab)
+				m.termDrain.OnDataReady(wsID, paneID, tab)
 				m.cbMu.RLock()
 				fn := m.onTermDataReady
 				m.cbMu.RUnlock()
@@ -384,13 +384,13 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			OnClipboard: func(text string) {
 				m.emitClipboard(text)
 				if m.onTermClipboard != nil {
-					m.enqueueHighTermEvent(func() {
+					m.termEvents.EnqueueHigh(func() {
 						m.onTermClipboard(text)
 					})
 				}
 			},
 			OnProgress: func(info terminal.ProgressInfo) {
-				m.enqueueTermEvent(func() {
+				m.termEvents.Enqueue(func() {
 					m.publishEvent(events.Event{
 						Type:        "pane.progress",
 						WorkspaceID: wsID,
@@ -414,7 +414,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 						title = "Terminal p" + strconv.Itoa(paneID)
 					}
 				}
-				m.enqueueHighTermEvent(func() {
+				m.termEvents.EnqueueHigh(func() {
 					m.publishEvent(events.Event{
 						Type:        "pane.notify",
 						WorkspaceID: wsID,
@@ -442,7 +442,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				})
 			},
 			OnBell: func() {
-				m.enqueueTermEvent(func() {
+				m.termEvents.Enqueue(func() {
 					m.publishEvent(events.Event{
 						Type:        "pane.bell",
 						WorkspaceID: wsID,
@@ -454,7 +454,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			OnCommandFinished: func(exitCode int, hasCode bool) {
 				clearedExt := p.externalAgent.Swap(nil) != nil
 				clearedDet := p.detectedAgent.Swap(nil) != nil
-				m.enqueueHighTermEvent(func() {
+				m.termEvents.EnqueueHigh(func() {
 					ev := events.Event{
 						Type:        "pane.cmd_done",
 						WorkspaceID: wsID,
@@ -562,7 +562,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				tab.VTMu.Unlock()
 				close(sessionReady)
 				if sess != nil && sess.HasPendingOutput() {
-					m.onTerminalDataReadyLocked(ws, p, tab)
+					m.termDrain.OnDataReadyLocked(ws, p, tab)
 				}
 				m.mu.Unlock()
 				m.emitChange()
@@ -576,7 +576,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		}
 		var startedSess *terminal.Session
 		if sess, err := m.startTerminalWithOptions(context.Background(), opts); err == nil {
-			m.startBackgroundDrain()
+			m.termDrain.StartBackground()
 			tab.VTMu.Lock()
 			tab.Session = sess
 			tab.VTMu.Unlock()
@@ -592,7 +592,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		p.Terms = append(p.Terms, tab)
 		p.ActiveTab = len(p.Terms) - 1
 		if startedSess != nil && startedSess.HasPendingOutput() {
-			m.onTerminalDataReadyLocked(ws, p, tab)
+			m.termDrain.OnDataReadyLocked(ws, p, tab)
 		}
 		return tab
 	}

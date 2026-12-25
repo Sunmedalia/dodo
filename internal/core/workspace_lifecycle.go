@@ -339,7 +339,7 @@ func (m *WorkspaceManager) Close() {
 	if m.closed.Swap(true) {
 		return
 	}
-	m.stopBackgroundDrain()
+	m.termDrain.StopBackground()
 	m.stopGroupFeedback()
 	m.closeGroups()
 	m.bgMu.Lock()
@@ -351,13 +351,7 @@ func (m *WorkspaceManager) Close() {
 	}
 	close(m.termInspectStop)
 	<-m.termInspectDone
-	close(m.termDrainStop)
-	// Ensure termDrainOnce won't spawn a new goroutine after Close, and wait if it did.
-	drainerStarted := true
-	m.termDrainOnce.Do(func() { drainerStarted = false })
-	if drainerStarted {
-		<-m.termDrainDone
-	}
+	m.termDrain.StopHeadlessDrainer()
 	m.mu.Lock()
 	var panes []*Pane
 	for _, ws := range m.workspaces {
@@ -375,7 +369,7 @@ func (m *WorkspaceManager) Close() {
 	for _, p := range panes {
 		closePaneResources(p)
 	}
-	m.stopTermEventWorker()
+	m.termEvents.Stop()
 	// Wait for tracked background goroutines (e.g. initial RefreshTree) to finish
 	// before closing the backend so Windows directory watchers/handles cannot resurrect.
 	m.bgWG.Wait()

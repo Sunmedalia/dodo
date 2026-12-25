@@ -2,13 +2,10 @@ package core
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"strings"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/muxrpc"
-	"dodo/internal/daemon"
 )
 
 type localAppClient struct {
@@ -55,58 +52,11 @@ func (c *localAppClient) requireReady(ctx context.Context) error {
 }
 
 func mapControlErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ae *appport.AppError
-	if errors.As(err, &ae) && ae != nil {
-		return err
-	}
-	var ce *daemon.ControlError
-	if errors.As(err, &ce) && ce != nil {
-		switch ce.Code {
-		case daemon.CodeControlNotFound:
-			return appport.WrapError(appport.CodeNotFound, ce.Message, err)
-		case daemon.CodeControlStale:
-			return appport.WrapError(appport.CodeStalePrecondition, ce.Message, err)
-		case daemon.CodeControlBusy:
-			if strings.Contains(strings.ToLower(ce.Message), "stale") {
-				return appport.WrapError(appport.CodeStalePrecondition, ce.Message, err)
-			}
-			return appport.WrapError(appport.CodeBusy, ce.Message, err)
-		case daemon.CodeControlTimeout:
-			return appport.WrapError(appport.CodeTimeout, ce.Message, err)
-		case daemon.CodeControlCancelled:
-			return appport.WrapError(appport.CodeCancelled, ce.Message, err)
-		case daemon.CodeControlUnsupported:
-			return appport.WrapError(appport.CodeUnsupported, ce.Message, err)
-		case daemon.CodeControlInternal:
-			return appport.WrapError(appport.CodeInternal, ce.Message, err)
-		default:
-			return appport.WrapError(appport.CodeInvalidArgument, ce.Message, err)
-		}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return appport.WrapError(appport.CodeTimeout, err.Error(), err)
-	}
-	if errors.Is(err, context.Canceled) {
-		return appport.WrapError(appport.CodeCancelled, err.Error(), err)
-	}
-	return appport.WrapError(appport.CodeInternal, err.Error(), err)
+	return appport.MapControlError(err, appport.CodeInternal)
 }
 
 func mapOrchLocalErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ce *daemon.ControlError
-	if errors.As(err, &ce) {
-		return mapControlErr(err)
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return mapControlErr(err)
-	}
-	return appport.WrapError(appport.CodeInvalidArgument, err.Error(), err)
+	return appport.MapControlError(err, appport.CodeInvalidArgument)
 }
 
 func (c *localAppClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
@@ -124,7 +74,7 @@ func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptReque
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	resp, err := c.m.muxPrompt(ctx, daemon.MuxPromptRequest{
+	resp, err := c.m.PromptPaneDomain(ctx, muxrpc.PromptRequest{
 		Target:     req.Target,
 		Prompt:     req.Prompt,
 		FocusPaths: append([]string(nil), req.FocusPaths...),
@@ -289,7 +239,7 @@ func (c *localAppClient) SubscribeEvents(ctx context.Context, req appport.Subscr
 	if err := c.requireManager(); err != nil {
 		return nil, func() {}, err
 	}
-	return c.subscribeStream(ctx, daemon.MuxSubscribeRequest{
+	return c.subscribeStream(ctx, muxrpc.SubscribeRequest{
 		Kind:             "events",
 		Target:           req.Target,
 		Types:            req.Types,
@@ -299,7 +249,7 @@ func (c *localAppClient) SubscribeEvents(ctx context.Context, req appport.Subscr
 	})
 }
 
-func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
+func (c *localAppClient) subscribeStream(ctx context.Context, subReq muxrpc.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -307,7 +257,6 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxS
 		return nil, func() {}, mapControlErr(err)
 	}
 	subCtx, cancel := context.WithCancel(ctx)
-	payload, _ := json.Marshal(subReq)
 	ch := make(chan appport.EventEnvelope, 128)
 	ready := make(chan error, 1)
 	readySent := false
@@ -339,19 +288,18 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxS
 	}
 	go func() {
 		defer close(ch)
-		err := c.m.HandleSubscribeRPC(subCtx, payload, func(raw json.RawMessage) error {
+		err := c.m.SubscribeStream(subCtx, 0, subReq, func() error {
 			if !readySent {
 				readySent = true
 				ready <- nil
 			}
-			if len(raw) == 0 {
-				return nil
+			return nil
+		}, func(ev muxrpc.StreamEvent) error {
+			if !readySent {
+				readySent = true
+				ready <- nil
 			}
-			var ev daemon.MuxEvent
-			if json.Unmarshal(raw, &ev) != nil {
-				return nil
-			}
-			return pushEv(daemonEventToAppPort(ev))
+			return pushEv(streamEventToAppPort(ev))
 		})
 		if !readySent {
 			ready <- mapControlErr(err)
@@ -372,7 +320,7 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq daemon.MuxS
 	return ch, cancel, nil
 }
 
-func daemonEventToAppPort(ev daemon.MuxEvent) appport.EventEnvelope {
+func streamEventToAppPort(ev muxrpc.StreamEvent) appport.EventEnvelope {
 	var exitCode *int
 	if ev.ExitCode != nil {
 		v := *ev.ExitCode
