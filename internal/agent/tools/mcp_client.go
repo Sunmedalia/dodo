@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dodo/internal/agent"
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 	"dodo/internal/toolpath"
 )
@@ -32,46 +33,19 @@ type MCPServerInfo struct {
 }
 
 // MCPServerCapabilities captures feature groups advertised during initialize.
-type MCPServerCapabilities struct {
-	Tools     bool
-	Resources bool
-	Prompts   bool
-}
+type MCPServerCapabilities = contract.MCPServerCapabilities
 
 // MCPToolDescriptor represents one tool discovered from an MCP server.
-type MCPToolDescriptor struct {
-	ServerID        string
-	Name            string
-	Title           string
-	Description     string
-	InputSchema     json.RawMessage
-	ReadOnlyHint    bool
-	DestructiveHint bool
-}
+type MCPToolDescriptor = contract.MCPToolDescriptor
 
 // MCPResourceDescriptor represents one readable resource advertised by an MCP server.
-type MCPResourceDescriptor struct {
-	ServerID    string
-	URI         string
-	Name        string
-	Description string
-	MimeType    string
-}
+type MCPResourceDescriptor = contract.MCPResourceDescriptor
 
 // MCPPromptArgument describes one parameter of an MCP prompt template.
-type MCPPromptArgument struct {
-	Name        string
-	Description string
-	Required    bool
-}
+type MCPPromptArgument = contract.MCPPromptArgument
 
 // MCPPromptDescriptor represents one prompt template advertised by an MCP server.
-type MCPPromptDescriptor struct {
-	ServerID    string
-	Name        string
-	Description string
-	Arguments   []MCPPromptArgument
-}
+type MCPPromptDescriptor = contract.MCPPromptDescriptor
 
 // ConnectMCPOptions supplies security and secret overrides when connecting an MCP server.
 type ConnectMCPOptions struct {

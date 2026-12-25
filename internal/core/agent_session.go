@@ -10,8 +10,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
 	"dodo/internal/workspace"
 )
@@ -230,7 +229,7 @@ type AgentController struct {
 	agentBackend              AgentBackend
 	instanceID                string
 	resolvedPerms             map[string]PermissionResolveResult
-	providerFactory           func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)
+	providerFactory           ProviderFactoryFn
 	muxEnv                    []string
 	onMuxEvent                func(eventType, detail string)
 	onCommandPID              func(pid int) func()
@@ -240,13 +239,13 @@ type AgentController struct {
 	staticSystemExt           string
 	compactionFocus           string
 	messageCacheTTL           string
-	orchestrationTools        []tools.Tool
+	orchestrationTools        []AgentHostTool
 	toolScopeGroupMember      bool
 	toolScopeGroupAdmin       bool
 	toolScopeDispatchedWorker bool
-	inboxHandler              func(ctx context.Context, req tools.InboxRequest) (string, error)
+	inboxHandler              func(ctx context.Context, req agentport.InboxRequest) (string, error)
 	mcpHTTPTransport          http.RoundTripper
-	mcpStatuses               []tools.MCPServerStatus
+	mcpStatuses               []agentport.MCPServerStatus
 	rev                       atomic.Uint64
 }
 
@@ -266,7 +265,6 @@ func NewAgentController(root string, cfg config.Config, backend workspace.Backen
 		instanceID:      newControllerInstanceID(),
 		allowedRules:    map[string]bool{},
 		resolvedPerms:   map[string]PermissionResolveResult{},
-		providerFactory: llm.NewProvider,
 	}
 	pid, _, mod := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
 	ac.providerID = pid
@@ -278,7 +276,7 @@ func NewAgentController(root string, cfg config.Config, backend workspace.Backen
 }
 
 // SetProviderFactory overrides LLM provider construction (primarily for deterministic unit tests).
-func (a *AgentController) SetProviderFactory(fn func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)) {
+func (a *AgentController) SetProviderFactory(fn ProviderFactoryFn) {
 	a.mu.Lock()
 	a.providerFactory = fn
 	a.mu.Unlock()
@@ -407,7 +405,7 @@ func (a *AgentController) SetCommandPIDHook(fn func(pid int) func()) {
 }
 
 // SetInboxHandler binds the shared workbench inbox to this agent's native Inbox tool.
-func (a *AgentController) SetInboxHandler(fn func(ctx context.Context, req tools.InboxRequest) (string, error)) {
+func (a *AgentController) SetInboxHandler(fn func(ctx context.Context, req agentport.InboxRequest) (string, error)) {
 	a.mu.Lock()
 	a.inboxHandler = fn
 	a.mu.Unlock()

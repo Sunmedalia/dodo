@@ -332,16 +332,25 @@ type AgentActionResult struct {
 	Message     string `json:"message,omitempty"`
 }
 
-// LayoutCommandPort performs explicit workspace, tab, and pane layout mutations.
-type LayoutCommandPort interface {
+// WorkspaceCommandPort performs explicit workspace lifecycle mutations.
+type WorkspaceCommandPort interface {
 	NewWorkspace(ctx context.Context, title string) (WorkspaceInfo, error)
 	SwitchWorkspace(ctx context.Context, target string) error
 	KillWorkspace(ctx context.Context, target string, removeWorktree bool) error
 	RenameWorkspace(ctx context.Context, target, title string) error
+}
+
+// TabCommandPort performs explicit workspace tab lifecycle mutations.
+type TabCommandPort interface {
 	NewTab(ctx context.Context, req NewTabRequest) (NewTabResult, error)
 	SwitchTab(ctx context.Context, workspace, tab string) (TabActionResult, error)
 	CloseTab(ctx context.Context, workspace, tab string, force bool) (TabActionResult, error)
 	RenameTab(ctx context.Context, workspace, tab, title string) (TabActionResult, error)
+}
+
+// PaneLayoutCommandPort performs explicit pane split, focus, resize, zoom,
+// visibility, rename, and layout arrangement mutations.
+type PaneLayoutCommandPort interface {
 	SplitPane(ctx context.Context, req SplitRequest) (PaneInfo, error)
 	FocusPane(ctx context.Context, target string) error
 	ClosePane(ctx context.Context, target string) error
@@ -354,6 +363,14 @@ type LayoutCommandPort interface {
 	ShowPane(ctx context.Context, target string) error
 	RenamePane(ctx context.Context, target, title string) error
 	RespawnPane(ctx context.Context, target string) error
+}
+
+// LayoutCommandPort composes workspace, tab, and pane layout command ports
+// with an identical method set for backward compatibility.
+type LayoutCommandPort interface {
+	WorkspaceCommandPort
+	TabCommandPort
+	PaneLayoutCommandPort
 }
 
 // AgentSessionPort reads structured Agent snapshots and issues turn commands.

@@ -1,10 +1,46 @@
 package contract
 
 import (
+	"encoding/json"
 	"time"
-
-	"dodo/internal/agent/llm"
 )
+
+// ContentPart is a provider-agnostic message block shared across agent
+// contracts, LLM providers, and workbench adapters.
+type ContentPart struct {
+	Type string `json:"type"` // "text" | "image" | "thinking" | "redacted_thinking" | "tool_use" | "tool_result"
+	Text string `json:"text,omitempty"`
+	// Signature is the Anthropic per-block thinking signature, or, on a
+	// "tool_use" part, the Gemini thoughtSignature of that functionCall part.
+	Signature string `json:"signature,omitempty"`
+	// MimeType identifies the media type (e.g. "image/png") for "image" parts.
+	MimeType string `json:"mimeType,omitempty"`
+	// Data holds the opaque payload of an Anthropic "redacted_thinking" block,
+	// or base64-encoded bytes for an "image" part.
+	Data string `json:"data,omitempty"`
+	// ItemID and EncryptedContent preserve OpenAI Responses API reasoning items
+	// across stateless (store:false) multi-turn tool loops.
+	ItemID           string          `json:"itemId,omitempty"`
+	EncryptedContent string          `json:"encryptedContent,omitempty"`
+	ToolCallID       string          `json:"toolCallId,omitempty"`
+	ToolName         string          `json:"toolName,omitempty"`
+	Input            json.RawMessage `json:"input,omitempty"`
+	IsError          bool            `json:"isError,omitempty"`
+	CachePoint       bool            `json:"cachePoint,omitempty"`
+	// Images carries optional multimodal image attachments returned by a
+	// "tool_result" part (e.g. Read on a workspace PNG/JPEG/WebP/GIF).
+	Images []ContentPart `json:"images,omitempty"`
+}
+
+// FileDiff records a single file change produced by a tool call for UI & Review.
+type FileDiff struct {
+	Path      string
+	OldText   string
+	OldExists bool
+	NewText   string
+	Added     int
+	Removed   int
+}
 
 // GoalCriterion represents one verifiable acceptance criterion tracked during /goal mode.
 type GoalCriterion struct {
@@ -203,7 +239,7 @@ type QueuedInput struct {
 type PromptOptions struct {
 	ExtraContext     []string
 	FocusPaths       []string
-	Images           []llm.ContentPart
+	Images           []ContentPart
 	KeywordQuery     string
 	SkipTaskGuide    bool
 	SkipRelatedFiles bool

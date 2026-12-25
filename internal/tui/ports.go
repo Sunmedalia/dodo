@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"dodo/internal/agent/llm"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -226,8 +226,8 @@ type OrchestrationPort interface {
 type CatalogPort interface {
 	DiscoverWorkspaceMCP(ctx context.Context, wsRoot string, trusted bool) []config.DiscoveredMCPServer
 	DiscoverSkills(ctx context.Context, opts skills.DiscoverOptions) *skills.Catalog
-	FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) ([]llm.RemoteModel, error)
-	ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) llm.ModelInfo
+	FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) ([]contract.RemoteModel, error)
+	ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) contract.ModelInfo
 	ToolResolver() *toolpath.Resolver
 }
 

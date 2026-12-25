@@ -207,6 +207,8 @@ DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/core": (
         "github.com/charmbracelet/ultraviolet",
         "image/color",
+        "dodo/internal/agent/llm",
+        "dodo/internal/agent/tools",
     ),
     "dodo/cmd/dodo-agent": (
         "dodo/internal/agent/harness",
@@ -219,6 +221,8 @@ DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/tui": (
         "dodo/internal/agent/harness",
+        "dodo/internal/agent/llm",
+        "dodo/internal/agent/tools",
     ),
 }
 

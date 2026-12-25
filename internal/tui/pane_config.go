@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -114,7 +113,7 @@ type configPaneView struct {
 	modifiedOnly       bool
 	globalSearch       bool
 	remotePID          string
-	remoteModels       []llm.RemoteModel
+	remoteModels       []contract.RemoteModel
 	remoteLoading      bool
 	remoteSeq          uint64
 	sessions           []contract.SessionSummary

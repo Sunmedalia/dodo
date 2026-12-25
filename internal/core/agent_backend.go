@@ -10,7 +10,6 @@ import (
 	"dodo/internal/acp"
 	"dodo/internal/agent"
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/tools"
 	"dodo/internal/agentport"
 	"dodo/internal/config"
 )
@@ -282,7 +281,7 @@ func (a *AgentController) openBackendRunner(ctx context.Context, sessionID strin
 	wsBackend := a.backend
 	rev := a.review
 	inboxHandler := a.inboxHandler
-	orchTools := append([]tools.Tool(nil), a.orchestrationTools...)
+	orchTools := append([]AgentHostTool(nil), a.orchestrationTools...)
 	scope := AgentToolScope{
 		IsGroupMember:      a.toolScopeGroupMember,
 		IsGroupAdmin:       a.toolScopeGroupAdmin,

@@ -13,7 +13,11 @@ import (
 // never bypass core to reach workspace.GitBackend or gitservice directly.
 type GitWorkbenchService struct {
 	mgr      *WorkspaceManager
-	backend  workspace.GitBackend
+	branches workspace.GitBranchBackend
+	staging  workspace.GitStagingBackend
+	history  workspace.GitHistoryBackend
+	prs      workspace.GitPRBackend
+	issues   workspace.GitIssueBackend
 	snapshot func(ctx context.Context, root string) (gitservice.WorktreeSnapshot, error)
 }
 
@@ -22,22 +26,57 @@ func (m *WorkspaceManager) Git() *GitWorkbenchService {
 	if m == nil {
 		return nil
 	}
-	return &GitWorkbenchService{
+	svc := &GitWorkbenchService{
 		mgr:      m,
-		backend:  m.backend,
 		snapshot: gitservice.SnapshotWorktreeChanges,
 	}
+	if m.backend != nil {
+		svc.branches = m.backend
+		svc.staging = m.backend
+		svc.history = m.backend
+		svc.prs = m.backend
+		svc.issues = m.backend
+	}
+	return svc
 }
 
-func (s *GitWorkbenchService) requireBackend() (workspace.GitBackend, error) {
-	if s == nil || s.backend == nil {
+func (s *GitWorkbenchService) requireBranchBackend() (workspace.GitBranchBackend, error) {
+	if s == nil || s.branches == nil {
 		return nil, errors.New("git backend unavailable")
 	}
-	return s.backend, nil
+	return s.branches, nil
+}
+
+func (s *GitWorkbenchService) requireStagingBackend() (workspace.GitStagingBackend, error) {
+	if s == nil || s.staging == nil {
+		return nil, errors.New("git backend unavailable")
+	}
+	return s.staging, nil
+}
+
+func (s *GitWorkbenchService) requireHistoryBackend() (workspace.GitHistoryBackend, error) {
+	if s == nil || s.history == nil {
+		return nil, errors.New("git backend unavailable")
+	}
+	return s.history, nil
+}
+
+func (s *GitWorkbenchService) requirePRBackend() (workspace.GitPRBackend, error) {
+	if s == nil || s.prs == nil {
+		return nil, errors.New("git backend unavailable")
+	}
+	return s.prs, nil
+}
+
+func (s *GitWorkbenchService) requireIssueBackend() (workspace.GitIssueBackend, error) {
+	if s == nil || s.issues == nil {
+		return nil, errors.New("git backend unavailable")
+	}
+	return s.issues, nil
 }
 
 func (s *GitWorkbenchService) Branches(ctx context.Context, root string) ([]gitservice.Branch, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireBranchBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +84,7 @@ func (s *GitWorkbenchService) Branches(ctx context.Context, root string) ([]gits
 }
 
 func (s *GitWorkbenchService) CreateBranch(ctx context.Context, root, name, from string, switchTo, track bool) error {
-	b, err := s.requireBackend()
+	b, err := s.requireBranchBackend()
 	if err != nil {
 		return err
 	}
@@ -53,7 +92,7 @@ func (s *GitWorkbenchService) CreateBranch(ctx context.Context, root, name, from
 }
 
 func (s *GitWorkbenchService) RenameBranch(ctx context.Context, root, oldName, newName string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireBranchBackend()
 	if err != nil {
 		return err
 	}
@@ -61,7 +100,7 @@ func (s *GitWorkbenchService) RenameBranch(ctx context.Context, root, oldName, n
 }
 
 func (s *GitWorkbenchService) DeleteBranch(ctx context.Context, root, name string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireBranchBackend()
 	if err != nil {
 		return err
 	}
@@ -69,7 +108,7 @@ func (s *GitWorkbenchService) DeleteBranch(ctx context.Context, root, name strin
 }
 
 func (s *GitWorkbenchService) MergeBranch(ctx context.Context, root, ref string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireBranchBackend()
 	if err != nil {
 		return err
 	}
@@ -77,7 +116,7 @@ func (s *GitWorkbenchService) MergeBranch(ctx context.Context, root, ref string)
 }
 
 func (s *GitWorkbenchService) AbortMerge(ctx context.Context, root string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireBranchBackend()
 	if err != nil {
 		return err
 	}
@@ -85,14 +124,14 @@ func (s *GitWorkbenchService) AbortMerge(ctx context.Context, root string) error
 }
 
 func (s *GitWorkbenchService) MergeInProgress(ctx context.Context, root string) bool {
-	if s == nil || s.backend == nil {
+	if s == nil || s.branches == nil {
 		return false
 	}
-	return s.backend.GitMergeInProgress(ctx, root)
+	return s.branches.GitMergeInProgress(ctx, root)
 }
 
 func (s *GitWorkbenchService) FileHunks(ctx context.Context, root, path string, staged bool) ([]gitservice.Hunk, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +139,7 @@ func (s *GitWorkbenchService) FileHunks(ctx context.Context, root, path string, 
 }
 
 func (s *GitWorkbenchService) StageFile(ctx context.Context, root string, f gitservice.File) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -108,7 +147,7 @@ func (s *GitWorkbenchService) StageFile(ctx context.Context, root string, f gits
 }
 
 func (s *GitWorkbenchService) UnstageFile(ctx context.Context, root string, f gitservice.File) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -116,7 +155,7 @@ func (s *GitWorkbenchService) UnstageFile(ctx context.Context, root string, f gi
 }
 
 func (s *GitWorkbenchService) StageAll(ctx context.Context, root string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -124,7 +163,7 @@ func (s *GitWorkbenchService) StageAll(ctx context.Context, root string) error {
 }
 
 func (s *GitWorkbenchService) UnstageAll(ctx context.Context, root string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -132,7 +171,7 @@ func (s *GitWorkbenchService) UnstageAll(ctx context.Context, root string) error
 }
 
 func (s *GitWorkbenchService) StageHunk(ctx context.Context, root string, h gitservice.Hunk) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -140,7 +179,7 @@ func (s *GitWorkbenchService) StageHunk(ctx context.Context, root string, h gits
 }
 
 func (s *GitWorkbenchService) UnstageHunk(ctx context.Context, root string, h gitservice.Hunk) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -148,7 +187,7 @@ func (s *GitWorkbenchService) UnstageHunk(ctx context.Context, root string, h gi
 }
 
 func (s *GitWorkbenchService) DiscardFile(ctx context.Context, root string, f gitservice.File) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -156,7 +195,7 @@ func (s *GitWorkbenchService) DiscardFile(ctx context.Context, root string, f gi
 }
 
 func (s *GitWorkbenchService) Commit(ctx context.Context, root, message string, amend bool) error {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return err
 	}
@@ -164,7 +203,7 @@ func (s *GitWorkbenchService) Commit(ctx context.Context, root, message string, 
 }
 
 func (s *GitWorkbenchService) Fetch(ctx context.Context, root string) (string, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +211,7 @@ func (s *GitWorkbenchService) Fetch(ctx context.Context, root string) (string, e
 }
 
 func (s *GitWorkbenchService) Pull(ctx context.Context, root string) (string, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return "", err
 	}
@@ -180,7 +219,7 @@ func (s *GitWorkbenchService) Pull(ctx context.Context, root string) (string, er
 }
 
 func (s *GitWorkbenchService) Push(ctx context.Context, root string, setUpstream bool) (string, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireStagingBackend()
 	if err != nil {
 		return "", err
 	}
@@ -188,7 +227,7 @@ func (s *GitWorkbenchService) Push(ctx context.Context, root string, setUpstream
 }
 
 func (s *GitWorkbenchService) Log(ctx context.Context, root, path string, limit int) ([]gitservice.Revision, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +235,7 @@ func (s *GitWorkbenchService) Log(ctx context.Context, root, path string, limit 
 }
 
 func (s *GitWorkbenchService) CommitFiles(ctx context.Context, root, hash string) ([]gitservice.CommitFile, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +243,7 @@ func (s *GitWorkbenchService) CommitFiles(ctx context.Context, root, hash string
 }
 
 func (s *GitWorkbenchService) CompareRevision(ctx context.Context, root, hash string, file gitservice.CommitFile) (gitservice.Comparison, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return gitservice.Comparison{}, err
 	}
@@ -212,7 +251,7 @@ func (s *GitWorkbenchService) CompareRevision(ctx context.Context, root, hash st
 }
 
 func (s *GitWorkbenchService) ListStashes(ctx context.Context, root string) ([]gitservice.StashEntry, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +259,7 @@ func (s *GitWorkbenchService) ListStashes(ctx context.Context, root string) ([]g
 }
 
 func (s *GitWorkbenchService) StashPush(ctx context.Context, root, message string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return err
 	}
@@ -228,7 +267,7 @@ func (s *GitWorkbenchService) StashPush(ctx context.Context, root, message strin
 }
 
 func (s *GitWorkbenchService) StashPop(ctx context.Context, root, ref string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return err
 	}
@@ -236,7 +275,7 @@ func (s *GitWorkbenchService) StashPop(ctx context.Context, root, ref string) er
 }
 
 func (s *GitWorkbenchService) StashApply(ctx context.Context, root, ref string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return err
 	}
@@ -244,7 +283,7 @@ func (s *GitWorkbenchService) StashApply(ctx context.Context, root, ref string) 
 }
 
 func (s *GitWorkbenchService) StashDrop(ctx context.Context, root, ref string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireHistoryBackend()
 	if err != nil {
 		return err
 	}
@@ -252,7 +291,7 @@ func (s *GitWorkbenchService) StashDrop(ctx context.Context, root, ref string) e
 }
 
 func (s *GitWorkbenchService) ListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error) {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +299,7 @@ func (s *GitWorkbenchService) ListPullRequestsWithOptions(ctx context.Context, r
 }
 
 func (s *GitWorkbenchService) ViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error) {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +307,7 @@ func (s *GitWorkbenchService) ViewPullRequest(ctx context.Context, root string, 
 }
 
 func (s *GitWorkbenchService) PullRequestDiff(ctx context.Context, root string, number int) (string, error) {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return "", err
 	}
@@ -276,7 +315,7 @@ func (s *GitWorkbenchService) PullRequestDiff(ctx context.Context, root string, 
 }
 
 func (s *GitWorkbenchService) CreatePullRequest(ctx context.Context, root string, opts gitservice.CreatePROptions) (string, error) {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return "", err
 	}
@@ -284,7 +323,7 @@ func (s *GitWorkbenchService) CreatePullRequest(ctx context.Context, root string
 }
 
 func (s *GitWorkbenchService) CheckoutPullRequest(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -292,7 +331,7 @@ func (s *GitWorkbenchService) CheckoutPullRequest(ctx context.Context, root stri
 }
 
 func (s *GitWorkbenchService) MergePullRequest(ctx context.Context, root string, number int, method gitservice.PRMergeMethod, deleteBranch bool) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -300,7 +339,7 @@ func (s *GitWorkbenchService) MergePullRequest(ctx context.Context, root string,
 }
 
 func (s *GitWorkbenchService) CommentPullRequest(ctx context.Context, root string, number int, body string) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -308,7 +347,7 @@ func (s *GitWorkbenchService) CommentPullRequest(ctx context.Context, root strin
 }
 
 func (s *GitWorkbenchService) ReviewPullRequest(ctx context.Context, root string, number int, action gitservice.PRReviewAction, body string) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -316,7 +355,7 @@ func (s *GitWorkbenchService) ReviewPullRequest(ctx context.Context, root string
 }
 
 func (s *GitWorkbenchService) ClosePullRequest(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -324,7 +363,7 @@ func (s *GitWorkbenchService) ClosePullRequest(ctx context.Context, root string,
 }
 
 func (s *GitWorkbenchService) ReopenPullRequest(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -332,7 +371,7 @@ func (s *GitWorkbenchService) ReopenPullRequest(ctx context.Context, root string
 }
 
 func (s *GitWorkbenchService) OpenPullRequest(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requirePRBackend()
 	if err != nil {
 		return err
 	}
@@ -340,7 +379,7 @@ func (s *GitWorkbenchService) OpenPullRequest(ctx context.Context, root string, 
 }
 
 func (s *GitWorkbenchService) ListIssues(ctx context.Context, root string, opts gitservice.IssueListOptions) ([]gitservice.IssueSummary, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +387,7 @@ func (s *GitWorkbenchService) ListIssues(ctx context.Context, root string, opts 
 }
 
 func (s *GitWorkbenchService) ViewIssue(ctx context.Context, root string, number int) (*gitservice.Issue, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +395,7 @@ func (s *GitWorkbenchService) ViewIssue(ctx context.Context, root string, number
 }
 
 func (s *GitWorkbenchService) CreateIssue(ctx context.Context, root string, opts gitservice.CreateIssueOptions) (string, error) {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return "", err
 	}
@@ -364,7 +403,7 @@ func (s *GitWorkbenchService) CreateIssue(ctx context.Context, root string, opts
 }
 
 func (s *GitWorkbenchService) CommentIssue(ctx context.Context, root string, number int, body string) error {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return err
 	}
@@ -372,7 +411,7 @@ func (s *GitWorkbenchService) CommentIssue(ctx context.Context, root string, num
 }
 
 func (s *GitWorkbenchService) CloseIssue(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return err
 	}
@@ -380,7 +419,7 @@ func (s *GitWorkbenchService) CloseIssue(ctx context.Context, root string, numbe
 }
 
 func (s *GitWorkbenchService) ReopenIssue(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return err
 	}
@@ -388,7 +427,7 @@ func (s *GitWorkbenchService) ReopenIssue(ctx context.Context, root string, numb
 }
 
 func (s *GitWorkbenchService) OpenIssue(ctx context.Context, root string, number int) error {
-	b, err := s.requireBackend()
+	b, err := s.requireIssueBackend()
 	if err != nil {
 		return err
 	}

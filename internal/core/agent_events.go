@@ -10,8 +10,7 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
 	"dodo/internal/review"
 )
@@ -362,7 +361,7 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 			a.promptEstimated = ev.PromptEstimated
 			a.lastCacheRead = ev.LastCacheReadTokens
 			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
-			if ev.ContextWindowExplicit || llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
+			if ev.ContextWindowExplicit || a.knownContextWindowLocked(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
 				a.contextWindow = ev.ContextWindow
 			} else {
 				a.contextWindow = 0
@@ -377,7 +376,7 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 			a.mode = ev.Mode
 		}
 	case "mcp_status_changed":
-		a.mcpStatuses = append([]tools.MCPServerStatus(nil), ev.MCPServers...)
+		a.mcpStatuses = append([]agentport.MCPServerStatus(nil), ev.MCPServers...)
 	case "system":
 		if strings.TrimSpace(ev.Text) != "" {
 			a.appendSystemLocked(ev.Text)
@@ -461,7 +460,7 @@ func (a *AgentController) handleBackendEvent(ev AgentBackendEvent) {
 // formatToolDiffPreview renders a compact, bounded unified diff from structured
 // tool FileDiffs using review.ComputeDiff so the TUI transcript displays colored
 // +/- inline previews.
-func formatToolDiffPreview(root string, diffs []tools.FileDiff, maxLines int) (string, int) {
+func formatToolDiffPreview(root string, diffs []agentport.FileDiff, maxLines int) (string, int) {
 	if len(diffs) == 0 {
 		return "", 0
 	}

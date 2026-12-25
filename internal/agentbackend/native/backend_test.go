@@ -2,6 +2,9 @@ package native_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -235,5 +238,82 @@ func TestNativeBackendLifecycleControlsAndCrossResume(t *testing.T) {
 	evMu.Unlock()
 	if !sawDelta {
 		t.Fatalf("expected translated text_delta event from native backend, got %d events", len(events))
+	}
+}
+
+type stubHostTool struct {
+	name   string
+	called bool
+}
+
+func (s *stubHostTool) Name() string            { return s.name }
+func (s *stubHostTool) Description() string     { return "stub host tool" }
+func (s *stubHostTool) Kind() string            { return "other" }
+func (s *stubHostTool) ReadOnly() bool          { return true }
+func (s *stubHostTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (s *stubHostTool) Execute(_ context.Context, _ *agentport.HostToolContext, _ json.RawMessage) agentport.HostToolOutput {
+	s.called = true
+	return agentport.HostToolOutput{Text: "ok"}
+}
+
+func TestNativeBackendCatalogOperationsAndHostTools(t *testing.T) {
+	b := nativebackend.New()
+	var cb agentport.CatalogBackend = b
+
+	info := cb.ResolveModelInfo("claude-sonnet-4-6", config.LLMProviderConfig{})
+	if info.ContextWindow != 1000000 || !info.HasPricing() {
+		t.Fatalf("unexpected ResolveModelInfo: %+v", info)
+	}
+	if got := cb.KnownContextWindow("unknown-custom-model", config.LLMProviderConfig{}, 0); got != 0 {
+		t.Fatalf("expected 0 for uncatalogued model without overrides, got %d", got)
+	}
+	if got := cb.ResolveModelInfoWithOverrides("unknown-custom-model", config.LLMProviderConfig{}, 300000, 32000).ContextWindow; got != 300000 {
+		t.Fatalf("expected global override 300000, got %d", got)
+	}
+
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".mcp.json"), []byte(`{"mcpServers":{"demo":{"type":"http","url":"https://mcp.example.com/demo"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mcps := cb.DiscoverWorkspaceMCP(context.Background(), nil, ws, false)
+	if len(mcps) != 1 || mcps[0].ID != "demo" {
+		t.Fatalf("unexpected DiscoverWorkspaceMCP: %+v", mcps)
+	}
+
+	if err := cb.ValidateProvider("openai", config.LLMProviderConfig{Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"}, "sk-test", ""); err != nil {
+		t.Fatalf("ValidateProvider valid failed: %v", err)
+	}
+	if err := cb.ValidateProvider("bad", config.LLMProviderConfig{Kind: "nonexistent"}, "", ""); err == nil {
+		t.Fatal("expected ValidateProvider to reject unsupported kind")
+	}
+
+	ht := &stubHostTool{name: "WorkerList"}
+	prov := &scriptedProvider{reply: "done"}
+	sess, err := b.OpenSession(context.Background(), agentport.SessionRequest{
+		WorkspaceRoot: ws,
+		Mode:          "auto",
+		Config:        testConfig(),
+		Host: agentport.HostAdapters{
+			OrchestrationTools: []agentport.HostTool{ht},
+			ToolScope:          agentport.ToolScope{IsDispatchedWorker: true},
+			ProviderFactory: func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
+				return prov, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession with HostTool: %v", err)
+	}
+	defer sess.Close()
+	active, _ := sess.(agentport.ConfigurableSession).ToolNames()
+	found := false
+	for _, name := range active {
+		if name == "WorkerList" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected bridged HostTool WorkerList in active tools, got %v", active)
 	}
 }

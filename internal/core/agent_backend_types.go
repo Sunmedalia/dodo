@@ -26,6 +26,10 @@ type (
 	PermissionBrokerSession = agentport.PermissionBrokerSession
 	SummaryBackend          = agentport.SummaryBackend
 	SummaryRequest          = agentport.SummaryRequest
+	CatalogBackend          = agentport.CatalogBackend
+	AgentHostTool           = agentport.HostTool
+	HostToolContext         = agentport.HostToolContext
+	HostToolOutput          = agentport.HostToolOutput
 )
 
 // ScopedDeferredToolNames returns the deferred tool names active for scope.

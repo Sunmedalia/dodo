@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"dodo/internal/agent/llm"
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 	"dodo/internal/core"
 )
@@ -224,7 +224,7 @@ func (a *App) fetchConfigPaneModels(paneID int, targetProvider string) {
 	seq := v.remoteSeq
 	v.remotePID = targetProvider
 	v.remoteLoading = true
-	a.fetchProviderModelsAsync(targetProvider, func(pid string, remote []llm.RemoteModel, err error) {
+	a.fetchProviderModelsAsync(targetProvider, func(pid string, remote []contract.RemoteModel, err error) {
 		if v.remoteSeq != seq {
 			return
 		}

@@ -14,10 +14,60 @@ import (
 	"dodo/internal/agent"
 	"dodo/internal/agent/contract"
 	"dodo/internal/agent/llm"
-	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/workspace"
 )
+
+// Neutral DTOs re-exported from internal/agent/contract so workbench Core,
+// TUI, and pluggable backends share one canonical contract without importing
+// internal/agent/llm or internal/agent/tools.
+type (
+	ContentPart           = contract.ContentPart
+	RemoteModel           = contract.RemoteModel
+	ModelInfo             = contract.ModelInfo
+	FileDiff              = contract.FileDiff
+	InboxRequest          = contract.InboxRequest
+	MCPServerCapabilities = contract.MCPServerCapabilities
+	MCPToolDescriptor     = contract.MCPToolDescriptor
+	MCPResourceDescriptor = contract.MCPResourceDescriptor
+	MCPPromptArgument     = contract.MCPPromptArgument
+	MCPPromptDescriptor   = contract.MCPPromptDescriptor
+	MCPServerStatus       = contract.MCPServerStatus
+)
+
+const (
+	MCPStateDisabled     = contract.MCPStateDisabled
+	MCPStateDisconnected = contract.MCPStateDisconnected
+	MCPStateConnecting   = contract.MCPStateConnecting
+	MCPStateConnected    = contract.MCPStateConnected
+	MCPStateError        = contract.MCPStateError
+)
+
+// HostToolContext carries the narrow execution context passed to host-owned
+// workbench tools (group / orchestration) without exposing internal/agent/tools.
+type HostToolContext struct {
+	Mode              string
+	ReadOnly          bool
+	BypassPermissions bool
+	RequestPermission func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
+}
+
+// HostToolOutput is the neutral result returned by a host-owned workbench tool.
+type HostToolOutput struct {
+	Text    string
+	IsError bool
+}
+
+// HostTool defines a workbench-owned callable tool injected into an AgentBackend
+// without coupling Workbench Core to internal/agent/tools.
+type HostTool interface {
+	Name() string
+	Description() string
+	Kind() string
+	ReadOnly() bool
+	Schema() json.RawMessage
+	Execute(ctx context.Context, ec *HostToolContext, rawInput json.RawMessage) HostToolOutput
+}
 
 // ProviderFactoryFn constructs an LLM provider from configuration and secrets.
 type ProviderFactoryFn = func(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (llm.Provider, error)
@@ -96,7 +146,7 @@ type Event struct {
 	Detail                string
 	TermTail              string
 	RawInput              json.RawMessage
-	Diffs                 []tools.FileDiff
+	Diffs                 []FileDiff
 	Status                string
 	StopReason            string
 	SystemKind            string
@@ -124,7 +174,7 @@ type Event struct {
 	Plan                  []acp.PlanEntry
 	Goal                  *contract.GoalState
 	Loop                  *contract.LoopState
-	MCPServers            []tools.MCPServerStatus
+	MCPServers            []MCPServerStatus
 	Permission            *PermissionPrompt
 	PermissionResolution  *PermissionResolveResult
 }
@@ -155,9 +205,9 @@ func ScopedDeferredToolNames(scope ToolScope) []string {
 // HostAdapters injects workbench-owned capabilities into a pluggable Backend
 // without coupling Native Agent to Core.
 type HostAdapters struct {
-	InboxHandler          func(ctx context.Context, req tools.InboxRequest) (string, error)
-	OrchestrationTools    []tools.Tool
-	GroupTools            []tools.Tool
+	InboxHandler          func(ctx context.Context, req InboxRequest) (string, error)
+	OrchestrationTools    []HostTool
+	GroupTools            []HostTool
 	ToolScope             ToolScope
 	ExtraEnv              []string
 	OnCommandPID          func(pid int) func()
@@ -274,6 +324,19 @@ type SummaryBackend interface {
 	Summarize(ctx context.Context, req SummaryRequest) (string, error)
 }
 
+// CatalogBackend is an optional extension on Backend for remote model
+// discovery, model metadata resolution, provider validation, and workspace MCP
+// discovery (so Core and TUI never import internal/agent/llm or
+// internal/agent/tools directly).
+type CatalogBackend interface {
+	FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) ([]RemoteModel, error)
+	ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) ModelInfo
+	ResolveModelInfoWithOverrides(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxOutput int) ModelInfo
+	KnownContextWindow(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow int) int
+	DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, wsRoot string, isRemote bool) []config.DiscoveredMCPServer
+	ValidateProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) error
+}
+
 // SessionListingBackend is an optional extension on Backend for listing and
 // searching persisted sessions.
 type SessionListingBackend interface {
@@ -355,11 +418,11 @@ type ConfigurableSession interface {
 // MCPSession is an optional extension supporting MCP status, reconnect, hot
 // reconciliation, and discoverable slash commands.
 type MCPSession interface {
-	MCPStatus() []tools.MCPServerStatus
+	MCPStatus() []MCPServerStatus
 	ReconnectMCPServer(ctx context.Context, serverID string) (string, error)
 	AllocateMCPRevision() uint64
-	ReconcileMCPWithRevision(ctx context.Context, rev uint64, cfg config.Config) ([]string, []tools.MCPServerStatus, bool, error)
-	ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []tools.MCPServerStatus, error)
+	ReconcileMCPWithRevision(ctx context.Context, rev uint64, cfg config.Config) ([]string, []MCPServerStatus, bool, error)
+	ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []MCPServerStatus, error)
 	SetMCPHTTPTransport(rt http.RoundTripper)
 	AvailableSlashCommands(ctx context.Context) []SlashCommand
 }

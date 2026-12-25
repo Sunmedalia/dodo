@@ -130,10 +130,14 @@ type SearchBackend interface {
 	Search(ctx context.Context, root, query string, opts search.Options, onBatch func([]search.Hit)) ([]search.Hit, bool, error)
 }
 
-// GitBackend covers git status, branches, staging, commits, history, stashes,
-// pull requests, issues, and diffs.
-type GitBackend interface {
+// GitStatusBackend covers read-only working-tree and HEAD status inspection.
+type GitStatusBackend interface {
 	GitReadStatus(ctx context.Context, dir string) (gitservice.Status, error)
+}
+
+// GitBranchBackend covers branch enumeration, switching, creation, renaming,
+// deletion, and merge lifecycle operations.
+type GitBranchBackend interface {
 	GitBranches(ctx context.Context, root string) ([]gitservice.Branch, error)
 	GitSwitchBranch(ctx context.Context, root, name string) error
 	GitCreateBranch(ctx context.Context, root, name, from string, switchTo, track bool) error
@@ -142,6 +146,11 @@ type GitBackend interface {
 	GitMergeBranch(ctx context.Context, root, ref string) error
 	GitAbortMerge(ctx context.Context, root string) error
 	GitMergeInProgress(ctx context.Context, root string) bool
+}
+
+// GitStagingBackend covers index staging/unstaging, hunk operations, discard,
+// committing, and remote fetch/pull/push synchronization.
+type GitStagingBackend interface {
 	GitStageFile(ctx context.Context, root string, f gitservice.File) error
 	GitUnstageFile(ctx context.Context, root string, f gitservice.File) error
 	GitStageAll(ctx context.Context, root string) error
@@ -154,6 +163,10 @@ type GitBackend interface {
 	GitFetch(ctx context.Context, root string) (string, error)
 	GitPull(ctx context.Context, root string) (string, error)
 	GitPush(ctx context.Context, root string, setUpstream bool) (string, error)
+}
+
+// GitHistoryBackend covers commit history, revision comparison, and stashes.
+type GitHistoryBackend interface {
 	GitLog(ctx context.Context, root, path string, limit int) ([]gitservice.Revision, error)
 	GitCommitFiles(ctx context.Context, root, hash string) ([]gitservice.CommitFile, error)
 	GitCompareRevision(ctx context.Context, root, hash string, file gitservice.CommitFile) (gitservice.Comparison, error)
@@ -162,6 +175,10 @@ type GitBackend interface {
 	GitStashPop(ctx context.Context, root, ref string) error
 	GitStashApply(ctx context.Context, root, ref string) error
 	GitStashDrop(ctx context.Context, root, ref string) error
+}
+
+// GitPRBackend covers pull request inspection, creation, review, and lifecycle operations.
+type GitPRBackend interface {
 	GitViewPullRequest(ctx context.Context, root string, number int) (*gitservice.PullRequest, error)
 	GitListPullRequestsWithOptions(ctx context.Context, root string, opts gitservice.PRListOptions) ([]gitservice.PRSummary, error)
 	GitPullRequestDiff(ctx context.Context, root string, number int) (string, error)
@@ -173,6 +190,10 @@ type GitBackend interface {
 	GitClosePullRequest(ctx context.Context, root string, number int) error
 	GitReopenPullRequest(ctx context.Context, root string, number int) error
 	GitOpenPullRequest(ctx context.Context, root string, number int) error
+}
+
+// GitIssueBackend covers issue inspection, creation, commenting, and lifecycle operations.
+type GitIssueBackend interface {
 	GitListIssues(ctx context.Context, root string, opts gitservice.IssueListOptions) ([]gitservice.IssueSummary, error)
 	GitViewIssue(ctx context.Context, root string, number int) (*gitservice.Issue, error)
 	GitCreateIssue(ctx context.Context, root string, opts gitservice.CreateIssueOptions) (string, error)
@@ -180,8 +201,24 @@ type GitBackend interface {
 	GitCloseIssue(ctx context.Context, root string, number int) error
 	GitReopenIssue(ctx context.Context, root string, number int) error
 	GitOpenIssue(ctx context.Context, root string, number int) error
+}
+
+// GitDiffBackend covers review baseline reads and single-file diff rendering.
+type GitDiffBackend interface {
 	GitReadReviewBase(ctx context.Context, root, relPath string, fromHEAD bool) (string, bool, error)
 	GitDiff(ctx context.Context, root string, f gitservice.File, staged bool) (string, error)
+}
+
+// GitBackend composes the focused git sub-interfaces for backward compatibility.
+// Callers that only need a subset should depend on the narrowest sub-interface.
+type GitBackend interface {
+	GitStatusBackend
+	GitBranchBackend
+	GitStagingBackend
+	GitHistoryBackend
+	GitPRBackend
+	GitIssueBackend
+	GitDiffBackend
 }
 
 // EnvBackend covers toolchain probing, diagnostics, and filesystem watching.

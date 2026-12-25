@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
 )
 
@@ -58,10 +58,10 @@ func (a *AgentController) launchMCPReconcile(cr *customBackendRunner, cfg config
 }
 
 // MCPStatus returns the latest live MCP server status snapshots for the active session.
-func (a *AgentController) MCPStatus() []tools.MCPServerStatus {
+func (a *AgentController) MCPStatus() []agentport.MCPServerStatus {
 	a.mu.RLock()
 	cr, _ := a.runner.(*customBackendRunner)
-	cached := append([]tools.MCPServerStatus(nil), a.mcpStatuses...)
+	cached := append([]agentport.MCPServerStatus(nil), a.mcpStatuses...)
 	a.mu.RUnlock()
 	if cr != nil && cr.sess != nil {
 		if ms, ok := cr.sess.(MCPSession); ok {

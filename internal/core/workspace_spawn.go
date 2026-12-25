@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/inbox"
@@ -198,7 +198,7 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		p.Agent.SetCommandPIDHook(func(pid int) func() {
 			return m.registerAgentCmdPID(pid, paneUID)
 		})
-		p.Agent.SetInboxHandler(func(ctx context.Context, req tools.InboxRequest) (string, error) {
+		p.Agent.SetInboxHandler(func(ctx context.Context, req agentport.InboxRequest) (string, error) {
 			agName := config.NativeAgentID
 			if snap := p.Agent.summary(); snap.AgentID != "" {
 				agName = snap.AgentID

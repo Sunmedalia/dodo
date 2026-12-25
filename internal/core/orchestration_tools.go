@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"dodo/internal/acp"
-	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	o "dodo/internal/orchestration"
 )
@@ -29,9 +28,9 @@ func envVarValue(env []string, key string) string {
 	return strings.TrimSpace(val)
 }
 
-func (m *WorkspaceManager) workerTools(uid string, env []string) []tools.Tool {
+func (m *WorkspaceManager) workerTools(uid string, env []string) []AgentHostTool {
 	dispatch := envVarValue(env, "DODO_DISPATCH_ID")
-	var list []tools.Tool
+	var list []AgentHostTool
 	add := func(name, op, desc string, read bool) {
 		list = append(list, workerTool{m, name, op, desc, uid, dispatch, read})
 	}
@@ -76,8 +75,8 @@ func (t workerTool) Schema() json.RawMessage {
 	}
 }
 
-func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.RawMessage) tools.ToolOutput {
-	fail := func(s string) tools.ToolOutput { return tools.ToolOutput{IsError: true, Text: s} }
+func (t workerTool) Execute(ctx context.Context, ec *HostToolContext, b json.RawMessage) HostToolOutput {
+	fail := func(s string) HostToolOutput { return HostToolOutput{IsError: true, Text: s} }
 	var in struct {
 		ID, Run, Agent, Spec, Worktree, Status, Summary, RequestID string
 		BaseCommit, TestCommand                                    string
@@ -88,11 +87,14 @@ func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.R
 		return fail(err.Error())
 	}
 	if !t.read {
-		if ec == nil || ec.Host == nil || ec.Host.ReadOnly() || !config.IsWritableMode(ec.Mode) {
+		if ec == nil || ec.ReadOnly || !config.IsWritableMode(ec.Mode) {
 			return fail("writable mode required")
 		}
 		if t.op != "worker.done" && t.op != "run.ack" && !ec.BypassPermissions {
-			perm, err := ec.Host.RequestPermission(ctx, acp.RequestPermissionParams{ToolCall: acp.ToolCallSummary{ToolCallID: o.ID("worker"), Title: t.name + " " + string(b), Kind: "execute"}, Options: []acp.PermissionOption{{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce}, {OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce}}})
+			if ec.RequestPermission == nil {
+				return fail("worker action denied")
+			}
+			perm, err := ec.RequestPermission(ctx, acp.RequestPermissionParams{ToolCall: acp.ToolCallSummary{ToolCallID: o.ID("worker"), Title: t.name + " " + string(b), Kind: "execute"}, Options: []acp.PermissionOption{{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce}, {OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce}}})
 			if err != nil || perm.Outcome.Outcome != acp.OutcomeSelected || perm.Outcome.OptionID != "allow_once" {
 				return fail("worker action denied")
 			}
@@ -131,7 +133,7 @@ func (t workerTool) Execute(ctx context.Context, ec *tools.ExecContext, b json.R
 		}
 		if !wait || len(out.Tasks) != 1 || o.Terminal(out.Tasks[0].Status) || out.Tasks[0].Status == "unknown" || out.Tasks[0].Status == "blocked" || time.Now().After(until) {
 			b, _ := json.Marshal(out)
-			return tools.ToolOutput{Text: string(b)}
+			return HostToolOutput{Text: string(b)}
 		}
 		select {
 		case <-ctx.Done():
