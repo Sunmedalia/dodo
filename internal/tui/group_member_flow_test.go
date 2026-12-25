@@ -183,7 +183,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 	defer app.Close()
 
 	// 1. Add member modal -> candidate list -> submit form -> AddGroupMember called.
-	app.openGroupAddMemberModal("g1")
+	app.modalCtrl.openGroupAddMemberModal("g1")
 	if app.modal == nil || !app.modal.Loading {
 		t.Fatalf("expected loading Add Agent modal, got %+v", app.modal)
 	}
@@ -213,7 +213,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 	mp.mu.Unlock()
 
 	// 2. Toggle admin modal via narrow GroupMemberPort.
-	app.openGroupAdminPickerModal(&groupPaneView{groupID: "g1"})
+	app.modalCtrl.openGroupAdminPickerModal(&groupPaneView{groupID: "g1"})
 	if app.modal == nil || len(app.modal.Items) != 1 {
 		t.Fatalf("expected Group Admins modal with 1 member, got %+v", app.modal)
 	}
@@ -228,7 +228,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 	mp.mu.Unlock()
 
 	// 3. Remove member confirms & delegates to RemoveGroupMemberByID.
-	app.confirmRemoveGroupMember("g1", "claude")
+	app.modalCtrl.confirmRemoveGroupMember("g1", "claude")
 	if app.modal == nil || len(app.modal.Items) < 2 {
 		t.Fatalf("expected confirm remove modal with Remove & Close option, got %+v", app.modal)
 	}
@@ -252,9 +252,9 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 			Failed: []group.WakeMemberFailure{{Alias: "codex", Error: "binary missing"}},
 		}, nil
 	}
-	app.wakeGroupMembers("g1", nil)
+	app.groupCtrl.wakeGroupMembers("g1", nil)
 	// Duplicate call while wake in flight is refused cleanly.
-	app.wakeGroupMembers("g1", nil)
+	app.groupCtrl.wakeGroupMembers("g1", nil)
 	if !strings.Contains(app.toast, "Already waking") {
 		t.Fatalf("expected already-waking guard toast, got %q", app.toast)
 	}
@@ -271,7 +271,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 	mp.hideManyFn = func(_ string, _ []string) (group.HideResult, error) {
 		return group.HideResult{Hidden: []string{"claude"}}, nil
 	}
-	app.hideGroupMembers("g1", []string{"claude"})
+	app.groupCtrl.hideGroupMembers("g1", []string{"claude"})
 	if gv.cacheValid {
 		t.Fatal("expected hideGroupMembers to invalidate groupPaneView cache")
 	}
@@ -282,7 +282,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 	mp.hideManyFn = func(_ string, _ []string) (group.HideResult, error) {
 		return group.HideResult{}, errors.New("group locked")
 	}
-	app.hideGroupMembers("g1", nil)
+	app.groupCtrl.hideGroupMembers("g1", nil)
 	if app.toastLevel != ToastError || !strings.Contains(app.toast, "Hide failed: group locked") {
 		t.Fatalf("expected hide error toast, got level=%v toast=%q", app.toastLevel, app.toast)
 	}
@@ -293,7 +293,7 @@ func TestGroupMemberManagementFlowWithStandaloneFake(t *testing.T) {
 		gotHidden = forceHidden
 		return group.Member{ID: "m1", GroupID: "g1", Alias: "claude", SessionResumed: true}, nil
 	}
-	app.reopenGroupMember(group.Member{ID: "m1", GroupID: "g1", Alias: "claude"}, false)
+	app.groupCtrl.reopenGroupMember(group.Member{ID: "m1", GroupID: "g1", Alias: "claude"}, false)
 	drainOnePost(t, app)
 	if gotHidden == nil || !*gotHidden {
 		t.Fatalf("expected forceHidden=true for background reopen, got %v", gotHidden)

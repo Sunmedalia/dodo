@@ -105,13 +105,13 @@ func TestFocusOutlineSegmentsAndModal(t *testing.T) {
 	if before != bottom.BodyRect {
 		t.Fatal("focus changed terminal content area")
 	}
-	a.openConfirmModal("Confirm", "Test", "Continue", func() {})
+	a.modalCtrl.openConfirmModal("Confirm", "Test", "Continue", func() {})
 	a.Draw()
 	check(top, a.styles.Border)
 	if _, st, _ := s.Get(a.modal.rect.X, a.modal.rect.Y); st != a.styles.BorderFocus {
 		t.Fatal("dialog does not own focus")
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.Draw()
 	check(top, a.styles.BorderFocus)
 }
@@ -182,7 +182,7 @@ func TestSinglePaneTabSplitButtonsStayAnchored(t *testing.T) {
 			if _, st, _ := s.Get(x+4, 0); st != a.styles.AccentPill {
 				t.Fatalf("width %d: pressed split button lost highlight", w)
 			}
-			a.dismissAllModals()
+			a.modalCtrl.dismissAllModals()
 		}
 	}
 }
@@ -202,7 +202,7 @@ func TestSinglePaneTerminalModeKeepsAgentBadge(t *testing.T) {
 		{"running", termModeLive, 0, "Running", ""},
 	} {
 		p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: tc.state})
-		a.termView(p.ID).mode = tc.mode
+		a.termUI.termView(p.ID).mode = tc.mode
 		p.ActiveTerminal().Scroll = tc.scroll
 		a.Draw()
 		top := screenRegionText(s, 0, 0, 120, 1)
@@ -242,7 +242,7 @@ func TestCompactTabMenuWithSplitButtons(t *testing.T) {
 		if a.modal == nil || len(a.modal.Items) != 2 {
 			t.Fatal("compact picker should list both tabs")
 		}
-		a.dismissAllModals()
+		a.modalCtrl.dismissAllModals()
 	}
 }
 

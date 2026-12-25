@@ -37,7 +37,8 @@ func matchGitHunkForLine(hunks []gitservice.Hunk, oneBasedLine int) (gitservice.
 	return gitservice.Hunk{}, false
 }
 
-func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.File) {
+func (c *diffController) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.File) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || rev == nil || f == nil || v.mutating {
 		return
@@ -58,7 +59,7 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 	if gf.Untracked() {
 		detail = "Permanently delete untracked file " + f.RelPath
 	}
-	a.openConfirmModal("Discard File Changes?", detail, "Discard "+f.RelPath, func() {
+	a.modalCtrl.openConfirmModal("Discard File Changes?", detail, "Discard "+f.RelPath, func() {
 		if v.mutating || rev.Reloading() {
 			a.Toast("Another Git operation is already running")
 			return
@@ -92,7 +93,8 @@ func (a *App) confirmDiscardFile(ws *core.Workspace, v *diffPaneView, f *review.
 	})
 }
 
-func (a *App) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target *review.File, hunkIdx int, action string) {
+func (c *diffController) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target *review.File, hunkIdx int, action string) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || rev == nil || target == nil || v == nil {
 		return
@@ -188,7 +190,8 @@ func (a *App) runReviewMutationAsync(ws *core.Workspace, v *diffPaneView, target
 	})
 }
 
-func (a *App) hasRefreshingDiff() bool {
+func (c *diffController) hasRefreshingDiff() bool {
+	a := c.a
 	for _, dv := range a.diffViews {
 		if dv != nil && (dv.refreshing || dv.mutating) {
 			return true
@@ -197,22 +200,24 @@ func (a *App) hasRefreshingDiff() bool {
 	return false
 }
 
-func (a *App) setWorkbenchTab(ws *core.Workspace, v *diffPaneView, tab gitWorkbenchTab) {
+func (c *diffController) setWorkbenchTab(ws *core.Workspace, v *diffPaneView, tab gitWorkbenchTab) {
+	a := c.a
 	if v == nil {
 		return
 	}
 	v.tab = tab
 	switch tab {
 	case gitTabHistory:
-		a.ensureGitHistory(ws, v)
+		a.gitCtrl.ensureGitHistory(ws, v)
 	case gitTabPRs:
-		a.ensurePR(ws, v)
+		a.gitCtrl.ensurePR(ws, v)
 	case gitTabIssues:
-		a.ensureIssues(ws, v)
+		a.gitCtrl.ensureIssues(ws, v)
 	}
 }
 
-func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
+func (c *diffController) handleDiffKey(e *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
 	ws := vs.WS
 	rev := workspaceReviewPort(ws)
@@ -228,13 +233,13 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 	// Route non-Changes tabs first.
 	switch v.tab {
 	case gitTabHistory:
-		a.handleGitHistoryKey(ws, v, e, name)
+		a.gitCtrl.handleGitHistoryKey(ws, v, e, name)
 		return
 	case gitTabPRs:
-		a.handlePRKey(ws, v, e, name)
+		a.gitCtrl.handlePRKey(ws, v, e, name)
 		return
 	case gitTabIssues:
-		a.handleIssuesKey(ws, v, e, name)
+		a.gitCtrl.handleIssuesKey(ws, v, e, name)
 		return
 	}
 
@@ -266,47 +271,47 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 		switch e.Str() {
 		case "1":
-			a.setWorkbenchTab(ws, v, gitTabChanges)
+			c.setWorkbenchTab(ws, v, gitTabChanges)
 			return
 		case "2":
-			a.setWorkbenchTab(ws, v, gitTabHistory)
+			c.setWorkbenchTab(ws, v, gitTabHistory)
 			return
 		case "3", "p":
-			a.setWorkbenchTab(ws, v, gitTabPRs)
+			c.setWorkbenchTab(ws, v, gitTabPRs)
 			return
 		case "4", "i":
-			a.setWorkbenchTab(ws, v, gitTabIssues)
+			c.setWorkbenchTab(ws, v, gitTabIssues)
 			return
 		case "[":
-			a.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+3)%4))
+			c.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+3)%4))
 			return
 		case "]":
-			a.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+1)%4))
+			c.setWorkbenchTab(ws, v, gitWorkbenchTab((int(v.tab)+1)%4))
 			return
 		case "/":
 			v.filterActive = true
 			v.filterInput.SetValue(v.filterQuery)
 			return
 		case "c":
-			a.openCommitModal(ws)
+			a.gitCtrl.openCommitModal(ws)
 			return
 		case "f":
-			a.runGitSyncOp(ws, "fetch")
+			a.gitCtrl.runGitSyncOp(ws, "fetch")
 			return
 		case "P":
-			a.runGitSyncOp(ws, "push")
+			a.gitCtrl.runGitSyncOp(ws, "push")
 			return
 		case "F":
-			a.runGitSyncOp(ws, "pull")
+			a.gitCtrl.runGitSyncOp(ws, "pull")
 			return
 		case "z":
-			a.openStashPushModal(ws)
+			a.gitCtrl.openStashPushModal(ws)
 			return
 		}
 	}
 
 	if name == "g" && e.Str() == "g" {
-		a.refreshDiffAsync(ws, v)
+		c.refreshDiffAsync(ws, v)
 		return
 	}
 	files := filterReviewFiles(rev.Files(), v.filterQuery)
@@ -435,7 +440,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 		}
 	case "n":
 		if e.Str() == "N" { // normalizeKey lowercases runes; N steps back
-			a.prevDiffHunk(v, files)
+			c.prevDiffHunk(v, files)
 			return
 		}
 		if v.fileIdx < len(files) && v.hunkIdx+1 < len(files[v.fileIdx].Hunks) {
@@ -450,7 +455,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			v.followHunk = true
 		}
 	case "shift+n":
-		a.prevDiffHunk(v, files)
+		c.prevDiffHunk(v, files)
 	case "o":
 		if v.fileIdx >= 0 && v.fileIdx < len(files) {
 			targetFile := files[v.fileIdx]
@@ -465,7 +470,7 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 				fv := a.filesView(fp.ID)
 				a.focus = FocusFiles
 				a.recordMRUFile(ws.Root, rel)
-				a.openFileAsync(fc, fp.ID, rel, func() {
+				a.filesCtrl.openFileAsync(fc, fp.ID, rel, func() {
 					fv.focusTree = false
 					fv.codeLine = targetLine
 					fv.codeScroll = max(0, targetLine-3)
@@ -491,22 +496,22 @@ func (a *App) handleDiffKey(e *tcell.EventKey, name string) {
 			}
 			return
 		case "s":
-			a.toggleStageFileAsync(ws, v, files[v.fileIdx])
+			c.toggleStageFileAsync(ws, v, files[v.fileIdx])
 			return
 		case "S":
-			a.stageHunkAsync(ws, v, files[v.fileIdx], v.hunkIdx)
+			c.stageHunkAsync(ws, v, files[v.fileIdx], v.hunkIdx)
 			return
 		case "x":
-			a.confirmDiscardFile(ws, v, files[v.fileIdx])
+			c.confirmDiscardFile(ws, v, files[v.fileIdx])
 			return
 		case "a", "A", "r", "R", "u":
-			a.runReviewMutationAsync(ws, v, files[v.fileIdx], v.hunkIdx, e.Str())
+			c.runReviewMutationAsync(ws, v, files[v.fileIdx], v.hunkIdx, e.Str())
 			return
 		}
 	}
 }
 
-func (a *App) prevDiffHunk(v *diffPaneView, files []*review.File) {
+func (c *diffController) prevDiffHunk(v *diffPaneView, files []*review.File) {
 	if len(files) == 0 {
 		return
 	}

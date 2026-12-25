@@ -10,7 +10,7 @@ import (
 func TestTaskDecisionModal(t *testing.T) {
 	for _, width := range []int{60, 140} {
 		a, screen, _, _ := newTestApp(t, width, 24)
-		a.openCommandPalette()
+		a.modalCtrl.openCommandPalette()
 		found := false
 		for _, item := range a.modal.Items {
 			if item.Label == "Tasks" {
@@ -20,12 +20,12 @@ func TestTaskDecisionModal(t *testing.T) {
 		if !found {
 			t.Fatal("Tasks missing from palette")
 		}
-		a.taskActions(&o.Run{ID: "test"}, &o.Task{ID: "api", Title: "API decision", Status: "blocked", Gates: []*o.Gate{{Question: "Which version?", Options: []string{"v1", "v2"}}}})
+		a.modalCtrl.taskActions(&o.Run{ID: "test"}, &o.Task{ID: "api", Title: "API decision", Status: "blocked", Gates: []*o.Gate{{Question: "Which version?", Options: []string{"v1", "v2"}}}})
 		a.Draw()
 		if !strings.Contains(screenText(screen), "API decision") || len(a.modal.Items) != 3 {
 			t.Fatal(screenText(screen))
 		}
-		a.runActions(&o.Run{
+		a.modalCtrl.runActions(&o.Run{
 			ID:          "run_1",
 			Title:       "Release check",
 			Status:      "running",

@@ -507,7 +507,7 @@ func TestGenerateREADMEScreenshots(t *testing.T) {
 		})
 		a.mgr.SwitchWorkspaceByID(1)
 		a.mgr.FocusKind(core.PaneAgent)
-		a.setSidebarMode(sidebarAgents)
+		a.groupCtrl.setSidebarMode(sidebarAgents)
 		a.Draw()
 		writeSVG(t, outDir, "sidebar-agents.svg", a, scr)
 	}
@@ -674,12 +674,12 @@ func TestGenerateREADMEScreenshots(t *testing.T) {
 		a.sidebarOpen = true
 		a.sidebarManual = true
 		a.sidebarWidth = 28
-		a.setSidebarMode(sidebarGroups)
+		a.groupCtrl.setSidebarMode(sidebarGroups)
 		a.groupList = sidebarGroupList{}
-		a.openGroupPaneWithID(g1.ID)
+		a.groupCtrl.openGroupPaneWithID(g1.ID)
 		if ws := a.mgr.ActiveWorkspace(); ws != nil {
 			if gp := ws.ActivePane(); gp != nil {
-				v := a.groupView(gp.ID)
+				v := a.groupCtrl.groupView(gp.ID)
 				v.railOpen = true
 				v.railManual = true
 			}

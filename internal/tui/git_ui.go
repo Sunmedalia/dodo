@@ -15,20 +15,21 @@ const ghTimeout = 20 * time.Second
 
 // openBranchModal lists the local branches of the active task's repository.
 // Selecting another branch asks before switching the task's checkout to it.
-func (a *App) openBranchModal() {
-	a.openBranchPicker(nil)
+func (c *gitController) openBranchModal() {
+	c.openBranchPicker(nil)
 }
 
-func (a *App) openBranchDropdown(anchor core.Rect) {
-	a.openBranchPicker(&anchor)
+func (c *gitController) openBranchDropdown(anchor core.Rect) {
+	c.openBranchPicker(&anchor)
 }
 
-func (a *App) openBranchPicker(anchor *core.Rect) {
-	ws := a.currentWorkspace()
-	if ws == nil {
+func (ctrl *gitController) openBranchPicker(anchor *core.Rect) {
+	a := ctrl.a
+	wsInfo := workspaceBranchSummary(a, a.currentWorkspace())
+	if wsInfo.WorkspaceID == 0 && wsInfo.Root == "" {
 		return
 	}
-	root, wsID := ws.Root, ws.ID
+	root, wsID := wsInfo.Root, wsInfo.WorkspaceID
 	backend := a.gitBranchPort()
 	var anchorCopy *core.Rect
 	if anchor != nil {
@@ -48,20 +49,20 @@ func (a *App) openBranchPicker(anchor *core.Rect) {
 			if a.branchPickerSeq != seq || a.modal != nil || a.formModal != nil {
 				return
 			}
-			curWS := a.workspaceQueryPort().ActiveWorkspace()
-			if curWS == nil || curWS.ID != wsID {
+			if curID, _ := wsListPort(a).ActiveWorkspaceTabID(); curID != wsID {
 				return
 			}
 			if err != nil {
 				a.Toast("Branches: " + err.Error())
 				return
 			}
-			a.showBranchPicker(wsID, root, branches, anchorCopy)
+			ctrl.showBranchPicker(wsID, root, branches, anchorCopy)
 		})
 	})
 }
 
-func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Branch, anchor *core.Rect) {
+func (c *gitController) showBranchPicker(wsID int, root string, branches []gitservice.Branch, anchor *core.Rect) {
+	a := c.a
 	var items []ModalItem
 	current := ""
 	for _, b := range branches {
@@ -86,14 +87,14 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 			badge = b.Upstream
 		}
 		items = append(items, ModalItem{Label: b.Name, Detail: detail, Badge: badge, Action: func() {
-			a.confirmSwitchBranch(wsID, root, b)
+			c.confirmSwitchBranch(wsID, root, b)
 		}})
 	}
 	if len(items) == 0 {
 		a.Toast("No local branches")
 		return
 	}
-	if current != "" && a.checkoutBranch(root, "") != current {
+	if current != "" && c.checkoutBranch(root, "") != current {
 		a.branchSyncPort().SetWorkspaceBranch(wsID, current)
 	}
 	// Keep the checked-out branch on top so the list opens on it.
@@ -107,32 +108,35 @@ func (a *App) showBranchPicker(wsID int, root string, branches []gitservice.Bran
 	// Append quick Git branch management actions at the bottom so existing index
 	// assumptions for local branches stay intact while exposing creation & workbench.
 	branchCount := len(items)
-	ws := a.currentWorkspace()
-	if ws != nil && ws.ID == wsID {
+	vs := a.currentView()
+	ws := vs.WS
+	if ws != nil && vs.WSID == wsID {
 		items = append(items,
 			ModalItem{
 				Label:  "+ New Branch…",
 				Detail: "Create a new branch from HEAD in " + root,
 				Badge:  "create",
-				Action: func() { a.openCreateBranchModal(ws, "") },
+				Action: func() { c.openCreateBranchModal(ws, "") },
 			},
 			ModalItem{
 				Label:  "Manage Branches & History…",
 				Detail: "Open the Git Workbench History/Branches tab",
 				Badge:  "workbench",
 				Action: func() {
-					a.openHistoryView()
-					if p := a.currentPane(); p != nil && p.Kind == core.PaneDiff {
-						v := a.diffView(p.ID)
-						v.histSub = historySubBranches
-						a.ensureGitHistory(ws, v)
+					c.openHistoryView()
+					if vs := a.currentView(); vs.ActivePaneID > 0 {
+						if sum, ok := paneQueryPort(a).PaneSummary(vs.ActivePaneID); ok && sum.Kind == core.PaneDiff {
+							v := a.diffView(vs.ActivePaneID)
+							v.histSub = historySubBranches
+							c.ensureGitHistory(ws, v)
+						}
 					}
 				},
 			},
 		)
 	}
 	title := fmt.Sprintf("Local Branches (%d)", branchCount)
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Filter branches…",
 		Hint:        "On " + fallback(current, "detached HEAD") + " · Enter switches · Esc closes",
@@ -174,18 +178,24 @@ func branchSwitchMessage(target, branch string, issues int, err error) string {
 }
 
 // checkoutBranch returns the branch recorded for a task on root, or def.
-func (a *App) checkoutBranch(root, def string) string {
-	for _, ws := range a.workspaceQueryPort().Workspaces() {
-		if ws.Root == root {
-			return fallback(a.workspaceQueryPort().WorkspaceBranch(ws), def)
+func (c *gitController) checkoutBranch(root, def string) string {
+	a := c.a
+	q := wsListPort(a)
+	if q == nil {
+		return def
+	}
+	for _, st := range q.WorkspaceStatuses() {
+		if sum := q.BranchSummary(st.WorkspaceID); sum.Root == root {
+			return fallback(sum.Branch, def)
 		}
 	}
 	return def
 }
 
 // reviewIssueCount counts files left out of the Diff review of the active task on root.
-func (a *App) reviewIssueCount(root string) int {
-	if ws := a.currentWorkspace(); ws != nil && ws.Root == root {
+func (c *gitController) reviewIssueCount(root string) int {
+	a := c.a
+	if ws := a.currentWorkspace(); ws != nil && workspaceRootOf(a, ws) == root {
 		if rev := workspaceReviewPort(ws); rev != nil {
 			return len(rev.Issues())
 		}
@@ -193,8 +203,8 @@ func (a *App) reviewIssueCount(root string) int {
 	return 0
 }
 
-func (a *App) hasLoadingPR() bool {
-	for _, st := range a.prStates {
+func (c *gitController) hasLoadingPR() bool {
+	for _, st := range c.prStates {
 		if st == nil {
 			continue
 		}
@@ -214,7 +224,7 @@ func (a *App) hasLoadingPR() bool {
 			}
 		}
 	}
-	return a.hasLoadingIssues() || a.hasLoadingHistory()
+	return c.hasLoadingIssues() || c.hasLoadingHistory()
 }
 
 func fallback(s, def string) string {
@@ -224,7 +234,8 @@ func fallback(s, def string) string {
 	return s
 }
 
-func (a *App) confirmSwitchBranch(wsID int, root string, b gitservice.Branch) {
+func (c *gitController) confirmSwitchBranch(wsID int, root string, b gitservice.Branch) {
+	a := c.a
 	if b.Current {
 		a.Toast("Already on " + b.Name)
 		return
@@ -234,7 +245,7 @@ func (a *App) confirmSwitchBranch(wsID int, root string, b gitservice.Branch) {
 		return
 	}
 	name := b.Name
-	a.openConfirmModal("Switch Branch", "git switch "+name+" in "+root, "Switch to "+name, func() {
+	a.modalCtrl.openConfirmModal("Switch Branch", "git switch "+name+" in "+root, "Switch to "+name, func() {
 		// Freeze every task's review on this checkout before HEAD moves.
 		finish, err := a.branchSyncPort().BeginBranchSwitch(root)
 		if err != nil {
@@ -249,9 +260,9 @@ func (a *App) confirmSwitchBranch(wsID int, root string, b gitservice.Branch) {
 				return
 			}
 			a.Post(func() {
-				a.invalidatePRDetails(root)
-				a.invalidateHistoryState(root)
-				a.Toast(branchSwitchMessage(name, a.checkoutBranch(root, name), a.reviewIssueCount(root), err))
+				c.invalidatePRDetails(root)
+				c.invalidateHistoryState(root)
+				a.Toast(branchSwitchMessage(name, c.checkoutBranch(root, name), c.reviewIssueCount(root), err))
 			})
 		})
 	})
@@ -320,18 +331,18 @@ func prKey(number int, branch string) string {
 	return "branch:" + branch
 }
 
-func (a *App) prStateFor(root string) *prState {
-	if a.prStates == nil {
-		a.prStates = map[string]*prState{}
+func (c *gitController) prStateFor(root string) *prState {
+	if c.prStates == nil {
+		c.prStates = map[string]*prState{}
 	}
-	st := a.prStates[root]
+	st := c.prStates[root]
 	if st == nil {
 		st = &prState{
 			details: map[string]*prDetail{},
 			diffs:   map[int]*prDiffCache{},
 			lists:   map[gitservice.PRState]*prListCache{},
 		}
-		a.prStates[root] = st
+		c.prStates[root] = st
 	}
 	return st
 }
@@ -349,43 +360,46 @@ func (st *prState) listFor(state gitservice.PRState) *prListCache {
 	return lc
 }
 
-func (a *App) nextPRSeq() uint64 {
-	a.prSeq++
-	return a.prSeq
+func (c *gitController) nextPRSeq() uint64 {
+	c.prSeq++
+	return c.prSeq
 }
 
 // invalidatePRDetails drops cached PR details & diffs for root (e.g. after branch switch or comment).
-func (a *App) invalidatePRDetails(root string) {
-	if st := a.prStates[root]; st != nil {
+func (c *gitController) invalidatePRDetails(root string) {
+	if st := c.prStates[root]; st != nil {
 		st.details = map[string]*prDetail{}
 		st.diffs = map[int]*prDiffCache{}
 	}
 }
 
 // invalidateAllPRState drops cached PR details, diffs, and all state lists (e.g. after create/merge/close).
-func (a *App) invalidateAllPRState(root string) {
-	if st := a.prStates[root]; st != nil {
+func (c *gitController) invalidateAllPRState(root string) {
+	if st := c.prStates[root]; st != nil {
 		st.details = map[string]*prDetail{}
 		st.diffs = map[int]*prDiffCache{}
 		st.lists = map[gitservice.PRState]*prListCache{}
 	}
 }
 
-func (a *App) prSelection(ws *core.Workspace, v *diffPaneView) (string, *prDetail) {
-	key := prKey(v.prNumber, a.workspaceQueryPort().WorkspaceBranch(ws))
-	return key, a.prStateFor(ws.Root).details[key]
+func (c *gitController) prSelection(ws *core.Workspace, v *diffPaneView) (string, *prDetail) {
+	a := c.a
+	key := prKey(v.prNumber, wsListPort(a).WorkspaceBranch(ws))
+	return key, c.prStateFor(workspaceRootOf(a, ws)).details[key]
 }
 
-func (a *App) ensurePR(ws *core.Workspace, v *diffPaneView) {
+func (c *gitController) ensurePR(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
 	if ws == nil || v == nil {
 		return
 	}
-	st := a.prStateFor(ws.Root)
+	root := workspaceRootOf(a, ws)
+	st := c.prStateFor(root)
 	state := gitservice.NormalizePRState(v.prState)
 	v.prState = state
 	lc := st.listFor(state)
 	if (!lc.fetched && !lc.loading) || (lc.search != v.prSearchQuery && !lc.loading) {
-		a.fetchPRListState(ws.Root, state, lc.limit, v.prSearchQuery)
+		c.fetchPRListState(root, state, lc.limit, v.prSearchQuery)
 	}
 	if v.prAutoSelectFirst && lc.fetched {
 		v.prAutoSelectFirst = false
@@ -397,14 +411,15 @@ func (a *App) ensurePR(ws *core.Workspace, v *diffPaneView) {
 			v.prRowsCacheValid = false
 		}
 	}
-	if key, d := a.prSelection(ws, v); d == nil {
-		a.fetchPRDetail(ws.Root, key, v.prNumber)
+	if key, d := c.prSelection(ws, v); d == nil {
+		c.fetchPRDetail(root, key, v.prNumber)
 	}
 }
 
-func (a *App) fetchPRDetail(root, key string, number int) {
-	st := a.prStateFor(root)
-	d := &prDetail{seq: a.nextPRSeq(), loading: true}
+func (c *gitController) fetchPRDetail(root, key string, number int) {
+	a := c.a
+	st := c.prStateFor(root)
+	d := &prDetail{seq: c.nextPRSeq(), loading: true}
 	st.details[key] = d
 	seq := d.seq
 	backend := a.gitPRPort()
@@ -416,7 +431,7 @@ func (a *App) fetchPRDetail(root, key string, number int) {
 			return
 		}
 		a.Post(func() {
-			cur := a.prStateFor(root).details[key]
+			cur := c.prStateFor(root).details[key]
 			if cur == nil || cur.seq != seq {
 				return
 			}
@@ -425,11 +440,12 @@ func (a *App) fetchPRDetail(root, key string, number int) {
 	})
 }
 
-func (a *App) fetchPRListState(root string, state gitservice.PRState, limit int, search string) {
+func (c *gitController) fetchPRListState(root string, state gitservice.PRState, limit int, search string) {
+	a := c.a
 	state = gitservice.NormalizePRState(state)
-	st := a.prStateFor(root)
+	st := c.prStateFor(root)
 	lc := st.listFor(state)
-	lc.seq = a.nextPRSeq()
+	lc.seq = c.nextPRSeq()
 	lc.loading = true
 	lc.limit = limit
 	lc.search = search
@@ -447,7 +463,7 @@ func (a *App) fetchPRListState(root string, state gitservice.PRState, limit int,
 			return
 		}
 		a.Post(func() {
-			cur := a.prStateFor(root).listFor(state)
+			cur := c.prStateFor(root).listFor(state)
 			if cur.seq != seq {
 				return
 			}
@@ -457,12 +473,13 @@ func (a *App) fetchPRListState(root string, state gitservice.PRState, limit int,
 	})
 }
 
-func (a *App) ensurePRDiff(root string, number int) *prDiffCache {
-	st := a.prStateFor(root)
+func (c *gitController) ensurePRDiff(root string, number int) *prDiffCache {
+	a := c.a
+	st := c.prStateFor(root)
 	if df, ok := st.diffs[number]; ok {
 		return df
 	}
-	df := &prDiffCache{seq: a.nextPRSeq(), loading: true}
+	df := &prDiffCache{seq: c.nextPRSeq(), loading: true}
 	st.diffs[number] = df
 	seq := df.seq
 	backend := a.gitPRPort()
@@ -478,7 +495,7 @@ func (a *App) ensurePRDiff(root string, number int) *prDiffCache {
 			return
 		}
 		a.Post(func() {
-			cur := a.prStateFor(root).diffs[number]
+			cur := c.prStateFor(root).diffs[number]
 			if cur == nil || cur.seq != seq {
 				return
 			}
@@ -491,28 +508,31 @@ func (a *App) ensurePRDiff(root string, number int) *prDiffCache {
 	return df
 }
 
-func (a *App) refreshPR(ws *core.Workspace, v *diffPaneView) {
+func (c *gitController) refreshPR(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
+	root := workspaceRootOf(a, ws)
 	state := gitservice.NormalizePRState(v.prState)
-	key, d := a.prSelection(ws, v)
+	key, d := c.prSelection(ws, v)
 	if d != nil && d.pr != nil {
-		delete(a.prStateFor(ws.Root).diffs, d.pr.Number)
+		delete(c.prStateFor(root).diffs, d.pr.Number)
 	}
-	a.fetchPRDetail(ws.Root, key, v.prNumber)
-	lc := a.prStateFor(ws.Root).listFor(state)
-	a.fetchPRListState(ws.Root, state, lc.limit, v.prSearchQuery)
+	c.fetchPRDetail(root, key, v.prNumber)
+	lc := c.prStateFor(root).listFor(state)
+	c.fetchPRListState(root, state, lc.limit, v.prSearchQuery)
 }
 
-func (a *App) selectPR(ws *core.Workspace, v *diffPaneView, number int) {
+func (c *gitController) selectPR(ws *core.Workspace, v *diffPaneView, number int) {
 	v.prNumber = number
 	v.prScroll = 0
 	v.prDiffFileIdx = 0
 	v.prDiffScroll = 0
 	v.prRowsCacheValid = false
-	a.ensurePR(ws, v)
+	c.ensurePR(ws, v)
 }
 
 // openPRView focuses the Diff pane and switches it to the PRs tab.
-func (a *App) openPRView() {
+func (c *gitController) openPRView() {
+	a := c.a
 	p := a.focusKind(core.PaneDiff)
 	ws := a.currentWorkspace()
 	if p == nil || ws == nil {
@@ -520,11 +540,12 @@ func (a *App) openPRView() {
 	}
 	a.SyncFocusWithActivePane()
 	v := a.diffView(p.ID)
-	a.setWorkbenchTab(ws, v, gitTabPRs)
+	a.diffCtrl.setWorkbenchTab(ws, v, gitTabPRs)
 }
 
 // drawDiffTabs draws the 4-Tab Git Workbench switcher on the first inner row.
-func (a *App) drawDiffTabs(ws *core.Workspace, r core.Rect, v *diffPaneView, changes int) {
+func (c *gitController) drawDiffTabs(ws *core.Workspace, r core.Rect, v *diffPaneView, changes int) {
+	a := c.a
 	a.fill(core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.styles.Surface)
 	x := r.X
 	tab := func(label string, active bool, onClick func()) {
@@ -545,24 +566,24 @@ func (a *App) drawDiffTabs(ws *core.Workspace, r core.Rect, v *diffPaneView, cha
 		changesLbl = fmt.Sprintf(" Changes %d ", changes)
 	}
 	tab(changesLbl, v.tab == gitTabChanges, func() {
-		a.setWorkbenchTab(ws, v, gitTabChanges)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 	})
 	tab(" History ", v.tab == gitTabHistory, func() {
-		a.setWorkbenchTab(ws, v, gitTabHistory)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabHistory)
 	})
 	prLbl := " PRs "
-	if _, d := a.prSelection(ws, v); d != nil && d.pr != nil {
+	if _, d := c.prSelection(ws, v); d != nil && d.pr != nil {
 		prLbl = fmt.Sprintf(" PR #%d ", d.pr.Number)
 	}
 	tab(prLbl, v.tab == gitTabPRs, func() {
-		a.setWorkbenchTab(ws, v, gitTabPRs)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabPRs)
 	})
 	issueLbl := " Issues "
 	if v.issueNumber > 0 {
 		issueLbl = fmt.Sprintf(" Issue #%d ", v.issueNumber)
 	}
 	tab(issueLbl, v.tab == gitTabIssues, func() {
-		a.setWorkbenchTab(ws, v, gitTabIssues)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabIssues)
 	})
 
 	if rest := r.X + r.W - x; rest > 6 {
@@ -591,13 +612,14 @@ var prStateTabs = []struct {
 	{gitservice.PRStateAll, "All"},
 }
 
-func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool) {
+func (c *gitController) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool) {
+	a := c.a
 	a.fill(r, a.styles.Base)
 	if r.W < 10 || r.H < 4 {
 		return
 	}
-	a.ensurePR(ws, v)
-	st := a.prStateFor(ws.Root)
+	c.ensurePR(ws, v)
+	st := c.prStateFor(workspaceRootOf(a, ws))
 	curState := gitservice.NormalizePRState(v.prState)
 	lc := st.listFor(curState)
 
@@ -618,7 +640,7 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 		}
 		w := a.drawPill(x, r.Y, lbl, ps)
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() {
-			a.switchPRStateFilter(ws, v, stItem)
+			c.switchPRStateFilter(ws, v, stItem)
 		})
 		x += w + 1
 	}
@@ -629,7 +651,7 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 		rx -= nw
 		a.drawPill(rx, r.Y, newPRLbl, a.styles.Surface.Foreground(a.palette.Success))
 		a.registerClick(core.Rect{X: rx, Y: r.Y, W: nw, H: 1}, func() {
-			a.openCreatePRModal(ws)
+			c.openCreatePRModal(ws)
 		})
 		rx--
 	}
@@ -662,28 +684,28 @@ func (a *App) drawPRView(ws *core.Workspace, r core.Rect, v *diffPaneView, focus
 		if body.H >= 14 {
 			listH := min(9, max(4, body.H/3))
 			listR := core.Rect{X: body.X, Y: body.Y, W: body.W, H: listH}
-			a.drawPRListPanel(ws, listR, lc, v, focused && v.prFocusList)
+			c.drawPRListPanel(ws, listR, lc, v, focused && v.prFocusList)
 			g := a.glyphs()
 			a.put(body.X, body.Y+listH, body.W, strings.Repeat(g.h, body.W), a.styles.Border)
 			detailR := core.Rect{X: body.X, Y: body.Y + listH + 1, W: body.W, H: max(0, body.H-listH-1)}
-			a.drawPRDetailPanel(ws, detailR, v, focused && !v.prFocusList, false)
+			c.drawPRDetailPanel(ws, detailR, v, focused && !v.prFocusList, false)
 			return
 		}
 		if v.prFocusList {
-			a.drawPRListPanel(ws, body, lc, v, focused)
+			c.drawPRListPanel(ws, body, lc, v, focused)
 			return
 		}
-		a.drawPRDetailPanel(ws, body, v, focused, true)
+		c.drawPRDetailPanel(ws, body, v, focused, true)
 		return
 	}
 
 	listW := min(46, max(28, body.W*38/100))
 	listR := core.Rect{X: body.X, Y: body.Y, W: listW, H: body.H}
-	a.drawPRListPanel(ws, listR, lc, v, focused && v.prFocusList)
+	c.drawPRListPanel(ws, listR, lc, v, focused && v.prFocusList)
 	g := a.glyphs()
 	for y := body.Y; y < body.Y+body.H; y++ {
 		a.put(body.X+listW, y, 1, g.v, a.styles.Border)
 	}
 	detailR := core.Rect{X: body.X + listW + 1, Y: body.Y, W: body.W - listW - 1, H: body.H}
-	a.drawPRDetailPanel(ws, detailR, v, focused && !v.prFocusList, false)
+	c.drawPRDetailPanel(ws, detailR, v, focused && !v.prFocusList, false)
 }

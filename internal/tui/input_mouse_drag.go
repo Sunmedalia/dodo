@@ -30,7 +30,7 @@ func (a *App) handleActiveMouseDrag(x, y int, btns, prevBtns tcell.ButtonMask, m
 				a.SyncFocusWithActivePane()
 			}
 			if a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects {
-				a.dismissAllModals()
+				a.modalCtrl.dismissAllModals()
 				changed = true
 			}
 			return true, changed
@@ -310,7 +310,7 @@ func (a *App) handleActiveMouseDrag(x, y int, btns, prevBtns tcell.ButtonMask, m
 // visible floating popup overlay is active. Returns (handled, dirty).
 func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns tcell.ButtonMask, mods tcell.ModMask, pressed bool) (bool, bool) {
 	if a.formModal != nil {
-		return true, a.handleFormModalMouse(e, pressed)
+		return true, a.gitCtrl.handleFormModalMouse(e, pressed)
 	}
 	if m := a.modal; m != nil {
 		if btns&tcell.WheelUp != 0 {
@@ -357,10 +357,10 @@ func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns t
 		if pressed {
 			if !m.rect.Contains(x, y) {
 				if m.formOwner != nil {
-					a.closeModalOrBack()
+					a.modalCtrl.closeModalOrBack()
 					return true, true
 				}
-				a.dismissAllModals()
+				a.modalCtrl.dismissAllModals()
 				return true, true
 			}
 			if m.mouseSelect && m.itemRect.Contains(x, y) {
@@ -370,10 +370,10 @@ func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns t
 				}
 				for _, b := range m.Visible[idx].buttons {
 					if b.rect.Contains(x, y) {
-						return true, a.activateModalAction(b.action)
+						return true, a.modalCtrl.activateModalAction(b.action)
 					}
 				}
-				a.activateModalItem(idx)
+				a.modalCtrl.activateModalItem(idx)
 				return true, true
 			}
 		}
@@ -405,12 +405,12 @@ func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns t
 				}
 			}
 			if fp.Rect.Contains(x, y) && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
-				v := a.termView(fp.ID)
+				v := a.termUI.termView(fp.ID)
 				if tab := paneTerminalPort(fp); tab != nil && v.lastInnerRect.Contains(x, y) {
 					col := x - v.lastInnerRect.X
 					row := y - v.lastInnerRect.Y
 					if linkURL := tab.HyperlinkAt(col, row); linkURL != "" {
-						a.openTerminalURL(linkURL)
+						a.termUI.openTerminalURL(linkURL)
 						return true, true
 					}
 				}

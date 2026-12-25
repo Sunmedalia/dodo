@@ -163,7 +163,8 @@ func (f groupTimelineFilter) next() groupTimelineFilter {
 	}
 }
 
-func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows []groupMemberRow, membersRect core.Rect, paneW int) {
+func (ctrl *groupController) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows []groupMemberRow, membersRect core.Rect, paneW int) {
+	a := ctrl.a
 	a.fill(r, a.styles.Surface)
 	base := a.styles.Surface
 	muted := base.Foreground(a.palette.Muted)
@@ -211,7 +212,7 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 			a.put(tx, r.Y, tw, toggleLabel, toggleSt)
 			tRect := core.Rect{X: tx, Y: r.Y, W: tw, H: 1}
 			a.registerClick(tRect, func() { toggleGroupRail(v) })
-			a.registerRightClick(tRect, func() { a.openGroupMembers(g.ID) })
+			a.registerRightClick(tRect, func() { ctrl.openGroupMembers(g.ID) })
 			end = tx - 1
 		}
 		if membersRect.H == 0 {
@@ -230,7 +231,7 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 				if end-x >= ww+10 {
 					wx := end - ww
 					a.put(wx, r.Y, ww, wLabel, base.Foreground(a.palette.Accent).Bold(true))
-					a.registerClick(core.Rect{X: wx, Y: r.Y, W: ww, H: 1}, func() { a.wakeGroupMembers(g.ID, nil) })
+					a.registerClick(core.Rect{X: wx, Y: r.Y, W: ww, H: 1}, func() { ctrl.wakeGroupMembers(g.ID, nil) })
 					end = wx - 1
 				}
 			}
@@ -240,7 +241,7 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 				if end-x >= hw+10 {
 					hx := end - hw
 					a.put(hx, r.Y, hw, hLabel, base.Foreground(a.palette.Info).Bold(true))
-					a.registerClick(core.Rect{X: hx, Y: r.Y, W: hw, H: 1}, func() { a.hideGroupMembers(g.ID, nil) })
+					a.registerClick(core.Rect{X: hx, Y: r.Y, W: hw, H: 1}, func() { ctrl.hideGroupMembers(g.ID, nil) })
 					end = hx - 1
 				}
 			}
@@ -256,7 +257,7 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 			dx := end - len(dLabel)
 			a.put(dx, r.Y, len(dLabel), dLabel, base.Foreground(a.palette.Success).Bold(true))
 			a.registerClick(core.Rect{X: dx, Y: r.Y, W: len(dLabel), H: 1}, func() {
-				a.openGroupDecisionsModal(v)
+				a.modalCtrl.openGroupDecisionsModal(v)
 			})
 			end = dx - 2
 		}
@@ -309,11 +310,11 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 					v.scrollLines = 0
 				})
 				a.registerRightClick(scopeRect, func() {
-					a.openGroupRoundPickerModal(v)
+					a.modalCtrl.openGroupRoundPickerModal(v)
 				})
 			} else {
 				a.registerClick(scopeRect, func() {
-					a.openGroupRoundPickerModal(v)
+					a.modalCtrl.openGroupRoundPickerModal(v)
 				})
 			}
 		}
@@ -424,7 +425,7 @@ func (a *App) drawGroupScope(r core.Rect, v *groupPaneView, g group.Group, rows 
 		mx := end - len(mode)
 		a.put(mx, r.Y, len(mode), mode, muted)
 		a.registerClick(core.Rect{X: mx, Y: r.Y, W: len(mode), H: 1}, func() {
-			a.openGroupPolicyModal(g.ID)
+			a.modalCtrl.openGroupPolicyModal(g.ID)
 		})
 	}
 }
@@ -458,7 +459,8 @@ func roundElapsedDuration(r *group.Round, now time.Time) time.Duration {
 	return end.Sub(start).Truncate(time.Second)
 }
 
-func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
+func (c *groupController) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
+	a := c.a
 	a.fill(r, a.styles.WarningPill)
 	var rounds []string
 	seen := make(map[int64]bool)
@@ -479,7 +481,7 @@ func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
 					v.scrollLines = 0
 				}})
 			}
-			a.openModal(&Modal{mouseSelect: true, Title: "Paused rounds", Items: items, Hint: "Enter focus   Esc cancel"})
+			a.modalCtrl.openModal(&Modal{mouseSelect: true, Title: "Paused rounds", Items: items, Hint: "Enter focus   Esc cancel"})
 		})
 		return
 	}
@@ -504,5 +506,5 @@ func (a *App) drawGroupPause(r core.Rect, g group.Group, v *groupPaneView) {
 	}
 	a.put(r.X+1, r.Y, w-len(btn)-1, a.fit(label, w-len(btn)-1), a.styles.WarningPill)
 	a.put(bx, r.Y, len(btn), btn, a.styles.Selection.Bold(true))
-	a.registerClick(core.Rect{X: bx, Y: r.Y, W: len(btn), H: 1}, func() { a.groupContinue(g.ID, ref, group.DefaultMaxHops) })
+	a.registerClick(core.Rect{X: bx, Y: r.Y, W: len(btn), H: 1}, func() { c.groupContinue(g.ID, ref, group.DefaultMaxHops) })
 }

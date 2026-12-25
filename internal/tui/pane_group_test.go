@@ -44,7 +44,7 @@ func TestGroupOpenKeybindingAndDraw(t *testing.T) {
 	if ap == nil || ap.Kind != core.PaneGroup || app.focus != FocusGroupInput {
 		t.Fatalf("expected Alt+G to open PaneGroup with FocusGroupInput, got pane=%+v focus=%v", ap, app.focus)
 	}
-	gv := app.groupView(ap.ID)
+	gv := app.groupCtrl.groupView(ap.ID)
 	if gv.groupID == "" {
 		t.Fatal("expected default group to be auto-created and bound")
 	}
@@ -75,7 +75,7 @@ func TestGroupOpenKeybindingAndDraw(t *testing.T) {
 
 	gv.input = []rune("@")
 	gv.cursor = 1
-	app.updateGroupAutocomplete(ws, ap, gv)
+	app.groupCtrl.updateGroupAutocomplete(ws, ap, gv)
 	if gv.acMode != "@" || len(gv.acItems) < 2 {
 		t.Fatalf("expected @ autocomplete items, got mode=%q items=%+v", gv.acMode, gv.acItems)
 	}
@@ -86,7 +86,7 @@ func TestGroupOpenKeybindingAndDraw(t *testing.T) {
 	// Query with '/' switches straight to file completion.
 	gv.input = []rune("@mux/")
 	gv.cursor = len(gv.input)
-	app.updateGroupAutocomplete(ws, ap, gv)
+	app.groupCtrl.updateGroupAutocomplete(ws, ap, gv)
 	for _, it := range gv.acItems {
 		if !it.isFile {
 			t.Fatalf("expected file-only items for path query, got %+v", it)
@@ -96,13 +96,13 @@ func TestGroupOpenKeybindingAndDraw(t *testing.T) {
 	// Slash command autocomplete.
 	gv.input = []rune("/pol")
 	gv.cursor = len(gv.input)
-	app.updateGroupAutocomplete(ws, ap, gv)
+	app.groupCtrl.updateGroupAutocomplete(ws, ap, gv)
 	if gv.acMode != "/" || len(gv.acItems) == 0 || !strings.HasPrefix(gv.acItems[0].insert, "/policy") {
 		t.Fatalf("expected /policy autocomplete, got mode=%q items=%+v", gv.acMode, gv.acItems)
 	}
 
 	// Test /topic and /continue slash commands.
-	app.handleGroupSlashCmd(ap, gv, "/topic", "Architecture review")
+	app.groupCtrl.handleGroupSlashCmd(ap, gv, "/topic", "Architecture review")
 	eng, _ := mgr.GroupEngine()
 	g, _ := eng.Store().GetGroup(gv.groupID)
 	if g.Topic != "Architecture review" {
@@ -110,7 +110,7 @@ func TestGroupOpenKeybindingAndDraw(t *testing.T) {
 	}
 
 	// Clicking jump to member focuses the underlying pane.
-	if !app.focusPaneByUID(agentPane.UID) {
+	if !app.groupCtrl.focusPaneByUID(agentPane.UID) {
 		t.Fatal("expected focusPaneByUID to return true")
 	}
 	if ws.ActivePane() == nil || ws.ActivePane().ID != agentPane.ID {
@@ -123,12 +123,12 @@ func TestGroupSimulationScreenRender(t *testing.T) {
 	mgr := app.mgr
 	ws := mgr.ActiveWorkspace()
 	agentPane := ws.ActivePane()
-	app.openGroupPane()
+	app.groupCtrl.openGroupPane()
 	ap := ws.ActivePane()
 	if ap == nil || ap.Kind != core.PaneGroup {
 		t.Fatalf("expected PaneGroup active, got %+v", ap)
 	}
-	gv := app.groupView(ap.ID)
+	gv := app.groupCtrl.groupView(ap.ID)
 	if _, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
 		Group:  gv.groupID,
 		Pane:   agentPane.UID,
@@ -148,7 +148,7 @@ func TestGroupSimulationScreenRender(t *testing.T) {
 	// Trigger @ autocomplete popup during render.
 	gv.input = []rune("@")
 	gv.cursor = 1
-	app.updateGroupAutocomplete(ws, ap, gv)
+	app.groupCtrl.updateGroupAutocomplete(ws, ap, gv)
 
 	app.Draw()
 	txt := screenText(scr)
@@ -161,28 +161,28 @@ func TestGroupSimulationScreenRender(t *testing.T) {
 
 func TestGroupSlashDecisionSupersede(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := m.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := m.GroupEngine()
 	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "kickoff"}); err != nil {
 		t.Fatal(err)
 	}
-	a.handleGroupSlashCmd(p, v, "/decision", "Initial DB choice")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/decision", "Initial DB choice")
 	decs1, err := e.Store().ListDecisions(v.groupID, 0, 10)
 	if err != nil || len(decs1) != 1 {
 		t.Fatalf("expected 1 decision, got %+v err=%v", decs1, err)
 	}
 
 	// Invalid --supersede must fail before posting an orphan decision.
-	a.handleGroupSlashCmd(p, v, "/decision", "--supersede #999 Broken choice")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/decision", "--supersede #999 Broken choice")
 	decsAfterBad, err := e.Store().ListDecisionsWithOptions(v.groupID, 0, 10, true)
 	if err != nil || len(decsAfterBad) != 1 {
 		t.Fatalf("expected invalid /decision --supersede not to post orphan decision, got %+v err=%v", decsAfterBad, err)
 	}
 
 	// Valid --supersede supersedes initial decision.
-	a.handleGroupSlashCmd(p, v, "/decision", "--supersede #2 Final WAL choice")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/decision", "--supersede #2 Final WAL choice")
 	active, err := e.Store().ListDecisions(v.groupID, 0, 10)
 	if err != nil || len(active) != 1 || active[0].Body != "Final WAL choice" {
 		t.Fatalf("expected only Final WAL choice active, got %+v err=%v", active, err)

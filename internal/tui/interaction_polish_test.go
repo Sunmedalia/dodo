@@ -49,7 +49,7 @@ func TestFuzzySearchScoringMRUAndModalMouseSelect(t *testing.T) {
 	}
 
 	// Open Quick Open modal: beta.go must float to top, mouseSelect must be true.
-	app.openQuickOpenModal()
+	app.modalCtrl.openQuickOpenModal()
 	if app.modal == nil || !app.modal.mouseSelect {
 		t.Fatal("expected Quick Open modal to have mouseSelect: true")
 	}
@@ -67,11 +67,11 @@ func TestFuzzySearchScoringMRUAndModalMouseSelect(t *testing.T) {
 	}
 
 	// New Workspace modal must also have mouseSelect: true.
-	app.openNewWorkspaceModal()
+	app.modalCtrl.openNewWorkspaceModal()
 	if app.modal == nil || !app.modal.mouseSelect {
 		t.Fatal("expected New Workspace modal to have mouseSelect: true")
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 }
 
 func TestAgentAutocompleteMouseAndNoExactMatchMasking(t *testing.T) {
@@ -134,7 +134,7 @@ func TestUnifiedTextInputGraphemeClusterSafety(t *testing.T) {
 
 	// Modal inherits grapheme-safe backspace + cursor left/right editing.
 	app, _, _, _ := newTestApp(t, 120, 36)
-	app.openCommandPalette()
+	app.modalCtrl.openCommandPalette()
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "x", tcell.ModNone))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "👨‍👩‍👧‍👦", tcell.ModNone))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyBackspace, "", tcell.ModNone))
@@ -278,10 +278,10 @@ func TestMiscFixesSettingsGInboxCtrlPPermGraceTranscriptAnchorYankAndRunningSlas
 	ws := app.mgr.ActiveWorkspace()
 
 	// 1. Settings G jumps to BOTTOM (not top!) & inline filter Ctrl+P navigates UP.
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	app.Draw()
 	cp := ws.ActivePane()
-	cv := app.configView(cp.ID)
+	cv := app.settingsCtrl.configView(cp.ID)
 	cur := cv.current()
 	cur.selected = 0
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "G", tcell.ModNone))
@@ -313,34 +313,34 @@ func TestMiscFixesSettingsGInboxCtrlPPermGraceTranscriptAnchorYankAndRunningSlas
 			{ID: "a2", Kind: core.ItemAssistant, Text: "Second reply\n```go\nfmt.Println(\"new\")\n```"},
 		},
 	}
-	app.drawAgentTranscript(r, snap, v, ap.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, ap.Agent)
 	// Select older assistant reply ("msg:a1") and press y / Y.
 	v.selected = "msg:a1"
-	app.yankAgentSelection(snap, v, false)
+	app.agentCtrl.yankAgentSelection(snap, v, false)
 	if !strings.Contains(app.clip.Internal(), "First reply") {
 		t.Fatalf("expected y on selected old reply to copy old reply, got %q", app.clip.Internal())
 	}
-	app.yankAgentSelection(snap, v, true)
+	app.agentCtrl.yankAgentSelection(snap, v, true)
 	if app.clip.Internal() != "print('old')" {
 		t.Fatalf("expected Y on selected old reply to copy old python code block, got %q", app.clip.Internal())
 	}
 	// Direct code block selection ("code:a1:0").
 	v.selected = "code:a1:0"
-	app.yankAgentSelection(snap, v, false)
+	app.agentCtrl.yankAgentSelection(snap, v, false)
 	if app.clip.Internal() != "print('old')" {
 		t.Fatalf("expected y on code:a1:0 to copy old python code block, got %q", app.clip.Internal())
 	}
 
 	// Anchor stability: toggling a visible block keeps it anchored at its exact screen row!
 	v.scrollLines = 0
-	app.drawAgentTranscript(r, snap, v, ap.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, ap.Agent)
 	if rowBefore, ok := v.blockRows["t1"]; ok {
 		v.toggleWithJump(ap.Agent, "t1", true)
 		if v.jump {
 			t.Fatal("expected toggling an already-visible block NOT to trigger jump-to-row-1")
 		}
 		snap.Items[1].Collapsed = false
-		app.drawAgentTranscript(r, snap, v, ap.Agent)
+		app.agentCtrl.drawAgentTranscript(r, snap, v, ap.Agent)
 		if rowAfter, ok := v.blockRows["t1"]; !ok || rowAfter != rowBefore {
 			t.Fatalf("expected toggled block t1 anchored at row %d, got row %d (ok=%v)", rowBefore, rowAfter, ok)
 		}
@@ -531,9 +531,9 @@ func TestReviewPolishFixes(t *testing.T) {
 	// 3. Double-clicking an interactive click target fires deferredClick twice instead of hijacking into word selection.
 	clicks := 0
 	r := core.Rect{X: 10, Y: 5, W: 40, H: 10}
-	app.beginPendingSelection(12, 6, ap, r, func() { clicks++ })
+	app.beginPendingSelection(12, 6, ap.ID, ap.Kind, r, func() { clicks++ })
 	app.finishDragSelection()
-	app.beginPendingSelection(12, 6, ap, r, func() { clicks++ })
+	app.beginPendingSelection(12, 6, ap.ID, ap.Kind, r, func() { clicks++ })
 	app.finishDragSelection()
 	if clicks != 2 || app.sel.active {
 		t.Fatalf("expected rapid double-click on interactive target to fire twice without text selection; clicks=%d selActive=%v", clicks, app.sel.active)
@@ -564,7 +564,7 @@ func TestReviewPolishFixes(t *testing.T) {
 
 	// 5. Stale closed paneID does not resurrect an orphan agentView, and SSH Ctrl+V falls back to internal clipboard.
 	delete(app.agentViews, 888888)
-	app.applyClipboardPasteText(888888, "should be ignored")
+	app.composerCtrl.applyClipboardPasteText(888888, "should be ignored")
 	if _, exists := app.agentViews[888888]; exists {
 		t.Fatal("expected applyClipboardPasteText to ignore closed paneID without creating orphan view")
 	}
@@ -572,7 +572,7 @@ func TestReviewPolishFixes(t *testing.T) {
 	app.clip.SetInternal("ssh-internal-fallback")
 	v.input = nil
 	v.cursor = 0
-	app.pasteClipboardToComposer(ws, ap, v)
+	app.composerCtrl.pasteClipboardToComposer(ws, ap, v)
 	if string(v.input) != "ssh-internal-fallback" {
 		t.Fatalf("expected SSH pasteClipboardToComposer to fall back to internal clipboard, got %q", string(v.input))
 	}

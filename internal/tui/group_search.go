@@ -30,7 +30,8 @@ func loadGroupHistoryWindow(gp GroupQueryPort, groupID string, historyFromSeq in
 	return msgs, hasMore, nil
 }
 
-func (a *App) loadEarlierGroupMessages(v *groupPaneView) {
+func (c *groupController) loadEarlierGroupMessages(v *groupPaneView) {
+	a := c.a
 	if v == nil || v.roundRef != "" || !v.hasMoreHistory || v.lastEarliestSeq <= 1 {
 		return
 	}
@@ -59,11 +60,12 @@ func (a *App) loadEarlierGroupMessages(v *groupPaneView) {
 	a.Toast(fmt.Sprintf("Loaded %d earlier message(s)", len(prev)))
 }
 
-func (a *App) focusGroupRound(v *groupPaneView, roundRef string, focusInput bool) {
-	a.focusGroupMessage(v, roundRef, "", focusInput)
+func (c *groupController) focusGroupRound(v *groupPaneView, roundRef string, focusInput bool) {
+	c.focusGroupMessage(v, roundRef, "", focusInput)
 }
 
-func (a *App) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, focusInput bool) {
+func (c *groupController) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, focusInput bool) {
+	a := c.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -102,14 +104,15 @@ func (a *App) focusGroupMessage(v *groupPaneView, roundRef, targetCode string, f
 		}
 		v.railFilterFocus = false
 		a.focus = FocusGroupInput
-		a.syncTerminalFocus()
+		a.termUI.syncTerminalFocus()
 		a.Toast(fmt.Sprintf("Replying to Round #%d · /round all to return", r.Root))
 		return
 	}
 	a.Toast(fmt.Sprintf("Focused Round #%d · /round all to return", r.Root))
 }
 
-func (a *App) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.Message) {
+func (c *groupController) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.Message) {
+	a := c.a
 	if v == nil {
 		return
 	}
@@ -124,14 +127,14 @@ func (a *App) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.M
 			Label:  fmt.Sprintf("Focus round #%d", roundNum),
 			Detail: "Show only messages in this discussion",
 			Action: func() {
-				a.focusGroupRound(v, roundRef, false)
+				c.focusGroupRound(v, roundRef, false)
 			},
 		},
 		{
 			Label:  fmt.Sprintf("Reply to #%d", m.GroupSeq),
 			Detail: fmt.Sprintf("Focus round #%d and switch to composer", roundNum),
 			Action: func() {
-				a.focusGroupMessage(v, m.Code, m.Code, true)
+				c.focusGroupMessage(v, m.Code, m.Code, true)
 			},
 		},
 		{
@@ -146,7 +149,7 @@ func (a *App) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.M
 			},
 		},
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       fmt.Sprintf("Message #%d · @%s", m.GroupSeq, m.SenderAlias),
 		Dropdown:    true,
 		Anchor:      &anchorCopy,
@@ -155,7 +158,8 @@ func (a *App) openGroupMessageMenu(v *groupPaneView, anchor core.Rect, m group.M
 	})
 }
 
-func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
+func (c *groupController) openGroupSearchModal(v *groupPaneView, initialQuery string) {
+	a := c.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -229,10 +233,10 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 				Badge:  badge,
 				Value:  msg.Code,
 				Action: func() {
-					a.focusGroupMessage(v, roundRef, msgCopy.Code, false)
+					c.focusGroupMessage(v, roundRef, msgCopy.Code, false)
 				},
 				OnRightClick: func(anchor core.Rect) {
-					a.openGroupMessageMenu(v, anchor, msgCopy)
+					c.openGroupMessageMenu(v, anchor, msgCopy)
 				},
 			})
 		}
@@ -259,5 +263,5 @@ func (a *App) openGroupSearchModal(v *groupPaneView, initialQuery string) {
 	}
 
 	buildItems(m.Input)
-	a.openModal(m)
+	a.modalCtrl.openModal(m)
 }

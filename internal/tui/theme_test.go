@@ -464,7 +464,7 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 	origBG := app.palette.BG
 
 	// 1. Command Palette shows current theme badge on "Switch Theme".
-	app.openCommandPalette()
+	app.modalCtrl.openCommandPalette()
 	foundSwitch := false
 	for _, it := range app.modal.Items {
 		if it.Label == "Switch Theme" {
@@ -477,10 +477,10 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 	if !foundSwitch {
 		t.Fatal("missing Switch Theme item in Command Palette")
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// 2. /theme picker pre-selects and marks active theme, previews live on Down, restores on Esc.
-	app.openThemePickerModal()
+	app.modalCtrl.openThemePickerModal()
 	if app.modal == nil {
 		t.Fatal("expected theme modal open")
 	}
@@ -508,7 +508,7 @@ func TestThemeModalOnHighlightLivePreviewEscRestoreAndActiveMarker(t *testing.T)
 	}
 
 	// 3. Reopen, filter for "tokyo-night" (previews Tokyo Night live), press Enter -> persists Tokyo Night to config.json.
-	app.openThemePickerModal()
+	app.modalCtrl.openThemePickerModal()
 	for _, ch := range "tokyo-night" {
 		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(ch), tcell.ModNone))
 	}
@@ -536,11 +536,11 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 	app.SetTheme("dodo", true)
 	origBG := app.palette.BG
 
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := app.configView(p.ID)
-	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
+	v := app.settingsCtrl.configView(p.ID)
+	app.settingsCtrl.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.Draw()
 
 	if v.current().kind != configPageTheme || v.current().selected != 0 {
@@ -568,7 +568,7 @@ func TestSettingsThemePageOnHighlightLivePreviewEscRestoreAndConfirm(t *testing.
 	}
 
 	// Re-enter Theme page, move to Dodo Mint, Enter to confirm, move to Dodo Dark, Esc -> restores Dodo Mint!
-	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
+	app.settingsCtrl.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	if app.cfg.Theme.Name != "dodo-mint" {
@@ -772,11 +772,11 @@ func TestThemePreviewReconcilesOnHideCloseModalReplaceAndReload(t *testing.T) {
 	dodoBG := app.palette.BG
 
 	// 1. Preview in Settings -> hideActivePane() restores immediately.
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := app.configView(p.ID)
-	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
+	v := app.settingsCtrl.configView(p.ID)
+	app.settingsCtrl.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	if !app.themePreviewing || app.palette.BG == dodoBG {
 		t.Fatal("expected Settings theme preview active")
@@ -787,19 +787,19 @@ func TestThemePreviewReconcilesOnHideCloseModalReplaceAndReload(t *testing.T) {
 	}
 
 	// 2. Preview in /theme modal -> another openModal() triggers previous OnCancel and restores theme.
-	app.openThemePickerModal()
+	app.modalCtrl.openThemePickerModal()
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
 	if !app.themePreviewing || app.palette.BG == dodoBG {
 		t.Fatal("expected /theme modal preview active")
 	}
-	app.openCommandPalette()
+	app.modalCtrl.openCommandPalette()
 	if app.themePreviewing || app.palette.BG != dodoBG {
 		t.Fatalf("expected replacing /theme modal with command palette to restore theme, previewing=%v bg=%v", app.themePreviewing, app.palette.BG)
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// 3. Preview in /theme modal -> concurrent reloadConfig after disk change to "nord" -> Esc must NOT roll back to stale "dodo".
-	app.openThemePickerModal()
+	app.modalCtrl.openThemePickerModal()
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
 	if err := config.SaveTheme(cfgPath, "nord"); err != nil {
 		t.Fatal(err)
@@ -817,10 +817,10 @@ func TestThemePreviewReconcilesOnHideCloseModalReplaceAndReload(t *testing.T) {
 
 	// 4. Preview in Settings on a second tab -> closing tab reconciles preview back to nord.
 	p2 := app.mgr.NewWorkspaceTabWithKind(core.PaneConfig)
-	app.initConfigPane(p2)
+	app.settingsCtrl.initConfigPane(p2)
 	app.SyncFocusWithActivePane()
-	v2 := app.configView(p2.ID)
-	app.enterThemeConfigPage(v2, configPageTheme, app.activeThemeName())
+	v2 := app.settingsCtrl.configView(p2.ID)
+	app.settingsCtrl.enterThemeConfigPage(v2, configPageTheme, app.activeThemeName())
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone))
 	if !app.themePreviewing {
 		t.Fatal("expected second-tab Settings preview active")
@@ -1004,11 +1004,11 @@ func TestSettingsThemePreviewWorksAfterReloadAndHideRestore(t *testing.T) {
 	app.SetTheme("dodo", true)
 	dodoBG := app.palette.BG
 
-	app.openConfigPane()
+	app.settingsCtrl.openConfigPane()
 	ws := app.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := app.configView(p.ID)
-	app.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
+	v := app.settingsCtrl.configView(p.ID)
+	app.settingsCtrl.enterThemeConfigPage(v, configPageTheme, app.activeThemeName())
 	app.Draw()
 
 	// Preview Dodo Mint, then reloadConfig clears preview while staying on Theme page.
@@ -1219,7 +1219,7 @@ func TestThemePreviewModalPageDownAndCacheHit(t *testing.T) {
 	t.Setenv("COLORFGBG", "")
 	t.Setenv("NO_COLOR", "")
 	app, _, _, _ := newTestApp(t, 120, 34)
-	app.openThemePickerModal()
+	app.modalCtrl.openThemePickerModal()
 	if app.modal == nil {
 		t.Fatal("expected theme modal open")
 	}
@@ -1259,7 +1259,7 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 120, 36)
 	a.cfg.FilePath = filepath.Join(t.TempDir(), "config.json")
 	a.SetTheme("dodo", true)
-	a.openThemePickerModal()
+	a.modalCtrl.openThemePickerModal()
 	m := a.modal
 	want := []string{"dodo", "dodo-mint", "dodo-iris", "dodo-frost", "tokyo-night", "catppuccin-mocha", "github-light", "auto", "terminal-default"}
 	if len(m.Visible) != len(want) {
@@ -1270,9 +1270,9 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 			t.Fatalf("theme %d: %s", i, m.Visible[i].Value)
 		}
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.SetTheme("nightfox", true)
-	a.openThemePickerModal()
+	a.modalCtrl.openThemePickerModal()
 	m = a.modal
 	if len(m.Visible) != len(want)+1 || m.Visible[m.Selected].Value != "nightfox" || !m.Visible[m.Selected].Active {
 		t.Fatal("expected only the active legacy theme alongside the shortlist")
@@ -1284,14 +1284,14 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 			t.Fatal("legacy theme leaked into search")
 		}
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	if a.cfg.Theme.Name != "nightfox" || a.palette.ResolvedName != "nightfox" {
 		t.Fatal("lost legacy theme")
 	}
 	v := newConfigPaneView()
-	a.enterThemeConfigPage(v, configPageTheme, "nightfox")
+	a.settingsCtrl.enterThemeConfigPage(v, configPageTheme, "nightfox")
 	v.current().filter = "nord"
-	for _, item := range a.visibleConfigItems(v, a.currentPane().ID) {
+	for _, item := range a.settingsCtrl.visibleConfigItems(v, a.currentPane().ID) {
 		if item.id == "theme.preset.nord" {
 			t.Fatal("legacy theme leaked into settings")
 		}
@@ -1306,13 +1306,13 @@ func TestSelectableThemesAndLegacyConfig(t *testing.T) {
 func TestSettingsLegacyThemeSelection(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	a, path, _ := newSettingsTestApp(t, `{"theme":{"name":"nightfox","dark":"nord","light":"dodo-paper"}}`)
-	a.openConfigPane()
+	a.settingsCtrl.openConfigPane()
 	id := a.currentPane().ID
-	v := a.configView(id)
-	a.enterThemeConfigPage(v, configPageTheme, a.activeThemeName())
+	v := a.settingsCtrl.configView(id)
+	a.settingsCtrl.enterThemeConfigPage(v, configPageTheme, a.activeThemeName())
 	check := func(want string) {
 		t.Helper()
-		items := a.visibleConfigItems(v, id)
+		items := a.settingsCtrl.visibleConfigItems(v, id)
 		if got := items[v.current().selected]; got.id != want || got.badge != "active" {
 			t.Fatalf("selected %s (%s), want %s", got.id, got.badge, want)
 		}
@@ -1322,7 +1322,7 @@ func TestSettingsLegacyThemeSelection(t *testing.T) {
 		kind configPageKind
 		name string
 	}{{configPageThemeAutoLight, "dodo-paper"}, {configPageThemeAutoDark, "nord"}} {
-		a.enterThemeConfigPage(v, tc.kind, tc.name)
+		a.settingsCtrl.enterThemeConfigPage(v, tc.kind, tc.name)
 		check("theme.autoPair." + tc.name)
 		a.HandleEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
 	}

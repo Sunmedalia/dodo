@@ -8,11 +8,11 @@ import (
 )
 
 func (a *App) uvCellStyle(us uv.Style) tcell.Style {
-	return a.termCellStyle(terminal.StyleFromUV(us, nil))
+	return a.termUI.termCellStyle(terminal.StyleFromUV(us, nil))
 }
 
 func (a *App) uvCellStyleForSession(us uv.Style, sess *terminal.Session) tcell.Style {
-	return a.termCellStyle(terminal.StyleFromUV(us, sess))
+	return a.termUI.termCellStyle(terminal.StyleFromUV(us, sess))
 }
 
 func vtCursorStyleToTcell(style vt.CursorStyle, blink bool) tcell.CursorStyle {

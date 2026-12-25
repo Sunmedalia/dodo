@@ -7,7 +7,7 @@ import "strings"
 func (a *App) pickFormOption(fm *FormModal, f *FormField) {
 	menu := &Modal{Title: f.Label, Filterable: f.Kind == FormFieldText || len(f.Options) > 8, Placeholder: "Search options", Hint: "Enter select   Esc back", mouseSelect: true, formOwner: fm, formFieldKey: f.Key}
 	a.formModal = nil
-	a.openModal(menu)
+	a.modalCtrl.openModal(menu)
 	a.fillFormOptions(menu, f)
 }
 

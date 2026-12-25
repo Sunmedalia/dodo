@@ -69,7 +69,7 @@ func TestSidebarHeaderInlineTabsAndNarrowFallback(t *testing.T) {
 	if a.modal == nil || a.modal.Title != "Agents" {
 		t.Fatalf("expected ⌕ button to open Agents switcher, got %+v", a.modal)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// Switch to Groups tab; quick button becomes +.
 	clickText(t, a, scr, a.sidebarRect.Y, "Groups")
@@ -86,10 +86,10 @@ func TestSidebarHeaderInlineTabsAndNarrowFallback(t *testing.T) {
 	if a.formModal == nil {
 		t.Fatal("expected + quick button in Groups mode to open create group form")
 	}
-	a.closeFormModal()
+	a.gitCtrl.closeFormModal()
 
 	// Narrow sidebar (width 16): falls back to dropdown mode selector while keeping leading ▸ clickable.
-	a.setSidebarMode(sidebarSpaces)
+	a.groupCtrl.setSidebarMode(sidebarSpaces)
 	a.sidebarWidth = 16
 	a.sidebarManual = true
 	a.Draw()
@@ -101,7 +101,7 @@ func TestSidebarHeaderInlineTabsAndNarrowFallback(t *testing.T) {
 	if a.modal == nil || !a.modal.Dropdown || a.modal.Title != "Sidebar" {
 		t.Fatalf("expected narrow header click to open Sidebar dropdown, got %+v", a.modal)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.Draw()
 
 	// Leading ▸ caret must still be visible and clickable at width 16.
@@ -136,7 +136,7 @@ func TestSidebarFooterDockAdaptiveButtons(t *testing.T) {
 	if a.modal == nil || !strings.HasPrefix(a.modal.Title, "New Tab") {
 		t.Fatalf("expected + Tab footer click to open New Tab picker, got %+v", a.modal)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// Spaces narrow (16): only + Space.
 	a.sidebarWidth = 16
@@ -148,7 +148,7 @@ func TestSidebarFooterDockAdaptiveButtons(t *testing.T) {
 
 	// Agents wide (30): Find agent, + New, Inbox.
 	a.sidebarWidth = 30
-	a.setSidebarMode(sidebarAgents)
+	a.groupCtrl.setSidebarMode(sidebarAgents)
 	a.Draw()
 	foot = screenRegionText(scr, a.sidebarRect.X, fy, a.sidebarRect.W, 1)
 	for _, want := range []string{"Find agent", "+ New", "Inbox"} {
@@ -162,7 +162,7 @@ func TestSidebarFooterDockAdaptiveButtons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.setSidebarMode(sidebarGroups)
+	a.groupCtrl.setSidebarMode(sidebarGroups)
 	a.groupList = sidebarGroupList{}
 	a.Draw()
 	foot = screenRegionText(scr, a.sidebarRect.X, fy, a.sidebarRect.W, 1)
@@ -289,7 +289,7 @@ func TestSidebarWheelScrollScrollbarAndGroupAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.setSidebarMode(sidebarGroups)
+	a.groupCtrl.setSidebarMode(sidebarGroups)
 	a.groupList = sidebarGroupList{}
 	a.focus = FocusSidebar
 	a.Draw()
@@ -345,7 +345,7 @@ func TestSidebarSmartClickFocusRouting(t *testing.T) {
 	}
 
 	// Clicking Agent row in Agents mode focuses that pane directly.
-	a.setSidebarMode(sidebarAgents)
+	a.groupCtrl.setSidebarMode(sidebarAgents)
 	a.focus = FocusSidebar
 	a.Draw()
 	clickAt(a, a.sidebarRect.X+6, findRow("codex"))
@@ -358,7 +358,7 @@ func TestSidebarSmartClickFocusRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.setSidebarMode(sidebarGroups)
+	a.groupCtrl.setSidebarMode(sidebarGroups)
 	a.focus = FocusSidebar
 	a.Draw()
 	clickAt(a, a.sidebarRect.X+6, findRow("#"+g.Name))
@@ -367,7 +367,7 @@ func TestSidebarSmartClickFocusRouting(t *testing.T) {
 	}
 
 	// Clicking branch row of an inactive workspace switches workspace without opening branch popup.
-	a.setSidebarMode(sidebarSpaces)
+	a.groupCtrl.setSidebarMode(sidebarSpaces)
 	ws2, _ := a.mgr.CreateSharedWorkspace("feature-ws", core.PaneAgent)
 	ws2.Branch = "feature/demo"
 	a.switchWorkspaceByID(ws1.ID)
@@ -395,7 +395,7 @@ func TestSidebarAgentsPrioritySortAndGroupsContextMenu(t *testing.T) {
 	_, errPane := a.mgr.CreateSharedWorkspace("err-ws", core.PaneTerminal)
 	errPane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "gemini", State: "error"})
 
-	a.setSidebarMode(sidebarAgents)
+	a.groupCtrl.setSidebarMode(sidebarAgents)
 	entries := a.sidebarEntries()
 	if len(entries) < 4 {
 		t.Fatalf("expected at least 4 agents, got %d", len(entries))
@@ -416,7 +416,7 @@ func TestSidebarAgentsPrioritySortAndGroupsContextMenu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.setSidebarMode(sidebarGroups)
+	a.groupCtrl.setSidebarMode(sidebarGroups)
 	a.groupList = sidebarGroupList{}
 	a.Draw()
 	rightClickAt(a, a.sidebarRect.X+6, a.sidebarListRect.Y)
@@ -433,7 +433,7 @@ func TestSidebarAgentsPrioritySortAndGroupsContextMenu(t *testing.T) {
 		}
 	}
 	// Edit topic flow.
-	a.activateModalItem(labels["Edit topic…"])
+	a.modalCtrl.activateModalItem(labels["Edit topic…"])
 	if a.modal == nil || !strings.Contains(a.modal.Title, "Edit Topic") {
 		t.Fatalf("expected Edit Topic modal, got %+v", a.modal)
 	}
@@ -444,20 +444,20 @@ func TestSidebarAgentsPrioritySortAndGroupsContextMenu(t *testing.T) {
 	}
 
 	// Delete group flow via context menu + confirm.
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.groupList = sidebarGroupList{}
 	a.Draw()
 	rightClickAt(a, a.sidebarRect.X+6, a.sidebarListRect.Y)
 	for i, it := range a.modal.Items {
 		if it.Label == "Delete group…" {
-			a.activateModalItem(i)
+			a.modalCtrl.activateModalItem(i)
 			break
 		}
 	}
 	if a.modal == nil || !a.modal.Confirm {
 		t.Fatalf("expected delete confirmation modal, got %+v", a.modal)
 	}
-	a.activateModalItem(0)
+	a.modalCtrl.activateModalItem(0)
 	if _, err := eng.Store().GetGroup(grp.ID); err == nil {
 		t.Fatalf("expected group %q deleted", grp.ID)
 	}
@@ -550,7 +550,7 @@ func TestUnifiedMenuSectionsDynamicShortcutsAndToggles(t *testing.T) {
 	}
 
 	// Verify toggleInboxFromMenu opens Inbox tab and clicking again returns cleanly.
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 	a.toggleInboxFromMenu()
 	if a.currentPane().Kind != core.PaneInbox {
 		t.Fatalf("expected toggleInboxFromMenu to open Inbox tab, got %v", a.currentPane().Kind)
@@ -597,8 +597,8 @@ func TestUnifiedMenuSectionsDynamicShortcutsAndToggles(t *testing.T) {
 		Selected:    3,
 		mouseSelect: true,
 	}
-	a.openModal(tiny)
-	a.drawDropdown(80, 6, tiny)
+	a.modalCtrl.openModal(tiny)
+	a.modalCtrl.drawDropdown(80, 6, tiny)
 	if tiny.Visible[tiny.firstItem].Section {
 		t.Fatalf("expected listH==1 dropdown not to scroll to section header, firstItem=%d item=%+v", tiny.firstItem, tiny.Visible[tiny.firstItem])
 	}
@@ -670,7 +670,7 @@ func TestSidebarReviewRegressionFixes(t *testing.T) {
 
 	// 3. Clicking the left connector of a multi-pane Child Tab selects it (no dead zone),
 	// while clicking the leading caret still toggles pane expansion.
-	a.setSidebarMode(sidebarSpaces)
+	a.groupCtrl.setSidebarMode(sidebarSpaces)
 	ws := a.mgr.ActiveWorkspace()
 	a.mgr.RenameWorkspaceTab("TabOne")
 	if _, err := a.mgr.SplitActive(core.SplitHorizontal, core.PaneTerminal); err != nil {
@@ -743,14 +743,14 @@ func TestSidebarScrollMultiClientIsolationAndDynamicFocusLabel(t *testing.T) {
 	}
 
 	// Bottom bar renders dynamic focus label matching active sidebar mode.
-	a.setSidebarMode(sidebarSpaces)
+	a.groupCtrl.setSidebarMode(sidebarSpaces)
 	a.focus = FocusSidebar
 	a.Draw()
 	footer := screenRegionText(scr, 0, a.bottomBarRect.Y, a.bottomBarRect.W, 1)
 	if !strings.Contains(footer, "Spaces") {
 		t.Fatalf("expected bottom bar focus pill 'Spaces', got %q", footer)
 	}
-	a.setSidebarMode(sidebarAgents)
+	a.groupCtrl.setSidebarMode(sidebarAgents)
 	a.Draw()
 	footer = screenRegionText(scr, 0, a.bottomBarRect.Y, a.bottomBarRect.W, 1)
 	if !strings.Contains(footer, "Agents") {

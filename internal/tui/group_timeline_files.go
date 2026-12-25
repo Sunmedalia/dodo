@@ -11,7 +11,8 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) drawGroupEmptyFilter(r core.Rect, v *groupPaneView) {
+func (c *groupController) drawGroupEmptyFilter(r core.Rect, v *groupPaneView) {
+	a := c.a
 	w := max(0, r.W-4)
 	x := r.X + 2
 	y := r.Y + max(0, (r.H-3)/3)
@@ -35,7 +36,8 @@ func (a *App) drawGroupEmptyFilter(r core.Rect, v *groupPaneView) {
 	}
 }
 
-func (a *App) drawGroupAttachments(r core.Rect, refs []group.FileRef) {
+func (c *groupController) drawGroupAttachments(r core.Rect, refs []group.FileRef) {
+	a := c.a
 	if r.W <= 0 || len(refs) == 0 {
 		return
 	}
@@ -75,7 +77,7 @@ func (a *App) drawGroupAttachments(r core.Rect, refs []group.FileRef) {
 		n := a.put(x, r.Y, fitW, drawn, a.styles.Info)
 		captured := ref
 		a.registerClick(core.Rect{X: x, Y: r.Y, W: n, H: 1}, func() {
-			a.openGroupFileRef(captured)
+			c.openGroupFileRef(captured)
 		})
 		x += n
 		if i == 0 && remaining > 0 && lw+displayWidth(more) > avail {
@@ -167,7 +169,8 @@ func resolveGroupFileRef(wsRoot, raw string) (relSlash string, exists bool, safe
 	return filepath.ToSlash(rel), true, true
 }
 
-func (a *App) openGroupFileRef(ref group.FileRef) {
+func (c *groupController) openGroupFileRef(ref group.FileRef) {
+	a := c.a
 	ws := a.currentWorkspace()
 	if ws == nil {
 		a.Toast("Workspace unavailable")
@@ -199,7 +202,7 @@ func (a *App) openGroupFileRef(ref group.FileRef) {
 	if ref.StartLine > 0 {
 		targetLine = ref.StartLine - 1
 	}
-	a.openFileAsync(fc, fp.ID, rel, func() {
+	a.filesCtrl.openFileAsync(fc, fp.ID, rel, func() {
 		if fc.Snapshot().LoadErr != "" {
 			return
 		}
@@ -216,7 +219,8 @@ func (a *App) openGroupFileRef(ref group.FileRef) {
 	})
 }
 
-func (a *App) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, retry bool) {
+func (c *groupController) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, retry bool) {
+	a := c.a
 	w := r.W
 	if retry && w >= 20 {
 		w -= 8
@@ -228,7 +232,7 @@ func (a *App) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, r
 				a.Toast("Group service unavailable")
 				return
 			}
-			a.confirmGroupDispatchRetry(gp, m, d)
+			a.modalCtrl.confirmGroupDispatchRetry(gp, m, d)
 		})
 	}
 	if d.Status == group.DispatchSkipped {
@@ -261,7 +265,8 @@ func (a *App) drawGroupFailure(r core.Rect, m group.Message, d group.Dispatch, r
 	a.put(r.X, r.Y, w, a.fit(label, w), st)
 }
 
-func (a *App) drawGroupWelcome(r core.Rect, g group.Group, members []group.Member) {
+func (c *groupController) drawGroupWelcome(r core.Rect, g group.Group, members []group.Member) {
+	a := c.a
 	w := max(0, r.W-4)
 	x := r.X + 2
 	mode := g.Policy.DispatchMode
@@ -269,7 +274,7 @@ func (a *App) drawGroupWelcome(r core.Rect, g group.Group, members []group.Membe
 		mode = group.DispatchModeParallel
 	}
 	title, hint := "Invite your first agent", "Use /add to launch Dodo, Claude, Codex, Gemini or attach a running pane."
-	action := func() { a.openGroupAddMemberModal(g.ID) }
+	action := func() { a.modalCtrl.openGroupAddMemberModal(g.ID) }
 	var examples []string
 	if len(members) > 0 {
 		title = "Start a discussion"
@@ -336,7 +341,7 @@ func (a *App) drawGroupWelcome(r core.Rect, g group.Group, members []group.Membe
 				}
 			}
 			bw := a.put(x, y, w, a.fit(btn, w), a.styles.Accent.Bold(true))
-			a.registerClick(core.Rect{X: x, Y: y, W: bw, H: 1}, func() { a.wakeGroupMembers(g.ID, nil) })
+			a.registerClick(core.Rect{X: x, Y: y, W: bw, H: 1}, func() { c.wakeGroupMembers(g.ID, nil) })
 		}
 	} else if y+1 < r.Y+r.H {
 		y++

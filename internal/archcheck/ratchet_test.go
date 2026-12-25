@@ -118,6 +118,7 @@ func TestTUICoreRatchetZeroVTMuAndExactCeilings(t *testing.T) {
 	for _, key := range []string{
 		"dodo/internal/core.TerminalTab.VTMu",
 		"dodo/internal/terminal.Session",
+		"dodo/internal/core.AgentController",
 		"dodo/internal/core.FilesController",
 		"dodo/internal/core.ReviewController",
 		"dodo/internal/core.TerminalTab",

@@ -30,14 +30,14 @@ var tuiMgrFieldCompatFiles = map[string]bool{
 // to the exact current baseline (zero slack) and should only move downward as
 // workflows migrate to narrow ports or internal/tui/clientapp.
 var tuiDirectCoreRatchetCeilings = map[string]int{
-	"dodo/internal/core.AgentController":  78,
+	"dodo/internal/core.AgentController":  0,
 	"dodo/internal/core.ReviewController": 0,
 	"dodo/internal/core.FilesController":  0,
 	"dodo/internal/core.TerminalTab":      0,
 	"dodo/internal/core.TerminalTab.VTMu": 0,
 	"dodo/internal/terminal.Session":      0,
-	"dodo/internal/core.Workspace":        149,
-	"dodo/internal/core.Pane":             281,
+	"dodo/internal/core.Workspace":        56,
+	"dodo/internal/core.Pane":             93,
 }
 
 type ratchetHit struct {

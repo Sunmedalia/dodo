@@ -97,7 +97,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 		a.syncVisibleViewsToManager()
 		a.syncEffectiveASCII()
 		syncSurface()
-		a.syncTerminalFocus()
+		a.termUI.syncTerminalFocus()
 		if remaining > 0 {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal detached (%d remaining · %dx%d)", remaining, vw, vh))
@@ -119,7 +119,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 		a.ptyMouseClientID = 0
 		a.clearSelection()
 		syncSurface()
-		a.syncTerminalFocus()
+		a.termUI.syncTerminalFocus()
 		if len(all) == 0 {
 			return
 		}
@@ -181,7 +181,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 		c.startRenderLoop()
 		a.mirror.add(c)
 		if c.projectSwitch {
-			a.refreshProjects(true)
+			a.projectsCtrl.refreshProjects(true)
 		}
 		if a.isIndependentMultiClient() {
 			a.restoreProjectView(c, conn)
@@ -199,13 +199,13 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 		a.refreshTerminalTheme()
 		go pollClientEvents(c.id, c.screen, c.remoteTTY, clientEvCh, c.stopPoll, c.pollDone)
 		syncSurface()
-		a.syncTerminalFocus()
+		a.termUI.syncTerminalFocus()
 		if n := a.mirror.count(); n > 1 {
 			vw, vh := a.mirror.Size()
 			a.Toast(fmt.Sprintf("Terminal attached (%d synced · %dx%d)", n, vw, vh))
 		}
 		if conn.Notice != "" {
-			a.toastForClient(c.id, conn.Notice)
+			a.projectsCtrl.toastForClient(c.id, conn.Notice)
 		}
 	}
 
@@ -453,7 +453,7 @@ func (a *App) RunDaemon(ctx context.Context) (retErr error) {
 			// Agent activity can change without a structural workspace revision.
 			a.updateDaemonState(a.mirror.count())
 			if a.mirror.count() > 0 {
-				a.refreshProjects(false)
+				a.projectsCtrl.refreshProjects(false)
 			}
 		case conn := <-a.attach.AttachCh():
 			attachClient(conn)

@@ -12,9 +12,9 @@ import (
 
 func TestGroupLiveCardsAndScrollAnchorStability(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 140, 28)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestGroupLiveCardsAndScrollAnchorStability(t *testing.T) {
 
 	// Test rich live body rows directly: thinking truncation (6 lines -> last 4 with ellipsis), tool summary, streaming reply.
 	longThinking := "Line one analysis\nLine two inspection\nLine three lock check\nLine four edge case\nLine five verification\nLine six final thought"
-	thinkRows := a.buildGroupLiveBodyRows(core.GroupDispatchLive{
+	thinkRows := a.groupCtrl.buildGroupLiveBodyRows(core.GroupDispatchLive{
 		MemberAlias:     "dodo",
 		Phase:           "thinking",
 		ThinkingPreview: longThinking,
@@ -80,7 +80,7 @@ func TestGroupLiveCardsAndScrollAnchorStability(t *testing.T) {
 	}
 
 	// Streaming reply preview includes optional tool summary header above streamed markdown.
-	writeRows := a.buildGroupLiveBodyRows(core.GroupDispatchLive{
+	writeRows := a.groupCtrl.buildGroupLiveBodyRows(core.GroupDispatchLive{
 		MemberAlias:  "dodo",
 		Phase:        "writing",
 		ToolSummary:  "2 files, 1 search",
@@ -115,9 +115,9 @@ func TestGroupLiveCardsAndScrollAnchorStability(t *testing.T) {
 
 func TestGroupFourTierClassificationFiltersAndFolding(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 150, 34)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestGroupFourTierClassificationFiltersAndFolding(t *testing.T) {
 	// Return to All messages and test filter cycle via 'f' key.
 	v.roundRef = ""
 	a.focus = FocusGroupLog
-	a.handleGroupKey(nil, "f") // All -> Key
+	a.groupCtrl.handleGroupKey(nil, "f") // All -> Key
 	if v.timelineFilter != groupFilterKey {
 		t.Fatalf("expected filter Key, got %v", v.timelineFilter)
 	}
@@ -235,7 +235,7 @@ func TestGroupFourTierClassificationFiltersAndFolding(t *testing.T) {
 		t.Fatalf("expected Key filter to hide task strip:\n%s", keyTxt)
 	}
 
-	a.handleGroupKey(nil, "f") // Key -> Tasks
+	a.groupCtrl.handleGroupKey(nil, "f") // Key -> Tasks
 	if v.timelineFilter != groupFilterTasks {
 		t.Fatalf("expected filter Tasks, got %v", v.timelineFilter)
 	}
@@ -249,7 +249,7 @@ func TestGroupFourTierClassificationFiltersAndFolding(t *testing.T) {
 	}
 
 	// Empty-filter recovery state.
-	a.handleGroupSlashCmd(p, v, "/round", r1.Message.Code) // r1 has no tasks
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/round", r1.Message.Code) // r1 has no tasks
 	a.Draw()
 	if !strings.Contains(screenText(scr), "No task or council events yet") {
 		t.Fatalf("expected empty filter state in round without tasks:\n%s", screenText(scr))
@@ -262,10 +262,10 @@ func TestGroupFourTierClassificationFiltersAndFolding(t *testing.T) {
 
 func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	a, _, _, _ := newTestApp(t, 120, 30)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	// Bare "/" renders 4 category section headers, starts acIdx on first command, skips headers on up/down.
 	v.input = []rune("/")
 	v.cursor = 1
-	a.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	sections := 0
 	for _, it := range v.acItems {
 		if it.section {
@@ -298,11 +298,11 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	if v.acIdx < 0 || v.acIdx >= len(v.acItems) || v.acItems[v.acIdx].section {
 		t.Fatalf("expected initial acIdx on selectable item, got %d (%+v)", v.acIdx, v.acItems)
 	}
-	a.handleGroupKey(nil, "up")
+	a.groupCtrl.handleGroupKey(nil, "up")
 	if v.acItems[v.acIdx].section {
 		t.Fatalf("expected up arrow to skip section headers, landed on %+v", v.acItems[v.acIdx])
 	}
-	a.handleGroupKey(nil, "down")
+	a.groupCtrl.handleGroupKey(nil, "down")
 	if v.acItems[v.acIdx].section {
 		t.Fatalf("expected down arrow to skip section headers, landed on %+v", v.acItems[v.acIdx])
 	}
@@ -310,7 +310,7 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	// Non-empty query returns flat ranked list with NO section headers.
 	v.input = []rune("/c")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	for _, it := range v.acItems {
 		if it.section {
 			t.Fatalf("expected no section headers for filtered query '/c', got %+v", it)
@@ -318,11 +318,11 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	}
 
 	// /help opens categorized searchable modal (not toast).
-	a.handleGroupSlashCmd(p, v, "/help", "")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/help", "")
 	if a.modal == nil || !strings.Contains(a.modal.Title, "Group Commands") {
 		t.Fatalf("expected /help modal, got %+v", a.modal)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// No-arg interactive fallbacks.
 	cases := []struct {
@@ -339,8 +339,8 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 		{"/admin", "Group Admins", false},
 	}
 	for _, tc := range cases {
-		a.dismissAllModals()
-		a.handleGroupSlashCmd(p, v, tc.cmd, "")
+		a.modalCtrl.dismissAllModals()
+		a.groupCtrl.handleGroupSlashCmd(p, v, tc.cmd, "")
 		if tc.isForm {
 			if a.formModal == nil || !strings.Contains(a.formModal.Title, tc.wantTitle) {
 				t.Fatalf("expected %s to open form modal containing %q, got %+v", tc.cmd, tc.wantTitle, a.formModal)
@@ -353,18 +353,18 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 	}
 
 	// /filter command directly sets timeline filter.
-	a.dismissAllModals()
-	a.handleGroupSlashCmd(p, v, "/filter", "key")
+	a.modalCtrl.dismissAllModals()
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/filter", "key")
 	if v.timelineFilter != groupFilterKey {
 		t.Fatalf("expected /filter key to set groupFilterKey, got %v", v.timelineFilter)
 	}
-	a.handleGroupSlashCmd(p, v, "/filter", "all")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/filter", "all")
 	if v.timelineFilter != groupFilterAll {
 		t.Fatalf("expected /filter all to reset to groupFilterAll, got %v", v.timelineFilter)
 	}
 
 	// Decision modal Ctrl+N opens quick Record Decision input.
-	a.handleGroupSlashCmd(p, v, "/decision", "")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/decision", "")
 	if a.modal == nil || a.modal.OnKey == nil || !a.modal.OnKey(nil, "ctrl+n") {
 		t.Fatal("expected Decisions modal Ctrl+N to handle quick recording")
 	}
@@ -376,10 +376,10 @@ func TestGroupCategorizedSlashMenuAndNoArgModals(t *testing.T) {
 
 func TestGroupReviewFixesRegressions(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 150, 32)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +448,7 @@ func TestGroupReviewFixesRegressions(t *testing.T) {
 	_ = r2
 
 	// Fix 4 (P2): /help omits itself and inserts /stop into composer instead of firing immediately.
-	a.handleGroupSlashCmd(p, v, "/help", "")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/help", "")
 	if a.modal == nil {
 		t.Fatal("expected /help modal")
 	}
@@ -474,26 +474,26 @@ func TestGroupReviewFixesRegressions(t *testing.T) {
 	if d, derr := e.Store().GetDispatch(r1.Dispatches[0].ID); derr != nil || d.Status != group.DispatchWorking {
 		t.Fatalf("expected /stop from /help NOT to cancel active dispatch, got %+v err=%v", d, derr)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// Fix 6 (P2): Honest autocomplete footer hint.
 	g, _ := e.Store().GetGroup(v.groupID)
 	members, _ := e.Store().ListMembers(v.groupID)
 	v.input = []rune("/s")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
-	if hint, _ := a.groupPreview(v, g, members, 80); !strings.Contains(hint, "Tab/Enter complete") {
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
+	if hint, _ := a.groupCtrl.groupPreview(v, g, members, 80); !strings.Contains(hint, "Tab/Enter complete") {
 		t.Fatalf("expected 'Tab/Enter complete' for prefix '/s', got %q", hint)
 	}
 	v.input = []rune("/help")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
-	if hint, _ := a.groupPreview(v, g, members, 80); !strings.Contains(hint, "Enter run") {
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
+	if hint, _ := a.groupCtrl.groupPreview(v, g, members, 80); !strings.Contains(hint, "Enter run") {
 		t.Fatalf("expected 'Enter run' for exact directRun '/help', got %q", hint)
 	}
 
 	// Fix 7 (P2): /council defaults non-chair reviewers in 3-member group [dodo, claude, codex].
-	a.openGroupCouncilModal(v)
+	a.modalCtrl.openGroupCouncilModal(v)
 	if a.formModal == nil {
 		t.Fatal("expected /council form modal")
 	}
@@ -509,12 +509,12 @@ func TestGroupReviewFixesRegressions(t *testing.T) {
 	if chairVal != "@dodo" || revVal != "@claude @codex" {
 		t.Fatalf("expected chair=@dodo and reviewers='@claude @codex', got chair=%q reviewers=%q", chairVal, revVal)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// Fix 7 (P2): /round picker highlights focused round via v.roundRef even when v.round is nil.
 	v.roundRef = r1.Message.Code
 	v.round = nil
-	a.openGroupRoundPickerModal(v)
+	a.modalCtrl.openGroupRoundPickerModal(v)
 	if a.modal == nil {
 		t.Fatal("expected /round picker modal")
 	}

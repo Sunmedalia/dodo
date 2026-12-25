@@ -20,7 +20,8 @@ func shouldPromptStartupRestoreModal(report *core.RestoreReport, disposals []str
 	return false
 }
 
-func (a *App) openCurrentRestoreReportModal() {
+func (c *modalController) openCurrentRestoreReportModal() {
+	a := c.a
 	sp := a.sessionPort()
 	if sp == nil {
 		a.Toast("Session service unavailable")
@@ -31,10 +32,11 @@ func (a *App) openCurrentRestoreReportModal() {
 	if paused && errKind != "" {
 		summary = fmt.Sprintf("Auto-save is paused (%s) to protect the saved snapshot.", errKind)
 	}
-	a.openRestoreReportModal(report, disposals, summary)
+	c.openRestoreReportModal(report, disposals, summary)
 }
 
-func (a *App) openRestoreReportModal(report *core.RestoreReport, disposals []string, headline string) {
+func (c *modalController) openRestoreReportModal(report *core.RestoreReport, disposals []string, headline string) {
+	a := c.a
 	sp := a.sessionPort()
 	var body []string
 	if strings.TrimSpace(headline) != "" {
@@ -92,14 +94,14 @@ func (a *App) openRestoreReportModal(report *core.RestoreReport, disposals []str
 					defer cancel()
 					updated, err := sp.RetryFailedRestore(callCtx)
 					a.Post(func() {
-						a.runForModalClient(clientID, func() {
+						c.runForModalClient(clientID, func() {
 							if err != nil {
 								a.Toast("Retry restore failed: " + err.Error())
 								return
 							}
 							msg := fmt.Sprintf("Retried restore items: %d succeeded, %d failed", updated.Succeeded, updated.Failed)
 							a.Toast(msg)
-							a.openRestoreReportModal(&updated, sp.LastDisposalOptions(), msg)
+							c.openRestoreReportModal(&updated, sp.LastDisposalOptions(), msg)
 						})
 					})
 				})
@@ -113,7 +115,7 @@ func (a *App) openRestoreReportModal(report *core.RestoreReport, disposals []str
 			Badge:     "tasks",
 			BadgeTone: toneInfo,
 			Action: func() {
-				a.openTasks()
+				c.openTasks()
 			},
 		})
 	}
@@ -184,7 +186,7 @@ func (a *App) openRestoreReportModal(report *core.RestoreReport, disposals []str
 		Action: func() {},
 	})
 
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:          "Session Restore & Snapshot Status",
 		Hint:           "↑/↓ select action · PgUp/PgDn scroll details · Enter run · Esc close",
 		BodyLines:      body,

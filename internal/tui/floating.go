@@ -37,7 +37,7 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	tab := paneTerminalPort(fp.Pane)
 	if tab != nil {
 		if exited, exitCode, exitErr := tab.ExitStatus(); exited && fp.CloseOnExit && exitCode == 0 && exitErr == nil {
-			a.layoutPort().ClosePopup(ws.ID)
+			popupPort(a).ClosePopup(vs.WSID)
 			return
 		}
 	}
@@ -50,7 +50,7 @@ func (a *App) drawFloatingPane(vs core.ViewSnapshot, w, h int) {
 	a.screen.HideCursor()
 	a.imeAnchor = imeAnchor{}
 	a.inPopupRender = true
-	a.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil && a.formModal == nil)
+	a.termUI.drawTerminalPane(ws, fp.Pane, rect, a.modal == nil && a.formModal == nil)
 	a.inPopupRender = false
 
 	// Draw compact floating hint label in top-left/right overlay cue.
@@ -77,19 +77,19 @@ func (a *App) handleFloatingKey(e *tcell.EventKey, name string) bool {
 	fp := vs.Floating
 	tab := paneTerminalPort(fp.Pane)
 	if name == "alt+space" {
-		a.layoutPort().HidePopup(ws.ID)
+		popupPort(a).HidePopup(vs.WSID)
 		return true
 	}
 	if tab == nil || !tab.HasLiveSession() {
 		switch name {
 		case "escape", "enter", "q", "ctrl+d":
-			a.layoutPort().ClosePopup(ws.ID)
+			popupPort(a).ClosePopup(vs.WSID)
 			return true
 		}
 		return true
 	}
-	if v := a.termView(fp.Pane.ID); v.isActive() {
-		a.handleTerminalCopyModeKey(ws, fp.Pane, tab, v, e, name)
+	if v := a.termUI.termView(fp.Pane.ID); v.isActive() {
+		a.termUI.handleTerminalCopyModeKey(ws, fp.Pane, tab, v, e, name)
 		return true
 	}
 	switch name {
@@ -119,7 +119,7 @@ func (a *App) toggleFloatingPopup() {
 
 func (a *App) openRunPopupPrompt() {
 	wsID := a.currentView().WSID
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Run Command in Floating Popup",
 		Placeholder: "e.g. lazygit, htop, git log --graph…",
 		Hint:        "Enter launch · Esc cancel (closes automatically on exit 0)",
@@ -147,7 +147,7 @@ func (a *App) openLayoutPresetsModal() {
 		}
 		a.Toast("Layout: " + label)
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Layout Presets",
 		Placeholder: "Filter preset…",
 		Hint:        "Enter apply · Esc close",
@@ -171,33 +171,32 @@ func (a *App) openLayoutPresetsModal() {
 func (a *App) openJoinPaneModal() {
 	vs := a.currentView()
 	ws := vs.WS
-	if ws == nil {
+	if ws == nil || vs.ActivePaneID == 0 {
 		return
 	}
-	src := vs.ActivePane
-	if src == nil {
-		return
-	}
-	srcRef := a.workspaceQueryPort().PaneRefByID(src.ID)
+	srcID := vs.ActivePaneID
+	pq := paneQueryPort(a)
+	srcRef := pq.PaneRefByID(srcID)
 	if srcRef == "" {
-		srcRef = fmt.Sprintf("p%d", src.ID)
+		srcRef = fmt.Sprintf("p%d", srcID)
 	}
 	var items []ModalItem
-	for _, p := range a.workspaceQueryPort().WorkspacePaneReferences(ws) {
-		if p == nil || p.ID == src.ID {
+	for dstID, p := range pq.WorkspacePaneReferences(ws) {
+		if p == nil || dstID == srcID {
 			continue
 		}
-		dstID := p.ID
-		dstRef := a.workspaceQueryPort().PaneRefByID(p.ID)
+		targetID := dstID
+		sum, _ := pq.PaneSummary(targetID)
+		dstRef := sum.PaneRef
 		if dstRef == "" {
-			dstRef = fmt.Sprintf("p%d", p.ID)
+			dstRef = fmt.Sprintf("p%d", targetID)
 		}
-		label := fmt.Sprintf("Join %s into %s (%s)", srcRef, dstRef, p.Kind)
+		label := fmt.Sprintf("Join %s into %s (%s)", srcRef, dstRef, sum.Kind)
 		items = append(items, ModalItem{
 			Label:  label,
 			Detail: "Split target horizontally and move active pane there",
 			Action: func() {
-				if err := a.joinPane(src.ID, dstID, core.SplitHorizontal, 0.5, false); err != nil {
+				if err := a.joinPane(srcID, targetID, core.SplitHorizontal, 0.5, false); err != nil {
 					a.Toast("Join pane failed: " + err.Error())
 					return
 				}
@@ -210,7 +209,7 @@ func (a *App) openJoinPaneModal() {
 		a.Toast("No other panes in workspace to join into")
 		return
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       fmt.Sprintf("Join Pane %s Into…", srcRef),
 		Placeholder: "Pick destination pane…",
 		Hint:        "Enter join · Esc cancel",

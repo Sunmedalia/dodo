@@ -139,30 +139,35 @@ func (a *App) SyncFocusWithActivePane() {
 	if ws == nil {
 		return
 	}
-	if !a.viewOverride && ws.Root != a.lastWatchedWorkspaceRoot {
-		prevRoot := a.lastWatchedWorkspaceRoot
-		a.lastWatchedWorkspaceRoot = ws.Root
-		if a.cfgWatcher != nil {
-			a.cfgWatcher.SetWorkspaceRoot(ws.Root)
-		}
-		for _, cv := range a.configViews {
-			if cv != nil {
-				cv.wsMCPDone = false
-				cv.trustCacheKey = ""
+	if !a.viewOverride {
+		if root := workspaceRootOf(a, ws); root != a.lastWatchedWorkspaceRoot {
+			prevRoot := a.lastWatchedWorkspaceRoot
+			a.lastWatchedWorkspaceRoot = root
+			if a.cfgWatcher != nil {
+				a.cfgWatcher.SetWorkspaceRoot(root)
+			}
+			for _, cv := range a.configViews {
+				if cv != nil {
+					cv.wsMCPDone = false
+					cv.trustCacheKey = ""
+				}
+			}
+			if prevRoot != "" && a.cfg.FilePath != "" {
+				a.reloadConfig(false)
 			}
 		}
-		if prevRoot != "" && a.cfg.FilePath != "" {
-			a.reloadConfig(false)
-		}
 	}
-	p := vs.ActivePane
-	if p == nil {
+	if vs.ActivePane == nil {
 		return
 	}
-	if ctrl := a.paneController(p.Kind); ctrl != nil {
+	if sum, ok := paneQueryPort(a).PaneSummary(vs.ActivePaneID); ok {
+		if ctrl := a.paneController(sum.Kind); ctrl != nil {
+			a.focus = ctrl.DefaultFocus()
+		}
+	} else if ctrl := a.paneController(vs.ActivePane.Kind); ctrl != nil {
 		a.focus = ctrl.DefaultFocus()
 	}
-	a.syncTerminalFocus()
+	a.termUI.syncTerminalFocus()
 }
 
 func (a *App) agentView(paneID int) *agentPaneView {
@@ -170,11 +175,7 @@ func (a *App) agentView(paneID int) *agentPaneView {
 	if !ok {
 		v = newAgentPaneView()
 		if a.compHistory != nil {
-			wsRoot := ""
-			if ws := a.currentWorkspace(); ws != nil {
-				wsRoot = ws.Root
-			}
-			v.history = a.compHistory.TextsForWorkspace(wsRoot)
+			v.history = a.compHistory.TextsForWorkspace(a.activeWorkspaceRoot())
 		}
 		a.agentViews[paneID] = v
 	}

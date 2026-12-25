@@ -16,7 +16,7 @@ import (
 func (a *App) togglePane(kind core.PaneKind) {
 	wsID, tabID := a.viewScope()
 	p := a.layoutPort().TogglePaneIn(wsID, tabID, kind, a.compactCompanion())
-	a.initConfigPane(p)
+	a.settingsCtrl.initConfigPane(p)
 	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 }
@@ -25,14 +25,14 @@ func (a *App) togglePane(kind core.PaneKind) {
 func (a *App) togglePaneVisibility(kind core.PaneKind) {
 	wsID, tabID := a.viewScope()
 	p := a.layoutPort().TogglePaneVisibilityIn(wsID, tabID, kind, a.compactCompanion())
-	a.initConfigPane(p)
+	a.settingsCtrl.initConfigPane(p)
 	a.reconcileThemePreview()
 	a.SyncFocusWithActivePane()
 }
 
 func (a *App) hideActivePane() {
 	if jump := a.paneReturn; jump.groupID != "" && jump.to == a.currentView().ActivePaneID {
-		a.hideGroupSession(jump.to, jump.groupID)
+		a.groupCtrl.hideGroupSession(jump.to, jump.groupID)
 		return
 	}
 	wsID, tabID := a.viewScope()
@@ -59,7 +59,7 @@ func (a *App) closePane(paneID int) {
 		return
 	}
 	doClose := func() {
-		a.cancelConfigPaneThemePreview(paneID)
+		a.settingsCtrl.cancelConfigPaneThemePreview(paneID)
 		if err := a.layoutPort().ClosePane(paneID); err != nil {
 			a.Toast(err.Error())
 			return
@@ -80,7 +80,7 @@ func (a *App) closePane(paneID int) {
 			a.SyncFocusWithActivePane()
 		}})
 	}
-	a.openConfirmModal("Close Pane?", "An active agent turn in this pane will be stopped", "Close pane", doClose, extra...)
+	a.modalCtrl.openConfirmModal("Close Pane?", "An active agent turn in this pane will be stopped", "Close pane", doClose, extra...)
 }
 
 func (a *App) closeActiveTab() {
@@ -111,7 +111,7 @@ func (a *App) closeWorkspaceTabThen(wsID, tabID int, after func()) {
 		doClose()
 		return
 	}
-	a.openConfirmModal("Close Tab?", "Active agent turns in this tab will be stopped", "Close tab", doClose)
+	a.modalCtrl.openConfirmModal("Close Tab?", "Active agent turns in this tab will be stopped", "Close tab", doClose)
 }
 
 // closeWorkspace always asks for confirmation before closing a workspace;
@@ -158,7 +158,7 @@ func (a *App) closeWorkspace(wsID int) {
 		// Placeholder until the background status check fills in the real option.
 		extra = append(extra, ModalItem{Label: "Checking worktree…", Detail: root})
 	}
-	a.openConfirmModal(fmt.Sprintf("Close Workspace %q?", title), detail, confirmLabel, onConfirm, extra...)
+	a.modalCtrl.openConfirmModal(fmt.Sprintf("Close Workspace %q?", title), detail, confirmLabel, onConfirm, extra...)
 	if isLast || !target.IsWorktree {
 		return
 	}
@@ -266,11 +266,11 @@ func (a *App) removeWorktreeAsync(root string, confirmed *gitservice.WorktreeSna
 			}
 			current := changed.Current
 			if current.Len() == 0 {
-				a.openConfirmModal("Worktree changed — remove it?", "No uncommitted changes left in "+root,
+				a.modalCtrl.openConfirmModal("Worktree changed — remove it?", "No uncommitted changes left in "+root,
 					"Remove worktree", func() { a.removeWorktreeAsync(root, nil) })
 				return
 			}
-			a.openConfirmModal("Worktree changed — force-remove it?", discardDetail(root, current),
+			a.modalCtrl.openConfirmModal("Worktree changed — force-remove it?", discardDetail(root, current),
 				"Force-remove worktree", func() { a.removeWorktreeAsync(root, &current) })
 		})
 	})

@@ -30,16 +30,16 @@ func BenchmarkListFrame(b *testing.B) {
 					v.treeCacheRows[i].Depth = i % 5
 				}
 			case "menu":
-				a.openWorkspaceContextMenu(r, ws.ID)
+				a.modalCtrl.openWorkspaceContextMenu(r, ws.ID)
 			default:
-				a.openCommandPalette()
+				a.modalCtrl.openCommandPalette()
 			}
 			i := 0
 			b.ReportAllocs()
 			for b.Loop() {
 				if mode == "tree" {
 					a.clicks = a.clicks[:0]
-					a.drawFilesTree(r, p.ID, v.treeCacheFC, v, true)
+					a.filesCtrl.drawFilesTree(r, p.ID, v.treeCacheFC, v, true)
 					continue
 				}
 				if mode == "move" {
@@ -50,7 +50,7 @@ func BenchmarkListFrame(b *testing.B) {
 					a.modal.refilter()
 				}
 				i++
-				a.drawModal(120, 36)
+				a.modalCtrl.drawModal(120, 36)
 			}
 		})
 	}
@@ -65,7 +65,7 @@ func TestViewListWidthsAndSelection(t *testing.T) {
 				{Label: "Build [red]", Detail: "Compile project", Badge: "Ctrl+B"},
 				{Label: "Close Pane", Detail: "End session", Badge: "Esc", warning: true},
 			}}
-			a.openModal(m)
+			a.modalCtrl.openModal(m)
 			a.Draw()
 			line := func(i int) string { return strings.Split(screenText(s), "\n")[m.itemRect.Y+i] }
 			if !strings.Contains(line(0), "> Build [red]") || !strings.Contains(line(0), "Ctrl+B") || !strings.Contains(line(1), "Esc") {
@@ -106,7 +106,7 @@ func TestViewListAnchoredScrollAndClick(t *testing.T) {
 	for i := range 20 {
 		m.Items = append(m.Items, ModalItem{Label: fmt.Sprintf("Option %02d", i), Action: func() { activated = i }})
 	}
-	a.openModal(m)
+	a.modalCtrl.openModal(m)
 	m.Selected = 19
 	a.Draw()
 	if m.rect.Y+m.rect.H > anchor.Y || m.rect.X+m.rect.W > 80 || m.firstItem == 0 {
@@ -139,7 +139,7 @@ func TestViewTreeWindowAndFilter(t *testing.T) {
 	v.treeScroll = 100
 	v.followTree = false
 	r := core.Rect{X: 1, Y: 1, W: 24, H: 10}
-	draw := func() string { a.drawFilesTree(r, p.ID, fc, v, true); return screenText(s) }
+	draw := func() string { a.filesCtrl.drawFilesTree(r, p.ID, fc, v, true); return screenText(s) }
 	text := draw()
 	if !strings.Contains(text, "> internal") || !strings.Contains(text, "file.go") || v.treeScroll != 100 || len(v.tree.rows) != 9 || v.tree.table.rowCount != 9 {
 		t.Fatal(text)
@@ -192,7 +192,7 @@ func TestViewListRefreshHighlightAndAction(t *testing.T) {
 		{Label: "检查 [red] alpha", Detail: "build", Badge: "Ctrl+X"},
 		{Label: "other action"},
 	}}
-	a.openModal(m)
+	a.modalCtrl.openModal(m)
 	a.Draw()
 	m.Input = "alpha"
 	m.refilter()

@@ -10,7 +10,8 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agentPaneView, ag *core.AgentController) {
+func (c *agentController) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agentPaneView, ag AgentPanePort) {
+	a := c.a
 	if len(snap.Items) == 0 {
 		v.cache = nil
 		v.groupCache = nil
@@ -27,7 +28,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 	}
 	w := max(3, r.W-3)
 	showTS := a.cfg.NativeAgent.UI.EffectiveShowTimestamps()
-	thinkMode := a.effectiveThinkingDisplay(snap)
+	thinkMode := c.effectiveThinkingDisplay(snap)
 	dirtyStart := -1
 	markDirty := func(lineIdx int) {
 		if lineIdx < 0 {
@@ -180,7 +181,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			} else if hasPrev && prev.thinkState != nil && prev.palette == a.palette && prev.width == itemW {
 				thinkState = prev.thinkState
 			}
-			rows := a.renderThinkingRows(it, itemW, thinkMode, dur, thinkState)
+			rows := c.renderThinkingRows(it, itemW, thinkMode, dur, thinkState)
 			var keptThinkState *streamingThinkingState
 			if !it.Finished {
 				keptThinkState = thinkState
@@ -197,7 +198,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				lastDur:       dur,
 			}
 		}
-		rows := a.transcriptRows(it, itemW, thinkMode, streaming)
+		rows := c.transcriptRows(it, itemW, thinkMode, streaming)
 		return cachedBlock{
 			item:          it,
 			streaming:     streaming,
@@ -248,7 +249,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 			if live && len(b.rows) > 0 {
 				dur := formatItemDuration(it, a.ascii)
 				if b.lastAnimFrame != a.animFrame || b.lastDur != dur {
-					b.rows[0] = a.renderLiveItemHeader(it, renderW, dur)
+					b.rows[0] = c.renderLiveItemHeader(it, renderW, dur)
 					if len(b.plainLines) == len(b.rows) {
 						b.plainLines[0] = renderedLinePlainText(b.rows[0])
 					} else {
@@ -316,7 +317,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 		}
 		rows, plainLines := b.rows, b.plainLines
 		if inGroup {
-			rows, plainLines = a.indentGroupChildRows(rows, groupLast)
+			rows, plainLines = c.indentGroupChildRows(rows, groupLast)
 		}
 		add(id, it.ID, blockKindForItem(it), renderW, inGroup, groupLast, rows, plainLines, inGroup)
 	}
@@ -338,7 +339,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				if !ok || cg.explores != explores || cg.reads != reads || cg.searches != searches || cg.running != running || !animCheck || cg.durLabel != durLabel || cg.activeKey != activeKey || cg.expanded != expanded || (running > 0 && !expanded && cg.width != w) || cg.palette != a.palette || cg.ascii != a.ascii {
 					checks := explores - reads - searches
 					counts := formatExplorationCounts(reads, searches, checks)
-					quietSt := a.processDimStyle()
+					quietSt := c.processDimStyle()
 					var headRuns []styledRun
 					if running > 0 {
 						headRuns = append(headRuns,
@@ -453,7 +454,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				label = "Thinking..."
 			}
 		}
-		quietSt := a.processDimStyle()
+		quietSt := c.processDimStyle()
 		runs := []styledRun{
 			{text: "  " + spinnerGlyph(a.animFrame, a.ascii) + " ", style: a.styles.Accent},
 			{text: label, style: quietSt},
@@ -545,7 +546,7 @@ func (a *App) drawAgentTranscript(r core.Rect, snap core.AgentSnapshot, v *agent
 				v.cache[b.itemID] = updated
 				newRows, newPlain := updated.rows, updated.plainLines
 				if b.groupChild {
-					newRows, newPlain = a.indentGroupChildRows(newRows, b.groupLast)
+					newRows, newPlain = c.indentGroupChildRows(newRows, b.groupLast)
 				}
 				delta := len(newRows) - len(b.rows)
 				b.rows = newRows

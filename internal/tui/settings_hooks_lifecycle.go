@@ -17,7 +17,8 @@ var lifecycleHookEvents = []struct {
 	{"Stop", "Run when a Native Agent turn finishes"},
 }
 
-func (a *App) openAddLifecycleHookModal(v *configPaneView) {
+func (ctrl *settingsController) openAddLifecycleHookModal(v *configPaneView) {
+	a := ctrl.a
 	items := make([]ModalItem, 0, len(lifecycleHookEvents))
 	for _, ev := range lifecycleHookEvents {
 		eventID := ev.id
@@ -60,7 +61,7 @@ func (a *App) openAddLifecycleHookModal(v *configPaneView) {
 			},
 		})
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Add Dodo Lifecycle Hook",
 		Placeholder: "Select hook event…",
 		Hint:        "Enter chooses event · Esc cancels",
@@ -70,7 +71,8 @@ func (a *App) openAddLifecycleHookModal(v *configPaneView) {
 	})
 }
 
-func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.AgentHookConfig) {
+func (ctrl *settingsController) openManageLifecycleHookModal(v *configPaneView, idx int, h config.AgentHookConfig) {
+	a := ctrl.a
 	tool := fallback(h.MatchTool, "*")
 	argsJSON := formatArgsJSON(h.Args)
 	cmdLine := h.Command
@@ -81,7 +83,7 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 	if h.Disabled {
 		toggleLbl = "Enable Hook"
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title: fmt.Sprintf("Lifecycle Hook: %s (%s)", h.Event, tool),
 		BodyLines: []string{
 			"Command: " + fallback(h.Command, "(unset)"),
@@ -135,7 +137,7 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 							},
 						})
 					}
-					a.openModal(&Modal{
+					a.modalCtrl.openModal(&Modal{
 						Title:       "Select Hook Event",
 						Items:       evItems,
 						NoBack:      true,
@@ -278,7 +280,7 @@ func (a *App) openManageLifecycleHookModal(v *configPaneView, idx int, h config.
 				Detail: "Remove this hook from nativeAgent.hooks in config.json",
 				Badge:  "Delete",
 				Action: func() {
-					a.openConfirmDetailsModal(
+					a.modalCtrl.openConfirmDetailsModal(
 						"Delete Lifecycle Hook?",
 						[]string{
 							fmt.Sprintf("Event:   %s (%s)", h.Event, tool),

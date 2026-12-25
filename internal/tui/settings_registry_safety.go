@@ -9,8 +9,9 @@ import (
 	"dodo/internal/config"
 )
 
-func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
-	navGlyph := a.navGlyph()
+func (ctrl *settingsController) buildDisplayConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
+	navGlyph := ctrl.navGlyph()
 	na := a.cfg.NativeAgent
 	thinkMode := na.UI.EffectiveThinkingDisplay()
 	return []configItem{
@@ -21,11 +22,11 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 			detail:     "Reasoning block style",
 			badge:      thinkMode + " " + navGlyph,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.ui.thinkingDisplay"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.ui.thinkingDisplay"),
 			modified:   thinkMode != config.ThinkingDisplayStreamCollapse,
 			keywords:   "thinking display reasoning collapse hidden expanded",
 			action:     func() { v.push(configPageFrame{kind: configPageThinking}) },
-			reset: a.makeResetAction("nativeAgent.ui.thinkingDisplay", "Thinking Display", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.ui.thinkingDisplay", "Thinking Display", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ThinkingDisplay = ""; return nil })
 			}),
 		},
@@ -36,7 +37,7 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 			detail:     "Inline tool arg preview",
 			badge:      boolBadge(na.UI.EffectiveShowToolArgs()),
 			badgeStyle: boolBadgeStyle(na.UI.EffectiveShowToolArgs()),
-			sourceTag:  a.settingSourceTag("nativeAgent.ui.showToolArgs"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.ui.showToolArgs"),
 			modified:   !na.UI.EffectiveShowToolArgs(),
 			keywords:   "tool args arguments inline transcript",
 			action: func() {
@@ -47,7 +48,7 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Show tool args: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.ui.showToolArgs", "Show Tool Arguments", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.ui.showToolArgs", "Show Tool Arguments", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ShowToolArgs = nil; return nil })
 			}),
 		},
@@ -58,7 +59,7 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 			detail:     "Turn timestamps",
 			badge:      boolBadge(na.UI.EffectiveShowTimestamps()),
 			badgeStyle: boolBadgeStyle(na.UI.EffectiveShowTimestamps()),
-			sourceTag:  a.settingSourceTag("nativeAgent.ui.showTimestamps"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.ui.showTimestamps"),
 			modified:   na.UI.ShowTimestamps != nil && !na.UI.EffectiveShowTimestamps(),
 			keywords:   "timestamps clock time transcript",
 			action: func() {
@@ -69,7 +70,7 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Show timestamps: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.ui.showTimestamps", "Show Timestamps", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.ui.showTimestamps", "Show Timestamps", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ShowTimestamps = nil; return nil })
 			}),
 		},
@@ -80,7 +81,7 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 			detail:     "Output tokens per second",
 			badge:      boolBadge(na.UI.EffectiveShowTokenSpeed()),
 			badgeStyle: boolBadgeStyle(na.UI.EffectiveShowTokenSpeed()),
-			sourceTag:  a.settingSourceTag("nativeAgent.ui.showTokenSpeed"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.ui.showTokenSpeed"),
 			modified:   na.UI.EffectiveShowTokenSpeed(),
 			keywords:   "tokens speed tok/s throughput",
 			action: func() {
@@ -91,14 +92,15 @@ func (a *App) buildDisplayConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Show token speed: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.ui.showTokenSpeed", "Show Token Speed", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.ui.showTokenSpeed", "Show Token Speed", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.UI.ShowTokenSpeed = nil; return nil })
 			}),
 		},
 	}
 }
 
-func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
+func (ctrl *settingsController) buildSafetyConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
 	na := a.cfg.NativeAgent
 	thresholdPct := int(math.Round(na.EffectiveCompactionThreshold() * 100))
 	sens := na.EffectiveSensitiveFilePolicy()
@@ -126,7 +128,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     fmt.Sprintf("Summarize at %d%%", thresholdPct),
 			badge:      boolBadge(na.EffectiveAutoCompact()),
 			badgeStyle: boolBadgeStyle(na.EffectiveAutoCompact()),
-			sourceTag:  a.settingSourceTag("nativeAgent.autoCompact"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.autoCompact"),
 			modified:   !na.EffectiveAutoCompact(),
 			keywords:   "auto compact summarize context",
 			action: func() {
@@ -137,7 +139,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Auto-Compact: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.autoCompact", "Auto-Compact Context", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.autoCompact", "Auto-Compact Context", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoCompact = nil; return nil })
 			}),
 		},
@@ -148,7 +150,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "40–95% (default 80%)",
 			badge:      fmt.Sprintf("%d%%", thresholdPct),
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.compactionThreshold"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.compactionThreshold"),
 			modified:   na.CompactionThreshold != 0 && thresholdPct != 80,
 			keywords:   "compaction threshold percent context",
 			action: func() {
@@ -187,7 +189,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.compactionThreshold", "Compaction Threshold", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.compactionThreshold", "Compaction Threshold", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.CompactionThreshold = 0; return nil })
 			}),
 		},
@@ -198,7 +200,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Async pre-compaction",
 			badge:      boolBadge(na.BackgroundCompaction),
 			badgeStyle: boolBadgeStyle(na.BackgroundCompaction),
-			sourceTag:  a.settingSourceTag("nativeAgent.backgroundCompaction"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.backgroundCompaction"),
 			modified:   na.BackgroundCompaction,
 			keywords:   "background compaction async",
 			action: func() {
@@ -209,7 +211,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Background compaction: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.backgroundCompaction", "Background Compaction", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.backgroundCompaction", "Background Compaction", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.BackgroundCompaction = false; return nil })
 			}),
 		},
@@ -220,7 +222,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Post-edit check policy",
 			badge:      na.EffectiveAutoVerify(),
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.autoVerify"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.autoVerify"),
 			modified:   na.EffectiveAutoVerify() != "on_failure",
 			keywords:   "verify verification test check auto post-edit",
 			action: func() {
@@ -229,9 +231,9 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				if next == "" {
 					next = "on_failure"
 				}
-				a.applyVerifyPreference(a.activeAgent(), next)
+				a.modalCtrl.applyVerifyPreference(a.modalCtrl.activeAgent(), next)
 			},
-			reset: a.makeResetAction("nativeAgent.autoVerify", "Post-Edit Verification", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.autoVerify", "Post-Edit Verification", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.AutoVerify = ""; return nil })
 			}),
 		},
@@ -242,7 +244,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Codebase symbol index",
 			badge:      boolBadge(na.EffectiveEnableRepoMap()),
 			badgeStyle: boolBadgeStyle(na.EffectiveEnableRepoMap()),
-			sourceTag:  a.settingSourceTag("nativeAgent.enableRepoMap"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.enableRepoMap"),
 			modified:   !na.EffectiveEnableRepoMap(),
 			keywords:   "repo map symbols index",
 			action: func() {
@@ -253,7 +255,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Repo Map: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.enableRepoMap", "Enable Repo Map", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.enableRepoMap", "Enable Repo Map", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.EnableRepoMap = nil; return nil })
 			}),
 		},
@@ -264,7 +266,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Workspace shell sandbox",
 			badge:      boolBadge(na.SandboxCommands),
 			badgeStyle: boolBadgeStyle(na.SandboxCommands),
-			sourceTag:  a.settingSourceTag("nativeAgent.sandboxCommands"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.sandboxCommands"),
 			modified:   na.SandboxCommands,
 			keywords:   "sandbox commands security shell",
 			action: func() {
@@ -275,7 +277,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Sandbox Commands: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.sandboxCommands", "Sandbox Commands", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.sandboxCommands", "Sandbox Commands", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.SandboxCommands = false; return nil })
 			}),
 		},
@@ -286,7 +288,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Allow web_search and web_fetch",
 			badge:      boolBadge(na.Web.IsEnabled()),
 			badgeStyle: boolBadgeStyle(na.Web.IsEnabled()),
-			sourceTag:  a.settingSourceTag("nativeAgent.web.enabled"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.web.enabled"),
 			modified:   !na.Web.IsEnabled(),
 			keywords:   "network internet search fetch 联网 搜索",
 			action: func() {
@@ -297,7 +299,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Native Web Tools: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.web.enabled", "Native Web Tools", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.web.enabled", "Native Web Tools", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.Web.Enabled = nil; return nil })
 			}),
 		},
@@ -308,7 +310,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Confirm shell in auto mode",
 			badge:      boolBadge(na.EffectiveRequireCommandPermission()),
 			badgeStyle: boolBadgeStyle(na.EffectiveRequireCommandPermission()),
-			sourceTag:  a.settingSourceTag("nativeAgent.requireCommandPermission"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.requireCommandPermission"),
 			modified:   na.EffectiveRequireCommandPermission(),
 			keywords:   "require command permission prompt security",
 			action: func() {
@@ -319,7 +321,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Command Permission: " + boolBadge(next))
 			},
-			reset: a.makeResetAction("nativeAgent.requireCommandPermission", "Require Command Permission", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.requireCommandPermission", "Require Command Permission", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.RequireCommandPermission = nil; return nil })
 			}),
 		},
@@ -330,7 +332,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Policy for .env / keys",
 			badge:      sens,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.sensitiveFilePolicy"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.sensitiveFilePolicy"),
 			modified:   sens != "confirm",
 			keywords:   "sensitive file policy env ssh secrets",
 			action: func() {
@@ -344,7 +346,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 				}
 				a.Toast("Sensitive File Policy: " + next)
 			},
-			reset: a.makeResetAction("nativeAgent.sensitiveFilePolicy", "Sensitive File Policy", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.sensitiveFilePolicy", "Sensitive File Policy", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.SensitiveFilePolicy = ""; return nil })
 			}),
 		},
@@ -355,7 +357,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "0 = model default",
 			badge:      ctxLbl,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.contextWindow"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.contextWindow"),
 			modified:   na.ContextWindow > 0,
 			keywords:   "context window tokens override",
 			action: func() {
@@ -382,7 +384,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.contextWindow", "Context Window", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.contextWindow", "Context Window", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.ContextWindow = 0; return nil })
 			}),
 		},
@@ -393,7 +395,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "0 = model default",
 			badge:      outLbl,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.maxOutputTokens"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.maxOutputTokens"),
 			modified:   na.MaxOutputTokens > 0,
 			keywords:   "max output tokens override",
 			action: func() {
@@ -420,7 +422,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.maxOutputTokens", "Max Output Tokens", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.maxOutputTokens", "Max Output Tokens", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.MaxOutputTokens = 0; return nil })
 			}),
 		},
@@ -431,7 +433,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "0 = unlimited",
 			badge:      stepLbl,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.maxStepsPerTurn"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.maxStepsPerTurn"),
 			modified:   na.MaxStepsPerTurn > 0,
 			keywords:   "max steps per turn budget limit",
 			action: func() {
@@ -454,7 +456,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.maxStepsPerTurn", "Max Steps per Turn", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.maxStepsPerTurn", "Max Steps per Turn", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.MaxStepsPerTurn = 0; return nil })
 			}),
 		},
@@ -465,7 +467,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "0 = unlimited",
 			badge:      costLbl,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.maxCostUSDPerTurn"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.maxCostUSDPerTurn"),
 			modified:   na.MaxCostUSDPerTurn > 0,
 			keywords:   "max cost usd budget spend limit",
 			action: func() {
@@ -488,7 +490,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.maxCostUSDPerTurn", "Max Cost per Turn", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.maxCostUSDPerTurn", "Max Cost per Turn", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.MaxCostUSDPerTurn = 0; return nil })
 			}),
 		},
@@ -499,7 +501,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "0 = 600s default",
 			badge:      timeoutLbl,
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("nativeAgent.permissionTimeoutSec"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.permissionTimeoutSec"),
 			modified:   na.PermissionTimeoutSec > 0,
 			keywords:   "permission timeout seconds prompt",
 			action: func() {
@@ -522,7 +524,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 					},
 				})
 			},
-			reset: a.makeResetAction("nativeAgent.permissionTimeoutSec", "Permission Timeout", func() error {
+			reset: ctrl.makeResetAction("nativeAgent.permissionTimeoutSec", "Permission Timeout", func() error {
 				return a.persistNativeConfig(func(c *config.NativeAgentConfig) error { c.PermissionTimeoutSec = 0; return nil })
 			}),
 		},
@@ -533,7 +535,7 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 			detail:     "Empty inherits main",
 			badge:      subagentLbl,
 			badgeStyle: "muted",
-			sourceTag:  a.settingSourceTag("nativeAgent.subagentModel"),
+			sourceTag:  ctrl.settingSourceTag("nativeAgent.subagentModel"),
 			modified:   na.SubagentProvider != "" || na.SubagentModel != "",
 			keywords:   "subagent model provider override",
 			action: func() {
@@ -603,7 +605,8 @@ func (a *App) buildSafetyConfigItems(v *configPaneView) []configItem {
 	}
 }
 
-func (a *App) buildActivityIconsConfigItems() []configItem {
+func (c *settingsController) buildActivityIconsConfigItems() []configItem {
+	a := c.a
 	cur := fallback(a.cfg.ActivityIcons, "auto")
 	opts := []struct{ id, detail string }{
 		{"auto", "Auto-detect icons"},

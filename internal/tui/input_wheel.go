@@ -9,7 +9,7 @@ import (
 
 func (a *App) focusSidebar() {
 	a.focus = FocusSidebar
-	a.syncTerminalFocus()
+	a.termUI.syncTerminalFocus()
 }
 
 func (a *App) handleMouseWheel(x, y int, btns tcell.ButtonMask, mods tcell.ModMask) {
@@ -233,10 +233,10 @@ func handleConfigWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if w.Delta == 0 {
 		return
 	}
-	cv := a.configView(p.ID)
+	cv := a.settingsCtrl.configView(p.ID)
 	cur := cv.current()
 	cur.selected = max(0, cur.selected+w.Delta)
-	a.syncConfigHighlight(cv, p.ID)
+	a.settingsCtrl.syncConfigHighlight(cv, p.ID)
 }
 
 func handleInboxWheel(a *App, p *core.Pane, w PaneWheelContext) {
@@ -247,7 +247,7 @@ func handleInboxWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if iv.detailID != 0 {
 		iv.detailScroll = max(0, iv.detailScroll+w.Delta)
 	} else {
-		filtered := filterInboxMessages(a.inboxAllNewestFirst(), iv.filterKind, iv.search)
+		filtered := filterInboxMessages(a.inboxCtrl.inboxAllNewestFirst(), iv.filterKind, iv.search)
 		iv.syncSelection(filtered)
 		step := 1
 		if w.Delta < 0 {
@@ -262,7 +262,7 @@ func handleGroupWheel(a *App, p *core.Pane, w PaneWheelContext) {
 	if delta == 0 {
 		return
 	}
-	gv := a.groupView(p.ID)
+	gv := a.groupCtrl.groupView(p.ID)
 	if gv.histSearchActive && gv.histSearchRect.Contains(x, y) {
 		if delta < 0 && gv.histSearchIdx > 0 {
 			gv.histSearchIdx--

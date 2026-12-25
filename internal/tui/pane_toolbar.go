@@ -61,7 +61,7 @@ func (a *App) hideOrReturnGroupSession(id int, groupID string) {
 		a.returnFromNotification()
 		return
 	}
-	a.hideGroupSession(id, groupID)
+	a.groupCtrl.hideGroupSession(id, groupID)
 }
 
 // Keep the close target fixed and the two split actions together. A split
@@ -157,7 +157,7 @@ func (a *App) drawSplitButtons(x, y, id int, st tcell.Style) {
 		a.drawIconButton(x+i*paneButtonWidth, y, iconButton{glyph: glyphs[i], style: st}, func(anchor core.Rect) {
 			if a.focusPane(id) {
 				a.SyncFocusWithActivePane()
-				a.openSplitDropdown(axis, anchor)
+				a.modalCtrl.openSplitDropdown(axis, anchor)
 			}
 		})
 	}

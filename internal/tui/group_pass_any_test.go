@@ -10,10 +10,10 @@ import (
 
 func TestGroupAnyPreviewSubmitAndMutedSkippedTimeline(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -34,14 +34,14 @@ func TestGroupAnyPreviewSubmitAndMutedSkippedTimeline(t *testing.T) {
 
 	// Preview /any with two known targets.
 	v.input = []rune("/any @all who is free?")
-	preview, _ := a.groupPreview(v, g, members, 80)
+	preview, _ := a.groupCtrl.groupPreview(v, g, members, 80)
 	if !strings.Contains(preview, "Any (first wins)") || !strings.Contains(preview, "@alice | @bob") {
 		t.Fatalf("unexpected /any preview: %q", preview)
 	}
 	// Preview /any while focused on an independent round in a parallel group warns.
 	v.roundRef = "gmsg_ind"
 	v.round = &group.Round{Mode: group.DispatchModeIndependent}
-	if indPreview, _ := a.groupPreview(v, g, members, 80); !strings.Contains(indPreview, "requires a parallel or sequential") {
+	if indPreview, _ := a.groupCtrl.groupPreview(v, g, members, 80); !strings.Contains(indPreview, "requires a parallel or sequential") {
 		t.Fatalf("expected /any warning on focused independent round, got %q", indPreview)
 	}
 	v.roundRef = ""
@@ -49,15 +49,15 @@ func TestGroupAnyPreviewSubmitAndMutedSkippedTimeline(t *testing.T) {
 
 	// Submit /any creates IntentAny message with 2 dispatches.
 	v.cursor = len(v.input)
-	a.submitGroupInput(ws, p, v)
+	a.groupCtrl.submitGroupInput(ws, p, v)
 	msgs, err := e.Store().ListMessages(g.ID, 0, 10)
 	if err != nil || len(msgs) != 1 || msgs[0].Intent != group.IntentAny {
 		t.Fatalf("expected IntentAny message after /any submit, got %+v err=%v", msgs, err)
 	}
 
 	// Render skipped & /any-cancelled dispatches without Retry button.
-	a.drawGroupFailure(core.Rect{X: 0, Y: 0, W: 60, H: 1}, msgs[0], group.Dispatch{MemberAlias: "alice", Status: group.DispatchSkipped, ErrorText: "busy"}, false)
-	a.drawGroupFailure(core.Rect{X: 0, Y: 1, W: 60, H: 1}, msgs[0], group.Dispatch{MemberAlias: "bob", Status: group.DispatchCancelled, ErrorText: "answered by @alice"}, false)
+	a.groupCtrl.drawGroupFailure(core.Rect{X: 0, Y: 0, W: 60, H: 1}, msgs[0], group.Dispatch{MemberAlias: "alice", Status: group.DispatchSkipped, ErrorText: "busy"}, false)
+	a.groupCtrl.drawGroupFailure(core.Rect{X: 0, Y: 1, W: 60, H: 1}, msgs[0], group.Dispatch{MemberAlias: "bob", Status: group.DispatchCancelled, ErrorText: "answered by @alice"}, false)
 	scr.Show()
 	txt := screenText(scr)
 	if !strings.Contains(txt, "@alice passed") || !strings.Contains(txt, "busy") {
@@ -68,7 +68,7 @@ func TestGroupAnyPreviewSubmitAndMutedSkippedTimeline(t *testing.T) {
 	}
 
 	// Policy modal includes allowPass toggle.
-	a.openGroupPolicyModal(g.ID)
+	a.modalCtrl.openGroupPolicyModal(g.ID)
 	if a.formModal == nil {
 		t.Fatal("policy modal did not open")
 	}

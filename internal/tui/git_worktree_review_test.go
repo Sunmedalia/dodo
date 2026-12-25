@@ -249,7 +249,7 @@ func TestDiffStagingAndDiscardFlowWithStandaloneFake(t *testing.T) {
 	}
 
 	// 1. toggleStageFileAsync stages unstaged file via GitStagingPort.
-	app.toggleStageFileAsync(ws, v, rf)
+	app.diffCtrl.toggleStageFileAsync(ws, v, rf)
 	drainOnePost(t, app)
 	if v.mutating || v.rowsValid {
 		t.Fatalf("expected mutating=false rowsValid=false after stage, got mutating=%v rowsValid=%v", v.mutating, v.rowsValid)
@@ -259,15 +259,15 @@ func TestDiffStagingAndDiscardFlowWithStandaloneFake(t *testing.T) {
 	}
 
 	// 2. stageOrUnstageAllAsync calls StageAll and UnstageAll.
-	app.stageOrUnstageAllAsync(ws, v, true)
+	app.diffCtrl.stageOrUnstageAllAsync(ws, v, true)
 	drainOnePost(t, app)
-	app.stageOrUnstageAllAsync(ws, v, false)
+	app.diffCtrl.stageOrUnstageAllAsync(ws, v, false)
 	drainOnePost(t, app)
 
 	// 3. stageHunkAsync matches unstaged hunk at line 10 and calls StageHunk.
 	// Note: rf has no tracked GitFileStatus entry so toggleStageFileAsync fallback would run unless we verify
 	// confirmDiscardFile and StageAll/UnstageAll/StageFile first.
-	app.confirmDiscardFile(ws, v, rf)
+	app.diffCtrl.confirmDiscardFile(ws, v, rf)
 	if app.modal == nil || len(app.modal.Items) == 0 {
 		t.Fatal("expected discard confirmation modal")
 	}
@@ -281,7 +281,7 @@ func TestDiffStagingAndDiscardFlowWithStandaloneFake(t *testing.T) {
 	staging.mu.Lock()
 	staging.err = errors.New("index.lock exists")
 	staging.mu.Unlock()
-	app.stageOrUnstageAllAsync(ws, v, true)
+	app.diffCtrl.stageOrUnstageAllAsync(ws, v, true)
 	drainOnePost(t, app)
 	if app.toastLevel != ToastError || !strings.Contains(app.toast, "index.lock exists") {
 		t.Fatalf("expected staging error toast, got level=%v toast=%q", app.toastLevel, app.toast)

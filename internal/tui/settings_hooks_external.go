@@ -8,23 +8,24 @@ import (
 	"dodo/internal/config"
 )
 
-func (a *App) installSingleHook(v *configPaneView, st config.ExternalHarnessStatus) {
+func (c *settingsController) installSingleHook(v *configPaneView, st config.ExternalHarnessStatus) {
+	a := c.a
 	bin, resolved := config.ResolveHookBinary(st.ID, "")
 	res, err := config.InstallExternalHook(st.ID, st.SettingsPath, bin, false)
 	if err != nil {
 		a.Toast("Install failed: " + err.Error())
 		return
 	}
-	a.refreshConfigHarnesses(v)
+	c.refreshConfigHarnesses(v)
 	if res.AlreadyInstalled {
 		a.Toast(st.Name + " hook already installed and up to date")
 		return
 	}
-	msg := fmt.Sprintf("Installed %s hooks (%s)", st.Name, a.formatHookDisplayPath(res.Path))
+	msg := fmt.Sprintf("Installed %s hooks (%s)", st.Name, c.formatHookDisplayPath(res.Path))
 	if res.Updated > 0 && res.Added == 0 {
-		msg = fmt.Sprintf("Repaired %d %s hook(s) (%s)", res.Updated, st.Name, a.formatHookDisplayPath(res.Path))
+		msg = fmt.Sprintf("Repaired %d %s hook(s) (%s)", res.Updated, st.Name, c.formatHookDisplayPath(res.Path))
 	} else if res.Updated > 0 {
-		msg = fmt.Sprintf("Installed %d & repaired %d %s hook(s) (%s)", res.Added, res.Updated, st.Name, a.formatHookDisplayPath(res.Path))
+		msg = fmt.Sprintf("Installed %d & repaired %d %s hook(s) (%s)", res.Added, res.Updated, st.Name, c.formatHookDisplayPath(res.Path))
 	}
 	if !resolved {
 		msg += fmt.Sprintf(" · warning: %q not in PATH", bin)
@@ -32,16 +33,17 @@ func (a *App) installSingleHook(v *configPaneView, st config.ExternalHarnessStat
 	a.Toast(msg)
 }
 
-func (a *App) openManageRepairHookModal(v *configPaneView, st config.ExternalHarnessStatus, scope string) {
+func (c *settingsController) openManageRepairHookModal(v *configPaneView, st config.ExternalHarnessStatus, scope string) {
+	a := c.a
 	lines := []string{
 		fmt.Sprintf("Target: %s (%s scope)", st.Name, scope),
-		fmt.Sprintf("File:   %s", a.formatHookDisplayPath(st.SettingsPath)),
+		fmt.Sprintf("File:   %s", c.formatHookDisplayPath(st.SettingsPath)),
 		"Detected issue(s):",
 	}
 	for _, issue := range st.HookIssues {
 		lines = append(lines, "  ! "+issue)
 	}
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:     "Manage " + st.Name + " Hooks",
 		BodyLines: lines,
 		Hint:      "Enter select · Esc cancel",
@@ -50,19 +52,19 @@ func (a *App) openManageRepairHookModal(v *configPaneView, st config.ExternalHar
 				Label:  "Repair / Upgrade Hooks",
 				Detail: "Fix invalid matchers, missing events, and resolve dodo binary path",
 				Badge:  "Repair",
-				Action: func() { a.installSingleHook(v, st) },
+				Action: func() { c.installSingleHook(v, st) },
 			},
 			{
 				Label:  "Test Hook Diagnostics",
 				Detail: "Check settings file, binary path, and daemon reachability",
 				Badge:  "Test",
-				Action: func() { a.openHookDiagnosticsModal(v, []config.ExternalHarnessStatus{st}) },
+				Action: func() { c.openHookDiagnosticsModal(v, []config.ExternalHarnessStatus{st}) },
 			},
 			{
 				Label:  "Uninstall Hooks…",
 				Detail: "Preview entries to remove and confirm",
 				Badge:  "Uninstall",
-				Action: func() { a.confirmUninstallSingleHook(v, st, scope) },
+				Action: func() { c.confirmUninstallSingleHook(v, st, scope) },
 			},
 			{
 				Label:  "Cancel",
@@ -75,20 +77,21 @@ func (a *App) openManageRepairHookModal(v *configPaneView, st config.ExternalHar
 	})
 }
 
-func (a *App) confirmUninstallSingleHook(v *configPaneView, st config.ExternalHarnessStatus, scope string) {
+func (c *settingsController) confirmUninstallSingleHook(v *configPaneView, st config.ExternalHarnessStatus, scope string) {
+	a := c.a
 	plan, err := config.PlanUninstallExternalHook(st.ID, st.SettingsPath)
 	if err != nil {
 		a.Toast("Uninstall preview failed: " + err.Error())
 		return
 	}
 	if plan.NotFound || plan.Removed == 0 {
-		a.refreshConfigHarnesses(v)
+		c.refreshConfigHarnesses(v)
 		a.Toast("No removable Dodo hooks found for " + st.Name)
 		return
 	}
 	lines := []string{
 		fmt.Sprintf("Target: %s (%s scope)", st.Name, scope),
-		fmt.Sprintf("File:   %s", a.formatHookDisplayPath(plan.Path)),
+		fmt.Sprintf("File:   %s", c.formatHookDisplayPath(plan.Path)),
 		fmt.Sprintf("Will remove %d Dodo hook(s):", plan.Removed),
 	}
 	lines = append(lines, wrapHookEventLines(plan.RemovedEvents, 64)...)
@@ -102,7 +105,7 @@ func (a *App) confirmUninstallSingleHook(v *configPaneView, st config.ExternalHa
 		lines = append(lines, fmt.Sprintf("Note: %d combined shell command(s) will be kept untouched.", plan.SkippedCombined))
 	}
 
-	a.openConfirmDetailsModal(
+	a.modalCtrl.openConfirmDetailsModal(
 		"Confirm Uninstall: "+st.Name+" Hooks",
 		lines,
 		fmt.Sprintf("Yes, remove %d hook(s)", plan.Removed),
@@ -112,12 +115,12 @@ func (a *App) confirmUninstallSingleHook(v *configPaneView, st config.ExternalHa
 				a.Toast("Uninstall failed: " + uErr.Error())
 				return
 			}
-			a.refreshConfigHarnesses(v)
+			c.refreshConfigHarnesses(v)
 			if res.Removed == 0 {
 				a.Toast("No Dodo hook removed for " + st.Name)
 				return
 			}
-			dispPath := a.formatHookDisplayPath(res.Path)
+			dispPath := c.formatHookDisplayPath(res.Path)
 			evSummary := strings.Join(res.RemovedEvents, ", ")
 			a.Toast(fmt.Sprintf("Uninstalled %s (%d hook(s)) from %s [%s]", st.Name, res.Removed, dispPath, evSummary))
 			summaryLines := []string{
@@ -129,12 +132,13 @@ func (a *App) confirmUninstallSingleHook(v *configPaneView, st config.ExternalHa
 			if res.PreservedUser {
 				summaryLines = append(summaryLines, "(Other user settings & custom hooks were preserved.)")
 			}
-			a.openInfoModal("Uninstalled "+st.Name+" Hooks", summaryLines)
+			a.modalCtrl.openInfoModal("Uninstalled "+st.Name+" Hooks", summaryLines)
 		},
 	)
 }
 
-func (a *App) confirmUninstallAllHooks(v *configPaneView, scope string) {
+func (c *settingsController) confirmUninstallAllHooks(v *configPaneView, scope string) {
+	a := c.a
 	type plannedHarness struct {
 		status config.ExternalHarnessStatus
 		plan   config.UninstallHookResult
@@ -172,7 +176,7 @@ func (a *App) confirmUninstallAllHooks(v *configPaneView, scope string) {
 	for _, item := range planned {
 		lines = append(lines, fmt.Sprintf("  • %s — %s (%d: %s)",
 			item.status.Name,
-			a.formatHookDisplayPath(item.plan.Path),
+			c.formatHookDisplayPath(item.plan.Path),
 			item.plan.Removed,
 			strings.Join(item.plan.RemovedEvents, ", "),
 		))
@@ -182,7 +186,7 @@ func (a *App) confirmUninstallAllHooks(v *configPaneView, scope string) {
 	}
 	lines = append(lines, "(Other user settings & custom hooks will be preserved.)")
 
-	a.openConfirmDetailsModal(
+	a.modalCtrl.openConfirmDetailsModal(
 		fmt.Sprintf("Confirm Uninstall All (%d harness(es))", len(planned)),
 		lines,
 		fmt.Sprintf("Yes, remove %d hook(s) from %d file(s)", totalEntries, len(planned)),
@@ -202,13 +206,13 @@ func (a *App) confirmUninstallAllHooks(v *configPaneView, scope string) {
 					removedEntries += res.Removed
 					deletedLines = append(deletedLines, fmt.Sprintf("  • %s — %s (%d: %s)",
 						item.status.Name,
-						a.formatHookDisplayPath(res.Path),
+						c.formatHookDisplayPath(res.Path),
 						res.Removed,
 						strings.Join(res.RemovedEvents, ", "),
 					))
 				}
 			}
-			a.refreshConfigHarnesses(v)
+			c.refreshConfigHarnesses(v)
 			if len(failedLines) > 0 {
 				a.Toast(fmt.Sprintf("Uninstalled %d hook(s) from %d file(s), %d failed", removedEntries, removedFiles, len(failedLines)))
 			} else {
@@ -220,13 +224,14 @@ func (a *App) confirmUninstallAllHooks(v *configPaneView, scope string) {
 			summary = append(summary, deletedLines...)
 			summary = append(summary, failedLines...)
 			summary = append(summary, "(Other user settings & custom hooks were preserved.)")
-			a.openInfoModal("Uninstall Complete", summary)
+			a.modalCtrl.openInfoModal("Uninstall Complete", summary)
 		},
 	)
 }
 
-func (a *App) openHookDiagnosticsModal(v *configPaneView, targets []config.ExternalHarnessStatus) {
-	a.refreshConfigHarnesses(v)
+func (c *settingsController) openHookDiagnosticsModal(v *configPaneView, targets []config.ExternalHarnessStatus) {
+	a := c.a
+	c.refreshConfigHarnesses(v)
 	byID := map[string]config.ExternalHarnessStatus{}
 	for _, h := range v.harnesses {
 		byID[h.ID] = h
@@ -243,20 +248,21 @@ func (a *App) openHookDiagnosticsModal(v *configPaneView, targets []config.Exter
 			st = refreshed
 		}
 		if !st.Hooked {
-			lines = append(lines, fmt.Sprintf("! %s: not installed (%s)", st.Name, a.formatHookDisplayPath(st.SettingsPath)))
+			lines = append(lines, fmt.Sprintf("! %s: not installed (%s)", st.Name, c.formatHookDisplayPath(st.SettingsPath)))
 			continue
 		}
 		if st.NeedsRepair && len(st.HookIssues) > 0 {
-			lines = append(lines, fmt.Sprintf("[FAIL] %s (%s): %s", st.Name, a.formatHookDisplayPath(st.SettingsPath), st.HookIssues[0]))
+			lines = append(lines, fmt.Sprintf("[FAIL] %s (%s): %s", st.Name, c.formatHookDisplayPath(st.SettingsPath), st.HookIssues[0]))
 		} else {
-			lines = append(lines, fmt.Sprintf("[OK] %s (%s): %d event(s) healthy", st.Name, a.formatHookDisplayPath(st.SettingsPath), len(st.HookEvents)))
+			lines = append(lines, fmt.Sprintf("[OK] %s (%s): %d event(s) healthy", st.Name, c.formatHookDisplayPath(st.SettingsPath), len(st.HookEvents)))
 		}
 	}
 	lines = append(lines, "(Tip: run `dodo hook test claude` in terminal for a full live round-trip.)")
-	a.openInfoModal("Agent Hook Diagnostics", lines)
+	a.modalCtrl.openInfoModal("Agent Hook Diagnostics", lines)
 }
 
-func (a *App) formatHookDisplayPath(p string) string {
+func (c *settingsController) formatHookDisplayPath(p string) string {
+	a := c.a
 	if p == "" {
 		return ""
 	}

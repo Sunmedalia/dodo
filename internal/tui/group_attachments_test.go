@@ -16,9 +16,9 @@ func TestGroupTimelineRendersAttachmentChipsAndOverflow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -49,9 +49,9 @@ func TestGroupTimelineAttachmentClickOpensPreviewAtStartLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sample.go"), []byte(sb.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -130,9 +130,9 @@ func TestGroupTimelineAttachmentClickMissingAndUnsafeToast(t *testing.T) {
 	if err := os.Symlink(outsideFile, filepath.Join(dir, "esc.txt")); err != nil {
 		t.Fatal(err)
 	}
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := a.mgr.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)

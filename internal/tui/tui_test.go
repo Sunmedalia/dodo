@@ -152,7 +152,7 @@ func TestCompactTopActionsRemainClickable(t *testing.T) {
 		for idx, it := range app.modal.Visible {
 			if strings.Contains(it.Label, action.label) {
 				found = true
-				app.activateModalItem(idx)
+				app.modalCtrl.activateModalItem(idx)
 				break
 			}
 		}
@@ -796,13 +796,13 @@ func TestWorkbenchResponsiveTranscript(t *testing.T) {
 				{ID: "4", Kind: core.ItemAssistant, Text: "## Result\n- hello\n`code`\n| X | Y |\n|---|---|\n| 1 | 2 |\n```go\nfunc demo() {}\n```"},
 			}}
 			v.expanded = nil
-			app.drawAgentTranscript(r, snap, v, p.Agent)
+			app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 			if len(v.blocks) != 1 || v.blocks[0] != "group:2" || !strings.Contains(screenText(scr), "Explored") {
 				t.Fatal("grouping failed")
 			}
 			v.selectBlock("[")
 			v.toggle(p.Agent, v.selected)
-			app.drawAgentTranscript(r, snap, v, p.Agent)
+			app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 			if len(v.blocks) != 3 || !strings.Contains(screenText(scr), "Read x") {
 				t.Fatal("expansion failed")
 			}
@@ -1323,7 +1323,7 @@ func TestInboxToastTopBadgeModalAndJumpToPane(t *testing.T) {
 	if inboxIdx < 0 {
 		t.Fatalf("expected Inbox item with unread badge in Menu dropdown, got %+v", app.modal.Visible)
 	}
-	app.activateModalItem(inboxIdx)
+	app.modalCtrl.activateModalItem(inboxIdx)
 	app.Draw()
 
 	if app.focus != FocusInbox || ws.ActivePane() == nil || ws.ActivePane().Kind != core.PaneInbox {
@@ -1683,7 +1683,7 @@ func TestInboxEmptyDirectedReplyDoesNotBroadcast(t *testing.T) {
 	}
 
 	// Direct `@codex` without a body through freeform postHumanInboxText must also be rejected.
-	if app.postHumanInboxText("@codex   ") {
+	if app.modalCtrl.postHumanInboxText("@codex   ") {
 		t.Fatal("expected bare @codex without body to be rejected")
 	}
 	if got := app.mgr.ListInbox(inbox.Filter{}); len(got) != 2 {
@@ -2125,7 +2125,7 @@ func BenchmarkWorkbenchFrame(b *testing.B) {
 				switch mode {
 				case "picker":
 					if a.modal == nil {
-						a.openNewTabPickerModal()
+						a.modalCtrl.openNewTabPickerModal()
 					} else {
 						a.modal = nil
 					}

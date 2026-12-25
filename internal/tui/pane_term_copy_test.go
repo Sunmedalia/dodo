@@ -67,8 +67,8 @@ func TestTerminalCopyModeSearchQuickHintAndOSC8Link(t *testing.T) {
 	}
 
 	// 2. Enter Copy Mode, move to row 0, select line with 'V', copy with 'y'.
-	app.enterTerminalCopyMode(false, false, false)
-	v := app.termView(p.ID)
+	app.termUI.enterTerminalCopyMode(false, false, false)
+	v := app.termUI.termView(p.ID)
 	if v.mode != termModeCopy {
 		t.Fatalf("expected termModeCopy, got %v", v.mode)
 	}
@@ -88,7 +88,7 @@ func TestTerminalCopyModeSearchQuickHintAndOSC8Link(t *testing.T) {
 	}
 
 	// 3. Regex search scrollback with / -> matches "worker\\.go" on row 1.
-	app.enterTerminalCopyMode(true, false, false)
+	app.termUI.enterTerminalCopyMode(true, false, false)
 	for _, r := range "worker\\.go" {
 		app.HandleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
 	}
@@ -99,7 +99,7 @@ func TestTerminalCopyModeSearchQuickHintAndOSC8Link(t *testing.T) {
 	v.exitToLive(tab)
 
 	// 4. Quick-Hint extracts BOTH the OSC 8 URL and verified pkg/worker.go:4, and jumps to line 4 in Files pane!
-	app.enterTerminalCopyMode(false, false, true)
+	app.termUI.enterTerminalCopyMode(false, false, true)
 	if v.mode != termModeHint || len(v.hints) < 2 {
 		t.Fatalf("expected >=2 Quick-Hints (URL + file:line), got mode=%v hints=%+v", v.mode, v.hints)
 	}
@@ -162,8 +162,8 @@ func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testin
 	app.Draw()
 
 	// 1. Quick-Hint matches both root-level main.go:2 and Windows backslash pkg\worker.go:1.
-	app.enterTerminalCopyMode(false, false, true)
-	v := app.termView(p1.ID)
+	app.termUI.enterTerminalCopyMode(false, false, true)
+	v := app.termUI.termView(p1.ID)
 	sawRoot, sawWinSep := false, false
 	for _, h := range v.hints {
 		if h.kind == termHintFile && filepath.Base(h.target) == "main.go" && h.line == 2 {
@@ -179,7 +179,7 @@ func TestQuickHintRootFileWindowsBackslashWideCursorAndZoomedSyncInput(t *testin
 	v.exitToLive(tab1)
 
 	// 2. Copy Mode cursor on column 1 (second cell of wide CJK '中' at col 0) still highlights col 0.
-	app.enterTerminalCopyMode(false, false, false)
+	app.termUI.enterTerminalCopyMode(false, false, false)
 	v.cursorAbsRow = 0
 	v.cursorCol = 1
 	app.Draw()

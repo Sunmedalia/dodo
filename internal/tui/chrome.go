@@ -30,7 +30,7 @@ func (a *App) toggleSidebar() {
 			a.SyncFocusWithActivePane()
 		}
 		if a.modal != nil && a.modal.Dropdown && a.modal.projectMode == switchProjects {
-			a.dismissAllModals()
+			a.modalCtrl.dismissAllModals()
 		}
 	}
 }
@@ -101,8 +101,8 @@ func (a *App) drawTopBar() {
 	a.registerClick(core.Rect{X: x, Y: r.Y, W: sw, H: 1}, a.toggleSidebar)
 	x += sw + 1
 	if a.sidebarRect.W > 0 {
-		if a.projectClient() != nil && a.canvasRect.X > x+4 {
-			a.drawTopBarProjectButton(x, r.Y, a.canvasRect.X-x-1)
+		if a.projectsCtrl.projectClient() != nil && a.canvasRect.X > x+4 {
+			a.projectsCtrl.drawTopBarProjectButton(x, r.Y, a.canvasRect.X-x-1)
 		} else if a.canvasRect.X > x+4 {
 			a.put(x, r.Y, 4, "dodo", a.styles.Chrome.Bold(true))
 		}
@@ -174,8 +174,8 @@ func (a *App) drawTopBar() {
 		pill(
 			fmt.Sprintf(" %s %d perm ", mark, stats.PendingPermissions),
 			a.styles.WarningPill,
-			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, false) },
-			func(rect core.Rect) { a.openAgentStatusDropdown("permission", &rect, true) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("permission", &rect, false) },
+			func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("permission", &rect, true) },
 		)
 	}
 	showPaneStatus := a.tabPaneStatus.text != "" && rx-statusMinX >= 5
@@ -189,8 +189,8 @@ func (a *App) drawTopBar() {
 		rightClickFn := status.onRightClick
 		if clickFn == nil && stats.RunningAgents > 0 && a.curView.ActivePane != nil {
 			if stName, _, _, _ := paneLiveState(a.curView.ActivePane); stName == "running" {
-				clickFn = func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) }
-				rightClickFn = func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) }
+				clickFn = func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("running", &rect, false) }
+				rightClickFn = func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("running", &rect, true) }
 			}
 		}
 		pill(" "+a.fit(status.text, min(36, rx-statusMinX-2))+" ", st, clickFn, rightClickFn)
@@ -207,8 +207,8 @@ func (a *App) drawTopBar() {
 			pill(
 				fmt.Sprintf(" %s %d working ", spinnerGlyph(a.animFrame, a.ascii), stats.RunningAgents),
 				a.styles.Chrome.Foreground(a.palette.Info).Bold(true),
-				func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, false) },
-				func(rect core.Rect) { a.openAgentStatusDropdown("running", &rect, true) },
+				func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("running", &rect, false) },
+				func(rect core.Rect) { a.agentCtrl.openAgentStatusDropdown("running", &rect, true) },
 			)
 		}
 	}
@@ -221,7 +221,7 @@ func (a *App) drawTopBar() {
 			func(rect core.Rect) {
 				if unread {
 					if len(a.attention.unreadDone) > 1 {
-						a.openAgentStatusDropdown("done", &rect, false)
+						a.agentCtrl.openAgentStatusDropdown("done", &rect, false)
 					} else {
 						a.jumpToCompletedAgent(targetID)
 					}
@@ -231,7 +231,7 @@ func (a *App) drawTopBar() {
 			},
 			func(rect core.Rect) {
 				if unread {
-					a.openAgentStatusDropdown("done", &rect, true)
+					a.agentCtrl.openAgentStatusDropdown("done", &rect, true)
 				}
 			},
 		)
@@ -241,7 +241,7 @@ func (a *App) drawTopBar() {
 		if a.ascii {
 			mark = "M"
 		}
-		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome, func(core.Rect) { a.openInboxPane() }, nil)
+		pill(fmt.Sprintf(" %s %d ", mark, stats.UnreadInbox), a.styles.Chrome, func(core.Rect) { a.inboxCtrl.openInboxPane() }, nil)
 	}
 	if n := a.attachedClientCount(); n > 1 {
 		label := fmt.Sprintf(" ⧉ %d clients ", n)
@@ -277,7 +277,7 @@ func (a *App) toggleInboxFromMenu() {
 	case core.PaneHidden:
 		a.togglePaneVisibility(core.PaneInbox)
 	default:
-		a.openInboxPane()
+		a.inboxCtrl.openInboxPane()
 	}
 }
 
@@ -302,7 +302,7 @@ func (a *App) toggleGroupFromMenu() {
 	case core.PaneHidden:
 		a.togglePaneVisibility(core.PaneGroup)
 	default:
-		a.openGroupPane()
+		a.groupCtrl.openGroupPane()
 	}
 }
 
@@ -367,7 +367,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Label:     "Restore Hidden",
 			Badge:     fmt.Sprintf("%d hidden", len(hidden)),
 			BadgeTone: toneMuted,
-			Action:    a.openHiddenPanesModal,
+			Action:    a.modalCtrl.openHiddenPanesModal,
 		})
 	}
 	floatLabel := "Floating Term"
@@ -390,28 +390,28 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 		ModalItem{
 			Label:  "+ Space",
 			Badge:  a.shortcutBadge("workspace.new", "Alt+N"),
-			Action: a.openNewWorkspaceModal,
+			Action: a.modalCtrl.openNewWorkspaceModal,
 		},
 	)
 	if ws != nil {
 		items = append(items, ModalItem{
 			Label:  "+ Tab",
 			Badge:  a.shortcutBadge("tab.new", "Alt+Shift+N"),
-			Action: a.openNewTabPickerModal,
+			Action: a.modalCtrl.openNewTabPickerModal,
 		})
 	}
-	if a.projectClient() != nil {
+	if a.projectsCtrl.projectClient() != nil {
 		items = append(items, ModalItem{
 			Label:  "+ Project",
-			Action: a.openProject,
+			Action: a.projectsCtrl.openProject,
 		})
 	}
 
 	items = append(items, ModalItem{Label: "Workbench", Section: true})
-	if a.projectClient() != nil {
+	if a.projectsCtrl.projectClient() != nil {
 		projBadge := a.shortcutBadge("project.switch", "")
 		projTone := toneDefault
-		if attnText, attnTone := a.otherProjectsAttention(); attnText != "" {
+		if attnText, attnTone := a.projectsCtrl.otherProjectsAttention(); attnText != "" {
 			projBadge = attnText
 			projTone = attnTone
 		}
@@ -419,13 +419,13 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 			Label:     "Switch Project",
 			Badge:     projBadge,
 			BadgeTone: projTone,
-			Action:    func() { a.projectPicker(switchProjects) },
+			Action:    func() { a.projectsCtrl.projectPicker(switchProjects) },
 		})
 	}
 	items = append(items,
 		ModalItem{
 			Label:  "Tasks",
-			Action: a.openTasks,
+			Action: a.modalCtrl.openTasks,
 		},
 		ModalItem{
 			Label:  "Layout Presets",
@@ -435,12 +435,12 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 		ModalItem{
 			Label:  "Switch Theme",
 			Badge:  a.activeThemeBadge(),
-			Action: a.openThemePickerModal,
+			Action: a.modalCtrl.openThemePickerModal,
 		},
 		ModalItem{
 			Label:  "Commands",
 			Badge:  a.shortcutBadge("app.commands", "Ctrl+K"),
-			Action: a.openCommandPalette,
+			Action: a.modalCtrl.openCommandPalette,
 		},
 	)
 	if a.daemon != nil {
@@ -466,7 +466,7 @@ func (a *App) openTopActionsDropdown(anchor core.Rect, ws *core.Workspace, pendi
 	}
 
 	anchorCopy := anchor
-	a.openModal(&Modal{
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Menu",
 		Hint:        "Enter / click runs action" + a.dotSep() + "Esc closes",
 		Items:       items,
@@ -487,7 +487,7 @@ func (a *App) newWorkspaceTabWithKind(kind core.PaneKind) {
 	if a.viewOverride && newTabID > 0 {
 		a.viewTabID = newTabID
 	}
-	a.initConfigPane(p)
+	a.settingsCtrl.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
@@ -527,7 +527,7 @@ func (a *App) drawWorkspaceTabs(r core.Rect, workspaceID int, tabs []core.Worksp
 		if r.W >= newW {
 			w := a.drawPill(x, r.Y, newLabel, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 			plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
-			a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
+			a.registerClick(plusRect, func() { a.modalCtrl.openNewTabDropdown(plusRect) })
 		}
 		return
 	}
@@ -621,13 +621,13 @@ func (a *App) drawWorkspaceTabs(r core.Rect, workspaceID int, tabs []core.Worksp
 	if (lo > 0 || hi < len(tabs)-1) && x+moreW+1 <= end {
 		w := a.drawPill(x, r.Y, moreLabel, a.styles.Raised)
 		moreRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
-		a.registerClick(moreRect, func() { a.openWorkspaceTabsDropdown(moreRect) })
+		a.registerClick(moreRect, func() { a.modalCtrl.openWorkspaceTabsDropdown(moreRect) })
 		x += w + 1
 	}
 	a.tabStripEndX = x
 	if x+newW <= r.X+r.W {
 		w := a.drawPill(x, r.Y, newLabel, a.styles.Chrome.Foreground(a.palette.Accent).Bold(true))
 		plusRect := core.Rect{X: x, Y: r.Y, W: w, H: 1}
-		a.registerClick(plusRect, func() { a.openNewTabDropdown(plusRect) })
+		a.registerClick(plusRect, func() { a.modalCtrl.openNewTabDropdown(plusRect) })
 	}
 }

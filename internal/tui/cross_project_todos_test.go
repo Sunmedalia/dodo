@@ -127,7 +127,7 @@ func TestCrossProjectTodosIsolationFilteringOfflineAndStableNavigation(t *testin
 	})
 	defer app.Close()
 
-	app.openCrossProjectTodos(TodoFilter{})
+	app.modalCtrl.openCrossProjectTodos(TodoFilter{})
 	drainOnePost(t, app)
 	if app.modal == nil || len(app.modal.Items) != 3 {
 		t.Fatalf("expected 3 modal todo items, got modal=%+v", app.modal)
@@ -142,7 +142,7 @@ func TestCrossProjectTodosIsolationFilteringOfflineAndStableNavigation(t *testin
 	// 4. Stable PaneUID navigation refuses to jump to an unrelated same-named pane if original pane was deleted.
 	p := mgr.NewWorkspaceTabWithKind(core.PaneTerminal)
 	p.CustomTitle = "Update Interface"
-	if app.jumpToTodoPaneByUID(items[0], false) {
+	if app.modalCtrl.jumpToTodoPaneByUID(items[0], false) {
 		t.Fatal("must not jump to unrelated pane with same name when PaneUID was deleted")
 	}
 	if !strings.Contains(app.toast, "pn_deleted_1") || !strings.Contains(app.toast, "deleted") {
@@ -150,7 +150,7 @@ func TestCrossProjectTodosIsolationFilteringOfflineAndStableNavigation(t *testin
 	}
 
 	// 5. taskActions renders verifiable evidence (base commit, changed paths, STALE verification, unresolved, back to group).
-	app.taskActions(snaps[0].Runs[0], snaps[0].Runs[0].Tasks[1])
+	app.modalCtrl.taskActions(snaps[0].Runs[0], snaps[0].Runs[0].Tasks[1])
 	body := strings.Join(app.modal.BodyLines, "\n")
 	for _, want := range []string{"Base commit: abc1234", "Changed: client.go", "[STALE: client.go modified after verify]", "Unresolved: docs pending"} {
 		if !strings.Contains(body, want) {

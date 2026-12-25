@@ -60,23 +60,23 @@ type gitHistoryState struct {
 	comparisons map[string]*commitCompareCache
 }
 
-func (a *App) historyStateFor(root string) *gitHistoryState {
-	if a.historyStates == nil {
-		a.historyStates = map[string]*gitHistoryState{}
+func (c *gitController) historyStateFor(root string) *gitHistoryState {
+	if c.historyStates == nil {
+		c.historyStates = map[string]*gitHistoryState{}
 	}
-	st := a.historyStates[root]
+	st := c.historyStates[root]
 	if st == nil {
 		st = &gitHistoryState{
 			commitsLimit: historyPageSize,
 			comparisons:  map[string]*commitCompareCache{},
 		}
-		a.historyStates[root] = st
+		c.historyStates[root] = st
 	}
 	return st
 }
 
-func (a *App) invalidateHistoryState(root string) {
-	if st := a.historyStates[root]; st != nil {
+func (c *gitController) invalidateHistoryState(root string) {
+	if st := c.historyStates[root]; st != nil {
 		st.commitsSeq++
 		st.commitsLoading = false
 		st.commitsFetched = false
@@ -90,8 +90,8 @@ func (a *App) invalidateHistoryState(root string) {
 	}
 }
 
-func (a *App) hasLoadingHistory() bool {
-	for _, st := range a.historyStates {
+func (ctrl *gitController) hasLoadingHistory() bool {
+	for _, st := range ctrl.historyStates {
 		if st == nil {
 			continue
 		}
@@ -107,30 +107,33 @@ func (a *App) hasLoadingHistory() bool {
 	return false
 }
 
-func (a *App) ensureGitHistory(ws *core.Workspace, v *diffPaneView) {
+func (c *gitController) ensureGitHistory(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
 	if ws == nil {
 		return
 	}
-	st := a.historyStateFor(ws.Root)
+	root := workspaceRootOf(a, ws)
+	st := c.historyStateFor(root)
 	switch v.histSub {
 	case historySubCommits:
 		if !st.commitsFetched && !st.commitsLoading {
-			a.fetchGitCommits(ws.Root, st.commitsLimit)
+			c.fetchGitCommits(root, st.commitsLimit)
 		}
 	case historySubBranches:
 		if !st.branchesFetched && !st.branchesLoading {
-			a.fetchGitBranchesForTab(ws.Root)
+			c.fetchGitBranchesForTab(root)
 		}
 	case historySubStashes:
 		if !st.stashesFetched && !st.stashesLoading {
-			a.fetchGitStashes(ws.Root)
+			c.fetchGitStashes(root)
 		}
 	}
 }
 
-func (a *App) fetchGitCommits(root string, limit int) {
-	st := a.historyStateFor(root)
-	st.commitsSeq = a.nextPRSeq()
+func (c *gitController) fetchGitCommits(root string, limit int) {
+	a := c.a
+	st := c.historyStateFor(root)
+	st.commitsSeq = c.nextPRSeq()
 	st.commitsLoading = true
 	st.commitsLimit = limit
 	seq := st.commitsSeq
@@ -143,7 +146,7 @@ func (a *App) fetchGitCommits(root string, limit int) {
 			return
 		}
 		a.Post(func() {
-			cur := a.historyStateFor(root)
+			cur := c.historyStateFor(root)
 			if cur.commitsSeq != seq {
 				return
 			}
@@ -155,9 +158,10 @@ func (a *App) fetchGitCommits(root string, limit int) {
 	})
 }
 
-func (a *App) fetchGitBranchesForTab(root string) {
-	st := a.historyStateFor(root)
-	st.branchesSeq = a.nextPRSeq()
+func (c *gitController) fetchGitBranchesForTab(root string) {
+	a := c.a
+	st := c.historyStateFor(root)
+	st.branchesSeq = c.nextPRSeq()
 	st.branchesLoading = true
 	seq := st.branchesSeq
 	backend := a.gitBranchPort()
@@ -170,7 +174,7 @@ func (a *App) fetchGitBranchesForTab(root string) {
 			return
 		}
 		a.Post(func() {
-			cur := a.historyStateFor(root)
+			cur := c.historyStateFor(root)
 			if cur.branchesSeq != seq {
 				return
 			}
@@ -183,9 +187,10 @@ func (a *App) fetchGitBranchesForTab(root string) {
 	})
 }
 
-func (a *App) fetchGitStashes(root string) {
-	st := a.historyStateFor(root)
-	st.stashesSeq = a.nextPRSeq()
+func (c *gitController) fetchGitStashes(root string) {
+	a := c.a
+	st := c.historyStateFor(root)
+	st.stashesSeq = c.nextPRSeq()
 	st.stashesLoading = true
 	seq := st.stashesSeq
 	backend := a.gitHistoryPort()
@@ -197,7 +202,7 @@ func (a *App) fetchGitStashes(root string) {
 			return
 		}
 		a.Post(func() {
-			cur := a.historyStateFor(root)
+			cur := c.historyStateFor(root)
 			if cur.stashesSeq != seq {
 				return
 			}
@@ -209,8 +214,9 @@ func (a *App) fetchGitStashes(root string) {
 	})
 }
 
-func (a *App) ensureCommitComparison(root, hash string, cf gitservice.CommitFile) *commitCompareCache {
-	st := a.historyStateFor(root)
+func (ctrl *gitController) ensureCommitComparison(root, hash string, cf gitservice.CommitFile) *commitCompareCache {
+	a := ctrl.a
+	st := ctrl.historyStateFor(root)
 	key := hash + "\x00" + cf.Path
 	if c, ok := st.comparisons[key]; ok {
 		return c
@@ -218,7 +224,7 @@ func (a *App) ensureCommitComparison(root, hash string, cf gitservice.CommitFile
 	if len(st.comparisons) > 48 {
 		st.comparisons = map[string]*commitCompareCache{}
 	}
-	c := &commitCompareCache{seq: a.nextPRSeq(), loading: true}
+	c := &commitCompareCache{seq: ctrl.nextPRSeq(), loading: true}
 	st.comparisons[key] = c
 	seq := c.seq
 	backend := a.gitHistoryPort()
@@ -234,7 +240,7 @@ func (a *App) ensureCommitComparison(root, hash string, cf gitservice.CommitFile
 			return
 		}
 		a.Post(func() {
-			cur := a.historyStateFor(root).comparisons[key]
+			cur := ctrl.historyStateFor(root).comparisons[key]
 			if cur == nil || cur.seq != seq {
 				return
 			}
@@ -248,7 +254,8 @@ func (a *App) ensureCommitComparison(root, hash string, cf gitservice.CommitFile
 }
 
 // openHistoryView focuses the Git workbench pane and switches it to the History tab.
-func (a *App) openHistoryView() {
+func (c *gitController) openHistoryView() {
+	a := c.a
 	p := a.focusKind(core.PaneDiff)
 	ws := a.currentWorkspace()
 	if p == nil || ws == nil {
@@ -256,16 +263,17 @@ func (a *App) openHistoryView() {
 	}
 	a.SyncFocusWithActivePane()
 	v := a.diffView(p.ID)
-	a.setWorkbenchTab(ws, v, gitTabHistory)
+	a.diffCtrl.setWorkbenchTab(ws, v, gitTabHistory)
 }
 
-func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool) {
+func (c *gitController) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView, focused bool) {
+	a := c.a
 	a.fill(r, a.styles.Base)
 	if r.W < 10 || r.H < 4 {
 		return
 	}
-	a.ensureGitHistory(ws, v)
-	st := a.historyStateFor(ws.Root)
+	c.ensureGitHistory(ws, v)
+	st := c.historyStateFor(workspaceRootOf(a, ws))
 
 	// Sub-tab bar: Commits | Branches | Stashes + Filter + Actions
 	barR := core.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}
@@ -286,17 +294,17 @@ func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView
 	subPill(" Commits ", v.histSub == historySubCommits, func() {
 		v.histSub = historySubCommits
 		v.histFocus = 0
-		a.ensureGitHistory(ws, v)
+		c.ensureGitHistory(ws, v)
 	})
 	subPill(" Branches ", v.histSub == historySubBranches, func() {
 		v.histSub = historySubBranches
 		v.histFocus = 0
-		a.ensureGitHistory(ws, v)
+		c.ensureGitHistory(ws, v)
 	})
 	subPill(" Stashes ", v.histSub == historySubStashes, func() {
 		v.histSub = historySubStashes
 		v.histFocus = 0
-		a.ensureGitHistory(ws, v)
+		c.ensureGitHistory(ws, v)
 	})
 
 	// Right-aligned quick action for the active sub-tab
@@ -308,7 +316,7 @@ func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView
 			rx -= pw
 			a.drawPill(rx, r.Y, lbl, a.styles.Surface.Foreground(a.palette.Success))
 			a.registerClick(core.Rect{X: rx, Y: r.Y, W: pw, H: 1}, func() {
-				a.openCreateBranchModal(ws, "")
+				c.openCreateBranchModal(ws, "")
 			})
 			rx--
 		}
@@ -318,7 +326,7 @@ func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView
 				rx -= pw
 				a.drawPill(rx, r.Y, abLbl, a.styles.WarningPill)
 				a.registerClick(core.Rect{X: rx, Y: r.Y, W: pw, H: 1}, func() {
-					a.confirmAbortMerge(ws)
+					c.confirmAbortMerge(ws)
 				})
 				rx--
 			}
@@ -329,7 +337,7 @@ func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView
 			rx -= pw
 			a.drawPill(rx, r.Y, lbl, a.styles.Surface.Foreground(a.palette.Success))
 			a.registerClick(core.Rect{X: rx, Y: r.Y, W: pw, H: 1}, func() {
-				a.openStashPushModal(ws)
+				c.openStashPushModal(ws)
 			})
 			rx--
 		}
@@ -352,13 +360,13 @@ func (a *App) drawGitHistoryTab(ws *core.Workspace, r core.Rect, v *diffPaneView
 	var hint string
 	switch v.histSub {
 	case historySubCommits:
-		a.drawHistoryCommits(ws, body, st, v, focused)
+		c.drawHistoryCommits(ws, body, st, v, focused)
 		hint = "j/k nav · Tab switch pane · v split · m load more · / filter · b branches · z stashes · g refresh"
 	case historySubBranches:
-		a.drawHistoryBranches(ws, body, st, v, focused)
+		c.drawHistoryBranches(ws, body, st, v, focused)
 		hint = "Enter switch · n new · r rename · d delete · m merge · / filter · h commits · z stashes · g refresh"
 	case historySubStashes:
-		a.drawHistoryStashes(ws, body, st, v, focused)
+		c.drawHistoryStashes(ws, body, st, v, focused)
 		hint = "n push · p pop · a apply · d drop · h commits · b branches · g refresh"
 	}
 	if v.histFilterOn {
@@ -384,7 +392,8 @@ func filterCommits(revs []gitservice.Revision, query string) []gitservice.Revisi
 	return out
 }
 
-func (a *App) drawHistoryCommits(ws *core.Workspace, r core.Rect, st *gitHistoryState, v *diffPaneView, focused bool) {
+func (c *gitController) drawHistoryCommits(ws *core.Workspace, r core.Rect, st *gitHistoryState, v *diffPaneView, focused bool) {
+	a := c.a
 	if r.W < 8 || r.H < 3 {
 		return
 	}
@@ -411,7 +420,7 @@ func (a *App) drawHistoryCommits(ws *core.Workspace, r core.Rect, st *gitHistory
 
 	narrow := r.W < 64
 	if narrow && v.histFocus > 0 {
-		a.drawCommitDetail(ws, r, commits[v.histCommitIdx], v, focused, true)
+		c.drawCommitDetail(ws, r, commits[v.histCommitIdx], v, focused, true)
 		return
 	}
 	leftW := r.W
@@ -485,6 +494,6 @@ func (a *App) drawHistoryCommits(ws *core.Workspace, r core.Rect, st *gitHistory
 			a.put(r.X+leftW, y, 1, g.v, a.styles.Border)
 		}
 		detailR := core.Rect{X: r.X + leftW + 1, Y: r.Y, W: r.W - leftW - 1, H: r.H}
-		a.drawCommitDetail(ws, detailR, commits[v.histCommitIdx], v, focused, false)
+		c.drawCommitDetail(ws, detailR, commits[v.histCommitIdx], v, focused, false)
 	}
 }

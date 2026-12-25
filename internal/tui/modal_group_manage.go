@@ -13,7 +13,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) openGroupPolicyModal(groupID string) {
+func (c *modalController) openGroupPolicyModal(groupID string) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -87,7 +88,7 @@ func (a *App) openGroupPolicyModal(groupID string) {
 			return nil
 		},
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 }
 
 func parseGroupGoalSlashArgs(raw string) (coord string, maxWaves int, objective string, err error) {
@@ -128,7 +129,8 @@ func parseGroupGoalSlashArgs(raw string) (coord string, maxWaves int, objective 
 	return coord, maxWaves, objective, nil
 }
 
-func (a *App) openGroupGoalModal(v *groupPaneView) {
+func (c *modalController) openGroupGoalModal(v *groupPaneView) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -199,10 +201,11 @@ func (a *App) openGroupGoalModal(v *groupPaneView) {
 			return nil
 		},
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 }
 
-func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
+func (c *modalController) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
+	a := c.a
 	model := strings.TrimSpace(m.EffectiveModel)
 	if model == "" {
 		model = strings.TrimSpace(m.ModelOverride)
@@ -249,15 +252,15 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 		items = append(items, ModalItem{
 			Label:  "Jump to pane",
 			Detail: m.PaneRef,
-			Action: func() { a.jumpToGroupMember(m) },
+			Action: func() { a.groupCtrl.jumpToGroupMember(m) },
 		})
 		if !m.Hidden && a.workspaceQueryPort() != nil && a.groupMemberPort() != nil {
-			items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), groupID) }})
+			items = append(items, ModalItem{Label: "Hide in background", Detail: "Keep session running", Action: func() { a.groupCtrl.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), groupID) }})
 		}
 	} else {
 		items = append(items,
-			ModalItem{Label: "Reopen pane", Detail: "Relaunch with saved settings", Action: func() { a.reopenGroupMember(m, true) }},
-			ModalItem{Label: "Restart in background", Detail: "Keep session hidden", Action: func() { a.reopenGroupMember(m, false) }},
+			ModalItem{Label: "Reopen pane", Detail: "Relaunch with saved settings", Action: func() { a.groupCtrl.reopenGroupMember(m, true) }},
+			ModalItem{Label: "Restart in background", Detail: "Keep session hidden", Action: func() { a.groupCtrl.reopenGroupMember(m, false) }},
 		)
 	}
 	toggleAdminLabel := "Set as admin"
@@ -295,10 +298,10 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 				}
 			},
 		},
-		ModalItem{Label: "Edit member…", Action: func() { a.editGroupMember(m) }},
-		ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { a.confirmRemoveGroupTarget(groupID, m) }},
+		ModalItem{Label: "Edit member…", Action: func() { a.groupCtrl.editGroupMember(m) }},
+		ModalItem{Label: "Remove from group", Detail: m.Source, Action: func() { c.confirmRemoveGroupTarget(groupID, m) }},
 	)
-	a.openModal(&Modal{mouseSelect: true,
+	c.openModal(&Modal{mouseSelect: true,
 		Title:     "@" + m.Alias + " (" + m.AgentID + ")",
 		BodyLines: body,
 		Items:     items,
@@ -306,7 +309,8 @@ func (a *App) openGroupMemberMenu(r core.Rect, groupID string, m group.Member) {
 	})
 }
 
-func (a *App) confirmRemoveGroupMember(groupID, alias string) {
+func (c *modalController) confirmRemoveGroupMember(groupID, alias string) {
+	a := c.a
 	mp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		return
@@ -324,10 +328,11 @@ func (a *App) confirmRemoveGroupMember(groupID, alias string) {
 		a.Toast("Member not found: @" + norm)
 		return
 	}
-	a.confirmRemoveGroupTarget(groupID, *target)
+	c.confirmRemoveGroupTarget(groupID, *target)
 }
 
-func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
+func (c *modalController) confirmRemoveGroupTarget(groupID string, target group.Member) {
+	a := c.a
 	remove := func(closePane bool) func() {
 		return func() {
 			mp, err := requireGroupMemberPort(a.groupMemberPort())
@@ -347,7 +352,7 @@ func (a *App) confirmRemoveGroupTarget(groupID string, target group.Member) {
 	if target.Source == group.SourceSpawned {
 		extra = append(extra, ModalItem{Label: "Remove & Close pane", Detail: "Preserve worktree files", Action: remove(true)})
 	}
-	a.openConfirmModal("Remove @"+target.Alias+"?", "Cancel group work and keep the pane open.", "Remove member", remove(false), extra...)
+	c.openConfirmModal("Remove @"+target.Alias+"?", "Cancel group work and keep the pane open.", "Remove member", remove(false), extra...)
 }
 
 // Only operator-entered instructions (and, when explicitly chosen in the
@@ -377,7 +382,8 @@ func formatGroupTaskSpec(spec string, decisions []group.Message) string {
 	return b.String()
 }
 
-func (a *App) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
+func (c *modalController) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
+	a := c.a
 	if gp == nil || a.groupMemberPort() == nil || a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -409,7 +415,7 @@ func (a *App) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
 		}
 		root := r.Messages[0].Code
 		messages := a.groupMessagingPort()
-		post := a.groupModalPost()
+		post := c.groupModalPost()
 		titleSpec := truncateRunes(spec, 60, "…")
 		start := func(taskSpec string) func() {
 			return func() {
@@ -435,7 +441,7 @@ func (a *App) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
 		}
 		decisions := roundHumanDecisions(r)
 		if len(decisions) == 0 {
-			a.openConfirmDetailsModal(
+			c.openConfirmDetailsModal(
 				"Start a separate worker?",
 				[]string{"Agent: " + agent + " · new Git worktree from project HEAD", "Source: " + root, "Only these instructions will be sent:", spec},
 				"Start task",
@@ -454,7 +460,7 @@ func (a *App) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
 			lines = append(lines, fmt.Sprintf("  [%s] %s", d.Code, strings.TrimSpace(d.Body)))
 		}
 		lines = append(lines, "Peer messages are never included.")
-		a.openModal(&Modal{
+		c.openModal(&Modal{
 			Title:          "Start a separate worker?",
 			Wide:           true,
 			ScrollableBody: true,
@@ -478,7 +484,8 @@ func (a *App) confirmGroupTask(gp GroupQueryPort, id, ref, arg string) {
 	a.Toast("Unknown group member")
 }
 
-func (a *App) confirmGroupRetry(gp GroupQueryPort, id, ref, alias string) {
+func (c *modalController) confirmGroupRetry(gp GroupQueryPort, id, ref, alias string) {
+	a := c.a
 	if gp == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -504,7 +511,7 @@ func (a *App) confirmGroupRetry(gp GroupQueryPort, id, ref, alias string) {
 				a.Toast("Start a new request to retry a peer handoff")
 				return
 			}
-			a.confirmGroupDispatchRetry(a.groupDispatchPort(), m, d)
+			c.confirmGroupDispatchRetry(a.groupDispatchPort(), m, d)
 			return
 		}
 	}
@@ -513,12 +520,13 @@ func (a *App) confirmGroupRetry(gp GroupQueryPort, id, ref, alias string) {
 
 // Bind the confirmation to the exact request displayed. Engine.Retry checks
 // that the dispatch is still the latest attempt for the same member and pane.
-func (a *App) confirmGroupDispatchRetry(gp GroupDispatchPort, m group.Message, d group.Dispatch) {
+func (c *modalController) confirmGroupDispatchRetry(gp GroupDispatchPort, m group.Message, d group.Dispatch) {
+	a := c.a
 	if gp == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
 	}
-	a.openConfirmDetailsModal("Retry only @"+d.MemberAlias+"?", []string{
+	c.openConfirmDetailsModal("Retry only @"+d.MemberAlias+"?", []string{
 		fmt.Sprintf("Round #%d%srequest #%d%s%s", m.RoundSeq, a.dotSep(), m.GroupSeq, a.dotSep(), d.Status),
 		"Check for work already performed. This uses one more dispatch.",
 		"Original request:", m.Body,
@@ -531,7 +539,8 @@ func (a *App) confirmGroupDispatchRetry(gp GroupDispatchPort, m group.Message, d
 	})
 }
 
-func (a *App) openGroupDecisionsModal(v *groupPaneView) {
+func (c *modalController) openGroupDecisionsModal(v *groupPaneView) {
+	a := c.a
 	if v == nil || strings.TrimSpace(v.groupID) == "" {
 		return
 	}
@@ -590,7 +599,7 @@ func (a *App) openGroupDecisionsModal(v *groupPaneView) {
 		Hint:        "Enter focus round   Ctrl+N record decision   Esc cancel",
 		OnKey: func(_ *tcell.EventKey, name string) bool {
 			if name == "ctrl+n" {
-				a.openGroupRecordDecisionModal(v)
+				c.openGroupRecordDecisionModal(v)
 				return true
 			}
 			return false
@@ -599,10 +608,11 @@ func (a *App) openGroupDecisionsModal(v *groupPaneView) {
 	if len(items) == 0 {
 		m.BodyLines = []string{"No decisions recorded yet. Press Ctrl+N or use /decision <outcome> to pin one."}
 	}
-	a.openModal(m)
+	c.openModal(m)
 }
 
-func (a *App) openGroupRecordDecisionModal(v *groupPaneView) {
+func (c *modalController) openGroupRecordDecisionModal(v *groupPaneView) {
+	a := c.a
 	if a.groupMessagingPort() == nil {
 		a.Toast(errGroupUnavailable.Error())
 		return
@@ -643,5 +653,5 @@ func (a *App) openGroupRecordDecisionModal(v *groupPaneView) {
 			a.Toast(fmt.Sprintf("Pinned decision in Round #%d", r.Root))
 		},
 	}
-	a.openModal(m)
+	c.openModal(m)
 }

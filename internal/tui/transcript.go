@@ -113,11 +113,11 @@ func wrapThinkingIncremental(text string, bodyW int, state *streamingThinkingSta
 	return out
 }
 
-func (v *agentPaneView) toggle(ag *core.AgentController, id string) {
+func (v *agentPaneView) toggle(ag AgentPanePort, id string) {
 	v.toggleWithJump(ag, id, true)
 }
 
-func (v *agentPaneView) toggleWithJump(ag *core.AgentController, id string, jump bool) {
+func (v *agentPaneView) toggleWithJump(ag AgentPanePort, id string, jump bool) {
 	if id == "" || strings.HasPrefix(id, "code:") {
 		return
 	}
@@ -371,7 +371,8 @@ func stripLeadingTwoSpaces(runs []styledRun) []styledRun {
 	return out
 }
 
-func (a *App) indentGroupChildRows(rows []renderedLine, isLast bool) ([]renderedLine, []string) {
+func (c *agentController) indentGroupChildRows(rows []renderedLine, isLast bool) ([]renderedLine, []string) {
+	a := c.a
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -420,7 +421,8 @@ func (a *App) indentGroupChildRows(rows []renderedLine, isLast bool) ([]rendered
 	return out, plain
 }
 
-func (a *App) effectiveThinkingDisplay(snap core.AgentSnapshot) string {
+func (c *agentController) effectiveThinkingDisplay(snap core.AgentSnapshot) string {
+	a := c.a
 	if snap.ThinkingDisplay != "" {
 		return snap.ThinkingDisplay
 	}

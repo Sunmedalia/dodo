@@ -12,14 +12,14 @@ import (
 func TestGroupCouncilSlashArgsAndAutocomplete(t *testing.T) {
 	app, mgr := newTestGroupApp(t)
 	ws := mgr.ActiveWorkspace()
-	app.openGroupPane()
+	app.groupCtrl.openGroupPane()
 	ap := ws.ActivePane()
-	gv := app.groupView(ap.ID)
+	gv := app.groupCtrl.groupView(ap.ID)
 
 	// Slash autocomplete includes /critique and /council.
 	gv.input = []rune("/c")
 	gv.cursor = len(gv.input)
-	app.updateGroupAutocomplete(ws, ap, gv)
+	app.groupCtrl.updateGroupAutocomplete(ws, ap, gv)
 	foundCrit, foundCouncil := false, false
 	for _, it := range gv.acItems {
 		name := strings.TrimSpace(it.label)
@@ -69,7 +69,7 @@ func TestGroupTimelineRendersCritiqueAndCouncilIntent(t *testing.T) {
 
 	for _, intent := range []string{group.IntentCritique, group.IntentCouncil} {
 		scr.Clear()
-		app.drawGroupMessageHeader(core.Rect{X: 0, Y: 0, W: 70, H: 1}, gv, group.Message{
+		app.groupCtrl.drawGroupMessageHeader(core.Rect{X: 0, Y: 0, W: 70, H: 1}, gv, group.Message{
 			GroupSeq:    3,
 			Code:        "gmsg_x",
 			SenderType:  group.SenderHuman,

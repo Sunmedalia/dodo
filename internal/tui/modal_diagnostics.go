@@ -71,7 +71,8 @@ func formatDiagnosticsLines(d core.DiagnosticsSummary) []string {
 	return lines
 }
 
-func (a *App) openDiagnosticsModal() {
+func (c *modalController) openDiagnosticsModal() {
+	a := c.a
 	dp := a.diagnosticsPort()
 	if dp == nil {
 		a.Toast("Diagnostics unavailable")
@@ -99,7 +100,7 @@ func (a *App) openDiagnosticsModal() {
 			Badge:     "refresh",
 			BadgeTone: toneInfo,
 			Action: func() {
-				a.openDiagnosticsModal()
+				c.openDiagnosticsModal()
 			},
 		},
 		{
@@ -119,7 +120,7 @@ func (a *App) openDiagnosticsModal() {
 			Badge:     "restore",
 			BadgeTone: toneWarning,
 			Action: func() {
-				a.openCurrentRestoreReportModal()
+				c.openCurrentRestoreReportModal()
 			},
 		})
 	}
@@ -130,7 +131,7 @@ func (a *App) openDiagnosticsModal() {
 			Badge:     "tasks",
 			BadgeTone: toneWarning,
 			Action: func() {
-				a.openTasks()
+				c.openTasks()
 			},
 		})
 	}
@@ -140,7 +141,7 @@ func (a *App) openDiagnosticsModal() {
 		Action: func() {},
 	})
 
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:          "Workbench Diagnostics (Redacted)",
 		Hint:           "↑/↓ select · PgUp/PgDn scroll · Enter run · Esc close",
 		BodyLines:      lines,

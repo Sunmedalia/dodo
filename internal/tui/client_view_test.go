@@ -338,7 +338,7 @@ func TestIndependentClientGlobalActionsStayScopedToInvokingClient(t *testing.T) 
 	// 1. jumpToInboxPane invoked by Client B targeting ws2Pane moves ONLY Client B to ws2.
 	app.activeClientID = clientB.id
 	app.withClientView(clientB, func() {
-		app.jumpToInboxPane(inbox.Message{ID: 1, From: "codex", PaneID: ws2Pane.ID})
+		app.inboxCtrl.jumpToInboxPane(inbox.Message{ID: 1, From: "codex", PaneID: ws2Pane.ID})
 	})
 	app.activeClientID = 0
 	if viewB.wsID != ws2.ID {
@@ -379,7 +379,7 @@ func TestIndependentClientGlobalActionsStayScopedToInvokingClient(t *testing.T) 
 	// 3. openNewWorkspaceModal -> "New Shared Workspace" invoked by Client B switches ONLY Client B to ws3.
 	app.activeClientID = clientB.id
 	app.withClientView(clientB, func() {
-		app.openNewWorkspaceModal()
+		app.modalCtrl.openNewWorkspaceModal()
 		if app.modal == nil || len(app.modal.Items) < 2 {
 			t.Fatalf("expected New Workspace modal with shared option")
 		}

@@ -10,7 +10,8 @@ import (
 	gitservice "dodo/internal/git"
 )
 
-func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
+func (c *gitController) openCreateBranchModal(ws *core.Workspace, fromRef string) {
+	a := c.a
 	if ws == nil {
 		return
 	}
@@ -18,7 +19,7 @@ func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
 	if fromRef != "" {
 		sub = "From " + fromRef
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       "Create Branch",
 		Subtitle:    sub,
 		SubmitLabel: "Create",
@@ -29,11 +30,11 @@ func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
 		OnSubmit: func(vals map[string]string, bools map[string]bool) error {
 			name := strings.TrimSpace(vals["name"])
 			switchTo := bools["switch"]
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitBranchPort()
 			track := switchTo && strings.HasPrefix(fromRef, "refs/remotes/")
 			if switchTo {
-				a.runCheckoutOpAsync(ws, name, "Creating & switching to "+name, func(ctx context.Context) error {
+				c.runCheckoutOpAsync(ws, name, "Creating & switching to "+name, func(ctx context.Context) error {
 					return backend.CreateBranch(ctx, root, name, fromRef, true, track)
 				}, func(err error) {
 					if err != nil {
@@ -52,7 +53,7 @@ func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
 					return
 				}
 				a.Post(func() {
-					a.invalidateHistoryState(root)
+					c.invalidateHistoryState(root)
 					if err != nil {
 						a.ToastError("Create branch failed: " + err.Error())
 					} else {
@@ -65,11 +66,12 @@ func (a *App) openCreateBranchModal(ws *core.Workspace, fromRef string) {
 	})
 }
 
-func (a *App) openRenameBranchModal(ws *core.Workspace, oldName string) {
+func (c *gitController) openRenameBranchModal(ws *core.Workspace, oldName string) {
+	a := c.a
 	if ws == nil || oldName == "" {
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       "Rename Branch",
 		Subtitle:    "Current name: " + oldName,
 		SubmitLabel: "Rename",
@@ -81,9 +83,9 @@ func (a *App) openRenameBranchModal(ws *core.Workspace, oldName string) {
 			if newName == oldName {
 				return nil
 			}
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitBranchPort()
-			a.runCheckoutOpAsync(ws, "", "Renaming branch", func(ctx context.Context) error {
+			c.runCheckoutOpAsync(ws, "", "Renaming branch", func(ctx context.Context) error {
 				return backend.RenameBranch(ctx, root, oldName, newName)
 			}, func(err error) {
 				if err != nil {
@@ -97,11 +99,12 @@ func (a *App) openRenameBranchModal(ws *core.Workspace, oldName string) {
 	})
 }
 
-func (a *App) openStashPushModal(ws *core.Workspace) {
+func (c *gitController) openStashPushModal(ws *core.Workspace) {
+	a := c.a
 	if ws == nil {
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       "Git Stash Push",
 		Subtitle:    "Save tracked local changes onto the stash stack",
 		SubmitLabel: "Stash",
@@ -110,9 +113,9 @@ func (a *App) openStashPushModal(ws *core.Workspace) {
 		},
 		OnSubmit: func(vals map[string]string, _ map[string]bool) error {
 			msg := strings.TrimSpace(vals["message"])
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitHistoryPort()
-			a.runCheckoutOpAsync(ws, "", "Stashing changes", func(ctx context.Context) error {
+			c.runCheckoutOpAsync(ws, "", "Stashing changes", func(ctx context.Context) error {
 				return backend.StashPush(ctx, root, msg)
 			}, func(err error) {
 				if err != nil {
@@ -126,12 +129,13 @@ func (a *App) openStashPushModal(ws *core.Workspace) {
 	})
 }
 
-func (a *App) openCreatePRModal(ws *core.Workspace) {
+func (c *gitController) openCreatePRModal(ws *core.Workspace) {
+	a := c.a
 	if ws == nil {
 		return
 	}
 	branch := fallback(a.workspaceQueryPort().WorkspaceBranch(ws), "current branch")
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       "Create Pull Request",
 		Subtitle:    "Head branch: " + branch,
 		SubmitLabel: "Create PR",
@@ -148,7 +152,7 @@ func (a *App) openCreatePRModal(ws *core.Workspace) {
 				Body:  vals["body"],
 				Draft: bools["draft"],
 			}
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitPRPort()
 			a.Toast("Creating pull request…")
 			a.spawnBG(func(bgCtx context.Context) {
@@ -163,7 +167,7 @@ func (a *App) openCreatePRModal(ws *core.Workspace) {
 						a.ToastError("Create PR failed: " + err.Error())
 						return
 					}
-					a.invalidateAllPRState(root)
+					c.invalidateAllPRState(root)
 					if out != "" {
 						a.ToastSuccess("Created PR: " + out)
 					} else {
@@ -176,7 +180,8 @@ func (a *App) openCreatePRModal(ws *core.Workspace) {
 	})
 }
 
-func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
+func (c *gitController) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
+	a := c.a
 	if ws == nil || pr == nil {
 		return
 	}
@@ -184,7 +189,7 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 		a.Toast("Only open pull requests can be merged")
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       fmt.Sprintf("Merge Pull Request #%d", pr.Number),
 		Subtitle:    fmt.Sprintf("%s (%s -> %s)", pr.Title, pr.HeadRef, pr.BaseRef),
 		SubmitLabel: "Merge PR",
@@ -196,17 +201,17 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 			method := gitservice.PRMergeMethod(vals["method"])
 			delBranch := bools["delete"]
 			num := pr.Number
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitPRPort()
 			if delBranch {
-				a.runCheckoutOpAsync(ws, "", fmt.Sprintf("Merging PR #%d (%s)", num, method), func(ctx context.Context) error {
+				c.runCheckoutOpAsync(ws, "", fmt.Sprintf("Merging PR #%d (%s)", num, method), func(ctx context.Context) error {
 					return backend.MergePullRequest(ctx, root, num, method, true)
 				}, func(err error) {
 					if err != nil {
 						a.ToastError("Merge PR failed: " + err.Error())
 						return
 					}
-					a.invalidateAllPRState(root)
+					c.invalidateAllPRState(root)
 					a.ToastSuccess(fmt.Sprintf("Merged PR #%d", num))
 				})
 				return nil
@@ -224,8 +229,8 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 						a.ToastError("Merge PR failed: " + err.Error())
 						return
 					}
-					a.invalidateAllPRState(root)
-					a.invalidateHistoryState(root)
+					c.invalidateAllPRState(root)
+					c.invalidateHistoryState(root)
 					a.ToastSuccess(fmt.Sprintf("Merged PR #%d", num))
 				})
 			})
@@ -234,11 +239,12 @@ func (a *App) openMergePRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
 	})
 }
 
-func (a *App) openReviewPRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
+func (c *gitController) openReviewPRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
+	a := c.a
 	if ws == nil || pr == nil {
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       fmt.Sprintf("Review PR #%d", pr.Number),
 		Subtitle:    pr.Title,
 		SubmitLabel: "Submit Review",
@@ -253,7 +259,7 @@ func (a *App) openReviewPRModal(ws *core.Workspace, pr *gitservice.PullRequest) 
 				return fmt.Errorf("%s requires a review comment", action)
 			}
 			num := pr.Number
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitPRPort()
 			a.Toast(fmt.Sprintf("Submitting review on PR #%d…", num))
 			a.spawnBG(func(bgCtx context.Context) {
@@ -268,7 +274,7 @@ func (a *App) openReviewPRModal(ws *core.Workspace, pr *gitservice.PullRequest) 
 						a.ToastError("Review failed: " + err.Error())
 						return
 					}
-					a.invalidatePRDetails(root)
+					c.invalidatePRDetails(root)
 					a.ToastSuccess(fmt.Sprintf("Submitted %s review on PR #%d", action, num))
 				})
 			})
@@ -277,11 +283,12 @@ func (a *App) openReviewPRModal(ws *core.Workspace, pr *gitservice.PullRequest) 
 	})
 }
 
-func (a *App) openCommentPRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
+func (c *gitController) openCommentPRModal(ws *core.Workspace, pr *gitservice.PullRequest) {
+	a := c.a
 	if ws == nil || pr == nil {
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       fmt.Sprintf("Comment on PR #%d", pr.Number),
 		Subtitle:    pr.Title,
 		SubmitLabel: "Post Comment",
@@ -291,7 +298,7 @@ func (a *App) openCommentPRModal(ws *core.Workspace, pr *gitservice.PullRequest)
 		OnSubmit: func(vals map[string]string, _ map[string]bool) error {
 			body := vals["body"]
 			num := pr.Number
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitPRPort()
 			a.Toast(fmt.Sprintf("Posting comment on PR #%d…", num))
 			a.spawnBG(func(bgCtx context.Context) {
@@ -306,7 +313,7 @@ func (a *App) openCommentPRModal(ws *core.Workspace, pr *gitservice.PullRequest)
 						a.ToastError("Comment failed: " + err.Error())
 						return
 					}
-					a.invalidatePRDetails(root)
+					c.invalidatePRDetails(root)
 					a.ToastSuccess(fmt.Sprintf("Commented on PR #%d", num))
 				})
 			})
@@ -315,13 +322,14 @@ func (a *App) openCommentPRModal(ws *core.Workspace, pr *gitservice.PullRequest)
 	})
 }
 
-func (a *App) openCreateIssueModal(ws *core.Workspace) {
+func (c *gitController) openCreateIssueModal(ws *core.Workspace) {
+	a := c.a
 	if ws == nil {
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       "Create Issue",
-		Subtitle:    ws.Root,
+		Subtitle:    workspaceRootOf(a, ws),
 		SubmitLabel: "Create Issue",
 		Fields: []FormField{
 			newTextField("title", "Title", "Short summary of the bug or feature…", "", true),
@@ -340,7 +348,7 @@ func (a *App) openCreateIssueModal(ws *core.Workspace) {
 				Body:   vals["body"],
 				Labels: labels,
 			}
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitIssuePort()
 			a.Toast("Creating issue…")
 			a.spawnBG(func(bgCtx context.Context) {
@@ -355,7 +363,7 @@ func (a *App) openCreateIssueModal(ws *core.Workspace) {
 						a.ToastError("Create issue failed: " + err.Error())
 						return
 					}
-					a.invalidateAllIssueState(root)
+					c.invalidateAllIssueState(root)
 					if out != "" {
 						a.ToastSuccess("Created issue: " + out)
 					} else {
@@ -368,11 +376,12 @@ func (a *App) openCreateIssueModal(ws *core.Workspace) {
 	})
 }
 
-func (a *App) openCommentIssueModal(ws *core.Workspace, issue *gitservice.Issue) {
+func (c *gitController) openCommentIssueModal(ws *core.Workspace, issue *gitservice.Issue) {
+	a := c.a
 	if ws == nil || issue == nil {
 		return
 	}
-	a.openFormModal(&FormModal{
+	c.openFormModal(&FormModal{
 		Title:       fmt.Sprintf("Comment on Issue #%d", issue.Number),
 		Subtitle:    issue.Title,
 		SubmitLabel: "Post Comment",
@@ -382,7 +391,7 @@ func (a *App) openCommentIssueModal(ws *core.Workspace, issue *gitservice.Issue)
 		OnSubmit: func(vals map[string]string, _ map[string]bool) error {
 			body := vals["body"]
 			num := issue.Number
-			root := ws.Root
+			root := workspaceRootOf(a, ws)
 			backend := a.gitIssuePort()
 			a.Toast(fmt.Sprintf("Posting comment on issue #%d…", num))
 			a.spawnBG(func(bgCtx context.Context) {
@@ -397,7 +406,7 @@ func (a *App) openCommentIssueModal(ws *core.Workspace, issue *gitservice.Issue)
 						a.ToastError("Comment failed: " + err.Error())
 						return
 					}
-					a.invalidateIssueDetails(root)
+					c.invalidateIssueDetails(root)
 					a.ToastSuccess(fmt.Sprintf("Commented on issue #%d", num))
 				})
 			})
@@ -408,7 +417,8 @@ func (a *App) openCommentIssueModal(ws *core.Workspace, issue *gitservice.Issue)
 
 // prefillAgentComposer focuses the workspace's Agent pane and populates its
 // composer input so the user can review/edit and press Enter to dispatch.
-func (a *App) prefillAgentComposer(text, toastMsg string) {
+func (c *gitController) prefillAgentComposer(text, toastMsg string) {
+	a := c.a
 	p := a.focusKind(core.PaneAgent)
 	if p == nil {
 		a.Toast("No Agent pane available in this workspace")

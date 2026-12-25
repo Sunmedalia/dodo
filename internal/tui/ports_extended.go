@@ -11,9 +11,9 @@ import (
 	"dodo/internal/terminal"
 )
 
-// WorkspaceOpsPort is the narrow consumer-owned port for workspace/tab/pane
-// mutations, project scripts, process overview, and visible-view tracking.
-type WorkspaceOpsPort interface {
+// WorkspaceLifecyclePort is the narrow port for switching, creating, renaming,
+// resetting, and closing workspaces.
+type WorkspaceLifecyclePort interface {
 	SwitchWorkspaceByID(id int) bool
 	SwitchWorkspaceByIndex(slot int) bool
 	CloseWorkspace(wsID int) error
@@ -21,6 +21,11 @@ type WorkspaceOpsPort interface {
 	RenameWorkspace(wsID int, title string) bool
 	CreateSharedWorkspaceIn(title string, initialKind core.PaneKind, activate bool) (*core.Workspace, *core.Pane)
 	CreateWorktreeWorkspaceIn(ctx context.Context, name, baseRef string, initialKind core.PaneKind, activate bool) (*core.Workspace, *core.Pane, error)
+}
+
+// TabOpsPort is the narrow port for workspace tab creation, switching,
+// reordering, renaming, pane renaming, and visible-view tracking.
+type TabOpsPort interface {
 	NewWorkspaceTabIn(wsID int, kind core.PaneKind, activateGlobal bool) (*core.Pane, int)
 	NewProgramTabIn(wsID int, path, title string, activateGlobal bool) (*core.Pane, int)
 	SplitProgramIn(wsID, tabID int, axis core.SplitAxis, path, title string) (*core.Pane, error)
@@ -31,9 +36,22 @@ type WorkspaceOpsPort interface {
 	RenameWorkspaceTabIn(wsID, tabID int, title string)
 	RenamePane(paneID int, title string) bool
 	SetVisibleViews(views []core.TabViewRef)
+}
+
+// WorkspaceScriptPort is the narrow port for project script discovery,
+// execution, and workspace process overviews.
+type WorkspaceScriptPort interface {
 	ListProjectScripts(wsTarget string, includeDiscovered bool) (daemon.MuxScriptsResponse, error)
 	RunProjectScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error)
 	WorkspacePSOverview(ctx context.Context, req daemon.MuxPSRequest) (daemon.MuxPSResponse, error)
+}
+
+// WorkspaceOpsPort composes WorkspaceLifecyclePort, TabOpsPort, and
+// WorkspaceScriptPort for backward compatibility.
+type WorkspaceOpsPort interface {
+	WorkspaceLifecyclePort
+	TabOpsPort
+	WorkspaceScriptPort
 }
 
 // TerminalControlPort is the narrow consumer-owned port for terminal tab
@@ -117,9 +135,9 @@ type ReviewPort interface {
 	RejectFileByPath(absPath string, expectedRev uint64) error
 }
 
-// TerminalTabPort is the narrow consumer-owned port for lock-safe terminal tab
-// rendering, input forwarding, scrolling, Copy Mode, and selection extraction.
-type TerminalTabPort interface {
+// TerminalRenderPort is the narrow port for lock-safe terminal tab headers,
+// lifecycle status, pending-output drain, and cell frame snapshots.
+type TerminalRenderPort interface {
 	ViewHeaderSnapshot(clearUnread bool) core.TermHeaderSnapshot
 	TitleSnapshot() (title string, custom bool)
 	ExitStatus() (exited bool, code int, err error)
@@ -130,6 +148,11 @@ type TerminalTabPort interface {
 	ResetScroll()
 	DrainPendingOutput(maxBytes int) (drained int, more bool)
 	RenderFrame(req core.TermRenderRequest, cellsBuf []terminal.SnapshotCell) core.TermRenderResult
+}
+
+// TerminalInputPort is the narrow port for forwarding keyboard, paste, wheel,
+// mouse, hyperlink, and focus events to a terminal tab.
+type TerminalInputPort interface {
 	SendKey(key terminal.Key) bool
 	SendPaste(text string) bool
 	ScrollBy(delta int, respectAltScreen bool) bool
@@ -138,6 +161,11 @@ type TerminalTabPort interface {
 	HyperlinkAt(col, row int) string
 	FocusSession(token any)
 	BlurSession(token any)
+}
+
+// TerminalCopyPort is the narrow port for viewport selection, Copy Mode
+// navigation/search/extraction, and terminal hint snapshots.
+type TerminalCopyPort interface {
 	ExtractViewportSelection(r core.Rect, sx, sy, ex, ey int) (string, bool)
 	CopyModeState() (core.TermCopyState, bool)
 	ClampCopyCursor(absRow, col int) (nextRow, nextCol, scroll int, ok bool)
@@ -147,67 +175,60 @@ type TerminalTabPort interface {
 	SnapshotHints(wsRoot string) (core.TermHintsSnapshot, bool)
 }
 
+// TerminalTabPort composes TerminalRenderPort, TerminalInputPort, and
+// TerminalCopyPort for backward compatibility.
+type TerminalTabPort interface {
+	TerminalRenderPort
+	TerminalInputPort
+	TerminalCopyPort
+}
+
 // Compile-time assertions confirming core types satisfy the narrow consumer-owned
 // TUI ports (manager ports wired solely via compat_manager.go).
 var (
-	_ WorkspaceOpsPort    = (*core.WorkspaceManager)(nil)
-	_ TerminalControlPort = (*core.WorkspaceManager)(nil)
-	_ NavigationPort      = (*core.WorkspaceManager)(nil)
-	_ BranchSyncPort      = (*core.WorkspaceManager)(nil)
-	_ RuntimeConfigPort   = (*core.WorkspaceManager)(nil)
-	_ HostLifecyclePort   = (*core.WorkspaceManager)(nil)
-	_ FilesPort           = (*core.FilesController)(nil)
-	_ ReviewPort          = (*core.ReviewController)(nil)
-	_ TerminalTabPort     = (*core.TerminalTab)(nil)
+	_ WorkspaceLifecyclePort = (*core.WorkspaceManager)(nil)
+	_ TabOpsPort             = (*core.WorkspaceManager)(nil)
+	_ WorkspaceScriptPort    = (*core.WorkspaceManager)(nil)
+	_ WorkspaceOpsPort       = (*core.WorkspaceManager)(nil)
+	_ TerminalControlPort    = (*core.WorkspaceManager)(nil)
+	_ NavigationPort         = (*core.WorkspaceManager)(nil)
+	_ BranchSyncPort         = (*core.WorkspaceManager)(nil)
+	_ RuntimeConfigPort      = (*core.WorkspaceManager)(nil)
+	_ HostLifecyclePort      = (*core.WorkspaceManager)(nil)
+	_ FilesPort              = (*core.FilesController)(nil)
+	_ ReviewPort             = (*core.ReviewController)(nil)
+	_ TerminalRenderPort     = (*core.TerminalTab)(nil)
+	_ TerminalInputPort      = (*core.TerminalTab)(nil)
+	_ TerminalCopyPort       = (*core.TerminalTab)(nil)
+	_ TerminalTabPort        = (*core.TerminalTab)(nil)
 )
-
-func paneFilesCtrl(ws *core.Workspace, p *core.Pane) FilesPort {
-	if p != nil && p.Files != nil {
-		return p.Files
-	}
-	if ws != nil && ws.Files != nil {
-		return ws.Files
-	}
-	return nil
-}
-
-func workspaceFilesPort(ws *core.Workspace) FilesPort {
-	if ws == nil || ws.Files == nil {
-		return nil
-	}
-	return ws.Files
-}
-
-func workspaceReviewPort(ws *core.Workspace) ReviewPort {
-	if ws == nil || ws.Review == nil {
-		return nil
-	}
-	return ws.Review
-}
-
-func paneTerminalPort(p *core.Pane) TerminalTabPort {
-	if p == nil {
-		return nil
-	}
-	tab := p.ActiveTerminal()
-	if tab == nil {
-		return nil
-	}
-	return tab
-}
-
-func terminalTabPort(tab *core.TerminalTab) TerminalTabPort {
-	if tab == nil {
-		return nil
-	}
-	return tab
-}
 
 func (a *App) wsOpsPort() WorkspaceOpsPort {
 	if a.wsOps != nil {
 		return a.wsOps
 	}
 	return compatWorkspaceOps(a.mgr)
+}
+
+func wsLifecyclePort(a *App) WorkspaceLifecyclePort {
+	if a.wsLifecycle != nil {
+		return a.wsLifecycle
+	}
+	return a.wsOpsPort()
+}
+
+func tabOpsPort(a *App) TabOpsPort {
+	if a.tabOps != nil {
+		return a.tabOps
+	}
+	return a.wsOpsPort()
+}
+
+func wsScriptPort(a *App) WorkspaceScriptPort {
+	if a.wsScripts != nil {
+		return a.wsScripts
+	}
+	return a.wsOpsPort()
 }
 
 func (a *App) termCtrlPort() TerminalControlPort {

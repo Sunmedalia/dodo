@@ -9,7 +9,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane, v *groupPaneView, g group.Group, members []group.Member, focused bool) {
+func (c *groupController) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane, v *groupPaneView, g group.Group, members []group.Member, focused bool) {
+	a := c.a
 	r := l.input
 	v.inputAreaRect = r
 	v.composerRect = core.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H + l.footer.H}
@@ -38,7 +39,7 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 	a.registerClick(core.Rect{X: r.X, Y: r.Y, W: max(1, r.W-1), H: r.H}, func() {
 		v.railFilterFocus = false
 		a.focus = FocusGroupInput
-		a.syncTerminalFocus()
+		a.termUI.syncTerminalFocus()
 	})
 	if len(v.input) == 0 {
 		v.inputScroll = 0
@@ -60,7 +61,7 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 		}
 		v.inputScroll = max(0, min(maxScroll, v.inputScroll))
 		for i, line := range l.lines[v.inputScroll:min(len(l.lines), v.inputScroll+visible)] {
-			a.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, &v.composerBuffer, FocusGroupInput)
+			a.composerCtrl.drawComposerLineWithPasteTokens(r.X+3, inputY+i, inputW, line, &v.composerBuffer, FocusGroupInput)
 		}
 		if maxScroll > 0 {
 			a.drawInteractiveScrollbar(r.X+r.W-1, r.Y, r.H, len(l.lines), v.inputScroll, visible, func(topOffset int) {
@@ -73,23 +74,23 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 		}
 	}
 
-	text, style := a.groupPreview(v, g, members, l.footer.W-2)
+	text, style := c.groupPreview(v, g, members, l.footer.W-2)
 	a.put(l.footer.X+1, l.footer.Y, l.footer.W-2, a.fit(text, l.footer.W-2), style)
 
 	if focused && a.modal == nil && a.formModal == nil && a.screen != nil {
 		if v.histSearchActive {
 			v.pastePreviewRect = core.Rect{}
-			a.drawComposerHistorySearch(l.log.Y, v.composerRect, &v.composerBuffer, func() {
-				a.acceptHistorySearchFor(&v.composerBuffer, func() {
-					a.updateGroupAutocomplete(ws, p, v)
+			a.composerCtrl.drawComposerHistorySearch(l.log.Y, v.composerRect, &v.composerBuffer, func() {
+				a.composerCtrl.acceptHistorySearchFor(&v.composerBuffer, func() {
+					c.updateGroupAutocomplete(ws, p, v)
 				})
 			})
 		} else if v.acMode != "" && len(v.acItems) > 0 {
 			v.pastePreviewRect = core.Rect{}
-			a.drawGroupAutocomplete(l.log, v)
+			c.drawGroupAutocomplete(l.log, v)
 		} else if ch := v.activePastePreview(focused); ch != nil {
-			a.drawPastePreview(l.log.Y, v.composerRect, &v.composerBuffer, ch, FocusGroupInput, func() {
-				a.updateGroupAutocomplete(ws, p, v)
+			a.composerCtrl.drawPastePreview(l.log.Y, v.composerRect, &v.composerBuffer, ch, FocusGroupInput, func() {
+				c.updateGroupAutocomplete(ws, p, v)
 			})
 		} else {
 			v.pastePreviewRect = core.Rect{}
@@ -99,7 +100,8 @@ func (a *App) drawGroupComposer(l groupLayout, ws *core.Workspace, p *core.Pane,
 	}
 }
 
-func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Member, w int) (string, tcell.Style) {
+func (c *groupController) groupPreview(v *groupPaneView, g group.Group, members []group.Member, w int) (string, tcell.Style) {
+	a := c.a
 	draft := strings.TrimSpace(string(v.input))
 	if a.focus == FocusGroupLog {
 		return "i Write   f Filter   m Members   a Add   p Policy   s Switch   G Latest", a.styles.Muted
@@ -197,7 +199,8 @@ func (a *App) groupPreview(v *groupPaneView, g group.Group, members []group.Memb
 
 // Keep suggestions inside the log even when the pane is below a split or
 // the input has expanded. A one-row log still shows the selected completion.
-func (a *App) drawGroupAutocomplete(log core.Rect, v *groupPaneView) {
+func (c *groupController) drawGroupAutocomplete(log core.Rect, v *groupPaneView) {
+	a := c.a
 	framed := log.H >= 4
 	n := min(14, len(v.acItems), log.H)
 	h := n
@@ -269,6 +272,6 @@ func (a *App) drawGroupAutocomplete(log core.Rect, v *groupPaneView) {
 		if room := endX - (row.X + w + 2); room > 3 {
 			a.put(row.X+w+2, row.Y, room, a.fit(item.detail, room), detail)
 		}
-		a.registerClick(row, func() { v.acIdx = idx; a.acceptGroupAutocomplete(v) })
+		a.registerClick(row, func() { v.acIdx = idx; c.acceptGroupAutocomplete(v) })
 	}
 }

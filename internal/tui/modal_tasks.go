@@ -18,14 +18,15 @@ func newTasksModal() *Modal {
 	}
 }
 
-func (a *App) openTasks() {
+func (c *modalController) openTasks() {
+	a := c.a
 	op := a.orchPort()
 	if op == nil {
 		a.ToastWarn("Orchestration service unavailable")
 		return
 	}
 	m := newTasksModal()
-	a.openModal(m)
+	c.openModal(m)
 	clientID := a.activeClientID
 	live := make(chan bool, 1)
 	a.spawnBG(func(ctx context.Context) {
@@ -33,11 +34,11 @@ func (a *App) openTasks() {
 			res, err := op.Orchestrate(ctx, o.Request{Op: "run.list"})
 			a.Post(func() {
 				ok := false
-				a.runForModalClient(clientID, func() {
+				c.runForModalClient(clientID, func() {
 					if a.modal != m {
 						return
 					}
-					a.updateTasks(m, res.Runs, err, time.Now())
+					c.updateTasks(m, res.Runs, err, time.Now())
 					ok = true
 				})
 				live <- ok
@@ -63,7 +64,7 @@ type taskRow struct {
 	runID, agent, reason, elapsed string
 }
 
-func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
+func (c *modalController) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 	var previous ModalItem
 	if m.Selected >= 0 && m.Selected < len(m.Visible) {
 		previous = m.Visible[m.Selected]
@@ -91,7 +92,7 @@ func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 			} else if r.Integration != "" {
 				runDetail = "integrated · unverified"
 			}
-			m.Items = append(m.Items, ModalItem{task: &taskRow{runID: r.ID}, Label: r.Title + "  " + r.ID, Badge: r.Status, Detail: runDetail, Action: func() { a.runActions(r) }})
+			m.Items = append(m.Items, ModalItem{task: &taskRow{runID: r.ID}, Label: r.Title + "  " + r.ID, Badge: r.Status, Detail: runDetail, Action: func() { c.runActions(r) }})
 			for _, t := range r.Tasks {
 				t := t
 				row := &taskRow{runID: r.ID, agent: t.Agent, reason: t.Reason}
@@ -102,7 +103,7 @@ func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 					}
 					row.elapsed = max(0, end.Sub(d.Started)).Round(time.Second).String()
 				}
-				m.Items = append(m.Items, ModalItem{task: row, Label: "    " + t.Title, Value: t.ID, Badge: t.Status, Detail: t.Agent + " " + t.Reason + "  " + row.elapsed, Action: func() { a.taskActions(r, t) }})
+				m.Items = append(m.Items, ModalItem{task: row, Label: "    " + t.Title, Value: t.ID, Badge: t.Status, Detail: t.Agent + " " + t.Reason + "  " + row.elapsed, Action: func() { c.taskActions(r, t) }})
 			}
 		}
 		if len(m.Items) == 0 {
@@ -120,7 +121,8 @@ func (a *App) updateTasks(m *Modal, runs []*o.Run, err error, now time.Time) {
 	}
 }
 
-func (a *App) taskActivity(run string) {
+func (c *modalController) taskActivity(run string) {
+	a := c.a
 	op := a.orchPort()
 	if op == nil {
 		a.ToastWarn("Orchestration service unavailable")
@@ -130,7 +132,7 @@ func (a *App) taskActivity(run string) {
 	a.spawnBG(func(ctx context.Context) {
 		out, err := op.Orchestrate(ctx, o.Request{Op: "run.events", ID: run})
 		a.Post(func() {
-			a.runForModalClient(clientID, func() {
+			c.runForModalClient(clientID, func() {
 				if err != nil {
 					a.Toast(err.Error())
 					return
@@ -139,13 +141,14 @@ func (a *App) taskActivity(run string) {
 				for _, e := range out.Events {
 					lines = append(lines, fmt.Sprintf("%s  %s  %s", e.Time.Local().Format("15:04:05"), e.Type, e.Detail))
 				}
-				a.openModal(&Modal{Title: "Run activity", Wide: true, BodyLines: lines, ScrollableBody: true, Items: []ModalItem{{Label: "Tasks", Action: a.openTasks}}})
+				c.openModal(&Modal{Title: "Run activity", Wide: true, BodyLines: lines, ScrollableBody: true, Items: []ModalItem{{Label: "Tasks", Action: c.openTasks}}})
 			})
 		})
 	})
 }
 
-func (a *App) runActions(r *o.Run) {
+func (c *modalController) runActions(r *o.Run) {
+	a := c.a
 	if r == nil {
 		return
 	}
@@ -178,7 +181,7 @@ func (a *App) runActions(r *o.Run) {
 			Badge:     "integrate",
 			BadgeTone: toneAccent,
 			Action: func() {
-				a.reviewIntegration(r.ID)
+				c.reviewIntegration(r.ID)
 			},
 		},
 		{
@@ -187,7 +190,7 @@ func (a *App) runActions(r *o.Run) {
 			Badge:     "verify",
 			BadgeTone: toneInfo,
 			Action: func() {
-				a.runVerifyOrIntegrate(o.Request{Op: "run.verify", ID: r.ID}, "Whitespace verification passed for "+r.ID)
+				c.runVerifyOrIntegrate(o.Request{Op: "run.verify", ID: r.ID}, "Whitespace verification passed for "+r.ID)
 			},
 		},
 		{
@@ -200,7 +203,7 @@ func (a *App) runActions(r *o.Run) {
 					a.ToastWarn("No integration worktree yet — integrate the run first")
 					return
 				}
-				a.openModal(&Modal{
+				c.openModal(&Modal{
 					Title:       "Project Test Command for " + r.ID,
 					Placeholder: "e.g. go test ./...",
 					Hint:        "Enter command to review and confirm · Esc cancel",
@@ -216,12 +219,12 @@ func (a *App) runActions(r *o.Run) {
 							a.ToastWarn("Cannot inspect integration worktree: " + err.Error())
 							return
 						}
-						a.openConfirmModal(
+						c.openConfirmModal(
 							"Run confirmed project tests?",
 							fmt.Sprintf("Execute %q in integration worktree %s?", cmd, r.Integration),
 							"Run Tests",
 							func() {
-								a.runVerifyOrIntegrate(o.Request{
+								c.runVerifyOrIntegrate(o.Request{
 									Op:                "run.verify",
 									ID:                r.ID,
 									TestCommand:       cmd,
@@ -237,14 +240,14 @@ func (a *App) runActions(r *o.Run) {
 		{
 			Label:  "View Run Activity Events",
 			Detail: "Inspect chronological orchestration events",
-			Action: func() { a.taskActivity(r.ID) },
+			Action: func() { c.taskActivity(r.ID) },
 		},
 		{
 			Label:  "Back to Tasks",
-			Action: a.openTasks,
+			Action: c.openTasks,
 		},
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:          "Run · " + r.Title,
 		Hint:           "↑/↓ select · PgUp/PgDn scroll · Enter run · Esc back",
 		Wide:           true,
@@ -254,7 +257,8 @@ func (a *App) runActions(r *o.Run) {
 	})
 }
 
-func (a *App) reviewIntegration(runID string) {
+func (c *modalController) reviewIntegration(runID string) {
+	a := c.a
 	op := a.orchPort()
 	if op == nil {
 		a.ToastWarn("Orchestration service unavailable")
@@ -262,27 +266,27 @@ func (a *App) reviewIntegration(runID string) {
 	}
 	clientID := a.activeClientID
 	loading := &Modal{Title: "Review integration " + runID, Loading: true}
-	a.openModal(loading)
+	c.openModal(loading)
 	a.spawnBG(func(ctx context.Context) {
 		diff, err := op.Orchestrate(ctx, o.Request{Op: "run.diff", ID: runID})
 		a.Post(func() {
-			a.runForModalClient(clientID, func() {
+			c.runForModalClient(clientID, func() {
 				if a.modal != loading {
 					return
 				}
 				if err != nil {
-					a.openTasks()
+					c.openTasks()
 					a.ToastWarn(err.Error())
 					return
 				}
-				a.openModal(&Modal{
+				c.openModal(&Modal{
 					Title: "Review integration " + runID, Wide: true, ScrollableBody: true,
 					Hint:      "PgUp/PgDn scroll patch · Enter select · Esc cancel",
 					BodyLines: strings.Split(diff.Output, "\n"),
 					Items: []ModalItem{
-						{Label: "Cancel", Action: a.openTasks},
+						{Label: "Cancel", Action: c.openTasks},
 						{Label: "Integrate reviewed changes", Action: func() {
-							a.runVerifyOrIntegrate(o.Request{Op: "run.integrate", ID: runID, ConfirmedTreeHash: diff.TreeHash}, "Integrated run "+runID)
+							c.runVerifyOrIntegrate(o.Request{Op: "run.integrate", ID: runID, ConfirmedTreeHash: diff.TreeHash}, "Integrated run "+runID)
 						}},
 					},
 				})
@@ -291,7 +295,8 @@ func (a *App) reviewIntegration(runID string) {
 	})
 }
 
-func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
+func (c *modalController) runVerifyOrIntegrate(q o.Request, successMsg string) {
+	a := c.a
 	op := a.orchPort()
 	if op == nil {
 		a.ToastWarn("Orchestration service unavailable")
@@ -301,7 +306,7 @@ func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
 	a.spawnBG(func(ctx context.Context) {
 		out, err := op.Orchestrate(ctx, q)
 		a.Post(func() {
-			a.runForModalClient(clientID, func() {
+			c.runForModalClient(clientID, func() {
 				shouldRefreshTasks := a.modal != nil && (strings.HasPrefix(a.modal.Title, "Tasks") || strings.HasPrefix(a.modal.Title, "Run ·"))
 				if err != nil {
 					if out.Verification != nil {
@@ -310,7 +315,7 @@ func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
 						a.Toast(err.Error())
 					}
 					if shouldRefreshTasks {
-						a.openTasks()
+						c.openTasks()
 					}
 					return
 				}
@@ -320,14 +325,15 @@ func (a *App) runVerifyOrIntegrate(q o.Request, successMsg string) {
 					a.Toast(successMsg)
 				}
 				if shouldRefreshTasks {
-					a.openTasks()
+					c.openTasks()
 				}
 			})
 		})
 	})
 }
 
-func (a *App) taskAction(q o.Request) {
+func (c *modalController) taskAction(q o.Request) {
+	a := c.a
 	op := a.orchPort()
 	if op == nil {
 		a.ToastWarn("Orchestration service unavailable")
@@ -337,18 +343,19 @@ func (a *App) taskAction(q o.Request) {
 	a.spawnBG(func(ctx context.Context) {
 		_, err := op.Orchestrate(ctx, q)
 		a.Post(func() {
-			a.runForModalClient(clientID, func() {
+			c.runForModalClient(clientID, func() {
 				if err != nil {
 					a.Toast(err.Error())
 					return
 				}
-				a.openTasks()
+				c.openTasks()
 			})
 		})
 	})
 }
 
-func (a *App) taskActions(r *o.Run, t *o.Task) {
+func (c *modalController) taskActions(r *o.Run, t *o.Task) {
+	a := c.a
 	m := &Modal{Title: t.Title + " · " + t.Status, Wide: true, ScrollableBody: true, BodyLines: []string{t.ID, t.Spec, t.Reason}}
 	add := func(label string, action func()) { m.Items = append(m.Items, ModalItem{Label: label, Action: action}) }
 	if d := t.Current(); d != nil {
@@ -405,7 +412,7 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 				a.ToastWarn(fmt.Sprintf("Target pane %s was deleted or closed (worktree: %s)", d.Pane, d.Root))
 				return
 			}
-			a.focusAgentPane(id)
+			a.agentCtrl.focusAgentPane(id)
 			if diff {
 				a.focusKind(core.PaneDiff)
 				a.SyncFocusWithActivePane()
@@ -415,18 +422,18 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 			add("Jump to worker", func() { jump(false) })
 			add("Review diff", func() { jump(true) })
 			add("Message worker", func() {
-				a.openModal(&Modal{Title: "Message worker", OnSubmit: func(body string) { a.postHumanInboxMessage("worker:"+d.Worker, body) }})
+				c.openModal(&Modal{Title: "Message worker", OnSubmit: func(body string) { c.postHumanInboxMessage("worker:"+d.Worker, body) }})
 			})
 		}
 		if !o.Terminal(d.Status) {
 			add("Stop worker", func() {
-				a.openConfirmModal("Stop worker?", t.Title, "Stop", func() { a.taskAction(o.Request{Op: "worker.stop", ID: d.Worker}) })
+				c.openConfirmModal("Stop worker?", t.Title, "Stop", func() { c.taskAction(o.Request{Op: "worker.stop", ID: d.Worker}) })
 			})
 		}
 		if d.Status == "failed" || d.Status == "cancelled" || d.Status == "unknown" {
 			for _, agent := range []string{"codex", "claude", "dodo", "gemini"} {
 				add("Retry with "+agent, func() {
-					a.openConfirmModal("Retry task?", "Verify previous worker has stopped before retrying.", "Retry", func() { a.taskAction(o.Request{Op: "task.retry", ID: t.ID, Run: r.ID, Agent: agent}) })
+					c.openConfirmModal("Retry task?", "Verify previous worker has stopped before retrying.", "Retry", func() { c.taskAction(o.Request{Op: "task.retry", ID: t.ID, Run: r.ID, Agent: agent}) })
 				})
 			}
 		}
@@ -436,12 +443,12 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 			continue
 		}
 		m.BodyLines = append(m.BodyLines, g.Question)
-		answer := func(choice string) { a.taskAction(o.Request{Op: "gate.resolve", ID: g.ID, Choice: choice}) }
+		answer := func(choice string) { c.taskAction(o.Request{Op: "gate.resolve", ID: g.ID, Choice: choice}) }
 		for i, option := range g.Options {
 			add("Resolve · "+option, func() { answer(fmt.Sprint(i + 1)) })
 		}
 		if len(g.Options) == 0 {
-			add("Answer question", func() { a.openModal(&Modal{Title: g.Question, OnSubmit: answer}) })
+			add("Answer question", func() { c.openModal(&Modal{Title: g.Question, OnSubmit: answer}) })
 		}
 	}
 	if t.SourceGroupID != "" {
@@ -457,9 +464,9 @@ func (a *App) taskActions(r *o.Run, t *o.Task) {
 					return
 				}
 			}
-			a.openGroupPaneWithID(gid)
+			a.groupCtrl.openGroupPaneWithID(gid)
 		})
 	}
-	add("Refresh tasks", a.openTasks)
-	a.openModal(m)
+	add("Refresh tasks", c.openTasks)
+	c.openModal(m)
 }

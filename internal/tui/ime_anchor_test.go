@@ -223,12 +223,12 @@ func TestTerminalHiddenCursorIMEAnchorEndToEnd(t *testing.T) {
 
 	// Opening a modal over a focused terminal pane also clears the IME anchor.
 	app.SyncFocusWithActivePane()
-	app.openModal(&Modal{Title: "Palette", Items: []ModalItem{{Label: "Action"}}})
+	app.modalCtrl.openModal(&Modal{Title: "Palette", Items: []ModalItem{{Label: "Action"}}})
 	app.Draw()
 	if pos := mt.Pos(); pos.X == vt.Col(wantX) && pos.Y == vt.Row(wantY) {
 		t.Fatalf("open modal should not keep terminal IME anchor at %v", pos)
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// Make underlying tiled pane cursor visible, then open a floating popup with
 	// a hidden-cursor terminal: popup must clear the underlying visible cursor

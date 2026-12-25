@@ -28,7 +28,7 @@ func TestHookedAgentPickers(t *testing.T) {
 		}
 	}
 	anchor := core.Rect{X: 20, Y: 2, W: 3, H: 1}
-	for i, open := range []func(){func() { a.openNewTabDropdown(anchor) }, func() { a.openSplitDropdown(core.SplitHorizontal, anchor) }, func() { a.openSplitDropdown(core.SplitVertical, anchor) }} {
+	for i, open := range []func(){func() { a.modalCtrl.openNewTabDropdown(anchor) }, func() { a.modalCtrl.openSplitDropdown(core.SplitHorizontal, anchor) }, func() { a.modalCtrl.openSplitDropdown(core.SplitVertical, anchor) }} {
 		_, before := a.mgr.WorkspaceTabs()
 		open()
 		items := a.modal.Items
@@ -87,7 +87,7 @@ func TestTokenSpeedFooter(t *testing.T) {
 			a.cfg.NativeAgent.UI.ShowTokenSpeed = &enabled
 			s.Clear()
 			footer := agentFooterHeight(w, 20)
-			a.drawAgentComposer(core.Rect{Y: 12, W: w, H: 2 + footer}, p.ID, p.Agent, snap, a.agentView(p.ID), true, 0, footer)
+			a.agentCtrl.drawAgentComposer(core.Rect{Y: 12, W: w, H: 2 + footer}, p.ID, p.Agent, snap, a.agentView(p.ID), true, 0, footer)
 			txt := screenText(s)
 			if enabled {
 				const speed = "~32.2 tok/s"
@@ -105,31 +105,31 @@ func TestTokenSpeedFooter(t *testing.T) {
 func TestHookedLaunchToolsCacheInvalidation(t *testing.T) {
 	a, _, _, root := newTestApp(t, 100, 30)
 	sample := []launchTool{{id: "pi", label: "pi", path: "/usr/local/bin/pi"}}
-	a.setHookedLaunchTools(root, sample)
+	a.modalCtrl.setHookedLaunchTools(root, sample)
 
 	// Fresh hit for same root and config revision within TTL.
-	if got, fresh := a.hookedLaunchToolsFresh(root); !fresh || len(got) != 1 || got[0].id != "pi" {
+	if got, fresh := a.modalCtrl.hookedLaunchToolsFresh(root); !fresh || len(got) != 1 || got[0].id != "pi" {
 		t.Fatalf("expected fresh cache hit, got fresh=%v tools=%+v", fresh, got)
 	}
 	// Different workspace root misses cache.
-	if _, fresh := a.hookedLaunchToolsFresh(root + "/other"); fresh {
+	if _, fresh := a.modalCtrl.hookedLaunchToolsFresh(root + "/other"); fresh {
 		t.Fatal("expected cache miss on different workspace root")
 	}
 	// Config revision bump invalidates cache.
 	a.bumpConfigRevision()
-	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+	if _, fresh := a.modalCtrl.hookedLaunchToolsFresh(root); fresh {
 		t.Fatal("expected cache invalidation on bumpConfigRevision")
 	}
 	// Hook install/uninstall refresh invalidates cache.
-	a.setHookedLaunchTools(root, sample)
-	a.refreshConfigHarnesses(nil)
-	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+	a.modalCtrl.setHookedLaunchTools(root, sample)
+	a.settingsCtrl.refreshConfigHarnesses(nil)
+	if _, fresh := a.modalCtrl.hookedLaunchToolsFresh(root); fresh {
 		t.Fatal("expected cache invalidation on refreshConfigHarnesses")
 	}
 	// Expired TTL misses cache.
-	a.setHookedLaunchTools(root, sample)
+	a.modalCtrl.setHookedLaunchTools(root, sample)
 	a.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
-	if _, fresh := a.hookedLaunchToolsFresh(root); fresh {
+	if _, fresh := a.modalCtrl.hookedLaunchToolsFresh(root); fresh {
 		t.Fatal("expected cache miss after TTL expiry")
 	}
 }
@@ -158,15 +158,15 @@ func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
 			if scenario == "welcome reload" {
 				a.discoverLaunchTools()
 			} else {
-				a.openPaneTypePicker(&Modal{}, nil, nil)
+				a.modalCtrl.openPaneTypePicker(&Modal{}, nil, nil)
 			}
 			switch scenario {
 			case "newer picker":
 				a.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus { return nil }
-				a.openPaneTypePicker(&Modal{}, nil, nil)
+				a.modalCtrl.openPaneTypePicker(&Modal{}, nil, nil)
 				drainOnePost(t, a)
 			case "hooks":
-				a.refreshConfigHarnesses(nil)
+				a.settingsCtrl.refreshConfigHarnesses(nil)
 			default:
 				a.bumpConfigRevision()
 			}
@@ -174,7 +174,7 @@ func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
 			close(release)
 			released = true
 			drainOnePost(t, a)
-			tools, fresh := a.hookedLaunchToolsFresh(root)
+			tools, fresh := a.modalCtrl.hookedLaunchToolsFresh(root)
 			if len(tools) > 0 || fresh != (scenario == "newer picker") || len(a.launchTools) > 0 {
 				t.Fatalf("late result resurrected invalid tools: fresh=%v tools=%v welcome=%v", fresh, tools, a.launchTools)
 			}
@@ -213,14 +213,14 @@ func TestWelcomeAndPickerConcurrentProbeWorkspaceSwitch(t *testing.T) {
 	// Start welcome screen & picker probes simultaneously on workspace A.
 	a.discoverLaunchTools()
 	pickerA := &Modal{}
-	a.openPaneTypePicker(pickerA, nil, nil)
+	a.modalCtrl.openPaneTypePicker(pickerA, nil, nil)
 
 	// Switch to workspace B before A's probes return, then open picker B.
 	if !a.mgr.SwitchWorkspaceByIndex(2) {
 		t.Fatal("failed to switch to workspace 2")
 	}
 	pickerB := &Modal{}
-	a.openPaneTypePicker(pickerB, nil, nil)
+	a.modalCtrl.openPaneTypePicker(pickerB, nil, nil)
 	drainOnePost(t, a)
 
 	// Now let workspace A's late probes finish.
@@ -254,7 +254,7 @@ func BenchmarkPickerLifecycle(b *testing.B) {
 			a, _, _, root := newTestApp(b, 140, 42)
 			// Prime once for hit/expired/config_reload modes.
 			if mode != "cold" {
-				a.openNewTabPickerModal()
+				a.modalCtrl.openNewTabPickerModal()
 				a.modal = nil
 			}
 			b.ReportAllocs()
@@ -268,7 +268,7 @@ func BenchmarkPickerLifecycle(b *testing.B) {
 				case "config_reload":
 					a.bumpConfigRevision()
 				}
-				a.openNewTabPickerModal()
+				a.modalCtrl.openNewTabPickerModal()
 				a.Draw()
 				a.modal = nil
 				_ = root

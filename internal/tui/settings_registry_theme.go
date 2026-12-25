@@ -8,15 +8,16 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
-	navGlyph := a.navGlyph()
+func (ctrl *settingsController) buildThemeConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
+	navGlyph := ctrl.navGlyph()
 	activeName := a.activeThemeName()
-	presets, visible := a.configThemePresets(v, activeName)
+	presets, visible := ctrl.configThemePresets(v, activeName)
 	items := make([]configItem, 0, len(visible)+4)
 	for _, pr := range visible {
 		preset := pr
 		name := preset.Theme.Name
-		c := a.themeChoice(preset, activeName)
+		c := ctrl.themeChoice(preset, activeName)
 		items = append(items, configItem{
 			id:         "theme.preset." + name,
 			category:   "Theme",
@@ -70,7 +71,7 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 			badgeStyle:  "accent",
 			onHighlight: restoreOnHighlight,
 			action: func() {
-				a.enterThemeConfigPage(v, configPageThemeAutoDark, a.cfg.Theme.EffectiveDark())
+				ctrl.enterThemeConfigPage(v, configPageThemeAutoDark, a.cfg.Theme.EffectiveDark())
 			},
 		},
 		configItem{
@@ -83,7 +84,7 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 			badgeStyle:  "accent",
 			onHighlight: restoreOnHighlight,
 			action: func() {
-				a.enterThemeConfigPage(v, configPageThemeAutoLight, a.cfg.Theme.EffectiveLight())
+				ctrl.enterThemeConfigPage(v, configPageThemeAutoLight, a.cfg.Theme.EffectiveLight())
 			},
 		},
 		configItem{
@@ -104,12 +105,13 @@ func (a *App) buildThemeConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool) []configItem {
+func (ctrl *settingsController) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool) []configItem {
+	a := ctrl.a
 	currentTarget := a.cfg.Theme.EffectiveDark()
 	if isLightSlot {
 		currentTarget = a.cfg.Theme.EffectiveLight()
 	}
-	presets, visible := a.configThemePresets(v, currentTarget)
+	presets, visible := ctrl.configThemePresets(v, currentTarget)
 	items := make([]configItem, 0, len(visible)+4)
 	for _, pr := range visible {
 		preset := pr
@@ -117,7 +119,7 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 			continue
 		}
 		name := preset.Theme.Name
-		c := a.themeChoice(preset, currentTarget)
+		c := ctrl.themeChoice(preset, currentTarget)
 		items = append(items, configItem{
 			id:         "theme.autoPair." + name,
 			category:   "Theme",
@@ -146,14 +148,15 @@ func (a *App) buildThemeAutoPairConfigItems(v *configPaneView, isLightSlot bool)
 					a.Toast("Auto dark theme: " + preset.Label)
 				}
 				v.themePreviewActive = false
-				a.popConfigPage(v)
+				ctrl.popConfigPage(v)
 			},
 		})
 	}
 	return items
 }
 
-func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
+func (c *settingsController) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
+	a := c.a
 	cur := a.cfg.Theme
 	preset := cur
 	foundPreset := false
@@ -186,7 +189,7 @@ func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 			detail:     det,
 			badge:      fallback(current, "(preset)"),
 			badgeStyle: "accent",
-			sourceTag:  a.settingSourceTag("theme." + field),
+			sourceTag:  c.settingSourceTag("theme." + field),
 			modified:   isMod,
 			action: func() {
 				v.startEdit(&configInlineEdit{
@@ -244,9 +247,10 @@ func (a *App) buildThemeOverridesConfigItems(v *configPaneView) []configItem {
 	}
 }
 
-func (a *App) secretPermissionItems(v *configPaneView) []configItem {
+func (c *settingsController) secretPermissionItems(v *configPaneView) []configItem {
+	a := c.a
 	var items []configItem
-	if warn, insecure := a.cachedSecretsPermissions(v); insecure {
+	if warn, insecure := c.cachedSecretsPermissions(v); insecure {
 		items = append(items, configItem{
 			id:         "secrets.fixPerm",
 			category:   "Secrets",
@@ -270,9 +274,10 @@ func (a *App) secretPermissionItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
+func (c *settingsController) buildAPIKeysConfigItems(v *configPaneView) []configItem {
+	a := c.a
 	var items []configItem
-	for _, info := range a.collectAPIKeyChoices() {
+	for _, info := range c.collectAPIKeyChoices() {
 		pID := info.providerID
 		items = append(items, configItem{
 			id:         "apikey." + pID,
@@ -315,46 +320,48 @@ func (a *App) buildAPIKeysConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) allSearchableSettings(v *configPaneView, paneID int) []configItem {
-	ag := a.activeAgent()
+func (ctrl *settingsController) allSearchableSettings(v *configPaneView, paneID int) []configItem {
+	a := ctrl.a
+	ag := a.modalCtrl.activeAgent()
 	var all []configItem
-	all = append(all, a.buildGeneralConfigItems(v)...)
-	all = append(all, a.buildDisplayConfigItems(v)...)
-	all = append(all, a.buildSafetyConfigItems(v)...)
-	all = append(all, a.buildThemeOverridesConfigItems(v)...)
-	all = append(all, a.buildAPIKeysConfigItems(v)...)
-	for _, it := range a.buildEndpointsConfigItems(v) {
+	all = append(all, ctrl.buildGeneralConfigItems(v)...)
+	all = append(all, ctrl.buildDisplayConfigItems(v)...)
+	all = append(all, ctrl.buildSafetyConfigItems(v)...)
+	all = append(all, ctrl.buildThemeOverridesConfigItems(v)...)
+	all = append(all, ctrl.buildAPIKeysConfigItems(v)...)
+	for _, it := range ctrl.buildEndpointsConfigItems(v) {
 		if it.id != "provider.empty" {
 			all = append(all, it)
 		}
 	}
-	all = append(all, a.buildMCPConfigItems(v)...)
-	all = append(all, a.buildSkillsConfigItems(v)...)
-	all = append(all, a.buildHooksConfigItems(v)...)
-	modeChoices, _ := a.buildModeChoices(ag, true)
+	all = append(all, ctrl.buildMCPConfigItems(v)...)
+	all = append(all, ctrl.buildSkillsConfigItems(v)...)
+	all = append(all, ctrl.buildHooksConfigItems(v)...)
+	modeChoices, _ := ctrl.buildModeChoices(ag, true)
 	for _, c := range modeChoices {
 		all = append(all, c.toConfigItem("Mode"))
 	}
-	effChoices, _ := a.buildEffortChoices(ag)
+	effChoices, _ := ctrl.buildEffortChoices(ag)
 	for _, c := range effChoices {
 		all = append(all, c.toConfigItem("Effort"))
 	}
-	themeChoices, _ := a.buildThemeChoices()
+	themeChoices, _ := ctrl.buildThemeChoices()
 	for _, c := range themeChoices {
 		all = append(all, c.toConfigItem("Theme"))
 	}
-	choices, _, _ := a.buildModelChoices(ag)
+	choices, _, _ := ctrl.buildModelChoices(ag)
 	all = append(all, choicesToConfigItems(choices, "Model")...)
 	return all
 }
 
-func (a *App) countModifiedSettings(v *configPaneView) int {
-	return a.cachedModifiedCount(v, 0)
+func (c *settingsController) countModifiedSettings(v *configPaneView) int {
+	return c.cachedModifiedCount(v, 0)
 }
 
 // paletteSettingItems generates Command Palette quick actions directly from the
 // canonical Setting Registry metadata so UI controls and Palette never drift.
-func (a *App) paletteSettingItems() []ModalItem {
+func (c *settingsController) paletteSettingItems() []ModalItem {
+	a := c.a
 	var out []ModalItem
 	for _, meta := range config.SettingMetadata() {
 		if !meta.PaletteAction {
@@ -411,9 +418,9 @@ func (a *App) paletteSettingItems() []ModalItem {
 				Detail: meta.Description,
 				Badge:  fallback(a.cfg.ActivityIcons, "auto"),
 				Action: func() {
-					a.openConfigPane()
+					c.openConfigPane()
 					if p := a.currentPane(); p != nil && p.Kind == core.PaneConfig {
-						a.configView(p.ID).push(configPageFrame{kind: configPageActivityIcons})
+						c.configView(p.ID).push(configPageFrame{kind: configPageActivityIcons})
 					}
 				},
 			})
@@ -422,7 +429,8 @@ func (a *App) paletteSettingItems() []ModalItem {
 	return out
 }
 
-func (a *App) cachedSecretsPermissions(v *configPaneView) (string, bool) {
+func (c *settingsController) cachedSecretsPermissions(v *configPaneView) (string, bool) {
+	a := c.a
 	p := a.cfg.FilePath
 	if v != nil && v.secPermDone && v.secPermPath == p {
 		return v.secPermWarn, v.secPermInsecure
@@ -437,7 +445,8 @@ func (a *App) cachedSecretsPermissions(v *configPaneView) (string, bool) {
 	return warn, insecure
 }
 
-func (a *App) cachedWorkspaceTrustDetail(v *configPaneView, wsRoot string) (trusted, direct bool, parent string) {
+func (c *settingsController) cachedWorkspaceTrustDetail(v *configPaneView, wsRoot string) (trusted, direct bool, parent string) {
+	a := c.a
 	if wsRoot == "" {
 		return false, false, ""
 	}
@@ -445,7 +454,7 @@ func (a *App) cachedWorkspaceTrustDetail(v *configPaneView, wsRoot string) (trus
 	if v != nil && v.trustCacheKey == key {
 		return v.trustCached, v.trustDirect, v.trustParent
 	}
-	trusted, direct, parent = a.workspaceTrustDetail(wsRoot)
+	trusted, direct, parent = c.workspaceTrustDetail(wsRoot)
 	if v != nil {
 		v.trustCacheKey = key
 		v.trustCached = trusted
@@ -455,7 +464,8 @@ func (a *App) cachedWorkspaceTrustDetail(v *configPaneView, wsRoot string) (trus
 	return trusted, direct, parent
 }
 
-func (a *App) workspaceTrustDetail(wsRoot string) (trusted, direct bool, parent string) {
+func (c *settingsController) workspaceTrustDetail(wsRoot string) (trusted, direct bool, parent string) {
+	a := c.a
 	if wsRoot == "" {
 		return false, false, ""
 	}

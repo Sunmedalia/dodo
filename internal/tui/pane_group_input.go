@@ -9,7 +9,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+func (ctrl *groupController) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
+	a := ctrl.a
 	v.acMode = ""
 	v.acItems = nil
 	v.acIdx = 0
@@ -205,7 +206,8 @@ func (a *App) updateGroupAutocomplete(ws *core.Workspace, p *core.Pane, v *group
 	}
 }
 
-func (a *App) acceptGroupAutocomplete(v *groupPaneView) {
+func (c *groupController) acceptGroupAutocomplete(v *groupPaneView) {
+	a := c.a
 	if v.acIdx < 0 || v.acIdx >= len(v.acItems) || v.acItems[v.acIdx].section || v.acStart < 0 || v.acStart > v.cursor || v.cursor > len(v.input) {
 		v.acMode = ""
 		v.acItems = nil
@@ -234,13 +236,14 @@ func (a *App) acceptGroupAutocomplete(v *groupPaneView) {
 	v.acRect = core.Rect{}
 }
 
-func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
+func (c *groupController) handleGroupKey(e *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
 	if vs.WS == nil || vs.ActivePane == nil || vs.ActivePane.Kind != core.PaneGroup {
 		return
 	}
 	p := vs.ActivePane
-	v := a.groupView(p.ID)
+	v := c.groupView(p.ID)
 
 	if a.focus == FocusGroupLog {
 		maxScroll := max(0, v.lastTotal-v.lastViewH)
@@ -249,13 +252,13 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			a.focus = FocusGroupInput
 		case "enter":
 			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && v.lastTotal > 0 {
-				a.loadEarlierGroupMessages(v)
+				c.loadEarlierGroupMessages(v)
 				return
 			}
 			a.focus = FocusGroupInput
 		case "up", "k":
 			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && maxScroll > 0 {
-				a.loadEarlierGroupMessages(v)
+				c.loadEarlierGroupMessages(v)
 				return
 			}
 			v.scrollLines++
@@ -263,7 +266,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.scrollLines = max(0, v.scrollLines-1)
 		case "pageup":
 			if v.roundRef == "" && v.hasMoreHistory && v.scrollLines >= maxScroll && maxScroll > 0 {
-				a.loadEarlierGroupMessages(v)
+				c.loadEarlierGroupMessages(v)
 				return
 			}
 			v.scrollLines += max(1, v.lastViewH-2)
@@ -278,15 +281,15 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.scrollLines = 0
 			a.Toast("Filter: " + v.timelineFilter.label())
 		case "/":
-			a.openGroupSearchModal(v, "")
+			c.openGroupSearchModal(v, "")
 		case "m":
-			a.openGroupManage(v)
+			c.openGroupManage(v)
 		case "a":
-			a.openGroupAddMemberModal(v.groupID)
+			a.modalCtrl.openGroupAddMemberModal(v.groupID)
 		case "p":
-			a.openGroupPolicyModal(v.groupID)
+			a.modalCtrl.openGroupPolicyModal(v.groupID)
 		case "s":
-			a.openGroupSwitcherModal(p.ID)
+			a.modalCtrl.openGroupSwitcherModal(p.ID)
 		case "]":
 			toggleGroupRail(v)
 		case "escape":
@@ -313,7 +316,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.railFilterFocus = false
 			return
 		case "ctrl+n":
-			a.openGroupAddMemberModal(v.groupID)
+			a.modalCtrl.openGroupAddMemberModal(v.groupID)
 			return
 		case "backspace":
 			if len(v.railFilter) > 0 {
@@ -335,13 +338,13 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		case "enter":
 			// Use the order displayed in the last frame, including focused-round
 			// priorities. Live status updates can reorder the roster between frames.
-			filtered := a.filterGroupMembers(v.railRows, string(v.railFilter))
+			filtered := c.filterGroupMembers(v.railRows, string(v.railFilter))
 			if len(filtered) == 0 {
-				a.openGroupAddMemberModal(v.groupID)
+				a.modalCtrl.openGroupAddMemberModal(v.groupID)
 				return
 			}
 			idx := max(0, min(len(filtered)-1, v.railSelected))
-			a.openGroupMemberMenu(core.Rect{}, v.groupID, filtered[idx].Member)
+			a.modalCtrl.openGroupMemberMenu(core.Rect{}, v.groupID, filtered[idx].Member)
 			return
 		}
 		if e != nil && e.Key() == tcell.KeyRune && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
@@ -359,11 +362,11 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 	if v.histSearchActive {
 		switch name {
 		case "escape":
-			a.cancelHistorySearchFor(&v.composerBuffer)
+			a.composerCtrl.cancelHistorySearchFor(&v.composerBuffer)
 			return
 		case "enter", "tab":
-			a.acceptHistorySearchFor(&v.composerBuffer, func() {
-				a.updateGroupAutocomplete(vs.WS, p, v)
+			a.composerCtrl.acceptHistorySearchFor(&v.composerBuffer, func() {
+				c.updateGroupAutocomplete(vs.WS, p, v)
 			})
 			return
 		case "ctrl+r", "down", "ctrl+n":
@@ -381,7 +384,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		default:
 			if handled, changed := v.histSearchInput.HandleKey(e, name); handled && changed {
 				v.histSearchIdx = 0
-				a.refreshHistorySearchFor(vs.WS, &v.composerBuffer)
+				a.composerCtrl.refreshHistorySearchFor(vs.WS, &v.composerBuffer)
 			}
 			return
 		}
@@ -412,11 +415,11 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			}
 			if name == "enter" && v.acMode == "/" && v.acIdx >= 0 && v.acIdx < len(v.acItems) && v.cursor == len(v.input) && strings.EqualFold(strings.TrimSpace(v.acItems[v.acIdx].insert), string(v.input)) {
 				if cmd, ok := findGroupSlashCmd(string(v.input)); ok && cmd.directRun {
-					a.submitGroupInput(vs.WS, p, v)
+					c.submitGroupInput(vs.WS, p, v)
 					return
 				}
 			}
-			a.acceptGroupAutocomplete(v)
+			c.acceptGroupAutocomplete(v)
 			return
 		case "escape":
 			v.acMode = ""
@@ -450,28 +453,28 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		v.acMode = ""
 		v.acItems = nil
 		v.acRect = core.Rect{}
-		a.startHistorySearchFor(vs.WS, &v.composerBuffer)
+		a.composerCtrl.startHistorySearchFor(vs.WS, &v.composerBuffer)
 		return
 	case "ctrl+z", "ctrl+_":
 		v.inputScrollManual = false
 		if v.undo() {
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "ctrl+y", "ctrl+shift+z":
 		v.inputScrollManual = false
 		if v.redo() {
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "ctrl+v":
 		v.inputScrollManual = false
-		a.pasteClipboardToGroupComposer(vs.WS, p, v)
+		a.composerCtrl.pasteClipboardToGroupComposer(vs.WS, p, v)
 		return
 	case "alt+e":
-		if ch := a.activePasteEditorChunk(&v.composerBuffer); ch != nil {
-			a.openPasteChunkEditor(&v.composerBuffer, ch.ID, FocusGroupInput, -1, func() {
-				a.updateGroupAutocomplete(vs.WS, p, v)
+		if ch := a.composerCtrl.activePasteEditorChunk(&v.composerBuffer); ch != nil {
+			a.composerCtrl.openPasteChunkEditor(&v.composerBuffer, ch.ID, FocusGroupInput, -1, func() {
+				c.updateGroupAutocomplete(vs.WS, p, v)
 			})
 		}
 		return
@@ -484,17 +487,17 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.acRect = core.Rect{}
 			return
 		}
-		a.groupStop(v.groupID, v.roundRef, "")
+		c.groupStop(v.groupID, v.roundRef, "")
 		return
 	case "shift+enter", "alt+enter", "ctrl+j":
 		v.recordUndo(editKindOther)
 		v.insertText("\n")
 		v.histIdx = -1
 		v.desiredCol = -1
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "enter":
-		a.submitGroupInput(vs.WS, p, v)
+		c.submitGroupInput(vs.WS, p, v)
 		return
 	case "left":
 		v.inputScrollManual = false
@@ -502,7 +505,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.cursor = prevGraphemeBoundary(v.input, v.cursor)
 			v.desiredCol = -1
 		}
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "right":
 		v.inputScrollManual = false
@@ -510,20 +513,20 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.cursor = nextGraphemeBoundary(v.input, v.cursor)
 			v.desiredCol = -1
 		}
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "ctrl+left", "alt+b":
 		if v.cursor > 0 {
 			v.cursor = prevWordBoundary(v.input, v.cursor)
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "ctrl+right", "alt+f":
 		if v.cursor < len(v.input) {
 			v.cursor = nextWordBoundary(v.input, v.cursor)
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "home", "ctrl+a":
@@ -535,7 +538,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.cursor = lineStart
 		}
 		v.desiredCol = -1
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "end", "ctrl+e":
 		v.inputScrollManual = false
@@ -546,7 +549,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.cursor = lineEnd
 		}
 		v.desiredCol = -1
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "ctrl+u":
 		if v.cursor > 0 {
@@ -562,7 +565,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.pruneOrphanedPastedChunks()
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "ctrl+w", "alt+backspace":
@@ -575,7 +578,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 				v.pruneOrphanedPastedChunks()
 				v.histIdx = -1
 				v.desiredCol = -1
-				a.updateGroupAutocomplete(vs.WS, p, v)
+				c.updateGroupAutocomplete(vs.WS, p, v)
 			}
 		}
 		return
@@ -584,7 +587,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 		if v.deletePastedTokenBackward() {
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 			return
 		}
 		if v.cursor > 0 {
@@ -595,14 +598,14 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.histIdx = -1
 			v.desiredCol = -1
 		}
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "delete", "ctrl+d":
 		v.inputScrollManual = false
 		if v.deletePastedTokenForward() {
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 			return
 		}
 		if v.cursor < len(v.input) {
@@ -612,12 +615,12 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.histIdx = -1
 			v.desiredCol = -1
 		}
-		a.updateGroupAutocomplete(vs.WS, p, v)
+		c.updateGroupAutocomplete(vs.WS, p, v)
 		return
 	case "up":
 		v.inputScrollManual = false
 		if v.moveCursorLine(-1) {
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 			return
 		}
 		if len(v.history) > 0 {
@@ -634,13 +637,13 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.pruneOrphanedPastedChunks()
 			v.cursor = len(v.input)
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "down":
 		v.inputScrollManual = false
 		if v.moveCursorLine(1) {
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 			return
 		}
 		if v.histIdx >= 0 {
@@ -664,7 +667,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			}
 			v.cursor = len(v.input)
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 		return
 	case "pageup":
@@ -685,7 +688,7 @@ func (a *App) handleGroupKey(e *tcell.EventKey, name string) {
 			v.insertText(s)
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.updateGroupAutocomplete(vs.WS, p, v)
+			c.updateGroupAutocomplete(vs.WS, p, v)
 		}
 	}
 }

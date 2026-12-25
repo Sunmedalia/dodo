@@ -20,7 +20,7 @@ func (a *App) drawSidebar() {
 
 	focused := a.focus == FocusSidebar && a.modal == nil && a.formModal == nil && !a.hasVisibleFloatingPopup()
 	entries := a.sidebarEntries()
-	a.drawSidebarTabs(r)
+	a.groupCtrl.drawSidebarTabs(r)
 	if prev := a.sidebarAnchor; focused && prev.idx == a.sidebarIdx && (prev.ws != 0 || prev.groupID != "") {
 		for i, e := range entries {
 			if a.sidebarMode == sidebarGroups {
@@ -158,7 +158,7 @@ func (a *App) drawSidebar() {
 		if a.sidebarMode != sidebarSpaces {
 			rr := core.Rect{X: r.X, Y: y, W: contentW, H: eH}
 			if a.sidebarMode == sidebarGroups {
-				a.drawGroupRow(rr, listY, listMaxY, e, idx, focused)
+				a.groupCtrl.drawGroupRow(rr, listY, listMaxY, e, idx, focused)
 			} else {
 				a.drawAgentRow(rr, listY, listMaxY, e, idx, focused)
 			}
@@ -273,7 +273,7 @@ func (a *App) drawSidebar() {
 					dblW := max(1, r.X+contentW-rightUsed-dblX)
 					a.registerDoubleClick(core.Rect{X: dblX, Y: y, W: dblW, H: 1}, func() {
 						a.sidebarIdx = entryIdx
-						a.openRenameWorkspaceModal(wsID)
+						a.modalCtrl.openRenameWorkspaceModal(wsID)
 					})
 				}
 				if expandable {
@@ -300,7 +300,7 @@ func (a *App) drawSidebar() {
 					})
 				}
 				a.registerRightClick(rowR, func() {
-					a.openWorkspaceContextMenu(rowR, wsID)
+					a.modalCtrl.openWorkspaceContextMenu(rowR, wsID)
 				})
 			}
 
@@ -317,14 +317,14 @@ func (a *App) drawSidebar() {
 					a.sidebarIdx = entryIdx
 					a.sidebarFollowCursor = true
 					if wasActive {
-						a.openBranchDropdown(branchRowRect)
+						a.gitCtrl.openBranchDropdown(branchRowRect)
 						return
 					}
 					a.switchWorkspaceByID(wsID)
 					a.focusSidebar()
 				})
 				a.registerRightClick(branchRowRect, func() {
-					a.openWorkspaceContextMenu(branchRowRect, wsID)
+					a.modalCtrl.openWorkspaceContextMenu(branchRowRect, wsID)
 				})
 			}
 			continue
@@ -453,7 +453,7 @@ func (a *App) drawSidebar() {
 				})
 			}
 			a.registerRightClick(rowR, func() {
-				a.openPaneContextMenu(rowR, wsID, tabID, paneID, hidden)
+				a.modalCtrl.openPaneContextMenu(rowR, wsID, tabID, paneID, hidden)
 			})
 			continue
 		}
@@ -567,7 +567,7 @@ func (a *App) drawSidebar() {
 			dblW := max(1, r.X+contentW-closeW-rightW-dblX)
 			a.registerDoubleClick(core.Rect{X: dblX, Y: y, W: dblW, H: 1}, func() {
 				a.sidebarIdx = entryIdx
-				a.openRenameTabModalFor(wsID, tabID)
+				a.modalCtrl.openRenameTabModalFor(wsID, tabID)
 			})
 		}
 		if caretX >= 0 {
@@ -594,7 +594,7 @@ func (a *App) drawSidebar() {
 			})
 		}
 		a.registerRightClick(rowR, func() {
-			a.openTabContextMenu(rowR, wsID, tabID)
+			a.modalCtrl.openTabContextMenu(rowR, wsID, tabID)
 		})
 	}
 
@@ -621,9 +621,9 @@ func (a *App) drawSidebarFooterDock(r core.Rect, entries []sidebarEntry) {
 		if r.W >= 24 {
 			findLbl = "Find agent"
 		}
-		actions = append(actions, dockAction{findLbl, accentSt, func() { a.openAgentSwitcher("") }})
+		actions = append(actions, dockAction{findLbl, accentSt, func() { a.agentCtrl.openAgentSwitcher("") }})
 		if r.W >= 20 {
-			actions = append(actions, dockAction{"+ New", mutedSt, a.openNewTabPickerModal})
+			actions = append(actions, dockAction{"+ New", mutedSt, a.modalCtrl.openNewTabPickerModal})
 		}
 		if r.W >= 25 {
 			unread := a.frameGlobalStats().UnreadInbox
@@ -637,12 +637,12 @@ func (a *App) drawSidebarFooterDock(r core.Rect, entries []sidebarEntry) {
 				lbl = fmt.Sprintf("%s%d", mark, unread)
 				st = a.styles.Raised.Foreground(a.palette.Info).Bold(true)
 			}
-			actions = append(actions, dockAction{lbl, st, a.openInboxPane})
+			actions = append(actions, dockAction{lbl, st, a.inboxCtrl.openInboxPane})
 		}
 	case sidebarGroups:
-		actions = append(actions, dockAction{"+ Group", accentSt, func() { a.openGroupCreateModal(0) }})
+		actions = append(actions, dockAction{"+ Group", accentSt, func() { a.modalCtrl.openGroupCreateModal(0) }})
 		if r.W >= 20 {
-			actions = append(actions, dockAction{"Switch", mutedSt, func() { a.openGroupSwitcherModal(0) }})
+			actions = append(actions, dockAction{"Switch", mutedSt, func() { a.modalCtrl.openGroupSwitcherModal(0) }})
 		}
 		if r.W >= 27 {
 			gid := a.groupQueryPort().GroupPaneID(a.currentView().ActivePaneID)
@@ -650,22 +650,22 @@ func (a *App) drawSidebarFooterDock(r core.Rect, entries []sidebarEntry) {
 				gid = entries[a.sidebarIdx].groupID
 			}
 			if gid != "" {
-				actions = append(actions, dockAction{"Policy", mutedSt, func() { a.openGroupPolicyModal(gid) }})
+				actions = append(actions, dockAction{"Policy", mutedSt, func() { a.modalCtrl.openGroupPolicyModal(gid) }})
 			}
 		}
 	default:
-		actions = append(actions, dockAction{"+ Space", accentSt, a.openNewWorkspaceModal})
+		actions = append(actions, dockAction{"+ Space", accentSt, a.modalCtrl.openNewWorkspaceModal})
 		if r.W >= 18 {
-			actions = append(actions, dockAction{"+ Tab", mutedSt, a.openNewTabPickerModal})
+			actions = append(actions, dockAction{"+ Tab", mutedSt, a.modalCtrl.openNewTabPickerModal})
 		}
 		if r.W >= 28 {
-			actions = append(actions, dockAction{"Settings", mutedSt, a.openConfigPane})
+			actions = append(actions, dockAction{"Settings", mutedSt, a.settingsCtrl.openConfigPane})
 		} else if r.W >= 22 {
 			lbl := "⚙"
 			if a.ascii {
 				lbl = "Cfg"
 			}
-			actions = append(actions, dockAction{lbl, mutedSt, a.openConfigPane})
+			actions = append(actions, dockAction{lbl, mutedSt, a.settingsCtrl.openConfigPane})
 		}
 	}
 

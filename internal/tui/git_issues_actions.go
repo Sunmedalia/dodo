@@ -11,7 +11,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue) {
+func (c *gitController) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue) {
+	a := c.a
 	if ws == nil || iss == nil {
 		return
 	}
@@ -22,10 +23,10 @@ func (a *App) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue)
 		title = fmt.Sprintf("Close Issue #%d?", iss.Number)
 		btn = fmt.Sprintf("Close #%d", iss.Number)
 	}
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	num := iss.Number
 	backend := a.gitIssuePort()
-	a.openConfirmModal(title, iss.Title, btn, func() {
+	a.modalCtrl.openConfirmModal(title, iss.Title, btn, func() {
 		a.spawnBG(func(bgCtx context.Context) {
 			ctx, cancel := context.WithTimeout(bgCtx, ghTimeout)
 			defer cancel()
@@ -43,7 +44,7 @@ func (a *App) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue)
 					a.ToastError("Issue update failed: " + err.Error())
 					return
 				}
-				a.invalidateAllIssueState(root)
+				c.invalidateAllIssueState(root)
 				if closing {
 					a.ToastSuccess(fmt.Sprintf("Closed issue #%d", num))
 				} else {
@@ -54,7 +55,8 @@ func (a *App) confirmToggleIssueState(ws *core.Workspace, iss *gitservice.Issue)
 	})
 }
 
-func (a *App) openIssueInBrowserAsync(root string, number int) {
+func (c *gitController) openIssueInBrowserAsync(root string, number int) {
+	a := c.a
 	if number <= 0 {
 		a.Toast("No issue selected")
 		return
@@ -75,7 +77,7 @@ func (a *App) openIssueInBrowserAsync(root string, number int) {
 	})
 }
 
-func (a *App) sendIssueToAgent(iss *gitservice.Issue) {
+func (c *gitController) sendIssueToAgent(iss *gitservice.Issue) {
 	if iss == nil {
 		return
 	}
@@ -103,11 +105,12 @@ func (a *App) sendIssueToAgent(iss *gitservice.Issue) {
 			fmt.Fprintf(&sb, "- @%s: %s\n", fallback(cm.Author, "user"), txt)
 		}
 	}
-	a.prefillAgentComposer(sb.String(), fmt.Sprintf("Loaded Issue #%d into Agent composer", iss.Number))
+	c.prefillAgentComposer(sb.String(), fmt.Sprintf("Loaded Issue #%d into Agent composer", iss.Number))
 }
 
-func (a *App) openIssueByNumberModal(ws *core.Workspace, v *diffPaneView) {
-	a.openModal(&Modal{
+func (c *gitController) openIssueByNumberModal(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
+	a.modalCtrl.openModal(&Modal{
 		Title:       "Open Issue",
 		Placeholder: "Issue number (e.g. 42)…",
 		Hint:        "Enter shows the issue in the Git Workbench · Esc cancels",
@@ -118,13 +121,15 @@ func (a *App) openIssueByNumberModal(ws *core.Workspace, v *diffPaneView) {
 				return
 			}
 			v.issueFocusList = false
-			a.selectIssue(ws, v, n)
+			c.selectIssue(ws, v, n)
 		},
 	})
 }
 
-func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey, name string) {
-	st := a.issueStateFor(ws.Root)
+func (c *gitController) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.EventKey, name string) {
+	a := c.a
+	root := workspaceRootOf(a, ws)
+	st := c.issueStateFor(root)
 	curState := gitservice.NormalizeIssueState(v.issueState)
 	lc := st.listFor(curState)
 
@@ -134,13 +139,13 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 			v.issueSearchOn = false
 			v.issueSearchQuery = ""
 			v.issueSearchInput.Clear()
-			a.fetchIssueList(ws.Root, curState, lc.limit, "")
+			c.fetchIssueList(root, curState, lc.limit, "")
 		case "enter":
 			v.issueSearchOn = false
 			v.issueSearchQuery = strings.TrimSpace(v.issueSearchInput.Value())
 			v.issueListIdx = 0
 			v.issueListScroll = 0
-			a.fetchIssueList(ws.Root, curState, lc.limit, v.issueSearchQuery)
+			c.fetchIssueList(root, curState, lc.limit, v.issueSearchQuery)
 		default:
 			_, _ = v.issueSearchInput.HandleKey(e, name)
 		}
@@ -157,24 +162,24 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 	if e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 		switch e.Str() {
 		case "1":
-			a.setWorkbenchTab(ws, v, gitTabChanges)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 			return
 		case "2":
-			a.setWorkbenchTab(ws, v, gitTabHistory)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabHistory)
 			return
 		case "3", "p":
-			a.setWorkbenchTab(ws, v, gitTabPRs)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabPRs)
 			return
 		case "4":
 			return
 		case "[":
-			a.setWorkbenchTab(ws, v, gitTabPRs)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabPRs)
 			return
 		case "]":
-			a.setWorkbenchTab(ws, v, gitTabChanges)
+			a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 			return
 		case "#":
-			a.openIssueByNumberModal(ws, v)
+			c.openIssueByNumberModal(ws, v)
 			return
 		case "/":
 			v.issueSearchOn = true
@@ -188,24 +193,24 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 					break
 				}
 			}
-			a.switchIssueStateFilter(ws, v, issueStateTabs[nextIdx].state)
+			c.switchIssueStateFilter(ws, v, issueStateTabs[nextIdx].state)
 			return
 		case "C":
-			a.openCreateIssueModal(ws)
+			c.openCreateIssueModal(ws)
 			return
 		case "a":
 			if activeIssue != nil {
-				a.openCommentIssueModal(ws, activeIssue)
+				c.openCommentIssueModal(ws, activeIssue)
 			}
 			return
 		case "X":
 			if activeIssue != nil {
-				a.confirmToggleIssueState(ws, activeIssue)
+				c.confirmToggleIssueState(ws, activeIssue)
 			}
 			return
 		case "A":
 			if activeIssue != nil {
-				a.sendIssueToAgent(activeIssue)
+				c.sendIssueToAgent(activeIssue)
 			}
 			return
 		case "y":
@@ -221,12 +226,12 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		if v.issueSearchQuery != "" {
 			v.issueSearchQuery = ""
 			v.issueSearchInput.Clear()
-			a.fetchIssueList(ws.Root, curState, lc.limit, "")
+			c.fetchIssueList(root, curState, lc.limit, "")
 			return
 		}
-		a.setWorkbenchTab(ws, v, gitTabChanges)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 	case "i":
-		a.setWorkbenchTab(ws, v, gitTabChanges)
+		a.diffCtrl.setWorkbenchTab(ws, v, gitTabChanges)
 	case "tab":
 		v.issueFocusList = !v.issueFocusList
 	case "h", "left":
@@ -235,16 +240,16 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		v.issueFocusList = false
 	case "enter":
 		if v.issueFocusList && v.issueListIdx >= 0 && v.issueListIdx < len(lc.items) {
-			a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
+			c.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 			v.issueFocusList = false
 		}
 	case "g":
 		if e.Str() == "G" {
 			v.issueScroll += 10000
 		} else {
-			a.fetchIssueList(ws.Root, curState, lc.limit, v.issueSearchQuery)
+			c.fetchIssueList(root, curState, lc.limit, v.issueSearchQuery)
 			if v.issueNumber > 0 {
-				a.fetchIssueDetail(ws.Root, v.issueNumber)
+				c.fetchIssueDetail(root, v.issueNumber)
 			}
 			a.Toast("Refreshing issues…")
 		}
@@ -257,7 +262,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 			v.issueListManualScroll = false
 			if v.issueListIdx+1 < len(lc.items) {
 				v.issueListIdx++
-				a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
+				c.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 			}
 		} else {
 			v.issueScroll++
@@ -267,7 +272,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 			v.issueListManualScroll = false
 			if v.issueListIdx > 0 {
 				v.issueListIdx--
-				a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
+				c.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 			}
 		} else {
 			v.issueScroll = max(0, v.issueScroll-1)
@@ -278,7 +283,7 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		} else if len(lc.items) > 0 {
 			v.issueListManualScroll = false
 			v.issueListIdx = min(len(lc.items)-1, v.issueListIdx+8)
-			a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
+			c.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 		}
 	case "pageup", "ctrl+u":
 		if !v.issueFocusList {
@@ -286,14 +291,14 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 		} else if len(lc.items) > 0 {
 			v.issueListManualScroll = false
 			v.issueListIdx = max(0, v.issueListIdx-8)
-			a.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
+			c.selectIssue(ws, v, lc.items[v.issueListIdx].Number)
 		}
 	case "m":
 		if !lc.loading && len(lc.items) >= lc.limit {
-			a.fetchIssueList(ws.Root, curState, lc.limit+issuePageSize, v.issueSearchQuery)
+			c.fetchIssueList(root, curState, lc.limit+issuePageSize, v.issueSearchQuery)
 		}
 	case "w":
-		a.openIssueInBrowserAsync(ws.Root, v.issueNumber)
+		c.openIssueInBrowserAsync(root, v.issueNumber)
 	case "n", "shift+n":
 		if len(lc.items) == 0 {
 			return
@@ -313,6 +318,6 @@ func (a *App) handleIssuesKey(ws *core.Workspace, v *diffPaneView, e *tcell.Even
 			next = len(lc.items) - 1
 		}
 		v.issueListIdx = next
-		a.selectIssue(ws, v, lc.items[next].Number)
+		c.selectIssue(ws, v, lc.items[next].Number)
 	}
 }

@@ -10,8 +10,9 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) refreshConfigHarnesses(v *configPaneView) {
-	a.invalidateHookedToolsCache()
+func (c *settingsController) refreshConfigHarnesses(v *configPaneView) {
+	a := c.a
+	a.modalCtrl.invalidateHookedToolsCache()
 	if v == nil {
 		return
 	}
@@ -118,7 +119,8 @@ func (f configPageFrame) title() string {
 	}
 }
 
-func (a *App) configBreadcrumb(v *configPaneView) string {
+func (c *settingsController) configBreadcrumb(v *configPaneView) string {
+	a := c.a
 	sep := " › "
 	if a.ascii {
 		sep = " > "
@@ -135,66 +137,67 @@ func (a *App) configBreadcrumb(v *configPaneView) string {
 
 // buildConfigItems dispatches to the declarative registry, shared pickers,
 // collection pages, or hooks page for the active navigation frame.
-func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
+func (c *settingsController) buildConfigItems(v *configPaneView, paneID int) []configItem {
+	a := c.a
 	cur := v.current()
-	ag := a.activeAgent()
+	ag := a.modalCtrl.activeAgent()
 
 	switch cur.kind {
 	case configPageRoot:
-		return a.buildRootConfigItems(v, ag)
+		return c.buildRootConfigItems(v, ag)
 	case configPageGeneral:
-		return a.buildGeneralConfigItems(v)
+		return c.buildGeneralConfigItems(v)
 	case configPageActivityIcons:
-		return a.buildActivityIconsConfigItems()
+		return c.buildActivityIconsConfigItems()
 	case configPageExtraPaths:
-		return a.buildExtraPathsConfigItems(v)
+		return c.buildExtraPathsConfigItems(v)
 	case configPageTools:
-		return a.buildToolsConfigItems(v)
+		return c.buildToolsConfigItems(v)
 	case configPageTrustedFolders:
-		return a.buildTrustedFoldersConfigItems(v)
+		return c.buildTrustedFoldersConfigItems(v)
 	case configPageDisplay:
-		return a.buildDisplayConfigItems(v)
+		return c.buildDisplayConfigItems(v)
 	case configPageMode:
-		choices, _ := a.buildModeChoices(ag, true)
+		choices, _ := c.buildModeChoices(ag, true)
 		return choicesToConfigItems(choices, "Mode")
 	case configPageEffort:
-		choices, _ := a.buildEffortChoices(ag)
+		choices, _ := c.buildEffortChoices(ag)
 		return choicesToConfigItems(choices, "Effort")
 	case configPageThinking:
-		choices, _ := a.buildThinkingDisplayChoices(ag)
+		choices, _ := c.buildThinkingDisplayChoices(ag)
 		return choicesToConfigItems(choices, "Display")
 	case configPageAddModel:
-		return a.buildAddModelConfigItems(v, paneID, cur.providerID, ag)
+		return c.buildAddModelConfigItems(v, paneID, cur.providerID, ag)
 	case configPageModelDetail:
-		return a.buildModelDetailConfigItems(v, cur.providerID, cur.modelID, ag)
+		return c.buildModelDetailConfigItems(v, cur.providerID, cur.modelID, ag)
 	case configPageEndpoints:
-		return a.buildEndpointsConfigItems(v)
+		return c.buildEndpointsConfigItems(v)
 	case configPageNewProvider:
-		return a.buildNewProviderConfigItems(v)
+		return c.buildNewProviderConfigItems(v)
 	case configPageProviderDetail:
-		return a.buildProviderDetailConfigItems(v, cur.providerID)
+		return c.buildProviderDetailConfigItems(v, cur.providerID)
 	case configPageProviderHeaders:
-		return a.buildProviderHeadersConfigItems(v, cur.providerID)
+		return c.buildProviderHeadersConfigItems(v, cur.providerID)
 	case configPageSafety:
-		return a.buildSafetyConfigItems(v)
+		return c.buildSafetyConfigItems(v)
 	case configPageHooks:
-		return a.buildHooksConfigItems(v)
+		return c.buildHooksConfigItems(v)
 	case configPageMCP:
-		return a.buildMCPConfigItems(v)
+		return c.buildMCPConfigItems(v)
 	case configPageMCPEnv:
-		return a.buildMCPEnvConfigItems(v, cur.mcpID)
+		return c.buildMCPEnvConfigItems(v, cur.mcpID)
 	case configPageMCPHeaders:
-		return a.buildMCPHeadersConfigItems(v, cur.mcpID)
+		return c.buildMCPHeadersConfigItems(v, cur.mcpID)
 	case configPageSkills:
-		return a.buildSkillsConfigItems(v)
+		return c.buildSkillsConfigItems(v)
 	case configPageTheme:
-		return a.buildThemeConfigItems(v)
+		return c.buildThemeConfigItems(v)
 	case configPageThemeOverrides:
-		return a.buildThemeOverridesConfigItems(v)
+		return c.buildThemeOverridesConfigItems(v)
 	case configPageThemeAutoDark:
-		return a.buildThemeAutoPairConfigItems(v, false)
+		return c.buildThemeAutoPairConfigItems(v, false)
 	case configPageThemeAutoLight:
-		return a.buildThemeAutoPairConfigItems(v, true)
+		return c.buildThemeAutoPairConfigItems(v, true)
 	case configPageSessions:
 		if v.sessionsLoading && !v.sessionsDone {
 			return []configItem{{label: spinnerGlyph(a.animFrame, a.ascii) + " Loading saved sessions" + a.ellipsis(), detail: "Reading workspace session history"}}
@@ -205,7 +208,7 @@ func (a *App) buildConfigItems(v *configPaneView, paneID int) []configItem {
 		if len(v.sessions) == 0 {
 			return []configItem{{label: "No saved sessions in this workspace", detail: "Start a chat to save history", badge: "Empty", badgeStyle: "muted"}}
 		}
-		return choicesToConfigItems(a.buildSessionChoices(ag, v.sessions), "Sessions")
+		return choicesToConfigItems(c.buildSessionChoices(ag, v.sessions), "Sessions")
 	}
 	return nil
 }
@@ -218,13 +221,13 @@ func choicesToConfigItems(choices []pickerChoice, category string) []configItem 
 	return items
 }
 
-func (a *App) fetchConfigPaneModels(paneID int, targetProvider string) {
-	v := a.configView(paneID)
+func (c *settingsController) fetchConfigPaneModels(paneID int, targetProvider string) {
+	v := c.configView(paneID)
 	v.remoteSeq++
 	seq := v.remoteSeq
 	v.remotePID = targetProvider
 	v.remoteLoading = true
-	a.fetchProviderModelsAsync(targetProvider, func(pid string, remote []contract.RemoteModel, err error) {
+	c.fetchProviderModelsAsync(targetProvider, func(pid string, remote []contract.RemoteModel, err error) {
 		if v.remoteSeq != seq {
 			return
 		}
@@ -266,33 +269,38 @@ func filterConfigItems(items []configItem, q string, modifiedOnly bool, prefixCa
 	return out
 }
 
-func (a *App) visibleConfigItems(v *configPaneView, paneID int) []configItem {
+func (c *settingsController) visibleConfigItems(v *configPaneView, paneID int) []configItem {
 	cur := v.current()
 	useGlobal := v.globalSearch || (cur.kind == configPageRoot && strings.TrimSpace(cur.filter) != "") || (cur.kind == configPageRoot && v.modifiedOnly)
 	if useGlobal {
-		all := a.cachedSearchableSettings(v, paneID)
+		all := c.cachedSearchableSettings(v, paneID)
 		return filterConfigItems(all, cur.filter, v.modifiedOnly, true)
 	}
-	all := a.buildConfigItems(v, paneID)
+	all := c.buildConfigItems(v, paneID)
 	return filterConfigItems(all, cur.filter, v.modifiedOnly, false)
 }
 
-func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	v := a.configView(p.ID)
+func (c *settingsController) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := c.a
+	if p == nil {
+		return
+	}
+	paneID := p.ID
+	v := c.configView(paneID)
 	cur := v.current()
 
 	title := "⚙ Settings"
 	if a.ascii {
 		title = "* Settings"
 	}
-	canClose := a.workspaceQueryPort().CanClosePane(p.ID)
+	canClose := paneQueryPort(a).CanClosePane(paneID)
 	badge := "Esc close"
 	if v.edit != nil || cur.filtering || cur.filter != "" || v.globalSearch || v.modifiedOnly || len(v.stack) > 1 {
 		badge = "Esc back"
 	} else if !canClose {
 		badge = ""
 	}
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, true, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, a.styles.Muted, focused, true, paneID)
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}
@@ -308,7 +316,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		}
 		bw := a.drawPill(hx, inner.Y, backLbl, a.styles.Raised.Foreground(a.palette.Accent).Bold(true))
 		a.registerClick(core.Rect{X: hx, Y: inner.Y, W: bw, H: 1}, func() {
-			a.focusPane(p.ID)
+			a.focusPane(paneID)
 			a.SyncFocusWithActivePane()
 			if v.globalSearch {
 				v.globalSearch = false
@@ -316,7 +324,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 				cur.filtering = false
 				return
 			}
-			a.popConfigPage(v)
+			c.popConfigPage(v)
 		})
 		hx += bw + 1
 	}
@@ -328,10 +336,10 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 	var allSearchable []configItem
 	var modCount int
 	if useGlobal {
-		allSearchable = a.cachedSearchableSettings(v, p.ID)
-		modCount = a.cachedModifiedCount(v, p.ID)
+		allSearchable = c.cachedSearchableSettings(v, paneID)
+		modCount = c.cachedModifiedCount(v, paneID)
 	} else {
-		modCount = a.cachedModifiedCount(v, p.ID)
+		modCount = c.cachedModifiedCount(v, paneID)
 	}
 	modLbl := fmt.Sprintf(" Modified:%d ", modCount)
 	modW := displayWidth(modLbl)
@@ -344,7 +352,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		mx := rightEdge - modW
 		a.drawPill(mx, inner.Y, modLbl, modSt)
 		a.registerClick(core.Rect{X: mx, Y: inner.Y, W: modW, H: 1}, func() {
-			a.focusPane(p.ID)
+			a.focusPane(paneID)
 			a.SyncFocusWithActivePane()
 			v.modifiedOnly = !v.modifiedOnly
 			cur.selected = 0
@@ -352,7 +360,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		})
 		rightEdge = mx - 1
 	}
-	crumb := a.configBreadcrumb(v)
+	crumb := c.configBreadcrumb(v)
 	availHdr := max(0, rightEdge-hx)
 	a.put(hx, inner.Y, availHdr, fitLabel(crumb, availHdr), a.styles.Surface.Bold(true))
 
@@ -383,7 +391,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 		visible = filterConfigItems(allSearchable, cur.filter, v.modifiedOnly, true)
 		rawPageCount = len(visible)
 	} else {
-		pageItems := a.buildConfigItems(v, p.ID)
+		pageItems := c.buildConfigItems(v, paneID)
 		rawPageCount = len(pageItems)
 		visible = filterConfigItems(pageItems, cur.filter, v.modifiedOnly, false)
 	}
@@ -433,7 +441,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			false,
 		)
 		a.registerClick(fR, func() {
-			a.focusPane(p.ID)
+			a.focusPane(paneID)
 			a.SyncFocusWithActivePane()
 			v.edit = nil
 			cur.filtering = true
@@ -487,7 +495,7 @@ func (a *App) drawConfigPane(ws *core.Workspace, p *core.Pane, r core.Rect, focu
 			clickIdx := idx
 			clickAction := it.action
 			a.registerClick(core.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}, func() {
-				a.focusPane(p.ID)
+				a.focusPane(paneID)
 				a.SyncFocusWithActivePane()
 				cur.selected = clickIdx
 				if clickAction != nil {

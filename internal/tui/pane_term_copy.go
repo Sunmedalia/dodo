@@ -81,7 +81,8 @@ type termPaneView struct {
 	lastInnerRect  core.Rect
 }
 
-func (a *App) termView(paneID int) *termPaneView {
+func (c *termController) termView(paneID int) *termPaneView {
+	a := c.a
 	if a.termViews == nil {
 		a.termViews = map[int]*termPaneView{}
 	}
@@ -134,7 +135,8 @@ func (v *termPaneView) applySearchResult(res core.TermCopySearchResult) {
 	}
 }
 
-func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
+func (c *termController) enterTerminalCopyMode(startSearch, backward, startHints bool) {
+	a := c.a
 	vs := a.currentView()
 	ws := vs.WS
 	if ws == nil {
@@ -154,7 +156,7 @@ func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
 	if tab == nil {
 		return
 	}
-	v := a.termView(p.ID)
+	v := c.termView(p.ID)
 	st, ok := tab.CopyModeState()
 	if !ok {
 		return
@@ -177,7 +179,7 @@ func (a *App) enterTerminalCopyMode(startSearch, backward, startHints bool) {
 
 	switch {
 	case startHints:
-		a.populateTerminalHints(ws, p, tab, v)
+		c.populateTerminalHints(ws, p, tab, v)
 		if len(v.hints) == 0 {
 			a.Toast("No URLs or existing file paths found in terminal viewport")
 			return
@@ -239,13 +241,13 @@ func (v *termPaneView) jumpToMatch(tab TerminalTabPort) {
 	v.cursorAbsRow, v.cursorCol, _, _ = tab.ClampCopyCursor(m.AbsRow, m.StartCol)
 }
 
-func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
+func (c *termController) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab TerminalTabPort, v *termPaneView, e *tcell.EventKey, name string) {
 	switch v.mode {
 	case termModeHint:
-		a.handleTerminalHintKey(ws, p, tab, v, e, name)
+		c.handleTerminalHintKey(ws, p, tab, v, e, name)
 		return
 	case termModeSearch:
-		a.handleTerminalSearchKey(tab, v, e, name)
+		c.handleTerminalSearchKey(tab, v, e, name)
 		return
 	}
 
@@ -378,7 +380,7 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab Te
 		}
 		copied := tab.ExtractCopySelection(v.selModeToTerminal(), v.anchorAbsRow, v.anchorCol, v.cursorAbsRow, v.cursorCol)
 		if copied != "" {
-			a.copyToClipboardWithOSC52(copied, fmt.Sprintf("Copied %d chars", len(copied)))
+			c.copyToClipboardWithOSC52(copied, fmt.Sprintf("Copied %d chars", len(copied)))
 		}
 		v.exitToLive(tab)
 		return
@@ -415,7 +417,7 @@ func (a *App) handleTerminalCopyModeKey(ws *core.Workspace, p *core.Pane, tab Te
 		}
 		return
 	case "o":
-		a.enterTerminalCopyMode(false, false, true)
+		c.enterTerminalCopyMode(false, false, true)
 		return
 	}
 

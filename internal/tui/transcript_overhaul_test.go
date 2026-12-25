@@ -13,7 +13,7 @@ func TestSingleGlyphToolHeadersAndMiddlePathTruncation(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 100, 30)
 
 	// Single leading status symbol (no ▸ ✓ double icon stacking).
-	doneRow := app.renderToolItemHeaderLine(core.TranscriptItem{
+	doneRow := app.agentCtrl.renderToolItemHeaderLine(core.TranscriptItem{
 		Kind:       core.ItemToolCall,
 		ToolName:   "Read",
 		Title:      "Read internal/tui/transcript.go",
@@ -28,7 +28,7 @@ func TestSingleGlyphToolHeadersAndMiddlePathTruncation(t *testing.T) {
 		t.Fatalf("expected inline summary and duration on single Read row, got %q", doneRow.text)
 	}
 
-	failRow := app.renderToolItemHeaderLine(core.TranscriptItem{
+	failRow := app.agentCtrl.renderToolItemHeaderLine(core.TranscriptItem{
 		Kind:       core.ItemToolCall,
 		ToolName:   "Bash",
 		Title:      "Bash go test ./...",
@@ -62,7 +62,7 @@ func TestLiveExplorationGroupAndExpandedTreeIndent(t *testing.T) {
 			{ID: "r3", Kind: core.ItemToolCall, ToolName: "web_search", ToolStatus: "running", Title: "WebSearch go 1.26", CreatedAt: time.Now().Add(-200 * time.Millisecond)},
 		},
 	}
-	app.drawAgentTranscript(r, liveSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, liveSnap, v, p.Agent)
 	txt := screenText(scr)
 	if !strings.Contains(txt, "Exploring") || !strings.Contains(txt, "1 file") || !strings.Contains(txt, "1 search") || !strings.Contains(txt, "1 check") {
 		t.Fatalf("expected live Exploring group with breakdown:\n%s", txt)
@@ -81,7 +81,7 @@ func TestLiveExplorationGroupAndExpandedTreeIndent(t *testing.T) {
 	}
 	v.expanded = nil
 	scr.Clear()
-	app.drawAgentTranscript(r, failSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, failSnap, v, p.Agent)
 	if len(v.blocks) != 2 || v.blocks[0] != "group:r1" || v.blocks[1] != "r3" {
 		t.Fatalf("expected failed Read to stay outside group, blocks=%v", v.blocks)
 	}
@@ -89,7 +89,7 @@ func TestLiveExplorationGroupAndExpandedTreeIndent(t *testing.T) {
 	// Expanding group indents child items with tree connectors.
 	v.expanded = map[string]bool{"group:r1": true}
 	scr.Clear()
-	app.drawAgentTranscript(r, failSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, failSnap, v, p.Agent)
 	expTxt := screenText(scr)
 	if !strings.Contains(expTxt, "    │ ● Read a.go") || !strings.Contains(expTxt, "    ╰ ● Grep foo") {
 		t.Fatalf("expected expanded group children nested under col 4 with tree lines:\n%s", expTxt)
@@ -112,7 +112,7 @@ func TestInlineLineNumberedDiffAndRedundantArgSuppression(t *testing.T) {
 		Args:       `{"file_path":"main.go","old_string":"old","new_string":"new","replace_all":true}`,
 		Detail:     "@@ -10,3 +10,4 @@\n ctx\n-old\n+new1\n+new2\n@@ -30,2 +31,2 @@\n-a\n+b",
 	}
-	rows := app.renderToolBodyRows(it, 80)
+	rows := app.agentCtrl.renderToolBodyRows(it, 80)
 	var joined strings.Builder
 	hasAddBG, hasDelBG := false, false
 	for _, row := range rows {
@@ -156,7 +156,7 @@ func TestInlineLineNumberedDiffAndRedundantArgSuppression(t *testing.T) {
 		Detail:     "ok dodo/internal",
 	}
 	var bashOut strings.Builder
-	for _, row := range app.renderToolBodyRows(bashIt, 80) {
+	for _, row := range app.agentCtrl.renderToolBodyRows(bashIt, 80) {
 		bashOut.WriteString(row.text + "\n")
 	}
 	if strings.Contains(bashOut.String(), "command:") || !strings.Contains(bashOut.String(), "cwd: ./internal") {
@@ -184,7 +184,7 @@ func TestCollapsedResultPreviewUserTimestampThinkingAndWorkingPulse(t *testing.T
 		},
 	}
 
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	txt := screenText(scr)
 	if !strings.Contains(txt, "Thought for 2.4s · Plan the layout tweaks") {
 		t.Fatalf("expected past-tense folded thinking header:\n%s", txt)
@@ -210,12 +210,12 @@ func TestCollapsedResultPreviewUserTimestampThinkingAndWorkingPulse(t *testing.T
 		app.SetTheme(themeName, false)
 		app.ascii = themeName == "terminal-default"
 		scr.Clear()
-		app.drawAgentTranscript(r, snap, v, p.Agent)
+		app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	}
 	app.palette.NoColor = true
 	app.ascii = true
 	scr.Clear()
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 }
 
 func TestTranscriptBlockSpacingRhythm(t *testing.T) {
@@ -258,7 +258,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 		Collapsed:  false,
 		Detail:     "@@ -5,1 +5,1 @@\n-oldVeryLongLineName := computeSomething(\"beforeValueTAIL_OLD\")\n+newVeryLongLineName := computeSomething(\"afterValueTAIL_NEW\")",
 	}
-	dRows := app.renderToolBodyRows(diffIt, 42)
+	dRows := app.agentCtrl.renderToolBodyRows(diffIt, 42)
 	var dText strings.Builder
 	sawTailAddBG := false
 	for _, row := range dRows {
@@ -283,7 +283,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 		Collapsed:  false,
 		Detail:     "- item one\n+1 ok result",
 	}
-	bRows := app.renderToolBodyRows(bashIt, 60)
+	bRows := app.agentCtrl.renderToolBodyRows(bashIt, 60)
 	for _, row := range bRows {
 		for _, rn := range row.runs {
 			if rn.style.GetBackground() == app.palette.DiffAddBG || rn.style.GetBackground() == app.palette.DiffDelBG {
@@ -294,7 +294,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 
 	// 3. ItemUser multi-line continuation rows use full width rather than shrinking for row-0 timestamp.
 	ts := time.Date(2026, 4, 20, 14, 30, 0, 0, time.Local)
-	uRows := app.transcriptRows(core.TranscriptItem{
+	uRows := app.agentCtrl.transcriptRows(core.TranscriptItem{
 		Kind:      core.ItemUser,
 		Text:      "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen",
 		CreatedAt: ts,
@@ -320,14 +320,14 @@ func TestPR77ReviewRegressions(t *testing.T) {
 	}
 	v.expanded = map[string]bool{"group:g1": true}
 	scr.Clear()
-	app.drawAgentTranscript(r, grpSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, grpSnap, v, p.Agent)
 	txt := screenText(scr)
 	if !strings.Contains(txt, "42ms") || !strings.Contains(txt, "│") || !strings.Contains(txt, "╰") {
 		t.Fatalf("expected expanded child duration and tree connectors to fit inside width %d:\n%s", r.W, txt)
 	}
 	app.SetTheme("github-light", false)
 	scr.Clear()
-	app.drawAgentTranscript(r, grpSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, grpSnap, v, p.Agent)
 	txtAfter := screenText(scr)
 	if !strings.Contains(txtAfter, "│") || !strings.Contains(txtAfter, "╰") {
 		t.Fatalf("expected tree connectors preserved after live theme change:\n%s", txtAfter)
@@ -344,7 +344,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 		},
 	}
 	scr.Clear()
-	app.drawAgentTranscript(r, streamSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, streamSnap, v, p.Agent)
 	if strings.Contains(screenText(scr), "Thinking…") {
 		t.Fatalf("unexpected Thinking… pulse under actively streaming assistant reply:\n%s", screenText(scr))
 	}
@@ -356,7 +356,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 	}
 
 	// 7. Single Grep with "(N files)" in title does not duplicate "files matched" summary inline.
-	grepHdr := app.renderToolItemHeaderLine(core.TranscriptItem{
+	grepHdr := app.agentCtrl.renderToolItemHeaderLine(core.TranscriptItem{
 		Kind:       core.ItemToolCall,
 		ToolName:   "Grep",
 		Title:      "Grep foo (3 files)",
@@ -369,7 +369,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 	}
 
 	// 8. ItemUser with leading tab and long first line + timestamp must NOT duplicate line 0.
-	tabRows := app.transcriptRows(core.TranscriptItem{
+	tabRows := app.agentCtrl.transcriptRows(core.TranscriptItem{
 		Kind:      core.ItemUser,
 		Text:      "\talpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma",
 		CreatedAt: ts,
@@ -396,7 +396,7 @@ func TestPR77ReviewRegressions(t *testing.T) {
 	}
 	v.expanded = map[string]bool{"group:el1": true}
 	scr.Clear()
-	app.drawAgentTranscript(r, expLiveSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, expLiveSnap, v, p.Agent)
 	if strings.Contains(screenText(scr), "Thinking…") {
 		t.Fatalf("unexpected Thinking… pulse below expanded running exploration group:\n%s", screenText(scr))
 	}
@@ -412,7 +412,7 @@ func TestThreeTierVisualHierarchy(t *testing.T) {
 	r := core.Rect{X: 0, Y: 0, W: 80, H: 28}
 
 	// 1. User input uses Raised background, ┃ ❯ prefix, and bold FG text.
-	uRows := app.transcriptRows(core.TranscriptItem{
+	uRows := app.agentCtrl.transcriptRows(core.TranscriptItem{
 		Kind: core.ItemUser,
 		Text: "Fix the sidebar layout",
 	}, 70, "", false)
@@ -433,7 +433,7 @@ func TestThreeTierVisualHierarchy(t *testing.T) {
 	}
 
 	// 2. Thinking block is indented 2 cols, dimmed Disabled fg, with ◌ Thought & ┆ rail.
-	thRows := app.transcriptRows(core.TranscriptItem{
+	thRows := app.agentCtrl.transcriptRows(core.TranscriptItem{
 		Kind:       core.ItemThinking,
 		Text:       "Consider layout options\nCheck contrast",
 		Finished:   true,
@@ -451,7 +451,7 @@ func TestThreeTierVisualHierarchy(t *testing.T) {
 	}
 
 	// 3. Routine tool header is muted non-bold (subordinate to conclusion); failed tool keeps bold verb.
-	okHdr := app.renderToolItemHeaderLine(core.TranscriptItem{
+	okHdr := app.agentCtrl.renderToolItemHeaderLine(core.TranscriptItem{
 		Kind:       core.ItemToolCall,
 		ToolName:   "Read",
 		Title:      "Read main.go",
@@ -461,7 +461,7 @@ func TestThreeTierVisualHierarchy(t *testing.T) {
 	if okHdr.runs[1].style.HasBold() || okHdr.runs[1].style.GetForeground() != app.palette.Muted {
 		t.Fatalf("expected calm non-bold muted verb on routine tool, got %+v", okHdr.runs[1])
 	}
-	failHdr := app.renderToolItemHeaderLine(core.TranscriptItem{
+	failHdr := app.agentCtrl.renderToolItemHeaderLine(core.TranscriptItem{
 		Kind:       core.ItemToolCall,
 		ToolName:   "Bash",
 		Title:      "Bash go test",
@@ -485,7 +485,7 @@ func TestThreeTierVisualHierarchy(t *testing.T) {
 		},
 	}
 	scr.Clear()
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	txt := screenText(scr)
 	for _, want := range []string{"┃ ❯ First request", "  ◌ Thought for 900ms", "  ● Bash go test", "◆ dodo", "Conclusion ready.", "────────", "┃ ❯ Second request"} {
 		if !strings.Contains(txt, want) {

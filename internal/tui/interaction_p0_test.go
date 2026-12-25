@@ -539,12 +539,12 @@ func TestDaemonLastClientDetachBlursTerminal(t *testing.T) {
 	app.mirror = newMirrorScreen()
 	app.mirror.add(&attachedClient{id: 1, screen: app.rawScreen, focused: true})
 	app.mirror.add(&attachedClient{id: 2, screen: app.rawScreen, focused: true})
-	app.syncTerminalFocus()
+	app.termUI.syncTerminalFocus()
 	buf.Reset()
 
 	// Detaching first client while second remains focused must keep terminal focused.
 	app.mirror.remove(1)
-	app.syncTerminalFocus()
+	app.termUI.syncTerminalFocus()
 	time.Sleep(20 * time.Millisecond)
 	if strings.Contains(buf.String(), "\x1b[O") {
 		t.Fatalf("expected terminal to stay focused while client 2 remains attached, got %q", buf.String())
@@ -552,7 +552,7 @@ func TestDaemonLastClientDetachBlursTerminal(t *testing.T) {
 
 	// Detaching last client must blur the terminal (\x1b[O).
 	app.mirror.remove(2)
-	app.syncTerminalFocus()
+	app.termUI.syncTerminalFocus()
 	waitForBufContains(t, buf, "\x1b[O")
 }
 

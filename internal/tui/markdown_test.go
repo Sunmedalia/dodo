@@ -304,7 +304,7 @@ func TestTranscriptToolCardsJumpBannerAndYankShortcuts(t *testing.T) {
 		},
 	}
 
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	txt := screenText(scr)
 	if !strings.Contains(txt, "more lines") {
 		t.Fatalf("expected long tool detail to be preview-capped with omission notice:\n%s", txt)
@@ -313,7 +313,7 @@ func TestTranscriptToolCardsJumpBannerAndYankShortcuts(t *testing.T) {
 	// Scroll up and verify the floating streaming jump-to-bottom pill appears.
 	v.scrollBy(5)
 	scr.Clear()
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	txt = screenText(scr)
 	if !strings.Contains(txt, "Streaming · G") {
 		t.Fatalf("expected floating streaming jump-to-bottom indicator when scrolled up:\n%s", txt)
@@ -321,18 +321,18 @@ func TestTranscriptToolCardsJumpBannerAndYankShortcuts(t *testing.T) {
 
 	// Verify y copies latest assistant reply when nothing selected, and Y copies latest code block.
 	v.selected = ""
-	app.yankAgentSelection(snap, v, false)
+	app.agentCtrl.yankAgentSelection(snap, v, false)
 	if got := app.clip.Internal(); !strings.Contains(got, "func fixed() int") || !strings.Contains(got, "Here is the fix:") {
 		t.Fatalf("expected y to copy full assistant reply, got %q", got)
 	}
-	app.yankAgentSelection(snap, v, true)
+	app.agentCtrl.yankAgentSelection(snap, v, true)
 	if got := app.clip.Internal(); got != "func fixed() int { return 42 }" {
 		t.Fatalf("expected Y to copy latest code block only, got %q", got)
 	}
 
 	// Select tool block and press y -> copies full tool output (untruncated).
 	v.selected = "tc1"
-	app.yankAgentSelection(snap, v, false)
+	app.agentCtrl.yankAgentSelection(snap, v, false)
 	if got := app.clip.Internal(); strings.Count(got, "output line") != 35 {
 		t.Fatalf("expected y on selected tool block to copy full 35-line detail, got count=%d", strings.Count(got, "output line"))
 	}
@@ -360,12 +360,12 @@ func TestYankExplorationGroupMatchesRenderedBoundaries(t *testing.T) {
 
 	// 1. Expanded finished thinking splits groups into [group:A, T, group:C]; yanking group:A copies only A and B.
 	expandedSnap := makeSnap(false)
-	app.drawAgentTranscript(r, expandedSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, expandedSnap, v, p.Agent)
 	if len(v.blocks) != 3 || v.blocks[0] != "group:A" || v.blocks[1] != "T" || v.blocks[2] != "group:C" {
 		t.Fatalf("expected split blocks [group:A T group:C], got %v", v.blocks)
 	}
 	v.selected = "group:A"
-	app.yankAgentSelection(expandedSnap, v, false)
+	app.agentCtrl.yankAgentSelection(expandedSnap, v, false)
 	if got := app.clip.Internal(); got != "Read A\nRead B" {
 		t.Fatalf("expected y on first group to copy only A and B when T is expanded, got %q", got)
 	}
@@ -373,12 +373,12 @@ func TestYankExplorationGroupMatchesRenderedBoundaries(t *testing.T) {
 	// 2. Collapsed finished thinking bridges groups into [group:A]; yanking group:A copies A, B, C, D.
 	collapsedSnap := makeSnap(true)
 	scr.Clear()
-	app.drawAgentTranscript(r, collapsedSnap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, collapsedSnap, v, p.Agent)
 	if len(v.blocks) != 1 || v.blocks[0] != "group:A" {
 		t.Fatalf("expected merged block [group:A], got %v", v.blocks)
 	}
 	v.selected = "group:A"
-	app.yankAgentSelection(collapsedSnap, v, false)
+	app.agentCtrl.yankAgentSelection(collapsedSnap, v, false)
 	if got := app.clip.Internal(); got != "Read A\nRead B\nRead C\nRead D" {
 		t.Fatalf("expected y on merged group to copy A..D when T is collapsed, got %q", got)
 	}
@@ -633,7 +633,7 @@ func TestAgentOutputColors(t *testing.T) {
 			t.Fatal("expected a color theme")
 		}
 		md := "# 标题\n\n- **关键字** 和 `file.go` [链接](https://example.com)\n- **这是一个比较长的关键短语用于测试高亮** 见 internal/tui/markdown.go:42 和 and/or\n\n```go\nreturn \"ok\", 123\n```\n\n```diff\n+new text\n-old text\n```"
-		rows := app.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: md}, 90, "", false)
+		rows := app.agentCtrl.transcriptRows(core.TranscriptItem{Kind: core.ItemAssistant, Text: md}, 90, "", false)
 		want := map[string]tcell.Color{
 			"关键字": p.FG, "这是一个比较长的关键短语用于测试高亮": p.FG,
 			"file.go": p.Accent, "internal/tui/markdown.go:42": p.InlineCodeFG,
@@ -671,7 +671,7 @@ func TestAgentOutputColors(t *testing.T) {
 		if len(seen) != len(want) {
 			t.Errorf("%s: missing accent markers, saw %v", theme, seen)
 		}
-		header := app.renderToolItemHeaderLine(core.TranscriptItem{Title: "Read main.go", ToolStatus: "failed"}, 90, "")
+		header := app.agentCtrl.renderToolItemHeaderLine(core.TranscriptItem{Title: "Read main.go", ToolStatus: "failed"}, 90, "")
 		if len(header.runs) < 3 || header.runs[0].style.GetForeground() != p.Danger || header.runs[1].style.GetForeground() != p.FG || !header.runs[1].style.HasBold() {
 			t.Fatalf("expected only the failure marker in red and bold neutral verb: %+v", header.runs)
 		}

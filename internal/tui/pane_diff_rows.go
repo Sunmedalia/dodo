@@ -38,7 +38,7 @@ type splitDiffRow struct {
 	rightSt       tcell.Style
 }
 
-func (a *App) ensureDiffSyntaxCache(f *review.File, v *diffPaneView) {
+func (c *diffController) ensureDiffSyntaxCache(f *review.File, v *diffPaneView) {
 	key := diffSyntaxCacheKey{
 		relPath: f.RelPath,
 		fileRev: f.Rev,
@@ -51,7 +51,8 @@ func (a *App) ensureDiffSyntaxCache(f *review.File, v *diffPaneView) {
 	v.newSynLines = syntax.HighlightLines(f.RelPath, f.CurrText)
 }
 
-func (a *App) buildDiffCodeRuns(text string, synSpans []syntax.Span, wordSpans []review.ByteSpan, baseSt tcell.Style, wordBG tcell.Color) []styledRun {
+func (c *diffController) buildDiffCodeRuns(text string, synSpans []syntax.Span, wordSpans []review.ByteSpan, baseSt tcell.Style, wordBG tcell.Color) []styledRun {
+	a := c.a
 	if text == "" {
 		return nil
 	}
@@ -131,7 +132,8 @@ func diffMaxLineNum(f *review.File) int {
 	return m
 }
 
-func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, split bool) {
+func (c *diffController) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, split bool) {
+	a := c.a
 	key := diffRowsCacheKey{
 		relPath:    f.RelPath,
 		fileRev:    f.Rev,
@@ -147,7 +149,7 @@ func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, sp
 	if v.rowsValid && v.rowsKey == key {
 		return
 	}
-	a.ensureDiffSyntaxCache(f, v)
+	c.ensureDiffSyntaxCache(f, v)
 	numW := max(4, len(strconv.Itoa(diffMaxLineNum(f))))
 	blankNum := strings.Repeat(" ", numW)
 	hunkStarts := make([]int, len(f.Hunks))
@@ -183,9 +185,9 @@ func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, sp
 					if dr.Removed {
 						lSt = a.styles.DiffDel
 						lGutterSt = a.styles.DiffDel
-						lRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
+						lRuns = c.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
 					} else {
-						lRuns = a.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), nil, a.styles.Base, tcell.ColorDefault)
+						lRuns = c.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), nil, a.styles.Base, tcell.ColorDefault)
 					}
 				}
 				if dr.NewNum > 0 {
@@ -193,9 +195,9 @@ func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, sp
 					if dr.Added {
 						rSt = a.styles.DiffAdd
 						rGutterSt = a.styles.DiffAdd
-						rRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
+						rRuns = c.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
 					} else {
-						rRuns = a.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
+						rRuns = c.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
 					}
 				}
 				if !v.wrap {
@@ -298,23 +300,23 @@ func (a *App) ensureDiffRowsCache(bodyW int, f *review.File, v *diffPaneView, sp
 				switch {
 				case dr.Removed && dr.Added:
 					delGutter := fmt.Sprintf("%*d %s - ", numW, dr.OldNum, blankNum)
-					delRuns := a.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
+					delRuns := c.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
 					appendCodeRow(hi, delGutter, a.styles.DiffDel, a.styles.DiffDel, delRuns)
 
 					addGutter := fmt.Sprintf("%s %*d + ", blankNum, numW, dr.NewNum)
-					addRuns := a.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
+					addRuns := c.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
 					appendCodeRow(hi, addGutter, a.styles.DiffAdd, a.styles.DiffAdd, addRuns)
 				case dr.Removed:
 					delGutter := fmt.Sprintf("%*d %s - ", numW, dr.OldNum, blankNum)
-					delRuns := a.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
+					delRuns := c.buildDiffCodeRuns(dr.OldLine, synAt(v.oldSynLines, dr.OldNum), dr.OldSpans, a.styles.DiffDel, a.palette.DiffDelWordBG)
 					appendCodeRow(hi, delGutter, a.styles.DiffDel, a.styles.DiffDel, delRuns)
 				case dr.Added:
 					addGutter := fmt.Sprintf("%s %*d + ", blankNum, numW, dr.NewNum)
-					addRuns := a.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
+					addRuns := c.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), dr.NewSpans, a.styles.DiffAdd, a.palette.DiffAddWordBG)
 					appendCodeRow(hi, addGutter, a.styles.DiffAdd, a.styles.DiffAdd, addRuns)
 				default:
 					ctxGutter := fmt.Sprintf("%*d %*d   ", numW, dr.OldNum, numW, dr.NewNum)
-					ctxRuns := a.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
+					ctxRuns := c.buildDiffCodeRuns(dr.NewLine, synAt(v.newSynLines, dr.NewNum), nil, a.styles.Base, tcell.ColorDefault)
 					appendCodeRow(hi, ctxGutter, a.styles.Base.Foreground(a.palette.Disabled), a.styles.Base, ctxRuns)
 				}
 			}
@@ -370,7 +372,7 @@ func styledRunsDisplayWidth(runs []styledRun) int {
 	return w
 }
 
-func (a *App) syncDiffHunkScroll(v *diffPaneView, total, viewH int) {
+func (c *diffController) syncDiffHunkScroll(v *diffPaneView, total, viewH int) {
 	maxScroll := max(0, total-viewH)
 	if v.followHunk {
 		if v.hunkIdx >= 0 && v.hunkIdx < len(v.hunkStartRow) {
@@ -390,7 +392,8 @@ func (a *App) syncDiffHunkScroll(v *diffPaneView, total, viewH int) {
 	}
 }
 
-func (a *App) drawHunkHeaderRow(ws *core.Workspace, f *review.File, v *diffPaneView, x, y, rowW, hunkIdx int, hdrBase string) {
+func (c *diffController) drawHunkHeaderRow(ws *core.Workspace, f *review.File, v *diffPaneView, x, y, rowW, hunkIdx int, hdrBase string) {
+	a := c.a
 	marker := "  "
 	hSt := a.styles.Surface.Foreground(a.palette.Info)
 	if hunkIdx == v.hunkIdx {
@@ -415,15 +418,15 @@ func (a *App) drawHunkHeaderRow(ws *core.Workspace, f *review.File, v *diffPaneV
 		}
 		drawBtn("[S:Stage]", hSt.Foreground(a.palette.Info).Bold(true), func() {
 			v.hunkIdx = capturedHunk
-			a.stageHunkAsync(ws, v, f, capturedHunk)
+			c.stageHunkAsync(ws, v, f, capturedHunk)
 		})
 		drawBtn("[r:Reject]", hSt.Foreground(a.palette.Danger).Bold(true), func() {
 			v.hunkIdx = capturedHunk
-			a.runReviewMutationAsync(ws, v, f, capturedHunk, "r")
+			c.runReviewMutationAsync(ws, v, f, capturedHunk, "r")
 		})
 		drawBtn("[a:Accept]", hSt.Foreground(a.palette.Success).Bold(true), func() {
 			v.hunkIdx = capturedHunk
-			a.runReviewMutationAsync(ws, v, f, capturedHunk, "a")
+			c.runReviewMutationAsync(ws, v, f, capturedHunk, "a")
 		})
 	}
 	a.put(x, y, max(0, rx-x), a.fit(lbl, max(0, rx-x)), hSt)
@@ -433,10 +436,11 @@ func (a *App) drawHunkHeaderRow(ws *core.Workspace, f *review.File, v *diffPaneV
 	})
 }
 
-func (a *App) drawDiffUnified(ws *core.Workspace, f *review.File, r core.Rect, v *diffPaneView) {
+func (c *diffController) drawDiffUnified(ws *core.Workspace, f *review.File, r core.Rect, v *diffPaneView) {
+	a := c.a
 	rows := v.unifiedRows
 	total := len(rows)
-	a.syncDiffHunkScroll(v, total, r.H)
+	c.syncDiffHunkScroll(v, total, r.H)
 	if v.horizScroll > v.maxHorizScroll {
 		v.horizScroll = v.maxHorizScroll
 	}
@@ -448,7 +452,7 @@ func (a *App) drawDiffUnified(ws *core.Workspace, f *review.File, r core.Rect, v
 		ur := rows[v.scroll+row]
 		y := r.Y + row
 		if ur.isHdr {
-			a.drawHunkHeaderRow(ws, f, v, r.X, y, rowW, ur.hunk, ur.hdrBase)
+			c.drawHunkHeaderRow(ws, f, v, r.X, y, rowW, ur.hunk, ur.hdrBase)
 			continue
 		}
 		a.fill(core.Rect{X: r.X, Y: y, W: rowW, H: 1}, ur.baseSt)
@@ -465,12 +469,13 @@ func (a *App) drawDiffUnified(ws *core.Workspace, f *review.File, r core.Rect, v
 	a.drawScrollbar(r.X+r.W-1, r.Y, r.H, total, v.scroll, r.H)
 }
 
-func (a *App) drawDiffSideBySide(ws *core.Workspace, f *review.File, r core.Rect, v *diffPaneView) {
+func (c *diffController) drawDiffSideBySide(ws *core.Workspace, f *review.File, r core.Rect, v *diffPaneView) {
+	a := c.a
 	rows := v.splitRows
 	halfW := max(1, (r.W-2)/2)
 	rightW := max(0, r.W-1-halfW-1)
 	total := len(rows)
-	a.syncDiffHunkScroll(v, total, r.H)
+	c.syncDiffHunkScroll(v, total, r.H)
 	if v.horizScroll > v.maxHorizScroll {
 		v.horizScroll = v.maxHorizScroll
 	}
@@ -486,7 +491,7 @@ func (a *App) drawDiffSideBySide(ws *core.Workspace, f *review.File, r core.Rect
 		sr := rows[v.scroll+row]
 		y := r.Y + row
 		if sr.isHdr {
-			a.drawHunkHeaderRow(ws, f, v, r.X, y, r.W-1, sr.hunk, sr.hdrBase)
+			c.drawHunkHeaderRow(ws, f, v, r.X, y, r.W-1, sr.hunk, sr.hdrBase)
 			continue
 		}
 		a.fill(core.Rect{X: r.X, Y: y, W: halfW, H: 1}, sr.leftSt)
@@ -508,7 +513,8 @@ func (a *App) drawDiffSideBySide(ws *core.Workspace, f *review.File, r core.Rect
 	a.drawScrollbar(r.X+r.W-1, r.Y, r.H, total, v.scroll, r.H)
 }
 
-func (a *App) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
+func (c *diffController) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || rev == nil || v == nil || v.mutating {
 		return
@@ -538,7 +544,8 @@ func (a *App) refreshDiffAsync(ws *core.Workspace, v *diffPaneView) {
 	})
 }
 
-func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *review.File) {
+func (c *diffController) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *review.File) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || rev == nil || f == nil || v.mutating {
 		return
@@ -589,7 +596,8 @@ func (a *App) toggleStageFileAsync(ws *core.Workspace, v *diffPaneView, f *revie
 	})
 }
 
-func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage bool) {
+func (c *diffController) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage bool) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || rev == nil || v.mutating {
 		return
@@ -635,7 +643,8 @@ func (a *App) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneView, stage 
 	})
 }
 
-func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File, hunkIdx int) {
+func (c *diffController) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File, hunkIdx int) {
+	a := c.a
 	rev := workspaceReviewPort(ws)
 	if ws == nil || rev == nil || f == nil || v.mutating {
 		return
@@ -647,7 +656,7 @@ func (a *App) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *review.File
 	gf, ok := rev.GitFileStatus(f.RelPath)
 	if !ok || gf.Untracked() || !f.BaseExists || !f.CurrExists {
 		// Untracked, newly created, or deleted files stage cleanly at file level.
-		a.toggleStageFileAsync(ws, v, f)
+		c.toggleStageFileAsync(ws, v, f)
 		return
 	}
 	if hunkIdx < 0 || hunkIdx >= len(f.Hunks) {

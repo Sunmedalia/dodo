@@ -181,7 +181,8 @@ func (v *configPaneView) startEdit(ed *configInlineEdit) {
 	v.edit = ed
 }
 
-func (a *App) invalidateConfigMCPCache() {
+func (c *settingsController) invalidateConfigMCPCache() {
+	a := c.a
 	for _, cv := range a.configViews {
 		if cv != nil {
 			cv.wsMCPDone = false
@@ -233,7 +234,8 @@ func (v *configPaneView) openAddModelPage(providerID string) {
 	v.push(configPageFrame{kind: configPageAddModel, providerID: providerID})
 }
 
-func (a *App) configView(paneID int) *configPaneView {
+func (c *settingsController) configView(paneID int) *configPaneView {
+	a := c.a
 	v, ok := a.configViews[paneID]
 	if !ok {
 		v = newConfigPaneView()
@@ -242,7 +244,8 @@ func (a *App) configView(paneID int) *configPaneView {
 	return v
 }
 
-func (a *App) hasLoadingConfig() bool {
+func (c *settingsController) hasLoadingConfig() bool {
+	a := c.a
 	for _, cv := range a.configViews {
 		if cv != nil && (cv.sessionsLoading || cv.harnessesLoading || cv.skillsLoading || cv.remoteLoading) {
 			return true
@@ -251,29 +254,35 @@ func (a *App) hasLoadingConfig() bool {
 	return false
 }
 
-func (a *App) initConfigPane(p *core.Pane) {
-	if p == nil || p.Kind != core.PaneConfig {
+func (c *settingsController) initConfigPane(p *core.Pane) {
+	a := c.a
+	if p == nil {
 		return
 	}
-	v := a.configView(p.ID)
+	paneID := p.ID
+	if sum, ok := paneQueryPort(a).PaneSummary(paneID); !ok || sum.Kind != core.PaneConfig {
+		return
+	}
+	v := c.configView(paneID)
 	if !v.harnessesDone && !v.harnessesLoading {
-		a.refreshConfigHarnessesAsync(v)
+		c.refreshConfigHarnessesAsync(v)
 	}
 }
 
-func (a *App) openConfigPane() {
+func (c *settingsController) openConfigPane() {
+	a := c.a
 	p := a.focusKind(core.PaneConfig)
-	a.initConfigPane(p)
+	c.initConfigPane(p)
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) openHooksConfigPane() {
-	p := a.focusKind(core.PaneConfig)
-	if p != nil {
-		v := a.configView(p.ID)
+func (c *settingsController) openHooksConfigPane() {
+	a := c.a
+	if p := a.focusKind(core.PaneConfig); p != nil {
+		v := c.configView(a.currentView().ActivePaneID)
 		v.edit = nil
 		v.globalSearch = false
-		a.refreshConfigHarnessesAsync(v)
+		c.refreshConfigHarnessesAsync(v)
 		v.stack = []configPageFrame{
 			{kind: configPageRoot},
 			{kind: configPageHooks},
@@ -282,11 +291,12 @@ func (a *App) openHooksConfigPane() {
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) openNewProviderConfigPane() {
+func (c *settingsController) openNewProviderConfigPane() {
+	a := c.a
 	p := a.focusKind(core.PaneConfig)
-	a.initConfigPane(p)
+	c.initConfigPane(p)
 	if p != nil {
-		v := a.configView(p.ID)
+		v := c.configView(a.currentView().ActivePaneID)
 		v.edit = nil
 		v.globalSearch = false
 		v.modifiedOnly = false
@@ -300,11 +310,12 @@ func (a *App) openNewProviderConfigPane() {
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) openModelsConfigPane() {
+func (c *settingsController) openModelsConfigPane() {
+	a := c.a
 	p := a.focusKind(core.PaneConfig)
-	a.initConfigPane(p)
+	c.initConfigPane(p)
 	if p != nil {
-		v := a.configView(p.ID)
+		v := c.configView(a.currentView().ActivePaneID)
 		v.edit = nil
 		v.globalSearch = false
 		v.modifiedOnly = false
@@ -316,10 +327,11 @@ func (a *App) openModelsConfigPane() {
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) openAddModelConfigPane(providerID string) {
-	enabled := a.enabledProviderIDs()
+func (c *settingsController) openAddModelConfigPane(providerID string) {
+	a := c.a
+	enabled := a.modalCtrl.enabledProviderIDs()
 	if len(enabled) == 0 {
-		a.openNewProviderConfigPane()
+		c.openNewProviderConfigPane()
 		a.Toast("Add a provider first before adding models")
 		return
 	}
@@ -333,15 +345,15 @@ func (a *App) openAddModelConfigPane(providerID string) {
 	}
 	if !found {
 		if len(enabled) > 1 {
-			a.openAddModelProviderPicker("")
+			a.modalCtrl.openAddModelProviderPicker("")
 			return
 		}
 		target = enabled[0]
 	}
 	p := a.focusKind(core.PaneConfig)
-	a.initConfigPane(p)
+	c.initConfigPane(p)
 	if p != nil {
-		v := a.configView(p.ID)
+		v := c.configView(a.currentView().ActivePaneID)
 		v.edit = nil
 		v.globalSearch = false
 		v.modifiedOnly = false
@@ -355,7 +367,8 @@ func (a *App) openAddModelConfigPane(providerID string) {
 	a.SyncFocusWithActivePane()
 }
 
-func (a *App) refreshConfigSessionsAsync(v *configPaneView, ag *core.AgentController) {
+func (c *settingsController) refreshConfigSessionsAsync(v *configPaneView, ag AgentPanePort) {
+	a := c.a
 	if v == nil {
 		return
 	}
@@ -390,7 +403,8 @@ func (a *App) refreshConfigSessionsAsync(v *configPaneView, ag *core.AgentContro
 	})
 }
 
-func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
+func (ctrl *settingsController) refreshConfigSkillsAsync(v *configPaneView) {
+	a := ctrl.a
 	if v == nil {
 		return
 	}
@@ -429,7 +443,8 @@ func (a *App) refreshConfigSkillsAsync(v *configPaneView) {
 	})
 }
 
-func (a *App) refreshConfigSkills(v *configPaneView) {
+func (c *settingsController) refreshConfigSkills(v *configPaneView) {
+	a := c.a
 	if v == nil {
 		return
 	}
@@ -451,12 +466,13 @@ func (a *App) refreshConfigSkills(v *configPaneView) {
 	v.searchableKey = ""
 }
 
-func (a *App) refreshConfigHarnessesAsync(v *configPaneView) {
+func (c *settingsController) refreshConfigHarnessesAsync(v *configPaneView) {
+	a := c.a
 	if v == nil {
 		return
 	}
 	if a.harnessDetectFn != nil {
-		a.refreshConfigHarnesses(v)
+		c.refreshConfigHarnesses(v)
 		return
 	}
 	projectDir := a.activeWorkspaceRoot()

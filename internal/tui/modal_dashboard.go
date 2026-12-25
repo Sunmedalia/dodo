@@ -11,7 +11,8 @@ import (
 // openWorktreeDashboardModal displays a cross-worktree overview modal combining
 // Git status (dirty, ahead/behind, conflicts), aggregated Agent/blocked state,
 // pending Diff counts, and live listening TCP ports.
-func (a *App) openWorktreeDashboardModal() {
+func (c *modalController) openWorktreeDashboardModal() {
+	a := c.a
 	m := &Modal{
 		Title:       "Workspaces & Worktrees Overview",
 		Placeholder: "Filter workspaces by ref, title, branch, state, or port…",
@@ -20,7 +21,7 @@ func (a *App) openWorktreeDashboardModal() {
 		mouseSelect: true,
 		Loading:     true,
 	}
-	a.openModal(m)
+	c.openModal(m)
 
 	a.spawnBG(func(bgCtx context.Context) {
 		incPorts := true
@@ -38,7 +39,7 @@ func (a *App) openWorktreeDashboardModal() {
 			m.Loading = false
 			if err != nil {
 				a.Toast("Overview error: " + err.Error())
-				a.closeModalOrBack()
+				c.closeModalOrBack()
 				return
 			}
 			items := make([]ModalItem, 0, len(res.Workspaces))

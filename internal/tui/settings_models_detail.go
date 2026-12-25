@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
-func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag *core.AgentController) []configItem {
+func (c *settingsController) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag AgentPanePort) []configItem {
+	a := c.a
 	mc, ok := a.cfg.NativeAgent.FindModel(pID, mID)
 	if !ok {
 		return []configItem{{label: "Model not found: " + mID, badgeStyle: "warning", action: func() { v.pop() }}}
@@ -54,7 +54,7 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 			badge:      boolBadge(isActive),
 			badgeStyle: boolBadgeStyle(isActive),
 			action: func() {
-				a.selectConfiguredModel(ag, pID, mID)
+				c.selectConfiguredModel(ag, pID, mID)
 			},
 		},
 		{
@@ -161,7 +161,7 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 			badgeStyle: boolBadgeStyle(!mc.Disabled),
 			action: func() {
 				next := !mc.Disabled
-				if err := a.persistModelAvailabilityChange(func(na *config.NativeAgentConfig) {
+				if err := c.persistModelAvailabilityChange(func(na *config.NativeAgentConfig) {
 					cur, found := na.FindModel(pID, mID)
 					if !found {
 						cur = mc
@@ -183,7 +183,7 @@ func (a *App) buildModelDetailConfigItems(v *configPaneView, pID, mID string, ag
 			badge:      "Delete",
 			badgeStyle: "warning",
 			action: func() {
-				a.confirmDeleteModel(pID, mID, func() {
+				c.confirmDeleteModel(pID, mID, func() {
 					v.pop()
 				})
 			},

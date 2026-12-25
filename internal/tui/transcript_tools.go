@@ -9,7 +9,8 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
+func (c *agentController) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
+	a := c.a
 	firstConn, contConn := "    ⎿ ", "      "
 	railMid, railEnd := "    │ ", "    ╰ "
 	if a.ascii {
@@ -21,7 +22,7 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 	var entries []toolBodyEntry
 
 	if it.Args != "" && (it.ToolStatus != "running" || it.Manual) {
-		for _, argLine := range a.formatToolArgsFiltered(it.ToolName, it.Args, it.IsDiff, bodyW) {
+		for _, argLine := range c.formatToolArgsFiltered(it.ToolName, it.Args, it.IsDiff, bodyW) {
 			entries = append(entries, argLine)
 		}
 	}
@@ -30,7 +31,7 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 		rawLines := strings.Split(strings.ReplaceAll(detail, "\r\n", "\n"), "\n")
 		isDiff := it.IsDiff || hasUnifiedDiffHunk(rawLines)
 		if len(entries) == 0 && isDiff {
-			return a.renderInlineDiffRows(rawLines, w)
+			return c.renderInlineDiffRows(rawLines, w)
 		}
 		if isDiff {
 			rows := make([]renderedLine, 0, len(entries)+len(rawLines))
@@ -44,7 +45,7 @@ func (a *App) renderToolBodyRows(it core.TranscriptItem, w int) []renderedLine {
 				full = append(full, ent.runs...)
 				rows = append(rows, newRunsLine(a.styles.Base, false, full...))
 			}
-			diffRows := a.renderInlineDiffRows(rawLines, w)
+			diffRows := c.renderInlineDiffRows(rawLines, w)
 			// Switch row 0 of diff to continuation indent since args already used ⎿.
 			if len(diffRows) > 0 && len(diffRows[0].runs) > 0 && diffRows[0].runs[0].text == firstConn {
 				diffRows[0].runs[0].text = contConn
@@ -133,7 +134,8 @@ func hasUnifiedDiffHunk(lines []string) bool {
 	return false
 }
 
-func (a *App) formatToolArgsFiltered(toolName, raw string, isDiff bool, bodyW int) []toolBodyEntry {
+func (c *agentController) formatToolArgsFiltered(toolName, raw string, isDiff bool, bodyW int) []toolBodyEntry {
+	a := c.a
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "{}" {
 		return nil

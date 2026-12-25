@@ -10,18 +10,20 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
+func (c *agentController) handleAgentKey(e *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
 	ws := vs.WS
 	if ws == nil {
 		return
 	}
 	p := vs.ActivePane
-	if p == nil || p.Agent == nil {
+	ag := paneAgentPort(p)
+	if p == nil || ag == nil {
 		return
 	}
-	v := a.agentView(p.ID)
-	ks := p.Agent.KeyState()
+	v := a.agentView(vs.ActivePaneID)
+	ks := ag.KeyState()
 	if !ks.HasItems && len(ks.Permissions) == 0 && !ks.TurnActive && len(v.input) == 0 && len(v.attachments) == 0 && a.welcomeKey(v, ks.Model, name) {
 		return
 	}
@@ -30,13 +32,13 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	if len(ks.Permissions) > 0 {
 		switch name {
 		case "alt+y":
-			a.resolvePermissionWithToast(p.Agent, ks.Permissions[0].ID, "allow_once")
+			c.resolvePermissionWithToast(ag, ks.Permissions[0].ID, "allow_once")
 			return
 		case "alt+shift+y":
-			a.resolvePermissionWithToast(p.Agent, ks.Permissions[0].ID, "allow_always")
+			c.resolvePermissionWithToast(ag, ks.Permissions[0].ID, "allow_always")
 			return
 		case "alt+r":
-			a.resolvePermissionWithToast(p.Agent, ks.Permissions[0].ID, "reject")
+			c.resolvePermissionWithToast(ag, ks.Permissions[0].ID, "reject")
 			return
 		}
 	}
@@ -52,7 +54,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		case "escape":
 			if ks.TurnActive {
 				v.lastEscAt = time.Time{}
-				p.Agent.Cancel()
+				ag.Cancel()
 				a.Toast("Cancelled agent turn")
 				return
 			}
@@ -60,7 +62,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			if !v.lastEscAt.IsZero() && now.Sub(v.lastEscAt) <= doubleEscWindow {
 				v.lastEscAt = time.Time{}
 				a.focus = FocusAgentInput
-				a.openRewindModal(p.Agent)
+				a.modalCtrl.openRewindModal(ag)
 				return
 			}
 			v.lastEscAt = now
@@ -94,21 +96,21 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			if (v.selected == "" || !v.hasBlock(v.selected)) && len(v.blocks) > 0 {
 				v.selected = v.blocks[len(v.blocks)-1]
 			}
-			v.toggle(p.Agent, v.selected)
+			v.toggle(ag, v.selected)
 		case "[", "]":
 			v.selectBlock(name)
 		case "{", "}":
 			v.selectCopyTarget(name)
 		case "y":
-			a.yankAgentSelection(p.Agent.Snapshot(), v, e.Str() == "Y")
+			c.yankAgentSelection(ag.Snapshot(), v, e.Str() == "Y")
 		case "shift+y":
-			a.yankAgentSelection(p.Agent.Snapshot(), v, true)
+			c.yankAgentSelection(ag.Snapshot(), v, true)
 		case "ctrl+o":
-			if !p.Agent.ToggleLatestThinking() {
+			if !ag.ToggleLatestThinking() {
 				a.Toast("No thinking or tool blocks to toggle")
 			}
 		case "t":
-			expanded, count := p.Agent.ToggleAllThinking()
+			expanded, count := ag.ToggleAllThinking()
 			if count == 0 {
 				a.Toast("No thinking blocks in this conversation")
 			} else if expanded {
@@ -117,7 +119,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				a.Toast(fmt.Sprintf("Collapsed %d thinking block(s)", count))
 			}
 		case "ctrl+c":
-			p.Agent.Cancel()
+			ag.Cancel()
 		}
 		return
 	}
@@ -127,10 +129,10 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		switch name {
 		case "escape":
 			v.lastEscAt = time.Time{}
-			a.cancelHistorySearch(v)
+			a.composerCtrl.cancelHistorySearch(v)
 			return
 		case "enter", "tab":
-			a.acceptHistorySearch(ws, v)
+			a.composerCtrl.acceptHistorySearch(ws, v)
 			return
 		case "ctrl+r", "down", "ctrl+n":
 			if v.histSearchIdx+1 < len(v.histSearchHits) {
@@ -147,7 +149,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		default:
 			if handled, changed := v.histSearchInput.HandleKey(e, name); handled && changed {
 				v.histSearchIdx = 0
-				a.refreshHistorySearch(ws, v)
+				a.composerCtrl.refreshHistorySearch(ws, v)
 			}
 			return
 		}
@@ -172,7 +174,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			}
 			return
 		case "tab", "enter":
-			a.acceptAgentAutocomplete(v)
+			c.acceptAgentAutocomplete(v)
 			return
 		}
 	}
@@ -195,24 +197,24 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				a.Toast("Permission just appeared — press again or Alt+Y/R")
 				return
 			}
-			a.resolvePermissionWithToast(p.Agent, perm.ID, "allow_once")
+			c.resolvePermissionWithToast(ag, perm.ID, "allow_once")
 			return
 		case "A":
 			if inGrace {
 				a.Toast("Permission just appeared — press again or Alt+Shift+Y")
 				return
 			}
-			a.resolvePermissionWithToast(p.Agent, perm.ID, "allow_always")
+			c.resolvePermissionWithToast(ag, perm.ID, "allow_always")
 			return
 		case "r":
 			if inGrace {
 				a.Toast("Permission just appeared — press again or Alt+Y/R")
 				return
 			}
-			a.resolvePermissionWithToast(p.Agent, perm.ID, "reject")
+			c.resolvePermissionWithToast(ag, perm.ID, "reject")
 			return
 		case "d":
-			a.openPermissionDetailsModal(p.Agent, perm)
+			c.openPermissionDetailsModal(ag, perm)
 			return
 		}
 		if name == "escape" {
@@ -221,7 +223,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				a.Toast("Permission just appeared — press Esc again to cancel")
 				return
 			}
-			a.resolvePermissionWithToast(p.Agent, perm.ID, "cancel")
+			c.resolvePermissionWithToast(ag, perm.ID, "cancel")
 			return
 		}
 	}
@@ -230,48 +232,48 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 	case "escape":
 		if ks.TurnActive {
 			v.lastEscAt = time.Time{}
-			p.Agent.Cancel()
+			ag.Cancel()
 			a.Toast("Cancelled agent turn")
 		} else {
 			now := time.Now()
 			if !v.lastEscAt.IsZero() && now.Sub(v.lastEscAt) <= doubleEscWindow {
 				v.lastEscAt = time.Time{}
-				a.openRewindModal(p.Agent)
+				a.modalCtrl.openRewindModal(ag)
 				return
 			}
 			v.lastEscAt = now
 			a.focus = FocusAgentLog
 		}
 	case "ctrl+o":
-		if !p.Agent.ToggleLatestThinking() {
+		if !ag.ToggleLatestThinking() {
 			a.Toast("No thinking or tool blocks to toggle")
 		}
 	case "ctrl+r":
 		v.inputScrollManual = false
-		a.startHistorySearch(ws, v)
+		a.composerCtrl.startHistorySearch(ws, v)
 	case "ctrl+z", "ctrl+_":
 		v.inputScrollManual = false
 		if v.undo() {
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+y", "ctrl+shift+z":
 		v.inputScrollManual = false
 		if v.redo() {
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+v":
 		v.inputScrollManual = false
-		a.pasteClipboardToComposer(ws, p, v)
+		a.composerCtrl.pasteClipboardToComposer(ws, p, v)
 	case "alt+e":
-		if ch := a.activePasteEditorChunk(&v.composerBuffer); ch != nil {
-			a.openPasteChunkEditor(&v.composerBuffer, ch.ID, FocusAgentInput, -1, func() {
+		if ch := a.composerCtrl.activePasteEditorChunk(&v.composerBuffer); ch != nil {
+			a.composerCtrl.openPasteChunkEditor(&v.composerBuffer, ch.ID, FocusAgentInput, -1, func() {
 				v.cachedWrapValid = false
-				a.refreshAgentAutocomplete(ws, v)
+				c.refreshAgentAutocomplete(ws, v)
 			})
 		}
 	case "ctrl+c":
 		if ks.TurnActive {
-			p.Agent.Cancel()
+			ag.Cancel()
 			a.Toast("Cancelled agent turn")
 		} else if len(v.input) > 0 || len(v.attachments) > 0 || len(v.pastedChunks) > 0 {
 			v.recordUndo(editKindOther)
@@ -283,7 +285,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.acRect = core.Rect{}
 		}
 	case "tab":
-		a.changeMode(p.Agent, "")
+		c.changeMode(ag, "")
 	case "pageup":
 		v.scrollBy(8)
 	case "pagedown":
@@ -296,16 +298,16 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		v.acMode = ""
 	case "ctrl+g":
 		if ks.TurnActive && ks.IsNative {
-			a.submitAgentInput(ws, p, v, true)
+			c.submitAgentInput(ws, p, v, true)
 		}
 	case "enter":
-		a.submitAgentInput(ws, p, v, false)
+		c.submitAgentInput(ws, p, v, false)
 	case "backspace":
 		v.inputScrollManual = false
 		if v.deletePastedTokenBackward() {
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 			return
 		}
 		if v.cursor > 0 {
@@ -315,14 +317,14 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.cursor = prev
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "delete", "ctrl+d":
 		v.inputScrollManual = false
 		if v.deletePastedTokenForward() {
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 			return
 		}
 		if v.cursor < len(v.input) {
@@ -331,7 +333,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.input = append(v.input[:v.cursor], v.input[next:]...)
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+w", "alt+backspace":
 		if v.cursor > 0 {
@@ -343,7 +345,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 				v.pruneOrphanedPastedChunks()
 				v.histIdx = -1
 				v.desiredCol = -1
-				a.refreshAgentAutocomplete(ws, v)
+				c.refreshAgentAutocomplete(ws, v)
 			}
 		}
 	case "left":
@@ -351,26 +353,26 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 		if v.cursor > 0 {
 			v.cursor = prevGraphemeBoundary(v.input, v.cursor)
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "right":
 		v.inputScrollManual = false
 		if v.cursor < len(v.input) {
 			v.cursor = nextGraphemeBoundary(v.input, v.cursor)
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+left", "alt+b":
 		if v.cursor > 0 {
 			v.cursor = prevWordBoundary(v.input, v.cursor)
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "ctrl+right", "alt+f":
 		if v.cursor < len(v.input) {
 			v.cursor = nextWordBoundary(v.input, v.cursor)
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "home", "ctrl+a":
 		v.inputScrollManual = false
@@ -381,7 +383,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.cursor = lineStart
 		}
 		v.desiredCol = -1
-		a.refreshAgentAutocomplete(ws, v)
+		c.refreshAgentAutocomplete(ws, v)
 	case "end", "ctrl+e":
 		v.inputScrollManual = false
 		lineEnd := composerLineEnd(v.input, v.cursor)
@@ -391,7 +393,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.cursor = lineEnd
 		}
 		v.desiredCol = -1
-		a.refreshAgentAutocomplete(ws, v)
+		c.refreshAgentAutocomplete(ws, v)
 	case "ctrl+u":
 		if v.cursor > 0 {
 			v.recordUndo(editKindOther)
@@ -406,12 +408,12 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.pruneOrphanedPastedChunks()
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "up":
 		v.inputScrollManual = false
 		if moveComposerCursorLine(v, -1) {
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 			return
 		}
 		if len(v.history) > 0 {
@@ -428,12 +430,12 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.pruneOrphanedPastedChunks()
 			v.cursor = len(v.input)
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	case "down":
 		v.inputScrollManual = false
 		if moveComposerCursorLine(v, 1) {
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 			return
 		}
 		if v.histIdx >= 0 {
@@ -457,7 +459,7 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			}
 			v.cursor = len(v.input)
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	default:
 		if s := e.Str(); s != "" && e.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
@@ -469,12 +471,13 @@ func (a *App) handleAgentKey(e *tcell.EventKey, name string) {
 			v.insertText(s)
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			c.refreshAgentAutocomplete(ws, v)
 		}
 	}
 }
 
-func (a *App) refreshAgentAutocomplete(ws *core.Workspace, v *agentPaneView) {
+func (ctrl *agentController) refreshAgentAutocomplete(ws *core.Workspace, v *agentPaneView) {
+	a := ctrl.a
 	v.acMode = ""
 	v.acItems = nil
 	v.acMatches = nil
@@ -493,8 +496,8 @@ func (a *App) refreshAgentAutocomplete(ws *core.Workspace, v *agentPaneView) {
 			seen[strings.ToLower(c.name)] = true
 			all = append(all, c)
 		}
-		if p := a.currentPane(); p != nil && p.Agent != nil {
-			for _, hc := range p.Agent.AvailableSlashCommands() {
+		if ag := paneAgentPort(a.currentPane()); ag != nil {
+			for _, hc := range ag.AvailableSlashCommands() {
 				key := strings.ToLower(hc.Name)
 				if seen[key] {
 					continue

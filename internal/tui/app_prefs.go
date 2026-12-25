@@ -120,7 +120,7 @@ func (a *App) openUserNamePromptModal(firstRun bool) {
 			m.OnCancel = func() { applyChoice(config.DefaultUserName, true) }
 		}
 		buildItems(initial)
-		a.openModal(m)
+		a.modalCtrl.openModal(m)
 	}
 	reopen("")
 }
@@ -286,7 +286,7 @@ func (a *App) setMouseCapture(enabled bool) {
 }
 
 func (a *App) isTerminalFocused() bool {
-	return a.anyWindowFocused()
+	return a.termUI.anyWindowFocused()
 }
 
 func (a *App) hasActiveSpinner() bool {
@@ -300,7 +300,7 @@ func (a *App) hasActiveSpinner() bool {
 	if len(a.groupWaking) > 0 {
 		return true
 	}
-	if a.hasLoadingPR() || a.hasRefreshingDiff() || a.hasLoadingFiles() || a.hasLoadingConfig() {
+	if a.gitCtrl.hasLoadingPR() || a.diffCtrl.hasRefreshingDiff() || a.filesCtrl.hasLoadingFiles() || a.settingsCtrl.hasLoadingConfig() {
 		return true
 	}
 	if a.modal != nil && a.modal.Loading {

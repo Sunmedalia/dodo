@@ -19,7 +19,7 @@ func TestRestoreReportModalDisplaysBoundariesAndDisposalActions(t *testing.T) {
 			{Category: "worker", ID: "d-1", Label: "run-1/t-1 (codex)", Status: "needs_verify"},
 		},
 	}
-	a.openRestoreReportModal(rep, []string{"Keep snapshot intact (auto-save paused)"}, "Snapshot needs attention")
+	a.modalCtrl.openRestoreReportModal(rep, []string{"Keep snapshot intact (auto-save paused)"}, "Snapshot needs attention")
 	a.Draw()
 	txt := screenText(screen)
 	if !strings.Contains(txt, "Session Restore & Snapshot Status") {

@@ -47,26 +47,26 @@ func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 	if a.sidebarMode == sidebarGroups {
 		switch name {
 		case "n":
-			a.openGroupCreateModal(0)
+			a.modalCtrl.openGroupCreateModal(0)
 			return
 		case "a":
-			a.toggleShowArchivedGroups()
+			a.modalCtrl.toggleShowArchivedGroups()
 			return
 		case "m", "space":
 			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
-				a.openGroupMembers(entries[a.sidebarIdx].groupID)
+				a.groupCtrl.openGroupMembers(entries[a.sidebarIdx].groupID)
 			}
 			return
 		case "r":
 			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 				e := entries[a.sidebarIdx]
-				a.openGroupTopicModal(e.groupID, e.groupName)
+				a.modalCtrl.openGroupTopicModal(e.groupID, e.groupName)
 			}
 			return
 		case "x", "delete":
 			if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 				e := entries[a.sidebarIdx]
-				a.confirmDeleteGroup(e.groupID, e.groupName)
+				a.modalCtrl.confirmDeleteGroup(e.groupID, e.groupName)
 			}
 			return
 		case "t":
@@ -77,9 +77,9 @@ func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 	case "escape":
 		a.SyncFocusWithActivePane()
 	case "tab":
-		a.setSidebarMode((a.sidebarMode + 1) % sidebarModeCount)
+		a.groupCtrl.setSidebarMode((a.sidebarMode + 1) % sidebarModeCount)
 	case "backtab", "shift+tab":
-		a.setSidebarMode((a.sidebarMode + sidebarModeCount - 1) % sidebarModeCount)
+		a.groupCtrl.setSidebarMode((a.sidebarMode + sidebarModeCount - 1) % sidebarModeCount)
 	case "space":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
@@ -122,7 +122,7 @@ func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 		a.SyncFocusWithActivePane()
 	case "h", "left":
 		if a.sidebarMode != sidebarSpaces {
-			a.setSidebarMode((a.sidebarMode + sidebarModeCount - 1) % sidebarModeCount)
+			a.groupCtrl.setSidebarMode((a.sidebarMode + sidebarModeCount - 1) % sidebarModeCount)
 			return
 		}
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
@@ -196,20 +196,20 @@ func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 	case "/":
 		switch a.sidebarMode {
 		case sidebarAgents:
-			a.openAgentSwitcher("")
+			a.agentCtrl.openAgentSwitcher("")
 		case sidebarGroups:
-			a.openGroupSwitcherModal(0)
+			a.modalCtrl.openGroupSwitcherModal(0)
 		default:
-			a.openJumpPaneModal()
+			a.modalCtrl.openJumpPaneModal()
 		}
 	case "enter":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
 			switch {
 			case a.sidebarMode == sidebarGroups:
-				a.openGroupPaneWithID(e.groupID)
+				a.groupCtrl.openGroupPaneWithID(e.groupID)
 			case a.sidebarMode == sidebarAgents:
-				a.focusAgentPane(e.paneID)
+				a.agentCtrl.focusAgentPane(e.paneID)
 			case e.isPane:
 				a.switchWorkspaceTab(e.wsID, e.tabID)
 				if e.pane.Hidden {
@@ -228,13 +228,13 @@ func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			a.switchWorkspaceByID(entries[a.sidebarIdx].wsID)
 		}
-		a.openNewTabPickerModal()
+		a.modalCtrl.openNewTabPickerModal()
 	case "n":
 		if a.sidebarMode == sidebarAgents {
-			a.openNewTabPickerModal()
+			a.modalCtrl.openNewTabPickerModal()
 			return
 		}
-		a.openNewWorkspaceModal()
+		a.modalCtrl.openNewWorkspaceModal()
 	case "x", "delete":
 		if a.sidebarIdx >= 0 && a.sidebarIdx < len(entries) {
 			e := entries[a.sidebarIdx]
@@ -253,11 +253,11 @@ func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
 			switch {
 			case e.isTab:
 				a.switchWorkspaceTab(e.wsID, e.tabID)
-				a.openRenameTabModalFor(e.wsID, e.tabID)
+				a.modalCtrl.openRenameTabModalFor(e.wsID, e.tabID)
 			case e.isPane:
-				a.openRenamePaneModal(e.paneID)
+				a.modalCtrl.openRenamePaneModal(e.paneID)
 			default:
-				a.openRenameWorkspaceModal(e.wsID)
+				a.modalCtrl.openRenameWorkspaceModal(e.wsID)
 			}
 		}
 	}

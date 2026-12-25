@@ -67,18 +67,19 @@ func (a *App) paneContentRect(p *core.Pane) core.Rect {
 	if p == nil {
 		return core.Rect{}
 	}
+	paneID := p.ID
 	pr := a.paneRect(p)
 	if pr.W <= 2 || pr.H <= 2 {
 		return core.Rect{}
 	}
-	if r := a.paneContentRects[p.ID]; r.W > 0 && r.H > 0 {
+	if r := a.paneContentRects[paneID]; r.W > 0 && r.H > 0 {
 		return r
 	}
 	if p.Kind == core.PaneTerminal && !a.viewOverride {
-		if p.BodyRect.W > 0 && p.BodyRect.H > 0 {
-			return p.BodyRect
+		if br := p.BodyRect; br.W > 0 && br.H > 0 {
+			return br
 		}
-		if tv := a.termViews[p.ID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
+		if tv := a.termViews[paneID]; tv != nil && tv.contentRect.W > 0 && tv.contentRect.H > 0 {
 			return tv.contentRect
 		}
 	}
@@ -123,9 +124,9 @@ func alignWideStart(scr renderSurface, minX, x, y int) int {
 	return x
 }
 
-func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, deferredClick func()) {
+func (a *App) beginPendingSelection(x, y int, paneID int, paneKind core.PaneKind, clipRect core.Rect, deferredClick func()) {
 	now := time.Now()
-	if deferredClick == nil && now.Sub(a.sel.lastClickAt) <= doubleClickWindow && a.sel.lastClickX == x && a.sel.lastClickY == y && a.sel.paneID == p.ID {
+	if deferredClick == nil && now.Sub(a.sel.lastClickAt) <= doubleClickWindow && a.sel.lastClickX == x && a.sel.lastClickY == y && a.sel.paneID == paneID {
 		a.sel.clickCount++
 		if a.sel.clickCount > 3 {
 			a.sel.clickCount = 1
@@ -142,8 +143,8 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 	a.sel.dragging = false
 	a.sel.logical = false
 	a.sel.clientID = a.activeClientID
-	a.sel.paneID = p.ID
-	a.sel.paneKind = p.Kind
+	a.sel.paneID = paneID
+	a.sel.paneKind = paneKind
 	a.sel.clipRect = clipRect
 	a.sel.anchorX = x
 	a.sel.anchorY = y
@@ -153,8 +154,8 @@ func (a *App) beginPendingSelection(x, y int, p *core.Pane, clipRect core.Rect, 
 	a.sel.dragLastY = y
 	a.sel.deferredClick = deferredClick
 
-	if p.Kind == core.PaneAgent {
-		if av := a.agentViews[p.ID]; av != nil && av.transcriptRect.Contains(x, y) && len(av.transcriptLines) > 0 {
+	if paneKind == core.PaneAgent {
+		if av := a.agentViews[paneID]; av != nil && av.transcriptRect.Contains(x, y) && len(av.transcriptLines) > 0 {
 			a.sel.clipRect = av.transcriptRect
 			clipRect = av.transcriptRect
 			line := max(0, min(len(av.transcriptLines)-1, av.lastStart+(y-clipRect.Y)))

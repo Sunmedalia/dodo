@@ -10,15 +10,16 @@ import (
 	"dodo/internal/core"
 )
 
-func (a *App) activeAgent() *core.AgentController {
+func (c *modalController) activeAgent() AgentPanePort {
+	a := c.a
 	vs := a.currentView()
 	if vs.WS == nil {
 		return nil
 	}
-	if p := vs.ActivePane; p != nil && p.Agent != nil {
-		return p.Agent
+	if ag := paneAgentPort(vs.ActivePane); ag != nil {
+		return ag
 	}
-	return vs.WS.PrimaryAgent()
+	return workspacePrimaryAgentPort(vs.WS)
 }
 
 func boolBadge(v bool) string {
@@ -28,7 +29,8 @@ func boolBadge(v bool) string {
 	return "OFF"
 }
 
-func (a *App) applyVerifyPreference(ag *core.AgentController, policy string) bool {
+func (c *modalController) applyVerifyPreference(ag AgentPanePort, policy string) bool {
+	a := c.a
 	norm, ok := config.NormalizeAutoVerify(policy)
 	if !ok || norm == "" {
 		a.Toast(fmt.Sprintf("Invalid verify policy %q (expected off|on_failure|always)", policy))
@@ -57,7 +59,8 @@ func (a *App) applyVerifyPreference(ag *core.AgentController, policy string) boo
 	return true
 }
 
-func (a *App) openVerifyPolicyModal(ag *core.AgentController) {
+func (ctrl *modalController) openVerifyPolicyModal(ag AgentPanePort) {
+	a := ctrl.a
 	cur := a.cfg.NativeAgent.EffectiveAutoVerify()
 	if ag != nil {
 		cur = ag.AutoVerify()
@@ -81,11 +84,11 @@ func (a *App) openVerifyPolicyModal(ag *core.AgentController) {
 			Detail: c.desc,
 			Active: c.id == cur,
 			Action: func() {
-				a.applyVerifyPreference(ag, val)
+				ctrl.applyVerifyPreference(ag, val)
 			},
 		})
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       "Post-Edit Verification",
 		Placeholder: "Select verification policy…",
 		Hint:        "* Current · Enter applies live & saves to config",
@@ -95,7 +98,8 @@ func (a *App) openVerifyPolicyModal(ag *core.AgentController) {
 	})
 }
 
-func (a *App) applyEffortPreference(ag *core.AgentController, effort string) bool {
+func (c *modalController) applyEffortPreference(ag AgentPanePort, effort string) bool {
+	a := c.a
 	norm, ok := config.NormalizeReasoningEffort(effort)
 	if !ok {
 		a.Toast(fmt.Sprintf("Invalid effort %q (expected off|low|medium|high|max)", effort))
@@ -119,7 +123,8 @@ func (a *App) applyEffortPreference(ag *core.AgentController, effort string) boo
 	return true
 }
 
-func (a *App) applyThinkingDisplayPreference(ag *core.AgentController, mode string) bool {
+func (c *modalController) applyThinkingDisplayPreference(ag AgentPanePort, mode string) bool {
+	a := c.a
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case "stream":
@@ -155,16 +160,17 @@ func (a *App) applyThinkingDisplayPreference(ag *core.AgentController, mode stri
 	return true
 }
 
-func (a *App) openEffortPickerModal() {
-	a.openEffortPicker(nil)
+func (c *modalController) openEffortPickerModal() {
+	c.openEffortPicker(nil)
 }
 
-func (a *App) openEffortDropdown(anchor core.Rect) {
-	a.openEffortPicker(&anchor)
+func (c *modalController) openEffortDropdown(anchor core.Rect) {
+	c.openEffortPicker(&anchor)
 }
 
-func (a *App) openEffortPicker(anchor *core.Rect) {
-	choices, selected := a.buildEffortChoices(a.activeAgent())
+func (ctrl *modalController) openEffortPicker(anchor *core.Rect) {
+	a := ctrl.a
+	choices, selected := a.settingsCtrl.buildEffortChoices(ctrl.activeAgent())
 	items := make([]ModalItem, 0, len(choices))
 	for _, c := range choices {
 		items = append(items, c.toModalItem())
@@ -173,7 +179,7 @@ func (a *App) openEffortPicker(anchor *core.Rect) {
 	if anchor != nil {
 		title = "Effort"
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Select effort level…",
 		Hint:        "* Current · Enter applies live & saves to config",
@@ -185,14 +191,15 @@ func (a *App) openEffortPicker(anchor *core.Rect) {
 	})
 }
 
-func (a *App) openModeDropdown(ag *core.AgentController, anchor *core.Rect) {
+func (ctrl *modalController) openModeDropdown(ag AgentPanePort, anchor *core.Rect) {
+	a := ctrl.a
 	if ag == nil {
-		ag = a.activeAgent()
+		ag = ctrl.activeAgent()
 	}
 	if ag == nil {
 		return
 	}
-	choices, selected := a.buildModeChoices(ag, false)
+	choices, selected := a.settingsCtrl.buildModeChoices(ag, false)
 	items := make([]ModalItem, 0, len(choices))
 	for _, c := range choices {
 		items = append(items, c.toModalItem())
@@ -201,7 +208,7 @@ func (a *App) openModeDropdown(ag *core.AgentController, anchor *core.Rect) {
 	if anchor == nil {
 		title = "Select Agent Mode"
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       title,
 		Placeholder: "Select mode…",
 		Hint:        "* Current · Tab cycles modes · Esc closes",
@@ -213,13 +220,14 @@ func (a *App) openModeDropdown(ag *core.AgentController, anchor *core.Rect) {
 	})
 }
 
-func (a *App) openThinkingDisplayModal() {
-	choices, selected := a.buildThinkingDisplayChoices(a.activeAgent())
+func (ctrl *modalController) openThinkingDisplayModal() {
+	a := ctrl.a
+	choices, selected := a.settingsCtrl.buildThinkingDisplayChoices(ctrl.activeAgent())
 	items := make([]ModalItem, 0, len(choices))
 	for _, c := range choices {
 		items = append(items, c.toModalItem())
 	}
-	a.openModal(&Modal{
+	ctrl.openModal(&Modal{
 		Title:       "Thinking Chain Display",
 		Placeholder: "Select thinking display mode…",
 		Hint:        "* Current · Ctrl+O toggles latest · t toggles all in browse mode",
@@ -229,7 +237,8 @@ func (a *App) openThinkingDisplayModal() {
 	})
 }
 
-func (a *App) enabledProviderIDs() []string {
+func (c *modalController) enabledProviderIDs() []string {
+	a := c.a
 	var out []string
 	for _, pid := range config.SortedProviderIDs(a.cfg.NativeAgent.Providers) {
 		if !a.cfg.NativeAgent.Providers[pid].Disabled {
@@ -241,7 +250,8 @@ func (a *App) enabledProviderIDs() []string {
 
 // openAddModelProviderPicker lets the user select which configured provider to add
 // models to (or jump straight to adding a new provider).
-func (a *App) openAddModelProviderPicker(preferredPID string) {
+func (c *modalController) openAddModelProviderPicker(preferredPID string) {
+	a := c.a
 	providers := a.cfg.NativeAgent.Providers
 	items := make([]ModalItem, 0, len(providers)+1)
 	selected := 0
@@ -270,7 +280,7 @@ func (a *App) openAddModelProviderPicker(preferredPID string) {
 			Detail: detail,
 			Badge:  badge,
 			Action: func() {
-				a.openAddModelConfigPane(pID)
+				a.settingsCtrl.openAddModelConfigPane(pID)
 			},
 		})
 	}
@@ -279,10 +289,10 @@ func (a *App) openAddModelProviderPicker(preferredPID string) {
 		Detail: "Set protocol, endpoint and credentials",
 		Badge:  "New",
 		Action: func() {
-			a.openNewProviderConfigPane()
+			a.settingsCtrl.openNewProviderConfigPane()
 		},
 	})
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Select Provider",
 		Placeholder: "Filter providers…",
 		Hint:        "Choose a configured provider, or add a new provider",
@@ -293,7 +303,8 @@ func (a *App) openAddModelProviderPicker(preferredPID string) {
 	})
 }
 
-func (a *App) resumeSessionAsync(ag *core.AgentController, sid string) {
+func (c *modalController) resumeSessionAsync(ag AgentPanePort, sid string) {
+	a := c.a
 	if ag == nil || strings.TrimSpace(sid) == "" {
 		return
 	}
@@ -318,7 +329,8 @@ func (a *App) resumeSessionAsync(ag *core.AgentController, sid string) {
 	})
 }
 
-func (a *App) resumeLatestSessionAsync(ag *core.AgentController) {
+func (c *modalController) resumeLatestSessionAsync(ag AgentPanePort) {
+	a := c.a
 	if ag == nil {
 		return
 	}
@@ -343,8 +355,9 @@ func (a *App) resumeLatestSessionAsync(ag *core.AgentController) {
 	})
 }
 
-func (a *App) openSessionsModal() {
-	ag := a.activeAgent()
+func (c *modalController) openSessionsModal() {
+	a := c.a
+	ag := c.activeAgent()
 	if ag == nil {
 		return
 	}
@@ -357,7 +370,7 @@ func (a *App) openSessionsModal() {
 		Loading:     true,
 		mouseSelect: true,
 	}
-	a.openModal(loadingModal)
+	c.openModal(loadingModal)
 	a.spawnBG(func(bgCtx context.Context) {
 		sessions, err := ag.ListSessions(30)
 		if bgCtx.Err() != nil {
@@ -369,12 +382,12 @@ func (a *App) openSessionsModal() {
 			}
 			loadingModal.Loading = false
 			if err != nil {
-				a.closeModalOrBack()
+				c.closeModalOrBack()
 				a.Toast("List sessions failed: " + err.Error())
 				return
 			}
 			if len(sessions) == 0 {
-				a.closeModalOrBack()
+				c.closeModalOrBack()
 				a.Toast("No saved Native Agent sessions in this workspace")
 				return
 			}
@@ -383,7 +396,7 @@ func (a *App) openSessionsModal() {
 				Label:  "Search Across All Transcripts (Full-Text)…",
 				Detail: "Search message bodies, tool calls, and outputs across saved sessions",
 				Badge:  "search",
-				Action: a.openSessionSearchModal,
+				Action: c.openSessionSearchModal,
 			})
 			for _, s := range sessions {
 				sid := s.SessionID
@@ -407,7 +420,7 @@ func (a *App) openSessionsModal() {
 					Badge:  badge,
 					Active: active,
 					Action: func() {
-						a.resumeSessionAsync(ag, sid)
+						c.resumeSessionAsync(ag, sid)
 					},
 				})
 			}
@@ -418,13 +431,14 @@ func (a *App) openSessionsModal() {
 	})
 }
 
-func (a *App) openSessionSearchModal() {
-	ag := a.activeAgent()
+func (c *modalController) openSessionSearchModal() {
+	a := c.a
+	ag := c.activeAgent()
 	if ag == nil {
 		a.Toast("No active agent pane")
 		return
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Search Agent Sessions (Full-Text)",
 		Placeholder: "Enter search query across saved session transcripts…",
 		Hint:        "Enter searches transcripts in this workspace · Esc cancel",
@@ -441,7 +455,7 @@ func (a *App) openSessionSearchModal() {
 				Loading:     true,
 				mouseSelect: true,
 			}
-			a.openModal(resultsModal)
+			c.openModal(resultsModal)
 			a.spawnBG(func(bgCtx context.Context) {
 				hits, err := ag.SearchSessions(contract.SessionSearchOptions{
 					Query: query,
@@ -456,12 +470,12 @@ func (a *App) openSessionSearchModal() {
 					}
 					resultsModal.Loading = false
 					if err != nil {
-						a.closeModalOrBack()
+						c.closeModalOrBack()
 						a.Toast("Session search failed: " + err.Error())
 						return
 					}
 					if len(hits) == 0 {
-						a.closeModalOrBack()
+						c.closeModalOrBack()
 						a.Toast(fmt.Sprintf("No saved sessions matched %q", query))
 						return
 					}
@@ -483,7 +497,7 @@ func (a *App) openSessionSearchModal() {
 							Badge:  badge,
 							Value:  h.SessionID,
 							Action: func() {
-								a.resumeSessionAsync(ag, h.SessionID)
+								c.resumeSessionAsync(ag, h.SessionID)
 							},
 						})
 					}
@@ -496,7 +510,8 @@ func (a *App) openSessionSearchModal() {
 	})
 }
 
-func (a *App) executeRewindPointAsync(ag *core.AgentController, pt core.RewindPoint, restoreFiles bool) {
+func (ctrl *modalController) executeRewindPointAsync(ag AgentPanePort, pt core.RewindPoint, restoreFiles bool) {
+	a := ctrl.a
 	if ag == nil {
 		return
 	}
@@ -515,8 +530,8 @@ func (a *App) executeRewindPointAsync(ag *core.AgentController, pt core.RewindPo
 				}
 				// Restore the rewound turn's prompt into the composer so the user
 				// can immediately edit and resend it (Claude Code Esc-Esc workflow).
-				if p := a.currentPane(); p != nil && p.Agent == ag {
-					v := a.agentView(p.ID)
+				if vs := a.currentView(); vs.ActivePane != nil && paneAgentPort(vs.ActivePane) == ag {
+					v := a.agentView(vs.ActivePaneID)
 					v.scrollLines = 0
 					if strings.TrimSpace(pt.Prompt) != "" {
 						v.recordUndo(editKindOther)
@@ -544,9 +559,10 @@ func (a *App) executeRewindPointAsync(ag *core.AgentController, pt core.RewindPo
 
 // openRewindModal opens the interactive rewind point picker (triggered by
 // double-Esc in the Agent pane, /rewind, or the Command Palette).
-func (a *App) openRewindModal(ag *core.AgentController) {
+func (c *modalController) openRewindModal(ag AgentPanePort) {
+	a := c.a
 	if ag == nil {
-		ag = a.activeAgent()
+		ag = c.activeAgent()
 	}
 	if ag == nil {
 		a.Toast("No active agent session")
@@ -595,7 +611,7 @@ func (a *App) openRewindModal(ag *core.AgentController) {
 			Badge:  badge,
 			Action: func() {
 				if point.CheckpointID != "" && point.FilesCount > 0 {
-					a.openModal(&Modal{
+					c.openModal(&Modal{
 						Title: "Rewind Options",
 						Hint:  "Choose what to restore before this turn" + a.dotSep() + "Esc back",
 						Items: []ModalItem{
@@ -604,7 +620,7 @@ func (a *App) openRewindModal(ag *core.AgentController) {
 								Detail: fmt.Sprintf("Revert %d modified file(s) and roll back conversation", point.FilesCount),
 								Badge:  "files+chat",
 								Action: func() {
-									a.executeRewindPointAsync(ag, point, true)
+									c.executeRewindPointAsync(ag, point, true)
 								},
 							},
 							{
@@ -612,7 +628,7 @@ func (a *App) openRewindModal(ag *core.AgentController) {
 								Detail: "Roll back conversation branch while keeping file edits on disk",
 								Badge:  "chat only",
 								Action: func() {
-									a.executeRewindPointAsync(ag, point, false)
+									c.executeRewindPointAsync(ag, point, false)
 								},
 							},
 						},
@@ -620,11 +636,11 @@ func (a *App) openRewindModal(ag *core.AgentController) {
 					})
 					return
 				}
-				a.executeRewindPointAsync(ag, point, false)
+				c.executeRewindPointAsync(ag, point, false)
 			},
 		})
 	}
-	a.openModal(&Modal{
+	c.openModal(&Modal{
 		Title:       "Rewind Conversation & Checkpoints",
 		Placeholder: "Filter turns or checkpoints" + a.ellipsis(),
 		Hint:        "Enter selects rewind point" + a.dotSep() + "Esc cancel",

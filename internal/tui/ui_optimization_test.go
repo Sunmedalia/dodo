@@ -75,7 +75,7 @@ func TestHasActiveSpinnerCoversPRModalDiffFilesConfigAndAttention(t *testing.T) 
 
 	// PR loading must keep spinner ticking even with 0 running agents.
 	ws := app.mgr.ActiveWorkspace()
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	st.listFor(gitservice.PRStateOpen).loading = true
 	if !app.hasActiveSpinner() {
 		t.Fatal("expected hasActiveSpinner()==true while PR is loading")
@@ -83,11 +83,11 @@ func TestHasActiveSpinnerCoversPRModalDiffFilesConfigAndAttention(t *testing.T) 
 	st.listFor(gitservice.PRStateOpen).loading = false
 
 	// Async modal loading keeps spinner active.
-	app.openModal(&Modal{Title: "Sessions", Loading: true})
+	app.modalCtrl.openModal(&Modal{Title: "Sessions", Loading: true})
 	if !app.hasActiveSpinner() {
 		t.Fatal("expected hasActiveSpinner()==true while modal is loading")
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// Async diff refresh keeps spinner active.
 	dp := app.mgr.FocusKind(core.PaneDiff)
@@ -234,7 +234,7 @@ func TestRunningToolAndThinkingSpinnerRefreshesOnlyHeaderRow(t *testing.T) {
 	}
 
 	app.animFrame = 0
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	toolBefore := v.cache["tool1"]
 	thinkBefore := v.cache["think1"]
 	if len(toolBefore.rows) < 3 || len(thinkBefore.rows) < 3 {
@@ -247,7 +247,7 @@ func TestRunningToolAndThinkingSpinnerRefreshesOnlyHeaderRow(t *testing.T) {
 
 	// Advance spinner frame; header row should animate while cached body rows remain untouched.
 	app.animFrame = 1
-	app.drawAgentTranscript(r, snap, v, p.Agent)
+	app.agentCtrl.drawAgentTranscript(r, snap, v, p.Agent)
 	toolAfter := v.cache["tool1"]
 	thinkAfter := v.cache["think1"]
 
@@ -282,7 +282,7 @@ func TestTerminalPaneViewCachesGridByFeedSeq(t *testing.T) {
 	tab.Session.Feed([]byte("CACHE_PROBE_ALPHA\r\n"))
 	app.Draw()
 
-	tv := app.termView(tp.ID)
+	tv := app.termUI.termView(tp.ID)
 	seq1 := tab.Session.CurrentFeedSeq()
 	if tv.feedSeq != seq1 || len(tv.cells) == 0 {
 		t.Fatalf("expected termPaneView cached at feedSeq=%d with cells, got feedSeq=%d cells=%d", seq1, tv.feedSeq, len(tv.cells))
@@ -503,7 +503,7 @@ func TestCenteredModalScrollbarMatchCountReadOnlyAndAsyncSessions(t *testing.T) 
 	for i := range items {
 		items[i] = ModalItem{Label: fmt.Sprintf("Command Item %02d", i+1), Detail: "detail"}
 	}
-	app.openModal(&Modal{
+	app.modalCtrl.openModal(&Modal{
 		Title:      "Test Palette",
 		Filterable: true,
 		Items:      items,
@@ -526,10 +526,10 @@ func TestCenteredModalScrollbarMatchCountReadOnlyAndAsyncSessions(t *testing.T) 
 	if !strings.Contains(txt, "1/11 (25)") {
 		t.Fatalf("expected filtered match count 1/11 (25) in modal header:\n%s", txt)
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// 2. Read-only modal (Filterable=false, OnSubmit=nil) must NOT render an input box row.
-	app.openConfirmModal("Delete?", "Confirm action", "Yes", func() {})
+	app.modalCtrl.openConfirmModal("Delete?", "Confirm action", "Yes", func() {})
 	app.Draw()
 	confirmModal := app.modal
 	if confirmModal == nil {
@@ -538,10 +538,10 @@ func TestCenteredModalScrollbarMatchCountReadOnlyAndAsyncSessions(t *testing.T) 
 	if confirmModal.itemRect.Y != confirmModal.rect.Y+1 {
 		t.Fatalf("expected read-only confirm modal to start items right below top border (no input row), got itemRect=%+v rect=%+v", confirmModal.itemRect, confirmModal.rect)
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// 3. openSessionsModal opens immediately with Loading=true and finishes asynchronously.
-	app.openSessionsModal()
+	app.modalCtrl.openSessionsModal()
 	if app.modal == nil {
 		t.Fatal("expected sessions modal to open immediately without blocking")
 	}
@@ -894,31 +894,31 @@ func TestFullUIASCIIModeZeroUnicodeLeaks(t *testing.T) {
 
 	// 5. Settings pane (root + General + inline edit)
 	cp := app.mgr.FocusKind(core.PaneConfig)
-	app.initConfigPane(cp)
+	app.settingsCtrl.initConfigPane(cp)
 	app.SyncFocusWithActivePane()
 	app.Draw()
 	assertNoNonASCII("settings-root")
-	cv := app.configView(cp.ID)
+	cv := app.settingsCtrl.configView(cp.ID)
 	cv.push(configPageFrame{kind: configPageGeneral})
 	app.Draw()
 	assertNoNonASCII("settings-general")
 
 	// 6. Inbox pane
-	app.openInboxPane()
+	app.inboxCtrl.openInboxPane()
 	app.Draw()
 	assertNoNonASCII("inbox-pane")
 
 	// 7. Command Palette modal
-	app.openCommandPalette()
+	app.modalCtrl.openCommandPalette()
 	app.Draw()
 	assertNoNonASCII("command-palette-modal")
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// 8. Toast History modal
 	app.openToastHistoryModal()
 	app.Draw()
 	assertNoNonASCII("toast-history-modal")
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 
 	// 9. Narrow & tiny screens
 	mt.SetSize(vt.Coord{X: 40, Y: 16})
@@ -940,7 +940,7 @@ func TestPRRowCacheIsolatedPerDiffPane(t *testing.T) {
 	ws := app.mgr.ActiveWorkspace()
 	app.mgr.SetWorkspaceBranch(ws.ID, "feat/pr-cache")
 
-	st := app.prStateFor(ws.Root)
+	st := app.gitCtrl.prStateFor(ws.Root)
 	openLC := st.listFor(gitservice.PRStateOpen)
 	openLC.fetched = true
 	openLC.items = []gitservice.PRSummary{
@@ -1120,7 +1120,7 @@ func TestDrawPlanStripHighlightsCompletedAndActiveSteps(t *testing.T) {
 			{Content: "Summarize", Status: "pending"},
 		},
 	}
-	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 5}, snap)
+	app.agentCtrl.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 5}, snap)
 	scr.Show()
 
 	got := screenText(scr)
@@ -1154,7 +1154,7 @@ func TestDrawPlanStripHighlightsCompletedAndActiveSteps(t *testing.T) {
 			{Content: "Step 5", Status: "pending"},
 		},
 	}
-	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 4}, snapNoActive)
+	app.agentCtrl.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 4}, snapNoActive)
 	scr.Show()
 	gotNoActive := screenText(scr)
 	if !strings.Contains(gotNoActive, "○ Step 4") {
@@ -1170,7 +1170,7 @@ func TestDrawPlanStripHighlightsCompletedAndActiveSteps(t *testing.T) {
 			{Content: "Step 2", Status: "completed"},
 		},
 	}
-	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 1}, snapDone)
+	app.agentCtrl.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 50, H: 1}, snapDone)
 	scr.Show()
 	if !strings.Contains(screenText(scr), "✓ Progress  2/2 completed") {
 		t.Fatalf("expected collapsed completed summary, got:\n%s", screenText(scr))
@@ -1184,8 +1184,8 @@ func TestDrawPlanStripHighlightsCompletedAndActiveSteps(t *testing.T) {
 			{Content: "First\nline", Status: "in_progress"},
 		},
 	}
-	app.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 2, H: 2}, snapWeird)
-	app.drawPlanStrip(core.Rect{X: 0, Y: 2, W: 30, H: 2}, snapWeird)
+	app.agentCtrl.drawPlanStrip(core.Rect{X: 0, Y: 0, W: 2, H: 2}, snapWeird)
+	app.agentCtrl.drawPlanStrip(core.Rect{X: 0, Y: 2, W: 30, H: 2}, snapWeird)
 	scr.Show()
 	if !strings.Contains(screenText(scr), "▸ First line") {
 		t.Fatalf("expected multiline plan content collapsed to single line, got:\n%s", screenText(scr))

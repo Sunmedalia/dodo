@@ -89,7 +89,7 @@ type agentPaneView struct {
 	modelRect  core.Rect
 
 	// Per-pane render caches (avoid redundant Snapshot copies, regex scans, and wrapping)
-	snapAgent         *core.AgentController
+	snapAgent         AgentPanePort
 	snapRev           uint64
 	snapValid         bool
 	cachedSnap        core.AgentSnapshot
@@ -154,7 +154,7 @@ func (v *agentPaneView) wrapComposerCached(width int) (lines []string, curRow, c
 	return lines, curRow, curCol
 }
 
-func (v *agentPaneView) agentSnapshot(ag *core.AgentController) core.AgentSnapshot {
+func (v *agentPaneView) agentSnapshot(ag AgentPanePort) core.AgentSnapshot {
 	// Capture rev BEFORE Snapshot(): any mutation that bumped rev to this value
 	// already released ag.mu before incrementing rev, so Snapshot() is guaranteed
 	// to observe at least rev. Reading rev after Snapshot() could tag an older
@@ -182,15 +182,18 @@ func (v *agentPaneView) scrollBy(delta int) {
 	}
 }
 
-func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
-	if p == nil || p.Agent == nil {
+func (c *agentController) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := c.a
+	ag := paneAgentPort(p)
+	if p == nil || ag == nil {
 		return
 	}
-	v := a.agentView(p.ID)
-	v.paneID = p.ID
-	snap := v.agentSnapshot(p.Agent)
+	paneID := p.ID
+	v := a.agentView(paneID)
+	v.paneID = paneID
+	snap := v.agentSnapshot(ag)
 	if snap.Draft != "" {
-		if d := p.Agent.TakeDraft(); d != "" {
+		if d := ag.TakeDraft(); d != "" {
 			v.recordUndo(editKindOther)
 			if len(v.input) > 0 {
 				d += "\n"
@@ -260,7 +263,7 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 		badge = rmBadge + " · " + badge
 	}
 
-	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
+	inner := a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, paneID, a.paneAttentionFor(paneID))
 	if inner.W < 6 || inner.H < 4 {
 		return
 	}
@@ -309,40 +312,40 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	transcriptH := max(0, inner.H-composerH-permH-planH)
 	y := inner.Y
 	if transcriptH > 0 {
-		a.drawAgentTranscript(core.Rect{X: inner.X, Y: y, W: inner.W, H: transcriptH}, snap, v, p.Agent)
+		c.drawAgentTranscript(core.Rect{X: inner.X, Y: y, W: inner.W, H: transcriptH}, snap, v, ag)
 	} else {
 		v.transcriptRect = core.Rect{}
 		v.transcriptLines = v.transcriptLines[:0]
 	}
 	y += transcriptH
 	if planH > 0 {
-		a.drawPlanStrip(core.Rect{X: inner.X, Y: y, W: inner.W, H: planH}, snap)
+		c.drawPlanStrip(core.Rect{X: inner.X, Y: y, W: inner.W, H: planH}, snap)
 		y += planH
 	}
 	// 3. Optional Inline Permission Approval Card
 	if permH > 0 {
-		a.drawInlinePermission(core.Rect{X: inner.X, Y: y, W: inner.W, H: permH}, p.Agent, snap.Permissions[0], len(snap.Permissions), permDetailWrapped)
+		c.drawInlinePermission(core.Rect{X: inner.X, Y: y, W: inner.W, H: permH}, ag, snap.Permissions[0], len(snap.Permissions), permDetailWrapped)
 		y += permH
 	}
 
 	// 4. Composer at bottom
 	compRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: composerH}
-	a.drawAgentComposerPrepared(compRect, p.ID, p.Agent, snap, v, focused && a.focus == FocusAgentInput, extra, footerH, mentionList, inputLines, curLineIdx, curCol)
+	c.drawAgentComposerPrepared(compRect, paneID, ag, snap, v, focused && a.focus == FocusAgentInput, extra, footerH, mentionList, inputLines, curLineIdx, curCol)
 
 	// 5. Optional History Search (Ctrl+R), Slash/@File Autocomplete, or Collapsed Paste Preview hovering above Composer
 	if focused && a.focus == FocusAgentInput && v.histSearchActive {
 		v.pastePreviewRect = core.Rect{}
-		a.drawAgentHistorySearch(compRect, ws, v)
+		a.composerCtrl.drawAgentHistorySearch(compRect, ws, v)
 	} else if focused && a.focus == FocusAgentInput && v.acMode != "" && len(v.acItems) > 0 {
 		v.pastePreviewRect = core.Rect{}
-		a.drawAgentAutocomplete(compRect, v)
+		c.drawAgentAutocomplete(compRect, v)
 	} else {
 		v.acRect = core.Rect{}
 		v.histSearchRect = core.Rect{}
 		if ch := v.activePastePreview(focused && a.focus == FocusAgentInput); ch != nil {
-			a.drawAgentPastePreview(inner.Y, compRect, v, ch, func() {
+			a.composerCtrl.drawAgentPastePreview(inner.Y, compRect, v, ch, func() {
 				v.cachedWrapValid = false
-				a.refreshAgentAutocomplete(ws, v)
+				c.refreshAgentAutocomplete(ws, v)
 			})
 		} else {
 			v.pastePreviewRect = core.Rect{}
@@ -350,7 +353,8 @@ func (a *App) drawAgentPane(ws *core.Workspace, p *core.Pane, r core.Rect, focus
 	}
 }
 
-func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
+func (c *agentController) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
+	a := c.a
 	if r.H <= 0 || r.W <= 0 || len(snap.Plan) == 0 {
 		return
 	}
@@ -441,7 +445,8 @@ func (a *App) drawPlanStrip(r core.Rect, snap core.AgentSnapshot) {
 	}
 }
 
-func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *core.PendingPermission, totalPerms int, wrappedDetail []string) {
+func (c *agentController) drawInlinePermission(r core.Rect, ag AgentPanePort, perm *core.PendingPermission, totalPerms int, wrappedDetail []string) {
+	a := c.a
 	a.fill(r, a.styles.Raised)
 	detSt := a.styles.Surface.Foreground(a.palette.Accent).Bold(true)
 	if a.palette.NoColor {
@@ -457,7 +462,7 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 			detX := r.X + r.W - detW
 			a.drawPill(detX, r.Y, detLabel, detSt)
 			a.registerClick(core.Rect{X: detX, Y: r.Y, W: detW, H: 1}, func() {
-				a.openPermissionDetailsModal(ag, permCopy)
+				c.openPermissionDetailsModal(ag, permCopy)
 			})
 		} else {
 			a.put(r.X, r.Y, r.W, a.fit(oneLineTitle, r.W), a.styles.Raised.Foreground(a.palette.Warning))
@@ -487,7 +492,7 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 		detX := r.X + r.W - 1 - detW
 		a.drawPill(detX, r.Y+1, detLabel, detSt)
 		a.registerClick(core.Rect{X: detX, Y: r.Y + 1, W: detW, H: 1}, func() {
-			a.openPermissionDetailsModal(ag, permCopy)
+			c.openPermissionDetailsModal(ag, permCopy)
 		})
 	}
 	detailRows := max(1, r.H-3)
@@ -506,7 +511,7 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 		}
 		if shownRows > 0 && r.W > 3 {
 			a.registerClick(core.Rect{X: r.X + 2, Y: r.Y + 2, W: r.W - 3, H: shownRows}, func() {
-				a.openPermissionDetailsModal(ag, permCopy)
+				c.openPermissionDetailsModal(ag, permCopy)
 			})
 		}
 	}
@@ -533,7 +538,7 @@ func (a *App) drawInlinePermission(r core.Rect, ag *core.AgentController, perm *
 			pid := perm.ID
 			dec := btn.decision
 			a.registerClick(core.Rect{X: bx, Y: by, W: w, H: 1}, func() {
-				a.resolvePermissionWithToast(ag, pid, dec)
+				c.resolvePermissionWithToast(ag, pid, dec)
 			})
 			bx += w + 1
 		}

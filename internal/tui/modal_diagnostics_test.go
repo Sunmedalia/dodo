@@ -7,7 +7,7 @@ import (
 
 func TestDiagnosticsModalRendersRedactedSummary(t *testing.T) {
 	a, screen, _, _ := newTestApp(t, 120, 32)
-	a.openDiagnosticsModal()
+	a.modalCtrl.openDiagnosticsModal()
 	a.Draw()
 	txt := screenText(screen)
 	if !strings.Contains(txt, "Workbench Diagnostics (Redacted)") {

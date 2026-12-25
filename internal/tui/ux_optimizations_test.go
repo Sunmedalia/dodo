@@ -68,7 +68,7 @@ func TestStatusDropdownsDonePermWorkingAndBatchConfirm(t *testing.T) {
 		t.Fatalf("expected initial selection on latest agent row (2), got %d", app.modal.Selected)
 	}
 	// Clicking Confirm all clears all unreadDone and doesn't re-add on next Draw().
-	app.activateModalItem(0)
+	app.modalCtrl.activateModalItem(0)
 	app.Draw()
 	if len(app.attention.unreadDone) != 0 {
 		t.Fatalf("expected all unreadDone cleared, got %v", app.attention.unreadDone)
@@ -105,7 +105,7 @@ func TestStatusDropdownsDonePermWorkingAndBatchConfirm(t *testing.T) {
 	if !strings.Contains(app.modal.Items[0].Detail, "run rm") || !strings.Contains(app.modal.Items[1].Detail, "edit go.mod") {
 		t.Fatalf("expected permission details in dropdown: %+v", app.modal.Items)
 	}
-	app.activateModalItem(1)
+	app.modalCtrl.activateModalItem(1)
 	if app.currentPane() != permB {
 		t.Fatalf("expected clicking permB to focus permB")
 	}
@@ -124,7 +124,7 @@ func TestStatusDropdownsDonePermWorkingAndBatchConfirm(t *testing.T) {
 	if app.modal == nil || !app.modal.Dropdown || len(app.modal.Items) != 2 {
 		t.Fatalf("expected working dropdown with 2 items, got %+v", app.modal)
 	}
-	app.activateModalItem(0)
+	app.modalCtrl.activateModalItem(0)
 	if app.currentPane() != workA {
 		t.Fatalf("expected clicking workA to focus workA")
 	}
@@ -146,10 +146,10 @@ func TestDoneDropdownAcknowledgesOnlyListedCompletions(t *testing.T) {
 	now := time.Now()
 	mark(ids[0], now)
 	mark(ids[1], now)
-	app.openAgentStatusDropdown("done", &core.Rect{X: 30, W: 10, H: 1}, true)
+	app.agentCtrl.openAgentStatusDropdown("done", &core.Rect{X: 30, W: 10, H: 1}, true)
 	mark(ids[1], now.Add(time.Second)) // another turn from the same pane
 	mark(ids[2], now.Add(time.Second))
-	app.activateModalItem(0)
+	app.modalCtrl.activateModalItem(0)
 	if app.attention.unreadDone[ids[0]] || !app.attention.unreadDone[ids[1]] || !app.attention.unreadDone[ids[2]] {
 		t.Fatalf("batch acknowledgement lost new notices: %v", app.attention.unreadDone)
 	}
@@ -163,7 +163,7 @@ func TestDoneDropdownRightClickReplacesList(t *testing.T) {
 		p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "completed"})
 		app.attention.unreadDone[p.ID] = true
 	}
-	app.openAgentStatusDropdown("done", &core.Rect{X: 30, W: 10, H: 1}, true)
+	app.agentCtrl.openAgentStatusDropdown("done", &core.Rect{X: 30, W: 10, H: 1}, true)
 	app.Draw()
 	r := app.modal.itemRect
 	app.HandleEvent(tcell.NewEventMouse(r.X+1, r.Y+2, tcell.ButtonSecondary, tcell.ModNone))
@@ -182,9 +182,9 @@ func TestGroupApprovalDropdownNeverTargetsUnrelatedPane(t *testing.T) {
 	agent := app.currentPane()
 	_, p := app.mgr.CreateSharedWorkspaceIn("unrelated", core.PaneTerminal, false)
 	p.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "permission", Message: "unrelated approval"})
-	app.openGroupPane()
-	gid := app.groupView(app.currentPane().ID).groupID
-	app.openGroupStatusDropdown(gid, nil, true, core.Rect{}, false)
+	app.groupCtrl.openGroupPane()
+	gid := app.groupCtrl.groupView(app.currentPane().ID).groupID
+	app.agentCtrl.openGroupStatusDropdown(gid, nil, true, core.Rect{}, false)
 	if app.currentPane() == p || app.modal != nil {
 		t.Fatal("empty group approval list fell back to global permissions")
 	}
@@ -216,7 +216,7 @@ func TestGroupApprovalDropdownNeverTargetsUnrelatedPane(t *testing.T) {
 	if app.modal == nil || len(app.modal.Items) != 1 || app.modal.Items[0].Label != "@reviewer" {
 		t.Fatal("expected only the attached member's permission request")
 	}
-	app.activateModalItem(0)
+	app.modalCtrl.activateModalItem(0)
 	if app.currentPane() != agent {
 		t.Fatal("approval did not focus the attached member")
 	}
@@ -226,8 +226,8 @@ func TestGroupWorkingDropdownMatchesFocusedRound(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 140, 30)
 	_, other := app.mgr.CreateSharedWorkspaceIn("other", core.PaneTerminal, false)
 	other.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running"})
-	app.openGroupPane()
-	v := app.groupView(app.currentPane().ID)
+	app.groupCtrl.openGroupPane()
+	v := app.groupCtrl.groupView(app.currentPane().ID)
 	live, err := app.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -304,12 +304,12 @@ func TestUserNameFirstRunModalAndPropagation(t *testing.T) {
 	if err := app.persistUserName("Lin"); err != nil {
 		t.Fatal(err)
 	}
-	app.openGroupPane()
+	app.groupCtrl.openGroupPane()
 	p := app.currentPane()
-	v := app.groupView(p.ID)
+	v := app.groupCtrl.groupView(p.ID)
 	v.input = []rune("hello team")
 	v.cursor = len(v.input)
-	app.submitGroupInput(app.currentWorkspace(), p, v)
+	app.groupCtrl.submitGroupInput(app.currentWorkspace(), p, v)
 	app.Draw()
 	if txt := screenText(scr); !strings.Contains(txt, "Lin") {
 		t.Fatalf("expected custom user name 'Lin' in group timeline:\n%s", txt)
@@ -317,7 +317,7 @@ func TestUserNameFirstRunModalAndPropagation(t *testing.T) {
 
 	// Verify inbox route displays custom user name while preserving protocol "human".
 	app.mgr.PostInbox(inbox.Message{From: "human", To: "codex", Kind: "message", Title: "check"})
-	if disp := app.inboxRouteDisplay(inbox.Message{From: "human", To: "codex"}); !strings.HasPrefix(disp, "Lin") {
+	if disp := app.inboxCtrl.inboxRouteDisplay(inbox.Message{From: "human", To: "codex"}); !strings.HasPrefix(disp, "Lin") {
 		t.Fatalf("expected inbox display to use Lin, got %q", disp)
 	}
 }
@@ -372,13 +372,13 @@ func TestUserNameSkipCanDismissUnwritableConfig(t *testing.T) {
 
 func TestGroupWakeCompletesAfterClientDisconnect(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 100, 30)
-	app.openGroupPane()
-	gid := app.groupView(app.currentPane().ID).groupID
+	app.groupCtrl.openGroupPane()
+	gid := app.groupCtrl.groupView(app.currentPane().ID).groupID
 	app.cfg.MultiClientMode = "independent"
 	app.mirror = newMirrorScreen()
 	client := &attachedClient{id: 1, width: 100, height: 30}
 	app.mirror.clients = []*attachedClient{client}
-	app.withClientView(client, func() { app.wakeGroupMembers(gid, nil) })
+	app.withClientView(client, func() { app.groupCtrl.wakeGroupMembers(gid, nil) })
 	app.mirror.remove(client.id)
 	select {
 	case fn := <-app.postCh:
@@ -393,9 +393,9 @@ func TestGroupWakeCompletesAfterClientDisconnect(t *testing.T) {
 
 func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 140, 32)
-	app.openGroupPane()
+	app.groupCtrl.openGroupPane()
 	p := app.currentPane()
-	v := app.groupView(p.ID)
+	v := app.groupCtrl.groupView(p.ID)
 	eng, err := app.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 	}
 
 	// /wake when all online finishes cleanly without error.
-	app.handleGroupSlashCmd(p, v, "/wake", "")
+	app.groupCtrl.handleGroupSlashCmd(p, v, "/wake", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for len(app.groupWaking) > 0 && ctx.Err() == nil {
@@ -483,9 +483,9 @@ func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 
 func TestGroupBatchHideAndMixedWakeHideBanner(t *testing.T) {
 	app, scr, _, _ := newTestApp(t, 140, 32)
-	app.openGroupPane()
+	app.groupCtrl.openGroupPane()
 	p := app.currentPane()
-	v := app.groupView(p.ID)
+	v := app.groupCtrl.groupView(p.ID)
 	eng, err := app.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -498,7 +498,7 @@ func TestGroupBatchHideAndMixedWakeHideBanner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	app.openGroupPaneWithID(v.groupID)
+	app.groupCtrl.openGroupPaneWithID(v.groupID)
 	app.Draw()
 	if txt := screenText(scr); !strings.Contains(txt, "Hide all (2)") {
 		t.Fatalf("expected right rail 'Hide all (2)' banner:\n%s", txt)
@@ -516,7 +516,7 @@ func TestGroupBatchHideAndMixedWakeHideBanner(t *testing.T) {
 	}
 
 	// /hide when all already hidden sets info toast cleanly.
-	app.handleGroupSlashCmd(p, v, "/hide", "")
+	app.groupCtrl.handleGroupSlashCmd(p, v, "/hide", "")
 	if !strings.Contains(app.toast, "already hidden") {
 		t.Fatalf("expected already hidden toast, got %q", app.toast)
 	}
@@ -532,7 +532,7 @@ func TestGroupBatchHideAndMixedWakeHideBanner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	app.openGroupPaneWithID(v.groupID)
+	app.groupCtrl.openGroupPaneWithID(v.groupID)
 	v.cacheValid = false
 	app.Draw()
 	txt := screenText(scr)
@@ -543,8 +543,8 @@ func TestGroupBatchHideAndMixedWakeHideBanner(t *testing.T) {
 
 func TestGroupWakeWhileSyncingPaneAttention(t *testing.T) {
 	app, _, _, _ := newTestApp(t, 100, 30)
-	app.openGroupPane()
-	gid := app.groupView(app.currentPane().ID).groupID
+	app.groupCtrl.openGroupPane()
+	gid := app.groupCtrl.groupView(app.currentPane().ID).groupID
 	eng, err := app.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -556,7 +556,7 @@ func TestGroupWakeWhileSyncingPaneAttention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	app.wakeGroupMembers(gid, nil)
+	app.groupCtrl.wakeGroupMembers(gid, nil)
 	deadline := time.Now().Add(4 * time.Second)
 	for app.groupWaking[gid] {
 		select {

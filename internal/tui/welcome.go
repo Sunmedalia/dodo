@@ -105,7 +105,7 @@ func (a *App) discoverLaunchTools() {
 				a.launchTools = found
 				// Welcome may prime the picker, but never replace a newer result.
 				if picker == a.hookedProbe {
-					a.setHookedLaunchTools(root, hooked)
+					a.modalCtrl.setHookedLaunchTools(root, hooked)
 				}
 			})
 		}
@@ -137,16 +137,16 @@ func (a *App) activateLaunch(tool launchTool, model string) {
 	switch tool.id {
 	case "native":
 		if model == "" {
-			a.openModelPickerModal()
+			a.modalCtrl.openModelPickerModal()
 		} else {
 			a.SyncFocusWithActivePane()
 		}
 	case "shell":
 		a.newWorkspaceTabWithKind(core.PaneTerminal)
 	case "workspace":
-		a.openNewWorkspaceModal()
+		a.modalCtrl.openNewWorkspaceModal()
 	case "resume":
-		a.openSessionsModal()
+		a.modalCtrl.openSessionsModal()
 	default:
 		wsID, _ := a.viewScope()
 		pane, tabID := a.wsOpsPort().NewProgramTabIn(wsID, tool.path, tool.label, !a.viewOverride)
@@ -219,7 +219,7 @@ func (a *App) drawAgentWelcome(r core.Rect, snap core.AgentSnapshot, v *agentPan
 	if w >= 31 {
 		hint := "Ctrl+K"
 		a.put(x+w-displayWidth(hint)-1, y, displayWidth(hint), hint, a.styles.Muted)
-		a.registerClick(core.Rect{X: x + w - displayWidth(hint) - 1, Y: y, W: displayWidth(hint), H: 1}, a.openCommandPalette)
+		a.registerClick(core.Rect{X: x + w - displayWidth(hint) - 1, Y: y, W: displayWidth(hint), H: 1}, a.modalCtrl.openCommandPalette)
 	}
 	y += 2
 	n := min(len(rows), max(0, r.Y+r.H-y-1))

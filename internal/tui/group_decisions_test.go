@@ -10,10 +10,10 @@ import (
 
 func TestGroupDecisionsSlashCmdAndModal(t *testing.T) {
 	a, scr, _, _ := newTestApp(t, 120, 26)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	ws := a.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, err := a.mgr.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -22,18 +22,18 @@ func TestGroupDecisionsSlashCmdAndModal(t *testing.T) {
 	// Empty state modal via /decisions autocomplete + Enter.
 	v.input = []rune("/decisions")
 	v.cursor = len(v.input)
-	a.updateGroupAutocomplete(ws, p, v)
+	a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 	if v.acMode != "/" || len(v.acItems) != 1 || strings.TrimSpace(v.acItems[0].label) != "/decisions" {
 		t.Fatalf("expected /decisions autocomplete item, got mode=%q items=%+v", v.acMode, v.acItems)
 	}
-	a.handleGroupKey(nil, "enter")
+	a.groupCtrl.handleGroupKey(nil, "enter")
 	if a.modal == nil || !strings.Contains(a.modal.Title, "Decisions") {
 		t.Fatalf("expected Decisions modal, got %+v", a.modal)
 	}
 	if len(a.modal.Items) != 0 || len(a.modal.BodyLines) == 0 || !strings.Contains(a.modal.BodyLines[0], "No decisions") {
 		t.Fatalf("expected empty decisions message, got items=%d body=%v", len(a.modal.Items), a.modal.BodyLines)
 	}
-	a.dismissAllModals()
+	a.modalCtrl.dismissAllModals()
 
 	// Create two rounds with decisions.
 	r1, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, SenderType: group.SenderHuman, Body: "first topic"})

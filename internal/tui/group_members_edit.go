@@ -12,13 +12,14 @@ import (
 	"dodo/internal/group"
 )
 
-func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
+func (c *groupController) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
+	a := c.a
 	x, end := r.X+1, r.X+r.W-1
 	for _, m := range rows {
 		if !m.needsAttention() || end-x < 8 {
 			break
 		}
-		glyph, col := a.groupMemberGlyph(m.Status)
+		glyph, col := c.groupMemberGlyph(m.Status)
 		label := glyph + " @" + m.Alias + " " + m.statusText()
 		if !m.started.IsZero() && m.Status != group.DispatchPermission {
 			d := max(time.Duration(0), time.Since(m.started)).Truncate(time.Second).String()
@@ -30,7 +31,7 @@ func (a *App) drawGroupActivity(r core.Rect, id string, rows []groupMemberRow) {
 			break
 		}
 		w := a.put(x, r.Y, end-x, a.fit(label, end-x), a.styles.Base.Foreground(col))
-		a.groupMemberHit(core.Rect{X: x, Y: r.Y, W: w, H: 1}, id, m.Member)
+		c.groupMemberHit(core.Rect{X: x, Y: r.Y, W: w, H: 1}, id, m.Member)
 		x += w + 3
 	}
 }
@@ -46,7 +47,8 @@ func groupPrivilegeField(options []string, mode string) FormField {
 	return newSelectField("privilegeMode", "Privilege mode (full = bypass where supported)", options, idx)
 }
 
-func (a *App) editGroupMember(m group.Member) {
+func (c *groupController) editGroupMember(m group.Member) {
+	a := c.a
 	fields := []FormField{
 		newTextField("alias", "Alias", "Handle", m.Alias, true),
 		newTextField("role", "Role", "Optional", m.Role, false),
@@ -181,7 +183,7 @@ func (a *App) editGroupMember(m group.Member) {
 				return err
 			}
 			if req.Restart {
-				post := a.groupModalPost()
+				post := a.modalCtrl.groupModalPost()
 				a.Toast("Restarting @" + alias + "…")
 				a.spawnBG(func(ctx context.Context) {
 					updated, err := mp.UpdateGroupMember(ctx, req)
@@ -225,20 +227,21 @@ func (a *App) editGroupMember(m group.Member) {
 			f.Options = []string{""}
 		}
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 	if isSpawned && m.AgentID != config.NativeAgentID {
 		if supportsModel, _ := core.GroupLaunchOptions(m.AgentID); supportsModel {
-			a.loadGroupMemberEditModels(fm, m)
+			c.loadGroupMemberEditModels(fm, m)
 		}
 	}
 }
 
-func (a *App) loadGroupMemberEditModels(fm *FormModal, m group.Member) {
+func (ctrl *groupController) loadGroupMemberEditModels(fm *FormModal, m group.Member) {
+	a := ctrl.a
 	mp := a.groupMemberPort()
 	if mp == nil {
 		return
 	}
-	post := a.groupModalPost()
+	post := a.modalCtrl.groupModalPost()
 	a.spawnBG(func(ctx context.Context) {
 		cands, err := mp.ListGroupCandidates(m.GroupID)
 		if err != nil {
@@ -258,7 +261,7 @@ func (a *App) loadGroupMemberEditModels(fm *FormModal, m group.Member) {
 			if a.formModal != fm && (a.modal == nil || a.modal.formOwner != fm) {
 				return
 			}
-			a.loadGroupModels(fm, match)
+			ctrl.loadGroupModels(fm, match)
 		})
 	})
 }

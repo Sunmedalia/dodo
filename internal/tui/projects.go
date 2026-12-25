@@ -73,7 +73,8 @@ func projectQualifiers(rows []daemon.Project, names map[string]string) map[strin
 	return result
 }
 
-func (a *App) projectClient() *attachedClient {
+func (ctrl *projectsController) projectClient() *attachedClient {
+	a := ctrl.a
 	if a.daemon == nil || a.mirror == nil {
 		return nil
 	}
@@ -92,7 +93,8 @@ func (a *App) projectClient() *attachedClient {
 	return nil
 }
 
-func (a *App) toastForClient(clientID uint64, msg string) {
+func (ctrl *projectsController) toastForClient(clientID uint64, msg string) {
+	a := ctrl.a
 	if !a.isIndependentMultiClient() || a.mirror == nil {
 		a.Toast(msg)
 		return
@@ -114,7 +116,7 @@ func (a *App) toastForClient(clientID uint64, msg string) {
 	}
 }
 
-func (a *App) projectPickerItemKey(it ModalItem) string {
+func (c *projectsController) projectPickerItemKey(it ModalItem) string {
 	if it.Value != "" {
 		return it.Value
 	}
@@ -124,7 +126,8 @@ func (a *App) projectPickerItemKey(it ModalItem) string {
 	return it.Label
 }
 
-func (a *App) syncOpenProjectPickers(updateItems bool) {
+func (ctrl *projectsController) syncOpenProjectPickers(updateItems bool) {
+	a := ctrl.a
 	refreshModal := func(m *Modal) {
 		if m == nil || m.projectMode == "" {
 			return
@@ -137,17 +140,17 @@ func (a *App) syncOpenProjectPickers(updateItems bool) {
 		}
 		var selectedKey string
 		if m.Selected >= 0 && m.Selected < len(m.Visible) {
-			selectedKey = a.projectPickerItemKey(m.Visible[m.Selected])
+			selectedKey = ctrl.projectPickerItemKey(m.Visible[m.Selected])
 		}
-		m.Items = a.buildProjectPickerItems(m.projectMode)
+		m.Items = ctrl.buildProjectPickerItems(m.projectMode)
 		m.refilter()
 		if wasLoading && m.Input == "" && prevCount <= 1 {
-			m.Selected = a.initialProjectSelection(m.projectMode, m.Visible)
+			m.Selected = ctrl.initialProjectSelection(m.projectMode, m.Visible)
 			return
 		}
 		if selectedKey != "" {
 			for i, it := range m.Visible {
-				if a.projectPickerItemKey(it) == selectedKey {
+				if ctrl.projectPickerItemKey(it) == selectedKey {
 					m.Selected = i
 					break
 				}
@@ -171,8 +174,9 @@ func (a *App) syncOpenProjectPickers(updateItems bool) {
 	refreshView()
 }
 
-func (a *App) refreshProjects(remember bool) {
-	if a.projectClient() == nil || a.daemon.ConfigPath() == "" {
+func (c *projectsController) refreshProjects(remember bool) {
+	a := c.a
+	if c.projectClient() == nil || a.daemon.ConfigPath() == "" {
 		return
 	}
 	p := &a.projects
@@ -223,7 +227,7 @@ func (a *App) refreshProjects(remember bool) {
 			p.loading = false
 			if err != nil {
 				if p.lastError != err.Error() {
-					a.toastForClient(0, "Projects: "+err.Error())
+					c.toastForClient(0, "Projects: "+err.Error())
 				}
 				p.lastError = err.Error()
 			} else {
@@ -235,17 +239,18 @@ func (a *App) refreshProjects(remember bool) {
 				p.names = names
 				p.qualifiers = qualifiers
 			}
-			a.syncOpenProjectPickers(updated)
+			c.syncOpenProjectPickers(updated)
 			if p.again {
 				p.again = false
-				a.refreshProjects(false)
+				c.refreshProjects(false)
 			}
 		})
 	})
 }
 
-func (a *App) switchProject(root string) {
-	c := a.projectClient()
+func (ctrl *projectsController) switchProject(root string) {
+	a := ctrl.a
+	c := ctrl.projectClient()
 	if c == nil || c.id != a.activeClientID {
 		a.Toast("Project switching needs a local Dodo client")
 		return
@@ -266,7 +271,7 @@ func (a *App) switchProject(root string) {
 			continue
 		}
 		if missing && p.Recent {
-			a.confirmRemoveMissingProject(p)
+			ctrl.confirmRemoveMissingProject(p)
 			return
 		}
 		if !p.Switchable() {
@@ -283,12 +288,13 @@ func (a *App) switchProject(root string) {
 	a.detachReq = true
 }
 
-func (a *App) cycleProject(delta int) bool {
-	if a.projectClient() == nil {
+func (c *projectsController) cycleProject(delta int) bool {
+	a := c.a
+	if c.projectClient() == nil {
 		return false
 	}
 	if len(a.projects.rows) == 0 {
-		a.refreshProjects(false)
+		c.refreshProjects(false)
 		a.Toast("Loading projects…")
 		return true
 	}
@@ -303,7 +309,7 @@ func (a *App) cycleProject(delta int) bool {
 		a.Toast("No other running project")
 		return true
 	}
-	a.switchProject(roots[(i+len(roots)+delta)%len(roots)])
+	c.switchProject(roots[(i+len(roots)+delta)%len(roots)])
 	return true
 }
 
@@ -354,7 +360,7 @@ func longestCommonPrefix(strs []string) string {
 	return string(prefix)
 }
 
-func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project) ([]ModalItem, string) {
+func (c *projectsController) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project) ([]ModalItem, string) {
 	byRoot := make(map[string]daemon.Project, len(rows))
 	for _, p := range rows {
 		byRoot[p.Root] = p
@@ -438,7 +444,7 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 		badge := "dir"
 		tone := toneMuted
 		if p, ok := byRoot[canon]; ok {
-			badge, tone = a.projectBadge(p)
+			badge, tone = c.projectBadge(p)
 		}
 		target := full
 		items = append(items, ModalItem{
@@ -447,14 +453,15 @@ func (a *App) projectDirSuggestions(raw, baseRoot string, rows []daemon.Project)
 			Value:     full,
 			Badge:     badge,
 			BadgeTone: tone,
-			Action:    func() { a.switchProject(target) },
+			Action:    func() { c.switchProject(target) },
 		})
 	}
 	return items, common
 }
 
-func (a *App) openProject() {
-	if a.projectClient() == nil {
+func (c *projectsController) openProject() {
+	a := c.a
+	if c.projectClient() == nil {
 		a.Toast("Project switching needs a local Dodo client")
 		return
 	}
@@ -464,7 +471,7 @@ func (a *App) openProject() {
 	openTarget := func(target string) {
 		a.modal = nil
 		a.modalStack = nil
-		a.switchProject(target)
+		c.switchProject(target)
 	}
 	m := &Modal{
 		Title:       "Open Project",
@@ -486,12 +493,12 @@ func (a *App) openProject() {
 				a.Toast(err.Error())
 				return
 			}
-			a.switchProject(target)
+			c.switchProject(target)
 		},
 	}
 	m.OnInputChange = func(input string) {
 		userNavigated = false
-		m.Items, common = a.projectDirSuggestions(input, root, a.projects.rows)
+		m.Items, common = c.projectDirSuggestions(input, root, a.projects.rows)
 		m.Visible = m.Items
 		m.Selected = 0
 	}
@@ -563,5 +570,5 @@ func (a *App) openProject() {
 		}
 		return false
 	}
-	a.openModal(m)
+	a.modalCtrl.openModal(m)
 }

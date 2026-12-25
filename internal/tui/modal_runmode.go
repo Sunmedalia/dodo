@@ -48,13 +48,14 @@ func formatRunModeBadge(snap core.AgentSnapshot) (text string, isGoal bool, acti
 	return "", false, false
 }
 
-func (a *App) handleAgentGoalCmd(ag *core.AgentController, arg string) bool {
+func (c *modalController) handleAgentGoalCmd(ag AgentPanePort, arg string) bool {
+	a := c.a
 	if strings.TrimSpace(arg) == "" {
 		snap := ag.Snapshot()
 		if snap.Goal != nil && (snap.Goal.IsActive() || snap.Goal.IsResumable()) {
-			a.openGoalControlModal(ag)
+			c.openGoalControlModal(ag)
 		} else {
-			a.openGoalCreateModal(ag)
+			c.openGoalCreateModal(ag)
 		}
 		return true
 	}
@@ -65,7 +66,7 @@ func (a *App) handleAgentGoalCmd(ag *core.AgentController, arg string) bool {
 	}
 	switch cmd.Action {
 	case "status":
-		a.openGoalControlModal(ag)
+		c.openGoalControlModal(ag)
 		return true
 	case "pause":
 		if err := ag.PauseGoal(); err != nil {
@@ -98,13 +99,14 @@ func (a *App) handleAgentGoalCmd(ag *core.AgentController, arg string) bool {
 	}
 }
 
-func (a *App) handleAgentLoopCmd(ag *core.AgentController, arg string) bool {
+func (c *modalController) handleAgentLoopCmd(ag AgentPanePort, arg string) bool {
+	a := c.a
 	if strings.TrimSpace(arg) == "" {
 		snap := ag.Snapshot()
 		if snap.Loop != nil && snap.Loop.IsActive() {
-			a.openLoopControlModal(ag)
+			c.openLoopControlModal(ag)
 		} else {
-			a.openLoopCreateModal(ag)
+			c.openLoopCreateModal(ag)
 		}
 		return true
 	}
@@ -115,7 +117,7 @@ func (a *App) handleAgentLoopCmd(ag *core.AgentController, arg string) bool {
 	}
 	switch cmd.Action {
 	case "status":
-		a.openLoopControlModal(ag)
+		c.openLoopControlModal(ag)
 		return true
 	case "pause":
 		if err := ag.PauseLoop(); err != nil {
@@ -159,7 +161,8 @@ func (a *App) handleAgentLoopCmd(ag *core.AgentController, arg string) bool {
 	}
 }
 
-func (a *App) openGoalCreateModal(ag *core.AgentController) {
+func (c *modalController) openGoalCreateModal(ag AgentPanePort) {
+	a := c.a
 	defMax := a.cfg.NativeAgent.EffectiveGoalMaxIterations()
 	fm := &FormModal{
 		Title:       "Start Autonomous Goal",
@@ -212,10 +215,11 @@ func (a *App) openGoalCreateModal(ag *core.AgentController) {
 			return nil
 		},
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 }
 
-func (a *App) openGoalControlModal(ag *core.AgentController) {
+func (ctrl *modalController) openGoalControlModal(ag AgentPanePort) {
+	a := ctrl.a
 	snap := ag.Snapshot()
 	g := snap.Goal
 	if g == nil {
@@ -275,8 +279,8 @@ func (a *App) openGoalControlModal(ag *core.AgentController) {
 			}
 		}})
 	}
-	items = append(items, ModalItem{Label: "Start new goal…", Action: func() { a.openGoalCreateModal(ag) }})
-	a.openModal(&Modal{
+	items = append(items, ModalItem{Label: "Start new goal…", Action: func() { ctrl.openGoalCreateModal(ag) }})
+	ctrl.openModal(&Modal{
 		Title:          "Autonomous Goal",
 		Wide:           true,
 		ScrollableBody: true,
@@ -287,7 +291,8 @@ func (a *App) openGoalControlModal(ag *core.AgentController) {
 	})
 }
 
-func (a *App) openLoopCreateModal(ag *core.AgentController) {
+func (c *modalController) openLoopCreateModal(ag AgentPanePort) {
+	a := c.a
 	defMax := a.cfg.NativeAgent.EffectiveLoopDefaultMaxIterations()
 	fm := &FormModal{
 		Title:       "Start Agent Loop",
@@ -333,10 +338,11 @@ func (a *App) openLoopCreateModal(ag *core.AgentController) {
 			return nil
 		},
 	}
-	a.openFormModal(fm)
+	a.gitCtrl.openFormModal(fm)
 }
 
-func (a *App) openLoopControlModal(ag *core.AgentController) {
+func (c *modalController) openLoopControlModal(ag AgentPanePort) {
+	a := c.a
 	snap := ag.Snapshot()
 	l := snap.Loop
 	if l == nil {
@@ -393,8 +399,8 @@ func (a *App) openLoopControlModal(ag *core.AgentController) {
 			}
 		}})
 	}
-	items = append(items, ModalItem{Label: "Start new loop…", Action: func() { a.openLoopCreateModal(ag) }})
-	a.openModal(&Modal{
+	items = append(items, ModalItem{Label: "Start new loop…", Action: func() { c.openLoopCreateModal(ag) }})
+	c.openModal(&Modal{
 		Title:          "Agent Loop",
 		Wide:           true,
 		ScrollableBody: true,

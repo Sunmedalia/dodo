@@ -9,7 +9,6 @@ import (
 
 	"dodo/internal/agent/contract"
 	"dodo/internal/config"
-	"dodo/internal/core"
 )
 
 // pickerChoice is the single canonical option representation rendered as either
@@ -69,7 +68,8 @@ var canonicalModes = []modeChoiceSpec{
 	{"bypass", "bypass", "No prompts, including external paths"},
 }
 
-func (a *App) buildModeChoices(ag *core.AgentController, persistDefault bool) ([]pickerChoice, int) {
+func (ctrl *settingsController) buildModeChoices(ag AgentPanePort, persistDefault bool) ([]pickerChoice, int) {
+	a := ctrl.a
 	cur := a.cfg.NativeAgent.EffectiveMode()
 	if ag != nil {
 		if m := ag.Snapshot().Mode; m != "" {
@@ -112,14 +112,14 @@ func (a *App) buildModeChoices(ag *core.AgentController, persistDefault bool) ([
 						return
 					}
 					if ag != nil {
-						a.changeMode(ag, modeID)
+						a.agentCtrl.changeMode(ag, modeID)
 					} else {
 						a.Toast("Default mode: " + modeID)
 					}
 					return
 				}
 				if ag != nil {
-					a.changeMode(ag, modeID)
+					a.agentCtrl.changeMode(ag, modeID)
 				}
 			},
 		})
@@ -144,7 +144,8 @@ var canonicalEfforts = []effortChoiceSpec{
 	{"max", "max", "Maximum budget"},
 }
 
-func (a *App) buildEffortChoices(ag *core.AgentController) ([]pickerChoice, int) {
+func (c *settingsController) buildEffortChoices(ag AgentPanePort) ([]pickerChoice, int) {
+	a := c.a
 	cur := strings.ToLower(strings.TrimSpace(a.cfg.NativeAgent.ReasoningEffort))
 	if ag != nil {
 		if eff := strings.ToLower(strings.TrimSpace(ag.Snapshot().ReasoningEffort)); eff != "" {
@@ -172,7 +173,7 @@ func (a *App) buildEffortChoices(ag *core.AgentController) ([]pickerChoice, int)
 			badge:      badge,
 			badgeStyle: bStyle,
 			active:     active,
-			action:     func() { a.applyEffortPreference(ag, val) },
+			action:     func() { a.modalCtrl.applyEffortPreference(ag, val) },
 		})
 	}
 	return choices, selected
@@ -193,7 +194,8 @@ var canonicalThinkingDisplays = []thinkingChoiceSpec{
 	{config.ThinkingDisplayHidden, "hidden", "Hidden"},
 }
 
-func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerChoice, int) {
+func (c *settingsController) buildThinkingDisplayChoices(ag AgentPanePort) ([]pickerChoice, int) {
+	a := c.a
 	cur := a.cfg.NativeAgent.UI.EffectiveThinkingDisplay()
 	choices := make([]pickerChoice, 0, len(canonicalThinkingDisplays))
 	selected := 0
@@ -216,7 +218,7 @@ func (a *App) buildThinkingDisplayChoices(ag *core.AgentController) ([]pickerCho
 			badge:      badge,
 			badgeStyle: bStyle,
 			active:     active,
-			action:     func() { a.applyThinkingDisplayPreference(ag, val) },
+			action:     func() { a.modalCtrl.applyThinkingDisplayPreference(ag, val) },
 		})
 	}
 	return choices, selected
@@ -248,7 +250,8 @@ func selectableThemes(presets []config.ThemePreset, active string) []config.Them
 	return out
 }
 
-func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
+func (ctrl *settingsController) themeChoice(p config.ThemePreset, active string) pickerChoice {
+	a := ctrl.a
 	name := p.Theme.Name
 	c := pickerChoice{id: "theme." + name, label: p.Label, detail: p.Description, badge: p.Tone(), badgeStyle: "muted", action: func() { a.SetTheme(name, true) }}
 	if !p.Custom {
@@ -286,13 +289,14 @@ func (a *App) themeChoice(p config.ThemePreset, active string) pickerChoice {
 	return c
 }
 
-func (a *App) buildThemeChoices() ([]pickerChoice, int) {
+func (ctrl *settingsController) buildThemeChoices() ([]pickerChoice, int) {
+	a := ctrl.a
 	active := a.activeThemeName()
 	presets := selectableThemes(config.AllThemePresets(a.cfg.FilePath), active)
 	choices := make([]pickerChoice, 0, len(presets))
 	selected := 0
 	for i, p := range presets {
-		c := a.themeChoice(p, active)
+		c := ctrl.themeChoice(p, active)
 		if c.active {
 			selected = i
 		}
@@ -303,7 +307,8 @@ func (a *App) buildThemeChoices() ([]pickerChoice, int) {
 
 // --- Configured Model choices (shared by settings search & model picker) ---
 
-func (a *App) buildModelChoices(ag *core.AgentController) (choices []pickerChoice, selected int, activePID string) {
+func (c *settingsController) buildModelChoices(ag AgentPanePort) (choices []pickerChoice, selected int, activePID string) {
+	a := c.a
 	na := a.cfg.NativeAgent
 	if len(na.Providers) == 0 {
 		return nil, 0, ""
@@ -366,14 +371,15 @@ func (a *App) buildModelChoices(ag *core.AgentController) (choices []pickerChoic
 			badgeStyle: rowStyle,
 			active:     isCurrent,
 			action: func() {
-				a.selectConfiguredModel(ag, pID, mID)
+				c.selectConfiguredModel(ag, pID, mID)
 			},
 		})
 	}
 	return choices, selected, activePID
 }
 
-func (a *App) selectConfiguredModel(ag *core.AgentController, pid, id string) {
+func (c *settingsController) selectConfiguredModel(ag AgentPanePort, pid, id string) {
+	a := c.a
 	p, ok := a.cfg.NativeAgent.Providers[pid]
 	if !ok || p.Disabled {
 		a.Toast("Enable provider " + pid + " first")
@@ -400,7 +406,8 @@ func (a *App) selectConfiguredModel(ag *core.AgentController, pid, id string) {
 }
 
 // Save one or more models from the same connection in a single config update.
-func (a *App) commitConfiguredModels(ag *core.AgentController, models ...config.ModelConfig) error {
+func (c *settingsController) commitConfiguredModels(ag AgentPanePort, models ...config.ModelConfig) error {
+	a := c.a
 	if len(models) == 0 {
 		return nil
 	}
@@ -454,7 +461,8 @@ func (a *App) commitConfiguredModels(ag *core.AgentController, models ...config.
 }
 
 // fetchProviderModelsAsync queries a provider's live /models endpoint asynchronously.
-func (a *App) fetchProviderModelsAsync(targetProvider string, onDone func(pid string, models []contract.RemoteModel, err error)) {
+func (c *settingsController) fetchProviderModelsAsync(targetProvider string, onDone func(pid string, models []contract.RemoteModel, err error)) {
+	a := c.a
 	pc, ok := a.cfg.NativeAgent.EffectiveProviderConfig(targetProvider)
 	if !ok || pc.Disabled {
 		a.Toast("No enabled provider " + targetProvider + " to query models")
@@ -506,7 +514,8 @@ type apiKeyChoiceInfo struct {
 	detail     string
 }
 
-func (a *App) collectAPIKeyChoices() []apiKeyChoiceInfo {
+func (c *settingsController) collectAPIKeyChoices() []apiKeyChoiceInfo {
+	a := c.a
 	providers := a.cfg.NativeAgent.Providers
 	var out []apiKeyChoiceInfo
 	for _, pid := range config.SortedProviderIDs(providers) {
@@ -544,7 +553,8 @@ func (a *App) collectAPIKeyChoices() []apiKeyChoiceInfo {
 
 // --- Saved Sessions choices (shared by configPageSessions & openSessionsModal) ---
 
-func (a *App) buildSessionChoices(ag *core.AgentController, sessions []contract.SessionSummary) []pickerChoice {
+func (c *settingsController) buildSessionChoices(ag AgentPanePort, sessions []contract.SessionSummary) []pickerChoice {
+	a := c.a
 	choices := make([]pickerChoice, 0, len(sessions))
 	for _, s := range sessions {
 		sid := s.SessionID
@@ -567,7 +577,7 @@ func (a *App) buildSessionChoices(ag *core.AgentController, sessions []contract.
 					a.Toast("No active Dodo Agent pane")
 					return
 				}
-				a.resumeSessionAsync(ag, sid)
+				a.modalCtrl.resumeSessionAsync(ag, sid)
 			},
 		})
 	}

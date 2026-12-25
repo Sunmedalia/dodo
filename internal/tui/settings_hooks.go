@@ -8,7 +8,8 @@ import (
 	"dodo/internal/config"
 )
 
-func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configItem {
+func (c *settingsController) rootHooksSummaryItem(v *configPaneView, navGlyph string) configItem {
+	a := c.a
 	badge := "Hooks"
 	bStyle := "muted"
 	lifecycleCount := len(a.cfg.NativeAgent.Hooks)
@@ -58,15 +59,16 @@ func (a *App) rootHooksSummaryItem(v *configPaneView, navGlyph string) configIte
 		badgeStyle: bStyle,
 		keywords:   "agent hooks claude gemini codex cursor opencode pi agy harnesses lifecycle",
 		action: func() {
-			a.refreshConfigHarnesses(v)
+			c.refreshConfigHarnesses(v)
 			v.push(configPageFrame{kind: configPageHooks})
 		},
 	}
 }
 
-func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
+func (c *settingsController) buildHooksConfigItems(v *configPaneView) []configItem {
+	a := c.a
 	if !v.harnessesDone && !v.harnessesLoading {
-		a.refreshConfigHarnesses(v)
+		c.refreshConfigHarnesses(v)
 	}
 	scope := "user"
 	scopeDetail := "User-wide (~/.claude, etc.)"
@@ -89,7 +91,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			badgeStyle: "accent",
 			action: func() {
 				v.hookProjectScope = !v.hookProjectScope
-				a.refreshConfigHarnesses(v)
+				c.refreshConfigHarnesses(v)
 				nextScope := "user"
 				if v.hookProjectScope {
 					nextScope = "project"
@@ -142,7 +144,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 				}
 			}
 			if st.SettingsPath != "" {
-				parts = append(parts, a.formatHookDisplayPath(st.SettingsPath))
+				parts = append(parts, c.formatHookDisplayPath(st.SettingsPath))
 			}
 			items = append(items, configItem{
 				id:         "hooks.ext." + st.ID,
@@ -157,14 +159,14 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 						return
 					}
 					if st.Hooked && st.NeedsRepair {
-						a.openManageRepairHookModal(v, st, scope)
+						c.openManageRepairHookModal(v, st, scope)
 						return
 					}
 					if st.Hooked {
-						a.confirmUninstallSingleHook(v, st, scope)
+						c.confirmUninstallSingleHook(v, st, scope)
 						return
 					}
-					a.installSingleHook(v, st)
+					c.installSingleHook(v, st)
 				},
 			})
 			continue
@@ -216,7 +218,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 						repaired++
 					}
 				}
-				a.refreshConfigHarnesses(v)
+				c.refreshConfigHarnesses(v)
 				if failed > 0 {
 					a.Toast(fmt.Sprintf("Repaired %d hook(s), %d failed", repaired, failed))
 				} else if missingBin != "" {
@@ -253,7 +255,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 						installed++
 					}
 				}
-				a.refreshConfigHarnesses(v)
+				c.refreshConfigHarnesses(v)
 				if failed > 0 {
 					a.Toast(fmt.Sprintf("Installed %d hook(s), %d failed", installed, failed))
 				} else if missingBin != "" {
@@ -279,7 +281,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 						hooked = append(hooked, st)
 					}
 				}
-				a.openHookDiagnosticsModal(v, hooked)
+				c.openHookDiagnosticsModal(v, hooked)
 			},
 		})
 		items = append(items, configItem{
@@ -290,7 +292,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 			badge:      "Uninstall All",
 			badgeStyle: "warning",
 			action: func() {
-				a.confirmUninstallAllHooks(v, scope)
+				c.confirmUninstallAllHooks(v, scope)
 			},
 		})
 	}
@@ -302,7 +304,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		badge:      "Rescan",
 		badgeStyle: "muted",
 		action: func() {
-			a.refreshConfigHarnesses(v)
+			c.refreshConfigHarnesses(v)
 			det, hk, rep := 0, 0, 0
 			for _, st := range v.harnesses {
 				if st.Detected {
@@ -352,7 +354,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 					a.Toast("Hook is defined in " + filepath.Base(a.cfg.ProjectFilePath) + " — edit project config directly")
 					return
 				}
-				a.openManageLifecycleHookModal(v, idx, h)
+				c.openManageLifecycleHookModal(v, idx, h)
 			},
 		})
 	}
@@ -364,7 +366,7 @@ func (a *App) buildHooksConfigItems(v *configPaneView) []configItem {
 		badge:      "Add Hook",
 		badgeStyle: "accent",
 		action: func() {
-			a.openAddLifecycleHookModal(v)
+			c.openAddLifecycleHookModal(v)
 		},
 	})
 	return items

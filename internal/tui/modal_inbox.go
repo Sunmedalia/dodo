@@ -11,7 +11,8 @@ import (
 
 // syncInboxNotice pops a bottom-bar Toast whenever a new high-signal message
 // arrives in the shared inbox (e.g. from an external agent hook or peer harness).
-func (a *App) syncInboxNotice() {
+func (c *modalController) syncInboxNotice() {
+	a := c.a
 	if a.inboxPort() == nil {
 		return
 	}
@@ -29,7 +30,7 @@ func (a *App) syncInboxNotice() {
 	if inbox.NormalizeRecipient(msg.From) == "human" {
 		return
 	}
-	icon := a.inboxKindIcon(msg.Kind)
+	icon := c.inboxKindIcon(msg.Kind)
 	route := msg.From
 	if !msg.IsBroadcast() {
 		route += a.arrowRight() + "@" + msg.To
@@ -54,7 +55,8 @@ func (a *App) syncInboxNotice() {
 	a.ToastWithLevel(level, text, 5*time.Second)
 }
 
-func (a *App) inboxKindIcon(kind string) string {
+func (c *modalController) inboxKindIcon(kind string) string {
+	a := c.a
 	switch kind {
 	case "permission":
 		if a.ascii {
@@ -79,13 +81,13 @@ func (a *App) inboxKindIcon(kind string) string {
 	}
 }
 
-func (a *App) openSendInboxModal() {
-	a.openModal(&Modal{
+func (c *modalController) openSendInboxModal() {
+	c.openModal(&Modal{
 		Title:       "Send to Agent Inbox",
 		Placeholder: "@codex review auth.go  (or plain text to broadcast to all harnesses)…",
 		Hint:        "Prefix @agent for direct delivery · Enter sends · Esc cancels",
 		OnSubmit: func(raw string) {
-			a.postHumanInboxText(raw)
+			c.postHumanInboxText(raw)
 		},
 	})
 }
@@ -117,20 +119,22 @@ func parseHumanInboxInput(raw string) (to, body, errMsg string) {
 	return "*", text, ""
 }
 
-func (a *App) postHumanInboxText(raw string) bool {
+func (c *modalController) postHumanInboxText(raw string) bool {
+	a := c.a
 	to, body, errMsg := parseHumanInboxInput(raw)
 	if errMsg != "" {
 		a.Toast(errMsg)
 		return false
 	}
-	return a.postHumanInboxMessage(to, body)
+	return c.postHumanInboxMessage(to, body)
 }
 
-func (a *App) postHumanInboxMessage(to, body string) bool {
-	return a.postHumanInboxMessageWithReply(to, body, 0)
+func (c *modalController) postHumanInboxMessage(to, body string) bool {
+	return c.postHumanInboxMessageWithReply(to, body, 0)
 }
 
-func (a *App) postHumanInboxMessageWithReply(to, body string, replyTo uint64) bool {
+func (c *modalController) postHumanInboxMessageWithReply(to, body string, replyTo uint64) bool {
+	a := c.a
 	body = strings.TrimSpace(body)
 	if body == "" || a.inboxPort() == nil {
 		if body == "" {

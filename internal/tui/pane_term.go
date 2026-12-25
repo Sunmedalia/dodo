@@ -11,9 +11,15 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+func (ctrl *termController) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, focused bool) {
+	a := ctrl.a
 	if p == nil {
 		return
+	}
+	paneID := p.ID
+	wsID := a.curView.WSID
+	if wsID == 0 && ws != nil {
+		wsID = workspaceBranchSummary(a, ws).WorkspaceID
 	}
 	tab := paneTerminalPort(p)
 	det := p.DetectedAgentStatus()
@@ -22,12 +28,14 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	if a.ascii {
 		title = "$ Terminal"
 	}
-	v := a.termView(p.ID)
+	v := ctrl.termView(paneID)
+	terms := p.Terms
+	activeTab := p.ActiveTab
 	var hdr core.TermHeaderSnapshot
 	if tab != nil {
 		hdr = tab.ViewHeaderSnapshot(focused)
 		label, custom := hdr.Title, hdr.CustomTitle
-		if ct := a.workspaceQueryPort().PaneCustomTitle(p.ID); ct != "" {
+		if ct := paneQueryPort(a).PaneCustomTitle(paneID); ct != "" {
 			label = ct
 			custom = true
 		}
@@ -42,8 +50,8 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		if a.ascii {
 			title = "$ " + label
 		}
-		if len(p.Terms) > 1 {
-			title += fmt.Sprintf(" (%d/%d)", p.ActiveTab+1, len(p.Terms))
+		if len(terms) > 1 {
+			title += fmt.Sprintf(" (%d/%d)", activeTab+1, len(terms))
 		}
 	}
 	badge := ""
@@ -116,16 +124,16 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 
 	var inner core.Rect
 	if a.curView.Floating != nil && a.curView.Floating.Pane == p && ws != nil {
-		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, ws.ID)
+		inner = a.drawFloatingPaneFrame(r, title, badge, badgeSt, focused, wsID)
 	} else {
-		inner = a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, p.ID, a.paneAttentionFor(p.ID))
+		inner = a.drawWorkbenchPaneFrameWithAttention(r, title, badge, badgeSt, focused, true, paneID, a.paneAttentionFor(paneID))
 		if a.singlePaneTab() {
 			a.tabPaneStatus.keepAgentBadge = terminalStatus
 		}
 	}
 	if inner.W < 2 || inner.H < 2 {
 		if a.paneContentRects != nil {
-			delete(a.paneContentRects, p.ID)
+			delete(a.paneContentRects, paneID)
 		}
 		if !a.viewOverride {
 			p.BodyRect = core.Rect{}
@@ -138,7 +146,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				a.moreTermOutput = true
 			}
 			if drained > 0 && ws != nil {
-				a.termCtrlPort().PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+				a.termCtrlPort().PublishPaneOutput(wsID, a.curView.TabID, paneID)
 			}
 		}
 		return
@@ -148,11 +156,11 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	h := inner.H
 
 	// Show compact tab bar when multiple terminal tabs exist (or click [+] to add one)
-	if len(p.Terms) > 1 && h >= 4 {
+	if len(terms) > 1 && h >= 4 {
 		tabBarR := core.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
 		a.fill(tabBarR, a.styles.Surface)
 		tx := inner.X + 1
-		for i, t := range p.Terms {
+		for i, t := range terms {
 			tp := terminalTabPort(t)
 			tTitle := ""
 			if tp != nil {
@@ -164,22 +172,21 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				break
 			}
 			st := a.styles.Surface.Foreground(a.palette.Muted)
-			if i == p.ActiveTab {
+			if i == activeTab {
 				st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 			}
 			a.drawPill(tx, y, lbl, st)
-			paneID := p.ID
 			idx := i
 			a.registerClick(core.Rect{X: tx, Y: y, W: w, H: 1}, func() {
 				a.termCtrlPort().SetActiveTerminalTab(paneID, idx)
-				a.syncTerminalFocus()
+				ctrl.syncTerminalFocus()
 			})
 			tx += w + 1
 		}
 		a.drawPill(inner.X+inner.W-4, y, " + ", a.styles.Surface.Foreground(a.palette.Accent))
 		a.registerClick(core.Rect{X: inner.X + inner.W - 4, Y: y, W: 3, H: 1}, func() {
 			a.addTerminalTab()
-			a.syncTerminalFocus()
+			ctrl.syncTerminalFocus()
 		})
 		y++
 		h--
@@ -189,7 +196,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	p.BodyRect = bodyRect
 	v.contentRect = bodyRect
 	if a.paneContentRects != nil {
-		a.paneContentRects[p.ID] = bodyRect
+		a.paneContentRects[paneID] = bodyRect
 	}
 
 	if tab == nil {
@@ -224,7 +231,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 		CachedSBLen:  v.sbLen,
 	}, v.snapCells)
 	if res.Drained > 0 && ws != nil {
-		defer a.termCtrlPort().PublishPaneOutput(ws.ID, a.curView.TabID, p.ID)
+		defer a.termCtrlPort().PublishPaneOutput(wsID, a.curView.TabID, paneID)
 	}
 	if !res.HasSession {
 		if !res.StartingAt.IsZero() {
@@ -294,7 +301,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 					}
 				}
 				if !hit {
-					st = a.termCellStyle(sc.Style)
+					st = ctrl.termCellStyle(sc.Style)
 					styleCache[styleCacheNext].cs = sc.Style
 					styleCache[styleCacheNext].st = st
 					styleCache[styleCacheNext].valid = true
@@ -350,7 +357,7 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 				refBG = a.palette.ReferenceBG
 			}
 			if refBG.IsRGB() && !a.palette.NoColor {
-				if vc := a.termColorToTcell(snap.CursorColor); vc.IsRGB() && colorLuminanceDiff(vc, refBG) >= 40 {
+				if vc := ctrl.termColorToTcell(snap.CursorColor); vc.IsRGB() && colorLuminanceDiff(vc, refBG) >= 40 {
 					curColor = vc
 				}
 			}
@@ -457,14 +464,19 @@ func (a *App) drawTerminalPane(ws *core.Workspace, p *core.Pane, r core.Rect, fo
 	}
 }
 
-func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
+func (c *termController) handleTerminalKey(e *tcell.EventKey, name string) {
+	a := c.a
 	vs := a.currentView()
 	ws := vs.WS
-	if ws == nil {
+	if ws == nil || vs.ActivePaneID == 0 {
 		return
 	}
+	paneID := vs.ActivePaneID
 	p := vs.ActivePane
-	if p == nil || p.Kind != core.PaneTerminal {
+	if p == nil {
+		return
+	}
+	if sum, ok := paneQueryPort(a).PaneSummary(paneID); !ok || sum.Kind != core.PaneTerminal {
 		return
 	}
 	tab := paneTerminalPort(p)
@@ -476,21 +488,21 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	if tab.IsDead() {
 		switch name {
 		case "enter", "escape", "q", "ctrl+d":
-			if err := a.termCtrlPort().CloseActiveTerminalTab(p.ID); err != nil {
+			if err := a.termCtrlPort().CloseActiveTerminalTab(paneID); err != nil {
 				a.Toast(err.Error())
 			} else {
 				a.SyncFocusWithActivePane()
 			}
 		case "r":
-			a.termCtrlPort().RestartActiveTerminalTab(p.ID)
+			a.termCtrlPort().RestartActiveTerminalTab(paneID)
 			a.Toast("Restarted terminal")
 		}
 		return
 	}
 
 	// Route to Copy Mode / Search / Quick-Hint when active.
-	if v := a.termView(p.ID); v.isActive() {
-		a.handleTerminalCopyModeKey(ws, p, tab, v, e, name)
+	if v := c.termView(paneID); v.isActive() {
+		c.handleTerminalCopyModeKey(ws, p, tab, v, e, name)
 		return
 	}
 
@@ -523,8 +535,8 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 		return
 	}
 	for _, id := range vs.LeafIDs {
-		tp := a.workspaceQueryPort().WorkspacePane(ws, id)
-		if tp == nil || tp.Kind != core.PaneTerminal {
+		tp := paneQueryPort(a).WorkspacePane(ws, id)
+		if tp == nil {
 			continue
 		}
 		if tt := paneTerminalPort(tp); tt != nil && !tt.IsDead() {
@@ -535,7 +547,8 @@ func (a *App) handleTerminalKey(e *tcell.EventKey, name string) {
 	}
 }
 
-func (a *App) anyWindowFocused() bool {
+func (ctrl *termController) anyWindowFocused() bool {
+	a := ctrl.a
 	if a.mirror != nil {
 		if len(a.mirror.clients) == 0 {
 			return false
@@ -553,11 +566,12 @@ func (a *App) anyWindowFocused() bool {
 // syncTerminalFocus delivers DEC ?1004 Focus/Blur notifications whenever focus
 // moves into or out of a live terminal session (pane switch, modal open/close,
 // terminal tab switch, or outer terminal window focus change).
-func (a *App) syncTerminalFocus() {
+func (c *termController) syncTerminalFocus() {
+	a := c.a
 	var desiredTab TerminalTabPort
 	var desiredSess any
-	if a.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && a.workspaceQueryPort() != nil {
-		if p := a.workspaceQueryPort().ViewSnapshotFor(0, 0).ActivePane; p != nil && p.Kind == core.PaneTerminal {
+	if c.anyWindowFocused() && a.focus == FocusTerminal && a.modal == nil && viewSnapPort(a) != nil {
+		if p := viewSnapPort(a).ViewSnapshotFor(0, 0).ActivePane; p != nil {
 			if tab := paneTerminalPort(p); tab != nil {
 				if tok := tab.LiveSessionToken(); tok != nil {
 					desiredTab = tab

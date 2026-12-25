@@ -117,7 +117,8 @@ func fitMemberModel(model string, maxW int, ascii bool) string {
 	return fitLabelASCII(model, maxW, ascii)
 }
 
-func (a *App) memberEffortBadge(m groupMemberRow, base tcell.Style, compact bool) (string, tcell.Style) {
+func (c *groupController) memberEffortBadge(m groupMemberRow, base tcell.Style, compact bool) (string, tcell.Style) {
+	a := c.a
 	effort := strings.ToLower(m.effectiveEffort())
 	if effort == "" {
 		if _, levels := core.GroupLaunchOptions(m.AgentID); len(levels) > 0 && !compact {
@@ -189,7 +190,8 @@ func countVisibleGroupMembers(rows []groupMemberRow) int {
 	return n
 }
 
-func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, visibleCount int) bool {
+func (c *groupController) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, visibleCount int) bool {
+	a := c.a
 	waking := a.groupWaking[groupID]
 	showWake := offlineCount > 0 || waking
 	showHide := visibleCount > 0
@@ -229,7 +231,7 @@ func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, vis
 		st := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 		a.fill(r, st)
 		a.put(x+1, y, max(0, w-2), a.fit(wakeLabel(true), max(0, w-2)), st)
-		a.registerClick(r, func() { a.wakeGroupMembers(groupID, nil) })
+		a.registerClick(r, func() { c.wakeGroupMembers(groupID, nil) })
 		return true
 	}
 	if showHide && !showWake {
@@ -237,7 +239,7 @@ func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, vis
 		st := a.styles.Raised.Foreground(a.palette.Info).Bold(true)
 		a.fill(r, st)
 		a.put(x+1, y, max(0, w-2), a.fit(hideLabel(true), max(0, w-2)), st)
-		a.registerClick(r, func() { a.hideGroupMembers(groupID, nil) })
+		a.registerClick(r, func() { c.hideGroupMembers(groupID, nil) })
 		return true
 	}
 
@@ -248,7 +250,7 @@ func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, vis
 		st := a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 		a.fill(r, st)
 		a.put(x, y, w, a.fit(wakeLabel(false), w), st)
-		a.registerClick(r, func() { a.wakeGroupMembers(groupID, nil) })
+		a.registerClick(r, func() { c.wakeGroupMembers(groupID, nil) })
 		return true
 	}
 	leftW := (w - 1) / 2
@@ -269,12 +271,13 @@ func (a *App) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, vis
 	a.fill(rightR, hideSt)
 	a.put(leftR.X, y, leftR.W, a.fit(wLbl, leftR.W), wakeSt)
 	a.put(rightR.X, y, rightR.W, a.fit(hLbl, rightR.W), hideSt)
-	a.registerClick(leftR, func() { a.wakeGroupMembers(groupID, nil) })
-	a.registerClick(rightR, func() { a.hideGroupMembers(groupID, nil) })
+	a.registerClick(leftR, func() { c.wakeGroupMembers(groupID, nil) })
+	a.registerClick(rightR, func() { c.hideGroupMembers(groupID, nil) })
 	return true
 }
 
-func (a *App) openGroupMembers(id string) {
+func (c *groupController) openGroupMembers(id string) {
+	a := c.a
 	mp, err := requireGroupMemberPort(a.groupMemberPort())
 	if err != nil {
 		a.Toast(err.Error())
@@ -314,21 +317,21 @@ func (a *App) openGroupMembers(id string) {
 		}
 		var buttons []modalButton
 		if m.PaneRef != "" && m.Status != "offline" {
-			buttons = append(buttons, modalButton{label: "Open", action: func() { a.jumpToGroupMember(m.Member) }})
+			buttons = append(buttons, modalButton{label: "Open", action: func() { c.jumpToGroupMember(m.Member) }})
 			if !m.Hidden {
-				buttons = append(buttons, modalButton{label: "Hide", action: func() { a.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), id) }})
+				buttons = append(buttons, modalButton{label: "Hide", action: func() { c.hideGroupSession(a.workspaceQueryPort().WorkerPaneID(m.PaneUID), id) }})
 			}
 		} else {
-			buttons = append(buttons, modalButton{label: "Reopen", action: func() { a.reopenGroupMember(m.Member, true) }})
+			buttons = append(buttons, modalButton{label: "Reopen", action: func() { c.reopenGroupMember(m.Member, true) }})
 		}
-		buttons = append(buttons, modalButton{label: "Edit", action: func() { a.editGroupMember(m.Member) }}, modalButton{label: "Remove", danger: true, action: func() { a.confirmRemoveGroupTarget(id, m.Member) }})
+		buttons = append(buttons, modalButton{label: "Edit", action: func() { c.editGroupMember(m.Member) }}, modalButton{label: "Remove", danger: true, action: func() { a.modalCtrl.confirmRemoveGroupTarget(id, m.Member) }})
 		items = append(items, ModalItem{
 			buttons: buttons, Label: "@" + m.Alias, Detail: detail,
 			Badge: status, Value: m.Alias + " " + detail + " " + status,
-			Action: func() { a.openGroupMemberMenu(core.Rect{}, id, m.Member) },
+			Action: func() { a.modalCtrl.openGroupMemberMenu(core.Rect{}, id, m.Member) },
 		})
 	}
-	items = append(items, ModalItem{Label: "+ Add", Action: func() { a.openGroupAddMemberModal(id) }})
+	items = append(items, ModalItem{Label: "+ Add", Action: func() { a.modalCtrl.openGroupAddMemberModal(id) }})
 	hintParts := []string{"Enter actions"}
 	if offlineCount > 0 {
 		hintParts = append(hintParts, fmt.Sprintf("Ctrl+W wake (%d)", offlineCount))
@@ -338,36 +341,37 @@ func (a *App) openGroupMembers(id string) {
 	}
 	hintParts = append(hintParts, "Ctrl+N add", "Esc close")
 	hint := strings.Join(hintParts, "   ")
-	a.openModal(&Modal{mouseSelect: true, Wide: true, Title: fmt.Sprintf("%s (%d)", title, len(members)), Filterable: true, Items: items,
+	a.modalCtrl.openModal(&Modal{mouseSelect: true, Wide: true, Title: fmt.Sprintf("%s (%d)", title, len(members)), Filterable: true, Items: items,
 		Placeholder: "Find by name, role, model or status", Hint: hint,
 		OnKey: func(_ *tcell.EventKey, name string) bool {
 			if name == "ctrl+n" {
-				a.openGroupAddMemberModal(id)
+				a.modalCtrl.openGroupAddMemberModal(id)
 				return true
 			}
 			if name == "ctrl+w" && offlineCount > 0 {
-				a.dismissAllModals()
-				a.wakeGroupMembers(id, nil)
+				a.modalCtrl.dismissAllModals()
+				c.wakeGroupMembers(id, nil)
 				return true
 			}
 			if name == "ctrl+h" && visibleCount > 0 {
-				a.dismissAllModals()
-				a.hideGroupMembers(id, nil)
+				a.modalCtrl.dismissAllModals()
+				c.hideGroupMembers(id, nil)
 				return true
 			}
 			return false
 		}})
 }
 
-func (a *App) groupMemberHit(r core.Rect, id string, m group.Member) {
+func (c *groupController) groupMemberHit(r core.Rect, id string, m group.Member) {
+	a := c.a
 	if r.W <= 0 || r.H <= 0 {
 		return
 	}
-	a.registerClick(r, func() { a.jumpToGroupMember(m) })
-	a.registerRightClick(r, func() { a.openGroupMemberMenu(r, id, m) })
+	a.registerClick(r, func() { c.jumpToGroupMember(m) })
+	a.registerRightClick(r, func() { a.modalCtrl.openGroupMemberMenu(r, id, m) })
 }
 
-func (a *App) filterGroupMembers(rows []groupMemberRow, query string) []groupMemberRow {
+func (c *groupController) filterGroupMembers(rows []groupMemberRow, query string) []groupMemberRow {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return rows
@@ -395,15 +399,16 @@ func (a *App) filterGroupMembers(rows []groupMemberRow, query string) []groupMem
 	return out
 }
 
-func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, rows []groupMemberRow, focused bool) {
+func (c *groupController) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, rows []groupMemberRow, focused bool) {
+	a := c.a
 	if l.activity.H > 0 {
-		a.drawGroupActivity(l.activity, g.ID, rows)
+		c.drawGroupActivity(l.activity, g.ID, rows)
 	}
 	r := l.members
 	if r.H == 0 {
 		return
 	}
-	openManage := func() { a.openGroupManage(v) }
+	openManage := func() { c.openGroupManage(v) }
 	actionsY := r.Y + r.H - 1
 	button := func(x, y, maxX int, label string, style tcell.Style, fn func()) int {
 		if x >= maxX {
@@ -423,7 +428,7 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 		if r.W < 35 {
 			label = "Members"
 		}
-		x = button(x, r.Y, end, label, a.styles.Base.Bold(true), func() { a.openGroupMembers(g.ID) }) + 2
+		x = button(x, r.Y, end, label, a.styles.Base.Bold(true), func() { c.openGroupMembers(g.ID) }) + 2
 		const actionsWidth = len("+ Add  Policy  Switch")
 		actX := max(x, end-actionsWidth)
 		if offline := countOfflineGroupMembers(rows); offline > 0 || a.groupWaking[g.ID] {
@@ -438,13 +443,13 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 				}
 			}
 			if x+displayWidth(wLabel)+2 <= actX {
-				x = button(x, r.Y, actX-2, wLabel, a.styles.Accent.Bold(true), func() { a.wakeGroupMembers(g.ID, nil) }) + 2
+				x = button(x, r.Y, actX-2, wLabel, a.styles.Accent.Bold(true), func() { c.wakeGroupMembers(g.ID, nil) }) + 2
 			}
 		}
 		if visible := countVisibleGroupMembers(rows); visible > 0 {
 			hLabel := fmt.Sprintf("Hide %d", visible)
 			if x+displayWidth(hLabel)+2 <= actX {
-				x = button(x, r.Y, actX-2, hLabel, a.styles.Info.Bold(true), func() { a.hideGroupMembers(g.ID, nil) }) + 2
+				x = button(x, r.Y, actX-2, hLabel, a.styles.Info.Bold(true), func() { c.hideGroupMembers(g.ID, nil) }) + 2
 			}
 		}
 		x = max(x, actX)
@@ -453,9 +458,9 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 			style tcell.Style
 			fn    func()
 		}{
-			{"+ Add", a.styles.Accent.Bold(true), func() { a.openGroupAddMemberModal(g.ID) }},
-			{"Policy", a.styles.Muted, func() { a.openGroupPolicyModal(g.ID) }},
-			{"Switch", a.styles.Muted, func() { a.openGroupSwitcherModal(v.paneID) }},
+			{"+ Add", a.styles.Accent.Bold(true), func() { a.modalCtrl.openGroupAddMemberModal(g.ID) }},
+			{"Policy", a.styles.Muted, func() { a.modalCtrl.openGroupPolicyModal(g.ID) }},
+			{"Switch", a.styles.Muted, func() { a.modalCtrl.openGroupSwitcherModal(v.paneID) }},
 		} {
 			if x+displayWidth(act.label) > end {
 				break
@@ -566,9 +571,9 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 		style tcell.Style
 		fn    func()
 	}{
-		{"+ Add", a.styles.Surface.Foreground(a.palette.Accent).Bold(true), func() { a.openGroupAddMemberModal(g.ID) }},
-		{"Policy", a.styles.Surface.Foreground(a.palette.Muted), func() { a.openGroupPolicyModal(g.ID) }},
-		{"Switch", a.styles.Surface.Foreground(a.palette.Muted), func() { a.openGroupSwitcherModal(v.paneID) }},
+		{"+ Add", a.styles.Surface.Foreground(a.palette.Accent).Bold(true), func() { a.modalCtrl.openGroupAddMemberModal(g.ID) }},
+		{"Policy", a.styles.Surface.Foreground(a.palette.Muted), func() { a.modalCtrl.openGroupPolicyModal(g.ID) }},
+		{"Switch", a.styles.Surface.Foreground(a.palette.Muted), func() { a.modalCtrl.openGroupSwitcherModal(v.paneID) }},
 	}
 	totalActW := 0
 	for i, act := range actions {
@@ -590,7 +595,7 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 	}
 
 	if activeTab == groupRailTabManage {
-		a.drawGroupManageTab(r, v, g, rows, focused)
+		c.drawGroupManageTab(r, v, g, rows, focused)
 		return
 	}
 
@@ -601,7 +606,7 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 		return
 	}
 	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || a.groupWaking[g.ID]) && listH >= 4 {
-		if a.drawGroupBulkBanner(r.X+1, listTop, r.W-1, g.ID, offline, visible) {
+		if c.drawGroupBulkBanner(r.X+1, listTop, r.W-1, g.ID, offline, visible) {
 			listTop++
 			listH--
 		}
@@ -610,7 +615,7 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 		msgY := listTop + max(0, (listH-2)/3)
 		a.put(r.X+2, msgY, r.W-3, a.fit("No agents yet", r.W-3), a.styles.Muted)
 		if msgY+1 < listTop+listH {
-			button(r.X+2, msgY+1, r.X+r.W-1, "+ Add or /add", a.styles.Accent, func() { a.openGroupAddMemberModal(g.ID) })
+			button(r.X+2, msgY+1, r.X+r.W-1, "+ Add or /add", a.styles.Accent, func() { a.modalCtrl.openGroupAddMemberModal(g.ID) })
 		}
 		return
 	}
@@ -664,7 +669,7 @@ func (a *App) drawGroupMembers(l groupLayout, v *groupPaneView, g group.Group, r
 			break
 		}
 		visibleCards++
-		a.drawGroupMemberCard(r.X+1, y, cardFillW, cardW, cardH, listTop, clipBottom, g.ID, m)
+		c.drawGroupMemberCard(r.X+1, y, cardFillW, cardW, cardH, listTop, clipBottom, g.ID, m)
 	}
 
 	if overflow {

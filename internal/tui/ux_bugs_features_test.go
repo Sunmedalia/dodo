@@ -303,7 +303,7 @@ func TestSidebarShowPanesAndDetectedAgentRenderingAndTabRename(t *testing.T) {
 	}
 
 	// Rename active tab via modal: pre-filled with select-all; typing replaces cleanly.
-	app.openRenameTabModal()
+	app.modalCtrl.openRenameTabModal()
 	if app.modal == nil || app.modal.Title != "Rename Tab" {
 		t.Fatalf("expected Rename Tab modal, got %+v", app.modal)
 	}
@@ -346,7 +346,7 @@ func TestUniformBordersPaneTagsAndInboxStableIDSelection(t *testing.T) {
 		t.Fatalf("expected pane headers without positional [1a]/[1b] prefixes:\n%s", txt)
 	}
 	// Verify Jump to Pane modal filters by canonical pane ref (Badge).
-	app.openJumpPaneModal()
+	app.modalCtrl.openJumpPaneModal()
 	if app.modal == nil {
 		t.Fatal("expected Jump to Pane modal to open")
 	}
@@ -355,7 +355,7 @@ func TestUniformBordersPaneTagsAndInboxStableIDSelection(t *testing.T) {
 	if len(app.modal.Visible) != 1 || app.modal.Visible[0].Badge != "w1:t1:p2" {
 		t.Fatalf("expected Jump to Pane filter on w1:t1:p2 to match single pane, got %+v", app.modal.Visible)
 	}
-	app.dismissAllModals()
+	app.modalCtrl.dismissAllModals()
 	// Verify no thick heavy vertical border character '┃' is used on pane borders.
 	rects, _ := app.curView.Layout.Layout(app.canvasRect, 0)
 	for _, r := range rects {
@@ -368,7 +368,7 @@ func TestUniformBordersPaneTagsAndInboxStableIDSelection(t *testing.T) {
 	// Inbox stable ID-based selection: selecting M001 stays on M001 when M003 arrives.
 	m1 := app.mgr.PostInbox(inbox.Message{From: "claude", To: "human", Kind: "message", Title: "first msg", Body: "first msg"})
 	_ = app.mgr.PostInbox(inbox.Message{From: "codex", To: "human", Kind: "message", Title: "second msg", Body: "second msg"})
-	app.openInboxPane()
+	app.inboxCtrl.openInboxPane()
 	app.Draw()
 	p := app.mgr.ActiveWorkspace().ActivePane()
 	v := app.inboxView(p.ID)
@@ -586,7 +586,7 @@ func TestPRReviewPass1TUIHardening(t *testing.T) {
 	app.mgr.RenameWorkspaceTabIn(ws1.ID, 1, "MyWorkTab")
 	app.mgr.SwitchWorkspaceTab(ws1.ID, 1)
 	app.Draw()
-	app.openRenameTabModal()
+	app.modalCtrl.openRenameTabModal()
 	if app.modal == nil || app.modal.Input != "MyWorkTab" {
 		t.Fatalf("expected openRenameTabModal to pre-fill 'MyWorkTab', got %+v", app.modal)
 	}
@@ -704,13 +704,13 @@ func TestCollapsedPasteEditorEditUndoUnwrapAndGroup(t *testing.T) {
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
 
 	// Verify PaneGroup composer also supports Alt+E paste chunk editing.
-	app.openGroupPane()
+	app.groupCtrl.openGroupPane()
 	app.Draw()
 	gp := app.mgr.ActiveWorkspace().ActivePane()
 	if gp == nil || gp.Kind != core.PaneGroup {
 		t.Fatal("expected group pane")
 	}
-	gv := app.groupView(gp.ID)
+	gv := app.groupCtrl.groupView(gp.ID)
 	app.focus = FocusGroupInput
 	sendPasteSequence(app, orig)
 	app.HandleEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
@@ -810,11 +810,11 @@ func TestApplyVerifyPreferenceReportsProjectOverrideAndUpdatesSession(t *testing
 	app.cfg = loaded
 	app.mgr.UpdateConfig(loaded)
 
-	ag := app.activeAgent()
+	ag := app.modalCtrl.activeAgent()
 	if ag == nil {
 		t.Fatal("expected active agent controller")
 	}
-	if !app.applyVerifyPreference(ag, "off") {
+	if !app.modalCtrl.applyVerifyPreference(ag, "off") {
 		t.Fatal("expected applyVerifyPreference(off) to succeed")
 	}
 	if got := ag.AutoVerify(); got != "off" {

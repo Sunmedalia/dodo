@@ -9,9 +9,10 @@ import (
 	"dodo/internal/config"
 )
 
-func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
+func (ctrl *settingsController) buildSkillsConfigItems(v *configPaneView) []configItem {
+	a := ctrl.a
 	if !v.skillsDone && !v.skillsLoading {
-		a.refreshConfigSkills(v)
+		ctrl.refreshConfigSkills(v)
 	}
 	sk := a.cfg.NativeAgent.Skills
 	disabledSet := map[string]bool{}
@@ -40,7 +41,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 					a.Toast("Save skills failed: " + err.Error())
 					return
 				}
-				a.refreshConfigSkills(v)
+				ctrl.refreshConfigSkills(v)
 				a.Toast("Disable compat dirs: " + boolBadge(next))
 			},
 		},
@@ -71,7 +72,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 							v.setEditError(err.Error())
 							return false
 						}
-						a.refreshConfigSkills(v)
+						ctrl.refreshConfigSkills(v)
 						a.Toast(fmt.Sprintf("Extra skill dirs: %d", len(dirs)))
 						return true
 					},
@@ -86,7 +87,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 			badge:      "Rescan",
 			badgeStyle: "muted",
 			action: func() {
-				a.refreshConfigSkills(v)
+				ctrl.refreshConfigSkills(v)
 				a.Toast(fmt.Sprintf("Discovered %d skill(s)", len(v.skills)))
 			},
 		},
@@ -128,7 +129,7 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 					a.Toast("Save skills failed: " + err.Error())
 					return
 				}
-				a.refreshConfigSkills(v)
+				ctrl.refreshConfigSkills(v)
 				a.Toast(fmt.Sprintf("Skill %s: %s", s.Name, boolBadge(!nextDisable)))
 			},
 		})
@@ -137,12 +138,13 @@ func (a *App) buildSkillsConfigItems(v *configPaneView) []configItem {
 }
 
 // buildStringMapItems renders a reusable key=value editor subpage (Headers / Env).
-func (a *App) buildStringMapItems(
+func (c *settingsController) buildStringMapItems(
 	v *configPaneView,
 	category, title, hint string,
 	cur map[string]string,
 	save func(next map[string]string) error,
 ) []configItem {
+	a := c.a
 	keys := make([]string, 0, len(cur))
 	for k := range cur {
 		keys = append(keys, k)

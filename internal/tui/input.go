@@ -149,7 +149,7 @@ func (a *App) HandleEvent(ev tcell.Event) bool {
 			dirty = true
 		}
 	}
-	a.syncTerminalFocus()
+	a.termUI.syncTerminalFocus()
 	return dirty
 }
 
@@ -295,13 +295,15 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		return
 	}
 	p := vs.ActivePane
-	if p == nil {
+	paneID := vs.ActivePaneID
+	if p == nil || paneID == 0 {
 		return
 	}
+	paneSum, _ := paneQueryPort(a).PaneSummary(paneID)
 
 	switch a.focus {
 	case FocusTerminal:
-		if p.Kind != core.PaneTerminal {
+		if paneSum.Kind != core.PaneTerminal {
 			return
 		}
 		tab := paneTerminalPort(p)
@@ -318,34 +320,34 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 
 	case FocusAgentInput, FocusAgentLog:
-		if p.Agent == nil {
+		if paneAgentPort(p) == nil {
 			return
 		}
 		a.focus = FocusAgentInput
-		v := a.agentView(p.ID)
+		v := a.agentView(paneID)
 		if v.histSearchActive {
 			if v.histSearchInput.Insert(text) {
 				v.histSearchIdx = 0
-				a.refreshHistorySearch(ws, v)
+				a.composerCtrl.refreshHistorySearch(ws, v)
 			}
 			return
 		}
-		if !a.tryAttachDraggedPaths(ws, v, text) {
+		if !a.composerCtrl.tryAttachDraggedPaths(ws, v, text) {
 			v.recordUndo(editKindOther)
 			v.insertPastedText(text)
 			v.histIdx = -1
 			v.desiredCol = -1
-			a.refreshAgentAutocomplete(ws, v)
+			a.agentCtrl.refreshAgentAutocomplete(ws, v)
 		}
 		if overflowed {
 			a.Toast("Large paste truncated at input limit")
 		}
 
 	case FocusDiff:
-		if p.Kind != core.PaneDiff {
+		if paneSum.Kind != core.PaneDiff {
 			return
 		}
-		v := a.diffView(p.ID)
+		v := a.diffView(paneID)
 		singleLine := strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
 		switch {
 		case v.tab == gitTabChanges && v.filterActive:
@@ -365,7 +367,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 
 	case FocusFiles:
-		v := a.filesView(p.ID)
+		v := a.filesView(paneID)
 		if v.filterMode {
 			v.filterInput.SyncFrom(v.filter)
 			if v.filterInput.Insert(text) {
@@ -380,7 +382,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		}
 
 	case FocusInbox:
-		v := a.inboxView(p.ID)
+		v := a.inboxView(paneID)
 		if v.composing {
 			v.composeEditor.SyncFrom(v.composeInput)
 			if v.composeEditor.Insert(text) {
@@ -398,7 +400,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 
 	case FocusGroupInput, FocusGroupLog:
 		a.focus = FocusGroupInput
-		v := a.groupView(p.ID)
+		v := a.groupCtrl.groupView(paneID)
 		if v.railTab == groupRailTabManage && v.railFilterFocus && v.railRect.H > 1 {
 			clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
 			if rs := []rune(clean); len(rs) > 0 {
@@ -411,7 +413,7 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		if v.histSearchActive {
 			if v.histSearchInput.Insert(text) {
 				v.histSearchIdx = 0
-				a.refreshHistorySearchFor(ws, &v.composerBuffer)
+				a.composerCtrl.refreshHistorySearchFor(ws, &v.composerBuffer)
 			}
 			break
 		}
@@ -419,13 +421,13 @@ func (a *App) handlePaste(raw string, overflowed bool) {
 		v.insertPastedText(text)
 		v.histIdx = -1
 		v.desiredCol = -1
-		a.updateGroupAutocomplete(ws, p, v)
+		a.groupCtrl.updateGroupAutocomplete(ws, p, v)
 		if overflowed {
 			a.Toast("Large paste truncated at input limit")
 		}
 
 	case FocusConfig:
-		v := a.configView(p.ID)
+		v := a.settingsCtrl.configView(paneID)
 		if v.edit != nil {
 			v.edit.input.SyncFrom(v.edit.value)
 			if v.edit.input.Insert(text) {
@@ -471,28 +473,32 @@ func (a *App) activePrefix() string {
 
 func (a *App) activePaneClaimsInlineCtrlP() bool {
 	vs := a.currentView()
-	if vs.WS == nil || vs.ActivePane == nil {
+	if vs.WS == nil || vs.ActivePaneID == 0 {
 		return false
 	}
-	p := vs.ActivePane
+	paneID := vs.ActivePaneID
+	sum, ok := paneQueryPort(a).PaneSummary(paneID)
+	if !ok {
+		return false
+	}
 	switch a.focus {
 	case FocusAgentInput:
-		if p.Kind == core.PaneAgent && a.agentView(p.ID).histSearchActive {
+		if sum.Kind == core.PaneAgent && a.agentView(paneID).histSearchActive {
 			return true
 		}
 	case FocusGroupInput:
-		if p.Kind == core.PaneGroup && a.groupView(p.ID).histSearchActive {
+		if sum.Kind == core.PaneGroup && a.groupCtrl.groupView(paneID).histSearchActive {
 			return true
 		}
 	case FocusConfig:
-		if p.Kind == core.PaneConfig {
-			if cur := a.configView(p.ID).current(); cur != nil && cur.filtering {
+		if sum.Kind == core.PaneConfig {
+			if cur := a.settingsCtrl.configView(paneID).current(); cur != nil && cur.filtering {
 				return true
 			}
 		}
 	case FocusInbox:
-		if p.Kind == core.PaneInbox {
-			if a.inboxView(p.ID).searching {
+		if sum.Kind == core.PaneInbox {
+			if a.inboxView(paneID).searching {
 				return true
 			}
 		}
@@ -551,13 +557,13 @@ func (a *App) handleKey(e *tcell.EventKey) {
 	if a.formModal != nil {
 		a.setClientPrefix("")
 		a.setClientLockedPending(nil)
-		a.handleFormModalKey(e, name)
+		a.gitCtrl.handleFormModalKey(e, name)
 		return
 	}
 	if a.modal != nil {
 		a.setClientPrefix("")
 		a.setClientLockedPending(nil)
-		a.handleModalKey(e, name)
+		a.modalCtrl.handleModalKey(e, name)
 		return
 	}
 
@@ -602,9 +608,9 @@ func (a *App) handleKey(e *tcell.EventKey) {
 			a.setClientPrefix("")
 			a.setClientLockedPending(nil)
 			for _, pe := range pending {
-				a.handleTerminalKey(pe, normalizeKey(pe))
+				a.termUI.handleTerminalKey(pe, normalizeKey(pe))
 			}
-			a.handleTerminalKey(e, name)
+			a.termUI.handleTerminalKey(e, name)
 			return
 		}
 		if node := router.lockedRoot.lookup([]string{name}); node != nil {
@@ -618,7 +624,7 @@ func (a *App) handleKey(e *tcell.EventKey) {
 				return
 			}
 		}
-		a.handleTerminalKey(e, name)
+		a.termUI.handleTerminalKey(e, name)
 		return
 	}
 
@@ -684,18 +690,18 @@ func (a *App) handleKey(e *tcell.EventKey) {
 	case FocusSidebar:
 		a.handleSidebarKey(e, name)
 	case FocusAgentInput, FocusAgentLog:
-		a.handleAgentKey(e, name)
+		a.agentCtrl.handleAgentKey(e, name)
 	case FocusTerminal:
-		a.handleTerminalKey(e, name)
+		a.termUI.handleTerminalKey(e, name)
 	case FocusDiff:
-		a.handleDiffKey(e, name)
+		a.diffCtrl.handleDiffKey(e, name)
 	case FocusFiles:
-		a.handleFilesKey(e, name)
+		a.filesCtrl.handleFilesKey(e, name)
 	case FocusConfig:
-		a.handleConfigKey(e, name)
+		a.settingsCtrl.handleConfigKey(e, name)
 	case FocusInbox:
-		a.handleInboxKey(e, name)
+		a.inboxCtrl.handleInboxKey(e, name)
 	case FocusGroupInput, FocusGroupLog:
-		a.handleGroupKey(e, name)
+		a.groupCtrl.handleGroupKey(e, name)
 	}
 }

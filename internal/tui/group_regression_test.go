@@ -9,8 +9,8 @@ import (
 
 func TestGroupSwitchGroupDraft(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
-	v := a.groupView(m.ActiveWorkspace().ActivePane().ID)
+	a.groupCtrl.openGroupPane()
+	v := a.groupCtrl.groupView(m.ActiveWorkspace().ActivePane().ID)
 	v.input = []rune("first group only")
 	v.cursor = len(v.input)
 	e, _ := m.GroupEngine()
@@ -18,12 +18,12 @@ func TestGroupSwitchGroupDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.openGroupPaneWithID(g.ID)
-	v2 := a.groupView(m.ActiveWorkspace().ActivePane().ID)
+	a.groupCtrl.openGroupPaneWithID(g.ID)
+	v2 := a.groupCtrl.groupView(m.ActiveWorkspace().ActivePane().ID)
 	if len(v2.input) > 0 {
 		t.Errorf("draft visible in group %s: %q", g.Name, string(v2.input))
 	}
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	if v2.groupID != g.ID {
 		t.Error("reopened group pane reset to default group")
 	}
@@ -31,23 +31,23 @@ func TestGroupSwitchGroupDraft(t *testing.T) {
 
 func TestGroupRoundFocusAndDecision(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := m.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := m.GroupEngine()
 	for _, body := range []string{"first", "second"} {
 		if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: body}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	a.handleGroupSlashCmd(p, v, "/round", "1")
-	a.handleGroupSlashCmd(p, v, "/decision", "chosen")
-	_, _, _, msgs, err := a.resolvePaneGroup(p, v)
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/round", "1")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/decision", "chosen")
+	_, _, _, msgs, err := a.groupCtrl.resolvePaneGroup(p, v)
 	if err != nil || len(msgs) != 2 || msgs[1].Intent != "decision" || msgs[1].RoundSeq != 1 {
 		t.Fatal(msgs, err)
 	}
-	a.handleGroupSlashCmd(p, v, "/round", "all")
-	_, _, _, msgs, err = a.resolvePaneGroup(p, v)
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/round", "all")
+	_, _, _, msgs, err = a.groupCtrl.resolvePaneGroup(p, v)
 	if err != nil || len(msgs) != 3 {
 		t.Fatal(msgs, err)
 	}
@@ -55,9 +55,9 @@ func TestGroupRoundFocusAndDecision(t *testing.T) {
 
 func TestGroupTaskRequiresConfirmation(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := m.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := m.GroupEngine()
 	if _, err := e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_alice"}, false); err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestGroupTaskRequiresConfirmation(t *testing.T) {
 	if _, err := e.PostMessage(group.PostInput{GroupRef: v.groupID, Body: "earlier discussion"}); err != nil {
 		t.Fatal(err)
 	}
-	a.handleGroupSlashCmd(p, v, "/task", "@alice add coverage")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/task", "@alice add coverage")
 	if a.modal == nil || !a.modal.Confirm {
 		t.Fatal("missing task confirmation")
 	}
@@ -77,9 +77,9 @@ func TestGroupTaskRequiresConfirmation(t *testing.T) {
 
 func TestGroupTaskOptionalDecisionConfirmation(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := m.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := m.GroupEngine()
 	if _, err := e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_alice"}, false); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestGroupTaskOptionalDecisionConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.handleGroupSlashCmd(p, v, "/task", "@alice add coverage")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/task", "@alice add coverage")
 	if a.modal == nil || !a.modal.Confirm {
 		t.Fatal("missing task confirmation")
 	}
@@ -140,9 +140,9 @@ func TestGroupTaskOptionalDecisionConfirmation(t *testing.T) {
 
 func TestGroupRetryConfirmation(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := m.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	e, _ := m.GroupEngine()
 	if _, err := e.Store().AddMember(group.Member{GroupID: v.groupID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_alice"}, false); err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestGroupRetryConfirmation(t *testing.T) {
 	if _, _, err := stub.MarkDispatchStatus(r.Dispatches[0].ID, group.DispatchTimeout, "timeout"); err != nil {
 		t.Fatal(err)
 	}
-	a.handleGroupSlashCmd(p, v, "/retry", "@alice")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/retry", "@alice")
 	if a.modal == nil || !a.modal.Confirm || !strings.Contains(strings.Join(a.modal.BodyLines, " "), "@alice review") {
 		t.Fatal("expected retry confirmation")
 	}
@@ -166,9 +166,9 @@ func TestGroupRetryConfirmation(t *testing.T) {
 
 func TestGroupFocusedStop(t *testing.T) {
 	a, m := newTestGroupApp(t)
-	a.openGroupPane()
+	a.groupCtrl.openGroupPane()
 	p := m.ActiveWorkspace().ActivePane()
-	v := a.groupView(p.ID)
+	v := a.groupCtrl.groupView(p.ID)
 	live, err := m.GroupEngine()
 	if err != nil {
 		t.Fatal(err)
@@ -186,12 +186,12 @@ func TestGroupFocusedStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.handleGroupSlashCmd(p, v, "/round", first.Message.Code)
-	_, _, active, _, err := a.resolvePaneGroup(p, v)
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/round", first.Message.Code)
+	_, _, active, _, err := a.groupCtrl.resolvePaneGroup(p, v)
 	if err != nil || len(active) != 1 {
 		t.Fatal(err, active)
 	}
-	a.handleGroupSlashCmd(p, v, "/stop", "@alice")
+	a.groupCtrl.handleGroupSlashCmd(p, v, "/stop", "@alice")
 	other, err := e.Store().GetDispatch(second.Dispatches[0].ID)
 	if err != nil {
 		t.Fatal(err)
