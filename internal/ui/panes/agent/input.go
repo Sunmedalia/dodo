@@ -95,6 +95,13 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 	case "tab", "shift+tab":
 		return m.cycleModeCmd()
 
+	case "ctrl+g":
+		if text, ok := m.composer.Submit(); ok {
+			m.closeComposerPopups()
+			return m.submitComposerTextWithMode(text, true, ctx)
+		}
+		return nil
+
 	case "ctrl+c":
 		if m.turnActive {
 			m.setNotice("Cancelling…", kit.ToneWarning, ctx)
@@ -190,6 +197,18 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 		m.composerFocused = true
 		m.composer.Focused = true
 		return nil
+	case "y":
+		m.copySelectedTranscriptItem(ctx)
+		return nil
+	case "Y", "shift+y":
+		m.copyLatestCodeBlock(ctx)
+		return nil
+	case "{":
+		m.jumpReplyOrCodeBlock(-1)
+		return nil
+	case "}":
+		m.jumpReplyOrCodeBlock(1)
+		return nil
 	case "ctrl+c":
 		if m.turnActive {
 			m.setNotice("Cancelling…", kit.ToneWarning, ctx)
@@ -208,5 +227,85 @@ func (m *Model) selectNearestCollapsible() {
 	}
 	if len(m.items) > 0 {
 		m.selectedItem = len(m.items) - 1
+	}
+}
+
+func (m *Model) copySelectedTranscriptItem(ctx pane.Context) {
+	if len(m.items) == 0 {
+		return
+	}
+	idx := m.selectedItem
+	if idx < 0 || idx >= len(m.items) {
+		idx = len(m.items) - 1
+	}
+	it := m.items[idx]
+	text := it.Text
+	if text == "" {
+		text = it.Detail
+	}
+	if text == "" {
+		text = it.Summary
+	}
+	if text == "" {
+		return
+	}
+	if ctx.CopyText != nil {
+		ctx.CopyText(text)
+	}
+	m.setNotice("Copied transcript item", kit.ToneSuccess, ctx)
+}
+
+func (m *Model) copyLatestCodeBlock(ctx pane.Context) {
+	if len(m.items) == 0 {
+		return
+	}
+	start := m.selectedItem
+	if start < 0 || start >= len(m.items) {
+		start = len(m.items) - 1
+	}
+	for i := start; i >= 0; i-- {
+		blocks := extractMarkdownCodeBlocks(m.items[i].Text)
+		if len(blocks) > 0 {
+			code := blocks[len(blocks)-1]
+			if ctx.CopyText != nil {
+				ctx.CopyText(code)
+			}
+			m.setNotice("Copied code block", kit.ToneSuccess, ctx)
+			return
+		}
+	}
+	for i := len(m.items) - 1; i > start; i-- {
+		blocks := extractMarkdownCodeBlocks(m.items[i].Text)
+		if len(blocks) > 0 {
+			code := blocks[len(blocks)-1]
+			if ctx.CopyText != nil {
+				ctx.CopyText(code)
+			}
+			m.setNotice("Copied code block", kit.ToneSuccess, ctx)
+			return
+		}
+	}
+	m.setNotice("No code block in transcript", kit.ToneNeutral, ctx)
+}
+
+func (m *Model) jumpReplyOrCodeBlock(dir int) {
+	if len(m.items) == 0 || dir == 0 {
+		return
+	}
+	cur := m.selectedItem
+	if cur < 0 {
+		if dir < 0 {
+			cur = len(m.items)
+		} else {
+			cur = -1
+		}
+	}
+	for i := cur + dir; i >= 0 && i < len(m.items); i += dir {
+		it := m.items[i]
+		if it.Kind == "assistant" || len(extractMarkdownCodeBlocks(it.Text)) > 0 {
+			m.selectedItem = i
+			m.ensureItemVisible(i)
+			return
+		}
 	}
 }

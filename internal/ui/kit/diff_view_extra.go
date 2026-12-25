@@ -1,0 +1,415 @@
+package kit
+
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"dodo/internal/core/layout"
+	"dodo/internal/syntax"
+	"dodo/internal/tui/color"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/theme"
+	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
+)
+
+// DiffHunkAction is attached to HitTarget.Data on inline hunk action buttons
+// and hunk header rows when DiffView.ShowHunkActions is enabled.
+type DiffHunkAction struct {
+	DiffViewID string
+	HunkIndex  int
+	Action     string // "accept_hunk" | "reject_hunk" | "select_hunk"
+}
+
+// ToggleWrap toggles soft line wrapping in Unified diff mode and returns the new state.
+func (dv *DiffView) ToggleWrap() bool {
+	if dv == nil {
+		return false
+	}
+	dv.WrapLines = !dv.WrapLines
+	if dv.WrapLines {
+		dv.ScrollX = 0
+	}
+	dv.clampScroll(dv.effectiveViewH())
+	return dv.WrapLines
+}
+
+// SelectHunk activates 0-based hunkIdx and scrolls it into view.
+func (dv *DiffView) SelectHunk(hunkIdx int) bool {
+	if dv == nil {
+		return false
+	}
+	hunks := dv.activeHunks()
+	if hunkIdx < 0 || hunkIdx >= len(hunks) {
+		return false
+	}
+	dv.currentHunk = hunkIdx
+	dv.ScrollY = hunks[hunkIdx]
+	dv.clampScroll(dv.effectiveViewH())
+	return true
+}
+
+// CurrentHunkLine returns the 1-based new-file starting line number of the active
+// hunk (or old-file line if deleted), or 1 when unavailable.
+func (dv *DiffView) CurrentHunkLine() int {
+	if dv == nil || len(dv.unifiedHunks) == 0 {
+		return 1
+	}
+	hIdx := dv.CurrentHunk()
+	if hIdx < 0 || hIdx >= len(dv.unifiedHunks) {
+		hIdx = 0
+	}
+	rowIdx := dv.unifiedHunks[hIdx]
+	if rowIdx >= 0 && rowIdx < len(dv.unified) {
+		if oldStart, newStart, ok := parseHunkHeader(dv.unified[rowIdx].Text); ok {
+			if newStart > 0 {
+				return newStart
+			}
+			if oldStart > 0 {
+				return oldStart
+			}
+		}
+	}
+	return 1
+}
+
+// computeIntralineDiffs annotates paired deletion/addition lines with exact
+// changed byte intervals [ChangedStart, ChangedEnd) for word/intraline emphasis.
+func computeIntralineDiffs(lines []DiffLine) {
+	i := 0
+	for i < len(lines) {
+		if lines[i].Kind != DiffLineDel {
+			i++
+			continue
+		}
+		delStart := i
+		for i < len(lines) && lines[i].Kind == DiffLineDel {
+			i++
+		}
+		addStart := i
+		for i < len(lines) && lines[i].Kind == DiffLineAdd {
+			i++
+		}
+		nPairs := min(addStart-delStart, i-addStart)
+		for k := 0; k < nPairs; k++ {
+			a := &lines[delStart+k]
+			b := &lines[addStart+k]
+			if a.Text == b.Text || a.Text == "" || b.Text == "" {
+				continue
+			}
+			ds, de, as, ae := commonPrefixSuffixDiff(a.Text, b.Text)
+			// Only highlight intraline spans when the paired lines share meaningful context.
+			commonLen := ds + (len(a.Text) - de)
+			maxLen := max(len(a.Text), len(b.Text))
+			if maxLen > 0 && commonLen*4 >= maxLen {
+				a.ChangedStart, a.ChangedEnd = ds, de
+				b.ChangedStart, b.ChangedEnd = as, ae
+			}
+		}
+	}
+}
+
+func commonPrefixSuffixDiff(a, b string) (aStart, aEnd, bStart, bEnd int) {
+	// Advance by full UTF-8 runes from the front.
+	p := 0
+	for p < len(a) && p < len(b) {
+		ra, sa := utf8.DecodeRuneInString(a[p:])
+		rb, sb := utf8.DecodeRuneInString(b[p:])
+		if ra != rb || sa != sb {
+			break
+		}
+		p += sa
+	}
+	// Walk backwards by full UTF-8 runes from the end without overlapping prefix.
+	aEnd = len(a)
+	bEnd = len(b)
+	for aEnd > p && bEnd > p {
+		ra, sa := utf8.DecodeLastRuneInString(a[p:aEnd])
+		rb, sb := utf8.DecodeLastRuneInString(b[p:bEnd])
+		if ra != rb || sa != sb {
+			break
+		}
+		aEnd -= sa
+		bEnd -= sb
+	}
+	return p, aEnd, p, bEnd
+}
+
+func diffStrongStyle(kind DiffLineKind, th theme.Theme) tcell.Style {
+	switch kind {
+	case DiffLineAdd:
+		bg := color.MixOKLab(th.DiffAddBG, th.Success, 0.30)
+		fg := color.EnsureContrastOKLab(th.TextPrimary, bg, 4.5)
+		return tcell.StyleDefault.Foreground(fg).Background(bg).Bold(true)
+	case DiffLineDel:
+		bg := color.MixOKLab(th.DiffDelBG, th.Error, 0.30)
+		fg := color.EnsureContrastOKLab(th.TextPrimary, bg, 4.5)
+		return tcell.StyleDefault.Foreground(fg).Background(bg).Bold(true)
+	default:
+		return th.BaseStyle()
+	}
+}
+
+func (dv *DiffView) hunkIndexAtRow(rowIdx int) int {
+	hunks := dv.activeHunks()
+	for i, r := range hunks {
+		if r == rowIdx {
+			return i
+		}
+	}
+	return -1
+}
+
+func (dv *DiffView) renderHunkHeader(
+	c *render.Canvas,
+	hm *render.HitMap,
+	rect layout.Rect,
+	rowIdx int,
+	text string,
+	matches []lineSearchSpan,
+	th theme.Theme,
+) {
+	hunkIdx := dv.hunkIndexAtRow(rowIdx)
+	active := hunkIdx >= 0 && hunkIdx == dv.CurrentHunk()
+
+	st := th.DiffHunkStyle()
+	if active && dv.ShowHunkActions {
+		st = tcell.StyleDefault.Foreground(th.Accent).Background(th.SurfaceAccent).Bold(true)
+	}
+	c.Fill(rect, ' ', st)
+
+	rightEdge := rect.X + rect.W
+	if dv.ShowHunkActions && hunkIdx >= 0 && rect.W >= 26 {
+		drawActBtn := func(label, action string, tone ToneAlias) {
+			w := MeasureButton(label)
+			if rightEdge-w-1 <= rect.X+8 {
+				return
+			}
+			bx := rightEdge - w
+			btnRect := layout.Rect{X: bx, Y: rect.Y, W: w, H: 1}
+			hovered := dv.HasHover && btnRect.Contains(dv.HoverX, dv.HoverY)
+			DrawButton(c, hm, bx, rect.Y, w, ButtonSpec{
+				ID:      dv.ID + ":hunk:" + action + ":" + strconv.Itoa(hunkIdx),
+				Label:   label,
+				Tone:    tone,
+				Hovered: hovered,
+				ZIndex:  dv.ZIndex + 2,
+				Data:    DiffHunkAction{DiffViewID: dv.ID, HunkIndex: hunkIdx, Action: action},
+			}, th)
+			rightEdge = bx - 1
+		}
+		drawActBtn("r:Rej", "reject_hunk", ToneError)
+		drawActBtn("a:Acc", "accept_hunk", ToneSuccess)
+	}
+
+	textX := rect.X
+	textW := max(0, rightEdge-rect.X)
+	if active && dv.ShowHunkActions && textW >= 2 {
+		c.DrawText(textX, rect.Y, 2, "▸ ", st)
+		textX += 2
+		textW -= 2
+	}
+	if textW > 0 {
+		matchSt := th.BadgeStyle(th.AccentSoft)
+		activeMatchSt := th.BadgeStyle(th.Warning)
+		drawSyntaxClippedLine(c, textX, rect.Y, textW, dv.ScrollX, text, nil, matches, st, matchSt, activeMatchSt, nil)
+	}
+
+	if hm != nil && hunkIdx >= 0 && rightEdge > rect.X {
+		hm.Add(render.HitTarget{
+			Rect:   layout.Rect{X: rect.X, Y: rect.Y, W: rightEdge - rect.X, H: 1},
+			Kind:   render.HitButton,
+			ID:     dv.ID + ":hunk:select:" + strconv.Itoa(hunkIdx),
+			Index:  hunkIdx,
+			Data:   DiffHunkAction{DiffViewID: dv.ID, HunkIndex: hunkIdx, Action: "select_hunk"},
+			ZIndex: dv.ZIndex + 1,
+		})
+	}
+}
+
+type ToneAlias = BadgeTone
+
+// drawSyntaxDiffLine extends drawSyntaxClippedLine with optional intraline
+// word-diff emphasis on byte interval [chgStart, chgEnd).
+func drawSyntaxDiffLine(
+	c *render.Canvas,
+	x, y, maxW, scrollX int,
+	line string,
+	spans []syntax.Span,
+	matches []lineSearchSpan,
+	chgStart, chgEnd int,
+	baseSt, strongSt, matchSt, activeMatchSt tcell.Style,
+	tokenStyle func(syntax.TokenKind) tcell.Style,
+) {
+	if maxW <= 0 || line == "" {
+		return
+	}
+	if chgEnd <= chgStart {
+		drawSyntaxClippedLine(c, x, y, maxW, scrollX, line, spans, matches, baseSt, matchSt, activeMatchSt, tokenStyle)
+		return
+	}
+	spanIdx := 0
+	matchIdx := 0
+	bytePos := 0
+	col := 0
+	g := uniseg.NewGraphemes(line)
+
+	for g.Next() {
+		str := g.Str()
+		gw := render.GraphemeWidth(str)
+		startByte := bytePos
+		bytePos += len(str)
+		if gw <= 0 {
+			continue
+		}
+		if col+gw <= scrollX {
+			col += gw
+			continue
+		}
+		visCol := col - scrollX
+		if visCol >= maxW {
+			break
+		}
+
+		st := baseSt
+		for spanIdx < len(spans) && spans[spanIdx].End <= startByte {
+			spanIdx++
+		}
+		if spanIdx < len(spans) && startByte >= spans[spanIdx].Start && startByte < spans[spanIdx].End {
+			if tokenStyle != nil {
+				st = tokenStyle(spans[spanIdx].Token)
+			}
+		}
+		if startByte >= chgStart && startByte < chgEnd {
+			st = strongSt
+		}
+
+		for matchIdx < len(matches) && matches[matchIdx].end <= startByte {
+			matchIdx++
+		}
+		if matchIdx < len(matches) && startByte >= matches[matchIdx].start && startByte < matches[matchIdx].end {
+			if matches[matchIdx].active {
+				st = activeMatchSt
+			} else {
+				st = matchSt
+			}
+		}
+
+		if visCol < 0 {
+			c.SetCell(x, y, ' ', st)
+			col += gw
+			continue
+		}
+		if visCol+gw > maxW {
+			c.SetCell(x+visCol, y, ' ', st)
+			break
+		}
+		c.DrawText(x+visCol, y, gw, str, st)
+		col += gw
+	}
+}
+
+type wrappedDiffRow struct {
+	lineIdx  int
+	startCol int
+	isFirst  bool
+}
+
+func (dv *DiffView) renderUnifiedWrapped(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
+	numDigits := len(strconv.Itoa(max(1, dv.maxLineNum)))
+	showNums := dv.ShowLineNumbers && rect.W > numDigits*2+6
+	gutterW := 2
+	if showNums {
+		gutterW += numDigits*2 + 2
+	}
+	codeW := max(1, rect.W-gutterW)
+
+	vrows := make([]wrappedDiffRow, 0, len(dv.unified))
+	for i, ln := range dv.unified {
+		if ln.Kind == DiffLineHunk || ln.Kind == DiffLineFileHeader || ln.Kind == DiffLineMeta {
+			vrows = append(vrows, wrappedDiffRow{lineIdx: i, startCol: 0, isFirst: true})
+			continue
+		}
+		starts := wrapLineCols(ln.Text, codeW)
+		for seg, sc := range starts {
+			vrows = append(vrows, wrappedDiffRow{lineIdx: i, startCol: sc, isFirst: seg == 0})
+		}
+	}
+
+	maxScroll := max(0, len(vrows)-rect.H)
+	if dv.ScrollY > maxScroll {
+		dv.ScrollY = maxScroll
+	}
+	if dv.ScrollY < 0 {
+		dv.ScrollY = 0
+	}
+
+	matchSt := th.BadgeStyle(th.AccentSoft)
+	activeMatchSt := th.BadgeStyle(th.Warning)
+
+	for row := 0; row < rect.H; row++ {
+		vrIdx := dv.ScrollY + row
+		if vrIdx >= len(vrows) {
+			break
+		}
+		vr := vrows[vrIdx]
+		ln := dv.unified[vr.lineIdx]
+		sy := rect.Y + row
+
+		if ln.Kind == DiffLineHunk {
+			dv.renderHunkHeader(c, hm, layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, vr.lineIdx, ln.Text, dv.unifiedMatchesAt(vr.lineIdx, ln.Text, inlineMatchFallback), th)
+			continue
+		}
+		if ln.Kind == DiffLineFileHeader || ln.Kind == DiffLineMeta {
+			st := th.PanelStyle().Bold(ln.Kind == DiffLineFileHeader)
+			c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', st)
+			drawSyntaxClippedLine(c, rect.X, sy, rect.W, 0, ln.Text, nil, dv.unifiedMatchesAt(vr.lineIdx, ln.Text, inlineMatchFallback), st, matchSt, activeMatchSt, nil)
+			continue
+		}
+
+		bg, baseSt, signCh, signSt := diffLineStyles(ln.Kind, th)
+		strongSt := diffStrongStyle(ln.Kind, th)
+		c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', baseSt)
+
+		x := rect.X
+		rem := rect.W
+		if showNums {
+			numSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+			var gutter string
+			if vr.isFirst {
+				gutter = formatLineNum(ln.OldLine, numDigits) + " " + formatLineNum(ln.NewLine, numDigits) + " "
+			} else {
+				gutter = strings.Repeat(" ", numDigits*2+2)
+			}
+			w := c.DrawText(x, sy, rem, gutter, numSt)
+			x += w
+			rem -= w
+		}
+		if rem > 0 {
+			ch := signCh
+			if !vr.isFirst {
+				ch = ' '
+			}
+			c.SetCell(x, sy, ch, signSt)
+			x++
+			rem--
+		}
+		if rem > 0 {
+			c.SetCell(x, sy, ' ', baseSt)
+			x++
+			rem--
+		}
+		if rem > 0 {
+			drawSyntaxDiffLine(
+				c, x, sy, rem, vr.startCol,
+				ln.Text, ln.Spans, dv.unifiedMatchesAt(vr.lineIdx, ln.Text, inlineMatchFallback),
+				ln.ChangedStart, ln.ChangedEnd,
+				baseSt, strongSt, matchSt, activeMatchSt,
+				func(tok syntax.TokenKind) tcell.Style {
+					return SyntaxStyle(th, tok, bg)
+				},
+			)
+		}
+	}
+}

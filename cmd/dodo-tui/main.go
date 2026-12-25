@@ -15,6 +15,7 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/client"
 	"dodo/internal/clipboard"
+	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/tui/attach"
 	"dodo/internal/tui/clientapp"
@@ -29,13 +30,15 @@ var (
 )
 
 type v2RunOptions struct {
-	Client           appport.WorkbenchClient
-	ThemeName        string
-	ModeLabel        string
-	ClientID         string
-	OSC52Writer      io.Writer
-	OnShutdownDaemon func(ctx context.Context, force bool) error
-	Version          string
+	Client               appport.WorkbenchClient
+	ThemeName            string
+	ModeLabel            string
+	ClientID             string
+	OSC52Writer          io.Writer
+	OnShutdownDaemon     func(ctx context.Context, force bool) error
+	Version              string
+	Keybindings          map[string]string
+	DesktopNotifications string
 }
 
 type runtimeDeps struct {
@@ -79,15 +82,17 @@ func defaultRuntimeDeps() runtimeDeps {
 		},
 		runV2: func(ctx context.Context, screen tcell.Screen, opts v2RunOptions) (string, error) {
 			return uiapp.RunWithReason(ctx, screen, uiapp.Options{
-				Client:           opts.Client,
-				PaneFactory:      uiapp.DefaultPaneFactory(),
-				ThemeName:        opts.ThemeName,
-				ModeLabel:        opts.ModeLabel,
-				ClientID:         opts.ClientID,
-				OSC52Writer:      opts.OSC52Writer,
-				ClipboardCopy:    defaultClipboardCopy,
-				OnShutdownDaemon: opts.OnShutdownDaemon,
-				Version:          opts.Version,
+				Client:               opts.Client,
+				PaneFactory:          uiapp.DefaultPaneFactory(),
+				ThemeName:            opts.ThemeName,
+				ModeLabel:            opts.ModeLabel,
+				ClientID:             opts.ClientID,
+				OSC52Writer:          opts.OSC52Writer,
+				ClipboardCopy:        defaultClipboardCopy,
+				OnShutdownDaemon:     opts.OnShutdownDaemon,
+				Version:              opts.Version,
+				Keybindings:          opts.Keybindings,
+				DesktopNotifications: opts.DesktopNotifications,
 			})
 		},
 	}
@@ -339,8 +344,29 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 			return 1, err
 		}
 		defer screen.Fini()
+		v2MouseCapture := true
+		var v2Keybindings map[string]string
+		v2DesktopNotify := "auto"
+		if uiVal == "v2" && (configPath != "" || discoveredRoot != "") {
+			if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
+				GlobalPath:    configPath,
+				WorkspaceRoot: discoveredRoot,
+			}); cfgErr == nil {
+				v2MouseCapture = cfg.MouseCapture
+				v2Keybindings = cfg.Keybindings
+				v2DesktopNotify = cfg.DesktopNotifications
+				if !themeSet {
+					switch strings.ToLower(strings.TrimSpace(cfg.Theme.Mode)) {
+					case "dark", "light", "high-contrast":
+						v2ThemeName = strings.ToLower(strings.TrimSpace(cfg.Theme.Mode))
+					}
+				}
+			}
+		}
 		if uiVal == "v2" {
-			screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
+			if v2MouseCapture {
+				screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
+			}
 		} else {
 			screen.EnableMouse(tcell.MouseButtonEvents)
 		}
@@ -383,13 +409,15 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 				oscW = colorTTY
 			}
 			reason, err := deps.runV2(ctx, screen, v2RunOptions{
-				Client:           wbClient,
-				ThemeName:        v2ThemeName,
-				ModeLabel:        v2ModeLabel(endpoint),
-				ClientID:         clientID,
-				OSC52Writer:      oscW,
-				OnShutdownDaemon: shutdownFn,
-				Version:          version,
+				Client:               wbClient,
+				ThemeName:            v2ThemeName,
+				ModeLabel:            v2ModeLabel(endpoint),
+				ClientID:             clientID,
+				OSC52Writer:          oscW,
+				OnShutdownDaemon:     shutdownFn,
+				Version:              version,
+				Keybindings:          v2Keybindings,
+				DesktopNotifications: v2DesktopNotify,
 			})
 			if err != nil && !errors.Is(err, context.Canceled) {
 				return 1, fmt.Errorf("v2 workbench client (%s): %w (check 'dodo --list-daemons' or start 'dodo-server')", endpoint, err)

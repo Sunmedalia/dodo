@@ -24,6 +24,7 @@ const (
 	defaultNoticeDuration = 3500 * time.Millisecond
 	spinnerTickInterval   = 120 * time.Millisecond
 	wheelScrollStep       = 3
+	defaultPermGrace      = 400 * time.Millisecond
 )
 
 type pickerMode uint8
@@ -50,9 +51,17 @@ type openFileHit struct {
 	line int
 }
 
+type copyCodeHit struct {
+	text string
+}
+
 type approvalButtonHit struct {
 	permissionID string
 	decision     string
+}
+
+type permDetailActionHit struct {
+	action string // "open" | "close" | "copy"
 }
 
 type jumpLatestHit struct{}
@@ -133,11 +142,16 @@ type Model struct {
 	followBottom bool
 
 	// Animation and transient feedback.
-	spinIdx         int
-	lastTickAt      time.Time
-	notice          *statusNotice
-	queuedCount     int
-	resolvingPermID string
+	spinIdx          int
+	lastTickAt       time.Time
+	notice           *statusNotice
+	queuedCount      int
+	resolvingPermID  string
+	permSeenAt       map[string]time.Time
+	permGrace        time.Duration
+	now              func() time.Time
+	permDetailOpen   bool
+	permDetailScroll int
 
 	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, footer dropdowns.
 	search              searchState
@@ -190,10 +204,20 @@ func New(
 		itemIndexByID:   make(map[string]int),
 		expandedItems:   make(map[string]bool),
 		toolDiffs:       make(map[string]*kit.DiffView),
+		permSeenAt:      make(map[string]time.Time),
+		permGrace:       defaultPermGrace,
+		now:             time.Now,
 		selectedItem:    -1,
 		followBottom:    true,
 		lastHits:        render.NewHitMap(),
 	}
+}
+
+func (m *Model) nowTime() time.Time {
+	if m != nil && m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 // InitCmd returns the initial fallback snapshot fetch command if no snapshot has loaded yet.
@@ -384,6 +408,23 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.handleEffortUpdated(ev, ctx)
 	case pane.FocusActionMsg:
 		cmd = m.handleFocusAction(ev)
+	case pane.InsertTextMsg:
+		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
+			m.search.active = false
+			m.search.editing = false
+			m.activePicker = pickerNone
+			m.composerFocused = true
+			m.composer.Focused = true
+			ins := strings.TrimSpace(ev.Text)
+			if ins != "" {
+				cur := m.composer.FullText()
+				if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+					ins = " " + ins
+				}
+				m.composer.Insert(ins + " ")
+				cmd = m.syncComposerTriggers()
+			}
+		}
 	case runtime.FrameTickMsg:
 		m.handleFrameTick(ev.Now)
 	case runtime.ResizeMsg:

@@ -275,6 +275,8 @@ func (m *MultilineComposer) Render(c *render.Canvas, hm *render.HitMap, rect lay
 	}
 	m.lastTextW = textW
 	m.lastViewH = editorRect.H
+	m.lastEditorRect = editorRect
+	m.lastTotalLines = len(vl.lines)
 
 	if vl.cursorRow < m.scrollY {
 		m.scrollY = vl.cursorRow
@@ -333,6 +335,14 @@ func (m *MultilineComposer) Render(c *render.Canvas, hm *render.HitMap, rect lay
 		trackSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0)
 		thumbSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0)
 		c.DrawScrollbar(sbRect, len(vl.lines), editorRect.H, m.scrollY, trackSt, thumbSt)
+		if hm != nil {
+			hm.Add(render.HitTarget{
+				Rect:   sbRect,
+				Kind:   render.HitScrollTrack,
+				ID:     m.ID + ":scroll",
+				ZIndex: m.ZIndex,
+			})
+		}
 	}
 
 	if m.Focused {

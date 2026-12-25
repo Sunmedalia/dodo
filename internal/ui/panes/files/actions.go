@@ -21,12 +21,12 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 
 	narrow := m.isNarrow(ctx.Width)
 
-	// Narrow preview mode routes scrolling keys to CodeView and Esc back to tree.
-	if narrow && m.narrowPreview {
-		return m.handlePreviewKey(ev, name, ctx, true)
+	// Preview focus routes '/' to in-file search, 'v' to line select, 'w' to wrap, etc.
+	if (narrow && m.narrowPreview) || (!narrow && m.focus == focusPreview) {
+		return m.handlePreviewKey(ev, name, ctx, narrow)
 	}
 
-	// Global pane shortcuts available in tree/search and wide preview modes.
+	// Global pane shortcuts available in tree/search modes.
 	switch name {
 	case "f", "/":
 		m.enterFilterInput()
@@ -37,21 +37,16 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	case "y":
 		m.copySelectedPath(ctx)
 		return nil
+	case "Y", "shift+y":
+		m.copyFullFileContent(ctx)
+		return nil
 	case "tab":
 		if !narrow {
-			if m.focus == focusTree {
-				m.focus = focusPreview
-			} else {
-				m.focus = focusTree
-			}
+			m.focus = focusPreview
 		}
 		return nil
 	case "ctrl+r":
 		return m.loadTreeCmd(m.effectiveWorkspaceID(ctx))
-	}
-
-	if !narrow && m.focus == focusPreview {
-		return m.handlePreviewKey(ev, name, ctx, false)
 	}
 
 	if m.showingSearch {
@@ -215,56 +210,22 @@ func (m *Model) handleSearchListKey(name string, ctx pane.Context) runtime.Cmd {
 	return nil
 }
 
-func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Context, narrow bool) runtime.Cmd {
-	switch name {
-	case "escape":
-		if narrow {
-			m.narrowPreview = false
-		} else {
-			m.focus = focusTree
-		}
-		return nil
-	case "left", "h":
-		if m.codeView.ScrollX > 0 {
-			m.codeView.ScrollHorizontal(-4)
-			return nil
-		}
-		if narrow {
-			m.narrowPreview = false
-		} else {
-			m.focus = focusTree
-		}
-		return nil
-	case "y":
-		m.copySelectedPath(ctx)
-		return nil
-	case "f", "/":
-		if narrow {
-			m.narrowPreview = false
-		}
-		m.enterFilterInput()
-		return nil
-	case "F", "shift+f":
-		if narrow {
-			m.narrowPreview = false
-		}
-		m.enterSearchInput()
-		return nil
-	case "ctrl+u":
-		m.codeView.ScrollBy(-max(1, m.lastHeight/2))
-		return nil
-	case "ctrl+d":
-		m.codeView.ScrollBy(max(1, m.lastHeight/2))
-		return nil
-	default:
-		m.codeView.HandleKey(ev)
-		return nil
-	}
-}
-
 func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
 	wsID := m.effectiveWorkspaceID(ctx)
 	mode := m.inputMode
+
+	onChanged := func() runtime.Cmd {
+		switch mode {
+		case inputFilter:
+			m.filterQuery = m.input.Value()
+			m.showingSearch = false
+			return m.loadTreeCmd(wsID)
+		case inputPreviewSearch:
+			m.previewSearchQuery = m.input.Value()
+			m.codeView.SetSearch(m.previewSearchQuery)
+		}
+		return nil
+	}
 
 	switch name {
 	case "escape":
@@ -274,10 +235,18 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 			m.filterQuery = ""
 			return m.loadTreeCmd(wsID)
 		}
+		if mode == inputPreviewSearch {
+			m.clearPreviewSearch()
+		}
 		return nil
 	case "enter":
 		q := strings.TrimSpace(m.input.Value())
 		m.inputMode = inputNone
+		if mode == inputPreviewSearch {
+			m.previewSearchQuery = q
+			m.codeView.SetSearch(q)
+			return nil
+		}
 		if mode == inputFilter {
 			m.filterQuery = q
 			m.showingSearch = false
@@ -308,17 +277,13 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 		}
 		return nil
 	case "backspace":
-		if m.input.Backspace() && mode == inputFilter {
-			m.filterQuery = m.input.Value()
-			m.showingSearch = false
-			return m.loadTreeCmd(wsID)
+		if m.input.Backspace() {
+			return onChanged()
 		}
 		return nil
 	case "delete":
-		if m.input.Delete() && mode == inputFilter {
-			m.filterQuery = m.input.Value()
-			m.showingSearch = false
-			return m.loadTreeCmd(wsID)
+		if m.input.Delete() {
+			return onChanged()
 		}
 		return nil
 	case "left":
@@ -335,32 +300,21 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 		return nil
 	case "ctrl+u":
 		m.input.Clear()
-		if mode == inputFilter {
-			m.filterQuery = ""
-			m.showingSearch = false
-			return m.loadTreeCmd(wsID)
-		}
-		return nil
+		return onChanged()
 	case "ctrl+w":
-		if m.input.DeleteWordBack() && mode == inputFilter {
-			m.filterQuery = m.input.Value()
-			m.showingSearch = false
-			return m.loadTreeCmd(wsID)
+		if m.input.DeleteWordBack() {
+			return onChanged()
 		}
 		return nil
 	case "space":
-		if m.input.Insert(" ") && mode == inputFilter {
-			m.filterQuery = m.input.Value()
-			m.showingSearch = false
-			return m.loadTreeCmd(wsID)
+		if m.input.Insert(" ") {
+			return onChanged()
 		}
 		return nil
 	default:
 		if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-			if s := ev.Str(); s != "" && m.input.Insert(s) && mode == inputFilter {
-				m.filterQuery = m.input.Value()
-				m.showingSearch = false
-				return m.loadTreeCmd(wsID)
+			if s := ev.Str(); s != "" && m.input.Insert(s) {
+				return onChanged()
 			}
 		}
 		return nil
@@ -400,11 +354,28 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		}
 	}
 
-	if (!narrow || m.narrowPreview) && m.codeView.HandleMouse(ev, m.hits) {
-		if !narrow {
-			m.focus = focusPreview
+	if !narrow || m.narrowPreview {
+		if m.showingRenderedMarkdown() {
+			if m.mdView.HandleMouse(ev, m.hits) {
+				if !narrow {
+					m.focus = focusPreview
+				}
+				return nil
+			}
+		} else {
+			if btns&tcell.WheelUp != 0 && m.previewLoaded && m.preview.StartLine > 1 && m.codeView.ScrollY == 0 {
+				x, y := ev.Position()
+				if m.rightRect.Contains(x, y) {
+					return m.reloadPreviewFromStartCmd(wsID, max(1, m.preview.StartLine-1))
+				}
+			}
+			if m.codeView.HandleMouse(ev, m.hits) {
+				if !narrow {
+					m.focus = focusPreview
+				}
+				return nil
+			}
 		}
-		return nil
 	}
 
 	if !primaryPressed {
@@ -418,6 +389,14 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			m.focus = focusTree
 		case m.btnID("copy"):
 			m.copySelectedPath(ctx)
+		case m.btnID("md_toggle"):
+			if m.previewLoaded && !m.preview.Binary && isMarkdownFile(previewDisplayPath(m.preview)) {
+				m.markdownRaw = !m.markdownRaw
+			}
+		case m.btnID("send_agent"):
+			m.sendPreviewRefToAgent(ctx)
+		case m.btnID("clear_preview_search"):
+			m.clearPreviewSearch()
 		case m.btnID("filter"):
 			m.enterFilterInput()
 		case m.btnID("search"):

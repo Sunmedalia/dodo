@@ -165,7 +165,7 @@ func (f *fakeBackend) client() appport.WorkbenchClient {
 		Scripts:        fakeScriptsPort{},
 		Files:          fakeFilesPort{},
 		Git:            fakeGitPort{},
-		Config:         fakeConfigPort{},
+		Config:         &fakeConfigPort{},
 		TerminalStream: f,
 		AgentStream:    f,
 		Surface:        f,
@@ -469,7 +469,23 @@ func (fakeGitPort) GitBranchAction(context.Context, appport.GitBranchActionReque
 	return appport.GitActionResult{OK: true}, nil
 }
 
-type fakeConfigPort struct{ appport.ConfigPort }
+type fakeConfigPort struct {
+	mu      sync.Mutex
+	updates []appport.ConfigUpdateRequest
+}
+
+func (f *fakeConfigPort) GetConfig(context.Context) (appport.ConfigSnapshot, error) {
+	return appport.ConfigSnapshot{}, nil
+}
+func (f *fakeConfigPort) UpdateConfig(_ context.Context, req appport.ConfigUpdateRequest) (appport.ConfigSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates = append(f.updates, req)
+	return appport.ConfigSnapshot{}, nil
+}
+func (f *fakeConfigPort) ReloadConfig(context.Context) (appport.ConfigSnapshot, error) {
+	return appport.ConfigSnapshot{}, nil
+}
 
 // --- Recording Fake Pane ---
 

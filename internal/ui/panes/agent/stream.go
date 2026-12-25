@@ -276,8 +276,16 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 	if len(perms) == 0 {
 		m.permissions = nil
 		m.resolvingPermID = ""
+		m.permDetailOpen = false
+		m.permDetailScroll = 0
+		clear(m.permSeenAt)
 		return
 	}
+	if m.permSeenAt == nil {
+		m.permSeenAt = make(map[string]time.Time)
+	}
+	now := m.nowTime()
+	alive := make(map[string]struct{}, len(perms))
 	cp := make([]appport.PermissionItem, len(perms))
 	stillResolving := false
 	for i, p := range perms {
@@ -288,7 +296,18 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 		if item.ID == m.resolvingPermID {
 			stillResolving = true
 		}
+		if item.ID != "" {
+			alive[item.ID] = struct{}{}
+			if _, seen := m.permSeenAt[item.ID]; !seen {
+				m.permSeenAt[item.ID] = now
+			}
+		}
 		cp[i] = item
+	}
+	for id := range m.permSeenAt {
+		if _, ok := alive[id]; !ok {
+			delete(m.permSeenAt, id)
+		}
 	}
 	m.permissions = cp
 	if !stillResolving {

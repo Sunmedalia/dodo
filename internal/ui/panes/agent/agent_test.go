@@ -216,6 +216,9 @@ type paneHarnessAdapter struct {
 }
 
 func newHarness(m *Model, w, h int, runInit bool) (*runtime.TestHarness, *paneHarnessAdapter) {
+	// Disable anti-mispress grace window by default in deterministic unit tests;
+	// dedicated grace-window tests explicitly set m.permGrace and m.now.
+	m.permGrace = 0
 	ad := &paneHarnessAdapter{
 		model:   m,
 		runInit: runInit,
@@ -1392,5 +1395,122 @@ func TestAgentResyncAcceptsAuthoritativeSnapshotAndDedupsDeltasAndCanAlways(t *t
 	// canAllowAlways must respect CanAlways=false even when Options is empty.
 	if canAllowAlways(appport.PermissionItem{ID: "p1", CanAlways: false}) {
 		t.Fatal("canAllowAlways should return false when CanAlways=false and Options is empty")
+	}
+}
+
+func TestWaveAAgentPermGraceDetailsSteerQueueMentionsAndCodeCopy(t *testing.T) {
+	ag := &fakeAgentPort{}
+	approvals := &fakeApprovalPort{}
+	m := New("pn-wave-a", 7, ag, approvals, &fakeFilesPort{})
+	h, ad := newHarness(m, 90, 24, false)
+
+	// 1. Permission 400ms grace window blocks accidental immediate keypress, allows after 450ms.
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	m.permGrace = 400 * time.Millisecond
+
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-wave-a",
+		Event: appport.AgentStreamEvent{
+			PaneUID:  "pn-wave-a",
+			Revision: 1,
+			Kind:     "snapshot",
+			Snapshot: &appport.AgentTranscriptSnapshot{
+				PaneUID:  "pn-wave-a",
+				Revision: 1,
+				Items: []appport.TranscriptItem{
+					{ID: "u1", Kind: "user", Text: "show code", Finished: true},
+					{ID: "a1", Kind: "assistant", Text: "Here:\n```go\nfmt.Println(\"hi\")\n```\n", Finished: true},
+				},
+				Permissions: []appport.PermissionItem{{
+					ID:        "perm-g",
+					ToolName:  "Bash",
+					Title:     "Run dangerous script",
+					Detail:    "rm -rf /tmp/demo-cache && echo done",
+					Risk:      "high",
+					CanAlways: false,
+				}},
+			},
+		},
+	})
+
+	// At t+100ms: 'a' must be blocked by anti-mispress guard.
+	now = now.Add(100 * time.Millisecond)
+	h.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != 0 {
+		t.Fatalf("expected permGrace to block immediate keypress, got %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+
+	// 'd' opens full permission details modal; 'c' copies payload; Esc closes.
+	h.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
+	if !strings.Contains(h.ViewText(), "Permission Details") || !strings.Contains(h.ViewText(), "rm -rf /tmp/demo-cache") {
+		t.Fatalf("expected permission details modal:\n%s", h.ViewText())
+	}
+	h.SendKey(tcell.KeyRune, 'c', tcell.ModNone)
+	if len(ad.copied) == 0 || ad.copied[len(ad.copied)-1] != "rm -rf /tmp/demo-cache && echo done" {
+		t.Fatalf("expected 'c' in details modal to copy payload, got %v", ad.copied)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// At t+450ms: 'a' succeeds!
+	now = now.Add(350 * time.Millisecond)
+	h.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != 1 || approvals.resolved[0].Decision != "allow_once" {
+		t.Fatalf("expected allow_once after grace window, got %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+
+	// 2. Steer (Enter -> followUp=false) vs Queue (Ctrl+G -> followUp=true) during active turn.
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-wave-a",
+		Event: appport.AgentStreamEvent{
+			PaneUID:  "pn-wave-a",
+			Revision: 2,
+			Kind:     "meta",
+			Meta:     &appport.AgentMetaDelta{State: "thinking", TurnActive: true},
+		},
+	})
+	typeText(h, "steer now")
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	h.DrainCmds(context.Background())
+	typeText(h, "queue next")
+	h.SendKey(tcell.KeyCtrlG, 0, tcell.ModCtrl)
+	h.DrainCmds(context.Background())
+	ag.mu.Lock()
+	if len(ag.queued) != 2 || ag.queued[0].followUp != false || ag.queued[1].followUp != true {
+		t.Fatalf("expected Enter=steer(followUp=false) and Ctrl+G=queue(followUp=true), got %+v", ag.queued)
+	}
+	ag.mu.Unlock()
+
+	// 3. Removing @attachment pill strips matching @"path with spaces" inline token.
+	m.composer.SetValue(`check @"my dir/file.go" please`)
+	m.composer.AddAttachment("my dir/file.go")
+	m.composer.RemoveAttachment("my dir/file.go")
+	if got := m.composer.FullText(); got != "check please" {
+		t.Fatalf("expected RemoveAttachment to strip inline mention, got %q", got)
+	}
+
+	// 4. Folded paste pill survives Up/Down prompt history recall.
+	m.composer.Clear()
+	h.Send(runtime.PasteMsg{Text: "a\nb\nc\nd\ne\nf\ng\nh"})
+	if len(m.composer.Pastes()) != 1 {
+		t.Fatalf("expected 1 folded paste, got %d", len(m.composer.Pastes()))
+	}
+	_, _ = m.composer.Submit()
+	if !m.composer.HistoryPrev() || len(m.composer.Pastes()) != 1 {
+		t.Fatalf("expected folded paste preserved across HistoryPrev, pastes=%d", len(m.composer.Pastes()))
+	}
+
+	// 5. Browse mode 'Y' copies latest fenced code block.
+	m.composer.Clear()
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	h.SendKey(tcell.KeyRune, 'Y', tcell.ModShift)
+	if len(ad.copied) == 0 || ad.copied[len(ad.copied)-1] != `fmt.Println("hi")` {
+		t.Fatalf("expected 'Y' to copy latest code block, got %v", ad.copied)
 	}
 }

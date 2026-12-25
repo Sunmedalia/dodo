@@ -19,9 +19,14 @@ type DiffView struct {
 	Mode            DiffMode
 	ShowLineNumbers bool
 	ShowScrollbar   bool
+	ShowHunkActions bool
+	WrapLines       bool
 	TabWidth        int
 	WheelStep       int
 	ZIndex          int
+	HoverX          int
+	HoverY          int
+	HasHover        bool
 
 	ScrollY int
 	ScrollX int
@@ -84,6 +89,7 @@ func (dv *DiffView) SetUnifiedDiff(path, diffText string) {
 		langPath = detectedPath
 	}
 	highlightDiffLines(langPath, lines)
+	computeIntralineDiffs(lines)
 
 	dv.unified = lines
 	dv.maxLineNum = maxNum
@@ -422,10 +428,14 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 		return
 	}
 	if useSplit {
-		dv.renderSplit(c, contentRect, th)
+		dv.renderSplit(c, hm, contentRect, th)
 	} else {
 		fallbackUnifiedMatches := dv.Mode == DiffModeSplit && dv.searchQuery != ""
-		dv.renderUnified(c, contentRect, th, fallbackUnifiedMatches)
+		if dv.WrapLines {
+			dv.renderUnifiedWrapped(c, hm, contentRect, th, fallbackUnifiedMatches)
+		} else {
+			dv.renderUnified(c, hm, contentRect, th, fallbackUnifiedMatches)
+		}
 	}
 }
 
@@ -447,7 +457,7 @@ func (dv *DiffView) unifiedMatchesAt(idx int, text string, inlineFallback bool) 
 	return out
 }
 
-func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
+func (dv *DiffView) renderUnified(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
 	numDigits := len(strconv.Itoa(max(1, dv.maxLineNum)))
 	showNums := dv.ShowLineNumbers && rect.W > numDigits*2+6
 	matchSt := th.BadgeStyle(th.AccentSoft)
@@ -462,9 +472,7 @@ func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.T
 		sy := rect.Y + row
 
 		if ln.Kind == DiffLineHunk {
-			st := th.DiffHunkStyle()
-			c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', st)
-			drawSyntaxClippedLine(c, rect.X, sy, rect.W, dv.ScrollX, ln.Text, nil, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback), st, matchSt, activeMatchSt, nil)
+			dv.renderHunkHeader(c, hm, layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, idx, ln.Text, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback), th)
 			continue
 		}
 		if ln.Kind == DiffLineFileHeader || ln.Kind == DiffLineMeta {
@@ -475,6 +483,7 @@ func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.T
 		}
 
 		bg, baseSt, signCh, signSt := diffLineStyles(ln.Kind, th)
+		strongSt := diffStrongStyle(ln.Kind, th)
 		c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', baseSt)
 
 		x := rect.X
@@ -499,10 +508,11 @@ func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.T
 			rem--
 		}
 		if rem > 0 {
-			drawSyntaxClippedLine(
+			drawSyntaxDiffLine(
 				c, x, sy, rem, dv.ScrollX,
 				ln.Text, ln.Spans, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback),
-				baseSt, matchSt, activeMatchSt,
+				ln.ChangedStart, ln.ChangedEnd,
+				baseSt, strongSt, matchSt, activeMatchSt,
 				func(tok syntax.TokenKind) tcell.Style {
 					return SyntaxStyle(th, tok, bg)
 				},
@@ -511,7 +521,7 @@ func (dv *DiffView) renderUnified(c *render.Canvas, rect layout.Rect, th theme.T
 	}
 }
 
-func (dv *DiffView) renderSplit(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (dv *DiffView) renderSplit(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme) {
 	halfW := (rect.W - 1) / 2
 	rightW := rect.W - 1 - halfW
 	divX := rect.X + halfW
@@ -533,10 +543,12 @@ func (dv *DiffView) renderSplit(c *render.Canvas, rect layout.Rect, th theme.The
 		sy := rect.Y + row
 
 		if sr.FullLine != nil {
-			st := th.PanelStyle()
 			if sr.FullLine.Kind == DiffLineHunk {
-				st = th.DiffHunkStyle()
-			} else if sr.FullLine.Kind == DiffLineFileHeader {
+				dv.renderHunkHeader(c, hm, layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, idx, sr.FullLine.Text, dv.matchesFor(idx, 0), th)
+				continue
+			}
+			st := th.PanelStyle()
+			if sr.FullLine.Kind == DiffLineFileHeader {
 				st = st.Bold(true)
 			}
 			c.Fill(layout.Rect{X: rect.X, Y: sy, W: rect.W, H: 1}, ' ', st)
@@ -594,10 +606,12 @@ func (dv *DiffView) renderSplitSide(
 		rem--
 	}
 	if rem > 0 {
-		drawSyntaxClippedLine(
+		strongSt := diffStrongStyle(ln.Kind, th)
+		drawSyntaxDiffLine(
 			c, curX, y, rem, dv.ScrollX,
 			ln.Text, ln.Spans, matches,
-			baseSt, matchSt, activeMatchSt,
+			ln.ChangedStart, ln.ChangedEnd,
+			baseSt, strongSt, matchSt, activeMatchSt,
 			func(tok syntax.TokenKind) tcell.Style {
 				return SyntaxStyle(th, tok, bg)
 			},

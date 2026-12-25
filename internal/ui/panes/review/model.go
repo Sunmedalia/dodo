@@ -16,7 +16,7 @@ import (
 
 const (
 	defaultExpandLines = 15
-	responsiveQueueMin = 90
+	responsiveQueueMin = 64
 )
 
 var _ pane.Model = (*Model)(nil)
@@ -27,6 +27,13 @@ const (
 	queueAuto queueVisibility = iota
 	queueShown
 	queueHidden
+)
+
+type focusSide uint8
+
+const (
+	focusQueue focusSide = iota
+	focusDiff
 )
 
 // Internal async messages produced by Model's runtime.Cmds.
@@ -83,6 +90,10 @@ type Model struct {
 	hits     *render.HitMap
 
 	queueVis queueVisibility
+	focus    focusSide
+
+	pendingAdvancePath string
+	pendingAdvanceHunk int
 
 	searchEditing bool
 	searchInput   singleLineInput
@@ -113,6 +124,7 @@ func New(paneUID string, workspaceID int, review appport.ReviewPort) *Model {
 	diffView := kit.NewDiffView(idPrefix + ":diff")
 	diffView.ShowLineNumbers = true
 	diffView.ShowScrollbar = true
+	diffView.ShowHunkActions = true
 
 	return &Model{
 		paneUID:     paneUID,
@@ -191,13 +203,15 @@ func (m *Model) FooterHints() []pane.Hint {
 		}
 	}
 	return []pane.Hint{
-		{Key: "j/k", Label: "File"},
+		{Key: "j/k", Label: "Nav"},
+		{Key: "Tab", Label: "Focus"},
 		{Key: "]/[", Label: "Hunk"},
-		{Key: "a/r", Label: "Accept/Reject"},
-		{Key: "A/R", Label: "Hunk"},
-		{Key: "e", Label: "Context"},
-		{Key: "s", Label: "Mode"},
-		{Key: "/", Label: "Search"},
+		{Key: "a/r", Label: "Hunk✓/✗"},
+		{Key: "A/R", Label: "File✓/✗"},
+		{Key: "v", Label: "Split"},
+		{Key: "w", Label: "Wrap"},
+		{Key: "o", Label: "Open"},
+		{Key: "e", Label: "Ctx"},
 	}
 }
 
@@ -406,8 +420,45 @@ func (m *Model) handleListLoaded(msg reviewListLoadedMsg, ctx pane.Context) runt
 	sameFile := prevPath != "" && m.files[nextIdx].Path == prevPath
 	m.selected = nextIdx
 	m.fileList.Select(nextIdx)
-	m.syncDiffView(sameFile, prevHunk, prevScrollY)
+	targetHunk := prevHunk
+	if m.pendingAdvancePath != "" {
+		advPath := m.pendingAdvancePath
+		advHunk := m.pendingAdvanceHunk
+		m.pendingAdvancePath = ""
+		m.pendingAdvanceHunk = -1
+		if sameFile && m.files[nextIdx].Path == advPath {
+			if nextH := nextPendingHunkIndex(m.files[nextIdx], advHunk); nextH >= 0 {
+				targetHunk = nextH
+			}
+		}
+	}
+	m.syncDiffView(sameFile, targetHunk, prevScrollY)
 	return nil
+}
+
+func nextPendingHunkIndex(f appport.ReviewFileSummary, decidedIdx int) int {
+	if len(f.Hunks) == 0 {
+		return -1
+	}
+	if decidedIdx >= 0 && decidedIdx < len(f.Hunks) {
+		st := strings.ToLower(strings.TrimSpace(f.Hunks[decidedIdx].Status))
+		if st != "accepted" && st != "rejected" {
+			return -1
+		}
+	}
+	for i := decidedIdx + 1; i < len(f.Hunks); i++ {
+		st := strings.ToLower(strings.TrimSpace(f.Hunks[i].Status))
+		if st != "accepted" && st != "rejected" {
+			return i
+		}
+	}
+	for i := 0; i < len(f.Hunks); i++ {
+		st := strings.ToLower(strings.TrimSpace(f.Hunks[i].Status))
+		if st != "accepted" && st != "rejected" {
+			return i
+		}
+	}
+	return -1
 }
 
 func (m *Model) pruneExpanded() {
@@ -476,8 +527,12 @@ func (m *Model) handleDecisionDone(msg reviewDecisionDoneMsg, ctx pane.Context) 
 		notice = "Rejected file " + label
 	case "accept_hunk":
 		notice = fmt.Sprintf("Accepted hunk #%d in %s", msg.hunkIdx+1, label)
+		m.pendingAdvancePath = msg.path
+		m.pendingAdvanceHunk = msg.hunkIdx
 	case "reject_hunk":
 		notice = fmt.Sprintf("Rejected hunk #%d in %s", msg.hunkIdx+1, label)
+		m.pendingAdvancePath = msg.path
+		m.pendingAdvanceHunk = msg.hunkIdx
 	case "undo_accept":
 		notice = "Undid accept for " + label
 	default:

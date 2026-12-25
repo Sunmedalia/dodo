@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"time"
@@ -54,7 +56,7 @@ func wrapPaneCmd(uid string, cmd runtime.Cmd) runtime.Cmd {
 			}
 			return out
 		case paneCmdMsg,
-			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg,
+			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg, pane.InsertTextMsg,
 			store.WorkspaceSnapshotMsg, store.EventEnvelopeMsg, store.TerminalFrameMsg,
 			store.AgentStreamMsg, store.ReconnectStateMsg, store.ActionResultMsg,
 			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg:
@@ -170,6 +172,22 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		}
 		ctx.OpenFile = func(path string, line int) {
 			if cmd := m.openFileInFilesPane(path, line); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.OpenURL = func(rawURL string) {
+			if cmd := m.openExternalURL(rawURL); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.SendToAgent = func(text string) {
+			if cmd := m.sendTextToAgentPane(text); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		paneUID := info.UID
+		ctx.ClosePane = func() {
+			if cmd := m.closePaneDirect(paneUID); cmd != nil {
 				appendCmd(cmd)
 			}
 		}
@@ -315,6 +333,7 @@ func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd 
 	if path == "" {
 		return nil
 	}
+	m.recordMRUFile(path)
 	label := path
 	if line > 0 {
 		label = fmt.Sprintf("%s:%d", path, line)
@@ -356,6 +375,85 @@ func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *WorkbenchModel) openExternalURL(rawURL string) runtime.Cmd {
+	cleanURL := strings.TrimSpace(rawURL)
+	if cleanURL == "" {
+		return nil
+	}
+	var cmd *exec.Cmd
+	switch goruntime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", cleanURL)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", cleanURL)
+	default:
+		cmd = exec.Command("xdg-open", cleanURL)
+	}
+	if err := cmd.Start(); err != nil {
+		return runtime.Batch(
+			m.copyText(cleanURL),
+			m.pushToast(kit.ToastInfo, "URL", "Copied URL (open failed)"),
+		)
+	}
+	go func() { _ = cmd.Wait() }()
+	label := cleanURL
+	if len(label) > 48 {
+		label = label[:45] + "..."
+	}
+	return m.pushToast(kit.ToastInfo, "Opened URL", label)
+}
+
+func (m *WorkbenchModel) sendTextToAgentPane(text string) runtime.Cmd {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	// Prefer an agent pane visible in the active tab; fallback to any agent pane in active workspace.
+	var target *appport.PaneInfo
+	for _, p := range m.activeTabAllPanes() {
+		if canonicalKind(p.Kind) == "agent" {
+			cp := p
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		ws := m.store.ActiveWorkspace()
+		for _, p := range m.store.Snapshot.Panes {
+			if ws != nil && p.WorkspaceID != ws.ID {
+				continue
+			}
+			if canonicalKind(p.Kind) == "agent" {
+				cp := p
+				target = &cp
+				break
+			}
+		}
+	}
+	if target == nil {
+		return runtime.Batch(
+			m.copyText(text),
+			m.pushToast(kit.ToastInfo, "Agent", "No agent pane — copied: "+text),
+		)
+	}
+	var cmds []runtime.Cmd
+	if cmd := m.focusPaneByUID(target.UID); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := m.forwardToPaneUID(target.UID, pane.InsertTextMsg{PaneUID: target.UID, Text: text}); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastSuccess, "Sent to Agent", text))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) closePaneDirect(uid string) runtime.Cmd {
+	if uid == "" {
+		return nil
+	}
+	return store.ClosePaneCmd(m.opts.Client, uid)
 }
 
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {

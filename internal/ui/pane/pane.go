@@ -53,6 +53,22 @@ type Context struct {
 	// OpenFile optionally asks the workbench shell to open or focus a file path
 	// in the Files pane (e.g. from Agent tool cards or Terminal Quick Hints).
 	OpenFile func(path string, line int)
+	// OpenURL optionally asks the workbench shell to open an external HTTP(S)
+	// URL in the host browser, falling back to clipboard copy on failure.
+	OpenURL func(url string)
+	// SendToAgent optionally asks the workbench shell to insert a text snippet
+	// or @file:L1-L2 reference into the active workspace's Agent composer.
+	SendToAgent func(text string)
+	// ClosePane optionally asks the workbench shell to close this pane (e.g.
+	// when dismissing an exited terminal pane with Esc/q).
+	ClosePane func()
+}
+
+// InsertTextMsg asks a pane (such as an Agent composer) to insert text into
+// its input buffer and focus the composer.
+type InsertTextMsg struct {
+	PaneUID string
+	Text    string
 }
 
 // FocusActionMsg is a pane-level control message dispatched by the workbench

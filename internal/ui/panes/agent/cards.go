@@ -23,18 +23,19 @@ type styledSpan struct {
 }
 
 type transcriptRow struct {
-	itemIdx    int
-	itemID     string
-	prefix     string
-	prefixW    int
-	prefixSt   tcell.Style
-	fill       bool
-	fillSt     tcell.Style
-	mdLine     *md.RenderedLine
-	runs       []styledSpan
-	plainText  string
-	toggleCard bool
-	openPath   string
+	itemIdx       int
+	itemID        string
+	prefix        string
+	prefixW       int
+	prefixSt      tcell.Style
+	fill          bool
+	fillSt        tcell.Style
+	mdLine        *md.RenderedLine
+	runs          []styledSpan
+	plainText     string
+	toggleCard    bool
+	openPath      string
+	codeBlockText string
 }
 
 type cardLayout struct {
@@ -179,20 +180,27 @@ func (m *Model) buildAssistantCard(idx int, key string, item appport.TranscriptI
 		}
 	} else {
 		opts := md.RenderOpts{
-			AgentOutput: true,
-			Streaming:   !item.Finished,
+			AgentOutput:      true,
+			Streaming:        !item.Finished,
+			ShowCodeLineNums: true,
 		}
+		codeBlocks := extractMarkdownCodeBlocks(item.Text)
 		mdLines := m.mdCache.RenderLines(key, item.Text, contentW, th, opts)
 		for i := range mdLines {
 			ln := mdLines[i]
+			codeText := ""
+			if ln.CodeBlockNum > 0 && ln.CodeBlockNum <= len(codeBlocks) {
+				codeText = codeBlocks[ln.CodeBlockNum-1]
+			}
 			rows = append(rows, transcriptRow{
-				itemIdx:   idx,
-				itemID:    key,
-				prefix:    "  ",
-				prefixW:   2,
-				prefixSt:  baseSt,
-				mdLine:    &ln,
-				plainText: ln.Text,
+				itemIdx:       idx,
+				itemID:        key,
+				prefix:        "  ",
+				prefixW:       2,
+				prefixSt:      baseSt,
+				mdLine:        &ln,
+				plainText:     ln.Text,
+				codeBlockText: codeText,
 			})
 		}
 	}
@@ -559,6 +567,57 @@ func extractToolFilePath(summary, detail string) string {
 		}
 	}
 	return ""
+}
+
+// extractMarkdownCodeBlocks extracts fenced code block bodies in document order
+// matching internal/tui/md's 1-based CodeBlockNum sequence.
+func extractMarkdownCodeBlocks(src string) []string {
+	if !strings.Contains(src, "```") && !strings.Contains(src, "~~~") {
+		return nil
+	}
+	norm := strings.ReplaceAll(src, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	var blocks []string
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	var cur []string
+	for _, raw := range lines {
+		trimmed := strings.TrimLeft(raw, " \t")
+		if !inFence {
+			if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+				ch := trimmed[0]
+				cnt := 0
+				for cnt < len(trimmed) && trimmed[cnt] == ch {
+					cnt++
+				}
+				if cnt >= 3 {
+					inFence = true
+					fenceChar = ch
+					fenceLen = cnt
+					cur = cur[:0]
+					continue
+				}
+			}
+			continue
+		}
+		if len(trimmed) >= fenceLen && trimmed[0] == fenceChar {
+			cnt := 0
+			for cnt < len(trimmed) && trimmed[cnt] == fenceChar {
+				cnt++
+			}
+			if cnt >= fenceLen && strings.TrimSpace(trimmed[cnt:]) == "" {
+				blocks = append(blocks, strings.Join(cur, "\n"))
+				inFence = false
+				continue
+			}
+		}
+		cur = append(cur, raw)
+	}
+	if inFence {
+		blocks = append(blocks, strings.Join(cur, "\n"))
+	}
+	return blocks
 }
 
 func countNonEmptyLines(text string) int {

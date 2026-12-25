@@ -29,6 +29,12 @@ const (
 	overlayPrompt
 	overlayQuit
 	overlayMenu
+	overlayConfirm
+	overlayForm
+	overlayQuickOpen
+	overlayJumpPane
+	overlayHiddenPanes
+	overlayAgentSwitcher
 )
 
 func (o overlayKind) String() string {
@@ -47,6 +53,18 @@ func (o overlayKind) String() string {
 		return "quit"
 	case overlayMenu:
 		return "menu"
+	case overlayConfirm:
+		return "confirm"
+	case overlayForm:
+		return "form"
+	case overlayQuickOpen:
+		return "quick_open"
+	case overlayJumpPane:
+		return "jump_pane"
+	case overlayHiddenPanes:
+		return "hidden_panes"
+	case overlayAgentSwitcher:
+		return "agent_switcher"
 	default:
 		return ""
 	}
@@ -58,6 +76,7 @@ const (
 	promptNone promptActionKind = iota
 	promptRenameTab
 	promptRenameWorkspace
+	promptRenamePane
 	promptNewWorkspace
 	promptNewBranch
 )
@@ -67,6 +86,10 @@ type toastExpireMsg struct {
 }
 
 type shutdownResultMsg struct {
+	Err error
+}
+
+type themePersistResultMsg struct {
 	Err error
 }
 
@@ -95,6 +118,17 @@ type WorkbenchModel struct {
 	width       int
 	height      int
 	prefixArmed bool
+	termLocked  bool
+	keys        *keybindingMap
+
+	windowFocused        bool
+	unreadDone           map[string]string
+	prevPaneAttention    map[string]paneAttentionSnapshot
+	lastDesktopNotify    map[string]time.Time
+	attentionInitialized bool
+	lastProgressState    uint8
+	lastProgressValue    int
+	mruFiles             []string
 
 	splitView           *kit.SplitView
 	activeTabBar        *kit.TabBar
@@ -106,6 +140,7 @@ type WorkbenchModel struct {
 	agentRevisions      map[string]uint64
 	pendingFocusUID     string
 	pendingOpenFile     *pendingOpenFile
+	pendingInitialFile  string
 	mouseCapturePaneUID string
 
 	// Cached layout geometry from most recent View() pass.
@@ -122,11 +157,12 @@ type WorkbenchModel struct {
 	sidebarRows     []sidebarRow
 
 	// Sidebar tree & keyboard navigation state.
-	sidebarMode     sidebarModeKind
-	sidebarFocused  bool
-	sidebarIdx      int
-	sidebarScroll   int
-	sidebarExpanded map[int]bool
+	sidebarMode      sidebarModeKind
+	sidebarFocused   bool
+	sidebarShowPanes bool
+	sidebarIdx       int
+	sidebarScroll    int
+	sidebarExpanded  map[int]bool
 
 	// Hover, press-edge & double-click interaction state.
 	primaryDown                bool
@@ -152,22 +188,29 @@ type WorkbenchModel struct {
 	presetIndex             int
 
 	// Modal & overlay widgets.
-	overlay            overlayKind
-	palette            *kit.FuzzyPicker
-	wsPicker           *kit.FuzzyPicker
-	newTabPicker       *kit.FuzzyPicker
-	newTabTargetWSRef  string
-	helpModal          *kit.Modal
-	helpScroll         int
-	promptModal        *kit.Modal
-	promptInput        composer.TextInput
-	promptKind         promptActionKind
-	promptLabel        string
-	promptTargetWSRef  string
-	promptTargetTabRef string
-	quitModal          *kit.Modal
-	quitSelection      int
-	contextMenu        *kit.ContextMenu
+	overlay             overlayKind
+	palette             *kit.FuzzyPicker
+	wsPicker            *kit.FuzzyPicker
+	newTabPicker        *kit.FuzzyPicker
+	newTabTargetWSRef   string
+	helpModal           *kit.Modal
+	helpScroll          int
+	promptModal         *kit.Modal
+	promptInput         composer.TextInput
+	promptKind          promptActionKind
+	promptLabel         string
+	promptTargetWSRef   string
+	promptTargetTabRef  string
+	promptTargetPaneUID string
+	quitModal           *kit.Modal
+	quitSelection       int
+	contextMenu         *kit.ContextMenu
+	confirmModal        *kit.ConfirmModal
+	formModal           *kit.FormModal
+	quickOpenPicker     *kit.FuzzyPicker
+	jumpPanePicker      *kit.FuzzyPicker
+	hiddenPanePicker    *kit.FuzzyPicker
+	agentSwitcher       *kit.FuzzyPicker
 
 	nowFn func() time.Time
 }
@@ -183,24 +226,31 @@ func New(opts Options) *WorkbenchModel {
 	sv.DrawPaneFrames = false
 
 	m := &WorkbenchModel{
-		opts:            opts,
-		paneFactory:     factory,
-		store:           store.NewClientStore(),
-		themeName:       themeName,
-		theme:           theme.Resolve(themeName, false),
-		splitView:       sv,
-		activeTabBar:    kit.NewTabBar("topbar:tabs"),
-		toasts:          kit.NewToastStack("workbench:toasts"),
-		hits:            render.NewHitMap(),
-		panes:           make(map[string]pane.Model),
-		paneSizes:       make(map[string][2]int),
-		paneRects:       make(map[string]layout.Rect),
-		agentRevisions:  make(map[string]uint64),
-		sidebarExpanded: make(map[int]bool),
-		contextMenu:     kit.NewContextMenu("workbench:menu"),
-		topRuleY:        -1,
-		botRuleY:        -1,
-		nowFn:           time.Now,
+		opts:               opts,
+		paneFactory:        factory,
+		store:              store.NewClientStore(),
+		themeName:          themeName,
+		theme:              theme.Resolve(themeName, false),
+		keys:               newKeybindingMap(opts.Keybindings),
+		windowFocused:      true,
+		sidebarShowPanes:   true,
+		unreadDone:         make(map[string]string),
+		prevPaneAttention:  make(map[string]paneAttentionSnapshot),
+		lastDesktopNotify:  make(map[string]time.Time),
+		splitView:          sv,
+		activeTabBar:       kit.NewTabBar("topbar:tabs"),
+		toasts:             kit.NewToastStack("workbench:toasts"),
+		hits:               render.NewHitMap(),
+		panes:              make(map[string]pane.Model),
+		paneSizes:          make(map[string][2]int),
+		paneRects:          make(map[string]layout.Rect),
+		agentRevisions:     make(map[string]uint64),
+		sidebarExpanded:    make(map[int]bool),
+		contextMenu:        kit.NewContextMenu("workbench:menu"),
+		topRuleY:           -1,
+		botRuleY:           -1,
+		pendingInitialFile: strings.TrimSpace(opts.InitialFile),
+		nowFn:              time.Now,
 	}
 	m.initOverlays()
 	return m
@@ -240,6 +290,33 @@ func (m *WorkbenchModel) setThemeName(name string) {
 	m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
 }
 
+func (m *WorkbenchModel) setAndPersistTheme(name string) runtime.Cmd {
+	m.setThemeName(name)
+	label := m.themeName
+	if m.themeName == "auto" {
+		label = fmt.Sprintf("auto (%s)", m.theme.Name)
+	}
+	return runtime.Batch(
+		m.persistThemeCmd(m.themeName),
+		m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label),
+	)
+}
+
+func (m *WorkbenchModel) persistThemeCmd(mode string) runtime.Cmd {
+	if m.opts.Client.Config == nil {
+		return nil
+	}
+	port := m.opts.Client.Config
+	val := mode
+	return func(ctx context.Context) runtime.Msg {
+		_, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{
+			ThemeMode: &val,
+			Persist:   true,
+		})
+		return themePersistResultMsg{Err: err}
+	}
+}
+
 func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
 	order := []string{"dark", "light", "high-contrast", "auto"}
 	idx := 0
@@ -249,12 +326,7 @@ func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
 			break
 		}
 	}
-	m.setThemeName(order[idx])
-	label := m.themeName
-	if m.themeName == "auto" {
-		label = fmt.Sprintf("auto (%s)", m.theme.Name)
-	}
-	return m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label)
+	return m.setAndPersistTheme(order[idx])
 }
 
 // Store exposes the single-owner ClientStore.
@@ -344,11 +416,15 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case runtime.FocusMsg:
+		m.windowFocused = ev.Focused
 		var dragCmd runtime.Cmd
 		if !ev.Focused {
 			m.primaryDown = false
 			m.prefixArmed = false
+			m.keys.reset()
 			dragCmd = m.finishActiveDrags()
+		} else if m.store.FocusedPaneUID != "" {
+			m.clearUnreadDone(m.store.FocusedPaneUID)
 		}
 		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
 
@@ -376,6 +452,12 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		}
 		return m, runtime.Quit("shutdown")
 
+	case themePersistResultMsg:
+		if ev.Err != nil {
+			return m, m.pushToast(kit.ToastWarning, "Theme", "Saved locally only: "+ev.Err.Error())
+		}
+		return m, nil
+
 	case gitBranchesLoadedMsg:
 		m.handleGitBranchesLoaded(ev)
 		return m, nil
@@ -386,6 +468,19 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		}
 		return m, runtime.Batch(
 			m.pushToast(kit.ToastSuccess, "Git Branch", "Switched to "+ev.branch),
+			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
+		)
+
+	case quickOpenFilesMsg:
+		m.handleQuickOpenFiles(ev)
+		return m, nil
+
+	case worktreeActionMsg:
+		if ev.err != nil {
+			return m, m.pushToast(kit.ToastError, "Worktree", ev.err.Error())
+		}
+		return m, runtime.Batch(
+			m.pushToast(kit.ToastSuccess, "Worktree", "Created worktree "+ev.title),
 			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
 		)
 
@@ -448,6 +543,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 		}
 	}
 	m.pruneClosedPanes()
+	m.syncAttentionAndNotify()
 	m.syncSplitTreeFromStore()
 	if m.overlay == overlayWorkspaces {
 		m.populateWorkspacePicker()
@@ -455,7 +551,13 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	geoCmd := m.syncPaneGeometries(false)
 	bcastCmd := m.broadcastToVisiblePanes(msg)
 	openCmd := m.flushPendingOpenFile()
-	return runtime.Batch(geoCmd, bcastCmd, openCmd)
+	var initFileCmd runtime.Cmd
+	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
+		target := m.pendingInitialFile
+		m.pendingInitialFile = ""
+		initFileCmd = m.openFileInFilesPane(target, 0)
+	}
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -484,10 +586,12 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 		if title == "" {
 			title = "Terminal"
 		}
+		m.sendDesktopNotification("term:"+msg.PaneUID, title, msg.Frame.NotifyBody)
 		if cmd := m.pushToast(kit.ToastInfo, title, msg.Frame.NotifyBody); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
+	m.forwardTerminalProgress(msg.PaneUID, msg.Frame.ProgressState, msg.Frame.ProgressValue)
 	forwarded := msg
 	forwarded.Frame.ClipboardOSC52 = ""
 	forwarded.Frame.NotifyTitle = ""
@@ -576,6 +680,7 @@ func actionRequiresRefresh(action string) bool {
 	switch action {
 	case "split_pane", "close_pane", "resize_pane", "set_split_ratio",
 		"zoom_pane", "swap_pane", "apply_preset", "balance_layout",
+		"hide_pane", "show_pane", "rename_pane", "respawn_pane",
 		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
 		"new_tab", "switch_tab", "close_tab", "rename_tab", "move_tab",
 		"toggle_popup", "close_popup", "toggle_sync_input":

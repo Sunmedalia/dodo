@@ -382,8 +382,8 @@ func TestPreviewSyntaxBinaryTruncatedAndNarrowMode(t *testing.T) {
 		t.Fatalf("expected 'y' to copy path via ctx.CopyText, got %v", adapter.copied)
 	}
 
-	// Narrow mode (<80): cleanly switch between tree and preview with Enter / Esc.
-	th.Resize(60, 18)
+	// Narrow mode (<56): cleanly switch between tree and preview with Enter / Esc.
+	th.Resize(48, 18)
 	th.Send(files.OpenFileMsg{Path: "main.go"})
 	th.DrainCmds(context.Background())
 	if !m.ShowingNarrowPreview() {
@@ -591,4 +591,66 @@ func TestConcurrentRaceSafetyEventsAndZeroSiblingImports(t *testing.T) {
 			m.Update(rmsg, ctx)
 		}
 	}
+}
+
+func TestWaveAFilesPreviewSearchMarkdownVisualSelectAndAgentSend(t *testing.T) {
+	port := newFakeFilesPort()
+	port.previews["docs/guide.md"] = appport.FilePreviewResult{
+		WorkspaceID: 5,
+		Path:        "/repo/docs/guide.md",
+		RelPath:     "docs/guide.md",
+		Language:    "markdown",
+		StartLine:   1,
+		TotalLines:  3,
+		Lines:       []string{"# Hello Guide", "", "Some **bold** text"},
+	}
+	th, m, adapter := newFilesHarness(t, port, 100, 22)
+	var sentToAgent []string
+	adapter.ctx.SendToAgent = func(text string) {
+		sentToAgent = append(sentToAgent, text)
+	}
+
+	// 1. Open markdown file -> rendered by default with [Raw] button, 'm' toggles raw source.
+	th.Send(files.OpenFileMsg{PaneUID: "files-1", Path: "docs/guide.md"})
+	th.DrainCmds(context.Background())
+	mdView := th.ViewText()
+	if !strings.Contains(mdView, "Raw") || !strings.Contains(mdView, "Hello Guide") {
+		t.Fatalf("expected rendered Markdown view with Raw toggle:\n%s", mdView)
+	}
+	th.SendKey(tcell.KeyRune, 'm', tcell.ModNone)
+	rawView := th.ViewText()
+	if !strings.Contains(rawView, "Preview") || !strings.Contains(rawView, "# Hello Guide") {
+		t.Fatalf("expected raw Markdown source after 'm':\n%s", rawView)
+	}
+
+	// 2. Preview '/' runs in-file search without clobbering tree filter.
+	th.Send(files.OpenFileMsg{PaneUID: "files-1", Path: "main.go", Line: 1})
+	th.DrainCmds(context.Background())
+	th.SendKey(tcell.KeyRune, '/', tcell.ModNone)
+	for _, r := range "needle" {
+		th.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "FIND") {
+		t.Fatalf("expected in-file FIND bar in preview:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone) // clears preview search
+
+	// 3. Visual line select ('v' + 'j') + '@' sends @main.go:1-2 to Agent; 'Y' copies full file.
+	th.SendKey(tcell.KeyRune, 'g', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'v', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, '@', tcell.ModNone)
+	if len(sentToAgent) != 1 || sentToAgent[0] != "@main.go:1-2" {
+		t.Fatalf("expected @main.go:1-2 sent to Agent, got %v", sentToAgent)
+	}
+	th.SendKey(tcell.KeyRune, 'Y', tcell.ModShift)
+	if len(adapter.copied) == 0 || !strings.Contains(adapter.copied[len(adapter.copied)-1], "package main") {
+		t.Fatalf("expected 'Y' to copy full file contents, got %v", adapter.copied)
+	}
+
+	// 4. 'w' toggles soft-wrap without panic.
+	th.SendKey(tcell.KeyRune, 'w', tcell.ModNone)
+	_ = th.ViewText()
+	_ = m
 }

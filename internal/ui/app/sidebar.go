@@ -9,7 +9,6 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
-	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -46,6 +45,8 @@ type sidebarRow struct {
 	PaneKind    string
 	PaneState   string
 	Zoomed      bool
+	Hidden      bool
+	IsWorktree  bool
 }
 
 func (m *WorkbenchModel) isWorkspaceExpanded(wsID int) bool {
@@ -106,13 +107,10 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 	panesByWS := make(map[int][]appport.PaneInfo)
 
 	for _, p := range m.store.Snapshot.Panes {
-		if p.Collapsed {
-			continue
-		}
 		if p.PendingPermissions > 0 {
 			permsByWS[p.WorkspaceID] += p.PendingPermissions
 		}
-		if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") {
+		if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running") {
 			runningByWS[p.WorkspaceID]++
 		}
 		panesByWS[p.WorkspaceID] = append(panesByWS[p.WorkspaceID], p)
@@ -147,6 +145,7 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 			Running:     runningByWS[ws.ID],
 			Permissions: permsByWS[ws.ID],
 			Reviews:     ws.PendingReviews,
+			IsWorktree:  ws.IsWorktree,
 		})
 
 		if !expanded {
@@ -177,7 +176,7 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 				})
 
 				tabPanes := panesByWSTab[[2]int{ws.ID, tab.ID}]
-				if len(tabPanes) > 1 {
+				if m.sidebarShowPanes && len(tabPanes) > 1 {
 					for pi, p := range tabPanes {
 						pPrefix := paneLead + "├─ "
 						if pi == len(tabPanes)-1 {
@@ -187,7 +186,7 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 					}
 				}
 			}
-		} else if len(wsPanes) > 1 {
+		} else if m.sidebarShowPanes && len(wsPanes) > 1 {
 			for pi, p := range wsPanes {
 				pPrefix := " ├─ "
 				if pi == len(wsPanes)-1 {
@@ -217,12 +216,12 @@ func (m *WorkbenchModel) buildAgentSidebarRows(rows []sidebarRow) []sidebarRow {
 
 	var agents []appport.PaneInfo
 	for _, p := range m.store.Snapshot.Panes {
-		if !p.Collapsed && strings.EqualFold(p.Kind, "agent") {
+		if isAgentOrExternalAgentPane(p) {
 			agents = append(agents, p)
 		}
 	}
 	sort.SliceStable(agents, func(i, j int) bool {
-		return agentAttentionRank(agents[i]) < agentAttentionRank(agents[j])
+		return m.agentAttentionRankLive(agents[i]) < m.agentAttentionRankLive(agents[j])
 	})
 
 	for _, p := range agents {
@@ -251,8 +250,14 @@ func agentAttentionRank(p appport.PaneInfo) int {
 func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, zoomUID string) sidebarRow {
 	title := displayPaneTitle(p, m.panes[p.UID])
 	state := p.AgentState
+	if state == "" {
+		state = p.ExternalState
+	}
 	if p.AgentTurnActive && state == "" {
 		state = "running"
+	}
+	if p.Collapsed {
+		title += " (hidden)"
 	}
 	return sidebarRow{
 		Kind:        sidebarRowPane,
@@ -267,6 +272,7 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 		Active:      p.UID == focusedUID,
 		Permissions: p.PendingPermissions,
 		Zoomed:      zoomUID != "" && p.UID == zoomUID,
+		Hidden:      p.Collapsed,
 	}
 }
 
@@ -478,6 +484,9 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			x++
 		}
 		label := row.Label
+		if row.IsWorktree {
+			label = "⎇ " + label
+		}
 		if row.Sublabel != "" && rightX-x > render.MeasureWidth(label)+5 {
 			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, label, rowSt)
 			x += lw
@@ -502,8 +511,12 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 		}
 		if row.Permissions > 0 {
 			drawRightChip(fmt.Sprintf("⚠%d", row.Permissions), kit.ToneWarning)
+		} else if strings.EqualFold(row.PaneState, "error") {
+			drawRightChip("✗", kit.ToneError)
 		} else if strings.EqualFold(row.PaneState, "running") {
-			drawRightChip("●", kit.ToneSuccess)
+			drawRightChip("●", kit.ToneInfo)
+		} else if m.unreadDone[row.PaneUID] != "" {
+			drawRightChip("✓", kit.ToneSuccess)
 		}
 		if row.TreePrefix != "" && x < rightX {
 			x += c.DrawTextEllipsis(x, rect.Y, rightX-x, row.TreePrefix, tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(bg))
@@ -519,7 +532,11 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			x += 2
 		}
 		if x < rightX {
-			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt)
+			lblSt := rowSt
+			if row.Hidden && !kbdSelected && !row.Active {
+				lblSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+			}
+			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, lblSt)
 			x += lw
 			if row.Sublabel != "" && x+3 < rightX {
 				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
@@ -558,135 +575,5 @@ func (m *WorkbenchModel) renderSidebarScrollbar(c *render.Canvas, rect layout.Re
 	}
 }
 
-func (m *WorkbenchModel) scrollSidebar(delta int) {
-	rows := m.buildSidebarRows()
-	listH := max(1, m.sidebarListRect.H)
-	maxScroll := max(0, len(rows)-listH)
-	m.sidebarScroll = max(0, min(maxScroll, m.sidebarScroll+delta))
-}
-
-func (m *WorkbenchModel) handleSidebarClick(target render.HitTarget) runtime.Cmd {
-	row, ok := target.Data.(sidebarRow)
-	if !ok {
-		return nil
-	}
-	m.sidebarFocused = false
-	switch row.Kind {
-	case sidebarRowWorkspace:
-		if ws := m.workspaceByID(row.WorkspaceID); ws != nil {
-			if active := m.store.ActiveWorkspace(); active != nil && active.ID == ws.ID && row.Expandable {
-				m.toggleWorkspaceExpanded(ws.ID)
-				return nil
-			}
-			return m.switchToWorkspace(*ws)
-		}
-	case sidebarRowTab:
-		if ws := m.workspaceByID(row.WorkspaceID); ws != nil {
-			for _, tab := range ws.Tabs {
-				if tab.ID == row.TabID {
-					return m.switchToTab(ws, tab)
-				}
-			}
-		}
-	case sidebarRowPane:
-		return m.focusPaneByUID(row.PaneUID)
-	}
-	return nil
-}
-
-func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
-	rows := m.buildSidebarRows()
-	name := kit.NormalizeKey(ev)
-	switch name {
-	case "escape":
-		m.sidebarFocused = false
-		return nil
-	case "tab":
-		if m.sidebarMode == sidebarModeSpaces {
-			m.sidebarMode = sidebarModeAgents
-		} else {
-			m.sidebarMode = sidebarModeSpaces
-		}
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return nil
-	case "j", "down":
-		if len(rows) > 0 && m.sidebarIdx < len(rows)-1 {
-			m.sidebarIdx++
-			m.keepSidebarSelectionVisible()
-		}
-		return nil
-	case "k", "up":
-		if m.sidebarIdx > 0 {
-			m.sidebarIdx--
-			m.keepSidebarSelectionVisible()
-		}
-		return nil
-	case "space", "right", "l", "left", "h":
-		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
-			row := rows[m.sidebarIdx]
-			if row.Kind == sidebarRowWorkspace && row.Expandable {
-				m.toggleWorkspaceExpanded(row.WorkspaceID)
-			}
-		}
-		return nil
-	case "enter":
-		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
-			return m.handleSidebarClick(render.HitTarget{Data: rows[m.sidebarIdx]})
-		}
-		return nil
-	case "n":
-		m.sidebarFocused = false
-		m.openPrompt(promptNewWorkspace)
-		return nil
-	case "r":
-		m.sidebarFocused = false
-		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
-			row := rows[m.sidebarIdx]
-			switch row.Kind {
-			case sidebarRowWorkspace:
-				if ws := m.workspaceByID(row.WorkspaceID); ws != nil {
-					wsRef := ws.Ref
-					if wsRef == "" && ws.ID > 0 {
-						wsRef = fmt.Sprintf("w%d", ws.ID)
-					}
-					m.openPromptFor(promptRenameWorkspace, wsRef, "", ws.Title)
-					return nil
-				}
-			case sidebarRowTab:
-				if ws := m.workspaceByID(row.WorkspaceID); ws != nil {
-					wsRef := ws.Ref
-					if wsRef == "" && ws.ID > 0 {
-						wsRef = fmt.Sprintf("w%d", ws.ID)
-					}
-					for _, tab := range ws.Tabs {
-						if tab.ID == row.TabID {
-							tabRef := tab.Ref
-							if tabRef == "" {
-								if tab.Index > 0 {
-									tabRef = fmt.Sprintf("t%d", tab.Index)
-								} else {
-									tabRef = fmt.Sprintf("t%d", tab.ID)
-								}
-							}
-							m.openPromptFor(promptRenameTab, wsRef, tabRef, tab.Title)
-							return nil
-						}
-					}
-				}
-			}
-		}
-		m.openPrompt(promptRenameWorkspace)
-		return nil
-	}
-	return nil
-}
-
-func (m *WorkbenchModel) keepSidebarSelectionVisible() {
-	listH := max(1, m.sidebarListRect.H)
-	if m.sidebarIdx < m.sidebarScroll {
-		m.sidebarScroll = m.sidebarIdx
-	} else if m.sidebarIdx >= m.sidebarScroll+listH {
-		m.sidebarScroll = m.sidebarIdx - listH + 1
-	}
-}
+// Sidebar interaction handlers (scrollSidebar, handleSidebarClick, handleSidebarKey)
+// live in sidebar_input.go.

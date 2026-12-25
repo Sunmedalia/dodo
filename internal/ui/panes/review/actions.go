@@ -33,17 +33,57 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		return nil
-	case "s":
+	case "v":
 		m.toggleDiffMode(ctx)
+		return nil
+	case "w":
+		wrapped := m.diffView.ToggleWrap()
+		if ctx.Notify != nil {
+			if wrapped {
+				ctx.Notify("info", "Soft wrap: on")
+			} else {
+				ctx.Notify("info", "Soft wrap: off")
+			}
+		}
+		return nil
+	case "o":
+		if f, ok := m.SelectedFile(); ok && ctx.OpenFile != nil {
+			ctx.OpenFile(displayPath(f), m.diffView.CurrentHunkLine())
+		}
+		return nil
+	case "tab":
+		if m.isQueueVisible(ctx.Width) {
+			if m.focus == focusQueue {
+				m.focus = focusDiff
+			} else {
+				m.focus = focusQueue
+			}
+		}
 		return nil
 	case "b":
 		m.toggleQueue(ctx.Width)
+		if !m.isQueueVisible(ctx.Width) {
+			m.focus = focusDiff
+		}
+		return nil
+	case "enter":
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.focus = focusDiff
+		}
 		return nil
 	case "j":
-		m.selectFileDelta(1)
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.selectFileDelta(1)
+		} else {
+			m.diffView.ScrollBy(1)
+		}
 		return nil
 	case "k":
-		m.selectFileDelta(-1)
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.selectFileDelta(-1)
+		} else {
+			m.diffView.ScrollBy(-1)
+		}
 		return nil
 	case "]":
 		m.diffView.NextHunk()
@@ -89,9 +129,17 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.diffView.ScrollBy(1)
 		return nil
 	case "left", "h":
+		if m.focus == focusDiff && m.diffView.ScrollX == 0 && m.isQueueVisible(ctx.Width) {
+			m.focus = focusQueue
+			return nil
+		}
 		m.diffView.ScrollHorizontal(-4)
 		return nil
 	case "right", "l":
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.focus = focusDiff
+			return nil
+		}
 		m.diffView.ScrollHorizontal(4)
 		return nil
 	case "home", "g":
@@ -101,13 +149,13 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.diffView.Bottom()
 		return nil
 	case "a":
-		return m.decideFileCmd("accept", ctx)
-	case "r":
-		return m.decideFileCmd("reject", ctx)
-	case "A", "shift+a":
 		return m.decideHunkCmd("accept_hunk", ctx)
-	case "R", "shift+r":
+	case "r":
 		return m.decideHunkCmd("reject_hunk", ctx)
+	case "A", "shift+a":
+		return m.decideFileCmd("accept", ctx)
+	case "R", "shift+r":
+		return m.decideFileCmd("reject", ctx)
 	case "u":
 		return m.decideHunkCmd("undo_accept", ctx)
 	case "e":
@@ -187,6 +235,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	if m.isQueueVisible(w) {
 		if isWheel || primaryPressed {
 			if handled, clickedIdx := m.fileList.HandleMouse(ev, m.hits); handled {
+				m.focus = focusQueue
 				if clickedIdx >= 0 && clickedIdx < len(m.files) {
 					m.selectFile(clickedIdx)
 				}
@@ -195,6 +244,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		}
 	}
 	if m.diffView.HandleMouse(ev, m.hits) {
+		m.focus = focusDiff
 		return nil
 	}
 	if !primaryPressed {
@@ -203,6 +253,17 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	x, y := ev.Position()
 	target, ok := m.hits.Hit(x, y)
 	if !ok || target.Kind != render.HitButton {
+		return nil
+	}
+	if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
+		m.focus = focusDiff
+		m.diffView.SelectHunk(ha.HunkIndex)
+		switch ha.Action {
+		case "accept_hunk":
+			return m.decideHunkCmd("accept_hunk", ctx)
+		case "reject_hunk":
+			return m.decideHunkCmd("reject_hunk", ctx)
+		}
 		return nil
 	}
 	switch target.ID {

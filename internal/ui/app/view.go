@@ -184,6 +184,44 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		}
 	}
 
+	// Alert-by-exception global pills (hidden when 0 so TopBar stays serene at rest).
+	if perms, _, done, _ := m.globalLiveCounts(); perms > 0 || done > 0 {
+		if done > 0 {
+			lbl := fmt.Sprintf("✓ %d", done)
+			w := kit.MeasureButton(lbl)
+			if rightX-w-1 > x+10 {
+				rightX -= w
+				kit.DrawButton(c, hm, rightX, rect.Y, w, kit.ButtonSpec{
+					ID:      "topbar:done",
+					Label:   lbl,
+					Tone:    kit.ToneSuccess,
+					Hovered: m.hoverHitID == "topbar:done",
+					ZIndex:  10,
+				}, th)
+				if hm != nil {
+					hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: "topbar:done", ZIndex: 11})
+				}
+			}
+		}
+		if perms > 0 {
+			lbl := fmt.Sprintf("⚠ %d", perms)
+			w := kit.MeasureButton(lbl)
+			if rightX-w-1 > x+10 {
+				rightX -= w
+				kit.DrawButton(c, hm, rightX, rect.Y, w, kit.ButtonSpec{
+					ID:      "topbar:perms",
+					Label:   lbl,
+					Tone:    kit.ToneWarning,
+					Hovered: m.hoverHitID == "topbar:perms",
+					ZIndex:  10,
+				}, th)
+				if hm != nil {
+					hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: "topbar:perms", ZIndex: 11})
+				}
+			}
+		}
+	}
+
 	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⬓) and Unzoom (⤢) buttons.
 	if !m.isMultiPaneTab() && m.store.FocusedPane() != nil {
 		if rightX > x+8 {
@@ -224,11 +262,14 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 			if activeTab != nil && tab.ID == activeTab.ID {
 				activeIdx = i
 			}
+			badge, badgeTone := m.tabAttentionBadge(ws.ID, tab.ID)
 			items = append(items, kit.TabItem{
-				ID:       fmt.Sprintf("tab:%d", tab.ID),
-				Title:    fmt.Sprintf("%d:%s", i+1, title),
-				Closable: len(ws.Tabs) > 1,
-				Data:     tab.ID,
+				ID:        fmt.Sprintf("tab:%d", tab.ID),
+				Title:     fmt.Sprintf("%d:%s", i+1, title),
+				Badge:     badge,
+				BadgeTone: badgeTone,
+				Closable:  len(ws.Tabs) > 1,
+				Data:      tab.ID,
 			})
 		}
 		m.activeTabBar.Items = items

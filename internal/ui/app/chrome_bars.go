@@ -71,6 +71,13 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	bg := th.PopupBG()
 	const popupZ = 80
 	if hm != nil {
+		// Full-screen backdrop prevents clicks/wheels outside popup from bleeding through.
+		hm.Add(render.HitTarget{
+			Rect:   c.Bounds(),
+			Kind:   render.HitBackdrop,
+			ID:     "popup:backdrop",
+			ZIndex: popupZ - 1,
+		})
 		hm.Add(render.HitTarget{
 			Rect:   boxRect,
 			Kind:   render.HitModal,
@@ -116,6 +123,13 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	if hEnd > hx {
 		hx += kit.DrawStatusChip(c, hx, hy, hEnd-hx, "❏ POPUP ·", title, kit.ToneInfo, th)
 	}
+	if boxRect.H >= 4 && boxRect.W >= 24 {
+		hint := " Esc / ^B u close "
+		hintW := render.MeasureWidth(hint)
+		if boxRect.W > hintW+4 {
+			c.DrawText(boxRect.X+boxRect.W-hintW-2, boxRect.Y+boxRect.H-1, hintW, hint, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		}
+	}
 
 	if inner.W <= 0 || inner.H <= 0 {
 		return
@@ -156,10 +170,16 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		return
 	}
 	th := m.theme
+	prefixLbl := "^B PREFIX"
+	if m.keys != nil {
+		if pl := m.keys.pendingLabel(); pl != "" {
+			prefixLbl = pl
+		}
+	}
 	sb := &kit.StatusBar{
 		ID:           "workbench:statusbar",
 		PrefixActive: m.prefixArmed,
-		PrefixLabel:  "^B PREFIX",
+		PrefixLabel:  prefixLbl,
 		HoverID:      m.hoverHitID,
 		MinGap:       2,
 		ZIndex:       10,
@@ -172,7 +192,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 				{Key: "s/\"", Label: "Split↓"},
 				{Key: "c", Label: "Tab"},
 				{Key: "z", Label: "Zoom"},
-				{Key: "e", Label: "Sidebar"},
+				{Key: "G", Label: "Lock"},
 				{Key: ":", Label: "Palette"},
 				{Key: "?", Label: "Help"},
 				{Key: "Esc", Label: "Cancel"},
@@ -184,6 +204,19 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			Text:        "Menu ▴",
 			Interactive: true,
 		})
+
+		if m.termLocked {
+			lockLbl := "LOCKED"
+			if m.keys != nil && m.keys.lockChord != "" {
+				lockLbl = "LOCKED · " + m.keys.lockChord
+			}
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:lock",
+				Badge:       lockLbl,
+				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
 
 		if m.store.EffectiveZoomPaneUID() != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
@@ -203,13 +236,28 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			})
 		}
 
-		ws := m.store.ActiveWorkspace()
-		perms, _, _ := m.workspaceLiveCounts(ws)
+		perms, _, done, reviews := m.globalLiveCounts()
 		if perms > 0 {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:approvals",
 				Text:        fmt.Sprintf("⚠ %d", perms),
 				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
+		if done > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:done",
+				Text:        fmt.Sprintf("✓ %d done", done),
+				Tone:        kit.ToneSuccess,
+				Interactive: true,
+			})
+		}
+		if reviews > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:reviews",
+				Text:        fmt.Sprintf("Δ%d", reviews),
+				Tone:        kit.ToneNeutral,
 				Interactive: true,
 			})
 		}

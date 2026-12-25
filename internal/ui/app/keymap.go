@@ -29,30 +29,29 @@ func KeybindingTable() []ShortcutEntry {
 		{Group: "Splits & Panes", Key: "^B V", Label: "Split right (agent)"},
 		{Group: "Splits & Panes", Key: "^B \" / s", Label: "Split down (terminal)"},
 		{Group: "Splits & Panes", Key: "^B S", Label: "Split down (agent)"},
-		{Group: "Splits & Panes", Key: "^B z", Label: "Toggle zoom active pane"},
-		{Group: "Splits & Panes", Key: "^B x", Label: "Close active pane"},
+		{Group: "Splits & Panes", Key: "^B z / I / R", Label: "Zoom / Hide / Restore hidden pane"},
+		{Group: "Splits & Panes", Key: "^B x / r", Label: "Close / Rename active pane"},
 		{Group: "Splits & Panes", Key: "^B { / }", Label: "Swap pane prev / next"},
-		{Group: "Splits & Panes", Key: "^B Space", Label: "Cycle BSP layout preset"},
-		{Group: "Splits & Panes", Key: "^B =", Label: "Balance split ratios"},
+		{Group: "Splits & Panes", Key: "^B Space / =", Label: "Cycle preset / Balance ratios"},
 		{Group: "Navigation", Key: "^B h/j/k/l", Label: "Focus pane Left/Down/Up/Right"},
 		{Group: "Navigation", Key: "^B Arrows", Label: "Focus pane in direction"},
 		{Group: "Navigation", Key: "^B H/J/K/L", Label: "Resize split Left/Down/Up/Right"},
-		{Group: "Navigation", Key: "^B o / ;", Label: "Next pane / Last focused pane"},
+		{Group: "Navigation", Key: "^B o / ; / N", Label: "Next / Last / Jump to pane"},
 		{Group: "Navigation", Key: "^B a / t / f / g", Label: "Focus or split Agent/Term/Files/Diff"},
-		{Group: "Navigation", Key: "^B T", Label: "New terminal sub-tab"},
-		{Group: "Tabs & Workspaces", Key: "^B c", Label: "New tab (kind picker)"},
-		{Group: "Tabs & Workspaces", Key: "^B n / p", Label: "Next / Previous tab"},
-		{Group: "Tabs & Workspaces", Key: "^B 1..9", Label: "Jump to tab 1..9"},
-		{Group: "Tabs & Workspaces", Key: "^B , / &", Label: "Rename / Close active tab"},
-		{Group: "Tabs & Workspaces", Key: "^B w / W", Label: "Switch / New workspace"},
+		{Group: "Navigation", Key: "^B A / P", Label: "Agent switcher / Jump to approval"},
+		{Group: "Navigation", Key: "^B T / < / >", Label: "New / Prev / Next terminal sub-tab"},
+		{Group: "Tabs & Workspaces", Key: "^B c / , / &", Label: "New / Rename / Close active tab"},
+		{Group: "Tabs & Workspaces", Key: "^B n / p / 1..9", Label: "Next / Prev / Jump to tab 1..9"},
+		{Group: "Tabs & Workspaces", Key: "^B w / W / $", Label: "Switch / New / Rename workspace"},
+		{Group: "Tabs & Workspaces", Key: "Alt+1..9", Label: "Switch workspace 1..9"},
+		{Group: "Workbench & Modes", Key: "^P / ^B F", Label: "Quick Open file (MRU)"},
 		{Group: "Workbench & Modes", Key: "^B e / 0", Label: "Toggle / Focus sidebar"},
-		{Group: "Workbench & Modes", Key: "^B u", Label: "Toggle floating popup"},
+		{Group: "Workbench & Modes", Key: "^B u / U / Alt+Spc", Label: "Floating popup / Run command"},
+		{Group: "Workbench & Modes", Key: "^B G", Label: "Toggle terminal lock (passthrough)"},
 		{Group: "Workbench & Modes", Key: "^B [ / / / y", Label: "Copy mode / Search / Quick hints"},
 		{Group: "Workbench & Modes", Key: "^B : / ^K", Label: "Command Palette"},
-		{Group: "Workbench & Modes", Key: "^B ?", Label: "Keybinding help"},
-		{Group: "Workbench & Modes", Key: "^B m", Label: "Cycle theme (dark/light/hc/auto)"},
-		{Group: "Workbench & Modes", Key: "^B ^B", Label: "Send literal Ctrl+B to pane"},
-		{Group: "Workbench & Modes", Key: "^B Esc", Label: "Cancel prefix mode"},
+		{Group: "Workbench & Modes", Key: "^B ? / m", Label: "Keybinding help / Cycle theme"},
+		{Group: "Workbench & Modes", Key: "^B ^B / Esc", Label: "Literal ^B / Cancel prefix"},
 		{Group: "Workbench & Modes", Key: "^B d / Q", Label: "Detach / Quit & Shutdown modal"},
 	}
 }
@@ -84,24 +83,52 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 	}
 	if m.isDragActive() && kit.NormalizeKey(msg.EventKey) == "escape" {
 		m.primaryDown = false
-		return m.finishActiveDrags()
+		return m.cancelActiveDrags()
 	}
 	// Active modal overlays always intercept keys first.
 	if m.overlay != overlayNone {
 		m.prefixArmed = false
+		m.keys.reset()
 		return m.handleOverlayKey(msg.EventKey)
 	}
 
-	// Prefix mode armed: consume the very next keypress as a workbench command.
-	if m.prefixArmed {
+	// Terminal lock mode: pass every key straight to the focused pane except
+	// the configured toggle_term_lock chord.
+	if m.termLocked {
+		match, action, wasPending := m.keys.step(msg.EventKey)
+		if match == chordPending {
+			m.prefixArmed = true
+			return nil
+		}
 		m.prefixArmed = false
-		return m.handlePrefixKey(msg.EventKey)
+		if match == chordMatched && action == "toggle_term_lock" {
+			return m.toggleTermLock()
+		}
+		if match == chordMatched && action == "cancel_prefix" {
+			return nil
+		}
+		if wasPending {
+			// Disarm without dropping the second key so locked terminal stays responsive.
+			return m.forwardOrSyncInput(msg)
+		}
+		return m.forwardOrSyncInput(msg)
 	}
 
-	// Ctrl+B arms tmux-style prefix mode without leaking to panes.
-	if isCtrlBKey(msg.EventKey) {
+	// Chord trie resolution (supports default ^B prefix, non-colliding direct
+	// shortcuts, and user overrides from cfg.Keybindings).
+	match, action, wasPending := m.keys.step(msg.EventKey)
+	switch match {
+	case chordPending:
 		m.prefixArmed = true
 		return nil
+	case chordMatched:
+		m.prefixArmed = false
+		return m.executeKeyAction(action)
+	case chordNone:
+		if wasPending {
+			m.prefixArmed = false
+			return nil
+		}
 	}
 
 	// Keyboard sidebar navigation when sidebar holds focus (^B 0).
@@ -178,8 +205,11 @@ func (m *WorkbenchModel) forwardOrSyncInput(msg runtime.Msg) runtime.Cmd {
 	return m.forwardToFocusedPane(msg)
 }
 
-func (m *WorkbenchModel) handlePrefixKey(ev *tcell.EventKey) runtime.Cmd {
-	if isCtrlBKey(ev) {
+func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
+	switch action {
+	case "", "cancel_prefix":
+		return nil
+	case "literal_prefix", "literal_ctrl_b":
 		if targets := m.syncInputTargetUIDs(); len(targets) > 1 {
 			var cmds []runtime.Cmd
 			for _, uid := range targets {
@@ -190,78 +220,27 @@ func (m *WorkbenchModel) handlePrefixKey(ev *tcell.EventKey) runtime.Cmd {
 			return runtime.Batch(cmds...)
 		}
 		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "literal_ctrl_b"})
-	}
-	key := prefixKeyName(ev)
-	switch key {
-	case "escape":
-		return nil
-	case "%", "v":
-		return m.splitFocused("right", "terminal")
-	case "V":
-		return m.splitFocused("right", "agent")
-	case "\"", "s":
-		return m.splitFocused("down", "terminal")
-	case "S":
-		return m.splitFocused("down", "agent")
-	case "h", "left":
+	case "focus_left":
 		return m.focusDirection(layout.DirLeft)
-	case "j", "down":
+	case "focus_down":
 		return m.focusDirection(layout.DirDown)
-	case "k", "up":
+	case "focus_up":
 		return m.focusDirection(layout.DirUp)
-	case "l", "right":
+	case "focus_right":
 		return m.focusDirection(layout.DirRight)
-	case "H":
+	case "resize_left":
 		return m.resizeFocused(layout.DirLeft)
-	case "J":
+	case "resize_down":
 		return m.resizeFocused(layout.DirDown)
-	case "K":
+	case "resize_up":
 		return m.resizeFocused(layout.DirUp)
-	case "L":
+	case "resize_right":
 		return m.resizeFocused(layout.DirRight)
-	case "z":
-		return m.toggleZoomFocused()
-	case "x":
-		return m.closeFocusedPane()
-	case "{":
-		return m.swapFocusedPane(-1)
-	case "}":
-		return m.swapFocusedPane(1)
-	case "space":
-		return m.cycleLayoutPreset()
-	case "=":
-		return m.balanceLayout()
-	case "o":
+	case "focus_next_pane":
 		return m.focusCyclePane(1)
-	case ";":
+	case "focus_last_pane":
 		return m.focusLastPane()
-	case "c":
-		m.openNewTabPicker()
-		return nil
-	case "n":
-		return m.switchTabOffset(1)
-	case "p":
-		return m.switchTabOffset(-1)
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		return m.switchTabNumber(int(key[0] - '0'))
-	case ",":
-		m.openPrompt(promptRenameTab)
-		return nil
-	case "&":
-		return m.closeActiveTab()
-	case "w":
-		m.openWorkspaceSwitcher()
-		return nil
-	case "W":
-		m.openPrompt(promptNewWorkspace)
-		return nil
-	case "e":
-		m.store.ToggleSidebar()
-		if !m.store.SidebarOpen {
-			m.sidebarFocused = false
-		}
-		return m.syncPaneGeometries(false)
-	case "0":
+	case "focus_sidebar":
 		if !m.store.SidebarOpen {
 			m.store.ToggleSidebar()
 			m.sidebarFocused = true
@@ -269,38 +248,33 @@ func (m *WorkbenchModel) handlePrefixKey(ev *tcell.EventKey) runtime.Cmd {
 		}
 		m.sidebarFocused = !m.sidebarFocused
 		return nil
-	case "a":
-		return m.focusOrSplitKind("agent")
-	case "t":
-		return m.focusOrSplitKind("terminal")
-	case "T":
-		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "new_term_tab"})
-	case "f":
-		return m.focusOrSplitKind("files")
-	case "g":
-		return m.focusOrSplitKind("diff")
-	case "u":
-		return m.togglePopup()
-	case "[":
-		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "copy_mode"})
-	case "/":
-		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "search"})
-	case "y":
-		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "quick_hints"})
-	case ":", "ctrl+k", "ctrl+p":
+	case "open_palette":
 		m.openCommandPalette()
 		return nil
-	case "?":
-		m.openHelpModal()
-		return nil
-	case "m":
-		return m.cycleTheme()
-	case "d":
-		return runtime.Quit("detach")
-	case "Q":
-		m.openQuitModal()
-		return nil
-	default:
-		return nil
+	case "toggle_term_lock":
+		return m.toggleTermLock()
 	}
+	if strings.HasPrefix(action, "switch_tab_") && len(action) == len("switch_tab_1") {
+		n := int(action[len(action)-1] - '0')
+		if n >= 1 && n <= 9 {
+			return m.switchTabNumber(n)
+		}
+	}
+	if strings.HasPrefix(action, "switch_workspace_") && len(action) == len("switch_workspace_1") {
+		n := int(action[len(action)-1] - '0')
+		if n >= 1 && n <= 9 {
+			return m.switchWorkspaceNumber(n)
+		}
+	}
+	return m.executePaletteAction(action)
+}
+
+func (m *WorkbenchModel) toggleTermLock() runtime.Cmd {
+	m.termLocked = !m.termLocked
+	m.prefixArmed = false
+	m.keys.reset()
+	if m.termLocked {
+		return m.pushToast(kit.ToastWarning, "Locked", "Keys pass through — press "+m.keys.lockChord+" to unlock")
+	}
+	return m.pushToast(kit.ToastInfo, "Unlocked", "Workbench shortcuts enabled")
 }

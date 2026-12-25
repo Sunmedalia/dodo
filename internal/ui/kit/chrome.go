@@ -318,11 +318,12 @@ type TabItem struct {
 
 // TabClickResult describes a tab bar click event.
 type TabClickResult struct {
-	Handled bool
-	Index   int
-	ID      string
-	Close   bool
-	NewTab  bool
+	Handled  bool
+	Index    int
+	ID       string
+	Close    bool
+	NewTab   bool
+	Overflow bool
 }
 
 // TabBar renders a single-row interactive tab strip with active styling,
@@ -402,8 +403,13 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 	}
 	tabEndX := endX - newReserve
 	kind := tb.hitKind()
+	lo, hi, overflow := computeTabWindow(tb.Items, tb.ActiveIndex, tb.HoverID, tabEndX-x)
+	if overflow && tabEndX-x >= 8 {
+		tabEndX -= 4 // reserve " ▾ " overflow trigger
+	}
 
-	for i, item := range tb.Items {
+	for i := lo; i < hi; i++ {
+		item := tb.Items[i]
 		if x+1 >= tabEndX {
 			break
 		}
@@ -498,10 +504,23 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 			}
 		}
 
-		if i < len(tb.Items)-1 && x < tabEndX {
+		if i < hi-1 && x < tabEndX {
 			c.SetCell(x, rect.Y, '│', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1))
 			x++
 		}
+	}
+
+	if overflow && x+3 <= endX-newReserve {
+		ovID := tb.ID + ":overflow"
+		x++
+		x += DrawButton(c, hm, x, rect.Y, endX-newReserve-x, ButtonSpec{
+			ID:      ovID,
+			Label:   "▾",
+			Tone:    ToneNeutral,
+			Hovered: tb.HoverID != "" && tb.HoverID == ovID,
+			ZIndex:  tb.ZIndex + 1,
+			Data:    tabOverflowHit{barID: tb.ID},
+		}, th)
 	}
 
 	if tb.ShowNewButton && x < endX {
@@ -525,31 +544,7 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 	}
 }
 
-// HandleMouse detects tab selection, tab close, or "+" new-tab clicks via hm.
-func (tb *TabBar) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) TabClickResult {
-	if tb == nil || ev == nil || hm == nil {
-		return TabClickResult{}
-	}
-	if ev.Buttons()&tcell.ButtonPrimary == 0 {
-		return TabClickResult{}
-	}
-	x, y := ev.Position()
-	target, ok := hm.Hit(x, y)
-	if !ok {
-		return TabClickResult{}
-	}
-	if nh, ok := target.Data.(tabNewHit); ok && nh.barID == tb.ID {
-		return TabClickResult{Handled: true, Index: -1, ID: target.ID, NewTab: true}
-	}
-	if ch, ok := target.Data.(tabCloseHit); ok && ch.barID == tb.ID {
-		return TabClickResult{Handled: true, Index: ch.index, ID: ch.id, Close: true}
-	}
-	if sh, ok := target.Data.(tabSelectHit); ok && sh.barID == tb.ID {
-		tb.ActiveIndex = sh.index
-		return TabClickResult{Handled: true, Index: sh.index, ID: sh.id}
-	}
-	return TabClickResult{}
-}
+// HandleMouse is implemented in tabbar_overflow.go.
 
 // StatusSegment defines one pill, key-hint strip, or text section in a StatusBar.
 type StatusSegment struct {

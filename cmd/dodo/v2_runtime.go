@@ -26,15 +26,16 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func runWithDaemonV2(cfgPath, root string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
+func runWithDaemonV2(cfgPath, root, file string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
 	cli.RepairStartupHooks(root)
 	return runWithDaemonV2With(cfgPath, root, noSession, resumeID, build, cli.ProjectSocketWithOptions, func(sockPath, cfgPath, root string) (int, error) {
 		return runV2Client(v2ClientRequest{
-			SocketPath: sockPath,
-			ConfigPath: cfgPath,
-			Root:       root,
-			ModeLabel:  "v2/headless",
-			Stderr:     os.Stderr,
+			SocketPath:  sockPath,
+			ConfigPath:  cfgPath,
+			Root:        root,
+			InitialFile: file,
+			ModeLabel:   "v2/headless",
+			Stderr:      os.Stderr,
 		})
 	})
 }
@@ -78,13 +79,14 @@ func runWithDaemonV2With(
 }
 
 type v2ClientRequest struct {
-	SocketPath string
-	ConfigPath string
-	Root       string
-	RemoteHost string
-	RemoteDir  string
-	ModeLabel  string
-	Stderr     io.Writer
+	SocketPath  string
+	ConfigPath  string
+	Root        string
+	InitialFile string
+	RemoteHost  string
+	RemoteDir   string
+	ModeLabel   string
+	Stderr      io.Writer
 }
 
 type v2ClientDeps struct {
@@ -197,6 +199,8 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 
 	themeName := "auto"
 	mouseCapture := true
+	var keybindings map[string]string
+	desktopNotify := "auto"
 	if req.ConfigPath != "" || req.Root != "" {
 		if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
 			GlobalPath:    req.ConfigPath,
@@ -204,6 +208,8 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		}); cfgErr == nil {
 			themeName = resolveV2ThemeFromConfig(cfg)
 			mouseCapture = cfg.MouseCapture
+			keybindings = cfg.Keybindings
+			desktopNotify = cfg.DesktopNotifications
 		}
 	}
 
@@ -235,14 +241,17 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	defer stop()
 	cid := fmt.Sprintf("dodo-v2-%d", os.Getpid())
 	reason, runErr := deps.runV2(ctx, screen, uiapp.Options{
-		Client:        deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
-		PaneFactory:   uiapp.DefaultPaneFactory(),
-		ThemeName:     themeName,
-		ModeLabel:     modeLabel,
-		ClientID:      cid,
-		ClipboardCopy: deps.clipboardCopy,
-		OSC52Writer:   oscWriter,
-		Version:       version,
+		Client:               deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
+		PaneFactory:          uiapp.DefaultPaneFactory(),
+		ThemeName:            themeName,
+		ModeLabel:            modeLabel,
+		ClientID:             cid,
+		ClipboardCopy:        deps.clipboardCopy,
+		OSC52Writer:          oscWriter,
+		Version:              version,
+		Keybindings:          keybindings,
+		DesktopNotifications: desktopNotify,
+		InitialFile:          req.InitialFile,
 		OnShutdownDaemon: func(_ context.Context, force bool) error {
 			return deps.shutdownDaemon(req.SocketPath, daemon.ShutdownOptions{
 				Force:       force,
@@ -263,9 +272,14 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 }
 
 func runStandaloneV2(cfg config.Config, target, resumeID string) error {
-	root, err := cli.ResolveRootArg(target)
+	root, file, err := daemon.ResolveTarget(target)
 	if err != nil {
-		return err
+		var rErr error
+		root, rErr = cli.ResolveRootArg(target)
+		if rErr != nil {
+			return err
+		}
+		file = ""
 	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
@@ -304,21 +318,46 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 	})
 	defer mgr.Close()
 
-	_ = server.ApplyStartupResume(mgr, resumeID)
+	restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
+		Headless: false,
+		ResumeID: resumeID,
+	})
+	if cfg.SessionRestore != "off" && !restore.PauseAutoSave {
+		saver := core.NewSessionAutoSaver(mgr, nil)
+		saver.Start()
+		defer func() { _ = saver.StopAndFlush() }()
+	}
+	if watcher, watchErr := config.NewConfigWatcher(config.LoadOptions{
+		GlobalPath:    cfg.FilePath,
+		WorkspaceRoot: root,
+	}); watchErr == nil {
+		defer watcher.Close()
+		go func() {
+			for ev := range watcher.Events() {
+				if ev.Err == nil {
+					mgr.ReloadConfig(ev.Config)
+				}
+			}
+		}()
+	}
+
 	localClient := server.NewLocalAppClient(mgr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	err = uiapp.Run(ctx, screen, uiapp.Options{
-		Client:        localClient,
-		PaneFactory:   uiapp.DefaultPaneFactory(),
-		ThemeName:     resolveV2ThemeFromConfig(cfg),
-		ModeLabel:     "v2/standalone",
-		ClientID:      fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
-		ClipboardCopy: defaultClipboardCopy,
-		OSC52Writer:   colorTTY,
-		Version:       version,
+		Client:               localClient,
+		PaneFactory:          uiapp.DefaultPaneFactory(),
+		ThemeName:            resolveV2ThemeFromConfig(cfg),
+		ModeLabel:            "v2/standalone",
+		ClientID:             fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
+		ClipboardCopy:        defaultClipboardCopy,
+		OSC52Writer:          colorTTY,
+		Version:              version,
+		Keybindings:          cfg.Keybindings,
+		DesktopNotifications: cfg.DesktopNotifications,
+		InitialFile:          file,
 	})
 	if errors.Is(err, context.Canceled) {
 		return nil

@@ -79,6 +79,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		return
 	}
 
+	m.diffView.HasHover = ctx.HasHover
+	m.diffView.HoverX = ctx.HoverX
+	m.diffView.HoverY = ctx.HoverY
+
 	if m.isQueueVisible(bodyRect.W) {
 		queueW := clampInt(bodyRect.W*28/100, 24, 36)
 		if queueW > bodyRect.W-16 {
@@ -121,8 +125,8 @@ func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	}
 	if _, ok := m.SelectedFile(); ok && rightEdge-leftX >= 42 {
 		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[e] Ctx", kit.ToneNeutral, false, m.btnID("expand"), th, ctx)
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[r] Rej", kit.ToneError, false, m.btnID("reject_file"), th, ctx)
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[a] Acc", kit.ToneSuccess, false, m.btnID("accept_file"), th, ctx)
+		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[R] Rej", kit.ToneError, false, m.btnID("reject_file"), th, ctx)
+		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[A] Acc", kit.ToneSuccess, false, m.btnID("accept_file"), th, ctx)
 	}
 
 	avail := rightEdge - leftX - 1
@@ -349,7 +353,11 @@ func (m *Model) renderFileQueue(c *render.Canvas, rect layout.Rect, th theme.The
 	listRect := rect
 	if rect.H >= 3 {
 		sub := fmt.Sprintf("Files (%d) · %d pending", len(m.files), m.pendingCount())
-		c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), sub, panelSt.Foreground(th.TextMuted).Bold(true))
+		subSt := panelSt.Foreground(th.TextMuted).Bold(true)
+		if m.focus == focusQueue {
+			subSt = panelSt.Foreground(th.Accent).Bold(true)
+		}
+		c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), sub, subSt)
 		c.DrawHLine(rect.X, rect.Y+1, rect.W, '─', th.RuleStyle())
 		listRect = layout.Rect{X: rect.X, Y: rect.Y + 2, W: rect.W, H: rect.H - 2}
 	}

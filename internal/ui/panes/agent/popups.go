@@ -150,7 +150,11 @@ func (m *Model) confirmAtSelection(idx int) {
 		return
 	}
 	m.composer.AddAttachment(path)
-	m.composer.ApplyTrigger("@" + path + " ")
+	if strings.ContainsAny(path, " \t") {
+		m.composer.ApplyTrigger(`@"` + path + `" `)
+	} else {
+		m.composer.ApplyTrigger("@" + path + " ")
+	}
 	m.atPopup.open = false
 }
 

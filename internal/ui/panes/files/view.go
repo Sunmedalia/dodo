@@ -87,7 +87,7 @@ func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Th
 	}
 
 	// Optional inline Filter or Ripgrep Search input row.
-	if (m.inputMode != inputNone || m.filterQuery != "" || m.showingSearch) && remH >= 2 {
+	if (m.inputMode == inputFilter || m.inputMode == inputSearch || m.filterQuery != "" || m.showingSearch) && remH >= 2 {
 		m.renderInputBar(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, ctx.Focused)
 		curY++
 		remH--
@@ -100,12 +100,21 @@ func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Th
 		remH--
 	}
 
+	// Optional tree truncation indicator footer.
+	showTruncFooter := !m.showingSearch && m.tree.Truncated && remH >= 3
+	if showTruncFooter {
+		remH--
+	}
+
 	listRect := layout.Rect{X: rect.X, Y: curY, W: rect.W, H: remH}
 	if m.showingSearch {
 		m.renderSearchResults(c, listRect, th, ctx)
 		return
 	}
 	m.renderTreeList(c, listRect, th, ctx)
+	if showTruncFooter {
+		c.DrawTextEllipsis(rect.X+1, curY+remH, max(1, rect.W-2), "… list truncated (f to filter)", th.PanelStyle().Foreground(th.TextMuted))
+	}
 }
 
 func (m *Model) renderLeftHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -125,6 +134,9 @@ func (m *Model) renderLeftHeader(c *render.Canvas, rect layout.Rect, th theme.Th
 	rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, "Filter", kit.ToneInfo, filterActive, m.btnID("filter"), th, ctx)
 
 	title := fmt.Sprintf("Files (%d)", len(m.tree.Entries))
+	if m.tree.Truncated && !m.showingSearch {
+		title = fmt.Sprintf("Files (%d+)", len(m.tree.Entries))
+	}
 	if m.showingSearch {
 		title = fmt.Sprintf("Hits (%d)", len(m.searchResult.Hits))
 	} else if m.loadingTree && !m.hasTree {
@@ -367,6 +379,13 @@ func (m *Model) renderPreviewColumn(c *render.Canvas, rect layout.Rect, th theme
 		remH--
 	}
 
+	// Optional inline in-file Find bar.
+	if (m.inputMode == inputPreviewSearch || m.previewSearchQuery != "") && remH >= 2 {
+		m.renderPreviewSearchBar(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, ctx.Focused)
+		curY++
+		remH--
+	}
+
 	// Optional large/truncated file notice banner.
 	if m.previewLoaded && !m.preview.Binary && m.preview.Truncated && remH >= 2 {
 		m.renderTruncatedNotice(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th)
@@ -392,6 +411,8 @@ func (m *Model) renderPreviewColumn(c *render.Canvas, rect layout.Rect, th theme
 	case m.preview.Binary:
 		detail := fmt.Sprintf("%s · %s", previewDisplayPath(m.preview), formatBytes(m.preview.Size))
 		m.renderCenteredPreviewNotice(c, bodyRect, th, "Binary file — preview unavailable", detail, th.WarningStyle().Bold(true))
+	case m.showingRenderedMarkdown():
+		m.mdView.Render(c, m.hits, bodyRect, th)
 	default:
 		m.codeView.Render(c, m.hits, bodyRect, th)
 	}
@@ -422,9 +443,19 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 		}
 	}
 
-	// Right-aligned Copy Path button & quiet metadata chips.
+	// Right-aligned preview action buttons & quiet metadata chips.
 	if m.previewLoaded {
 		rightEdge = m.drawButton(c, rightEdge, leftX, rect.Y, "y:Copy", kit.ToneNeutral, false, m.btnID("copy"), th, ctx)
+		if !m.preview.Binary {
+			rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, "@Agent", kit.ToneAccent, false, m.btnID("send_agent"), th, ctx)
+			if isMarkdownFile(previewDisplayPath(m.preview)) {
+				toggleLabel := "Raw"
+				if m.markdownRaw {
+					toggleLabel = "Preview"
+				}
+				rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, toggleLabel, kit.ToneInfo, !m.markdownRaw, m.btnID("md_toggle"), th, ctx)
+			}
+		}
 		if m.preview.Binary {
 			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "BINARY", kit.ToneWarning, th)
 		} else if m.preview.Truncated {
@@ -462,6 +493,68 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 			Kind: render.HitButton,
 			ID:   m.btnID("copy"),
 		})
+	}
+}
+
+func (m *Model) renderPreviewSearchBar(c *render.Canvas, rect layout.Rect, th theme.Theme, focused bool) {
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	c.Fill(rect, ' ', st)
+
+	x := rect.X + 1
+	endX := rect.X + rect.W - 1
+	if endX <= x {
+		return
+	}
+
+	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, "/", "FIND", kit.ToneAccent, th)
+	x += bw + 1
+
+	editing := m.inputMode == inputPreviewSearch
+	if !editing && endX-x > 3 {
+		c.SetCell(endX-1, rect.Y, '×', st.Foreground(th.TextMuted))
+		m.hits.Add(render.HitTarget{
+			Rect: layout.Rect{X: endX - 1, Y: rect.Y, W: 1, H: 1},
+			Kind: render.HitButton,
+			ID:   m.btnID("clear_preview_search"),
+		})
+		endX -= 2
+	}
+
+	val := m.previewSearchQuery
+	if editing {
+		val = m.input.Value()
+	}
+
+	stat := ""
+	if val != "" {
+		if n := m.codeView.MatchCount(); n > 0 {
+			stat = fmt.Sprintf(" %d/%d", m.codeView.ActiveMatchIndex()+1, n)
+		} else {
+			stat = " 0/0"
+		}
+	}
+	statW := render.MeasureWidth(stat)
+	if statW > 0 && endX-x > statW+4 {
+		c.DrawText(endX-statW, rect.Y, statW, stat, st.Foreground(th.TextMuted))
+		endX -= statW + 1
+	}
+
+	avail := endX - x
+	if avail <= 0 {
+		return
+	}
+	if val == "" {
+		c.DrawTextEllipsis(x, rect.Y, avail, "Find in file…", st.Foreground(th.TextMuted))
+		if editing && focused {
+			c.SetIMEAnchor(x, rect.Y)
+		}
+		return
+	}
+	c.DrawTextEllipsis(x, rect.Y, avail, val, st)
+	if editing && focused {
+		cursorCol := render.MeasureWidth(string(m.input.Runes()[:m.input.Cursor()]))
+		c.SetIMEAnchor(x+min(cursorCol, avail-1), rect.Y)
 	}
 }
 

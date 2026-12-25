@@ -507,19 +507,30 @@ func (p *Program) renderFrame() {
 	canvas := render.NewCanvas(render.NewScreenSurface(p.screen))
 	p.model.View(canvas, p.hitMap)
 
-	anchorX, anchorY, hasAnchor := canvas.IMEAnchor()
-	if hasAnchor {
+	anchorX, anchorY, hasAnchor, anchorHidden, cursorShape := canvas.IMEAnchorFull()
+	if hasAnchor && !anchorHidden {
+		switch cursorShape {
+		case 1:
+			p.screen.SetCursorStyle(tcell.CursorStyleSteadyUnderline)
+		case 2:
+			p.screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
+		default:
+			p.screen.SetCursorStyle(tcell.CursorStyleDefault)
+		}
 		p.screen.ShowCursor(anchorX, anchorY)
 	} else {
+		p.screen.SetCursorStyle(tcell.CursorStyleDefault)
 		p.screen.HideCursor()
 	}
 
 	if p.colorTty != nil {
 		p.colorTty.BeginSyncFrame()
-		// ShowCursor already emits the visible cursor position; pass hasAnchor=false
-		// so EndSyncFrame flushes atomically without rewriting visible cursor sequences.
+		// When cursor is visible, ShowCursor already emits the cursor position;
+		// when hidden with a logical IME anchor (e.g. Claude Code / Gemini CLI / Pi),
+		// pass hasAnchor=true so EndSyncFrame rewrites tcell's bottom-right park
+		// to (anchorX, anchorY) while keeping the hardware cursor hidden.
 		// Deferred so a panic in Sync()/Show() never leaves colorTty capturing terminal reset sequences.
-		defer p.colorTty.EndSyncFrame(w, h, anchorX, anchorY, false)
+		defer p.colorTty.EndSyncFrame(w, h, anchorX, anchorY, hasAnchor && anchorHidden)
 	}
 	if p.needSync {
 		p.screen.Sync()

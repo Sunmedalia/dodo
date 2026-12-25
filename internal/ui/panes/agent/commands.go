@@ -285,6 +285,10 @@ func (m *Model) listFilesTreeCmd(query string, seq uint64) runtime.Cmd {
 // --- Submission & Slash Command Routing ---
 
 func (m *Model) submitComposerText(text string, ctx pane.Context) runtime.Cmd {
+	return m.submitComposerTextWithMode(text, false, ctx)
+}
+
+func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.Context) runtime.Cmd {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" && len(m.composer.Attachments) == 0 {
 		return nil
@@ -304,8 +308,12 @@ func (m *Model) submitComposerText(text string, ctx pane.Context) runtime.Cmd {
 
 	if m.turnActive {
 		m.queuedCount++
-		m.setNotice("Queued", kit.ToneInfo, ctx)
-		return m.queuePromptCmd(text, true)
+		if followUp {
+			m.setNotice("Queued follow-up", kit.ToneInfo, ctx)
+		} else {
+			m.setNotice("Steering queued", kit.ToneInfo, ctx)
+		}
+		return m.queuePromptCmd(text, followUp)
 	}
 	return m.sendPromptCmd(text, focusPaths)
 }
@@ -330,15 +338,40 @@ func (m *Model) collectFocusPaths(submittedText string) []string {
 
 func extractInlineAtPaths(text string) []string {
 	var out []string
-	fields := strings.Fields(text)
-	for _, f := range fields {
-		if !strings.HasPrefix(f, "@") || len(f) <= 1 {
+	runes := []rune(text)
+	n := len(runes)
+	for i := 0; i < n; i++ {
+		if runes[i] != '@' {
 			continue
 		}
-		clean := strings.TrimRight(f[1:], ".,;:!?)")
-		if clean != "" {
-			out = append(out, clean)
+		if i > 0 && !unicode.IsSpace(runes[i-1]) {
+			continue
 		}
+		if i+1 < n && runes[i+1] == '"' {
+			j := i + 2
+			for j < n && runes[j] != '"' {
+				j++
+			}
+			if j < n && runes[j] == '"' && j > i+2 {
+				clean := strings.TrimSpace(string(runes[i+2 : j]))
+				if clean != "" {
+					out = append(out, clean)
+				}
+				i = j
+				continue
+			}
+		}
+		j := i + 1
+		for j < n && !unicode.IsSpace(runes[j]) {
+			j++
+		}
+		if j > i+1 {
+			clean := strings.TrimRight(string(runes[i+1:j]), ".,;:!?)")
+			if clean != "" {
+				out = append(out, clean)
+			}
+		}
+		i = j
 	}
 	return out
 }

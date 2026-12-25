@@ -94,6 +94,9 @@ type Model struct {
 	exitCode      int
 	progressState uint8
 	progressValue int
+	externalAgent string
+	externalState string
+	pendingPerms  int
 
 	// Multi-tab sub-bar state.
 	tabs             []appport.TerminalTabInfo
@@ -330,6 +333,7 @@ func (m *Model) FooterHints() []pane.Hint {
 	if m.exited {
 		return []pane.Hint{
 			{Key: "Enter/r", Label: "Restart"},
+			{Key: "Esc/q", Label: "Close"},
 			{Key: "^B [", Label: "Copy"},
 		}
 	}
@@ -355,6 +359,9 @@ func (m *Model) SyncPaneInfo(info appport.PaneInfo) {
 	if info.CWD != "" {
 		m.buf.cwd = info.CWD
 	}
+	m.externalAgent = info.ExternalAgent
+	m.externalState = info.ExternalState
+	m.pendingPerms = info.PendingPermissions
 	if info.Exited && !m.buf.hasLiveData {
 		m.exited = true
 		m.exitCode = info.ExitCode

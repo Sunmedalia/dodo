@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"dodo/internal/core/layout"
 	"dodo/internal/tui/composer"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
@@ -26,6 +27,12 @@ type ComposerAction struct {
 	Text      string // full expanded text when Submitted == true
 }
 
+type composerHistoryEntry struct {
+	runes    []rune
+	pastes   []*FoldedPaste
+	fullText string
+}
+
 // MultilineComposer is an IME-safe multiline prompt editor supporting grapheme-
 // safe editing, wide CJK wrapping, exact Canvas.SetIMEAnchor cursor reporting,
 // large-paste folding pills, input history, attachment pills, and @ / trigger
@@ -42,19 +49,21 @@ type MultilineComposer struct {
 	ZIndex           int
 	Attachments      []string
 
-	runes        []rune
-	cursor       int
-	preferredCol int
-	scrollY      int
-	lastTextW    int
-	lastViewH    int
+	runes          []rune
+	cursor         int
+	preferredCol   int
+	scrollY        int
+	lastTextW      int
+	lastViewH      int
+	lastEditorRect layout.Rect
+	lastTotalLines int
 
 	pastes      []*FoldedPaste
 	nextPasteID int
 
-	history []string
+	history []composerHistoryEntry
 	histIdx int
-	draft   string
+	draft   composerHistoryEntry
 }
 
 // NewMultilineComposer creates a MultilineComposer with default settings.
@@ -380,8 +389,8 @@ func (m *MultilineComposer) effectiveWrapWidth() int {
 	return 1 << 20
 }
 
-// Submit expands folded pastes, records history, clears the buffer, and returns
-// the submitted full text.
+// Submit expands folded pastes, records history (preserving folded paste pills),
+// clears the buffer, and returns the submitted full text.
 func (m *MultilineComposer) Submit() (string, bool) {
 	if m == nil {
 		return "", false
@@ -391,7 +400,7 @@ func (m *MultilineComposer) Submit() (string, bool) {
 		return "", false
 	}
 	if strings.TrimSpace(full) != "" {
-		m.PushHistory(full)
+		m.pushHistoryEntry(m.snapshotEntry())
 	}
 	m.Clear()
 	return full, true
@@ -458,17 +467,53 @@ func (m *MultilineComposer) HandleKey(ev *tcell.EventKey) ComposerAction {
 	return ComposerAction{}
 }
 
-// HandleMouse toggles folded paste pills or removes attachment pills when clicked.
+// HandleMouse toggles folded paste pills, removes attachment pills, or scrolls
+// the composer viewport via wheel or scrollbar clicks.
 func (m *MultilineComposer) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
-	if m == nil || ev == nil || hm == nil {
-		return false
-	}
-	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+	if m == nil || ev == nil {
 		return false
 	}
 	x, y := ev.Position()
+	btns := ev.Buttons()
+	if btns&tcell.WheelUp != 0 && m.lastEditorRect.Contains(x, y) && m.lastTotalLines > m.lastViewH {
+		if m.scrollY > 0 {
+			m.scrollY = max(0, m.scrollY-2)
+			return true
+		}
+		return false
+	}
+	if btns&tcell.WheelDown != 0 && m.lastEditorRect.Contains(x, y) && m.lastTotalLines > m.lastViewH {
+		maxScroll := max(0, m.lastTotalLines-max(1, m.lastViewH))
+		if m.scrollY < maxScroll {
+			m.scrollY = min(maxScroll, m.scrollY+2)
+			return true
+		}
+		return false
+	}
+	if hm == nil || btns&tcell.ButtonPrimary == 0 {
+		return false
+	}
 	target, ok := hm.Hit(x, y)
-	if !ok || target.Kind != render.HitButton {
+	if !ok {
+		return false
+	}
+	if target.Kind == render.HitScrollTrack && target.ID == m.ID+":scroll" && target.Rect.H > 0 {
+		maxScroll := max(0, m.lastTotalLines-max(1, m.lastViewH))
+		if maxScroll == 0 || target.Rect.H == 1 {
+			m.scrollY = 0
+		} else {
+			relY := y - target.Rect.Y
+			m.scrollY = (relY*maxScroll + (target.Rect.H-1)/2) / (target.Rect.H - 1)
+		}
+		if m.scrollY < 0 {
+			m.scrollY = 0
+		}
+		if m.scrollY > maxScroll {
+			m.scrollY = maxScroll
+		}
+		return true
+	}
+	if target.Kind != render.HitButton {
 		return false
 	}
 	if pasteID, ok := target.Data.(pastePillHit); ok && pasteID.composerID == m.ID {

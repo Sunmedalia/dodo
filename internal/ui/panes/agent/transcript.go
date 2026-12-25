@@ -374,6 +374,24 @@ func (m *Model) renderTranscriptRow(
 		}
 	}
 
+	if hits != nil && row.codeBlockText != "" && rowRect.W >= 16 {
+		copyLabel := "Copy"
+		bw := kit.MeasureBadge(copyLabel)
+		bx := rowRect.X + rowRect.W - bw - 1
+		if bx > rowRect.X+8 {
+			w := kit.DrawBadge(c, bx, rowRect.Y, bw, copyLabel, kit.ToneInfo, th)
+			if w > 0 {
+				hits.Add(render.HitTarget{
+					Rect:   layout.Rect{X: bx, Y: rowRect.Y, W: w, H: 1},
+					Kind:   render.HitButton,
+					ID:     "agent:copy_code:" + row.itemID,
+					Data:   copyCodeHit{text: row.codeBlockText},
+					ZIndex: 7,
+				})
+			}
+		}
+	}
+
 	if hits != nil && row.toggleCard {
 		hits.Add(render.HitTarget{
 			Rect:   rowRect,

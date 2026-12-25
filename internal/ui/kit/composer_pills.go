@@ -223,7 +223,8 @@ func (m *MultilineComposer) AddAttachment(path string) bool {
 	return true
 }
 
-// RemoveAttachment removes path from Attachments.
+// RemoveAttachment removes path from Attachments and strips any matching inline
+// @path or @"path" mention token from the composer buffer.
 func (m *MultilineComposer) RemoveAttachment(path string) bool {
 	if m == nil {
 		return false
@@ -234,7 +235,54 @@ func (m *MultilineComposer) RemoveAttachment(path string) bool {
 		return false
 	}
 	m.Attachments = slices.Delete(m.Attachments, idx, idx+1)
+	m.stripInlineMention(path)
 	return true
+}
+
+func (m *MultilineComposer) stripInlineMention(path string) {
+	if path == "" || len(m.runes) == 0 {
+		return
+	}
+	candidates := [][]rune{
+		[]rune(`@"` + path + `"`),
+		[]rune("@" + path),
+	}
+	for _, needle := range candidates {
+		nLen := len(needle)
+		for i := 0; i+nLen <= len(m.runes); i++ {
+			if i > 0 && !unicode.IsSpace(m.runes[i-1]) {
+				continue
+			}
+			if !slices.Equal(m.runes[i:i+nLen], needle) {
+				continue
+			}
+			end := i + nLen
+			if end < len(m.runes) && !unicode.IsSpace(m.runes[end]) && m.runes[end] != ':' {
+				continue
+			}
+			// Extend past optional :line or :L1-L2 suffix when stripping mention.
+			if end < len(m.runes) && m.runes[end] == ':' {
+				for end < len(m.runes) && !unicode.IsSpace(m.runes[end]) {
+					end++
+				}
+			}
+			// Consume one trailing or leading space so removal leaves clean prose.
+			if end < len(m.runes) && m.runes[end] == ' ' {
+				end++
+			} else if i > 0 && m.runes[i-1] == ' ' {
+				i--
+			}
+			removed := end - i
+			m.runes = append(m.runes[:i], m.runes[end:]...)
+			if m.cursor > end {
+				m.cursor -= removed
+			} else if m.cursor > i {
+				m.cursor = i
+			}
+			m.preferredCol = -1
+			return
+		}
+	}
 }
 
 // ClearAttachments removes all attached file pills.
@@ -245,7 +293,7 @@ func (m *MultilineComposer) ClearAttachments() {
 	m.Attachments = nil
 }
 
-// InlineAttachments extracts all unique @path tokens appearing in the buffer text.
+// InlineAttachments extracts all unique @path and @"path with spaces" tokens appearing in the buffer text.
 func (m *MultilineComposer) InlineAttachments() []string {
 	if m == nil || len(m.runes) == 0 {
 		return nil
@@ -258,6 +306,24 @@ func (m *MultilineComposer) InlineAttachments() []string {
 		}
 		if i > 0 && !unicode.IsSpace(m.runes[i-1]) {
 			continue
+		}
+		// Support quoted @"path with spaces" mentions.
+		if i+1 < n && m.runes[i+1] == '"' {
+			j := i + 2
+			for j < n && m.runes[j] != '"' {
+				if _, isSent := m.activePasteSentinel(m.runes[j]); isSent {
+					break
+				}
+				j++
+			}
+			if j < n && m.runes[j] == '"' && j > i+2 {
+				tok := string(m.runes[i+2 : j])
+				if !slices.Contains(out, tok) {
+					out = append(out, tok)
+				}
+				i = j
+				continue
+			}
 		}
 		j := i + 1
 		for j < n && !unicode.IsSpace(m.runes[j]) {
@@ -334,20 +400,34 @@ func (m *MultilineComposer) ApplyTrigger(replacement string) bool {
 	return true
 }
 
-// PushHistory records an entry into the input history, deduplicating consecutive matches.
-func (m *MultilineComposer) PushHistory(entry string) {
-	if m == nil {
+func (m *MultilineComposer) snapshotEntry() composerHistoryEntry {
+	var clonedPastes []*FoldedPaste
+	if len(m.pastes) > 0 {
+		clonedPastes = make([]*FoldedPaste, 0, len(m.pastes))
+		for _, p := range m.pastes {
+			if p == nil {
+				continue
+			}
+			cp := *p
+			clonedPastes = append(clonedPastes, &cp)
+		}
+	}
+	return composerHistoryEntry{
+		runes:    slices.Clone(m.runes),
+		pastes:   clonedPastes,
+		fullText: m.FullText(),
+	}
+}
+
+func (m *MultilineComposer) pushHistoryEntry(e composerHistoryEntry) {
+	if m == nil || strings.TrimSpace(e.fullText) == "" {
 		return
 	}
-	entry = normalizeMultiline(entry)
-	if strings.TrimSpace(entry) == "" {
-		return
-	}
-	if n := len(m.history); n > 0 && m.history[n-1] == entry {
+	if n := len(m.history); n > 0 && m.history[n-1].fullText == e.fullText {
 		m.histIdx = len(m.history)
 		return
 	}
-	m.history = append(m.history, entry)
+	m.history = append(m.history, e)
 	limit := m.MaxHistory
 	if limit <= 0 {
 		limit = defaultMaxHistory
@@ -358,24 +438,44 @@ func (m *MultilineComposer) PushHistory(entry string) {
 	m.histIdx = len(m.history)
 }
 
+// PushHistory records an entry into the input history, deduplicating consecutive matches.
+func (m *MultilineComposer) PushHistory(entry string) {
+	if m == nil {
+		return
+	}
+	norm := normalizeMultiline(entry)
+	if strings.TrimSpace(norm) == "" {
+		return
+	}
+	m.pushHistoryEntry(composerHistoryEntry{
+		runes:    []rune(norm),
+		fullText: norm,
+	})
+}
+
 // History returns a copy of stored history entries (oldest first).
 func (m *MultilineComposer) History() []string {
 	if m == nil || len(m.history) == 0 {
 		return nil
 	}
-	return slices.Clone(m.history)
+	out := make([]string, len(m.history))
+	for i, e := range m.history {
+		out[i] = e.fullText
+	}
+	return out
 }
 
-// HistoryPrev recalls the previous history entry, saving the current unsent draft.
+// HistoryPrev recalls the previous history entry, saving the current unsent draft
+// including any folded paste pills.
 func (m *MultilineComposer) HistoryPrev() bool {
 	if m == nil || len(m.history) == 0 || m.histIdx <= 0 {
 		return false
 	}
 	if m.histIdx == len(m.history) {
-		m.draft = m.FullText()
+		m.draft = m.snapshotEntry()
 	}
 	m.histIdx--
-	m.loadHistoryText(m.history[m.histIdx])
+	m.loadHistoryEntry(m.history[m.histIdx])
 	return true
 }
 
@@ -386,17 +486,31 @@ func (m *MultilineComposer) HistoryNext() bool {
 	}
 	m.histIdx++
 	if m.histIdx == len(m.history) {
-		m.loadHistoryText(m.draft)
+		m.loadHistoryEntry(m.draft)
 	} else {
-		m.loadHistoryText(m.history[m.histIdx])
+		m.loadHistoryEntry(m.history[m.histIdx])
 	}
 	return true
 }
 
-func (m *MultilineComposer) loadHistoryText(text string) {
-	m.runes = []rune(normalizeMultiline(text))
+func (m *MultilineComposer) loadHistoryEntry(e composerHistoryEntry) {
+	m.runes = slices.Clone(e.runes)
 	m.cursor = len(m.runes)
-	m.pastes = nil
+	if len(e.pastes) > 0 {
+		m.pastes = make([]*FoldedPaste, 0, len(e.pastes))
+		for _, p := range e.pastes {
+			if p == nil {
+				continue
+			}
+			cp := *p
+			m.pastes = append(m.pastes, &cp)
+			if cp.ID >= m.nextPasteID {
+				m.nextPasteID = cp.ID + 1
+			}
+		}
+	} else {
+		m.pastes = nil
+	}
 	m.preferredCol = -1
 	m.scrollY = 0
 }

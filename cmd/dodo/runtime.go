@@ -122,7 +122,7 @@ func runWithDaemon(req cli.AttachLocalRequest) (int, error) {
 	}
 	build := cli.BuildInfo{Version: version, BuildID: buildID}
 	if req.UIVersion == cli.UIVersionV2 {
-		return runWithDaemonV2(req.ConfigPath, root, req.NoSession, req.ResumeID, build)
+		return runWithDaemonV2(req.ConfigPath, root, file, req.NoSession, req.ResumeID, build)
 	}
 	if req.ClientMode == cli.ClientModeStructured {
 		return runWithDaemonStructured(req.ConfigPath, root, req.NoSession, req.ResumeID, build)
@@ -222,6 +222,7 @@ func runRemoteAttach(req cli.AttachRemoteRequest) (int, error) {
 	if req.UIVersion == cli.UIVersionV2 {
 		return runV2Client(v2ClientRequest{
 			SocketPath: req.Endpoint,
+			ConfigPath: config.ResolveGlobalConfigPath(""),
 			RemoteHost: req.Host,
 			RemoteDir:  req.RemoteDir,
 			ModeLabel:  "v2/ssh",

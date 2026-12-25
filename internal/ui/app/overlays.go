@@ -71,6 +71,7 @@ func (m *WorkbenchModel) initOverlays() {
 		{Key: "Enter", Label: "Confirm"},
 		{Key: "Esc", Label: "Cancel"},
 	}
+	m.initWorkbenchModals()
 }
 
 func (m *WorkbenchModel) openCommandPalette() {
@@ -187,6 +188,14 @@ func (m *WorkbenchModel) openPromptFor(kind promptActionKind, wsRef, tabRef, ini
 		} else if ws := m.store.ActiveWorkspace(); ws != nil {
 			m.promptInput.SetValueSelected(ws.Title)
 		}
+	case promptRenamePane:
+		m.promptModal.Title = "Rename Pane"
+		m.promptLabel = "New pane title:"
+		if initialTitle != "" {
+			m.promptInput.SetValueSelected(initialTitle)
+		} else if fp := m.store.FocusedPane(); fp != nil {
+			m.promptInput.SetValueSelected(displayPaneTitle(*fp, m.panes[fp.UID]))
+		}
 	case promptNewWorkspace:
 		m.promptModal.Title = "New Workspace"
 		m.promptLabel = "Workspace title:"
@@ -215,6 +224,7 @@ func (m *WorkbenchModel) closeOverlay() {
 	m.promptKind = promptNone
 	m.promptTargetWSRef = ""
 	m.promptTargetTabRef = ""
+	m.promptTargetPaneUID = ""
 	m.newTabTargetWSRef = ""
 	m.prefixArmed = false
 	m.ignoreBackdropUntilRelease = false
@@ -357,6 +367,8 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 			m.closeOverlay()
 			return m.executeMenuAction(act.Item)
 		}
+	default:
+		return m.handleWorkbenchOverlayKey(ev)
 	}
 	return nil
 }
@@ -375,6 +387,8 @@ func (m *WorkbenchModel) handleOverlayPaste(text string) runtime.Cmd {
 		m.newTabPicker.Refilter()
 	case overlayPrompt:
 		m.promptInput.Insert(clean)
+	default:
+		m.handleWorkbenchOverlayPaste(text, clean)
 	}
 	return nil
 }
@@ -474,6 +488,8 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse, justPressed bo
 			m.closeOverlay()
 			return m.executeMenuAction(act.Item)
 		}
+	default:
+		return m.handleWorkbenchOverlayMouse(ev)
 	}
 	return nil
 }
@@ -483,6 +499,7 @@ func (m *WorkbenchModel) submitPrompt() runtime.Cmd {
 	kind := m.promptKind
 	wsRef := m.promptTargetWSRef
 	tabRef := m.promptTargetTabRef
+	paneUID := m.promptTargetPaneUID
 	m.closeOverlay()
 	if val == "" {
 		return nil
@@ -501,6 +518,11 @@ func (m *WorkbenchModel) submitPrompt() runtime.Cmd {
 			wsRef = m.activeWorkspaceRef()
 		}
 		return store.RenameWorkspaceCmd(m.opts.Client, wsRef, val)
+	case promptRenamePane:
+		if paneUID == "" {
+			paneUID = m.focusedPaneTarget()
+		}
+		return store.RenamePaneCmd(m.opts.Client, paneUID, val)
 	case promptNewWorkspace:
 		return store.NewWorkspaceCmd(m.opts.Client, val)
 	case promptNewBranch:
@@ -547,6 +569,8 @@ func (m *WorkbenchModel) renderOverlay(c *render.Canvas, hm *render.HitMap) {
 		m.renderQuitModal(c, hm)
 	case overlayMenu:
 		m.contextMenu.Render(c, hm, m.theme)
+	default:
+		m.renderWorkbenchOverlay(c, hm)
 	}
 }
 
