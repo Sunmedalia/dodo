@@ -162,8 +162,15 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		_ = a.CancelFocused(ctx)
 		return false
 	case tcell.KeyTab:
-		if activeView == ViewAgent || activeView == ViewWorkbench {
+		switch activeView {
+		case ViewAgent, ViewWorkbench:
 			a.ToggleLatestBlock()
+		case ViewGit:
+			a.cycleGitTab(ctx)
+		case ViewSettings:
+			a.toggleSettingsSection()
+		case ViewGroups:
+			a.toggleGroupsFocus()
 		}
 		return false
 	case tcell.KeyPgUp, tcell.KeyPgDn:
@@ -180,9 +187,24 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		a.moveSelection(ctx, 1)
 		return false
 	case tcell.KeyEnter:
-		if draftEmpty && (activeView == ViewTerminal || (activeView == ViewWorkbench && focusedIsTerminal)) {
-			a.EnterTerminalFocus()
-			return false
+		if draftEmpty {
+			switch {
+			case activeView == ViewTerminal || (activeView == ViewWorkbench && focusedIsTerminal):
+				a.EnterTerminalFocus()
+				return false
+			case activeView == ViewFiles:
+				_ = a.ToggleSelectedFileOrDir(ctx)
+				return false
+			case activeView == ViewGit:
+				a.handleGitEnter(ctx)
+				return false
+			case activeView == ViewSettings:
+				_ = a.ActivateSelectedSetting(ctx)
+				return false
+			case activeView == ViewGroups:
+				a.handleGroupsEnter(ctx)
+				return false
+			}
 		}
 		_ = a.SubmitDraft(ctx)
 		return false
@@ -242,6 +264,10 @@ func (a *App) scrollActiveView(ctx context.Context, activeView ViewMode, delta i
 		a.scrollReview(delta < 0)
 	case ViewTerminal:
 		a.scrollTerminal(-delta)
+	case ViewFiles:
+		a.scrollFilePreview(delta)
+	case ViewGit:
+		a.scrollGitDiff(delta)
 	default:
 		a.moveSelection(ctx, delta)
 	}
@@ -289,6 +315,18 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 	case "7":
 		a.SetView(ViewGroups)
 		_ = a.RefreshGroups(ctx)
+		return true
+	case "8":
+		a.SetView(ViewFiles)
+		_ = a.RefreshFiles(ctx)
+		return true
+	case "9":
+		a.SetView(ViewGit)
+		_ = a.RefreshGit(ctx)
+		return true
+	case "0":
+		a.SetView(ViewSettings)
+		_ = a.RefreshConfig(ctx)
 		return true
 	case "[":
 		a.cycleWorkspace(ctx, -1)
@@ -428,17 +466,13 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 			return true
 		}
 	case ViewGroups:
-		switch str {
-		case "c":
-			a.openPrompt("create_group", "New Group Name", promptBinding{})
-			return true
-		case "p":
-			a.openPrompt("post_group", "Message to Group", promptBinding{})
-			return true
-		case "r":
-			_ = a.RefreshGroups(ctx)
-			return true
-		}
+		return a.handleGroupsKey(ctx, str)
+	case ViewFiles:
+		return a.handleFilesKey(ctx, str)
+	case ViewGit:
+		return a.handleGitKey(ctx, str)
+	case ViewSettings:
+		return a.handleSettingsKey(ctx, str)
 	case ViewWorkbench:
 		if str == "i" {
 			a.mu.RLock()
@@ -455,7 +489,23 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 }
 
 func (a *App) moveSelection(ctx context.Context, delta int) {
-	groupChanged := false
+	a.mu.RLock()
+	av := a.view.ActiveView
+	a.mu.RUnlock()
+	switch av {
+	case ViewGroups:
+		a.moveGroupsSelection(ctx, delta)
+		return
+	case ViewFiles:
+		a.moveFilesSelection(ctx, delta)
+		return
+	case ViewGit:
+		a.moveGitSelection(ctx, delta)
+		return
+	case ViewSettings:
+		a.moveSettingsSelection(delta)
+		return
+	}
 	a.mu.Lock()
 	switch a.view.ActiveView {
 	case ViewAgent, ViewWorkbench:
@@ -504,14 +554,6 @@ func (a *App) moveSelection(ctx context.Context, delta int) {
 		if n := len(a.inbox.Messages); n > 0 {
 			a.view.SelectedInboxIdx = max(0, min(n-1, a.view.SelectedInboxIdx+delta))
 		}
-	case ViewGroups:
-		if n := len(a.groups); n > 0 {
-			next := max(0, min(n-1, a.view.SelectedGroupIdx+delta))
-			if next != a.view.SelectedGroupIdx {
-				a.view.SelectedGroupIdx = next
-				groupChanged = true
-			}
-		}
 	case ViewReview:
 		if n := len(a.review.Files); n > 0 {
 			next := max(0, min(n-1, a.view.SelectedReviewIdx+delta))
@@ -544,9 +586,6 @@ func (a *App) moveSelection(ctx context.Context, delta int) {
 		}
 	}
 	a.mu.Unlock()
-	if groupChanged {
-		a.loadSelectedGroupDetail(ctx)
-	}
 }
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {

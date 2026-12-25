@@ -18,19 +18,23 @@ type localAppClient struct {
 func NewLocalAppClient(m *WorkspaceManager) appport.WorkbenchClient {
 	ad := &localAppClient{m: m}
 	return appport.WorkbenchClient{
-		Queries:     ad,
-		Layout:      ad,
-		Agent:       ad,
-		Approvals:   ad,
-		Review:      ad,
-		Tasks:       ad,
-		Terminal:    ad,
-		Events:      ad,
-		Diagnostics: ad,
-		Restore:     ad,
-		Inbox:       ad,
-		Groups:      ad,
-		Scripts:     ad,
+		Queries:      ad,
+		Layout:       ad,
+		Agent:        ad,
+		Approvals:    ad,
+		Review:       ad,
+		Tasks:        ad,
+		Terminal:     ad,
+		Events:       ad,
+		Diagnostics:  ad,
+		Restore:      ad,
+		Inbox:        ad,
+		Groups:       ad,
+		GroupMembers: ad,
+		Scripts:      ad,
+		Files:        ad,
+		Git:          ad,
+		Config:       ad,
 	}
 }
 

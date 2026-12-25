@@ -25,6 +25,7 @@ func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterGroupHandlers(r, m.Groups())
 	muxrpc.RegisterOrchestrationHandlers(r, m.Orchestration())
 	muxrpc.RegisterDiagnosticsHandlers(r, m.Diagnostics())
+	muxrpc.RegisterWorkbenchDomainHandlers(r, m)
 	return r
 }
 

@@ -164,14 +164,32 @@ func runWithDaemon(req cli.AttachLocalRequest) (int, error) {
 
 func runWithDaemonStructured(cfgPath, root string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
 	cli.RepairStartupHooks(root)
+	return runWithDaemonStructuredWith(cfgPath, root, noSession, resumeID, build, cli.ProjectSocketWithOptions, runStructuredClient)
+}
+
+func runWithDaemonStructuredWith(
+	cfgPath, root string,
+	noSession bool,
+	resumeID string,
+	build cli.BuildInfo,
+	resolveSocket func(cfgPath, targetDir string, opts cli.ProjectSocketOptions) (string, bool, string, error),
+	runClient func(sockPath, cfgPath, root string) (int, error),
+) (int, error) {
 	var upgradeHint string
+	opts := cli.ProjectSocketOptions{
+		NoSession: noSession,
+		ResumeID:  resumeID,
+		Exact:     false,
+		NoTUI:     true,
+		Build:     build,
+	}
 	for attempt := 0; attempt < 2; attempt++ {
-		sock, existing, hint, err := cli.ProjectSocket(cfgPath, root, noSession, resumeID, false, build)
+		sock, existing, hint, err := resolveSocket(cfgPath, root, opts)
 		if err != nil {
 			return 1, err
 		}
 		upgradeHint = hint
-		code, attachErr := runStructuredClient(sock, cfgPath, root)
+		code, attachErr := runClient(sock, cfgPath, root)
 		if attachErr != nil && attempt == 0 && existing && daemon.IsRetryableAttachError(attachErr) {
 			upgradeHint = ""
 			continue

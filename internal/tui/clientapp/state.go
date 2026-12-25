@@ -15,6 +15,9 @@ const (
 	ViewWorkbench ViewMode = "workbench"
 	ViewInbox     ViewMode = "inbox"
 	ViewGroups    ViewMode = "groups"
+	ViewFiles     ViewMode = "files"
+	ViewGit       ViewMode = "git"
+	ViewSettings  ViewMode = "settings"
 )
 
 // OverlayMode identifies an active modal overlay on top of the main layout.

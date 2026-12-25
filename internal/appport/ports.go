@@ -437,17 +437,21 @@ type EventStreamPort interface {
 // WorkbenchClient bundles the purpose-segregated application ports implemented
 // identically by local in-process adapters and remote RPC clients.
 type WorkbenchClient struct {
-	Queries     WorkspaceQueryPort
-	Layout      LayoutCommandPort
-	Agent       AgentSessionPort
-	Approvals   ApprovalPort
-	Review      ReviewPort
-	Tasks       TaskPort
-	Terminal    TerminalIOPort
-	Events      EventStreamPort
-	Diagnostics DiagnosticsPort
-	Restore     SessionRestorePort
-	Inbox       InboxPort
-	Groups      GroupPort
-	Scripts     ScriptsPort
+	Queries      WorkspaceQueryPort
+	Layout       LayoutCommandPort
+	Agent        AgentSessionPort
+	Approvals    ApprovalPort
+	Review       ReviewPort
+	Tasks        TaskPort
+	Terminal     TerminalIOPort
+	Events       EventStreamPort
+	Diagnostics  DiagnosticsPort
+	Restore      SessionRestorePort
+	Inbox        InboxPort
+	Groups       GroupPort
+	GroupMembers GroupMemberPort
+	Scripts      ScriptsPort
+	Files        FilesPort
+	Git          GitPort
+	Config       ConfigPort
 }

@@ -515,11 +515,17 @@ func (a *App) contextualFooterHintsLocked() string {
 		}
 		return "Alt+hjkl:nav · Alt+\\/-:split · Alt+z:zoom · /:search · y:copy · i:term · 1-7:views"
 	case ViewInbox:
-		return "↑/↓:select · a:ack · r:refresh · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
+		return "↑/↓:select · a:ack · r:refresh · 1-9,0:views · Ctrl+P:cmd · Ctrl+Q:quit"
 	case ViewGroups:
-		return "↑/↓:select · p:post · c:create · r:refresh · 1-7:views · Ctrl+P:cmd · Ctrl+Q:quit"
+		return "↑/↓:select · Tab:members · p:post · c:create · a:add · x:remove · t:topic · r:refresh"
+	case ViewFiles:
+		return "↑/↓:select · Enter/o:open/toggle · f:filter · s:search · c:clear · r:refresh · 1-9,0:views"
+	case ViewGit:
+		return "Tab:sub-tab · s:stage · S/U:all · c:commit · n:branch/wt · D:del · r:refresh · 1-9,0:views"
+	case ViewSettings:
+		return "↑/↓:select · Enter/Space:toggle/apply · Tab/m:models · r:reload · 1-9,0:views"
 	default:
-		return "1-7:views · Ctrl+F:search · Alt+Y:copy · Ctrl+P:cmd · [/]:ws · Ctrl+Q:quit"
+		return "1-9,0:views · Ctrl+F:search · Alt+Y:copy · Ctrl+P:cmd · [/]:ws · Ctrl+Q:quit"
 	}
 }
 

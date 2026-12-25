@@ -59,6 +59,10 @@ type App struct {
 	inbox                appport.InboxListResult
 	groups               []appport.GroupSummary
 	groupDetail          appport.GroupDetailResult
+	files                filesViewController
+	git                  gitViewController
+	settings             settingsViewController
+	groupCtrl            groupsViewController
 	terminal             appport.TerminalCapture
 	terminals            map[string]appport.TerminalCapture
 	termLineCount        int
@@ -546,6 +550,7 @@ func (a *App) RefreshFocused(ctx context.Context) error {
 			}
 		}
 	}
+	a.refreshActiveDomainView(callCtx, activeView)
 	return transientErr
 }
 
@@ -675,6 +680,12 @@ func (a *App) drawSingleActiveView(body Rect) {
 		a.drawInboxInRect(body)
 	case ViewGroups:
 		a.drawGroupsInRect(body)
+	case ViewFiles:
+		a.drawFilesInRect(body)
+	case ViewGit:
+		a.drawGitInRect(body)
+	case ViewSettings:
+		a.drawSettingsInRect(body)
 	default:
 		a.drawAgentInRect(body, paneUID, true)
 	}
