@@ -561,16 +561,16 @@ func TestCodexCompletionFallback(t *testing.T) {
 		if tt.blocked {
 			next.ScreenState = &terminal.ScreenAgentState{State: "blocked"}
 		}
-		next.trackCodexCompletion(tt.prev, tt.interrupt, tt.activity)
+		next.TrackCodexCompletion(tt.prev, tt.interrupt, tt.activity)
 		if !next.CompletedAt.IsZero() {
 			t.Errorf("%s inferred done", tt.name)
 		}
 	}
 	done := quiet
-	done.trackCodexCompletion(running, time.Time{}, now)
+	done.TrackCodexCompletion(running, time.Time{}, now)
 	again := quiet
 	again.UpdatedAt = now.Add(time.Minute)
-	again.trackCodexCompletion(&done, time.Time{}, now)
+	again.TrackCodexCompletion(&done, time.Time{}, now)
 	if !again.CodexDone() || !again.CompletedAt.Equal(quiet.UpdatedAt) {
 		t.Fatalf("completion not retained: %+v", again)
 	}
@@ -584,7 +584,7 @@ func TestCodexCompletionFallback(t *testing.T) {
 		t.Fatal(state)
 	}
 	next := *running
-	next.trackCodexCompletion(&again, time.Time{}, now)
+	next.TrackCodexCompletion(&again, time.Time{}, now)
 	if !next.CompletedAt.IsZero() {
 		t.Fatal("stale completion")
 	}
