@@ -79,6 +79,77 @@ func (s *LayoutCommandService) ClosePopup(wsID int) bool {
 	return s.m.ClosePopup(wsID)
 }
 
+// SetPaneRect updates a pane's cached layout rect under WorkspaceManager.mu so
+// concurrent RPC readers (e.g. mux list / target resolution) never race UI frames.
+func (s *LayoutCommandService) SetPaneRect(wsID, paneID int, rect Rect) {
+	if s == nil || s.m == nil || paneID <= 0 {
+		return
+	}
+	m := s.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.findPaneLocked(wsID, paneID); p != nil {
+		p.Rect = rect
+	}
+}
+
+// SetPaneBodyRect updates a pane's cached body rect under WorkspaceManager.mu.
+func (s *LayoutCommandService) SetPaneBodyRect(wsID, paneID int, rect Rect) {
+	if s == nil || s.m == nil || paneID <= 0 {
+		return
+	}
+	m := s.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.findPaneLocked(wsID, paneID); p != nil {
+		p.BodyRect = rect
+	}
+}
+
+// ClearHiddenPaneRects zeroes cached Rect/BodyRect for panes in wsID not in
+// visible under WorkspaceManager.mu.
+func (s *LayoutCommandService) ClearHiddenPaneRects(wsID int, visible map[int]Rect) {
+	if s == nil || s.m == nil {
+		return
+	}
+	m := s.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ws := m.workspaceByIDOrActiveLocked(wsID)
+	if ws == nil {
+		return
+	}
+	for id, p := range ws.Panes {
+		if p == nil {
+			continue
+		}
+		if _, ok := visible[id]; !ok {
+			p.Rect = Rect{}
+			p.BodyRect = Rect{}
+		}
+	}
+}
+
+func (m *WorkspaceManager) findPaneLocked(wsID, paneID int) *Pane {
+	if ws := m.workspaceByIDOrActiveLocked(wsID); ws != nil {
+		if p := ws.Panes[paneID]; p != nil {
+			return p
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID {
+			return ws.Floating.Pane
+		}
+	}
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil {
+			return p
+		}
+		if ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID {
+			return ws.Floating.Pane
+		}
+	}
+	return nil
+}
+
 // --- Thin public compatibility entrypoints on WorkspaceManager ---
 
 func (m *WorkspaceManager) HidePane(paneID int) error {

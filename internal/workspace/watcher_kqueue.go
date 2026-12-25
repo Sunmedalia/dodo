@@ -197,7 +197,9 @@ func (b *kqueueBackend) Remove(dir string) error {
 
 	dir = filepath.Clean(dir)
 	b.mu.Lock()
-	b.removeDirLocked(dir)
+	if !b.closed {
+		b.removeDirLocked(dir)
+	}
 	b.mu.Unlock()
 	return nil
 }
@@ -464,7 +466,7 @@ func (b *kqueueBackend) syncDirChildren(dir string, emitEvents bool) {
 		for cfd := range childFDs {
 			info, ok := b.byFD[cfd]
 			if !ok {
-				staleFDs = append(staleFDs, cfd)
+				delete(childFDs, cfd)
 				continue
 			}
 			if _, stillPresent := current[filepath.Base(info.path)]; !stillPresent {

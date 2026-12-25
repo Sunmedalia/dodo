@@ -464,3 +464,21 @@ func (q *WorkspaceQueryService) BranchSummary(wsID int) BranchDisplaySummary {
 		BaseRef:     target.BaseRef,
 	}
 }
+
+// PaneTerminalTabsSnapshot returns a shallow copy of a pane's terminal tabs and
+// active tab index under WorkspaceManager.mu so UI callers never race terminal
+// tab add/close mutations.
+func (q *WorkspaceQueryService) PaneTerminalTabsSnapshot(wsID, paneID int) ([]*TerminalTab, int) {
+	if q == nil || q.mgr == nil || paneID <= 0 {
+		return nil, 0
+	}
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p := m.findPaneLocked(wsID, paneID)
+	if p == nil || len(p.Terms) == 0 {
+		return nil, 0
+	}
+	tabs := append([]*TerminalTab(nil), p.Terms...)
+	return tabs, p.ActiveTab
+}

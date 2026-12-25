@@ -569,12 +569,15 @@ func (c compatPaneDescriptorAdapter) WorkspacePaneDescriptors(wsID int) []PaneDe
 }
 
 func (c compatPaneDescriptorAdapter) PaneTerminalTabs(wsID, paneID int) ([]PaneTermTabDescriptor, int) {
-	p := findPaneInWorkspace(c.mgr, wsID, paneID)
-	if p == nil || len(p.Terms) == 0 {
+	if c.mgr == nil {
 		return nil, 0
 	}
-	out := make([]PaneTermTabDescriptor, 0, len(p.Terms))
-	for i, t := range p.Terms {
+	tabs, active := c.mgr.Queries().PaneTerminalTabsSnapshot(wsID, paneID)
+	if len(tabs) == 0 {
+		return nil, 0
+	}
+	out := make([]PaneTermTabDescriptor, 0, len(tabs))
+	for i, t := range tabs {
 		title := ""
 		if tp := terminalTabPort(t); tp != nil {
 			title, _ = tp.TitleSnapshot()
@@ -582,10 +585,10 @@ func (c compatPaneDescriptorAdapter) PaneTerminalTabs(wsID, paneID int) ([]PaneT
 		out = append(out, PaneTermTabDescriptor{
 			Index:  i,
 			Title:  title,
-			Active: i == p.ActiveTab,
+			Active: i == active,
 		})
 	}
-	return out, p.ActiveTab
+	return out, active
 }
 
 func (c compatPaneDescriptorAdapter) AllPaneLiveStatuses() []PaneLiveStatus {
@@ -622,33 +625,19 @@ func (c compatPaneDescriptorAdapter) WorkspacePaneLiveStatuses(wsID int) []PaneL
 }
 
 func (c compatPaneDescriptorAdapter) SetPaneRect(wsID, paneID int, rect core.Rect) {
-	if p := findPaneInWorkspace(c.mgr, wsID, paneID); p != nil {
-		p.Rect = rect
+	if c.mgr != nil {
+		c.mgr.Layouts().SetPaneRect(wsID, paneID, rect)
 	}
 }
 
 func (c compatPaneDescriptorAdapter) SetPaneBodyRect(wsID, paneID int, rect core.Rect) {
-	if p := findPaneInWorkspace(c.mgr, wsID, paneID); p != nil {
-		p.BodyRect = rect
+	if c.mgr != nil {
+		c.mgr.Layouts().SetPaneBodyRect(wsID, paneID, rect)
 	}
 }
 
 func (c compatPaneDescriptorAdapter) ClearHiddenPaneRects(wsID int, visible map[int]core.Rect) {
-	if c.mgr == nil {
-		return
-	}
-	q := c.mgr.Queries()
-	snap := q.ViewSnapshotFor(wsID, 0)
-	if snap.WS == nil || (wsID > 0 && snap.WSID != wsID) {
-		return
-	}
-	for id, p := range q.WorkspacePaneReferences(snap.WS) {
-		if p == nil {
-			continue
-		}
-		if _, ok := visible[id]; !ok {
-			p.Rect = core.Rect{}
-			p.BodyRect = core.Rect{}
-		}
+	if c.mgr != nil {
+		c.mgr.Layouts().ClearHiddenPaneRects(wsID, visible)
 	}
 }
