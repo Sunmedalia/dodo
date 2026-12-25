@@ -36,6 +36,18 @@ type LocalBackend struct {
 	closed        bool
 }
 
+var (
+	_ Backend           = (*LocalBackend)(nil)
+	_ GitBackend        = (*LocalBackend)(nil)
+	_ GitStatusBackend  = (*LocalBackend)(nil)
+	_ GitBranchBackend  = (*LocalBackend)(nil)
+	_ GitStagingBackend = (*LocalBackend)(nil)
+	_ GitHistoryBackend = (*LocalBackend)(nil)
+	_ GitPRBackend      = (*LocalBackend)(nil)
+	_ GitIssueBackend   = (*LocalBackend)(nil)
+	_ GitDiffBackend    = (*LocalBackend)(nil)
+)
+
 func NewLocalBackend() *LocalBackend {
 	return &LocalBackend{
 		resolver: toolpath.NewResolver(toolpath.ResolverConfig{

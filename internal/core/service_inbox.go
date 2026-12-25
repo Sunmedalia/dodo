@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 )
@@ -476,7 +476,7 @@ func (s *InboxService) SweepDeadPanes() int {
 // HandleAgentTool executes a built-in native agent's Inbox tool request through
 // the exact same delivery, ack, event-publishing, and change-notification path
 // used by CLI RPC and TUI.
-func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agentName string, req tools.InboxRequest) (string, error) {
+func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agentName string, req agentport.InboxRequest) (string, error) {
 	if s == nil || s.store == nil {
 		return "", fmt.Errorf("shared inbox is unavailable")
 	}

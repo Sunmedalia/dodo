@@ -8,7 +8,6 @@ import (
 
 	"dodo/internal/agent/contract"
 	agentrt "dodo/internal/agent/runtime"
-	"dodo/internal/agent/tools"
 	"dodo/internal/agentport"
 	"dodo/internal/config"
 )
@@ -195,7 +194,7 @@ func (s *nativeSession) PromptTelemetry() agentport.PromptTelemetry {
 
 // --- MCPSession ---
 
-func (s *nativeSession) MCPStatus() []tools.MCPServerStatus { return s.rt.MCPStatus() }
+func (s *nativeSession) MCPStatus() []agentport.MCPServerStatus { return s.rt.MCPStatus() }
 
 func (s *nativeSession) ReconnectMCPServer(ctx context.Context, serverID string) (string, error) {
 	return s.rt.ReconnectMCPServer(ctx, serverID)
@@ -205,13 +204,13 @@ func (s *nativeSession) AllocateMCPRevision() uint64 {
 	return s.rt.AllocateMCPRevision()
 }
 
-func (s *nativeSession) ReconcileMCPWithRevision(ctx context.Context, rev uint64, cfg config.Config) ([]string, []tools.MCPServerStatus, bool, error) {
+func (s *nativeSession) ReconcileMCPWithRevision(ctx context.Context, rev uint64, cfg config.Config) ([]string, []agentport.MCPServerStatus, bool, error) {
 	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, s.rt.Snapshot().WorkspaceRoot)
 	notes, applied, err := s.rt.ReconcileMCPServersWithRevision(ctx, rev, cfg.NativeAgent, cfg.AgentMCPSecrets, trusted)
 	return notes, s.rt.MCPStatus(), applied, err
 }
 
-func (s *nativeSession) ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []tools.MCPServerStatus, error) {
+func (s *nativeSession) ReconcileMCP(ctx context.Context, cfg config.Config) ([]string, []agentport.MCPServerStatus, error) {
 	notes, statuses, _, err := s.ReconcileMCPWithRevision(ctx, 0, cfg)
 	return notes, statuses, err
 }

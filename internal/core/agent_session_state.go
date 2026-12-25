@@ -8,9 +8,26 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 )
+
+func (a *AgentController) knownContextWindowLocked(modelID string, provCfg config.LLMProviderConfig, globalWindow int) int {
+	if b := a.activeAgentBackendLocked(); b != nil {
+		if cb, ok := b.(CatalogBackend); ok {
+			return cb.KnownContextWindow(modelID, provCfg, globalWindow)
+		}
+	}
+	return contract.KnownContextWindow(modelID, provCfg, globalWindow)
+}
+
+func (a *AgentController) resolveModelInfoWithOverridesLocked(modelID string, provCfg config.LLMProviderConfig, globalWindow, globalMaxOut int) contract.ModelInfo {
+	if b := a.activeAgentBackendLocked(); b != nil {
+		if cb, ok := b.(CatalogBackend); ok {
+			return cb.ResolveModelInfoWithOverrides(modelID, provCfg, globalWindow, globalMaxOut)
+		}
+	}
+	return contract.ResolveModelInfoWithOverrides(modelID, provCfg, globalWindow, globalMaxOut)
+}
 
 func (a *AgentController) summary() AgentSnapshot {
 	a.mu.RLock()
@@ -39,7 +56,7 @@ func (a *AgentController) PromptTelemetry() (prompt, cached, window int, estimat
 	ctxWin := a.contextWindow
 	if ctxWin <= 0 && a.isNative && a.model != "" {
 		provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
-		ctxWin = llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow)
+		ctxWin = a.knownContextWindowLocked(a.model, provCfg, a.cfg.NativeAgent.ContextWindow)
 	}
 	return a.lastPrompt, a.lastCacheRead, ctxWin, a.promptEstimated
 }
@@ -330,10 +347,10 @@ func (a *AgentController) Snapshot() AgentSnapshot {
 		} else {
 			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
 			na := a.cfg.NativeAgent
-			info := llm.ResolveModelInfoWithOverrides(a.model, provCfg, na.ContextWindow, na.MaxOutputTokens)
+			info := a.resolveModelInfoWithOverridesLocked(a.model, provCfg, na.ContextWindow, na.MaxOutputTokens)
 			hasPricing = info.HasPricing()
 			if ctxWin <= 0 && a.model != "" {
-				ctxWin = llm.KnownContextWindow(a.model, provCfg, na.ContextWindow)
+				ctxWin = a.knownContextWindowLocked(a.model, provCfg, na.ContextWindow)
 				if ctxWin <= 0 {
 					fallbackWindow = info.ContextWindow
 				}
@@ -481,7 +498,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		return fmt.Errorf("wait for the current turn before changing models")
 	}
 	pc, ok := a.cfg.NativeAgent.EffectiveProviderConfig(providerID)
-	if !ok || pc.Disabled || model == "" || a.providerFactory == nil {
+	if !ok || pc.Disabled || model == "" {
 		a.mu.Unlock()
 		return fmt.Errorf("unavailable model or provider")
 	}
@@ -495,6 +512,7 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 	cfgSnap.NativeAgent.DefaultProvider = providerID
 	cfgSnap.NativeAgent.DefaultModel = model
 	factorySnap := a.providerFactory
+	backendSnap := a.activeAgentBackendLocked()
 	a.mu.Unlock()
 
 	if cs != nil {
@@ -503,8 +521,17 @@ func (a *AgentController) SetNativeProviderModel(providerID, model string) error
 		}
 	} else {
 		key, _ := config.ResolveProviderAPIKey(providerID, pc, cfgSnap.AgentSecrets)
-		if _, err := factorySnap(providerID, config.ExpandProviderConfigHeaders(pc, cfgSnap.AgentSecrets), key, ""); err != nil {
-			return err
+		expandedCfg := config.ExpandProviderConfigHeaders(pc, cfgSnap.AgentSecrets)
+		if factorySnap != nil {
+			if _, err := factorySnap(providerID, expandedCfg, key, ""); err != nil {
+				return err
+			}
+		} else if cb, ok := backendSnap.(CatalogBackend); ok {
+			if err := cb.ValidateProvider(providerID, expandedCfg, key, ""); err != nil {
+				return err
+			}
+		} else {
+			return fmt.Errorf("unavailable model or provider")
 		}
 	}
 

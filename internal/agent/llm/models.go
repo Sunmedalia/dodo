@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 )
 
@@ -16,12 +17,7 @@ const maxModelsResponseBytes = 4 * 1024 * 1024
 
 // RemoteModel describes one model entry discovered dynamically from a provider's
 // /models endpoint, including optional context limits when reported by the API.
-type RemoteModel struct {
-	ID              string
-	DisplayName     string
-	ContextWindow   int
-	MaxOutputTokens int
-}
+type RemoteModel = contract.RemoteModel
 
 // FetchModels queries the configured LLM provider's models listing API using the
 // exact same TLS, custom header, SSH-network proxy, and secret-redaction settings

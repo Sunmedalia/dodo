@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 
-	"dodo/internal/agent/tools"
 	"dodo/internal/group"
 )
 
@@ -27,8 +26,8 @@ func isActiveGoalCoordForMsg(eng *group.Engine, groupID, msgCode, memberID strin
 	return gerr == nil && goal != nil && goal.CoordinatorMemberID == memberID
 }
 
-func (m *WorkspaceManager) groupTools(paneUID string) []tools.Tool {
-	return []tools.Tool{
+func (m *WorkspaceManager) groupTools(paneUID string) []AgentHostTool {
+	return []AgentHostTool{
 		groupTool{mgr: m, name: "GroupPost", desc: "Post a message or reply to an Agent Group you belong to (optionally mentioning @alias).", uid: paneUID, readOnly: false},
 		groupTool{mgr: m, name: "GroupPass", desc: "Thoughtfully pass (stay silent) on an active Agent Group dispatch instead of replying.", uid: paneUID, readOnly: false},
 		groupTool{mgr: m, name: "GroupClaim", desc: "Atomically claim a single-responder (/any) Agent Group dispatch before starting work.", uid: paneUID, readOnly: false},
@@ -62,8 +61,8 @@ func (t groupTool) Schema() json.RawMessage {
 	}
 }
 
-func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.RawMessage) tools.ToolOutput {
-	fail := func(msg string) tools.ToolOutput { return tools.ToolOutput{IsError: true, Text: msg} }
+func (t groupTool) Execute(_ context.Context, ec *HostToolContext, raw json.RawMessage) HostToolOutput {
+	fail := func(msg string) HostToolOutput { return HostToolOutput{IsError: true, Text: msg} }
 	eng, disp, err := t.mgr.groupEngine()
 	if err != nil {
 		return fail(err.Error())
@@ -96,7 +95,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			return fail(err.Error())
 		}
 		b, _ := json.Marshal(map[string]any{"alias": mem.Alias, "enabled": !mem.SkipHistory})
-		return tools.ToolOutput{Text: string(b)}
+		return HostToolOutput{Text: string(b)}
 	}
 	if t.name != "GroupPost" && t.name != "GroupPass" && t.name != "GroupClaim" {
 		g, err := eng.Store().GetGroup(in.Group)
@@ -143,7 +142,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			members[i].WorkspaceUID = ""
 		}
 		b, _ := json.Marshal(members)
-		return tools.ToolOutput{Text: string(b)}
+		return HostToolOutput{Text: string(b)}
 
 	case "GroupRead":
 		g, err := eng.Store().GetGroup(in.Group)
@@ -162,7 +161,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			msgs[i].SenderPaneUID = ""
 		}
 		b, _ := json.Marshal(msgs)
-		return tools.ToolOutput{Text: string(b)}
+		return HostToolOutput{Text: string(b)}
 
 	case "GroupPass":
 		dispatchID := strings.TrimSpace(in.Dispatch)
@@ -192,7 +191,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			out["reason"] = res.Dispatch.ErrorText
 		}
 		b, _ := json.Marshal(out)
-		return tools.ToolOutput{Text: string(b)}
+		return HostToolOutput{Text: string(b)}
 
 	case "GroupClaim":
 		dispatchID := strings.TrimSpace(in.Dispatch)
@@ -214,7 +213,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			"cancelled_aliases": res.CancelledAliases,
 		}
 		b, _ := json.Marshal(out)
-		return tools.ToolOutput{Text: string(b)}
+		return HostToolOutput{Text: string(b)}
 
 	case "GroupPost":
 		groupRef := strings.TrimSpace(in.Group)
@@ -315,7 +314,7 @@ func (t groupTool) Execute(_ context.Context, ec *tools.ExecContext, raw json.Ra
 			out["wave"] = res.Wave
 		}
 		b, _ := json.Marshal(out)
-		return tools.ToolOutput{Text: string(b)}
+		return HostToolOutput{Text: string(b)}
 	}
 	return fail("unknown group tool " + t.name)
 }

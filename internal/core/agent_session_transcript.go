@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
 	"dodo/internal/agentport"
 	"dodo/internal/config"
 )
@@ -352,7 +351,7 @@ func (a *AgentController) ResumeSession(sessionID string) error {
 			a.lastPrompt = telemetry.LastPromptTokens
 			a.lastCacheRead = telemetry.LastCacheReadTokens
 			provCfg, _ := a.cfg.NativeAgent.EffectiveProviderConfig(a.providerID)
-			if telemetry.ContextExplicit || llm.KnownContextWindow(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
+			if telemetry.ContextExplicit || a.knownContextWindowLocked(a.model, provCfg, a.cfg.NativeAgent.ContextWindow) > 0 {
 				a.contextWindow = telemetry.ContextWindow
 			} else {
 				a.contextWindow = 0

@@ -10,37 +10,22 @@ import (
 	"sync"
 	"time"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
 
 const (
-	MCPStateDisabled     = "disabled"
-	MCPStateDisconnected = "disconnected"
-	MCPStateConnecting   = "connecting"
-	MCPStateConnected    = "connected"
-	MCPStateError        = "error"
+	MCPStateDisabled     = contract.MCPStateDisabled
+	MCPStateDisconnected = contract.MCPStateDisconnected
+	MCPStateConnecting   = contract.MCPStateConnecting
+	MCPStateConnected    = contract.MCPStateConnected
+	MCPStateError        = contract.MCPStateError
 )
 
 // MCPServerStatus captures the live connection state and capabilities of one MCP server.
-type MCPServerStatus struct {
-	ID                   string
-	Source               string // "global" | "workspace:.dodo/mcp.json" | "workspace:.dodo/mcp.json" | "workspace:.mcp.json"
-	BindingScope         string // canonical workspace identity for workspace-declared servers
-	Config               config.MCPServerConfig
-	State                string
-	ServerName           string
-	ServerVersion        string
-	Capabilities         MCPServerCapabilities
-	Tools                []MCPToolDescriptor
-	Resources            []MCPResourceDescriptor
-	Prompts              []MCPPromptDescriptor
-	LastError            string
-	StderrTail           string
-	SecretRebindRequired bool
-	ConnectedAt          time.Time
-}
+type MCPServerStatus = contract.MCPServerStatus
 
 // MCPTestResult reports the outcome of a standalone MCP server smoke test.
 type MCPTestResult struct {

@@ -8,30 +8,37 @@ import (
 	"dodo/internal/workspace"
 )
 
-type fakeGitBackend struct {
-	workspace.GitBackend
+type fakeGitBranchBackend struct {
+	workspace.GitBranchBackend
 	branches []gitservice.Branch
-	commit   string
 	merging  bool
 }
 
-func (f *fakeGitBackend) GitBranches(context.Context, string) ([]gitservice.Branch, error) {
+func (f *fakeGitBranchBackend) GitBranches(context.Context, string) ([]gitservice.Branch, error) {
 	return f.branches, nil
 }
-func (f *fakeGitBackend) GitMergeInProgress(context.Context, string) bool { return f.merging }
-func (f *fakeGitBackend) GitCommit(_ context.Context, _ string, msg string, _ bool) error {
+func (f *fakeGitBranchBackend) GitMergeInProgress(context.Context, string) bool { return f.merging }
+
+type fakeGitStagingBackend struct {
+	workspace.GitStagingBackend
+	commit string
+}
+
+func (f *fakeGitStagingBackend) GitCommit(_ context.Context, _ string, msg string, _ bool) error {
 	f.commit = msg
 	return nil
 }
 
 func TestGitWorkbenchServiceDelegatesAndSnapshots(t *testing.T) {
 	t.Parallel()
-	fb := &fakeGitBackend{
+	fb := &fakeGitBranchBackend{
 		branches: []gitservice.Branch{{Name: "main", Current: true}},
 		merging:  true,
 	}
+	fs := &fakeGitStagingBackend{}
 	svc := &GitWorkbenchService{
-		backend: fb,
+		branches: fb,
+		staging:  fs,
 		snapshot: func(context.Context, string) (gitservice.WorktreeSnapshot, error) {
 			return gitservice.WorktreeSnapshot{}, nil
 		},
@@ -44,8 +51,8 @@ func TestGitWorkbenchServiceDelegatesAndSnapshots(t *testing.T) {
 	if !svc.MergeInProgress(context.Background(), "/repo") {
 		t.Fatal("expected MergeInProgress true")
 	}
-	if err := svc.Commit(context.Background(), "/repo", "feat: ok", false); err != nil || fb.commit != "feat: ok" {
-		t.Fatalf("Commit failed: err=%v msg=%q", err, fb.commit)
+	if err := svc.Commit(context.Background(), "/repo", "feat: ok", false); err != nil || fs.commit != "feat: ok" {
+		t.Fatalf("Commit failed: err=%v msg=%q", err, fs.commit)
 	}
 	if _, err := svc.SnapshotWorktreeChanges(context.Background(), "/repo"); err != nil {
 		t.Fatalf("SnapshotWorktreeChanges: %v", err)

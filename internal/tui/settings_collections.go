@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/tools"
+	"dodo/internal/agent/contract"
 	"dodo/internal/config"
 )
 
@@ -39,7 +39,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	}
 	entries := config.MergeMCPServers(a.cfg.NativeAgent.MCPServers, activeWSMCP)
 
-	liveByID := map[string]tools.MCPServerStatus{}
+	liveByID := map[string]contract.MCPServerStatus{}
 	if ag := a.activeAgent(); ag != nil {
 		for _, st := range ag.MCPStatus() {
 			liveByID[st.ID] = st
@@ -84,13 +84,13 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 		bStyle := boolBadgeStyle(!srv.Disabled)
 		if hasLive && !srv.Disabled {
 			switch live.State {
-			case tools.MCPStateConnected:
+			case contract.MCPStateConnected:
 				badge = fmt.Sprintf("connected (%d)", len(live.Tools))
 				bStyle = "success"
-			case tools.MCPStateConnecting:
+			case contract.MCPStateConnecting:
 				badge = "connecting"
 				bStyle = "accent"
-			case tools.MCPStateError:
+			case contract.MCPStateError:
 				badge = "error"
 				bStyle = "warning"
 			}
@@ -123,7 +123,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 			badge:      "untrusted",
 			badgeStyle: "warning",
 			sourceTag:  "[project]",
-			action:     func() { a.openManageMCPServerModal(v, ent, tools.MCPServerStatus{}, false) },
+			action:     func() { a.openManageMCPServerModal(v, ent, contract.MCPServerStatus{}, false) },
 		})
 	}
 
@@ -229,7 +229,7 @@ func (a *App) buildMCPConfigItems(v *configPaneView) []configItem {
 	return items
 }
 
-func (a *App) openManageMCPServerModal(v *configPaneView, entry config.DiscoveredMCPServer, live tools.MCPServerStatus, hasLive bool) {
+func (a *App) openManageMCPServerModal(v *configPaneView, entry config.DiscoveredMCPServer, live contract.MCPServerStatus, hasLive bool) {
 	id := entry.ID
 	srv := entry.Config
 	isGlobal := entry.EffectiveSource() == "global"

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
 )
@@ -455,7 +454,7 @@ func (a *App) commitConfiguredModels(ag *core.AgentController, models ...config.
 }
 
 // fetchProviderModelsAsync queries a provider's live /models endpoint asynchronously.
-func (a *App) fetchProviderModelsAsync(targetProvider string, onDone func(pid string, models []llm.RemoteModel, err error)) {
+func (a *App) fetchProviderModelsAsync(targetProvider string, onDone func(pid string, models []contract.RemoteModel, err error)) {
 	pc, ok := a.cfg.NativeAgent.EffectiveProviderConfig(targetProvider)
 	if !ok || pc.Disabled {
 		a.Toast("No enabled provider " + targetProvider + " to query models")

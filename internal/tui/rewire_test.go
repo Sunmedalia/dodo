@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/agent/tools"
 	"dodo/internal/clipboard"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -687,7 +686,7 @@ func TestClearBoundMCPSecretsDoesNotDeleteOtherScopes(t *testing.T) {
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: tmp, Config: cfg, SkipTermPTY: true})
 	defer mgr.Close()
 
-	discoveredOld := tools.DiscoverWorkspaceMCP(context.Background(), mgr.Backend(), tmp, false)
+	discoveredOld := mgr.Catalog().DiscoverWorkspaceMCP(context.Background(), tmp, false)
 	if len(discoveredOld) != 1 {
 		t.Fatalf("expected 1 old workspace MCP server, got %+v", discoveredOld)
 	}

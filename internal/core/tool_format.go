@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/textutil"
 )
 
@@ -330,7 +330,7 @@ func NormalizeToolTitle(toolName, rawTitle string, rawInput json.RawMessage, wor
 
 // SummarizeToolResult separates the LLM-facing ToolOutput text into a concise
 // 1-line human summary (for collapsed tool rows) and a boilerplate-stripped detail body.
-func SummarizeToolResult(toolName, rawText, termTail string, diffs []tools.FileDiff, isError bool) (summary string, cleanDetail string) {
+func SummarizeToolResult(toolName, rawText, termTail string, diffs []agentport.FileDiff, isError bool) (summary string, cleanDetail string) {
 	normRaw := strings.ReplaceAll(rawText, "\r\n", "\n")
 	trimmedRaw := strings.TrimSpace(normRaw)
 

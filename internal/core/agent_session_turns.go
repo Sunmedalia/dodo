@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"dodo/internal/agent/contract"
-	"dodo/internal/agent/llm"
 	"dodo/internal/agentport"
 )
 
@@ -26,11 +25,11 @@ type agentTurnResult struct {
 	err  error
 }
 
-func imageAttachmentsToParts(images []ImageAttachment) []llm.ContentPart {
+func imageAttachmentsToParts(images []ImageAttachment) []contract.ContentPart {
 	if len(images) == 0 {
 		return nil
 	}
-	var parts []llm.ContentPart
+	var parts []contract.ContentPart
 	for _, img := range images {
 		if img.Data == "" {
 			continue
@@ -39,7 +38,7 @@ func imageAttachmentsToParts(images []ImageAttachment) []llm.ContentPart {
 		if mime == "" {
 			mime = "image/png"
 		}
-		parts = append(parts, llm.ContentPart{
+		parts = append(parts, contract.ContentPart{
 			Type:     "image",
 			MimeType: mime,
 			Data:     img.Data,
@@ -158,7 +157,7 @@ func (a *AgentController) sendTurnWithOptions(parent context.Context, prompt str
 			if optSender, ok := runner.(optionsSender); ok {
 				callOpts := opts
 				if len(images) > 0 {
-					merged := append([]llm.ContentPart(nil), callOpts.Images...)
+					merged := append([]contract.ContentPart(nil), callOpts.Images...)
 					merged = append(merged, imageAttachmentsToParts(images)...)
 					callOpts.Images = merged
 				}

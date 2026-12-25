@@ -14,6 +14,7 @@ import (
 	"dodo/internal/agent/llm"
 	"dodo/internal/cmdguard"
 	"dodo/internal/syntax"
+	"dodo/internal/workspace"
 )
 
 var repoMapEntrypointNames = map[string]bool{
@@ -230,21 +231,28 @@ func BuildRepoMapWithFiles(ctx context.Context, host agent.HostEnv, focusPaths [
 	return sb.String(), nil
 }
 
+type repoMapGitBackend interface {
+	workspace.GitStatusBackend
+	workspace.GitHistoryBackend
+}
+
 func collectRepoMapGitSignals(ctx context.Context, host agent.HostEnv) (dirtyFiles map[string]bool, dirtyDirs map[string]bool, recentFiles map[string]int) {
+	return collectRepoMapGitSignalsFrom(ctx, host.Backend(), host.WorkspaceRoot(), host.IsRemote())
+}
+
+func collectRepoMapGitSignalsFrom(ctx context.Context, ws repoMapGitBackend, root string, isRemote bool) (dirtyFiles map[string]bool, dirtyDirs map[string]bool, recentFiles map[string]int) {
 	dirtyFiles = map[string]bool{}
 	dirtyDirs = map[string]bool{}
 	recentFiles = map[string]int{}
-	ws := host.Backend()
 	if ws == nil || ctx.Err() != nil {
 		return
 	}
-	root := host.WorkspaceRoot()
 	gitCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 
 	if st, err := ws.GitReadStatus(gitCtx, root); err == nil {
 		for _, f := range st.Files {
-			rel := normalizeRelPath(root, f.Path, host.IsRemote())
+			rel := normalizeRelPath(root, f.Path, isRemote)
 			if rel == "" {
 				continue
 			}
@@ -252,7 +260,7 @@ func collectRepoMapGitSignals(ctx context.Context, host agent.HostEnv) (dirtyFil
 			dirtyDirs[filepath.ToSlash(filepath.Dir(rel))] = true
 		}
 	}
-	if host.IsRemote() || gitCtx.Err() != nil {
+	if isRemote || gitCtx.Err() != nil {
 		return
 	}
 	if revs, err := ws.GitLog(gitCtx, root, "", 4); err == nil {

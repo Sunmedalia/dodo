@@ -3,7 +3,7 @@ package tui
 import (
 	"context"
 
-	"dodo/internal/agent/llm"
+	"dodo/internal/agent/contract"
 	"dodo/internal/agent/skills"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -83,11 +83,11 @@ func (f *fakeCatalogPort) DiscoverWorkspaceMCP(context.Context, string, bool) []
 func (f *fakeCatalogPort) DiscoverSkills(context.Context, skills.DiscoverOptions) *skills.Catalog {
 	return f.skills
 }
-func (f *fakeCatalogPort) FetchModels(context.Context, string, config.LLMProviderConfig, string, string) ([]llm.RemoteModel, error) {
-	return []llm.RemoteModel{{ID: "m1"}}, nil
+func (f *fakeCatalogPort) FetchModels(context.Context, string, config.LLMProviderConfig, string, string) ([]contract.RemoteModel, error) {
+	return []contract.RemoteModel{{ID: "m1"}}, nil
 }
-func (f *fakeCatalogPort) ResolveModelInfo(string, config.LLMProviderConfig) llm.ModelInfo {
-	return llm.ModelInfo{}
+func (f *fakeCatalogPort) ResolveModelInfo(string, config.LLMProviderConfig) contract.ModelInfo {
+	return contract.ModelInfo{}
 }
 func (f *fakeCatalogPort) ToolResolver() *toolpath.Resolver { return nil }
 

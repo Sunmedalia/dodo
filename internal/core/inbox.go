@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"dodo/internal/agent/tools"
+	"dodo/internal/agentport"
 	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 )
@@ -293,7 +293,7 @@ func (m *WorkspaceManager) LatestInboxNotice() (uint64, *inbox.Message) {
 	return m.Inbox().LatestNotice()
 }
 
-func (m *WorkspaceManager) handleAgentInboxTool(ctx context.Context, wsID, paneID int, agentName string, req tools.InboxRequest) (string, error) {
+func (m *WorkspaceManager) handleAgentInboxTool(ctx context.Context, wsID, paneID int, agentName string, req agentport.InboxRequest) (string, error) {
 	return m.Inbox().HandleAgentTool(ctx, wsID, paneID, agentName, req)
 }
 

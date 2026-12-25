@@ -10,7 +10,14 @@ import (
 
 	"dodo/internal/cmdguard"
 	gitservice "dodo/internal/git"
+	"dodo/internal/workspace"
 )
+
+type gitToolBackend interface {
+	workspace.GitStatusBackend
+	workspace.GitBranchBackend
+	workspace.GitDiffBackend
+}
 
 // GitTool provides strictly read-only Git repository inspection across all modes
 // (including plan and ask where Bash is disabled).
@@ -124,9 +131,17 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		return filepath.ToSlash(rel), nil
 	}
 
+	var gitBackend gitToolBackend
+	if ec.Host.Backend() != nil {
+		gitBackend = ec.Host.Backend()
+	}
+
 	switch action {
 	case "status":
-		st, err := ec.Host.Backend().GitReadStatus(ctx, root)
+		if gitBackend == nil {
+			return ToolOutput{IsError: true, Title: "Git status", Text: "git backend unavailable"}
+		}
+		st, err := gitBackend.GitReadStatus(ctx, root)
 		if err != nil {
 			return ToolOutput{IsError: true, Title: "Git status", Text: fmt.Sprintf("git status failed: %v", err)}
 		}
@@ -164,7 +179,10 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 		return ToolOutput{Title: "Git status", Text: shaped, SpillPath: spill}
 
 	case "branches":
-		branches, err := ec.Host.Backend().GitBranches(ctx, root)
+		if gitBackend == nil {
+			return ToolOutput{IsError: true, Title: "Git branches", Text: "git backend unavailable"}
+		}
+		branches, err := gitBackend.GitBranches(ctx, root)
 		if err != nil {
 			return ToolOutput{IsError: true, Title: "Git branches", Text: fmt.Sprintf("git branches failed: %v", err)}
 		}
@@ -202,7 +220,10 @@ func (GitTool) Execute(ctx context.Context, ec *ExecContext, raw json.RawMessage
 			if relPath == "" {
 				return ToolOutput{IsError: true, Title: "Git diff", Text: "Remote Git diff requires a specific file path."}
 			}
-			out, err := ec.Host.Backend().GitDiff(ctx, root, gitservice.File{Path: relPath}, in.Staged)
+			if gitBackend == nil {
+				return ToolOutput{IsError: true, Title: "Git diff " + relPath, Text: "git backend unavailable"}
+			}
+			out, err := gitBackend.GitDiff(ctx, root, gitservice.File{Path: relPath}, in.Staged)
 			if err != nil {
 				return ToolOutput{IsError: true, Title: "Git diff " + relPath, Text: fmt.Sprintf("git diff failed: %v", err)}
 			}

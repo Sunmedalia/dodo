@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"dodo/internal/agent/tools"
 	"dodo/internal/agentport"
 	"dodo/internal/config"
+	"dodo/internal/workspace"
 )
 
 // Options configures the Native Agent backend adapter.
@@ -31,6 +33,7 @@ var (
 	_ agentport.Backend               = (*Backend)(nil)
 	_ agentport.SessionListingBackend = (*Backend)(nil)
 	_ agentport.SummaryBackend        = (*Backend)(nil)
+	_ agentport.CatalogBackend        = (*Backend)(nil)
 )
 
 // New constructs a production Native Agent backend backed by internal/agent/runtime.
@@ -71,6 +74,72 @@ func (b *Backend) SearchSessions(opts contract.SessionSearchOptions) ([]contract
 		opts.BaseDir = b.opts.SessionDir
 	}
 	return agentrt.SearchSessions(opts)
+}
+
+func (b *Backend) FetchModels(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) ([]agentport.RemoteModel, error) {
+	return llm.FetchModels(ctx, providerID, cfg, apiKey, proxyURL)
+}
+
+func (b *Backend) ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) agentport.ModelInfo {
+	return llm.ResolveModelInfo(modelID, providerCfg)
+}
+
+func (b *Backend) ResolveModelInfoWithOverrides(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxOutput int) agentport.ModelInfo {
+	return llm.ResolveModelInfoWithOverrides(modelID, providerCfg, globalContextWindow, globalMaxOutput)
+}
+
+func (b *Backend) KnownContextWindow(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow int) int {
+	return llm.KnownContextWindow(modelID, providerCfg, globalContextWindow)
+}
+
+func (b *Backend) DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, wsRoot string, isRemote bool) []config.DiscoveredMCPServer {
+	return tools.DiscoverWorkspaceMCP(ctx, backend, wsRoot, isRemote)
+}
+
+func (b *Backend) ValidateProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) error {
+	_, err := llm.NewProvider(providerID, cfg, apiKey, proxyURL)
+	return err
+}
+
+type hostToolAdapter struct {
+	tool agentport.HostTool
+}
+
+func (a hostToolAdapter) Name() string            { return a.tool.Name() }
+func (a hostToolAdapter) Description() string     { return a.tool.Description() }
+func (a hostToolAdapter) Kind() string            { return a.tool.Kind() }
+func (a hostToolAdapter) ReadOnly() bool          { return a.tool.ReadOnly() }
+func (a hostToolAdapter) Schema() json.RawMessage { return a.tool.Schema() }
+
+func (a hostToolAdapter) Execute(ctx context.Context, ec *tools.ExecContext, rawInput json.RawMessage) tools.ToolOutput {
+	var hctx *agentport.HostToolContext
+	if ec != nil {
+		hctx = &agentport.HostToolContext{
+			Mode:              ec.Mode,
+			ReadOnly:          true,
+			BypassPermissions: ec.BypassPermissions,
+		}
+		if ec.Host != nil {
+			hctx.ReadOnly = ec.Host.ReadOnly()
+			hctx.RequestPermission = ec.Host.RequestPermission
+		}
+	}
+	out := a.tool.Execute(ctx, hctx, rawInput)
+	return tools.ToolOutput{Text: out.Text, IsError: out.IsError}
+}
+
+func wrapHostTools(src []agentport.HostTool) []tools.Tool {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]tools.Tool, 0, len(src))
+	for _, ht := range src {
+		if ht == nil {
+			continue
+		}
+		out = append(out, hostToolAdapter{tool: ht})
+	}
+	return out
 }
 
 // Summarize executes a lightweight stateless summarization request through the
@@ -137,8 +206,8 @@ func (b *Backend) OpenSession(_ context.Context, req agentport.SessionRequest) (
 		overrideMod = req.OverrideModel
 	}
 	deferred := make([]tools.Tool, 0, len(req.Host.OrchestrationTools)+len(req.Host.GroupTools))
-	deferred = append(deferred, req.Host.OrchestrationTools...)
-	deferred = append(deferred, req.Host.GroupTools...)
+	deferred = append(deferred, wrapHostTools(req.Host.OrchestrationTools)...)
+	deferred = append(deferred, wrapHostTools(req.Host.GroupTools)...)
 
 	var onEvent func(agentport.Event)
 	if req.Callbacks.OnEvent != nil {

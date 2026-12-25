@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"dodo/internal/agent/llm"
+	"dodo/internal/agent/contract"
 	"os"
 	"path/filepath"
 	"strings"
@@ -367,7 +367,7 @@ func TestSettingsCustomProviderGuidedCreationAndModelPicker(t *testing.T) {
 	}
 
 	cv.remotePID = "anthropic"
-	cv.remoteModels = []llm.RemoteModel{{ID: "claude-sonnet-4-6"}, {ID: "claude-opus-4-6"}}
+	cv.remoteModels = []contract.RemoteModel{{ID: "claude-sonnet-4-6"}, {ID: "claude-opus-4-6"}}
 	for _, id := range []string{"addModel.item.claude-sonnet-4-6", "addModel.item.claude-opus-4-6", "addModel.save"} {
 		findItem(app.buildConfigItems(cv, cfgPane.ID), id).action()
 	}
