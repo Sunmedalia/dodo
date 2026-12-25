@@ -11,299 +11,118 @@ import (
 
 func (c *RPCClient) ListFilesTree(ctx context.Context, req appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
 	var resp daemon.MuxFilesTreeResponse
-	if err := c.control(ctx, daemon.ActionMuxFilesTree, daemon.MuxFilesTreeRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Filter:      req.Filter,
-		Expanded:    append([]string(nil), req.Expanded...),
-		Limit:       req.Limit,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxFilesTree, req, &resp); err != nil {
 		return appport.FilesTreeResult{}, mapRPCErr(err)
 	}
-	entries := make([]appport.FilesTreeEntry, 0, len(resp.Entries))
-	for _, e := range resp.Entries {
-		entries = append(entries, appport.FilesTreeEntry{
-			Path:     e.Path,
-			RelPath:  e.RelPath,
-			Name:     e.Name,
-			Depth:    e.Depth,
-			Dir:      e.Dir,
-			Expanded: e.Expanded,
-		})
+	if resp.Entries == nil {
+		resp.Entries = []appport.FilesTreeEntry{}
 	}
-	return appport.FilesTreeResult{
-		WorkspaceID:  resp.WorkspaceID,
-		WorkspaceRef: resp.WorkspaceRef,
-		Root:         resp.Root,
-		Entries:      entries,
-		Truncated:    resp.Truncated,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) ReadFilePreview(ctx context.Context, req appport.FilePreviewRequest) (appport.FilePreviewResult, error) {
 	var resp daemon.MuxFilePreviewResponse
-	if err := c.control(ctx, daemon.ActionMuxFilesPreview, daemon.MuxFilePreviewRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Path:        req.Path,
-		MaxBytes:    req.MaxBytes,
-		StartLine:   req.StartLine,
-		MaxLines:    req.MaxLines,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxFilesPreview, req, &resp); err != nil {
 		return appport.FilePreviewResult{}, mapRPCErr(err)
 	}
-	lines := resp.Lines
-	if lines == nil {
-		lines = []string{}
+	if resp.Lines == nil {
+		resp.Lines = []string{}
 	}
-	return appport.FilePreviewResult{
-		WorkspaceID: resp.WorkspaceID,
-		Root:        resp.Root,
-		Path:        resp.Path,
-		RelPath:     resp.RelPath,
-		Lines:       lines,
-		TotalLines:  resp.TotalLines,
-		StartLine:   resp.StartLine,
-		Size:        resp.Size,
-		Truncated:   resp.Truncated,
-		Binary:      resp.Binary,
-		Language:    resp.Language,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) SearchFiles(ctx context.Context, req appport.FileSearchRequest) (appport.FileSearchResult, error) {
 	var resp daemon.MuxFileSearchResponse
-	if err := c.control(ctx, daemon.ActionMuxFilesSearch, daemon.MuxFileSearchRequest{
-		Workspace:     req.Workspace,
-		WorkspaceID:   req.WorkspaceID,
-		Query:         req.Query,
-		CaseSensitive: req.CaseSensitive,
-		Regex:         req.Regex,
-		Include:       req.Include,
-		Exclude:       req.Exclude,
-		Limit:         req.Limit,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxFilesSearch, req, &resp); err != nil {
 		return appport.FileSearchResult{}, mapRPCErr(err)
 	}
-	hits := make([]appport.FileSearchHit, 0, len(resp.Hits))
-	for _, h := range resp.Hits {
-		hits = append(hits, appport.FileSearchHit{
-			Path:    h.Path,
-			RelPath: h.RelPath,
-			Line:    h.Line,
-			Column:  h.Column,
-			Text:    h.Text,
-		})
+	if resp.Hits == nil {
+		resp.Hits = []appport.FileSearchHit{}
 	}
-	return appport.FileSearchResult{
-		WorkspaceID: resp.WorkspaceID,
-		Root:        resp.Root,
-		Query:       resp.Query,
-		Hits:        hits,
-		Truncated:   resp.Truncated,
-	}, nil
+	return resp, nil
 }
 
 // --- GitPort ---
 
-func toAppPortGitAction(resp daemon.MuxGitActionResponse) appport.GitActionResult {
-	return appport.GitActionResult{
-		OK:          resp.OK,
-		WorkspaceID: resp.WorkspaceID,
-		Op:          resp.Op,
-		Branch:      resp.Branch,
-		Message:     resp.Message,
-	}
-}
-
 func (c *RPCClient) GitStatus(ctx context.Context, req appport.GitTargetRequest) (appport.GitStatusResult, error) {
 	var resp daemon.MuxGitStatusResponse
-	if err := c.control(ctx, daemon.ActionMuxGitStatus, daemon.MuxGitTargetRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitStatus, req, &resp); err != nil {
 		return appport.GitStatusResult{}, mapRPCErr(err)
 	}
-	files := make([]appport.GitFileStatus, 0, len(resp.Files))
-	for _, f := range resp.Files {
-		files = append(files, appport.GitFileStatus{
-			Path:       f.Path,
-			OldPath:    f.OldPath,
-			Index:      f.Index,
-			Worktree:   f.Worktree,
-			Staged:     f.Staged,
-			Changed:    f.Changed,
-			Untracked:  f.Untracked,
-			Conflicted: f.Conflicted,
-		})
+	if resp.Files == nil {
+		resp.Files = []appport.GitFileStatus{}
 	}
-	return appport.GitStatusResult{
-		WorkspaceID:     resp.WorkspaceID,
-		WorkspaceRef:    resp.WorkspaceRef,
-		Root:            resp.Root,
-		Branch:          resp.Branch,
-		Head:            resp.Head,
-		Upstream:        resp.Upstream,
-		Ahead:           resp.Ahead,
-		Behind:          resp.Behind,
-		Detached:        resp.Detached,
-		HasCommits:      resp.HasCommits,
-		MergeInProgress: resp.MergeInProgress,
-		Files:           files,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) GitDiff(ctx context.Context, req appport.GitDiffRequest) (appport.GitDiffResult, error) {
 	var resp daemon.MuxGitDiffResponse
-	if err := c.control(ctx, daemon.ActionMuxGitDiff, daemon.MuxGitDiffRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Path:        req.Path,
-		Staged:      req.Staged,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitDiff, req, &resp); err != nil {
 		return appport.GitDiffResult{}, mapRPCErr(err)
 	}
-	return appport.GitDiffResult{
-		WorkspaceID: resp.WorkspaceID,
-		Path:        resp.Path,
-		Staged:      resp.Staged,
-		Diff:        resp.Diff,
-		Truncated:   resp.Truncated,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) GitStage(ctx context.Context, req appport.GitStageRequest) (appport.GitActionResult, error) {
 	var resp daemon.MuxGitActionResponse
-	if err := c.control(ctx, daemon.ActionMuxGitStage, daemon.MuxGitStageRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Op:          req.Op,
-		Path:        req.Path,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitStage, req, &resp); err != nil {
 		return appport.GitActionResult{}, mapRPCErr(err)
 	}
-	return toAppPortGitAction(resp), nil
+	return resp, nil
 }
 
 func (c *RPCClient) GitCommit(ctx context.Context, req appport.GitCommitRequest) (appport.GitActionResult, error) {
 	var resp daemon.MuxGitActionResponse
-	if err := c.control(ctx, daemon.ActionMuxGitCommit, daemon.MuxGitCommitRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Message:     req.Message,
-		Amend:       req.Amend,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitCommit, req, &resp); err != nil {
 		return appport.GitActionResult{}, mapRPCErr(err)
 	}
-	return toAppPortGitAction(resp), nil
+	return resp, nil
 }
 
 func (c *RPCClient) GitBranches(ctx context.Context, req appport.GitTargetRequest) (appport.GitBranchesResult, error) {
 	var resp daemon.MuxGitBranchesResponse
-	if err := c.control(ctx, daemon.ActionMuxGitBranches, daemon.MuxGitTargetRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitBranches, req, &resp); err != nil {
 		return appport.GitBranchesResult{}, mapRPCErr(err)
 	}
-	branches := make([]appport.GitBranchInfo, 0, len(resp.Branches))
-	for _, b := range resp.Branches {
-		branches = append(branches, appport.GitBranchInfo{
-			Name:     b.Name,
-			Ref:      b.Ref,
-			Upstream: b.Upstream,
-			Hash:     b.Hash,
-			Subject:  b.Subject,
-			Worktree: b.Worktree,
-			Current:  b.Current,
-			Remote:   b.Remote,
-		})
+	if resp.Branches == nil {
+		resp.Branches = []appport.GitBranchInfo{}
 	}
-	return appport.GitBranchesResult{
-		WorkspaceID: resp.WorkspaceID,
-		Root:        resp.Root,
-		Branches:    branches,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) GitBranchAction(ctx context.Context, req appport.GitBranchActionRequest) (appport.GitActionResult, error) {
 	var resp daemon.MuxGitActionResponse
-	if err := c.control(ctx, daemon.ActionMuxGitBranch, daemon.MuxGitBranchActionRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Op:          req.Op,
-		Name:        req.Name,
-		NewName:     req.NewName,
-		From:        req.From,
-		SwitchTo:    req.SwitchTo,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitBranch, req, &resp); err != nil {
 		return appport.GitActionResult{}, mapRPCErr(err)
 	}
-	return toAppPortGitAction(resp), nil
+	return resp, nil
 }
 
 func (c *RPCClient) GitLog(ctx context.Context, req appport.GitLogRequest) (appport.GitLogResult, error) {
 	var resp daemon.MuxGitLogResponse
-	if err := c.control(ctx, daemon.ActionMuxGitLog, daemon.MuxGitLogRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-		Path:        req.Path,
-		Limit:       req.Limit,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxGitLog, req, &resp); err != nil {
 		return appport.GitLogResult{}, mapRPCErr(err)
 	}
-	commits := make([]appport.GitCommitSummary, 0, len(resp.Commits))
-	for _, cm := range resp.Commits {
-		commits = append(commits, appport.GitCommitSummary{
-			Hash:    cm.Hash,
-			Author:  cm.Author,
-			Age:     cm.Age,
-			Date:    cm.Date,
-			Refs:    cm.Refs,
-			Subject: cm.Subject,
-		})
+	if resp.Commits == nil {
+		resp.Commits = []appport.GitCommitSummary{}
 	}
-	return appport.GitLogResult{
-		WorkspaceID: resp.WorkspaceID,
-		Root:        resp.Root,
-		Commits:     commits,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) ListWorktrees(ctx context.Context, req appport.GitTargetRequest) (appport.WorktreeListResult, error) {
 	var resp daemon.MuxWorktreeListResponse
-	if err := c.control(ctx, daemon.ActionMuxWorktreeList, daemon.MuxGitTargetRequest{
-		Workspace:   req.Workspace,
-		WorkspaceID: req.WorkspaceID,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxWorktreeList, req, &resp); err != nil {
 		return appport.WorktreeListResult{}, mapRPCErr(err)
 	}
-	wts := make([]appport.WorktreeInfo, 0, len(resp.Worktrees))
-	for _, wt := range resp.Worktrees {
-		wts = append(wts, appport.WorktreeInfo{
-			Path:         wt.Path,
-			HEAD:         wt.HEAD,
-			Branch:       wt.Branch,
-			Bare:         wt.Bare,
-			Detached:     wt.Detached,
-			Locked:       wt.Locked,
-			Prunable:     wt.Prunable,
-			IsMain:       wt.IsMain,
-			WorkspaceID:  wt.WorkspaceID,
-			WorkspaceRef: wt.WorkspaceRef,
-		})
+	if resp.Worktrees == nil {
+		resp.Worktrees = []appport.WorktreeInfo{}
 	}
-	return appport.WorktreeListResult{Root: resp.Root, Worktrees: wts}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) CreateWorktree(ctx context.Context, req appport.WorktreeCreateRequest) (appport.WorkspaceInfo, error) {
 	var resp daemon.MuxWorktreeCreateResponse
-	if err := c.control(ctx, daemon.ActionMuxWorktreeCreate, daemon.MuxWorktreeCreateRequest{
-		Name:        req.Name,
-		BaseRef:     req.BaseRef,
-		InitialKind: req.InitialKind,
-		NoSetup:     req.NoSetup,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxWorktreeCreate, req, &resp); err != nil {
 		return appport.WorkspaceInfo{}, mapRPCErr(err)
 	}
 	info := toWorkspaceInfo(resp.Workspace)
@@ -315,74 +134,25 @@ func (c *RPCClient) CreateWorktree(ctx context.Context, req appport.WorktreeCrea
 
 func (c *RPCClient) RemoveWorktree(ctx context.Context, req appport.WorktreeRemoveRequest) (appport.GitActionResult, error) {
 	var resp daemon.MuxGitActionResponse
-	if err := c.control(ctx, daemon.ActionMuxWorktreeRemove, daemon.MuxWorktreeRemoveRequest{
-		Target:     req.Target,
-		Force:      req.Force,
-		NoTeardown: req.NoTeardown,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxWorktreeRemove, req, &resp); err != nil {
 		return appport.GitActionResult{}, mapRPCErr(err)
 	}
-	return toAppPortGitAction(resp), nil
+	return resp, nil
 }
 
 // --- ConfigPort ---
 
-func toAppPortConfigSnapshot(resp daemon.MuxConfigSnapshot) appport.ConfigSnapshot {
-	providers := make([]appport.ProviderSummary, 0, len(resp.Providers))
-	for _, p := range resp.Providers {
-		providers = append(providers, appport.ProviderSummary{
-			ID:         p.ID,
-			Name:       p.Name,
-			Kind:       p.Kind,
-			BaseURL:    p.BaseURL,
-			APIKeyEnv:  p.APIKeyEnv,
-			HasAPIKey:  p.HasAPIKey,
-			Disabled:   p.Disabled,
-			ModelCount: p.ModelCount,
-		})
+func normalizeConfigSnapshot(resp appport.ConfigSnapshot) appport.ConfigSnapshot {
+	if resp.AvailableThemes == nil {
+		resp.AvailableThemes = []string{}
 	}
-	models := make([]appport.ModelSummary, 0, len(resp.Models))
-	for _, m := range resp.Models {
-		models = append(models, appport.ModelSummary{
-			ProviderID:       m.ProviderID,
-			ModelID:          m.ModelID,
-			Name:             m.Name,
-			ContextWindow:    m.ContextWindow,
-			MaxOutputTokens:  m.MaxOutputTokens,
-			SupportsThinking: m.SupportsThinking,
-			SupportsTools:    m.SupportsTools,
-			Disabled:         m.Disabled,
-			IsDefault:        m.IsDefault,
-		})
+	if resp.Providers == nil {
+		resp.Providers = []appport.ProviderSummary{}
 	}
-	themes := append([]string(nil), resp.AvailableThemes...)
-	if themes == nil {
-		themes = []string{}
+	if resp.Models == nil {
+		resp.Models = []appport.ModelSummary{}
 	}
-	return appport.ConfigSnapshot{
-		ConfigPath:           resp.ConfigPath,
-		ProjectConfigPath:    resp.ProjectConfigPath,
-		UserName:             resp.UserName,
-		DefaultAgent:         resp.DefaultAgent,
-		DefaultProvider:      resp.DefaultProvider,
-		DefaultModel:         resp.DefaultModel,
-		DefaultMode:          resp.DefaultMode,
-		ReasoningEffort:      resp.ReasoningEffort,
-		ThemeName:            resp.ThemeName,
-		ThemeMode:            resp.ThemeMode,
-		MouseCapture:         resp.MouseCapture,
-		SidebarShowPanes:     resp.SidebarShowPanes,
-		ActivityIcons:        resp.ActivityIcons,
-		DesktopNotifications: resp.DesktopNotifications,
-		TerminalScrollback:   resp.TerminalScrollback,
-		SessionRestore:       resp.SessionRestore,
-		Shell:                resp.Shell,
-		WorkspaceRoot:        resp.WorkspaceRoot,
-		WorkspaceTrusted:     resp.WorkspaceTrusted,
-		AvailableThemes:      themes,
-		Providers:            providers,
-		Models:               models,
-	}
+	return resp
 }
 
 func (c *RPCClient) GetConfig(ctx context.Context) (appport.ConfigSnapshot, error) {
@@ -390,30 +160,15 @@ func (c *RPCClient) GetConfig(ctx context.Context) (appport.ConfigSnapshot, erro
 	if err := c.control(ctx, daemon.ActionMuxConfigGet, struct{}{}, &resp); err != nil {
 		return appport.ConfigSnapshot{}, mapRPCErr(err)
 	}
-	return toAppPortConfigSnapshot(resp), nil
+	return normalizeConfigSnapshot(resp), nil
 }
 
 func (c *RPCClient) UpdateConfig(ctx context.Context, req appport.ConfigUpdateRequest) (appport.ConfigSnapshot, error) {
 	var resp daemon.MuxConfigSnapshot
-	if err := c.control(ctx, daemon.ActionMuxConfigUpdate, daemon.MuxConfigUpdateRequest{
-		UserName:             req.UserName,
-		ThemeName:            req.ThemeName,
-		ThemeMode:            req.ThemeMode,
-		MouseCapture:         req.MouseCapture,
-		SidebarShowPanes:     req.SidebarShowPanes,
-		ActivityIcons:        req.ActivityIcons,
-		DesktopNotifications: req.DesktopNotifications,
-		TerminalScrollback:   req.TerminalScrollback,
-		DefaultProvider:      req.DefaultProvider,
-		DefaultModel:         req.DefaultModel,
-		DefaultMode:          req.DefaultMode,
-		ReasoningEffort:      req.ReasoningEffort,
-		TrustWorkspace:       req.TrustWorkspace,
-		Persist:              req.Persist,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxConfigUpdate, req, &resp); err != nil {
 		return appport.ConfigSnapshot{}, mapRPCErr(err)
 	}
-	return toAppPortConfigSnapshot(resp), nil
+	return normalizeConfigSnapshot(resp), nil
 }
 
 func (c *RPCClient) ReloadConfig(ctx context.Context) (appport.ConfigSnapshot, error) {
@@ -421,7 +176,7 @@ func (c *RPCClient) ReloadConfig(ctx context.Context) (appport.ConfigSnapshot, e
 	if err := c.control(ctx, daemon.ActionMuxConfigReload, struct{}{}, &resp); err != nil {
 		return appport.ConfigSnapshot{}, mapRPCErr(err)
 	}
-	return toAppPortConfigSnapshot(resp), nil
+	return normalizeConfigSnapshot(resp), nil
 }
 
 // --- GroupMemberPort (pure JSON over daemon.ActionMuxGroup; zero SQLite/group imports) ---

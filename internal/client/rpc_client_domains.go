@@ -40,23 +40,6 @@ func toAppPortInboxMsg(m daemon.MuxInboxMessage) appport.InboxMessage {
 	}
 }
 
-func toAppPortInboxDelivery(d *daemon.MuxInboxDeliveryRecord) *appport.InboxDeliveryRecord {
-	if d == nil {
-		return nil
-	}
-	return &appport.InboxDeliveryRecord{
-		MessageID: d.MessageID,
-		DisplayID: d.DisplayID,
-		State:     d.State,
-		RunID:     d.RunID,
-		Target:    d.Target,
-		Kind:      d.Kind,
-		LastError: d.LastError,
-		Attempts:  d.Attempts,
-		UpdatedAt: d.UpdatedAt,
-	}
-}
-
 func (c *RPCClient) ListInbox(ctx context.Context, req appport.InboxListRequest) (appport.InboxListResult, error) {
 	var resp daemon.MuxInboxResponse
 	if err := c.control(ctx, daemon.ActionMuxInbox, daemon.MuxInboxRequest{
@@ -107,7 +90,7 @@ func (c *RPCClient) GetInboxMessage(ctx context.Context, id uint64, ref string) 
 	return appport.InboxMessageResult{
 		Path:     resp.Path,
 		Message:  msg,
-		Delivery: toAppPortInboxDelivery(resp.Delivery),
+		Delivery: resp.Delivery,
 		Warning:  resp.Warning,
 	}, nil
 }
@@ -141,7 +124,7 @@ func (c *RPCClient) SendInboxMessage(ctx context.Context, req appport.InboxSendR
 	return appport.InboxMessageResult{
 		Path:     resp.Path,
 		Message:  msg,
-		Delivery: toAppPortInboxDelivery(resp.Delivery),
+		Delivery: resp.Delivery,
 		Warning:  resp.Warning,
 	}, nil
 }
@@ -237,15 +220,15 @@ func (c *RPCClient) inboxDeliveryAction(ctx context.Context, action string, id u
 			if json.Unmarshal(ce.Payload, &errResp) == nil {
 				return appport.InboxDeliveryResult{
 					Path:     errResp.Path,
-					Delivery: toAppPortInboxDelivery(errResp.Delivery),
+					Delivery: errResp.Delivery,
 				}, mapRPCErr(err)
 			}
 		}
-		return appport.InboxDeliveryResult{Path: resp.Path, Delivery: toAppPortInboxDelivery(resp.Delivery)}, mapRPCErr(err)
+		return appport.InboxDeliveryResult{Path: resp.Path, Delivery: resp.Delivery}, mapRPCErr(err)
 	}
 	return appport.InboxDeliveryResult{
 		Path:     resp.Path,
-		Delivery: toAppPortInboxDelivery(resp.Delivery),
+		Delivery: resp.Delivery,
 		Affected: resp.Affected,
 	}, nil
 }
@@ -255,11 +238,11 @@ func (c *RPCClient) PendingInboxRetries(ctx context.Context) (appport.InboxPendi
 	if err := c.control(ctx, daemon.ActionMuxInbox, daemon.MuxInboxRequest{Action: "pending_retries"}, &resp); err != nil {
 		return appport.InboxPendingRetriesResult{}, mapRPCErr(err)
 	}
-	out := make([]appport.InboxDeliveryRecord, 0, len(resp.Deliveries))
-	for i := range resp.Deliveries {
-		out = append(out, *toAppPortInboxDelivery(&resp.Deliveries[i]))
+	deliveries := resp.Deliveries
+	if deliveries == nil {
+		deliveries = []appport.InboxDeliveryRecord{}
 	}
-	return appport.InboxPendingRetriesResult{Path: resp.Path, Deliveries: out}, nil
+	return appport.InboxPendingRetriesResult{Path: resp.Path, Deliveries: deliveries}, nil
 }
 
 // --- GroupPort (pure JSON wire DTOs; zero internal/group or SQLite imports) ---
@@ -383,36 +366,15 @@ func (c *RPCClient) ClearGroup(ctx context.Context, groupRef string) (int, error
 
 // --- ScriptsPort ---
 
-func toAppPortScript(s daemon.MuxScriptInfo) appport.ScriptInfo {
-	return appport.ScriptInfo{
-		Name:        s.Name,
-		Cmd:         s.Cmd,
-		CWD:         s.CWD,
-		Env:         s.Env,
-		Mode:        s.Mode,
-		Title:       s.Title,
-		Description: s.Description,
-		Source:      s.Source,
-		Trusted:     s.Trusted,
-	}
-}
-
 func (c *RPCClient) ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error) {
 	var resp daemon.MuxScriptsResponse
 	if err := c.control(ctx, daemon.ActionMuxScripts, daemon.MuxScriptsRequest{Workspace: workspace}, &resp); err != nil {
 		return appport.ScriptsListResult{}, mapRPCErr(err)
 	}
-	scripts := make([]appport.ScriptInfo, 0, len(resp.Scripts))
-	for _, s := range resp.Scripts {
-		scripts = append(scripts, toAppPortScript(s))
+	if resp.Scripts == nil {
+		resp.Scripts = []appport.ScriptInfo{}
 	}
-	return appport.ScriptsListResult{
-		WorkspaceRef:     resp.WorkspaceRef,
-		WorkspaceID:      resp.WorkspaceID,
-		WorkspaceRoot:    resp.WorkspaceRoot,
-		WorkspaceTrusted: resp.WorkspaceTrusted,
-		Scripts:          scripts,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) RunScript(ctx context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error) {
@@ -429,20 +391,7 @@ func (c *RPCClient) RunScript(ctx context.Context, req appport.RunScriptRequest)
 	}, &resp); err != nil {
 		return appport.RunScriptResult{}, mapRPCErr(err)
 	}
-	return appport.RunScriptResult{
-		OK:           resp.OK,
-		WorkspaceRef: resp.WorkspaceRef,
-		WorkspaceID:  resp.WorkspaceID,
-		PaneRef:      resp.PaneRef,
-		PaneUID:      resp.PaneUID,
-		PaneID:       resp.PaneID,
-		Script:       toAppPortScript(resp.Script),
-		Reused:       resp.Reused,
-		Popup:        resp.Popup,
-		ExitCode:     resp.ExitCode,
-		Output:       resp.Output,
-		ElapsedMs:    resp.ElapsedMs,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) ListPorts(ctx context.Context, workspace string) (appport.PortsListResult, error) {
@@ -450,27 +399,8 @@ func (c *RPCClient) ListPorts(ctx context.Context, workspace string) (appport.Po
 	if err := c.control(ctx, daemon.ActionMuxPorts, daemon.MuxPortsRequest{Workspace: workspace}, &resp); err != nil {
 		return appport.PortsListResult{}, mapRPCErr(err)
 	}
-	ports := make([]appport.PortInfo, 0, len(resp.Ports))
-	for _, p := range resp.Ports {
-		ports = append(ports, appport.PortInfo{
-			WorkspaceRef:   p.WorkspaceRef,
-			WorkspaceID:    p.WorkspaceID,
-			WorkspaceTitle: p.WorkspaceTitle,
-			PaneRef:        p.PaneRef,
-			PaneUID:        p.PaneUID,
-			PaneID:         p.PaneID,
-			PaneTitle:      p.PaneTitle,
-			Proto:          p.Proto,
-			Address:        p.Address,
-			Port:           p.Port,
-			PID:            p.PID,
-			Process:        p.Process,
-			URL:            p.URL,
-		})
+	if resp.Ports == nil {
+		resp.Ports = []appport.PortInfo{}
 	}
-	return appport.PortsListResult{
-		DaemonID: resp.DaemonID,
-		Root:     resp.Root,
-		Ports:    ports,
-	}, nil
+	return resp, nil
 }

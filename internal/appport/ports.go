@@ -91,7 +91,7 @@ type TranscriptItem struct {
 type PermissionOption struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
-	Name string `json:"name"`
+	Name string `json:"name,omitempty"`
 }
 
 // PermissionItem is an immutable pending tool approval request.
@@ -114,7 +114,7 @@ type AgentTranscriptSnapshot struct {
 	DaemonID     string           `json:"daemonId,omitempty"`
 	WorkspaceID  int              `json:"workspaceId"`
 	PaneID       int              `json:"paneId"`
-	PaneUID      string           `json:"paneUid"`
+	PaneUID      string           `json:"paneUid,omitempty"`
 	SessionID    string           `json:"sessionId,omitempty"`
 	InstanceID   string           `json:"instanceId,omitempty"`
 	AgentID      string           `json:"agentId,omitempty"`
@@ -282,6 +282,14 @@ type SubscribeRequest struct {
 	Replay           bool     `json:"replay,omitempty"`
 }
 
+// Canonical event resync type and reason constants shared by local and remote streams.
+const (
+	EventTypeResyncRequired    = "events.resync_required"
+	ResyncReasonDaemonChanged  = "daemon_changed"
+	ResyncReasonSeqGap         = "seq_gap"
+	ResyncReasonBufferOverflow = "client_buffer_overflow"
+)
+
 // EventEnvelope is an immutable server event carrying instance, target, and sequence metadata.
 type EventEnvelope struct {
 	DaemonID       string `json:"daemonId,omitempty"`
@@ -299,6 +307,12 @@ type EventEnvelope struct {
 	Text           string `json:"text,omitempty"`
 	ResyncRequired bool   `json:"resyncRequired,omitempty"`
 	ResyncReason   string `json:"resyncReason,omitempty"`
+}
+
+// NeedsResync reports whether this event instructs the client to re-fetch snapshots
+// before resuming incremental processing.
+func (e EventEnvelope) NeedsResync() bool {
+	return e.ResyncRequired || e.Type == EventTypeResyncRequired
 }
 
 // --- Purpose-Segregated Application Ports ---
@@ -454,4 +468,67 @@ type WorkbenchClient struct {
 	Files        FilesPort
 	Git          GitPort
 	Config       ConfigPort
+}
+
+// MissingPorts returns the names of any nil sub-port fields on WorkbenchClient
+// in declaration order, or nil when all 17 sub-ports are populated.
+func (c WorkbenchClient) MissingPorts() []string {
+	var missing []string
+	if c.Queries == nil {
+		missing = append(missing, "Queries")
+	}
+	if c.Layout == nil {
+		missing = append(missing, "Layout")
+	}
+	if c.Agent == nil {
+		missing = append(missing, "Agent")
+	}
+	if c.Approvals == nil {
+		missing = append(missing, "Approvals")
+	}
+	if c.Review == nil {
+		missing = append(missing, "Review")
+	}
+	if c.Tasks == nil {
+		missing = append(missing, "Tasks")
+	}
+	if c.Terminal == nil {
+		missing = append(missing, "Terminal")
+	}
+	if c.Events == nil {
+		missing = append(missing, "Events")
+	}
+	if c.Diagnostics == nil {
+		missing = append(missing, "Diagnostics")
+	}
+	if c.Restore == nil {
+		missing = append(missing, "Restore")
+	}
+	if c.Inbox == nil {
+		missing = append(missing, "Inbox")
+	}
+	if c.Groups == nil {
+		missing = append(missing, "Groups")
+	}
+	if c.GroupMembers == nil {
+		missing = append(missing, "GroupMembers")
+	}
+	if c.Scripts == nil {
+		missing = append(missing, "Scripts")
+	}
+	if c.Files == nil {
+		missing = append(missing, "Files")
+	}
+	if c.Git == nil {
+		missing = append(missing, "Git")
+	}
+	if c.Config == nil {
+		missing = append(missing, "Config")
+	}
+	return missing
+}
+
+// Complete reports whether all 17 sub-ports on WorkbenchClient are populated.
+func (c WorkbenchClient) Complete() bool {
+	return len(c.MissingPorts()) == 0
 }

@@ -176,7 +176,10 @@ func TestRPCClientWorkbenchDomainActionsAndErrors(t *testing.T) {
 		t.Fatalf("UpdateGroupTopic: %v", err)
 	}
 	if _, err := wb.GroupMembers.ArchiveGroup(ctx, "grp_1", true); err != nil {
-		t.Fatalf("ArchiveGroup: %v", err)
+		t.Fatalf("ArchiveGroup(true): %v", err)
+	}
+	if _, err := wb.GroupMembers.ArchiveGroup(ctx, "grp_1", false); err != nil {
+		t.Fatalf("ArchiveGroup(false): %v", err)
 	}
 	if _, err := wb.GroupMembers.DeleteGroup(ctx, "grp_1"); err != nil {
 		t.Fatalf("DeleteGroup: %v", err)
@@ -187,7 +190,67 @@ func TestRPCClientWorkbenchDomainActionsAndErrors(t *testing.T) {
 	if hide, err := wb.GroupMembers.HideGroupMembers(ctx, "grp_1", []string{"dodo"}); err != nil || len(hide.Hidden) != 1 {
 		t.Fatalf("HideGroupMembers: %+v err=%v", hide, err)
 	}
-	if len(actions) < 24 {
-		t.Fatalf("expected >= 24 dispatched RPC actions, got %d", len(actions))
+	if len(actions) < 25 {
+		t.Fatalf("expected >= 25 dispatched RPC actions, got %d", len(actions))
+	}
+}
+
+func TestRPCClientWorkbenchEmptySliceNormalization(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	wb := client.NewRPCClient("inmem", client.Options{
+		Control: func(_ context.Context, _ string, _ string, _, resp any) error {
+			if resp != nil {
+				return json.Unmarshal([]byte(`{}`), resp)
+			}
+			return nil
+		},
+	})
+
+	if res, err := wb.Files.ListFilesTree(ctx, appport.FilesTreeRequest{}); err != nil || res.Entries == nil {
+		t.Fatalf("ListFilesTree empty slice: %#v err=%v", res.Entries, err)
+	}
+	if res, err := wb.Files.ReadFilePreview(ctx, appport.FilePreviewRequest{}); err != nil || res.Lines == nil {
+		t.Fatalf("ReadFilePreview empty slice: %#v err=%v", res.Lines, err)
+	}
+	if res, err := wb.Files.SearchFiles(ctx, appport.FileSearchRequest{}); err != nil || res.Hits == nil {
+		t.Fatalf("SearchFiles empty slice: %#v err=%v", res.Hits, err)
+	}
+	if res, err := wb.Git.GitStatus(ctx, appport.GitTargetRequest{}); err != nil || res.Files == nil {
+		t.Fatalf("GitStatus empty slice: %#v err=%v", res.Files, err)
+	}
+	if res, err := wb.Git.GitBranches(ctx, appport.GitTargetRequest{}); err != nil || res.Branches == nil {
+		t.Fatalf("GitBranches empty slice: %#v err=%v", res.Branches, err)
+	}
+	if res, err := wb.Git.GitLog(ctx, appport.GitLogRequest{}); err != nil || res.Commits == nil {
+		t.Fatalf("GitLog empty slice: %#v err=%v", res.Commits, err)
+	}
+	if res, err := wb.Git.ListWorktrees(ctx, appport.GitTargetRequest{}); err != nil || res.Worktrees == nil {
+		t.Fatalf("ListWorktrees empty slice: %#v err=%v", res.Worktrees, err)
+	}
+	if res, err := wb.Config.GetConfig(ctx); err != nil || res.AvailableThemes == nil || res.Providers == nil || res.Models == nil {
+		t.Fatalf("GetConfig empty slices: themes=%#v providers=%#v models=%#v err=%v", res.AvailableThemes, res.Providers, res.Models, err)
+	}
+	if cands, err := wb.GroupMembers.ListGroupCandidates(ctx, "grp_1"); err != nil || cands == nil {
+		t.Fatalf("ListGroupCandidates empty slice: %#v err=%v", cands, err)
+	}
+	if res, err := wb.Agent.ListRewindPoints(ctx, "p1"); err != nil || res == nil {
+		t.Fatalf("ListRewindPoints empty slice: %#v err=%v", res, err)
+	}
+	if res, err := wb.Agent.ListAgentSessions(ctx, "p1"); err != nil || res == nil {
+		t.Fatalf("ListAgentSessions empty slice: %#v err=%v", res, err)
+	}
+	if res, err := wb.Approvals.ListPermissions(ctx, "p1"); err != nil || res == nil {
+		t.Fatalf("ListPermissions empty slice: %#v err=%v", res, err)
+	}
+	if res, err := wb.Inbox.PendingInboxRetries(ctx); err != nil || res.Deliveries == nil {
+		t.Fatalf("PendingInboxRetries empty slice: %#v err=%v", res.Deliveries, err)
+	}
+	if res, err := wb.Scripts.ListScripts(ctx, ""); err != nil || res.Scripts == nil {
+		t.Fatalf("ListScripts empty slice: %#v err=%v", res.Scripts, err)
+	}
+	if res, err := wb.Scripts.ListPorts(ctx, ""); err != nil || res.Ports == nil {
+		t.Fatalf("ListPorts empty slice: %#v err=%v", res.Ports, err)
 	}
 }

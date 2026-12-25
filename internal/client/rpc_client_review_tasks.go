@@ -9,22 +9,6 @@ import (
 	"dodo/internal/daemon"
 )
 
-func toReviewLines(lines []daemon.MuxReviewDiffLine) []appport.ReviewDiffLine {
-	if len(lines) == 0 {
-		return nil
-	}
-	out := make([]appport.ReviewDiffLine, 0, len(lines))
-	for _, l := range lines {
-		out = append(out, appport.ReviewDiffLine{
-			Kind:    l.Kind,
-			OldLine: l.OldLine,
-			NewLine: l.NewLine,
-			Text:    l.Text,
-		})
-	}
-	return out
-}
-
 func (c *RPCClient) ListReviewFiles(ctx context.Context, workspaceID int) (appport.ReviewSnapshot, error) {
 	resp, err := daemon.CollectReviewPages(ctx, workspaceID, func(req daemon.MuxReviewListRequest) (daemon.MuxReviewListResponse, error) {
 		var page daemon.MuxReviewListResponse
@@ -34,42 +18,16 @@ func (c *RPCClient) ListReviewFiles(ctx context.Context, workspaceID int) (apppo
 	if err != nil {
 		return appport.ReviewSnapshot{}, mapRPCErr(err)
 	}
-	out := appport.ReviewSnapshot{WorkspaceID: resp.WorkspaceID, StateGen: resp.StateGen}
-	for _, f := range resp.Files {
-		hunks := make([]appport.ReviewHunk, 0, len(f.Hunks))
-		for _, h := range f.Hunks {
-			hunks = append(hunks, appport.ReviewHunk{
-				Index:        h.Index,
-				ID:           h.ID,
-				Status:       h.Status,
-				OldStart:     h.OldStart,
-				OldCount:     h.OldCount,
-				NewStart:     h.NewStart,
-				NewCount:     h.NewCount,
-				Added:        h.Added,
-				Removed:      h.Removed,
-				Header:       h.Header,
-				Lines:        toReviewLines(h.Lines),
-				ContextAbove: h.ContextAbove,
-				ContextBelow: h.ContextBelow,
-			})
+	for i := range resp.Files {
+		if resp.Files[i].Hunks == nil {
+			resp.Files[i].Hunks = []appport.ReviewHunk{}
 		}
-		out.Files = append(out.Files, appport.ReviewFileSummary{
-			Path:          f.Path,
-			RelPath:       f.RelPath,
-			Status:        f.Status,
-			Added:         f.Added,
-			Removed:       f.Removed,
-			Revision:      f.Revision,
-			ContentHash:   f.ContentHash,
-			Diff:          f.Diff,
-			Hunks:         hunks,
-			TotalOldLines: f.TotalOldLines,
-			TotalNewLines: f.TotalNewLines,
-			CanUndo:       f.CanUndo,
-		})
 	}
-	return out, nil
+	return appport.ReviewSnapshot{
+		WorkspaceID: resp.WorkspaceID,
+		StateGen:    resp.StateGen,
+		Files:       resp.Files,
+	}, nil
 }
 
 func (c *RPCClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDecision) (appport.ReviewDecisionResult, error) {
@@ -84,37 +42,14 @@ func (c *RPCClient) DecideReviewFile(ctx context.Context, dec appport.ReviewDeci
 
 func (c *RPCClient) ExpandReviewContext(ctx context.Context, req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
 	var resp daemon.MuxReviewContextResponse
-	if err := c.control(ctx, daemon.ActionMuxReviewContext, daemon.MuxReviewContextRequest{
-		WorkspaceID: req.WorkspaceID,
-		Path:        req.Path,
-		HunkIndex:   req.HunkIndex,
-		Direction:   req.Direction,
-		Lines:       req.Lines,
-		Offset:      req.Offset,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxReviewContext, req, &resp); err != nil {
 		return appport.ReviewHunkContext{}, mapRPCErr(err)
 	}
-	return appport.ReviewHunkContext{
-		WorkspaceID:    resp.WorkspaceID,
-		Path:           resp.Path,
-		HunkIndex:      resp.HunkIndex,
-		Direction:      resp.Direction,
-		Above:          toReviewLines(resp.Above),
-		Below:          toReviewLines(resp.Below),
-		RemainingAbove: resp.RemainingAbove,
-		RemainingBelow: resp.RemainingBelow,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) DecideReviewHunk(ctx context.Context, dec appport.ReviewHunkDecision) (appport.ReviewDecisionResult, error) {
-	return c.decideReview(ctx, daemon.MuxReviewDecideRequest{
-		WorkspaceID:      dec.WorkspaceID,
-		Path:             dec.Path,
-		HunkIndex:        dec.HunkIndex,
-		Action:           dec.Action,
-		ExpectedRevision: dec.ExpectedRevision,
-		ExpectedHash:     dec.ExpectedHash,
-	})
+	return c.decideReview(ctx, dec)
 }
 
 func (c *RPCClient) decideReview(ctx context.Context, req daemon.MuxReviewDecideRequest) (appport.ReviewDecisionResult, error) {
@@ -164,23 +99,6 @@ func (c *RPCClient) decideReview(ctx context.Context, req daemon.MuxReviewDecide
 	}, nil
 }
 
-func toVerificationSummary(v *daemon.MuxOrchestrationVerification) *appport.VerificationSummary {
-	if v == nil {
-		return nil
-	}
-	return &appport.VerificationSummary{
-		Command:          v.Command,
-		ExitCode:         v.ExitCode,
-		Passed:           v.Passed,
-		WhitespaceOK:     v.WhitespaceOK,
-		Output:           v.Output,
-		VerifiedTreeHash: v.VerifiedTreeHash,
-		VerifiedAt:       v.VerifiedAt,
-		Stale:            v.Stale,
-		StaleReason:      v.StaleReason,
-	}
-}
-
 func toRunActionResult(resp daemon.MuxOrchestrationResponse) appport.RunActionResult {
 	return appport.RunActionResult{
 		RunID:        resp.RunID,
@@ -189,7 +107,7 @@ func toRunActionResult(resp daemon.MuxOrchestrationResponse) appport.RunActionRe
 		WorkerID:     resp.WorkerID,
 		Output:       resp.Output,
 		TreeHash:     resp.TreeHash,
-		Verification: toVerificationSummary(resp.Verification),
+		Verification: resp.Verification,
 	}
 }
 
@@ -215,7 +133,7 @@ func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) 
 			Status:       r.Status,
 			Integration:  r.Integration,
 			Conflict:     r.Conflict,
-			Verification: toVerificationSummary(r.Verification),
+			Verification: r.Verification,
 		}
 		for _, t := range r.Tasks {
 			ts := appport.TaskSummary{
@@ -231,26 +149,7 @@ func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) 
 				last := t.Attempts[n-1]
 				ts.WorkerID = last.Worker
 				ts.PaneUID = last.Pane
-				if last.Result != nil {
-					var ec *int
-					if last.Result.ExitCode != nil {
-						v := *last.Result.ExitCode
-						ec = &v
-					}
-					ts.Result = &appport.TaskResultSummary{
-						Status:         last.Result.Status,
-						Summary:        last.Result.Summary,
-						BaseCommit:     last.Result.BaseCommit,
-						ChangedPaths:   append([]string(nil), last.Result.ChangedPaths...),
-						TestCommand:    last.Result.TestCommand,
-						ExitCode:       ec,
-						Evidence:       append([]string(nil), last.Result.Evidence...),
-						Artifacts:      append([]string(nil), last.Result.Artifacts...),
-						Unresolved:     append([]string(nil), last.Result.Unresolved...),
-						SelfReported:   last.Result.SelfReported,
-						SystemVerified: toVerificationSummary(last.Result.SystemVerified),
-					}
-				}
+				ts.Result = last.Result
 			}
 			for _, g := range t.Gates {
 				ts.Gates = append(ts.Gates, appport.GateSummary{

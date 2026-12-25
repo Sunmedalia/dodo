@@ -1,6 +1,10 @@
 package daemon
 
-import "time"
+import (
+	"time"
+
+	"dodo/internal/appport"
+)
 
 const (
 	ActionMuxAgentSnapshot = "mux.agent.snapshot"
@@ -31,31 +35,11 @@ type MuxOrchestrationRequest struct {
 	Since             int64    `json:"Since,omitempty"`
 }
 
-type MuxOrchestrationVerification struct {
-	Command          string    `json:"command,omitempty"`
-	ExitCode         int       `json:"exitCode"`
-	Passed           bool      `json:"passed"`
-	WhitespaceOK     bool      `json:"whitespaceOk,omitempty"`
-	Output           string    `json:"output,omitempty"`
-	VerifiedTreeHash string    `json:"verifiedTreeHash,omitempty"`
-	VerifiedAt       time.Time `json:"verifiedAt"`
-	Stale            bool      `json:"stale,omitempty"`
-	StaleReason      string    `json:"staleReason,omitempty"`
-}
-
-type MuxOrchestrationResult struct {
-	Status         string                        `json:"status"`
-	Summary        string                        `json:"summary"`
-	BaseCommit     string                        `json:"baseCommit,omitempty"`
-	ChangedPaths   []string                      `json:"changedPaths,omitempty"`
-	TestCommand    string                        `json:"testCommand,omitempty"`
-	ExitCode       *int                          `json:"exitCode,omitempty"`
-	Evidence       []string                      `json:"evidence,omitempty"`
-	Artifacts      []string                      `json:"artifacts,omitempty"`
-	Unresolved     []string                      `json:"unresolved,omitempty"`
-	SelfReported   bool                          `json:"selfReported,omitempty"`
-	SystemVerified *MuxOrchestrationVerification `json:"systemVerified,omitempty"`
-}
+// Orchestration verification & result aliases match appport & orchestration JSON contracts.
+type (
+	MuxOrchestrationVerification = appport.VerificationSummary
+	MuxOrchestrationResult       = appport.TaskResultSummary
+)
 
 type MuxOrchestrationGate struct {
 	ID         string   `json:"gateId"`
@@ -123,40 +107,12 @@ type MuxAgentSnapshotRequest struct {
 	Target string `json:"target,omitempty"`
 }
 
-type MuxTranscriptItem struct {
-	ID         string    `json:"id,omitempty"`
-	Kind       string    `json:"kind"`
-	Text       string    `json:"text,omitempty"`
-	Title      string    `json:"title,omitempty"`
-	ToolName   string    `json:"toolName,omitempty"`
-	ToolStatus string    `json:"toolStatus,omitempty"`
-	Summary    string    `json:"summary,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Finished   bool      `json:"finished,omitempty"`
-	CreatedAt  time.Time `json:"createdAt,omitempty"`
-}
-
-type MuxAgentSnapshotResponse struct {
-	DaemonID     string              `json:"daemonId,omitempty"`
-	WorkspaceID  int                 `json:"workspaceId"`
-	PaneID       int                 `json:"paneId"`
-	PaneUID      string              `json:"paneUid,omitempty"`
-	SessionID    string              `json:"sessionId,omitempty"`
-	InstanceID   string              `json:"instanceId,omitempty"`
-	AgentID      string              `json:"agentId,omitempty"`
-	ProviderID   string              `json:"providerId,omitempty"`
-	Model        string              `json:"model,omitempty"`
-	Mode         string              `json:"mode,omitempty"`
-	State        string              `json:"state,omitempty"`
-	TurnActive   bool                `json:"turnActive,omitempty"`
-	LastError    string              `json:"lastError,omitempty"`
-	InputTokens  int                 `json:"inputTokens,omitempty"`
-	OutputTokens int                 `json:"outputTokens,omitempty"`
-	CostUSD      float64             `json:"costUsd,omitempty"`
-	Revision     uint64              `json:"revision"`
-	Items        []MuxTranscriptItem `json:"items,omitempty"`
-	Permissions  []MuxPermissionInfo `json:"permissions,omitempty"`
-}
+// Structured transcript and review wire DTO aliases keep daemon callers
+// source-compatible while canonical pure-stdlib definitions live in dodo/internal/appport.
+type (
+	MuxTranscriptItem        = appport.TranscriptItem
+	MuxAgentSnapshotResponse = appport.AgentTranscriptSnapshot
+)
 
 type MuxReviewListRequest struct {
 	FileOffset       int    `json:"fileOffset,omitempty"`
@@ -165,43 +121,11 @@ type MuxReviewListRequest struct {
 	WorkspaceID      int    `json:"workspaceId,omitempty"`
 }
 
-type MuxReviewDiffLine struct {
-	Kind    string `json:"kind"` // "context" | "add" | "del"
-	OldLine int    `json:"oldLine,omitempty"`
-	NewLine int    `json:"newLine,omitempty"`
-	Text    string `json:"text"`
-}
-
-type MuxReviewHunk struct {
-	Index        int                 `json:"index"`
-	ID           string              `json:"id,omitempty"`
-	Status       string              `json:"status"` // "pending" | "accepted"
-	OldStart     int                 `json:"oldStart"`
-	OldCount     int                 `json:"oldCount"`
-	NewStart     int                 `json:"newStart"`
-	NewCount     int                 `json:"newCount"`
-	Added        int                 `json:"added"`
-	Removed      int                 `json:"removed"`
-	Header       string              `json:"header"`
-	Lines        []MuxReviewDiffLine `json:"lines,omitempty"`
-	ContextAbove int                 `json:"contextAbove,omitempty"`
-	ContextBelow int                 `json:"contextBelow,omitempty"`
-}
-
-type MuxReviewFile struct {
-	Path          string          `json:"path"`
-	RelPath       string          `json:"relPath"`
-	Status        string          `json:"status"`
-	Added         int             `json:"added"`
-	Removed       int             `json:"removed"`
-	Revision      uint64          `json:"revision"`
-	ContentHash   string          `json:"contentHash,omitempty"`
-	Diff          string          `json:"diff,omitempty"`
-	Hunks         []MuxReviewHunk `json:"hunks,omitempty"`
-	TotalOldLines int             `json:"totalOldLines,omitempty"`
-	TotalNewLines int             `json:"totalNewLines,omitempty"`
-	CanUndo       bool            `json:"canUndo,omitempty"`
-}
+type (
+	MuxReviewDiffLine = appport.ReviewDiffLine
+	MuxReviewHunk     = appport.ReviewHunk
+	MuxReviewFile     = appport.ReviewFileSummary
+)
 
 type MuxReviewListResponse struct {
 	NextFile int `json:"nextFile,omitempty"`
@@ -213,34 +137,11 @@ type MuxReviewListResponse struct {
 	Files       []MuxReviewFile `json:"files,omitempty"`
 }
 
-type MuxReviewContextRequest struct {
-	WorkspaceID int    `json:"workspaceId,omitempty"`
-	Path        string `json:"path"`
-	HunkIndex   int    `json:"hunkIndex"`
-	Direction   string `json:"direction"` // "up" | "down" | "both"
-	Lines       int    `json:"lines,omitempty"`
-	Offset      int    `json:"offset,omitempty"`
-}
-
-type MuxReviewContextResponse struct {
-	WorkspaceID    int                 `json:"workspaceId"`
-	Path           string              `json:"path"`
-	HunkIndex      int                 `json:"hunkIndex"`
-	Direction      string              `json:"direction"`
-	Above          []MuxReviewDiffLine `json:"above,omitempty"`
-	Below          []MuxReviewDiffLine `json:"below,omitempty"`
-	RemainingAbove int                 `json:"remainingAbove"`
-	RemainingBelow int                 `json:"remainingBelow"`
-}
-
-type MuxReviewDecideRequest struct {
-	WorkspaceID      int    `json:"workspaceId,omitempty"`
-	Path             string `json:"path"`
-	HunkIndex        int    `json:"hunkIndex,omitempty"`
-	Action           string `json:"action"` // "accept" | "reject" | "accept_file" | "reject_file" | "accept_hunk" | "reject_hunk" | "undo_accept"
-	ExpectedRevision uint64 `json:"expectedRevision,omitempty"`
-	ExpectedHash     string `json:"expectedHash,omitempty"`
-}
+type (
+	MuxReviewContextRequest  = appport.ReviewContextRequest
+	MuxReviewContextResponse = appport.ReviewHunkContext
+	MuxReviewDecideRequest   = appport.ReviewHunkDecision
+)
 
 type MuxReviewDecideResponse struct {
 	OK      bool   `json:"ok"`

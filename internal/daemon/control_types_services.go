@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"dodo/internal/appport"
 )
 
 // PiPolicyInput is separate from the telemetry payload. Only matching
@@ -86,17 +88,8 @@ type MuxInboxRequest struct {
 }
 
 // MuxInboxDeliveryRecord describes the 4-state delivery lifecycle of a message.
-type MuxInboxDeliveryRecord struct {
-	MessageID uint64    `json:"messageId"`
-	DisplayID string    `json:"displayId"`
-	State     string    `json:"state"` // "stored" | "scheduled" | "schedule_failed" | "acked" | "completed"
-	RunID     string    `json:"runId,omitempty"`
-	Target    string    `json:"target,omitempty"`
-	Kind      string    `json:"kind,omitempty"`
-	LastError string    `json:"lastError,omitempty"`
-	Attempts  int       `json:"attempts"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
+// Canonical pure-stdlib definition lives in dodo/internal/appport.
+type MuxInboxDeliveryRecord = appport.InboxDeliveryRecord
 
 // MuxInboxMessage is the transport wire DTO for a shared inbox message,
 // decoupling daemon/client protocol types from internal/inbox storage.
@@ -173,29 +166,19 @@ type MuxInboxResponse struct {
 	Warning string `json:"warning,omitempty"`
 }
 
-type MuxScriptInfo struct {
-	Name        string            `json:"name"`
-	Cmd         string            `json:"cmd"`
-	CWD         string            `json:"cwd,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
-	Mode        string            `json:"mode"` // "once" | "service" | "popup"
-	Title       string            `json:"title,omitempty"`
-	Description string            `json:"description,omitempty"`
-	Source      string            `json:"source"` // "config" | "package.json" | "Makefile"
-	Trusted     bool              `json:"trusted"`
-}
+// Scripts and ports wire DTO aliases keep daemon callers source-compatible while
+// canonical pure-stdlib definitions live in dodo/internal/appport.
+type (
+	MuxScriptInfo        = appport.ScriptInfo
+	MuxScriptsResponse   = appport.ScriptsListResult
+	MuxRunScriptResponse = appport.RunScriptResult
+	MuxPortInfo          = appport.PortInfo
+	MuxPortsResponse     = appport.PortsListResult
+)
 
 type MuxScriptsRequest struct {
 	Workspace         string `json:"workspace,omitempty"`
 	IncludeDiscovered *bool  `json:"includeDiscovered,omitempty"`
-}
-
-type MuxScriptsResponse struct {
-	WorkspaceRef     string          `json:"workspaceRef,omitempty"`
-	WorkspaceID      int             `json:"workspaceId"`
-	WorkspaceRoot    string          `json:"workspaceRoot"`
-	WorkspaceTrusted bool            `json:"workspaceTrusted"`
-	Scripts          []MuxScriptInfo `json:"scripts"`
 }
 
 type MuxRunScriptRequest struct {
@@ -210,45 +193,8 @@ type MuxRunScriptRequest struct {
 	AllowUntrustedRun bool   `json:"allowUntrustedRun,omitempty"`
 }
 
-type MuxRunScriptResponse struct {
-	OK           bool          `json:"ok"`
-	WorkspaceRef string        `json:"workspaceRef,omitempty"`
-	WorkspaceID  int           `json:"workspaceId"`
-	PaneRef      string        `json:"paneRef,omitempty"`
-	PaneUID      string        `json:"paneUid,omitempty"`
-	PaneID       int           `json:"paneId,omitempty"`
-	Script       MuxScriptInfo `json:"script"`
-	Reused       bool          `json:"reused,omitempty"`
-	Popup        bool          `json:"popup,omitempty"`
-	ExitCode     *int          `json:"exitCode,omitempty"`
-	Output       string        `json:"output,omitempty"`
-	ElapsedMs    int64         `json:"elapsedMs,omitempty"`
-}
-
-type MuxPortInfo struct {
-	WorkspaceRef   string `json:"workspaceRef,omitempty"`
-	WorkspaceID    int    `json:"workspaceId"`
-	WorkspaceTitle string `json:"workspaceTitle,omitempty"`
-	PaneRef        string `json:"paneRef,omitempty"`
-	PaneUID        string `json:"paneUid,omitempty"`
-	PaneID         int    `json:"paneId"`
-	PaneTitle      string `json:"paneTitle,omitempty"`
-	Proto          string `json:"proto"` // "tcp" | "tcp6"
-	Address        string `json:"address"`
-	Port           int    `json:"port"`
-	PID            int    `json:"pid"`
-	Process        string `json:"process,omitempty"`
-	URL            string `json:"url,omitempty"`
-}
-
 type MuxPortsRequest struct {
 	Workspace string `json:"workspace,omitempty"`
-}
-
-type MuxPortsResponse struct {
-	DaemonID string        `json:"daemonId,omitempty"`
-	Root     string        `json:"root,omitempty"`
-	Ports    []MuxPortInfo `json:"ports"`
 }
 
 type MuxWorkspacePSInfo struct {

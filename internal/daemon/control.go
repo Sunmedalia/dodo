@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"dodo/internal/appport"
 )
 
 const (
@@ -221,25 +223,12 @@ type MuxCaptureRequest struct {
 	SinceSeq        uint64 `json:"sinceSeq,omitempty"`
 }
 
-type MuxPermissionOption struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	Name string `json:"name,omitempty"`
-}
-
-type MuxPermissionInfo struct {
-	ID          string                `json:"id"`
-	InstanceID  string                `json:"instanceId,omitempty"`
-	WorkspaceID int                   `json:"workspaceId"`
-	PaneID      int                   `json:"paneId"`
-	AgentName   string                `json:"agentName,omitempty"`
-	ToolName    string                `json:"toolName,omitempty"`
-	Title       string                `json:"title"`
-	Detail      string                `json:"detail,omitempty"`
-	Risk        string                `json:"risk,omitempty"`
-	CanAlways   bool                  `json:"canAlways,omitempty"`
-	Options     []MuxPermissionOption `json:"options,omitempty"`
-}
+// Permission wire DTO aliases keep daemon callers source-compatible while
+// canonical pure-stdlib definitions live in dodo/internal/appport.
+type (
+	MuxPermissionOption = appport.PermissionOption
+	MuxPermissionInfo   = appport.PermissionItem
+)
 
 type MuxAgentToolCallInfo struct {
 	ID         string `json:"id,omitempty"`

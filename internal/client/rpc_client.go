@@ -84,46 +84,11 @@ func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.A
 	if err := c.control(ctx, daemon.ActionMuxAgentSnapshot, daemon.MuxAgentSnapshotRequest{Target: target}, &resp); err != nil {
 		return appport.AgentTranscriptSnapshot{}, mapRPCErr(err)
 	}
-	items := make([]appport.TranscriptItem, 0, len(resp.Items))
-	for _, it := range resp.Items {
-		items = append(items, appport.TranscriptItem{
-			ID:         it.ID,
-			Kind:       it.Kind,
-			Text:       it.Text,
-			Title:      it.Title,
-			ToolName:   it.ToolName,
-			ToolStatus: it.ToolStatus,
-			Summary:    it.Summary,
-			Detail:     it.Detail,
-			Finished:   it.Finished,
-			CreatedAt:  it.CreatedAt,
-		})
+	if resp.Items == nil {
+		resp.Items = []appport.TranscriptItem{}
 	}
-	perms := make([]appport.PermissionItem, 0, len(resp.Permissions))
-	for _, p := range resp.Permissions {
-		perms = append(perms, toPermissionItem(p))
-	}
-	return appport.AgentTranscriptSnapshot{
-		DaemonID:     resp.DaemonID,
-		WorkspaceID:  resp.WorkspaceID,
-		PaneID:       resp.PaneID,
-		PaneUID:      resp.PaneUID,
-		SessionID:    resp.SessionID,
-		InstanceID:   resp.InstanceID,
-		AgentID:      resp.AgentID,
-		ProviderID:   resp.ProviderID,
-		Model:        resp.Model,
-		Mode:         resp.Mode,
-		State:        resp.State,
-		TurnActive:   resp.TurnActive,
-		LastError:    resp.LastError,
-		InputTokens:  resp.InputTokens,
-		OutputTokens: resp.OutputTokens,
-		CostUSD:      resp.CostUSD,
-		Revision:     resp.Revision,
-		Items:        items,
-		Permissions:  perms,
-	}, nil
+	resp.Permissions = normalizePermissionItems(resp.Permissions)
+	return resp, nil
 }
 
 func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
@@ -199,19 +164,10 @@ func (c *RPCClient) ListRewindPoints(ctx context.Context, target string) ([]appp
 	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"}, &resp); err != nil {
 		return nil, mapRPCErr(err)
 	}
-	out := make([]appport.RewindPointInfo, 0, len(resp.RewindPoints))
-	for _, pt := range resp.RewindPoints {
-		out = append(out, appport.RewindPointInfo{
-			ID:           pt.ID,
-			CheckpointID: pt.CheckpointID,
-			BeforeNodeID: pt.BeforeNodeID,
-			Prompt:       pt.Prompt,
-			CreatedAt:    pt.CreatedAt,
-			FilesCount:   pt.FilesCount,
-			Files:        append([]string(nil), pt.Files...),
-		})
+	if resp.RewindPoints == nil {
+		return []appport.RewindPointInfo{}, nil
 	}
-	return out, nil
+	return resp.RewindPoints, nil
 }
 
 func (c *RPCClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
@@ -223,18 +179,10 @@ func (c *RPCClient) ListAgentSessions(ctx context.Context, target string) ([]app
 	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"}, &resp); err != nil {
 		return nil, mapRPCErr(err)
 	}
-	out := make([]appport.AgentSessionSummary, 0, len(resp.Sessions))
-	for _, s := range resp.Sessions {
-		out = append(out, appport.AgentSessionSummary{
-			ID:           s.ID,
-			Title:        s.Title,
-			ProviderID:   s.ProviderID,
-			Model:        s.Model,
-			MessageCount: s.MessageCount,
-			UpdatedAt:    s.UpdatedAt,
-		})
+	if resp.Sessions == nil {
+		return []appport.AgentSessionSummary{}, nil
 	}
-	return out, nil
+	return resp.Sessions, nil
 }
 
 func (c *RPCClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
@@ -249,21 +197,7 @@ func (c *RPCClient) AgentCapabilities(ctx context.Context, target string) (apppo
 	if resp.Capabilities == nil {
 		return appport.AgentCapabilities{}, nil
 	}
-	cp := resp.Capabilities
-	return appport.AgentCapabilities{
-		Name:                    cp.Name,
-		Kind:                    cp.Kind,
-		SupportsResume:          cp.SupportsResume,
-		SupportsApproval:        cp.SupportsApproval,
-		SupportsRewind:          cp.SupportsRewind,
-		SupportsCompact:         cp.SupportsCompact,
-		SupportsGoal:            cp.SupportsGoal,
-		SupportsLoop:            cp.SupportsLoop,
-		SupportsStreamingEvents: cp.SupportsStreamingEvents,
-		HostInbox:               cp.HostInbox,
-		HostGroup:               cp.HostGroup,
-		HostOrchestration:       cp.HostOrchestration,
-	}, nil
+	return *resp.Capabilities, nil
 }
 
 func (c *RPCClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
@@ -271,25 +205,15 @@ func (c *RPCClient) ListPermissions(ctx context.Context, target string) ([]apppo
 	if err := c.control(ctx, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{Target: target}, &resp); err != nil {
 		return nil, mapRPCErr(err)
 	}
-	out := make([]appport.PermissionItem, 0, len(resp.Permissions))
-	for _, p := range resp.Permissions {
-		out = append(out, toPermissionItem(p))
-	}
-	return out, nil
+	return normalizePermissionItems(resp.Permissions), nil
 }
 
 func (c *RPCClient) ResolvePermission(ctx context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
-	clientID := strings.TrimSpace(dec.ClientID)
-	if clientID == "" {
-		clientID = c.clientID
+	if strings.TrimSpace(dec.ClientID) == "" {
+		dec.ClientID = c.clientID
 	}
 	var resp daemon.MuxApproveResponse
-	if err := c.control(ctx, daemon.ActionMuxApprove, daemon.MuxApproveRequest{
-		Target:       dec.Target,
-		PermissionID: dec.PermissionID,
-		Decision:     dec.Decision,
-		ClientID:     clientID,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxApprove, dec, &resp); err != nil {
 		return appport.ApprovalResult{}, mapRPCErr(err)
 	}
 	res := appport.ApprovalResult{
@@ -347,7 +271,7 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 			}
 			env.ResyncRequired = true
 			if env.ResyncReason == "" {
-				env.ResyncReason = "client_buffer_overflow"
+				env.ResyncReason = appport.ResyncReasonBufferOverflow
 			}
 			select {
 			case ch <- env:
@@ -376,6 +300,7 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 		err := subFn(subCtx, c.endpoint, subReq, func() {
 			signalReady(nil)
 		}, func(raw json.RawMessage) error {
+			signalReady(nil)
 			var ev daemon.MuxEvent
 			if json.Unmarshal(raw, &ev) != nil {
 				return nil
@@ -408,7 +333,7 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 		}
 		if err != nil && subCtx.Err() == nil {
 			_ = pushEv(appport.EventEnvelope{
-				Type:           "events.resync_required",
+				Type:           appport.EventTypeResyncRequired,
 				ResyncRequired: true,
 				ResyncReason:   "stream_error: " + err.Error(),
 			})
@@ -421,22 +346,14 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 	return ch, cancel, nil
 }
 
-func toPermissionItem(p daemon.MuxPermissionInfo) appport.PermissionItem {
-	opts := make([]appport.PermissionOption, 0, len(p.Options))
-	for _, o := range p.Options {
-		opts = append(opts, appport.PermissionOption{ID: o.ID, Kind: o.Kind, Name: o.Name})
+func normalizePermissionItems(perms []appport.PermissionItem) []appport.PermissionItem {
+	if perms == nil {
+		return []appport.PermissionItem{}
 	}
-	return appport.PermissionItem{
-		ID:          p.ID,
-		InstanceID:  p.InstanceID,
-		WorkspaceID: p.WorkspaceID,
-		PaneID:      p.PaneID,
-		AgentName:   p.AgentName,
-		ToolName:    p.ToolName,
-		Title:       p.Title,
-		Detail:      p.Detail,
-		Risk:        p.Risk,
-		CanAlways:   p.CanAlways,
-		Options:     opts,
+	for i := range perms {
+		if perms[i].Options == nil {
+			perms[i].Options = []appport.PermissionOption{}
+		}
 	}
+	return perms
 }

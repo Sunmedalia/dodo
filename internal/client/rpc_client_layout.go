@@ -163,13 +163,7 @@ func (c *RPCClient) RenameWorkspace(ctx context.Context, target, title string) e
 
 func (c *RPCClient) NewTab(ctx context.Context, req appport.NewTabRequest) (appport.NewTabResult, error) {
 	var resp daemon.MuxNewTabResponse
-	if err := c.control(ctx, daemon.ActionMuxNewTab, daemon.MuxNewTabRequest{
-		Workspace: req.Workspace,
-		Kind:      req.Kind,
-		Title:     req.Title,
-		Agent:     req.Agent,
-		Focus:     req.Focus,
-	}, &resp); err != nil {
+	if err := c.control(ctx, daemon.ActionMuxNewTab, req, &resp); err != nil {
 		return appport.NewTabResult{}, mapRPCErr(err)
 	}
 	return appport.NewTabResult{
@@ -255,12 +249,7 @@ func (c *RPCClient) ZoomPane(ctx context.Context, target, mode string) (appport.
 	if err := c.control(ctx, daemon.ActionMuxZoom, daemon.MuxZoomRequest{Target: target, Mode: mode}, &resp); err != nil {
 		return appport.ZoomPaneResult{}, mapRPCErr(err)
 	}
-	return appport.ZoomPaneResult{
-		WorkspaceID:  resp.WorkspaceID,
-		PaneID:       resp.PaneID,
-		Zoomed:       resp.Zoomed,
-		ZoomedPaneID: resp.ZoomedPaneID,
-	}, nil
+	return resp, nil
 }
 
 func (c *RPCClient) SwapPane(ctx context.Context, source, target string) error {

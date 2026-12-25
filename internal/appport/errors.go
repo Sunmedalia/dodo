@@ -88,19 +88,77 @@ type ControlCodedError interface {
 	ControlCode() (code, message string, ok bool)
 }
 
+// AllErrorCodes returns a fresh slice of every canonical ErrorCode.
+func AllErrorCodes() []ErrorCode {
+	return []ErrorCode{
+		CodeInvalidArgument,
+		CodeNotFound,
+		CodeConflict,
+		CodeAlreadyResolved,
+		CodeStalePrecondition,
+		CodeBusy,
+		CodeUnauthorized,
+		CodeUnavailable,
+		CodeTimeout,
+		CodeCancelled,
+		CodeUnsupported,
+		CodeInternal,
+	}
+}
+
+// WireCode returns the canonical daemon wire control error code for c.
+func (c ErrorCode) WireCode() string {
+	switch c {
+	case CodeNotFound:
+		return "not_found"
+	case CodeConflict:
+		return "conflict"
+	case CodeAlreadyResolved:
+		return "already_resolved"
+	case CodeStalePrecondition:
+		return "stale"
+	case CodeBusy:
+		return "busy"
+	case CodeUnauthorized:
+		return "unauthorized"
+	case CodeUnavailable:
+		return "unavailable"
+	case CodeTimeout:
+		return "timeout"
+	case CodeCancelled:
+		return "cancelled"
+	case CodeUnsupported:
+		return "unsupported"
+	case CodeInternal:
+		return "internal"
+	case CodeInvalidArgument:
+		return "invalid"
+	default:
+		return "invalid"
+	}
+}
+
 // WireErrorCode translates a daemon wire control error code and message into a
 // canonical application ErrorCode.
 func WireErrorCode(code, message string) ErrorCode {
 	switch code {
 	case "not_found":
 		return CodeNotFound
-	case "stale":
+	case "conflict":
+		return CodeConflict
+	case "already_resolved":
+		return CodeAlreadyResolved
+	case "stale", "stale_precondition":
 		return CodeStalePrecondition
 	case "busy":
 		if strings.Contains(strings.ToLower(message), "stale") {
 			return CodeStalePrecondition
 		}
 		return CodeBusy
+	case "unauthorized":
+		return CodeUnauthorized
+	case "unavailable":
+		return CodeUnavailable
 	case "timeout":
 		return CodeTimeout
 	case "cancelled":
@@ -109,6 +167,8 @@ func WireErrorCode(code, message string) ErrorCode {
 		return CodeUnsupported
 	case "internal":
 		return CodeInternal
+	case "invalid", "invalid_argument":
+		return CodeInvalidArgument
 	default:
 		return CodeInvalidArgument
 	}

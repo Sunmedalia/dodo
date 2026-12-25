@@ -48,12 +48,7 @@ type MuxZoomRequest struct {
 	Mode   string `json:"mode,omitempty"` // "toggle" | "on" | "off"
 }
 
-type MuxZoomResponse struct {
-	WorkspaceID  int  `json:"workspaceId"`
-	PaneID       int  `json:"paneId"`
-	Zoomed       bool `json:"zoomed"`
-	ZoomedPaneID int  `json:"zoomedPaneId,omitempty"`
-}
+type MuxZoomResponse = appport.ZoomPaneResult
 
 type MuxResizeRequest struct {
 	Target string  `json:"target,omitempty"`
@@ -74,13 +69,7 @@ type MuxToggleRequest struct {
 	Kind      string `json:"kind"`
 }
 
-type MuxNewTabRequest struct {
-	Agent     string `json:"agent,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Focus     *bool  `json:"focus,omitempty"`
-}
+type MuxNewTabRequest = appport.NewTabRequest
 
 type MuxNewTabResponse struct {
 	Tab  MuxTabInfo  `json:"tab"`
@@ -127,12 +116,7 @@ type MuxPermissionsResponse struct {
 	Permissions []MuxPermissionInfo `json:"permissions"`
 }
 
-type MuxApproveRequest struct {
-	Target       string `json:"target,omitempty"`
-	PermissionID string `json:"permissionId,omitempty"`
-	Decision     string `json:"decision"` // "allow_once" | "allow_always" | "reject" | "cancel"
-	ClientID     string `json:"clientId,omitempty"`
-}
+type MuxApproveRequest = appport.ApprovalDecision
 
 type MuxApproveResponse struct {
 	OK              bool   `json:"ok"`
@@ -146,39 +130,13 @@ type MuxApproveResponse struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
-type MuxAgentCapabilities struct {
-	Name                    string `json:"name"`
-	Kind                    string `json:"kind"` // "native" | "external_cli" | "mock"
-	SupportsResume          bool   `json:"supportsResume"`
-	SupportsApproval        bool   `json:"supportsApproval"`
-	SupportsRewind          bool   `json:"supportsRewind"`
-	SupportsCompact         bool   `json:"supportsCompact"`
-	SupportsGoal            bool   `json:"supportsGoal"`
-	SupportsLoop            bool   `json:"supportsLoop"`
-	SupportsStreamingEvents bool   `json:"supportsStreamingEvents"`
-	HostInbox               bool   `json:"hostInbox"`
-	HostGroup               bool   `json:"hostGroup"`
-	HostOrchestration       bool   `json:"hostOrchestration"`
-}
-
-type MuxAgentSessionSummary struct {
-	ID           string `json:"id"`
-	Title        string `json:"title,omitempty"`
-	ProviderID   string `json:"providerId,omitempty"`
-	Model        string `json:"model,omitempty"`
-	MessageCount int    `json:"messageCount,omitempty"`
-	UpdatedAt    string `json:"updatedAt,omitempty"`
-}
-
-type MuxAgentRewindPoint struct {
-	ID           string   `json:"id"`
-	CheckpointID string   `json:"checkpointId,omitempty"`
-	BeforeNodeID string   `json:"beforeNodeId,omitempty"`
-	Prompt       string   `json:"prompt,omitempty"`
-	CreatedAt    string   `json:"createdAt,omitempty"`
-	FilesCount   int      `json:"filesCount,omitempty"`
-	Files        []string `json:"files,omitempty"`
-}
+// Agent control metadata aliases keep daemon callers source-compatible while
+// canonical pure-stdlib definitions live in dodo/internal/appport.
+type (
+	MuxAgentCapabilities   = appport.AgentCapabilities
+	MuxAgentSessionSummary = appport.AgentSessionSummary
+	MuxAgentRewindPoint    = appport.RewindPointInfo
+)
 
 type MuxAgentRequest struct {
 	Target     string `json:"target,omitempty"`
@@ -232,28 +190,14 @@ type MuxSessionSnapshotRequest struct {
 	Force bool   `json:"force,omitempty"`
 }
 
-type MuxRestoreReportItem struct {
-	Category    string `json:"category"` // "layout" | "session" | "pty" | "worker"
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Status      string `json:"status"` // "succeeded" | "skipped" | "failed" | "needs_verify"
-	Detail      string `json:"detail,omitempty"`
-	Retryable   bool   `json:"retryable,omitempty"`
-	WorkspaceID int    `json:"workspaceId,omitempty"`
-	PaneID      int    `json:"paneId,omitempty"`
-	SessionID   string `json:"sessionId,omitempty"`
-	FilePath    string `json:"filePath,omitempty"`
-}
-
-type MuxRestoreReport struct {
-	Items              []MuxRestoreReportItem `json:"items,omitempty"`
-	Succeeded          int                    `json:"succeeded"`
-	Skipped            int                    `json:"skipped"`
-	Failed             int                    `json:"failed"`
-	NeedsVerifyWorkers int                    `json:"needsVerifyWorkers"`
-	MigratedFrom       int                    `json:"migratedFrom,omitempty"`
-	MigrationBackup    string                 `json:"migrationBackup,omitempty"`
-}
+// Session restore wire DTO aliases keep daemon callers source-compatible while
+// canonical pure-stdlib definitions live in dodo/internal/appport.
+type (
+	MuxRestoreReportItem      = appport.RestoreReportItem
+	MuxRestoreReport          = appport.RestoreReport
+	MuxRestoreStatusResponse  = appport.RestoreStatus
+	MuxSessionDisposeResponse = appport.SessionDisposeResult
+)
 
 type MuxSessionSnapshotResponse struct {
 	OK                bool              `json:"ok"`
@@ -270,25 +214,8 @@ type MuxSessionSnapshotResponse struct {
 	SnapshotErrorKind string            `json:"snapshotErrorKind,omitempty"`
 }
 
-type MuxRestoreStatusResponse struct {
-	Path              string            `json:"path,omitempty"`
-	PauseAutoSave     bool              `json:"pauseAutoSave,omitempty"`
-	SnapshotErrorKind string            `json:"snapshotErrorKind,omitempty"`
-	DisposalOptions   []string          `json:"disposalOptions,omitempty"`
-	Report            *MuxRestoreReport `json:"report,omitempty"`
-}
-
 type MuxSessionDisposeRequest struct {
 	Action string `json:"action"` // "keep" | "resume_autosave" | "backup_and_clear"
-}
-
-type MuxSessionDisposeResponse struct {
-	OK            bool   `json:"ok"`
-	Action        string `json:"action"`
-	Path          string `json:"path,omitempty"`
-	BackupPath    string `json:"backupPath,omitempty"`
-	PauseAutoSave bool   `json:"pauseAutoSave"`
-	Message       string `json:"message,omitempty"`
 }
 
 type MuxBreakPaneRequest struct {
