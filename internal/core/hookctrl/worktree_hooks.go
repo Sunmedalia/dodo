@@ -9,10 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
-
-	"dodo/internal/terminal"
 )
 
 const maxWorktreeHookOutputBytes = 16 * 1024
@@ -305,7 +304,7 @@ func RunWorktreeLifecycleCommands(ctx context.Context, opts WorktreeHookRunOpts)
 	}
 	shell := strings.TrimSpace(opts.Shell)
 	if shell == "" {
-		shell = terminal.DefaultShell()
+		shell = defaultFallbackShell()
 	}
 
 	baseEnv := append(os.Environ(),
@@ -359,4 +358,17 @@ func firstLineSummary(s string) string {
 		return s[:160] + "…"
 	}
 	return s
+}
+
+func defaultFallbackShell() string {
+	if runtime.GOOS == "windows" {
+		if comspec := strings.TrimSpace(os.Getenv("COMSPEC")); comspec != "" {
+			return comspec
+		}
+		return "cmd.exe"
+	}
+	if sh := strings.TrimSpace(os.Getenv("SHELL")); sh != "" {
+		return sh
+	}
+	return "/bin/sh"
 }

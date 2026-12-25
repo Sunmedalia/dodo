@@ -9,6 +9,7 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/core/hookctrl"
+	"dodo/internal/terminal"
 )
 
 // Re-export worktree hook status/copy types from internal/core/hookctrl.
@@ -42,6 +43,9 @@ func CopyWorktreeFiles(repoRoot, wtRoot string, patterns []string) (WorktreeCopy
 }
 
 func runWorktreeLifecycleCommands(ctx context.Context, opts worktreeHookRunOpts) (string, error) {
+	if strings.TrimSpace(opts.Shell) == "" {
+		opts.Shell = terminal.DefaultShell()
+	}
 	return hookctrl.RunWorktreeLifecycleCommands(ctx, opts)
 }
 

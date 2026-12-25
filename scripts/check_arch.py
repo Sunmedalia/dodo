@@ -413,6 +413,7 @@ CORE_SUBPKGS_NO_CORE = {
     "dodo/internal/core/agentctrl",
     "dodo/internal/core/reviewctrl",
     "dodo/internal/core/hookctrl",
+    "dodo/internal/core/groupctx",
 }
 
 def check_anti_bypass(root: pathlib.Path) -> list[str]:
