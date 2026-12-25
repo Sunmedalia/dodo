@@ -140,7 +140,7 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		if maxWS >= 4 {
 			w := kit.DrawButton(c, hm, x, rect.Y, min(maxWS, endX-x), kit.ButtonSpec{
 				ID:      "topbar:workspace",
-				Label:   wsLabel,
+				Label:   wsLabel + " ▾",
 				Tone:    kit.ToneNeutral,
 				Hovered: m.hoverHitID == "topbar:workspace",
 				ZIndex:  10,

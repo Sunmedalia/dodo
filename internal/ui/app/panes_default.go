@@ -25,7 +25,9 @@ func DefaultPaneFactory() pane.Factory {
 	return func(kind, paneUID string, workspaceID int, client appport.WorkbenchClient) pane.Model {
 		switch strings.ToLower(strings.TrimSpace(kind)) {
 		case "agent":
-			return agent.New(paneUID, workspaceID, client.Agent, client.Approvals, client.Files)
+			pm := agent.New(paneUID, workspaceID, client.Agent, client.Approvals, client.Files)
+			pm.SetConfigPort(client.Config)
+			return pm
 		case "terminal", "term", "shell":
 			return terminal.New(paneUID, workspaceID, client.Terminal, client.TerminalStream)
 		case "diff", "review":

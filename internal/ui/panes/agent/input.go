@@ -32,7 +32,12 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return nil
 	}
 
-	// 1. Active inline modal pickers (/rewind, /resume) own all keys.
+	// 1. Active anchored header dropdown (Model / Mode) owns keys.
+	if m.dropdownKind != dropdownNone {
+		return m.handleDropdownKey(ev, ctx)
+	}
+
+	// 2. Active inline modal pickers (/rewind, /resume) own all keys.
 	if m.activePicker != pickerNone {
 		return m.handlePickerKey(ev, ctx)
 	}

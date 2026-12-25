@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -11,30 +12,58 @@ import (
 )
 
 type menuTargetData struct {
-	wsRef   string
-	tabRef  string
-	paneUID string
-	wsID    int
-	tabID   int
+	wsRef      string
+	tabRef     string
+	paneUID    string
+	wsID       int
+	tabID      int
+	direction  string
+	kind       string
+	branchName string
+}
+
+type gitBranchesLoadedMsg struct {
+	wsID   int
+	result appport.GitBranchesResult
+	err    error
+}
+
+type gitBranchActionDoneMsg struct {
+	op     string
+	branch string
+	res    appport.GitActionResult
+	err    error
 }
 
 func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
+	visibleKinds := map[string]bool{}
+	for _, p := range m.store.VisiblePanes() {
+		visibleKinds[canonicalKind(p.Kind)] = true
+	}
+	paneEntry := func(id, label, icon, kind, shortcut string, tone kit.BadgeTone) kit.MenuItem {
+		det := ""
+		checked := visibleKinds[kind]
+		if checked {
+			det = "open"
+		}
+		return kit.MenuItem{ID: id, Label: label, Detail: det, Icon: icon, Shortcut: shortcut, Tone: tone, Checked: checked}
+	}
 	items := []kit.MenuItem{
-		{Header: true, Label: "SPLIT & PANES"},
+		{Header: true, Label: "PANES"},
+		paneEntry("pane_agent", "Agent", "◆", "agent", "^B a", kit.ToneAccent),
+		paneEntry("pane_terminal", "Terminal", "▸", "terminal", "^B t", kit.ToneSuccess),
+		paneEntry("pane_files", "Files", "▤", "files", "^B f", kit.ToneInfo),
+		paneEntry("pane_diff", "Diff Review", "±", "diff", "^B g", kit.ToneWarning),
+		{ID: "toggle_popup", Label: "Floating Popup", Icon: "❏", Shortcut: "^B u"},
+		{Divider: true},
+		{Header: true, Label: "CREATE"},
 		{ID: "split_right_terminal", Label: "Split Right (Terminal)", Icon: "◫", Shortcut: "^B v", Tone: kit.ToneSuccess},
 		{ID: "split_down_terminal", Label: "Split Down (Terminal)", Icon: "⬓", Shortcut: "^B s", Tone: kit.ToneSuccess},
-		{ID: "split_right_agent", Label: "Split Right (Agent)", Icon: "◆", Shortcut: "^B V", Tone: kit.ToneAccent},
-		{ID: "pane_files", Label: "Open Files Pane", Icon: "▤", Shortcut: "^B f", Tone: kit.ToneInfo},
-		{ID: "pane_diff", Label: "Open Diff Review", Icon: "±", Shortcut: "^B g", Tone: kit.ToneWarning},
-		{Divider: true},
-		{Header: true, Label: "TABS & WORKSPACES"},
 		{ID: "new_tab", Label: "New Tab…", Icon: "+", Shortcut: "^B c", Tone: kit.ToneAccent},
-		{ID: "switch_workspace", Label: "Switch Workspace…", Icon: "⇄", Shortcut: "^B w"},
 		{ID: "new_workspace", Label: "New Workspace…", Icon: "+", Shortcut: "^B W", Tone: kit.ToneSuccess},
 		{Divider: true},
 		{Header: true, Label: "WORKBENCH"},
 		{ID: "toggle_sidebar", Label: "Toggle Sidebar", Icon: "◧", Shortcut: "^B e"},
-		{ID: "toggle_popup", Label: "Toggle Floating Popup", Icon: "❏", Shortcut: "^B u"},
 		{ID: "cycle_preset", Label: "Cycle Split Preset", Icon: "⊞", Shortcut: "^B Space"},
 		{ID: "cycle_theme", Label: "Cycle Theme", Icon: "◐", Shortcut: "^B m"},
 		{ID: "open_palette", Label: "Command Palette…", Icon: ":", Shortcut: "^B :", Tone: kit.ToneAccent},
@@ -44,6 +73,214 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{ID: "quit_modal", Label: "Quit / Stop Daemon…", Icon: "⏻", Shortcut: "^B Q", Tone: kit.ToneError},
 	}
 	m.contextMenu.Open("Menu", anchorX, anchorY, true, items)
+	m.overlay = overlayMenu
+}
+
+// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⬓)
+// so clicking Split lets the user choose Terminal / Agent / Files / Diff.
+func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX, anchorY int) {
+	title := "Split Right"
+	if direction == "down" {
+		title = "Split Down"
+	}
+	mk := func(kind string) menuTargetData {
+		return menuTargetData{paneUID: targetUID, direction: direction, kind: kind}
+	}
+	items := []kit.MenuItem{
+		{ID: "drop:split", Label: "Terminal", Detail: "shell", Icon: "▸", Shortcut: "^B v", Tone: kit.ToneSuccess, Data: mk("terminal")},
+		{ID: "drop:split", Label: "Agent", Detail: "AI chat", Icon: "◆", Shortcut: "^B V", Tone: kit.ToneAccent, Data: mk("agent")},
+		{ID: "drop:split", Label: "Files", Detail: "explorer", Icon: "▤", Shortcut: "^B f", Tone: kit.ToneInfo, Data: mk("files")},
+		{ID: "drop:split", Label: "Diff Review", Detail: "changes", Icon: "±", Shortcut: "^B g", Tone: kit.ToneWarning, Data: mk("diff")},
+	}
+	if direction == "down" {
+		items[0].Shortcut = "^B s"
+		items[1].Shortcut = "^B S"
+	}
+	m.contextMenu.Open(title, anchorX, anchorY, false, items)
+	m.overlay = overlayMenu
+}
+
+// openNewTabDropdown opens an anchored dropdown right under the TopBar "+" button.
+func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) {
+	mk := func(kind string) menuTargetData {
+		return menuTargetData{kind: kind}
+	}
+	items := []kit.MenuItem{
+		{ID: "drop:newtab", Label: "Terminal Tab", Detail: "shell", Icon: "▸", Tone: kit.ToneSuccess, Data: mk("terminal")},
+		{ID: "drop:newtab", Label: "Agent Tab", Detail: "AI chat", Icon: "◆", Tone: kit.ToneAccent, Data: mk("agent")},
+		{ID: "drop:newtab", Label: "Files Tab", Detail: "explorer", Icon: "▤", Tone: kit.ToneInfo, Data: mk("files")},
+		{ID: "drop:newtab", Label: "Diff Review Tab", Detail: "changes", Icon: "±", Tone: kit.ToneWarning, Data: mk("diff")},
+	}
+	m.contextMenu.Open("New Tab", anchorX, anchorY, false, items)
+	m.overlay = overlayMenu
+}
+
+// openWorkspaceDropdown opens an anchored dropdown under the TopBar workspace pill.
+func (m *WorkbenchModel) openWorkspaceDropdown(anchorX, anchorY int) {
+	activeWS := m.store.ActiveWorkspace()
+	activeID := 0
+	if activeWS != nil {
+		activeID = activeWS.ID
+	}
+	items := make([]kit.MenuItem, 0, len(m.store.Snapshot.Workspaces)+4)
+	for _, ws := range m.store.Snapshot.Workspaces {
+		title := ws.Title
+		if title == "" {
+			title = ws.Ref
+		}
+		items = append(items, kit.MenuItem{
+			ID:      fmt.Sprintf("ws:switch:%d", ws.ID),
+			Label:   title,
+			Detail:  ws.Branch,
+			Checked: ws.ID == activeID,
+			Data:    menuTargetData{wsID: ws.ID},
+		})
+	}
+	items = append(items,
+		kit.MenuItem{Divider: true},
+		kit.MenuItem{ID: "new_workspace", Label: "New Workspace…", Icon: "+", Shortcut: "^B W", Tone: kit.ToneSuccess},
+		kit.MenuItem{ID: "rename_workspace", Label: "Rename Workspace…", Icon: "✎"},
+	)
+	m.contextMenu.Open("Workspaces", anchorX, anchorY, false, items)
+	m.overlay = overlayMenu
+}
+
+// openThemeDropdown opens an anchored dropdown under the TopBar theme icon.
+func (m *WorkbenchModel) openThemeDropdown(anchorX, anchorY int) {
+	items := []kit.MenuItem{
+		{ID: "theme_auto", Label: "Auto (Terminal)", Detail: m.theme.Name, Checked: m.themeName == "auto"},
+		{ID: "theme_dark", Label: "Dark", Checked: m.themeName == "dark"},
+		{ID: "theme_light", Label: "Light", Checked: m.themeName == "light"},
+		{ID: "theme_hc", Label: "High Contrast", Checked: m.themeName == "high-contrast"},
+	}
+	m.contextMenu.Open("Theme", anchorX, anchorY, false, items)
+	m.overlay = overlayMenu
+}
+
+// openBranchDropdown opens an upward anchored Git branch dropdown above "⎇ branch ▴"
+// and asynchronously loads real branches from GitPort.
+func (m *WorkbenchModel) openBranchDropdown(anchorX, anchorY int) runtime.Cmd {
+	ws := m.store.ActiveWorkspace()
+	curBranch := ""
+	wsID := 0
+	wsRef := m.activeWorkspaceRef()
+	if ws != nil {
+		curBranch = ws.Branch
+		wsID = ws.ID
+	}
+	items := []kit.MenuItem{}
+	if curBranch != "" {
+		items = append(items, kit.MenuItem{
+			ID:       "git:noop",
+			Label:    curBranch,
+			Detail:   "current",
+			Checked:  true,
+			Disabled: true,
+		})
+	}
+	if m.opts.Client.Git != nil {
+		items = append(items, kit.MenuItem{ID: "git:loading", Label: "Loading branches…", Disabled: true})
+	}
+	items = append(items,
+		kit.MenuItem{Divider: true},
+		kit.MenuItem{ID: "git:new_branch", Label: "New Branch…", Icon: "+", Tone: kit.ToneSuccess},
+	)
+	m.contextMenu.Open("Git Branch", anchorX, anchorY, true, items)
+	m.overlay = overlayMenu
+
+	if m.opts.Client.Git == nil {
+		return nil
+	}
+	port := m.opts.Client.Git
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.GitBranches(ctx, appport.GitTargetRequest{
+			Workspace:   wsRef,
+			WorkspaceID: wsID,
+		})
+		return gitBranchesLoadedMsg{wsID: wsID, result: res, err: err}
+	}
+}
+
+func (m *WorkbenchModel) handleGitBranchesLoaded(msg gitBranchesLoadedMsg) {
+	if m.overlay != overlayMenu || m.contextMenu.Title != "Git Branch" {
+		return
+	}
+	if msg.err != nil {
+		m.contextMenu.SetItems([]kit.MenuItem{
+			{ID: "git:err", Label: "Git unavailable", Detail: msg.err.Error(), Disabled: true},
+			{Divider: true},
+			{ID: "switch_workspace", Label: "Switch Workspace…", Icon: "⇄", Shortcut: "^B w"},
+		})
+		return
+	}
+	items := make([]kit.MenuItem, 0, len(msg.result.Branches)+3)
+	for _, b := range msg.result.Branches {
+		if b.Remote {
+			continue
+		}
+		det := b.Hash
+		if len(det) > 7 {
+			det = det[:7]
+		}
+		items = append(items, kit.MenuItem{
+			ID:      "git:switch:" + b.Name,
+			Label:   b.Name,
+			Detail:  det,
+			Checked: b.Current,
+			Data:    menuTargetData{wsID: msg.wsID, branchName: b.Name},
+		})
+	}
+	items = append(items,
+		kit.MenuItem{Divider: true},
+		kit.MenuItem{ID: "git:new_branch", Label: "New Branch…", Icon: "+", Tone: kit.ToneSuccess},
+	)
+	m.contextMenu.SetItems(items)
+}
+
+// openAgentsDropdown opens an upward anchored dropdown listing active / blocked agents.
+func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int) {
+	title := "Agents"
+	if onlyPerms {
+		title = "Pending Approvals"
+	}
+	var items []kit.MenuItem
+	for _, p := range m.store.Snapshot.Panes {
+		if p.Collapsed || !strings.EqualFold(p.Kind, "agent") {
+			continue
+		}
+		if onlyPerms && p.PendingPermissions <= 0 {
+			continue
+		}
+		icon := "●"
+		tone := kit.ToneSuccess
+		det := "idle"
+		if p.PendingPermissions > 0 {
+			icon = "⚠"
+			tone = kit.ToneWarning
+			det = fmt.Sprintf("%d approval", p.PendingPermissions)
+		} else if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") {
+			icon = "◐"
+			tone = kit.ToneInfo
+			det = "running"
+		}
+		lbl := p.Title
+		if lbl == "" {
+			lbl = "Agent"
+		}
+		items = append(items, kit.MenuItem{
+			ID:      "agent:jump:" + p.UID,
+			Label:   lbl,
+			Detail:  det,
+			Icon:    icon,
+			Tone:    tone,
+			Checked: p.UID == m.store.FocusedPaneUID,
+			Data:    menuTargetData{paneUID: p.UID},
+		})
+	}
+	if len(items) == 0 {
+		items = append(items, kit.MenuItem{ID: "pane_agent", Label: "Open Agent Pane", Icon: "◆", Tone: kit.ToneAccent})
+	}
+	m.contextMenu.Open(title, anchorX, anchorY, true, items)
 	m.overlay = overlayMenu
 }
 
@@ -151,14 +388,23 @@ func (m *WorkbenchModel) openSidebarContextMenu(row sidebarRow, anchorX, anchorY
 
 func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 	data, _ := item.Data.(menuTargetData)
-	switch item.ID {
-	case "open_palette":
+	switch {
+	case item.ID == "open_palette":
 		m.openCommandPalette()
 		return nil
-	case "tab:new":
+	case item.ID == "drop:split":
+		return m.splitPaneUID(data.paneUID, data.direction, data.kind)
+	case item.ID == "drop:newtab":
+		focus := true
+		return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
+			Workspace: m.activeWorkspaceRef(),
+			Kind:      data.kind,
+			Focus:     &focus,
+		})
+	case item.ID == "tab:new":
 		m.openNewTabPicker()
 		return nil
-	case "tab:rename":
+	case item.ID == "tab:rename":
 		if ws := m.workspaceByID(data.wsID); ws != nil {
 			for _, tab := range ws.Tabs {
 				if tab.ID == data.tabID {
@@ -169,44 +415,93 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		}
 		m.openPrompt(promptRenameTab)
 		return nil
-	case "tab:close":
+	case item.ID == "tab:close":
 		if data.tabRef != "" {
 			return store.CloseTabCmd(m.opts.Client, data.wsRef, data.tabRef, false)
 		}
 		return m.closeActiveTab()
-	case "pane:split_v_term":
+	case item.ID == "pane:split_v_term":
 		return m.splitPaneUID(data.paneUID, "right", "terminal")
-	case "pane:split_h_term":
+	case item.ID == "pane:split_h_term":
 		return m.splitPaneUID(data.paneUID, "down", "terminal")
-	case "pane:split_v_agent":
+	case item.ID == "pane:split_v_agent":
 		return m.splitPaneUID(data.paneUID, "right", "agent")
-	case "pane:split_v_files":
+	case item.ID == "pane:split_v_files":
 		return m.splitPaneUID(data.paneUID, "right", "files")
-	case "pane:split_v_diff":
+	case item.ID == "pane:split_v_diff":
 		return m.splitPaneUID(data.paneUID, "right", "diff")
-	case "pane:zoom":
+	case item.ID == "pane:zoom":
 		if data.paneUID != "" {
 			return m.toggleZoomPane(data.paneUID)
 		}
 		return m.toggleZoomFocused()
-	case "pane:close":
+	case item.ID == "pane:close":
 		if data.paneUID != "" {
 			return store.ClosePaneCmd(m.opts.Client, data.paneUID)
 		}
 		return m.closeFocusedPane()
-	case "ws:switch":
+	case item.ID == "ws:switch" || strings.HasPrefix(item.ID, "ws:switch:"):
 		if ws := m.workspaceByID(data.wsID); ws != nil {
 			return m.switchToWorkspace(*ws)
 		}
 		return nil
-	case "ws:toggle":
+	case item.ID == "ws:toggle":
 		m.toggleWorkspaceExpanded(data.wsID)
 		return nil
+	case strings.HasPrefix(item.ID, "agent:jump:"):
+		if data.paneUID != "" {
+			return m.focusPaneByUID(data.paneUID)
+		}
+		return nil
+	case item.ID == "git:new_branch":
+		m.openPrompt(promptNewBranch)
+		return nil
+	case strings.HasPrefix(item.ID, "git:switch:"):
+		return m.switchGitBranchCmd(data.wsID, data.branchName)
 	default:
-		if strings.HasPrefix(item.ID, "split_") || item.ID != "" {
+		if item.ID != "" {
 			return m.executePaletteAction(item.ID)
 		}
 		return nil
+	}
+}
+
+func (m *WorkbenchModel) switchGitBranchCmd(wsID int, branch string) runtime.Cmd {
+	if m.opts.Client.Git == nil || strings.TrimSpace(branch) == "" {
+		return nil
+	}
+	port := m.opts.Client.Git
+	wsRef := m.activeWorkspaceRef()
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.GitBranchAction(ctx, appport.GitBranchActionRequest{
+			Workspace:   wsRef,
+			WorkspaceID: wsID,
+			Op:          "switch",
+			Name:        branch,
+		})
+		return gitBranchActionDoneMsg{op: "switch", branch: branch, res: res, err: err}
+	}
+}
+
+func (m *WorkbenchModel) createGitBranchCmd(branch string) runtime.Cmd {
+	if m.opts.Client.Git == nil || strings.TrimSpace(branch) == "" {
+		return nil
+	}
+	port := m.opts.Client.Git
+	wsRef := m.activeWorkspaceRef()
+	wsID := 0
+	if ws := m.store.ActiveWorkspace(); ws != nil {
+		wsID = ws.ID
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.GitBranchAction(ctx, appport.GitBranchActionRequest{
+			Workspace:   wsRef,
+			WorkspaceID: wsID,
+			Op:          "create",
+			Name:        branch,
+			SwitchTo:    true,
+		})
+		return gitBranchActionDoneMsg{op: "create", branch: branch, res: res, err: err}
 	}
 }
 

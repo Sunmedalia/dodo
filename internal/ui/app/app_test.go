@@ -445,6 +445,19 @@ func (fakeFilesPort) ReadFilePreview(context.Context, appport.FilePreviewRequest
 	return appport.FilePreviewResult{}, nil
 }
 type fakeGitPort struct{ appport.GitPort }
+
+func (fakeGitPort) GitBranches(context.Context, appport.GitTargetRequest) (appport.GitBranchesResult, error) {
+	return appport.GitBranchesResult{
+		WorkspaceID: 1,
+		Branches: []appport.GitBranchInfo{
+			{Name: "feat/u2", Hash: "abcdef12", Current: true},
+			{Name: "main", Hash: "12345678"},
+		},
+	}, nil
+}
+func (fakeGitPort) GitBranchAction(context.Context, appport.GitBranchActionRequest) (appport.GitActionResult, error) {
+	return appport.GitActionResult{OK: true}, nil
+}
 type fakeConfigPort struct{ appport.ConfigPort }
 
 // --- Recording Fake Pane ---

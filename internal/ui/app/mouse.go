@@ -122,14 +122,19 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	target, ok := m.hits.Hit(x, y)
 	if secondary && ok {
 		if m.handleRightClick(target, x, y) {
+			m.ignoreBackdropUntilRelease = true
 			return nil
 		}
 	}
 
-	// 9. TopBar tab selection, close, "+" new-tab, and double-click rename.
+	// 9. TopBar tab selection, close, "+" new-tab dropdown, and double-click rename.
 	if primary && m.topBarRect.Contains(x, y) {
 		if tabRes := m.activeTabBar.HandleMouse(ev, m.hits); tabRes.Handled {
-			return m.handleTopBarTabClick(tabRes)
+			cmd := m.handleTopBarTabClick(tabRes, x, y)
+			if m.overlay != overlayNone {
+				m.ignoreBackdropUntilRelease = true
+			}
+			return cmd
 		}
 	}
 
@@ -141,9 +146,17 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			m.hoverSidebarEdge = true
 			return nil
 		case render.HitStatusPill:
-			return m.handleStatusPillClick(target.ID, x, y)
+			cmd := m.handleStatusPillClick(target, x, y)
+			if m.overlay != overlayNone {
+				m.ignoreBackdropUntilRelease = true
+			}
+			return cmd
 		case render.HitButton:
-			return m.handleButtonClick(target)
+			cmd := m.handleButtonClick(target)
+			if m.overlay != overlayNone {
+				m.ignoreBackdropUntilRelease = true
+			}
+			return cmd
 		case render.HitSidebarItem:
 			return m.handleSidebarClick(target)
 		case render.HitDivider:
@@ -247,9 +260,9 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 	}
 }
 
-func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult) runtime.Cmd {
+func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult, x, y int) runtime.Cmd {
 	if res.NewTab {
-		m.openNewTabPicker()
+		m.openNewTabDropdown(x, y+1)
 		return nil
 	}
 	ws := m.store.ActiveWorkspace()
@@ -278,30 +291,41 @@ func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult) runtime.Cm
 	return m.switchToTab(ws, tab)
 }
 
-func (m *WorkbenchModel) handleStatusPillClick(id string, x, y int) runtime.Cmd {
-	switch id {
+func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int) runtime.Cmd {
+	ax := target.Rect.X
+	if ax <= 0 {
+		ax = x
+	}
+	ay := target.Rect.Y
+	if ay <= 0 {
+		ay = y
+	}
+	switch target.ID {
 	case "status:menu":
-		m.openMainMenu(x, y)
+		m.openMainMenu(ax, ay)
 	case "status:palette":
 		m.openCommandPalette()
 	case "status:help":
 		m.openHelpModal()
 	case "status:reviews":
 		return m.focusOrSplitKind("diff")
-	case "status:approvals", "status:running":
-		return m.focusOrSplitKind("agent")
+	case "status:approvals":
+		m.openAgentsDropdown(true, ax, ay)
+	case "status:running":
+		m.openAgentsDropdown(false, ax, ay)
 	case "status:branch":
-		m.openWorkspaceSwitcher()
+		return m.openBranchDropdown(ax, ay)
 	case "topbar:workspace":
-		m.openWorkspaceSwitcher()
+		m.openWorkspaceDropdown(ax, ay+1)
 	case "topbar:theme":
-		return m.cycleTheme()
+		m.openThemeDropdown(ax, ay+1)
 	}
 	return nil
 }
 
 func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd {
 	id := target.ID
+	ax, ay := target.Rect.X, target.Rect.Y
 	switch {
 	case id == "popup:close":
 		return m.closePopup()
@@ -312,15 +336,15 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		}
 		return m.syncPaneGeometries(false)
 	case id == "topbar:workspace":
-		m.openWorkspaceSwitcher()
+		m.openWorkspaceDropdown(ax, ay+1)
 	case id == "topbar:theme":
-		return m.cycleTheme()
+		m.openThemeDropdown(ax, ay+1)
 	case id == "topbar:tab:new":
-		m.openNewTabPicker()
+		m.openNewTabDropdown(ax, ay+1)
 	case id == "topbar:split_right":
-		return m.splitFocused("right", "terminal")
+		m.openSplitDropdown("", "right", ax, ay+1)
 	case id == "topbar:split_down":
-		return m.splitFocused("down", "terminal")
+		m.openSplitDropdown("", "down", ax, ay+1)
 	case id == "sidebar:mode:spaces":
 		m.sidebarMode = sidebarModeSpaces
 		m.sidebarIdx = 0
@@ -335,10 +359,10 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.toggleWorkspaceExpanded(target.Index)
 	case strings.HasPrefix(id, "pane:split_v:"):
 		uid := strings.TrimPrefix(id, "pane:split_v:")
-		return m.splitPaneUID(uid, "right", "terminal")
+		m.openSplitDropdown(uid, "right", ax, ay+1)
 	case strings.HasPrefix(id, "pane:split_h:"):
 		uid := strings.TrimPrefix(id, "pane:split_h:")
-		return m.splitPaneUID(uid, "down", "terminal")
+		m.openSplitDropdown(uid, "down", ax, ay+1)
 	case strings.HasPrefix(id, "pane:zoom:"):
 		uid := strings.TrimPrefix(id, "pane:zoom:")
 		return m.toggleZoomPane(uid)

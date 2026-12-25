@@ -80,6 +80,7 @@ type Model struct {
 	agent     appport.AgentSessionPort
 	approvals appport.ApprovalPort
 	files     appport.FilesPort
+	config    appport.ConfigPort
 
 	// Canonical agent transcript and telemetry state.
 	hasSnapshot     bool
@@ -123,13 +124,16 @@ type Model struct {
 	queuedCount     int
 	resolvingPermID string
 
-	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers.
+	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, header dropdowns.
 	search       searchState
 	atPopup      atPopupState
 	slashPopup   slashPopupState
 	activePicker pickerMode
 	picker       *kit.FuzzyPicker
 	pickerBusy   bool
+	dropdownKind headerDropdownKind
+	dropdown     *kit.ContextMenu
+	cachedModels []appport.ModelSummary
 
 	// Cached geometry & hit-testing from latest View pass.
 	lastBounds       layout.Rect
@@ -232,7 +236,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	if m.activePicker != pickerNone || m.search.active || m.atPopup.open || m.slashPopup.open {
+	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open {
 		return true
 	}
 	return m.composerFocused
@@ -317,6 +321,8 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.handleAgentSessionsMsg(ev, ctx)
 	case fileTreeMsg:
 		m.handleFileTreeMsg(ev)
+	case configLoadedMsg:
+		m.handleConfigLoaded(ev)
 	case pane.FocusActionMsg:
 		cmd = m.handleFocusAction(ev)
 	case runtime.FrameTickMsg:
@@ -440,7 +446,7 @@ func (m *Model) clampSelection() {
 }
 
 func (m *Model) hasOverlayFocus() bool {
-	return m.activePicker != pickerNone || m.search.active
+	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active
 }
 
 // MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.

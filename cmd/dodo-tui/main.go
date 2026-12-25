@@ -340,7 +340,7 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 		}
 		defer screen.Fini()
 		if uiVal == "v2" {
-			screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+			screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
 		} else {
 			screen.EnableMouse(tcell.MouseButtonEvents)
 		}

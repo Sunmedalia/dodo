@@ -106,10 +106,13 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.renderSlashPopup(canvas, m.lastHits, bounds, bottomY, th)
 	}
 
-	// 7. Modal fuzzy pickers (/rewind, /resume) on top.
+	// 7. Modal fuzzy pickers (/rewind, /resume) and anchored header dropdowns (Model/Mode) on top.
 	if m.activePicker != pickerNone && m.picker != nil {
 		m.picker.Focused = ctx.Focused
 		m.picker.RenderModal(canvas, m.lastHits, th)
+	}
+	if m.dropdownKind != dropdownNone && m.dropdown != nil {
+		m.dropdown.Render(canvas, m.lastHits, th)
 	}
 }
 
@@ -168,10 +171,34 @@ func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.The
 	}
 
 	if m.model != "" && x < limitX {
-		x += c.DrawTextEllipsis(x, rect.Y, limitX-x, m.model, th.StatusChipStyle(th.Accent)) + 1
+		lbl := m.model + " ▾"
+		bw := min(kit.MeasureButton(lbl), limitX-x)
+		btnRect := layout.Rect{X: x, Y: rect.Y, W: bw, H: 1}
+		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+		x += kit.DrawButton(c, m.lastHits, x, rect.Y, limitX-x, kit.ButtonSpec{
+			ID:      "agent:model:" + m.paneUID,
+			Label:   lbl,
+			Tone:    kit.ToneAccent,
+			Hovered: hovered,
+			Active:  m.dropdownKind == dropdownModel,
+			ZIndex:  15,
+			Data:    headerDropdownHit{kind: dropdownModel},
+		}, th) + 1
 	}
 	if m.mode != "" && x < limitX {
-		c.DrawTextEllipsis(x, rect.Y, limitX-x, "["+m.mode+"]", th.MutedStyle())
+		lbl := m.mode + " ▾"
+		bw := min(kit.MeasureButton(lbl), limitX-x)
+		btnRect := layout.Rect{X: x, Y: rect.Y, W: bw, H: 1}
+		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+		kit.DrawButton(c, m.lastHits, x, rect.Y, limitX-x, kit.ButtonSpec{
+			ID:      "agent:mode:" + m.paneUID,
+			Label:   lbl,
+			Tone:    kit.ToneNeutral,
+			Hovered: hovered,
+			Active:  m.dropdownKind == dropdownMode,
+			ZIndex:  15,
+			Data:    headerDropdownHit{kind: dropdownMode},
+		}, th)
 	}
 }
 
@@ -316,6 +343,13 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
+	// Active anchored header dropdown owns mouse hover/click/wheel events.
+	if m.dropdownKind != dropdownNone {
+		if cmd, handled := m.handleDropdownMouse(ev, ctx); handled {
+			return cmd
+		}
+	}
+
 	// Active modal picker owns all mouse interactions.
 	if m.activePicker != pickerNone && m.picker != nil {
 		act := m.picker.HandleMouse(ev, m.lastHits)
@@ -363,6 +397,16 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	}
 
 	switch data := target.Data.(type) {
+	case headerDropdownHit:
+		if data.kind == dropdownModel {
+			return m.openModelDropdown(target.Rect.X, target.Rect.Y+1)
+		}
+		if data.kind == dropdownMode {
+			m.openModeDropdown(target.Rect.X, target.Rect.Y+1)
+			return nil
+		}
+		return nil
+
 	case approvalButtonHit:
 		for _, p := range m.permissions {
 			if p.ID == data.permissionID {

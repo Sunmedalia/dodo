@@ -59,6 +59,7 @@ const (
 	promptRenameTab
 	promptRenameWorkspace
 	promptNewWorkspace
+	promptNewBranch
 )
 
 type toastExpireMsg struct {
@@ -118,12 +119,13 @@ type WorkbenchModel struct {
 	sidebarExpanded map[int]bool
 
 	// Hover & double-click interaction state.
-	hoverHitID  string
-	hoverX      int
-	hoverY      int
-	hasHover    bool
-	lastClickID string
-	lastClickAt time.Time
+	hoverHitID                 string
+	hoverX                     int
+	hoverY                     int
+	hasHover                   bool
+	lastClickID                string
+	lastClickAt                time.Time
+	ignoreBackdropUntilRelease bool
 
 	// Interactive drag & layout sync state.
 	draggingSidebar     bool
@@ -349,6 +351,19 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 			return m, m.pushToast(kit.ToastError, "Shutdown", ev.Err.Error())
 		}
 		return m, runtime.Quit("shutdown")
+
+	case gitBranchesLoadedMsg:
+		m.handleGitBranchesLoaded(ev)
+		return m, nil
+
+	case gitBranchActionDoneMsg:
+		if ev.err != nil {
+			return m, m.pushToast(kit.ToastError, "Git Branch", ev.err.Error())
+		}
+		return m, runtime.Batch(
+			m.pushToast(kit.ToastSuccess, "Git Branch", "Switched to "+ev.branch),
+			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
+		)
 
 	case store.WorkspaceSnapshotMsg:
 		return m, m.handleWorkspaceSnapshot(ev)

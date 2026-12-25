@@ -265,7 +265,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Branch != "" {
 		sb.Right = append(sb.Right, kit.StatusSegment{
 			ID:          "status:branch",
-			Text:        "⎇ " + ws.Branch,
+			Text:        "⎇ " + ws.Branch + " ▴",
 			Tone:        kit.ToneInfo,
 			Interactive: true,
 		})

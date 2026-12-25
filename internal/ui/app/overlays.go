@@ -159,6 +159,9 @@ func (m *WorkbenchModel) openPrompt(kind promptActionKind) {
 	case promptNewWorkspace:
 		m.promptModal.Title = "New Workspace"
 		m.promptLabel = "Workspace title:"
+	case promptNewBranch:
+		m.promptModal.Title = "New Git Branch"
+		m.promptLabel = "Branch name:"
 	}
 	m.overlay = overlayPrompt
 }
@@ -328,6 +331,15 @@ func (m *WorkbenchModel) handleOverlayPaste(text string) runtime.Cmd {
 }
 
 func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
+	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+		m.ignoreBackdropUntilRelease = false
+	} else if m.ignoreBackdropUntilRelease {
+		x, y := ev.Position()
+		if target, ok := m.hits.Hit(x, y); !ok || target.Kind == render.HitBackdrop {
+			return nil
+		}
+		m.ignoreBackdropUntilRelease = false
+	}
 	switch m.overlay {
 	case overlayPalette:
 		act := m.palette.HandleMouse(ev, m.hits)
@@ -427,6 +439,8 @@ func (m *WorkbenchModel) submitPrompt() runtime.Cmd {
 		return store.RenameWorkspaceCmd(m.opts.Client, m.activeWorkspaceRef(), val)
 	case promptNewWorkspace:
 		return store.NewWorkspaceCmd(m.opts.Client, val)
+	case promptNewBranch:
+		return m.createGitBranchCmd(val)
 	}
 	return nil
 }

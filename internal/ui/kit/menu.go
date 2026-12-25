@@ -13,9 +13,11 @@ const defaultMenuZIndex = 120
 type MenuItem struct {
 	ID       string
 	Label    string
+	Detail   string
 	Icon     string
 	Shortcut string
 	Tone     BadgeTone
+	Checked  bool
 	Divider  bool
 	Header   bool
 	Disabled bool
@@ -47,8 +49,10 @@ type ContextMenu struct {
 	OpenUpward bool
 	MinWidth   int
 	MaxWidth   int
+	MaxHeight  int
 	Selected   int
 	Hovered    int
+	Scroll     int
 	ZIndex     int
 
 	lastBoxRect layout.Rect
@@ -57,12 +61,13 @@ type ContextMenu struct {
 // NewContextMenu constructs a ContextMenu with sensible defaults.
 func NewContextMenu(id string) *ContextMenu {
 	return &ContextMenu{
-		ID:       id,
-		MinWidth: 22,
-		MaxWidth: 46,
-		Selected: -1,
-		Hovered:  -1,
-		ZIndex:   defaultMenuZIndex,
+		ID:        id,
+		MinWidth:  22,
+		MaxWidth:  48,
+		MaxHeight: 18,
+		Selected:  -1,
+		Hovered:   -1,
+		ZIndex:    defaultMenuZIndex,
 	}
 }
 
@@ -77,6 +82,18 @@ func (m *ContextMenu) Open(title string, anchorX, anchorY int, openUpward bool, 
 	m.OpenUpward = openUpward
 	m.Items = append([]MenuItem(nil), items...)
 	m.Hovered = -1
+	m.Scroll = 0
+	m.Selected = m.firstSelectable()
+}
+
+// SetItems updates the active menu's items in place (e.g., when async dropdown data arrives).
+func (m *ContextMenu) SetItems(items []MenuItem) {
+	if m == nil {
+		return
+	}
+	m.Items = append([]MenuItem(nil), items...)
+	m.Hovered = -1
+	m.Scroll = 0
 	m.Selected = m.firstSelectable()
 }
 
@@ -159,6 +176,11 @@ func (m *ContextMenu) ComputeRect(parent layout.Rect) layout.Rect {
 		rowW := 4 + render.MeasureWidth(it.Label)
 		if it.Icon != "" {
 			rowW += render.MeasureWidth(it.Icon) + 1
+		} else if it.Checked {
+			rowW += 2
+		}
+		if it.Detail != "" {
+			rowW += render.MeasureWidth(it.Detail) + 2
 		}
 		if it.Shortcut != "" {
 			rowW += render.MeasureWidth(it.Shortcut) + 3
@@ -177,6 +199,9 @@ func (m *ContextMenu) ComputeRect(parent layout.Rect) layout.Rect {
 	h := len(m.Items) + 2
 	if h < 3 {
 		h = 3
+	}
+	if m.MaxHeight > 0 && h > m.MaxHeight {
+		h = m.MaxHeight
 	}
 	if h > parent.H {
 		h = parent.H
@@ -261,19 +286,38 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 		return boxRect
 	}
 
-	for i, it := range m.Items {
-		if i >= inner.H {
-			break
+	hasSB := len(m.Items) > inner.H && inner.W >= 10
+	contentW := inner.W
+	if hasSB {
+		contentW--
+	}
+	maxScroll := max(0, len(m.Items)-inner.H)
+	if m.Scroll > maxScroll {
+		m.Scroll = maxScroll
+	}
+	if m.Scroll < 0 {
+		m.Scroll = 0
+	}
+	if m.Selected >= 0 && m.Selected < len(m.Items) {
+		if m.Selected < m.Scroll {
+			m.Scroll = m.Selected
+		} else if m.Selected >= m.Scroll+inner.H {
+			m.Scroll = m.Selected - inner.H + 1
 		}
-		rowY := inner.Y + i
-		rowRect := layout.Rect{X: inner.X, Y: rowY, W: inner.W, H: 1}
+	}
+
+	for vi := 0; vi < inner.H && m.Scroll+vi < len(m.Items); vi++ {
+		i := m.Scroll + vi
+		it := m.Items[i]
+		rowY := inner.Y + vi
+		rowRect := layout.Rect{X: inner.X, Y: rowY, W: contentW, H: 1}
 		if it.Divider {
-			c.DrawHLine(inner.X, rowY, inner.W, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg))
+			c.DrawHLine(inner.X, rowY, contentW, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg))
 			continue
 		}
 		if it.Header {
 			hdrSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg).Bold(true)
-			c.DrawTextEllipsis(inner.X+1, rowY, max(1, inner.W-2), it.Label, hdrSt)
+			c.DrawTextEllipsis(inner.X+1, rowY, max(1, contentW-2), it.Label, hdrSt)
 			continue
 		}
 
@@ -294,7 +338,7 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 		c.Fill(rowRect, ' ', rowSt)
 
 		x := inner.X
-		endX := inner.X + inner.W
+		endX := inner.X + contentW
 		if active {
 			c.SetCell(x, rowY, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
 		} else {
@@ -314,16 +358,24 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 			}
 		}
 
-		if it.Icon != "" && x < endX {
+		icon := it.Icon
+		icTone := it.Tone
+		if icon == "" && it.Checked {
+			icon = "✓"
+			if icTone == ToneNeutral {
+				icTone = ToneSuccess
+			}
+		}
+		if icon != "" && x < endX {
 			icFG := th.TextSecondary
-			if it.Tone != ToneNeutral && !it.Disabled {
-				icFG = ToneColor(it.Tone, th)
+			if icTone != ToneNeutral && !it.Disabled {
+				icFG = ToneColor(icTone, th)
 			}
 			icSt := tcell.StyleDefault.Foreground(icFG).Background(rowBG)
-			if active {
+			if active || it.Checked {
 				icSt = icSt.Bold(true)
 			}
-			x += c.DrawTextEllipsis(x, rowY, endX-x, it.Icon, icSt)
+			x += c.DrawTextEllipsis(x, rowY, endX-x, icon, icSt)
 			if x < endX {
 				c.SetCell(x, rowY, ' ', rowSt)
 				x++
@@ -335,7 +387,12 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 			if it.Tone == ToneError && !it.Disabled && !active {
 				lblSt = tcell.StyleDefault.Foreground(th.Error).Background(rowBG)
 			}
-			c.DrawTextEllipsis(x, rowY, endX-x, it.Label, lblSt)
+			lw := c.DrawTextEllipsis(x, rowY, endX-x, it.Label, lblSt)
+			x += lw
+			if it.Detail != "" && x+2 < endX {
+				detSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG)
+				c.DrawTextEllipsis(x+1, rowY, endX-x-1, it.Detail, detSt)
+			}
 		}
 
 		if hm != nil && !it.Disabled {
@@ -348,6 +405,13 @@ func (m *ContextMenu) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme
 				ZIndex: z + 2,
 			})
 		}
+	}
+
+	if hasSB {
+		sbRect := layout.Rect{X: inner.X + contentW, Y: inner.Y, W: 1, H: inner.H}
+		trackSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg)
+		thumbSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg)
+		c.DrawScrollbar(sbRect, len(m.Items), inner.H, m.Scroll, trackSt, thumbSt)
 	}
 	return boxRect
 }
@@ -382,6 +446,19 @@ func (m *ContextMenu) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) MenuA
 	}
 	x, y := ev.Position()
 	btns := ev.Buttons()
+	if btns&tcell.WheelUp != 0 {
+		if m.Scroll > 0 {
+			m.Scroll--
+		}
+		return MenuAction{Handled: true}
+	}
+	if btns&tcell.WheelDown != 0 {
+		maxScroll := max(0, len(m.Items)-max(1, m.lastBoxRect.H-2))
+		if m.Scroll < maxScroll {
+			m.Scroll++
+		}
+		return MenuAction{Handled: true}
+	}
 	target, ok := hm.Hit(x, y)
 
 	if btns&tcell.ButtonPrimary == 0 {

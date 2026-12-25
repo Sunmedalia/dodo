@@ -38,7 +38,7 @@ func TestMinimalistLayoutSinglePaneBorderlessAndMultiPaneNoTripleBorders(t *test
 		t.Fatalf("expected transparent ColorDefault background on main canvas, got %v", cell.Style.GetBackground())
 	}
 
-	// 2. Click TopBar "+" opens New Tab picker immediately.
+	// 2. Click TopBar "+" opens anchored New Tab dropdown right under "+"!
 	var plusHitX, plusHitY int
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "topbar:tab:new" {
@@ -50,12 +50,12 @@ func TestMinimalistLayoutSinglePaneBorderlessAndMultiPaneNoTripleBorders(t *test
 		t.Fatal("expected topbar:tab:new hit target")
 	}
 	h.SendMouse(plusHitX, plusHitY, tcell.ButtonPrimary, tcell.ModNone)
-	if m.ActiveOverlay() != "new_tab" {
-		t.Fatalf("clicking '+' should open new_tab overlay, got %q", m.ActiveOverlay())
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "New Tab" {
+		t.Fatalf("clicking '+' should open anchored New Tab dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 3. Click TopBar "◫" dispatches split right terminal immediately.
+	// 3. Click TopBar "◫" opens anchored Split Right dropdown, Enter dispatches split right terminal!
 	var splitRX, splitRY int
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "topbar:split_right" {
@@ -64,9 +64,13 @@ func TestMinimalistLayoutSinglePaneBorderlessAndMultiPaneNoTripleBorders(t *test
 		}
 	}
 	h.SendMouse(splitRX, splitRY, tcell.ButtonPrimary, tcell.ModNone)
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Split Right" {
+		t.Fatalf("clicking TopBar ◫ should open Split Right dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	h.DrainCmds(ctx)
 	if len(fb.splits) != 1 || fb.splits[0].Direction != "right" || fb.splits[0].Kind != "terminal" {
-		t.Fatalf("clicking TopBar ◫ should split right terminal, got %+v", fb.splits)
+		t.Fatalf("confirming Split Right dropdown should split right terminal, got %+v", fb.splits)
 	}
 
 	// 4. Switch to Tab 1 (3-pane split): verify shared 1-cell dividers with ZERO '│││' triple borders!
@@ -88,7 +92,7 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	ctx := context.Background()
 	h.Draw()
 
-	// 1. Click bottom "Menu ▴" opens upward ContextMenu; selecting Split Right dispatches split.
+	// 1. Click bottom "Menu ▴" opens upward ContextMenu; selecting Agent focuses/opens Agent.
 	var menuX, menuY int
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "status:menu" {
@@ -100,14 +104,51 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 		t.Fatal("expected status:menu hit target")
 	}
 	h.SendMouse(menuX, menuY, tcell.ButtonPrimary, tcell.ModNone)
-	if m.ActiveOverlay() != "menu" {
-		t.Fatalf("clicking Menu ▴ should open menu overlay, got %q", m.ActiveOverlay())
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Menu" {
+		t.Fatalf("clicking Menu ▴ should open Menu dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
-	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone) // First selectable item is Split Right (Terminal)
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 1b. Click TopBar workspace pill "main-app ▾" opens anchored Workspaces dropdown.
+	h.Draw()
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:workspace" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			break
+		}
+	}
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Workspaces" {
+		t.Fatalf("clicking workspace pill should open Workspaces dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 1c. Click StatusBar "⎇ feat/u2 ▴" opens anchored Git Branch dropdown and loads branches asynchronously.
+	h.Draw()
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "status:branch" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			break
+		}
+	}
 	h.DrainCmds(ctx)
-	if m.ActiveOverlay() != "" || len(fb.splits) != 1 {
-		t.Fatalf("confirming menu item should execute split and close menu, overlay=%q splits=%+v", m.ActiveOverlay(), fb.splits)
+	h.Draw()
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Git Branch" || !strings.Contains(h.ViewText(), "main") {
+		t.Fatalf("clicking branch pill should open Git Branch dropdown with branches, overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 1d. Click TopBar theme button opens anchored Theme dropdown.
+	h.Draw()
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:theme" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			break
+		}
+	}
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Theme" {
+		t.Fatalf("clicking theme button should open Theme dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	// 2. Right-click pane header opens Pane Context Menu.
 	h.Draw()

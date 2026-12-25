@@ -208,7 +208,7 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	}
 
 	if mouseCapture {
-		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
 	}
 	screen.EnablePaste()
 	screen.EnableFocus()
@@ -284,7 +284,7 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 	defer colorTTY.DisableColorSchemeNotifications()
 
 	if cfg.MouseCapture {
-		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+		screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
 	}
 	screen.EnablePaste()
 	screen.EnableFocus()
