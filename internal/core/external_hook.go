@@ -49,16 +49,16 @@ func paneSnapshotForHookLocked(ws *Workspace, p *Pane, activeWSID int, now time.
 		if t := p.ActiveTerminal(); t != nil {
 			snap.Exited = t.IsExited()
 			snap.TermDir = t.Dir
-			if t.Session != nil {
-				snap.TermCWD = t.Session.CWDString()
-				snap.ShellIdle = t.Session.IsShellIdle()
-				snap.CommandRunning = t.Session.IsCommandRunning()
+			if sess := t.ActiveSession(); sess != nil {
+				snap.TermCWD = sess.CWDString()
+				snap.ShellIdle = sess.IsShellIdle()
+				snap.CommandRunning = sess.IsCommandRunning()
 				if !snap.Exited {
-					if autoAt := t.Session.LastAutonomousOutputAt(); !autoAt.IsZero() && now.Sub(autoAt) < 10*time.Second {
+					if autoAt := sess.LastAutonomousOutputAt(); !autoAt.IsZero() && now.Sub(autoAt) < 10*time.Second {
 						snap.HasRecentActivity = true
-					} else if subAt := t.Session.LastSubmitAt(); !subAt.IsZero() && now.Sub(subAt) < 15*time.Second {
+					} else if subAt := sess.LastSubmitAt(); !subAt.IsZero() && now.Sub(subAt) < 15*time.Second {
 						snap.HasRecentActivity = true
-					} else if prog := t.Session.ProgressState(); prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
+					} else if prog := sess.ProgressState(); prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
 						snap.HasRecentActivity = true
 					}
 				}
@@ -165,12 +165,14 @@ func (h *kernelHookHost) ApplyHookTelemetry(req hookctrl.Request, agentName stri
 		toolFailureStreak = nextStreak
 		p.SetExternalAgent(nextExt)
 		if cls.State == "completed" || cls.State == "idle" || cls.State == "clear" || cls.State == "error" {
-			if t := p.ActiveTerminal(); t != nil && t.Session != nil {
-				prog := t.Session.ProgressState()
-				if prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
-					t.Session.ClearProgress()
+			if t := p.ActiveTerminal(); t != nil {
+				if sess := t.ActiveSession(); sess != nil {
+					prog := sess.ProgressState()
+					if prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
+						sess.ClearProgress()
+					}
+					sess.ResetAutonomousOutput()
 				}
-				t.Session.ResetAutonomousOutput()
 			}
 		}
 	}

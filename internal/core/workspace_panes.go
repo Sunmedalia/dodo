@@ -293,8 +293,12 @@ func (m *WorkspaceManager) RestartActiveTerminalTab(paneID int) {
 		for i, t := range p.Terms {
 			if t == old {
 				p.Terms = append(p.Terms[:i], p.Terms[i+1:]...)
-				if old.Session != nil {
-					go old.Session.Close()
+				old.VTMu.Lock()
+				oldSess := old.Session
+				old.Session = nil
+				old.VTMu.Unlock()
+				if oldSess != nil {
+					go oldSess.Close()
 				}
 				break
 			}

@@ -194,8 +194,8 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 					continue
 				}
 				cwd := t.Dir
-				if t.Session != nil {
-					if ecwd := t.Session.EffectiveCWD(); ecwd != "" {
+				if sess := t.ActiveSession(); sess != nil {
+					if ecwd := sess.EffectiveCWD(); ecwd != "" {
 						cwd = ecwd
 					}
 				}
