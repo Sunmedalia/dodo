@@ -99,7 +99,7 @@ func TestWorkbenchSnapshotRoundTripHiddenPanesCWDsAndWorktree(t *testing.T) {
 	})
 	defer mgr2.Close()
 
-	res, err := mgr2.RestoreWorkbenchSnapshot(context.Background(), loaded)
+	res, err := mgr2.Sessions().Restore(context.Background(), loaded)
 	if err != nil {
 		t.Fatalf("RestoreWorkbenchSnapshot failed: %v", err)
 	}
@@ -146,14 +146,14 @@ func TestWorkbenchSnapshotRoundTripHiddenPanesCWDsAndWorktree(t *testing.T) {
 	}
 
 	// Verify hidden pane survived restart AND restores back into the layout in-place.
-	hidden := mgr2.HiddenPanes()
+	hidden := mgr2.Queries().HiddenPanes()
 	if len(hidden) != 1 || hidden[0].Kind != PaneDiff {
 		t.Fatalf("expected 1 hidden Diff pane after restore, got %+v", hidden)
 	}
 	if len(hidden[0].Siblings) == 0 {
 		t.Fatalf("expected restored hidden pane to preserve remapped Siblings for in-place restore")
 	}
-	if ok := mgr2.RestorePane(hidden[0].PaneID); !ok {
+	if ok := mgr2.Layouts().RestorePane(hidden[0].PaneID); !ok {
 		t.Fatal("RestorePane failed on resurrected hidden pane")
 	}
 	if len(rws1.Layout.LeafIDs()) != 3 {
@@ -281,7 +281,7 @@ func TestSessionRestorePreservesSubTab0CWDAndClosesFloatingPopup(t *testing.T) {
 	if _, err := mgr2.OpenOrTogglePopup(PopupOptions{Title: "temp-popup"}); err != nil {
 		t.Fatalf("OpenOrTogglePopup failed: %v", err)
 	}
-	if _, err := mgr2.RestoreWorkbenchSnapshot(context.Background(), snap); err != nil {
+	if _, err := mgr2.Sessions().Restore(context.Background(), snap); err != nil {
 		t.Fatalf("RestoreWorkbenchSnapshot failed: %v", err)
 	}
 

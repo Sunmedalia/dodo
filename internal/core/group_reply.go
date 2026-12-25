@@ -418,9 +418,9 @@ func formatLiveToolSummary(act NativeTurnActivity) string {
 }
 
 // GroupDispatchLiveState returns transient live telemetry for an active dispatch.
-// Locks are strictly acquired and released sequentially (m.groups.mu -> d.mu ->
+// Locks are strictly acquired and released sequentially (s.state.mu -> d.mu ->
 // m.mu.RLock -> agentCtrl.mu.RLock) to eliminate lock-order inversions.
-func (m *WorkspaceManager) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
+func (s *GroupService) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
 	live := GroupDispatchLive{
 		DispatchID:     dispatch.ID,
 		MemberID:       dispatch.MemberID,
@@ -433,16 +433,17 @@ func (m *WorkspaceManager) GroupDispatchLiveState(dispatch group.Dispatch) Group
 	if live.StartedAt.IsZero() {
 		live.StartedAt = dispatch.CreatedAt
 	}
-	if m == nil {
+	if s == nil || s.mgr == nil {
 		live.Phase = "thinking"
 		live.PhaseLabel = "Thinking…"
 		return live
 	}
+	m := s.mgr
 
-	// 1. Read dispatcher pointer under m.groups.mu.
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+	// 1. Read dispatcher pointer under s.state.mu.
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 
 	// 2. Read pending preview/activity under d.mu.
 	var entry pendingCtxEntry
@@ -464,7 +465,7 @@ func (m *WorkspaceManager) GroupDispatchLiveState(dispatch group.Dispatch) Group
 	var detPrompt string
 	if strings.TrimSpace(dispatch.PaneUID) != "" {
 		m.mu.RLock()
-		if _, p, err := m.resolveTargetLocked(dispatch.PaneUID); err == nil && p != nil {
+		if _, p, err := m.mux().resolveTargetLocked(dispatch.PaneUID); err == nil && p != nil {
 			kind = p.Kind
 			agentCtrl = p.Agent
 			if ext := p.ExternalAgentStatus(); ext != nil {
@@ -595,13 +596,13 @@ func (m *WorkspaceManager) GroupDispatchLiveState(dispatch group.Dispatch) Group
 
 // GroupReplyPreview is transient. It is never stored, sent to peers, or used
 // as the parent of a reply. Cancellation removes it with the pending turn.
-func (m *WorkspaceManager) GroupReplyPreview(dispatch group.Dispatch) string {
-	if m == nil {
+func (s *GroupService) GroupReplyPreview(dispatch group.Dispatch) string {
+	if s == nil {
 		return ""
 	}
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d != nil {
 		d.mu.Lock()
 		if entry, ok := d.pendingCtx[dispatch.PaneUID]; ok && entry.dispatchID == dispatch.ID {

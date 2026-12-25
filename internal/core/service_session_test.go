@@ -908,7 +908,7 @@ func TestSessionRestoreBoundariesFutureProtectionAndRetry(t *testing.T) {
 		},
 	}
 
-	restored, err := mgr.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, RestoreOptions{})
+	restored, err := mgr.Sessions().RestoreWithOptions(context.Background(), snap, RestoreOptions{})
 	if err != nil {
 		t.Fatalf("RestoreWorkbenchSnapshotWithOptions: %v", err)
 	}
@@ -933,7 +933,7 @@ func TestSessionRestoreBoundariesFutureProtectionAndRetry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("recovered\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	retried := mgr.RetryFailedRestoreItems(context.Background(), &restored.Report)
+	retried := mgr.Sessions().wb.RetryFailedRestoreItems(context.Background(), &restored.Report)
 	if retried.Failed != 0 {
 		t.Fatalf("expected 0 failed items after retry, got %+v", retried)
 	}

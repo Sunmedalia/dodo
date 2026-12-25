@@ -32,8 +32,8 @@ func presetPolicyToPatch(p *config.GroupPresetPolicy) *group.PolicyPatch {
 }
 
 // ListGroupPresets returns all effective group presets (built-ins merged with global/project config).
-func (m *WorkspaceManager) ListGroupPresets() []group.PresetInfo {
-	presets := m.Config().SortedGroupPresets()
+func (s *GroupService) ListGroupPresets() []group.PresetInfo {
+	presets := s.mgr.Config().SortedGroupPresets()
 	out := make([]group.PresetInfo, 0, len(presets))
 	for _, p := range presets {
 		info := group.PresetInfo{
@@ -68,13 +68,14 @@ func (m *WorkspaceManager) ListGroupPresets() []group.PresetInfo {
 // CreateGroupFromPreset creates a group from presetID and spawns each configured member.
 // If an individual member fails to launch (e.g., an external CLI is not installed),
 // it is recorded in result.Skipped instead of aborting group creation.
-func (m *WorkspaceManager) CreateGroupFromPreset(
+func (s *GroupService) CreateGroupFromPreset(
 	ctx context.Context,
 	name, topic, presetID string,
 	wsID int,
 	overridePolicy *group.GroupPolicy,
 	patch *group.PolicyPatch,
 ) (group.PresetCreateResult, error) {
+	m := s.mgr
 	cfg := m.Config()
 	preset, ok := cfg.ResolveGroupPreset(presetID)
 	if !ok {
@@ -86,7 +87,7 @@ func (m *WorkspaceManager) CreateGroupFromPreset(
 		return group.PresetCreateResult{}, fmt.Errorf("unknown group preset %q (available: %s)", presetID, strings.Join(ids, ", "))
 	}
 
-	eng, _, err := m.groupEngine()
+	eng, _, err := s.groupEngine()
 	if err != nil {
 		return group.PresetCreateResult{}, err
 	}
@@ -118,7 +119,7 @@ func (m *WorkspaceManager) CreateGroupFromPreset(
 	if err != nil {
 		return group.PresetCreateResult{}, err
 	}
-	m.publishGroupEvent("group.created", g.ID, "", g.Name, g.Topic)
+	s.publishGroupEvent("group.created", g.ID, "", g.Name, g.Topic)
 
 	res := group.PresetCreateResult{
 		PresetID: preset.ID,
@@ -145,7 +146,7 @@ func (m *WorkspaceManager) CreateGroupFromPreset(
 			provOverride, modelOverride = strings.TrimSpace(p), strings.TrimSpace(mdl)
 		}
 
-		mem, merr := m.AddGroupMember(ctx, group.AddMemberRequest{
+		mem, merr := s.AddGroupMember(ctx, group.AddMemberRequest{
 			Group:            g.ID,
 			AgentID:          agentID,
 			Alias:            alias,

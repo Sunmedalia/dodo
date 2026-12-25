@@ -26,7 +26,7 @@ func TestScreenBlockedIntegratesWithStatsJumpCaptureAndPrecedence(t *testing.T) 
 	}
 	ws := mgr.ActiveWorkspace()
 	// Focus agent pane so JumpToPendingPermission has to switch focus to termPane.
-	mgr.FocusPaneByID(ws.ActivePaneID)
+	mgr.Layouts().FocusPaneByID(ws.ActivePaneID)
 
 	// Simulate screen-classified approval box (no hooks configured!).
 	termPane.SetDetectedAgent(&DetectedTerminalAgent{
@@ -64,7 +64,7 @@ func TestScreenBlockedIntegratesWithStatsJumpCaptureAndPrecedence(t *testing.T) 
 
 	// state:blocked predicate resolves the screen-blocked pane.
 	mgr.mu.RLock()
-	_, resolved, rerr := mgr.resolveTargetLocked("state:blocked")
+	_, resolved, rerr := mgr.mux().resolveTargetLocked("state:blocked")
 	mgr.mu.RUnlock()
 	if rerr != nil || resolved == nil || resolved.ID != termPane.ID {
 		t.Fatalf("state:blocked resolved (%v, %v), want pane %d", resolved, rerr, termPane.ID)
@@ -82,7 +82,7 @@ func TestScreenBlockedIntegratesWithStatsJumpCaptureAndPrecedence(t *testing.T) 
 	if stats.PendingPermissions != 1 {
 		t.Fatalf("expected GlobalStats.PendingPermissions=1 for hook permission, got %+v", stats)
 	}
-	_, jp, perm := mgr.JumpToPendingPermission()
+	_, _, jp, perm := mgr.JumpToPendingPermissionIn(true)
 	if jp == nil || jp.ID != termPane.ID || perm == nil {
 		t.Fatalf("JumpToPendingPermission = (%v, %v), want pane %d", jp, perm, termPane.ID)
 	}

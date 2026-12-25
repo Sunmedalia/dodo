@@ -72,7 +72,7 @@ func (d *groupDispatcher) onDispatchEventForRoundSummary(groupID, detail, text s
 								SummaryText: bounded,
 								SourceCode:  replyMsg.Code,
 							}); uerr == nil {
-								d.mgr.publishGroupEvent("group.updated", groupID, "", "round_summary", fmt.Sprintf("#%d", trig.RoundSeq))
+								d.svc.publishGroupEvent("group.updated", groupID, "", "round_summary", fmt.Sprintf("#%d", trig.RoundSeq))
 							}
 						}
 					}
@@ -172,7 +172,7 @@ func (d *groupDispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string
 		SummaryText: summaryText,
 		SourceCode:  lastMsg.Code,
 	}); err == nil {
-		d.mgr.publishGroupEvent("group.updated", g.ID, "", "round_summary", fmt.Sprintf("#%d", r.Root))
+		d.svc.publishGroupEvent("group.updated", g.ID, "", "round_summary", fmt.Sprintf("#%d", r.Root))
 	}
 }
 

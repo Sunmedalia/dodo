@@ -389,7 +389,7 @@ func (c *localAppClient) ListScripts(ctx context.Context, workspace string) (app
 	if ctx != nil && ctx.Err() != nil {
 		return appport.ScriptsListResult{}, mapControlErr(ctx.Err())
 	}
-	res, err := c.m.ListScriptsDomain(workspace, true)
+	res, err := c.m.mux().ListScriptsDomain(workspace, true)
 	if err != nil {
 		return appport.ScriptsListResult{}, mapControlErr(err)
 	}
@@ -406,7 +406,7 @@ func (c *localAppClient) RunScript(ctx context.Context, req appport.RunScriptReq
 	if ctx != nil && ctx.Err() != nil {
 		return appport.RunScriptResult{}, mapControlErr(ctx.Err())
 	}
-	res, err := c.m.RunScriptDomain(ctx, muxrpc.RunScriptInput{
+	res, err := c.m.mux().RunScriptDomain(ctx, muxrpc.RunScriptInput{
 		Workspace:         req.Workspace,
 		Name:              req.Name,
 		Restart:           req.Restart,
@@ -426,7 +426,7 @@ func (c *localAppClient) ListPorts(ctx context.Context, workspace string) (apppo
 	if err := c.requireReady(ctx); err != nil {
 		return appport.PortsListResult{}, err
 	}
-	res, err := c.m.ListListeningPorts(workspace)
+	res, err := c.m.mux().ListListeningPorts(workspace)
 	if err != nil {
 		return appport.PortsListResult{}, mapControlErr(err)
 	}

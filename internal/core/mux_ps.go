@@ -45,7 +45,8 @@ func (c *psCacheState) set(wsFilter string, includePorts bool, resp muxrpc.PSRes
 // WorkspacePSDomain aggregates cross-worktree status (Git dirty/ahead/behind,
 // Diff review counts, aggregated Agent & blocked state, setup state, and
 // listening ports) using bounded concurrency and a short TTL cache.
-func (m *WorkspaceManager) WorkspacePSDomain(ctx context.Context, req muxrpc.PSRequest) (muxrpc.PSResult, error) {
+func (mx *muxService) WorkspacePSDomain(ctx context.Context, req muxrpc.PSRequest) (muxrpc.PSResult, error) {
+	m := mx.m
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -56,7 +57,7 @@ func (m *WorkspaceManager) WorkspacePSDomain(ctx context.Context, req muxrpc.PSR
 	wsFilter := strings.TrimSpace(req.Workspace)
 
 	if !req.NoCache {
-		if cached, ok := m.psCache.get(wsFilter, includePorts); ok {
+		if cached, ok := mx.psCache.get(wsFilter, includePorts); ok {
 			return cached, nil
 		}
 	}
@@ -70,7 +71,7 @@ func (m *WorkspaceManager) WorkspacePSDomain(ctx context.Context, req muxrpc.PSR
 	var filterWS *Workspace
 	if wsFilter != "" {
 		var err error
-		filterWS, err = m.resolveWorkspaceTargetLocked(wsFilter)
+		filterWS, err = mx.resolveWorkspaceTargetLocked(wsFilter)
 		if err != nil {
 			m.mu.RUnlock()
 			return muxrpc.PSResult{}, err
@@ -186,7 +187,7 @@ func (m *WorkspaceManager) WorkspacePSDomain(ctx context.Context, req muxrpc.PSR
 	// Collect listening ports once if requested.
 	portsByWS := map[int][]appport.PortInfo{}
 	if includePorts {
-		if pres, err := m.ListListeningPorts(wsFilter); err == nil {
+		if pres, err := mx.ListListeningPorts(wsFilter); err == nil {
 			for _, pt := range pres.Ports {
 				portsByWS[pt.WorkspaceID] = append(portsByWS[pt.WorkspaceID], pt)
 			}
@@ -264,7 +265,7 @@ func (m *WorkspaceManager) WorkspacePSDomain(ctx context.Context, req muxrpc.PSR
 		Root:       repoRoot,
 		Workspaces: out,
 	}
-	m.psCache.set(wsFilter, includePorts, resp)
+	mx.psCache.set(wsFilter, includePorts, resp)
 	return resp, nil
 }
 
@@ -285,5 +286,5 @@ func clonePSResult(in muxrpc.PSResult) muxrpc.PSResult {
 
 // WorkspacePSOverview is a compatibility wrapper preserving internal/tui.WorkspaceOpsPort.
 func (m *WorkspaceManager) WorkspacePSOverview(ctx context.Context, req muxrpc.PSRequestDTO) (muxrpc.PSResponseDTO, error) {
-	return muxrpc.NewPSHandler(m).PS(ctx, req)
+	return muxrpc.NewPSHandler(m.mux()).PS(ctx, req)
 }

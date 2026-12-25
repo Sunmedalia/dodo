@@ -31,16 +31,16 @@ func groupFixture(t *testing.T) (*WorkspaceManager, *group.Engine, group.Group) 
 	dir := t.TempDir()
 	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
 	t.Cleanup(m.Close)
-	orig, _, err := m.groupEngine()
+	orig, _, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Share the real SQLite store with the manager, but control delivery manually.
 	// No live PTY, model, or external command is used.
 	e := group.NewEngine(orig.Store(), nil)
-	m.groups.mu.Lock()
-	m.groups.engine = e
-	m.groups.mu.Unlock()
+	m.Groups().state.mu.Lock()
+	m.Groups().state.engine = e
+	m.Groups().state.mu.Unlock()
 	g, err := e.Store().CreateGroup("review", "", 1, group.DefaultPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -75,19 +75,19 @@ func TestGroupLateStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := postWorking(t, e, g, "@alice second")
-	disp := m.groups.dispatcher
+	disp := m.Groups().state.dispatcher
 	ch := make(chan string, 1)
 	disp.mu.Lock()
 	disp.hookStopSignals[b.ID] = ch
 	disp.mu.Unlock()
 	disp.setPendingGroupContext(b.PaneUID, b.ID, "second")
 	req := muxrpc.HookRequest{SessionID: "s", Message: "[dispatch " + b.ID + "]", Payload: map[string]any{"turn_id": "turn-b"}}
-	if m.takePendingGroupContext(b.PaneUID, req) != "second" {
+	if m.Groups().takePendingGroupContext(b.PaneUID, req) != "second" {
 		t.Fatal("context not bound")
 	}
-	m.notifyGroupHookStop(a.PaneUID, "late stop from first", nil)
-	m.notifyGroupHookStop(a.PaneUID, "late turn", map[string]any{"turn_id": "turn-a", "session_id": "s"})
-	m.notifyGroupHookStop(b.PaneUID, "right turn", map[string]any{"turn_id": "turn-b", "session_id": "s"})
+	m.Groups().notifyGroupHookStop(a.PaneUID, "late stop from first", nil)
+	m.Groups().notifyGroupHookStop(a.PaneUID, "late turn", map[string]any{"turn_id": "turn-a", "session_id": "s"})
+	m.Groups().notifyGroupHookStop(b.PaneUID, "right turn", map[string]any{"turn_id": "turn-b", "session_id": "s"})
 	select {
 	case got := <-ch:
 		if got != "right turn" {
@@ -108,7 +108,7 @@ func TestGroupNativeToolMembership(t *testing.T) {
 	m, e, g := groupFixture(t)
 	d := postWorking(t, e, g, "@bob review")
 	raw, _ := json.Marshal(map[string]string{"group": g.ID, "dispatch": d.ID, "body": "reply by alice"})
-	out := m.groupTools("pn_alice")[0].Execute(context.Background(), nil, raw)
+	out := m.Groups().groupTools("pn_alice")[0].Execute(context.Background(), nil, raw)
 	updated, _ := e.Store().GetDispatch(d.ID)
 	if !out.IsError || updated.Status != group.DispatchWorking {
 		t.Errorf("alice settled bob's dispatch: %s", out.Text)
@@ -140,7 +140,7 @@ func TestGroupPauseAndResume(t *testing.T) {
 	if len(handoff(d)) != 0 {
 		t.Fatal("did not pause")
 	}
-	r, err := m.muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob go"})
+	r, err := m.Groups().muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob go"})
 	if err == nil && len(r.Dispatches) > 0 {
 		t.Errorf("group paused=%t yet group.send scheduled %d dispatch", r.Group.LoopGuard.Paused, len(r.Dispatches))
 	}
@@ -177,7 +177,7 @@ func TestGroupUnread(t *testing.T) {
 	mem, _ := e.Store().ListMembers(g.ID)
 	for _, self := range mem {
 		if self.ID == b.MemberID {
-			env := m.groups.dispatcher.buildContextEnvelope(g, mem, self, msgs[len(msgs)-1], b, true)
+			env := m.Groups().state.dispatcher.buildContextEnvelope(g, mem, self, msgs[len(msgs)-1], b, true)
 			if !strings.Contains(env, "important note") {
 				t.Errorf("message #2 missing from next envelope, lastSeen=%d", self.LastSeenSeq)
 			}
@@ -190,7 +190,7 @@ func TestGroupEcho(t *testing.T) {
 	d := postWorking(t, e, g, "@alice hello")
 	msgs, _ := e.Store().ListMessages(g.ID, 0, 20)
 	mem, _ := e.Store().ListMembers(g.ID)
-	env := m.groups.dispatcher.buildContextEnvelope(g, mem, mem[0], msgs[0], d, false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, mem, mem[0], msgs[0], d, false)
 	trigger := buildCompactTriggerLine(g, msgs[0], d, mem[0])
 	delta := ExtractPTYReplyDelta(">", fmt.Sprint("> ", env, "\nmy actual reply\n>"), trigger)
 	parsed := group.ParseMentions(delta, mem, "alice")
@@ -214,9 +214,9 @@ func TestGroupAttachUnidentifiedTerminal(t *testing.T) {
 func TestGroupSecondManager(t *testing.T) {
 	m, e, g := groupFixture(t)
 	d := postWorking(t, e, g, "@alice first")
-	m2 := NewWorkspaceManager(ManagerOptions{Root: m.root, Config: config.Default(), InboxPath: m.InboxPath(), SkipTermPTY: true})
+	m2 := NewWorkspaceManager(ManagerOptions{Root: m.root, Config: config.Default(), InboxPath: m.Inbox().Path(), SkipTermPTY: true})
 	defer m2.Close()
-	_, err := m2.ListGroups()
+	_, err := m2.Groups().ListGroups()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestGroupSecondManager(t *testing.T) {
 func TestGroupWaitTimeout(t *testing.T) {
 	m, _, g := groupFixture(t)
 	// The stubbed delivery queue cannot complete before the wait deadline.
-	r, err := m.muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice ping", Wait: true, TimeoutMs: 20})
+	r, err := m.Groups().muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice ping", Wait: true, TimeoutMs: 20})
 	if err != nil || r.OK || !r.TimedOut || len(r.Dispatches) != 1 {
 		t.Fatalf("timeout: %+v %v", r, err)
 	}
@@ -240,7 +240,7 @@ func TestGroupWaitTimeout(t *testing.T) {
 
 func TestGroupConcurrentSlotLimit(t *testing.T) {
 	m, _, g := groupFixture(t)
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	g.Policy.MaxParallelAgents = 1
 	if !d.acquire(t.Context(), g, "") {
 		t.Fatal("first slot refused")
@@ -269,11 +269,11 @@ func TestGroupNoOperatorFallback(t *testing.T) {
 		{Op: "group.continue", Group: g.ID, CallerPaneRef: "pn_alice"},
 		{Op: "group.summarize", Group: g.ID, CallerPaneUID: "pn_alice", Alias: "bob"},
 	} {
-		if _, err := m.muxGroup(context.Background(), req); err == nil {
+		if _, err := m.Groups().muxGroup(context.Background(), req); err == nil {
 			t.Errorf("allowed %+v", req)
 		}
 	}
-	r, err := m.muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob note"})
+	r, err := m.Groups().muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob note"})
 	if err != nil || r.Message == nil || r.Message.SenderType != group.SenderAgent || len(r.Dispatches) != 0 {
 		t.Fatal(r, err)
 	}
@@ -345,7 +345,7 @@ func TestGroupStopAfterPost(t *testing.T) {
 	m, e, g, p, r := liveGroupRunner(t)
 	d, ctx := startWaitingGroupTurn(t, e, g, r)
 	raw, _ := json.Marshal(map[string]string{"group": g.ID, "dispatch": d.ID, "body": "message delivered"})
-	out := m.groupTools(p.UID)[0].Execute(ctx, nil, raw)
+	out := m.Groups().groupTools(p.UID)[0].Execute(ctx, nil, raw)
 	if out.IsError {
 		t.Fatal(out.Text)
 	}
@@ -353,7 +353,7 @@ func TestGroupStopAfterPost(t *testing.T) {
 	if err != nil || len(members) != 1 || members[0].LastSeenSeq != d.TriggerMsgSeq {
 		t.Fatal("GroupPost did not acknowledge the original request", members, err)
 	}
-	ds, err := m.StopGroupDispatches(g.ID, "alice")
+	ds, err := m.Groups().StopGroupDispatches(g.ID, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestGroupWaitAllFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := m.muxGroup(t.Context(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice check", Wait: true, TimeoutMs: 1500})
+	resp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice check", Wait: true, TimeoutMs: 1500})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +468,7 @@ func TestGroupSummaryLongResponse(t *testing.T) {
 	}
 	for _, mem := range members {
 		if mem.Alias == "bob" {
-			prompt := m.groups.dispatcher.buildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], true)
+			prompt := m.Groups().state.dispatcher.buildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], true)
 			if !strings.Contains(prompt, "first opinion marker") || !strings.Contains(prompt, "second opinion marker") || !strings.Contains(prompt, "original question") || !strings.Contains(prompt, "truncated") {
 				t.Fatalf("summary omitted the question and both reviews; prompt length=%d bytes, truncation notice=%t", len(prompt), strings.Contains(prompt, "truncated"))
 			}
@@ -483,7 +483,7 @@ func TestGroupRemoveRenamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.RemoveGroupMember(g.ID, "newname", false); err != nil {
+	if _, err := m.Groups().RemoveGroupMember(g.ID, "newname", false); err != nil {
 		t.Fatal(err)
 	}
 	cur, err := e.Store().GetDispatch(d.ID)
@@ -533,7 +533,7 @@ func checkGroupWorkerReceipt(t *testing.T, m *WorkspaceManager, agent, want stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := m.StartGroupTask(t.Context(), g.ID, start.Message.Code, o.Request{Op: "worker.start", Agent: agent, Spec: "test task", Worktree: "new", RequestID: group.NewMessageCode()})
+	out, err := m.Groups().StartGroupTask(t.Context(), g.ID, start.Message.Code, o.Request{Op: "worker.start", Agent: agent, Spec: "test task", Worktree: "new", RequestID: group.NewMessageCode()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestGroupAGYReplyWithoutDaemonCommand(t *testing.T) {
 	d := req.Dispatches[0]
 	members, _ := e.Store().ListMembers(g.ID)
 	self := group.Member{AgentID: "agy", Alias: "alice", ID: d.MemberID}
-	dispatcher := m.groups.dispatcher
+	dispatcher := m.Groups().state.dispatcher
 	prompt := dispatcher.buildContextEnvelope(g, members, self, req.Message, d, false)
 	if !strings.Contains(prompt, "BEGIN-"+d.ID) || strings.Contains(prompt, "dodo group reply") || strings.Contains(prompt, "--handoff") {
 		t.Fatal(prompt)
@@ -658,10 +658,10 @@ func TestGroupRemovalPinnedToMemberID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.RemoveGroupMemberByID(g.ID, old.ID, false); err != nil {
+	if _, err = m.Groups().RemoveGroupMemberByID(g.ID, old.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.RemoveGroupMemberByID(g.ID, old.ID, false); err == nil {
+	if _, err = m.Groups().RemoveGroupMemberByID(g.ID, old.ID, false); err == nil {
 		t.Fatal("stale confirmation succeeded")
 	}
 	rows, err := e.Store().FindMembersByPaneUID(replacement.PaneUID)
@@ -727,21 +727,21 @@ func TestGroupInteractiveLaunchVariants(t *testing.T) {
 func TestGroupAGYStopHookAndCRLF(t *testing.T) {
 	m, e, g := groupFixture(t)
 	d := postWorking(t, e, g, "@alice check")
-	disp := m.groups.dispatcher
+	disp := m.Groups().state.dispatcher
 	ch := make(chan string, 1)
 	disp.mu.Lock()
 	disp.hookStopSignals[d.ID] = ch
 	disp.mu.Unlock()
 	disp.setPendingGroupContextEntry(d.PaneUID, d.ID, "ctx", true)
 	req := muxrpc.HookRequest{SessionID: "conv-1", Message: "[dispatch " + d.ID + "]", Payload: map[string]any{"conversationId": "conv-1"}}
-	if m.takePendingGroupContext(d.PaneUID, req) != "ctx" {
+	if m.Groups().takePendingGroupContext(d.PaneUID, req) != "ctx" {
 		t.Fatal("context not bound")
 	}
 
 	// Unmarked Stop, stale markers, and mismatched conversationId must be rejected.
-	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "terminationReason": "NO_TOOL_CALL"})
-	m.notifyGroupHookStop(d.PaneUID, "BEGIN-other\r\nstale\r\nEND-other", map[string]any{"conversationId": "conv-1"})
-	m.notifyGroupHookStop(d.PaneUID, "BEGIN-"+d.ID+"\r\nwrong\r\nEND-"+d.ID, map[string]any{"conversationId": "conv-2"})
+	m.Groups().notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "terminationReason": "NO_TOOL_CALL"})
+	m.Groups().notifyGroupHookStop(d.PaneUID, "BEGIN-other\r\nstale\r\nEND-other", map[string]any{"conversationId": "conv-1"})
+	m.Groups().notifyGroupHookStop(d.PaneUID, "BEGIN-"+d.ID+"\r\nwrong\r\nEND-"+d.ID, map[string]any{"conversationId": "conv-2"})
 	select {
 	case got := <-ch:
 		t.Fatalf("unexpected stop delivery: %q", got)
@@ -750,7 +750,7 @@ func TestGroupAGYStopHookAndCRLF(t *testing.T) {
 
 	// Valid AGY Stop with conversationId and CRLF multiline body delivers and normalizes line endings.
 	msg := "BEGIN-" + d.ID + "\r\nline1\r\nline2\r\nEND-" + d.ID + "\r\nfooter"
-	m.notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "last_assistant_message": msg})
+	m.Groups().notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "last_assistant_message": msg})
 	select {
 	case got := <-ch:
 		parsed := markedGroupReply(d.ID, "", got)
@@ -826,7 +826,7 @@ func TestGroupHideSessionTitleAndKindIsolation(t *testing.T) {
 	if ws2 == nil || p == nil {
 		t.Fatal("failed to create second workspace")
 	}
-	if err := m.HideGroupSession(p.ID, g.ID); err != nil {
+	if err := m.Groups().HideGroupSession(p.ID, g.ID); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.RLock()
@@ -837,7 +837,7 @@ func TestGroupHideSessionTitleAndKindIsolation(t *testing.T) {
 	}
 
 	// Group-managed hidden terminal must not be hijacked by PaneState/TogglePane(PaneTerminal).
-	if st := m.PaneState(PaneTerminal); st != PaneAbsent {
+	if st := m.Queries().PaneState(PaneTerminal); st != PaneAbsent {
 		t.Fatalf("PaneState(PaneTerminal)=%v want PaneAbsent", st)
 	}
 	toggled := m.TogglePane(PaneTerminal)
@@ -849,13 +849,13 @@ func TestGroupHideSessionTitleAndKindIsolation(t *testing.T) {
 	// HideGroupSession must fold into the existing tab instead of creating a duplicate PaneGroup.
 	m.mu.Lock()
 	grpTab := grpPane.tab
-	if err := m.hidePaneLocked(grpPane); err != nil {
+	if err := m.Layouts().hidePaneLocked(grpPane); err != nil {
 		m.mu.Unlock()
 		t.Fatal(err)
 	}
 	m.mu.Unlock()
-	solePane, _ := m.newTabIn(ws2.ID, PaneTerminal, false, terminalSpawnOpts{})
-	if err := m.HideGroupSession(solePane.ID, g.ID); err != nil {
+	solePane, _ := m.Layouts().newTabIn(ws2.ID, PaneTerminal, false, terminalSpawnOpts{})
+	if err := m.Groups().HideGroupSession(solePane.ID, g.ID); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.RLock()
@@ -908,12 +908,12 @@ func TestGroupMemberModelAndEffortEnrichment(t *testing.T) {
 	}
 
 	// External terminal pane receives model & reasoning effort from hook payload.
-	termPane, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
+	termPane, _ := m.Layouts().newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
 	tab := termPane.ActiveTerminal()
 	sess := terminal.NewPipeSession(io.Discard, 80, 24, nil)
 	defer sess.Close()
 	tab.Session = sess
-	eng, disp, err := m.groupEngine()
+	eng, disp, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1036,7 +1036,7 @@ func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	reopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1048,7 +1048,7 @@ func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
 	}
 
 	// Calling ReopenGroupMember on a live member is idempotent.
-	same, err := m.ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
+	same, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
 	if err != nil || same.PaneUID != reopened.PaneUID {
 		t.Fatalf("reopen live member should be idempotent: got=%+v wantUID=%s err=%v", same, reopened.PaneUID, err)
 	}
@@ -1068,7 +1068,7 @@ func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attReopened, err := m.ReopenGroupMember(t.Context(), g.ID, att.Alias, nil)
+	attReopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, att.Alias, nil)
 	if err != nil || attReopened.Status == "offline" || attReopened.PaneRef == "" || attReopened.Source != group.SourceSpawned {
 		t.Fatalf("expected offline attached member reopened: %+v err=%v", attReopened, err)
 	}
@@ -1112,7 +1112,7 @@ func TestGroupIsolatedWorktreesSurviveReopen(t *testing.T) {
 	if err := m.CloseWorkspace(second.ID); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := m.ReopenGroupMember(t.Context(), g.ID, b.ID, nil)
+	reopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, b.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1141,7 +1141,7 @@ func TestGroupQueuedDispatchDoesNotFollowReopenedPane(t *testing.T) {
 		t.Fatal(post, err)
 	}
 	bind(pane.UID)
-	_, dispatcher, err := m.groupEngine()
+	_, dispatcher, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1202,7 +1202,7 @@ func (b *groupTestBackend) String() string {
 func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
-	termPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	termPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	backend := newGroupTestBackend("pi", 4242)
 	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
 	if err != nil {
@@ -1225,7 +1225,7 @@ func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	disp := m.groups.dispatcher
+	disp := m.Groups().state.dispatcher
 	disp.bindTerminal(mem.ID, groupTerminalBinding{uid: termPane.UID, session: sess, processID: 4242, sessionID: "pi-sess-1"})
 
 	idle := func() {

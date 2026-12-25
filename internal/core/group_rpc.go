@@ -11,52 +11,52 @@ import (
 	"dodo/internal/terminal"
 )
 
-type groupRPCHandler func(m *WorkspaceManager, ctx context.Context, eng *group.Engine, disp *groupDispatcher, req group.Request) (group.Response, error)
+type groupRPCHandler func(s *GroupService, ctx context.Context, eng *group.Engine, disp *groupDispatcher, req group.Request) (group.Response, error)
 
 var groupRPCHandlers = map[string]groupRPCHandler{
-	"group.presets":         (*WorkspaceManager).groupRPCPresets,
-	"group.create":          (*WorkspaceManager).groupRPCCreate,
-	"group.list":            (*WorkspaceManager).groupRPCList,
-	"group.archive":         (*WorkspaceManager).groupRPCArchive,
-	"group.unarchive":       (*WorkspaceManager).groupRPCUnarchive,
-	"group.show":            (*WorkspaceManager).groupRPCShow,
-	"group.delete":          (*WorkspaceManager).groupRPCDelete,
-	"group.topic":           (*WorkspaceManager).groupRPCTopic,
-	"group.policy":          (*WorkspaceManager).groupRPCPolicy,
-	"group.candidates":      (*WorkspaceManager).groupRPCCandidates,
-	"group.add_member":      (*WorkspaceManager).groupRPCAddMember,
-	"group.update_member":   (*WorkspaceManager).groupRPCUpdateMember,
-	"group.remove_member":   (*WorkspaceManager).groupRPCRemoveMember,
-	"group.reopen_member":   (*WorkspaceManager).groupRPCReopenMember,
-	"group.wake":            (*WorkspaceManager).groupRPCWake,
-	"group.hide":            (*WorkspaceManager).groupRPCHide,
-	"group.send":            (*WorkspaceManager).groupRPCSend,
-	"group.reply":           (*WorkspaceManager).groupRPCReply,
-	"group.pass":            (*WorkspaceManager).groupRPCPass,
-	"group.claim":           (*WorkspaceManager).groupRPCClaim,
-	"group.round":           (*WorkspaceManager).groupRPCRound,
-	"group.summarize":       (*WorkspaceManager).groupRPCSummarize,
-	"group.critique":        (*WorkspaceManager).groupRPCCritique,
-	"group.council":         (*WorkspaceManager).groupRPCCouncil,
-	"group.goal":            (*WorkspaceManager).groupRPCGoal,
-	"group.history":         (*WorkspaceManager).groupRPCHistory,
-	"group.search":          (*WorkspaceManager).groupRPCSearch,
-	"group.decisions":       (*WorkspaceManager).groupRPCDecisions,
-	"group.round_summaries": (*WorkspaceManager).groupRPCRoundSummaries,
-	"group.decision":        (*WorkspaceManager).groupRPCDecision,
-	"group.continue":        (*WorkspaceManager).groupRPCContinue,
-	"group.stop":            (*WorkspaceManager).groupRPCStop,
-	"group.clear":           (*WorkspaceManager).groupRPCClear,
-	"group.compact":         (*WorkspaceManager).groupRPCCompact,
-	"group.export":          (*WorkspaceManager).groupRPCExport,
+	"group.presets":         (*GroupService).groupRPCPresets,
+	"group.create":          (*GroupService).groupRPCCreate,
+	"group.list":            (*GroupService).groupRPCList,
+	"group.archive":         (*GroupService).groupRPCArchive,
+	"group.unarchive":       (*GroupService).groupRPCUnarchive,
+	"group.show":            (*GroupService).groupRPCShow,
+	"group.delete":          (*GroupService).groupRPCDelete,
+	"group.topic":           (*GroupService).groupRPCTopic,
+	"group.policy":          (*GroupService).groupRPCPolicy,
+	"group.candidates":      (*GroupService).groupRPCCandidates,
+	"group.add_member":      (*GroupService).groupRPCAddMember,
+	"group.update_member":   (*GroupService).groupRPCUpdateMember,
+	"group.remove_member":   (*GroupService).groupRPCRemoveMember,
+	"group.reopen_member":   (*GroupService).groupRPCReopenMember,
+	"group.wake":            (*GroupService).groupRPCWake,
+	"group.hide":            (*GroupService).groupRPCHide,
+	"group.send":            (*GroupService).groupRPCSend,
+	"group.reply":           (*GroupService).groupRPCReply,
+	"group.pass":            (*GroupService).groupRPCPass,
+	"group.claim":           (*GroupService).groupRPCClaim,
+	"group.round":           (*GroupService).groupRPCRound,
+	"group.summarize":       (*GroupService).groupRPCSummarize,
+	"group.critique":        (*GroupService).groupRPCCritique,
+	"group.council":         (*GroupService).groupRPCCouncil,
+	"group.goal":            (*GroupService).groupRPCGoal,
+	"group.history":         (*GroupService).groupRPCHistory,
+	"group.search":          (*GroupService).groupRPCSearch,
+	"group.decisions":       (*GroupService).groupRPCDecisions,
+	"group.round_summaries": (*GroupService).groupRPCRoundSummaries,
+	"group.decision":        (*GroupService).groupRPCDecision,
+	"group.continue":        (*GroupService).groupRPCContinue,
+	"group.stop":            (*GroupService).groupRPCStop,
+	"group.clear":           (*GroupService).groupRPCClear,
+	"group.compact":         (*GroupService).groupRPCCompact,
+	"group.export":          (*GroupService).groupRPCExport,
 }
 
-func (m *WorkspaceManager) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
-	return m.StopRoundDispatches(groupRef, "", alias)
+func (s *GroupService) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
+	return s.StopRoundDispatches(groupRef, "", alias)
 }
 
-func (m *WorkspaceManager) StopRoundDispatches(groupRef, roundRef, alias string) ([]group.Dispatch, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) StopRoundDispatches(groupRef, roundRef, alias string) ([]group.Dispatch, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,8 @@ func (m *WorkspaceManager) StopRoundDispatches(groupRef, roundRef, alias string)
 // A pane that belongs to another group or can no longer be resolved must
 // never silently acquire the operator's routing privileges. MCP bridge callers
 // are strictly unprivileged and fail closed when no member pane identity is present.
-func (m *WorkspaceManager) groupCallerInfo(store *group.Store, req group.Request) ([]group.Member, string, bool, error) {
+func (s *GroupService) groupCallerInfo(store *group.Store, req group.Request) ([]group.Member, string, bool, error) {
+	m := s.mgr
 	ref := strings.TrimSpace(req.CallerPaneUID)
 	if ref == "" {
 		ref = strings.TrimSpace(req.CallerPaneRef)
@@ -81,7 +82,7 @@ func (m *WorkspaceManager) groupCallerInfo(store *group.Store, req group.Request
 		}
 		uid := ref
 		m.mu.RLock()
-		if _, p, err := m.resolveTargetLocked(ref); err == nil && p != nil {
+		if _, p, err := m.mux().resolveTargetLocked(ref); err == nil && p != nil {
 			uid = p.UID
 		}
 		m.mu.RUnlock()
@@ -93,7 +94,7 @@ func (m *WorkspaceManager) groupCallerInfo(store *group.Store, req group.Request
 	}
 	uid, operator := ref, false
 	m.mu.RLock()
-	if _, p, err := m.resolveTargetLocked(ref); err == nil && p != nil {
+	if _, p, err := m.mux().resolveTargetLocked(ref); err == nil && p != nil {
 		uid = p.UID
 		operator = p.Kind == PaneTerminal && p.ExternalAgentStatus() == nil && p.DetectedAgentStatus() == nil
 	}
@@ -102,40 +103,40 @@ func (m *WorkspaceManager) groupCallerInfo(store *group.Store, req group.Request
 	return members, uid, operator && len(members) == 0, err
 }
 
-func (m *WorkspaceManager) groupCaller(store *group.Store, req group.Request) ([]group.Member, bool, error) {
-	members, _, operator, err := m.groupCallerInfo(store, req)
+func (s *GroupService) groupCaller(store *group.Store, req group.Request) ([]group.Member, bool, error) {
+	members, _, operator, err := s.groupCallerInfo(store, req)
 	return members, operator, err
 }
 
 // registerAgentCmdPID records a direct child command PID spawned by a native
 // PaneAgent so Unix-socket peer-PID checks can attribute RPCs back to the pane
 // even if DODO_PANE_UID/DODO_PANE_REF are unset.
-func (m *WorkspaceManager) registerAgentCmdPID(pid int, paneUID string) func() {
-	if m == nil || pid <= 0 || strings.TrimSpace(paneUID) == "" {
+func (s *GroupService) registerAgentCmdPID(pid int, paneUID string) func() {
+	if s == nil || pid <= 0 || strings.TrimSpace(paneUID) == "" {
 		return nil
 	}
-	m.agentCmdPIDMu.Lock()
-	if m.agentCmdPIDs == nil {
-		m.agentCmdPIDs = make(map[int]string)
+	s.agentCmdPIDMu.Lock()
+	if s.agentCmdPIDs == nil {
+		s.agentCmdPIDs = make(map[int]string)
 	}
-	m.agentCmdPIDs[pid] = paneUID
-	m.agentCmdPIDMu.Unlock()
+	s.agentCmdPIDs[pid] = paneUID
+	s.agentCmdPIDMu.Unlock()
 	return func() {
-		m.agentCmdPIDMu.Lock()
-		if m.agentCmdPIDs[pid] == paneUID {
-			delete(m.agentCmdPIDs, pid)
+		s.agentCmdPIDMu.Lock()
+		if s.agentCmdPIDs[pid] == paneUID {
+			delete(s.agentCmdPIDs, pid)
 		}
-		m.agentCmdPIDMu.Unlock()
+		s.agentCmdPIDMu.Unlock()
 	}
 }
 
-func (m *WorkspaceManager) agentCmdPaneUID(pid int) string {
-	if m == nil || pid <= 0 {
+func (s *GroupService) agentCmdPaneUID(pid int) string {
+	if s == nil || pid <= 0 {
 		return ""
 	}
-	m.agentCmdPIDMu.Lock()
-	uid := m.agentCmdPIDs[pid]
-	m.agentCmdPIDMu.Unlock()
+	s.agentCmdPIDMu.Lock()
+	uid := s.agentCmdPIDs[pid]
+	s.agentCmdPIDMu.Unlock()
 	return uid
 }
 
@@ -143,10 +144,11 @@ func (m *WorkspaceManager) agentCmdPaneUID(pid int) string {
 // pane UID by walking the ancestor chain across native-agent command PIDs and
 // terminal shell PIDs (with a session-ID fallback for reparented children).
 // Returns "" for in-process callers (peerPID <= 0 or peerPID == os.Getpid()) and external shells.
-func (m *WorkspaceManager) verifiedCallerPaneUID(peerPID int) string {
-	if m == nil || peerPID <= 0 || peerPID == os.Getpid() {
+func (s *GroupService) verifiedCallerPaneUID(peerPID int) string {
+	if s == nil || s.mgr == nil || peerPID <= 0 || peerPID == os.Getpid() {
 		return ""
 	}
+	m := s.mgr
 	termShellPIDs := make(map[int]string)
 	addPaneTerms := func(p *Pane) {
 		if p == nil || p.Kind != PaneTerminal || p.UID == "" {
@@ -177,7 +179,7 @@ func (m *WorkspaceManager) verifiedCallerPaneUID(peerPID int) string {
 	cur := peerPID
 	selfPID := os.Getpid()
 	for hop := 0; hop < 32 && cur > 1 && cur != selfPID; hop++ {
-		if uid := m.agentCmdPaneUID(cur); uid != "" {
+		if uid := s.agentCmdPaneUID(cur); uid != "" {
 			return uid
 		}
 		if uid := termShellPIDs[cur]; uid != "" {
@@ -197,14 +199,14 @@ func (m *WorkspaceManager) verifiedCallerPaneUID(peerPID int) string {
 	return ""
 }
 
-func (m *WorkspaceManager) authorizeGroupRPC(store *group.Store, op string, req group.Request) error {
+func (s *GroupService) authorizeGroupRPC(store *group.Store, op string, req group.Request) error {
 	switch op {
 	case "group.presets", "group.create", "group.list", "group.archive", "group.unarchive",
 		"group.delete", "group.topic", "group.policy", "group.candidates",
 		"group.add_member", "group.remove_member", "group.reopen_member", "group.wake", "group.hide",
 		"group.summarize", "group.critique", "group.council", "group.goal", "group.continue",
 		"group.decision", "group.stop", "group.clear", "group.export":
-		_, operator, err := m.groupCaller(store, req)
+		_, operator, err := s.groupCaller(store, req)
 		if err != nil {
 			return mapGroupErr(err)
 		}
@@ -216,7 +218,7 @@ func (m *WorkspaceManager) authorizeGroupRPC(store *group.Store, op string, req 
 		}
 
 	case "group.show", "group.history", "group.round", "group.decisions", "group.round_summaries", "group.search":
-		memberships, callerUID, operator, err := m.groupCallerInfo(store, req)
+		memberships, callerUID, operator, err := s.groupCallerInfo(store, req)
 		if err != nil {
 			return mapGroupErr(err)
 		}
@@ -251,37 +253,37 @@ func (m *WorkspaceManager) authorizeGroupRPC(store *group.Store, op string, req 
 	return nil
 }
 
-func (m *WorkspaceManager) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
-	return m.muxGroupWithPeerPID(ctx, 0, req)
+func (s *GroupService) muxGroup(ctx context.Context, req group.Request) (group.Response, error) {
+	return s.muxGroupWithPeerPID(ctx, 0, req)
 }
 
-func (m *WorkspaceManager) muxGroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
-	if verified := m.verifiedCallerPaneUID(peerPID); verified != "" {
+func (s *GroupService) muxGroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
+	if verified := s.verifiedCallerPaneUID(peerPID); verified != "" {
 		req.CallerPaneUID = verified
 		req.CallerPaneRef = ""
 	}
-	eng, disp, err := m.groupEngine()
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.Response{}, err
 	}
 	op := strings.ToLower(strings.TrimSpace(req.Op))
-	if err := m.authorizeGroupRPC(eng.Store(), op, req); err != nil {
+	if err := s.authorizeGroupRPC(eng.Store(), op, req); err != nil {
 		return group.Response{}, err
 	}
 	h, ok := groupRPCHandlers[op]
 	if !ok {
 		return group.Response{}, invalidControl(fmt.Sprintf("unknown group op %q", req.Op))
 	}
-	return h(m, ctx, eng, disp, req)
+	return h(s, ctx, eng, disp, req)
 }
 
-func (m *WorkspaceManager) groupRPCPresets(_ context.Context, _ *group.Engine, _ *groupDispatcher, _ group.Request) (group.Response, error) {
-	return group.Response{OK: true, Presets: m.ListGroupPresets()}, nil
+func (s *GroupService) groupRPCPresets(_ context.Context, _ *group.Engine, _ *groupDispatcher, _ group.Request) (group.Response, error) {
+	return group.Response{OK: true, Presets: s.ListGroupPresets()}, nil
 }
 
-func (m *WorkspaceManager) groupRPCCreate(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCCreate(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	if strings.TrimSpace(req.Preset) != "" {
-		res, err := m.CreateGroupFromPreset(ctx, req.Name, req.Topic, req.Preset, req.WorkspaceID, req.Policy, req.PolicyPatch)
+		res, err := s.CreateGroupFromPreset(ctx, req.Name, req.Topic, req.Preset, req.WorkspaceID, req.Policy, req.PolicyPatch)
 		if err != nil {
 			return group.Response{}, invalidControl(err.Error())
 		}
@@ -299,6 +301,7 @@ func (m *WorkspaceManager) groupRPCCreate(ctx context.Context, eng *group.Engine
 	if req.PolicyPatch != nil {
 		pol = req.PolicyPatch.Apply(pol)
 	}
+	m := s.mgr
 	wsID := req.WorkspaceID
 	if wsID == 0 {
 		m.mu.RLock()
@@ -311,11 +314,11 @@ func (m *WorkspaceManager) groupRPCCreate(ctx context.Context, eng *group.Engine
 	if err != nil {
 		return group.Response{}, invalidControl(err.Error())
 	}
-	m.publishGroupEvent("group.created", g.ID, "", g.Name, g.Topic)
+	s.publishGroupEvent("group.created", g.ID, "", g.Name, g.Topic)
 	return group.Response{OK: true, Group: &g}, nil
 }
 
-func (m *WorkspaceManager) groupRPCList(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCList(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	groups, err := eng.Store().ListGroupsWithOptions(req.IncludeArchived || req.ArchivedOnly)
 	if err != nil {
 		return group.Response{}, invalidControl(err.Error())
@@ -332,23 +335,23 @@ func (m *WorkspaceManager) groupRPCList(_ context.Context, eng *group.Engine, _ 
 	return group.Response{OK: true, Groups: groups}, nil
 }
 
-func (m *WorkspaceManager) groupRPCArchive(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	g, err := m.ArchiveGroup(req.Group)
+func (s *GroupService) groupRPCArchive(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	g, err := s.ArchiveGroup(req.Group)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
 	return group.Response{OK: true, Group: &g}, nil
 }
 
-func (m *WorkspaceManager) groupRPCUnarchive(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	g, err := m.UnarchiveGroup(req.Group)
+func (s *GroupService) groupRPCUnarchive(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	g, err := s.UnarchiveGroup(req.Group)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
 	return group.Response{OK: true, Group: &g}, nil
 }
 
-func (m *WorkspaceManager) groupRPCShow(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCShow(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	g, err := eng.Store().GetGroup(req.Group)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -357,9 +360,9 @@ func (m *WorkspaceManager) groupRPCShow(_ context.Context, eng *group.Engine, _ 
 	if err != nil {
 		return group.Response{}, invalidControl(err.Error())
 	}
-	members = m.enrichMembers(g.ID, members)
+	members = s.enrichMembers(g.ID, members)
 	active, _ := eng.Store().ActiveDispatches(g.ID)
-	_, callerUID, operator, _ := m.groupCallerInfo(eng.Store(), req)
+	_, callerUID, operator, _ := s.groupCallerInfo(eng.Store(), req)
 	if !operator {
 		for i := range members {
 			members[i].ID = ""
@@ -380,24 +383,24 @@ func (m *WorkspaceManager) groupRPCShow(_ context.Context, eng *group.Engine, _ 
 	return group.Response{OK: true, Group: &g, Members: members, Dispatches: active}, nil
 }
 
-func (m *WorkspaceManager) groupRPCDelete(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
-	g, err := m.DeleteGroup(req.Group)
+func (s *GroupService) groupRPCDelete(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+	g, err := s.DeleteGroup(req.Group)
 	if err != nil {
 		return group.Response{}, err
 	}
 	return group.Response{OK: true, Group: &g}, nil
 }
 
-func (m *WorkspaceManager) groupRPCTopic(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCTopic(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	g, err := eng.Store().UpdateGroupTopic(req.Group, req.Topic)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
-	m.publishGroupEvent("group.updated", g.ID, "", "topic", g.Topic)
+	s.publishGroupEvent("group.updated", g.ID, "", "topic", g.Topic)
 	return group.Response{OK: true, Group: &g}, nil
 }
 
-func (m *WorkspaceManager) groupRPCPolicy(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *GroupService) groupRPCPolicy(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
 	g, err := eng.Store().GetGroup(req.Group)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -413,28 +416,28 @@ func (m *WorkspaceManager) groupRPCPolicy(_ context.Context, eng *group.Engine, 
 	if err != nil {
 		return group.Response{}, invalidControl(err.Error())
 	}
-	m.publishGroupEvent("group.updated", updated.ID, "", "policy", "")
+	s.publishGroupEvent("group.updated", updated.ID, "", "policy", "")
 	return group.Response{OK: true, Group: &updated}, nil
 }
 
-func (m *WorkspaceManager) setHistoryByAdmin(store *group.Store, uid, ref, alias string, enabled bool) (group.Member, error) {
+func (s *GroupService) setHistoryByAdmin(store *group.Store, uid, ref, alias string, enabled bool) (group.Member, error) {
 	mem, err := store.SetMemberHistoryByAdmin(ref, uid, alias, enabled)
 	if err != nil {
 		return group.Member{}, err
 	}
-	m.clearGroupMemberSessionDigest(mem.ID)
-	m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "updated", mem.AgentID)
+	s.clearGroupMemberSessionDigest(mem.ID)
+	s.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "updated", mem.AgentID)
 	mem.ID, mem.PaneUID, mem.WorkspaceUID = "", "", ""
 	return mem, nil
 }
 
 // DeleteGroup stops active dispatches, deletes the group, and publishes group.deleted.
-func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) DeleteGroup(ref string) (group.Group, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.Group{}, err
 	}
-	if _, err := m.StopGroupDispatches(ref, ""); err != nil {
+	if _, err := s.StopGroupDispatches(ref, ""); err != nil {
 		return group.Group{}, mapGroupErr(err)
 	}
 	members, err := eng.Store().ListMembers(ref)
@@ -450,6 +453,7 @@ func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
 	for _, mem := range members {
 		disp.bindTerminal(mem.ID, groupTerminalBinding{})
 	}
+	m := s.mgr
 	m.mu.Lock()
 	for _, ws := range m.workspaces {
 		var hiddenIDs, visibleIDs []int
@@ -484,7 +488,7 @@ func (m *WorkspaceManager) DeleteGroup(ref string) (group.Group, error) {
 	}
 	m.mu.Unlock()
 	m.emitChange()
-	m.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
+	s.publishGroupEvent("group.deleted", g.ID, "", g.Name, "")
 	return g, nil
 }
 

@@ -31,11 +31,14 @@ type orchestrationState struct {
 
 // stopGroupFeedback stops the group feedback loop before closing the group SQLite DB
 // so an in-flight feedback post finishes cleanly while both databases remain open.
-func (m *WorkspaceManager) stopGroupFeedback() {
-	m.orch.mu.Lock()
-	cancel := m.orch.feedbackCancel
-	done := m.orch.feedbackDone
-	m.orch.mu.Unlock()
+func (s *OrchestrationService) stopGroupFeedback() {
+	if s == nil {
+		return
+	}
+	s.state.mu.Lock()
+	cancel := s.state.feedbackCancel
+	done := s.state.feedbackDone
+	s.state.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -44,50 +47,61 @@ func (m *WorkspaceManager) stopGroupFeedback() {
 	}
 }
 
-func (m *WorkspaceManager) orchestrationPath() string {
-	path := m.InboxPath()
+func (s *OrchestrationService) orchestrationPath() string {
+	if s == nil || s.mgr == nil {
+		return ""
+	}
+	m := s.mgr
+	path := m.Inbox().Path()
 	if path == "" {
 		path = inbox.DefaultPath("", m.root)
 	}
 	return filepath.Join(filepath.Dir(filepath.Dir(path)), "orchestration", strings.TrimSuffix(filepath.Base(path), ".jsonl")+".db")
 }
 
-func (m *WorkspaceManager) ResumeOrchestration() {
-	if _, err := os.Stat(m.orchestrationPath()); err == nil {
-		m.spawnBG(func(context.Context) { _, _ = m.engine() })
+func (s *OrchestrationService) resumeEngine() {
+	if s == nil || s.mgr == nil {
+		return
+	}
+	if _, err := os.Stat(s.orchestrationPath()); err == nil {
+		s.mgr.spawnBG(func(context.Context) { _, _ = s.engine() })
 	}
 }
 
-func (m *WorkspaceManager) engine() (*o.Engine, error) {
-	m.orch.mu.Lock()
-	defer m.orch.mu.Unlock()
+func (s *OrchestrationService) engine() (*o.Engine, error) {
+	if s == nil || s.mgr == nil {
+		return nil, errors.New("orchestration service unavailable")
+	}
+	m := s.mgr
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
 	if m.closed.Load() {
 		return nil, errors.New("workspace closed")
 	}
-	if m.orch.engine != nil {
-		return m.orch.engine, nil
+	if s.state.engine != nil {
+		return s.state.engine, nil
 	}
-	s, err := o.Open(m.orchestrationPath())
+	store, err := o.Open(s.orchestrationPath())
 	if err != nil {
 		return nil, err
 	}
-	if m.orch.feedbackKick == nil {
-		m.orch.feedbackKick = make(chan struct{}, 1)
+	if s.state.feedbackKick == nil {
+		s.state.feedbackKick = make(chan struct{}, 1)
 	}
-	e := o.New(s, workerRuntime{m})
-	e.SetOnChange(m.signalGroupFeedback)
-	m.orch.engine = e
+	e := o.New(store, workerRuntime{m})
+	e.SetOnChange(m.Groups().signalGroupFeedback)
+	s.state.engine = e
 	m.bgMu.Lock()
 	if m.bgClosed {
 		m.bgMu.Unlock()
-		m.orch.engine = nil
-		s.Close()
+		s.state.engine = nil
+		store.Close()
 		return nil, errors.New("workspace closed")
 	}
 	fbCtx, fbCancel := context.WithCancel(m.bgCtx)
 	fbDone := make(chan struct{})
-	m.orch.feedbackCancel = fbCancel
-	m.orch.feedbackDone = fbDone
+	s.state.feedbackCancel = fbCancel
+	s.state.feedbackDone = fbDone
 	m.bgMu.Unlock()
 	var feedbackWG sync.WaitGroup
 	feedbackWG.Add(1)
@@ -95,7 +109,7 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 		defer close(fbDone)
 		defer feedbackWG.Done()
 		defer fbCancel()
-		m.serveGroupFeedback(fbCtx, e)
+		m.Groups().serveGroupFeedback(fbCtx, e)
 	})
 	m.spawnBG(func(ctx context.Context) {
 		tick := time.NewTicker(15 * time.Second)
@@ -117,37 +131,34 @@ func (m *WorkspaceManager) engine() (*o.Engine, error) {
 	m.spawnBG(func(ctx context.Context) {
 		defer func() {
 			feedbackWG.Wait()
-			s.Close()
+			store.Close()
 		}()
 		e.Serve(ctx)
 	})
 	return e, nil
 }
 
-func (m *WorkspaceManager) Orchestrate(ctx context.Context, q o.Request) (o.Response, error) {
-	return m.Orchestration().Orchestrate(ctx, q)
-}
-
-func (m *WorkspaceManager) executeOrchestration(ctx context.Context, q o.Request) (o.Response, error) {
-	e, err := m.engine()
+func (s *OrchestrationService) executeOrchestration(ctx context.Context, q o.Request) (o.Response, error) {
+	e, err := s.engine()
 	if err != nil {
 		return o.Response{}, err
 	}
+	m := s.mgr
 	switch q.Op {
 	case "workflow.schedule", "workflow.unschedule", "workflow.list":
 		return e.Schedules(ctx, q)
 	case "run.artifacts", "run.diff", "run.integrate", "run.verify":
-		return m.runGit(ctx, e, q)
+		return s.runGit(ctx, e, q)
 	}
 	if q.Op == "worker.done" {
-		m.collectWorkerDoneEvidence(ctx, e, &q)
+		s.collectWorkerDoneEvidence(ctx, e, &q)
 	}
 	out, err := e.Execute(ctx, q)
 	if err == nil && (q.Op == "run.show" || q.Op == "run.list" || q.Op == "run.active") && len(out.Runs) > 0 {
-		m.refreshRunsVerificationStaleness(ctx, e, out.Runs, q.Op == "run.list")
+		s.refreshRunsVerificationStaleness(ctx, e, out.Runs, q.Op == "run.list")
 	}
 	if err == nil && q.Op == "worker.done" {
-		m.orch.sessions.Delete(q.Caller)
+		s.state.sessions.Delete(q.Caller)
 		if q.Status == "succeeded" {
 			if inb := m.Inbox(); inb != nil && out.RunID != "" {
 				inb.MarkRunTargetDeliveriesCompleted(out.RunID, q.Caller)
@@ -224,7 +235,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 	m.mu.RLock()
 	root := m.root
 	if r.Coordinator != "" {
-		if caller, _, e := m.resolveTargetLocked(r.Coordinator); e == nil {
+		if caller, _, e := m.mux().resolveTargetLocked(r.Coordinator); e == nil {
 			ws = caller
 			root = caller.Root
 		} else if t.Worktree == "current" || t.Worktree == "new-child" {
@@ -235,7 +246,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 		ws = m.activeWorkspaceLocked()
 	}
 	if strings.HasPrefix(t.Worktree, "existing:") {
-		ws, err = m.resolveWorkspaceTargetLocked(strings.TrimPrefix(t.Worktree, "existing:"))
+		ws, err = m.mux().resolveWorkspaceTargetLocked(strings.TrimPrefix(t.Worktree, "existing:"))
 	}
 	m.mu.RUnlock()
 	if err != nil {
@@ -275,7 +286,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 	if ctx.Err() != nil {
 		return loc, ctx.Err()
 	}
-	p, _ := m.newTabIn(ws.ID, kind, false, opts)
+	p, _ := m.Layouts().newTabIn(ws.ID, kind, false, opts)
 	if p == nil {
 		return loc, errors.New("worker tab creation failed")
 	}
@@ -302,7 +313,7 @@ func (w workerRuntime) Launch(ctx context.Context, r *o.Run, t *o.Task, bind fun
 			loc.Delivery = "unknown"
 			return loc, errors.New("worker pane closed during startup")
 		}
-		m.orch.sessions.Store(loc.Pane, managedSession{pty: sess, agent: t.Agent})
+		m.Orchestration().state.sessions.Store(loc.Pane, managedSession{pty: sess, agent: t.Agent})
 		loc.Delivery = "argv"
 	}
 	return loc, nil
@@ -315,7 +326,7 @@ func (w workerRuntime) target(uid string) (*AgentController, *terminal.Session, 
 	m := w.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, p, err := m.resolveTargetLocked(uid)
+	_, p, err := m.mux().resolveTargetLocked(uid)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -337,7 +348,7 @@ type managedSession struct {
 }
 
 func (w workerRuntime) matchesWorker(uid string, s *terminal.Session, st *ExternalAgentStatus, required bool) bool {
-	sessions := &w.m.orch.sessions
+	sessions := &w.m.Orchestration().state.sessions
 	for {
 		v, ok := sessions.Load(uid)
 		if !ok {
@@ -385,7 +396,7 @@ func (w workerRuntime) Stop(l o.Location) {
 	if a != nil {
 		a.Cancel()
 	} else if w.matchesWorker(l.Pane, s, st, true) {
-		w.m.orch.sessions.Delete(l.Pane)
+		w.m.Orchestration().state.sessions.Delete(l.Pane)
 		s.Close()
 	}
 }
@@ -407,7 +418,7 @@ func (w workerRuntime) Wake(ctx context.Context, uid, msg string) bool {
 	// Capture mutable VT state under the same lock as terminal rendering.
 	m := w.m
 	m.mu.RLock()
-	_, p, err := m.resolveTargetLocked(uid)
+	_, p, err := m.mux().resolveTargetLocked(uid)
 	if err != nil || p.ActiveTerminal() == nil {
 		m.mu.RUnlock()
 		return false
@@ -438,7 +449,7 @@ func (m *WorkspaceManager) WorkerPaneID(uid string) int {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, p, err := m.resolveTargetLocked(uid)
+	_, p, err := m.mux().resolveTargetLocked(uid)
 	if err != nil {
 		return 0
 	}

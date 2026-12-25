@@ -12,7 +12,6 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core/events"
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/core/ports"
 	"dodo/internal/core/session"
 	gitservice "dodo/internal/git"
@@ -378,8 +377,12 @@ type callbackHub struct {
 // WorkspaceManager is the single source of truth for all workspaces, panes,
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
-	orch            orchestrationState
-	groups          groupState
+	orchSvc         *OrchestrationService
+	groupSvc        *GroupService
+	muxSvc          *muxService
+	workbenchSvc    *WorkbenchDomainService
+	layoutSvc       *LayoutCommandService
+	querySvc        *WorkspaceQueryService
 	mu              sync.RWMutex
 	root            string
 	cfg             config.Config
@@ -413,15 +416,10 @@ type WorkspaceManager struct {
 	nextWSID       int
 	nextPaneID     int
 	events         *events.Bus
-	rpcRouterOnce  sync.Once
-	rpcRouter      *muxrpc.Router
 	inbox          *inbox.Store
 	inboxSvc       *InboxService
 	sessionSvc     *SessionService
 	injectCooldown time.Duration // defaults to inbox.DefaultInjectCooldown when <= 0
-
-	agentCmdPIDMu sync.Mutex
-	agentCmdPIDs  map[int]string
 
 	bgLifecycle
 	callbackHub
@@ -430,7 +428,6 @@ type WorkspaceManager struct {
 	structuralRev        atomic.Uint64
 	eventSeqGapCount     atomic.Uint64
 	eventDaemonChangeCnt atomic.Uint64
-	psCache              psCacheState
 	customTermTheme      bool
 	customTermColors     TerminalThemeColors
 }
@@ -546,6 +543,16 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 	}
 	m.termDrain = newTermDrainCoordinator(m)
 	m.structuralRev.Store(1)
+	m.groupSvc = &GroupService{
+		mgr:           m,
+		procInspector: procInspector,
+		cmdRunner:     cmdRunner,
+	}
+	m.orchSvc = newOrchestrationService(m)
+	m.muxSvc = &muxService{m: m}
+	m.workbenchSvc = &WorkbenchDomainService{m: m}
+	m.layoutSvc = &LayoutCommandService{m: m}
+	m.querySvc = &WorkspaceQueryService{mgr: m}
 	m.sessionSvc = NewSessionService(SessionServiceOptions{
 		Workbench: managerSessionWorkbench{m: m},
 		Repo:      sessRepo,

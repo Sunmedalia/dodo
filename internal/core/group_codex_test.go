@@ -53,17 +53,17 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	resp, err := m.muxGroup(t.Context(), group.Request{Op: "group.add_member", Group: g.ID, AgentID: "codex", ModelOverride: "test-model"})
+	resp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.add_member", Group: g.ID, AgentID: "codex", ModelOverride: "test-model"})
 	if err != nil || resp.Member == nil || resp.Member.PrivilegeMode != "full" {
 		t.Fatal(resp.Member, err)
 	}
 	physical, _ := filepath.EvalSymlinks(dir)
 	checkArgs(`--model test-model --sandbox danger-full-access --ask-for-approval never -c projects={"` + physical + `"={trust_level="trusted"}} --dangerously-bypass-hook-trust`)
 	mem := resp.Member
-	if _, err = m.muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "--bogus"}); err == nil {
+	if _, err = m.Groups().muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "--bogus"}); err == nil {
 		t.Fatal("accepted invalid privilege mode")
 	}
-	resp, err = m.muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "read-only", Restart: true})
+	resp, err = m.Groups().muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "read-only", Restart: true})
 	if err != nil || resp.Member == nil || resp.Member.ID != mem.ID || resp.Member.PrivilegeMode != "read-only" {
 		t.Fatal(resp.Member, err)
 	}
@@ -81,7 +81,7 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 
 func TestGroupCodexStartupAndDelivery(t *testing.T) {
 	m, e, g := groupFixture(t)
-	p, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
+	p, _ := m.Layouts().newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
 	backend := newGroupTestBackend("codex", 4242)
 	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -101,7 +101,7 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess})
 	feed("Loading hooks…\r\n› Ask Codex")
 	if d.terminalMatches(mem, sess, true) {
@@ -162,7 +162,7 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 		if !strings.Contains(sent, "BEGIN-"+dsp.ID) || strings.Contains(sent, "dodo group reply") || strings.Contains(sent, "Read full group context") || strings.Count(sent, "unique request") != turn+1 {
 			t.Fatalf("bad payload: %s", sent)
 		}
-		m.notifyGroupHookStop(p.UID, "hook finished", map[string]any{"dispatch_id": dsp.ID})
+		m.Groups().notifyGroupHookStop(p.UID, "hook finished", map[string]any{"dispatch_id": dsp.ID})
 		reply := "BEGIN-" + dsp.ID + "\r\n\r\n回答\r\n\r\nEND-" + dsp.ID
 		if turn == 0 {
 			// Mid-turn tool permission prompt: waitWhileBlocked must keep Permission status
@@ -184,9 +184,9 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 			}
 			sess.Key(uv.Key{Code: uv.KeyEnter})
 			feed("• BEGIN-" + dsp.ID + "\r\n\r\n部分回答\r\nWorking (esc to interrupt)\r\n› Ask Codex")
-			for deadline := time.Now().Add(2 * time.Second); m.GroupReplyPreview(dsp) != "部分回答"; {
+			for deadline := time.Now().Add(2 * time.Second); m.Groups().GroupReplyPreview(dsp) != "部分回答"; {
 				if time.Now().After(deadline) {
-					t.Fatalf("no live preview: %q", m.GroupReplyPreview(dsp))
+					t.Fatalf("no live preview: %q", m.Groups().GroupReplyPreview(dsp))
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -196,7 +196,7 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 			}
 			feed("• " + reply + "\r\n› Ask Codex")
 		} else {
-			m.notifyGroupHookStop(p.UID, "done", map[string]any{"last_assistant_message": reply})
+			m.Groups().notifyGroupHookStop(p.UID, "done", map[string]any{"last_assistant_message": reply})
 		}
 		select {
 		case <-done:
@@ -207,7 +207,7 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 			t.Fatalf("turn %d required another input or refresh: %q", turn, cap.Text)
 		}
 		r, err := e.Store().Round(g.ID, post.Message.Code)
-		if m.GroupReplyPreview(dsp) != "" {
+		if m.Groups().GroupReplyPreview(dsp) != "" {
 			t.Fatal("stale preview after reply")
 		}
 		if err != nil || len(r.Messages) != 2 || r.Messages[1].Body != "回答" || r.Messages[1].CaptureSource != source {
@@ -262,14 +262,14 @@ func TestGroupCodexEchoedPromptAndHookFallback(t *testing.T) {
 	}
 
 	m, _, _ := groupFixture(t)
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	ch := make(chan string, 1)
 	d.mu.Lock()
 	d.hookStopSignals[id] = ch
 	d.mu.Unlock()
 	d.setPendingGroupContextEntry("pane-1", id, "", true)
 	marked := "BEGIN-" + id + "\n\nvalid hook reply\n\nEND-" + id
-	m.notifyGroupHookStop("pane-1", marked, map[string]any{"response": "ok"})
+	m.Groups().notifyGroupHookStop("pane-1", marked, map[string]any{"response": "ok"})
 	select {
 	case got := <-ch:
 		if got != marked {
@@ -327,7 +327,7 @@ func TestGroupSelfReplyReferencedAndEmptyPrivilegeRejected(t *testing.T) {
 			break
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, followup.Message, followup.Dispatches[0], false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, followup.Message, followup.Dispatches[0], false)
 	if !strings.Contains(env, "alice first conclusion") {
 		t.Fatalf("missing directly referenced self-reply in envelope:\n%s", env)
 	}
@@ -339,14 +339,14 @@ func TestGroupSelfReplyReferencedAndEmptyPrivilegeRejected(t *testing.T) {
 	}
 
 	empty := "   "
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: alice.ID, PrivilegeMode: &empty}); err == nil {
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: alice.ID, PrivilegeMode: &empty}); err == nil {
 		t.Fatal("accepted empty privilege mode on non-Codex member")
 	}
 	codexMem, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "codex-edit", AgentID: "codex", Source: group.SourceSpawned, PrivilegeMode: "read-only"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: codexMem.ID, PrivilegeMode: &empty}); err == nil {
+	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{Group: g.ID, Member: codexMem.ID, PrivilegeMode: &empty}); err == nil {
 		t.Fatal("accepted empty privilege mode on Codex member")
 	}
 }
@@ -368,7 +368,7 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 	wsID := m.ActiveWorkspace().ID
 
 	// Spawned Codex pane.
-	codexPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	codexPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	codexBackend := newGroupTestBackend("codex", 5151)
 	codexSess, err := terminal.StartBackendWithOptions(codexBackend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -387,10 +387,10 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexPane.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", State: "idle", UpdatedAt: time.Now(), SessionID: "s-codex"})
-	m.groups.dispatcher.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
+	m.Groups().state.dispatcher.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
 
 	// Attached Claude pane (must NEVER be cleared by ClearGroup!).
-	attachedPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	attachedPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	attachedBackend := newGroupTestBackend("claude", 5252)
 	attachedSess, err := terminal.StartBackendWithOptions(attachedBackend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -406,10 +406,10 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	attachedPane.SetExternalAgent(&ExternalAgentStatus{Agent: "claude", State: "idle", UpdatedAt: time.Now(), SessionID: "s-claude"})
-	m.groups.dispatcher.bindTerminal(attachedMem.ID, groupTerminalBinding{uid: attachedPane.UID, session: attachedSess})
+	m.Groups().state.dispatcher.bindTerminal(attachedMem.ID, groupTerminalBinding{uid: attachedPane.UID, session: attachedSess})
 
 	// Spawned Native Agent pane.
-	nativePane, _ := m.newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
+	nativePane, _ := m.Layouts().newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
 	nativePane.Agent.AppendSystem("old native message")
 	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "dodo1", AgentID: config.NativeAgentID, Source: group.SourceSpawned, PaneUID: nativePane.UID}, false); err != nil {
 		t.Fatal(err)
@@ -423,7 +423,7 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 	if _, _, err := e.MarkDispatchStatus(post.Dispatches[0].ID, group.DispatchWorking, ""); err != nil {
 		t.Fatal(err)
 	}
-	resetN, err := m.ClearGroup(t.Context(), g.ID)
+	resetN, err := m.Groups().ClearGroup(t.Context(), g.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 	// Codex's /new submit must be acknowledged so terminalMatches becomes ready after the quiet settle window.
 	ready := false
 	for deadline := time.Now().Add(1 * time.Second); time.Now().Before(deadline); {
-		if m.groups.dispatcher.terminalMatches(codexMem, codexSess, true) {
+		if m.Groups().state.dispatcher.terminalMatches(codexMem, codexSess, true) {
 			ready = true
 			break
 		}
@@ -482,7 +482,7 @@ func TestGroupSessionDigestDedupAndCodeBlockCompression(t *testing.T) {
 			break
 		}
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	env1, sHash, _ := d.buildContextEnvelopeWithDigest(g, members, alice, p1.Message, p1.Dispatches[0], false)
 	if !strings.Contains(env1, "Topic: Unique topic for dedup test") {
 		t.Fatalf("expected static topic in first envelope:\n%s", env1)
@@ -531,7 +531,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
 
-	codexPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	codexPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	codexBackend := newGroupTestBackend("codex", 6161)
 	codexSess, err := terminal.StartBackendWithOptions(codexBackend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -551,7 +551,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	}
 	// SessionStart-only hook state (never fires Stop/UserPromptSubmit).
 	codexPane.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", State: "idle", UpdatedAt: time.Now(), SessionID: "s-only"})
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	d.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
 
 	// Simulate a real group submit advancing LastSubmitAt past SessionStart UpdatedAt.
@@ -571,7 +571,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 
 	// ClearGroup stops the active dispatch (releasing the cancelled submit ack)
 	// and must still deliver /new after the 400ms quiet window.
-	resetN, err := m.ClearGroup(t.Context(), g.ID)
+	resetN, err := m.Groups().ClearGroup(t.Context(), g.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +600,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	codexTab.VTMu.Unlock()
 	time.Sleep(450 * time.Millisecond)
 	d.recordSettledSession(g.ID, codexMem.ID, codexPane.UID, "static-2", "dec-2")
-	resp, err := m.muxGroup(t.Context(), group.Request{Op: "group.compact", Group: g.ID, Alias: "cx"})
+	resp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.compact", Group: g.ID, Alias: "cx"})
 	if err != nil || resp.CompactedMembers != 1 {
 		t.Fatalf("expected group.compact to compact 1 codex member, resp=%+v err=%v", resp, err)
 	}
@@ -612,7 +612,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	}
 
 	// Verify bindRestoredGroupSessions restores OwnerGroupID for spawned panes only.
-	attachedPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	attachedPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "ext-pane", AgentID: "claude", Source: group.SourceAttached, PaneUID: attachedPane.UID}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -620,18 +620,18 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	codexPane.OwnerGroupID = ""
 	attachedPane.OwnerGroupID = ""
 	m.mu.Unlock()
-	if err := m.bindRestoredGroupSessions([]*Pane{codexPane, attachedPane}); err != nil {
+	if err := m.Groups().bindRestoredGroupSessions([]*Pane{codexPane, attachedPane}); err != nil {
 		t.Fatal(err)
 	}
-	if m.GroupSessionOwnerID(codexPane.ID) != g.ID {
-		t.Fatalf("expected spawned pane OwnerGroupID restored to %q, got %q", g.ID, m.GroupSessionOwnerID(codexPane.ID))
+	if m.Groups().GroupSessionOwnerID(codexPane.ID) != g.ID {
+		t.Fatalf("expected spawned pane OwnerGroupID restored to %q, got %q", g.ID, m.Groups().GroupSessionOwnerID(codexPane.ID))
 	}
-	if m.GroupSessionOwnerID(attachedPane.ID) != "" {
-		t.Fatalf("expected attached pane OwnerGroupID to stay empty, got %q", m.GroupSessionOwnerID(attachedPane.ID))
+	if m.Groups().GroupSessionOwnerID(attachedPane.ID) != "" {
+		t.Fatalf("expected attached pane OwnerGroupID to stay empty, got %q", m.Groups().GroupSessionOwnerID(attachedPane.ID))
 	}
 
 	// Verify manual AgentController.Clear() invalidates native member digest.
-	nativePane, _ := m.newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
+	nativePane, _ := m.Layouts().newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
 	nativeMem, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "nat", AgentID: config.NativeAgentID, Source: group.SourceSpawned, PaneUID: nativePane.UID}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -684,13 +684,13 @@ func (b *echoingGroupBackend) Write(p []byte) (int, error) {
 func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	var echoWG sync.WaitGroup
 	t.Cleanup(echoWG.Wait)
 
 	// Spawned Codex pane that echoes /new with a slash menu immediately on paste
 	// (simulating real Codex redraw inside the 300ms submitDelay window).
-	codexPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	codexPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	codexTab := codexPane.ActiveTerminal()
 	codexBase := newGroupTestBackend("codex", 6101)
 	var codexSess *terminal.Session
@@ -729,7 +729,7 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 
 	// Spawned OpenCode pane with a hooked idle status that echoes /new and does
 	// NOT emit any follow-up turn-end hook after a local /new reset.
-	ocPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	ocPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	ocTab := ocPane.ActiveTerminal()
 	ocBase := newGroupTestBackend("opencode", 6102)
 	var ocSess *terminal.Session
@@ -768,7 +768,7 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	// Wait past initial 400ms quiet window before ClearGroup.
 	time.Sleep(450 * time.Millisecond)
 
-	resetN, err := m.ClearGroup(t.Context(), g.ID)
+	resetN, err := m.Groups().ClearGroup(t.Context(), g.ID)
 	if err != nil {
 		t.Fatalf("ClearGroup failed: %v", err)
 	}
@@ -805,7 +805,7 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	if ocExt == nil || ocExt.Agent != "opencode" || ocExt.State != "idle" || ocExt.SessionID != "" {
 		t.Fatalf("expected opencode status idle with cleared SessionID after ClearGroup, got %+v", ocExt)
 	}
-	sibPane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	sibPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	sibTab := sibPane.ActiveTerminal()
 	sibSess, err := terminal.StartBackendWithOptions(newGroupTestBackend("opencode", 6103), terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -864,7 +864,7 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	// Verify CompactGroupMembers on OpenCode sends /compact + \r and defers ack cleanly.
 	ocPane.SetExternalAgent(&ExternalAgentStatus{Agent: "opencode", State: "idle", UpdatedAt: time.Now(), SessionID: "s-oc"})
 	time.Sleep(450 * time.Millisecond)
-	compN, err := m.CompactGroupMembers(t.Context(), g.ID, "oc")
+	compN, err := m.Groups().CompactGroupMembers(t.Context(), g.ID, "oc")
 	if err != nil || compN != 1 {
 		t.Fatalf("expected 1 opencode member compacted, got n=%d err=%v", compN, err)
 	}
@@ -890,7 +890,7 @@ func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
 
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
-	p, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	p, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	backend := newGroupTestBackend("agy", 7373)
 	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -911,7 +911,7 @@ func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess, processID: 7373, sessionID: "s-agy"})
 
 	// Simulate manual `/model` + Enter advancing LastSubmitAt past ext.UpdatedAt.

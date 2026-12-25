@@ -27,13 +27,14 @@ func itemKindString(k ItemKind) string {
 
 // AgentTranscriptSnapshot captures a structured, immutable transcript and
 // pending-permission snapshot of the target agent pane without daemon DTOs.
-func (m *WorkspaceManager) AgentTranscriptSnapshot(target string) (appport.AgentTranscriptSnapshot, error) {
+func (mx *muxService) AgentTranscriptSnapshot(target string) (appport.AgentTranscriptSnapshot, error) {
+	m := mx.m
 	target = strings.TrimSpace(target)
 	if target == "" {
 		target = "agent"
 	}
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(target)
+	ws, p, err := mx.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
 		return appport.AgentTranscriptSnapshot{}, err

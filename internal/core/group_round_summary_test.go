@@ -39,7 +39,7 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d1Resp, err := m.muxGroup(t.Context(), group.Request{
+	d1Resp, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:    "group.decision",
 		Group: g.ID,
 		Body:  "INITIAL_DECISION use json",
@@ -54,7 +54,7 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 	}
 
 	// Invalid --supersede ref MUST fail BEFORE posting any orphan decision message.
-	if _, err := m.muxGroup(t.Context(), group.Request{
+	if _, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:            "group.decision",
 		Group:         g.ID,
 		Body:          "ORPHAN_DECISION_SHOULD_NOT_EXIST",
@@ -71,7 +71,7 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 	}
 
 	// Valid supersede returns SupersededCodes and filters group.decisions by default.
-	d2Resp, err := m.muxGroup(t.Context(), group.Request{
+	d2Resp, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:            "group.decision",
 		Group:         g.ID,
 		Body:          "UPDATED_DECISION use sqlite WAL",
@@ -81,11 +81,11 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 		t.Fatalf("valid supersede group.decision failed: resp=%+v err=%v", d2Resp, err)
 	}
 
-	activeDecs, err := m.muxGroup(t.Context(), group.Request{Op: "group.decisions", Group: g.ID})
+	activeDecs, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.decisions", Group: g.ID})
 	if err != nil || len(activeDecs.Messages) != 1 || activeDecs.Messages[0].Code != d2Resp.Message.Code {
 		t.Fatalf("expected only active decision d2, got %+v err=%v", activeDecs, err)
 	}
-	allDecs, err := m.muxGroup(t.Context(), group.Request{Op: "group.decisions", Group: g.ID, IncludeSuperseded: true})
+	allDecs, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.decisions", Group: g.ID, IncludeSuperseded: true})
 	if err != nil || len(allDecs.Messages) != 2 || allDecs.Messages[0].Code != d1Resp.Message.Code {
 		t.Fatalf("expected both decisions with IncludeSuperseded=true, got %+v err=%v", allDecs, err)
 	}
@@ -100,19 +100,19 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 	}
 
 	// Operator can read group.round_summaries.
-	sumResp, err := m.muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, Limit: 5})
+	sumResp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, Limit: 5})
 	if err != nil || !sumResp.OK || len(sumResp.RoundSummaries) != 1 || sumResp.RoundSummaries[0].SummaryText != "Round 1 concluded." {
 		t.Fatalf("operator group.round_summaries failed: %+v err=%v", sumResp, err)
 	}
 
 	// Joined member can read when not in blind dispatch.
-	memResp, err := m.muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_alice"})
+	memResp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_alice"})
 	if err != nil || len(memResp.RoundSummaries) != 1 {
 		t.Fatalf("member group.round_summaries failed: %+v err=%v", memResp, err)
 	}
 
 	// Non-member is blocked.
-	if _, err := m.muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_stranger"}); err == nil {
+	if _, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_stranger"}); err == nil {
 		t.Fatal("expected non-member to be blocked from group.round_summaries")
 	}
 
@@ -128,7 +128,7 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 	if err != nil || len(blindPost.Dispatches) != 1 {
 		t.Fatalf("blind post failed: %+v err=%v", blindPost, err)
 	}
-	if _, err := m.muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_alice"}); err == nil {
+	if _, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_alice"}); err == nil {
 		t.Fatal("expected blind independent member to be blocked from group.round_summaries")
 	}
 	if _, _, _, err := e.SettleReply(group.SettleInput{DispatchID: blindPost.Dispatches[0].ID, Body: "done"}); err != nil {
@@ -142,7 +142,7 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_alice"}); err == nil {
+	if _, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.round_summaries", Group: g.ID, CallerPaneUID: "pn_alice"}); err == nil {
 		t.Fatal("expected SkipHistory member to be blocked from group.round_summaries")
 	}
 }
@@ -150,8 +150,8 @@ func TestGroupRPCSupersedeAndRoundSummaries(t *testing.T) {
 func TestSummarizeAutoPersistEvenWhenAutoDisabled(t *testing.T) {
 	m, _, g := groupFixture(t)
 	// Connect engine to real groupDispatcher so OnGroupEvent runs.
-	e := group.NewEngine(m.groups.engine.Store(), m.groups.dispatcher)
-	m.groups.dispatcher.engine = e
+	e := group.NewEngine(m.Groups().state.engine.Store(), m.Groups().state.dispatcher)
+	m.Groups().state.dispatcher.engine = e
 
 	// AutoRoundSummary defaults to false.
 	if g.Policy.AutoRoundSummary {
@@ -167,7 +167,7 @@ func TestSummarizeAutoPersistEvenWhenAutoDisabled(t *testing.T) {
 	if _, _, _, err := det.SettleReply(group.SettleInput{DispatchID: r1.Dispatches[0].ID, Body: "auth OK"}); err != nil {
 		t.Fatal(err)
 	}
-	m.groups.dispatcher.OnGroupEvent("group.dispatch", g.ID, "alice", group.DispatchReplied, r1.Dispatches[0].ID)
+	m.Groups().state.dispatcher.OnGroupEvent("group.dispatch", g.ID, "alice", group.DispatchReplied, r1.Dispatches[0].ID)
 	time.Sleep(50 * time.Millisecond)
 	if got, err := e.Store().GetRoundSummary(g.ID, r1.Message.RoundSeq); err != nil || got != nil {
 		t.Fatalf("expected no auto summary when AutoRoundSummary=false, got %+v err=%v", got, err)
@@ -196,8 +196,8 @@ func TestSummarizeAutoPersistEvenWhenAutoDisabled(t *testing.T) {
 
 func TestAutoRoundSummaryLifecycleInjectionAndDedup(t *testing.T) {
 	m, _, g := groupFixture(t)
-	e := group.NewEngine(m.groups.engine.Store(), m.groups.dispatcher)
-	m.groups.dispatcher.engine = e
+	e := group.NewEngine(m.Groups().state.engine.Store(), m.Groups().state.dispatcher)
+	m.Groups().state.dispatcher.engine = e
 
 	pol := g.Policy
 	pol.AutoRoundSummary = true
@@ -266,7 +266,7 @@ func TestAutoRoundSummaryLifecycleInjectionAndDedup(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	m.groups.dispatcher.maybeGenerateAutoRoundSummary(g.ID, r1.Message.Code)
+	m.Groups().state.dispatcher.maybeGenerateAutoRoundSummary(g.ID, r1.Message.Code)
 	stillManual, err := e.Store().GetRoundSummary(g.ID, r1.Message.RoundSeq)
 	if err != nil || stillManual == nil || stillManual.Source != "summarize" || stillManual.SummaryText != "MANUAL_R1_SUMMARY" {
 		t.Fatalf("auto summary overwrote /summarize entry: %+v err=%v", stillManual, err)
@@ -313,7 +313,7 @@ func TestAutoRoundSummaryLifecycleInjectionAndDedup(t *testing.T) {
 		}
 	}
 
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	env1 := d.buildContextEnvelopeDetailed(g, members, alice, r3.Message, r3.Dispatches[0], false, false)
 	if !strings.Contains(env1.envelope, "<group_round_summaries>") ||
 		!strings.Contains(env1.envelope, `<round_summary round="#1" source="auto">`) ||
@@ -531,7 +531,7 @@ func TestInterleavedRoundSummaryCutoffInjection(t *testing.T) {
 		}
 	}
 
-	env := m.groups.dispatcher.buildContextEnvelopeDetailed(g, members, alice, followup.Message, followup.Dispatches[0], false, false)
+	env := m.Groups().state.dispatcher.buildContextEnvelopeDetailed(g, members, alice, followup.Message, followup.Dispatches[0], false, false)
 	if !strings.Contains(env.envelope, "<group_round_summaries>") {
 		t.Fatalf("expected <group_round_summaries> in interleaved followup envelope:\n%s", env.envelope)
 	}
@@ -555,7 +555,7 @@ func TestGroupPolicyRPCAutoRoundSummary(t *testing.T) {
 	// Update via group.policy RPC PolicyPatch with clamping > 20 -> 20.
 	auto := true
 	keepHigh := 42
-	resp, err := m.muxGroup(t.Context(), group.Request{
+	resp, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:    "group.policy",
 		Group: g.ID,
 		PolicyPatch: &group.PolicyPatch{
@@ -572,7 +572,7 @@ func TestGroupPolicyRPCAutoRoundSummary(t *testing.T) {
 
 	// Clamping <= 0 -> 2 via group.policy RPC.
 	keepZero := 0
-	resp2, err := m.muxGroup(t.Context(), group.Request{
+	resp2, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:    "group.policy",
 		Group: g.ID,
 		PolicyPatch: &group.PolicyPatch{

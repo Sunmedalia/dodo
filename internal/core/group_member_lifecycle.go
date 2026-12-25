@@ -15,8 +15,8 @@ import (
 
 // ReopenGroupMember launches a fresh pane for an offline group member using its
 // saved configuration (agent, provider/model, reasoning effort, worktree mode).
-func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.Member{}, err
 	}
@@ -57,7 +57,7 @@ func (m *WorkspaceManager) ReopenGroupMember(ctx context.Context, groupRef, memb
 		delete(disp.reopening, mem.ID)
 		disp.mu.Unlock()
 	}()
-	return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
+	return s.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
 }
 
 func sameLocalPath(a, b string) bool {
@@ -75,7 +75,8 @@ func sameLocalPath(a, b string) bool {
 }
 
 // reopenGroupMemberHeld reopens memberID while caller already holds disp.reopening[memberID].
-func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, disp *groupDispatcher, groupID, memberID string, forceHidden *bool) (group.Member, error) {
+func (s *GroupService) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, disp *groupDispatcher, groupID, memberID string, forceHidden *bool) (group.Member, error) {
+	m := s.mgr
 	g, err := eng.Store().GetGroup(groupID)
 	if err != nil {
 		return group.Member{}, err
@@ -100,7 +101,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 		return group.Member{}, group.ErrMemberNotFound
 	}
 
-	enriched := m.enrichMembers(g.ID, []group.Member{mem})[0]
+	enriched := s.enrichMembers(g.ID, []group.Member{mem})[0]
 	if enriched.Status != "offline" && enriched.PaneRef != "" {
 		return enriched, nil
 	}
@@ -108,7 +109,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	oldPaneID := 0
 	if mem.PaneUID != "" {
 		m.mu.RLock()
-		if _, p, rerr := m.resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil && p.Kind == PaneTerminal && mem.Source == group.SourceSpawned {
+		if _, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil && p.Kind == PaneTerminal && mem.Source == group.SourceSpawned {
 			t := p.ActiveTerminal()
 			if t == nil || t.IsExited() || t.ActiveSession() == nil {
 				oldPaneID = p.ID
@@ -131,7 +132,7 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	if forceHidden != nil {
 		managedHidden = *forceHidden
 	}
-	targetPane, wsUID, binding, err := m.spawnGroupMemberPane(ctx, groupSpawnSpec{
+	targetPane, wsUID, binding, err := s.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
 		memberID:         mem.ID,
 		alias:            mem.Alias,
@@ -189,11 +190,11 @@ func (m *WorkspaceManager) reopenGroupMemberHeld(ctx context.Context, eng *group
 	if binding != nil {
 		disp.bindTerminal(updated.ID, *binding)
 	}
-	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.CanClosePane(oldPaneID) {
+	if oldPaneID > 0 && oldPaneID != targetPane.ID && m.Queries().CanClosePane(oldPaneID) {
 		_ = m.ClosePane(oldPaneID)
 	}
-	m.publishGroupEvent("group.member", g.ID, updated.Alias, "reopened", updated.AgentID)
-	result := m.enrichMembers(g.ID, []group.Member{updated})[0]
+	s.publishGroupEvent("group.member", g.ID, updated.Alias, "reopened", updated.AgentID)
+	result := s.enrichMembers(g.ID, []group.Member{updated})[0]
 	result.SessionResumed = resumed
 	return result, nil
 }
@@ -239,11 +240,11 @@ func selectGroupMembers(members []group.Member, targets []string) ([]group.Membe
 
 // WakeGroupMembers reopens offline group members concurrently (bounded worker pool).
 // When aliases is empty, all offline members are targeted.
-func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error) {
+func (s *GroupService) WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return group.WakeResult{}, err
 	}
-	eng, disp, err := m.groupEngine()
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.WakeResult{}, err
 	}
@@ -262,7 +263,7 @@ func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string
 	if err != nil {
 		return group.WakeResult{}, err
 	}
-	selected = m.enrichMembers(g.ID, selected)
+	selected = s.enrichMembers(g.ID, selected)
 
 	res := group.WakeResult{GroupID: g.ID}
 	var offline []group.Member
@@ -317,7 +318,7 @@ func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string
 						delete(disp.reopening, mem.ID)
 						disp.mu.Unlock()
 					}()
-					return m.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
+					return s.reopenGroupMemberHeld(ctx, eng, disp, g.ID, mem.ID, forceHidden)
 				}()
 				if rerr != nil {
 					outcomes[idx] = wakeOutcome{err: rerr}
@@ -347,29 +348,30 @@ func (m *WorkspaceManager) WakeGroupMembers(ctx context.Context, groupRef string
 		}
 	}
 	if len(res.Woken) > 0 {
-		m.publishGroupEvent("group.updated", g.ID, "", "woke", fmt.Sprintf("%d", len(res.Woken)))
+		s.publishGroupEvent("group.updated", g.ID, "", "woke", fmt.Sprintf("%d", len(res.Woken)))
 	}
 	return res, nil
 }
 
 // RemoveGroupMember removes alias from groupRef, cancels active dispatches,
 // and closes the backing pane ONLY when source=="spawned" and closePane==true.
-func (m *WorkspaceManager) RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error) {
-	return m.removeGroupMember(groupRef, alias, "", closePane)
+func (s *GroupService) RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error) {
+	return s.removeGroupMember(groupRef, alias, "", closePane)
 }
 
-func (m *WorkspaceManager) RemoveGroupMemberByID(groupRef, id string, closePane bool) (group.Member, error) {
+func (s *GroupService) RemoveGroupMemberByID(groupRef, id string, closePane bool) (group.Member, error) {
 	if id == "" {
 		return group.Member{}, group.ErrMemberNotFound
 	}
-	return m.removeGroupMember(groupRef, "", id, closePane)
+	return s.removeGroupMember(groupRef, "", id, closePane)
 }
 
-func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePane bool) (group.Member, error) {
-	eng, disp, err := m.groupEngine()
+func (s *GroupService) removeGroupMember(groupRef, alias, id string, closePane bool) (group.Member, error) {
+	eng, disp, err := s.groupEngine()
 	if err != nil {
 		return group.Member{}, err
 	}
+	m := s.mgr
 	var stopped group.StopResult
 	if id != "" {
 		stopped, err = eng.RemoveMemberByID(groupRef, id)
@@ -385,7 +387,7 @@ func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePa
 	if mem.Source == group.SourceSpawned && mem.PaneUID != "" {
 		if closePane {
 			m.mu.RLock()
-			_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+			_, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID)
 			paneID := 0
 			if rerr == nil && p != nil {
 				paneID = p.ID
@@ -396,7 +398,7 @@ func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePa
 			}
 		} else {
 			m.mu.Lock()
-			if _, p, rerr := m.resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil && p.OwnerGroupID == mem.GroupID {
+			if _, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID); rerr == nil && p != nil && p.OwnerGroupID == mem.GroupID {
 				p.OwnerGroupID = ""
 			}
 			m.mu.Unlock()
@@ -404,13 +406,163 @@ func (m *WorkspaceManager) removeGroupMember(groupRef, alias, id string, closePa
 	}
 	if !closePane && mem.PaneUID != "" {
 		m.mu.RLock()
-		_, p, rerr := m.resolveTargetLocked(mem.PaneUID)
+		_, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID)
 		m.mu.RUnlock()
 		if rerr == nil && p != nil {
 			syncNativeGroupToolScope(eng.Store(), p)
 		}
 	}
 	disp.clearMemberSession(mem.ID)
-	m.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "removed", mem.AgentID)
+	s.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "removed", mem.AgentID)
 	return mem, nil
+}
+
+// HideGroupSession keeps the member's pane alive, including when it is the
+// only visible pane of its tab. Never migrate a PTY between workspaces.
+func (s *GroupService) HideGroupSession(id int, groupID string) error {
+	if s == nil || s.mgr == nil {
+		return errGroupServiceUnavailable
+	}
+	m := s.mgr
+	var groupTitle string
+	s.state.mu.Lock()
+	eng := s.state.engine
+	s.state.mu.Unlock()
+	if eng != nil && groupID != "" {
+		if g, gerr := eng.Store().GetGroup(groupID); gerr == nil && g.Name != "" {
+			groupTitle = "#" + g.Name
+		}
+	}
+	m.mu.Lock()
+	ws, p, err := m.mux().findPaneByIDLocked(id)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	tab := p.tab
+	if groupID == "" || tab == nil || (p.Kind != PaneTerminal && p.Kind != PaneAgent) {
+		m.mu.Unlock()
+		return fmt.Errorf("not a group session")
+	}
+	if tab.hiddenIndex(id) >= 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	if tab.Layout.FindLeaf(id) == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("session is not in the layout")
+	}
+	if len(tab.Layout.LeafIDs()) > 1 {
+		err = m.Layouts().hidePaneLocked(p)
+		if err == nil {
+			if idx := tab.hiddenIndex(id); idx >= 0 {
+				tab.Hidden[idx].GroupManaged = true
+			}
+		}
+	} else {
+		// Fold an otherwise empty tab into the group's tab. Keep unrelated
+		// background panes in their original tab if there are any.
+		dest := tab
+		if len(tab.Hidden) == 0 {
+			for _, other := range ws.tabs {
+				if other == tab {
+					continue
+				}
+				for _, pid := range other.allPaneIDs() {
+					if g := ws.Panes[pid]; g != nil && g.Kind == PaneGroup && g.GroupID == groupID {
+						dest = other
+						break
+					}
+				}
+				if dest != tab {
+					break
+				}
+			}
+		}
+		if dest != tab {
+			for i, t := range ws.tabs {
+				if t == tab {
+					ws.tabs = append(ws.tabs[:i], ws.tabs[i+1:]...)
+					break
+				}
+			}
+			if ws.WorkspaceTab == tab {
+				ws.WorkspaceTab = dest
+			}
+			p.tab = dest
+		} else {
+			// An isolated worktree may have no other tab to return to.
+			g := m.newPaneWithOptsLocked(ws, tab, PaneGroup, terminalSpawnOpts{})
+			g.GroupID = groupID
+			g.CustomTitle = groupTitle
+			tab.Layout = &LayoutNode{PaneID: g.ID}
+			tab.ActivePaneID = g.ID
+			tab.ZoomedPaneID = 0
+		}
+		p.Rect = Rect{}
+		dest.Hidden = append(dest.Hidden, &HiddenPane{PaneID: id, Kind: p.Kind, GroupManaged: true, Axis: SplitHorizontal, Ratio: 0.5})
+	}
+	m.mu.Unlock()
+	if err == nil {
+		m.emitChange()
+	}
+	return err
+}
+
+// HideGroupSessions hides all visible online member panes (or the specified aliases)
+// into the background while keeping their sessions alive.
+func (s *GroupService) HideGroupSessions(groupRef string, aliases []string) (group.HideResult, error) {
+	eng, _, err := s.groupEngine()
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	g, err := eng.Store().GetGroup(groupRef)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	members, err := eng.Store().ListMembers(g.ID)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	selected, err := selectGroupMembers(members, aliases)
+	if err != nil {
+		return group.HideResult{}, err
+	}
+	selected = s.enrichMembers(g.ID, selected)
+
+	res := group.HideResult{GroupID: g.ID}
+	seenPane := make(map[int]bool, len(selected))
+	for _, mem := range selected {
+		if mem.Status == "offline" || mem.PaneRef == "" || mem.PaneUID == "" {
+			res.Offline++
+			continue
+		}
+		if mem.Hidden {
+			res.AlreadyHidden++
+			continue
+		}
+		paneID := s.mgr.WorkerPaneID(mem.PaneUID)
+		if paneID <= 0 {
+			res.Offline++
+			continue
+		}
+		if seenPane[paneID] {
+			res.AlreadyHidden++
+			continue
+		}
+		seenPane[paneID] = true
+		if herr := s.HideGroupSession(paneID, g.ID); herr != nil {
+			res.Failed = append(res.Failed, group.WakeMemberFailure{
+				MemberID: mem.ID,
+				Alias:    mem.Alias,
+				Error:    herr.Error(),
+			})
+			continue
+		}
+		res.Hidden = append(res.Hidden, mem.Alias)
+	}
+	if len(res.Hidden) > 0 {
+		s.publishGroupEvent("group.updated", g.ID, "", "hidden", fmt.Sprintf("%d", len(res.Hidden)))
+	}
+	return res, nil
 }

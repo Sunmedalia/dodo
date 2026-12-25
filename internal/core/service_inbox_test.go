@@ -408,7 +408,7 @@ func TestInboxServiceParityWithWorkspaceManager(t *testing.T) {
 
 	// Native tool ack through WorkspaceManager delegates to the exact same InboxService.
 	ws := mgr.ActiveWorkspace()
-	if _, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, ws.ActivePaneID, "dodo", tools.InboxRequest{
+	if _, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, ws.ActivePaneID, "dodo", tools.InboxRequest{
 		Action:    "ack",
 		MessageID: resp.Message.ID,
 	}); err != nil {

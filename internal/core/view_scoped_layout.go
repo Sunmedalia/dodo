@@ -9,9 +9,13 @@ import (
 )
 
 // ApplyLayoutPresetIn rearranges visible panes in (wsID, tabID).
-func (m *WorkspaceManager) ApplyLayoutPresetIn(wsID, tabID int, preset LayoutPreset) error {
+func (s *LayoutCommandService) ApplyLayoutPresetIn(wsID, tabID int, preset LayoutPreset) error {
+	if s == nil || s.m == nil {
+		return errLayoutUnavailable
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return fmt.Errorf("no active workspace")
@@ -38,9 +42,13 @@ func (m *WorkspaceManager) ApplyLayoutPresetIn(wsID, tabID int, preset LayoutPre
 }
 
 // BalanceLayoutIn equalizes split ratios across (wsID, tabID)'s BSP tree.
-func (m *WorkspaceManager) BalanceLayoutIn(wsID, tabID int) bool {
+func (s *LayoutCommandService) BalanceLayoutIn(wsID, tabID int) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil || tab.Layout == nil {
 		m.mu.Unlock()
 		return false
@@ -53,9 +61,13 @@ func (m *WorkspaceManager) BalanceLayoutIn(wsID, tabID int) bool {
 }
 
 // SwapActivePaneCycleIn swaps the active pane of (wsID, tabID) with its neighbor.
-func (m *WorkspaceManager) SwapActivePaneCycleIn(wsID, tabID int, delta int) bool {
+func (s *LayoutCommandService) SwapActivePaneCycleIn(wsID, tabID int, delta int) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.RLock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.RUnlock()
 		return false
@@ -75,13 +87,17 @@ func (m *WorkspaceManager) SwapActivePaneCycleIn(wsID, tabID int, delta int) boo
 	otherIdx := ((idx+delta)%len(ids) + len(ids)) % len(ids)
 	aID, bID := ids[idx], ids[otherIdx]
 	m.mu.RUnlock()
-	return m.SwapPanes(aID, bID) == nil
+	return s.SwapPanes(aID, bID) == nil
 }
 
 // ToggleSyncInputIn toggles synchronized terminal input broadcasting on (wsID, tabID).
-func (m *WorkspaceManager) ToggleSyncInputIn(wsID, tabID int) bool {
+func (s *LayoutCommandService) ToggleSyncInputIn(wsID, tabID int) bool {
+	if s == nil || s.m == nil {
+		return false
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil || tab == nil {
 		m.mu.Unlock()
 		return false
@@ -96,7 +112,7 @@ func (m *WorkspaceManager) ToggleSyncInputIn(wsID, tabID int) bool {
 // RenameWorkspaceTabIn sets (wsID, tabID)'s custom title.
 func (m *WorkspaceManager) RenameWorkspaceTabIn(wsID, tabID int, title string) {
 	m.mu.Lock()
-	ws, tab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, tab := m.Layouts().resolveWorkspaceTabLocked(wsID, tabID)
 	if ws != nil && tab != nil {
 		tab.Title = strings.TrimSpace(title)
 	}
@@ -110,7 +126,7 @@ func (m *WorkspaceManager) RenameWorkspaceTabIn(wsID, tabID int, title string) {
 // false (independent multi-client mode), ws.WorkspaceTab is left unchanged so
 // other clients viewing wsID are not disrupted.
 func (m *WorkspaceManager) NewWorkspaceTabIn(wsID int, kind PaneKind, activateGlobal bool) (*Pane, int) {
-	return m.newTabIn(wsID, kind, activateGlobal, terminalSpawnOpts{})
+	return m.Layouts().newTabIn(wsID, kind, activateGlobal, terminalSpawnOpts{})
 }
 
 // NewProgramTabIn starts a resolved executable directly, without injecting
@@ -119,15 +135,19 @@ func (m *WorkspaceManager) NewProgramTabIn(wsID int, path, title string, activat
 	if !filepath.IsAbs(path) {
 		return nil, 0
 	}
-	return m.newTabIn(wsID, PaneTerminal, activateGlobal, terminalSpawnOpts{program: path, Title: title})
+	return m.Layouts().newTabIn(wsID, PaneTerminal, activateGlobal, terminalSpawnOpts{program: path, Title: title})
 }
 
-func (m *WorkspaceManager) newTabIn(wsID int, kind PaneKind, activateGlobal bool, opts terminalSpawnOpts) (*Pane, int) {
+func (s *LayoutCommandService) newTabIn(wsID int, kind PaneKind, activateGlobal bool, opts terminalSpawnOpts) (*Pane, int) {
+	if s == nil || s.m == nil {
+		return nil, 0
+	}
 	if kind == "" {
 		kind = PaneAgent
 	}
+	m := s.m
 	m.mu.Lock()
-	ws, _ := m.resolveWorkspaceTabLocked(wsID, 0)
+	ws, _ := s.resolveWorkspaceTabLocked(wsID, 0)
 	if ws == nil {
 		m.mu.Unlock()
 		return nil, 0
@@ -150,9 +170,13 @@ func (m *WorkspaceManager) newTabIn(wsID int, kind PaneKind, activateGlobal bool
 
 // BreakPaneIn moves paneID into a new tab of its workspace; when activateGlobal
 // is false, global m.activeWSID and ws.WorkspaceTab are left untouched.
-func (m *WorkspaceManager) BreakPaneIn(paneID int, tabTitle string, activateGlobal bool) (*WorkspaceTab, error) {
+func (s *LayoutCommandService) BreakPaneIn(paneID int, tabTitle string, activateGlobal bool) (*WorkspaceTab, error) {
+	if s == nil || s.m == nil {
+		return nil, errLayoutUnavailable
+	}
+	m := s.m
 	m.mu.Lock()
-	ws, p, err := m.findPaneByIDLocked(paneID)
+	ws, p, err := m.mux().findPaneByIDLocked(paneID)
 	if err != nil {
 		m.mu.Unlock()
 		return nil, err
@@ -211,17 +235,21 @@ func (m *WorkspaceManager) BreakPaneIn(paneID int, tabTitle string, activateGlob
 // JoinPaneIn moves srcPaneID into dstPaneID's tab and returns dstTabID. When
 // activateGlobal is false, global m.activeWSID and wsDst.WorkspaceTab are left
 // unchanged (unless srcTab became empty and was removed while active globally).
-func (m *WorkspaceManager) JoinPaneIn(srcPaneID, dstPaneID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+func (s *LayoutCommandService) JoinPaneIn(srcPaneID, dstPaneID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+	if s == nil || s.m == nil {
+		return 0, errLayoutUnavailable
+	}
 	if srcPaneID == dstPaneID {
 		return 0, fmt.Errorf("cannot join a pane with itself")
 	}
+	m := s.m
 	m.mu.Lock()
-	wsSrc, pSrc, err := m.findPaneByIDLocked(srcPaneID)
+	wsSrc, pSrc, err := m.mux().findPaneByIDLocked(srcPaneID)
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
 	}
-	wsDst, pDst, err := m.findPaneByIDLocked(dstPaneID)
+	wsDst, pDst, err := m.mux().findPaneByIDLocked(dstPaneID)
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
@@ -240,7 +268,7 @@ func (m *WorkspaceManager) JoinPaneIn(srcPaneID, dstPaneID int, axis SplitAxis, 
 		m.mu.Unlock()
 		return 0, fmt.Errorf("source and destination are in the same single-pane tab")
 	}
-	m.ensureVisibleLocked(pDst)
+	s.ensureVisibleLocked(pDst)
 
 	emptySrcTab := false
 	if hi := srcTab.hiddenIndex(pSrc.ID); hi >= 0 {
@@ -310,14 +338,18 @@ func (m *WorkspaceManager) JoinPaneIn(srcPaneID, dstPaneID int, axis SplitAxis, 
 
 // MovePaneToRootSplitIn moves srcPaneID (from the same tab or another tab in
 // the same workspace) to wrap the root layout of (dstWSID, dstTabID) along axis.
-func (m *WorkspaceManager) MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+func (s *LayoutCommandService) MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+	if s == nil || s.m == nil {
+		return 0, errLayoutUnavailable
+	}
+	m := s.m
 	m.mu.Lock()
-	wsSrc, pSrc, err := m.findPaneByIDLocked(srcPaneID)
+	wsSrc, pSrc, err := m.mux().findPaneByIDLocked(srcPaneID)
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
 	}
-	wsDst, dstTab := m.resolveWorkspaceTabLocked(dstWSID, dstTabID)
+	wsDst, dstTab := s.resolveWorkspaceTabLocked(dstWSID, dstTabID)
 	if wsDst == nil || dstTab == nil || dstTab.Layout == nil {
 		m.mu.Unlock()
 		return 0, fmt.Errorf("destination tab not found")
@@ -406,7 +438,11 @@ func (m *WorkspaceManager) MovePaneToRootSplitIn(srcPaneID, dstWSID, dstTabID in
 // MergeTabIntoPaneIn merges all panes and layout structure of srcTabID into
 // dstTabID within wsID, splitting dstPaneID (or wrapping dstTab's root when
 // dstPaneID == 0), then removes srcTabID from the workspace.
-func (m *WorkspaceManager) MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+func (s *LayoutCommandService) MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneID int, axis SplitAxis, ratio float64, before bool, activateGlobal bool) (int, error) {
+	if s == nil || s.m == nil {
+		return 0, errLayoutUnavailable
+	}
+	m := s.m
 	if srcTabID <= 0 || dstTabID <= 0 {
 		return 0, fmt.Errorf("source and destination tabs are required")
 	}
@@ -454,7 +490,7 @@ func (m *WorkspaceManager) MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneI
 			m.mu.Unlock()
 			return 0, fmt.Errorf("target pane p%d not found in destination tab", dstPaneID)
 		}
-		m.ensureVisibleLocked(pDst)
+		s.ensureVisibleLocked(pDst)
 		if dstTab.Layout.FindLeaf(dstPaneID) == nil {
 			m.mu.Unlock()
 			return 0, fmt.Errorf("target pane p%d not found in layout", dstPaneID)
@@ -516,21 +552,25 @@ func (m *WorkspaceManager) MergeTabIntoPaneIn(wsID, srcTabID, dstTabID, dstPaneI
 // FocusOrOpenTabWithKindIn focuses an existing pane of kind in wsID (starting
 // at tabID) or opens a new tab, returning (pane, targetTabID, prevTabID, openedNew).
 func (m *WorkspaceManager) FocusOrOpenTabWithKindIn(wsID, tabID int, kind PaneKind, activateGlobal bool) (pane *Pane, targetTabID int, prevTabID int, openedNewTab bool) {
-	return m.focusOrOpenTab(wsID, tabID, kind, "", activateGlobal)
+	return m.Layouts().focusOrOpenTab(wsID, tabID, kind, "", activateGlobal)
 }
 
 // FocusOrOpenGroupIn reuses only a tab bound to the requested group.
 // An empty group ID (Alt+G) still prefers the current group.
 func (m *WorkspaceManager) FocusOrOpenGroupIn(wsID, tabID int, groupID string, activateGlobal bool) (*Pane, int, int, bool) {
-	return m.focusOrOpenTab(wsID, tabID, PaneGroup, groupID, activateGlobal)
+	return m.Layouts().focusOrOpenTab(wsID, tabID, PaneGroup, groupID, activateGlobal)
 }
 
-func (m *WorkspaceManager) focusOrOpenTab(wsID, tabID int, kind PaneKind, groupID string, activateGlobal bool) (*Pane, int, int, bool) {
+func (s *LayoutCommandService) focusOrOpenTab(wsID, tabID int, kind PaneKind, groupID string, activateGlobal bool) (*Pane, int, int, bool) {
+	if s == nil || s.m == nil {
+		return nil, 0, 0, false
+	}
 	if kind == "" {
 		kind = PaneAgent
 	}
+	m := s.m
 	m.mu.Lock()
-	ws, curTab := m.resolveWorkspaceTabLocked(wsID, tabID)
+	ws, curTab := s.resolveWorkspaceTabLocked(wsID, tabID)
 	if ws == nil {
 		m.mu.Unlock()
 		return nil, 0, 0, false
@@ -554,7 +594,7 @@ func (m *WorkspaceManager) focusOrOpenTab(wsID, tabID int, kind PaneKind, groupI
 				continue
 			}
 			if p := ws.Panes[h.PaneID]; p != nil && p.Kind == kind && (groupID == "" || p.GroupID == groupID) {
-				m.ensureVisibleLocked(p)
+				s.ensureVisibleLocked(p)
 				return p
 			}
 		}

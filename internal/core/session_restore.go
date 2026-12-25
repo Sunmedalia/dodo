@@ -36,16 +36,9 @@ func (m *WorkspaceManager) SetSessionPausedHandler(fn func()) {
 	m.cbMu.Unlock()
 }
 
-// RestoreWorkbenchSnapshot reconstructs workspaces, tabs, BSP splits, hidden
-// panels (preserving in-place sibling restoration), terminal CWDs/sub-tabs,
-// open files, and Agent sessions. Arbitrary shell Cmd fields are intentionally
-// never auto-executed during session resurrection for safety.
-func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap session.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
-	return m.RestoreWorkbenchSnapshotWithOptions(ctx, snap, RestoreOptions{})
-}
-
 // RestoreWorkbenchSnapshotWithOptions reconstructs the workbench snapshot using opts.
-func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
+func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
+	m := w.m
 	if len(snap.Workspaces) == 0 {
 		return nil, fmt.Errorf("snapshot has no workspaces")
 	}
@@ -453,7 +446,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 
 	// Bind before asynchronous replay so Clear and the first new turn both
 	// update the group member's saved session.
-	if err := m.bindRestoredGroupSessions(agentPanes); err != nil {
+	if err := m.Groups().bindRestoredGroupSessions(agentPanes); err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("restore group memory: %v", err))
 	}
 
@@ -638,7 +631,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		runSlowTasks(ctx, true)
 	}
 
-	m.recordRestoredWorkerVerification(ctx, &res.Report)
+	w.recordRestoredWorkerVerification(ctx, &res.Report)
 
 	m.cbMu.RLock()
 	restored := m.onSessionRestored
@@ -650,18 +643,20 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	return res, nil
 }
 
-func (m *WorkspaceManager) recordRestoredWorkerVerification(ctx context.Context, report *RestoreReport) {
+func (w managerSessionWorkbench) recordRestoredWorkerVerification(ctx context.Context, report *RestoreReport) {
+	m := w.m
 	if m == nil || report == nil {
 		return
 	}
-	m.orch.mu.Lock()
-	eng := m.orch.engine
-	m.orch.mu.Unlock()
+	orch := m.Orchestration()
+	orch.state.mu.Lock()
+	eng := orch.state.engine
+	orch.state.mu.Unlock()
 	var out o.Response
 	var err error
 	if eng != nil {
 		out, err = eng.Do(ctx, o.Request{Op: "run.active"})
-	} else if path := m.orchestrationPath(); path != "" {
+	} else if path := orch.orchestrationPath(); path != "" {
 		if _, statErr := os.Stat(path); statErr == nil {
 			if st, openErr := o.OpenReadOnly(path); openErr == nil {
 				defer st.Close()
@@ -700,7 +695,8 @@ func (m *WorkspaceManager) recordRestoredWorkerVerification(ctx context.Context,
 // RetryFailedRestoreItems re-attempts every retryable failed item in report
 // (such as reopened file previews or agent session resumes) and returns an
 // updated RestoreReport.
-func (m *WorkspaceManager) RetryFailedRestoreItems(ctx context.Context, report *RestoreReport) RestoreReport {
+func (w managerSessionWorkbench) RetryFailedRestoreItems(ctx context.Context, report *RestoreReport) RestoreReport {
+	m := w.m
 	var updated RestoreReport
 	if report == nil {
 		return updated

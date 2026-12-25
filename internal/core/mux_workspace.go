@@ -12,7 +12,8 @@ import (
 
 // Resolve only registered agent IDs on the daemon host without holding m.mu.
 // Never treat the ID as shell input.
-func (m *WorkspaceManager) resolveHookedProgram(root string, extraPaths []string, agent string, kind PaneKind, opts *terminalSpawnOpts) error {
+func (mx *muxService) resolveHookedProgram(root string, extraPaths []string, agent string, kind PaneKind, opts *terminalSpawnOpts) error {
+	m := mx.m
 	if agent == "" {
 		return nil
 	}
@@ -42,7 +43,8 @@ func (m *WorkspaceManager) resolveHookedProgram(root string, extraPaths []string
 
 // --- New Workspace / Kill Workspace ---
 
-func (m *WorkspaceManager) NewWorkspaceDomain(ctx context.Context, req muxrpc.NewWorkspaceRequest) (muxrpc.WorkspaceInfo, error) {
+func (mx *muxService) NewWorkspaceDomain(ctx context.Context, req muxrpc.NewWorkspaceRequest) (muxrpc.WorkspaceInfo, error) {
+	m := mx.m
 	kind := PaneAgent
 	if req.Kind != "" {
 		k, ok := NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
@@ -86,15 +88,16 @@ func (m *WorkspaceManager) NewWorkspaceDomain(ctx context.Context, req muxrpc.Ne
 		}
 	}
 	m.mu.RLock()
-	wi, tasks := m.wsInfoWithInspectLocked(ws)
+	wi, tasks := mx.wsInfoWithInspectLocked(ws)
 	m.mu.RUnlock()
 	applyInspectTasks([]*muxrpc.WorkspaceInfo{&wi}, tasks)
 	return wi, nil
 }
 
-func (m *WorkspaceManager) KillWorkspaceDomain(ctx context.Context, req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) KillWorkspaceDomain(ctx context.Context, req muxrpc.TargetRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Target)
+	ws := mx.findWorkspaceByTargetLocked(req.Target)
 	if ws == nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, notFoundControl("workspace not found")
@@ -131,7 +134,8 @@ func (m *WorkspaceManager) KillWorkspaceDomain(ctx context.Context, req muxrpc.T
 
 // --- Tabs (3-Tier Model Parity) ---
 
-func (m *WorkspaceManager) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTabResult, error) {
+func (mx *muxService) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTabResult, error) {
+	m := mx.m
 	kind := PaneAgent
 	if req.Agent != "" {
 		kind = PaneTerminal
@@ -146,7 +150,7 @@ func (m *WorkspaceManager) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTab
 	var opts terminalSpawnOpts
 	if req.Agent != "" {
 		m.mu.RLock()
-		ws := m.findWorkspaceByTargetLocked(req.Workspace)
+		ws := mx.findWorkspaceByTargetLocked(req.Workspace)
 		if ws == nil {
 			m.mu.RUnlock()
 			return muxrpc.NewTabResult{}, notFoundControl("workspace not found")
@@ -154,12 +158,12 @@ func (m *WorkspaceManager) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTab
 		root := ws.Root
 		extraPaths := append([]string(nil), m.cfg.ExtraPaths...)
 		m.mu.RUnlock()
-		if err := m.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
+		if err := mx.resolveHookedProgram(root, extraPaths, req.Agent, kind, &opts); err != nil {
 			return muxrpc.NewTabResult{}, err
 		}
 	}
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	ws := mx.findWorkspaceByTargetLocked(req.Workspace)
 	if ws == nil {
 		m.mu.Unlock()
 		return muxrpc.NewTabResult{}, notFoundControl("workspace not found")
@@ -173,7 +177,7 @@ func (m *WorkspaceManager) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTab
 	if req.Focus != nil && !*req.Focus && prevTab != nil {
 		ws.WorkspaceTab = prevTab
 	}
-	paneInfo, meta := m.paneInfoLocked(ws, p)
+	paneInfo, meta := mx.paneInfoLocked(ws, p)
 	tabIdx := len(ws.tabs)
 	tabInfo := muxrpc.TabInfo{
 		Ref:           TabRef(ws.ID, tab.ID),
@@ -203,22 +207,24 @@ func (m *WorkspaceManager) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTab
 	return muxrpc.NewTabResult{Tab: tabInfo, Pane: paneInfo}, nil
 }
 
-func (m *WorkspaceManager) ListTabsDomain(req muxrpc.ListTabsRequest) (muxrpc.ListTabsResult, error) {
+func (mx *muxService) ListTabsDomain(req muxrpc.ListTabsRequest) (muxrpc.ListTabsResult, error) {
+	m := mx.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	ws := m.findWorkspaceByTargetLocked(req.Workspace)
+	ws := mx.findWorkspaceByTargetLocked(req.Workspace)
 	if ws == nil {
 		return muxrpc.ListTabsResult{}, notFoundControl("workspace not found")
 	}
 	return muxrpc.ListTabsResult{
 		WorkspaceID: ws.ID,
-		Tabs:        m.wsTabsInfoLocked(ws),
+		Tabs:        mx.wsTabsInfoLocked(ws),
 	}, nil
 }
 
-func (m *WorkspaceManager) SwitchTabDomain(req muxrpc.SwitchTabRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) SwitchTabDomain(req muxrpc.SwitchTabRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	m.mu.Lock()
-	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
+	ws, tab, err := mx.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -244,9 +250,10 @@ func (m *WorkspaceManager) SwitchTabDomain(req muxrpc.SwitchTabRequest) (muxrpc.
 	}, nil
 }
 
-func (m *WorkspaceManager) RenameTabDomain(req muxrpc.RenameRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) RenameTabDomain(req muxrpc.RenameRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	m.mu.Lock()
-	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
+	ws, tab, err := mx.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -264,9 +271,10 @@ func (m *WorkspaceManager) RenameTabDomain(req muxrpc.RenameRequest) (muxrpc.OKR
 	}, nil
 }
 
-func (m *WorkspaceManager) KillTabDomain(req muxrpc.KillTabRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) KillTabDomain(req muxrpc.KillTabRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	m.mu.Lock()
-	ws, tab, err := m.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
+	ws, tab, err := mx.resolveWorkspaceAndTabLocked(req.Workspace, req.Tab)
 	if err != nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, err
@@ -295,13 +303,14 @@ func (m *WorkspaceManager) KillTabDomain(req muxrpc.KillTabRequest) (muxrpc.OKRe
 
 // --- Rename Workspace ---
 
-func (m *WorkspaceManager) RenameWorkspaceDomain(req muxrpc.RenameRequest) (muxrpc.OKResult, error) {
+func (mx *muxService) RenameWorkspaceDomain(req muxrpc.RenameRequest) (muxrpc.OKResult, error) {
+	m := mx.m
 	target := req.Workspace
 	if target == "" {
 		target = req.Target
 	}
 	m.mu.Lock()
-	ws := m.findWorkspaceByTargetLocked(target)
+	ws := mx.findWorkspaceByTargetLocked(target)
 	if ws == nil {
 		m.mu.Unlock()
 		return muxrpc.OKResult{}, notFoundControl("workspace not found")

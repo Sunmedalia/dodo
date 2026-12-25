@@ -29,7 +29,8 @@ func isReadOnlyHookTool(tool string) bool {
 
 // ProcessExternalHook evaluates and dispatches an external CLI agent lifecycle
 // hook event without daemon wire DTOs.
-func (m *WorkspaceManager) ProcessExternalHook(ctx context.Context, req muxrpc.HookRequest) (muxrpc.HookResult, error) {
+func (mx *muxService) ProcessExternalHook(ctx context.Context, req muxrpc.HookRequest) (muxrpc.HookResult, error) {
+	m := mx.m
 	if strings.TrimSpace(req.Event) == "" {
 		return muxrpc.HookResult{}, appport.NewError(appport.CodeInvalidArgument, "hook event is required")
 	}
@@ -43,7 +44,7 @@ func (m *WorkspaceManager) ProcessExternalHook(ctx context.Context, req muxrpc.H
 	}
 
 	m.mu.Lock()
-	ws, p := m.resolveHookTargetLocked(req, agentName, cls)
+	ws, p := mx.resolveHookTargetLocked(req, agentName, cls)
 	if ws == nil || p == nil {
 		m.mu.Unlock()
 		// Older clients expect a successful no-op for untargeted hooks.
@@ -62,7 +63,7 @@ func (m *WorkspaceManager) ProcessExternalHook(ctx context.Context, req muxrpc.H
 	paneID := p.ID
 	paneRef := PaneRef(wsID, tabID, paneID)
 	paneUID := p.UID
-	m.noteInboxPanes(paneUID, paneRef)
+	m.Inbox().NoteOwnedPanes(paneUID, paneRef)
 	instance := inbox.NormalizeRecipient(p.CustomTitle)
 	inboxFrom := agentName
 	if inbox.ValidIdentity(instance) {
@@ -369,7 +370,7 @@ func (m *WorkspaceManager) ProcessExternalHook(ctx context.Context, req muxrpc.H
 		acceptCtx = *req.AcceptContext
 	}
 	if updatePaneTelemetry && cls.InjectContext && acceptCtx && resp.Decision == "" && agentName != "" && agentName != "external" {
-		if gctx := m.takePendingGroupContext(paneUID, req); gctx != "" {
+		if gctx := m.Groups().takePendingGroupContext(paneUID, req); gctx != "" {
 			if strings.TrimSpace(resp.AdditionalContext) != "" {
 				resp.AdditionalContext = gctx + "\n\n" + resp.AdditionalContext
 			} else {
@@ -482,11 +483,11 @@ func (m *WorkspaceManager) ProcessExternalHook(ctx context.Context, req muxrpc.H
 			evNorm == "precompact" || evNorm == "pre_compact" ||
 			evNorm == "postcompact" || evNorm == "post_compact" ||
 			evNorm == "compact" {
-			m.clearGroupPaneSessionDigest(paneUID)
+			m.Groups().clearGroupPaneSessionDigest(paneUID)
 		}
 	}
 	if updatePaneTelemetry && cls.State == "completed" && paneUID != "" {
-		m.notifyGroupHookStop(paneUID, req.Message, req.Payload)
+		m.Groups().notifyGroupHookStop(paneUID, req.Message, req.Payload)
 	}
 
 	m.emitChange()

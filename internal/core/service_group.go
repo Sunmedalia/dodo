@@ -2,60 +2,59 @@ package core
 
 import (
 	"context"
+	"errors"
+	"sync"
 
 	"dodo/internal/core/ports"
 	"dodo/internal/group"
-	o "dodo/internal/orchestration"
 )
 
-// GroupService exposes all multi-agent group room use cases behind a single
-// cohesive application service so UI adapters never bypass core into group.Store.
+var errGroupServiceUnavailable = errors.New("group service unavailable")
+
+// GroupService owns all multi-agent group room state, orchestration, discovery,
+// council, lifecycle, member management, task feedback, and RPC handling behind
+// a single cohesive application service.
 type GroupService struct {
 	mgr           *WorkspaceManager
 	procInspector ports.ProcessInspector
 	cmdRunner     ports.CommandRunner
+
+	state         groupState
+	agentCmdPIDMu sync.Mutex
+	agentCmdPIDs  map[int]string
 }
 
-// Groups returns the GroupService bound to this WorkspaceManager.
+// Groups returns the GroupService owned by this WorkspaceManager.
 func (m *WorkspaceManager) Groups() *GroupService {
 	if m == nil {
 		return nil
 	}
-	return &GroupService{
-		mgr:           m,
-		procInspector: m.procInspector,
-		cmdRunner:     m.cmdRunner,
+	if m.groupSvc == nil {
+		return &GroupService{
+			mgr:           m,
+			procInspector: m.procInspector,
+			cmdRunner:     m.cmdRunner,
+		}
 	}
+	return m.groupSvc
 }
 
 func (s *GroupService) engine() (*group.Engine, error) {
-	return s.mgr.GroupEngine()
+	if s == nil {
+		return nil, errGroupServiceUnavailable
+	}
+	eng, _, err := s.groupEngine()
+	return eng, err
 }
 
 // Group executes a group request for an in-process caller (peerPID = 0).
 func (s *GroupService) Group(ctx context.Context, req group.Request) (group.Response, error) {
-	return s.mgr.muxGroup(ctx, req)
+	return s.muxGroup(ctx, req)
 }
 
 // GroupWithPeerPID implements muxrpc.GroupControlService using the transport peer PID.
 func (s *GroupService) GroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
-	return s.mgr.muxGroupWithPeerPID(ctx, peerPID, req)
-}
-
-func (s *GroupService) EnsureDefaultGroup() (group.Group, error) {
-	return s.mgr.EnsureDefaultGroup()
-}
-
-func (s *GroupService) ListGroups() ([]group.Group, error) {
-	return s.mgr.ListGroups()
-}
-
-func (s *GroupService) ListGroupsWithOptions(includeArchived bool) ([]group.Group, error) {
-	return s.mgr.ListGroupsWithOptions(includeArchived)
-}
-
-func (s *GroupService) ListLoadedGroups(includeArchived bool) ([]group.Group, bool, error) {
-	return s.mgr.ListLoadedGroups(includeArchived)
+	return s.muxGroupWithPeerPID(ctx, peerPID, req)
 }
 
 func (s *GroupService) GetGroup(ref string) (group.Group, error) {
@@ -74,20 +73,6 @@ func (s *GroupService) CreateGroup(name, topic string, workspaceID int, policy g
 	return eng.Store().CreateGroup(name, topic, workspaceID, policy)
 }
 
-func (s *GroupService) ListGroupPresets() []group.PresetInfo {
-	return s.mgr.ListGroupPresets()
-}
-
-func (s *GroupService) CreateGroupFromPreset(
-	ctx context.Context,
-	name, topic, presetID string,
-	wsID int,
-	overridePolicy *group.GroupPolicy,
-	patch *group.PolicyPatch,
-) (group.PresetCreateResult, error) {
-	return s.mgr.CreateGroupFromPreset(ctx, name, topic, presetID, wsID, overridePolicy, patch)
-}
-
 func (s *GroupService) UpdateGroupTopic(ref, topic string) (group.Group, error) {
 	eng, err := s.engine()
 	if err != nil {
@@ -104,72 +89,12 @@ func (s *GroupService) UpdateGroupPolicy(ref string, policy group.GroupPolicy) (
 	return eng.Store().UpdateGroupPolicy(ref, policy)
 }
 
-func (s *GroupService) ArchiveGroup(ref string) (group.Group, error) {
-	return s.mgr.ArchiveGroup(ref)
-}
-
-func (s *GroupService) UnarchiveGroup(ref string) (group.Group, error) {
-	return s.mgr.UnarchiveGroup(ref)
-}
-
-func (s *GroupService) DeleteGroup(ref string) (group.Group, error) {
-	return s.mgr.DeleteGroup(ref)
-}
-
-func (s *GroupService) ClearGroup(ctx context.Context, ref string) (int, error) {
-	return s.mgr.ClearGroup(ctx, ref)
-}
-
-func (s *GroupService) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
-	return s.mgr.CompactGroupMembers(ctx, groupRef, alias)
-}
-
 func (s *GroupService) ListMembers(groupRef string) ([]group.Member, error) {
 	eng, err := s.engine()
 	if err != nil {
 		return nil, err
 	}
 	return eng.Store().ListMembers(groupRef)
-}
-
-func (s *GroupService) GroupMembers(ref string) ([]group.Member, error) {
-	return s.mgr.GroupMembers(ref)
-}
-
-func (s *GroupService) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error) {
-	return s.mgr.ListGroupCandidates(groupRef)
-}
-
-func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
-	return s.mgr.AddGroupMember(ctx, req)
-}
-
-func (s *GroupService) UpdateGroupMember(ctx context.Context, req group.UpdateMemberRequest) (group.Member, error) {
-	return s.mgr.UpdateGroupMember(ctx, req)
-}
-
-func (s *GroupService) RemoveGroupMember(groupRef, alias string, closePane bool) (group.Member, error) {
-	return s.mgr.RemoveGroupMember(groupRef, alias, closePane)
-}
-
-func (s *GroupService) RemoveGroupMemberByID(groupRef, id string, closePane bool) (group.Member, error) {
-	return s.mgr.RemoveGroupMemberByID(groupRef, id, closePane)
-}
-
-func (s *GroupService) ReopenGroupMember(ctx context.Context, groupRef, memberRef string, forceHidden *bool) (group.Member, error) {
-	return s.mgr.ReopenGroupMember(ctx, groupRef, memberRef, forceHidden)
-}
-
-func (s *GroupService) WakeGroupMembers(ctx context.Context, groupRef string, aliases []string, forceHidden *bool) (group.WakeResult, error) {
-	return s.mgr.WakeGroupMembers(ctx, groupRef, aliases, forceHidden)
-}
-
-func (s *GroupService) HideGroupSessions(groupRef string, aliases []string) (group.HideResult, error) {
-	return s.mgr.HideGroupSessions(groupRef, aliases)
-}
-
-func (s *GroupService) HideGroupSession(paneID int, groupID string) error {
-	return s.mgr.HideGroupSession(paneID, groupID)
 }
 
 func (s *GroupService) MemberModels(agent string) ([]string, error) {
@@ -300,14 +225,6 @@ func (s *GroupService) StartGroupGoal(in group.GroupGoalInput) (group.GroupGoalR
 	return eng.StartGroupGoal(in)
 }
 
-func (s *GroupService) StartCouncil(ctx context.Context, req CouncilRequest) (CouncilResult, error) {
-	return s.mgr.StartCouncil(ctx, req)
-}
-
-func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error) {
-	return s.mgr.StartGroupTask(ctx, id, root, q)
-}
-
 func (s *GroupService) Retry(dispatchID string) (group.PostResult, error) {
 	eng, err := s.engine()
 	if err != nil {
@@ -340,34 +257,34 @@ func (s *GroupService) ContinueRound(groupRef, ref string, extraHops int) (group
 	return eng.ContinueRound(groupRef, ref, extraHops)
 }
 
-func (s *GroupService) StopGroupDispatches(groupRef, alias string) ([]group.Dispatch, error) {
-	return s.mgr.StopGroupDispatches(groupRef, alias)
+// --- Thin public compatibility entrypoints on WorkspaceManager ---
+
+// GroupEngine exposes the lazily initialized group engine (primarily for CLI/TUI tests).
+func (m *WorkspaceManager) GroupEngine() (*group.Engine, error) {
+	return m.Groups().engine()
 }
 
-func (s *GroupService) StopRoundDispatches(groupRef, roundRef, alias string) ([]group.Dispatch, error) {
-	return s.mgr.StopRoundDispatches(groupRef, roundRef, alias)
+// EnsureDefaultGroup ensures at least one group exists (creating #general) and returns it.
+func (m *WorkspaceManager) EnsureDefaultGroup() (group.Group, error) {
+	return m.Groups().EnsureDefaultGroup()
 }
 
-func (s *GroupService) HasActiveGroupDispatches() bool {
-	return s.mgr.HasActiveGroupDispatches()
+// GroupMembers resolves live member state for all clients.
+func (m *WorkspaceManager) GroupMembers(ref string) ([]group.Member, error) {
+	return m.Groups().GroupMembers(ref)
 }
 
-func (s *GroupService) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
-	return s.mgr.GroupDispatchLiveState(dispatch)
+// ListGroupCandidates returns all agents discoverable for joining groupRef.
+func (m *WorkspaceManager) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, error) {
+	return m.Groups().ListGroupCandidates(groupRef)
 }
 
-func (s *GroupService) GroupReplyPreview(dispatch group.Dispatch) string {
-	return s.mgr.GroupReplyPreview(dispatch)
+// AddGroupMember adds an agent to a group either by attaching an existing pane or spawning one.
+func (m *WorkspaceManager) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
+	return m.Groups().AddGroupMember(ctx, req)
 }
 
-func (s *GroupService) BindGroupPane(paneID int, groupID, title string) bool {
-	return s.mgr.BindGroupPane(paneID, groupID, title)
-}
-
-func (s *GroupService) GroupPaneID(paneID int) string {
-	return s.mgr.GroupPaneID(paneID)
-}
-
-func (s *GroupService) GroupSessionOwnerID(paneID int) string {
-	return s.mgr.GroupSessionOwnerID(paneID)
+// ArchiveGroup marks groupRef archived and cancels active dispatches.
+func (m *WorkspaceManager) ArchiveGroup(ref string) (group.Group, error) {
+	return m.Groups().ArchiveGroup(ref)
 }

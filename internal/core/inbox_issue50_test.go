@@ -102,7 +102,7 @@ func TestIssue50ClosedPaneMailExpires(t *testing.T) {
 	if err := m.ClosePane(victim.ID); err != nil {
 		t.Fatal(err)
 	}
-	m.sweepDeadPaneInbox()
+	m.Inbox().SweepDeadPanes()
 	if after := m.UnreadInboxCount("human", 0); after != before-1 {
 		t.Fatalf("want unread %d after close, got %d", before-1, after)
 	}

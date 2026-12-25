@@ -74,22 +74,22 @@ func autoCompactTestFixture(t *testing.T, cooldown time.Duration) (*WorkspaceMan
 	})
 	t.Cleanup(m.Close)
 
-	orig, disp, err := m.groupEngine()
+	orig, disp, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatalf("groupEngine: %v", err)
 	}
 	e := group.NewEngine(orig.Store(), &manualAutoCompactRuntime{disp: disp})
 	disp.engine = e
-	m.groups.mu.Lock()
-	m.groups.engine = e
-	m.groups.mu.Unlock()
+	m.Groups().state.mu.Lock()
+	m.Groups().state.engine = e
+	m.Groups().state.mu.Unlock()
 	return m, e, disp
 }
 
 func attachSpawnedNativeRunner(t *testing.T, m *WorkspaceManager, e *group.Engine, g group.Group, alias string) (group.Member, *Pane, *compactCountingRunner) {
 	t.Helper()
 	ws := m.ActiveWorkspace()
-	pane, _ := m.newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
+	pane, _ := m.Layouts().newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
 	if pane == nil || pane.Agent == nil {
 		t.Fatalf("expected PaneAgent for %s", alias)
 	}
@@ -110,7 +110,7 @@ func attachSpawnedNativeRunner(t *testing.T, m *WorkspaceManager, e *group.Engin
 	if err != nil {
 		t.Fatalf("AddMember %s: %v", alias, err)
 	}
-	bindGroupSession(e.Store(), m.groups.dispatcher, mem, pane)
+	bindGroupSession(e.Store(), m.Groups().state.dispatcher, mem, pane)
 	return mem, pane, runner
 }
 
@@ -459,7 +459,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		pane.Agent.mu.Lock()
 		pane.Agent.turnActive = true
 		pane.Agent.mu.Unlock()
-		if m.compactGroupMemberIfIdle(t.Context(), disp, mem) {
+		if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
 			t.Fatal("expected compactGroupMemberIfIdle to reject active turn")
 		}
 
@@ -467,7 +467,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		pane.Agent.turnActive = false
 		pane.Agent.permissions = []*PendingPermission{{ID: "perm_1", respCh: make(chan acp.RequestPermissionResult, 1)}}
 		pane.Agent.mu.Unlock()
-		if m.compactGroupMemberIfIdle(t.Context(), disp, mem) {
+		if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
 			t.Fatal("expected compactGroupMemberIfIdle to reject pending permission")
 		}
 		pane.Agent.mu.Lock()
@@ -512,7 +512,7 @@ func TestAutoCompactAttachedPaneGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	termPane, _ := m.newTabIn(ws.ID, PaneTerminal, false, terminalSpawnOpts{})
+	termPane, _ := m.Layouts().newTabIn(ws.ID, PaneTerminal, false, terminalSpawnOpts{})
 	backend := newGroupTestBackend("agy", 7901)
 	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24, DirectProgram: true})
 	if err != nil {
@@ -537,10 +537,10 @@ func TestAutoCompactAttachedPaneGuard(t *testing.T) {
 	disp.bindTerminal(termMem.ID, groupTerminalBinding{uid: termPane.UID, session: sess})
 	time.Sleep(450 * time.Millisecond)
 
-	if m.compactGroupMemberIfIdle(t.Context(), disp, natMem) {
+	if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, natMem) {
 		t.Fatal("compactGroupMemberIfIdle must never compact SourceAttached native pane")
 	}
-	if m.compactGroupMemberIfIdle(t.Context(), disp, termMem) {
+	if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, termMem) {
 		t.Fatal("compactGroupMemberIfIdle must never compact SourceAttached terminal pane")
 	}
 
@@ -717,7 +717,7 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	disp.mu.Unlock()
 
 	disp.recordSettledSession(g.ID, mem.ID, pane.UID, "s-manual", "d-manual")
-	if !m.compactGroupMemberIfIdle(t.Context(), disp, mem) {
+	if !m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
 		t.Fatal("expected compactGroupMemberIfIdle to succeed")
 	}
 	if _, ok := disp.sessionDigest(mem.ID, pane.UID); ok {
@@ -772,7 +772,7 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 
 	setupCLI := func(alias, agentID string, pgid int) (group.Member, *Pane, *groupTestBackend) {
 		t.Helper()
-		p, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+		p, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 		backend := newGroupTestBackend(agentID, pgid)
 		sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 		if err != nil {

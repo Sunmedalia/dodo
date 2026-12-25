@@ -17,7 +17,8 @@ const (
 // PromptPaneDomain provides a first-class agent prompting primitive that works
 // across both built-in dodo Agent panes and external CLI agents running inside
 // Terminal panes, optionally waiting and classifying completion vs blocked vs stalled.
-func (m *WorkspaceManager) PromptPaneDomain(ctx context.Context, req muxrpc.PromptRequest) (muxrpc.PromptResult, error) {
+func (mx *muxService) PromptPaneDomain(ctx context.Context, req muxrpc.PromptRequest) (muxrpc.PromptResult, error) {
+	m := mx.m
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
@@ -27,10 +28,10 @@ func (m *WorkspaceManager) PromptPaneDomain(ctx context.Context, req muxrpc.Prom
 	if target == "" {
 		target = "agent"
 	}
-	target = m.preResolveAgentPredicate(target)
+	target = mx.preResolveAgentPredicate(target)
 
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(target)
+	ws, p, err := mx.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.PromptResult{}, err
@@ -97,7 +98,7 @@ func (m *WorkspaceManager) PromptPaneDomain(ctx context.Context, req muxrpc.Prom
 
 	if !req.Wait {
 		if req.Capture {
-			if cap, cerr := m.CapturePaneDomain(muxrpc.CaptureRequest{
+			if cap, cerr := mx.CapturePaneDomain(muxrpc.CaptureRequest{
 				Target:          paneRef,
 				ScrollbackLines: req.ScrollbackLines,
 				LastLines:       req.LastLines,
@@ -114,7 +115,7 @@ func (m *WorkspaceManager) PromptPaneDomain(ctx context.Context, req muxrpc.Prom
 	if timeoutMs <= 0 {
 		timeoutMs = defaultPromptTimeoutMs
 	}
-	wres, werr := m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
+	wres, werr := mx.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 		Target:               paneRef,
 		Idle:                 true,
 		Blocked:              true,

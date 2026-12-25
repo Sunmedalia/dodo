@@ -67,7 +67,7 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 	if member.PaneUID == "" {
 		return false
 	}
-	_, p, err := m.resolveTargetLocked(member.PaneUID)
+	_, p, err := m.mux().resolveTargetLocked(member.PaneUID)
 	if err != nil || p == nil || p.ActiveTerminal().IsExited() || p.ActiveTerminal().ActiveSession() != s {
 		return false
 	}
@@ -345,7 +345,7 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 			return nil
 		}
 		if member.AgentID == "codex" || approvalTimeout > 0 {
-			cap, err := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{Target: member.PaneUID})
+			cap, err := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{Target: member.PaneUID})
 			if err != nil || cap.Exited {
 				return errors.New("agent terminal exited or unavailable during startup")
 			}

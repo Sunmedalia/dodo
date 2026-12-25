@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"maps"
 	"path/filepath"
 	"strings"
 
@@ -38,66 +37,8 @@ func (m *WorkspaceManager) Workspaces() []*Workspace {
 	return out
 }
 
-// WorkspacePane looks up a pane while background group launches and mux
-// requests may be changing the workspace's pane map.
-func (m *WorkspaceManager) WorkspacePane(ws *Workspace, id int) *Pane {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return ws.Panes[id]
-}
-
-// WorkspacePaneReferences snapshots membership for iteration outside the lock.
-// Pane controllers and their live state are shared, as in PaneReferences.
-func (m *WorkspaceManager) WorkspacePaneReferences(ws *Workspace) map[int]*Pane {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return maps.Clone(ws.Panes)
-}
-
-// PaneReferences captures the pane set while mux clients may be changing
-// the layout. Only thread-safe agent status accessors may be read afterwards.
-func (m *WorkspaceManager) PaneReferences() map[int]*Pane {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make(map[int]*Pane)
-	for _, ws := range m.workspaces {
-		for id, p := range ws.Panes {
-			out[id] = p
-		}
-	}
-	return out
-}
-
 func (m *WorkspaceManager) WorkspaceStatuses() []WorkspaceStatus {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]WorkspaceStatus, 0, len(m.workspaces))
-	for _, ws := range m.workspaces {
-		st := WorkspaceStatus{
-			WorkspaceID: ws.ID,
-			Title:       ws.DisplayTitle(),
-			Branch:      ws.Branch,
-			IsWorktree:  ws.IsWorktree,
-			Active:      ws.ID == m.activeWSID,
-			PaneCount:   len(ws.Panes),
-			TabCount:    len(ws.tabs),
-			Tabs:        make([]WorkspaceTabStatus, 0, len(ws.tabs)),
-		}
-		if ws.Review != nil {
-			st.ReviewFiles = ws.Review.Summary().PendingFiles
-		}
-		for i, tab := range ws.tabs {
-			ts := tabStatusLocked(ws, tab, i)
-			st.RunningCount += ts.RunningCount
-			st.PermCount += ts.PermCount
-			if ts.HasError {
-				st.HasError = true
-			}
-			st.Tabs = append(st.Tabs, ts)
-		}
-		out = append(out, st)
-	}
-	return out
+	return m.Queries().WorkspaceStatuses()
 }
 
 // EffectiveUserName returns the configured user display name, defaulting to "human".
@@ -112,43 +53,7 @@ func (m *WorkspaceManager) EffectiveUserName() string {
 }
 
 func (m *WorkspaceManager) GlobalStats() GlobalStats {
-	m.mu.RLock()
-	var g GlobalStats
-	g.Workspaces = len(m.workspaces)
-	for _, ws := range m.workspaces {
-		g.TotalPanes += len(ws.Panes)
-		if ws.Review != nil {
-			g.PendingReviews += ws.Review.Summary().PendingFiles
-		}
-		for _, p := range ws.Panes {
-			if p.Agent != nil {
-				g.ActiveAgents++
-				as := p.Agent.summary()
-				if as.TurnActive {
-					g.RunningAgents++
-				}
-				g.PendingPermissions += len(as.Permissions)
-			}
-			if p.Kind == PaneTerminal {
-				if ext := p.ExternalAgentStatus(); ext != nil {
-					g.ActiveAgents++
-					switch ext.State {
-					case "running":
-						g.RunningAgents++
-					case "permission":
-						g.PendingPermissions++
-					}
-				}
-				g.Terminals += len(p.Terms)
-			}
-		}
-	}
-	inb := m.inbox
-	m.mu.RUnlock()
-	if inb != nil {
-		g.UnreadInbox = inb.UnreadCount("human", 0)
-	}
-	return g
+	return m.Queries().GlobalStats()
 }
 
 // SwitchWorkspaceByIndex activates 1-based workspace slot.
@@ -268,22 +173,6 @@ func (m *WorkspaceManager) PaneCustomTitle(paneID int) string {
 	return ""
 }
 
-// PaneDisplayTitle returns the current display title of paneID (custom title if set, else auto title).
-func (m *WorkspaceManager) PaneDisplayTitle(paneID int) string {
-	if m == nil || paneID <= 0 {
-		return ""
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, ws := range m.workspaces {
-		if p := ws.Panes[paneID]; p != nil {
-			ps, _, _, _ := paneStatusLocked(p, false, false)
-			return ps.Title
-		}
-	}
-	return ""
-}
-
 func closePaneResources(p *Pane) {
 	if p == nil {
 		return
@@ -328,7 +217,7 @@ func (m *WorkspaceManager) splitPaneWithOptsLocked(ws *Workspace, target *Pane, 
 		ratio = 0.50
 	}
 	tab := target.tab
-	m.ensureVisibleLocked(target)
+	m.Layouts().ensureVisibleLocked(target)
 	tab.ZoomedPaneID = 0
 	p := m.newPaneWithOptsLocked(ws, tab, kind, termOpts)
 	tab.Layout.SplitLeafAt(target.ID, axis, p.ID, ratio, before)
@@ -660,7 +549,7 @@ func (m *WorkspaceManager) focusPaneLocked(ws *Workspace, p *Pane) {
 	if aws := m.activeWorkspaceLocked(); aws != nil && aws.ActivePaneID != 0 && aws.ActivePaneID != p.ID {
 		m.lastPaneID = aws.ActivePaneID
 	}
-	m.ensureVisibleLocked(p)
+	m.Layouts().ensureVisibleLocked(p)
 	m.activeWSID = ws.ID
 	ws.WorkspaceTab = p.tab
 	ws.ActivePaneID = p.ID
@@ -668,85 +557,6 @@ func (m *WorkspaceManager) focusPaneLocked(ws *Workspace, p *Pane) {
 		ws.ZoomedPaneID = 0
 	}
 	m.publishEvent(events.Event{Type: "pane.focused", WorkspaceID: ws.ID, TabID: p.tab.ID, PaneID: p.ID})
-}
-
-// AddTerminalTab adds a new shell tab to the active (or first) terminal pane.
-func (m *WorkspaceManager) AddTerminalTab() *TerminalTab {
-	m.mu.Lock()
-	ws := m.activeWorkspaceLocked()
-	if ws == nil {
-		m.mu.Unlock()
-		return nil
-	}
-	p := ws.ActivePane()
-	if p == nil || p.Kind != PaneTerminal {
-		p = ws.FindPaneByKind(PaneTerminal)
-	}
-	if p == nil {
-		if idx := ws.hiddenIndexByKind(PaneTerminal); idx >= 0 {
-			p = ws.Panes[ws.Hidden[idx].PaneID]
-			m.ensureVisibleLocked(p)
-		}
-	}
-	if p == nil {
-		m.mu.Unlock()
-		p = m.FocusKind(PaneTerminal)
-		if p == nil {
-			return nil
-		}
-		return p.ActiveTerminal()
-	}
-	tab := m.spawnTerminalTabLocked(ws, p, "")
-	ws.ActivePaneID = p.ID
-	m.mu.Unlock()
-	m.emitChange()
-	return tab
-}
-
-// JumpToPendingPermission focuses the first workspace & pane (Agent or Terminal
-// with an external agent hook) that has a pending permission request.
-func (m *WorkspaceManager) JumpToPendingPermission() (*Workspace, *Pane, *PendingPermission) {
-	m.mu.Lock()
-	for _, ws := range m.workspaces {
-		for _, tab := range ws.tabs {
-			for _, id := range tab.allPaneIDs() {
-				p := ws.Panes[id]
-				if p == nil {
-					continue
-				}
-				if p.Agent != nil {
-					snap := p.Agent.summary()
-					if len(snap.Permissions) > 0 {
-						m.focusPaneLocked(ws, p)
-						tab.ZoomedPaneID = 0
-						m.mu.Unlock()
-						m.emitChange()
-						return ws, p, snap.Permissions[0]
-					}
-				}
-				if ext := p.ExternalAgentStatus(); ext != nil && ext.State == "permission" {
-					title := ext.Message
-					if title == "" {
-						title = ext.Agent + " waiting for approval"
-					}
-					perm := &PendingPermission{
-						ID:        fmt.Sprintf("ext-perm-%d", p.ID),
-						AgentName: ext.Agent,
-						ToolName:  ext.Tool,
-						Title:     title,
-						CreatedAt: ext.UpdatedAt,
-					}
-					m.focusPaneLocked(ws, p)
-					tab.ZoomedPaneID = 0
-					m.mu.Unlock()
-					m.emitChange()
-					return ws, p, perm
-				}
-			}
-		}
-	}
-	m.mu.Unlock()
-	return nil, nil, nil
 }
 
 // SetActiveTerminalTab switches the active sub-tab within terminal paneID

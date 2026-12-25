@@ -152,7 +152,7 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			continue
 		}
 		d.mgr.mu.RLock()
-		_, p, rerr := d.mgr.resolveTargetLocked(mem.PaneUID)
+		_, p, rerr := d.mgr.mux().resolveTargetLocked(mem.PaneUID)
 		d.mgr.mu.RUnlock()
 		if rerr != nil || p == nil {
 			continue
@@ -197,7 +197,7 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		}
 
 		d.mgr.mu.RLock()
-		_, p, rerr := d.mgr.resolveTargetLocked(mem.PaneUID)
+		_, p, rerr := d.mgr.mux().resolveTargetLocked(mem.PaneUID)
 		var kind PaneKind
 		var ag *AgentController
 		var sess *terminal.Session
@@ -277,7 +277,7 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			}
 			compactCtx, cancel := context.WithTimeout(d.ctx, 45*time.Second)
 			defer cancel()
-			ok := d.mgr.compactGroupMemberIfIdle(compactCtx, d, mem)
+			ok := d.svc.compactGroupMemberIfIdle(compactCtx, d, mem)
 			if ok {
 				d.mu.Lock()
 				st.roundsSinceCompact = 0
@@ -288,7 +288,7 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		}()
 
 		if compacted {
-			d.mgr.publishGroupEvent("group.member", g.ID, mem.Alias, "auto_compacted", reason)
+			d.svc.publishGroupEvent("group.member", g.ID, mem.Alias, "auto_compacted", reason)
 		}
 	}
 }

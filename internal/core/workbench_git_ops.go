@@ -13,14 +13,15 @@ import (
 
 // --- Git & Worktree Domain Operations ---
 
-func (m *WorkspaceManager) WorkbenchGitStatus(ctx context.Context, req appport.GitTargetRequest) (appport.GitStatusResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitStatus(ctx context.Context, req appport.GitTargetRequest) (appport.GitStatusResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitStatusResult{}, ctx.Err()
 	}
-	wsID, wsRef, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, wsRef, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitStatusResult{}, err
 	}
+	m := s.m
 	if m.backend == nil {
 		return appport.GitStatusResult{}, appport.NewError(appport.CodeUnavailable, "git backend unavailable")
 	}
@@ -57,7 +58,8 @@ func (m *WorkspaceManager) WorkbenchGitStatus(ctx context.Context, req appport.G
 	}, nil
 }
 
-func (m *WorkspaceManager) findGitStatusFile(ctx context.Context, root, path string) gitservice.File {
+func (s *WorkbenchDomainService) findGitStatusFile(ctx context.Context, root, path string) gitservice.File {
+	m := s.m
 	clean := filepath.ToSlash(strings.TrimSpace(path))
 	if st, err := m.backend.GitReadStatus(ctx, root); err == nil {
 		for _, f := range st.Files {
@@ -69,21 +71,22 @@ func (m *WorkspaceManager) findGitStatusFile(ctx context.Context, root, path str
 	return gitservice.File{Path: clean}
 }
 
-func (m *WorkspaceManager) WorkbenchGitDiff(ctx context.Context, req appport.GitDiffRequest) (appport.GitDiffResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitDiff(ctx context.Context, req appport.GitDiffRequest) (appport.GitDiffResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitDiffResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitDiffResult{}, err
 	}
 	if strings.TrimSpace(req.Path) == "" {
 		return appport.GitDiffResult{}, appport.NewError(appport.CodeInvalidArgument, "diff file path is required")
 	}
+	m := s.m
 	if m.backend == nil {
 		return appport.GitDiffResult{}, appport.NewError(appport.CodeUnavailable, "git backend unavailable")
 	}
-	gf := m.findGitStatusFile(ctx, root, req.Path)
+	gf := s.findGitStatusFile(ctx, root, req.Path)
 	diff, err := m.backend.GitDiff(ctx, root, gf, req.Staged)
 	if err != nil {
 		return appport.GitDiffResult{}, mapWorkbenchBackendErr(err)
@@ -102,14 +105,15 @@ func (m *WorkspaceManager) WorkbenchGitDiff(ctx context.Context, req appport.Git
 	}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchGitStage(ctx context.Context, req appport.GitStageRequest) (appport.GitActionResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitStage(ctx context.Context, req appport.GitStageRequest) (appport.GitActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitActionResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitActionResult{}, err
 	}
+	m := s.m
 	svc := m.Git()
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 	var msg string
@@ -124,21 +128,21 @@ func (m *WorkspaceManager) WorkbenchGitStage(ctx context.Context, req appport.Gi
 		if strings.TrimSpace(req.Path) == "" {
 			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "path is required for stage")
 		}
-		gf := m.findGitStatusFile(ctx, root, req.Path)
+		gf := s.findGitStatusFile(ctx, root, req.Path)
 		err = svc.StageFile(ctx, root, gf)
 		msg = "Staged " + gf.Path
 	case "unstage":
 		if strings.TrimSpace(req.Path) == "" {
 			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "path is required for unstage")
 		}
-		gf := m.findGitStatusFile(ctx, root, req.Path)
+		gf := s.findGitStatusFile(ctx, root, req.Path)
 		err = svc.UnstageFile(ctx, root, gf)
 		msg = "Unstaged " + gf.Path
 	case "discard":
 		if strings.TrimSpace(req.Path) == "" {
 			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "path is required for discard")
 		}
-		gf := m.findGitStatusFile(ctx, root, req.Path)
+		gf := s.findGitStatusFile(ctx, root, req.Path)
 		runOp, bErr := m.BeginCheckoutOp(root)
 		if bErr != nil {
 			return appport.GitActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
@@ -157,14 +161,15 @@ func (m *WorkspaceManager) WorkbenchGitStage(ctx context.Context, req appport.Gi
 	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: op, Message: msg}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchGitCommit(ctx context.Context, req appport.GitCommitRequest) (appport.GitActionResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitCommit(ctx context.Context, req appport.GitCommitRequest) (appport.GitActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitActionResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitActionResult{}, err
 	}
+	m := s.m
 	msg := strings.TrimSpace(req.Message)
 	if msg == "" && !req.Amend {
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "commit message is required")
@@ -182,14 +187,15 @@ func (m *WorkspaceManager) WorkbenchGitCommit(ctx context.Context, req appport.G
 	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: "commit", Message: "Committed changes"}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchGitBranches(ctx context.Context, req appport.GitTargetRequest) (appport.GitBranchesResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitBranches(ctx context.Context, req appport.GitTargetRequest) (appport.GitBranchesResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitBranchesResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitBranchesResult{}, err
 	}
+	m := s.m
 	branches, err := m.Git().Branches(ctx, root)
 	if err != nil {
 		return appport.GitBranchesResult{}, mapWorkbenchBackendErr(err)
@@ -214,14 +220,15 @@ func (m *WorkspaceManager) WorkbenchGitBranches(ctx context.Context, req appport
 	}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchGitBranchAction(ctx context.Context, req appport.GitBranchActionRequest) (appport.GitActionResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitBranchAction(ctx context.Context, req appport.GitBranchActionRequest) (appport.GitActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitActionResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitActionResult{}, err
 	}
+	m := s.m
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -274,14 +281,15 @@ func (m *WorkspaceManager) WorkbenchGitBranchAction(ctx context.Context, req app
 	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: op, Branch: name, Message: msg}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchGitLog(ctx context.Context, req appport.GitLogRequest) (appport.GitLogResult, error) {
+func (s *WorkbenchDomainService) WorkbenchGitLog(ctx context.Context, req appport.GitLogRequest) (appport.GitLogResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitLogResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitLogResult{}, err
 	}
+	m := s.m
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 30
@@ -311,13 +319,14 @@ func (m *WorkspaceManager) WorkbenchGitLog(ctx context.Context, req appport.GitL
 	}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchListWorktrees(ctx context.Context, req appport.GitTargetRequest) (appport.WorktreeListResult, error) {
+func (s *WorkbenchDomainService) WorkbenchListWorktrees(ctx context.Context, req appport.GitTargetRequest) (appport.WorktreeListResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.WorktreeListResult{}, ctx.Err()
 	}
+	m := s.m
 	root := filepath.Clean(m.root)
 	if strings.TrimSpace(req.Workspace) != "" || req.WorkspaceID > 0 {
-		_, _, wsRoot, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+		_, _, wsRoot, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 		if err != nil {
 			return appport.WorktreeListResult{}, err
 		}
@@ -376,10 +385,11 @@ func (m *WorkspaceManager) WorkbenchListWorktrees(ctx context.Context, req apppo
 	return appport.WorktreeListResult{Root: root, Worktrees: out}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchCreateWorktree(ctx context.Context, req appport.WorktreeCreateRequest) (appport.WorkspaceInfo, error) {
+func (s *WorkbenchDomainService) WorkbenchCreateWorktree(ctx context.Context, req appport.WorktreeCreateRequest) (appport.WorkspaceInfo, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.WorkspaceInfo{}, ctx.Err()
 	}
+	m := s.m
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		return appport.WorkspaceInfo{}, appport.NewError(appport.CodeInvalidArgument, "worktree name is required")
@@ -411,10 +421,11 @@ func (m *WorkspaceManager) WorkbenchCreateWorktree(ctx context.Context, req appp
 	return info, nil
 }
 
-func (m *WorkspaceManager) WorkbenchRemoveWorktree(ctx context.Context, req appport.WorktreeRemoveRequest) (appport.GitActionResult, error) {
+func (s *WorkbenchDomainService) WorkbenchRemoveWorktree(ctx context.Context, req appport.WorktreeRemoveRequest) (appport.GitActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.GitActionResult{}, ctx.Err()
 	}
+	m := s.m
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "worktree target is required")
@@ -422,7 +433,7 @@ func (m *WorkspaceManager) WorkbenchRemoveWorktree(ctx context.Context, req appp
 	var wtPath string
 	var wsIDToClose int
 	m.mu.RLock()
-	if ws := m.findWorkspaceByTargetLocked(target); ws != nil {
+	if ws := m.mux().findWorkspaceByTargetLocked(target); ws != nil {
 		wtPath = filepath.Clean(ws.Root)
 		wsIDToClose = ws.ID
 	} else {

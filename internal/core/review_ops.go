@@ -291,7 +291,8 @@ func formatReviewFileDiff(f *review.File) string {
 	return b.String()
 }
 
-func (m *WorkspaceManager) resolveReviewWorkspace(wsID int) (*Workspace, error) {
+func (mx *muxService) resolveReviewWorkspace(wsID int) (*Workspace, error) {
+	m := mx.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if wsID > 0 {
@@ -353,8 +354,8 @@ func buildReviewFileSummary(f *review.File) appport.ReviewFileSummary {
 
 // OpenReviewSnapshot captures an immutable review file list handle for workspaceID
 // without hashing or formatting diffs until each file is requested by index.
-func (m *WorkspaceManager) OpenReviewSnapshot(workspaceID int) (muxrpc.ReviewSnapshotHandle, error) {
-	ws, err := m.resolveReviewWorkspace(workspaceID)
+func (mx *muxService) OpenReviewSnapshot(workspaceID int) (muxrpc.ReviewSnapshotHandle, error) {
+	ws, err := mx.resolveReviewWorkspace(workspaceID)
 	if err != nil {
 		return muxrpc.ReviewSnapshotHandle{}, err
 	}
@@ -374,8 +375,8 @@ func (m *WorkspaceManager) OpenReviewSnapshot(workspaceID int) (muxrpc.ReviewSna
 }
 
 // ListReviewSnapshot returns an immutable, transport-free review snapshot for workspaceID.
-func (m *WorkspaceManager) ListReviewSnapshot(workspaceID int) (appport.ReviewSnapshot, error) {
-	handle, err := m.OpenReviewSnapshot(workspaceID)
+func (mx *muxService) ListReviewSnapshot(workspaceID int) (appport.ReviewSnapshot, error) {
+	handle, err := mx.OpenReviewSnapshot(workspaceID)
 	if err != nil {
 		return appport.ReviewSnapshot{}, err
 	}
@@ -394,8 +395,8 @@ func (m *WorkspaceManager) ListReviewSnapshot(workspaceID int) (appport.ReviewSn
 }
 
 // ExpandReviewContext returns additional unchanged context lines around one review hunk.
-func (m *WorkspaceManager) ExpandReviewContext(req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
-	ws, err := m.resolveReviewWorkspace(req.WorkspaceID)
+func (mx *muxService) ExpandReviewContext(req appport.ReviewContextRequest) (appport.ReviewHunkContext, error) {
+	ws, err := mx.resolveReviewWorkspace(req.WorkspaceID)
 	if err != nil {
 		return appport.ReviewHunkContext{}, err
 	}
@@ -505,8 +506,9 @@ func staleReviewOutcome(path, action, detail, errMsg string) (muxrpc.ReviewDecis
 
 // DecideReview applies a file-level or hunk-level review decision with
 // optimistic revision and on-disk content-hash precondition checks.
-func (m *WorkspaceManager) DecideReview(req appport.ReviewHunkDecision) (muxrpc.ReviewDecisionOutcome, error) {
-	ws, err := m.resolveReviewWorkspace(req.WorkspaceID)
+func (mx *muxService) DecideReview(req appport.ReviewHunkDecision) (muxrpc.ReviewDecisionOutcome, error) {
+	m := mx.m
+	ws, err := mx.resolveReviewWorkspace(req.WorkspaceID)
 	if err != nil {
 		return muxrpc.ReviewDecisionOutcome{}, err
 	}

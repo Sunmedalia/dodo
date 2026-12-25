@@ -20,9 +20,10 @@ import (
 // ListScriptsDomain lists configured (.dodo/config.jsonc) and optionally
 // discovered (package.json / Makefile) shortcut commands for a workspace in
 // transport-free appport form.
-func (m *WorkspaceManager) ListScriptsDomain(wsTarget string, includeDiscovered bool) (appport.ScriptsListResult, error) {
+func (mx *muxService) ListScriptsDomain(wsTarget string, includeDiscovered bool) (appport.ScriptsListResult, error) {
+	m := mx.m
 	m.mu.RLock()
-	ws, err := m.resolveWorkspaceTargetLocked(wsTarget)
+	ws, err := mx.resolveWorkspaceTargetLocked(wsTarget)
 	if err != nil {
 		m.mu.RUnlock()
 		return appport.ScriptsListResult{}, err
@@ -96,7 +97,8 @@ func (m *WorkspaceManager) ListScriptsDomain(wsTarget string, includeDiscovered 
 
 // RunScriptDomain executes a named project script in the target workspace
 // (supporting once, service, and popup execution modes) in transport-free form.
-func (m *WorkspaceManager) RunScriptDomain(ctx context.Context, req muxrpc.RunScriptInput) (appport.RunScriptResult, error) {
+func (mx *muxService) RunScriptDomain(ctx context.Context, req muxrpc.RunScriptInput) (appport.RunScriptResult, error) {
+	m := mx.m
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		return appport.RunScriptResult{}, invalidControl("script name is required")
@@ -105,7 +107,7 @@ func (m *WorkspaceManager) RunScriptDomain(ctx context.Context, req muxrpc.RunSc
 	if req.AllowDiscovered != nil {
 		allowDiscovered = *req.AllowDiscovered
 	}
-	listed, err := m.ListScriptsDomain(req.Workspace, allowDiscovered)
+	listed, err := mx.ListScriptsDomain(req.Workspace, allowDiscovered)
 	if err != nil {
 		return appport.RunScriptResult{}, err
 	}
@@ -339,7 +341,7 @@ func (m *WorkspaceManager) RunScriptDomain(ctx context.Context, req muxrpc.RunSc
 	}
 
 	if req.Wait {
-		wres, werr := m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
+		wres, werr := mx.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 			Target:         paneRef,
 			Idle:           true,
 			Exit:           true,
@@ -382,10 +384,10 @@ func formatSortedEnvSlice(env map[string]string) []string {
 
 // ListProjectScripts is a compatibility wrapper preserving internal/tui.WorkspaceOpsPort.
 func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered bool) (muxrpc.ScriptsResponseDTO, error) {
-	return muxrpc.NewScriptsHandler(m).ListWithDiscovered(wsTarget, includeDiscovered)
+	return muxrpc.NewScriptsHandler(m.mux()).ListWithDiscovered(wsTarget, includeDiscovered)
 }
 
 // RunProjectScript is a compatibility wrapper preserving internal/tui.WorkspaceOpsPort.
 func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req muxrpc.RunScriptRequestDTO) (muxrpc.RunScriptResponseDTO, error) {
-	return muxrpc.NewScriptsHandler(m).RunScript(ctx, req)
+	return muxrpc.NewScriptsHandler(m.mux()).RunScript(ctx, req)
 }

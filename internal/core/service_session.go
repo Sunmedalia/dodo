@@ -141,14 +141,6 @@ func (w managerSessionWorkbench) DumpWorkbenchSnapshot(ui *WorkbenchUIState) ses
 	return w.m.DumpWorkbenchSnapshot(ui)
 }
 
-func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
-	return w.m.RestoreWorkbenchSnapshotWithOptions(ctx, snap, opts)
-}
-
-func (w managerSessionWorkbench) RetryFailedRestoreItems(ctx context.Context, report *RestoreReport) RestoreReport {
-	return w.m.RetryFailedRestoreItems(ctx, report)
-}
-
 func (w managerSessionWorkbench) NotifySessionResumed() {
 	w.m.cbMu.RLock()
 	fn := w.m.onSessionRestored

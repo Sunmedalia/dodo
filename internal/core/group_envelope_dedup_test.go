@@ -185,7 +185,7 @@ func TestGroupEnvelopeDedupQuantitativeAndPolicyInvalidation(t *testing.T) {
 		}
 	}
 
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 
 	// 1. External CLI: cold Turn 1 vs warm Turn 2+ drops >= 50% and emits Action: with dispatch ID.
 	cliTurn1, cliS1, cliD1 := d.buildContextEnvelopeWithOptions(g, members, cliMem, root.Message, root.Dispatches[0], false, false)
@@ -287,7 +287,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spawnedPane, _ := m.newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
+	spawnedPane, _ := m.Layouts().newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
 	spawnedMem, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
 		Alias:   "spawned",
@@ -298,7 +298,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindGroupSession(e.Store(), m.groups.dispatcher, spawnedMem, spawnedPane)
+	bindGroupSession(e.Store(), m.Groups().state.dispatcher, spawnedMem, spawnedPane)
 
 	if _, err := e.PostMessage(group.PostInput{
 		GroupRef: g.ID,
@@ -318,7 +318,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 
 	for _, tc := range []struct {
 		name string
@@ -376,7 +376,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 func TestExternalHookCompactionClearsGroupSessionDigest(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
-	pane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	pane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	pane.SetExternalAgent(&ExternalAgentStatus{Agent: "claude", State: "idle", UpdatedAt: time.Now(), SessionID: "s-ext"})
 	mem, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
@@ -388,7 +388,7 @@ func TestExternalHookCompactionClearsGroupSessionDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 
 	// Non-compact event leaves digest intact.
 	d.recordSettledSession(g.ID, mem.ID, pane.UID, "s1", "d1")
@@ -943,8 +943,8 @@ func TestWarmSessionContextMessagesDedup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.groups.dispatcher.recordSettledSession(gSeq.ID, seqBob.ID, seqBob.PaneUID, "s-seq", "d-seq")
-	seqEnv, _, _ := m.groups.dispatcher.buildContextEnvelopeWithOptions(gSeq, seqMembers, seqBob, seqFollow.Message, seqFollow.Dispatches[0], false, false)
+	m.Groups().state.dispatcher.recordSettledSession(gSeq.ID, seqBob.ID, seqBob.PaneUID, "s-seq", "d-seq")
+	seqEnv, _, _ := m.Groups().state.dispatcher.buildContextEnvelopeWithOptions(gSeq, seqMembers, seqBob, seqFollow.Message, seqFollow.Dispatches[0], false, false)
 	if strings.Contains(seqEnv, "seq alice first") || strings.Contains(seqEnv, "seq root") || strings.Contains(seqEnv, "seq bob second") {
 		t.Fatalf("sequential warm envelope unexpectedly replayed prior turn history:\n%s", seqEnv)
 	}
@@ -954,7 +954,7 @@ func TestWarmSessionContextMessagesDedup(t *testing.T) {
 func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
-	pane, _ := m.newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	pane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
 	backend := newGroupTestBackend("agy", 7171)
 	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
 	if err != nil {
@@ -976,7 +976,7 @@ func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	d.bindTerminal(mem.ID, groupTerminalBinding{uid: pane.UID, session: sess})
 
 	bodySecret := "UNIQUE_TRIGGER_BODY_NO_ECHO_REPEAT"
@@ -1124,7 +1124,7 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 	}
 	waitPaneIdle(t, attachedPane.Agent)
 
-	d := m.groups.dispatcher
+	d := m.Groups().state.dispatcher
 	attachedSessID := attachedPane.Agent.SessionID()
 	if attachedSessID == "" {
 		t.Fatal("expected non-empty SessionID after Turn 1")
@@ -1162,7 +1162,7 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 	}
 
 	// 4. Spawned pane: ResumeSession clears digest WITHOUT wiping saved NativeSessionID, whereas SwitchAgent clears both.
-	spawnedPane, _ := m.newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
+	spawnedPane, _ := m.Layouts().newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
 	spawnedProv := &dedupCaptureProvider{}
 	spawnedPane.Agent.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
 		return spawnedProv, nil
@@ -1266,7 +1266,7 @@ func TestGroupFocusPathsWithRangesEdgeCases(t *testing.T) {
 
 func TestRunNativeIntentCallbackSkipsHints(t *testing.T) {
 	m := newTestGroupManager(t, t.TempDir())
-	orig, d, err := m.groupEngine()
+	orig, d, err := m.Groups().groupEngine()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,8 @@ import (
 // ListListeningPorts scans the process trees of live terminal panes in the
 // target workspace (or all workspaces when wsTarget is empty) and attributes
 // each listening TCP port to its owning workspace and pane.
-func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (appport.PortsListResult, error) {
+func (mx *muxService) ListListeningPorts(wsTarget string) (appport.PortsListResult, error) {
+	m := mx.m
 	type panePIDEntry struct {
 		wsID      int
 		wsRef     string
@@ -27,7 +28,7 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (appport.PortsLis
 	var filterWS *Workspace
 	if strings.TrimSpace(wsTarget) != "" {
 		var err error
-		filterWS, err = m.resolveWorkspaceTargetLocked(wsTarget)
+		filterWS, err = mx.resolveWorkspaceTargetLocked(wsTarget)
 		if err != nil {
 			m.mu.RUnlock()
 			return appport.PortsListResult{}, err
@@ -45,7 +46,7 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (appport.PortsLis
 				if p == nil || p.Kind != PaneTerminal {
 					continue
 				}
-				info, _ := m.paneInfoLocked(ws, p)
+				info, _ := mx.paneInfoLocked(ws, p)
 				for _, termTab := range p.Terms {
 					if termTab == nil {
 						continue

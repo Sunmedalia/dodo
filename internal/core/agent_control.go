@@ -36,12 +36,13 @@ func permissionToAppPort(wsID, paneID int, p *PendingPermission) appport.Permiss
 
 // ListPermissions lists pending agent approval requests for target (or across
 // all workspaces when target is empty) in transport-free appport form.
-func (m *WorkspaceManager) ListPermissions(target string) ([]appport.PermissionItem, error) {
+func (mx *muxService) ListPermissions(target string) ([]appport.PermissionItem, error) {
+	m := mx.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var out []appport.PermissionItem
 	if strings.TrimSpace(target) != "" {
-		ws, p, err := m.resolveTargetLocked(target)
+		ws, p, err := mx.resolveTargetLocked(target)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +68,8 @@ func (m *WorkspaceManager) ListPermissions(target string) ([]appport.PermissionI
 }
 
 // ResolveApproval applies a permission decision to a pending agent approval request.
-func (m *WorkspaceManager) ResolveApproval(req appport.ApprovalDecision) (appport.ApprovalResult, error) {
+func (mx *muxService) ResolveApproval(req appport.ApprovalDecision) (appport.ApprovalResult, error) {
+	m := mx.m
 	decision := strings.ToLower(strings.TrimSpace(req.Decision))
 	switch decision {
 	case "allow", "allow_once", "once", "yes", "y":
@@ -88,7 +90,7 @@ func (m *WorkspaceManager) ResolveApproval(req appport.ApprovalDecision) (apppor
 	var permID string
 
 	if strings.TrimSpace(req.Target) != "" {
-		ws, p, err := m.resolveTargetLocked(req.Target)
+		ws, p, err := mx.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.RUnlock()
 			return appport.ApprovalResult{}, err
@@ -219,7 +221,8 @@ func (m *WorkspaceManager) ResolveApproval(req appport.ApprovalDecision) (apppor
 }
 
 // ExecuteAgentOp runs a transport-free control operation against a target agent pane.
-func (m *WorkspaceManager) ExecuteAgentOp(ctx context.Context, req muxrpc.AgentOpRequest) (muxrpc.AgentOpResult, error) {
+func (mx *muxService) ExecuteAgentOp(ctx context.Context, req muxrpc.AgentOpRequest) (muxrpc.AgentOpResult, error) {
+	m := mx.m
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
 		target = "agent"
@@ -227,7 +230,7 @@ func (m *WorkspaceManager) ExecuteAgentOp(ctx context.Context, req muxrpc.AgentO
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(target)
+	ws, p, err := mx.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.AgentOpResult{}, err

@@ -56,25 +56,25 @@ func TestCanonicalScopedRefsAndLegacySyntaxRejection(t *testing.T) {
 			tab2.UID + ":p3":                p3.ID,
 			tab2.UID + ".files":             p3.ID,
 		} {
-			_, got, err := mgr.resolveTargetLocked(target)
+			_, got, err := mgr.mux().resolveTargetLocked(target)
 			if err != nil || got == nil || got.ID != wantID {
 				t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want paneID=%d", target, got, err, wantID)
 			}
 		}
 
 		// uid: predicate requires a bare UID (no scoped suffix).
-		if _, _, err := mgr.resolveTargetLocked("uid:" + ws.UID + ":term"); err == nil {
+		if _, _, err := mgr.mux().resolveTargetLocked("uid:" + ws.UID + ":term"); err == nil {
 			t.Fatal("expected uid: with scoped suffix to fail")
 		}
 
 		// Explicit missing tab in ws:tab:pane fails fast with tab-not-found error.
-		if _, _, err := mgr.resolveTargetLocked(ws.DisplayTitle() + ":t99:p3"); err == nil || !strings.Contains(err.Error(), "tab") {
+		if _, _, err := mgr.mux().resolveTargetLocked(ws.DisplayTitle() + ":t99:p3"); err == nil || !strings.Contains(err.Error(), "tab") {
 			t.Fatalf("expected explicit missing tab error, got %v", err)
 		}
 
 		// Legacy target syntaxes (%N, @N, 1a/2b/a, tag:, bare numeric IDs, unscoped pN/tN, signed +N) must be rejected.
 		for _, legacy := range []string{"%1", "%2", "@1", "@2", "@2.a", "1a", "1b", "2a", "a", "1:1b", "tag:1a", "1", "1:2", "w1:1", "w1:1:p2", "w1:t1.1", "w1:t1:2", "w1:t1:1:p2", "w1:t1.a", "p2", "t1", "w+1", "w1:t+1", "w1:p+2", "w1:t1:p+2"} {
-			if _, got, err := mgr.resolveTargetLocked(legacy); err == nil {
+			if _, got, err := mgr.mux().resolveTargetLocked(legacy); err == nil {
 				t.Fatalf("expected legacy/invalid target %q to be rejected, resolved to pane %+v", legacy, got)
 			}
 		}
@@ -91,16 +91,16 @@ func TestCanonicalScopedRefsAndLegacySyntaxRejection(t *testing.T) {
 	func() {
 		mgr.mu.RLock()
 		defer mgr.mu.RUnlock()
-		if _, got, err := mgr.resolveTargetLocked("pn_logs"); err != nil || got == nil || got.ID != p2.ID {
+		if _, got, err := mgr.mux().resolveTargetLocked("pn_logs"); err != nil || got == nil || got.ID != p2.ID {
 			t.Fatalf("expected pane titled pn_logs to resolve to p%d, got pane=%v err=%v", p2.ID, got, err)
 		}
-		if _, got, err := mgr.resolveTargetLocked("w1:tb_notes:p3"); err != nil || got == nil || got.ID != p3.ID {
+		if _, got, err := mgr.mux().resolveTargetLocked("w1:tb_notes:p3"); err != nil || got == nil || got.ID != p3.ID {
 			t.Fatalf("expected tab titled tb_notes to resolve to p%d, got pane=%v err=%v", p3.ID, got, err)
 		}
-		if _, got, err := mgr.resolveTargetLocked("ws_fix"); err != nil || got == nil || got.ID != wsFixPane.ID {
+		if _, got, err := mgr.mux().resolveTargetLocked("ws_fix"); err != nil || got == nil || got.ID != wsFixPane.ID {
 			t.Fatalf("expected workspace titled ws_fix to resolve to p%d, got pane=%v err=%v", wsFixPane.ID, got, err)
 		}
-		if gotWS := mgr.findWorkspaceByTargetLocked("ws_fix"); gotWS == nil || gotWS.ID != wsFix.ID {
+		if gotWS := mgr.mux().findWorkspaceByTargetLocked("ws_fix"); gotWS == nil || gotWS.ID != wsFix.ID {
 			t.Fatalf("expected workspace ws_fix lookup, got %v", gotWS)
 		}
 	}()
@@ -157,7 +157,7 @@ func TestMuxWaitSurvivesPaneTabMove(t *testing.T) {
 	doneBreak := make(chan error, 1)
 	go func() {
 		time.Sleep(40 * time.Millisecond)
-		_, berr := mgr.BreakPane(p2.ID, "moved")
+		_, berr := mgr.Layouts().BreakPane(p2.ID, "moved")
 		doneBreak <- berr
 	}()
 

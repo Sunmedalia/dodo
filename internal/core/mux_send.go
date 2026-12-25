@@ -13,7 +13,8 @@ import (
 
 // SendToPaneDomain sends keys, literal text, or paste input to a target pane
 // and optionally waits/captures afterward in transport-free form.
-func (m *WorkspaceManager) SendToPaneDomain(ctx context.Context, req muxrpc.SendRequest) (muxrpc.SendResult, error) {
+func (mx *muxService) SendToPaneDomain(ctx context.Context, req muxrpc.SendRequest) (muxrpc.SendResult, error) {
+	m := mx.m
 	// Validate wait parameters upfront so invalid flags never send partial input.
 	if req.WaitMatch != "" {
 		if _, err := regexp.Compile(req.WaitMatch); err != nil {
@@ -25,9 +26,9 @@ func (m *WorkspaceManager) SendToPaneDomain(ctx context.Context, req muxrpc.Send
 			return muxrpc.SendResult{}, invalidControl(err.Error())
 		}
 	}
-	req.Target = m.preResolveAgentPredicate(req.Target)
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.SendResult{}, err
@@ -144,7 +145,7 @@ func (m *WorkspaceManager) SendToPaneDomain(ctx context.Context, req muxrpc.Send
 	}
 	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.WaitExternalState != "" || req.StableMs > 0 || req.WaitExit {
 		afterSend := kind == PaneTerminal && submits && (wasIdle || req.WaitExternalState != "")
-		wres, err := m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
+		wres, err := mx.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 			Target:               waitTarget,
 			Match:                req.WaitMatch,
 			Idle:                 req.WaitIdle,
@@ -173,7 +174,7 @@ func (m *WorkspaceManager) SendToPaneDomain(ctx context.Context, req muxrpc.Send
 		return res, nil
 	}
 	if req.Capture {
-		cap, err := m.CapturePaneDomain(muxrpc.CaptureRequest{
+		cap, err := mx.CapturePaneDomain(muxrpc.CaptureRequest{
 			Target:          waitTarget,
 			ScrollbackLines: req.ScrollbackLines,
 			LastLines:       req.LastLines,

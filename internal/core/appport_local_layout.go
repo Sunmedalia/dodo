@@ -118,7 +118,7 @@ func (c *localAppClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceS
 	if err := c.requireReady(ctx); err != nil {
 		return appport.WorkspaceSnapshot{}, err
 	}
-	raw := c.m.ListWorkspacesDomain(muxrpc.ListRequest{})
+	raw := c.m.mux().ListWorkspacesDomain(muxrpc.ListRequest{})
 	ver := raw.StructuralRevision
 	if ver == 0 {
 		ver = raw.EventSeq
@@ -146,7 +146,7 @@ func (c *localAppClient) NewWorkspace(ctx context.Context, title string) (apppor
 	if err := c.requireReady(ctx); err != nil {
 		return appport.WorkspaceInfo{}, err
 	}
-	ws, err := c.m.NewWorkspaceDomain(ctx, muxrpc.NewWorkspaceRequest{Title: title})
+	ws, err := c.m.mux().NewWorkspaceDomain(ctx, muxrpc.NewWorkspaceRequest{Title: title})
 	if err != nil {
 		return appport.WorkspaceInfo{}, mapControlErr(err)
 	}
@@ -157,7 +157,7 @@ func (c *localAppClient) SwitchWorkspace(ctx context.Context, target string) err
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.FocusTargetDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().FocusTargetDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -165,7 +165,7 @@ func (c *localAppClient) KillWorkspace(ctx context.Context, target string, remov
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.KillWorkspaceDomain(ctx, muxrpc.TargetRequest{Target: target, RemoveWorktree: removeWorktree})
+	_, err := c.m.mux().KillWorkspaceDomain(ctx, muxrpc.TargetRequest{Target: target, RemoveWorktree: removeWorktree})
 	return mapControlErr(err)
 }
 
@@ -173,7 +173,7 @@ func (c *localAppClient) RenameWorkspace(ctx context.Context, target, title stri
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.RenameWorkspaceDomain(muxrpc.RenameRequest{Workspace: target, Title: title})
+	_, err := c.m.mux().RenameWorkspaceDomain(muxrpc.RenameRequest{Workspace: target, Title: title})
 	return mapControlErr(err)
 }
 
@@ -181,7 +181,7 @@ func (c *localAppClient) NewTab(ctx context.Context, req appport.NewTabRequest) 
 	if err := c.requireReady(ctx); err != nil {
 		return appport.NewTabResult{}, err
 	}
-	resp, err := c.m.NewTabDomain(muxrpc.NewTabRequest{
+	resp, err := c.m.mux().NewTabDomain(muxrpc.NewTabRequest{
 		Workspace: req.Workspace,
 		Kind:      req.Kind,
 		Title:     req.Title,
@@ -214,7 +214,7 @@ func (c *localAppClient) SwitchTab(ctx context.Context, workspace, tab string) (
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TabActionResult{}, err
 	}
-	resp, err := c.m.SwitchTabDomain(muxrpc.SwitchTabRequest{Workspace: workspace, Tab: tab})
+	resp, err := c.m.mux().SwitchTabDomain(muxrpc.SwitchTabRequest{Workspace: workspace, Tab: tab})
 	if err != nil {
 		return appport.TabActionResult{}, mapControlErr(err)
 	}
@@ -225,7 +225,7 @@ func (c *localAppClient) CloseTab(ctx context.Context, workspace, tab string, fo
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TabActionResult{}, err
 	}
-	resp, err := c.m.KillTabDomain(muxrpc.KillTabRequest{Workspace: workspace, Tab: tab, Force: force})
+	resp, err := c.m.mux().KillTabDomain(muxrpc.KillTabRequest{Workspace: workspace, Tab: tab, Force: force})
 	if err != nil {
 		return appport.TabActionResult{}, mapControlErr(err)
 	}
@@ -236,7 +236,7 @@ func (c *localAppClient) RenameTab(ctx context.Context, workspace, tab, title st
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TabActionResult{}, err
 	}
-	resp, err := c.m.RenameTabDomain(muxrpc.RenameRequest{Workspace: workspace, Tab: tab, Title: title})
+	resp, err := c.m.mux().RenameTabDomain(muxrpc.RenameRequest{Workspace: workspace, Tab: tab, Title: title})
 	if err != nil {
 		return appport.TabActionResult{}, mapControlErr(err)
 	}
@@ -251,7 +251,7 @@ func (c *localAppClient) SplitPane(ctx context.Context, req appport.SplitRequest
 	if strings.EqualFold(req.Direction, "down") || strings.EqualFold(req.Direction, "vertical") {
 		axis = "vertical"
 	}
-	pane, err := c.m.SplitPaneDomain(muxrpc.SplitRequest{
+	pane, err := c.m.mux().SplitPaneDomain(muxrpc.SplitRequest{
 		Target: req.Target,
 		Axis:   axis,
 		Kind:   req.Kind,
@@ -273,7 +273,7 @@ func (c *localAppClient) FocusPane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.FocusTargetDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().FocusTargetDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -281,7 +281,7 @@ func (c *localAppClient) ClosePane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.KillPaneDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().KillPaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -289,7 +289,7 @@ func (c *localAppClient) ResizePane(ctx context.Context, req appport.ResizePaneR
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.ResizePaneDomain(muxrpc.ResizeRequest{Target: req.Target, Dir: req.Direction, Step: req.Step})
+	_, err := c.m.mux().ResizePaneDomain(muxrpc.ResizeRequest{Target: req.Target, Dir: req.Direction, Step: req.Step})
 	return mapControlErr(err)
 }
 
@@ -297,7 +297,7 @@ func (c *localAppClient) ZoomPane(ctx context.Context, target, mode string) (app
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ZoomPaneResult{}, err
 	}
-	resp, err := c.m.ZoomPaneDomain(muxrpc.ZoomRequest{Target: target, Mode: mode})
+	resp, err := c.m.mux().ZoomPaneDomain(muxrpc.ZoomRequest{Target: target, Mode: mode})
 	if err != nil {
 		return appport.ZoomPaneResult{}, mapControlErr(err)
 	}
@@ -313,7 +313,7 @@ func (c *localAppClient) SwapPane(ctx context.Context, source, target string) er
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.SwapPaneDomain(muxrpc.SwapPaneRequest{Source: source, Target: target})
+	_, err := c.m.mux().SwapPaneDomain(muxrpc.SwapPaneRequest{Source: source, Target: target})
 	return mapControlErr(err)
 }
 
@@ -321,7 +321,7 @@ func (c *localAppClient) ApplyLayoutPreset(ctx context.Context, workspace, tab, 
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.ApplyLayoutPresetDomain(muxrpc.LayoutPresetRequest{Workspace: workspace, Tab: tab, Preset: preset})
+	_, err := c.m.mux().ApplyLayoutPresetDomain(muxrpc.LayoutPresetRequest{Workspace: workspace, Tab: tab, Preset: preset})
 	return mapControlErr(err)
 }
 
@@ -329,7 +329,7 @@ func (c *localAppClient) BalanceLayout(ctx context.Context, target string) error
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.BalanceLayoutDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().BalanceLayoutDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -337,7 +337,7 @@ func (c *localAppClient) HidePane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.HidePaneDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().HidePaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -345,7 +345,7 @@ func (c *localAppClient) ShowPane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.ShowPaneDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().ShowPaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -353,7 +353,7 @@ func (c *localAppClient) RenamePane(ctx context.Context, target, title string) e
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.RenamePaneDomain(muxrpc.RenameRequest{Target: target, Title: title})
+	_, err := c.m.mux().RenamePaneDomain(muxrpc.RenameRequest{Target: target, Title: title})
 	return mapControlErr(err)
 }
 
@@ -361,7 +361,7 @@ func (c *localAppClient) RespawnPane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.RespawnPaneDomain(muxrpc.TargetRequest{Target: target})
+	_, err := c.m.mux().RespawnPaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -377,7 +377,7 @@ func (c *localAppClient) capturePane(ctx context.Context, target string, lines i
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TerminalCapture{}, err
 	}
-	resp, err := c.m.CapturePaneDomain(muxrpc.CaptureRequest{Target: target, LastLines: lines, ANSI: ansi})
+	resp, err := c.m.mux().CapturePaneDomain(muxrpc.CaptureRequest{Target: target, LastLines: lines, ANSI: ansi})
 	if err != nil {
 		return appport.TerminalCapture{}, mapControlErr(err)
 	}
@@ -417,7 +417,7 @@ func (c *localAppClient) SendTerminalKeys(ctx context.Context, req appport.Termi
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.SendToPaneDomain(ctx, muxrpc.SendRequest{
+	_, err := c.m.mux().SendToPaneDomain(ctx, muxrpc.SendRequest{
 		Target:  req.Target,
 		Args:    append([]string(nil), req.Args...),
 		Literal: req.Literal,
@@ -431,7 +431,7 @@ func (c *localAppClient) ResizeTerminal(ctx context.Context, target string, cols
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.ResizePaneDomain(muxrpc.ResizeRequest{Target: target, Cols: cols, Rows: rows})
+	_, err := c.m.mux().ResizePaneDomain(muxrpc.ResizeRequest{Target: target, Cols: cols, Rows: rows})
 	return mapControlErr(err)
 }
 

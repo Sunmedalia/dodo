@@ -339,7 +339,7 @@ func (c *termDrainCoordinator) FlushAll(wsTarget string) {
 	var tabs []*TerminalTab
 	var filterWS *Workspace
 	if wsTarget != "" {
-		filterWS = m.findWorkspaceByTargetLocked(wsTarget)
+		filterWS = m.mux().findWorkspaceByTargetLocked(wsTarget)
 	}
 	for _, ws := range m.workspaces {
 		if filterWS != nil && ws != filterWS {
@@ -380,7 +380,7 @@ func (c *termDrainCoordinator) FlushTarget(target string) {
 	}
 	m := c.m
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(target)
+	ws, p, err := m.mux().resolveTargetLocked(target)
 	var tab *TerminalTab
 	wsID, wsTabID, paneID := 0, 0, 0
 	if err == nil && p != nil && p.Kind == PaneTerminal {

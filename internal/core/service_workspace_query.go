@@ -1,5 +1,7 @@
 package core
 
+import "maps"
+
 // PaneDisplaySummary is an immutable display snapshot of one pane and its
 // owning workspace, suitable for TUI chrome, toolbars, and readonly tests.
 type PaneDisplaySummary struct {
@@ -27,18 +29,22 @@ type BranchDisplaySummary struct {
 	BaseRef     string
 }
 
-// WorkspaceQueryService exposes cohesive, lock-safe readonly queries over
-// workspace, tab, pane, and branch state without leaking daemon transport DTOs.
+// WorkspaceQueryService owns cohesive, lock-safe readonly queries over
+// workspace, tab, pane, visibility, activity, and branch state without leaking
+// daemon transport DTOs.
 type WorkspaceQueryService struct {
 	mgr *WorkspaceManager
 }
 
-// Queries returns the readonly WorkspaceQueryService bound to this WorkspaceManager.
+// Queries returns the readonly WorkspaceQueryService owned by this WorkspaceManager.
 func (m *WorkspaceManager) Queries() *WorkspaceQueryService {
 	if m == nil {
 		return nil
 	}
-	return &WorkspaceQueryService{mgr: m}
+	if m.querySvc == nil {
+		return &WorkspaceQueryService{mgr: m}
+	}
+	return m.querySvc
 }
 
 func (q *WorkspaceQueryService) Root() string {
@@ -52,28 +58,68 @@ func (q *WorkspaceQueryService) WorkspaceStatuses() []WorkspaceStatus {
 	if q == nil || q.mgr == nil {
 		return nil
 	}
-	return q.mgr.WorkspaceStatuses()
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]WorkspaceStatus, 0, len(m.workspaces))
+	for _, ws := range m.workspaces {
+		st := WorkspaceStatus{
+			WorkspaceID: ws.ID,
+			Title:       ws.DisplayTitle(),
+			Branch:      ws.Branch,
+			IsWorktree:  ws.IsWorktree,
+			Active:      ws.ID == m.activeWSID,
+			PaneCount:   len(ws.Panes),
+			TabCount:    len(ws.tabs),
+			Tabs:        make([]WorkspaceTabStatus, 0, len(ws.tabs)),
+		}
+		if ws.Review != nil {
+			st.ReviewFiles = ws.Review.Summary().PendingFiles
+		}
+		for i, tab := range ws.tabs {
+			ts := tabStatusLocked(ws, tab, i)
+			st.RunningCount += ts.RunningCount
+			st.PermCount += ts.PermCount
+			if ts.HasError {
+				st.HasError = true
+			}
+			st.Tabs = append(st.Tabs, ts)
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
-func (q *WorkspaceQueryService) WorkspaceTabs() (int, []WorkspaceTabStatus) {
+func (q *WorkspaceQueryService) WorkspaceTabs() (workspaceID int, tabs []WorkspaceTabStatus) {
 	if q == nil || q.mgr == nil {
 		return 0, nil
 	}
-	return q.mgr.WorkspaceTabs()
-}
-
-func (q *WorkspaceQueryService) WorkspaceTabsFor(wsID, activeTabID int) (int, []WorkspaceTabStatus) {
-	if q == nil || q.mgr == nil {
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ws := m.activeWorkspaceLocked()
+	if ws == nil {
 		return 0, nil
 	}
-	return q.mgr.WorkspaceTabsFor(wsID, activeTabID)
+	tabs = make([]WorkspaceTabStatus, 0, len(ws.tabs))
+	for i, tab := range ws.tabs {
+		tabs = append(tabs, tabStatusLocked(ws, tab, i))
+	}
+	return ws.ID, tabs
 }
 
-func (q *WorkspaceQueryService) ActiveWorkspaceTabID() (int, int) {
+func (q *WorkspaceQueryService) ActiveWorkspaceTabID() (workspaceID, tabID int) {
 	if q == nil || q.mgr == nil {
 		return 0, 0
 	}
-	return q.mgr.ActiveWorkspaceTabID()
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ws := m.activeWorkspaceLocked()
+	if ws == nil || ws.WorkspaceTab == nil {
+		return 0, 0
+	}
+	return ws.ID, ws.WorkspaceTab.ID
 }
 
 func (q *WorkspaceQueryService) WorkspaceBranch(ws *Workspace) string {
@@ -83,18 +129,15 @@ func (q *WorkspaceQueryService) WorkspaceBranch(ws *Workspace) string {
 	return q.mgr.WorkspaceBranch(ws)
 }
 
-func (q *WorkspaceQueryService) ViewSnapshotFor(wsID, tabID int) ViewSnapshot {
-	if q == nil || q.mgr == nil {
-		return ViewSnapshot{}
-	}
-	return q.mgr.ViewSnapshotFor(wsID, tabID)
-}
-
+// WorkspacePane looks up a pane while background group launches and mux
+// requests may be changing the workspace's pane map.
 func (q *WorkspaceQueryService) WorkspacePane(ws *Workspace, id int) *Pane {
-	if q == nil || q.mgr == nil {
+	if q == nil || q.mgr == nil || ws == nil {
 		return nil
 	}
-	return q.mgr.WorkspacePane(ws, id)
+	q.mgr.mu.RLock()
+	defer q.mgr.mu.RUnlock()
+	return ws.Panes[id]
 }
 
 func (q *WorkspaceQueryService) ActiveWorkspace() *Workspace {
@@ -132,60 +175,172 @@ func (q *WorkspaceQueryService) PaneCustomTitle(paneID int) string {
 	return q.mgr.PaneCustomTitle(paneID)
 }
 
+// PaneReferences captures the pane set while mux clients may be changing
+// the layout. Only thread-safe agent status accessors may be read afterwards.
 func (q *WorkspaceQueryService) PaneReferences() map[int]*Pane {
 	if q == nil || q.mgr == nil {
 		return nil
 	}
-	return q.mgr.PaneReferences()
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[int]*Pane)
+	for _, ws := range m.workspaces {
+		for id, p := range ws.Panes {
+			out[id] = p
+		}
+	}
+	return out
 }
 
+// WorkspacePaneReferences snapshots membership for iteration outside the lock.
+// Pane controllers and their live state are shared, as in PaneReferences.
 func (q *WorkspaceQueryService) WorkspacePaneReferences(ws *Workspace) map[int]*Pane {
-	if q == nil || q.mgr == nil {
+	if q == nil || q.mgr == nil || ws == nil {
 		return nil
 	}
-	return q.mgr.WorkspacePaneReferences(ws)
+	q.mgr.mu.RLock()
+	defer q.mgr.mu.RUnlock()
+	return maps.Clone(ws.Panes)
 }
 
+// CanClosePane reports whether paneID can currently be closed without closing
+// the sole remaining pane in the workspace.
 func (q *WorkspaceQueryService) CanClosePane(paneID int) bool {
 	if q == nil || q.mgr == nil {
 		return false
 	}
-	return q.mgr.CanClosePane(paneID)
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
+			if p.tab.hiddenIndex(paneID) >= 0 || len(p.tab.Layout.LeafIDs()) > 1 || len(ws.tabs) > 1 {
+				return true
+			}
+			for _, h := range p.tab.Hidden {
+				if h != nil && ws.Panes[h.PaneID] != nil {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
 }
 
+// CanHidePane reports whether paneID is currently visible and can be hidden
+// without leaving its tab with zero visible panes.
 func (q *WorkspaceQueryService) CanHidePane(paneID int) bool {
 	if q == nil || q.mgr == nil {
 		return false
 	}
-	return q.mgr.CanHidePane(paneID)
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil && p.tab != nil {
+			return p.tab.hiddenIndex(paneID) < 0 && len(p.tab.Layout.LeafIDs()) > 1
+		}
+	}
+	return false
 }
 
-func (q *WorkspaceQueryService) CanCloseWorkspaceTab(wsID, tabID int) bool {
+// CanCloseWorkspaceTab reports whether closing tabID in workspaceID is allowed.
+func (q *WorkspaceQueryService) CanCloseWorkspaceTab(workspaceID, tabID int) bool {
 	if q == nil || q.mgr == nil {
 		return false
 	}
-	return q.mgr.CanCloseWorkspaceTab(wsID, tabID)
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ws, idx := m.findWorkspaceTabLocked(workspaceID, tabID)
+	return idx >= 0 && len(ws.tabs) > 1
 }
 
+// PaneBusy reports whether closing paneID would stop a running agent turn or pending agent permission.
 func (q *WorkspaceQueryService) PaneBusy(paneID int) bool {
 	if q == nil || q.mgr == nil {
 		return false
 	}
-	return q.mgr.PaneBusy(paneID)
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil {
+			return paneBusy(p)
+		}
+	}
+	return false
 }
 
-func (q *WorkspaceQueryService) TabActivity(wsID, tabID int) bool {
+// TabActivity reports whether closing tabID would stop a running agent turn or pending permission.
+func (q *WorkspaceQueryService) TabActivity(workspaceID, tabID int) bool {
 	if q == nil || q.mgr == nil {
 		return false
 	}
-	return q.mgr.TabActivity(wsID, tabID)
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if ws.ID != workspaceID {
+			continue
+		}
+		for _, tab := range ws.tabs {
+			if tab.ID == tabID {
+				for _, id := range tab.allPaneIDs() {
+					if paneBusy(ws.Panes[id]) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (q *WorkspaceQueryService) GlobalStats() GlobalStats {
 	if q == nil || q.mgr == nil {
 		return GlobalStats{}
 	}
-	return q.mgr.GlobalStats()
+	m := q.mgr
+	m.mu.RLock()
+	var g GlobalStats
+	g.Workspaces = len(m.workspaces)
+	for _, ws := range m.workspaces {
+		g.TotalPanes += len(ws.Panes)
+		if ws.Review != nil {
+			g.PendingReviews += ws.Review.Summary().PendingFiles
+		}
+		for _, p := range ws.Panes {
+			if p.Agent != nil {
+				g.ActiveAgents++
+				as := p.Agent.summary()
+				if as.TurnActive {
+					g.RunningAgents++
+				}
+				g.PendingPermissions += len(as.Permissions)
+			}
+			if p.Kind == PaneTerminal {
+				if ext := p.ExternalAgentStatus(); ext != nil {
+					g.ActiveAgents++
+					switch ext.State {
+					case "running":
+						g.RunningAgents++
+					case "permission":
+						g.PendingPermissions++
+					}
+				}
+				g.Terminals += len(p.Terms)
+			}
+		}
+	}
+	inb := m.inbox
+	m.mu.RUnlock()
+	if inb != nil {
+		g.UnreadInbox = inb.UnreadCount("human", 0)
+	}
+	return g
 }
 
 func (q *WorkspaceQueryService) StructuralRevision() uint64 {
@@ -195,53 +350,41 @@ func (q *WorkspaceQueryService) StructuralRevision() uint64 {
 	return q.mgr.StructuralRevision()
 }
 
+// WorkspaceActivity reports whether closing the workspace would stop a running agent turn or pending permission.
 func (q *WorkspaceQueryService) WorkspaceActivity(workspaceID int) bool {
 	if q == nil || q.mgr == nil {
 		return false
 	}
-	return q.mgr.WorkspaceActivity(workspaceID)
-}
-
-func (q *WorkspaceQueryService) ActiveViewContext() (wsID, tabID int) {
-	if q == nil || q.mgr == nil {
-		return 0, 0
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if ws.ID == workspaceID {
+			for _, p := range ws.Panes {
+				if paneBusy(p) {
+					return true
+				}
+			}
+		}
 	}
-	return q.mgr.ActiveViewContext()
+	return false
 }
 
-func (q *WorkspaceQueryService) WorkspaceIDAtSlot(slot int) int {
-	if q == nil || q.mgr == nil {
-		return 0
-	}
-	return q.mgr.WorkspaceIDAtSlot(slot)
-}
-
-func (q *WorkspaceQueryService) LivePaneIDs() map[int]struct{} {
-	if q == nil || q.mgr == nil {
-		return nil
-	}
-	return q.mgr.LivePaneIDs()
-}
-
+// PaneDisplayTitle returns the current display title of paneID (custom title if set, else auto title).
 func (q *WorkspaceQueryService) PaneDisplayTitle(paneID int) string {
-	if q == nil || q.mgr == nil {
+	if q == nil || q.mgr == nil || paneID <= 0 {
 		return ""
 	}
-	return q.mgr.PaneDisplayTitle(paneID)
-}
-
-func (q *WorkspaceQueryService) PaneStateFor(wsID, tabID int, kind PaneKind) PaneVisibility {
-	if q == nil || q.mgr == nil {
-		return 0
+	m := q.mgr
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ws := range m.workspaces {
+		if p := ws.Panes[paneID]; p != nil {
+			ps, _, _, _ := paneStatusLocked(p, false, false)
+			return ps.Title
+		}
 	}
-	return q.mgr.PaneStateFor(wsID, tabID, kind)
-}
-
-func (q *WorkspaceQueryService) HiddenPanesFor(wsID, tabID int) []HiddenPane {
-	if q == nil || q.mgr == nil {
-		return nil
-	}
-	return q.mgr.HiddenPanesFor(wsID, tabID)
+	return ""
 }
 
 // PaneSummary returns an immutable display snapshot for paneID under a single lock acquisition.

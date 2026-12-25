@@ -60,6 +60,7 @@ type groupMemberWorker struct {
 }
 
 type groupDispatcher struct {
+	svc    *GroupService
 	mgr    *WorkspaceManager
 	engine *group.Engine
 
@@ -88,10 +89,11 @@ type groupDispatcher struct {
 	closedWake       chan struct{}
 }
 
-func newGroupDispatcher(m *WorkspaceManager) *groupDispatcher {
+func newGroupDispatcher(s *GroupService) *groupDispatcher {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &groupDispatcher{
-		mgr:              m,
+		svc:              s,
+		mgr:              s.mgr,
 		ctx:              ctx,
 		cancel:           cancel,
 		workers:          map[string]*groupMemberWorker{},
@@ -139,13 +141,13 @@ func (d *groupDispatcher) stop() {
 
 // HasActiveGroupDispatches reports whether any group dispatch turn or council
 // pipeline is currently active (O(1), no DB access).
-func (m *WorkspaceManager) HasActiveGroupDispatches() bool {
-	if m == nil {
+func (s *GroupService) HasActiveGroupDispatches() bool {
+	if s == nil {
 		return false
 	}
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d == nil {
 		return false
 	}
@@ -193,13 +195,13 @@ func (d *groupDispatcher) watchClosedPanes() {
 	}
 }
 
-func (m *WorkspaceManager) notifyGroupPaneClosed(paneUID string) {
-	if m == nil || paneUID == "" {
+func (s *GroupService) notifyGroupPaneClosed(paneUID string) {
+	if s == nil || paneUID == "" {
 		return
 	}
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d != nil {
 		d.enqueuePaneClosed(paneUID)
 	}
@@ -237,7 +239,7 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 	for _, mem := range members {
 		if stopped, err := d.engine.DetachMemberPaneByID(mem.GroupID, mem.ID, paneUID); err == nil && stopped.Member.ID != "" {
 			d.stopOwned(stopped)
-			d.mgr.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "offline", mem.AgentID)
+			d.svc.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "offline", mem.AgentID)
 		}
 	}
 	d.mgr.emitChange()
@@ -245,22 +247,22 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 
 // OnGroupEvent implements group.Runtime.
 func (d *groupDispatcher) OnGroupEvent(evType, groupID, alias, detail, text string) {
-	d.mgr.publishGroupEvent(evType, groupID, alias, detail, text)
+	d.svc.publishGroupEvent(evType, groupID, alias, detail, text)
 	if evType == "group.dispatch" {
 		d.onDispatchEventForRoundSummary(groupID, detail, text)
 		d.onDispatchEventForAutoCompact(groupID, detail)
 	}
 }
 
-func (m *WorkspaceManager) publishGroupEvent(evType, groupID, alias, detail, text string) {
-	m.publishEvent(events.Event{
+func (s *GroupService) publishGroupEvent(evType, groupID, alias, detail, text string) {
+	s.mgr.publishEvent(events.Event{
 		Type:       evType,
 		GroupID:    groupID,
 		GroupAlias: alias,
 		Detail:     detail,
 		Text:       text,
 	})
-	m.emitChange()
+	s.mgr.emitChange()
 }
 
 // EnqueueDispatches implements group.Runtime.
@@ -436,25 +438,25 @@ func (d *groupDispatcher) clearPaneSessions(paneUID string) {
 	d.mu.Unlock()
 }
 
-func (m *WorkspaceManager) clearGroupPaneSessionDigest(paneUID string) {
-	if m == nil || paneUID == "" {
+func (s *GroupService) clearGroupPaneSessionDigest(paneUID string) {
+	if s == nil || paneUID == "" {
 		return
 	}
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d != nil {
 		d.clearPaneSessions(paneUID)
 	}
 }
 
-func (m *WorkspaceManager) clearGroupMemberSessionDigest(memberID string) {
-	if m == nil || memberID == "" {
+func (s *GroupService) clearGroupMemberSessionDigest(memberID string) {
+	if s == nil || memberID == "" {
 		return
 	}
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d != nil {
 		d.clearMemberSession(memberID)
 	}
@@ -620,10 +622,13 @@ func hookField(payload map[string]any, keys ...string) string {
 	return ""
 }
 
-func (m *WorkspaceManager) takePendingGroupContext(uid string, req muxrpc.HookRequest) string {
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+func (s *GroupService) takePendingGroupContext(uid string, req muxrpc.HookRequest) string {
+	if s == nil {
+		return ""
+	}
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d == nil {
 		return ""
 	}
@@ -650,10 +655,13 @@ func (m *WorkspaceManager) takePendingGroupContext(uid string, req muxrpc.HookRe
 
 // A pane and session alone cannot disambiguate a delayed Stop. Accept only
 // the dispatch token or a turn ID bound to our exact submitted prompt.
-func (m *WorkspaceManager) notifyGroupHookStop(uid, message string, payload map[string]any) {
-	m.groups.mu.Lock()
-	d := m.groups.dispatcher
-	m.groups.mu.Unlock()
+func (s *GroupService) notifyGroupHookStop(uid, message string, payload map[string]any) {
+	if s == nil {
+		return
+	}
+	s.state.mu.Lock()
+	d := s.state.dispatcher
+	s.state.mu.Unlock()
 	if d == nil {
 		return
 	}

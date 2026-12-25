@@ -24,21 +24,38 @@ const (
 	maxWorkbenchDiffBytes       = 256 * 1024
 )
 
-func (m *WorkspaceManager) resolveWorkbenchWorkspace(wsRef string, wsID int) (int, string, string, error) {
+// WorkbenchDomainService owns the transport-free Files, Git/Worktree, and
+// Config domain operations backing both muxrpc and localAppClient.
+type WorkbenchDomainService struct {
+	m *WorkspaceManager
+}
+
+func (m *WorkspaceManager) workbenchDomains() *WorkbenchDomainService {
 	if m == nil {
+		return nil
+	}
+	if m.workbenchSvc == nil {
+		return &WorkbenchDomainService{m: m}
+	}
+	return m.workbenchSvc
+}
+
+func (s *WorkbenchDomainService) resolveWorkbenchWorkspace(wsRef string, wsID int) (int, string, string, error) {
+	if s == nil || s.m == nil {
 		return 0, "", "", appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
+	m := s.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var ws *Workspace
 	if wsID > 0 {
-		ws = m.findWorkspaceByIDLocked(wsID)
+		ws = m.mux().findWorkspaceByIDLocked(wsID)
 		if ws == nil {
 			return 0, "", "", appport.NewError(appport.CodeNotFound, fmt.Sprintf("workspace w%d not found", wsID))
 		}
 	} else {
 		t := strings.TrimSpace(wsRef)
-		ws = m.findWorkspaceByTargetLocked(t)
+		ws = m.mux().findWorkspaceByTargetLocked(t)
 		if ws == nil {
 			if t == "" {
 				return 0, "", "", appport.NewError(appport.CodeNotFound, "no active workspace")
@@ -76,14 +93,15 @@ func resolvePathInWorkspace(root, rawPath string) (abs string, rel string, err e
 
 // --- Files Domain Operations ---
 
-func (m *WorkspaceManager) WorkbenchFilesTree(ctx context.Context, req appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
+func (s *WorkbenchDomainService) WorkbenchFilesTree(ctx context.Context, req appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.FilesTreeResult{}, ctx.Err()
 	}
-	wsID, wsRef, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, wsRef, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.FilesTreeResult{}, err
 	}
+	m := s.m
 	if m.backend == nil {
 		return appport.FilesTreeResult{}, appport.NewError(appport.CodeUnavailable, "workspace backend unavailable")
 	}
@@ -162,14 +180,15 @@ func (m *WorkspaceManager) WorkbenchFilesTree(ctx context.Context, req appport.F
 	}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchFilePreview(ctx context.Context, req appport.FilePreviewRequest) (appport.FilePreviewResult, error) {
+func (s *WorkbenchDomainService) WorkbenchFilePreview(ctx context.Context, req appport.FilePreviewRequest) (appport.FilePreviewResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.FilePreviewResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.FilePreviewResult{}, err
 	}
+	m := s.m
 	if m.backend == nil {
 		return appport.FilePreviewResult{}, appport.NewError(appport.CodeUnavailable, "workspace backend unavailable")
 	}
@@ -248,14 +267,15 @@ func (m *WorkspaceManager) WorkbenchFilePreview(ctx context.Context, req appport
 	}, nil
 }
 
-func (m *WorkspaceManager) WorkbenchFilesSearch(ctx context.Context, req appport.FileSearchRequest) (appport.FileSearchResult, error) {
+func (s *WorkbenchDomainService) WorkbenchFilesSearch(ctx context.Context, req appport.FileSearchRequest) (appport.FileSearchResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.FileSearchResult{}, ctx.Err()
 	}
-	wsID, _, root, err := m.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.FileSearchResult{}, err
 	}
+	m := s.m
 	if m.backend == nil {
 		return appport.FileSearchResult{}, appport.NewError(appport.CodeUnavailable, "workspace backend unavailable")
 	}

@@ -63,7 +63,7 @@ func TestPinnedDecisionsInjectionAndDedup(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
 
 	membersIdx := strings.Index(env, "Members: ")
 	decIdx := strings.Index(env, "<group_decisions>")
@@ -90,7 +90,7 @@ func TestPinnedDecisionsInjectionAndDedup(t *testing.T) {
 	// Independent mode must also receive pinned human decisions.
 	ind := g
 	ind.Policy.DispatchMode = group.DispatchModeIndependent
-	indEnv := m.groups.dispatcher.buildContextEnvelope(ind, members, alice, trig.Message, trig.Dispatches[0], false)
+	indEnv := m.Groups().state.dispatcher.buildContextEnvelope(ind, members, alice, trig.Message, trig.Dispatches[0], false)
 	if !strings.Contains(indEnv, "<group_decisions>") || !strings.Contains(indEnv, "EARLY_PINNED_DECISION") || !strings.Contains(indEnv, "RECENT_PINNED_DECISION") {
 		t.Fatalf("independent mode missing pinned decisions:\n%s", indEnv)
 	}
@@ -122,7 +122,7 @@ func TestPinnedDecisionsQuotaAndTruncation(t *testing.T) {
 	}
 
 	pol := g.Policy.Normalize()
-	res := m.groups.dispatcher.renderPinnedDecisions(g, trig.Message, pol)
+	res := m.Groups().state.dispatcher.renderPinnedDecisions(g, trig.Message, pol)
 	quota := min(pol.ContextMaxBytes/5, groupDecisionsMaxBytes)
 	if len(res.block) == 0 || len(res.block) > quota {
 		t.Fatalf("expected non-empty block within quota %d, got %d bytes", quota, len(res.block))
@@ -149,7 +149,7 @@ func TestPinnedDecisionsQuotaAndTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res2 := m.groups.dispatcher.renderPinnedDecisions(g, trig2.Message, pol)
+	res2 := m.Groups().state.dispatcher.renderPinnedDecisions(g, trig2.Message, pol)
 	if len(res2.block) == 0 || len(res2.block) > quota {
 		t.Fatalf("huge decision exceeded quota %d: got %d bytes", quota, len(res2.block))
 	}
@@ -190,7 +190,7 @@ func TestPinnedDecisionsSummaryDedup(t *testing.T) {
 			bob = mem
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, bob, sum.Message, sum.Dispatches[0], false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, bob, sum.Message, sum.Dispatches[0], false)
 	if strings.Count(env, "SUMMARY_DEDUP_DECISION") != 1 {
 		t.Fatalf("expected decision once in summary envelope:\n%s", env)
 	}
@@ -208,7 +208,7 @@ func TestGroupRPCDecisionsAndOperatorGuard(t *testing.T) {
 	}
 
 	// Agent pane must be rejected for group.decision.
-	if _, err := m.muxGroup(t.Context(), group.Request{
+	if _, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:            "group.decision",
 		Group:         g.ID,
 		CallerPaneUID: root.Dispatches[0].PaneUID,
@@ -218,7 +218,7 @@ func TestGroupRPCDecisionsAndOperatorGuard(t *testing.T) {
 	}
 
 	// Operator records a decision mentioning @alice — must NOT wake any agent.
-	resp, err := m.muxGroup(t.Context(), group.Request{
+	resp, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:    "group.decision",
 		Group: g.ID,
 		Body:  "@alice ship v1",
@@ -235,7 +235,7 @@ func TestGroupRPCDecisionsAndOperatorGuard(t *testing.T) {
 	}
 
 	// group.decisions lists recorded decisions and supports round filter.
-	listResp, err := m.muxGroup(t.Context(), group.Request{
+	listResp, err := m.Groups().muxGroup(t.Context(), group.Request{
 		Op:       "group.decisions",
 		Group:    g.ID,
 		RoundRef: root.Message.Code,

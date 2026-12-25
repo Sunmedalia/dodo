@@ -122,7 +122,7 @@ func buildSoakProject(t *testing.T, sockRoot string, idx, ptysPerProject int) *s
 		t.Fatalf("buildSoakProject %d: failed to initialize workspaces", idx)
 	}
 	var termPanes []*Pane
-	if p1 := mgr.FocusKindIn(ws1.ID, ws1.WorkspaceTab.ID, PaneTerminal); p1 != nil {
+	if p1 := mgr.Layouts().FocusKindIn(ws1.ID, ws1.WorkspaceTab.ID, PaneTerminal); p1 != nil {
 		termPanes = append(termPanes, p1)
 	}
 	if p2 != nil {
@@ -374,13 +374,13 @@ func TestMultiProjectMultiPTYConcurrentSoak(t *testing.T) {
 
 					st0 := time.Now()
 					vs := prj.mgr.ViewSnapshotFor(view.WorkspaceID, view.TabID)
-					_, _ = prj.mgr.WorkspaceTabsFor(view.WorkspaceID, view.TabID)
+					_, _ = prj.mgr.Queries().WorkspaceTabsFor(view.WorkspaceID, view.TabID)
 					if vs.ActivePane != nil {
 						prj.mgr.FocusPaneInTab(vs.ActivePane.ID)
 						if step%4 == 0 {
-							prj.mgr.ResizeActiveIn(view.WorkspaceID, view.TabID, DirRight, 0.02)
+							prj.mgr.Layouts().ResizeActiveIn(view.WorkspaceID, view.TabID, DirRight, 0.02)
 						} else if step%4 == 2 {
-							prj.mgr.ResizeActiveIn(view.WorkspaceID, view.TabID, DirLeft, 0.02)
+							prj.mgr.Layouts().ResizeActiveIn(view.WorkspaceID, view.TabID, DirLeft, 0.02)
 						}
 						if vs.ActivePane.Kind == PaneTerminal {
 							if tt := vs.ActivePane.ActiveTerminal(); tt != nil {
@@ -506,7 +506,7 @@ func TestRealPTYMultiWorkspaceLifecycleLeakCheck(t *testing.T) {
 
 	ws1 := mgr.ActiveWorkspace()
 	ws2, p2 := mgr.CreateSharedWorkspaceIn("real-pty-ws2", PaneTerminal, false)
-	p1 := mgr.FocusKindIn(ws1.ID, ws1.WorkspaceTab.ID, PaneTerminal)
+	p1 := mgr.Layouts().FocusKindIn(ws1.ID, ws1.WorkspaceTab.ID, PaneTerminal)
 	if p1 == nil || p2 == nil {
 		mgr.Close()
 		t.Fatal("expected terminal panes in both workspaces")

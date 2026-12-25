@@ -25,16 +25,16 @@ func (m *WorkspaceManager) publishEvent(ev events.Event) {
 		}
 		m.events.Publish(ev)
 		if ev.Type == "pane.closed" && ev.PaneUID != "" {
-			m.notifyGroupPaneClosed(ev.PaneUID)
+			m.Groups().notifyGroupPaneClosed(ev.PaneUID)
 		}
 		if ev.Type == "pane.created" && m.inbox != nil {
 			// Panes created by this process are owned by it (every new
 			// workspace/tab creates its panes through pane.created).
-			m.noteInboxPanes(ev.PaneUID, ev.PaneRef)
+			m.Inbox().NoteOwnedPanes(ev.PaneUID, ev.PaneRef)
 		}
 		if strings.HasSuffix(ev.Type, ".closed") && m.inbox != nil {
 			// Callers often hold m.mu; sweep asynchronously once it is released.
-			go m.sweepDeadPaneInbox()
+			go m.Inbox().SweepDeadPanes()
 		}
 	}
 }
@@ -42,32 +42,33 @@ func (m *WorkspaceManager) publishEvent(ev events.Event) {
 // HandleSubscribeRPC implements ControlServer.SetSubscribeHandler for
 // `dodo mux events` and `dodo mux follow`.
 func (m *WorkspaceManager) HandleSubscribeRPC(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error {
-	return muxrpc.NewSubscribeHandler(m).HandleSubscribeRPC(ctx, payload, emit)
+	return muxrpc.NewSubscribeHandler(m.mux()).HandleSubscribeRPC(ctx, payload, emit)
 }
 
 // SubscribeStream implements muxrpc.SubscribeBackend for both wire RPC streams
 // and in-process appport subscriptions without JSON encoding overhead.
-func (m *WorkspaceManager) SubscribeStream(ctx context.Context, peerPID int, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
+func (mx *muxService) SubscribeStream(ctx context.Context, peerPID int, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind == "" {
 		kind = "events"
 	}
 	switch kind {
 	case "events":
-		return m.handleSubscribeEvents(ctx, peerPID, req, onReady, emit)
+		return mx.handleSubscribeEvents(ctx, peerPID, req, onReady, emit)
 	case "follow":
-		return m.handleSubscribeFollow(ctx, req, onReady, emit)
+		return mx.handleSubscribeFollow(ctx, req, onReady, emit)
 	default:
 		return invalidControl("unknown subscribe kind " + req.Kind)
 	}
 }
 
-func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, peerPID int, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
+func (mx *muxService) handleSubscribeEvents(ctx context.Context, peerPID int, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
+	m := mx.m
 	filterPaneID := 0
 	if strings.TrimSpace(req.Target) != "" {
-		target := m.preResolveAgentPredicate(req.Target)
+		target := mx.preResolveAgentPredicate(req.Target)
 		m.mu.RLock()
-		_, p, err := m.resolveTargetLocked(target)
+		_, p, err := mx.resolveTargetLocked(target)
 		if err != nil {
 			m.mu.RUnlock()
 			return err
@@ -157,7 +158,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, peerPID in
 			return nil
 		}
 	}
-	verifiedCallerUID := m.verifiedCallerPaneUID(peerPID)
+	verifiedCallerUID := m.Groups().verifiedCallerPaneUID(peerPID)
 	emitEvent := func(ev events.Event) (bool, error) {
 		if filterPaneID > 0 && ev.PaneID != filterPaneID {
 			return false, nil
@@ -176,11 +177,11 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, peerPID in
 				callerRefHint = ""
 			}
 			if strings.TrimSpace(callerUIDHint) != "" || strings.TrimSpace(callerRefHint) != "" {
-				eng, _, gerr := m.groupEngine()
+				eng, _, gerr := m.Groups().groupEngine()
 				if gerr != nil {
 					return false, nil
 				}
-				memberships, callerUID, operator, cerr := m.groupCallerInfo(eng.Store(), group.Request{
+				memberships, callerUID, operator, cerr := m.Groups().groupCallerInfo(eng.Store(), group.Request{
 					CallerPaneUID: callerUIDHint,
 					CallerPaneRef: callerRefHint,
 				})
@@ -248,10 +249,11 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, peerPID in
 	}
 }
 
-func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
-	target := m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) handleSubscribeFollow(ctx context.Context, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
+	m := mx.m
+	target := mx.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(target)
+	ws, p, err := mx.resolveTargetLocked(target)
 	if err != nil {
 		m.mu.RUnlock()
 		return err
@@ -288,7 +290,7 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req muxrpc
 		ANSI:            req.ANSI,
 	}
 
-	prevCap, err := m.CapturePaneDomain(capReq)
+	prevCap, err := mx.CapturePaneDomain(capReq)
 	if err != nil {
 		return err
 	}
@@ -336,7 +338,7 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req muxrpc
 		if lastFeedSeq > 0 {
 			pollReq.SinceSeq = lastFeedSeq
 		}
-		cur, capErr := m.CapturePaneDomain(pollReq)
+		cur, capErr := mx.CapturePaneDomain(pollReq)
 		if capErr != nil {
 			// Pane was closed.
 			_ = emit(muxrpc.StreamEvent{

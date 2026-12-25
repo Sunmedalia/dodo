@@ -54,7 +54,7 @@ func TestCritiqueContextAnonymizationAndBudget(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], true)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], true)
 	if env == "" {
 		t.Fatal("expected non-empty critique envelope")
 	}
@@ -75,7 +75,7 @@ func TestCritiqueContextAnonymizationAndBudget(t *testing.T) {
 		t.Fatalf("critique envelope should forbid handoffs:\n%s", env)
 	}
 	// Stop first critique so attributed critique can start cleanly.
-	if _, err := m.StopRoundDispatches(g.ID, root.Message.Code, ""); err != nil {
+	if _, err := m.Groups().StopRoundDispatches(g.ID, root.Message.Code, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Attributed mode exposes peer from="@alias".
@@ -83,7 +83,7 @@ func TestCritiqueContextAnonymizationAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attrEnv := m.groups.dispatcher.buildContextEnvelope(g, members, alice, attrCrit.Message, attrCrit.Dispatches[0], true)
+	attrEnv := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, attrCrit.Message, attrCrit.Dispatches[0], true)
 	if !strings.Contains(attrEnv, `from="@bob"`) || !strings.Contains(attrEnv, `from="@carol"`) {
 		t.Fatalf("attributed critique missing peer aliases:\n%s", attrEnv)
 	}
@@ -147,7 +147,7 @@ func TestStartCouncilFullFlowAndAborts(t *testing.T) {
 	}
 
 	// 1. Full 3-stage flow: Stage 1 independent -> Stage 2 anonymous critique -> Stage 3 summary.
-	res, err := m.StartCouncil(context.Background(), CouncilRequest{
+	res, err := m.Groups().StartCouncil(context.Background(), CouncilRequest{
 		GroupRef:  g.ID,
 		Reviewers: []string{"alice", "bob"},
 		Chair:     "chair",
@@ -244,7 +244,7 @@ func TestStartCouncilFullFlowAndAborts(t *testing.T) {
 	}
 
 	// 2. Abort after Stage 1 failure (<2 replies).
-	abortRes, err := m.StartCouncil(context.Background(), CouncilRequest{
+	abortRes, err := m.Groups().StartCouncil(context.Background(), CouncilRequest{
 		GroupRef:  g.ID,
 		Reviewers: []string{"alice", "bob"},
 		Chair:     "chair",
@@ -273,7 +273,7 @@ func TestStartCouncilFullFlowAndAborts(t *testing.T) {
 	}
 
 	// 3. Cancel via StopRoundDispatches.
-	stopRes, err := m.StartCouncil(context.Background(), CouncilRequest{
+	stopRes, err := m.Groups().StartCouncil(context.Background(), CouncilRequest{
 		GroupRef:  g.ID,
 		Reviewers: []string{"alice", "bob"},
 		Chair:     "chair",
@@ -283,7 +283,7 @@ func TestStartCouncilFullFlowAndAborts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.StopRoundDispatches(g.ID, stopRes.Message.Code, ""); err != nil {
+	if _, err := m.Groups().StopRoundDispatches(g.ID, stopRes.Message.Code, ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -305,14 +305,14 @@ func TestStartCouncilFullFlowAndAborts(t *testing.T) {
 
 func TestCouncilAndCritiqueRPCOperatorCheck(t *testing.T) {
 	m, _, g := groupFixture(t)
-	if _, err := m.muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.critique",
 		Group:         g.ID,
 		CallerPaneUID: "pn_alice",
 	}); err == nil || !strings.Contains(err.Error(), "only the operator") {
 		t.Fatalf("expected non-operator critique rejection, got %v", err)
 	}
-	if _, err := m.muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
 		Op:            "group.council",
 		Group:         g.ID,
 		Reviewers:     []string{"alice", "bob"},
@@ -357,7 +357,7 @@ func TestBlindCritiqueRootAndTriggerLineHidePeerMapping(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], false)
 	if strings.Contains(env, "@bob") || strings.Contains(env, "@carol") {
 		t.Fatalf("anonymous critique envelope leaked peer alias:\n%s", env)
 	}
@@ -386,7 +386,7 @@ func TestStartCouncilPreflightBudgetAndArchivedGroup(t *testing.T) {
 	if _, err := e.Store().UpdateGroupPolicy(g.ID, group.GroupPolicy{MaxDispatchesPerRound: 4}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.StartCouncil(context.Background(), CouncilRequest{
+	if _, err := m.Groups().StartCouncil(context.Background(), CouncilRequest{
 		GroupRef:  g.ID,
 		Reviewers: []string{"alice", "bob"},
 		Chair:     "alice",
@@ -399,7 +399,7 @@ func TestStartCouncilPreflightBudgetAndArchivedGroup(t *testing.T) {
 	if _, err := m.ArchiveGroup(g.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.StartCouncil(context.Background(), CouncilRequest{
+	if _, err := m.Groups().StartCouncil(context.Background(), CouncilRequest{
 		GroupRef:  g.ID,
 		Reviewers: []string{"alice", "bob"},
 		Chair:     "alice",
@@ -478,14 +478,14 @@ func TestBlindCritiqueRenameSelfExclusionAndDecisionSendBlock(t *testing.T) {
 			alpha = mem
 		}
 	}
-	env := m.groups.dispatcher.buildContextEnvelope(g, members, alpha, crit.Message, crit.Dispatches[0], false)
+	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alpha, crit.Message, crit.Dispatches[0], false)
 	if strings.Contains(env, "S1_BODY_ALICE") {
 		t.Fatalf("renamed reviewer @alpha received own Stage 1 reply:\n%s", env)
 	}
 
 	// Blind dispatch must block group.decisions and group.send for active member.
 	for _, op := range []string{"group.decisions", "group.send"} {
-		if _, err := m.muxGroup(context.Background(), group.Request{
+		if _, err := m.Groups().muxGroup(context.Background(), group.Request{
 			Op:            op,
 			Group:         g.ID,
 			Body:          "probe @bob",

@@ -135,7 +135,7 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 
 	// 5. Native agent Inbox tool handler can list and post messages through WorkspaceManager.
 	ws := mgr.ActiveWorkspace()
-	out, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, ws.ActivePaneID, "dodo", tools.InboxRequest{
+	out, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, ws.ActivePaneID, "dodo", tools.InboxRequest{
 		Action:  "send",
 		To:      "codex",
 		Message: "Tests are green",
@@ -143,7 +143,7 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 	if err != nil || !strings.Contains(out, "dodo -> codex") {
 		t.Fatalf("native Inbox tool send failed: out=%q err=%v", out, err)
 	}
-	listOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, ws.ActivePaneID, "codex", tools.InboxRequest{
+	listOut, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, ws.ActivePaneID, "codex", tools.InboxRequest{
 		Action:     "list",
 		UnreadOnly: true,
 	})
@@ -415,7 +415,7 @@ func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
 	if err != nil || res.Affected != 0 || m.UnreadInboxCount("pi-2", ws.ID) != 4 {
 		t.Fatal(res, err)
 	}
-	out, err := m.handleAgentInboxTool(t.Context(), ws.ID, native.ID, "dodo", tools.InboxRequest{Action: "list"})
+	out, err := m.Inbox().HandleAgentTool(t.Context(), ws.ID, native.ID, "dodo", tools.InboxRequest{Action: "list"})
 	if err != nil || !strings.Contains(out, "by name") {
 		t.Fatal(out, err)
 	}

@@ -81,11 +81,6 @@ func DefaultSessionSnapshotPath(cfgDir, projectRoot string) string {
 	return session.DefaultSnapshotPath(cfgDir, projectRoot)
 }
 
-// SessionRepo returns the configured snapshot repository for this manager.
-func (m *WorkspaceManager) SessionRepo() session.Repository {
-	return m.Sessions().Repo()
-}
-
 // SessionSnapshotPath returns the configured snapshot file path for this manager.
 func (m *WorkspaceManager) SessionSnapshotPath() string {
 	return m.Sessions().Path()

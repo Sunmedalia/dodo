@@ -137,7 +137,7 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	})
 
 	// Agent's built-in Inbox tool sees messages addressed to its canonical pane ref!
-	listOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
+	listOut, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
 		Action: "list",
 	})
 	if err != nil || !strings.Contains(listOut, "ping agent ref") {
@@ -148,7 +148,7 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	if !strings.HasPrefix(m1.DisplayID(), "msg_") || len(m1.DisplayID()) != 16 {
 		t.Fatalf("expected generated msg_ id for m1, got %q", m1.DisplayID())
 	}
-	sendOut, err := mgr.handleAgentInboxTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
+	sendOut, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
 		Action:     "send",
 		To:         "@" + termRef,
 		ReplyToRef: m1.DisplayID(),
@@ -256,7 +256,7 @@ func TestBug1WorkspaceTabAndTabPaneIndexTargeting(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Switch active pane in tab 2 back to p3 so tab 2 active pane is p3.
-	mgr.FocusPaneByID(p3.ID)
+	mgr.Layouts().FocusPaneByID(p3.ID)
 	// Tab 3: pane p5.
 	p5 := mgr.NewWorkspaceTabWithKind(PaneDiff)
 
@@ -275,14 +275,14 @@ func TestBug1WorkspaceTabAndTabPaneIndexTargeting(t *testing.T) {
 		p3.tab.UID:                               p3.ID,
 	}
 	for spec, wantID := range cases {
-		_, got, err := mgr.resolveTargetLocked(spec)
+		_, got, err := mgr.mux().resolveTargetLocked(spec)
 		if err != nil || got == nil || got.ID != wantID {
 			t.Fatalf("resolveTargetLocked(%q) = (pane=%v, err=%v), want p%d", spec, got, err, wantID)
 		}
 	}
 	// Out-of-range tab ref and legacy bare/at/percent/tag targets must fail loudly.
 	for _, bad := range []string{"w1:t99", "1:2", "1:@2", "@2", "%2", "1a", "2b", "1:2.2"} {
-		if _, got, err := mgr.resolveTargetLocked(bad); err == nil {
+		if _, got, err := mgr.mux().resolveTargetLocked(bad); err == nil {
 			t.Fatalf("expected error for invalid/legacy target %q, got pane=%v", bad, got)
 		}
 	}
@@ -345,7 +345,7 @@ func TestPRReviewPass1CoreHardening(t *testing.T) {
 		t.Fatalf("expected PaneRef=%q (using ws.ID), got %q", wantRef, ref3)
 	}
 	mgr.mu.RLock()
-	_, resolved, rerr := mgr.resolveTargetLocked(ref3)
+	_, resolved, rerr := mgr.mux().resolveTargetLocked(ref3)
 	mgr.mu.RUnlock()
 	if rerr != nil || resolved == nil || resolved.ID != p3.ID {
 		t.Fatalf("resolveTargetLocked(%q) = (%v, %v), want pane p%d", ref3, resolved, rerr, p3.ID)
@@ -356,7 +356,7 @@ func TestPRReviewPass1CoreHardening(t *testing.T) {
 		t.Fatal("RenamePane README.md failed")
 	}
 	mgr.mu.RLock()
-	_, dottedPane, derr := mgr.resolveTargetLocked(fmt.Sprintf("%s:README.md", ws3.ScopeRef()))
+	_, dottedPane, derr := mgr.mux().resolveTargetLocked(fmt.Sprintf("%s:README.md", ws3.ScopeRef()))
 	mgr.mu.RUnlock()
 	if derr != nil || dottedPane == nil || dottedPane.ID != p3.ID {
 		t.Fatalf("expected dotted pane title to resolve to p%d, got (%v, %v)", p3.ID, dottedPane, derr)

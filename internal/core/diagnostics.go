@@ -205,24 +205,17 @@ func (m *WorkspaceManager) Diagnostics() *DiagnosticsService {
 	return &DiagnosticsService{m: m}
 }
 
-// Summary collects a redacted local diagnostics report.
+// Summary collects a redacted local diagnostics report for d.m.
 func (d *DiagnosticsService) Summary(ctx context.Context, opts DiagnosticsOptions) DiagnosticsSummary {
-	if d == nil || d.m == nil {
-		return DiagnosticsSummary{CapturedAt: time.Now().UTC()}
-	}
-	return d.m.DiagnosticsSummary(ctx, opts)
-}
-
-// DiagnosticsSummary collects a redacted local diagnostics report for m.
-func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts DiagnosticsOptions) DiagnosticsSummary {
 	out := DiagnosticsSummary{
 		CapturedAt: time.Now().UTC(),
 		Version:    opts.Version,
 		BuildID:    opts.BuildID,
 	}
-	if m == nil {
+	if d == nil || d.m == nil {
 		return out
 	}
+	m := d.m
 	m.mu.RLock()
 	if out.Version == "" {
 		out.Version = m.version
@@ -277,17 +270,19 @@ func (m *WorkspaceManager) DiagnosticsSummary(ctx context.Context, opts Diagnost
 		}
 	}
 
-	m.collectOrchestrationDiagnostics(ctx, &out.Orchestration)
+	d.collectOrchestrationDiagnostics(ctx, &out.Orchestration)
 	return out
 }
 
-func (m *WorkspaceManager) collectOrchestrationDiagnostics(ctx context.Context, dst *OrchestrationDiagnostics) {
-	if m == nil || dst == nil {
+func (d *DiagnosticsService) collectOrchestrationDiagnostics(ctx context.Context, dst *OrchestrationDiagnostics) {
+	if d == nil || d.m == nil || dst == nil {
 		return
 	}
-	m.orch.mu.Lock()
-	eng := m.orch.engine
-	m.orch.mu.Unlock()
+	m := d.m
+	orch := m.Orchestration()
+	orch.state.mu.Lock()
+	eng := orch.state.engine
+	orch.state.mu.Unlock()
 
 	var (
 		res o.Response
@@ -296,7 +291,7 @@ func (m *WorkspaceManager) collectOrchestrationDiagnostics(ctx context.Context, 
 	if eng != nil {
 		dst.PendingNotices = eng.HasPendingNotices(ctx)
 		res, err = eng.Do(ctx, o.Request{Op: "run.list"})
-	} else if path := m.orchestrationPath(); path != "" {
+	} else if path := orch.orchestrationPath(); path != "" {
 		if _, statErr := os.Stat(path); statErr == nil {
 			st, openErr := o.OpenReadOnly(path)
 			if openErr != nil {

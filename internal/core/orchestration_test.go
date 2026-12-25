@@ -51,7 +51,7 @@ exec sleep 30
 	}
 	invoke := func(q o.Request) o.Response {
 		t.Helper()
-		res, err := m.Orchestrate(t.Context(), q)
+		res, err := m.Orchestration().Orchestrate(t.Context(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +76,7 @@ exec sleep 30
 	if _, err := os.Stat(filepath.Join(root, "result.txt")); !os.IsNotExist(err) {
 		t.Fatal("worker wrote to project root")
 	}
-	msg, err := m.postInboxErr(inbox.Message{To: "task:" + start.TaskID, Kind: "question", Body: "ready?"})
+	msg, err := m.Inbox().PostErr(inbox.Message{To: "task:" + start.TaskID, Kind: "question", Body: "ready?"})
 	if err != nil || msg.To != d.Pane {
 		t.Fatal(msg, err)
 	}
@@ -100,7 +100,7 @@ exec sleep 30
 	if err := os.WriteFile(filepath.Join(wt, "new.txt"), []byte("bad   \n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Orchestrate(t.Context(), verify); err == nil || !strings.Contains(err.Error(), "new.txt") {
+	if _, err := m.Orchestration().Orchestrate(t.Context(), verify); err == nil || !strings.Contains(err.Error(), "new.txt") {
 		t.Fatalf("missed untracked whitespace: %v", err)
 	}
 	staged, err := workerGit(t.Context(), wt, "", nil, "diff", "--cached", "--name-only")
@@ -145,7 +145,7 @@ exec -a codex /bin/cat > received
 		time.Sleep(10 * time.Millisecond)
 	}
 	_, pty, _ := w.target(p.UID)
-	m.orch.sessions.Store(p.UID, managedSession{pty: pty, agent: "codex", hook: "original"})
+	m.Orchestration().state.sessions.Store(p.UID, managedSession{pty: pty, agent: "codex", hook: "original"})
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", SessionID: "replacement", State: "completed", UpdatedAt: time.Now().Add(-2 * time.Second)})
 	if w.Wake(t.Context(), p.UID, "stale") {
 		t.Fatal("woke replacement session")
@@ -176,7 +176,7 @@ exec -a codex /bin/cat > received
 func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T) {
 	m := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), Config: config.Default(), InboxPath: filepath.Join(t.TempDir(), "inbox", "test.jsonl"), SkipTermPTY: true})
 	defer m.Close()
-	p, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
+	p, _ := m.Layouts().newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
 	backend := newGroupTestBackend("pi", 4242)
 	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24})
 	if err != nil {
@@ -189,7 +189,7 @@ func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T)
 	tab.VTMu.Unlock()
 	sess.Feed([]byte("\x1b[?2004h\x1b[?1004h\x1b[?1000h"))
 
-	m.orch.sessions.Store(p.UID, managedSession{pty: sess, agent: "pi", hook: "s1"})
+	m.Orchestration().state.sessions.Store(p.UID, managedSession{pty: sess, agent: "pi", hook: "s1"})
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "pi", SessionID: "s1", State: "idle", UpdatedAt: time.Now().Add(-2 * time.Second)})
 
 	sess.Paste("previous")

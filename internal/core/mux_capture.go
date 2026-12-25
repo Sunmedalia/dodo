@@ -11,16 +11,17 @@ import (
 )
 
 // CapturePaneDomain captures screen text, transcript, diff, or pane metadata in transport-free form.
-func (m *WorkspaceManager) CapturePaneDomain(req muxrpc.CaptureRequest) (muxrpc.CaptureResult, error) {
-	req.Target = m.preResolveAgentPredicate(req.Target)
+func (mx *muxService) CapturePaneDomain(req muxrpc.CaptureRequest) (muxrpc.CaptureResult, error) {
+	m := mx.m
+	req.Target = mx.preResolveAgentPredicate(req.Target)
 	m.termDrain.FlushTarget(req.Target)
 	m.mu.RLock()
-	ws, p, err := m.resolveTargetLocked(req.Target)
+	ws, p, err := mx.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
 		return muxrpc.CaptureResult{}, err
 	}
-	info, metaSnap := m.paneInfoLocked(ws, p)
+	info, metaSnap := mx.paneInfoLocked(ws, p)
 	var extUpdatedMs int64
 	if ext := p.ExternalAgentStatus(); ext != nil && !ext.UpdatedAt.IsZero() {
 		extUpdatedMs = ext.UpdatedAt.UnixMilli()
@@ -138,10 +139,10 @@ func (m *WorkspaceManager) CapturePaneDomain(req muxrpc.CaptureRequest) (muxrpc.
 	m.mu.RUnlock()
 
 	if captureInbox {
-		text = m.renderInboxCapture()
+		text = mx.renderInboxCapture()
 	}
 	if captureGroup {
-		text = m.renderGroupCapture(captureGroupID)
+		text = mx.renderGroupCapture(captureGroupID)
 	}
 
 	var fg string
@@ -235,7 +236,8 @@ func (m *WorkspaceManager) CapturePaneDomain(req muxrpc.CaptureRequest) (muxrpc.
 	}, nil
 }
 
-func (m *WorkspaceManager) renderInboxCapture() string {
+func (mx *muxService) renderInboxCapture() string {
+	m := mx.m
 	msgs := m.ListInbox(inbox.Filter{Limit: 50})
 	if len(msgs) == 0 {
 		return "Agent Inbox (empty)"
@@ -253,8 +255,9 @@ func (m *WorkspaceManager) renderInboxCapture() string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func (m *WorkspaceManager) renderGroupCapture(groupID string) string {
-	eng, _, gerr := m.groupEngine()
+func (mx *muxService) renderGroupCapture(groupID string) string {
+	m := mx.m
+	eng, _, gerr := m.Groups().groupEngine()
 	if gerr != nil {
 		return ""
 	}

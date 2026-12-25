@@ -93,11 +93,11 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 		"t1": {Pane: "pn_w1", Root: wt1.Root, Base: base},
 	}}
 	eng := o.New(store, bindRT)
-	mgr.orch.mu.Lock()
-	mgr.orch.engine = eng
-	mgr.orch.mu.Unlock()
+	mgr.Orchestration().state.mu.Lock()
+	mgr.Orchestration().state.engine = eng
+	mgr.Orchestration().state.mu.Unlock()
 
-	runRes, err := mgr.Orchestrate(ctx, o.Request{Op: "run.create", Title: "verify-closure"})
+	runRes, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.create", Title: "verify-closure"})
 	if err != nil {
 		t.Fatalf("run.create: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	dispID := tk.Current().ID
 
 	// worker.done without --base-commit / --changed-path must auto-collect both from wt1.Root.
-	if _, err := mgr.Orchestrate(ctx, o.Request{
+	if _, err := mgr.Orchestration().Orchestrate(ctx, o.Request{
 		Op:       "worker.done",
 		Dispatch: dispID,
 		Caller:   "pn_w1",
@@ -122,7 +122,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	}); err != nil {
 		t.Fatalf("worker.done: %v", err)
 	}
-	afterDone, err := mgr.Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
+	afterDone, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
 	if err != nil || len(afterDone.Runs) != 1 || len(afterDone.Runs[0].Tasks) != 1 {
 		t.Fatalf("run.show after worker.done: %+v err=%v", afterDone, err)
 	}
@@ -153,7 +153,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	if _, err := tasks.IntegrateRun(ctx, runRes.RunID, fresh.TreeHash); err != nil {
 		t.Fatalf("run.integrate: %v", err)
 	}
-	integratedShow, err := mgr.Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
+	integratedShow, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
 	if err != nil || len(integratedShow.Runs) != 1 || integratedShow.Runs[0].Integration == "" {
 		t.Fatalf("expected integration worktree recorded, got %+v err=%v", integratedShow, err)
 	}
@@ -180,7 +180,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	}
 
 	// Passing verification then mismatched ConfirmedTreeHash must return CodeControlStale.
-	passOut, err := mgr.Orchestrate(ctx, o.Request{
+	passOut, err := mgr.Orchestration().Orchestrate(ctx, o.Request{
 		Op:          "run.verify",
 		ID:          runRes.RunID,
 		TestCommand: "echo ok",
@@ -189,7 +189,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	if err != nil || passOut.Verification == nil || !passOut.Verification.Passed {
 		t.Fatalf("expected passing run.verify, got out=%+v err=%v", passOut, err)
 	}
-	_, staleErr := mgr.Orchestrate(ctx, o.Request{
+	_, staleErr := mgr.Orchestration().Orchestrate(ctx, o.Request{
 		Op:                "run.verify",
 		ID:                runRes.RunID,
 		ConfirmedTreeHash: "deadbeef",
@@ -203,7 +203,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	if err := os.WriteFile(filepath.Join(intDir, "drift.txt"), []byte("changed\n"), 0o600); err != nil {
 		t.Fatalf("write drift.txt: %v", err)
 	}
-	afterEdit, err := mgr.Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
+	afterEdit, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
 	if err != nil || len(afterEdit.Runs) != 1 || afterEdit.Runs[0].Verification == nil {
 		t.Fatalf("run.show after edit: %+v err=%v", afterEdit, err)
 	}
@@ -241,11 +241,11 @@ func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
 		"t1": {Pane: "pn_w1", Root: wt1.Root, Base: base},
 	}}
 	eng := o.New(store, bindRT)
-	mgr.orch.mu.Lock()
-	mgr.orch.engine = eng
-	mgr.orch.mu.Unlock()
+	mgr.Orchestration().state.mu.Lock()
+	mgr.Orchestration().state.engine = eng
+	mgr.Orchestration().state.mu.Unlock()
 
-	runRes, err := mgr.Orchestrate(ctx, o.Request{Op: "run.create", Title: "idem-run"})
+	runRes, err := mgr.Orchestration().Orchestrate(ctx, o.Request{Op: "run.create", Title: "idem-run"})
 	if err != nil {
 		t.Fatalf("run.create: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
 		Summary:   "finished cleanly",
 		RequestID: "req-idem-1",
 	}
-	if _, err := mgr.Orchestrate(ctx, req); err != nil {
+	if _, err := mgr.Orchestration().Orchestrate(ctx, req); err != nil {
 		t.Fatalf("initial worker.done: %v", err)
 	}
 	// Mutate worktree AFTER initial worker.done; retrying the same RequestID
@@ -276,7 +276,7 @@ func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt1.Root, "later.txt"), []byte("v2\n"), 0o600); err != nil {
 		t.Fatalf("write later.txt: %v", err)
 	}
-	if _, err := mgr.Orchestrate(ctx, req); err != nil {
+	if _, err := mgr.Orchestration().Orchestrate(ctx, req); err != nil {
 		t.Fatalf("idempotent retry of worker.done failed: %v", err)
 	}
 }
@@ -319,13 +319,13 @@ func TestVerificationRefreshDoesNotInvalidateNewerResults(t *testing.T) {
 	if err = e.RecordVerification(r.RunID, "", latest); err != nil {
 		t.Fatal(err)
 	}
-	m.refreshRunsVerificationStaleness(ctx, e, previous, false)
+	m.Orchestration().refreshRunsVerificationStaleness(ctx, e, previous, false)
 	if got := show()[0].Verification; got == nil || *got != latest {
 		t.Fatalf("late refresh overwrote verification: %+v", got)
 	}
 	expired, cancel := context.WithCancel(ctx)
 	cancel()
-	m.refreshRunsVerificationStaleness(expired, e, show(), false)
+	m.Orchestration().refreshRunsVerificationStaleness(expired, e, show(), false)
 	if got := show()[0].Verification; got == nil || *got != latest {
 		t.Fatalf("cancelled query changed verification: %+v", got)
 	}

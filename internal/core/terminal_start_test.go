@@ -58,12 +58,12 @@ func TestInteractiveTerminalStartup(t *testing.T) {
 			}
 			go func() {
 				if scenario == "restore" {
-					_, err := m.RestoreWorkbenchSnapshotWithOptions(context.Background(), snap, RestoreOptions{AsyncViews: true})
+					_, err := m.Sessions().RestoreWithOptions(context.Background(), snap, RestoreOptions{AsyncViews: true})
 					if err != nil {
 						t.Error(err)
 					}
 				} else {
-					m.FocusKindIn(0, 0, PaneTerminal)
+					m.Layouts().FocusKindIn(0, 0, PaneTerminal)
 				}
 				result <- m.ViewSnapshotFor(0, 0).ActivePane
 			}()
