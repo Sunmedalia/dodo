@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -11,8 +11,7 @@ import (
 	"dodo/internal/group"
 )
 
-func (s *GroupService) resolveGroupCallerUID(req group.Request) string {
-	m := s.mgr
+func (s *Service) resolveGroupCallerUID(req group.Request) string {
 	callerRef := strings.TrimSpace(req.CallerPaneUID)
 	if callerRef == "" {
 		callerRef = strings.TrimSpace(req.CallerPaneRef)
@@ -21,24 +20,24 @@ func (s *GroupService) resolveGroupCallerUID(req group.Request) string {
 		return ""
 	}
 	resolvedUID := callerRef
-	m.mu.RLock()
-	if _, p, rerr := m.mux().resolveTargetLocked(callerRef); rerr == nil && p != nil {
-		resolvedUID = p.UID
+	if s != nil && s.panes != nil {
+		if info, ok := s.panes.ResolvePane(callerRef); ok {
+			resolvedUID = info.UID
+		}
 	}
-	m.mu.RUnlock()
 	return resolvedUID
 }
 
-func (s *GroupService) groupRPCSend(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCSend(ctx context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	if req.CallerIsMCP {
 		return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 	}
 	senderType := group.SenderHuman
-	senderAlias := s.mgr.EffectiveUserName()
+	senderAlias := s.ws.EffectiveUserName()
 	senderAgentID := ""
 	senderPaneUID := ""
 	var callerMember *group.Member
-	memberships, callerUID, operator, err := s.groupCallerInfo(eng.Store(), req)
+	memberships, callerUID, operator, err := s.GroupCallerInfo(eng.Store(), req)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
@@ -92,7 +91,7 @@ func (s *GroupService) groupRPCSend(ctx context.Context, eng *group.Engine, _ *g
 		}
 	} else if strings.TrimSpace(req.Alias) != "" &&
 		group.NormalizeAlias(req.Alias) != "human" &&
-		!strings.EqualFold(config.SanitizeUserName(req.Alias), s.mgr.EffectiveUserName()) {
+		!strings.EqualFold(config.SanitizeUserName(req.Alias), s.ws.EffectiveUserName()) {
 		return group.Response{}, invalidControl(group.ErrUnauthorized.Error())
 	}
 
@@ -204,7 +203,7 @@ func (s *GroupService) groupRPCSend(ctx context.Context, eng *group.Engine, _ *g
 	return resp, nil
 }
 
-func (s *GroupService) groupRPCReply(_ context.Context, eng *group.Engine, disp *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCReply(_ context.Context, eng *group.Engine, disp *Dispatcher, req group.Request) (group.Response, error) {
 	resolvedUID := s.resolveGroupCallerUID(req)
 	settleIn := group.SettleInput{
 		GroupRef:        req.Group,
@@ -243,7 +242,7 @@ func (s *GroupService) groupRPCReply(_ context.Context, eng *group.Engine, disp 
 	}, nil
 }
 
-func (s *GroupService) groupRPCPass(_ context.Context, eng *group.Engine, disp *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCPass(_ context.Context, eng *group.Engine, disp *Dispatcher, req group.Request) (group.Response, error) {
 	resolvedUID := s.resolveGroupCallerUID(req)
 	if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
 		return group.Response{}, invalidControl("pass requires a member pane and an explicit dispatch ID")
@@ -275,7 +274,7 @@ func (s *GroupService) groupRPCPass(_ context.Context, eng *group.Engine, disp *
 	}, nil
 }
 
-func (s *GroupService) groupRPCClaim(_ context.Context, eng *group.Engine, disp *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCClaim(_ context.Context, eng *group.Engine, disp *Dispatcher, req group.Request) (group.Response, error) {
 	resolvedUID := s.resolveGroupCallerUID(req)
 	if resolvedUID == "" || strings.TrimSpace(req.DispatchID) == "" {
 		return group.Response{}, invalidControl("claim requires a member pane and an explicit dispatch ID")
@@ -301,7 +300,7 @@ func (s *GroupService) groupRPCClaim(_ context.Context, eng *group.Engine, disp 
 	}, nil
 }
 
-func (s *GroupService) groupRPCRound(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCRound(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	round, err := eng.Store().Round(req.Group, req.RoundRef)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -309,7 +308,7 @@ func (s *GroupService) groupRPCRound(_ context.Context, eng *group.Engine, _ *gr
 	return group.Response{OK: true, Round: &round}, nil
 }
 
-func (s *GroupService) groupRPCSummarize(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCSummarize(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	res, err := eng.Summarize(req.Group, req.RoundRef, req.Alias)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -317,7 +316,7 @@ func (s *GroupService) groupRPCSummarize(_ context.Context, eng *group.Engine, _
 	return group.Response{OK: true, Message: &res.Message, Dispatches: res.Dispatches}, nil
 }
 
-func (s *GroupService) groupRPCCritique(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCCritique(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	anonymous := true
 	if req.Anonymous != nil {
 		anonymous = *req.Anonymous
@@ -329,7 +328,7 @@ func (s *GroupService) groupRPCCritique(_ context.Context, eng *group.Engine, _ 
 	return group.Response{OK: true, Group: &res.Group, Message: &res.Message, Dispatches: res.Dispatches}, nil
 }
 
-func (s *GroupService) groupRPCCouncil(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCCouncil(ctx context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	anonymous := true
 	if req.Anonymous != nil {
 		anonymous = *req.Anonymous
@@ -357,7 +356,7 @@ func (s *GroupService) groupRPCCouncil(ctx context.Context, _ *group.Engine, _ *
 	}, nil
 }
 
-func (s *GroupService) groupRPCGoal(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCGoal(ctx context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	if strings.TrimSpace(req.Body) == "" && strings.TrimSpace(req.RoundRef) != "" {
 		goal, err := eng.Store().GetGroupGoal(req.Group, req.RoundRef)
 		if err != nil {
@@ -379,7 +378,7 @@ func (s *GroupService) groupRPCGoal(ctx context.Context, eng *group.Engine, _ *g
 	}
 	res, err := eng.StartGroupGoal(group.GroupGoalInput{
 		GroupRef:              req.Group,
-		SenderAlias:           s.mgr.EffectiveUserName(),
+		SenderAlias:           s.ws.EffectiveUserName(),
 		Coordinator:           req.GoalCoordinator,
 		Objective:             req.Body,
 		MaxWaves:              req.MaxWaves,
@@ -441,7 +440,7 @@ func (s *GroupService) groupRPCGoal(ctx context.Context, eng *group.Engine, _ *g
 	return resp, nil
 }
 
-func (s *GroupService) groupRPCHistory(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCHistory(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	if req.SinceSeq < 0 || req.BeforeSeq < 0 {
 		return group.Response{}, invalidControl("sinceSeq and beforeSeq must be non-negative")
 	}
@@ -465,7 +464,7 @@ func (s *GroupService) groupRPCHistory(_ context.Context, eng *group.Engine, _ *
 	return group.Response{OK: true, Messages: msgs, HasMore: hasMore}, nil
 }
 
-func (s *GroupService) groupRPCSearch(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCSearch(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	msgs, err := eng.Store().SearchMessages(req.Group, req.Query, req.Limit)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -473,7 +472,7 @@ func (s *GroupService) groupRPCSearch(_ context.Context, eng *group.Engine, _ *g
 	return group.Response{OK: true, Messages: msgs}, nil
 }
 
-func (s *GroupService) groupRPCDecisions(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCDecisions(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	var roundSeq int64
 	if strings.TrimSpace(req.RoundRef) != "" {
 		r, err := eng.Store().Round(req.Group, req.RoundRef)
@@ -489,7 +488,7 @@ func (s *GroupService) groupRPCDecisions(_ context.Context, eng *group.Engine, _
 	return group.Response{OK: true, Messages: msgs}, nil
 }
 
-func (s *GroupService) groupRPCRoundSummaries(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCRoundSummaries(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	if req.Limit < 0 {
 		return group.Response{}, invalidControl("limit must be non-negative")
 	}
@@ -500,7 +499,7 @@ func (s *GroupService) groupRPCRoundSummaries(_ context.Context, eng *group.Engi
 	return group.Response{OK: true, RoundSummaries: summaries}, nil
 }
 
-func (s *GroupService) groupRPCDecision(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCDecision(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	if len(req.SupersedeRefs) > 0 {
 		if _, err := eng.Store().ValidateDecisionRefs(req.Group, req.SupersedeRefs); err != nil {
 			return group.Response{}, mapGroupErr(err)
@@ -521,7 +520,7 @@ func (s *GroupService) groupRPCDecision(_ context.Context, eng *group.Engine, _ 
 	res, err := eng.PostMessage(group.PostInput{
 		GroupRef:    req.Group,
 		SenderType:  group.SenderHuman,
-		SenderAlias: s.mgr.EffectiveUserName(),
+		SenderAlias: s.ws.EffectiveUserName(),
 		ReplyToRef:  replyTo,
 		Intent:      "decision",
 		Body:        req.Body,
@@ -544,7 +543,7 @@ func (s *GroupService) groupRPCDecision(_ context.Context, eng *group.Engine, _ 
 	}, nil
 }
 
-func (s *GroupService) groupRPCContinue(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCContinue(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	res, err := eng.ContinueRound(req.Group, req.RoundRef, req.ExtraHops)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -552,7 +551,7 @@ func (s *GroupService) groupRPCContinue(_ context.Context, eng *group.Engine, _ 
 	return group.Response{OK: true, Group: &res.Group, Message: &res.Message, Dispatches: res.Dispatches}, nil
 }
 
-func (s *GroupService) groupRPCStop(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCStop(_ context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	cancelled, err := s.StopRoundDispatches(req.Group, req.RoundRef, req.Alias)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -560,7 +559,7 @@ func (s *GroupService) groupRPCStop(_ context.Context, _ *group.Engine, _ *group
 	return group.Response{OK: true, Dispatches: cancelled, Cancelled: len(cancelled)}, nil
 }
 
-func (s *GroupService) groupRPCClear(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCClear(ctx context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	resetCount, err := s.ClearGroup(ctx, req.Group)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -568,7 +567,7 @@ func (s *GroupService) groupRPCClear(ctx context.Context, _ *group.Engine, _ *gr
 	return group.Response{OK: true, ResetMembers: resetCount}, nil
 }
 
-func (s *GroupService) groupRPCCompact(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCCompact(ctx context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	compacted, err := s.CompactGroupMembers(ctx, req.Group, req.Alias)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -576,7 +575,7 @@ func (s *GroupService) groupRPCCompact(ctx context.Context, _ *group.Engine, _ *
 	return group.Response{OK: true, CompactedMembers: compacted}, nil
 }
 
-func (s *GroupService) groupRPCExport(_ context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCExport(_ context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	md, err := eng.Store().ExportMarkdown(req.Group)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)

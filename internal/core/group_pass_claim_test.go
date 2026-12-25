@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 )
 
@@ -15,36 +16,36 @@ func TestParseMarkedGroupPassAndPromptEcho(t *testing.T) {
 	id := "gdsp_abc123"
 
 	// Exact PASS marker.
-	if reason, ok := parseMarkedGroupPass(id, "", "PASS-"+id); !ok || reason != "" {
+	if reason, ok := grouporch.ParseMarkedGroupPass(id, "", "PASS-"+id); !ok || reason != "" {
 		t.Fatalf("expected exact pass ok=true empty reason, got %q %v", reason, ok)
 	}
 	// PASS with reason and bullet prefix.
-	if reason, ok := parseMarkedGroupPass(id, "", "• PASS-"+id+": already answered by @claude"); !ok || reason != "already answered by @claude" {
+	if reason, ok := grouporch.ParseMarkedGroupPass(id, "", "• PASS-"+id+": already answered by @claude"); !ok || reason != "already answered by @claude" {
 		t.Fatalf("expected bullet pass with reason, got %q %v", reason, ok)
 	}
 	// Prompt echo containing PASS-<id>: <short reason> inside <group_context> must NOT trigger pass.
 	promptEcho := `<group_context group="#r" id="g1" you="@codex" dispatch="` + id + `">
 - If you are not the right member, pass instead of BEGIN/END by outputting PASS-` + id + ` on its own line (or PASS-` + id + `: <short reason>).
 </group_context>`
-	if _, ok := parseMarkedGroupPass(id, "", promptEcho); ok {
+	if _, ok := grouporch.ParseMarkedGroupPass(id, "", promptEcho); ok {
 		t.Fatal("prompt echo falsely matched as PASS")
 	}
 	// Collapsed Codex prompt echo without </group_context> followed by bullet PASS.
 	collapsed := `dispatch="` + id + `"\n- pass instead of BEGIN/END PASS-` + id + `: <short reason>\n• PASS-` + id + `: outside my role`
 	collapsed = strings.ReplaceAll(collapsed, `\n`, "\n")
-	if reason, ok := parseMarkedGroupPass(id, "", collapsed); !ok || reason != "outside my role" {
+	if reason, ok := grouporch.ParseMarkedGroupPass(id, "", collapsed); !ok || reason != "outside my role" {
 		t.Fatalf("collapsed prompt + bullet pass failed: %q %v", reason, ok)
 	}
 	// Reply block takes precedence over PASS marker.
 	both := "PASS-" + id + "\nBEGIN-" + id + "\n\nactual answer\n\nEND-" + id
-	if _, ok := parseMarkedGroupPass(id, "", both); ok {
+	if _, ok := grouporch.ParseMarkedGroupPass(id, "", both); ok {
 		t.Fatal("PASS should yield to BEGIN reply block")
 	}
-	if !hasMarkedGroupOutcome(id, "", "PASS-"+id) {
+	if !grouporch.HasMarkedGroupOutcome(id, "", "PASS-"+id) {
 		t.Fatal("hasMarkedGroupOutcome should return true for PASS")
 	}
 	// Already present in before snapshot -> ignored.
-	if _, ok := parseMarkedGroupPass(id, "PASS-"+id, "PASS-"+id); ok {
+	if _, ok := grouporch.ParseMarkedGroupPass(id, "PASS-"+id, "PASS-"+id); ok {
 		t.Fatal("PASS present in before snapshot must be ignored")
 	}
 	// Wrapped prompt echo without opening dispatch="<id>" must NOT trigger PASS.
@@ -52,26 +53,26 @@ func TestParseMarkedGroupPassAndPromptEcho(t *testing.T) {
 PASS-` + id + `: <short reason>).
 </group_context>
 Working (esc to interrupt)`
-	if _, ok := parseMarkedGroupPass(id, "", wrapped); ok {
+	if _, ok := grouporch.ParseMarkedGroupPass(id, "", wrapped); ok {
 		t.Fatal("wrapped prompt echo with </group_context> falsely matched as PASS")
 	}
 	// Even without </group_context>, trailing ")." around <short reason> must be rejected.
 	wrappedNoClose := `PASS-` + id + `: <short reason>).`
-	if _, ok := parseMarkedGroupPass(id, "", wrappedNoClose); ok {
+	if _, ok := grouporch.ParseMarkedGroupPass(id, "", wrappedNoClose); ok {
 		t.Fatal("wrapped prompt echo with <short reason>). falsely matched as PASS")
 	}
 	// Wrapped exact PASS-<id> followed by "on its own line" prompt echo must be rejected.
 	wrappedExact := "PASS-" + id + "\non its own line (or something)"
-	if _, ok := parseMarkedGroupPass(id, "", wrappedExact); ok {
+	if _, ok := grouporch.ParseMarkedGroupPass(id, "", wrappedExact); ok {
 		t.Fatal("wrapped exact PASS prompt echo falsely matched as PASS")
 	}
 	// Live Codex streaming output: PASS without idle prompt waits; idle prompt completes.
 	streaming := "• PASS-" + id + ": outside\nWorking (esc to interrupt)\n› Ask Codex"
-	if _, ok := parseMarkedGroupPassComplete(id, "", streaming); ok {
+	if _, ok := grouporch.ParseMarkedGroupPassComplete(id, "", streaming); ok {
 		t.Fatal("streaming PASS must not complete while esc to interrupt is visible")
 	}
 	finished := "• PASS-" + id + ": outside my role\n› Ask Codex"
-	if reason, ok := parseMarkedGroupPassComplete(id, "", finished); !ok || reason != "outside my role" {
+	if reason, ok := grouporch.ParseMarkedGroupPassComplete(id, "", finished); !ok || reason != "outside my role" {
 		t.Fatalf("expected completed PASS with reason, got %q %v", reason, ok)
 	}
 }
@@ -138,7 +139,7 @@ func TestGroupNativeToolsPassClaimAndRPC(t *testing.T) {
 	doneCh := make(chan group.Response, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		resp, rerr := m.Groups().muxGroup(context.Background(), group.Request{
+		resp, rerr := m.Groups().Group(context.Background(), group.Request{
 			Op:        "group.send",
 			Group:     g.ID,
 			Any:       true,
@@ -175,7 +176,7 @@ func TestGroupNativeToolsPassClaimAndRPC(t *testing.T) {
 	if err != nil || len(ds) != 2 {
 		t.Fatal(ds, err)
 	}
-	claimResp, err := m.Groups().muxGroup(context.Background(), group.Request{
+	claimResp, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.claim",
 		Group:         g.ID,
 		DispatchID:    ds[0].ID,
@@ -214,7 +215,7 @@ func TestGroupEnvelopePassClaimAndPeerSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Native envelope for bob includes peer pass status, GroupClaim, and GroupPass.
-	envNative := m.Groups().state.dispatcher.buildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], true)
+	envNative := m.Groups().Dispatcher().BuildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], true)
 	for _, want := range []string{"Already passed on this message: @alice (busy).", "GroupClaim", "GroupPass"} {
 		if !strings.Contains(envNative, want) {
 			t.Fatalf("native envelope missing %q:\n%s", want, envNative)
@@ -222,19 +223,19 @@ func TestGroupEnvelopePassClaimAndPeerSkipped(t *testing.T) {
 	}
 	// Codex marked envelope includes PASS-<id> and single-responder guidance.
 	codexMem := group.Member{ID: members[1].ID, Alias: "codex", AgentID: "codex", PaneUID: "pn_bob"}
-	envCodex := m.Groups().state.dispatcher.buildContextEnvelope(g, members, codexMem, race.Message, race.Dispatches[1], false)
+	envCodex := m.Groups().Dispatcher().BuildContextEnvelope(g, members, codexMem, race.Message, race.Dispatches[1], false)
 	if !strings.Contains(envCodex, "PASS-"+race.Dispatches[1].ID) || !strings.Contains(envCodex, "first reply wins") {
 		t.Fatalf("codex envelope missing pass/any hints:\n%s", envCodex)
 	}
 	// External CLI envelope includes dodo group claim & dodo group pass.
-	envCLI := m.Groups().state.dispatcher.buildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], false)
+	envCLI := m.Groups().Dispatcher().BuildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], false)
 	if !strings.Contains(envCLI, "dodo group claim") || !strings.Contains(envCLI, "dodo group pass") {
 		t.Fatalf("cli envelope missing claim/pass commands:\n%s", envCLI)
 	}
 	// Independent mode omits PASS and Claim hints.
 	indPol := group.DefaultPolicy()
 	indPol.DispatchMode = group.DispatchModeIndependent
-	envInd := m.Groups().state.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, members[1], race.Message, race.Dispatches[1], true)
+	envInd := m.Groups().Dispatcher().BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, members[1], race.Message, race.Dispatches[1], true)
 	if strings.Contains(envInd, "GroupPass") || strings.Contains(envInd, "Already passed") {
 		t.Fatalf("independent envelope must omit pass info:\n%s", envInd)
 	}
@@ -244,15 +245,15 @@ func TestAnyAcquireBypassesSequentialLimitAndSurgicalCancel(t *testing.T) {
 	m, e, g := groupFixture(t)
 	g.Policy.DispatchMode = group.DispatchModeSequential
 	g.Policy.MaxParallelAgents = 2
-	d := m.Groups().state.dispatcher
-	if !d.acquire(context.Background(), g, group.IntentAny) {
+	d := m.Groups().Dispatcher()
+	if !d.AcquireSlotForTest(context.Background(), g, group.IntentAny) {
 		t.Fatal("first acquire failed")
 	}
-	if !d.acquire(context.Background(), g, group.IntentAny) {
+	if !d.AcquireSlotForTest(context.Background(), g, group.IntentAny) {
 		t.Fatal("second concurrent /any acquire failed in sequential group")
 	}
-	d.release(g.ID)
-	d.release(g.ID)
+	d.ReleaseSlotForTest(g.ID)
+	d.ReleaseSlotForTest(g.ID)
 
 	// CancelOwnedDispatches cancels ONLY the specified dispatch ID, not siblings.
 	race, err := e.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Any: true, Body: "@all race"})
@@ -263,10 +264,8 @@ func TestAnyAcquireBypassesSequentialLimitAndSurgicalCancel(t *testing.T) {
 	ctxB, cancelB := context.WithCancel(context.Background())
 	defer cancelA()
 	defer cancelB()
-	d.mu.Lock()
-	d.activeCancels[race.Dispatches[0].ID] = ownedGroupTurn{cancel: cancelA, groupID: g.ID, memberID: race.Dispatches[0].MemberID, root: race.Message.RoundSeq}
-	d.activeCancels[race.Dispatches[1].ID] = ownedGroupTurn{cancel: cancelB, groupID: g.ID, memberID: race.Dispatches[1].MemberID, root: race.Message.RoundSeq}
-	d.mu.Unlock()
+	d.SetActiveCancelForTest(race.Dispatches[0].ID, g.ID, race.Dispatches[0].MemberID, race.Message.RoundSeq, cancelA)
+	d.SetActiveCancelForTest(race.Dispatches[1].ID, g.ID, race.Dispatches[1].MemberID, race.Message.RoundSeq, cancelB)
 
 	d.CancelOwnedDispatches([]group.Dispatch{race.Dispatches[1]}, map[string]bool{race.Dispatches[1].ID: true})
 	if ctxB.Err() == nil {

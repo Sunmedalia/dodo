@@ -30,7 +30,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, dodoMem, start.Message, start.Dispatches[0], true)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, members, dodoMem, start.Message, start.Dispatches[0], true)
 	if !strings.Contains(env, "Group Admin") || !strings.Contains(env, "@dodo (admin)") || !strings.Contains(env, "handoff_to: []") {
 		t.Fatalf("expected admin envelope details, got:\n%s", env)
 	}
@@ -99,7 +99,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}
 
 	// group.send RPC: admin can dispatch @all as SenderAgent; non-admin gets warning.
-	sendAdmin, err := m.Groups().muxGroup(context.Background(), group.Request{
+	sendAdmin, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -108,7 +108,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if err != nil || sendAdmin.Message.SenderType != group.SenderAgent || len(sendAdmin.Dispatches) != 2 {
 		t.Fatalf("expected admin group.send @all to dispatch 2 peers, got %+v err=%v", sendAdmin, err)
 	}
-	sendPeer, err := m.Groups().muxGroup(context.Background(), group.Request{
+	sendPeer, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_alice",
@@ -124,7 +124,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if _, err := e.Store().UpdateGroupPolicy(g.ID, pol); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -136,7 +136,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}
 
 	// Toggle admin clears session digest.
-	m.Groups().state.dispatcher.recordSettledSession(g.ID, dodoMem.ID, dodoMem.PaneUID, "h1", "h2")
+	m.Groups().Dispatcher().RecordSettledSession(g.ID, dodoMem.ID, dodoMem.PaneUID, "h1", "h2")
 	off := false
 	if _, err := m.Groups().UpdateGroupMember(context.Background(), group.UpdateMemberRequest{
 		Group:  g.ID,
@@ -145,7 +145,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.Groups().state.dispatcher.sessionDigest(dodoMem.ID, dodoMem.PaneUID); ok {
+	if _, ok := m.Groups().Dispatcher().SessionDigest(dodoMem.ID, dodoMem.PaneUID); ok {
 		t.Fatal("expected session digest cleared after toggling admin")
 	}
 
@@ -153,14 +153,14 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	indPol := group.DefaultPolicy()
 	indPol.DispatchMode = group.DispatchModeIndependent
 	dodoMem.Admin = true
-	indEnv := m.Groups().state.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, dodoMem, start.Message, start.Dispatches[0], true)
+	indEnv := m.Groups().Dispatcher().BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, dodoMem, start.Message, start.Dispatches[0], true)
 	if strings.Contains(indEnv, "handoff_to") {
 		t.Fatalf("independent envelope must not advertise handoff_to:\n%s", indEnv)
 	}
 
 	// P2-3a: External CLI (isNative=false) non-admin broadcast hint uses --handoff, not handoff_to.
 	aliceMem := group.Member{Alias: "alice", AgentID: "claude", PaneUID: "pn_alice"}
-	cliEnv := m.Groups().state.dispatcher.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: group.DefaultPolicy()}, members, aliceMem, aliceStart.Message, aliceStart.Dispatches[0], false)
+	cliEnv := m.Groups().Dispatcher().BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: group.DefaultPolicy()}, members, aliceMem, aliceStart.Message, aliceStart.Dispatches[0], false)
 	if !strings.Contains(cliEnv, "--handoff") || strings.Contains(cliEnv, "in handoff_to") {
 		t.Fatalf("expected external CLI envelope to reference --handoff, got:\n%s", cliEnv)
 	}
@@ -177,7 +177,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if _, _, err := e.MarkDispatchStatus(permPost.Dispatches[0].ID, group.DispatchPermission, "approve"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -197,7 +197,7 @@ func TestGroupAdminNativeToolAndRPC(t *testing.T) {
 	if err != nil || len(disc.Dispatches) != 2 {
 		t.Fatalf("discuss post failed: %+v err=%v", disc, err)
 	}
-	discSend, err := m.Groups().muxGroup(context.Background(), group.Request{
+	discSend, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g.ID,
 		CallerPaneUID: "pn_dodo",
@@ -273,7 +273,7 @@ func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
 	}
 
 	// Standalone group.send targeting g2 without ReplyTo also inherits g2's /discuss round.
-	sendResp, err := m.Groups().muxGroup(context.Background(), group.Request{
+	sendResp, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.send",
 		Group:         g2.ID,
 		CallerPaneUID: "pn_dodo",
@@ -289,7 +289,7 @@ func TestGroupAdminMultiGroupActiveRoundInheritance(t *testing.T) {
 
 func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	m, e, g := groupFixture(t)
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 
 	agyMem, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
@@ -343,7 +343,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 		{"admin_agy", agyMem, agyStart.Message, agyStart.Dispatches[0]},
 		{"admin_codex", codexMem, codexStart.Message, codexStart.Dispatches[0]},
 	} {
-		env := d.buildContextEnvelope(g, members, tc.mem, tc.msg, tc.disp, false)
+		env := d.BuildContextEnvelope(g, members, tc.mem, tc.msg, tc.disp, false)
 		for _, want := range []string{"Group Admin", "BEGIN/END", "@alias", "@all", "`@alias`"} {
 			if !strings.Contains(env, want) {
 				t.Fatalf("%s missing %q:\n%s", tc.name, want, env)
@@ -355,7 +355,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	// 2. Admin agy/codex in independent, /discuss, summary, critique omit dispatch hint.
 	indPol := group.DefaultPolicy()
 	indPol.DispatchMode = group.DispatchModeIndependent
-	indEnv := d.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, agyMem, agyStart.Message, agyStart.Dispatches[0], false)
+	indEnv := d.BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, agyMem, agyStart.Message, agyStart.Dispatches[0], false)
 	if strings.Contains(indEnv, "inside your BEGIN/END reply dispatches directly") {
 		t.Fatalf("independent envelope must omit dispatch hint:\n%s", indEnv)
 	}
@@ -363,16 +363,16 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	discEnv := d.buildContextEnvelope(discPost.Group, members, agyMem, discPost.Message, discPost.Dispatches[0], false)
+	discEnv := d.BuildContextEnvelope(discPost.Group, members, agyMem, discPost.Message, discPost.Dispatches[0], false)
 	if strings.Contains(discEnv, "inside your BEGIN/END reply dispatches directly") {
 		t.Fatalf("/discuss envelope must omit dispatch hint:\n%s", discEnv)
 	}
 	sumMsg := group.Message{GroupSeq: 99, Code: "gmsg_sum", RoundSeq: agyStart.Message.RoundSeq, Intent: "summary", SenderType: group.SenderHuman, SenderAlias: "human", Body: "summarize"}
-	sumEnv := d.buildContextEnvelope(g, members, codexMem, sumMsg, codexStart.Dispatches[0], false)
+	sumEnv := d.BuildContextEnvelope(g, members, codexMem, sumMsg, codexStart.Dispatches[0], false)
 	if strings.Contains(sumEnv, "inside your BEGIN/END reply dispatches directly") {
 		t.Fatalf("summary envelope must omit dispatch hint:\n%s", sumEnv)
 	}
-	critEnv := d.buildContextEnvelope(g, members, codexMem, group.Message{Intent: group.IntentCritique, Code: agyStart.Message.Code, RoundSeq: agyStart.Message.RoundSeq}, codexStart.Dispatches[0], false)
+	critEnv := d.BuildContextEnvelope(g, members, codexMem, group.Message{Intent: group.IntentCritique, Code: agyStart.Message.Code, RoundSeq: agyStart.Message.RoundSeq}, codexStart.Dispatches[0], false)
 	if strings.Contains(critEnv, "inside your BEGIN/END reply dispatches directly") {
 		t.Fatalf("critique envelope must omit dispatch hint:\n%s", critEnv)
 	}
@@ -380,7 +380,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	// 3. Non-admin agy/codex with AutoAgentMentions false vs true (with/without AllowAgentBroadcast).
 	nonAdminAgy := agyMem
 	nonAdminAgy.Admin = false
-	offEnv := d.buildContextEnvelope(g, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
+	offEnv := d.BuildContextEnvelope(g, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
 	if strings.Contains(offEnv, "dispatch automatically") || strings.Contains(offEnv, "dispatches directly") {
 		t.Fatalf("non-admin auto=false must omit dispatch hint:\n%s", offEnv)
 	}
@@ -389,14 +389,14 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	autoPol := group.DefaultPolicy()
 	autoPol.AutoAgentMentions = true
 	autoPol.AllowAgentBroadcast = false
-	autoNoBCE := d.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: autoPol}, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
+	autoNoBCE := d.BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: autoPol}, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
 	if !strings.Contains(autoNoBCE, "@all broadcast is disabled") || !strings.Contains(autoNoBCE, "`@alias`") {
 		t.Fatalf("expected auto=true broadcast=false hint:\n%s", autoNoBCE)
 	}
 	assertNoForbiddenCLI("non_admin_auto_no_bc", autoNoBCE)
 
 	autoPol.AllowAgentBroadcast = true
-	autoBCE := d.buildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: autoPol}, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
+	autoBCE := d.BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: autoPol}, members, nonAdminAgy, agyStart.Message, agyStart.Dispatches[0], false)
 	if !strings.Contains(autoBCE, "Plain @alias and @all mentions inside your BEGIN/END reply dispatch automatically") {
 		t.Fatalf("expected auto=true broadcast=true hint:\n%s", autoBCE)
 	}
@@ -405,7 +405,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	// 4. End-to-end settleFromPTYCapture(..., marked=true) for admin agy -> dispatches @bob & registers report-back batch.
 	agyDisp := agyStart.Dispatches[0]
 	agyAfter := "BEGIN-" + agyDisp.ID + "\n\n@bob please review the diff\n\nEND-" + agyDisp.ID
-	d.settleFromPTYCapture(agyDisp.ID, "", agyAfter, "", true)
+	d.SettleFromPTYCaptureForTest(agyDisp.ID, "", agyAfter, "", true)
 	rAgy, err := e.Store().Round(g.ID, agyStart.Message.Code)
 	if err != nil {
 		t.Fatal(err)
@@ -442,7 +442,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	if cbMsg.Code == "" || cbDisp.ID == "" {
 		t.Fatalf("expected report-back callback for admin agy, got msgs=%+v disps=%+v", rAgyAfter.Messages, rAgyAfter.Dispatches)
 	}
-	cbEnv := d.buildContextEnvelope(g, members, agyMem, cbMsg, cbDisp, false)
+	cbEnv := d.BuildContextEnvelope(g, members, agyMem, cbMsg, cbDisp, false)
 	if !strings.Contains(cbEnv, "<delegation_report") || !strings.Contains(cbEnv, "WITHOUT bare @alias/@all mentions") {
 		t.Fatalf("expected marked-envelope delegation_report closing instructions:\n%s", cbEnv)
 	}
@@ -451,7 +451,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	// 5. End-to-end settleMarkedOrHook(..., marked=true) for admin codex -> CaptureHookStop + @all excluding self.
 	codexDisp := codexStart.Dispatches[0]
 	hookReply := "BEGIN-" + codexDisp.ID + "\n\n@all check status\n\nEND-" + codexDisp.ID
-	if ok := d.settleMarkedOrHook(context.Background(), codexDisp.ID, hookReply, true); !ok {
+	if ok := d.SettleMarkedOrHookForTest(context.Background(), codexDisp.ID, hookReply, true); !ok {
 		t.Fatal("expected settleMarkedOrHook to handle marked codex reply")
 	}
 	rCodex, err := e.Store().Round(g.ID, codexStart.Message.Code)
@@ -486,7 +486,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	trigLine := "[trigger-ext1]"
-	d.settleFromPTYCapture(ext1.Dispatches[0].ID, "", trigLine+"\n@bob @all should not wake\n", trigLine, false)
+	d.SettleFromPTYCaptureForTest(ext1.Dispatches[0].ID, "", trigLine+"\n@bob @all should not wake\n", trigLine, false)
 	rExt1, err := e.Store().Round(g.ID, ext1.Message.Code)
 	if err != nil || rExt1.Replied != 1 || len(rExt1.Dispatches) != 1 {
 		t.Fatalf("expected unmarked pty_capture fallback to dispatch 0 peers, got %+v err=%v", rExt1, err)
@@ -496,7 +496,7 @@ func TestGroupAdminMarkedEnvelopePromptAndDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok := d.settleMarkedOrHook(context.Background(), ext2.Dispatches[0].ID, "@bob @all should not wake", false); !ok {
+	if ok := d.SettleMarkedOrHookForTest(context.Background(), ext2.Dispatches[0].ID, "@bob @all should not wake", false); !ok {
 		t.Fatal("expected settleMarkedOrHook to handle unmarked hook reply")
 	}
 	rExt2, err := e.Store().Round(g.ID, ext2.Message.Code)
@@ -516,12 +516,12 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	setAdmin(true)
 	skip := true
 	req := group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: &skip}
-	resp, err := m.Groups().muxGroup(t.Context(), req)
+	resp, err := m.Groups().Group(t.Context(), req)
 	if err != nil || resp.Member == nil || !resp.Member.SkipHistory || resp.Member.PaneUID != "" {
 		t.Fatalf("admin edit: %+v %v", resp, err)
 	}
 	read := group.Request{Op: "group.history", CallerPaneUID: "pn_bob", Group: g.ID}
-	if _, err := m.Groups().muxGroup(t.Context(), read); err == nil {
+	if _, err := m.Groups().Group(t.Context(), read); err == nil {
 		t.Fatal("history still accessible")
 	}
 	skip = false
@@ -542,7 +542,7 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	} {
 		bad := req
 		change(&bad)
-		if _, err := m.Groups().muxGroup(t.Context(), bad); err == nil {
+		if _, err := m.Groups().Group(t.Context(), bad); err == nil {
 			t.Fatalf("accepted forbidden update: %+v", bad)
 		}
 	}
@@ -560,7 +560,7 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 	if call("pn_bob") || !call("pn_alice") {
 		t.Fatal("unexpected native tool permissions")
 	}
-	if _, err := m.Groups().muxGroup(t.Context(), read); err != nil {
+	if _, err := m.Groups().Group(t.Context(), read); err != nil {
 		t.Fatal(err)
 	}
 	// Admin targeting a missing alias gets ErrMemberNotFound (not unauthorized).
@@ -579,21 +579,21 @@ func TestGroupAdminControlsHistoryOnly(t *testing.T) {
 			break
 		}
 	}
-	m.Groups().state.dispatcher.recordSettledSession(g.ID, bobID, "pn_bob", "static-hash", "decisions-hash")
-	if _, ok := m.Groups().state.dispatcher.sessionDigest(bobID, "pn_bob"); !ok {
+	m.Groups().Dispatcher().RecordSettledSession(g.ID, bobID, "pn_bob", "static-hash", "decisions-hash")
+	if _, ok := m.Groups().Dispatcher().SessionDigest(bobID, "pn_bob"); !ok {
 		t.Fatal("expected seeded session digest")
 	}
-	if _, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: ptrBool(true)}); err != nil {
+	if _, err := m.Groups().Group(t.Context(), group.Request{Op: "group.update_member", Group: g.Name, CallerPaneUID: "pn_alice", Alias: "bob", SkipHistory: ptrBool(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.Groups().state.dispatcher.sessionDigest(bobID, "pn_bob"); ok {
+	if _, ok := m.Groups().Dispatcher().SessionDigest(bobID, "pn_bob"); ok {
 		t.Fatal("expected session digest cleared after SkipHistory toggle")
 	}
 	setAdmin(false)
 	if call("pn_alice") {
 		t.Fatal("revoked admin retained permission")
 	}
-	if _, err := m.Groups().muxGroup(t.Context(), req); err == nil {
+	if _, err := m.Groups().Group(t.Context(), req); err == nil {
 		t.Fatal("revoked admin retained CLI permission")
 	}
 }

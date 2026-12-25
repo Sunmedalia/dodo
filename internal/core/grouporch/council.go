@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -11,7 +11,8 @@ import (
 	"dodo/internal/group"
 )
 
-var councilPollInterval = 50 * time.Millisecond
+// CouncilPollInterval controls the polling interval while waiting for council stage dispatches.
+var CouncilPollInterval = 50 * time.Millisecond
 
 type ownedCouncil struct {
 	cancel  context.CancelFunc
@@ -67,8 +68,8 @@ func normalizeUniqueAliases(raw []string) []string {
 // If any stage fails to gather enough replies, hits budget/deadline limits, or
 // is cancelled via /stop, a SenderSystem notice is posted and subsequent stages
 // are gracefully skipped.
-func (s *GroupService) StartCouncil(ctx context.Context, req CouncilRequest) (CouncilResult, error) {
-	eng, disp, err := s.groupEngine()
+func (s *Service) StartCouncil(ctx context.Context, req CouncilRequest) (CouncilResult, error) {
+	eng, disp, err := s.Engine()
 	if err != nil {
 		return CouncilResult{}, err
 	}
@@ -137,7 +138,7 @@ func (s *GroupService) StartCouncil(ctx context.Context, req CouncilRequest) (Co
 	stage1Res, err := eng.PostMessage(group.PostInput{
 		GroupRef:         g.ID,
 		SenderType:       group.SenderHuman,
-		SenderAlias:      s.mgr.EffectiveUserName(),
+		SenderAlias:      s.ws.EffectiveUserName(),
 		Intent:           group.IntentCouncil,
 		Targets:          reviewers,
 		ForceIndependent: true,
@@ -443,7 +444,7 @@ func waitCouncilDispatches(ctx context.Context, eng *group.Engine, dispatches []
 	if len(dispatches) == 0 {
 		return nil, false, false
 	}
-	ticker := time.NewTicker(councilPollInterval)
+	ticker := time.NewTicker(CouncilPollInterval)
 	defer ticker.Stop()
 	for {
 		latest := make([]group.Dispatch, 0, len(dispatches))

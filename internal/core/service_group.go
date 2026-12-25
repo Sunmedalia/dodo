@@ -5,23 +5,67 @@ import (
 	"errors"
 	"sync"
 
+	"dodo/internal/appport"
+	"dodo/internal/core/grouporch"
+	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/orchsvc"
 	"dodo/internal/core/ports"
 	"dodo/internal/group"
 )
 
 var errGroupServiceUnavailable = errors.New("group service unavailable")
 
-// GroupService owns all multi-agent group room state, orchestration, discovery,
-// council, lifecycle, member management, task feedback, and RPC handling behind
-// a single cohesive application service.
+// Re-export group orchestration types and pure helpers from internal/core/grouporch
+// for 100% API compatibility across internal/core, internal/tui, and cmd/dodo.
+type (
+	CouncilRequest    = grouporch.CouncilRequest
+	CouncilResult     = grouporch.CouncilResult
+	GroupDispatchLive = grouporch.GroupDispatchLive
+)
+
+// ExtractPTYReplyDelta extracts and cleans the newly appended assistant output
+// between beforeText and afterText.
+func ExtractPTYReplyDelta(beforeText, afterText, triggerLine string) string {
+	return grouporch.ExtractPTYReplyDelta(beforeText, afterText, triggerLine)
+}
+
+// GroupLaunchOptions describes per-session settings for a newly spawned agent.
+func GroupLaunchOptions(agent string) (model bool, efforts []string) {
+	return grouporch.GroupLaunchOptions(agent)
+}
+
+// GroupEffortSupported reports whether level is a valid reasoning effort for agent.
+func GroupEffortSupported(agent, level string) bool {
+	return grouporch.GroupEffortSupported(agent, level)
+}
+
+// GroupService embeds *grouporch.Service and adapts WorkspaceManager to
+// grouporch's narrow WorkspaceHost, PaneHost, TerminalIOHost, and RuntimeHost
+// ports while preserving 100% compatibility for internal/core callers.
 type GroupService struct {
+	*grouporch.Service
+
 	mgr           *WorkspaceManager
 	procInspector ports.ProcessInspector
 	cmdRunner     ports.CommandRunner
+	initOnce      sync.Once
+}
 
-	state         groupState
-	agentCmdPIDMu sync.Mutex
-	agentCmdPIDs  map[int]string
+func (s *GroupService) init() *grouporch.Service {
+	if s == nil {
+		return nil
+	}
+	s.initOnce.Do(func() {
+		if s.Service == nil && s.mgr != nil {
+			s.Service = grouporch.New(grouporch.Options{
+				Workspace:  &managerGroupWorkspaceHost{m: s.mgr, cmdRunner: s.cmdRunner},
+				Panes:      &managerGroupPaneHost{m: s.mgr},
+				TerminalIO: &managerGroupTerminalIOHost{m: s.mgr},
+				Runtime:    &managerGroupRuntimeHost{m: s.mgr, procInspector: s.procInspector},
+			})
+		}
+	})
+	return s.Service
 }
 
 // Groups returns the GroupService owned by this WorkspaceManager.
@@ -30,231 +74,174 @@ func (m *WorkspaceManager) Groups() *GroupService {
 		return nil
 	}
 	if m.groupSvc == nil {
-		return &GroupService{
+		s := &GroupService{
 			mgr:           m,
 			procInspector: m.procInspector,
 			cmdRunner:     m.cmdRunner,
 		}
+		s.init()
+		return s
 	}
+	m.groupSvc.init()
 	return m.groupSvc
 }
 
-func (s *GroupService) engine() (*group.Engine, error) {
-	if s == nil {
-		return nil, errGroupServiceUnavailable
+func mapGroupDomainErr(err error) error {
+	if err == nil {
+		return nil
 	}
-	eng, _, err := s.groupEngine()
-	return eng, err
+	var ae *appport.AppError
+	if errors.As(err, &ae) && ae != nil {
+		return muxrpc.MapDomainError(err)
+	}
+	return err
 }
 
 // Group executes a group request for an in-process caller (peerPID = 0).
 func (s *GroupService) Group(ctx context.Context, req group.Request) (group.Response, error) {
-	return s.muxGroup(ctx, req)
+	svc := s.init()
+	if svc == nil {
+		return group.Response{}, errGroupServiceUnavailable
+	}
+	out, err := svc.Group(ctx, req)
+	return out, mapGroupDomainErr(err)
 }
 
 // GroupWithPeerPID implements muxrpc.GroupControlService using the transport peer PID.
 func (s *GroupService) GroupWithPeerPID(ctx context.Context, peerPID int, req group.Request) (group.Response, error) {
-	return s.muxGroupWithPeerPID(ctx, peerPID, req)
+	svc := s.init()
+	if svc == nil {
+		return group.Response{}, errGroupServiceUnavailable
+	}
+	out, err := svc.GroupWithPeerPID(ctx, peerPID, req)
+	return out, mapGroupDomainErr(err)
 }
 
-func (s *GroupService) GetGroup(ref string) (group.Group, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.Group{}, err
+// DeleteGroup stops active dispatches, deletes the group, and publishes group.deleted.
+func (s *GroupService) DeleteGroup(ref string) (group.Group, error) {
+	svc := s.init()
+	if svc == nil {
+		return group.Group{}, errGroupServiceUnavailable
 	}
-	return eng.Store().GetGroup(ref)
+	out, err := svc.DeleteGroup(ref)
+	return out, mapGroupDomainErr(err)
 }
 
-func (s *GroupService) CreateGroup(name, topic string, workspaceID int, policy group.GroupPolicy) (group.Group, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.Group{}, err
+// --- Unexported core-internal compatibility hooks ---
+
+func (s *GroupService) engine() (*group.Engine, error) {
+	svc := s.init()
+	if svc == nil {
+		return nil, errGroupServiceUnavailable
 	}
-	return eng.Store().CreateGroup(name, topic, workspaceID, policy)
+	eng, _, err := svc.Engine()
+	return eng, err
 }
 
-func (s *GroupService) UpdateGroupTopic(ref, topic string) (group.Group, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.Group{}, err
+func (s *GroupService) groupEngine() (*group.Engine, *grouporch.Dispatcher, error) {
+	svc := s.init()
+	if svc == nil {
+		return nil, nil, errGroupServiceUnavailable
 	}
-	return eng.Store().UpdateGroupTopic(ref, topic)
+	return svc.Engine()
 }
 
-func (s *GroupService) UpdateGroupPolicy(ref string, policy group.GroupPolicy) (group.Group, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.Group{}, err
+func (s *GroupService) closeGroups() {
+	if s == nil {
+		return
 	}
-	return eng.Store().UpdateGroupPolicy(ref, policy)
+	if svc := s.init(); svc != nil {
+		svc.Close()
+	}
 }
 
-func (s *GroupService) ListMembers(groupRef string) ([]group.Member, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) notifyGroupPaneClosed(paneUID string) {
+	if svc := s.init(); svc != nil {
+		svc.NotifyPaneClosed(paneUID)
 	}
-	return eng.Store().ListMembers(groupRef)
 }
 
-func (s *GroupService) MemberModels(agent string) ([]string, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) verifiedCallerPaneUID(peerPID int) string {
+	if svc := s.init(); svc != nil {
+		return svc.VerifiedCallerPaneUID(peerPID)
 	}
-	return eng.Store().MemberModels(agent)
+	return ""
 }
 
-func (s *GroupService) Round(groupRef, ref string) (group.Round, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.Round{}, err
+func (s *GroupService) groupCallerInfo(store *group.Store, req group.Request) ([]group.Member, string, bool, error) {
+	svc := s.init()
+	if svc == nil {
+		return nil, "", false, errGroupServiceUnavailable
 	}
-	return eng.Store().Round(groupRef, ref)
+	return svc.GroupCallerInfo(store, req)
 }
 
-func (s *GroupService) ListRecentRounds(groupRef string, limit int) ([]group.RoundSummary, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) takePendingGroupContext(uid string, req muxrpc.HookRequest) string {
+	if svc := s.init(); svc != nil {
+		return svc.TakePendingGroupContext(uid, grouporch.HookRequest{
+			Message:   req.Message,
+			SessionID: req.SessionID,
+			Payload:   req.Payload,
+		})
 	}
-	return eng.Store().ListRecentRounds(groupRef, limit)
+	return ""
 }
 
-func (s *GroupService) ListMessagesBefore(groupRef string, beforeSeq int64, limit int) ([]group.Message, bool, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, false, err
+func (s *GroupService) clearGroupPaneSessionDigest(paneUID string) {
+	if svc := s.init(); svc != nil {
+		svc.ClearPaneSessionDigest(paneUID)
 	}
-	return eng.Store().ListMessagesBefore(groupRef, beforeSeq, limit)
 }
 
-func (s *GroupService) ListMessagesFrom(groupRef string, fromSeq int64, limit int) ([]group.Message, bool, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, false, err
+func (s *GroupService) notifyGroupHookStop(uid, message string, payload map[string]any) {
+	if svc := s.init(); svc != nil {
+		svc.NotifyGroupHookStop(uid, message, payload)
 	}
-	return eng.Store().ListMessagesFrom(groupRef, fromSeq, limit)
 }
 
-func (s *GroupService) SearchMessages(groupRef, query string, limit int) ([]group.Message, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) signalGroupFeedback() {
+	if svc := s.init(); svc != nil {
+		svc.SignalGroupFeedback()
 	}
-	return eng.Store().SearchMessages(groupRef, query, limit)
 }
 
-func (s *GroupService) ActiveDispatches(groupRef string) ([]group.Dispatch, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) serveGroupFeedback(ctx context.Context, eng *orchsvc.Engine) {
+	if svc := s.init(); svc != nil {
+		svc.ServeGroupFeedback(ctx, eng)
 	}
-	return eng.Store().ActiveDispatches(groupRef)
 }
 
-func (s *GroupService) DispatchesForMessages(groupID string, first, last int64) ([]group.Dispatch, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) bindRestoredGroupSessions(panes []*Pane) error {
+	svc := s.init()
+	if svc == nil || len(panes) == 0 {
+		return nil
 	}
-	return eng.Store().DispatchesForMessages(groupID, first, last)
+	items := make([]grouporch.RestoredPane, 0, len(panes))
+	for _, p := range panes {
+		if p == nil {
+			continue
+		}
+		items = append(items, grouporch.RestoredPane{
+			UID:   p.UID,
+			Kind:  paneKindToGroupOrch(p.Kind),
+			Agent: p.Agent,
+		})
+	}
+	return svc.BindRestoredGroupSessions(items)
 }
 
-func (s *GroupService) StoreVersion() (uint64, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return 0, err
+func (s *GroupService) groupTools(paneUID string) []AgentHostTool {
+	if svc := s.init(); svc != nil {
+		return svc.GroupTools(paneUID)
 	}
-	return eng.Store().Version(), nil
+	return nil
 }
 
-func (s *GroupService) ListDecisions(groupRef string, roundSeq int64, limit int) ([]group.Message, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
+func (s *GroupService) registerAgentCmdPID(pid int, paneUID string) func() {
+	if svc := s.init(); svc != nil {
+		return svc.RegisterAgentCmdPID(pid, paneUID)
 	}
-	return eng.Store().ListDecisions(groupRef, roundSeq, limit)
-}
-
-func (s *GroupService) CountDecisions(groupRef string) (int, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return 0, err
-	}
-	return eng.Store().CountDecisions(groupRef)
-}
-
-func (s *GroupService) ValidateDecisionRefs(groupRef string, refs []string) ([]group.Message, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
-	}
-	return eng.Store().ValidateDecisionRefs(groupRef, refs)
-}
-
-func (s *GroupService) RecordDecisionSupersedes(groupRef, decisionCode string, targetRefs []string) ([]string, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return nil, err
-	}
-	return eng.Store().RecordDecisionSupersedes(groupRef, decisionCode, targetRefs)
-}
-
-func (s *GroupService) ExportMarkdown(groupRef string) (string, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return "", err
-	}
-	return eng.Store().ExportMarkdown(groupRef)
-}
-
-func (s *GroupService) PostMessage(in group.PostInput) (group.PostResult, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.PostResult{}, err
-	}
-	return eng.PostMessage(in)
-}
-
-func (s *GroupService) StartGroupGoal(in group.GroupGoalInput) (group.GroupGoalResult, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.GroupGoalResult{}, err
-	}
-	return eng.StartGroupGoal(in)
-}
-
-func (s *GroupService) Retry(dispatchID string) (group.PostResult, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.PostResult{}, err
-	}
-	return eng.Retry(dispatchID)
-}
-
-func (s *GroupService) Summarize(groupRef, ref, alias string) (group.PostResult, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.PostResult{}, err
-	}
-	return eng.Summarize(groupRef, ref, alias)
-}
-
-func (s *GroupService) Critique(groupRef, roundRef string, targets []string, anonymous bool) (group.PostResult, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.PostResult{}, err
-	}
-	return eng.Critique(groupRef, roundRef, targets, anonymous)
-}
-
-func (s *GroupService) ContinueRound(groupRef, ref string, extraHops int) (group.PostResult, error) {
-	eng, err := s.engine()
-	if err != nil {
-		return group.PostResult{}, err
-	}
-	return eng.ContinueRound(groupRef, ref, extraHops)
+	return nil
 }
 
 // --- Thin public compatibility entrypoints on WorkspaceManager ---

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/core/groupctx"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 )
@@ -54,7 +56,7 @@ func TestCritiqueContextAnonymizationAndBudget(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], true)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], true)
 	if env == "" {
 		t.Fatal("expected non-empty critique envelope")
 	}
@@ -83,7 +85,7 @@ func TestCritiqueContextAnonymizationAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attrEnv := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, attrCrit.Message, attrCrit.Dispatches[0], true)
+	attrEnv := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alice, attrCrit.Message, attrCrit.Dispatches[0], true)
 	if !strings.Contains(attrEnv, `from="@bob"`) || !strings.Contains(attrEnv, `from="@carol"`) {
 		t.Fatalf("attributed critique missing peer aliases:\n%s", attrEnv)
 	}
@@ -128,7 +130,7 @@ func TestTieredSummaryContextWithCritiques(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctxText := summaryContext(r, sum.Message, 1600)
+	ctxText := groupctx.SummaryContext(r, sum.Message, 1600)
 	for _, want := range []string{"Original question:", "Stage 1", "Stage 2", "Review cache race", "initial-alice", "initial-bob", "critique-alice", "critique-bob"} {
 		if !strings.Contains(ctxText, want) {
 			t.Fatalf("tiered summary context missing %q:\n%s", want, ctxText)
@@ -137,9 +139,9 @@ func TestTieredSummaryContextWithCritiques(t *testing.T) {
 }
 
 func TestStartCouncilFullFlowAndAborts(t *testing.T) {
-	oldPoll := councilPollInterval
-	councilPollInterval = 10 * time.Millisecond
-	defer func() { councilPollInterval = oldPoll }()
+	oldPoll := grouporch.CouncilPollInterval
+	grouporch.CouncilPollInterval = 10 * time.Millisecond
+	defer func() { grouporch.CouncilPollInterval = oldPoll }()
 
 	m, e, g := groupFixture(t)
 	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "chair", AgentID: "dodo", PaneUID: "pn_chair"}, false); err != nil {
@@ -305,14 +307,14 @@ func TestStartCouncilFullFlowAndAborts(t *testing.T) {
 
 func TestCouncilAndCritiqueRPCOperatorCheck(t *testing.T) {
 	m, _, g := groupFixture(t)
-	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.critique",
 		Group:         g.ID,
 		CallerPaneUID: "pn_alice",
 	}); err == nil || !strings.Contains(err.Error(), "only the operator") {
 		t.Fatalf("expected non-operator critique rejection, got %v", err)
 	}
-	if _, err := m.Groups().muxGroup(context.Background(), group.Request{
+	if _, err := m.Groups().Group(context.Background(), group.Request{
 		Op:            "group.council",
 		Group:         g.ID,
 		Reviewers:     []string{"alice", "bob"},
@@ -357,7 +359,7 @@ func TestBlindCritiqueRootAndTriggerLineHidePeerMapping(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], false)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alice, crit.Message, crit.Dispatches[0], false)
 	if strings.Contains(env, "@bob") || strings.Contains(env, "@carol") {
 		t.Fatalf("anonymous critique envelope leaked peer alias:\n%s", env)
 	}
@@ -375,7 +377,7 @@ func TestBlindCritiqueRootAndTriggerLineHidePeerMapping(t *testing.T) {
 		t.Fatalf("expected uniform [peer] redaction in root prompt:\n%s", rootSection)
 	}
 	// Compact trigger line for external CLIs must not leak peer @aliases.
-	trigLine := buildCompactTriggerLine(g, crit.Message, crit.Dispatches[0], alice)
+	trigLine := groupctx.BuildCompactTriggerLine(g, crit.Message, crit.Dispatches[0], alice)
 	if strings.Contains(trigLine, "@bob") || strings.Contains(trigLine, "@carol") {
 		t.Fatalf("compact trigger line leaked peer alias: %q", trigLine)
 	}
@@ -429,7 +431,7 @@ func TestTieredSummaryContextLongAliasesTightBudget(t *testing.T) {
 	}
 	trig := group.Message{GroupSeq: 9, Code: "m9", RoundSeq: 1, Intent: "summary"}
 	// Tight budget that previously starved Stage 2 under the hardcoded 96-byte floor.
-	got := summaryContext(r, trig, 1100)
+	got := groupctx.SummaryContext(r, trig, 1100)
 	if got == "" {
 		t.Fatal("expected tieredSummaryContext to succeed with long aliases and tight budget")
 	}
@@ -478,14 +480,14 @@ func TestBlindCritiqueRenameSelfExclusionAndDecisionSendBlock(t *testing.T) {
 			alpha = mem
 		}
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alpha, crit.Message, crit.Dispatches[0], false)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alpha, crit.Message, crit.Dispatches[0], false)
 	if strings.Contains(env, "S1_BODY_ALICE") {
 		t.Fatalf("renamed reviewer @alpha received own Stage 1 reply:\n%s", env)
 	}
 
 	// Blind dispatch must block group.decisions and group.send for active member.
 	for _, op := range []string{"group.decisions", "group.send"} {
-		if _, err := m.Groups().muxGroup(context.Background(), group.Request{
+		if _, err := m.Groups().Group(context.Background(), group.Request{
 			Op:            op,
 			Group:         g.ID,
 			Body:          "probe @bob",

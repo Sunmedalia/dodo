@@ -9,6 +9,7 @@ import (
 
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 )
 
@@ -176,7 +177,7 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 		}
 		for _, member := range ms {
 			if member.ID == mem.ID {
-				return m.Groups().state.dispatcher.buildContextEnvelope(g, ms, member, r.Message, r.Dispatches[0], native)
+				return m.Groups().Dispatcher().BuildContextEnvelope(g, ms, member, r.Message, r.Dispatches[0], native)
 			}
 		}
 		t.Fatal("missing member")
@@ -203,9 +204,9 @@ func TestGroupReopenReplaysHistoryOnce(t *testing.T) {
 	pane.Agent.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
 		return nil, errors.New("provider unavailable")
 	})
-	job := groupDispatchJob{g: g, trigger: next.Message, dispatch: next.Dispatches[0], ctx: t.Context()}
-	m.Groups().state.dispatcher.runJob(job)
-	failed, err := e.Store().GetDispatch(job.dispatch.ID)
+	job := grouporch.DispatchJob{Group: g, Trigger: next.Message, Dispatch: next.Dispatches[0], Ctx: t.Context()}
+	m.Groups().Dispatcher().RunJobForTest(job)
+	failed, err := e.Store().GetDispatch(job.Dispatch.ID)
 	if err != nil || failed.Status != group.DispatchFailed {
 		t.Fatal("expected initialization failure", failed, err)
 	}
@@ -238,7 +239,7 @@ func TestGroupHistoryClipsLongReplyAndRetainsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.Policy.ContextMaxBytes = 1024
-	context := m.Groups().state.dispatcher.buildContextEnvelope(g, members, group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}, msg, b, false)
+	context := m.Groups().Dispatcher().BuildContextEnvelope(g, members, group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}, msg, b, false)
 	for _, want := range []string{"prior question", "prior answer", "(truncated)", "&lt;&amp;", "@bob continue"} {
 		if !strings.Contains(context, want) {
 			t.Fatalf("missing %s in %s", want, context)
@@ -266,7 +267,7 @@ func TestGroupHistoryFitsWithoutTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 	self := group.Member{ID: b.MemberID, PaneUID: b.PaneUID, Alias: b.MemberAlias}
-	prompt := m.Groups().state.dispatcher.buildContextEnvelope(g, members, self, msg, b, false)
+	prompt := m.Groups().Dispatcher().BuildContextEnvelope(g, members, self, msg, b, false)
 	if !strings.Contains(prompt, answer) || !strings.Contains(prompt, "@alice question") {
 		t.Fatal("history truncated despite sufficient space")
 	}

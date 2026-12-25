@@ -456,11 +456,17 @@ func TestGroupHistoryPerMember(t *testing.T) {
 		for _, alias := range []string{"alice", "bob"} {
 			uid := "pn_" + alias
 			deny := alias == "bob" && skip
-			_, err = m.Groups().muxGroup(t.Context(), group.Request{Op: "group.history", Group: g.ID, CallerPaneUID: uid, CallerIsMCP: true})
+			_, err = m.Groups().Group(t.Context(), group.Request{Op: "group.history", Group: g.ID, CallerPaneUID: uid, CallerIsMCP: true})
 			if (err != nil) != deny {
 				t.Fatalf("%s history deny=%v err=%v", alias, deny, err)
 			}
-			tool := groupTool{svc: m.Groups(), name: "GroupRead", uid: uid}
+			var tool AgentHostTool
+			for _, tl := range m.Groups().groupTools(uid) {
+				if tl.Name() == "GroupRead" {
+					tool = tl
+					break
+				}
+			}
 			out := tool.Execute(t.Context(), nil, []byte(`{"group":"`+g.ID+`"}`))
 			if out.IsError != deny {
 				t.Fatalf("%s GroupRead deny=%v output=%s", alias, deny, out.Text)

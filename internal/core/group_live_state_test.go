@@ -9,6 +9,7 @@ import (
 
 	"dodo/internal/config"
 	"dodo/internal/core/agentctrl"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 )
 
@@ -75,18 +76,18 @@ func TestExtractExternalLiveActivityFiltering(t *testing.T) {
 		"› ",
 		"esc to interrupt",
 	}, "\n")
-	if got := extractExternalLiveActivity("gdsp_1", "codex", before, after); got != "Thinking about concurrency locks in dispatcher" {
+	if got := grouporch.ExtractExternalLiveActivity("gdsp_1", "codex", before, after); got != "Thinking about concurrency locks in dispatcher" {
 		t.Fatalf("unexpected activity: %q", got)
 	}
 
 	// Markers and chrome only -> empty string.
 	onlyChrome := before + "BEGIN-gdsp_abc123\nEND-gdsp_abc123\n---\n> \n"
-	if got := extractExternalLiveActivity("gdsp_abc123", "agy", before, onlyChrome); got != "" {
+	if got := grouporch.ExtractExternalLiveActivity("gdsp_abc123", "agy", before, onlyChrome); got != "" {
 		t.Fatalf("expected empty activity for markers/chrome, got %q", got)
 	}
 
 	// Unchanged screen -> empty string.
-	if got := extractExternalLiveActivity("gdsp_1", "codex", before, before); got != "" {
+	if got := grouporch.ExtractExternalLiveActivity("gdsp_1", "codex", before, before); got != "" {
 		t.Fatalf("expected empty activity when unchanged, got %q", got)
 	}
 
@@ -94,16 +95,16 @@ func TestExtractExternalLiveActivityFiltering(t *testing.T) {
 	// beforeTail lines and CLI footer chrome.
 	staleBefore := "Previous completed answer from last round\n88% left\n? for shortcuts"
 	foldedAfter := "Previous completed answer from last round\n[Pasted Content 900 chars]\n85% left\n? for shortcuts\nshift+tab to cycle"
-	if got := extractExternalLiveActivity("gdsp_2", "codex", staleBefore, foldedAfter); got != "" {
+	if got := grouporch.ExtractExternalLiveActivity("gdsp_2", "codex", staleBefore, foldedAfter); got != "" {
 		t.Fatalf("expected stale line and footer chrome ignored, got %q", got)
 	}
 	foldedWithReal := foldedAfter + "\n• Inspecting router middleware"
-	if got := extractExternalLiveActivity("gdsp_2", "codex", staleBefore, foldedWithReal); got != "Inspecting router middleware" {
+	if got := grouporch.ExtractExternalLiveActivity("gdsp_2", "codex", staleBefore, foldedWithReal); got != "Inspecting router middleware" {
 		t.Fatalf("expected real activity line extracted after folded prompt, got %q", got)
 	}
 	// dispatch="..." fallback when </group_context> scrolled off.
 	scrolled := `dispatch="gdsp_3" from human` + "\n• Running focused check\n? for shortcuts"
-	if got := extractExternalLiveActivity("gdsp_3", "codex", staleBefore, scrolled); got != "Running focused check" {
+	if got := grouporch.ExtractExternalLiveActivity("gdsp_3", "codex", staleBefore, scrolled); got != "Running focused check" {
 		t.Fatalf("expected dispatch fallback activity, got %q", got)
 	}
 }
@@ -178,13 +179,13 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 
 	// External CLI activity and streaming reply preview.
 	extUID := "pn_ext_codex"
-	disp.setPendingGroupContextEntry(extUID, "gdsp_ext", "", true)
-	disp.updateGroupActivity(extUID, "gdsp_ext", "Scanning auth middleware")
+	disp.SetPendingGroupContextEntry(extUID, "gdsp_ext", "", true)
+	disp.UpdateGroupActivityForTest(extUID, "gdsp_ext", "Scanning auth middleware")
 	extLive := mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, MemberAlias: "codex", Status: group.DispatchWorking})
 	if extLive.Phase != "thinking" || extLive.ThinkingPreview != "Scanning auth middleware" {
 		t.Fatalf("expected external activity thinking state, got %+v", extLive)
 	}
-	disp.updateGroupPreview(extUID, "gdsp_ext", "Partial codex answer")
+	disp.UpdateGroupPreviewForTest(extUID, "gdsp_ext", "Partial codex answer")
 	extLive = mgr.Groups().GroupDispatchLiveState(group.Dispatch{ID: "gdsp_ext", PaneUID: extUID, MemberAlias: "codex", Status: group.DispatchWorking})
 	if extLive.Phase != "writing" || extLive.ReplyPreview != "Partial codex answer" {
 		t.Fatalf("expected external writing state, got %+v", extLive)
@@ -207,8 +208,8 @@ func TestGroupDispatchLiveStateNativeExternalAndRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				disp.updateGroupActivity(extUID, "gdsp_ext", "step")
-				disp.updateGroupPreview(extUID, "gdsp_ext", "text")
+				disp.UpdateGroupActivityForTest(extUID, "gdsp_ext", "step")
+				disp.UpdateGroupPreviewForTest(extUID, "gdsp_ext", "text")
 				ag.SetStateForTest("running")
 			}
 		}()

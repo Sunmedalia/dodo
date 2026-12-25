@@ -14,6 +14,8 @@ import (
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/config"
+	"dodo/internal/core/groupctx"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -185,17 +187,17 @@ func TestGroupEnvelopeDedupQuantitativeAndPolicyInvalidation(t *testing.T) {
 		}
 	}
 
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 
 	// 1. External CLI: cold Turn 1 vs warm Turn 2+ drops >= 50% and emits Action: with dispatch ID.
-	cliTurn1, cliS1, cliD1 := d.buildContextEnvelopeWithOptions(g, members, cliMem, root.Message, root.Dispatches[0], false, false)
-	d.recordSettledSession(g.ID, cliMem.ID, cliMem.PaneUID, cliS1, cliD1)
+	cliTurn1, cliS1, cliD1 := d.BuildContextEnvelopeWithOptions(g, members, cliMem, root.Message, root.Dispatches[0], false, false)
+	d.RecordSettledSession(g.ID, cliMem.ID, cliMem.PaneUID, cliS1, cliD1)
 
 	turn2Msg, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@claude check cache"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cliTurn2, cliS2, cliD2 := d.buildContextEnvelopeWithOptions(g, members, cliMem, turn2Msg.Message, turn2Msg.Dispatches[0], false, false)
+	cliTurn2, cliS2, cliD2 := d.BuildContextEnvelopeWithOptions(g, members, cliMem, turn2Msg.Message, turn2Msg.Dispatches[0], false, false)
 	if len(cliTurn2)*100 > len(cliTurn1)*50 {
 		t.Fatalf("expected External CLI Turn 2 envelope to drop >=50%% (turn1=%d, turn2=%d):\nturn1:\n%s\nturn2:\n%s",
 			len(cliTurn1), len(cliTurn2), cliTurn1, cliTurn2)
@@ -206,24 +208,24 @@ func TestGroupEnvelopeDedupQuantitativeAndPolicyInvalidation(t *testing.T) {
 	if strings.Contains(cliTurn2, "Topic: Architecture review") || !strings.Contains(cliTurn2, "Pinned decisions unchanged (2 active).") {
 		t.Fatalf("expected Topic omitted and pinned decisions collapsed in External CLI Turn 2:\n%s", cliTurn2)
 	}
-	d.recordSettledSession(g.ID, cliMem.ID, cliMem.PaneUID, cliS2, cliD2)
+	d.RecordSettledSession(g.ID, cliMem.ID, cliMem.PaneUID, cliS2, cliD2)
 
 	// 2. Native with staticProtocolInSystem=true: Turn 1 (policy note + Topic/Members + decisions) vs warm Turn 2 drops >= 50%.
-	natTurn1, natS1, natD1 := d.buildContextEnvelopeWithOptions(g, members, natMem, root.Message, root.Dispatches[1], true, true)
+	natTurn1, natS1, natD1 := d.BuildContextEnvelopeWithOptions(g, members, natMem, root.Message, root.Dispatches[1], true, true)
 	if !strings.Contains(natTurn1, "Policy:") || !strings.Contains(natTurn1, "Action: call GroupPost(") {
 		t.Fatalf("expected concise 1-line Policy and Action in Native Turn 1:\n%s", natTurn1)
 	}
 	if strings.Contains(natTurn1, "- Reply by calling the `GroupPost` tool") {
 		t.Fatalf("Native Turn 1 with staticProtocolInSystem=true repeated static footer:\n%s", natTurn1)
 	}
-	d.recordSettledSession(g.ID, natMem.ID, natMem.PaneUID, natS1, natD1)
+	d.RecordSettledSession(g.ID, natMem.ID, natMem.PaneUID, natS1, natD1)
 
 	natTurn2Post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo check cache"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	natMem.LastSeenSeq = turn2Msg.Message.GroupSeq
-	natTurn2, _, _ := d.buildContextEnvelopeWithOptions(g, members, natMem, natTurn2Post.Message, natTurn2Post.Dispatches[0], true, true)
+	natTurn2, _, _ := d.BuildContextEnvelopeWithOptions(g, members, natMem, natTurn2Post.Message, natTurn2Post.Dispatches[0], true, true)
 	if len(natTurn2)*100 > len(natTurn1)*50 {
 		t.Fatalf("expected Native Turn 2 envelope to drop >=50%% (turn1=%d, turn2=%d):\nturn1:\n%s\nturn2:\n%s",
 			len(natTurn1), len(natTurn2), natTurn1, natTurn2)
@@ -239,7 +241,7 @@ func TestGroupEnvelopeDedupQuantitativeAndPolicyInvalidation(t *testing.T) {
 	polChanged := g.Policy
 	polChanged.AllowAgentBroadcast = true
 	polChanged.AutoAgentMentions = true
-	natPolChanged, natS3, _ := d.buildContextEnvelopeWithOptions(
+	natPolChanged, natS3, _ := d.BuildContextEnvelopeWithOptions(
 		group.Group{ID: g.ID, Name: g.Name, Topic: g.Topic, Policy: polChanged},
 		members, natMem, natTurn2Post.Message, natTurn2Post.Dispatches[0], true, true,
 	)
@@ -252,7 +254,7 @@ func TestGroupEnvelopeDedupQuantitativeAndPolicyInvalidation(t *testing.T) {
 
 	adminMem := natMem
 	adminMem.Admin = true
-	natAdminChanged, natS4, _ := d.buildContextEnvelopeWithOptions(g, members, adminMem, natTurn2Post.Message, natTurn2Post.Dispatches[0], true, true)
+	natAdminChanged, natS4, _ := d.BuildContextEnvelopeWithOptions(g, members, adminMem, natTurn2Post.Message, natTurn2Post.Dispatches[0], true, true)
 	if natS4 == natS1 {
 		t.Fatalf("expected admin toggle to invalidate staticHash")
 	}
@@ -298,7 +300,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindGroupSession(e.Store(), m.Groups().state.dispatcher, spawnedMem, spawnedPane)
+	grouporch.BindGroupSession(e.Store(), m.Groups().Dispatcher(), spawnedMem, spawnedPane.UID, paneKindToGroupOrch(spawnedPane.Kind), spawnedPane.Agent)
 
 	if _, err := e.PostMessage(group.PostInput{
 		GroupRef: g.ID,
@@ -318,7 +320,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 
 	for _, tc := range []struct {
 		name string
@@ -330,8 +332,8 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 		{"SourceSpawned", spawnedMem, spawnedPane, post.Dispatches[1]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, sHash, dHash := d.buildContextEnvelopeWithOptions(g, members, tc.mem, post.Message, tc.disp, true, true)
-			d.recordSettledSession(g.ID, tc.mem.ID, tc.pane.UID, sHash, dHash)
+			_, sHash, dHash := d.BuildContextEnvelopeWithOptions(g, members, tc.mem, post.Message, tc.disp, true, true)
+			d.RecordSettledSession(g.ID, tc.mem.ID, tc.pane.UID, sHash, dHash)
 
 			// Stage-1 MicroCompact (FullCompaction=false) MUST preserve warm digest.
 			tc.pane.Agent.HandleBackendEvent(AgentBackendEvent{
@@ -339,10 +341,10 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 				FullCompaction: false,
 				Text:           "Stage 1 micro-compact",
 			})
-			if _, ok := d.sessionDigest(tc.mem.ID, tc.pane.UID); !ok {
+			if _, ok := d.SessionDigest(tc.mem.ID, tc.pane.UID); !ok {
 				t.Fatalf("%s: Stage-1 MicroCompact falsely cleared session digest", tc.name)
 			}
-			envWarm, _, _ := d.buildContextEnvelopeWithOptions(g, members, tc.mem, post.Message, tc.disp, true, true)
+			envWarm, _, _ := d.BuildContextEnvelopeWithOptions(g, members, tc.mem, post.Message, tc.disp, true, true)
 			if strings.Contains(envWarm, "Topic: Keep digest in sync") {
 				t.Fatalf("%s: expected warm digest preserved after Stage-1 compaction:\n%s", tc.name, envWarm)
 			}
@@ -353,10 +355,10 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 				FullCompaction: true,
 				Text:           "Stage 2 full compact",
 			})
-			if _, ok := d.sessionDigest(tc.mem.ID, tc.pane.UID); ok {
+			if _, ok := d.SessionDigest(tc.mem.ID, tc.pane.UID); ok {
 				t.Fatalf("%s: Stage-2 FullCompaction did not clear session digest", tc.name)
 			}
-			envCold, _, _ := d.buildContextEnvelopeWithOptions(g, members, tc.mem, post.Message, tc.disp, true, true)
+			envCold, _, _ := d.BuildContextEnvelopeWithOptions(g, members, tc.mem, post.Message, tc.disp, true, true)
 			if !strings.Contains(envCold, "Topic: Keep digest in sync") || !strings.Contains(envCold, "Members:") || !strings.Contains(envCold, "PINNED_SYNC_DECISION") {
 				t.Fatalf("%s: expected Topic/Members/decisions re-injected after Stage-2 compaction:\n%s", tc.name, envCold)
 			}
@@ -364,11 +366,11 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 	}
 
 	// Clear() also clears SourceAttached digest.
-	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "sa", "da")
+	d.RecordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "sa", "da")
 	if err := attachedPane.Agent.Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+	if _, ok := d.SessionDigest(attachedMem.ID, attachedPane.UID); ok {
 		t.Fatal("expected Clear() to clear SourceAttached session digest")
 	}
 }
@@ -388,10 +390,10 @@ func TestExternalHookCompactionClearsGroupSessionDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 
 	// Non-compact event leaves digest intact.
-	d.recordSettledSession(g.ID, mem.ID, pane.UID, "s1", "d1")
+	d.RecordSettledSession(g.ID, mem.ID, pane.UID, "s1", "d1")
 	if _, err := m.muxHook(t.Context(), daemon.MuxHookRequest{
 		Target:    m.PaneRefByID(pane.ID),
 		Agent:     "claude",
@@ -400,12 +402,12 @@ func TestExternalHookCompactionClearsGroupSessionDigest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := d.sessionDigest(mem.ID, pane.UID); !ok {
+	if _, ok := d.SessionDigest(mem.ID, pane.UID); !ok {
 		t.Fatal("expected PostToolUse hook to preserve session digest")
 	}
 
 	for _, ev := range []string{"PreCompact", "PostCompact", "compact", "pre_compact", "post_compact"} {
-		d.recordSettledSession(g.ID, mem.ID, pane.UID, "s1", "d1")
+		d.RecordSettledSession(g.ID, mem.ID, pane.UID, "s1", "d1")
 		if _, err := m.muxHook(t.Context(), daemon.MuxHookRequest{
 			Target:    m.PaneRefByID(pane.ID),
 			Agent:     "claude",
@@ -414,7 +416,7 @@ func TestExternalHookCompactionClearsGroupSessionDigest(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("muxHook(%q): %v", ev, err)
 		}
-		if _, ok := d.sessionDigest(mem.ID, pane.UID); ok {
+		if _, ok := d.SessionDigest(mem.ID, pane.UID); ok {
 			t.Fatalf("expected hook event %q to clear group session digest", ev)
 		}
 	}
@@ -557,7 +559,7 @@ func TestNativeGroupSessionConfigAndPromptOptions(t *testing.T) {
 	}
 
 	// SystemSections[1] includes static group protocol and stays byte-identical across roster edit & second group.
-	staticProto := nativeGroupStaticProtocol()
+	staticProto := groupctx.NativeStaticProtocol()
 	if len(reqs[0].SystemSections) < 2 || !strings.Contains(reqs[0].SystemSections[1].Text, staticProto) {
 		t.Fatalf("SystemSections[1] missing nativeGroupStaticProtocol:\n%+v", reqs[0].SystemSections)
 	}
@@ -943,8 +945,8 @@ func TestWarmSessionContextMessagesDedup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Groups().state.dispatcher.recordSettledSession(gSeq.ID, seqBob.ID, seqBob.PaneUID, "s-seq", "d-seq")
-	seqEnv, _, _ := m.Groups().state.dispatcher.buildContextEnvelopeWithOptions(gSeq, seqMembers, seqBob, seqFollow.Message, seqFollow.Dispatches[0], false, false)
+	m.Groups().Dispatcher().RecordSettledSession(gSeq.ID, seqBob.ID, seqBob.PaneUID, "s-seq", "d-seq")
+	seqEnv, _, _ := m.Groups().Dispatcher().BuildContextEnvelopeWithOptions(gSeq, seqMembers, seqBob, seqFollow.Message, seqFollow.Dispatches[0], false, false)
 	if strings.Contains(seqEnv, "seq alice first") || strings.Contains(seqEnv, "seq root") || strings.Contains(seqEnv, "seq bob second") {
 		t.Fatalf("sequential warm envelope unexpectedly replayed prior turn history:\n%s", seqEnv)
 	}
@@ -976,8 +978,8 @@ func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.Groups().state.dispatcher
-	d.bindTerminal(mem.ID, groupTerminalBinding{uid: pane.UID, session: sess})
+	d := m.Groups().Dispatcher()
+	d.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: pane.UID, Session: sess})
 
 	bodySecret := "UNIQUE_TRIGGER_BODY_NO_ECHO_REPEAT"
 	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@agy " + bodySecret})
@@ -987,7 +989,7 @@ func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 	dsp := post.Dispatches[0]
 
 	// 1. Verify buildInlineEchoMarker omits trigger.Body and extracts PTY reply cleanly.
-	marker := buildInlineEchoMarker(g, post.Message, dsp)
+	marker := groupctx.BuildInlineEchoMarker(g, post.Message, dsp)
 	if strings.Contains(marker, bodySecret) {
 		t.Fatalf("buildInlineEchoMarker must not repeat trigger.Body: %q", marker)
 	}
@@ -1006,7 +1008,7 @@ func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		d.runJob(groupDispatchJob{ctx: ctx, g: g, trigger: post.Message, dispatch: dsp})
+		d.RunJobForTest(grouporch.DispatchJob{Ctx: ctx, Group: g, Trigger: post.Message, Dispatch: dsp})
 	}()
 	for {
 		cur, _ := e.Store().GetDispatch(dsp.ID)
@@ -1019,7 +1021,7 @@ func TestInlineEchoMarkerAndAGYNoTriggerLineDuplication(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	sent := backend.String()
-	trigLine := buildCompactTriggerLine(g, post.Message, dsp, mem)
+	trigLine := groupctx.BuildCompactTriggerLine(g, post.Message, dsp, mem)
 	if !strings.Contains(sent, "BEGIN-"+dsp.ID) {
 		t.Fatalf("expected BEGIN marker in agy PTY input:\n%s", sent)
 	}
@@ -1122,7 +1124,7 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 	}
 	waitPaneIdle(t, attachedPane.Agent)
 
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 	attachedSessID := attachedPane.Agent.SessionID()
 	if attachedSessID == "" {
 		t.Fatal("expected non-empty SessionID after Turn 1")
@@ -1133,29 +1135,29 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 	if len(pts) == 0 {
 		t.Fatal("expected at least 1 rewind point")
 	}
-	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-rewind", "d-rewind")
+	d.RecordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-rewind", "d-rewind")
 	if _, err := attachedPane.Agent.RewindToPoint(t.Context(), pts[0], false); err != nil {
 		t.Fatalf("RewindToPoint: %v", err)
 	}
-	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+	if _, ok := d.SessionDigest(attachedMem.ID, attachedPane.UID); ok {
 		t.Fatal("expected RewindToPoint to clear group session digest")
 	}
 
 	// 2. ResumeSession clears group session digest.
-	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-resume", "d-resume")
+	d.RecordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-resume", "d-resume")
 	if err := attachedPane.Agent.ResumeSession(attachedSessID); err != nil {
 		t.Fatalf("ResumeSession: %v", err)
 	}
-	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+	if _, ok := d.SessionDigest(attachedMem.ID, attachedPane.UID); ok {
 		t.Fatal("expected ResumeSession to clear group session digest")
 	}
 
 	// 3. SwitchAgent clears group session digest.
-	d.recordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-switch", "d-switch")
+	d.RecordSettledSession(g.ID, attachedMem.ID, attachedPane.UID, "s-switch", "d-switch")
 	if err := attachedPane.Agent.SwitchAgent(config.NativeAgentID); err != nil {
 		t.Fatalf("SwitchAgent: %v", err)
 	}
-	if _, ok := d.sessionDigest(attachedMem.ID, attachedPane.UID); ok {
+	if _, ok := d.SessionDigest(attachedMem.ID, attachedPane.UID); ok {
 		t.Fatal("expected SwitchAgent to clear group session digest")
 	}
 
@@ -1175,7 +1177,7 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindGroupSession(e.Store(), d, spawnedMem, spawnedPane)
+	grouporch.BindGroupSession(e.Store(), d, spawnedMem, spawnedPane.UID, paneKindToGroupOrch(spawnedPane.Kind), spawnedPane.Agent)
 
 	post2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@spawned turn one"})
 	if err != nil {
@@ -1190,11 +1192,11 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 	if spawnedSessID == "" {
 		t.Fatal("expected non-empty spawned SessionID")
 	}
-	d.recordSettledSession(g.ID, spawnedMem.ID, spawnedPane.UID, "s-sp-resume", "d-sp-resume")
+	d.RecordSettledSession(g.ID, spawnedMem.ID, spawnedPane.UID, "s-sp-resume", "d-sp-resume")
 	if err := spawnedPane.Agent.ResumeSession(spawnedSessID); err != nil {
 		t.Fatalf("spawned ResumeSession: %v", err)
 	}
-	if _, ok := d.sessionDigest(spawnedMem.ID, spawnedPane.UID); ok {
+	if _, ok := d.SessionDigest(spawnedMem.ID, spawnedPane.UID); ok {
 		t.Fatal("expected spawned ResumeSession to clear group session digest")
 	}
 	memState, err := e.Store().MemberMemory(spawnedMem.ID)
@@ -1205,11 +1207,11 @@ func TestNativeLifecycleSwitchResumeRewindClearDigest(t *testing.T) {
 		t.Fatalf("ResumeSession wiped saved NativeSession: got %q, want %q", memState.NativeSession, spawnedSessID)
 	}
 
-	d.recordSettledSession(g.ID, spawnedMem.ID, spawnedPane.UID, "s-sp-switch", "d-sp-switch")
+	d.RecordSettledSession(g.ID, spawnedMem.ID, spawnedPane.UID, "s-sp-switch", "d-sp-switch")
 	if err := spawnedPane.Agent.SwitchAgent(config.NativeAgentID); err != nil {
 		t.Fatalf("spawned SwitchAgent: %v", err)
 	}
-	if _, ok := d.sessionDigest(spawnedMem.ID, spawnedPane.UID); ok {
+	if _, ok := d.SessionDigest(spawnedMem.ID, spawnedPane.UID); ok {
 		t.Fatal("expected spawned SwitchAgent to clear group session digest")
 	}
 	memStateAfterSwitch, err := e.Store().MemberMemory(spawnedMem.ID)
@@ -1242,7 +1244,7 @@ func TestGroupFocusPathsWithRangesEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := groupFocusPathsWithRanges(wsRoot, []group.FileRef{
+	got := groupctx.FocusPathsWithRanges(wsRoot, []group.FileRef{
 		{Path: "src/app.go", StartLine: 100000001, EndLine: 100000005}, // invalid StartLine > 100000000 -> skipped (NOT whole-file)
 		{Path: "src/app.go", StartLine: 10, EndLine: 20},
 		{Path: "src/app.go", StartLine: 80, EndLine: 90},
@@ -1296,11 +1298,11 @@ func TestRunNativeIntentCallbackSkipsHints(t *testing.T) {
 	cbMsg := post.Message
 	cbMsg.SenderType = group.SenderSystem
 	cbMsg.Intent = group.IntentCallback
-	d.runNative(t.Context(), p.Agent, groupDispatchJob{
-		ctx:      t.Context(),
-		g:        g,
-		trigger:  cbMsg,
-		dispatch: post.Dispatches[0],
+	d.RunNativeForTest(t.Context(), p.Agent, grouporch.DispatchJob{
+		Ctx:      t.Context(),
+		Group:    g,
+		Trigger:  cbMsg,
+		Dispatch: post.Dispatches[0],
 	}, "<group_context/>", 5*time.Second)
 
 	disp := waitDispatchTerminal(t, e, post.Dispatches[0].ID)

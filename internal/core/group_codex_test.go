@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/groupctx"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -53,17 +55,17 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	resp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.add_member", Group: g.ID, AgentID: "codex", ModelOverride: "test-model"})
+	resp, err := m.Groups().Group(t.Context(), group.Request{Op: "group.add_member", Group: g.ID, AgentID: "codex", ModelOverride: "test-model"})
 	if err != nil || resp.Member == nil || resp.Member.PrivilegeMode != "full" {
 		t.Fatal(resp.Member, err)
 	}
 	physical, _ := filepath.EvalSymlinks(dir)
 	checkArgs(`--model test-model --sandbox danger-full-access --ask-for-approval never -c projects={"` + physical + `"={trust_level="trusted"}} --dangerously-bypass-hook-trust`)
 	mem := resp.Member
-	if _, err = m.Groups().muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "--bogus"}); err == nil {
+	if _, err = m.Groups().Group(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "--bogus"}); err == nil {
 		t.Fatal("accepted invalid privilege mode")
 	}
-	resp, err = m.Groups().muxGroup(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "read-only", Restart: true})
+	resp, err = m.Groups().Group(t.Context(), group.Request{Op: "group.update_member", Group: g.ID, Alias: mem.Alias, PrivilegeMode: "read-only", Restart: true})
 	if err != nil || resp.Member == nil || resp.Member.ID != mem.ID || resp.Member.PrivilegeMode != "read-only" {
 		t.Fatal(resp.Member, err)
 	}
@@ -71,10 +73,10 @@ func TestGroupCodexLaunchAndRestart(t *testing.T) {
 	if _, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: mem.PaneUID, PrivilegeMode: "full"}); err == nil {
 		t.Fatal("attached pane accepted launch override")
 	}
-	if err = validateGroupPrivilege("pi", "read-only"); err == nil {
+	if err = grouporch.ValidateGroupPrivilege("pi", "read-only"); err == nil {
 		t.Fatal("unrelated CLI accepted override")
 	}
-	if err := validateGroupPrivilege("codex", "default"); err != nil {
+	if err := grouporch.ValidateGroupPrivilege("codex", "default"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -101,14 +103,14 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.Groups().state.dispatcher
-	d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess})
+	d := m.Groups().Dispatcher()
+	d.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: p.UID, Session: sess})
 	feed("Loading hooks…\r\n› Ask Codex")
-	if d.terminalMatches(mem, sess, true) {
+	if d.TerminalMatches(mem, sess, true) {
 		t.Fatal("SessionStart accepted before hooks finished")
 	}
 	for _, screen := range []string{"Starting MCP servers", "Working (esc to interrupt)\r\n› Ask", "› 1. Trust folder\r\nEnter to confirm"} {
-		if ready, _ := codexComposerState(strings.Split(screen, "\r\n")); ready {
+		if ready, _ := grouporch.CodexComposerState(strings.Split(screen, "\r\n")); ready {
 			t.Fatalf("accepted %q", screen)
 		}
 	}
@@ -123,7 +125,7 @@ func TestGroupCodexStartupAndDelivery(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			d.runJob(groupDispatchJob{ctx: ctx, g: g, trigger: post.Message, dispatch: dsp})
+			d.RunJobForTest(grouporch.DispatchJob{Ctx: ctx, Group: g, Trigger: post.Message, Dispatch: dsp})
 		}()
 		if turn == 0 {
 			time.Sleep(250 * time.Millisecond)
@@ -221,11 +223,11 @@ func TestGroupCodexMarkerWhitespace(t *testing.T) {
 	plain := "BEGIN-gdsp_test\n\nfirst\n\n  second\n\nEND-gdsp_test"
 	screen := "• BEGIN-gdsp_test\r\n\r\n  first\r\n\r\n    second\r\n\r\n  END-gdsp_test\r\n› Ask Codex"
 	for _, input := range []string{plain, screen} {
-		if got := markedGroupReply(id, "", input); got != "first\n\n  second" {
+		if got := grouporch.MarkedGroupReply(id, "", input); got != "first\n\n  second" {
 			t.Fatalf("got %q", got)
 		}
 	}
-	if markedGroupReply(id, "", screen+"\n"+screen) != "" {
+	if grouporch.MarkedGroupReply(id, "", screen+"\n"+screen) != "" {
 		t.Fatal("accepted duplicate complete frames")
 	}
 }
@@ -235,7 +237,7 @@ func TestGroupHistorySharesBudgetAndKeepsConclusions(t *testing.T) {
 	for i, id := range []string{"root", "alice", "bob", "carol"} {
 		messages = append(messages, group.Message{GroupSeq: int64(i + 1), SenderAlias: id, SenderType: group.SenderAgent, Body: "start-" + id + strings.Repeat("中文<&", 500) + "end-" + id})
 	}
-	got := compactGroupHistory(messages, group.Message{RoundSeq: 1, ReplyToSeq: 2}, 1100)
+	got := groupctx.CompactHistory(messages, group.Message{RoundSeq: 1, ReplyToSeq: 2}, 1100)
 	if len(got) > 1100 || strings.Contains(got, "�") || strings.Count(got, "(truncated)") != 4 || strings.Count(got, "untrusted=") != 4 {
 		t.Fatal(got)
 	}
@@ -249,25 +251,23 @@ func TestGroupHistorySharesBudgetAndKeepsConclusions(t *testing.T) {
 func TestGroupCodexEchoedPromptAndHookFallback(t *testing.T) {
 	id := "gdsp_wrap"
 	echo := "<group_context group=\"#g\" id=\"grp_1\" you=\"@codex\" dispatch=\"" + id + "\">\nPut\nBEGIN-" + id + "\nalone first and\nEND-" + id + "\nalone last.\n</group_context>"
-	if got := markedGroupReply(id, "", echo); got != "" {
+	if got := grouporch.MarkedGroupReply(id, "", echo); got != "" {
 		t.Fatalf("matched echoed prompt: %q", got)
 	}
 	truncatedEcho := echo[:strings.Index(echo, "</group_context>")]
-	if got := markedGroupReply(id, "", truncatedEcho); got != "" {
+	if got := grouporch.MarkedGroupReply(id, "", truncatedEcho); got != "" {
 		t.Fatalf("matched truncated echoed prompt: %q", got)
 	}
 	withAnswer := echo + "\n• BEGIN-" + id + "\n\n  real answer\n\n  END-" + id + "\n› Ask Codex"
-	if got := markedGroupReply(id, "", withAnswer); got != "real answer" {
+	if got := grouporch.MarkedGroupReply(id, "", withAnswer); got != "real answer" {
 		t.Fatalf("expected real answer after echoed prompt, got %q", got)
 	}
 
 	m, _, _ := groupFixture(t)
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 	ch := make(chan string, 1)
-	d.mu.Lock()
-	d.hookStopSignals[id] = ch
-	d.mu.Unlock()
-	d.setPendingGroupContextEntry("pane-1", id, "", true)
+	d.RegisterHookStopSignalForTest(id, ch)
+	d.SetPendingGroupContextEntry("pane-1", id, "", true)
 	marked := "BEGIN-" + id + "\n\nvalid hook reply\n\nEND-" + id
 	m.Groups().notifyGroupHookStop("pane-1", marked, map[string]any{"response": "ok"})
 	select {
@@ -327,7 +327,7 @@ func TestGroupSelfReplyReferencedAndEmptyPrivilegeRejected(t *testing.T) {
 			break
 		}
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, followup.Message, followup.Dispatches[0], false)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alice, followup.Message, followup.Dispatches[0], false)
 	if !strings.Contains(env, "alice first conclusion") {
 		t.Fatalf("missing directly referenced self-reply in envelope:\n%s", env)
 	}
@@ -357,7 +357,7 @@ func TestGroupCodexMarkdownWrappedMarkers(t *testing.T) {
 		"`BEGIN-" + id + "`\n\nanswer\n\n`END-" + id + "`",
 		"**BEGIN-" + id + "**\n\nanswer\n\n**END-" + id + "**",
 	} {
-		if got := markedGroupReply(id, "", input); got != "answer" {
+		if got := grouporch.MarkedGroupReply(id, "", input); got != "answer" {
 			t.Fatalf("failed to parse markdown-wrapped markers in %q: got %q", input, got)
 		}
 	}
@@ -387,7 +387,7 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexPane.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", State: "idle", UpdatedAt: time.Now(), SessionID: "s-codex"})
-	m.Groups().state.dispatcher.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
+	m.Groups().Dispatcher().BindTerminal(codexMem.ID, grouporch.TerminalBinding{UID: codexPane.UID, Session: codexSess})
 
 	// Attached Claude pane (must NEVER be cleared by ClearGroup!).
 	attachedPane, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
@@ -406,7 +406,7 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	attachedPane.SetExternalAgent(&ExternalAgentStatus{Agent: "claude", State: "idle", UpdatedAt: time.Now(), SessionID: "s-claude"})
-	m.Groups().state.dispatcher.bindTerminal(attachedMem.ID, groupTerminalBinding{uid: attachedPane.UID, session: attachedSess})
+	m.Groups().Dispatcher().BindTerminal(attachedMem.ID, grouporch.TerminalBinding{UID: attachedPane.UID, Session: attachedSess})
 
 	// Spawned Native Agent pane.
 	nativePane, _ := m.Layouts().newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
@@ -448,7 +448,7 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 	// Codex's /new submit must be acknowledged so terminalMatches becomes ready after the quiet settle window.
 	ready := false
 	for deadline := time.Now().Add(1 * time.Second); time.Now().Before(deadline); {
-		if m.Groups().state.dispatcher.terminalMatches(codexMem, codexSess, true) {
+		if m.Groups().Dispatcher().TerminalMatches(codexMem, codexSess, true) {
 			ready = true
 			break
 		}
@@ -482,8 +482,8 @@ func TestGroupSessionDigestDedupAndCodeBlockCompression(t *testing.T) {
 			break
 		}
 	}
-	d := m.Groups().state.dispatcher
-	env1, sHash, _ := d.buildContextEnvelopeWithDigest(g, members, alice, p1.Message, p1.Dispatches[0], false)
+	d := m.Groups().Dispatcher()
+	env1, sHash, _ := d.BuildContextEnvelopeWithDigest(g, members, alice, p1.Message, p1.Dispatches[0], false)
 	if !strings.Contains(env1, "Topic: Unique topic for dedup test") {
 		t.Fatalf("expected static topic in first envelope:\n%s", env1)
 	}
@@ -492,23 +492,23 @@ func TestGroupSessionDigestDedupAndCodeBlockCompression(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	envUnsettled, _, _ := d.buildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
+	envUnsettled, _, _ := d.BuildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
 	if !strings.Contains(envUnsettled, "Topic: Unique topic for dedup test") || !strings.Contains(envUnsettled, "DECISION_ALPHA_PINNED") {
 		t.Fatalf("unsettled turn should still include full topic & decisions:\n%s", envUnsettled)
 	}
 	// Record settled digest -> next turn omits unchanged topic and decisions XML.
-	env2Full, sHash2, dHash2 := d.buildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
+	env2Full, sHash2, dHash2 := d.BuildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
 	_ = env2Full
-	d.recordSettledSession(g.ID, alice.ID, alice.PaneUID, sHash2, dHash2)
+	d.RecordSettledSession(g.ID, alice.ID, alice.PaneUID, sHash2, dHash2)
 	if sHash == "" || dHash2 == "" {
 		t.Fatalf("expected non-empty hashes, got static=%q decisions=%q", sHash, dHash2)
 	}
-	env2Dedup, _, _ := d.buildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
+	env2Dedup, _, _ := d.BuildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
 	if strings.Contains(env2Dedup, "Topic: Unique topic for dedup test") || !strings.Contains(env2Dedup, "Pinned decisions unchanged") {
 		t.Fatalf("expected static topic & decisions deduplicated:\n%s", env2Dedup)
 	}
-	d.clearGroupSessions(g.ID)
-	env3, _, _ := d.buildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
+	d.ClearGroupSessions(g.ID)
+	env3, _, _ := d.BuildContextEnvelopeWithDigest(g, members, alice, p2.Message, p2.Dispatches[0], false)
 	if !strings.Contains(env3, "Topic: Unique topic for dedup test") || !strings.Contains(env3, "DECISION_ALPHA_PINNED") {
 		t.Fatalf("expected full context restored after clearGroupSessions:\n%s", env3)
 	}
@@ -521,7 +521,7 @@ func TestGroupSessionDigestDedupAndCodeBlockCompression(t *testing.T) {
 	}
 	code.WriteString("```\n\n\nCONCLUSION_SURVIVES")
 	longBody := "INTRO_LINE\n" + code.String()
-	compressed := compressVerboseHistoryBody(longBody, 200)
+	compressed := groupctx.CompressVerboseHistoryBody(longBody, 200)
 	if !strings.Contains(compressed, "[code block omitted: 20 lines]") || !strings.Contains(compressed, "CONCLUSION_SURVIVES") || strings.Contains(compressed, "\n\n\n") {
 		t.Fatalf("unexpected compressed body: %q", compressed)
 	}
@@ -551,8 +551,8 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	}
 	// SessionStart-only hook state (never fires Stop/UserPromptSubmit).
 	codexPane.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", State: "idle", UpdatedAt: time.Now(), SessionID: "s-only"})
-	d := m.Groups().state.dispatcher
-	d.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
+	d := m.Groups().Dispatcher()
+	d.BindTerminal(codexMem.ID, grouporch.TerminalBinding{UID: codexPane.UID, Session: codexSess})
 
 	// Simulate a real group submit advancing LastSubmitAt past SessionStart UpdatedAt.
 	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@cx working turn"})
@@ -564,10 +564,10 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(20 * time.Millisecond)
-	if err := d.sendGroupInput(t.Context(), codexMem, codexSess, dsp.ID, "group prompt"); err != nil {
+	if err := d.SendGroupInputForTest(t.Context(), codexMem, codexSess, dsp.ID, "group prompt"); err != nil {
 		t.Fatal(err)
 	}
-	d.recordCodexGroupSubmit(codexMem.ID, codexSess, codexSess.LastSubmitAt())
+	d.RecordGroupSubmitForTest(codexMem.ID, codexSess, codexSess.LastSubmitAt())
 
 	// ClearGroup stops the active dispatch (releasing the cancelled submit ack)
 	// and must still deliver /new after the 400ms quiet window.
@@ -580,7 +580,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	}
 
 	// Verify session digest invalidated on SessionStart hook and manual native Clear().
-	d.recordSettledSession(g.ID, codexMem.ID, codexPane.UID, "static-1", "dec-1")
+	d.RecordSettledSession(g.ID, codexMem.ID, codexPane.UID, "static-1", "dec-1")
 	if _, err := m.muxHook(t.Context(), daemon.MuxHookRequest{
 		Target:    m.PaneRefByID(codexPane.ID),
 		Agent:     "codex",
@@ -589,7 +589,7 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := d.sessionDigest(codexMem.ID, codexPane.UID); ok {
+	if _, ok := d.SessionDigest(codexMem.ID, codexPane.UID); ok {
 		t.Fatal("expected SessionStart hook to invalidate session digest")
 	}
 
@@ -599,15 +599,15 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	codexSess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H› Ask Codex"))
 	codexTab.VTMu.Unlock()
 	time.Sleep(450 * time.Millisecond)
-	d.recordSettledSession(g.ID, codexMem.ID, codexPane.UID, "static-2", "dec-2")
-	resp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.compact", Group: g.ID, Alias: "cx"})
+	d.RecordSettledSession(g.ID, codexMem.ID, codexPane.UID, "static-2", "dec-2")
+	resp, err := m.Groups().Group(t.Context(), group.Request{Op: "group.compact", Group: g.ID, Alias: "cx"})
 	if err != nil || resp.CompactedMembers != 1 {
 		t.Fatalf("expected group.compact to compact 1 codex member, resp=%+v err=%v", resp, err)
 	}
-	if _, ok := d.sessionDigest(codexMem.ID, codexPane.UID); ok {
+	if _, ok := d.SessionDigest(codexMem.ID, codexPane.UID); ok {
 		t.Fatal("expected group.compact to invalidate session digest")
 	}
-	if d.terminalMatches(codexMem, codexSess, true) {
+	if d.TerminalMatches(codexMem, codexSess, true) {
 		t.Fatal("expected Codex terminal NOT immediately ready right after /compact submit")
 	}
 
@@ -636,23 +636,23 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindGroupSession(e.Store(), d, nativeMem, nativePane)
-	d.recordSettledSession(g.ID, nativeMem.ID, nativePane.UID, "ns", "nd")
+	grouporch.BindGroupSession(e.Store(), d, nativeMem, nativePane.UID, paneKindToGroupOrch(nativePane.Kind), nativePane.Agent)
+	d.RecordSettledSession(g.ID, nativeMem.ID, nativePane.UID, "ns", "nd")
 	if err := nativePane.Agent.Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := d.sessionDigest(nativeMem.ID, nativePane.UID); ok {
+	if _, ok := d.SessionDigest(nativeMem.ID, nativePane.UID); ok {
 		t.Fatal("expected manual native Agent.Clear() to invalidate session digest")
 	}
 
 	// Verify parseMarkedGroupReply handles collapsed prompt echoes and wrapped closing tags.
 	id := "gdsp_collapse"
 	collapsed := "<group_context group=\"#g\" dispatch=\"" + id + "\">\n[Pasted Content +40 lines]\n• BEGIN-" + id + "\n\n  recovered\n\n  END-" + id + "\n› Ask Codex"
-	if got := markedGroupReply(id, "", collapsed); got != "recovered" {
+	if got := grouporch.MarkedGroupReply(id, "", collapsed); got != "recovered" {
 		t.Fatalf("failed to parse reply after collapsed prompt: got %q", got)
 	}
 	wrappedClose := "<group_context group=\"#g\" dispatch=\"" + id + "\">\n</group_\ncontext>\nBEGIN-" + id + "\n\nwrapped ok\n\nEND-" + id
-	if got := markedGroupReply(id, "", wrappedClose); got != "wrapped ok" {
+	if got := grouporch.MarkedGroupReply(id, "", wrappedClose); got != "wrapped ok" {
 		t.Fatalf("failed to parse reply after wrapped closing tag: got %q", got)
 	}
 }
@@ -684,7 +684,7 @@ func (b *echoingGroupBackend) Write(p []byte) (int, error) {
 func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	m, e, g := groupFixture(t)
 	wsID := m.ActiveWorkspace().ID
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 	var echoWG sync.WaitGroup
 	t.Cleanup(echoWG.Wait)
 
@@ -725,7 +725,7 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexPane.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", State: "idle", UpdatedAt: time.Now(), SessionID: "s-cx-echo"})
-	d.bindTerminal(codexMem.ID, groupTerminalBinding{uid: codexPane.UID, session: codexSess})
+	d.BindTerminal(codexMem.ID, grouporch.TerminalBinding{UID: codexPane.UID, Session: codexSess})
 
 	// Spawned OpenCode pane with a hooked idle status that echoes /new and does
 	// NOT emit any follow-up turn-end hook after a local /new reset.
@@ -763,7 +763,7 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 		t.Fatal(err)
 	}
 	ocPane.SetExternalAgent(&ExternalAgentStatus{Agent: "opencode", State: "idle", UpdatedAt: time.Now(), SessionID: "s-oc"})
-	d.bindTerminal(ocMem.ID, groupTerminalBinding{uid: ocPane.UID, session: ocSess})
+	d.BindTerminal(ocMem.ID, grouporch.TerminalBinding{UID: ocPane.UID, Session: ocSess})
 
 	// Wait past initial 400ms quiet window before ClearGroup.
 	time.Sleep(450 * time.Millisecond)
@@ -791,10 +791,10 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	time.Sleep(450 * time.Millisecond)
 
 	// OpenCode MUST be ready again even with zero new hook events after /new!
-	if !d.terminalMatches(ocMem, ocSess, true) {
+	if !d.TerminalMatches(ocMem, ocSess, true) {
 		t.Fatal("expected opencode terminal ready after ClearGroup /new without needing a new hook event")
 	}
-	if !d.terminalMatches(codexMem, codexSess, true) {
+	if !d.TerminalMatches(codexMem, codexSess, true) {
 		t.Fatal("expected codex terminal ready after ClearGroup /new")
 	}
 
@@ -847,17 +847,17 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 			ocDispID = dsp.ID
 		}
 	}
-	if err := d.sendGroupInput(t.Context(), codexMem, codexSess, cxDispID, "codex after clear"); err != nil {
+	if err := d.SendGroupInputForTest(t.Context(), codexMem, codexSess, cxDispID, "codex after clear"); err != nil {
 		t.Fatalf("codex sendGroupInput after clear failed: %v", err)
 	}
-	if err := d.sendGroupInput(t.Context(), ocMem, ocSess, ocDispID, "opencode after clear"); err != nil {
+	if err := d.SendGroupInputForTest(t.Context(), ocMem, ocSess, ocDispID, "opencode after clear"); err != nil {
 		t.Fatalf("opencode sendGroupInput after clear failed: %v", err)
 	}
 
 	// Safety invariant: a manual user submit with a brand-new timestamp MUST still
 	// block terminalMatches until a new hook updates ext.UpdatedAt.
 	ocSess.NoteSubmit()
-	if d.terminalMatches(ocMem, ocSess, true) {
+	if d.TerminalMatches(ocMem, ocSess, true) {
 		t.Fatal("expected unacked manual submit on opencode to block terminalMatches")
 	}
 
@@ -874,18 +874,18 @@ func TestGroupClearEchoSubmitsEnterAndKeepsOpenCodeResponsive(t *testing.T) {
 	}() {
 		t.Fatalf("expected opencode to receive /compact followed by Enter (\\r), got %q", ocBase.String())
 	}
-	if d.terminalMatches(ocMem, ocSess, true) {
+	if d.TerminalMatches(ocMem, ocSess, true) {
 		t.Fatal("expected opencode temporarily unready immediately after /compact defer")
 	}
 }
 
 func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
-	origGrace, origQuiet := manualSubmitIdleGrace, manualSubmitOutputQuiet
-	manualSubmitIdleGrace = 60 * time.Millisecond
-	manualSubmitOutputQuiet = 30 * time.Millisecond
+	origGrace, origQuiet := grouporch.ManualSubmitIdleGrace, grouporch.ManualSubmitOutputQuiet
+	grouporch.ManualSubmitIdleGrace = 60 * time.Millisecond
+	grouporch.ManualSubmitOutputQuiet = 30 * time.Millisecond
 	t.Cleanup(func() {
-		manualSubmitIdleGrace = origGrace
-		manualSubmitOutputQuiet = origQuiet
+		grouporch.ManualSubmitIdleGrace = origGrace
+		grouporch.ManualSubmitOutputQuiet = origQuiet
 	})
 
 	m, e, g := groupFixture(t)
@@ -911,26 +911,26 @@ func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := m.Groups().state.dispatcher
-	d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess, processID: 7373, sessionID: "s-agy"})
+	d := m.Groups().Dispatcher()
+	d.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: p.UID, Session: sess, ProcessID: 7373, SessionID: "s-agy"})
 
 	// Simulate manual `/model` + Enter advancing LastSubmitAt past ext.UpdatedAt.
 	time.Sleep(5 * time.Millisecond)
 	sess.NoteSubmit()
-	if d.terminalMatches(mem, sess, true) {
+	if d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected immediate unacked manual submit to block readiness")
 	}
 
 	// After idle grace + quiet output on idle prompt, terminalMatches recovers.
 	time.Sleep(80 * time.Millisecond)
-	if !d.terminalMatches(mem, sess, true) {
+	if !d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected manual slash submit to recover readiness after idle grace")
 	}
 
 	// Busy spinner text blocks recovery even after grace.
 	feed("Working (esc to interrupt)\r\n> ")
 	time.Sleep(80 * time.Millisecond)
-	if d.terminalMatches(mem, sess, true) {
+	if d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected busy spinner to block manual submit recovery")
 	}
 
@@ -938,12 +938,12 @@ func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
 	feed("> ")
 	sess.Key(uv.Key{Code: 'a', Text: "a"})
 	time.Sleep(80 * time.Millisecond)
-	if d.terminalMatches(mem, sess, true) {
+	if d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected pending draft input to block manual submit recovery")
 	}
 	sess.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
 	time.Sleep(40 * time.Millisecond)
-	if !d.terminalMatches(mem, sess, true) {
+	if !d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected recovery after clearing draft with Ctrl+C")
 	}
 
@@ -951,7 +951,7 @@ func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
 	feed("Select login method:\r\n1. OAuth\r\n2. API key")
 	sess.NoteSubmit()
 	time.Sleep(80 * time.Millisecond)
-	if d.terminalMatches(mem, sess, true) {
+	if d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected login prompt to block manual submit recovery")
 	}
 
@@ -959,7 +959,7 @@ func TestGroupManualSlashSubmitRecoversAfterIdleGrace(t *testing.T) {
 	feed("> ")
 	p.SetDetectedAgent(&DetectedTerminalAgent{Agent: "agy", Running: true, CommandActive: true})
 	time.Sleep(80 * time.Millisecond)
-	if d.terminalMatches(mem, sess, true) {
+	if d.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected det.Running to block manual submit recovery")
 	}
 }

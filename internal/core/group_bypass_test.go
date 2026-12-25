@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -41,34 +42,34 @@ func TestGroupBypassOptions(t *testing.T) {
 		{"goose", "", "", "GOOSE_MODE=auto"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			if groupLaunchPrivilege(tc.agent, "") != "full" || groupLaunchPrivilege(tc.agent, "default") != "default" {
+			if grouporch.GroupLaunchPrivilege(tc.agent, "") != "full" || grouporch.GroupLaunchPrivilege(tc.agent, "default") != "default" {
 				t.Fatal("invalid group launch default")
 			}
-			opts := terminalSpawnOpts{}
+			opts := grouporch.LaunchOpts{}
 			var warning string
 			if tc.agent == "goose" {
-				warning = configureGroupLaunch(t.Context(), &opts, tc.agent, "full", root, "")
+				warning = grouporch.ConfigureGroupLaunch(t.Context(), &opts, tc.agent, "full", root, "")
 			} else {
-				warning = applyGroupBypass(&opts, tc.agent, root, tc.help)
+				warning = grouporch.ApplyGroupBypass(&opts, tc.agent, root, tc.help)
 			}
-			if (warning != "") != (tc.agent == "droid") || strings.Join(opts.programArgs, " ") != tc.args || strings.Join(opts.ExtraEnv, " ") != tc.env {
-				t.Fatalf("argv=%q env=%q warning=%q", opts.programArgs, opts.ExtraEnv, warning)
+			if (warning != "") != (tc.agent == "droid") || strings.Join(opts.ProgramArgs, " ") != tc.args || strings.Join(opts.ExtraEnv, " ") != tc.env {
+				t.Fatalf("argv=%q env=%q warning=%q", opts.ProgramArgs, opts.ExtraEnv, warning)
 			}
-			opts = terminalSpawnOpts{programArgs: []string{"--model", "original"}}
-			if warning = configureGroupLaunch(t.Context(), &opts, tc.agent, "default", root, ""); warning != "" || len(opts.programArgs) != 2 || len(opts.ExtraEnv) != 0 {
+			opts = grouporch.LaunchOpts{ProgramArgs: []string{"--model", "original"}}
+			if warning = grouporch.ConfigureGroupLaunch(t.Context(), &opts, tc.agent, "default", root, ""); warning != "" || len(opts.ProgramArgs) != 2 || len(opts.ExtraEnv) != 0 {
 				t.Fatal("default mode altered the launch")
 			}
 		})
 	}
-	if groupLaunchPrivilege(config.NativeAgentID, "") != "full" ||
-		validateGroupPrivilege(config.NativeAgentID, "full") != nil ||
-		validateGroupPrivilege(config.NativeAgentID, "default") != nil ||
-		validateGroupPrivilege(config.NativeAgentID, "read-only") == nil {
+	if grouporch.GroupLaunchPrivilege(config.NativeAgentID, "") != "full" ||
+		grouporch.ValidateGroupPrivilege(config.NativeAgentID, "full") != nil ||
+		grouporch.ValidateGroupPrivilege(config.NativeAgentID, "default") != nil ||
+		grouporch.ValidateGroupPrivilege(config.NativeAgentID, "read-only") == nil {
 		t.Fatal("invalid privilege rules for native agent")
 	}
 	for _, help := range []string{"", "--auto-tier <type>", "Use --auto to enable", "--automatic"} {
-		opts := terminalSpawnOpts{}
-		if applyGroupBypass(&opts, "opencode", root, help) == "" || len(opts.programArgs) > 0 {
+		opts := grouporch.LaunchOpts{}
+		if grouporch.ApplyGroupBypass(&opts, "opencode", root, help) == "" || len(opts.ProgramArgs) > 0 {
 			t.Fatalf("misdetected --auto in %q", help)
 		}
 	}
@@ -95,10 +96,10 @@ esac
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	launch := func(content string) (terminalSpawnOpts, string) {
+	launch := func(content string) (grouporch.LaunchOpts, string) {
 		t.Setenv("OPENCODE_CONFIG_CONTENT", content)
-		opts := terminalSpawnOpts{program: bin, programArgs: []string{"--model", "provider/id"}}
-		warning := configureGroupLaunch(t.Context(), &opts, "opencode", "full", dir, "provider/id")
+		opts := grouporch.LaunchOpts{Program: bin, ProgramArgs: []string{"--model", "provider/id"}}
+		warning := grouporch.ConfigureGroupLaunch(t.Context(), &opts, "opencode", "full", dir, "provider/id")
 		return opts, warning
 	}
 	for _, tc := range []struct {
@@ -125,10 +126,10 @@ esac
 			t.Setenv("CATALOG_STATUS", tc.status)
 			opts, warn := launch(tc.content)
 			if tc.auto {
-				if warn != "" || !slices.Equal(opts.programArgs, []string{"--standalone", "--auto"}) || !slices.Equal(opts.ExtraEnv, []string{`OPENCODE_CONFIG_CONTENT={"model":"provider/id"}`}) {
+				if warn != "" || !slices.Equal(opts.ProgramArgs, []string{"--standalone", "--auto"}) || !slices.Equal(opts.ExtraEnv, []string{`OPENCODE_CONFIG_CONTENT={"model":"provider/id"}`}) {
 					t.Fatal(warn, opts)
 				}
-			} else if !strings.Contains(warn, "mini") || !slices.Equal(opts.programArgs, []string{"mini", "--model", "provider/id", "--standalone"}) || len(opts.ExtraEnv) != 0 {
+			} else if !strings.Contains(warn, "mini") || !slices.Equal(opts.ProgramArgs, []string{"mini", "--model", "provider/id", "--standalone"}) || len(opts.ExtraEnv) != 0 {
 				t.Fatal("lost explicit model or overrode user config", warn, opts)
 			}
 		})
@@ -147,7 +148,7 @@ func TestGroupLoginMenuRequiresLivePrompt(t *testing.T) {
 		{"claude", "Please sign in to continue\n\n", true},
 	} {
 		lines := strings.Split(tc.screen, "\n")
-		if blocked := groupStartupBlock(tc.agent, lines) != ""; blocked != tc.blocked {
+		if blocked := grouporch.GroupStartupBlock(tc.agent, lines) != ""; blocked != tc.blocked {
 			t.Errorf("blocked = %v for %q", blocked, tc.screen)
 		}
 	}
@@ -189,8 +190,8 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := m.Groups().state.dispatcher
-			d.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess, approvalTimeout: 650 * time.Millisecond})
+			d := m.Groups().Dispatcher()
+			d.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: p.UID, Session: sess, ApprovalTimeout: 650 * time.Millisecond})
 			if tc.midTurn {
 				feed("› Ask Codex")
 			} else {
@@ -206,7 +207,7 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				d.runJob(groupDispatchJob{ctx: ctx, g: g, trigger: post.Message, dispatch: dsp})
+				d.RunJobForTest(grouporch.DispatchJob{Ctx: ctx, Group: g, Trigger: post.Message, Dispatch: dsp})
 			}()
 			waitFor := func(status string) {
 				t.Helper()
@@ -247,10 +248,7 @@ func TestGroupUnattendedBlockedDispatch(t *testing.T) {
 			if !tc.midTurn && backend.String() != "" {
 				t.Fatal("wrote into a startup prompt")
 			}
-			d.mu.Lock()
-			running := d.running[g.ID]
-			d.mu.Unlock()
-			if running != 0 {
+			if d.RunningSlotsForTest(g.ID) != 0 {
 				t.Fatal("dispatch slot not released")
 			}
 		})
@@ -279,11 +277,9 @@ exec sleep 30
 	if err != nil || mem.PrivilegeMode != "full" || mem.LaunchWarning == "" {
 		t.Fatal(mem, err)
 	}
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 	timeout := func() time.Duration {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.terminals[mem.ID].approvalTimeout
+		return d.TerminalBindingForTest(mem.ID).ApprovalTimeout
 	}
 	mode := "default"
 	edit := group.UpdateMemberRequest{Group: g.ID, Member: mem.ID, PrivilegeMode: &mode}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/core/groupctx"
 	"dodo/internal/group"
 )
 
@@ -168,7 +169,7 @@ func TestResolveGroupAttachmentPathSecurity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, rel, ok := resolveGroupAttachmentPath(wsRoot, tc.path)
+			_, rel, ok := groupctx.ResolveAttachmentPath(wsRoot, tc.path)
 			if ok != tc.wantOK || rel != tc.want {
 				t.Fatalf("resolveGroupAttachmentPath(%q) = (rel=%q, ok=%v), want (rel=%q, ok=%v)", tc.path, rel, ok, tc.want, tc.wantOK)
 			}
@@ -188,7 +189,7 @@ func TestRenderGroupReferencedFilesFilteringAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Oversized file (> groupMaxRefFileBytes).
-	big := strings.Repeat("x", groupMaxRefFileBytes+16)
+	big := strings.Repeat("x", groupctx.MaxRefFileBytes+16)
 	if err := os.WriteFile(filepath.Join(wsRoot, "huge.txt"), []byte(big), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestRenderGroupReferencedFilesFilteringAndBudget(t *testing.T) {
 	}
 
 	// Only skipped files -> empty output (no empty wrapper tag).
-	onlySkipped := renderGroupReferencedFiles(wsRoot, []group.FileRef{
+	onlySkipped := groupctx.RenderReferencedFiles(wsRoot, []group.FileRef{
 		{Path: "image.bin", StartLine: 1, EndLine: 2},
 		{Path: "badutf8.txt", StartLine: 1, EndLine: 2},
 		{Path: "huge.txt", StartLine: 1, EndLine: 2},
@@ -222,15 +223,15 @@ func TestRenderGroupReferencedFilesFilteringAndBudget(t *testing.T) {
 	}
 
 	// Mixed refs with full 12 KiB context -> capped at groupMaxRefBytes (3072).
-	rendered := renderGroupReferencedFiles(wsRoot, []group.FileRef{
+	rendered := groupctx.RenderReferencedFiles(wsRoot, []group.FileRef{
 		{Path: "image.bin", StartLine: 1, EndLine: 2},
 		{Path: ".env", StartLine: 1, EndLine: 1},
 		{Path: "cjk.md"},
 		{Path: "long.go", StartLine: 1, EndLine: 150},
 		{Path: "long.go", StartLine: 1, EndLine: 150}, // duplicate
 	}, 12288)
-	if len(rendered) > groupMaxRefBytes {
-		t.Fatalf("rendered length %d exceeded groupMaxRefBytes %d", len(rendered), groupMaxRefBytes)
+	if len(rendered) > groupctx.MaxRefBytes {
+		t.Fatalf("rendered length %d exceeded groupMaxRefBytes %d", len(rendered), groupctx.MaxRefBytes)
 	}
 	if !strings.Contains(rendered, `<file path=".env" omitted="sensitive" />`) || strings.Contains(rendered, "supersecret") {
 		t.Fatalf("sensitive file handling failed:\n%s", rendered)
@@ -250,7 +251,7 @@ func TestRenderGroupReferencedFilesFilteringAndBudget(t *testing.T) {
 
 	// Small remaining context -> capped at remaining/3.
 	smallRemaining := 900
-	small := renderGroupReferencedFiles(wsRoot, []group.FileRef{
+	small := groupctx.RenderReferencedFiles(wsRoot, []group.FileRef{
 		{Path: "long.go", StartLine: 1, EndLine: 80},
 	}, smallRemaining)
 	if len(small) > smallRemaining/3 {
@@ -268,7 +269,7 @@ func TestGroupFocusPathsSkipsSensitiveFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got := groupFocusPaths(wsRoot, []group.FileRef{
+	got := groupctx.FocusPaths(wsRoot, []group.FileRef{
 		{Path: ".env", StartLine: 1, EndLine: 1},
 		{Path: "main.go", StartLine: 1, EndLine: 1},
 		{Path: "main.go"},
@@ -334,7 +335,7 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 			alice = mem
 		}
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alice, trig.Message, trig.Dispatches[0], false)
 	if !strings.Contains(env, "<group_decisions>") || !strings.Contains(env, `<referenced_files untrusted="true">`) {
 		t.Fatalf("expected both <group_decisions> and <referenced_files untrusted=\"true\"> in envelope:\n%s", env)
 	}
@@ -348,7 +349,7 @@ func TestBuildContextEnvelopePinnedDecisionsAndReferencedFiles(t *testing.T) {
 	task := trig.Message
 	task.SenderType = group.SenderAgent
 	task.SenderAlias = "pi"
-	limited := m.Groups().state.dispatcher.buildContextEnvelope(g, members, alice, task, trig.Dispatches[0], false)
+	limited := m.Groups().Dispatcher().BuildContextEnvelope(g, members, alice, task, trig.Dispatches[0], false)
 	if strings.Contains(limited, "PHASE1_SHARED_DECISION") || strings.Contains(limited, "kickoff discussion") || strings.Contains(limited, "Discussion context:") || !strings.Contains(limited, task.Body) {
 		t.Fatalf("expected only the current handoff without group history: %s", limited)
 	}
@@ -378,7 +379,7 @@ func TestGroupFocusPathsBlocksParserDifferentialAndBrokenIntermediateSymlink(t *
 		{Path: "broken_dir/file.txt"},
 		{Path: "ok.go", StartLine: 1, EndLine: 1},
 	}
-	got := groupFocusPaths(ws, refs)
+	got := groupctx.FocusPaths(ws, refs)
 	if len(got) != 1 || got[0] != "ok.go" {
 		t.Fatalf("expected only [ok.go] from groupFocusPaths, got %v", got)
 	}

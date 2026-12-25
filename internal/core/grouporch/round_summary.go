@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/config"
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/groupctx"
 	"dodo/internal/group"
 )
@@ -18,11 +18,6 @@ const (
 	groupRoundSummaryLLMMaxTokens   = 512
 )
 
-type roundSummariesResult struct {
-	block string
-	count int
-}
-
 func truncateRoundSummaryUTF8(s string, maxBytes int) string {
 	return groupctx.TruncateRoundSummaryUTF8(s, maxBytes)
 }
@@ -31,7 +26,7 @@ func compactSummarySnippet(raw string, maxBytes int) string {
 	return groupctx.CompactSummarySnippet(raw, maxBytes)
 }
 
-func (d *groupDispatcher) onDispatchEventForRoundSummary(groupID, detail, text string) {
+func (d *Dispatcher) onDispatchEventForRoundSummary(groupID, detail, text string) {
 	if d == nil || d.engine == nil || strings.TrimSpace(groupID) == "" || d.ctx.Err() != nil {
 		return
 	}
@@ -84,7 +79,7 @@ func (d *groupDispatcher) onDispatchEventForRoundSummary(groupID, detail, text s
 	}()
 }
 
-func (d *groupDispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string) {
+func (d *Dispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string) {
 	if d == nil || d.engine == nil || d.ctx.Err() != nil {
 		return
 	}
@@ -131,7 +126,7 @@ func (d *groupDispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string
 
 	summaryText, ok := d.tryLLMRoundSummary(d.ctx, g, r)
 	if !ok || strings.TrimSpace(summaryText) == "" {
-		summaryText = buildExtractiveRoundSummary(r)
+		summaryText = groupctx.BuildExtractiveRoundSummary(r)
 	}
 	summaryText = truncateRoundSummaryUTF8(summaryText, groupRoundSummaryAutoMaxBytes)
 	if summaryText == "" || d.ctx.Err() != nil {
@@ -159,23 +154,15 @@ func (d *groupDispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string
 	}
 }
 
-func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group, r group.Round) (string, bool) {
-	if d == nil || d.mgr == nil {
+func (d *Dispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group, r group.Round) (string, bool) {
+	if d == nil || d.svc == nil || d.svc.ws == nil {
 		return "", false
 	}
-	d.mgr.mu.RLock()
-	cfg := d.mgr.cfg
-	d.mgr.mu.RUnlock()
-
+	cfg := d.svc.ws.Config()
 	na := cfg.NativeAgent
 	compModel := strings.TrimSpace(na.CompactionModel)
 	cpID := strings.TrimSpace(na.CompactionProvider)
 	if compModel == "" && cpID == "" {
-		return "", false
-	}
-
-	sumBackend, ok := d.mgr.AgentBackendFor(config.NativeAgentID).(SummaryBackend)
-	if !ok || sumBackend == nil {
 		return "", false
 	}
 
@@ -204,7 +191,7 @@ func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group,
 	callCtx, cancel := context.WithTimeout(ctx, groupRoundSummaryLLMTimeout)
 	defer cancel()
 
-	rawOut, err := sumBackend.Summarize(callCtx, SummaryRequest{
+	rawOut, ok, err := d.svc.ws.SummarizeWithNativeBackend(callCtx, agentctrl.SummaryRequest{
 		Config:          cfg,
 		ProviderID:      cpID,
 		Model:           compModel,
@@ -212,7 +199,7 @@ func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group,
 		UserPrompt:      truncateRoundSummaryUTF8(prompt.String(), 4096),
 		MaxOutputTokens: groupRoundSummaryLLMMaxTokens,
 	})
-	if err != nil {
+	if !ok || err != nil {
 		return "", false
 	}
 	cleaned := truncateRoundSummaryUTF8(rawOut, groupRoundSummaryAutoMaxBytes)
@@ -220,16 +207,4 @@ func (d *groupDispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group,
 		return "", false
 	}
 	return cleaned, true
-}
-
-func buildExtractiveRoundSummary(r group.Round) string {
-	return groupctx.BuildExtractiveRoundSummary(r)
-}
-
-func (d *groupDispatcher) renderGroupRoundSummaries(g group.Group, trigger group.Message, pol group.GroupPolicy, maxBudget int) roundSummariesResult {
-	if d == nil || d.engine == nil {
-		return roundSummariesResult{}
-	}
-	res := groupctx.RenderRoundSummaries(d.engine.Store(), g, trigger, pol, maxBudget)
-	return roundSummariesResult{block: res.Block, count: res.Count}
 }

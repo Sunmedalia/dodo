@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -11,7 +11,8 @@ import (
 	"dodo/internal/terminal"
 )
 
-var groupAutoCompactCooldown = 3 * time.Minute
+// AutoCompactCooldown controls the minimum time between automatic member compactions.
+var AutoCompactCooldown = 3 * time.Minute
 
 type memberAutoCompactState struct {
 	groupID             string
@@ -23,7 +24,40 @@ type memberAutoCompactState struct {
 	lastEvaluatedMsgSeq int64
 }
 
-func (d *groupDispatcher) noteMemberCompacted(memberID string) {
+// AutoCompactSnapshot is a read-only copy of a member's auto-compact tracker state.
+type AutoCompactSnapshot struct {
+	GroupID             string
+	PaneUID             string
+	RoundsSinceCompact  int
+	LastCompactedAt     time.Time
+	InFlight            bool
+	LastEvaluatedRound  int64
+	LastEvaluatedMsgSeq int64
+}
+
+// AutoCompactStateSnapshot returns a thread-safe copy of memberID's auto-compact state.
+func (d *Dispatcher) AutoCompactStateSnapshot(memberID string) (AutoCompactSnapshot, bool) {
+	if d == nil {
+		return AutoCompactSnapshot{}, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := d.autoCompact[memberID]
+	if st == nil {
+		return AutoCompactSnapshot{}, false
+	}
+	return AutoCompactSnapshot{
+		GroupID:             st.groupID,
+		PaneUID:             st.paneUID,
+		RoundsSinceCompact:  st.roundsSinceCompact,
+		LastCompactedAt:     st.lastCompactedAt,
+		InFlight:            st.inFlight,
+		LastEvaluatedRound:  st.lastEvaluatedRound,
+		LastEvaluatedMsgSeq: st.lastEvaluatedMsgSeq,
+	}, true
+}
+
+func (d *Dispatcher) noteMemberCompacted(memberID string) {
 	if d == nil || memberID == "" {
 		return
 	}
@@ -35,7 +69,7 @@ func (d *groupDispatcher) noteMemberCompacted(memberID string) {
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) onDispatchEventForAutoCompact(groupID, detail string) {
+func (d *Dispatcher) onDispatchEventForAutoCompact(groupID, detail string) {
 	if d == nil || groupID == "" || !group.IsTerminalDispatchStatus(detail) {
 		return
 	}
@@ -52,7 +86,7 @@ func (d *groupDispatcher) onDispatchEventForAutoCompact(groupID, detail string) 
 	}()
 }
 
-func (d *groupDispatcher) hasActiveCouncil(groupID string) bool {
+func (d *Dispatcher) hasActiveCouncil(groupID string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, c := range d.councils {
@@ -66,7 +100,7 @@ func (d *groupDispatcher) hasActiveCouncil(groupID string) bool {
 // waitGroupSlotsIdle waits until any finishing runJob defers (ackGroupSubmit,
 // recordSettledSession, release) for groupID have completed so session digests
 // and submit acks settle before round-boundary auto-compact runs.
-func (d *groupDispatcher) waitGroupSlotsIdle(groupID string, timeout time.Duration) (idle bool, waited bool) {
+func (d *Dispatcher) waitGroupSlotsIdle(groupID string, timeout time.Duration) (idle bool, waited bool) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	for {
@@ -92,8 +126,8 @@ func (d *groupDispatcher) waitGroupSlotsIdle(groupID string, timeout time.Durati
 	}
 }
 
-func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
-	if d == nil || d.engine == nil || d.mgr == nil || groupID == "" {
+func (d *Dispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
+	if d == nil || d.engine == nil || d.svc == nil || d.svc.panes == nil || groupID == "" {
 		return
 	}
 	g, err := d.engine.Store().GetGroup(groupID)
@@ -151,10 +185,7 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		if !repliedMembers[mem.ID] || mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
 			continue
 		}
-		d.mgr.mu.RLock()
-		_, p, rerr := d.mgr.mux().resolveTargetLocked(mem.PaneUID)
-		d.mgr.mu.RUnlock()
-		if rerr != nil || p == nil {
+		if _, ok := d.svc.panes.ResolvePane(mem.PaneUID); !ok {
 			continue
 		}
 		candidates = append(candidates, mem)
@@ -188,7 +219,7 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			st.lastEvaluatedRound = r.Root
 		}
 		st.lastEvaluatedMsgSeq = lastMsgSeq
-		inCooldown := groupAutoCompactCooldown > 0 && !st.lastCompactedAt.IsZero() && time.Since(st.lastCompactedAt) < groupAutoCompactCooldown
+		inCooldown := AutoCompactCooldown > 0 && !st.lastCompactedAt.IsZero() && time.Since(st.lastCompactedAt) < AutoCompactCooldown
 		rounds := st.roundsSinceCompact
 		d.mu.Unlock()
 
@@ -196,34 +227,23 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			continue
 		}
 
-		d.mgr.mu.RLock()
-		_, p, rerr := d.mgr.mux().resolveTargetLocked(mem.PaneUID)
-		var kind PaneKind
-		var ag *AgentController
-		var sess *terminal.Session
-		var ext *ExternalAgentStatus
-		if rerr == nil && p != nil {
-			kind = p.Kind
-			ag = p.Agent
-			if kind == PaneTerminal {
-				if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
-					sess = t.ActiveSession()
-				}
-				ext = p.ExternalAgentStatus()
-			}
-		}
-		d.mgr.mu.RUnlock()
-		if rerr != nil || p == nil {
+		info, ok := d.svc.panes.ResolvePane(mem.PaneUID)
+		if !ok {
 			continue
 		}
+		var sess *terminal.Session
+		if info.Kind == PaneKindTerminal && !info.TerminalExited {
+			sess = info.TerminalSession
+		}
+		ext := info.External
 
 		var reason string
-		switch kind {
-		case PaneAgent:
-			if ag == nil {
+		switch info.Kind {
+		case PaneKindAgent:
+			if info.Agent == nil {
 				continue
 			}
-			prompt, _, window, _ := ag.PromptTelemetry()
+			prompt, _, window, _ := info.Agent.PromptTelemetry()
 			if window > 0 && prompt > 0 && float64(prompt)/float64(window) >= pol.MemberCompactThreshold {
 				pct := int(math.Round(float64(prompt) * 100 / float64(window)))
 				threshPct := int(math.Round(pol.MemberCompactThreshold * 100))
@@ -231,8 +251,8 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			} else if rounds >= pol.MemberCompactEveryRounds {
 				reason = fmt.Sprintf("%d rounds", rounds)
 			}
-		case PaneTerminal:
-			if sess != nil && groupCompactCommand(mem.AgentID) != "" && rounds >= pol.MemberCompactEveryRounds {
+		case PaneKindTerminal:
+			if sess != nil && GroupCompactCommand(mem.AgentID) != "" && rounds >= pol.MemberCompactEveryRounds {
 				reason = fmt.Sprintf("%d rounds", rounds)
 			}
 		}
@@ -240,8 +260,8 @@ func (d *groupDispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 			continue
 		}
 
-		// A freshly settled PTY reply may still be within terminalMatches' 400ms output quiet window.
-		if kind == PaneTerminal && sess != nil && (ext == nil || sess.LastSubmitAt().After(ext.UpdatedAt)) {
+		// A freshly settled PTY reply may still be within TerminalMatches' 400ms output quiet window.
+		if info.Kind == PaneKindTerminal && sess != nil && (ext == nil || sess.LastSubmitAt().After(ext.UpdatedAt)) {
 			if lastOut := sess.LastOutputAt(); !lastOut.IsZero() {
 				if rem := 420*time.Millisecond - time.Since(lastOut); rem > 0 {
 					timer := time.NewTimer(rem)

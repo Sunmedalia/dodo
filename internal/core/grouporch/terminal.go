@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -15,95 +14,96 @@ import (
 const groupApprovalTimeout = 30 * time.Second
 
 var (
-	manualSubmitIdleGrace   = 3 * time.Second
-	manualSubmitOutputQuiet = 1500 * time.Millisecond
+	// ManualSubmitIdleGrace controls how long after a manual submit an external CLI
+	// must remain quiet before being treated as settled idle.
+	ManualSubmitIdleGrace = 3 * time.Second
+	// ManualSubmitOutputQuiet controls the output quiet window for manual submit recovery.
+	ManualSubmitOutputQuiet = 1500 * time.Millisecond
 )
 
-// Deliberately process-local. Restoring a terminal pane UID restores a shell,
-// not the original agent process. It must be explicitly reattached.
-type groupTerminalBinding struct {
+// TerminalBinding tracks a process-local binding between a group member and a
+// live terminal PTY session. Restoring a terminal pane UID restores a shell,
+// not the original agent process, so it must be explicitly reattached.
+type TerminalBinding struct {
 	// Edits without --restart must not change the running process's policy.
-	approvalTimeout   time.Duration
-	launchWarning     string
-	uid               string
-	session           *terminal.Session
-	processID         int
-	sessionID         string
+	ApprovalTimeout   time.Duration
+	LaunchWarning     string
+	UID               string
+	Session           *terminal.Session
+	ProcessID         int
+	SessionID         string
 	groupSubmit       time.Time
 	repliedSubmit     time.Time
 	deferredAckSubmit time.Time
 	deferredAckAfter  time.Time
 }
 
-func (d *groupDispatcher) bindTerminal(id string, b groupTerminalBinding) {
+// BindTerminal binds (or clears when b.Session == nil) a member's live terminal session.
+func (d *Dispatcher) BindTerminal(id string, b TerminalBinding) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if b.session == nil {
+	if b.Session == nil {
 		delete(d.terminals, id)
 		delete(d.sessions, id)
 		return
 	}
-	if prev, ok := d.terminals[id]; !ok || prev.session != b.session || prev.uid != b.uid {
+	if prev, ok := d.terminals[id]; !ok || prev.Session != b.Session || prev.UID != b.UID {
 		delete(d.sessions, id)
 	}
 	d.terminals[id] = b
 }
 
-func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Session, ready bool) bool {
+// TerminalMatches verifies that member's live terminal session still matches its
+// bound foreground agent process and (when ready is true) is ready for input.
+func (d *Dispatcher) TerminalMatches(member group.Member, s *terminal.Session, ready bool) bool {
 	d.mu.Lock()
 	b := d.terminals[member.ID]
 	d.mu.Unlock()
-	if s == nil || b.session != s || !s.BracketedPasteEnabled() {
+	if s == nil || b.Session != s || !s.BracketedPasteEnabled() {
 		return false
 	}
 	insp := s.InspectForeground()
-	if !sameNormalizedHookAgent(insp.Agent, member.AgentID) || insp.Agent == "" || insp.InputProcessID() <= 0 || b.processID != 0 && b.processID != insp.InputProcessID() {
+	if !sameNormalizedHookAgent(insp.Agent, member.AgentID) || insp.Agent == "" || insp.InputProcessID() <= 0 || b.ProcessID != 0 && b.ProcessID != insp.InputProcessID() {
 		return false
 	}
 
-	m := d.mgr
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if member.PaneUID == "" {
+	if member.PaneUID == "" || d.svc == nil || d.svc.panes == nil {
 		return false
 	}
-	_, p, err := m.mux().resolveTargetLocked(member.PaneUID)
-	if err != nil || p == nil || p.ActiveTerminal().IsExited() || p.ActiveTerminal().ActiveSession() != s {
+	info, ok := d.svc.panes.ResolvePane(member.PaneUID)
+	if !ok || info.TerminalExited || info.TerminalSession != s {
 		return false
 	}
-	ext := p.ExternalAgentStatus()
+	ext := info.External
 	if ext != nil && (!sameNormalizedHookAgent(ext.Agent, member.AgentID) || ext.State == "permission" || ext.State == "error") {
 		return false
 	}
-	if b.sessionID != "" && (ext == nil || ext.SessionID != b.sessionID) {
+	if b.SessionID != "" && (ext == nil || ext.SessionID != b.SessionID) {
 		return false
 	}
-	det := p.DetectedAgentStatus()
-	if det != nil && (det.IsScreenBlocked() || ready && ext == nil && det.Running) {
+	det := info.Detected
+	if det != nil && (det.ScreenBlocked || ready && ext == nil && det.Running) {
 		return false
 	}
 	if ready {
 		var cachedLines []string
 		var screenCaptured bool
 		captureScreen := func() []string {
-			if !screenCaptured {
-				tab := p.ActiveTerminal()
-				tab.VTMu.Lock()
-				cachedLines = s.CaptureBottomLines(0)
-				tab.VTMu.Unlock()
+			if !screenCaptured && d.svc.termIO != nil {
+				cachedLines, _ = d.svc.termIO.CaptureTerminalScreen(member.PaneUID, s)
 				screenCaptured = true
 			}
 			return cachedLines
 		}
 		// SessionStart can precede the composer, and an extension can keep
 		// redrawing a startup spinner. Check the live screen before pasting.
-		if member.AgentID == "codex" || b.approvalTimeout > 0 {
+		if member.AgentID == "codex" || b.ApprovalTimeout > 0 {
 			lines := captureScreen()
 			if member.AgentID == "codex" {
-				if ready, _ := codexComposerState(lines); !ready || groupLoginPrompt(lines) {
+				if isReady, _ := CodexComposerState(lines); !isReady || GroupLoginPrompt(lines) {
 					return false
 				}
-			} else if groupStartupBlock(member.AgentID, lines) != "" {
+			} else if GroupStartupBlock(member.AgentID, lines) != "" {
 				return false
 			}
 		}
@@ -134,32 +134,32 @@ func (d *groupDispatcher) terminalMatches(member group.Member, s *terminal.Sessi
 // /model) that advance LastSubmitAt without emitting a turn-end hook event,
 // while keeping active turns, drafts, approval/login prompts, and group/compact
 // submits blocked.
-func (d *groupDispatcher) manualSubmitSettledIdle(member group.Member, b groupTerminalBinding, s *terminal.Session, det *DetectedTerminalAgent, lastSubmit time.Time, captureScreen func() []string) bool {
+func (d *Dispatcher) manualSubmitSettledIdle(member group.Member, b TerminalBinding, s *terminal.Session, det *DetectedAgentInfo, lastSubmit time.Time, captureScreen func() []string) bool {
 	if lastSubmit.Equal(b.groupSubmit) || lastSubmit.Equal(b.deferredAckSubmit) {
 		return false
 	}
 	if s.HasPendingPromptInput() {
 		return false
 	}
-	if det != nil && (det.Running || det.IsScreenBlocked()) {
+	if det != nil && (det.Running || det.ScreenBlocked) {
 		return false
 	}
 	if prog := s.ProgressState(); prog.State == terminal.ProgressIndeterminate || prog.State == terminal.ProgressNormal {
 		return false
 	}
 	now := time.Now()
-	if now.Sub(lastSubmit) < manualSubmitIdleGrace {
+	if now.Sub(lastSubmit) < ManualSubmitIdleGrace {
 		return false
 	}
 	lastOut := s.LastOutputAt()
-	if lastOut.IsZero() || now.Sub(lastOut) < manualSubmitOutputQuiet {
+	if lastOut.IsZero() || now.Sub(lastOut) < ManualSubmitOutputQuiet {
 		return false
 	}
-	if autoAt := s.LastAutonomousOutputAt(); !autoAt.IsZero() && now.Sub(autoAt) < manualSubmitIdleGrace {
+	if autoAt := s.LastAutonomousOutputAt(); !autoAt.IsZero() && now.Sub(autoAt) < ManualSubmitIdleGrace {
 		return false
 	}
 	lines := captureScreen()
-	if groupStartupBlock(member.AgentID, lines) != "" || screenShowsBusySpinner(lines) {
+	if GroupStartupBlock(member.AgentID, lines) != "" || screenShowsBusySpinner(lines) {
 		return false
 	}
 	return true
@@ -185,9 +185,9 @@ func screenShowsBusySpinner(lines []string) bool {
 	return false
 }
 
-// A selected menu item can have the same leading glyph as the composer.
-// Never paste into approval prompts or submit a menu selection.
-func codexComposerState(lines []string) (ready, blocked bool) {
+// CodexComposerState inspects trailing terminal viewport lines to distinguish
+// an idle Codex composer from approval prompts or interactive menus.
+func CodexComposerState(lines []string) (ready, blocked bool) {
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 		lines = lines[:len(lines)-1]
 	}
@@ -222,44 +222,40 @@ func codexComposerState(lines []string) (ready, blocked bool) {
 	return ready, false
 }
 
-func (d *groupDispatcher) recordGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+func (d *Dispatcher) recordGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
 	if submitted.IsZero() {
 		return
 	}
 	d.mu.Lock()
-	if binding := d.terminals[memberID]; binding.session == s {
+	if binding := d.terminals[memberID]; binding.Session == s {
 		binding.groupSubmit = submitted
 		d.terminals[memberID] = binding
 	}
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) recordCodexGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
-	d.recordGroupSubmit(memberID, s, submitted)
-}
-
-func (d *groupDispatcher) ackGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+func (d *Dispatcher) ackGroupSubmit(memberID string, s *terminal.Session, submitted time.Time) {
 	if submitted.IsZero() {
 		return
 	}
 	d.mu.Lock()
-	if binding := d.terminals[memberID]; binding.session == s {
+	if binding := d.terminals[memberID]; binding.Session == s {
 		binding.repliedSubmit = submitted
 		d.terminals[memberID] = binding
 	}
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) ackCodexSubmit(memberID string, s *terminal.Session, submitted time.Time) {
+func (d *Dispatcher) ackCodexSubmit(memberID string, s *terminal.Session, submitted time.Time) {
 	d.ackGroupSubmit(memberID, s, submitted)
 }
 
-func (d *groupDispatcher) deferAckGroupSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
+func (d *Dispatcher) deferAckGroupSubmit(memberID string, s *terminal.Session, submitted time.Time, delay time.Duration) {
 	if submitted.IsZero() {
 		return
 	}
 	d.mu.Lock()
-	if binding := d.terminals[memberID]; binding.session == s {
+	if binding := d.terminals[memberID]; binding.Session == s {
 		binding.deferredAckSubmit = submitted
 		binding.deferredAckAfter = time.Now().Add(delay)
 		d.terminals[memberID] = binding
@@ -270,10 +266,10 @@ func (d *groupDispatcher) deferAckGroupSubmit(memberID string, s *terminal.Sessi
 // submitGroupCommand checks full readiness before paste, then revalidates
 // binding/safety before Enter so terminal echo or slash-menu redraw during
 // the submit delay never blocks Enter or leaves promptPending stuck.
-func (d *groupDispatcher) submitGroupCommand(ctx context.Context, member group.Member, s *terminal.Session, cmd string) error {
+func (d *Dispatcher) submitGroupCommand(ctx context.Context, member group.Member, s *terminal.Session, cmd string) error {
 	beforePaste := true
 	return s.SubmitGuardedContext(ctx, cmd, func() bool {
-		if ctx.Err() != nil || !d.terminalMatches(member, s, beforePaste) {
+		if ctx.Err() != nil || !d.TerminalMatches(member, s, beforePaste) {
 			return false
 		}
 		beforePaste = false
@@ -281,9 +277,8 @@ func (d *groupDispatcher) submitGroupCommand(ctx context.Context, member group.M
 	})
 }
 
-// Evaluate only the live viewport, never the command history. Login choices
-// (notably AGY) may otherwise look like an idle composer to a PTY.
-func groupLoginPrompt(lines []string) bool {
+// GroupLoginPrompt evaluates the live viewport for login/auth selection menus.
+func GroupLoginPrompt(lines []string) bool {
 	// A heading quoted in a previous reply can stay visible above an idle
 	// composer. Only recognize it in the active prompt or a trailing menu.
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
@@ -310,12 +305,13 @@ func groupLoginPrompt(lines []string) bool {
 	return false
 }
 
-func groupStartupBlock(agent string, lines []string) string {
-	if groupLoginPrompt(lines) {
+// GroupStartupBlock reports a startup login or approval blocker message, or "" when clear.
+func GroupStartupBlock(agent string, lines []string) string {
+	if GroupLoginPrompt(lines) {
 		return "authentication required"
 	}
 	if agent == "codex" {
-		if _, menu := codexComposerState(lines); menu {
+		if _, menu := CodexComposerState(lines); menu {
 			return "startup approval required"
 		}
 	} else if terminal.ClassifyScreenState(lines, terminal.ScreenClassifyOptions{Agent: agent, CommandActive: true, BypassQuiet: true}).State == "blocked" {
@@ -324,9 +320,9 @@ func groupStartupBlock(agent string, lines []string) string {
 	return ""
 }
 
-func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout, approvalTimeout time.Duration) error {
+func (d *Dispatcher) waitForTerminalReady(ctx context.Context, member group.Member, s *terminal.Session, id string, timeout, approvalTimeout time.Duration) error {
 	d.mu.Lock()
-	bound := d.terminals[member.ID].session == s
+	bound := d.terminals[member.ID].Session == s
 	d.mu.Unlock()
 	if s == nil || !bound {
 		return errors.New("terminal changed; reattach the agent")
@@ -336,7 +332,7 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 	last := time.Now()
 	var blockedSince time.Time
 	for timeout > 0 && ctx.Err() == nil {
-		if d.terminalMatches(member, s, true) {
+		if d.TerminalMatches(member, s, true) {
 			if !blockedSince.IsZero() {
 				if _, ok, err := d.engine.MarkDispatchStatus(id, group.DispatchDelivering, ""); err != nil || !ok {
 					return errors.New("dispatch no longer active")
@@ -344,13 +340,13 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 			}
 			return nil
 		}
-		if member.AgentID == "codex" || approvalTimeout > 0 {
-			cap, err := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{Target: member.PaneUID})
-			if err != nil || cap.Exited {
+		if (member.AgentID == "codex" || approvalTimeout > 0) && d.svc != nil && d.svc.termIO != nil {
+			capRes, err := d.svc.termIO.CapturePane(PaneCaptureRequest{Target: member.PaneUID})
+			if err != nil || capRes.Exited {
 				return errors.New("agent terminal exited or unavailable during startup")
 			}
-			reason := groupStartupBlock(member.AgentID, cap.Lines)
-			if reason == "" && (cap.Blocked || cap.ExternalAgentState == "permission") {
+			reason := GroupStartupBlock(member.AgentID, capRes.Lines)
+			if reason == "" && (capRes.Blocked || capRes.ExternalAgentState == "permission") {
 				reason = "startup permission required"
 			}
 			if reason != "" && !blockedSince.IsZero() && approvalTimeout > 0 && time.Since(blockedSince) >= approvalTimeout {
@@ -386,12 +382,12 @@ func (d *groupDispatcher) waitForTerminalReady(ctx context.Context, member group
 	return fmt.Errorf("%s input not ready; check startup, login or approval prompts in the member pane and retry", member.AgentID)
 }
 
-func (d *groupDispatcher) sendGroupInput(ctx context.Context, member group.Member, s *terminal.Session, id, text string) error {
+func (d *Dispatcher) sendGroupInput(ctx context.Context, member group.Member, s *terminal.Session, id, text string) error {
 	// Check readiness on the writer just before paste. Once pasted, the
 	// agent may redraw, so only revalidate the binding before Enter.
 	beforePaste := true
 	return s.SubmitGuardedContext(ctx, text, func() bool {
-		if ctx.Err() != nil || !d.terminalMatches(member, s, beforePaste) {
+		if ctx.Err() != nil || !d.TerminalMatches(member, s, beforePaste) {
 			return false
 		}
 		beforePaste = false

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"dodo/internal/config"
+	"dodo/internal/core/groupctx"
 	"dodo/internal/group"
 )
 
@@ -71,14 +72,8 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 			busyID = mem.ID
 		}
 	}
-	disp.mu.Lock()
-	disp.reopening[busyID] = true
-	disp.mu.Unlock()
-	defer func() {
-		disp.mu.Lock()
-		delete(disp.reopening, busyID)
-		disp.mu.Unlock()
-	}()
+	disp.SetReopeningForTest(busyID, true)
+	defer disp.SetReopeningForTest(busyID, false)
 
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -115,7 +110,7 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 	}
 
 	// Verify XML attribute escaping for custom userName with quotes/angle brackets.
-	sendResp, err := m.Groups().muxGroup(context.Background(), group.Request{
+	sendResp, err := m.Groups().Group(context.Background(), group.Request{
 		Op:    "group.send",
 		Group: g.ID,
 		Body:  "@online ping",
@@ -126,7 +121,7 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 	if sendResp.Message == nil || sendResp.Message.SenderAlias != `Alice "<Dev>"` {
 		t.Fatalf("expected SenderAlias=%q, got %+v", `Alice "<Dev>"`, sendResp.Message)
 	}
-	openTag, _ := historyMessageTags(*sendResp.Message)
+	openTag, _ := groupctx.HistoryMessageTags(*sendResp.Message)
 	if !strings.Contains(openTag, `from="@Alice &#34;&lt;Dev&gt;&#34;"`) {
 		t.Fatalf("expected HTML-escaped from attribute, got %q", openTag)
 	}
