@@ -89,6 +89,7 @@ type Model struct {
 	gitModalTarget       string
 	gitForm              *kit.FormModal
 	gitConfirm           *kit.ConfirmModal
+	gitExt               gitExtState
 
 	initialized bool
 	loading     bool

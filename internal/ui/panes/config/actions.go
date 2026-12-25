@@ -24,7 +24,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 
 	switch name {
-	case "1", "2", "3", "4", "5":
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		idx := int(name[0] - '1')
 		if idx >= 0 && idx < len(sections) {
 			m.section = sections[idx].kind
@@ -93,6 +93,10 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.list.Bottom()
 	case "enter", "space":
 		return m.activateSelectedRow(ctx)
+	default:
+		if cmd, ok := m.handleEcoKey(name, ctx); ok {
+			return cmd
+		}
 	}
 	return nil
 }
@@ -166,6 +170,9 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 	if !ok {
 		return nil
 	}
+	if cmd, handled := m.activateEcoRow(row, ctx); handled {
+		return cmd
+	}
 	switch row.kind {
 	case rowReadOnly:
 		if row.value != "" && ctx.CopyText != nil {
@@ -213,6 +220,9 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 }
 
 func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.Cmd {
+	if cmd, handled := m.finishEcoForm(res); handled {
+		return cmd
+	}
 	if res.Canceled {
 		m.editForm = nil
 		m.editRow = nil

@@ -1,0 +1,406 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/core/events"
+	gitservice "dodo/internal/git"
+)
+
+func (s *WorkbenchDomainService) WorkbenchGitSync(ctx context.Context, req appport.GitSyncRequest) (appport.GitActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GitActionResult{}, ctx.Err()
+	}
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitActionResult{}, err
+	}
+	svc := s.m.Git()
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	var out string
+	switch op {
+	case "fetch":
+		out, err = svc.Fetch(ctx, root)
+	case "pull":
+		out, err = svc.Pull(ctx, root)
+	case "push":
+		out, err = svc.Push(ctx, root, req.SetUpstream)
+	case "merge":
+		ref := strings.TrimSpace(req.Ref)
+		if ref == "" {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "merge ref is required")
+		}
+		err = svc.MergeBranch(ctx, root, ref)
+		out = "Merged " + ref
+	case "abort_merge":
+		err = svc.AbortMerge(ctx, root)
+		out = "Aborted merge"
+	default:
+		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown git sync op "+req.Op)
+	}
+	if err != nil {
+		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+	}
+	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op})
+	msg := strings.TrimSpace(out)
+	if msg == "" {
+		msg = "git " + op + " completed"
+	}
+	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: op, Message: msg}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitListStashes(ctx context.Context, req appport.GitTargetRequest) (appport.GitStashListResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitStashListResult{}, err
+	}
+	entries, err := s.m.Git().ListStashes(ctx, root)
+	if err != nil {
+		return appport.GitStashListResult{}, mapWorkbenchBackendErr(err)
+	}
+	out := make([]appport.GitStashEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, appport.GitStashEntry{Ref: e.Ref, Message: e.Message})
+	}
+	return appport.GitStashListResult{WorkspaceID: wsID, Entries: out}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitStashAction(ctx context.Context, req appport.GitStashRequest) (appport.GitActionResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitActionResult{}, err
+	}
+	svc := s.m.Git()
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	switch op {
+	case "push":
+		err = svc.StashPush(ctx, root, req.Message)
+	case "pop":
+		err = svc.StashPop(ctx, root, req.Ref)
+	case "apply":
+		err = svc.StashApply(ctx, root, req.Ref)
+	case "drop":
+		err = svc.StashDrop(ctx, root, req.Ref)
+	default:
+		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown stash op "+req.Op)
+	}
+	if err != nil {
+		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+	}
+	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "stash:" + op})
+	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: op, Message: "Stash " + op + " completed"}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitCommitFiles(ctx context.Context, req appport.GitCommitFilesRequest) (appport.GitCommitFilesResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitCommitFilesResult{}, err
+	}
+	files, err := s.m.Git().CommitFiles(ctx, root, req.Hash)
+	if err != nil {
+		return appport.GitCommitFilesResult{}, mapWorkbenchBackendErr(err)
+	}
+	out := make([]appport.GitCommitFileInfo, 0, len(files))
+	for _, f := range files {
+		out = append(out, appport.GitCommitFileInfo{Path: f.Path, OldPath: f.OldPath, Status: f.Status})
+	}
+	return appport.GitCommitFilesResult{WorkspaceID: wsID, Hash: req.Hash, Files: out}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitCommitFileDiff(ctx context.Context, req appport.GitCommitFileDiffRequest) (appport.GitDiffResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitDiffResult{}, err
+	}
+	cmp, err := s.m.Git().CompareRevision(ctx, root, req.Hash, gitservice.CommitFile{
+		Path: req.Path, OldPath: req.OldPath, Status: req.Status,
+	})
+	if err != nil {
+		return appport.GitDiffResult{}, mapWorkbenchBackendErr(err)
+	}
+	patch := cmp.Patch
+	truncated := false
+	if len(patch) > maxWorkbenchDiffBytes {
+		patch = patch[:maxWorkbenchDiffBytes]
+		truncated = true
+	}
+	return appport.GitDiffResult{WorkspaceID: wsID, Path: req.Path, Diff: patch, Truncated: truncated}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitStageHunk(ctx context.Context, req appport.GitStageHunkRequest) (appport.GitActionResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitActionResult{}, err
+	}
+	svc := s.m.Git()
+	hunks, err := svc.FileHunks(ctx, root, req.Path, req.Staged)
+	if err != nil {
+		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+	}
+	if req.HunkIndex < 0 || req.HunkIndex >= len(hunks) {
+		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("hunk index %d out of range (%d)", req.HunkIndex, len(hunks)))
+	}
+	op := "stage_hunk"
+	if req.Staged {
+		op = "unstage_hunk"
+		err = svc.UnstageHunk(ctx, root, hunks[req.HunkIndex])
+	} else {
+		err = svc.StageHunk(ctx, root, hunks[req.HunkIndex])
+	}
+	if err != nil {
+		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+	}
+	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op})
+	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: op, Message: fmt.Sprintf("%s #%d", op, req.HunkIndex+1)}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitListPRs(ctx context.Context, req appport.GitPRListRequest) (appport.GitPRListResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitPRListResult{}, err
+	}
+	state := gitservice.PRState(strings.ToLower(strings.TrimSpace(req.State)))
+	if state == "" {
+		state = gitservice.PRStateOpen
+	}
+	prs, err := s.m.Git().ListPullRequestsWithOptions(ctx, root, gitservice.PRListOptions{
+		State:  state,
+		Limit:  req.Limit,
+		Search: req.Search,
+	})
+	if err != nil {
+		return appport.GitPRListResult{}, mapWorkbenchBackendErr(err)
+	}
+	out := make([]appport.GitPRSummary, 0, len(prs))
+	for _, p := range prs {
+		out = append(out, appport.GitPRSummary{
+			Number:         p.Number,
+			Title:          p.Title,
+			State:          p.State,
+			BaseRef:        p.BaseRef,
+			HeadRef:        p.HeadRef,
+			Author:         p.Author,
+			ReviewDecision: p.ReviewDecision,
+			UpdatedAt:      p.UpdatedAt,
+			IsDraft:        p.IsDraft,
+			Additions:      p.Additions,
+			Deletions:      p.Deletions,
+			ChangedFiles:   p.ChangedFiles,
+		})
+	}
+	return appport.GitPRListResult{WorkspaceID: wsID, PRs: out}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req appport.GitPRActionRequest) (appport.GitPRActionResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitPRActionResult{}, err
+	}
+	svc := s.m.Git()
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	res := appport.GitPRActionResult{OK: true, Op: op}
+	switch op {
+	case "view":
+		pr, err := svc.ViewPullRequest(ctx, root, req.Number)
+		if err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		if pr != nil {
+			res.PR = &appport.GitPRDetail{
+				GitPRSummary: appport.GitPRSummary{
+					Number:         pr.Number,
+					Title:          pr.Title,
+					State:          pr.State,
+					BaseRef:        pr.BaseRef,
+					HeadRef:        pr.HeadRef,
+					Author:         pr.Author,
+					ReviewDecision: pr.ReviewDecision,
+					UpdatedAt:      pr.UpdatedAt,
+					IsDraft:        pr.IsDraft,
+					Additions:      pr.Additions,
+					Deletions:      pr.Deletions,
+					ChangedFiles:   pr.ChangedFiles,
+				},
+				URL:       pr.URL,
+				Mergeable: pr.Mergeable,
+				Body:      pr.Body,
+				Labels:    append([]string(nil), pr.Labels...),
+				Comments:  pr.Comments,
+			}
+		}
+	case "diff":
+		diff, err := svc.PullRequestDiff(ctx, root, req.Number)
+		if err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Diff = diff
+	case "create":
+		u, err := svc.CreatePullRequest(ctx, root, gitservice.CreatePROptions{
+			Title: req.Title, Body: req.Body, Base: req.Base, Draft: req.Draft,
+		})
+		if err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.URL = u
+		res.Message = "Created PR " + u
+	case "checkout":
+		if err := svc.CheckoutPullRequest(ctx, root, req.Number); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "pr:checkout"})
+		res.Message = fmt.Sprintf("Checked out PR #%d", req.Number)
+	case "merge":
+		method := gitservice.PRMergeMethod(strings.ToLower(strings.TrimSpace(req.MergeMethod)))
+		if method == "" {
+			method = gitservice.PRMergeSquash
+		}
+		if err := svc.MergePullRequest(ctx, root, req.Number, method, req.DeleteBranch); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Merged PR #%d (%s)", req.Number, method)
+	case "comment":
+		if err := svc.CommentPullRequest(ctx, root, req.Number, req.Body); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Commented on PR #%d", req.Number)
+	case "review":
+		act := gitservice.PRReviewAction(strings.ToLower(strings.TrimSpace(req.ReviewAction)))
+		if act == "" {
+			act = gitservice.PRReviewComment
+		}
+		if err := svc.ReviewPullRequest(ctx, root, req.Number, act, req.Body); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Reviewed PR #%d (%s)", req.Number, act)
+	case "close":
+		if err := svc.ClosePullRequest(ctx, root, req.Number); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Closed PR #%d", req.Number)
+	case "reopen":
+		if err := svc.ReopenPullRequest(ctx, root, req.Number); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Reopened PR #%d", req.Number)
+	case "open":
+		if err := svc.OpenPullRequest(ctx, root, req.Number); err != nil {
+			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Opened PR #%d in browser", req.Number)
+	default:
+		return appport.GitPRActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown PR op "+req.Op)
+	}
+	return res, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitListIssues(ctx context.Context, req appport.GitIssueListRequest) (appport.GitIssueListResult, error) {
+	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitIssueListResult{}, err
+	}
+	state := gitservice.IssueState(strings.ToLower(strings.TrimSpace(req.State)))
+	if state == "" {
+		state = gitservice.IssueStateOpen
+	}
+	issues, err := s.m.Git().ListIssues(ctx, root, gitservice.IssueListOptions{
+		State:  state,
+		Limit:  req.Limit,
+		Search: req.Search,
+	})
+	if err != nil {
+		return appport.GitIssueListResult{}, mapWorkbenchBackendErr(err)
+	}
+	out := make([]appport.GitIssueSummary, 0, len(issues))
+	for _, is := range issues {
+		labels := make([]string, 0, len(is.Labels))
+		for _, lb := range is.Labels {
+			if lb.Name != "" {
+				labels = append(labels, lb.Name)
+			}
+		}
+		out = append(out, appport.GitIssueSummary{
+			Number:    is.Number,
+			Title:     is.Title,
+			State:     is.State,
+			Author:    is.Author,
+			UpdatedAt: is.UpdatedAt,
+			Labels:    labels,
+			Comments:  is.Comments,
+		})
+	}
+	return appport.GitIssueListResult{WorkspaceID: wsID, Issues: out}, nil
+}
+
+func (s *WorkbenchDomainService) WorkbenchGitIssueAction(ctx context.Context, req appport.GitIssueActionRequest) (appport.GitIssueActionResult, error) {
+	_, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
+	if err != nil {
+		return appport.GitIssueActionResult{}, err
+	}
+	svc := s.m.Git()
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	res := appport.GitIssueActionResult{OK: true, Op: op}
+	switch op {
+	case "view":
+		is, err := svc.ViewIssue(ctx, root, req.Number)
+		if err != nil {
+			return appport.GitIssueActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		if is != nil {
+			labels := make([]string, 0, len(is.Labels))
+			for _, lb := range is.Labels {
+				if lb.Name != "" {
+					labels = append(labels, lb.Name)
+				}
+			}
+			res.Issue = &appport.GitIssueDetail{
+				GitIssueSummary: appport.GitIssueSummary{
+					Number:    is.Number,
+					Title:     is.Title,
+					State:     is.State,
+					Author:    is.Author,
+					UpdatedAt: is.UpdatedAt,
+					Labels:    labels,
+					Comments:  len(is.Comments),
+				},
+				URL:       is.URL,
+				Body:      is.Body,
+				Assignees: append([]string(nil), is.Assignees...),
+			}
+		}
+	case "create":
+		u, err := svc.CreateIssue(ctx, root, gitservice.CreateIssueOptions{
+			Title: req.Title, Body: req.Body, Labels: req.Labels,
+		})
+		if err != nil {
+			return appport.GitIssueActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.URL = u
+		res.Message = "Created issue " + u
+	case "comment":
+		if err := svc.CommentIssue(ctx, root, req.Number, req.Body); err != nil {
+			return appport.GitIssueActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Commented on issue #%d", req.Number)
+	case "close":
+		if err := svc.CloseIssue(ctx, root, req.Number); err != nil {
+			return appport.GitIssueActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Closed issue #%d", req.Number)
+	case "reopen":
+		if err := svc.ReopenIssue(ctx, root, req.Number); err != nil {
+			return appport.GitIssueActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Reopened issue #%d", req.Number)
+	case "open":
+		if err := svc.OpenIssue(ctx, root, req.Number); err != nil {
+			return appport.GitIssueActionResult{}, mapWorkbenchBackendErr(err)
+		}
+		res.Message = fmt.Sprintf("Opened issue #%d in browser", req.Number)
+	default:
+		return appport.GitIssueActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown issue op "+req.Op)
+	}
+	return res, nil
+}

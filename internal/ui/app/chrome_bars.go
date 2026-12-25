@@ -8,6 +8,8 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
+	"dodo/internal/ui/store"
+	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -328,4 +330,118 @@ func (m *WorkbenchModel) workspaceLiveCounts(ws *appport.WorkspaceInfo) (perms, 
 		}
 	}
 	return perms, running, reviews
+}
+
+func (m *WorkbenchModel) themeIconGlyph() string {
+	if m.opts.ASCII {
+		switch m.themeName {
+		case "light":
+			return "L"
+		case "dark":
+			return "D"
+		case "high-contrast":
+			return "H"
+		default:
+			return "A"
+		}
+	}
+	switch m.themeName {
+	case "light":
+		return "☀"
+	case "dark":
+		return "☾"
+	case "high-contrast":
+		return "◈"
+	default:
+		return "◐"
+	}
+}
+
+func (m *WorkbenchModel) asciiGlyph(unicodeGlyph, asciiFallback string) string {
+	if m.opts.ASCII {
+		return asciiFallback
+	}
+	return unicodeGlyph
+}
+
+func (m *WorkbenchModel) connectionStatus() (icon, label string, tone kit.BadgeTone) {
+	switch m.store.ConnState {
+	case store.ConnConnected:
+		return "", "", kit.ToneSuccess
+	case store.ConnConnecting:
+		return m.asciiGlyph("◐", "~"), "connecting", kit.ToneWarning
+	case store.ConnReconnecting:
+		if m.store.ReconnectAttempt > 1 {
+			return m.asciiGlyph("◐", "~"), fmt.Sprintf("reconnecting (%d)", m.store.ReconnectAttempt), kit.ToneWarning
+		}
+		return m.asciiGlyph("◐", "~"), "reconnecting", kit.ToneWarning
+	default:
+		if m.store.HasSnapshot && m.store.LastError == nil {
+			return "", "", kit.ToneSuccess
+		}
+		if !m.store.HasSnapshot && m.store.LastError == nil {
+			return m.asciiGlyph("◐", "~"), "connecting", kit.ToneWarning
+		}
+		return m.asciiGlyph("✗", "x"), "offline", kit.ToneError
+	}
+}
+
+func statusToneColor(tone string, th theme.Theme) tcell.Color {
+	switch tone {
+	case "success":
+		return th.Success
+	case "info":
+		return th.Info
+	case "warning":
+		return th.Warning
+	case "error":
+		return th.Error
+	default:
+		return th.TextSecondary
+	}
+}
+
+func (m *WorkbenchModel) paneGlyph(kind string) string {
+	if m.opts.ASCII {
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "agent":
+			return "*"
+		case "terminal":
+			return ">"
+		case "files":
+			return "F"
+		case "diff", "review":
+			return "D"
+		case "inbox":
+			return "@"
+		case "group":
+			return "#"
+		case "config", "settings":
+			return "S"
+		default:
+			return "-"
+		}
+	}
+	return paneKindGlyph(kind)
+}
+
+func paneKindGlyph(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "agent":
+		return "◆"
+	case "terminal":
+		return "▸"
+	case "files":
+		return "▤"
+	case "diff", "review":
+		return "±"
+	case "inbox":
+		return "✉"
+	case "group":
+		return "#"
+	case "config", "settings":
+		return "⚙"
+	default:
+		return "▪"
+	}
 }

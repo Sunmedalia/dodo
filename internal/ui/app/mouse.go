@@ -573,6 +573,8 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		return m.syncPaneGeometries(false)
 	case id == "topbar:workspace":
 		m.openWorkspaceDropdown(ax, ay+1)
+	case id == "topbar:projects":
+		return m.openProjectsModal()
 	case id == "topbar:theme":
 		m.openThemeDropdown(ax, ay+1)
 	case id == "topbar:tab:new":

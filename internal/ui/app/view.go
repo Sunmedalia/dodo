@@ -10,7 +10,6 @@ import (
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/store"
-	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -29,6 +28,29 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 
 	th := m.theme
 	c.Fill(bounds, ' ', th.BaseStyle())
+
+	// Zen Mode: hide TopBar, Sidebar, and StatusBar so active pane fills 100% of terminal.
+	if m.ops.zenMode {
+		m.topBarRect = layout.Rect{}
+		m.statusBarRect = layout.Rect{}
+		m.sidebarRect = layout.Rect{}
+		m.sidebarEdgeRect = layout.Rect{}
+		m.mainRect = bounds
+		m.renderMainBSP(c.Sub(bounds), m.hits, bounds)
+		m.renderFloatingPopup(c, m.hits, bounds)
+		m.captureCanvasSnapshot(c)
+		m.renderSelectionOverlay(c)
+		m.renderDragDropOverlay(c)
+		if m.overlay != overlayNone {
+			m.renderOverlay(c, m.hits)
+		}
+		if hm != nil {
+			for _, t := range m.hits.Targets() {
+				hm.Add(t)
+			}
+		}
+		return
+	}
 
 	// Layout vertical bands: TopBar (1 row), optional top hairline, Body, optional bottom hairline, StatusBar (1 row).
 	m.topBarRect = layout.Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: 1}
@@ -126,6 +148,14 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	// Brand + active workspace switcher pill.
 	if x+5 < endX {
 		brandW := c.DrawText(x, rect.Y, min(5, endX-x), " DODO", th.BaseStyle().Bold(true))
+		if hm != nil && m.opts.ListProjects != nil {
+			hm.Add(render.HitTarget{
+				Rect:   layout.Rect{X: x, Y: rect.Y, W: brandW, H: 1},
+				Kind:   render.HitButton,
+				ID:     "topbar:projects",
+				ZIndex: 10,
+			})
+		}
 		x += brandW
 	}
 	ws := m.store.ActiveWorkspace()
@@ -289,41 +319,6 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	}
 }
 
-func (m *WorkbenchModel) themeIconGlyph() string {
-	switch m.themeName {
-	case "light":
-		return "☀"
-	case "dark":
-		return "☾"
-	case "high-contrast":
-		return "◈"
-	default:
-		return "◐"
-	}
-}
-
-func (m *WorkbenchModel) connectionStatus() (icon, label string, tone kit.BadgeTone) {
-	switch m.store.ConnState {
-	case store.ConnConnected:
-		return "", "", kit.ToneSuccess
-	case store.ConnConnecting:
-		return "◐", "connecting", kit.ToneWarning
-	case store.ConnReconnecting:
-		if m.store.ReconnectAttempt > 1 {
-			return "◐", fmt.Sprintf("reconnecting (%d)", m.store.ReconnectAttempt), kit.ToneWarning
-		}
-		return "◐", "reconnecting", kit.ToneWarning
-	default:
-		if m.store.HasSnapshot && m.store.LastError == nil {
-			return "", "", kit.ToneSuccess
-		}
-		if !m.store.HasSnapshot && m.store.LastError == nil {
-			return "◐", "connecting", kit.ToneWarning
-		}
-		return "✗", "offline", kit.ToneError
-	}
-}
-
 func (m *WorkbenchModel) renderSidebarEdge(c *render.Canvas, hm *render.HitMap, edge layout.Rect) {
 	if edge.W <= 0 || edge.H <= 0 {
 		return
@@ -359,6 +354,12 @@ func (m *WorkbenchModel) renderMainBSP(c *render.Canvas, hm *render.HitMap, rect
 	if zoomUID := m.store.EffectiveZoomPaneUID(); zoomUID != "" {
 		if zp := m.store.PaneByUID(zoomUID); zp != nil {
 			m.splitView.ZoomedPaneID = zp.PaneID
+		}
+	}
+	// Ultra-narrow terminal auto single-pane degradation (< 56 cols focuses active pane full-width).
+	if m.splitView.ZoomedPaneID == 0 && (rect.W < 56 || m.ops.zenMode) && len(m.splitView.Root.LeafIDs()) > 1 {
+		if fp := m.store.FocusedPane(); fp != nil {
+			m.splitView.ZoomedPaneID = fp.PaneID
 		}
 	}
 	m.splitView.FocusedPaneID = 0
@@ -487,7 +488,7 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 			x += 2
 		}
 	} else {
-		glyph := paneKindGlyph(info.Kind)
+		glyph := m.paneGlyph(info.Kind)
 		glyphFG := th.TextMuted
 		if focused {
 			glyphFG = th.TextSecondary
@@ -618,36 +619,6 @@ func (m *WorkbenchModel) paneHeaderStatus(info appport.PaneInfo, pm pane.Model) 
 		}
 	}
 	return pane.StatusIndicator{}, false
-}
-
-func statusToneColor(tone string, th theme.Theme) tcell.Color {
-	switch tone {
-	case "success":
-		return th.Success
-	case "info":
-		return th.Info
-	case "warning":
-		return th.Warning
-	case "error":
-		return th.Error
-	default:
-		return th.TextSecondary
-	}
-}
-
-func paneKindGlyph(kind string) string {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "agent":
-		return "◆"
-	case "terminal":
-		return "▸"
-	case "files":
-		return "▤"
-	case "diff", "review":
-		return "±"
-	default:
-		return "▪"
-	}
 }
 
 func (m *WorkbenchModel) renderEmptyMain(c *render.Canvas, rect layout.Rect) {

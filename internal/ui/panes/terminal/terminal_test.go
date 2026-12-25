@@ -1626,3 +1626,45 @@ func TestWaveATerminalParityFeatures(t *testing.T) {
 		t.Fatal("expected 'q' on exited terminal to call ctx.ClosePane")
 	}
 }
+
+func TestWaveDCopyModePromptJump(t *testing.T) {
+	h := newTermHarness(60, 8)
+	h.send(store.TerminalFrameMsg{
+		PaneUID: "pn_term_1",
+		Frame: appport.TerminalFrame{
+			PaneUID: "pn_term_1",
+			Full:    true,
+			Width:   60,
+			Height:  8,
+			CursorX: 2,
+			CursorY: 6,
+			Rows: []appport.TerminalDirtyRow{
+				{Y: 0, Runs: []appport.TerminalRun{{Text: "❯ git status"}}},
+				{Y: 1, Runs: []appport.TerminalRun{{Text: "On branch main"}}},
+				{Y: 2, Runs: []appport.TerminalRun{{Text: "❯ go test ./..."}}},
+				{Y: 3, Runs: []appport.TerminalRun{{Text: "ok  dodo/internal/ui"}}},
+				{Y: 4, Runs: []appport.TerminalRun{{Text: "$ ls -la"}}},
+				{Y: 5, Runs: []appport.TerminalRun{{Text: "total 16"}}},
+				{Y: 6, Runs: []appport.TerminalRun{{Text: "❯ "}}},
+			},
+		},
+	})
+	h.send(pane.FocusActionMsg{PaneUID: "pn_term_1", Action: "copy_mode"})
+	if h.m.mode != modeCopy || h.m.copyRow != 6 {
+		t.Fatalf("expected copy mode at row 6, got mode=%v row=%d", h.m.mode, h.m.copyRow)
+	}
+	// '[' jumps backward to previous prompt ($ ls -la at row 4), then row 2, then row 0.
+	h.sendKey(tcell.KeyRune, "[", tcell.ModNone)
+	if h.m.copyRow != 4 {
+		t.Fatalf("expected '[' to jump to row 4, got %d", h.m.copyRow)
+	}
+	h.sendKey(tcell.KeyRune, "[", tcell.ModNone)
+	if h.m.copyRow != 2 {
+		t.Fatalf("expected second '[' to jump to row 2, got %d", h.m.copyRow)
+	}
+	// ']' jumps forward to next prompt (row 4).
+	h.sendKey(tcell.KeyRune, "]", tcell.ModNone)
+	if h.m.copyRow != 4 {
+		t.Fatalf("expected ']' to jump forward to row 4, got %d", h.m.copyRow)
+	}
+}

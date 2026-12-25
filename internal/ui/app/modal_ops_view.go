@@ -37,6 +37,14 @@ func (m *WorkbenchModel) renderOpsModal(c *render.Canvas, hm *render.HitMap) {
 			m.renderOpsLinesBody(body, rect, m.formatDiagnosticsLines())
 		case opsScripts:
 			m.renderOpsScriptsBody(body, rect)
+		case opsProjects:
+			m.renderOpsProjectsBody(body, rect)
+		case opsWorktrees:
+			m.renderOpsWorktreesBody(body, rect)
+		case opsTodos:
+			m.renderOpsTodosBody(body, rect)
+		case opsToasts:
+			m.renderOpsToastsBody(body, rect)
 		}
 	})
 }

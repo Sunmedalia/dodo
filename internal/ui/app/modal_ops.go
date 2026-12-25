@@ -20,6 +20,10 @@ const (
 	opsRestore
 	opsDiagnostics
 	opsScripts
+	opsProjects
+	opsWorktrees
+	opsTodos
+	opsToasts
 )
 
 type opsState struct {
@@ -50,6 +54,14 @@ type opsState struct {
 	inboxUnread    int
 	sidebarGroups  []appport.GroupSummary
 	pendingGroupID string
+
+	// Wave D ecosystem modals & zen mode
+	zenMode   bool
+	toastLog  []toastRecord
+	projects  []ProjectEntry
+	worktrees []appport.WorktreeInfo
+	wtPorts   []appport.PortInfo
+	todos     []todoEntry
 }
 
 type opsRunsLoadedMsg struct {
@@ -224,6 +236,9 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			m.openGroupPaneWithID(ev.grp.ID),
 		), true
 	}
+	if cmd, ok := m.handleOpsEcoMsg(msg); ok {
+		return cmd, true
+	}
 	return nil, false
 }
 
@@ -344,6 +359,14 @@ func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 		return m.handleOpsDiagKey(name)
 	case opsScripts:
 		return m.handleOpsScriptsKey(name)
+	case opsProjects:
+		return m.handleOpsProjectsKey(name)
+	case opsWorktrees:
+		return m.handleOpsWorktreesKey(name)
+	case opsTodos:
+		return m.handleOpsTodosKey(name)
+	case opsToasts:
+		return m.handleOpsToastsKey(name)
 	}
 	return nil
 }

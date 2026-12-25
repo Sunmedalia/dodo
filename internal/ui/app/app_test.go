@@ -432,6 +432,11 @@ func (fakeReviewPort) ListReviewFiles(context.Context, int) (appport.ReviewSnaps
 }
 
 type fakeTaskPort struct{ appport.TaskPort }
+
+func (fakeTaskPort) ListRuns(context.Context) ([]appport.RunSummary, error) {
+	return nil, nil
+}
+
 type fakeTerminalPort struct{ appport.TerminalIOPort }
 
 func (fakeTerminalPort) ResizeTerminal(context.Context, string, int, int) error { return nil }
@@ -455,6 +460,11 @@ func (fakeGroupPort) ListGroups(context.Context, bool) (appport.GroupListResult,
 
 type fakeGroupMemberPort struct{ appport.GroupMemberPort }
 type fakeScriptsPort struct{ appport.ScriptsPort }
+
+func (fakeScriptsPort) ListPorts(context.Context, string) (appport.PortsListResult, error) {
+	return appport.PortsListResult{}, nil
+}
+
 type fakeFilesPort struct{ appport.FilesPort }
 
 func (fakeFilesPort) ListFilesTree(context.Context, appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
@@ -480,6 +490,13 @@ func (fakeGitPort) GitBranchAction(context.Context, appport.GitBranchActionReque
 }
 func (fakeGitPort) GitStatus(context.Context, appport.GitTargetRequest) (appport.GitStatusResult, error) {
 	return appport.GitStatusResult{WorkspaceID: 1, Branch: "feat/u2"}, nil
+}
+func (fakeGitPort) ListWorktrees(context.Context, appport.GitTargetRequest) (appport.WorktreeListResult, error) {
+	return appport.WorktreeListResult{
+		Worktrees: []appport.WorktreeInfo{
+			{Path: "/repo/main", Branch: "main", IsMain: true, WorkspaceID: 1},
+		},
+	}, nil
 }
 func (fakeGitPort) GitDiff(context.Context, appport.GitDiffRequest) (appport.GitDiffResult, error) {
 	return appport.GitDiffResult{}, nil

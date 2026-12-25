@@ -50,6 +50,13 @@ func (m *Model) enterCopyMode(startSearch bool) runtime.Cmd {
 	if m.stream == nil || m.modes.AltScreen {
 		return nil
 	}
+	if startSearch {
+		limit := min(m.buf.sbLen+viewH, 10000)
+		if limit < 200 {
+			limit = 200
+		}
+		return m.fetchScrollbackCmd(0, limit)
+	}
 	const initialWindow = 512
 	offset := 0
 	if m.buf.sbLen > initialWindow {
@@ -218,6 +225,10 @@ func (m *Model) handleCopyModeKey(ev *tcell.EventKey, ctx pane.Context) runtime.
 		m.copyRow = m.topAbsRow(viewH)
 	case "M":
 		m.copyRow = m.topAbsRow(viewH) + viewH/2
+	case "[":
+		m.jumpPromptLine(-1, viewH)
+	case "]":
+		m.jumpPromptLine(1, viewH)
 	case "L":
 		m.copyRow = m.topAbsRow(viewH) + viewH - 1
 
@@ -588,4 +599,49 @@ func cellInRange(mode selMode, ar, ac, cr, cc, absRow, col int) bool {
 		}
 		return true
 	}
+}
+
+func (m *Model) jumpPromptLine(dir, viewH int) {
+	total := m.buf.totalRowCount(viewH)
+	if total <= 1 || dir == 0 {
+		return
+	}
+	w := max(1, m.buf.width)
+	for r := m.copyRow + dir; r >= 0 && r < total; r += dir {
+		line, _, _ := m.buf.rowPlainText(r, w)
+		if looksLikeShellPrompt(line) {
+			m.copyRow = r
+			m.copyCol = 0
+			return
+		}
+	}
+}
+
+func looksLikeShellPrompt(line string) bool {
+	if line == "" {
+		return false
+	}
+	// Trim leading spaces and inspect common shell prompt markers / OSC 133 glyphs.
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	s := line[i:]
+	if s == "" {
+		return false
+	}
+	for _, marker := range []string{"❯ ", "➜ ", "λ ", "$ ", "# ", "% ", "> "} {
+		if len(s) >= len(marker) && s[:len(marker)] == marker {
+			return true
+		}
+	}
+	// Also detect `user@host ... $ ` / `dir ❯ ` style prompts.
+	for _, tok := range []string{" ❯ ", " ➜ ", " $ ", " # "} {
+		for j := 0; j+len(tok) <= len(s); j++ {
+			if s[j:j+len(tok)] == tok {
+				return true
+			}
+		}
+	}
+	return false
 }

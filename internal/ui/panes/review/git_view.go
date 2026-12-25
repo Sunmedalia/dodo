@@ -41,6 +41,18 @@ func (m *Model) renderGitWorkbenchTabs(c *render.Canvas, rect layout.Rect, th th
 		{tabGitChanges, fmt.Sprintf("2:Changes(%d)", len(m.gitStatus.Files))},
 		{tabGitHistory, "3:History"},
 	}
+	if m.gitAdv() != nil {
+		tabs = append(tabs,
+			struct {
+				tab   workbenchTab
+				label string
+			}{tabGitPRs, "4:PRs"},
+			struct {
+				tab   workbenchTab
+				label string
+			}{tabGitIssues, "5:Issues"},
+		)
+	}
 	x := lx
 	for _, t := range tabs {
 		w := kit.MeasureButton(t.label)

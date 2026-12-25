@@ -620,6 +620,7 @@ func (m *WorkbenchModel) pushToast(level kit.ToastLevel, title, message string) 
 		dur = 4 * time.Second
 	}
 	m.toasts.Push(level, title, message, now, dur)
+	m.recordToast(level, title, message, now)
 	return runtime.After(dur+50*time.Millisecond, func(t time.Time) runtime.Msg {
 		return toastExpireMsg{Now: t}
 	})

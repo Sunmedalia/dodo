@@ -19,6 +19,8 @@ const (
 	tabReview workbenchTab = iota
 	tabGitChanges
 	tabGitHistory
+	tabGitPRs
+	tabGitIssues
 )
 
 type gitStatusLoadedMsg struct {
@@ -98,13 +100,21 @@ func (m *Model) switchWorkbenchTab(tab workbenchTab, ctx pane.Context) runtime.C
 	case tabGitChanges:
 		return m.gitStatusCmd(wsID)
 	case tabGitHistory:
+		m.gitExt.commitInspect = false
 		return runtime.Batch(m.gitLogCmd(wsID), m.gitBranchesCmd(wsID))
+	case tabGitPRs:
+		return m.gitListPRsCmd(wsID)
+	case tabGitIssues:
+		return m.gitListIssuesCmd(wsID)
 	default:
 		return m.refreshCmd(wsID)
 	}
 }
 
 func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bool) {
+	if cmd, handled := m.handleGitExtMsg(msg, ctx); handled {
+		return cmd, true
+	}
 	switch ev := msg.(type) {
 	case gitStatusLoadedMsg:
 		if ev.paneUID != m.paneUID {
@@ -153,7 +163,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			m.setBanner(kit.ToneError, "Git diff failed: "+ev.err.Error(), false, ctx)
 			return nil, true
 		}
-		if m.activeTab == tabGitChanges {
+		if m.activeTab == tabGitChanges || (m.activeTab == tabGitHistory && m.gitExt.commitInspect) {
 			m.diffView.SetUnifiedDiff(ev.path, ev.res.Diff)
 			if m.searchQuery != "" {
 				m.diffView.SetSearch(m.searchQuery)

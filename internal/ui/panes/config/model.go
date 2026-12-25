@@ -26,6 +26,10 @@ const (
 	secWorkspace
 	secThemes
 	secProviders
+	secHooks
+	secMCP
+	secSafety
+	secKeybindings
 )
 
 var sections = []struct {
@@ -37,6 +41,10 @@ var sections = []struct {
 	{secWorkspace, "Workspace"},
 	{secThemes, "Themes"},
 	{secProviders, "Providers"},
+	{secHooks, "Hooks"},
+	{secMCP, "MCP & Skills"},
+	{secSafety, "Safety & PATH"},
+	{secKeybindings, "Keybindings"},
 }
 
 type settingRowKind uint8
@@ -90,10 +98,13 @@ type Model struct {
 	searchRunes  []rune
 	searchCursor int
 
-	rows     []settingRow
-	list     *kit.VirtualList
-	editForm *kit.FormModal
-	editRow  *settingRow
+	rows        []settingRow
+	list        *kit.VirtualList
+	editForm    *kit.FormModal
+	editRow     *settingRow
+	eco         appport.EcosystemSnapshot
+	ecoLoaded   bool
+	ecoFormKind ecoFormKind
 
 	noticeText    string
 	noticeTone    kit.BadgeTone
@@ -128,7 +139,7 @@ func (m *Model) Init() runtime.Cmd {
 		return nil
 	}
 	m.initialized = true
-	return m.loadConfigCmd("load")
+	return runtime.Batch(m.loadConfigCmd("load"), m.loadEcosystemCmd("load"))
 }
 
 // Kind returns "config".
@@ -200,7 +211,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	var initCmd runtime.Cmd
 	if !m.initialized {
 		m.initialized = true
-		initCmd = m.loadConfigCmd("load")
+		initCmd = runtime.Batch(m.loadConfigCmd("load"), m.loadEcosystemCmd("load"))
 	}
 
 	var cmd runtime.Cmd
@@ -211,7 +222,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 	case store.EventEnvelopeMsg:
 		if ev.Event.NeedsResync() || strings.HasPrefix(ev.Event.Type, "config.") {
-			cmd = m.loadConfigCmd("load")
+			cmd = runtime.Batch(m.loadConfigCmd("load"), m.loadEcosystemCmd("load"))
 		}
 	case pane.FocusActionMsg:
 		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
@@ -239,6 +250,10 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 		if ev.Height > 0 {
 			m.lastHeight = ev.Height
+		}
+	default:
+		if ecmd, handled := m.handleEcoMsg(msg, ctx); handled {
+			cmd = ecmd
 		}
 	}
 	return runtime.Batch(initCmd, cmd)
@@ -372,6 +387,7 @@ func (m *Model) allRows() []settingRow {
 		})
 	}
 
+	rows = m.appendEcosystemRows(rows)
 	return rows
 }
 

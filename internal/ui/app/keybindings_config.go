@@ -193,6 +193,9 @@ func defaultKeybindings() map[string]string {
 		"ctrl+b>shift+o": "open_tasks",
 		"ctrl+b>shift+b": "open_scripts",
 		"ctrl+b>shift+d": "open_diagnostics",
+		"ctrl+b>shift+z": "toggle_zen",
+		"ctrl+b>shift+e": "switch_project",
+		"ctrl+b>shift+y": "open_todos",
 	}
 	return b
 }
@@ -327,6 +330,16 @@ func canonicalKeyAction(raw string) string {
 		return "open_diagnostics"
 	case "ops.restore", "app.restore":
 		return "open_restore"
+	case "app.zen", "view.zen":
+		return "toggle_zen"
+	case "app.projects", "project.switch":
+		return "switch_project"
+	case "ops.worktrees", "git.worktrees":
+		return "open_worktrees"
+	case "ops.todos", "app.todos":
+		return "open_todos"
+	case "ops.notifications", "app.notifications":
+		return "open_toasts"
 	case "app.theme":
 		return "cycle_theme"
 	default:

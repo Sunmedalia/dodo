@@ -50,6 +50,12 @@ func RegisterWorkbenchDomainHandlers(r *Router, backend WorkbenchDomainsBackend)
 	registerFilesHandlers(r, backend)
 	registerGitHandlers(r, backend)
 	registerConfigHandlers(r, backend)
+	if ga, ok := backend.(GitAdvancedBackend); ok {
+		registerGitAdvancedHandlers(r, ga)
+	}
+	if ca, ok := backend.(ConfigAdvancedBackend); ok {
+		registerConfigAdvancedHandlers(r, ca)
+	}
 }
 
 func registerFilesHandlers(r *Router, b FilesBackend) {

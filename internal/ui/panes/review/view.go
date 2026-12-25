@@ -91,7 +91,15 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	case tabGitChanges:
 		m.renderGitChangesBody(canvas, bodyRect, th, ctx)
 	case tabGitHistory:
-		m.renderGitHistoryBody(canvas, bodyRect, th, ctx)
+		if m.gitExt.commitInspect {
+			m.renderGitCommitInspectBody(canvas, bodyRect, th)
+		} else {
+			m.renderGitHistoryBody(canvas, bodyRect, th, ctx)
+		}
+	case tabGitPRs:
+		m.renderGitPRsBody(canvas, bodyRect, th, ctx)
+	case tabGitIssues:
+		m.renderGitIssuesBody(canvas, bodyRect, th, ctx)
 	default:
 		if len(m.files) == 0 {
 			m.renderEmptyState(canvas, bodyRect, th, "")
@@ -122,6 +130,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 			m.gitConfirm.Render(canvas, m.hits, th)
 		}
 	}
+	m.renderGitExtModals(canvas, th)
 }
 
 func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {

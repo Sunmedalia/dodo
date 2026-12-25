@@ -26,6 +26,11 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "open_scripts", Title: "Workspace Scripts & Ports", Category: "Ops", CategoryTone: kit.ToneSuccess, Shortcut: "^B B", Keywords: "scripts ports run makefile package"},
 		{ID: "open_diagnostics", Title: "Workbench & Daemon Diagnostics", Category: "Ops", CategoryTone: kit.ToneInfo, Shortcut: "^B D", Keywords: "health doctor diagnostics"},
 		{ID: "open_restore", Title: "Session Restore Report", Category: "Ops", CategoryTone: kit.ToneWarning, Keywords: "restore recovery snapshot"},
+		{ID: "switch_project", Title: "Switch Project (Multi-Project)", Category: "Workspace", CategoryTone: kit.ToneAccent, Shortcut: "^B E", Keywords: "project repo daemon switch"},
+		{ID: "open_worktrees", Title: "Worktrees & Ports Dashboard", Category: "Workspace", CategoryTone: kit.ToneSuccess, Keywords: "worktrees branches ports git"},
+		{ID: "open_todos", Title: "Workbench Todos & Attention", Category: "Ops", CategoryTone: kit.ToneWarning, Shortcut: "^B Y", Keywords: "todos attention approvals reviews tasks"},
+		{ID: "open_toasts", Title: "Notification History", Category: "Ops", CategoryTone: kit.ToneNeutral, Keywords: "toasts notifications alerts log"},
+		{ID: "toggle_zen", Title: "Toggle Zen Mode (Hide Chrome)", Category: "View", CategoryTone: kit.ToneAccent, Shortcut: "^B Z", Keywords: "zen focus distraction fullscreen"},
 		{ID: "toggle_zoom", Title: "Toggle Zoom Active Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B z", Keywords: "maximize fullscreen"},
 		{ID: "hide_pane", Title: "Hide Active Pane (Keep Running)", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B I", Keywords: "collapse background"},
 		{ID: "restore_hidden", Title: "Restore Hidden Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B R", Keywords: "unhide show collapsed"},
@@ -116,6 +121,16 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.openDiagnosticsModal()
 	case "open_restore":
 		return m.openRestoreModal()
+	case "switch_project":
+		return m.openProjectsModal()
+	case "open_worktrees":
+		return m.openWorktreesModal()
+	case "open_todos":
+		return m.openTodosModal()
+	case "open_toasts":
+		return m.openToastsModal()
+	case "toggle_zen":
+		return m.toggleZenMode()
 	case "toggle_zoom":
 		return m.toggleZoomFocused()
 	case "hide_pane":

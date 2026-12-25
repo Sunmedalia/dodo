@@ -14,6 +14,9 @@ import (
 )
 
 func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	if m.hasGitExtModal() {
+		return m.handleGitExtModalKey(ev, ctx)
+	}
 	if m.gitModal != gitModalNone {
 		return m.handleGitModalKey(ev, ctx)
 	}
@@ -30,12 +33,32 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			return m.switchWorkbenchTab(tabGitChanges, ctx)
 		case "3":
 			return m.switchWorkbenchTab(tabGitHistory, ctx)
+		case "4":
+			if m.gitAdv() != nil {
+				return m.switchWorkbenchTab(tabGitPRs, ctx)
+			}
+		case "5":
+			if m.gitAdv() != nil {
+				return m.switchWorkbenchTab(tabGitIssues, ctx)
+			}
 		}
 		if m.activeTab == tabGitChanges {
+			if cmd, ok := m.handleGitChangesExtKey(name, ctx); ok {
+				return cmd
+			}
 			return m.handleGitChangesKey(name, ctx)
 		}
 		if m.activeTab == tabGitHistory {
+			if cmd, ok := m.handleGitHistoryExtKey(name, ctx); ok {
+				return cmd
+			}
 			return m.handleGitHistoryKey(name, ctx)
+		}
+		if m.activeTab == tabGitPRs {
+			return m.handleGitPRsKey(name, ctx)
+		}
+		if m.activeTab == tabGitIssues {
+			return m.handleGitIssuesKey(name, ctx)
 		}
 	}
 

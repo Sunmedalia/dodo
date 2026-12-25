@@ -505,6 +505,12 @@ func (m *Model) renderEmptyState(c *render.Canvas, rect layout.Rect, th theme.Th
 		{"Ask anything · @path to attach files · /commands to control session", th.SecondaryStyle()},
 		{"^B v Split Terminal · ^B f Files · ^B g Diff Review · ^B : Palette", th.MutedStyle()},
 	}
+	if cliLine := formatDetectedCLILine(); cliLine != "" {
+		lines = append(lines, struct {
+			text  string
+			style tcell.Style
+		}{cliLine, th.MutedStyle()})
+	}
 
 	startY := rect.Y + max(0, (rect.H-len(lines))/2)
 	for i, ln := range lines {
