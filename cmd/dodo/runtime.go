@@ -117,12 +117,15 @@ func runStandalone(cfg config.Config, target, resumeID string) error {
 	return app.Run(context.Background())
 }
 
-func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (int, error) {
-	root, file, err := daemon.ResolveTarget(targetArg)
+func runWithDaemon(req cli.AttachLocalRequest) (int, error) {
+	root, file, err := daemon.ResolveTarget(req.TargetArg)
 	if err != nil {
 		return 1, err
 	}
 	build := cli.BuildInfo{Version: version, BuildID: buildID}
+	if req.ClientMode == cli.ClientModeStructured {
+		return runWithDaemonStructured(req.ConfigPath, root, req.NoSession, req.ResumeID, build)
+	}
 	var notice daemon.DetachPayload
 	var upgradeHint string
 	for attempt := 0; attempt < 2; attempt++ {
@@ -133,14 +136,14 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (
 		if attempt == 0 {
 			cli.RepairStartupHooks(root)
 		}
-		sock, existing, hint, err := cli.ProjectSocket(cfgPath, root, noSession, resumeID, false, build)
+		sock, existing, hint, err := cli.ProjectSocket(req.ConfigPath, root, req.NoSession, req.ResumeID, false, build)
 		if err != nil {
 			_ = devTty.Close()
 			return 1, err
 		}
 		upgradeHint = hint
 		var switched bool
-		notice, switched, err = attachProjects(cfgPath, sock, root, file, devTty)
+		notice, switched, err = attachProjects(req.ConfigPath, sock, root, file, devTty)
 		if err != nil && !switched && attempt == 0 && existing && daemon.IsRetryableAttachError(err) {
 			upgradeHint = ""
 			continue
@@ -159,37 +162,76 @@ func runWithDaemon(cfgPath, targetArg string, noSession bool, resumeID string) (
 	return 1, err
 }
 
+func runWithDaemonStructured(cfgPath, root string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
+	cli.RepairStartupHooks(root)
+	var upgradeHint string
+	for attempt := 0; attempt < 2; attempt++ {
+		sock, existing, hint, err := cli.ProjectSocket(cfgPath, root, noSession, resumeID, false, build)
+		if err != nil {
+			return 1, err
+		}
+		upgradeHint = hint
+		code, attachErr := runStructuredClient(sock, cfgPath, root)
+		if attachErr != nil && attempt == 0 && existing && daemon.IsRetryableAttachError(attachErr) {
+			upgradeHint = ""
+			continue
+		}
+		if upgradeHint != "" {
+			fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
+		}
+		return code, attachErr
+	}
+	return 1, errors.New("failed to attach structured client to daemon")
+}
+
+func runStructuredClient(sockPath, cfgPath, root string) (int, error) {
+	devTty, err := tcell.NewDevTty()
+	if err != nil {
+		return 1, err
+	}
+	inputTTY := tty.NewColorTty(tty.NewInputTty(devTty, os.Getenv("TERM")))
+	screen, err := tcell.NewTerminfoScreenFromTty(inputTTY)
+	if err != nil {
+		_ = devTty.Close()
+		return 1, err
+	}
+	if err := screen.Init(); err != nil {
+		_ = devTty.Close()
+		return 1, err
+	}
+	defer screen.Fini()
+	screen.EnableMouse(tcell.MouseButtonEvents)
+	screen.EnableFocus()
+	screen.EnablePaste()
+
+	themeName := clientapp.ThemeDark
+	if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:    cfgPath,
+		WorkspaceRoot: root,
+	}); cfgErr == nil {
+		if strings.EqualFold(strings.TrimSpace(cfg.Theme.Mode), "light") {
+			themeName = clientapp.ThemeLight
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cid := fmt.Sprintf("dodo-cli-%d", os.Getpid())
+	app := clientapp.New(clientapp.Options{
+		ClientID: cid,
+		Client:   client.NewRPCClient(sockPath, client.Options{ClientID: cid}),
+		Screen:   screen,
+		Theme:    themeName,
+	})
+	if err := app.Run(ctx); err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
 func attachMux(req cli.AttachMuxRequest) (int, error) {
 	if req.Structured {
-		devTty, err := tcell.NewDevTty()
-		if err != nil {
-			return 1, err
-		}
-		inputTTY := tty.NewInputTty(devTty, os.Getenv("TERM"))
-		screen, err := tcell.NewTerminfoScreenFromTty(inputTTY)
-		if err != nil {
-			_ = devTty.Close()
-			return 1, err
-		}
-		if err := screen.Init(); err != nil {
-			_ = devTty.Close()
-			return 1, err
-		}
-		defer screen.Fini()
-		screen.EnableMouse(tcell.MouseButtonEvents)
-		screen.EnablePaste()
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		cid := fmt.Sprintf("dodo-cli-%d", os.Getpid())
-		app := clientapp.New(clientapp.Options{
-			ClientID: cid,
-			Client:   client.NewRPCClient(req.SocketPath, client.Options{ClientID: cid}),
-			Screen:   screen,
-		})
-		if err := app.Run(ctx); err != nil {
-			return 1, err
-		}
-		return 0, nil
+		return runStructuredClient(req.SocketPath, req.ConfigPath, req.TargetDir)
 	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
@@ -217,21 +259,24 @@ func attachMux(req cli.AttachMuxRequest) (int, error) {
 	return notice.ExitCode, nil
 }
 
-func runRemoteAttach(endpoint, host, remoteDir string) (int, error) {
+func runRemoteAttach(req cli.AttachRemoteRequest) (int, error) {
+	if req.ClientMode == cli.ClientModeStructured {
+		return runStructuredClient(req.Endpoint, "", "")
+	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
 		return 1, fmt.Errorf("open terminal tty: %w", err)
 	}
-	detach, err := attach.AttachWithOptions(endpoint, "", "", devTty, attach.AttachOptions{})
+	detach, err := attach.AttachWithOptions(req.Endpoint, "", "", devTty, attach.AttachOptions{})
 	if err != nil {
 		return 1, err
 	}
 	switch detach.Reason {
 	case daemon.DetachBackground, daemon.DetachDisconnect:
-		if remoteDir != "" {
-			fmt.Fprintf(os.Stderr, "Detached from remote dodo on %s (%s). Reattach with: dodo --remote %s %s\n", host, remoteDir, host, remoteDir)
+		if req.RemoteDir != "" {
+			fmt.Fprintf(os.Stderr, "Detached from remote dodo on %s (%s). Reattach with: dodo --remote %s %s\n", req.Host, req.RemoteDir, req.Host, req.RemoteDir)
 		} else {
-			fmt.Fprintf(os.Stderr, "Detached from remote dodo on %s. Reattach with: dodo --remote %s\n", host, host)
+			fmt.Fprintf(os.Stderr, "Detached from remote dodo on %s. Reattach with: dodo --remote %s\n", req.Host, req.Host)
 		}
 	case daemon.DetachError:
 		if detach.Message != "" {

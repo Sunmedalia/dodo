@@ -178,7 +178,7 @@ func (a *App) SplitFocused(ctx context.Context, direction, kind string) (appport
 		a.switchFocusedPaneLocked(pane.UID)
 	}
 	a.view.ActiveView = ViewWorkbench
-	a.view.StatusNotice = fmt.Sprintf("Split %s (%s)", direction, pane.Kind)
+	a.setPersistentNoticeLocked(fmt.Sprintf("Split %s (%s)", direction, pane.Kind))
 	a.mu.Unlock()
 	_ = a.Refresh(ctx)
 	return pane, nil
@@ -200,7 +200,7 @@ func (a *App) CloseFocusedPane(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastErr = ""
-	a.view.StatusNotice = "Closed pane"
+	a.setPersistentNoticeLocked("Closed pane")
 	a.mu.Unlock()
 	return a.Refresh(ctx)
 }
@@ -220,9 +220,9 @@ func (a *App) ZoomFocusedPane(ctx context.Context) (appport.ZoomPaneResult, erro
 	a.mu.Lock()
 	a.lastErr = ""
 	if res.Zoomed {
-		a.view.StatusNotice = "Pane zoomed"
+		a.setPersistentNoticeLocked("Pane zoomed")
 	} else {
-		a.view.StatusNotice = "Pane unzoomed"
+		a.setPersistentNoticeLocked("Pane unzoomed")
 	}
 	a.mu.Unlock()
 	_ = a.Refresh(ctx)
@@ -259,7 +259,7 @@ func (a *App) BalanceFocusedLayout(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	a.view.StatusNotice = "Layout balanced"
+	a.setPersistentNoticeLocked("Layout balanced")
 	a.mu.Unlock()
 	return a.Refresh(ctx)
 }
@@ -286,7 +286,7 @@ func (a *App) NewTab(ctx context.Context, kind, title string) (appport.NewTabRes
 	if res.Pane.UID != "" {
 		a.switchFocusedPaneLocked(res.Pane.UID)
 	}
-	a.view.StatusNotice = fmt.Sprintf("Opened tab %s", res.Tab.Title)
+	a.setPersistentNoticeLocked(fmt.Sprintf("Opened tab %s", res.Tab.Title))
 	a.mu.Unlock()
 	_ = a.Refresh(ctx)
 	return res, nil
@@ -353,7 +353,7 @@ func (a *App) SwitchTab(ctx context.Context, tabSpec string) error {
 		a.switchFocusedPaneLocked(nextPaneUID)
 	}
 	a.lastErr = ""
-	a.view.StatusNotice = fmt.Sprintf("Switched to tab %s", chosen.Title)
+	a.setPersistentNoticeLocked(fmt.Sprintf("Switched to tab %s", chosen.Title))
 	a.mu.Unlock()
 	return a.RefreshFocused(ctx)
 }
@@ -380,7 +380,7 @@ func (a *App) CloseActiveTab(ctx context.Context) error {
 	a.lastErr = ""
 	a.view.FocusedTabID = 0
 	a.switchFocusedPaneLocked("")
-	a.view.StatusNotice = "Closed tab"
+	a.setPersistentNoticeLocked("Closed tab")
 	a.mu.Unlock()
 	return a.Refresh(ctx)
 }
@@ -400,7 +400,7 @@ func (a *App) CreateWorkspace(ctx context.Context, title string) (appport.Worksp
 	if ws.ActivePaneUID != "" {
 		a.switchFocusedPaneLocked(ws.ActivePaneUID)
 	}
-	a.view.StatusNotice = "Created workspace " + ws.Title
+	a.setPersistentNoticeLocked("Created workspace " + ws.Title)
 	a.mu.Unlock()
 	_ = a.Refresh(ctx)
 	return ws, nil
@@ -543,15 +543,20 @@ func wrapPromptLines(lines []string, width int) []string {
 	return out
 }
 
-func drawBox(scr tcell.Screen, r Rect, title string, focused bool) Rect {
+func drawBox(scr tcell.Screen, r Rect, title string, focused bool, th Theme) Rect {
 	if r.W < 2 || r.H < 2 {
 		return Rect{}
 	}
-	border := tcell.StyleDefault.Dim(true)
-	titleStyle := tcell.StyleDefault.Bold(true)
+	if th.Name == "" {
+		th = DarkTheme()
+	}
+	border := th.BorderInactive
+	titleStyle := th.TitleInactive
+	tl, tr, bl, br := "┌", "┐", "└", "┘"
 	if focused {
-		border = tcell.StyleDefault.Foreground(tcell.ColorAqua)
-		titleStyle = tcell.StyleDefault.Foreground(tcell.ColorAqua).Bold(true)
+		border = th.BorderActive
+		titleStyle = th.TitleActive
+		tl, tr, bl, br = "╭", "╮", "╰", "╯"
 	}
 	for x := r.X + 1; x < r.X+r.W-1; x++ {
 		scr.Put(x, r.Y, "─", border)
@@ -561,10 +566,10 @@ func drawBox(scr tcell.Screen, r Rect, title string, focused bool) Rect {
 		scr.Put(r.X, y, "│", border)
 		scr.Put(r.X+r.W-1, y, "│", border)
 	}
-	scr.Put(r.X, r.Y, "┌", border)
-	scr.Put(r.X+r.W-1, r.Y, "┐", border)
-	scr.Put(r.X, r.Y+r.H-1, "└", border)
-	scr.Put(r.X+r.W-1, r.Y+r.H-1, "┘", border)
+	scr.Put(r.X, r.Y, tl, border)
+	scr.Put(r.X+r.W-1, r.Y, tr, border)
+	scr.Put(r.X, r.Y+r.H-1, bl, border)
+	scr.Put(r.X+r.W-1, r.Y+r.H-1, br, border)
 	if title != "" && r.W > 4 {
 		drawClippedText(scr, r.X+2, r.Y, r.W-4, " "+title+" ", titleStyle)
 	}
@@ -574,46 +579,75 @@ func drawBox(scr tcell.Screen, r Rect, title string, focused bool) Rect {
 func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
 	a.mu.RLock()
 	ws := a.focusedWorkspaceLocked()
-	tab := a.activeTabLocked()
+	wsActivePaneID := 0
+	if ws != nil {
+		wsActivePaneID = ws.ActivePaneID
+	}
+	var (
+		hasTab       bool
+		tabLayout    *appport.LayoutNodeSpec
+		zoomedPaneID int
+	)
+	if tab := a.activeTabLocked(); tab != nil && tab.Layout != nil {
+		hasTab = true
+		tabLayout = tab.Layout
+		zoomedPaneID = tab.ZoomedPaneID
+	}
 	focusedUID := a.view.FocusedPaneUID
+	th := a.theme
 	a.mu.RUnlock()
+	if th.Name == "" {
+		th = DarkTheme()
+	}
 
-	if tab == nil || tab.Layout == nil {
+	if !hasTab || tabLayout == nil {
 		// Fallback to focused view when server snapshot carries no BSP tree.
 		a.drawSingleActiveView(body)
 		return nil
 	}
 
 	var rects []PaneRect
-	if tab.ZoomedPaneID > 0 {
+	if zoomedPaneID > 0 {
 		a.mu.RLock()
-		zp := a.paneByIDLocked(tab.ZoomedPaneID)
+		var zoomedPane appport.PaneInfo
+		hasZoomed := false
+		if zp := a.paneByIDLocked(zoomedPaneID); zp != nil {
+			zoomedPane = *zp
+			hasZoomed = true
+		}
 		a.mu.RUnlock()
-		if zp != nil {
-			rects = []PaneRect{{PaneID: zp.PaneID, PaneUID: zp.UID, Rect: body}}
+		if hasZoomed {
+			rects = []PaneRect{{PaneID: zoomedPane.PaneID, PaneUID: zoomedPane.UID, Rect: body}}
 		}
 	}
 	if len(rects) == 0 {
-		rects = ComputeBSP(tab.Layout, body)
+		rects = ComputeBSP(tabLayout, body)
 	}
 
 	for _, pr := range rects {
 		a.mu.RLock()
-		p := a.paneByUIDLocked(pr.PaneUID)
-		if p == nil && pr.PaneID > 0 {
-			p = a.paneByIDLocked(pr.PaneID)
+		var p appport.PaneInfo
+		found := false
+		if ptr := a.paneByUIDLocked(pr.PaneUID); ptr != nil {
+			p = *ptr
+			found = true
+		} else if pr.PaneID > 0 {
+			if ptr := a.paneByIDLocked(pr.PaneID); ptr != nil {
+				p = *ptr
+				found = true
+			}
 		}
 		a.mu.RUnlock()
-		if p == nil {
+		if !found {
 			continue
 		}
-		isFocused := p.UID == focusedUID || (focusedUID == "" && ws != nil && p.PaneID == ws.ActivePaneID)
+		isFocused := p.UID == focusedUID || (focusedUID == "" && wsActivePaneID > 0 && p.PaneID == wsActivePaneID)
 		zoomMark := ""
 		if p.Zoomed {
 			zoomMark = " [Z]"
 		}
 		title := fmt.Sprintf("%s (%s · %s)%s", p.Title, p.Kind, p.State, zoomMark)
-		inner := drawBox(a.screen, pr.Rect, title, isFocused)
+		inner := drawBox(a.screen, pr.Rect, title, isFocused, th)
 		if inner.W <= 0 || inner.H <= 0 {
 			continue
 		}
@@ -625,7 +659,7 @@ func (a *App) drawWorkbenchBSP(body Rect) []PaneRect {
 		case "terminal":
 			a.drawTerminalInRect(inner, p.UID, isFocused)
 		default:
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, fmt.Sprintf("Pane %s (%s)", p.Ref, p.Kind), tcell.StyleDefault)
+			drawClippedText(a.screen, inner.X, inner.Y, inner.W, fmt.Sprintf("Pane %s (%s)", p.Ref, p.Kind), th.Base)
 		}
 	}
 	return rects

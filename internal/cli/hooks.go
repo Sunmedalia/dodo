@@ -45,6 +45,29 @@ type DaemonServeOptions struct {
 	TargetArg      string
 }
 
+// Interactive client UI mode constants for `--client-mode` and `DODO_CLIENT_MODE`.
+const (
+	ClientModeLegacy     = "legacy"
+	ClientModeStructured = "structured"
+)
+
+// AttachLocalRequest carries parameters for interactive local daemon attach.
+type AttachLocalRequest struct {
+	ConfigPath string
+	TargetArg  string
+	NoSession  bool
+	ResumeID   string
+	ClientMode string
+}
+
+// AttachRemoteRequest carries parameters for interactive remote SSH attach.
+type AttachRemoteRequest struct {
+	Endpoint   string
+	Host       string
+	RemoteDir  string
+	ClientMode string
+}
+
 // AttachMuxRequest carries parameters for `dodo mux attach`.
 type AttachMuxRequest struct {
 	ConfigPath string
@@ -60,7 +83,7 @@ type AttachMuxRequest struct {
 type RuntimeHooks struct {
 	RunDaemonServer func(opts DaemonServeOptions) error
 	RunStandalone   func(cfg config.Config, target, resumeID string) error
-	AttachLocal     func(cfgPath, targetArg string, noSession bool, resumeID string) (int, error)
-	AttachRemote    func(endpoint, host, remoteDir string) (int, error)
+	AttachLocal     func(req AttachLocalRequest) (int, error)
+	AttachRemote    func(req AttachRemoteRequest) (int, error)
 	AttachMux       func(req AttachMuxRequest) (int, error)
 }

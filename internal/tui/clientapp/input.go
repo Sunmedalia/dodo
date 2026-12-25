@@ -2,7 +2,6 @@ package clientapp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
@@ -45,29 +44,6 @@ func (a *App) OpenRestoreReport(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// Keep the original target across background refreshes and list reordering.
-type promptBinding struct {
-	runID    string
-	gate     appport.GateSummary
-	treeHash string
-	lines    []string
-	scroll   int
-}
-
-func (a *App) openPrompt(action, title string, binding promptBinding) {
-	if a.screen != nil && len(binding.lines) > 0 {
-		w, _ := a.screen.Size()
-		binding.lines = wrapPromptLines(binding.lines, max(1, min(w-4, 72)-2))
-	}
-	a.mu.Lock()
-	a.prompt = binding
-	a.view.Overlay = OverlayPrompt
-	a.view.PromptAction = action
-	a.view.PromptTitle = title
-	a.view.PromptValue = ""
-	a.mu.Unlock()
-}
-
 func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	if ev == nil {
 		return false
@@ -77,6 +53,8 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	termFocus := a.view.TermFocusMode
 	activeView := a.view.ActiveView
 	draftEmpty := a.view.DraftText == ""
+	searchActive := a.search.Active
+	searchEditing := a.search.Editing
 	focusedPane := a.paneByUIDLocked(a.view.FocusedPaneUID)
 	focusedIsTerminal := focusedPane != nil && focusedPane.Kind == "terminal"
 	a.mu.RUnlock()
@@ -98,7 +76,13 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return false
 	}
 
-	// 3. Global Alt-modified BSP / tab shortcuts.
+	// 3. Incremental search input mode captures typing until Enter locks or Esc clears.
+	if searchEditing {
+		quit, _ := a.handleSearchEditKey(ev)
+		return quit
+	}
+
+	// 4. Global Alt-modified BSP / tab shortcuts.
 	if ev.Modifiers()&tcell.ModAlt != 0 && ev.Key() == tcell.KeyRune {
 		switch ev.Str() {
 		case "h":
@@ -146,13 +130,24 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		case "]":
 			_ = a.SwitchTab(ctx, "next")
 			return false
+		case "y", "Y":
+			_, _ = a.CopySelection()
+			return false
 		}
 	}
 
-	// 4. Global control keys.
+	// 5. Global control keys.
 	switch ev.Key() {
+	case tcell.KeyEscape:
+		if searchActive {
+			a.ClearSearch()
+		}
+		return false
 	case tcell.KeyCtrlC, tcell.KeyCtrlQ:
 		return true
+	case tcell.KeyCtrlF:
+		a.StartSearch()
+		return false
 	case tcell.KeyCtrlP:
 		a.mu.Lock()
 		a.view.Overlay = OverlayPalette
@@ -198,6 +193,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		a.draftInput.SyncFrom(a.view.DraftText)
 		if handled, changed := a.draftInput.HandleKey(ev, draftKeyName(ev)); handled {
 			if changed {
+				a.draftGen++
 				a.view.DraftText = a.draftInput.Value()
 			}
 			a.saveViewToFocusedPaneStateLocked()
@@ -213,7 +209,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		a.mu.Lock()
 		a.draftInput.SyncFrom(a.view.DraftText)
-		a.draftInput.Insert(str)
+		if a.draftInput.Insert(str) {
+			a.draftGen++
+		}
 		a.view.DraftText = a.draftInput.Value()
 		a.saveViewToFocusedPaneStateLocked()
 		a.mu.Unlock()
@@ -298,6 +296,62 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 	case "]":
 		a.cycleWorkspace(ctx, 1)
 		return true
+	}
+
+	a.mu.RLock()
+	searchLocked := a.search.Active && a.search.Locked && a.search.Query != ""
+	focusedPane := a.paneByUIDLocked(a.view.FocusedPaneUID)
+	focusedIsAgent := focusedPane == nil || focusedPane.Kind == "agent"
+	isAgentFocus := activeView == ViewAgent || (activeView == ViewWorkbench && focusedIsAgent)
+	hasPerms := len(a.agent.Permissions) > 0
+	a.mu.RUnlock()
+
+	// Do not intercept plain '/' or 'y' on Agent panes so users can freely type
+	// slash commands (/compact, /help) and prompts starting with 'y'. Agent panes
+	// expose search via Ctrl+F and copy via Alt+Y / command palette.
+	if !isAgentFocus && str == "/" {
+		if a.StartSearch() {
+			return true
+		}
+	}
+
+	if searchLocked {
+		switch str {
+		case "n":
+			a.NextSearchMatch()
+			return true
+		case "N":
+			a.PrevSearchMatch()
+			return true
+		case "y":
+			if !isAgentFocus {
+				_, _ = a.CopySelection()
+				return true
+			}
+		}
+	}
+
+	// Pending agent tool permissions remain actionable on the Agent pane when not searching.
+	if hasPerms && isAgentFocus {
+		switch str {
+		case "y":
+			_, _ = a.ResolveTopPermission(ctx, "allow_once")
+			return true
+		case "a":
+			_, _ = a.ResolveTopPermission(ctx, "allow_always")
+			return true
+		case "n":
+			_, _ = a.ResolveTopPermission(ctx, "reject")
+			return true
+		}
+	}
+
+	if str == "y" && !isAgentFocus {
+		switch activeView {
+		case ViewReview, ViewTerminal, ViewWorkbench:
+			_, _ = a.CopySelection()
+			return true
+		}
 	}
 
 	switch activeView {
@@ -397,20 +451,6 @@ func (a *App) handleShortcutRune(ctx context.Context, activeView ViewMode, str s
 			}
 		}
 	}
-
-	if len(a.AgentSnapshot().Permissions) > 0 {
-		switch str {
-		case "y":
-			_, _ = a.ResolveTopPermission(ctx, "allow_once")
-			return true
-		case "a":
-			_, _ = a.ResolveTopPermission(ctx, "allow_always")
-			return true
-		case "n":
-			_, _ = a.ResolveTopPermission(ctx, "reject")
-			return true
-		}
-	}
 	return false
 }
 
@@ -433,6 +473,33 @@ func (a *App) moveSelection(ctx context.Context, delta int) {
 		}
 		a.view.ScrollOffset = next
 		a.saveViewToFocusedPaneStateLocked()
+	case ViewTerminal:
+		term := a.terminal
+		if a.view.FocusedPaneUID != "" && a.terminals != nil {
+			if cached, ok := a.terminals[a.view.FocusedPaneUID]; ok {
+				term = cached
+			}
+		}
+		if n := len(term.Lines); n > 0 {
+			cur := a.view.TermSelectedLine
+			if cur < 0 || cur >= n {
+				cur = n - 1
+			} else {
+				cur = max(0, min(n-1, cur+delta))
+			}
+			a.view.TermSelectedLine = cur
+			bodyH := a.termBodyH
+			if bodyH <= 0 {
+				bodyH = 16
+			}
+			start := max(0, n-bodyH-a.view.TermScrollOffset)
+			if cur < start {
+				a.view.TermScrollOffset = max(0, n-bodyH-cur)
+			} else if cur >= start+bodyH {
+				a.view.TermScrollOffset = max(0, n-cur-1)
+			}
+			a.saveViewToFocusedPaneStateLocked()
+		}
 	case ViewInbox:
 		if n := len(a.inbox.Messages); n > 0 {
 			a.view.SelectedInboxIdx = max(0, min(n-1, a.view.SelectedInboxIdx+delta))
@@ -482,217 +549,6 @@ func (a *App) moveSelection(ctx context.Context, delta int) {
 	}
 }
 
-func (a *App) handleOverlayKey(ctx context.Context, overlay OverlayMode, ev *tcell.EventKey) {
-	if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlQ {
-		a.mu.Lock()
-		a.view.Overlay = OverlayNone
-		a.prompt = promptBinding{}
-		a.mu.Unlock()
-		return
-	}
-	switch overlay {
-	case OverlayPalette:
-		a.mu.Lock()
-		q := a.view.PaletteQuery
-		idx := a.view.PaletteIdx
-		a.mu.Unlock()
-		cmds := a.filteredPaletteCommands(q)
-		switch ev.Key() {
-		case tcell.KeyUp:
-			if idx > 0 {
-				idx--
-			}
-		case tcell.KeyDown:
-			if idx+1 < len(cmds) {
-				idx++
-			}
-		case tcell.KeyBackspace:
-			if len(q) > 0 {
-				rs := []rune(q)
-				q = string(rs[:len(rs)-1])
-				idx = 0
-			}
-		case tcell.KeyEnter:
-			a.mu.Lock()
-			a.view.Overlay = OverlayNone
-			a.mu.Unlock()
-			if idx >= 0 && idx < len(cmds) {
-				cmds[idx].Run(ctx)
-			}
-			return
-		case tcell.KeyRune:
-			q += ev.Str()
-			idx = 0
-		}
-		a.mu.Lock()
-		a.view.PaletteQuery = q
-		a.view.PaletteIdx = idx
-		a.mu.Unlock()
-	case OverlayPrompt:
-		switch ev.Key() {
-		case tcell.KeyUp, tcell.KeyDown, tcell.KeyPgUp, tcell.KeyPgDn:
-			step := 1
-			if ev.Key() == tcell.KeyPgUp || ev.Key() == tcell.KeyPgDn {
-				step = 8
-			}
-			if ev.Key() == tcell.KeyUp || ev.Key() == tcell.KeyPgUp {
-				step = -step
-			}
-			a.mu.Lock()
-			a.prompt.scroll = max(0, min(len(a.prompt.lines)-1, a.prompt.scroll+step))
-			a.mu.Unlock()
-		case tcell.KeyBackspace:
-			a.mu.Lock()
-			if len(a.view.PromptValue) > 0 {
-				rs := []rune(a.view.PromptValue)
-				a.view.PromptValue = string(rs[:len(rs)-1])
-			}
-			a.mu.Unlock()
-		case tcell.KeyEnter:
-			a.mu.Lock()
-			action := a.view.PromptAction
-			binding := a.prompt
-			a.prompt = promptBinding{}
-			val := strings.TrimSpace(a.view.PromptValue)
-			a.view.Overlay = OverlayNone
-			a.mu.Unlock()
-			a.executePromptAction(ctx, action, val, binding)
-		case tcell.KeyRune:
-			a.mu.Lock()
-			a.view.PromptValue += ev.Str()
-			a.mu.Unlock()
-		}
-	case OverlayRestore:
-		if ev.Key() == tcell.KeyRune && a.client.Restore != nil {
-			switch ev.Str() {
-			case "r":
-				st, err := a.client.Restore.RetryFailedRestore(ctx)
-				if err != nil {
-					a.setError(err)
-					return
-				}
-				a.mu.Lock()
-				a.lastErr = ""
-				a.restoreStatus = &st
-				a.view.StatusNotice = "Retried failed restore items"
-				a.mu.Unlock()
-			case "k":
-				res, err := a.client.Restore.DisposeSession(ctx, "keep")
-				if err != nil {
-					a.setError(err)
-					return
-				}
-				a.mu.Lock()
-				a.lastErr = ""
-				a.view.StatusNotice = res.Message
-				a.view.Overlay = OverlayNone
-				a.mu.Unlock()
-			case "b":
-				res, err := a.client.Restore.DisposeSession(ctx, "backup_and_clear")
-				if err != nil {
-					a.setError(err)
-					return
-				}
-				a.mu.Lock()
-				a.lastErr = ""
-				a.view.StatusNotice = res.Message
-				a.view.Overlay = OverlayNone
-				a.mu.Unlock()
-			}
-		}
-	}
-}
-
-func (a *App) executePromptAction(ctx context.Context, action, val string, binding promptBinding) {
-	switch action {
-	case "new_workspace":
-		if val != "" {
-			_, _ = a.CreateWorkspace(ctx, val)
-		}
-	case "create_run":
-		if val != "" {
-			_, _ = a.CreateRun(ctx, val)
-		}
-	case "create_task":
-		if val != "" {
-			_, _ = a.createTask(ctx, binding.runID, val, "", "dodo")
-		}
-	case "verify_run":
-		_, _ = a.verifyRun(ctx, binding.runID, val, val != "")
-	case "integrate_run":
-		if val == "yes" {
-			_, _ = a.integrateRun(ctx, binding.runID, binding.treeHash)
-		}
-	case "resolve_gate":
-		if val != "" {
-			_ = a.resolveGate(ctx, binding.gate, val)
-		}
-	case "rename_pane":
-		if val != "" {
-			_ = a.RenameFocusedPane(ctx, val)
-		}
-	case "rename_tab":
-		if val != "" {
-			_ = a.RenameActiveTab(ctx, val)
-		}
-	case "rename_workspace":
-		if val != "" {
-			_ = a.RenameFocusedWorkspace(ctx, val)
-		}
-	case "set_model":
-		if val != "" && a.client.Agent != nil {
-			prov, mod := "", val
-			if p, m, ok := strings.Cut(val, "/"); ok {
-				prov, mod = strings.TrimSpace(p), strings.TrimSpace(m)
-			}
-			a.mu.RLock()
-			target := a.view.FocusedPaneUID
-			a.mu.RUnlock()
-			if res, err := a.client.Agent.SetAgentModel(ctx, target, prov, mod); err != nil {
-				a.setError(err)
-			} else {
-				shown := res.Model
-				if shown == "" {
-					shown = val
-				}
-				a.setNotice("Model: " + shown)
-				_ = a.RefreshFocused(ctx)
-			}
-		}
-	case "resume_session":
-		if val != "" && a.client.Agent != nil {
-			a.mu.RLock()
-			target := a.view.FocusedPaneUID
-			a.mu.RUnlock()
-			if res, err := a.client.Agent.ResumeAgentSession(ctx, target, val); err != nil {
-				a.setError(err)
-			} else {
-				msg := res.Message
-				if msg == "" {
-					msg = "Resumed session " + val
-				}
-				a.setNotice(msg)
-				_ = a.RefreshFocused(ctx)
-			}
-		}
-	case "rewind_checkpoint":
-		_, _ = a.RewindFocused(ctx, val)
-	case "create_group":
-		if val != "" && a.client.Groups != nil {
-			if _, err := a.client.Groups.CreateGroup(ctx, appport.GroupCreateRequest{Name: val}); err != nil {
-				a.setError(err)
-			} else {
-				a.setNotice("Created group #" + val)
-				_ = a.RefreshGroups(ctx)
-			}
-		}
-	case "post_group":
-		if val != "" {
-			_ = a.PostSelectedGroupMessage(ctx, val)
-		}
-	}
-}
-
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
 	if ev == nil {
 		return false
@@ -733,116 +589,6 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
 	return false
 }
 
-func (a *App) drawOverlay(w, h int) {
-	a.mu.RLock()
-	overlay := a.view.Overlay
-	pQuery := a.view.PaletteQuery
-	pIdx := a.view.PaletteIdx
-	prTitle := a.view.PromptTitle
-	prVal := a.view.PromptValue
-	binding := a.prompt
-	diag := a.diagnostics
-	rest := a.restoreStatus
-	a.mu.RUnlock()
-
-	if overlay == OverlayNone || w < 20 || h < 8 {
-		return
-	}
-	bw := min(w-4, 72)
-	bh := min(h-4, 16)
-	box := Rect{X: (w - bw) / 2, Y: (h - bh) / 2, W: bw, H: bh}
-	for y := box.Y; y < box.Y+box.H; y++ {
-		for x := box.X; x < box.X+box.W; x++ {
-			a.screen.Put(x, y, " ", tcell.StyleDefault)
-		}
-	}
-	switch overlay {
-	case OverlayPalette:
-		inner := drawBox(a.screen, box, "Command Palette (Esc to close)", true)
-		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+pQuery, tcell.StyleDefault.Bold(true))
-		cmds := a.filteredPaletteCommands(pQuery)
-		maxRows := max(1, inner.H-1)
-		start := 0
-		if pIdx >= maxRows {
-			start = pIdx - maxRows + 1
-		}
-		if start > len(cmds) {
-			start = len(cmds)
-		}
-		for i := start; i < len(cmds) && i-start < maxRows; i++ {
-			c := cmds[i]
-			y := inner.Y + 1 + (i - start)
-			if y >= inner.Y+inner.H {
-				break
-			}
-			st := tcell.StyleDefault
-			mark := "  "
-			if i == pIdx {
-				mark = "▶ "
-				st = st.Bold(true).Foreground(tcell.ColorAqua)
-			}
-			drawClippedText(a.screen, inner.X, y, inner.W, mark+c.Label, st)
-		}
-	case OverlayPrompt:
-		inner := drawBox(a.screen, box, prTitle, true)
-		drawClippedText(a.screen, inner.X, inner.Y, inner.W, "> "+prVal, tcell.StyleDefault.Bold(true))
-		hint := "Enter: confirm · Esc: cancel"
-		if binding.treeHash != "" {
-			hint = "Type yes to integrate · Esc: cancel"
-		}
-		if len(binding.lines) > inner.H-2 {
-			hint += " · ↑/↓ scroll"
-		}
-		drawClippedText(a.screen, inner.X, inner.Y+1, inner.W, hint, tcell.StyleDefault.Dim(true))
-		for i, line := range binding.lines[binding.scroll:] {
-			if i >= inner.H-2 {
-				break
-			}
-			drawClippedText(a.screen, inner.X, inner.Y+2+i, inner.W, line, tcell.StyleDefault)
-		}
-	case OverlayDiagnostics:
-		inner := drawBox(a.screen, box, "Diagnostics Summary (Esc to close)", true)
-		if diag == nil {
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No diagnostics data", tcell.StyleDefault)
-			return
-		}
-		lines := []string{
-			fmt.Sprintf("Version: %s (%s) · Daemon: %s · Project: %s", diag.Version, diag.BuildID, diag.DaemonID, diag.ProjectName),
-			fmt.Sprintf("Workspaces: %d · EventSeq: %d · SeqGaps: %d · DaemonChanges: %d", diag.Workspaces, diag.Events.CurrentSeq, diag.Events.SeqGapCount, diag.Events.DaemonChangeCount),
-			fmt.Sprintf("Restore: ok=%d skipped=%d failed=%d pauseAutoSave=%v", diag.Session.RestoreSucceeded, diag.Session.RestoreSkipped, diag.Session.RestoreFailed, diag.Session.PauseAutoSave),
-			fmt.Sprintf("Inbox: total=%d unread=%d pendingRetries=%d", diag.Inbox.TotalMessages, diag.Inbox.UnreadCount, len(diag.Inbox.PendingScheduleRetries)),
-			fmt.Sprintf("Orchestration: activeRuns=%d pendingNotices=%v blockedTasks=%d", diag.Orchestration.ActiveRuns, diag.Orchestration.PendingNotices, len(diag.Orchestration.BlockedTasks)),
-		}
-		for i, ln := range lines {
-			if inner.Y+i >= inner.Y+inner.H {
-				break
-			}
-			drawClippedText(a.screen, inner.X, inner.Y+i, inner.W, ln, tcell.StyleDefault)
-		}
-	case OverlayRestore:
-		inner := drawBox(a.screen, box, "Session Restore Report (r:retry k:keep b:backup+clear Esc:close)", true)
-		if rest == nil {
-			drawClippedText(a.screen, inner.X, inner.Y, inner.W, "No restore report available", tcell.StyleDefault)
-			return
-		}
-		y := inner.Y
-		drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("Snapshot: %s (pauseAutoSave=%v)", rest.Path, rest.PauseAutoSave), tcell.StyleDefault.Bold(true))
-		y++
-		if rest.Report != nil {
-			drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("Succeeded=%d Skipped=%d Failed=%d NeedsVerifyWorkers=%d",
-				rest.Report.Succeeded, rest.Report.Skipped, rest.Report.Failed, rest.Report.NeedsVerifyWorkers), tcell.StyleDefault)
-			y++
-			for _, it := range rest.Report.Items {
-				if y >= inner.Y+inner.H {
-					break
-				}
-				drawClippedText(a.screen, inner.X, y, inner.W, fmt.Sprintf("[%s] %s · %s (%s)", it.Status, it.Category, it.Label, it.Detail), tcell.StyleDefault.Dim(true))
-				y++
-			}
-		}
-	}
-}
-
 func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
 	if ev == nil {
 		return
@@ -866,6 +612,7 @@ func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
 	a.mu.RLock()
 	overlay := a.view.Overlay
 	termFocus := a.view.TermFocusMode
+	searchEditing := a.search.Editing
 	a.mu.RUnlock()
 
 	switch {
@@ -882,10 +629,19 @@ func (a *App) handlePasteEvent(ctx context.Context, ev *tcell.EventPaste) {
 		// Ignore pastes while viewing read-only overlays.
 	case termFocus:
 		_ = a.SendTerminalPaste(ctx, text)
+	case searchEditing:
+		a.mu.Lock()
+		a.search.Query += strings.ReplaceAll(text, "\n", " ")
+		a.recomputeSearchLocked(false)
+		a.scrollToCurrentMatchLocked()
+		a.syncSearchToViewLocked()
+		a.mu.Unlock()
 	default:
 		a.mu.Lock()
 		a.draftInput.SyncFrom(a.view.DraftText)
-		a.draftInput.Insert(text)
+		if a.draftInput.Insert(text) {
+			a.draftGen++
+		}
 		a.view.DraftText = a.draftInput.Value()
 		a.saveViewToFocusedPaneStateLocked()
 		a.mu.Unlock()
