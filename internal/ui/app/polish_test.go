@@ -191,9 +191,13 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	if !m.sidebarFocused {
 		t.Fatal("expected ^B 0 to focus sidebar")
 	}
-	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Switch back to Spaces mode
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Agents -> Groups
+	if m.sidebarMode != sidebarModeGroups {
+		t.Fatalf("expected Tab in focused sidebar to switch Agents -> Groups mode")
+	}
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Groups -> Spaces
 	if m.sidebarMode != sidebarModeSpaces {
-		t.Fatalf("expected Tab in focused sidebar to toggle back to Spaces mode")
+		t.Fatalf("expected second Tab in focused sidebar to cycle back to Spaces mode")
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	if m.sidebarFocused {

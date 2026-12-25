@@ -35,6 +35,7 @@ const (
 	overlayJumpPane
 	overlayHiddenPanes
 	overlayAgentSwitcher
+	overlayOps
 )
 
 func (o overlayKind) String() string {
@@ -65,6 +66,8 @@ func (o overlayKind) String() string {
 		return "hidden_panes"
 	case overlayAgentSwitcher:
 		return "agent_switcher"
+	case overlayOps:
+		return "ops"
 	default:
 		return ""
 	}
@@ -211,6 +214,7 @@ type WorkbenchModel struct {
 	jumpPanePicker      *kit.FuzzyPicker
 	hiddenPanePicker    *kit.FuzzyPicker
 	agentSwitcher       *kit.FuzzyPicker
+	ops                 opsState
 
 	nowFn func() time.Time
 }
@@ -347,9 +351,9 @@ func (m *WorkbenchModel) ActiveOverlay() string { return m.overlay.String() }
 // PaneModel returns the cached pane.Model for uid, if instantiated.
 func (m *WorkbenchModel) PaneModel(uid string) pane.Model { return m.panes[uid] }
 
-// Init implements runtime.Model by fetching the initial workspace snapshot.
+// Init implements runtime.Model by fetching the initial workspace snapshot and live chrome metadata.
 func (m *WorkbenchModel) Init() runtime.Cmd {
-	return store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq())
+	return runtime.Batch(store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd())
 }
 
 // Subs implements runtime.Model by deriving on-demand daemon event and visible
@@ -398,6 +402,10 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 	if msg == nil {
 		return m, nil
 	}
+	if cmd, handled := m.handleOpsMsg(msg); handled {
+		return m, cmd
+	}
+
 	switch ev := msg.(type) {
 	case runtime.ResizeMsg:
 		if ev.Width > 0 {
@@ -551,13 +559,14 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	geoCmd := m.syncPaneGeometries(false)
 	bcastCmd := m.broadcastToVisiblePanes(msg)
 	openCmd := m.flushPendingOpenFile()
+	grpCmd := m.flushPendingGroupSelect()
 	var initFileCmd runtime.Cmd
 	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
 		target := m.pendingInitialFile
 		m.pendingInitialFile = ""
 		initFileCmd = m.openFileInFilesPane(target, 0)
 	}
-	return runtime.Batch(geoCmd, bcastCmd, openCmd, initFileCmd)
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, grpCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -567,6 +576,8 @@ func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime
 		if cmd := m.forwardToPaneUID(msg.Event.PaneUID, msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	} else if cmd := m.handleGlobalDomainEvent(msg); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	if needsRefresh {
 		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))

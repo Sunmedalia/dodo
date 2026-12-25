@@ -261,6 +261,14 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 				Interactive: true,
 			})
 		}
+		if m.ops.inboxUnread > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:inbox",
+				Text:        fmt.Sprintf("✉ %d", m.ops.inboxUnread),
+				Tone:        kit.ToneInfo,
+				Interactive: true,
+			})
+		}
 
 		activeToasts := m.toasts.Active(m.now())
 		if len(activeToasts) > 0 {

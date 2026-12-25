@@ -187,6 +187,12 @@ func defaultKeybindings() map[string]string {
 		"ctrl+b>shift+a": "agent_switcher",
 		"ctrl+b>shift+n": "jump_pane",
 		"ctrl+b>*":       "toggle_sync_input",
+		"ctrl+b>i":       "pane_inbox",
+		"ctrl+b>shift+m": "pane_group",
+		"ctrl+b>shift+c": "pane_config",
+		"ctrl+b>shift+o": "open_tasks",
+		"ctrl+b>shift+b": "open_scripts",
+		"ctrl+b>shift+d": "open_diagnostics",
 	}
 	return b
 }
@@ -307,6 +313,20 @@ func canonicalKeyAction(raw string) string {
 		return "quit_modal"
 	case "app.help":
 		return "show_help"
+	case "pane.inbox", "inbox.open":
+		return "pane_inbox"
+	case "pane.group", "group.open":
+		return "pane_group"
+	case "pane.config", "app.settings":
+		return "pane_config"
+	case "ops.tasks", "app.tasks":
+		return "open_tasks"
+	case "ops.scripts", "app.scripts":
+		return "open_scripts"
+	case "ops.diagnostics", "app.diagnostics":
+		return "open_diagnostics"
+	case "ops.restore", "app.restore":
+		return "open_restore"
 	case "app.theme":
 		return "cycle_theme"
 	default:

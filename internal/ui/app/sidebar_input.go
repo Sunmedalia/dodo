@@ -46,6 +46,8 @@ func (m *WorkbenchModel) handleSidebarClick(target render.HitTarget) runtime.Cmd
 			return store.ShowPaneCmd(m.opts.Client, row.PaneUID)
 		}
 		return m.focusPaneByUID(row.PaneUID)
+	case sidebarRowGroup:
+		return m.openGroupPaneWithID(row.GroupID)
 	}
 	return nil
 }
@@ -58,13 +60,19 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		m.sidebarFocused = false
 		return nil
 	case "tab", "shift+tab":
-		if m.sidebarMode == sidebarModeSpaces {
+		switch m.sidebarMode {
+		case sidebarModeSpaces:
 			m.sidebarMode = sidebarModeAgents
-		} else {
+		case sidebarModeAgents:
+			m.sidebarMode = sidebarModeGroups
+		default:
 			m.sidebarMode = sidebarModeSpaces
 		}
 		m.sidebarIdx = 0
 		m.sidebarScroll = 0
+		if m.sidebarMode == sidebarModeGroups {
+			return m.loadSidebarGroupsCmd()
+		}
 		return nil
 	case "j", "down":
 		if len(rows) > 0 && m.sidebarIdx < len(rows)-1 {
@@ -142,6 +150,10 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		return nil
 	case "n":
 		m.sidebarFocused = false
+		if m.sidebarMode == sidebarModeGroups {
+			m.openCreateGroupForm()
+			return nil
+		}
 		m.openNewWorkspaceForm(false)
 		return nil
 	case "t":

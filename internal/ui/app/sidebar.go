@@ -17,6 +17,7 @@ type sidebarModeKind uint8
 const (
 	sidebarModeSpaces sidebarModeKind = iota
 	sidebarModeAgents
+	sidebarModeGroups
 )
 
 type sidebarRowKind uint8
@@ -25,6 +26,7 @@ const (
 	sidebarRowWorkspace sidebarRowKind = iota
 	sidebarRowTab
 	sidebarRowPane
+	sidebarRowGroup
 )
 
 type sidebarRow struct {
@@ -47,6 +49,7 @@ type sidebarRow struct {
 	Zoomed      bool
 	Hidden      bool
 	IsWorktree  bool
+	GroupID     string
 }
 
 func (m *WorkbenchModel) isWorkspaceExpanded(wsID int) bool {
@@ -81,10 +84,32 @@ func (m *WorkbenchModel) workspaceVisiblePaneCount(wsID int) int {
 
 func (m *WorkbenchModel) buildSidebarRows() []sidebarRow {
 	rows := m.sidebarRows[:0]
-	if m.sidebarMode == sidebarModeAgents {
+	switch m.sidebarMode {
+	case sidebarModeAgents:
 		return m.buildAgentSidebarRows(rows)
+	case sidebarModeGroups:
+		return m.buildGroupSidebarRows(rows)
+	default:
+		return m.buildSpacesSidebarRows(rows)
 	}
-	return m.buildSpacesSidebarRows(rows)
+}
+
+func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
+	for _, g := range m.ops.sidebarGroups {
+		sub := fmt.Sprintf("%d·%dm", g.MemberCount, g.MsgCount)
+		if g.Topic != "" {
+			sub = g.Topic
+		}
+		rows = append(rows, sidebarRow{
+			Kind:     sidebarRowGroup,
+			ID:       "sidebar:group:" + g.ID,
+			Label:    "#" + g.Name,
+			Sublabel: sub,
+			GroupID:  g.ID,
+		})
+	}
+	m.sidebarRows = rows
+	return rows
 }
 
 func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow {
@@ -342,6 +367,8 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 		empty := "No workspaces"
 		if m.sidebarMode == sidebarModeAgents {
 			empty = "No active agents"
+		} else if m.sidebarMode == sidebarModeGroups {
+			empty = "No groups (+ to create)"
 		}
 		c.DrawTextEllipsis(rect.X+2, curY, max(1, contentW-3), empty, th.MutedStyle())
 	} else {
@@ -399,12 +426,22 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 		ZIndex:  6,
 	}, th)
 	if x < endX {
-		kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
+		x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 			ID:      "sidebar:mode:agents",
 			Label:   "Agents",
 			Tone:    kit.ToneNeutral,
 			Hovered: m.hoverHitID == "sidebar:mode:agents",
 			Active:  m.sidebarMode == sidebarModeAgents,
+			ZIndex:  6,
+		}, th)
+	}
+	if x < endX {
+		kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
+			ID:      "sidebar:mode:groups",
+			Label:   "Groups",
+			Tone:    kit.ToneNeutral,
+			Hovered: m.hoverHitID == "sidebar:mode:groups",
+			Active:  m.sidebarMode == sidebarModeGroups,
 			ZIndex:  6,
 		}, th)
 	}
@@ -537,6 +574,15 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 				lblSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 			}
 			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, lblSt)
+			x += lw
+			if row.Sublabel != "" && x+3 < rightX {
+				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			}
+		}
+
+	case sidebarRowGroup:
+		if x < rightX {
+			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt.Bold(true))
 			x += lw
 			if row.Sublabel != "" && x+3 < rightX {
 				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))

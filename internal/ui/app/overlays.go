@@ -38,7 +38,10 @@ func (m *WorkbenchModel) initOverlays() {
 		{ID: "terminal", Title: "Terminal Tab", Category: "TERM", CategoryTone: kit.ToneSuccess, Detail: "Interactive shell pane", Keywords: "shell sh"},
 		{ID: "agent", Title: "Agent Tab", Category: "AGENT", CategoryTone: kit.ToneAccent, Detail: "AI coding agent pane", Keywords: "ai chat"},
 		{ID: "files", Title: "Files Tab", Category: "FILES", CategoryTone: kit.ToneInfo, Detail: "Workspace file browser & preview", Keywords: "code tree"},
-		{ID: "diff", Title: "Diff Review Tab", Category: "DIFF", CategoryTone: kit.ToneWarning, Detail: "Pending file diff review queue", Keywords: "review git"},
+		{ID: "diff", Title: "Diff & Git Review Tab", Category: "DIFF", CategoryTone: kit.ToneWarning, Detail: "Pending reviews, Git changes & history", Keywords: "review git"},
+		{ID: "inbox", Title: "Inbox Tab", Category: "INBOX", CategoryTone: kit.ToneInfo, Detail: "Shared multi-agent inbox & notifications", Keywords: "messages handoff"},
+		{ID: "group", Title: "Group Chat Tab", Category: "GROUP", CategoryTone: kit.ToneAccent, Detail: "Multi-agent @mention group room", Keywords: "room discuss"},
+		{ID: "config", Title: "Settings Tab", Category: "CFG", CategoryTone: kit.ToneNeutral, Detail: "Workbench & agent configuration", Keywords: "config preferences theme"},
 	})
 
 	m.helpModal = kit.NewModal("workbench:help", "Keybindings (^B Prefix)")

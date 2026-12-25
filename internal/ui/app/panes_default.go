@@ -11,7 +11,10 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/agent"
+	"dodo/internal/ui/panes/config"
 	"dodo/internal/ui/panes/files"
+	"dodo/internal/ui/panes/group"
+	"dodo/internal/ui/panes/inbox"
 	"dodo/internal/ui/panes/review"
 	"dodo/internal/ui/panes/terminal"
 	"dodo/internal/ui/render"
@@ -33,9 +36,17 @@ func DefaultPaneFactory() pane.Factory {
 		case "terminal", "term", "shell":
 			return terminal.New(paneUID, workspaceID, client.Terminal, client.TerminalStream)
 		case "diff", "review":
-			return review.New(paneUID, workspaceID, client.Review)
+			pm := review.New(paneUID, workspaceID, client.Review)
+			pm.SetGitPort(client.Git)
+			return pm
 		case "files", "file", "code":
 			return files.New(paneUID, workspaceID, client.Files)
+		case "inbox":
+			return inbox.New(paneUID, workspaceID, client.Inbox)
+		case "group":
+			return group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
+		case "config", "settings":
+			return config.New(paneUID, workspaceID, client.Config)
 		default:
 			return NewFallbackPane(kind, paneUID, workspaceID)
 		}

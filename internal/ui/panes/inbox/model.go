@@ -1,0 +1,452 @@
+package inbox
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"dodo/internal/appport"
+	"dodo/internal/core/layout"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
+	"github.com/gdamore/tcell/v3"
+)
+
+const (
+	responsiveSplitMin = 72
+	defaultListLimit   = 200
+)
+
+var _ pane.Model = (*Model)(nil)
+
+type filterCategory uint8
+
+const (
+	catAll filterCategory = iota
+	catUnread
+	catPerm
+	catErr
+	catDone
+	catMsg
+)
+
+var filterCategories = []struct {
+	cat   filterCategory
+	label string
+}{
+	{catAll, "All"},
+	{catUnread, "Unread"},
+	{catPerm, "Perm"},
+	{catErr, "Err"},
+	{catDone, "Done"},
+	{catMsg, "Msg"},
+}
+
+type focusSide uint8
+
+const (
+	focusList focusSide = iota
+	focusDetail
+)
+
+type inboxLoadedMsg struct {
+	paneUID string
+	seq     uint64
+	res     appport.InboxListResult
+	err     error
+}
+
+type inboxDeliveryLoadedMsg struct {
+	paneUID string
+	msgID   uint64
+	res     appport.InboxDeliveryResult
+	err     error
+}
+
+type inboxActionDoneMsg struct {
+	paneUID string
+	op      string
+	summary string
+	err     error
+}
+
+// Model implements pane.Model for Dodo's shared multi-harness Inbox pane,
+// backed strictly by appport.InboxPort.
+type Model struct {
+	paneUID     string
+	workspaceID int
+	port        appport.InboxPort
+
+	initialized bool
+	loading     bool
+	hasLoaded   bool
+	loadSeq     uint64
+
+	allWorkspaces bool
+	category      filterCategory
+	searchQuery   string
+	searchEditing bool
+	searchInput   *kit.FormModal // unused; see simple search buffer below
+	searchRunes   []rune
+	searchCursor  int
+
+	messages []appport.InboxMessage
+	filtered []appport.InboxMessage
+	unread   int
+	total    int
+
+	deliveries map[uint64]*appport.InboxDeliveryRecord
+
+	list          *kit.VirtualList
+	detailScroll  int
+	focus         focusSide
+	narrowDetail  bool
+	hits          *render.HitMap
+	lastMouseBtns tcell.ButtonMask
+
+	composeModal *kit.FormModal
+	replyToID    uint64
+	confirmModal *kit.ConfirmModal
+
+	noticeText string
+	noticeTone kit.BadgeTone
+
+	lastWidth  int
+	lastHeight int
+	leftRect   layout.Rect
+	rightRect  layout.Rect
+}
+
+// New constructs an Inbox pane backed strictly by appport.InboxPort.
+func New(paneUID string, workspaceID int, port appport.InboxPort) *Model {
+	prefix := paneUID
+	if prefix == "" {
+		prefix = "inbox"
+	}
+	list := kit.NewVirtualList(prefix + ":list")
+	list.HitKind = render.HitSidebarItem
+	list.ShowScrollbar = true
+
+	return &Model{
+		paneUID:       paneUID,
+		workspaceID:   workspaceID,
+		port:          port,
+		allWorkspaces: true,
+		deliveries:    make(map[uint64]*appport.InboxDeliveryRecord),
+		list:          list,
+		hits:          render.NewHitMap(),
+	}
+}
+
+// Init triggers the initial asynchronous inbox fetch.
+func (m *Model) Init() runtime.Cmd {
+	if m == nil {
+		return nil
+	}
+	m.initialized = true
+	return m.refreshCmd()
+}
+
+// Kind returns "inbox".
+func (m *Model) Kind() string { return "inbox" }
+
+// PaneUID returns this pane's unique identifier.
+func (m *Model) PaneUID() string {
+	if m == nil {
+		return ""
+	}
+	return m.paneUID
+}
+
+// Title returns the pane title.
+func (m *Model) Title() string { return "Inbox" }
+
+// Badge returns a compact unread count badge when unread messages exist.
+func (m *Model) Badge() string {
+	if m == nil || m.unread <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d unread", m.unread)
+}
+
+// UnreadCount returns the latest known unread inbox message count.
+func (m *Model) UnreadCount() int {
+	if m == nil {
+		return 0
+	}
+	return m.unread
+}
+
+// AcceptsRawKeys reports whether an inline search bar or modal captures raw keys.
+func (m *Model) AcceptsRawKeys() bool {
+	if m == nil {
+		return false
+	}
+	return m.searchEditing || m.composeModal != nil || m.confirmModal != nil
+}
+
+// FooterHints returns concise key hints for the StatusBar.
+func (m *Model) FooterHints() []pane.Hint {
+	if m == nil {
+		return nil
+	}
+	if m.searchEditing {
+		return []pane.Hint{
+			{Key: "Enter", Label: "Apply"},
+			{Key: "Esc", Label: "Clear"},
+		}
+	}
+	if m.composeModal != nil {
+		return []pane.Hint{
+			{Key: "Tab", Label: "Field"},
+			{Key: "Ctrl+S", Label: "Send"},
+			{Key: "Esc", Label: "Cancel"},
+		}
+	}
+	return []pane.Hint{
+		{Key: "1-6", Label: "Filter"},
+		{Key: "/", Label: "Search"},
+		{Key: "r/n", Label: "Reply/New"},
+		{Key: "a/A", Label: "Read/All"},
+		{Key: "o", Label: "Jump"},
+		{Key: "d/C", Label: "Del/Clear"},
+	}
+}
+
+// Update handles MVU messages and returns async commands.
+func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
+	if m == nil {
+		return nil
+	}
+	if ctx.Width > 0 {
+		m.lastWidth = ctx.Width
+	}
+	if ctx.Height > 0 {
+		m.lastHeight = ctx.Height
+	}
+
+	var initCmd runtime.Cmd
+	if ctx.WorkspaceID > 0 && ctx.WorkspaceID != m.workspaceID {
+		m.workspaceID = ctx.WorkspaceID
+		if !m.allWorkspaces {
+			m.initialized = true
+			initCmd = m.refreshCmd()
+		}
+	} else if !m.initialized {
+		m.initialized = true
+		initCmd = m.refreshCmd()
+	}
+
+	var cmd runtime.Cmd
+	switch ev := msg.(type) {
+	case inboxLoadedMsg:
+		if ev.paneUID == m.paneUID {
+			cmd = m.handleLoaded(ev, ctx)
+		}
+	case inboxDeliveryLoadedMsg:
+		if ev.paneUID == m.paneUID && ev.err == nil && ev.res.Delivery != nil {
+			d := *ev.res.Delivery
+			m.deliveries[ev.msgID] = &d
+		}
+	case inboxActionDoneMsg:
+		if ev.paneUID == m.paneUID {
+			cmd = m.handleActionDone(ev, ctx)
+		}
+	case store.EventEnvelopeMsg:
+		if ev.Event.NeedsResync() || strings.HasPrefix(ev.Event.Type, "inbox.") {
+			cmd = m.refreshCmd()
+		}
+	case pane.FocusActionMsg:
+		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
+			switch strings.ToLower(strings.TrimSpace(ev.Action)) {
+			case "search":
+				m.enterSearch()
+			case "compose":
+				m.openComposeModal(nil)
+			}
+		}
+	case runtime.KeyMsg:
+		if ev.EventKey != nil {
+			cmd = m.handleKey(ev.EventKey, ctx)
+		}
+	case runtime.PasteMsg:
+		if m.composeModal != nil {
+			m.composeModal.HandlePaste(ev.Text)
+		} else if m.searchEditing {
+			m.insertSearchText(ev.Text)
+		}
+	case runtime.MouseMsg:
+		if ev.EventMouse != nil {
+			cmd = m.handleMouse(ev.EventMouse, ctx)
+		}
+	case runtime.ResizeMsg:
+		if ev.Width > 0 {
+			m.lastWidth = ev.Width
+		}
+		if ev.Height > 0 {
+			m.lastHeight = ev.Height
+		}
+	}
+	return runtime.Batch(initCmd, cmd)
+}
+
+func (m *Model) isNarrow(width int) bool {
+	if width <= 0 {
+		width = m.lastWidth
+	}
+	return width > 0 && width < responsiveSplitMin
+}
+
+func (m *Model) selectedMessage() (appport.InboxMessage, bool) {
+	if m.list == nil {
+		return appport.InboxMessage{}, false
+	}
+	idx := m.list.Selection
+	if idx < 0 || idx >= len(m.filtered) {
+		return appport.InboxMessage{}, false
+	}
+	return m.filtered[idx], true
+}
+
+func (m *Model) handleLoaded(msg inboxLoadedMsg, ctx pane.Context) runtime.Cmd {
+	if msg.seq != 0 && msg.seq < m.loadSeq {
+		return nil
+	}
+	m.loading = false
+	m.hasLoaded = true
+	if msg.err != nil {
+		m.setNotice(kit.ToneError, "Inbox load failed: "+msg.err.Error(), ctx)
+		return nil
+	}
+	prevID := uint64(0)
+	if cur, ok := m.selectedMessage(); ok {
+		prevID = cur.ID
+	}
+	m.messages = append([]appport.InboxMessage(nil), msg.res.Messages...)
+	m.unread = msg.res.Unread
+	m.total = msg.res.Total
+	m.rebuildFiltered(prevID)
+	if cur, ok := m.selectedMessage(); ok {
+		return m.fetchDeliveryCmd(cur.ID, cur.Code)
+	}
+	return nil
+}
+
+func (m *Model) handleActionDone(msg inboxActionDoneMsg, ctx pane.Context) runtime.Cmd {
+	if msg.err != nil {
+		m.setNotice(kit.ToneError, fmt.Sprintf("Inbox %s failed: %v", msg.op, msg.err), ctx)
+		return nil
+	}
+	if msg.summary != "" {
+		m.setNotice(kit.ToneSuccess, msg.summary, ctx)
+	}
+	return m.refreshCmd()
+}
+
+func (m *Model) rebuildFiltered(preserveID uint64) {
+	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
+	out := make([]appport.InboxMessage, 0, len(m.messages))
+	for _, msg := range m.messages {
+		if !matchesCategory(msg, m.category) {
+			continue
+		}
+		if q != "" && !matchesQuery(msg, q) {
+			continue
+		}
+		out = append(out, msg)
+	}
+	m.filtered = out
+	m.list.SetCount(len(out))
+	if len(out) == 0 {
+		m.detailScroll = 0
+		return
+	}
+	nextIdx := m.list.Selection
+	if preserveID != 0 {
+		for i, msg := range out {
+			if msg.ID == preserveID {
+				nextIdx = i
+				break
+			}
+		}
+	}
+	if nextIdx < 0 {
+		nextIdx = 0
+	}
+	if nextIdx >= len(out) {
+		nextIdx = len(out) - 1
+	}
+	m.list.Select(nextIdx)
+}
+
+func isUnreadMessage(msg appport.InboxMessage) bool {
+	return len(msg.ReadBy) == 0
+}
+
+func matchesCategory(msg appport.InboxMessage, cat filterCategory) bool {
+	kind := strings.ToLower(strings.TrimSpace(msg.Kind))
+	ev := strings.ToLower(strings.TrimSpace(msg.Event))
+	switch cat {
+	case catAll:
+		return true
+	case catUnread:
+		return isUnreadMessage(msg)
+	case catPerm:
+		return strings.Contains(kind, "perm") || strings.Contains(kind, "approval") || strings.Contains(ev, "perm")
+	case catErr:
+		return strings.Contains(kind, "err") || strings.Contains(kind, "fail") || strings.Contains(ev, "error")
+	case catDone:
+		return strings.Contains(kind, "done") || strings.Contains(kind, "complete") || strings.Contains(ev, "done") || strings.Contains(ev, "finished")
+	case catMsg:
+		return kind == "" || kind == "msg" || kind == "message" || kind == "handoff" || kind == "note" || kind == "schedule"
+	default:
+		return true
+	}
+}
+
+func matchesQuery(msg appport.InboxMessage, q string) bool {
+	return strings.Contains(strings.ToLower(msg.Title), q) ||
+		strings.Contains(strings.ToLower(msg.Body), q) ||
+		strings.Contains(strings.ToLower(msg.From), q) ||
+		strings.Contains(strings.ToLower(msg.To), q) ||
+		strings.Contains(strings.ToLower(msg.Code), q) ||
+		strings.Contains(strings.ToLower(msg.Kind), q) ||
+		strings.Contains(strings.ToLower(msg.Event), q)
+}
+
+func (m *Model) setNotice(tone kit.BadgeTone, text string, ctx pane.Context) {
+	m.noticeTone = tone
+	m.noticeText = text
+	if ctx.Notify != nil && text != "" {
+		kind := "info"
+		switch tone {
+		case kit.ToneSuccess:
+			kind = "success"
+		case kit.ToneWarning:
+			kind = "warning"
+		case kit.ToneError:
+			kind = "error"
+		}
+		ctx.Notify(kind, text)
+	}
+}
+
+func formatAge(ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	d := time.Since(ts)
+	if d < time.Minute {
+		return "now"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}

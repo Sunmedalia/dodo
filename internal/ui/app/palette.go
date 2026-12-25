@@ -16,7 +16,16 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "pane_agent", Title: "Focus or Split Agent Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B a", Keywords: "new agent ai"},
 		{ID: "pane_terminal", Title: "Focus or Split Terminal Pane", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B t", Keywords: "new terminal shell"},
 		{ID: "pane_files", Title: "Focus or Split Files Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B f", Keywords: "new files tree viewer"},
-		{ID: "pane_diff", Title: "Focus or Split Diff Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
+		{ID: "pane_diff", Title: "Focus or Split Diff & Git Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
+		{ID: "pane_inbox", Title: "Focus or Split Inbox Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B i", Keywords: "messages handoff inbox"},
+		{ID: "pane_group", Title: "Focus or Split Group Chat Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
+		{ID: "pane_config", Title: "Focus or Split Settings / Config Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
+		{ID: "inbox_send", Title: "Send Inbox Message", Category: "Inbox", CategoryTone: kit.ToneInfo, Keywords: "inbox notify handoff"},
+		{ID: "new_group", Title: "Create New Group Channel", Category: "Group", CategoryTone: kit.ToneAccent, Keywords: "group room create"},
+		{ID: "open_tasks", Title: "Orchestration Runs & Tasks", Category: "Ops", CategoryTone: kit.ToneAccent, Shortcut: "^B O", Keywords: "runs tasks workers gates verify"},
+		{ID: "open_scripts", Title: "Workspace Scripts & Ports", Category: "Ops", CategoryTone: kit.ToneSuccess, Shortcut: "^B B", Keywords: "scripts ports run makefile package"},
+		{ID: "open_diagnostics", Title: "Workbench & Daemon Diagnostics", Category: "Ops", CategoryTone: kit.ToneInfo, Shortcut: "^B D", Keywords: "health doctor diagnostics"},
+		{ID: "open_restore", Title: "Session Restore Report", Category: "Ops", CategoryTone: kit.ToneWarning, Keywords: "restore recovery snapshot"},
 		{ID: "toggle_zoom", Title: "Toggle Zoom Active Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B z", Keywords: "maximize fullscreen"},
 		{ID: "hide_pane", Title: "Hide Active Pane (Keep Running)", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B I", Keywords: "collapse background"},
 		{ID: "restore_hidden", Title: "Restore Hidden Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B R", Keywords: "unhide show collapsed"},
@@ -87,6 +96,26 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.focusOrSplitKind("files")
 	case "pane_diff":
 		return m.focusOrSplitKind("diff")
+	case "pane_inbox":
+		return m.focusOrSplitKind("inbox")
+	case "pane_group":
+		return m.focusOrSplitKind("group")
+	case "pane_config":
+		return m.focusOrSplitKind("config")
+	case "inbox_send":
+		m.openInboxQuickSend()
+		return nil
+	case "new_group":
+		m.openCreateGroupForm()
+		return nil
+	case "open_tasks":
+		return m.openTasksModal()
+	case "open_scripts":
+		return m.openScriptsModal()
+	case "open_diagnostics":
+		return m.openDiagnosticsModal()
+	case "open_restore":
+		return m.openRestoreModal()
 	case "toggle_zoom":
 		return m.toggleZoomFocused()
 	case "hide_pane":

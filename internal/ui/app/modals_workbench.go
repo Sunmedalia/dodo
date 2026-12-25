@@ -25,6 +25,7 @@ func (m *WorkbenchModel) initWorkbenchModals() {
 	m.hiddenPanePicker.Placeholder = "Choose hidden pane to restore…"
 	m.agentSwitcher = kit.NewFuzzyPicker("workbench:agentswitcher", "Switch Agent")
 	m.agentSwitcher.Placeholder = "Filter native & external CLI agents…"
+	m.initOpsModal()
 }
 
 func (m *WorkbenchModel) openPromptRenamePane(paneUID, initialTitle string) {
@@ -46,6 +47,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayKey(ev *tcell.EventKey) runtime.C
 		return m.handleHiddenPaneAction(m.hiddenPanePicker.HandleKey(ev))
 	case overlayAgentSwitcher:
 		return m.handleAgentSwitcherAction(m.agentSwitcher.HandleKey(ev))
+	case overlayOps:
+		return m.handleOpsKey(ev)
 	}
 	return nil
 }
@@ -64,6 +67,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayMouse(ev *tcell.EventMouse) runti
 		return m.handleHiddenPaneAction(m.hiddenPanePicker.HandleMouse(ev, m.hits))
 	case overlayAgentSwitcher:
 		return m.handleAgentSwitcherAction(m.agentSwitcher.HandleMouse(ev, m.hits))
+	case overlayOps:
+		return m.handleOpsMouse(ev)
 	}
 	return nil
 }
@@ -101,6 +106,8 @@ func (m *WorkbenchModel) renderWorkbenchOverlay(c *render.Canvas, hm *render.Hit
 		m.hiddenPanePicker.RenderModal(c, hm, m.theme)
 	case overlayAgentSwitcher:
 		m.agentSwitcher.RenderModal(c, hm, m.theme)
+	case overlayOps:
+		m.renderOpsModal(c, hm)
 	}
 }
 
@@ -186,6 +193,7 @@ const (
 	confirmClosePane
 	confirmCloseTab
 	confirmCloseWorkspace
+	confirmUntrustedScript
 )
 
 type confirmPayload struct {
@@ -204,6 +212,8 @@ const (
 	formNone formActionKind = iota
 	formNewWorkspace
 	formRunPopupCmd
+	formInboxSend
+	formNewGroup
 )
 
 // --- Busy-Close & Workspace Confirmations ---
@@ -328,6 +338,17 @@ func (m *WorkbenchModel) executeConfirmResult(res kit.ConfirmResult) runtime.Cmd
 	case confirmCloseWorkspace:
 		removeWT := res.OptionID == "close_remove_wt"
 		return store.KillWorkspaceCmd(m.opts.Client, payload.wsRef, removeWT)
+	case confirmUntrustedScript:
+		if res.OptionID == "run" {
+			return m.runScriptCmd(appport.RunScriptRequest{
+				Workspace:         payload.wsRef,
+				Name:              payload.tabRef,
+				Popup:             payload.isWorktree,
+				InPane:            !payload.isWorktree,
+				Restart:           payload.wsRoot == "true",
+				AllowUntrustedRun: true,
+			})
+		}
 	}
 	return nil
 }
@@ -410,6 +431,39 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 			Title:     title,
 			WidthPct:  84,
 			HeightPct: 78,
+		})
+
+	case formInboxSend:
+		body := strings.TrimSpace(res.Values["body"])
+		if body == "" {
+			return nil
+		}
+		wsID := 0
+		if ws := m.store.ActiveWorkspace(); ws != nil {
+			wsID = ws.ID
+		}
+		return m.sendInboxQuickCmd(appport.InboxSendRequest{
+			SenderPane:  m.store.FocusedPaneUID,
+			WorkspaceID: wsID,
+			To:          strings.TrimSpace(res.Values["to"]),
+			Kind:        strings.TrimSpace(res.Values["kind"]),
+			Title:       strings.TrimSpace(res.Values["title"]),
+			Body:        body,
+		})
+
+	case formNewGroup:
+		name := strings.TrimSpace(res.Values["name"])
+		if name == "" {
+			return nil
+		}
+		wsID := 0
+		if ws := m.store.ActiveWorkspace(); ws != nil {
+			wsID = ws.ID
+		}
+		return m.createGroupQuickCmd(appport.GroupCreateRequest{
+			Name:        name,
+			Topic:       strings.TrimSpace(res.Values["topic"]),
+			WorkspaceID: wsID,
 		})
 	}
 	return nil

@@ -46,12 +46,21 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	curY := bounds.Y
 	remH := bounds.H
 
+	// Optional Git workbench tab bar when GitPort is wired.
+	if m.gitPort != nil && remH >= 4 {
+		m.renderGitWorkbenchTabs(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
+		curY++
+		remH--
+	}
+
 	// Row 0: compact header toolbar + subtle hairline when height permits.
-	m.renderHeader(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
-	curY++
-	remH--
-	if remH <= 0 {
-		return
+	if m.activeTab == tabReview {
+		m.renderHeader(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
+		curY++
+		remH--
+		if remH <= 0 {
+			return
+		}
 	}
 	if remH >= 4 {
 		canvas.DrawHLine(bounds.X, curY, bounds.W, '─', th.RuleStyle())
@@ -74,31 +83,45 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 
 	bodyRect := layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: remH}
-	if len(m.files) == 0 {
-		m.renderEmptyState(canvas, bodyRect, th, "")
-		return
-	}
-
 	m.diffView.HasHover = ctx.HasHover
 	m.diffView.HoverX = ctx.HoverX
 	m.diffView.HoverY = ctx.HoverY
 
-	if m.isQueueVisible(bodyRect.W) {
-		queueW := clampInt(bodyRect.W*28/100, 24, 36)
-		if queueW > bodyRect.W-16 {
-			queueW = max(16, bodyRect.W/3)
-		}
-		queueRect := layout.Rect{X: bodyRect.X, Y: bodyRect.Y, W: queueW, H: bodyRect.H}
-		divX := bodyRect.X + queueW
-		diffRect := layout.Rect{X: divX + 1, Y: bodyRect.Y, W: bodyRect.W - queueW - 1, H: bodyRect.H}
+	switch m.activeTab {
+	case tabGitChanges:
+		m.renderGitChangesBody(canvas, bodyRect, th, ctx)
+	case tabGitHistory:
+		m.renderGitHistoryBody(canvas, bodyRect, th, ctx)
+	default:
+		if len(m.files) == 0 {
+			m.renderEmptyState(canvas, bodyRect, th, "")
+		} else if m.isQueueVisible(bodyRect.W) {
+			queueW := clampInt(bodyRect.W*28/100, 24, 36)
+			if queueW > bodyRect.W-16 {
+				queueW = max(16, bodyRect.W/3)
+			}
+			queueRect := layout.Rect{X: bodyRect.X, Y: bodyRect.Y, W: queueW, H: bodyRect.H}
+			divX := bodyRect.X + queueW
+			diffRect := layout.Rect{X: divX + 1, Y: bodyRect.Y, W: bodyRect.W - queueW - 1, H: bodyRect.H}
 
-		m.renderFileQueue(canvas, queueRect, th, ctx)
-		canvas.DrawVLine(divX, bodyRect.Y, bodyRect.H, '│', th.DividerStyle(false))
-		m.renderDiffBody(canvas, diffRect, th)
-		return
+			m.renderFileQueue(canvas, queueRect, th, ctx)
+			canvas.DrawVLine(divX, bodyRect.Y, bodyRect.H, '│', th.DividerStyle(false))
+			m.renderDiffBody(canvas, diffRect, th)
+		} else {
+			m.renderDiffBody(canvas, bodyRect, th)
+		}
 	}
 
-	m.renderDiffBody(canvas, bodyRect, th)
+	switch m.gitModal {
+	case gitModalCommit, gitModalNewBranch, gitModalRenameBranch:
+		if m.gitForm != nil {
+			m.gitForm.Render(canvas, m.hits, th)
+		}
+	case gitModalDiscard, gitModalDeleteBranch:
+		if m.gitConfirm != nil {
+			m.gitConfirm.Render(canvas, m.hits, th)
+		}
+	}
 }
 
 func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {

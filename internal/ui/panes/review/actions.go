@@ -14,9 +14,29 @@ import (
 )
 
 func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	if m.gitModal != gitModalNone {
+		return m.handleGitModalKey(ev, ctx)
+	}
 	name := kit.NormalizeKey(ev)
 	if m.searchEditing {
 		return m.handleSearchInputKey(ev, name)
+	}
+
+	if m.gitPort != nil {
+		switch name {
+		case "1":
+			return m.switchWorkbenchTab(tabReview, ctx)
+		case "2":
+			return m.switchWorkbenchTab(tabGitChanges, ctx)
+		case "3":
+			return m.switchWorkbenchTab(tabGitHistory, ctx)
+		}
+		if m.activeTab == tabGitChanges {
+			return m.handleGitChangesKey(name, ctx)
+		}
+		if m.activeTab == tabGitHistory {
+			return m.handleGitHistoryKey(name, ctx)
+		}
 	}
 
 	switch name {
@@ -158,6 +178,23 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return m.decideFileCmd("reject", ctx)
 	case "u":
 		return m.decideHunkCmd("undo_accept", ctx)
+	case "s":
+		if m.gitPort != nil {
+			if f, ok := m.SelectedFile(); ok {
+				rel := displayPath(f)
+				op := "stage"
+				if gs, ok := m.gitFileStatusFor(rel); ok && gs.Staged && !gs.Changed {
+					op = "unstage"
+				}
+				return m.gitStageCmd(m.effectiveWorkspaceID(ctx), op, rel)
+			}
+		}
+		return nil
+	case "c":
+		if m.gitPort != nil {
+			m.openCommitModal()
+		}
+		return nil
 	case "e":
 		return m.expandContextCmd(ctx)
 	case "ctrl+r":
@@ -222,6 +259,9 @@ func (m *Model) handleSearchInputKey(ev *tcell.EventKey, name string) runtime.Cm
 }
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
+	if m.gitModal != gitModalNone {
+		return m.handleGitModalMouse(ev, ctx)
+	}
 	w := ctx.Width
 	if w <= 0 {
 		w = m.lastWidth
@@ -231,6 +271,12 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	m.lastMouseBtns = btns
 	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
 	isWheel := btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0
+
+	if m.gitPort != nil {
+		if cmd, handled := m.handleGitTabMouse(ev, primaryPressed, isWheel, ctx); handled {
+			return cmd
+		}
+	}
 
 	if m.isQueueVisible(w) {
 		if isWheel || primaryPressed {

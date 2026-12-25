@@ -74,6 +74,21 @@ type Model struct {
 	paneUID     string
 	workspaceID int
 	port        appport.ReviewPort
+	gitPort     appport.GitPort
+
+	activeTab            workbenchTab
+	gitStatus            appport.GitStatusResult
+	gitLog               appport.GitLogResult
+	gitBranches          appport.GitBranchesResult
+	gitDiffStaged        bool
+	historyFocusBranches bool
+	gitFileList          *kit.VirtualList
+	gitLogList           *kit.VirtualList
+	gitBranchList        *kit.VirtualList
+	gitModal             gitModalKind
+	gitModalTarget       string
+	gitForm              *kit.FormModal
+	gitConfirm           *kit.ConfirmModal
 
 	initialized bool
 	loading     bool
@@ -126,14 +141,29 @@ func New(paneUID string, workspaceID int, review appport.ReviewPort) *Model {
 	diffView.ShowScrollbar = true
 	diffView.ShowHunkActions = true
 
+	gitFileList := kit.NewVirtualList(idPrefix + ":git_files")
+	gitFileList.HitKind = render.HitSidebarItem
+	gitFileList.ShowScrollbar = true
+
+	gitLogList := kit.NewVirtualList(idPrefix + ":git_log")
+	gitLogList.HitKind = render.HitSidebarItem
+	gitLogList.ShowScrollbar = true
+
+	gitBranchList := kit.NewVirtualList(idPrefix + ":git_branches")
+	gitBranchList.HitKind = render.HitSidebarItem
+	gitBranchList.ShowScrollbar = true
+
 	return &Model{
-		paneUID:     paneUID,
-		workspaceID: workspaceID,
-		port:        review,
-		expanded:    make(map[string]expandedHunk),
-		fileList:    fileList,
-		diffView:    diffView,
-		hits:        render.NewHitMap(),
+		paneUID:       paneUID,
+		workspaceID:   workspaceID,
+		port:          review,
+		expanded:      make(map[string]expandedHunk),
+		fileList:      fileList,
+		diffView:      diffView,
+		gitFileList:   gitFileList,
+		gitLogList:    gitLogList,
+		gitBranchList: gitBranchList,
+		hits:          render.NewHitMap(),
 	}
 }
 
@@ -143,7 +173,7 @@ func (m *Model) Init() runtime.Cmd {
 		return nil
 	}
 	m.initialized = true
-	return m.refreshCmd(m.workspaceID)
+	return runtime.Batch(m.refreshCmd(m.workspaceID), m.gitStatusCmd(m.workspaceID))
 }
 
 // Kind returns the canonical pane kind ("diff").
@@ -181,7 +211,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	return m.searchEditing
+	return m.searchEditing || m.gitModal != gitModalNone
 }
 
 // FooterHints returns contextual key hints for the workbench status bar.
@@ -264,10 +294,15 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.workspaceID = ctx.WorkspaceID
 		m.resetWorkspaceState()
 		m.initialized = true
-		initCmd = m.refreshCmd(m.workspaceID)
+		initCmd = runtime.Batch(m.refreshCmd(m.workspaceID), m.gitStatusCmd(m.workspaceID))
 	} else if !m.initialized {
 		m.initialized = true
-		initCmd = m.refreshCmd(m.effectiveWorkspaceID(ctx))
+		wsID := m.effectiveWorkspaceID(ctx)
+		initCmd = runtime.Batch(m.refreshCmd(wsID), m.gitStatusCmd(wsID))
+	}
+
+	if gitCmd, handled := m.handleGitMsg(msg, ctx); handled {
+		return runtime.Batch(initCmd, gitCmd)
 	}
 
 	var cmd runtime.Cmd
@@ -297,7 +332,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			cmd = m.handleKey(ev.EventKey, ctx)
 		}
 	case runtime.PasteMsg:
-		if m.searchEditing && m.searchInput.Insert(ev.Text) {
+		if m.gitModal != gitModalNone && m.gitForm != nil {
+			m.gitForm.HandlePaste(ev.Text)
+		} else if m.searchEditing && m.searchInput.Insert(ev.Text) {
 			m.applySearch(m.searchInput.Value())
 		}
 	case runtime.MouseMsg:
@@ -345,8 +382,9 @@ func (m *Model) handleEventEnvelope(ev appport.EventEnvelope, ctx pane.Context) 
 	}
 	if ev.NeedsResync() ||
 		strings.HasPrefix(ev.Type, "review.") ||
-		strings.HasPrefix(ev.Type, "file.") {
-		return m.refreshCmd(wsID)
+		strings.HasPrefix(ev.Type, "file.") ||
+		strings.HasPrefix(ev.Type, "git.") {
+		return runtime.Batch(m.refreshCmd(wsID), m.gitStatusCmd(wsID))
 	}
 	return nil
 }

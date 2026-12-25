@@ -15,6 +15,7 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/files"
+	"dodo/internal/ui/panes/group"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 )
@@ -59,7 +60,7 @@ func wrapPaneCmd(uid string, cmd runtime.Cmd) runtime.Cmd {
 			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg, pane.InsertTextMsg,
 			store.WorkspaceSnapshotMsg, store.EventEnvelopeMsg, store.TerminalFrameMsg,
 			store.AgentStreamMsg, store.ReconnectStateMsg, store.ActionResultMsg,
-			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg:
+			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg, group.SelectGroupMsg:
 			return msg
 		default:
 			return paneCmdMsg{paneUID: uid, inner: msg}
@@ -190,6 +191,14 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 			if cmd := m.closePaneDirect(paneUID); cmd != nil {
 				appendCmd(cmd)
 			}
+		}
+		ctx.FocusPane = func(target string) {
+			if cmd := m.focusPaneByTarget(target); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.ApplyTheme = func(name string) {
+			m.applyThemeLive(name)
 		}
 	}
 	return ctx

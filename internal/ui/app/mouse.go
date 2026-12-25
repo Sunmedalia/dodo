@@ -484,6 +484,8 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 		m.openHelpModal()
 	case "status:reviews":
 		return m.focusOrSplitKind("diff")
+	case "status:inbox":
+		return m.focusOrSplitKind("inbox")
 	case "status:approvals":
 		m.openAgentsDropdown(true, ax, ay)
 	case "status:running":
@@ -539,7 +541,16 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.sidebarMode = sidebarModeAgents
 		m.sidebarIdx = 0
 		m.sidebarScroll = 0
+	case id == "sidebar:mode:groups":
+		m.sidebarMode = sidebarModeGroups
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+		return m.loadSidebarGroupsCmd()
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
+		if m.sidebarMode == sidebarModeGroups {
+			m.openCreateGroupForm()
+			return nil
+		}
 		m.openNewWorkspaceForm(false)
 	case strings.HasPrefix(id, "sidebar:toggle:"):
 		m.toggleWorkspaceExpanded(target.Index)

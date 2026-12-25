@@ -62,6 +62,12 @@ type Context struct {
 	// ClosePane optionally asks the workbench shell to close this pane (e.g.
 	// when dismissing an exited terminal pane with Esc/q).
 	ClosePane func()
+	// FocusPane optionally asks the workbench shell to focus another pane by
+	// UID or ref (e.g. from Inbox sender jump or Group member jump).
+	FocusPane func(target string)
+	// ApplyTheme optionally asks the workbench shell to preview/apply a named
+	// theme live across the workbench (e.g. from the Config/Settings pane).
+	ApplyTheme func(name string)
 }
 
 // InsertTextMsg asks a pane (such as an Agent composer) to insert text into

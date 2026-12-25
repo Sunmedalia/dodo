@@ -442,7 +442,17 @@ func (fakeTerminalPort) SendTerminalKeys(context.Context, appport.TerminalSendRe
 type fakeDiagnosticsPort struct{ appport.DiagnosticsPort }
 type fakeRestorePort struct{ appport.SessionRestorePort }
 type fakeInboxPort struct{ appport.InboxPort }
+
+func (fakeInboxPort) ListInbox(context.Context, appport.InboxListRequest) (appport.InboxListResult, error) {
+	return appport.InboxListResult{}, nil
+}
+
 type fakeGroupPort struct{ appport.GroupPort }
+
+func (fakeGroupPort) ListGroups(context.Context, bool) (appport.GroupListResult, error) {
+	return appport.GroupListResult{}, nil
+}
+
 type fakeGroupMemberPort struct{ appport.GroupMemberPort }
 type fakeScriptsPort struct{ appport.ScriptsPort }
 type fakeFilesPort struct{ appport.FilesPort }
@@ -466,6 +476,21 @@ func (fakeGitPort) GitBranches(context.Context, appport.GitTargetRequest) (apppo
 	}, nil
 }
 func (fakeGitPort) GitBranchAction(context.Context, appport.GitBranchActionRequest) (appport.GitActionResult, error) {
+	return appport.GitActionResult{OK: true}, nil
+}
+func (fakeGitPort) GitStatus(context.Context, appport.GitTargetRequest) (appport.GitStatusResult, error) {
+	return appport.GitStatusResult{WorkspaceID: 1, Branch: "feat/u2"}, nil
+}
+func (fakeGitPort) GitDiff(context.Context, appport.GitDiffRequest) (appport.GitDiffResult, error) {
+	return appport.GitDiffResult{}, nil
+}
+func (fakeGitPort) GitLog(context.Context, appport.GitLogRequest) (appport.GitLogResult, error) {
+	return appport.GitLogResult{}, nil
+}
+func (fakeGitPort) GitStage(context.Context, appport.GitStageRequest) (appport.GitActionResult, error) {
+	return appport.GitActionResult{OK: true}, nil
+}
+func (fakeGitPort) GitCommit(context.Context, appport.GitCommitRequest) (appport.GitActionResult, error) {
 	return appport.GitActionResult{OK: true}, nil
 }
 
