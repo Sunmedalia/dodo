@@ -95,6 +95,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		case "y", "Y":
 			_, _ = a.CopySelection()
 			return false
+		case "q", "Q":
+			a.RequestDetach()
+			return true
 		}
 	}
 
@@ -106,6 +109,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		return false
 	case tcell.KeyCtrlC, tcell.KeyCtrlQ:
+		a.RequestDetach()
 		return true
 	case tcell.KeyCtrlF:
 		a.search.Start()
@@ -535,6 +539,17 @@ func executePromptAction(ctx context.Context, a *App, action, val string, bindin
 				Alias:           alias,
 				AutoSuffixAlias: true,
 			})
+		}
+	case "shutdown_daemon":
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "yes", "y":
+			_ = a.ShutdownDaemon(ctx, false)
+		case "force", "f":
+			_ = a.ShutdownDaemon(ctx, true)
+		default:
+			a.mu.Lock()
+			a.status.setToast(&a.view, "Shutdown cancelled (type 'yes' or 'force' to stop daemon; Ctrl+Q detaches)")
+			a.mu.Unlock()
 		}
 	}
 }

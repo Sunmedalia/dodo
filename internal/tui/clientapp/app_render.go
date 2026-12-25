@@ -150,6 +150,14 @@ func wireAppCollaborators(a *App, opts Options, th Theme) {
 		toggleTheme:       func() { a.ToggleTheme() },
 		openDiagnostics:   a.OpenDiagnostics,
 		openRestoreReport: a.OpenRestoreReport,
+		requestDetach:     a.RequestDetach,
+		reconnectNow: func(ctx context.Context) {
+			if err := a.ResyncPreservingLocalState(ctx); err != nil {
+				cb.err(err)
+			} else {
+				cb.notice("Reconnected")
+			}
+		},
 	}))
 
 	a.overlay = newOverlayController(opts.Client.Diagnostics, opts.Client.Restore, a.palette, cb, func(ctx context.Context, action, val string, binding promptBinding) {
@@ -159,8 +167,10 @@ func wireAppCollaborators(a *App, opts Options, th Theme) {
 
 func buildReconnectHooks(a *App) reconnectHooks {
 	return reconnectHooks{
-		screen:    a.screen,
-		viewState: a.ViewState,
+		screen:        a.screen,
+		quitCh:        a.quitCh,
+		setExitReason: a.setExitReasonIfUnset,
+		viewState:     a.ViewState,
 		paneInfo: func(uid string) (appport.PaneInfo, bool) {
 			a.mu.RLock()
 			defer a.mu.RUnlock()
@@ -345,7 +355,7 @@ func (a *App) Draw() {
 			focusedKind = p.Kind
 		}
 		hints := contextualFooterHints(view, searchSt, focusedKind, a.agent.HasPermissions())
-		drawFooterBar(a.screen, w, h, hints, toast, lastErr, searchSt, th)
+		drawFooterBar(a.screen, w, h, hints, toast, lastErr, searchSt, view.ModeLabel, conn, th)
 	}
 
 	a.overlay.Draw(a.screen, w, h, th)

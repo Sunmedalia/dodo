@@ -32,6 +32,8 @@ const (
 type ConnectionStatus struct {
 	State        ConnectionState
 	RetryAttempt int
+	MaxAttempts  int
+	NextRetryIn  time.Duration
 	LastError    string
 }
 
@@ -114,27 +116,50 @@ func drawConnectionBanner(scr tcell.Screen, y, w int, cs ConnectionStatus, th Th
 	switch cs.State {
 	case ConnReconnecting:
 		fillRow(scr, y, w, th.ConnBannerWarn)
-		prefix := fmt.Sprintf(" Reconnecting to daemon (attempt #%d)...", max(1, cs.RetryAttempt))
+		attemptLbl := fmt.Sprintf("#%d", max(1, cs.RetryAttempt))
+		if cs.MaxAttempts > 0 {
+			attemptLbl = fmt.Sprintf("#%d/%d", max(1, cs.RetryAttempt), cs.MaxAttempts)
+		}
+		prefix := fmt.Sprintf(" Reconnecting to daemon (attempt %s", attemptLbl)
+		if cs.NextRetryIn > 0 {
+			prefix += ", retry in " + formatRetryDelay(cs.NextRetryIn)
+		}
+		prefix += ")..."
+		suffix := " · Ctrl+R:retry · Ctrl+Q:detach"
 		msg := prefix
 		if cs.LastError != "" {
-			avail := w - uniseg.StringWidth(prefix) - 1
+			avail := w - uniseg.StringWidth(prefix) - uniseg.StringWidth(suffix) - 2
 			if avail >= 4 {
 				msg += " " + truncateDisplayWidth(cs.LastError, avail)
+			} else if alt := w - uniseg.StringWidth(prefix) - 1; alt >= 4 {
+				msg += " " + truncateDisplayWidth(cs.LastError, alt)
+				suffix = ""
 			}
+		}
+		if suffix != "" && uniseg.StringWidth(msg)+uniseg.StringWidth(suffix) <= w {
+			msg += suffix
 		}
 		drawClippedText(scr, 0, y, w, msg, th.ConnBannerWarn)
 	case ConnDisconnected:
 		fillRow(scr, y, w, th.ConnBannerError)
 		prefix := " Disconnected from daemon"
-		suffix := " · Ctrl+R:retry"
+		if cs.RetryAttempt > 0 {
+			prefix = fmt.Sprintf(" Disconnected from daemon after %d attempt(s)", cs.RetryAttempt)
+		}
+		suffix := " · Ctrl+R:retry · Ctrl+Q:detach"
 		msg := prefix
 		if cs.LastError != "" {
 			avail := w - uniseg.StringWidth(prefix) - uniseg.StringWidth(suffix) - 2
 			if avail >= 4 {
 				msg += ": " + truncateDisplayWidth(cs.LastError, avail)
+			} else if alt := w - uniseg.StringWidth(prefix) - 2; alt >= 4 {
+				msg += ": " + truncateDisplayWidth(cs.LastError, alt)
+				suffix = ""
 			}
 		}
-		msg += suffix
+		if suffix != "" && uniseg.StringWidth(msg)+uniseg.StringWidth(suffix) <= w {
+			msg += suffix
+		}
 		drawClippedText(scr, 0, y, w, msg, th.ConnBannerError)
 	default:
 		drawClippedText(scr, 0, y, w, strings.Repeat("─", w), th.Divider)
@@ -143,6 +168,8 @@ func drawConnectionBanner(scr tcell.Screen, y, w int, cs ConnectionStatus, th Th
 
 type reconnectHooks struct {
 	screen              tcell.Screen
+	quitCh              <-chan struct{}
+	setExitReason       func(ExitReason)
 	viewState           func() LocalViewState
 	paneInfo            func(uid string) (appport.PaneInfo, bool)
 	isTerminalExited    func(uid string) bool
@@ -180,6 +207,7 @@ type reconnectController struct {
 	maxAttempts  int
 	state        ConnectionState
 	retryAttempt int
+	nextRetryIn  time.Duration
 	lastError    string
 	listSeq      atomic.Uint64
 	focusSeq     atomic.Uint64
@@ -206,15 +234,22 @@ func (r *reconnectController) Status() ConnectionStatus {
 	return ConnectionStatus{
 		State:        st,
 		RetryAttempt: r.retryAttempt,
+		MaxAttempts:  r.maxAttempts,
+		NextRetryIn:  r.nextRetryIn,
 		LastError:    r.lastError,
 	}
 }
 
 // SetStatus updates the live daemon connection state.
 func (r *reconnectController) SetStatus(state ConnectionState, attempt int, lastErr string) {
+	r.setStatusWithRetry(state, attempt, 0, lastErr)
+}
+
+func (r *reconnectController) setStatusWithRetry(state ConnectionState, attempt int, nextRetry time.Duration, lastErr string) {
 	r.mu.Lock()
 	r.state = state
 	r.retryAttempt = attempt
+	r.nextRetryIn = nextRetry
 	r.lastError = lastErr
 	r.mu.Unlock()
 }
@@ -225,6 +260,7 @@ func (r *reconnectController) MarkConnectedIfInitial() {
 	if r.state == "" || r.state == ConnDisconnected {
 		r.state = ConnConnected
 		r.retryAttempt = 0
+		r.nextRetryIn = 0
 		r.lastError = ""
 	}
 	r.mu.Unlock()
@@ -236,7 +272,7 @@ func (r *reconnectController) MarkRefreshError(err error) {
 		return
 	}
 	r.mu.Lock()
-	r.lastError = err.Error()
+	r.lastError = formatReconnectError(err)
 	if r.state == ConnConnected && isTransientRPCError(err) {
 		r.state = ConnReconnecting
 	}
@@ -269,8 +305,11 @@ func (r *reconnectController) RunEventLoop(ctx context.Context, h reconnectHooks
 	h.startResizeWorker(runCtx)
 
 	if err := h.refresh(runCtx); err != nil {
-		r.SetStatus(ConnDisconnected, 0, err.Error())
-		return err
+		r.SetStatus(ConnDisconnected, 0, formatReconnectError(err))
+		if h.setExitReason != nil {
+			h.setExitReason(ExitConnectionError)
+		}
+		return fmt.Errorf("connect to dodo daemon: %w", err)
 	}
 	h.draw()
 
@@ -415,29 +454,28 @@ func (r *reconnectController) RunEventLoop(ctx context.Context, h reconnectHooks
 		stopFollow()
 		resetFollowBackoff()
 
-		errMsg := ""
-		if err != nil {
-			errMsg = err.Error()
-		}
+		errMsg := formatReconnectError(err)
 		if err != nil && !isTransientRPCError(err) {
 			needReconnect = false
 			stopTimer(&reconnectTimer, &reconnectCh)
-			r.SetStatus(ConnDisconnected, backoff.attempt, errMsg)
+			r.setStatusWithRetry(ConnDisconnected, backoff.attempt, 0, errMsg)
+			h.setPersistentNotice("Disconnected (non-retryable error) · Ctrl+R:retry · Ctrl+Q:detach")
 			h.setError(errMsg)
 			return
 		}
 		if r.maxAttempts > 0 && backoff.attempt >= r.maxAttempts {
 			needReconnect = false
 			stopTimer(&reconnectTimer, &reconnectCh)
-			r.SetStatus(ConnDisconnected, backoff.attempt, errMsg)
+			r.setStatusWithRetry(ConnDisconnected, backoff.attempt, 0, errMsg)
+			h.setPersistentNotice(fmt.Sprintf("Disconnected after %d attempt(s) · Ctrl+R:retry · Ctrl+Q:detach", backoff.attempt))
 			h.setError(errMsg)
 			return
 		}
 
 		needReconnect = true
 		delay, attempt := backoff.Next()
-		r.SetStatus(ConnReconnecting, attempt, errMsg)
-		h.setPersistentNotice(fmt.Sprintf("Reconnecting (attempt #%d)...", attempt))
+		r.setStatusWithRetry(ConnReconnecting, attempt, delay, errMsg)
+		h.setPersistentNotice(fmt.Sprintf("Reconnecting (attempt #%d, retry in %s) · Ctrl+R:retry · Ctrl+Q:detach", attempt, formatRetryDelay(delay)))
 		if errMsg != "" {
 			h.setError(errMsg)
 		}
@@ -506,6 +544,11 @@ func (r *reconnectController) RunEventLoop(ctx context.Context, h reconnectHooks
 	for {
 		select {
 		case <-runCtx.Done():
+			if h.setExitReason != nil {
+				h.setExitReason(ExitSignal)
+			}
+			return nil
+		case <-h.quitCh:
 			return nil
 		case <-toastWake:
 			armToastTimer()
@@ -567,6 +610,9 @@ func (r *reconnectController) RunEventLoop(ctx context.Context, h reconnectHooks
 			}
 		case ev, ok := <-h.screen.EventQ():
 			if !ok {
+				if h.setExitReason != nil {
+					h.setExitReason(ExitScreenClosed)
+				}
 				return nil
 			}
 			switch e := ev.(type) {
@@ -599,6 +645,13 @@ func (r *reconnectController) RunEventLoop(ctx context.Context, h reconnectHooks
 				}
 				if quit := h.handleKey(runCtx, e); quit {
 					return nil
+				}
+				if h.quitCh != nil {
+					select {
+					case <-h.quitCh:
+						return nil
+					default:
+					}
 				}
 				if !needReconnect {
 					if cs := r.Status(); cs.State == ConnReconnecting {

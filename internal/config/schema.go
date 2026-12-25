@@ -148,6 +148,7 @@ func BuildJSONSchema() map[string]any {
 			"sessionRestore":             map[string]any{"type": "string", "enum": []string{"auto", "prompt", "off"}, "default": "prompt", "description": "Workbench session resurrection policy on daemon startup"},
 			"windowSizePolicy":           map[string]any{"type": "string", "enum": []string{"smallest", "latest"}, "default": "smallest", "description": "Viewport sizing policy when multiple clients attach"},
 			"multiClientMode":            map[string]any{"type": "string", "enum": []string{"mirror", "independent"}, "default": "mirror", "description": "Multi-client view synchronization mode"},
+			"clientMode":                 propFromMeta("clientMode", nil),
 			"extraPaths":                 propFromMeta("extraPaths", map[string]any{"items": map[string]any{"type": "string"}}),
 			"tools":                      propFromMeta("tools", map[string]any{"additionalProperties": map[string]any{"type": "string"}}),
 			"secretBackend":              propFromMeta("secretBackend", nil),

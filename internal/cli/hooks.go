@@ -45,10 +45,11 @@ type DaemonServeOptions struct {
 	TargetArg      string
 }
 
-// Interactive client UI mode constants for `--client-mode` and `DODO_CLIENT_MODE`.
+// Interactive client UI mode constants for `--client-mode`, `DODO_CLIENT_MODE`,
+// and config `clientMode`.
 const (
-	ClientModeLegacy     = "legacy"
-	ClientModeStructured = "structured"
+	ClientModeLegacy     = config.ClientModeLegacy
+	ClientModeStructured = config.ClientModeStructured
 )
 
 // AttachLocalRequest carries parameters for interactive local daemon attach.

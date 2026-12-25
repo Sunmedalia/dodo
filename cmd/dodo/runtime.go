@@ -5,24 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	externalbackend "dodo/internal/agentbackend/external"
 	nativebackend "dodo/internal/agentbackend/native"
 	"dodo/internal/cli"
-	"dodo/internal/client"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/terminal"
 	"dodo/internal/tui"
 	"dodo/internal/tui/attach"
-	"dodo/internal/tui/clientapp"
 	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
 )
@@ -162,94 +158,20 @@ func runWithDaemon(req cli.AttachLocalRequest) (int, error) {
 	return 1, err
 }
 
-func runWithDaemonStructured(cfgPath, root string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
-	cli.RepairStartupHooks(root)
-	return runWithDaemonStructuredWith(cfgPath, root, noSession, resumeID, build, cli.ProjectSocketWithOptions, runStructuredClient)
-}
-
-func runWithDaemonStructuredWith(
-	cfgPath, root string,
-	noSession bool,
-	resumeID string,
-	build cli.BuildInfo,
-	resolveSocket func(cfgPath, targetDir string, opts cli.ProjectSocketOptions) (string, bool, string, error),
-	runClient func(sockPath, cfgPath, root string) (int, error),
-) (int, error) {
-	var upgradeHint string
-	opts := cli.ProjectSocketOptions{
-		NoSession: noSession,
-		ResumeID:  resumeID,
-		Exact:     false,
-		NoTUI:     true,
-		Build:     build,
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		sock, existing, hint, err := resolveSocket(cfgPath, root, opts)
-		if err != nil {
-			return 1, err
-		}
-		upgradeHint = hint
-		code, attachErr := runClient(sock, cfgPath, root)
-		if attachErr != nil && attempt == 0 && existing && daemon.IsRetryableAttachError(attachErr) {
-			upgradeHint = ""
-			continue
-		}
-		if upgradeHint != "" {
-			fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
-		}
-		return code, attachErr
-	}
-	return 1, errors.New("failed to attach structured client to daemon")
-}
-
-func runStructuredClient(sockPath, cfgPath, root string) (int, error) {
-	devTty, err := tcell.NewDevTty()
-	if err != nil {
-		return 1, err
-	}
-	inputTTY := tty.NewColorTty(tty.NewInputTty(devTty, os.Getenv("TERM")))
-	screen, err := tcell.NewTerminfoScreenFromTty(inputTTY)
-	if err != nil {
-		_ = devTty.Close()
-		return 1, err
-	}
-	if err := screen.Init(); err != nil {
-		_ = devTty.Close()
-		return 1, err
-	}
-	defer screen.Fini()
-	screen.EnableMouse(tcell.MouseButtonEvents)
-	screen.EnableFocus()
-	screen.EnablePaste()
-
-	themeName := clientapp.ThemeDark
-	if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
-		GlobalPath:    cfgPath,
-		WorkspaceRoot: root,
-	}); cfgErr == nil {
-		if strings.EqualFold(strings.TrimSpace(cfg.Theme.Mode), "light") {
-			themeName = clientapp.ThemeLight
-		}
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	cid := fmt.Sprintf("dodo-cli-%d", os.Getpid())
-	app := clientapp.New(clientapp.Options{
-		ClientID: cid,
-		Client:   client.NewRPCClient(sockPath, client.Options{ClientID: cid}),
-		Screen:   screen,
-		Theme:    themeName,
-	})
-	if err := app.Run(ctx); err != nil {
-		return 1, err
-	}
-	return 0, nil
-}
-
 func attachMux(req cli.AttachMuxRequest) (int, error) {
 	if req.Structured {
-		return runStructuredClient(req.SocketPath, req.ConfigPath, req.TargetDir)
+		modeLabel := "structured"
+		if req.Remote != "" {
+			modeLabel = "structured/ssh"
+		}
+		return runStructuredClient(structuredClientRequest{
+			SocketPath: req.SocketPath,
+			ConfigPath: req.ConfigPath,
+			Root:       req.TargetDir,
+			RemoteHost: req.Remote,
+			ModeLabel:  modeLabel,
+			Stderr:     req.Stderr,
+		})
 	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
@@ -279,7 +201,13 @@ func attachMux(req cli.AttachMuxRequest) (int, error) {
 
 func runRemoteAttach(req cli.AttachRemoteRequest) (int, error) {
 	if req.ClientMode == cli.ClientModeStructured {
-		return runStructuredClient(req.Endpoint, "", "")
+		return runStructuredClient(structuredClientRequest{
+			SocketPath: req.Endpoint,
+			RemoteHost: req.Host,
+			RemoteDir:  req.RemoteDir,
+			ModeLabel:  "structured/ssh",
+			Stderr:     os.Stderr,
+		})
 	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {

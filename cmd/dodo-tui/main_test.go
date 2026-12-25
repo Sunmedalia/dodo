@@ -184,13 +184,18 @@ func TestDaemonDiscoveryErrorPathsAndPrecedence(t *testing.T) {
 				gotEndpoint = endpoint
 				return appport.WorkbenchClient{}
 			},
-			runStructured: func(context.Context, clientapp.Options) error { return nil },
+			runStructured: func(context.Context, clientapp.Options) (clientapp.ExitReason, error) {
+				return clientapp.ExitDetach, nil
+			},
 		})
 		if code != 0 || err != nil {
 			t.Fatalf("expected clean exit, got (%d, %v)", code, err)
 		}
 		if gotEndpoint != "/tmp/app.sock" {
 			t.Fatalf("endpoint = %q, want /tmp/app.sock", gotEndpoint)
+		}
+		if !strings.Contains(stderr.String(), "Detached from dodo daemon (/projects/app)") {
+			t.Fatalf("expected detach notice on stderr, got %q", stderr.String())
 		}
 	})
 
@@ -251,7 +256,7 @@ func TestStructuredModeWiringEndToEndAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("structured mode surfaces app.Run error", func(t *testing.T) {
+	t.Run("structured mode surfaces app.Run error with recovery hint", func(t *testing.T) {
 		var stderr bytes.Buffer
 		scr := newTestScreen(t)
 		code, err := runWithDeps([]string{"--socket", "/tmp/dodo.sock"}, runtimeDeps{
@@ -264,8 +269,52 @@ func TestStructuredModeWiringEndToEndAndErrors(t *testing.T) {
 				}
 			},
 		})
-		if code != 1 || err == nil || !strings.Contains(err.Error(), "daemon offline") {
-			t.Fatalf("expected daemon offline error, got (%d, %v)", code, err)
+		if code != 1 || err == nil || !strings.Contains(err.Error(), "daemon offline") || !strings.Contains(err.Error(), "dodo-server") {
+			t.Fatalf("expected daemon offline error with hint, got (%d, %v)", code, err)
+		}
+	})
+
+	t.Run("structured theme, ssh mode badge, and daemon shutdown lifecycle", func(t *testing.T) {
+		var stderr bytes.Buffer
+		code, err := runWithDeps([]string{"--theme", "neon", "--socket", "/tmp/dodo.sock"}, runtimeDeps{stderr: &stderr})
+		if code != 1 || err == nil || !strings.Contains(err.Error(), `unknown --theme "neon"`) {
+			t.Fatalf("invalid --theme returned (%d, %v)", code, err)
+		}
+
+		stderr.Reset()
+		var gotOpts clientapp.Options
+		var sdCalls []daemon.ShutdownOptions
+		code, err = runWithDeps([]string{"--theme", "light", "--socket", "ssh://dev@host/repo"}, runtimeDeps{
+			stderr:    &stderr,
+			openTTY:   func() (tcell.Tty, error) { return &stubTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, error) { return newTestScreen(t), nil },
+			newClient: func(string, client.Options) appport.WorkbenchClient { return appport.WorkbenchClient{} },
+			shutdownDaemon: func(endpoint string, opts daemon.ShutdownOptions) error {
+				if endpoint != "ssh://dev@host/repo" {
+					t.Fatalf("shutdown endpoint = %q", endpoint)
+				}
+				sdCalls = append(sdCalls, opts)
+				return nil
+			},
+			runStructured: func(ctx context.Context, opts clientapp.Options) (clientapp.ExitReason, error) {
+				gotOpts = opts
+				if err := opts.OnShutdownDaemon(ctx, false); err != nil {
+					t.Fatalf("OnShutdownDaemon: %v", err)
+				}
+				return clientapp.ExitShutdown, nil
+			},
+		})
+		if code != 0 || err != nil {
+			t.Fatalf("structured shutdown returned (%d, %v)", code, err)
+		}
+		if gotOpts.Theme != clientapp.ThemeLight || gotOpts.ModeLabel != "structured/ssh" {
+			t.Fatalf("unexpected opts: theme=%q mode=%q", gotOpts.Theme, gotOpts.ModeLabel)
+		}
+		if len(sdCalls) != 1 || sdCalls[0].Force || !sdCalls[0].IdleOnly || !sdCalls[0].KeepSession {
+			t.Fatalf("unexpected shutdown opts: %+v", sdCalls)
+		}
+		if !strings.Contains(stderr.String(), "Stopped dodo daemon (ssh://dev@host/repo)") {
+			t.Fatalf("expected stopped notice on stderr, got %q", stderr.String())
 		}
 	})
 

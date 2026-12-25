@@ -400,6 +400,18 @@ func SaveSecretBackend(path, backend string) error {
 	return saveSettings(path, map[string]any{"secretBackend": norm})
 }
 
+func SaveClientMode(path, mode string) error {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return fmt.Errorf("%w %q (must be %q or %q)", ErrInvalidClientMode, mode, ClientModeLegacy, ClientModeStructured)
+	}
+	norm, err := NormalizeClientMode(trimmed)
+	if err != nil {
+		return err
+	}
+	return saveSettings(path, map[string]any{"clientMode": norm})
+}
+
 // UpdateToolsConfig reads only the global on-disk "tools" map, applies mutate,
 // validates, and writes back without leaking project-layer tool overrides.
 func UpdateToolsConfig(configPath string, mutate func(tools map[string]string) error) error {

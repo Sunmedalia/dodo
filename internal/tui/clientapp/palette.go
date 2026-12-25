@@ -77,6 +77,8 @@ type paletteActions struct {
 	toggleTheme       func()
 	openDiagnostics   func(context.Context)
 	openRestoreReport func(context.Context)
+	requestDetach     func()
+	reconnectNow      func(context.Context)
 }
 
 func buildPaletteCommands(act paletteActions) []paletteCommand {
@@ -146,5 +148,24 @@ func buildPaletteCommands(act paletteActions) []paletteCommand {
 		{ID: "theme-toggle", Label: "Theme: Toggle Dark / Light", Run: func(context.Context) { act.toggleTheme() }},
 		{ID: "diagnostics", Label: "Diagnostics Summary", Run: func(ctx context.Context) { act.openDiagnostics(ctx) }},
 		{ID: "restore-report", Label: "Session Restore Report", Run: func(ctx context.Context) { act.openRestoreReport(ctx) }},
+		{ID: "client-reconnect", Label: "Connection: Reconnect / Resync Now [Ctrl+R]", Run: func(ctx context.Context) {
+			if act.reconnectNow != nil {
+				act.reconnectNow(ctx)
+			}
+		}},
+		{ID: "client-detach", Label: "Session: Detach Client (Keep Daemon Running) [Ctrl+Q]", Run: func(context.Context) {
+			if act.requestDetach != nil {
+				act.requestDetach()
+			}
+		}},
+		{ID: "daemon-shutdown", Label: "Session: Shutdown Daemon & Quit...", Run: func(context.Context) {
+			act.openPrompt("shutdown_daemon", "Shutdown Backend Daemon (type 'yes' or 'force')", promptBinding{
+				lines: []string{
+					"Type 'yes' for graceful shutdown (refuses if agents/terminals are active),",
+					"'force' to stop the backend daemon immediately, or press Esc to stay attached.",
+					"Tip: Press Ctrl+Q anytime to detach while keeping the backend daemon running.",
+				},
+			})
+		}},
 	}
 }
