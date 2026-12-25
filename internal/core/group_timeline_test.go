@@ -41,7 +41,7 @@ func TestGroupRPCSearchAndHistoryBefore(t *testing.T) {
 	}
 
 	// group.history with default sinceSeq=0 returns hasMore=true when limited.
-	hResp, err := mgr.Groups().muxGroup(context.Background(), group.Request{
+	hResp, err := mgr.Groups().Group(context.Background(), group.Request{
 		Op:    "group.history",
 		Group: g.ID,
 		Limit: 2,
@@ -54,7 +54,7 @@ func TestGroupRPCSearchAndHistoryBefore(t *testing.T) {
 	}
 
 	// group.history with beforeSeq returns older page.
-	hResp2, err := mgr.Groups().muxGroup(context.Background(), group.Request{
+	hResp2, err := mgr.Groups().Group(context.Background(), group.Request{
 		Op:        "group.history",
 		Group:     g.ID,
 		BeforeSeq: hResp.Messages[0].GroupSeq,
@@ -68,7 +68,7 @@ func TestGroupRPCSearchAndHistoryBefore(t *testing.T) {
 	}
 
 	// group.search matches escaped literal.
-	sResp, err := mgr.Groups().muxGroup(context.Background(), group.Request{
+	sResp, err := mgr.Groups().Group(context.Background(), group.Request{
 		Op:    "group.search",
 		Group: g.ID,
 		Query: "50%_",
@@ -122,7 +122,7 @@ func TestEnrichMembersNativeLiveToolAndTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := mgr.Groups().enrichMembers(g.ID, []group.Member{mem})
+	got := mgr.Groups().EnrichMembers(g.ID, []group.Member{mem})
 	if len(got) != 1 {
 		t.Fatalf("expected 1 member, got %d", len(got))
 	}
@@ -138,14 +138,14 @@ func TestEnrichMembersNativeLiveToolAndTokens(t *testing.T) {
 		{Kind: ItemUser, Text: "think"},
 		{Kind: ItemThinking, Finished: false},
 	})
-	got = mgr.Groups().enrichMembers(g.ID, []group.Member{mem})
+	got = mgr.Groups().EnrichMembers(g.ID, []group.Member{mem})
 	if got[0].Tool != "Thinking" {
 		t.Fatalf("expected Thinking tool summary, got %q", got[0].Tool)
 	}
 
 	// Idle agent clears ActiveTool.
 	ap.Agent.SetTranscriptStateForTest(false, 1200, 350, nil)
-	got = mgr.Groups().enrichMembers(g.ID, []group.Member{mem})
+	got = mgr.Groups().EnrichMembers(g.ID, []group.Member{mem})
 	if got[0].Tool != "" || got[0].Status != "idle" {
 		t.Fatalf("expected idle empty tool, got status=%q tool=%q", got[0].Status, got[0].Tool)
 	}

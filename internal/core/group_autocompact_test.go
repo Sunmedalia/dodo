@@ -12,12 +12,13 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
 
 type manualAutoCompactRuntime struct {
-	disp *groupDispatcher
+	disp *grouporch.Dispatcher
 }
 
 func (r *manualAutoCompactRuntime) EnqueueDispatches(group.Group, group.Message, []group.Dispatch) {}
@@ -57,12 +58,12 @@ func (r *compactCountingRunner) count() int {
 	return r.compacts
 }
 
-func autoCompactTestFixture(t *testing.T, cooldown time.Duration) (*WorkspaceManager, *group.Engine, *groupDispatcher) {
+func autoCompactTestFixture(t *testing.T, cooldown time.Duration) (*WorkspaceManager, *group.Engine, *grouporch.Dispatcher) {
 	t.Helper()
-	origCooldown := groupAutoCompactCooldown
-	groupAutoCompactCooldown = cooldown
+	origCooldown := grouporch.AutoCompactCooldown
+	grouporch.AutoCompactCooldown = cooldown
 	t.Cleanup(func() {
-		groupAutoCompactCooldown = origCooldown
+		grouporch.AutoCompactCooldown = origCooldown
 	})
 
 	dir := t.TempDir()
@@ -79,10 +80,7 @@ func autoCompactTestFixture(t *testing.T, cooldown time.Duration) (*WorkspaceMan
 		t.Fatalf("groupEngine: %v", err)
 	}
 	e := group.NewEngine(orig.Store(), &manualAutoCompactRuntime{disp: disp})
-	disp.engine = e
-	m.Groups().state.mu.Lock()
-	m.Groups().state.engine = e
-	m.Groups().state.mu.Unlock()
+	m.Groups().SetEngineForTest(e, true)
 	return m, e, disp
 }
 
@@ -106,58 +104,36 @@ func attachSpawnedNativeRunner(t *testing.T, m *WorkspaceManager, e *group.Engin
 	if err != nil {
 		t.Fatalf("AddMember %s: %v", alias, err)
 	}
-	bindGroupSession(e.Store(), m.Groups().state.dispatcher, mem, pane)
+	grouporch.BindGroupSession(e.Store(), m.Groups().Dispatcher(), mem, pane.UID, paneKindToGroupOrch(pane.Kind), pane.Agent)
 	return mem, pane, runner
 }
 
-func waitAutoCompactRoundEvaluated(t *testing.T, disp *groupDispatcher, memberID string, minRound int64) memberAutoCompactState {
+func waitAutoCompactRoundEvaluated(t *testing.T, disp *grouporch.Dispatcher, memberID string, minRound int64) grouporch.AutoCompactSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		disp.mu.Lock()
-		st := disp.autoCompact[memberID]
-		var copySt memberAutoCompactState
-		ok := false
-		if st != nil && !st.inFlight && st.lastEvaluatedRound >= minRound {
-			copySt = *st
-			ok = true
-		}
-		disp.mu.Unlock()
-		if ok {
-			return copySt
+		if st, ok := disp.AutoCompactStateSnapshot(memberID); ok && !st.InFlight && st.LastEvaluatedRound >= minRound {
+			return st
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	disp.mu.Lock()
-	st := disp.autoCompact[memberID]
-	disp.mu.Unlock()
+	st, _ := disp.AutoCompactStateSnapshot(memberID)
 	t.Fatalf("timed out waiting for member %s round >= %d evaluation (st=%+v)", memberID, minRound, st)
-	return memberAutoCompactState{}
+	return grouporch.AutoCompactSnapshot{}
 }
 
-func waitAutoCompactMsgEvaluated(t *testing.T, disp *groupDispatcher, memberID string, minMsgSeq int64) memberAutoCompactState {
+func waitAutoCompactMsgEvaluated(t *testing.T, disp *grouporch.Dispatcher, memberID string, minMsgSeq int64) grouporch.AutoCompactSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		disp.mu.Lock()
-		st := disp.autoCompact[memberID]
-		var copySt memberAutoCompactState
-		ok := false
-		if st != nil && !st.inFlight && st.lastEvaluatedMsgSeq >= minMsgSeq {
-			copySt = *st
-			ok = true
-		}
-		disp.mu.Unlock()
-		if ok {
-			return copySt
+		if st, ok := disp.AutoCompactStateSnapshot(memberID); ok && !st.InFlight && st.LastEvaluatedMsgSeq >= minMsgSeq {
+			return st
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	disp.mu.Lock()
-	st := disp.autoCompact[memberID]
-	disp.mu.Unlock()
+	st, _ := disp.AutoCompactStateSnapshot(memberID)
 	t.Fatalf("timed out waiting for member %s msg >= %d evaluation (st=%+v)", memberID, minMsgSeq, st)
-	return memberAutoCompactState{}
+	return grouporch.AutoCompactSnapshot{}
 }
 
 func waitForAutoCompactEvent(t *testing.T, evCh <-chan events.Event, groupID, alias string) events.Event {
@@ -274,7 +250,7 @@ func TestGroupCompactCommandMapping(t *testing.T) {
 		{"dodo", ""},
 		{"unknown", ""},
 	} {
-		if got := groupCompactCommand(tc.agent); got != tc.want {
+		if got := grouporch.GroupCompactCommand(tc.agent); got != tc.want {
 			t.Fatalf("groupCompactCommand(%q) = %q, want %q", tc.agent, got, tc.want)
 		}
 	}
@@ -311,7 +287,7 @@ func TestAutoCompactOptInGuard(t *testing.T) {
 	}
 
 	time.Sleep(40 * time.Millisecond)
-	disp.evaluateRoundBoundaryAutoCompact(g.ID)
+	disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 
 	if runner.count() != 0 {
 		t.Fatalf("expected 0 compactions when AutoCompactMembers=false, got %d", runner.count())
@@ -351,7 +327,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 			t.Fatalf("settle failed: ok=%v err=%v", ok, err)
 		}
 		time.Sleep(40 * time.Millisecond)
-		disp.evaluateRoundBoundaryAutoCompact(g.ID)
+		disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 		if r1.count() != 0 {
 			t.Fatalf("expected active sibling dispatch to block auto-compact, got %d", r1.count())
 		}
@@ -385,7 +361,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 			t.Fatalf("expected LoopPaused=true on settle, got settle=%+v err=%v", settle, err)
 		}
 		time.Sleep(40 * time.Millisecond)
-		disp.evaluateRoundBoundaryAutoCompact(g.ID)
+		disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 		if r1.count() != 0 {
 			t.Fatalf("expected paused LoopGuard to block auto-compact, got %d", r1.count())
 		}
@@ -426,14 +402,14 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 			t.Fatalf("expected active GroupGoal, got goal=%+v err=%v", goal, err)
 		}
 		time.Sleep(40 * time.Millisecond)
-		disp.evaluateRoundBoundaryAutoCompact(g.ID)
+		disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 		if r1.count() != 0 {
 			t.Fatalf("expected active GroupGoal to block auto-compact, got %d", r1.count())
 		}
 	})
 
 	t.Run("active_turn_and_permission_block_helper", func(t *testing.T) {
-		m, e, disp := autoCompactTestFixture(t, 0)
+		m, e, _ := autoCompactTestFixture(t, 0)
 		g, err := e.Store().CreateGroup("busy-helper", "", m.ActiveWorkspace().ID, group.DefaultPolicy())
 		if err != nil {
 			t.Fatal(err)
@@ -441,13 +417,13 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "worker")
 
 		pane.Agent.SetTurnActiveForTest(true)
-		if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
+		if m.Groups().CompactMemberIfIdle(t.Context(), mem) {
 			t.Fatal("expected compactGroupMemberIfIdle to reject active turn")
 		}
 
 		pane.Agent.SetTurnActiveForTest(false)
 		pane.Agent.SetPermissionsForTest([]*PendingPermission{agentctrl.NewPendingPermissionForTest("perm_1", "", "", nil)})
-		if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
+		if m.Groups().CompactMemberIfIdle(t.Context(), mem) {
 			t.Fatal("expected compactGroupMemberIfIdle to reject pending permission")
 		}
 		pane.Agent.SetPermissionsForTest(nil)
@@ -507,13 +483,13 @@ func TestAutoCompactAttachedPaneGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	disp.bindTerminal(termMem.ID, groupTerminalBinding{uid: termPane.UID, session: sess})
+	disp.BindTerminal(termMem.ID, grouporch.TerminalBinding{UID: termPane.UID, Session: sess})
 	time.Sleep(450 * time.Millisecond)
 
-	if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, natMem) {
+	if m.Groups().CompactMemberIfIdle(t.Context(), natMem) {
 		t.Fatal("compactGroupMemberIfIdle must never compact SourceAttached native pane")
 	}
-	if m.Groups().compactGroupMemberIfIdle(t.Context(), disp, termMem) {
+	if m.Groups().CompactMemberIfIdle(t.Context(), termMem) {
 		t.Fatal("compactGroupMemberIfIdle must never compact SourceAttached terminal pane")
 	}
 
@@ -529,7 +505,7 @@ func TestAutoCompactAttachedPaneGuard(t *testing.T) {
 		}
 	}
 	time.Sleep(40 * time.Millisecond)
-	disp.evaluateRoundBoundaryAutoCompact(g.ID)
+	disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 
 	if natRunner.count() != 0 {
 		t.Fatalf("expected attached native pane never auto-compacted, got %d", natRunner.count())
@@ -576,7 +552,7 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	t.Cleanup(unsub)
 
 	// Round 1: 50% < 70% threshold, 1 round < 8 -> does NOT compact, preserves digest.
-	disp.recordSettledSession(g.ID, mem.ID, pane.UID, "static-1", "dec-1")
+	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "static-1", "dec-1")
 	r1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead round 1"})
 	if err != nil {
 		t.Fatal(err)
@@ -585,10 +561,10 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 		t.Fatalf("settle r1 failed: ok=%v err=%v", ok, err)
 	}
 	st1 := waitAutoCompactRoundEvaluated(t, disp, mem.ID, r1.Message.GroupSeq)
-	if st1.roundsSinceCompact != 1 || runner.count() != 0 {
+	if st1.RoundsSinceCompact != 1 || runner.count() != 0 {
 		t.Fatalf("unexpected state after below-watermark round 1: st=%+v compacts=%d", st1, runner.count())
 	}
-	if _, ok := disp.sessionDigest(mem.ID, pane.UID); !ok {
+	if _, ok := disp.SessionDigest(mem.ID, pane.UID); !ok {
 		t.Fatal("expected session digest preserved after below-watermark round")
 	}
 
@@ -609,10 +585,10 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	if runner.count() != 1 {
 		t.Fatalf("expected 1 compaction after round 2, got %d", runner.count())
 	}
-	if st2.roundsSinceCompact != 0 || st2.lastCompactedAt.IsZero() {
+	if st2.RoundsSinceCompact != 0 || st2.LastCompactedAt.IsZero() {
 		t.Fatalf("expected roundsSinceCompact=0 and non-zero lastCompactedAt after compact, got %+v", st2)
 	}
-	if _, ok := disp.sessionDigest(mem.ID, pane.UID); ok {
+	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
 		t.Fatal("expected sessionDigest cleared after auto-compact")
 	}
 
@@ -625,7 +601,7 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 		t.Fatalf("settle r3 failed: ok=%v err=%v", ok, err)
 	}
 	st3 := waitAutoCompactRoundEvaluated(t, disp, mem.ID, r3.Message.GroupSeq)
-	if runner.count() != 1 || st3.roundsSinceCompact != 1 {
+	if runner.count() != 1 || st3.RoundsSinceCompact != 1 {
 		t.Fatalf("expected cooldown to block round 3 compact (compacts=%d, st=%+v)", runner.count(), st3)
 	}
 
@@ -646,74 +622,58 @@ func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
 	// Verify clearMemberSession clears sessionDigest WITHOUT resetting roundsSinceCompact,
 	// while noteMemberCompacted and compactGroupMemberIfIdle reset roundsSinceCompact and
 	// update lastCompactedAt without corrupting inFlight.
-	disp.recordSettledSession(g.ID, mem.ID, pane.UID, "s-keep", "d-keep")
-	disp.mu.Lock()
-	disp.autoCompact[mem.ID].roundsSinceCompact = 5
-	disp.autoCompact[mem.ID].lastCompactedAt = time.Time{}
-	disp.autoCompact[mem.ID].inFlight = true
-	disp.mu.Unlock()
-	disp.clearMemberSession(mem.ID)
-	if _, ok := disp.sessionDigest(mem.ID, pane.UID); ok {
+	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "s-keep", "d-keep")
+	curSt, _ := disp.AutoCompactStateSnapshot(mem.ID)
+	curSt.RoundsSinceCompact = 5
+	curSt.LastCompactedAt = time.Time{}
+	curSt.InFlight = true
+	disp.SetAutoCompactStateForTest(mem.ID, curSt)
+	disp.ClearMemberSession(mem.ID)
+	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
 		t.Fatal("expected clearMemberSession to clear session digest")
 	}
-	disp.mu.Lock()
-	if st := disp.autoCompact[mem.ID]; st == nil || st.roundsSinceCompact != 5 || !st.inFlight || !st.lastCompactedAt.IsZero() {
-		disp.mu.Unlock()
+	if st, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok || st.RoundsSinceCompact != 5 || !st.InFlight || !st.LastCompactedAt.IsZero() {
 		t.Fatalf("clearMemberSession unexpectedly modified autoCompact state: %+v", st)
 	}
-	disp.mu.Unlock()
 
-	disp.noteMemberCompacted(mem.ID)
-	disp.mu.Lock()
-	if st := disp.autoCompact[mem.ID]; st == nil || st.roundsSinceCompact != 0 || !st.inFlight || st.lastCompactedAt.IsZero() {
-		disp.mu.Unlock()
+	disp.NoteMemberCompactedForTest(mem.ID)
+	if st, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok || st.RoundsSinceCompact != 0 || !st.InFlight || st.LastCompactedAt.IsZero() {
 		t.Fatalf("noteMemberCompacted corrupted autoCompact state: %+v", st)
 	}
-	disp.autoCompact[mem.ID].inFlight = false
-	disp.autoCompact[mem.ID].roundsSinceCompact = 4
-	disp.autoCompact[mem.ID].lastCompactedAt = time.Time{}
-	disp.mu.Unlock()
+	curSt, _ = disp.AutoCompactStateSnapshot(mem.ID)
+	curSt.InFlight = false
+	curSt.RoundsSinceCompact = 4
+	curSt.LastCompactedAt = time.Time{}
+	disp.SetAutoCompactStateForTest(mem.ID, curSt)
 
-	disp.recordSettledSession(g.ID, mem.ID, pane.UID, "s-manual", "d-manual")
-	if !m.Groups().compactGroupMemberIfIdle(t.Context(), disp, mem) {
+	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "s-manual", "d-manual")
+	if !m.Groups().CompactMemberIfIdle(t.Context(), mem) {
 		t.Fatal("expected compactGroupMemberIfIdle to succeed")
 	}
-	if _, ok := disp.sessionDigest(mem.ID, pane.UID); ok {
+	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
 		t.Fatal("expected compactGroupMemberIfIdle to clear sessionDigest")
 	}
-	disp.mu.Lock()
-	if st := disp.autoCompact[mem.ID]; st == nil || st.roundsSinceCompact != 0 || st.lastCompactedAt.IsZero() {
-		disp.mu.Unlock()
+	if st, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok || st.RoundsSinceCompact != 0 || st.LastCompactedAt.IsZero() {
 		t.Fatalf("compactGroupMemberIfIdle did not reset roundsSinceCompact/lastCompactedAt: %+v", st)
 	}
-	disp.mu.Unlock()
 
-	disp.recordSettledSession(g.ID, mem.ID, pane.UID, "s-admin", "d-admin")
-	disp.clearGroupSessions(g.ID)
-	if _, ok := disp.sessionDigest(mem.ID, pane.UID); ok {
+	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "s-admin", "d-admin")
+	disp.ClearGroupSessions(g.ID)
+	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
 		t.Fatal("expected clearGroupSessions to clear sessionDigest")
 	}
-	disp.mu.Lock()
-	if len(disp.autoCompact) == 0 {
-		disp.mu.Unlock()
+	if _, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok {
 		t.Fatal("expected clearGroupSessions (e.g. admin toggle) to preserve autoCompact state")
 	}
-	disp.mu.Unlock()
-	disp.clearGroupAutoCompact(g.ID)
-	disp.mu.Lock()
-	if len(disp.autoCompact) != 0 {
-		disp.mu.Unlock()
-		t.Fatalf("expected clearGroupAutoCompact to clear autoCompact, got %+v", disp.autoCompact)
+	disp.ClearGroupAutoCompactForTest(g.ID)
+	if _, ok := disp.AutoCompactStateSnapshot(mem.ID); ok {
+		t.Fatal("expected clearGroupAutoCompact to clear autoCompact")
 	}
-	disp.autoCompact[mem.ID] = &memberAutoCompactState{groupID: g.ID, paneUID: pane.UID, roundsSinceCompact: 3}
-	disp.mu.Unlock()
-	disp.handlePaneClosed(pane.UID)
-	disp.mu.Lock()
-	if _, exists := disp.autoCompact[mem.ID]; exists {
-		disp.mu.Unlock()
+	disp.SetAutoCompactStateForTest(mem.ID, grouporch.AutoCompactSnapshot{GroupID: g.ID, PaneUID: pane.UID, RoundsSinceCompact: 3})
+	disp.HandlePaneClosedForTest(pane.UID)
+	if _, exists := disp.AutoCompactStateSnapshot(mem.ID); exists {
 		t.Fatalf("expected handlePaneClosed to remove autoCompact entry for %s", mem.ID)
 	}
-	disp.mu.Unlock()
 }
 
 func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
@@ -752,7 +712,7 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		disp.bindTerminal(mem.ID, groupTerminalBinding{uid: p.UID, session: sess})
+		disp.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: p.UID, Session: sess})
 		return mem, p, backend
 	}
 
@@ -765,8 +725,8 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 	_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
 	t.Cleanup(unsub)
 
-	disp.recordSettledSession(g.ID, agyMem.ID, agyPane.UID, "sa", "da")
-	disp.recordSettledSession(g.ID, gemMem.ID, gemPane.UID, "sg", "dg")
+	disp.RecordSettledSession(g.ID, agyMem.ID, agyPane.UID, "sa", "da")
+	disp.RecordSettledSession(g.ID, gemMem.ID, gemPane.UID, "sg", "dg")
 
 	settleBoth := func(body string) int64 {
 		t.Helper()
@@ -786,16 +746,16 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 	r1 := settleBoth("@agy @gem round 1")
 	agySt1 := waitAutoCompactRoundEvaluated(t, disp, agyMem.ID, r1)
 	gemSt1 := waitAutoCompactRoundEvaluated(t, disp, gemMem.ID, r1)
-	if agySt1.roundsSinceCompact != 1 || gemSt1.roundsSinceCompact != 1 {
+	if agySt1.RoundsSinceCompact != 1 || gemSt1.RoundsSinceCompact != 1 {
 		t.Fatalf("expected roundsSinceCompact=1 after round 1, got agy=%+v gem=%+v", agySt1, gemSt1)
 	}
 	if agyBackend.String() != "" || gemBackend.String() != "" {
 		t.Fatalf("unexpected compact command after round 1: agy=%q gem=%q", agyBackend.String(), gemBackend.String())
 	}
-	if _, ok := disp.sessionDigest(agyMem.ID, agyPane.UID); !ok {
+	if _, ok := disp.SessionDigest(agyMem.ID, agyPane.UID); !ok {
 		t.Fatal("expected agy digest intact after round 1")
 	}
-	if _, ok := disp.sessionDigest(gemMem.ID, gemPane.UID); !ok {
+	if _, ok := disp.SessionDigest(gemMem.ID, gemPane.UID); !ok {
 		t.Fatal("expected gem digest intact after round 1")
 	}
 
@@ -830,13 +790,13 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 	}
 	agySt2 := waitAutoCompactRoundEvaluated(t, disp, agyMem.ID, r2)
 	gemSt2 := waitAutoCompactRoundEvaluated(t, disp, gemMem.ID, r2)
-	if agySt2.roundsSinceCompact != 0 || gemSt2.roundsSinceCompact != 0 {
+	if agySt2.RoundsSinceCompact != 0 || gemSt2.RoundsSinceCompact != 0 {
 		t.Fatalf("expected roundsSinceCompact=0 after round 2 compact, got agy=%+v gem=%+v", agySt2, gemSt2)
 	}
-	if _, ok := disp.sessionDigest(agyMem.ID, agyPane.UID); ok {
+	if _, ok := disp.SessionDigest(agyMem.ID, agyPane.UID); ok {
 		t.Fatal("expected agy sessionDigest cleared after auto-compact")
 	}
-	if _, ok := disp.sessionDigest(gemMem.ID, gemPane.UID); ok {
+	if _, ok := disp.SessionDigest(gemMem.ID, gemPane.UID); ok {
 		t.Fatal("expected gem sessionDigest cleared after auto-compact")
 	}
 
@@ -884,7 +844,7 @@ func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
 		t.Fatalf("settle t1 failed: ok=%v err=%v", ok, err)
 	}
 	st1 := waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply1.GroupSeq)
-	if st1.roundsSinceCompact != 1 || st1.lastEvaluatedRound != t1.Message.RoundSeq || runner.count() != 0 {
+	if st1.RoundsSinceCompact != 1 || st1.LastEvaluatedRound != t1.Message.RoundSeq || runner.count() != 0 {
 		t.Fatalf("unexpected state after same-round turn 1: st=%+v compacts=%d", st1, runner.count())
 	}
 
@@ -903,7 +863,7 @@ func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
 		t.Fatalf("settle t2 failed: ok=%v err=%v", ok, err)
 	}
 	st2 := waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply2.GroupSeq)
-	if st2.roundsSinceCompact != 1 || st2.lastEvaluatedRound != t1.Message.RoundSeq || runner.count() != 0 {
+	if st2.RoundsSinceCompact != 1 || st2.LastEvaluatedRound != t1.Message.RoundSeq || runner.count() != 0 {
 		t.Fatalf("expected roundsSinceCompact to stay 1 on same-round follow-up: st=%+v compacts=%d", st2, runner.count())
 	}
 
@@ -926,7 +886,7 @@ func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
 		t.Fatalf("unexpected auto_compacted event text: %q", ev.Text)
 	}
 	st3 := waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply3.GroupSeq)
-	if runner.count() != 1 || st3.roundsSinceCompact != 0 {
+	if runner.count() != 1 || st3.RoundsSinceCompact != 0 {
 		t.Fatalf("expected same-round watermark compact with roundsSinceCompact=0, got compacts=%d st=%+v", runner.count(), st3)
 	}
 }

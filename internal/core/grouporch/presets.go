@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -32,8 +32,11 @@ func presetPolicyToPatch(p *config.GroupPresetPolicy) *group.PolicyPatch {
 }
 
 // ListGroupPresets returns all effective group presets (built-ins merged with global/project config).
-func (s *GroupService) ListGroupPresets() []group.PresetInfo {
-	presets := s.mgr.Config().SortedGroupPresets()
+func (s *Service) ListGroupPresets() []group.PresetInfo {
+	if s == nil || s.ws == nil {
+		return nil
+	}
+	presets := s.ws.Config().SortedGroupPresets()
 	out := make([]group.PresetInfo, 0, len(presets))
 	for _, p := range presets {
 		info := group.PresetInfo{
@@ -68,15 +71,17 @@ func (s *GroupService) ListGroupPresets() []group.PresetInfo {
 // CreateGroupFromPreset creates a group from presetID and spawns each configured member.
 // If an individual member fails to launch (e.g., an external CLI is not installed),
 // it is recorded in result.Skipped instead of aborting group creation.
-func (s *GroupService) CreateGroupFromPreset(
+func (s *Service) CreateGroupFromPreset(
 	ctx context.Context,
 	name, topic, presetID string,
 	wsID int,
 	overridePolicy *group.GroupPolicy,
 	patch *group.PolicyPatch,
 ) (group.PresetCreateResult, error) {
-	m := s.mgr
-	cfg := m.Config()
+	if s == nil || s.ws == nil {
+		return group.PresetCreateResult{}, errServiceUnavailable
+	}
+	cfg := s.ws.Config()
 	preset, ok := cfg.ResolveGroupPreset(presetID)
 	if !ok {
 		all := cfg.SortedGroupPresets()
@@ -87,7 +92,7 @@ func (s *GroupService) CreateGroupFromPreset(
 		return group.PresetCreateResult{}, fmt.Errorf("unknown group preset %q (available: %s)", presetID, strings.Join(ids, ", "))
 	}
 
-	eng, _, err := s.groupEngine()
+	eng, _, err := s.Engine()
 	if err != nil {
 		return group.PresetCreateResult{}, err
 	}
@@ -108,11 +113,7 @@ func (s *GroupService) CreateGroupFromPreset(
 		effTopic = strings.TrimSpace(preset.Topic)
 	}
 	if wsID == 0 {
-		m.mu.RLock()
-		if ws := m.activeWorkspaceLocked(); ws != nil {
-			wsID = ws.ID
-		}
-		m.mu.RUnlock()
+		wsID = s.ws.ActiveWorkspaceID()
 	}
 
 	g, err := eng.Store().CreateGroup(name, effTopic, wsID, pol)

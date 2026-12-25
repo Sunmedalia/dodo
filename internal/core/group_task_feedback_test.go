@@ -14,6 +14,8 @@ import (
 	_ "modernc.org/sqlite"
 
 	"dodo/internal/config"
+	"dodo/internal/core/groupctx"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
 )
@@ -239,10 +241,10 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
-			m2.Groups().flushGroupFeedback(t.Context(), e2)
-			m2.Groups().postGroupTaskFeedback(t.Context(), e2, succeeded.RunID, &o.Task{ID: succeeded.TaskID})
-			m2.Groups().postGroupTaskFeedback(t.Context(), e2, blocked.RunID, &o.Task{ID: blocked.TaskID})
-			m2.Groups().postGroupTaskFeedback(t.Context(), e2, cancelled.RunID, &o.Task{ID: cancelled.TaskID})
+			m2.Groups().FlushGroupFeedbackForTest(t.Context(), e2)
+			m2.Groups().PostGroupTaskFeedbackForTest(t.Context(), e2, succeeded.RunID, &o.Task{ID: succeeded.TaskID})
+			m2.Groups().PostGroupTaskFeedbackForTest(t.Context(), e2, blocked.RunID, &o.Task{ID: blocked.TaskID})
+			m2.Groups().PostGroupTaskFeedbackForTest(t.Context(), e2, cancelled.RunID, &o.Task{ID: cancelled.TaskID})
 		})
 	}
 	wg.Wait()
@@ -332,13 +334,13 @@ func TestTruncateDiffStatAndPermissionBlockedBody(t *testing.T) {
 		" f.go | 12 ++++++------",
 		" 6 files changed, 21 insertions(+), 21 deletions(-)",
 	}, "\n")
-	stat := truncateDiffStat(raw, 5, 500)
+	stat := grouporch.TruncateDiffStat(raw, 5, 500)
 	if !strings.Contains(stat, "...") || !strings.Contains(stat, "6 files changed") {
 		t.Fatalf("expected truncated stat with summary line, got:\n%s", stat)
 	}
 
 	m := &WorkspaceManager{}
-	body := m.Groups().buildGroupTaskFeedbackBody("run_1", &o.Task{
+	body := m.Groups().BuildGroupTaskFeedbackBody("run_1", &o.Task{
 		ID:     "task_1",
 		Agent:  "codex",
 		Status: "blocked",
@@ -352,7 +354,7 @@ func TestTruncateDiffStatAndPermissionBlockedBody(t *testing.T) {
 	if strings.Contains(body, "<worker_output") {
 		t.Fatalf("stored feedback body should not contain raw XML wrapper:\n%s", body)
 	}
-	openTag, _ := historyMessageTags(group.Message{GroupSeq: 5, Code: "m5", SenderType: group.SenderSystem, SenderAlias: "system", Intent: "task"})
+	openTag, _ := groupctx.HistoryMessageTags(group.Message{GroupSeq: 5, Code: "m5", SenderType: group.SenderSystem, SenderAlias: "system", Intent: "task"})
 	if !strings.Contains(openTag, `untrusted="true"`) {
 		t.Fatalf("expected untrusted=\"true\" on system task feedback tag, got %q", openTag)
 	}

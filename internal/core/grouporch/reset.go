@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -11,7 +11,9 @@ import (
 	"dodo/internal/terminal"
 )
 
-func groupResetCommand(agentID string) string {
+// GroupResetCommand returns the interactive slash command to clear conversation
+// context for an external CLI agent, or "" if unsupported.
+func GroupResetCommand(agentID string) string {
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
 	case "codex", "pi", "opencode", "agy", "cursor":
 		return "/new"
@@ -22,7 +24,9 @@ func groupResetCommand(agentID string) string {
 	}
 }
 
-func groupCompactCommand(agentID string) string {
+// GroupCompactCommand returns the interactive slash command to compact
+// conversation context for an external CLI agent, or "" if unsupported.
+func GroupCompactCommand(agentID string) string {
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
 	case "codex", "claude", "pi", "opencode", "agy":
 		return "/compact"
@@ -35,12 +39,11 @@ func groupCompactCommand(agentID string) string {
 
 // ClearGroup stops active turns, clears group history and session digests, and
 // resets online group-spawned member panes (never touching attached user panes).
-func (s *GroupService) ClearGroup(ctx context.Context, groupRef string) (int, error) {
-	eng, disp, err := s.groupEngine()
+func (s *Service) ClearGroup(ctx context.Context, groupRef string) (int, error) {
+	eng, disp, err := s.Engine()
 	if err != nil {
 		return 0, err
 	}
-	m := s.mgr
 	g, err := eng.Store().GetGroup(groupRef)
 	if err != nil {
 		return 0, err
@@ -54,41 +57,32 @@ func (s *GroupService) ClearGroup(ctx context.Context, groupRef string) (int, er
 	if err := eng.Store().ClearMessages(g.ID); err != nil {
 		return 0, err
 	}
-	disp.clearGroupSessions(g.ID)
+	disp.ClearGroupSessions(g.ID)
 	disp.clearGroupAutoCompact(g.ID)
 
 	members, err := eng.Store().ListMembers(g.ID)
 	var resetCount atomic.Int32
-	if err == nil {
+	if err == nil && s.panes != nil {
 		var wg sync.WaitGroup
 		for _, mem := range members {
 			if mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
 				continue
 			}
-			m.mu.RLock()
-			_, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID)
-			var kind PaneKind
-			var ag *AgentController
-			var sess *terminal.Session
-			if rerr == nil && p != nil {
-				kind = p.Kind
-				ag = p.Agent
-				if kind == PaneTerminal {
-					if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
-						sess = t.ActiveSession()
-					}
-				}
-			}
-			m.mu.RUnlock()
-			if rerr != nil || p == nil {
+			info, ok := s.panes.ResolvePane(mem.PaneUID)
+			if !ok {
 				continue
+			}
+			var sess *terminal.Session
+			if info.Kind == PaneKindTerminal && !info.TerminalExited {
+				sess = info.TerminalSession
 			}
 			mem := mem
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				switch kind {
-				case PaneAgent:
+				switch info.Kind {
+				case PaneKindAgent:
+					ag := info.Agent
 					if ag == nil {
 						return
 					}
@@ -104,14 +98,14 @@ func (s *GroupService) ClearGroup(ctx context.Context, groupRef string) (int, er
 					if !ag.Summary().TurnActive && ag.Clear() == nil {
 						resetCount.Add(1)
 					}
-				case PaneTerminal:
-					cmd := groupResetCommand(mem.AgentID)
+				case PaneKindTerminal:
+					cmd := GroupResetCommand(mem.AgentID)
 					if cmd == "" || sess == nil {
 						return
 					}
 					ready := false
 					for deadline := time.Now().Add(3 * time.Second); ctx.Err() == nil; {
-						if disp.terminalMatches(mem, sess, true) {
+						if disp.TerminalMatches(mem, sess, true) {
 							ready = true
 							break
 						}
@@ -126,13 +120,14 @@ func (s *GroupService) ClearGroup(ctx context.Context, groupRef string) (int, er
 					if !ready {
 						return
 					}
-					prevExt := p.ExternalAgentStatus()
+					var prevExt *ExternalAgentInfo
+					if curInfo, curOK := s.panes.ResolvePane(mem.PaneUID); curOK {
+						prevExt = curInfo.External
+					}
 					if err := disp.submitGroupCommand(ctx, mem, sess, cmd); err == nil {
 						disp.ackGroupSubmit(mem.ID, sess, sess.LastSubmitAt())
-						if prevExt != nil && prevExt.SessionID != "" {
-							cleared := *prevExt
-							cleared.SessionID = ""
-							p.CompareAndSetExternalAgent(prevExt, &cleared)
+						if prevExt != nil && prevExt.SessionID != "" && s.termIO != nil {
+							s.termIO.ClearExternalSessionID(mem.PaneUID, prevExt.UpdatedAt, prevExt.SessionID)
 						}
 						resetCount.Add(1)
 					}
@@ -145,34 +140,37 @@ func (s *GroupService) ClearGroup(ctx context.Context, groupRef string) (int, er
 	return int(resetCount.Load()), nil
 }
 
+// CompactMemberIfIdle safely compacts a single online, idle, group-spawned
+// member and invalidates its cached static-context digest.
+func (s *Service) CompactMemberIfIdle(ctx context.Context, mem group.Member) bool {
+	if s == nil {
+		return false
+	}
+	_, disp, err := s.Engine()
+	if err != nil {
+		return false
+	}
+	return s.compactGroupMemberIfIdle(ctx, disp, mem)
+}
+
 // compactGroupMemberIfIdle safely compacts a single online, idle, group-spawned
 // member and invalidates its cached static-context digest. Attached user panes
 // are never compacted.
-func (s *GroupService) compactGroupMemberIfIdle(ctx context.Context, disp *groupDispatcher, mem group.Member) bool {
-	if disp == nil || mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
+func (s *Service) compactGroupMemberIfIdle(ctx context.Context, disp *Dispatcher, mem group.Member) bool {
+	if disp == nil || s.panes == nil || mem.Source != group.SourceSpawned || strings.TrimSpace(mem.PaneUID) == "" {
 		return false
 	}
-	m := s.mgr
-	m.mu.RLock()
-	_, p, rerr := m.mux().resolveTargetLocked(mem.PaneUID)
-	var kind PaneKind
-	var ag *AgentController
+	info, ok := s.panes.ResolvePane(mem.PaneUID)
+	if !ok {
+		return false
+	}
 	var sess *terminal.Session
-	if rerr == nil && p != nil {
-		kind = p.Kind
-		ag = p.Agent
-		if kind == PaneTerminal {
-			if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
-				sess = t.ActiveSession()
-			}
-		}
+	if info.Kind == PaneKindTerminal && !info.TerminalExited {
+		sess = info.TerminalSession
 	}
-	m.mu.RUnlock()
-	if rerr != nil || p == nil {
-		return false
-	}
-	switch kind {
-	case PaneAgent:
+	switch info.Kind {
+	case PaneKindAgent:
+		ag := info.Agent
 		if ag == nil {
 			return false
 		}
@@ -181,20 +179,20 @@ func (s *GroupService) compactGroupMemberIfIdle(ctx context.Context, disp *group
 			return false
 		}
 		if _, err := ag.Compact(ctx); err == nil {
-			disp.clearMemberSession(mem.ID)
+			disp.ClearMemberSession(mem.ID)
 			disp.noteMemberCompacted(mem.ID)
 			return true
 		}
-	case PaneTerminal:
-		cmd := groupCompactCommand(mem.AgentID)
-		if cmd == "" || sess == nil || !disp.terminalMatches(mem, sess, true) {
+	case PaneKindTerminal:
+		cmd := GroupCompactCommand(mem.AgentID)
+		if cmd == "" || sess == nil || !disp.TerminalMatches(mem, sess, true) {
 			return false
 		}
 		if err := disp.submitGroupCommand(ctx, mem, sess, cmd); err == nil {
 			submitted := sess.LastSubmitAt()
 			disp.recordGroupSubmit(mem.ID, sess, submitted)
 			disp.deferAckGroupSubmit(mem.ID, sess, submitted, 1500*time.Millisecond)
-			disp.clearMemberSession(mem.ID)
+			disp.ClearMemberSession(mem.ID)
 			disp.noteMemberCompacted(mem.ID)
 			return true
 		}
@@ -204,8 +202,8 @@ func (s *GroupService) compactGroupMemberIfIdle(ctx context.Context, disp *group
 
 // CompactGroupMembers triggers compaction on online group-spawned members (or a
 // single named alias) and invalidates their cached static-context digests.
-func (s *GroupService) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
-	eng, disp, err := s.groupEngine()
+func (s *Service) CompactGroupMembers(ctx context.Context, groupRef, alias string) (int, error) {
+	eng, disp, err := s.Engine()
 	if err != nil {
 		return 0, err
 	}

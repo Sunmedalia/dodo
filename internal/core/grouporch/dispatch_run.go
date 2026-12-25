@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -11,13 +11,12 @@ import (
 	"dodo/internal/agent/contract"
 	"dodo/internal/appport"
 	"dodo/internal/core/agentctrl"
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
 
 // Enforce the shared group cap across independent pane queues and rounds.
-func (d *groupDispatcher) acquire(ctx context.Context, g group.Group, triggerIntent string) bool {
+func (d *Dispatcher) acquire(ctx context.Context, g group.Group, triggerIntent string) bool {
 	limit := g.Policy.Normalize().MaxParallelAgents
 	if g.Policy.DispatchMode == group.DispatchModeSequential && triggerIntent != group.IntentAny {
 		limit = 1
@@ -43,7 +42,7 @@ func (d *groupDispatcher) acquire(ctx context.Context, g group.Group, triggerInt
 	}
 }
 
-func (d *groupDispatcher) release(id string) {
+func (d *Dispatcher) release(id string) {
 	d.mu.Lock()
 	d.running[id]--
 	if d.running[id] == 0 {
@@ -54,7 +53,7 @@ func (d *groupDispatcher) release(id string) {
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) runJob(job groupDispatchJob) {
+func (d *Dispatcher) runJob(job groupDispatchJob) {
 	dispID := job.dispatch.ID
 	defer d.cancelDispatch(dispID)
 	jobCtx := job.ctx
@@ -101,42 +100,39 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		return
 	}
 
-	if strings.TrimSpace(member.PaneUID) == "" {
+	if strings.TrimSpace(member.PaneUID) == "" || d.svc == nil || d.svc.panes == nil {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "member pane offline (reopen in Members/Manage)")
 		return
 	}
-	d.mgr.mu.RLock()
-	ws, p, rerr := d.mgr.mux().resolveTargetLocked(member.PaneUID)
-	if rerr != nil || p == nil {
-		d.mgr.mu.RUnlock()
+	info, ok := d.svc.panes.ResolvePane(member.PaneUID)
+	if !ok {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "member pane offline (reopen in Members/Manage)")
 		return
 	}
-	kind := p.Kind
-	paneRef := p.ScopeRef(ws.ID)
-	paneUID := p.UID
-	agentCtrl := p.Agent
+	kind := info.Kind
+	paneRef := info.Ref
+	paneUID := info.UID
+	agentCtrl := info.Agent
 	var termSess *terminal.Session
-	var ext *ExternalAgentStatus
-	if kind == PaneTerminal {
-		if t := p.ActiveTerminal(); t != nil && !t.IsExited() {
-			termSess = t.ActiveSession()
+	var ext *ExternalAgentInfo
+	if kind == PaneKindTerminal {
+		if !info.TerminalExited {
+			termSess = info.TerminalSession
 		}
-		ext = p.ExternalAgentStatus()
+		ext = info.External
 	}
-	d.mgr.mu.RUnlock()
 
-	if kind == PaneTerminal && termSess == nil {
+	if kind == PaneKindTerminal && termSess == nil {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "terminal session exited")
 		return
 	}
-	if kind == PaneAgent && agentCtrl == nil {
+	if kind == PaneKindAgent && agentCtrl == nil {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "native agent controller unavailable")
 		return
 	}
 
 	hasNativeStaticProtocol := false
-	if kind == PaneAgent {
+	if kind == PaneKindAgent {
 		hasNativeStaticProtocol = agentCtrl.ConfigureGroupSession(
 			nativeGroupStaticProtocol(),
 			buildGroupCompactionFocus(job.g, member),
@@ -146,32 +142,32 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 
 	// Build incremental context envelope.
 	gGen, mGen, pGen := d.sessionGeneration(job.g.ID, member.ID, member.PaneUID)
-	envBuild := d.buildContextEnvelopeDetailed(job.g, members, member, job.trigger, job.dispatch, kind == PaneAgent, hasNativeStaticProtocol)
-	envelope := envBuild.envelope
+	envBuild := d.BuildContextEnvelopeDetailed(job.g, members, member, job.trigger, job.dispatch, kind == PaneKindAgent, hasNativeStaticProtocol)
+	envelope := envBuild.Envelope
 	if envelope == "" {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "discussion context unavailable or too large; increase the context budget")
 		return
 	}
-	if envBuild.staticHash != "" || envBuild.decisionsHash != "" || envBuild.summariesHash != "" {
+	if envBuild.StaticHash != "" || envBuild.DecisionsHash != "" || envBuild.SummariesHash != "" {
 		defer func() {
 			if cur, err := d.engine.Store().GetDispatch(dispID); err == nil && (cur.Status == group.DispatchReplied || cur.Status == group.DispatchSkipped) {
-				d.recordSettledSessionIfUnchanged(job.g.ID, member.ID, member.PaneUID, envBuild.staticHash, envBuild.decisionsHash, envBuild.summariesHash, gGen, mGen, pGen)
+				d.recordSettledSessionIfUnchanged(job.g.ID, member.ID, member.PaneUID, envBuild.StaticHash, envBuild.DecisionsHash, envBuild.SummariesHash, gGen, mGen, pGen)
 			}
 		}()
 	}
 	timeoutDur := time.Duration(job.g.Policy.Normalize().ReplyTimeoutSec) * time.Second
 
-	codex := kind == PaneTerminal && member.AgentID == "codex"
-	marked := codex || kind == PaneTerminal && member.AgentID == "agy"
+	codex := kind == PaneKindTerminal && member.AgentID == "codex"
+	marked := codex || kind == PaneKindTerminal && member.AgentID == "agy"
 	stopCh := make(chan string, 1)
 
 	d.mu.Lock()
-	approvalTimeout := d.terminals[member.ID].approvalTimeout
-	if kind == PaneTerminal {
+	approvalTimeout := d.terminals[member.ID].ApprovalTimeout
+	if kind == PaneKindTerminal {
 		d.hookStopSignals[dispID] = stopCh
 	}
 	d.mu.Unlock()
-	if kind == PaneAgent {
+	if kind == PaneKindAgent {
 		d.runNative(jobCtx, agentCtrl, job, envelope, timeoutDur)
 		return
 	}
@@ -187,20 +183,21 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	}
 
 	// Re-check hook telemetry after readiness wait.
-	d.mgr.mu.RLock()
-	if _, p2, err2 := d.mgr.mux().resolveTargetLocked(paneUID); err2 == nil && p2 != nil {
-		ext = p2.ExternalAgentStatus()
+	if info2, ok2 := d.svc.panes.ResolvePane(paneUID); ok2 {
+		ext = info2.External
 	}
-	d.mgr.mu.RUnlock()
 
-	preCap, _ := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{
+	preCap, _ := d.svc.termIO.CapturePane(PaneCaptureRequest{
 		Target:          paneRef,
 		ScrollbackLines: 400,
 		JoinWrapped:     true,
 	})
 	preFeedSeq := termSess.CurrentFeedSeq()
 	preCmdSeq := termSess.OSC133State().CmdSeq
-	preEventSeq := d.mgr.events.CurrentSeq()
+	var preEventSeq uint64
+	if d.svc.rt != nil {
+		preEventSeq = d.svc.rt.CurrentEventSeq()
+	}
 	var preExtUpdatedMs int64
 	if ext != nil && !ext.UpdatedAt.IsZero() {
 		preExtUpdatedMs = ext.UpdatedAt.UnixMilli()
@@ -214,14 +211,14 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	if codex {
 		// A session-start event doesn't guarantee a prompt-submission hook.
 		// Send once, inline, without a second copy of the request or a file.
-		d.setPendingGroupContextEntry(paneUID, dispID, "", true)
+		d.SetPendingGroupContextEntry(paneUID, dispID, "", true)
 		payloadText = envelope
 	} else if injectableHook {
-		d.setPendingGroupContextEntry(paneUID, dispID, envelope, marked)
+		d.SetPendingGroupContextEntry(paneUID, dispID, envelope, marked)
 	} else if marked {
 		// AGY runs in a sandbox that may not access ~/.dodo/groups/ctx outside the
 		// workspace; deliver the marked-reply envelope inline and register for Stop markers.
-		d.setPendingGroupContextEntry(paneUID, dispID, "", true)
+		d.SetPendingGroupContextEntry(paneUID, dispID, "", true)
 		payloadText = envelope
 	} else {
 		if len(envelope) <= groupInlineCtxLimit {
@@ -271,10 +268,10 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	var onOutput func(string) bool
 	if marked {
 		onOutput = func(text string) bool {
-			body, complete := parseMarkedGroupReply(dispID, preCap.Text, text)
+			body, complete := ParseMarkedGroupReply(dispID, preCap.Text, text)
 			d.updateGroupPreview(paneUID, dispID, body)
 			if body == "" {
-				act := extractExternalLiveActivity(dispID, member.AgentID, preCap.Text, text)
+				act := ExtractExternalLiveActivity(dispID, member.AgentID, preCap.Text, text)
 				d.updateGroupActivity(paneUID, dispID, act)
 			} else {
 				d.updateGroupActivity(paneUID, dispID, "")
@@ -282,7 +279,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			if complete {
 				return true
 			}
-			_, passOK := parseMarkedGroupPassComplete(dispID, preCap.Text, text)
+			_, passOK := ParseMarkedGroupPassComplete(dispID, preCap.Text, text)
 			return passOK
 		}
 	}
@@ -294,7 +291,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			return
 		}
 		// Empty Hook Stop: fall through to Tier 3 PTY delta immediately.
-		afterCap, cerr := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{
+		afterCap, cerr := d.svc.termIO.CapturePane(PaneCaptureRequest{
 			Target:          paneRef,
 			ScrollbackLines: 400,
 			JoinWrapped:     true,
@@ -312,10 +309,10 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		stepTimeout := min(remaining, 30*time.Second)
 		waitStart := time.Now()
 		waitCtx, waitCancel := context.WithCancel(jobCtx)
-		waitDone := make(chan muxrpc.WaitResult, 1)
+		waitDone := make(chan PaneWaitResult, 1)
 		waitErrCh := make(chan error, 1)
 		go func() {
-			wr, we := d.mgr.mux().waitPaneWithOutput(waitCtx, muxrpc.WaitRequest{
+			wr, we := d.svc.termIO.WaitPaneWithOutput(waitCtx, PaneWaitRequest{
 				Target:               paneRef,
 				Idle:                 !codex,
 				Blocked:              true,
@@ -352,8 +349,8 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			switch wr.State {
 			case "blocked", "permission":
 				summary := "waiting for permission approval"
-				if wr.BlockInfo != nil && strings.TrimSpace(wr.BlockInfo.Summary) != "" {
-					summary = wr.BlockInfo.Summary
+				if strings.TrimSpace(wr.BlockSummary) != "" {
+					summary = wr.BlockSummary
 				}
 				_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchPermission, summary)
 				hook, timedOut := d.waitWhileBlocked(jobCtx, paneUID, member.AgentID, approvalTimeout, stopCh)
@@ -368,8 +365,8 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					// A marked PTY answer can arrive before the permission
 					// indicator clears even if no Stop hook is installed.
 					if marked {
-						if cap, err := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{Target: paneUID, ScrollbackLines: 400, JoinWrapped: true}); err == nil && hasMarkedGroupOutcome(dispID, preCap.Text, cap.Text) {
-							d.settleFromPTYCapture(dispID, preCap.Text, cap.Text, captureMarker, true)
+						if capRes, err := d.svc.termIO.CapturePane(PaneCaptureRequest{Target: paneUID, ScrollbackLines: 400, JoinWrapped: true}); err == nil && hasMarkedGroupOutcome(dispID, preCap.Text, capRes.Text) {
+							d.settleFromPTYCapture(dispID, preCap.Text, capRes.Text, captureMarker, true)
 							return
 						}
 					}
@@ -400,12 +397,9 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 				if curD, derr := d.engine.Store().GetDispatch(dispID); derr == nil && group.IsTerminalDispatchStatus(curD.Status) {
 					return
 				}
-				afterText := ""
-				if wr.Capture != nil {
-					afterText = wr.Capture.Text
-				}
+				afterText := wr.CaptureText
 				if afterText == "" || (marked && !hasMarkedGroupOutcome(dispID, preCap.Text, afterText)) {
-					if ac, cerr := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{Target: paneRef, ScrollbackLines: 400, JoinWrapped: true}); cerr == nil {
+					if ac, cerr := d.svc.termIO.CapturePane(PaneCaptureRequest{Target: paneRef, ScrollbackLines: 400, JoinWrapped: true}); cerr == nil {
 						afterText = ac.Text
 					}
 				}
@@ -428,13 +422,13 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchTimeout, "reply timed out")
 }
 
-func (d *groupDispatcher) settleMarkedOrHook(ctx context.Context, id, hookMsg string, marked bool) bool {
+func (d *Dispatcher) settleMarkedOrHook(ctx context.Context, id, hookMsg string, marked bool) bool {
 	if marked {
-		if body := markedGroupReply(id, "", hookMsg); strings.TrimSpace(body) != "" {
+		if body := MarkedGroupReply(id, "", hookMsg); strings.TrimSpace(body) != "" {
 			d.settleHook(ctx, id, body, true)
 			return true
 		}
-		if reason, ok := parseMarkedGroupPass(id, "", hookMsg); ok {
+		if reason, ok := ParseMarkedGroupPass(id, "", hookMsg); ok {
 			if ctx.Err() != nil {
 				return true
 			}
@@ -453,7 +447,7 @@ func (d *groupDispatcher) settleMarkedOrHook(ctx context.Context, id, hookMsg st
 	return false
 }
 
-func (d *groupDispatcher) settleHook(ctx context.Context, id, text string, marked bool) {
+func (d *Dispatcher) settleHook(ctx context.Context, id, text string, marked bool) {
 	if !marked {
 		select {
 		case <-ctx.Done():
@@ -469,7 +463,7 @@ func (d *groupDispatcher) settleHook(ctx context.Context, id, text string, marke
 	}
 }
 
-func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job groupDispatchJob, envelope string, remaining time.Duration) {
+func (d *Dispatcher) runNative(ctx context.Context, a *agentctrl.AgentController, job groupDispatchJob, envelope string, remaining time.Duration) {
 	id := job.dispatch.ID
 	if _, changed, err := d.engine.MarkDispatchStatus(id, group.DispatchWorking, ""); err != nil || !changed || ctx.Err() != nil {
 		return
@@ -535,7 +529,7 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 
 // A nil hook distinguishes resuming the turn from an empty Stop event,
 // which requests PTY capture. Never let a pending Stop lose to the deadline.
-func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string, timeout time.Duration, stopCh <-chan string) (hook *string, timedOut bool) {
+func (d *Dispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID string, timeout time.Duration, stopCh <-chan string) (hook *string, timedOut bool) {
 	// Attached and explicitly interactive sessions keep waiting for a person.
 	var deadline <-chan time.Time
 	if timeout > 0 {
@@ -567,18 +561,21 @@ func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID
 	}
 }
 
-func (d *groupDispatcher) groupStillBlocked(paneRef, agentID string) bool {
-	capInfo, err := d.mgr.mux().CapturePaneDomain(muxrpc.CaptureRequest{Target: paneRef})
+func (d *Dispatcher) groupStillBlocked(paneRef, agentID string) bool {
+	if d.svc == nil || d.svc.termIO == nil {
+		return false
+	}
+	capInfo, err := d.svc.termIO.CapturePane(PaneCaptureRequest{Target: paneRef})
 	if err != nil || capInfo.Exited {
 		return false
 	}
 	if capInfo.Blocked || capInfo.ExternalAgentState == "permission" {
 		return true
 	}
-	if capInfo.Kind == string(PaneTerminal) && capInfo.Idle != nil && !*capInfo.Idle {
+	if capInfo.Kind == PaneKindTerminal && capInfo.Idle != nil && !*capInfo.Idle {
 		detAgent := agentID
-		if capInfo.DetectedAgent != nil && capInfo.DetectedAgent.ID != "" {
-			detAgent = capInfo.DetectedAgent.ID
+		if capInfo.DetectedAgentID != "" {
+			detAgent = capInfo.DetectedAgentID
 		} else if capInfo.ExternalAgent != "" {
 			detAgent = capInfo.ExternalAgent
 		}
@@ -590,7 +587,7 @@ func (d *groupDispatcher) groupStillBlocked(paneRef, agentID string) bool {
 			return true
 		}
 		if agentID == "codex" {
-			if _, menu := codexComposerState(capInfo.Lines); menu {
+			if _, menu := CodexComposerState(capInfo.Lines); menu {
 				return true
 			}
 		}
@@ -598,12 +595,12 @@ func (d *groupDispatcher) groupStillBlocked(paneRef, agentID string) bool {
 	return false
 }
 
-func (d *groupDispatcher) settleFromPTYCapture(dispID, beforeText, afterText, triggerLine string, marked bool) {
+func (d *Dispatcher) settleFromPTYCapture(dispID, beforeText, afterText, triggerLine string, marked bool) {
 	var delta string
 	if marked {
-		delta = markedGroupReply(dispID, beforeText, afterText)
+		delta = MarkedGroupReply(dispID, beforeText, afterText)
 		if strings.TrimSpace(delta) == "" {
-			if reason, ok := parseMarkedGroupPass(dispID, beforeText, afterText); ok {
+			if reason, ok := ParseMarkedGroupPass(dispID, beforeText, afterText); ok {
 				if _, err := d.engine.SettlePass(group.PassInput{
 					DispatchID:    dispID,
 					Reason:        reason,
@@ -631,8 +628,8 @@ func (d *groupDispatcher) settleFromPTYCapture(dispID, beforeText, afterText, tr
 	}
 }
 
-func (d *groupDispatcher) writeContextFile(dispID, content string) (string, error) {
-	dir := filepath.Join(filepath.Dir(d.svc.groupDBPath()), "ctx")
+func (d *Dispatcher) writeContextFile(dispID, content string) (string, error) {
+	dir := filepath.Join(filepath.Dir(d.svc.DBPath()), "ctx")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}

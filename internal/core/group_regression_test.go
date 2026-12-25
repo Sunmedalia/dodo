@@ -20,6 +20,8 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
+	"dodo/internal/core/groupctx"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/core/muxrpc"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
@@ -39,9 +41,7 @@ func groupFixture(t *testing.T) (*WorkspaceManager, *group.Engine, group.Group) 
 	// Share the real SQLite store with the manager, but control delivery manually.
 	// No live PTY, model, or external command is used.
 	e := group.NewEngine(orig.Store(), nil)
-	m.Groups().state.mu.Lock()
-	m.Groups().state.engine = e
-	m.Groups().state.mu.Unlock()
+	m.Groups().SetEngineForTest(e, false)
 	g, err := e.Store().CreateGroup("review", "", 1, group.DefaultPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -76,12 +76,10 @@ func TestGroupLateStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := postWorking(t, e, g, "@alice second")
-	disp := m.Groups().state.dispatcher
+	disp := m.Groups().Dispatcher()
 	ch := make(chan string, 1)
-	disp.mu.Lock()
-	disp.hookStopSignals[b.ID] = ch
-	disp.mu.Unlock()
-	disp.setPendingGroupContext(b.PaneUID, b.ID, "second")
+	disp.RegisterHookStopSignalForTest(b.ID, ch)
+	disp.SetPendingGroupContext(b.PaneUID, b.ID, "second")
 	req := muxrpc.HookRequest{SessionID: "s", Message: "[dispatch " + b.ID + "]", Payload: map[string]any{"turn_id": "turn-b"}}
 	if m.Groups().takePendingGroupContext(b.PaneUID, req) != "second" {
 		t.Fatal("context not bound")
@@ -141,7 +139,7 @@ func TestGroupPauseAndResume(t *testing.T) {
 	if len(handoff(d)) != 0 {
 		t.Fatal("did not pause")
 	}
-	r, err := m.Groups().muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob go"})
+	r, err := m.Groups().Group(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob go"})
 	if err == nil && len(r.Dispatches) > 0 {
 		t.Errorf("group paused=%t yet group.send scheduled %d dispatch", r.Group.LoopGuard.Paused, len(r.Dispatches))
 	}
@@ -178,7 +176,7 @@ func TestGroupUnread(t *testing.T) {
 	mem, _ := e.Store().ListMembers(g.ID)
 	for _, self := range mem {
 		if self.ID == b.MemberID {
-			env := m.Groups().state.dispatcher.buildContextEnvelope(g, mem, self, msgs[len(msgs)-1], b, true)
+			env := m.Groups().Dispatcher().BuildContextEnvelope(g, mem, self, msgs[len(msgs)-1], b, true)
 			if !strings.Contains(env, "important note") {
 				t.Errorf("message #2 missing from next envelope, lastSeen=%d", self.LastSeenSeq)
 			}
@@ -191,8 +189,8 @@ func TestGroupEcho(t *testing.T) {
 	d := postWorking(t, e, g, "@alice hello")
 	msgs, _ := e.Store().ListMessages(g.ID, 0, 20)
 	mem, _ := e.Store().ListMembers(g.ID)
-	env := m.Groups().state.dispatcher.buildContextEnvelope(g, mem, mem[0], msgs[0], d, false)
-	trigger := buildCompactTriggerLine(g, msgs[0], d, mem[0])
+	env := m.Groups().Dispatcher().BuildContextEnvelope(g, mem, mem[0], msgs[0], d, false)
+	trigger := groupctx.BuildCompactTriggerLine(g, msgs[0], d, mem[0])
 	delta := ExtractPTYReplyDelta(">", fmt.Sprint("> ", env, "\nmy actual reply\n>"), trigger)
 	parsed := group.ParseMentions(delta, mem, "alice")
 	if delta != "" || len(parsed.Targets) > 0 {
@@ -230,7 +228,7 @@ func TestGroupSecondManager(t *testing.T) {
 func TestGroupWaitTimeout(t *testing.T) {
 	m, _, g := groupFixture(t)
 	// The stubbed delivery queue cannot complete before the wait deadline.
-	r, err := m.Groups().muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice ping", Wait: true, TimeoutMs: 20})
+	r, err := m.Groups().Group(context.Background(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice ping", Wait: true, TimeoutMs: 20})
 	if err != nil || r.OK || !r.TimedOut || len(r.Dispatches) != 1 {
 		t.Fatalf("timeout: %+v %v", r, err)
 	}
@@ -241,21 +239,21 @@ func TestGroupWaitTimeout(t *testing.T) {
 
 func TestGroupConcurrentSlotLimit(t *testing.T) {
 	m, _, g := groupFixture(t)
-	d := m.Groups().state.dispatcher
+	d := m.Groups().Dispatcher()
 	g.Policy.MaxParallelAgents = 1
-	if !d.acquire(t.Context(), g, "") {
+	if !d.AcquireSlotForTest(t.Context(), g, "") {
 		t.Fatal("first slot refused")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if d.acquire(ctx, g, "") {
+	if d.AcquireSlotForTest(ctx, g, "") {
 		t.Fatal("exceeded concurrency limit")
 	}
-	d.release(g.ID)
-	if !d.acquire(t.Context(), g, "") {
+	d.ReleaseSlotForTest(g.ID)
+	if !d.AcquireSlotForTest(t.Context(), g, "") {
 		t.Fatal("slot not released")
 	}
-	d.release(g.ID)
+	d.ReleaseSlotForTest(g.ID)
 }
 
 func TestGroupNoOperatorFallback(t *testing.T) {
@@ -270,11 +268,11 @@ func TestGroupNoOperatorFallback(t *testing.T) {
 		{Op: "group.continue", Group: g.ID, CallerPaneRef: "pn_alice"},
 		{Op: "group.summarize", Group: g.ID, CallerPaneUID: "pn_alice", Alias: "bob"},
 	} {
-		if _, err := m.Groups().muxGroup(context.Background(), req); err == nil {
+		if _, err := m.Groups().Group(context.Background(), req); err == nil {
 			t.Errorf("allowed %+v", req)
 		}
 	}
-	r, err := m.Groups().muxGroup(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob note"})
+	r, err := m.Groups().Group(context.Background(), group.Request{Op: "group.send", Group: g.ID, CallerPaneUID: "pn_alice", Body: "@bob note"})
 	if err != nil || r.Message == nil || r.Message.SenderType != group.SenderAgent || len(r.Dispatches) != 0 {
 		t.Fatal(r, err)
 	}
@@ -415,7 +413,7 @@ func TestGroupWaitAllFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := m.Groups().muxGroup(t.Context(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice check", Wait: true, TimeoutMs: 1500})
+	resp, err := m.Groups().Group(t.Context(), group.Request{Op: "group.send", Group: g.ID, Body: "@alice check", Wait: true, TimeoutMs: 1500})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +463,7 @@ func TestGroupSummaryLongResponse(t *testing.T) {
 	}
 	for _, mem := range members {
 		if mem.Alias == "bob" {
-			prompt := m.Groups().state.dispatcher.buildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], true)
+			prompt := m.Groups().Dispatcher().BuildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], true)
 			if !strings.Contains(prompt, "first opinion marker") || !strings.Contains(prompt, "second opinion marker") || !strings.Contains(prompt, "original question") || !strings.Contains(prompt, "truncated") {
 				t.Fatalf("summary omitted the question and both reviews; prompt length=%d bytes, truncation notice=%t", len(prompt), strings.Contains(prompt, "truncated"))
 			}
@@ -562,18 +560,18 @@ func TestGroupAGYReplyWithoutDaemonCommand(t *testing.T) {
 	d := req.Dispatches[0]
 	members, _ := e.Store().ListMembers(g.ID)
 	self := group.Member{AgentID: "agy", Alias: "alice", ID: d.MemberID}
-	dispatcher := m.Groups().state.dispatcher
-	prompt := dispatcher.buildContextEnvelope(g, members, self, req.Message, d, false)
+	dispatcher := m.Groups().Dispatcher()
+	prompt := dispatcher.BuildContextEnvelope(g, members, self, req.Message, d, false)
 	if !strings.Contains(prompt, "BEGIN-"+d.ID) || strings.Contains(prompt, "dodo group reply") || strings.Contains(prompt, "--handoff") {
 		t.Fatal(prompt)
 	}
 	reply := "● BEGIN-" + d.ID + "\r\n你好！\nEND-" + d.ID + "\nstatus"
 	for _, bad := range []string{prompt, reply + reply, strings.ReplaceAll(reply, d.ID, "other"), "BEGIN-" + d.ID + "\npartial"} {
-		if markedGroupReply(d.ID, "", bad) != "" {
+		if grouporch.MarkedGroupReply(d.ID, "", bad) != "" {
 			t.Fatal("accepted ambiguous capture")
 		}
 	}
-	dispatcher.settleFromPTYCapture(d.ID, "", prompt+"\n"+reply, "", true)
+	dispatcher.SettleFromPTYCaptureForTest(d.ID, "", prompt+"\n"+reply, "", true)
 	r, err := e.Store().Round(g.ID, req.Message.Code)
 	if err != nil || len(r.Messages) != 2 || r.Messages[1].Body != "你好！" || r.Replied != 1 {
 		t.Fatal(r, err)
@@ -631,12 +629,12 @@ func TestGroupLaunchSettings(t *testing.T) {
 	for _, tc := range []struct{ agent, level, want string }{
 		{"agy", "max", "--model model --effort max"}, {"pi", "off", "--model model --thinking off"}, {"codex", "high", "--model model -c model_reasoning_effort=\"high\""}, {"grok", "low", "--model model --effort low"}, {"opencode", "", "--model model"},
 	} {
-		args, err := groupLaunchArgs(tc.agent, "model", tc.level)
+		args, err := grouporch.GroupLaunchArgs(tc.agent, "model", tc.level)
 		if err != nil || strings.Join(args, " ") != tc.want {
 			t.Fatal(args, err)
 		}
 	}
-	if _, err := groupLaunchArgs("pi", "model", "wrong"); err == nil {
+	if _, err := grouporch.GroupLaunchArgs("pi", "model", "wrong"); err == nil {
 		t.Fatal("invalid thinking level")
 	}
 }
@@ -691,12 +689,12 @@ func TestGroupInteractiveLaunchVariants(t *testing.T) {
 		{"omp", "auto", "--model model --thinking=auto"},
 		{"kilo", "", "--model model"},
 	} {
-		args, err := groupLaunchArgs(tc.agent, "model", tc.effort)
+		args, err := grouporch.GroupLaunchArgs(tc.agent, "model", tc.effort)
 		if err != nil || strings.Join(args, " ") != tc.want {
 			t.Fatal(tc.agent, args, err)
 		}
 	}
-	path, err := droidGroupSettings("provider/name", "high")
+	path, err := grouporch.DroidGroupSettings("provider/name", "high")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,9 +709,9 @@ func TestGroupInteractiveLaunchVariants(t *testing.T) {
 			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '"+tc.help+"'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			opts := terminalSpawnOpts{program: bin, programArgs: []string{"--model", "provider/id"}}
-			configureGroupLaunch(t.Context(), &opts, "opencode", "default", t.TempDir(), "provider/id")
-			args := opts.programArgs
+			opts := grouporch.LaunchOpts{Program: bin, ProgramArgs: []string{"--model", "provider/id"}}
+			grouporch.ConfigureGroupLaunch(t.Context(), &opts, "opencode", "default", t.TempDir(), "provider/id")
+			args := opts.ProgramArgs
 			if strings.Join(args, " ") != tc.want {
 				t.Fatal(tc.help, args)
 			}
@@ -724,12 +722,10 @@ func TestGroupInteractiveLaunchVariants(t *testing.T) {
 func TestGroupAGYStopHookAndCRLF(t *testing.T) {
 	m, e, g := groupFixture(t)
 	d := postWorking(t, e, g, "@alice check")
-	disp := m.Groups().state.dispatcher
+	disp := m.Groups().Dispatcher()
 	ch := make(chan string, 1)
-	disp.mu.Lock()
-	disp.hookStopSignals[d.ID] = ch
-	disp.mu.Unlock()
-	disp.setPendingGroupContextEntry(d.PaneUID, d.ID, "ctx", true)
+	disp.RegisterHookStopSignalForTest(d.ID, ch)
+	disp.SetPendingGroupContextEntry(d.PaneUID, d.ID, "ctx", true)
 	req := muxrpc.HookRequest{SessionID: "conv-1", Message: "[dispatch " + d.ID + "]", Payload: map[string]any{"conversationId": "conv-1"}}
 	if m.Groups().takePendingGroupContext(d.PaneUID, req) != "ctx" {
 		t.Fatal("context not bound")
@@ -750,7 +746,7 @@ func TestGroupAGYStopHookAndCRLF(t *testing.T) {
 	m.Groups().notifyGroupHookStop(d.PaneUID, "", map[string]any{"conversationId": "conv-1", "last_assistant_message": msg})
 	select {
 	case got := <-ch:
-		parsed := markedGroupReply(d.ID, "", got)
+		parsed := grouporch.MarkedGroupReply(d.ID, "", got)
 		if parsed != "line1\nline2" || strings.Contains(parsed, "\r") {
 			t.Fatalf("got %q want %q", parsed, "line1\\nline2")
 		}
@@ -925,7 +921,7 @@ func TestGroupMemberModelAndEffortEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	disp.bindTerminal(extMem.ID, groupTerminalBinding{uid: termPane.UID, session: sess})
+	disp.BindTerminal(extMem.ID, grouporch.TerminalBinding{UID: termPane.UID, Session: sess})
 
 	wsID := m.ActiveWorkspace().ID
 	if _, err := m.muxHook(context.Background(), daemon.MuxHookRequest{
@@ -1142,13 +1138,13 @@ func TestGroupQueuedDispatchDoesNotFollowReopenedPane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := groupDispatchJob{g: g, trigger: post.Message, dispatch: post.Dispatches[0], ctx: t.Context(), done: make(chan struct{})}
-	dispatcher.enqueueOne(job)
+	job := grouporch.DispatchJob{Group: g, Trigger: post.Message, Dispatch: post.Dispatches[0], Ctx: t.Context(), Done: make(chan struct{})}
+	dispatcher.EnqueueJobForTest(job)
 	select {
 	case <-runner.started:
 		t.Fatal("offline request was sent to the new pane")
-	case <-job.done:
-		d, err := store.GetDispatch(job.dispatch.ID)
+	case <-job.Done:
+		d, err := store.GetDispatch(job.Dispatch.ID)
 		if err != nil || d.Status != group.DispatchCancelled {
 			t.Fatal(d, err)
 		}
@@ -1222,8 +1218,8 @@ func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	disp := m.Groups().state.dispatcher
-	disp.bindTerminal(mem.ID, groupTerminalBinding{uid: termPane.UID, session: sess, processID: 4242, sessionID: "pi-sess-1"})
+	disp := m.Groups().Dispatcher()
+	disp.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: termPane.UID, Session: sess, ProcessID: 4242, SessionID: "pi-sess-1"})
 
 	idle := func() {
 		t.Helper()
@@ -1252,7 +1248,7 @@ func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
 	}
 
 	d1 := postWorking(t, e, g, "@pi first")
-	if err := disp.sendGroupInput(t.Context(), mem, sess, d1.ID, "first-group-msg"); err != nil {
+	if err := disp.SendGroupInputForTest(t.Context(), mem, sess, d1.ID, "first-group-msg"); err != nil {
 		t.Fatalf("sendGroupInput after passive UI failed: %v", err)
 	}
 	if out := backend.String(); !strings.Contains(out, "first-group-msg") || !strings.Contains(out, "\r") {
@@ -1262,18 +1258,18 @@ func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
 	idle()
 	sess.Key(uv.Key{Code: 'x', Text: "x"})
 	d2 := postWorking(t, e, g, "@pi blocked-by-draft")
-	if err := disp.sendGroupInput(t.Context(), mem, sess, d2.ID, "blocked-msg"); !errors.Is(err, terminal.ErrPendingInput) {
+	if err := disp.SendGroupInputForTest(t.Context(), mem, sess, d2.ID, "blocked-msg"); !errors.Is(err, terminal.ErrPendingInput) {
 		t.Fatalf("expected ErrPendingInput with draft, got %v", err)
 	}
 	sess.Key(uv.Key{Code: uv.KeyEscape})
-	if err := disp.sendGroupInput(t.Context(), mem, sess, d2.ID, "still-blocked"); !errors.Is(err, terminal.ErrPendingInput) {
+	if err := disp.SendGroupInputForTest(t.Context(), mem, sess, d2.ID, "still-blocked"); !errors.Is(err, terminal.ErrPendingInput) {
 		t.Fatalf("expected ErrPendingInput after Esc, got %v", err)
 	}
 	sess.Key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
-	if !disp.terminalMatches(mem, sess, true) {
+	if !disp.TerminalMatches(mem, sess, true) {
 		t.Fatal("expected terminal ready after Ctrl+C")
 	}
-	if err := disp.sendGroupInput(t.Context(), mem, sess, d2.ID, "recovered-msg"); err != nil {
+	if err := disp.SendGroupInputForTest(t.Context(), mem, sess, d2.ID, "recovered-msg"); err != nil {
 		t.Fatalf("sendGroupInput after Ctrl+C failed: %v", err)
 	}
 	if out := backend.String(); !strings.Contains(out, "recovered-msg") {

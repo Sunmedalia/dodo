@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/grouporch"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
@@ -151,7 +152,7 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 		t.Fatalf("AddMember: %v", err)
 	}
 
-	disp.setPendingGroupContext(termPane.UID, "gdsp_test", "<group_context group=\"#dev\">hello</group_context>")
+	disp.SetPendingGroupContext(termPane.UID, "gdsp_test", "<group_context group=\"#dev\">hello</group_context>")
 	accept := true
 	resp, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Target:        termPane.UID,
@@ -189,7 +190,7 @@ func TestGroupHookContextMergeAndStopDedup(t *testing.T) {
 
 	// Fire Hook Stop with a different body; should NOT double post.
 	mgr.Groups().notifyGroupHookStop(termPane.UID, "tier-2 stop reply", nil)
-	time.Sleep(groupHookGraceWindow + 100*time.Millisecond)
+	time.Sleep(grouporch.HookGraceWindow + 100*time.Millisecond)
 
 	msgs, _ := eng.Store().ListMessages(g.ID, 0, 20)
 	if len(msgs) != 2 {

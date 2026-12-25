@@ -1,18 +1,19 @@
-package core
+package grouporch
 
 import (
 	"fmt"
 	"strings"
 	"time"
 
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/group"
 	"dodo/internal/textutil"
 )
 
-// Codex and AGY may run in a sandbox. Only collect the explicitly
-// delimited answer for this dispatch, never the terminal's surrounding text.
-func markedGroupReply(id, before, after string) string {
-	body, complete := parseMarkedGroupReply(id, before, after)
+// MarkedGroupReply extracts a completed BEGIN-<id>..END-<id> reply body for
+// sandboxed external CLIs (Codex/AGY), returning "" unless cleanly closed.
+func MarkedGroupReply(id, before, after string) string {
+	body, complete := ParseMarkedGroupReply(id, before, after)
 	if !complete {
 		return ""
 	}
@@ -92,7 +93,9 @@ func stripMarkedPromptEcho(id, after string) (string, bool) {
 	return clean, true
 }
 
-func parseMarkedGroupReply(id, before, after string) (string, bool) {
+// ParseMarkedGroupReply extracts the body between BEGIN-<id> and END-<id> and
+// reports whether the closing marker was observed.
+func ParseMarkedGroupReply(id, before, after string) (string, bool) {
 	start, end := "BEGIN-"+id, "END-"+id
 	if id == "" || strings.Contains(before, start) || !strings.Contains(after, start) {
 		return "", false
@@ -151,17 +154,17 @@ func parseMarkedGroupReply(id, before, after string) (string, bool) {
 	return body, closed
 }
 
-// parseMarkedGroupPass recognizes an explicit PASS-<dispatch> opt-out marker
+// ParseMarkedGroupPass recognizes an explicit PASS-<dispatch> opt-out marker
 // from sandboxed Codex/AGY turns. If BEGIN-<dispatch> appears in the same
 // output, the reply takes precedence and this returns ok=false.
-func parseMarkedGroupPass(id, before, after string) (reason string, ok bool) {
+func ParseMarkedGroupPass(id, before, after string) (reason string, ok bool) {
 	return parseMarkedGroupPassMode(id, before, after, false)
 }
 
-// parseMarkedGroupPassComplete waits until Codex shows an idle composer prompt
+// ParseMarkedGroupPassComplete waits until Codex shows an idle composer prompt
 // after the PASS marker so live streaming output never truncates the reason
 // or unlocks the pane before Codex finishes its turn.
-func parseMarkedGroupPassComplete(id, before, after string) (reason string, ok bool) {
+func ParseMarkedGroupPassComplete(id, before, after string) (reason string, ok bool) {
 	return parseMarkedGroupPassMode(id, before, after, true)
 }
 
@@ -234,14 +237,14 @@ func parseMarkedGroupPassMode(id, before, after string, requireIdleFooter bool) 
 }
 
 func hasMarkedGroupOutcome(id, before, text string) bool {
-	if markedGroupReply(id, before, text) != "" {
+	if MarkedGroupReply(id, before, text) != "" {
 		return true
 	}
-	_, ok := parseMarkedGroupPass(id, before, text)
+	_, ok := ParseMarkedGroupPass(id, before, text)
 	return ok
 }
 
-func (d *groupDispatcher) updateGroupPreview(uid, id, body string) {
+func (d *Dispatcher) updateGroupPreview(uid, id, body string) {
 	d.mu.Lock()
 	entry, ok := d.pendingCtx[uid]
 	changed := ok && entry.dispatchID == id && entry.preview != body
@@ -250,12 +253,12 @@ func (d *groupDispatcher) updateGroupPreview(uid, id, body string) {
 		d.pendingCtx[uid] = entry
 	}
 	d.mu.Unlock()
-	if changed {
-		d.mgr.emitStreamPaint()
+	if changed && d.svc != nil && d.svc.rt != nil {
+		d.svc.rt.EmitStreamPaint()
 	}
 }
 
-func (d *groupDispatcher) updateGroupActivity(uid, id, activity string) {
+func (d *Dispatcher) updateGroupActivity(uid, id, activity string) {
 	d.mu.Lock()
 	entry, ok := d.pendingCtx[uid]
 	changed := ok && entry.dispatchID == id && entry.activity != activity
@@ -264,15 +267,15 @@ func (d *groupDispatcher) updateGroupActivity(uid, id, activity string) {
 		d.pendingCtx[uid] = entry
 	}
 	d.mu.Unlock()
-	if changed {
-		d.mgr.emitStreamPaint()
+	if changed && d.svc != nil && d.svc.rt != nil {
+		d.svc.rt.EmitStreamPaint()
 	}
 }
 
-// extractExternalLiveActivity extracts the most recent meaningful progress or
+// ExtractExternalLiveActivity extracts the most recent meaningful progress or
 // thinking status line emitted after the group prompt boundary, excluding
 // echoed prompt text, terminal chrome, composer prompts, and delivery markers.
-func extractExternalLiveActivity(dispID, agentID, before, after string) string {
+func ExtractExternalLiveActivity(dispID, agentID, before, after string) string {
 	_ = agentID
 	cleanAfter := strings.ReplaceAll(ansiEscapeRe.ReplaceAllString(after, ""), "\r\n", "\n")
 	if cleanAfter == "" {
@@ -388,7 +391,7 @@ func firstNonEmpty(values ...string) string {
 	return textutil.FirstNonEmptyTrimmed(values...)
 }
 
-func formatLiveToolSummary(act NativeTurnActivity) string {
+func formatLiveToolSummary(act agentctrl.NativeTurnActivity) string {
 	var parts []string
 	if act.ActiveTool != "" {
 		parts = append(parts, act.ActiveTool)
@@ -418,9 +421,8 @@ func formatLiveToolSummary(act NativeTurnActivity) string {
 }
 
 // GroupDispatchLiveState returns transient live telemetry for an active dispatch.
-// Locks are strictly acquired and released sequentially (s.state.mu -> d.mu ->
-// m.mu.RLock -> agentCtrl.mu.RLock) to eliminate lock-order inversions.
-func (s *GroupService) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
+// Locks are strictly acquired and released sequentially to eliminate lock-order inversions.
+func (s *Service) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
 	live := GroupDispatchLive{
 		DispatchID:     dispatch.ID,
 		MemberID:       dispatch.MemberID,
@@ -433,12 +435,11 @@ func (s *GroupService) GroupDispatchLiveState(dispatch group.Dispatch) GroupDisp
 	if live.StartedAt.IsZero() {
 		live.StartedAt = dispatch.CreatedAt
 	}
-	if s == nil || s.mgr == nil {
+	if s == nil || s.panes == nil {
 		live.Phase = "thinking"
 		live.PhaseLabel = "Thinking…"
 		return live
 	}
-	m := s.mgr
 
 	// 1. Read dispatcher pointer under s.state.mu.
 	s.state.mu.Lock()
@@ -457,38 +458,34 @@ func (s *GroupService) GroupDispatchLiveState(dispatch group.Dispatch) GroupDisp
 		d.mu.Unlock()
 	}
 
-	// 3. Resolve pane controller & shallow-copy external/detected status under m.mu.RLock.
+	// 3. Resolve pane controller & copied external/detected status via PaneHost.
 	var kind PaneKind
-	var agentCtrl *AgentController
-	var extCopy *ExternalAgentStatus
+	var agentCtrl *agentctrl.AgentController
+	var extCopy *ExternalAgentInfo
 	var detBlocked bool
 	var detPrompt string
 	if strings.TrimSpace(dispatch.PaneUID) != "" {
-		m.mu.RLock()
-		if _, p, err := m.mux().resolveTargetLocked(dispatch.PaneUID); err == nil && p != nil {
-			kind = p.Kind
-			agentCtrl = p.Agent
-			if ext := p.ExternalAgentStatus(); ext != nil {
-				c := *ext
+		if info, ok := s.panes.ResolvePane(dispatch.PaneUID); ok {
+			kind = info.Kind
+			agentCtrl = info.Agent
+			if info.External != nil {
+				c := *info.External
 				extCopy = &c
 				live.AgentID = c.Agent
 			}
-			if det := p.DetectedAgentStatus(); det != nil {
+			if info.Detected != nil {
 				if live.AgentID == "" {
-					live.AgentID = det.Agent
+					live.AgentID = info.Detected.Agent
 				}
-				detBlocked = det.IsScreenBlocked()
-				if det.ScreenState != nil {
-					detPrompt = det.ScreenState.PromptLine
-				}
+				detBlocked = info.Detected.ScreenBlocked
+				detPrompt = info.Detected.PromptLine
 			}
 		}
-		m.mu.RUnlock()
 	}
 
-	// 4. Query native AgentController outside all manager/dispatcher locks.
-	var nativeAct NativeTurnActivity
-	isNative := kind == PaneAgent && agentCtrl != nil
+	// 4. Query native AgentController outside all host/dispatcher locks.
+	var nativeAct agentctrl.NativeTurnActivity
+	isNative := kind == PaneKindAgent && agentCtrl != nil
 	if isNative {
 		nativeAct = agentCtrl.LiveTurnActivity()
 		if live.StartedAt.IsZero() && !nativeAct.StartedAt.IsZero() {
@@ -596,7 +593,7 @@ func (s *GroupService) GroupDispatchLiveState(dispatch group.Dispatch) GroupDisp
 
 // GroupReplyPreview is transient. It is never stored, sent to peers, or used
 // as the parent of a reply. Cancellation removes it with the pending turn.
-func (s *GroupService) GroupReplyPreview(dispatch group.Dispatch) string {
+func (s *Service) GroupReplyPreview(dispatch group.Dispatch) string {
 	if s == nil {
 		return ""
 	}

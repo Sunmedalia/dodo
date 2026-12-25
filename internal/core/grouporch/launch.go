@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -13,6 +13,14 @@ import (
 
 	"dodo/internal/config"
 )
+
+// LaunchOpts holds the external CLI argv and environment mutated by
+// ConfigureGroupLaunch and ApplyGroupBypass.
+type LaunchOpts struct {
+	Program     string
+	ProgramArgs []string
+	ExtraEnv    []string
+}
 
 // GroupLaunchOptions describes per-session settings for a newly spawned agent.
 // Existing panes keep the configuration of their running process.
@@ -48,6 +56,7 @@ func GroupLaunchOptions(agent string) (model bool, efforts []string) {
 	return false, nil
 }
 
+// GroupEffortSupported reports whether level is a valid reasoning effort for agent.
 // Codex can advertise additional levels per model in its local catalog.
 // Only offer those levels when the selected model explicitly lists them.
 func GroupEffortSupported(agent, level string) bool {
@@ -236,11 +245,11 @@ func openCodeCanUseRoot(ctx context.Context, bin, root, model string) bool {
 	return primary
 }
 
-// configureGroupLaunch only affects this terminal's argv and environment.
-// A missing flag should leave a usable interactive pane and a visible warning.
-func configureGroupLaunch(ctx context.Context, opts *terminalSpawnOpts, agent, mode, root, model string) string {
+// ConfigureGroupLaunch mutates opts's argv and environment for agent/mode.
+// A missing flag leaves a usable interactive pane and returns a visible warning.
+func ConfigureGroupLaunch(ctx context.Context, opts *LaunchOpts, agent, mode, root, model string) string {
 	if mode == "workspace-write" || mode == "read-only" {
-		opts.programArgs = append(opts.programArgs, "--sandbox", mode, "--ask-for-approval", "on-request")
+		opts.ProgramArgs = append(opts.ProgramArgs, "--sandbox", mode, "--ask-for-approval", "on-request")
 		return ""
 	}
 	full := mode == "full"
@@ -253,28 +262,28 @@ func configureGroupLaunch(ctx context.Context, opts *terminalSpawnOpts, agent, m
 	}
 	var help string
 	if agent == "kiro" {
-		help = groupCLIHelp(ctx, opts.program, root, "chat")
+		help = groupCLIHelp(ctx, opts.Program, root, "chat")
 	} else {
-		help = groupCLIHelp(ctx, opts.program, root)
+		help = groupCLIHelp(ctx, opts.Program, root)
 	}
 	if agent == "opencode" && model != "" && !groupCLIFlag(help, "--model") && strings.Contains(help, "mini ") {
 		// OpenCode 2.x exposes --model on mini but --auto on the root.
 		// Preserve user-supplied inline config and keep variants on mini.
-		if full && groupCLIFlag(help, "--auto") && groupCLIFlag(help, "--standalone") && os.Getenv("OPENCODE_CONFIG_CONTENT") == "" && openCodeCanUseRoot(ctx, opts.program, root, model) {
+		if full && groupCLIFlag(help, "--auto") && groupCLIFlag(help, "--standalone") && os.Getenv("OPENCODE_CONFIG_CONTENT") == "" && openCodeCanUseRoot(ctx, opts.Program, root, model) {
 			cfg, _ := json.Marshal(map[string]string{"model": model})
 			opts.ExtraEnv = append(opts.ExtraEnv, "OPENCODE_CONFIG_CONTENT="+string(cfg))
-			opts.programArgs = []string{"--standalone", "--auto"}
+			opts.ProgramArgs = []string{"--standalone", "--auto"}
 			return ""
 		}
-		opts.programArgs = append([]string{"mini"}, opts.programArgs...)
+		opts.ProgramArgs = append([]string{"mini"}, opts.ProgramArgs...)
 		if full {
-			help = groupCLIHelp(ctx, opts.program, root, "mini")
+			help = groupCLIHelp(ctx, opts.Program, root, "mini")
 			// Use the same isolated server on fallback, so mini does not
 			// depend on the user's background service being available.
 			if groupCLIFlag(help, "--standalone") {
-				opts.programArgs = append(opts.programArgs, "--standalone")
+				opts.ProgramArgs = append(opts.ProgramArgs, "--standalone")
 			}
-			if warning := applyGroupBypass(opts, agent, root, help); warning != "" {
+			if warning := ApplyGroupBypass(opts, agent, root, help); warning != "" {
 				return "Preserved explicit OpenCode model via mini. Automatic approval unavailable for this launch."
 			}
 		}
@@ -288,29 +297,30 @@ func configureGroupLaunch(ctx context.Context, opts *terminalSpawnOpts, agent, m
 			root = physical
 		}
 	}
-	return applyGroupBypass(opts, agent, root, help)
+	return ApplyGroupBypass(opts, agent, root, help)
 }
 
-func applyGroupBypass(opts *terminalSpawnOpts, agent, root, help string) string {
+// ApplyGroupBypass appends detected bypass flags for agent based on CLI help output.
+func ApplyGroupBypass(opts *LaunchOpts, agent, root, help string) string {
 	add := func(flag string, values ...string) bool {
 		if !groupCLIFlag(help, flag) {
 			return false
 		}
-		opts.programArgs = append(opts.programArgs, flag)
-		opts.programArgs = append(opts.programArgs, values...)
+		opts.ProgramArgs = append(opts.ProgramArgs, flag)
+		opts.ProgramArgs = append(opts.ProgramArgs, values...)
 		return true
 	}
 	var ok bool
 	switch agent {
 	case "codex":
 		// Keep the existing full-mode flags even on versions without hook trust.
-		opts.programArgs = append(opts.programArgs, "--sandbox", "danger-full-access", "--ask-for-approval", "never")
+		opts.ProgramArgs = append(opts.ProgramArgs, "--sandbox", "danger-full-access", "--ask-for-approval", "never")
 		// Dotted keys split even inside a quoted path (e.g. .worktrees).
 		// Pass an inline TOML table as a single argv element instead.
 		trustDir := groupCLIFlag(help, "--config") && filepath.IsAbs(root)
 		if trustDir {
 			path, _ := json.Marshal(root)
-			opts.programArgs = append(opts.programArgs, "-c", `projects={`+string(path)+`={trust_level="trusted"}}`)
+			opts.ProgramArgs = append(opts.ProgramArgs, "-c", `projects={`+string(path)+`={trust_level="trusted"}}`)
 		}
 		trustHooks := add("--dangerously-bypass-hook-trust")
 		if !trustDir || !trustHooks {

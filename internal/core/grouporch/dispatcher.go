@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"dodo/internal/core/events"
-	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -46,12 +44,13 @@ type pendingCtxEntry struct {
 	createdAt                     time.Time
 }
 
-type groupSessionDigest struct {
-	groupID       string
-	paneUID       string
-	staticHash    string
-	decisionsHash string
-	summariesHash string
+// SessionDigest tracks incremental context hashes already delivered to a live member session.
+type SessionDigest struct {
+	GroupID       string
+	PaneUID       string
+	StaticHash    string
+	DecisionsHash string
+	SummariesHash string
 }
 
 type groupMemberWorker struct {
@@ -59,9 +58,11 @@ type groupMemberWorker struct {
 	once sync.Once
 }
 
-type groupDispatcher struct {
-	svc    *GroupService
-	mgr    *WorkspaceManager
+// Dispatcher implements group.Runtime, managing per-pane queues, bounded parallel
+// dispatch execution, hook stop signals, terminal bindings, session digests,
+// round summaries, auto-compaction, and active council pipelines.
+type Dispatcher struct {
+	svc    *Service
 	engine *group.Engine
 
 	ctx    context.Context
@@ -77,8 +78,8 @@ type groupDispatcher struct {
 	activeCancels    map[string]ownedGroupTurn
 	councils         map[string]ownedCouncil
 	hookStopSignals  map[string]chan string // dispatchID -> Stop message ("" if empty)
-	terminals        map[string]groupTerminalBinding
-	sessions         map[string]groupSessionDigest
+	terminals        map[string]TerminalBinding
+	sessions         map[string]SessionDigest
 	groupSessionGen  map[string]uint64
 	memberSessionGen map[string]uint64
 	paneSessionGen   map[string]uint64
@@ -89,11 +90,10 @@ type groupDispatcher struct {
 	closedWake       chan struct{}
 }
 
-func newGroupDispatcher(s *GroupService) *groupDispatcher {
+func newDispatcher(s *Service) *Dispatcher {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &groupDispatcher{
+	return &Dispatcher{
 		svc:              s,
-		mgr:              s.mgr,
 		ctx:              ctx,
 		cancel:           cancel,
 		workers:          map[string]*groupMemberWorker{},
@@ -103,8 +103,8 @@ func newGroupDispatcher(s *GroupService) *groupDispatcher {
 		activeCancels:    map[string]ownedGroupTurn{},
 		councils:         map[string]ownedCouncil{},
 		hookStopSignals:  map[string]chan string{},
-		terminals:        map[string]groupTerminalBinding{},
-		sessions:         map[string]groupSessionDigest{},
+		terminals:        map[string]TerminalBinding{},
+		sessions:         map[string]SessionDigest{},
 		groupSessionGen:  map[string]uint64{},
 		memberSessionGen: map[string]uint64{},
 		paneSessionGen:   map[string]uint64{},
@@ -115,7 +115,7 @@ func newGroupDispatcher(s *GroupService) *groupDispatcher {
 	}
 }
 
-func (d *groupDispatcher) start() {
+func (d *Dispatcher) start() {
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
@@ -123,7 +123,7 @@ func (d *groupDispatcher) start() {
 	}()
 }
 
-func (d *groupDispatcher) stop() {
+func (d *Dispatcher) stop() {
 	d.cancel()
 	d.mu.Lock()
 	d.stopped = true
@@ -139,25 +139,21 @@ func (d *groupDispatcher) stop() {
 	d.wg.Wait()
 }
 
-// HasActiveGroupDispatches reports whether any group dispatch turn or council
-// pipeline is currently active (O(1), no DB access).
-func (s *GroupService) HasActiveGroupDispatches() bool {
-	if s == nil {
-		return false
-	}
-	s.state.mu.Lock()
-	d := s.state.dispatcher
-	s.state.mu.Unlock()
-	if d == nil {
-		return false
+// RegisterHookStopSignalForTest installs a hook-stop channel for dispatchID in tests.
+func (d *Dispatcher) RegisterHookStopSignalForTest(dispatchID string, ch chan string) {
+	if d == nil || dispatchID == "" {
+		return
 	}
 	d.mu.Lock()
-	active := len(d.activeCancels) > 0 || len(d.councils) > 0
+	if ch == nil {
+		delete(d.hookStopSignals, dispatchID)
+	} else {
+		d.hookStopSignals[dispatchID] = ch
+	}
 	d.mu.Unlock()
-	return active
 }
 
-func (d *groupDispatcher) enqueuePaneClosed(paneUID string) {
+func (d *Dispatcher) enqueuePaneClosed(paneUID string) {
 	if paneUID == "" {
 		return
 	}
@@ -170,7 +166,7 @@ func (d *groupDispatcher) enqueuePaneClosed(paneUID string) {
 	}
 }
 
-func (d *groupDispatcher) watchClosedPanes() {
+func (d *Dispatcher) watchClosedPanes() {
 	for {
 		var uid string
 		d.mu.Lock()
@@ -195,7 +191,8 @@ func (d *groupDispatcher) watchClosedPanes() {
 	}
 }
 
-func (s *GroupService) notifyGroupPaneClosed(paneUID string) {
+// NotifyPaneClosed informs the group dispatcher that paneUID has closed.
+func (s *Service) NotifyPaneClosed(paneUID string) {
 	if s == nil || paneUID == "" {
 		return
 	}
@@ -207,21 +204,21 @@ func (s *GroupService) notifyGroupPaneClosed(paneUID string) {
 	}
 }
 
-func (d *groupDispatcher) handlePaneClosed(paneUID string) {
+func (d *Dispatcher) handlePaneClosed(paneUID string) {
 	if d.engine == nil {
 		return
 	}
 	d.mu.Lock()
 	d.paneSessionGen[paneUID]++
 	for id, b := range d.terminals {
-		if b.uid == paneUID {
+		if b.UID == paneUID {
 			delete(d.terminals, id)
 			delete(d.sessions, id)
 			delete(d.autoCompact, id)
 		}
 	}
 	for id, s := range d.sessions {
-		if s.paneUID == paneUID {
+		if s.PaneUID == paneUID {
 			delete(d.sessions, id)
 		}
 	}
@@ -242,11 +239,13 @@ func (d *groupDispatcher) handlePaneClosed(paneUID string) {
 			d.svc.publishGroupEvent("group.member", mem.GroupID, mem.Alias, "offline", mem.AgentID)
 		}
 	}
-	d.mgr.emitChange()
+	if d.svc != nil && d.svc.rt != nil {
+		d.svc.rt.EmitChange()
+	}
 }
 
 // OnGroupEvent implements group.Runtime.
-func (d *groupDispatcher) OnGroupEvent(evType, groupID, alias, detail, text string) {
+func (d *Dispatcher) OnGroupEvent(evType, groupID, alias, detail, text string) {
 	d.svc.publishGroupEvent(evType, groupID, alias, detail, text)
 	if evType == "group.dispatch" {
 		d.onDispatchEventForRoundSummary(groupID, detail, text)
@@ -254,19 +253,8 @@ func (d *groupDispatcher) OnGroupEvent(evType, groupID, alias, detail, text stri
 	}
 }
 
-func (s *GroupService) publishGroupEvent(evType, groupID, alias, detail, text string) {
-	s.mgr.publishEvent(events.Event{
-		Type:       evType,
-		GroupID:    groupID,
-		GroupAlias: alias,
-		Detail:     detail,
-		Text:       text,
-	})
-	s.mgr.emitChange()
-}
-
 // EnqueueDispatches implements group.Runtime.
-func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message, dispatches []group.Dispatch) {
+func (d *Dispatcher) EnqueueDispatches(g group.Group, trigger group.Message, dispatches []group.Dispatch) {
 	if len(dispatches) == 0 {
 		return
 	}
@@ -340,7 +328,7 @@ func (d *groupDispatcher) EnqueueDispatches(g group.Group, trigger group.Message
 	}
 }
 
-func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
+func (d *Dispatcher) enqueueOne(job groupDispatchJob) {
 	d.mu.Lock()
 	if d.stopped || d.ctx.Err() != nil {
 		d.mu.Unlock()
@@ -391,18 +379,19 @@ func (d *groupDispatcher) enqueueOne(job groupDispatchJob) {
 	}
 }
 
-func (d *groupDispatcher) clearGroupSessions(groupID string) {
+// ClearGroupSessions invalidates all cached session digests belonging to groupID.
+func (d *Dispatcher) ClearGroupSessions(groupID string) {
 	d.mu.Lock()
 	d.groupSessionGen[groupID]++
 	for id, s := range d.sessions {
-		if s.groupID == groupID {
+		if s.GroupID == groupID {
 			delete(d.sessions, id)
 		}
 	}
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) clearGroupAutoCompact(groupID string) {
+func (d *Dispatcher) clearGroupAutoCompact(groupID string) {
 	d.mu.Lock()
 	for id, st := range d.autoCompact {
 		if st.groupID == groupID {
@@ -412,21 +401,23 @@ func (d *groupDispatcher) clearGroupAutoCompact(groupID string) {
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) clearMemberSession(memberID string) {
+// ClearMemberSession invalidates the cached session digest for memberID.
+func (d *Dispatcher) ClearMemberSession(memberID string) {
 	d.mu.Lock()
 	d.memberSessionGen[memberID]++
 	delete(d.sessions, memberID)
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) clearPaneSessions(paneUID string) {
+// ClearPaneSessions invalidates cached session digests for paneUID and resets auto-compact round counters.
+func (d *Dispatcher) ClearPaneSessions(paneUID string) {
 	if paneUID == "" {
 		return
 	}
 	d.mu.Lock()
 	d.paneSessionGen[paneUID]++
 	for id, s := range d.sessions {
-		if s.paneUID == paneUID {
+		if s.PaneUID == paneUID {
 			delete(d.sessions, id)
 		}
 	}
@@ -438,7 +429,8 @@ func (d *groupDispatcher) clearPaneSessions(paneUID string) {
 	d.mu.Unlock()
 }
 
-func (s *GroupService) clearGroupPaneSessionDigest(paneUID string) {
+// ClearPaneSessionDigest invalidates cached session digests associated with paneUID.
+func (s *Service) ClearPaneSessionDigest(paneUID string) {
 	if s == nil || paneUID == "" {
 		return
 	}
@@ -446,11 +438,12 @@ func (s *GroupService) clearGroupPaneSessionDigest(paneUID string) {
 	d := s.state.dispatcher
 	s.state.mu.Unlock()
 	if d != nil {
-		d.clearPaneSessions(paneUID)
+		d.ClearPaneSessions(paneUID)
 	}
 }
 
-func (s *GroupService) clearGroupMemberSessionDigest(memberID string) {
+// ClearMemberSessionDigest invalidates the cached session digest for memberID.
+func (s *Service) ClearMemberSessionDigest(memberID string) {
 	if s == nil || memberID == "" {
 		return
 	}
@@ -458,57 +451,60 @@ func (s *GroupService) clearGroupMemberSessionDigest(memberID string) {
 	d := s.state.dispatcher
 	s.state.mu.Unlock()
 	if d != nil {
-		d.clearMemberSession(memberID)
+		d.ClearMemberSession(memberID)
 	}
 }
 
-func (d *groupDispatcher) sessionDigest(memberID, paneUID string) (groupSessionDigest, bool) {
+// SessionDigest returns the cached session digest for (memberID, paneUID) if valid.
+func (d *Dispatcher) SessionDigest(memberID, paneUID string) (SessionDigest, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s, ok := d.sessions[memberID]
-	if !ok || paneUID == "" || s.paneUID != paneUID {
-		return groupSessionDigest{}, false
+	if !ok || paneUID == "" || s.PaneUID != paneUID {
+		return SessionDigest{}, false
 	}
 	return s, true
 }
 
-func (d *groupDispatcher) sessionGeneration(groupID, memberID, paneUID string) (uint64, uint64, uint64) {
+func (d *Dispatcher) sessionGeneration(groupID, memberID, paneUID string) (uint64, uint64, uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.groupSessionGen[groupID], d.memberSessionGen[memberID], d.paneSessionGen[paneUID]
 }
 
-func (d *groupDispatcher) recordSettledSession(groupID, memberID, paneUID, staticHash, decisionsHash string) {
-	d.recordSettledSessionWithSummaries(groupID, memberID, paneUID, staticHash, decisionsHash, "")
+// RecordSettledSession stores static and decisions digests for a settled member session.
+func (d *Dispatcher) RecordSettledSession(groupID, memberID, paneUID, staticHash, decisionsHash string) {
+	d.RecordSettledSessionWithSummaries(groupID, memberID, paneUID, staticHash, decisionsHash, "")
 }
 
-func (d *groupDispatcher) recordSettledSessionWithSummaries(groupID, memberID, paneUID, staticHash, decisionsHash, summariesHash string) {
+// RecordSettledSessionWithSummaries stores static, decisions, and summaries digests for a settled member session.
+func (d *Dispatcher) RecordSettledSessionWithSummaries(groupID, memberID, paneUID, staticHash, decisionsHash, summariesHash string) {
 	if memberID == "" || paneUID == "" || (staticHash == "" && decisionsHash == "" && summariesHash == "") {
 		return
 	}
 	d.mu.Lock()
-	d.sessions[memberID] = groupSessionDigest{
-		groupID:       groupID,
-		paneUID:       paneUID,
-		staticHash:    staticHash,
-		decisionsHash: decisionsHash,
-		summariesHash: summariesHash,
+	d.sessions[memberID] = SessionDigest{
+		GroupID:       groupID,
+		PaneUID:       paneUID,
+		StaticHash:    staticHash,
+		DecisionsHash: decisionsHash,
+		SummariesHash: summariesHash,
 	}
 	d.mu.Unlock()
 }
 
-func (d *groupDispatcher) recordSettledSessionIfUnchanged(groupID, memberID, paneUID, staticHash, decisionsHash, summariesHash string, gGen, mGen, pGen uint64) {
+func (d *Dispatcher) recordSettledSessionIfUnchanged(groupID, memberID, paneUID, staticHash, decisionsHash, summariesHash string, gGen, mGen, pGen uint64) {
 	if memberID == "" || paneUID == "" || (staticHash == "" && decisionsHash == "" && summariesHash == "") {
 		return
 	}
 	d.mu.Lock()
 	if d.groupSessionGen[groupID] == gGen && d.memberSessionGen[memberID] == mGen && d.paneSessionGen[paneUID] == pGen {
-		d.sessions[memberID] = groupSessionDigest{
-			groupID:       groupID,
-			paneUID:       paneUID,
-			staticHash:    staticHash,
-			decisionsHash: decisionsHash,
-			summariesHash: summariesHash,
+		d.sessions[memberID] = SessionDigest{
+			GroupID:       groupID,
+			PaneUID:       paneUID,
+			StaticHash:    staticHash,
+			DecisionsHash: decisionsHash,
+			SummariesHash: summariesHash,
 		}
 	}
 	d.mu.Unlock()
@@ -521,18 +517,18 @@ func groupDigestHash(s string) string {
 
 // CancelOwnedDispatches implements group.Runtime. It cancels and interrupts
 // ONLY the exact dispatches passed in (used by /any winner lock).
-func (d *groupDispatcher) CancelOwnedDispatches(dispatches []group.Dispatch, wasWorking map[string]bool) {
+func (d *Dispatcher) CancelOwnedDispatches(dispatches []group.Dispatch, wasWorking map[string]bool) {
 	d.cancelOwnedDispatches(dispatches, wasWorking)
 }
 
-func (d *groupDispatcher) cancelOwnedDispatches(dispatches []group.Dispatch, wasWorking map[string]bool) {
+func (d *Dispatcher) cancelOwnedDispatches(dispatches []group.Dispatch, wasWorking map[string]bool) {
 	var interrupt []*terminal.Session
 	for _, disp := range dispatches {
 		if wasWorking[disp.ID] && disp.PaneUID != "" {
 			d.mu.Lock()
-			if b, ok := d.terminals[disp.MemberID]; ok && b.uid == disp.PaneUID && b.session != nil {
-				interrupt = append(interrupt, b.session)
-				if !b.groupSubmit.IsZero() && b.session.LastSubmitAt().Equal(b.groupSubmit) {
+			if b, ok := d.terminals[disp.MemberID]; ok && b.UID == disp.PaneUID && b.Session != nil {
+				interrupt = append(interrupt, b.Session)
+				if !b.groupSubmit.IsZero() && b.Session.LastSubmitAt().Equal(b.groupSubmit) {
 					b.deferredAckSubmit = b.groupSubmit
 					b.deferredAckAfter = time.Now()
 					d.terminals[disp.MemberID] = b
@@ -549,7 +545,7 @@ func (d *groupDispatcher) cancelOwnedDispatches(dispatches []group.Dispatch, was
 
 // A native tool can post before the model stops. Keep the reply, but also
 // cancel any still-owned invocation matching this exact stop scope.
-func (d *groupDispatcher) stopOwned(scope group.StopResult) []group.Dispatch {
+func (d *Dispatcher) stopOwned(scope group.StopResult) []group.Dispatch {
 	stopped := scope.Dispatches
 	d.cancelOwnedDispatches(stopped, scope.WasWorking)
 	var ids []string
@@ -577,7 +573,7 @@ func (d *groupDispatcher) stopOwned(scope group.StopResult) []group.Dispatch {
 	return stopped
 }
 
-func (d *groupDispatcher) cancelDispatch(dispatchID string) {
+func (d *Dispatcher) cancelDispatch(dispatchID string) {
 	d.mu.Lock()
 	if turn, ok := d.activeCancels[dispatchID]; ok {
 		turn.cancel()
@@ -594,7 +590,7 @@ func (d *groupDispatcher) cancelDispatch(dispatchID string) {
 
 // Explicit replies end external capture. Native workers hold their lane
 // until sendTurn completes, even if a GroupPost tool has already replied.
-func (d *groupDispatcher) replyReceived(id string) {
+func (d *Dispatcher) replyReceived(id string) {
 	d.mu.Lock()
 	_, external := d.hookStopSignals[id]
 	d.mu.Unlock()
@@ -603,11 +599,13 @@ func (d *groupDispatcher) replyReceived(id string) {
 	}
 }
 
-func (d *groupDispatcher) setPendingGroupContext(uid, id, text string) {
-	d.setPendingGroupContextEntry(uid, id, text, false)
+// SetPendingGroupContext registers pending group context text to inject on the next hook turn start.
+func (d *Dispatcher) SetPendingGroupContext(uid, id, text string) {
+	d.SetPendingGroupContextEntry(uid, id, text, false)
 }
 
-func (d *groupDispatcher) setPendingGroupContextEntry(uid, id, text string, markedReply bool) {
+// SetPendingGroupContextEntry registers a pending group context entry with marked-reply correlation mode.
+func (d *Dispatcher) SetPendingGroupContextEntry(uid, id, text string, markedReply bool) {
 	d.mu.Lock()
 	d.pendingCtx[uid] = pendingCtxEntry{text: text, dispatchID: id, markedReply: markedReply, createdAt: time.Now()}
 	d.mu.Unlock()
@@ -622,7 +620,8 @@ func hookField(payload map[string]any, keys ...string) string {
 	return ""
 }
 
-func (s *GroupService) takePendingGroupContext(uid string, req muxrpc.HookRequest) string {
+// TakePendingGroupContext consumes pending context bound to uid when the hook prompt matches our dispatch token.
+func (s *Service) TakePendingGroupContext(uid string, req HookRequest) string {
 	if s == nil {
 		return ""
 	}
@@ -653,9 +652,9 @@ func (s *GroupService) takePendingGroupContext(uid string, req muxrpc.HookReques
 	return text
 }
 
-// A pane and session alone cannot disambiguate a delayed Stop. Accept only
-// the dispatch token or a turn ID bound to our exact submitted prompt.
-func (s *GroupService) notifyGroupHookStop(uid, message string, payload map[string]any) {
+// NotifyGroupHookStop delivers an external CLI Stop hook message to the active
+// dispatch watcher when correlated by dispatch token, turn ID, or marked envelope.
+func (s *Service) NotifyGroupHookStop(uid, message string, payload map[string]any) {
 	if s == nil {
 		return
 	}

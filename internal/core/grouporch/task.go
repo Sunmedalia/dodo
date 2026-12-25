@@ -1,29 +1,29 @@
-package core
+package grouporch
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
-	"dodo/internal/textutil"
 )
 
 // StartGroupTask records the creation receipt first and links the task back to
 // the originating group round so terminal/blocked updates flow back idempotently.
-func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error) {
+func (s *Service) StartGroupTask(ctx context.Context, id, root string, q o.Request) (o.Response, error) {
 	if q.Op != "worker.start" || q.Worktree != "new" || !o.SupportsWorkerAgent(q.Agent) {
 		return o.Response{}, errors.New("invalid group worker request")
 	}
-	eng, err := s.engine()
+	if s == nil || s.rt == nil {
+		return o.Response{}, errServiceUnavailable
+	}
+	eng, err := s.engineOnly()
 	if err != nil {
 		return o.Response{}, err
 	}
-	m := s.mgr
 	msg, err := eng.Store().GetMessageByRef(id, root)
 	if err != nil {
 		return o.Response{}, err
@@ -58,12 +58,12 @@ func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.
 		if !released {
 			released = true
 			s.releaseGroupTaskCreated(guardKey)
-			s.signalGroupFeedback()
+			s.SignalGroupFeedback()
 		}
 	}
 	defer release()
 
-	out, err := m.Orchestration().Orchestrate(ctx, q)
+	out, err := s.rt.Orchestrate(ctx, q)
 	if err != nil {
 		return out, err
 	}
@@ -79,9 +79,9 @@ func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.
 	}
 	release()
 
-	m.spawnBG(func(ctx context.Context) {
+	s.rt.SpawnBG(func(ctx context.Context) {
 		// Wait up to 3 minutes for a startup receipt. Subsequent terminal and
-		// blocked updates are tracked durably by serveGroupFeedback, including
+		// blocked updates are tracked durably by ServeGroupFeedback, including
 		// across daemon restarts.
 		watch, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
@@ -95,7 +95,7 @@ func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.
 				}
 				return
 			case <-tick.C:
-				res, err := m.Orchestration().Orchestrate(watch, o.Request{Op: "task.show", Run: out.RunID, ID: out.TaskID})
+				res, err := s.rt.Orchestrate(watch, o.Request{Op: "task.show", Run: out.RunID, ID: out.TaskID})
 				if err != nil || len(res.Tasks) != 1 {
 					continue
 				}
@@ -104,9 +104,9 @@ func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.
 				case "running":
 					_ = post("Started")
 				case "succeeded", "failed", "cancelled", "blocked", "unknown":
-					// Let the serialized serveGroupFeedback loop post the durable update
+					// Let the serialized ServeGroupFeedback loop post the durable update
 					// so feedback cannot race out of order or bypass shutdown ordering.
-					s.signalGroupFeedback()
+					s.SignalGroupFeedback()
 				default:
 					continue
 				}
@@ -117,8 +117,8 @@ func (s *GroupService) StartGroupTask(ctx context.Context, id, root string, q o.
 	return out, nil
 }
 
-func (s *GroupService) holdGroupTaskCreated(key string) {
-	st := &s.mgr.Orchestration().state
+func (s *Service) holdGroupTaskCreated(key string) {
+	st := &s.feedback
 	st.mu.Lock()
 	if st.pendingCreated == nil {
 		st.pendingCreated = make(map[string]int)
@@ -127,8 +127,8 @@ func (s *GroupService) holdGroupTaskCreated(key string) {
 	st.mu.Unlock()
 }
 
-func (s *GroupService) releaseGroupTaskCreated(key string) {
-	st := &s.mgr.Orchestration().state
+func (s *Service) releaseGroupTaskCreated(key string) {
+	st := &s.feedback
 	st.mu.Lock()
 	if st.pendingCreated[key] <= 1 {
 		delete(st.pendingCreated, key)
@@ -138,11 +138,11 @@ func (s *GroupService) releaseGroupTaskCreated(key string) {
 	st.mu.Unlock()
 }
 
-func (s *GroupService) isGroupTaskPendingCreated(t *o.Task) bool {
+func (s *Service) isGroupTaskPendingCreated(t *o.Task) bool {
 	if t == nil {
 		return false
 	}
-	st := &s.mgr.Orchestration().state
+	st := &s.feedback
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if len(st.pendingCreated) == 0 {
@@ -157,23 +157,35 @@ func (s *GroupService) isGroupTaskPendingCreated(t *o.Task) bool {
 	return false
 }
 
-func (s *GroupService) signalGroupFeedback() {
-	st := &s.mgr.Orchestration().state
-	st.mu.Lock()
-	ch := st.feedbackKick
-	st.mu.Unlock()
-	if ch == nil {
+// SignalGroupFeedback wakes the background group task feedback loop.
+func (s *Service) SignalGroupFeedback() {
+	if s == nil {
 		return
 	}
+	st := &s.feedback
+	st.mu.Lock()
+	if st.feedbackKick == nil {
+		st.feedbackKick = make(chan struct{}, 1)
+	}
+	ch := st.feedbackKick
+	st.mu.Unlock()
 	select {
 	case ch <- struct{}{}:
 	default:
 	}
 }
 
-func (s *GroupService) serveGroupFeedback(ctx context.Context, e *o.Engine) {
-	st := &s.mgr.Orchestration().state
+// ServeGroupFeedback runs the durable feedback loop bridging orchestration
+// task transitions back into their originating group timelines.
+func (s *Service) ServeGroupFeedback(ctx context.Context, e *o.Engine) {
+	if s == nil || e == nil {
+		return
+	}
+	st := &s.feedback
 	st.mu.Lock()
+	if st.feedbackKick == nil {
+		st.feedbackKick = make(chan struct{}, 1)
+	}
 	kick := st.feedbackKick
 	st.mu.Unlock()
 	// Flush immediately on startup to recover any group-linked tasks that
@@ -193,9 +205,8 @@ func (s *GroupService) serveGroupFeedback(ctx context.Context, e *o.Engine) {
 	}
 }
 
-func (s *GroupService) flushGroupFeedback(ctx context.Context, e *o.Engine) {
-	m := s.mgr
-	if ctx.Err() != nil || m.closed.Load() {
+func (s *Service) flushGroupFeedback(ctx context.Context, e *o.Engine) {
+	if ctx.Err() != nil || (s.ws != nil && s.ws.IsClosed()) {
 		return
 	}
 	candidates, err := e.PendingGroupFeedback()
@@ -203,7 +214,7 @@ func (s *GroupService) flushGroupFeedback(ctx context.Context, e *o.Engine) {
 		return
 	}
 	for _, c := range candidates {
-		if ctx.Err() != nil || m.closed.Load() {
+		if ctx.Err() != nil || (s.ws != nil && s.ws.IsClosed()) {
 			return
 		}
 		if s.isGroupTaskPendingCreated(c.Task) {
@@ -213,13 +224,12 @@ func (s *GroupService) flushGroupFeedback(ctx context.Context, e *o.Engine) {
 	}
 }
 
-func (s *GroupService) postGroupTaskFeedback(ctx context.Context, e *o.Engine, runID string, snapshot *o.Task) {
-	m := s.mgr
-	if ctx.Err() != nil || m.closed.Load() || snapshot == nil {
+func (s *Service) postGroupTaskFeedback(ctx context.Context, e *o.Engine, runID string, snapshot *o.Task) {
+	if ctx.Err() != nil || (s.ws != nil && s.ws.IsClosed()) || snapshot == nil {
 		return
 	}
 	taskID := snapshot.ID
-	eng, err := s.engine()
+	eng, err := s.engineOnly()
 	if err != nil {
 		return
 	}
@@ -227,11 +237,11 @@ func (s *GroupService) postGroupTaskFeedback(ctx context.Context, e *o.Engine, r
 	// during subprocess execution never leaves GroupFeedbackPosted stuck true.
 	var preDiffStat string
 	var preRoot, preBase string
-	if d := snapshot.Current(); d != nil && snapshot.Status != "blocked" && snapshot.Status != "unknown" && d.Root != "" && d.Base != "" {
+	if d := snapshot.Current(); d != nil && snapshot.Status != "blocked" && snapshot.Status != "unknown" && d.Root != "" && d.Base != "" && s.rt != nil {
 		preRoot, preBase = d.Root, d.Base
-		preDiffStat = workerDiffStat(ctx, d)
+		preDiffStat = s.rt.WorkerDiffStat(ctx, d.Root, d.Base)
 	}
-	if ctx.Err() != nil || m.closed.Load() {
+	if ctx.Err() != nil || (s.ws != nil && s.ws.IsClosed()) {
 		return
 	}
 	t, key, terminal, claimed, err := e.ClaimGroupFeedback(runID, taskID)
@@ -243,8 +253,8 @@ func (s *GroupService) postGroupTaskFeedback(ctx context.Context, e *o.Engine, r
 		replyTo = fmt.Sprintf("%d", t.SourceGroupRoundSeq)
 	}
 	diffStat := preDiffStat
-	if d := t.Current(); d != nil && t.Status != "blocked" && t.Status != "unknown" && d.Root != "" && d.Base != "" && (d.Root != preRoot || d.Base != preBase) {
-		diffStat = workerDiffStat(ctx, d)
+	if d := t.Current(); d != nil && t.Status != "blocked" && t.Status != "unknown" && d.Root != "" && d.Base != "" && (d.Root != preRoot || d.Base != preBase) && s.rt != nil {
+		diffStat = s.rt.WorkerDiffStat(ctx, d.Root, d.Base)
 	}
 	body := s.buildGroupTaskFeedbackBody(runID, t, diffStat)
 	// Always post as SenderSystem so feedback never wakes agents automatically.
@@ -268,14 +278,16 @@ func (s *GroupService) postGroupTaskFeedback(ctx context.Context, e *o.Engine, r
 	if t.SourceGroupCoordinatorID != "" {
 		_ = eng.SettleDelegationTask(t.SourceGroupID, t.SourceGroupRoundSeq, t.ID, t.Status, posted.Message.Code)
 	}
-	m.emitChange()
+	if s.rt != nil {
+		s.rt.EmitChange()
+	}
 }
 
 func cleanWorkerFeedbackText(raw string, maxBytes int) string {
 	return truncateUTF8(strings.ToValidUTF8(strings.TrimSpace(raw), ""), maxBytes)
 }
 
-func (s *GroupService) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffStat string) string {
+func (s *Service) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffStat string) string {
 	d := t.Current()
 	agent := t.Agent
 	if agent == "" && d != nil {
@@ -329,32 +341,8 @@ func (s *GroupService) buildGroupTaskFeedbackBody(runID string, t *o.Task, diffS
 	return b.String()
 }
 
-func workerDiffStat(ctx context.Context, d *o.Dispatch) string {
-	if d == nil || d.Root == "" || d.Base == "" {
-		return ""
-	}
-	if _, err := os.Stat(d.Root); err != nil {
-		return ""
-	}
-	gctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	tmp, err := os.MkdirTemp("", "dodo-stat-")
-	if err != nil {
-		return ""
-	}
-	defer os.RemoveAll(tmp)
-	idx, err := snapshotIndex(gctx, d.Root, d.Base, tmp)
-	if err != nil {
-		return ""
-	}
-	out, err := workerGit(gctx, d.Root, idx, nil, "diff", "--cached", "--stat", "--no-ext-diff", "--no-textconv", d.Base, "--")
-	if err != nil {
-		return ""
-	}
-	return truncateDiffStat(strings.ToValidUTF8(string(out), ""), 6, 500)
-}
-
-func truncateDiffStat(raw string, maxLines, maxBytes int) string {
+// TruncateDiffStat bounds git diff --stat output to at most maxLines lines and maxBytes bytes.
+func TruncateDiffStat(raw string, maxLines, maxBytes int) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
@@ -368,8 +356,4 @@ func truncateDiffStat(raw string, maxLines, maxBytes int) string {
 		lines = append(lines[:maxLines-2], "...", last)
 	}
 	return truncateUTF8(strings.Join(lines, "\n"), maxBytes)
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	return textutil.TruncateBytesEllipsis(s, maxBytes, "...")
 }

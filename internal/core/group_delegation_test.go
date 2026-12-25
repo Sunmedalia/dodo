@@ -38,7 +38,7 @@ func TestDelegationReportAndGoalCoordinatorEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := m.Groups().state.dispatcher.buildContextEnvelope(gres.Group, members, lead, gres.Message, gres.Dispatches[0], true)
+	env := m.Groups().Dispatcher().BuildContextEnvelope(gres.Group, members, lead, gres.Message, gres.Dispatches[0], true)
 	if !strings.Contains(env, `<group_goal round="#`) || !strings.Contains(env, `Ship feature &lt;X&gt; &amp; tests`) {
 		t.Fatalf("expected escaped <group_goal> tag in coordinator envelope, got:\n%s", env)
 	}
@@ -111,7 +111,7 @@ func TestDelegationReportAndGoalCoordinatorEnvelope(t *testing.T) {
 		t.Fatalf("expected callback message and dispatch, got round messages=%+v dispatches=%+v", r.Messages, r.Dispatches)
 	}
 
-	cbEnv := m.Groups().state.dispatcher.buildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
+	cbEnv := m.Groups().Dispatcher().BuildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
 	if !strings.Contains(cbEnv, `<delegation_report batch="`+leadReply.BatchID+`" wave="1/4">`) {
 		t.Fatalf("expected <delegation_report> header, got:\n%s", cbEnv)
 	}
@@ -254,7 +254,7 @@ func TestDelegationReportIncludesTaskResultAndCallbackOnlyInGoalRound(t *testing
 		}
 	}
 	members, _ := e.Store().ListMembers(g.ID)
-	cbEnv := m.Groups().state.dispatcher.buildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
+	cbEnv := m.Groups().Dispatcher().BuildContextEnvelope(gres.Group, members, lead, cbMsg, cbDisp, true)
 	if !strings.Contains(cbEnv, "- task "+goalWorker.TaskID+" (codex): cancelled") {
 		t.Fatalf("expected task outcome line in delegation report, got:\n%s", cbEnv)
 	}

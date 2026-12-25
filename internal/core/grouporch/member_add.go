@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -13,12 +13,11 @@ import (
 
 // AddGroupMember adds an agent to a group either by attaching an existing live
 // pane or by spawning a managed native/external-CLI pane (optionally in a new worktree).
-func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
-	eng, disp, err := s.groupEngine()
+func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest) (group.Member, error) {
+	eng, disp, err := s.Engine()
 	if err != nil {
 		return group.Member{}, err
 	}
-	m := s.mgr
 	g, err := eng.Store().GetGroup(req.Group)
 	if err != nil {
 		return group.Member{}, err
@@ -55,10 +54,9 @@ func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRe
 		if source != group.SourceSpawned || !strings.EqualFold(strings.TrimSpace(req.AgentID), config.NativeAgentID) || req.ProviderOverride == "" || req.ModelOverride == "" {
 			return group.Member{}, errors.New("a model override requires a new Dodo agent and provider/model")
 		}
-		m.mu.RLock()
-		provider, available := m.cfg.NativeAgent.EffectiveProviderConfig(req.ProviderOverride)
-		model, found := m.cfg.NativeAgent.FindModel(req.ProviderOverride, req.ModelOverride)
-		m.mu.RUnlock()
+		cfg := s.ws.Config()
+		provider, available := cfg.NativeAgent.EffectiveProviderConfig(req.ProviderOverride)
+		model, found := cfg.NativeAgent.FindModel(req.ProviderOverride, req.ModelOverride)
 		if !available || provider.Disabled || !found || model.Disabled {
 			return group.Member{}, fmt.Errorf("unavailable provider or model %s/%s", req.ProviderOverride, req.ModelOverride)
 		}
@@ -77,58 +75,52 @@ func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRe
 		if strings.TrimSpace(req.Pane) == "" {
 			return group.Member{}, errors.New("pane target is required when attaching an existing agent")
 		}
-		m.mu.RLock()
-		ws, p, rerr := m.mux().resolveTargetLocked(req.Pane)
-		if rerr != nil || p == nil {
-			m.mu.RUnlock()
-			if rerr == nil {
-				rerr = errors.New("pane not found")
-			}
-			return group.Member{}, rerr
+		if s.panes == nil {
+			return group.Member{}, errServiceUnavailable
 		}
-		agentID := config.NativeAgentID
+		info, ok := s.panes.ResolvePane(req.Pane)
+		if !ok {
+			return group.Member{}, errors.New("pane not found")
+		}
+		attachAgentID := config.NativeAgentID
 		displayName := "Dodo"
-		var bound groupTerminalBinding
-		switch p.Kind {
-		case PaneAgent:
-		case PaneTerminal:
-			t := p.ActiveTerminal()
-			if t == nil || t.IsExited() || t.ActiveSession() == nil {
-				m.mu.RUnlock()
+		var bound TerminalBinding
+		switch info.Kind {
+		case PaneKindAgent:
+		case PaneKindTerminal:
+			if info.TerminalExited || info.TerminalSession == nil {
 				return group.Member{}, errors.New("cannot attach an unidentified or exited terminal")
 			}
-			bound.session = t.ActiveSession()
-			bound.uid = p.UID
-			if ext := p.ExternalAgentStatus(); ext != nil {
-				bound.sessionID = ext.SessionID
+			bound.Session = info.TerminalSession
+			bound.UID = info.UID
+			if info.External != nil {
+				bound.SessionID = info.External.SessionID
 			}
 		default:
-			m.mu.RUnlock()
-			return group.Member{}, fmt.Errorf("cannot attach pane of kind %s to group", p.Kind)
+			return group.Member{}, fmt.Errorf("cannot attach pane of kind %s to group", info.Kind)
 		}
-		paneUID := p.UID
-		wsUID := ws.UID
-		m.mu.RUnlock()
-		if bound.session != nil {
-			insp := bound.session.InspectForeground()
+		paneUID := info.UID
+		wsUID := info.WorkspaceUID
+		if bound.Session != nil {
+			insp := bound.Session.InspectForeground()
 			if insp.Agent == "" || insp.InputProcessID() <= 0 {
-				if m.backend.Target().OS == "windows" {
+				if s.ws.TargetOS() == "windows" {
 					return group.Member{}, errors.New(windowsGroupRequirement)
 				}
 				return group.Member{}, errors.New("no verified foreground agent in terminal")
 			}
-			agentID, displayName = insp.Agent, insp.AgentName
-			bound.processID = insp.InputProcessID()
+			attachAgentID, displayName = insp.Agent, insp.AgentName
+			bound.ProcessID = insp.InputProcessID()
 		}
 
 		alias := strings.TrimSpace(req.Alias)
 		if alias == "" {
-			alias = group.SanitizeAlias(agentID)
+			alias = group.SanitizeAlias(attachAgentID)
 		}
 		mem, err := eng.Store().AddMember(group.Member{
 			GroupID:       g.ID,
 			Alias:         alias,
-			AgentID:       agentID,
+			AgentID:       attachAgentID,
 			DisplayName:   displayName,
 			Role:          strings.TrimSpace(req.Role),
 			Source:        group.SourceAttached,
@@ -142,13 +134,12 @@ func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRe
 		if err != nil {
 			return group.Member{}, err
 		}
-		if bound.session != nil {
-			disp.bindTerminal(mem.ID, bound)
+		if bound.Session != nil {
+			disp.BindTerminal(mem.ID, bound)
 		}
-		m.mu.RLock()
-		_, attachedPane, _ := m.mux().resolveTargetLocked(paneUID)
-		m.mu.RUnlock()
-		syncNativeGroupToolScope(eng.Store(), attachedPane)
+		if attachedInfo, aok := s.panes.ResolvePane(paneUID); aok {
+			syncNativeGroupToolScope(eng.Store(), attachedInfo.UID, attachedInfo.Kind, attachedInfo.Agent)
+		}
 		s.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
 		return s.enrichMembers(g.ID, []group.Member{mem})[0], nil
 	}
@@ -205,19 +196,17 @@ func (s *GroupService) AddGroupMember(ctx context.Context, req group.AddMemberRe
 		SkipHistory:      req.SkipHistory,
 	}, req.AutoSuffixAlias)
 	if err != nil {
-		if targetPane.Kind == PaneTerminal || targetPane.Kind == PaneAgent {
-			_ = m.ClosePane(targetPane.ID)
+		if targetPane.Kind == PaneKindTerminal || targetPane.Kind == PaneKindAgent {
+			_ = s.panes.ClosePane(targetPane.ID, false)
 		}
 		return group.Member{}, err
 	}
-	bindGroupSession(eng.Store(), disp, mem, targetPane)
+	BindGroupSession(eng.Store(), disp, mem, targetPane.UID, targetPane.Kind, targetPane.Agent)
 	if binding != nil {
-		disp.bindTerminal(mem.ID, *binding)
+		disp.BindTerminal(mem.ID, *binding)
 	}
 	if mem.Alias != alias {
-		m.mu.Lock()
-		targetPane.CustomTitle = mem.Alias
-		m.mu.Unlock()
+		s.panes.SetPaneCustomTitle(targetPane.UID, mem.Alias)
 	}
 	s.publishGroupEvent("group.member", g.ID, mem.Alias, "spawned", mem.AgentID)
 	return s.enrichMembers(g.ID, []group.Member{mem})[0], nil

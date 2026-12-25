@@ -1,4 +1,4 @@
-package core
+package grouporch
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"dodo/internal/group"
 )
 
-func (s *GroupService) groupRPCCandidates(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCCandidates(_ context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	cands, err := s.ListGroupCandidates(req.Group)
 	if err != nil {
 		return group.Response{}, invalidControl(err.Error())
@@ -15,7 +15,7 @@ func (s *GroupService) groupRPCCandidates(_ context.Context, _ *group.Engine, _ 
 	return group.Response{OK: true, Candidates: cands}, nil
 }
 
-func (s *GroupService) groupRPCAddMember(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCAddMember(ctx context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	mem, err := s.AddGroupMember(ctx, group.AddMemberRequest{
 		Group:            req.Group,
 		AgentID:          req.AgentID,
@@ -39,7 +39,7 @@ func (s *GroupService) groupRPCAddMember(ctx context.Context, _ *group.Engine, _
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (s *GroupService) groupRPCUpdateMember(ctx context.Context, eng *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCUpdateMember(ctx context.Context, eng *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	upd := group.UpdateMemberRequest{
 		Group:    req.Group,
 		Member:   req.Alias,
@@ -86,7 +86,7 @@ func (s *GroupService) groupRPCUpdateMember(ctx context.Context, eng *group.Engi
 		adm := *req.Admin
 		upd.Admin = &adm
 	}
-	_, uid, operator, err := s.groupCallerInfo(eng.Store(), req)
+	_, uid, operator, err := s.GroupCallerInfo(eng.Store(), req)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
@@ -108,7 +108,7 @@ func (s *GroupService) groupRPCUpdateMember(ctx context.Context, eng *group.Engi
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (s *GroupService) groupRPCRemoveMember(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCRemoveMember(_ context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	mem, err := s.RemoveGroupMember(req.Group, req.Alias, req.ClosePane)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -116,7 +116,7 @@ func (s *GroupService) groupRPCRemoveMember(_ context.Context, _ *group.Engine, 
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (s *GroupService) groupRPCReopenMember(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCReopenMember(ctx context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	mem, err := s.ReopenGroupMember(ctx, req.Group, req.Alias, req.ManagedHidden)
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
@@ -124,7 +124,7 @@ func (s *GroupService) groupRPCReopenMember(ctx context.Context, _ *group.Engine
 	return group.Response{OK: true, Member: &mem}, nil
 }
 
-func (s *GroupService) groupRPCWake(ctx context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCWake(ctx context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	targets := append([]string(nil), req.Targets...)
 	if strings.TrimSpace(req.Alias) != "" {
 		targets = append(targets, strings.TrimSpace(req.Alias))
@@ -140,7 +140,7 @@ func (s *GroupService) groupRPCWake(ctx context.Context, _ *group.Engine, _ *gro
 	}, nil
 }
 
-func (s *GroupService) groupRPCHide(_ context.Context, _ *group.Engine, _ *groupDispatcher, req group.Request) (group.Response, error) {
+func (s *Service) groupRPCHide(_ context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
 	targets := append([]string(nil), req.Targets...)
 	if strings.TrimSpace(req.Alias) != "" {
 		targets = append(targets, strings.TrimSpace(req.Alias))
