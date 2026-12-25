@@ -11,19 +11,21 @@ import (
 	"time"
 
 	"dodo/internal/agent"
+	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 )
 
-// ListProjectScripts lists configured (.dodo/config.jsonc) and optionally
-// discovered (package.json / Makefile) shortcut commands for a workspace.
-func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered bool) (daemon.MuxScriptsResponse, error) {
+// ListScriptsDomain lists configured (.dodo/config.jsonc) and optionally
+// discovered (package.json / Makefile) shortcut commands for a workspace in
+// transport-free appport form.
+func (m *WorkspaceManager) ListScriptsDomain(wsTarget string, includeDiscovered bool) (appport.ScriptsListResult, error) {
 	m.mu.RLock()
 	ws, err := m.resolveWorkspaceTargetLocked(wsTarget)
 	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxScriptsResponse{}, err
+		return appport.ScriptsListResult{}, err
 	}
 	wsID := ws.ID
 	wsRef := ws.ScopeRef()
@@ -35,7 +37,7 @@ func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered
 	wsTrusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, wsRoot) ||
 		config.IsLocalFolderTrusted(cfg.TrustedFolders, repoRoot)
 
-	var configured []daemon.MuxScriptInfo
+	var configured []appport.ScriptInfo
 	seen := make(map[string]bool, len(cfg.Scripts))
 	if len(cfg.Scripts) > 0 {
 		names := make([]string, 0, len(cfg.Scripts))
@@ -46,7 +48,7 @@ func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered
 		for _, name := range names {
 			sc := cfg.Scripts[name]
 			seen[name] = true
-			configured = append(configured, daemon.MuxScriptInfo{
+			configured = append(configured, appport.ScriptInfo{
 				Name:        name,
 				Cmd:         strings.TrimSpace(sc.Cmd),
 				CWD:         strings.TrimSpace(sc.CWD),
@@ -60,14 +62,14 @@ func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered
 		}
 	}
 
-	var discovered []daemon.MuxScriptInfo
+	var discovered []appport.ScriptInfo
 	if includeDiscovered {
 		for _, d := range config.DiscoverProjectScripts(wsRoot) {
 			if seen[d.Name] {
 				continue
 			}
 			seen[d.Name] = true
-			discovered = append(discovered, daemon.MuxScriptInfo{
+			discovered = append(discovered, appport.ScriptInfo{
 				Name:        d.Name,
 				Cmd:         strings.TrimSpace(d.Script.Cmd),
 				CWD:         strings.TrimSpace(d.Script.CWD),
@@ -80,10 +82,10 @@ func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered
 		}
 	}
 
-	all := make([]daemon.MuxScriptInfo, 0, len(configured)+len(discovered))
+	all := make([]appport.ScriptInfo, 0, len(configured)+len(discovered))
 	all = append(all, configured...)
 	all = append(all, discovered...)
-	return daemon.MuxScriptsResponse{
+	return appport.ScriptsListResult{
 		WorkspaceRef:     wsRef,
 		WorkspaceID:      wsID,
 		WorkspaceRoot:    wsRoot,
@@ -92,23 +94,23 @@ func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered
 	}, nil
 }
 
-// RunProjectScript executes a named project script in the target workspace
-// (supporting once, service, and popup execution modes).
-func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error) {
+// RunScriptDomain executes a named project script in the target workspace
+// (supporting once, service, and popup execution modes) in transport-free form.
+func (m *WorkspaceManager) RunScriptDomain(ctx context.Context, req muxrpc.RunScriptInput) (appport.RunScriptResult, error) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return daemon.MuxRunScriptResponse{}, invalidControl("script name is required")
+		return appport.RunScriptResult{}, invalidControl("script name is required")
 	}
 	allowDiscovered := true
 	if req.AllowDiscovered != nil {
 		allowDiscovered = *req.AllowDiscovered
 	}
-	listed, err := m.ListProjectScripts(req.Workspace, allowDiscovered)
+	listed, err := m.ListScriptsDomain(req.Workspace, allowDiscovered)
 	if err != nil {
-		return daemon.MuxRunScriptResponse{}, err
+		return appport.RunScriptResult{}, err
 	}
 
-	var chosen *daemon.MuxScriptInfo
+	var chosen *appport.ScriptInfo
 	for i := range listed.Scripts {
 		if listed.Scripts[i].Name == name {
 			chosen = &listed.Scripts[i]
@@ -124,10 +126,10 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 		}
 	}
 	if chosen == nil {
-		return daemon.MuxRunScriptResponse{}, notFoundControl(fmt.Sprintf("project script %q not found in workspace %s", name, listed.WorkspaceRef))
+		return appport.RunScriptResult{}, notFoundControl(fmt.Sprintf("project script %q not found in workspace %s", name, listed.WorkspaceRef))
 	}
 	if !chosen.Trusted && !req.AllowUntrustedRun {
-		return daemon.MuxRunScriptResponse{}, invalidControl(fmt.Sprintf("script %q (%s) is in an untrusted workspace; trust workspace in Settings or pass --allow-untrusted", chosen.Name, chosen.Source))
+		return appport.RunScriptResult{}, invalidControl(fmt.Sprintf("script %q (%s) is in an untrusted workspace; trust workspace in Settings or pass --allow-untrusted", chosen.Name, chosen.Source))
 	}
 
 	runDir := listed.WorkspaceRoot
@@ -139,7 +141,7 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 		cand = filepath.Clean(cand)
 		st, statErr := os.Stat(cand)
 		if statErr != nil || !st.IsDir() {
-			return daemon.MuxRunScriptResponse{}, invalidControl(fmt.Sprintf("script %q invalid cwd %q", chosen.Name, chosen.CWD))
+			return appport.RunScriptResult{}, invalidControl(fmt.Sprintf("script %q invalid cwd %q", chosen.Name, chosen.CWD))
 		}
 		runDir = cand
 	}
@@ -162,9 +164,9 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 			ExtraEnv:    extraEnv,
 		})
 		if err != nil {
-			return daemon.MuxRunScriptResponse{}, invalidControl(err.Error())
+			return appport.RunScriptResult{}, invalidControl(err.Error())
 		}
-		resp := daemon.MuxRunScriptResponse{
+		resp := appport.RunScriptResult{
 			OK:           true,
 			WorkspaceRef: listed.WorkspaceRef,
 			WorkspaceID:  listed.WorkspaceID,
@@ -203,21 +205,15 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 		}, nil)
 		if runErr != nil {
 			if errors.Is(runErr, context.Canceled) {
-				return daemon.MuxRunScriptResponse{}, &daemon.ControlError{
-					Code:    daemon.CodeControlCancelled,
-					Message: fmt.Sprintf("script %q cancelled", chosen.Name),
-				}
+				return appport.RunScriptResult{}, appport.NewError(appport.CodeCancelled, fmt.Sprintf("script %q cancelled", chosen.Name))
 			}
 			if errors.Is(runErr, context.DeadlineExceeded) {
-				return daemon.MuxRunScriptResponse{}, &daemon.ControlError{
-					Code:    daemon.CodeControlTimeout,
-					Message: fmt.Sprintf("script %q timed out", chosen.Name),
-				}
+				return appport.RunScriptResult{}, appport.NewError(appport.CodeTimeout, fmt.Sprintf("script %q timed out", chosen.Name))
 			}
-			return daemon.MuxRunScriptResponse{}, invalidControl(runErr.Error())
+			return appport.RunScriptResult{}, invalidControl(runErr.Error())
 		}
 		ec := res.ExitCode
-		return daemon.MuxRunScriptResponse{
+		return appport.RunScriptResult{
 			OK:           ec == 0,
 			WorkspaceRef: listed.WorkspaceRef,
 			WorkspaceID:  listed.WorkspaceID,
@@ -233,7 +229,7 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 	ws := m.workspaceByIDLocked(listed.WorkspaceID)
 	if ws == nil {
 		m.mu.Unlock()
-		return daemon.MuxRunScriptResponse{}, notFoundControl("workspace not found")
+		return appport.RunScriptResult{}, notFoundControl("workspace not found")
 	}
 
 	var existing *Pane
@@ -331,7 +327,7 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 	})
 	m.emitChange()
 
-	resp := daemon.MuxRunScriptResponse{
+	resp := appport.RunScriptResult{
 		OK:           true,
 		WorkspaceRef: listed.WorkspaceRef,
 		WorkspaceID:  listed.WorkspaceID,
@@ -343,7 +339,7 @@ func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req daemon.MuxR
 	}
 
 	if req.Wait {
-		wres, werr := m.muxWait(ctx, daemon.MuxWaitRequest{
+		wres, werr := m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 			Target:         paneRef,
 			Idle:           true,
 			Exit:           true,
@@ -384,14 +380,12 @@ func formatSortedEnvSlice(env map[string]string) []string {
 	return out
 }
 
-func (m *WorkspaceManager) muxScripts(req daemon.MuxScriptsRequest) (daemon.MuxScriptsResponse, error) {
-	inc := true
-	if req.IncludeDiscovered != nil {
-		inc = *req.IncludeDiscovered
-	}
-	return m.ListProjectScripts(req.Workspace, inc)
+// ListProjectScripts is a compatibility wrapper preserving internal/tui.WorkspaceOpsPort.
+func (m *WorkspaceManager) ListProjectScripts(wsTarget string, includeDiscovered bool) (muxrpc.ScriptsResponseDTO, error) {
+	return muxrpc.NewScriptsHandler(m).ListWithDiscovered(wsTarget, includeDiscovered)
 }
 
-func (m *WorkspaceManager) muxRunScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error) {
-	return m.RunProjectScript(ctx, req)
+// RunProjectScript is a compatibility wrapper preserving internal/tui.WorkspaceOpsPort.
+func (m *WorkspaceManager) RunProjectScript(ctx context.Context, req muxrpc.RunScriptRequestDTO) (muxrpc.RunScriptResponseDTO, error) {
+	return muxrpc.NewScriptsHandler(m).RunScript(ctx, req)
 }

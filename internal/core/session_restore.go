@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/session"
 	o "dodo/internal/orchestration"
 )
 
@@ -40,12 +40,12 @@ func (m *WorkspaceManager) SetSessionPausedHandler(fn func()) {
 // panels (preserving in-place sibling restoration), terminal CWDs/sub-tabs,
 // open files, and Agent sessions. Arbitrary shell Cmd fields are intentionally
 // never auto-executed during session resurrection for safety.
-func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap daemon.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
+func (m *WorkspaceManager) RestoreWorkbenchSnapshot(ctx context.Context, snap session.WorkbenchSnapshot) (*WorkbenchRestoreResult, error) {
 	return m.RestoreWorkbenchSnapshotWithOptions(ctx, snap, RestoreOptions{})
 }
 
 // RestoreWorkbenchSnapshotWithOptions reconstructs the workbench snapshot using opts.
-func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap daemon.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
+func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Context, snap session.WorkbenchSnapshot, opts RestoreOptions) (*WorkbenchRestoreResult, error) {
 	if len(snap.Workspaces) == 0 {
 		return nil, fmt.Errorf("snapshot has no workspaces")
 	}
@@ -155,9 +155,9 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 
 		tabs := wsSpec.Tabs
 		if len(tabs) == 0 {
-			tabs = []daemon.MuxTabLayoutSpec{{
+			tabs = []session.TabLayoutSpec{{
 				Active: true,
-				Layout: &daemon.MuxLayoutNodeSpec{Kind: string(PaneAgent), Focused: true},
+				Layout: &session.LayoutNodeSpec{Kind: string(PaneAgent), Focused: true},
 			}}
 		}
 
@@ -189,7 +189,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 			nodeToPane := map[int]int{}
 			focusedPaneID := 0
 
-			spawnLeaf := func(leaf *daemon.MuxLayoutNodeSpec) *Pane {
+			spawnLeaf := func(leaf *session.LayoutNodeSpec) *Pane {
 				kind, ok := NormalizePaneKind(leaf.Kind)
 				if !ok || kind == "" {
 					kind = PaneTerminal
@@ -306,8 +306,8 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 				return p
 			}
 
-			var buildNode func(spec *daemon.MuxLayoutNodeSpec) *LayoutNode
-			buildNode = func(spec *daemon.MuxLayoutNodeSpec) *LayoutNode {
+			var buildNode func(spec *session.LayoutNodeSpec) *LayoutNode
+			buildNode = func(spec *session.LayoutNodeSpec) *LayoutNode {
 				if spec.Left != nil && spec.Right != nil {
 					axis := SplitHorizontal
 					if strings.EqualFold(spec.Axis, "vertical") {
@@ -525,7 +525,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 
 	runSlowTasks := func(taskCtx context.Context, recordRes bool) {
 		for _, ws := range createdWS {
-			if m.drainClosed.Load() {
+			if m.termDrain.Closed() {
 				return
 			}
 			if st, err := m.backend.GitReadStatus(taskCtx, ws.Root); err == nil && st.Branch != "" {
@@ -533,7 +533,7 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 			}
 		}
 		for _, at := range agentTasks {
-			if m.drainClosed.Load() {
+			if m.termDrain.Closed() {
 				return
 			}
 			if at.agentID != "" && at.agentID != at.ag.Snapshot().AgentID {

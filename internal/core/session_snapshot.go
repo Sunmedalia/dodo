@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"dodo/internal/core/session"
-	"dodo/internal/daemon"
 )
 
 const (
@@ -79,7 +78,7 @@ type WorkbenchRestoreResult struct {
 // DefaultSessionSnapshotPath returns the per-project session snapshot file path
 // under the user's Dodo config directory (leaving the repository clean).
 func DefaultSessionSnapshotPath(cfgDir, projectRoot string) string {
-	return daemon.DefaultSessionSnapshotPath(cfgDir, projectRoot)
+	return session.DefaultSnapshotPath(cfgDir, projectRoot)
 }
 
 // SessionRepo returns the configured snapshot repository for this manager.
@@ -113,18 +112,18 @@ func (m *WorkspaceManager) SetUIStateProvider(fn func() *WorkbenchUIState) {
 // tabs, BSP split ratios, hidden keep-alive panes (with sibling restoration
 // targets), zoomed pane, sync-input state, terminal sub-tabs & live CWDs,
 // open files, and Agent session IDs.
-func (m *WorkspaceManager) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.WorkbenchSnapshot {
-	m.flushAllPendingTerminals("")
+func (m *WorkspaceManager) DumpWorkbenchSnapshot(ui *WorkbenchUIState) session.WorkbenchSnapshot {
+	m.termDrain.FlushAll("")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	snap := daemon.WorkbenchSnapshot{
+	snap := session.WorkbenchSnapshot{
 		Version:     WorkbenchSnapshotVersion,
 		SavedAt:     time.Now().UTC(),
 		ProjectRoot: m.root,
 		NextWSID:    m.nextWSID,
 		NextPaneID:  m.nextPaneID,
-		Workspaces:  make([]daemon.MuxLayoutSpec, 0, len(m.workspaces)),
+		Workspaces:  make([]session.LayoutSpec, 0, len(m.workspaces)),
 	}
 	if ui != nil {
 		snap.SidebarOpen = ui.SidebarOpen
@@ -139,8 +138,8 @@ func (m *WorkspaceManager) DumpWorkbenchSnapshot(ui *WorkbenchUIState) daemon.Wo
 	return snap
 }
 
-func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
-	spec := daemon.MuxLayoutSpec{
+func dumpWorkspaceSpecLocked(ws *Workspace) session.LayoutSpec {
+	spec := session.LayoutSpec{
 		Version:     WorkbenchSnapshotVersion,
 		WorkspaceID: ws.ID,
 		UID:         ws.UID,
@@ -149,7 +148,7 @@ func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 		Root:        ws.Root,
 		IsWorktree:  ws.IsWorktree,
 		BaseRef:     ws.BaseRef,
-		Tabs:        make([]daemon.MuxTabLayoutSpec, 0, len(ws.tabs)),
+		Tabs:        make([]session.TabLayoutSpec, 0, len(ws.tabs)),
 	}
 	if ws.IsWorktree {
 		spec.Worktree = ws.Branch
@@ -157,7 +156,7 @@ func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 	for _, tab := range ws.tabs {
 		paneToNode := map[int]int{}
 		nextNodeID := 1
-		ts := daemon.MuxTabLayoutSpec{
+		ts := session.TabLayoutSpec{
 			TabID:     tab.ID,
 			UID:       tab.UID,
 			Title:     tab.Title,
@@ -191,7 +190,7 @@ func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 			if h.Axis == SplitVertical {
 				axis = "vertical"
 			}
-			ts.HiddenPanes = append(ts.HiddenPanes, daemon.MuxHiddenPaneSpec{
+			ts.HiddenPanes = append(ts.HiddenPanes, session.HiddenPaneSpec{
 				GroupManaged: h.GroupManaged,
 				Pane:         leaf,
 				Siblings:     sibNodes,
@@ -205,7 +204,7 @@ func dumpWorkspaceSpecLocked(ws *Workspace) daemon.MuxLayoutSpec {
 	return spec
 }
 
-func dumpNodeWithIDsLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode, paneToNode map[int]int, nextNodeID *int) *daemon.MuxLayoutNodeSpec {
+func dumpNodeWithIDsLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode, paneToNode map[int]int, nextNodeID *int) *session.LayoutNodeSpec {
 	if n == nil {
 		return nil
 	}
@@ -215,7 +214,7 @@ func dumpNodeWithIDsLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode, pane
 		paneToNode[n.PaneID] = nid
 		p := ws.Panes[n.PaneID]
 		if p == nil {
-			return &daemon.MuxLayoutNodeSpec{NodeID: nid, Kind: string(PaneTerminal)}
+			return &session.LayoutNodeSpec{NodeID: nid, Kind: string(PaneTerminal)}
 		}
 		leaf := dumpLeafPaneLocked(ws, tab, p, nid, tab.ActivePaneID == n.PaneID)
 		return &leaf
@@ -224,7 +223,7 @@ func dumpNodeWithIDsLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode, pane
 	if n.Axis == SplitVertical {
 		axis = "vertical"
 	}
-	return &daemon.MuxLayoutNodeSpec{
+	return &session.LayoutNodeSpec{
 		Axis:  axis,
 		Ratio: n.Ratio,
 		Left:  dumpNodeWithIDsLocked(ws, tab, n.Left, paneToNode, nextNodeID),
@@ -232,8 +231,8 @@ func dumpNodeWithIDsLocked(ws *Workspace, tab *WorkspaceTab, n *LayoutNode, pane
 	}
 }
 
-func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, focused bool) daemon.MuxLayoutNodeSpec {
-	leaf := daemon.MuxLayoutNodeSpec{
+func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, focused bool) session.LayoutNodeSpec {
+	leaf := session.LayoutNodeSpec{
 		NodeID:  nodeID,
 		PaneID:  p.ID,
 		UID:     p.UID,
@@ -247,7 +246,7 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 			if activeIdx < 0 || activeIdx >= len(p.Terms) {
 				activeIdx = 0
 			}
-			terms := make([]daemon.MuxTerminalTabSpec, 0, len(p.Terms))
+			terms := make([]session.TerminalTabSpec, 0, len(p.Terms))
 			for i, t := range p.Terms {
 				if t == nil {
 					continue
@@ -259,7 +258,7 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 					}
 				}
 				tTitle, tCustom := t.TitleSnapshot()
-				ts := daemon.MuxTerminalTabSpec{
+				ts := session.TerminalTabSpec{
 					CustomTitle: tCustom,
 					Dir:         cwd,
 					Active:      i == activeIdx,
@@ -314,27 +313,27 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 
 // SaveWorkbenchSnapshot atomically writes the full workbench snapshot to path
 // (or the default per-project snapshot path when path is empty).
-func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, daemon.WorkbenchSnapshot, error) {
+func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUIState) (string, session.WorkbenchSnapshot, error) {
 	return m.Sessions().Save(path, ui)
 }
 
 // WriteWorkbenchSnapshotAtomic persists snap to path with 0600 permissions via
 // temp-file + fsync + rename.
-func WriteWorkbenchSnapshotAtomic(path string, snap daemon.WorkbenchSnapshot) error {
+func WriteWorkbenchSnapshotAtomic(path string, snap session.WorkbenchSnapshot) error {
 	return (session.FileRepository{}).Save(path, snap)
 }
 
 // LoadWorkbenchSnapshot reads a persisted workbench snapshot from disk.
-func LoadWorkbenchSnapshot(path string) (daemon.WorkbenchSnapshot, error) {
+func LoadWorkbenchSnapshot(path string) (session.WorkbenchSnapshot, error) {
 	return (session.FileRepository{}).Load(path)
 }
 
-func dumpLiveLayoutTreeLocked(ws *Workspace, n *LayoutNode) *daemon.MuxLayoutNodeSpec {
+func dumpLiveLayoutTreeLocked(ws *Workspace, n *LayoutNode) *session.LayoutNodeSpec {
 	if n == nil {
 		return nil
 	}
 	if n.IsLeaf() {
-		spec := &daemon.MuxLayoutNodeSpec{PaneID: n.PaneID}
+		spec := &session.LayoutNodeSpec{PaneID: n.PaneID}
 		if ws != nil {
 			if p := ws.Panes[n.PaneID]; p != nil {
 				spec.UID = p.UID
@@ -348,7 +347,7 @@ func dumpLiveLayoutTreeLocked(ws *Workspace, n *LayoutNode) *daemon.MuxLayoutNod
 	if n.Axis == SplitVertical {
 		axis = "vertical"
 	}
-	return &daemon.MuxLayoutNodeSpec{
+	return &session.LayoutNodeSpec{
 		Axis:  axis,
 		Ratio: n.Ratio,
 		Left:  dumpLiveLayoutTreeLocked(ws, n.Left),

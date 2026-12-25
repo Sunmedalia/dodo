@@ -284,28 +284,9 @@ func checkTUIAppCompositeLit(fset *token.FileSet, root string, lit *ast.Composit
 
 // coreDaemonImportAllowlist enumerates the only internal/core production files
 // permitted to directly import dodo/internal/daemon transport DTOs.
-var coreDaemonImportAllowlist = map[string]bool{
-	"internal/core/appport_local.go":         true,
-	"internal/core/appport_local_domains.go": true,
-	"internal/core/appport_local_layout.go":  true,
-	"internal/core/daemon_host.go":           true,
-	"internal/core/group_dispatch_run.go":    true,
-	"internal/core/group_terminal.go":        true,
-	"internal/core/mux_capture.go":           true,
-	"internal/core/mux_events.go":            true,
-	"internal/core/mux_exec.go":              true,
-	"internal/core/mux_layout_spec.go":       true,
-	"internal/core/mux_pane.go":              true,
-	"internal/core/mux_prompt.go":            true,
-	"internal/core/mux_ps.go":                true,
-	"internal/core/mux_rpc.go":               true,
-	"internal/core/mux_scripts.go":           true,
-	"internal/core/mux_send.go":              true,
-	"internal/core/mux_wait.go":              true,
-	"internal/core/mux_workspace.go":         true,
-	"internal/core/session_restore.go":       true,
-	"internal/core/session_snapshot.go":      true,
-}
+// Driven down to zero: all daemon wire DTOs live in internal/core/muxrpc,
+// internal/core/session, or internal/core/ports.
+var coreDaemonImportAllowlist = map[string]bool{}
 
 func isCoreDaemonImportPath(pathVal string) bool {
 	return pathVal == "dodo/internal/daemon" || strings.HasPrefix(pathVal, "dodo/internal/daemon/")

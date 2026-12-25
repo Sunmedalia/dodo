@@ -4,127 +4,18 @@ import (
 	"context"
 	"encoding/json"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/muxrpc"
-	"dodo/internal/daemon"
 )
-
-type managerRPCAdapter struct {
-	m *WorkspaceManager
-}
-
-func (a managerRPCAdapter) Split(req daemon.MuxSplitRequest) (daemon.MuxSplitResponse, error) {
-	return a.m.muxSplit(req)
-}
-func (a managerRPCAdapter) Focus(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxFocus(req)
-}
-func (a managerRPCAdapter) Zoom(req daemon.MuxZoomRequest) (daemon.MuxZoomResponse, error) {
-	return a.m.muxZoom(req)
-}
-func (a managerRPCAdapter) Resize(req daemon.MuxResizeRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxResize(req)
-}
-func (a managerRPCAdapter) Layout(req daemon.MuxLayoutRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxLayout(req)
-}
-func (a managerRPCAdapter) BalanceLayout(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxBalanceLayout(req)
-}
-func (a managerRPCAdapter) KillPane(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxKillPane(req)
-}
-func (a managerRPCAdapter) Hide(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxHide(req)
-}
-func (a managerRPCAdapter) Show(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxShow(req)
-}
-func (a managerRPCAdapter) Toggle(req daemon.MuxToggleRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxToggle(req)
-}
-func (a managerRPCAdapter) RenamePane(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxRenamePane(req)
-}
-func (a managerRPCAdapter) RespawnPane(req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxRespawnPane(req)
-}
-func (a managerRPCAdapter) SwapPane(req daemon.MuxSwapPaneRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxSwapPane(req)
-}
-func (a managerRPCAdapter) BreakPane(req daemon.MuxBreakPaneRequest) (daemon.MuxBreakPaneResponse, error) {
-	return a.m.muxBreakPane(req)
-}
-func (a managerRPCAdapter) JoinPane(req daemon.MuxJoinPaneRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxJoinPane(req)
-}
-func (a managerRPCAdapter) SyncInput(req daemon.MuxSyncInputRequest) (daemon.MuxSyncInputResponse, error) {
-	return a.m.muxSyncInput(req)
-}
-func (a managerRPCAdapter) Popup(req daemon.MuxPopupRequest) (daemon.MuxPopupResponse, error) {
-	return a.m.muxPopup(req)
-}
-func (a managerRPCAdapter) Open(ctx context.Context, req daemon.MuxOpenRequest) (daemon.MuxOpenResponse, error) {
-	return a.m.muxOpen(ctx, req)
-}
-func (a managerRPCAdapter) List(req daemon.MuxListRequest) daemon.MuxListResponse {
-	return a.m.muxList(req)
-}
-func (a managerRPCAdapter) NewWorkspace(ctx context.Context, req daemon.MuxNewWorkspaceRequest) (daemon.MuxNewWorkspaceResponse, error) {
-	return a.m.muxNewWorkspace(ctx, req)
-}
-func (a managerRPCAdapter) KillWorkspace(ctx context.Context, req daemon.MuxTargetRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxKillWorkspace(ctx, req)
-}
-func (a managerRPCAdapter) RenameWorkspace(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxRenameWorkspace(req)
-}
-func (a managerRPCAdapter) NewTab(req daemon.MuxNewTabRequest) (daemon.MuxNewTabResponse, error) {
-	return a.m.muxNewTab(req)
-}
-func (a managerRPCAdapter) ListTabs(req daemon.MuxListTabsRequest) (daemon.MuxListTabsResponse, error) {
-	return a.m.muxListTabs(req)
-}
-func (a managerRPCAdapter) SwitchTab(req daemon.MuxSwitchTabRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxSwitchTab(req)
-}
-func (a managerRPCAdapter) RenameTab(req daemon.MuxRenameRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxRenameTab(req)
-}
-func (a managerRPCAdapter) KillTab(req daemon.MuxKillTabRequest) (daemon.MuxOKResponse, error) {
-	return a.m.muxKillTab(req)
-}
-func (a managerRPCAdapter) PS(ctx context.Context, req daemon.MuxPSRequest) (daemon.MuxPSResponse, error) {
-	return a.m.muxPS(ctx, req)
-}
-func (a managerRPCAdapter) Capture(req daemon.MuxCaptureRequest) (daemon.MuxCaptureResponse, error) {
-	return a.m.muxCapture(req)
-}
-func (a managerRPCAdapter) Send(ctx context.Context, req daemon.MuxSendRequest) (daemon.MuxSendResponse, error) {
-	return a.m.muxSend(ctx, req)
-}
-func (a managerRPCAdapter) Wait(ctx context.Context, req daemon.MuxWaitRequest) (daemon.MuxWaitResponse, error) {
-	return a.m.muxWait(ctx, req)
-}
-func (a managerRPCAdapter) Exec(ctx context.Context, req daemon.MuxExecRequest) (daemon.MuxExecResponse, error) {
-	return a.m.muxExec(ctx, req)
-}
-func (a managerRPCAdapter) Prompt(ctx context.Context, req daemon.MuxPromptRequest) (daemon.MuxPromptResponse, error) {
-	return a.m.muxPrompt(ctx, req)
-}
-func (a managerRPCAdapter) Scripts(req daemon.MuxScriptsRequest) (daemon.MuxScriptsResponse, error) {
-	return a.m.muxScripts(req)
-}
-func (a managerRPCAdapter) RunScript(ctx context.Context, req daemon.MuxRunScriptRequest) (daemon.MuxRunScriptResponse, error) {
-	return a.m.muxRunScript(ctx, req)
-}
 
 func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	r := muxrpc.NewRouter(muxrpc.RecoverMiddleware())
-	ad := managerRPCAdapter{m: m}
-	muxrpc.RegisterPaneHandlers(r, ad)
-	muxrpc.RegisterWorkspaceHandlers(r, ad)
+	muxrpc.RegisterPaneHandlers(r, m)
+	muxrpc.RegisterWorkspaceHandlers(r, m)
+	muxrpc.RegisterPSHandlers(r, m)
 	muxrpc.RegisterPortsHandlers(r, m)
-	muxrpc.RegisterIOHandlers(r, ad)
+	muxrpc.RegisterIOHandlers(r, m)
+	muxrpc.RegisterScriptsHandlers(r, m)
 	muxrpc.RegisterLayoutHandlers(r, m)
 	muxrpc.RegisterSessionHandlers(r, m.Sessions())
 	muxrpc.RegisterAgentHandlers(r, m)
@@ -137,22 +28,6 @@ func (m *WorkspaceManager) buildRPCRouter() *muxrpc.Router {
 	return r
 }
 
-func (m *WorkspaceManager) muxBatch(ctx context.Context, req daemon.MuxBatchRequest) (daemon.MuxBatchResponse, error) {
-	payload, err := muxrpc.MarshalControl(req)
-	if err != nil {
-		return daemon.MuxBatchResponse{}, err
-	}
-	raw, err := m.HandleControlRPC(ctx, daemon.ActionMuxBatch, payload)
-	if err != nil {
-		return daemon.MuxBatchResponse{}, err
-	}
-	var resp daemon.MuxBatchResponse
-	if err := decodeOptionalJSON(raw, &resp); err != nil {
-		return daemon.MuxBatchResponse{}, err
-	}
-	return resp, nil
-}
-
 func (m *WorkspaceManager) ensureRPCRouter() *muxrpc.Router {
 	m.rpcRouterOnce.Do(func() {
 		m.rpcRouter = m.buildRPCRouter()
@@ -160,13 +35,9 @@ func (m *WorkspaceManager) ensureRPCRouter() *muxrpc.Router {
 	return m.rpcRouter
 }
 
-// HandleControlRPC implements daemon.Server.SetControlHandler for all `dodo mux` actions.
+// HandleControlRPC implements ControlServer.SetControlHandler for all `dodo mux` actions.
 func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
 	return m.ensureRPCRouter().Dispatch(ctx, action, payload)
-}
-
-func decodeOptionalJSON(raw json.RawMessage, dst any) error {
-	return muxrpc.DecodeOptionalJSON(raw, dst)
 }
 
 func invalidControl(msg string) error {
@@ -174,13 +45,20 @@ func invalidControl(msg string) error {
 }
 
 func notFoundControl(msg string) error {
-	return &daemon.ControlError{Code: daemon.CodeControlNotFound, Message: msg}
+	return muxrpc.NotFoundControl(msg)
 }
 
 func busyControl(msg string) error {
-	return &daemon.ControlError{Code: daemon.CodeControlBusy, Message: msg}
+	return muxrpc.BusyControl(msg)
 }
 
 func staleControl(msg string) error {
-	return &daemon.ControlError{Code: daemon.CodeControlStale, Message: msg}
+	return muxrpc.StaleControl(msg)
+}
+
+func isNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return appport.IsCode(appport.MapControlError(err, appport.CodeInternal), appport.CodeNotFound)
 }

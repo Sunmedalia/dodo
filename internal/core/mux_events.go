@@ -8,35 +8,9 @@ import (
 	"time"
 
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 )
-
-func toDaemonMuxEvent(ev events.Event) daemon.MuxEvent {
-	return daemon.MuxEvent{
-		InboxFrom:      ev.InboxFrom,
-		InboxTo:        ev.InboxTo,
-		InboxKind:      ev.InboxKind,
-		InboxRecipient: ev.InboxRecipient,
-		InboxRef:       ev.InboxRef,
-		InboxID:        ev.InboxID,
-		GroupID:        ev.GroupID,
-		GroupAlias:     ev.GroupAlias,
-		Seq:            ev.Seq,
-		Type:           ev.Type,
-		TimestampMs:    ev.TimestampMs,
-		WorkspaceRef:   ev.WorkspaceRef,
-		TabRef:         ev.TabRef,
-		PaneRef:        ev.PaneRef,
-		PaneUID:        ev.PaneUID,
-		WorkspaceID:    ev.WorkspaceID,
-		TabID:          ev.TabID,
-		PaneID:         ev.PaneID,
-		ExitCode:       ev.ExitCode,
-		Detail:         ev.Detail,
-		Text:           ev.Text,
-	}
-}
 
 func (m *WorkspaceManager) publishEvent(ev events.Event) {
 	if m != nil && m.events != nil {
@@ -65,28 +39,30 @@ func (m *WorkspaceManager) publishEvent(ev events.Event) {
 	}
 }
 
-// HandleSubscribeRPC implements daemon.Server.SetSubscribeHandler for
+// HandleSubscribeRPC implements ControlServer.SetSubscribeHandler for
 // `dodo mux events` and `dodo mux follow`.
 func (m *WorkspaceManager) HandleSubscribeRPC(ctx context.Context, payload json.RawMessage, emit func(json.RawMessage) error) error {
-	var req daemon.MuxSubscribeRequest
-	if err := decodeOptionalJSON(payload, &req); err != nil {
-		return invalidControl(err.Error())
-	}
+	return muxrpc.NewSubscribeHandler(m).HandleSubscribeRPC(ctx, payload, emit)
+}
+
+// SubscribeStream implements muxrpc.SubscribeBackend for both wire RPC streams
+// and in-process appport subscriptions without JSON encoding overhead.
+func (m *WorkspaceManager) SubscribeStream(ctx context.Context, peerPID int, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind == "" {
 		kind = "events"
 	}
 	switch kind {
 	case "events":
-		return m.handleSubscribeEvents(ctx, req, emit)
+		return m.handleSubscribeEvents(ctx, peerPID, req, onReady, emit)
 	case "follow":
-		return m.handleSubscribeFollow(ctx, req, emit)
+		return m.handleSubscribeFollow(ctx, req, onReady, emit)
 	default:
 		return invalidControl("unknown subscribe kind " + req.Kind)
 	}
 }
 
-func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon.MuxSubscribeRequest, emit func(json.RawMessage) error) error {
+func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, peerPID int, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
 	filterPaneID := 0
 	if strings.TrimSpace(req.Target) != "" {
 		target := m.preResolveAgentPredicate(req.Target)
@@ -130,26 +106,27 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 	defer unsub()
 
 	// Complete handshake immediately after validation so quiet streams don't time out.
-	if err := emit(nil); err != nil {
-		return err
+	if onReady != nil {
+		if err := onReady(); err != nil {
+			return err
+		}
 	}
 
 	emitted := 0
 	var lastEmittedSeq uint64
 	emitResync := func(reason, detail string, seq uint64) error {
-		raw, err := json.Marshal(daemon.MuxEvent{
-			Type:           "events.resync_required",
+		err := emit(muxrpc.StreamEvent{
+			Event: events.Event{
+				Type:        "events.resync_required",
+				Seq:         seq,
+				TimestampMs: time.Now().UnixMilli(),
+				Detail:      detail,
+			},
 			DaemonID:       curDaemonID,
-			Seq:            seq,
-			TimestampMs:    time.Now().UnixMilli(),
 			ResyncRequired: true,
 			ResyncReason:   reason,
-			Detail:         detail,
 		})
 		if err != nil {
-			return err
-		}
-		if err := emit(raw); err != nil {
 			return err
 		}
 		emitted++
@@ -180,7 +157,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 			return nil
 		}
 	}
-	verifiedCallerUID := m.verifiedCallerPaneUID(daemon.ControlPeerPID(ctx))
+	verifiedCallerUID := m.verifiedCallerPaneUID(peerPID)
 	emitEvent := func(ev events.Event) (bool, error) {
 		if filterPaneID > 0 && ev.PaneID != filterPaneID {
 			return false, nil
@@ -235,13 +212,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 				}
 			}
 		}
-		wire := toDaemonMuxEvent(ev)
-		wire.DaemonID = curDaemonID
-		raw, err := json.Marshal(wire)
-		if err != nil {
-			return false, nil
-		}
-		if err := emit(raw); err != nil {
+		if err := emit(muxrpc.StreamEvent{Event: ev, DaemonID: curDaemonID}); err != nil {
 			return true, err
 		}
 		if ev.Seq > lastEmittedSeq {
@@ -277,7 +248,7 @@ func (m *WorkspaceManager) handleSubscribeEvents(ctx context.Context, req daemon
 	}
 }
 
-func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon.MuxSubscribeRequest, emit func(json.RawMessage) error) error {
+func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req muxrpc.SubscribeRequest, onReady func() error, emit func(muxrpc.StreamEvent) error) error {
 	target := m.preResolveAgentPredicate(req.Target)
 	m.mu.RLock()
 	ws, p, err := m.resolveTargetLocked(target)
@@ -297,8 +268,10 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 	evCh, unsub := m.events.Subscribe(paneID, 64)
 	defer unsub()
 
-	if err := emit(nil); err != nil {
-		return err
+	if onReady != nil {
+		if err := onReady(); err != nil {
+			return err
+		}
 	}
 
 	targetSpec := paneUID
@@ -309,13 +282,13 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 	if scrollback <= 0 {
 		scrollback = 200
 	}
-	capReq := daemon.MuxCaptureRequest{
+	capReq := muxrpc.CaptureRequest{
 		Target:          targetSpec,
 		ScrollbackLines: scrollback,
 		ANSI:            req.ANSI,
 	}
 
-	prevCap, err := m.muxCapture(capReq)
+	prevCap, err := m.CapturePaneDomain(capReq)
 	if err != nil {
 		return err
 	}
@@ -323,33 +296,35 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 	prevHash := prevCap.Hash
 
 	if req.IncludeSnapshot && prevCap.Text != "" {
-		raw, _ := json.Marshal(daemon.MuxEvent{
-			Type:         "pane.snapshot",
-			TimestampMs:  time.Now().UnixMilli(),
-			WorkspaceRef: prevCap.WorkspaceRef,
-			PaneRef:      prevCap.PaneRef,
-			PaneUID:      paneUID,
-			WorkspaceID:  wsID,
-			PaneID:       paneID,
-			Text:         prevCap.Text,
-		})
-		if err := emit(raw); err != nil {
+		if err := emit(muxrpc.StreamEvent{
+			Event: events.Event{
+				Type:         "pane.snapshot",
+				TimestampMs:  time.Now().UnixMilli(),
+				WorkspaceRef: prevCap.WorkspaceRef,
+				PaneRef:      prevCap.PaneRef,
+				PaneUID:      paneUID,
+				WorkspaceID:  wsID,
+				PaneID:       paneID,
+				Text:         prevCap.Text,
+			},
+		}); err != nil {
 			return err
 		}
 	}
 	if prevCap.Exited {
 		ec := prevCap.ExitCode
-		raw, _ := json.Marshal(daemon.MuxEvent{
-			Type:         "pane.exited",
-			TimestampMs:  time.Now().UnixMilli(),
-			WorkspaceRef: prevCap.WorkspaceRef,
-			PaneRef:      prevCap.PaneRef,
-			PaneUID:      paneUID,
-			WorkspaceID:  wsID,
-			PaneID:       paneID,
-			ExitCode:     &ec,
+		_ = emit(muxrpc.StreamEvent{
+			Event: events.Event{
+				Type:         "pane.exited",
+				TimestampMs:  time.Now().UnixMilli(),
+				WorkspaceRef: prevCap.WorkspaceRef,
+				PaneRef:      prevCap.PaneRef,
+				PaneUID:      paneUID,
+				WorkspaceID:  wsID,
+				PaneID:       paneID,
+				ExitCode:     &ec,
+			},
 		})
-		_ = emit(raw)
 		return nil
 	}
 
@@ -361,21 +336,22 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 		if lastFeedSeq > 0 {
 			pollReq.SinceSeq = lastFeedSeq
 		}
-		cur, capErr := m.muxCapture(pollReq)
+		cur, capErr := m.CapturePaneDomain(pollReq)
 		if capErr != nil {
 			// Pane was closed.
-			raw, _ := json.Marshal(daemon.MuxEvent{
-				DaemonID:     m.daemonID,
-				Type:         "pane.closed",
-				TimestampMs:  time.Now().UnixMilli(),
-				WorkspaceRef: WorkspaceRef(wsID),
-				PaneRef:      lastRef,
-				PaneUID:      paneUID,
-				WorkspaceID:  wsID,
-				TabID:        lastTabID,
-				PaneID:       paneID,
+			_ = emit(muxrpc.StreamEvent{
+				Event: events.Event{
+					Type:         "pane.closed",
+					TimestampMs:  time.Now().UnixMilli(),
+					WorkspaceRef: WorkspaceRef(wsID),
+					PaneRef:      lastRef,
+					PaneUID:      paneUID,
+					WorkspaceID:  wsID,
+					TabID:        lastTabID,
+					PaneID:       paneID,
+				},
+				DaemonID: m.daemonID,
 			})
-			_ = emit(raw)
 			return true, nil
 		}
 		if cur.PaneRef != "" {
@@ -400,9 +376,30 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 			prevLines = cur.Lines
 			prevHash = cur.Hash
 			if evType == "pane.snapshot" || payloadText != "" {
-				raw, _ := json.Marshal(daemon.MuxEvent{
-					DaemonID:     m.daemonID,
-					Type:         evType,
+				if err := emit(muxrpc.StreamEvent{
+					Event: events.Event{
+						Type:         evType,
+						TimestampMs:  time.Now().UnixMilli(),
+						WorkspaceRef: cur.WorkspaceRef,
+						PaneRef:      lastRef,
+						PaneUID:      paneUID,
+						WorkspaceID:  cur.WorkspaceID,
+						TabID:        lastTabID,
+						PaneID:       cur.PaneID,
+						Detail:       detail,
+						Text:         payloadText,
+					},
+					DaemonID: m.daemonID,
+				}); err != nil {
+					return true, err
+				}
+			}
+		}
+		if cur.Exited {
+			ec := cur.ExitCode
+			_ = emit(muxrpc.StreamEvent{
+				Event: events.Event{
+					Type:         "pane.exited",
 					TimestampMs:  time.Now().UnixMilli(),
 					WorkspaceRef: cur.WorkspaceRef,
 					PaneRef:      lastRef,
@@ -410,29 +407,10 @@ func (m *WorkspaceManager) handleSubscribeFollow(ctx context.Context, req daemon
 					WorkspaceID:  cur.WorkspaceID,
 					TabID:        lastTabID,
 					PaneID:       cur.PaneID,
-					Detail:       detail,
-					Text:         payloadText,
-				})
-				if err := emit(raw); err != nil {
-					return true, err
-				}
-			}
-		}
-		if cur.Exited {
-			ec := cur.ExitCode
-			raw, _ := json.Marshal(daemon.MuxEvent{
-				DaemonID:     m.daemonID,
-				Type:         "pane.exited",
-				TimestampMs:  time.Now().UnixMilli(),
-				WorkspaceRef: cur.WorkspaceRef,
-				PaneRef:      lastRef,
-				PaneUID:      paneUID,
-				WorkspaceID:  cur.WorkspaceID,
-				TabID:        lastTabID,
-				PaneID:       cur.PaneID,
-				ExitCode:     &ec,
+					ExitCode:     &ec,
+				},
+				DaemonID: m.daemonID,
 			})
-			_ = emit(raw)
 			return true, nil
 		}
 		return false, nil

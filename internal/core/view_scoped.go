@@ -85,7 +85,7 @@ func (m *WorkspaceManager) openKindInTabLocked(ws *Workspace, tab *WorkspaceTab,
 		if len(compact) > 0 && compact[0] && tab.Layout.IsLeaf() {
 			axis = SplitVertical
 		}
-		p = m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{interactive: m.uiAttached.Load()})
+		p = m.newPaneWithOptsLocked(ws, tab, kind, terminalSpawnOpts{interactive: m.termDrain.UIAttached()})
 		tab.Layout.SplitLeafAt(target, axis, p.ID, ratio, false)
 	} else if kind == PaneDiff {
 		go func() {
@@ -452,7 +452,7 @@ func (m *WorkspaceManager) splitActiveIn(wsID, tabID int, axis SplitAxis, kind P
 		m.mu.Unlock()
 		return nil, fmt.Errorf("no active pane")
 	}
-	opts.interactive = m.uiAttached.Load()
+	opts.interactive = m.termDrain.UIAttached()
 	p := m.splitPaneWithOptsLocked(ws, target, axis, kind, 0.50, false, opts)
 	m.mu.Unlock()
 	m.emitChange()
@@ -486,7 +486,7 @@ func (m *WorkspaceManager) AddTerminalTabIn(wsID, tabID int) *TerminalTab {
 		}
 		return p.ActiveTerminal()
 	}
-	tt := m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{interactive: m.uiAttached.Load()})
+	tt := m.spawnTerminalTabWithOptsLocked(ws, p, terminalSpawnOpts{interactive: m.termDrain.UIAttached()})
 	tab.ActivePaneID = p.ID
 	m.mu.Unlock()
 	m.emitChange()

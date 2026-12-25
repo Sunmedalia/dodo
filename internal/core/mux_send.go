@@ -7,20 +7,22 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/terminal"
 )
 
-func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendRequest) (daemon.MuxSendResponse, error) {
+// SendToPaneDomain sends keys, literal text, or paste input to a target pane
+// and optionally waits/captures afterward in transport-free form.
+func (m *WorkspaceManager) SendToPaneDomain(ctx context.Context, req muxrpc.SendRequest) (muxrpc.SendResult, error) {
 	// Validate wait parameters upfront so invalid flags never send partial input.
 	if req.WaitMatch != "" {
 		if _, err := regexp.Compile(req.WaitMatch); err != nil {
-			return daemon.MuxSendResponse{}, invalidControl("invalid match regex: " + err.Error())
+			return muxrpc.SendResult{}, invalidControl("invalid match regex: " + err.Error())
 		}
 	}
 	if req.WaitExternalState != "" {
 		if _, err := parseExternalStateSpec(req.WaitExternalState); err != nil {
-			return daemon.MuxSendResponse{}, invalidControl(err.Error())
+			return muxrpc.SendResult{}, invalidControl(err.Error())
 		}
 	}
 	req.Target = m.preResolveAgentPredicate(req.Target)
@@ -28,7 +30,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	ws, p, err := m.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxSendResponse{}, err
+		return muxrpc.SendResult{}, err
 	}
 	kind := p.Kind
 	paneID := p.ID
@@ -56,18 +58,18 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	switch kind {
 	case PaneAgent:
 		if agentCtrl == nil {
-			return daemon.MuxSendResponse{}, invalidControl("agent pane has no controller")
+			return muxrpc.SendResult{}, invalidControl("agent pane has no controller")
 		}
 		prompt := strings.Join(req.Args, " ")
 		if prompt != "" {
 			if err := agentCtrl.Send(prompt, nil); err != nil {
-				return daemon.MuxSendResponse{}, invalidControl(err.Error())
+				return muxrpc.SendResult{}, invalidControl(err.Error())
 			}
 			sent = 1
 		}
 	case PaneTerminal:
 		if termSess == nil {
-			return daemon.MuxSendResponse{}, invalidControl("terminal pane has no running shell")
+			return muxrpc.SendResult{}, invalidControl("terminal pane has no running shell")
 		}
 		preFeedSeq = termSess.CurrentFeedSeq()
 		preCmdSeq = termSess.OSC133State().CmdSeq
@@ -90,7 +92,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 				select {
 				case <-time.After(submitDelay):
 				case <-ctx.Done():
-					return daemon.MuxSendResponse{}, ctx.Err()
+					return muxrpc.SendResult{}, ctx.Err()
 				}
 				termSess.SendEnter()
 				sent++
@@ -105,7 +107,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 					select {
 					case <-time.After(delay):
 					case <-ctx.Done():
-						return daemon.MuxSendResponse{}, ctx.Err()
+						return muxrpc.SendResult{}, ctx.Err()
 					}
 				}
 				if act.IsKey {
@@ -123,10 +125,10 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 			}
 		}
 	default:
-		return daemon.MuxSendResponse{}, invalidControl("cannot send input to " + string(kind) + " pane")
+		return muxrpc.SendResult{}, invalidControl("cannot send input to " + string(kind) + " pane")
 	}
 
-	res := daemon.MuxSendResponse{
+	res := muxrpc.SendResult{
 		PaneRef:      paneRef,
 		PaneUID:      paneUID,
 		WorkspaceRef: wsRef,
@@ -142,7 +144,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 	}
 	if req.WaitMatch != "" || req.WaitIdle || req.WaitPermission || req.WaitExternalState != "" || req.StableMs > 0 || req.WaitExit {
 		afterSend := kind == PaneTerminal && submits && (wasIdle || req.WaitExternalState != "")
-		wres, err := m.muxWait(ctx, daemon.MuxWaitRequest{
+		wres, err := m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 			Target:               waitTarget,
 			Match:                req.WaitMatch,
 			Idle:                 req.WaitIdle,
@@ -171,7 +173,7 @@ func (m *WorkspaceManager) muxSend(ctx context.Context, req daemon.MuxSendReques
 		return res, nil
 	}
 	if req.Capture {
-		cap, err := m.muxCapture(daemon.MuxCaptureRequest{
+		cap, err := m.CapturePaneDomain(muxrpc.CaptureRequest{
 			Target:          waitTarget,
 			ScrollbackLines: req.ScrollbackLines,
 			LastLines:       req.LastLines,

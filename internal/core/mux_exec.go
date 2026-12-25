@@ -12,16 +12,19 @@ import (
 	"time"
 
 	"dodo/internal/agent"
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/terminal"
 )
 
-func (m *WorkspaceManager) muxExec(ctx context.Context, req daemon.MuxExecRequest) (daemon.MuxExecResponse, error) {
+// ExecCommandDomain runs a shell command either directly in the workspace CWD
+// or inside an interactive terminal pane.
+func (m *WorkspaceManager) ExecCommandDomain(ctx context.Context, req muxrpc.ExecRequest) (muxrpc.ExecResult, error) {
 	if strings.TrimSpace(req.Command) == "" {
-		return daemon.MuxExecResponse{}, invalidControl("command is required")
+		return muxrpc.ExecResult{}, invalidControl("command is required")
 	}
 	if req.InPane {
-		return m.muxExecInPane(ctx, req)
+		return m.execCommandInPane(ctx, req)
 	}
 
 	if strings.TrimSpace(req.Target) != "" {
@@ -35,13 +38,13 @@ func (m *WorkspaceManager) muxExec(ctx context.Context, req daemon.MuxExecReques
 		ws, p, err = m.resolveTargetLocked(req.Target)
 		if err != nil {
 			m.mu.RUnlock()
-			return daemon.MuxExecResponse{}, err
+			return muxrpc.ExecResult{}, err
 		}
 	} else {
 		ws = m.activeWorkspaceLocked()
 		if ws == nil {
 			m.mu.RUnlock()
-			return daemon.MuxExecResponse{}, notFoundControl("no active workspace")
+			return muxrpc.ExecResult{}, notFoundControl("no active workspace")
 		}
 		p = ws.ActivePane()
 	}
@@ -83,14 +86,11 @@ func (m *WorkspaceManager) muxExec(ctx context.Context, req daemon.MuxExecReques
 	}, nil)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return daemon.MuxExecResponse{}, &daemon.ControlError{
-				Code:    daemon.CodeControlTimeout,
-				Message: "mux exec timed out",
-			}
+			return muxrpc.ExecResult{}, appport.NewError(appport.CodeTimeout, "mux exec timed out")
 		}
-		return daemon.MuxExecResponse{}, invalidControl(err.Error())
+		return muxrpc.ExecResult{}, invalidControl(err.Error())
 	}
-	return daemon.MuxExecResponse{
+	return muxrpc.ExecResult{
 		PaneID:      paneID,
 		WorkspaceID: wsID,
 		ExitCode:    res.ExitCode,
@@ -100,7 +100,7 @@ func (m *WorkspaceManager) muxExec(ctx context.Context, req daemon.MuxExecReques
 	}, nil
 }
 
-func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExecRequest) (daemon.MuxExecResponse, error) {
+func (m *WorkspaceManager) execCommandInPane(ctx context.Context, req muxrpc.ExecRequest) (muxrpc.ExecResult, error) {
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 60 * time.Second
@@ -121,12 +121,12 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		if err != nil {
 			if !req.Create {
 				m.mu.Unlock()
-				return daemon.MuxExecResponse{}, err
+				return muxrpc.ExecResult{}, err
 			}
 			ws = m.activeWorkspaceLocked()
 			if ws == nil {
 				m.mu.Unlock()
-				return daemon.MuxExecResponse{}, notFoundControl("no active workspace")
+				return muxrpc.ExecResult{}, notFoundControl("no active workspace")
 			}
 			p = m.splitPaneLocked(ws, ws.ActivePane(), SplitHorizontal, PaneTerminal, 0.50)
 			created = true
@@ -135,7 +135,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		ws = m.activeWorkspaceLocked()
 		if ws == nil {
 			m.mu.Unlock()
-			return daemon.MuxExecResponse{}, notFoundControl("no active workspace")
+			return muxrpc.ExecResult{}, notFoundControl("no active workspace")
 		}
 		p = ws.FindPaneByKindAny(PaneTerminal)
 		if p == nil && req.Create {
@@ -144,7 +144,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		}
 		if p == nil {
 			m.mu.Unlock()
-			return daemon.MuxExecResponse{}, notFoundControl("no terminal pane found (pass --create to open one)")
+			return muxrpc.ExecResult{}, notFoundControl("no terminal pane found (pass --create to open one)")
 		}
 	}
 	if p.Kind != PaneTerminal {
@@ -153,13 +153,13 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 			created = true
 		} else {
 			m.mu.Unlock()
-			return daemon.MuxExecResponse{}, invalidControl(fmt.Sprintf("pane %s is %s, not a terminal pane", p.ScopeRef(ws.ID), p.Kind))
+			return muxrpc.ExecResult{}, invalidControl(fmt.Sprintf("pane %s is %s, not a terminal pane", p.ScopeRef(ws.ID), p.Kind))
 		}
 	}
 	t := p.ActiveTerminal()
 	if t == nil || t.Session == nil || t.IsExited() {
 		m.mu.Unlock()
-		return daemon.MuxExecResponse{}, invalidControl("target terminal pane has no running shell")
+		return muxrpc.ExecResult{}, invalidControl("target terminal pane has no running shell")
 	}
 	sess := t.Session
 	paneID := p.ID
@@ -176,7 +176,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		// Wait briefly for the newly spawned shell's startup scripts to finish and reach prompt.
 		initTimeout := min(time.Until(deadline), 3*time.Second)
 		if initTimeout > 0 {
-			_, _ = m.muxWait(ctx, daemon.MuxWaitRequest{
+			_, _ = m.WaitPaneDomain(ctx, muxrpc.WaitRequest{
 				Target:    targetSpec,
 				Idle:      true,
 				TimeoutMs: int(initTimeout / time.Millisecond),
@@ -189,7 +189,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		if paneLbl == "" {
 			paneLbl = fmt.Sprintf("p%d", paneID)
 		}
-		return daemon.MuxExecResponse{}, busyControl(fmt.Sprintf("terminal pane %s is busy; wait for idle or target another pane", paneLbl))
+		return muxrpc.ExecResult{}, busyControl(fmt.Sprintf("terminal pane %s is busy; wait for idle or target another pane", paneLbl))
 	}
 
 	tok := randomHexToken(6)
@@ -203,24 +203,23 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 	defer unsub()
 
 	if err := sess.SendInput(wrapped, terminal.InputOptions{Submit: true, AllowUnbracketedMultiline: true}); err != nil {
-		return daemon.MuxExecResponse{}, invalidControl(err.Error())
+		return muxrpc.ExecResult{}, invalidControl(err.Error())
 	}
 
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
-	var lastCap daemon.MuxCaptureResponse
+	var lastCap muxrpc.CaptureResult
 	haveCap := false
 	for {
-		cap, err := m.muxCapture(daemon.MuxCaptureRequest{
+		cap, err := m.CapturePaneDomain(muxrpc.CaptureRequest{
 			Target:          targetSpec,
 			ScrollbackLines: 2000,
 			JoinWrapped:     true,
 		})
 		if err != nil {
 			// If the command exited the shell itself with code 0, OnExited auto-closes the pane.
-			var ce *daemon.ControlError
-			if errors.As(err, &ce) && ce.Code == daemon.CodeControlNotFound {
+			if isNotFoundErr(err) {
 				var out string
 				if haveCap {
 					out = extractOutputAfterMarker(lastCap.Lines, startMarker)
@@ -229,7 +228,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 				if haveCap && lastCap.PaneRef != "" {
 					exitRef = lastCap.PaneRef
 				}
-				return daemon.MuxExecResponse{
+				return muxrpc.ExecResult{
 					PaneRef:      exitRef,
 					WorkspaceRef: WorkspaceRef(wsID),
 					PaneID:       paneID,
@@ -240,7 +239,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 					InPane:       true,
 				}, nil
 			}
-			return daemon.MuxExecResponse{}, err
+			return muxrpc.ExecResult{}, err
 		}
 		lastCap = cap
 		haveCap = true
@@ -272,7 +271,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 					outLines = outLines[:len(outLines)-1]
 				}
 			}
-			return daemon.MuxExecResponse{
+			return muxrpc.ExecResult{
 				PaneID:      paneID,
 				WorkspaceID: wsID,
 				ExitCode:    exitCode,
@@ -282,7 +281,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 			}, nil
 		}
 		if cap.Exited {
-			return daemon.MuxExecResponse{
+			return muxrpc.ExecResult{
 				PaneID:      paneID,
 				WorkspaceID: wsID,
 				ExitCode:    cap.ExitCode,
@@ -294,10 +293,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return daemon.MuxExecResponse{}, &daemon.ControlError{
-				Code:    daemon.CodeControlTimeout,
-				Message: "mux exec --in-pane timed out",
-			}
+			return muxrpc.ExecResult{}, appport.NewError(appport.CodeTimeout, "mux exec --in-pane timed out")
 		}
 		waitTimer := time.NewTimer(remaining)
 		select {
@@ -315,7 +311,7 @@ func (m *WorkspaceManager) muxExecInPane(ctx context.Context, req daemon.MuxExec
 		case <-waitTimer.C:
 		case <-ctx.Done():
 			waitTimer.Stop()
-			return daemon.MuxExecResponse{}, ctx.Err()
+			return muxrpc.ExecResult{}, ctx.Err()
 		}
 	}
 }

@@ -14,9 +14,23 @@ import (
 	"dodo/internal/daemon"
 )
 
-// WorkbenchSnapshot aliases the persisted workbench snapshot schema so core
-// session services do not import daemon transport packages directly.
-type WorkbenchSnapshot = daemon.WorkbenchSnapshot
+// WorkbenchSnapshot and its layout spec aliases expose the persisted workbench
+// snapshot schema so core session/layout logic does not import daemon transport
+// packages directly.
+type (
+	WorkbenchSnapshot = daemon.WorkbenchSnapshot
+	LayoutSpec        = daemon.MuxLayoutSpec
+	TabLayoutSpec     = daemon.MuxTabLayoutSpec
+	LayoutNodeSpec    = daemon.MuxLayoutNodeSpec
+	HiddenPaneSpec    = daemon.MuxHiddenPaneSpec
+	TerminalTabSpec   = daemon.MuxTerminalTabSpec
+)
+
+// DefaultSnapshotPath returns the per-project session snapshot file path under
+// the user's Dodo config directory (leaving the repository clean).
+func DefaultSnapshotPath(cfgDir, projectRoot string) string {
+	return daemon.DefaultSessionSnapshotPath(cfgDir, projectRoot)
+}
 
 // Repository abstracts workbench snapshot persistence so core session logic
 // can run against atomic files in production or in-memory fakes in unit tests.

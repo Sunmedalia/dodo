@@ -498,20 +498,21 @@ func TestBlindCritiqueRenameSelfExclusionAndDecisionSendBlock(t *testing.T) {
 	// Event subscription replay must suppress group.* events for non-operator
 	// callers during blind critique and for cross-group callers.
 	var received []string
-	err = m.handleSubscribeEvents(context.Background(), daemon.MuxSubscribeRequest{
+	subPayload, _ := json.Marshal(daemon.MuxSubscribeRequest{
 		Kind:          "events",
 		Types:         []string{"group.message", "group.dispatch"},
 		Replay:        true,
 		NoFollow:      true,
 		CallerPaneUID: "pn_bob",
-	}, func(raw json.RawMessage) error {
+	})
+	err = m.HandleSubscribeRPC(context.Background(), subPayload, func(raw json.RawMessage) error {
 		if len(raw) > 0 {
 			received = append(received, string(raw))
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("handleSubscribeEvents: %v", err)
+		t.Fatalf("HandleSubscribeRPC: %v", err)
 	}
 	if len(received) != 0 {
 		t.Fatalf("expected blind-phase group events suppressed, got %v", received)

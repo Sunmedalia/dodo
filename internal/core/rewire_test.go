@@ -492,7 +492,7 @@ func TestMuxCaptureBoundedDrainAndPostUnlockNotifications(t *testing.T) {
 		Width:  80,
 		Height: 24,
 		OnDataReady: func() {
-			mgr.signalTerminalDataReady()
+			mgr.termDrain.SignalHeadlessReady()
 		},
 	})
 	if err != nil {
@@ -689,7 +689,7 @@ func TestSetTerminalDataReadyHandlerNilKicksHeadlessDrainer(t *testing.T) {
 		Width:  80,
 		Height: 24,
 		OnDataReady: func() {
-			mgr.signalTerminalDataReady()
+			mgr.termDrain.SignalHeadlessReady()
 		},
 	})
 	if err != nil {

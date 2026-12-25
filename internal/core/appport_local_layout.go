@@ -5,10 +5,11 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
+	"dodo/internal/core/session"
 )
 
-func daemonLayoutNodeToAppPort(n *daemon.MuxLayoutNodeSpec) *appport.LayoutNodeSpec {
+func layoutNodeSpecToAppPort(n *session.LayoutNodeSpec) *appport.LayoutNodeSpec {
 	if n == nil {
 		return nil
 	}
@@ -17,12 +18,12 @@ func daemonLayoutNodeToAppPort(n *daemon.MuxLayoutNodeSpec) *appport.LayoutNodeS
 		Ratio:   n.Ratio,
 		PaneID:  n.PaneID,
 		PaneUID: n.UID,
-		Left:    daemonLayoutNodeToAppPort(n.Left),
-		Right:   daemonLayoutNodeToAppPort(n.Right),
+		Left:    layoutNodeSpecToAppPort(n.Left),
+		Right:   layoutNodeSpecToAppPort(n.Right),
 	}
 }
 
-func daemonTabToAppPort(t daemon.MuxTabInfo) appport.TabInfo {
+func tabInfoToAppPort(t muxrpc.TabInfo) appport.TabInfo {
 	return appport.TabInfo{
 		ID:           t.ID,
 		WorkspaceID:  t.WorkspaceID,
@@ -35,11 +36,11 @@ func daemonTabToAppPort(t daemon.MuxTabInfo) appport.TabInfo {
 		ZoomedPaneID: t.ZoomedPaneID,
 		PaneCount:    t.PaneCount,
 		HiddenCount:  t.HiddenCount,
-		Layout:       daemonLayoutNodeToAppPort(t.Layout),
+		Layout:       layoutNodeSpecToAppPort(t.Layout),
 	}
 }
 
-func daemonPaneToAppPort(ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) appport.PaneInfo {
+func paneInfoToAppPort(ws muxrpc.WorkspaceInfo, p muxrpc.PaneInfo) appport.PaneInfo {
 	wsID := p.WorkspaceID
 	if wsID == 0 {
 		wsID = ws.ID
@@ -82,10 +83,10 @@ func daemonPaneToAppPort(ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) apppo
 	}
 }
 
-func daemonWorkspaceToAppPort(ws daemon.MuxWorkspaceInfo) appport.WorkspaceInfo {
+func workspaceInfoToAppPort(ws muxrpc.WorkspaceInfo) appport.WorkspaceInfo {
 	tabs := make([]appport.TabInfo, 0, len(ws.Tabs))
 	for _, t := range ws.Tabs {
-		tabs = append(tabs, daemonTabToAppPort(t))
+		tabs = append(tabs, tabInfoToAppPort(t))
 	}
 	info := appport.WorkspaceInfo{
 		ID:             ws.ID,
@@ -117,7 +118,7 @@ func (c *localAppClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceS
 	if err := c.requireReady(ctx); err != nil {
 		return appport.WorkspaceSnapshot{}, err
 	}
-	raw := c.m.muxList(daemon.MuxListRequest{})
+	raw := c.m.ListWorkspacesDomain(muxrpc.ListRequest{})
 	ver := raw.StructuralRevision
 	if ver == 0 {
 		ver = raw.EventSeq
@@ -128,9 +129,9 @@ func (c *localAppClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceS
 		ActiveWorkspaceID: raw.ActiveWSID,
 	}
 	for _, ws := range raw.Workspaces {
-		wsInfo := daemonWorkspaceToAppPort(ws)
+		wsInfo := workspaceInfoToAppPort(ws)
 		for _, p := range ws.Panes {
-			pi := daemonPaneToAppPort(ws, p)
+			pi := paneInfoToAppPort(ws, p)
 			if p.PaneID == ws.ActivePaneID && ws.Active {
 				out.ActivePaneUID = p.UID
 			}
@@ -145,18 +146,18 @@ func (c *localAppClient) NewWorkspace(ctx context.Context, title string) (apppor
 	if err := c.requireReady(ctx); err != nil {
 		return appport.WorkspaceInfo{}, err
 	}
-	resp, err := c.m.muxNewWorkspace(ctx, daemon.MuxNewWorkspaceRequest{Title: title})
+	ws, err := c.m.NewWorkspaceDomain(ctx, muxrpc.NewWorkspaceRequest{Title: title})
 	if err != nil {
 		return appport.WorkspaceInfo{}, mapControlErr(err)
 	}
-	return daemonWorkspaceToAppPort(resp.Workspace), nil
+	return workspaceInfoToAppPort(ws), nil
 }
 
 func (c *localAppClient) SwitchWorkspace(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxFocus(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.FocusTargetDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -164,7 +165,7 @@ func (c *localAppClient) KillWorkspace(ctx context.Context, target string, remov
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxKillWorkspace(ctx, daemon.MuxTargetRequest{Target: target, RemoveWorktree: removeWorktree})
+	_, err := c.m.KillWorkspaceDomain(ctx, muxrpc.TargetRequest{Target: target, RemoveWorktree: removeWorktree})
 	return mapControlErr(err)
 }
 
@@ -172,7 +173,7 @@ func (c *localAppClient) RenameWorkspace(ctx context.Context, target, title stri
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxRenameWorkspace(daemon.MuxRenameRequest{Workspace: target, Title: title})
+	_, err := c.m.RenameWorkspaceDomain(muxrpc.RenameRequest{Workspace: target, Title: title})
 	return mapControlErr(err)
 }
 
@@ -180,7 +181,7 @@ func (c *localAppClient) NewTab(ctx context.Context, req appport.NewTabRequest) 
 	if err := c.requireReady(ctx); err != nil {
 		return appport.NewTabResult{}, err
 	}
-	resp, err := c.m.muxNewTab(daemon.MuxNewTabRequest{
+	resp, err := c.m.NewTabDomain(muxrpc.NewTabRequest{
 		Workspace: req.Workspace,
 		Kind:      req.Kind,
 		Title:     req.Title,
@@ -191,12 +192,12 @@ func (c *localAppClient) NewTab(ctx context.Context, req appport.NewTabRequest) 
 		return appport.NewTabResult{}, mapControlErr(err)
 	}
 	return appport.NewTabResult{
-		Tab:  daemonTabToAppPort(resp.Tab),
-		Pane: daemonPaneToAppPort(daemon.MuxWorkspaceInfo{ID: resp.Pane.WorkspaceID}, resp.Pane),
+		Tab:  tabInfoToAppPort(resp.Tab),
+		Pane: paneInfoToAppPort(muxrpc.WorkspaceInfo{ID: resp.Pane.WorkspaceID}, resp.Pane),
 	}, nil
 }
 
-func daemonOKToTabAction(resp daemon.MuxOKResponse) appport.TabActionResult {
+func okResultToTabAction(resp muxrpc.OKResult) appport.TabActionResult {
 	return appport.TabActionResult{
 		OK:           resp.OK,
 		WorkspaceRef: resp.WorkspaceRef,
@@ -213,33 +214,33 @@ func (c *localAppClient) SwitchTab(ctx context.Context, workspace, tab string) (
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TabActionResult{}, err
 	}
-	resp, err := c.m.muxSwitchTab(daemon.MuxSwitchTabRequest{Workspace: workspace, Tab: tab})
+	resp, err := c.m.SwitchTabDomain(muxrpc.SwitchTabRequest{Workspace: workspace, Tab: tab})
 	if err != nil {
 		return appport.TabActionResult{}, mapControlErr(err)
 	}
-	return daemonOKToTabAction(resp), nil
+	return okResultToTabAction(resp), nil
 }
 
 func (c *localAppClient) CloseTab(ctx context.Context, workspace, tab string, force bool) (appport.TabActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TabActionResult{}, err
 	}
-	resp, err := c.m.muxKillTab(daemon.MuxKillTabRequest{Workspace: workspace, Tab: tab, Force: force})
+	resp, err := c.m.KillTabDomain(muxrpc.KillTabRequest{Workspace: workspace, Tab: tab, Force: force})
 	if err != nil {
 		return appport.TabActionResult{}, mapControlErr(err)
 	}
-	return daemonOKToTabAction(resp), nil
+	return okResultToTabAction(resp), nil
 }
 
 func (c *localAppClient) RenameTab(ctx context.Context, workspace, tab, title string) (appport.TabActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TabActionResult{}, err
 	}
-	resp, err := c.m.muxRenameTab(daemon.MuxRenameRequest{Workspace: workspace, Tab: tab, Title: title})
+	resp, err := c.m.RenameTabDomain(muxrpc.RenameRequest{Workspace: workspace, Tab: tab, Title: title})
 	if err != nil {
 		return appport.TabActionResult{}, mapControlErr(err)
 	}
-	return daemonOKToTabAction(resp), nil
+	return okResultToTabAction(resp), nil
 }
 
 func (c *localAppClient) SplitPane(ctx context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {
@@ -250,7 +251,7 @@ func (c *localAppClient) SplitPane(ctx context.Context, req appport.SplitRequest
 	if strings.EqualFold(req.Direction, "down") || strings.EqualFold(req.Direction, "vertical") {
 		axis = "vertical"
 	}
-	resp, err := c.m.muxSplit(daemon.MuxSplitRequest{
+	pane, err := c.m.SplitPaneDomain(muxrpc.SplitRequest{
 		Target: req.Target,
 		Axis:   axis,
 		Kind:   req.Kind,
@@ -265,14 +266,14 @@ func (c *localAppClient) SplitPane(ctx context.Context, req appport.SplitRequest
 	if err != nil {
 		return appport.PaneInfo{}, mapControlErr(err)
 	}
-	return daemonPaneToAppPort(daemon.MuxWorkspaceInfo{ID: resp.Pane.WorkspaceID}, resp.Pane), nil
+	return paneInfoToAppPort(muxrpc.WorkspaceInfo{ID: pane.WorkspaceID}, pane), nil
 }
 
 func (c *localAppClient) FocusPane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxFocus(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.FocusTargetDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -280,7 +281,7 @@ func (c *localAppClient) ClosePane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxKillPane(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.KillPaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -288,7 +289,7 @@ func (c *localAppClient) ResizePane(ctx context.Context, req appport.ResizePaneR
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxResize(daemon.MuxResizeRequest{Target: req.Target, Dir: req.Direction, Step: req.Step})
+	_, err := c.m.ResizePaneDomain(muxrpc.ResizeRequest{Target: req.Target, Dir: req.Direction, Step: req.Step})
 	return mapControlErr(err)
 }
 
@@ -296,7 +297,7 @@ func (c *localAppClient) ZoomPane(ctx context.Context, target, mode string) (app
 	if err := c.requireReady(ctx); err != nil {
 		return appport.ZoomPaneResult{}, err
 	}
-	resp, err := c.m.muxZoom(daemon.MuxZoomRequest{Target: target, Mode: mode})
+	resp, err := c.m.ZoomPaneDomain(muxrpc.ZoomRequest{Target: target, Mode: mode})
 	if err != nil {
 		return appport.ZoomPaneResult{}, mapControlErr(err)
 	}
@@ -312,7 +313,7 @@ func (c *localAppClient) SwapPane(ctx context.Context, source, target string) er
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxSwapPane(daemon.MuxSwapPaneRequest{Source: source, Target: target})
+	_, err := c.m.SwapPaneDomain(muxrpc.SwapPaneRequest{Source: source, Target: target})
 	return mapControlErr(err)
 }
 
@@ -320,7 +321,7 @@ func (c *localAppClient) ApplyLayoutPreset(ctx context.Context, workspace, tab, 
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxLayout(daemon.MuxLayoutRequest{Workspace: workspace, Tab: tab, Preset: preset})
+	_, err := c.m.ApplyLayoutPresetDomain(muxrpc.LayoutPresetRequest{Workspace: workspace, Tab: tab, Preset: preset})
 	return mapControlErr(err)
 }
 
@@ -328,7 +329,7 @@ func (c *localAppClient) BalanceLayout(ctx context.Context, target string) error
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxBalanceLayout(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.BalanceLayoutDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -336,7 +337,7 @@ func (c *localAppClient) HidePane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxHide(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.HidePaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -344,7 +345,7 @@ func (c *localAppClient) ShowPane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxShow(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.ShowPaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -352,7 +353,7 @@ func (c *localAppClient) RenamePane(ctx context.Context, target, title string) e
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxRenamePane(daemon.MuxRenameRequest{Target: target, Title: title})
+	_, err := c.m.RenamePaneDomain(muxrpc.RenameRequest{Target: target, Title: title})
 	return mapControlErr(err)
 }
 
@@ -360,7 +361,7 @@ func (c *localAppClient) RespawnPane(ctx context.Context, target string) error {
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxRespawnPane(daemon.MuxTargetRequest{Target: target})
+	_, err := c.m.RespawnPaneDomain(muxrpc.TargetRequest{Target: target})
 	return mapControlErr(err)
 }
 
@@ -376,7 +377,7 @@ func (c *localAppClient) capturePane(ctx context.Context, target string, lines i
 	if err := c.requireReady(ctx); err != nil {
 		return appport.TerminalCapture{}, err
 	}
-	resp, err := c.m.muxCapture(daemon.MuxCaptureRequest{Target: target, LastLines: lines, ANSI: ansi})
+	resp, err := c.m.CapturePaneDomain(muxrpc.CaptureRequest{Target: target, LastLines: lines, ANSI: ansi})
 	if err != nil {
 		return appport.TerminalCapture{}, mapControlErr(err)
 	}
@@ -416,7 +417,7 @@ func (c *localAppClient) SendTerminalKeys(ctx context.Context, req appport.Termi
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxSend(ctx, daemon.MuxSendRequest{
+	_, err := c.m.SendToPaneDomain(ctx, muxrpc.SendRequest{
 		Target:  req.Target,
 		Args:    append([]string(nil), req.Args...),
 		Literal: req.Literal,
@@ -430,7 +431,7 @@ func (c *localAppClient) ResizeTerminal(ctx context.Context, target string, cols
 	if err := c.requireReady(ctx); err != nil {
 		return err
 	}
-	_, err := c.m.muxResize(daemon.MuxResizeRequest{Target: target, Cols: cols, Rows: rows})
+	_, err := c.m.ResizePaneDomain(muxrpc.ResizeRequest{Target: target, Cols: cols, Rows: rows})
 	return mapControlErr(err)
 }
 
@@ -438,7 +439,7 @@ func (c *localAppClient) FollowPane(ctx context.Context, req appport.TerminalFol
 	if err := c.requireManager(); err != nil {
 		return nil, func() {}, err
 	}
-	return c.subscribeStream(ctx, daemon.MuxSubscribeRequest{
+	return c.subscribeStream(ctx, muxrpc.SubscribeRequest{
 		Kind:            "follow",
 		Target:          req.Target,
 		ScrollbackLines: req.ScrollbackLines,

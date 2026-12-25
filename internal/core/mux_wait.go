@@ -2,36 +2,35 @@ package core
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"dodo/internal/core/events"
-	"dodo/internal/daemon"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/terminal"
 )
 
-func (m *WorkspaceManager) muxWait(ctx context.Context, req daemon.MuxWaitRequest) (daemon.MuxWaitResponse, error) {
-	return m.muxWaitWithOutput(ctx, req, nil)
+// WaitPaneDomain waits until a target pane satisfies any requested condition in req.
+func (m *WorkspaceManager) WaitPaneDomain(ctx context.Context, req muxrpc.WaitRequest) (muxrpc.WaitResult, error) {
+	return m.waitPaneWithOutput(ctx, req, nil)
 }
 
 // An in-process consumer can inspect changed output and recognize a complete
 // answer without a second polling loop or an extra terminal capture.
-func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.MuxWaitRequest, onOutput func(string) bool) (daemon.MuxWaitResponse, error) {
+func (m *WorkspaceManager) waitPaneWithOutput(ctx context.Context, req muxrpc.WaitRequest, onOutput func(string) bool) (muxrpc.WaitResult, error) {
 	var re *regexp.Regexp
 	if req.Match != "" {
 		var err error
 		re, err = regexp.Compile(req.Match)
 		if err != nil {
-			return daemon.MuxWaitResponse{}, invalidControl("invalid match regex: " + err.Error())
+			return muxrpc.WaitResult{}, invalidControl("invalid match regex: " + err.Error())
 		}
 	}
 	wantExtStates, err := parseExternalStateSpec(req.ExternalState)
 	if err != nil {
-		return daemon.MuxWaitResponse{}, invalidControl(err.Error())
+		return muxrpc.WaitResult{}, invalidControl(err.Error())
 	}
 	if req.ExternalAgentReady {
 		if wantExtStates == nil {
@@ -56,7 +55,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 	initWS, initPane, err := m.resolveTargetLocked(req.Target)
 	if err != nil {
 		m.mu.RUnlock()
-		return daemon.MuxWaitResponse{}, err
+		return muxrpc.WaitResult{}, err
 	}
 	initWSID := initWS.ID
 	initWSRef := initWS.ScopeRef()
@@ -121,7 +120,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 	const freshCommandStartupGrace = 1500 * time.Millisecond
 	const freshCommandQuietGrace = 500 * time.Millisecond
 
-	var lastCap daemon.MuxCaptureResponse
+	var lastCap muxrpc.CaptureResult
 	haveCap := false
 
 	ticker := time.NewTicker(fallbackInterval)
@@ -139,7 +138,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 
 		outputMatched := false
 		if needCapture {
-			cap, err := m.muxCapture(daemon.MuxCaptureRequest{
+			cap, err := m.CapturePaneDomain(muxrpc.CaptureRequest{
 				Target:          targetSpec,
 				ScrollbackLines: req.ScrollbackLines,
 				LastLines:       req.LastLines,
@@ -149,13 +148,12 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 			if err != nil {
 				// Terminal panes exiting with code 0 are auto-closed by OnExited;
 				// when waiting for --exit, treat pane disappearance as an exit match.
-				var ce *daemon.ControlError
-				if req.Exit && errors.As(err, &ce) && ce.Code == daemon.CodeControlNotFound {
+				if req.Exit && isNotFoundErr(err) {
 					exitRef := targetPaneRef
 					if haveCap && lastCap.PaneRef != "" {
 						exitRef = lastCap.PaneRef
 					}
-					resp := daemon.MuxWaitResponse{
+					resp := muxrpc.WaitResult{
 						PaneRef:      exitRef,
 						PaneUID:      targetPaneUID,
 						WorkspaceRef: initWSRef,
@@ -173,7 +171,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 					}
 					return resp, nil
 				}
-				return daemon.MuxWaitResponse{}, err
+				return muxrpc.WaitResult{}, err
 			}
 			nowTick := time.Now()
 			if haveCap && cap.Hash != lastCap.Hash {
@@ -241,9 +239,9 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 				if sc.State == "blocked" && req.ScrollbackLines != 0 && cap.ScrollbackLen > 0 {
 					// A dismissed startup menu can remain in scrollback.
 					// Recheck only the live screen before pausing a turn.
-					live, err := m.muxCapture(daemon.MuxCaptureRequest{Target: targetSpec, JoinWrapped: req.JoinWrapped})
+					live, err := m.CapturePaneDomain(muxrpc.CaptureRequest{Target: targetSpec, JoinWrapped: req.JoinWrapped})
 					if err != nil {
-						return daemon.MuxWaitResponse{}, err
+						return muxrpc.WaitResult{}, err
 					}
 					sc = terminal.ClassifyScreenState(live.Lines, opts)
 				}
@@ -265,8 +263,8 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 		reason := ""
 		matchedLine := ""
 		errMsg := ""
-		var blockInfo *daemon.MuxBlockInfo
-		var stallInfo *daemon.MuxStallInfo
+		var blockInfo *muxrpc.BlockInfo
+		var stallInfo *muxrpc.StallInfo
 
 		if outputMatched {
 			matched, state, reason = true, "matched", "match"
@@ -314,7 +312,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 			if cap.Agent != nil && len(cap.Agent.Permissions) > 0 {
 				permID = cap.Agent.Permissions[0].ID
 			}
-			blockInfo = &daemon.MuxBlockInfo{
+			blockInfo = &muxrpc.BlockInfo{
 				Source:       src,
 				Kind:         kind,
 				Summary:      cap.BlockSummary,
@@ -463,7 +461,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 				matched = true
 				state = "stalled"
 				reason = "stalled"
-				stallInfo = &daemon.MuxStallInfo{
+				stallInfo = &muxrpc.StallInfo{
 					SilentMs:    time.Since(lastActivityAt).Milliseconds(),
 					LastFeedSeq: cap.FeedSeq,
 					Foreground:  cap.Foreground,
@@ -471,7 +469,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 			}
 		}
 		if matched {
-			resp := daemon.MuxWaitResponse{
+			resp := muxrpc.WaitResult{
 				PaneRef:            cap.PaneRef,
 				PaneUID:            cap.PaneUID,
 				WorkspaceRef:       cap.WorkspaceRef,
@@ -496,7 +494,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			resp := daemon.MuxWaitResponse{
+			resp := muxrpc.WaitResult{
 				PaneRef:            cap.PaneRef,
 				PaneUID:            cap.PaneUID,
 				WorkspaceRef:       cap.WorkspaceRef,
@@ -512,11 +510,9 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 			if req.Capture {
 				resp.Capture = &cap
 			}
-			raw, _ := json.Marshal(resp)
-			return resp, &daemon.ControlError{
-				Code:    daemon.CodeControlTimeout,
+			return resp, &muxrpc.WaitTimeoutError{
 				Message: "mux wait timed out",
-				Payload: raw,
+				Result:  resp,
 			}
 		}
 
@@ -539,7 +535,7 @@ func (m *WorkspaceManager) muxWaitWithOutput(ctx context.Context, req daemon.Mux
 		case <-waitTimer.C:
 		case <-ctx.Done():
 			waitTimer.Stop()
-			return daemon.MuxWaitResponse{}, ctx.Err()
+			return muxrpc.WaitResult{}, ctx.Err()
 		}
 	}
 }

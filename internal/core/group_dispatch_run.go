@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +9,8 @@ import (
 	"time"
 
 	"dodo/internal/agent/contract"
-	"dodo/internal/daemon"
+	"dodo/internal/appport"
+	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -192,7 +192,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 	}
 	d.mgr.mu.RUnlock()
 
-	preCap, _ := d.mgr.muxCapture(daemon.MuxCaptureRequest{
+	preCap, _ := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{
 		Target:          paneRef,
 		ScrollbackLines: 400,
 		JoinWrapped:     true,
@@ -293,7 +293,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			return
 		}
 		// Empty Hook Stop: fall through to Tier 3 PTY delta immediately.
-		afterCap, cerr := d.mgr.muxCapture(daemon.MuxCaptureRequest{
+		afterCap, cerr := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{
 			Target:          paneRef,
 			ScrollbackLines: 400,
 			JoinWrapped:     true,
@@ -311,10 +311,10 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 		stepTimeout := min(remaining, 30*time.Second)
 		waitStart := time.Now()
 		waitCtx, waitCancel := context.WithCancel(jobCtx)
-		waitDone := make(chan daemon.MuxWaitResponse, 1)
+		waitDone := make(chan muxrpc.WaitResult, 1)
 		waitErrCh := make(chan error, 1)
 		go func() {
-			wr, we := d.mgr.muxWaitWithOutput(waitCtx, daemon.MuxWaitRequest{
+			wr, we := d.mgr.waitPaneWithOutput(waitCtx, muxrpc.WaitRequest{
 				Target:               paneRef,
 				Idle:                 !codex,
 				Blocked:              true,
@@ -367,7 +367,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					// A marked PTY answer can arrive before the permission
 					// indicator clears even if no Stop hook is installed.
 					if marked {
-						if cap, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneUID, ScrollbackLines: 400, JoinWrapped: true}); err == nil && hasMarkedGroupOutcome(dispID, preCap.Text, cap.Text) {
+						if cap, err := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{Target: paneUID, ScrollbackLines: 400, JoinWrapped: true}); err == nil && hasMarkedGroupOutcome(dispID, preCap.Text, cap.Text) {
 							d.settleFromPTYCapture(dispID, preCap.Text, cap.Text, captureMarker, true)
 							return
 						}
@@ -404,7 +404,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 					afterText = wr.Capture.Text
 				}
 				if afterText == "" || (marked && !hasMarkedGroupOutcome(dispID, preCap.Text, afterText)) {
-					if ac, cerr := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef, ScrollbackLines: 400, JoinWrapped: true}); cerr == nil {
+					if ac, cerr := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{Target: paneRef, ScrollbackLines: 400, JoinWrapped: true}); cerr == nil {
 						afterText = ac.Text
 					}
 				}
@@ -416,8 +416,7 @@ func (d *groupDispatcher) runJob(job groupDispatchJob) {
 			if jobCtx.Err() != nil {
 				return
 			}
-			var ce *daemon.ControlError
-			if errors.As(werr, &ce) && ce.Code == daemon.CodeControlTimeout {
+			if appport.IsCode(werr, appport.CodeTimeout) {
 				remaining -= time.Since(waitStart)
 				continue
 			}
@@ -568,7 +567,7 @@ func (d *groupDispatcher) waitWhileBlocked(ctx context.Context, paneRef, agentID
 }
 
 func (d *groupDispatcher) groupStillBlocked(paneRef, agentID string) bool {
-	capInfo, err := d.mgr.muxCapture(daemon.MuxCaptureRequest{Target: paneRef})
+	capInfo, err := d.mgr.CapturePaneDomain(muxrpc.CaptureRequest{Target: paneRef})
 	if err != nil || capInfo.Exited {
 		return false
 	}
