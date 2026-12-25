@@ -2,15 +2,21 @@
 """Architecture guardrails for dodo.
 
 Checks:
-1. File-size ratchet for production Go files (cmd/, internal/):
+1. File-size ratchet for production Go files (cmd/, internal/, sdk/):
    - warn when > 800 lines
-   - fail when > 1000 lines (zero grandfathered files)
+   - fail when > 850 lines (zero grandfathered files)
    - reject mechanical _partN.go filenames
-2. Direct `Imports`, transitive `Deps`, and selected `TestImports` boundary rules
+2. Interface-size guardrail for production Go files (cmd/, internal/, sdk/)
+   via Go AST (`go/parser` + `go/ast`):
+   - reject any single interface declaring > 35 direct methods so fat
+     uncomposed interfaces cannot return (composed facade interfaces that
+     embed focused sub-interfaces remain allowed)
+3. Direct `Imports`, transitive `Deps`, and selected `TestImports` boundary rules
    via `go list -json ./...`:
    - no package may import cview or cbind
    - internal/core: transitive Deps cannot include tui, cli, tcell, clipboard;
-     direct Imports cannot include ultraviolet or image/color
+     direct Imports cannot include dodo/internal/daemon, ultraviolet,
+     image/color, agent/llm, or agent/tools
    - internal/daemon: transitive Deps cannot include tui, core, cli, terminal,
      clipboard, tcell, ultraviolet, x/vt, x/ansi
    - internal/terminal: transitive Deps cannot include tui, core, cli, daemon,
@@ -46,9 +52,11 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 SOFT_LIMIT = 800
-HARD_LIMIT = 1000
+HARD_LIMIT = 850
+MAX_INTERFACE_DIRECT_METHODS = 35
 MECHANICAL_SPLIT_RE = re.compile(r"_part\d+\.go$")
 
 BANNED_GLOBAL = (
@@ -205,6 +213,7 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
 
 DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/core": (
+        "dodo/internal/daemon",
         "github.com/charmbracelet/ultraviolet",
         "image/color",
         "dodo/internal/agent/llm",
@@ -265,6 +274,133 @@ def check_file_sizes(root: pathlib.Path) -> tuple[list[str], list[str]]:
             elif lines > SOFT_LIMIT:
                 warnings.append(f"size: {rel} has {lines} lines (soft limit {SOFT_LIMIT})")
     return errors, warnings
+
+
+_INTERFACE_CHECK_GO = r'''package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+func main() {
+	if len(os.Args) != 3 {
+		fmt.Fprintf(os.Stderr, "usage: %s <root> <maxDirect>\n", os.Args[0])
+		os.Exit(2)
+	}
+	root := os.Args[1]
+	maxDirect, err := strconv.Atoi(os.Args[2])
+	if err != nil || maxDirect <= 0 {
+		fmt.Fprintf(os.Stderr, "invalid maxDirect: %q\n", os.Args[2])
+		os.Exit(2)
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	for _, base := range []string{"cmd", "internal", "sdk"} {
+		baseDir := filepath.Join(root, base)
+		if info, err := os.Stat(baseDir); err != nil || !info.IsDir() {
+			continue
+		}
+		err := filepath.WalkDir(baseDir, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			rel, relErr := filepath.Rel(root, p)
+			if relErr != nil {
+				rel = p
+			}
+			rel = filepath.ToSlash(rel)
+			file, parseErr := parser.ParseFile(fset, p, nil, 0)
+			if parseErr != nil {
+				violations = append(violations, fmt.Sprintf("%s: failed to parse Go AST: %v", rel, parseErr))
+				return nil
+			}
+			namedIfaces := make(map[*ast.InterfaceType]string)
+			ast.Inspect(file, func(n ast.Node) bool {
+				ts, ok := n.(*ast.TypeSpec)
+				if !ok {
+					return true
+				}
+				if it, ok := ts.Type.(*ast.InterfaceType); ok {
+					namedIfaces[it] = ts.Name.Name
+				}
+				return true
+			})
+			ast.Inspect(file, func(n ast.Node) bool {
+				it, ok := n.(*ast.InterfaceType)
+				if !ok || it.Methods == nil {
+					return true
+				}
+				direct := 0
+				for _, field := range it.Methods.List {
+					if len(field.Names) == 0 {
+						continue
+					}
+					if _, isFunc := field.Type.(*ast.FuncType); isFunc {
+						direct += len(field.Names)
+					}
+				}
+				if direct > maxDirect {
+					name := namedIfaces[it]
+					if name == "" {
+						name = "<anonymous>"
+					}
+					line := fset.Position(it.Pos()).Line
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: interface %s declares %d direct methods (limit %d; split into focused composable sub-interfaces)",
+						rel, line, name, direct, maxDirect,
+					))
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			violations = append(violations, fmt.Sprintf("%s: walk error: %v", base, err))
+		}
+	}
+	sort.Strings(violations)
+	for _, v := range violations {
+		fmt.Println(v)
+	}
+	if len(violations) > 0 {
+		os.Exit(1)
+	}
+}
+'''
+
+
+def check_interface_sizes(root: pathlib.Path) -> list[str]:
+    with tempfile.TemporaryDirectory(prefix="dodo-iface-check-") as td:
+        script = pathlib.Path(td) / "check_ifaces.go"
+        script.write_text(_INTERFACE_CHECK_GO, encoding="utf-8")
+        proc = subprocess.run(
+            ["go", "run", str(script), str(root), str(MAX_INTERFACE_DIRECT_METHODS)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    if proc.returncode == 0:
+        return []
+    lines = [ln.strip() for ln in (proc.stdout or proc.stderr).splitlines() if ln.strip()]
+    if not lines:
+        return [f"interface: check failed with exit code {proc.returncode}"]
+    return [f"interface: {ln}" for ln in lines]
 
 
 CORE_SUBPKGS_NO_CORE = {
@@ -441,6 +577,7 @@ def check_imports(root: pathlib.Path) -> list[str]:
 def main() -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
     size_errors, size_warnings = check_file_sizes(root)
+    iface_errors = check_interface_sizes(root)
     import_errors = check_imports(root)
     bypass_errors = check_anti_bypass(root)
 
@@ -449,7 +586,7 @@ def main() -> int:
         for w in size_warnings:
             print(f"  WARN {w}")
 
-    all_errors = size_errors + import_errors + bypass_errors
+    all_errors = size_errors + iface_errors + import_errors + bypass_errors
     if all_errors:
         print(f"arch check FAILED ({len(all_errors)} violation(s)):", file=sys.stderr)
         for e in all_errors:
@@ -459,6 +596,7 @@ def main() -> int:
     print(
         f"arch check passed: 0 files > {HARD_LIMIT} lines, "
         f"{len(size_warnings)} warning(s) > {SOFT_LIMIT} lines, "
+        f"0 oversized interfaces (> {MAX_INTERFACE_DIRECT_METHODS} direct methods), "
         "0 direct/transitive import-boundary or anti-bypass violations"
     )
     return 0

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,213 +14,12 @@ import (
 
 	"dodo/internal/acp"
 	"dodo/internal/agent"
-	"dodo/internal/agent/contract"
 	"dodo/internal/agent/harness"
 	"dodo/internal/agent/llm"
 	"dodo/internal/agent/tools"
 	"dodo/internal/config"
-	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
 )
-
-// Re-exported harness/contract configuration and event kinds so runtime callers
-// (dodo-agent, sdk/agent, CLI, adapters) never need to import internal/agent/harness.
-type (
-	StreamOutput         = harness.StreamOutput
-	PromptOptions        = contract.PromptOptions
-	GoalConfig           = contract.GoalConfig
-	GoalState            = contract.GoalState
-	LoopConfig           = contract.LoopConfig
-	LoopState            = contract.LoopState
-	SessionSearchOptions = contract.SessionSearchOptions
-	SessionSearchHit     = contract.SessionSearchHit
-	HarnessEventKind     = harness.EventKind
-)
-
-const (
-	StreamAppendText = harness.StreamAppendText
-	StreamResettable = harness.StreamResettable
-
-	GoalCompleted = contract.GoalCompleted
-	GoalPaused    = contract.GoalPaused
-	GoalBlocked   = contract.GoalBlocked
-	GoalCancelled = contract.GoalCancelled
-
-	LoopCompleted = contract.LoopCompleted
-	LoopPaused    = contract.LoopPaused
-	LoopCancelled = contract.LoopCancelled
-
-	HarnessEventTextDelta        = harness.EventTextDelta
-	HarnessEventThinkingDelta    = harness.EventThinkingDelta
-	HarnessEventToolStart        = harness.EventToolStart
-	HarnessEventToolDone         = harness.EventToolDone
-	HarnessEventPlanUpdate       = harness.EventPlanUpdate
-	HarnessEventUsageUpdate      = harness.EventUsageUpdate
-	HarnessEventCompacted        = harness.EventCompacted
-	HarnessEventMCPStatusChanged = harness.EventMCPStatusChanged
-	HarnessEventSystemNotice     = harness.EventSystemNotice
-	HarnessEventVerification     = harness.EventVerification
-	HarnessEventStepReset        = harness.EventStepReset
-	HarnessEventTurnDone         = harness.EventTurnDone
-)
-
-// HarnessEvent aliases harness.Event for standalone CLI JSON output decoding.
-type HarnessEvent = harness.Event
-
-// TurnStatus classifies the single confirmed terminal outcome of a turn, goal, or loop.
-type TurnStatus string
-
-const (
-	TurnCompleted  TurnStatus = "completed"
-	TurnCancelled  TurnStatus = "cancelled"
-	TurnFailed     TurnStatus = "failed"
-	TurnIncomplete TurnStatus = "incomplete"
-)
-
-// EventKind identifies events delivered on the Native Agent runtime event bus.
-type EventKind string
-
-const (
-	EventHarness              EventKind = "harness"
-	EventPermissionRequested  EventKind = "permission.requested"
-	EventPermissionResolved   EventKind = "permission.resolved"
-	EventTurnStarted          EventKind = "turn.started"
-	EventTurnFinished         EventKind = "turn.finished"
-	EventGoalUpdated          EventKind = "goal.updated"
-	EventLoopUpdated          EventKind = "loop.updated"
-	EventSessionClosed        EventKind = "session.closed"
-	EventSubscriberResyncHint EventKind = "subscriber.dropped"
-)
-
-// HostCapabilities explicitly declares which optional workbench capabilities
-// are attached to this Native Agent execution instance.
-type HostCapabilities struct {
-	Inbox         bool `json:"inbox"`
-	Group         bool `json:"group"`
-	Orchestration bool `json:"orchestration"`
-	ReviewHook    bool `json:"reviewHook"`
-	Interactive   bool `json:"interactive"`
-	ReadOnly      bool `json:"readOnly"`
-	AutoApprove   bool `json:"autoApprove"`
-}
-
-// Capabilities describes tools, run modes, and host capabilities available to
-// a session before or during execution.
-type Capabilities struct {
-	InstanceID        string           `json:"instanceId"`
-	SessionID         string           `json:"sessionId"`
-	WorkspaceRoot     string           `json:"workspaceRoot"`
-	Mode              string           `json:"mode"`
-	ProviderID        string           `json:"providerId"`
-	Model             string           `json:"model"`
-	AvailableTools    []string         `json:"availableTools"`
-	DeferredTools     []string         `json:"deferredTools,omitempty"`
-	SupportedRunModes []string         `json:"supportedRunModes"`
-	Host              HostCapabilities `json:"host"`
-}
-
-// TurnResult captures the single confirmed terminal result of one turn.
-type TurnResult struct {
-	TurnID     string     `json:"turnId"`
-	SessionID  string     `json:"sessionId"`
-	InstanceID string     `json:"instanceId"`
-	Status     TurnStatus `json:"status"`
-	StopReason string     `json:"stopReason,omitempty"`
-	Text       string     `json:"text,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	Err        error      `json:"-"`
-	Usage      llm.Usage  `json:"usage"`
-}
-
-// RuntimeEvent is an immutable event published to subscribers.
-type RuntimeEvent struct {
-	Seq          uint64                `json:"seq"`
-	InstanceID   string                `json:"instanceId"`
-	SessionID    string                `json:"sessionId"`
-	TurnID       string                `json:"turnId,omitempty"`
-	Kind         EventKind             `json:"kind"`
-	Text         string                `json:"text,omitempty"`
-	HarnessEvent *harness.Event        `json:"harness,omitempty"`
-	Permission   *PermissionRequest    `json:"permission,omitempty"`
-	Resolution   *PermissionResolution `json:"resolution,omitempty"`
-	TurnResult   *TurnResult           `json:"turnResult,omitempty"`
-	GoalState    *harness.GoalState    `json:"goalState,omitempty"`
-	LoopState    *harness.LoopState    `json:"loopState,omitempty"`
-	Dropped      uint64                `json:"dropped,omitempty"`
-	Timestamp    time.Time             `json:"timestamp"`
-}
-
-// SessionSnapshot is a read-only point-in-time view of a runtime Session.
-type SessionSnapshot struct {
-	InstanceID         string              `json:"instanceId"`
-	SessionID          string              `json:"sessionId"`
-	WorkspaceRoot      string              `json:"workspaceRoot"`
-	ProviderID         string              `json:"providerId"`
-	Model              string              `json:"model"`
-	Mode               string              `json:"mode"`
-	ActiveTurn         bool                `json:"activeTurn"`
-	ActiveTurnID       string              `json:"activeTurnId,omitempty"`
-	State              string              `json:"state"` // "ready" | "running" | "cancelled" | "error" | "closed"
-	PendingPermissions []PermissionRequest `json:"pendingPermissions,omitempty"`
-	Usage              llm.Usage           `json:"usage"`
-	LastError          string              `json:"lastError,omitempty"`
-	Capabilities       Capabilities        `json:"capabilities"`
-}
-
-// HostAdapters injects optional host-provided capabilities (e.g. workbench
-// review tracking, inbox delivery, group/orchestration tools) without coupling
-// Native Agent to Core, TUI, CLI, or daemon packages.
-type HostAdapters struct {
-	InboxHandler        func(ctx context.Context, req tools.InboxRequest) (string, error)
-	DeferredTools       []tools.Tool
-	ActiveTools         []tools.Tool
-	ActiveDeferredNames []string
-	HasGroup            bool
-	HasOrch             bool
-	OnWrite             func(out agent.WriteOutcome, agentName string)
-	ExtraEnv            []string
-	OnCommandPID        func(pid int) func()
-	MCPHTTPTransport    http.RoundTripper
-	ConnectMCPAsync     bool
-	WarmupAsync         bool
-}
-
-// Options configures a unified Native Agent runtime session.
-type Options struct {
-	WorkspaceRoot         string
-	ConfigDir             string
-	SessionDir            string // optional override for isolated tests
-	CheckpointDir         string // optional override for isolated tests
-	ScratchDir            string // optional override for isolated tests
-	SessionID             string
-	AgentName             string
-	Mode                  string
-	ProviderID            string
-	Model                 string
-	StrictProviderSelect  bool
-	Config                config.NativeAgentConfig
-	Secrets               map[string]string
-	MCPSecrets            map[string]config.BoundMCPSecret
-	TrustedFolders        []string
-	TrustWorkspaceMCP     bool
-	Interactive           bool
-	ReadOnly              bool
-	AutoApprove           bool
-	DenyAll               bool
-	StreamOutput          harness.StreamOutput
-	ProviderFactory       ProviderFactory
-	Provider              llm.Provider
-	ProviderCfg           config.LLMProviderConfig
-	Backend               workspace.Backend
-	ToolResolver          *toolpath.Resolver
-	PermissionTimeout     time.Duration
-	PermissionFn          func(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error)
-	Host                  HostAdapters
-	StaticSystemExtension string
-	CompactionFocus       string
-	MessageCacheTTL       string
-	OnEvent               func(RuntimeEvent)
-}
 
 type hostBridge struct {
 	*agent.LocalHostEnv
@@ -239,12 +37,6 @@ func (h *hostBridge) WriteWorkspaceText(ctx context.Context, absPath, content, a
 
 func (h *hostBridge) RequestPermission(ctx context.Context, req acp.RequestPermissionParams) (acp.RequestPermissionResult, error) {
 	return h.broker.Request(ctx, req)
-}
-
-type subscriber struct {
-	ch      chan RuntimeEvent
-	dropped atomic.Uint64
-	closed  bool
 }
 
 // Session is the unified Native Agent execution runtime shared by standalone
@@ -694,104 +486,6 @@ func (s *Session) Snapshot() SessionSnapshot {
 		LastError:          lastErr,
 		Capabilities:       s.Capabilities(),
 	}
-}
-
-// Subscribe opens a bounded, non-blocking event stream. Slow subscribers never
-// block agent execution or Close(); overflowing events increment Dropped on the
-// next delivered event.
-func (s *Session) Subscribe(bufSize int) (<-chan RuntimeEvent, func()) {
-	if bufSize <= 0 {
-		bufSize = 64
-	}
-	sub := &subscriber{ch: make(chan RuntimeEvent, bufSize)}
-	s.subMu.Lock()
-	if s.subsClosed {
-		sub.closed = true
-		close(sub.ch)
-		s.subMu.Unlock()
-		return sub.ch, func() {}
-	}
-	s.subID++
-	id := s.subID
-	s.subs[id] = sub
-	s.subMu.Unlock()
-
-	var once sync.Once
-	cancel := func() {
-		once.Do(func() {
-			s.subMu.Lock()
-			if cur, ok := s.subs[id]; ok {
-				delete(s.subs, id)
-				cur.closed = true
-				close(cur.ch)
-			}
-			s.subMu.Unlock()
-		})
-	}
-	return sub.ch, cancel
-}
-
-func (s *Session) publish(ev RuntimeEvent) {
-	ev.Seq = s.seq.Add(1)
-	ev.InstanceID = s.instanceID
-	ev.SessionID = s.SessionID()
-	if ev.TurnID == "" {
-		s.mu.Lock()
-		ev.TurnID = s.activeTurnID
-		s.mu.Unlock()
-	}
-	if ev.Timestamp.IsZero() {
-		ev.Timestamp = time.Now()
-	}
-	if s.onEvent != nil {
-		s.onEvent(ev)
-	}
-	s.subMu.Lock()
-	for _, sub := range s.subs {
-		if sub.closed {
-			continue
-		}
-		evCopy := ev
-		if dropped := sub.dropped.Swap(0); dropped > 0 {
-			evCopy.Dropped = dropped
-		}
-		select {
-		case sub.ch <- evCopy:
-		default:
-			sub.dropped.Add(evCopy.Dropped + 1)
-		}
-	}
-	s.subMu.Unlock()
-}
-
-func (s *Session) handleHarnessEvent(ev harness.Event) {
-	s.mu.Lock()
-	switch ev.Kind {
-	case harness.EventStepReset:
-		s.activeTextBuf.Reset()
-	case harness.EventGoalUpdate:
-		if ev.Goal != nil {
-			s.goalState = cloneGoalState(ev.Goal)
-		}
-	case harness.EventTextDelta:
-		if ev.Text != "" {
-			// Cap in-memory buffer so long Goal/Loop runs cannot grow unboundedly.
-			if s.activeTextBuf.Len() < 1<<20 {
-				s.activeTextBuf.WriteString(ev.Text)
-			}
-		}
-	}
-	turnID := s.activeTurnID
-	s.mu.Unlock()
-	if turnID == "" {
-		turnID = ev.TurnID
-	}
-	cp := ev
-	s.publish(RuntimeEvent{
-		TurnID:       turnID,
-		Kind:         EventHarness,
-		HarnessEvent: &cp,
-	})
 }
 
 // PendingPermissions returns currently waiting approval requests.
