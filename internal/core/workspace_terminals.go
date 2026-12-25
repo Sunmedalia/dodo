@@ -2,23 +2,27 @@ package core
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"dodo/internal/config"
-	"dodo/internal/core/events"
+	"dodo/internal/core/termctrl"
 	"dodo/internal/terminal"
 )
 
 // DefaultTerminalDrainBytes bounds each coalesced PTY drain slice so bursty
 // terminal output cannot starve UI input or rendering.
-const DefaultTerminalDrainBytes = 64 * 1024
+const DefaultTerminalDrainBytes = termctrl.DefaultDrainBytes
+
+// DetectedTerminalAgent aliases termctrl.DetectedAgent for internal/core compatibility.
+type DetectedTerminalAgent = termctrl.DetectedAgent
 
 // TerminalTab represents one live PTY session inside a Terminal pane.
+// Note: TerminalTab mirrors termctrl.Tab and delegates all runtime operations
+// (drain, view, copy, theme) to internal/core/termctrl. Its struct definition
+// remains here solely so untouched package-internal callers (workspace_spawn.go)
+// can continue setting unexported startup/scope fields until a follow-up wave
+// migrates them to termctrl.Tab's exported methods.
 type TerminalTab struct {
 	ID            int
 	Title         string
@@ -47,11 +51,7 @@ type startupInput struct {
 }
 
 func (i startupInput) send(s *terminal.Session) {
-	if i.paste != "" {
-		s.Paste(i.paste)
-	} else {
-		s.Key(i.key)
-	}
+	termctrl.SendStartupInput(s, i.key, i.paste)
 }
 
 // StartingAtLocked returns zero unless the shell is starting. Caller holds VTMu.
@@ -72,7 +72,7 @@ func (t *TerminalTab) SendInputLocked(key terminal.Key, paste string) bool {
 	if t.startingAt.IsZero() || t.inputOverflow {
 		return false
 	}
-	if len(t.pendingInput) >= 128 || t.pendingBytes+len(paste)+len(key.Text) > 1<<20 {
+	if len(t.pendingInput) >= termctrl.MaxStartupPendingInputs || t.pendingBytes+len(paste)+len(key.Text) > termctrl.MaxStartupPendingBytes {
 		t.pendingInput = nil
 		t.inputOverflow = true
 		return false
@@ -173,75 +173,14 @@ type terminalSpawnOpts struct {
 }
 
 func shellDirectCommandArgs(shell, cmd string) []string {
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(shell)), ".exe"))
-	base = strings.TrimPrefix(base, "-")
-	switch base {
-	case "cmd":
-		return []string{"/C", cmd}
-	case "pwsh", "powershell":
-		return []string{"-NoLogo", "-Command", cmd}
-	case "fish":
-		return []string{"-l", "-c", cmd}
-	case "zsh", "bash":
-		return []string{"-lc", cmd}
-	default:
-		return []string{"-c", cmd}
-	}
+	return termctrl.ShellDirectCommandArgs(shell, cmd)
 }
 
 func staleAgentHook(ext *ExternalAgentStatus, insp terminal.Inspection, before time.Time) bool {
-	if insp.Agent == "" || ext.UpdatedAt.After(before) {
+	if ext == nil {
 		return false
 	}
-	switch ext.State {
-	case "completed", "idle", "error":
-		id, err := config.NormalizeHookAgentID(ext.Agent)
-		return err == nil && id != insp.Agent
-	}
-	return false
-}
-
-// DetectedTerminalAgent holds the latest background-inspected foreground
-// process and AI CLI agent metadata for a PaneTerminal.
-type DetectedTerminalAgent struct {
-	CompletedAt   time.Time                  // inferred end of a hookless Codex turn
-	Agent         string                     // canonical agent id, e.g. "claude", "codex", "agy", "opencode", "pi", "omp", "grok"
-	AgentName     string                     // human display name, e.g. "Claude", "codex", "agy"
-	Foreground    string                     // foreground command binary name when non-idle
-	Running       bool                       // true when actively executing (streaming output / progress / non-agent cmd)
-	CommandActive bool                       // true when a foreground child process is alive (!shellIdle)
-	ScreenState   *terminal.ScreenAgentState // heuristic approval/confirmation prompt detected from viewport bottom lines
-	UpdatedAt     time.Time                  // time of last inspection
-}
-
-// CodexRunning is a display fallback when no lifecycle hook has arrived.
-func (d *DetectedTerminalAgent) CodexRunning() bool {
-	return d != nil && d.Agent == "codex" && d.CommandActive && d.Running && !d.IsScreenBlocked()
-}
-
-// Keep inferred completion separate from hook events and clear it on new activity.
-func (d *DetectedTerminalAgent) trackCodexCompletion(prev *DetectedTerminalAgent, interrupt, lastActivity time.Time) {
-	if d.Agent != "codex" || !d.CommandActive || d.Running || d.IsScreenBlocked() || prev == nil || prev.Agent != d.Agent || !prev.CommandActive || interrupt.After(prev.UpdatedAt) {
-		return
-	}
-	if prev.CodexRunning() {
-		if !interrupt.IsZero() && !lastActivity.After(interrupt) {
-			return
-		}
-		d.CompletedAt = d.UpdatedAt
-	} else {
-		d.CompletedAt = prev.CompletedAt
-	}
-}
-
-func (d *DetectedTerminalAgent) CodexDone() bool {
-	return d != nil && d.Agent == "codex" && d.CommandActive && !d.Running && !d.IsScreenBlocked() && !d.CompletedAt.IsZero()
-}
-
-// IsScreenBlocked reports whether the detected terminal state indicates an
-// active screen-classified interactive approval/confirmation prompt.
-func (d *DetectedTerminalAgent) IsScreenBlocked() bool {
-	return d != nil && d.ScreenState != nil && d.ScreenState.State == "blocked"
+	return termctrl.IsStaleAgentHook(ext.Agent, ext.State, ext.UpdatedAt, insp, before)
 }
 
 // paneBlockStatus returns the unified blocked/approval state for any pane,
@@ -250,43 +189,28 @@ func paneBlockStatus(p *Pane) (blocked bool, source, kind, summary, agentName, p
 	if p == nil {
 		return false, "", "", "", "", ""
 	}
+	var nativePerm *termctrl.NativePermissionSignal
 	if p.Agent != nil {
 		snap := p.Agent.Summary()
 		if len(snap.Permissions) > 0 {
 			perm := snap.Permissions[0]
-			return true, "native", "permission", perm.Title, snap.AgentName, perm.ID
+			nativePerm = &termctrl.NativePermissionSignal{
+				ID:        perm.ID,
+				Title:     perm.Title,
+				AgentName: snap.AgentName,
+			}
 		}
 	}
-	if ext := p.ExternalAgentStatus(); ext != nil && ext.State == "permission" {
-		msg := strings.TrimSpace(ext.Message)
-		if msg == "" {
-			msg = ext.Agent + " waiting for approval"
+	var extSig *termctrl.ExternalBlockSignal
+	if ext := p.ExternalAgentStatus(); ext != nil {
+		extSig = &termctrl.ExternalBlockSignal{
+			Agent:   ext.Agent,
+			State:   ext.State,
+			Message: ext.Message,
 		}
-		return true, "hook", "permission", msg, ext.Agent, fmt.Sprintf("ext-perm-%d", p.ID)
 	}
-	if det := p.DetectedAgentStatus(); det.IsScreenBlocked() {
-		ss := det.ScreenState
-		ag := det.AgentName
-		if ag == "" {
-			ag = det.Agent
-		}
-		if ag == "" {
-			ag = det.Foreground
-		}
-		if ag == "" {
-			ag = "terminal"
-		}
-		msg := strings.TrimSpace(ss.PromptLine)
-		if msg == "" {
-			msg = ag + " waiting for confirmation"
-		}
-		k := ss.Kind
-		if k == "" {
-			k = "permission"
-		}
-		return true, "screen", k, msg, ag, fmt.Sprintf("screen-block-%d", p.ID)
-	}
-	return false, "", "", "", "", ""
+	st := termctrl.ResolveBlockStatus(p.ID, nativePerm, extSig, p.DetectedAgentStatus())
+	return st.Blocked, st.Source, st.Kind, st.Summary, st.AgentName, st.PermID
 }
 
 func (m *WorkspaceManager) startTerminalInspector() {
@@ -391,180 +315,73 @@ func (m *WorkspaceManager) RefreshTerminalStates() bool {
 
 	now := time.Now()
 	changed := false
+	toExtSnap := func(e *ExternalAgentStatus) *termctrl.ExternalAgentSnapshot {
+		if e == nil {
+			return nil
+		}
+		return &termctrl.ExternalAgentSnapshot{
+			Agent:     e.Agent,
+			State:     e.State,
+			Tool:      e.Tool,
+			UpdatedAt: e.UpdatedAt,
+		}
+	}
 
 	for _, pr := range probes {
 		ext := pr.pane.ExternalAgentStatus()
-		prevDet := pr.pane.DetectedAgentStatus()
-		prevBlocked := prevDet.IsScreenBlocked()
-
-		if !pr.cmdRunning {
-			// Shell is idle at prompt: clear any stuck OSC 9;4 progress and stale
-			// running/permission external agent status (e.g. after exiting Claude).
-			if pr.prog.State != terminal.ProgressHidden {
-				pr.session.ClearProgress()
-				changed = true
-			}
-			if !pr.lastAutoOutputAt.IsZero() {
-				pr.session.ResetAutonomousOutput()
-			}
-			if ext != nil && pr.shellIdle {
-				staleAfterExit := ext.State == "running" || ext.State == "permission" || ext.State == "idle"
-				interrupted := !pr.lastInterrupt.IsZero() && pr.lastInterrupt.After(ext.UpdatedAt)
-				if staleAfterExit && (interrupted || now.Sub(ext.UpdatedAt) >= 800*time.Millisecond) {
-					if pr.pane.CompareAndSetExternalAgent(ext, nil) {
-						changed = true
-					}
+		out := termctrl.EvaluateProbe(termctrl.ProbeInput{
+			SnapshotAt:       nowSnap,
+			Meta:             pr.meta,
+			BottomLines:      pr.bottomLines,
+			CmdRunning:       pr.cmdRunning,
+			ShellIdle:        pr.shellIdle,
+			LastOutputAt:     pr.lastOutputAt,
+			LastAutoOutputAt: pr.lastAutoOutputAt,
+			LastInterrupt:    pr.lastInterrupt,
+			Progress:         pr.prog,
+			ProgressAt:       pr.progUpdatedAt,
+			External:         toExtSnap(ext),
+			PrevDetected:     pr.pane.DetectedAgentStatus(),
+		}, now, termctrl.ProbeCallbacks{
+			ClearProgress:   pr.session.ClearProgress,
+			ResetAutoOutput: pr.session.ResetAutonomousOutput,
+			ClearExternal: func() bool {
+				if pr.pane.CompareAndSetExternalAgent(ext, nil) {
+					ext = nil
+					return true
 				}
-			}
-			if prevDet != nil {
-				pr.pane.SetDetectedAgent(nil)
-				changed = true
-				if prevBlocked {
-					m.publishEvent(events.Event{
-						Type:        "agent.resumed",
-						WorkspaceID: pr.wsID,
-						TabID:       pr.tabID,
-						PaneID:      pr.pane.ID,
-						PaneUID:     pr.pane.UID,
-						Detail:      "shell idle",
-					})
+				return false
+			},
+			SetExternalIdle: func(ts time.Time) (*termctrl.ExternalAgentSnapshot, bool) {
+				if ext == nil {
+					return nil, false
 				}
-			}
-			continue
+				nextExt := *ext
+				nextExt.State = "idle"
+				nextExt.Tool = ""
+				nextExt.UpdatedAt = ts
+				if pr.pane.CompareAndSetExternalAgent(ext, &nextExt) {
+					ext = &nextExt
+					return toExtSnap(ext), true
+				}
+				ext = pr.pane.ExternalAgentStatus()
+				return toExtSnap(ext), false
+			},
+			ReadExternal: func() *termctrl.ExternalAgentSnapshot {
+				ext = pr.pane.ExternalAgentStatus()
+				return toExtSnap(ext)
+			},
+		})
+		if out.SetDetected {
+			pr.pane.SetDetectedAgent(out.Detected)
 		}
-
-		// Foreground child process is running: inspect process group / OSC title.
-		insp := terminal.InspectSnapshot(pr.meta)
-
-		// A completed hook can outlive its CLI when the same pane is reused.
-		// Keep live approvals and concurrent updates intact.
-		if ext != nil && staleAgentHook(ext, insp, nowSnap) && pr.pane.CompareAndSetExternalAgent(ext, nil) {
-			ext = nil
+		if out.Changed {
 			changed = true
 		}
-
-		lastActivityAt := pr.lastAutoOutputAt
-		if pr.progUpdatedAt.After(lastActivityAt) {
-			lastActivityAt = pr.progUpdatedAt
-		}
-
-		// Handle Ctrl+C / Esc interrupt while an interactive CLI agent (like Claude)
-		// stays open at its prompt without emitting a Stop hook or OSC 9;4;0.
-		if !pr.lastInterrupt.IsZero() && now.Sub(pr.lastInterrupt) >= 1200*time.Millisecond {
-			outputQuiet := pr.lastOutputAt.IsZero() || now.Sub(pr.lastOutputAt) >= 1000*time.Millisecond
-			if outputQuiet {
-				if pr.prog.State == terminal.ProgressIndeterminate && !pr.progUpdatedAt.After(pr.lastInterrupt) {
-					pr.session.ClearProgress()
-					pr.prog = terminal.ProgressInfo{}
-					changed = true
-				}
-				if !pr.lastAutoOutputAt.IsZero() && !pr.lastAutoOutputAt.After(pr.lastInterrupt) {
-					pr.session.ResetAutonomousOutput()
-					pr.lastAutoOutputAt = time.Time{}
-				}
-				if ext != nil && ext.State == "running" && !ext.UpdatedAt.After(pr.lastInterrupt) {
-					nextExt := *ext
-					nextExt.State = "idle"
-					nextExt.Tool = ""
-					nextExt.UpdatedAt = now
-					if pr.pane.CompareAndSetExternalAgent(ext, &nextExt) {
-						ext = &nextExt
-						changed = true
-					} else {
-						ext = pr.pane.ExternalAgentStatus()
-					}
-				}
-			}
-		}
-
-		// Re-read external agent status atomically in case a concurrent muxHook
-		// updated this pane while we were inspecting the process table.
-		ext = pr.pane.ExternalAgentStatus()
-
-		// Heuristic screen-based approval detection (Hook permission/error takes precedence).
-		var screenState *terminal.ScreenAgentState
-		if len(pr.bottomLines) > 0 && (ext == nil || (ext.State != "permission" && ext.State != "error")) {
-			quietFor := terminal.DefaultScreenBlockQuietDuration
-			if !pr.lastOutputAt.IsZero() {
-				quietFor = now.Sub(pr.lastOutputAt)
-			}
-			classified := terminal.ClassifyScreenState(pr.bottomLines, terminal.ScreenClassifyOptions{
-				Agent:         insp.Agent,
-				QuietFor:      quietFor,
-				CommandActive: true,
-			})
-			if classified.State == "blocked" {
-				stCopy := classified
-				screenState = &stCopy
-			}
-		}
-
-		// Determine whether the foreground process is actively busy/running vs
-		// an open interactive CLI agent sitting quietly at its own prompt.
-		progActive := pr.prog.State == terminal.ProgressIndeterminate || pr.prog.State == terminal.ProgressNormal
-		recentAutonomous := !pr.lastAutoOutputAt.IsZero() && now.Sub(pr.lastAutoOutputAt) < 2*time.Second
-		running := true
-		if screenState != nil {
-			running = false
-		} else if insp.Agent != "" {
-			if ext != nil {
-				running = ext.State == "running"
-			} else {
-				running = progActive || recentAutonomous
-			}
-		}
-
-		nextDet := &DetectedTerminalAgent{
-			Agent:         insp.Agent,
-			AgentName:     insp.AgentName,
-			Foreground:    insp.Foreground,
-			Running:       running,
-			CommandActive: true,
-			ScreenState:   screenState,
-			UpdatedAt:     now,
-		}
-		if ext == nil {
-			nextDet.trackCodexCompletion(prevDet, pr.lastInterrupt, lastActivityAt)
-		}
-		nextBlocked := nextDet.IsScreenBlocked()
-		prevPrompt := ""
-		if prevDet != nil && prevDet.ScreenState != nil {
-			prevPrompt = prevDet.ScreenState.PromptLine
-		}
-		nextPrompt := ""
-		if nextDet.ScreenState != nil {
-			nextPrompt = nextDet.ScreenState.PromptLine
-		}
-		if prevDet == nil ||
-			prevDet.Agent != nextDet.Agent ||
-			prevDet.AgentName != nextDet.AgentName ||
-			prevDet.Foreground != nextDet.Foreground ||
-			prevDet.Running != nextDet.Running ||
-			!prevDet.CompletedAt.Equal(nextDet.CompletedAt) ||
-			prevDet.CommandActive != nextDet.CommandActive ||
-			prevBlocked != nextBlocked ||
-			prevPrompt != nextPrompt {
-			pr.pane.SetDetectedAgent(nextDet)
-			changed = true
-			if !prevBlocked && nextBlocked {
-				m.publishEvent(events.Event{
-					Type:        "agent.blocked",
-					WorkspaceID: pr.wsID,
-					TabID:       pr.tabID,
-					PaneID:      pr.pane.ID,
-					PaneUID:     pr.pane.UID,
-					Detail:      nextPrompt,
-				})
-			} else if prevBlocked && !nextBlocked {
-				m.publishEvent(events.Event{
-					Type:        "agent.resumed",
-					WorkspaceID: pr.wsID,
-					TabID:       pr.tabID,
-					PaneID:      pr.pane.ID,
-					PaneUID:     pr.pane.UID,
-					Detail:      "screen prompt cleared",
-				})
-			}
+		if out.EmitBlocked {
+			m.publishEvent(termctrl.AgentBlockedEvent(pr.wsID, pr.tabID, pr.pane.ID, pr.pane.UID, out.BlockedDetail))
+		} else if out.EmitResumed {
+			m.publishEvent(termctrl.AgentResumedEvent(pr.wsID, pr.tabID, pr.pane.ID, pr.pane.UID, out.ResumedDetail))
 		}
 	}
 
