@@ -1,0 +1,535 @@
+package review
+
+import (
+	"context"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"github.com/gdamore/tcell/v3"
+)
+
+func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	name := kit.NormalizeKey(ev)
+	if m.searchEditing {
+		return m.handleSearchInputKey(ev, name)
+	}
+
+	switch name {
+	case "/":
+		m.openSearch()
+		return nil
+	case "escape":
+		if m.searchQuery != "" {
+			m.clearSearch()
+			return nil
+		}
+		if m.bannerText != "" {
+			m.clearBanner()
+			return nil
+		}
+		return nil
+	case "s":
+		m.toggleDiffMode(ctx)
+		return nil
+	case "b":
+		m.toggleQueue(ctx.Width)
+		return nil
+	case "j":
+		m.selectFileDelta(1)
+		return nil
+	case "k":
+		m.selectFileDelta(-1)
+		return nil
+	case "]":
+		m.diffView.NextHunk()
+		return nil
+	case "[":
+		m.diffView.PrevHunk()
+		return nil
+	case "n":
+		if m.searchQuery != "" && m.diffView.MatchCount() > 0 {
+			m.diffView.NextMatch()
+		} else {
+			m.diffView.NextHunk()
+		}
+		return nil
+	case "N", "shift+n":
+		if m.searchQuery != "" && m.diffView.MatchCount() > 0 {
+			m.diffView.PrevMatch()
+		} else {
+			m.diffView.PrevHunk()
+		}
+		return nil
+	case "p":
+		m.diffView.PrevHunk()
+		return nil
+	case "pageup":
+		m.diffView.PageUp()
+		return nil
+	case "pagedown":
+		m.diffView.PageDown()
+		return nil
+	case "ctrl+u":
+		step := max(1, m.lastHeight/2)
+		m.diffView.ScrollBy(-step)
+		return nil
+	case "ctrl+d":
+		step := max(1, m.lastHeight/2)
+		m.diffView.ScrollBy(step)
+		return nil
+	case "up":
+		m.diffView.ScrollBy(-1)
+		return nil
+	case "down":
+		m.diffView.ScrollBy(1)
+		return nil
+	case "left", "h":
+		m.diffView.ScrollHorizontal(-4)
+		return nil
+	case "right", "l":
+		m.diffView.ScrollHorizontal(4)
+		return nil
+	case "home", "g":
+		m.diffView.Top()
+		return nil
+	case "end", "G", "shift+g":
+		m.diffView.Bottom()
+		return nil
+	case "a":
+		return m.decideFileCmd("accept", ctx)
+	case "r":
+		return m.decideFileCmd("reject", ctx)
+	case "A", "shift+a":
+		return m.decideHunkCmd("accept_hunk", ctx)
+	case "R", "shift+r":
+		return m.decideHunkCmd("reject_hunk", ctx)
+	case "u":
+		return m.decideHunkCmd("undo_accept", ctx)
+	case "e":
+		return m.expandContextCmd(ctx)
+	case "ctrl+r":
+		return m.refreshCmd(m.effectiveWorkspaceID(ctx))
+	}
+	return nil
+}
+
+func (m *Model) handleSearchInputKey(ev *tcell.EventKey, name string) runtime.Cmd {
+	switch name {
+	case "escape":
+		m.clearSearch()
+		return nil
+	case "enter":
+		m.searchEditing = false
+		m.applySearch(m.searchInput.Value())
+		return nil
+	case "backspace":
+		if m.searchInput.Backspace() {
+			m.applySearch(m.searchInput.Value())
+		}
+		return nil
+	case "delete":
+		if m.searchInput.Delete() {
+			m.applySearch(m.searchInput.Value())
+		}
+		return nil
+	case "left":
+		m.searchInput.MoveLeft()
+		return nil
+	case "right":
+		m.searchInput.MoveRight()
+		return nil
+	case "home", "ctrl+a":
+		m.searchInput.Home()
+		return nil
+	case "end", "ctrl+e":
+		m.searchInput.End()
+		return nil
+	case "ctrl+u":
+		m.searchInput.Clear()
+		m.applySearch("")
+		return nil
+	case "ctrl+w":
+		if m.searchInput.DeleteWordBack() {
+			m.applySearch(m.searchInput.Value())
+		}
+		return nil
+	case "space":
+		if m.searchInput.Insert(" ") {
+			m.applySearch(m.searchInput.Value())
+		}
+		return nil
+	default:
+		if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+			if s := ev.Str(); s != "" && m.searchInput.Insert(s) {
+				m.applySearch(m.searchInput.Value())
+			}
+		}
+		return nil
+	}
+}
+
+func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
+	w := ctx.Width
+	if w <= 0 {
+		w = m.lastWidth
+	}
+	if m.isQueueVisible(w) {
+		if handled, clickedIdx := m.fileList.HandleMouse(ev, m.hits); handled {
+			if clickedIdx >= 0 && clickedIdx < len(m.files) {
+				m.selectFile(clickedIdx)
+			}
+			return nil
+		}
+	}
+	if m.diffView.HandleMouse(ev, m.hits) {
+		return nil
+	}
+	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+		return nil
+	}
+	x, y := ev.Position()
+	target, ok := m.hits.Hit(x, y)
+	if !ok || target.Kind != render.HitButton {
+		return nil
+	}
+	switch target.ID {
+	case m.btnID("mode"):
+		m.toggleDiffMode(ctx)
+	case m.btnID("queue"):
+		m.toggleQueue(ctx.Width)
+	case m.btnID("accept_file"):
+		return m.decideFileCmd("accept", ctx)
+	case m.btnID("reject_file"):
+		return m.decideFileCmd("reject", ctx)
+	case m.btnID("expand"):
+		return m.expandContextCmd(ctx)
+	case m.btnID("dismiss_banner"):
+		m.clearBanner()
+	}
+	return nil
+}
+
+func (m *Model) btnID(name string) string {
+	prefix := m.paneUID
+	if prefix == "" {
+		prefix = "review"
+	}
+	return prefix + ":btn:" + name
+}
+
+func (m *Model) openSearch() {
+	m.searchEditing = true
+	m.searchInput.SetValue(m.searchQuery)
+}
+
+func (m *Model) clearSearch() {
+	m.searchEditing = false
+	m.searchInput.Clear()
+	m.searchQuery = ""
+	m.diffView.SetSearch("")
+}
+
+func (m *Model) applySearch(query string) {
+	m.searchQuery = query
+	m.diffView.SetSearch(query)
+}
+
+func (m *Model) toggleDiffMode(ctx pane.Context) {
+	mode := m.diffView.ToggleMode()
+	label := "Unified diff"
+	if mode == kit.DiffModeSplit {
+		label = "Side-by-side diff"
+	}
+	if ctx.Notify != nil {
+		ctx.Notify("info", label)
+	}
+}
+
+func (m *Model) toggleQueue(width int) {
+	if width <= 0 {
+		width = m.lastWidth
+	}
+	if m.isQueueVisible(width) {
+		m.queueVis = queueHidden
+	} else {
+		m.queueVis = queueShown
+	}
+}
+
+func (m *Model) isQueueVisible(width int) bool {
+	if len(m.files) == 0 {
+		return false
+	}
+	switch m.queueVis {
+	case queueShown:
+		return width >= 44
+	case queueHidden:
+		return false
+	default:
+		return width >= responsiveQueueMin
+	}
+}
+
+func (m *Model) selectFileDelta(delta int) {
+	if len(m.files) == 0 {
+		return
+	}
+	next := m.selected + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(m.files) {
+		next = len(m.files) - 1
+	}
+	m.selectFile(next)
+}
+
+func (m *Model) selectFile(index int) {
+	if index < 0 || index >= len(m.files) {
+		return
+	}
+	if index == m.selected {
+		m.fileList.Select(index)
+		return
+	}
+	m.selected = index
+	m.fileList.Select(index)
+	m.clearBanner()
+	m.syncDiffView(false, 0, 0)
+}
+
+func (m *Model) syncDiffView(preservePos bool, targetHunk int, prevScrollY int) {
+	f, ok := m.SelectedFile()
+	if !ok {
+		m.diffView.SetUnifiedDiff("", "")
+		return
+	}
+	diffText := buildUnifiedDiff(f, m.expanded)
+	langPath := displayPath(f)
+	m.diffView.SetUnifiedDiff(langPath, diffText)
+	if m.searchQuery != "" {
+		m.diffView.SetSearch(m.searchQuery)
+	}
+	if preservePos {
+		if prevScrollY > 0 && m.diffView.ScrollY != prevScrollY {
+			m.diffView.ScrollY = 0
+			m.diffView.ScrollBy(prevScrollY)
+		}
+		hunkCount := m.diffView.HunkCount()
+		if targetHunk >= 0 && targetHunk < hunkCount && m.diffView.CurrentHunk() != targetHunk {
+			for steps := 0; steps < hunkCount && m.diffView.CurrentHunk() != targetHunk; steps++ {
+				if !m.diffView.NextHunk() {
+					break
+				}
+			}
+		}
+	}
+}
+
+func (m *Model) pendingCount() int {
+	n := 0
+	for _, f := range m.files {
+		if !strings.EqualFold(f.Status, "accepted") && !strings.EqualFold(f.Status, "rejected") {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Model) setBanner(tone kit.BadgeTone, text string, stale bool, ctx pane.Context) {
+	m.bannerTone = tone
+	m.bannerText = text
+	m.bannerStale = stale
+	if ctx.Notify != nil && text != "" {
+		kind := "info"
+		switch tone {
+		case kit.ToneSuccess:
+			kind = "success"
+		case kit.ToneWarning:
+			kind = "warning"
+		case kit.ToneError:
+			kind = "error"
+		}
+		ctx.Notify(kind, text)
+	}
+}
+
+func (m *Model) clearBanner() {
+	m.bannerText = ""
+	m.bannerStale = false
+}
+
+// --- Async Commands ---
+
+func (m *Model) refreshCmd(wsID int) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	m.loadSeq++
+	seq := m.loadSeq
+	m.loading = true
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		snap, err := port.ListReviewFiles(ctx, wsID)
+		return reviewListLoadedMsg{
+			paneUID:  paneUID,
+			seq:      seq,
+			snapshot: snap,
+			err:      err,
+		}
+	}
+}
+
+func (m *Model) decideFileCmd(action string, ctx pane.Context) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	f, ok := m.SelectedFile()
+	if !ok {
+		return nil
+	}
+	wsID := m.effectiveWorkspaceID(ctx)
+	if wsID <= 0 {
+		wsID = m.snapshot.WorkspaceID
+	}
+	dec := appport.ReviewDecision{
+		WorkspaceID:      wsID,
+		Path:             f.Path,
+		Action:           action,
+		ExpectedRevision: f.Revision,
+		ExpectedHash:     f.ContentHash,
+	}
+	paneUID := m.paneUID
+	relPath := displayPath(f)
+	port := m.port
+	return func(cmdCtx context.Context) runtime.Msg {
+		if cmdCtx == nil {
+			cmdCtx = context.Background()
+		}
+		res, err := port.DecideReviewFile(cmdCtx, dec)
+		return reviewDecisionDoneMsg{
+			paneUID: paneUID,
+			wsID:    wsID,
+			path:    dec.Path,
+			relPath: relPath,
+			hunkIdx: -1,
+			action:  action,
+			result:  res,
+			err:     err,
+		}
+	}
+}
+
+func (m *Model) decideHunkCmd(action string, ctx pane.Context) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	f, ok := m.SelectedFile()
+	if !ok {
+		return nil
+	}
+	hunkIdx := m.diffView.CurrentHunk()
+	if hunkIdx < 0 {
+		if action != "undo_accept" {
+			return nil
+		}
+		hunkIdx = 0
+	}
+	wsID := m.effectiveWorkspaceID(ctx)
+	if wsID <= 0 {
+		wsID = m.snapshot.WorkspaceID
+	}
+	dec := appport.ReviewHunkDecision{
+		WorkspaceID:      wsID,
+		Path:             f.Path,
+		HunkIndex:        hunkIdx,
+		Action:           action,
+		ExpectedRevision: f.Revision,
+		ExpectedHash:     f.ContentHash,
+	}
+	paneUID := m.paneUID
+	relPath := displayPath(f)
+	port := m.port
+	return func(cmdCtx context.Context) runtime.Msg {
+		if cmdCtx == nil {
+			cmdCtx = context.Background()
+		}
+		res, err := port.DecideReviewHunk(cmdCtx, dec)
+		return reviewDecisionDoneMsg{
+			paneUID: paneUID,
+			wsID:    wsID,
+			path:    dec.Path,
+			relPath: relPath,
+			hunkIdx: hunkIdx,
+			action:  action,
+			result:  res,
+			err:     err,
+		}
+	}
+}
+
+func (m *Model) expandContextCmd(ctx pane.Context) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	f, ok := m.SelectedFile()
+	if !ok {
+		return nil
+	}
+	hunkIdx := m.diffView.CurrentHunk()
+	if hunkIdx < 0 {
+		if len(f.Hunks) == 0 && m.diffView.HunkCount() == 0 {
+			return nil
+		}
+		hunkIdx = 0
+	}
+	wsID := m.effectiveWorkspaceID(ctx)
+	if wsID <= 0 {
+		wsID = m.snapshot.WorkspaceID
+	}
+	existing := m.expanded[expandKey(f.Path, f.Revision, hunkIdx)]
+	dir := "both"
+	offset := max(len(existing.Above), len(existing.Below))
+	if existing.HasAbove && existing.RemainingAbove == 0 && (!existing.HasBelow || existing.RemainingBelow > 0) {
+		dir = "down"
+		offset = len(existing.Below)
+	} else if existing.HasBelow && existing.RemainingBelow == 0 && (!existing.HasAbove || existing.RemainingAbove > 0) {
+		dir = "up"
+		offset = len(existing.Above)
+	}
+
+	req := appport.ReviewContextRequest{
+		WorkspaceID: wsID,
+		Path:        f.Path,
+		HunkIndex:   hunkIdx,
+		Direction:   dir,
+		Lines:       defaultExpandLines,
+		Offset:      offset,
+	}
+	paneUID := m.paneUID
+	rev := f.Revision
+	port := m.port
+	return func(cmdCtx context.Context) runtime.Msg {
+		if cmdCtx == nil {
+			cmdCtx = context.Background()
+		}
+		res, err := port.ExpandReviewContext(cmdCtx, req)
+		return reviewContextExpandedMsg{
+			paneUID: paneUID,
+			path:    req.Path,
+			rev:     rev,
+			hunkIdx: hunkIdx,
+			dir:     dir,
+			res:     res,
+			err:     err,
+		}
+	}
+}
