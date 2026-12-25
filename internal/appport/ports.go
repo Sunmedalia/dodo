@@ -477,7 +477,7 @@ type WorkbenchClient struct {
 }
 
 // MissingPorts returns the names of any nil sub-port fields on WorkbenchClient
-// in declaration order, or nil when all 17 sub-ports are populated.
+// in declaration order, or nil when all 20 sub-ports are populated.
 func (c WorkbenchClient) MissingPorts() []string {
 	var missing []string
 	if c.Queries == nil {
@@ -531,10 +531,19 @@ func (c WorkbenchClient) MissingPorts() []string {
 	if c.Config == nil {
 		missing = append(missing, "Config")
 	}
+	if c.TerminalStream == nil {
+		missing = append(missing, "TerminalStream")
+	}
+	if c.AgentStream == nil {
+		missing = append(missing, "AgentStream")
+	}
+	if c.Surface == nil {
+		missing = append(missing, "Surface")
+	}
 	return missing
 }
 
-// Complete reports whether all 17 sub-ports on WorkbenchClient are populated.
+// Complete reports whether all 20 sub-ports on WorkbenchClient are populated.
 func (c WorkbenchClient) Complete() bool {
 	return len(c.MissingPorts()) == 0
 }

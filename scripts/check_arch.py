@@ -137,7 +137,32 @@ INDEPENDENT_CLIENT_PKGS = {
     "dodo/cmd/dodo-tui",
 }
 
+PURE_UI_FRAMEWORK_PKGS = {
+    "dodo/internal/ui/theme",
+    "dodo/internal/ui/render",
+    "dodo/internal/ui/runtime",
+    "dodo/internal/ui/kit",
+}
+
+UI_PANES_PREFIX = "dodo/internal/ui/panes/"
+
 TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/ui": (
+        "dodo/internal/server",
+        "dodo/internal/daemon",
+        "dodo/internal/terminal",
+        "dodo/internal/agent",
+        "dodo/internal/group",
+        "dodo/internal/inbox",
+        "dodo/internal/orchestration",
+        "dodo/internal/git",
+        "dodo/internal/review",
+        "dodo/internal/search",
+        "dodo/internal/workspace",
+        "dodo/internal/cli",
+        "modernc.org/sqlite",
+        "github.com/charmbracelet/x/vt",
+    ),
     "dodo/internal/core": (
         "dodo/internal/daemon",
         "dodo/internal/server",
@@ -632,6 +657,20 @@ def check_imports(root: pathlib.Path) -> list[str]:
             if path in NO_TERMINAL_TUI_SUBPKGS:
                 if has_prefix(dep, "dodo/internal/terminal"):
                     errors.append(f"dep: TUI subpackage {path} must not transitively depend on {dep}")
+
+            if has_prefix(path, "dodo/internal/ui"):
+                if dep == "dodo/internal/core" or dep == "dodo/internal/tui":
+                    errors.append(f"dep: next-gen UI package {path} must not transitively depend on {dep}")
+                if dep.startswith("dodo/internal/core/") and dep != "dodo/internal/core/layout":
+                    errors.append(f"dep: next-gen UI package {path} must not transitively depend on {dep}")
+
+            if path in PURE_UI_FRAMEWORK_PKGS:
+                if has_prefix(dep, "dodo/internal/appport"):
+                    errors.append(f"dep: pure UI framework {path} must not transitively depend on {dep}")
+
+            if path.startswith(UI_PANES_PREFIX):
+                if dep.startswith(UI_PANES_PREFIX) and not has_prefix(dep, path):
+                    errors.append(f"dep: UI pane {path} must not depend on sibling pane {dep}")
 
         # Test import rules
         for timp in test_imports:

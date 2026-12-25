@@ -97,19 +97,12 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 	}
 
 	var expectedRequired []string
-	optionalStreamFields := map[string]bool{
-		"TerminalStream": true,
-		"AgentStream":    true,
-		"Surface":        true,
-	}
 	ctxType := reflect.TypeOf((*context.Context)(nil)).Elem()
 	errType := reflect.TypeOf((*error)(nil)).Elem()
 
 	for i := 0; i < wbType.NumField(); i++ {
 		f := wbType.Field(i)
-		if !optionalStreamFields[f.Name] {
-			expectedRequired = append(expectedRequired, f.Name)
-		}
+		expectedRequired = append(expectedRequired, f.Name)
 		if f.Type.Kind() != reflect.Interface {
 			t.Fatalf("WorkbenchClient.%s must be an interface, got %s", f.Name, f.Type.Kind())
 		}
@@ -146,12 +139,9 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		t.Fatalf("full WorkbenchClient MissingPorts() = %v, want empty", missing)
 	}
 
-	// Clearing any single required sub-port makes Complete() false and reports exactly that field.
+	// Clearing any single sub-port makes Complete() false and reports exactly that field.
 	for i := 0; i < wbType.NumField(); i++ {
 		fieldName := wbType.Field(i).Name
-		if optionalStreamFields[fieldName] {
-			continue
-		}
 		partial := fullStubWorkbenchClient()
 		v := reflect.ValueOf(&partial).Elem()
 		v.Field(i).Set(reflect.Zero(wbType.Field(i).Type))
