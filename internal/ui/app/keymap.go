@@ -50,7 +50,7 @@ func KeybindingTable() []ShortcutEntry {
 		{Group: "Tabs & Workspaces", Key: "^B 1..9", Label: "Jump to tab 1..9"},
 		{Group: "Tabs & Workspaces", Key: "^B , / &", Label: "Rename / Close active tab"},
 		{Group: "Tabs & Workspaces", Key: "^B w / W", Label: "Switch / New workspace"},
-		{Group: "Workbench & Modes", Key: "^B e", Label: "Toggle sidebar"},
+		{Group: "Workbench & Modes", Key: "^B e / 0", Label: "Toggle / Focus sidebar"},
 		{Group: "Workbench & Modes", Key: "^B u", Label: "Toggle floating popup"},
 		{Group: "Workbench & Modes", Key: "^B [ / / / y", Label: "Copy mode / Search / Quick hints"},
 		{Group: "Workbench & Modes", Key: "^B : / ^K", Label: "Command Palette"},
@@ -103,6 +103,11 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 	if isCtrlBKey(msg.EventKey) {
 		m.prefixArmed = true
 		return nil
+	}
+
+	// Keyboard sidebar navigation when sidebar holds focus (^B 0).
+	if m.sidebarFocused {
+		return m.handleSidebarKey(msg.EventKey)
 	}
 
 	// Dismiss visible floating popup with Esc only when focused floating pane
@@ -198,7 +203,18 @@ func (m *WorkbenchModel) handlePrefixKey(ev *tcell.EventKey) runtime.Cmd {
 		return nil
 	case "e":
 		m.store.ToggleSidebar()
+		if !m.store.SidebarOpen {
+			m.sidebarFocused = false
+		}
 		return m.syncPaneGeometries(false)
+	case "0":
+		if !m.store.SidebarOpen {
+			m.store.ToggleSidebar()
+			m.sidebarFocused = true
+			return m.syncPaneGeometries(false)
+		}
+		m.sidebarFocused = !m.sidebarFocused
+		return nil
 	case "a":
 		return m.focusOrSplitKind("agent")
 	case "t":

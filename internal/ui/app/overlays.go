@@ -294,6 +294,17 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 				}
 			}
 		}
+
+	case overlayMenu:
+		act := m.contextMenu.HandleKey(ev)
+		if act.Canceled {
+			m.closeOverlay()
+			return nil
+		}
+		if act.Confirmed {
+			m.closeOverlay()
+			return m.executeMenuAction(act.Item)
+		}
 	}
 	return nil
 }
@@ -388,6 +399,16 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse) runtime.Cmd {
 				}
 			}
 		}
+	case overlayMenu:
+		act := m.contextMenu.HandleMouse(ev, m.hits)
+		if act.Canceled {
+			m.closeOverlay()
+			return nil
+		}
+		if act.Confirmed {
+			m.closeOverlay()
+			return m.executeMenuAction(act.Item)
+		}
 	}
 	return nil
 }
@@ -446,6 +467,8 @@ func (m *WorkbenchModel) renderOverlay(c *render.Canvas, hm *render.HitMap) {
 		m.renderPromptModal(c, hm)
 	case overlayQuit:
 		m.renderQuitModal(c, hm)
+	case overlayMenu:
+		m.contextMenu.Render(c, hm, m.theme)
 	}
 }
 
@@ -453,7 +476,9 @@ func (m *WorkbenchModel) renderHelpModal(c *render.Canvas, hm *render.HitMap) {
 	entries := KeybindingTable()
 	m.helpModal.Render(c, hm, m.theme, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
 		th := m.theme
-		body.Fill(rect, ' ', th.ElevatedStyle())
+		bg := th.PopupBG()
+		lblSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		body.Fill(rect, ' ', lblSt)
 
 		// Build a 2-column layout when wide enough, otherwise 1-column list.
 		twoCol := rect.W >= 68
@@ -482,9 +507,8 @@ func (m *WorkbenchModel) renderHelpModal(c *render.Canvas, hm *render.HitMap) {
 		if twoCol {
 			colW = (rect.W - 3) / 2
 		}
-		keySt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true)
-		lblSt := th.ElevatedStyle()
-		sepSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface2)
+		keySt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+		sepSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg)
 
 		for r := 0; r < rect.H && m.helpScroll+r < len(rows); r++ {
 			y := rect.Y + r
@@ -516,20 +540,22 @@ func drawHelpCell(c *render.Canvas, x, y, maxW int, e ShortcutEntry, keySt, lblS
 func (m *WorkbenchModel) renderPromptModal(c *render.Canvas, hm *render.HitMap) {
 	m.promptModal.Render(c, hm, m.theme, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
 		th := m.theme
-		body.Fill(rect, ' ', th.ElevatedStyle())
+		bg := th.PopupBG()
+		fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		body.Fill(rect, ' ', fillSt)
 		x := rect.X + 1
 		w := max(1, rect.W-2)
-		lblSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.Surface2)
+		lblSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
 		body.DrawTextEllipsis(x, rect.Y, w, m.promptLabel, lblSt)
 		if rect.H < 2 {
 			return
 		}
 		inY := rect.Y + 1
-		inSt := th.BaseStyle()
+		inSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
 		if m.promptInput.SelectedAll() {
 			inSt = th.SelectionStyle()
 		}
-		body.Fill(layout.Rect{X: x, Y: inY, W: w, H: 1}, ' ', th.BaseStyle())
+		body.Fill(layout.Rect{X: x, Y: inY, W: w, H: 1}, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
 		val := m.promptInput.Value()
 		body.DrawTextEllipsis(x, inY, w, val, inSt)
 		cursorCol := render.MeasureWidth(string(m.promptInput.Runes()[:m.promptInput.Cursor()]))
@@ -542,7 +568,9 @@ func (m *WorkbenchModel) renderQuitModal(c *render.Canvas, hm *render.HitMap) {
 	bodyZ := m.quitModal.BodyZIndex()
 	m.quitModal.Render(c, hm, m.theme, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 		th := m.theme
-		body.Fill(rect, ' ', th.ElevatedStyle())
+		bg := th.PopupBG()
+		fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		body.Fill(rect, ' ', fillSt)
 		for i, opt := range opts {
 			y := rect.Y + i
 			if y >= rect.Y+rect.H {
@@ -550,8 +578,8 @@ func (m *WorkbenchModel) renderQuitModal(c *render.Canvas, hm *render.HitMap) {
 			}
 			rowRect := layout.Rect{X: rect.X, Y: y, W: rect.W, H: 1}
 			selected := i == m.quitSelection
-			rowSt := th.ElevatedStyle()
-			rowBG := th.Surface2
+			rowSt := fillSt
+			rowBG := bg
 			if selected {
 				rowSt = th.SelectionStyle()
 				rowBG = th.SurfaceAccent

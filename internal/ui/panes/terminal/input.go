@@ -271,6 +271,9 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 				return m.closeTerminalTabCmd(t.index)
 			case clickRestart:
 				return m.restartTerminalTabCmd()
+			case clickJumpBottom:
+				m.scrollOffset = 0
+				return nil
 			}
 		}
 	}

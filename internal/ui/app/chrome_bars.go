@@ -1,0 +1,297 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/core/layout"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/render"
+	"github.com/gdamore/tcell/v3"
+)
+
+func (m *WorkbenchModel) renderChromeHairlines(c *render.Canvas, bounds layout.Rect) {
+	if m.topRuleY < 0 && m.botRuleY < 0 {
+		return
+	}
+	ruleSt := m.theme.RuleStyle()
+	if m.topRuleY >= 0 {
+		c.DrawHLine(bounds.X, m.topRuleY, bounds.W, '─', ruleSt)
+		if m.sidebarEdgeRect.W > 0 {
+			c.SetCell(m.sidebarEdgeRect.X, m.topRuleY, '┬', ruleSt)
+		}
+	}
+	if m.botRuleY >= 0 {
+		c.DrawHLine(bounds.X, m.botRuleY, bounds.W, '─', ruleSt)
+		if m.sidebarEdgeRect.W > 0 {
+			c.SetCell(m.sidebarEdgeRect.X, m.botRuleY, '┴', ruleSt)
+		}
+	}
+	for _, div := range m.splitView.LastLayout().Dividers {
+		if div.Axis != layout.SplitHorizontal {
+			continue
+		}
+		if m.topRuleY >= 0 && div.Rect.Y == m.mainRect.Y {
+			c.SetCell(div.Rect.X, m.topRuleY, '┬', ruleSt)
+		}
+		if m.botRuleY >= 0 && div.Rect.Y+div.Rect.H == m.mainRect.Y+m.mainRect.H {
+			c.SetCell(div.Rect.X, m.botRuleY, '┴', ruleSt)
+		}
+	}
+}
+
+func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap, area layout.Rect) {
+	m.floatingBoxRect = layout.Rect{}
+	m.floatingRect = layout.Rect{}
+	ws := m.store.ActiveWorkspace()
+	if ws == nil || ws.Floating == nil || !ws.Floating.Visible || area.W < 10 || area.H < 5 {
+		return
+	}
+	f := ws.Floating
+	w := f.Width
+	if w <= 0 {
+		w = area.W * 80 / 100
+	}
+	h := f.Height
+	if h <= 0 {
+		h = area.H * 75 / 100
+	}
+	w = min(max(24, w), area.W-2)
+	h = min(max(6, h), area.H-2)
+	boxRect := clampRect(layout.Rect{
+		X: area.X + (area.W-w)/2,
+		Y: area.Y + (area.H-h)/2,
+		W: w,
+		H: h,
+	}, area)
+	m.floatingBoxRect = boxRect
+
+	th := m.theme
+	bg := th.PopupBG()
+	const popupZ = 50
+	if hm != nil {
+		hm.Add(render.HitTarget{
+			Rect:   boxRect,
+			Kind:   render.HitModal,
+			ID:     "popup:frame",
+			ZIndex: popupZ,
+		})
+	}
+
+	focused := m.store.FocusedPaneUID == f.PaneUID
+	borderFG := th.BorderUnfocused
+	if focused {
+		borderFG = th.BorderFocused
+	}
+	borderSt := tcell.StyleDefault.Foreground(borderFG).Background(bg)
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	title := f.Title
+	if title == "" {
+		title = "Floating Popup"
+	}
+	inner := c.DrawBox(boxRect, render.BoxOptions{
+		Border:       render.BorderRounded,
+		Focused:      focused,
+		BorderStyle:  borderSt,
+		FocusedStyle: borderSt,
+		Fill:         true,
+		FillStyle:    fillSt,
+	})
+
+	hy := boxRect.Y
+	hx := boxRect.X + 2
+	hEnd := boxRect.X + boxRect.W - 2
+	if hEnd-3 > hx+4 {
+		cx := hEnd - 3
+		kit.DrawButton(c, hm, cx, hy, 3, kit.ButtonSpec{
+			ID:      "popup:close",
+			Label:   "×",
+			Tone:    kit.ToneError,
+			Hovered: m.hoverHitID == "popup:close",
+			ZIndex:  popupZ + 5,
+		}, th)
+		hEnd = cx - 1
+	}
+	if hEnd > hx {
+		hx += kit.DrawStatusChip(c, hx, hy, hEnd-hx, "❏ POPUP ·", title, kit.ToneInfo, th)
+	}
+
+	if inner.W <= 0 || inner.H <= 0 {
+		return
+	}
+	m.floatingRect = inner
+	m.paneRects[f.PaneUID] = inner
+	m.paneSizes[f.PaneUID] = [2]int{inner.W, inner.H}
+
+	if hm != nil {
+		hm.Add(render.HitTarget{
+			Rect:   inner,
+			Kind:   render.HitPane,
+			ID:     "popup:" + f.PaneUID,
+			Data:   f.PaneUID,
+			ZIndex: popupZ + 1,
+		})
+	}
+
+	info := appport.PaneInfo{
+		WorkspaceID:    ws.ID,
+		WorkspaceTitle: ws.Title,
+		PaneID:         f.PaneID,
+		UID:            f.PaneUID,
+		Kind:           f.Kind,
+		Title:          title,
+		Width:          inner.W,
+		Height:         inner.H,
+	}
+	if pm := m.ensurePane(info); pm != nil {
+		ctx := m.paneContextFor(info, inner.W, inner.H, focused, false, false)
+		ctx.MultiPane = false
+		pm.View(c.Sub(inner), hm, ctx)
+	}
+}
+
+func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+	if rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	th := m.theme
+	sb := &kit.StatusBar{
+		ID:           "workbench:statusbar",
+		PrefixActive: m.prefixArmed,
+		PrefixLabel:  "^B PREFIX",
+		HoverID:      m.hoverHitID,
+		MinGap:       2,
+		ZIndex:       10,
+	}
+
+	if m.prefixArmed {
+		sb.Left = append(sb.Left, kit.StatusSegment{
+			KeyHints: []kit.KeyHint{
+				{Key: "v/%", Label: "Split→"},
+				{Key: "s/\"", Label: "Split↓"},
+				{Key: "c", Label: "Tab"},
+				{Key: "z", Label: "Zoom"},
+				{Key: "e", Label: "Sidebar"},
+				{Key: ":", Label: "Palette"},
+				{Key: "?", Label: "Help"},
+				{Key: "Esc", Label: "Cancel"},
+			},
+		})
+	} else {
+		sb.Left = append(sb.Left, kit.StatusSegment{
+			ID:          "status:menu",
+			Text:        "Menu ▴",
+			Interactive: true,
+		})
+
+		ws := m.store.ActiveWorkspace()
+		perms, running, reviews := m.workspaceLiveCounts(ws)
+		if perms > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:approvals",
+				Text:        fmt.Sprintf("⚠ %d", perms),
+				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
+		if running > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:running",
+				Text:        fmt.Sprintf("● %d", running),
+				Tone:        kit.ToneInfo,
+				Interactive: true,
+			})
+		}
+		if reviews > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:reviews",
+				Text:        fmt.Sprintf("Δ %d", reviews),
+				Tone:        kit.ToneInfo,
+				Interactive: true,
+			})
+		}
+
+		if m.sidebarFocused {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				KeyHints: []kit.KeyHint{
+					{Key: "j/k", Label: "Move"},
+					{Key: "↵", Label: "Open"},
+					{Key: "Space", Label: "Expand"},
+					{Key: "n", Label: "New"},
+					{Key: "Esc", Label: "Back"},
+				},
+			})
+		} else if fp := m.store.FocusedPane(); fp != nil {
+			if pm := m.ensurePane(*fp); pm != nil {
+				hints := pm.FooterHints()
+				if len(hints) > 4 {
+					hints = hints[:4]
+				}
+				kh := make([]kit.KeyHint, 0, len(hints))
+				for _, h := range hints {
+					kh = append(kh, kit.KeyHint{Key: h.Key, Label: h.Label})
+				}
+				if len(kh) > 0 {
+					sb.Left = append(sb.Left, kit.StatusSegment{KeyHints: kh})
+				}
+			}
+		}
+	}
+
+	activeToasts := m.toasts.Active(m.now())
+	if len(activeToasts) > 0 {
+		latest := activeToasts[len(activeToasts)-1]
+		txt := latest.Message
+		if latest.Title != "" && txt != "" {
+			txt = latest.Title + ": " + txt
+		} else if latest.Title != "" {
+			txt = latest.Title
+		}
+		tone := kit.ToneInfo
+		switch latest.Level {
+		case kit.ToastSuccess:
+			tone = kit.ToneSuccess
+		case kit.ToastWarning:
+			tone = kit.ToneWarning
+		case kit.ToastError:
+			tone = kit.ToneError
+		}
+		sb.Center = append(sb.Center, kit.StatusSegment{Text: txt, Tone: tone})
+	} else if m.store.EffectiveZoomPaneUID() != "" {
+		sb.Center = append(sb.Center, kit.StatusSegment{Badge: "ZOOMED", Tone: kit.ToneWarning})
+	}
+
+	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Branch != "" {
+		sb.Right = append(sb.Right, kit.StatusSegment{
+			ID:          "status:branch",
+			Text:        "⎇ " + ws.Branch,
+			Tone:        kit.ToneInfo,
+			Interactive: true,
+		})
+	}
+	sb.Right = append(sb.Right,
+		kit.StatusSegment{ID: "status:palette", Text: "^B : Palette", Interactive: true},
+		kit.StatusSegment{ID: "status:help", Text: "^B ? Help", Interactive: true},
+	)
+
+	sb.Render(c, hm, rect, th)
+}
+
+func (m *WorkbenchModel) workspaceLiveCounts(ws *appport.WorkspaceInfo) (perms, running, reviews int) {
+	if ws != nil {
+		reviews = ws.PendingReviews
+	}
+	for _, p := range m.store.Snapshot.Panes {
+		if ws != nil && p.WorkspaceID != ws.ID {
+			continue
+		}
+		if p.PendingPermissions > 0 {
+			perms += p.PendingPermissions
+		}
+		if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") {
+			running++
+		}
+	}
+	return perms, running, reviews
+}

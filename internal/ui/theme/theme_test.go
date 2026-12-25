@@ -37,19 +37,24 @@ func TestThemesContrastWCAG(t *testing.T) {
 				}
 			}
 
-			checkPair("TextPrimary/Surface0", th.TextPrimary, th.Surface0, tc.minPrim)
-			checkPair("TextPrimary/Surface1", th.TextPrimary, th.Surface1, tc.minPrim)
+			if th.Surface0 != tcell.ColorDefault || th.Surface1 != tcell.ColorDefault {
+				t.Fatalf("expected transparent native canvas Surface0/Surface1=ColorDefault, got %v / %v", th.Surface0, th.Surface1)
+			}
+			if !th.IsTransparent() {
+				t.Fatalf("expected IsTransparent() == true")
+			}
+
+			refBG := th.EffectiveBG()
+			checkPair("TextPrimary/EffectiveBG", th.TextPrimary, refBG, tc.minPrim)
 			checkPair("TextPrimary/Surface2", th.TextPrimary, th.Surface2, tc.minPrim)
 			checkPair("TextPrimary/SurfaceAccent", th.TextPrimary, th.SurfaceAccent, 4.5)
-			checkPair("TextSecondary/Surface0", th.TextSecondary, th.Surface0, 4.5)
-			checkPair("TextSecondary/Surface1", th.TextSecondary, th.Surface1, 4.5)
-			checkPair("TextMuted/Surface0", th.TextMuted, th.Surface0, tc.minMuted)
-			checkPair("TextMuted/Surface1", th.TextMuted, th.Surface1, tc.minMuted)
-			checkPair("Accent/Surface0", th.Accent, th.Surface0, 4.5)
-			checkPair("Success/Surface0", th.Success, th.Surface0, 4.5)
-			checkPair("Warning/Surface0", th.Warning, th.Surface0, 4.5)
-			checkPair("Error/Surface0", th.Error, th.Surface0, 4.5)
-			checkPair("Info/Surface0", th.Info, th.Surface0, 4.5)
+			checkPair("TextSecondary/EffectiveBG", th.TextSecondary, refBG, 4.5)
+			checkPair("TextMuted/EffectiveBG", th.TextMuted, refBG, tc.minMuted)
+			checkPair("Accent/EffectiveBG", th.Accent, refBG, 4.5)
+			checkPair("Success/EffectiveBG", th.Success, refBG, 4.5)
+			checkPair("Warning/EffectiveBG", th.Warning, refBG, 4.5)
+			checkPair("Error/EffectiveBG", th.Error, refBG, 4.5)
+			checkPair("Info/EffectiveBG", th.Info, refBG, 4.5)
 			checkPair("DiffAddFG/DiffAddBG", th.DiffAddFG, th.DiffAddBG, 4.5)
 			checkPair("DiffDelFG/DiffDelBG", th.DiffDelFG, th.DiffDelBG, 4.5)
 			checkPair("DiffHunkFG/DiffHunkBG", th.DiffHunkFG, th.DiffHunkBG, 4.5)

@@ -966,8 +966,8 @@ func TestScrollAutoFollowLockAndJumpToLatest(t *testing.T) {
 	if m.scrollOffset != lockedOff {
 		t.Fatalf("scrollOffset moved while locked: got %d want %d", m.scrollOffset, lockedOff)
 	}
-	if !strings.Contains(scrolledView, "↓ Jump to latest") {
-		t.Fatalf("expected ↓ Jump to latest pill while scrolled up:\n%s", scrolledView)
+	if !strings.Contains(scrolledView, "↓ Latest") {
+		t.Fatalf("expected ↓ Latest pill while scrolled up:\n%s", scrolledView)
 	}
 
 	// Click "↓ Jump to latest" pill via HitMap -> jumps to bottom & resumes auto-follow.

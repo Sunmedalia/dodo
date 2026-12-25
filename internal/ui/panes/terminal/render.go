@@ -44,7 +44,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 
 	if m.hasSubTabBar(h) {
 		tabBarRect := layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}
-		m.renderSubTabBar(canvas, hits, tabBarRect, th)
+		m.renderSubTabBar(canvas, hits, tabBarRect, ctx, th)
 		y++
 		h--
 	}
@@ -69,8 +69,12 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 
 	if m.exited && m.mode == modeLive {
-		m.renderExitedBanner(canvas, hits, bodyRect, th)
+		m.renderExitedBanner(canvas, hits, bodyRect, ctx, th)
 		return
+	}
+
+	if m.mode == modeLive && m.scrollOffset > 0 && bodyRect.W >= 16 && bodyRect.H >= 2 {
+		m.renderScrollBottomPill(canvas, hits, bodyRect, ctx, th)
 	}
 
 	if m.mode == modeLive && m.scrollOffset == 0 {
@@ -78,11 +82,44 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 }
 
-func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderScrollBottomPill(canvas *render.Canvas, hits *render.HitMap, body layout.Rect, ctx pane.Context, th theme.Theme) {
+	label := fmt.Sprintf("↓ Bottom (-%d)", m.scrollOffset)
+	pillW := kit.MeasureButton(label)
+	if pillW > body.W-2 {
+		label = "↓ Bottom"
+		pillW = kit.MeasureButton(label)
+	}
+	if pillW > body.W {
+		return
+	}
+	px := body.X + body.W - pillW - 1
+	if px < body.X {
+		px = body.X
+	}
+	py := body.Y + body.H - 1
+	pillRect := layout.Rect{X: px, Y: py, W: pillW, H: 1}
+	hovered := ctx.HasHover && pillRect.Contains(ctx.HoverX, ctx.HoverY)
+	drawn := kit.DrawButton(canvas, hits, px, py, body.X+body.W-px, kit.ButtonSpec{
+		ID:      fmt.Sprintf("%s:scroll_bottom", m.paneUID),
+		Label:   label,
+		Tone:    kit.ToneAccent,
+		Hovered: hovered,
+		Active:  !hovered,
+		ZIndex:  20,
+	}, th)
+	if drawn > 0 {
+		m.clickTargets = append(m.clickTargets, clickTarget{
+			rect:  layout.Rect{X: px, Y: py, W: drawn, H: 1},
+			kind:  clickJumpBottom,
+			index: -1,
+		})
+	}
+}
+
+func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect layout.Rect, ctx pane.Context, th theme.Theme) {
 	barSt := th.PanelStyle()
 	canvas.Fill(rect, ' ', barSt)
 
-	const plusLabel = " + "
 	const plusW = 3
 	rightLimit := rect.X + rect.W
 	showPlus := rect.W >= plusW+4
@@ -113,6 +150,10 @@ func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect
 		}
 
 		startX := x
+		estRect := layout.Rect{X: startX, Y: rect.Y, W: min(rightLimit-startX, render.MeasureWidth(prefix+title)+3), H: 1}
+		if !active && ctx.HasHover && estRect.Contains(ctx.HoverX, ctx.HoverY) {
+			tabSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
+		}
 		if active {
 			canvas.SetCell(x, rect.Y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(th.SurfaceAccent))
 		} else {
@@ -163,23 +204,20 @@ func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect
 
 	if showPlus {
 		plusX := rect.X + rect.W - plusW
-		plusSt := th.PanelStyle().Foreground(th.Accent).Bold(true)
-		canvas.DrawText(plusX, rect.Y, plusW, plusLabel, plusSt)
 		plusRect := layout.Rect{X: plusX, Y: rect.Y, W: plusW, H: 1}
+		hovered := ctx.HasHover && plusRect.Contains(ctx.HoverX, ctx.HoverY)
+		kit.DrawButton(canvas, hits, plusX, rect.Y, plusW, kit.ButtonSpec{
+			ID:      fmt.Sprintf("%s:tab:new", m.paneUID),
+			Label:   "+",
+			Tone:    kit.ToneAccent,
+			Hovered: hovered,
+			ZIndex:  2,
+		}, th)
 		m.clickTargets = append(m.clickTargets, clickTarget{
 			rect:  plusRect,
 			kind:  clickTabNew,
 			index: -1,
 		})
-		if hits != nil {
-			hits.Add(render.HitTarget{
-				Rect:   plusRect,
-				Kind:   render.HitButton,
-				ID:     fmt.Sprintf("%s:tab:new", m.paneUID),
-				Index:  -1,
-				ZIndex: 2,
-			})
-		}
 	}
 }
 
@@ -427,24 +465,24 @@ func (m *Model) renderOverlayBar(canvas *render.Canvas, rect layout.Rect, ctx pa
 	}
 }
 
-func (m *Model) renderExitedBanner(canvas *render.Canvas, hits *render.HitMap, body layout.Rect, th theme.Theme) {
+func (m *Model) renderExitedBanner(canvas *render.Canvas, hits *render.HitMap, body layout.Rect, ctx pane.Context, th theme.Theme) {
 	if body.W <= 0 || body.H <= 0 {
 		return
 	}
 	bannerY := body.Y + body.H - 1
 	bannerRect := layout.Rect{X: body.X, Y: bannerY, W: body.W, H: 1}
-	barSt := th.ElevatedStyle()
+	bg := th.PopupBG()
+	barSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	canvas.Fill(bannerRect, ' ', barSt)
 
-	btnLabel := " [Enter / r] Restart "
-	btnW := render.MeasureWidth(btnLabel)
-	btnSt := th.BadgeStyle(th.Accent)
+	btnLabel := "[Enter / r] Restart"
+	btnW := kit.MeasureButton(btnLabel)
 
-	statusText := fmt.Sprintf("● Process exited (code %d)", m.exitCode)
-	statusSt := barSt.Foreground(th.Warning).Bold(true)
+	statusTone := kit.ToneWarning
 	if m.exitCode == 0 {
-		statusSt = barSt.Foreground(th.TextSecondary).Bold(true)
+		statusTone = kit.ToneNeutral
 	}
+	statusText := fmt.Sprintf("Process exited (code %d)", m.exitCode)
 
 	if body.W >= btnW+4 {
 		btnX := body.X + body.W - btnW - 1
@@ -453,44 +491,39 @@ func (m *Model) renderExitedBanner(canvas *render.Canvas, hits *render.HitMap, b
 		}
 		availStatus := btnX - (body.X + 1) - 1
 		if availStatus > 0 {
-			canvas.DrawTextEllipsis(body.X+1, bannerY, availStatus, statusText, statusSt)
+			kit.DrawStatusChip(canvas, body.X+1, bannerY, availStatus, "●", statusText, statusTone, th)
 		}
-		drawnW := canvas.DrawText(btnX, bannerY, body.X+body.W-btnX, btnLabel, btnSt)
+		btnRect := layout.Rect{X: btnX, Y: bannerY, W: min(btnW, body.X+body.W-btnX), H: 1}
+		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+		drawnW := kit.DrawButton(canvas, hits, btnX, bannerY, body.X+body.W-btnX, kit.ButtonSpec{
+			ID:      fmt.Sprintf("%s:restart", m.paneUID),
+			Label:   btnLabel,
+			Tone:    kit.ToneAccent,
+			Hovered: hovered,
+			Primary: true,
+			ZIndex:  3,
+		}, th)
 		if drawnW > 0 {
-			btnRect := layout.Rect{X: btnX, Y: bannerY, W: drawnW, H: 1}
 			m.clickTargets = append(m.clickTargets, clickTarget{
-				rect:  btnRect,
+				rect:  layout.Rect{X: btnX, Y: bannerY, W: drawnW, H: 1},
 				kind:  clickRestart,
 				index: -1,
 			})
-			if hits != nil {
-				hits.Add(render.HitTarget{
-					Rect:   btnRect,
-					Kind:   render.HitButton,
-					ID:     fmt.Sprintf("%s:restart", m.paneUID),
-					Index:  -1,
-					ZIndex: 3,
-				})
-			}
 		}
 	} else {
-		drawnW := canvas.DrawTextEllipsis(body.X, bannerY, body.W, "[Enter / r] Restart", btnSt)
+		drawnW := kit.DrawButton(canvas, hits, body.X, bannerY, body.W, kit.ButtonSpec{
+			ID:      fmt.Sprintf("%s:restart", m.paneUID),
+			Label:   btnLabel,
+			Tone:    kit.ToneAccent,
+			Primary: true,
+			ZIndex:  3,
+		}, th)
 		if drawnW > 0 {
-			btnRect := layout.Rect{X: body.X, Y: bannerY, W: drawnW, H: 1}
 			m.clickTargets = append(m.clickTargets, clickTarget{
-				rect:  btnRect,
+				rect:  layout.Rect{X: body.X, Y: bannerY, W: drawnW, H: 1},
 				kind:  clickRestart,
 				index: -1,
 			})
-			if hits != nil {
-				hits.Add(render.HitTarget{
-					Rect:   btnRect,
-					Kind:   render.HitButton,
-					ID:     fmt.Sprintf("%s:restart", m.paneUID),
-					Index:  -1,
-					ZIndex: 3,
-				})
-			}
 		}
 	}
 }

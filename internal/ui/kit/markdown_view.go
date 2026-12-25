@@ -75,8 +75,12 @@ func NewMarkdownCache(maxEntries int) *MarkdownCache {
 // NewMarkdownRenderer builds an *md.Renderer configured from th using theme
 // tokens and shared SyntaxStyle highlighting.
 func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
-	codeBG := th.Surface1
-	inlineFG := color.EnsureContrastOKLab(th.Accent, th.Surface0, 4.5)
+	codeBG := th.Surface0
+	inlineBG := th.Surface2
+	inlineFG := color.EnsureContrastOKLab(th.Accent, inlineBG, 4.5)
+	if !inlineBG.Valid() || inlineBG == tcell.ColorDefault {
+		inlineFG = color.EnsureContrastOKLab(th.Accent, th.EffectiveBG(), 4.5)
+	}
 	pal := md.Palette{
 		FG:            th.TextPrimary,
 		Muted:         th.TextMuted,
@@ -87,7 +91,7 @@ func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
 		Success:       th.Success,
 		Warning:       th.Warning,
 		CodeBG:        codeBG,
-		TableHeaderBG: th.Surface2,
+		TableHeaderBG: th.Surface0,
 		InlineCodeFG:  inlineFG,
 	}
 	styles := md.Styles{
@@ -100,8 +104,8 @@ func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
 		Success:     th.SuccessStyle(),
 		QuoteBar:    tcell.StyleDefault.Foreground(th.AccentSoft).Background(th.Surface0),
 		CodeBlock:   tcell.StyleDefault.Foreground(th.TextPrimary).Background(codeBG),
-		InlineCode:  tcell.StyleDefault.Foreground(inlineFG).Background(th.Surface1),
-		TableHeader: tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2).Bold(true),
+		InlineCode:  tcell.StyleDefault.Foreground(inlineFG).Background(inlineBG),
+		TableHeader: tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0).Bold(true),
 		DiffAdd:     th.DiffAddStyle(),
 		DiffDel:     th.DiffDelStyle(),
 	}

@@ -220,20 +220,31 @@ func (ts *ToastStack) Render(c *render.Canvas, hm *render.HitMap, bounds layout.
 		}
 		badgeLabel, tone := toastBadgeMeta(item.Level)
 		accentCol := ToneColor(tone, th)
+		bg := th.PopupBG()
+		fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 		cardRect := layout.Rect{X: x, Y: y, W: cardW, H: 3}
 		inner := c.DrawBox(cardRect, render.BoxOptions{
 			Border:      render.BorderRounded,
-			BorderStyle: tcell.StyleDefault.Foreground(accentCol).Background(th.Surface2),
+			BorderStyle: tcell.StyleDefault.Foreground(accentCol).Background(bg),
 			Fill:        true,
-			FillStyle:   th.ElevatedStyle(),
+			FillStyle:   fillSt,
 			Title:       item.Title,
-			TitleStyle:  tcell.StyleDefault.Foreground(accentCol).Background(th.Surface2).Bold(true),
+			TitleStyle:  tcell.StyleDefault.Foreground(accentCol).Background(bg).Bold(true),
 		})
 		if inner.W > 0 && inner.H > 0 {
-			bw := DrawBadge(c, inner.X, inner.Y, inner.W, badgeLabel, tone, th)
+			icon := "●"
+			switch item.Level {
+			case ToastSuccess:
+				icon = "✓"
+			case ToastWarning:
+				icon = "⚠"
+			case ToastError:
+				icon = "✗"
+			}
+			bw := DrawStatusChip(c, inner.X, inner.Y, inner.W, icon, badgeLabel, tone, th)
 			msgX := inner.X + bw + 1
 			if msgX < inner.X+inner.W {
-				c.DrawTextEllipsis(msgX, inner.Y, inner.X+inner.W-msgX, item.Message, th.ElevatedStyle())
+				c.DrawTextEllipsis(msgX, inner.Y, inner.X+inner.W-msgX, item.Message, fillSt)
 			}
 		}
 		if hm != nil {

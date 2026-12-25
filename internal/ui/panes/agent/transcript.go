@@ -204,12 +204,11 @@ func (m *Model) renderTranscript(c *render.Canvas, hits *render.HitMap, rect lay
 	}
 
 	contentRect := rect
+	if rect.W > 2 {
+		contentRect.W--
+	}
 	m.ensureTranscriptLayout(contentRect.W, th)
 	hasScrollbar := m.totalRows > rect.H && rect.W > 2
-	if hasScrollbar {
-		contentRect.W--
-		m.ensureTranscriptLayout(contentRect.W, th)
-	}
 
 	maxOff := m.maxScroll(contentRect.H)
 	if m.followBottom {
@@ -249,22 +248,23 @@ func (m *Model) renderTranscript(c *render.Canvas, hits *render.HitMap, rect lay
 		m.renderCard(c, hits, contentRect, cardTop, card, selected, th, ctx)
 	}
 
-	// Floating clickable "↓ Jump to latest" pill when scrolled up away from bottom.
-	if !m.followBottom && m.scrollOffset < maxOff && contentRect.W >= 18 && contentRect.H >= 2 {
-		label := "↓ Jump to latest"
-		pillW := kit.MeasureBadge(label)
+	// Floating clickable "↓ Latest" pill when scrolled up away from bottom.
+	if !m.followBottom && m.scrollOffset < maxOff && contentRect.W >= 14 && contentRect.H >= 2 {
+		label := "↓ Latest"
+		pillW := kit.MeasureButton(label)
 		px := contentRect.X + max(0, contentRect.W-pillW-1)
 		py := contentRect.Y + contentRect.H - 1
-		drawnW := kit.DrawBadge(c, px, py, contentRect.W-(px-contentRect.X), label, kit.ToneAccent, th)
-		if hits != nil && drawnW > 0 {
-			hits.Add(render.HitTarget{
-				Rect:   layout.Rect{X: px, Y: py, W: drawnW, H: 1},
-				Kind:   render.HitButton,
-				ID:     "agent:jump_latest",
-				Data:   jumpLatestHit{},
-				ZIndex: 25,
-			})
-		}
+		pillRect := layout.Rect{X: px, Y: py, W: min(pillW, contentRect.W-(px-contentRect.X)), H: 1}
+		hovered := ctx.HasHover && pillRect.Contains(ctx.HoverX, ctx.HoverY)
+		kit.DrawButton(c, hits, px, py, pillRect.W, kit.ButtonSpec{
+			ID:      "agent:jump_latest",
+			Label:   label,
+			Tone:    kit.ToneAccent,
+			Hovered: hovered,
+			Active:  !hovered,
+			ZIndex:  25,
+			Data:    jumpLatestHit{},
+		}, th)
 	}
 }
 
@@ -477,17 +477,14 @@ func (m *Model) renderEmptyState(c *render.Canvas, rect layout.Rect, th theme.Th
 	if rect.H < 3 || rect.W < 16 {
 		return
 	}
-	title := "Ready to collaborate"
-	if m.model != "" {
-		title = m.Title() + " · " + m.model
-	}
+	title := "◆ Ready to collaborate"
 	lines := []struct {
 		text  string
 		style tcell.Style
 	}{
 		{title, th.AccentStyle()},
-		{"Ask a question, reference files with @path, or run /commands.", th.SecondaryStyle()},
-		{"/clear · /compact · /mode · /model · /rewind · /resume · /queue", th.MutedStyle()},
+		{"Ask anything · @path to attach files · /commands to control session", th.SecondaryStyle()},
+		{"^B v Split Terminal · ^B f Files · ^B g Diff Review · ^B : Palette", th.MutedStyle()},
 	}
 
 	startY := rect.Y + max(0, (rect.H-len(lines))/2)

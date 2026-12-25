@@ -30,6 +30,7 @@ const (
 	clickTabNew
 	clickTabClose
 	clickRestart
+	clickJumpBottom
 )
 
 type clickTarget struct {

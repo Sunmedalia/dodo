@@ -259,32 +259,29 @@ func (m *Model) renderSearchBar(c *render.Canvas, hits *render.HitMap, rect layo
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
-	barSt := th.ElevatedStyle()
+	bg := th.PopupBG()
+	barSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', barSt)
 
 	endX := rect.X + rect.W
 	rightX := endX
 	drawRightBtn := func(lbl, action string) {
-		bw := render.MeasureWidth(lbl)
-		if rightX-bw-1 <= rect.X+8 {
+		bw := kit.MeasureButton(lbl)
+		if rightX-bw <= rect.X+8 {
 			return
 		}
-		rightX -= bw + 1
-		btnSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.Surface1)
-		c.DrawText(rightX, rect.Y, bw, lbl, btnSt)
-		if hits != nil {
-			hits.Add(render.HitTarget{
-				Rect:   layout.Rect{X: rightX, Y: rect.Y, W: bw, H: 1},
-				Kind:   render.HitButton,
-				ID:     "agent:search:" + action,
-				Data:   searchActionHit{action: action},
-				ZIndex: 35,
-			})
-		}
+		rightX -= bw
+		kit.DrawButton(c, hits, rightX, rect.Y, bw, kit.ButtonSpec{
+			ID:     "agent:search:" + action,
+			Label:  lbl,
+			Tone:   kit.ToneNeutral,
+			ZIndex: 35,
+			Data:   searchActionHit{action: action},
+		}, th)
 	}
-	drawRightBtn("[×]", "close")
-	drawRightBtn("[▼]", "next")
-	drawRightBtn("[▲]", "prev")
+	drawRightBtn("×", "close")
+	drawRightBtn("▼", "next")
+	drawRightBtn("▲", "prev")
 
 	counter := "0/0"
 	if len(m.search.matches) > 0 {
@@ -295,15 +292,15 @@ func (m *Model) renderSearchBar(c *render.Canvas, hits *render.HitMap, rect layo
 	cw := render.MeasureWidth(counter)
 	if rightX-cw-2 > rect.X+8 {
 		rightX -= cw + 2
-		cntSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2)
+		cntSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 		if len(m.search.matches) > 0 {
-			cntSt = tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true)
+			cntSt = tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
 		}
 		c.DrawText(rightX, rect.Y, cw, counter, cntSt)
 	}
 
 	x := rect.X
-	leadSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true)
+	leadSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
 	x += c.DrawText(x, rect.Y, max(0, rightX-x), " / ", leadSt)
 
 	avail := rightX - x - 1
@@ -311,7 +308,7 @@ func (m *Model) renderSearchBar(c *render.Canvas, hits *render.HitMap, rect layo
 		return
 	}
 	if m.search.query == "" {
-		c.DrawTextEllipsis(x, rect.Y, avail, "Find in transcript… (Enter then n/N, Esc close)", tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
+		c.DrawTextEllipsis(x, rect.Y, avail, "Find in transcript… (Enter then n/N, Esc close)", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		if paneFocused && m.search.editing {
 			c.SetIMEAnchor(x, rect.Y)
 		}

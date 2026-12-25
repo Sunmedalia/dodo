@@ -145,6 +145,112 @@ func DrawBadge(c *render.Canvas, x, y, maxW int, label string, tone BadgeTone, t
 	return c.DrawText(x, y, maxW, pill, st)
 }
 
+// DrawStatusChip renders a quiet, transparent-background status indicator
+// (semantic-colored icon + clean text) without heavy solid badge blocks.
+func DrawStatusChip(c *render.Canvas, x, y, maxW int, icon, label string, tone BadgeTone, th theme.Theme) int {
+	if c == nil || maxW <= 0 || (icon == "" && label == "") {
+		return 0
+	}
+	used := 0
+	fg := th.TextSecondary
+	if tone != ToneNeutral {
+		fg = ToneColor(tone, th)
+	}
+	if icon != "" {
+		iconSt := th.StatusChipStyle(fg).Bold(true)
+		used += c.DrawTextEllipsis(x, y, maxW, icon, iconSt)
+	}
+	if label != "" && used < maxW {
+		if used > 0 {
+			c.SetCell(x+used, y, ' ', th.BaseStyle())
+			used++
+		}
+		if used < maxW {
+			lblSt := th.StatusChipStyle(th.TextSecondary)
+			if tone == ToneError || tone == ToneWarning {
+				lblSt = th.StatusChipStyle(fg).Bold(true)
+			}
+			used += c.DrawTextEllipsis(x+used, y, maxW-used, label, lblSt)
+		}
+	}
+	return used
+}
+
+// ButtonSpec describes a quiet interactive button that stays clean on a
+// transparent canvas at rest and highlights with Surface2/SurfaceAccent on
+// hover or active states.
+type ButtonSpec struct {
+	ID      string
+	Label   string
+	Tone    BadgeTone
+	Hovered bool
+	Active  bool
+	Primary bool
+	ZIndex  int
+	Data    any
+}
+
+// MeasureButton returns the rendered column width of a padded ButtonSpec.
+func MeasureButton(label string) int {
+	if label == "" {
+		return 0
+	}
+	return render.MeasureWidth(label) + 2
+}
+
+// DrawButton renders an interactive button at (x, y) within maxW cells and
+// registers a HitButton target in hm when ID != "".
+func DrawButton(c *render.Canvas, hm *render.HitMap, x, y, maxW int, spec ButtonSpec, th theme.Theme) int {
+	if c == nil || maxW <= 0 || spec.Label == "" {
+		return 0
+	}
+	var st tcell.Style
+	switch {
+	case spec.Primary:
+		tone := spec.Tone
+		if tone == ToneNeutral {
+			tone = ToneAccent
+		}
+		st = th.BadgeStyle(ToneColor(tone, th))
+	case spec.Active:
+		fg := th.Accent
+		if spec.Tone != ToneNeutral {
+			fg = ToneColor(spec.Tone, th)
+		}
+		st = tcell.StyleDefault.Foreground(fg).Background(th.SurfaceAccent).Bold(true)
+	case spec.Hovered:
+		fg := th.TextPrimary
+		if spec.Tone != ToneNeutral {
+			fg = ToneColor(spec.Tone, th)
+		}
+		st = tcell.StyleDefault.Foreground(fg).Background(th.Surface2).Bold(true)
+	default:
+		fg := th.TextSecondary
+		if spec.Tone != ToneNeutral {
+			fg = ToneColor(spec.Tone, th)
+		}
+		st = tcell.StyleDefault.Foreground(fg).Background(th.Surface0)
+	}
+
+	var w int
+	if maxW <= 2 {
+		w = c.DrawTextEllipsis(x, y, maxW, spec.Label, st)
+	} else {
+		pill := " " + render.Truncate(spec.Label, maxW-2) + " "
+		w = c.DrawText(x, y, maxW, pill, st)
+	}
+	if hm != nil && spec.ID != "" && w > 0 {
+		hm.Add(render.HitTarget{
+			Rect:   layout.Rect{X: x, Y: y, W: w, H: 1},
+			Kind:   render.HitButton,
+			ID:     spec.ID,
+			Data:   spec.Data,
+			ZIndex: spec.ZIndex,
+		})
+	}
+	return w
+}
+
 // KeyHint pairs a key chord label with a short action description.
 type KeyHint struct {
 	Key   string
@@ -221,16 +327,22 @@ type TabClickResult struct {
 	Index   int
 	ID      string
 	Close   bool
+	NewTab  bool
 }
 
 // TabBar renders a single-row interactive tab strip with active styling,
-// optional badges, dirty markers, close buttons, and HitMap registration.
+// optional badges, dirty markers, close buttons, an optional trailing "+"
+// new-tab button, hover highlighting, and HitMap registration.
 type TabBar struct {
-	ID          string
-	Items       []TabItem
-	ActiveIndex int
-	HitKind     render.HitKind
-	ZIndex      int
+	ID             string
+	Items          []TabItem
+	ActiveIndex    int
+	HoverID        string
+	ShowNewButton  bool
+	NewButtonID    string
+	NewButtonLabel string
+	HitKind        render.HitKind
+	ZIndex         int
 }
 
 // NewTabBar constructs a TabBar defaulting to render.HitTab targets.
@@ -260,39 +372,57 @@ type tabSelectHit struct {
 	id    string
 }
 
-// Render paints the 1-row tab strip in rect and registers each tab and close icon in hm.
+type tabNewHit struct {
+	barID string
+}
+
+// Render paints the 1-row tab strip in rect and registers each tab, close icon,
+// and optional "+" button in hm.
 func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme) {
 	if tb == nil || c == nil || rect.W <= 0 || rect.H <= 0 {
 		return
 	}
 	barSt := th.PanelStyle()
 	c.Fill(layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}, ' ', barSt)
-	if len(tb.Items) == 0 {
-		return
-	}
 
 	x := rect.X
 	endX := rect.X + rect.W
+	newLabel := tb.NewButtonLabel
+	if newLabel == "" {
+		newLabel = "+"
+	}
+	newReserve := 0
+	if tb.ShowNewButton && rect.W >= MeasureButton(newLabel)+1 {
+		newReserve = MeasureButton(newLabel) + 1
+	}
+	tabEndX := endX - newReserve
 	kind := tb.hitKind()
 
 	for i, item := range tb.Items {
-		if x >= endX {
+		if x >= tabEndX {
 			break
 		}
 		active := i == tb.ActiveIndex
-		tabSt := barSt.Foreground(th.TextSecondary)
+		hovered := tb.HoverID != "" && tb.HoverID == item.ID
+		closeHovered := tb.HoverID != "" && tb.HoverID == item.ID+":close"
+		tabSt := barSt.Foreground(th.TextMuted)
+		tabBG := th.Surface1
 		if active {
 			tabSt = th.SelectionStyle()
+			tabBG = th.SurfaceAccent
+		} else if hovered || closeHovered {
+			tabSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
+			tabBG = th.Surface2
 		}
 		startX := x
 
 		if active {
-			c.SetCell(x, rect.Y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(th.SurfaceAccent))
+			c.SetCell(x, rect.Y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(tabBG).Bold(true))
 		} else {
 			c.SetCell(x, rect.Y, ' ', tabSt)
 		}
 		x++
-		if x >= endX {
+		if x >= tabEndX {
 			break
 		}
 
@@ -300,9 +430,9 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 		if item.Dirty {
 			title = "● " + title
 		}
-		rem := endX - x
+		rem := tabEndX - x
 		closeReserve := 0
-		if item.Closable && rem > 3 {
+		if item.Closable && (active || hovered || closeHovered) && rem > 3 {
 			closeReserve = 2
 		}
 		badgeReserve := 0
@@ -315,22 +445,26 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 		titleBudget := max(1, rem-closeReserve-badgeReserve-1)
 		x += c.DrawTextEllipsis(x, rect.Y, titleBudget, title, tabSt)
 
-		if badgeReserve > 0 && x+1 < endX {
+		if badgeReserve > 0 && x+1 < tabEndX {
 			c.SetCell(x, rect.Y, ' ', tabSt)
 			x++
-			x += DrawBadge(c, x, rect.Y, endX-x-closeReserve, item.Badge, item.BadgeTone, th)
+			x += DrawBadge(c, x, rect.Y, tabEndX-x-closeReserve, item.Badge, item.BadgeTone, th)
 		}
 
 		closeX := -1
-		if closeReserve > 0 && x+2 <= endX {
+		if closeReserve > 0 && x+2 <= tabEndX {
 			c.SetCell(x, rect.Y, ' ', tabSt)
 			x++
 			closeX = x
-			c.SetCell(closeX, rect.Y, '×', tabSt.Foreground(th.TextMuted))
+			closeSt := tabSt.Foreground(th.TextMuted)
+			if closeHovered {
+				closeSt = tcell.StyleDefault.Foreground(th.Error).Background(tabBG).Bold(true)
+			}
+			c.SetCell(closeX, rect.Y, '×', closeSt)
 			x++
 		}
 
-		if x < endX {
+		if x < tabEndX {
 			c.SetCell(x, rect.Y, ' ', tabSt)
 			x++
 		}
@@ -357,14 +491,34 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 			}
 		}
 
-		if i < len(tb.Items)-1 && x < endX {
+		if i < len(tb.Items)-1 && x < tabEndX {
 			c.SetCell(x, rect.Y, '│', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1))
 			x++
 		}
 	}
+
+	if tb.ShowNewButton && x < endX {
+		if len(tb.Items) > 0 && x < endX {
+			x++
+		}
+		if x < endX {
+			newID := tb.NewButtonID
+			if newID == "" {
+				newID = tb.ID + ":new"
+			}
+			DrawButton(c, hm, x, rect.Y, endX-x, ButtonSpec{
+				ID:      newID,
+				Label:   newLabel,
+				Tone:    ToneAccent,
+				Hovered: tb.HoverID != "" && tb.HoverID == newID,
+				ZIndex:  tb.ZIndex + 1,
+				Data:    tabNewHit{barID: tb.ID},
+			}, th)
+		}
+	}
 }
 
-// HandleMouse detects tab selection or tab close clicks via hm.
+// HandleMouse detects tab selection, tab close, or "+" new-tab clicks via hm.
 func (tb *TabBar) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) TabClickResult {
 	if tb == nil || ev == nil || hm == nil {
 		return TabClickResult{}
@@ -377,6 +531,9 @@ func (tb *TabBar) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) TabClickR
 	if !ok {
 		return TabClickResult{}
 	}
+	if nh, ok := target.Data.(tabNewHit); ok && nh.barID == tb.ID {
+		return TabClickResult{Handled: true, Index: -1, ID: target.ID, NewTab: true}
+	}
 	if ch, ok := target.Data.(tabCloseHit); ok && ch.barID == tb.ID {
 		return TabClickResult{Handled: true, Index: ch.index, ID: ch.id, Close: true}
 	}
@@ -387,22 +544,26 @@ func (tb *TabBar) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) TabClickR
 	return TabClickResult{}
 }
 
-// StatusSegment defines one pill or text section in a StatusBar.
+// StatusSegment defines one pill, key-hint strip, or text section in a StatusBar.
 type StatusSegment struct {
 	ID          string
 	Text        string
 	Badge       string
+	KeyHints    []KeyHint
 	Tone        BadgeTone
 	Interactive bool
 	Data        any
 }
 
 // StatusBar renders a 1-row chrome bar with optional prefix indicator pill,
-// left/center/right segments, and clickable HitStatusPill regions.
+// left/center/right segments, guaranteed breathing gap, hover highlighting,
+// and clickable HitStatusPill regions.
 type StatusBar struct {
 	ID           string
 	PrefixActive bool
 	PrefixLabel  string
+	HoverID      string
+	MinGap       int
 	Left         []StatusSegment
 	Center       []StatusSegment
 	Right        []StatusSegment
@@ -419,6 +580,10 @@ func (sb *StatusBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rec
 
 	leftX := rect.X
 	rightEdge := rect.X + rect.W
+	minGap := sb.MinGap
+	if minGap <= 0 {
+		minGap = 2
+	}
 
 	if sb.PrefixActive {
 		lbl := sb.PrefixLabel
@@ -448,14 +613,19 @@ func (sb *StatusBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rec
 		}
 	}
 
+	leftLimit := rightStart
+	if len(sb.Right) > 0 && leftLimit-leftX > minGap {
+		leftLimit -= minGap
+	}
+
 	for i, seg := range sb.Left {
-		if leftX >= rightStart {
+		if leftX >= leftLimit {
 			break
 		}
-		if i > 0 && leftX+1 < rightStart {
+		if i > 0 && leftX+1 < leftLimit {
 			leftX++
 		}
-		leftX += sb.drawSegment(c, hm, leftX, rect.Y, rightStart-leftX, seg, th)
+		leftX += sb.drawSegment(c, hm, leftX, rect.Y, leftLimit-leftX, seg, th)
 	}
 
 	if len(sb.Center) > 0 && rightStart-leftX >= 4 {
@@ -486,6 +656,24 @@ func (sb *StatusBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rec
 }
 
 func measureStatusSegment(seg StatusSegment) int {
+	if len(seg.KeyHints) > 0 {
+		w := 0
+		for i, h := range seg.KeyHints {
+			if i > 0 {
+				w += 2
+			}
+			if h.Key != "" {
+				w += render.MeasureWidth(h.Key) + 2
+			}
+			if h.Label != "" {
+				if h.Key != "" {
+					w++
+				}
+				w += render.MeasureWidth(h.Label)
+			}
+		}
+		return w
+	}
 	w := 0
 	if seg.Badge != "" {
 		w += MeasureBadge(seg.Badge)
@@ -494,7 +682,11 @@ func measureStatusSegment(seg StatusSegment) int {
 		if w > 0 {
 			w++
 		}
-		w += render.MeasureWidth(seg.Text)
+		if seg.Interactive && seg.Badge == "" {
+			w += render.MeasureWidth(seg.Text) + 2
+		} else {
+			w += render.MeasureWidth(seg.Text)
+		}
 	}
 	return w
 }
@@ -503,6 +695,10 @@ func (sb *StatusBar) drawSegment(c *render.Canvas, hm *render.HitMap, x, y, maxW
 	if maxW <= 0 {
 		return 0
 	}
+	if len(seg.KeyHints) > 0 {
+		return DrawKeyHints(c, x, y, maxW, seg.KeyHints, th)
+	}
+	hovered := seg.Interactive && sb.HoverID != "" && seg.ID != "" && sb.HoverID == seg.ID
 	used := 0
 	if seg.Badge != "" {
 		used += DrawBadge(c, x, y, maxW, seg.Badge, seg.Tone, th)
@@ -511,11 +707,24 @@ func (sb *StatusBar) drawSegment(c *render.Canvas, hm *render.HitMap, x, y, maxW
 		if used > 0 {
 			used++
 		}
+		rem := maxW - used
 		st := th.PanelStyle().Foreground(th.TextSecondary)
 		if seg.Tone != ToneNeutral {
 			st = th.PanelStyle().Foreground(ToneColor(seg.Tone, th))
 		}
-		used += c.DrawTextEllipsis(x+used, y, maxW-used, seg.Text, st)
+		if hovered {
+			fg := th.TextPrimary
+			if seg.Tone != ToneNeutral {
+				fg = ToneColor(seg.Tone, th)
+			}
+			st = tcell.StyleDefault.Foreground(fg).Background(th.Surface2).Bold(true)
+		}
+		if seg.Interactive && seg.Badge == "" && rem > 2 {
+			pill := " " + render.Truncate(seg.Text, rem-2) + " "
+			used += c.DrawText(x+used, y, rem, pill, st)
+		} else {
+			used += c.DrawTextEllipsis(x+used, y, rem, seg.Text, st)
+		}
 	}
 	if seg.Interactive && hm != nil && used > 0 {
 		hm.Add(render.HitTarget{

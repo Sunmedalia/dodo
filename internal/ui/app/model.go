@@ -28,6 +28,7 @@ const (
 	overlayNewTab
 	overlayPrompt
 	overlayQuit
+	overlayMenu
 )
 
 func (o overlayKind) String() string {
@@ -44,6 +45,8 @@ func (o overlayKind) String() string {
 		return "prompt"
 	case overlayQuit:
 		return "quit"
+	case overlayMenu:
+		return "menu"
 	default:
 		return ""
 	}
@@ -96,13 +99,31 @@ type WorkbenchModel struct {
 
 	// Cached layout geometry from most recent View() pass.
 	topBarRect      layout.Rect
+	topRuleY        int
+	botRuleY        int
 	sidebarRect     layout.Rect
+	sidebarListRect layout.Rect
 	sidebarEdgeRect layout.Rect
 	mainRect        layout.Rect
 	statusBarRect   layout.Rect
 	floatingBoxRect layout.Rect
 	floatingRect    layout.Rect
 	sidebarRows     []sidebarRow
+
+	// Sidebar tree & keyboard navigation state.
+	sidebarMode     sidebarModeKind
+	sidebarFocused  bool
+	sidebarIdx      int
+	sidebarScroll   int
+	sidebarExpanded map[int]bool
+
+	// Hover & double-click interaction state.
+	hoverHitID  string
+	hoverX      int
+	hoverY      int
+	hasHover    bool
+	lastClickID string
+	lastClickAt time.Time
 
 	// Interactive drag & layout sync state.
 	draggingSidebar     bool
@@ -127,6 +148,7 @@ type WorkbenchModel struct {
 	promptLabel   string
 	quitModal     *kit.Modal
 	quitSelection int
+	contextMenu   *kit.ContextMenu
 
 	nowFn func() time.Time
 }
@@ -151,11 +173,15 @@ func New(opts Options) *WorkbenchModel {
 		activeTabBar:   kit.NewTabBar("topbar:tabs"),
 		toasts:         kit.NewToastStack("workbench:toasts"),
 		hits:           render.NewHitMap(),
-		panes:          make(map[string]pane.Model),
-		paneSizes:      make(map[string][2]int),
-		paneRects:      make(map[string]layout.Rect),
-		agentRevisions: make(map[string]uint64),
-		nowFn:          time.Now,
+		panes:           make(map[string]pane.Model),
+		paneSizes:       make(map[string][2]int),
+		paneRects:       make(map[string]layout.Rect),
+		agentRevisions:  make(map[string]uint64),
+		sidebarExpanded: make(map[int]bool),
+		contextMenu:     kit.NewContextMenu("workbench:menu"),
+		topRuleY:        -1,
+		botRuleY:        -1,
+		nowFn:           time.Now,
 	}
 	m.initOverlays()
 	return m

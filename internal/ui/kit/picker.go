@@ -234,7 +234,8 @@ func (p *FuzzyPicker) Render(c *render.Canvas, hm *render.HitMap, rect layout.Re
 	}
 	p.List.ZIndex = p.ZIndex
 
-	bgSt := th.ElevatedStyle()
+	bg := th.PopupBG()
+	bgSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', bgSt)
 
 	// Row 0: filter input + right-aligned match counter.
@@ -245,7 +246,7 @@ func (p *FuzzyPicker) Render(c *render.Canvas, hm *render.HitMap, rect layout.Re
 
 	listRect := layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H - 1}
 	if rect.H >= 3 {
-		divSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface2)
+		divSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg)
 		c.DrawHLine(rect.X, rect.Y+1, rect.W, '─', divSt)
 		listRect.Y++
 		listRect.H--
@@ -255,7 +256,7 @@ func (p *FuzzyPicker) Render(c *render.Canvas, hm *render.HitMap, rect layout.Re
 	}
 
 	if len(p.filtered) == 0 {
-		emptySt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2)
+		emptySt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 		c.DrawTextEllipsis(listRect.X+1, listRect.Y, max(1, listRect.W-2), p.EmptyText, emptySt)
 		return
 	}
@@ -269,7 +270,8 @@ func (p *FuzzyPicker) Render(c *render.Canvas, hm *render.HitMap, rect layout.Re
 }
 
 func (p *FuzzyPicker) renderInputRow(c *render.Canvas, row layout.Rect, th theme.Theme) {
-	elevSt := th.ElevatedStyle()
+	bg := th.PopupBG()
+	elevSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(row, ' ', elevSt)
 
 	countLabel := fmt.Sprintf("%d/%d", len(p.filtered), len(p.items))
@@ -282,12 +284,12 @@ func (p *FuzzyPicker) renderInputRow(c *render.Canvas, row layout.Rect, th theme
 	inputX := row.X + promptW
 	inputW := row.W - promptW
 	if countW+2 < inputW {
-		countSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2)
+		countSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 		c.DrawText(row.X+row.W-countW-1, row.Y, countW, countLabel, countSt)
 		inputW -= countW + 2
 	}
 	if promptW > 0 {
-		promptSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true)
+		promptSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
 		c.DrawText(row.X, row.Y, promptW, p.Prompt, promptSt)
 	}
 	if inputW <= 0 {
@@ -297,7 +299,7 @@ func (p *FuzzyPicker) renderInputRow(c *render.Canvas, row layout.Rect, th theme
 	runes := p.Input.Runes()
 	cursor := p.Input.Cursor()
 	if len(runes) == 0 {
-		phSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2)
+		phSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 		c.DrawTextEllipsis(inputX, row.Y, inputW, p.Placeholder, phSt)
 		if p.Focused {
 			c.SetIMEAnchor(inputX, row.Y)
@@ -356,8 +358,8 @@ func drawClippedInput(c *render.Canvas, x, y, maxW, scrollX int, text string, st
 }
 
 func (p *FuzzyPicker) renderMatchRow(c *render.Canvas, rect layout.Rect, m PickerMatch, selected bool, th theme.Theme) {
-	rowBG := th.Surface2
-	rowSt := th.ElevatedStyle()
+	rowBG := th.PopupBG()
+	rowSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG)
 	if selected {
 		rowBG = th.SurfaceAccent
 		rowSt = th.SelectionStyle()

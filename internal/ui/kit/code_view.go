@@ -47,7 +47,7 @@ func SyntaxStyle(th theme.Theme, tok syntax.TokenKind, bg tcell.Color) tcell.Sty
 		return base
 	}
 
-	if bg != th.Surface0 && fg.Valid() && bg.Valid() {
+	if bg != th.Surface0 && bg != tcell.ColorDefault && fg.Valid() && bg.Valid() {
 		fg = color.EnsureContrastOKLab(fg, bg, 4.5)
 	}
 	st := base.Foreground(fg)

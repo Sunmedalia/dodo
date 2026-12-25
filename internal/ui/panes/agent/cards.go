@@ -76,7 +76,7 @@ func (m *Model) buildCardLayout(idx, width int, th theme.Theme) cardLayout {
 }
 
 func (m *Model) buildUserCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
-	bg := th.Surface1
+	bg := th.Surface0
 	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	railSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
 	softRailSt := tcell.StyleDefault.Foreground(th.AccentSoft).Background(bg)
@@ -283,7 +283,7 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 	running := isToolRunning(item)
 	failed := isToolFailed(item)
 
-	bg := th.Surface1
+	bg := th.Surface0
 	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 
 	statusCol := th.Success
@@ -432,12 +432,11 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 }
 
 func (m *Model) buildBannerCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme, isErr bool) cardLayout {
-	bg := th.Surface1
+	bg := th.Surface0
 	accent := th.Info
 	icon := "ℹ "
 	label := "System"
 	if isErr {
-		bg = th.DiffDelBG
 		accent = th.Error
 		icon = "✗ "
 		label = "Error"

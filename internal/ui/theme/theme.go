@@ -14,10 +14,14 @@ type Theme struct {
 	IsDark bool
 
 	// Layered surfaces from base canvas to elevated overlays and active highlights.
-	Surface0      tcell.Color // base canvas background
-	Surface1      tcell.Color // sidebar and chrome background
-	Surface2      tcell.Color // elevated card / modal background
-	SurfaceAccent tcell.Color // active tab / selection background
+	// Surface0 and Surface1 default to tcell.ColorDefault so the workbench
+	// inherits the host terminal's native background; ReferenceBG preserves an
+	// opaque reference swatch solely for OKLab/WCAG contrast calculations.
+	Surface0      tcell.Color // base canvas background (ColorDefault for transparent native bg)
+	Surface1      tcell.Color // sidebar and chrome background (ColorDefault for transparent native bg)
+	Surface2      tcell.Color // button hover / keycap / subtle pill surface
+	SurfaceAccent tcell.Color // active tab / selected row / active button surface
+	ReferenceBG   tcell.Color // opaque reference background used strictly for contrast math
 
 	// Text hierarchy.
 	TextPrimary   tcell.Color
@@ -60,10 +64,11 @@ func DarkTheme() Theme {
 		Name:   "dark",
 		IsDark: true,
 
-		Surface0:      tcell.NewRGBColor(0x13, 0x16, 0x1C),
-		Surface1:      tcell.NewRGBColor(0x1A, 0x1E, 0x26),
+		Surface0:      tcell.ColorDefault,
+		Surface1:      tcell.ColorDefault,
 		Surface2:      tcell.NewRGBColor(0x22, 0x28, 0x34),
 		SurfaceAccent: tcell.NewRGBColor(0x23, 0x37, 0x54),
+		ReferenceBG:   tcell.NewRGBColor(0x13, 0x16, 0x1C),
 
 		TextPrimary:   tcell.NewRGBColor(0xE6, 0xED, 0xF3),
 		TextSecondary: tcell.NewRGBColor(0xB1, 0xBA, 0xC4),
@@ -102,10 +107,11 @@ func LightTheme() Theme {
 		Name:   "light",
 		IsDark: false,
 
-		Surface0:      tcell.NewRGBColor(0xF8, 0xF9, 0xFB),
-		Surface1:      tcell.NewRGBColor(0xEE, 0xF1, 0xF5),
+		Surface0:      tcell.ColorDefault,
+		Surface1:      tcell.ColorDefault,
 		Surface2:      tcell.NewRGBColor(0xE3, 0xE8, 0xEF),
 		SurfaceAccent: tcell.NewRGBColor(0xD6, 0xE7, 0xFF),
+		ReferenceBG:   tcell.NewRGBColor(0xF8, 0xF9, 0xFB),
 
 		TextPrimary:   tcell.NewRGBColor(0x1B, 0x20, 0x28),
 		TextSecondary: tcell.NewRGBColor(0x42, 0x4A, 0x53),
@@ -144,10 +150,11 @@ func HighContrastTheme() Theme {
 		Name:   "high-contrast",
 		IsDark: true,
 
-		Surface0:      tcell.NewRGBColor(0x00, 0x00, 0x00),
-		Surface1:      tcell.NewRGBColor(0x0A, 0x0C, 0x10),
+		Surface0:      tcell.ColorDefault,
+		Surface1:      tcell.ColorDefault,
 		Surface2:      tcell.NewRGBColor(0x16, 0x1B, 0x22),
 		SurfaceAccent: tcell.NewRGBColor(0x19, 0x3F, 0x9E),
+		ReferenceBG:   tcell.NewRGBColor(0x00, 0x00, 0x00),
 
 		TextPrimary:   tcell.NewRGBColor(0xFF, 0xFF, 0xFF),
 		TextSecondary: tcell.NewRGBColor(0xE6, 0xED, 0xF3),
@@ -207,6 +214,60 @@ func ResolveFromTerminal(name string, scheme tty.ColorScheme, colors tty.Default
 }
 
 // Style constructors on Theme.
+
+// IsTransparent reports whether the base canvas inherits the host terminal's
+// native background (tcell.ColorDefault).
+func (t Theme) IsTransparent() bool {
+	return t.Surface0 == tcell.ColorDefault
+}
+
+// EffectiveBG returns an opaque background swatch suitable for OKLab/WCAG
+// contrast math even when Surface0 is transparent (tcell.ColorDefault).
+func (t Theme) EffectiveBG() tcell.Color {
+	if t.Surface0.Valid() && t.Surface0 != tcell.ColorDefault {
+		return t.Surface0
+	}
+	if t.ReferenceBG.Valid() && t.ReferenceBG != tcell.ColorDefault {
+		return t.ReferenceBG
+	}
+	if t.IsDark {
+		return tcell.NewRGBColor(0x13, 0x16, 0x1C)
+	}
+	return tcell.NewRGBColor(0xF8, 0xF9, 0xFB)
+}
+
+// PopupBG returns the interior background used for floating dialogs, menus,
+// and toast cards: transparent in transparent mode so only borders and active
+// controls carry color, or Surface2 in opaque themes.
+func (t Theme) PopupBG() tcell.Color {
+	if t.IsTransparent() {
+		return t.Surface0
+	}
+	return t.Surface2
+}
+
+// RuleStyle returns a subtle 1-cell hairline separator style on Surface0.
+func (t Theme) RuleStyle() tcell.Style {
+	return tcell.StyleDefault.Foreground(t.BorderSubtle).Background(t.Surface0)
+}
+
+// ButtonStyle returns a quiet interactive button style: transparent at rest,
+// soft Surface2 tint on hover, and bold SurfaceAccent tint when active.
+func (t Theme) ButtonStyle(hovered, active bool) tcell.Style {
+	switch {
+	case active:
+		return tcell.StyleDefault.Foreground(t.Accent).Background(t.SurfaceAccent).Bold(true)
+	case hovered:
+		return tcell.StyleDefault.Foreground(t.TextPrimary).Background(t.Surface2)
+	default:
+		return tcell.StyleDefault.Foreground(t.TextSecondary).Background(t.Surface0)
+	}
+}
+
+// StatusChipStyle returns a transparent-background semantic status ink style.
+func (t Theme) StatusChipStyle(fg tcell.Color) tcell.Style {
+	return tcell.StyleDefault.Foreground(fg).Background(t.Surface0)
+}
 
 // BaseStyle returns primary text on the base canvas surface (Surface0).
 func (t Theme) BaseStyle() tcell.Style {

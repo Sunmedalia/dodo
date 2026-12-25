@@ -151,7 +151,7 @@ func (m *Modal) Render(
 	}
 
 	z := m.baseZ()
-	if m.DimBackdrop {
+	if m.DimBackdrop && !th.IsTransparent() {
 		scrimBG := color.MixOKLab(th.Surface0, tcell.NewRGBColor(0, 0, 0), 0.45)
 		scrimSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(scrimBG).Dim(true)
 		c.Fill(parent, ' ', scrimSt)
@@ -176,10 +176,11 @@ func (m *Modal) Render(
 		})
 	}
 
-	elevSt := th.ElevatedStyle()
-	borderSt := tcell.StyleDefault.Foreground(th.BorderFocused).Background(th.Surface2)
-	titleSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true)
-	subSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2)
+	bg := th.PopupBG()
+	elevSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	borderSt := tcell.StyleDefault.Foreground(th.BorderFocused).Background(bg)
+	titleSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+	subSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 
 	inner := c.DrawBox(boxRect, render.BoxOptions{
 		Border:        m.Border,
@@ -201,9 +202,9 @@ func (m *Modal) Render(
 	if len(m.FooterHints) > 0 && inner.H >= 3 {
 		divY := inner.Y + inner.H - 2
 		footY := inner.Y + inner.H - 1
-		divSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface2)
+		divSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg)
 		c.DrawHLine(inner.X, divY, inner.W, '─', divSt)
-		footSt := th.PanelStyle()
+		footSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 		c.Fill(layout.Rect{X: inner.X, Y: footY, W: inner.W, H: 1}, ' ', footSt)
 		if inner.W > 2 {
 			DrawKeyHints(c, inner.X+1, footY, inner.W-2, m.FooterHints, th)

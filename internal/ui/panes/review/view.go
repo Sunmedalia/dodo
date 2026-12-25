@@ -46,12 +46,17 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	curY := bounds.Y
 	remH := bounds.H
 
-	// Row 0: compact header toolbar.
-	m.renderHeader(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th)
+	// Row 0: compact header toolbar + subtle hairline when height permits.
+	m.renderHeader(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
 	curY++
 	remH--
 	if remH <= 0 {
 		return
+	}
+	if remH >= 4 {
+		canvas.DrawHLine(bounds.X, curY, bounds.W, '─', th.RuleStyle())
+		curY++
+		remH--
 	}
 
 	// Optional 1-row inline search bar.
@@ -83,7 +88,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		divX := bodyRect.X + queueW
 		diffRect := layout.Rect{X: divX + 1, Y: bodyRect.Y, W: bodyRect.W - queueW - 1, H: bodyRect.H}
 
-		m.renderFileQueue(canvas, queueRect, th)
+		m.renderFileQueue(canvas, queueRect, th, ctx)
 		canvas.DrawVLine(divX, bodyRect.Y, bodyRect.H, '│', th.DividerStyle(false))
 		m.renderDiffBody(canvas, diffRect, th)
 		return
@@ -92,7 +97,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderDiffBody(canvas, bodyRect, th)
 }
 
-func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	barSt := th.PanelStyle()
 	c.Fill(rect, ' ', barSt)
 
@@ -102,27 +107,22 @@ func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme)
 		return
 	}
 
-	// Right-aligned interactive control pills.
+	// Right-aligned quiet hoverable control buttons.
 	modeLabel := "UNIFIED"
-	modeTone := kit.ToneNeutral
+	modeActive := false
 	if m.diffView.Mode == kit.DiffModeSplit {
 		modeLabel = "SPLIT"
-		modeTone = kit.ToneAccent
+		modeActive = true
 	}
-	rightEdge = m.drawHeaderButton(c, rightEdge, leftX, rect.Y, modeLabel, modeTone, m.btnID("mode"), th)
+	rightEdge = m.drawHeaderButton(c, rightEdge, leftX, rect.Y, modeLabel, kit.ToneAccent, modeActive, m.btnID("mode"), th, ctx)
 
 	if len(m.files) > 0 && rightEdge-leftX >= 20 {
-		qLabel := "FILES"
-		qTone := kit.ToneNeutral
-		if m.isQueueVisible(rect.W) {
-			qTone = kit.ToneInfo
-		}
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, qLabel, qTone, m.btnID("queue"), th)
+		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "FILES", kit.ToneInfo, m.isQueueVisible(rect.W), m.btnID("queue"), th, ctx)
 	}
 	if _, ok := m.SelectedFile(); ok && rightEdge-leftX >= 42 {
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[e] Ctx", kit.ToneNeutral, m.btnID("expand"), th)
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[r] Rej", kit.ToneError, m.btnID("reject_file"), th)
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[a] Acc", kit.ToneSuccess, m.btnID("accept_file"), th)
+		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[e] Ctx", kit.ToneNeutral, false, m.btnID("expand"), th, ctx)
+		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[r] Rej", kit.ToneError, false, m.btnID("reject_file"), th, ctx)
+		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[a] Acc", kit.ToneSuccess, false, m.btnID("accept_file"), th, ctx)
 	}
 
 	avail := rightEdge - leftX - 1
@@ -149,7 +149,7 @@ func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme)
 	} else if statusLbl == "rejected" {
 		statusTone = kit.ToneError
 	}
-	used := kit.DrawBadge(c, leftX, rect.Y, avail, glyph+" "+statusLbl, statusTone, th)
+	used := kit.DrawStatusChip(c, leftX, rect.Y, avail, glyph, statusLbl, statusTone, th)
 	if used < avail {
 		used++
 	}
@@ -206,27 +206,31 @@ func (m *Model) drawHeaderButton(
 	rightEdge, minX, y int,
 	label string,
 	tone kit.BadgeTone,
+	active bool,
 	id string,
 	th theme.Theme,
+	ctx pane.Context,
 ) int {
-	w := kit.MeasureBadge(label)
+	w := kit.MeasureButton(label)
 	if w <= 0 || rightEdge-w < minX {
 		return rightEdge
 	}
 	x := rightEdge - w
-	drawn := kit.DrawBadge(c, x, y, w, label, tone, th)
-	if drawn > 0 {
-		m.hits.Add(render.HitTarget{
-			Rect: layout.Rect{X: x, Y: y, W: drawn, H: 1},
-			Kind: render.HitButton,
-			ID:   id,
-		})
-	}
+	btnRect := layout.Rect{X: x, Y: y, W: w, H: 1}
+	hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+	kit.DrawButton(c, m.hits, x, y, w, kit.ButtonSpec{
+		ID:      id,
+		Label:   label,
+		Tone:    tone,
+		Hovered: hovered,
+		Active:  active,
+	}, th)
 	return x
 }
 
 func (m *Model) renderSearchBar(c *render.Canvas, rect layout.Rect, th theme.Theme, focused bool) {
-	st := th.ElevatedStyle()
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', st)
 
 	x := rect.X + 1
@@ -285,7 +289,8 @@ func (m *Model) renderSearchBar(c *render.Canvas, rect layout.Rect, th theme.The
 }
 
 func (m *Model) renderBanner(c *render.Canvas, rect layout.Rect, th theme.Theme) {
-	st := th.ElevatedStyle()
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', st)
 
 	x := rect.X + 1
@@ -294,20 +299,21 @@ func (m *Model) renderBanner(c *render.Canvas, rect layout.Rect, th theme.Theme)
 		return
 	}
 
+	icon := "●"
 	badge := "INFO"
 	switch m.bannerTone {
 	case kit.ToneSuccess:
-		badge = "OK"
+		icon, badge = "✓", "OK"
 	case kit.ToneWarning:
-		badge = "STALE"
+		icon, badge = "⚠", "STALE"
 		if !m.bannerStale {
 			badge = "WARN"
 		}
 	case kit.ToneError:
-		badge = "ERR"
+		icon, badge = "✗", "ERR"
 	}
 
-	bw := kit.DrawBadge(c, x, rect.Y, endX-x, badge, m.bannerTone, th)
+	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, icon, badge, m.bannerTone, th)
 	x += bw + 1
 
 	// Right-aligned dismiss icon.
@@ -332,7 +338,7 @@ func (m *Model) renderBanner(c *render.Canvas, rect layout.Rect, th theme.Theme)
 	}
 }
 
-func (m *Model) renderFileQueue(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderFileQueue(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	panelSt := th.PanelStyle()
 	c.Fill(rect, ' ', panelSt)
 	if rect.H <= 0 || rect.W <= 0 {
@@ -344,7 +350,7 @@ func (m *Model) renderFileQueue(c *render.Canvas, rect layout.Rect, th theme.The
 	if rect.H >= 3 {
 		sub := fmt.Sprintf("Files (%d) · %d pending", len(m.files), m.pendingCount())
 		c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), sub, panelSt.Foreground(th.TextMuted).Bold(true))
-		c.DrawHLine(rect.X, rect.Y+1, rect.W, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1))
+		c.DrawHLine(rect.X, rect.Y+1, rect.W, '─', th.RuleStyle())
 		listRect = layout.Rect{X: rect.X, Y: rect.Y + 2, W: rect.W, H: rect.H - 2}
 	}
 
@@ -352,16 +358,21 @@ func (m *Model) renderFileQueue(c *render.Canvas, rect layout.Rect, th theme.The
 		if idx < 0 || idx >= len(m.files) {
 			return
 		}
-		m.renderFileQueueRow(rc, itemRect, m.files[idx], selected, th)
+		hovered := ctx.HasHover && itemRect.Contains(ctx.HoverX, ctx.HoverY)
+		m.renderFileQueueRow(rc, itemRect, m.files[idx], selected, hovered, th)
 	})
 }
 
-func (m *Model) renderFileQueueRow(c *render.Canvas, rect layout.Rect, f appport.ReviewFileSummary, selected bool, th theme.Theme) {
-	rowBG := th.Surface1
+func (m *Model) renderFileQueueRow(c *render.Canvas, rect layout.Rect, f appport.ReviewFileSummary, selected, hovered bool, th theme.Theme) {
+	rowBG := th.Surface0
 	rowSt := th.PanelStyle()
-	if selected {
+	switch {
+	case selected:
 		rowBG = th.SurfaceAccent
 		rowSt = th.SelectionStyle()
+	case hovered:
+		rowBG = th.Surface2
+		rowSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
 	}
 	c.Fill(rect, ' ', rowSt)
 

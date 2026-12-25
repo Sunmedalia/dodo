@@ -23,8 +23,12 @@ type Context struct {
 	Title       string
 	Focused     bool
 	Zoomed      bool
+	MultiPane   bool // true when rendered inside a multi-pane split with a shell pane header bar
 	Width       int
 	Height      int
+	HoverX      int
+	HoverY      int
+	HasHover    bool
 	Theme       theme.Theme
 	// CopyText copies text to the host clipboard (OSC 52 + OS clipboard) and
 	// surfaces a short toast notice via the workbench shell.

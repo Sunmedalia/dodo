@@ -107,6 +107,17 @@ func (m *WorkbenchModel) pruneClosedPanes() {
 	}
 }
 
+func (m *WorkbenchModel) isMultiPaneTab() bool {
+	if m.store.EffectiveZoomPaneUID() != "" {
+		return false
+	}
+	m.ensureSplitTreeFresh()
+	if m.splitView.Root == nil {
+		return false
+	}
+	return len(m.splitView.Root.LeafIDs()) > 1
+}
+
 func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused, zoomed bool, interactive bool) pane.Context {
 	if w <= 0 || h <= 0 {
 		if sz, ok := m.paneSizes[info.UID]; ok {
@@ -131,8 +142,12 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		Title:       info.Title,
 		Focused:     focused,
 		Zoomed:      zoomed,
+		MultiPane:   m.isMultiPaneTab(),
 		Width:       w,
 		Height:      h,
+		HoverX:      m.hoverX,
+		HoverY:      m.hoverY,
+		HasHover:    m.hasHover,
 		Theme:       m.theme,
 	}
 	if interactive {
@@ -288,6 +303,19 @@ func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
 	return nil
 }
 
+func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
+	topRuleY, botRuleY = -1, -1
+	if bounds.H >= 20 {
+		topRuleY = bounds.Y + 1
+		botRuleY = bounds.Y + bounds.H - 2
+		return layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: bounds.H - 4}, topRuleY, botRuleY
+	}
+	if bounds.H >= 3 {
+		return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 2}, -1, -1
+	}
+	return layout.Rect{}, -1, -1
+}
+
 // syncPaneGeometries recomputes inner pane rects/sizes from the current viewport
 // dimensions and BSP layout tree so visible panes (especially terminals) receive
 // exact inner dimensions immediately on resize, split, zoom, or sidebar toggle.
@@ -295,7 +323,10 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 	if m.width <= 0 || m.height < 3 {
 		return nil
 	}
-	bodyRect := layout.Rect{X: 0, Y: 1, W: m.width, H: m.height - 2}
+	bodyRect, _, _ := m.computeChromeBodyRect(layout.Rect{X: 0, Y: 0, W: m.width, H: m.height})
+	if bodyRect.W <= 0 || bodyRect.H <= 0 {
+		return nil
+	}
 	mainRect := bodyRect
 	if m.store.SidebarOpen && bodyRect.W >= 40 {
 		sw := m.store.SidebarWidth
@@ -324,15 +355,8 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 	}
 
 	var cmds []runtime.Cmd
-	updateInner := func(uid string, rect layout.Rect) {
-		if uid == "" || rect.W <= 0 || rect.H <= 0 {
-			return
-		}
-		inner := rect
-		if rect.W >= 4 && rect.H >= 3 {
-			inner = layout.Rect{X: rect.X + 1, Y: rect.Y + 1, W: rect.W - 2, H: rect.H - 2}
-		}
-		if inner.W <= 0 || inner.H <= 0 {
+	recordInner := func(uid string, inner layout.Rect) {
+		if uid == "" || inner.W <= 0 || inner.H <= 0 {
 			return
 		}
 		prev, had := m.paneSizes[uid]
@@ -348,6 +372,7 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 
 	if m.splitView.Root != nil && mainRect.W > 0 && mainRect.H > 0 {
 		res := m.splitView.Compute(mainRect)
+		multiPane := len(res.Leaves) > 1 && m.splitView.ZoomedPaneID == 0
 		ids := make([]int, 0, len(res.Leaves))
 		for id := range res.Leaves {
 			ids = append(ids, id)
@@ -358,7 +383,12 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 			if info == nil {
 				continue
 			}
-			updateInner(info.UID, res.Leaves[id])
+			rect := res.Leaves[id]
+			inner := rect
+			if multiPane && rect.H >= 2 {
+				inner = layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H - 1}
+			}
+			recordInner(info.UID, inner)
 		}
 	}
 
@@ -380,7 +410,11 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 			W: w,
 			H: h,
 		}, mainRect)
-		updateInner(f.PaneUID, boxRect)
+		inner := boxRect
+		if boxRect.W >= 4 && boxRect.H >= 3 {
+			inner = layout.Rect{X: boxRect.X + 1, Y: boxRect.Y + 1, W: boxRect.W - 2, H: boxRect.H - 2}
+		}
+		recordInner(f.PaneUID, inner)
 	}
 
 	return runtime.Batch(cmds...)

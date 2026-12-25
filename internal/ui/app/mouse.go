@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
@@ -14,25 +15,32 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+const doubleClickWindow = 400 * time.Millisecond
+
 func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	ev := msg.EventMouse
 	if ev == nil {
 		return nil
 	}
 
+	x, y := ev.Position()
+	m.hoverX = x
+	m.hoverY = y
+	m.hasHover = true
+
 	// 1. Clicking a floating toast dismisses it immediately.
 	if m.toasts.HandleMouse(ev, m.hits) {
 		return nil
 	}
 
-	// 2. Active modal overlays capture mouse events exclusively.
+	// 2. Active modal overlays or context menus capture mouse events exclusively.
 	if m.overlay != overlayNone {
 		return m.handleOverlayMouse(ev)
 	}
 
-	x, y := ev.Position()
 	btns := ev.Buttons()
 	primary := btns&tcell.ButtonPrimary != 0
+	secondary := btns&tcell.ButtonSecondary != 0
 	anyClick := btns&(tcell.ButtonPrimary|tcell.ButtonMiddle|tcell.ButtonSecondary) != 0
 
 	// 3. Continue active sidebar right-edge resize drag.
@@ -75,18 +83,30 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		}
 	}
 
-	// 6. Mouse wheel events route to the pane under the cursor.
+	// 6. Mouse wheel events: sidebar scrolls independently, otherwise route to pane under cursor.
 	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
+		if m.sidebarRect.W > 0 && m.sidebarRect.Contains(x, y) {
+			if btns&tcell.WheelUp != 0 {
+				m.scrollSidebar(-3)
+			} else if btns&tcell.WheelDown != 0 {
+				m.scrollSidebar(3)
+			}
+			return nil
+		}
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
 			return m.forwardToPaneUID(uid, msg)
 		}
 		return nil
 	}
 
-	// 7. Buttonless motion updates divider & sidebar-edge hover highlights and
-	// forwards hover motion to the pane under cursor when not on shell chrome.
+	// 7. Buttonless motion updates hover highlight across chrome, dividers, sidebar & panes.
 	if !anyClick {
 		target, ok := m.hits.Hit(x, y)
+		if ok {
+			m.hoverHitID = target.ID
+		} else {
+			m.hoverHitID = ""
+		}
 		m.hoverSidebarEdge = ok && target.Kind == render.HitSidebarEdge
 		m.splitView.HandleMouse(ev, m.hits)
 		if ok && m.isShellOwnedHit(target) {
@@ -98,14 +118,22 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return nil
 	}
 
-	// 8. Click dispatch: TopBar tabs & shell-owned chrome first, then panes.
+	// 8. Right-click contextual menus on TopBar tabs, Pane headers, Sidebar items, and TopBar split buttons.
+	target, ok := m.hits.Hit(x, y)
+	if secondary && ok {
+		if m.handleRightClick(target, x, y) {
+			return nil
+		}
+	}
+
+	// 9. TopBar tab selection, close, "+" new-tab, and double-click rename.
 	if primary && m.topBarRect.Contains(x, y) {
 		if tabRes := m.activeTabBar.HandleMouse(ev, m.hits); tabRes.Handled {
 			return m.handleTopBarTabClick(tabRes)
 		}
 	}
 
-	target, ok := m.hits.Hit(x, y)
+	// 10. Shell-owned primary clicks (sidebar edge, chrome pills, pane header buttons, dividers).
 	if ok && primary && m.isShellOwnedHit(target) {
 		switch target.Kind {
 		case render.HitSidebarEdge:
@@ -113,9 +141,9 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			m.hoverSidebarEdge = true
 			return nil
 		case render.HitStatusPill:
-			return m.handleStatusPillClick(target.ID)
+			return m.handleStatusPillClick(target.ID, x, y)
 		case render.HitButton:
-			return m.handleButtonClick(target.ID)
+			return m.handleButtonClick(target)
 		case render.HitSidebarItem:
 			return m.handleSidebarClick(target)
 		case render.HitDivider:
@@ -135,9 +163,9 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		}
 	}
 
-	// Route any pane click (including clicks on pane-internal buttons, list rows,
-	// composer inputs, diff controls, or terminal cells) to the owning pane.
+	// 11. Route any pane click (including child widgets & right/middle clicks in terminal) to the owning pane.
 	if uid := m.paneUIDAtPoint(x, y); uid != "" {
+		m.sidebarFocused = false
 		m.mouseCapturePaneUID = uid
 		var cmds []runtime.Cmd
 		if cmd := m.focusPaneByUID(uid); cmd != nil {
@@ -152,6 +180,46 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	return nil
 }
 
+func (m *WorkbenchModel) isDoubleClick(id string) bool {
+	now := m.now()
+	isDouble := id != "" && id == m.lastClickID && now.Sub(m.lastClickAt) <= doubleClickWindow
+	if isDouble {
+		m.lastClickID = ""
+		m.lastClickAt = time.Time{}
+		return true
+	}
+	m.lastClickID = id
+	m.lastClickAt = now
+	return false
+}
+
+func (m *WorkbenchModel) handleRightClick(target render.HitTarget, x, y int) bool {
+	switch {
+	case target.Kind == render.HitTab && strings.HasPrefix(target.ID, "tab:"):
+		if ws := m.store.ActiveWorkspace(); ws != nil && target.Index >= 0 && target.Index < len(ws.Tabs) {
+			m.openTabContextMenu(ws, ws.Tabs[target.Index], x, y+1)
+			return true
+		}
+	case strings.HasPrefix(target.ID, "pane:header:"):
+		uid := strings.TrimPrefix(target.ID, "pane:header:")
+		if info := m.lookupPaneInfo(uid); info != nil {
+			m.openPaneContextMenu(*info, x, y+1)
+			return true
+		}
+	case target.Kind == render.HitSidebarItem:
+		if row, ok := target.Data.(sidebarRow); ok {
+			m.openSidebarContextMenu(row, x, y)
+			return true
+		}
+	case target.ID == "topbar:split_right" || target.ID == "topbar:split_down":
+		if fp := m.store.FocusedPane(); fp != nil {
+			m.openPaneContextMenu(*fp, x, y+1)
+			return true
+		}
+	}
+	return false
+}
+
 func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 	switch target.Kind {
 	case render.HitSidebarEdge, render.HitDivider:
@@ -159,12 +227,16 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 	case render.HitTab:
 		return strings.HasPrefix(target.ID, "topbar:") || strings.HasPrefix(target.ID, "tab:")
 	case render.HitStatusPill:
-		return target.ID == "topbar:workspace" || target.ID == "topbar:theme" ||
-			target.ID == "status:palette" || target.ID == "status:help"
+		return strings.HasPrefix(target.ID, "topbar:") || strings.HasPrefix(target.ID, "status:")
 	case render.HitButton:
 		return target.ID == "popup:close" ||
+			strings.HasPrefix(target.ID, "topbar:") ||
+			strings.HasPrefix(target.ID, "sidebar:") ||
 			strings.HasPrefix(target.ID, "pane:zoom:") ||
-			strings.HasPrefix(target.ID, "pane:close:")
+			strings.HasPrefix(target.ID, "pane:close:") ||
+			strings.HasPrefix(target.ID, "pane:split_v:") ||
+			strings.HasPrefix(target.ID, "pane:split_h:") ||
+			strings.HasPrefix(target.ID, "pane:header:")
 	case render.HitSidebarItem:
 		if _, isShellRow := target.Data.(sidebarRow); isShellRow {
 			return true
@@ -176,6 +248,10 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 }
 
 func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult) runtime.Cmd {
+	if res.NewTab {
+		m.openNewTabPicker()
+		return nil
+	}
 	ws := m.store.ActiveWorkspace()
 	if ws == nil || res.Index < 0 || res.Index >= len(ws.Tabs) {
 		return nil
@@ -193,33 +269,89 @@ func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult) runtime.Cm
 		}
 		return store.CloseTabCmd(m.opts.Client, wsRef, tabRef, false)
 	}
+	activeTab := m.store.ActiveTab()
+	if activeTab != nil && activeTab.ID == tab.ID && m.isDoubleClick(res.ID) {
+		m.openPrompt(promptRenameTab)
+		return nil
+	}
+	m.isDoubleClick(res.ID)
 	return m.switchToTab(ws, tab)
 }
 
-func (m *WorkbenchModel) handleStatusPillClick(id string) runtime.Cmd {
+func (m *WorkbenchModel) handleStatusPillClick(id string, x, y int) runtime.Cmd {
 	switch id {
-	case "topbar:workspace":
-		m.openWorkspaceSwitcher()
-	case "topbar:theme":
-		return m.cycleTheme()
+	case "status:menu":
+		m.openMainMenu(x, y)
 	case "status:palette":
 		m.openCommandPalette()
 	case "status:help":
 		m.openHelpModal()
+	case "status:reviews":
+		return m.focusOrSplitKind("diff")
+	case "status:approvals", "status:running":
+		return m.focusOrSplitKind("agent")
+	case "status:branch":
+		m.openWorkspaceSwitcher()
+	case "topbar:workspace":
+		m.openWorkspaceSwitcher()
+	case "topbar:theme":
+		return m.cycleTheme()
 	}
 	return nil
 }
 
-func (m *WorkbenchModel) handleButtonClick(id string) runtime.Cmd {
+func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd {
+	id := target.ID
 	switch {
 	case id == "popup:close":
 		return m.closePopup()
+	case id == "topbar:sidebar":
+		m.store.ToggleSidebar()
+		if !m.store.SidebarOpen {
+			m.sidebarFocused = false
+		}
+		return m.syncPaneGeometries(false)
+	case id == "topbar:workspace":
+		m.openWorkspaceSwitcher()
+	case id == "topbar:theme":
+		return m.cycleTheme()
+	case id == "topbar:tab:new":
+		m.openNewTabPicker()
+	case id == "topbar:split_right":
+		return m.splitFocused("right", "terminal")
+	case id == "topbar:split_down":
+		return m.splitFocused("down", "terminal")
+	case id == "sidebar:mode:spaces":
+		m.sidebarMode = sidebarModeSpaces
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+	case id == "sidebar:mode:agents":
+		m.sidebarMode = sidebarModeAgents
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
+		m.openPrompt(promptNewWorkspace)
+	case strings.HasPrefix(id, "sidebar:toggle:"):
+		m.toggleWorkspaceExpanded(target.Index)
+	case strings.HasPrefix(id, "pane:split_v:"):
+		uid := strings.TrimPrefix(id, "pane:split_v:")
+		return m.splitPaneUID(uid, "right", "terminal")
+	case strings.HasPrefix(id, "pane:split_h:"):
+		uid := strings.TrimPrefix(id, "pane:split_h:")
+		return m.splitPaneUID(uid, "down", "terminal")
 	case strings.HasPrefix(id, "pane:zoom:"):
 		uid := strings.TrimPrefix(id, "pane:zoom:")
 		return m.toggleZoomPane(uid)
 	case strings.HasPrefix(id, "pane:close:"):
 		uid := strings.TrimPrefix(id, "pane:close:")
 		return store.ClosePaneCmd(m.opts.Client, uid)
+	case strings.HasPrefix(id, "pane:header:"):
+		uid := strings.TrimPrefix(id, "pane:header:")
+		m.sidebarFocused = false
+		if m.isDoubleClick(id) {
+			return m.toggleZoomPane(uid)
+		}
+		return m.focusPaneByUID(uid)
 	}
 	return nil
 }

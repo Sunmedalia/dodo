@@ -48,10 +48,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.leftRect = bounds
 		m.rightRect = bounds
 		if m.narrowPreview {
-			m.renderPreviewColumn(canvas, bounds, th, true)
+			m.renderPreviewColumn(canvas, bounds, th, ctx, true)
 			return
 		}
-		m.renderLeftColumn(canvas, bounds, th, ctx.Focused)
+		m.renderLeftColumn(canvas, bounds, th, ctx)
 		return
 	}
 
@@ -63,12 +63,12 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	divX := bounds.X + leftW
 	m.rightRect = layout.Rect{X: divX + 1, Y: bounds.Y, W: bounds.W - leftW - 1, H: bounds.H}
 
-	m.renderLeftColumn(canvas, m.leftRect, th, ctx.Focused)
+	m.renderLeftColumn(canvas, m.leftRect, th, ctx)
 	canvas.DrawVLine(divX, bounds.Y, bounds.H, '│', th.DividerStyle(false))
-	m.renderPreviewColumn(canvas, m.rightRect, th, false)
+	m.renderPreviewColumn(canvas, m.rightRect, th, ctx, false)
 }
 
-func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Theme, focused bool) {
+func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	panelSt := th.PanelStyle()
 	c.Fill(rect, ' ', panelSt)
 	if rect.W <= 0 || rect.H <= 0 {
@@ -79,7 +79,7 @@ func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Th
 	remH := rect.H
 
 	// Row 0: left column header with quick Filter / Search buttons.
-	m.renderLeftHeader(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th)
+	m.renderLeftHeader(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, ctx)
 	curY++
 	remH--
 	if remH <= 0 {
@@ -88,27 +88,27 @@ func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Th
 
 	// Optional inline Filter or Ripgrep Search input row.
 	if (m.inputMode != inputNone || m.filterQuery != "" || m.showingSearch) && remH >= 2 {
-		m.renderInputBar(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, focused)
+		m.renderInputBar(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, ctx.Focused)
 		curY++
 		remH--
 	}
 
 	// Subtle divider below header/input.
 	if remH >= 2 {
-		c.DrawHLine(rect.X, curY, rect.W, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1))
+		c.DrawHLine(rect.X, curY, rect.W, '─', th.RuleStyle())
 		curY++
 		remH--
 	}
 
 	listRect := layout.Rect{X: rect.X, Y: curY, W: rect.W, H: remH}
 	if m.showingSearch {
-		m.renderSearchResults(c, listRect, th)
+		m.renderSearchResults(c, listRect, th, ctx)
 		return
 	}
-	m.renderTreeList(c, listRect, th)
+	m.renderTreeList(c, listRect, th, ctx)
 }
 
-func (m *Model) renderLeftHeader(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderLeftHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	barSt := th.PanelStyle()
 	c.Fill(rect, ' ', barSt)
 
@@ -118,17 +118,11 @@ func (m *Model) renderLeftHeader(c *render.Canvas, rect layout.Rect, th theme.Th
 		return
 	}
 
-	searchTone := kit.ToneNeutral
-	if m.showingSearch || m.inputMode == inputSearch {
-		searchTone = kit.ToneAccent
-	}
-	rightEdge = m.drawButton(c, rightEdge, leftX, rect.Y, "Grep", searchTone, m.btnID("search"), th)
+	searchActive := m.showingSearch || m.inputMode == inputSearch
+	rightEdge = m.drawButton(c, rightEdge, leftX, rect.Y, "Grep", kit.ToneAccent, searchActive, m.btnID("search"), th, ctx)
 
-	filterTone := kit.ToneNeutral
-	if m.filterQuery != "" || m.inputMode == inputFilter {
-		filterTone = kit.ToneInfo
-	}
-	rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, "Filter", filterTone, m.btnID("filter"), th)
+	filterActive := m.filterQuery != "" || m.inputMode == inputFilter
+	rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, "Filter", kit.ToneInfo, filterActive, m.btnID("filter"), th, ctx)
 
 	title := fmt.Sprintf("Files (%d)", len(m.tree.Entries))
 	if m.showingSearch {
@@ -146,7 +140,8 @@ func (m *Model) renderLeftHeader(c *render.Canvas, rect layout.Rect, th theme.Th
 }
 
 func (m *Model) renderInputBar(c *render.Canvas, rect layout.Rect, th theme.Theme, focused bool) {
-	st := th.ElevatedStyle()
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', st)
 
 	x := rect.X + 1
@@ -182,7 +177,7 @@ func (m *Model) renderInputBar(c *render.Canvas, rect layout.Rect, th theme.Them
 		}
 	}
 
-	bw := kit.DrawBadge(c, x, rect.Y, endX-x, badge, tone, th)
+	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, "/", badge, tone, th)
 	x += bw + 1
 
 	if m.showingSearch && !editing && endX-x > 3 {
@@ -213,7 +208,7 @@ func (m *Model) renderInputBar(c *render.Canvas, rect layout.Rect, th theme.Them
 	}
 }
 
-func (m *Model) renderTreeList(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderTreeList(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -232,16 +227,21 @@ func (m *Model) renderTreeList(c *render.Canvas, rect layout.Rect, th theme.Them
 		if idx < 0 || idx >= len(m.tree.Entries) {
 			return
 		}
-		m.renderTreeRow(rc, itemRect, m.tree.Entries[idx], selected, th)
+		hovered := ctx.HasHover && itemRect.Contains(ctx.HoverX, ctx.HoverY)
+		m.renderTreeRow(rc, itemRect, m.tree.Entries[idx], selected, hovered, th)
 	})
 }
 
-func (m *Model) renderTreeRow(c *render.Canvas, rect layout.Rect, ent appport.FilesTreeEntry, selected bool, th theme.Theme) {
-	rowBG := th.Surface1
+func (m *Model) renderTreeRow(c *render.Canvas, rect layout.Rect, ent appport.FilesTreeEntry, selected, hovered bool, th theme.Theme) {
+	rowBG := th.Surface0
 	rowSt := th.PanelStyle()
-	if selected {
+	switch {
+	case selected:
 		rowBG = th.SurfaceAccent
 		rowSt = th.SelectionStyle()
+	case hovered:
+		rowBG = th.Surface2
+		rowSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
 	}
 	c.Fill(rect, ' ', rowSt)
 
@@ -279,7 +279,7 @@ func (m *Model) renderTreeRow(c *render.Canvas, rect layout.Rect, ent appport.Fi
 	c.DrawTextEllipsis(x, rect.Y, endX-x, entryLabel(ent), nameSt)
 }
 
-func (m *Model) renderSearchResults(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderSearchResults(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -292,16 +292,21 @@ func (m *Model) renderSearchResults(c *render.Canvas, rect layout.Rect, th theme
 		if idx < 0 || idx >= len(m.searchResult.Hits) {
 			return
 		}
-		m.renderSearchHitRow(rc, itemRect, m.searchResult.Hits[idx], selected, th)
+		hovered := ctx.HasHover && itemRect.Contains(ctx.HoverX, ctx.HoverY)
+		m.renderSearchHitRow(rc, itemRect, m.searchResult.Hits[idx], selected, hovered, th)
 	})
 }
 
-func (m *Model) renderSearchHitRow(c *render.Canvas, rect layout.Rect, h appport.FileSearchHit, selected bool, th theme.Theme) {
-	rowBG := th.Surface1
+func (m *Model) renderSearchHitRow(c *render.Canvas, rect layout.Rect, h appport.FileSearchHit, selected, hovered bool, th theme.Theme) {
+	rowBG := th.Surface0
 	rowSt := th.PanelStyle()
-	if selected {
+	switch {
+	case selected:
 		rowBG = th.SurfaceAccent
 		rowSt = th.SelectionStyle()
+	case hovered:
+		rowBG = th.Surface2
+		rowSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
 	}
 	c.Fill(rect, ' ', rowSt)
 
@@ -339,7 +344,7 @@ func (m *Model) renderSearchHitRow(c *render.Canvas, rect layout.Rect, h appport
 	}
 }
 
-func (m *Model) renderPreviewColumn(c *render.Canvas, rect layout.Rect, th theme.Theme, narrow bool) {
+func (m *Model) renderPreviewColumn(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context, narrow bool) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -349,11 +354,17 @@ func (m *Model) renderPreviewColumn(c *render.Canvas, rect layout.Rect, th theme
 	remH := rect.H
 
 	// Row 0: preview metadata & action bar.
-	m.renderPreviewHeader(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, narrow)
+	m.renderPreviewHeader(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th, ctx, narrow)
 	curY++
 	remH--
 	if remH <= 0 {
 		return
+	}
+
+	if remH >= 3 {
+		c.DrawHLine(rect.X, curY, rect.W, '─', th.RuleStyle())
+		curY++
+		remH--
 	}
 
 	// Optional large/truncated file notice banner.
@@ -386,7 +397,7 @@ func (m *Model) renderPreviewColumn(c *render.Canvas, rect layout.Rect, th theme
 	}
 }
 
-func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, narrow bool) {
+func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context, narrow bool) {
 	barSt := th.PanelStyle()
 	c.Fill(rect, ' ', barSt)
 
@@ -397,27 +408,30 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 	}
 
 	if narrow {
-		bw := kit.DrawBadge(c, leftX, rect.Y, rightEdge-leftX, "← Tree", kit.ToneNeutral, th)
-		if bw > 0 {
-			m.hits.Add(render.HitTarget{
-				Rect: layout.Rect{X: leftX, Y: rect.Y, W: bw, H: 1},
-				Kind: render.HitButton,
-				ID:   m.btnID("back"),
-			})
-			leftX += bw + 1
+		bw := min(kit.MeasureButton("← Tree"), rightEdge-leftX)
+		btnRect := layout.Rect{X: leftX, Y: rect.Y, W: bw, H: 1}
+		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+		drawn := kit.DrawButton(c, m.hits, leftX, rect.Y, rightEdge-leftX, kit.ButtonSpec{
+			ID:      m.btnID("back"),
+			Label:   "← Tree",
+			Tone:    kit.ToneNeutral,
+			Hovered: hovered,
+		}, th)
+		if drawn > 0 {
+			leftX += drawn + 1
 		}
 	}
 
-	// Right-aligned Copy Path button & badges.
+	// Right-aligned Copy Path button & quiet metadata chips.
 	if m.previewLoaded {
-		rightEdge = m.drawButton(c, rightEdge, leftX, rect.Y, "y:Copy", kit.ToneNeutral, m.btnID("copy"), th)
+		rightEdge = m.drawButton(c, rightEdge, leftX, rect.Y, "y:Copy", kit.ToneNeutral, false, m.btnID("copy"), th, ctx)
 		if m.preview.Binary {
-			rightEdge = m.drawStaticBadge(c, rightEdge-1, leftX, rect.Y, "BINARY", kit.ToneWarning, th)
+			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "BINARY", kit.ToneWarning, th)
 		} else if m.preview.Truncated {
-			rightEdge = m.drawStaticBadge(c, rightEdge-1, leftX, rect.Y, "TRUNCATED", kit.ToneWarning, th)
+			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "TRUNCATED", kit.ToneWarning, th)
 		}
 		if m.preview.Language != "" {
-			rightEdge = m.drawStaticBadge(c, rightEdge-1, leftX, rect.Y, m.preview.Language, kit.ToneInfo, th)
+			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, m.preview.Language, kit.ToneInfo, th)
 		}
 	}
 
@@ -441,18 +455,26 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 	if !narrow && m.focus == focusPreview {
 		titleSt = titleSt.Foreground(th.Accent)
 	}
-	c.DrawTextEllipsis(leftX, rect.Y, avail, label, titleSt)
+	drawnW := c.DrawTextEllipsis(leftX, rect.Y, avail, label, titleSt)
+	if drawnW > 0 {
+		m.hits.Add(render.HitTarget{
+			Rect: layout.Rect{X: leftX, Y: rect.Y, W: drawnW, H: 1},
+			Kind: render.HitButton,
+			ID:   m.btnID("copy"),
+		})
+	}
 }
 
 func (m *Model) renderTruncatedNotice(c *render.Canvas, rect layout.Rect, th theme.Theme) {
-	st := th.ElevatedStyle()
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', st)
 	x := rect.X + 1
 	endX := rect.X + rect.W - 1
 	if endX <= x {
 		return
 	}
-	bw := kit.DrawBadge(c, x, rect.Y, endX-x, "LARGE FILE", kit.ToneWarning, th)
+	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, "⚠", "LARGE FILE", kit.ToneWarning, th)
 	x += bw + 1
 	if x < endX {
 		msg := fmt.Sprintf("Preview truncated (%d of %d lines · %s)", len(m.preview.Lines), m.preview.TotalLines, formatBytes(m.preview.Size))
@@ -461,26 +483,23 @@ func (m *Model) renderTruncatedNotice(c *render.Canvas, rect layout.Rect, th the
 }
 
 func (m *Model) renderNoticeRow(c *render.Canvas, rect layout.Rect, th theme.Theme) {
-	st := th.ElevatedStyle()
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	c.Fill(rect, ' ', st)
 	x := rect.X + 1
 	endX := rect.X + rect.W - 1
 	if endX <= x {
 		return
 	}
-	lbl := "INFO"
+	icon := "●"
 	if m.noticeTone == kit.ToneSuccess {
-		lbl = "OK"
+		icon = "✓"
 	} else if m.noticeTone == kit.ToneWarning {
-		lbl = "WARN"
+		icon = "⚠"
 	} else if m.noticeTone == kit.ToneError {
-		lbl = "ERR"
+		icon = "✗"
 	}
-	bw := kit.DrawBadge(c, x, rect.Y, endX-x, lbl, m.noticeTone, th)
-	x += bw + 1
-	if x < endX {
-		c.DrawTextEllipsis(x, rect.Y, endX-x, m.noticeText, st)
-	}
+	kit.DrawStatusChip(c, x, rect.Y, endX-x, icon, m.noticeText, m.noticeTone, th)
 }
 
 func (m *Model) renderCenteredPreviewNotice(c *render.Canvas, rect layout.Rect, th theme.Theme, title, subtitle string, titleSt tcell.Style) {
@@ -503,30 +522,32 @@ func (m *Model) renderCenteredPreviewNotice(c *render.Canvas, rect layout.Rect, 
 	}
 }
 
-func (m *Model) drawButton(c *render.Canvas, rightEdge, minX, y int, label string, tone kit.BadgeTone, id string, th theme.Theme) int {
-	w := kit.MeasureBadge(label)
+func (m *Model) drawButton(c *render.Canvas, rightEdge, minX, y int, label string, tone kit.BadgeTone, active bool, id string, th theme.Theme, ctx pane.Context) int {
+	w := kit.MeasureButton(label)
 	if w <= 0 || rightEdge-w < minX {
 		return rightEdge
 	}
 	x := rightEdge - w
-	drawn := kit.DrawBadge(c, x, y, w, label, tone, th)
-	if drawn > 0 {
-		m.hits.Add(render.HitTarget{
-			Rect: layout.Rect{X: x, Y: y, W: drawn, H: 1},
-			Kind: render.HitButton,
-			ID:   id,
-		})
-	}
+	btnRect := layout.Rect{X: x, Y: y, W: w, H: 1}
+	hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+	kit.DrawButton(c, m.hits, x, y, w, kit.ButtonSpec{
+		ID:      id,
+		Label:   label,
+		Tone:    tone,
+		Hovered: hovered,
+		Active:  active,
+	}, th)
 	return x
 }
 
-func (m *Model) drawStaticBadge(c *render.Canvas, rightEdge, minX, y int, label string, tone kit.BadgeTone, th theme.Theme) int {
-	w := kit.MeasureBadge(label)
+func (m *Model) drawStaticChip(c *render.Canvas, rightEdge, minX, y int, label string, tone kit.BadgeTone, th theme.Theme) int {
+	tag := "[" + label + "]"
+	w := render.MeasureWidth(tag)
 	if w <= 0 || rightEdge-w < minX {
 		return rightEdge
 	}
 	x := rightEdge - w
-	kit.DrawBadge(c, x, y, w, label, tone, th)
+	c.DrawText(x, y, w, tag, th.StatusChipStyle(kit.ToneColor(tone, th)))
 	return x
 }
 

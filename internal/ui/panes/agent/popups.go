@@ -170,32 +170,34 @@ func (m *Model) renderAtPopup(c *render.Canvas, hits *render.HitMap, bounds layo
 		H: boxH,
 	}
 
+	bg := th.PopupBG()
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	inner := c.DrawBox(boxRect, render.BoxOptions{
 		Border:        render.BorderRounded,
 		Focused:       true,
-		BorderStyle:   tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2),
-		FocusedStyle:  tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2),
+		BorderStyle:   tcell.StyleDefault.Foreground(th.Accent).Background(bg),
+		FocusedStyle:  tcell.StyleDefault.Foreground(th.Accent).Background(bg),
 		Fill:          true,
-		FillStyle:     th.ElevatedStyle(),
+		FillStyle:     fillSt,
 		Title:         "@ Attach File",
-		TitleStyle:    tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true),
+		TitleStyle:    tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true),
 		Subtitle:      "Tab/↵ attach",
-		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2),
+		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(bg),
 	})
 	if inner.W <= 0 || inner.H <= 0 {
 		return
 	}
 
 	if m.atPopup.loading {
-		c.DrawTextEllipsis(inner.X, inner.Y, inner.W, "Loading workspace files…", tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
+		c.DrawTextEllipsis(inner.X, inner.Y, inner.W, "Loading workspace files…", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		return
 	}
 	if m.atPopup.errText != "" {
-		c.DrawTextEllipsis(inner.X, inner.Y, inner.W, "Error: "+m.atPopup.errText, tcell.StyleDefault.Foreground(th.Error).Background(th.Surface2))
+		c.DrawTextEllipsis(inner.X, inner.Y, inner.W, "Error: "+m.atPopup.errText, tcell.StyleDefault.Foreground(th.Error).Background(bg))
 		return
 	}
 	if len(m.atPopup.entries) == 0 {
-		c.DrawTextEllipsis(inner.X, inner.Y, inner.W, "No matching files", tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
+		c.DrawTextEllipsis(inner.X, inner.Y, inner.W, "No matching files", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		return
 	}
 
@@ -208,7 +210,7 @@ func (m *Model) renderAtPopup(c *render.Canvas, hits *render.HitMap, bounds layo
 		entry := m.atPopup.entries[idx]
 		sel := idx == m.atPopup.selected
 		rowRect := layout.Rect{X: inner.X, Y: inner.Y + row, W: inner.W, H: 1}
-		st := th.ElevatedStyle()
+		st := fillSt
 		if sel {
 			st = th.SelectionStyle()
 		}
@@ -347,17 +349,19 @@ func (m *Model) renderSlashPopup(c *render.Canvas, hits *render.HitMap, bounds l
 		W: boxW,
 		H: boxH,
 	}
+	bg := th.PopupBG()
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	inner := c.DrawBox(boxRect, render.BoxOptions{
 		Border:        render.BorderRounded,
 		Focused:       true,
-		BorderStyle:   tcell.StyleDefault.Foreground(th.BorderFocused).Background(th.Surface2),
-		FocusedStyle:  tcell.StyleDefault.Foreground(th.BorderFocused).Background(th.Surface2),
+		BorderStyle:   tcell.StyleDefault.Foreground(th.BorderFocused).Background(bg),
+		FocusedStyle:  tcell.StyleDefault.Foreground(th.BorderFocused).Background(bg),
 		Fill:          true,
-		FillStyle:     th.ElevatedStyle(),
+		FillStyle:     fillSt,
 		Title:         "/ Commands",
-		TitleStyle:    tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true),
+		TitleStyle:    tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true),
 		Subtitle:      "Tab complete",
-		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2),
+		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(bg),
 	})
 	if inner.W <= 0 || inner.H <= 0 {
 		return
@@ -372,8 +376,8 @@ func (m *Model) renderSlashPopup(c *render.Canvas, hits *render.HitMap, bounds l
 		spec := m.slashPopup.items[idx]
 		sel := idx == m.slashPopup.selected
 		rowRect := layout.Rect{X: inner.X, Y: inner.Y + row, W: inner.W, H: 1}
-		st := th.ElevatedStyle()
-		descSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2)
+		st := fillSt
+		descSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 		if sel {
 			st = th.SelectionStyle()
 			descSt = tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.SurfaceAccent)

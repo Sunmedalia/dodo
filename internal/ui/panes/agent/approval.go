@@ -58,13 +58,15 @@ func (m *Model) permissionCardHeight(paneW, maxH int) int {
 	return h
 }
 
-func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect layout.Rect, th theme.Theme) {
+func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	if len(m.permissions) == 0 || rect.W < 12 || rect.H < 4 {
 		return
 	}
 	perm := m.permissions[0]
 	riskLabel, riskTone := permissionRiskTone(perm.Risk)
 	borderColor := kit.ToneColor(riskTone, th)
+	bg := th.PopupBG()
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 
 	subtitle := perm.ToolName
 	if len(m.permissions) > 1 {
@@ -77,14 +79,14 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 	inner := c.DrawBox(rect, render.BoxOptions{
 		Border:        render.BorderRounded,
 		Focused:       true,
-		BorderStyle:   tcell.StyleDefault.Foreground(borderColor).Background(th.Surface2),
-		FocusedStyle:  tcell.StyleDefault.Foreground(borderColor).Background(th.Surface2),
+		BorderStyle:   tcell.StyleDefault.Foreground(borderColor).Background(bg),
+		FocusedStyle:  tcell.StyleDefault.Foreground(borderColor).Background(bg),
 		Fill:          true,
-		FillStyle:     th.ElevatedStyle(),
+		FillStyle:     fillSt,
 		Title:         "⚠ Permission Required",
-		TitleStyle:    tcell.StyleDefault.Foreground(borderColor).Background(th.Surface2).Bold(true),
+		TitleStyle:    tcell.StyleDefault.Foreground(borderColor).Background(bg).Bold(true),
 		Subtitle:      subtitle,
-		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2),
+		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(bg),
 	})
 	if inner.W <= 0 || inner.H <= 0 {
 		return
@@ -94,25 +96,23 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 	x := inner.X
 	endX := inner.X + inner.W
 	if perm.ToolName != "" && x < endX {
-		w := kit.DrawBadge(c, x, y, endX-x, perm.ToolName, kit.ToneAccent, th)
-		x += w + 1
+		x += kit.DrawStatusChip(c, x, y, endX-x, "◆", perm.ToolName, kit.ToneAccent, th) + 1
 	}
 	if x < endX {
-		w := kit.DrawBadge(c, x, y, endX-x, riskLabel, riskTone, th)
-		x += w + 1
+		x += kit.DrawStatusChip(c, x, y, endX-x, "•", riskLabel, riskTone, th) + 1
 	}
 	if x < endX {
 		title := perm.Title
 		if title == "" {
 			title = "Approve tool execution"
 		}
-		c.DrawTextEllipsis(x, y, endX-x, title, th.ElevatedStyle().Bold(true))
+		c.DrawTextEllipsis(x, y, endX-x, title, fillSt.Bold(true))
 	}
 	y++
 
 	btnY := inner.Y + inner.H - 1
 	if strings.TrimSpace(perm.Detail) != "" && y < btnY {
-		detailSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.Surface2)
+		detailSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
 		for _, ln := range render.WrapText(strings.TrimSpace(perm.Detail), inner.W) {
 			if y >= btnY {
 				break
@@ -123,7 +123,7 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 	}
 
 	if m.resolvingPermID == perm.ID {
-		kit.DrawBadge(c, inner.X, btnY, inner.W, "Resolving…", kit.ToneInfo, th)
+		kit.DrawStatusChip(c, inner.X, btnY, inner.W, "◐", "Resolving…", kit.ToneInfo, th)
 		return
 	}
 
@@ -133,15 +133,16 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 		decision string
 		tone     kit.BadgeTone
 		enabled  bool
+		primary  bool
 	}{
-		{"[1/a] Allow Once", "allow_once", kit.ToneSuccess, true},
-		{"[2/A] Always Allow", "allow_always", kit.ToneInfo, allowAlways},
-		{"[3/r] Reject", "reject", kit.ToneError, true},
-		{"[4/c] Cancel", "cancel", kit.ToneNeutral, true},
+		{"[1/a] Allow Once", "allow_once", kit.ToneSuccess, true, true},
+		{"[2/A] Always Allow", "allow_always", kit.ToneInfo, allowAlways, false},
+		{"[3/r] Reject", "reject", kit.ToneError, true, false},
+		{"[4/c] Cancel", "cancel", kit.ToneNeutral, true, false},
 	}
 
 	bx := inner.X
-	for i, btn := range buttons {
+	for _, btn := range buttons {
 		if bx >= endX {
 			break
 		}
@@ -149,17 +150,18 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 		if !btn.enabled {
 			tone = kit.ToneNeutral
 		}
-		w := kit.DrawBadge(c, bx, btnY, endX-bx, btn.label, tone, th)
-		if hits != nil && w > 0 {
-			hits.Add(render.HitTarget{
-				Rect:   layout.Rect{X: bx, Y: btnY, W: w, H: 1},
-				Kind:   render.HitButton,
-				ID:     "agent:perm:" + btn.decision,
-				Index:  i,
-				Data:   approvalButtonHit{permissionID: perm.ID, decision: btn.decision},
-				ZIndex: 30,
-			})
-		}
+		bw := min(kit.MeasureButton(btn.label), endX-bx)
+		btnRect := layout.Rect{X: bx, Y: btnY, W: bw, H: 1}
+		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
+		w := kit.DrawButton(c, hits, bx, btnY, endX-bx, kit.ButtonSpec{
+			ID:      "agent:perm:" + btn.decision,
+			Label:   btn.label,
+			Tone:    tone,
+			Hovered: hovered,
+			Primary: btn.primary,
+			ZIndex:  30,
+			Data:    approvalButtonHit{permissionID: perm.ID, decision: btn.decision},
+		}, th)
 		bx += w + 1
 	}
 }

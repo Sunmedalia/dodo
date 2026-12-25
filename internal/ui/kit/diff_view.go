@@ -484,7 +484,7 @@ func (dv *DiffView) renderSplit(c *render.Canvas, rect layout.Rect, th theme.The
 	matchSt := th.BadgeStyle(th.AccentSoft)
 	activeMatchSt := th.BadgeStyle(th.Warning)
 	divSt := th.DividerStyle(false)
-	emptySt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1)
+	emptySt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0)
 
 	for row := 0; row < rect.H; row++ {
 		idx := dv.ScrollY + row

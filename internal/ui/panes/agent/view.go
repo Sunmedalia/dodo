@@ -49,10 +49,14 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	topY := bounds.Y
 	bottomY := bounds.Y + bounds.H
 
-	// 1. Inline header bar (1 row).
+	// 1. Inline metadata bar (1 row) + subtle hairline when vertical space permits.
 	headerRect := layout.Rect{X: bounds.X, Y: topY, W: bounds.W, H: 1}
 	m.renderHeaderBar(canvas, headerRect, th, ctx)
 	topY++
+	if bottomY-topY >= 7 {
+		canvas.DrawHLine(bounds.X, topY, bounds.W, '─', th.RuleStyle())
+		topY++
+	}
 
 	// 2. Optional inline search bar (1 row right under header).
 	if m.search.active && bottomY-topY >= 3 {
@@ -66,23 +70,23 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		return
 	}
 
-	// 3. Multiline composer docked at the bottom.
-	compEditorH, showSep := m.computeComposerHeight(bounds.W, availH)
+	// 3. Rounded bordered multiline composer docked at the bottom.
+	compEditorH, framed := m.computeComposerHeight(bounds.W, availH)
 	compTotalH := compEditorH
-	if showSep {
-		compTotalH++
+	if framed {
+		compTotalH += 2 // top + bottom rounded border
 	}
 	compTopY := bottomY - compTotalH
 	compRect := layout.Rect{X: bounds.X, Y: compTopY, W: bounds.W, H: compTotalH}
 	m.lastComposerRect = compRect
-	m.renderComposerArea(canvas, m.lastHits, compRect, showSep, th, ctx)
+	m.renderComposerArea(canvas, m.lastHits, compRect, framed, th, ctx)
 	bottomY = compTopY
 
 	// 4. Prominent interactive permission approval card above composer.
 	permH := m.permissionCardHeight(bounds.W, max(0, bottomY-topY-1))
 	if permH > 0 {
 		permRect := layout.Rect{X: bounds.X, Y: bottomY - permH, W: bounds.W, H: permH}
-		m.renderPermissionCard(canvas, m.lastHits, permRect, th)
+		m.renderPermissionCard(canvas, m.lastHits, permRect, th, ctx)
 		bottomY = permRect.Y
 	}
 
@@ -110,81 +114,85 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 }
 
 func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
-	barSt := th.PanelStyle()
-	c.Fill(rect, ' ', barSt)
+	c.Fill(rect, ' ', th.PanelStyle())
 
-	// Right-aligned telemetry + transient notice/queued pill.
+	// Right-aligned telemetry + quiet transient notice/queued status.
 	rightX := rect.X + rect.W
 	telemetry := m.formatTelemetry()
 	if telemetry != "" {
 		tw := render.MeasureWidth(telemetry)
 		if rightX-tw-1 > rect.X+10 {
 			rightX -= tw + 1
-			c.DrawText(rightX, rect.Y, tw, telemetry, tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface1))
+			c.DrawText(rightX, rect.Y, tw, telemetry, th.MutedStyle())
 		}
 	}
 	if m.notice != nil && m.notice.text != "" {
-		nw := kit.MeasureBadge(m.notice.text)
+		nw := render.MeasureWidth(m.notice.text) + 2
 		if rightX-nw-1 > rect.X+10 {
 			rightX -= nw + 1
-			kit.DrawBadge(c, rightX, rect.Y, nw, m.notice.text, m.notice.tone, th)
+			kit.DrawStatusChip(c, rightX, rect.Y, nw, "•", m.notice.text, m.notice.tone, th)
 		}
 	} else if m.queuedCount > 0 {
 		qLbl := "Queued"
 		if m.queuedCount > 1 {
 			qLbl = fmt.Sprintf("Queued %d", m.queuedCount)
 		}
-		qw := kit.MeasureBadge(qLbl)
+		qw := render.MeasureWidth(qLbl) + 2
 		if rightX-qw-1 > rect.X+10 {
 			rightX -= qw + 1
-			kit.DrawBadge(c, rightX, rect.Y, qw, qLbl, kit.ToneInfo, th)
+			kit.DrawStatusChip(c, rightX, rect.Y, qw, "◷", qLbl, kit.ToneInfo, th)
 		}
 	}
 
-	// Left side: state dot/spinner + agent title + model pill + mode pill.
+	// Left side: quiet colored status dot + title (single-pane only) + model + mode.
 	x := rect.X + 1
 	limitX := max(x, rightX-1)
 
-	stateLabel, stateTone := m.headerStateBadge()
+	stateIcon, stateLabel, stateTone := m.headerStateChip()
 	if x < limitX {
-		x += kit.DrawBadge(c, x, rect.Y, limitX-x, stateLabel, stateTone, th) + 1
+		if len(m.permissions) > 0 {
+			x += kit.DrawBadge(c, x, rect.Y, limitX-x, stateIcon+" "+stateLabel, stateTone, th) + 1
+		} else {
+			x += kit.DrawStatusChip(c, x, rect.Y, limitX-x, stateIcon, stateLabel, stateTone, th) + 1
+		}
 	}
 
-	title := m.Title()
-	if title == "Agent" && strings.TrimSpace(ctx.Title) != "" {
-		title = strings.TrimSpace(ctx.Title)
-	}
-	if title != "" && x < limitX {
-		titleSt := barSt.Bold(ctx.Focused)
-		x += c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 24), title, titleSt) + 1
+	if !ctx.MultiPane {
+		title := m.Title()
+		if title == "Agent" && strings.TrimSpace(ctx.Title) != "" {
+			title = strings.TrimSpace(ctx.Title)
+		}
+		if title != "" && x < limitX {
+			x += c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused)) + 1
+		}
 	}
 
 	if m.model != "" && x < limitX {
-		x += kit.DrawBadge(c, x, rect.Y, limitX-x, m.model, kit.ToneAccent, th) + 1
+		x += c.DrawTextEllipsis(x, rect.Y, limitX-x, m.model, th.StatusChipStyle(th.Accent)) + 1
 	}
 	if m.mode != "" && x < limitX {
-		kit.DrawBadge(c, x, rect.Y, limitX-x, m.mode, kit.ToneNeutral, th)
+		c.DrawTextEllipsis(x, rect.Y, limitX-x, "["+m.mode+"]", th.MutedStyle())
 	}
 }
 
-func (m *Model) headerStateBadge() (string, kit.BadgeTone) {
+func (m *Model) headerStateChip() (icon, label string, tone kit.BadgeTone) {
 	if len(m.permissions) > 0 {
 		if len(m.permissions) > 1 {
-			return fmt.Sprintf("⚠ approval (%d)", len(m.permissions)), kit.ToneWarning
+			return "⚠", fmt.Sprintf("approval (%d)", len(m.permissions)), kit.ToneWarning
 		}
-		return "⚠ approval", kit.ToneWarning
+		return "⚠", "approval", kit.ToneWarning
 	}
 	if m.turnActive {
 		lbl := strings.TrimSpace(m.state)
 		if lbl == "" || strings.EqualFold(lbl, "idle") || strings.EqualFold(lbl, "running") || strings.EqualFold(lbl, "active") {
 			lbl = "thinking"
 		}
-		return m.spinnerGlyph() + " " + lbl, kit.ToneInfo
+		return m.spinnerGlyph(), lbl, kit.ToneInfo
 	}
 	if m.lastError != "" {
-		return "✗ error", kit.ToneError
+		return "✗", "error", kit.ToneError
 	}
-	return "● idle", kit.ToneSuccess
+	return "●", "idle", kit.ToneSuccess
 }
 
 func (m *Model) formatTelemetry() string {
@@ -213,21 +221,21 @@ func formatCompactInt(n int) string {
 	}
 }
 
-func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, showSep bool) {
+func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, framed bool) {
 	if availH <= 1 {
 		return 1, false
 	}
-	if availH <= 3 {
-		return 1, availH >= 3
+	if availH <= 4 || paneW < 10 {
+		return 1, false
 	}
 
 	disp := m.composer.DisplayText()
-	textW := max(1, paneW-render.MeasureWidth(m.composer.Prompt)-1)
+	textW := max(1, paneW-render.MeasureWidth(m.composer.Prompt)-4)
 	lines := 1
 	if disp != "" {
 		lines = len(render.WrapText(disp, textW))
 	}
-	if lines < 2 && availH >= 8 {
+	if lines < 2 && availH >= 10 {
 		lines = 2
 	}
 	if lines > 5 {
@@ -236,7 +244,7 @@ func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, showSep b
 	if len(m.composer.Attachments) > 0 {
 		lines++
 	}
-	maxComp := max(2, availH/3)
+	maxComp := max(1, (availH-2)/3)
 	if lines > maxComp {
 		lines = maxComp
 	}
@@ -246,35 +254,39 @@ func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, showSep b
 	return lines, true
 }
 
-func (m *Model) renderComposerArea(c *render.Canvas, hits *render.HitMap, rect layout.Rect, showSep bool, th theme.Theme, ctx pane.Context) {
+func (m *Model) renderComposerArea(c *render.Canvas, hits *render.HitMap, rect layout.Rect, framed bool, th theme.Theme, ctx pane.Context) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
 	editorRect := rect
-	if showSep {
-		sepColor := th.BorderSubtle
-		if ctx.Focused && m.composerFocused && !m.hasOverlayFocus() {
-			sepColor = th.BorderFocused
+	if framed && rect.W >= 6 && rect.H >= 3 {
+		boxRect := rect
+		if rect.W >= 14 {
+			boxRect = layout.Rect{X: rect.X + 1, Y: rect.Y, W: rect.W - 2, H: rect.H}
 		}
-		sepSt := tcell.StyleDefault.Foreground(sepColor).Background(th.Surface0)
-		c.DrawHLine(rect.X, rect.Y, rect.W, '─', sepSt)
-
+		active := ctx.Focused && m.composerFocused && !m.hasOverlayFocus()
+		editorRect = c.DrawBox(boxRect, render.BoxOptions{
+			Border:       render.BorderRounded,
+			Focused:      active,
+			BorderStyle:  th.UnfocusedBorderStyle(),
+			FocusedStyle: th.FocusedBorderStyle(),
+			Fill:         true,
+			FillStyle:    th.BaseStyle(),
+		})
 		hint := "Enter send · ⇧↵ newline"
 		if m.turnActive {
 			hint = "Enter queue · Ctrl+C stop"
 		} else if !m.composerFocused {
-			hint = "Browse mode · i to type"
+			hint = "Browse · i to type"
 		}
 		hw := render.MeasureWidth(hint)
-		if rect.W > hw+6 {
-			hintSt := th.MutedStyle()
-			c.DrawText(rect.X+rect.W-hw-2, rect.Y, hw+2, " "+hint+" ", hintSt)
+		botY := boxRect.Y + boxRect.H - 1
+		if boxRect.W > hw+6 {
+			c.DrawText(boxRect.X+boxRect.W-hw-3, botY, hw+2, " "+hint+" ", th.MutedStyle())
 		}
-		editorRect.Y++
-		editorRect.H--
 	}
 
-	if editorRect.H <= 0 {
+	if editorRect.H <= 0 || editorRect.W <= 0 {
 		return
 	}
 
@@ -288,7 +300,7 @@ func (m *Model) renderComposerArea(c *render.Canvas, hits *render.HitMap, rect l
 
 	if hits != nil {
 		hits.Add(render.HitTarget{
-			Rect:   editorRect,
+			Rect:   rect,
 			Kind:   render.HitPane,
 			ID:     "agent:composer:" + m.paneUID,
 			Data:   composerAreaHit{},
