@@ -1,0 +1,204 @@
+package agent
+
+import (
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/runtime"
+	"github.com/gdamore/tcell/v3"
+)
+
+func (m *Model) handlePaste(text string) runtime.Cmd {
+	if m.activePicker != pickerNone && m.picker != nil {
+		if m.picker.Input.Insert(text) {
+			m.picker.Refilter()
+		}
+		return nil
+	}
+	if m.search.active {
+		m.insertSearchText(text)
+		return nil
+	}
+	m.composerFocused = true
+	m.composer.Focused = true
+	act := m.composer.HandlePaste(text)
+	if act.Changed {
+		return m.syncComposerTriggers()
+	}
+	return nil
+}
+
+func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	if ev == nil {
+		return nil
+	}
+
+	// 1. Active inline modal pickers (/rewind, /resume) own all keys.
+	if m.activePicker != pickerNone {
+		return m.handlePickerKey(ev, ctx)
+	}
+
+	// 2. Active inline search bar owns keys while visible.
+	if m.search.active {
+		if m.handleSearchKey(ev) {
+			return nil
+		}
+	}
+
+	name := kit.NormalizeKey(ev)
+
+	// 3. Global pane-level shortcuts for pending permission approvals.
+	if len(m.permissions) > 0 {
+		if cmd, handled := m.handlePermissionKey(name, ctx); handled {
+			return cmd
+		}
+	}
+
+	// 4. Transcript paging works smoothly even when composer is focused.
+	if !m.atPopup.open && !m.slashPopup.open {
+		switch name {
+		case "pageup":
+			m.pageScroll(-1)
+			return nil
+		case "pagedown":
+			m.pageScroll(1)
+			return nil
+		}
+	}
+
+	// 5. Composer-focused mode.
+	if m.composerFocused {
+		return m.handleComposerKey(ev, name, ctx)
+	}
+
+	// 6. Transcript browse mode.
+	return m.handleTranscriptKey(name, ctx)
+}
+
+func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
+	if m.atPopup.open {
+		if cmd, handled := m.handleAtPopupKey(name); handled {
+			return cmd
+		}
+	}
+	if m.slashPopup.open {
+		if cmd, handled := m.handleSlashPopupKey(name); handled {
+			return cmd
+		}
+	}
+
+	switch name {
+	case "ctrl+c":
+		if m.turnActive {
+			m.setNotice("Cancelling…", kit.ToneWarning, ctx)
+			return m.cancelAgentCmd()
+		}
+		if !m.composer.Empty() || len(m.composer.Attachments) > 0 {
+			m.composer.Clear()
+			m.composer.ClearAttachments()
+			m.closeComposerPopups()
+			m.setNotice("Draft cleared", kit.ToneNeutral, ctx)
+		}
+		return nil
+
+	case "escape":
+		if m.atPopup.open || m.slashPopup.open {
+			m.closeComposerPopups()
+			return nil
+		}
+		// Switch focus to transcript browsing mode so user can navigate & toggle cards.
+		m.composerFocused = false
+		m.composer.Focused = false
+		if m.selectedItem < 0 && len(m.items) > 0 {
+			m.selectNearestCollapsible()
+		}
+		return nil
+	}
+
+	act := m.composer.HandleKey(ev)
+	if act.Submitted {
+		m.closeComposerPopups()
+		return m.submitComposerText(act.Text, ctx)
+	}
+	if act.Changed || act.Handled {
+		return m.syncComposerTriggers()
+	}
+	return nil
+}
+
+func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
+	switch name {
+	case "i", "escape":
+		m.composerFocused = true
+		m.composer.Focused = true
+		return nil
+	case "/":
+		m.openSearch()
+		return nil
+	case "up", "k":
+		if len(m.items) == 0 {
+			return nil
+		}
+		if m.selectedItem <= 0 {
+			m.selectedItem = 0
+			m.scrollBy(-1)
+		} else {
+			m.selectedItem--
+			m.ensureItemVisible(m.selectedItem)
+		}
+		return nil
+	case "down", "j":
+		if len(m.items) == 0 {
+			return nil
+		}
+		if m.selectedItem < 0 {
+			m.selectedItem = len(m.items) - 1
+		} else if m.selectedItem < len(m.items)-1 {
+			m.selectedItem++
+			m.ensureItemVisible(m.selectedItem)
+		} else {
+			m.scrollBy(1)
+		}
+		return nil
+	case "home", "g":
+		m.scrollToTop()
+		if len(m.items) > 0 {
+			m.selectedItem = 0
+		}
+		return nil
+	case "end", "G", "shift+g":
+		m.jumpToLatest()
+		if len(m.items) > 0 {
+			m.selectedItem = len(m.items) - 1
+		}
+		return nil
+	case "enter", "space":
+		if m.selectedItem >= 0 && m.selectedItem < len(m.items) {
+			it := m.items[m.selectedItem]
+			if it.Kind == "thinking" || it.Kind == "tool" {
+				m.toggleItemExpanded(itemKey(m.selectedItem, it))
+				return nil
+			}
+		}
+		m.composerFocused = true
+		m.composer.Focused = true
+		return nil
+	case "ctrl+c":
+		if m.turnActive {
+			m.setNotice("Cancelling…", kit.ToneWarning, ctx)
+			return m.cancelAgentCmd()
+		}
+	}
+	return nil
+}
+
+func (m *Model) selectNearestCollapsible() {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i].Kind == "thinking" || m.items[i].Kind == "tool" {
+			m.selectedItem = i
+			return
+		}
+	}
+	if len(m.items) > 0 {
+		m.selectedItem = len(m.items) - 1
+	}
+}

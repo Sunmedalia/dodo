@@ -1,0 +1,517 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	"dodo/internal/ui/runtime"
+)
+
+// Internal asynchronous result messages returned by runtime.Cmd closures.
+
+type agentSnapshotMsg struct {
+	snap appport.AgentTranscriptSnapshot
+	err  error
+}
+
+type agentActionMsg struct {
+	op       string
+	res      appport.AgentActionResult
+	err      error
+	fallback string
+	mode     string
+	model    string
+	provider string
+	cleared  bool
+	queued   bool
+}
+
+type approvalResolvedMsg struct {
+	permissionID string
+	decision     string
+	res          appport.ApprovalResult
+	err          error
+}
+
+type rewindPointsMsg struct {
+	points []appport.RewindPointInfo
+	err    error
+}
+
+type agentSessionsMsg struct {
+	sessions []appport.AgentSessionSummary
+	err      error
+}
+
+type fileTreeMsg struct {
+	seq   uint64
+	query string
+	res   appport.FilesTreeResult
+	err   error
+}
+
+// --- Async Command Builders (immutable captures only; race-safe) ---
+
+func ensureCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (m *Model) fetchSnapshotCmd() runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		snap, err := port.AgentSnapshot(ensureCtx(ctx), target)
+		return agentSnapshotMsg{snap: snap, err: err}
+	}
+}
+
+func (m *Model) sendPromptCmd(prompt string, focusPaths []string) runtime.Cmd {
+	port := m.agent
+	req := appport.PromptRequest{
+		Target:     m.paneUID,
+		Prompt:     prompt,
+		FocusPaths: slices.Clone(focusPaths),
+	}
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		err := port.SendPrompt(ensureCtx(ctx), req)
+		return agentActionMsg{op: "send_prompt", err: err}
+	}
+}
+
+func (m *Model) queuePromptCmd(prompt string, followUp bool) runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.QueuePrompt(ensureCtx(ctx), target, prompt, followUp)
+		return agentActionMsg{
+			op:       "queue",
+			res:      res,
+			err:      err,
+			fallback: "Queued",
+			queued:   true,
+		}
+	}
+}
+
+func (m *Model) cancelAgentCmd() runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.CancelAgent(ensureCtx(ctx), target)
+		return agentActionMsg{op: "cancel", res: res, err: err, fallback: "Cancelled turn"}
+	}
+}
+
+func (m *Model) clearAgentCmd() runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.ClearAgent(ensureCtx(ctx), target)
+		return agentActionMsg{op: "clear", res: res, err: err, fallback: "Cleared conversation", cleared: true}
+	}
+}
+
+func (m *Model) compactAgentCmd(focus string) runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.CompactAgent(ensureCtx(ctx), target, focus)
+		return agentActionMsg{op: "compact", res: res, err: err, fallback: "Compacted context"}
+	}
+}
+
+func (m *Model) setModeCmd(mode string) runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.SetAgentMode(ensureCtx(ctx), target, mode)
+		return agentActionMsg{
+			op:       "mode",
+			res:      res,
+			err:      err,
+			mode:     mode,
+			fallback: "Mode: " + mode,
+		}
+	}
+}
+
+func (m *Model) setModelCmd(providerID, model string) runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.SetAgentModel(ensureCtx(ctx), target, providerID, model)
+		return agentActionMsg{
+			op:       "model",
+			res:      res,
+			err:      err,
+			provider: providerID,
+			model:    model,
+			fallback: "Model: " + model,
+		}
+	}
+}
+
+func (m *Model) listRewindPointsCmd() runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		pts, err := port.ListRewindPoints(ensureCtx(ctx), target)
+		return rewindPointsMsg{points: pts, err: err}
+	}
+}
+
+func (m *Model) rewindAgentCmd(checkpointID string) runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.RewindAgent(ensureCtx(ctx), target, checkpointID)
+		return agentActionMsg{op: "rewind", res: res, err: err, fallback: "Rewound to " + checkpointID}
+	}
+}
+
+func (m *Model) listAgentSessionsCmd() runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		sessions, err := port.ListAgentSessions(ensureCtx(ctx), target)
+		return agentSessionsMsg{sessions: sessions, err: err}
+	}
+}
+
+func (m *Model) resumeAgentSessionCmd(sessionID string) runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.ResumeAgentSession(ensureCtx(ctx), target, sessionID)
+		return agentActionMsg{op: "resume", res: res, err: err, fallback: "Resumed " + sessionID}
+	}
+}
+
+func (m *Model) resolvePermissionCmd(perm appport.PermissionItem, decision string) runtime.Cmd {
+	port := m.approvals
+	dec := appport.ApprovalDecision{
+		Target:       m.paneUID,
+		PermissionID: perm.ID,
+		Decision:     decision,
+	}
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.ResolvePermission(ensureCtx(ctx), dec)
+		return approvalResolvedMsg{
+			permissionID: perm.ID,
+			decision:     decision,
+			res:          res,
+			err:          err,
+		}
+	}
+}
+
+func (m *Model) listFilesTreeCmd(query string, seq uint64) runtime.Cmd {
+	port := m.files
+	req := appport.FilesTreeRequest{
+		WorkspaceID: m.workspaceID,
+		Filter:      query,
+		Limit:       50,
+	}
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		res, err := port.ListFilesTree(ensureCtx(ctx), req)
+		return fileTreeMsg{seq: seq, query: query, res: res, err: err}
+	}
+}
+
+// --- Submission & Slash Command Routing ---
+
+func (m *Model) submitComposerText(text string, ctx pane.Context) runtime.Cmd {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" && len(m.composer.Attachments) == 0 {
+		return nil
+	}
+
+	if strings.HasPrefix(trimmed, "/") {
+		return m.executeSlashCommand(trimmed, ctx)
+	}
+
+	focusPaths := m.collectFocusPaths(text)
+	m.composer.ClearAttachments()
+
+	if m.agent == nil {
+		m.setNotice("Agent port unavailable", kit.ToneError, ctx)
+		return nil
+	}
+
+	if m.turnActive {
+		m.queuedCount++
+		m.setNotice("Queued", kit.ToneInfo, ctx)
+		return m.queuePromptCmd(text, true)
+	}
+	return m.sendPromptCmd(text, focusPaths)
+}
+
+func (m *Model) collectFocusPaths(submittedText string) []string {
+	var out []string
+	addUnique := func(p string) {
+		p = strings.TrimSpace(strings.TrimPrefix(p, "@"))
+		if p == "" || slices.Contains(out, p) {
+			return
+		}
+		out = append(out, p)
+	}
+	for _, att := range m.composer.Attachments {
+		addUnique(att)
+	}
+	for _, tok := range extractInlineAtPaths(submittedText) {
+		addUnique(tok)
+	}
+	return out
+}
+
+func extractInlineAtPaths(text string) []string {
+	var out []string
+	fields := strings.Fields(text)
+	for _, f := range fields {
+		if !strings.HasPrefix(f, "@") || len(f) <= 1 {
+			continue
+		}
+		clean := strings.TrimRight(f[1:], ".,;:!?)")
+		if clean != "" {
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
+	cmdName, arg, _ := strings.Cut(line, " ")
+	cmdName = strings.ToLower(strings.TrimSpace(cmdName))
+	arg = strings.TrimSpace(arg)
+
+	if m.agent == nil {
+		m.setNotice("Agent port unavailable", kit.ToneError, ctx)
+		return nil
+	}
+
+	switch cmdName {
+	case "/clear":
+		m.composer.ClearAttachments()
+		return m.clearAgentCmd()
+
+	case "/compact":
+		m.setNotice("Compacting context…", kit.ToneInfo, ctx)
+		return m.compactAgentCmd(arg)
+
+	case "/cancel":
+		m.setNotice("Cancelling…", kit.ToneWarning, ctx)
+		return m.cancelAgentCmd()
+
+	case "/mode":
+		if arg == "" {
+			m.setNotice("Usage: /mode <mode>", kit.ToneWarning, ctx)
+			return nil
+		}
+		return m.setModeCmd(arg)
+
+	case "/model":
+		if arg == "" {
+			m.setNotice("Usage: /model <id>", kit.ToneWarning, ctx)
+			return nil
+		}
+		prov, mod := parseModelSpec(arg)
+		return m.setModelCmd(prov, mod)
+
+	case "/rewind":
+		if arg != "" {
+			return m.rewindAgentCmd(arg)
+		}
+		m.openRewindPicker()
+		return m.listRewindPointsCmd()
+
+	case "/resume":
+		if arg != "" {
+			return m.resumeAgentSessionCmd(arg)
+		}
+		m.openResumePicker()
+		return m.listAgentSessionsCmd()
+
+	case "/queue":
+		if arg == "" {
+			m.setNotice("Usage: /queue <prompt>", kit.ToneWarning, ctx)
+			return nil
+		}
+		m.queuedCount++
+		m.setNotice("Queued", kit.ToneInfo, ctx)
+		return m.queuePromptCmd(arg, true)
+
+	default:
+		m.setNotice(fmt.Sprintf("Unknown command: %s", cmdName), kit.ToneWarning, ctx)
+		return nil
+	}
+}
+
+func parseModelSpec(spec string) (providerID, model string) {
+	spec = strings.TrimSpace(spec)
+	if p, m, ok := strings.Cut(spec, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+		return strings.TrimSpace(p), strings.TrimSpace(m)
+	}
+	if p, m, ok := strings.Cut(spec, ":"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+		return strings.TrimSpace(p), strings.TrimSpace(m)
+	}
+	return "", spec
+}
+
+// --- Async Result Handlers ---
+
+func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cmd {
+	if msg.err != nil {
+		if msg.queued && m.queuedCount > 0 {
+			m.queuedCount--
+		}
+		m.setNotice(fmt.Sprintf("%s failed: %v", msg.op, msg.err), kit.ToneError, ctx)
+		return nil
+	}
+
+	if msg.cleared {
+		m.items = nil
+		clear(m.itemIndexByID)
+		clear(m.expandedItems)
+		clear(m.toolDiffs)
+		m.cards = nil
+		m.cardOffsets = nil
+		m.totalRows = 0
+		m.scrollOffset = 0
+		m.followBottom = true
+		m.selectedItem = -1
+		m.mdCache.Clear()
+	}
+
+	if msg.op == "mode" {
+		if msg.res.Mode != "" {
+			m.mode = msg.res.Mode
+		} else if msg.mode != "" {
+			m.mode = msg.mode
+		}
+	}
+	if msg.op == "model" {
+		if msg.provider != "" {
+			m.providerID = msg.provider
+		}
+		if msg.res.Model != "" {
+			m.model = msg.res.Model
+		} else if msg.model != "" {
+			m.model = msg.model
+		}
+	}
+	if msg.op == "cancel" {
+		m.turnActive = false
+	}
+
+	noticeText := strings.TrimSpace(msg.res.Message)
+	if noticeText == "" {
+		noticeText = msg.fallback
+	}
+	if noticeText != "" {
+		tone := kit.ToneSuccess
+		if msg.queued {
+			tone = kit.ToneInfo
+		}
+		m.setNotice(noticeText, tone, ctx)
+	}
+	return nil
+}
+
+func (m *Model) handleApprovalResolvedMsg(msg approvalResolvedMsg, ctx pane.Context) runtime.Cmd {
+	if m.resolvingPermID == msg.permissionID {
+		m.resolvingPermID = ""
+	}
+	if msg.err != nil {
+		m.setNotice(fmt.Sprintf("Approval error: %v", msg.err), kit.ToneError, ctx)
+		return nil
+	}
+
+	if msg.res.Applied || msg.res.AlreadyResolved {
+		kept := m.permissions[:0]
+		for _, p := range m.permissions {
+			if p.ID != msg.permissionID {
+				kept = append(kept, p)
+			}
+		}
+		m.permissions = kept
+		label := approvalDecisionLabel(msg.decision)
+		if msg.res.AlreadyResolved {
+			m.setNotice("Approval already resolved", kit.ToneInfo, ctx)
+		} else {
+			m.setNotice("Permission: "+label, kit.ToneSuccess, ctx)
+		}
+		return nil
+	}
+
+	reason := msg.res.Reason
+	if reason == "" {
+		reason = "not applied"
+	}
+	m.setNotice("Permission "+reason, kit.ToneWarning, ctx)
+	return nil
+}
+
+func approvalDecisionLabel(decision string) string {
+	switch decision {
+	case "allow_once":
+		return "Allowed once"
+	case "allow_always":
+		return "Always allowed"
+	case "reject":
+		return "Rejected"
+	case "cancel":
+		return "Cancelled"
+	default:
+		return decision
+	}
+}
