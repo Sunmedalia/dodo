@@ -267,8 +267,7 @@ func (c *settingsController) formatHookDisplayPath(p string) string {
 		return ""
 	}
 	if a.workspaceQueryPort() != nil {
-		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
-			prefix := ws.Root
+		if prefix := a.activeWorkspaceRoot(); prefix != "" {
 			if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
 				prefix += string(os.PathSeparator)
 			}

@@ -417,7 +417,7 @@ func (a *App) startConfigWatcher() *config.ConfigWatcher {
 	}
 	if a.host != nil {
 		w := a.host.StartConfigWatcher(a.activeWorkspaceRoot())
-		a.cfgWatcher = w
+		a.settingsCtrl.cfgWatcher = w
 		return w
 	}
 	w, err := config.NewConfigWatcher(config.LoadOptions{
@@ -427,19 +427,19 @@ func (a *App) startConfigWatcher() *config.ConfigWatcher {
 	if err != nil {
 		return nil
 	}
-	a.cfgWatcher = w
+	a.settingsCtrl.cfgWatcher = w
 	return w
 }
 
 func (a *App) handleConfigWatchEvent(ev config.WatchEvent) {
 	if ev.Err != nil {
-		a.configWatchErr = ev.Err.Error()
-		a.configWatchErrPath = ev.ChangedPath
+		a.settingsCtrl.configWatchErr = ev.Err.Error()
+		a.settingsCtrl.configWatchErrPath = ev.ChangedPath
 		a.Toast("Config error (keeping last valid config): " + ev.Err.Error())
 		return
 	}
-	a.configWatchErr = ""
-	a.configWatchErrPath = ""
+	a.settingsCtrl.configWatchErr = ""
+	a.settingsCtrl.configWatchErrPath = ""
 	invalidKeys := a.applyLoadedConfig(ev.Config, false)
 	if len(ev.Config.LoadWarnings) == 0 && len(invalidKeys) == 0 {
 		a.Toast("Config auto-reloaded")
@@ -447,8 +447,8 @@ func (a *App) handleConfigWatchEvent(ev config.WatchEvent) {
 }
 
 func (a *App) markConfigSelfWrite() {
-	if a.cfgWatcher != nil {
-		a.cfgWatcher.MarkSelfWrite()
+	if a.settingsCtrl.cfgWatcher != nil {
+		a.settingsCtrl.cfgWatcher.MarkSelfWrite()
 	}
 }
 
@@ -484,8 +484,8 @@ func (a *App) reloadAfterGlobalSave() bool {
 	}
 	prevIcons := a.cfg.ActivityIcons
 	prevASCII := a.ascii
-	a.configWatchErr = ""
-	a.configWatchErrPath = ""
+	a.settingsCtrl.configWatchErr = ""
+	a.settingsCtrl.configWatchErrPath = ""
 	_ = a.applyLoadedConfigQuiet(fresh, false)
 	if fresh.ActivityIcons == prevIcons {
 		a.ascii = prevASCII
@@ -496,7 +496,7 @@ func (a *App) reloadAfterGlobalSave() bool {
 func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool) []string {
 	a.cfg = fresh
 	a.themePreviewing = false
-	for _, v := range a.configViews {
+	for _, v := range a.settingsCtrl.views {
 		if v != nil {
 			v.themePreviewActive = false
 			v.themePresets = nil
@@ -514,7 +514,7 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 		a.mirror.setPolicy(fresh.WindowSizePolicy)
 	}
 	split := fresh.AgentReview.EffectiveViewMode() == "split"
-	for _, dv := range a.diffViews {
+	for _, dv := range a.diffCtrl.views {
 		if dv != nil {
 			dv.sideBySide = split
 		}
@@ -532,7 +532,7 @@ func (a *App) applyLoadedConfigQuiet(fresh config.Config, forceMCPReconcile bool
 	if a.themeCache != nil {
 		clear(a.themeCache)
 	}
-	for _, cv := range a.configViews {
+	for _, cv := range a.settingsCtrl.views {
 		if cv != nil {
 			cv.wsMCPDone = false
 			cv.secPermDone = false
@@ -598,13 +598,13 @@ func (a *App) reloadConfig(announce bool) {
 		WorkspaceRoot: a.activeWorkspaceRoot(),
 	})
 	if err != nil {
-		a.configWatchErr = err.Error()
-		a.configWatchErrPath = a.cfg.FilePath
+		a.settingsCtrl.configWatchErr = err.Error()
+		a.settingsCtrl.configWatchErrPath = a.cfg.FilePath
 		a.Toast("Reload config failed: " + err.Error())
 		return
 	}
-	a.configWatchErr = ""
-	a.configWatchErrPath = ""
+	a.settingsCtrl.configWatchErr = ""
+	a.settingsCtrl.configWatchErrPath = ""
 	a.applyLoadedConfig(fresh, announce)
 }
 
@@ -626,7 +626,7 @@ func (a *App) applyLoadedConfig(fresh config.Config, announce bool) []string {
 func (a *App) bumpConfigRevision() {
 	a.cfgRevision++
 	a.modalCtrl.invalidateHookedToolsCache()
-	for _, cv := range a.configViews {
+	for _, cv := range a.settingsCtrl.views {
 		if cv != nil {
 			cv.modCountKey = ""
 			cv.searchableKey = ""

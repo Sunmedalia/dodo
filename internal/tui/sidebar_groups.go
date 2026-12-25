@@ -64,16 +64,16 @@ func (c *groupController) refreshLoadedGroupList() {
 	if a.groupQueryPort() == nil {
 		return
 	}
-	if time.Since(a.groupList.updated) <= time.Second && a.groupList.includeArchived == a.showArchivedGroups {
+	if time.Since(a.groupList.updated) <= time.Second && a.groupList.includeArchived == c.showArchived {
 		return
 	}
-	groups, loaded, err := a.groupQueryPort().ListLoadedGroups(a.showArchivedGroups)
+	groups, loaded, err := a.groupQueryPort().ListLoadedGroups(c.showArchived)
 	if !loaded {
 		return
 	}
 	a.groupList.groups = groups
 	a.groupList.err = err
-	a.groupList.includeArchived = a.showArchivedGroups
+	a.groupList.includeArchived = c.showArchived
 	a.groupList.updated = time.Now()
 }
 
@@ -365,9 +365,9 @@ type sidebarGroupList struct {
 func (c *groupController) groupSidebarEntries() []sidebarEntry {
 	a := c.a
 	// Groups can also be changed by a different client or the CLI.
-	if time.Since(a.groupList.updated) > time.Second || a.groupList.includeArchived != a.showArchivedGroups {
-		a.groupList.groups, a.groupList.err = a.groupQueryPort().ListGroupsWithOptions(a.showArchivedGroups)
-		a.groupList.includeArchived = a.showArchivedGroups
+	if time.Since(a.groupList.updated) > time.Second || a.groupList.includeArchived != c.showArchived {
+		a.groupList.groups, a.groupList.err = a.groupQueryPort().ListGroupsWithOptions(c.showArchived)
+		a.groupList.includeArchived = c.showArchived
 		a.groupList.updated = time.Now()
 	}
 	current := a.groupQueryPort().GroupPaneID(a.currentView().ActivePaneID)

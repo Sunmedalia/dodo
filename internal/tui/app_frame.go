@@ -120,7 +120,7 @@ func (a *App) Draw() {
 	a.scrollbars = a.scrollbars[:0]
 	a.tabHits = a.tabHits[:0]
 	a.paneHeaders = a.paneHeaders[:0]
-	a.groupRailDividers = a.groupRailDividers[:0]
+	a.groupCtrl.railDividers = a.groupCtrl.railDividers[:0]
 	a.popupClicks = a.popupClicks[:0]
 	a.screen.Fill(' ', a.styles.Base)
 	a.screen.HideCursor()
@@ -219,7 +219,7 @@ func (a *App) Draw() {
 // pruneClosedPaneViews drops cached view state for panes that no longer exist
 // in any workspace so long-running daemons do not retain stale transcript caches.
 func (a *App) pruneClosedPaneViews() {
-	if len(a.agentViews)+len(a.termViews)+len(a.diffViews)+len(a.filesViews)+len(a.configViews)+len(a.inboxViews)+len(a.groupViews)+a.gitCtrl.cachedRootCount()+len(a.attention.lastState) == 0 {
+	if a.totalCachedControllerEntries()+len(a.attention.lastState) == 0 {
 		return
 	}
 	live := paneQueryPort(a).LivePaneIDs()
@@ -231,50 +231,7 @@ func (a *App) pruneClosedPaneViews() {
 			}
 		}
 	}
-	for id, av := range a.agentViews {
-		if _, ok := live[id]; !ok {
-			av.clearAttachments()
-			delete(a.agentViews, id)
-		}
-	}
-	for id := range a.termViews {
-		if _, ok := live[id]; !ok {
-			delete(a.termViews, id)
-		}
-	}
-	for id := range a.diffViews {
-		if _, ok := live[id]; !ok {
-			delete(a.diffViews, id)
-		}
-	}
-	for id := range a.filesViews {
-		if _, ok := live[id]; !ok {
-			delete(a.filesViews, id)
-		}
-	}
-	for id, v := range a.configViews {
-		if _, ok := live[id]; !ok {
-			if v != nil && v.themePreviewActive {
-				a.settingsCtrl.cancelConfigPaneThemePreview(id)
-			}
-			delete(a.configViews, id)
-		}
-	}
-	for id := range a.inboxViews {
-		if _, ok := live[id]; !ok {
-			delete(a.inboxViews, id)
-		}
-	}
-	for id := range a.groupViews {
-		if _, ok := live[id]; !ok {
-			delete(a.groupViews, id)
-			if a.dragGroupRailPaneID == id {
-				a.dragGroupRailPaneID = 0
-				a.dragClientID = 0
-			}
-		}
-	}
-	a.gitCtrl.pruneStaleRoots(liveRoots)
+	a.pruneControllerState(live, liveRoots)
 	a.attention.prune(live)
 }
 
@@ -334,7 +291,7 @@ func (a *App) reconcileFocus() {
 	if p == nil {
 		return
 	}
-	if ctrl := a.paneController(p.Kind); ctrl != nil {
+	if ctrl := a.paneController(a.paneDesc(p).Kind); ctrl != nil {
 		a.focus = ctrl.ReconcileFocus(a.focus)
 	}
 	a.termUI.syncTerminalFocus()
@@ -419,14 +376,10 @@ func (a *App) drawCanvas() {
 	}
 	panes := a.workspaceQueryPort().WorkspacePaneReferences(ws)
 	if !a.viewOverride {
-		for id, p := range panes {
-			if p == nil {
-				continue
-			}
+		a.paneDescPort().ClearHiddenPaneRects(vs.WSID, rects)
+		for id := range panes {
 			if _, visible := rects[id]; !visible {
-				p.Rect = core.Rect{}
-				p.BodyRect = core.Rect{}
-				if tv := a.termViews[id]; tv != nil {
+				if tv := a.termUI.views[id]; tv != nil {
 					tv.contentRect = core.Rect{}
 				}
 			}
@@ -442,18 +395,18 @@ func (a *App) drawCanvas() {
 		r, visible := rects[id]
 		if !visible {
 			if !a.viewOverride {
-				p.Rect = core.Rect{}
-				p.BodyRect = core.Rect{}
-				if tv := a.termViews[id]; tv != nil {
+				a.paneDescPort().SetPaneRect(vs.WSID, id, core.Rect{})
+				a.paneDescPort().SetPaneBodyRect(vs.WSID, id, core.Rect{})
+				if tv := a.termUI.views[id]; tv != nil {
 					tv.contentRect = core.Rect{}
 				}
 			}
 			continue
 		}
 		a.paneRects[id] = r
-		p.Rect = r
+		a.paneDescPort().SetPaneRect(vs.WSID, id, r)
 		focused := vs.ActivePaneID == id && a.focus != FocusSidebar && a.modal == nil && a.formModal == nil
-		if ctrl := a.paneController(p.Kind); ctrl != nil {
+		if ctrl := a.paneController(a.paneDesc(p).Kind); ctrl != nil {
 			ctrl.Draw(a, ws, p, r, focused)
 		}
 	}

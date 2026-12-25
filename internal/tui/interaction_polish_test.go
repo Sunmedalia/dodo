@@ -146,7 +146,7 @@ func TestUnifiedTextInputGraphemeClusterSafety(t *testing.T) {
 func TestAgentComposerVisualLinesDraftUndoHistorySearchAndDragPaths(t *testing.T) {
 	app, _, _, dir := newTestApp(t, 100, 32)
 	app.cfg.FilePath = filepath.Join(dir, "config.json")
-	app.compHistory = loadComposerHistoryStore(app.cfg.FilePath)
+	app.composerCtrl.history = loadComposerHistoryStore(app.cfg.FilePath)
 	ws := app.mgr.ActiveWorkspace()
 	p := ws.ActivePane()
 	v := app.agentView(p.ID)
@@ -210,8 +210,8 @@ func TestAgentComposerVisualLinesDraftUndoHistorySearchAndDragPaths(t *testing.T
 	}
 
 	// 4. Persistent history + Ctrl+R reverse fuzzy search.
-	app.compHistory.Append(ws.Root, "fix auth middleware bug")
-	app.compHistory.Append(ws.Root, "optimize sql query")
+	app.composerCtrl.history.Append(ws.Root, "fix auth middleware bug")
+	app.composerCtrl.history.Append(ws.Root, "optimize sql query")
 	reloadedHist := loadComposerHistoryStore(app.cfg.FilePath)
 	if texts := reloadedHist.TextsForWorkspace(ws.Root); len(texts) != 2 {
 		t.Fatalf("expected 2 persisted history entries, got %v", texts)
@@ -447,9 +447,9 @@ func TestComposerAttachmentsValidationRollbackAndCleanup(t *testing.T) {
 	if err := orphanView.attachImageFile(tmpFile2, "image/png", true); err != nil {
 		t.Fatal(err)
 	}
-	app.agentViews[999999] = orphanView
+	app.agentCtrl.views[999999] = orphanView
 	app.pruneClosedPaneViews()
-	if _, exists := app.agentViews[999999]; exists {
+	if _, exists := app.agentCtrl.views[999999]; exists {
 		t.Fatal("expected closed pane view to be pruned")
 	}
 	if _, err := os.Stat(tmpFile2); !os.IsNotExist(err) {
@@ -563,9 +563,9 @@ func TestReviewPolishFixes(t *testing.T) {
 	app.clearSelection()
 
 	// 5. Stale closed paneID does not resurrect an orphan agentView, and SSH Ctrl+V falls back to internal clipboard.
-	delete(app.agentViews, 888888)
+	delete(app.agentCtrl.views, 888888)
 	app.composerCtrl.applyClipboardPasteText(888888, "should be ignored")
-	if _, exists := app.agentViews[888888]; exists {
+	if _, exists := app.agentCtrl.views[888888]; exists {
 		t.Fatal("expected applyClipboardPasteText to ignore closed paneID without creating orphan view")
 	}
 	t.Setenv("SSH_CONNECTION", "1.2.3.4 1234 5.6.7.8 22")

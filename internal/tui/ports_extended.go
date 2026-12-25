@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"time"
 
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -10,6 +11,73 @@ import (
 	"dodo/internal/review"
 	"dodo/internal/terminal"
 )
+
+// WorkspaceDescriptor is an immutable snapshot of a workspace's identity,
+// root directory, git branch, scope handle, and worktree setup state.
+type WorkspaceDescriptor struct {
+	ID           int
+	Title        string
+	Root         string
+	Branch       string
+	IsWorktree   bool
+	ScopeRef     string
+	SetupMessage string
+}
+
+// PaneDescriptor is an immutable snapshot of a pane's identity, kind, cached
+// layout geometry, terminal tab state, and live agent telemetry.
+type PaneDescriptor struct {
+	ID         int
+	UID        string
+	Kind       core.PaneKind
+	Rect       core.Rect
+	BodyRect   core.Rect
+	TermCount  int
+	ActiveTerm int
+	External   *core.ExternalAgentStatus
+	Detected   *core.DetectedTerminalAgent
+}
+
+// PaneTermTabDescriptor is an immutable summary of one terminal tab inside a pane.
+type PaneTermTabDescriptor struct {
+	Index  int
+	Title  string
+	Active bool
+}
+
+// PaneLiveStatus is an immutable snapshot of one pane's live agent/hook state
+// used for attention rings and desktop notifications.
+type PaneLiveStatus struct {
+	PaneID      int
+	PaneUID     string
+	State       string
+	AgentLabel  string
+	Detail      string
+	CompletedAt time.Time
+}
+
+// WorkspaceDescriptorPort is the narrow readonly port for immutable workspace
+// descriptors, isolating TUI views from direct *core.Workspace fields.
+type WorkspaceDescriptorPort interface {
+	DescribeWorkspace(wsID int) (WorkspaceDescriptor, bool)
+	WorkspaceDescriptors() []WorkspaceDescriptor
+	DescribeWorkspaceRef(ws *core.Workspace) WorkspaceDescriptor
+}
+
+// PaneDescriptorPort is the narrow port for immutable pane descriptors,
+// terminal tab summaries, live agent attention telemetry, and cached geometry
+// sync without exposing concrete *core.Pane fields to TUI views.
+type PaneDescriptorPort interface {
+	DescribePane(wsID, paneID int) (PaneDescriptor, bool)
+	DescribePaneRef(p *core.Pane) PaneDescriptor
+	WorkspacePaneDescriptors(wsID int) []PaneDescriptor
+	PaneTerminalTabs(wsID, paneID int) ([]PaneTermTabDescriptor, int)
+	AllPaneLiveStatuses() []PaneLiveStatus
+	WorkspacePaneLiveStatuses(wsID int) []PaneLiveStatus
+	SetPaneRect(wsID, paneID int, rect core.Rect)
+	SetPaneBodyRect(wsID, paneID int, rect core.Rect)
+	ClearHiddenPaneRects(wsID int, visible map[int]core.Rect)
+}
 
 // WorkspaceLifecyclePort is the narrow port for switching, creating, renaming,
 // resetting, and closing workspaces.
@@ -204,64 +272,102 @@ var (
 )
 
 func (a *App) wsOpsPort() WorkspaceOpsPort {
-	if a.wsOps != nil {
-		return a.wsOps
+	if a.ports.wsOps != nil {
+		return a.ports.wsOps
 	}
 	return compatWorkspaceOps(a.mgr)
 }
 
 func wsLifecyclePort(a *App) WorkspaceLifecyclePort {
-	if a.wsLifecycle != nil {
-		return a.wsLifecycle
+	if a.ports.wsLifecycle != nil {
+		return a.ports.wsLifecycle
 	}
 	return a.wsOpsPort()
 }
 
 func tabOpsPort(a *App) TabOpsPort {
-	if a.tabOps != nil {
-		return a.tabOps
+	if a.ports.tabOps != nil {
+		return a.ports.tabOps
 	}
 	return a.wsOpsPort()
 }
 
 func wsScriptPort(a *App) WorkspaceScriptPort {
-	if a.wsScripts != nil {
-		return a.wsScripts
+	if a.ports.wsScripts != nil {
+		return a.ports.wsScripts
 	}
 	return a.wsOpsPort()
 }
 
 func (a *App) termCtrlPort() TerminalControlPort {
-	if a.termCtrl != nil {
-		return a.termCtrl
+	if a.termUI != nil && a.termUI.ctrl != nil {
+		return a.termUI.ctrl
 	}
 	return compatTermCtrl(a.mgr)
 }
 
 func (a *App) navPort() NavigationPort {
-	if a.nav != nil {
-		return a.nav
+	if a.ports.nav != nil {
+		return a.ports.nav
 	}
 	return compatNav(a.mgr)
 }
 
 func (a *App) branchSyncPort() BranchSyncPort {
-	if a.branchSync != nil {
-		return a.branchSync
+	if a.ports.branchSync != nil {
+		return a.ports.branchSync
 	}
 	return compatBranchSync(a.mgr)
 }
 
 func (a *App) runtimeCfgPort() RuntimeConfigPort {
-	if a.runtimeCfg != nil {
-		return a.runtimeCfg
+	if a.settingsCtrl != nil && a.settingsCtrl.runtimeCfg != nil {
+		return a.settingsCtrl.runtimeCfg
 	}
 	return compatRuntimeCfg(a.mgr)
 }
 
 func (a *App) hostLifePort() HostLifecyclePort {
-	if a.hostLife != nil {
-		return a.hostLife
+	if a.ports.hostLife != nil {
+		return a.ports.hostLife
 	}
 	return compatHostLife(a.mgr)
+}
+
+func (a *App) wsDescPort() WorkspaceDescriptorPort {
+	if a != nil && a.ports.wsDescriptors != nil {
+		return a.ports.wsDescriptors
+	}
+	if a == nil {
+		return compatWorkspaceDescriptors(nil, nil)
+	}
+	return compatWorkspaceDescriptors(a.mgr, wsListPort(a))
+}
+
+func (a *App) paneDescPort() PaneDescriptorPort {
+	if a != nil && a.ports.paneDescriptors != nil {
+		return a.ports.paneDescriptors
+	}
+	if a == nil {
+		return compatPaneDescriptors(nil, nil)
+	}
+	return compatPaneDescriptors(a.mgr, paneQueryPort(a))
+}
+
+func (a *App) paneDesc(p *core.Pane) PaneDescriptor {
+	if p == nil {
+		return PaneDescriptor{}
+	}
+	return a.paneDescPort().DescribePaneRef(p)
+}
+
+func (a *App) workspaceDesc(ws *core.Workspace) WorkspaceDescriptor {
+	if ws == nil {
+		return WorkspaceDescriptor{}
+	}
+	return a.wsDescPort().DescribeWorkspaceRef(ws)
+}
+
+func (a *App) workspaceDescByID(wsID int) (WorkspaceDescriptor, bool) {
+	return a.wsDescPort().DescribeWorkspace(wsID)
 }

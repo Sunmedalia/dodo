@@ -113,8 +113,8 @@ func TestCoreDaemonImportAllowlistZeroSlackAndEnforcement(t *testing.T) {
 func TestTUICoreRatchetZeroVTMuAndExactCeilings(t *testing.T) {
 	t.Parallel()
 
-	// 1. Hard invariant: cross-layer TerminalTab.VTMu and decoupled controller/terminal
-	//    ceilings must remain pinned at 0 in tuiDirectCoreRatchetCeilings.
+	// 1. Hard invariant: all 8 tracked core/terminal concrete coupling ceilings
+	//    must remain pinned at 0 in tuiDirectCoreRatchetCeilings.
 	for _, key := range []string{
 		"dodo/internal/core.TerminalTab.VTMu",
 		"dodo/internal/terminal.Session",
@@ -122,6 +122,8 @@ func TestTUICoreRatchetZeroVTMuAndExactCeilings(t *testing.T) {
 		"dodo/internal/core.FilesController",
 		"dodo/internal/core.ReviewController",
 		"dodo/internal/core.TerminalTab",
+		"dodo/internal/core.Workspace",
+		"dodo/internal/core.Pane",
 	} {
 		ceiling, ok := tuiDirectCoreRatchetCeilings[key]
 		if !ok {
@@ -129,6 +131,11 @@ func TestTUICoreRatchetZeroVTMuAndExactCeilings(t *testing.T) {
 		}
 		if ceiling != 0 {
 			t.Fatalf("ratchet ceiling for %q must stay 0, got %d", key, ceiling)
+		}
+	}
+	for key, ceiling := range tuiDirectCoreRatchetCeilings {
+		if ceiling != 0 {
+			t.Fatalf("every tuiDirectCoreRatchetCeilings entry must be 0, got %s=%d", key, ceiling)
 		}
 	}
 

@@ -353,7 +353,7 @@ func (a *App) hasActiveThemePreviewOwner() bool {
 	if ws == nil || ws.Layout == nil {
 		return false
 	}
-	for id, v := range a.configViews {
+	for id, v := range a.settingsCtrl.views {
 		if v == nil || !v.themePreviewActive || !isThemeConfigPage(v.current().kind) {
 			continue
 		}
@@ -377,7 +377,7 @@ func (a *App) reconcileThemePreview() {
 	if a.hasActiveThemePreviewOwner() {
 		return
 	}
-	for _, v := range a.configViews {
+	for _, v := range a.settingsCtrl.views {
 		if v != nil && v.themePreviewActive {
 			v.themePreviewActive = false
 			v.themePresets = nil

@@ -195,15 +195,15 @@ func (a *App) drawBottomBar() {
 		}
 		return
 	}
-	if a.configWatchErr != "" && avail > 0 {
-		msg := a.warnGlyph() + " Config error: " + a.cleanASCII(a.configWatchErr)
+	if a.settingsCtrl.configWatchErr != "" && avail > 0 {
+		msg := a.warnGlyph() + " Config error: " + a.cleanASCII(a.settingsCtrl.configWatchErr)
 		w := a.put(x, r.Y, avail, a.fit(msg, avail), a.styles.Chrome.Foreground(a.palette.Danger).Bold(true))
 		if w > 0 {
 			a.registerClick(core.Rect{X: x, Y: r.Y, W: w, H: 1}, func() { a.settingsCtrl.openConfigPane() })
 		}
 	}
 
-	if a.configWatchErr != "" {
+	if a.settingsCtrl.configWatchErr != "" {
 		return
 	}
 	summary := func(label string, st tcell.Style, fn func(core.Rect), rfn func(core.Rect)) {

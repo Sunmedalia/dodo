@@ -424,7 +424,7 @@ func (c *gitController) prefillAgentComposer(text, toastMsg string) {
 		a.Toast("No Agent pane available in this workspace")
 		return
 	}
-	av := a.agentView(p.ID)
+	av := a.agentView(a.paneDesc(p).ID)
 	av.recordUndo(editKindOther)
 	av.input = []rune(text)
 	av.cursor = len(av.input)

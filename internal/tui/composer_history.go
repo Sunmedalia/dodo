@@ -324,11 +324,8 @@ func (c *composerController) startHistorySearch(ws *core.Workspace, v *agentPane
 
 func (c *composerController) refreshHistorySearchFor(ws *core.Workspace, v *composerBuffer) {
 	a := c.a
-	wsRoot := ""
-	if ws != nil {
-		wsRoot = ws.Root
-	}
-	v.histSearchHits = a.compHistory.Search(wsRoot, v.histSearchInput.Value(), v.history)
+	wsRoot := workspaceRootOf(a, ws)
+	v.histSearchHits = c.history.Search(wsRoot, v.histSearchInput.Value(), v.history)
 	if v.histSearchIdx >= len(v.histSearchHits) {
 		v.histSearchIdx = max(0, len(v.histSearchHits)-1)
 	}

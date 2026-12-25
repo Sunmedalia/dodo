@@ -512,7 +512,7 @@ func (c *agentController) focusPaneByID(id int, zoom bool) bool {
 		return false
 	}
 	if a.viewOverride {
-		a.viewWSID, a.viewTabID = target.ID, tabID
+		a.viewWSID, a.viewTabID = a.workspaceDesc(target).ID, tabID
 	}
 	a.SyncFocusWithActivePane()
 	return true

@@ -322,7 +322,7 @@ func (m *Modal) refilter() {
 
 func (c *modalController) openModal(m *Modal) {
 	a := c.a
-	if !a.inModalAction {
+	if !c.inAction {
 		c.dismissAllModals()
 	} else if a.modal != nil && a.modal != m && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
@@ -348,9 +348,9 @@ func (c *modalController) closeModalOrBack() {
 	if a.modal != nil && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
 	}
-	if n := len(a.modalStack); n > 0 {
-		a.modal = a.modalStack[n-1]
-		a.modalStack = a.modalStack[:n-1]
+	if n := len(c.stack); n > 0 {
+		a.modal = c.stack[n-1]
+		c.stack = c.stack[:n-1]
 		return
 	}
 	a.modal = nil
@@ -365,13 +365,13 @@ func (c *modalController) dismissAllModals() {
 	if a.modal != nil && a.modal.OnCancel != nil {
 		a.modal.OnCancel()
 	}
-	for i := len(a.modalStack) - 1; i >= 0; i-- {
-		if a.modalStack[i] != nil && a.modalStack[i].OnCancel != nil {
-			a.modalStack[i].OnCancel()
+	for i := len(c.stack) - 1; i >= 0; i-- {
+		if c.stack[i] != nil && c.stack[i].OnCancel != nil {
+			c.stack[i].OnCancel()
 		}
 	}
 	a.modal = nil
-	a.modalStack = nil
+	c.stack = nil
 }
 
 func ensureModalBodyWrapped(m *Modal, width int) []string {
@@ -493,7 +493,7 @@ func (c *modalController) drawModal(screenW, screenH int) {
 
 	a.fill(m.rect, a.styles.Raised)
 	escBadge := "Esc"
-	if len(a.modalStack) > 0 {
+	if len(c.stack) > 0 {
 		escBadge = "Esc back"
 	}
 	headerBadge := escBadge

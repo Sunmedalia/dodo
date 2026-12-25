@@ -16,21 +16,22 @@ func (ctrl *termController) drawTerminalPane(ws *core.Workspace, p *core.Pane, r
 	if p == nil {
 		return
 	}
-	paneID := p.ID
+	desc := a.paneDesc(p)
+	paneID := desc.ID
 	wsID := a.curView.WSID
 	if wsID == 0 && ws != nil {
 		wsID = workspaceBranchSummary(a, ws).WorkspaceID
 	}
 	tab := paneTerminalPort(p)
-	det := p.DetectedAgentStatus()
-	ext := p.ExternalAgentStatus()
+	det := desc.Detected
+	ext := desc.External
 	title := "› Terminal"
 	if a.ascii {
 		title = "$ Terminal"
 	}
 	v := ctrl.termView(paneID)
-	terms := p.Terms
-	activeTab := p.ActiveTab
+	termCount := desc.TermCount
+	activeTab := desc.ActiveTerm
 	var hdr core.TermHeaderSnapshot
 	if tab != nil {
 		hdr = tab.ViewHeaderSnapshot(focused)
@@ -50,8 +51,8 @@ func (ctrl *termController) drawTerminalPane(ws *core.Workspace, p *core.Pane, r
 		if a.ascii {
 			title = "$ " + label
 		}
-		if len(terms) > 1 {
-			title += fmt.Sprintf(" (%d/%d)", activeTab+1, len(terms))
+		if termCount > 1 {
+			title += fmt.Sprintf(" (%d/%d)", activeTab+1, termCount)
 		}
 	}
 	badge := ""
@@ -136,7 +137,7 @@ func (ctrl *termController) drawTerminalPane(ws *core.Workspace, p *core.Pane, r
 			delete(a.paneContentRects, paneID)
 		}
 		if !a.viewOverride {
-			p.BodyRect = core.Rect{}
+			a.paneDescPort().SetPaneBodyRect(wsID, paneID, core.Rect{})
 		}
 		// Still drain bounded PTY output when collapsed too small to render,
 		// so the 512 KiB backpressure buffer never stalls the child process.
@@ -156,27 +157,23 @@ func (ctrl *termController) drawTerminalPane(ws *core.Workspace, p *core.Pane, r
 	h := inner.H
 
 	// Show compact tab bar when multiple terminal tabs exist (or click [+] to add one)
-	if len(terms) > 1 && h >= 4 {
+	if termCount > 1 && h >= 4 {
+		tabs, curActive := a.paneDescPort().PaneTerminalTabs(wsID, paneID)
 		tabBarR := core.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
 		a.fill(tabBarR, a.styles.Surface)
 		tx := inner.X + 1
-		for i, t := range terms {
-			tp := terminalTabPort(t)
-			tTitle := ""
-			if tp != nil {
-				tTitle, _ = tp.TitleSnapshot()
-			}
-			lbl := fmt.Sprintf(" %d:%s ", i+1, tTitle)
+		for _, t := range tabs {
+			lbl := fmt.Sprintf(" %d:%s ", t.Index+1, t.Title)
 			w := displayWidth(lbl)
 			if tx+w >= inner.X+inner.W-4 {
 				break
 			}
 			st := a.styles.Surface.Foreground(a.palette.Muted)
-			if i == activeTab {
+			if t.Index == curActive {
 				st = a.styles.Raised.Foreground(a.palette.Accent).Bold(true)
 			}
 			a.drawPill(tx, y, lbl, st)
-			idx := i
+			idx := t.Index
 			a.registerClick(core.Rect{X: tx, Y: y, W: w, H: 1}, func() {
 				a.termCtrlPort().SetActiveTerminalTab(paneID, idx)
 				ctrl.syncTerminalFocus()
@@ -193,7 +190,7 @@ func (ctrl *termController) drawTerminalPane(ws *core.Workspace, p *core.Pane, r
 	}
 
 	bodyRect := core.Rect{X: inner.X, Y: y, W: inner.W, H: h}
-	p.BodyRect = bodyRect
+	a.paneDescPort().SetPaneBodyRect(wsID, paneID, bodyRect)
 	v.contentRect = bodyRect
 	if a.paneContentRects != nil {
 		a.paneContentRects[paneID] = bodyRect
@@ -580,14 +577,14 @@ func (c *termController) syncTerminalFocus() {
 			}
 		}
 	}
-	if desiredSess == a.focusedTermSess {
+	if desiredSess == c.focusedSess {
 		return
 	}
-	if a.focusedTermSess != nil && a.focusedTermTab != nil {
-		a.focusedTermTab.BlurSession(a.focusedTermSess)
+	if c.focusedSess != nil && c.focusedTab != nil {
+		c.focusedTab.BlurSession(c.focusedSess)
 	}
-	a.focusedTermTab = desiredTab
-	a.focusedTermSess = desiredSess
+	c.focusedTab = desiredTab
+	c.focusedSess = desiredSess
 	if desiredSess != nil && desiredTab != nil {
 		desiredTab.FocusSession(desiredSess)
 	}

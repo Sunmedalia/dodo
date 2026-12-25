@@ -167,7 +167,8 @@ func (c *diffController) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.R
 	if ws == nil || p == nil || rev == nil {
 		return
 	}
-	v := a.diffView(p.ID)
+	paneID := a.paneDesc(p).ID
+	v := a.diffView(paneID)
 	files := rev.Files()
 	sum := rev.Summary()
 
@@ -211,7 +212,7 @@ func (c *diffController) drawDiffPane(ws *core.Workspace, p *core.Pane, r core.R
 		badgeSt = a.styles.Info
 	}
 
-	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, true, p.ID)
+	inner := a.drawWorkbenchPaneFrame(r, title, badge, badgeSt, focused, true, paneID)
 	if inner.W < 8 || inner.H < 4 {
 		return
 	}

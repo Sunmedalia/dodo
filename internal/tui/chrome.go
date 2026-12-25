@@ -264,8 +264,8 @@ func (a *App) toggleInboxFromMenu() {
 			a.togglePaneVisibility(core.PaneInbox)
 			return
 		}
-		if p := a.currentPane(); p != nil {
-			if iv := a.inboxViews[p.ID]; iv != nil && iv.returnTabID > 0 && iv.returnTabID != vs.TabID {
+		if vs.ActivePaneID > 0 {
+			if iv := a.inboxCtrl.views[vs.ActivePaneID]; iv != nil && iv.returnTabID > 0 && iv.returnTabID != vs.TabID {
 				a.switchWorkspaceTab(vs.WSID, iv.returnTabID)
 			}
 		}
@@ -289,8 +289,8 @@ func (a *App) toggleGroupFromMenu() {
 			a.togglePaneVisibility(core.PaneGroup)
 			return
 		}
-		if p := a.currentPane(); p != nil {
-			if gv := a.groupViews[p.ID]; gv != nil && gv.returnTabID > 0 && gv.returnTabID != vs.TabID {
+		if vs.ActivePaneID > 0 {
+			if gv := a.groupCtrl.views[vs.ActivePaneID]; gv != nil && gv.returnTabID > 0 && gv.returnTabID != vs.TabID {
 				a.switchWorkspaceTab(vs.WSID, gv.returnTabID)
 			}
 		}

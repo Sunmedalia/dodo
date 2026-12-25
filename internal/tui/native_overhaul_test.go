@@ -641,7 +641,7 @@ func TestConfigPaneHooksPageDetectsInstallsAndUninstallsHarnesses(t *testing.T) 
 	fakeHome := t.TempDir()
 
 	// Inject deterministic harness detection backed by temp home & workspace dirs.
-	app.harnessDetectFn = func(opts config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+	app.settingsCtrl.harnessDetectFn = func(opts config.HarnessDetectOptions) []config.ExternalHarnessStatus {
 		opts.HomeDir = fakeHome
 		opts.LookPath = func(name string) (string, error) {
 			switch name {
@@ -785,7 +785,7 @@ func TestConfigPaneHooksRepairAndUninstallAllConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app.harnessDetectFn = func(opts config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+	app.settingsCtrl.harnessDetectFn = func(opts config.HarnessDetectOptions) []config.ExternalHarnessStatus {
 		opts.HomeDir = fakeHome
 		opts.LookPath = func(name string) (string, error) {
 			switch name {

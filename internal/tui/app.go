@@ -70,6 +70,8 @@ type AppOptions struct {
 	WorkspaceList             WorkspaceListPort
 	PaneQuery                 PaneQueryPort
 	ViewSnapshot              ViewSnapshotPort
+	WorkspaceDescriptors      WorkspaceDescriptorPort
+	PaneDescriptors           PaneDescriptorPort
 	Layout                    LayoutCommandPort
 	PaneVisibility            PaneVisibilityPort
 	PaneSplit                 PaneSplitPort
@@ -116,53 +118,10 @@ type App struct {
 	inboxCtrl            *inboxController
 	composerCtrl         *composerController
 	projectsCtrl         *projectsController
-	launchChecked        bool
-	launchRoot           string
-	launchTools          []launchTool
-	hookedChecked        bool
-	hookedProbe          uint64
-	launchProbe          uint64
-	hookedRoot           string
-	hookedCfgRev         uint64
-	hookedAt             time.Time
-	hookedTools          []launchTool
 	mgr                  *core.WorkspaceManager
 	groups               GroupPort
-	groupQuery           GroupQueryPort
-	groupMembers         GroupMemberPort
-	groupMessaging       GroupMessagingPort
-	groupDispatches      GroupDispatchPort
 	git                  GitPort
-	gitBranches          GitBranchPort
-	gitStaging           GitStagingPort
-	gitHistory           GitHistoryPort
-	gitPRs               GitPRPort
-	gitIssues            GitIssuePort
-	gitWorktree          GitWorktreePort
-	inbox                InboxPort
-	orch                 OrchestrationPort
-	crossTodos           CrossProjectTodoPort
-	catalog              CatalogPort
-	wsQuery              WorkspaceQueryPort
-	wsList               WorkspaceListPort
-	paneQuery            PaneQueryPort
-	viewSnap             ViewSnapshotPort
-	layout               LayoutCommandPort
-	paneVisibility       PaneVisibilityPort
-	paneSplit            PaneSplitPort
-	tabLayout            TabLayoutPort
-	popup                PopupPort
-	sessions             SessionPort
-	diagnostics          DiagnosticsPort
-	wsOps                WorkspaceOpsPort
-	wsLifecycle          WorkspaceLifecyclePort
-	tabOps               TabOpsPort
-	wsScripts            WorkspaceScriptPort
-	termCtrl             TerminalControlPort
-	nav                  NavigationPort
-	branchSync           BranchSyncPort
-	runtimeCfg           RuntimeConfigPort
-	hostLife             HostLifecyclePort
+	ports                workbenchPorts
 	paneControllers      map[core.PaneKind]PaneController
 	cfg                  config.Config
 	screen               renderSurface
@@ -184,7 +143,6 @@ type App struct {
 
 	themeState
 	sidebarState
-	viewState
 	modalState
 	frameState
 	dragState
@@ -208,43 +166,31 @@ func New(opts AppOptions) *App {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	a := &App{
-		mgr:                  opts.Manager,
-		groups:               opts.Groups,
-		groupQuery:           opts.GroupQuery,
-		groupMembers:         opts.GroupMembers,
-		groupMessaging:       opts.GroupMessaging,
-		groupDispatches:      opts.GroupDispatches,
-		git:                  opts.Git,
-		gitBranches:          opts.GitBranches,
-		gitStaging:           opts.GitStaging,
-		gitHistory:           opts.GitHistory,
-		gitPRs:               opts.GitPRs,
-		gitIssues:            opts.GitIssues,
-		gitWorktree:          opts.GitWorktree,
-		inbox:                opts.Inbox,
-		orch:                 opts.Orchestration,
-		crossTodos:           opts.CrossProjectTodos,
-		catalog:              opts.Catalog,
-		wsQuery:              opts.WorkspaceQuery,
-		wsList:               opts.WorkspaceList,
-		paneQuery:            opts.PaneQuery,
-		viewSnap:             opts.ViewSnapshot,
-		layout:               opts.Layout,
-		paneVisibility:       opts.PaneVisibility,
-		paneSplit:            opts.PaneSplit,
-		tabLayout:            opts.TabLayout,
-		popup:                opts.Popup,
-		sessions:             opts.Sessions,
-		diagnostics:          opts.Diagnostics,
-		wsOps:                opts.WorkspaceOps,
-		wsLifecycle:          opts.WorkspaceLifecycle,
-		tabOps:               opts.TabOps,
-		wsScripts:            opts.WorkspaceScripts,
-		termCtrl:             opts.TerminalControl,
-		nav:                  opts.Navigation,
-		branchSync:           opts.BranchSync,
-		runtimeCfg:           opts.RuntimeConfig,
-		hostLife:             opts.HostLifecycle,
+		mgr:    opts.Manager,
+		groups: opts.Groups,
+		git:    opts.Git,
+		ports: workbenchPorts{
+			wsQuery:         opts.WorkspaceQuery,
+			wsList:          opts.WorkspaceList,
+			paneQuery:       opts.PaneQuery,
+			viewSnap:        opts.ViewSnapshot,
+			wsDescriptors:   opts.WorkspaceDescriptors,
+			paneDescriptors: opts.PaneDescriptors,
+			layout:          opts.Layout,
+			paneVisibility:  opts.PaneVisibility,
+			paneSplit:       opts.PaneSplit,
+			tabLayout:       opts.TabLayout,
+			popup:           opts.Popup,
+			sessions:        opts.Sessions,
+			diagnostics:     opts.Diagnostics,
+			wsOps:           opts.WorkspaceOps,
+			wsLifecycle:     opts.WorkspaceLifecycle,
+			tabOps:          opts.TabOps,
+			wsScripts:       opts.WorkspaceScripts,
+			nav:             opts.Navigation,
+			branchSync:      opts.BranchSync,
+			hostLife:        opts.HostLifecycle,
+		},
 		paneControllers:      defaultPaneControllers(),
 		cfg:                  cfg,
 		screen:               newStandaloneScreen(opts.Screen),
@@ -271,16 +217,6 @@ func New(opts AppOptions) *App {
 			sidebarExpanded:     map[int]bool{},
 			sidebarTabExpanded:  map[sidebarTabKey]bool{},
 			mru:                 loadMRUStore(cfg.FilePath),
-			compHistory:         loadComposerHistoryStore(cfg.FilePath),
-		},
-		viewState: viewState{
-			agentViews:  map[int]*agentPaneView{},
-			termViews:   map[int]*termPaneView{},
-			diffViews:   map[int]*diffPaneView{},
-			filesViews:  map[int]*filesPaneView{},
-			configViews: map[int]*configPaneView{},
-			inboxViews:  map[int]*inboxPaneView{},
-			groupViews:  map[int]*groupPaneView{},
 		},
 		loopState: loopState{
 			notifyCh:     make(chan struct{}, 1),
@@ -293,10 +229,10 @@ func New(opts AppOptions) *App {
 			bgCancel:     bgCancel,
 		},
 	}
-	initControllers(a)
+	initControllers(a, opts, cfg)
 	if a.daemon != nil && a.workspaceQueryPort() != nil {
 		root := a.workspaceQueryPort().Root()
-		a.projects.names = map[string]string{root: workspace.ProjectName(root)}
+		a.projectsCtrl.panel.names = map[string]string{root: workspace.ProjectName(root)}
 	}
 	if opts.ColorTTY != nil {
 		a.colorSource = opts.ColorTTY
@@ -327,10 +263,10 @@ func New(opts AppOptions) *App {
 	wireManagerPorts(a, opts.Manager)
 	if a.hostLifePort() != nil {
 		a.hostLifePort().SetUIStateProvider(a.uiStateSnapshot)
-		a.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
+		a.settingsCtrl.lastWatchedWorkspaceRoot = a.activeWorkspaceRoot()
 		if ip := a.inboxPort(); ip != nil {
 			if latestID, _ := ip.LatestNotice(); latestID > 0 {
-				a.lastInboxNoticeID = latestID
+				a.inboxCtrl.lastNoticeID = latestID
 			}
 		}
 		a.hostLifePort().SetClipboardHandler(a.enqueueTerminalClipboard)
@@ -363,7 +299,7 @@ func New(opts AppOptions) *App {
 }
 
 func (a *App) signalTerminalDataReady(tab *core.TerminalTab) {
-	a.readyTabs.add(tab)
+	a.termUI.readyTabs.add(tab)
 	select {
 	case a.termDataCh <- struct{}{}:
 	default:

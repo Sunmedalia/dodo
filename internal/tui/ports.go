@@ -420,29 +420,29 @@ func (a *App) groupPort() GroupPort {
 }
 
 func (a *App) groupQueryPort() GroupQueryPort {
-	if a.groupQuery != nil {
-		return a.groupQuery
+	if a.groupCtrl != nil && a.groupCtrl.query != nil {
+		return a.groupCtrl.query
 	}
 	return a.groupPort()
 }
 
 func (a *App) groupMemberPort() GroupMemberPort {
-	if a.groupMembers != nil {
-		return a.groupMembers
+	if a.groupCtrl != nil && a.groupCtrl.members != nil {
+		return a.groupCtrl.members
 	}
 	return a.groupPort()
 }
 
 func (a *App) groupMessagingPort() GroupMessagingPort {
-	if a.groupMessaging != nil {
-		return a.groupMessaging
+	if a.groupCtrl != nil && a.groupCtrl.messaging != nil {
+		return a.groupCtrl.messaging
 	}
 	return a.groupPort()
 }
 
 func (a *App) groupDispatchPort() GroupDispatchPort {
-	if a.groupDispatches != nil {
-		return a.groupDispatches
+	if a.groupCtrl != nil && a.groupCtrl.dispatches != nil {
+		return a.groupCtrl.dispatches
 	}
 	return a.groupPort()
 }
@@ -455,141 +455,141 @@ func (a *App) gitPort() GitPort {
 }
 
 func (a *App) gitBranchPort() GitBranchPort {
-	if a.gitBranches != nil {
-		return a.gitBranches
+	if a.gitCtrl != nil && a.gitCtrl.branches != nil {
+		return a.gitCtrl.branches
 	}
 	return a.gitPort()
 }
 
 func (a *App) gitStagingPort() GitStagingPort {
-	if a.gitStaging != nil {
-		return a.gitStaging
+	if a.gitCtrl != nil && a.gitCtrl.staging != nil {
+		return a.gitCtrl.staging
 	}
 	return a.gitPort()
 }
 
 func (a *App) gitHistoryPort() GitHistoryPort {
-	if a.gitHistory != nil {
-		return a.gitHistory
+	if a.gitCtrl != nil && a.gitCtrl.history != nil {
+		return a.gitCtrl.history
 	}
 	return a.gitPort()
 }
 
 func (a *App) gitPRPort() GitPRPort {
-	if a.gitPRs != nil {
-		return a.gitPRs
+	if a.gitCtrl != nil && a.gitCtrl.prs != nil {
+		return a.gitCtrl.prs
 	}
 	return a.gitPort()
 }
 
 func (a *App) gitIssuePort() GitIssuePort {
-	if a.gitIssues != nil {
-		return a.gitIssues
+	if a.gitCtrl != nil && a.gitCtrl.issues != nil {
+		return a.gitCtrl.issues
 	}
 	return a.gitPort()
 }
 
 func (a *App) gitWorktreePort() GitWorktreePort {
-	if a.gitWorktree != nil {
-		return a.gitWorktree
+	if a.gitCtrl != nil && a.gitCtrl.worktree != nil {
+		return a.gitCtrl.worktree
 	}
 	return a.gitPort()
 }
 
 func (a *App) inboxPort() InboxPort {
-	if a.inbox != nil {
-		return a.inbox
+	if a.inboxCtrl != nil && a.inboxCtrl.port != nil {
+		return a.inboxCtrl.port
 	}
 	return compatInbox(a.mgr)
 }
 
 func (a *App) orchPort() OrchestrationPort {
-	if a.orch != nil {
-		return a.orch
+	if a.agentCtrl != nil && a.agentCtrl.orch != nil {
+		return a.agentCtrl.orch
 	}
 	return compatOrch(a.mgr)
 }
 
 func (a *App) catalogPort() CatalogPort {
-	if a.catalog != nil {
-		return a.catalog
+	if a.settingsCtrl != nil && a.settingsCtrl.catalog != nil {
+		return a.settingsCtrl.catalog
 	}
 	return compatCatalog(a.mgr)
 }
 
 func (a *App) workspaceQueryPort() WorkspaceQueryPort {
-	if a.wsQuery != nil {
-		return a.wsQuery
+	if a.ports.wsQuery != nil {
+		return a.ports.wsQuery
 	}
 	return compatQueries(a.mgr)
 }
 
 func wsListPort(a *App) WorkspaceListPort {
-	if a.wsList != nil {
-		return a.wsList
+	if a.ports.wsList != nil {
+		return a.ports.wsList
 	}
 	return a.workspaceQueryPort()
 }
 
 func paneQueryPort(a *App) PaneQueryPort {
-	if a.paneQuery != nil {
-		return a.paneQuery
+	if a.ports.paneQuery != nil {
+		return a.ports.paneQuery
 	}
 	return a.workspaceQueryPort()
 }
 
 func viewSnapPort(a *App) ViewSnapshotPort {
-	if a.viewSnap != nil {
-		return a.viewSnap
+	if a.ports.viewSnap != nil {
+		return a.ports.viewSnap
 	}
 	return a.workspaceQueryPort()
 }
 
 func (a *App) layoutPort() LayoutCommandPort {
-	if a.layout != nil {
-		return a.layout
+	if a.ports.layout != nil {
+		return a.ports.layout
 	}
 	return compatLayouts(a.mgr)
 }
 
 func paneVisibilityPort(a *App) PaneVisibilityPort {
-	if a.paneVisibility != nil {
-		return a.paneVisibility
+	if a.ports.paneVisibility != nil {
+		return a.ports.paneVisibility
 	}
 	return a.layoutPort()
 }
 
 func paneSplitPort(a *App) PaneSplitPort {
-	if a.paneSplit != nil {
-		return a.paneSplit
+	if a.ports.paneSplit != nil {
+		return a.ports.paneSplit
 	}
 	return a.layoutPort()
 }
 
 func tabLayoutPort(a *App) TabLayoutPort {
-	if a.tabLayout != nil {
-		return a.tabLayout
+	if a.ports.tabLayout != nil {
+		return a.ports.tabLayout
 	}
 	return a.layoutPort()
 }
 
 func popupPort(a *App) PopupPort {
-	if a.popup != nil {
-		return a.popup
+	if a.ports.popup != nil {
+		return a.ports.popup
 	}
 	return a.layoutPort()
 }
 
 func (a *App) sessionPort() SessionPort {
-	if a.sessions != nil {
-		return a.sessions
+	if a.ports.sessions != nil {
+		return a.ports.sessions
 	}
 	return compatSessions(a.mgr)
 }
 
 func (a *App) diagnosticsPort() DiagnosticsPort {
-	if a.diagnostics != nil {
-		return a.diagnostics
+	if a.ports.diagnostics != nil {
+		return a.ports.diagnostics
 	}
 	return compatDiagnostics(a.mgr)
 }
@@ -654,12 +654,13 @@ func workspaceBranchSummary(a *App, ws *core.Workspace) core.BranchDisplaySummar
 	if ws == nil {
 		return core.BranchDisplaySummary{}
 	}
+	desc := a.wsDescPort().DescribeWorkspaceRef(ws)
 	return core.BranchDisplaySummary{
-		WorkspaceID: ws.ID,
-		Title:       ws.DisplayTitle(),
-		Root:        ws.Root,
-		Branch:      ws.Branch,
-		IsWorktree:  ws.IsWorktree,
+		WorkspaceID: desc.ID,
+		Title:       desc.Title,
+		Root:        desc.Root,
+		Branch:      desc.Branch,
+		IsWorktree:  desc.IsWorktree,
 	}
 }
 

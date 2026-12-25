@@ -161,12 +161,12 @@ func (c *composerController) handleAgentPasteHover(x, y int) bool {
 		}
 	}
 	for _, id := range vs.LeafIDs {
-		p := a.workspaceQueryPort().WorkspacePane(vs.WS, id)
-		if p == nil {
+		desc, ok := a.paneDescPort().DescribePane(vs.WSID, id)
+		if !ok {
 			continue
 		}
-		if ctrl := a.paneController(p.Kind); ctrl != nil {
-			if buf := ctrl.ComposerBuffer(a, p.ID); buf != nil {
+		if ctrl := a.paneController(desc.Kind); ctrl != nil {
+			if buf := ctrl.ComposerBuffer(a, id); buf != nil {
 				updateBuf(buf)
 			}
 		}

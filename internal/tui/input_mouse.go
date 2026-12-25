@@ -70,7 +70,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		if !shiftHeld && btns&ptyClickButtonsMask == 0 && prevBtns&ptyClickButtonsMask == 0 && ws != nil {
 			for _, id := range vs.LeafIDs {
 				p := a.workspaceQueryPort().WorkspacePane(ws, id)
-				if p == nil || p.Kind != core.PaneTerminal {
+				if p == nil || a.paneDesc(p).Kind != core.PaneTerminal {
 					continue
 				}
 				if a.paneContentRect(p).Contains(x, y) {
@@ -100,15 +100,15 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		if !shiftHeld && ws != nil {
 			for _, id := range vs.LeafIDs {
 				p := a.workspaceQueryPort().WorkspacePane(ws, id)
-				if p == nil || p.Kind != core.PaneTerminal {
+				if p == nil || a.paneDesc(p).Kind != core.PaneTerminal {
 					continue
 				}
 				if a.paneContentRect(p).Contains(x, y) {
-					a.focusPane(p.ID)
+					a.focusPane(id)
 					a.SyncFocusWithActivePane()
 					if a.forwardPTYMouseToPane(p, x, y, btns, prevBtns, mods) {
 						if btns&ptyClickButtonsMask != 0 {
-							a.ptyMousePaneID = p.ID
+							a.ptyMousePaneID = id
 							a.ptyMouseClientID = a.activeClientID
 						}
 					}
@@ -160,7 +160,7 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 			a.dragClientID = a.activeClientID
 			return true
 		}
-		for _, d := range a.groupRailDividers {
+		for _, d := range a.groupCtrl.railDividers {
 			if d.rect.Contains(x, y) {
 				a.dragGroupRailPaneID = d.paneID
 				a.dragGroupRailBounds = d.bounds
@@ -359,12 +359,12 @@ func (a *App) handleMouse(e *tcell.EventMouse) bool {
 		a.SyncFocusWithActivePane()
 		if hasMatchedClick {
 			if hitPaneKind == core.PaneAgent {
-				if av := a.agentViews[hitPaneID]; av != nil && av.pastePreviewRect.Contains(x, y) {
+				if av := a.agentCtrl.views[hitPaneID]; av != nil && av.pastePreviewRect.Contains(x, y) {
 					matchedClick.run(a)
 					return true
 				}
 			} else if hitPaneKind == core.PaneGroup {
-				if gv := a.groupViews[hitPaneID]; gv != nil && gv.pastePreviewRect.Contains(x, y) {
+				if gv := a.groupCtrl.views[hitPaneID]; gv != nil && gv.pastePreviewRect.Contains(x, y) {
 					matchedClick.run(a)
 					return true
 				}

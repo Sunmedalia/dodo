@@ -386,7 +386,7 @@ func TestGroupWakeCompletesAfterClientDisconnect(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("wake did not finish")
 	}
-	if app.groupWaking[gid] {
+	if app.groupCtrl.waking[gid] {
 		t.Fatal("disconnected client left group stuck in waking state")
 	}
 }
@@ -443,7 +443,7 @@ func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 				online++
 			}
 		}
-		if online == 2 && !app.groupWaking[v.groupID] {
+		if online == 2 && !app.groupCtrl.waking[v.groupID] {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -464,7 +464,7 @@ func TestGroupOneClickWakeBannerAndSlashCommand(t *testing.T) {
 	app.groupCtrl.handleGroupSlashCmd(p, v, "/wake", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	for len(app.groupWaking) > 0 && ctx.Err() == nil {
+	for len(app.groupCtrl.waking) > 0 && ctx.Err() == nil {
 		select {
 		case fn := <-app.postCh:
 			fn()
@@ -558,7 +558,7 @@ func TestGroupWakeWhileSyncingPaneAttention(t *testing.T) {
 	}
 	app.groupCtrl.wakeGroupMembers(gid, nil)
 	deadline := time.Now().Add(4 * time.Second)
-	for app.groupWaking[gid] {
+	for app.groupCtrl.waking[gid] {
 		select {
 		case fn := <-app.postCh:
 			fn()

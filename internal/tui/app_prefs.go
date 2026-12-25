@@ -25,7 +25,7 @@ func (a *App) persistUserName(name string) error {
 	}
 	a.cfg.UserName = clean
 	a.updateManagerConfig()
-	for _, gv := range a.groupViews {
+	for _, gv := range a.groupCtrl.views {
 		if gv != nil {
 			gv.rendered = nil
 		}
@@ -297,7 +297,7 @@ func (a *App) hasActiveSpinner() bool {
 		(a.groupDispatchPort() != nil && a.groupDispatchPort().HasActiveGroupDispatches()) {
 		return true
 	}
-	if len(a.groupWaking) > 0 {
+	if len(a.groupCtrl.waking) > 0 {
 		return true
 	}
 	if a.gitCtrl.hasLoadingPR() || a.diffCtrl.hasRefreshingDiff() || a.filesCtrl.hasLoadingFiles() || a.settingsCtrl.hasLoadingConfig() {
@@ -421,7 +421,7 @@ func (a *App) mutateAgentReview(mutate func(r *config.AgentReviewConfig) error) 
 			if err := mutate(&next); err == nil {
 				a.cfg.AgentReview = next
 				split := next.EffectiveViewMode() == "split"
-				for _, dv := range a.diffViews {
+				for _, dv := range a.diffCtrl.views {
 					dv.sideBySide = split
 				}
 				a.updateManagerConfig()
@@ -436,7 +436,7 @@ func (a *App) mutateAgentReview(mutate func(r *config.AgentReviewConfig) error) 
 	}
 	a.cfg.AgentReview = next
 	split := next.EffectiveViewMode() == "split"
-	for _, dv := range a.diffViews {
+	for _, dv := range a.diffCtrl.views {
 		dv.sideBySide = split
 	}
 	a.updateManagerConfig()

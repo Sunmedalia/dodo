@@ -232,13 +232,13 @@ func (c *modalController) activateModalAction(action func()) bool {
 	a := c.a
 	prev := a.modal
 	a.modal = nil
-	a.inModalAction = true
+	c.inAction = true
 	action()
-	a.inModalAction = false
+	c.inAction = false
 	if a.modal != nil && a.modal != prev && !a.modal.NoBack && !prev.Confirm && a.modal.Title != prev.Title {
-		a.modalStack = append(a.modalStack, prev)
+		c.stack = append(c.stack, prev)
 	} else if a.modal == nil {
-		a.modalStack = nil
+		c.stack = nil
 	}
 	return true
 }
@@ -341,13 +341,13 @@ func (c *modalController) handleModalKey(e *tcell.EventKey, name string) {
 			inp := m.Input
 			cb := m.OnSubmit
 			a.modal = nil
-			a.inModalAction = true
+			c.inAction = true
 			cb(inp)
-			a.inModalAction = false
+			c.inAction = false
 			if a.modal != nil && a.modal != prev && !a.modal.NoBack && a.modal.Title != prev.Title {
-				a.modalStack = append(a.modalStack, prev)
+				c.stack = append(c.stack, prev)
 			} else if a.modal == nil {
-				a.modalStack = nil
+				c.stack = nil
 			}
 		}
 	default:
@@ -414,8 +414,8 @@ func (c *modalController) openCommandPalette() {
 		{Label: "Jump to Pane…", Detail: "Locate & focus any pane by title or ref (e.g. w1:t1:p2)", Action: c.openJumpPaneModal},
 		{Label: "Rename Tab", Detail: "Name the current tab (empty restores auto name)", Action: c.openRenameTabModal},
 		{Label: "Rename Pane", Detail: "Name the focused pane (empty restores auto name)", Action: func() {
-			if p := a.currentPane(); p != nil {
-				c.openRenamePaneModal(p.ID)
+			if vs := a.currentView(); vs.ActivePaneID > 0 {
+				c.openRenamePaneModal(vs.ActivePaneID)
 			}
 		}},
 		{Label: "Close Tab", warning: true, Detail: "Close the current tab and all of its panes", Badge: a.shortcutBadge("tab.close", ""), Action: a.closeActiveTab},
@@ -423,13 +423,13 @@ func (c *modalController) openCommandPalette() {
 			c.openNewWorkspaceModal()
 		}},
 		{Label: "Rename Workspace", Detail: "Name the current workspace (empty restores auto name)", Action: func() {
-			if ws := a.currentWorkspace(); ws != nil {
-				c.openRenameWorkspaceModal(ws.ID)
+			if wsID := a.currentView().WSID; wsID > 0 {
+				c.openRenameWorkspaceModal(wsID)
 			}
 		}},
 		{Label: "Close Workspace", warning: true, Detail: "Close the current workspace and all of its tabs", Action: func() {
-			if ws := a.currentWorkspace(); ws != nil {
-				a.closeWorkspace(ws.ID)
+			if wsID := a.currentView().WSID; wsID > 0 {
+				a.closeWorkspace(wsID)
 			}
 		}},
 		{Label: "New Terminal Session", Detail: "Add a shell session inside the terminal pane", Action: func() {
@@ -526,8 +526,8 @@ func (c *modalController) openCommandPalette() {
 			}
 		}},
 		ModalItem{Label: "Pane: Break Pane to New Tab", Detail: "Move active pane into its own tab (keep-alive)", Badge: "Ctrl+Space !", Action: func() {
-			if p := a.currentPane(); p != nil {
-				if _, err := a.breakPane(p.ID, ""); err != nil {
+			if vs := a.currentView(); vs.ActivePaneID > 0 {
+				if _, err := a.breakPane(vs.ActivePaneID, ""); err != nil {
 					a.Toast(err.Error())
 				} else {
 					a.SyncFocusWithActivePane()

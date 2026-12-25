@@ -182,8 +182,7 @@ func (v *configPaneView) startEdit(ed *configInlineEdit) {
 }
 
 func (c *settingsController) invalidateConfigMCPCache() {
-	a := c.a
-	for _, cv := range a.configViews {
+	for _, cv := range c.views {
 		if cv != nil {
 			cv.wsMCPDone = false
 			cv.wsMCP = nil
@@ -235,18 +234,16 @@ func (v *configPaneView) openAddModelPage(providerID string) {
 }
 
 func (c *settingsController) configView(paneID int) *configPaneView {
-	a := c.a
-	v, ok := a.configViews[paneID]
+	v, ok := c.views[paneID]
 	if !ok {
 		v = newConfigPaneView()
-		a.configViews[paneID] = v
+		c.views[paneID] = v
 	}
 	return v
 }
 
 func (c *settingsController) hasLoadingConfig() bool {
-	a := c.a
-	for _, cv := range a.configViews {
+	for _, cv := range c.views {
 		if cv != nil && (cv.sessionsLoading || cv.harnessesLoading || cv.skillsLoading || cv.remoteLoading) {
 			return true
 		}
@@ -259,7 +256,7 @@ func (c *settingsController) initConfigPane(p *core.Pane) {
 	if p == nil {
 		return
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	if sum, ok := paneQueryPort(a).PaneSummary(paneID); !ok || sum.Kind != core.PaneConfig {
 		return
 	}
@@ -471,7 +468,7 @@ func (c *settingsController) refreshConfigHarnessesAsync(v *configPaneView) {
 	if v == nil {
 		return
 	}
-	if a.harnessDetectFn != nil {
+	if c.harnessDetectFn != nil {
 		c.refreshConfigHarnesses(v)
 		return
 	}

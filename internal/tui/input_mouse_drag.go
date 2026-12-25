@@ -77,7 +77,7 @@ func (a *App) handleActiveMouseDrag(x, y int, btns, prevBtns tcell.ButtonMask, m
 			a.dragClientID = 0
 			return true, true
 		}
-		v := a.groupViews[a.dragGroupRailPaneID]
+		v := a.groupCtrl.views[a.dragGroupRailPaneID]
 		if v == nil {
 			a.dragGroupRailPaneID = 0
 			a.dragClientID = 0
@@ -286,7 +286,7 @@ func (a *App) handleActiveMouseDrag(x, y int, btns, prevBtns tcell.ButtonMask, m
 		// Allow wheel scrolling mid-drag to extend logical transcript selection.
 		if btns&(tcell.WheelUp|tcell.WheelDown) != 0 && a.sel.logical {
 			a.handleMouseWheel(x, y, btns, mods)
-			if v := a.agentViews[a.sel.paneID]; v != nil {
+			if v := a.agentCtrl.views[a.sel.paneID]; v != nil {
 				cx, cy := clampToRect(x, y, a.sel.clipRect)
 				a.syncLogicalSelectionFocus(v, cx, cy)
 			}
@@ -345,11 +345,11 @@ func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns t
 				m.notifyHighlight()
 				prev := m
 				fn := m.Visible[idx].OnRightClick
-				a.inModalAction = true
+				a.modalCtrl.inAction = true
 				fn(core.Rect{X: x, Y: y, W: 1, H: 1})
-				a.inModalAction = false
+				a.modalCtrl.inAction = false
 				if a.modal != nil && a.modal != prev && !a.modal.NoBack && !prev.Confirm && a.modal.Title != prev.Title {
-					a.modalStack = append(a.modalStack, prev)
+					a.modalCtrl.stack = append(a.modalCtrl.stack, prev)
 				}
 				return true, true
 			}
@@ -385,8 +385,9 @@ func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns t
 	vs := a.currentView()
 	if vs.WS != nil && vs.Floating != nil && vs.Floating.Visible && vs.Floating.Pane != nil {
 		fp := vs.Floating.Pane
+		fpDesc := a.paneDesc(fp)
 		if btns&tcell.WheelUp != 0 || btns&tcell.WheelDown != 0 {
-			if fp.Rect.Contains(x, y) {
+			if fpDesc.Rect.Contains(x, y) {
 				if tab := paneTerminalPort(fp); tab != nil {
 					delta := -3
 					if btns&tcell.WheelUp != 0 {
@@ -404,8 +405,8 @@ func (a *App) handleOverlayMouse(e *tcell.EventMouse, x, y int, btns, prevBtns t
 					return true, true
 				}
 			}
-			if fp.Rect.Contains(x, y) && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
-				v := a.termUI.termView(fp.ID)
+			if fpDesc.Rect.Contains(x, y) && mods&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+				v := a.termUI.termView(fpDesc.ID)
 				if tab := paneTerminalPort(fp); tab != nil && v.lastInnerRect.Contains(x, y) {
 					col := x - v.lastInnerRect.X
 					row := y - v.lastInnerRect.Y

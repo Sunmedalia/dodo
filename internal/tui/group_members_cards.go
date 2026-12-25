@@ -86,7 +86,7 @@ func (c *groupController) drawGroupManageTab(r core.Rect, v *groupPaneView, g gr
 	if cardsH <= 0 {
 		return
 	}
-	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || a.groupWaking[g.ID]) && cardsH >= 4 {
+	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || c.waking[g.ID]) && cardsH >= 4 {
 		if c.drawGroupBulkBanner(r.X+1, cardsTop, r.W-1, g.ID, offline, visible) {
 			cardsTop++
 			cardsH--

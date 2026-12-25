@@ -192,7 +192,7 @@ func countVisibleGroupMembers(rows []groupMemberRow) int {
 
 func (c *groupController) drawGroupBulkBanner(x, y, w int, groupID string, offlineCount, visibleCount int) bool {
 	a := c.a
-	waking := a.groupWaking[groupID]
+	waking := c.waking[groupID]
 	showWake := offlineCount > 0 || waking
 	showHide := visibleCount > 0
 	if w <= 0 || (!showWake && !showHide) {
@@ -431,12 +431,12 @@ func (c *groupController) drawGroupMembers(l groupLayout, v *groupPaneView, g gr
 		x = button(x, r.Y, end, label, a.styles.Base.Bold(true), func() { c.openGroupMembers(g.ID) }) + 2
 		const actionsWidth = len("+ Add  Policy  Switch")
 		actX := max(x, end-actionsWidth)
-		if offline := countOfflineGroupMembers(rows); offline > 0 || a.groupWaking[g.ID] {
+		if offline := countOfflineGroupMembers(rows); offline > 0 || c.waking[g.ID] {
 			wLabel := fmt.Sprintf("⚡ Wake %d", offline)
 			if a.ascii {
 				wLabel = fmt.Sprintf("* Wake %d", offline)
 			}
-			if a.groupWaking[g.ID] {
+			if c.waking[g.ID] {
 				wLabel = spinnerGlyph(a.animFrame, a.ascii) + " Waking…"
 				if a.ascii {
 					wLabel = spinnerGlyph(a.animFrame, a.ascii) + " Waking..."
@@ -605,7 +605,7 @@ func (c *groupController) drawGroupMembers(l groupLayout, v *groupPaneView, g gr
 	if listH <= 0 {
 		return
 	}
-	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || a.groupWaking[g.ID]) && listH >= 4 {
+	if offline, visible := countOfflineGroupMembers(rows), countVisibleGroupMembers(rows); (offline > 0 || visible > 0 || c.waking[g.ID]) && listH >= 4 {
 		if c.drawGroupBulkBanner(r.X+1, listTop, r.W-1, g.ID, offline, visible) {
 			listTop++
 			listH--

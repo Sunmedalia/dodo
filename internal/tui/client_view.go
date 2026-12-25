@@ -268,10 +268,11 @@ func (a *App) paneRect(p *core.Pane) core.Rect {
 	if p == nil {
 		return core.Rect{}
 	}
+	desc := a.paneDesc(p)
 	if a.viewOverride && a.paneRects != nil {
-		return a.paneRects[p.ID]
+		return a.paneRects[desc.ID]
 	}
-	return p.Rect
+	return desc.Rect
 }
 
 func (a *App) focusPane(paneID int) bool {
@@ -426,7 +427,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedRecent, savedLauncher := a.recentViews, a.launcher
 	savedZen, savedAnchor := a.zen, a.sidebarAnchor
 	savedModal := a.modal
-	savedModalStack := a.modalStack
+	savedModalStack := a.modalCtrl.stack
 	savedFormModal := a.formModal
 	savedReturn := a.paneReturn
 	savedToast := a.toast
@@ -438,8 +439,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	savedCanvas := a.canvasRect
 	savedBot := a.bottomBarRect
 	savedDivs := a.dividers
-	savedGroupViews := a.groupViews
-	savedGroupRailDivs := a.groupRailDividers
+	savedGroupViews := a.groupCtrl.views
+	savedGroupRailDivs := a.groupCtrl.railDividers
 	savedClicks := a.clicks
 	savedRightClicks := a.rightClicks
 	savedDoubleClicks := a.doubleClicks
@@ -469,7 +470,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.recentViews, a.launcher = cv.recentViews, cv.launcher
 	a.zen, a.sidebarAnchor = cv.zen, cv.sidebarAnchor
 	a.modal = cv.modal
-	a.modalStack = cv.modalStack
+	a.modalCtrl.stack = cv.modalStack
 	a.formModal = cv.formModal
 	a.paneReturn = cv.paneReturn
 	a.toast = cv.toast
@@ -481,8 +482,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.canvasRect = cv.canvasRect
 	a.bottomBarRect = cv.bottomBarRect
 	a.dividers = cv.dividers
-	a.groupViews = cv.groupViews
-	a.groupRailDividers = cv.groupRailDividers
+	a.groupCtrl.views = cv.groupViews
+	a.groupCtrl.railDividers = cv.groupRailDividers
 	a.clicks = cv.clicks
 	a.rightClicks = cv.rightClicks
 	a.doubleClicks = cv.doubleClicks
@@ -512,7 +513,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.recentViews, cv.launcher = a.recentViews, a.launcher
 	cv.zen, cv.sidebarAnchor = a.zen, a.sidebarAnchor
 	cv.modal = a.modal
-	cv.modalStack = a.modalStack
+	cv.modalStack = a.modalCtrl.stack
 	cv.formModal = a.formModal
 	cv.paneReturn = a.paneReturn
 	cv.toast = a.toast
@@ -524,7 +525,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	cv.canvasRect = a.canvasRect
 	cv.bottomBarRect = a.bottomBarRect
 	cv.dividers = a.dividers
-	cv.groupRailDividers = a.groupRailDividers
+	cv.groupRailDividers = a.groupCtrl.railDividers
 	cv.clicks = a.clicks
 	cv.rightClicks = a.rightClicks
 	cv.doubleClicks = a.doubleClicks
@@ -555,7 +556,7 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.recentViews, a.launcher = savedRecent, savedLauncher
 	a.zen, a.sidebarAnchor = savedZen, savedAnchor
 	a.modal = savedModal
-	a.modalStack = savedModalStack
+	a.modalCtrl.stack = savedModalStack
 	a.formModal = savedFormModal
 	a.paneReturn = savedReturn
 	a.toast = savedToast
@@ -567,8 +568,8 @@ func (a *App) withClientView(c *attachedClient, fn func()) {
 	a.canvasRect = savedCanvas
 	a.bottomBarRect = savedBot
 	a.dividers = savedDivs
-	a.groupViews = savedGroupViews
-	a.groupRailDividers = savedGroupRailDivs
+	a.groupCtrl.views = savedGroupViews
+	a.groupCtrl.railDividers = savedGroupRailDivs
 	a.clicks = savedClicks
 	a.rightClicks = savedRightClicks
 	a.doubleClicks = savedDoubleClicks

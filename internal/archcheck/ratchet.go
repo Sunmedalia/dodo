@@ -36,8 +36,8 @@ var tuiDirectCoreRatchetCeilings = map[string]int{
 	"dodo/internal/core.TerminalTab":      0,
 	"dodo/internal/core.TerminalTab.VTMu": 0,
 	"dodo/internal/terminal.Session":      0,
-	"dodo/internal/core.Workspace":        56,
-	"dodo/internal/core.Pane":             93,
+	"dodo/internal/core.Workspace":        0,
+	"dodo/internal/core.Pane":             0,
 }
 
 type ratchetHit struct {

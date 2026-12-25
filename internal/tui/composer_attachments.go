@@ -223,8 +223,8 @@ func (c *composerController) tryAttachDraggedPaths(ws *core.Workspace, v *agentP
 		return false
 	}
 	wsRoot := ""
-	if ws != nil {
-		wsRoot = filepath.Clean(ws.Root)
+	if r := workspaceRootOf(a, ws); r != "" {
+		wsRoot = filepath.Clean(r)
 	}
 	v.recordUndo(editKindOther)
 	attachedImages := 0
@@ -407,7 +407,7 @@ func (c *composerController) liveAgentView(paneID int) (*core.Workspace, *agentP
 		return nil, nil
 	}
 	curPane := a.workspaceQueryPort().WorkspacePane(curWS, paneID)
-	if curPane == nil || curPane.Kind != core.PaneAgent {
+	if curPane == nil || a.paneDesc(curPane).Kind != core.PaneAgent {
 		return nil, nil
 	}
 	return curWS, a.agentView(paneID)
@@ -443,7 +443,7 @@ func (c *composerController) applyClipboardPasteImage(paneID int, data []byte, m
 
 func (c *composerController) pasteClipboardToComposer(ws *core.Workspace, p *core.Pane, v *agentPaneView) {
 	a := c.a
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	if a.activeClientIsSSH() {
 		if text := a.clip.Internal(); text != "" {
 			c.applyClipboardPasteText(paneID, text)
@@ -481,7 +481,7 @@ func (c *composerController) applyGroupClipboardPasteText(paneID int, text strin
 		return
 	}
 	curPane := a.workspaceQueryPort().WorkspacePane(curWS, paneID)
-	if curPane == nil || curPane.Kind != core.PaneGroup {
+	if curPane == nil || a.paneDesc(curPane).Kind != core.PaneGroup {
 		return
 	}
 	gv := a.groupCtrl.groupView(paneID)
@@ -501,7 +501,7 @@ func (c *composerController) applyGroupClipboardPasteText(paneID int, text strin
 
 func (c *composerController) pasteClipboardToGroupComposer(ws *core.Workspace, p *core.Pane, v *groupPaneView) {
 	a := c.a
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	if a.activeClientIsSSH() {
 		if text := a.clip.Internal(); text != "" {
 			c.applyGroupClipboardPasteText(paneID, text)

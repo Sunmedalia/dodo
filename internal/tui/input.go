@@ -206,7 +206,7 @@ func (a *App) clientPaste() *pasteState {
 			return &c.paste
 		}
 	}
-	return &a.paste
+	return &a.composerCtrl.paste
 }
 
 func (a *App) appendPasteKey(ps *pasteState, e *tcell.EventKey) {

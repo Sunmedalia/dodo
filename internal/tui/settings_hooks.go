@@ -75,8 +75,8 @@ func (c *settingsController) buildHooksConfigItems(v *configPaneView) []configIt
 	if v.hookProjectScope {
 		scope = "project"
 		wsRoot := "."
-		if ws := a.currentWorkspace(); ws != nil && ws.Root != "" {
-			wsRoot = shortenHomePath(ws.Root)
+		if r := a.activeWorkspaceRoot(); r != "" {
+			wsRoot = shortenHomePath(r)
 		}
 		scopeDetail = fmt.Sprintf("Project (%s)", wsRoot)
 	}

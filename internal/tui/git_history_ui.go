@@ -262,7 +262,7 @@ func (c *gitController) openHistoryView() {
 		return
 	}
 	a.SyncFocusWithActivePane()
-	v := a.diffView(p.ID)
+	v := a.diffView(a.paneDesc(p).ID)
 	a.diffCtrl.setWorkbenchTab(ws, v, gitTabHistory)
 }
 

@@ -81,7 +81,7 @@ func (agentPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, 
 	handleAgentWheel(a, p, w)
 }
 func (agentPaneController) ComposerBuffer(a *App, paneID int) *composerBuffer {
-	if v := a.agentViews[paneID]; v != nil {
+	if v := a.agentCtrl.views[paneID]; v != nil {
 		return &v.composerBuffer
 	}
 	return nil
@@ -169,7 +169,7 @@ func (groupPaneController) HandleWheel(a *App, _ *core.Workspace, p *core.Pane, 
 	handleGroupWheel(a, p, w)
 }
 func (groupPaneController) ComposerBuffer(a *App, paneID int) *composerBuffer {
-	if v := a.groupViews[paneID]; v != nil {
+	if v := a.groupCtrl.views[paneID]; v != nil {
 		return &v.composerBuffer
 	}
 	return nil

@@ -16,7 +16,7 @@ func TestHookedAgentPickers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.harnessDetectFn = func(o config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+	a.settingsCtrl.harnessDetectFn = func(o config.HarnessDetectOptions) []config.ExternalHarnessStatus {
 		if o.ProjectDir != root {
 			t.Fatalf("root %q", o.ProjectDir)
 		}
@@ -128,7 +128,7 @@ func TestHookedLaunchToolsCacheInvalidation(t *testing.T) {
 	}
 	// Expired TTL misses cache.
 	a.modalCtrl.setHookedLaunchTools(root, sample)
-	a.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
+	a.modalCtrl.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
 	if _, fresh := a.modalCtrl.hookedLaunchToolsFresh(root); fresh {
 		t.Fatal("expected cache miss after TTL expiry")
 	}
@@ -149,7 +149,7 @@ func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
 					close(release)
 				}
 			}()
-			a.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+			a.settingsCtrl.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus {
 				<-release
 				return []config.ExternalHarnessStatus{{ID: "pi", Name: "pi", Hooked: true, BinaryPath: bin}}
 			}
@@ -162,7 +162,7 @@ func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
 			}
 			switch scenario {
 			case "newer picker":
-				a.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus { return nil }
+				a.settingsCtrl.harnessDetectFn = func(config.HarnessDetectOptions) []config.ExternalHarnessStatus { return nil }
 				a.modalCtrl.openPaneTypePicker(&Modal{}, nil, nil)
 				drainOnePost(t, a)
 			case "hooks":
@@ -170,13 +170,13 @@ func TestLateHarnessProbeCannotRepopulateCache(t *testing.T) {
 			default:
 				a.bumpConfigRevision()
 			}
-			a.harnessDetectFn = nil
+			a.settingsCtrl.harnessDetectFn = nil
 			close(release)
 			released = true
 			drainOnePost(t, a)
 			tools, fresh := a.modalCtrl.hookedLaunchToolsFresh(root)
-			if len(tools) > 0 || fresh != (scenario == "newer picker") || len(a.launchTools) > 0 {
-				t.Fatalf("late result resurrected invalid tools: fresh=%v tools=%v welcome=%v", fresh, tools, a.launchTools)
+			if len(tools) > 0 || fresh != (scenario == "newer picker") || len(a.modalCtrl.launchTools) > 0 {
+				t.Fatalf("late result resurrected invalid tools: fresh=%v tools=%v welcome=%v", fresh, tools, a.modalCtrl.launchTools)
 			}
 		})
 	}
@@ -199,7 +199,7 @@ func TestWelcomeAndPickerConcurrentProbeWorkspaceSwitch(t *testing.T) {
 	}
 
 	releaseA := make(chan struct{})
-	a.harnessDetectFn = func(o config.HarnessDetectOptions) []config.ExternalHarnessStatus {
+	a.settingsCtrl.harnessDetectFn = func(o config.HarnessDetectOptions) []config.ExternalHarnessStatus {
 		if o.ProjectDir == rootA {
 			<-releaseA
 			return []config.ExternalHarnessStatus{{ID: "pi", Name: "pi-only-in-A", Hooked: true, BinaryPath: bin}}
@@ -243,8 +243,8 @@ func TestWelcomeAndPickerConcurrentProbeWorkspaceSwitch(t *testing.T) {
 	if !foundB {
 		t.Fatalf("expected codex-in-B in workspace B picker, got %+v", pickerB.Items)
 	}
-	if a.hookedRoot != rootB {
-		t.Fatalf("hookedRoot = %q, want %q", a.hookedRoot, rootB)
+	if a.modalCtrl.hookedRoot != rootB {
+		t.Fatalf("hookedRoot = %q, want %q", a.modalCtrl.hookedRoot, rootB)
 	}
 }
 
@@ -261,10 +261,10 @@ func BenchmarkPickerLifecycle(b *testing.B) {
 			for b.Loop() {
 				switch mode {
 				case "cold":
-					a.hookedChecked = false
-					a.hookedRoot = ""
+					a.modalCtrl.hookedChecked = false
+					a.modalCtrl.hookedRoot = ""
 				case "expired":
-					a.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
+					a.modalCtrl.hookedAt = time.Now().Add(-hookedLaunchToolsCacheTTL - time.Second)
 				case "config_reload":
 					a.bumpConfigRevision()
 				}

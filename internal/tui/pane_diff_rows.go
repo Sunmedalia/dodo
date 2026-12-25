@@ -559,7 +559,7 @@ func (c *diffController) toggleStageFileAsync(ws *core.Workspace, v *diffPaneVie
 		gf = gitservice.File{Path: f.RelPath, Index: " ", Worktree: "M"}
 	}
 	unstage := gf.Staged() && !gf.Changed()
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	backend := a.gitStagingPort()
 	if backend == nil {
 		return
@@ -606,7 +606,7 @@ func (c *diffController) stageOrUnstageAllAsync(ws *core.Workspace, v *diffPaneV
 		a.Toast("Review baseline is reloading after a branch switch")
 		return
 	}
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	backend := a.gitStagingPort()
 	if backend == nil {
 		return
@@ -663,7 +663,7 @@ func (c *diffController) stageHunkAsync(ws *core.Workspace, v *diffPaneView, f *
 		return
 	}
 	targetLine := f.Hunks[hunkIdx].CurrStartLine + 1
-	root := ws.Root
+	root := workspaceRootOf(a, ws)
 	relPath := f.RelPath
 	backend := a.gitStagingPort()
 	if backend == nil {

@@ -562,8 +562,9 @@ func (ctrl *agentController) refreshAgentAutocomplete(ws *core.Workspace, v *age
 			if fc := workspaceFilesPort(ws); fc != nil {
 				allFiles = fc.AllFiles()
 			}
+			wsRoot := workspaceRootOf(a, ws)
 			for _, f := range allFiles {
-				boost := a.fileMRUBoost(ws.Root, f)
+				boost := a.fileMRUBoost(wsRoot, f)
 				if token == "" {
 					scored = append(scored, scoredFile{path: f, score: boost})
 					continue

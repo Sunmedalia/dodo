@@ -18,7 +18,7 @@ func (c *settingsController) refreshConfigHarnesses(v *configPaneView) {
 	}
 	v.harnessesSeq++
 	projectDir := a.activeWorkspaceRoot()
-	detect := a.harnessDetectFn
+	detect := c.harnessDetectFn
 	if detect == nil {
 		detect = config.DetectExternalHarnesses
 	}
@@ -285,7 +285,7 @@ func (c *settingsController) drawConfigPane(ws *core.Workspace, p *core.Pane, r 
 	if p == nil {
 		return
 	}
-	paneID := p.ID
+	paneID := a.paneDesc(p).ID
 	v := c.configView(paneID)
 	cur := v.current()
 
@@ -368,11 +368,11 @@ func (c *settingsController) drawConfigPane(ws *core.Workspace, p *core.Pane, r 
 	bottomLimit := inner.Y + inner.H - 1
 
 	// Non-destructive config watch/validation error banner
-	if a.configWatchErr != "" && y < bottomLimit-2 {
+	if c.configWatchErr != "" && y < bottomLimit-2 {
 		errR := core.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
 		errSt := a.styles.Raised.Foreground(a.palette.Danger).Bold(true)
 		a.fill(errR, errSt)
-		a.put(errR.X+1, errR.Y, max(0, errR.W-2), fitLabel("! Config error (active last-good): "+a.configWatchErr, max(0, errR.W-2)), errSt)
+		a.put(errR.X+1, errR.Y, max(0, errR.W-2), fitLabel("! Config error (active last-good): "+c.configWatchErr, max(0, errR.W-2)), errSt)
 		y++
 	}
 

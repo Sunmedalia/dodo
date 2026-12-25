@@ -15,21 +15,23 @@ func (a *App) jumpToPermission() {
 		a.Toast("No pending permissions")
 		return
 	}
+	wsDesc := a.workspaceDesc(ws)
 	if a.viewOverride && ws != nil {
-		a.viewWSID = ws.ID
+		a.viewWSID = wsDesc.ID
 		if tabID > 0 {
 			a.viewTabID = tabID
 		}
 	}
 	a.SyncFocusWithActivePane()
+	pDesc := a.paneDesc(p)
 	if p != nil {
-		a.rememberNotificationJump(from, p.ID)
+		a.rememberNotificationJump(from, pDesc.ID)
 	}
-	if p != nil && p.Kind == core.PaneTerminal {
-		a.Toast(fmt.Sprintf("Permission needed in %s (%s): %s", ws.DisplayTitle(), perm.AgentName, perm.Title))
+	if p != nil && pDesc.Kind == core.PaneTerminal {
+		a.Toast(fmt.Sprintf("Permission needed in %s (%s): %s", wsDesc.Title, perm.AgentName, perm.Title))
 		return
 	}
-	a.Toast(fmt.Sprintf("Permission needed in %s: %s (press a/A/r)", ws.DisplayTitle(), perm.Title))
+	a.Toast(fmt.Sprintf("Permission needed in %s: %s (press a/A/r)", wsDesc.Title, perm.Title))
 }
 
 func (a *App) handleSidebarKey(e *tcell.EventKey, name string) {
@@ -313,7 +315,7 @@ func tcellMouseBtnsToTerm(b tcell.ButtonMask) terminal.MouseButtons {
 const ptyClickButtonsMask = tcell.ButtonPrimary | tcell.ButtonSecondary | tcell.ButtonMiddle
 
 func (a *App) forwardPTYMouseToPane(p *core.Pane, x, y int, btns, prevBtns tcell.ButtonMask, mod tcell.ModMask) bool {
-	if p == nil || p.Kind != core.PaneTerminal {
+	if p == nil || a.paneDesc(p).Kind != core.PaneTerminal {
 		return false
 	}
 	tab := paneTerminalPort(p)
