@@ -1,0 +1,230 @@
+package render
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/gdamore/tcell/v3"
+)
+
+// Surface is the minimal cell-addressable rendering target used by Canvas.
+// Both tcell.Screen (via ScreenSurface or directly) and BufferSurface implement it.
+type Surface interface {
+	Size() (int, int)
+	SetContent(x, y int, mainc rune, combc []rune, st tcell.Style)
+}
+
+// ScreenSurface adapts a tcell.Screen to Surface with nil safety.
+type ScreenSurface struct {
+	screen tcell.Screen
+}
+
+// NewScreenSurface wraps a tcell.Screen as a Surface.
+func NewScreenSurface(scr tcell.Screen) *ScreenSurface {
+	return &ScreenSurface{screen: scr}
+}
+
+// Size returns the underlying screen's width and height.
+func (s *ScreenSurface) Size() (int, int) {
+	if s == nil || s.screen == nil {
+		return 0, 0
+	}
+	return s.screen.Size()
+}
+
+// SetContent forwards cell content writes to the underlying tcell.Screen.
+func (s *ScreenSurface) SetContent(x, y int, mainc rune, combc []rune, st tcell.Style) {
+	if s == nil || s.screen == nil {
+		return
+	}
+	s.screen.SetContent(x, y, mainc, combc, st)
+}
+
+// Cell captures one logical terminal cell inside BufferSurface.
+type Cell struct {
+	Main  rune
+	Comb  []rune
+	Style tcell.Style
+	// Width is 1 for normal cells, 2 for the leading cell of a wide glyph,
+	// and 0 for the trailing continuation cell of a wide glyph.
+	Width int
+}
+
+// BufferSurface is an in-memory deterministic Surface for headless rendering
+// and golden snapshot unit tests.
+type BufferSurface struct {
+	w     int
+	h     int
+	cells []Cell
+}
+
+// NewBufferSurface allocates a w x h BufferSurface filled with default spaces.
+func NewBufferSurface(w, h int) *BufferSurface {
+	b := &BufferSurface{}
+	b.Resize(w, h)
+	return b
+}
+
+// Size returns the buffer dimensions.
+func (b *BufferSurface) Size() (int, int) {
+	if b == nil {
+		return 0, 0
+	}
+	return b.w, b.h
+}
+
+// Resize resets the buffer to w x h cleared cells.
+func (b *BufferSurface) Resize(w, h int) {
+	if b == nil {
+		return
+	}
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	b.w = w
+	b.h = h
+	total := w * h
+	if total == 0 {
+		b.cells = nil
+		return
+	}
+	b.cells = make([]Cell, total)
+	b.Clear(tcell.StyleDefault)
+}
+
+// Clear fills every cell in the buffer with a space using st.
+func (b *BufferSurface) Clear(st tcell.Style) {
+	if b == nil {
+		return
+	}
+	blank := Cell{Main: ' ', Style: st, Width: 1}
+	for i := range b.cells {
+		b.cells[i] = blank
+	}
+}
+
+// SetContent writes a grapheme cluster at (x, y), maintaining wide-cell invariants.
+func (b *BufferSurface) SetContent(x, y int, mainc rune, combc []rune, st tcell.Style) {
+	if b == nil || x < 0 || y < 0 || x >= b.w || y >= b.h {
+		return
+	}
+	if mainc == 0 {
+		mainc = ' '
+		combc = nil
+	}
+
+	gw := 1
+	if len(combc) == 0 && mainc >= 0x20 && mainc <= 0x7e {
+		gw = 1
+	} else {
+		var sb strings.Builder
+		sb.WriteRune(mainc)
+		for _, r := range combc {
+			sb.WriteRune(r)
+		}
+		gw = GraphemeWidth(sb.String())
+		if gw <= 0 {
+			gw = 1
+		} else if gw > 2 {
+			gw = 2
+		}
+	}
+
+	idx := y*b.w + x
+	// Repair any previously written wide glyph whose right or left half is overwritten.
+	if b.cells[idx].Width == 0 && x > 0 {
+		prev := b.cells[idx-1]
+		b.cells[idx-1] = Cell{Main: ' ', Style: prev.Style, Width: 1}
+	} else if b.cells[idx].Width == 2 && x+1 < b.w {
+		next := b.cells[idx+1]
+		b.cells[idx+1] = Cell{Main: ' ', Style: next.Style, Width: 1}
+	}
+
+	// Wide glyph at the last column cannot fit; replace with single-width space.
+	if gw == 2 && x+1 >= b.w {
+		b.cells[idx] = Cell{Main: ' ', Style: st, Width: 1}
+		return
+	}
+
+	var combCopy []rune
+	if len(combc) > 0 {
+		combCopy = slices.Clone(combc)
+	}
+	b.cells[idx] = Cell{
+		Main:  mainc,
+		Comb:  combCopy,
+		Style: st,
+		Width: gw,
+	}
+
+	if gw == 2 {
+		// If the cell we are turning into a continuation held the start of another
+		// wide glyph, clear that glyph's trailing continuation cell as well.
+		if b.cells[idx+1].Width == 2 && x+2 < b.w {
+			after := b.cells[idx+2]
+			b.cells[idx+2] = Cell{Main: ' ', Style: after.Style, Width: 1}
+		}
+		b.cells[idx+1] = Cell{Main: 0, Style: st, Width: 0}
+	}
+}
+
+// CellAt returns the cell at (x, y) and whether (x, y) is in bounds.
+func (b *BufferSurface) CellAt(x, y int) (Cell, bool) {
+	if b == nil || x < 0 || y < 0 || x >= b.w || y >= b.h {
+		return Cell{}, false
+	}
+	c := b.cells[y*b.w+x]
+	if len(c.Comb) > 0 {
+		c.Comb = slices.Clone(c.Comb)
+	}
+	return c, true
+}
+
+// RawRowText returns the exact rendered characters of row y without trimming trailing spaces.
+func (b *BufferSurface) RawRowText(y int) string {
+	if b == nil || y < 0 || y >= b.h || b.w <= 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(b.w)
+	off := y * b.w
+	for x := 0; x < b.w; x++ {
+		c := b.cells[off+x]
+		if c.Width == 0 {
+			continue
+		}
+		if c.Main == 0 {
+			sb.WriteByte(' ')
+		} else {
+			sb.WriteRune(c.Main)
+		}
+		for _, r := range c.Comb {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+// RowText returns the rendered text of row y with trailing ASCII spaces trimmed.
+func (b *BufferSurface) RowText(y int) string {
+	return strings.TrimRight(b.RawRowText(y), " ")
+}
+
+// String returns the multi-line snapshot of the entire buffer (rows joined by "\n",
+// each row right-trimmed of trailing spaces).
+func (b *BufferSurface) String() string {
+	if b == nil || b.h <= 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for y := 0; y < b.h; y++ {
+		if y > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(b.RowText(y))
+	}
+	return sb.String()
+}
