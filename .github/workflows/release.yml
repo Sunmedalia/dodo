@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && (startsWith(inputs.tag, 'refs/tags/') && inputs.tag || format('refs/tags/{0}', inputs.tag)) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -46,6 +46,7 @@ jobs:
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
           INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
           INPUT_SKIP_CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_checks || false }}
         shell: bash
@@ -146,7 +147,10 @@ jobs:
               raise SystemExit(f"Could not peel {release_ref} to a commit SHA")
 
           passed: dict[str, str] = {}
+          winning_run: dict | None = None
+          latest_failure_summary: str = ""
           run_cache: dict[str, dict] = {}
+          current_run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
 
           def get_run(run_id: str) -> dict:
               if run_id not in run_cache:
@@ -159,6 +163,13 @@ jobs:
               allowed = ALLOWED_WORKFLOW_EVENTS.get(run.get("path", ""))
               return bool(allowed and run.get("event") in allowed)
 
+          def run_sort_key(run: dict) -> tuple[str, int, int]:
+              return (
+                  run.get("created_at") or "",
+                  int(run.get("run_number") or 0),
+                  int(run.get("id") or 0),
+              )
+
           def canonical_check_name(name: str) -> str | None:
               for req in REQUIRED_CHECKS:
                   if name == req or name == f"checks / {req}":
@@ -167,7 +178,25 @@ jobs:
 
           if not skip_checks:
               try:
-                  # 1. Inspect GitHub Actions check-runs on the exact tagged commit SHA.
+                  # 1. Discover eligible workflow runs on release_sha across ci.yml and release.yml.
+                  for wf_file in ("ci.yml", "release.yml"):
+                      try:
+                          runs = gh_get_paginated(
+                              f"{api}/repos/{repo}/actions/workflows/{wf_file}/runs?head_sha={release_sha}&per_page=100",
+                              "workflow_runs",
+                          )
+                      except urllib.error.HTTPError as exc:
+                          if exc.code == 404:
+                              continue
+                          raise
+                      for run in runs:
+                          if run.get("id") is not None:
+                              run_cache[str(run["id"])] = run
+
+                  # 2. Group GitHub Actions check-runs by run_id (keeping the latest check-run
+                  #    per (run_id, check_name) so a rerun failure overrides an older pass and
+                  #    a rerun success overrides an older failure within the same run_id).
+                  check_runs_by_run: dict[str, dict[str, dict]] = {}
                   check_runs = gh_get_paginated(
                       f"{api}/repos/{repo}/commits/{release_sha}/check-runs?per_page=100",
                       "check_runs",
@@ -175,10 +204,8 @@ jobs:
                   for cr in check_runs:
                       if (cr.get("app") or {}).get("slug") != "github-actions":
                           continue
-                      if cr.get("status") != "completed" or cr.get("conclusion") != "success":
-                          continue
                       canon = canonical_check_name(cr.get("name") or "")
-                      if not canon or canon in passed:
+                      if not canon:
                           continue
                       url_hint = cr.get("details_url") or cr.get("html_url") or ""
                       m = re.search(r"/actions/runs/(\d+)", url_hint)
@@ -186,47 +213,110 @@ jobs:
                           continue
                       run_id = m.group(1)
                       run = get_run(run_id)
-                      if run_matches_commit(run):
-                          passed[canon] = f"check-run {cr.get('id')} ({run.get('path')} run #{run_id})"
+                      if not run_matches_commit(run):
+                          continue
+                      sort_key = (
+                          cr.get("completed_at") or cr.get("started_at") or "",
+                          int(cr.get("id") or 0),
+                      )
+                      per_run = check_runs_by_run.setdefault(run_id, {})
+                      prev = per_run.get(canon)
+                      if prev is None or sort_key >= prev["sort_key"]:
+                          per_run[canon] = {
+                              "status": cr.get("status") or "",
+                              "conclusion": cr.get("conclusion") or "",
+                              "detail": f"check-run {cr.get('id')} ({run.get('path')} run #{run_id})",
+                              "sort_key": sort_key,
+                          }
 
-                  # 2. Fall back to workflow-runs/jobs API for ci.yml and tag-push release.yml.
-                  if len(passed) < len(REQUIRED_CHECKS):
-                      for wf_file in ("ci.yml", "release.yml"):
-                          if len(passed) == len(REQUIRED_CHECKS):
-                              break
-                          try:
-                              runs = gh_get_paginated(
-                                  f"{api}/repos/{repo}/actions/workflows/{wf_file}/runs?head_sha={release_sha}&per_page=100",
-                                  "workflow_runs",
-                              )
-                          except urllib.error.HTTPError as exc:
-                              if exc.code == 404:
-                                  continue
+                  # 3. Pick ONLY the single latest completed eligible run per workflow so an
+                  #    older green run can never mask a newer failed run on the same SHA.
+                  latest_by_workflow: dict[str, dict] = {}
+                  for run_id, run in run_cache.items():
+                      if current_run_id and run_id == current_run_id:
+                          continue
+                      if not run_matches_commit(run):
+                          continue
+                      if run.get("status") != "completed":
+                          continue
+                      wf_path = run.get("path", "")
+                      prev_run = latest_by_workflow.get(wf_path)
+                      if prev_run is None or run_sort_key(run) >= run_sort_key(prev_run):
+                          latest_by_workflow[wf_path] = run
+
+                  def get_run_checks(run_id: str, wf_path: str) -> dict[str, dict]:
+                      # Prefer workflow-run jobs API (authoritative latest attempt for run_id),
+                      # falling back to check-runs grouped under this run_id.
+                      by_name: dict[str, dict] = {}
+                      try:
+                          jobs = gh_get_paginated(
+                              f"{api}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
+                              "jobs",
+                          )
+                      except urllib.error.HTTPError as exc:
+                          if exc.code != 404:
                               raise
-                          for run in runs:
-                              if len(passed) == len(REQUIRED_CHECKS):
-                                  break
-                              if not run_matches_commit(run):
-                                  continue
-                              run_id = str(run["id"])
-                              jobs = gh_get_paginated(
-                                  f"{api}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
-                                  "jobs",
-                              )
-                              for job in jobs:
-                                  if job.get("status") != "completed" or job.get("conclusion") != "success":
-                                      continue
-                                  canon = canonical_check_name(job.get("name") or "")
-                                  if canon and canon not in passed:
-                                      passed[canon] = f"workflow-run #{run_id} job {job.get('id')}"
+                          jobs = []
+                      for job in jobs:
+                          canon = canonical_check_name(job.get("name") or "")
+                          if not canon:
+                              continue
+                          sort_key = (
+                              job.get("completed_at") or job.get("started_at") or "",
+                              int(job.get("id") or 0),
+                          )
+                          prev = by_name.get(canon)
+                          if prev is None or sort_key >= prev["sort_key"]:
+                              by_name[canon] = {
+                                  "status": job.get("status") or "",
+                                  "conclusion": job.get("conclusion") or "",
+                                  "detail": f"workflow-run #{run_id} job {job.get('id')} ({wf_path})",
+                                  "sort_key": sort_key,
+                              }
+                      if by_name:
+                          return by_name
+                      return check_runs_by_run.get(run_id, {})
+
+                  # 4. Evaluate per-workflow latest completed runs newest-first; require a SINGLE
+                  #    latest run to have all 3 REQUIRED_CHECKS completed with conclusion=success.
+                  latest_runs = sorted(
+                      latest_by_workflow.items(),
+                      key=lambda item: run_sort_key(item[1]),
+                      reverse=True,
+                  )
+                  for wf_path, run in latest_runs:
+                      run_id = str(run["id"])
+                      checks_for_run = get_run_checks(run_id, wf_path)
+                      if wf_path == ".github/workflows/release.yml" and not checks_for_run:
+                          continue
+                      if all(
+                          name in checks_for_run
+                          and checks_for_run[name]["status"] == "completed"
+                          and checks_for_run[name]["conclusion"] == "success"
+                          for name in REQUIRED_CHECKS
+                      ):
+                          winning_run = run
+                          passed = {name: checks_for_run[name]["detail"] for name in REQUIRED_CHECKS}
+                          break
+                      statuses = {
+                          name: (
+                              f"{checks_for_run[name]['status']}/{checks_for_run[name]['conclusion']}"
+                              if name in checks_for_run
+                              else "missing"
+                          )
+                          for name in REQUIRED_CHECKS
+                      }
+                      latest_failure_summary = f"{wf_path} run #{run_id} ({statuses})"
+                      break
               except Exception as exc:
                   print(
                       f"::warning::Failed to query prior CI checks for {release_sha}: {exc}; running full CI checks.",
                       file=sys.stderr,
                   )
                   passed.clear()
+                  winning_run = None
 
-          checks_already_green = (not skip_checks) and all(c in passed for c in REQUIRED_CHECKS)
+          checks_already_green = (not skip_checks) and winning_run is not None and all(c in passed for c in REQUIRED_CHECKS)
           run_checks = (not skip_checks) and (not checks_already_green)
 
           print(f"Release tag: {release_tag} ({release_ref})")
@@ -234,12 +324,16 @@ jobs:
           if skip_checks:
               print("CI gate: skipped via workflow_dispatch skip_checks=true")
           elif checks_already_green:
-              print("CI gate: all required checks already green on this exact commit; skipping redundant CI run.")
+              print(
+                  f"CI gate: latest completed run {winning_run.get('path')} #{winning_run.get('id')} "
+                  "passed all required checks on this exact commit; skipping redundant CI run."
+              )
               for name in REQUIRED_CHECKS:
                   print(f"  [PASS] {name}: {passed[name]}")
+          elif latest_failure_summary:
+              print(f"CI gate: latest completed run did not pass all required checks: {latest_failure_summary}; running reusable CI workflow.")
           else:
-              missing = [c for c in REQUIRED_CHECKS if c not in passed]
-              print(f"CI gate: missing green checks {missing}; running reusable CI workflow.")
+              print(f"CI gate: no single completed eligible run passed all {list(REQUIRED_CHECKS)}; running reusable CI workflow.")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"release_tag={release_tag}\n")
@@ -263,7 +357,7 @@ jobs:
     if: ${{ needs.gate.outputs.run_checks == 'true' }}
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ needs.gate.outputs.release_ref }}
+      ref: ${{ needs.gate.outputs.release_sha }}
 
   package:
     needs: gate
