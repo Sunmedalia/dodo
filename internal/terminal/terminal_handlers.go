@@ -22,6 +22,8 @@ func (s *Session) registerHandlers() {
 			for _, on := range s.mouseModes {
 				s.MouseReporting = s.MouseReporting || on
 			}
+		case ansi.ModeMouseExtSgr:
+			s.MouseSGR = enabled
 		case ansi.ModeBracketedPaste:
 			s.BracketedPaste = enabled
 		case ansi.ModeCursorKeys:
@@ -218,6 +220,7 @@ func (s *Session) registerHandlers() {
 		s.AltScroll = true
 		clear(s.mouseModes)
 		s.MouseReporting = false
+		s.MouseSGR = false
 		s.progress = ProgressInfo{}
 		s.stateMu.Unlock()
 		s.osc133.reset()
@@ -297,9 +300,6 @@ func (s *Session) registerHandlers() {
 	s.VT.RegisterOscHandler(777, s.handleOSC777)
 	// OSC 52 write-only clipboard support (never answer '?' read queries).
 	s.VT.RegisterOscHandler(52, func(data []byte) bool {
-		if s.onClipboard == nil {
-			return true
-		}
 		parts := bytes.SplitN(data, []byte{';'}, 3)
 		if len(parts) != 3 {
 			return true
@@ -308,7 +308,10 @@ func (s *Session) registerHandlers() {
 		if !ok {
 			return true
 		}
-		s.onClipboard(decoded)
+		s.recordClipboard(decoded)
+		if s.onClipboard != nil {
+			s.onClipboard(decoded)
+		}
 		return true
 	})
 }

@@ -1,6 +1,7 @@
 package muxrpc
 
 import (
+	"dodo/internal/appport"
 	"dodo/internal/core/session"
 	"dodo/internal/daemon"
 )
@@ -65,6 +66,8 @@ type PaneInfo struct {
 	BlockSource        string
 	BlockKind          string
 	BlockSummary       string
+	ActiveTermTab      int
+	TermTabs           []appport.TerminalTabInfo
 }
 
 // TabInfo carries transport-free tab metadata and live split layout.
@@ -78,6 +81,7 @@ type TabInfo struct {
 	Index         int
 	Title         string
 	Active        bool
+	SyncInput     bool
 	ActivePaneID  int
 	ZoomedPaneID  int
 	PaneCount     int
@@ -102,6 +106,7 @@ type WorkspaceInfo struct {
 	ActivePaneID   int
 	ZoomedPaneID   int
 	PendingReviews int
+	Floating       *appport.FloatingPaneInfo
 	Tabs           []TabInfo
 	Panes          []PaneInfo
 }

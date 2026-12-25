@@ -59,6 +59,8 @@ type KernelPaneInfo struct {
 	GroupID                string
 	State                  string
 	ShellIdle              bool
+	ActiveTermTab          int
+	TermTabs               []appport.TerminalTabInfo
 	MetaSnapshot           *terminal.MetadataSnapshot
 }
 
@@ -101,6 +103,7 @@ type KernelWorkspaceInfo struct {
 	SetupState     string
 	SetupMessage   string
 	CopiedFiles    []string
+	Floating       *appport.FloatingPaneInfo
 	Tabs           []KernelTabInfo
 	Panes          []KernelPaneInfo
 }
@@ -223,6 +226,7 @@ func (k *Kernel) WorkspaceAppPortInfo(wsID int) (appport.WorkspaceInfo, error) {
 			ZoomedPaneID: tab.ZoomedPaneID,
 			PaneCount:    len(tab.allPaneIDs()),
 			HiddenCount:  len(tab.Hidden),
+			SyncInput:    tab.SyncInput,
 		})
 	}
 	var activeTabID, activePaneID, zoomedPaneID int
@@ -240,6 +244,18 @@ func (k *Kernel) WorkspaceAppPortInfo(wsID int) (appport.WorkspaceInfo, error) {
 		setupState = st.State
 		setupMsg = st.Message
 	}
+	var floating *appport.FloatingPaneInfo
+	if ws.Floating != nil && ws.Floating.Pane != nil {
+		floating = &appport.FloatingPaneInfo{
+			PaneID:  ws.Floating.Pane.ID,
+			PaneUID: ws.Floating.Pane.UID,
+			Kind:    string(ws.Floating.Pane.Kind),
+			Title:   ws.Floating.Title,
+			Visible: ws.Floating.Visible,
+			Width:   ws.Floating.WidthPct,
+			Height:  ws.Floating.HeightPct,
+		}
+	}
 	return appport.WorkspaceInfo{
 		ID:            ws.ID,
 		Ref:           ws.ScopeRef(),
@@ -255,6 +271,7 @@ func (k *Kernel) WorkspaceAppPortInfo(wsID int) (appport.WorkspaceInfo, error) {
 		ZoomedPaneID:  zoomedPaneID,
 		SetupState:    setupState,
 		SetupMessage:  setupMsg,
+		Floating:      floating,
 		Tabs:          tabs,
 	}, nil
 }
@@ -409,6 +426,17 @@ func (k *Kernel) workspaceInfoRLocked(ws *Workspace, withMetaSnap bool) KernelWo
 		Tabs:           k.tabsInfoRLocked(ws),
 		Panes:          panes,
 	}
+	if ws.Floating != nil && ws.Floating.Pane != nil {
+		wi.Floating = &appport.FloatingPaneInfo{
+			PaneID:  ws.Floating.Pane.ID,
+			PaneUID: ws.Floating.Pane.UID,
+			Kind:    string(ws.Floating.Pane.Kind),
+			Title:   ws.Floating.Title,
+			Visible: ws.Floating.Visible,
+			Width:   ws.Floating.WidthPct,
+			Height:  ws.Floating.HeightPct,
+		}
+	}
 	if st := ws.SetupStatus(); st != nil {
 		wi.SetupState = st.State
 		wi.SetupMessage = st.Message
@@ -471,6 +499,7 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 			info.Title = "agent"
 		}
 	case PaneTerminal:
+		info.ActiveTermTab, info.TermTabs = terminalTabsSnapshotRLocked(p)
 		if t := p.ActiveTerminal(); t != nil {
 			tabT, tabCustom := t.TitleSnapshot()
 			if tabCustom {

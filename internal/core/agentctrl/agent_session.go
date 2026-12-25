@@ -307,6 +307,7 @@ func (a *AgentController) emitMuxEvent(eventType, detail string) {
 
 func (a *AgentController) emitNotify() {
 	a.rev.Add(1)
+	a.transcriptStore.watchers.notify()
 	if a.notify != nil {
 		a.notify()
 	}
@@ -314,6 +315,7 @@ func (a *AgentController) emitNotify() {
 
 func (a *AgentController) emitStreamNotify() {
 	a.rev.Add(1)
+	a.transcriptStore.watchers.notify()
 	a.mu.RLock()
 	fn := a.streamNotify
 	a.mu.RUnlock()
