@@ -97,7 +97,7 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 	case PaneAgent:
 		ps.Title = "Agent"
 		if p.Agent != nil {
-			as := p.Agent.summary()
+			as := p.Agent.Summary()
 			if name := strings.TrimSpace(p.Agent.Snapshot().AgentName); name != "" {
 				ps.AgentName = name
 				ps.Title = name
@@ -369,7 +369,7 @@ func paneBusy(p *Pane) bool {
 		return false
 	}
 	if p.Agent != nil {
-		snap := p.Agent.summary()
+		snap := p.Agent.Summary()
 		if snap.TurnActive || len(snap.Permissions) > 0 {
 			return true
 		}

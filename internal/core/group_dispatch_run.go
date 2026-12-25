@@ -10,6 +10,7 @@ import (
 
 	"dodo/internal/agent/contract"
 	"dodo/internal/appport"
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/muxrpc"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -473,7 +474,7 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 	if _, changed, err := d.engine.MarkDispatchStatus(id, group.DispatchWorking, ""); err != nil || !changed || ctx.Err() != nil {
 		return
 	}
-	result := make(chan agentTurnResult, 1)
+	result := make(chan agentctrl.TurnResult, 1)
 	var focusPaths []string
 	if job.trigger.SenderType == group.SenderHuman {
 		focusPaths = groupFocusPathsWithRanges(d.workspaceRootForMember(job.dispatch.PaneUID), job.trigger.Attachments)
@@ -483,7 +484,7 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 		job.trigger.Intent == group.IntentCritique ||
 		job.trigger.Intent == group.IntentCallback ||
 		keywordQuery == ""
-	if err := a.sendTurnWithOptions(ctx, envelope, contract.PromptOptions{
+	if err := a.SendTurnWithOptions(ctx, envelope, contract.PromptOptions{
 		FocusPaths:       focusPaths,
 		KeywordQuery:     keywordQuery,
 		SkipTaskGuide:    skipHints,
@@ -501,14 +502,14 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 		case <-ctx.Done():
 			return
 		case r := <-result:
-			if r.err == nil {
+			if r.Err == nil {
 				if cur, cerr := d.engine.Store().GetDispatch(id); cerr == nil && group.IsTerminalDispatchStatus(cur.Status) {
 					return
 				}
-				_, _, _, r.err = d.engine.SettleReply(group.SettleInput{DispatchID: id, Body: r.text, CaptureSource: group.CaptureNativeTurn})
+				_, _, _, r.Err = d.engine.SettleReply(group.SettleInput{DispatchID: id, Body: r.Text, CaptureSource: group.CaptureNativeTurn})
 			}
-			if r.err != nil {
-				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, r.err.Error())
+			if r.Err != nil {
+				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, r.Err.Error())
 			}
 			return
 		case now := <-ticker.C:
@@ -520,7 +521,7 @@ func (d *groupDispatcher) runNative(ctx context.Context, a *AgentController, job
 				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchTimeout, "reply timed out")
 				return
 			}
-			if waiting := len(a.summary().Permissions) > 0; waiting != blocked {
+			if waiting := len(a.Summary().Permissions) > 0; waiting != blocked {
 				blocked = waiting
 				status := group.DispatchWorking
 				if blocked {

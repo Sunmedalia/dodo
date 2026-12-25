@@ -40,9 +40,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 	if ag1 == nil || ag1.Agent == nil {
 		t.Fatal("expected initial agent pane")
 	}
-	ag1.Agent.mu.RLock()
-	envJoined := strings.Join(ag1.Agent.muxEnv, ";")
-	ag1.Agent.mu.RUnlock()
+	envJoined := strings.Join(ag1.Agent.MuxEnv(), ";")
 	for _, want := range []string{"DODO_DAEMON_ID=d-test", "DODO_DAEMON_SOCK=/tmp/d-test.sock", "DODO_WORKSPACE_ID=1", "DODO_WORKSPACE_REF=w1", fmt.Sprintf("DODO_PANE_REF=%s", ag1.ScopeRef(ws1.ID)), fmt.Sprintf("DODO_PANE_UID=%s", ag1.UID)} {
 		if !strings.Contains(envJoined, want) {
 			t.Fatalf("expected %q in agent muxEnv %q", want, envJoined)
@@ -198,9 +196,7 @@ func TestMuxTabsHideSwapRenameAndBusyKillGuard(t *testing.T) {
 	ws := mgr.ActiveWorkspace()
 	agPane := ws.FindPaneByKindAny(PaneAgent)
 	agRef := mgr.PaneRefByID(agPane.ID)
-	agPane.Agent.mu.Lock()
-	agPane.Agent.turnActive = true
-	agPane.Agent.mu.Unlock()
+	agPane.Agent.SetTurnActiveForTest(true)
 
 	_, err = mgr.muxKillPane(daemon.MuxTargetRequest{Target: agRef})
 	var ce *daemon.ControlError
@@ -228,7 +224,7 @@ func TestMuxAgentPermissionsWaitAndStructuredCapture(t *testing.T) {
 	// Trigger a blocking permission request in background goroutine.
 	permDone := make(chan acp.RequestPermissionResult, 1)
 	go func() {
-		res, _ := agPane.Agent.requestPermission(context.Background(), acp.RequestPermissionParams{
+		res, _ := agPane.Agent.RequestPermission(context.Background(), acp.RequestPermissionParams{
 			ToolCall: acp.ToolCallSummary{
 				Title: "Run rm -rf /tmp/foo",
 				Kind:  "bash",
@@ -566,9 +562,7 @@ func TestMuxReviewRegressions(t *testing.T) {
 	// 6. ApplyLayout respects busy guard on existing workspace unless Force=true,
 	//    and does NOT try to recreate a worktree when NewWorkspace=false.
 	agPane2 := ws.FindPaneByKindAny(PaneAgent)
-	agPane2.Agent.mu.Lock()
-	agPane2.Agent.turnActive = true
-	agPane2.Agent.mu.Unlock()
+	agPane2.Agent.SetTurnActiveForTest(true)
 
 	_, err = mgr.ApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
 		Spec: daemon.MuxLayoutSpec{

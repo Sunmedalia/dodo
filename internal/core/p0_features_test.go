@@ -49,9 +49,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 	}
 
 	// Verify canonical env vars injected into Agent pane.
-	p1.Agent.mu.RLock()
-	envJoined := strings.Join(p1.Agent.muxEnv, ";")
-	p1.Agent.mu.RUnlock()
+	envJoined := strings.Join(p1.Agent.MuxEnv(), ";")
 	for _, want := range []string{
 		"DODO_WORKSPACE_REF=w1",
 		"DODO_WORKSPACE_UID=" + ws.UID,

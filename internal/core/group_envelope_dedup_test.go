@@ -84,7 +84,7 @@ func waitPaneIdle(t *testing.T, ctrl *AgentController) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if !ctrl.summary().TurnActive {
+		if !ctrl.Summary().TurnActive {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -334,7 +334,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 			d.recordSettledSession(g.ID, tc.mem.ID, tc.pane.UID, sHash, dHash)
 
 			// Stage-1 MicroCompact (FullCompaction=false) MUST preserve warm digest.
-			tc.pane.Agent.handleBackendEvent(AgentBackendEvent{
+			tc.pane.Agent.HandleBackendEvent(AgentBackendEvent{
 				Kind:           "compacted",
 				FullCompaction: false,
 				Text:           "Stage 1 micro-compact",
@@ -348,7 +348,7 @@ func TestNativeCompactionAndClearDigestInvalidation(t *testing.T) {
 			}
 
 			// Stage-2 FullCompaction (FullCompaction=true) MUST clear digest so next envelope re-injects Topic/Members/decisions.
-			tc.pane.Agent.handleBackendEvent(AgentBackendEvent{
+			tc.pane.Agent.HandleBackendEvent(AgentBackendEvent{
 				Kind:           "compacted",
 				FullCompaction: true,
 				Text:           "Stage 2 full compact",
@@ -1056,9 +1056,7 @@ func (r *capturingOptionsGroupRunner) SendWithOptions(_ context.Context, _ strin
 	r.opts = append(r.opts, opts)
 	r.mu.Unlock()
 	if r.ctrl != nil {
-		r.ctrl.mu.Lock()
-		r.ctrl.appendItemLocked(TranscriptItem{Kind: ItemAssistant, Text: "ok", Finished: true})
-		r.ctrl.mu.Unlock()
+		r.ctrl.AppendItemForTest(TranscriptItem{Kind: ItemAssistant, Text: "ok", Finished: true})
 	}
 	return nil
 }
@@ -1277,11 +1275,7 @@ func TestRunNativeIntentCallbackSkipsHints(t *testing.T) {
 	}
 	p := m.ActiveWorkspace().ActivePane()
 	runner := &capturingOptionsGroupRunner{ctrl: p.Agent}
-	p.Agent.mu.Lock()
-	p.Agent.runner = runner
-	p.Agent.providerID = "local"
-	p.Agent.model = "test"
-	p.Agent.mu.Unlock()
+	p.Agent.SetRunnerForTest(runner, "local", "test")
 
 	if _, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,

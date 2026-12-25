@@ -137,11 +137,7 @@ print(data.decode())
 		t.Fatal(err)
 	}
 	waitRunner := &waitingGroupRunner{started: make(chan context.Context, 1)}
-	agentPane.Agent.mu.Lock()
-	agentPane.Agent.runner = waitRunner
-	agentPane.Agent.providerID = "local"
-	agentPane.Agent.model = "test"
-	agentPane.Agent.mu.Unlock()
+	agentPane.Agent.SetRunnerForTest(waitRunner, "local", "test")
 	if _, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo blind event test"}); err != nil {
 		t.Fatal(err)
 	}

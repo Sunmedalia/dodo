@@ -97,16 +97,11 @@ func TestEnrichMembersNativeLiveToolAndTokens(t *testing.T) {
 	if ap == nil || ap.Kind != PaneAgent || ap.Agent == nil {
 		t.Fatalf("expected active native agent pane, got %+v", ap)
 	}
-	ap.Agent.mu.Lock()
-	ap.Agent.turnActive = true
-	ap.Agent.inputTokens = 1200
-	ap.Agent.outputTokens = 350
-	ap.Agent.items = []TranscriptItem{
+	ap.Agent.SetTranscriptStateForTest(true, 1200, 350, []TranscriptItem{
 		{Kind: ItemUser, Text: "inspect repo"},
 		{Kind: ItemToolCall, ToolName: "read_file", ToolStatus: "done", Finished: true},
 		{Kind: ItemToolCall, ToolName: "edit_file", ToolStatus: "running", Finished: false},
-	}
-	ap.Agent.mu.Unlock()
+	})
 
 	eng, err := mgr.GroupEngine()
 	if err != nil {
@@ -139,22 +134,17 @@ func TestEnrichMembersNativeLiveToolAndTokens(t *testing.T) {
 	}
 
 	// Thinking fallback when no tool call is running.
-	ap.Agent.mu.Lock()
-	ap.Agent.items = []TranscriptItem{
+	ap.Agent.SetTranscriptStateForTest(true, 1200, 350, []TranscriptItem{
 		{Kind: ItemUser, Text: "think"},
 		{Kind: ItemThinking, Finished: false},
-	}
-	ap.Agent.mu.Unlock()
+	})
 	got = mgr.Groups().enrichMembers(g.ID, []group.Member{mem})
 	if got[0].Tool != "Thinking" {
 		t.Fatalf("expected Thinking tool summary, got %q", got[0].Tool)
 	}
 
 	// Idle agent clears ActiveTool.
-	ap.Agent.mu.Lock()
-	ap.Agent.turnActive = false
-	ap.Agent.items = nil
-	ap.Agent.mu.Unlock()
+	ap.Agent.SetTranscriptStateForTest(false, 1200, 350, nil)
 	got = mgr.Groups().enrichMembers(g.ID, []group.Member{mem})
 	if got[0].Tool != "" || got[0].Status != "idle" {
 		t.Fatalf("expected idle empty tool, got status=%q tool=%q", got[0].Status, got[0].Tool)

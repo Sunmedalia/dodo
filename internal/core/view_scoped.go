@@ -183,7 +183,7 @@ func (m *WorkspaceManager) JumpToPendingPermissionIn(mutateGlobal bool) (*Worksp
 				}
 				var perm *PendingPermission
 				if p.Agent != nil {
-					snap := p.Agent.summary()
+					snap := p.Agent.Summary()
 					if len(snap.Permissions) > 0 {
 						perm = snap.Permissions[0]
 					}

@@ -16,7 +16,7 @@ func TestAgentKeyStateReflectsFlagsWithoutCopyingItems(t *testing.T) {
 		t.Fatalf("unexpected initial KeyState: %+v", ks)
 	}
 
-	a.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", MessageID: "m1", Text: "hello"})
+	a.HandleBackendEvent(AgentBackendEvent{Kind: "text_delta", MessageID: "m1", Text: "hello"})
 	ks = a.KeyState()
 	if !ks.HasItems {
 		t.Fatal("expected HasItems=true after text delta")
@@ -28,7 +28,7 @@ func TestEventToolDoneUnifiedDiffPreviewAndCompactAutoExpand(t *testing.T) {
 	a := NewAgentController(root, config.Default(), nil, nil, nil)
 
 	// Compact diff (<= 16 lines) auto-expands and carries unified diff markers.
-	a.handleBackendEvent(AgentBackendEvent{
+	a.HandleBackendEvent(AgentBackendEvent{
 		Kind:       "tool_done",
 		TurnID:     "t1",
 		ToolCallID: "e1",
@@ -51,7 +51,7 @@ func TestEventToolDoneUnifiedDiffPreviewAndCompactAutoExpand(t *testing.T) {
 	for i := 1; i <= 30; i++ {
 		fmt.Fprintf(&bigNew, "line %d\n", i)
 	}
-	a.handleBackendEvent(AgentBackendEvent{
+	a.HandleBackendEvent(AgentBackendEvent{
 		Kind:       "tool_done",
 		TurnID:     "t1",
 		ToolCallID: "w1",
@@ -111,9 +111,9 @@ func TestStreamDeltaDoesNotBumpStructuralRevision(t *testing.T) {
 	baseAgent := pane.Agent.Revision()
 
 	// High-frequency streaming deltas bump AgentController.Revision() but NOT StructuralRevision().
-	pane.Agent.handleBackendEvent(AgentBackendEvent{Kind: "text_delta", MessageID: "m1", Text: "tok1"})
-	pane.Agent.handleBackendEvent(AgentBackendEvent{Kind: "thinking_delta", MessageID: "m1", Text: "think1"})
-	pane.Agent.handleBackendEvent(AgentBackendEvent{Kind: "tool_update", TurnID: "t1", ToolCallID: "c1", ToolName: "Bash", TermTail: "running..."})
+	pane.Agent.HandleBackendEvent(AgentBackendEvent{Kind: "text_delta", MessageID: "m1", Text: "tok1"})
+	pane.Agent.HandleBackendEvent(AgentBackendEvent{Kind: "thinking_delta", MessageID: "m1", Text: "think1"})
+	pane.Agent.HandleBackendEvent(AgentBackendEvent{Kind: "tool_update", TurnID: "t1", ToolCallID: "c1", ToolName: "Bash", TermTail: "running..."})
 
 	if pane.Agent.Revision() <= baseAgent {
 		t.Fatal("expected AgentController.Revision() to increment on streaming deltas")
@@ -123,7 +123,7 @@ func TestStreamDeltaDoesNotBumpStructuralRevision(t *testing.T) {
 	}
 
 	// Structural event MUST bump StructuralRevision().
-	pane.Agent.handleBackendEvent(AgentBackendEvent{Kind: "tool_done", TurnID: "t1", ToolCallID: "c1", ToolName: "Bash", Title: "Run: echo hi", Status: "completed"})
+	pane.Agent.HandleBackendEvent(AgentBackendEvent{Kind: "tool_done", TurnID: "t1", ToolCallID: "c1", ToolName: "Bash", Title: "Run: echo hi", Status: "completed"})
 	if got := mgr.StructuralRevision(); got <= baseStruct {
 		t.Fatalf("expected EventToolDone to bump StructuralRevision (before=%d after=%d)", baseStruct, got)
 	}

@@ -70,11 +70,7 @@ func TestGroupNativeDispatchForwardsSafeFocusPathsAndEnvelope(t *testing.T) {
 		t.Fatal("expected native agent pane")
 	}
 	runner := &capturingGroupRunner{got: make(chan capturedNativeTurn, 1)}
-	p.Agent.mu.Lock()
-	p.Agent.runner = runner
-	p.Agent.providerID = "local"
-	p.Agent.model = "test"
-	p.Agent.mu.Unlock()
+	p.Agent.SetRunnerForTest(runner, "local", "test")
 	if _, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
 		Group:  g.ID,
 		Pane:   p.UID,

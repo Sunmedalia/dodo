@@ -234,7 +234,7 @@ func paneBusyForMuxLocked(p *Pane) (bool, string) {
 		return false, ""
 	}
 	if p.Agent != nil {
-		snap := p.Agent.summary()
+		snap := p.Agent.Summary()
 		if snap.TurnActive {
 			return true, fmt.Sprintf("agent pane p%d has an active turn (use -f/--force to close)", p.ID)
 		}
