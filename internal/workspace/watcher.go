@@ -149,6 +149,12 @@ func (w *LocalWatcher) Close() error {
 	}
 	w.closed = true
 	close(w.done)
+	// Remove active watches before closing fsnotify so BSD/macOS kqueue
+	// backends release every watched directory and child file descriptor.
+	for dir := range w.watched {
+		_ = w.fsw.Remove(dir)
+		delete(w.watched, dir)
+	}
 	err := w.fsw.Close()
 	w.mu.Unlock()
 	w.wg.Wait()
