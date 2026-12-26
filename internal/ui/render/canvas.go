@@ -7,9 +7,11 @@ import (
 )
 
 type imeState struct {
-	x   int
-	y   int
-	set bool
+	x      int
+	y      int
+	set    bool
+	hidden bool
+	shape  uint8 // 0=default/block, 1=underline, 2=bar
 }
 
 // Canvas provides clipped 2D terminal cell drawing on top of a Surface and
@@ -84,6 +86,33 @@ func (c *Canvas) Bounds() layout.Rect {
 	return c.clip
 }
 
+// CellAt returns the current cell at screen coordinates (x, y) if the backing
+// Surface supports cell inspection.
+func (c *Canvas) CellAt(x, y int) (Cell, bool) {
+	if c == nil || c.surface == nil || !c.clip.Contains(x, y) {
+		return Cell{}, false
+	}
+	rs, ok := c.surface.(ReadableSurface)
+	if !ok {
+		return Cell{}, false
+	}
+	return rs.CellAt(x, y)
+}
+
+// StyleCell updates the style of the cell at (x, y) while preserving its rune
+// content, skipping trailing continuation cells of wide characters.
+func (c *Canvas) StyleCell(x, y int, st tcell.Style) {
+	cell, ok := c.CellAt(x, y)
+	if !ok || cell.Width == 0 {
+		return
+	}
+	mainc := cell.Main
+	if mainc == 0 {
+		mainc = ' '
+	}
+	c.surface.SetContent(x, y, mainc, cell.Comb, st)
+}
+
 // Width returns the clipped width of the canvas.
 func (c *Canvas) Width() int {
 	if c == nil || c.clip.W < 0 {
@@ -109,14 +138,48 @@ func (c *Canvas) SetIMEAnchor(x, y int) {
 	c.ime.x = x
 	c.ime.y = y
 	c.ime.set = true
+	c.ime.hidden = false
 }
 
-// IMEAnchor returns the shared IME cursor position and whether it is active.
+// SetHiddenIMEAnchor sets an invisible IME anchor position (used when an inner
+// application hides the terminal cursor via DECTCEM ?25l, such as Claude Code,
+// Gemini CLI, or Pi, while still accepting CJK/IME composition at the logical cursor).
+func (c *Canvas) SetHiddenIMEAnchor(x, y int) {
+	if c == nil || c.ime == nil || !c.clip.Contains(x, y) {
+		return
+	}
+	c.ime.x = x
+	c.ime.y = y
+	c.ime.set = true
+	c.ime.hidden = true
+}
+
+// SetCursorShape configures the desired host DECSCUSR cursor shape
+// (0=default/block, 1=underline, 2=bar) for the active visible cursor.
+func (c *Canvas) SetCursorShape(shape uint8) {
+	if c == nil || c.ime == nil {
+		return
+	}
+	c.ime.shape = shape
+}
+
+// IMEAnchor returns the shared visible IME cursor position and whether it is active.
+// Hidden IME anchors return ok=false; callers that need hidden anchor positioning
+// (e.g. ColorTty.EndSyncFrame) should use IMEAnchorFull.
 func (c *Canvas) IMEAnchor() (x, y int, ok bool) {
-	if c == nil || c.ime == nil || !c.ime.set {
+	if c == nil || c.ime == nil || !c.ime.set || c.ime.hidden {
 		return 0, 0, false
 	}
 	return c.ime.x, c.ime.y, true
+}
+
+// IMEAnchorFull returns the complete IME anchor state including hidden-cursor
+// anchor mode and DECSCUSR cursor shape.
+func (c *Canvas) IMEAnchorFull() (x, y int, set, hidden bool, shape uint8) {
+	if c == nil || c.ime == nil || !c.ime.set {
+		return 0, 0, false, false, 0
+	}
+	return c.ime.x, c.ime.y, true, c.ime.hidden, c.ime.shape
 }
 
 // ClearIMEAnchor unsets the shared IME cursor anchor.
@@ -127,6 +190,8 @@ func (c *Canvas) ClearIMEAnchor() {
 	c.ime.x = 0
 	c.ime.y = 0
 	c.ime.set = false
+	c.ime.hidden = false
+	c.ime.shape = 0
 }
 
 // SetCell draws a single rune at (x, y) if inside the canvas clip bounds.

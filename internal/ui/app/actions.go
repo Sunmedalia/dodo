@@ -195,6 +195,7 @@ func (m *WorkbenchModel) focusPaneByUID(uid string) runtime.Cmd {
 	if !m.store.FocusPane(uid) {
 		return nil
 	}
+	m.clearUnreadDone(uid)
 	m.sidebarFocused = false
 	var cmds []runtime.Cmd
 	crossed := m.store.FocusedWorkspaceID != prevWS || m.store.FocusedTabID != prevTab
@@ -313,7 +314,15 @@ func (m *WorkbenchModel) closeFocusedPane() runtime.Cmd {
 	if target == "" {
 		return nil
 	}
-	return store.ClosePaneCmd(m.opts.Client, target)
+	return m.requestClosePane(target)
+}
+
+func (m *WorkbenchModel) hideFocusedPane() runtime.Cmd {
+	target := m.focusedPaneTarget()
+	if target == "" {
+		return nil
+	}
+	return store.HidePaneCmd(m.opts.Client, target)
 }
 
 func (m *WorkbenchModel) swapFocusedPane(delta int) runtime.Cmd {
@@ -400,6 +409,7 @@ func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabI
 	}
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
+	m.clearShellSelection()
 	crossingWS := ws.ID != m.store.FocusedWorkspaceID
 	m.store.FocusWorkspaceTab(ws.ID, tab.ID)
 	m.syncSplitTreeFromStore()
@@ -427,17 +437,34 @@ func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabI
 }
 
 func (m *WorkbenchModel) closeActiveTab() runtime.Cmd {
+	ws := m.store.ActiveWorkspace()
+	tab := m.store.ActiveTab()
 	wsRef := m.activeWorkspaceRef()
 	tabRef := m.activeTabRef()
 	if tabRef == "" {
 		return nil
 	}
-	return store.CloseTabCmd(m.opts.Client, wsRef, tabRef, false)
+	wsID, tabID := 0, 0
+	if ws != nil {
+		wsID = ws.ID
+	}
+	if tab != nil {
+		tabID = tab.ID
+	}
+	return m.requestCloseTab(wsRef, tabRef, wsID, tabID)
+}
+
+func (m *WorkbenchModel) switchWorkspaceNumber(oneBased int) runtime.Cmd {
+	if oneBased < 1 || oneBased > len(m.store.Snapshot.Workspaces) {
+		return nil
+	}
+	return m.switchToWorkspace(m.store.Snapshot.Workspaces[oneBased-1])
 }
 
 func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd {
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
+	m.clearShellSelection()
 	m.store.FocusWorkspace(ws.ID)
 	m.syncSplitTreeFromStore()
 	geoCmd := m.syncPaneGeometries(false)

@@ -10,7 +10,10 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/panes/agent"
+	"dodo/internal/ui/panes/config"
 	"dodo/internal/ui/panes/files"
+	"dodo/internal/ui/panes/group"
+	"dodo/internal/ui/panes/inbox"
 	"dodo/internal/ui/panes/review"
 	"dodo/internal/ui/panes/terminal"
 	"dodo/internal/ui/runtime"
@@ -186,8 +189,20 @@ func TestDefaultPaneFactoryWiresAllFourWaveU2PanesAndFallback(t *testing.T) {
 	if _, ok := factory("files", "p5", 1, client).(*files.Model); !ok {
 		t.Fatalf("expected *files.Model for kind 'files'")
 	}
-	if _, ok := factory("group", "p6", 1, client).(*FallbackPane); !ok {
-		t.Fatalf("expected *FallbackPane for Wave U3 kind 'group'")
+	if _, ok := factory("inbox", "p6", 1, client).(*inbox.Model); !ok {
+		t.Fatalf("expected *inbox.Model for kind 'inbox'")
+	}
+	if _, ok := factory("group", "p7", 1, client).(*group.Model); !ok {
+		t.Fatalf("expected *group.Model for kind 'group'")
+	}
+	if _, ok := factory("config", "p8", 1, client).(*config.Model); !ok {
+		t.Fatalf("expected *config.Model for kind 'config'")
+	}
+	if _, ok := factory("settings", "p9", 1, client).(*config.Model); !ok {
+		t.Fatalf("expected *config.Model for kind 'settings'")
+	}
+	if _, ok := factory("unknown", "p10", 1, client).(*FallbackPane); !ok {
+		t.Fatalf("expected *FallbackPane for unknown kind 'unknown'")
 	}
 }
 

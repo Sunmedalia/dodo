@@ -155,8 +155,24 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	m.costUSD = snap.CostUSD
 	m.outputTokensPerSecond = snap.OutputTokensPerSecond
 	m.speedEstimated = snap.SpeedEstimated
-	if !m.turnActive {
+	m.depth.turnStartedAt = snap.TurnStartedAt
+	if snap.ThinkingDisplay != "" && m.depth.thinkingDisplay == "" {
+		m.depth.thinkingDisplay = snap.ThinkingDisplay
+	}
+	m.depth.verification = snap.Verification
+	m.depth.plan = slices.Clone(snap.Plan)
+	m.depth.goal = snap.Goal
+	m.depth.loop = snap.Loop
+	if len(snap.Queued) > 0 {
+		m.queuedCount = len(snap.Queued)
+	} else if !m.turnActive {
 		m.queuedCount = 0
+	}
+	if snap.Draft != "" && snap.Draft != m.depth.draft {
+		m.depth.draft = snap.Draft
+		if m.composer != nil && m.composer.Empty() && !m.turnActive {
+			m.composer.SetValue(snap.Draft)
+		}
 	}
 
 	// Copy items defensively and rebuild O(1) ID lookup index.
@@ -233,6 +249,22 @@ func (m *Model) applyDelta(ev appport.AgentStreamEvent) {
 	}
 }
 
+func (m *Model) invalidateItemAndExploratoryNeighbors(idx int) {
+	m.invalidateCard(idx)
+	for _, neighbor := range []int{idx - 1, idx, idx + 1} {
+		if neighbor < 0 || neighbor >= len(m.items) {
+			continue
+		}
+		if gs, ge, grouped := m.exploratoryGroupRunAt(neighbor); grouped {
+			for j := gs; j <= ge; j++ {
+				m.invalidateCard(j)
+			}
+		} else {
+			m.invalidateCard(neighbor)
+		}
+	}
+}
+
 func (m *Model) applyItem(ev appport.AgentStreamEvent) {
 	if ev.Revision > m.revision {
 		m.revision = ev.Revision
@@ -250,8 +282,9 @@ func (m *Model) applyItem(ev appport.AgentStreamEvent) {
 
 	if it.ID != "" {
 		if idx, ok := m.itemIndexByID[it.ID]; ok && idx >= 0 && idx < len(m.items) {
+			m.invalidateItemAndExploratoryNeighbors(idx)
 			m.items[idx] = it
-			m.invalidateCard(idx)
+			m.invalidateItemAndExploratoryNeighbors(idx)
 			delete(m.toolDiffs, itemKey(idx, it))
 			if m.search.active && m.search.query != "" {
 				m.search.dirty = true
@@ -266,7 +299,7 @@ func (m *Model) applyItem(ev appport.AgentStreamEvent) {
 		m.itemIndexByID[it.ID] = idx
 	}
 	m.syncCardSliceLen()
-	m.invalidateCard(idx)
+	m.invalidateItemAndExploratoryNeighbors(idx)
 	if m.search.active && m.search.query != "" {
 		m.search.dirty = true
 	}
@@ -276,8 +309,16 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 	if len(perms) == 0 {
 		m.permissions = nil
 		m.resolvingPermID = ""
+		m.permDetailOpen = false
+		m.permDetailScroll = 0
+		clear(m.permSeenAt)
 		return
 	}
+	if m.permSeenAt == nil {
+		m.permSeenAt = make(map[string]time.Time)
+	}
+	now := m.nowTime()
+	alive := make(map[string]struct{}, len(perms))
 	cp := make([]appport.PermissionItem, len(perms))
 	stillResolving := false
 	for i, p := range perms {
@@ -288,7 +329,18 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 		if item.ID == m.resolvingPermID {
 			stillResolving = true
 		}
+		if item.ID != "" {
+			alive[item.ID] = struct{}{}
+			if _, seen := m.permSeenAt[item.ID]; !seen {
+				m.permSeenAt[item.ID] = now
+			}
+		}
 		cp[i] = item
+	}
+	for id := range m.permSeenAt {
+		if _, ok := alive[id]; !ok {
+			delete(m.permSeenAt, id)
+		}
 	}
 	m.permissions = cp
 	if !stillResolving {
@@ -349,5 +401,32 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 	if meta.OutputTokensPerSecond > 0 {
 		m.outputTokensPerSecond = meta.OutputTokensPerSecond
 		m.speedEstimated = meta.SpeedEstimated
+	}
+	if meta.TurnStartedAt != nil {
+		m.depth.turnStartedAt = *meta.TurnStartedAt
+	}
+	if meta.ThinkingDisplay != "" && m.depth.thinkingDisplay == "" {
+		m.depth.thinkingDisplay = meta.ThinkingDisplay
+	}
+	if meta.Verification != nil {
+		m.depth.verification = *meta.Verification
+	}
+	if meta.HasPlan {
+		m.depth.plan = slices.Clone(meta.Plan)
+	}
+	if meta.HasGoal {
+		m.depth.goal = meta.Goal
+	}
+	if meta.HasLoop {
+		m.depth.loop = meta.Loop
+	}
+	if meta.HasQueued {
+		m.queuedCount = len(meta.Queued)
+	}
+	if meta.Draft != nil && *meta.Draft != m.depth.draft {
+		m.depth.draft = *meta.Draft
+		if *meta.Draft != "" && m.composer != nil && m.composer.Empty() && !m.turnActive {
+			m.composer.SetValue(*meta.Draft)
+		}
 	}
 }

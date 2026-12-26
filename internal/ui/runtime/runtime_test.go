@@ -27,6 +27,7 @@ type fakeScreen struct {
 	cursorVisible bool
 	cursorX       int
 	cursorY       int
+	cursorStyle   tcell.CursorStyle
 	showCalls     int
 	syncCalls     int
 	ttyObj        tcell.Tty
@@ -73,6 +74,12 @@ func (s *fakeScreen) HideCursor() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cursorVisible = false
+}
+
+func (s *fakeScreen) SetCursorStyle(cs tcell.CursorStyle, _ ...tcell.Color) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cursorStyle = cs
 }
 
 func (s *fakeScreen) Show() {

@@ -11,7 +11,10 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/agent"
+	"dodo/internal/ui/panes/config"
 	"dodo/internal/ui/panes/files"
+	"dodo/internal/ui/panes/group"
+	"dodo/internal/ui/panes/inbox"
 	"dodo/internal/ui/panes/review"
 	"dodo/internal/ui/panes/terminal"
 	"dodo/internal/ui/render"
@@ -33,9 +36,17 @@ func DefaultPaneFactory() pane.Factory {
 		case "terminal", "term", "shell":
 			return terminal.New(paneUID, workspaceID, client.Terminal, client.TerminalStream)
 		case "diff", "review":
-			return review.New(paneUID, workspaceID, client.Review)
+			pm := review.New(paneUID, workspaceID, client.Review)
+			pm.SetGitPort(client.Git)
+			return pm
 		case "files", "file", "code":
 			return files.New(paneUID, workspaceID, client.Files)
+		case "inbox":
+			return inbox.New(paneUID, workspaceID, client.Inbox)
+		case "group":
+			return group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
+		case "config", "settings":
+			return config.New(paneUID, workspaceID, client.Config)
 		default:
 			return NewFallbackPane(kind, paneUID, workspaceID)
 		}
@@ -77,7 +88,7 @@ func defaultTitleForKind(kind string) string {
 	case "agent":
 		return "dodo"
 	case "terminal":
-		return "Terminal"
+		return "Term"
 	case "files":
 		return "Files"
 	case "diff", "review":
@@ -89,6 +100,162 @@ func defaultTitleForKind(kind string) string {
 		}
 		return string(unicode.ToUpper(r)) + k[sz:]
 	}
+}
+
+// displayPaneTitle returns a clean, human-readable title for pane headers,
+// sidebar rows, and context menus, stripping auto-generated internal mux refs
+// such as "Term w1:t1:p3" or "Term p3".
+func displayPaneTitle(info appport.PaneInfo, pm pane.Model) string {
+	kind := strings.ToLower(strings.TrimSpace(info.Kind))
+	raw := strings.TrimSpace(info.Title)
+
+	if kind == "terminal" || kind == "term" || kind == "shell" {
+		if raw != "" && !isAutoTermRefTitle(raw, info.Ref, info.PaneID) && !looksLikeHostCWDTitle(raw, info.CWD) {
+			return appendTermTabCount(raw, info.TermTabs, info.ActiveTermTab)
+		}
+		if ext := strings.TrimSpace(info.ExternalAgent); ext != "" {
+			return appendTermTabCount(ext, info.TermTabs, info.ActiveTermTab)
+		}
+		if pm != nil {
+			if pt := strings.TrimSpace(pm.Title()); pt != "" &&
+				!isAutoTermRefTitle(pt, info.Ref, info.PaneID) &&
+				!looksLikeHostCWDTitle(pt, info.CWD) &&
+				!strings.EqualFold(pt, "Term") && !strings.EqualFold(pt, "Terminal") {
+				return pt
+			}
+		}
+		if len(info.TermTabs) > 0 {
+			idx := info.ActiveTermTab
+			if idx < 0 || idx >= len(info.TermTabs) {
+				idx = 0
+				for i, tab := range info.TermTabs {
+					if tab.Active {
+						idx = i
+						break
+					}
+				}
+			}
+			if tt := strings.TrimSpace(info.TermTabs[idx].Title); tt != "" &&
+				!isAutoTermRefTitle(tt, info.Ref, info.PaneID) &&
+				!looksLikeHostCWDTitle(tt, info.CWD) {
+				return appendTermTabCount(tt, info.TermTabs, idx)
+			}
+		}
+		if fg := baseProcessName(info.Foreground); fg != "" {
+			return appendTermTabCount(fg, info.TermTabs, info.ActiveTermTab)
+		}
+		return appendTermTabCount(defaultTitleForKind("terminal"), info.TermTabs, info.ActiveTermTab)
+	}
+
+	if raw != "" {
+		return raw
+	}
+	if pm != nil {
+		if pt := strings.TrimSpace(pm.Title()); pt != "" {
+			return pt
+		}
+	}
+	return defaultTitleForKind(info.Kind)
+}
+
+func appendTermTabCount(base string, tabs []appport.TerminalTabInfo, activeIdx int) string {
+	if len(tabs) <= 1 || strings.HasSuffix(base, ")") {
+		return base
+	}
+	idx := activeIdx
+	if idx < 0 || idx >= len(tabs) {
+		idx = 0
+		for i, tab := range tabs {
+			if tab.Active {
+				idx = i
+				break
+			}
+		}
+	}
+	return fmt.Sprintf("%s (%d/%d)", base, idx+1, len(tabs))
+}
+
+func isAutoTermRefTitle(title, ref string, paneID int) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	if ref != "" && strings.EqualFold(t, "Term "+strings.TrimSpace(ref)) {
+		return true
+	}
+	if paneID > 0 && strings.EqualFold(t, fmt.Sprintf("Term p%d", paneID)) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(t, "Term ")
+	if !ok {
+		return false
+	}
+	return looksLikePaneRef(strings.TrimSpace(rest))
+}
+
+func looksLikePaneRef(s string) bool {
+	if s == "" {
+		return false
+	}
+	parts := strings.Split(s, ":")
+	last := parts[len(parts)-1]
+	if len(last) < 2 || (last[0] != 'p' && last[0] != 'P') {
+		return false
+	}
+	for i := 1; i < len(last); i++ {
+		if last[i] < '0' || last[i] > '9' {
+			return false
+		}
+	}
+	for _, seg := range parts[:len(parts)-1] {
+		if len(seg) < 2 {
+			return false
+		}
+		prefix := seg[0]
+		if prefix != 'w' && prefix != 'W' && prefix != 't' && prefix != 'T' {
+			return false
+		}
+		for i := 1; i < len(seg); i++ {
+			if seg[i] < '0' || seg[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func looksLikeHostCWDTitle(title, cwd string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	c := strings.TrimSpace(cwd)
+	if c != "" && (t == c || strings.HasSuffix(t, ":"+c) || strings.HasSuffix(t, ": "+c)) {
+		return true
+	}
+	if t == "~" || strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~/") {
+		return true
+	}
+	if at := strings.IndexByte(t, '@'); at > 0 {
+		if colon := strings.IndexByte(t[at:], ':'); colon > 0 {
+			rest := strings.TrimSpace(t[at+colon+1:])
+			if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "~") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func baseProcessName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(s, "/\\"); idx >= 0 && idx+1 < len(s) {
+		s = s[idx+1:]
+	}
+	return strings.TrimPrefix(s, "-")
 }
 
 // Kind implements pane.Model.

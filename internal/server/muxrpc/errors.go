@@ -73,6 +73,14 @@ func MapDomainError(err error) error {
 			code = daemon.CodeControlCancelled
 		case appport.CodeUnsupported:
 			code = daemon.CodeControlUnsupported
+		case appport.CodeUnavailable:
+			code = daemon.CodeControlUnavailable
+		case appport.CodeConflict:
+			code = daemon.CodeControlConflict
+		case appport.CodeAlreadyResolved:
+			code = daemon.CodeControlAlreadyResolved
+		case appport.CodeUnauthorized:
+			code = daemon.CodeControlUnauthorized
 		case appport.CodeInternal:
 			code = daemon.CodeControlInternal
 		case appport.CodeInvalidArgument:

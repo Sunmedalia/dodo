@@ -17,17 +17,34 @@ import (
 
 const maxOSC52Bytes = 100 * 1024
 
+// ProjectEntry summarizes one discovered Dodo project for the multi-project switcher.
+type ProjectEntry struct {
+	Name               string
+	Root               string
+	Running            bool
+	Active             bool
+	ActiveAgents       int
+	PendingPermissions int
+	AgentErrors        int
+	PendingReviews     int
+}
+
 // Options configures the next-generation MVU workbench shell.
 type Options struct {
-	Client           appport.WorkbenchClient
-	PaneFactory      pane.Factory
-	ThemeName        string
-	ModeLabel        string
-	ClientID         string
-	ClipboardCopy    func(string) error
-	OSC52Writer      io.Writer
-	OnShutdownDaemon func(ctx context.Context, force bool) error
-	Version          string
+	Client               appport.WorkbenchClient
+	PaneFactory          pane.Factory
+	ThemeName            string
+	ModeLabel            string
+	ClientID             string
+	ClipboardCopy        func(string) error
+	OSC52Writer          io.Writer
+	OnShutdownDaemon     func(ctx context.Context, force bool) error
+	ListProjects         func() []ProjectEntry
+	Version              string
+	Keybindings          map[string]string
+	DesktopNotifications string
+	InitialFile          string
+	ASCII                bool
 }
 
 // Run constructs a WorkbenchModel and runs it on screen until QuitMsg, screen

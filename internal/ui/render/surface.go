@@ -14,12 +14,20 @@ type Surface interface {
 	SetContent(x, y int, mainc rune, combc []rune, st tcell.Style)
 }
 
+// ReadableSurface is an optional extension of Surface supporting cell inspection
+// (used by shell-level text selection, highlight overlays, and testing).
+type ReadableSurface interface {
+	CellAt(x, y int) (Cell, bool)
+}
+
 // ScreenSurface adapts a tcell.Screen to Surface with nil safety and
 // per-frame wide-character boundary repair.
 type ScreenSurface struct {
 	screen tcell.Screen
 	w      int
 	h      int
+	runes  []rune
+	combs  [][]rune
 	widths []uint8
 	styles []tcell.Style
 }
@@ -37,16 +45,46 @@ func (s *ScreenSurface) ensureTracking() (int, int) {
 	w, h := s.screen.Size()
 	if w <= 0 || h <= 0 {
 		s.w, s.h = 0, 0
+		s.runes = nil
+		s.combs = nil
 		s.widths = nil
 		s.styles = nil
 		return 0, 0
 	}
 	if s.w != w || s.h != h || len(s.widths) != w*h {
 		s.w, s.h = w, h
+		s.runes = make([]rune, w*h)
+		s.combs = make([][]rune, w*h)
 		s.widths = make([]uint8, w*h)
 		s.styles = make([]tcell.Style, w*h)
 	}
 	return w, h
+}
+
+// CellAt returns the last drawn cell tracked by ScreenSurface at (x, y).
+func (s *ScreenSurface) CellAt(x, y int) (Cell, bool) {
+	if s == nil || x < 0 || y < 0 || x >= s.w || y >= s.h {
+		return Cell{}, false
+	}
+	idx := y*s.w + x
+	if idx < 0 || idx >= len(s.widths) {
+		return Cell{}, false
+	}
+	w := int(s.widths[idx])
+	if w == 3 {
+		w = 0
+	} else if w == 0 {
+		w = 1
+	}
+	r := s.runes[idx]
+	if r == 0 && w > 0 {
+		r = ' '
+	}
+	var comb []rune
+	if idx < len(s.combs) && len(s.combs[idx]) > 0 {
+		comb = slices.Clone(s.combs[idx])
+	}
+	return Cell{Main: r, Comb: comb, Style: s.styles[idx], Width: w}, true
 }
 
 // Size returns the underlying screen's width and height.
@@ -89,16 +127,26 @@ func (s *ScreenSurface) SetContent(x, y int, mainc rune, combc []rune, st tcell.
 	// clear the leading cell so tcell does not draw the wide glyph over column x.
 	if s.widths[idx] == 3 && x > 0 {
 		prevSt := s.styles[idx-1]
+		s.runes[idx-1] = ' '
+		s.combs[idx-1] = nil
 		s.widths[idx-1] = 1
 		s.screen.SetContent(x-1, y, ' ', nil, prevSt)
 	} else if s.widths[idx] == 2 && x+1 < w {
 		nextSt := s.styles[idx+1]
+		s.runes[idx+1] = ' '
+		s.combs[idx+1] = nil
 		s.widths[idx+1] = 1
 		s.screen.SetContent(x+1, y, ' ', nil, nextSt)
 	}
 
+	var combCopy []rune
+	if len(combc) > 0 {
+		combCopy = slices.Clone(combc)
+	}
 	if gw == 2 {
 		if x+1 >= w {
+			s.runes[idx] = ' '
+			s.combs[idx] = nil
 			s.widths[idx] = 1
 			s.styles[idx] = st
 			s.screen.SetContent(x, y, ' ', nil, st)
@@ -106,14 +154,22 @@ func (s *ScreenSurface) SetContent(x, y int, mainc rune, combc []rune, st tcell.
 		}
 		if s.widths[idx+1] == 2 && x+2 < w {
 			afterSt := s.styles[idx+2]
+			s.runes[idx+2] = ' '
+			s.combs[idx+2] = nil
 			s.widths[idx+2] = 1
 			s.screen.SetContent(x+2, y, ' ', nil, afterSt)
 		}
+		s.runes[idx] = mainc
+		s.combs[idx] = combCopy
 		s.widths[idx] = 2
 		s.styles[idx] = st
+		s.runes[idx+1] = 0
+		s.combs[idx+1] = nil
 		s.widths[idx+1] = 3 // marker for trailing continuation cell
 		s.styles[idx+1] = st
 	} else {
+		s.runes[idx] = mainc
+		s.combs[idx] = combCopy
 		s.widths[idx] = 1
 		s.styles[idx] = st
 	}

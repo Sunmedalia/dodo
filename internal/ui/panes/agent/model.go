@@ -24,6 +24,7 @@ const (
 	defaultNoticeDuration = 3500 * time.Millisecond
 	spinnerTickInterval   = 120 * time.Millisecond
 	wheelScrollStep       = 3
+	defaultPermGrace      = 400 * time.Millisecond
 )
 
 type pickerMode uint8
@@ -32,6 +33,8 @@ const (
 	pickerNone pickerMode = iota
 	pickerRewind
 	pickerResume
+	pickerHistory
+	pickerSessionSearch
 )
 
 type statusNotice struct {
@@ -50,9 +53,17 @@ type openFileHit struct {
 	line int
 }
 
+type copyCodeHit struct {
+	text string
+}
+
 type approvalButtonHit struct {
 	permissionID string
 	decision     string
+}
+
+type permDetailActionHit struct {
+	action string // "open" | "close" | "copy"
 }
 
 type jumpLatestHit struct{}
@@ -133,11 +144,16 @@ type Model struct {
 	followBottom bool
 
 	// Animation and transient feedback.
-	spinIdx         int
-	lastTickAt      time.Time
-	notice          *statusNotice
-	queuedCount     int
-	resolvingPermID string
+	spinIdx          int
+	lastTickAt       time.Time
+	notice           *statusNotice
+	queuedCount      int
+	resolvingPermID  string
+	permSeenAt       map[string]time.Time
+	permGrace        time.Duration
+	now              func() time.Time
+	permDetailOpen   bool
+	permDetailScroll int
 
 	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, footer dropdowns.
 	search              searchState
@@ -150,6 +166,7 @@ type Model struct {
 	dropdown            *kit.ContextMenu
 	dropdownWaitRelease bool
 	cachedModels        []appport.ModelSummary
+	depth               depthState
 
 	// Cached geometry & hit-testing from latest View pass.
 	lastBounds       layout.Rect
@@ -190,10 +207,20 @@ func New(
 		itemIndexByID:   make(map[string]int),
 		expandedItems:   make(map[string]bool),
 		toolDiffs:       make(map[string]*kit.DiffView),
+		permSeenAt:      make(map[string]time.Time),
+		permGrace:       defaultPermGrace,
+		now:             time.Now,
 		selectedItem:    -1,
 		followBottom:    true,
 		lastHits:        render.NewHitMap(),
 	}
+}
+
+func (m *Model) nowTime() time.Time {
+	if m != nil && m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 // InitCmd returns the initial fallback snapshot fetch command if no snapshot has loaded yet.
@@ -248,6 +275,52 @@ func (m *Model) Badge() string {
 	return ""
 }
 
+// StatusIndicator implements pane.StatusIndicatorProvider so the workbench
+// multi-pane header bar shows a clean colored status light (green dot only
+// when idle, without noisy "idle" text).
+func (m *Model) StatusIndicator() pane.StatusIndicator {
+	if m == nil {
+		return pane.StatusIndicator{Glyph: "●", Tone: "success"}
+	}
+	if len(m.permissions) > 0 {
+		lbl := "approval"
+		if len(m.permissions) > 1 {
+			lbl = fmt.Sprintf("approval (%d)", len(m.permissions))
+		}
+		return pane.StatusIndicator{Glyph: "⚠", Label: lbl, Tone: "warning"}
+	}
+	if m.turnActive {
+		lbl := strings.TrimSpace(m.state)
+		if lbl == "" || strings.EqualFold(lbl, "idle") || strings.EqualFold(lbl, "running") || strings.EqualFold(lbl, "active") {
+			lbl = "thinking"
+		}
+		if el := m.turnElapsedLabel(); el != "" {
+			lbl += " " + el
+		}
+		if m.queuedCount > 0 {
+			lbl = fmt.Sprintf("%s · ◷ %d", lbl, m.queuedCount)
+		}
+		return pane.StatusIndicator{Glyph: m.spinnerGlyph(), Label: lbl, Tone: "info"}
+	}
+	if m.depth.goal != nil && m.depth.goal.Active {
+		return pane.StatusIndicator{Glyph: "◎", Label: fmt.Sprintf("goal %d/%d", m.depth.goal.Iteration, m.depth.goal.MaxIterations), Tone: "accent"}
+	}
+	if m.depth.loop != nil && m.depth.loop.Active {
+		return pane.StatusIndicator{Glyph: "↻", Label: fmt.Sprintf("loop #%d", m.depth.loop.Iteration), Tone: "info"}
+	}
+	if m.lastError != "" {
+		return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}
+	}
+	if m.queuedCount > 0 {
+		qLbl := "Queued"
+		if m.queuedCount > 1 {
+			qLbl = fmt.Sprintf("Queued %d", m.queuedCount)
+		}
+		return pane.StatusIndicator{Glyph: "●", Label: qLbl, Tone: "success"}
+	}
+	return pane.StatusIndicator{Glyph: "●", Tone: "success"}
+}
+
 // AcceptsRawKeys implements pane.Model.
 // Returns true while the composer, inline search bar, or an inline picker is active
 // so typing, Ctrl+C, Esc, and shortcuts flow directly into the pane while Ctrl+B
@@ -256,7 +329,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open {
+	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() || m.permDetailOpen {
 		return true
 	}
 	return m.composerFocused
@@ -347,6 +420,23 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.handleEffortUpdated(ev, ctx)
 	case pane.FocusActionMsg:
 		cmd = m.handleFocusAction(ev)
+	case pane.InsertTextMsg:
+		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
+			m.search.active = false
+			m.search.editing = false
+			m.activePicker = pickerNone
+			m.composerFocused = true
+			m.composer.Focused = true
+			ins := strings.TrimSpace(ev.Text)
+			if ins != "" {
+				cur := m.composer.FullText()
+				if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+					ins = " " + ins
+				}
+				m.composer.Insert(ins + " ")
+				cmd = m.syncComposerTriggers()
+			}
+		}
 	case runtime.FrameTickMsg:
 		m.handleFrameTick(ev.Now)
 	case runtime.ResizeMsg:
@@ -354,7 +444,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.lastBounds = layout.Rect{X: 0, Y: 0, W: ev.Width, H: ev.Height}
 		}
 	case runtime.PasteMsg:
-		cmd = m.handlePaste(ev.Text)
+		cmd = m.handlePaste(ev.Text, ctx)
 	case runtime.KeyMsg:
 		if ev.EventKey != nil {
 			cmd = m.handleKey(ev.EventKey, ctx)
@@ -362,6 +452,10 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	case runtime.MouseMsg:
 		if ev.EventMouse != nil {
 			cmd = m.handleMouse(ev.EventMouse, ctx)
+		}
+	default:
+		if dcmd, handled := m.handleDepthMsg(msg, ctx); handled {
+			cmd = dcmd
 		}
 	}
 
@@ -470,7 +564,7 @@ func (m *Model) clampSelection() {
 }
 
 func (m *Model) hasOverlayFocus() bool {
-	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active
+	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.permDetailOpen
 }
 
 // MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.
@@ -512,10 +606,25 @@ func (m *Model) toggleItemExpanded(key string) bool {
 	if key == "" {
 		return false
 	}
-	m.expandedItems[key] = !m.expandedItems[key]
+	cur, hasManual := m.expandedItems[key]
+	if !hasManual {
+		for i, it := range m.items {
+			if itemKey(i, it) == key && it.Kind == "thinking" && m.depth.thinkingDisplay == "expanded" {
+				cur = true
+				break
+			}
+		}
+	}
+	m.expandedItems[key] = !cur
 	for i, it := range m.items {
 		if itemKey(i, it) == key {
-			m.invalidateCard(i)
+			if gs, ge, grouped := m.exploratoryGroupRunAt(i); grouped {
+				for j := gs; j <= ge; j++ {
+					m.invalidateCard(j)
+				}
+			} else {
+				m.invalidateCard(i)
+			}
 			break
 		}
 	}

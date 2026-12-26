@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -29,6 +28,13 @@ const (
 	overlayPrompt
 	overlayQuit
 	overlayMenu
+	overlayConfirm
+	overlayForm
+	overlayQuickOpen
+	overlayJumpPane
+	overlayHiddenPanes
+	overlayAgentSwitcher
+	overlayOps
 )
 
 func (o overlayKind) String() string {
@@ -47,6 +53,20 @@ func (o overlayKind) String() string {
 		return "quit"
 	case overlayMenu:
 		return "menu"
+	case overlayConfirm:
+		return "confirm"
+	case overlayForm:
+		return "form"
+	case overlayQuickOpen:
+		return "quick_open"
+	case overlayJumpPane:
+		return "jump_pane"
+	case overlayHiddenPanes:
+		return "hidden_panes"
+	case overlayAgentSwitcher:
+		return "agent_switcher"
+	case overlayOps:
+		return "ops"
 	default:
 		return ""
 	}
@@ -58,6 +78,7 @@ const (
 	promptNone promptActionKind = iota
 	promptRenameTab
 	promptRenameWorkspace
+	promptRenamePane
 	promptNewWorkspace
 	promptNewBranch
 )
@@ -70,15 +91,20 @@ type shutdownResultMsg struct {
 	Err error
 }
 
+type themePersistResultMsg struct {
+	Err error
+}
+
 type tabDragState struct {
-	active    bool
-	dragging  bool
-	wsID      int
-	tabID     int
-	startX    int
-	lastX     int
-	origIndex int
-	curIndex  int
+	active          bool
+	dragging        bool
+	switchOnRelease bool
+	wsID            int
+	tabID           int
+	startX          int
+	lastX           int
+	origIndex       int
+	curIndex        int
 }
 
 // WorkbenchModel is the single-goroutine MVU root model for the next-gen Dodo
@@ -95,6 +121,17 @@ type WorkbenchModel struct {
 	width       int
 	height      int
 	prefixArmed bool
+	termLocked  bool
+	keys        *keybindingMap
+
+	windowFocused        bool
+	unreadDone           map[string]string
+	prevPaneAttention    map[string]paneAttentionSnapshot
+	lastDesktopNotify    map[string]time.Time
+	attentionInitialized bool
+	lastProgressState    uint8
+	lastProgressValue    int
+	mruFiles             []string
 
 	splitView           *kit.SplitView
 	activeTabBar        *kit.TabBar
@@ -106,6 +143,7 @@ type WorkbenchModel struct {
 	agentRevisions      map[string]uint64
 	pendingFocusUID     string
 	pendingOpenFile     *pendingOpenFile
+	pendingInitialFile  string
 	mouseCapturePaneUID string
 
 	// Cached layout geometry from most recent View() pass.
@@ -122,11 +160,12 @@ type WorkbenchModel struct {
 	sidebarRows     []sidebarRow
 
 	// Sidebar tree & keyboard navigation state.
-	sidebarMode     sidebarModeKind
-	sidebarFocused  bool
-	sidebarIdx      int
-	sidebarScroll   int
-	sidebarExpanded map[int]bool
+	sidebarMode      sidebarModeKind
+	sidebarFocused   bool
+	sidebarShowPanes bool
+	sidebarIdx       int
+	sidebarScroll    int
+	sidebarExpanded  map[int]bool
 
 	// Hover, press-edge & double-click interaction state.
 	primaryDown                bool
@@ -138,36 +177,42 @@ type WorkbenchModel struct {
 	lastClickAt                time.Time
 	ignoreBackdropUntilRelease bool
 
-	// Interactive drag & layout sync state.
-	draggingSidebar         bool
-	hoverSidebarEdge        bool
-	dragTab                 tabDragState
-	dragDividerSnapshot     *kit.SplitDivider
-	lastSentSplitDivID      string
-	lastSentSplitRatio      float64
-	syncedLayoutWorkspaceID int
-	syncedLayoutTabID       int
-	syncedLayoutLeafIDs     []int
-	syncedSnapshotVer       uint64
-	presetIndex             int
+	// Interactive drag, selection & layout sync state.
+	draggingSidebar, hoverSidebarEdge          bool
+	dragTab                                    tabDragState
+	paneDrag                                   paneDragState
+	tabDrop                                    dropTarget
+	sel                                        shellSelectionState
+	dragDividerSnapshot                        *kit.SplitDivider
+	lastSentSplitDivID                         string
+	lastSentSplitRatio                         float64
+	syncedLayoutWorkspaceID, syncedLayoutTabID int
+	syncedLayoutLeafIDs                        []int
+	syncedSnapshotVer                          uint64
+	presetIndex                                int
 
 	// Modal & overlay widgets.
-	overlay            overlayKind
-	palette            *kit.FuzzyPicker
-	wsPicker           *kit.FuzzyPicker
-	newTabPicker       *kit.FuzzyPicker
-	newTabTargetWSRef  string
-	helpModal          *kit.Modal
-	helpScroll         int
-	promptModal        *kit.Modal
-	promptInput        composer.TextInput
-	promptKind         promptActionKind
-	promptLabel        string
-	promptTargetWSRef  string
-	promptTargetTabRef string
-	quitModal          *kit.Modal
-	quitSelection      int
-	contextMenu        *kit.ContextMenu
+	overlay                                                                 overlayKind
+	palette                                                                 *kit.FuzzyPicker
+	wsPicker                                                                *kit.FuzzyPicker
+	newTabPicker                                                            *kit.FuzzyPicker
+	newTabTargetWSRef                                                       string
+	helpModal                                                               *kit.Modal
+	helpScroll                                                              int
+	promptModal                                                             *kit.Modal
+	promptInput                                                             composer.TextInput
+	promptKind                                                              promptActionKind
+	promptLabel, promptTargetWSRef, promptTargetTabRef, promptTargetPaneUID string
+	quitModal                                                               *kit.Modal
+	quitSelection                                                           int
+	contextMenu                                                             *kit.ContextMenu
+	confirmModal                                                            *kit.ConfirmModal
+	formModal                                                               *kit.FormModal
+	quickOpenPicker                                                         *kit.FuzzyPicker
+	jumpPanePicker                                                          *kit.FuzzyPicker
+	hiddenPanePicker                                                        *kit.FuzzyPicker
+	agentSwitcher                                                           *kit.FuzzyPicker
+	ops                                                                     opsState
 
 	nowFn func() time.Time
 }
@@ -183,42 +228,34 @@ func New(opts Options) *WorkbenchModel {
 	sv.DrawPaneFrames = false
 
 	m := &WorkbenchModel{
-		opts:            opts,
-		paneFactory:     factory,
-		store:           store.NewClientStore(),
-		themeName:       themeName,
-		theme:           theme.Resolve(themeName, false),
-		splitView:       sv,
-		activeTabBar:    kit.NewTabBar("topbar:tabs"),
-		toasts:          kit.NewToastStack("workbench:toasts"),
-		hits:            render.NewHitMap(),
-		panes:           make(map[string]pane.Model),
-		paneSizes:       make(map[string][2]int),
-		paneRects:       make(map[string]layout.Rect),
-		agentRevisions:  make(map[string]uint64),
-		sidebarExpanded: make(map[int]bool),
-		contextMenu:     kit.NewContextMenu("workbench:menu"),
-		topRuleY:        -1,
-		botRuleY:        -1,
-		nowFn:           time.Now,
+		opts:               opts,
+		paneFactory:        factory,
+		store:              store.NewClientStore(),
+		themeName:          themeName,
+		theme:              theme.Resolve(themeName, false),
+		keys:               newKeybindingMap(opts.Keybindings),
+		windowFocused:      true,
+		sidebarShowPanes:   true,
+		unreadDone:         make(map[string]string),
+		prevPaneAttention:  make(map[string]paneAttentionSnapshot),
+		lastDesktopNotify:  make(map[string]time.Time),
+		splitView:          sv,
+		activeTabBar:       kit.NewTabBar("topbar:tabs"),
+		toasts:             kit.NewToastStack("workbench:toasts"),
+		hits:               render.NewHitMap(),
+		panes:              make(map[string]pane.Model),
+		paneSizes:          make(map[string][2]int),
+		paneRects:          make(map[string]layout.Rect),
+		agentRevisions:     make(map[string]uint64),
+		sidebarExpanded:    make(map[int]bool),
+		contextMenu:        kit.NewContextMenu("workbench:menu"),
+		topRuleY:           -1,
+		botRuleY:           -1,
+		pendingInitialFile: strings.TrimSpace(opts.InitialFile),
+		nowFn:              time.Now,
 	}
 	m.initOverlays()
 	return m
-}
-
-func normalizeThemeName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "dark":
-		return "dark"
-	case "light":
-		return "light"
-	case "high-contrast", "high_contrast", "highcontrast", "hc":
-		return "high-contrast"
-	case "", "auto":
-		return "auto"
-	default:
-		return "dark"
-	}
 }
 
 func (m *WorkbenchModel) now() time.Time {
@@ -240,23 +277,6 @@ func (m *WorkbenchModel) setThemeName(name string) {
 	m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
 }
 
-func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
-	order := []string{"dark", "light", "high-contrast", "auto"}
-	idx := 0
-	for i, name := range order {
-		if name == m.themeName {
-			idx = (i + 1) % len(order)
-			break
-		}
-	}
-	m.setThemeName(order[idx])
-	label := m.themeName
-	if m.themeName == "auto" {
-		label = fmt.Sprintf("auto (%s)", m.theme.Name)
-	}
-	return m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label)
-}
-
 // Store exposes the single-owner ClientStore.
 func (m *WorkbenchModel) Store() *store.ClientStore { return m.store }
 
@@ -275,9 +295,9 @@ func (m *WorkbenchModel) ActiveOverlay() string { return m.overlay.String() }
 // PaneModel returns the cached pane.Model for uid, if instantiated.
 func (m *WorkbenchModel) PaneModel(uid string) pane.Model { return m.panes[uid] }
 
-// Init implements runtime.Model by fetching the initial workspace snapshot.
+// Init implements runtime.Model by fetching the initial workspace snapshot and live chrome metadata.
 func (m *WorkbenchModel) Init() runtime.Cmd {
-	return store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq())
+	return runtime.Batch(store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd())
 }
 
 // Subs implements runtime.Model by deriving on-demand daemon event and visible
@@ -290,6 +310,9 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 		AgentRevisions: m.agentRevisions,
 		NextRefreshSeq: m.store.NextRefreshSeq,
 	})
+	if m.ops.pauseEventSub {
+		delete(subs, store.SubKeyEvents)
+	}
 	if m.needsAnimationTick(visible) {
 		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
 			ticker := time.NewTicker(120 * time.Millisecond)
@@ -326,8 +349,13 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 	if msg == nil {
 		return m, nil
 	}
+	if cmd, handled := m.handleOpsMsg(msg); handled {
+		return m, cmd
+	}
+
 	switch ev := msg.(type) {
 	case runtime.ResizeMsg:
+		m.clearShellSelection()
 		if ev.Width > 0 {
 			m.width = ev.Width
 		}
@@ -344,11 +372,15 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case runtime.FocusMsg:
+		m.windowFocused = ev.Focused
 		var dragCmd runtime.Cmd
 		if !ev.Focused {
 			m.primaryDown = false
 			m.prefixArmed = false
+			m.keys.reset()
 			dragCmd = m.finishActiveDrags()
+		} else if m.store.FocusedPaneUID != "" {
+			m.clearUnreadDone(m.store.FocusedPaneUID)
 		}
 		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
 
@@ -370,11 +402,18 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case shutdownResultMsg:
+		m.ops.pauseEventSub = false
 		if ev.Err != nil {
 			m.closeOverlay()
 			return m, m.pushToast(kit.ToastError, "Shutdown", ev.Err.Error())
 		}
 		return m, runtime.Quit("shutdown")
+
+	case themePersistResultMsg:
+		if ev.Err != nil {
+			return m, m.pushToast(kit.ToastWarning, "Theme", "Saved locally only: "+ev.Err.Error())
+		}
+		return m, nil
 
 	case gitBranchesLoadedMsg:
 		m.handleGitBranchesLoaded(ev)
@@ -386,6 +425,19 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		}
 		return m, runtime.Batch(
 			m.pushToast(kit.ToastSuccess, "Git Branch", "Switched to "+ev.branch),
+			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
+		)
+
+	case quickOpenFilesMsg:
+		m.handleQuickOpenFiles(ev)
+		return m, nil
+
+	case worktreeActionMsg:
+		if ev.err != nil {
+			return m, m.pushToast(kit.ToastError, "Worktree", ev.err.Error())
+		}
+		return m, runtime.Batch(
+			m.pushToast(kit.ToastSuccess, "Worktree", "Created worktree "+ev.title),
 			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
 		)
 
@@ -448,6 +500,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 		}
 	}
 	m.pruneClosedPanes()
+	m.syncAttentionAndNotify()
 	m.syncSplitTreeFromStore()
 	if m.overlay == overlayWorkspaces {
 		m.populateWorkspacePicker()
@@ -455,7 +508,14 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	geoCmd := m.syncPaneGeometries(false)
 	bcastCmd := m.broadcastToVisiblePanes(msg)
 	openCmd := m.flushPendingOpenFile()
-	return runtime.Batch(geoCmd, bcastCmd, openCmd)
+	grpCmd := m.flushPendingGroupSelect()
+	var initFileCmd runtime.Cmd
+	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
+		target := m.pendingInitialFile
+		m.pendingInitialFile = ""
+		initFileCmd = m.openFileInFilesPane(target, 0)
+	}
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, grpCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -465,6 +525,8 @@ func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime
 		if cmd := m.forwardToPaneUID(msg.Event.PaneUID, msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	} else if cmd := m.handleGlobalDomainEvent(msg); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	if needsRefresh {
 		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
@@ -484,10 +546,12 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 		if title == "" {
 			title = "Terminal"
 		}
+		m.sendDesktopNotification("term:"+msg.PaneUID, title, msg.Frame.NotifyBody)
 		if cmd := m.pushToast(kit.ToastInfo, title, msg.Frame.NotifyBody); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
+	m.forwardTerminalProgress(msg.PaneUID, msg.Frame.ProgressState, msg.Frame.ProgressValue)
 	forwarded := msg
 	forwarded.Frame.ClipboardOSC52 = ""
 	forwarded.Frame.NotifyTitle = ""
@@ -576,13 +640,14 @@ func actionRequiresRefresh(action string) bool {
 	switch action {
 	case "split_pane", "close_pane", "resize_pane", "set_split_ratio",
 		"zoom_pane", "swap_pane", "apply_preset", "balance_layout",
+		"hide_pane", "show_pane", "rename_pane", "respawn_pane",
 		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
 		"new_tab", "switch_tab", "close_tab", "rename_tab", "move_tab",
+		"break_pane", "join_pane", "move_pane_root", "merge_tab",
 		"toggle_popup", "close_popup", "toggle_sync_input":
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 func (m *WorkbenchModel) applyOptimisticPopup(res *appport.PopupResult) {

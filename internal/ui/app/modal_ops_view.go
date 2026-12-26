@@ -1,0 +1,259 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	"dodo/internal/core/layout"
+	"dodo/internal/ui/render"
+	"github.com/gdamore/tcell/v3"
+)
+
+func (m *WorkbenchModel) renderOpsModal(c *render.Canvas, hm *render.HitMap) {
+	if m.ops.modal == nil {
+		return
+	}
+	m.ops.modal.Render(c, hm, m.theme, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
+		th := m.theme
+		bg := th.PopupBG()
+		fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		body.Fill(rect, ' ', fillSt)
+
+		if m.ops.loading {
+			body.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "Loading…", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			return
+		}
+		if m.ops.errText != "" {
+			body.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "Error: "+m.ops.errText, tcell.StyleDefault.Foreground(th.Error).Background(bg))
+			return
+		}
+
+		switch m.ops.kind {
+		case opsTasks:
+			m.renderOpsTasksBody(body, rect)
+		case opsRestore:
+			m.renderOpsRestoreBody(body, rect)
+		case opsDiagnostics:
+			m.renderOpsLinesBody(body, rect, m.formatDiagnosticsLines())
+		case opsScripts:
+			m.renderOpsScriptsBody(body, rect)
+		case opsProjects:
+			m.renderOpsProjectsBody(body, rect)
+		case opsWorktrees:
+			m.renderOpsWorktreesBody(body, rect)
+		case opsTodos:
+			m.renderOpsTodosBody(body, rect)
+		case opsToasts:
+			m.renderOpsToastsBody(body, rect)
+		}
+	})
+}
+
+func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, rect layout.Rect) {
+	th := m.theme
+	bg := th.PopupBG()
+	if m.ops.showDiff {
+		lines := strings.Split(strings.ReplaceAll(m.ops.lastDiffText, "\r\n", "\n"), "\n")
+		if len(lines) == 0 || (len(lines) == 1 && lines[0] == "") {
+			lines = []string{"(no diff output for this run)"}
+		}
+		m.renderOpsLinesBody(c, rect, lines)
+		return
+	}
+	entries := m.flatTaskEntries()
+	if len(entries) == 0 {
+		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "No orchestration runs active.", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		return
+	}
+	if m.ops.sel < 0 {
+		m.ops.sel = 0
+	}
+	if m.ops.sel >= len(entries) {
+		m.ops.sel = len(entries) - 1
+	}
+	start := 0
+	if m.ops.sel >= rect.H {
+		start = m.ops.sel - rect.H + 1
+	}
+	for row := 0; row < rect.H && start+row < len(entries); row++ {
+		idx := start + row
+		ent := entries[idx]
+		sel := idx == m.ops.sel
+		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		if sel {
+			st = th.SelectionStyle()
+		}
+		y := rect.Y + row
+		c.Fill(layout.Rect{X: rect.X, Y: y, W: rect.W, H: 1}, ' ', st)
+		var line string
+		if ent.task == nil {
+			line = fmt.Sprintf("▸ RUN %s [%s] %s", ent.run.ID, ent.run.Status, ent.run.Title)
+			if ent.run.Verification != nil {
+				if ent.run.Verification.Passed {
+					line += " · verified ✓"
+				} else {
+					line += " · verify ✗"
+				}
+			}
+			st = st.Bold(true)
+		} else {
+			t := ent.task
+			line = fmt.Sprintf("    • %s [%s] %s", t.ID, t.Status, t.Title)
+			if t.Agent != "" {
+				line += " (" + t.Agent + ")"
+			}
+			for _, g := range t.Gates {
+				if g.Resolution == "" {
+					line += "  ⚠ GATE: " + g.Question
+				}
+			}
+		}
+		c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), line, st)
+	}
+}
+
+func (m *WorkbenchModel) renderOpsRestoreBody(c *render.Canvas, rect layout.Rect) {
+	st := m.ops.restore
+	var lines []string
+	if st.Path != "" {
+		lines = append(lines, "Snapshot: "+st.Path)
+	}
+	if st.PauseAutoSave {
+		lines = append(lines, "⚠ Auto-save is PAUSED until you confirm Keep & Resume (K) or Backup & Clear (b).")
+	}
+	if st.SnapshotErrorKind != "" {
+		lines = append(lines, "Snapshot error: "+st.SnapshotErrorKind)
+	}
+	if st.Report != nil {
+		r := st.Report
+		lines = append(lines, fmt.Sprintf("Summary: %d succeeded · %d skipped · %d failed · %d verify-workers",
+			r.Succeeded, r.Skipped, r.Failed, r.NeedsVerifyWorkers))
+		lines = append(lines, "")
+		for _, it := range r.Items {
+			line := fmt.Sprintf("[%s] %s — %s", strings.ToUpper(it.Status), it.Category, it.Label)
+			if it.Detail != "" {
+				line += " (" + it.Detail + ")"
+			}
+			lines = append(lines, line)
+		}
+	} else {
+		lines = append(lines, "No startup restore report recorded.")
+	}
+	m.renderOpsLinesBody(c, rect, lines)
+}
+
+func (m *WorkbenchModel) formatDiagnosticsLines() []string {
+	d := m.ops.diag
+	lines := []string{
+		fmt.Sprintf("Version: %s  Build: %s  Daemon: %s", nonEmptyStr(d.Version, "dev"), nonEmptyStr(d.BuildID, "-"), nonEmptyStr(d.DaemonID, "standalone")),
+		fmt.Sprintf("Project: %s  Workspaces: %d", nonEmptyStr(d.ProjectName, "-"), d.Workspaces),
+		"",
+		"── Session Persistence ──",
+		fmt.Sprintf("Snapshot: %s", nonEmptyStr(d.Session.SnapshotPath, "(none)")),
+		fmt.Sprintf("Auto-Save Paused: %v  Restore: %d ok / %d skipped / %d failed", d.Session.PauseAutoSave, d.Session.RestoreSucceeded, d.Session.RestoreSkipped, d.Session.RestoreFailed),
+	}
+	if d.Session.LastSaveError != "" {
+		lines = append(lines, "Last Save Error: "+d.Session.LastSaveError)
+	}
+	if d.Session.LastExitError != "" {
+		lines = append(lines, "Last Exit Error: "+d.Session.LastExitError)
+	}
+	lines = append(lines,
+		"",
+		"── Event Bus ──",
+		fmt.Sprintf("Seq: %d  Seq Gaps: %d  Daemon Changes: %d", d.Events.CurrentSeq, d.Events.SeqGapCount, d.Events.DaemonChangeCount),
+		"",
+		"── Inbox ──",
+		fmt.Sprintf("Messages: %d  Unread: %d  Pending Retries: %d", d.Inbox.TotalMessages, d.Inbox.UnreadCount, len(d.Inbox.PendingScheduleRetries)),
+		"",
+		"── Orchestration ──",
+		fmt.Sprintf("Active Runs: %d  Pending Notices: %v  Blocked Tasks: %d", d.Orchestration.ActiveRuns, d.Orchestration.PendingNotices, len(d.Orchestration.BlockedTasks)),
+	)
+	for _, bt := range d.Orchestration.BlockedTasks {
+		lines = append(lines, fmt.Sprintf("  • %s/%s [%s] agent=%s gate=%s", bt.RunID, bt.TaskID, bt.Status, bt.Agent, bt.OpenGateID))
+	}
+	return lines
+}
+
+func (m *WorkbenchModel) renderOpsScriptsBody(c *render.Canvas, rect layout.Rect) {
+	th := m.theme
+	bg := th.PopupBG()
+	nScripts := len(m.ops.scripts.Scripts)
+	nPorts := len(m.ops.ports.Ports)
+	total := nScripts + nPorts
+	if total == 0 {
+		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "No scripts or listening ports discovered in active workspace.", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		return
+	}
+	if m.ops.sel < 0 {
+		m.ops.sel = 0
+	}
+	if m.ops.sel >= total {
+		m.ops.sel = total - 1
+	}
+
+	y := rect.Y
+	trustTag := "untrusted"
+	if m.ops.scripts.WorkspaceTrusted {
+		trustTag = "trusted ✓"
+	}
+	c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), fmt.Sprintf("Workspace: %s (%s)", nonEmptyStr(m.ops.scripts.WorkspaceRoot, "."), trustTag), tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+	y++
+	availH := rect.Y + rect.H - y
+	if availH <= 0 {
+		return
+	}
+
+	start := 0
+	if m.ops.sel >= availH {
+		start = m.ops.sel - availH + 1
+	}
+	for row := 0; row < availH && start+row < total; row++ {
+		idx := start + row
+		sel := idx == m.ops.sel
+		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		if sel {
+			st = th.SelectionStyle()
+		}
+		ry := y + row
+		c.Fill(layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}, ' ', st)
+		var line string
+		if idx < nScripts {
+			sc := m.ops.scripts.Scripts[idx]
+			line = fmt.Sprintf("▸ [SCRIPT:%s] %s — %s", nonEmptyStr(sc.Source, "cfg"), sc.Name, sc.Cmd)
+		} else {
+			pt := m.ops.ports.Ports[idx-nScripts]
+			line = fmt.Sprintf("● [PORT] :%d %s (%s) %s", pt.Port, pt.Process, pt.PaneTitle, pt.URL)
+		}
+		c.DrawTextEllipsis(rect.X+1, ry, max(1, rect.W-2), line, st)
+	}
+}
+
+func (m *WorkbenchModel) renderOpsLinesBody(c *render.Canvas, rect layout.Rect, lines []string) {
+	th := m.theme
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	bodyW := max(1, rect.W-3)
+	var wrapped []string
+	for _, ln := range lines {
+		if ln == "" {
+			wrapped = append(wrapped, "")
+			continue
+		}
+		wrapped = append(wrapped, render.WrapText(ln, bodyW)...)
+	}
+	maxOff := max(0, len(wrapped)-rect.H)
+	if m.ops.scroll > maxOff {
+		m.ops.scroll = maxOff
+	}
+	if m.ops.scroll < 0 {
+		m.ops.scroll = 0
+	}
+	for r := 0; r < rect.H && m.ops.scroll+r < len(wrapped); r++ {
+		c.DrawTextEllipsis(rect.X+1, rect.Y+r, bodyW, wrapped[m.ops.scroll+r], st)
+	}
+	if len(wrapped) > rect.H && rect.W > 2 {
+		sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: rect.Y, W: 1, H: rect.H}
+		c.DrawScrollbar(sbRect, len(wrapped), rect.H, m.ops.scroll, tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg), tcell.StyleDefault.Foreground(th.Accent).Background(bg))
+	}
+}

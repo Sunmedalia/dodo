@@ -235,11 +235,11 @@ func TestListLoadingEventsAndResponsiveQueue(t *testing.T) {
 		}
 	}
 
-	// Narrow (<90) hides file queue automatically while keeping diff visible.
-	th.Resize(76, 20)
+	// Narrow (<64) hides file queue automatically while keeping diff visible.
+	th.Resize(58, 20)
 	narrowView := th.ViewText()
 	if strings.Contains(narrowView, "util.go") {
-		t.Fatalf("expected narrow (<90) view to hide left file queue:\n%s", narrowView)
+		t.Fatalf("expected narrow (<64) view to hide left file queue:\n%s", narrowView)
 	}
 	if !strings.Contains(narrowView, "newToken := 2") {
 		t.Fatalf("expected narrow view to keep diff visible:\n%s", narrowView)
@@ -389,10 +389,10 @@ func TestUnifiedAndSplitToggle(t *testing.T) {
 		t.Fatalf("expected header to show UNIFIED, got %q", th.RowText(0))
 	}
 
-	// Toggle via "s".
-	th.SendKey(tcell.KeyRune, 's', tcell.ModNone)
+	// Toggle via "v" (legacy parity; frees 's' for Git Stage).
+	th.SendKey(tcell.KeyRune, 'v', tcell.ModNone)
 	if m.DiffMode() != kit.DiffModeSplit {
-		t.Fatalf("after 's': diff mode = %v, want Split", m.DiffMode())
+		t.Fatalf("after 'v': diff mode = %v, want Split", m.DiffMode())
 	}
 	if !strings.Contains(th.RowText(0), "SPLIT") {
 		t.Fatalf("expected header to show SPLIT, got %q", th.RowText(0))
@@ -421,8 +421,8 @@ func TestAcceptRejectPreconditionsAndStaleFeedback(t *testing.T) {
 	port := &fakeReviewPort{snapshot: sampleSnapshot()}
 	th, m, adapter := newTestHarness(t, port, 100, 20)
 
-	// [a] Accept file dispatches DecideReviewFile with ExpectedRevision & ExpectedHash.
-	th.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	// [A] Accept file dispatches DecideReviewFile with ExpectedRevision & ExpectedHash.
+	th.SendKey(tcell.KeyRune, 'A', tcell.ModShift)
 	th.DrainCmds(context.Background())
 
 	port.mu.Lock()
@@ -436,8 +436,8 @@ func TestAcceptRejectPreconditionsAndStaleFeedback(t *testing.T) {
 		t.Fatalf("unexpected accept file decision: %+v", dec)
 	}
 
-	// [r] Reject file dispatches DecideReviewFile with Action="reject".
-	th.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
+	// [R] Reject file dispatches DecideReviewFile with Action="reject".
+	th.SendKey(tcell.KeyRune, 'R', tcell.ModShift)
 	th.DrainCmds(context.Background())
 	port.mu.Lock()
 	if len(port.fileDecs) != 2 || port.fileDecs[1].Action != "reject" {
@@ -446,11 +446,11 @@ func TestAcceptRejectPreconditionsAndStaleFeedback(t *testing.T) {
 	}
 	port.mu.Unlock()
 
-	// Move to hunk 1 and test [A] Accept hunk & [R] Reject hunk via DecideReviewHunk.
+	// Move to hunk 1 and test [a] Accept hunk & [r] Reject hunk via DecideReviewHunk.
 	th.SendKey(tcell.KeyRune, ']', tcell.ModNone)
-	th.SendKey(tcell.KeyRune, 'A', tcell.ModShift)
+	th.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
 	th.DrainCmds(context.Background())
-	th.SendKey(tcell.KeyRune, 'R', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
 	th.DrainCmds(context.Background())
 
 	port.mu.Lock()
@@ -473,7 +473,7 @@ func TestAcceptRejectPreconditionsAndStaleFeedback(t *testing.T) {
 	port.fileDecErr = appport.NewError(appport.CodeStalePrecondition, "file content changed on disk")
 	port.mu.Unlock()
 
-	th.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'A', tcell.ModShift)
 	th.DrainCmds(context.Background())
 
 	banner, tone := m.Banner()
@@ -682,4 +682,66 @@ func TestConcurrentCommandRaceSafetyAndZeroSiblingImports(t *testing.T) {
 			m.Update(rmsg, ctx)
 		}
 	}
+}
+
+func TestWaveAReviewOpenFileFocusSwitchInlineHunkClickAndWrap(t *testing.T) {
+	port := &fakeReviewPort{snapshot: sampleSnapshot()}
+	th, m, adapter := newTestHarness(t, port, 100, 20)
+	var opened []string
+	adapter.ctx.OpenFile = func(p string, line int) {
+		opened = append(opened, fmt.Sprintf("%s:%d", p, line))
+	}
+
+	// 1. 'o' opens active file at current hunk line (hunk 0 starts at line 5).
+	th.SendKey(tcell.KeyRune, 'o', tcell.ModNone)
+	if len(opened) != 1 || opened[0] != "main.go:5" {
+		t.Fatalf("expected 'o' to open main.go:5, got %v", opened)
+	}
+
+	// 2. Inline hunk button [a:Acc] click triggers DecideReviewHunk on that hunk.
+	th.Draw()
+	var accBtn render.HitTarget
+	found := false
+	for _, ht := range th.HitMap().Targets() {
+		if ha, ok := ht.Data.(kit.DiffHunkAction); ok && ha.Action == "accept_hunk" && ha.HunkIndex == 0 {
+			accBtn = ht
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected inline DiffHunkAction accept_hunk button on hunk 0")
+	}
+	th.SendMouse(accBtn.Rect.X+1, accBtn.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	th.DrainCmds(context.Background())
+	port.mu.Lock()
+	hunkCalls := len(port.hunkDecs)
+	port.mu.Unlock()
+	if hunkCalls != 1 {
+		t.Fatalf("expected clicking inline [a:Acc] to dispatch DecideReviewHunk, got %d calls", hunkCalls)
+	}
+
+	// 3. Inline hunk click focused diff body, so j scrolls diff without switching files;
+	// 'h' returns focus to file queue, where j switches to util.go; Tab returns to diff.
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	sel, _ := m.SelectedFile()
+	if sel.RelPath != "main.go" {
+		t.Fatalf("expected j in diff focus to scroll diff, not switch file (got %q)", sel.RelPath)
+	}
+	th.SendKey(tcell.KeyRune, 'h', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	sel, _ = m.SelectedFile()
+	if sel.RelPath != "util.go" {
+		t.Fatalf("expected j after returning to queue focus to select util.go (got %q)", sel.RelPath)
+	}
+	th.SendKey(tcell.KeyTab, 0, tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'k', tcell.ModNone)
+	sel, _ = m.SelectedFile()
+	if sel.RelPath != "util.go" {
+		t.Fatalf("expected Tab to switch back to diff focus so k does not change file (got %q)", sel.RelPath)
+	}
+
+	// 4. 'w' toggles soft-wrap cleanly.
+	th.SendKey(tcell.KeyRune, 'w', tcell.ModNone)
+	_ = th.ViewText()
 }

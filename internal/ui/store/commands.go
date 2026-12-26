@@ -193,6 +193,58 @@ func BalanceLayoutCmd(client appport.WorkbenchClient, target string) runtime.Cmd
 	}
 }
 
+// HidePaneCmd collapses/hides a pane while keeping its process alive.
+func HidePaneCmd(client appport.WorkbenchClient, target string) runtime.Cmd {
+	return func(ctx context.Context) runtime.Msg {
+		if client.Layout == nil {
+			return unavailableLayoutResult("hide_pane")
+		}
+		if err := client.Layout.HidePane(ensureContext(ctx), target); err != nil {
+			return ActionResultMsg{Action: "hide_pane", Err: err}
+		}
+		return ActionResultMsg{Action: "hide_pane", Notice: "Pane hidden (still running)"}
+	}
+}
+
+// ShowPaneCmd restores a previously hidden/collapsed pane.
+func ShowPaneCmd(client appport.WorkbenchClient, target string) runtime.Cmd {
+	return func(ctx context.Context) runtime.Msg {
+		if client.Layout == nil {
+			return unavailableLayoutResult("show_pane")
+		}
+		if err := client.Layout.ShowPane(ensureContext(ctx), target); err != nil {
+			return ActionResultMsg{Action: "show_pane", Err: err}
+		}
+		return ActionResultMsg{Action: "show_pane", PaneUID: target, Notice: "Restored hidden pane"}
+	}
+}
+
+// RenamePaneCmd renames the targeted pane asynchronously.
+func RenamePaneCmd(client appport.WorkbenchClient, target, title string) runtime.Cmd {
+	return func(ctx context.Context) runtime.Msg {
+		if client.Layout == nil {
+			return unavailableLayoutResult("rename_pane")
+		}
+		if err := client.Layout.RenamePane(ensureContext(ctx), target, title); err != nil {
+			return ActionResultMsg{Action: "rename_pane", Err: err}
+		}
+		return ActionResultMsg{Action: "rename_pane", PaneUID: target, Notice: "Renamed pane"}
+	}
+}
+
+// RespawnPaneCmd restarts an exited pane asynchronously.
+func RespawnPaneCmd(client appport.WorkbenchClient, target string) runtime.Cmd {
+	return func(ctx context.Context) runtime.Msg {
+		if client.Layout == nil {
+			return unavailableLayoutResult("respawn_pane")
+		}
+		if err := client.Layout.RespawnPane(ensureContext(ctx), target); err != nil {
+			return ActionResultMsg{Action: "respawn_pane", Err: err}
+		}
+		return ActionResultMsg{Action: "respawn_pane", PaneUID: target, Notice: "Respawned pane"}
+	}
+}
+
 // --- Workspace Commands ---
 
 // NewWorkspaceCmd creates a new workspace asynchronously.

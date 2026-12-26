@@ -1548,3 +1548,123 @@ func TestTerminalResyncPreservesModesAltScreenWheelAndWideByteOfCol(t *testing.T
 		t.Fatalf("wide-char byteOfCol corrupted: got %v, want [0 1 1 4 ...]", byteOfCol)
 	}
 }
+
+func TestWaveATerminalParityFeatures(t *testing.T) {
+	h := newTermHarness(60, 12)
+	var openedURLs []string
+	closedPane := false
+	h.ctx.OpenURL = func(u string) { openedURLs = append(openedURLs, u) }
+	h.ctx.ClosePane = func() { closedPane = true }
+
+	// Seed scrollback history in fake stream so scrollback fetch preserves ScrollbackLen=20.
+	h.stream.scrollSBLen = 20
+	h.stream.scrollRows = make([]appport.TerminalDirtyRow, 20)
+	for i := range h.stream.scrollRows {
+		h.stream.scrollRows[i] = appport.TerminalDirtyRow{Y: i, Runs: []appport.TerminalRun{{Text: fmt.Sprintf("hist %d", i)}}}
+	}
+
+	// 1. Hidden cursor still populates Canvas.IMEAnchorFull(hidden=true) for CJK/IME in Claude Code/Pi.
+	h.send(store.TerminalFrameMsg{
+		PaneUID: "pn_term_1",
+		Frame: appport.TerminalFrame{
+			PaneUID:       "pn_term_1",
+			Full:          true,
+			Width:         60,
+			Height:        12,
+			ScrollbackLen: 20,
+			CursorX:       4,
+			CursorY:       2,
+			Modes:         appport.TerminalModes{CursorHidden: true, CursorShape: 2},
+			Rows: []appport.TerminalDirtyRow{
+				{Y: 0, Runs: []appport.TerminalRun{{Text: "Link", URL: "https://example.dev/abc"}}},
+			},
+		},
+	})
+	canvas := render.NewCanvas(h.surface)
+	h.m.View(canvas, h.hits, h.ctx)
+	if _, _, visOK := canvas.IMEAnchor(); visOK {
+		t.Fatal("visible IMEAnchor() must remain false when CursorHidden=true")
+	}
+	ax, ay, set, hidden, _ := canvas.IMEAnchorFull()
+	if !set || !hidden || ax != 4 || ay != 2 {
+		t.Fatalf("expected hidden IMEAnchorFull (4,2,true,true), got (%d,%d,%v,%v)", ax, ay, set, hidden)
+	}
+
+	// 2. Shift+PageUp / Shift+PageDown scroll local history in live mode.
+	h.sendKey(tcell.KeyPgUp, "", tcell.ModShift)
+	if h.m.scrollOffset == 0 {
+		t.Fatal("expected Shift+PageUp to scroll back in live history")
+	}
+	h.sendKey(tcell.KeyPgDn, "", tcell.ModShift)
+	if h.m.scrollOffset != 0 {
+		t.Fatalf("expected Shift+PageDown to scroll back to live bottom, got %d", h.m.scrollOffset)
+	}
+
+	// 3. Ctrl+Click on OSC 8 hyperlink opens URL via ctx.OpenURL.
+	h.send(runtime.MouseMsg{EventMouse: tcell.NewEventMouse(1, 0, tcell.ButtonPrimary, tcell.ModCtrl)})
+	if len(openedURLs) != 1 || openedURLs[0] != "https://example.dev/abc" {
+		t.Fatalf("expected Ctrl+Click to open OSC 8 URL, got %v", openedURLs)
+	}
+
+	// 4. External CLI agent status indicator reflects busy/perm/idle without cluttering plain shells.
+	if ind := h.m.StatusIndicator(); ind.Glyph != "" {
+		t.Fatalf("plain shell should have empty StatusIndicator, got %+v", ind)
+	}
+	h.m.SyncPaneInfo(appport.PaneInfo{UID: "pn_term_1", ExternalAgent: "claude", ExternalState: "busy"})
+	if ind := h.m.StatusIndicator(); ind.Label != "busy" || ind.Tone != "info" {
+		t.Fatalf("expected busy info indicator for external claude agent, got %+v", ind)
+	}
+	h.m.SyncPaneInfo(appport.PaneInfo{UID: "pn_term_1", ExternalAgent: "claude", ExternalState: "idle"})
+	if ind := h.m.StatusIndicator(); ind.Glyph != "●" || ind.Label != "" || ind.Tone != "success" {
+		t.Fatalf("expected calm green dot for idle external agent, got %+v", ind)
+	}
+
+	// 5. Esc/q on exited single-tab terminal calls ctx.ClosePane.
+	h.m.exited = true
+	h.sendKey(tcell.KeyRune, "q", tcell.ModNone)
+	if !closedPane {
+		t.Fatal("expected 'q' on exited terminal to call ctx.ClosePane")
+	}
+}
+
+func TestWaveDCopyModePromptJump(t *testing.T) {
+	h := newTermHarness(60, 8)
+	h.send(store.TerminalFrameMsg{
+		PaneUID: "pn_term_1",
+		Frame: appport.TerminalFrame{
+			PaneUID: "pn_term_1",
+			Full:    true,
+			Width:   60,
+			Height:  8,
+			CursorX: 2,
+			CursorY: 6,
+			Rows: []appport.TerminalDirtyRow{
+				{Y: 0, Runs: []appport.TerminalRun{{Text: "❯ git status"}}},
+				{Y: 1, Runs: []appport.TerminalRun{{Text: "On branch main"}}},
+				{Y: 2, Runs: []appport.TerminalRun{{Text: "❯ go test ./..."}}},
+				{Y: 3, Runs: []appport.TerminalRun{{Text: "ok  dodo/internal/ui"}}},
+				{Y: 4, Runs: []appport.TerminalRun{{Text: "$ ls -la"}}},
+				{Y: 5, Runs: []appport.TerminalRun{{Text: "total 16"}}},
+				{Y: 6, Runs: []appport.TerminalRun{{Text: "❯ "}}},
+			},
+		},
+	})
+	h.send(pane.FocusActionMsg{PaneUID: "pn_term_1", Action: "copy_mode"})
+	if h.m.mode != modeCopy || h.m.copyRow != 6 {
+		t.Fatalf("expected copy mode at row 6, got mode=%v row=%d", h.m.mode, h.m.copyRow)
+	}
+	// '[' jumps backward to previous prompt ($ ls -la at row 4), then row 2, then row 0.
+	h.sendKey(tcell.KeyRune, "[", tcell.ModNone)
+	if h.m.copyRow != 4 {
+		t.Fatalf("expected '[' to jump to row 4, got %d", h.m.copyRow)
+	}
+	h.sendKey(tcell.KeyRune, "[", tcell.ModNone)
+	if h.m.copyRow != 2 {
+		t.Fatalf("expected second '[' to jump to row 2, got %d", h.m.copyRow)
+	}
+	// ']' jumps forward to next prompt (row 4).
+	h.sendKey(tcell.KeyRune, "]", tcell.ModNone)
+	if h.m.copyRow != 4 {
+		t.Fatalf("expected ']' to jump forward to row 4, got %d", h.m.copyRow)
+	}
+}

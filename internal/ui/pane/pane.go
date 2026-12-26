@@ -14,6 +14,21 @@ type Hint struct {
 	Label string
 }
 
+// StatusIndicator describes a compact status light and optional short state
+// label surfaced in the workbench multi-pane header bar. When Label is empty
+// (e.g. idle/ready), only the colored indicator glyph is shown.
+type StatusIndicator struct {
+	Glyph string
+	Label string
+	Tone  string // "success" | "info" | "warning" | "error" | ""
+}
+
+// StatusIndicatorProvider is an optional interface implemented by panes that
+// expose a live status indicator light for the workbench pane header bar.
+type StatusIndicatorProvider interface {
+	StatusIndicator() StatusIndicator
+}
+
 // Context carries immutable frame-scoped pane metadata and host callbacks
 // passed into every Update/View call on a pane.Model.
 type Context struct {
@@ -38,6 +53,28 @@ type Context struct {
 	// OpenFile optionally asks the workbench shell to open or focus a file path
 	// in the Files pane (e.g. from Agent tool cards or Terminal Quick Hints).
 	OpenFile func(path string, line int)
+	// OpenURL optionally asks the workbench shell to open an external HTTP(S)
+	// URL in the host browser, falling back to clipboard copy on failure.
+	OpenURL func(url string)
+	// SendToAgent optionally asks the workbench shell to insert a text snippet
+	// or @file:L1-L2 reference into the active workspace's Agent composer.
+	SendToAgent func(text string)
+	// ClosePane optionally asks the workbench shell to close this pane (e.g.
+	// when dismissing an exited terminal pane with Esc/q).
+	ClosePane func()
+	// FocusPane optionally asks the workbench shell to focus another pane by
+	// UID or ref (e.g. from Inbox sender jump or Group member jump).
+	FocusPane func(target string)
+	// ApplyTheme optionally asks the workbench shell to preview/apply a named
+	// theme live across the workbench (e.g. from the Config/Settings pane).
+	ApplyTheme func(name string)
+}
+
+// InsertTextMsg asks a pane (such as an Agent composer) to insert text into
+// its input buffer and focus the composer.
+type InsertTextMsg struct {
+	PaneUID string
+	Text    string
 }
 
 // FocusActionMsg is a pane-level control message dispatched by the workbench

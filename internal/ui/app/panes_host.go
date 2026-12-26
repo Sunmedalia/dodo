@@ -13,6 +13,7 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/files"
+	"dodo/internal/ui/panes/group"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 )
@@ -54,10 +55,10 @@ func wrapPaneCmd(uid string, cmd runtime.Cmd) runtime.Cmd {
 			}
 			return out
 		case paneCmdMsg,
-			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg,
+			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg, pane.InsertTextMsg,
 			store.WorkspaceSnapshotMsg, store.EventEnvelopeMsg, store.TerminalFrameMsg,
 			store.AgentStreamMsg, store.ReconnectStateMsg, store.ActionResultMsg,
-			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg:
+			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg, group.SelectGroupMsg:
 			return msg
 		default:
 			return paneCmdMsg{paneUID: uid, inner: msg}
@@ -146,7 +147,7 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		PaneID:      info.PaneID,
 		PaneUID:     info.UID,
 		WorkspaceID: info.WorkspaceID,
-		Title:       info.Title,
+		Title:       displayPaneTitle(info, m.panes[info.UID]),
 		Focused:     focused,
 		Zoomed:      zoomed,
 		MultiPane:   m.isMultiPaneTab(),
@@ -172,6 +173,30 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 			if cmd := m.openFileInFilesPane(path, line); cmd != nil {
 				appendCmd(cmd)
 			}
+		}
+		ctx.OpenURL = func(rawURL string) {
+			if cmd := m.openExternalURL(rawURL); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.SendToAgent = func(text string) {
+			if cmd := m.sendTextToAgentPane(text); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		paneUID := info.UID
+		ctx.ClosePane = func() {
+			if cmd := m.closePaneDirect(paneUID); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.FocusPane = func(target string) {
+			if cmd := m.focusPaneByTarget(target); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.ApplyTheme = func(name string) {
+			m.applyThemeLive(name)
 		}
 	}
 	return ctx
@@ -315,6 +340,7 @@ func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd 
 	if path == "" {
 		return nil
 	}
+	m.recordMRUFile(path)
 	label := path
 	if line > 0 {
 		label = fmt.Sprintf("%s:%d", path, line)
@@ -358,6 +384,57 @@ func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
 	return nil
 }
 
+func (m *WorkbenchModel) sendTextToAgentPane(text string) runtime.Cmd {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	// Prefer an agent pane visible in the active tab; fallback to any agent pane in active workspace.
+	var target *appport.PaneInfo
+	for _, p := range m.activeTabAllPanes() {
+		if canonicalKind(p.Kind) == "agent" {
+			cp := p
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		ws := m.store.ActiveWorkspace()
+		for _, p := range m.store.Snapshot.Panes {
+			if ws != nil && p.WorkspaceID != ws.ID {
+				continue
+			}
+			if canonicalKind(p.Kind) == "agent" {
+				cp := p
+				target = &cp
+				break
+			}
+		}
+	}
+	if target == nil {
+		return runtime.Batch(
+			m.copyText(text),
+			m.pushToast(kit.ToastInfo, "Agent", "No agent pane — copied: "+text),
+		)
+	}
+	var cmds []runtime.Cmd
+	if cmd := m.focusPaneByUID(target.UID); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := m.forwardToPaneUID(target.UID, pane.InsertTextMsg{PaneUID: target.UID, Text: text}); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastSuccess, "Sent to Agent", text))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) closePaneDirect(uid string) runtime.Cmd {
+	if uid == "" {
+		return nil
+	}
+	return store.ClosePaneCmd(m.opts.Client, uid)
+}
+
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
 	topRuleY, botRuleY = -1, -1
 	if bounds.H >= 10 {
@@ -377,21 +454,26 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 	if m.width <= 0 || m.height < 3 {
 		return nil
 	}
-	bodyRect, _, _ := m.computeChromeBodyRect(layout.Rect{X: 0, Y: 0, W: m.width, H: m.height})
-	if bodyRect.W <= 0 || bodyRect.H <= 0 {
-		return nil
-	}
-	mainRect := bodyRect
-	if m.store.SidebarOpen && bodyRect.W >= 40 {
-		sw := m.store.SidebarWidth
-		if sw < store.MinSidebarWidth {
-			sw = store.MinSidebarWidth
+	var mainRect layout.Rect
+	if m.ops.zenMode {
+		mainRect = layout.Rect{X: 0, Y: 0, W: m.width, H: m.height}
+	} else {
+		bodyRect, _, _ := m.computeChromeBodyRect(layout.Rect{X: 0, Y: 0, W: m.width, H: m.height})
+		if bodyRect.W <= 0 || bodyRect.H <= 0 {
+			return nil
 		}
-		maxSW := min(store.MaxSidebarWidth, bodyRect.W/2)
-		if sw > maxSW {
-			sw = maxSW
+		mainRect = bodyRect
+		if m.store.SidebarOpen && bodyRect.W >= 40 {
+			sw := m.store.SidebarWidth
+			if sw < store.MinSidebarWidth {
+				sw = store.MinSidebarWidth
+			}
+			maxSW := min(store.MaxSidebarWidth, bodyRect.W/2)
+			if sw > maxSW {
+				sw = maxSW
+			}
+			mainRect = layout.Rect{X: bodyRect.X + sw + 1, Y: bodyRect.Y, W: bodyRect.W - sw - 1, H: bodyRect.H}
 		}
-		mainRect = layout.Rect{X: bodyRect.X + sw + 1, Y: bodyRect.Y, W: bodyRect.W - sw - 1, H: bodyRect.H}
 	}
 
 	m.ensureSplitTreeFresh()
@@ -399,6 +481,11 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 	if zoomUID := m.store.EffectiveZoomPaneUID(); zoomUID != "" {
 		if zp := m.store.PaneByUID(zoomUID); zp != nil {
 			m.splitView.ZoomedPaneID = zp.PaneID
+		}
+	}
+	if m.splitView.ZoomedPaneID == 0 && (mainRect.W < 56 || m.ops.zenMode) && m.splitView.Root != nil && len(m.splitView.Root.LeafIDs()) > 1 {
+		if fp := m.store.FocusedPane(); fp != nil {
+			m.splitView.ZoomedPaneID = fp.PaneID
 		}
 	}
 	m.splitView.FocusedPaneID = 0
@@ -513,6 +600,7 @@ func (m *WorkbenchModel) pushToast(level kit.ToastLevel, title, message string) 
 		dur = 4 * time.Second
 	}
 	m.toasts.Push(level, title, message, now, dur)
+	m.recordToast(level, title, message, now)
 	return runtime.After(dur+50*time.Millisecond, func(t time.Time) runtime.Msg {
 		return toastExpireMsg{Now: t}
 	})

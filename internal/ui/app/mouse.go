@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -18,7 +17,36 @@ import (
 const doubleClickWindow = 400 * time.Millisecond
 
 func (m *WorkbenchModel) isDragActive() bool {
-	return m.draggingSidebar || m.dragTab.active || m.splitView.DraggingDivider != ""
+	return m.draggingSidebar || m.dragTab.active || m.paneDrag.active || m.sel.dragging || m.splitView.DraggingDivider != ""
+}
+
+func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
+	var cmds []runtime.Cmd
+	if m.draggingSidebar {
+		m.draggingSidebar = false
+		m.hoverSidebarEdge = false
+		cmds = append(cmds, m.syncPaneGeometries(false))
+	}
+	if m.splitView.DraggingDivider != "" {
+		if m.dragDividerSnapshot != nil && m.dragDividerSnapshot.Node != nil {
+			m.dragDividerSnapshot.Node.Ratio = m.lastSentSplitRatio
+		}
+		m.splitView.DraggingDivider = ""
+		m.dragDividerSnapshot = nil
+		m.lastSentSplitDivID = ""
+	}
+	if m.dragTab.active {
+		dt := m.dragTab
+		m.dragTab = tabDragState{}
+		m.tabDrop = dropTarget{}
+		if dt.dragging && dt.curIndex != dt.origIndex {
+			m.store.MoveLocalTab(dt.wsID, dt.tabID, dt.origIndex)
+		}
+	}
+	m.paneDrag = paneDragState{}
+	m.clearShellSelection()
+	m.mouseCapturePaneUID = ""
+	return runtime.Batch(cmds...)
 }
 
 func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
@@ -38,9 +66,17 @@ func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
 	if m.dragTab.active {
 		dt := m.dragTab
 		m.dragTab = tabDragState{}
-		if dt.dragging && dt.curIndex != dt.origIndex {
+		if m.tabDrop.kind == dropMergeTab {
+			cmds = append(cmds, m.finishTabCanvasDrop(dt))
+		} else if dt.dragging && dt.curIndex != dt.origIndex {
 			cmds = append(cmds, m.emitMoveTab(dt))
 		}
+	}
+	if m.paneDrag.active {
+		cmds = append(cmds, m.finishPaneDrag())
+	}
+	if m.sel.dragging || m.sel.armed {
+		cmds = append(cmds, m.finishShellSelection())
 	}
 	m.mouseCapturePaneUID = ""
 	return runtime.Batch(cmds...)
@@ -97,18 +133,74 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return nil
 	}
 
-	// 4. Continue active TopBar tab drag-to-reorder (local 60fps reorder; commit once on release).
+	// 4. Continue active TopBar tab drag-to-reorder or tab-to-canvas merge.
 	if m.dragTab.active {
 		if !primary {
 			dt := m.dragTab
 			m.dragTab = tabDragState{}
+			if m.tabDrop.kind == dropMergeTab {
+				return m.finishTabCanvasDrop(dt)
+			}
 			if dt.dragging && dt.curIndex != dt.origIndex {
 				return m.emitMoveTab(dt)
 			}
+			if dt.switchOnRelease {
+				if ws := m.workspaceByID(dt.wsID); ws != nil {
+					for _, tab := range ws.Tabs {
+						if tab.ID == dt.tabID {
+							return m.switchToTab(ws, tab)
+						}
+					}
+				}
+			}
 			return nil
 		}
-		m.updateTabDrag(x)
+		m.updateTabCanvasDrop(x, y)
+		if m.tabDrop.kind == dropNone {
+			m.updateTabDrag(x)
+		}
 		return nil
+	}
+
+	// 4b. Continue active Pane Header drag-and-drop (split/swap/root/break/join).
+	if m.paneDrag.active {
+		if !primary {
+			return m.finishPaneDrag()
+		}
+		m.updatePaneDrag(x, y)
+		return nil
+	}
+
+	// 4c. Continue unified shell text selection drag (release copies to clipboard).
+	if m.sel.armed || m.sel.dragging {
+		if !primary {
+			wasDrag := m.sel.dragging
+			selCmd := m.finishShellSelection()
+			if wasDrag {
+				var releaseCmd runtime.Cmd
+				if capUID := m.mouseCapturePaneUID; capUID != "" {
+					m.mouseCapturePaneUID = ""
+					releaseCmd = m.forwardToPaneUID(capUID, runtime.MouseMsg{
+						EventMouse: tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone),
+					})
+				}
+				return runtime.Batch(releaseCmd, selCmd)
+			}
+		} else {
+			wasDrag := m.sel.dragging
+			scrollCmd := m.updateShellSelectionDrag(x, y)
+			if m.sel.dragging {
+				var releaseCmd runtime.Cmd
+				if !wasDrag && m.mouseCapturePaneUID != "" {
+					capUID := m.mouseCapturePaneUID
+					m.mouseCapturePaneUID = ""
+					releaseCmd = m.forwardToPaneUID(capUID, runtime.MouseMsg{
+						EventMouse: tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone),
+					})
+				}
+				return runtime.Batch(releaseCmd, scrollCmd)
+			}
+		}
 	}
 
 	// 5. Continue active pane mouse capture (drag selection, release, SGR mouse tracking)
@@ -121,8 +213,12 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return m.forwardToPaneUID(uid, msg)
 	}
 
-	// 6. Mouse wheel events: sidebar scrolls independently, otherwise route to pane under cursor.
+	// 6. Mouse wheel events: swallow when floating popup covers outside clicks,
+	// sidebar scrolls independently, otherwise route to pane under cursor.
 	if btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
+		if m.floatingBoxRect.W > 0 && !m.floatingBoxRect.Contains(x, y) {
+			return nil
+		}
 		if m.sidebarRect.W > 0 && m.sidebarRect.Contains(x, y) {
 			if btns&tcell.WheelUp != 0 {
 				m.scrollSidebar(-3)
@@ -158,6 +254,12 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 
 	// 8. Right-click contextual menus on TopBar tabs, Pane headers, Sidebar items, and TopBar split buttons.
 	target, ok := m.hits.Hit(x, y)
+	if ok && target.Kind == render.HitBackdrop && target.ID == "popup:backdrop" {
+		if justPressed {
+			return m.closePopup()
+		}
+		return nil
+	}
 	if secondary && ok {
 		if m.handleRightClick(target, x, y) {
 			m.ignoreBackdropUntilRelease = true
@@ -172,6 +274,7 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 
 	// 9. TopBar tab selection, close, "+" new-tab dropdown, double-click rename, and drag-to-reorder start.
 	if justPressed && m.topBarRect.Contains(x, y) {
+		m.clearShellSelection()
 		if tabRes := m.activeTabBar.HandleMouse(ev, m.hits); tabRes.Handled {
 			cmd := m.handleTopBarTabClick(tabRes, x, y)
 			if m.overlay != overlayNone {
@@ -183,6 +286,7 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 
 	// 10. Shell-owned primary press (sidebar edge, chrome pills, pane header buttons, dividers).
 	if ok && justPressed && m.isShellOwnedHit(target) {
+		m.clearShellSelection()
 		switch target.Kind {
 		case render.HitSidebarEdge:
 			m.draggingSidebar = true
@@ -220,11 +324,19 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	if (justPressed || !primary) && anyClick {
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
 			m.sidebarFocused = false
-			m.mouseCapturePaneUID = uid
 			var cmds []runtime.Cmd
 			if cmd := m.focusPaneByUID(uid); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
+			if justPressed {
+				if selCmd := m.beginShellSelectionPress(uid, x, y, ev.Modifiers()); selCmd != nil {
+					cmds = append(cmds, selCmd)
+				}
+				if ev.Modifiers()&tcell.ModShift != 0 {
+					return runtime.Batch(cmds...)
+				}
+			}
+			m.mouseCapturePaneUID = uid
 			if cmd := m.forwardToPaneUID(uid, msg); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -303,6 +415,10 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 }
 
 func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult, x, y int) runtime.Cmd {
+	if res.Overflow {
+		m.openTabOverflowMenu(x, y+1)
+		return nil
+	}
 	if res.NewTab {
 		m.openNewTabDropdown(x, y+1)
 		return nil
@@ -322,23 +438,30 @@ func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult, x, y int) 
 				tabRef = fmt.Sprintf("t%d", tab.ID)
 			}
 		}
-		return store.CloseTabCmd(m.opts.Client, wsRef, tabRef, false)
+		return m.requestCloseTab(wsRef, tabRef, ws.ID, tab.ID)
 	}
 	activeTab := m.store.ActiveTab()
+	isSameActive := activeTab != nil && activeTab.ID == tab.ID
 	isDouble := m.isDoubleClick(res.ID)
-	if activeTab != nil && activeTab.ID == tab.ID && isDouble {
+	if isSameActive && isDouble {
 		m.openPrompt(promptRenameTab)
 		return nil
 	}
 	if len(ws.Tabs) > 1 {
 		m.dragTab = tabDragState{
-			active:    true,
-			wsID:      ws.ID,
-			tabID:     tab.ID,
-			startX:    x,
-			lastX:     x,
-			origIndex: res.Index,
-			curIndex:  res.Index,
+			active:          true,
+			wsID:            ws.ID,
+			tabID:           tab.ID,
+			startX:          x,
+			lastX:           x,
+			origIndex:       res.Index,
+			curIndex:        res.Index,
+			switchOnRelease: !isSameActive,
+		}
+		// Defer switching inactive tabs until release (when not dragged onto the canvas)
+		// so dragging an inactive tab onto the active tab's canvas merges it cleanly.
+		if !isSameActive {
+			return nil
 		}
 	}
 	return m.switchToTab(ws, tab)
@@ -363,19 +486,20 @@ func (m *WorkbenchModel) updateTabDrag(x int) {
 	if len(rects) < 2 {
 		return
 	}
+	lo := m.activeTabBar.WindowOffset()
 	curIdx := m.dragTab.curIndex
 	targetIdx := -1
 	for i, r := range rects {
 		if x >= r.X && x < r.X+r.W {
-			targetIdx = i
+			targetIdx = lo + i
 			break
 		}
 	}
 	if targetIdx < 0 {
 		if x < rects[0].X {
-			targetIdx = 0
+			targetIdx = lo
 		} else if last := rects[len(rects)-1]; x >= last.X+last.W {
-			targetIdx = len(rects) - 1
+			targetIdx = lo + len(rects) - 1
 		}
 	}
 	if targetIdx < 0 || targetIdx == curIdx {
@@ -432,6 +556,10 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 		}
 	case "status:sync_input":
 		return m.toggleSyncInput()
+	case "status:lock":
+		return m.toggleTermLock()
+	case "status:done":
+		return m.openDoneDropdown(ax, ay, true)
 	case "status:toast":
 		m.toasts.Clear()
 	case "status:palette":
@@ -440,12 +568,21 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 		m.openHelpModal()
 	case "status:reviews":
 		return m.focusOrSplitKind("diff")
+	case "status:inbox":
+		return m.focusOrSplitKind("inbox")
 	case "status:approvals":
-		m.openAgentsDropdown(true, ax, ay)
+		m.openAgentsDropdown(true, ax, ay, true)
 	case "status:running":
-		m.openAgentsDropdown(false, ax, ay)
+		m.openAgentsDropdown(false, ax, ay, true)
 	case "status:branch":
 		return m.openBranchDropdown(ax, ay)
+	case "topbar:perms":
+		if perms, _, _, _ := m.globalLiveCounts(); perms == 1 {
+			return m.jumpToPendingPermission()
+		}
+		m.openAgentsDropdown(true, ax, ay+1, false)
+	case "topbar:done":
+		return m.openDoneDropdown(ax, ay+1, false)
 	case "topbar:workspace":
 		m.openWorkspaceDropdown(ax, ay+1)
 	case "topbar:theme":
@@ -468,6 +605,8 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		return m.syncPaneGeometries(false)
 	case id == "topbar:workspace":
 		m.openWorkspaceDropdown(ax, ay+1)
+	case id == "topbar:projects":
+		return m.openProjectsModal()
 	case id == "topbar:theme":
 		m.openThemeDropdown(ax, ay+1)
 	case id == "topbar:tab:new":
@@ -488,8 +627,17 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.sidebarMode = sidebarModeAgents
 		m.sidebarIdx = 0
 		m.sidebarScroll = 0
+	case id == "sidebar:mode:groups":
+		m.sidebarMode = sidebarModeGroups
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+		return m.loadSidebarGroupsCmd()
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
-		m.openPrompt(promptNewWorkspace)
+		if m.sidebarMode == sidebarModeGroups {
+			m.openCreateGroupForm()
+			return nil
+		}
+		m.openNewWorkspaceForm(false)
 	case strings.HasPrefix(id, "sidebar:toggle:"):
 		m.toggleWorkspaceExpanded(target.Index)
 	case strings.HasPrefix(id, "pane:split_v:"):
@@ -503,13 +651,14 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		return m.toggleZoomPane(uid)
 	case strings.HasPrefix(id, "pane:close:"):
 		uid := strings.TrimPrefix(id, "pane:close:")
-		return store.ClosePaneCmd(m.opts.Client, uid)
+		return m.requestClosePane(uid)
 	case strings.HasPrefix(id, "pane:header:"):
 		uid := strings.TrimPrefix(id, "pane:header:")
 		m.sidebarFocused = false
 		if m.isDoubleClick(id) {
 			return m.toggleZoomPane(uid)
 		}
+		m.startPaneDrag(uid, m.hoverX, m.hoverY)
 		return m.focusPaneByUID(uid)
 	}
 	return nil
@@ -554,63 +703,4 @@ func (m *WorkbenchModel) paneUIDAtPoint(x, y int) string {
 		}
 	}
 	return ""
-}
-
-func (m *WorkbenchModel) emitSplitRatioIfChanged(div *kit.SplitDivider, forceFinal bool) runtime.Cmd {
-	if div == nil || div.Node == nil {
-		return nil
-	}
-	ratio := layout.ClampRatio(div.Node.Ratio)
-	if !forceFinal && div.ID == m.lastSentSplitDivID && math.Abs(ratio-m.lastSentSplitRatio) < 1e-4 {
-		return nil
-	}
-	if forceFinal && div.ID == m.lastSentSplitDivID && math.Abs(ratio-m.lastSentSplitRatio) < 1e-6 {
-		return nil
-	}
-	req, ok := buildSetSplitRatioReq(m.store.ActiveWorkspace(), m.store.ActiveTab(), div)
-	if !ok {
-		return nil
-	}
-	m.lastSentSplitDivID = div.ID
-	m.lastSentSplitRatio = ratio
-	if m.opts.Client.Surface == nil {
-		return nil
-	}
-	return store.SetSplitRatioCmd(m.opts.Client, req)
-}
-
-func buildSetSplitRatioReq(ws *appport.WorkspaceInfo, tab *appport.TabInfo, div *kit.SplitDivider) (appport.SetSplitRatioRequest, bool) {
-	if div == nil || div.Node == nil {
-		return appport.SetSplitRatioRequest{}, false
-	}
-	leftIDs := div.Node.Left.LeafIDs()
-	rightIDs := div.Node.Right.LeafIDs()
-	if len(leftIDs) == 0 || len(rightIDs) == 0 {
-		return appport.SetSplitRatioRequest{}, false
-	}
-	axis := "horizontal"
-	if div.Axis == layout.SplitVertical {
-		axis = "vertical"
-	}
-	req := appport.SetSplitRatioRequest{
-		Axis:        axis,
-		Ratio:       layout.ClampRatio(div.Node.Ratio),
-		LeftPaneID:  leftIDs[0],
-		RightPaneID: rightIDs[0],
-	}
-	if ws != nil {
-		if ws.Ref != "" {
-			req.Workspace = ws.Ref
-		} else if ws.ID > 0 {
-			req.Workspace = fmt.Sprintf("w%d", ws.ID)
-		}
-	}
-	if tab != nil {
-		if tab.Ref != "" {
-			req.Tab = tab.Ref
-		} else if tab.Index > 0 {
-			req.Tab = fmt.Sprintf("t%d", tab.Index)
-		}
-	}
-	return req, true
 }

@@ -276,31 +276,47 @@ func diffAgentSnapshots(
 	// Lightweight turn/token/model/state metadata diff.
 	if agentMetaChanged(prev, cur) {
 		eff := cur.ReasoningEffort
+		ver := cur.Verification
+		dr := cur.Draft
+		ts := cur.TurnStartedAt
+		meta := &appport.AgentMetaDelta{
+			State:                 cur.State,
+			TurnActive:            cur.TurnActive,
+			LastError:             cur.LastError,
+			IsNative:              cur.IsNative,
+			ProviderID:            cur.ProviderID,
+			Model:                 cur.Model,
+			Mode:                  cur.Mode,
+			ReasoningEffort:       &eff,
+			InputTokens:           cur.InputTokens,
+			OutputTokens:          cur.OutputTokens,
+			LastPromptTokens:      cur.LastPromptTokens,
+			ContextWindow:         cur.ContextWindow,
+			FallbackWindow:        cur.FallbackWindow,
+			PromptEstimated:       cur.PromptEstimated,
+			LastCacheRead:         cur.LastCacheRead,
+			HasPricing:            cur.HasPricing,
+			CostUSD:               sanitizeFiniteFloat(cur.CostUSD),
+			OutputTokensPerSecond: sanitizeFiniteFloat(cur.OutputTokensPerSecond),
+			SpeedEstimated:        cur.SpeedEstimated,
+			TurnStartedAt:         &ts,
+			ThinkingDisplay:       cur.ThinkingDisplay,
+			Verification:          &ver,
+			Draft:                 &dr,
+			Queued:                append([]string(nil), cur.Queued...),
+			HasQueued:             true,
+			Plan:                  append([]appport.PlanEntryInfo(nil), cur.Plan...),
+			HasPlan:               true,
+			Goal:                  cloneGoalMode(cur.Goal),
+			HasGoal:               true,
+			Loop:                  cloneLoopMode(cur.Loop),
+			HasLoop:               true,
+		}
 		out = append(out, appport.AgentStreamEvent{
 			PaneUID:  paneUID,
 			Revision: rev,
 			Kind:     "meta",
-			Meta: &appport.AgentMetaDelta{
-				State:                 cur.State,
-				TurnActive:            cur.TurnActive,
-				LastError:             cur.LastError,
-				IsNative:              cur.IsNative,
-				ProviderID:            cur.ProviderID,
-				Model:                 cur.Model,
-				Mode:                  cur.Mode,
-				ReasoningEffort:       &eff,
-				InputTokens:           cur.InputTokens,
-				OutputTokens:          cur.OutputTokens,
-				LastPromptTokens:      cur.LastPromptTokens,
-				ContextWindow:         cur.ContextWindow,
-				FallbackWindow:        cur.FallbackWindow,
-				PromptEstimated:       cur.PromptEstimated,
-				LastCacheRead:         cur.LastCacheRead,
-				HasPricing:            cur.HasPricing,
-				CostUSD:               sanitizeFiniteFloat(cur.CostUSD),
-				OutputTokensPerSecond: sanitizeFiniteFloat(cur.OutputTokensPerSecond),
-				SpeedEstimated:        cur.SpeedEstimated,
-			},
+			Meta:     meta,
 		})
 	}
 
@@ -314,8 +330,12 @@ func transcriptItemsEqual(a, b appport.TranscriptItem) bool {
 		a.Title == b.Title &&
 		a.ToolName == b.ToolName &&
 		a.ToolStatus == b.ToolStatus &&
+		a.Args == b.Args &&
 		a.Summary == b.Summary &&
 		a.Detail == b.Detail &&
+		a.IsDiff == b.IsDiff &&
+		a.DurationMs == b.DurationMs &&
+		a.Collapsed == b.Collapsed &&
 		a.Finished == b.Finished &&
 		a.CreatedAt.Equal(b.CreatedAt)
 }
@@ -326,8 +346,12 @@ func transcriptItemNonTextEqual(a, b appport.TranscriptItem) bool {
 		a.Title == b.Title &&
 		a.ToolName == b.ToolName &&
 		a.ToolStatus == b.ToolStatus &&
+		a.Args == b.Args &&
 		a.Summary == b.Summary &&
-		a.Detail == b.Detail
+		a.Detail == b.Detail &&
+		a.IsDiff == b.IsDiff &&
+		a.DurationMs == b.DurationMs &&
+		a.Collapsed == b.Collapsed
 }
 
 func permissionsEqual(a, b []appport.PermissionItem) bool {
@@ -344,8 +368,10 @@ func permissionsEqual(a, b []appport.PermissionItem) bool {
 			pa.ToolName != pb.ToolName ||
 			pa.Title != pb.Title ||
 			pa.Detail != pb.Detail ||
+			pa.FullDetail != pb.FullDetail ||
 			pa.Risk != pb.Risk ||
 			pa.CanAlways != pb.CanAlways ||
+			!pa.CreatedAt.Equal(pb.CreatedAt) ||
 			len(pa.Options) != len(pb.Options) {
 			return false
 		}
@@ -375,9 +401,77 @@ func agentMetaChanged(a, b appport.AgentTranscriptSnapshot) bool {
 		a.PromptEstimated != b.PromptEstimated ||
 		a.LastCacheRead != b.LastCacheRead ||
 		a.HasPricing != b.HasPricing ||
-		a.CostUSD != b.CostUSD ||
-		a.OutputTokensPerSecond != b.OutputTokensPerSecond ||
-		a.SpeedEstimated != b.SpeedEstimated
+		sanitizeFiniteFloat(a.CostUSD) != sanitizeFiniteFloat(b.CostUSD) ||
+		sanitizeFiniteFloat(a.OutputTokensPerSecond) != sanitizeFiniteFloat(b.OutputTokensPerSecond) ||
+		a.SpeedEstimated != b.SpeedEstimated ||
+		!a.TurnStartedAt.Equal(b.TurnStartedAt) ||
+		a.ThinkingDisplay != b.ThinkingDisplay ||
+		a.Verification != b.Verification ||
+		a.Draft != b.Draft ||
+		!stringSlicesEqual(a.Queued, b.Queued) ||
+		!planEntriesEqual(a.Plan, b.Plan) ||
+		!goalModeEqual(a.Goal, b.Goal) ||
+		!loopModeEqual(a.Loop, b.Loop)
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func planEntriesEqual(a, b []appport.PlanEntryInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func goalModeEqual(a, b *appport.GoalModeInfo) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func loopModeEqual(a, b *appport.LoopModeInfo) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func cloneGoalMode(g *appport.GoalModeInfo) *appport.GoalModeInfo {
+	if g == nil {
+		return nil
+	}
+	cp := *g
+	return &cp
+}
+
+func cloneLoopMode(l *appport.LoopModeInfo) *appport.LoopModeInfo {
+	if l == nil {
+		return nil
+	}
+	cp := *l
+	return &cp
 }
 
 func clonePermissionItems(in []appport.PermissionItem) []appport.PermissionItem {
@@ -400,5 +494,13 @@ func cloneAgentTranscriptSnapshot(s appport.AgentTranscriptSnapshot) appport.Age
 	if len(s.Permissions) > 0 {
 		cp.Permissions = clonePermissionItems(s.Permissions)
 	}
+	if len(s.Queued) > 0 {
+		cp.Queued = append([]string(nil), s.Queued...)
+	}
+	if len(s.Plan) > 0 {
+		cp.Plan = append([]appport.PlanEntryInfo(nil), s.Plan...)
+	}
+	cp.Goal = cloneGoalMode(s.Goal)
+	cp.Loop = cloneLoopMode(s.Loop)
 	return cp
 }

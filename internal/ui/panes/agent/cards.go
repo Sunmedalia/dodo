@@ -23,18 +23,19 @@ type styledSpan struct {
 }
 
 type transcriptRow struct {
-	itemIdx    int
-	itemID     string
-	prefix     string
-	prefixW    int
-	prefixSt   tcell.Style
-	fill       bool
-	fillSt     tcell.Style
-	mdLine     *md.RenderedLine
-	runs       []styledSpan
-	plainText  string
-	toggleCard bool
-	openPath   string
+	itemIdx       int
+	itemID        string
+	prefix        string
+	prefixW       int
+	prefixSt      tcell.Style
+	fill          bool
+	fillSt        tcell.Style
+	mdLine        *md.RenderedLine
+	runs          []styledSpan
+	plainText     string
+	toggleCard    bool
+	openPath      string
+	codeBlockText string
 }
 
 type cardLayout struct {
@@ -50,6 +51,9 @@ type cardLayout struct {
 }
 
 func (c cardLayout) height() int {
+	if c.valid && c.totalHeight == 0 {
+		return 0
+	}
 	if c.totalHeight < 1 {
 		return 1
 	}
@@ -179,20 +183,27 @@ func (m *Model) buildAssistantCard(idx int, key string, item appport.TranscriptI
 		}
 	} else {
 		opts := md.RenderOpts{
-			AgentOutput: true,
-			Streaming:   !item.Finished,
+			AgentOutput:      true,
+			Streaming:        !item.Finished,
+			ShowCodeLineNums: true,
 		}
+		codeBlocks := extractMarkdownCodeBlocks(item.Text)
 		mdLines := m.mdCache.RenderLines(key, item.Text, contentW, th, opts)
 		for i := range mdLines {
 			ln := mdLines[i]
+			codeText := ""
+			if ln.CodeBlockNum > 0 && ln.CodeBlockNum <= len(codeBlocks) {
+				codeText = codeBlocks[ln.CodeBlockNum-1]
+			}
 			rows = append(rows, transcriptRow{
-				itemIdx:   idx,
-				itemID:    key,
-				prefix:    "  ",
-				prefixW:   2,
-				prefixSt:  baseSt,
-				mdLine:    &ln,
-				plainText: ln.Text,
+				itemIdx:       idx,
+				itemID:        key,
+				prefix:        "  ",
+				prefixW:       2,
+				prefixSt:      baseSt,
+				mdLine:        &ln,
+				plainText:     ln.Text,
+				codeBlockText: codeText,
 			})
 		}
 	}
@@ -208,7 +219,13 @@ func (m *Model) buildAssistantCard(idx int, key string, item appport.TranscriptI
 }
 
 func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
-	expanded := m.expandedItems[key]
+	if m.depth.thinkingDisplay == "hidden" && !m.expandedItems[key] {
+		return cardLayout{valid: true, width: width, themeName: th.Name, totalHeight: 0}
+	}
+	expanded, hasManual := m.expandedItems[key]
+	if !hasManual && m.depth.thinkingDisplay == "expanded" {
+		expanded = true
+	}
 	railSt := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
 	hdrSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Bold(true)
 	bodySt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Italic(true)
@@ -221,6 +238,9 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 	meta := fmt.Sprintf("(%d lines)", lineCount)
 	if lineCount == 1 {
 		meta = "(1 line)"
+	}
+	if dur := formatDurationMs(item.DurationMs); dur != "" {
+		meta += " · " + dur
 	}
 	if !item.Finished && m.turnActive {
 		meta = m.spinnerGlyph() + " reasoning…"
@@ -279,6 +299,35 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 }
 
 func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
+	if gStart, gEnd, grouped := m.exploratoryGroupRunAt(idx); grouped {
+		gKey := itemKey(gStart, m.items[gStart])
+		if !m.expandedItems[gKey] {
+			if idx > gStart {
+				return cardLayout{valid: true, width: width, themeName: th.Name, totalHeight: 0}
+			}
+			count := gEnd - gStart + 1
+			var totalMs int64
+			for i := gStart; i <= gEnd; i++ {
+				totalMs += m.items[i].DurationMs
+			}
+			lbl := fmt.Sprintf("▸ Explored %d files/searches", count)
+			if dur := formatDurationMs(totalMs); dur != "" {
+				lbl += " · " + dur
+			}
+			row := transcriptRow{
+				itemIdx:    gStart,
+				itemID:     gKey,
+				prefix:     "▎ ",
+				prefixW:    2,
+				prefixSt:   tcell.StyleDefault.Foreground(th.Success).Background(th.Surface0),
+				runs:       []styledSpan{{text: lbl, style: th.MutedStyle()}},
+				plainText:  lbl,
+				toggleCard: true,
+			}
+			return cardLayout{valid: true, width: width, themeName: th.Name, rows: []transcriptRow{row}, totalHeight: 1}
+		}
+	}
+
 	expanded := m.expandedItems[key]
 	running := isToolRunning(item)
 	failed := isToolFailed(item)
@@ -342,6 +391,10 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 	if summary != "" {
 		hdrRuns = append(hdrRuns, styledSpan{text: "  " + summary, style: sumSt})
 		hdrPlain += "  " + summary
+	}
+	if dur := m.itemElapsedLabel(item); dur != "" {
+		hdrRuns = append(hdrRuns, styledSpan{text: "  " + dur, style: tagSt})
+		hdrPlain += "  " + dur
 	}
 	if chevron != "" {
 		hint := "  " + chevron
@@ -559,6 +612,57 @@ func extractToolFilePath(summary, detail string) string {
 		}
 	}
 	return ""
+}
+
+// extractMarkdownCodeBlocks extracts fenced code block bodies in document order
+// matching internal/tui/md's 1-based CodeBlockNum sequence.
+func extractMarkdownCodeBlocks(src string) []string {
+	if !strings.Contains(src, "```") && !strings.Contains(src, "~~~") {
+		return nil
+	}
+	norm := strings.ReplaceAll(src, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	var blocks []string
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	var cur []string
+	for _, raw := range lines {
+		trimmed := strings.TrimLeft(raw, " \t")
+		if !inFence {
+			if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+				ch := trimmed[0]
+				cnt := 0
+				for cnt < len(trimmed) && trimmed[cnt] == ch {
+					cnt++
+				}
+				if cnt >= 3 {
+					inFence = true
+					fenceChar = ch
+					fenceLen = cnt
+					cur = cur[:0]
+					continue
+				}
+			}
+			continue
+		}
+		if len(trimmed) >= fenceLen && trimmed[0] == fenceChar {
+			cnt := 0
+			for cnt < len(trimmed) && trimmed[cnt] == fenceChar {
+				cnt++
+			}
+			if cnt >= fenceLen && strings.TrimSpace(trimmed[cnt:]) == "" {
+				blocks = append(blocks, strings.Join(cur, "\n"))
+				inFence = false
+				continue
+			}
+		}
+		cur = append(cur, raw)
+	}
+	if inFence {
+		blocks = append(blocks, strings.Join(cur, "\n"))
+	}
+	return blocks
 }
 
 func countNonEmptyLines(text string) int {

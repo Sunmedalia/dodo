@@ -2,33 +2,48 @@ package muxrpc
 
 import (
 	"context"
+	"math"
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
 )
 
+func sanitizeFinite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
 // AgentOpRequest describes a transport-free agent control command.
 type AgentOpRequest struct {
-	Target     string
-	Op         string
-	Value      string
-	ProviderID string
-	FollowUp   bool
+	Target        string
+	Op            string
+	Value         string
+	ProviderID    string
+	FollowUp      bool
+	RestoreFiles  *bool
+	RunMode       *appport.AgentRunModeRequest
+	AllWorkspaces bool
+	Limit         int
 }
 
 // AgentOpResult summarizes the outcome of a transport-free agent control command.
 type AgentOpResult struct {
-	OK           bool
-	WorkspaceID  int
-	PaneID       int
-	Op           string
-	Message      string
-	Mode         string
-	Model        string
-	AgentID      string
-	Capabilities *appport.AgentCapabilities
-	Sessions     []appport.AgentSessionSummary
-	RewindPoints []appport.RewindPointInfo
+	OK            bool
+	WorkspaceID   int
+	PaneID        int
+	Op            string
+	Message       string
+	Mode          string
+	Model         string
+	AgentID       string
+	Capabilities  *appport.AgentCapabilities
+	Sessions      []appport.AgentSessionSummary
+	RewindPoints  []appport.RewindPointInfo
+	SearchHits    []appport.AgentSessionSearchHit
+	SlashCommands []appport.SlashCommandInfo
+	MCPServers    []appport.MCPServerStatusInfo
 }
 
 // AgentBackend exposes transport-free agent permission, control, and snapshot operations.
@@ -70,9 +85,11 @@ func permissionItemToDTO(p appport.PermissionItem) daemon.MuxPermissionInfo {
 		ToolName:    p.ToolName,
 		Title:       p.Title,
 		Detail:      p.Detail,
+		FullDetail:  p.FullDetail,
 		Risk:        p.Risk,
 		CanAlways:   p.CanAlways,
 		Options:     opts,
+		CreatedAt:   p.CreatedAt,
 	}
 }
 
@@ -128,24 +145,31 @@ func (h *AgentHandler) Agent(ctx context.Context, req daemon.MuxAgentRequest) (d
 		return daemon.MuxAgentResponse{}, InvalidControl("agent service unavailable")
 	}
 	res, err := h.backend.ExecuteAgentOp(ctx, AgentOpRequest{
-		Target:     req.Target,
-		Op:         req.Op,
-		Value:      req.Value,
-		ProviderID: req.ProviderID,
-		FollowUp:   req.FollowUp,
+		Target:        req.Target,
+		Op:            req.Op,
+		Value:         req.Value,
+		ProviderID:    req.ProviderID,
+		FollowUp:      req.FollowUp,
+		RestoreFiles:  req.RestoreFiles,
+		RunMode:       req.RunMode,
+		AllWorkspaces: req.AllWorkspaces,
+		Limit:         req.Limit,
 	})
 	if err != nil {
 		return daemon.MuxAgentResponse{}, MapDomainError(err)
 	}
 	resp := daemon.MuxAgentResponse{
-		OK:          res.OK,
-		WorkspaceID: res.WorkspaceID,
-		PaneID:      res.PaneID,
-		Op:          res.Op,
-		Message:     res.Message,
-		Mode:        res.Mode,
-		Model:       res.Model,
-		AgentID:     res.AgentID,
+		OK:            res.OK,
+		WorkspaceID:   res.WorkspaceID,
+		PaneID:        res.PaneID,
+		Op:            res.Op,
+		Message:       res.Message,
+		Mode:          res.Mode,
+		Model:         res.Model,
+		AgentID:       res.AgentID,
+		SearchHits:    res.SearchHits,
+		SlashCommands: res.SlashCommands,
+		MCPServers:    res.MCPServers,
 	}
 	if res.Capabilities != nil {
 		c := res.Capabilities
@@ -212,8 +236,12 @@ func (h *AgentHandler) AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon
 			Title:      it.Title,
 			ToolName:   it.ToolName,
 			ToolStatus: it.ToolStatus,
+			Args:       it.Args,
 			Summary:    it.Summary,
 			Detail:     it.Detail,
+			IsDiff:     it.IsDiff,
+			DurationMs: it.DurationMs,
+			Collapsed:  it.Collapsed,
 			Finished:   it.Finished,
 			CreatedAt:  it.CreatedAt,
 		})
@@ -223,25 +251,43 @@ func (h *AgentHandler) AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon
 		perms = append(perms, permissionItemToDTO(perm))
 	}
 	return daemon.MuxAgentSnapshotResponse{
-		DaemonID:     snap.DaemonID,
-		WorkspaceID:  snap.WorkspaceID,
-		PaneID:       snap.PaneID,
-		PaneUID:      snap.PaneUID,
-		SessionID:    snap.SessionID,
-		InstanceID:   snap.InstanceID,
-		AgentID:      snap.AgentID,
-		ProviderID:   snap.ProviderID,
-		Model:        snap.Model,
-		Mode:         snap.Mode,
-		State:        snap.State,
-		TurnActive:   snap.TurnActive,
-		LastError:    snap.LastError,
-		InputTokens:  snap.InputTokens,
-		OutputTokens: snap.OutputTokens,
-		CostUSD:      snap.CostUSD,
-		Revision:     snap.Revision,
-		Items:        items,
-		Permissions:  perms,
+		DaemonID:              snap.DaemonID,
+		WorkspaceID:           snap.WorkspaceID,
+		PaneID:                snap.PaneID,
+		PaneUID:               snap.PaneUID,
+		SessionID:             snap.SessionID,
+		InstanceID:            snap.InstanceID,
+		AgentID:               snap.AgentID,
+		IsNative:              snap.IsNative,
+		ProviderID:            snap.ProviderID,
+		Model:                 snap.Model,
+		Mode:                  snap.Mode,
+		ReasoningEffort:       snap.ReasoningEffort,
+		State:                 snap.State,
+		TurnActive:            snap.TurnActive,
+		LastError:             snap.LastError,
+		InputTokens:           snap.InputTokens,
+		OutputTokens:          snap.OutputTokens,
+		LastPromptTokens:      snap.LastPromptTokens,
+		ContextWindow:         snap.ContextWindow,
+		FallbackWindow:        snap.FallbackWindow,
+		PromptEstimated:       snap.PromptEstimated,
+		LastCacheRead:         snap.LastCacheRead,
+		HasPricing:            snap.HasPricing,
+		CostUSD:               sanitizeFinite(snap.CostUSD),
+		OutputTokensPerSecond: sanitizeFinite(snap.OutputTokensPerSecond),
+		SpeedEstimated:        snap.SpeedEstimated,
+		Revision:              snap.Revision,
+		TurnStartedAt:         snap.TurnStartedAt,
+		ThinkingDisplay:       snap.ThinkingDisplay,
+		Verification:          snap.Verification,
+		Draft:                 snap.Draft,
+		Queued:                snap.Queued,
+		Plan:                  snap.Plan,
+		Goal:                  snap.Goal,
+		Loop:                  snap.Loop,
+		Items:                 items,
+		Permissions:           perms,
 	}, nil
 }
 

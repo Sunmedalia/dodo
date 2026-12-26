@@ -165,7 +165,7 @@ func (f *fakeBackend) client() appport.WorkbenchClient {
 		Scripts:        fakeScriptsPort{},
 		Files:          fakeFilesPort{},
 		Git:            fakeGitPort{},
-		Config:         fakeConfigPort{},
+		Config:         &fakeConfigPort{},
 		TerminalStream: f,
 		AgentStream:    f,
 		Surface:        f,
@@ -432,6 +432,11 @@ func (fakeReviewPort) ListReviewFiles(context.Context, int) (appport.ReviewSnaps
 }
 
 type fakeTaskPort struct{ appport.TaskPort }
+
+func (fakeTaskPort) ListRuns(context.Context) ([]appport.RunSummary, error) {
+	return nil, nil
+}
+
 type fakeTerminalPort struct{ appport.TerminalIOPort }
 
 func (fakeTerminalPort) ResizeTerminal(context.Context, string, int, int) error { return nil }
@@ -442,9 +447,24 @@ func (fakeTerminalPort) SendTerminalKeys(context.Context, appport.TerminalSendRe
 type fakeDiagnosticsPort struct{ appport.DiagnosticsPort }
 type fakeRestorePort struct{ appport.SessionRestorePort }
 type fakeInboxPort struct{ appport.InboxPort }
+
+func (fakeInboxPort) ListInbox(context.Context, appport.InboxListRequest) (appport.InboxListResult, error) {
+	return appport.InboxListResult{}, nil
+}
+
 type fakeGroupPort struct{ appport.GroupPort }
+
+func (fakeGroupPort) ListGroups(context.Context, bool) (appport.GroupListResult, error) {
+	return appport.GroupListResult{}, nil
+}
+
 type fakeGroupMemberPort struct{ appport.GroupMemberPort }
 type fakeScriptsPort struct{ appport.ScriptsPort }
+
+func (fakeScriptsPort) ListPorts(context.Context, string) (appport.PortsListResult, error) {
+	return appport.PortsListResult{}, nil
+}
+
 type fakeFilesPort struct{ appport.FilesPort }
 
 func (fakeFilesPort) ListFilesTree(context.Context, appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
@@ -468,8 +488,46 @@ func (fakeGitPort) GitBranches(context.Context, appport.GitTargetRequest) (apppo
 func (fakeGitPort) GitBranchAction(context.Context, appport.GitBranchActionRequest) (appport.GitActionResult, error) {
 	return appport.GitActionResult{OK: true}, nil
 }
+func (fakeGitPort) GitStatus(context.Context, appport.GitTargetRequest) (appport.GitStatusResult, error) {
+	return appport.GitStatusResult{WorkspaceID: 1, Branch: "feat/u2"}, nil
+}
+func (fakeGitPort) ListWorktrees(context.Context, appport.GitTargetRequest) (appport.WorktreeListResult, error) {
+	return appport.WorktreeListResult{
+		Worktrees: []appport.WorktreeInfo{
+			{Path: "/repo/main", Branch: "main", IsMain: true, WorkspaceID: 1},
+		},
+	}, nil
+}
+func (fakeGitPort) GitDiff(context.Context, appport.GitDiffRequest) (appport.GitDiffResult, error) {
+	return appport.GitDiffResult{}, nil
+}
+func (fakeGitPort) GitLog(context.Context, appport.GitLogRequest) (appport.GitLogResult, error) {
+	return appport.GitLogResult{}, nil
+}
+func (fakeGitPort) GitStage(context.Context, appport.GitStageRequest) (appport.GitActionResult, error) {
+	return appport.GitActionResult{OK: true}, nil
+}
+func (fakeGitPort) GitCommit(context.Context, appport.GitCommitRequest) (appport.GitActionResult, error) {
+	return appport.GitActionResult{OK: true}, nil
+}
 
-type fakeConfigPort struct{ appport.ConfigPort }
+type fakeConfigPort struct {
+	mu      sync.Mutex
+	updates []appport.ConfigUpdateRequest
+}
+
+func (f *fakeConfigPort) GetConfig(context.Context) (appport.ConfigSnapshot, error) {
+	return appport.ConfigSnapshot{}, nil
+}
+func (f *fakeConfigPort) UpdateConfig(_ context.Context, req appport.ConfigUpdateRequest) (appport.ConfigSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates = append(f.updates, req)
+	return appport.ConfigSnapshot{}, nil
+}
+func (f *fakeConfigPort) ReloadConfig(context.Context) (appport.ConfigSnapshot, error) {
+	return appport.ConfigSnapshot{}, nil
+}
 
 // --- Recording Fake Pane ---
 
@@ -810,10 +868,13 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 	h.Draw()
 
 	view := h.ViewText()
-	for _, want := range []string{"DODO", "main-app", "feat/u2", "connected", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
+	for _, want := range []string{"DODO", "main-app", "feat/u2", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected workbench view to contain %q", want)
 		}
+	}
+	if strings.Contains(h.RowText(0), "connected") {
+		t.Fatalf("healthy TopBar should omit noisy 'connected' text, got %q", h.RowText(0))
 	}
 
 	// 1. Click inside pn_term -> focuses pn_term and forwards MouseMsg.
@@ -881,6 +942,7 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 		t.Fatal("expected second TopBar HitTab target")
 	}
 	h.SendMouse(tab2Hit.Rect.X+1, tab2Hit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(tab2Hit.Rect.X+1, tab2Hit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
 	h.DrainCmds(ctx)
 	if m.Store().FocusedTabID != 11 || len(fb.switchTabs) == 0 {
 		t.Fatalf("clicking TopBar tab 2 failed: focusedTab=%d calls=%+v", m.Store().FocusedTabID, fb.switchTabs)

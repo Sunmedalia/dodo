@@ -159,6 +159,57 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 			t.Fatalf("runWithDaemonV2With = (%d, %v, attempts=%d)", code, err, attempts)
 		}
 	})
+
+	t.Run("daemon_v2_hot_switches_projects_and_passes_ascii_mode", func(t *testing.T) {
+		cfgDir := t.TempDir()
+		cfgPath := filepath.Join(cfgDir, "config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"activityIcons": "ascii"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projA := filepath.Join(cfgDir, "proj-a")
+		projB := filepath.Join(cfgDir, "proj-b")
+		var gotASCII bool
+		var visitedRoots []string
+		code, err := runWithDaemonV2With(
+			cfgPath,
+			projA,
+			false,
+			"",
+			cli.BuildInfo{Version: version, BuildID: buildID},
+			func(_ string, targetDir string, _ cli.ProjectSocketOptions) (string, bool, string, error) {
+				visitedRoots = append(visitedRoots, targetDir)
+				return filepath.Join(cfgDir, filepath.Base(targetDir)+".sock"), true, "", nil
+			},
+			func(sock, cPath, root string) (int, error) {
+				return runV2ClientWith(v2ClientRequest{
+					SocketPath: sock,
+					ConfigPath: cPath,
+					Root:       root,
+					Stderr:     &bytes.Buffer{},
+				}, v2ClientDeps{
+					openTTY:   func() (tcell.Tty, error) { return stubDevTTY{}, nil },
+					newScreen: func(tcell.Tty) (tcell.Screen, *tty.ColorTty, error) { s, ct := newMockScr(t); return s, ct, nil },
+					newClient: func(string, client.Options) appport.WorkbenchClient { return appport.WorkbenchClient{} },
+					runV2: func(_ context.Context, _ tcell.Screen, opts uiapp.Options) (string, error) {
+						gotASCII = opts.ASCII
+						if root == projA {
+							return "switch:" + projB, nil
+						}
+						return "detach", nil
+					},
+				})
+			},
+		)
+		if code != 0 || err != nil {
+			t.Fatalf("hot switch failed: (%d, %v)", code, err)
+		}
+		if !gotASCII {
+			t.Fatal("expected ASCII=true from activityIcons='ascii'")
+		}
+		if len(visitedRoots) != 2 || visitedRoots[0] != projA || visitedRoots[1] != projB {
+			t.Fatalf("expected project hot-switch [%s -> %s], got %v", projA, projB, visitedRoots)
+		}
+	})
 }
 
 func TestV2RealLocalAppClientEndToEndWithDefaultPaneFactory(t *testing.T) {

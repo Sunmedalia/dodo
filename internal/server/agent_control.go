@@ -196,25 +196,32 @@ func (d *ControlDispatcher) ExecuteAgentOp(ctx context.Context, req muxrpc.Agent
 	}
 
 	res, err := agentctrl.ExecuteOp(ctx, ioPane.Agent, wsID, paneID, agentctrl.OpRequest{
-		Op:         op,
-		Value:      req.Value,
-		ProviderID: req.ProviderID,
-		FollowUp:   req.FollowUp,
+		Op:            op,
+		Value:         req.Value,
+		ProviderID:    req.ProviderID,
+		FollowUp:      req.FollowUp,
+		RestoreFiles:  req.RestoreFiles,
+		RunMode:       req.RunMode,
+		AllWorkspaces: req.AllWorkspaces,
+		Limit:         req.Limit,
 	})
 	if err != nil {
 		return muxrpc.AgentOpResult{}, err
 	}
 	return muxrpc.AgentOpResult{
-		OK:           res.OK,
-		WorkspaceID:  res.WorkspaceID,
-		PaneID:       res.PaneID,
-		Op:           res.Op,
-		Message:      res.Message,
-		Mode:         res.Mode,
-		Model:        res.Model,
-		AgentID:      res.AgentID,
-		Capabilities: res.Capabilities,
-		Sessions:     res.Sessions,
-		RewindPoints: res.RewindPoints,
+		OK:            res.OK,
+		WorkspaceID:   res.WorkspaceID,
+		PaneID:        res.PaneID,
+		Op:            res.Op,
+		Message:       res.Message,
+		Mode:          res.Mode,
+		Model:         res.Model,
+		AgentID:       res.AgentID,
+		Capabilities:  res.Capabilities,
+		Sessions:      res.Sessions,
+		RewindPoints:  res.RewindPoints,
+		SearchHits:    res.SearchHits,
+		SlashCommands: res.SlashCommands,
+		MCPServers:    res.MCPServers,
 	}, nil
 }

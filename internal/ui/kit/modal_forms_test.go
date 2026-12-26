@@ -1,0 +1,161 @@
+package kit
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"dodo/internal/core/layout"
+	"dodo/internal/ui/render"
+	"dodo/internal/ui/theme"
+	"github.com/gdamore/tcell/v3"
+)
+
+func TestConfirmModalKeysAndClicks(t *testing.T) {
+	cm := NewConfirmModal("confirm:test", "Close Pane?", "This pane is running a command.",
+		ConfirmOption{ID: "close", Key: "c", Label: "Close", Tone: ToneError, Primary: true},
+		ConfirmOption{ID: "hide", Key: "h", Label: "Hide & Keep Running", Tone: ToneNeutral},
+		ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: ToneNeutral},
+	)
+	cm.Details = []string{"Pane: zsh", "Status: busy"}
+
+	surf := render.NewBufferSurface(80, 24)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	cm.Render(c, hm, theme.DarkTheme())
+
+	view := surf.String()
+	for _, want := range []string{"Close Pane?", "This pane is running a command.", "[c] Close", "[h] Hide & Keep Running"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("ConfirmModal missing %q:\n%s", want, view)
+		}
+	}
+
+	// Direct shortcut key 'h' selects Hide immediately.
+	res := cm.HandleKey(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone))
+	if !res.Handled || res.OptionID != "hide" || res.Canceled {
+		t.Fatalf("HandleKey('h') = %+v, want option=hide", res)
+	}
+
+	// Right arrow + Enter selects second option.
+	cm.Selected = 0
+	cm.HandleKey(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone))
+	res = cm.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if res.OptionID != "hide" {
+		t.Fatalf("Right+Enter = %+v, want hide", res)
+	}
+
+	// Mouse click on Close button triggers close.
+	var closeHit render.HitTarget
+	for _, tgt := range hm.Targets() {
+		if tgt.ID == "confirm:test:opt:close" {
+			closeHit = tgt
+			break
+		}
+	}
+	if closeHit.Rect.W == 0 {
+		t.Fatal("expected confirm:test:opt:close hit target")
+	}
+	res = cm.HandleMouse(tcell.NewEventMouse(closeHit.Rect.X+1, closeHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hm)
+	if res.OptionID != "close" {
+		t.Fatalf("click close = %+v, want close", res)
+	}
+
+	// Esc cancels.
+	res = cm.HandleKey(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	if !res.Canceled {
+		t.Fatalf("Esc = %+v, want canceled", res)
+	}
+}
+
+func TestFormModalValidationToggleSelectAndSubmit(t *testing.T) {
+	fm := NewFormModal("form:test", "New Workspace")
+	fm.Open("New Workspace", "Create", []FormField{
+		{ID: "title", Label: "Title", Kind: FieldText, Placeholder: "feature-x", Required: true},
+		{ID: "mode", Label: "Mode", Kind: FieldSelect, Options: []string{"Shared", "Git Worktree"}},
+		{ID: "amend", Label: "Amend", Kind: FieldToggle, BoolValue: false},
+		{ID: "notes", Label: "Notes", Kind: FieldMultiline, Placeholder: "Optional notes"},
+	}, nil)
+
+	// Submit while required title is empty shows error.
+	res := fm.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if res.Submitted || fm.Error == "" {
+		t.Fatalf("expected validation error on empty required field, res=%+v err=%q", res, fm.Error)
+	}
+
+	// Type title, Tab to Select -> Right -> "Git Worktree", Tab to Toggle -> Space -> true, Ctrl+S submit.
+	for _, r := range "feat-auth" {
+		fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone))
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone))
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	fm.HandlePaste("line 1\nline 2")
+
+	surf := render.NewBufferSurface(80, 28)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	fm.Render(c, hm, theme.DarkTheme())
+	if !strings.Contains(surf.String(), "Git Worktree") || !strings.Contains(surf.String(), "[✓] Amend") {
+		t.Fatalf("unexpected FormModal render:\n%s", surf.String())
+	}
+
+	res = fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlS, "", tcell.ModCtrl))
+	if !res.Submitted || res.Values["title"] != "feat-auth" || res.Values["mode"] != "Git Worktree" || !res.Bools["amend"] || res.Values["notes"] != "line 1\nline 2" {
+		t.Fatalf("unexpected form submission: %+v", res)
+	}
+
+	// Regression: pressing bare Enter inside a required FieldMultiline must submit intact text (not Clear first).
+	fm2 := NewFormModal("form:multi_enter", "Send Message")
+	fm2.Open("Send Message", "Send", []FormField{
+		{ID: "body", Label: "Message", Kind: FieldMultiline, Required: true},
+		{ID: "kind", Label: "Kind", Kind: FieldSelect, Options: []string{"a", "b", "c"}, Value: "b"},
+	}, nil)
+	fm2.HandlePaste("hello world")
+	res2 := fm2.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !res2.Submitted || res2.Values["body"] != "hello world" || res2.Values["kind"] != "b" {
+		t.Fatalf("expected FieldMultiline Enter submit to preserve text and FieldSelect Value, got %+v err=%q", res2, fm2.Error)
+	}
+}
+
+func TestTabBarOverflowWindowKeepsActiveVisible(t *testing.T) {
+	tb := NewTabBar("tabs:test")
+	tb.ShowNewButton = true
+	for i := 0; i < 12; i++ {
+		tb.Items = append(tb.Items, TabItem{
+			ID:       fmt.Sprintf("tab:%d", i),
+			Title:    fmt.Sprintf("%d:WorkspaceTab", i+1),
+			Closable: true,
+		})
+	}
+	tb.ActiveIndex = 9 // 10:WorkspaceTab near end
+
+	surf := render.NewBufferSurface(50, 1)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	tb.Render(c, hm, layout.Rect{X: 0, Y: 0, W: 50, H: 1}, theme.DarkTheme())
+
+	row := surf.String()
+	if !strings.Contains(row, "10:WorkspaceTab") {
+		t.Fatalf("overflow tab bar must keep active tab 10 visible, got %q", row)
+	}
+	if !strings.Contains(row, "▾") {
+		t.Fatalf("overflow tab bar should show ▾ overflow button, got %q", row)
+	}
+	var ovHit render.HitTarget
+	for _, tgt := range hm.Targets() {
+		if tgt.ID == "tabs:test:overflow" {
+			ovHit = tgt
+			break
+		}
+	}
+	if ovHit.Rect.W == 0 {
+		t.Fatal("expected tabs:test:overflow hit target")
+	}
+	click := tb.HandleMouse(tcell.NewEventMouse(ovHit.Rect.X+1, ovHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hm)
+	if !click.Handled || !click.Overflow {
+		t.Fatalf("clicking ▾ = %+v, want Overflow=true", click)
+	}
+}

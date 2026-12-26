@@ -14,9 +14,52 @@ import (
 )
 
 func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	if m.hasGitExtModal() {
+		return m.handleGitExtModalKey(ev, ctx)
+	}
+	if m.gitModal != gitModalNone {
+		return m.handleGitModalKey(ev, ctx)
+	}
 	name := kit.NormalizeKey(ev)
 	if m.searchEditing {
 		return m.handleSearchInputKey(ev, name)
+	}
+
+	if m.gitPort != nil {
+		switch name {
+		case "1":
+			return m.switchWorkbenchTab(tabReview, ctx)
+		case "2":
+			return m.switchWorkbenchTab(tabGitChanges, ctx)
+		case "3":
+			return m.switchWorkbenchTab(tabGitHistory, ctx)
+		case "4":
+			if m.gitAdv() != nil {
+				return m.switchWorkbenchTab(tabGitPRs, ctx)
+			}
+		case "5":
+			if m.gitAdv() != nil {
+				return m.switchWorkbenchTab(tabGitIssues, ctx)
+			}
+		}
+		if m.activeTab == tabGitChanges {
+			if cmd, ok := m.handleGitChangesExtKey(name, ctx); ok {
+				return cmd
+			}
+			return m.handleGitChangesKey(name, ctx)
+		}
+		if m.activeTab == tabGitHistory {
+			if cmd, ok := m.handleGitHistoryExtKey(name, ctx); ok {
+				return cmd
+			}
+			return m.handleGitHistoryKey(name, ctx)
+		}
+		if m.activeTab == tabGitPRs {
+			return m.handleGitPRsKey(name, ctx)
+		}
+		if m.activeTab == tabGitIssues {
+			return m.handleGitIssuesKey(name, ctx)
+		}
 	}
 
 	switch name {
@@ -33,17 +76,57 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		return nil
-	case "s":
+	case "v":
 		m.toggleDiffMode(ctx)
+		return nil
+	case "w":
+		wrapped := m.diffView.ToggleWrap()
+		if ctx.Notify != nil {
+			if wrapped {
+				ctx.Notify("info", "Soft wrap: on")
+			} else {
+				ctx.Notify("info", "Soft wrap: off")
+			}
+		}
+		return nil
+	case "o":
+		if f, ok := m.SelectedFile(); ok && ctx.OpenFile != nil {
+			ctx.OpenFile(displayPath(f), m.diffView.CurrentHunkLine())
+		}
+		return nil
+	case "tab":
+		if m.isQueueVisible(ctx.Width) {
+			if m.focus == focusQueue {
+				m.focus = focusDiff
+			} else {
+				m.focus = focusQueue
+			}
+		}
 		return nil
 	case "b":
 		m.toggleQueue(ctx.Width)
+		if !m.isQueueVisible(ctx.Width) {
+			m.focus = focusDiff
+		}
+		return nil
+	case "enter":
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.focus = focusDiff
+		}
 		return nil
 	case "j":
-		m.selectFileDelta(1)
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.selectFileDelta(1)
+		} else {
+			m.diffView.ScrollBy(1)
+		}
 		return nil
 	case "k":
-		m.selectFileDelta(-1)
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.selectFileDelta(-1)
+		} else {
+			m.diffView.ScrollBy(-1)
+		}
 		return nil
 	case "]":
 		m.diffView.NextHunk()
@@ -89,9 +172,17 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.diffView.ScrollBy(1)
 		return nil
 	case "left", "h":
+		if m.focus == focusDiff && m.diffView.ScrollX == 0 && m.isQueueVisible(ctx.Width) {
+			m.focus = focusQueue
+			return nil
+		}
 		m.diffView.ScrollHorizontal(-4)
 		return nil
 	case "right", "l":
+		if m.isQueueVisible(ctx.Width) && m.focus == focusQueue {
+			m.focus = focusDiff
+			return nil
+		}
 		m.diffView.ScrollHorizontal(4)
 		return nil
 	case "home", "g":
@@ -101,15 +192,32 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.diffView.Bottom()
 		return nil
 	case "a":
-		return m.decideFileCmd("accept", ctx)
-	case "r":
-		return m.decideFileCmd("reject", ctx)
-	case "A", "shift+a":
 		return m.decideHunkCmd("accept_hunk", ctx)
-	case "R", "shift+r":
+	case "r":
 		return m.decideHunkCmd("reject_hunk", ctx)
+	case "A", "shift+a":
+		return m.decideFileCmd("accept", ctx)
+	case "R", "shift+r":
+		return m.decideFileCmd("reject", ctx)
 	case "u":
 		return m.decideHunkCmd("undo_accept", ctx)
+	case "s":
+		if m.gitPort != nil {
+			if f, ok := m.SelectedFile(); ok {
+				rel := displayPath(f)
+				op := "stage"
+				if gs, ok := m.gitFileStatusFor(rel); ok && gs.Staged && !gs.Changed {
+					op = "unstage"
+				}
+				return m.gitStageCmd(m.effectiveWorkspaceID(ctx), op, rel)
+			}
+		}
+		return nil
+	case "c":
+		if m.gitPort != nil {
+			m.openCommitModal()
+		}
+		return nil
 	case "e":
 		return m.expandContextCmd(ctx)
 	case "ctrl+r":
@@ -174,6 +282,12 @@ func (m *Model) handleSearchInputKey(ev *tcell.EventKey, name string) runtime.Cm
 }
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
+	if m.hasGitExtModal() {
+		return m.handleGitExtModalMouse(ev, ctx)
+	}
+	if m.gitModal != gitModalNone {
+		return m.handleGitModalMouse(ev, ctx)
+	}
 	w := ctx.Width
 	if w <= 0 {
 		w = m.lastWidth
@@ -184,9 +298,16 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
 	isWheel := btns&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0
 
+	if m.gitPort != nil {
+		if cmd, handled := m.handleGitTabMouse(ev, primaryPressed, isWheel, ctx); handled {
+			return cmd
+		}
+	}
+
 	if m.isQueueVisible(w) {
 		if isWheel || primaryPressed {
 			if handled, clickedIdx := m.fileList.HandleMouse(ev, m.hits); handled {
+				m.focus = focusQueue
 				if clickedIdx >= 0 && clickedIdx < len(m.files) {
 					m.selectFile(clickedIdx)
 				}
@@ -195,6 +316,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		}
 	}
 	if m.diffView.HandleMouse(ev, m.hits) {
+		m.focus = focusDiff
 		return nil
 	}
 	if !primaryPressed {
@@ -204,6 +326,19 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	target, ok := m.hits.Hit(x, y)
 	if !ok || target.Kind != render.HitButton {
 		return nil
+	}
+	if m.activeTab == tabReview {
+		if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
+			m.focus = focusDiff
+			m.diffView.SelectHunk(ha.HunkIndex)
+			switch ha.Action {
+			case "accept_hunk":
+				return m.decideHunkCmd("accept_hunk", ctx)
+			case "reject_hunk":
+				return m.decideHunkCmd("reject_hunk", ctx)
+			}
+			return nil
+		}
 	}
 	switch target.ID {
 	case m.btnID("mode"):

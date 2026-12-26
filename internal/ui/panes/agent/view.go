@@ -15,7 +15,8 @@ import (
 
 const (
 	defaultComposerPlaceholder = "Ask anything…"
-	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c] or type prompt…"
+	turnComposerPlaceholder    = "Enter steer · Ctrl+G queue follow-up · Ctrl+C cancel"
+	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or type prompt…"
 )
 
 // View implements pane.Model, painting the inline header bar, optional search
@@ -49,12 +50,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	topY := bounds.Y
 	bottomY := bounds.Y + bounds.H
 
-	// 1. Inline metadata bar (1 row) + subtle hairline when vertical space permits.
-	headerRect := layout.Rect{X: bounds.X, Y: topY, W: bounds.W, H: 1}
-	m.renderHeaderBar(canvas, headerRect, th, ctx)
-	topY++
-	if bottomY-topY >= 7 {
-		canvas.DrawHLine(bounds.X, topY, bounds.W, '─', th.RuleStyle())
+	// 1. Inline metadata bar (single-pane only; multi-pane uses the shell pane header bar).
+	if !ctx.MultiPane {
+		headerRect := layout.Rect{X: bounds.X, Y: topY, W: bounds.W, H: 1}
+		m.renderHeaderBar(canvas, headerRect, th, ctx)
 		topY++
 	}
 
@@ -99,6 +98,18 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderComposerArea(canvas, m.lastHits, compRect, framed, th, ctx)
 	bottomY = compTopY
 
+	// 4b. Optional Plan/Todo progress bar & active /goal or /loop status banner.
+	if planH := m.planBarHeight(bottomY - topY); planH > 0 {
+		planRect := layout.Rect{X: bounds.X, Y: bottomY - planH, W: bounds.W, H: planH}
+		m.renderPlanBar(canvas, m.lastHits, planRect, th)
+		bottomY = planRect.Y
+	}
+	if rmH := m.runModeBannerHeight(bottomY - topY); rmH > 0 {
+		rmRect := layout.Rect{X: bounds.X, Y: bottomY - rmH, W: bounds.W, H: rmH}
+		m.renderRunModeBanner(canvas, m.lastHits, rmRect, th)
+		bottomY = rmRect.Y
+	}
+
 	// 5. Prominent interactive permission approval card above composer.
 	permH := m.permissionCardHeight(bounds.W, max(0, bottomY-topY-1))
 	if permH > 0 {
@@ -131,6 +142,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	if m.dropdownKind != dropdownNone && m.dropdown != nil {
 		m.dropdown.Render(canvas, m.lastHits, th)
 	}
+	if m.permDetailOpen {
+		m.renderPermissionDetailsModal(canvas, m.lastHits, bounds, th, ctx)
+	}
+	m.renderDepthOverlays(canvas, m.lastHits, th)
 }
 
 func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -158,26 +173,38 @@ func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.The
 		}
 	}
 
-	// Left side: quiet colored status dot + title (single-pane only) + model + mode.
+	// Left side: status light + title + optional non-idle state label.
 	x := rect.X + 1
 	limitX := max(x, rightX-1)
+
+	title := m.Title()
+	if title == "Agent" && strings.TrimSpace(ctx.Title) != "" {
+		title = strings.TrimSpace(ctx.Title)
+	}
 
 	stateIcon, stateLabel, stateTone := m.headerStateChip()
 	if x < limitX {
 		if len(m.permissions) > 0 {
 			x += kit.DrawBadge(c, x, rect.Y, limitX-x, stateIcon+" "+stateLabel, stateTone, th) + 1
+			if title != "" && x < limitX {
+				c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
+			}
 		} else {
-			x += kit.DrawStatusChip(c, x, rect.Y, limitX-x, stateIcon, stateLabel, stateTone, th) + 1
-		}
-	}
-
-	if !ctx.MultiPane {
-		title := m.Title()
-		if title == "Agent" && strings.TrimSpace(ctx.Title) != "" {
-			title = strings.TrimSpace(ctx.Title)
-		}
-		if title != "" && x < limitX {
-			c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
+			x += kit.DrawStatusChip(c, x, rect.Y, limitX-x, stateIcon, "", stateTone, th) + 1
+			if title != "" && x < limitX {
+				x += c.DrawTextEllipsis(x, rect.Y, min(limitX-x, 22), title, th.BaseStyle().Bold(ctx.Focused))
+			}
+			if stateLabel != "" && x+2 < limitX {
+				suffix := stateLabel
+				if title != "" {
+					suffix = " · " + stateLabel
+				}
+				lblSt := th.StatusChipStyle(kit.ToneColor(stateTone, th))
+				if stateTone == kit.ToneError || stateTone == kit.ToneWarning {
+					lblSt = lblSt.Bold(true)
+				}
+				c.DrawTextEllipsis(x, rect.Y, limitX-x, suffix, lblSt)
+			}
 		}
 	}
 }
@@ -199,7 +226,7 @@ func (m *Model) headerStateChip() (icon, label string, tone kit.BadgeTone) {
 	if m.lastError != "" {
 		return "✗", "error", kit.ToneError
 	}
-	return "●", "idle", kit.ToneSuccess
+	return "●", "", kit.ToneSuccess
 }
 
 func (m *Model) formatTelemetry() string {
@@ -242,13 +269,13 @@ func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, framed bo
 	if disp != "" {
 		lines = len(render.WrapText(disp, textW))
 	}
-	if lines > 5 {
-		lines = 5
+	if lines > 12 {
+		lines = 12
 	}
 	if len(m.composer.Attachments) > 0 {
 		lines++
 	}
-	maxComp := max(1, (availH-2)/3)
+	maxComp := max(1, (availH-2)/2)
 	if lines > maxComp {
 		lines = maxComp
 	}
@@ -285,6 +312,8 @@ func (m *Model) renderComposerArea(c *render.Canvas, hits *render.HitMap, rect l
 
 	if len(m.permissions) > 0 && m.composer.Empty() {
 		m.composer.Placeholder = permComposerPlaceholder
+	} else if m.turnActive && m.composer.Empty() {
+		m.composer.Placeholder = turnComposerPlaceholder
 	} else {
 		m.composer.Placeholder = defaultComposerPlaceholder
 	}
@@ -322,6 +351,56 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		}
 	}
 
+	// Active permission details modal owns wheel and button interactions.
+	if m.permDetailOpen {
+		if btns&tcell.WheelUp != 0 {
+			m.permDetailScroll = max(0, m.permDetailScroll-3)
+			return nil
+		}
+		if btns&tcell.WheelDown != 0 {
+			m.permDetailScroll += 3
+			return nil
+		}
+		if primaryPressed && m.lastHits != nil {
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				if target.Kind == render.HitBackdrop {
+					m.permDetailOpen = false
+					return nil
+				}
+				switch data := target.Data.(type) {
+				case permDetailActionHit:
+					switch data.action {
+					case "close":
+						m.permDetailOpen = false
+					case "copy":
+						if len(m.permissions) > 0 {
+							if payload := m.permissionCopyPayload(m.permissions[0]); payload != "" && ctx.CopyText != nil {
+								ctx.CopyText(payload)
+								m.setNotice("Copied permission payload", kit.ToneSuccess, ctx)
+							}
+						}
+					}
+					return nil
+				case approvalButtonHit:
+					for _, p := range m.permissions {
+						if p.ID == data.permissionID {
+							m.permDetailOpen = false
+							return m.dispatchPermission(p, data.decision, ctx)
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+
+	// Active Wave C2 depth modals own mouse interactions.
+	if m.hasDepthModal() {
+		if dcmd, handled := m.handleDepthModalMouse(ev, ctx); handled {
+			return dcmd
+		}
+	}
+
 	// Active modal picker owns all mouse interactions.
 	if m.activePicker != pickerNone && m.picker != nil {
 		act := m.picker.HandleMouse(ev, m.lastHits)
@@ -335,14 +414,17 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
-	// Mouse wheel scrolling over transcript viewport.
-	if btns&tcell.WheelUp != 0 {
-		if m.lastViewportRect.Contains(x, y) || m.lastBounds.Contains(x, y) {
-			m.scrollBy(-wheelScrollStep)
+	// Mouse wheel scrolling: check composer first when hovering over scrollable composer.
+	if btns&(tcell.WheelUp|tcell.WheelDown) != 0 {
+		if m.composer.HandleMouse(ev, m.lastHits) {
+			return nil
 		}
-		return nil
-	}
-	if btns&tcell.WheelDown != 0 {
+		if btns&tcell.WheelUp != 0 {
+			if m.lastViewportRect.Contains(x, y) || m.lastBounds.Contains(x, y) {
+				m.scrollBy(-wheelScrollStep)
+			}
+			return nil
+		}
 		if m.lastViewportRect.Contains(x, y) || m.lastBounds.Contains(x, y) {
 			m.scrollBy(wheelScrollStep)
 		}
@@ -375,6 +457,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 
 	// Composer paste/attachment pills take priority when clicked.
 	if m.composer.HandleMouse(ev, m.lastHits) {
+		m.syncRemovedImageAttachments()
 		m.composerFocused = true
 		m.composer.Focused = true
 		return m.syncComposerTriggers()
@@ -406,6 +489,20 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			if p.ID == data.permissionID {
 				return m.dispatchPermission(p, data.decision, ctx)
 			}
+		}
+		return nil
+
+	case permDetailActionHit:
+		if data.action == "open" && len(m.permissions) > 0 {
+			m.permDetailOpen = true
+			m.permDetailScroll = 0
+		}
+		return nil
+
+	case copyCodeHit:
+		if data.text != "" && ctx.CopyText != nil {
+			ctx.CopyText(data.text)
+			m.setNotice("Copied code block", kit.ToneSuccess, ctx)
 		}
 		return nil
 
@@ -448,6 +545,14 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.composer.Focused = true
 		m.search.editing = false
 		return nil
+
+	default:
+		if handled, res := m.handleDepthHit(data, ctx); handled {
+			if cmd, ok := res.(runtime.Cmd); ok {
+				return cmd
+			}
+			return nil
+		}
 	}
 
 	return nil

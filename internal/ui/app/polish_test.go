@@ -9,6 +9,7 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -190,9 +191,13 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	if !m.sidebarFocused {
 		t.Fatal("expected ^B 0 to focus sidebar")
 	}
-	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Switch back to Spaces mode
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Agents -> Groups
+	if m.sidebarMode != sidebarModeGroups {
+		t.Fatalf("expected Tab in focused sidebar to switch Agents -> Groups mode")
+	}
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // Groups -> Spaces
 	if m.sidebarMode != sidebarModeSpaces {
-		t.Fatalf("expected Tab in focused sidebar to toggle back to Spaces mode")
+		t.Fatalf("expected second Tab in focused sidebar to cycle back to Spaces mode")
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	if m.sidebarFocused {
@@ -487,5 +492,144 @@ func TestAppShellReviewRegressions(t *testing.T) {
 	h2.DrainCmds(ctx)
 	if len(panes2["pn-t1"].keys) == 0 || len(panes2["pn-t2"].keys) == 0 {
 		t.Fatalf("expected SyncInput key broadcast to both terminals, got t1=%v t2=%v", panes2["pn-t1"].keys, panes2["pn-t2"].keys)
+	}
+}
+
+func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
+	fb := newFakeBackend()
+	fb.snap = appport.WorkspaceSnapshot{
+		Version:           1,
+		ActiveWorkspaceID: 1,
+		ActivePaneUID:     "pn_term",
+		Workspaces: []appport.WorkspaceInfo{
+			{
+				ID: 1, Ref: "w1", Title: "main", Active: true, ActiveTabID: 10, ActivePaneID: 3, ActivePaneUID: "pn_term",
+				Tabs: []appport.TabInfo{
+					{
+						ID: 10, WorkspaceID: 1, Index: 1, Ref: "w1:t1", Title: "dodo", Active: true, ActivePaneID: 3, PaneCount: 2,
+						Layout: &appport.LayoutNodeSpec{
+							Axis: "horizontal", Ratio: 0.5,
+							Left:  &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn_agent"},
+							Right: &appport.LayoutNodeSpec{PaneID: 3, PaneUID: "pn_term"},
+						},
+					},
+					{
+						ID: 11, WorkspaceID: 1, Index: 2, Ref: "w1:t2", Title: "Term", ActivePaneID: 4, PaneCount: 1,
+						Layout: &appport.LayoutNodeSpec{PaneID: 4, PaneUID: "pn_term2"},
+					},
+				},
+			},
+		},
+		Panes: []appport.PaneInfo{
+			{WorkspaceID: 1, TabID: 10, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_agent", Kind: "agent", Title: "dodo", AgentState: "idle"},
+			{
+				WorkspaceID: 1, TabID: 10, PaneID: 3, Ref: "w1:t1:p3", UID: "pn_term", Kind: "terminal",
+				Title: "Term w1:t1:p3", Foreground: "/bin/zsh",
+				TermTabs: []appport.TerminalTabInfo{{ID: 1, Index: 0, Title: "zsh", Active: true}},
+			},
+			{WorkspaceID: 1, TabID: 11, PaneID: 4, Ref: "w1:t2:p4", UID: "pn_term2", Kind: "terminal", Title: "Term w1:t2:p4"},
+		},
+	}
+
+	ip := &integratedPorts{
+		agentSnap: appport.AgentTranscriptSnapshot{
+			PaneUID:  "pn_agent",
+			Revision: 1,
+			AgentID:  "dodo",
+			State:    "idle",
+		},
+		termTabs: []appport.TerminalTabInfo{{ID: 1, Index: 0, Title: "zsh", Active: true}},
+	}
+	client := fb.client()
+	client.Agent = ip
+	client.Terminal = ip
+	client.TerminalStream = ip
+
+	m := New(Options{
+		Client:      client,
+		PaneFactory: DefaultPaneFactory(),
+		ThemeName:   "dark",
+	})
+	m.store.SetSidebarWidth(18) // Narrow sidebar should still fit "Spaces" + "Agents" + "+".
+	h := runtime.NewTestHarness(m, 120, 28)
+	ctx := context.Background()
+	for range 3 {
+		h.DrainCmds(ctx)
+	}
+	h.Send(store.ReconnectStateMsg{State: store.ConnConnected})
+	h.Draw()
+
+	topRow := h.RowText(0)
+	if strings.Contains(topRow, "connected") {
+		t.Fatalf("healthy TopBar must not show redundant 'connected' label: %q", topRow)
+	}
+	if !strings.Contains(topRow, "☾") {
+		t.Fatalf("expected theme icon in TopBar: %q", topRow)
+	}
+
+	hdrRow := h.RowText(2)
+	bodyFirstRow := h.RowText(3)
+	view := h.ViewText()
+
+	// 1. Sidebar fits "Spaces" and "Agents" cleanly without truncating "Agents" to "Agen…".
+	if !strings.Contains(hdrRow, "Spaces") || !strings.Contains(hdrRow, "Agents") {
+		t.Fatalf("narrow sidebar header should fit Spaces and Agents cleanly: %q", hdrRow)
+	}
+
+	// 2. Agent pane uses green indicator light "● dodo" with NO "idle" text and NO duplicate inner header row.
+	if !strings.Contains(hdrRow, "● dodo") {
+		t.Fatalf("expected agent header to show status light '● dodo', got %q", hdrRow)
+	}
+	if strings.Contains(view, "idle") {
+		t.Fatalf("view should replace 'idle' text with status light:\n%s", view)
+	}
+	if strings.Contains(bodyFirstRow, "●") {
+		t.Fatalf("multi-pane agent must not render a duplicate second header row: %q", bodyFirstRow)
+	}
+
+	// 3. Terminal pane replaces raw "Term w1:t1:p3" with clean "zsh" in both header and sidebar.
+	if strings.Contains(view, "w1:t1:p3") || strings.Contains(view, "Term w1") {
+		t.Fatalf("UI should never expose raw internal mux ref 'Term w1:t1:p3':\n%s", view)
+	}
+	if !strings.Contains(hdrRow, "▸ zsh") {
+		t.Fatalf("expected clean terminal pane header '▸ zsh', got %q", hdrRow)
+	}
+
+	// 4. Unfocused agent pane hides action buttons at rest; focused terminal pane shows compact icons.
+	hasHit := func(id string) bool {
+		for _, tgt := range h.HitMap().Targets() {
+			if tgt.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if hasHit("pane:close:pn_agent") || hasHit("pane:zoom:pn_agent") || hasHit("pane:split_v:pn_agent") {
+		t.Fatal("unfocused pane should hide action buttons until hovered")
+	}
+	if !hasHit("pane:close:pn_term") || !hasHit("pane:zoom:pn_term") || !hasHit("pane:split_v:pn_term") || !hasHit("pane:split_h:pn_term") {
+		t.Fatal("focused pane should expose compact action buttons")
+	}
+
+	// 5. Hovering the unfocused agent pane header reveals its action buttons cleanly.
+	var agentHdr render.HitTarget
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "pane:header:pn_agent" {
+			agentHdr = tgt
+			break
+		}
+	}
+	if agentHdr.Rect.W == 0 {
+		t.Fatal("expected pane:header:pn_agent hit target")
+	}
+	h.SendMouse(agentHdr.Rect.X+2, agentHdr.Rect.Y, tcell.ButtonNone, tcell.ModNone)
+	h.Draw()
+	if !hasHit("pane:close:pn_agent") || !hasHit("pane:zoom:pn_agent") {
+		t.Fatal("hovering unfocused pane header should reveal its action buttons")
+	}
+
+	// 6. Fallback title when terminal has no shell/tab/foreground name is concise "Term" (never "Term w1:t2:p4").
+	if got := displayPaneTitle(fb.snap.Panes[2], nil); got != "Term" {
+		t.Fatalf("displayPaneTitle(Term w1:t2:p4) = %q, want Term", got)
 	}
 }

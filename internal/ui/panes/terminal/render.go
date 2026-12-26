@@ -75,11 +75,64 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 
 	if m.mode == modeLive && m.scrollOffset > 0 && bodyRect.W >= 16 && bodyRect.H >= 2 {
 		m.renderScrollBottomPill(canvas, hits, bodyRect, ctx, th)
+	} else if m.mode == modeLive && !ctx.MultiPane && m.externalAgent != "" && bodyRect.W >= 20 && bodyRect.H >= 2 {
+		m.renderExternalAgentPill(canvas, bodyRect, th)
 	}
 
 	if m.mode == modeLive && m.scrollOffset == 0 {
 		m.renderLiveCursor(canvas, bodyRect, ctx, th, baseFG, baseBG)
 	}
+}
+
+// StatusIndicator implements pane.StatusIndicatorProvider for external CLI
+// agents hosted inside a terminal pane (Claude Code, Codex, Gemini CLI, Pi).
+// Plain shells return an empty indicator to preserve calm chrome at rest.
+func (m *Model) StatusIndicator() pane.StatusIndicator {
+	if m == nil || strings.TrimSpace(m.externalAgent) == "" {
+		return pane.StatusIndicator{}
+	}
+	if m.pendingPerms > 0 {
+		return pane.StatusIndicator{
+			Glyph: "●",
+			Label: fmt.Sprintf("perm(%d)", m.pendingPerms),
+			Tone:  "warning",
+		}
+	}
+	st := strings.ToLower(strings.TrimSpace(m.externalState))
+	switch st {
+	case "waiting", "permission", "approval":
+		return pane.StatusIndicator{Glyph: "●", Label: "waiting", Tone: "warning"}
+	case "busy", "working", "thinking", "streaming", "running":
+		return pane.StatusIndicator{Glyph: "●", Label: st, Tone: "info"}
+	case "error", "failed":
+		return pane.StatusIndicator{Glyph: "●", Label: "error", Tone: "error"}
+	default:
+		return pane.StatusIndicator{Glyph: "●", Tone: "success"}
+	}
+}
+
+func (m *Model) renderExternalAgentPill(canvas *render.Canvas, body layout.Rect, th theme.Theme) {
+	ind := m.StatusIndicator()
+	if ind.Label == "" {
+		return
+	}
+	tone := kit.ToneInfo
+	switch ind.Tone {
+	case "warning":
+		tone = kit.ToneWarning
+	case "error":
+		tone = kit.ToneError
+	case "success":
+		tone = kit.ToneSuccess
+	}
+	label := fmt.Sprintf("%s · %s", m.externalAgent, ind.Label)
+	chipW := render.MeasureWidth(ind.Glyph+" "+label) + 2
+	if chipW > body.W-2 {
+		return
+	}
+	px := body.X + body.W - chipW - 1
+	py := body.Y + body.H - 1
+	kit.DrawStatusChip(canvas, px, py, chipW, ind.Glyph, label, tone, th)
 }
 
 func (m *Model) renderScrollBottomPill(canvas *render.Canvas, hits *render.HitMap, body layout.Rect, ctx pane.Context, th theme.Theme) {
@@ -166,11 +219,24 @@ func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect
 
 		rem := rightLimit - x
 		label := prefix + title
-		if tab.Exited {
-			label += " ×"
-		}
+		showClose := len(m.tabs) > 1 && (tab.Exited || active) && rem >= 4
 		avail := max(1, rem-1)
+		if showClose {
+			avail = max(1, rem-3)
+		}
 		x += canvas.DrawTextEllipsis(x, rect.Y, avail, label, tabSt)
+		var closeRect layout.Rect
+		if showClose && x+1 < rightLimit {
+			canvas.SetCell(x, rect.Y, ' ', tabSt)
+			x++
+			closeRect = layout.Rect{X: x, Y: rect.Y, W: 1, H: 1}
+			closeSt := tabSt.Foreground(th.TextMuted)
+			if ctx.HasHover && closeRect.Contains(ctx.HoverX, ctx.HoverY) {
+				closeSt = tabSt.Foreground(th.Error).Bold(true)
+			}
+			canvas.SetCell(x, rect.Y, '×', closeSt)
+			x++
+		}
 		if x < rightLimit {
 			canvas.SetCell(x, rect.Y, ' ', tabSt)
 			x++
@@ -192,6 +258,23 @@ func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect
 					Index:  i,
 					Data:   tab.ID,
 					ZIndex: 1,
+				})
+			}
+		}
+		if closeRect.W > 0 {
+			m.clickTargets = append(m.clickTargets, clickTarget{
+				rect:  closeRect,
+				kind:  clickTabClose,
+				index: i,
+			})
+			if hits != nil {
+				hits.Add(render.HitTarget{
+					Rect:   closeRect,
+					Kind:   render.HitButton,
+					ID:     fmt.Sprintf("%s:tab:close:%d", m.paneUID, i),
+					Index:  i,
+					Data:   tab.ID,
+					ZIndex: 2,
 				})
 			}
 		}
@@ -303,7 +386,7 @@ func (m *Model) renderCells(canvas *render.Canvas, body layout.Rect, th theme.Th
 }
 
 func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pane.Context, th theme.Theme, baseFG, baseBG tcell.Color) {
-	if m.modes.CursorHidden || body.W <= 0 || body.H <= 0 {
+	if body.W <= 0 || body.H <= 0 {
 		return
 	}
 	if m.cursorX < 0 || m.cursorX >= body.W || m.cursorY < 0 || m.cursorY >= body.H {
@@ -312,6 +395,16 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 
 	cx := body.X + m.cursorX
 	cy := body.Y + m.cursorY
+
+	if m.modes.CursorHidden {
+		// Even when an inner TUI (Claude Code, Gemini CLI, Pi) hides the cursor
+		// via DECTCEM ?25l, report a hidden IME anchor so CJK/IME composition
+		// tracks the logical cursor instead of the bottom-right corner.
+		if ctx.Focused {
+			canvas.SetHiddenIMEAnchor(cx, cy)
+		}
+		return
+	}
 
 	// Read underlying cell at cursor so we preserve its glyph and attributes.
 	ch := ' '
@@ -337,6 +430,7 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 
 	if ctx.Focused {
 		canvas.SetIMEAnchor(cx, cy)
+		canvas.SetCursorShape(m.modes.CursorShape)
 	}
 
 	if !ctx.Focused {

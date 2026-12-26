@@ -497,3 +497,23 @@ func (b *rowBuffer) missingScrollbackRange(topAbs, viewH int) (offset, limit int
 	}
 	return offset, limit, true
 }
+
+// cellURL returns the OSC 8 hyperlink URL attached to the cell at (absRow, col), if any.
+func (b *rowBuffer) cellURL(absRow, col, width int) string {
+	if b == nil || col < 0 {
+		return ""
+	}
+	row := b.rowAt(absRow)
+	if row == nil {
+		return ""
+	}
+	rowW := max(width, b.width)
+	cells := row.ensureTheme(rowW, b.lastBaseFG, b.lastBaseBG)
+	if col >= len(cells) {
+		return ""
+	}
+	if cells[col].width == 0 && col > 0 {
+		col--
+	}
+	return cells[col].url
+}

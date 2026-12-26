@@ -1,8 +1,6 @@
 package app
 
 import (
-	"fmt"
-
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
@@ -18,8 +16,26 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "pane_agent", Title: "Focus or Split Agent Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B a", Keywords: "new agent ai"},
 		{ID: "pane_terminal", Title: "Focus or Split Terminal Pane", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B t", Keywords: "new terminal shell"},
 		{ID: "pane_files", Title: "Focus or Split Files Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B f", Keywords: "new files tree viewer"},
-		{ID: "pane_diff", Title: "Focus or Split Diff Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
+		{ID: "pane_diff", Title: "Focus or Split Diff & Git Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
+		{ID: "pane_inbox", Title: "Focus or Split Inbox Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B i", Keywords: "messages handoff inbox"},
+		{ID: "pane_group", Title: "Focus or Split Group Chat Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
+		{ID: "pane_config", Title: "Focus or Split Settings / Config Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
+		{ID: "inbox_send", Title: "Send Inbox Message", Category: "Inbox", CategoryTone: kit.ToneInfo, Keywords: "inbox notify handoff"},
+		{ID: "new_group", Title: "Create New Group Channel", Category: "Group", CategoryTone: kit.ToneAccent, Keywords: "group room create"},
+		{ID: "open_tasks", Title: "Orchestration Runs & Tasks", Category: "Ops", CategoryTone: kit.ToneAccent, Shortcut: "^B O", Keywords: "runs tasks workers gates verify"},
+		{ID: "open_scripts", Title: "Workspace Scripts & Ports", Category: "Ops", CategoryTone: kit.ToneSuccess, Shortcut: "^B B", Keywords: "scripts ports run makefile package"},
+		{ID: "open_diagnostics", Title: "Workbench & Daemon Diagnostics", Category: "Ops", CategoryTone: kit.ToneInfo, Shortcut: "^B D", Keywords: "health doctor diagnostics"},
+		{ID: "open_restore", Title: "Session Restore Report", Category: "Ops", CategoryTone: kit.ToneWarning, Keywords: "restore recovery snapshot"},
+		{ID: "switch_project", Title: "Switch Project (Multi-Project)", Category: "Workspace", CategoryTone: kit.ToneAccent, Shortcut: "^B E", Keywords: "project repo daemon switch"},
+		{ID: "open_worktrees", Title: "Worktrees & Ports Dashboard", Category: "Workspace", CategoryTone: kit.ToneSuccess, Keywords: "worktrees branches ports git"},
+		{ID: "open_todos", Title: "Workbench Todos & Attention", Category: "Ops", CategoryTone: kit.ToneWarning, Shortcut: "^B Y", Keywords: "todos attention approvals reviews tasks"},
+		{ID: "open_toasts", Title: "Notification History", Category: "Ops", CategoryTone: kit.ToneNeutral, Keywords: "toasts notifications alerts log"},
+		{ID: "toggle_zen", Title: "Toggle Zen Mode (Hide Chrome)", Category: "View", CategoryTone: kit.ToneAccent, Shortcut: "^B Z", Keywords: "zen focus distraction fullscreen"},
 		{ID: "toggle_zoom", Title: "Toggle Zoom Active Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B z", Keywords: "maximize fullscreen"},
+		{ID: "hide_pane", Title: "Hide Active Pane (Keep Running)", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B I", Keywords: "collapse background"},
+		{ID: "restore_hidden", Title: "Restore Hidden Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B R", Keywords: "unhide show collapsed"},
+		{ID: "rename_pane", Title: "Rename Active Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B r", Keywords: "title label"},
+		{ID: "jump_pane", Title: "Jump to Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B N", Keywords: "focus find pane"},
 		{ID: "close_pane", Title: "Close Active Pane", Category: "Pane", CategoryTone: kit.ToneError, Shortcut: "^B x", Keywords: "kill pane"},
 		{ID: "swap_prev", Title: "Swap Pane Previous", Category: "Layout", CategoryTone: kit.ToneNeutral, Shortcut: "^B {", Keywords: "reorder move"},
 		{ID: "swap_next", Title: "Swap Pane Next", Category: "Layout", CategoryTone: kit.ToneNeutral, Shortcut: "^B }", Keywords: "reorder move"},
@@ -30,15 +46,22 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "preset_even_v", Title: "Apply Preset: Even Vertical", Category: "Layout", CategoryTone: kit.ToneNeutral, Keywords: "preset rows"},
 		{ID: "preset_grid", Title: "Apply Preset: Grid", Category: "Layout", CategoryTone: kit.ToneNeutral, Keywords: "preset tiles"},
 		{ID: "toggle_sidebar", Title: "Toggle Sidebar", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B e", Keywords: "explorer workspaces panel"},
+		{ID: "quick_open", Title: "Quick Open File", Category: "Files", CategoryTone: kit.ToneInfo, Shortcut: "^P", Keywords: "find file mru fuzzy"},
+		{ID: "agent_switcher", Title: "Switch Agent (All Workspaces)", Category: "Agent", CategoryTone: kit.ToneAccent, Shortcut: "^B A", Keywords: "claude codex dodo external"},
+		{ID: "jump_permission", Title: "Jump to Pending Approval", Category: "Agent", CategoryTone: kit.ToneWarning, Shortcut: "^B P", Keywords: "permission blocked"},
 		{ID: "toggle_popup", Title: "Toggle Floating Popup", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B u", Keywords: "scratchpad modal overlay"},
+		{ID: "run_popup_cmd", Title: "Run Command in Floating Popup", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B U", Keywords: "lazygit htop popup"},
+		{ID: "toggle_term_lock", Title: "Toggle Terminal Lock (Passthrough)", Category: "Mode", CategoryTone: kit.ToneWarning, Shortcut: "^B G", Keywords: "lock unlock passthrough"},
 		{ID: "new_tab", Title: "New Tab", Category: "Tab", CategoryTone: kit.ToneSuccess, Shortcut: "^B c", Keywords: "create tab"},
 		{ID: "next_tab", Title: "Next Tab", Category: "Tab", CategoryTone: kit.ToneNeutral, Shortcut: "^B n", Keywords: "switch tab"},
 		{ID: "prev_tab", Title: "Previous Tab", Category: "Tab", CategoryTone: kit.ToneNeutral, Shortcut: "^B p", Keywords: "switch tab"},
 		{ID: "rename_tab", Title: "Rename Active Tab", Category: "Tab", CategoryTone: kit.ToneNeutral, Shortcut: "^B ,", Keywords: "title"},
 		{ID: "close_tab", Title: "Close Active Tab", Category: "Tab", CategoryTone: kit.ToneError, Shortcut: "^B &", Keywords: "kill tab"},
 		{ID: "switch_workspace", Title: "Switch Workspace", Category: "Workspace", CategoryTone: kit.ToneAccent, Shortcut: "^B w", Keywords: "project worktree"},
-		{ID: "new_workspace", Title: "New Workspace", Category: "Workspace", CategoryTone: kit.ToneSuccess, Shortcut: "^B W", Keywords: "create workspace"},
-		{ID: "rename_workspace", Title: "Rename Active Workspace", Category: "Workspace", CategoryTone: kit.ToneNeutral, Keywords: "title workspace"},
+		{ID: "new_workspace", Title: "New Workspace / Git Worktree", Category: "Workspace", CategoryTone: kit.ToneSuccess, Shortcut: "^B W", Keywords: "create workspace worktree"},
+		{ID: "new_worktree", Title: "New Git Worktree Workspace", Category: "Workspace", CategoryTone: kit.ToneSuccess, Keywords: "worktree branch isolated"},
+		{ID: "rename_workspace", Title: "Rename Active Workspace", Category: "Workspace", CategoryTone: kit.ToneNeutral, Shortcut: "^B $", Keywords: "title workspace"},
+		{ID: "close_workspace", Title: "Close Active Workspace", Category: "Workspace", CategoryTone: kit.ToneError, Keywords: "kill delete remove worktree"},
 		{ID: "cycle_theme", Title: "Cycle Theme (dark/light/high-contrast/auto)", Category: "Theme", CategoryTone: kit.ToneInfo, Shortcut: "^B m", Keywords: "color appearance"},
 		{ID: "theme_dark", Title: "Theme: Dark", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode"},
 		{ID: "theme_light", Title: "Theme: Light", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode"},
@@ -48,7 +71,11 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "pane_search", Title: "Search in Focused Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B /", Keywords: "find grep"},
 		{ID: "quick_hints", Title: "Quick Hints (URLs / Paths)", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B y", Keywords: "links jump copy"},
 		{ID: "new_term_tab", Title: "New Terminal Sub-Tab", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B T", Keywords: "shell subtab"},
-		{ID: "toggle_sync_input", Title: "Toggle Sync Input Broadcast", Category: "Pane", CategoryTone: kit.ToneWarning, Keywords: "synchronize panes broadcast"},
+		{ID: "prev_term_tab", Title: "Previous Terminal Sub-Tab", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B <", Keywords: "shell subtab"},
+		{ID: "next_term_tab", Title: "Next Terminal Sub-Tab", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B >", Keywords: "shell subtab"},
+		{ID: "close_term_tab", Title: "Close Terminal Sub-Tab", Category: "Pane", CategoryTone: kit.ToneError, Shortcut: "^B X", Keywords: "shell subtab"},
+		{ID: "restart_term_tab", Title: "Restart Terminal Sub-Tab", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B ^R", Keywords: "respawn shell"},
+		{ID: "toggle_sync_input", Title: "Toggle Sync Input Broadcast", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B *", Keywords: "synchronize panes broadcast"},
 		{ID: "refresh_snapshot", Title: "Refresh Workbench Snapshot", Category: "Session", CategoryTone: kit.ToneNeutral, Keywords: "sync reload"},
 		{ID: "show_help", Title: "Show Keybinding Help", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B ?", Keywords: "shortcuts cheatsheet"},
 		{ID: "detach", Title: "Detach Client", Category: "Session", CategoryTone: kit.ToneWarning, Shortcut: "^B d", Keywords: "leave disconnect"},
@@ -74,8 +101,48 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.focusOrSplitKind("files")
 	case "pane_diff":
 		return m.focusOrSplitKind("diff")
+	case "pane_inbox":
+		return m.focusOrSplitKind("inbox")
+	case "pane_group":
+		return m.focusOrSplitKind("group")
+	case "pane_config":
+		return m.focusOrSplitKind("config")
+	case "inbox_send":
+		m.openInboxQuickSend()
+		return nil
+	case "new_group":
+		m.openCreateGroupForm()
+		return nil
+	case "open_tasks":
+		return m.openTasksModal()
+	case "open_scripts":
+		return m.openScriptsModal()
+	case "open_diagnostics":
+		return m.openDiagnosticsModal()
+	case "open_restore":
+		return m.openRestoreModal()
+	case "switch_project":
+		return m.openProjectsModal()
+	case "open_worktrees":
+		return m.openWorktreesModal()
+	case "open_todos":
+		return m.openTodosModal()
+	case "open_toasts":
+		return m.openToastsModal()
+	case "toggle_zen":
+		return m.toggleZenMode()
 	case "toggle_zoom":
 		return m.toggleZoomFocused()
+	case "hide_pane":
+		return m.hideFocusedPane()
+	case "restore_hidden":
+		return m.openHiddenPanesPicker()
+	case "rename_pane":
+		m.openPrompt(promptRenamePane)
+		return nil
+	case "jump_pane":
+		m.openJumpPanePicker()
+		return nil
 	case "close_pane":
 		return m.closeFocusedPane()
 	case "swap_prev":
@@ -100,8 +167,20 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 			m.sidebarFocused = false
 		}
 		return m.syncPaneGeometries(false)
+	case "quick_open":
+		return m.openQuickOpen()
+	case "agent_switcher":
+		m.openAgentSwitcher()
+		return nil
+	case "jump_permission":
+		return m.jumpToPendingPermission()
 	case "toggle_popup":
 		return m.togglePopup()
+	case "run_popup_cmd":
+		m.openRunPopupForm()
+		return nil
+	case "toggle_term_lock":
+		return m.toggleTermLock()
 	case "new_tab":
 		m.openNewTabPicker()
 		return nil
@@ -118,25 +197,29 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		m.openWorkspaceSwitcher()
 		return nil
 	case "new_workspace":
-		m.openPrompt(promptNewWorkspace)
+		m.openNewWorkspaceForm(false)
+		return nil
+	case "new_worktree":
+		m.openNewWorkspaceForm(true)
 		return nil
 	case "rename_workspace":
 		m.openPrompt(promptRenameWorkspace)
 		return nil
+	case "close_workspace":
+		if ws := m.store.ActiveWorkspace(); ws != nil {
+			return m.requestCloseWorkspace(*ws)
+		}
+		return nil
 	case "cycle_theme":
 		return m.cycleTheme()
 	case "theme_dark":
-		m.setThemeName("dark")
-		return m.pushToast(kit.ToastInfo, "Theme", "Switched to dark")
+		return m.setAndPersistTheme("dark")
 	case "theme_light":
-		m.setThemeName("light")
-		return m.pushToast(kit.ToastInfo, "Theme", "Switched to light")
+		return m.setAndPersistTheme("light")
 	case "theme_hc":
-		m.setThemeName("high-contrast")
-		return m.pushToast(kit.ToastInfo, "Theme", "Switched to high-contrast")
+		return m.setAndPersistTheme("high-contrast")
 	case "theme_auto":
-		m.setThemeName("auto")
-		return m.pushToast(kit.ToastInfo, "Theme", fmt.Sprintf("Switched to auto (%s)", m.theme.Name))
+		return m.setAndPersistTheme("auto")
 	case "copy_mode":
 		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "copy_mode"})
 	case "pane_search":
@@ -145,6 +228,14 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "quick_hints"})
 	case "new_term_tab":
 		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "new_term_tab"})
+	case "prev_term_tab":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "prev_term_tab"})
+	case "next_term_tab":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "next_term_tab"})
+	case "close_term_tab":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "close_term_tab"})
+	case "restart_term_tab":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "restart_term_tab"})
 	case "toggle_sync_input":
 		return m.toggleSyncInput()
 	case "refresh_snapshot":

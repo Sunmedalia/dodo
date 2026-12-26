@@ -250,6 +250,7 @@ type PromptRequest struct {
 	Target          string
 	Prompt          string
 	FocusPaths      []string
+	Attachments     []appport.PromptAttachment
 	Wait            bool
 	TimeoutMs       int
 	StallMs         int
@@ -595,6 +596,7 @@ func (h *IOHandler) Prompt(ctx context.Context, req daemon.MuxPromptRequest) (da
 		Target:          req.Target,
 		Prompt:          req.Prompt,
 		FocusPaths:      req.FocusPaths,
+		Attachments:     req.Attachments,
 		Wait:            req.Wait,
 		TimeoutMs:       req.TimeoutMs,
 		StallMs:         req.StallMs,

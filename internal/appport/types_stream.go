@@ -1,6 +1,9 @@
 package appport
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Terminal cell style attribute bitmask shared across local and remote TerminalFrame streams.
 const (
@@ -146,25 +149,37 @@ type TerminalStreamPort interface {
 
 // AgentMetaDelta updates lightweight Agent header/turn telemetry without resending transcript items.
 type AgentMetaDelta struct {
-	State                 string  `json:"state,omitempty"`
-	TurnActive            bool    `json:"turnActive,omitempty"`
-	LastError             string  `json:"lastError,omitempty"`
-	IsNative              bool    `json:"isNative,omitempty"`
-	ProviderID            string  `json:"providerId,omitempty"`
-	Model                 string  `json:"model,omitempty"`
-	Mode                  string  `json:"mode,omitempty"`
-	ReasoningEffort       *string `json:"reasoningEffort,omitempty"`
-	InputTokens           int     `json:"inputTokens,omitempty"`
-	OutputTokens          int     `json:"outputTokens,omitempty"`
-	LastPromptTokens      int     `json:"lastPromptTokens,omitempty"`
-	ContextWindow         int     `json:"contextWindow,omitempty"`
-	FallbackWindow        int     `json:"fallbackWindow,omitempty"`
-	PromptEstimated       bool    `json:"promptEstimated,omitempty"`
-	LastCacheRead         int     `json:"lastCacheRead,omitempty"`
-	HasPricing            bool    `json:"hasPricing,omitempty"`
-	CostUSD               float64 `json:"costUsd,omitempty"`
-	OutputTokensPerSecond float64 `json:"outputTokensPerSecond,omitempty"`
-	SpeedEstimated        bool    `json:"speedEstimated,omitempty"`
+	State                 string          `json:"state,omitempty"`
+	TurnActive            bool            `json:"turnActive,omitempty"`
+	LastError             string          `json:"lastError,omitempty"`
+	IsNative              bool            `json:"isNative,omitempty"`
+	ProviderID            string          `json:"providerId,omitempty"`
+	Model                 string          `json:"model,omitempty"`
+	Mode                  string          `json:"mode,omitempty"`
+	ReasoningEffort       *string         `json:"reasoningEffort,omitempty"`
+	InputTokens           int             `json:"inputTokens,omitempty"`
+	OutputTokens          int             `json:"outputTokens,omitempty"`
+	LastPromptTokens      int             `json:"lastPromptTokens,omitempty"`
+	ContextWindow         int             `json:"contextWindow,omitempty"`
+	FallbackWindow        int             `json:"fallbackWindow,omitempty"`
+	PromptEstimated       bool            `json:"promptEstimated,omitempty"`
+	LastCacheRead         int             `json:"lastCacheRead,omitempty"`
+	HasPricing            bool            `json:"hasPricing,omitempty"`
+	CostUSD               float64         `json:"costUsd,omitempty"`
+	OutputTokensPerSecond float64         `json:"outputTokensPerSecond,omitempty"`
+	SpeedEstimated        bool            `json:"speedEstimated,omitempty"`
+	TurnStartedAt         *time.Time      `json:"turnStartedAt,omitempty"`
+	ThinkingDisplay       string          `json:"thinkingDisplay,omitempty"`
+	Verification          *string         `json:"verification,omitempty"`
+	Draft                 *string         `json:"draft,omitempty"`
+	Queued                []string        `json:"queued,omitempty"`
+	HasQueued             bool            `json:"hasQueued,omitempty"`
+	Plan                  []PlanEntryInfo `json:"plan,omitempty"`
+	HasPlan               bool            `json:"hasPlan,omitempty"`
+	Goal                  *GoalModeInfo   `json:"goal,omitempty"`
+	HasGoal               bool            `json:"hasGoal,omitempty"`
+	Loop                  *LoopModeInfo   `json:"loop,omitempty"`
+	HasLoop               bool            `json:"hasLoop,omitempty"`
 }
 
 // AgentStreamEvent carries either a full initial/resync Agent snapshot or an incremental delta.

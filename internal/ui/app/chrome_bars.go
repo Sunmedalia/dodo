@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,9 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/store"
+	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -71,6 +75,13 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	bg := th.PopupBG()
 	const popupZ = 80
 	if hm != nil {
+		// Full-screen backdrop prevents clicks/wheels outside popup from bleeding through.
+		hm.Add(render.HitTarget{
+			Rect:   c.Bounds(),
+			Kind:   render.HitBackdrop,
+			ID:     "popup:backdrop",
+			ZIndex: popupZ - 1,
+		})
 		hm.Add(render.HitTarget{
 			Rect:   boxRect,
 			Kind:   render.HitModal,
@@ -116,6 +127,13 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	if hEnd > hx {
 		hx += kit.DrawStatusChip(c, hx, hy, hEnd-hx, "❏ POPUP ·", title, kit.ToneInfo, th)
 	}
+	if boxRect.H >= 4 && boxRect.W >= 24 {
+		hint := " Esc / ^B u close "
+		hintW := render.MeasureWidth(hint)
+		if boxRect.W > hintW+4 {
+			c.DrawText(boxRect.X+boxRect.W-hintW-2, boxRect.Y+boxRect.H-1, hintW, hint, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		}
+	}
 
 	if inner.W <= 0 || inner.H <= 0 {
 		return
@@ -156,10 +174,16 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		return
 	}
 	th := m.theme
+	prefixLbl := "^B PREFIX"
+	if m.keys != nil {
+		if pl := m.keys.pendingLabel(); pl != "" {
+			prefixLbl = pl
+		}
+	}
 	sb := &kit.StatusBar{
 		ID:           "workbench:statusbar",
 		PrefixActive: m.prefixArmed,
-		PrefixLabel:  "^B PREFIX",
+		PrefixLabel:  prefixLbl,
 		HoverID:      m.hoverHitID,
 		MinGap:       2,
 		ZIndex:       10,
@@ -172,7 +196,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 				{Key: "s/\"", Label: "Split↓"},
 				{Key: "c", Label: "Tab"},
 				{Key: "z", Label: "Zoom"},
-				{Key: "e", Label: "Sidebar"},
+				{Key: "G", Label: "Lock"},
 				{Key: ":", Label: "Palette"},
 				{Key: "?", Label: "Help"},
 				{Key: "Esc", Label: "Cancel"},
@@ -184,6 +208,19 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			Text:        "Menu ▴",
 			Interactive: true,
 		})
+
+		if m.termLocked {
+			lockLbl := "LOCKED"
+			if m.keys != nil && m.keys.lockChord != "" {
+				lockLbl = "LOCKED · " + m.keys.lockChord
+			}
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:lock",
+				Badge:       lockLbl,
+				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
 
 		if m.store.EffectiveZoomPaneUID() != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
@@ -203,13 +240,36 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			})
 		}
 
-		ws := m.store.ActiveWorkspace()
-		perms, _, _ := m.workspaceLiveCounts(ws)
+		perms, _, done, reviews := m.globalLiveCounts()
 		if perms > 0 {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:approvals",
 				Text:        fmt.Sprintf("⚠ %d", perms),
 				Tone:        kit.ToneWarning,
+				Interactive: true,
+			})
+		}
+		if done > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:done",
+				Text:        fmt.Sprintf("✓ %d done", done),
+				Tone:        kit.ToneSuccess,
+				Interactive: true,
+			})
+		}
+		if reviews > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:reviews",
+				Text:        fmt.Sprintf("Δ%d", reviews),
+				Tone:        kit.ToneNeutral,
+				Interactive: true,
+			})
+		}
+		if m.ops.inboxUnread > 0 {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:inbox",
+				Text:        fmt.Sprintf("✉ %d", m.ops.inboxUnread),
+				Tone:        kit.ToneInfo,
 				Interactive: true,
 			})
 		}
@@ -272,4 +332,172 @@ func (m *WorkbenchModel) workspaceLiveCounts(ws *appport.WorkspaceInfo) (perms, 
 		}
 	}
 	return perms, running, reviews
+}
+
+func (m *WorkbenchModel) themeIconGlyph() string {
+	if m.opts.ASCII {
+		switch m.themeName {
+		case "light":
+			return "L"
+		case "dark":
+			return "D"
+		case "high-contrast":
+			return "H"
+		default:
+			return "A"
+		}
+	}
+	switch m.themeName {
+	case "light":
+		return "☀"
+	case "dark":
+		return "☾"
+	case "high-contrast":
+		return "◈"
+	default:
+		return "◐"
+	}
+}
+
+func (m *WorkbenchModel) asciiGlyph(unicodeGlyph, asciiFallback string) string {
+	if m.opts.ASCII {
+		return asciiFallback
+	}
+	return unicodeGlyph
+}
+
+func (m *WorkbenchModel) connectionStatus() (icon, label string, tone kit.BadgeTone) {
+	switch m.store.ConnState {
+	case store.ConnConnected:
+		return "", "", kit.ToneSuccess
+	case store.ConnConnecting:
+		return m.asciiGlyph("◐", "~"), "connecting", kit.ToneWarning
+	case store.ConnReconnecting:
+		if m.store.ReconnectAttempt > 1 {
+			return m.asciiGlyph("◐", "~"), fmt.Sprintf("reconnecting (%d)", m.store.ReconnectAttempt), kit.ToneWarning
+		}
+		return m.asciiGlyph("◐", "~"), "reconnecting", kit.ToneWarning
+	default:
+		if m.store.HasSnapshot && m.store.LastError == nil {
+			return "", "", kit.ToneSuccess
+		}
+		if !m.store.HasSnapshot && m.store.LastError == nil {
+			return m.asciiGlyph("◐", "~"), "connecting", kit.ToneWarning
+		}
+		return m.asciiGlyph("✗", "x"), "offline", kit.ToneError
+	}
+}
+
+func statusToneColor(tone string, th theme.Theme) tcell.Color {
+	switch tone {
+	case "success":
+		return th.Success
+	case "info":
+		return th.Info
+	case "warning":
+		return th.Warning
+	case "error":
+		return th.Error
+	default:
+		return th.TextSecondary
+	}
+}
+
+func (m *WorkbenchModel) paneGlyph(kind string) string {
+	if m.opts.ASCII {
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "agent":
+			return "*"
+		case "terminal":
+			return ">"
+		case "files":
+			return "F"
+		case "diff", "review":
+			return "D"
+		case "inbox":
+			return "@"
+		case "group":
+			return "#"
+		case "config", "settings":
+			return "S"
+		default:
+			return "-"
+		}
+	}
+	return paneKindGlyph(kind)
+}
+
+func paneKindGlyph(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "agent":
+		return "◆"
+	case "terminal":
+		return "▸"
+	case "files":
+		return "▤"
+	case "diff", "review":
+		return "±"
+	case "inbox":
+		return "✉"
+	case "group":
+		return "#"
+	case "config", "settings":
+		return "⚙"
+	default:
+		return "▪"
+	}
+}
+
+func normalizeThemeName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "dark":
+		return "dark"
+	case "light":
+		return "light"
+	case "high-contrast", "high_contrast", "highcontrast", "hc":
+		return "high-contrast"
+	case "", "auto":
+		return "auto"
+	default:
+		return "dark"
+	}
+}
+
+func (m *WorkbenchModel) setAndPersistTheme(name string) runtime.Cmd {
+	m.setThemeName(name)
+	label := m.themeName
+	if m.themeName == "auto" {
+		label = fmt.Sprintf("auto (%s)", m.theme.Name)
+	}
+	return runtime.Batch(
+		m.persistThemeCmd(m.themeName),
+		m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label),
+	)
+}
+
+func (m *WorkbenchModel) persistThemeCmd(mode string) runtime.Cmd {
+	if m.opts.Client.Config == nil {
+		return nil
+	}
+	port := m.opts.Client.Config
+	val := mode
+	return func(ctx context.Context) runtime.Msg {
+		_, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{
+			ThemeMode: &val,
+			Persist:   true,
+		})
+		return themePersistResultMsg{Err: err}
+	}
+}
+
+func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
+	order := []string{"dark", "light", "high-contrast", "auto"}
+	idx := 0
+	for i, name := range order {
+		if name == m.themeName {
+			idx = (i + 1) % len(order)
+			break
+		}
+	}
+	return m.setAndPersistTheme(order[idx])
 }

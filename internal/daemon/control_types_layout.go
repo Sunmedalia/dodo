@@ -139,25 +139,32 @@ type (
 )
 
 type MuxAgentRequest struct {
-	Target     string `json:"target,omitempty"`
-	Op         string `json:"op"` // "cancel" | "mode" | "model" | "switch" | "queue" | "clear" | "compact" | "rewind" | "resume" | "capabilities" | "list_sessions" | "list_rewinds" | "effort" | "verify"
-	Value      string `json:"value,omitempty"`
-	ProviderID string `json:"providerId,omitempty"`
-	FollowUp   bool   `json:"followUp,omitempty"`
+	Target        string                       `json:"target,omitempty"`
+	Op            string                       `json:"op"` // "cancel" | "mode" | "model" | "switch" | "queue" | "clear" | "compact" | "rewind" | "resume" | "capabilities" | "list_sessions" | "list_rewinds" | "effort" | "verify" | "run_mode" | "search_sessions" | "slash_commands" | "mcp_status" | "mcp_reconnect"
+	Value         string                       `json:"value,omitempty"`
+	ProviderID    string                       `json:"providerId,omitempty"`
+	FollowUp      bool                         `json:"followUp,omitempty"`
+	RestoreFiles  *bool                        `json:"restoreFiles,omitempty"`
+	RunMode       *appport.AgentRunModeRequest `json:"runMode,omitempty"`
+	AllWorkspaces bool                         `json:"allWorkspaces,omitempty"`
+	Limit         int                          `json:"limit,omitempty"`
 }
 
 type MuxAgentResponse struct {
-	OK           bool                     `json:"ok"`
-	WorkspaceID  int                      `json:"workspaceId"`
-	PaneID       int                      `json:"paneId"`
-	Op           string                   `json:"op"`
-	Message      string                   `json:"message,omitempty"`
-	Mode         string                   `json:"mode,omitempty"`
-	Model        string                   `json:"model,omitempty"`
-	AgentID      string                   `json:"agentId,omitempty"`
-	Capabilities *MuxAgentCapabilities    `json:"capabilities,omitempty"`
-	Sessions     []MuxAgentSessionSummary `json:"sessions,omitempty"`
-	RewindPoints []MuxAgentRewindPoint    `json:"rewindPoints,omitempty"`
+	OK            bool                            `json:"ok"`
+	WorkspaceID   int                             `json:"workspaceId"`
+	PaneID        int                             `json:"paneId"`
+	Op            string                          `json:"op"`
+	Message       string                          `json:"message,omitempty"`
+	Mode          string                          `json:"mode,omitempty"`
+	Model         string                          `json:"model,omitempty"`
+	AgentID       string                          `json:"agentId,omitempty"`
+	Capabilities  *MuxAgentCapabilities           `json:"capabilities,omitempty"`
+	Sessions      []MuxAgentSessionSummary        `json:"sessions,omitempty"`
+	RewindPoints  []MuxAgentRewindPoint           `json:"rewindPoints,omitempty"`
+	SearchHits    []appport.AgentSessionSearchHit `json:"searchHits,omitempty"`
+	SlashCommands []appport.SlashCommandInfo      `json:"slashCommands,omitempty"`
+	MCPServers    []appport.MCPServerStatusInfo   `json:"mcpServers,omitempty"`
 }
 
 type MuxOpenRequest struct {

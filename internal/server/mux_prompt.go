@@ -7,6 +7,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
+	"dodo/internal/core/agentctrl"
 	"dodo/internal/server/muxrpc"
 )
 
@@ -20,7 +21,14 @@ func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.Pro
 		return muxrpc.PromptResult{}, err
 	}
 	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
+	hasImageData := false
+	for _, att := range req.Attachments {
+		if strings.TrimSpace(att.Data) != "" {
+			hasImageData = true
+			break
+		}
+	}
+	if prompt == "" && !hasImageData {
 		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
 	}
 
@@ -33,6 +41,9 @@ func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.Pro
 		return muxrpc.PromptResult{}, err
 	}
 	rp := ioPane.Pane
+	if prompt == "" && rp.Kind != core.PaneAgent {
+		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
+	}
 	preEventSeq := ioPane.PreEventSeq
 	var preFeedSeq, preCmdSeq uint64
 
@@ -42,7 +53,25 @@ func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.Pro
 			return muxrpc.PromptResult{}, invalidControl("agent pane has no controller")
 		}
 		preFeedSeq = ioPane.Agent.Revision()
-		if err := ioPane.Agent.Send(prompt, req.FocusPaths); err != nil {
+		if len(req.Attachments) > 0 {
+			imgs := make([]agentctrl.ImageAttachment, 0, len(req.Attachments))
+			focusPaths := append([]string(nil), req.FocusPaths...)
+			for _, att := range req.Attachments {
+				if att.Data != "" {
+					imgs = append(imgs, agentctrl.ImageAttachment{
+						Path:     att.Path,
+						Label:    att.Label,
+						MimeType: att.MimeType,
+						Data:     att.Data,
+					})
+				} else if att.Path != "" {
+					focusPaths = append(focusPaths, att.Path)
+				}
+			}
+			if err := ioPane.Agent.SendWithAttachments(prompt, focusPaths, imgs); err != nil {
+				return muxrpc.PromptResult{}, invalidControl(err.Error())
+			}
+		} else if err := ioPane.Agent.Send(prompt, req.FocusPaths); err != nil {
 			return muxrpc.PromptResult{}, invalidControl(err.Error())
 		}
 	case core.PaneTerminal:

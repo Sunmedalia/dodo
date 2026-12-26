@@ -52,18 +52,36 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{Header: true, Label: "PANES"},
 		paneEntry("pane_agent", "Agent", "◆", "agent", "^B a"),
 		paneEntry("pane_files", "Files", "▤", "files", "^B f"),
-		paneEntry("pane_diff", "Diff", "±", "diff", "^B g"),
+		paneEntry("pane_diff", "Diff & Git", "±", "diff", "^B g"),
 		paneEntry("pane_terminal", "Term", "▸", "terminal", "^B t"),
+		paneEntry("pane_inbox", "Inbox", "✉", "inbox", "^B i"),
+		paneEntry("pane_group", "Group Chat", "#", "group", "^B M"),
+		paneEntry("pane_config", "Settings", "⚙", "config", "^B C"),
 		{ID: "toggle_popup", Label: "Floating Term", Icon: "❏", Shortcut: "^B u"},
+		{ID: "run_popup_cmd", Label: "Run in Popup…", Icon: "▸", Shortcut: "^B U"},
+		{ID: "restore_hidden", Label: "Restore Hidden", Icon: "↺", Shortcut: "^B R"},
 		{Divider: true},
 		{Header: true, Label: "CREATE"},
-		{ID: "new_workspace", Label: "+ Space", Shortcut: "^B W"},
+		{ID: "new_workspace", Label: "+ Space / Worktree", Shortcut: "^B W"},
 		{ID: "new_tab", Label: "+ Tab", Shortcut: "^B c"},
 		{ID: "split_right_terminal", Label: "Split Right", Icon: "◫", Shortcut: "^B v"},
 		{ID: "split_down_terminal", Label: "Split Down", Icon: "⬓", Shortcut: "^B s"},
 		{Divider: true},
 		{Header: true, Label: "WORKBENCH"},
+		{ID: "quick_open", Label: "Quick Open File", Icon: "/", Shortcut: "^P"},
+		{ID: "agent_switcher", Label: "Switch Agent", Icon: "◆", Shortcut: "^B A"},
+		{ID: "open_tasks", Label: "Tasks & Runs", Icon: "◈", Shortcut: "^B O"},
+		{ID: "open_scripts", Label: "Scripts & Ports", Icon: "▸", Shortcut: "^B B"},
+		{ID: "open_worktrees", Label: "Worktrees & Ports", Icon: "⎇"},
+		{ID: "open_todos", Label: "Todos & Attention", Icon: "✓", Shortcut: "^B Y"},
+		{ID: "open_toasts", Label: "Notifications", Icon: "·"},
+		{ID: "open_diagnostics", Label: "Diagnostics", Icon: "✚", Shortcut: "^B D"},
+		{ID: "open_restore", Label: "Session Restore", Icon: "↺"},
+		{ID: "switch_project", Label: "Switch Project…", Icon: "⇄", Shortcut: "^B E"},
+		{ID: "inbox_send", Label: "Send Inbox Message…", Icon: "✉"},
 		{ID: "toggle_sidebar", Label: "Sidebar", Icon: "◧", Shortcut: "^B e"},
+		{ID: "toggle_zen", Label: "Zen Mode", Icon: "⤢", Shortcut: "^B Z"},
+		{ID: "toggle_term_lock", Label: "Terminal Lock", Icon: "⚿", Shortcut: "^B G"},
 		{ID: "cycle_preset", Label: "Layout", Icon: "⊞", Shortcut: "^B Space"},
 		{ID: "cycle_theme", Label: "Theme", Icon: "◐", Shortcut: "^B m"},
 		{ID: "open_palette", Label: "Commands", Icon: ":", Shortcut: "^B :"},
@@ -95,6 +113,9 @@ func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX,
 		{ID: "drop:split", Label: "Files", Icon: "▤", Shortcut: "^B f", Data: mk("files")},
 		{ID: "drop:split", Label: "Diff", Icon: "±", Shortcut: "^B g", Data: mk("diff")},
 		{ID: "drop:split", Label: "dodo", Icon: "◆", Shortcut: agentKey, Data: mk("agent")},
+		{ID: "drop:split", Label: "Inbox", Icon: "✉", Shortcut: "^B i", Data: mk("inbox")},
+		{ID: "drop:split", Label: "Group", Icon: "#", Shortcut: "^B M", Data: mk("group")},
+		{ID: "drop:split", Label: "Settings", Icon: "⚙", Shortcut: "^B C", Data: mk("config")},
 	}
 	m.contextMenu.Open(title, anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
@@ -245,32 +266,32 @@ func (m *WorkbenchModel) handleGitBranchesLoaded(msg gitBranchesLoadedMsg) {
 }
 
 // openAgentsDropdown opens an upward anchored dropdown listing active / blocked agents.
-func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int) {
+func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int, upward bool) {
 	title := "Agents"
 	if onlyPerms {
 		title = "Approvals"
 	}
 	var items []kit.MenuItem
 	for _, p := range m.store.Snapshot.Panes {
-		if p.Collapsed || !strings.EqualFold(p.Kind, "agent") {
+		if !isAgentOrExternalAgentPane(p) {
 			continue
 		}
 		if onlyPerms && p.PendingPermissions <= 0 {
 			continue
 		}
 		icon := "●"
-		det := "idle"
+		det := ""
 		if p.PendingPermissions > 0 {
 			icon = "⚠"
 			det = fmt.Sprintf("%d pending", p.PendingPermissions)
-		} else if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") {
+		} else if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running") {
 			icon = "◐"
 			det = "running"
+		} else if m.unreadDone[p.UID] != "" {
+			icon = "✓"
+			det = "done"
 		}
-		lbl := p.Title
-		if lbl == "" {
-			lbl = "dodo"
-		}
+		lbl := displayPaneTitle(p, m.panes[p.UID])
 		items = append(items, kit.MenuItem{
 			ID:      "agent:jump:" + p.UID,
 			Label:   lbl,
@@ -283,7 +304,7 @@ func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int
 	if len(items) == 0 {
 		items = append(items, kit.MenuItem{ID: "pane_agent", Label: "Open Agent", Icon: "◆"})
 	}
-	m.contextMenu.Open(title, anchorX, anchorY, true, items)
+	m.contextMenu.Open(title, anchorX, anchorY, upward, items)
 	m.overlay = overlayMenu
 }
 
@@ -337,14 +358,13 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 		{ID: "pane:split_v_diff", Label: "Right · Diff", Icon: "±", Shortcut: "^B g", Data: data},
 		{Divider: true},
 		{ID: "pane:zoom", Label: zoomLbl, Icon: "⤢", Shortcut: "^B z", Data: data},
+		{ID: "pane:hide", Label: "Hide (Keep Alive)", Icon: "◌", Shortcut: "^B I", Data: data},
+		{ID: "pane:rename", Label: "Rename", Icon: "✎", Shortcut: "^B r", Data: data},
 		{ID: "balance_layout", Label: "Balance", Icon: "=", Shortcut: "^B ="},
 		{Divider: true},
 		{ID: "pane:close", Label: "Close", Icon: "×", Shortcut: "^B x", Tone: kit.ToneError, Data: data},
 	}
-	title := info.Title
-	if title == "" {
-		title = defaultTitleForKind(info.Kind)
-	}
+	title := displayPaneTitle(info, m.panes[info.UID])
 	m.contextMenu.Open(title, anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
 }
@@ -369,7 +389,8 @@ func (m *WorkbenchModel) openSidebarContextMenu(row sidebarRow, anchorX, anchorY
 			{ID: "ws:new_tab", Label: "+ Tab", Shortcut: "^B c", Data: data},
 			{ID: "ws:rename", Label: "Rename", Icon: "✎", Data: data},
 			{Divider: true},
-			{ID: "new_workspace", Label: "+ Space", Shortcut: "^B W"},
+			{ID: "new_workspace", Label: "+ Space / Worktree", Shortcut: "^B W"},
+			{ID: "ws:close", Label: "Close Space", Icon: "×", Tone: kit.ToneError, Data: data},
 		}
 		m.contextMenu.Open(row.Label, anchorX, anchorY, false, items)
 		m.overlay = overlayMenu
@@ -448,7 +469,7 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return m.splitPaneUID(target, dir, "terminal")
 	case item.ID == "tab:close":
 		if data.tabRef != "" {
-			return store.CloseTabCmd(m.opts.Client, data.wsRef, data.tabRef, false)
+			return m.requestCloseTab(data.wsRef, data.tabRef, data.wsID, data.tabID)
 		}
 		return m.closeActiveTab()
 	case item.ID == "pane:split_v_term":
@@ -466,11 +487,50 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 			return m.toggleZoomPane(data.paneUID)
 		}
 		return m.toggleZoomFocused()
+	case item.ID == "pane:hide":
+		if data.paneUID != "" {
+			return store.HidePaneCmd(m.opts.Client, data.paneUID)
+		}
+		return m.hideFocusedPane()
+	case item.ID == "pane:rename":
+		if data.paneUID != "" {
+			title := ""
+			if info := m.lookupPaneInfo(data.paneUID); info != nil {
+				title = displayPaneTitle(*info, m.panes[data.paneUID])
+			}
+			m.openPromptRenamePane(data.paneUID, title)
+			return nil
+		}
+		m.openPrompt(promptRenamePane)
+		return nil
 	case item.ID == "pane:close":
 		if data.paneUID != "" {
-			return store.ClosePaneCmd(m.opts.Client, data.paneUID)
+			return m.requestClosePane(data.paneUID)
 		}
 		return m.closeFocusedPane()
+	case item.ID == "ws:close":
+		if ws := m.workspaceByID(data.wsID); ws != nil {
+			return m.requestCloseWorkspace(*ws)
+		}
+		return nil
+	case strings.HasPrefix(item.ID, "tab:switch:"):
+		if ws := m.workspaceByID(data.wsID); ws != nil {
+			for _, tab := range ws.Tabs {
+				if tab.ID == data.tabID {
+					return m.switchToTab(ws, tab)
+				}
+			}
+		}
+		return nil
+	case strings.HasPrefix(item.ID, "done:jump:"):
+		if data.paneUID != "" {
+			m.clearUnreadDone(data.paneUID)
+			return m.focusPaneByUID(data.paneUID)
+		}
+		return nil
+	case item.ID == "done:clear_all":
+		m.clearAllUnreadDone()
+		return nil
 	case item.ID == "ws:switch" || strings.HasPrefix(item.ID, "ws:switch:"):
 		if ws := m.workspaceByID(data.wsID); ws != nil {
 			return m.switchToWorkspace(*ws)

@@ -75,13 +75,18 @@ type CodeView struct {
 	ID              string
 	ShowLineNumbers bool
 	ShowScrollbar   bool
+	ShowCursor      bool
+	WrapLines       bool
 	StartLine       int // 1-based line number of lines[0]; <= 1 defaults to 1
 	TabWidth        int
 	WheelStep       int
 	ZIndex          int
 
-	ScrollY int
-	ScrollX int
+	ScrollY      int
+	ScrollX      int
+	CursorLine   int
+	SelectActive bool
+	SelectAnchor int
 
 	path        string
 	rawSource   string
@@ -131,13 +136,21 @@ func (cv *CodeView) SetContent(path, source string) {
 	if cv.path == path && cv.rawSource == source {
 		return
 	}
+	pathChanged := cv.path != path
 	cv.path = path
 	cv.rawSource = source
+	if pathChanged {
+		cv.CursorLine = 0
+		cv.SelectActive = false
+		cv.SelectAnchor = 0
+	}
 	if source == "" {
 		cv.lines = nil
 		cv.lineSpans = nil
 		cv.ScrollY = 0
 		cv.ScrollX = 0
+		cv.CursorLine = 0
+		cv.SelectActive = false
 		cv.recomputeMatches()
 		return
 	}
@@ -150,6 +163,7 @@ func (cv *CodeView) SetContent(path, source string) {
 	expanded := strings.ReplaceAll(norm, "\t", strings.Repeat(" ", tabW))
 	cv.lines = strings.Split(expanded, "\n")
 	cv.lineSpans = syntax.HighlightLines(path, expanded)
+	cv.clampCursor()
 	cv.clampScroll(cv.effectiveViewH())
 	cv.recomputeMatches()
 }
@@ -372,6 +386,9 @@ func (cv *CodeView) ScrollToLine(line int) {
 	if line >= len(cv.lines) {
 		line = len(cv.lines) - 1
 	}
+	if cv.ShowCursor {
+		cv.CursorLine = line
+	}
 	viewH := cv.effectiveViewH()
 	if line < cv.ScrollY || line >= cv.ScrollY+viewH {
 		cv.ScrollY = max(0, line-viewH/3)
@@ -419,6 +436,10 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	}
 	cv.lastRect = rect
 	cv.lastViewH = rect.H
+	if cv.WrapLines {
+		cv.renderWrapped(c, hm, rect, th)
+		return
+	}
 	cv.clampScroll(rect.H)
 
 	baseSt := th.BaseStyle()
@@ -458,7 +479,13 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	codeX := contentRect.X + gutterW
 	codeW := contentRect.W - gutterW
 	numSt := th.MutedStyle()
+	cursorNumSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0).Bold(true)
 	sepSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0)
+	cursorSepSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0).Bold(true)
+	selBg := th.SurfaceAccent
+	selBaseSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(selBg)
+	selNumSt := tcell.StyleDefault.Foreground(th.Accent).Background(selBg).Bold(true)
+	selSepSt := tcell.StyleDefault.Foreground(th.Accent).Background(selBg)
 	matchSt := th.BadgeStyle(th.AccentSoft)
 	activeMatchSt := th.BadgeStyle(th.Warning)
 
@@ -468,11 +495,29 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 			break
 		}
 		sy := contentRect.Y + row
+		selected := cv.isLineSelected(lineIdx)
+		isCursor := cv.ShowCursor && lineIdx == cv.CursorLine
+
+		lineBG := th.Surface0
+		lineBase := baseSt
+		gNumSt := numSt
+		gSepSt := sepSt
+		if selected {
+			lineBG = selBg
+			lineBase = selBaseSt
+			gNumSt = selNumSt
+			gSepSt = selSepSt
+			c.Fill(layout.Rect{X: contentRect.X, Y: sy, W: contentRect.W, H: 1}, ' ', selBaseSt)
+		} else if isCursor {
+			gNumSt = cursorNumSt
+			gSepSt = cursorSepSt
+		}
+
 		if gutterW > 0 {
 			numStr := fmt.Sprintf("%*d ", numDigits, baseLine+lineIdx)
-			c.DrawText(contentRect.X, sy, numDigits+1, numStr, numSt)
-			c.SetCell(contentRect.X+numDigits+1, sy, '│', sepSt)
-			c.SetCell(contentRect.X+numDigits+2, sy, ' ', baseSt)
+			c.DrawText(contentRect.X, sy, numDigits+1, numStr, gNumSt)
+			c.SetCell(contentRect.X+numDigits+1, sy, '│', gSepSt)
+			c.SetCell(contentRect.X+numDigits+2, sy, ' ', lineBase)
 		}
 		if codeW <= 0 {
 			continue
@@ -485,9 +530,9 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 			c, codeX, sy, codeW, cv.ScrollX,
 			cv.lines[lineIdx], spans,
 			cv.matchesForLine(lineIdx),
-			baseSt, matchSt, activeMatchSt,
+			lineBase, matchSt, activeMatchSt,
 			func(tok syntax.TokenKind) tcell.Style {
-				return SyntaxStyle(th, tok, th.Surface0)
+				return SyntaxStyle(th, tok, lineBG)
 			},
 		)
 	}

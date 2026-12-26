@@ -20,6 +20,8 @@ type TerminalStreamOpsBackend interface {
 	RestartTerminalTabDomain(target string) error
 	SetSplitRatioDomain(req appport.SetSplitRatioRequest) error
 	MoveTabDomain(req appport.MoveTabRequest) error
+	MovePaneToRootSplitDomain(req appport.RootSplitMoveRequest) error
+	MergeTabIntoPaneDomain(req appport.MergeTabRequest) error
 }
 
 // StreamOpsHandler adapts daemon terminal stream & surface control RPCs to TerminalStreamOpsBackend.
@@ -138,6 +140,26 @@ func (h *StreamOpsHandler) MoveTab(req daemon.MuxMoveTabRequest) (daemon.MuxOKRe
 	return daemon.MuxOKResponse{OK: true}, nil
 }
 
+func (h *StreamOpsHandler) MovePaneToRootSplit(req daemon.MuxRootSplitMoveRequest) (daemon.MuxOKResponse, error) {
+	if h == nil || h.backend == nil {
+		return daemon.MuxOKResponse{}, InvalidControl("surface service unavailable")
+	}
+	if err := h.backend.MovePaneToRootSplitDomain(req); err != nil {
+		return daemon.MuxOKResponse{}, MapDomainError(err)
+	}
+	return daemon.MuxOKResponse{OK: true}, nil
+}
+
+func (h *StreamOpsHandler) MergeTabIntoPane(req daemon.MuxMergeTabRequest) (daemon.MuxOKResponse, error) {
+	if h == nil || h.backend == nil {
+		return daemon.MuxOKResponse{}, InvalidControl("surface service unavailable")
+	}
+	if err := h.backend.MergeTabIntoPaneDomain(req); err != nil {
+		return daemon.MuxOKResponse{}, MapDomainError(err)
+	}
+	return daemon.MuxOKResponse{OK: true}, nil
+}
+
 // RegisterStreamHandlers registers terminal stream and surface control actions on r.
 func RegisterStreamHandlers(r *Router, backend TerminalStreamOpsBackend) {
 	h := NewStreamOpsHandler(backend)
@@ -170,5 +192,11 @@ func RegisterStreamHandlers(r *Router, backend TerminalStreamOpsBackend) {
 	})
 	HandleTyped(r, daemon.ActionMuxMoveTab, func(_ context.Context, req daemon.MuxMoveTabRequest) (daemon.MuxOKResponse, error) {
 		return h.MoveTab(req)
+	})
+	HandleTyped(r, daemon.ActionMuxMovePaneRoot, func(_ context.Context, req daemon.MuxRootSplitMoveRequest) (daemon.MuxOKResponse, error) {
+		return h.MovePaneToRootSplit(req)
+	})
+	HandleTyped(r, daemon.ActionMuxMergeTab, func(_ context.Context, req daemon.MuxMergeTabRequest) (daemon.MuxOKResponse, error) {
+		return h.MergeTabIntoPane(req)
 	})
 }

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -26,15 +28,27 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
-func runWithDaemonV2(cfgPath, root string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
+type errV2ProjectSwitch struct {
+	targetRoot string
+}
+
+func (e *errV2ProjectSwitch) Error() string {
+	return "switch project to " + e.targetRoot
+}
+
+func runWithDaemonV2(cfgPath, root, file string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
 	cli.RepairStartupHooks(root)
+	initialFile := file
 	return runWithDaemonV2With(cfgPath, root, noSession, resumeID, build, cli.ProjectSocketWithOptions, func(sockPath, cfgPath, root string) (int, error) {
+		f := initialFile
+		initialFile = ""
 		return runV2Client(v2ClientRequest{
-			SocketPath: sockPath,
-			ConfigPath: cfgPath,
-			Root:       root,
-			ModeLabel:  "v2/headless",
-			Stderr:     os.Stderr,
+			SocketPath:  sockPath,
+			ConfigPath:  cfgPath,
+			Root:        root,
+			InitialFile: f,
+			ModeLabel:   "v2/headless",
+			Stderr:      os.Stderr,
 		})
 	})
 }
@@ -47,7 +61,8 @@ func runWithDaemonV2With(
 	resolveSocket func(cfgPath, targetDir string, opts cli.ProjectSocketOptions) (string, bool, string, error),
 	runClient func(sockPath, cfgPath, root string) (int, error),
 ) (int, error) {
-	var upgradeHint string
+	currentRoot := root
+	prevRoot := ""
 	opts := cli.ProjectSocketOptions{
 		NoSession: noSession,
 		ResumeID:  resumeID,
@@ -55,36 +70,62 @@ func runWithDaemonV2With(
 		NoTUI:     true,
 		Build:     build,
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		sock, existing, hint, err := resolveSocket(cfgPath, root, opts)
-		if err != nil {
-			return 1, err
+	for {
+		var upgradeHint string
+		switched := false
+		for attempt := 0; attempt < 2; attempt++ {
+			sock, existing, hint, err := resolveSocket(cfgPath, currentRoot, opts)
+			if err != nil {
+				if prevRoot != "" && prevRoot != currentRoot {
+					fmt.Fprintf(os.Stderr, "dodo: failed switching to %s (%v); returning to %s\n", currentRoot, err, prevRoot)
+					currentRoot = prevRoot
+					prevRoot = ""
+					switched = true
+					break
+				}
+				return 1, err
+			}
+			upgradeHint = hint
+			code, attachErr := runClient(sock, cfgPath, currentRoot)
+			var sw *errV2ProjectSwitch
+			if attachErr != nil && errors.As(attachErr, &sw) && strings.TrimSpace(sw.targetRoot) != "" {
+				nextRoot := filepath.Clean(strings.TrimSpace(sw.targetRoot))
+				if filepath.IsAbs(nextRoot) {
+					prevRoot = currentRoot
+					currentRoot = nextRoot
+					opts.NoSession = false
+					opts.ResumeID = ""
+					switched = true
+					break
+				}
+			}
+			if attachErr != nil && attempt == 0 && existing && isRetryableStructuredAttachError(attachErr) {
+				upgradeHint = ""
+				continue
+			}
+			if upgradeHint != "" {
+				fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
+			}
+			if attachErr != nil {
+				return code, fmt.Errorf("v2 workbench client (%s): %w (verify daemon status with 'dodo --list-daemons' or restart via 'dodo mux start')", sock, attachErr)
+			}
+			return code, nil
 		}
-		upgradeHint = hint
-		code, attachErr := runClient(sock, cfgPath, root)
-		if attachErr != nil && attempt == 0 && existing && isRetryableStructuredAttachError(attachErr) {
-			upgradeHint = ""
-			continue
+		if !switched {
+			return 1, errors.New("failed to attach v2 workbench client to daemon")
 		}
-		if upgradeHint != "" {
-			fmt.Fprintln(os.Stderr, "dodo:", upgradeHint)
-		}
-		if attachErr != nil {
-			return code, fmt.Errorf("v2 workbench client (%s): %w (verify daemon status with 'dodo --list-daemons' or restart via 'dodo mux start')", sock, attachErr)
-		}
-		return code, nil
 	}
-	return 1, errors.New("failed to attach v2 workbench client to daemon")
 }
 
 type v2ClientRequest struct {
-	SocketPath string
-	ConfigPath string
-	Root       string
-	RemoteHost string
-	RemoteDir  string
-	ModeLabel  string
-	Stderr     io.Writer
+	SocketPath  string
+	ConfigPath  string
+	Root        string
+	InitialFile string
+	RemoteHost  string
+	RemoteDir   string
+	ModeLabel   string
+	Stderr      io.Writer
 }
 
 type v2ClientDeps struct {
@@ -197,6 +238,9 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 
 	themeName := "auto"
 	mouseCapture := true
+	var keybindings map[string]string
+	desktopNotify := "auto"
+	asciiIcons := false
 	if req.ConfigPath != "" || req.Root != "" {
 		if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
 			GlobalPath:    req.ConfigPath,
@@ -204,6 +248,9 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		}); cfgErr == nil {
 			themeName = resolveV2ThemeFromConfig(cfg)
 			mouseCapture = cfg.MouseCapture
+			keybindings = cfg.Keybindings
+			desktopNotify = cfg.DesktopNotifications
+			asciiIcons = strings.EqualFold(strings.TrimSpace(cfg.ActivityIcons), "ascii")
 		}
 	}
 
@@ -231,18 +278,28 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		oscWriter = colorTTY
 	}
 
+	var listProjects func() []uiapp.ProjectEntry
+	if req.RemoteHost == "" && !strings.HasPrefix(strings.TrimSpace(req.SocketPath), "ssh://") {
+		listProjects = buildV2ProjectLister(req.ConfigPath, req.Root)
+	}
+
 	ctx, stop := deps.notifyContext(context.Background())
 	defer stop()
 	cid := fmt.Sprintf("dodo-v2-%d", os.Getpid())
 	reason, runErr := deps.runV2(ctx, screen, uiapp.Options{
-		Client:        deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
-		PaneFactory:   uiapp.DefaultPaneFactory(),
-		ThemeName:     themeName,
-		ModeLabel:     modeLabel,
-		ClientID:      cid,
-		ClipboardCopy: deps.clipboardCopy,
-		OSC52Writer:   oscWriter,
-		Version:       version,
+		Client:               deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
+		PaneFactory:          uiapp.DefaultPaneFactory(),
+		ThemeName:            themeName,
+		ModeLabel:            modeLabel,
+		ClientID:             cid,
+		ClipboardCopy:        deps.clipboardCopy,
+		OSC52Writer:          oscWriter,
+		ListProjects:         listProjects,
+		Version:              version,
+		Keybindings:          keybindings,
+		DesktopNotifications: desktopNotify,
+		InitialFile:          req.InitialFile,
+		ASCII:                asciiIcons,
 		OnShutdownDaemon: func(_ context.Context, force bool) error {
 			return deps.shutdownDaemon(req.SocketPath, daemon.ShutdownOptions{
 				Force:       force,
@@ -255,6 +312,11 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		return 1, runErr
 	}
+	if strings.HasPrefix(reason, "switch:") {
+		if nextRoot := strings.TrimSpace(strings.TrimPrefix(reason, "switch:")); nextRoot != "" {
+			return 0, &errV2ProjectSwitch{targetRoot: nextRoot}
+		}
+	}
 	if reason == "" && errors.Is(runErr, context.Canceled) {
 		reason = "context canceled"
 	}
@@ -262,10 +324,54 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	return 0, nil
 }
 
+func buildV2ProjectLister(cfgPath, activeRoot string) func() []uiapp.ProjectEntry {
+	return func() []uiapp.ProjectEntry {
+		projects, err := daemon.Projects(cfgPath)
+		if err != nil {
+			return nil
+		}
+		canonActive := ""
+		if activeRoot != "" {
+			canonActive = daemon.CanonicalPath(activeRoot)
+		}
+		entries := make([]uiapp.ProjectEntry, 0, len(projects))
+		for _, p := range projects {
+			if p.Missing || p.Root == "" {
+				continue
+			}
+			entries = append(entries, uiapp.ProjectEntry{
+				Name:               filepath.Base(p.Root),
+				Root:               p.Root,
+				Running:            p.Running(),
+				Active:             canonActive != "" && daemon.CanonicalPath(p.Root) == canonActive,
+				ActiveAgents:       p.Status.ActiveAgents,
+				PendingPermissions: p.Status.PendingPermissions,
+				AgentErrors:        p.Status.AgentErrors,
+				PendingReviews:     p.Status.PendingReviews,
+			})
+		}
+		sort.SliceStable(entries, func(i, j int) bool {
+			if entries[i].Active != entries[j].Active {
+				return entries[i].Active
+			}
+			if entries[i].Running != entries[j].Running {
+				return entries[i].Running
+			}
+			return entries[i].Name < entries[j].Name
+		})
+		return entries
+	}
+}
+
 func runStandaloneV2(cfg config.Config, target, resumeID string) error {
-	root, err := cli.ResolveRootArg(target)
+	root, file, err := daemon.ResolveTarget(target)
 	if err != nil {
-		return err
+		var rErr error
+		root, rErr = cli.ResolveRootArg(target)
+		if rErr != nil {
+			return err
+		}
+		file = ""
 	}
 	devTty, err := tcell.NewDevTty()
 	if err != nil {
@@ -304,21 +410,52 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 	})
 	defer mgr.Close()
 
-	_ = server.ApplyStartupResume(mgr, resumeID)
+	restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
+		Headless: false,
+		ResumeID: resumeID,
+	})
+	if cfg.SessionRestore != "off" && !restore.PauseAutoSave {
+		saver := core.NewSessionAutoSaver(mgr, nil)
+		saver.Start()
+		defer func() { _ = saver.StopAndFlush() }()
+	}
+	if watcher, watchErr := config.NewConfigWatcher(config.LoadOptions{
+		GlobalPath:    cfg.FilePath,
+		WorkspaceRoot: root,
+	}); watchErr == nil {
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			for ev := range watcher.Events() {
+				if ev.Err == nil {
+					mgr.ReloadConfig(ev.Config)
+				}
+			}
+		}()
+		defer func() {
+			_ = watcher.Close()
+			<-watchDone
+		}()
+	}
+
 	localClient := server.NewLocalAppClient(mgr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	err = uiapp.Run(ctx, screen, uiapp.Options{
-		Client:        localClient,
-		PaneFactory:   uiapp.DefaultPaneFactory(),
-		ThemeName:     resolveV2ThemeFromConfig(cfg),
-		ModeLabel:     "v2/standalone",
-		ClientID:      fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
-		ClipboardCopy: defaultClipboardCopy,
-		OSC52Writer:   colorTTY,
-		Version:       version,
+		Client:               localClient,
+		PaneFactory:          uiapp.DefaultPaneFactory(),
+		ThemeName:            resolveV2ThemeFromConfig(cfg),
+		ModeLabel:            "v2/standalone",
+		ClientID:             fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
+		ClipboardCopy:        defaultClipboardCopy,
+		OSC52Writer:          colorTTY,
+		Version:              version,
+		Keybindings:          cfg.Keybindings,
+		DesktopNotifications: cfg.DesktopNotifications,
+		InitialFile:          file,
+		ASCII:                strings.EqualFold(strings.TrimSpace(cfg.ActivityIcons), "ascii"),
 	})
 	if errors.Is(err, context.Canceled) {
 		return nil

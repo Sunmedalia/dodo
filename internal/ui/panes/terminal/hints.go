@@ -295,7 +295,9 @@ func (m *Model) handleHintKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd 
 
 	switch picked.kind {
 	case hintKindURL:
-		if ctx.CopyText != nil {
+		if isSafeExternalURL(picked.target) && ctx.OpenURL != nil {
+			ctx.OpenURL(picked.target)
+		} else if ctx.CopyText != nil {
 			ctx.CopyText(picked.target)
 		}
 	case hintKindFile:

@@ -32,11 +32,13 @@ const (
 
 // DiffLine holds one parsed diff line with line numbers and syntax highlight spans.
 type DiffLine struct {
-	Kind    DiffLineKind
-	OldLine int
-	NewLine int
-	Text    string
-	Spans   []syntax.Span
+	Kind         DiffLineKind
+	OldLine      int
+	NewLine      int
+	Text         string
+	Spans        []syntax.Span
+	ChangedStart int // optional intraline diff highlight start byte offset
+	ChangedEnd   int // optional intraline diff highlight end byte offset
 }
 
 // SplitDiffRow pairs old-side and new-side DiffLines for Side-by-Side rendering.

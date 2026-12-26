@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	responsiveSplitMin = 80
+	responsiveSplitMin = 56
 	defaultTreeLimit   = 1000
 	defaultSearchLimit = 200
 )
@@ -36,6 +36,7 @@ const (
 	inputNone inputMode = iota
 	inputFilter
 	inputSearch
+	inputPreviewSearch
 )
 
 type focusSide uint8
@@ -93,13 +94,16 @@ type Model struct {
 	treeList   *kit.VirtualList
 	searchList *kit.VirtualList
 	codeView   *kit.CodeView
+	mdView     *kit.MarkdownView
 	hits       *render.HitMap
 
-	preview         appport.FilePreviewResult
-	previewLoaded   bool
-	previewLoading  bool
-	previewJumpLine int
-	previewErr      string
+	preview            appport.FilePreviewResult
+	previewLoaded      bool
+	previewLoading     bool
+	previewJumpLine    int
+	previewErr         string
+	markdownRaw        bool
+	previewSearchQuery string
 
 	filterQuery   string
 	searchQuery   string
@@ -139,6 +143,10 @@ func New(paneUID string, workspaceID int, files appport.FilesPort) *Model {
 	codeView := kit.NewCodeView(prefix + ":code")
 	codeView.ShowLineNumbers = true
 	codeView.ShowScrollbar = true
+	codeView.ShowCursor = true
+
+	mdView := kit.NewMarkdownView(prefix+":md", nil)
+	mdView.ShowScrollbar = true
 
 	return &Model{
 		paneUID:     paneUID,
@@ -148,6 +156,7 @@ func New(paneUID string, workspaceID int, files appport.FilesPort) *Model {
 		treeList:    treeList,
 		searchList:  searchList,
 		codeView:    codeView,
+		mdView:      mdView,
 		hits:        render.NewHitMap(),
 	}
 }
@@ -232,13 +241,28 @@ func (m *Model) FooterHints() []pane.Hint {
 			{Key: "Enter", Label: "Search"},
 			{Key: "Esc", Label: "Cancel"},
 		}
-	}
-	if m.isNarrow(m.lastWidth) && m.narrowPreview {
+	case inputPreviewSearch:
 		return []pane.Hint{
-			{Key: "j/k", Label: "Scroll"},
-			{Key: "y", Label: "Copy path"},
-			{Key: "Esc", Label: "Tree"},
+			{Key: "Enter", Label: "Find"},
+			{Key: "Esc", Label: "Clear"},
 		}
+	}
+	if (m.isNarrow(m.lastWidth) && m.narrowPreview) || (!m.isNarrow(m.lastWidth) && m.focus == focusPreview) {
+		hints := []pane.Hint{
+			{Key: "j/k", Label: "Move"},
+			{Key: "/", Label: "Find"},
+			{Key: "v", Label: "Select"},
+			{Key: "w", Label: "Wrap"},
+			{Key: "@", Label: "Agent"},
+			{Key: "y/Y", Label: "Copy"},
+		}
+		if isMarkdownFile(previewDisplayPath(m.preview)) {
+			hints = append(hints, pane.Hint{Key: "m", Label: "Raw/MD"})
+		}
+		if m.isNarrow(m.lastWidth) {
+			hints = append(hints, pane.Hint{Key: "Esc", Label: "Tree"})
+		}
+		return hints
 	}
 	if m.showingSearch {
 		return []pane.Hint{
@@ -350,6 +374,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 				m.filterQuery = m.input.Value()
 				m.showingSearch = false
 				cmd = m.loadTreeCmd(m.effectiveWorkspaceID(ctx))
+			} else if m.inputMode == inputPreviewSearch {
+				m.previewSearchQuery = m.input.Value()
+				m.codeView.SetSearch(m.previewSearchQuery)
 			}
 		}
 	case runtime.MouseMsg:
@@ -396,8 +423,11 @@ func (m *Model) resetWorkspaceState() {
 	m.previewLoaded = false
 	m.previewErr = ""
 	m.previewJumpLine = 0
+	m.markdownRaw = false
+	m.previewSearchQuery = ""
 	m.codeView.StartLine = 1
 	m.codeView.SetContent("", "")
+	m.mdView.SetContent("", "")
 	m.filterQuery = ""
 	m.searchQuery = ""
 	m.searchResult = appport.FileSearchResult{}
@@ -540,7 +570,9 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 		return nil
 	}
 	prevPath := previewDisplayPath(m.preview)
+	prevStartLine := max(1, m.preview.StartLine)
 	prevScrollY := m.codeView.ScrollY
+	prevTopLine := prevStartLine + prevScrollY
 	m.preview = msg.result
 	m.preview.Lines = append([]string(nil), msg.result.Lines...)
 	m.previewLoaded = true
@@ -550,26 +582,43 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 	if m.preview.Binary {
 		m.codeView.StartLine = 1
 		m.codeView.SetContent("", "")
+		m.mdView.SetContent("", "")
 		return nil
 	}
 
 	langPath := previewDisplayPath(m.preview)
 	content := strings.Join(m.preview.Lines, "\n")
-	m.codeView.StartLine = max(1, m.preview.StartLine)
+	if prevPath != langPath {
+		m.markdownRaw = msg.jumpLine > 0
+		m.previewSearchQuery = ""
+	} else if msg.jumpLine > 0 {
+		m.markdownRaw = true
+	}
+	newStartLine := max(1, m.preview.StartLine)
+	m.codeView.StartLine = newStartLine
 	m.codeView.SetContent(langPath, content)
+	if prevPath != "" && prevPath == langPath && prevStartLine != newStartLine && m.codeView.SelectActive {
+		m.codeView.SelectAnchor = max(0, m.codeView.SelectAnchor+(prevStartLine-newStartLine))
+	}
+	if isMarkdownFile(langPath) {
+		m.mdView.SetContent(langPath, content)
+	} else {
+		m.mdView.SetContent("", "")
+	}
 
-	if m.showingSearch && m.searchQuery != "" {
+	if m.previewSearchQuery != "" {
+		m.codeView.SetSearch(m.previewSearchQuery)
+	} else if m.showingSearch && m.searchQuery != "" {
 		m.codeView.SetSearch(m.searchQuery)
 	} else {
 		m.codeView.SetSearch("")
 	}
 
 	if msg.jumpLine > 0 {
-		startLine := max(1, m.preview.StartLine)
-		targetIdx := max(0, msg.jumpLine-startLine)
+		targetIdx := max(0, msg.jumpLine-newStartLine)
 		m.codeView.ScrollToLine(targetIdx)
 	} else if msg.preserveScroll && prevPath != "" && prevPath == langPath {
-		m.codeView.ScrollY = prevScrollY
+		m.codeView.ScrollY = max(0, prevTopLine-newStartLine)
 		m.codeView.ClampScroll()
 	} else {
 		m.codeView.Top()

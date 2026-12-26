@@ -370,16 +370,17 @@ type MuxWaitResponse struct {
 }
 
 type MuxPromptRequest struct {
-	Target          string   `json:"target,omitempty"`
-	Prompt          string   `json:"prompt"`
-	FocusPaths      []string `json:"focusPaths,omitempty"`
-	Wait            bool     `json:"wait,omitempty"`
-	TimeoutMs       int      `json:"timeoutMs,omitempty"`
-	StallMs         int      `json:"stallMs,omitempty"`
-	Capture         bool     `json:"capture,omitempty"`
-	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
-	LastLines       int      `json:"lastLines,omitempty"`
-	JoinWrapped     bool     `json:"joinWrapped,omitempty"`
+	Target          string                     `json:"target,omitempty"`
+	Prompt          string                     `json:"prompt"`
+	FocusPaths      []string                   `json:"focusPaths,omitempty"`
+	Attachments     []appport.PromptAttachment `json:"attachments,omitempty"`
+	Wait            bool                       `json:"wait,omitempty"`
+	TimeoutMs       int                        `json:"timeoutMs,omitempty"`
+	StallMs         int                        `json:"stallMs,omitempty"`
+	Capture         bool                       `json:"capture,omitempty"`
+	ScrollbackLines int                        `json:"scrollbackLines,omitempty"`
+	LastLines       int                        `json:"lastLines,omitempty"`
+	JoinWrapped     bool                       `json:"joinWrapped,omitempty"`
 }
 
 type MuxPromptResponse struct {

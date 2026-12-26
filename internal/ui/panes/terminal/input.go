@@ -27,15 +27,45 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 
 	if m.exited {
-		if ev.Key() == tcell.KeyEnter && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-			return m.restartTerminalTabCmd()
-		}
-		if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
-			if strings.EqualFold(ev.Str(), "r") {
+		if ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+			if ev.Key() == tcell.KeyEnter {
 				return m.restartTerminalTabCmd()
+			}
+			if ev.Key() == tcell.KeyEsc {
+				return m.dismissExitedTerminal(ctx)
+			}
+			if ev.Key() == tcell.KeyRune {
+				if strings.EqualFold(ev.Str(), "r") {
+					return m.restartTerminalTabCmd()
+				}
+				if strings.EqualFold(ev.Str(), "q") {
+					return m.dismissExitedTerminal(ctx)
+				}
 			}
 		}
 		return nil
+	}
+
+	// Shift+PageUp / Shift+PageDown scroll local scrollback history in live mode.
+	if !m.modes.AltScreen && ev.Modifiers()&tcell.ModShift != 0 && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
+		if ev.Key() == tcell.KeyPgUp {
+			if m.buf.sbLen > 0 {
+				_, viewH := m.viewportSize()
+				step := max(1, viewH/2)
+				m.scrollOffset = clampInt(m.scrollOffset+step, 0, m.buf.sbLen)
+				return m.maybeFetchScrollbackCmd()
+			}
+			return nil
+		}
+		if ev.Key() == tcell.KeyPgDn {
+			if m.scrollOffset > 0 {
+				_, viewH := m.viewportSize()
+				step := max(1, viewH/2)
+				m.scrollOffset = max(0, m.scrollOffset-step)
+				return m.maybeFetchScrollbackCmd()
+			}
+			return nil
+		}
 	}
 
 	req, ok := translateKeyEvent(m.paneUID, ev)
@@ -290,6 +320,22 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	tx := clampInt(mx-body.X, 0, body.W-1)
 	ty := clampInt(my-body.Y, 0, body.H-1)
 
+	// Ctrl/Meta+Click opens safe HTTP(S)/mailto hyperlinks under the cursor.
+	if primaryPressed && inBody && m.mode == modeLive && mod&(tcell.ModCtrl|tcell.ModMeta) != 0 {
+		absRow := m.topAbsRow(body.H) + ty
+		if rawURL := m.urlAtCell(absRow, tx, body.W); rawURL != "" {
+			if isSafeExternalURL(rawURL) && ctx.OpenURL != nil {
+				ctx.OpenURL(rawURL)
+			} else if ctx.CopyText != nil {
+				ctx.CopyText(rawURL)
+			}
+			// Do not let a subsequent button release leak an orphan mouse release to DEC apps.
+			m.forwardedMouseHeld = false
+			m.lastMouseBtns = btns &^ mouseClickButtonsMask
+			return nil
+		}
+	}
+
 	// Forward mouse events to DEC-mouse-enabled programs when live and Shift is NOT held
 	// (or finish releasing a previously forwarded press even if pointer left body).
 	if m.modes.MouseMode > 0 && m.mode == modeLive && !m.exited && m.scrollOffset == 0 && !m.dragActive &&
@@ -425,4 +471,49 @@ func (m *Model) forwardTerminalMouse(tx, ty int, btns, prevBtns tcell.ButtonMask
 	m.lastMouseX = tx
 	m.lastMouseY = ty
 	return runtime.Batch(cmds...)
+}
+
+func (m *Model) dismissExitedTerminal(ctx pane.Context) runtime.Cmd {
+	if len(m.tabs) > 1 {
+		idx := m.activeTabIdx
+		if idx < 0 || idx >= len(m.tabs) {
+			idx = 0
+		}
+		return m.closeTerminalTabCmd(idx)
+	}
+	if ctx.ClosePane != nil {
+		ctx.ClosePane()
+	}
+	return nil
+}
+
+func (m *Model) urlAtCell(absRow, col, width int) string {
+	if raw := m.buf.cellURL(absRow, col, width); raw != "" {
+		return raw
+	}
+	line, colOfByte, _ := m.buf.rowPlainText(absRow, width)
+	if line == "" {
+		return ""
+	}
+	for _, loc := range quickHintURLRe.FindAllStringIndex(line, -1) {
+		rawURL := strings.TrimRight(line[loc[0]:loc[1]], ".,;:!?)")
+		if rawURL == "" || loc[0] >= len(colOfByte) {
+			continue
+		}
+		sc := colOfByte[loc[0]]
+		ec := colOfByte[min(loc[0]+len(rawURL)-1, len(colOfByte)-1)] + 1
+		if col >= sc && col < ec {
+			return rawURL
+		}
+	}
+	return ""
+}
+
+func isSafeExternalURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "-") || strings.ContainsAny(s, "\x00\r\n") {
+		return false
+	}
+	low := strings.ToLower(s)
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:")
 }
