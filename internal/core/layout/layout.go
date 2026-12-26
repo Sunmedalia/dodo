@@ -467,16 +467,17 @@ func NavigateRects(rects map[int]Rect, activeID int, dir NavDir) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	curCX := cur.X + cur.W/2
-	curCY := cur.Y + cur.H/2
+	curCX2 := cur.X*2 + cur.W
+	curCY2 := cur.Y*2 + cur.H
 	bestID := 0
+	var bestRect Rect
 	bestScore := math.MaxFloat64
 	for id, r := range rects {
 		if id == activeID || r.W <= 0 || r.H <= 0 {
 			continue
 		}
-		cx := r.X + r.W/2
-		cy := r.Y + r.H/2
+		cx2 := r.X*2 + r.W
+		cy2 := r.Y*2 + r.H
 		var primary, secondary int
 		switch dir {
 		case DirLeft:
@@ -484,33 +485,44 @@ func NavigateRects(rects map[int]Rect, activeID int, dir NavDir) (int, bool) {
 				continue
 			}
 			primary = cur.X - (r.X + r.W)
-			secondary = absInt(cy - curCY)
+			secondary = absInt(cy2 - curCY2)
 		case DirRight:
 			if r.X < cur.X+cur.W-1 {
 				continue
 			}
 			primary = r.X - (cur.X + cur.W)
-			secondary = absInt(cy - curCY)
+			secondary = absInt(cy2 - curCY2)
 		case DirUp:
 			if r.Y+r.H > cur.Y+1 {
 				continue
 			}
 			primary = cur.Y - (r.Y + r.H)
-			secondary = absInt(cx - curCX)
+			secondary = absInt(cx2 - curCX2)
 		case DirDown:
 			if r.Y < cur.Y+cur.H-1 {
 				continue
 			}
 			primary = r.Y - (cur.Y + cur.H)
-			secondary = absInt(cx - curCX)
+			secondary = absInt(cx2 - curCX2)
 		}
 		if primary < 0 {
 			primary = 0
 		}
-		score := float64(primary)*10 + float64(secondary)
-		if score < bestScore {
+		score := float64(primary)*20 + float64(secondary)
+		better := score < bestScore
+		if !better && score == bestScore && bestID != 0 {
+			if r.Y != bestRect.Y {
+				better = r.Y < bestRect.Y
+			} else if r.X != bestRect.X {
+				better = r.X < bestRect.X
+			} else {
+				better = id < bestID
+			}
+		}
+		if better {
 			bestScore = score
 			bestID = id
+			bestRect = r
 		}
 	}
 	return bestID, bestID != 0

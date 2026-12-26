@@ -65,7 +65,7 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{ID: "new_workspace", Label: "+ Space / Worktree", Shortcut: "^B W"},
 		{ID: "new_tab", Label: "+ Tab", Shortcut: "^B c"},
 		{ID: "split_right_terminal", Label: "Split Right", Icon: "◫", Shortcut: "^B v"},
-		{ID: "split_down_terminal", Label: "Split Down", Icon: "⬓", Shortcut: "^B s"},
+		{ID: "split_down_terminal", Label: "Split Down", Icon: "⊟", Shortcut: "^B s"},
 		{Divider: true},
 		{Header: true, Label: "WORKBENCH"},
 		{ID: "quick_open", Label: "Quick Open File", Icon: "/", Shortcut: "^P"},
@@ -80,7 +80,7 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{ID: "switch_project", Label: "Switch Project…", Icon: "⇄", Shortcut: "^B E"},
 		{ID: "inbox_send", Label: "Send Inbox Message…", Icon: "✉"},
 		{ID: "toggle_sidebar", Label: "Sidebar", Icon: "◧", Shortcut: "^B e"},
-		{ID: "toggle_zen", Label: "Zen Mode", Icon: "⤢", Shortcut: "^B Z"},
+		{ID: "toggle_zen", Label: "Zen Mode", Icon: "□", Shortcut: "^B Z"},
 		{ID: "toggle_term_lock", Label: "Terminal Lock", Icon: "⚿", Shortcut: "^B G"},
 		{ID: "cycle_preset", Label: "Layout", Icon: "⊞", Shortcut: "^B Space"},
 		{ID: "cycle_theme", Label: "Theme", Icon: "◐", Shortcut: "^B m"},
@@ -94,7 +94,7 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 	m.overlay = overlayMenu
 }
 
-// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⬓)
+// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⊟)
 // matching Legacy Dodo's concise pane type picker.
 func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX, anchorY int) {
 	title := "Split Right"
@@ -331,7 +331,7 @@ func (m *WorkbenchModel) openTabContextMenu(ws *appport.WorkspaceInfo, tab apppo
 		{ID: "tab:new", Label: "+ Tab", Shortcut: "^B c", Data: data},
 		{Divider: true},
 		{ID: "tab:split_right", Label: "Split Right", Icon: "◫", Shortcut: "^B v", Data: data},
-		{ID: "tab:split_down", Label: "Split Down", Icon: "⬓", Shortcut: "^B s", Data: data},
+		{ID: "tab:split_down", Label: "Split Down", Icon: "⊟", Shortcut: "^B s", Data: data},
 		{Divider: true},
 		{ID: "tab:close", Label: "Close", Icon: "×", Shortcut: "^B &", Tone: kit.ToneError, Disabled: !closable, Data: data},
 	}
@@ -352,12 +352,12 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 	items := []kit.MenuItem{
 		{Header: true, Label: "SPLIT"},
 		{ID: "pane:split_v_term", Label: "Right · Term", Icon: "◫", Shortcut: "^B v", Data: data},
-		{ID: "pane:split_h_term", Label: "Down · Term", Icon: "⬓", Shortcut: "^B s", Data: data},
+		{ID: "pane:split_h_term", Label: "Down · Term", Icon: "⊟", Shortcut: "^B s", Data: data},
 		{ID: "pane:split_v_agent", Label: "Right · dodo", Icon: "◆", Shortcut: "^B V", Data: data},
 		{ID: "pane:split_v_files", Label: "Right · Files", Icon: "▤", Shortcut: "^B f", Data: data},
 		{ID: "pane:split_v_diff", Label: "Right · Diff", Icon: "±", Shortcut: "^B g", Data: data},
 		{Divider: true},
-		{ID: "pane:zoom", Label: zoomLbl, Icon: "⤢", Shortcut: "^B z", Data: data},
+		{ID: "pane:zoom", Label: zoomLbl, Icon: "□", Shortcut: "^B z", Data: data},
 		{ID: "pane:hide", Label: "Hide (Keep Alive)", Icon: "◌", Shortcut: "^B I", Data: data},
 		{ID: "pane:rename", Label: "Rename", Icon: "✎", Shortcut: "^B r", Data: data},
 		{ID: "balance_layout", Label: "Balance", Icon: "=", Shortcut: "^B ="},

@@ -544,7 +544,7 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 
 	case sidebarRowPane:
 		if row.Zoomed {
-			drawRightChip("⤢", kit.ToneNeutral)
+			drawRightChip(m.asciiGlyph("❐", "Z"), kit.ToneNeutral)
 		}
 		if row.Permissions > 0 {
 			drawRightChip(fmt.Sprintf("⚠%d", row.Permissions), kit.ToneWarning)

@@ -95,7 +95,10 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		// 3. Main BSP Multi-Pane Canvas (borderless single-pane or shared-hairline multi-pane)
 		m.renderMainBSP(c.Sub(m.mainRect), m.hits, m.mainRect)
 
-		// 4. Crisp 1-cell top & bottom horizontal rules with exact T-junctions
+		// 3b. Legacy-parity focused pane highlight & rounded border corners in multi-pane mode
+		m.renderFocusBorderOutline(c)
+
+		// 4. Crisp 1-cell top & bottom horizontal rules with exact T-junctions (when enabled)
 		m.renderChromeHairlines(c, bounds)
 
 		// 5. Floating Popup Layer (when visible)
@@ -138,67 +141,65 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	// Far-left: clickable Sidebar toggle button (◧).
 	x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 		ID:      "topbar:sidebar",
-		Label:   "◧",
+		Label:   m.asciiGlyph("◧", "|"),
 		Tone:    kit.ToneNeutral,
 		Hovered: m.hoverHitID == "topbar:sidebar",
 		Active:  m.sidebarFocused,
 		ZIndex:  10,
 	}, th)
 
-	// Brand + active workspace switcher pill.
-	if x+5 < endX {
-		brandW := c.DrawText(x, rect.Y, min(5, endX-x), " DODO", th.BaseStyle().Bold(true))
-		if hm != nil && m.opts.ListProjects != nil {
-			hm.Add(render.HitTarget{
-				Rect:   layout.Rect{X: x, Y: rect.Y, W: brandW, H: 1},
-				Kind:   render.HitButton,
-				ID:     "topbar:projects",
-				ZIndex: 10,
-			})
+	// Brand + active workspace switcher pill live inside the sidebar column and collapse with it.
+	if m.sidebarRect.W > 0 {
+		brandLimit := min(endX, m.sidebarEdgeRect.X)
+		if x+5 <= brandLimit {
+			brandW := c.DrawText(x, rect.Y, min(5, brandLimit-x), " DODO", th.BaseStyle().Bold(true))
+			if hm != nil && m.opts.ListProjects != nil {
+				hm.Add(render.HitTarget{
+					Rect:   layout.Rect{X: x, Y: rect.Y, W: brandW, H: 1},
+					Kind:   render.HitButton,
+					ID:     "topbar:projects",
+					ZIndex: 10,
+				})
+			}
+			x += brandW
 		}
-		x += brandW
-	}
-	ws := m.store.ActiveWorkspace()
-	if ws != nil && x+3 < endX {
-		wsLabel := ws.Title
-		if wsLabel == "" {
-			wsLabel = ws.Ref
+		ws := m.store.ActiveWorkspace()
+		if ws != nil && x+3 < brandLimit {
+			wsLabel := ws.Title
+			if wsLabel == "" {
+				wsLabel = ws.Ref
+			}
+			maxWS := min(22, max(8, rect.W/5))
+			maxWS = min(maxWS, brandLimit-x)
+			if maxWS >= 4 {
+				w := kit.DrawButton(c, hm, x, rect.Y, min(maxWS, endX-x), kit.ButtonSpec{
+					ID:      "topbar:workspace",
+					Label:   wsLabel + " ▾",
+					Tone:    kit.ToneNeutral,
+					Hovered: m.hoverHitID == "topbar:workspace",
+					ZIndex:  10,
+				}, th)
+				x += w
+			}
 		}
-		maxWS := min(22, max(8, rect.W/5))
-		if m.sidebarRect.W > 0 && m.sidebarEdgeRect.X > x+2 {
-			maxWS = min(maxWS, m.sidebarEdgeRect.X-x)
+		// Align the first tab's leading edge directly over the sidebar border column.
+		if m.sidebarEdgeRect.X >= x {
+			x = m.sidebarEdgeRect.X
 		}
-		if maxWS >= 4 {
-			w := kit.DrawButton(c, hm, x, rect.Y, min(maxWS, endX-x), kit.ButtonSpec{
-				ID:      "topbar:workspace",
-				Label:   wsLabel + " ▾",
-				Tone:    kit.ToneNeutral,
-				Hovered: m.hoverHitID == "topbar:workspace",
-				ZIndex:  10,
-			}, th)
-			x += w
-		}
-	}
-
-	// Align Tab Strip directly above the Main canvas when Sidebar is open.
-	if m.sidebarRect.W > 0 && m.mainRect.X > x {
-		x = m.mainRect.X
 	} else if x < endX {
 		x++
 	}
+	ws := m.store.ActiveWorkspace()
 
 	// Right-aligned quiet controls: Theme icon, degraded connection status (hidden when connected),
 	// and single-pane split/unzoom icons.
 	rightX := endX
-	if rightX > x+6 {
-		rightX-- // 1-cell breathing margin on far right
-	}
 
 	themeIcon := m.themeIconGlyph()
-	themeW := compactIconWidth(themeIcon)
+	themeW := paneIconButtonWidth(themeIcon)
 	if rightX-themeW > x+4 {
 		rightX -= themeW
-		m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:theme", themeIcon, kit.ToneNeutral, false, 10)
+		m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:theme", themeIcon, kit.ToneNeutral, false, 10)
 	}
 
 	connIcon, connLabel, connTone := m.connectionStatus()
@@ -257,27 +258,27 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		}
 	}
 
-	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⬓) and Unzoom (⤢) buttons.
+	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⊟) and Unzoom (❐) buttons.
 	if !m.isMultiPaneTab() && m.store.FocusedPane() != nil {
-		if rightX > x+8 {
-			rightX--
-		}
 		if m.store.EffectiveZoomPaneUID() != "" {
-			unzoomW := compactIconWidth("⤢")
+			unzoomGlyph := m.asciiGlyph("❐", "R")
+			unzoomW := paneIconButtonWidth(unzoomGlyph)
 			if rightX-unzoomW > x+6 {
 				rightX -= unzoomW
-				m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:unzoom", "⤢", kit.ToneWarning, true, 10)
+				m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:unzoom", unzoomGlyph, kit.ToneWarning, true, 10)
 			}
 		}
-		splitDownW := compactIconWidth("⬓")
+		splitDownGlyph := m.asciiGlyph("⊟", "=")
+		splitDownW := paneIconButtonWidth(splitDownGlyph)
 		if rightX-splitDownW > x+6 {
 			rightX -= splitDownW
-			m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:split_down", "⬓", kit.ToneNeutral, false, 10)
+			m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:split_down", splitDownGlyph, kit.ToneNeutral, false, 10)
 		}
-		splitRightW := compactIconWidth("◫")
+		splitRightGlyph := m.asciiGlyph("◫", "|")
+		splitRightW := paneIconButtonWidth(splitRightGlyph)
 		if rightX-splitRightW > x+6 {
 			rightX -= splitRightW
-			m.drawCompactIconButton(c, hm, rightX, rect.Y, "topbar:split_right", "◫", kit.ToneNeutral, false, 10)
+			m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:split_right", splitRightGlyph, kit.ToneNeutral, false, 10)
 		}
 		if rightX > x+2 {
 			rightX--
@@ -313,6 +314,8 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		m.activeTabBar.ShowNewButton = true
 		m.activeTabBar.NewButtonID = "topbar:tab:new"
 		m.activeTabBar.NewButtonLabel = "+"
+		m.activeTabBar.AlignLeftDivider = m.sidebarRect.W > 0 && x == m.sidebarEdgeRect.X
+		m.activeTabBar.ASCII = m.opts.ASCII
 		m.activeTabBar.ZIndex = 10
 		tabRect := layout.Rect{X: x, Y: rect.Y, W: rightX - x, H: 1}
 		m.activeTabBar.Render(c.Sub(tabRect), hm, tabRect, th)
@@ -325,7 +328,9 @@ func (m *WorkbenchModel) renderSidebarEdge(c *render.Canvas, hm *render.HitMap, 
 	}
 	active := m.draggingSidebar || m.hoverSidebarEdge
 	glyph := '│'
-	if active {
+	if m.opts.ASCII {
+		glyph = '|'
+	} else if active {
 		glyph = '┃'
 	}
 	c.DrawVLine(edge.X, edge.Y, edge.H, glyph, m.theme.DividerStyle(active))
@@ -429,57 +434,70 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 	baseZ int,
 ) {
 	th := m.theme
-	c.Fill(rect, ' ', th.PanelStyle())
-
-	if hm != nil {
-		hm.Add(render.HitTarget{
-			Rect:   rect,
-			Kind:   render.HitButton,
-			ID:     "pane:header:" + info.UID,
-			Data:   info.UID,
-			ZIndex: baseZ + 2,
-		})
+	hGlyph := '─'
+	if m.opts.ASCII {
+		hGlyph = '-'
 	}
-
-	x := rect.X
-	rightX := rect.X + rect.W
+	lineSt := th.DividerStyle(false)
 	if focused {
-		c.SetCell(x, rect.Y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0).Bold(true))
-	} else {
-		c.SetCell(x, rect.Y, ' ', th.BaseStyle())
+		lineSt = th.FocusedBorderStyle()
 	}
-	x++
+	c.DrawHLine(rect.X, rect.Y, rect.W, hGlyph, lineSt)
 
-	// Reveal compact action icons only on the focused pane or when hovering the header.
+	hasLeftLine := rect.X > m.mainRect.X || m.sidebarEdgeRect.W > 0
+	stacked := rect.Y > m.mainRect.Y
+
+	titleStartX := rect.X + 1
+	if !hasLeftLine && rect.W >= 10 {
+		titleStartX = rect.X + 2
+	}
+	if titleStartX >= rect.X+rect.W {
+		titleStartX = rect.X
+	}
+
+	rightX := rect.X + rect.W
+	if rightX > titleStartX+4 {
+		rightX-- // keep rightmost cell clear for rounded corner (╮/╯) or connecting rule
+	}
+
+	// Reveal symmetric 3-cell action icons only on the focused pane or when hovering the header.
 	headerHovered := m.overlay == overlayNone && m.hasHover && rect.Contains(m.hoverX, m.hoverY)
 	if focused || headerHovered || zoomed {
-		if rightX > x+6 {
-			rightX-- // 1-cell breathing margin before vertical divider or edge
-		}
 		drawIcon := func(id, glyph string, tone kit.BadgeTone, active bool) {
-			bw := compactIconWidth(glyph)
-			if rightX-bw <= x+4 {
+			bw := paneIconButtonWidth(glyph)
+			if rightX-bw < titleStartX+4 {
 				return
 			}
 			rightX -= bw
-			m.drawCompactIconButton(c, hm, rightX, rect.Y, id, glyph, tone, active, baseZ+5)
+			m.drawPaneIconButton(c, hm, rightX, rect.Y, id, glyph, tone, active, baseZ+25)
 		}
-		drawIcon("pane:close:"+info.UID, "×", kit.ToneError, false)
-		drawIcon("pane:zoom:"+info.UID, "⤢", kit.ToneWarning, zoomed)
-		drawIcon("pane:split_h:"+info.UID, "⬓", kit.ToneNeutral, false)
-		drawIcon("pane:split_v:"+info.UID, "◫", kit.ToneNeutral, false)
-		if rightX > x+2 {
-			rightX--
+		zoomGlyph := m.asciiGlyph("□", "Z")
+		if zoomed {
+			zoomGlyph = m.asciiGlyph("❐", "R")
 		}
-	} else if rightX > x+1 {
-		rightX--
+		drawIcon("pane:close:"+info.UID, m.asciiGlyph("×", "x"), kit.ToneError, false)
+		drawIcon("pane:zoom:"+info.UID, zoomGlyph, kit.ToneWarning, zoomed)
+		drawIcon("pane:split_h:"+info.UID, m.asciiGlyph("⊟", "="), kit.ToneNeutral, false)
+		drawIcon("pane:split_v:"+info.UID, m.asciiGlyph("◫", "|"), kit.ToneNeutral, false)
 	}
 
-	// Left-aligned status light (for agents) or quiet kind glyph + clean display title.
+	titleLimitX := rightX
+	if stacked && titleLimitX-titleStartX >= 14 {
+		titleLimitX -= 4 // preserve a visible draggable horizontal resize handle on stacked panes
+	} else if titleLimitX-titleStartX >= 8 {
+		titleLimitX--
+	}
+
+	// Embedded title pill: leading space + status light / kind glyph + clean title + optional badge + trailing space.
+	x := titleStartX
+	if x < titleLimitX {
+		c.SetCell(x, rect.Y, ' ', th.BaseStyle())
+		x++
+	}
 	ind, hasInd := m.paneHeaderStatus(info, pm)
 	if hasInd {
 		glyphFG := statusToneColor(ind.Tone, th)
-		if x+2 < rightX {
+		if x+2 <= titleLimitX {
 			st := th.StatusChipStyle(glyphFG)
 			if ind.Tone == "warning" || ind.Tone == "error" {
 				st = st.Bold(true)
@@ -493,19 +511,19 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 		if focused {
 			glyphFG = th.TextSecondary
 		}
-		if x+2 < rightX {
+		if x+2 <= titleLimitX {
 			c.DrawText(x, rect.Y, 2, glyph+" ", tcell.StyleDefault.Foreground(glyphFG).Background(th.Surface0))
 			x += 2
 		}
 	}
 
 	title := displayPaneTitle(info, pm)
-	if x < rightX {
+	if x < titleLimitX {
 		titleSt := th.MutedStyle()
 		if focused {
 			titleSt = th.BaseStyle().Bold(true)
 		}
-		x += c.DrawTextEllipsis(x, rect.Y, rightX-x, title, titleSt)
+		x += c.DrawTextEllipsis(x, rect.Y, titleLimitX-x, title, titleSt)
 	}
 
 	badgeText := ""
@@ -530,8 +548,73 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 			badgeSt = badgeSt.Bold(true)
 		}
 	}
-	if badgeText != "" && x+3 < rightX {
-		c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+badgeText, badgeSt)
+	if badgeText != "" && x+3 < titleLimitX {
+		x += c.DrawTextEllipsis(x, rect.Y, titleLimitX-x, " · "+badgeText, badgeSt)
+	}
+	if x > titleStartX && x < rightX {
+		c.SetCell(x, rect.Y, ' ', th.BaseStyle())
+		x++
+	}
+
+	if hm != nil {
+		hdrRect := layout.Rect{X: rect.X, Y: rect.Y, W: max(1, rightX-rect.X), H: 1}
+		if stacked {
+			// On stacked panes, limit pane-drag hit target to the title pill so the trailing
+			// horizontal border rule remains directly draggable as the vertical split divider.
+			hdrRect = layout.Rect{X: titleStartX, Y: rect.Y, W: max(1, x-titleStartX), H: 1}
+		}
+		hm.Add(render.HitTarget{
+			Rect:   hdrRect,
+			Kind:   render.HitButton,
+			ID:     "pane:header:" + info.UID,
+			Data:   info.UID,
+			ZIndex: baseZ + 22,
+		})
+	}
+}
+
+func paneIconButtonWidth(glyph string) int {
+	gw := render.MeasureWidth(glyph)
+	if gw < 1 {
+		gw = 1
+	}
+	return gw + 2
+}
+
+// drawPaneIconButton renders a symmetric 3-cell icon button (" " + glyph + " ")
+// with identical optical spacing at rest and a centered Surface2 hover highlight.
+func (m *WorkbenchModel) drawPaneIconButton(
+	c *render.Canvas,
+	hm *render.HitMap,
+	x, y int,
+	id, glyph string,
+	tone kit.BadgeTone,
+	active bool,
+	zIndex int,
+) {
+	th := m.theme
+	gw := max(1, render.MeasureWidth(glyph))
+	bw := gw + 2
+	hovered := m.hoverHitID == id
+	st := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0)
+	switch {
+	case active:
+		st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.SurfaceAccent).Bold(true)
+	case hovered:
+		fg := th.TextPrimary
+		if tone == kit.ToneError {
+			fg = th.Error
+		}
+		st = tcell.StyleDefault.Foreground(fg).Background(th.Surface2).Bold(true)
+	}
+	c.DrawText(x, y, bw, " "+glyph+" ", st)
+	if hm != nil && id != "" {
+		hm.Add(render.HitTarget{
+			Rect:   layout.Rect{X: x, Y: y, W: bw, H: 1},
+			Kind:   render.HitButton,
+			ID:     id,
+			ZIndex: zIndex,
+		})
 	}
 }
 

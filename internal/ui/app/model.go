@@ -226,6 +226,8 @@ func New(opts Options) *WorkbenchModel {
 	themeName := normalizeThemeName(opts.ThemeName)
 	sv := kit.NewSplitView(nil)
 	sv.DrawPaneFrames = false
+	sv.SharedHeaderVerticalDividers = true
+	sv.ASCII = opts.ASCII
 
 	m := &WorkbenchModel{
 		opts:               opts,

@@ -330,17 +330,19 @@ type TabClickResult struct {
 // optional badges, dirty markers, close buttons, an optional trailing "+"
 // new-tab button, hover highlighting, and HitMap registration.
 type TabBar struct {
-	ID             string
-	Items          []TabItem
-	ActiveIndex    int
-	HoverID        string
-	ShowNewButton  bool
-	NewButtonID    string
-	NewButtonLabel string
-	HitKind        render.HitKind
-	ZIndex         int
-	lastItemRects  []layout.Rect
-	lastWindowLo   int
+	ID               string
+	Items            []TabItem
+	ActiveIndex      int
+	HoverID          string
+	ShowNewButton    bool
+	NewButtonID      string
+	NewButtonLabel   string
+	AlignLeftDivider bool
+	ASCII            bool
+	HitKind          render.HitKind
+	ZIndex           int
+	lastItemRects    []layout.Rect
+	lastWindowLo     int
 }
 
 // ItemRects returns the rendered screen rectangles of each tab from the latest Render pass.
@@ -429,11 +431,7 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 		}
 		startX := x
 
-		if active {
-			c.SetCell(x, rect.Y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(tabBG).Bold(true))
-		} else {
-			c.SetCell(x, rect.Y, ' ', tabSt)
-		}
+		tb.paintTabLeadingEdge(c, x, rect.Y, i == lo, active, hovered || closeHovered, tabSt, tabBG, th)
 		x++
 		if x >= tabEndX {
 			break

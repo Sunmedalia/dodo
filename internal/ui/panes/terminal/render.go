@@ -386,7 +386,7 @@ func (m *Model) renderCells(canvas *render.Canvas, body layout.Rect, th theme.Th
 }
 
 func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pane.Context, th theme.Theme, baseFG, baseBG tcell.Color) {
-	if body.W <= 0 || body.H <= 0 {
+	if !ctx.Focused || body.W <= 0 || body.H <= 0 {
 		return
 	}
 	if m.cursorX < 0 || m.cursorX >= body.W || m.cursorY < 0 || m.cursorY >= body.H {
@@ -400,9 +400,7 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 		// Even when an inner TUI (Claude Code, Gemini CLI, Pi) hides the cursor
 		// via DECTCEM ?25l, report a hidden IME anchor so CJK/IME composition
 		// tracks the logical cursor instead of the bottom-right corner.
-		if ctx.Focused {
-			canvas.SetHiddenIMEAnchor(cx, cy)
-		}
+		canvas.SetHiddenIMEAnchor(cx, cy)
 		return
 	}
 
@@ -428,28 +426,21 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 		}
 	}
 
-	if ctx.Focused {
-		canvas.SetIMEAnchor(cx, cy)
-		canvas.SetCursorShape(m.modes.CursorShape)
-	}
+	canvas.SetIMEAnchor(cx, cy)
+	canvas.SetCursorShape(m.modes.CursorShape)
 
-	if !ctx.Focused {
-		// Subtle unfocused outline/dim cursor indicator without stealing IME anchor.
-		st = st.Underline(tcell.UnderlineStyleDotted)
-	} else {
-		switch m.modes.CursorShape {
-		case 1: // Underline cursor
-			st = st.Underline(tcell.UnderlineStyleSolid)
-		case 2: // Bar cursor
-			if ch == ' ' && len(comb) == 0 {
-				ch = '▏'
-				st = st.Foreground(th.Accent).Bold(true)
-			} else {
-				st = st.Foreground(th.Accent).Bold(true).Underline(tcell.UnderlineStyleSolid)
-			}
-		default: // 0: Block cursor
-			st = st.Reverse(!st.HasReverse())
+	switch m.modes.CursorShape {
+	case 1: // Underline cursor
+		st = st.Underline(tcell.UnderlineStyleSolid)
+	case 2: // Bar cursor
+		if ch == ' ' && len(comb) == 0 {
+			ch = '▏'
+			st = st.Foreground(th.Accent).Bold(true)
+		} else {
+			st = st.Foreground(th.Accent).Bold(true).Underline(tcell.UnderlineStyleSolid)
 		}
+	default: // 0: Block cursor
+		st = st.Reverse(!st.HasReverse())
 	}
 
 	if len(comb) == 0 {

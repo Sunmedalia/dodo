@@ -437,10 +437,6 @@ func (m *WorkbenchModel) closePaneDirect(uid string) runtime.Cmd {
 
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
 	topRuleY, botRuleY = -1, -1
-	if bounds.H >= 10 {
-		topRuleY = bounds.Y + 1
-		return layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: bounds.H - 3}, topRuleY, -1
-	}
 	if bounds.H >= 3 {
 		return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 2}, -1, -1
 	}

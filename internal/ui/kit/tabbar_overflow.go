@@ -2,8 +2,24 @@ package kit
 
 import (
 	"dodo/internal/ui/render"
+	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
+
+func (tb *TabBar) paintTabLeadingEdge(c *render.Canvas, x, y int, isFirst, active, hovered bool, tabSt tcell.Style, tabBG tcell.Color, th theme.Theme) {
+	if tb.AlignLeftDivider && isFirst && (active || hovered) {
+		// Box-drawing vertical dividers sit on the horizontal center (50%) of their cell.
+		// Fill only the right half ('▐') with the tab background so the first tab's left edge
+		// aligns pixel-for-pixel with the sidebar divider below it.
+		if tb.ASCII {
+			c.SetCell(x, y, ' ', th.PanelStyle())
+		} else {
+			c.SetCell(x, y, '▐', tcell.StyleDefault.Foreground(tabBG).Background(th.Surface1))
+		}
+		return
+	}
+	c.SetCell(x, y, ' ', tabSt)
+}
 
 type tabOverflowHit struct {
 	barID string

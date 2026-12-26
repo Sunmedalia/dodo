@@ -15,6 +15,122 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+func (m *WorkbenchModel) renderFocusBorderOutline(c *render.Canvas) {
+	if c == nil || m.ops.zenMode || m.mainRect.W < 56 {
+		return
+	}
+	if m.splitView.Root == nil || m.splitView.ZoomedPaneID != 0 || len(m.splitView.Root.LeafIDs()) <= 1 {
+		return
+	}
+	// Preserve active resize drag guides and floating popup focus cleanly.
+	if m.draggingSidebar || m.splitView.DraggingDivider != "" || m.isFloatingPopupFocused() {
+		return
+	}
+
+	th := m.theme
+	focusSt := th.FocusedBorderStyle()
+	vGlyph := '│'
+	hGlyph := '─'
+	tl, tr, bl, br := '╭', '╮', '╰', '╯'
+	if m.opts.ASCII {
+		vGlyph, hGlyph = '|', '-'
+		tl, tr, bl, br = '+', '+', '+', '+'
+	}
+
+	if m.sidebarFocused {
+		if m.sidebarEdgeRect.W > 0 && m.sidebarEdgeRect.H > 0 {
+			c.DrawVLine(m.sidebarEdgeRect.X, m.sidebarEdgeRect.Y, m.sidebarEdgeRect.H, vGlyph, focusSt)
+		}
+		return
+	}
+
+	focusedID := m.splitView.FocusedPaneID
+	if focusedID <= 0 {
+		return
+	}
+	r, ok := m.splitView.LastLayout().Leaves[focusedID]
+	if !ok || r.W < 2 || r.H < 2 {
+		return
+	}
+
+	hasLeftLine := r.X > m.mainRect.X || m.sidebarEdgeRect.W > 0
+	hasRightLine := r.X+r.W < m.mainRect.X+m.mainRect.W
+	hasBottomLine := r.Y+r.H < m.mainRect.Y+m.mainRect.H
+
+	lx := r.X
+	if hasLeftLine {
+		lx = r.X - 1
+	}
+	rx := r.X + r.W - 1
+	if hasRightLine {
+		rx = r.X + r.W
+	}
+	ty := r.Y
+	by := r.Y + r.H - 1
+	if hasBottomLine {
+		by = r.Y + r.H
+	}
+
+	isBorderCell := func(cell render.Cell) bool {
+		fg := cell.Style.GetForeground()
+		if fg != th.Divider && fg != th.BorderFocused && fg != th.BorderUnfocused && fg != th.BorderSubtle {
+			return false
+		}
+		switch cell.Main {
+		case '─', '│', '╭', '╮', '╰', '╯', '├', '┤', '┬', '┴', '┼', '-', '|', '+':
+			return true
+		}
+		return false
+	}
+	recolorBorder := func(x, y int, expected ...rune) {
+		cell, ok := c.CellAt(x, y)
+		if !ok || !isBorderCell(cell) {
+			return
+		}
+		for _, want := range expected {
+			if cell.Main == want {
+				c.SetCell(x, y, cell.Main, focusSt.Background(cell.Style.GetBackground()))
+				return
+			}
+		}
+	}
+	putCorner := func(x, y int, glyph rune) {
+		cell, ok := c.CellAt(x, y)
+		if !ok || !isBorderCell(cell) {
+			return
+		}
+		c.SetCell(x, y, glyph, focusSt.Background(cell.Style.GetBackground()))
+	}
+
+	// Highlight shared vertical borders along the focused pane's height.
+	vEndY := r.Y + r.H - 1
+	if hasLeftLine {
+		for y := ty + 1; y <= vEndY; y++ {
+			recolorBorder(lx, y, vGlyph, '├', '┤', '┼', '+')
+		}
+	}
+	if hasRightLine {
+		for y := ty + 1; y <= vEndY; y++ {
+			recolorBorder(rx, y, vGlyph, '├', '┤', '┼', '+')
+		}
+	}
+
+	// Highlight only border cells on the shared bottom horizontal divider, preserving
+	// the lower pane's embedded title and controls untouched.
+	if hasBottomLine {
+		for x := lx + 1; x < rx; x++ {
+			recolorBorder(x, by, hGlyph, '┬', '┴', '┼', '+')
+		}
+	}
+
+	putCorner(lx, ty, tl)
+	putCorner(rx, ty, tr)
+	if hasBottomLine {
+		putCorner(lx, by, bl)
+		putCorner(rx, by, br)
+	}
+}
+
 func (m *WorkbenchModel) renderChromeHairlines(c *render.Canvas, bounds layout.Rect) {
 	if m.topRuleY < 0 && m.botRuleY < 0 {
 		return
@@ -225,7 +341,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		if m.store.EffectiveZoomPaneUID() != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:unzoom",
-				Text:        "⤢ Zoomed",
+				Text:        m.asciiGlyph("❐", "R") + " Zoomed",
 				Tone:        kit.ToneWarning,
 				Interactive: true,
 			})
