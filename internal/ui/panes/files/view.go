@@ -2,6 +2,7 @@ package files
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"dodo/internal/appport"
@@ -288,7 +289,44 @@ func (m *Model) renderTreeRow(c *render.Canvas, rect layout.Rect, ent appport.Fi
 	if ent.Dir && !selected {
 		nameSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG).Bold(true)
 	}
-	c.DrawTextEllipsis(x, rect.Y, endX-x, entryLabel(ent), nameSt)
+	label := entryLabel(ent)
+	if m.filterQuery != "" && !ent.Dir {
+		if rel := strings.TrimSpace(entryKey(ent)); rel != "" && strings.Contains(rel, "/") {
+			dir := path.Dir(rel)
+			base := path.Base(rel)
+			used := c.DrawTextEllipsis(x, rect.Y, endX-x, base, nameSt)
+			if x+used+3 < endX && dir != "." && dir != "" {
+				pSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG)
+				c.DrawText(x+used, rect.Y, 3, " · ", pSt)
+				dirAvail := endX - (x + used + 3)
+				c.DrawText(x+used+3, rect.Y, dirAvail, truncateLeftPath(dir, dirAvail), pSt)
+			}
+			return
+		}
+	}
+	c.DrawTextEllipsis(x, rect.Y, endX-x, label, nameSt)
+}
+
+func truncateLeftPath(p string, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if render.MeasureWidth(p) <= maxW {
+		return p
+	}
+	if maxW <= 1 {
+		return "…"
+	}
+	r := []rune(p)
+	tail := ""
+	for i := len(r) - 1; i >= 0; i-- {
+		cand := string(r[i:])
+		if render.MeasureWidth("…"+cand) > maxW {
+			break
+		}
+		tail = cand
+	}
+	return "…" + tail
 }
 
 func (m *Model) renderSearchResults(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -458,8 +496,24 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 		}
 		if m.preview.Binary {
 			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "BINARY", kit.ToneWarning, th)
-		} else if m.preview.Truncated {
-			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "TRUNCATED", kit.ToneWarning, th)
+		} else {
+			if m.preview.Truncated {
+				rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "TRUNCATED", kit.ToneWarning, th)
+			}
+			if !m.showingRenderedMarkdown() {
+				if s, e, ok := m.codeView.SelectedRange(); ok {
+					selLbl := fmt.Sprintf("L%d", s)
+					if e > s {
+						selLbl = fmt.Sprintf("L%d-%d", s, e)
+					}
+					rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, selLbl, kit.ToneAccent, th)
+				}
+				if m.codeView.WrapLines {
+					rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, "WRAP", kit.ToneInfo, th)
+				} else if m.codeView.ScrollX > 0 {
+					rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, fmt.Sprintf("+%d", m.codeView.ScrollX), kit.ToneInfo, th)
+				}
+			}
 		}
 		if m.preview.Language != "" {
 			rightEdge = m.drawStaticChip(c, rightEdge-1, leftX, rect.Y, m.preview.Language, kit.ToneInfo, th)
@@ -528,8 +582,14 @@ func (m *Model) renderPreviewSearchBar(c *render.Canvas, rect layout.Rect, th th
 
 	stat := ""
 	if val != "" {
-		if n := m.codeView.MatchCount(); n > 0 {
-			stat = fmt.Sprintf(" %d/%d", m.codeView.ActiveMatchIndex()+1, n)
+		matchCount := m.codeView.MatchCount()
+		activeIdx := m.codeView.ActiveMatchIndex()
+		if m.showingRenderedMarkdown() {
+			matchCount = m.mdView.MatchCount()
+			activeIdx = m.mdView.ActiveMatchIndex()
+		}
+		if matchCount > 0 {
+			stat = fmt.Sprintf(" %d/%d", activeIdx+1, matchCount)
 		} else {
 			stat = " 0/0"
 		}

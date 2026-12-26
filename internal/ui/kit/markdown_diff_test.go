@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/md"
+	"dodo/internal/term/md"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 )

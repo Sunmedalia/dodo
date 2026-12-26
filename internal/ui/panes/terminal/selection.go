@@ -17,6 +17,7 @@ const (
 // osc8Span identifies a contiguous OSC 8 hyperlink column span on one row.
 type osc8Span struct {
 	url      string
+	linkID   string
 	startCol int
 	endCol   int
 }
@@ -182,12 +183,14 @@ func (b *rowBuffer) rowOSC8Links(absRow, fallbackW int) []osc8Span {
 			col++
 			continue
 		}
+		lid := cells[col].linkID
 		start := col
-		for col < len(cells) && cells[col].url == u {
+		for col < len(cells) && cells[col].url == u && cells[col].linkID == lid {
 			col++
 		}
 		out = append(out, osc8Span{
 			url:      u,
+			linkID:   lid,
 			startCol: start,
 			endCol:   col,
 		})

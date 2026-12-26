@@ -118,10 +118,11 @@ func (h *SubscribeHandler) HandleSubscribeRPC(ctx context.Context, payload json.
 			return InvalidControl("terminal streaming unavailable")
 		}
 		err := tb.SubscribeTerminalStream(ctx, appport.TerminalStreamRequest{
-			Target: req.Target,
-			Width:  req.Width,
-			Height: req.Height,
-			MaxFPS: req.MaxFPS,
+			Target:   req.Target,
+			ClientID: req.ClientID,
+			Width:    req.Width,
+			Height:   req.Height,
+			MaxFPS:   req.MaxFPS,
 		}, func() error {
 			return emit(nil)
 		}, func(frame appport.TerminalFrame) error {

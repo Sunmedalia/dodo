@@ -39,9 +39,6 @@ func New(opts Options) *App {
 	if env.Hooks.RunDaemonServer == nil && opts.Hooks.RunDaemonServer != nil {
 		env.Hooks.RunDaemonServer = opts.Hooks.RunDaemonServer
 	}
-	if env.Hooks.RunStandalone == nil && opts.Hooks.RunStandalone != nil {
-		env.Hooks.RunStandalone = opts.Hooks.RunStandalone
-	}
 	if env.Hooks.RunStandaloneV2 == nil && opts.Hooks.RunStandaloneV2 != nil {
 		env.Hooks.RunStandaloneV2 = opts.Hooks.RunStandaloneV2
 	}

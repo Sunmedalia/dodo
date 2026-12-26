@@ -94,7 +94,13 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		}
 
 		// 3. Main BSP Multi-Pane Canvas (borderless single-pane or shared-hairline multi-pane)
-		m.renderMainBSP(c.Sub(m.mainRect), m.hits, m.mainRect)
+		bspRect := m.mainRect
+		if m.shouldShowReconnectBanner() && bspRect.H >= 4 {
+			bannerRect := layout.Rect{X: bspRect.X, Y: bspRect.Y, W: bspRect.W, H: 1}
+			m.renderReconnectBanner(c, m.hits, bannerRect)
+			bspRect = layout.Rect{X: bspRect.X, Y: bspRect.Y + 1, W: bspRect.W, H: bspRect.H - 1}
+		}
+		m.renderMainBSP(c.Sub(bspRect), m.hits, bspRect)
 
 		// 3b. Legacy-parity focused pane highlight & rounded border corners in multi-pane mode
 		m.renderFocusBorderOutline(c)
@@ -217,10 +223,27 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		if rightX-connW-2 > x+8 {
 			cx := rightX - connW - 1
 			kit.DrawStatusChip(c, cx, rect.Y, connW, connIcon, connLabel, connTone, th)
+			if hm != nil {
+				hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: connW, H: 1}, Kind: render.HitButton, ID: "topbar:reconnect", ZIndex: 10})
+			}
 			rightX = cx - 1
 		} else if connIcon != "" && rightX-2 > x+4 {
 			cx := rightX - 2
 			kit.DrawStatusChip(c, cx, rect.Y, 1, connIcon, "", connTone, th)
+			if hm != nil {
+				hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: "topbar:reconnect", ZIndex: 10})
+			}
+			rightX = cx - 1
+		}
+	}
+
+	if m.store.Snapshot.AttachedClients > 1 {
+		icon := m.asciiGlyph("⧉", "#")
+		lbl := fmt.Sprintf("%d", m.store.Snapshot.AttachedClients)
+		cw := render.MeasureWidth(icon) + 1 + len(lbl)
+		if rightX-cw-2 > x+8 {
+			cx := rightX - cw - 1
+			kit.DrawStatusChip(c, cx, rect.Y, cw, icon, lbl, kit.ToneInfo, th)
 			rightX = cx - 1
 		}
 	}
@@ -446,6 +469,9 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 			zoomGlyph = m.asciiGlyph("❐", "R")
 		}
 		drawIcon("pane:close:"+info.UID, m.asciiGlyph("×", "x"), kit.ToneError, false)
+		if info.OwnerGroupID != "" {
+			drawIcon("pane:hide:"+info.UID, m.asciiGlyph("◌", "h"), kit.ToneInfo, false)
+		}
 		drawIcon("pane:zoom:"+info.UID, zoomGlyph, kit.ToneWarning, zoomed)
 		drawIcon("pane:split_h:"+info.UID, m.asciiGlyph("⊟", "="), kit.ToneNeutral, false)
 		drawIcon("pane:split_v:"+info.UID, m.asciiGlyph("◫", "|"), kit.ToneNeutral, false)

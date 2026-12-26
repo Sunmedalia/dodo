@@ -2,10 +2,12 @@ package agent
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
+	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/theme"
@@ -21,6 +23,7 @@ type atPopupState struct {
 	loading      bool
 	seq          uint64
 	entries      []appport.FilesTreeEntry
+	matchedIdx   [][]int
 	selected     int
 	errText      string
 }
@@ -85,23 +88,46 @@ func (m *Model) handleFileTreeMsg(msg fileTreeMsg) {
 	}
 	m.atPopup.errText = ""
 
-	q := strings.ToLower(strings.TrimSpace(m.atPopup.query))
-	var filesList, dirsList []appport.FilesTreeEntry
+	q := strings.TrimSpace(m.atPopup.query)
+	type scoredEntry struct {
+		entry   appport.FilesTreeEntry
+		score   int
+		indices []int
+	}
+	var filesList, dirsList []scoredEntry
 	for _, entry := range msg.res.Entries {
 		path := entryDisplayPath(entry)
 		if path == "" {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(path), q) && !strings.Contains(strings.ToLower(entry.Name), q) {
-			continue
+		var indices []int
+		score := 0
+		if q != "" {
+			sc, idx, matched := kit.FuzzyMatch(q, path, true)
+			if !matched {
+				continue
+			}
+			score = sc
+			indices = idx
 		}
+		se := scoredEntry{entry: entry, score: score, indices: indices}
 		if entry.Dir {
-			dirsList = append(dirsList, entry)
+			dirsList = append(dirsList, se)
 		} else {
-			filesList = append(filesList, entry)
+			filesList = append(filesList, se)
 		}
 	}
-	m.atPopup.entries = append(filesList, dirsList...)
+	if q != "" {
+		sort.SliceStable(filesList, func(i, j int) bool { return filesList[i].score > filesList[j].score })
+		sort.SliceStable(dirsList, func(i, j int) bool { return dirsList[i].score > dirsList[j].score })
+	}
+	all := append(filesList, dirsList...)
+	m.atPopup.entries = make([]appport.FilesTreeEntry, len(all))
+	m.atPopup.matchedIdx = make([][]int, len(all))
+	for i, it := range all {
+		m.atPopup.entries[i] = it.entry
+		m.atPopup.matchedIdx[i] = it.indices
+	}
 	if len(m.atPopup.entries) == 0 {
 		m.atPopup.selected = -1
 	} else if m.atPopup.selected < 0 || m.atPopup.selected >= len(m.atPopup.entries) {
@@ -229,7 +255,12 @@ func (m *Model) renderAtPopup(c *render.Canvas, hits *render.HitMap, bounds layo
 		if entry.Dir && !strings.HasSuffix(label, "/") {
 			label += "/"
 		}
-		c.DrawTextEllipsis(inner.X+1, inner.Y+row, max(1, inner.W-2), label, st)
+		var mIdx []int
+		if idx < len(m.atPopup.matchedIdx) {
+			mIdx = m.atPopup.matchedIdx[idx]
+		}
+		hiSt := st.Foreground(th.Accent).Bold(true)
+		kit.DrawFuzzyHighlightedText(c, inner.X+1, inner.Y+row, max(1, inner.W-2), label, mIdx, st, hiSt)
 		if hits != nil {
 			hits.Add(render.HitTarget{
 				Rect:   rowRect,
@@ -256,6 +287,13 @@ var builtinSlashCommands = []slashCommandSpec{
 	{"/mode", "[mode]", "Switch mode (auto|plan|ask|bypass)"},
 	{"/bypass", "", "Bypass approvals (YOLO)"},
 	{"/effort", "[level]", "Reasoning effort (off|low|medium|high|max)"},
+	{"/thinking", "[mode]", "Thinking display (stream_collapse|expanded|collapsed|hidden)"},
+	{"/think", "[mode]", "Alias for /thinking"},
+	{"/settings", "", "Open Settings pane (theme, hooks, preferences)"},
+	{"/config", "", "Alias for /settings"},
+	{"/hooks", "", "Open Settings → External Hooks"},
+	{"/group", "", "Open multi-agent @mention Group chat pane"},
+	{"/worktree", "", "Manage Git worktree workspaces"},
 	{"/model", "[id]", "Switch provider/model"},
 	{"/models", "", "Manage configured & remote models"},
 	{"/provider", "", "Manage LLM providers & endpoints"},
@@ -268,13 +306,13 @@ var builtinSlashCommands = []slashCommandSpec{
 	{"/goal", "[objective]", "Autonomous goal run (start|pause|resume|stop)"},
 	{"/loop", "[interval] [prompt]", "Periodic/continuous loop (pause|resume|trigger|stop)"},
 	{"/plan", "", "Toggle plan progress bar"},
-	{"/think", "", "Cycle thinking display (collapsed|expanded|hidden)"},
 	{"/usage", "", "Show context, cache & token details"},
 	{"/clear", "", "Clear transcript history"},
 	{"/compact", "[focus]", "Compact conversation context"},
 	{"/cancel", "", "Cancel active agent turn"},
 	{"/rewind", "[id]", "Rewind checkpoint (code + conversation)"},
 	{"/resume", "[id|latest]", "Resume saved session (or 'latest')"},
+	{"/sessions", "[id|latest]", "Alias for /resume"},
 	{"/search", "[query]", "Full-text search across saved sessions"},
 	{"/queue", "<prompt>", "Queue follow-up prompt"},
 	{"/mcp", "[manage|reconnect <srv>]", "Inspect, manage, or reconnect MCP servers"},
@@ -304,27 +342,57 @@ type slashPopupState struct {
 	open          bool
 	query         string
 	items         []slashCommandSpec
+	matchedIdx    [][]int
 	selected      int
 	userNavigated bool
 }
 
 func (m *Model) updateSlashPopup(query string) {
-	q := strings.ToLower(strings.TrimSpace(query))
-	var matched []slashCommandSpec
+	q := strings.TrimSpace(query)
+	type scoredSlash struct {
+		spec    slashCommandSpec
+		score   int
+		indices []int
+	}
+	var scored []scoredSlash
 	for _, spec := range m.allSlashCommands() {
-		name := strings.TrimPrefix(strings.ToLower(spec.cmd), "/")
-		if q == "" || strings.HasPrefix(name, q) || strings.Contains(name, q) || strings.Contains(strings.ToLower(spec.desc), q) {
-			matched = append(matched, spec)
+		if q == "" {
+			scored = append(scored, scoredSlash{spec: spec})
+			continue
+		}
+		name := strings.TrimPrefix(spec.cmd, "/")
+		if sc, idx, ok := kit.FuzzyMatch(q, name, false); ok {
+			// Offset match indices by +1 to align over the leading '/' on draw.
+			shifted := make([]int, len(idx))
+			for i, pos := range idx {
+				shifted[i] = pos + 1
+			}
+			scored = append(scored, scoredSlash{spec: spec, score: sc + 50, indices: shifted})
+			continue
+		}
+		if sc, _, ok := kit.FuzzyMatch(q, spec.desc, false); ok {
+			scored = append(scored, scoredSlash{spec: spec, score: sc})
 		}
 	}
-	if len(matched) == 0 {
+	if len(scored) == 0 {
 		m.slashPopup.open = false
 		m.slashPopup.items = nil
+		m.slashPopup.matchedIdx = nil
 		return
+	}
+	if q != "" {
+		sort.SliceStable(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
+	}
+	matched := make([]slashCommandSpec, len(scored))
+	matchIdx := make([][]int, len(scored))
+	for i, s := range scored {
+		matched[i] = s.spec
+		matchIdx[i] = s.indices
 	}
 	m.slashPopup.open = true
 	m.slashPopup.query = query
 	m.slashPopup.items = matched
+	m.slashPopup.matchedIdx = matchIdx
 	m.slashPopup.userNavigated = false
 	if m.slashPopup.selected < 0 || m.slashPopup.selected >= len(matched) {
 		m.slashPopup.selected = 0
@@ -435,7 +503,11 @@ func (m *Model) renderSlashPopup(c *render.Canvas, hits *render.HitMap, bounds l
 		if spec.args != "" {
 			cmdLbl += " " + spec.args
 		}
-		used := c.DrawText(inner.X+1, inner.Y+row, max(1, inner.W-2), cmdLbl, st.Bold(true))
+		var mIdx []int
+		if idx < len(m.slashPopup.matchedIdx) {
+			mIdx = m.slashPopup.matchedIdx[idx]
+		}
+		used := kit.DrawFuzzyHighlightedText(c, inner.X+1, inner.Y+row, max(1, inner.W-2), cmdLbl, mIdx, st.Bold(true), st.Foreground(th.Accent).Bold(true))
 		if rem := inner.W - 3 - used; rem > 4 {
 			c.DrawTextEllipsis(inner.X+2+used, inner.Y+row, rem, spec.desc, descSt)
 		}

@@ -1,0 +1,425 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"dodo/internal/appport"
+	"dodo/internal/ui/inputbuf"
+	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
+	uirt "dodo/internal/ui/runtime"
+)
+
+type agentCfgMCPStatusMsg struct {
+	servers []appport.MCPServerStatusInfo
+	err     error
+}
+
+func (m *Model) fetchAgentCfgMCPStatusCmd() uirt.Cmd {
+	adv := m.advPort()
+	if adv == nil {
+		return nil
+	}
+	target := m.paneUID
+	return func(ctx context.Context) uirt.Msg {
+		servers, err := adv.MCPStatus(ensureCtx(ctx), target)
+		return agentCfgMCPStatusMsg{servers: servers, err: err}
+	}
+}
+
+func agentCfgSafetyExtraRows(e appport.EcosystemSnapshot) []agentCfgRow {
+	fmtIntZero := func(v int, autoLabel string) string {
+		if v <= 0 {
+			return autoLabel
+		}
+		return strconv.Itoa(v)
+	}
+	compactVal := "0.78"
+	if e.CompactionThreshold > 0 {
+		compactVal = strconv.FormatFloat(e.CompactionThreshold, 'f', 2, 64)
+	}
+	maxCostVal := "(no limit)"
+	if e.MaxCostUSDPerTurn > 0 {
+		maxCostVal = "$" + strconv.FormatFloat(e.MaxCostUSDPerTurn, 'f', 2, 64)
+	}
+	return []agentCfgRow{
+		{id: "saf:enabled", label: "Native Agent Enabled", description: "Enable built-in native coding agent (nativeAgent.enabled)", value: boolOnOff(e.NativeAgentEnabled), tone: boolTone(e.NativeAgentEnabled), boolVal: e.NativeAgentEnabled, editable: true},
+		{id: "saf:timestamps", label: "Show Message Timestamps", description: "Display HH:MM timestamps on transcript headers", value: boolOnOff(e.ShowTimestamps), tone: boolTone(e.ShowTimestamps), boolVal: e.ShowTimestamps, editable: true},
+		{id: "saf:compact_thresh", label: "Compaction Threshold", description: "Context fraction triggering auto-compaction (0.40–0.95)", value: compactVal, tone: kit.ToneNeutral, editable: true},
+		{id: "saf:web_to", label: "Web Request Timeout", description: "Timeout seconds for outbound web fetch/search (0 = default)", value: fmtIntZero(e.WebTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:web_max", label: "Web Search Max Results", description: "Maximum search results returned (0–10)", value: fmtIntZero(e.WebMaxResults, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:ctx_win", label: "Context Window Override", description: "Global token limit override (0 = model default)", value: fmtIntZero(e.ContextWindowOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:max_out", label: "Max Output Tokens Override", description: "Global max completion tokens (0 = model default)", value: fmtIntZero(e.MaxOutputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:max_steps", label: "Max Steps Per Turn", description: "Tool-call step cap per turn (0 = default)", value: fmtIntZero(e.MaxStepsPerTurn, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:max_cost", label: "Max Cost USD Per Turn", description: "Per-turn budget guard in USD (0 = unlimited)", value: maxCostVal, tone: kit.ToneNeutral, editable: true},
+		{id: "saf:goal_max", label: "Goal Max Iterations", description: "Default max iterations for /goal runs (0 = default)", value: fmtIntZero(e.GoalMaxIterations, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:loop_max", label: "Loop Default Max Iters", description: "Default max iterations for continuous /loop (0 = default)", value: fmtIntZero(e.LoopDefaultMaxIters, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:perm_to", label: "Permission Timeout Sec", description: "Auto-deny pending permission timeout (0 = default 300s)", value: fmtIntZero(e.PermissionTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:subagent_model", label: "Subagent Model Override", description: "Provider/model ID used for spawned subagents (blank = active)", value: nonEmpty(e.SubagentModel, "(inherit active)"), tone: kit.ToneNeutral, editable: true},
+	}
+}
+
+func (m *Model) activateAgentSafetyExtraRow(row agentCfgRow) uirt.Cmd {
+	e := m.cfgOverlay.eco
+	switch row.id {
+	case "saf:enabled":
+		return m.mutateAgentEcoCmd("native agent enabled", appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "enabled", BoolVal: !row.boolVal})
+	case "saf:timestamps":
+		return m.mutateAgentEcoCmd("show timestamps", appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "show_timestamps", BoolVal: !row.boolVal})
+	case "saf:compact_thresh":
+		val := ""
+		if e.CompactionThreshold > 0 {
+			val = strconv.FormatFloat(e.CompactionThreshold, 'f', 2, 64)
+		}
+		m.openSafetyValueForm(row.id, "Compaction Threshold", "Fraction (0.40 - 0.95)", val, "0.78")
+	case "saf:web_to":
+		m.openSafetyValueForm(row.id, "Web Request Timeout", "Timeout Seconds (0 - 60)", intToBlank(e.WebTimeoutSec), "15")
+	case "saf:web_max":
+		m.openSafetyValueForm(row.id, "Web Search Max Results", "Max Results (0 - 10)", intToBlank(e.WebMaxResults), "5")
+	case "saf:ctx_win":
+		m.openSafetyValueForm(row.id, "Context Window Override", "Tokens (0 or 8192 - 2000000)", intToBlank(e.ContextWindowOverride), "0")
+	case "saf:max_out":
+		m.openSafetyValueForm(row.id, "Max Output Tokens Override", "Tokens (0 or 256 - 200000)", intToBlank(e.MaxOutputTokensOverride), "0")
+	case "saf:max_steps":
+		m.openSafetyValueForm(row.id, "Max Steps Per Turn", "Steps (0 = default)", intToBlank(e.MaxStepsPerTurn), "0")
+	case "saf:max_cost":
+		val := ""
+		if e.MaxCostUSDPerTurn > 0 {
+			val = strconv.FormatFloat(e.MaxCostUSDPerTurn, 'f', 2, 64)
+		}
+		m.openSafetyValueForm(row.id, "Max Cost USD Per Turn", "USD Budget (0 - 1000, 0 = none)", val, "0")
+	case "saf:goal_max":
+		m.openSafetyValueForm(row.id, "Goal Max Iterations", "Iterations (0 = default)", intToBlank(e.GoalMaxIterations), "0")
+	case "saf:loop_max":
+		m.openSafetyValueForm(row.id, "Loop Default Max Iterations", "Iterations (0 = default)", intToBlank(e.LoopDefaultMaxIters), "0")
+	case "saf:perm_to":
+		m.openSafetyValueForm(row.id, "Permission Timeout Seconds", "Seconds (0 or 30 - 3600)", intToBlank(e.PermissionTimeoutSec), "300")
+	case "saf:subagent_model":
+		m.openSafetyValueForm(row.id, "Subagent Model Override", "Provider/Model or Model ID (blank = active)", e.SubagentModel, "anthropic/claude-sonnet-4-6")
+	}
+	return nil
+}
+
+func intToBlank(v int) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.Itoa(v)
+}
+
+func (m *Model) openSafetyValueForm(rowID, title, label, val, placeholder string) {
+	fm := kit.NewFormModal("agent:cfg:safety:"+m.paneUID, title)
+	fm.Open(title, "Save", []kit.FormField{
+		{ID: "value", Label: label, Kind: kit.FieldText, Value: val, Placeholder: placeholder},
+	}, rowID)
+	m.cfgOverlay.form = fm
+	m.cfgOverlay.formKind = agentCfgFormSafetyVal
+	m.cfgOverlay.formMod = rowID
+}
+
+func (m *Model) submitSafetyValueForm(res kit.FormResult, ctx pane.Context) uirt.Cmd {
+	if m.cfgAdvPort() == nil {
+		m.setNotice("Advanced agent config unavailable", kit.ToneWarning, ctx)
+		return nil
+	}
+	fm := m.cfgOverlay.form
+	val := strings.TrimSpace(res.Values["value"])
+	rowID := m.cfgOverlay.formMod
+	setErr := func(msg string) uirt.Cmd {
+		if fm != nil {
+			fm.Error = msg
+		}
+		return nil
+	}
+	var op, key, reqVal, label string
+	switch rowID {
+	case "saf:compact_thresh":
+		f, err := strconv.ParseFloat(val, 64)
+		if err != nil || f < 0.40 || f > 0.95 {
+			return setErr("Threshold must be a number between 0.40 and 0.95")
+		}
+		op, key, reqVal, label = "set_agent_pref", "compaction_threshold", strconv.FormatFloat(f, 'f', -1, 64), "compaction threshold"
+	case "saf:web_to":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 || n > 60 {
+			return setErr("Timeout must be 0..60 seconds")
+		}
+		op, key, reqVal, label = "set_web", "timeout_seconds", strconv.Itoa(n), "web timeout"
+	case "saf:web_max":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 || n > 10 {
+			return setErr("Max results must be 0..10")
+		}
+		op, key, reqVal, label = "set_web", "max_results", strconv.Itoa(n), "web max results"
+	case "saf:ctx_win":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || (n != 0 && (n < 8192 || n > 2000000)) {
+			return setErr("Context window must be 0 or 8192..2000000")
+		}
+		op, key, reqVal, label = "set_agent_pref", "context_window", strconv.Itoa(n), "context window override"
+	case "saf:max_out":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || (n != 0 && (n < 256 || n > 200000)) {
+			return setErr("Max output tokens must be 0 or 256..200000")
+		}
+		op, key, reqVal, label = "set_agent_pref", "max_output_tokens", strconv.Itoa(n), "max output tokens"
+	case "saf:max_steps":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 || n > 500 {
+			return setErr("Max steps must be 0..500")
+		}
+		op, key, reqVal, label = "set_agent_pref", "max_steps", strconv.Itoa(n), "max steps"
+	case "saf:max_cost":
+		if val == "" {
+			val = "0"
+		}
+		f, err := strconv.ParseFloat(val, 64)
+		if err != nil || f < 0 || f > 1000 {
+			return setErr("Max cost must be 0..1000 USD")
+		}
+		op, key, reqVal, label = "set_agent_pref", "max_cost", strconv.FormatFloat(f, 'f', -1, 64), "max cost per turn"
+	case "saf:goal_max":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 {
+			return setErr("Goal max iterations must be >= 0")
+		}
+		op, key, reqVal, label = "set_agent_pref", "goal_max_iters", strconv.Itoa(n), "goal max iterations"
+	case "saf:loop_max":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 {
+			return setErr("Loop default max iterations must be >= 0")
+		}
+		op, key, reqVal, label = "set_agent_pref", "loop_max_iters", strconv.Itoa(n), "loop max iterations"
+	case "saf:perm_to":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || (n != 0 && (n < 30 || n > 3600)) {
+			return setErr("Permission timeout must be 0 or 30..3600")
+		}
+		op, key, reqVal, label = "set_agent_pref", "permission_timeout", strconv.Itoa(n), "permission timeout"
+	case "saf:subagent_model":
+		op, key, reqVal, label = "set_agent_pref", "subagent_model", val, "subagent model"
+	default:
+		m.cfgOverlay.form = nil
+		m.cfgOverlay.formKind = agentCfgFormNone
+		return nil
+	}
+	m.cfgOverlay.form = nil
+	m.cfgOverlay.formKind = agentCfgFormNone
+	return m.mutateAgentEcoCmd(label, appport.EcosystemMutationRequest{Op: op, Key: key, Value: reqVal})
+}
+
+func (m *Model) confirmDeleteAgentCfgSelected(ctx pane.Context) uirt.Cmd {
+	if m.cfgOverlay.selected < 0 || m.cfgOverlay.selected >= len(m.cfgOverlay.rows) {
+		return nil
+	}
+	row := m.cfgOverlay.rows[m.cfgOverlay.selected]
+	if !row.deletable {
+		return nil
+	}
+	var title, msg, detail string
+	switch m.cfgOverlay.tab {
+	case agentCfgProviders:
+		if row.providerID == "" {
+			return nil
+		}
+		title = "Delete Provider"
+		msg = fmt.Sprintf("Delete provider %q?", row.providerID)
+		detail = "All configured models under this provider will also be removed."
+	case agentCfgModels:
+		if row.providerID == "" || row.modelID == "" {
+			return nil
+		}
+		title = "Delete Model"
+		msg = fmt.Sprintf("Delete model %s/%s?", row.providerID, row.modelID)
+		detail = row.label
+	case agentCfgAPIKeys:
+		if row.providerID == "" {
+			return nil
+		}
+		title = "Clear API Key"
+		msg = fmt.Sprintf("Remove stored API key for %q?", row.providerID)
+		detail = row.description
+	case agentCfgMCP:
+		if !strings.HasPrefix(row.id, "mcp:") {
+			return nil
+		}
+		id := strings.TrimPrefix(row.id, "mcp:")
+		title = "Delete MCP Server"
+		msg = fmt.Sprintf("Delete MCP server %q?", id)
+		detail = row.description
+	case agentCfgSkills:
+		if !strings.HasPrefix(row.id, "skill:dir:") {
+			return nil
+		}
+		dir := strings.TrimPrefix(row.id, "skill:dir:")
+		title = "Remove Skills Directory"
+		msg = "Stop scanning extra skills directory?"
+		detail = dir
+	default:
+		_ = ctx
+		return nil
+	}
+	if m.cfgOverlay.confirm == nil {
+		m.cfgOverlay.confirm = kit.NewConfirmModal("agent:cfg:confirm:"+m.paneUID, title, msg)
+	}
+	m.cfgOverlay.confirmKind = "delete"
+	m.cfgOverlay.confirmTab = m.cfgOverlay.tab
+	m.cfgOverlay.confirmProvID = row.providerID
+	m.cfgOverlay.confirmModID = row.modelID
+	m.cfgOverlay.confirmRowID = row.id
+	m.cfgOverlay.confirm.Open(title, msg, []string{detail}, nil,
+		kit.ConfirmOption{ID: "confirm", Key: "y", Label: "Delete", Tone: kit.ToneError, Primary: true},
+		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
+	)
+	return nil
+}
+
+func (m *Model) openPostProviderModelPrompt(pid string) {
+	if m.cfgOverlay.confirm == nil {
+		m.cfgOverlay.confirm = kit.NewConfirmModal("agent:cfg:confirm:"+m.paneUID, "Add Model?", "")
+	}
+	m.cfgOverlay.confirmKind = "post_provider"
+	m.cfgOverlay.confirmProvID = pid
+	m.cfgOverlay.confirmModID = ""
+	m.cfgOverlay.confirmRowID = ""
+	m.cfgOverlay.confirm.Open(
+		"Provider Added · "+pid,
+		fmt.Sprintf("Provider %q has no models configured yet. Add one now?", pid),
+		[]string{"Choose Add Model to define a custom model ID, or Fetch /models to discover remote models."},
+		pid,
+		kit.ConfirmOption{ID: "add_model", Key: "a", Label: "Add Model", Tone: kit.ToneAccent, Primary: true},
+		kit.ConfirmOption{ID: "fetch_models", Key: "f", Label: "Fetch /models", Tone: kit.ToneInfo},
+		kit.ConfirmOption{ID: "later", Key: "n", Label: "Later", Tone: kit.ToneNeutral},
+	)
+}
+
+func (m *Model) handleAgentCfgConfirmResult(res kit.ConfirmResult, ctx pane.Context) uirt.Cmd {
+	if res.Canceled {
+		m.cfgOverlay.confirm = nil
+		m.cfgOverlay.confirmKind = ""
+		return nil
+	}
+	if res.OptionID == "" {
+		return nil
+	}
+	kind := m.cfgOverlay.confirmKind
+	tab := m.cfgOverlay.confirmTab
+	pid := m.cfgOverlay.confirmProvID
+	mid := m.cfgOverlay.confirmModID
+	rowID := m.cfgOverlay.confirmRowID
+	m.cfgOverlay.confirm = nil
+	m.cfgOverlay.confirmKind = ""
+
+	if kind == "post_provider" {
+		switch res.OptionID {
+		case "add_model":
+			m.cfgOverlay.tab = agentCfgModels
+			m.rebuildAgentCfgRows()
+			m.openModelForm(&appport.ModelSummary{ProviderID: pid})
+		case "fetch_models":
+			if adv := m.cfgAdvPort(); adv != nil && pid != "" {
+				m.cfgOverlay.loading = true
+				m.setNotice("Fetching /models for "+pid+"…", kit.ToneInfo, ctx)
+				return func(c context.Context) uirt.Msg {
+					modelsRes, err := adv.FetchProviderModels(ensureCtx(c), pid)
+					return agentCfgRemoteModelsMsg{res: modelsRes, err: err}
+				}
+			}
+		}
+		return nil
+	}
+	if kind != "delete" || res.OptionID != "confirm" {
+		return nil
+	}
+	switch tab {
+	case agentCfgProviders:
+		if pid != "" {
+			return m.deleteAgentProviderCmd(pid)
+		}
+	case agentCfgModels:
+		if pid != "" && mid != "" {
+			return m.mutateAgentEcoCmd("model", appport.EcosystemMutationRequest{Op: "delete_model", Key: pid, Value: mid})
+		}
+	case agentCfgAPIKeys:
+		if pid != "" {
+			return m.upsertAgentProviderCmd("API key cleared", appport.ProviderUpsertRequest{ID: pid, ClearAPIKey: true, MergeOnly: true})
+		}
+	case agentCfgMCP:
+		if strings.HasPrefix(rowID, "mcp:") {
+			return m.mutateAgentEcoCmd("MCP server", appport.EcosystemMutationRequest{Op: "delete_mcp", Key: strings.TrimPrefix(rowID, "mcp:")})
+		}
+	case agentCfgSkills:
+		if strings.HasPrefix(rowID, "skill:dir:") {
+			return m.mutateAgentEcoCmd("skills dir", appport.EcosystemMutationRequest{Op: "remove_skills_dir", Value: strings.TrimPrefix(rowID, "skill:dir:")})
+		}
+	}
+	return nil
+}
+
+func (m *Model) filteredRemoteModels(rp *remoteModelPickerState) []appport.RemoteModelInfo {
+	if rp == nil {
+		return nil
+	}
+	query := ""
+	if rp.filter != nil {
+		query = strings.TrimSpace(rp.filter.Value())
+	}
+	if query == "" {
+		return rp.models
+	}
+	var out []appport.RemoteModelInfo
+	for _, mod := range rp.models {
+		if _, _, matched := kit.FuzzyMatch(query, mod.ID+" "+mod.Name, false); matched {
+			out = append(out, mod)
+		}
+	}
+	return out
+}
+
+func newRemoteModelFilterInput() *inputbuf.TextInput {
+	return &inputbuf.TextInput{}
+}
+
+func formatKeyValuePairs(kv map[string]string) string {
+	if len(kv) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(kv))
+	for k := range kv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+kv[k])
+	}
+	return strings.Join(parts, "; ")
+}

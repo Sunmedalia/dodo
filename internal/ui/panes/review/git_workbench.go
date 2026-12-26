@@ -1,14 +1,12 @@
 package review
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
-	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
 )
@@ -26,6 +24,7 @@ const (
 type gitStatusLoadedMsg struct {
 	paneUID string
 	wsID    int
+	seq     uint64
 	res     appport.GitStatusResult
 	err     error
 }
@@ -33,6 +32,7 @@ type gitStatusLoadedMsg struct {
 type gitDiffLoadedMsg struct {
 	paneUID string
 	wsID    int
+	seq     uint64
 	path    string
 	staged  bool
 	res     appport.GitDiffResult
@@ -42,6 +42,7 @@ type gitDiffLoadedMsg struct {
 type gitLogLoadedMsg struct {
 	paneUID string
 	wsID    int
+	seq     uint64
 	res     appport.GitLogResult
 	err     error
 }
@@ -49,6 +50,7 @@ type gitLogLoadedMsg struct {
 type gitBranchesLoadedMsg struct {
 	paneUID string
 	wsID    int
+	seq     uint64
 	res     appport.GitBranchesResult
 	err     error
 }
@@ -70,6 +72,15 @@ const (
 	gitModalNewBranch
 	gitModalRenameBranch
 	gitModalDeleteBranch
+	gitModalPush
+	gitModalAbortMerge
+	gitModalSwitchBranch
+	gitModalMergeBranch
+	gitModalStashPop
+	gitModalStashDrop
+	gitModalPRCheckout
+	gitModalPRToggleState
+	gitModalIssueToggleState
 )
 
 // SetGitPort wires appport.GitPort into the Review pane, enabling Git status
@@ -101,8 +112,9 @@ func (m *Model) switchWorkbenchTab(tab workbenchTab, ctx pane.Context) runtime.C
 	case tabGitChanges:
 		return m.gitStatusCmd(wsID)
 	case tabGitHistory:
-		m.gitExt.commitInspect = false
-		return runtime.Batch(m.gitLogCmd(wsID), m.gitBranchesCmd(wsID))
+		m.historyFocus = histFocusList
+		m.historyFocusBranches = (m.historySub == histSubBranches)
+		return runtime.Batch(m.gitLogCmd(wsID), m.gitBranchesCmd(wsID), m.gitListStashesCmd(wsID))
 	case tabGitPRs:
 		return m.gitListPRsCmd(wsID)
 	case tabGitIssues:
@@ -127,43 +139,30 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
 			return nil, true
 		}
+		if ev.seq != 0 && ev.seq < m.gitStatusSeq {
+			return nil, true
+		}
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, "Git status failed: "+ev.err.Error(), false, ctx)
 			return nil, true
 		}
-		prevPath := ""
-		if cur, ok := m.selectedGitFile(); ok {
-			prevPath = cur.Path
-		}
 		m.gitStatus = ev.res
-		m.gitFileList.SetCount(len(ev.res.Files))
-		if len(ev.res.Files) == 0 {
-			if m.activeTab == tabGitChanges {
-				m.diffView.SetUnifiedDiff("", "")
-			}
+		m.rebuildFilteredChanges()
+		if len(m.gitFilesFiltered) == 0 {
 			return nil, true
 		}
-		sel := m.gitFileList.Selection
-		if prevPath != "" {
-			for i, f := range ev.res.Files {
-				if f.Path == prevPath {
-					sel = i
-					break
-				}
-			}
-		}
-		if sel < 0 || sel >= len(ev.res.Files) {
-			sel = 0
-		}
-		m.gitFileList.Select(sel)
 		if m.activeTab == tabGitChanges {
-			f := ev.res.Files[sel]
-			return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.gitDiffStaged && f.Staged), true
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.gitDiffStaged && f.Staged), true
+			}
 		}
 		return nil, true
 
 	case gitDiffLoadedMsg:
 		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
+			return nil, true
+		}
+		if ev.seq != 0 && ev.seq < m.gitDiffSeq {
 			return nil, true
 		}
 		if ev.err != nil {
@@ -178,7 +177,15 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			if m.searchQuery != "" {
 				m.diffView.SetSearch(m.searchQuery)
 			}
-		} else if m.activeTab == tabGitHistory && m.gitExt.commitInspect {
+			if m.pendingGitHunk == -1 {
+				if hc := m.diffView.HunkCount(); hc > 0 {
+					m.diffView.SelectHunk(hc - 1)
+				}
+			} else if m.pendingGitHunk > 0 {
+				m.diffView.SelectHunk(m.pendingGitHunk)
+			}
+			m.pendingGitHunk = 0
+		} else if m.activeTab == tabGitHistory && m.historySub == histSubCommits {
 			if m.gitExt.commitFileSel >= 0 && m.gitExt.commitFileSel < len(m.gitExt.commitFiles) && m.gitExt.commitFiles[m.gitExt.commitFileSel].Path != ev.path {
 				return nil, true
 			}
@@ -193,16 +200,25 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
 			return nil, true
 		}
+		if ev.seq != 0 && ev.seq < m.gitLogSeq {
+			return nil, true
+		}
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, "Git log failed: "+ev.err.Error(), false, ctx)
 			return nil, true
 		}
 		m.gitLog = ev.res
-		m.gitLogList.SetCount(len(ev.res.Commits))
+		m.clampHistorySelections()
+		if cm, ok := m.selectedCommit(); ok && m.activeTab == tabGitHistory && m.historySub == histSubCommits {
+			return m.gitCommitFilesCmd(m.effectiveWorkspaceID(ctx), cm.Hash), true
+		}
 		return nil, true
 
 	case gitBranchesLoadedMsg:
 		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
+			return nil, true
+		}
+		if ev.seq != 0 && ev.seq < m.gitBranchesSeq {
 			return nil, true
 		}
 		if ev.err != nil {
@@ -210,55 +226,168 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			return nil, true
 		}
 		m.gitBranches = ev.res
-		m.gitBranchList.SetCount(len(ev.res.Branches))
+		m.clampHistorySelections()
 		return nil, true
 
 	case gitActionDoneMsg:
 		if ev.paneUID != m.paneUID {
 			return nil, true
 		}
+		if ev.op == "push" {
+			m.gitPushing = false
+		} else {
+			m.gitMutating = false
+		}
+		wsID := m.effectiveWorkspaceID(ctx)
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, fmt.Sprintf("Git %s failed: %v", ev.op, ev.err), false, ctx)
+			if opMayMutateCheckout(ev.op) {
+				cmds := []runtime.Cmd{m.gitStatusCmd(wsID), m.gitBranchesCmd(wsID), m.refreshCmd(wsID)}
+				if m.activeTab == tabGitHistory {
+					cmds = append(cmds, m.gitLogCmd(wsID), m.gitListStashesCmd(wsID))
+				}
+				return runtime.Batch(cmds...), true
+			}
 			return nil, true
 		}
 		if ev.summary != "" {
 			m.setBanner(kit.ToneSuccess, ev.summary, false, ctx)
 		}
-		wsID := m.effectiveWorkspaceID(ctx)
 		cmds := []runtime.Cmd{m.gitStatusCmd(wsID)}
 		if m.activeTab == tabGitHistory {
-			cmds = append(cmds, m.gitLogCmd(wsID), m.gitBranchesCmd(wsID))
+			cmds = append(cmds, m.gitLogCmd(wsID), m.gitBranchesCmd(wsID), m.gitListStashesCmd(wsID))
+		}
+		if opMayMutateCheckout(ev.op) {
+			cmds = append(cmds, m.refreshCmd(wsID))
 		}
 		return runtime.Batch(cmds...), true
 	}
 	return nil, false
 }
 
+func opMayMutateCheckout(op string) bool {
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "pull", "merge", "abort_merge", "switch", "create", "commit", "discard", "stash pop", "stash apply", "stash drop":
+		return true
+	}
+	return false
+}
+
 func (m *Model) selectedGitFile() (appport.GitFileStatus, bool) {
 	if m.gitFileList == nil {
 		return appport.GitFileStatus{}, false
 	}
+	files := m.gitFilesFiltered
 	idx := m.gitFileList.Selection
-	if idx < 0 || idx >= len(m.gitStatus.Files) {
+	if idx < 0 || idx >= len(files) {
 		return appport.GitFileStatus{}, false
 	}
-	return m.gitStatus.Files[idx], true
+	return files[idx], true
+}
+
+func (m *Model) filteredCommits() []appport.GitCommitSummary {
+	q := strings.ToLower(strings.TrimSpace(m.historyFilterQuery))
+	if q == "" {
+		return m.gitLog.Commits
+	}
+	var out []appport.GitCommitSummary
+	for _, c := range m.gitLog.Commits {
+		hay := strings.ToLower(c.Hash + " " + c.Subject + " " + c.Author + " " + c.Refs)
+		if strings.Contains(hay, q) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m *Model) filteredBranches() []appport.GitBranchInfo {
+	q := strings.TrimSpace(m.historyFilterQuery)
+	if q == "" {
+		return m.gitBranches.Branches
+	}
+	var out []appport.GitBranchInfo
+	for _, b := range m.gitBranches.Branches {
+		target := b.Name + " " + b.Subject + " " + b.Upstream
+		if fuzzyMatched(q, b.Name, false) || strings.Contains(strings.ToLower(target), strings.ToLower(q)) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (m *Model) filteredStashes() []appport.GitStashEntry {
+	q := strings.ToLower(strings.TrimSpace(m.historyFilterQuery))
+	if q == "" {
+		return m.gitExt.stashes
+	}
+	var out []appport.GitStashEntry
+	for _, s := range m.gitExt.stashes {
+		if strings.Contains(strings.ToLower(s.Ref+" "+s.Message), q) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (m *Model) clampHistorySelections() {
+	commits := m.filteredCommits()
+	if m.gitLogList != nil {
+		m.gitLogList.SetCount(len(commits))
+		if len(commits) == 0 {
+			m.gitLogList.Select(-1)
+		} else if m.gitLogList.Selection < 0 || m.gitLogList.Selection >= len(commits) {
+			m.gitLogList.Select(clampInt(m.gitLogList.Selection, 0, len(commits)-1))
+		}
+	}
+	branches := m.filteredBranches()
+	if m.gitBranchList != nil {
+		m.gitBranchList.SetCount(len(branches))
+		if len(branches) == 0 {
+			m.gitBranchList.Select(-1)
+		} else if m.gitBranchList.Selection < 0 || m.gitBranchList.Selection >= len(branches) {
+			m.gitBranchList.Select(clampInt(m.gitBranchList.Selection, 0, len(branches)-1))
+		}
+	}
+	stashes := m.filteredStashes()
+	if m.gitStashList != nil {
+		m.gitStashList.SetCount(len(stashes))
+		if len(stashes) == 0 {
+			m.gitStashList.Select(-1)
+		} else if m.gitStashList.Selection < 0 || m.gitStashList.Selection >= len(stashes) {
+			m.gitStashList.Select(clampInt(m.gitStashList.Selection, 0, len(stashes)-1))
+		}
+	}
+}
+
+func (m *Model) selectedCommit() (appport.GitCommitSummary, bool) {
+	commits := m.filteredCommits()
+	if m.gitLogList == nil || m.gitLogList.Selection < 0 || m.gitLogList.Selection >= len(commits) {
+		return appport.GitCommitSummary{}, false
+	}
+	return commits[m.gitLogList.Selection], true
 }
 
 func (m *Model) selectedGitBranch() (appport.GitBranchInfo, bool) {
-	if m.gitBranchList == nil {
+	branches := m.filteredBranches()
+	if m.gitBranchList == nil || m.gitBranchList.Selection < 0 || m.gitBranchList.Selection >= len(branches) {
 		return appport.GitBranchInfo{}, false
 	}
-	idx := m.gitBranchList.Selection
-	if idx < 0 || idx >= len(m.gitBranches.Branches) {
-		return appport.GitBranchInfo{}, false
+	return branches[m.gitBranchList.Selection], true
+}
+
+func (m *Model) selectedStash() (appport.GitStashEntry, bool) {
+	stashes := m.filteredStashes()
+	if m.gitStashList == nil || m.gitStashList.Selection < 0 || m.gitStashList.Selection >= len(stashes) {
+		return appport.GitStashEntry{}, false
 	}
-	return m.gitBranches.Branches[idx], true
+	return stashes[m.gitStashList.Selection], true
 }
 
 func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch name {
+	case "/":
+		m.openChangesFilter()
 	case "tab":
 		if m.focus == focusQueue {
 			m.focus = focusDiff
@@ -285,6 +414,50 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		} else {
 			m.diffView.ScrollBy(-1)
 		}
+	case "pageup":
+		if m.focus == focusQueue {
+			for i := 0; i < 10; i++ {
+				m.gitFileList.SelectPrev()
+			}
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+			}
+		} else {
+			m.diffView.PageUp()
+		}
+	case "pagedown":
+		if m.focus == focusQueue {
+			for i := 0; i < 10; i++ {
+				m.gitFileList.SelectNext()
+			}
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+			}
+		} else {
+			m.diffView.PageDown()
+		}
+	case "ctrl+u":
+		if m.focus == focusQueue {
+			for i := 0; i < 10; i++ {
+				m.gitFileList.SelectPrev()
+			}
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+			}
+		} else {
+			m.diffView.ScrollBy(-max(1, m.lastHeight/2))
+		}
+	case "ctrl+d":
+		if m.focus == focusQueue {
+			for i := 0; i < 10; i++ {
+				m.gitFileList.SelectNext()
+			}
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+			}
+		} else {
+			m.diffView.ScrollBy(max(1, m.lastHeight/2))
+		}
 	case "l", "right", "enter":
 		if m.focus == focusQueue {
 			m.focus = focusDiff
@@ -296,6 +469,17 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 			m.focus = focusQueue
 		} else {
 			m.diffView.ScrollHorizontal(-4)
+		}
+	case "escape":
+		if m.changesFilterQuery != "" {
+			m.applyChangesFilter("")
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+			}
+			return nil
+		}
+		if m.focus == focusDiff && m.lastWidth < responsiveQueueMin {
+			m.focus = focusQueue
 		}
 	case "d":
 		m.gitDiffStaged = !m.gitDiffStaged
@@ -328,414 +512,198 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		if f, ok := m.selectedGitFile(); ok && ctx.OpenFile != nil {
 			ctx.OpenFile(f.Path, m.diffView.CurrentHunkLine())
 		}
-	case "]":
-		m.diffView.NextHunk()
-	case "[":
-		m.diffView.PrevHunk()
-	case "pageup":
-		m.diffView.PageUp()
-	case "pagedown":
-		m.diffView.PageDown()
+	case "]", "n":
+		return m.stepChangesHunk(1, ctx)
+	case "[", "N", "shift+n":
+		return m.stepChangesHunk(-1, ctx)
 	case "ctrl+r":
 		return m.gitStatusCmd(wsID)
 	}
 	return nil
 }
 
+func (m *Model) openHistoryFilter() {
+	m.historyFilterEditing = true
+	m.historyFilterInput.SetValue(m.historyFilterQuery)
+}
+
+func (m *Model) handleHistoryFilterKey(ev *tcell.EventKey, name string) runtime.Cmd {
+	switch name {
+	case "escape":
+		m.historyFilterEditing = false
+		m.historyFilterInput.Clear()
+		m.historyFilterQuery = ""
+		m.clampHistorySelections()
+		return nil
+	case "enter":
+		m.historyFilterEditing = false
+		m.historyFilterQuery = m.historyFilterInput.Value()
+		m.clampHistorySelections()
+		return nil
+	default:
+		if handleSingleLineEditKey(&m.historyFilterInput, ev, name) {
+			m.historyFilterQuery = m.historyFilterInput.Value()
+			m.clampHistorySelections()
+		}
+		return nil
+	}
+}
+
 func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch name {
-	case "tab":
-		m.historyFocusBranches = !m.historyFocusBranches
-	case "h", "left":
-		m.historyFocusBranches = false
-	case "l", "right":
-		m.historyFocusBranches = true
-	case "j", "down":
-		if m.historyFocusBranches {
-			m.gitBranchList.SelectNext()
-		} else {
-			m.gitLogList.SelectNext()
+	case "/":
+		m.openHistoryFilter()
+		return nil
+	case "{":
+		m.historySub = historySubTab((int(m.historySub) + 2) % 3)
+		m.historyFocusBranches = (m.historySub == histSubBranches)
+		return nil
+	case "}":
+		m.historySub = historySubTab((int(m.historySub) + 1) % 3)
+		m.historyFocusBranches = (m.historySub == histSubBranches)
+		return nil
+	case "escape":
+		if m.historyFilterQuery != "" {
+			m.historyFilterQuery = ""
+			m.historyFilterInput.Clear()
+			m.clampHistorySelections()
+			return nil
 		}
-	case "k", "up":
-		if m.historyFocusBranches {
-			m.gitBranchList.SelectPrev()
-		} else {
-			m.gitLogList.SelectPrev()
-		}
-	case "enter":
-		if m.historyFocusBranches {
-			if b, ok := m.selectedGitBranch(); ok && !b.Current {
-				return m.gitBranchActionCmd(wsID, appport.GitBranchActionRequest{
-					WorkspaceID: wsID,
-					Op:          "switch",
-					Name:        b.Name,
-				}, "Switched to branch "+b.Name)
-			}
-		}
-	case "n":
-		m.openNewBranchModal()
-	case "R", "shift+r":
-		if b, ok := m.selectedGitBranch(); ok && !b.Remote {
-			m.openRenameBranchModal(b.Name)
-		}
-	case "D", "shift+d":
-		if b, ok := m.selectedGitBranch(); ok && !b.Current && !b.Remote {
-			m.openDeleteBranchConfirm(b.Name)
+		if m.historySub == histSubCommits && m.historyFocus > histFocusList {
+			m.historyFocus--
+			return nil
 		}
 	case "c":
 		m.openCommitModal()
+		return nil
 	case "ctrl+r":
-		return runtime.Batch(m.gitLogCmd(wsID), m.gitBranchesCmd(wsID))
+		return runtime.Batch(m.gitLogCmd(wsID), m.gitBranchesCmd(wsID), m.gitListStashesCmd(wsID))
 	}
-	return nil
-}
 
-func (m *Model) openCommitModal() {
-	fm := kit.NewFormModal(m.paneUID+":commit", "Git Commit")
-	fm.Open("Git Commit", "Commit", []kit.FormField{
-		{ID: "message", Label: "Commit Message", Kind: kit.FieldMultiline, Required: true, Placeholder: "feat: describe your change"},
-		{ID: "amend", Label: "Amend previous commit", Kind: kit.FieldToggle, BoolValue: false},
-	}, nil)
-	m.gitForm = fm
-	m.gitModal = gitModalCommit
-}
-
-func (m *Model) openDiscardConfirm(path string) {
-	m.gitModalTarget = path
-	m.gitConfirm = kit.NewConfirmModal(
-		m.paneUID+":discard",
-		"Discard Changes",
-		fmt.Sprintf("Discard unstaged changes to %s? This cannot be undone.", path),
-		kit.ConfirmOption{ID: "discard", Key: "y", Label: "Discard", Tone: kit.ToneError, Primary: true},
-		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
-	)
-	m.gitModal = gitModalDiscard
-}
-
-func (m *Model) openNewBranchModal() {
-	fm := kit.NewFormModal(m.paneUID+":new_branch", "New Git Branch")
-	fm.Open("New Git Branch", "Create", []kit.FormField{
-		{ID: "name", Label: "Branch Name", Kind: kit.FieldText, Required: true, Placeholder: "feat/my-branch"},
-		{ID: "from", Label: "Base Ref (optional)", Kind: kit.FieldText, Placeholder: "HEAD"},
-		{ID: "switch", Label: "Switch to new branch", Kind: kit.FieldToggle, BoolValue: true},
-	}, nil)
-	m.gitForm = fm
-	m.gitModal = gitModalNewBranch
-}
-
-func (m *Model) openRenameBranchModal(oldName string) {
-	m.gitModalTarget = oldName
-	fm := kit.NewFormModal(m.paneUID+":rename_branch", "Rename Branch")
-	fm.Open("Rename Branch "+oldName, "Rename", []kit.FormField{
-		{ID: "name", Label: "New Branch Name", Kind: kit.FieldText, Value: oldName, Required: true},
-	}, oldName)
-	m.gitForm = fm
-	m.gitModal = gitModalRenameBranch
-}
-
-func (m *Model) openDeleteBranchConfirm(name string) {
-	m.gitModalTarget = name
-	m.gitConfirm = kit.NewConfirmModal(
-		m.paneUID+":delete_branch",
-		"Delete Branch",
-		fmt.Sprintf("Delete local branch %s?", name),
-		kit.ConfirmOption{ID: "delete", Key: "y", Label: "Delete", Tone: kit.ToneError, Primary: true},
-		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
-	)
-	m.gitModal = gitModalDeleteBranch
-}
-
-func (m *Model) handleGitModalKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
-	switch m.gitModal {
-	case gitModalCommit, gitModalNewBranch, gitModalRenameBranch:
-		if m.gitForm == nil {
-			m.gitModal = gitModalNone
-			return nil
-		}
-		return m.finishGitForm(m.gitForm.HandleKey(ev), ctx)
-	case gitModalDiscard, gitModalDeleteBranch:
-		if m.gitConfirm == nil {
-			m.gitModal = gitModalNone
-			return nil
-		}
-		return m.finishGitConfirm(m.gitConfirm.HandleKey(ev), ctx)
-	}
-	return nil
-}
-
-func (m *Model) handleGitModalMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
-	switch m.gitModal {
-	case gitModalCommit, gitModalNewBranch, gitModalRenameBranch:
-		if m.gitForm != nil {
-			return m.finishGitForm(m.gitForm.HandleMouse(ev, m.hits), ctx)
-		}
-	case gitModalDiscard, gitModalDeleteBranch:
-		if m.gitConfirm != nil {
-			return m.finishGitConfirm(m.gitConfirm.HandleMouse(ev, m.hits), ctx)
-		}
-	}
-	return nil
-}
-
-func (m *Model) finishGitForm(res kit.FormResult, ctx pane.Context) runtime.Cmd {
-	if res.Canceled {
-		m.gitModal = gitModalNone
-		m.gitForm = nil
-		return nil
-	}
-	if !res.Submitted {
-		return nil
-	}
-	kind := m.gitModal
-	target := m.gitModalTarget
-	m.gitModal = gitModalNone
-	m.gitForm = nil
-	wsID := m.effectiveWorkspaceID(ctx)
-	switch kind {
-	case gitModalCommit:
-		msg := strings.TrimSpace(res.Values["message"])
-		if msg == "" {
-			return nil
-		}
-		return m.gitCommitCmd(wsID, msg, res.Bools["amend"])
-	case gitModalNewBranch:
-		name := strings.TrimSpace(res.Values["name"])
-		if name == "" {
-			return nil
-		}
-		return m.gitBranchActionCmd(wsID, appport.GitBranchActionRequest{
-			WorkspaceID: wsID,
-			Op:          "create",
-			Name:        name,
-			From:        strings.TrimSpace(res.Values["from"]),
-			SwitchTo:    res.Bools["switch"],
-		}, "Created branch "+name)
-	case gitModalRenameBranch:
-		newName := strings.TrimSpace(res.Values["name"])
-		if newName == "" || newName == target {
-			return nil
-		}
-		return m.gitBranchActionCmd(wsID, appport.GitBranchActionRequest{
-			WorkspaceID: wsID,
-			Op:          "rename",
-			Name:        target,
-			NewName:     newName,
-		}, "Renamed branch to "+newName)
-	}
-	return nil
-}
-
-func (m *Model) finishGitConfirm(res kit.ConfirmResult, ctx pane.Context) runtime.Cmd {
-	if res.Canceled {
-		m.gitModal = gitModalNone
-		m.gitConfirm = nil
-		return nil
-	}
-	if res.OptionID == "" {
-		return nil
-	}
-	kind := m.gitModal
-	target := m.gitModalTarget
-	m.gitModal = gitModalNone
-	m.gitConfirm = nil
-	wsID := m.effectiveWorkspaceID(ctx)
-	if kind == gitModalDiscard && res.OptionID == "discard" {
-		return m.gitStageCmd(wsID, "discard", target)
-	}
-	if kind == gitModalDeleteBranch && res.OptionID == "delete" {
-		return m.gitBranchActionCmd(wsID, appport.GitBranchActionRequest{
-			WorkspaceID: wsID,
-			Op:          "delete",
-			Name:        target,
-		}, "Deleted branch "+target)
-	}
-	return nil
-}
-
-func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel bool, ctx pane.Context) (runtime.Cmd, bool) {
-	wsID := m.effectiveWorkspaceID(ctx)
-	switch m.activeTab {
-	case tabGitChanges:
-		if isWheel || primaryPressed {
-			if handled, idx := m.gitFileList.HandleMouse(ev, m.hits); handled {
-				m.focus = focusQueue
-				if idx >= 0 && idx < len(m.gitStatus.Files) {
-					f := m.gitStatus.Files[idx]
-					return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged), true
-				}
-				return nil, true
+	switch m.historySub {
+	case histSubBranches:
+		switch name {
+		case "j", "down":
+			m.gitBranchList.SelectNext()
+		case "k", "up":
+			m.gitBranchList.SelectPrev()
+		case "enter":
+			if b, ok := m.selectedGitBranch(); ok {
+				return m.requestBranchActivate(b, ctx)
+			}
+		case "m":
+			if b, ok := m.selectedGitBranch(); ok {
+				m.openMergeBranchConfirm(b, ctx)
+			}
+		case "n":
+			m.openNewBranchModal()
+		case "R", "shift+r":
+			if b, ok := m.selectedGitBranch(); ok && !b.Remote {
+				m.openRenameBranchModal(b.Name)
+			}
+		case "D", "shift+d":
+			if b, ok := m.selectedGitBranch(); ok && !b.Current && !b.Remote {
+				m.openDeleteBranchConfirm(b.Name)
 			}
 		}
-		if m.diffView.HandleMouse(ev, m.hits) {
-			m.focus = focusDiff
-			return nil, true
-		}
-	case tabGitHistory:
-		if isWheel || primaryPressed {
-			if handled, _ := m.gitLogList.HandleMouse(ev, m.hits); handled {
-				m.historyFocusBranches = false
-				return nil, true
+		return nil
+
+	case histSubStashes:
+		switch name {
+		case "j", "down":
+			m.gitStashList.SelectNext()
+		case "k", "up":
+			m.gitStashList.SelectPrev()
+		case "s":
+			m.openStashPushModal()
+		case "p":
+			if s, ok := m.selectedStash(); ok {
+				m.openStashPopConfirm(s.Ref, s.Message)
 			}
-			if handled, idx := m.gitBranchList.HandleMouse(ev, m.hits); handled {
-				m.historyFocusBranches = true
-				if primaryPressed && idx >= 0 && idx < len(m.gitBranches.Branches) {
-					b := m.gitBranches.Branches[idx]
-					if !b.Current {
-						return m.gitBranchActionCmd(wsID, appport.GitBranchActionRequest{
-							WorkspaceID: wsID,
-							Op:          "switch",
-							Name:        b.Name,
-						}, "Switched to branch "+b.Name), true
+		case "a", "y":
+			if s, ok := m.selectedStash(); ok {
+				return m.gitStashActionCmd(wsID, appport.GitStashRequest{WorkspaceID: wsID, Op: "apply", Ref: s.Ref})
+			}
+		case "d", "x":
+			if s, ok := m.selectedStash(); ok {
+				m.openStashDropConfirm(s.Ref, s.Message)
+			}
+		}
+		return nil
+
+	default: // histSubCommits
+		switch name {
+		case "tab":
+			m.historyFocus = historyPaneFocus((int(m.historyFocus) + 1) % 3)
+		case "l", "right":
+			if m.historyFocus < histFocusDiff {
+				m.historyFocus++
+			}
+		case "h", "left":
+			if m.historyFocus > histFocusList {
+				m.historyFocus--
+			}
+		case "enter":
+			if m.historyFocus == histFocusList {
+				m.historyFocus = histFocusFiles
+			} else if m.historyFocus == histFocusFiles {
+				m.historyFocus = histFocusDiff
+			}
+		case "m":
+			m.historyLimit += defaultHistLimit
+			return m.gitLogCmd(wsID)
+		case "v":
+			m.toggleDiffMode(ctx)
+		case "w":
+			m.diffView.ToggleWrap()
+		case "j", "down":
+			switch m.historyFocus {
+			case histFocusList:
+				if m.gitLogList.SelectNext() {
+					if cm, ok := m.selectedCommit(); ok {
+						return m.gitCommitFilesCmd(wsID, cm.Hash)
 					}
 				}
-				return nil, true
-			}
-		}
-	}
-	if !primaryPressed {
-		return nil, false
-	}
-	x, y := ev.Position()
-	if target, ok := m.hits.Hit(x, y); ok && target.Kind == render.HitButton {
-		if tab, ok := target.Data.(workbenchTab); ok {
-			return m.switchWorkbenchTab(tab, ctx), true
-		}
-		switch target.ID {
-		case m.btnID("git_stage"):
-			if f, ok := m.selectedGitFile(); ok {
-				op := "stage"
-				if f.Staged && !f.Changed {
-					op = "unstage"
+			case histFocusFiles:
+				if m.gitCommitFilesList.SelectNext() {
+					idx := m.gitCommitFilesList.Selection
+					m.gitExt.commitFileSel = idx
+					if idx >= 0 && idx < len(m.gitExt.commitFiles) {
+						return m.gitCommitFileDiffCmd(wsID, m.gitExt.commitHash, m.gitExt.commitFiles[idx])
+					}
 				}
-				return m.gitStageCmd(wsID, op, f.Path), true
+			case histFocusDiff:
+				m.diffView.ScrollBy(1)
 			}
-		case m.btnID("git_stage_all"):
-			return m.gitStageCmd(wsID, "stage_all", ""), true
-		case m.btnID("git_commit"):
-			m.openCommitModal()
-			return nil, true
-		case m.btnID("git_diff_scope"):
-			m.gitDiffStaged = !m.gitDiffStaged
-			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged), true
+		case "k", "up":
+			switch m.historyFocus {
+			case histFocusList:
+				if m.gitLogList.SelectPrev() {
+					if cm, ok := m.selectedCommit(); ok {
+						return m.gitCommitFilesCmd(wsID, cm.Hash)
+					}
+				}
+			case histFocusFiles:
+				if m.gitCommitFilesList.SelectPrev() {
+					idx := m.gitCommitFilesList.Selection
+					m.gitExt.commitFileSel = idx
+					if idx >= 0 && idx < len(m.gitExt.commitFiles) {
+						return m.gitCommitFileDiffCmd(wsID, m.gitExt.commitHash, m.gitExt.commitFiles[idx])
+					}
+				}
+			case histFocusDiff:
+				m.diffView.ScrollBy(-1)
 			}
-			return nil, true
-		case m.btnID("git_new_branch"):
-			m.openNewBranchModal()
-			return nil, true
+		case "pagedown", "ctrl+d":
+			if m.historyFocus == histFocusDiff {
+				m.diffView.ScrollBy(max(1, m.lastHeight/2))
+			}
+		case "pageup", "ctrl+u":
+			if m.historyFocus == histFocusDiff {
+				m.diffView.ScrollBy(-max(1, m.lastHeight/2))
+			}
 		}
-	}
-	return nil, false
-}
-
-// --- Async GitPort Commands ---
-
-func (m *Model) gitStatusCmd(wsID int) runtime.Cmd {
-	if m.gitPort == nil {
 		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		res, err := port.GitStatus(ctx, appport.GitTargetRequest{WorkspaceID: wsID})
-		return gitStatusLoadedMsg{paneUID: paneUID, wsID: wsID, res: res, err: err}
-	}
-}
-
-func (m *Model) gitDiffCmd(wsID int, path string, staged bool) runtime.Cmd {
-	if m.gitPort == nil || path == "" {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		res, err := port.GitDiff(ctx, appport.GitDiffRequest{WorkspaceID: wsID, Path: path, Staged: staged})
-		return gitDiffLoadedMsg{paneUID: paneUID, wsID: wsID, path: path, staged: staged, res: res, err: err}
-	}
-}
-
-func (m *Model) gitStageCmd(wsID int, op, path string) runtime.Cmd {
-	if m.gitPort == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	summary := "Git " + op
-	if path != "" {
-		summary += " " + path
-	}
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.GitStage(ctx, appport.GitStageRequest{WorkspaceID: wsID, Op: op, Path: path})
-		return gitActionDoneMsg{paneUID: paneUID, wsID: wsID, op: op, summary: summary, err: err}
-	}
-}
-
-func (m *Model) gitCommitCmd(wsID int, message string, amend bool) runtime.Cmd {
-	if m.gitPort == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.GitCommit(ctx, appport.GitCommitRequest{WorkspaceID: wsID, Message: message, Amend: amend})
-		return gitActionDoneMsg{paneUID: paneUID, wsID: wsID, op: "commit", summary: "Committed changes", err: err}
-	}
-}
-
-func (m *Model) gitLogCmd(wsID int) runtime.Cmd {
-	if m.gitPort == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		res, err := port.GitLog(ctx, appport.GitLogRequest{WorkspaceID: wsID, Limit: 80})
-		return gitLogLoadedMsg{paneUID: paneUID, wsID: wsID, res: res, err: err}
-	}
-}
-
-func (m *Model) gitBranchesCmd(wsID int) runtime.Cmd {
-	if m.gitPort == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		res, err := port.GitBranches(ctx, appport.GitTargetRequest{WorkspaceID: wsID})
-		return gitBranchesLoadedMsg{paneUID: paneUID, wsID: wsID, res: res, err: err}
-	}
-}
-
-func (m *Model) gitBranchActionCmd(wsID int, req appport.GitBranchActionRequest, summary string) runtime.Cmd {
-	if m.gitPort == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.gitPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.GitBranchAction(ctx, req)
-		return gitActionDoneMsg{paneUID: paneUID, wsID: wsID, op: req.Op, summary: summary, err: err}
 	}
 }

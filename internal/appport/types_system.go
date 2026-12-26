@@ -104,6 +104,8 @@ type RestoreStatus struct {
 	PauseAutoSave     bool           `json:"pauseAutoSave,omitempty"`
 	SnapshotErrorKind string         `json:"snapshotErrorKind,omitempty"`
 	DisposalOptions   []string       `json:"disposalOptions,omitempty"`
+	MigratedFrom      int            `json:"migratedFrom,omitempty"`
+	MigrationBackup   string         `json:"migrationBackup,omitempty"`
 	Report            *RestoreReport `json:"report,omitempty"`
 }
 
@@ -122,10 +124,11 @@ type DiagnosticsPort interface {
 	Diagnostics(ctx context.Context) (DiagnosticsSummary, error)
 }
 
-// SessionRestorePort inspects session restore reports, retries failed items,
-// and executes snapshot disposal decisions.
+// SessionRestorePort inspects session restore reports, executes snapshot
+// restore, retries failed items, and executes snapshot disposal decisions.
 type SessionRestorePort interface {
 	RestoreReport(ctx context.Context) (RestoreStatus, error)
+	RestoreSession(ctx context.Context) (RestoreStatus, error)
 	RetryFailedRestore(ctx context.Context) (RestoreStatus, error)
 	DisposeSession(ctx context.Context, action string) (SessionDisposeResult, error)
 }

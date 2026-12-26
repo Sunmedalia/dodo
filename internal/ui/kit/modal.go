@@ -2,7 +2,7 @@ package kit
 
 import (
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/color"
+	"dodo/internal/term/color"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"

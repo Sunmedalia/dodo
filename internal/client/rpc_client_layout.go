@@ -59,6 +59,8 @@ func toPaneInfo(ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) appport.PaneIn
 		Ref:                p.Ref,
 		UID:                p.UID,
 		Kind:               p.Kind,
+		GroupID:            p.GroupID,
+		OwnerGroupID:       p.OwnerGroupID,
 		Title:              p.Title,
 		Branch:             p.Branch,
 		CWD:                p.CWD,
@@ -71,14 +73,17 @@ func toPaneInfo(ws daemon.MuxWorkspaceInfo, p daemon.MuxPaneInfo) appport.PaneIn
 		AltScreen:          p.AltScreen,
 		Exited:             p.Exited,
 		ExitCode:           p.ExitCode,
+		ExitErr:            p.ExitErr,
 		State:              p.State,
 		AgentID:            p.AgentID,
 		AgentState:         p.AgentState,
 		AgentTurnActive:    p.AgentTurnActive,
 		ExternalAgent:      p.ExternalAgent,
 		ExternalState:      p.ExternalAgentState,
+		ExternalTool:       p.ExternalAgentTool,
 		PendingPermissions: p.PendingPermissions,
 		Blocked:            p.Blocked,
+		BlockSource:        p.BlockSource,
 		BlockSummary:       p.BlockSummary,
 		ActiveTermTab:      p.ActiveTermTab,
 		TermTabs:           append([]appport.TerminalTabInfo(nil), p.TermTabs...),
@@ -127,6 +132,7 @@ func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapsh
 	if err := c.control(ctx, daemon.ActionMuxList, daemon.MuxListRequest{}, &raw); err != nil {
 		return appport.WorkspaceSnapshot{}, mapRPCErr(err)
 	}
+	c.rememberRoot(raw.Root)
 	ver := raw.StructuralRevision
 	if ver == 0 {
 		ver = raw.EventSeq
@@ -134,6 +140,7 @@ func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapsh
 	out := appport.WorkspaceSnapshot{
 		DaemonID:          raw.DaemonID,
 		Version:           ver,
+		AttachedClients:   raw.AttachedClients,
 		ActiveWorkspaceID: raw.ActiveWSID,
 	}
 	for _, ws := range raw.Workspaces {
@@ -348,7 +355,7 @@ func (c *RPCClient) SendTerminalKeys(ctx context.Context, req appport.TerminalSe
 }
 
 func (c *RPCClient) ResizeTerminal(ctx context.Context, target string, cols, rows int) error {
-	return mapRPCErr(c.control(ctx, daemon.ActionMuxResize, daemon.MuxResizeRequest{Target: target, Cols: cols, Rows: rows}, nil))
+	return mapRPCErr(c.control(ctx, daemon.ActionMuxResize, daemon.MuxResizeRequest{Target: target, ClientID: c.clientID, Cols: cols, Rows: rows}, nil))
 }
 
 func (c *RPCClient) FollowPane(ctx context.Context, req appport.TerminalFollowRequest) (<-chan appport.EventEnvelope, func(), error) {

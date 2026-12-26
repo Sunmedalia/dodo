@@ -2,10 +2,11 @@ package kit
 
 import (
 	"strings"
+	"time"
 	"unicode"
 
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/composer"
+	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -62,11 +63,13 @@ type MultilineComposer struct {
 	pastes      []*FoldedPaste
 	nextPasteID int
 
-	history   []composerHistoryEntry
-	histIdx   int
-	draft     composerHistoryEntry
-	undoStack []composerUndoSnap
-	redoStack []composerUndoSnap
+	history        []composerHistoryEntry
+	histIdx        int
+	draft          composerHistoryEntry
+	undoStack      []composerUndoSnap
+	redoStack      []composerUndoSnap
+	nowFn          func() time.Time
+	lastPasteBoxes []pastePillBox
 }
 
 // NewMultilineComposer creates a MultilineComposer with default settings.
@@ -152,8 +155,12 @@ func (m *MultilineComposer) Insert(text string) bool {
 	if clean == "" {
 		return false
 	}
-	m.recordUndo()
 	ins := []rune(clean)
+	if len(ins) == 1 && ins[0] != '\n' {
+		m.recordUndoKind(undoKindInsertChar)
+	} else {
+		m.recordUndo()
+	}
 	out := make([]rune, 0, len(m.runes)+len(ins))
 	out = append(out, m.runes[:m.cursor]...)
 	out = append(out, ins...)
@@ -193,8 +200,12 @@ func (m *MultilineComposer) Backspace() bool {
 	if m == nil || m.cursor <= 0 || len(m.runes) == 0 {
 		return false
 	}
-	m.recordUndo()
-	prev := composer.PrevGraphemeBoundary(m.runes, m.cursor)
+	prev := inputbuf.PrevGraphemeBoundary(m.runes, m.cursor)
+	if m.cursor-prev == 1 {
+		m.recordUndoKind(undoKindDeleteChar)
+	} else {
+		m.recordUndo()
+	}
 	m.runes = append(m.runes[:prev], m.runes[m.cursor:]...)
 	m.cursor = prev
 	m.preferredCol = -1
@@ -207,8 +218,12 @@ func (m *MultilineComposer) Delete() bool {
 	if m == nil || m.cursor >= len(m.runes) {
 		return false
 	}
-	m.recordUndo()
-	next := composer.NextGraphemeBoundary(m.runes, m.cursor)
+	next := inputbuf.NextGraphemeBoundary(m.runes, m.cursor)
+	if next-m.cursor == 1 {
+		m.recordUndoKind(undoKindDeleteChar)
+	} else {
+		m.recordUndo()
+	}
 	m.runes = append(m.runes[:m.cursor], m.runes[next:]...)
 	m.preferredCol = -1
 	m.pruneUnusedPastes()
@@ -224,7 +239,7 @@ func (m *MultilineComposer) DeleteWordBackward() bool {
 	if m.cursor == lineStart {
 		return m.Backspace()
 	}
-	target := lineStart + composer.PrevWordBoundary(m.runes[lineStart:m.cursor], m.cursor-lineStart)
+	target := lineStart + inputbuf.PrevWordBoundary(m.runes[lineStart:m.cursor], m.cursor-lineStart)
 	if target >= m.cursor {
 		return false
 	}
@@ -290,7 +305,7 @@ func (m *MultilineComposer) MoveLeft() bool {
 	if m == nil || m.cursor <= 0 {
 		return false
 	}
-	m.cursor = composer.PrevGraphemeBoundary(m.runes, m.cursor)
+	m.cursor = inputbuf.PrevGraphemeBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
 	return true
 }
@@ -300,7 +315,7 @@ func (m *MultilineComposer) MoveRight() bool {
 	if m == nil || m.cursor >= len(m.runes) {
 		return false
 	}
-	m.cursor = composer.NextGraphemeBoundary(m.runes, m.cursor)
+	m.cursor = inputbuf.NextGraphemeBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
 	return true
 }
@@ -310,7 +325,7 @@ func (m *MultilineComposer) MoveWordLeft() bool {
 	if m == nil || m.cursor <= 0 {
 		return false
 	}
-	m.cursor = composer.PrevWordBoundary(m.runes, m.cursor)
+	m.cursor = inputbuf.PrevWordBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
 	return true
 }
@@ -320,7 +335,7 @@ func (m *MultilineComposer) MoveWordRight() bool {
 	if m == nil || m.cursor >= len(m.runes) {
 		return false
 	}
-	m.cursor = composer.NextWordBoundary(m.runes, m.cursor)
+	m.cursor = inputbuf.NextWordBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
 	return true
 }
@@ -416,6 +431,7 @@ func (m *MultilineComposer) Submit() (string, bool) {
 		m.pushHistoryEntry(m.snapshotEntry())
 	}
 	m.Clear()
+	m.ClearUndo()
 	return full, true
 }
 

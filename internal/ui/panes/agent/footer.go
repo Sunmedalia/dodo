@@ -62,7 +62,7 @@ func (m *Model) renderComposerFooter(c *render.Canvas, hits *render.HitMap, rect
 
 	ctxVal, cacheVal, ctxStyle := m.agentUsageValues(th)
 	speed := ""
-	if m.outputTokensPerSecond > 0 {
+	if m.outputTokensPerSecond > 0 && (!m.ecoLoaded || m.showTokenSpeed) {
 		speed = fmt.Sprintf("%.1f tok/s", m.outputTokensPerSecond)
 		if m.speedEstimated {
 			speed = "~" + speed

@@ -497,6 +497,12 @@ func (m *Model) handlePermissionKey(name string, ctx pane.Context) (runtime.Cmd,
 		return dispatchGuarded("reject")
 	case "4", "c":
 		return dispatchGuarded("cancel")
+	case "escape":
+		if m.permGraceActive(perm.ID) {
+			m.setNotice("Permission just appeared — press Esc again to cancel", kit.ToneWarning, ctx)
+			return nil, true
+		}
+		return m.dispatchPermission(perm, "cancel", ctx), true
 	case "d":
 		m.openPermissionDetails(perm, ctx)
 		return nil, true

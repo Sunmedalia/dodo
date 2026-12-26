@@ -90,6 +90,9 @@ func (s *stubAppPortCLI) Diagnostics(context.Context) (appport.DiagnosticsSummar
 func (s *stubAppPortCLI) RestoreReport(context.Context) (appport.RestoreStatus, error) {
 	return appport.RestoreStatus{Path: "~/.dodo/session.json", Report: &appport.RestoreReport{Succeeded: 2}}, nil
 }
+func (s *stubAppPortCLI) RestoreSession(context.Context) (appport.RestoreStatus, error) {
+	return appport.RestoreStatus{Path: "~/.dodo/session.json", Report: &appport.RestoreReport{Succeeded: 2}}, nil
+}
 func (s *stubAppPortCLI) RetryFailedRestore(context.Context) (appport.RestoreStatus, error) {
 	return appport.RestoreStatus{Path: "~/.dodo/session.json", Report: &appport.RestoreReport{Succeeded: 3}}, nil
 }

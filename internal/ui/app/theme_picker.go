@@ -8,7 +8,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/config"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/theme"
@@ -456,7 +456,7 @@ func (m *WorkbenchModel) loadShellConfigCmd() runtime.Cmd {
 	}
 }
 
-func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) {
+func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) runtime.Cmd {
 	m.themeState.configErr = strings.TrimSpace(snap.ConfigWatchError)
 	if strings.TrimSpace(snap.UserName) != "" {
 		m.ops.userName = strings.TrimSpace(snap.UserName)
@@ -464,13 +464,24 @@ func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) {
 	if snap.ConfigPath != "" && snap.ConfigPath != m.themeState.configPath {
 		m.themeState.configPath = snap.ConfigPath
 		m.themeState.presets = nil
+		m.prefs.mruLoadedKey = ""
 	}
+	m.ensureMRULoaded()
 	// Sync live workbench behavior preferences from config reload.
 	if strings.TrimSpace(snap.DesktopNotifications) != "" {
 		m.opts.DesktopNotifications = snap.DesktopNotifications
 	}
-	if strings.TrimSpace(snap.ActivityIcons) != "" {
-		m.opts.ASCII = strings.EqualFold(strings.TrimSpace(snap.ActivityIcons), "ascii")
+	if rawIcons := strings.TrimSpace(snap.ActivityIcons); rawIcons != "" {
+		resolvedIcons := rawIcons
+		if strings.EqualFold(rawIcons, "auto") {
+			if strings.TrimSpace(m.opts.AutoIconMode) != "" {
+				resolvedIcons = strings.TrimSpace(m.opts.AutoIconMode)
+			} else {
+				resolvedIcons = "unicode"
+			}
+		}
+		m.opts.IconMode = resolvedIcons
+		m.opts.ASCII = strings.EqualFold(resolvedIcons, "ascii")
 		if m.splitView != nil {
 			m.splitView.ASCII = m.opts.ASCII
 		}
@@ -480,6 +491,23 @@ func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) {
 	}
 	if snap.Keybindings != nil {
 		m.keys = newKeybindingMap(snap.Keybindings)
+	}
+	if mode := strings.ToLower(strings.TrimSpace(snap.ReviewDefaultViewMode)); mode != "" {
+		changed := m.prefs.reviewDefaultMode != "" && mode != m.prefs.reviewDefaultMode
+		m.prefs.reviewDefaultMode = mode
+		for _, pm := range m.panes {
+			applyReviewDefaultViewMode(pm, mode, changed)
+		}
+	}
+
+	var cmds []runtime.Cmd
+	if (snap.ConfigPath != "" || m.prefs.mouseCaptureSet) && (!m.prefs.mouseCaptureSet || m.prefs.mouseCapture != snap.MouseCapture) {
+		m.prefs.mouseCapture = snap.MouseCapture
+		m.prefs.mouseCaptureSet = true
+		enabled := snap.MouseCapture
+		cmds = append(cmds, func(context.Context) runtime.Msg {
+			return runtime.MouseCaptureMsg{Enabled: enabled}
+		})
 	}
 
 	// Sync theme config when snapshot carries theme info.
@@ -506,4 +534,13 @@ func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) {
 			m.rebuildTheme()
 		}
 	}
+
+	if !m.prefs.userNamePrompted && m.opts.ConfigPath != "" && snap.ConfigPath != "" && !snap.UserNameConfigured && m.overlay == overlayNone {
+		m.prefs.userNamePrompted = true
+		m.openPrompt(promptUserName)
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return runtime.Batch(cmds...)
 }

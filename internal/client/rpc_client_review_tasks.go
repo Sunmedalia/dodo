@@ -26,6 +26,8 @@ func (c *RPCClient) ListReviewFiles(ctx context.Context, workspaceID int) (apppo
 	return appport.ReviewSnapshot{
 		WorkspaceID: resp.WorkspaceID,
 		StateGen:    resp.StateGen,
+		Reloading:   resp.Reloading,
+		Issues:      resp.Issues,
 		Files:       resp.Files,
 	}, nil
 }
@@ -130,6 +132,7 @@ func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) 
 		rs := appport.RunSummary{
 			ID:           r.ID,
 			Title:        r.Title,
+			Coordinator:  r.Coordinator,
 			Status:       r.Status,
 			Integration:  r.Integration,
 			Conflict:     r.Conflict,
@@ -137,18 +140,22 @@ func (c *RPCClient) ListRuns(ctx context.Context) ([]appport.RunSummary, error) 
 		}
 		for _, t := range r.Tasks {
 			ts := appport.TaskSummary{
-				ID:       t.ID,
-				Title:    t.Title,
-				Spec:     t.Spec,
-				Status:   t.Status,
-				Agent:    t.Agent,
-				Worktree: t.Worktree,
-				Reason:   t.Reason,
+				ID:                  t.ID,
+				Title:               t.Title,
+				Spec:                t.Spec,
+				Status:              t.Status,
+				Agent:               t.Agent,
+				Worktree:            t.Worktree,
+				Reason:              t.Reason,
+				SourceGroupID:       t.SourceGroupID,
+				SourceGroupRootCode: t.SourceGroupRootCode,
 			}
 			if n := len(t.Attempts); n > 0 {
 				last := t.Attempts[n-1]
 				ts.WorkerID = last.Worker
 				ts.PaneUID = last.Pane
+				ts.StartedAt = last.Started
+				ts.FinishedAt = last.Finished
 				ts.Result = last.Result
 			}
 			for _, g := range t.Gates {

@@ -19,6 +19,8 @@ type ReviewSnapshotHandle struct {
 	WorkspaceID int
 	HasReview   bool
 	StateGen    uint64
+	Reloading   bool
+	Issues      []appport.ReviewIssue
 	FileCount   int
 	FileAt      func(index int) appport.ReviewFileSummary
 }
@@ -123,11 +125,15 @@ func (h *ReviewHandler) ReviewList(req daemon.MuxReviewListRequest) (daemon.MuxR
 	if err != nil {
 		return daemon.MuxReviewListResponse{}, MapDomainError(err)
 	}
-	resp := daemon.MuxReviewListResponse{WorkspaceID: snap.WorkspaceID}
+	resp := daemon.MuxReviewListResponse{
+		WorkspaceID: snap.WorkspaceID,
+		StateGen:    snap.StateGen,
+		Reloading:   snap.Reloading,
+		Issues:      append([]daemon.MuxReviewIssue(nil), snap.Issues...),
+	}
 	if !snap.HasReview {
 		return resp, nil
 	}
-	resp.StateGen = snap.StateGen
 
 	if req.FileOffset < 0 || req.ByteOffset < 0 {
 		return resp, InvalidControl("invalid review cursor")

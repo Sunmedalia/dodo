@@ -30,7 +30,7 @@ func (m *WorkbenchModel) renderOpsModal(c *render.Canvas, hm *render.HitMap) {
 
 		switch m.ops.kind {
 		case opsTasks:
-			m.renderOpsTasksBody(body, rect)
+			m.renderOpsTasksScreen(body, hm, rect)
 		case opsRestore:
 			m.renderOpsRestoreBody(body, rect)
 		case opsDiagnostics:
@@ -40,9 +40,9 @@ func (m *WorkbenchModel) renderOpsModal(c *render.Canvas, hm *render.HitMap) {
 		case opsProjects:
 			m.renderOpsProjectsBody(body, rect)
 		case opsWorktrees:
-			m.renderOpsWorktreesBody(body, rect)
+			m.renderOpsWorktreesScreen(body, hm, rect)
 		case opsTodos:
-			m.renderOpsTodosBody(body, rect)
+			m.renderOpsTodosScreen(body, hm, rect)
 		case opsToasts:
 			m.renderOpsToastsBody(body, rect)
 		}
@@ -119,15 +119,30 @@ func (m *WorkbenchModel) renderOpsRestoreBody(c *render.Canvas, rect layout.Rect
 		lines = append(lines, "Snapshot: "+st.Path)
 	}
 	if st.PauseAutoSave {
-		lines = append(lines, "⚠ Auto-save is PAUSED until you confirm Keep & Resume (K) or Backup & Clear (b).")
+		lines = append(lines, "⚠ Auto-save is PAUSED to protect the saved snapshot. Choose [R] Restore, [K] Keep Intact, [b] Backup & Clear, or [u] Resume Overwrite.")
 	}
 	if st.SnapshotErrorKind != "" {
 		lines = append(lines, "Snapshot error: "+st.SnapshotErrorKind)
 	}
+	migFrom := st.MigratedFrom
+	migBackup := st.MigrationBackup
 	if st.Report != nil {
 		r := st.Report
+		if migFrom == 0 {
+			migFrom = r.MigratedFrom
+		}
+		if migBackup == "" {
+			migBackup = r.MigrationBackup
+		}
 		lines = append(lines, fmt.Sprintf("Summary: %d succeeded · %d skipped · %d failed · %d verify-workers",
 			r.Succeeded, r.Skipped, r.Failed, r.NeedsVerifyWorkers))
+		if migFrom > 0 {
+			mig := fmt.Sprintf("Migrated snapshot from v%d", migFrom)
+			if migBackup != "" {
+				mig += " (backup: " + migBackup + ")"
+			}
+			lines = append(lines, mig)
+		}
 		lines = append(lines, "")
 		for _, it := range r.Items {
 			line := fmt.Sprintf("[%s] %s — %s", strings.ToUpper(it.Status), it.Category, it.Label)
@@ -137,8 +152,30 @@ func (m *WorkbenchModel) renderOpsRestoreBody(c *render.Canvas, rect layout.Rect
 			lines = append(lines, line)
 		}
 	} else {
+		if migFrom > 0 {
+			mig := fmt.Sprintf("Migrated snapshot from v%d", migFrom)
+			if migBackup != "" {
+				mig += " (backup: " + migBackup + ")"
+			}
+			lines = append(lines, mig)
+		}
 		lines = append(lines, "No startup restore report recorded.")
 	}
+	if len(st.DisposalOptions) > 0 {
+		lines = append(lines, "", "Snapshot guidance:")
+		for i, opt := range st.DisposalOptions {
+			lines = append(lines, fmt.Sprintf("  %d. %s", i+1, opt))
+		}
+	}
+	lines = append(lines,
+		"",
+		"Actions:",
+		"  [R] Restore Saved Snapshot Now",
+		"  [K] Keep Snapshot Intact (Auto-Save Paused)",
+		"  [b] Backup & Clear Snapshot, Resume Auto-Save",
+		"  [u] Resume Auto-Save (Overwrite on Next Save)",
+		"  [r] Retry Failed Items   [t] Open Tasks Verification",
+	)
 	m.renderOpsLinesBody(c, rect, lines)
 }
 

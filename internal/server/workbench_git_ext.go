@@ -62,6 +62,9 @@ func (s *WorkbenchDomainService) WorkbenchGitSync(ctx context.Context, req apppo
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown git sync op "+req.Op)
 	}
 	if err != nil {
+		if op == "pull" || op == "merge" || op == "abort_merge" {
+			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op + ":err"})
+		}
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op})
@@ -123,6 +126,9 @@ func (s *WorkbenchDomainService) WorkbenchGitStashAction(ctx context.Context, re
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown stash op "+req.Op)
 	}
 	if err != nil {
+		if op == "push" || op == "pop" || op == "apply" {
+			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "stash:" + op + ":err"})
+		}
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "stash:" + op})
@@ -198,6 +204,9 @@ func (s *WorkbenchDomainService) WorkbenchGitStageHunk(ctx context.Context, req 
 		err = svc.StageHunk(ctx, root, hunks[req.HunkIndex])
 	}
 	if err != nil {
+		if op == "pull" || op == "merge" || op == "abort_merge" {
+			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op + ":err"})
+		}
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op})
@@ -262,6 +271,41 @@ func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req a
 			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
 		}
 		if pr != nil {
+			checks := make([]appport.GitPRCheck, 0, len(pr.Checks))
+			for _, c := range pr.Checks {
+				checks = append(checks, appport.GitPRCheck{
+					Name:       c.Name,
+					Status:     c.Status,
+					Conclusion: c.Conclusion,
+					State:      c.State(),
+				})
+			}
+			reviews := make([]appport.GitPRReview, 0, len(pr.Reviews))
+			for _, r := range pr.Reviews {
+				reviews = append(reviews, appport.GitPRReview{
+					Author:      r.Author,
+					State:       r.State,
+					Body:        r.Body,
+					SubmittedAt: r.SubmittedAt,
+				})
+			}
+			comments := make([]appport.GitPRComment, 0, len(pr.CommentList))
+			for _, c := range pr.CommentList {
+				comments = append(comments, appport.GitPRComment{
+					Author:    c.Author,
+					Body:      c.Body,
+					CreatedAt: c.CreatedAt,
+					URL:       c.URL,
+				})
+			}
+			files := make([]appport.GitPRFile, 0, len(pr.Files))
+			for _, f := range pr.Files {
+				files = append(files, appport.GitPRFile{
+					Path:      f.Path,
+					Additions: f.Additions,
+					Deletions: f.Deletions,
+				})
+			}
 			res.PR = &appport.GitPRDetail{
 				GitPRSummary: appport.GitPRSummary{
 					Number:         pr.Number,
@@ -277,11 +321,19 @@ func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req a
 					Deletions:      pr.Deletions,
 					ChangedFiles:   pr.ChangedFiles,
 				},
-				URL:       pr.URL,
-				Mergeable: pr.Mergeable,
-				Body:      pr.Body,
-				Labels:    append([]string(nil), pr.Labels...),
-				Comments:  pr.Comments,
+				URL:         pr.URL,
+				Mergeable:   pr.Mergeable,
+				Body:        pr.Body,
+				CreatedAt:   pr.CreatedAt,
+				MergedAt:    pr.MergedAt,
+				ClosedAt:    pr.ClosedAt,
+				Labels:      append([]string(nil), pr.Labels...),
+				Assignees:   append([]string(nil), pr.Assignees...),
+				Checks:      checks,
+				Reviews:     reviews,
+				CommentList: comments,
+				Files:       files,
+				Comments:    pr.Comments,
 			}
 		}
 	case "diff":
@@ -307,19 +359,32 @@ func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req a
 		if bErr != nil {
 			return appport.GitPRActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
 		}
-		if err := runOp(ctx, "", func(c context.Context) error {
+		err := runOp(ctx, "", func(c context.Context) error {
 			return svc.CheckoutPullRequest(c, root, req.Number)
-		}); err != nil {
+		})
+		s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "pr:checkout"})
+		if err != nil {
 			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
 		}
-		s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "pr:checkout"})
 		res.Message = fmt.Sprintf("Checked out PR #%d", req.Number)
 	case "merge":
 		method := gitservice.PRMergeMethod(strings.ToLower(strings.TrimSpace(req.MergeMethod)))
 		if method == "" {
 			method = gitservice.PRMergeSquash
 		}
-		if err := svc.MergePullRequest(ctx, root, req.Number, method, req.DeleteBranch); err != nil {
+		if req.DeleteBranch {
+			runOp, bErr := s.m.BeginCheckoutOp(root)
+			if bErr != nil {
+				return appport.GitPRActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
+			}
+			err = runOp(ctx, "", func(c context.Context) error {
+				return svc.MergePullRequest(c, root, req.Number, method, true)
+			})
+		} else {
+			err = svc.MergePullRequest(ctx, root, req.Number, method, false)
+		}
+		s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "pr:merge"})
+		if err != nil {
 			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
 		}
 		res.Message = fmt.Sprintf("Merged PR #%d (%s)", req.Number, method)
@@ -417,6 +482,15 @@ func (s *WorkbenchDomainService) WorkbenchGitIssueAction(ctx context.Context, re
 					labels = append(labels, lb.Name)
 				}
 			}
+			commentList := make([]appport.GitIssueComment, 0, len(is.Comments))
+			for _, c := range is.Comments {
+				commentList = append(commentList, appport.GitIssueComment{
+					Author:    c.Author,
+					Body:      c.Body,
+					CreatedAt: c.CreatedAt,
+					URL:       c.URL,
+				})
+			}
 			res.Issue = &appport.GitIssueDetail{
 				GitIssueSummary: appport.GitIssueSummary{
 					Number:    is.Number,
@@ -427,9 +501,13 @@ func (s *WorkbenchDomainService) WorkbenchGitIssueAction(ctx context.Context, re
 					Labels:    labels,
 					Comments:  len(is.Comments),
 				},
-				URL:       is.URL,
-				Body:      is.Body,
-				Assignees: append([]string(nil), is.Assignees...),
+				URL:         is.URL,
+				Body:        is.Body,
+				StateReason: is.StateReason,
+				Milestone:   is.Milestone,
+				CreatedAt:   is.CreatedAt,
+				Assignees:   append([]string(nil), is.Assignees...),
+				CommentList: commentList,
 			}
 		}
 	case "create":

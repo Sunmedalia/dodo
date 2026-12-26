@@ -8,8 +8,8 @@ import (
 	"unicode/utf8"
 
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/composer"
-	"dodo/internal/tui/fuzzy"
+	"dodo/internal/term/fuzzy"
+	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -49,7 +49,7 @@ type PickerAction struct {
 }
 
 // FuzzyPicker is a reusable fuzzy-filtered command/file/workspace/model picker
-// powered by internal/tui/fuzzy, internal/tui/composer.TextInput, and VirtualList.
+// powered by internal/term/fuzzy, internal/ui/inputbuf.TextInput, and VirtualList.
 type FuzzyPicker struct {
 	ID            string
 	Prompt        string
@@ -61,7 +61,7 @@ type FuzzyPicker struct {
 	Focused       bool
 	ZIndex        int
 
-	Input composer.TextInput
+	Input inputbuf.TextInput
 	List  *VirtualList
 	Modal *Modal
 
@@ -431,7 +431,7 @@ func (p *FuzzyPicker) renderMatchRow(c *render.Canvas, rect layout.Rect, m Picke
 			titleSt = titleSt.Bold(false)
 		}
 		matchSt := tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true).Underline(true)
-		tw := drawFuzzyHighlightedText(c, x, rect.Y, rightLimit-x, m.Item.Title, m.TitleIndices, titleSt, matchSt)
+		tw := DrawFuzzyHighlightedText(c, x, rect.Y, rightLimit-x, m.Item.Title, m.TitleIndices, titleSt, matchSt)
 		x += tw
 	}
 
@@ -447,7 +447,20 @@ func (p *FuzzyPicker) renderMatchRow(c *render.Canvas, rect layout.Rect, m Picke
 	}
 }
 
-func drawFuzzyHighlightedText(
+// FuzzyMatch scores candidate text against query using internal/tui/fuzzy and
+// returns matched rune indices for highlight rendering.
+func FuzzyMatch(query, candidate string, isPath bool) (score int, indices []int, matched bool) {
+	q := fuzzy.Prepare(query)
+	if strings.TrimSpace(query) == "" {
+		return 0, nil, true
+	}
+	res := q.Score(candidate, isPath)
+	return res.Score, res.Indices, res.Matched
+}
+
+// DrawFuzzyHighlightedText draws text truncated to maxW while highlighting any
+// rune offsets present in indices using matchSt.
+func DrawFuzzyHighlightedText(
 	c *render.Canvas,
 	x, y, maxW int,
 	text string,

@@ -35,6 +35,7 @@ type PaneInfo struct {
 	TabTitle           string
 	Kind               string
 	GroupID            string
+	OwnerGroupID       string
 	Title              string
 	Focused            bool
 	Zoomed             bool
@@ -50,6 +51,7 @@ type PaneInfo struct {
 	AltScreen          bool
 	Exited             bool
 	ExitCode           int
+	ExitErr            string
 	FeedSeq            uint64
 	ShellState         string
 	LastExitCode       *int
@@ -59,6 +61,7 @@ type PaneInfo struct {
 	PendingPermissions int
 	ExternalAgent      string
 	ExternalAgentState string
+	ExternalAgentTool  string
 	ExternalAgentMsg   string
 	ExternalAgentStale bool
 	State              string
@@ -175,6 +178,7 @@ func paneInfoToDTO(p PaneInfo) daemon.MuxPaneInfo {
 		TabTitle:           p.TabTitle,
 		Kind:               p.Kind,
 		GroupID:            p.GroupID,
+		OwnerGroupID:       p.OwnerGroupID,
 		Title:              p.Title,
 		Focused:            p.Focused,
 		Zoomed:             p.Zoomed,
@@ -190,6 +194,7 @@ func paneInfoToDTO(p PaneInfo) daemon.MuxPaneInfo {
 		AltScreen:          p.AltScreen,
 		Exited:             p.Exited,
 		ExitCode:           p.ExitCode,
+		ExitErr:            p.ExitErr,
 		FeedSeq:            p.FeedSeq,
 		ShellState:         p.ShellState,
 		LastExitCode:       lastEC,
@@ -199,6 +204,7 @@ func paneInfoToDTO(p PaneInfo) daemon.MuxPaneInfo {
 		PendingPermissions: p.PendingPermissions,
 		ExternalAgent:      p.ExternalAgent,
 		ExternalAgentState: p.ExternalAgentState,
+		ExternalAgentTool:  p.ExternalAgentTool,
 		ExternalAgentMsg:   p.ExternalAgentMsg,
 		ExternalAgentStale: p.ExternalAgentStale,
 		State:              p.State,

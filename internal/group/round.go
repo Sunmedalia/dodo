@@ -16,20 +16,7 @@ import (
 type Round = groupproto.Round
 
 // RoundSummary is a lightweight overview of a round for pickers and listings.
-type RoundSummary struct {
-	RootSeq       int64     `json:"rootSeq"`
-	RootCode      string    `json:"rootCode"`
-	Intent        string    `json:"intent,omitempty"`
-	SenderType    string    `json:"senderType"`
-	SenderAlias   string    `json:"senderAlias"`
-	Body          string    `json:"body"`
-	CreatedAt     time.Time `json:"createdAt"`
-	MessageCount  int       `json:"messageCount"`
-	DecisionCount int       `json:"decisionCount"`
-	Replied       int       `json:"replied"`
-	Active        int       `json:"active"`
-	Failed        int       `json:"failed"`
-}
+type RoundSummary = groupproto.RoundSummary
 
 // ListRecentRounds returns summaries of the most recent rounds in descending
 // root sequence order without loading full conversation histories.

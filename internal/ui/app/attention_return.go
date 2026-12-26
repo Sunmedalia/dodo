@@ -32,6 +32,11 @@ func (m *WorkbenchModel) jumpFromNotification(targetUID string) runtime.Cmd {
 	if targetUID == "" {
 		return nil
 	}
+	targetPane := m.findPaneByTarget(targetUID)
+	if targetPane == nil {
+		return m.pushToast(kit.ToastWarning, "Jump", fmt.Sprintf("Source pane %s is no longer open", targetUID))
+	}
+	targetUID = targetPane.UID
 	if fp := m.store.FocusedPane(); fp != nil && fp.UID != "" && fp.UID != targetUID {
 		lbl := displayPaneTitle(*fp, m.panes[fp.UID])
 		if lbl == "" && fp.PaneID > 0 {

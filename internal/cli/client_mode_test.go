@@ -145,7 +145,7 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 					gotRemote = req
 					return 0, nil
 				},
-				RunStandalone: func(config.Config, string, string) error {
+				RunStandaloneV2: func(config.Config, string, string, bool) error {
 					ranStandalone = true
 					return nil
 				},
@@ -255,15 +255,12 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("structured_with_no_daemon_returns_exit_2", func(t *testing.T) {
+	t.Run("no_daemon_runs_standalone_v2", func(t *testing.T) {
 		t.Parallel()
 		app, gotLocal, _, ranStandalone, _, _ := newApp(nil)
-		code, err := app.Run([]string{"--client-mode=structured", "--no-daemon", "/repo/x"})
-		if code != 2 || err == nil || !strings.Contains(err.Error(), "--no-daemon") {
-			t.Fatalf("Run structured+no-daemon = (%d, %v), want exit 2", code, err)
-		}
-		if *ranStandalone || gotLocal.ClientMode != "" {
-			t.Fatalf("neither standalone nor attach should run on conflicting flags")
+		code, err := app.Run([]string{"--no-daemon", "/repo/x"})
+		if code != 0 || err != nil || !*ranStandalone || gotLocal.ClientMode != "" {
+			t.Fatalf("Run --no-daemon = (%d, %v, standalone=%v, local=%+v)", code, err, *ranStandalone, *gotLocal)
 		}
 	})
 
@@ -365,7 +362,7 @@ func TestRootAndMuxAttachClientModeConfigPrecedence(t *testing.T) {
 					gotMux = req
 					return 0, nil
 				},
-				RunStandalone: func(config.Config, string, string) error {
+				RunStandaloneV2: func(config.Config, string, string, bool) error {
 					ranStandalone = true
 					return nil
 				},
@@ -417,14 +414,10 @@ func TestRootAndMuxAttachClientModeConfigPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("no_daemon_conflicts_with_config_structured_unless_overridden_legacy", func(t *testing.T) {
+	t.Run("no_daemon_runs_standalone_v2_even_with_config_structured", func(t *testing.T) {
 		code, err, _, _, _, standalone := runCLI(nil, "--config", globalCfg, "--no-daemon", wsRoot)
-		if code != 2 || err == nil || !strings.Contains(err.Error(), "--no-daemon") || standalone {
-			t.Fatalf("config structured + --no-daemon = (%d, %v, standalone=%v), want exit 2", code, err, standalone)
-		}
-		code, err, _, _, _, standalone = runCLI(nil, "--config", globalCfg, "--no-daemon", "--client-mode=legacy", wsRoot)
 		if code != 0 || err != nil || !standalone {
-			t.Fatalf("config structured + --no-daemon + --client-mode=legacy = (%d, %v, standalone=%v), want standalone", code, err, standalone)
+			t.Fatalf("config structured + --no-daemon = (%d, %v, standalone=%v), want standalone v2", code, err, standalone)
 		}
 	})
 

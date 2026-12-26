@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -23,7 +25,8 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/server"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
+	"dodo/internal/toolpath"
 	uiapp "dodo/internal/ui/app"
 	"github.com/gdamore/tcell/v3"
 )
@@ -34,6 +37,16 @@ type errV2ProjectSwitch struct {
 
 func (e *errV2ProjectSwitch) Error() string {
 	return "switch project to " + e.targetRoot
+}
+
+func isRetryableV2AttachError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return daemon.IsRetryableAttachError(err) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func runWithDaemonV2(cfgPath, root, file string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
@@ -99,7 +112,7 @@ func runWithDaemonV2With(
 					break
 				}
 			}
-			if attachErr != nil && attempt == 0 && existing && isRetryableStructuredAttachError(attachErr) {
+			if attachErr != nil && attempt == 0 && existing && isRetryableV2AttachError(attachErr) {
 				upgradeHint = ""
 				continue
 			}
@@ -247,7 +260,10 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	mouseCapture := true
 	var keybindings map[string]string
 	desktopNotify := "auto"
-	asciiIcons := false
+	reviewDefaultViewMode := ""
+	caps := toolpath.DetectIconCapabilities(os.Getenv, goruntime.GOOS)
+	iconMode := config.ResolveActivityIcons("auto", caps)
+	asciiIcons := iconMode == "ascii"
 	if req.ConfigPath != "" || req.Root != "" {
 		if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
 			GlobalPath:    req.ConfigPath,
@@ -261,7 +277,9 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 			mouseCapture = cfg.MouseCapture
 			keybindings = cfg.Keybindings
 			desktopNotify = cfg.DesktopNotifications
-			asciiIcons = strings.EqualFold(strings.TrimSpace(cfg.ActivityIcons), "ascii")
+			iconMode = config.ResolveActivityIcons(cfg.ActivityIcons, caps)
+			asciiIcons = iconMode == "ascii"
+			reviewDefaultViewMode = cfg.AgentReview.EffectiveViewMode()
 		}
 	}
 
@@ -289,33 +307,46 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		oscWriter = colorTTY
 	}
 
+	cid := "dodo-v2-" + rand.Text()
+	clientOpts := client.Options{ClientID: cid}
+	if req.RemoteHost == "" && !strings.HasPrefix(strings.TrimSpace(req.SocketPath), "ssh://") {
+		clientOpts.Root = req.Root
+		clientOpts.ConfigPath = req.ConfigPath
+	}
+
 	var listProjects func() []uiapp.ProjectEntry
+	var listCrossTodos func(context.Context) ([]appport.ProjectTodoSnapshot, error)
+	rpcClient := deps.newClient(req.SocketPath, clientOpts)
 	if req.RemoteHost == "" && !strings.HasPrefix(strings.TrimSpace(req.SocketPath), "ssh://") {
 		listProjects = buildV2ProjectLister(req.ConfigPath, req.Root)
+		listCrossTodos = buildV2CrossTodosFetcher(loadedCfgPath, req.Root, rpcClient.Tasks)
 	}
 
 	ctx, stop := deps.notifyContext(context.Background())
 	defer stop()
-	cid := fmt.Sprintf("dodo-v2-%d", os.Getpid())
 	reason, runErr := deps.runV2(ctx, screen, uiapp.Options{
-		Client:               deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
-		PaneFactory:          uiapp.DefaultPaneFactory(),
-		ThemeName:            themeName,
-		ThemeConfig:          themeCfg,
-		ConfigPath:           loadedCfgPath,
-		NoColor:              os.Getenv("NO_COLOR") != "",
-		ModeLabel:            modeLabel,
-		ClientID:             cid,
-		ClipboardCopy:        deps.clipboardCopy,
-		OSC52Writer:          oscWriter,
-		ListProjects:         listProjects,
-		Version:              version,
-		Keybindings:          keybindings,
-		DesktopNotifications: desktopNotify,
-		InitialFile:          req.InitialFile,
-		ASCII:                asciiIcons,
+		Client:                rpcClient,
+		PaneFactory:           uiapp.DefaultPaneFactory(),
+		ThemeName:             themeName,
+		ThemeConfig:           themeCfg,
+		ConfigPath:            loadedCfgPath,
+		NoColor:               os.Getenv("NO_COLOR") != "",
+		ModeLabel:             modeLabel,
+		ClientID:              cid,
+		ClipboardCopy:         deps.clipboardCopy,
+		OSC52Writer:           oscWriter,
+		ListProjects:          listProjects,
+		ListCrossProjectTodos: listCrossTodos,
+		ReviewDefaultViewMode: reviewDefaultViewMode,
+		Version:               version,
+		Keybindings:           keybindings,
+		DesktopNotifications:  desktopNotify,
+		InitialFile:           req.InitialFile,
+		ASCII:                 asciiIcons,
+		IconMode:              iconMode,
+		AutoIconMode:          config.ResolveActivityIcons("auto", caps),
 		OnShutdownDaemon: func(_ context.Context, force bool) error {
-			return deps.shutdownDaemon(req.SocketPath, daemon.ShutdownOptions{
+			return deps.shutdownDaemon(client.CurrentEndpoint(rpcClient, req.SocketPath), daemon.ShutdownOptions{
 				Force:       force,
 				IdleOnly:    !force,
 				KeepSession: true,
@@ -379,7 +410,7 @@ func buildV2ProjectLister(cfgPath, activeRoot string) func() []uiapp.ProjectEntr
 	}
 }
 
-func runStandaloneV2(cfg config.Config, target, resumeID string) error {
+func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool) error {
 	root, file, err := daemon.ResolveTarget(target)
 	if err != nil {
 		var rErr error
@@ -426,14 +457,17 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 	})
 	defer mgr.Close()
 
-	restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
-		Headless: false,
-		ResumeID: resumeID,
-	})
-	if cfg.SessionRestore != "off" && !restore.PauseAutoSave {
-		saver := core.NewSessionAutoSaver(mgr, nil)
-		saver.Start()
-		defer func() { _ = saver.StopAndFlush() }()
+	var startupToast string
+	if !noSession {
+		restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
+			Headless: false,
+			ResumeID: resumeID,
+		})
+		startupToast = restore.StartupToast
+		if cfg.SessionRestore != "off" {
+			saver := startStandaloneSaver(mgr, restore.PauseAutoSave)
+			defer func() { _ = saver.StopAndFlush() }()
+		}
 	}
 	if watcher, watchErr := config.NewConfigWatcher(config.LoadOptions{
 		GlobalPath:    cfg.FilePath,
@@ -461,22 +495,49 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if reloadSigs := standaloneReloadSignals(); len(reloadSigs) > 0 {
+		hupCh := make(chan os.Signal, 2)
+		signal.Notify(hupCh, reloadSigs...)
+		defer signal.Stop(hupCh)
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-hupCh:
+					config.InvalidateExternalThemeCache()
+					if fresh, loadErr := config.LoadWithOptions(config.LoadOptions{
+						GlobalPath:    cfg.FilePath,
+						WorkspaceRoot: root,
+					}); loadErr == nil {
+						mgr.ReloadConfig(fresh)
+					} else {
+						mgr.Kernel().SetConfigWatchError(loadErr.Error())
+					}
+				}
+			}
+		}()
+	}
+
 	err = uiapp.Run(ctx, screen, uiapp.Options{
-		Client:               localClient,
-		PaneFactory:          uiapp.DefaultPaneFactory(),
-		ThemeName:            resolveV2ThemeFromConfig(cfg),
-		ThemeConfig:          cfg.Theme.Clone(),
-		ConfigPath:           cfg.FilePath,
-		NoColor:              os.Getenv("NO_COLOR") != "",
-		ModeLabel:            "v2/standalone",
-		ClientID:             fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
-		ClipboardCopy:        defaultClipboardCopy,
-		OSC52Writer:          colorTTY,
-		Version:              version,
-		Keybindings:          cfg.Keybindings,
-		DesktopNotifications: cfg.DesktopNotifications,
-		InitialFile:          file,
-		ASCII:                strings.EqualFold(strings.TrimSpace(cfg.ActivityIcons), "ascii"),
+		Client:                localClient,
+		PaneFactory:           uiapp.DefaultPaneFactory(),
+		ThemeName:             resolveV2ThemeFromConfig(cfg),
+		ThemeConfig:           cfg.Theme.Clone(),
+		ConfigPath:            cfg.FilePath,
+		NoColor:               os.Getenv("NO_COLOR") != "",
+		ModeLabel:             "v2/standalone",
+		ClientID:              fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
+		ClipboardCopy:         defaultClipboardCopy,
+		OSC52Writer:           colorTTY,
+		ListCrossProjectTodos: buildV2CrossTodosFetcher(cfg.FilePath, root, localClient.Tasks),
+		ReviewDefaultViewMode: cfg.AgentReview.EffectiveViewMode(),
+		Version:               version,
+		Keybindings:           cfg.Keybindings,
+		DesktopNotifications:  cfg.DesktopNotifications,
+		InitialFile:           file,
+		StartupToast:          startupToast,
+		ASCII:                 strings.EqualFold(strings.TrimSpace(cfg.ActivityIcons), "ascii"),
 	})
 	if errors.Is(err, context.Canceled) {
 		return nil
@@ -506,16 +567,25 @@ func printV2ExitNotice(w io.Writer, req v2ClientRequest, reason string) {
 	case "detach", "context canceled", "screen closed":
 		if req.RemoteHost != "" {
 			if req.RemoteDir != "" {
-				fmt.Fprintf(w, "Detached from remote dodo daemon on %s (%s). Backend continues running. Reattach with: dodo --ui=v2 --remote %s %s\n", req.RemoteHost, req.RemoteDir, req.RemoteHost, req.RemoteDir)
+				fmt.Fprintf(w, "Detached from remote dodo daemon on %s (%s). Backend continues running. Reattach with: dodo --remote %s %s\n", req.RemoteHost, req.RemoteDir, req.RemoteHost, req.RemoteDir)
 			} else {
-				fmt.Fprintf(w, "Detached from remote dodo daemon on %s. Backend continues running. Reattach with: dodo --ui=v2 --remote %s\n", req.RemoteHost, req.RemoteHost)
+				fmt.Fprintf(w, "Detached from remote dodo daemon on %s. Backend continues running. Reattach with: dodo --remote %s\n", req.RemoteHost, req.RemoteHost)
 			}
 			return
 		}
 		if req.Root != "" {
-			fmt.Fprintf(w, "Detached from headless dodo daemon (%s). Backend continues running in background. Reattach with: dodo --ui=v2 %s\n", req.Root, req.Root)
+			fmt.Fprintf(w, "Detached from headless dodo daemon (%s). Backend continues running in background. Reattach with: dodo %s\n", req.Root, req.Root)
 			return
 		}
 		fmt.Fprintln(w, "Detached from headless dodo daemon. Backend continues running in background.")
 	}
+}
+
+func startStandaloneSaver(mgr *core.WorkspaceManager, paused bool) *core.SessionAutoSaver {
+	saver := core.NewSessionAutoSaver(mgr, nil)
+	saver.SetPaused(paused)
+	mgr.SetSessionPausedHandler(func() { saver.SetPaused(true) })
+	mgr.SetSessionRestoredHandler(func() { saver.SetPaused(false); saver.MarkDirty() })
+	saver.Start()
+	return saver
 }

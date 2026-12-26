@@ -44,12 +44,20 @@ func DefaultPaneFactory() pane.Factory {
 		case "inbox":
 			return inbox.New(paneUID, workspaceID, client.Inbox)
 		case "group":
-			return group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
+			pm := group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
+			pm.SetConfigPort(client.Config)
+			return pm
 		case "config", "settings":
 			return config.New(paneUID, workspaceID, client.Config)
 		default:
 			return NewFallbackPane(kind, paneUID, workspaceID)
 		}
+	}
+}
+
+func applyReviewDefaultViewMode(pm pane.Model, mode string, force bool) {
+	if rm, ok := pm.(*review.Model); ok && mode != "" {
+		rm.SetDefaultViewMode(mode, force)
 	}
 }
 
@@ -449,4 +457,15 @@ func clampRect(r, parent layout.Rect) layout.Rect {
 		r.Y = max(parent.Y, parent.Y+parent.H-r.H)
 	}
 	return r
+}
+
+func (m *WorkbenchModel) bindHistoryScope(pm pane.Model, info appport.PaneInfo) {
+	if scoped, ok := pm.(*agent.Model); ok {
+		for _, ws := range m.store.Snapshot.Workspaces {
+			if ws.ID == info.WorkspaceID {
+				scoped.SetHistoryScope(ws.UID)
+				break
+			}
+		}
+	}
 }

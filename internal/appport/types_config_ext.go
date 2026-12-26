@@ -15,14 +15,17 @@ type EcosystemHookInfo struct {
 
 // EcosystemMCPInfo summarizes one configured or discovered MCP server.
 type EcosystemMCPInfo struct {
-	ID        string   `json:"id"`
-	Source    string   `json:"source,omitempty"`
-	Transport string   `json:"transport,omitempty"`
-	Command   string   `json:"command,omitempty"`
-	Args      []string `json:"args,omitempty"`
-	URL       string   `json:"url,omitempty"`
-	Disabled  bool     `json:"disabled,omitempty"`
-	Trusted   bool     `json:"trusted,omitempty"`
+	ID         string            `json:"id"`
+	Source     string            `json:"source,omitempty"`
+	Transport  string            `json:"transport,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	TimeoutSec int               `json:"timeoutSec,omitempty"`
+	Disabled   bool              `json:"disabled,omitempty"`
+	Trusted    bool              `json:"trusted,omitempty"`
 }
 
 // EcosystemSkillInfo summarizes one discovered skill.
@@ -53,41 +56,52 @@ type EcosystemExternalHarnessInfo struct {
 // external CLI harness bridges, MCP servers, skills, safety & agent preferences,
 // extra PATHs, tools, trusted folders, keybindings, and secret audit.
 type EcosystemSnapshot struct {
-	Hooks                []EcosystemHookInfo            `json:"hooks,omitempty"`
-	ExternalHarnesses    []EcosystemExternalHarnessInfo `json:"externalHarnesses,omitempty"`
-	MCPServers           []EcosystemMCPInfo             `json:"mcpServers,omitempty"`
-	Skills               []EcosystemSkillInfo           `json:"skills,omitempty"`
-	SkillsDisableCompat  bool                           `json:"skillsDisableCompat,omitempty"`
-	SkillsExtraDirs      []string                       `json:"skillsExtraDirs,omitempty"`
-	SandboxCommands      bool                           `json:"sandboxCommands,omitempty"`
-	SensitiveFilePolicy  string                         `json:"sensitiveFilePolicy,omitempty"`
-	RequireCmdPermission bool                           `json:"requireCmdPermission,omitempty"`
-	SecretBackend        string                         `json:"secretBackend,omitempty"`
-	WebSearchEnabled     bool                           `json:"webSearchEnabled"`
-	WebSearchProvider    string                         `json:"webSearchProvider,omitempty"`
-	WebRequirePermission bool                           `json:"webRequirePermission,omitempty"`
-	WebTimeoutSec        int                            `json:"webTimeoutSec,omitempty"`
-	WebMaxResults        int                            `json:"webMaxResults,omitempty"`
-	AutoCompact          bool                           `json:"autoCompact"`
-	BackgroundCompaction bool                           `json:"backgroundCompaction,omitempty"`
-	AutoVerify           string                         `json:"autoVerify,omitempty"`
-	EnableRepoMap        bool                           `json:"enableRepoMap"`
-	ThinkingDisplay      string                         `json:"thinkingDisplay,omitempty"`
-	ShowToolArgs         bool                           `json:"showToolArgs"`
-	ShowTokenSpeed       bool                           `json:"showTokenSpeed,omitempty"`
-	ExtraPaths           []string                       `json:"extraPaths,omitempty"`
-	Tools                map[string]string              `json:"tools,omitempty"`
-	TrustedFolders       []string                       `json:"trustedFolders,omitempty"`
-	Keybindings          map[string]string              `json:"keybindings,omitempty"`
-	SecretsPath          string                         `json:"secretsPath,omitempty"`
-	SecretsModeOK        bool                           `json:"secretsModeOk,omitempty"`
-	SecretsWarning       string                         `json:"secretsWarning,omitempty"`
-	ThemeAccentOverride  string                         `json:"themeAccentOverride,omitempty"`
-	ThemeBackground      string                         `json:"themeBackground,omitempty"`
-	ThemeForeground      string                         `json:"themeForeground,omitempty"`
-	ThemeSyntax          string                         `json:"themeSyntax,omitempty"`
-	ThemeDark            string                         `json:"themeDark,omitempty"`
-	ThemeLight           string                         `json:"themeLight,omitempty"`
+	Hooks                   []EcosystemHookInfo            `json:"hooks,omitempty"`
+	ExternalHarnesses       []EcosystemExternalHarnessInfo `json:"externalHarnesses,omitempty"`
+	MCPServers              []EcosystemMCPInfo             `json:"mcpServers,omitempty"`
+	Skills                  []EcosystemSkillInfo           `json:"skills,omitempty"`
+	SkillsDisableCompat     bool                           `json:"skillsDisableCompat,omitempty"`
+	SkillsExtraDirs         []string                       `json:"skillsExtraDirs,omitempty"`
+	SandboxCommands         bool                           `json:"sandboxCommands,omitempty"`
+	SensitiveFilePolicy     string                         `json:"sensitiveFilePolicy,omitempty"`
+	RequireCmdPermission    bool                           `json:"requireCmdPermission,omitempty"`
+	SecretBackend           string                         `json:"secretBackend,omitempty"`
+	WebSearchEnabled        bool                           `json:"webSearchEnabled"`
+	WebSearchProvider       string                         `json:"webSearchProvider,omitempty"`
+	WebRequirePermission    bool                           `json:"webRequirePermission,omitempty"`
+	WebTimeoutSec           int                            `json:"webTimeoutSec,omitempty"`
+	WebMaxResults           int                            `json:"webMaxResults,omitempty"`
+	AutoCompact             bool                           `json:"autoCompact"`
+	BackgroundCompaction    bool                           `json:"backgroundCompaction,omitempty"`
+	AutoVerify              string                         `json:"autoVerify,omitempty"`
+	EnableRepoMap           bool                           `json:"enableRepoMap"`
+	ThinkingDisplay         string                         `json:"thinkingDisplay,omitempty"`
+	ShowToolArgs            bool                           `json:"showToolArgs"`
+	ShowTimestamps          bool                           `json:"showTimestamps"`
+	ShowTokenSpeed          bool                           `json:"showTokenSpeed,omitempty"`
+	NativeAgentEnabled      bool                           `json:"nativeAgentEnabled"`
+	CompactionThreshold     float64                        `json:"compactionThreshold,omitempty"`
+	ContextWindowOverride   int                            `json:"contextWindowOverride,omitempty"`
+	MaxOutputTokensOverride int                            `json:"maxOutputTokensOverride,omitempty"`
+	MaxStepsPerTurn         int                            `json:"maxStepsPerTurn,omitempty"`
+	MaxCostUSDPerTurn       float64                        `json:"maxCostUsdPerTurn,omitempty"`
+	GoalMaxIterations       int                            `json:"goalMaxIterations,omitempty"`
+	LoopDefaultMaxIters     int                            `json:"loopDefaultMaxIters,omitempty"`
+	PermissionTimeoutSec    int                            `json:"permissionTimeoutSec,omitempty"`
+	SubagentModel           string                         `json:"subagentModel,omitempty"`
+	ExtraPaths              []string                       `json:"extraPaths,omitempty"`
+	Tools                   map[string]string              `json:"tools,omitempty"`
+	TrustedFolders          []string                       `json:"trustedFolders,omitempty"`
+	Keybindings             map[string]string              `json:"keybindings,omitempty"`
+	SecretsPath             string                         `json:"secretsPath,omitempty"`
+	SecretsModeOK           bool                           `json:"secretsModeOk,omitempty"`
+	SecretsWarning          string                         `json:"secretsWarning,omitempty"`
+	ThemeAccentOverride     string                         `json:"themeAccentOverride,omitempty"`
+	ThemeBackground         string                         `json:"themeBackground,omitempty"`
+	ThemeForeground         string                         `json:"themeForeground,omitempty"`
+	ThemeSyntax             string                         `json:"themeSyntax,omitempty"`
+	ThemeDark               string                         `json:"themeDark,omitempty"`
+	ThemeLight              string                         `json:"themeLight,omitempty"`
 }
 
 // ProviderUpsertRequest creates or updates an LLM provider and optional API key.
@@ -104,6 +118,7 @@ type ProviderUpsertRequest struct {
 	Headers           map[string]string `json:"headers,omitempty"`
 	HeadersSet        bool              `json:"headersSet,omitempty"`
 	ModelIDs          []string          `json:"modelIds,omitempty"`
+	Models            []RemoteModelInfo `json:"models,omitempty"`
 	ContextWindow     int               `json:"contextWindow,omitempty"`
 	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
 	Disabled          bool              `json:"disabled,omitempty"`
@@ -112,9 +127,10 @@ type ProviderUpsertRequest struct {
 
 // RemoteModelInfo describes a model returned by a provider's remote /models API.
 type RemoteModelInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	ContextWindow int    `json:"contextWindow,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	ContextWindow   int    `json:"contextWindow,omitempty"`
+	MaxOutputTokens int    `json:"maxOutputTokens,omitempty"`
 }
 
 // FetchModelsResult returns remote models discovered for a provider.
@@ -126,14 +142,19 @@ type FetchModelsResult struct {
 // EcosystemMutationRequest mutates hooks, MCP servers, skills, safety, extra PATHs,
 // keybindings, or custom theme accent colors.
 type EcosystemMutationRequest struct {
-	Op        string   `json:"op"` // "add_hook" | "delete_hook" | "toggle_hook" | "toggle_mcp" | "toggle_skill" | "set_safety" | "add_path" | "remove_path" | "set_keybinding" | "delete_keybinding" | "set_accent" | "fix_secrets_perm"
-	Key       string   `json:"key,omitempty"`
-	Value     string   `json:"value,omitempty"`
-	Secondary string   `json:"secondary,omitempty"`
-	Tertiary  string   `json:"tertiary,omitempty"`
-	Index     int      `json:"index,omitempty"`
-	BoolVal   bool     `json:"boolVal,omitempty"`
-	Args      []string `json:"args,omitempty"`
+	Op         string            `json:"op"` // "add_hook" | "delete_hook" | "toggle_hook" | "toggle_mcp" | "toggle_skill" | "set_safety" | "add_path" | "remove_path" | "set_keybinding" | "delete_keybinding" | "set_accent" | "fix_secrets_perm"
+	Key        string            `json:"key,omitempty"`
+	Value      string            `json:"value,omitempty"`
+	Secondary  string            `json:"secondary,omitempty"`
+	Tertiary   string            `json:"tertiary,omitempty"`
+	Index      int               `json:"index,omitempty"`
+	IntVal     int               `json:"intVal,omitempty"`
+	BoolVal    bool              `json:"boolVal,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	EnvSet     bool              `json:"envSet,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	HeadersSet bool              `json:"headersSet,omitempty"`
 }
 
 // ConfigAdvancedPort is an optional segregated extension of ConfigPort implemented

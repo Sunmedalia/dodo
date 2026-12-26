@@ -17,6 +17,17 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "pane_terminal", Title: "Focus or Split Terminal Pane", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B t", Keywords: "new terminal shell"},
 		{ID: "pane_files", Title: "Focus or Split Files Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B f", Keywords: "new files tree viewer"},
 		{ID: "pane_diff", Title: "Focus or Split Diff & Git Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
+		{ID: "git.branches", Title: "Git: Local Branches…", Category: "Git", CategoryTone: kit.ToneInfo, Keywords: "git branch switch checkout"},
+		{ID: "git.history", Title: "Git: History & Branches", Category: "Git", CategoryTone: kit.ToneInfo, Keywords: "git log commits branches stashes"},
+		{ID: "git.pr", Title: "Git: Pull Requests", Category: "Git", CategoryTone: kit.ToneAccent, Keywords: "git github pr review"},
+		{ID: "git.issues", Title: "Git: Issues", Category: "Git", CategoryTone: kit.ToneAccent, Keywords: "git github issues"},
+		{ID: "git.commit", Title: "Git: Commit Staged Changes…", Category: "Git", CategoryTone: kit.ToneSuccess, Keywords: "git commit staged"},
+		{ID: "git.fetch", Title: "Git: Fetch", Category: "Git", CategoryTone: kit.ToneNeutral, Keywords: "git remote fetch"},
+		{ID: "git.pull", Title: "Git: Pull", Category: "Git", CategoryTone: kit.ToneInfo, Keywords: "git remote pull"},
+		{ID: "git.push", Title: "Git: Push", Category: "Git", CategoryTone: kit.ToneWarning, Keywords: "git remote push"},
+		{ID: "git.stash", Title: "Git: Stash Changes…", Category: "Git", CategoryTone: kit.ToneNeutral, Keywords: "git stash wip"},
+		{ID: "git.pr_create", Title: "Git: Create Pull Request…", Category: "Git", CategoryTone: kit.ToneSuccess, Keywords: "git github pr new create"},
+		{ID: "git.issue_create", Title: "Git: Create Issue…", Category: "Git", CategoryTone: kit.ToneSuccess, Keywords: "git github issue new create"},
 		{ID: "pane_inbox", Title: "Focus or Split Inbox Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B i", Keywords: "messages handoff inbox"},
 		{ID: "pane_group", Title: "Focus or Split Group Chat Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
 		{ID: "pane_config", Title: "Focus or Split Settings / Config Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
@@ -193,8 +204,7 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "toggle_term_lock":
 		return m.toggleTermLock()
 	case "new_tab":
-		m.openNewTabPicker()
-		return nil
+		return m.openNewTabPicker()
 	case "next_tab":
 		return m.switchTabOffset(1)
 	case "prev_tab":
@@ -261,6 +271,8 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return nil
 	case "detach":
 		return runtime.Quit("detach")
+	case "git.branches", "git.history", "git.pr", "git.issues", "git.commit", "git.fetch", "git.pull", "git.push", "git.stash", "git.pr_create", "git.issue_create":
+		return m.dispatchGitFocusAction(id)
 	case "quit_modal":
 		m.openQuitModal()
 		return nil

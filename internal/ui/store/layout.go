@@ -90,6 +90,11 @@ func (s *ClientStore) EffectiveZoomPaneUID() string {
 	if s.LocalZoomPaneUID != "" && inTiled(s.LocalZoomPaneUID) {
 		return s.LocalZoomPaneUID
 	}
+	// Never inherit shared server zoom once this client explicitly overrode it
+	// or when multiple independent clients are attached to the same daemon.
+	if s.LocalZoomExplicit || s.Snapshot.AttachedClients > 1 {
+		return ""
+	}
 	if tab != nil && tab.ZoomedPaneID > 0 {
 		if p := s.PaneByID(tab.ZoomedPaneID); p != nil && !p.Collapsed && inTiled(p.UID) {
 			return p.UID

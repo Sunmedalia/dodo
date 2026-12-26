@@ -137,3 +137,72 @@ func TestWrapScrollTallLineSearchFormModalScrollAndTabBarNoColor(t *testing.T) {
 	}
 	_ = tcell.KeyEnter
 }
+
+func TestDiffViewSplitWrapHunkStepAndMultilineEnter(t *testing.T) {
+	// 1. Split diff soft-wrap renders wrapped continuation visual rows and steps hunks cleanly.
+	dv := NewDiffView("diff-split-wrap")
+	dv.WrapLines = true
+	dv.Mode = DiffModeSplit
+	longOld := "-" + strings.Repeat("oldseg_", 8) + "TAIL_OLD"
+	longNew := "+" + strings.Repeat("newseg_", 8) + "TAIL_NEW"
+	dv.SetUnifiedDiff("split.go", strings.Join([]string{
+		"@@ -1,2 +1,2 @@",
+		longOld,
+		longNew,
+		" context",
+		"@@ -10,1 +10,1 @@",
+		"-a",
+		"+b",
+	}, "\n"))
+
+	surf := render.NewBufferSurface(36, 5)
+	dv.Render(render.NewCanvas(surf), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	if dv.visualRowCount() <= len(dv.split) {
+		t.Fatalf("expected split wrapped visual rows (%d) > logical split rows (%d)", dv.visualRowCount(), len(dv.split))
+	}
+	dv.Bottom()
+	surfBottom := render.NewBufferSurface(36, 5)
+	dv.Render(render.NewCanvas(surfBottom), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	// After scrolling to bottom, the tail of split wrap hunk 0/1 is visible; verify wrapped lines exist above hunk 1.
+	dv.ScrollY = 4
+	surfMid := render.NewBufferSurface(36, 5)
+	dv.Render(render.NewCanvas(surfMid), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	if !strings.Contains(surfMid.String(), "_OLD") || !strings.Contains(surfMid.String(), "_NEW") {
+		t.Fatalf("expected split soft-wrap after scrolling to render wrapped tail segments:\n%s", surfMid.String())
+	}
+
+	// NextHunkStep / PrevHunkStep report boundary wrap cleanly for cross-file stepping.
+	dv.Top()
+	if cur := dv.CurrentHunk(); cur != 0 {
+		t.Fatalf("after Top(), CurrentHunk=%d, want 0", cur)
+	}
+	wrapped, ok := dv.NextHunkStep()
+	if !ok || wrapped || dv.CurrentHunk() != 1 {
+		t.Fatalf("first NextHunkStep: wrapped=%v ok=%v cur=%d", wrapped, ok, dv.CurrentHunk())
+	}
+	wrapped, ok = dv.NextHunkStep()
+	if !ok || !wrapped || dv.CurrentHunk() != 0 {
+		t.Fatalf("second NextHunkStep should wrap to 0: wrapped=%v ok=%v cur=%d", wrapped, ok, dv.CurrentHunk())
+	}
+	wrapped, ok = dv.PrevHunkStep()
+	if !ok || !wrapped || dv.CurrentHunk() != 1 {
+		t.Fatalf("PrevHunkStep from hunk 0 should wrap to hunk 1: wrapped=%v ok=%v cur=%d", wrapped, ok, dv.CurrentHunk())
+	}
+
+	// 2. FormModal with MultilineNewlineOnEnter inserts newline on Enter and submits on Ctrl+S.
+	fm := NewFormModal("fm:multiline", "Commit")
+	fm.MultilineNewlineOnEnter = true
+	fm.Open("Commit", "Commit", []FormField{
+		{ID: "msg", Label: "Description", Kind: FieldMultiline},
+	}, nil)
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone))
+	res := fm.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if res.Submitted {
+		t.Fatal("Enter in multiline field with MultilineNewlineOnEnter must insert newline instead of submitting")
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone))
+	res = fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlS, "", tcell.ModCtrl))
+	if !res.Submitted || res.Values["msg"] != "a\nb" {
+		t.Fatalf("Ctrl+S submit result = %+v, want Submitted=true msg=%q", res, "a\\nb")
+	}
+}

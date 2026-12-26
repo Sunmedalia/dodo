@@ -20,6 +20,8 @@ type menuTargetData struct {
 	tabID      int
 	direction  string
 	kind       string
+	agent      string
+	title      string
 	branchName string
 	listedAt   time.Time
 }
@@ -108,13 +110,7 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 	m.overlay = overlayMenu
 }
 
-// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⊟)
-// matching Legacy Dodo's concise pane type picker.
-func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX, anchorY int) {
-	title := "Split Right"
-	if direction == "down" {
-		title = "Split Down"
-	}
+func (m *WorkbenchModel) splitDropdownItems(targetUID, direction string) []kit.MenuItem {
 	mk := func(kind string) menuTargetData {
 		return menuTargetData{paneUID: targetUID, direction: direction, kind: kind}
 	}
@@ -131,12 +127,36 @@ func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX,
 		{ID: "drop:split", Label: "Group", Icon: "#", Shortcut: "^B M", Data: mk("group")},
 		{ID: "drop:split", Label: "Settings", Icon: "⚙", Shortcut: "^B C", Data: mk("config")},
 	}
-	m.contextMenu.Open(title, anchorX, anchorY, false, items)
-	m.overlay = overlayMenu
+	if hooked := m.hookedLaunchTools(); len(hooked) > 0 {
+		items = append(items, kit.MenuItem{Divider: true})
+		for _, tool := range hooked {
+			items = append(items, kit.MenuItem{
+				ID:    "drop:split",
+				Label: tool.Label,
+				Icon:  "◆",
+				Data:  menuTargetData{paneUID: targetUID, direction: direction, kind: "terminal", agent: tool.ID, title: tool.Label},
+			})
+		}
+	}
+	return items
 }
 
-// openNewTabDropdown opens an anchored dropdown right under the TopBar "+" button.
-func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) {
+// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⊟)
+// matching Legacy Dodo's concise pane type picker.
+func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX, anchorY int) runtime.Cmd {
+	title := "Split Right"
+	if direction == "down" {
+		title = "Split Down"
+	}
+	m.ops.launchTools.menuKind = "split"
+	m.ops.launchTools.menuUID = targetUID
+	m.ops.launchTools.menuDir = direction
+	m.contextMenu.Open(title, anchorX, anchorY, false, m.splitDropdownItems(targetUID, direction))
+	m.overlay = overlayMenu
+	return m.refreshLaunchToolsCmd()
+}
+
+func (m *WorkbenchModel) newTabDropdownItems() []kit.MenuItem {
 	mk := func(kind string) menuTargetData {
 		return menuTargetData{kind: kind}
 	}
@@ -150,8 +170,28 @@ func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) {
 		{ID: "drop:newtab", Label: "Group", Icon: "#", Data: mk("group")},
 		{ID: "drop:newtab", Label: "Settings", Icon: "⚙", Data: mk("config")},
 	}
-	m.contextMenu.Open("New Tab", anchorX, anchorY, false, items)
+	if hooked := m.hookedLaunchTools(); len(hooked) > 0 {
+		items = append(items, kit.MenuItem{Divider: true})
+		for _, tool := range hooked {
+			items = append(items, kit.MenuItem{
+				ID:    "drop:newtab",
+				Label: tool.Label,
+				Icon:  "◆",
+				Data:  menuTargetData{kind: "terminal", agent: tool.ID, title: tool.Label},
+			})
+		}
+	}
+	return items
+}
+
+// openNewTabDropdown opens an anchored dropdown right under the TopBar "+" button.
+func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) runtime.Cmd {
+	m.ops.launchTools.menuKind = "newtab"
+	m.ops.launchTools.menuUID = ""
+	m.ops.launchTools.menuDir = ""
+	m.contextMenu.Open("New Tab", anchorX, anchorY, false, m.newTabDropdownItems())
 	m.overlay = overlayMenu
+	return m.refreshLaunchToolsCmd()
 }
 
 // openWorkspaceDropdown opens an anchored dropdown under the TopBar workspace pill.
@@ -188,87 +228,13 @@ func (m *WorkbenchModel) openWorkspaceDropdown(anchorX, anchorY int) {
 	m.overlay = overlayMenu
 }
 
-// openBranchDropdown opens an upward anchored Git branch dropdown above "⎇ branch ▴"
-// and asynchronously loads real branches from GitPort.
+// openBranchDropdown opens a fuzzy-searchable Git branch picker.
 func (m *WorkbenchModel) openBranchDropdown(anchorX, anchorY int) runtime.Cmd {
-	ws := m.store.ActiveWorkspace()
-	curBranch := ""
-	wsID := 0
-	wsRef := m.activeWorkspaceRef()
-	if ws != nil {
-		curBranch = ws.Branch
-		wsID = ws.ID
-	}
-	items := []kit.MenuItem{}
-	if curBranch != "" {
-		items = append(items, kit.MenuItem{
-			ID:       "git:noop",
-			Label:    curBranch,
-			Detail:   "current",
-			Checked:  true,
-			Disabled: true,
-		})
-	}
-	if m.opts.Client.Git != nil {
-		items = append(items, kit.MenuItem{ID: "git:loading", Label: "Loading…", Disabled: true})
-	}
-	items = append(items,
-		kit.MenuItem{Divider: true},
-		kit.MenuItem{ID: "git:new_branch", Label: "+ New Branch"},
-	)
-	m.contextMenu.Open("Branch", anchorX, anchorY, true, items)
-	m.overlay = overlayMenu
-
-	if m.opts.Client.Git == nil {
-		return nil
-	}
-	port := m.opts.Client.Git
-	return func(ctx context.Context) runtime.Msg {
-		res, err := port.GitBranches(ctx, appport.GitTargetRequest{
-			Workspace:   wsRef,
-			WorkspaceID: wsID,
-		})
-		return gitBranchesLoadedMsg{wsID: wsID, result: res, err: err}
-	}
+	return m.openBranchPicker(anchorX, anchorY)
 }
 
 func (m *WorkbenchModel) handleGitBranchesLoaded(msg gitBranchesLoadedMsg) {
-	if m.overlay != overlayMenu || m.contextMenu.Title != "Branch" {
-		return
-	}
-	if ws := m.store.ActiveWorkspace(); ws == nil || (msg.wsID > 0 && ws.ID != msg.wsID) {
-		return
-	}
-	if msg.err != nil {
-		m.contextMenu.SetItems([]kit.MenuItem{
-			{ID: "git:err", Label: "Git unavailable", Detail: msg.err.Error(), Disabled: true},
-			{Divider: true},
-			{ID: "switch_workspace", Label: "Switch Space", Icon: "⇄", Shortcut: "^B w"},
-		})
-		return
-	}
-	items := make([]kit.MenuItem, 0, len(msg.result.Branches)+3)
-	for _, b := range msg.result.Branches {
-		if b.Remote {
-			continue
-		}
-		det := b.Hash
-		if len(det) > 7 {
-			det = det[:7]
-		}
-		items = append(items, kit.MenuItem{
-			ID:      "git:switch:" + b.Name,
-			Label:   b.Name,
-			Detail:  det,
-			Checked: b.Current,
-			Data:    menuTargetData{wsID: msg.wsID, branchName: b.Name},
-		})
-	}
-	items = append(items,
-		kit.MenuItem{Divider: true},
-		kit.MenuItem{ID: "git:new_branch", Label: "+ New Branch"},
-	)
-	m.contextMenu.SetItems(items)
+	m.populateBranchPicker(msg)
 }
 
 // openAgentsDropdown opens an upward anchored dropdown listing active / blocked agents.
@@ -366,6 +332,7 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 		{ID: "pane:split_v_agent", Label: "Right · dodo", Icon: "◆", Shortcut: "^B V", Data: data},
 		{ID: "pane:split_v_files", Label: "Right · Files", Icon: "▤", Shortcut: "^B f", Data: data},
 		{ID: "pane:split_v_diff", Label: "Right · Diff", Icon: "±", Shortcut: "^B g", Data: data},
+		{ID: "pane:split_v_group", Label: "Right · Group", Icon: "#", Data: data},
 		{Divider: true},
 		{ID: "pane:zoom", Label: zoomLbl, Icon: "□", Shortcut: "^B z", Data: data},
 		{ID: "pane:hide", Label: "Hide (Keep Alive)", Icon: "◌", Shortcut: "^B I", Data: data},
@@ -417,10 +384,15 @@ func (m *WorkbenchModel) openSidebarContextMenu(row sidebarRow, anchorX, anchorY
 		if info := m.lookupPaneInfo(row.PaneUID); info != nil {
 			m.openPaneContextMenu(*info, anchorX, anchorY)
 		}
+	case sidebarRowGroup:
+		m.openGroupSidebarContextMenu(row, anchorX, anchorY)
 	}
 }
 
 func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
+	if cmd, handled := m.executeGroupSidebarMenuAction(item); handled {
+		return cmd
+	}
 	data, _ := item.Data.(menuTargetData)
 	switch {
 	case item.ID == "sidebar:mode:spaces":
@@ -450,17 +422,18 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		name := strings.TrimPrefix(item.ID, "theme:preset:")
 		return m.setAndPersistTheme(name)
 	case item.ID == "drop:split":
-		return m.splitPaneUID(data.paneUID, data.direction, data.kind)
+		return m.splitPaneWithAgent(data.paneUID, data.direction, data.kind, data.agent, data.title)
 	case item.ID == "drop:newtab":
 		focus := true
 		return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
 			Workspace: m.activeWorkspaceRef(),
 			Kind:      data.kind,
+			Agent:     data.agent,
+			Title:     data.title,
 			Focus:     &focus,
 		})
 	case item.ID == "tab:new" || item.ID == "ws:new_tab":
-		m.openNewTabPickerFor(data.wsRef)
-		return nil
+		return m.openNewTabPickerFor(data.wsRef)
 	case item.ID == "ws:rename":
 		title := ""
 		if ws := m.workspaceByID(data.wsID); ws != nil {
@@ -515,6 +488,8 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return m.splitPaneUID(data.paneUID, "right", "files")
 	case item.ID == "pane:split_v_diff":
 		return m.splitPaneUID(data.paneUID, "right", "diff")
+	case item.ID == "pane:split_v_group":
+		return m.splitPaneUID(data.paneUID, "right", "group")
 	case item.ID == "pane:zoom":
 		if data.paneUID != "" {
 			return m.toggleZoomPane(data.paneUID)
@@ -522,7 +497,7 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return m.toggleZoomFocused()
 	case item.ID == "pane:hide":
 		if data.paneUID != "" {
-			return store.HidePaneCmd(m.opts.Client, data.paneUID)
+			return m.hidePaneWithGroupSupport(data.paneUID)
 		}
 		return m.hideFocusedPane()
 	case item.ID == "pane:rename":
@@ -649,6 +624,10 @@ func (m *WorkbenchModel) workspaceByID(id int) *appport.WorkspaceInfo {
 }
 
 func (m *WorkbenchModel) splitPaneUID(uid, direction, kind string) runtime.Cmd {
+	return m.splitPaneWithAgent(uid, direction, kind, "", "")
+}
+
+func (m *WorkbenchModel) splitPaneWithAgent(uid, direction, kind, agent, title string) runtime.Cmd {
 	target := uid
 	if target == "" {
 		target = m.focusedPaneTarget()
@@ -658,6 +637,8 @@ func (m *WorkbenchModel) splitPaneUID(uid, direction, kind string) runtime.Cmd {
 		Target:    target,
 		Direction: direction,
 		Kind:      kind,
+		Agent:     agent,
+		Title:     title,
 		Focus:     &focus,
 	})
 }

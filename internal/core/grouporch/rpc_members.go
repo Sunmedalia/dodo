@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/group"
 )
 
@@ -141,6 +142,31 @@ func (s *Service) groupRPCWake(ctx context.Context, _ *group.Engine, _ *Dispatch
 }
 
 func (s *Service) groupRPCHide(_ context.Context, _ *group.Engine, _ *Dispatcher, req group.Request) (group.Response, error) {
+	if paneRef := strings.TrimSpace(req.Pane); paneRef != "" && s != nil && s.panes != nil {
+		info, ok := s.panes.ResolvePane(paneRef)
+		if !ok || info.ID <= 0 {
+			return group.Response{}, appport.NewError(appport.CodeNotFound, "pane not found")
+		}
+		gid := strings.TrimSpace(req.Group)
+		if gid == "" {
+			gid = s.GroupSessionOwnerID(info.ID)
+		}
+		if gid == "" {
+			return group.Response{}, invalidControl("pane is not owned by a group")
+		}
+		if err := s.HideGroupSession(info.ID, gid); err != nil {
+			return group.Response{}, mapGroupErr(err)
+		}
+		return group.Response{
+			OK:      true,
+			PaneID:  info.ID,
+			PaneUID: info.UID,
+			HideResult: &group.HideResult{
+				GroupID: gid,
+				Hidden:  []string{paneRef},
+			},
+		}, nil
+	}
 	targets := append([]string(nil), req.Targets...)
 	if strings.TrimSpace(req.Alias) != "" {
 		targets = append(targets, strings.TrimSpace(req.Alias))

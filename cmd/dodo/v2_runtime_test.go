@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/server"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	uiapp "dodo/internal/ui/app"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
@@ -40,6 +41,18 @@ func TestCmdDodoV2EntrypointsAndHooks(t *testing.T) {
 			gotLocal = req
 			return 0, nil
 		}
+		code, err = cli.Run([]string{t.TempDir()}, cli.BuildInfo{Version: version, BuildID: buildID}, stub)
+		if code != 0 || err != nil || gotLocal.UIVersion != cli.UIVersionV2 {
+			t.Fatalf("default attach routing = (%d, %v, ui=%q)", code, err, gotLocal.UIVersion)
+		}
+
+		gotLocal = cli.AttachLocalRequest{}
+		code, err = cli.Run([]string{"--ui=v1", t.TempDir()}, cli.BuildInfo{Version: version, BuildID: buildID}, stub)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("--ui=v1 must be rejected as retired, got (%d, %v)", code, err)
+		}
+
+		gotLocal = cli.AttachLocalRequest{}
 		code, err = cli.Run([]string{"--ui=v2", t.TempDir()}, cli.BuildInfo{Version: version, BuildID: buildID}, stub)
 		if code != 0 || err != nil || gotLocal.UIVersion != cli.UIVersionV2 {
 			t.Fatalf("--ui=v2 attach routing = (%d, %v, ui=%q)", code, err, gotLocal.UIVersion)
@@ -94,11 +107,38 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 			t.Fatalf("unexpected uiapp.Options: theme=%q mode=%q factory=%v osc=%v",
 				gotOpts.ThemeName, gotOpts.ModeLabel, gotOpts.PaneFactory != nil, gotOpts.OSC52Writer != nil)
 		}
-		if !strings.Contains(stderr.String(), "dodo --ui=v2 /repo/v2demo") {
-			t.Fatalf("expected v2 detach hint in stderr, got %q", stderr.String())
+		if !strings.Contains(stderr.String(), "Reattach with: dodo /repo/v2demo") {
+			t.Fatalf("expected clean detach hint in stderr, got %q", stderr.String())
 		}
 	})
 
+	t.Run("shutdown_after_reconnect", func(t *testing.T) {
+		var stopped string
+		_, err := runV2ClientWith(v2ClientRequest{SocketPath: "old", Stderr: io.Discard}, v2ClientDeps{
+			openTTY:   func() (tcell.Tty, error) { return stubDevTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, *tty.ColorTty, error) { s, ct := newMockScr(t); return s, ct, nil },
+			newClient: func(ep string, o client.Options) appport.WorkbenchClient {
+				o.ResolveEndpoint = func(context.Context) (string, error) { return "new", nil }
+				o.Control = func(_ context.Context, ep, action string, req, resp any) error {
+					if ep == "old" {
+						return io.EOF
+					}
+					return nil
+				}
+				return client.NewRPCClient(ep, o)
+			},
+			shutdownDaemon: func(ep string, _ daemon.ShutdownOptions) error { stopped = ep; return nil },
+			runV2: func(ctx context.Context, _ tcell.Screen, o uiapp.Options) (string, error) {
+				if _, err := o.Client.Queries.ListWorkspaces(ctx); err != nil {
+					return "", err
+				}
+				return "shutdown", o.OnShutdownDaemon(ctx, false)
+			},
+		})
+		if err != nil || stopped != "new" {
+			t.Fatalf("stopped=%q err=%v", stopped, err)
+		}
+	})
 	t.Run("remote_shutdown_calls_daemon_shutdown", func(t *testing.T) {
 		var stderr bytes.Buffer
 		var gotSD []daemon.ShutdownOptions
@@ -305,5 +345,21 @@ func TestV2RealLocalAppClientEndToEndWithDefaultPaneFactory(t *testing.T) {
 	}
 	if !kinds["files"] || !kinds["diff"] {
 		t.Fatalf("expected ^B f and ^B g to create real files & diff panes, got kinds=%v", kinds)
+	}
+}
+
+func TestStandaloneSaverTracksDisposal(t *testing.T) {
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default()})
+	defer mgr.Close()
+	saver := startStandaloneSaver(mgr, true)
+	defer saver.StopWithoutFlush()
+	if !saver.IsPaused() {
+		t.Fatal("startup protection missing")
+	}
+	for _, action := range []string{"resume_autosave", "keep"} {
+		_, paused, err := mgr.Sessions().Dispose(action)
+		if err != nil || paused != saver.IsPaused() || paused != (action == "keep") {
+			t.Fatalf("%s paused=%v saver=%v err=%v", action, paused, saver.IsPaused(), err)
+		}
 	}
 }

@@ -152,13 +152,46 @@ func (s *SessionService) RestoreSnapshot(ctx context.Context, rawPath string, fo
 // active disposal options in transport-free appport form.
 func (s *SessionService) RestoreStatus() appport.RestoreStatus {
 	report, disposals, paused, errKind := s.LastRestoreState()
+	var migratedFrom int
+	var migrationBackup string
+	if report != nil {
+		migratedFrom = report.MigratedFrom
+		migrationBackup = report.MigrationBackup
+	}
 	return appport.RestoreStatus{
 		Path:              s.Path(),
 		PauseAutoSave:     paused,
 		SnapshotErrorKind: errKind,
 		DisposalOptions:   disposals,
+		MigratedFrom:      migratedFrom,
+		MigrationBackup:   migrationBackup,
 		Report:            restoreReportToAppPort(report),
 	}
+}
+
+// RestoreNowStatus executes snapshot restore and returns updated status
+// alongside any restore error.
+func (s *SessionService) RestoreNowStatus(ctx context.Context) (appport.RestoreStatus, error) {
+	if s == nil {
+		return appport.RestoreStatus{}, appport.NewError(appport.CodeUnavailable, "session service unavailable")
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return s.RestoreStatus(), appport.WrapError(appport.CodeTimeout, err.Error(), err)
+			}
+			if errors.Is(err, context.Canceled) {
+				return s.RestoreStatus(), appport.WrapError(appport.CodeCancelled, err.Error(), err)
+			}
+			return s.RestoreStatus(), err
+		}
+	}
+	_, err := s.RestoreSnapshot(ctx, "", false)
+	st := s.RestoreStatus()
+	if err != nil {
+		return st, err
+	}
+	return st, nil
 }
 
 // RetryRestoreStatus re-attempts retryable failed items from the latest restore
@@ -191,6 +224,8 @@ func (s *SessionService) RetryRestoreStatus(ctx context.Context) (appport.Restor
 		PauseAutoSave:     paused,
 		SnapshotErrorKind: errKind,
 		DisposalOptions:   disposals,
+		MigratedFrom:      updated.MigratedFrom,
+		MigrationBackup:   updated.MigrationBackup,
 		Report:            restoreReportToAppPort(&updated),
 	}, nil
 }

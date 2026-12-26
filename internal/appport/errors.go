@@ -199,3 +199,27 @@ func MapControlError(err error, fallbackCode ErrorCode) error {
 	}
 	return WrapError(fallbackCode, err.Error(), err)
 }
+
+// WorktreeChangedError indicates that uncommitted files in a worktree changed
+// between user confirmation and worktree removal, carrying the updated snapshot.
+type WorktreeChangedError struct {
+	Message string
+	Current WorktreeSnapshotResult
+}
+
+func (e *WorktreeChangedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if strings.TrimSpace(e.Message) != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("uncommitted changes differ from confirmed state (%d change(s))", len(e.Current.Changes))
+}
+
+func (e *WorktreeChangedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return NewError(CodeConflict, e.Error())
+}

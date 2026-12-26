@@ -52,6 +52,19 @@ func (d *ControlDispatcher) handleSubscribeEvents(ctx context.Context, peerPID i
 	expectedDaemonID := strings.TrimSpace(req.ExpectedDaemonID)
 	daemonChanged := expectedDaemonID != "" && curDaemonID != "" && expectedDaemonID != curDaemonID
 
+	trackSubscriber := !req.NoFollow && filterPaneID == 0 && len(typeFilter) == 0
+	if trackSubscriber {
+		// Existing viewers need a new snapshot even when the layout is idle.
+		if d.activeEventSubs.Add(1) > 1 {
+			d.k.PublishEvent(events.Event{Type: "workspace.clients_changed"})
+		}
+		defer func() {
+			if d.activeEventSubs.Add(-1) > 0 {
+				d.k.PublishEvent(events.Event{Type: "workspace.clients_changed"})
+			}
+		}()
+	}
+
 	replay := !daemonChanged && (req.Replay || req.SinceSeq > 0 || req.NoFollow)
 	includeOutput := len(typeFilter) == 0 || typeFilter["pane.output"]
 	includeLifecycle := len(typeFilter) == 0 || len(typeFilter) > 1 || !typeFilter["pane.output"]

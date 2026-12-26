@@ -81,6 +81,11 @@ func (m *WorkbenchModel) ensurePane(info appport.PaneInfo) pane.Model {
 	if pm == nil {
 		pm = NewFallbackPane(info.Kind, info.UID, info.WorkspaceID)
 	}
+	if m.prefs.reviewDefaultMode != "" {
+		applyReviewDefaultViewMode(pm, m.prefs.reviewDefaultMode, false)
+	}
+	m.bindHistoryScope(pm, info)
+	bindGroupPaneInitial(pm, info.GroupID)
 	m.panes[info.UID] = pm
 	return pm
 }
@@ -162,7 +167,15 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		UserName:    m.ops.userName,
 		Theme:       m.theme,
 	}
+	if canonicalKind(info.Kind) == "agent" {
+		ctx.RecentWorkspaces = m.recentWorkspaceChoices(info.WorkspaceID)
+	}
 	if appendCmd != nil {
+		ctx.HostAction = func(act pane.HostAction) {
+			if cmd := m.handlePaneHostAction(act); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
 		ctx.CopyText = func(text string) {
 			if cmd := m.copyText(text); cmd != nil {
 				appendCmd(cmd)
@@ -205,6 +218,9 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 			if cmd := m.jumpFromNotification(target); cmd != nil {
 				appendCmd(cmd)
 			}
+		}
+		ctx.HasPane = func(target string) bool {
+			return m.findPaneByTarget(target) != nil
 		}
 		ctx.OpenInbox = func(to, body string) {
 			if cmd := m.handleAgentOpenInbox(to, body); cmd != nil {

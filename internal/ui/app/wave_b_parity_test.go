@@ -38,9 +38,10 @@ type fakeWaveBPorts struct {
 	stopCalls     []string
 
 	// Restore
-	restoreStatus appport.RestoreStatus
-	retryRestores int
-	disposals     []string
+	restoreStatus   appport.RestoreStatus
+	retryRestores   int
+	restoreNowCalls int
+	disposals       []string
 
 	// Diagnostics
 	diag appport.DiagnosticsSummary
@@ -137,6 +138,12 @@ func (f *fakeWaveBPorts) StopWorker(_ context.Context, workerID string) error {
 func (f *fakeWaveBPorts) RestoreReport(context.Context) (appport.RestoreStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.restoreStatus, nil
+}
+func (f *fakeWaveBPorts) RestoreSession(context.Context) (appport.RestoreStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restoreNowCalls++
 	return f.restoreStatus, nil
 }
 func (f *fakeWaveBPorts) RetryFailedRestore(context.Context) (appport.RestoreStatus, error) {
@@ -260,6 +267,13 @@ func TestWaveBOpsModalsSidebarGroupsAndInboxBadge(t *testing.T) {
 	}
 	h.Draw()
 
+	// 0. Startup restore check auto-opens the Restore modal when Failed > 0 or PauseAutoSave=true.
+	if m.ActiveOverlay() != "ops" || !strings.Contains(h.ViewText(), "Term 2") {
+		t.Fatalf("expected startup restore check to auto-open Restore modal with 'Term 2', overlay=%q view:\n%s", m.ActiveOverlay(), h.ViewText())
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	h.Draw()
+
 	// 1. Unread Inbox badge ("✉ 3") is rendered in StatusBar when unread > 0.
 	if !strings.Contains(h.ViewText(), "✉ 3") {
 		t.Fatalf("expected StatusBar to display unread Inbox badge '✉ 3':\n%s", h.ViewText())
@@ -335,7 +349,7 @@ func TestWaveBOpsModalsSidebarGroupsAndInboxBadge(t *testing.T) {
 		t.Fatalf("expected 'y' in Diagnostics modal to copy report, got %q", copiedText)
 	}
 
-	// 5. Session Restore modal ('s' from Diagnostics) -> 'r' retry, 'K' keep_and_resume.
+	// 5. Session Restore modal ('s' from Diagnostics) -> 'r' retry, 'R' restore now, 'K' keep, 'b' backup_and_clear, 'u' resume_autosave.
 	h.SendKey(tcell.KeyRune, 's', tcell.ModNone)
 	h.DrainCmds(ctx)
 	h.Draw()
@@ -344,13 +358,20 @@ func TestWaveBOpsModalsSidebarGroupsAndInboxBadge(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
 	h.DrainCmds(ctx)
+	h.SendKey(tcell.KeyRune, 'R', tcell.ModShift)
+	h.DrainCmds(ctx)
 	h.SendKey(tcell.KeyRune, 'K', tcell.ModShift)
+	h.DrainCmds(ctx)
+	h.SendKey(tcell.KeyRune, 'b', tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.SendKey(tcell.KeyRune, 'u', tcell.ModNone)
 	h.DrainCmds(ctx)
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	wp.mu.Lock()
-	if wp.retryRestores != 1 || len(wp.disposals) != 1 || wp.disposals[0] != "keep_and_resume" {
-		t.Fatalf("unexpected restore actions: retries=%d disposals=%v", wp.retryRestores, wp.disposals)
+	if wp.retryRestores != 1 || wp.restoreNowCalls != 1 ||
+		len(wp.disposals) != 3 || wp.disposals[0] != "keep" || wp.disposals[1] != "backup_and_clear" || wp.disposals[2] != "resume_autosave" {
+		t.Fatalf("unexpected restore actions: retries=%d restoreNow=%d disposals=%v", wp.retryRestores, wp.restoreNowCalls, wp.disposals)
 	}
 	wp.mu.Unlock()
 

@@ -3,7 +3,6 @@ package grouporch
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"dodo/internal/core/agentctrl"
 	"dodo/internal/group"
@@ -370,22 +369,7 @@ func ExtractExternalLiveActivity(dispID, agentID, before, after string) string {
 // GroupDispatchLive is a transient, read-only snapshot of an in-flight group
 // dispatch (native agent or external CLI) for rendering live thinking, tool,
 // streaming reply, and permission cards in the group chat timeline.
-type GroupDispatchLive struct {
-	DispatchID      string
-	MemberID        string
-	MemberAlias     string
-	AgentID         string
-	PaneUID         string
-	TriggerMsgCode  string
-	Status          string // queued | delivering | working | permission
-	Phase           string // queued | delivering | thinking | tool | writing | permission
-	PhaseLabel      string
-	ThinkingPreview string
-	ToolSummary     string
-	ReplyPreview    string
-	PermissionText  string
-	StartedAt       time.Time
-}
+type GroupDispatchLive = group.DispatchLive
 
 func firstNonEmpty(values ...string) string {
 	return textutil.FirstNonEmptyTrimmed(values...)

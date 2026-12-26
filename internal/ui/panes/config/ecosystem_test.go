@@ -134,20 +134,25 @@ func TestWaveD2ConfigWorkbenchHooksPathsAndKeybindings(t *testing.T) {
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	th.DrainCmds(ctx)
 
-	// Section 5 (PATH & Tools): 'd' deletes extra PATH entry (previously blocked by rowReadOnly guard).
+	// Section 5 (PATH & Tools): 'd' opens confirm modal before deleting extra PATH entry.
 	th.SendKey(tcell.KeyRune, '5', tcell.ModNone)
 	if !strings.Contains(th.ViewText(), "/opt/homebrew/bin") {
 		t.Fatalf("expected PATH & Tools rendered:\n%s", th.ViewText())
 	}
 	th.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "Remove Extra PATH") {
+		t.Fatalf("expected confirm modal before removing PATH:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 
-	// Section 6 (Keybindings): delete custom override via 'd'.
+	// Section 6 (Keybindings): 'd' confirms before deleting custom override.
 	th.SendKey(tcell.KeyRune, '6', tcell.ModNone)
 	if !strings.Contains(th.ViewText(), "ctrl+b>v") {
 		t.Fatalf("expected keybinding row rendered:\n%s", th.ViewText())
 	}
 	th.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 
 	fp.mu.Lock()

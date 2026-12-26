@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 )
 
@@ -259,5 +260,29 @@ func TestRenameWorkspaceAndRestoreAutoName(t *testing.T) {
 	}
 	if mgr.RenameWorkspace(9999, "nope") {
 		t.Fatal("renaming an unknown workspace must report false")
+	}
+}
+
+func TestWorktreeRemovalRechecksAfterTeardown(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	cfg := config.Default()
+	cfg.Shell = "/bin/sh"
+	cfg.Worktree.Teardown = []string{"echo later > later.txt"}
+	mgr := NewWorkspaceManager(ManagerOptions{Root: gitRepo(t), SkipTermPTY: true, Config: cfg})
+	t.Cleanup(mgr.Close)
+	ws := newDirtyWorktreeWorkspace(t, mgr, "teardown")
+	confirmed := snapshot(t, ws.Root)
+	if err := mgr.CloseWorkspace(ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	err := mgr.RemoveWorktreeWithOptions(context.Background(), ws.Root, &confirmed, WorktreeRemoveOptions{Force: true})
+	var changed *WorktreeChangedError
+	if !errors.As(err, &changed) {
+		t.Fatalf("expected updated snapshot, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws.Root, "later.txt")); err != nil {
+		t.Fatal(err)
 	}
 }

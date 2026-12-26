@@ -435,5 +435,160 @@ func (cv *CodeView) renderWrapped(c *render.Canvas, hm *render.HitMap, rect layo
 				return SyntaxStyle(th, tok, lineBG)
 			},
 		)
+		cv.addLineHit(hm, contentRect, sy, lineIdx)
 	}
+}
+
+// MaxScrollX returns the largest valid horizontal column offset for the current viewport width.
+func (cv *CodeView) MaxScrollX() int {
+	if cv == nil || cv.WrapLines || cv.lastCodeW <= 0 || cv.maxLineW <= cv.lastCodeW {
+		return 0
+	}
+	return cv.maxLineW - cv.lastCodeW
+}
+
+// ClampScrollX clamps ScrollX to [0, MaxScrollX] when viewport width is known.
+func (cv *CodeView) ClampScrollX() {
+	if cv == nil {
+		return
+	}
+	if cv.WrapLines || cv.ScrollX < 0 {
+		cv.ScrollX = 0
+		return
+	}
+	if cv.lastCodeW > 0 {
+		if maxX := cv.MaxScrollX(); cv.ScrollX > maxX {
+			cv.ScrollX = maxX
+		}
+	}
+}
+
+// ScrollHorizontal shifts horizontal scroll by dx columns.
+func (cv *CodeView) ScrollHorizontal(dx int) bool {
+	if cv == nil || dx == 0 || cv.WrapLines {
+		return false
+	}
+	prev := cv.ScrollX
+	cv.ScrollX += dx
+	if cv.ScrollX < 0 {
+		cv.ScrollX = 0
+	}
+	return cv.ScrollX != prev
+}
+
+// HandleKey processes vertical/horizontal scrolling and search navigation keys.
+func (cv *CodeView) HandleKey(ev *tcell.EventKey) bool {
+	if cv == nil || ev == nil {
+		return false
+	}
+	switch NormalizeKey(ev) {
+	case "up", "k":
+		return cv.ScrollBy(-1)
+	case "down", "j":
+		return cv.ScrollBy(1)
+	case "left", "h":
+		return cv.ScrollHorizontal(-4)
+	case "right", "l":
+		if cv.ScrollHorizontal(4) {
+			cv.ClampScrollX()
+			return true
+		}
+		return false
+	case "0":
+		if cv.ScrollX == 0 {
+			return false
+		}
+		cv.ScrollX = 0
+		return true
+	case "H", "shift+h", "shift+left":
+		return cv.ScrollHorizontal(-12)
+	case "L", "shift+l", "shift+right":
+		if cv.ScrollHorizontal(12) {
+			cv.ClampScrollX()
+			return true
+		}
+		return false
+	case "pageup":
+		return cv.PageUp()
+	case "pagedown":
+		return cv.PageDown()
+	case "home", "g":
+		cv.Top()
+		return true
+	case "end", "G", "shift+g":
+		cv.Bottom()
+		return true
+	case "n":
+		return cv.NextMatch()
+	case "N", "shift+n":
+		return cv.PrevMatch()
+	}
+	return false
+}
+
+// HandleMouse processes wheel scrolling, scrollbar clicks, and line clicks.
+func (cv *CodeView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
+	if cv == nil || ev == nil {
+		return false
+	}
+	x, y := ev.Position()
+	btns := ev.Buttons()
+	prevBtns := cv.lastMouseBtns
+	cv.lastMouseBtns = btns
+	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
+	step := cv.WheelStep
+	if step <= 0 {
+		step = 3
+	}
+	if btns&tcell.WheelUp != 0 && cv.lastRect.Contains(x, y) {
+		return cv.ScrollBy(-step)
+	}
+	if btns&tcell.WheelDown != 0 && cv.lastRect.Contains(x, y) {
+		return cv.ScrollBy(step)
+	}
+	if btns&tcell.ButtonPrimary != 0 && hm != nil {
+		target, ok := hm.Hit(x, y)
+		if ok && target.Kind == render.HitScrollTrack && target.ID == cv.ID && target.Rect.H > 0 {
+			maxY := max(0, cv.visualRowCount()-cv.effectiveViewH())
+			if maxY == 0 || target.Rect.H == 1 {
+				cv.ScrollY = 0
+			} else {
+				relY := y - target.Rect.Y
+				cv.ScrollY = (relY*maxY + (target.Rect.H-1)/2) / (target.Rect.H - 1)
+			}
+			cv.clampScroll(cv.effectiveViewH())
+			return true
+		}
+	}
+	if primaryPressed && cv.ShowCursor && cv.lastRect.Contains(x, y) {
+		if hm != nil {
+			if target, ok := hm.Hit(x, y); ok && target.ID == cv.ID+":line" {
+				cv.CursorLine = target.Index
+				cv.clampCursor()
+				return true
+			}
+		}
+		if !cv.WrapLines {
+			idx := cv.ScrollY + (y - cv.lastRect.Y)
+			if idx >= 0 && idx < len(cv.lines) {
+				cv.CursorLine = idx
+				cv.clampCursor()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (cv *CodeView) addLineHit(hm *render.HitMap, contentRect layout.Rect, y, lineIdx int) {
+	if hm == nil || cv.ID == "" {
+		return
+	}
+	hm.Add(render.HitTarget{
+		Rect:   layout.Rect{X: contentRect.X, Y: y, W: contentRect.W, H: 1},
+		Kind:   render.HitButton,
+		ID:     cv.ID + ":line",
+		Index:  lineIdx,
+		ZIndex: cv.ZIndex,
+	})
 }

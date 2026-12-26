@@ -7,7 +7,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
-	"dodo/internal/ui/panes/group"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
@@ -37,6 +36,11 @@ type opsState struct {
 
 	// Tasks / Runs
 	runs          []appport.RunSummary
+	tasksMode     opsTasksViewMode
+	tasksRunID    string
+	tasksTaskID   string
+	tasksGateID   string
+	tasksEvents   []appport.TaskEventSummary
 	lastDiffRunID string
 	lastDiffHash  string
 	lastDiffText  string
@@ -53,13 +57,16 @@ type opsState struct {
 	ports   appport.PortsListResult
 
 	// Live badge & sidebar data
-	inboxUnread      int
-	inboxReturnTabID int
-	inboxReturnWSID  int
-	userName         string
-	lastUserToastAt  time.Time
-	sidebarGroups    []appport.GroupSummary
-	pendingGroupID   string
+	inboxUnread        int
+	inboxReturnTabID   int
+	inboxReturnWSID    int
+	userName           string
+	lastUserToastAt    time.Time
+	sidebarGroups      []appport.GroupSummary
+	showArchivedGroups bool
+	pendingGroupID     string
+	pendingGroupAction string
+	sidebarGroupTarget string
 
 	// Wave D ecosystem modals, zen mode & transient shutdown/lock state
 	zenMode           bool
@@ -70,63 +77,19 @@ type opsState struct {
 	toastFiltering    bool
 	projects          []ProjectEntry
 	worktrees         []appport.WorktreeInfo
+	psRows            []appport.WorkspacePSInfo
+	wtFilter          string
+	wtFiltering       bool
 	wtPorts           []appport.PortInfo
+	returnToOps       bool
 	todos             []todoEntry
-}
-
-type opsRunsLoadedMsg struct {
-	runs []appport.RunSummary
-	err  error
-}
-
-type opsTaskActionMsg struct {
-	op       string
-	summary  string
-	treeHash string
-	output   string
-	showDiff bool
-	err      error
-}
-
-type opsRestoreLoadedMsg struct {
-	status appport.RestoreStatus
-	notice string
-	err    error
-}
-
-type opsDiagLoadedMsg struct {
-	diag appport.DiagnosticsSummary
-	err  error
-}
-
-type opsScriptsLoadedMsg struct {
-	scripts appport.ScriptsListResult
-	ports   appport.PortsListResult
-	err     error
-}
-
-type opsScriptRunMsg struct {
-	res appport.RunScriptResult
-	err error
-}
-
-type opsInboxUnreadMsg struct {
-	unread int
-	err    error
-}
-
-type opsInboxSentMsg struct {
-	err error
-}
-
-type opsGroupsLoadedMsg struct {
-	groups []appport.GroupSummary
-	err    error
-}
-
-type opsGroupCreatedMsg struct {
-	grp appport.GroupSummary
-	err error
+	todoOffline       []string
+	todoFilter        string
+	todoFiltering     bool
+	todoProjFilter    string
+	todoCatFilter     string
+	todoAgentFilter   string
+	launchTools       launchToolsState
 }
 
 func (m *WorkbenchModel) initOpsModal() {
@@ -140,6 +103,10 @@ func (m *WorkbenchModel) initOpsModal() {
 
 func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 	switch ev := msg.(type) {
+	case launchToolsLoadedMsg:
+		m.handleLaunchToolsLoaded(ev)
+		return nil, true
+
 	case opsRunsLoadedMsg:
 		if m.ops.kind == opsTasks {
 			m.ops.loading = false
@@ -153,7 +120,36 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		if m.ops.kind == opsTasks {
 			m.ops.errText = ""
 		}
-		m.ops.runs = ev.runs
+		m.handleRunsLoadedPreserveSel(ev.runs)
+		return nil, true
+
+	case opsTasksTickMsg:
+		if m.overlay == overlayOps && m.ops.kind == opsTasks {
+			return m.loadOpsTasksSilentCmd(), true
+		}
+		return nil, true
+
+	case opsTaskEventsLoadedMsg:
+		if ev.err != nil {
+			return m.pushToast(kit.ToastError, "Task Events", ev.err.Error()), true
+		}
+		m.ops.tasksEvents = ev.events
+		return nil, true
+
+	case opsVerifyFingerprintMsg:
+		if ev.err != nil {
+			return m.pushToast(kit.ToastWarning, "Verify Worktree", ev.err.Error()), true
+		}
+		m.ops.returnToOps = true
+		m.confirmModal.Open(
+			"Run Confirmed Project Tests?",
+			fmt.Sprintf("Execute %q in integration worktree %s?", ev.testCmd, ev.root),
+			nil,
+			confirmPayload{kind: confirmVerifyTaskTests, runID: ev.runID, testCmd: ev.testCmd, treeHash: ev.hash},
+			kit.ConfirmOption{ID: "verify", Key: "y", Label: "Run Tests", Tone: kit.ToneWarning, Primary: true},
+			kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
+		)
+		m.overlay = overlayConfirm
 		return nil, true
 
 	case opsTaskActionMsg:
@@ -166,6 +162,7 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		if ev.showDiff {
 			m.ops.lastDiffText = ev.output
 			m.ops.showDiff = true
+			m.ops.tasksMode = opsTasksModeDiff
 			m.ops.scroll = 0
 		}
 		var cmds []runtime.Cmd
@@ -173,13 +170,16 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			cmds = append(cmds, m.pushToast(kit.ToastSuccess, "Tasks", ev.summary))
 		}
 		if m.overlay == overlayOps && m.ops.kind == opsTasks {
-			cmds = append(cmds, m.loadOpsTasksCmd())
+			cmds = append(cmds, m.loadOpsTasksSilentCmd())
 		}
 		return runtime.Batch(cmds...), true
 
 	case opsRestoreLoadedMsg:
 		if m.ops.kind == opsRestore {
 			m.ops.loading = false
+		}
+		if ev.status.Path != "" || ev.status.Report != nil || len(ev.status.DisposalOptions) > 0 || ev.status.SnapshotErrorKind != "" {
+			m.ops.restore = ev.status
 		}
 		if ev.err != nil {
 			if m.ops.kind == opsRestore {
@@ -191,8 +191,21 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			m.ops.errText = ""
 		}
 		m.ops.restore = ev.status
+		var cmds []runtime.Cmd
 		if ev.notice != "" {
-			return m.pushToast(kit.ToastSuccess, "Restore", ev.notice), true
+			cmds = append(cmds, m.pushToast(kit.ToastSuccess, "Restore", ev.notice))
+		}
+		if ev.refresh {
+			cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
+		}
+		return runtime.Batch(cmds...), true
+
+	case startupRestoreCheckedMsg:
+		if ev.err == nil {
+			m.ops.restore = ev.status
+			if shouldPromptStartupRestore(ev.status) && m.overlay == overlayNone {
+				m.openRestoreModalWithStatus(ev.status)
+			}
 		}
 		return nil, true
 
@@ -272,6 +285,9 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			m.openGroupPaneWithID(ev.grp.ID),
 		), true
 	}
+	if cmd, ok := m.handleOpsGroupMsg(msg); ok {
+		return cmd, true
+	}
 	if cmd, ok := m.handleOpsEcoMsg(msg); ok {
 		return cmd, true
 	}
@@ -285,20 +301,61 @@ func (m *WorkbenchModel) openTasksModal() runtime.Cmd {
 	m.ops.sel = 0
 	m.ops.scroll = 0
 	m.ops.showDiff = false
+	m.ops.tasksMode = opsTasksModeList
+	m.ops.tasksRunID = ""
+	m.ops.tasksTaskID = ""
 	m.ops.errText = ""
 	m.ops.loading = true
 	m.ops.modal.Title = "Orchestration Runs & Tasks"
 	m.ops.modal.FooterHints = []kit.KeyHint{
 		{Key: "j/k", Label: "Nav"},
+		{Key: "Enter", Label: "Detail"},
 		{Key: "d", Label: "Diff"},
 		{Key: "i", Label: "Integrate"},
-		{Key: "v", Label: "Verify"},
-		{Key: "g", Label: "Gate"},
-		{Key: "r/x", Label: "Retry/Stop"},
+		{Key: "v/V", Label: "Verify"},
+		{Key: "a", Label: "Events"},
 		{Key: "Esc", Label: "Close"},
 	}
 	m.overlay = overlayOps
 	return m.loadOpsTasksCmd()
+}
+
+func shouldPromptStartupRestore(st appport.RestoreStatus) bool {
+	if st.PauseAutoSave || len(st.DisposalOptions) > 0 {
+		return true
+	}
+	if st.Report != nil && (st.Report.Failed > 0 || st.Report.NeedsVerifyWorkers > 0) {
+		return true
+	}
+	return false
+}
+
+func (m *WorkbenchModel) configureRestoreModalHints() {
+	hints := []kit.KeyHint{
+		{Key: "j/k", Label: "Scroll"},
+		{Key: "R", Label: "Restore"},
+		{Key: "K", Label: "Keep"},
+		{Key: "b", Label: "Backup+Clear"},
+		{Key: "u", Label: "Resume"},
+		{Key: "r", Label: "Retry"},
+	}
+	if m.ops.restore.Report != nil && m.ops.restore.Report.NeedsVerifyWorkers > 0 {
+		hints = append(hints, kit.KeyHint{Key: "t", Label: "Tasks"})
+	}
+	hints = append(hints, kit.KeyHint{Key: "Esc", Label: "Close"})
+	m.ops.modal.FooterHints = hints
+}
+
+func (m *WorkbenchModel) openRestoreModalWithStatus(st appport.RestoreStatus) {
+	m.ops.kind = opsRestore
+	m.ops.sel = 0
+	m.ops.scroll = 0
+	m.ops.errText = ""
+	m.ops.loading = false
+	m.ops.restore = st
+	m.ops.modal.Title = "Session Restore Report"
+	m.configureRestoreModalHints()
+	m.overlay = overlayOps
 }
 
 func (m *WorkbenchModel) openRestoreModal() runtime.Cmd {
@@ -308,13 +365,7 @@ func (m *WorkbenchModel) openRestoreModal() runtime.Cmd {
 	m.ops.errText = ""
 	m.ops.loading = true
 	m.ops.modal.Title = "Session Restore Report"
-	m.ops.modal.FooterHints = []kit.KeyHint{
-		{Key: "j/k", Label: "Scroll"},
-		{Key: "r", Label: "Retry Failed"},
-		{Key: "K", Label: "Keep & Resume"},
-		{Key: "b", Label: "Backup & Clear"},
-		{Key: "Esc", Label: "Close"},
-	}
+	m.configureRestoreModalHints()
 	m.overlay = overlayOps
 	return m.loadOpsRestoreCmd()
 }
@@ -374,13 +425,19 @@ func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	if m.ops.kind == opsToasts && m.ops.toastFiltering {
 		return m.handleOpsToastsKeyEvent(ev, name)
 	}
-	if name == "escape" || name == "q" {
-		if m.ops.kind == opsTasks && m.ops.showDiff {
-			m.ops.showDiff = false
-			m.ops.scroll = 0
+	if m.ops.kind == opsWorktrees && m.ops.wtFiltering {
+		return m.handleOpsWorktreesKeyEvent(ev, name)
+	}
+	if m.ops.kind == opsTodos && m.ops.todoFiltering {
+		return m.handleOpsTodosKeyEvent(ev, name)
+	}
+	if name == "escape" || name == "q" || (name == "backspace" && m.ops.kind == opsTasks && m.ops.tasksMode != opsTasksModeList) {
+		if m.ops.kind == opsTasks && m.handleOpsTasksBack() {
 			return nil
 		}
-		m.closeOverlay()
+		if name != "backspace" {
+			m.closeOverlay()
+		}
 		return nil
 	}
 	switch m.ops.kind {
@@ -395,9 +452,9 @@ func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	case opsProjects:
 		return m.handleOpsProjectsKey(name)
 	case opsWorktrees:
-		return m.handleOpsWorktreesKey(name)
+		return m.handleOpsWorktreesKeyEvent(ev, name)
 	case opsTodos:
-		return m.handleOpsTodosKey(name)
+		return m.handleOpsTodosKeyEvent(ev, name)
 	case opsToasts:
 		return m.handleOpsToastsKeyEvent(ev, name)
 	}
@@ -418,113 +475,6 @@ func (m *WorkbenchModel) handleOpsMouse(ev *tcell.EventMouse) runtime.Cmd {
 	return nil
 }
 
-type taskEntryRef struct {
-	run  appport.RunSummary
-	task *appport.TaskSummary
-}
-
-func (m *WorkbenchModel) flatTaskEntries() []taskEntryRef {
-	var out []taskEntryRef
-	for _, run := range m.ops.runs {
-		out = append(out, taskEntryRef{run: run})
-		for i := range run.Tasks {
-			t := run.Tasks[i]
-			out = append(out, taskEntryRef{run: run, task: &t})
-		}
-	}
-	return out
-}
-
-func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
-	if m.ops.showDiff {
-		switch name {
-		case "j", "down":
-			m.ops.scroll++
-		case "k", "up":
-			m.ops.scroll = max(0, m.ops.scroll-1)
-		case "pagedown":
-			m.ops.scroll += 10
-		case "pageup":
-			m.ops.scroll = max(0, m.ops.scroll-10)
-		}
-		return nil
-	}
-	entries := m.flatTaskEntries()
-	switch name {
-	case "j", "down":
-		if m.ops.sel < len(entries)-1 {
-			m.ops.sel++
-		}
-	case "k", "up":
-		if m.ops.sel > 0 {
-			m.ops.sel--
-		}
-	case "ctrl+r":
-		m.ops.loading = true
-		return m.loadOpsTasksCmd()
-	case "enter":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			if uid := entries[m.ops.sel].task.PaneUID; uid != "" {
-				m.closeOverlay()
-				return m.focusPaneByTarget(uid)
-			}
-		}
-	case "d":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) {
-			m.ops.lastDiffRunID = entries[m.ops.sel].run.ID
-			return m.diffRunCmd(entries[m.ops.sel].run.ID)
-		}
-	case "i":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) {
-			runID := entries[m.ops.sel].run.ID
-			treeHash := ""
-			if m.ops.lastDiffRunID == runID {
-				treeHash = m.ops.lastDiffHash
-			}
-			return m.integrateRunCmd(runID, treeHash)
-		}
-	case "v":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) {
-			return m.verifyRunCmd(entries[m.ops.sel].run.ID)
-		}
-	case "g":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			for _, g := range entries[m.ops.sel].task.Gates {
-				if g.Resolution == "" {
-					choice := "approve"
-					if len(g.Options) > 0 {
-						choice = g.Options[0]
-					}
-					return m.resolveGateCmd(g.ID, choice)
-				}
-			}
-		}
-	case "r":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			t := entries[m.ops.sel].task
-			return m.retryTaskCmd(entries[m.ops.sel].run.ID, t.ID, t.Agent)
-		}
-	case "x":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			if wid := entries[m.ops.sel].task.WorkerID; wid != "" {
-				return m.stopWorkerCmd(wid)
-			}
-		}
-	case "m":
-		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			t := entries[m.ops.sel].task
-			target := strings.TrimSpace(t.PaneUID)
-			if target == "" {
-				target = strings.TrimSpace(t.Agent)
-			}
-			m.closeOverlay()
-			m.openInboxQuickSendTo(target)
-			return nil
-		}
-	}
-	return nil
-}
-
 func (m *WorkbenchModel) handleOpsRestoreKey(name string) runtime.Cmd {
 	switch name {
 	case "j", "down":
@@ -532,11 +482,17 @@ func (m *WorkbenchModel) handleOpsRestoreKey(name string) runtime.Cmd {
 	case "k", "up":
 		m.ops.scroll = max(0, m.ops.scroll-1)
 	case "K", "shift+k":
-		return m.disposeSessionCmd("keep_and_resume")
+		return m.disposeSessionCmd("keep")
+	case "R", "shift+r":
+		return m.restoreSessionNowCmd()
 	case "r":
 		return m.retryRestoreCmd()
 	case "b":
 		return m.disposeSessionCmd("backup_and_clear")
+	case "u":
+		return m.disposeSessionCmd("resume_autosave")
+	case "t":
+		return m.openTasksModal()
 	case "ctrl+r":
 		m.ops.loading = true
 		return m.loadOpsRestoreCmd()
@@ -628,56 +584,37 @@ func boolStr(b bool) string {
 
 // --- Cross-Pane Navigation & Theme Helpers ---
 
+func (m *WorkbenchModel) findPaneByTarget(target string) *appport.PaneInfo {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return nil
+	}
+	for i := range m.store.Snapshot.Panes {
+		p := &m.store.Snapshot.Panes[i]
+		if p.UID == target || strings.EqualFold(p.Ref, target) ||
+			(p.PaneID > 0 && strings.EqualFold(fmt.Sprintf("p%d", p.PaneID), target)) ||
+			strings.EqualFold(p.Title, target) {
+			return p
+		}
+	}
+	return nil
+}
+
 func (m *WorkbenchModel) focusPaneByTarget(target string) runtime.Cmd {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return nil
 	}
-	for _, p := range m.store.Snapshot.Panes {
-		if p.UID == target || strings.EqualFold(p.Ref, target) {
-			if p.Collapsed {
-				m.pendingFocusUID = p.UID
-				return store.ShowPaneCmd(m.opts.Client, p.UID)
-			}
-			return m.focusPaneByUID(p.UID)
+	if p := m.findPaneByTarget(target); p != nil {
+		if p.Collapsed {
+			m.pendingFocusUID = p.UID
+			return store.ShowPaneCmd(m.opts.Client, p.UID)
 		}
+		return m.focusPaneByUID(p.UID)
 	}
 	return m.focusPaneByUID(target)
 }
 
 func (m *WorkbenchModel) applyThemeLive(name string) {
 	m.setThemeName(name)
-}
-
-func (m *WorkbenchModel) openGroupPaneWithID(groupID string) runtime.Cmd {
-	for _, p := range m.activeTabAllPanes() {
-		if canonicalKind(p.Kind) == "group" {
-			var cmds []runtime.Cmd
-			if cmd := m.focusPaneByUID(p.UID); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			if groupID != "" {
-				if cmd := m.forwardToPaneUID(p.UID, group.SelectGroupMsg{PaneUID: p.UID, GroupID: groupID}); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			}
-			return runtime.Batch(cmds...)
-		}
-	}
-	m.ops.pendingGroupID = groupID
-	return m.splitFocused("right", "group")
-}
-
-func (m *WorkbenchModel) flushPendingGroupSelect() runtime.Cmd {
-	if m.ops.pendingGroupID == "" {
-		return nil
-	}
-	for _, p := range m.store.VisiblePanes() {
-		if canonicalKind(p.Kind) == "group" {
-			gid := m.ops.pendingGroupID
-			m.ops.pendingGroupID = ""
-			return m.forwardToPaneUID(p.UID, group.SelectGroupMsg{PaneUID: p.UID, GroupID: gid})
-		}
-	}
-	return nil
 }

@@ -416,6 +416,7 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 			strings.HasPrefix(target.ID, "topbar:") ||
 			strings.HasPrefix(target.ID, "sidebar:") ||
 			strings.HasPrefix(target.ID, "pane:zoom:") ||
+			strings.HasPrefix(target.ID, "pane:hide:") ||
 			strings.HasPrefix(target.ID, "pane:close:") ||
 			strings.HasPrefix(target.ID, "pane:split_v:") ||
 			strings.HasPrefix(target.ID, "pane:split_h:") ||
@@ -436,8 +437,7 @@ func (m *WorkbenchModel) handleTopBarTabClick(res kit.TabClickResult, x, y int) 
 		return nil
 	}
 	if res.NewTab {
-		m.openNewTabDropdown(x, y+1)
-		return nil
+		return m.openNewTabDropdown(x, y+1)
 	}
 	ws := m.store.ActiveWorkspace()
 	if ws == nil || res.Index < 0 || res.Index >= len(ws.Tabs) {
@@ -622,6 +622,8 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 	switch {
 	case id == "popup:close":
 		return m.closePopup()
+	case id == "topbar:reconnect", id == "banner:reconnect":
+		return m.reconnectNow()
 	case id == "topbar:sidebar":
 		m.store.ToggleSidebar()
 		if !m.store.SidebarOpen {
@@ -635,15 +637,15 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 	case id == "topbar:theme":
 		m.openThemeDropdown(ax, ay+1)
 	case id == "topbar:tab:new":
-		m.openNewTabDropdown(ax, ay+1)
+		return m.openNewTabDropdown(ax, ay+1)
 	case id == "topbar:unzoom":
 		if zUID := m.store.EffectiveZoomPaneUID(); zUID != "" {
 			return m.toggleZoomPane(zUID)
 		}
 	case id == "topbar:split_right":
-		m.openSplitDropdown("", "right", ax, ay+1)
+		return m.openSplitDropdown("", "right", ax, ay+1)
 	case id == "topbar:split_down":
-		m.openSplitDropdown("", "down", ax, ay+1)
+		return m.openSplitDropdown("", "down", ax, ay+1)
 	case id == "sidebar:mode:dropdown":
 		m.openSidebarModeDropdown(ax, ay+1)
 	case id == "sidebar:mode:spaces":
@@ -677,13 +679,16 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.toggleWorkspaceExpanded(target.Index)
 	case strings.HasPrefix(id, "pane:split_v:"):
 		uid := strings.TrimPrefix(id, "pane:split_v:")
-		m.openSplitDropdown(uid, "right", ax, ay+1)
+		return m.openSplitDropdown(uid, "right", ax, ay+1)
 	case strings.HasPrefix(id, "pane:split_h:"):
 		uid := strings.TrimPrefix(id, "pane:split_h:")
-		m.openSplitDropdown(uid, "down", ax, ay+1)
+		return m.openSplitDropdown(uid, "down", ax, ay+1)
 	case strings.HasPrefix(id, "pane:zoom:"):
 		uid := strings.TrimPrefix(id, "pane:zoom:")
 		return m.toggleZoomPane(uid)
+	case strings.HasPrefix(id, "pane:hide:"):
+		uid := strings.TrimPrefix(id, "pane:hide:")
+		return m.hidePaneWithGroupSupport(uid)
 	case strings.HasPrefix(id, "pane:close:"):
 		uid := strings.TrimPrefix(id, "pane:close:")
 		return m.requestClosePane(uid)

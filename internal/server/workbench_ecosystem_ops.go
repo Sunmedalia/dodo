@@ -11,6 +11,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/config"
+	"dodo/internal/textutil"
 )
 
 func collectExternalHarnessInfos(root string, extraPaths []string) []appport.EcosystemExternalHarnessInfo {
@@ -77,6 +78,9 @@ func reconcileDefaultAfterProviderChange(na *config.NativeAgentConfig, deletedPr
 }
 
 func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
+	if handled, err := s.mutateEcosystemPrefsOrBulk(op, req, cfg, next); handled {
+		return true, err
+	}
 	root := s.k.Root()
 	switch op {
 	case "install_ext_hook", "uninstall_ext_hook":
@@ -117,6 +121,13 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		}
 		ev := strings.TrimSpace(req.Key)
 		cmdStr := strings.TrimSpace(req.Value)
+		args := append([]string(nil), req.Args...)
+		if len(args) == 0 && cmdStr != "" {
+			if bin, splitArgs := textutil.SplitShellCommand(cmdStr); bin != "" {
+				cmdStr = bin
+				args = splitArgs
+			}
+		}
 		if !isValidHookEvent(ev) || cmdStr == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "valid hook event and command are required")
 		}
@@ -125,6 +136,7 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		updated.Event = ev
 		updated.MatchTool = strings.TrimSpace(req.Secondary)
 		updated.Command = cmdStr
+		updated.Args = args
 		if req.Tertiary != "" {
 			if sec, err := strconv.Atoi(strings.TrimSpace(req.Tertiary)); err == nil && sec >= 0 && sec <= 120 {
 				updated.TimeoutSec = sec
@@ -171,6 +183,15 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		}
 		if strings.TrimSpace(req.Value) == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "command or URL is required")
+		}
+		if req.EnvSet {
+			srv.Env = mergeRedactedMapUpdate(srv.Env, req.Env)
+		}
+		if req.HeadersSet {
+			srv.Headers = mergeRedactedMapUpdate(srv.Headers, req.Headers)
+		}
+		if req.IntVal >= 0 && req.IntVal <= 300 && (req.IntVal > 0 || req.EnvSet || req.HeadersSet) {
+			srv.TimeoutSec = req.IntVal
 		}
 		if cfg.FilePath != "" {
 			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
@@ -309,48 +330,6 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 			}
 		}
 		return true, applyWeb(&next.NativeAgent.Web)
-
-	case "set_agent_pref":
-		key := strings.ToLower(strings.TrimSpace(req.Key))
-		applyPref := func(na *config.NativeAgentConfig) error {
-			switch key {
-			case "auto_compact":
-				v := req.BoolVal
-				na.AutoCompact = &v
-			case "background_compaction":
-				na.BackgroundCompaction = req.BoolVal
-			case "enable_repo_map":
-				v := req.BoolVal
-				na.EnableRepoMap = &v
-			case "auto_verify":
-				v := strings.ToLower(strings.TrimSpace(req.Value))
-				if v != "" && v != "off" && v != "on_failure" && v != "always" {
-					return appport.NewError(appport.CodeInvalidArgument, "autoVerify must be off, on_failure, or always")
-				}
-				na.AutoVerify = v
-			case "thinking_display":
-				v := strings.ToLower(strings.TrimSpace(req.Value))
-				if !config.ValidThinkingDisplay(v) {
-					return appport.NewError(appport.CodeInvalidArgument, "invalid thinkingDisplay: "+v)
-				}
-				na.UI.ThinkingDisplay = v
-			case "show_tool_args":
-				v := req.BoolVal
-				na.UI.ShowToolArgs = &v
-			case "show_token_speed":
-				v := req.BoolVal
-				na.UI.ShowTokenSpeed = &v
-			default:
-				return appport.NewError(appport.CodeInvalidArgument, "unknown agent pref "+req.Key)
-			}
-			return nil
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, applyPref); err != nil {
-				return true, err
-			}
-		}
-		return true, applyPref(&next.NativeAgent)
 
 	case "set_secret_backend":
 		sb := strings.ToLower(strings.TrimSpace(req.Value))

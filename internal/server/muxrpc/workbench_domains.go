@@ -53,6 +53,9 @@ func RegisterWorkbenchDomainHandlers(r *Router, backend WorkbenchDomainsBackend)
 	if ga, ok := backend.(GitAdvancedBackend); ok {
 		registerGitAdvancedHandlers(r, ga)
 	}
+	if ws, ok := backend.(WorktreeSafetyBackend); ok {
+		registerWorktreeSafetyHandlers(r, ws)
+	}
 	if ca, ok := backend.(ConfigAdvancedBackend); ok {
 		registerConfigAdvancedHandlers(r, ca)
 	}
@@ -275,6 +278,7 @@ func registerGitHandlers(r *Router, b GitBackend) {
 			NewName:     req.NewName,
 			From:        req.From,
 			SwitchTo:    req.SwitchTo,
+			Track:       req.Track,
 		})
 		if err != nil {
 			return daemon.MuxGitActionResponse{}, err
@@ -361,6 +365,7 @@ func registerGitHandlers(r *Router, b GitBackend) {
 			Target:     req.Target,
 			Force:      req.Force,
 			NoTeardown: req.NoTeardown,
+			Confirmed:  req.Confirmed,
 		})
 		if err != nil {
 			return daemon.MuxGitActionResponse{}, err

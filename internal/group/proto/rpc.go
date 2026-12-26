@@ -5,6 +5,42 @@ import (
 	"time"
 )
 
+// RoundSummary is a lightweight overview of a round for pickers and listings.
+type RoundSummary struct {
+	RootSeq       int64     `json:"rootSeq"`
+	RootCode      string    `json:"rootCode"`
+	Intent        string    `json:"intent,omitempty"`
+	SenderType    string    `json:"senderType"`
+	SenderAlias   string    `json:"senderAlias"`
+	Body          string    `json:"body"`
+	CreatedAt     time.Time `json:"createdAt"`
+	MessageCount  int       `json:"messageCount"`
+	DecisionCount int       `json:"decisionCount"`
+	Replied       int       `json:"replied"`
+	Active        int       `json:"active"`
+	Failed        int       `json:"failed"`
+}
+
+// DispatchLive is a transient, read-only snapshot of an in-flight group
+// dispatch (native agent or external CLI) for rendering live thinking, tool,
+// streaming reply, and permission cards in the group chat timeline.
+type DispatchLive struct {
+	DispatchID      string    `json:"dispatchId"`
+	MemberID        string    `json:"memberId,omitempty"`
+	MemberAlias     string    `json:"memberAlias"`
+	AgentID         string    `json:"agentId,omitempty"`
+	PaneUID         string    `json:"paneUid,omitempty"`
+	TriggerMsgCode  string    `json:"triggerMsgCode"`
+	Status          string    `json:"status"`
+	Phase           string    `json:"phase"`
+	PhaseLabel      string    `json:"phaseLabel"`
+	ThinkingPreview string    `json:"thinkingPreview,omitempty"`
+	ToolSummary     string    `json:"toolSummary,omitempty"`
+	ReplyPreview    string    `json:"replyPreview,omitempty"`
+	PermissionText  string    `json:"permissionText,omitempty"`
+	StartedAt       time.Time `json:"startedAt,omitempty"`
+}
+
 // CouncilStatus summarizes a 3-stage council pipeline round.
 type CouncilStatus struct {
 	RoundSeq    int64    `json:"roundSeq"`
@@ -291,6 +327,14 @@ type Request struct {
 	MaxWaves          int          `json:"maxWaves,omitempty"`
 	SupersedeRefs     []string     `json:"supersedeRefs,omitempty"`
 	IncludeSuperseded bool         `json:"includeSuperseded,omitempty"`
+	FirstSeq          int64        `json:"firstSeq,omitempty"`
+	LastSeq           int64        `json:"lastSeq,omitempty"`
+	ActiveOnly        bool         `json:"activeOnly,omitempty"`
+	PaneID            int          `json:"paneId,omitempty"`
+	Title             string       `json:"title,omitempty"`
+	RequestID         string       `json:"requestId,omitempty"`
+	IncludeCatalog    bool         `json:"includeCatalog,omitempty"`
+	BinaryPath        string       `json:"binaryPath,omitempty"`
 }
 
 // PolicyPatch supports partial updates to a GroupPolicy.
@@ -456,4 +500,12 @@ type Response struct {
 	HideResult       *HideResult          `json:"hideResult,omitempty"`
 	SupersededCodes  []string             `json:"supersededCodes,omitempty"`
 	RoundSummaries   []StoredRoundSummary `json:"roundSummaries,omitempty"`
+	LiveStates       []DispatchLive       `json:"liveStates,omitempty"`
+	RecentRounds     []RoundSummary       `json:"recentRounds,omitempty"`
+	Models           []string             `json:"models,omitempty"`
+	ModelLevels      map[string][]string  `json:"modelLevels,omitempty"`
+	RunID            string               `json:"runId,omitempty"`
+	TaskID           string               `json:"taskId,omitempty"`
+	PaneID           int                  `json:"paneId,omitempty"`
+	PaneUID          string               `json:"paneUid,omitempty"`
 }

@@ -135,6 +135,9 @@ func (c *RPCClient) CreateWorktree(ctx context.Context, req appport.WorktreeCrea
 func (c *RPCClient) RemoveWorktree(ctx context.Context, req appport.WorktreeRemoveRequest) (appport.GitActionResult, error) {
 	var resp daemon.MuxGitActionResponse
 	if err := c.control(ctx, daemon.ActionMuxWorktreeRemove, req, &resp); err != nil {
+		if wce, ok := decodeWorktreeChangedErr(err); ok {
+			return appport.GitActionResult{}, wce
+		}
 		return appport.GitActionResult{}, mapRPCErr(err)
 	}
 	return resp, nil

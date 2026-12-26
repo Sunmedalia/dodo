@@ -5,8 +5,8 @@ import (
 
 	"dodo/internal/core/layout"
 	"dodo/internal/syntax"
-	"dodo/internal/tui/color"
-	"dodo/internal/tui/md"
+	"dodo/internal/term/color"
+	"dodo/internal/term/md"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -375,6 +375,11 @@ type MarkdownView struct {
 
 	ScrollOffset int
 
+	searchQuery string
+	searchWidth int
+	matchRows   []int
+	activeMatch int
+
 	lastLines int
 	lastRect  layout.Rect
 	lastViewH int
@@ -390,6 +395,7 @@ func NewMarkdownView(id string, cache *MarkdownCache) *MarkdownView {
 		Cache:         cache,
 		ShowScrollbar: true,
 		WheelStep:     3,
+		activeMatch:   -1,
 	}
 }
 
@@ -487,14 +493,35 @@ func (mv *MarkdownView) Render(c *render.Canvas, hm *render.HitMap, rect layout.
 		lines = mv.Lines(contentRect.W, th)
 	}
 	mv.lastLines = len(lines)
+	if mv.searchQuery != "" && mv.searchWidth != contentRect.W {
+		mv.searchWidth = contentRect.W
+		mv.recomputeMatches(lines)
+	}
 	mv.clampScroll(len(lines), rect.H)
+
+	qLow := strings.ToLower(mv.searchQuery)
+	matchSt := th.BadgeStyle(th.AccentSoft)
+	activeMatchSt := th.BadgeStyle(th.Warning)
+	activeRow := -1
+	if mv.activeMatch >= 0 && mv.activeMatch < len(mv.matchRows) {
+		activeRow = mv.matchRows[mv.activeMatch]
+	}
 
 	for row := 0; row < contentRect.H; row++ {
 		idx := mv.ScrollOffset + row
 		if idx >= len(lines) {
 			break
 		}
-		DrawRenderedLine(c, layout.Rect{X: contentRect.X, Y: contentRect.Y + row, W: contentRect.W, H: 1}, lines[idx])
+		rRect := layout.Rect{X: contentRect.X, Y: contentRect.Y + row, W: contentRect.W, H: 1}
+		if qLow != "" {
+			hlSt := matchSt
+			if idx == activeRow {
+				hlSt = activeMatchSt
+			}
+			drawRenderedLineHighlighted(c, rRect, lines[idx], qLow, hlSt)
+		} else {
+			DrawRenderedLine(c, rRect, lines[idx])
+		}
 	}
 
 	if hasScrollbar {
@@ -569,4 +596,143 @@ func (mv *MarkdownView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) boo
 		}
 	}
 	return false
+}
+
+// SetSearch highlights case-insensitive matches across rendered Markdown rows.
+func (mv *MarkdownView) SetSearch(query string, th theme.Theme) int {
+	if mv == nil {
+		return 0
+	}
+	mv.searchQuery = query
+	mv.searchWidth = max(1, mv.lastRect.W)
+	if mv.ShowScrollbar {
+		mv.searchWidth = max(1, mv.searchWidth-1)
+	}
+	lines := mv.Lines(mv.searchWidth, th)
+	mv.recomputeMatches(lines)
+	if len(mv.matchRows) > 0 {
+		mv.activeMatch = 0
+		mv.scrollToRow(mv.matchRows[0])
+	}
+	return len(mv.matchRows)
+}
+
+// MatchCount returns matched rendered line count.
+func (mv *MarkdownView) MatchCount() int {
+	if mv == nil {
+		return 0
+	}
+	return len(mv.matchRows)
+}
+
+// ActiveMatchIndex returns the 0-based active match index or -1.
+func (mv *MarkdownView) ActiveMatchIndex() int {
+	if mv == nil || len(mv.matchRows) == 0 {
+		return -1
+	}
+	return mv.activeMatch
+}
+
+// NextMatch jumps to the next Markdown search match.
+func (mv *MarkdownView) NextMatch() bool {
+	if mv == nil || len(mv.matchRows) == 0 {
+		return false
+	}
+	mv.activeMatch = (mv.activeMatch + 1) % len(mv.matchRows)
+	mv.scrollToRow(mv.matchRows[mv.activeMatch])
+	return true
+}
+
+// PrevMatch jumps to the previous Markdown search match.
+func (mv *MarkdownView) PrevMatch() bool {
+	if mv == nil || len(mv.matchRows) == 0 {
+		return false
+	}
+	mv.activeMatch = (mv.activeMatch - 1 + len(mv.matchRows)) % len(mv.matchRows)
+	mv.scrollToRow(mv.matchRows[mv.activeMatch])
+	return true
+}
+
+func (mv *MarkdownView) scrollToRow(row int) {
+	viewH := max(1, mv.lastViewH)
+	if row < mv.ScrollOffset || row >= mv.ScrollOffset+viewH {
+		mv.ScrollOffset = max(0, row-viewH/3)
+	}
+	mv.clampScroll(mv.lastLines, viewH)
+}
+
+func (mv *MarkdownView) recomputeMatches(lines []md.RenderedLine) {
+	mv.matchRows = nil
+	mv.activeMatch = -1
+	q := strings.ToLower(mv.searchQuery)
+	if q == "" {
+		return
+	}
+	for i, ln := range lines {
+		if strings.Contains(strings.ToLower(renderedLineText(ln)), q) {
+			mv.matchRows = append(mv.matchRows, i)
+		}
+	}
+	if len(mv.matchRows) > 0 {
+		mv.activeMatch = 0
+	}
+}
+
+func renderedLineText(line md.RenderedLine) string {
+	if len(line.Runs) == 0 {
+		return line.Text
+	}
+	var sb strings.Builder
+	for _, r := range line.Runs {
+		sb.WriteString(r.Text)
+	}
+	return sb.String()
+}
+
+func drawRenderedLineHighlighted(c *render.Canvas, rect layout.Rect, line md.RenderedLine, qLow string, hlSt tcell.Style) {
+	if line.Fill {
+		c.Fill(layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}, ' ', line.Style)
+	}
+	if len(line.Runs) == 0 {
+		drawTextHighlighted(c, rect.X, rect.Y, rect.W, line.Text, qLow, line.Style, hlSt)
+		return
+	}
+	x := rect.X
+	rem := rect.W
+	for _, run := range line.Runs {
+		if rem <= 0 {
+			break
+		}
+		w := drawTextHighlighted(c, x, rect.Y, rem, run.Text, qLow, run.Style, hlSt)
+		x += w
+		rem -= w
+	}
+}
+
+func drawTextHighlighted(c *render.Canvas, x, y, maxW int, text, qLow string, baseSt, hlSt tcell.Style) int {
+	if maxW <= 0 || text == "" {
+		return 0
+	}
+	if qLow == "" || !isASCIIString(text) || !isASCIIString(qLow) {
+		return c.DrawText(x, y, maxW, text, baseSt)
+	}
+	low := strings.ToLower(text)
+	pos := 0
+	drawn := 0
+	for pos < len(text) && drawn < maxW {
+		idx := strings.Index(low[pos:], qLow)
+		if idx < 0 {
+			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos:], baseSt)
+			break
+		}
+		if idx > 0 {
+			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos:pos+idx], baseSt)
+		}
+		end := pos + idx + len(qLow)
+		if drawn < maxW {
+			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos+idx:end], hlSt)
+		}
+		pos = end
+	}
+	return drawn
 }

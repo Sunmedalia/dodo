@@ -104,21 +104,23 @@ func FlushSessionOutputLocked(sess *terminal.Session, chunkBytes, maxChunks int)
 // never acquire WorkspaceManager.mu (or invoke DrainHost methods that acquire it)
 // while holding Tab.VTMu.
 type Tab struct {
-	ID            int
-	Title         string
-	CustomTitle   bool
-	Dir           string
-	VTMu          sync.Mutex
-	Session       *terminal.Session
-	Exited        bool
-	ExitCode      int
-	ExitErr       error
-	Scroll        int // lines scrolled up into scrollback (0 = live bottom)
-	UnreadAlert   atomic.Bool
-	startingAt    time.Time // protected by VTMu
-	pendingInput  []StartupInput
-	pendingBytes  int
-	inputOverflow bool
+	ID              int
+	Title           string
+	CustomTitle     bool
+	Dir             string
+	VTMu            sync.Mutex
+	Session         *terminal.Session
+	Exited          bool
+	ExitCode        int
+	ExitErr         error
+	Scroll          int // lines scrolled up into scrollback (0 = live bottom)
+	UnreadAlert     atomic.Bool
+	startingAt      time.Time // protected by VTMu
+	pendingInput    []StartupInput
+	pendingBytes    int
+	inputOverflow   bool
+	clientViewports map[string]clientViewport
+	viewportOrder   uint64
 
 	wsID    int
 	wsTabID int

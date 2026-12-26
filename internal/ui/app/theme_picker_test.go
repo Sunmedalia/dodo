@@ -36,6 +36,7 @@ func (f *fakeThemeConfigPort) UpdateConfig(_ context.Context, req appport.Config
 }
 
 func TestThemePickerLivePreviewEscRevertAndEnterPersist(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	fb := newFakeBackend()
 	cfgPort := &fakeThemeConfigPort{
 		snap: appport.ConfigSnapshot{

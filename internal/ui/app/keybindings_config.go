@@ -386,6 +386,8 @@ func canonicalKeyAction(raw string) string {
 		return "pane_inbox"
 	case "workbench.jump_back", "app.jump_back", "nav.return":
 		return "jump_back"
+	case "git.branches", "git.history", "git.pr", "git.issues", "git.commit", "git.fetch", "git.pull", "git.push", "git.stash", "git.pr_create", "git.issue_create":
+		return s
 	default:
 		return s
 	}

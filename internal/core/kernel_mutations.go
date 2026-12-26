@@ -288,6 +288,14 @@ func (k *Kernel) ResizePaneLayout(target string, dir NavDir, step float64) (Reso
 // ResizeTerminalPane resizes the PTY of the resolved terminal pane to cols x rows.
 // Acquires VTMu only AFTER releasing WorkspaceManager.mu.
 func (k *Kernel) ResizeTerminalPane(target string, cols, rows int) (ResolvedPane, error) {
+	return k.ResizeTerminalPaneForClient(target, "", cols, rows)
+}
+
+// ResizeTerminalPaneForClient records clientID's viewport size on the active
+// terminal tab of target and resizes the underlying PTY according to
+// cfg.WindowSizePolicy ("smallest" default, or "latest").
+// Acquires VTMu only AFTER releasing WorkspaceManager.mu.
+func (k *Kernel) ResizeTerminalPaneForClient(target, clientID string, cols, rows int) (ResolvedPane, error) {
 	if err := k.requireManager(); err != nil {
 		return ResolvedPane{}, err
 	}
@@ -303,6 +311,7 @@ func (k *Kernel) ResizeTerminalPane(target string, cols, rows int) (ResolvedPane
 		return ResolvedPane{}, err
 	}
 	rp := k.resolvedPaneRLocked(ws, p)
+	policy := m.cfg.WindowSizePolicy
 	var termTab *TerminalTab
 	if p.Kind == PaneTerminal {
 		termTab = p.ActiveTerminal()
@@ -316,7 +325,10 @@ func (k *Kernel) ResizeTerminalPane(target string, cols, rows int) (ResolvedPane
 	termSess := termTab.Session
 	var resizeErr error
 	if termSess != nil {
-		resizeErr = termSess.Resize(cols, rows)
+		targetCols, targetRows, shouldResize := termTab.NegotiateViewportResize(clientID, cols, rows, policy)
+		if shouldResize && targetCols > 0 && targetRows > 0 {
+			resizeErr = termSess.Resize(targetCols, targetRows)
+		}
 	}
 	termTab.VTMu.Unlock()
 	if termSess == nil {
@@ -327,6 +339,45 @@ func (k *Kernel) ResizeTerminalPane(target string, cols, rows int) (ResolvedPane
 	}
 	m.PublishPaneOutput(rp.WorkspaceID, rp.TabID, rp.PaneID)
 	return rp, nil
+}
+
+// ReleaseTerminalClientViewport removes clientID from all terminal tabs on
+// paneID and re-negotiates PTY dimensions across any remaining active clients.
+func (k *Kernel) ReleaseTerminalClientViewport(paneID int, clientID string) {
+	if clientID == "" || k.requireManager() != nil || paneID <= 0 {
+		return
+	}
+	m := k.m
+	m.mu.RLock()
+	policy := m.cfg.WindowSizePolicy
+	ws, p, err := k.findPaneByIDRLocked(paneID)
+	if err != nil || ws == nil || p == nil || p.Kind != PaneTerminal {
+		m.mu.RUnlock()
+		return
+	}
+	rp := k.resolvedPaneRLocked(ws, p)
+	wsID, tabID := rp.WorkspaceID, rp.TabID
+	tabs := append([]*TerminalTab(nil), p.Terms...)
+	m.mu.RUnlock()
+
+	resized := false
+	for _, termTab := range tabs {
+		if termTab == nil {
+			continue
+		}
+		termTab.VTMu.Lock()
+		termSess := termTab.Session
+		targetCols, targetRows, shouldResize := termTab.ReleaseClientViewport(clientID, policy)
+		if shouldResize && termSess != nil && targetCols > 0 && targetRows > 0 {
+			if err := termSess.Resize(targetCols, targetRows); err == nil {
+				resized = true
+			}
+		}
+		termTab.VTMu.Unlock()
+	}
+	if resized {
+		m.PublishPaneOutput(wsID, tabID, paneID)
+	}
 }
 
 // ClosePaneTarget closes the resolved pane target unless busy (when force=false).

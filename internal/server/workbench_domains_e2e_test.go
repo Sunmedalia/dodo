@@ -16,9 +16,6 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/server"
-	"dodo/internal/tui/clientapp"
-	"github.com/gdamore/tcell/v3"
-	"github.com/gdamore/tcell/v3/vt"
 )
 
 func runGitCmd(t *testing.T, dir string, args ...string) string {
@@ -38,36 +35,7 @@ func runGitCmd(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func newSimScreen(t *testing.T, w, h int) tcell.Screen {
-	t.Helper()
-	scr, err := tcell.NewTerminfoScreenFromTty(vt.NewMockTerm(vt.MockOptSize{X: vt.Col(w), Y: vt.Row(h)}))
-	if err != nil {
-		t.Fatalf("NewTerminfoScreenFromTty: %v", err)
-	}
-	if err := scr.Init(); err != nil {
-		t.Fatalf("screen.Init: %v", err)
-	}
-	t.Cleanup(scr.Fini)
-	return scr
-}
-
-func dumpSimScreen(scr tcell.Screen) string {
-	w, h := scr.Size()
-	var b strings.Builder
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			str, _, _ := scr.Get(x, y)
-			if str == "" {
-				str = " "
-			}
-			b.WriteString(str)
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
-func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
+func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 	if !daemon.Supported() {
 		t.Skip("daemon transport unsupported on this platform")
 	}
@@ -134,7 +102,7 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. Start a pure headless backend server (DaemonHost + daemon.Server, ZERO tui.App).
+	// 3. Start a pure headless backend server (DaemonHost + daemon.Server).
 	sock, meta := testParityEndpoint(t, cfgPath, "e2e-wb-1")
 	backend := &focusCaptureBackend{}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
@@ -179,19 +147,8 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	scrA := newSimScreen(t, 120, 32)
-	scrB := newSimScreen(t, 120, 32)
-	appA := clientapp.New(clientapp.Options{ClientID: "client-A", Client: rpcA, Screen: scrA})
-	appB := clientapp.New(clientapp.Options{ClientID: "client-B", Client: rpcB, Screen: scrB})
-	if err := appA.Refresh(ctx); err != nil {
-		t.Fatalf("appA.Refresh: %v", err)
-	}
-	if err := appB.Refresh(ctx); err != nil {
-		t.Fatalf("appB.Refresh: %v", err)
-	}
-
 	// =========================================================================
-	// A. FILES DOMAIN: Parity + Security + Multi-Client Isolation + clientapp UI
+	// A. FILES DOMAIN: Parity + Security + Client-Isolated Expansion + Search
 	// =========================================================================
 	locTree, err := local.Files.ListFilesTree(ctx, appport.FilesTreeRequest{WorkspaceID: 1})
 	if err != nil {
@@ -220,38 +177,28 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 		t.Fatalf("expected binary preview for bin.dat, got %+v err=%v", binPrev, err)
 	}
 
-	// Client A opens Files view, expands pkg/ and searches for "workbench-needle";
-	// Client B stays unexpanded independently.
-	appA.SetView(clientapp.ViewFiles)
-	appB.SetView(clientapp.ViewFiles)
-	if err := appA.RefreshFiles(ctx); err != nil {
-		t.Fatalf("appA.RefreshFiles: %v", err)
+	// Client A expands pkg/ while Client B stays unexpanded independently.
+	treeA, err := rpcA.Files.ListFilesTree(ctx, appport.FilesTreeRequest{WorkspaceID: 1, Expanded: []string{"pkg"}})
+	if err != nil {
+		t.Fatalf("rpcA expanded ListFilesTree: %v", err)
 	}
-	if err := appB.RefreshFiles(ctx); err != nil {
-		t.Fatalf("appB.RefreshFiles: %v", err)
+	treeB, err := rpcB.Files.ListFilesTree(ctx, appport.FilesTreeRequest{WorkspaceID: 1})
+	if err != nil {
+		t.Fatalf("rpcB collapsed ListFilesTree: %v", err)
 	}
-	// Expand "pkg" on client A (first entry is directory "pkg" because dirs sort first).
-	if err := appA.ToggleSelectedFileOrDir(ctx); err != nil {
-		t.Fatalf("appA ToggleSelectedFileOrDir: %v", err)
-	}
-	treeA, _, _ := appA.FilesState()
-	treeB, _, _ := appB.FilesState()
 	if len(treeA.Entries) <= len(treeB.Entries) {
 		t.Fatalf("expected client A expanded tree (%d) > client B collapsed tree (%d)", len(treeA.Entries), len(treeB.Entries))
 	}
-	if err := appA.SearchWorkspaceFiles(ctx, "workbench-needle"); err != nil {
-		t.Fatalf("appA.SearchWorkspaceFiles: %v", err)
+	srA, err := rpcA.Files.SearchFiles(ctx, appport.FileSearchRequest{WorkspaceID: 1, Query: "workbench-needle"})
+	if err != nil {
+		t.Fatalf("rpcA SearchFiles: %v", err)
 	}
-	_, prevA, srA := appA.FilesState()
 	if len(srA.Hits) != 1 || !strings.HasSuffix(srA.Hits[0].RelPath, "pkg/alpha/service.go") {
 		t.Fatalf("expected 1 search hit in pkg/alpha/service.go, got %+v", srA.Hits)
 	}
-	if prevA.RelPath != "pkg/alpha/service.go" || !strings.Contains(strings.Join(prevA.Lines, "\n"), "workbench-needle") {
-		t.Fatalf("expected auto-preview of top search hit, got %+v", prevA)
-	}
-	appA.Draw()
-	if out := dumpSimScreen(scrA); !strings.Contains(out, "workbench-needle") || !strings.Contains(out, "pkg/alpha/service.go") {
-		t.Fatalf("expected rendered Files screen to display search hit and preview, got:\n%s", out)
+	prevA, err := rpcA.Files.ReadFilePreview(ctx, appport.FilePreviewRequest{WorkspaceID: 1, Path: srA.Hits[0].RelPath})
+	if err != nil || prevA.RelPath != "pkg/alpha/service.go" || !strings.Contains(strings.Join(prevA.Lines, "\n"), "workbench-needle") {
+		t.Fatalf("expected preview of search hit, got %+v err=%v", prevA, err)
 	}
 
 	// =========================================================================
@@ -260,15 +207,13 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Dodo Workbench\nHello E2E\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	appA.SetView(clientapp.ViewGit)
-	if err := appA.RefreshGit(ctx); err != nil {
-		t.Fatalf("appA.RefreshGit: %v", err)
+	stA, err := rpcA.Git.GitStatus(ctx, appport.GitTargetRequest{WorkspaceID: 1})
+	if err != nil {
+		t.Fatalf("rpcA GitStatus: %v", err)
 	}
-	stA, _, _, _ := appA.GitState()
 	if stA.Branch != "main" || len(stA.Files) != 1 || stA.Files[0].Path != "README.md" {
 		t.Fatalf("unexpected git status: %+v", stA)
 	}
-	// Parity with local GitStatus & GitDiff.
 	locSt, err := local.Git.GitStatus(ctx, appport.GitTargetRequest{WorkspaceID: 1})
 	if err != nil || locSt.Branch != stA.Branch || len(locSt.Files) != len(stA.Files) {
 		t.Fatalf("local/remote GitStatus mismatch: local=%+v remote=%+v err=%v", locSt, stA, err)
@@ -277,78 +222,66 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 	if err != nil || !strings.Contains(diffRes.Diff, "+Hello E2E") {
 		t.Fatalf("GitDiff expected +Hello E2E, got %+v err=%v", diffRes, err)
 	}
-	appA.Draw()
-	if out := dumpSimScreen(scrA); !strings.Contains(out, "README.md") || !strings.Contains(out, "+Hello E2E") {
-		t.Fatalf("expected rendered Git screen to show README.md and diff, got:\n%s", out)
-	}
 
 	// Stage -> Commit -> Verify clean status and new log entry.
-	if err := appA.StageToggleSelectedGitFile(ctx); err != nil {
-		t.Fatalf("StageToggleSelectedGitFile: %v", err)
+	if _, err := rpcA.Git.GitStage(ctx, appport.GitStageRequest{WorkspaceID: 1, Op: "stage", Path: "README.md"}); err != nil {
+		t.Fatalf("GitStage: %v", err)
 	}
-	stStaged, _, _, _ := appA.GitState()
-	if len(stStaged.Files) != 1 || !stStaged.Files[0].Staged {
-		t.Fatalf("expected README.md staged, got %+v", stStaged.Files)
+	stStaged, err := rpcA.Git.GitStatus(ctx, appport.GitTargetRequest{WorkspaceID: 1})
+	if err != nil || len(stStaged.Files) != 1 || !stStaged.Files[0].Staged {
+		t.Fatalf("expected README.md staged, got %+v err=%v", stStaged, err)
 	}
-	if err := appA.CommitGitChanges(ctx, "e2e update readme"); err != nil {
-		t.Fatalf("CommitGitChanges: %v", err)
+	if _, err := rpcA.Git.GitCommit(ctx, appport.GitCommitRequest{WorkspaceID: 1, Message: "e2e update readme"}); err != nil {
+		t.Fatalf("GitCommit: %v", err)
 	}
-	if err := appA.SetGitTab(ctx, "log"); err != nil {
-		t.Fatalf("SetGitTab(log): %v", err)
+	stClean, err := rpcA.Git.GitStatus(ctx, appport.GitTargetRequest{WorkspaceID: 1})
+	if err != nil || len(stClean.Files) != 0 {
+		t.Fatalf("expected clean tree after commit, got %+v err=%v", stClean, err)
 	}
-	stClean, _, lgA, _ := appA.GitState()
-	if len(stClean.Files) != 0 {
-		t.Fatalf("expected clean tree after commit, got %+v", stClean.Files)
-	}
-	if len(lgA.Commits) < 2 || lgA.Commits[0].Subject != "e2e update readme" {
-		t.Fatalf("expected new commit at top of log, got %+v", lgA.Commits)
+	lgA, err := rpcA.Git.GitLog(ctx, appport.GitLogRequest{WorkspaceID: 1, Limit: 10})
+	if err != nil || len(lgA.Commits) < 2 || lgA.Commits[0].Subject != "e2e update readme" {
+		t.Fatalf("expected new commit at top of log, got %+v err=%v", lgA, err)
 	}
 
 	// Branch create + switch + list + switch back.
-	if err := appA.CreateGitBranch(ctx, "feature/e2e", true); err != nil {
-		t.Fatalf("CreateGitBranch: %v", err)
+	if _, err := rpcA.Git.GitBranchAction(ctx, appport.GitBranchActionRequest{WorkspaceID: 1, Op: "create", Name: "feature/e2e", SwitchTo: true}); err != nil {
+		t.Fatalf("GitBranchAction create: %v", err)
 	}
-	if err := appA.SetGitTab(ctx, "branches"); err != nil {
-		t.Fatalf("SetGitTab(branches): %v", err)
+	stBranch, err := rpcA.Git.GitStatus(ctx, appport.GitTargetRequest{WorkspaceID: 1})
+	if err != nil || stBranch.Branch != "feature/e2e" {
+		t.Fatalf("expected current branch feature/e2e, got %+v err=%v", stBranch, err)
 	}
-	stBranch, brA, _, _ := appA.GitState()
-	if stBranch.Branch != "feature/e2e" || len(brA.Branches) < 2 {
-		t.Fatalf("expected current branch feature/e2e, got status=%+v branches=%+v", stBranch, brA.Branches)
+	brA, err := rpcA.Git.GitBranches(ctx, appport.GitTargetRequest{WorkspaceID: 1})
+	if err != nil || len(brA.Branches) < 2 {
+		t.Fatalf("expected >= 2 branches, got %+v err=%v", brA, err)
 	}
 	if _, err := rpcA.Git.GitBranchAction(ctx, appport.GitBranchActionRequest{WorkspaceID: 1, Op: "switch", Name: "main"}); err != nil {
 		t.Fatalf("switch back to main: %v", err)
 	}
 
 	// Worktree create -> list -> remove (and reject removing main worktree).
-	wtWS, err := appA.CreateWorktreeWorkspace(ctx, "wt-alpha")
+	wtWS, err := rpcA.Git.CreateWorktree(ctx, appport.WorktreeCreateRequest{Name: "wt-alpha"})
 	if err != nil || !wtWS.IsWorktree || wtWS.ID == 0 {
-		t.Fatalf("CreateWorktreeWorkspace: %+v err=%v", wtWS, err)
+		t.Fatalf("CreateWorktree: %+v err=%v", wtWS, err)
 	}
-	if err := appA.SetGitTab(ctx, "worktrees"); err != nil {
-		t.Fatalf("SetGitTab(worktrees): %v", err)
+	wtList, err := rpcA.Git.ListWorktrees(ctx, appport.GitTargetRequest{WorkspaceID: 1})
+	if err != nil || len(wtList.Worktrees) < 2 {
+		t.Fatalf("expected >= 2 worktrees after create, got %+v err=%v", wtList, err)
 	}
-	_, _, _, wtList := appA.GitState()
-	if len(wtList.Worktrees) < 2 {
-		t.Fatalf("expected >= 2 worktrees after create, got %+v", wtList.Worktrees)
-	}
-	// Refusing to remove main repo worktree.
 	if _, err := rpcA.Git.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{Target: repoDir}); !appport.IsCode(err, appport.CodeInvalidArgument) {
 		t.Fatalf("expected CodeInvalidArgument removing main worktree, got %v", err)
 	}
-	// Removing isolated worktree cleanly closes workspace and removes worktree directory.
 	if _, err := rpcA.Git.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{Target: wtWS.Ref, Force: true}); err != nil {
 		t.Fatalf("RemoveWorktree(%s): %v", wtWS.Ref, err)
 	}
-	_ = appA.SelectWorkspace(ctx, 1)
 
 	// =========================================================================
-	// C. SETTINGS & MODELS DOMAIN: Redaction, Update, Persist, Reload, clientapp
+	// C. SETTINGS & MODELS DOMAIN: Redaction, Update, Persist, Reload
 	// =========================================================================
-	appA.SetView(clientapp.ViewSettings)
-	if err := appA.RefreshConfig(ctx); err != nil {
-		t.Fatalf("appA.RefreshConfig: %v", err)
+	cfgSnap, err := rpcA.Config.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("rpcA GetConfig: %v", err)
 	}
-	cfgSnap := appA.ConfigSnapshot()
 	rawSnap, _ := json.Marshal(cfgSnap)
 	if strings.Contains(string(rawSnap), "sk-super-secret-value-never-leak") {
 		t.Fatal("ConfigSnapshot leaked secret API key value!")
@@ -395,12 +328,11 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 		t.Fatalf("expected openai HasAPIKey=true in redacted summary, got %+v", cfgSnap.Providers)
 	}
 
-	// Update settings + persist via clientapp over RPC, verify clientapp switches theme and disk persists.
 	newUser := "bob"
 	lightMode := "light"
 	newProv := "anthropic"
 	newMod := "claude-sonnet"
-	updated, err := appA.UpdateSetting(ctx, appport.ConfigUpdateRequest{
+	updated, err := rpcA.Config.UpdateConfig(ctx, appport.ConfigUpdateRequest{
 		UserName:        &newUser,
 		ThemeMode:       &lightMode,
 		DefaultProvider: &newProv,
@@ -408,33 +340,24 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 		Persist:         true,
 	})
 	if err != nil {
-		t.Fatalf("UpdateSetting: %v", err)
+		t.Fatalf("UpdateConfig: %v", err)
 	}
 	if updated.UserName != "bob" || updated.ThemeMode != "light" || updated.DefaultProvider != "anthropic" || updated.DefaultModel != "claude-sonnet" {
 		t.Fatalf("unexpected updated config snapshot: %+v", updated)
 	}
-	if !appA.Theme().IsLight {
-		t.Fatal("expected clientapp to switch to LightTheme when ThemeMode updated to light")
-	}
-	// Reload from disk and verify persisted values survived reload!
-	reloaded, err := appA.ReloadServerConfig(ctx)
+	reloaded, err := rpcA.Config.ReloadConfig(ctx)
 	if err != nil {
-		t.Fatalf("ReloadServerConfig: %v", err)
+		t.Fatalf("ReloadConfig: %v", err)
 	}
 	if reloaded.UserName != "bob" || reloaded.DefaultProvider != "anthropic" || reloaded.DefaultModel != "claude-sonnet" {
 		t.Fatalf("persisted config did not survive reload: %+v", reloaded)
 	}
-	// Invalid scrollback must return CodeInvalidArgument on both local and remote.
 	badScroll := 10
 	if _, err := local.Config.UpdateConfig(ctx, appport.ConfigUpdateRequest{TerminalScrollback: &badScroll}); !appport.IsCode(err, appport.CodeInvalidArgument) {
 		t.Fatalf("local invalid scrollback err = %v, want CodeInvalidArgument", err)
 	}
 	if _, err := rpcA.Config.UpdateConfig(ctx, appport.ConfigUpdateRequest{TerminalScrollback: &badScroll}); !appport.IsCode(err, appport.CodeInvalidArgument) {
 		t.Fatalf("remote invalid scrollback err = %v, want CodeInvalidArgument", err)
-	}
-	appA.Draw()
-	if out := dumpSimScreen(scrA); !strings.Contains(out, "Settings & Models") || !strings.Contains(out, "bob") || !strings.Contains(out, "anthropic/claude-sonnet") {
-		t.Fatalf("expected rendered Settings screen to show settings & models, got:\n%s", out)
 	}
 
 	// =========================================================================
@@ -447,20 +370,14 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 	if err != nil || createdGrp.ID == "" {
 		t.Fatalf("CreateGroup: %+v err=%v", createdGrp, err)
 	}
-	appA.SetView(clientapp.ViewGroups)
-	if err := appA.RefreshGroups(ctx); err != nil {
-		t.Fatalf("appA.RefreshGroups: %v", err)
-	}
-	cands, err := appA.RefreshGroupCandidates(ctx)
+	cands, err := rpcA.GroupMembers.ListGroupCandidates(ctx, createdGrp.ID)
 	if err != nil {
-		t.Fatalf("RefreshGroupCandidates: %v", err)
+		t.Fatalf("ListGroupCandidates: %v", err)
 	}
-	// Local vs RPC candidates parity.
 	locCands, err := local.GroupMembers.ListGroupCandidates(ctx, createdGrp.ID)
 	if err != nil || len(locCands) != len(cands) {
 		t.Fatalf("ListGroupCandidates parity mismatch: local=%d remote=%d err=%v", len(locCands), len(cands), err)
 	}
-	// Attach the workspace's active native agent pane as a group member.
 	wsSnap, _ := rpcA.Queries.ListWorkspaces(ctx)
 	var agentPaneUID string
 	for _, p := range wsSnap.Panes {
@@ -472,35 +389,34 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 	if agentPaneUID == "" {
 		t.Fatalf("expected an agent pane in workspace snapshot: %+v", wsSnap.Panes)
 	}
-	addedMem, err := appA.AddMemberToSelectedGroup(ctx, appport.GroupAddMemberRequest{
+	addedMem, err := rpcA.GroupMembers.AddGroupMember(ctx, appport.GroupAddMemberRequest{
+		Group: createdGrp.ID,
 		Pane:  agentPaneUID,
 		Alias: "architect",
 		Role:  "lead",
 	})
 	if err != nil || addedMem.Alias != "architect" {
-		t.Fatalf("AddMemberToSelectedGroup: %+v err=%v", addedMem, err)
+		t.Fatalf("AddGroupMember: %+v err=%v", addedMem, err)
 	}
-	if err := appA.UpdateSelectedGroupTopic(ctx, "Headless RPC Parity"); err != nil {
-		t.Fatalf("UpdateSelectedGroupTopic: %v", err)
+	if _, err := rpcA.GroupMembers.UpdateGroupTopic(ctx, createdGrp.ID, "Headless RPC Parity"); err != nil {
+		t.Fatalf("UpdateGroupTopic: %v", err)
 	}
-	if err := appA.PostSelectedGroupMessage(ctx, "hello from clientapp"); err != nil {
-		t.Fatalf("PostSelectedGroupMessage: %v", err)
+	if _, err := rpcA.Groups.PostGroupMessage(ctx, appport.GroupPostRequest{
+		Group: createdGrp.ID,
+		Body:  "hello from rpc workbench",
+	}); err != nil {
+		t.Fatalf("PostGroupMessage: %v", err)
 	}
-	detail := appA.GroupDetail()
-	if detail.Group.Topic != "Headless RPC Parity" || len(detail.Members) != 1 || len(detail.Messages) == 0 {
-		t.Fatalf("unexpected group detail: %+v", detail)
-	}
-	appA.Draw()
-	if out := dumpSimScreen(scrA); !strings.Contains(out, "#fe-be-council") || !strings.Contains(out, "@architect") || !strings.Contains(out, "hello from clientapp") {
-		t.Fatalf("expected rendered Groups screen to show group, member, and message, got:\n%s", out)
+	detail, err := rpcA.Groups.GetGroup(ctx, createdGrp.ID, 50)
+	if err != nil || detail.Group.Topic != "Headless RPC Parity" || len(detail.Members) != 1 || len(detail.Messages) == 0 {
+		t.Fatalf("unexpected group detail: %+v err=%v", detail, err)
 	}
 
-	// Remove member, archive & unarchive, and delete group over RPC.
-	if err := appA.RemoveSelectedGroupMember(ctx, false); err != nil {
-		t.Fatalf("RemoveSelectedGroupMember: %v", err)
+	if _, err := rpcA.GroupMembers.RemoveGroupMember(ctx, appport.GroupRemoveMemberRequest{Group: createdGrp.ID, Alias: "architect"}); err != nil {
+		t.Fatalf("RemoveGroupMember: %v", err)
 	}
-	if err := appA.ToggleArchiveSelectedGroup(ctx); err != nil {
-		t.Fatalf("ToggleArchiveSelectedGroup (archive): %v", err)
+	if gArch, err := rpcA.GroupMembers.ArchiveGroup(ctx, createdGrp.ID, true); err != nil || !gArch.Archived {
+		t.Fatalf("ArchiveGroup(true): %+v err=%v", gArch, err)
 	}
 	if gUnarch, err := rpcA.GroupMembers.ArchiveGroup(ctx, createdGrp.ID, false); err != nil || gUnarch.Archived {
 		t.Fatalf("ArchiveGroup(false): %+v err=%v", gUnarch, err)

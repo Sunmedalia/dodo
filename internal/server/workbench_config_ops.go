@@ -28,8 +28,12 @@ func isSensitiveHeaderName(name string) bool {
 	if low == "authorization" || low == "proxy-authorization" || low == "cookie" || low == "set-cookie" {
 		return true
 	}
-	return strings.Contains(low, "api-key") || strings.Contains(low, "apikey") ||
-		strings.Contains(low, "token") || strings.Contains(low, "secret") || strings.Contains(low, "auth")
+	return low == "key" || strings.HasSuffix(low, "_key") || strings.HasSuffix(low, "-key") ||
+		strings.Contains(low, "api-key") || strings.Contains(low, "apikey") ||
+		strings.Contains(low, "api_key") || strings.Contains(low, "password") ||
+		strings.Contains(low, "passwd") || strings.Contains(low, "credential") ||
+		strings.Contains(low, "private") || strings.Contains(low, "token") ||
+		strings.Contains(low, "secret") || strings.Contains(low, "auth")
 }
 
 func isPlaceholderHeaderValue(v string) bool {
@@ -199,6 +203,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		ProjectConfigPath:          cfg.ProjectFilePath,
 		ConfigWatchError:           s.k.ConfigWatchError(),
 		UserName:                   cfg.EffectiveUserName(),
+		UserNameConfigured:         cfg.HasConfiguredUserName(),
 		DefaultAgent:               cfg.DefaultAgent,
 		DefaultProvider:            cfg.NativeAgent.DefaultProvider,
 		DefaultModel:               cfg.NativeAgent.DefaultModel,
@@ -440,6 +445,16 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		}
 		next.TerminalScrollback = lines
 	}
+	if req.SessionRestore != nil {
+		sr := strings.ToLower(strings.TrimSpace(*req.SessionRestore))
+		if sr == "" {
+			sr = "prompt"
+		}
+		if sr != "prompt" && sr != "auto" && sr != "off" {
+			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "sessionRestore must be prompt, auto, or off")
+		}
+		next.SessionRestore = sr
+	}
 	if req.ReviewDefaultViewMode != nil {
 		vm := strings.ToLower(strings.TrimSpace(*req.ReviewDefaultViewMode))
 		if vm != "" && vm != "unified" && vm != "split" {
@@ -497,9 +512,10 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		} else {
 			filtered := make([]string, 0, len(folders))
 			for _, f := range folders {
-				if filepath.Clean(f) != cleanRoot {
-					filtered = append(filtered, f)
+				if filepath.Clean(f) == cleanRoot || config.IsLocalFolderTrusted([]string{f}, cleanRoot) {
+					continue
 				}
+				filtered = append(filtered, f)
 			}
 			folders = filtered
 		}
@@ -629,6 +645,13 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 	}
 	if req.TerminalScrollback != nil {
 		if err := config.SaveTerminalScrollback(cfgPath, next.TerminalScrollback); err != nil {
+			return err
+		}
+	}
+	if req.SessionRestore != nil {
+		if err := config.PatchSettings(cfgPath, []config.JSONCPatch{
+			{Path: []string{"sessionRestore"}, Value: next.SessionRestore},
+		}); err != nil {
 			return err
 		}
 	}

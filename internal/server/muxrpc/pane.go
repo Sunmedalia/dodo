@@ -44,11 +44,12 @@ type ZoomResult struct {
 
 // ResizeRequest resizes either a split divider or terminal PTY dimensions.
 type ResizeRequest struct {
-	Target string
-	Dir    string
-	Step   float64
-	Cols   int
-	Rows   int
+	Target   string
+	ClientID string
+	Dir      string
+	Step     float64
+	Cols     int
+	Rows     int
 }
 
 // LayoutPresetRequest applies a named layout preset to a workspace tab.
@@ -248,11 +249,12 @@ func (h *PaneHandler) Resize(req daemon.MuxResizeRequest) (daemon.MuxOKResponse,
 		return daemon.MuxOKResponse{}, InvalidControl("pane service unavailable")
 	}
 	res, err := h.backend.ResizePaneDomain(ResizeRequest{
-		Target: req.Target,
-		Dir:    req.Dir,
-		Step:   req.Step,
-		Cols:   req.Cols,
-		Rows:   req.Rows,
+		Target:   req.Target,
+		ClientID: req.ClientID,
+		Dir:      req.Dir,
+		Step:     req.Step,
+		Cols:     req.Cols,
+		Rows:     req.Rows,
 	})
 	if err != nil {
 		return daemon.MuxOKResponse{}, MapDomainError(err)

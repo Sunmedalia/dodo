@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"dodo/internal/appport"
@@ -26,7 +27,11 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return m.handleCopyModeKey(ev, ctx)
 	}
 
+	m.hasNotify = false
 	if m.exited {
+		if ev.Key() == tcell.KeyCtrlD || (ev.Modifiers() == tcell.ModCtrl && ev.Key() == tcell.KeyRune && strings.EqualFold(ev.Str(), "d")) {
+			return m.dismissExitedTerminal(ctx)
+		}
 		if ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 {
 			if ev.Key() == tcell.KeyEnter {
 				return m.restartTerminalTabCmd()
@@ -304,6 +309,11 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			case clickJumpBottom:
 				m.scrollOffset = 0
 				return nil
+			case clickHidePane:
+				if ctx.HostAction != nil {
+					ctx.HostAction(pane.HostAction{Kind: "hide_pane", Target: m.paneUID})
+				}
+				return nil
 			}
 		}
 	}
@@ -372,20 +382,52 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return m.maybeFetchScrollbackCmd()
 	}
 
-	// Local drag-to-select + copy on release.
+	// Local drag-to-select + non-DEC double/triple-click selection + copy on release.
 	if m.mode == modeHint {
 		return nil
 	}
 	absRow := m.topAbsRow(body.H) + ty
 	if btns&tcell.ButtonPrimary != 0 {
+		m.hasNotify = false
 		if !m.dragActive && primaryPressed && inBody {
+			now := time.Now()
+			if now.Sub(m.lastClickAt) <= 400*time.Millisecond && m.lastClickX == tx && m.lastClickY == ty {
+				m.clickCount++
+				if m.clickCount > 3 {
+					m.clickCount = 1
+				}
+			} else {
+				m.clickCount = 1
+			}
+			m.lastClickAt = now
+			m.lastClickX = tx
+			m.lastClickY = ty
 			m.dragActive = true
-			m.dragMoved = false
-			m.dragAnchorRow = absRow
-			m.dragAnchorCol = tx
-			m.dragCurRow = absRow
-			m.dragCurCol = tx
-		} else if m.dragActive {
+			switch m.clickCount {
+			case 2:
+				lo, hi := m.selectWordAt(absRow, tx, body.W)
+				m.dragMode = selChar
+				m.dragMoved = true
+				m.dragAnchorRow = absRow
+				m.dragAnchorCol = lo
+				m.dragCurRow = absRow
+				m.dragCurCol = hi
+			case 3:
+				m.dragMode = selLine
+				m.dragMoved = true
+				m.dragAnchorRow = absRow
+				m.dragAnchorCol = 0
+				m.dragCurRow = absRow
+				m.dragCurCol = max(0, body.W-1)
+			default:
+				m.dragMode = selChar
+				m.dragMoved = false
+				m.dragAnchorRow = absRow
+				m.dragAnchorCol = tx
+				m.dragCurRow = absRow
+				m.dragCurCol = tx
+			}
+		} else if m.dragActive && m.clickCount <= 1 {
 			if absRow != m.dragCurRow || tx != m.dragCurCol {
 				m.dragMoved = true
 			}
@@ -399,8 +441,13 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.dragActive = false
 		moved := m.dragMoved
 		m.dragMoved = false
+		sel := m.dragMode
+		if sel == selNone {
+			sel = selChar
+		}
+		m.dragMode = selNone
 		if moved {
-			selected := m.buf.extractSelection(selChar, m.dragAnchorRow, m.dragAnchorCol, m.dragCurRow, m.dragCurCol, body.W)
+			selected := m.buf.extractSelection(sel, m.dragAnchorRow, m.dragAnchorCol, m.dragCurRow, m.dragCurCol, body.W)
 			if selected != "" && ctx.CopyText != nil {
 				ctx.CopyText(selected)
 			}

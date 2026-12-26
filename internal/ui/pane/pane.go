@@ -29,6 +29,23 @@ type StatusIndicatorProvider interface {
 	StatusIndicator() StatusIndicator
 }
 
+// WorkspaceChoice describes a lightweight workspace entry surfaced in pane-local
+// launchers such as Agent Welcome recent workspaces.
+type WorkspaceChoice struct {
+	ID    int
+	Ref   string
+	Title string
+}
+
+// HostAction requests a workbench shell action from inside a pane (launching a
+// new tab or hooked external CLI, creating/switching workspaces, opening modals).
+type HostAction struct {
+	Kind        string // "new_tab" | "launch_cli" | "new_workspace" | "switch_workspace" | "open_palette" | "open_worktrees" | "open_settings" | "open_group"
+	Target      string // pane kind, external CLI agent ID, or settings section
+	Title       string // optional display title
+	WorkspaceID int    // optional numeric workspace ID
+}
+
 // Context carries immutable frame-scoped pane metadata and host callbacks
 // passed into every Update/View call on a pane.Model.
 type Context struct {
@@ -67,6 +84,9 @@ type Context struct {
 	// FocusPane optionally asks the workbench shell to focus another pane by
 	// UID or ref (e.g. from Inbox sender jump or Group member jump).
 	FocusPane func(target string)
+	// HasPane optionally reports whether a target pane UID, ref, or p<id>
+	// currently exists in the workbench snapshot.
+	HasPane func(target string) bool
 	// ApplyTheme optionally asks the workbench shell to apply a named theme
 	// live across the workbench (e.g. from Settings or Agent /theme <name>).
 	ApplyTheme func(name string)
@@ -82,6 +102,10 @@ type Context struct {
 	// OpenInbox asks the workbench shell to open Inbox (or quick-send when
 	// body is non-empty, e.g. from Agent /inbox [@target] <msg>).
 	OpenInbox func(to, body string)
+	// RecentWorkspaces lists MRU workspaces for lightweight pane launchers.
+	RecentWorkspaces []WorkspaceChoice
+	// HostAction asks the workbench shell to perform a shell-level action.
+	HostAction func(HostAction)
 }
 
 // InsertTextMsg asks a pane (such as an Agent composer) to insert text into

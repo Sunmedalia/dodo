@@ -499,46 +499,23 @@ dodo --agent-run "fix the failing test" \
 
 dodo 支持真正的前后端物理分离架构：纯无头后端负责工作区、PTY、Git/Diff、编排与持久化，独立的 RPC TUI 前端负责渲染与本地交互状态；同时内置原生 Agent 可独立作为 CLI 或 Go SDK 使用。
 
-### `clientMode` 配置、优先级与迁移路径
+### TUI v2 启动与迁移
 
-交互式启动（`dodo [dir]`、`dodo --remote ...` 与 `dodo mux attach`）支持两种客户端模式：
-
-- **`legacy`（默认）**：沿用原有的守护进程内置 TUI 附着模式，保证现有工作流零破坏升级。
-- **`structured`**：启用前后端解耦模式——客户端以 `internal/tui/clientapp` 运行，首次启动自动拉起纯无头后端 `dodo --daemon-serve --daemon-no-tui`（不实例化任何 legacy `tui.App` 代码），通过结构化 `appport` RPC 与可恢复事件流通信。
-
-生效优先级从高到低依次为：
-
-1. CLI 参数：`--client-mode=structured` / `--client-mode=legacy`（`dodo mux attach` 亦支持 `--structured` 简写）
-2. 环境变量：`DODO_CLIENT_MODE=structured` / `legacy`
-3. 配置文件：`config.json(c)` 或项目 `.dodo/config.json(c)` 中的 `"clientMode": "structured"` / `"legacy"`
-4. 默认值：`legacy`
-
-推荐迁移路径：
+`dodo [dir]`、`dodo --remote` 和 `dodo mux attach` 均使用 TUI v2。首次在本地启动时，dodo 会自动启动无头守护进程。使用 `--no-daemon` 或 `--standalone` 可在前台单进程运行。
 
 ```sh
-# 1. 先单次试用结构化模式（自动启动 --daemon-no-tui 无头后端）
-dodo --client-mode=structured .
-
-# 2. 或在当前 Shell 会话中默认启用
-export DODO_CLIENT_MODE=structured
-dodo .
-
-# 3. 确认习惯后写入全局配置 config.json(c)
-# { "clientMode": "structured" }
-
-# 4. 如需临时切回单进程前台模式（structured 不支持 --no-daemon）
-dodo --no-daemon --client-mode=legacy .
+dodo .                  # 启动或连接当前项目
+dodo mux attach         # 连接已有守护进程
+dodo --no-daemon .      # 退出时结束前台进程
 ```
 
-### 结构化模式的生命周期：连接徽标、断线重连与 Detach vs Quit
+升级时请删除脚本中的 `--ui=v1` 和环境变量 `DODO_UI=v1`，这些取值现在会报错。`--ui=v2` 优先于 `DODO_UI`。旧版 `--client-mode`、`DODO_CLIENT_MODE` 和 `clientMode` 仍接受 `legacy` 或 `structured`，两种取值都使用 TUI v2。
 
-连接到 `--daemon-no-tui` 或 `dodo-server` 无头后端时，结构化前端提供清晰的运行状态与生命周期语义：
+### 断线重连与退出
 
-- **模式与连接状态徽标**：顶栏与底栏实时展示当前模式与连接状态，例如 `[structured/headless] ● connected`、`[structured/ssh] ● connected`、`◐ reconnecting #N` 与 `○ disconnected`。
-- **优雅断线重连与错误提示**：守护进程重启或连接抖动时，前端自动按指数退避重连，在横幅与状态栏展示单行精炼错误原因、重试计数与下次重试倒计时，恢复后完整重同步快照并严格保留本地未发送草稿、焦点与滚动偏移；随时可按 `Ctrl+R`（或在命令面板执行 **Connection: Reconnect / Resync Now**）手动立即重连。
-- **Detach 与 Quit（停止后端）明确分离**：
-  - **Detach（保持无头后端继续运行）**：按 `Ctrl+Q`、`Alt+Q` 或在命令面板执行 **Session: Detach Client (Keep Daemon Running)**，仅断开当前前端并在 stderr 打印重连命令；后端中的 Agent 与 Terminal 继续运行。
-  - **Shutdown Daemon & Quit（显式停止后端）**：在命令面板（`Ctrl+P`）执行 **Session: Shutdown Daemon & Quit...** 并输入 `yes`（若存在活跃 Agent/Terminal 会安全拒绝并保持附着提示）或 `force`（保存会话快照并强制停止后端）。
+- **重连**。连接中断后，客户端会自动重试。出现重连横幅时，按 `Ctrl+R` 可立即重试。若写操作时连接中断，请先检查实际结果再决定是否重新执行。
+- **断开连接**。依次按 `Ctrl+B`、`d`，后台的 Agent 和终端会继续运行。
+- **停止守护进程**。依次按 `Ctrl+B`、`Shift+Q` 打开退出菜单。选择 `s` 安全停止空闲守护进程，选择 `f` 会强制终止仍在运行的终端和 Agent。
 
 ### 独立二进制与 `sdk/agent`
 
@@ -571,7 +548,7 @@ dodo-tui --socket /tmp/my-dodo.sock --client-id dev-1
 
 | 字段 | 说明 |
 |---|---|
-| `clientMode` | 交互式客户端架构模式：`legacy`（默认，向后兼容附着式 TUI）或 `structured`（前后端分离：`clientapp` RPC 前端 + 无头 `--daemon-no-tui` 后端）。优先级：`--client-mode` > `DODO_CLIENT_MODE` > 配置 `clientMode` > `legacy` |
+| `clientMode` | 兼容旧配置，接受 `legacy` 和 `structured`。两者均使用 TUI v2。 |
 | `theme.name` | 选择 Dodo Dark（`dodo`）、Dodo Mint（`dodo-mint`）、Dodo Iris（`dodo-iris`）、Dodo Frost（`dodo-frost`）、Tokyo Night（`tokyo-night`）、Catppuccin Mocha（`catppuccin-mocha`）、GitHub Light（`github-light`）或自定义主题。Auto（`auto`）跟随终端明暗，默认配对 Dodo Dark 和 GitHub Light。Terminal Default（`terminal-default`）沿用终端配色。旧主题仍可通过配置名使用，当前选用的旧主题会出现在对应的选择列表中。切换主题时保留已设置的 `theme.dark` 和 `theme.light`。 |
 | `mouseCapture` | 是否捕获鼠标（默认 `true`）。关闭后可以用终端原生的方式选择文字，但点击和拖动不再生效 |
 | `activityIcons` | `auto`（默认，按终端能力选择）/ `nerd` / `unicode` / `ascii`；终端字体缺少符号时用 `ascii` |

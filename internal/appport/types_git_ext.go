@@ -88,15 +88,54 @@ type GitPRSummary struct {
 	ChangedFiles   int    `json:"changedFiles,omitempty"`
 }
 
-// GitPRDetail contains full pull request metadata, body, and optional diff.
+// GitPRCheck summarizes one CI check or status context on a pull request.
+type GitPRCheck struct {
+	Name       string `json:"name"`
+	Status     string `json:"status,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	State      string `json:"state,omitempty"` // "pass" | "fail" | "skip" | "pending"
+}
+
+// GitPRReview summarizes one pull request review.
+type GitPRReview struct {
+	Author      string `json:"author,omitempty"`
+	State       string `json:"state,omitempty"`
+	Body        string `json:"body,omitempty"`
+	SubmittedAt string `json:"submittedAt,omitempty"`
+}
+
+// GitPRComment summarizes one issue comment in a pull request conversation.
+type GitPRComment struct {
+	Author    string `json:"author,omitempty"`
+	Body      string `json:"body,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+// GitPRFile summarizes one changed file in a pull request.
+type GitPRFile struct {
+	Path      string `json:"path"`
+	Additions int    `json:"additions,omitempty"`
+	Deletions int    `json:"deletions,omitempty"`
+}
+
+// GitPRDetail contains full pull request metadata, checks, reviews, comments, and optional diff.
 type GitPRDetail struct {
 	GitPRSummary
-	URL       string   `json:"url,omitempty"`
-	Mergeable string   `json:"mergeable,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	Diff      string   `json:"diff,omitempty"`
-	Labels    []string `json:"labels,omitempty"`
-	Comments  int      `json:"comments,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	Mergeable   string         `json:"mergeable,omitempty"`
+	Body        string         `json:"body,omitempty"`
+	Diff        string         `json:"diff,omitempty"`
+	CreatedAt   string         `json:"createdAt,omitempty"`
+	MergedAt    string         `json:"mergedAt,omitempty"`
+	ClosedAt    string         `json:"closedAt,omitempty"`
+	Labels      []string       `json:"labels,omitempty"`
+	Assignees   []string       `json:"assignees,omitempty"`
+	Checks      []GitPRCheck   `json:"checks,omitempty"`
+	Reviews     []GitPRReview  `json:"reviews,omitempty"`
+	CommentList []GitPRComment `json:"commentList,omitempty"`
+	Files       []GitPRFile    `json:"files,omitempty"`
+	Comments    int            `json:"comments,omitempty"`
 }
 
 // GitPRListRequest queries pull requests for a workspace repository.
@@ -150,12 +189,24 @@ type GitIssueSummary struct {
 	Comments  int      `json:"comments,omitempty"`
 }
 
+// GitIssueComment summarizes one comment in a GitHub issue thread.
+type GitIssueComment struct {
+	Author    string `json:"author,omitempty"`
+	Body      string `json:"body,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
 // GitIssueDetail contains full issue metadata and markdown body.
 type GitIssueDetail struct {
 	GitIssueSummary
-	URL       string   `json:"url,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	Assignees []string `json:"assignees,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Body        string            `json:"body,omitempty"`
+	StateReason string            `json:"stateReason,omitempty"`
+	Milestone   string            `json:"milestone,omitempty"`
+	CreatedAt   string            `json:"createdAt,omitempty"`
+	Assignees   []string          `json:"assignees,omitempty"`
+	CommentList []GitIssueComment `json:"commentList,omitempty"`
 }
 
 // GitIssueListRequest queries repository issues.

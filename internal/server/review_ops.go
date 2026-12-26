@@ -20,11 +20,20 @@ func (d *ControlDispatcher) OpenReviewSnapshot(workspaceID int) (muxrpc.ReviewSn
 	if rev == nil {
 		return muxrpc.ReviewSnapshotHandle{WorkspaceID: wsID}, nil
 	}
-	stateGen, files := rev.SnapshotFiles()
+	stateGen, files, issues, reloading := rev.SnapshotState()
+	outIssues := make([]appport.ReviewIssue, 0, len(issues))
+	for _, iss := range issues {
+		outIssues = append(outIssues, appport.ReviewIssue{
+			Path:   iss.Path,
+			Reason: iss.Reason,
+		})
+	}
 	return muxrpc.ReviewSnapshotHandle{
 		WorkspaceID: wsID,
 		HasReview:   true,
 		StateGen:    stateGen,
+		Reloading:   reloading,
+		Issues:      outIssues,
 		FileCount:   len(files),
 		FileAt: func(index int) appport.ReviewFileSummary {
 			return reviewctrl.BuildFileSummary(files[index])
@@ -41,6 +50,8 @@ func (d *ControlDispatcher) ListReviewSnapshot(workspaceID int) (appport.ReviewS
 	out := appport.ReviewSnapshot{
 		WorkspaceID: handle.WorkspaceID,
 		StateGen:    handle.StateGen,
+		Reloading:   handle.Reloading,
+		Issues:      append([]appport.ReviewIssue(nil), handle.Issues...),
 	}
 	if !handle.HasReview || handle.FileCount == 0 {
 		return out, nil

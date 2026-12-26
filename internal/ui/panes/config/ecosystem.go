@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
@@ -169,7 +170,7 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 			if h.Disabled {
 				st = "disabled"
 			}
-			desc := h.Command
+			desc := textutil.FormatShellCommand(h.Command, h.Args)
 			if h.MatchTool != "" {
 				desc = "[" + h.MatchTool + "] " + desc
 			}
@@ -185,6 +186,7 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 			})
 		}
 	}
+	rows = append(rows, m.bulkHookRows()...)
 
 	// PATH & Tools
 	if len(eco.ExtraPaths) == 0 {
@@ -314,7 +316,7 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 				fm.Open("Edit Lifecycle Hook", "Save", []kit.FormField{
 					{ID: "event", Label: "Event", Kind: kit.FieldSelect, Options: []string{"PreToolUse", "PostToolUse", "PostEdit", "Stop"}, Value: h.Event},
 					{ID: "match", Label: "Match Tool (optional)", Kind: kit.FieldText, Value: h.MatchTool},
-					{ID: "command", Label: "Command", Kind: kit.FieldText, Required: true, Value: h.Command},
+					{ID: "command", Label: "Command", Kind: kit.FieldText, Required: true, Value: textutil.FormatShellCommand(h.Command, h.Args)},
 					{ID: "timeout", Label: "Timeout Seconds", Kind: kit.FieldText, Value: strconv.Itoa(h.TimeoutSec)},
 				}, nil)
 				m.ecoEditIdx = idx
@@ -329,29 +331,8 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 		if !ok {
 			return nil, false
 		}
-		switch {
-		case strings.HasPrefix(row.id, "eco:ext_hook:"):
-			scope := m.hookScope
-			if scope == "" {
-				scope = "user"
-			}
-			return m.mutateEcosystemCmd("external hook", appport.EcosystemMutationRequest{
-				Op:        "uninstall_ext_hook",
-				Key:       strings.TrimPrefix(row.id, "eco:ext_hook:"),
-				Secondary: scope,
-			}), true
-		case strings.HasPrefix(row.id, "eco:hook:") && row.id != "eco:hooks:empty":
-			idx := 0
-			_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
-			return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{Op: "delete_hook", Index: idx}), true
-		case strings.HasPrefix(row.id, "eco:path:") && row.id != "eco:path:empty":
-			return m.mutateEcosystemCmd("extra PATH", appport.EcosystemMutationRequest{Op: "remove_path", Value: strings.TrimPrefix(row.id, "eco:path:")}), true
-		case strings.HasPrefix(row.id, "eco:tool:") && row.id != "eco:tool:empty":
-			return m.mutateEcosystemCmd("tool override", appport.EcosystemMutationRequest{Op: "delete_tool", Key: strings.TrimPrefix(row.id, "eco:tool:")}), true
-		case strings.HasPrefix(row.id, "eco:trusted:"):
-			return m.mutateEcosystemCmd("trusted folder", appport.EcosystemMutationRequest{Op: "remove_trusted_folder", Value: strings.TrimPrefix(row.id, "eco:trusted:")}), true
-		case strings.HasPrefix(row.id, "eco:kb:") && row.id != "eco:kb:empty":
-			return m.mutateEcosystemCmd("keybinding", appport.EcosystemMutationRequest{Op: "delete_keybinding", Key: strings.TrimPrefix(row.id, "eco:kb:")}), true
+		if m.confirmDeleteEcoRow(row) {
+			return nil, true
 		}
 	}
 	_ = ctx
@@ -361,6 +342,9 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, bool) {
 	if !strings.HasPrefix(row.id, "eco:") || m.advPort() == nil {
 		return nil, false
+	}
+	if cmd, handled := m.activateBulkHookRow(row, ctx); handled {
+		return cmd, true
 	}
 	switch {
 	case strings.HasPrefix(row.id, "eco:trusted:"):
@@ -446,19 +430,23 @@ func (m *Model) finishEcoForm(res kit.FormResult) (runtime.Cmd, bool) {
 	m.editForm = nil
 	switch kind {
 	case ecoFormHook:
+		cmdBin, args := textutil.SplitShellCommand(strings.TrimSpace(res.Values["command"]))
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{
 			Op:        "add_hook",
 			Key:       strings.TrimSpace(res.Values["event"]),
 			Secondary: strings.TrimSpace(res.Values["match"]),
-			Value:     strings.TrimSpace(res.Values["command"]),
+			Value:     cmdBin,
+			Args:      args,
 		}), true
 	case ecoFormHookEdit:
+		cmdBin, args := textutil.SplitShellCommand(strings.TrimSpace(res.Values["command"]))
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{
 			Op:        "update_hook",
 			Index:     m.ecoEditIdx,
 			Key:       strings.TrimSpace(res.Values["event"]),
 			Secondary: strings.TrimSpace(res.Values["match"]),
-			Value:     strings.TrimSpace(res.Values["command"]),
+			Value:     cmdBin,
+			Args:      args,
 			Tertiary:  strings.TrimSpace(res.Values["timeout"]),
 		}), true
 	case ecoFormPath:

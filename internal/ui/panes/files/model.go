@@ -148,6 +148,8 @@ func New(paneUID string, workspaceID int, files appport.FilesPort) *Model {
 
 	mdView := kit.NewMarkdownView(prefix+":md", nil)
 	mdView.ShowScrollbar = true
+	mdView.Opts.AllowFrontmatter = true
+	mdView.Opts.ShowCodeLineNums = true
 
 	return &Model{
 		paneUID:     paneUID,
@@ -610,13 +612,14 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 		m.mdView.SetContent("", "")
 	}
 
+	var searchActive string
 	if m.previewSearchQuery != "" {
-		m.codeView.SetSearch(m.previewSearchQuery)
+		searchActive = m.previewSearchQuery
 	} else if m.showingSearch && m.searchQuery != "" {
-		m.codeView.SetSearch(m.searchQuery)
-	} else {
-		m.codeView.SetSearch("")
+		searchActive = m.searchQuery
 	}
+	m.codeView.SetSearch(searchActive)
+	m.mdView.SetSearch(searchActive, thForPreview(ctx.Theme))
 
 	if msg.jumpLine > 0 {
 		targetIdx := max(0, msg.jumpLine-newStartLine)

@@ -13,6 +13,12 @@ import (
 // Options configures a remote RPC client talking to dodo-server / dodo daemon.
 type Options struct {
 	ClientID string
+	// Root and ConfigPath allow rediscovering a restarted local daemon socket
+	// for the same project root when dodo mux restart replaces the daemon ID.
+	Root       string
+	ConfigPath string
+	// ResolveEndpoint optionally overrides daemon socket rediscovery.
+	ResolveEndpoint func(ctx context.Context) (string, error)
 	// Control optionally overrides the underlying daemon.Control transport
 	// (used by CLI DI tests and custom transports).
 	Control func(ctx context.Context, sockPath, action string, req, resp any) error
@@ -25,10 +31,14 @@ type Options struct {
 // daemon control & event transport without importing internal/core,
 // internal/agent, internal/orchestration, SQLite, or internal/tui.
 type RPCClient struct {
-	endpoint    string
-	clientID    string
-	controlFn   func(ctx context.Context, sockPath, action string, req, resp any) error
-	subscribeFn func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
+	mu              sync.RWMutex
+	endpoint        string
+	clientID        string
+	root            string
+	configPath      string
+	resolveEndpoint func(ctx context.Context) (string, error)
+	controlFn       func(ctx context.Context, sockPath, action string, req, resp any) error
+	subscribeFn     func(ctx context.Context, sockPath string, req daemon.MuxSubscribeRequest, onReady func(), onEvent func(json.RawMessage) error) error
 }
 
 // NewRPCClient constructs a remote WorkbenchClient bound to endpoint (Unix
@@ -39,10 +49,13 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		id = "remote-client"
 	}
 	c := &RPCClient{
-		endpoint:    strings.TrimSpace(endpoint),
-		clientID:    id,
-		controlFn:   opts.Control,
-		subscribeFn: opts.Subscribe,
+		endpoint:        strings.TrimSpace(endpoint),
+		clientID:        id,
+		root:            strings.TrimSpace(opts.Root),
+		configPath:      strings.TrimSpace(opts.ConfigPath),
+		resolveEndpoint: opts.ResolveEndpoint,
+		controlFn:       opts.Control,
+		subscribeFn:     opts.Subscribe,
 	}
 	return appport.WorkbenchClient{
 		Queries:        c,
@@ -68,14 +81,98 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 	}
 }
 
+func (c *RPCClient) currentEndpoint() string {
+	c.mu.RLock()
+	ep := c.endpoint
+	c.mu.RUnlock()
+	return ep
+}
+
+// CurrentEndpoint returns the socket currently used by the workbench, including
+// a replacement selected after daemon restart. Other transports use fallback.
+func CurrentEndpoint(wb appport.WorkbenchClient, fallback string) string {
+	if c, ok := wb.Queries.(*RPCClient); ok && c != nil {
+		return c.currentEndpoint()
+	}
+	return fallback
+}
+
+// The initial target may be a subdirectory served by an ancestor daemon.
+// Pin its real root so a new, more specific daemon cannot take over on restart.
+func (c *RPCClient) rememberRoot(root string) {
+	if root == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.root != "" && c.root != root && daemon.IsPathWithin(root, c.root) {
+		c.root = root
+	}
+}
+
+func (c *RPCClient) rediscoverEndpoint(ctx context.Context, failed string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	cur, root := c.endpoint, c.root
+	c.mu.RUnlock()
+	if cur != failed {
+		return true
+	}
+	var next string
+	if c.resolveEndpoint != nil {
+		resolved, err := c.resolveEndpoint(ctx)
+		if err != nil {
+			return false
+		}
+		next = strings.TrimSpace(resolved)
+	} else if root != "" && !strings.HasPrefix(cur, "ssh://") {
+		dir, err := daemon.RuntimeDir(c.configPath)
+		if err != nil {
+			return false
+		}
+		list, err := daemon.ListInDir(dir)
+		if err != nil {
+			return false
+		}
+		match, ok := daemon.FindBestMatch(list, root)
+		if ok && match.SocketPath != "" && daemon.CanonicalPath(match.Root) == daemon.CanonicalPath(root) {
+			next = strings.TrimSpace(match.SocketPath)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.endpoint != failed {
+		return true
+	}
+	if next == "" || next == cur || c.root != root {
+		return false
+	}
+	c.endpoint = next
+	return true
+}
+
 func (c *RPCClient) control(ctx context.Context, action string, req, resp any) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if c.controlFn != nil {
-		return c.controlFn(ctx, c.endpoint, action, req, resp)
+	call := func(ep string) error {
+		if c.controlFn != nil {
+			return c.controlFn(ctx, ep, action, req, resp)
+		}
+		return daemon.Control(ctx, ep, action, req, resp)
 	}
-	return daemon.Control(ctx, c.endpoint, action, req, resp)
+	ep := c.currentEndpoint()
+	err := call(ep)
+	if err != nil && appport.IsCode(mapRPCErr(err), appport.CodeUnavailable) && c.rediscoverEndpoint(ctx, ep) {
+		// A lost response does not imply the daemon failed to apply the
+		// request. Only replay the read-only workspace refresh.
+		if action == daemon.ActionMuxList {
+			return call(c.currentEndpoint())
+		}
+	}
+	return err
 }
 
 func (c *RPCClient) subscribe(
@@ -87,10 +184,21 @@ func (c *RPCClient) subscribe(
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
+	ep := c.currentEndpoint()
+	var err error
 	if c.subscribeFn != nil {
-		return c.subscribeFn(ctx, c.endpoint, req, onReady, onEvent)
+		err = c.subscribeFn(ctx, ep, req, onReady, onEvent)
+	} else {
+		err = daemon.SubscribeWithReady(ctx, ep, req, onReady, onEvent)
 	}
-	return daemon.SubscribeWithReady(ctx, c.endpoint, req, onReady, onEvent)
+	if err != nil && appport.IsCode(mapRPCErr(err), appport.CodeUnavailable) && c.rediscoverEndpoint(ctx, ep) {
+		ep = c.currentEndpoint()
+		if c.subscribeFn != nil {
+			return c.subscribeFn(ctx, ep, req, onReady, onEvent)
+		}
+		return daemon.SubscribeWithReady(ctx, ep, req, onReady, onEvent)
+	}
+	return err
 }
 
 func mapRPCErr(err error) error {
@@ -345,6 +453,8 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 				InboxRecipient: ev.InboxRecipient,
 				InboxRef:       ev.InboxRef,
 				InboxID:        ev.InboxID,
+				GroupID:        ev.GroupID,
+				GroupAlias:     ev.GroupAlias,
 				ResyncRequired: ev.ResyncRequired,
 				ResyncReason:   ev.ResyncReason,
 			})

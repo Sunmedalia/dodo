@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	uirt "dodo/internal/ui/runtime"
@@ -45,6 +46,7 @@ const (
 	agentCfgFormMCP
 	agentCfgFormSkillDir
 	agentCfgFormWebProvider
+	agentCfgFormSafetyVal
 )
 
 type agentCfgRow struct {
@@ -62,23 +64,31 @@ type agentCfgRow struct {
 }
 
 type agentCfgState struct {
-	open        bool
-	tab         agentCfgTab
-	loading     bool
-	waitRelease bool
-	snap        appport.ConfigSnapshot
-	eco         appport.EcosystemSnapshot
-	hasSnap     bool
-	hasEco      bool
-	rows        []agentCfgRow
-	selected    int
-	scroll      int
-	modal       *kit.Modal
-	form        *kit.FormModal
-	formKind    agentCfgFormKind
-	formProv    string
-	formMod     string
-	remote      *remoteModelPickerState
+	open            bool
+	tab             agentCfgTab
+	loading         bool
+	waitRelease     bool
+	snap            appport.ConfigSnapshot
+	eco             appport.EcosystemSnapshot
+	hasSnap         bool
+	hasEco          bool
+	rows            []agentCfgRow
+	selected        int
+	scroll          int
+	modal           *kit.Modal
+	form            *kit.FormModal
+	formKind        agentCfgFormKind
+	formProv        string
+	formMod         string
+	remote          *remoteModelPickerState
+	confirm         *kit.ConfirmModal
+	confirmKind     string
+	confirmTab      agentCfgTab
+	confirmProvID   string
+	confirmModID    string
+	confirmRowID    string
+	pendingPostProv string
+	mcpLive         map[string]appport.MCPServerStatusInfo
 }
 
 type remoteModelPickerState struct {
@@ -88,6 +98,7 @@ type remoteModelPickerState struct {
 	selected   int
 	scroll     int
 	modal      *kit.Modal
+	filter     *inputbuf.TextInput
 }
 
 type agentCfgEcoLoadedMsg struct {
@@ -183,6 +194,9 @@ func (m *Model) reloadAgentCfgCmd(op string) uirt.Cmd {
 			return agentCfgEcoLoadedMsg{op: op, eco: eco, err: err}
 		})
 	}
+	if mcpCmd := m.fetchAgentCfgMCPStatusCmd(); mcpCmd != nil {
+		cmds = append(cmds, mcpCmd)
+	}
 	return uirt.Batch(cmds...)
 }
 
@@ -213,8 +227,21 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		}
 		return nil, true
 
+	case agentCfgMCPStatusMsg:
+		if ev.err == nil {
+			live := make(map[string]appport.MCPServerStatusInfo, len(ev.servers))
+			for _, srv := range ev.servers {
+				live[srv.Name] = srv
+			}
+			m.cfgOverlay.mcpLive = live
+			m.rebuildAgentCfgRows()
+		}
+		return nil, true
+
 	case agentCfgMutatedMsg:
 		m.cfgOverlay.loading = false
+		pendingPID := m.cfgOverlay.pendingPostProv
+		m.cfgOverlay.pendingPostProv = ""
 		if ev.err != nil {
 			m.setNotice("Agent config "+ev.op+" failed: "+ev.err.Error(), kit.ToneError, ctx)
 			return nil, true
@@ -225,6 +252,14 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		m.rebuildAgentCfgRows()
 		if ev.op != "" {
 			m.setNotice("Saved "+ev.op, kit.ToneSuccess, ctx)
+		}
+		if pendingPID != "" {
+			for _, p := range ev.snap.Providers {
+				if strings.EqualFold(p.ID, pendingPID) && p.ModelCount == 0 {
+					m.openPostProviderModelPrompt(p.ID)
+					break
+				}
+			}
 		}
 		if m.cfgOverlay.open {
 			return m.reloadAgentCfgCmd("load"), true
@@ -259,9 +294,9 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		rm.MaxHeight = 30
 		rm.FooterHints = []kit.KeyHint{
 			{Key: "Space", Label: "Toggle"},
-			{Key: "a", Label: "All"},
+			{Key: "Ctrl+A", Label: "All"},
 			{Key: "Enter", Label: "Add Selected"},
-			{Key: "Esc", Label: "Back"},
+			{Key: "Esc", Label: "Clear/Back"},
 		}
 		checked := make(map[string]bool)
 		for _, item := range ev.res.Models {
@@ -274,6 +309,7 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 			models:     ev.res.Models,
 			checked:    checked,
 			modal:      rm,
+			filter:     newRemoteModelFilterInput(),
 		}
 		m.setNotice(fmt.Sprintf("Fetched %d models from %s", len(ev.res.Models), ev.res.ProviderID), kit.ToneSuccess, ctx)
 		return nil, true
@@ -422,10 +458,25 @@ func (m *Model) rebuildAgentCfgRows() {
 					val += " (untrusted)"
 					tone = kit.ToneWarning
 				}
+				desc := fmt.Sprintf("%s · %s", nonEmpty(srv.Transport, "stdio"), nonEmpty(srv.Command, srv.URL))
+				if live, ok := m.cfgOverlay.mcpLive[srv.ID]; ok {
+					if live.Status != "" {
+						val += " · " + live.Status
+					}
+					if live.ToolCount > 0 {
+						val += fmt.Sprintf(" (%d tools)", live.ToolCount)
+					}
+					if strings.EqualFold(live.Status, "error") || live.Error != "" {
+						tone = kit.ToneError
+						if live.Error != "" {
+							desc = live.Error
+						}
+					}
+				}
 				rows = append(rows, agentCfgRow{
 					id:          "mcp:" + srv.ID,
 					label:       srv.ID,
-					description: fmt.Sprintf("%s · %s", nonEmpty(srv.Transport, "stdio"), nonEmpty(srv.Command, srv.URL)),
+					description: desc,
 					value:       val,
 					badge:       srv.Source,
 					tone:        tone,
@@ -497,6 +548,7 @@ func (m *Model) rebuildAgentCfgRows() {
 			agentCfgRow{id: "saf:tool_args", label: "Show Tool Args", description: "Display tool input arguments in cards", value: boolOnOff(e.ShowToolArgs), tone: boolTone(e.ShowToolArgs), boolVal: e.ShowToolArgs, editable: true},
 			agentCfgRow{id: "saf:tok_spd", label: "Show Token Speed", description: "Display live tokens/sec telemetry", value: boolOnOff(e.ShowTokenSpeed), tone: boolTone(e.ShowTokenSpeed), boolVal: e.ShowTokenSpeed, editable: true},
 		)
+		rows = append(rows, agentCfgSafetyExtraRows(e)...)
 	}
 
 	m.cfgOverlay.rows = rows
@@ -509,6 +561,9 @@ func (m *Model) rebuildAgentCfgRows() {
 }
 
 func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd {
+	if m.cfgOverlay.confirm != nil {
+		return m.handleAgentCfgConfirmResult(m.cfgOverlay.confirm.HandleKey(ev), ctx)
+	}
 	if m.cfgOverlay.form != nil {
 		res := m.cfgOverlay.form.HandleKey(ev)
 		return m.finishAgentCfgForm(res, ctx)
@@ -582,11 +637,15 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		}
 		return nil
 	}
+	if m.cfgOverlay.confirm != nil {
+		return m.handleAgentCfgConfirmResult(m.cfgOverlay.confirm.HandleMouse(ev, m.lastHits), ctx)
+	}
 	if m.cfgOverlay.form != nil {
 		return m.finishAgentCfgForm(m.cfgOverlay.form.HandleMouse(ev, m.lastHits), ctx)
 	}
 	if m.cfgOverlay.remote != nil {
 		rp := m.cfgOverlay.remote
+		filtered := m.filteredRemoteModels(rp)
 		if btns&tcell.WheelUp != 0 {
 			if rp.selected > 0 {
 				rp.selected--
@@ -594,7 +653,7 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 			return nil
 		}
 		if btns&tcell.WheelDown != 0 {
-			if rp.selected+1 < len(rp.models) {
+			if rp.selected+1 < len(filtered) {
 				rp.selected++
 			}
 			return nil
@@ -604,9 +663,9 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		}
 		x, y := ev.Position()
 		if target, ok := m.lastHits.Hit(x, y); ok {
-			if d, ok := target.Data.(remoteModelRowHit); ok && d.index >= 0 && d.index < len(rp.models) {
+			if d, ok := target.Data.(remoteModelRowHit); ok && d.index >= 0 && d.index < len(filtered) {
 				rp.selected = d.index
-				id := rp.models[d.index].ID
+				id := filtered[d.index].ID
 				rp.checked[id] = !rp.checked[id]
 				return nil
 			}

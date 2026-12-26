@@ -174,7 +174,7 @@ func TestWaveD1GitAdvancedSyncHunkStashHistoryPRsAndIssues(t *testing.T) {
 	ctx := context.Background()
 	th.DrainCmds(ctx)
 
-	// Switch to Changes tab (2): test fetch (f), pull (P), push (p), abort merge (A), hunk stage (h).
+	// Switch to Changes tab (2): test fetch (f), pull (P), push (p->y confirm), abort merge (A->y confirm), hunk stage (Tab->diff, S; h must not hijack).
 	th.SendKey(tcell.KeyRune, '2', tcell.ModNone)
 	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'f', tcell.ModNone)
@@ -182,8 +182,13 @@ func TestWaveD1GitAdvancedSyncHunkStashHistoryPRsAndIssues(t *testing.T) {
 	th.SendKey(tcell.KeyRune, 'P', tcell.ModNone)
 	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'p', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'A', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
+	th.DrainCmds(ctx)
+	th.SendKey(tcell.KeyTab, 0, tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'S', tcell.ModShift)
 	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'h', tcell.ModNone)
 	th.DrainCmds(ctx)
@@ -193,41 +198,42 @@ func TestWaveD1GitAdvancedSyncHunkStashHistoryPRsAndIssues(t *testing.T) {
 		t.Fatalf("unexpected syncReqs: %+v", gport.syncReqs)
 	}
 	if len(gport.hunkReqs) != 1 || gport.hunkReqs[0].Path != "app.go" {
-		t.Fatalf("expected GitStageHunk on app.go, got %+v", gport.hunkReqs)
+		t.Fatalf("expected single GitStageHunk via S in diff (h must not stage hunk), got %+v", gport.hunkReqs)
 	}
 	gport.mu.Unlock()
 
-	// Open Stash drawer ('t'), pop ('p'), close (Esc).
+	// Jump to Stashes sub-tab ('t'), pop ('p' -> 'y' confirm).
 	th.SendKey(tcell.KeyRune, 't', tcell.ModNone)
 	th.DrainCmds(ctx)
 	if !strings.Contains(th.ViewText(), "WIP: wave d") {
-		t.Fatalf("expected stash entry rendered in modal:\n%s", th.ViewText())
+		t.Fatalf("expected stash entry rendered in Stashes sub-tab:\n%s", th.ViewText())
 	}
 	th.SendKey(tcell.KeyRune, 'p', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	gport.mu.Lock()
 	if len(gport.stashReqs) != 1 || gport.stashReqs[0].Op != "pop" || gport.stashReqs[0].Ref != "stash@{0}" {
 		t.Fatalf("expected stash pop on stash@{0}, got %+v", gport.stashReqs)
 	}
 	gport.mu.Unlock()
 
-	// Switch to History tab (3): Enter inspects commit files and diffs each file.
+	// Switch back to Commits sub-tab ('{') -> auto-loads commit detail & files; Tab to Files -> j selects util.go.
 	th.SendKey(tcell.KeyRune, '3', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, '{', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, '{', tcell.ModNone)
 	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	th.DrainCmds(ctx)
 	if !strings.Contains(th.ViewText(), "inCommitApp") {
 		t.Fatalf("expected commit file diff for app.go:\n%s", th.ViewText())
 	}
+	th.SendKey(tcell.KeyTab, 0, tcell.ModNone)
 	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	th.DrainCmds(ctx)
 	if !strings.Contains(th.ViewText(), "inCommitUtil") {
 		t.Fatalf("expected commit file diff for util.go:\n%s", th.ViewText())
 	}
-	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// Switch to PRs tab (4): lists PRs, views detail, shows PR diff ('d'), merges via confirm ('m' -> 's').
+	// Switch to PRs tab (4): lists PRs, views detail, shows PR diff ('d'), merges via FormModal ('M' -> Ctrl+S).
 	th.SendKey(tcell.KeyRune, '4', tcell.ModNone)
 	th.DrainCmds(ctx)
 	if !strings.Contains(th.ViewText(), "Align TUI v2") {
@@ -238,17 +244,18 @@ func TestWaveD1GitAdvancedSyncHunkStashHistoryPRsAndIssues(t *testing.T) {
 	if !strings.Contains(th.ViewText(), "prDiff") {
 		t.Fatalf("expected PR diff rendered:\n%s", th.ViewText())
 	}
-	th.SendKey(tcell.KeyRune, 'm', tcell.ModNone)
-	th.SendKey(tcell.KeyRune, 's', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'M', tcell.ModShift)
+	th.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
 	th.DrainCmds(ctx)
 
-	// Switch to Issues tab (5): lists & views issue #99, closes via 'x'.
+	// Switch to Issues tab (5): lists & views issue #99, closes via confirm ('x' -> 'y').
 	th.SendKey(tcell.KeyRune, '5', tcell.ModNone)
 	th.DrainCmds(ctx)
 	if !strings.Contains(th.ViewText(), "Add stash drawer") {
 		t.Fatalf("expected Issue #99 rendered:\n%s", th.ViewText())
 	}
 	th.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 
 	gport.mu.Lock()

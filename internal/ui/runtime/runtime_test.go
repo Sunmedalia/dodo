@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	"dodo/internal/ui/render"
 	"github.com/gdamore/tcell/v3"
 )

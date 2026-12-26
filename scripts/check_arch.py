@@ -72,6 +72,7 @@ MECHANICAL_SPLIT_RE = re.compile(r"_part\d+\.go$")
 BANNED_GLOBAL = (
     "codeberg.org/tslocum/cview",
     "codeberg.org/tslocum/cbind",
+    "dodo/internal/tui",
 )
 
 LEAF_PACKAGES = {
@@ -100,21 +101,11 @@ BUSINESS_PREFIXES = (
     "dodo/internal/orchestration",
 )
 
-PURE_TUI_SUBPKGS = {
-    "dodo/internal/tui/tty",
-    "dodo/internal/tui/attach",
-    "dodo/internal/tui/clientapp",
-    "dodo/internal/tui/md",
-    "dodo/internal/tui/color",
-    "dodo/internal/tui/fuzzy",
-    "dodo/internal/tui/table",
-    "dodo/internal/tui/composer",
-}
-
-NO_TERMINAL_TUI_SUBPKGS = {
-    "dodo/internal/tui/tty",
-    "dodo/internal/tui/attach",
-    "dodo/internal/tui/clientapp",
+PURE_TERM_SUBPKGS = {
+    "dodo/internal/term/tty",
+    "dodo/internal/term/color",
+    "dodo/internal/term/md",
+    "dodo/internal/term/fuzzy",
 }
 
 PURE_STDLIB_PKGS = {
@@ -133,11 +124,11 @@ NATIVE_AGENT_PREFIXES = (
 
 INDEPENDENT_CLIENT_PKGS = {
     "dodo/internal/client",
-    "dodo/internal/tui/clientapp",
     "dodo/cmd/dodo-tui",
 }
 
 PURE_UI_FRAMEWORK_PKGS = {
+    "dodo/internal/ui/inputbuf",
     "dodo/internal/ui/theme",
     "dodo/internal/ui/render",
     "dodo/internal/ui/runtime",
@@ -164,8 +155,6 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "github.com/creack/pty",
         "github.com/charmbracelet/ultraviolet",
         "github.com/charmbracelet/x/vt",
-        "dodo/internal/tui/clientapp",
-        "dodo/internal/tui/attach",
     ),
     "dodo/internal/core": (
         "dodo/internal/daemon",
@@ -192,14 +181,6 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/ui",
         "dodo/internal/clipboard",
         "github.com/gdamore/tcell",
-    ),
-    "dodo/internal/tui/clientapp": (
-        "dodo/internal/core",
-        "dodo/internal/server",
-        "dodo/internal/agent",
-        "dodo/internal/daemon",
-        "dodo/internal/cli",
-        "dodo/internal/terminal",
     ),
     "dodo/internal/agentbackend": (
         "dodo/internal/core",
@@ -300,11 +281,6 @@ DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
     ),
     "dodo/internal/cli": (
         "dodo/internal/agent/harness",
-    ),
-    "dodo/internal/tui": (
-        "dodo/internal/agent/harness",
-        "dodo/internal/agent/llm",
-        "dodo/internal/agent/tools",
     ),
 }
 
@@ -668,13 +644,19 @@ def check_imports(root: pathlib.Path) -> list[str]:
                     if has_prefix(dep, forbid):
                         errors.append(f"dep: leaf package {path} must not transitively depend on {dep}")
 
-            if path in PURE_TUI_SUBPKGS:
-                if dep == "dodo/internal/tui" or has_prefix(dep, "dodo/internal/core") or has_prefix(dep, "dodo/internal/cli"):
-                    errors.append(f"dep: TUI subpackage {path} must not transitively depend on {dep}")
-
-            if path in NO_TERMINAL_TUI_SUBPKGS:
-                if has_prefix(dep, "dodo/internal/terminal"):
-                    errors.append(f"dep: TUI subpackage {path} must not transitively depend on {dep}")
+            if path in PURE_TERM_SUBPKGS:
+                for forbid in (
+                    "dodo/internal/tui",
+                    "dodo/internal/ui",
+                    "dodo/internal/core",
+                    "dodo/internal/cli",
+                    "dodo/internal/server",
+                    "dodo/internal/daemon",
+                    "dodo/internal/terminal",
+                    "dodo/internal/appport",
+                ):
+                    if has_prefix(dep, forbid):
+                        errors.append(f"dep: pure term subpackage {path} must not transitively depend on {dep}")
 
             if has_prefix(path, "dodo/internal/ui"):
                 if dep == "dodo/internal/core" or dep == "dodo/internal/tui":

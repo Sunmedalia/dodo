@@ -26,7 +26,7 @@ func (m *WorkbenchModel) sidebarModeDropdownLabel(agLabel string) string {
 	case sidebarModeAgents:
 		return agLabel + " " + chev
 	case sidebarModeGroups:
-		return "Groups " + chev
+		return m.sidebarGroupsTabLabel() + " " + chev
 	default:
 		return "Spaces " + chev
 	}
@@ -41,10 +41,14 @@ func (m *WorkbenchModel) openSidebarModeDropdown(anchorX, anchorY int) {
 	} else if done > 0 {
 		agDet = fmt.Sprintf("✓ %d", done)
 	}
+	grpDet := ""
+	if paused := m.sidebarGroupsPausedCount(); paused > 0 {
+		grpDet = fmt.Sprintf("%s %d paused", m.asciiGlyph("⚠", "!"), paused)
+	}
 	items := []kit.MenuItem{
 		{ID: "sidebar:mode:spaces", Label: "Spaces", Checked: m.sidebarMode == sidebarModeSpaces},
 		{ID: "sidebar:mode:agents", Label: "Agents", Detail: agDet, Checked: m.sidebarMode == sidebarModeAgents},
-		{ID: "sidebar:mode:groups", Label: "Groups", Checked: m.sidebarMode == sidebarModeGroups},
+		{ID: "sidebar:mode:groups", Label: "Groups", Detail: grpDet, Checked: m.sidebarMode == sidebarModeGroups},
 	}
 	m.contextMenu.Open("View", anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
@@ -111,6 +115,9 @@ func (m *WorkbenchModel) handleSidebarButtonClick(id string, index int) (runtime
 func (m *WorkbenchModel) scrollSidebar(delta int) {
 	rows := m.buildSidebarRows()
 	listH := max(1, m.sidebarListRect.H)
+	if m.sidebarMode == sidebarModeGroups && listH >= 2 {
+		listH = max(1, listH/2)
+	}
 	maxScroll := max(0, len(rows)-listH)
 	m.sidebarScroll = max(0, min(maxScroll, m.sidebarScroll+delta))
 }
@@ -153,6 +160,9 @@ func (m *WorkbenchModel) handleSidebarClick(target render.HitTarget) runtime.Cmd
 func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 	rows := m.buildSidebarRows()
 	name := kit.NormalizeKey(ev)
+	if cmd, handled := m.handleGroupSidebarKey(name, rows); handled {
+		return cmd
+	}
 	switch name {
 	case "escape":
 		m.sidebarFocused = false
@@ -283,8 +293,7 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 				wsRef = ws.Ref
 			}
 		}
-		m.openNewTabPickerFor(wsRef)
-		return nil
+		return m.openNewTabPickerFor(wsRef)
 	case "x", "delete":
 		m.sidebarFocused = false
 		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
@@ -320,6 +329,8 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
 			row := rows[m.sidebarIdx]
 			switch row.Kind {
+			case sidebarRowGroup:
+				return m.openGroupPaneWithID(row.GroupID)
 			case sidebarRowPane:
 				m.openPromptRenamePane(row.PaneUID, strings.TrimSuffix(row.Label, " (hidden)"))
 				return nil
@@ -355,7 +366,12 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 				}
 			}
 		}
-		m.openPrompt(promptRenameWorkspace)
+		if m.sidebarMode == sidebarModeGroups {
+			return m.loadSidebarGroupsCmd()
+		}
+		if m.sidebarMode == sidebarModeSpaces {
+			m.openPrompt(promptRenameWorkspace)
+		}
 		return nil
 	}
 	return nil
@@ -363,6 +379,9 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 
 func (m *WorkbenchModel) keepSidebarSelectionVisible() {
 	listH := max(1, m.sidebarListRect.H)
+	if m.sidebarMode == sidebarModeGroups && listH >= 2 {
+		listH = max(1, listH/2)
+	}
 	if m.sidebarIdx < m.sidebarScroll {
 		m.sidebarScroll = m.sidebarIdx
 	} else if m.sidebarIdx >= m.sidebarScroll+listH {

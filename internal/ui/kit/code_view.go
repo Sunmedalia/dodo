@@ -8,7 +8,7 @@ import (
 
 	"dodo/internal/core/layout"
 	"dodo/internal/syntax"
-	"dodo/internal/tui/color"
+	"dodo/internal/term/color"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -110,8 +110,11 @@ type CodeView struct {
 	matches     []SearchMatch
 	activeMatch int
 
-	contentRev uint64
-	wrapCache  codeWrapCache
+	contentRev    uint64
+	wrapCache     codeWrapCache
+	maxLineW      int
+	lastCodeW     int
+	lastMouseBtns tcell.ButtonMask
 
 	lastRect  layout.Rect
 	lastViewH int
@@ -181,6 +184,13 @@ func (cv *CodeView) SetContent(path, source string) {
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	expanded := strings.ReplaceAll(norm, "\t", strings.Repeat(" ", tabW))
 	cv.lines = strings.Split(expanded, "\n")
+	maxW := 0
+	for _, l := range cv.lines {
+		if w := render.MeasureWidth(l); w > maxW {
+			maxW = w
+		}
+	}
+	cv.maxLineW = maxW
 	cv.lineSpans = syntax.HighlightLines(path, expanded)
 	cv.clampCursor()
 	cv.clampScroll(cv.effectiveViewH())
@@ -351,7 +361,7 @@ func (cv *CodeView) clampScroll(viewH int) {
 	if cv.ScrollY < 0 {
 		cv.ScrollY = 0
 	}
-	if cv.ScrollX < 0 {
+	if cv.WrapLines || cv.ScrollX < 0 {
 		cv.ScrollX = 0
 	}
 	if viewH > 0 {
@@ -379,19 +389,6 @@ func (cv *CodeView) ScrollBy(dy int) bool {
 	cv.ScrollY += dy
 	cv.clampScroll(cv.effectiveViewH())
 	return cv.ScrollY != prev
-}
-
-// ScrollHorizontal shifts horizontal scroll by dx columns.
-func (cv *CodeView) ScrollHorizontal(dx int) bool {
-	if cv == nil || dx == 0 {
-		return false
-	}
-	prev := cv.ScrollX
-	cv.ScrollX += dx
-	if cv.ScrollX < 0 {
-		cv.ScrollX = 0
-	}
-	return cv.ScrollX != prev
 }
 
 // ScrollToLine ensures 0-based line index is visible in the viewport.
@@ -498,6 +495,8 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	}
 	codeX := contentRect.X + gutterW
 	codeW := contentRect.W - gutterW
+	cv.lastCodeW = codeW
+	cv.ClampScrollX()
 	numSt := th.MutedStyle()
 	cursorNumSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0).Bold(true)
 	sepSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0)
@@ -555,6 +554,7 @@ func (cv *CodeView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 				return SyntaxStyle(th, tok, lineBG)
 			},
 		)
+		cv.addLineHit(hm, contentRect, sy, lineIdx)
 	}
 }
 
@@ -660,70 +660,4 @@ func drawSyntaxClippedLine(
 		c.DrawText(x+visCol, y, gw, str, st)
 		col += gw
 	}
-}
-
-// HandleKey processes vertical/horizontal scrolling and search navigation keys.
-func (cv *CodeView) HandleKey(ev *tcell.EventKey) bool {
-	if cv == nil || ev == nil {
-		return false
-	}
-	switch NormalizeKey(ev) {
-	case "up", "k":
-		return cv.ScrollBy(-1)
-	case "down", "j":
-		return cv.ScrollBy(1)
-	case "left", "h":
-		return cv.ScrollHorizontal(-4)
-	case "right", "l":
-		return cv.ScrollHorizontal(4)
-	case "pageup":
-		return cv.PageUp()
-	case "pagedown":
-		return cv.PageDown()
-	case "home", "g":
-		cv.Top()
-		return true
-	case "end", "G", "shift+g":
-		cv.Bottom()
-		return true
-	case "n":
-		return cv.NextMatch()
-	case "N", "shift+n":
-		return cv.PrevMatch()
-	}
-	return false
-}
-
-// HandleMouse processes wheel scrolling and scrollbar clicks.
-func (cv *CodeView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
-	if cv == nil || ev == nil {
-		return false
-	}
-	x, y := ev.Position()
-	btns := ev.Buttons()
-	step := cv.WheelStep
-	if step <= 0 {
-		step = 3
-	}
-	if btns&tcell.WheelUp != 0 && cv.lastRect.Contains(x, y) {
-		return cv.ScrollBy(-step)
-	}
-	if btns&tcell.WheelDown != 0 && cv.lastRect.Contains(x, y) {
-		return cv.ScrollBy(step)
-	}
-	if btns&tcell.ButtonPrimary != 0 && hm != nil {
-		target, ok := hm.Hit(x, y)
-		if ok && target.Kind == render.HitScrollTrack && target.ID == cv.ID && target.Rect.H > 0 {
-			maxY := max(0, cv.visualRowCount()-cv.effectiveViewH())
-			if maxY == 0 || target.Rect.H == 1 {
-				cv.ScrollY = 0
-			} else {
-				relY := y - target.Rect.Y
-				cv.ScrollY = (relY*maxY + (target.Rect.H-1)/2) / (target.Rect.H - 1)
-			}
-			cv.clampScroll(cv.effectiveViewH())
-			return true
-		}
-	}
-	return false
 }

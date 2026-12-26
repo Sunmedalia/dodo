@@ -50,6 +50,13 @@ var groupRPCHandlers = map[string]groupRPCHandler{
 	"group.clear":           (*Service).groupRPCClear,
 	"group.compact":         (*Service).groupRPCCompact,
 	"group.export":          (*Service).groupRPCExport,
+	"group.retry":           (*Service).groupRPCRetry,
+	"group.dispatches":      (*Service).groupRPCDispatches,
+	"group.live_state":      (*Service).groupRPCLiveState,
+	"group.recent_rounds":   (*Service).groupRPCRecentRounds,
+	"group.start_task":      (*Service).groupRPCStartTask,
+	"group.member_models":   (*Service).groupRPCMemberModels,
+	"group.bind_pane":       (*Service).groupRPCBindPane,
 }
 
 func invalidControl(msg string) error {
@@ -181,7 +188,8 @@ func (s *Service) authorizeGroupRPC(store *group.Store, op string, req group.Req
 		"group.delete", "group.topic", "group.policy", "group.candidates",
 		"group.add_member", "group.remove_member", "group.reopen_member", "group.wake", "group.hide",
 		"group.summarize", "group.critique", "group.council", "group.goal", "group.continue",
-		"group.decision", "group.stop", "group.clear", "group.export":
+		"group.decision", "group.stop", "group.clear", "group.compact", "group.export",
+		"group.retry", "group.start_task", "group.member_models", "group.bind_pane":
 		_, operator, err := s.groupCaller(store, req)
 		if err != nil {
 			return mapGroupErr(err)
@@ -193,7 +201,40 @@ func (s *Service) authorizeGroupRPC(store *group.Store, op string, req group.Req
 			return invalidControl("only the operator may " + strings.TrimPrefix(op, "group."))
 		}
 
-	case "group.show", "group.history", "group.round", "group.decisions", "group.round_summaries", "group.search":
+	case "group.dispatches", "group.live_state":
+		memberships, callerUID, operator, err := s.GroupCallerInfo(store, req)
+		if err != nil {
+			return mapGroupErr(err)
+		}
+		if !operator {
+			if len(memberships) == 0 || strings.TrimSpace(req.Group) == "" {
+				return invalidControl(group.ErrUnauthorized.Error())
+			}
+			g, err := store.GetGroup(req.Group)
+			if err != nil {
+				return mapGroupErr(err)
+			}
+			joined := false
+			for _, mem := range memberships {
+				if mem.GroupID == g.ID {
+					if mem.SkipHistory {
+						return invalidControl("group history is disabled for this member")
+					}
+					joined = true
+					break
+				}
+			}
+			if !joined {
+				return invalidControl(group.ErrUnauthorized.Error())
+			}
+			if blind, berr := store.HasBlindActiveDispatchForPane(g.ID, callerUID); berr != nil {
+				return mapGroupErr(berr)
+			} else if blind {
+				return invalidControl("group read tools are disabled during blind independent review or anonymous critique; rely on the provided context envelope")
+			}
+		}
+
+	case "group.show", "group.history", "group.round", "group.decisions", "group.round_summaries", "group.search", "group.recent_rounds":
 		memberships, callerUID, operator, err := s.GroupCallerInfo(store, req)
 		if err != nil {
 			return mapGroupErr(err)

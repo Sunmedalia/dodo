@@ -10,7 +10,7 @@ import (
 
 func newTerminalStreamSub(
 	port appport.TerminalStreamPort,
-	paneUID string,
+	paneUID, clientID string,
 	width, height, maxFPS int,
 	policy ReconnectPolicy,
 ) runtime.SubFunc {
@@ -22,10 +22,11 @@ func newTerminalStreamSub(
 				return
 			}
 			ch, unsub, err := port.StreamTerminal(ctx, appport.TerminalStreamRequest{
-				Target: paneUID,
-				Width:  width,
-				Height: height,
-				MaxFPS: maxFPS,
+				Target:   paneUID,
+				ClientID: clientID,
+				Width:    width,
+				Height:   height,
+				MaxFPS:   maxFPS,
 			})
 			if err != nil {
 				if unsub != nil {

@@ -89,7 +89,13 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 // agents hosted inside a terminal pane (Claude Code, Codex, Gemini CLI, Pi).
 // Plain shells return an empty indicator to preserve calm chrome at rest.
 func (m *Model) StatusIndicator() pane.StatusIndicator {
-	if m == nil || strings.TrimSpace(m.externalAgent) == "" {
+	if m == nil {
+		return pane.StatusIndicator{}
+	}
+	if strings.TrimSpace(m.externalAgent) == "" {
+		if m.hasNotify && len(m.tabs) <= 1 {
+			return pane.StatusIndicator{Glyph: "●", Label: "notify", Tone: "warning"}
+		}
 		return pane.StatusIndicator{}
 	}
 	if m.pendingPerms > 0 {
@@ -104,7 +110,11 @@ func (m *Model) StatusIndicator() pane.StatusIndicator {
 	case "waiting", "permission", "approval":
 		return pane.StatusIndicator{Glyph: "●", Label: "waiting", Tone: "warning"}
 	case "busy", "working", "thinking", "streaming", "running":
-		return pane.StatusIndicator{Glyph: "●", Label: st, Tone: "info"}
+		lbl := st
+		if strings.TrimSpace(m.externalTool) != "" {
+			lbl = strings.TrimSpace(m.externalTool)
+		}
+		return pane.StatusIndicator{Glyph: "●", Label: lbl, Tone: "info"}
 	case "error", "failed":
 		return pane.StatusIndicator{Glyph: "●", Label: "error", Tone: "error"}
 	default:
@@ -429,6 +439,7 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 
 	canvas.SetIMEAnchor(cx, cy)
 	canvas.SetCursorShape(m.modes.CursorShape)
+	canvas.SetCursorBlink(m.modes.CursorBlink)
 
 	switch m.modes.CursorShape {
 	case 1: // Underline cursor
@@ -440,8 +451,29 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 		} else {
 			st = st.Foreground(th.Accent).Bold(true).Underline(tcell.UnderlineStyleSolid)
 		}
-	default: // 0: Block cursor
-		st = theme.BlockCursorStyle(st, th)
+	default: // 0: Block cursor (honoring OSC 12 CursorColor with luminance guard)
+		appliedOSC12 := false
+		if m.modes.CursorColor != 0 && !th.NoColor {
+			refBG := baseBG
+			if !refBG.IsRGB() && th.ReferenceBG.IsRGB() {
+				refBG = th.ReferenceBG
+			}
+			curCol := theme.DecodeTermColorWithTheme(m.modes.CursorColor, baseFG, th)
+			if curCol.IsRGB() && refBG.IsRGB() && theme.ColorLuminanceDiff(curCol, refBG) >= 40 {
+				fgCol := baseBG
+				if !fgCol.IsRGB() {
+					fgCol = th.EffectiveBG()
+				}
+				if theme.ColorLuminanceDiff(curCol, fgCol) < 40 {
+					fgCol = baseFG
+				}
+				st = st.Foreground(fgCol).Background(curCol)
+				appliedOSC12 = true
+			}
+		}
+		if !appliedOSC12 {
+			st = theme.BlockCursorStyle(st, th)
+		}
 	}
 
 	if len(comb) == 0 {
@@ -524,7 +556,7 @@ func (m *Model) renderOverlayBar(canvas *render.Canvas, rect layout.Rect, ctx pa
 
 	case modeHint:
 		x += kit.DrawBadge(canvas, x, rect.Y, endX-x, "HINTS", kit.ToneWarning, th) + 1
-		info := fmt.Sprintf("[%s] press tag to open/copy · Esc cancel", strings.ToUpper(m.hintInput))
+		info := fmt.Sprintf("[%s] press tag to open · Shift+tag send/copy · Esc cancel", strings.ToUpper(m.hintInput))
 		if x < endX {
 			canvas.DrawTextEllipsis(x, rect.Y, endX-x, info, barSt.Foreground(th.TextSecondary))
 		}
@@ -564,19 +596,45 @@ func (m *Model) renderExitedBanner(canvas *render.Canvas, hits *render.HitMap, b
 
 	btnLabel := "[Enter / r] Restart"
 	btnW := kit.MeasureButton(btnLabel)
+	hideLabel := "Hide"
+	hideW := kit.MeasureButton(hideLabel)
 
 	statusTone := kit.ToneWarning
-	if m.exitCode == 0 {
+	statusText := fmt.Sprintf("Process exited (code %d)", m.exitCode)
+	if m.exitErr != "" {
+		statusTone = kit.ToneError
+		statusText = "Terminal error: " + m.exitErr
+	} else if m.exitCode == 0 {
 		statusTone = kit.ToneNeutral
 	}
-	statusText := fmt.Sprintf("Process exited (code %d)", m.exitCode)
 
 	if body.W >= btnW+4 {
 		btnX := body.X + body.W - btnW - 1
 		if btnX < body.X {
 			btnX = body.X
 		}
-		availStatus := btnX - (body.X + 1) - 1
+		availRight := btnX
+		if ctx.HostAction != nil && btnX-hideW-2 > body.X+12 {
+			hideX := btnX - hideW - 1
+			hideRect := layout.Rect{X: hideX, Y: bannerY, W: hideW, H: 1}
+			hHovered := ctx.HasHover && hideRect.Contains(ctx.HoverX, ctx.HoverY)
+			drawnH := kit.DrawButton(canvas, hits, hideX, bannerY, btnX-hideX, kit.ButtonSpec{
+				ID:      fmt.Sprintf("%s:hide", m.paneUID),
+				Label:   hideLabel,
+				Tone:    kit.ToneNeutral,
+				Hovered: hHovered,
+				ZIndex:  3,
+			}, th)
+			if drawnH > 0 {
+				m.clickTargets = append(m.clickTargets, clickTarget{
+					rect:  layout.Rect{X: hideX, Y: bannerY, W: drawnH, H: 1},
+					kind:  clickHidePane,
+					index: -1,
+				})
+				availRight = hideX
+			}
+		}
+		availStatus := availRight - (body.X + 1) - 1
 		if availStatus > 0 {
 			kit.DrawStatusChip(canvas, body.X+1, bannerY, availStatus, "●", statusText, statusTone, th)
 		}

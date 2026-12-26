@@ -413,9 +413,21 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.SetOutput(env.Stderr)
 	bindCommonMuxFlags(fs, &g)
 	var force bool
+	var uiFlag string
 	fs.BoolVar(&force, "force", false, "force stop active daemon after saving session snapshot (bypasses unsaved-buffer check)")
+	fs.StringVar(&uiFlag, "ui", "", "interactive UI version: v2 (default; env fallback DODO_UI)")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err
+	}
+	uiSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ui" {
+			uiSet = true
+		}
+	})
+	uiVersion, uiErr := ResolveUIVersion(uiFlag, uiSet, env.getenv)
+	if uiErr != nil {
+		return 2, uiErr
 	}
 	if !daemon.Supported() {
 		return 1, daemon.ErrUnsupported
@@ -484,7 +496,11 @@ func muxCmdRestart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if root != "" {
 		startGlobals.Dir = root
 	}
-	return muxCmdStart(startGlobals, []string{"--restore-session"}, env)
+	startArgs := []string{"--restore-session"}
+	if uiSet {
+		startArgs = append(startArgs, "--ui="+uiVersion)
+	}
+	return muxCmdStart(startGlobals, startArgs, env)
 }
 
 func muxCmdPopup(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {

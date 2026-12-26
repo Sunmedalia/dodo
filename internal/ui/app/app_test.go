@@ -446,6 +446,20 @@ func (fakeTerminalPort) SendTerminalKeys(context.Context, appport.TerminalSendRe
 
 type fakeDiagnosticsPort struct{ appport.DiagnosticsPort }
 type fakeRestorePort struct{ appport.SessionRestorePort }
+
+func (fakeRestorePort) RestoreReport(context.Context) (appport.RestoreStatus, error) {
+	return appport.RestoreStatus{}, nil
+}
+func (fakeRestorePort) RestoreSession(context.Context) (appport.RestoreStatus, error) {
+	return appport.RestoreStatus{}, nil
+}
+func (fakeRestorePort) RetryFailedRestore(context.Context) (appport.RestoreStatus, error) {
+	return appport.RestoreStatus{}, nil
+}
+func (fakeRestorePort) DisposeSession(context.Context, string) (appport.SessionDisposeResult, error) {
+	return appport.SessionDisposeResult{}, nil
+}
+
 type fakeInboxPort struct{ appport.InboxPort }
 
 func (fakeInboxPort) ListInbox(context.Context, appport.InboxListRequest) (appport.InboxListResult, error) {
@@ -536,6 +550,7 @@ type recordingPane struct {
 	uid        string
 	acceptsRaw bool
 	keys       []string
+	pastes     []string
 	actions    []string
 	mice       int
 	copyOnKey  string
@@ -566,6 +581,8 @@ func (p *recordingPane) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 				ctx.OpenFile("main.go", 42)
 			}
 		}
+	case runtime.PasteMsg:
+		p.pastes = append(p.pastes, m.Text)
 	case pane.FocusActionMsg:
 		p.actions = append(p.actions, m.Action)
 	case runtime.MouseMsg:

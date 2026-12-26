@@ -35,15 +35,7 @@ func (m *WorkbenchModel) initOverlays() {
 
 	m.newTabPicker = kit.NewFuzzyPicker("workbench:newtab", "New Tab")
 	m.newTabPicker.Placeholder = "Choose initial pane kind…"
-	m.newTabPicker.SetItems([]kit.PickerItem{
-		{ID: "terminal", Title: "Terminal Tab", Category: "TERM", CategoryTone: kit.ToneSuccess, Detail: "Interactive shell pane", Keywords: "shell sh"},
-		{ID: "agent", Title: "Agent Tab", Category: "AGENT", CategoryTone: kit.ToneAccent, Detail: "AI coding agent pane", Keywords: "ai chat"},
-		{ID: "files", Title: "Files Tab", Category: "FILES", CategoryTone: kit.ToneInfo, Detail: "Workspace file browser & preview", Keywords: "code tree"},
-		{ID: "diff", Title: "Diff & Git Review Tab", Category: "DIFF", CategoryTone: kit.ToneWarning, Detail: "Pending reviews, Git changes & history", Keywords: "review git"},
-		{ID: "inbox", Title: "Inbox Tab", Category: "INBOX", CategoryTone: kit.ToneInfo, Detail: "Shared multi-agent inbox & notifications", Keywords: "messages handoff"},
-		{ID: "group", Title: "Group Chat Tab", Category: "GROUP", CategoryTone: kit.ToneAccent, Detail: "Multi-agent @mention group room", Keywords: "room discuss"},
-		{ID: "config", Title: "Settings Tab", Category: "CFG", CategoryTone: kit.ToneNeutral, Detail: "Workbench settings & configuration", Keywords: "config preferences theme hooks keybindings"},
-	})
+	m.rebuildNewTabPickerItems()
 
 	m.helpModal = kit.NewModal("workbench:help", "Keybindings (^B Prefix)")
 	m.helpModal.WidthPct = 82
@@ -152,18 +144,21 @@ func (m *WorkbenchModel) populateWorkspacePicker() {
 	m.wsPicker.SetItems(items)
 }
 
-func (m *WorkbenchModel) openNewTabPicker() {
-	m.openNewTabPickerFor("")
+func (m *WorkbenchModel) openNewTabPicker() runtime.Cmd {
+	return m.openNewTabPickerFor("")
 }
 
-func (m *WorkbenchModel) openNewTabPickerFor(wsRef string) {
+func (m *WorkbenchModel) openNewTabPickerFor(wsRef string) runtime.Cmd {
+	m.rebuildNewTabPickerItems()
 	m.newTabPicker.Reset()
 	m.newTabTargetWSRef = wsRef
+	m.ops.launchTools.menuKind = ""
 	m.prefixArmed = false
 	m.overlay = overlayNewTab
 	if m.primaryDown {
 		m.ignoreBackdropUntilRelease = true
 	}
+	return m.refreshLaunchToolsCmd()
 }
 
 func (m *WorkbenchModel) openPrompt(kind promptActionKind) {
@@ -206,6 +201,9 @@ func (m *WorkbenchModel) openPromptFor(kind promptActionKind, wsRef, tabRef, ini
 	case promptNewBranch:
 		m.promptModal.Title = "New Git Branch"
 		m.promptLabel = "Branch name:"
+	case promptUserName:
+		m.promptModal.Title = "Welcome to Dodo"
+		m.promptLabel = "Your name (empty or Esc for human):"
 	}
 	m.prefixArmed = false
 	m.overlay = overlayPrompt
@@ -227,6 +225,14 @@ func (m *WorkbenchModel) closeOverlay() {
 	if m.overlay == overlayThemePicker {
 		m.restoreThemePreview()
 	}
+	if m.ops.returnToOps && (m.overlay == overlayConfirm || m.overlay == overlayForm) {
+		m.overlay = overlayOps
+		m.ops.returnToOps = false
+		m.prefixArmed = false
+		m.ignoreBackdropUntilRelease = false
+		return
+	}
+	m.ops.returnToOps = false
 	m.overlay = overlayNone
 	m.promptKind = promptNone
 	m.promptTargetWSRef = ""
@@ -298,9 +304,15 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 			}
 			m.closeOverlay()
 			focus := true
+			ch := newTabChoice{Kind: act.Item.ID}
+			if parsed, ok := act.Item.Data.(newTabChoice); ok && parsed.Kind != "" {
+				ch = parsed
+			}
 			return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
 				Workspace: wsRef,
-				Kind:      act.Item.ID,
+				Kind:      ch.Kind,
+				Agent:     ch.Agent,
+				Title:     ch.Title,
 				Focus:     &focus,
 			})
 		}
@@ -328,6 +340,12 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 		name := kit.NormalizeKey(ev)
 		switch name {
 		case "escape":
+			if m.promptKind == promptUserName {
+				m.prefs.userNamePrompted = true
+				m.ops.userName = "human"
+				m.closeOverlay()
+				return m.persistUserNameCmd("human")
+			}
 			m.closeOverlay()
 			return nil
 		case "enter":
@@ -453,9 +471,15 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse, justPressed bo
 			}
 			m.closeOverlay()
 			focus := true
+			ch := newTabChoice{Kind: act.Item.ID}
+			if parsed, ok := act.Item.Data.(newTabChoice); ok && parsed.Kind != "" {
+				ch = parsed
+			}
 			return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
 				Workspace: wsRef,
-				Kind:      act.Item.ID,
+				Kind:      ch.Kind,
+				Agent:     ch.Agent,
+				Title:     ch.Title,
 				Focus:     &focus,
 			})
 		}
@@ -514,10 +538,14 @@ func (m *WorkbenchModel) submitPrompt() runtime.Cmd {
 	tabRef := m.promptTargetTabRef
 	paneUID := m.promptTargetPaneUID
 	m.closeOverlay()
-	if val == "" {
-		return nil
-	}
 	switch kind {
+	case promptUserName:
+		if val == "" {
+			val = "human"
+		}
+		m.prefs.userNamePrompted = true
+		m.ops.userName = val
+		return m.persistUserNameCmd(val)
 	case promptRenameTab:
 		if wsRef == "" {
 			wsRef = m.activeWorkspaceRef()
@@ -537,8 +565,14 @@ func (m *WorkbenchModel) submitPrompt() runtime.Cmd {
 		}
 		return store.RenamePaneCmd(m.opts.Client, paneUID, val)
 	case promptNewWorkspace:
+		if val == "" {
+			return nil
+		}
 		return store.NewWorkspaceCmd(m.opts.Client, val)
 	case promptNewBranch:
+		if val == "" {
+			return nil
+		}
 		return m.createGitBranchCmd(val)
 	}
 	return nil

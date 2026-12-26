@@ -76,3 +76,22 @@ func registerGitAdvancedHandlers(r *Router, b GitAdvancedBackend) {
 		return b.WorkbenchGitIssueAction(ctx, req)
 	})
 }
+
+// WorktreeSafetyBackend exposes worktree change snapshotting and tree fingerprinting.
+type WorktreeSafetyBackend interface {
+	WorkbenchSnapshotWorktreeChanges(ctx context.Context, req appport.GitTargetRequest) (appport.WorktreeSnapshotResult, error)
+	WorkbenchTreeFingerprint(ctx context.Context, target string) (string, error)
+}
+
+func registerWorktreeSafetyHandlers(r *Router, b WorktreeSafetyBackend) {
+	HandleTyped(r, daemon.ActionMuxWorktreeSnapshot, func(ctx context.Context, req daemon.MuxGitTargetRequest) (daemon.MuxWorktreeSnapshotResult, error) {
+		return b.WorkbenchSnapshotWorktreeChanges(ctx, appport.GitTargetRequest{Workspace: req.Workspace, WorkspaceID: req.WorkspaceID})
+	})
+	HandleTyped(r, daemon.ActionMuxTasksFingerprint, func(ctx context.Context, req daemon.MuxTasksFingerprintRequest) (daemon.MuxTasksFingerprintResponse, error) {
+		hash, err := b.WorkbenchTreeFingerprint(ctx, req.Target)
+		if err != nil {
+			return daemon.MuxTasksFingerprintResponse{}, err
+		}
+		return daemon.MuxTasksFingerprintResponse{TreeHash: hash}, nil
+	})
+}

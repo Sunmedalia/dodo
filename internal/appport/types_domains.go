@@ -164,48 +164,73 @@ type InboxPort interface {
 
 // GroupSummary describes one multi-agent group channel.
 type GroupSummary struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Topic       string    `json:"topic,omitempty"`
-	WorkspaceID int       `json:"workspaceId,omitempty"`
-	Archived    bool      `json:"archived,omitempty"`
-	MemberCount int       `json:"memberCount,omitempty"`
-	MsgCount    int       `json:"msgCount,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	Topic       string              `json:"topic,omitempty"`
+	WorkspaceID int                 `json:"workspaceId,omitempty"`
+	Policy      GroupPolicy         `json:"policy"`
+	LoopGuard   GroupLoopGuardState `json:"loopGuard"`
+	Archived    bool                `json:"archived,omitempty"`
+	MemberCount int                 `json:"memberCount,omitempty"`
+	MsgCount    int                 `json:"msgCount,omitempty"`
+	CreatedAt   time.Time           `json:"createdAt"`
+	UpdatedAt   time.Time           `json:"updatedAt"`
 }
 
 // GroupMemberSummary describes one member in a multi-agent group.
 type GroupMemberSummary struct {
-	ID          string `json:"id"`
-	GroupID     string `json:"groupId"`
-	Alias       string `json:"alias"`
-	AgentID     string `json:"agentId"`
-	DisplayName string `json:"displayName"`
-	Role        string `json:"role,omitempty"`
-	Source      string `json:"source,omitempty"`
-	PaneUID     string `json:"paneUid,omitempty"`
-	PaneRef     string `json:"paneRef,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Tool        string `json:"tool,omitempty"`
-	Admin       bool   `json:"admin,omitempty"`
+	ID               string    `json:"id"`
+	GroupID          string    `json:"groupId"`
+	Alias            string    `json:"alias"`
+	AgentID          string    `json:"agentId"`
+	DisplayName      string    `json:"displayName"`
+	Role             string    `json:"role,omitempty"`
+	Source           string    `json:"source,omitempty"`
+	PaneUID          string    `json:"paneUid,omitempty"`
+	PaneRef          string    `json:"paneRef,omitempty"`
+	WorkspaceUID     string    `json:"workspaceUid,omitempty"`
+	WorktreeMode     string    `json:"worktreeMode,omitempty"`
+	ManagedHidden    bool      `json:"managedHidden,omitempty"`
+	ProviderOverride string    `json:"providerOverride,omitempty"`
+	ModelOverride    string    `json:"modelOverride,omitempty"`
+	PrivilegeMode    string    `json:"privilegeMode,omitempty"`
+	ReasoningEffort  string    `json:"reasoningEffort,omitempty"`
+	SkipHistory      bool      `json:"skipHistory,omitempty"`
+	LastSeenSeq      int64     `json:"lastSeenSeq,omitempty"`
+	JoinedAt         time.Time `json:"joinedAt,omitempty"`
+	LaunchWarning    string    `json:"launchWarning,omitempty"`
+	SessionResumed   bool      `json:"sessionResumed,omitempty"`
+	EffectiveModel   string    `json:"effectiveModel,omitempty"`
+	EffectiveEffort  string    `json:"effectiveEffort,omitempty"`
+	Hidden           bool      `json:"hidden,omitempty"`
+	Status           string    `json:"status,omitempty"`
+	Tool             string    `json:"tool,omitempty"`
+	InputTokens      int       `json:"inputTokens,omitempty"`
+	OutputTokens     int       `json:"outputTokens,omitempty"`
+	Hooked           bool      `json:"hooked,omitempty"`
+	Admin            bool      `json:"admin,omitempty"`
 }
 
 // GroupMessageSummary describes one message in a group's timeline.
 type GroupMessageSummary struct {
-	Seq           int64     `json:"seq"`
-	GroupSeq      int64     `json:"groupSeq"`
-	RoundSeq      int64     `json:"roundSeq,omitempty"`
-	Code          string    `json:"code"`
-	GroupID       string    `json:"groupId"`
-	Intent        string    `json:"intent,omitempty"`
-	SenderType    string    `json:"senderType"`
-	SenderAlias   string    `json:"senderAlias"`
-	SenderAgentID string    `json:"senderAgentId,omitempty"`
-	ReplyToCode   string    `json:"replyToCode,omitempty"`
-	Mentions      []string  `json:"mentions,omitempty"`
-	Body          string    `json:"body"`
-	CreatedAt     time.Time `json:"createdAt"`
+	Seq           int64          `json:"seq"`
+	GroupSeq      int64          `json:"groupSeq"`
+	RoundSeq      int64          `json:"roundSeq,omitempty"`
+	Code          string         `json:"code"`
+	GroupID       string         `json:"groupId"`
+	Intent        string         `json:"intent,omitempty"`
+	SenderType    string         `json:"senderType"`
+	SenderAlias   string         `json:"senderAlias"`
+	SenderAgentID string         `json:"senderAgentId,omitempty"`
+	SenderPaneUID string         `json:"senderPaneUid,omitempty"`
+	ReplyToSeq    int64          `json:"replyToSeq,omitempty"`
+	ReplyToCode   string         `json:"replyToCode,omitempty"`
+	Mentions      []string       `json:"mentions,omitempty"`
+	Attachments   []GroupFileRef `json:"attachments,omitempty"`
+	Body          string         `json:"body"`
+	CaptureSource string         `json:"captureSource,omitempty"`
+	HopDepth      int            `json:"hopDepth,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
 }
 
 // GroupListResult lists project groups.
@@ -213,35 +238,50 @@ type GroupListResult struct {
 	Groups []GroupSummary `json:"groups"`
 }
 
-// GroupDetailResult returns a group's metadata, members, and recent messages.
+// GroupDetailResult returns a group's metadata, members, active dispatches, and recent messages.
 type GroupDetailResult struct {
-	Group    GroupSummary          `json:"group"`
-	Members  []GroupMemberSummary  `json:"members,omitempty"`
-	Messages []GroupMessageSummary `json:"messages,omitempty"`
-	HasMore  bool                  `json:"hasMore,omitempty"`
+	Group      GroupSummary          `json:"group"`
+	Members    []GroupMemberSummary  `json:"members,omitempty"`
+	Dispatches []GroupDispatch       `json:"dispatches,omitempty"`
+	Messages   []GroupMessageSummary `json:"messages,omitempty"`
+	HasMore    bool                  `json:"hasMore,omitempty"`
 }
 
-// GroupCreateRequest creates a new group channel.
+// GroupCreateRequest creates a new group channel (optionally from a preset or policy).
 type GroupCreateRequest struct {
-	Name        string `json:"name"`
-	Topic       string `json:"topic,omitempty"`
-	WorkspaceID int    `json:"workspaceId,omitempty"`
+	Name        string            `json:"name"`
+	Topic       string            `json:"topic,omitempty"`
+	Preset      string            `json:"preset,omitempty"`
+	WorkspaceID int               `json:"workspaceId,omitempty"`
+	Policy      *GroupPolicy      `json:"policy,omitempty"`
+	PolicyPatch *GroupPolicyPatch `json:"policyPatch,omitempty"`
 }
 
 // GroupPostRequest posts a message into a group.
 type GroupPostRequest struct {
-	Group   string   `json:"group"`
-	Body    string   `json:"body"`
-	ReplyTo string   `json:"replyTo,omitempty"`
-	Targets []string `json:"targets,omitempty"`
-	Discuss bool     `json:"discuss,omitempty"`
+	Group           string   `json:"group"`
+	Body            string   `json:"body"`
+	ReplyTo         string   `json:"replyTo,omitempty"`
+	Targets         []string `json:"targets,omitempty"`
+	Discuss         bool     `json:"discuss,omitempty"`
+	Any             bool     `json:"any,omitempty"`
+	HandoffTo       []string `json:"handoffTo,omitempty"`
+	HandoffExplicit bool     `json:"handoffExplicit,omitempty"`
+	ReportBack      *bool    `json:"reportBack,omitempty"`
 }
 
-// GroupPostResult reports the posted group message and routing feedback.
+// GroupPostResult reports the posted group message, updated group state, dispatches, and routing feedback.
 type GroupPostResult struct {
+	Group           *GroupSummary        `json:"group,omitempty"`
 	Message         *GroupMessageSummary `json:"message,omitempty"`
+	NoticeMessage   *GroupMessageSummary `json:"noticeMessage,omitempty"`
+	Dispatches      []GroupDispatch      `json:"dispatches,omitempty"`
+	LoopPaused      bool                 `json:"loopPaused,omitempty"`
+	PauseReason     string               `json:"pauseReason,omitempty"`
 	Warning         string               `json:"warning,omitempty"`
 	UnknownMentions []string             `json:"unknownMentions,omitempty"`
+	BatchID         string               `json:"batchId,omitempty"`
+	Wave            int                  `json:"wave,omitempty"`
 }
 
 // GroupPort queries and interacts with multi-agent group channels without importing SQLite/internal/group.
