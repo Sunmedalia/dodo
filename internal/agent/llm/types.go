@@ -282,6 +282,12 @@ func KnownContextWindow(modelID string, pc config.LLMProviderConfig, global int)
 	return contract.KnownContextWindow(modelID, pc, global)
 }
 
+// KnownContextWindowFull excludes fallback budgets while honoring global MaxInputTokens
+// and cached external model metadata.
+func KnownContextWindowFull(providerID, modelID string, pc config.LLMProviderConfig, globalCtx, globalMaxIn int) int {
+	return contract.KnownContextWindowFull(providerID, modelID, pc, globalCtx, globalMaxIn)
+}
+
 // ResolveModelInfo resolves context window and pricing metadata for modelID,
 // giving precedence to explicit overrides in providerCfg.Models and providerCfg.
 func ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) ModelInfo {
@@ -292,6 +298,12 @@ func ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) Mode
 // per-model config > provider default override > global override > builtin catalog > defaults.
 func ResolveModelInfoWithOverrides(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxOutput int) ModelInfo {
 	return contract.ResolveModelInfoWithOverrides(modelID, providerCfg, globalContextWindow, globalMaxOutput)
+}
+
+// ResolveModelInfoFull resolves model metadata including MaxInputTokens using precedence:
+// per-model config > provider default > global override > cached models.dev > builtin catalog > defaults.
+func ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput, globalMaxOutput int) ModelInfo {
+	return contract.ResolveModelInfoFull(providerID, modelID, providerCfg, globalContextWindow, globalMaxInput, globalMaxOutput)
 }
 
 // EstimateCostNano computes an estimated cost in nano-USD (1e-9 USD).

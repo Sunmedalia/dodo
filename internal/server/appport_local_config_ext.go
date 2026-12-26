@@ -40,6 +40,22 @@ func (c *localAppClient) FetchProviderModels(ctx context.Context, providerID str
 	return res, mapControlErr(err)
 }
 
+func (c *localAppClient) FetchProviderModelsWithOptions(ctx context.Context, req appport.FetchModelsRequest) (appport.FetchModelsResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.FetchModelsResult{}, err
+	}
+	res, err := c.disp.wb.WorkbenchFetchProviderModelsWithOptions(ctx, req)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) LookupModelMetadata(ctx context.Context, req appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.RemoteModelInfo{}, err
+	}
+	res, err := c.disp.wb.WorkbenchLookupModelMetadata(ctx, req)
+	return res, mapControlErr(err)
+}
+
 func (c *localAppClient) MutateEcosystem(ctx context.Context, req appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.EcosystemSnapshot{}, err

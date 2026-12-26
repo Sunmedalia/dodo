@@ -170,7 +170,7 @@ turnLoop:
 			tgt.providerID = tr.activeFallback.ProviderID
 			tgt.model = tr.activeFallback.Model
 			tgt.providerCfg = tr.activeFallback.ProviderCfg
-			tgt.modelInfo = llm.ResolveModelInfoWithOverrides(tgt.model, tgt.providerCfg, 0, 0)
+			tgt.modelInfo = llm.ResolveModelInfoFull(tgt.providerID, tgt.model, tgt.providerCfg, 0, 0, 0)
 		}
 
 		maxSteps := cfgSnap.EffectiveMaxSteps() // 0 = unlimited; hot-reloadable

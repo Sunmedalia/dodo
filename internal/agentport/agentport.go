@@ -324,6 +324,21 @@ type SummaryBackend interface {
 	Summarize(ctx context.Context, req SummaryRequest) (string, error)
 }
 
+// FetchModelsOptions configures remote model discovery and 3-tier metadata enrichment.
+type FetchModelsOptions struct {
+	ConfigDir            string
+	ForceRefreshMetadata bool
+	SkipExternalMetadata bool
+}
+
+// FetchModelsOutcome wraps discovered models together with latency and enrichment provenance.
+type FetchModelsOutcome struct {
+	Models       []RemoteModel
+	LatencyMs    int64
+	EnrichedFrom string
+	Warning      string
+}
+
 // CatalogBackend is an optional extension on Backend for remote model
 // discovery, model metadata resolution, provider validation, and workspace MCP
 // discovery (so Core and TUI never import internal/agent/llm or
@@ -335,6 +350,17 @@ type CatalogBackend interface {
 	KnownContextWindow(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow int) int
 	DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, wsRoot string, isRemote bool) []config.DiscoveredMCPServer
 	ValidateProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) error
+}
+
+// ExtendedCatalogBackend is an optional extension on CatalogBackend adding
+// 3-tier enriched model fetching, single-model auto-detection, models.dev disk
+// cache warming, and MaxInputTokens-aware metadata resolution.
+type ExtendedCatalogBackend interface {
+	FetchModelsWithOptions(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, opts FetchModelsOptions) (FetchModelsOutcome, error)
+	LookupModelMetadata(ctx context.Context, providerID string, cfg config.LLMProviderConfig, modelID, configDir string, forceRefresh bool) RemoteModel
+	WarmMetadataCache(configDir string)
+	ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput, globalMaxOutput int) ModelInfo
+	KnownContextWindowFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput int) int
 }
 
 // SessionListingBackend is an optional extension on Backend for listing and

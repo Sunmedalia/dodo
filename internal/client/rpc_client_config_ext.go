@@ -41,6 +41,22 @@ func (c *RPCClient) FetchProviderModels(ctx context.Context, providerID string) 
 	return resp, nil
 }
 
+func (c *RPCClient) FetchProviderModelsWithOptions(ctx context.Context, req appport.FetchModelsRequest) (appport.FetchModelsResult, error) {
+	var resp daemon.MuxFetchModelsResult
+	if err := c.control(ctx, daemon.ActionMuxConfigFetchModelsExt, daemon.MuxFetchModelsRequest(req), &resp); err != nil {
+		return appport.FetchModelsResult{}, mapRPCErr(err)
+	}
+	return resp, nil
+}
+
+func (c *RPCClient) LookupModelMetadata(ctx context.Context, req appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error) {
+	var resp daemon.MuxRemoteModelInfo
+	if err := c.control(ctx, daemon.ActionMuxConfigLookupModelMeta, daemon.MuxModelMetadataLookupRequest(req), &resp); err != nil {
+		return appport.RemoteModelInfo{}, mapRPCErr(err)
+	}
+	return resp, nil
+}
+
 func (c *RPCClient) MutateEcosystem(ctx context.Context, req appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error) {
 	var resp daemon.MuxEcosystemSnapshot
 	if err := c.control(ctx, daemon.ActionMuxConfigMutateEco, daemon.MuxEcosystemMutationRequest(req), &resp); err != nil {

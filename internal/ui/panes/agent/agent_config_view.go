@@ -21,9 +21,22 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 	}
 	switch m.cfgOverlay.tab {
 	case agentCfgProviders:
-		hints = append(hints, kit.KeyHint{Key: "a", Label: "Add"}, kit.KeyHint{Key: "f", Label: "Fetch /models"}, kit.KeyHint{Key: "d", Label: "Delete"})
+		hints = append(hints,
+			kit.KeyHint{Key: "a", Label: "Add"},
+			kit.KeyHint{Key: "f", Label: "Fetch"},
+			kit.KeyHint{Key: "t", Label: "Test"},
+			kit.KeyHint{Key: "x", Label: "Toggle"},
+			kit.KeyHint{Key: "d", Label: "Delete"},
+		)
 	case agentCfgModels:
-		hints = append(hints, kit.KeyHint{Key: "a", Label: "Add"}, kit.KeyHint{Key: "e", Label: "Edit"}, kit.KeyHint{Key: "f", Label: "Fetch"}, kit.KeyHint{Key: "d", Label: "Delete"})
+		hints = append(hints,
+			kit.KeyHint{Key: "/", Label: "Filter"},
+			kit.KeyHint{Key: "a", Label: "Add"},
+			kit.KeyHint{Key: "e", Label: "Edit"},
+			kit.KeyHint{Key: "f", Label: "Fetch"},
+			kit.KeyHint{Key: "s", Label: "Sync"},
+			kit.KeyHint{Key: "d", Label: "Delete"},
+		)
 	case agentCfgAPIKeys:
 		hints = append(hints, kit.KeyHint{Key: "d", Label: "Clear Key"})
 	case agentCfgMCP:
@@ -37,7 +50,7 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 	bg := th.PopupBG()
 	bodyZ := m.cfgOverlay.modal.BodyZIndex()
 	parentHits := hits
-	if m.cfgOverlay.remote != nil || m.cfgOverlay.form != nil {
+	if m.cfgOverlay.remote != nil || m.cfgOverlay.form != nil || m.cfgOverlay.presetPicker != nil || m.cfgOverlay.confirm != nil {
 		parentHits = nil
 	}
 
@@ -46,9 +59,54 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 			return
 		}
 		y := rect.Y
+		// Right-aligned quick action buttons on the tab strip row.
+		type quickBtn struct {
+			action string
+			label  string
+			tone   kit.BadgeTone
+		}
+		var actions []quickBtn
+		switch m.cfgOverlay.tab {
+		case agentCfgProviders:
+			actions = []quickBtn{
+				{action: "test", label: "Test", tone: kit.ToneNeutral},
+				{action: "fetch", label: "↻ Fetch", tone: kit.ToneInfo},
+				{action: "add", label: "+ Add", tone: kit.ToneAccent},
+			}
+		case agentCfgModels:
+			actions = []quickBtn{
+				{action: "sync", label: "↻ Sync", tone: kit.ToneNeutral},
+				{action: "fetch", label: "Fetch", tone: kit.ToneInfo},
+				{action: "add", label: "+ Add", tone: kit.ToneAccent},
+			}
+		case agentCfgMCP:
+			actions = []quickBtn{{action: "add", label: "+ Add", tone: kit.ToneAccent}}
+		case agentCfgSkills:
+			actions = []quickBtn{{action: "add", label: "+ Dir", tone: kit.ToneAccent}}
+		}
+		endX := rect.X + rect.W - 1
+		if len(actions) > 0 && rect.W > 46 {
+			ax := endX
+			for i := len(actions) - 1; i >= 0; i-- {
+				bw := render.MeasureWidth(actions[i].label) + 2
+				if ax-bw <= rect.X+28 {
+					break
+				}
+				ax -= bw
+				kit.DrawButton(body, hm, ax, y, bw, kit.ButtonSpec{
+					ID:     "agent:cfg:act:" + actions[i].action,
+					Label:  actions[i].label,
+					Tone:   actions[i].tone,
+					ZIndex: bodyZ + 2,
+					Data:   agentCfgActionHit{action: actions[i].action},
+				}, th)
+				ax--
+			}
+			endX = ax
+		}
+
 		// Tab strip row.
 		tx := rect.X + 1
-		endX := rect.X + rect.W - 1
 		for i, t := range agentCfgTabs {
 			lbl := fmt.Sprintf("%d:%s", i+1, t.label)
 			active := m.cfgOverlay.tab == t.tab
@@ -73,6 +131,37 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 		y++
 		if y >= rect.Y+rect.H {
 			return
+		}
+
+		// Inline filter bar on Models tab when active or non-empty.
+		if m.cfgOverlay.tab == agentCfgModels && (m.cfgOverlay.modelFilterActive || (m.cfgOverlay.modelFilter != nil && m.cfgOverlay.modelFilter.Value() != "")) && y+1 < rect.Y+rect.H {
+			fRect := layout.Rect{X: rect.X, Y: y, W: rect.W, H: 1}
+			fBG := th.Surface2
+			if m.cfgOverlay.modelFilterActive {
+				fBG = th.SurfaceAccent
+			}
+			body.Fill(fRect, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(fBG))
+			fx := rect.X + 2
+			lbl := "/ Filter: "
+			body.DrawText(fx, y, len(lbl), lbl, tcell.StyleDefault.Foreground(th.Accent).Background(fBG).Bold(true))
+			fx += len(lbl)
+			avail := max(1, rect.X+rect.W-2-fx)
+			q := ""
+			if m.cfgOverlay.modelFilter != nil {
+				q = m.cfgOverlay.modelFilter.Value()
+			}
+			if q == "" {
+				body.DrawTextEllipsis(fx, y, avail, "type to filter models (Esc to clear)…", tcell.StyleDefault.Foreground(th.TextMuted).Background(fBG))
+				if m.cfgOverlay.modelFilterActive {
+					body.SetIMEAnchor(fx, y)
+				}
+			} else {
+				body.DrawTextEllipsis(fx, y, avail, q, tcell.StyleDefault.Foreground(th.TextPrimary).Background(fBG))
+				if m.cfgOverlay.modelFilterActive {
+					body.SetIMEAnchor(fx+min(render.MeasureWidth(q), avail-1), y)
+				}
+			}
+			y++
 		}
 
 		// Scrollable list of rows.
@@ -150,21 +239,28 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 	})
 
 	childZ := bodyZ + 10
+	if m.cfgOverlay.presetPicker != nil {
+		m.renderProviderPresetPicker(canvas, hits, th, childZ)
+	}
+	if m.cfgOverlay.form != nil {
+		formHits := hits
+		if m.cfgOverlay.remote != nil || m.cfgOverlay.confirm != nil {
+			formHits = nil
+		}
+		if m.cfgOverlay.form.Modal != nil {
+			m.cfgOverlay.form.Modal.ZIndex = childZ + 5
+		}
+		m.cfgOverlay.form.Render(canvas, formHits, th)
+	}
 	if m.cfgOverlay.remote != nil {
 		if m.cfgOverlay.remote.modal != nil {
-			m.cfgOverlay.remote.modal.ZIndex = childZ
+			m.cfgOverlay.remote.modal.ZIndex = childZ + 12
 		}
 		m.renderRemoteModelPicker(canvas, hits, th)
 	}
-	if m.cfgOverlay.form != nil {
-		if m.cfgOverlay.form.Modal != nil {
-			m.cfgOverlay.form.Modal.ZIndex = childZ
-		}
-		m.cfgOverlay.form.Render(canvas, hits, th)
-	}
 	if m.cfgOverlay.confirm != nil {
 		if m.cfgOverlay.confirm.Modal != nil {
-			m.cfgOverlay.confirm.Modal.ZIndex = childZ + 10
+			m.cfgOverlay.confirm.Modal.ZIndex = childZ + 20
 		}
 		m.cfgOverlay.confirm.Render(canvas, hits, th)
 	}
@@ -176,6 +272,12 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 		return
 	}
 	filtered := m.filteredRemoteModels(rp)
+	selCount := 0
+	for _, on := range rp.checked {
+		if on {
+			selCount++
+		}
+	}
 	bg := th.PopupBG()
 	bodyZ := rp.modal.BodyZIndex()
 	rp.modal.Render(canvas, hits, th, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
@@ -188,6 +290,25 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 			body.Fill(filterRect, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
 			fx := rect.X + 1
 			avail := max(1, rect.W-2)
+
+			var metaParts []string
+			if rp.onlyNew {
+				metaParts = append(metaParts, "[NEW ONLY]")
+			}
+			metaParts = append(metaParts, fmt.Sprintf("%d sel", selCount))
+			if rp.latencyMs > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("%dms", rp.latencyMs))
+			}
+			if rp.enrichedFrom != "" {
+				metaParts = append(metaParts, rp.enrichedFrom)
+			}
+			metaStr := strings.Join(metaParts, " · ")
+			metaW := render.MeasureWidth(metaStr)
+			if metaW+16 < avail {
+				body.DrawText(rect.X+rect.W-1-metaW, rect.Y, metaW, metaStr, tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
+				avail -= metaW + 2
+			}
+
 			lbl := "Filter: "
 			body.DrawText(fx, rect.Y, len(lbl), lbl, tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true))
 			fx += len(lbl)
@@ -197,7 +318,7 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 				q = rp.filter.Value()
 			}
 			if q == "" {
-				body.DrawTextEllipsis(fx, rect.Y, avail, fmt.Sprintf("Type to filter %d models…", len(rp.models)), tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
+				body.DrawTextEllipsis(fx, rect.Y, avail, fmt.Sprintf("Type to filter %d/%d models…", len(filtered), len(rp.models)), tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
 				body.SetIMEAnchor(fx, rect.Y)
 			} else {
 				curOff := 0
@@ -211,7 +332,11 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 			listRect = layout.Rect{X: rect.X, Y: rect.Y + 2, W: rect.W, H: rect.H - 2}
 		}
 		if len(filtered) == 0 {
-			body.DrawTextEllipsis(listRect.X+1, listRect.Y, max(1, listRect.W-2), "No matching remote models", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			emptyMsg := "No matching remote models"
+			if rp.onlyNew {
+				emptyMsg = "All remote models are already added (press Tab to show all)"
+			}
+			body.DrawTextEllipsis(listRect.X+1, listRect.Y, max(1, listRect.W-2), emptyMsg, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 			return
 		}
 		if rp.selected >= len(filtered) {
@@ -251,17 +376,28 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 			if mod.Name != "" && !strings.EqualFold(mod.Name, mod.ID) {
 				line += " · " + mod.Name
 			}
-			if mod.ContextWindow > 0 {
-				line += fmt.Sprintf(" (%dk)", mod.ContextWindow/1000)
+			if rp.existing != nil && rp.existing[strings.ToLower(mod.ID)] {
+				line += " [added]"
 			}
+			think := mod.SupportsThinking != nil && *mod.SupportsThinking
+			caps := formatModelCapsSummary(mod.ContextWindow, mod.MaxInputTokens, mod.MaxOutputTokens, think, mod.InputPricePerMTok, mod.OutputPricePerMTok, true, true)
+			rightEnd := listRect.X + listRect.W - 1
+			leftX := listRect.X + 1
+			if caps != "" && rightEnd-leftX > render.MeasureWidth(caps)+16 {
+				cw := render.MeasureWidth(caps)
+				cx := rightEnd - cw
+				body.DrawText(cx, ry, cw, caps, tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG))
+				rightEnd = cx - 2
+			}
+			availW := max(1, rightEnd-leftX)
 			if q != "" {
 				if _, indices, matched := kit.FuzzyMatch(q, line, false); matched {
-					kit.DrawFuzzyHighlightedText(body, listRect.X+1, ry, max(1, listRect.W-2), line, indices, st, tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
+					kit.DrawFuzzyHighlightedText(body, leftX, ry, availW, line, indices, st, tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
 				} else {
-					body.DrawTextEllipsis(listRect.X+1, ry, max(1, listRect.W-2), line, st)
+					body.DrawTextEllipsis(leftX, ry, availW, line, st)
 				}
 			} else {
-				body.DrawTextEllipsis(listRect.X+1, ry, max(1, listRect.W-2), line, st)
+				body.DrawTextEllipsis(leftX, ry, availW, line, st)
 			}
 			if hm != nil {
 				hm.Add(render.HitTarget{

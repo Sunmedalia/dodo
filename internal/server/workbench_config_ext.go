@@ -160,6 +160,7 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 		NativeAgentEnabled:      cfg.NativeAgent.IsEnabled(),
 		CompactionThreshold:     cfg.NativeAgent.CompactionThreshold,
 		ContextWindowOverride:   cfg.NativeAgent.ContextWindow,
+		MaxInputTokensOverride:  cfg.NativeAgent.MaxInputTokens,
 		MaxOutputTokensOverride: cfg.NativeAgent.MaxOutputTokens,
 		MaxStepsPerTurn:         cfg.NativeAgent.MaxStepsPerTurn,
 		MaxCostUSDPerTurn:       cfg.NativeAgent.MaxCostUSDPerTurn,
@@ -219,22 +220,34 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 	if !mergeOnly || strings.TrimSpace(req.APIKeyEnv) != "" {
 		existing.APIKeyEnv = strings.TrimSpace(req.APIKeyEnv)
 	}
+	if existed {
+		if err := protectProviderOrigin(cfg.NativeAgent.Providers[id], &existing, req, cfg.AgentSecrets[id]); err != nil {
+			return appport.ConfigSnapshot{}, err
+		}
+	}
 	if !mergeOnly {
 		existing.Disabled = req.Disabled
 		existing.AllowInsecureHTTP = req.AllowInsecureHTTP
 		existing.TimeoutSec = req.TimeoutSec
+		existing.ContextWindow = req.ContextWindow
+		existing.MaxInputTokens = req.MaxInputTokens
+		existing.MaxOutputTokens = req.MaxOutputTokens
 		if req.HeadersSet || req.Headers != nil {
 			existing.Headers = mergeRedactedMapUpdate(existing.Headers, req.Headers)
 		}
-	}
-	if req.ContextWindow > 0 {
-		existing.ContextWindow = req.ContextWindow
-	}
-	if req.MaxOutputTokens > 0 {
-		existing.MaxOutputTokens = req.MaxOutputTokens
+	} else {
+		if req.ContextWindow > 0 {
+			existing.ContextWindow = req.ContextWindow
+		}
+		if req.MaxInputTokens > 0 {
+			existing.MaxInputTokens = req.MaxInputTokens
+		}
+		if req.MaxOutputTokens > 0 {
+			existing.MaxOutputTokens = req.MaxOutputTokens
+		}
 	}
 	if len(req.Models) > 0 {
-		existing.Models = mergeProviderRemoteModels(existing.Models, req.Models)
+		existing.Models = mergeProviderRemoteModels(existing.Models, req.Models, req.RefreshExistingModels)
 	}
 	if len(req.ModelIDs) > 0 {
 		existingSet := make(map[string]bool, len(existing.Models))
@@ -367,46 +380,6 @@ func (s *WorkbenchDomainService) WorkbenchDeleteProvider(ctx context.Context, pr
 	notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "provider:delete:" + id})
 	return s.WorkbenchGetConfig(ctx)
-}
-
-func (s *WorkbenchDomainService) WorkbenchFetchProviderModels(ctx context.Context, providerID string) (appport.FetchModelsResult, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return appport.FetchModelsResult{}, ctx.Err()
-	}
-	if s == nil || s.k == nil || s.m == nil || s.m.Catalog() == nil {
-		return appport.FetchModelsResult{}, appport.NewError(appport.CodeUnavailable, "catalog service unavailable")
-	}
-	id := strings.TrimSpace(providerID)
-	cfg := s.k.Config()
-	prov, ok := cfg.NativeAgent.Providers[id]
-	if !ok {
-		return appport.FetchModelsResult{}, appport.NewError(appport.CodeNotFound, "provider not found: "+id)
-	}
-	apiKey, _ := config.ResolveProviderAPIKey(id, prov, cfg.AgentSecrets)
-	expandedProv := config.ExpandProviderConfigHeaders(prov, cfg.AgentSecrets)
-
-	callCtx := ctx
-	if callCtx == nil {
-		callCtx = context.Background()
-	}
-	if _, hasDeadline := callCtx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		callCtx, cancel = context.WithTimeout(callCtx, fetchModelsRPCTimeout)
-		defer cancel()
-	}
-	models, err := s.m.Catalog().FetchModels(callCtx, id, expandedProv, apiKey, "")
-	if err != nil {
-		return appport.FetchModelsResult{}, mapWorkbenchBackendErr(err)
-	}
-	out := make([]appport.RemoteModelInfo, 0, len(models))
-	for _, rm := range models {
-		out = append(out, appport.RemoteModelInfo{
-			ID:            rm.ID,
-			Name:          rm.DisplayName,
-			ContextWindow: rm.ContextWindow,
-		})
-	}
-	return appport.FetchModelsResult{ProviderID: id, Models: out}, nil
 }
 
 func isValidHookEvent(ev string) bool {

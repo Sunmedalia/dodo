@@ -45,6 +45,7 @@ type ModelConfig struct {
 	Provider               string  `json:"provider,omitempty"`
 	Name                   string  `json:"name,omitempty"`
 	ContextWindow          int     `json:"contextWindow,omitempty"`
+	MaxInputTokens         int     `json:"maxInputTokens,omitempty"`
 	MaxOutputTokens        int     `json:"maxOutputTokens,omitempty"`
 	InputPricePerMTok      float64 `json:"inputPricePerMTok,omitempty"`
 	OutputPricePerMTok     float64 `json:"outputPricePerMTok,omitempty"`
@@ -73,6 +74,7 @@ type LLMProviderConfig struct {
 	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
 	DefaultModel      string            `json:"defaultModel,omitempty"` // Read-only legacy input.
 	ContextWindow     int               `json:"contextWindow,omitempty"`
+	MaxInputTokens    int               `json:"maxInputTokens,omitempty"`
 	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
 	Models            []ModelConfig     `json:"models,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
@@ -308,6 +310,7 @@ type NativeAgentConfig struct {
 	DefaultMode              string                       `json:"defaultMode,omitempty"`        // "auto" | "plan" | "bypass" | "ask" (legacy "code" -> "auto", "review" -> "ask")
 	ReasoningEffort          string                       `json:"reasoningEffort,omitempty"`
 	ContextWindow            int                          `json:"contextWindow,omitempty"`
+	MaxInputTokens           int                          `json:"maxInputTokens,omitempty"`
 	MaxOutputTokens          int                          `json:"maxOutputTokens,omitempty"`
 	MaxStepsPerTurn          int                          `json:"maxStepsPerTurn,omitempty"`
 	MaxCostUSDPerTurn        float64                      `json:"maxCostUSDPerTurn,omitempty"`

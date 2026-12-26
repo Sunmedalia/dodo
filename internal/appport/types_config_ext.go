@@ -82,6 +82,7 @@ type EcosystemSnapshot struct {
 	NativeAgentEnabled      bool                           `json:"nativeAgentEnabled"`
 	CompactionThreshold     float64                        `json:"compactionThreshold,omitempty"`
 	ContextWindowOverride   int                            `json:"contextWindowOverride,omitempty"`
+	MaxInputTokensOverride  int                            `json:"maxInputTokensOverride,omitempty"`
 	MaxOutputTokensOverride int                            `json:"maxOutputTokensOverride,omitempty"`
 	MaxStepsPerTurn         int                            `json:"maxStepsPerTurn,omitempty"`
 	MaxCostUSDPerTurn       float64                        `json:"maxCostUsdPerTurn,omitempty"`
@@ -106,55 +107,91 @@ type EcosystemSnapshot struct {
 
 // ProviderUpsertRequest creates or updates an LLM provider and optional API key.
 type ProviderUpsertRequest struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name,omitempty"`
-	Kind              string            `json:"kind"` // "anthropic" | "openai-chat" | "openai-responses" | "gemini"
-	BaseURL           string            `json:"baseUrl,omitempty"`
-	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
-	APIKey            string            `json:"apiKey,omitempty"` // stored only in 0600 sidecar secrets file
-	ClearAPIKey       bool              `json:"clearApiKey,omitempty"`
-	AllowInsecureHTTP bool              `json:"allowInsecureHttp,omitempty"`
-	TimeoutSec        int               `json:"timeoutSec,omitempty"`
-	Headers           map[string]string `json:"headers,omitempty"`
-	HeadersSet        bool              `json:"headersSet,omitempty"`
-	ModelIDs          []string          `json:"modelIds,omitempty"`
-	Models            []RemoteModelInfo `json:"models,omitempty"`
-	ContextWindow     int               `json:"contextWindow,omitempty"`
-	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
-	Disabled          bool              `json:"disabled,omitempty"`
-	MergeOnly         bool              `json:"mergeOnly,omitempty"` // when true, preserve existing non-empty fields if omitted in req
+	ID                    string            `json:"id"`
+	Name                  string            `json:"name,omitempty"`
+	Kind                  string            `json:"kind"` // "anthropic" | "openai-chat" | "openai-responses" | "gemini"
+	BaseURL               string            `json:"baseUrl,omitempty"`
+	APIKeyEnv             string            `json:"apiKeyEnv,omitempty"`
+	APIKey                string            `json:"apiKey,omitempty"` // stored only in 0600 sidecar secrets file
+	ClearAPIKey           bool              `json:"clearApiKey,omitempty"`
+	AllowInsecureHTTP     bool              `json:"allowInsecureHttp,omitempty"`
+	TimeoutSec            int               `json:"timeoutSec,omitempty"`
+	Headers               map[string]string `json:"headers,omitempty"`
+	HeadersSet            bool              `json:"headersSet,omitempty"`
+	ModelIDs              []string          `json:"modelIds,omitempty"`
+	Models                []RemoteModelInfo `json:"models,omitempty"`
+	RefreshExistingModels bool              `json:"refreshExistingModels,omitempty"`
+	ContextWindow         int               `json:"contextWindow,omitempty"`
+	MaxInputTokens        int               `json:"maxInputTokens,omitempty"`
+	MaxOutputTokens       int               `json:"maxOutputTokens,omitempty"`
+	Disabled              bool              `json:"disabled,omitempty"`
+	MergeOnly             bool              `json:"mergeOnly,omitempty"` // when true, preserve existing non-empty fields if omitted in req
 }
 
-// RemoteModelInfo describes a model returned by a provider's remote /models API.
+// RemoteModelInfo describes a model returned by a provider's remote /models API
+// (enriched via local probes, cached models.dev, or built-in catalog).
 type RemoteModelInfo struct {
-	ID              string `json:"id"`
-	Name            string `json:"name,omitempty"`
-	ContextWindow   int    `json:"contextWindow,omitempty"`
-	MaxOutputTokens int    `json:"maxOutputTokens,omitempty"`
+	ID                     string  `json:"id"`
+	Name                   string  `json:"name,omitempty"`
+	ContextWindow          int     `json:"contextWindow,omitempty"`
+	MaxInputTokens         int     `json:"maxInputTokens,omitempty"`
+	MaxOutputTokens        int     `json:"maxOutputTokens,omitempty"`
+	InputPricePerMTok      float64 `json:"inputPricePerMTok,omitempty"`
+	OutputPricePerMTok     float64 `json:"outputPricePerMTok,omitempty"`
+	CacheReadPricePerMTok  float64 `json:"cacheReadPricePerMTok,omitempty"`
+	CacheWritePricePerMTok float64 `json:"cacheWritePricePerMTok,omitempty"`
+	SupportsThinking       *bool   `json:"supportsThinking,omitempty"`
+	SupportsTools          *bool   `json:"supportsTools,omitempty"`
+	MetadataSource         string  `json:"metadataSource,omitempty"`
+}
+
+// FetchModelsRequest configures remote /models fetching against either a saved
+// provider ID or an unsaved draft provider configuration.
+type FetchModelsRequest struct {
+	ProviderID           string                 `json:"providerId,omitempty"`
+	Draft                *ProviderUpsertRequest `json:"draft,omitempty"`
+	ForceRefreshMetadata bool                   `json:"forceRefreshMetadata,omitempty"`
+	SkipExternalMetadata bool                   `json:"skipExternalMetadata,omitempty"`
 }
 
 // FetchModelsResult returns remote models discovered for a provider.
 type FetchModelsResult struct {
-	ProviderID string            `json:"providerId"`
-	Models     []RemoteModelInfo `json:"models"`
+	ProviderID   string            `json:"providerId"`
+	Models       []RemoteModelInfo `json:"models"`
+	LatencyMs    int64             `json:"latencyMs,omitempty"`
+	EnrichedFrom string            `json:"enrichedFrom,omitempty"`
+	Warning      string            `json:"warning,omitempty"`
+}
+
+// ModelMetadataLookupRequest auto-detects limits and capabilities for a single
+// model ID from recent provider fetches, cached models.dev, or built-in catalog.
+type ModelMetadataLookupRequest struct {
+	ProviderID   string                 `json:"providerId,omitempty"`
+	ModelID      string                 `json:"modelId"`
+	Draft        *ProviderUpsertRequest `json:"draft,omitempty"`
+	ForceRefresh bool                   `json:"forceRefresh,omitempty"`
 }
 
 // EcosystemMutationRequest mutates hooks, MCP servers, skills, safety, extra PATHs,
 // keybindings, or custom theme accent colors.
 type EcosystemMutationRequest struct {
-	Op         string            `json:"op"` // "add_hook" | "delete_hook" | "toggle_hook" | "toggle_mcp" | "toggle_skill" | "set_safety" | "add_path" | "remove_path" | "set_keybinding" | "delete_keybinding" | "set_accent" | "fix_secrets_perm"
-	Key        string            `json:"key,omitempty"`
-	Value      string            `json:"value,omitempty"`
-	Secondary  string            `json:"secondary,omitempty"`
-	Tertiary   string            `json:"tertiary,omitempty"`
-	Index      int               `json:"index,omitempty"`
-	IntVal     int               `json:"intVal,omitempty"`
-	BoolVal    bool              `json:"boolVal,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	EnvSet     bool              `json:"envSet,omitempty"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	HeadersSet bool              `json:"headersSet,omitempty"`
+	Op              string            `json:"op"` // "add_hook" | "delete_hook" | "toggle_hook" | "toggle_mcp" | "toggle_skill" | "set_safety" | "add_path" | "remove_path" | "set_keybinding" | "delete_keybinding" | "set_accent" | "fix_secrets_perm"
+	Key             string            `json:"key,omitempty"`
+	Value           string            `json:"value,omitempty"`
+	Secondary       string            `json:"secondary,omitempty"`
+	Tertiary        string            `json:"tertiary,omitempty"`
+	Index           int               `json:"index,omitempty"`
+	IntVal          int               `json:"intVal,omitempty"`
+	BoolVal         bool              `json:"boolVal,omitempty"`
+	ContextWindow   int               `json:"contextWindow,omitempty"`
+	MaxInputTokens  int               `json:"maxInputTokens,omitempty"`
+	MaxOutputTokens int               `json:"maxOutputTokens,omitempty"`
+	LimitsSet       bool              `json:"limitsSet,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	EnvSet          bool              `json:"envSet,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	HeadersSet      bool              `json:"headersSet,omitempty"`
 }
 
 // ConfigAdvancedPort is an optional segregated extension of ConfigPort implemented
@@ -165,5 +202,7 @@ type ConfigAdvancedPort interface {
 	UpsertProvider(ctx context.Context, req ProviderUpsertRequest) (ConfigSnapshot, error)
 	DeleteProvider(ctx context.Context, providerID string) (ConfigSnapshot, error)
 	FetchProviderModels(ctx context.Context, providerID string) (FetchModelsResult, error)
+	FetchProviderModelsWithOptions(ctx context.Context, req FetchModelsRequest) (FetchModelsResult, error)
+	LookupModelMetadata(ctx context.Context, req ModelMetadataLookupRequest) (RemoteModelInfo, error)
 	MutateEcosystem(ctx context.Context, req EcosystemMutationRequest) (EcosystemSnapshot, error)
 }

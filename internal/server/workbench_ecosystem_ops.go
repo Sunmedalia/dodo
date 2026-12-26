@@ -438,15 +438,27 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		return true, nil
 
 	case "upsert_model":
-		// Key: providerID, Value: modelID, Secondary: displayName, Tertiary: "ctx,maxOut,thinkMode" (thinkMode=auto|on|off), BoolVal: disabled
+		// Key: providerID, Value: modelID, Secondary: displayName,
+		// Limits: either structured (LimitsSet + ContextWindow/MaxInputTokens/MaxOutputTokens, Tertiary=thinkMode)
+		// or legacy Tertiary: "ctx,maxOut,thinkMode" (thinkMode=auto|on|off), BoolVal: disabled
 		pid := strings.TrimSpace(req.Key)
 		mid := strings.TrimSpace(req.Value)
 		if pid == "" || mid == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "provider id and model id are required")
 		}
-		ctxW, maxOut := 0, 0
+		ctxW, maxIn, maxOut := 0, 0, 0
+		maxInSet := false
 		thinkMode := "auto"
-		if parts := strings.Split(req.Tertiary, ","); len(parts) > 0 {
+		if req.LimitsSet {
+			ctxW = max(0, req.ContextWindow)
+			maxIn = max(0, req.MaxInputTokens)
+			maxOut = max(0, req.MaxOutputTokens)
+			maxInSet = true
+			tRaw := strings.TrimSpace(req.Tertiary)
+			if parts := strings.Split(tRaw, ","); len(parts) > 0 {
+				thinkMode = strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
+			}
+		} else if parts := strings.Split(req.Tertiary, ","); len(parts) > 0 {
 			if n, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil && n >= 0 {
 				ctxW = n
 			}
@@ -481,6 +493,9 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 				mc.Name = mid
 			}
 			mc.ContextWindow = ctxW
+			if maxInSet {
+				mc.MaxInputTokens = maxIn
+			}
 			mc.MaxOutputTokens = maxOut
 			mc.Disabled = req.BoolVal
 			switch thinkMode {

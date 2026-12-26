@@ -468,6 +468,8 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			m.activePicker = pickerNone
 			m.composerFocused = true
 			m.composer.Focused = true
+		} else if act.TabChanged && m.activePicker == pickerModel {
+			m.populateModelPickerItems()
 		} else if act.Confirmed {
 			return m.confirmPickerItem(act.Item, ctx)
 		}

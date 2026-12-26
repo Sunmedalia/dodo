@@ -36,7 +36,15 @@ func mergeRedactedMapUpdate(prev, next map[string]string) map[string]string {
 	return out
 }
 
-func mergeProviderRemoteModels(existing []config.ModelConfig, remote []appport.RemoteModelInfo) []config.ModelConfig {
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func mergeProviderRemoteModels(existing []config.ModelConfig, remote []appport.RemoteModelInfo, refreshExisting bool) []config.ModelConfig {
 	byID := make(map[string]int, len(existing))
 	for i, m := range existing {
 		byID[strings.ToLower(strings.TrimSpace(m.ID))] = i
@@ -52,11 +60,37 @@ func mergeProviderRemoteModels(existing []config.ModelConfig, remote []appport.R
 			name = mid
 		}
 		if idx, ok := byID[key]; ok {
-			if rm.ContextWindow > 0 && existing[idx].ContextWindow <= 0 {
+			// Add fills gaps without invalidating a manual input limit. Explicit
+			// sync may shrink the window and must also cap the resulting input.
+			if rm.ContextWindow > 0 && (refreshExisting || (existing[idx].ContextWindow <= 0 && existing[idx].MaxInputTokens <= rm.ContextWindow)) {
 				existing[idx].ContextWindow = rm.ContextWindow
 			}
-			if rm.MaxOutputTokens > 0 && existing[idx].MaxOutputTokens <= 0 {
+			if rm.MaxInputTokens > 0 && (refreshExisting || existing[idx].MaxInputTokens <= 0) {
+				existing[idx].MaxInputTokens = rm.MaxInputTokens
+			}
+			if limit := existing[idx].ContextWindow; limit > 0 && existing[idx].MaxInputTokens > limit {
+				existing[idx].MaxInputTokens = limit
+			}
+			if rm.MaxOutputTokens > 0 && (refreshExisting || existing[idx].MaxOutputTokens <= 0) {
 				existing[idx].MaxOutputTokens = rm.MaxOutputTokens
+			}
+			if rm.InputPricePerMTok > 0 && (refreshExisting || existing[idx].InputPricePerMTok <= 0) {
+				existing[idx].InputPricePerMTok = rm.InputPricePerMTok
+			}
+			if rm.OutputPricePerMTok > 0 && (refreshExisting || existing[idx].OutputPricePerMTok <= 0) {
+				existing[idx].OutputPricePerMTok = rm.OutputPricePerMTok
+			}
+			if rm.CacheReadPricePerMTok > 0 && (refreshExisting || existing[idx].CacheReadPricePerMTok <= 0) {
+				existing[idx].CacheReadPricePerMTok = rm.CacheReadPricePerMTok
+			}
+			if rm.CacheWritePricePerMTok > 0 && (refreshExisting || existing[idx].CacheWritePricePerMTok <= 0) {
+				existing[idx].CacheWritePricePerMTok = rm.CacheWritePricePerMTok
+			}
+			if rm.SupportsThinking != nil && (refreshExisting || existing[idx].SupportsThinking == nil) {
+				existing[idx].SupportsThinking = cloneBoolPtr(rm.SupportsThinking)
+			}
+			if rm.SupportsTools != nil && (refreshExisting || existing[idx].SupportsTools == nil) {
+				existing[idx].SupportsTools = cloneBoolPtr(rm.SupportsTools)
 			}
 			if existing[idx].Name == "" {
 				existing[idx].Name = name
@@ -64,10 +98,17 @@ func mergeProviderRemoteModels(existing []config.ModelConfig, remote []appport.R
 			continue
 		}
 		existing = append(existing, config.ModelConfig{
-			ID:              mid,
-			Name:            name,
-			ContextWindow:   rm.ContextWindow,
-			MaxOutputTokens: rm.MaxOutputTokens,
+			ID:                     mid,
+			Name:                   name,
+			ContextWindow:          rm.ContextWindow,
+			MaxInputTokens:         rm.MaxInputTokens,
+			MaxOutputTokens:        rm.MaxOutputTokens,
+			InputPricePerMTok:      rm.InputPricePerMTok,
+			OutputPricePerMTok:     rm.OutputPricePerMTok,
+			CacheReadPricePerMTok:  rm.CacheReadPricePerMTok,
+			CacheWritePricePerMTok: rm.CacheWritePricePerMTok,
+			SupportsThinking:       cloneBoolPtr(rm.SupportsThinking),
+			SupportsTools:          cloneBoolPtr(rm.SupportsTools),
 		})
 		byID[key] = len(existing) - 1
 	}
@@ -166,14 +207,23 @@ func applyAgentPrefMutation(req appport.EcosystemMutationRequest, cfg config.Con
 			na.UI.ShowTokenSpeed = &v
 		case "context_window":
 			n, err := strconv.Atoi(strings.TrimSpace(req.Value))
-			if err != nil || (n != 0 && (n < 8192 || n > 2000000)) {
-				return appport.NewError(appport.CodeInvalidArgument, "contextWindow must be 0 or 8192..2000000")
+			if err != nil || (n != 0 && (n < config.MinContextWindowTokens || n > config.MaxContextWindowTokens)) {
+				return appport.NewError(appport.CodeInvalidArgument, "contextWindow must be 0 or 8192..10000000")
 			}
 			na.ContextWindow = n
+		case "max_input_tokens":
+			n, err := strconv.Atoi(strings.TrimSpace(req.Value))
+			if err != nil || (n != 0 && (n < config.MinMaxInputTokens || n > config.MaxMaxInputTokens)) {
+				return appport.NewError(appport.CodeInvalidArgument, "maxInputTokens must be 0 or 8192..10000000")
+			}
+			if na.ContextWindow > 0 && n > na.ContextWindow {
+				return appport.NewError(appport.CodeInvalidArgument, "maxInputTokens cannot exceed contextWindow")
+			}
+			na.MaxInputTokens = n
 		case "max_output_tokens":
 			n, err := strconv.Atoi(strings.TrimSpace(req.Value))
-			if err != nil || (n != 0 && (n < 256 || n > 200000)) {
-				return appport.NewError(appport.CodeInvalidArgument, "maxOutputTokens must be 0 or 256..200000")
+			if err != nil || (n != 0 && (n < config.MinMaxOutputTokens || n > config.MaxMaxOutputTokens)) {
+				return appport.NewError(appport.CodeInvalidArgument, "maxOutputTokens must be 0 or 256..1000000")
 			}
 			na.MaxOutputTokens = n
 		case "max_steps":

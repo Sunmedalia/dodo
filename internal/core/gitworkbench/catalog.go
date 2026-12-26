@@ -98,6 +98,59 @@ func (s *CatalogService) FetchModels(ctx context.Context, providerID string, cfg
 	return nil, nil
 }
 
+func (s *CatalogService) FetchModelsWithOptions(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, opts agentport.FetchModelsOptions) (agentport.FetchModelsOutcome, error) {
+	if s == nil {
+		return agentport.FetchModelsOutcome{}, nil
+	}
+	if s.catalog != nil {
+		if ext, ok := s.catalog.(agentport.ExtendedCatalogBackend); ok {
+			return ext.FetchModelsWithOptions(ctx, providerID, cfg, apiKey, proxyURL, opts)
+		}
+	}
+	models, err := s.FetchModels(ctx, providerID, cfg, apiKey, proxyURL)
+	return agentport.FetchModelsOutcome{Models: models}, err
+}
+
+func (s *CatalogService) LookupModelMetadata(ctx context.Context, providerID string, cfg config.LLMProviderConfig, modelID, configDir string, forceRefresh bool) agentport.RemoteModel {
+	if s != nil && s.catalog != nil {
+		if ext, ok := s.catalog.(agentport.ExtendedCatalogBackend); ok {
+			return ext.LookupModelMetadata(ctx, providerID, cfg, modelID, configDir, forceRefresh)
+		}
+	}
+	if info, ok := contract.LookupBuiltinModel(modelID); ok {
+		out := agentport.RemoteModel{
+			ID:                     modelID,
+			ContextWindow:          info.ContextWindow,
+			MaxInputTokens:         info.MaxInputTokens,
+			MaxOutputTokens:        info.MaxOutputTokens,
+			InputPricePerMTok:      info.InputPricePerMTok,
+			OutputPricePerMTok:     info.OutputPricePerMTok,
+			CacheReadPricePerMTok:  info.CacheReadPricePerMTok,
+			CacheWritePricePerMTok: info.CacheWritePricePerMTok,
+			MetadataSource:         "catalog",
+		}
+		if info.SupportsThinking {
+			v := true
+			out.SupportsThinking = &v
+		}
+		if info.SupportsTools {
+			v := true
+			out.SupportsTools = &v
+		}
+		return out
+	}
+	return agentport.RemoteModel{ID: modelID}
+}
+
+func (s *CatalogService) WarmMetadataCache(configDir string) {
+	if s == nil || s.catalog == nil {
+		return
+	}
+	if ext, ok := s.catalog.(agentport.ExtendedCatalogBackend); ok {
+		ext.WarmMetadataCache(configDir)
+	}
+}
+
 func (s *CatalogService) ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) agentport.ModelInfo {
 	if s == nil {
 		return agentport.ModelInfo{}
@@ -109,6 +162,22 @@ func (s *CatalogService) ResolveModelInfo(modelID string, providerCfg config.LLM
 		return s.catalog.ResolveModelInfo(modelID, providerCfg)
 	}
 	return contract.ResolveModelInfo(modelID, providerCfg)
+}
+
+func (s *CatalogService) ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput, globalMaxOutput int) agentport.ModelInfo {
+	if s != nil && s.catalog != nil {
+		if ext, ok := s.catalog.(agentport.ExtendedCatalogBackend); ok {
+			return ext.ResolveModelInfoFull(providerID, modelID, providerCfg, globalContextWindow, globalMaxInput, globalMaxOutput)
+		}
+	}
+	return contract.ResolveModelInfoFull(providerID, modelID, providerCfg, globalContextWindow, globalMaxInput, globalMaxOutput)
+}
+
+func (s *CatalogService) ValidateProvider(providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string) error {
+	if s == nil || s.catalog == nil {
+		return nil
+	}
+	return s.catalog.ValidateProvider(providerID, cfg, apiKey, proxyURL)
 }
 
 func (s *CatalogService) ToolResolver() *toolpath.Resolver {

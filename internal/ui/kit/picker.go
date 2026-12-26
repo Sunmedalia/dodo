@@ -43,9 +43,16 @@ type PickerAction struct {
 	Handled          bool
 	Changed          bool
 	SelectionChanged bool
+	TabChanged       bool
+	TabIndex         int
 	Confirmed        bool
 	Canceled         bool
 	Item             PickerItem
+}
+
+type pickerTabHit struct {
+	pickerID string
+	index    int
 }
 
 // FuzzyPicker is a reusable fuzzy-filtered command/file/workspace/model picker
@@ -60,6 +67,8 @@ type FuzzyPicker struct {
 	HoverSelects  bool
 	Focused       bool
 	ZIndex        int
+	Tabs          []string
+	ActiveTab     int
 
 	Input inputbuf.TextInput
 	List  *VirtualList
@@ -246,10 +255,32 @@ func (p *FuzzyPicker) Render(c *render.Canvas, hm *render.HitMap, rect layout.Re
 		return
 	}
 
-	listRect := layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H - 1}
-	if rect.H >= 3 {
+	nextY := rect.Y + 1
+	// Optional filter tab strip (e.g. provider tabs in /model picker).
+	if len(p.Tabs) > 0 && rect.H >= 4 {
+		tx := rect.X + 1
+		endX := rect.X + rect.W - 1
+		for i, lbl := range p.Tabs {
+			if tx >= endX {
+				break
+			}
+			w := DrawButton(c, hm, tx, nextY, endX-tx, ButtonSpec{
+				ID:     fmt.Sprintf("%s:tab:%d", p.ID, i),
+				Label:  lbl,
+				Tone:   ToneAccent,
+				Active: i == p.ActiveTab,
+				ZIndex: p.ZIndex + 2,
+				Data:   pickerTabHit{pickerID: p.ID, index: i},
+			}, th)
+			tx += w
+		}
+		nextY++
+	}
+
+	listRect := layout.Rect{X: rect.X, Y: nextY, W: rect.W, H: rect.Y + rect.H - nextY}
+	if listRect.H >= 2 {
 		divSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg)
-		c.DrawHLine(rect.X, rect.Y+1, rect.W, '─', divSt)
+		c.DrawHLine(rect.X, nextY, rect.W, '─', divSt)
 		listRect.Y++
 		listRect.H--
 	}
@@ -406,13 +437,16 @@ func (p *FuzzyPicker) renderMatchRow(c *render.Canvas, rect layout.Rect, m Picke
 	}
 	rightLimit := endX - shortcutW
 
-	// Subtle monochrome category tag (no loud rainbow badge column).
+	// Subtle category tag with optional semantic tone when unselected.
 	if m.Item.Category != "" && x < rightLimit {
 		catW := min(10, rightLimit-x)
-		catSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG)
-		if selected {
-			catSt = tcell.StyleDefault.Foreground(th.TextSecondary).Background(rowBG)
+		catFG := th.TextMuted
+		if !selected && m.Item.CategoryTone != ToneNeutral {
+			catFG = ToneColor(m.Item.CategoryTone, th)
+		} else if selected {
+			catFG = th.TextSecondary
 		}
+		catSt := tcell.StyleDefault.Foreground(catFG).Background(rowBG)
 		drawn := c.DrawTextEllipsis(x, rect.Y, catW, m.Item.Category, catSt)
 		if drawn < catW && catW <= 10 {
 			x += catW
@@ -527,6 +561,16 @@ func (p *FuzzyPicker) HandleKey(ev *tcell.EventKey) PickerAction {
 			return PickerAction{Handled: true, Confirmed: true, Item: sel}
 		}
 		return PickerAction{Handled: true}
+	case "tab":
+		if len(p.Tabs) > 1 {
+			p.ActiveTab = (p.ActiveTab + 1) % len(p.Tabs)
+			return PickerAction{Handled: true, TabChanged: true, TabIndex: p.ActiveTab}
+		}
+	case "shift+tab":
+		if len(p.Tabs) > 1 {
+			p.ActiveTab = (p.ActiveTab - 1 + len(p.Tabs)) % len(p.Tabs)
+			return PickerAction{Handled: true, TabChanged: true, TabIndex: p.ActiveTab}
+		}
 	case "up", "ctrl+p":
 		if p.List != nil {
 			p.List.SelectPrev()
@@ -565,6 +609,18 @@ func (p *FuzzyPicker) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) Picke
 	}
 	if p.Modal != nil && p.Modal.HandleMouse(ev, hm) {
 		return PickerAction{Handled: true, Canceled: true}
+	}
+	if len(p.Tabs) > 0 && hm != nil && ev.Buttons()&tcell.ButtonPrimary != 0 {
+		x, y := ev.Position()
+		if target, ok := hm.Hit(x, y); ok {
+			if thit, ok := target.Data.(pickerTabHit); ok && thit.pickerID == p.ID && thit.index >= 0 && thit.index < len(p.Tabs) {
+				if p.ActiveTab != thit.index {
+					p.ActiveTab = thit.index
+					return PickerAction{Handled: true, TabChanged: true, TabIndex: thit.index}
+				}
+				return PickerAction{Handled: true}
+			}
+		}
 	}
 	if p.List != nil {
 		prevItem, hadPrev := p.Selected()
