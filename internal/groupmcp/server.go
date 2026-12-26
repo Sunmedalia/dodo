@@ -63,7 +63,7 @@ type Server struct {
 func NewServer(backend Backend, caller Caller, opts Options) *Server {
 	ver := strings.TrimSpace(opts.Version)
 	if ver == "" {
-		ver = "0.1.6"
+		ver = "0.2.0"
 	}
 	stderr := opts.Stderr
 	if stderr == nil {

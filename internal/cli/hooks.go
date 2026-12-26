@@ -14,7 +14,7 @@ type BuildInfo struct {
 
 func defaultBuildInfo() BuildInfo {
 	return BuildInfo{
-		Version: "0.1.6",
+		Version: "0.2.0",
 		BuildID: "dev",
 	}
 }
