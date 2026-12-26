@@ -65,3 +65,12 @@ func TestResolveModelInfoFullPrecedenceAndExternalCache(t *testing.T) {
 		t.Fatalf("unexpected override precedence: %+v", overridden)
 	}
 }
+
+func TestUnknownModelInputLimitBeforeFallback(t *testing.T) {
+	for _, n := range []int{32000, 512000} {
+		got := ResolveModelInfoFull("custom", "uncatalogued-model", config.LLMProviderConfig{MaxInputTokens: n}, 0, 0, 0)
+		if got.ContextWindow != n || got.MaxInputTokens != n {
+			t.Fatalf("input-only limit %d: %+v", n, got)
+		}
+	}
+}

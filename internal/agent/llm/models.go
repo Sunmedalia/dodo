@@ -211,6 +211,7 @@ func enrichRemoteModelFromInfo(dst *RemoteModel, displayName string, info contra
 	changed := false
 	if dst.DisplayName == "" && strings.TrimSpace(displayName) != "" {
 		dst.DisplayName = strings.TrimSpace(displayName)
+		changed = true
 	}
 	if dst.ContextWindow <= 0 && info.ContextWindow > 0 {
 		dst.ContextWindow = info.ContextWindow
@@ -234,18 +235,21 @@ func enrichRemoteModelFromInfo(dst *RemoteModel, displayName string, info contra
 	}
 	if dst.CacheReadPricePerMTok <= 0 && info.CacheReadPricePerMTok > 0 {
 		dst.CacheReadPricePerMTok = info.CacheReadPricePerMTok
+		changed = true
 	}
 	if dst.CacheWritePricePerMTok <= 0 && info.CacheWritePricePerMTok > 0 {
 		dst.CacheWritePricePerMTok = info.CacheWritePricePerMTok
+		changed = true
 	}
-	if dst.SupportsThinking == nil && info.SupportsThinking {
-		v := true
+	if dst.SupportsThinking == nil && (info.ThinkingKnown || info.SupportsThinking) {
+		v := info.SupportsThinking
 		dst.SupportsThinking = &v
 		changed = true
 	}
-	if dst.SupportsTools == nil && info.SupportsTools {
-		v := true
+	if dst.SupportsTools == nil && (info.ToolsKnown || info.SupportsTools) {
+		v := info.SupportsTools
 		dst.SupportsTools = &v
+		changed = true
 	}
 	if changed {
 		dst.MetadataSource = mergeMetaSource(dst.MetadataSource, source)

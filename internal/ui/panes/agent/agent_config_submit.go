@@ -14,6 +14,26 @@ import (
 	uirt "dodo/internal/ui/runtime"
 )
 
+// Retain only the provider identity, never the draft credentials.
+type draftSelection struct {
+	id, kind, baseURL string
+	models            []appport.RemoteModelInfo
+}
+
+func selectDraftModels(req *appport.ProviderUpsertRequest, models []appport.RemoteModelInfo) draftSelection {
+	if req == nil {
+		return draftSelection{}
+	}
+	return draftSelection{req.ID, req.Kind, req.BaseURL, models}
+}
+
+func (s draftSelection) forProvider(req appport.ProviderUpsertRequest) []appport.RemoteModelInfo {
+	if req.ID != s.id || req.Kind != s.kind || req.BaseURL != s.baseURL {
+		return nil
+	}
+	return s.models
+}
+
 // An async response is valid only for the form and values that requested it.
 type formProbe struct {
 	form   *kit.FormModal
@@ -96,7 +116,7 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 	if res.Canceled {
 		m.cfgOverlay.form = nil
 		m.cfgOverlay.formKind = agentCfgFormNone
-		m.cfgOverlay.draftModels = nil
+		m.cfgOverlay.draftModels = draftSelection{}
 		return nil
 	}
 	fm := m.cfgOverlay.form
@@ -208,8 +228,9 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 			}
 		}
 		// Keep rich fetched metadata for any selected IDs still present in the models field.
-		draftByID := make(map[string]appport.RemoteModelInfo, len(m.cfgOverlay.draftModels))
-		for _, dm := range m.cfgOverlay.draftModels {
+		selected := m.cfgOverlay.draftModels.forProvider(draft)
+		draftByID := make(map[string]appport.RemoteModelInfo, len(selected))
+		for _, dm := range selected {
 			draftByID[strings.ToLower(strings.TrimSpace(dm.ID))] = dm
 		}
 		var richModels []appport.RemoteModelInfo
@@ -228,7 +249,7 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 		draft.Models = richModels
 		m.cfgOverlay.form = nil
 		m.cfgOverlay.formKind = agentCfgFormNone
-		m.cfgOverlay.draftModels = nil
+		m.cfgOverlay.draftModels = draftSelection{}
 		return m.upsertAgentProviderCmd("provider", draft)
 	case agentCfgFormModel:
 		ctxW := 0

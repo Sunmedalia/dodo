@@ -194,3 +194,15 @@ func TestProviderPresetInlineFetchAutoDetectAndModelPickerUX(t *testing.T) {
 		t.Fatalf("unexpected upsert_model mutation: %+v", mut)
 	}
 }
+
+func TestDraftMetadataBoundToProvider(t *testing.T) {
+	req := appport.ProviderUpsertRequest{ID: "p", Kind: "openai-chat", BaseURL: "https://a.example/v1"}
+	s := selectDraftModels(&req, []appport.RemoteModelInfo{{ID: "a", ContextWindow: 32000}})
+	if len(s.forProvider(req)) != 1 {
+		t.Fatal("lost metadata for original provider")
+	}
+	req.BaseURL = "https://b.example/v1"
+	if len(s.forProvider(req)) != 0 {
+		t.Fatal("metadata from previous endpoint carried over")
+	}
+}

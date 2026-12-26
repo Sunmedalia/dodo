@@ -41,7 +41,10 @@ type ModelInfo struct {
 	CacheWrite1hPricePerMTok float64
 	SupportsThinking         bool
 	SupportsTools            bool
-	MetadataSource           string // "model" | "provider" | "global" | "models.dev" | "catalog" | "default"
+	// Cached metadata can explicitly disable a capability or omit it.
+	ThinkingKnown  bool
+	ToolsKnown     bool
+	MetadataSource string // "model" | "provider" | "global" | "models.dev" | "catalog" | "default"
 }
 
 // HasPricing reports whether any non-zero token price is known for this model.
@@ -284,7 +287,6 @@ func ResolveModelInfoWithOverrides(modelID string, providerCfg config.LLMProvide
 func ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput, globalMaxOutput int) ModelInfo {
 	info := ModelInfo{
 		ID:              modelID,
-		ContextWindow:   DefaultUnknownModelContextWindow,
 		MaxOutputTokens: defaultUnknownModelMaxOutput,
 		SupportsTools:   true,
 		MetadataSource:  "default",
@@ -293,8 +295,6 @@ func ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProv
 		info = m
 		info.ID = modelID
 		info.MetadataSource = "catalog"
-	} else if isLocalEndpoint(providerCfg.BaseURL) {
-		info.ContextWindow = LocalUnknownModelContextWindow
 	}
 	if ext, ok := lookupCachedExternalMetadata(providerID, providerCfg, modelID); ok {
 		if ext.ContextWindow > 0 {
@@ -319,8 +319,11 @@ func ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProv
 		if ext.CacheWritePricePerMTok > 0 {
 			info.CacheWritePricePerMTok = ext.CacheWritePricePerMTok
 		}
-		if ext.SupportsThinking {
-			info.SupportsThinking = true
+		if ext.ThinkingKnown || ext.SupportsThinking {
+			info.SupportsThinking = ext.SupportsThinking
+		}
+		if ext.ToolsKnown || ext.SupportsTools {
+			info.SupportsTools = ext.SupportsTools
 		}
 		if ext.MetadataSource != "" {
 			info.MetadataSource = ext.MetadataSource
@@ -391,8 +394,15 @@ func ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProv
 			break
 		}
 	}
-	if info.ContextWindow <= 0 && info.MaxInputTokens > 0 {
-		info.ContextWindow = info.MaxInputTokens
+	if info.ContextWindow <= 0 {
+		switch {
+		case info.MaxInputTokens > 0:
+			info.ContextWindow = info.MaxInputTokens
+		case isLocalEndpoint(providerCfg.BaseURL):
+			info.ContextWindow = LocalUnknownModelContextWindow
+		default:
+			info.ContextWindow = DefaultUnknownModelContextWindow
+		}
 	}
 	if info.ContextWindow > 0 && info.MaxInputTokens > info.ContextWindow {
 		info.MaxInputTokens = info.ContextWindow

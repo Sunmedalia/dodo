@@ -100,7 +100,7 @@ func (m *Model) handleRemoteModelPickerKey(ev *tcell.EventKey, ctx pane.Context)
 			return nil
 		}
 		if forDraft && m.cfgOverlay.form != nil && m.cfgOverlay.formKind == agentCfgFormProvider {
-			m.cfgOverlay.draftModels = mods
+			m.cfgOverlay.draftModels = selectDraftModels(rp.draftReq, mods)
 			m.cfgOverlay.form.SetFieldValue("models", strings.Join(ids, ", "))
 			m.cfgOverlay.form.SetStatus(fmt.Sprintf("✓ Selected %d model(s) with limits — Save to apply", len(mods)), kit.ToneSuccess)
 			return nil
@@ -288,7 +288,7 @@ func (m *Model) openProviderFormCore(existing *appport.ProviderSummary, preset *
 	}
 	m.cfgOverlay.form = fm
 	m.cfgOverlay.formKind = agentCfgFormProvider
-	m.cfgOverlay.draftModels = nil
+	m.cfgOverlay.draftModels = draftSelection{}
 }
 
 func (m *Model) openModelForm(existing *appport.ModelSummary) {

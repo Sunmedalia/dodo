@@ -82,7 +82,7 @@ type agentCfgState struct {
 	formKind          agentCfgFormKind
 	formProv          string
 	formMod           string
-	draftModels       []appport.RemoteModelInfo
+	draftModels       draftSelection
 	remote            *remoteModelPickerState
 	confirm           *kit.ConfirmModal
 	confirmKind       string
@@ -188,7 +188,7 @@ func (m *Model) openAgentConfigOverlay(tab agentCfgTab) uirt.Cmd {
 	m.cfgOverlay.presetPicker = nil
 	m.cfgOverlay.form = nil
 	m.cfgOverlay.formKind = agentCfgFormNone
-	m.cfgOverlay.draftModels = nil
+	m.cfgOverlay.draftModels = draftSelection{}
 	m.cfgOverlay.remote = nil
 	m.cfgOverlay.modelFilterActive = false
 	m.cfgOverlay.loading = true
@@ -202,7 +202,7 @@ func (m *Model) closeAgentConfigOverlay() {
 	m.cfgOverlay.presetPicker = nil
 	m.cfgOverlay.form = nil
 	m.cfgOverlay.formKind = agentCfgFormNone
-	m.cfgOverlay.draftModels = nil
+	m.cfgOverlay.draftModels = draftSelection{}
 	m.cfgOverlay.remote = nil
 	m.cfgOverlay.modelFilterActive = false
 	m.composerFocused = true
@@ -422,9 +422,6 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 				if p := strings.ToLower(strings.TrimSpace(part)); p != "" {
 					checked[p] = true
 				}
-			}
-			for _, dm := range m.cfgOverlay.draftModels {
-				checked[strings.ToLower(strings.TrimSpace(dm.ID))] = true
 			}
 		}
 		rm := kit.NewModal("agent:remote-models:"+m.paneUID, "Select Models · "+ev.res.ProviderID)

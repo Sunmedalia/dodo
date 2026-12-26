@@ -587,3 +587,28 @@ func TestFetchRejectsCrossOriginRedirect(t *testing.T) {
 		t.Fatal("redirect should fail")
 	}
 }
+
+func TestModelsDevCapabilityPrecedence(t *testing.T) {
+	resetModelsDevForTests()
+	t.Cleanup(resetModelsDevForTests)
+	var providers map[string]modelsDevProvider
+	if err := json.Unmarshal([]byte(`{"openai":{"models":{"gpt-5.2":{"tool_call":false,"reasoning":false},"missing-flag":{"limit":{"context":32000}}}}}`), &providers); err != nil {
+		t.Fatal(err)
+	}
+	modelsDevLastPath = modelsDevCachePath("")
+	publishModelsDevCatalog(buildModelsDevCatalog(providers, time.Now(), ""))
+	modelsDevURLOverride = "off"
+	cfg := config.LLMProviderConfig{Kind: "openai-chat", BaseURL: "https://api.openai.com/v1"}
+	m := LookupSingleModelMetadata(context.Background(), "openai", cfg, "gpt-5.2", "", false)
+	if m.SupportsTools == nil || *m.SupportsTools || m.SupportsThinking == nil || *m.SupportsThinking {
+		t.Fatalf("explicit false lost: %+v", m)
+	}
+	info := ResolveModelInfoFull("openai", "gpt-5.2", cfg, 0, 0, 0)
+	if info.SupportsTools || info.SupportsThinking {
+		t.Fatalf("runtime lost disabled capabilities: %+v", info)
+	}
+	unknown := LookupSingleModelMetadata(context.Background(), "openai", cfg, "missing-flag", "", false)
+	if unknown.SupportsTools != nil || unknown.SupportsThinking != nil {
+		t.Fatalf("invented capabilities: %+v", unknown)
+	}
+}

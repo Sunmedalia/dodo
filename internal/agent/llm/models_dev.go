@@ -43,8 +43,8 @@ type modelsDevProvider struct {
 type modelsDevModel struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
-	Reasoning bool   `json:"reasoning"`
-	ToolCall  bool   `json:"tool_call"`
+	Reasoning *bool  `json:"reasoning"`
+	ToolCall  *bool  `json:"tool_call"`
 	Limit     *struct {
 		Context int `json:"context"`
 		Input   int `json:"input"`
@@ -171,7 +171,6 @@ func toModelsDevEntry(modelKey string, m modelsDevModel) (modelsDevEntry, bool) 
 	}
 	info := contract.ModelInfo{
 		ID:             id,
-		SupportsTools:  true,
 		MetadataSource: "models.dev",
 	}
 	if m.Limit != nil {
@@ -196,17 +195,22 @@ func toModelsDevEntry(modelKey string, m modelsDevModel) (modelsDevEntry, bool) 
 			info.CacheWritePricePerMTok = m.Cost.CacheWrite
 		}
 	}
-	thinking := m.Reasoning
-	if !thinking && m.Capabilities != nil && m.Capabilities.Reasoning != nil {
-		thinking = m.Capabilities.Reasoning.Supported
+	thinking, tools := m.Reasoning, m.ToolCall
+	if m.Capabilities != nil {
+		if m.Capabilities.Reasoning != nil {
+			thinking = &m.Capabilities.Reasoning.Supported
+		}
+		if m.Capabilities.Tools != nil {
+			tools = &m.Capabilities.Tools.Supported
+		}
 	}
-	info.SupportsThinking = thinking
-	if m.Capabilities != nil && m.Capabilities.Tools != nil {
-		info.SupportsTools = m.Capabilities.Tools.Supported
-	} else {
-		info.SupportsTools = m.ToolCall || info.SupportsTools
+	if thinking != nil {
+		info.ThinkingKnown, info.SupportsThinking = true, *thinking
 	}
-	if info.ContextWindow == 0 && info.MaxInputTokens == 0 && info.MaxOutputTokens == 0 && !info.HasPricing() {
+	if tools != nil {
+		info.ToolsKnown, info.SupportsTools = true, *tools
+	}
+	if info.ContextWindow == 0 && info.MaxInputTokens == 0 && info.MaxOutputTokens == 0 && !info.HasPricing() && !info.ToolsKnown && !info.ThinkingKnown {
 		return modelsDevEntry{}, false
 	}
 	return modelsDevEntry{
