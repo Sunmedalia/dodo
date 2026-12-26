@@ -3,11 +3,11 @@ package agent
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	uirt "dodo/internal/ui/runtime"
@@ -19,40 +19,53 @@ func (m *Model) handleRemoteModelPickerKey(ev *tcell.EventKey, ctx pane.Context)
 	if rp == nil {
 		return nil
 	}
+	filtered := m.filteredRemoteModels(rp)
 	name := kit.NormalizeKey(ev)
 	switch name {
-	case "escape", "q":
+	case "escape":
+		if rp.filter != nil && rp.filter.Value() != "" {
+			rp.filter.SetValue("")
+			rp.selected = 0
+			rp.scroll = 0
+			return nil
+		}
 		m.cfgOverlay.remote = nil
 		return nil
-	case "j", "down":
-		if rp.selected+1 < len(rp.models) {
-			rp.selected++
-		}
-	case "k", "up":
+	case "up", "ctrl+p", "ctrl+k":
 		if rp.selected > 0 {
 			rp.selected--
 		}
+		return nil
+	case "down", "ctrl+n", "ctrl+j":
+		if rp.selected+1 < len(filtered) {
+			rp.selected++
+		}
+		return nil
 	case "space":
-		if rp.selected >= 0 && rp.selected < len(rp.models) {
-			id := rp.models[rp.selected].ID
+		if rp.selected >= 0 && rp.selected < len(filtered) {
+			id := filtered[rp.selected].ID
 			rp.checked[id] = !rp.checked[id]
 		}
-	case "a":
-		allOn := true
-		for _, mod := range rp.models {
+		return nil
+	case "ctrl+a":
+		allOn := len(filtered) > 0
+		for _, mod := range filtered {
 			if !rp.checked[mod.ID] {
 				allOn = false
 				break
 			}
 		}
-		for _, mod := range rp.models {
+		for _, mod := range filtered {
 			rp.checked[mod.ID] = !allOn
 		}
+		return nil
 	case "enter":
 		var ids []string
+		var mods []appport.RemoteModelInfo
 		for _, mod := range rp.models {
 			if rp.checked[mod.ID] {
 				ids = append(ids, mod.ID)
+				mods = append(mods, mod)
 			}
 		}
 		pid := rp.providerID
@@ -64,8 +77,17 @@ func (m *Model) handleRemoteModelPickerKey(ev *tcell.EventKey, ctx pane.Context)
 		return m.upsertAgentProviderCmd("models", appport.ProviderUpsertRequest{
 			ID:        pid,
 			ModelIDs:  ids,
+			Models:    mods,
 			MergeOnly: true,
 		})
+	default:
+		if rp.filter == nil {
+			rp.filter = newRemoteModelFilterInput()
+		}
+		if _, changed := rp.filter.HandleKey(ev, name); changed {
+			rp.selected = 0
+			rp.scroll = 0
+		}
 	}
 	return nil
 }
@@ -139,7 +161,7 @@ func (m *Model) openAgentCfgEditSelected(ctx pane.Context) uirt.Cmd {
 
 func (m *Model) openProviderForm(existing *appport.ProviderSummary) {
 	title := "Add LLM Provider"
-	idVal, nameVal, kindVal, baseVal, envVal, timeoutVal, hdrVal := "", "", "openai-chat", "", "", "", ""
+	idVal, nameVal, kindVal, baseVal, envVal, timeoutVal, hdrVal, ctxVal, outVal := "", "", "openai-chat", "", "", "", "", "", ""
 	insecure, disabled := false, false
 	if existing != nil {
 		title = "Edit Provider · " + existing.ID
@@ -151,20 +173,15 @@ func (m *Model) openProviderForm(existing *appport.ProviderSummary) {
 		if existing.TimeoutSec > 0 {
 			timeoutVal = strconv.Itoa(existing.TimeoutSec)
 		}
+		if existing.ContextWindow > 0 {
+			ctxVal = strconv.Itoa(existing.ContextWindow)
+		}
+		if existing.MaxOutputTokens > 0 {
+			outVal = strconv.Itoa(existing.MaxOutputTokens)
+		}
 		insecure = existing.AllowInsecureHTTP
 		disabled = existing.Disabled
-		if len(existing.Headers) > 0 {
-			keys := make([]string, 0, len(existing.Headers))
-			for k := range existing.Headers {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			parts := make([]string, 0, len(keys))
-			for _, k := range keys {
-				parts = append(parts, k+"="+existing.Headers[k])
-			}
-			hdrVal = strings.Join(parts, "; ")
-		}
+		hdrVal = formatKeyValuePairs(existing.Headers)
 	}
 	fm := kit.NewFormModal("agent:cfg:prov:"+m.paneUID, title)
 	fm.Open(title, "Save", []kit.FormField{
@@ -177,6 +194,8 @@ func (m *Model) openProviderForm(existing *appport.ProviderSummary) {
 		{ID: "models", Label: "Add Model IDs (comma-separated)", Kind: kit.FieldText, Placeholder: "gpt-5, gpt-4o"},
 		{ID: "timeout", Label: "Timeout Seconds (optional)", Kind: kit.FieldText, Value: timeoutVal, Placeholder: "180"},
 		{ID: "headers", Label: "Custom Headers (K=V; semicolon-sep)", Kind: kit.FieldText, Value: hdrVal},
+		{ID: "ctx_win", Label: "Default Context Window (optional)", Kind: kit.FieldText, Value: ctxVal, Placeholder: "128000"},
+		{ID: "max_out", Label: "Default Max Output Tokens (optional)", Kind: kit.FieldText, Value: outVal, Placeholder: "16384"},
 		{ID: "insecure", Label: "Allow Insecure HTTP (LAN)", Kind: kit.FieldToggle, BoolValue: insecure},
 		{ID: "disabled", Label: "Disable Provider", Kind: kit.FieldToggle, BoolValue: disabled},
 	}, nil)
@@ -227,7 +246,7 @@ func (m *Model) openModelForm(existing *appport.ModelSummary) {
 
 func (m *Model) openMCPForm(existing *appport.EcosystemMCPInfo) {
 	title := "Add MCP Server"
-	idVal, trVal, val := "", "stdio", ""
+	idVal, trVal, val, envVal, hdrVal, toVal := "", "stdio", "", "", "", ""
 	if existing != nil {
 		title = "Edit MCP · " + existing.ID
 		idVal = existing.ID
@@ -235,7 +254,12 @@ func (m *Model) openMCPForm(existing *appport.EcosystemMCPInfo) {
 		if strings.EqualFold(trVal, "http") || strings.EqualFold(trVal, "sse") {
 			val = nonEmpty(existing.URL, existing.Command)
 		} else {
-			val = formatShellCommand(existing.Command, existing.Args)
+			val = textutil.FormatShellCommand(existing.Command, existing.Args)
+		}
+		envVal = formatKeyValuePairs(existing.Env)
+		hdrVal = formatKeyValuePairs(existing.Headers)
+		if existing.TimeoutSec > 0 {
+			toVal = strconv.Itoa(existing.TimeoutSec)
 		}
 	}
 	fm := kit.NewFormModal("agent:cfg:mcp:"+m.paneUID, title)
@@ -243,6 +267,9 @@ func (m *Model) openMCPForm(existing *appport.EcosystemMCPInfo) {
 		{ID: "id", Label: "Server ID", Kind: kit.FieldText, Required: true, Value: idVal, Placeholder: "github, filesystem"},
 		{ID: "transport", Label: "Transport", Kind: kit.FieldSelect, Options: []string{"stdio", "http"}, Value: trVal},
 		{ID: "target", Label: "Command (stdio) or URL (http)", Kind: kit.FieldText, Required: true, Value: val, Placeholder: "npx -y @modelcontextprotocol/server-github"},
+		{ID: "env", Label: "Env Vars (K=V; ${secret:...} ok)", Kind: kit.FieldText, Value: envVal, Placeholder: "GITHUB_TOKEN=${secret:github_token}"},
+		{ID: "headers", Label: "HTTP Headers (K=V; ${secret:...} ok)", Kind: kit.FieldText, Value: hdrVal, Placeholder: "Authorization=Bearer ${secret:mcp_tok}"},
+		{ID: "timeout", Label: "Timeout Seconds (optional, 0-300)", Kind: kit.FieldText, Value: toVal, Placeholder: "30"},
 	}, nil)
 	m.cfgOverlay.form = fm
 	m.cfgOverlay.formKind = agentCfgFormMCP
@@ -332,7 +359,7 @@ func (m *Model) activateAgentSafetyRow(row agentCfgRow) uirt.Cmd {
 		}
 		fm := kit.NewFormModal("agent:cfg:webprov:"+m.paneUID, "Web Search Provider")
 		fm.Open("Web Search Provider", "Save", []kit.FormField{
-			{ID: "provider", Label: "Search Provider (blank = auto)", Kind: kit.FieldText, Value: val, Placeholder: "tavily, brave, duckduckgo"},
+			{ID: "provider", Label: "Search Provider (blank = auto)", Kind: kit.FieldText, Value: val, Placeholder: "auto, duckduckgo, bing"},
 		}, nil)
 		m.cfgOverlay.form = fm
 		m.cfgOverlay.formKind = agentCfgFormWebProvider
@@ -352,42 +379,14 @@ func (m *Model) activateAgentSafetyRow(row agentCfgRow) uirt.Cmd {
 		return m.mutateAgentEcoCmd("show tool args", appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "show_tool_args", BoolVal: !row.boolVal})
 	case "saf:tok_spd":
 		return m.mutateAgentEcoCmd("show token speed", appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "show_token_speed", BoolVal: !row.boolVal})
+	default:
+		return m.activateAgentSafetyExtraRow(row)
 	}
 	return nil
 }
 
 func (m *Model) deleteAgentCfgSelected(ctx pane.Context) uirt.Cmd {
-	if m.cfgOverlay.selected < 0 || m.cfgOverlay.selected >= len(m.cfgOverlay.rows) {
-		return nil
-	}
-	row := m.cfgOverlay.rows[m.cfgOverlay.selected]
-	if !row.deletable {
-		return nil
-	}
-	switch m.cfgOverlay.tab {
-	case agentCfgProviders:
-		if row.providerID != "" {
-			return m.deleteAgentProviderCmd(row.providerID)
-		}
-	case agentCfgModels:
-		if row.providerID != "" && row.modelID != "" {
-			return m.mutateAgentEcoCmd("model", appport.EcosystemMutationRequest{Op: "delete_model", Key: row.providerID, Value: row.modelID})
-		}
-	case agentCfgAPIKeys:
-		if row.providerID != "" {
-			return m.upsertAgentProviderCmd("API key cleared", appport.ProviderUpsertRequest{ID: row.providerID, ClearAPIKey: true, MergeOnly: true})
-		}
-	case agentCfgMCP:
-		if strings.HasPrefix(row.id, "mcp:") {
-			return m.mutateAgentEcoCmd("MCP server", appport.EcosystemMutationRequest{Op: "delete_mcp", Key: strings.TrimPrefix(row.id, "mcp:")})
-		}
-	case agentCfgSkills:
-		if strings.HasPrefix(row.id, "skill:dir:") {
-			return m.mutateAgentEcoCmd("skills dir", appport.EcosystemMutationRequest{Op: "remove_skills_dir", Value: strings.TrimPrefix(row.id, "skill:dir:")})
-		}
-	}
-	_ = ctx
-	return nil
+	return m.confirmDeleteAgentCfgSelected(ctx)
 }
 
 func (m *Model) fetchAgentCfgRemoteModels(ctx pane.Context) uirt.Cmd {
@@ -451,14 +450,47 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 			}
 			return nil
 		}
+		ctxWin := 0
+		if rawCtx := strings.TrimSpace(res.Values["ctx_win"]); rawCtx != "" {
+			n, err := strconv.Atoi(rawCtx)
+			if err != nil || n < 0 {
+				if fm != nil {
+					fm.Error = "Default Context Window must be a non-negative integer"
+				}
+				return nil
+			}
+			ctxWin = n
+		}
+		maxOut := 0
+		if rawOut := strings.TrimSpace(res.Values["max_out"]); rawOut != "" {
+			n, err := strconv.Atoi(rawOut)
+			if err != nil || n < 0 {
+				if fm != nil {
+					fm.Error = "Default Max Output Tokens must be a non-negative integer"
+				}
+				return nil
+			}
+			maxOut = n
+		}
 		if m.cfgAdvPort() == nil {
 			m.setNotice("Advanced agent config unavailable", kit.ToneWarning, ctx)
 			return nil
 		}
+		pid := strings.TrimSpace(res.Values["id"])
+		isNew := true
+		for _, existing := range m.cfgOverlay.snap.Providers {
+			if strings.EqualFold(existing.ID, pid) {
+				isNew = false
+				break
+			}
+		}
+		if isNew && len(mids) == 0 {
+			m.cfgOverlay.pendingPostProv = pid
+		}
 		m.cfgOverlay.form = nil
 		m.cfgOverlay.formKind = agentCfgFormNone
 		return m.upsertAgentProviderCmd("provider", appport.ProviderUpsertRequest{
-			ID:                strings.TrimSpace(res.Values["id"]),
+			ID:                pid,
 			Name:              strings.TrimSpace(res.Values["name"]),
 			Kind:              strings.TrimSpace(res.Values["kind"]),
 			BaseURL:           strings.TrimSpace(res.Values["base_url"]),
@@ -468,6 +500,8 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 			TimeoutSec:        timeoutSec,
 			Headers:           hdrs,
 			HeadersSet:        true,
+			ContextWindow:     ctxWin,
+			MaxOutputTokens:   maxOut,
 			AllowInsecureHTTP: res.Bools["insecure"],
 			Disabled:          res.Bools["disabled"],
 		})
@@ -521,12 +555,37 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 			m.setNotice("Advanced agent config unavailable", kit.ToneWarning, ctx)
 			return nil
 		}
+		envPairs, err := parseHeaderPairs(res.Values["env"])
+		if err != nil {
+			if fm != nil {
+				fm.Error = "Env vars: " + err.Error()
+			}
+			return nil
+		}
+		hdrPairs, err := parseHeaderPairs(res.Values["headers"])
+		if err != nil {
+			if fm != nil {
+				fm.Error = "Headers: " + err.Error()
+			}
+			return nil
+		}
+		toSec := 0
+		if rawTO := strings.TrimSpace(res.Values["timeout"]); rawTO != "" {
+			n, err := strconv.Atoi(rawTO)
+			if err != nil || n < 0 || n > 300 {
+				if fm != nil {
+					fm.Error = "Timeout must be 0..300 seconds"
+				}
+				return nil
+			}
+			toSec = n
+		}
 		tr := strings.TrimSpace(res.Values["transport"])
 		rawTarget := strings.TrimSpace(res.Values["target"])
 		cmdOrURL := rawTarget
 		var args []string
 		if tr != "http" {
-			if parts := parseShellArgs(rawTarget); len(parts) > 0 {
+			if parts := textutil.ParseShellArgs(rawTarget); len(parts) > 0 {
 				cmdOrURL = parts[0]
 				args = parts[1:]
 			}
@@ -534,12 +593,19 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 		m.cfgOverlay.form = nil
 		m.cfgOverlay.formKind = agentCfgFormNone
 		return m.mutateAgentEcoCmd("MCP server", appport.EcosystemMutationRequest{
-			Op:        "upsert_mcp",
-			Key:       strings.TrimSpace(res.Values["id"]),
-			Secondary: tr,
-			Value:     cmdOrURL,
-			Args:      args,
+			Op:         "upsert_mcp",
+			Key:        strings.TrimSpace(res.Values["id"]),
+			Secondary:  tr,
+			Value:      cmdOrURL,
+			Args:       args,
+			Env:        envPairs,
+			EnvSet:     true,
+			Headers:    hdrPairs,
+			HeadersSet: true,
+			IntVal:     toSec,
 		})
+	case agentCfgFormSafetyVal:
+		return m.submitSafetyValueForm(res, ctx)
 	case agentCfgFormSkillDir:
 		if m.cfgAdvPort() == nil {
 			m.setNotice("Advanced agent config unavailable", kit.ToneWarning, ctx)
@@ -594,76 +660,6 @@ func parseHeaderPairs(raw string) (map[string]string, error) {
 		out[k] = strings.TrimSpace(v)
 	}
 	return out, nil
-}
-
-func parseShellArgs(raw string) []string {
-	var out []string
-	var cur strings.Builder
-	inToken := false
-	var quote rune
-	escaped := false
-	for _, r := range raw {
-		if escaped {
-			cur.WriteRune(r)
-			escaped = false
-			inToken = true
-			continue
-		}
-		if r == '\\' && quote != '\'' {
-			escaped = true
-			inToken = true
-			continue
-		}
-		if quote != 0 {
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-			continue
-		}
-		switch r {
-		case '"', '\'':
-			quote = r
-			inToken = true
-		case ' ', '\t', '\n', '\r':
-			if inToken {
-				out = append(out, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		default:
-			cur.WriteRune(r)
-			inToken = true
-		}
-	}
-	if escaped {
-		cur.WriteRune('\\')
-	}
-	if inToken {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-func formatShellCommand(cmd string, args []string) string {
-	quoteArg := func(s string) string {
-		if s == "" {
-			return `""`
-		}
-		if !strings.ContainsAny(s, " \t\n\r\"'\\") {
-			return s
-		}
-		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
-	}
-	parts := make([]string, 0, 1+len(args))
-	if strings.TrimSpace(cmd) != "" {
-		parts = append(parts, quoteArg(cmd))
-	}
-	for _, a := range args {
-		parts = append(parts, quoteArg(a))
-	}
-	return strings.Join(parts, " ")
 }
 
 func (m *Model) upsertAgentProviderCmd(label string, req appport.ProviderUpsertRequest) uirt.Cmd {

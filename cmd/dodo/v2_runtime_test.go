@@ -16,7 +16,7 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/server"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	uiapp "dodo/internal/ui/app"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
@@ -40,6 +40,18 @@ func TestCmdDodoV2EntrypointsAndHooks(t *testing.T) {
 			gotLocal = req
 			return 0, nil
 		}
+		code, err = cli.Run([]string{t.TempDir()}, cli.BuildInfo{Version: version, BuildID: buildID}, stub)
+		if code != 0 || err != nil || gotLocal.UIVersion != cli.UIVersionV2 {
+			t.Fatalf("default attach routing = (%d, %v, ui=%q)", code, err, gotLocal.UIVersion)
+		}
+
+		gotLocal = cli.AttachLocalRequest{}
+		code, err = cli.Run([]string{"--ui=v1", t.TempDir()}, cli.BuildInfo{Version: version, BuildID: buildID}, stub)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("--ui=v1 must be rejected as retired, got (%d, %v)", code, err)
+		}
+
+		gotLocal = cli.AttachLocalRequest{}
 		code, err = cli.Run([]string{"--ui=v2", t.TempDir()}, cli.BuildInfo{Version: version, BuildID: buildID}, stub)
 		if code != 0 || err != nil || gotLocal.UIVersion != cli.UIVersionV2 {
 			t.Fatalf("--ui=v2 attach routing = (%d, %v, ui=%q)", code, err, gotLocal.UIVersion)
@@ -94,8 +106,8 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 			t.Fatalf("unexpected uiapp.Options: theme=%q mode=%q factory=%v osc=%v",
 				gotOpts.ThemeName, gotOpts.ModeLabel, gotOpts.PaneFactory != nil, gotOpts.OSC52Writer != nil)
 		}
-		if !strings.Contains(stderr.String(), "dodo --ui=v2 /repo/v2demo") {
-			t.Fatalf("expected v2 detach hint in stderr, got %q", stderr.String())
+		if !strings.Contains(stderr.String(), "Reattach with: dodo /repo/v2demo") {
+			t.Fatalf("expected clean detach hint in stderr, got %q", stderr.String())
 		}
 	})
 

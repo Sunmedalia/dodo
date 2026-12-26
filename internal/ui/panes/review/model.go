@@ -17,6 +17,8 @@ import (
 const (
 	defaultExpandLines = 15
 	responsiveQueueMin = 64
+	defaultHistLimit   = 50
+	defaultGitExtLimit = 30
 )
 
 var _ pane.Model = (*Model)(nil)
@@ -34,6 +36,22 @@ type focusSide uint8
 const (
 	focusQueue focusSide = iota
 	focusDiff
+)
+
+type historySubTab uint8
+
+const (
+	histSubCommits historySubTab = iota
+	histSubBranches
+	histSubStashes
+)
+
+type historyPaneFocus uint8
+
+const (
+	histFocusList historyPaneFocus = iota
+	histFocusFiles
+	histFocusDiff
 )
 
 // Internal async messages produced by Model's runtime.Cmds.
@@ -78,18 +96,37 @@ type Model struct {
 
 	activeTab            workbenchTab
 	gitStatus            appport.GitStatusResult
+	gitFilesFiltered     []appport.GitFileStatus
 	gitLog               appport.GitLogResult
 	gitBranches          appport.GitBranchesResult
 	gitDiffStaged        bool
+	historySub           historySubTab
 	historyFocusBranches bool
+	historyFocus         historyPaneFocus
+	historyFilterEditing bool
+	historyFilterInput   singleLineInput
+	historyFilterQuery   string
+	historyLimit         int
+	changesFilterEditing bool
+	changesFilterInput   singleLineInput
+	changesFilterQuery   string
 	gitFileList          *kit.VirtualList
 	gitLogList           *kit.VirtualList
 	gitBranchList        *kit.VirtualList
+	gitStashList         *kit.VirtualList
+	gitCommitFilesList   *kit.VirtualList
 	gitModal             gitModalKind
 	gitModalTarget       string
 	gitForm              *kit.FormModal
 	gitConfirm           *kit.ConfirmModal
 	gitExt               gitExtState
+	gitStatusSeq         uint64
+	gitDiffSeq           uint64
+	gitLogSeq            uint64
+	gitBranchesSeq       uint64
+	gitMutating          bool
+	gitPushing           bool
+	pendingGitHunk       int
 
 	initialized bool
 	loading     bool
@@ -97,6 +134,7 @@ type Model struct {
 	hasLoaded   bool
 
 	snapshot appport.ReviewSnapshot
+	allFiles []appport.ReviewFileSummary
 	files    []appport.ReviewFileSummary
 	selected int
 	expanded map[string]expandedHunk
@@ -105,8 +143,14 @@ type Model struct {
 	diffView *kit.DiffView
 	hits     *render.HitMap
 
-	queueVis queueVisibility
-	focus    focusSide
+	queueVis       queueVisibility
+	focus          focusSide
+	defaultMode    string
+	manualDiffMode bool
+
+	queueFilterEditing bool
+	queueFilterInput   singleLineInput
+	queueFilterQuery   string
 
 	pendingAdvancePath string
 	pendingAdvanceHunk int
@@ -154,17 +198,55 @@ func New(paneUID string, workspaceID int, review appport.ReviewPort) *Model {
 	gitBranchList.HitKind = render.HitSidebarItem
 	gitBranchList.ShowScrollbar = true
 
-	return &Model{
-		paneUID:       paneUID,
-		workspaceID:   workspaceID,
-		port:          review,
-		expanded:      make(map[string]expandedHunk),
-		fileList:      fileList,
-		diffView:      diffView,
-		gitFileList:   gitFileList,
-		gitLogList:    gitLogList,
-		gitBranchList: gitBranchList,
-		hits:          render.NewHitMap(),
+	gitStashList := kit.NewVirtualList(idPrefix + ":git_stashes")
+	gitStashList.HitKind = render.HitSidebarItem
+	gitStashList.ShowScrollbar = true
+
+	gitCommitFilesList := kit.NewVirtualList(idPrefix + ":git_commit_files")
+	gitCommitFilesList.HitKind = render.HitSidebarItem
+	gitCommitFilesList.ShowScrollbar = true
+
+	m := &Model{
+		paneUID:            paneUID,
+		workspaceID:        workspaceID,
+		port:               review,
+		expanded:           make(map[string]expandedHunk),
+		fileList:           fileList,
+		diffView:           diffView,
+		gitFileList:        gitFileList,
+		gitLogList:         gitLogList,
+		gitBranchList:      gitBranchList,
+		gitStashList:       gitStashList,
+		gitCommitFilesList: gitCommitFilesList,
+		historyLimit:       defaultHistLimit,
+		hits:               render.NewHitMap(),
+	}
+	m.initGitExtWidgets(idPrefix)
+	return m
+}
+
+// SetDefaultViewMode configures the initial/updated review diff mode ("unified"|"split").
+func (m *Model) SetDefaultViewMode(mode string, force bool) {
+	if m == nil || m.diffView == nil {
+		return
+	}
+	clean := strings.ToLower(strings.TrimSpace(mode))
+	if clean != "split" {
+		clean = "unified"
+	}
+	m.defaultMode = clean
+	if m.manualDiffMode && !force {
+		return
+	}
+	want := kit.DiffModeUnified
+	if clean == "split" {
+		want = kit.DiffModeSplit
+	}
+	if m.diffView.Mode != want {
+		m.diffView.SetMode(want)
+	}
+	if force {
+		m.manualDiffMode = false
 	}
 }
 
@@ -212,7 +294,9 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	return m.searchEditing || m.gitModal != gitModalNone || m.hasGitExtModal()
+	return m.searchEditing || m.queueFilterEditing || m.changesFilterEditing ||
+		m.historyFilterEditing || m.gitExt.prSearchEditing || m.gitExt.issueSearchEditing ||
+		m.gitModal != gitModalNone || m.hasGitExtModal()
 }
 
 // FooterHints returns contextual key hints for the workbench status bar.
@@ -337,6 +421,17 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.gitExt.form.HandlePaste(ev.Text)
 		} else if m.gitModal != gitModalNone && m.gitForm != nil {
 			m.gitForm.HandlePaste(ev.Text)
+		} else if m.queueFilterEditing && m.queueFilterInput.Insert(ev.Text) {
+			m.applyReviewQueueFilter(m.queueFilterInput.Value())
+		} else if m.changesFilterEditing && m.changesFilterInput.Insert(ev.Text) {
+			m.applyChangesFilter(m.changesFilterInput.Value())
+		} else if m.historyFilterEditing && m.historyFilterInput.Insert(ev.Text) {
+			m.historyFilterQuery = m.historyFilterInput.Value()
+			m.clampHistorySelections()
+		} else if m.gitExt.prSearchEditing && m.gitExt.prSearchInput.Insert(ev.Text) {
+			// Wait for Enter in remote PR search
+		} else if m.gitExt.issueSearchEditing && m.gitExt.issueSearchInput.Insert(ev.Text) {
+			// Wait for Enter in remote Issue search
 		} else if m.searchEditing && m.searchInput.Insert(ev.Text) {
 			m.applySearch(m.searchInput.Value())
 		}
@@ -369,6 +464,7 @@ func (m *Model) resetWorkspaceState() {
 	m.decisionInFlight = ""
 	m.expandingKey = ""
 	m.snapshot = appport.ReviewSnapshot{WorkspaceID: m.workspaceID}
+	m.allFiles = nil
 	m.files = nil
 	m.selected = -1
 	clear(m.expanded)
@@ -376,16 +472,39 @@ func (m *Model) resetWorkspaceState() {
 	m.diffView.SetUnifiedDiff("", "")
 	m.bannerText = ""
 	m.bannerStale = false
+	m.queueFilterEditing = false
+	m.queueFilterInput.Clear()
+	m.queueFilterQuery = ""
+	m.changesFilterEditing = false
+	m.changesFilterInput.Clear()
+	m.changesFilterQuery = ""
+	m.historyFilterEditing = false
+	m.historyFilterInput.Clear()
+	m.historyFilterQuery = ""
 	m.gitStatus = appport.GitStatusResult{}
+	m.gitFilesFiltered = nil
 	m.gitLog = appport.GitLogResult{}
 	m.gitBranches = appport.GitBranchesResult{}
 	m.gitFileList.SetCount(0)
 	m.gitLogList.SetCount(0)
 	m.gitBranchList.SetCount(0)
+	if m.gitStashList != nil {
+		m.gitStashList.SetCount(0)
+	}
+	if m.gitCommitFilesList != nil {
+		m.gitCommitFilesList.SetCount(0)
+	}
 	m.gitModal = gitModalNone
 	m.gitForm = nil
 	m.gitConfirm = nil
+	m.gitMutating = false
+	m.gitPushing = false
+	idPrefix := m.paneUID
+	if idPrefix == "" {
+		idPrefix = "review"
+	}
 	m.gitExt = gitExtState{}
+	m.initGitExtWidgets(idPrefix)
 }
 
 func (m *Model) handleEventEnvelope(ev appport.EventEnvelope, ctx pane.Context) runtime.Cmd {
@@ -406,244 +525,81 @@ func (m *Model) handleFocusAction(act pane.FocusActionMsg, ctx pane.Context) run
 	if act.PaneUID != "" && m.paneUID != "" && act.PaneUID != m.paneUID {
 		return nil
 	}
+	wsID := m.effectiveWorkspaceID(ctx)
 	switch strings.ToLower(strings.TrimSpace(act.Action)) {
 	case "toggle_diff_mode":
 		m.toggleDiffMode(ctx)
 	case "search":
-		m.openSearch()
-	}
-	return nil
-}
-
-func (m *Model) handleListLoaded(msg reviewListLoadedMsg, ctx pane.Context) runtime.Cmd {
-	if msg.seq != 0 && msg.seq < m.loadSeq {
-		return nil
-	}
-	curWS := m.effectiveWorkspaceID(ctx)
-	if curWS > 0 {
-		if msg.wsID > 0 && msg.wsID != curWS {
-			return nil
-		}
-		if msg.snapshot.WorkspaceID > 0 && msg.snapshot.WorkspaceID != curWS {
-			return nil
-		}
-	}
-	m.loading = false
-	m.hasLoaded = true
-	if msg.err != nil {
-		m.setBanner(kit.ToneError, "Review load failed: "+msg.err.Error(), false, ctx)
-		return nil
-	}
-
-	prevPath := ""
-	prevHunk := m.diffView.CurrentHunk()
-	prevScrollY := m.diffView.ScrollY
-	if cur, ok := m.SelectedFile(); ok {
-		prevPath = cur.Path
-	}
-
-	m.snapshot = msg.snapshot
-	m.files = append([]appport.ReviewFileSummary(nil), msg.snapshot.Files...)
-	m.pruneExpanded()
-	m.fileList.SetCount(len(m.files))
-
-	if len(m.files) == 0 {
-		m.selected = -1
-		if m.activeTab == tabReview {
-			m.diffView.SetUnifiedDiff("", "")
-		}
-		return nil
-	}
-
-	nextIdx := m.selected
-	if prevPath != "" {
-		for i, f := range m.files {
-			if f.Path == prevPath {
-				nextIdx = i
-				break
-			}
-		}
-	}
-	if nextIdx < 0 {
-		nextIdx = 0
-	}
-	if nextIdx >= len(m.files) {
-		nextIdx = len(m.files) - 1
-	}
-	sameFile := prevPath != "" && m.files[nextIdx].Path == prevPath
-	m.selected = nextIdx
-	m.fileList.Select(nextIdx)
-	targetHunk := prevHunk
-	if m.pendingAdvancePath != "" {
-		advPath := m.pendingAdvancePath
-		advHunk := m.pendingAdvanceHunk
-		m.pendingAdvancePath = ""
-		m.pendingAdvanceHunk = -1
-		if sameFile && m.files[nextIdx].Path == advPath {
-			if nextH := nextPendingHunkIndex(m.files[nextIdx], advHunk); nextH >= 0 {
-				targetHunk = nextH
-			}
-		}
-	}
-	if m.activeTab == tabReview {
-		m.syncDiffView(sameFile, targetHunk, prevScrollY)
-	}
-	return nil
-}
-
-func nextPendingHunkIndex(f appport.ReviewFileSummary, decidedIdx int) int {
-	if len(f.Hunks) == 0 {
-		return -1
-	}
-	if decidedIdx >= 0 && decidedIdx < len(f.Hunks) {
-		st := strings.ToLower(strings.TrimSpace(f.Hunks[decidedIdx].Status))
-		if st != "accepted" && st != "rejected" {
-			return -1
-		}
-	}
-	for i := decidedIdx + 1; i < len(f.Hunks); i++ {
-		st := strings.ToLower(strings.TrimSpace(f.Hunks[i].Status))
-		if st != "accepted" && st != "rejected" {
-			return i
-		}
-	}
-	for i := 0; i < len(f.Hunks); i++ {
-		st := strings.ToLower(strings.TrimSpace(f.Hunks[i].Status))
-		if st != "accepted" && st != "rejected" {
-			return i
-		}
-	}
-	return -1
-}
-
-func (m *Model) pruneExpanded() {
-	if len(m.expanded) == 0 {
-		return
-	}
-	valid := make(map[string]struct{}, len(m.files)*2)
-	for _, f := range m.files {
-		if len(f.Hunks) > 0 {
-			for hi := range f.Hunks {
-				valid[expandKey(f.Path, f.Revision, hi)] = struct{}{}
-			}
+		if m.activeTab == tabGitChanges {
+			m.openChangesFilter()
+		} else if m.activeTab == tabGitHistory {
+			m.openHistoryFilter()
+		} else if m.activeTab == tabGitPRs {
+			m.openPRSearch()
+		} else if m.activeTab == tabGitIssues {
+			m.openIssueSearch()
 		} else {
-			prefix := fmt.Sprintf("%s#%d#", f.Path, f.Revision)
-			for k := range m.expanded {
-				if strings.HasPrefix(k, prefix) {
-					valid[k] = struct{}{}
-				}
+			m.openSearch()
+		}
+	case "tab:review", "review":
+		return m.switchWorkbenchTab(tabReview, ctx)
+	case "tab:changes", "changes":
+		return m.switchWorkbenchTab(tabGitChanges, ctx)
+	case "git.history":
+		if m.gitPort != nil {
+			return m.switchWorkbenchTab(tabGitHistory, ctx)
+		}
+	case "git.branches":
+		if m.gitPort != nil {
+			m.historySub = histSubBranches
+			m.historyFocusBranches = true
+			return m.switchWorkbenchTab(tabGitHistory, ctx)
+		}
+	case "git.pr":
+		if m.gitAdv() != nil {
+			return m.switchWorkbenchTab(tabGitPRs, ctx)
+		}
+	case "git.issues":
+		if m.gitAdv() != nil {
+			return m.switchWorkbenchTab(tabGitIssues, ctx)
+		}
+	case "git.commit":
+		if m.gitPort != nil {
+			if m.activeTab != tabGitChanges {
+				cmd := m.switchWorkbenchTab(tabGitChanges, ctx)
+				m.openCommitModal()
+				return cmd
 			}
+			m.openCommitModal()
+		}
+	case "git.fetch":
+		if m.gitAdv() != nil {
+			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"})
+		}
+	case "git.pull":
+		if m.gitAdv() != nil {
+			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"})
+		}
+	case "git.push":
+		if m.gitAdv() != nil {
+			m.openPushConfirm()
+		}
+	case "git.stash":
+		if m.gitAdv() != nil {
+			m.openStashPushModal()
+		}
+	case "git.pr_create":
+		if m.gitAdv() != nil {
+			cmd := m.switchWorkbenchTab(tabGitPRs, ctx)
+			m.openCreatePRModal()
+			return cmd
+		}
+	case "git.issue_create":
+		if m.gitAdv() != nil {
+			cmd := m.switchWorkbenchTab(tabGitIssues, ctx)
+			m.openCreateIssueModal()
+			return cmd
 		}
 	}
-	for k := range m.expanded {
-		if _, ok := valid[k]; !ok {
-			delete(m.expanded, k)
-		}
-	}
-}
-
-func (m *Model) handleDecisionDone(msg reviewDecisionDoneMsg, ctx pane.Context) runtime.Cmd {
-	decKey := fmt.Sprintf("%s#%d", msg.path, msg.revision)
-	if m.decisionInFlight == decKey {
-		m.decisionInFlight = ""
-	}
-	curWS := m.effectiveWorkspaceID(ctx)
-	if msg.wsID > 0 && curWS > 0 && msg.wsID != curWS {
-		return nil
-	}
-	if msg.err != nil {
-		if appport.IsCode(msg.err, appport.CodeStalePrecondition) {
-			text := fmt.Sprintf("Stale review precondition (%s): %s — refreshed", msg.relPath, msg.err.Error())
-			m.setBanner(kit.ToneWarning, text, true, ctx)
-			return m.refreshCmd(msg.wsID)
-		}
-		m.setBanner(kit.ToneError, fmt.Sprintf("Review %s failed: %s", msg.action, msg.err.Error()), false, ctx)
-		return nil
-	}
-
-	if !msg.result.Applied {
-		detail := msg.result.Message
-		if detail == "" {
-			detail = "change not applied"
-		}
-		m.setBanner(kit.ToneWarning, fmt.Sprintf("Review %s: %s", msg.action, detail), false, ctx)
-		return m.refreshCmd(msg.wsID)
-	}
-
-	label := msg.relPath
-	if label == "" {
-		label = msg.path
-	}
-	var notice string
-	switch msg.action {
-	case "accept":
-		notice = "Accepted file " + label
-	case "reject":
-		notice = "Rejected file " + label
-	case "accept_hunk":
-		notice = fmt.Sprintf("Accepted hunk #%d in %s", msg.hunkIdx+1, label)
-		m.pendingAdvancePath = msg.path
-		m.pendingAdvanceHunk = msg.hunkIdx
-	case "reject_hunk":
-		notice = fmt.Sprintf("Rejected hunk #%d in %s", msg.hunkIdx+1, label)
-		m.pendingAdvancePath = msg.path
-		m.pendingAdvanceHunk = msg.hunkIdx
-	case "undo_accept":
-		notice = "Undid accept for " + label
-	default:
-		notice = fmt.Sprintf("Applied %s on %s", msg.action, label)
-	}
-	m.setBanner(kit.ToneSuccess, notice, false, ctx)
-	return m.refreshCmd(msg.wsID)
-}
-
-func (m *Model) handleContextExpanded(msg reviewContextExpandedMsg, ctx pane.Context) runtime.Cmd {
-	key := expandKey(msg.path, msg.rev, msg.hunkIdx)
-	if m.expandingKey == key {
-		m.expandingKey = ""
-	}
-	curWS := m.effectiveWorkspaceID(ctx)
-	if msg.wsID > 0 && curWS > 0 && msg.wsID != curWS {
-		return nil
-	}
-	if msg.err != nil {
-		m.setBanner(kit.ToneError, "Expand context failed: "+msg.err.Error(), false, ctx)
-		return nil
-	}
-	cur := m.expanded[key]
-	if len(msg.res.Above) > 0 {
-		mergedAbove := make([]appport.ReviewDiffLine, 0, len(msg.res.Above)+len(cur.Above))
-		mergedAbove = append(mergedAbove, msg.res.Above...)
-		mergedAbove = append(mergedAbove, cur.Above...)
-		cur.Above = mergedAbove
-	}
-	if len(msg.res.Below) > 0 {
-		mergedBelow := make([]appport.ReviewDiffLine, 0, len(cur.Below)+len(msg.res.Below))
-		mergedBelow = append(mergedBelow, cur.Below...)
-		mergedBelow = append(mergedBelow, msg.res.Below...)
-		cur.Below = mergedBelow
-	}
-	if msg.dir == "up" || msg.dir == "both" {
-		cur.RemainingAbove = msg.res.RemainingAbove
-		cur.HasAbove = true
-	}
-	if msg.dir == "down" || msg.dir == "both" {
-		cur.RemainingBelow = msg.res.RemainingBelow
-		cur.HasBelow = true
-	}
-	m.expanded[key] = cur
-
-	if m.activeTab == tabReview {
-		if f, ok := m.SelectedFile(); ok && f.Path == msg.path && f.Revision == msg.rev {
-			prevScroll := m.diffView.ScrollY
-			m.syncDiffView(true, msg.hunkIdx, prevScroll)
-		}
-	}
-	m.setBanner(
-		kit.ToneInfo,
-		fmt.Sprintf("Expanded context (+%d above / +%d below)", len(msg.res.Above), len(msg.res.Below)),
-		false,
-		ctx,
-	)
 	return nil
 }

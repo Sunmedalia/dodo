@@ -68,9 +68,41 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		remH--
 	}
 
-	// Optional 1-row inline search bar.
+	// Optional 1-row inline search / filter bar.
+	if m.activeTab == tabReview && (m.queueFilterEditing || m.queueFilterQuery != "") && remH >= 2 {
+		renderInlineFilterBar(canvas, m.hits, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, "Filter Files: ", "type filename… (Enter:done Esc:clear)", m.queueFilterInput, m.queueFilterEditing, m.queueFilterQuery, ctx.Focused, m.btnID("queue_filter_clear"), th)
+		curY++
+		remH--
+	} else if m.activeTab == tabGitChanges && (m.changesFilterEditing || m.changesFilterQuery != "") && remH >= 2 {
+		renderInlineFilterBar(canvas, m.hits, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, "Filter Changes: ", "type filename… (Enter:done Esc:clear)", m.changesFilterInput, m.changesFilterEditing, m.changesFilterQuery, ctx.Focused, m.btnID("changes_filter_clear"), th)
+		curY++
+		remH--
+	} else if m.activeTab == tabGitHistory && (m.historyFilterEditing || m.historyFilterQuery != "") && remH >= 2 {
+		renderInlineFilterBar(canvas, m.hits, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, "Filter History: ", "hash, subject, author, branch, stash…", m.historyFilterInput, m.historyFilterEditing, m.historyFilterQuery, ctx.Focused, m.btnID("history_filter_clear"), th)
+		curY++
+		remH--
+	} else if m.activeTab == tabGitPRs && (m.gitExt.prSearchEditing || m.gitExt.prSearchQuery != "") && remH >= 2 {
+		renderInlineFilterBar(canvas, m.hits, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, "PR Search: ", "query github PRs… (Enter:search Esc:clear)", m.gitExt.prSearchInput, m.gitExt.prSearchEditing, m.gitExt.prSearchQuery, ctx.Focused, m.btnID("pr_search_clear"), th)
+		curY++
+		remH--
+	} else if m.activeTab == tabGitIssues && (m.gitExt.issueSearchEditing || m.gitExt.issueSearchQuery != "") && remH >= 2 {
+		renderInlineFilterBar(canvas, m.hits, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, "Issue Search: ", "query github issues… (Enter:search Esc:clear)", m.gitExt.issueSearchInput, m.gitExt.issueSearchEditing, m.gitExt.issueSearchQuery, ctx.Focused, m.btnID("issue_search_clear"), th)
+		curY++
+		remH--
+	}
 	if (m.searchEditing || m.searchQuery != "") && remH >= 2 {
 		m.renderSearchBar(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx.Focused)
+		curY++
+		remH--
+	}
+
+	// Review issues warning bar or Merge-in-progress warning bar.
+	if m.activeTab == tabReview && len(m.snapshot.Issues) > 0 && remH >= 2 {
+		m.renderIssuesBar(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
+		curY++
+		remH--
+	} else if m.activeTab == tabGitChanges && m.gitStatus.MergeInProgress && remH >= 2 {
+		m.renderMergeInProgressBar(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
 		curY++
 		remH--
 	}
@@ -91,30 +123,40 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	case tabGitChanges:
 		m.renderGitChangesBody(canvas, bodyRect, th, ctx)
 	case tabGitHistory:
-		if m.gitExt.commitInspect {
-			m.renderGitCommitInspectBody(canvas, bodyRect, th)
-		} else {
-			m.renderGitHistoryBody(canvas, bodyRect, th, ctx)
-		}
+		m.renderGitHistoryBody(canvas, bodyRect, th, ctx)
 	case tabGitPRs:
 		m.renderGitPRsBody(canvas, bodyRect, th, ctx)
 	case tabGitIssues:
 		m.renderGitIssuesBody(canvas, bodyRect, th, ctx)
 	default:
-		if len(m.files) == 0 {
-			m.renderEmptyState(canvas, bodyRect, th, "")
-		} else if m.isQueueVisible(bodyRect.W) {
-			queueW := clampInt(bodyRect.W*28/100, 24, 36)
-			if queueW > bodyRect.W-16 {
-				queueW = max(16, bodyRect.W/3)
+		if m.snapshot.Reloading {
+			m.renderCenteredMessage(canvas, bodyRect, th, "⟳ Reloading review baselines after checkout…", "Decisions are paused briefly while baselines update")
+		} else if len(m.files) == 0 {
+			if m.queueFilterQuery != "" && len(m.allFiles) > 0 {
+				m.renderCenteredMessage(canvas, bodyRect, th, fmt.Sprintf("No review files matching %q", m.queueFilterQuery), "Press Esc to clear filter")
+			} else {
+				m.renderEmptyState(canvas, bodyRect, th, "")
 			}
-			queueRect := layout.Rect{X: bodyRect.X, Y: bodyRect.Y, W: queueW, H: bodyRect.H}
-			divX := bodyRect.X + queueW
-			diffRect := layout.Rect{X: divX + 1, Y: bodyRect.Y, W: bodyRect.W - queueW - 1, H: bodyRect.H}
+		} else if m.isQueueVisible(bodyRect.W) {
+			if bodyRect.W < 36 {
+				if m.focus == focusQueue {
+					m.renderFileQueue(canvas, bodyRect, th, ctx)
+				} else {
+					m.renderDiffBody(canvas, bodyRect, th)
+				}
+			} else {
+				queueW := clampInt(bodyRect.W*28/100, 14, 36)
+				if queueW > bodyRect.W-16 {
+					queueW = max(12, bodyRect.W/3)
+				}
+				queueRect := layout.Rect{X: bodyRect.X, Y: bodyRect.Y, W: queueW, H: bodyRect.H}
+				divX := bodyRect.X + queueW
+				diffRect := layout.Rect{X: divX + 1, Y: bodyRect.Y, W: bodyRect.W - queueW - 1, H: bodyRect.H}
 
-			m.renderFileQueue(canvas, queueRect, th, ctx)
-			canvas.DrawVLine(divX, bodyRect.Y, bodyRect.H, '│', th.DividerStyle(false))
-			m.renderDiffBody(canvas, diffRect, th)
+				m.renderFileQueue(canvas, queueRect, th, ctx)
+				canvas.DrawVLine(divX, bodyRect.Y, bodyRect.H, '│', th.DividerStyle(false))
+				m.renderDiffBody(canvas, diffRect, th)
+			}
 		} else {
 			m.renderDiffBody(canvas, bodyRect, th)
 		}
@@ -125,8 +167,8 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		if m.gitForm != nil {
 			m.gitForm.Render(canvas, m.hits, th)
 		}
-	case gitModalDiscard, gitModalDeleteBranch:
-		if m.gitConfirm != nil {
+	default:
+		if m.gitModal != gitModalNone && m.gitConfirm != nil {
 			m.gitConfirm.Render(canvas, m.hits, th)
 		}
 	}
@@ -152,8 +194,12 @@ func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	}
 	rightEdge = m.drawHeaderButton(c, rightEdge, leftX, rect.Y, modeLabel, kit.ToneAccent, modeActive, m.btnID("mode"), th, ctx)
 
-	if len(m.files) > 0 && rightEdge-leftX >= 20 {
-		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "FILES", kit.ToneInfo, m.isQueueVisible(rect.W), m.btnID("queue"), th, ctx)
+	if len(m.allFiles) > 0 && rightEdge-leftX >= 20 {
+		if rect.W < 36 && m.focus == focusDiff {
+			rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "← Files", kit.ToneInfo, false, m.btnID("focus_queue"), th, ctx)
+		} else {
+			rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "FILES", kit.ToneInfo, m.isQueueVisible(rect.W), m.btnID("queue"), th, ctx)
+		}
 	}
 	if _, ok := m.SelectedFile(); ok && rightEdge-leftX >= 42 {
 		rightEdge = m.drawHeaderButton(c, rightEdge-1, leftX, rect.Y, "[e] Ctx", kit.ToneNeutral, false, m.btnID("expand"), th, ctx)
@@ -528,4 +574,43 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+func (m *Model) renderIssuesBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	c.Fill(rect, ' ', st)
+	x := rect.X + 1
+	endX := rect.X + rect.W - 1
+	if endX <= x {
+		return
+	}
+	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, "⚠", fmt.Sprintf("%d EXCLUDED", len(m.snapshot.Issues)), kit.ToneWarning, th)
+	x += bw + 1
+	rx := m.drawHeaderButton(c, endX, x, rect.Y, "g:Retry", kit.ToneAccent, false, m.btnID("retry_issues"), th, ctx)
+	if rx > x+2 {
+		iss := m.snapshot.Issues[0]
+		txt := iss.Reason
+		if iss.Path != "" {
+			txt = iss.Path + ": " + iss.Reason
+		}
+		c.DrawTextEllipsis(x, rect.Y, rx-x-1, txt, st.Foreground(th.Warning))
+	}
+}
+
+func (m *Model) renderMergeInProgressBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
+	bg := th.PopupBG()
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	c.Fill(rect, ' ', st)
+	x := rect.X + 1
+	endX := rect.X + rect.W - 1
+	if endX <= x {
+		return
+	}
+	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, "⚠", "MERGE IN PROGRESS", kit.ToneError, th)
+	x += bw + 1
+	rx := m.drawHeaderButton(c, endX, x, rect.Y, "A:Abort Merge", kit.ToneError, false, m.btnID("git_abort_merge"), th, ctx)
+	if rx > x+2 {
+		c.DrawTextEllipsis(x, rect.Y, rx-x-1, "Resolve conflicts or abort merge", st.Foreground(th.Warning))
+	}
 }

@@ -98,7 +98,12 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderComposerArea(canvas, m.lastHits, compRect, framed, th, ctx)
 	bottomY = compTopY
 
-	// 4b. Optional Plan/Todo progress bar & active /goal or /loop status banner.
+	// 4b. Optional Plan/Todo progress bar, Working/Queued status bar & active /goal or /loop status banner.
+	if wqH := m.workingQueuedBarHeight(bottomY - topY); wqH > 0 {
+		wqRect := layout.Rect{X: bounds.X, Y: bottomY - wqH, W: bounds.W, H: wqH}
+		m.renderWorkingQueuedBar(canvas, wqRect, th)
+		bottomY = wqRect.Y
+	}
 	if planH := m.planBarHeight(bottomY - topY); planH > 0 {
 		planRect := layout.Rect{X: bounds.X, Y: bottomY - planH, W: bounds.W, H: planH}
 		m.renderPlanBar(canvas, m.lastHits, planRect, th)
@@ -148,6 +153,9 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderDepthOverlays(canvas, m.lastHits, th)
 	if m.hasAgentCfgOverlay() {
 		m.renderAgentConfigOverlay(canvas, m.lastHits, th)
+	}
+	if !m.hasOverlayFocus() {
+		m.composer.RenderPasteHoverBubble(canvas, ctx.HasHover, ctx.HoverX, ctx.HoverY, bounds, th)
 	}
 }
 
@@ -229,7 +237,49 @@ func (m *Model) headerStateChip() (icon, label string, tone kit.BadgeTone) {
 	if m.lastError != "" {
 		return "✗", "error", kit.ToneError
 	}
+	if v := strings.ToLower(strings.TrimSpace(m.depth.verification)); v == "failed" || v == "unverified" {
+		return "!", v, kit.ToneWarning
+	}
 	return "●", "", kit.ToneSuccess
+}
+
+func (m *Model) workingQueuedBarHeight(availH int) int {
+	if availH < 6 || (!m.turnActive && len(m.queuedTexts) == 0 && m.queuedCount == 0) {
+		return 0
+	}
+	return 1
+}
+
+func (m *Model) renderWorkingQueuedBar(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+	if rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	var parts []string
+	if m.turnActive {
+		msg := m.spinnerGlyph() + " Working"
+		if el := m.turnElapsedLabel(); el != "" {
+			msg += " (" + el + ")"
+		}
+		parts = append(parts, msg)
+	}
+	if len(m.queuedTexts) > 0 {
+		prev := strings.Join(strings.Fields(m.queuedTexts[0]), " ")
+		if len(m.queuedTexts) > 1 {
+			parts = append(parts, fmt.Sprintf("◷ Queued %d: %s", len(m.queuedTexts), prev))
+		} else {
+			parts = append(parts, "◷ Queued: "+prev)
+		}
+	} else if m.queuedCount > 0 {
+		parts = append(parts, fmt.Sprintf("◷ Queued (%d)", m.queuedCount))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	st := th.MutedStyle()
+	if m.turnActive {
+		st = tcell.StyleDefault.Foreground(th.Info).Background(th.Surface0)
+	}
+	c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), strings.Join(parts, " · "), st)
 }
 
 func (m *Model) formatTelemetry() string {
@@ -553,6 +603,15 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.composerFocused = true
 		m.composer.Focused = true
 		m.search.editing = false
+		return nil
+
+	case welcomeRowHit:
+		return m.activateWelcomeChoice(data.id, ctx)
+
+	case welcomePaletteHit:
+		if ctx.HostAction != nil {
+			ctx.HostAction(pane.HostAction{Kind: "open_palette"})
+		}
 		return nil
 
 	default:

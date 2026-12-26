@@ -30,12 +30,12 @@ func TestResolveUIVersionPrecedenceAndValidation(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{name: "unset_defaults_empty", want: ""},
+		{name: "unset_defaults_v2", want: UIVersionV2},
 		{name: "env_v2", envVal: "v2", want: UIVersionV2},
-		{name: "env_v1_case_trimmed", envVal: "  V1 ", want: UIVersionV1},
+		{name: "env_v1_rejected_retired", envVal: "  V1 ", wantErr: "retired"},
 		{name: "flag_v2", flagVal: "v2", flagSet: true, want: UIVersionV2},
-		{name: "flag_overrides_env", flagVal: "v1", flagSet: true, envVal: "v2", want: UIVersionV1},
-		{name: "flag_empty_overrides_env", flagVal: "", flagSet: true, envVal: "v2", want: ""},
+		{name: "flag_v1_rejected_retired", flagVal: "v1", flagSet: true, envVal: "v2", wantErr: "retired"},
+		{name: "flag_empty_overrides_env_to_default_v2", flagVal: "", flagSet: true, envVal: "v1", want: UIVersionV2},
 		{name: "invalid_flag", flagVal: "v3", flagSet: true, wantErr: "--ui"},
 		{name: "invalid_env", envVal: "next", wantErr: "DODO_UI"},
 	}
@@ -68,13 +68,13 @@ func TestUIVersionRoutingLocalRemoteStandaloneAndMuxAttach(t *testing.T) {
 
 	runCLI := func(envMap map[string]string, args ...string) (int, error, AttachLocalRequest, AttachRemoteRequest, AttachMuxRequest, bool, bool) {
 		var (
-			gotLocal        AttachLocalRequest
-			gotRemote       AttachRemoteRequest
-			gotMux          AttachMuxRequest
-			ranStandalone   bool
-			ranStandaloneV2 bool
-			stdout          bytes.Buffer
-			stderr          bytes.Buffer
+			gotLocal              AttachLocalRequest
+			gotRemote             AttachRemoteRequest
+			gotMux                AttachMuxRequest
+			ranStandaloneV2       bool
+			standaloneV2NoSession bool
+			stdout                bytes.Buffer
+			stderr                bytes.Buffer
 		)
 		isolatedCfg := filepath.Join(t.TempDir(), "nonexistent-config.json")
 		fc := &fakeDaemonClient{
@@ -99,12 +99,9 @@ func TestUIVersionRoutingLocalRemoteStandaloneAndMuxAttach(t *testing.T) {
 					gotMux = req
 					return 0, nil
 				},
-				RunStandalone: func(config.Config, string, string) error {
-					ranStandalone = true
-					return nil
-				},
-				RunStandaloneV2: func(config.Config, string, string) error {
+				RunStandaloneV2: func(_ config.Config, _ string, _ string, noSession bool) error {
 					ranStandaloneV2 = true
+					standaloneV2NoSession = noSession
 					return nil
 				},
 			},
@@ -124,45 +121,64 @@ func TestUIVersionRoutingLocalRemoteStandaloneAndMuxAttach(t *testing.T) {
 			},
 		})
 		code, err := app.Run(args)
-		return code, err, gotLocal, gotRemote, gotMux, ranStandalone, ranStandaloneV2
+		return code, err, gotLocal, gotRemote, gotMux, ranStandaloneV2, standaloneV2NoSession
 	}
 
-	t.Run("flag_ui_v2_local", func(t *testing.T) {
+	t.Run("default_routes_ui_v2_everywhere", func(t *testing.T) {
+		code, err, local, _, _, _, _ := runCLI(nil, "/repo/project")
+		if code != 0 || err != nil || local.UIVersion != UIVersionV2 {
+			t.Fatalf("local default = (%d, %v, %+v)", code, err, local)
+		}
+		code, err, _, remote, _, _, _ := runCLI(nil, "--remote", "dev@example.com", "/srv/repo")
+		if code != 0 || err != nil || remote.UIVersion != UIVersionV2 || remote.Host != "example.com" {
+			t.Fatalf("remote default = (%d, %v, %+v)", code, err, remote)
+		}
+		code, err, _, _, muxReq, _, _ := runCLI(nil, "mux", "attach", "--socket", "/tmp/d-ui.sock")
+		if code != 0 || err != nil || muxReq.UIVersion != UIVersionV2 {
+			t.Fatalf("mux attach default = (%d, %v, %+v)", code, err, muxReq)
+		}
+		code, err, _, _, _, s2, noSess := runCLI(nil, "--standalone", "--no-session", "/repo/project")
+		if code != 0 || err != nil || !s2 || !noSess {
+			t.Fatalf("--standalone default = (%d, %v, s2=%v noSess=%v)", code, err, s2, noSess)
+		}
+	})
+
+	t.Run("flag_and_env_ui_v1_rejected_as_retired", func(t *testing.T) {
+		code, err, _, _, _, _, _ := runCLI(nil, "--ui=v1", "/repo/project")
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("local --ui=v1 = (%d, %v), want exit 2 retired", code, err)
+		}
+		code, err, _, _, _, _, _ = runCLI(map[string]string{"DODO_UI": "v1"}, "/repo/project")
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("local DODO_UI=v1 = (%d, %v), want exit 2 retired", code, err)
+		}
+		code, err, _, _, _, _, _ = runCLI(map[string]string{"DODO_UI": "v1"}, "--remote", "dev@example.com", "/srv/repo")
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("remote DODO_UI=v1 = (%d, %v), want exit 2 retired", code, err)
+		}
+		code, err, _, _, _, _, _ = runCLI(nil, "mux", "attach", "--ui=v1", "--socket", "/tmp/d-ui.sock")
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("mux attach --ui=v1 = (%d, %v), want exit 2 retired", code, err)
+		}
+	})
+
+	t.Run("flag_and_env_ui_v2", func(t *testing.T) {
 		code, err, local, _, _, _, _ := runCLI(nil, "--ui=v2", "/repo/project")
 		if code != 0 || err != nil || local.UIVersion != UIVersionV2 {
 			t.Fatalf("local --ui=v2 = (%d, %v, %+v)", code, err, local)
 		}
-	})
-
-	t.Run("env_dodo_ui_v2_local", func(t *testing.T) {
-		code, err, local, _, _, _, _ := runCLI(map[string]string{"DODO_UI": "v2"}, "/repo/project")
+		code, err, local, _, _, _, _ = runCLI(map[string]string{"DODO_UI": "v2"}, "/repo/project")
 		if code != 0 || err != nil || local.UIVersion != UIVersionV2 {
 			t.Fatalf("local DODO_UI=v2 = (%d, %v, %+v)", code, err, local)
 		}
-	})
-
-	t.Run("flag_ui_v2_remote", func(t *testing.T) {
 		code, err, _, remote, _, _, _ := runCLI(nil, "--ui=v2", "--remote", "dev@example.com", "/srv/repo")
 		if code != 0 || err != nil || remote.UIVersion != UIVersionV2 || remote.Host != "example.com" {
 			t.Fatalf("remote --ui=v2 = (%d, %v, %+v)", code, err, remote)
 		}
-	})
-
-	t.Run("standalone_ui_v2_calls_RunStandaloneV2", func(t *testing.T) {
-		code, err, _, _, _, s1, s2 := runCLI(nil, "--standalone", "--ui=v2", "/repo/project")
-		if code != 0 || err != nil || s1 || !s2 {
-			t.Fatalf("--standalone --ui=v2 = (%d, %v, s1=%v s2=%v)", code, err, s1, s2)
+		code, err, _, _, _, s2, noSess := runCLI(nil, "--standalone", "--ui=v2", "--no-session", "/repo/project")
+		if code != 0 || err != nil || !s2 || !noSess {
+			t.Fatalf("--standalone --ui=v2 --no-session = (%d, %v, s2=%v noSess=%v)", code, err, s2, noSess)
 		}
-	})
-
-	t.Run("standalone_legacy_calls_RunStandalone", func(t *testing.T) {
-		code, err, _, _, _, s1, s2 := runCLI(nil, "--standalone", "/repo/project")
-		if code != 0 || err != nil || !s1 || s2 {
-			t.Fatalf("--standalone legacy = (%d, %v, s1=%v s2=%v)", code, err, s1, s2)
-		}
-	})
-
-	t.Run("mux_attach_ui_v2", func(t *testing.T) {
 		code, err, _, _, muxReq, _, _ := runCLI(nil, "mux", "attach", "--ui=v2", "--socket", "/tmp/d-ui.sock")
 		if code != 0 || err != nil || muxReq.UIVersion != UIVersionV2 {
 			t.Fatalf("mux attach --ui=v2 = (%d, %v, %+v)", code, err, muxReq)
@@ -177,6 +193,94 @@ func TestUIVersionRoutingLocalRemoteStandaloneAndMuxAttach(t *testing.T) {
 		code, err, _, _, _, _, _ = runCLI(map[string]string{"DODO_UI": "bad"}, "/repo/project")
 		if code != 2 || err == nil || !strings.Contains(err.Error(), "DODO_UI") {
 			t.Fatalf("invalid DODO_UI = (%d, %v), want exit 2", code, err)
+		}
+	})
+}
+
+func TestMuxStartAndBridgeAutoStartSpawnDaemonNoTUI(t *testing.T) {
+	t.Parallel()
+	if !daemon.Supported() {
+		t.Skip("daemon unsupported on this platform")
+	}
+	root := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+
+	containsArg := func(args []string, want string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	lastSpawnArgs := func(rec *recordingDaemonClient) []string {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		for i := len(rec.calls) - 1; i >= 0; i-- {
+			if rec.calls[i].Op == "spawn" {
+				return rec.calls[i].SpawnArgs
+			}
+		}
+		return nil
+	}
+
+	t.Run("mux_start_always_includes_daemon_no_tui", func(t *testing.T) {
+		rec := &recordingDaemonClient{}
+		var stdout, stderr bytes.Buffer
+		app := New(Options{
+			Client: rec,
+			Env: MuxCLIEnv{
+				Stdout: &stdout,
+				Stderr: &stderr,
+				Getenv: func(string) string { return "" },
+				Getwd:  func() (string, error) { return root, nil },
+			},
+		})
+		code, err := app.Run([]string{"mux", "start", "--config", cfgPath, root})
+		if code != 0 || err != nil {
+			t.Fatalf("mux start = (%d, %v), stderr=%q", code, err, stderr.String())
+		}
+		args := lastSpawnArgs(rec)
+		if !containsArg(args, "--daemon-no-tui") {
+			t.Fatalf("mux start must spawn with --daemon-no-tui, got %v", args)
+		}
+	})
+
+	t.Run("mux_start_ui_v1_rejected", func(t *testing.T) {
+		rec := &recordingDaemonClient{}
+		var stdout, stderr bytes.Buffer
+		app := New(Options{
+			Client: rec,
+			Env: MuxCLIEnv{
+				Stdout: &stdout,
+				Stderr: &stderr,
+				Getenv: func(string) string { return "" },
+				Getwd:  func() (string, error) { return root, nil },
+			},
+		})
+		code, err := app.Run([]string{"mux", "start", "--ui=v1", "--config", cfgPath, root})
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("mux start --ui=v1 = (%d, %v), want exit 2 retired", code, err)
+		}
+	})
+
+	t.Run("bridge_auto_start_includes_daemon_no_tui", func(t *testing.T) {
+		rec := &recordingDaemonClient{}
+		var stdout, stderr bytes.Buffer
+		app := New(Options{
+			Client: rec,
+			Env: MuxCLIEnv{
+				Stdout: &stdout,
+				Stderr: &stderr,
+				Getenv: func(string) string { return "" },
+				Getwd:  func() (string, error) { return root, nil },
+			},
+		})
+		_, _ = app.Run([]string{"daemon", "bridge", "--auto-start", "--config", cfgPath, "--dir", root})
+		args := lastSpawnArgs(rec)
+		if !containsArg(args, "--daemon-no-tui") {
+			t.Fatalf("bridge --auto-start must spawn with --daemon-no-tui, got %v", args)
 		}
 	})
 }

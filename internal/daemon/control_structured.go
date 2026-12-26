@@ -62,20 +62,23 @@ type MuxOrchestrationDispatch struct {
 }
 
 type MuxOrchestrationTask struct {
-	ID       string                     `json:"taskId"`
-	Title    string                     `json:"title"`
-	Spec     string                     `json:"spec,omitempty"`
-	Status   string                     `json:"status"`
-	Agent    string                     `json:"agent"`
-	Worktree string                     `json:"worktree,omitempty"`
-	Reason   string                     `json:"reason,omitempty"`
-	Attempts []MuxOrchestrationDispatch `json:"attempts,omitempty"`
-	Gates    []MuxOrchestrationGate     `json:"gates,omitempty"`
+	ID                  string                     `json:"taskId"`
+	Title               string                     `json:"title"`
+	Spec                string                     `json:"spec,omitempty"`
+	Status              string                     `json:"status"`
+	Agent               string                     `json:"agent"`
+	Worktree            string                     `json:"worktree,omitempty"`
+	Reason              string                     `json:"reason,omitempty"`
+	SourceGroupID       string                     `json:"sourceGroupId,omitempty"`
+	SourceGroupRootCode string                     `json:"sourceGroupRootCode,omitempty"`
+	Attempts            []MuxOrchestrationDispatch `json:"attempts,omitempty"`
+	Gates               []MuxOrchestrationGate     `json:"gates,omitempty"`
 }
 
 type MuxOrchestrationRun struct {
 	ID           string                        `json:"runId"`
 	Title        string                        `json:"title"`
+	Coordinator  string                        `json:"coordinator,omitempty"`
 	Status       string                        `json:"status"`
 	Integration  string                        `json:"integration,omitempty"`
 	Conflict     string                        `json:"integrationBlocked,omitempty"`
@@ -125,16 +128,19 @@ type (
 	MuxReviewDiffLine = appport.ReviewDiffLine
 	MuxReviewHunk     = appport.ReviewHunk
 	MuxReviewFile     = appport.ReviewFileSummary
+	MuxReviewIssue    = appport.ReviewIssue
 )
 
 type MuxReviewListResponse struct {
 	NextFile int `json:"nextFile,omitempty"`
 	NextByte int `json:"nextByte,omitempty"`
 	// FileChunk is a fragment of a single oversized MuxReviewFile JSON value.
-	FileChunk   []byte          `json:"fileChunk,omitempty"`
-	WorkspaceID int             `json:"workspaceId"`
-	StateGen    uint64          `json:"stateGen"`
-	Files       []MuxReviewFile `json:"files,omitempty"`
+	FileChunk   []byte           `json:"fileChunk,omitempty"`
+	WorkspaceID int              `json:"workspaceId"`
+	StateGen    uint64           `json:"stateGen"`
+	Reloading   bool             `json:"reloading,omitempty"`
+	Issues      []MuxReviewIssue `json:"issues,omitempty"`
+	Files       []MuxReviewFile  `json:"files,omitempty"`
 }
 
 type (

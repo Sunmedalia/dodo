@@ -179,20 +179,24 @@ func (m *Model) scanVisibleHints() []quickHint {
 			if !hasLine && !looksLikeFilePathWithoutLine(pathPart) {
 				continue
 			}
+			resolved, ok := m.resolveHintPath(pathPart)
+			if !ok {
+				continue
+			}
 
 			sc := colOfByte[sub[0]]
 			ec := colOfByte[min(sub[1]-1, len(colOfByte)-1)] + 1
 			if overlapsURL(sc, ec) {
 				continue
 			}
-			key := fmt.Sprintf("f:%d:%d:%s:%d", absRow, sc, pathPart, lineNum)
+			key := fmt.Sprintf("f:%d:%d:%s:%d", absRow, sc, resolved, lineNum)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			found = append(found, quickHint{
 				kind:     hintKindFile,
-				target:   pathPart,
+				target:   resolved,
 				line:     lineNum,
 				col:      colNum,
 				absRow:   absRow,
@@ -265,7 +269,9 @@ func (m *Model) handleHintKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
-	ch := strings.ToLower(ev.Str())
+	rawStr := ev.Str()
+	sendToAgent := ev.Modifiers()&tcell.ModShift != 0 || (len(rawStr) == 1 && rawStr[0] >= 'A' && rawStr[0] <= 'Z')
+	ch := strings.ToLower(rawStr)
 	m.hintInput += ch
 
 	var matched *quickHint
@@ -292,24 +298,6 @@ func (m *Model) handleHintKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd 
 
 	picked := *matched
 	m.exitOverlayToLive()
-
-	switch picked.kind {
-	case hintKindURL:
-		if isSafeExternalURL(picked.target) && ctx.OpenURL != nil {
-			ctx.OpenURL(picked.target)
-		} else if ctx.CopyText != nil {
-			ctx.CopyText(picked.target)
-		}
-	case hintKindFile:
-		if ctx.OpenFile != nil {
-			ctx.OpenFile(picked.target, picked.line)
-		} else if ctx.CopyText != nil {
-			ref := picked.target
-			if picked.line > 0 {
-				ref = fmt.Sprintf("%s:%d", ref, picked.line)
-			}
-			ctx.CopyText(ref)
-		}
-	}
+	m.triggerQuickHintAction(picked, sendToAgent, ctx)
 	return nil
 }

@@ -104,15 +104,20 @@ func subscribeTyped[T any](
 // --- TerminalStreamPort ---
 
 func (c *RPCClient) StreamTerminal(ctx context.Context, req appport.TerminalStreamRequest) (<-chan appport.TerminalFrame, func(), error) {
+	cid := strings.TrimSpace(req.ClientID)
+	if cid == "" {
+		cid = c.clientID
+	}
 	return subscribeTyped(
 		c,
 		ctx,
 		daemon.MuxSubscribeRequest{
-			Kind:   daemon.SubscribeKindTerminal,
-			Target: req.Target,
-			Width:  req.Width,
-			Height: req.Height,
-			MaxFPS: req.MaxFPS,
+			Kind:     daemon.SubscribeKindTerminal,
+			Target:   req.Target,
+			ClientID: cid,
+			Width:    req.Width,
+			Height:   req.Height,
+			MaxFPS:   req.MaxFPS,
 		},
 		func(raw json.RawMessage) (appport.TerminalFrame, bool) {
 			var frame daemon.MuxTerminalFrame

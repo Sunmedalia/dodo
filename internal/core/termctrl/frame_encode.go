@@ -52,6 +52,9 @@ func EncodeCellAttrs(a terminal.CellAttr) uint16 {
 	case a&terminal.CellAttrUnderline != 0:
 		out |= appport.TermAttrUnderline
 	}
+	if a&terminal.CellAttrConceal != 0 {
+		out |= appport.TermAttrConceal
+	}
 	return out
 }
 
@@ -85,7 +88,7 @@ func EncodeViewportRows(cells []terminal.SnapshotCell, width, numRows, startY in
 		hasCur := false
 		var curFG, curBG uint32
 		var curAttrs uint16
-		var curURL string
+		var curURL, curLinkID string
 		textBuf.Reset()
 
 		flushRun := func() {
@@ -93,11 +96,12 @@ func EncodeViewportRows(cells []terminal.SnapshotCell, width, numRows, startY in
 				return
 			}
 			runs = append(runs, appport.TerminalRun{
-				Text:  textBuf.String(),
-				FG:    curFG,
-				BG:    curBG,
-				Attrs: curAttrs,
-				URL:   curURL,
+				Text:   textBuf.String(),
+				FG:     curFG,
+				BG:     curBG,
+				Attrs:  curAttrs,
+				URL:    curURL,
+				LinkID: curLinkID,
 			})
 			textBuf.Reset()
 			hasCur = false
@@ -117,7 +121,7 @@ func EncodeViewportRows(cells []terminal.SnapshotCell, width, numRows, startY in
 			ch := cell.Content
 			var fg, bg uint32
 			var attrs uint16
-			var url string
+			var url, linkID string
 			if cell.Width == 0 {
 				ch = " "
 			} else {
@@ -131,13 +135,14 @@ func EncodeViewportRows(cells []terminal.SnapshotCell, width, numRows, startY in
 				bg = EncodeCellColor(cell.Style.Bg)
 				attrs = EncodeCellAttrs(cell.Style.Attrs)
 				url = cell.LinkURL
+				linkID = cell.LinkID
 			}
-			if hasCur && fg == curFG && bg == curBG && attrs == curAttrs && url == curURL {
+			if hasCur && fg == curFG && bg == curBG && attrs == curAttrs && url == curURL && linkID == curLinkID {
 				textBuf.WriteString(ch)
 				continue
 			}
 			flushRun()
-			curFG, curBG, curAttrs, curURL = fg, bg, attrs, url
+			curFG, curBG, curAttrs, curURL, curLinkID = fg, bg, attrs, url, linkID
 			textBuf.WriteString(ch)
 			hasCur = true
 		}
@@ -146,7 +151,7 @@ func EncodeViewportRows(cells []terminal.SnapshotCell, width, numRows, startY in
 		// Trim trailing default-styled spaces to keep frames compact on wire.
 		for len(runs) > 0 {
 			last := &runs[len(runs)-1]
-			if last.FG != appport.TermColorDefault || last.BG != appport.TermColorDefault || last.Attrs != 0 || last.URL != "" {
+			if last.FG != appport.TermColorDefault || last.BG != appport.TermColorDefault || last.Attrs != 0 || last.URL != "" || last.LinkID != "" {
 				break
 			}
 			trimmed := strings.TrimRight(last.Text, " ")

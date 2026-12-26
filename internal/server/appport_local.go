@@ -358,6 +358,8 @@ func streamEventToAppPort(ev muxrpc.StreamEvent) appport.EventEnvelope {
 		InboxRecipient: ev.InboxRecipient,
 		InboxRef:       ev.InboxRef,
 		InboxID:        ev.InboxID,
+		GroupID:        ev.GroupID,
+		GroupAlias:     ev.GroupAlias,
 		ResyncRequired: ev.ResyncRequired,
 		ResyncReason:   ev.ResyncReason,
 	}

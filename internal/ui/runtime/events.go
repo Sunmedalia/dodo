@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -22,9 +22,10 @@ func (p *Program) readScreenEvents(runCtx context.Context, evQ chan tcell.Event)
 		return
 	}
 	var (
-		pasting  bool
-		prevCR   bool
-		pasteBuf strings.Builder
+		pasting       bool
+		pasteOverflow bool
+		prevCR        bool
+		pasteBuf      strings.Builder
 	)
 
 	sendHigh := func(msg Msg) bool {
@@ -49,23 +50,39 @@ func (p *Program) readScreenEvents(runCtx context.Context, evQ chan tcell.Event)
 			case *tcell.EventPaste:
 				if e.Start() {
 					pasting = true
+					pasteOverflow = false
 					prevCR = false
 					pasteBuf.Reset()
 				} else if e.End() && pasting {
 					text := pasteBuf.String()
+					droppedBytes := pasteBuf.Len()
+					overflowed := pasteOverflow
 					pasteBuf.Reset()
 					pasting = false
+					pasteOverflow = false
 					prevCR = false
-					if !sendHigh(PasteMsg{Text: text}) {
+					if overflowed {
+						if !sendHigh(PasteOverflowMsg{Bytes: droppedBytes}) {
+							return
+						}
+					} else if !sendHigh(PasteMsg{Text: text}) {
 						return
 					}
+				}
+			case *tty.EventInputOverflow:
+				if pasting {
+					pasteOverflow = true
+				} else if !sendHigh(PasteOverflowMsg{InputDropped: true}) {
+					return
 				}
 			case *tcell.EventKey:
 				if !e.Pressed() {
 					continue
 				}
 				if pasting {
-					appendPasteKey(&pasteBuf, e, &prevCR)
+					if appendPasteKey(&pasteBuf, e, &prevCR) {
+						pasteOverflow = true
+					}
 					continue
 				}
 				if !sendHigh(KeyMsg{EventKey: e}) {
@@ -130,42 +147,51 @@ func (p *Program) handleInterruptEvent(e *tcell.EventInterrupt, sendHigh func(Ms
 	return true
 }
 
-func appendPasteKey(buf *strings.Builder, ev *tcell.EventKey, prevCR *bool) {
+func appendPasteKey(buf *strings.Builder, ev *tcell.EventKey, prevCR *bool) bool {
 	if buf.Len() >= maxPasteBytes {
-		return
+		return true
+	}
+	appendStr := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		if buf.Len()+len(s) > maxPasteBytes {
+			return true
+		}
+		buf.WriteString(s)
+		return false
 	}
 	switch ev.Key() {
 	case tcell.KeyEnter:
-		buf.WriteByte('\n')
 		*prevCR = true
+		return appendStr("\n")
 	case tcell.KeyCtrlJ:
 		// Coalesce CRLF into a single LF while preserving standalone LF lines.
+		overflowed := false
 		if !*prevCR {
-			buf.WriteByte('\n')
+			overflowed = appendStr("\n")
 		}
 		*prevCR = false
+		return overflowed
 	case tcell.KeyTab:
-		buf.WriteByte('\t')
 		*prevCR = false
+		return appendStr("\t")
 	case tcell.KeyRune:
 		if ev.Modifiers()&tcell.ModCtrl != 0 {
 			// In tcell/v3 advanced/Kitty mode, pasted LF (0x0A) arrives as Ctrl+J rune.
 			s := ev.Str()
-			if s == "j" || s == "J" {
-				if !*prevCR {
-					buf.WriteByte('\n')
-				}
+			overflowed := false
+			if (s == "j" || s == "J") && !*prevCR {
+				overflowed = appendStr("\n")
 			}
 			*prevCR = false
-			return
-		}
-		s := ev.Str()
-		if buf.Len()+len(s) <= maxPasteBytes {
-			buf.WriteString(s)
+			return overflowed
 		}
 		*prevCR = false
+		return appendStr(ev.Str())
 	default:
 		*prevCR = false
+		return false
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
@@ -29,13 +30,48 @@ var (
 // subscriptions exclusively through WorkspaceManager.Kernel() and exported
 // core domain services, never touching WorkspaceManager internal locks.
 type ControlDispatcher struct {
-	m          *core.WorkspaceManager
-	k          *core.Kernel
-	diag       *DiagnosticsService
-	wb         *WorkbenchDomainService
-	routerOnce sync.Once
-	router     *muxrpc.Router
-	psCache    psCacheState
+	m               *core.WorkspaceManager
+	k               *core.Kernel
+	diag            *DiagnosticsService
+	wb              *WorkbenchDomainService
+	routerOnce      sync.Once
+	router          *muxrpc.Router
+	psCache         psCacheState
+	activeEventSubs atomic.Int32
+	extraClientsMu  sync.RWMutex
+	extraClientsFn  func() int
+}
+
+// SetAttachedClientsProvider registers an optional callback returning legacy
+// in-process attached client count (excluding event-stream subscribers).
+func (d *ControlDispatcher) SetAttachedClientsProvider(fn func() int) {
+	if d == nil {
+		return
+	}
+	d.extraClientsMu.Lock()
+	d.extraClientsFn = fn
+	d.extraClientsMu.Unlock()
+}
+
+// AttachedClients returns total connected workbench clients (event-stream
+// subscribers plus any optional legacy UI clients).
+func (d *ControlDispatcher) AttachedClients() int {
+	if d == nil {
+		return 0
+	}
+	total := int(d.activeEventSubs.Load())
+	if total < 0 {
+		total = 0
+	}
+	d.extraClientsMu.RLock()
+	fn := d.extraClientsFn
+	d.extraClientsMu.RUnlock()
+	if fn != nil {
+		if n := fn(); n > 0 {
+			total += n
+		}
+	}
+	return total
 }
 
 // NewControlDispatcher constructs a ControlDispatcher bound to mgr.

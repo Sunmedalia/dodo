@@ -193,6 +193,9 @@ func NewDaemonHost(opts DaemonHostOptions) *DaemonHost {
 		if disp == nil {
 			disp = NewControlDispatcher(opts.Manager)
 		}
+		if opts.UI.AttachedClients != nil {
+			disp.SetAttachedClientsProvider(opts.UI.AttachedClients)
+		}
 		wb = &managerWorkbenchAdapter{
 			WorkspaceManager: opts.Manager,
 			disp:             disp,

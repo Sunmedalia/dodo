@@ -18,6 +18,13 @@ type pastePillHit struct {
 	pasteID    int
 }
 
+type pastePillBox struct {
+	rect    layout.Rect
+	pasteID int
+	lines   int
+	preview []string
+}
+
 type attachmentPillHit struct {
 	composerID string
 	path       string
@@ -249,6 +256,7 @@ func (m *MultilineComposer) Render(c *render.Canvas, hm *render.HitMap, rect lay
 	if m == nil || c == nil || rect.W <= 0 || rect.H <= 0 {
 		return
 	}
+	m.lastPasteBoxes = m.lastPasteBoxes[:0]
 	c.Fill(rect, ' ', th.BaseStyle())
 
 	editorRect := rect
@@ -318,14 +326,30 @@ func (m *MultilineComposer) Render(c *render.Canvas, hm *render.HitMap, rect lay
 			}
 			written := c.DrawText(sx, sy, avail, sp.text, sp.style)
 			if sp.pasteID > 0 && hm != nil && written > 0 {
+				pRect := layout.Rect{X: sx, Y: sy, W: written, H: 1}
 				hm.Add(render.HitTarget{
-					Rect:   layout.Rect{X: sx, Y: sy, W: written, H: 1},
+					Rect:   pRect,
 					Kind:   render.HitButton,
 					ID:     fmt.Sprintf("%s:paste:%d", m.ID, sp.pasteID),
 					Index:  sp.pasteID,
 					Data:   pastePillHit{composerID: m.ID, pasteID: sp.pasteID},
 					ZIndex: m.ZIndex,
 				})
+				if p := m.pasteByID(sp.pasteID); p != nil {
+					var prev []string
+					for _, ln := range strings.Split(p.Text, "\n") {
+						prev = append(prev, ln)
+						if len(prev) >= 5 {
+							break
+						}
+					}
+					m.lastPasteBoxes = append(m.lastPasteBoxes, pastePillBox{
+						rect:    pRect,
+						pasteID: sp.pasteID,
+						lines:   p.Lines,
+						preview: prev,
+					})
+				}
 			}
 		}
 	}
@@ -372,5 +396,55 @@ func (m *MultilineComposer) renderAttachmentBar(c *render.Canvas, hm *render.Hit
 			})
 		}
 		x += w + 1
+	}
+}
+
+// RenderPasteHoverBubble renders a floating preview bubble above any folded
+// paste pill currently under (hoverX, hoverY).
+func (m *MultilineComposer) RenderPasteHoverBubble(c *render.Canvas, hasHover bool, hoverX, hoverY int, bounds layout.Rect, th theme.Theme) {
+	if m == nil || c == nil || !hasHover || len(m.lastPasteBoxes) == 0 || bounds.W < 18 || bounds.H < 4 {
+		return
+	}
+	var hit *pastePillBox
+	for i := range m.lastPasteBoxes {
+		if m.lastPasteBoxes[i].rect.Contains(hoverX, hoverY) {
+			hit = &m.lastPasteBoxes[i]
+			break
+		}
+	}
+	if hit == nil || len(hit.preview) == 0 {
+		return
+	}
+	rows := len(hit.preview)
+	if hit.lines > rows {
+		rows++
+	}
+	boxH := min(bounds.H-1, rows+2)
+	boxW := min(bounds.W-2, 60)
+	bx := max(bounds.X+1, min(hit.rect.X, bounds.X+bounds.W-boxW-1))
+	by := max(bounds.Y, hit.rect.Y-boxH)
+	if by+boxH > bounds.Y+bounds.H {
+		by = max(bounds.Y, bounds.Y+bounds.H-boxH)
+	}
+	bg := th.PopupBG()
+	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	inner := c.DrawBox(layout.Rect{X: bx, Y: by, W: boxW, H: boxH}, render.BoxOptions{
+		Border:        render.BorderRounded,
+		Focused:       true,
+		BorderStyle:   tcell.StyleDefault.Foreground(th.BorderFocused).Background(bg),
+		FocusedStyle:  tcell.StyleDefault.Foreground(th.BorderFocused).Background(bg),
+		Fill:          true,
+		FillStyle:     fillSt,
+		Title:         fmt.Sprintf("Paste #%d (%d lines)", hit.pasteID, hit.lines),
+		TitleStyle:    tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true),
+		Subtitle:      "Click toggle · Alt+E edit",
+		SubtitleStyle: tcell.StyleDefault.Foreground(th.TextMuted).Background(bg),
+	})
+	for i := 0; i < inner.H && i < len(hit.preview); i++ {
+		c.DrawTextEllipsis(inner.X+1, inner.Y+i, max(1, inner.W-2), hit.preview[i], fillSt)
+	}
+	if hit.lines > len(hit.preview) && len(hit.preview) < inner.H {
+		more := fmt.Sprintf("… +%d more lines", hit.lines-len(hit.preview))
+		c.DrawTextEllipsis(inner.X+1, inner.Y+len(hit.preview), max(1, inner.W-2), more, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 	}
 }

@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
-	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -30,12 +30,46 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 		return m.handleGoalSlash(arg, ctx), true
 	case "/loop":
 		return m.handleLoopSlash(arg, ctx), true
+	case "/thinking", "/think":
+		if strings.TrimSpace(arg) == "" {
+			m.openThinkingPicker()
+			return nil, true
+		}
+		return m.setThinkingDisplayCmd(arg, ctx), true
 	case "/verify":
 		if arg == "" {
-			m.setNotice("Usage: /verify off|on_failure|always (current: "+nonEmpty(m.depth.verification, "default")+")", kit.ToneInfo, ctx)
+			m.openVerifyPicker()
 			return nil, true
 		}
 		return m.setVerifyCmd(arg), true
+	case "/settings", "/config":
+		if ctx.HostAction != nil {
+			ctx.HostAction(pane.HostAction{Kind: "open_settings"})
+		} else if m.cfgAdvPort() != nil {
+			return m.openAgentConfigOverlay(agentCfgSafety), true
+		}
+		return nil, true
+	case "/hooks", "/hook":
+		if ctx.HostAction != nil {
+			ctx.HostAction(pane.HostAction{Kind: "open_settings", Target: "hooks"})
+		} else {
+			m.setNotice("Settings unavailable", kit.ToneWarning, ctx)
+		}
+		return nil, true
+	case "/group":
+		if ctx.HostAction != nil {
+			ctx.HostAction(pane.HostAction{Kind: "open_group"})
+		} else {
+			m.setNotice("Group pane unavailable", kit.ToneWarning, ctx)
+		}
+		return nil, true
+	case "/worktree":
+		if ctx.HostAction != nil {
+			ctx.HostAction(pane.HostAction{Kind: "open_worktrees"})
+		} else {
+			m.setNotice("Worktree modal unavailable", kit.ToneWarning, ctx)
+		}
+		return nil, true
 	case "/switch":
 		if arg == "" {
 			m.setNotice("Usage: /switch <agent-id>", kit.ToneWarning, ctx)
@@ -81,9 +115,6 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 		}
 		m.openMCPModal()
 		return m.mcpStatusCmd(), true
-	case "/think":
-		m.cycleThinkingDisplay(ctx)
-		return nil, true
 	case "/plan":
 		if len(m.depth.plan) == 0 {
 			m.setNotice("No active plan steps", kit.ToneNeutral, ctx)
@@ -106,103 +137,6 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 		return nil, true
 	}
 	return nil, false
-}
-
-func (m *Model) handleGoalSlash(arg string, ctx pane.Context) uirt.Cmd {
-	low := strings.ToLower(strings.TrimSpace(arg))
-	switch {
-	case low == "" || low == "new":
-		m.openGoalForm()
-		return nil
-	case low == "pause":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "goal", Action: "pause"})
-	case low == "resume":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "goal", Action: "resume"})
-	case low == "stop" || low == "cancel":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "goal", Action: "stop"})
-	case low == "status":
-		if m.depth.goal == nil {
-			m.setNotice("No active /goal run", kit.ToneNeutral, ctx)
-		} else {
-			g := m.depth.goal
-			m.setNotice(fmt.Sprintf("Goal [%s] %d/%d: %s", g.Status, g.Iteration, g.MaxIterations, g.Objective), kit.ToneInfo, ctx)
-		}
-		return nil
-	default:
-		return m.runModeCmd(appport.AgentRunModeRequest{
-			Target: m.paneUID,
-			Kind:   "goal",
-			Action: "start",
-			Prompt: arg,
-		})
-	}
-}
-
-func (m *Model) handleLoopSlash(arg string, ctx pane.Context) uirt.Cmd {
-	low := strings.ToLower(strings.TrimSpace(arg))
-	switch {
-	case low == "" || low == "new":
-		m.openLoopForm()
-		return nil
-	case low == "pause":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "loop", Action: "pause"})
-	case low == "resume":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "loop", Action: "resume"})
-	case low == "trigger" || low == "now":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "loop", Action: "trigger"})
-	case low == "stop" || low == "cancel":
-		return m.runModeCmd(appport.AgentRunModeRequest{Target: m.paneUID, Kind: "loop", Action: "stop"})
-	case low == "status":
-		if m.depth.loop == nil {
-			m.setNotice("No active /loop run", kit.ToneNeutral, ctx)
-		} else {
-			l := m.depth.loop
-			m.setNotice(fmt.Sprintf("Loop [%s] #%d: %s", l.Status, l.Iteration, l.Prompt), kit.ToneInfo, ctx)
-		}
-		return nil
-	default:
-		fields := strings.Fields(arg)
-		interval := ""
-		loopKind := "continuous"
-		prompt := arg
-		if len(fields) >= 2 {
-			if d, err := time.ParseDuration(fields[0]); err == nil && d > 0 {
-				interval = fields[0]
-				loopKind = "periodic"
-				prompt = strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
-			}
-		}
-		return m.runModeCmd(appport.AgentRunModeRequest{
-			Target:   m.paneUID,
-			Kind:     "loop",
-			Action:   "start",
-			LoopKind: loopKind,
-			Interval: interval,
-			Prompt:   prompt,
-		})
-	}
-}
-
-func (m *Model) openGoalForm() {
-	fm := kit.NewFormModal("agent:goal:"+m.paneUID, "Start Autonomous Goal (/goal)")
-	fm.Open("Start Autonomous Goal", "Start Goal", []kit.FormField{
-		{ID: "objective", Label: "Objective", Kind: kit.FieldMultiline, Required: true, Placeholder: "Describe the end-state goal to achieve and verify…"},
-		{ID: "max_iters", Label: "Max Iterations", Kind: kit.FieldText, Value: "8", Placeholder: "e.g. 8"},
-	}, formGoal)
-	m.depth.formKind = formGoal
-	m.depth.formModal = fm
-}
-
-func (m *Model) openLoopForm() {
-	fm := kit.NewFormModal("agent:loop:"+m.paneUID, "Start Agent Loop (/loop)")
-	fm.Open("Start Agent Loop", "Start Loop", []kit.FormField{
-		{ID: "prompt", Label: "Prompt", Kind: kit.FieldMultiline, Required: true, Placeholder: "Task to execute on each iteration…"},
-		{ID: "kind", Label: "Mode", Kind: kit.FieldSelect, Options: []string{"continuous", "periodic"}, Value: "continuous"},
-		{ID: "interval", Label: "Interval (for periodic)", Kind: kit.FieldText, Value: "5m", Placeholder: "e.g. 5m, 30s"},
-		{ID: "max_iters", Label: "Max Iterations (0=unlimited)", Kind: kit.FieldText, Value: "10", Placeholder: "e.g. 10"},
-	}, formLoop)
-	m.depth.formKind = formLoop
-	m.depth.formModal = fm
 }
 
 func (m *Model) openRewindConfirm(pt appport.RewindPointInfo) {
@@ -347,6 +281,38 @@ func (m *Model) handleDepthModalKey(ev *tcell.EventKey, ctx pane.Context) uirt.C
 			case "k", "up":
 				m.depth.infoScroll = max(0, m.depth.infoScroll-1)
 			}
+		case infoGoal:
+			acts := m.goalControlActions()
+			switch name {
+			case "j", "down":
+				if m.depth.controlSel < len(acts)-1 {
+					m.depth.controlSel++
+				}
+			case "k", "up":
+				if m.depth.controlSel > 0 {
+					m.depth.controlSel--
+				}
+			case "enter":
+				if m.depth.controlSel >= 0 && m.depth.controlSel < len(acts) {
+					return m.executeGoalControlAction(acts[m.depth.controlSel].id)
+				}
+			}
+		case infoLoop:
+			acts := m.loopControlActions()
+			switch name {
+			case "j", "down":
+				if m.depth.controlSel < len(acts)-1 {
+					m.depth.controlSel++
+				}
+			case "k", "up":
+				if m.depth.controlSel > 0 {
+					m.depth.controlSel--
+				}
+			case "enter":
+				if m.depth.controlSel >= 0 && m.depth.controlSel < len(acts) {
+					return m.executeLoopControlAction(acts[m.depth.controlSel].id)
+				}
+			}
 		}
 		return nil
 	}
@@ -361,6 +327,19 @@ func (m *Model) handleDepthModalMouse(ev *tcell.EventMouse, ctx pane.Context) (u
 		return m.finishDepthConfirm(m.depth.confirmModal.HandleMouse(ev, m.lastHits), ctx), true
 	}
 	if m.depth.infoKind != infoNone && m.depth.infoModal != nil {
+		if ev.Buttons()&tcell.ButtonPrimary != 0 && m.lastHits != nil {
+			x, y := ev.Position()
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				if hit, ok := target.Data.(controlModalActionHit); ok {
+					if hit.kind == "goal" {
+						return m.executeGoalControlAction(hit.action), true
+					}
+					if hit.kind == "loop" {
+						return m.executeLoopControlAction(hit.action), true
+					}
+				}
+			}
+		}
 		if m.depth.infoModal.HandleMouse(ev, m.lastHits) {
 			m.depth.infoKind = infoNone
 			m.depth.infoModal = nil
@@ -382,22 +361,36 @@ func (m *Model) finishDepthForm(res kit.FormResult) uirt.Cmd {
 	kind := m.depth.formKind
 	m.depth.formKind = formNone
 	m.depth.formModal = nil
+	if kind == formPasteEdit {
+		m.composer.UpdatePasteText(m.depth.pasteEditID, res.Values["text"])
+		return nil
+	}
 	if kind == formGoal {
 		maxIt := parsePositiveInt(res.Values["max_iters"], 8)
+		var budget float64
+		if rawB := strings.TrimSpace(res.Values["budget"]); rawB != "" {
+			if f, err := strconv.ParseFloat(rawB, 64); err == nil && f > 0 {
+				budget = f
+			}
+		}
 		return m.runModeCmd(appport.AgentRunModeRequest{
-			Target:        m.paneUID,
-			Kind:          "goal",
-			Action:        "start",
-			Prompt:        strings.TrimSpace(res.Values["objective"]),
-			MaxIterations: maxIt,
+			Target:         m.paneUID,
+			Kind:           "goal",
+			Action:         "start",
+			Prompt:         strings.TrimSpace(res.Values["objective"]),
+			VerifyCmd:      strings.TrimSpace(res.Values["verify"]),
+			MaxIterations:  maxIt,
+			Timeout:        strings.TrimSpace(res.Values["timeout"]),
+			MaxCostUSD:     budget,
+			VerifySubagent: res.Bools["audit"],
 		})
 	}
 	if kind == formLoop {
 		maxIt := parsePositiveInt(res.Values["max_iters"], 0)
-		loopKind := strings.TrimSpace(res.Values["kind"])
-		interval := ""
-		if strings.EqualFold(loopKind, "periodic") {
-			interval = strings.TrimSpace(res.Values["interval"])
+		interval := strings.TrimSpace(res.Values["interval"])
+		loopKind := "continuous"
+		if interval != "" {
+			loopKind = "periodic"
 		}
 		return m.runModeCmd(appport.AgentRunModeRequest{
 			Target:        m.paneUID,
@@ -407,6 +400,9 @@ func (m *Model) finishDepthForm(res kit.FormResult) uirt.Cmd {
 			LoopKind:      loopKind,
 			Interval:      interval,
 			MaxIterations: maxIt,
+			UntilCmd:      strings.TrimSpace(res.Values["until"]),
+			UntilMatch:    strings.TrimSpace(res.Values["until_match"]),
+			FreshContext:  res.Bools["fresh"],
 		})
 	}
 	return nil
@@ -477,6 +473,17 @@ func (m *Model) handleDepthMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, bool) 
 			return nil, true
 		}
 		m.addImageAttachment(ev.att, ctx)
+		return nil, true
+
+	case clipboardTextMsg:
+		if strings.TrimSpace(ev.text) != "" {
+			if !m.tryAttachDroppedPaths(ev.text, ctx) {
+				act := m.composer.HandlePaste(ev.text)
+				if act.Changed {
+					return m.syncComposerTriggers(), true
+				}
+			}
+		}
 		return nil, true
 	}
 	return nil, false

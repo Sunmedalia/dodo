@@ -120,7 +120,7 @@ func (m *Model) handleTreeKey(name string, ctx pane.Context) runtime.Cmd {
 			m.focus = focusPreview
 		}
 		return m.loadPreviewCmd(wsID, entryKey(ent), 0)
-	case "left", "h":
+	case "left", "h", "backspace":
 		ent, ok := m.selectedTreeEntry()
 		if !ok {
 			return nil
@@ -223,6 +223,7 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 		case inputPreviewSearch:
 			m.previewSearchQuery = m.input.Value()
 			m.codeView.SetSearch(m.previewSearchQuery)
+			m.mdView.SetSearch(m.previewSearchQuery, thForPreview(ctx.Theme))
 		}
 		return nil
 	}
@@ -236,7 +237,7 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 			return m.loadTreeCmd(wsID)
 		}
 		if mode == inputPreviewSearch {
-			m.clearPreviewSearch()
+			m.clearPreviewSearch(ctx)
 		}
 		return nil
 	case "enter":
@@ -244,11 +245,12 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 		m.inputMode = inputNone
 		if mode == inputPreviewSearch {
 			if q == "" {
-				m.clearPreviewSearch()
+				m.clearPreviewSearch(ctx)
 				return nil
 			}
 			m.previewSearchQuery = q
 			m.codeView.SetSearch(q)
+			m.mdView.SetSearch(q, thForPreview(ctx.Theme))
 			return nil
 		}
 		if mode == inputFilter {
@@ -401,7 +403,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		case m.btnID("send_agent"):
 			m.sendPreviewRefToAgent(ctx)
 		case m.btnID("clear_preview_search"):
-			m.clearPreviewSearch()
+			m.clearPreviewSearch(ctx)
 		case m.btnID("filter"):
 			m.enterFilterInput()
 		case m.btnID("search"):
@@ -409,6 +411,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		case m.btnID("clear_search"):
 			m.showingSearch = false
 			m.codeView.SetSearch("")
+			m.mdView.SetSearch("", thForPreview(ctx.Theme))
 		}
 		return nil
 	}
@@ -518,6 +521,11 @@ func (m *Model) activateSelectedTreeEntry(ctx pane.Context, switchNarrow bool) r
 	}
 	if switchNarrow && m.isNarrow(ctx.Width) {
 		m.narrowPreview = true
+	}
+	if ctx.HostAction != nil {
+		if k := entryKey(ent); k != "" {
+			ctx.HostAction(pane.HostAction{Kind: "mru_file", Target: k})
+		}
 	}
 	return m.loadPreviewCmd(wsID, entryKey(ent), 0)
 }

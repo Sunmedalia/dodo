@@ -39,6 +39,8 @@ type PaneInfo struct {
 	Ref                string            `json:"ref"`
 	UID                string            `json:"uid"`
 	Kind               string            `json:"kind"`
+	GroupID            string            `json:"groupId,omitempty"`
+	OwnerGroupID       string            `json:"ownerGroupId,omitempty"`
 	Title              string            `json:"title"`
 	Branch             string            `json:"branch,omitempty"`
 	CWD                string            `json:"cwd,omitempty"`
@@ -51,14 +53,17 @@ type PaneInfo struct {
 	AltScreen          bool              `json:"altScreen,omitempty"`
 	Exited             bool              `json:"exited,omitempty"`
 	ExitCode           int               `json:"exitCode,omitempty"`
+	ExitErr            string            `json:"exitErr,omitempty"`
 	State              string            `json:"state,omitempty"`
 	AgentID            string            `json:"agentId,omitempty"`
 	AgentState         string            `json:"agentState,omitempty"`
 	AgentTurnActive    bool              `json:"agentTurnActive,omitempty"`
 	ExternalAgent      string            `json:"externalAgent,omitempty"`
 	ExternalState      string            `json:"externalState,omitempty"`
+	ExternalTool       string            `json:"externalTool,omitempty"`
 	PendingPermissions int               `json:"pendingPermissions,omitempty"`
 	Blocked            bool              `json:"blocked,omitempty"`
+	BlockSource        string            `json:"blockSource,omitempty"`
 	BlockSummary       string            `json:"blockSummary,omitempty"`
 	ActiveTermTab      int               `json:"activeTermTab,omitempty"`
 	TermTabs           []TerminalTabInfo `json:"termTabs,omitempty"`
@@ -68,6 +73,7 @@ type PaneInfo struct {
 type WorkspaceSnapshot struct {
 	DaemonID          string          `json:"daemonId,omitempty"`
 	Version           uint64          `json:"version"`
+	AttachedClients   int             `json:"attachedClients,omitempty"`
 	ActiveWorkspaceID int             `json:"activeWorkspaceId"`
 	ActivePaneUID     string          `json:"activePaneUid,omitempty"`
 	Workspaces        []WorkspaceInfo `json:"workspaces"`
@@ -207,10 +213,18 @@ type ReviewFileSummary struct {
 	CanUndo       bool         `json:"canUndo,omitempty"`
 }
 
+// ReviewIssue describes one changed file excluded from review (or a status read failure).
+type ReviewIssue struct {
+	Path   string `json:"path,omitempty"`
+	Reason string `json:"reason"`
+}
+
 // ReviewSnapshot is an immutable snapshot of pending file reviews for one workspace.
 type ReviewSnapshot struct {
 	WorkspaceID int                 `json:"workspaceId"`
 	StateGen    uint64              `json:"stateGen"`
+	Reloading   bool                `json:"reloading,omitempty"`
+	Issues      []ReviewIssue       `json:"issues,omitempty"`
 	Files       []ReviewFileSummary `json:"files,omitempty"`
 }
 
@@ -257,23 +271,28 @@ type GateSummary struct {
 
 // TaskSummary describes one orchestrated task inside a run.
 type TaskSummary struct {
-	ID       string             `json:"id"`
-	Title    string             `json:"title"`
-	Spec     string             `json:"spec,omitempty"`
-	Status   string             `json:"status"`
-	Agent    string             `json:"agent,omitempty"`
-	Worktree string             `json:"worktree,omitempty"`
-	Reason   string             `json:"reason,omitempty"`
-	WorkerID string             `json:"workerId,omitempty"`
-	PaneUID  string             `json:"paneUid,omitempty"`
-	Result   *TaskResultSummary `json:"result,omitempty"`
-	Gates    []GateSummary      `json:"gates,omitempty"`
+	ID                  string             `json:"id"`
+	Title               string             `json:"title"`
+	Spec                string             `json:"spec,omitempty"`
+	Status              string             `json:"status"`
+	Agent               string             `json:"agent,omitempty"`
+	Worktree            string             `json:"worktree,omitempty"`
+	Reason              string             `json:"reason,omitempty"`
+	WorkerID            string             `json:"workerId,omitempty"`
+	PaneUID             string             `json:"paneUid,omitempty"`
+	StartedAt           time.Time          `json:"startedAt,omitempty"`
+	FinishedAt          *time.Time         `json:"finishedAt,omitempty"`
+	SourceGroupID       string             `json:"sourceGroupId,omitempty"`
+	SourceGroupRootCode string             `json:"sourceGroupRootCode,omitempty"`
+	Result              *TaskResultSummary `json:"result,omitempty"`
+	Gates               []GateSummary      `json:"gates,omitempty"`
 }
 
 // RunSummary describes one orchestration run.
 type RunSummary struct {
 	ID           string               `json:"id"`
 	Title        string               `json:"title"`
+	Coordinator  string               `json:"coordinator,omitempty"`
 	Status       string               `json:"status"`
 	Integration  string               `json:"integration,omitempty"`
 	Conflict     string               `json:"conflict,omitempty"`
@@ -339,6 +358,8 @@ type EventEnvelope struct {
 	InboxRecipient string `json:"inboxRecipient,omitempty"`
 	InboxRef       string `json:"inboxRef,omitempty"`
 	InboxID        string `json:"inboxId,omitempty"`
+	GroupID        string `json:"groupId,omitempty"`
+	GroupAlias     string `json:"groupAlias,omitempty"`
 	ResyncRequired bool   `json:"resyncRequired,omitempty"`
 	ResyncReason   string `json:"resyncReason,omitempty"`
 }

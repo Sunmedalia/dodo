@@ -119,6 +119,7 @@ type MuxPaneInfo struct {
 	TabTitle           string         `json:"tabTitle,omitempty"`
 	Kind               string         `json:"kind"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group"
 	GroupID            string         `json:"groupId,omitempty"`
+	OwnerGroupID       string         `json:"ownerGroupId,omitempty"`
 	Title              string         `json:"title"`
 	Focused            bool           `json:"focused"`
 	Zoomed             bool           `json:"zoomed,omitempty"`
@@ -134,6 +135,7 @@ type MuxPaneInfo struct {
 	AltScreen          bool           `json:"altScreen,omitempty"`
 	Exited             bool           `json:"exited,omitempty"`
 	ExitCode           int            `json:"exitCode,omitempty"`
+	ExitErr            string         `json:"exitErr,omitempty"`
 	FeedSeq            uint64         `json:"feedSeq,omitempty"`
 	ShellState         string         `json:"shellState,omitempty"`
 	LastExitCode       *int           `json:"lastExitCode,omitempty"`
@@ -143,6 +145,7 @@ type MuxPaneInfo struct {
 	PendingPermissions int            `json:"pendingPermissions,omitempty"`
 	ExternalAgent      string         `json:"externalAgent,omitempty"`
 	ExternalAgentState string         `json:"externalAgentState,omitempty"`
+	ExternalAgentTool  string         `json:"externalAgentTool,omitempty"`
 	ExternalAgentMsg   string         `json:"externalAgentMessage,omitempty"`
 	// ExternalAgentStale is true when the cached hook state is contradicted by
 	// the live terminal (shell prompt, exited, or another foreground program);
@@ -204,6 +207,7 @@ type MuxListRequest struct {
 type MuxListResponse struct {
 	DaemonID           string             `json:"daemonId,omitempty"`
 	Root               string             `json:"root"`
+	AttachedClients    int                `json:"attachedClients,omitempty"`
 	ActiveWSID         int                `json:"activeWorkspaceId"`
 	ActivePaneID       int                `json:"activePaneId"`
 	EventSeq           uint64             `json:"eventSeq,omitempty"`

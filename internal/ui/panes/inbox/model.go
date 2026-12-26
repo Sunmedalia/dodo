@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -452,7 +453,182 @@ func matchesQuery(msg appport.InboxMessage, q string) bool {
 		strings.Contains(strings.ToLower(msg.Kind), q) ||
 		strings.Contains(strings.ToLower(msg.Event), q) ||
 		strings.Contains(strings.ToLower(msg.ReplyToCode), q) ||
-		strings.Contains(strings.ToLower(msg.SupersedesCode), q)
+		strings.Contains(strings.ToLower(msg.SupersedesCode), q) ||
+		strings.Contains(fmt.Sprintf("#%d", msg.ID), q)
+}
+
+func formatCopyMessage(msg appport.InboxMessage, userName string) string {
+	from := displayParticipant(msg.From, userName)
+	to := displayParticipant(msg.To, userName)
+	route := from
+	if to != "" && to != "*" {
+		route += " → " + to
+	}
+	title := strings.TrimSpace(msg.Title)
+	body := strings.TrimSpace(msg.Body)
+	header := fmt.Sprintf("[%s]", route)
+	if title != "" {
+		header += " " + title
+	}
+	if body == "" || body == title {
+		return header
+	}
+	return header + "\n\n" + body
+}
+
+func displayParticipant(raw, userName string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "system"
+	}
+	if strings.EqualFold(s, "human") {
+		if u := strings.TrimSpace(userName); u != "" {
+			return u
+		}
+		return "human"
+	}
+	return s
+}
+
+func parseComposeAtAgent(to, rawBody string) (recip, body, errMsg string) {
+	recip = strings.TrimSpace(to)
+	body = strings.TrimSpace(rawBody)
+	if body == "" {
+		return recip, "", "Message cannot be empty"
+	}
+	if recip == "" && strings.HasPrefix(body, "@") {
+		sp := strings.IndexAny(body, " \t\r\n")
+		if sp < 0 {
+			name := strings.TrimSpace(strings.TrimPrefix(body, "@"))
+			if name == "" {
+				return "", "", "Enter @agent followed by a message"
+			}
+			return "", "", fmt.Sprintf("Enter a message after @%s", name)
+		}
+		name := strings.TrimSpace(strings.TrimPrefix(body[:sp], "@"))
+		rest := strings.TrimSpace(body[sp+1:])
+		if name == "" {
+			return "", "", "Enter @agent followed by a message"
+		}
+		if rest == "" {
+			return "", "", fmt.Sprintf("Enter a message after @%s", name)
+		}
+		return name, rest, ""
+	}
+	return recip, body, ""
+}
+
+func (m *Model) fetchDeliveryCmd(id uint64, ref string) runtime.Cmd {
+	if m.port == nil || (id == 0 && ref == "") {
+		return nil
+	}
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, err := port.InboxDelivery(ctx, id, ref)
+		return inboxDeliveryLoadedMsg{paneUID: paneUID, msgID: id, res: res, err: err}
+	}
+}
+
+func (m *Model) sendMsgCmd(req appport.InboxSendRequest) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_, err := port.SendInboxMessage(ctx, req)
+		return inboxActionDoneMsg{paneUID: paneUID, op: "send", summary: "Sent inbox message", err: err}
+	}
+}
+
+func (m *Model) ackCmd(ids []uint64, unread, all bool) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	wsID := m.workspaceID
+	if m.allWorkspaces || len(ids) > 0 {
+		wsID = 0
+	}
+	req := appport.InboxAckRequest{
+		Reader:      "human",
+		Unread:      unread,
+		AllMessages: all,
+		WorkspaceID: wsID,
+		IDs:         append([]uint64(nil), ids...),
+	}
+	summary := "Marked read"
+	if all {
+		summary = "Marked all read"
+	} else if unread {
+		summary = "Marked unread"
+	}
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_, err := port.AckInbox(ctx, req)
+		return inboxActionDoneMsg{paneUID: paneUID, op: "ack", summary: summary, err: err}
+	}
+}
+
+func (m *Model) deleteCmd(id uint64, ref string) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	req := appport.InboxDeleteRequest{IDs: []uint64{id}}
+	if id == 0 && ref != "" {
+		req.MessageRefs = []string{ref}
+	}
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_, err := port.DeleteInbox(ctx, req)
+		return inboxActionDoneMsg{paneUID: paneUID, op: "delete", summary: "Deleted message", err: err}
+	}
+}
+
+func (m *Model) clearCmd() runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	wsID := m.workspaceID
+	all := m.allWorkspaces
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_, err := port.ClearInbox(ctx, wsID, all)
+		return inboxActionDoneMsg{paneUID: paneUID, op: "clear", summary: "Cleared inbox", err: err}
+	}
+}
+
+func (m *Model) retryScheduleCmd(id uint64, ref string) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	paneUID := m.paneUID
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_, err := port.RetryInboxSchedule(ctx, id, ref)
+		return inboxActionDoneMsg{paneUID: paneUID, op: "retry", summary: "Retried delivery", err: err}
+	}
 }
 
 func (m *Model) setNotice(tone kit.BadgeTone, text string, ctx pane.Context) {

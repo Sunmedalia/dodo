@@ -35,6 +35,9 @@ const (
 	pickerResume
 	pickerHistory
 	pickerSessionSearch
+	pickerVerify
+	pickerThinking
+	pickerModel
 )
 
 type statusNotice struct {
@@ -148,6 +151,11 @@ type Model struct {
 	lastTickAt       time.Time
 	notice           *statusNotice
 	queuedCount      int
+	queuedTexts      []string
+	showToolArgs     bool
+	showTimestamps   bool
+	showTokenSpeed   bool
+	ecoLoaded        bool
 	resolvingPermID  string
 	permSeenAt       map[string]time.Time
 	permGrace        time.Duration
@@ -156,6 +164,10 @@ type Model struct {
 	permDetailID     string
 	permDetailScroll int
 	permCache        permFormatCache
+	welcomeChoice    string
+	welcomeTools     []welcomeTool
+	welcomeChecked   bool
+	welcomeLoading   bool
 
 	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, footer dropdowns.
 	search              searchState
@@ -207,6 +219,9 @@ func New(
 		files:           files,
 		composer:        comp,
 		composerFocused: true,
+		showToolArgs:    true,
+		showTimestamps:  true,
+		showTokenSpeed:  true,
 		mdCache:         kit.NewMarkdownCache(512),
 		itemIndexByID:   make(map[string]int),
 		expandedItems:   make(map[string]bool),
@@ -229,12 +244,19 @@ func (m *Model) nowTime() time.Time {
 
 // InitCmd returns the initial fallback snapshot fetch command if no snapshot has loaded yet.
 func (m *Model) InitCmd() runtime.Cmd {
-	if m == nil || m.agent == nil || m.hasSnapshot || m.snapshotLoading {
+	if m == nil {
 		return nil
 	}
-	m.snapshotLoading = true
-	m.snapshotFetched = true
-	return m.fetchSnapshotCmd()
+	var cmds []runtime.Cmd
+	if m.agent != nil && !m.hasSnapshot && !m.snapshotLoading {
+		m.snapshotLoading = true
+		m.snapshotFetched = true
+		cmds = append(cmds, m.fetchSnapshotCmd())
+	}
+	if wcmd := m.maybeFetchWelcomeTools(); wcmd != nil {
+		cmds = append(cmds, wcmd)
+	}
+	return runtime.Batch(cmds...)
 }
 
 // Kind implements pane.Model.
@@ -314,6 +336,9 @@ func (m *Model) StatusIndicator() pane.StatusIndicator {
 	}
 	if m.lastError != "" {
 		return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}
+	}
+	if v := strings.ToLower(strings.TrimSpace(m.depth.verification)); v == "failed" || v == "unverified" {
+		return pane.StatusIndicator{Glyph: "!", Label: v, Tone: "warning"}
 	}
 	if m.queuedCount > 0 {
 		qLbl := "Queued"
@@ -420,13 +445,18 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.handleFileTreeMsg(ev)
 	case configLoadedMsg:
 		m.handleConfigLoaded(ev, ctx)
+	case welcomeToolsLoadedMsg:
+		m.handleWelcomeToolsMsg(ev)
 	case effortUpdatedMsg:
 		m.handleEffortUpdated(ev, ctx)
 	case store.EventEnvelopeMsg:
 		if ev.Event.NeedsResync() || strings.HasPrefix(ev.Event.Type, "config.") {
 			m.cachedModels = nil
+			m.welcomeChecked = false
 			if m.cfgOverlay.open {
 				cmd = m.reloadAgentCfgCmd("load")
+			} else if len(m.items) == 0 {
+				cmd = m.maybeFetchWelcomeTools()
 			}
 		}
 	case pane.FocusActionMsg:
@@ -480,12 +510,19 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 }
 
 func (m *Model) maybeInitialFetch() runtime.Cmd {
-	if m.agent == nil || m.hasSnapshot || m.snapshotFetched || m.snapshotLoading {
+	if m == nil {
 		return nil
 	}
-	m.snapshotLoading = true
-	m.snapshotFetched = true
-	return m.fetchSnapshotCmd()
+	var cmds []runtime.Cmd
+	if m.agent != nil && !m.hasSnapshot && !m.snapshotFetched && !m.snapshotLoading {
+		m.snapshotLoading = true
+		m.snapshotFetched = true
+		cmds = append(cmds, m.fetchSnapshotCmd())
+	}
+	if wcmd := m.maybeFetchWelcomeTools(); wcmd != nil {
+		cmds = append(cmds, wcmd)
+	}
+	return runtime.Batch(cmds...)
 }
 
 func (m *Model) handleFrameTick(now time.Time) {
@@ -614,27 +651,26 @@ func isToolRunning(item appport.TranscriptItem) bool {
 	return st == "" && !item.Finished
 }
 
-func isToolFailed(item appport.TranscriptItem) bool {
-	st := strings.ToLower(strings.TrimSpace(item.ToolStatus))
-	return st == "failed" || st == "error" || st == "denied" || st == "rejected" || st == "canceled" || st == "cancelled"
-}
-
 func (m *Model) toggleItemExpanded(key string) bool {
 	if key == "" {
 		return false
 	}
+	rawKey := strings.TrimPrefix(key, "group:")
+	isGroup := strings.HasPrefix(key, "group:")
 	cur, hasManual := m.expandedItems[key]
-	if !hasManual {
+	if !hasManual && !isGroup {
 		for i, it := range m.items {
-			if itemKey(i, it) == key && it.Kind == "thinking" && m.depth.thinkingDisplay == "expanded" {
-				cur = true
+			if itemKey(i, it) == rawKey {
+				if it.Kind == "thinking" && m.depth.thinkingDisplay == "expanded" {
+					cur = true
+				}
 				break
 			}
 		}
 	}
 	m.expandedItems[key] = !cur
 	for i, it := range m.items {
-		if itemKey(i, it) == key {
+		if itemKey(i, it) == rawKey {
 			if gs, ge, grouped := m.exploratoryGroupRunAt(i); grouped {
 				for j := gs; j <= ge; j++ {
 					m.invalidateCard(j)

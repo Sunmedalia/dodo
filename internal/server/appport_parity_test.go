@@ -18,7 +18,6 @@ import (
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/server"
-	"dodo/internal/tui/clientapp"
 )
 
 func testParityEndpoint(t *testing.T, cfgPath, daemonID string) (string, string) {
@@ -123,7 +122,7 @@ func (s *parityMockSession) Send(ctx context.Context, prompt string, _ []string)
 
 // TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity verifies
 // Decoupling.md Sections 5 & 7 end-to-end across local appport, two independent
-// remote clientapp instances, a slow subscriber, and direct CLI control RPCs.
+// remote WorkbenchClient instances, a slow subscriber, and direct CLI control RPCs.
 func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -163,14 +162,25 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	remoteB := client.NewRPCClient(sock, client.Options{ClientID: "remote-B"})
 	slowClient := client.NewRPCClient(sock, client.Options{ClientID: "slow-C"})
 
-	// Wait until remote RPC responds.
+	// Wait until remote RPC responds and capture active agent pane UID for both clients.
+	var snapA, snapB appport.WorkspaceSnapshot
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := remoteA.Queries.ListWorkspaces(ctx); err == nil {
+		var errA error
+		snapA, errA = remoteA.Queries.ListWorkspaces(ctx)
+		if errA == nil && snapA.ActivePaneUID != "" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if snapA.ActivePaneUID == "" {
+		t.Fatalf("remoteA ListWorkspaces did not return ActivePaneUID: %+v", snapA)
+	}
+	snapB, err = remoteB.Queries.ListWorkspaces(ctx)
+	if err != nil || snapB.ActivePaneUID != snapA.ActivePaneUID {
+		t.Fatalf("remoteB ListWorkspaces mismatch: snapB=%+v err=%v", snapB, err)
+	}
+	focusedPaneUID := snapA.ActivePaneUID
 
 	// Open a deliberately stalled slow event subscriber that NEVER drains its channel.
 	_, unsubSlow, err := slowClient.Events.SubscribeEvents(ctx, appport.SubscribeRequest{Replay: true})
@@ -179,25 +189,6 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	}
 	defer unsubSlow()
 
-	appA := clientapp.New(clientapp.Options{ClientID: "remote-A", Client: remoteA})
-	appB := clientapp.New(clientapp.Options{ClientID: "remote-B", Client: remoteB})
-	if err := appA.Refresh(ctx); err != nil {
-		t.Fatalf("appA Refresh: %v", err)
-	}
-	if err := appB.Refresh(ctx); err != nil {
-		t.Fatalf("appB Refresh: %v", err)
-	}
-
-	// 1. Two clients viewing the same session preserve isolated drafts, scroll, and focus.
-	appA.SetDraft("draft-A")
-	appA.SetScroll(3)
-	appB.SetDraft("draft-B")
-	appB.SetScroll(0)
-	if appA.ViewState().DraftText != "draft-A" || appB.ViewState().DraftText != "draft-B" ||
-		appA.ViewState().ScrollOffset != 3 || appB.ViewState().ScrollOffset != 0 {
-		t.Fatalf("client view state leaked between A and B")
-	}
-
 	// Subscribe Client B to live events so it observes permission updates.
 	evB, unsubB, err := remoteB.Events.SubscribeEvents(ctx, appport.SubscribeRequest{Replay: false})
 	if err != nil {
@@ -205,11 +196,11 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	}
 	defer unsubB()
 
-	// 2. Approval deduplication: Client A triggers approval + review write; both see pending perm;
+	// 1. Approval deduplication: Client A triggers approval + review write; both see pending perm;
 	// Client A approves; Client B receives permission_resolved event; late approval from Client B
 	// returns CodeAlreadyResolved and tool executes ONCE!
 	if err := remoteA.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: appA.ViewState().FocusedPaneUID,
+		Target: focusedPaneUID,
 		Prompt: "approve-me write-review",
 	}); err != nil {
 		t.Fatalf("SendPrompt: %v", err)
@@ -218,10 +209,10 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	var permID string
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		_ = appA.RefreshFocused(ctx)
-		_ = appB.RefreshFocused(ctx)
-		if perms := appA.AgentSnapshot().Permissions; len(perms) > 0 && len(appB.AgentSnapshot().Permissions) > 0 {
-			permID = perms[0].ID
+		agA, _ := remoteA.Agent.AgentSnapshot(ctx, focusedPaneUID)
+		agB, _ := remoteB.Agent.AgentSnapshot(ctx, focusedPaneUID)
+		if len(agA.Permissions) > 0 && len(agB.Permissions) > 0 {
+			permID = agA.Permissions[0].ID
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -230,7 +221,11 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 		t.Fatal("both remote clients should observe pending permission")
 	}
 
-	resA, err := appA.ResolveTopPermission(ctx, "allow_once")
+	resA, err := remoteA.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
+		PermissionID: permID,
+		Decision:     "allow_once",
+		ClientID:     "remote-A",
+	})
 	if err != nil || !resA.Applied || resA.ResolvedBy != "remote-A" {
 		t.Fatalf("expected Client A approval applied, got res=%+v err=%v", resA, err)
 	}
@@ -262,7 +257,7 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	// Wait for turn completion (despite slow Client C never reading its socket!).
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		snap, err := remoteA.Agent.AgentSnapshot(ctx, appA.ViewState().FocusedPaneUID)
+		snap, err := remoteA.Agent.AgentSnapshot(ctx, focusedPaneUID)
 		if err == nil && !snap.TurnActive && len(snap.Items) > 0 {
 			break
 		}
@@ -272,13 +267,13 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 		t.Fatalf("expected privileged tool executed strictly once, got %d", got)
 	}
 
-	// 3. Disconnect & reconnect without losing an in-flight task!
+	// 2. Disconnect & reconnect without losing an in-flight task!
 	evA, unsubA, err := remoteA.Events.SubscribeEvents(ctx, appport.SubscribeRequest{Replay: true})
 	if err != nil {
 		t.Fatalf("remoteA subscribe: %v", err)
 	}
 	if err := remoteA.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: appA.ViewState().FocusedPaneUID,
+		Target: focusedPaneUID,
 		Prompt: "wait-gate reconnect-check",
 	}); err != nil {
 		t.Fatalf("SendPrompt wait-gate: %v", err)
@@ -301,7 +296,7 @@ disconnected:
 	close(backend.gateCh) // Server completes the turn while Client A is offline.
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if snap, err := localClient.Agent.AgentSnapshot(ctx, appA.ViewState().FocusedPaneUID); err == nil && !snap.TurnActive {
+		if snap, err := localClient.Agent.AgentSnapshot(ctx, focusedPaneUID); err == nil && !snap.TurnActive {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -321,7 +316,6 @@ disconnected:
 	for !sawTurnEnd {
 		select {
 		case ev := <-evA2:
-			_ = appA.ApplyEvent(ctx, ev)
 			if ev.Type == "agent.turn_end" {
 				sawTurnEnd = true
 			}
@@ -330,7 +324,10 @@ disconnected:
 		}
 	}
 	// Confirm Client A now sees the completed reply after reconnect.
-	snapAfter := appA.AgentSnapshot()
+	snapAfter, err := remoteA.Agent.AgentSnapshot(ctx, focusedPaneUID)
+	if err != nil {
+		t.Fatalf("remoteA AgentSnapshot after reconnect: %v", err)
+	}
 	sawReconnectReply := false
 	for _, it := range snapAfter.Items {
 		if strings.Contains(it.Text, "reply:wait-gate reconnect-check") {

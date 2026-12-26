@@ -6,15 +6,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	uirt "dodo/internal/ui/runtime"
@@ -26,6 +29,7 @@ const (
 	formNone agentFormKind = iota
 	formGoal
 	formLoop
+	formPasteEdit
 )
 
 type agentInfoKind uint8
@@ -35,6 +39,8 @@ const (
 	infoMCP
 	infoPaste
 	infoHelp
+	infoGoal
+	infoLoop
 )
 
 type depthState struct {
@@ -61,6 +67,7 @@ type depthState struct {
 
 	formKind        agentFormKind
 	formModal       *kit.FormModal
+	pasteEditID     int
 	confirmModal    *kit.ConfirmModal
 	pendingRewindPt appport.RewindPointInfo
 	rewindCache     []appport.RewindPointInfo
@@ -70,6 +77,7 @@ type depthState struct {
 	infoScroll int
 	mcpServers []appport.MCPServerStatusInfo
 	mcpSel     int
+	controlSel int
 }
 
 // Hit data types for depth bars & controls.
@@ -99,6 +107,11 @@ type mcpStatusMsg struct {
 type clipboardImageMsg struct {
 	att appport.PromptAttachment
 	err error
+}
+
+type clipboardTextMsg struct {
+	text string
+	err  error
 }
 
 // SetHistoryPath overrides the persistent history file path (primarily for tests).
@@ -134,9 +147,17 @@ func (m *Model) hasDepthModal() bool {
 // --- Persistent Prompt History (~/.config/dodo/history.jsonl) ---
 
 type historyRecord struct {
-	Text   string `json:"text,omitempty"`
-	Prompt string `json:"prompt,omitempty"`
-	TS     int64  `json:"ts,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Prompt    string `json:"prompt,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	TS        int64  `json:"ts,omitempty"`
+}
+
+func (m *Model) historyWorkspaceKey() string {
+	if m.workspaceID > 0 {
+		return "ws:" + strconv.Itoa(m.workspaceID)
+	}
+	return ""
 }
 
 func (m *Model) resolvedHistoryPath() string {
@@ -167,7 +188,8 @@ func (m *Model) ensureHistoryLoaded() {
 		return
 	}
 	defer f.Close()
-	var entries []string
+	var wsEntries, allEntries []string
+	wsKey := m.historyWorkspaceKey()
 	rd := bufio.NewReaderSize(f, 32*1024)
 	for {
 		line, readErr := rd.ReadString('\n')
@@ -180,13 +202,20 @@ func (m *Model) ensureHistoryLoaded() {
 					val = strings.TrimSpace(rec.Prompt)
 				}
 				if val != "" {
-					entries = append(entries, val)
+					allEntries = append(allEntries, val)
+					if wsKey == "" || rec.Workspace == "" || rec.Workspace == wsKey {
+						wsEntries = append(wsEntries, val)
+					}
 				}
 			}
 		}
 		if readErr != nil {
 			break
 		}
+	}
+	entries := wsEntries
+	if len(entries) == 0 {
+		entries = allEntries
 	}
 	if len(entries) > 0 {
 		// Merge persisted entries before any in-memory entries already submitted this session.
@@ -216,7 +245,7 @@ func (m *Model) persistPromptHistory(prompt string) {
 		return
 	}
 	defer f.Close()
-	rec := historyRecord{Text: prompt, TS: m.nowTime().Unix()}
+	rec := historyRecord{Text: prompt, Workspace: m.historyWorkspaceKey(), TS: m.nowTime().Unix()}
 	if b, err := json.Marshal(rec); err == nil {
 		_, _ = f.Write(append(b, '\n'))
 	}
@@ -351,43 +380,117 @@ func (m *Model) syncRemovedImageAttachments() {
 	m.depth.pendingImages = kept
 }
 
-func (m *Model) tryAttachDroppedPaths(raw string, ctx pane.Context) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\n') {
-		return false
+func parseDroppedPathToken(tok string) (string, bool) {
+	clean := strings.TrimSpace(tok)
+	if clean == "" {
+		return "", false
 	}
-	clean := trimmed
 	if len(clean) >= 2 && ((clean[0] == '\'' && clean[len(clean)-1] == '\'') || (clean[0] == '"' && clean[len(clean)-1] == '"')) {
 		clean = clean[1 : len(clean)-1]
 	}
-	clean = strings.ReplaceAll(clean, `\ `, " ")
-	if !filepath.IsAbs(clean) {
-		return false
-	}
-	info, err := os.Stat(clean)
-	if err != nil || info.IsDir() {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(clean))
-	if mime, isImg := imageExts[ext]; isImg {
-		if info.Size() > 8*1024*1024 {
-			m.setNotice("Image exceeds 8MB limit", kit.ToneWarning, ctx)
-			return true
+	if strings.HasPrefix(strings.ToLower(clean), "file://") {
+		if u, err := url.Parse(clean); err == nil {
+			decoded, err := url.PathUnescape(u.Path)
+			if err != nil {
+				decoded = u.Path
+			}
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				clean = `\\` + u.Host + strings.ReplaceAll(decoded, "/", `\`)
+			} else if len(decoded) >= 3 && decoded[0] == '/' && ((decoded[1] >= 'A' && decoded[1] <= 'Z') || (decoded[1] >= 'a' && decoded[1] <= 'z')) && decoded[2] == ':' {
+				clean = strings.ReplaceAll(decoded[1:], "/", `\`)
+			} else {
+				clean = decoded
+			}
 		}
-		data, err := os.ReadFile(clean)
+	} else {
+		clean = strings.ReplaceAll(clean, `\ `, " ")
+	}
+	if strings.HasPrefix(clean, "~/") || clean == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if clean == "~" {
+				clean = home
+			} else {
+				clean = filepath.Join(home, clean[2:])
+			}
+		}
+	}
+	isWinAbs := len(clean) >= 3 && ((clean[0] >= 'A' && clean[0] <= 'Z') || (clean[0] >= 'a' && clean[0] <= 'z')) && clean[1] == ':' && (clean[2] == '\\' || clean[2] == '/')
+	isUNC := strings.HasPrefix(clean, `\\`)
+	if !filepath.IsAbs(clean) && !isWinAbs && !isUNC {
+		return "", false
+	}
+	return clean, true
+}
+
+func (m *Model) tryAttachDroppedPaths(raw string, ctx pane.Context) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	var candidates []string
+	if strings.ContainsRune(trimmed, '\n') {
+		for _, ln := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(ln) != "" {
+				candidates = append(candidates, ln)
+			}
+		}
+	} else {
+		candidates = textutil.ParseShellArgs(trimmed)
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	type resolvedDrop struct {
+		path  string
+		isImg bool
+		mime  string
+		tooBg bool
+	}
+	var drops []resolvedDrop
+	for _, cand := range candidates {
+		clean, ok := parseDroppedPathToken(cand)
+		if !ok {
+			return false
+		}
+		info, err := os.Stat(clean)
 		if err != nil {
 			return false
 		}
-		m.addImageAttachment(appport.PromptAttachment{
-			MimeType: mime,
-			Data:     base64.StdEncoding.EncodeToString(data),
-			Path:     clean,
-			Label:    filepath.Base(clean),
-		}, ctx)
-		return true
+		ext := strings.ToLower(filepath.Ext(clean))
+		if mime, isImg := imageExts[ext]; isImg && !info.IsDir() {
+			drops = append(drops, resolvedDrop{path: clean, isImg: true, mime: mime, tooBg: info.Size() > 8*1024*1024})
+		} else {
+			drops = append(drops, resolvedDrop{path: clean})
+		}
 	}
-	m.composer.AddAttachment(clean)
-	m.setNotice("Attached "+filepath.Base(clean), kit.ToneInfo, ctx)
+	if len(drops) == 0 {
+		return false
+	}
+	for _, d := range drops {
+		if d.isImg {
+			if d.tooBg {
+				m.setNotice("Image exceeds 8MB limit: "+filepath.Base(d.path), kit.ToneWarning, ctx)
+				continue
+			}
+			data, err := os.ReadFile(d.path)
+			if err != nil {
+				continue
+			}
+			m.addImageAttachment(appport.PromptAttachment{
+				MimeType: d.mime,
+				Data:     base64.StdEncoding.EncodeToString(data),
+				Path:     d.path,
+				Label:    filepath.Base(d.path),
+			}, ctx)
+			continue
+		}
+		m.composer.AddAttachment(d.path)
+	}
+	if len(drops) == 1 && !drops[0].isImg {
+		m.setNotice("Attached "+filepath.Base(drops[0].path), kit.ToneInfo, ctx)
+	} else if len(drops) > 1 {
+		m.setNotice(fmt.Sprintf("Attached %d dropped files", len(drops)), kit.ToneInfo, ctx)
+	}
 	return true
 }
 
@@ -408,6 +511,11 @@ func (m *Model) readClipboardImageCmd() uirt.Cmd {
 			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			data, mime, err = readSystemClipboardImage(callCtx)
+			if err != nil || len(data) == 0 {
+				if txt, terr := readSystemClipboardText(callCtx); terr == nil && strings.TrimSpace(txt) != "" {
+					return clipboardTextMsg{text: txt}
+				}
+			}
 		}
 		if err != nil {
 			return clipboardImageMsg{err: err}
@@ -427,6 +535,29 @@ func (m *Model) readClipboardImageCmd() uirt.Cmd {
 				Data:     base64.StdEncoding.EncodeToString(data),
 			},
 		}
+	}
+}
+
+func readSystemClipboardText(ctx context.Context) (string, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.CommandContext(ctx, "pbpaste").Output()
+		return string(out), err
+	case "windows":
+		out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw").Output()
+		return string(out), err
+	default:
+		if wl, err := exec.LookPath("wl-paste"); err == nil {
+			if out, err := exec.CommandContext(ctx, wl, "--no-newline").Output(); err == nil {
+				return string(out), nil
+			}
+		}
+		if xclip, err := exec.LookPath("xclip"); err == nil {
+			if out, err := exec.CommandContext(ctx, xclip, "-selection", "clipboard", "-o").Output(); err == nil {
+				return string(out), nil
+			}
+		}
+		return "", fmt.Errorf("no clipboard text utility found")
 	}
 }
 
@@ -454,6 +585,20 @@ on error errMsg
 error errMsg
 end try`, tmpPath)
 		if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err != nil {
+			return nil, "", fmt.Errorf("no PNG image in clipboard")
+		}
+		data, err := os.ReadFile(tmpPath)
+		return data, "image/png", err
+	case "windows":
+		tmp, err := os.CreateTemp("", "dodo-clip-*.png")
+		if err != nil {
+			return nil, "", err
+		}
+		tmpPath := tmp.Name()
+		_ = tmp.Close()
+		defer os.Remove(tmpPath)
+		ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img = [Windows.Forms.Clipboard]::GetImage(); if ($img -eq $null) { exit 1 }; $img.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png)`, strings.ReplaceAll(tmpPath, "'", "''"))
+		if err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps).Run(); err != nil {
 			return nil, "", fmt.Errorf("no PNG image in clipboard")
 		}
 		data, err := os.ReadFile(tmpPath)

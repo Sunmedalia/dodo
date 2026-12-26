@@ -607,7 +607,7 @@ func (m *WorkbenchModel) needsAnimationTick(visible []appport.PaneInfo) bool {
 	}
 	for _, p := range visible {
 		if sp, ok := m.panes[p.UID].(pane.StatusIndicatorProvider); ok {
-			if ind := sp.StatusIndicator(); ind.Tone == "info" && ind.Label != "" {
+			if ind := sp.StatusIndicator(); (ind.Tone == "info" || (canonicalKind(p.Kind) == "group" && ind.Tone == "warning")) && ind.Label != "" {
 				return true
 			}
 		}

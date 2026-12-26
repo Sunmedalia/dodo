@@ -18,6 +18,7 @@ const (
 	TermAttrDoubleUnderline
 	TermAttrDottedUnderline
 	TermAttrDashedUnderline
+	TermAttrConceal
 )
 
 // Terminal color encoding tags for uint32 FG/BG fields on TerminalRun.
@@ -32,11 +33,12 @@ const (
 
 // TerminalRun represents a contiguous run of cells sharing identical visual style.
 type TerminalRun struct {
-	Text  string `json:"t"`
-	FG    uint32 `json:"fg,omitempty"`
-	BG    uint32 `json:"bg,omitempty"`
-	Attrs uint16 `json:"a,omitempty"`
-	URL   string `json:"u,omitempty"`
+	Text   string `json:"t"`
+	FG     uint32 `json:"fg,omitempty"`
+	BG     uint32 `json:"bg,omitempty"`
+	Attrs  uint16 `json:"a,omitempty"`
+	URL    string `json:"u,omitempty"`
+	LinkID string `json:"lid,omitempty"`
 }
 
 // TerminalDirtyRow encodes one 0-based viewport row in a TerminalFrame.
@@ -47,13 +49,15 @@ type TerminalDirtyRow struct {
 
 // TerminalModes reports interactive terminal mode flags required for faithful client input routing.
 type TerminalModes struct {
-	AltScreen      bool  `json:"alt,omitempty"`
-	BracketedPaste bool  `json:"bp,omitempty"`
-	MouseMode      uint8 `json:"mm,omitempty"` // 0=none, 1=click, 2=drag, 3=any
-	MouseSGR       bool  `json:"ms,omitempty"`
-	FocusEvents    bool  `json:"fe,omitempty"`
-	CursorHidden   bool  `json:"ch,omitempty"`
-	CursorShape    uint8 `json:"cs,omitempty"` // 0=block, 1=underline, 2=bar
+	AltScreen      bool   `json:"alt,omitempty"`
+	BracketedPaste bool   `json:"bp,omitempty"`
+	MouseMode      uint8  `json:"mm,omitempty"` // 0=none, 1=click, 2=drag, 3=any
+	MouseSGR       bool   `json:"ms,omitempty"`
+	FocusEvents    bool   `json:"fe,omitempty"`
+	CursorHidden   bool   `json:"ch,omitempty"`
+	CursorShape    uint8  `json:"cs,omitempty"` // 0=block, 1=underline, 2=bar
+	CursorBlink    bool   `json:"cb,omitempty"`
+	CursorColor    uint32 `json:"cc,omitempty"`
 }
 
 // TerminalFrame is a 60fps coalesced terminal viewport frame (Full=true on initial/resync,
@@ -72,6 +76,7 @@ type TerminalFrame struct {
 	Title          string             `json:"title,omitempty"`
 	Exited         bool               `json:"exited,omitempty"`
 	ExitCode       int                `json:"exitCode,omitempty"`
+	ExitErr        string             `json:"exitErr,omitempty"`
 	Modes          TerminalModes      `json:"modes,omitempty"`
 	ClipboardOSC52 string             `json:"osc52,omitempty"`
 	NotifyTitle    string             `json:"nt,omitempty"`
@@ -84,10 +89,11 @@ type TerminalFrame struct {
 
 // TerminalStreamRequest configures a live 60fps TerminalFrame subscription.
 type TerminalStreamRequest struct {
-	Target string `json:"target"`
-	Width  int    `json:"w,omitempty"`
-	Height int    `json:"h,omitempty"`
-	MaxFPS int    `json:"maxFps,omitempty"` // defaults to 60 when <= 0
+	Target   string `json:"target"`
+	ClientID string `json:"clientId,omitempty"`
+	Width    int    `json:"w,omitempty"`
+	Height   int    `json:"h,omitempty"`
+	MaxFPS   int    `json:"maxFps,omitempty"` // defaults to 60 when <= 0
 }
 
 // TerminalScrollbackRequest fetches a styled range of scrollback/viewport rows for Copy Mode & Quick Hints.
@@ -107,6 +113,7 @@ type TerminalScrollbackPage struct {
 	StartRow      int                `json:"startRow"`
 	CWD           string             `json:"cwd,omitempty"`
 	Rows          []TerminalDirtyRow `json:"rows,omitempty"`
+	PromptRows    []int              `json:"promptRows,omitempty"`
 }
 
 // TerminalMouseRequest forwards a structured mouse action into a DEC-mouse-enabled terminal pane.

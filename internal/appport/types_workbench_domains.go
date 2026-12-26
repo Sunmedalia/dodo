@@ -108,6 +108,8 @@ type GitFileStatus struct {
 	OldPath    string `json:"oldPath,omitempty"`
 	Index      string `json:"index,omitempty"`
 	Worktree   string `json:"worktree,omitempty"`
+	Added      int    `json:"added,omitempty"`
+	Removed    int    `json:"removed,omitempty"`
 	Staged     bool   `json:"staged,omitempty"`
 	Changed    bool   `json:"changed,omitempty"`
 	Untracked  bool   `json:"untracked,omitempty"`
@@ -191,6 +193,7 @@ type GitBranchActionRequest struct {
 	NewName     string `json:"newName,omitempty"`
 	From        string `json:"from,omitempty"`
 	SwitchTo    bool   `json:"switchTo,omitempty"`
+	Track       bool   `json:"track,omitempty"`
 }
 
 // GitLogRequest queries recent commit history for a workspace or path.
@@ -246,11 +249,87 @@ type WorktreeCreateRequest struct {
 	NoSetup     bool   `json:"noSetup,omitempty"`
 }
 
+// WorktreeChangeEntry describes one uncommitted change captured by SnapshotWorktreeChanges.
+type WorktreeChangeEntry struct {
+	Status string `json:"status"`
+	Path   string `json:"path"`
+	Orig   string `json:"orig,omitempty"`
+	Digest string `json:"digest,omitempty"`
+	Index  string `json:"index,omitempty"`
+}
+
+// WorktreeSnapshotResult holds the point-in-time uncommitted changes in a worktree.
+type WorktreeSnapshotResult struct {
+	Root    string                `json:"root"`
+	Clean   bool                  `json:"clean"`
+	Summary string                `json:"summary,omitempty"`
+	Changes []WorktreeChangeEntry `json:"changes,omitempty"`
+}
+
 // WorktreeRemoveRequest closes (if open) and removes an isolated Git worktree.
 type WorktreeRemoveRequest struct {
-	Target     string `json:"target"`
-	Force      bool   `json:"force,omitempty"`
-	NoTeardown bool   `json:"noTeardown,omitempty"`
+	Target     string                  `json:"target"`
+	Force      bool                    `json:"force,omitempty"`
+	NoTeardown bool                    `json:"noTeardown,omitempty"`
+	Confirmed  *WorktreeSnapshotResult `json:"confirmed,omitempty"`
+}
+
+// WorkspacePSInfo summarizes cross-worktree git, review, agent, and port health.
+type WorkspacePSInfo struct {
+	DaemonID           string     `json:"daemonId,omitempty"`
+	Ref                string     `json:"ref"`
+	UID                string     `json:"uid,omitempty"`
+	ID                 int        `json:"id"`
+	Title              string     `json:"title,omitempty"`
+	Active             bool       `json:"active,omitempty"`
+	Worktree           bool       `json:"worktree,omitempty"`
+	Root               string     `json:"root,omitempty"`
+	Branch             string     `json:"branch,omitempty"`
+	BaseBranch         string     `json:"baseBranch,omitempty"`
+	Dirty              bool       `json:"dirty,omitempty"`
+	DirtyFiles         int        `json:"dirtyFiles,omitempty"`
+	Ahead              int        `json:"ahead,omitempty"`
+	Behind             int        `json:"behind,omitempty"`
+	MergeConflicts     bool       `json:"mergeConflicts,omitempty"`
+	PendingReviews     int        `json:"pendingReviews,omitempty"`
+	AgentState         string     `json:"agentState,omitempty"`
+	ActiveAgents       int        `json:"activeAgents,omitempty"`
+	RunningAgents      int        `json:"runningAgents,omitempty"`
+	PendingPermissions int        `json:"pendingPermissions,omitempty"`
+	BlockedPaneRef     string     `json:"blockedPaneRef,omitempty"`
+	BlockSource        string     `json:"blockSource,omitempty"`
+	BlockSummary       string     `json:"blockSummary,omitempty"`
+	SetupState         string     `json:"setupState,omitempty"`
+	TabCount           int        `json:"tabCount,omitempty"`
+	PaneCount          int        `json:"paneCount,omitempty"`
+	Ports              []PortInfo `json:"ports,omitempty"`
+	LastActivityMs     int64      `json:"lastActivityMs,omitempty"`
+}
+
+// WorkspacePSResult holds all workspace statuses returned by mux.ps.
+type WorkspacePSResult struct {
+	DaemonID   string            `json:"daemonId,omitempty"`
+	Root       string            `json:"root,omitempty"`
+	Workspaces []WorkspacePSInfo `json:"workspaces,omitempty"`
+}
+
+// ProjectTodoSnapshot captures one project's orchestration runs for cross-project Todos.
+type ProjectTodoSnapshot struct {
+	ProjectRoot  string       `json:"projectRoot"`
+	ProjectName  string       `json:"projectName,omitempty"`
+	Online       bool         `json:"online"`
+	Error        string       `json:"error,omitempty"`
+	LastSyncedAt string       `json:"lastSyncedAt,omitempty"`
+	Runs         []RunSummary `json:"runs,omitempty"`
+}
+
+// WorktreeSafetyPort is an optional segregated extension implemented by local and
+// remote WorkbenchClient adapters for worktree change verification, mux.ps, and
+// integration tree fingerprinting.
+type WorktreeSafetyPort interface {
+	SnapshotWorktreeChanges(ctx context.Context, req GitTargetRequest) (WorktreeSnapshotResult, error)
+	WorkspacePS(ctx context.Context, includePorts, noCache bool) (WorkspacePSResult, error)
+	VerifyTreeFingerprint(ctx context.Context, target string) (string, error)
 }
 
 // GitActionResult reports the outcome of a git or worktree mutation.
@@ -326,6 +405,7 @@ type ConfigSnapshot struct {
 	ProjectConfigPath          string               `json:"projectConfigPath,omitempty"`
 	ConfigWatchError           string               `json:"configWatchError,omitempty"`
 	UserName                   string               `json:"userName"`
+	UserNameConfigured         bool                 `json:"userNameConfigured,omitempty"`
 	DefaultAgent               string               `json:"defaultAgent,omitempty"`
 	DefaultProvider            string               `json:"defaultProvider,omitempty"`
 	DefaultModel               string               `json:"defaultModel,omitempty"`
@@ -381,6 +461,7 @@ type ConfigUpdateRequest struct {
 	DesktopNotifications       *string   `json:"desktopNotifications,omitempty"`
 	TerminalNotificationsInbox *bool     `json:"terminalNotificationsInbox,omitempty"`
 	TerminalScrollback         *int      `json:"terminalScrollback,omitempty"`
+	SessionRestore             *string   `json:"sessionRestore,omitempty"`
 	ReviewDefaultViewMode      *string   `json:"reviewDefaultViewMode,omitempty"`
 	SecretBackend              *string   `json:"secretBackend,omitempty"`
 	Shell                      *string   `json:"shell,omitempty"`
@@ -415,6 +496,7 @@ type GroupCandidate struct {
 	WorkspaceTitle string `json:"workspaceTitle,omitempty"`
 	Branch         string `json:"branch,omitempty"`
 	State          string `json:"state,omitempty"`
+	BinaryPath     string `json:"binaryPath,omitempty"`
 	Unavailable    string `json:"unavailable,omitempty"`
 	AlreadyInGroup string `json:"alreadyInGroup,omitempty"`
 	SupportsHook   bool   `json:"supportsHook,omitempty"`

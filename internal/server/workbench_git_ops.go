@@ -30,13 +30,26 @@ func (s *WorkbenchDomainService) WorkbenchGitStatus(ctx context.Context, req app
 	if err != nil {
 		return appport.GitStatusResult{}, mapWorkbenchBackendErr(err)
 	}
+	reviewCounts := map[string][2]int{}
+	if _, _, rev, rErr := s.k.WorkspaceReview(wsID); rErr == nil && rev != nil {
+		for _, rf := range rev.Files() {
+			if rf == nil {
+				continue
+			}
+			key := filepath.ToSlash(strings.TrimSpace(rf.RelPath))
+			reviewCounts[key] = [2]int{rf.Added, rf.Removed}
+		}
+	}
 	files := make([]appport.GitFileStatus, 0, len(st.Files))
 	for _, f := range st.Files {
+		counts := reviewCounts[filepath.ToSlash(strings.TrimSpace(f.Path))]
 		files = append(files, appport.GitFileStatus{
 			Path:       f.Path,
 			OldPath:    f.OldPath,
 			Index:      f.Index,
 			Worktree:   f.Worktree,
+			Added:      counts[0],
+			Removed:    counts[1],
 			Staged:     f.Staged(),
 			Changed:    f.Changed(),
 			Untracked:  f.Untracked(),
@@ -252,11 +265,11 @@ func (s *WorkbenchDomainService) WorkbenchGitBranchAction(ctx context.Context, r
 				return appport.GitActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
 			}
 			err = runOp(ctx, name, func(c context.Context) error {
-				return svc.CreateBranch(c, root, name, strings.TrimSpace(req.From), true, false)
+				return svc.CreateBranch(c, root, name, strings.TrimSpace(req.From), true, req.Track)
 			})
 			msg = "Created and switched to branch " + name
 		} else {
-			err = svc.CreateBranch(ctx, root, name, strings.TrimSpace(req.From), false, false)
+			err = svc.CreateBranch(ctx, root, name, strings.TrimSpace(req.From), false, req.Track)
 			msg = "Created branch " + name
 		}
 	case "delete":
@@ -276,9 +289,22 @@ func (s *WorkbenchDomainService) WorkbenchGitBranchAction(ctx context.Context, r
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("unsupported branch op %q", req.Op))
 	}
 	if err != nil {
+		if op == "switch" || (op == "create" && req.SwitchTo) {
+			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "branch:" + op})
+			if _, _, rev, rErr := s.k.WorkspaceReview(wsID); rErr == nil && rev != nil {
+				return appport.GitActionResult{}, mapBranchSwitchErr(err, len(rev.Issues()))
+			}
+		}
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "branch:" + op})
+	if op == "switch" || (op == "create" && req.SwitchTo) {
+		if _, _, rev, rErr := s.k.WorkspaceReview(wsID); rErr == nil && rev != nil {
+			if n := len(rev.Issues()); n > 0 {
+				msg += fmt.Sprintf(" (%d review file(s) had warnings)", n)
+			}
+		}
+	}
 	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: op, Branch: name, Message: msg}, nil
 }
 
@@ -430,16 +456,42 @@ func (s *WorkbenchDomainService) WorkbenchRemoveWorktree(ctx context.Context, re
 	if wtPath == mainRoot {
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "cannot remove main repository worktree")
 	}
+
+	var confirmedPtr *gitservice.WorktreeSnapshot
+	if req.Confirmed != nil {
+		c := worktreeSnapshotFromAppPort(*req.Confirmed)
+		confirmedPtr = &c
+	}
+	if !req.Force || confirmedPtr != nil {
+		curSnap, sErr := s.m.Git().SnapshotWorktreeChanges(ctx, wtPath)
+		if confirmedPtr != nil {
+			if sErr != nil || !curSnap.Equal(*confirmedPtr) {
+				if sErr == nil {
+					return appport.GitActionResult{}, &appport.WorktreeChangedError{
+						Message: fmt.Sprintf("uncommitted changes changed before removal (%d change(s))", curSnap.Len()),
+						Current: worktreeSnapshotToAppPort(wtPath, curSnap),
+					}
+				}
+				return appport.GitActionResult{}, mapWorkbenchBackendErr(sErr)
+			}
+		} else if sErr == nil && curSnap.Len() > 0 {
+			return appport.GitActionResult{}, &appport.WorktreeChangedError{
+				Message: fmt.Sprintf("worktree has %d uncommitted change(s): %s", curSnap.Len(), curSnap.Summary(3)),
+				Current: worktreeSnapshotToAppPort(wtPath, curSnap),
+			}
+		}
+	}
+
 	if wsIDToClose > 0 {
 		if err := s.m.CloseWorkspace(wsIDToClose); err != nil {
 			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
-	if err := s.m.RemoveWorktreeWithOptions(ctx, wtPath, nil, core.WorktreeRemoveOptions{
+	if err := s.m.RemoveWorktreeWithOptions(ctx, wtPath, confirmedPtr, core.WorktreeRemoveOptions{
 		Force:      req.Force,
 		NoTeardown: req.NoTeardown,
 	}); err != nil {
-		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+		return appport.GitActionResult{}, mapWorktreeRemovalErr(err, wtPath)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsIDToClose, Detail: "worktree_removed"})
 	return appport.GitActionResult{

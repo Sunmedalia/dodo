@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	"dodo/internal/ui/render"
 	"github.com/gdamore/tcell/v3"
 )
@@ -190,7 +190,7 @@ func (p *Program) getPanicErr() error {
 
 func isHighPriorityMsg(msg Msg) bool {
 	switch msg.(type) {
-	case KeyMsg, MouseMsg, PasteMsg, ResizeMsg, FocusMsg, ColorSchemeMsg, QuitMsg:
+	case KeyMsg, MouseMsg, PasteMsg, PasteOverflowMsg, ResizeMsg, FocusMsg, ColorSchemeMsg, QuitMsg:
 		return true
 	default:
 		return false
@@ -431,6 +431,15 @@ func (p *Program) handleMsg(runCtx context.Context, runCancel context.CancelFunc
 		return false
 	}
 	switch m := msg.(type) {
+	case MouseCaptureMsg:
+		if p.screen != nil {
+			if m.Enabled {
+				p.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
+			} else {
+				p.screen.DisableMouse()
+			}
+		}
+		return false
 	case QuitMsg:
 		next, _ := p.model.Update(m)
 		if next != nil {
@@ -508,14 +517,27 @@ func (p *Program) renderFrame() {
 	p.model.View(canvas, p.hitMap)
 
 	anchorX, anchorY, hasAnchor, anchorHidden, cursorShape := canvas.IMEAnchorFull()
+	cursorBlink := canvas.CursorBlink()
 	if hasAnchor && !anchorHidden {
 		switch cursorShape {
 		case 1:
-			p.screen.SetCursorStyle(tcell.CursorStyleSteadyUnderline)
+			if cursorBlink {
+				p.screen.SetCursorStyle(tcell.CursorStyleBlinkingUnderline)
+			} else {
+				p.screen.SetCursorStyle(tcell.CursorStyleSteadyUnderline)
+			}
 		case 2:
-			p.screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
+			if cursorBlink {
+				p.screen.SetCursorStyle(tcell.CursorStyleBlinkingBar)
+			} else {
+				p.screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
+			}
 		default:
-			p.screen.SetCursorStyle(tcell.CursorStyleDefault)
+			if cursorBlink {
+				p.screen.SetCursorStyle(tcell.CursorStyleBlinkingBlock)
+			} else {
+				p.screen.SetCursorStyle(tcell.CursorStyleDefault)
+			}
 		}
 		p.screen.ShowCursor(anchorX, anchorY)
 	} else {
@@ -537,6 +559,11 @@ func (p *Program) renderFrame() {
 		p.needSync = false
 	} else {
 		p.screen.Show()
+	}
+	if p.colorTty == nil && hasAnchor && anchorHidden && anchorX >= 0 && anchorY >= 0 && anchorX < w && anchorY < h {
+		if rawTty, ok := p.screen.Tty(); ok && rawTty != nil {
+			_, _ = fmt.Fprintf(rawTty, "\x1b[%d;%dH", anchorY+1, anchorX+1)
+		}
 	}
 
 	p.dirty = false

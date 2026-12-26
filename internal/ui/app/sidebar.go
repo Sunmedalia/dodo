@@ -108,24 +108,6 @@ func (m *WorkbenchModel) buildSidebarRows() []sidebarRow {
 	}
 }
 
-func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
-	for _, g := range m.ops.sidebarGroups {
-		sub := fmt.Sprintf("%d·%dm", g.MemberCount, g.MsgCount)
-		if g.Topic != "" {
-			sub = g.Topic
-		}
-		rows = append(rows, sidebarRow{
-			Kind:     sidebarRowGroup,
-			ID:       "sidebar:group:" + g.ID,
-			Label:    "#" + g.Name,
-			Sublabel: sub,
-			GroupID:  g.ID,
-		})
-	}
-	m.sidebarRows = rows
-	return rows
-}
-
 func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow {
 	activeWS := m.store.ActiveWorkspace()
 	activeWSID := 0
@@ -398,6 +380,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 		m.sidebarScroll = 0
 	}
 
+	visibleRows := listH
 	if len(rows) == 0 {
 		empty := "No workspaces"
 		if m.sidebarMode == sidebarModeAgents {
@@ -406,6 +389,8 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 			empty = "No groups (+ to create)"
 		}
 		c.DrawTextEllipsis(rect.X+2, curY, max(1, contentW-3), empty, th.MutedStyle())
+	} else if m.sidebarMode == sidebarModeGroups {
+		visibleRows, hasSB = m.renderGroupSidebarList(c, hm, rect, rows, curY, listH, contentW)
 	} else {
 		for vi := 0; vi < listH && m.sidebarScroll+vi < len(rows); vi++ {
 			idx := m.sidebarScroll + vi
@@ -418,7 +403,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 	}
 
 	if hasSB {
-		m.renderSidebarScrollbar(c, layout.Rect{X: rect.X + rect.W - 1, Y: curY, W: 1, H: listH}, len(rows), m.sidebarScroll, listH)
+		m.renderSidebarScrollbar(c, layout.Rect{X: rect.X + rect.W - 1, Y: curY, W: 1, H: listH}, len(rows), m.sidebarScroll, visibleRows)
 	}
 
 	if showFooter {
@@ -457,7 +442,8 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 
 	// Right-aligned "+" create workspace button (flush right when tight so default 28-col sidebar fits all 3 tabs).
 	agLabel := m.sidebarAgentsTabLabel()
-	totalTabsW := kit.MeasureButton("Spaces") + kit.MeasureButton(agLabel) + kit.MeasureButton("Groups")
+	grpLabel := m.sidebarGroupsTabLabel()
+	totalTabsW := kit.MeasureButton("Spaces") + kit.MeasureButton(agLabel) + kit.MeasureButton(grpLabel)
 	plusW := compactIconWidth("+")
 	if endX-plusW-1-x >= totalTabsW {
 		px := endX - plusW - 1
@@ -503,7 +489,7 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	if x < endX {
 		kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 			ID:      "sidebar:mode:groups",
-			Label:   "Groups",
+			Label:   grpLabel,
 			Tone:    kit.ToneNeutral,
 			Hovered: m.hoverHitID == "sidebar:mode:groups",
 			Active:  m.sidebarMode == sidebarModeGroups,
@@ -692,15 +678,6 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 				lblSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 			}
 			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, lblSt)
-			x += lw
-			if row.Sublabel != "" && x+3 < rightX {
-				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
-			}
-		}
-
-	case sidebarRowGroup:
-		if x < rightX {
-			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt.Bold(true))
 			x += lw
 			if row.Sublabel != "" && x+3 < rightX {
 				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))

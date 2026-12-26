@@ -219,6 +219,9 @@ func TestCLIMuxRestartSaveStopSpawnOrdering(t *testing.T) {
 	if !slices.Contains(rec.calls[2].SpawnArgs, "--daemon-restore-session") {
 		t.Fatalf("restart must spawn replacement with --daemon-restore-session, got args=%v", rec.calls[2].SpawnArgs)
 	}
+	if !slices.Contains(rec.calls[2].SpawnArgs, "--daemon-no-tui") {
+		t.Fatalf("restart default must spawn replacement with --daemon-no-tui, got args=%v", rec.calls[2].SpawnArgs)
+	}
 }
 
 func TestCLIMuxRestartStopFailureDoesNotSpawnOrClearSnapshot(t *testing.T) {

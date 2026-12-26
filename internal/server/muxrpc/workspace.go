@@ -17,6 +17,7 @@ type ListRequest struct {
 type ListResult struct {
 	DaemonID           string
 	Root               string
+	AttachedClients    int
 	ActiveWSID         int
 	ActivePaneID       int
 	EventSeq           uint64
@@ -117,6 +118,7 @@ func (h *WorkspaceHandler) List(req daemon.MuxListRequest) daemon.MuxListRespons
 	return daemon.MuxListResponse{
 		DaemonID:           res.DaemonID,
 		Root:               res.Root,
+		AttachedClients:    res.AttachedClients,
 		ActiveWSID:         res.ActiveWSID,
 		ActivePaneID:       res.ActivePaneID,
 		EventSeq:           res.EventSeq,

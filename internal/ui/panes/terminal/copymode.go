@@ -52,9 +52,15 @@ func (m *Model) enterCopyMode(startSearch bool) runtime.Cmd {
 		return nil
 	}
 	if startSearch {
-		limit := min(m.buf.sbLen+viewH, 10000)
-		if limit < 200 {
-			limit = 200
+		total := min(m.buf.sbLen+viewH, 16384)
+		const chunkSize = 4096
+		limit := min(max(total, 200), chunkSize)
+		if m.buf.sbLen+viewH > chunkSize {
+			m.searchFetchNextOff = chunkSize
+			m.searchFetchEnd = total
+		} else {
+			m.searchFetchNextOff = 0
+			m.searchFetchEnd = 0
 		}
 		return m.fetchScrollbackCmd(0, limit)
 	}
@@ -607,6 +613,33 @@ func (m *Model) jumpPromptLine(dir, viewH int) {
 	if total <= 1 || dir == 0 {
 		return
 	}
+	if len(m.buf.promptRows) > 0 {
+		if dir < 0 {
+			best := -1
+			for _, pr := range m.buf.promptRows {
+				if pr >= 0 && pr < m.copyRow && pr > best {
+					best = pr
+				}
+			}
+			if best >= 0 {
+				m.copyRow = best
+				m.copyCol = 0
+				return
+			}
+		} else {
+			best := -1
+			for _, pr := range m.buf.promptRows {
+				if pr > m.copyRow && pr < total && (best < 0 || pr < best) {
+					best = pr
+				}
+			}
+			if best >= 0 {
+				m.copyRow = best
+				m.copyCol = 0
+				return
+			}
+		}
+	}
 	w := max(1, m.buf.width)
 	for r := m.copyRow + dir; r >= 0 && r < total; r += dir {
 		line, _, _ := m.buf.rowPlainText(r, w)
@@ -623,12 +656,17 @@ func (m *Model) fetchFullSearchScrollbackCmd() runtime.Cmd {
 		return nil
 	}
 	_, viewH := m.viewportSize()
-	limit := min(m.buf.sbLen+viewH, 4096)
-	offset := 0
-	if m.buf.sbLen > limit {
-		offset = m.buf.sbLen - limit
+	total := min(m.buf.sbLen+viewH, 16384)
+	const chunkSize = 4096
+	limit := min(max(total, 200), chunkSize)
+	if total > chunkSize {
+		m.searchFetchNextOff = chunkSize
+		m.searchFetchEnd = total
+	} else {
+		m.searchFetchNextOff = 0
+		m.searchFetchEnd = 0
 	}
-	return m.fetchScrollbackCmd(offset, max(limit, 200))
+	return m.fetchScrollbackCmd(0, limit)
 }
 
 func looksLikeShellPrompt(line string) bool {

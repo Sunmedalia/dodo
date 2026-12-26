@@ -644,8 +644,14 @@ func (r *ReviewController) Summary() review.SessionSummary {
 
 // SnapshotFiles atomically returns (stateGen, cloned Files) under a single read lock.
 func (r *ReviewController) SnapshotFiles() (uint64, []*review.File) {
+	stateGen, files, _, _ := r.SnapshotState()
+	return stateGen, files
+}
+
+// SnapshotState atomically returns (stateGen, cloned Files, issues, reloading) under one read lock.
+func (r *ReviewController) SnapshotState() (uint64, []*review.File, []ReviewIssue, bool) {
 	if r == nil {
-		return 0, nil
+		return 0, nil, nil, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -653,7 +659,8 @@ func (r *ReviewController) SnapshotFiles() (uint64, []*review.File) {
 	for i, f := range r.session.Files {
 		out[i] = f.Clone()
 	}
-	return r.stateGen, out
+	issues := append([]ReviewIssue(nil), r.issues...)
+	return r.stateGen, out, issues, r.rebaseHolds > 0
 }
 
 // Files returns a race-safe snapshot slice of tracked review files.

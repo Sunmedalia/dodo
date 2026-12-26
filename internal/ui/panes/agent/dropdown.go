@@ -261,9 +261,18 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 	if m.dropdownKind == dropdownModel && m.dropdown != nil {
 		m.dropdown.SetItems(m.buildModelDropdownItems(m.cachedModels))
 	}
+	if m.activePicker == pickerModel {
+		m.populateModelPickerItems()
+	}
 }
 
 func (m *Model) buildModelDropdownItems(models []appport.ModelSummary) []kit.MenuItem {
+	provMissingKey := make(map[string]bool, len(m.cfgOverlay.snap.Providers))
+	for _, p := range m.cfgOverlay.snap.Providers {
+		if !p.HasAPIKey && strings.TrimSpace(p.APIKeyEnv) == "" {
+			provMissingKey[strings.ToLower(p.ID)] = true
+		}
+	}
 	items := make([]kit.MenuItem, 0, len(models)+1)
 	for _, mod := range models {
 		if mod.Disabled {
@@ -285,6 +294,13 @@ func (m *Model) buildModelDropdownItems(models []appport.ModelSummary) []kit.Men
 				detail += " · " + cw
 			} else {
 				detail = cw
+			}
+		}
+		if provMissingKey[strings.ToLower(mod.ProviderID)] {
+			if detail != "" {
+				detail += " · ⚠ no API key"
+			} else {
+				detail = "⚠ no API key"
 			}
 		}
 		items = append(items, kit.MenuItem{

@@ -156,8 +156,16 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	m.outputTokensPerSecond = snap.OutputTokensPerSecond
 	m.speedEstimated = snap.SpeedEstimated
 	m.depth.turnStartedAt = snap.TurnStartedAt
-	if snap.ThinkingDisplay != "" && m.depth.thinkingDisplay == "" {
+	if snap.ThinkingDisplay != "" && snap.ThinkingDisplay != m.depth.thinkingDisplay {
 		m.depth.thinkingDisplay = snap.ThinkingDisplay
+		if snap.ThinkingDisplay == "expanded" || snap.ThinkingDisplay == "hidden" {
+			for i, it := range m.items {
+				if it.Kind == "thinking" {
+					delete(m.expandedItems, itemKey(i, it))
+					delete(m.expandedItems, "item:"+itemKey(i, it))
+				}
+			}
+		}
 	}
 	m.depth.verification = snap.Verification
 	m.depth.plan = slices.Clone(snap.Plan)
@@ -165,8 +173,12 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	m.depth.loop = snap.Loop
 	if len(snap.Queued) > 0 {
 		m.queuedCount = len(snap.Queued)
+		m.queuedTexts = slices.Clone(snap.Queued)
 	} else if !m.turnActive {
 		m.queuedCount = 0
+		m.queuedTexts = nil
+	} else {
+		m.queuedTexts = nil
 	}
 	if snap.Draft != "" && snap.Draft != m.depth.draft {
 		m.depth.draft = snap.Draft
@@ -412,7 +424,7 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 	if meta.TurnStartedAt != nil {
 		m.depth.turnStartedAt = *meta.TurnStartedAt
 	}
-	if meta.ThinkingDisplay != "" && m.depth.thinkingDisplay == "" {
+	if meta.ThinkingDisplay != "" && meta.ThinkingDisplay != m.depth.thinkingDisplay {
 		m.depth.thinkingDisplay = meta.ThinkingDisplay
 	}
 	if meta.Verification != nil {
@@ -429,6 +441,7 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 	}
 	if meta.HasQueued {
 		m.queuedCount = len(meta.Queued)
+		m.queuedTexts = slices.Clone(meta.Queued)
 	}
 	if meta.Draft != nil && *meta.Draft != m.depth.draft {
 		m.depth.draft = *meta.Draft

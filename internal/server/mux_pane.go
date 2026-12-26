@@ -103,7 +103,7 @@ func (d *ControlDispatcher) ResizePaneDomain(req muxrpc.ResizeRequest) (muxrpc.O
 		return muxrpc.OKResult{}, err
 	}
 	if req.Cols != 0 || req.Rows != 0 {
-		rp, err := d.k.ResizeTerminalPane(req.Target, req.Cols, req.Rows)
+		rp, err := d.k.ResizeTerminalPaneForClient(req.Target, req.ClientID, req.Cols, req.Rows)
 		if err != nil {
 			return muxrpc.OKResult{}, err
 		}

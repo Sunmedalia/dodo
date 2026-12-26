@@ -28,6 +28,11 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 
 	narrow := m.isNarrow(ctx.Width)
+	if (narrow && m.narrowDetail) || (!narrow && m.focus == focusDetail) {
+		if cmd, handled := m.handleDetailKey(name, narrow, ctx); handled {
+			return cmd
+		}
+	}
 
 	// Category quick-switch 1..6, [/], f/Shift+Tab.
 	switch name {
@@ -123,10 +128,12 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 
 	if narrow && m.narrowDetail {
-		return m.handleDetailKey(name, true)
+		cmd, _ := m.handleDetailKey(name, true, ctx)
+		return cmd
 	}
 	if !narrow && m.focus == focusDetail {
-		return m.handleDetailKey(name, false)
+		cmd, _ := m.handleDetailKey(name, false, ctx)
+		return cmd
 	}
 	return m.handleListKey(name, narrow, ctx)
 }
@@ -154,10 +161,16 @@ func (m *Model) jumpToSelectedOrigin(ctx pane.Context) runtime.Cmd {
 	if target == "" {
 		target = strings.TrimSpace(cur.PaneTag)
 	}
-	if target != "" && ctx.FocusPane != nil {
-		ctx.FocusPane(target)
-		m.setNotice(kit.ToneInfo, "Jumped to "+target, ctx)
-		return ackCmd
+	if target != "" {
+		if ctx.HasPane != nil && !ctx.HasPane(target) {
+			m.setNotice(kit.ToneWarning, "Source pane "+target+" is no longer open", ctx)
+			return ackCmd
+		}
+		if ctx.FocusPane != nil {
+			ctx.FocusPane(target)
+			m.setNotice(kit.ToneInfo, "Jumped to "+target, ctx)
+			return ackCmd
+		}
 	}
 	if cur.FilePath != "" && ctx.OpenFile != nil {
 		ctx.OpenFile(cur.FilePath, 1)
@@ -166,39 +179,6 @@ func (m *Model) jumpToSelectedOrigin(ctx pane.Context) runtime.Cmd {
 	}
 	m.setNotice(kit.ToneWarning, "No source pane or file attached", ctx)
 	return nil
-}
-
-func formatCopyMessage(msg appport.InboxMessage, userName string) string {
-	from := displayParticipant(msg.From, userName)
-	to := displayParticipant(msg.To, userName)
-	route := from
-	if to != "" && to != "*" {
-		route += " → " + to
-	}
-	title := strings.TrimSpace(msg.Title)
-	body := strings.TrimSpace(msg.Body)
-	header := fmt.Sprintf("[%s]", route)
-	if title != "" {
-		header += " " + title
-	}
-	if body == "" {
-		return header
-	}
-	return header + "\n\n" + body
-}
-
-func displayParticipant(raw, userName string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "system"
-	}
-	if strings.EqualFold(s, "human") {
-		if u := strings.TrimSpace(userName); u != "" {
-			return u
-		}
-		return "human"
-	}
-	return s
 }
 
 func (m *Model) handleListKey(name string, narrow bool, ctx pane.Context) runtime.Cmd {
@@ -267,7 +247,7 @@ func (m *Model) handleListKey(name string, narrow bool, ctx pane.Context) runtim
 	return nil
 }
 
-func (m *Model) handleDetailKey(name string, narrow bool) runtime.Cmd {
+func (m *Model) handleDetailKey(name string, narrow bool, ctx pane.Context) (runtime.Cmd, bool) {
 	switch name {
 	case "escape", "left", "h", "backspace", "q":
 		if narrow {
@@ -275,22 +255,48 @@ func (m *Model) handleDetailKey(name string, narrow bool) runtime.Cmd {
 		} else {
 			m.focus = focusList
 		}
+		return nil, true
+	case "tab":
+		if !narrow {
+			m.focus = focusList
+		}
+		return nil, true
+	case "[":
+		if m.list.SelectPrev() {
+			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd(), true
+		}
+		return nil, true
+	case "]":
+		if m.list.SelectNext() {
+			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd(), true
+		}
+		return nil, true
 	case "j", "down":
 		m.detailScroll++
+		return nil, true
 	case "k", "up":
 		if m.detailScroll > 0 {
 			m.detailScroll--
 		}
+		return nil, true
 	case "pagedown", "ctrl+d":
 		m.detailScroll += max(1, m.lastHeight/2)
+		return nil, true
 	case "pageup", "ctrl+u":
 		m.detailScroll = max(0, m.detailScroll-max(1, m.lastHeight/2))
+		return nil, true
 	case "home", "g":
 		m.detailScroll = 0
+		return nil, true
 	case "end", "G", "shift+g":
 		m.detailScroll = max(0, m.detailTotalLines-max(1, m.detailViewH))
+		return nil, true
+	case "o":
+		return m.jumpToSelectedOrigin(ctx), true
 	}
-	return nil
+	return nil, false
 }
 
 func (m *Model) enterSearch() {
@@ -383,11 +389,16 @@ func (m *Model) openComposeModal(replyTo *appport.InboxMessage) {
 	subjVal := ""
 	m.replyToID = 0
 	if replyTo != nil {
-		title = "Reply to " + replyTo.From
-		if replyTo.Code != "" {
-			title = fmt.Sprintf("Reply to %s (%s)", replyTo.From, replyTo.Code)
+		from := strings.TrimSpace(replyTo.From)
+		if from != "" && !strings.EqualFold(from, "human") {
+			toVal = from
+			title = "Reply to " + from
+			if replyTo.Code != "" {
+				title = fmt.Sprintf("Reply to %s (%s)", from, replyTo.Code)
+			}
+		} else if replyTo.Code != "" {
+			title = "Reply (" + replyTo.Code + ")"
 		}
-		toVal = replyTo.From
 		if replyTo.Title != "" {
 			if strings.HasPrefix(strings.ToLower(replyTo.Title), "re:") {
 				subjVal = replyTo.Title
@@ -399,10 +410,10 @@ func (m *Model) openComposeModal(replyTo *appport.InboxMessage) {
 	}
 	fm := kit.NewFormModal(m.paneUID+":compose", title)
 	fm.Open(title, "Send", []kit.FormField{
-		{ID: "to", Label: "To (agent/pane/alias, optional)", Kind: kit.FieldText, Value: toVal, Placeholder: "e.g. claude, codex, or leave blank for broadcast"},
+		{ID: "to", Label: "To (agent/pane/alias, or @agent in body)", Kind: kit.FieldText, Value: toVal, Placeholder: "e.g. claude, codex, or leave blank"},
 		{ID: "kind", Label: "Kind", Kind: kit.FieldSelect, Options: []string{"message", "handoff", "status"}, Value: "message"},
 		{ID: "title", Label: "Title", Kind: kit.FieldText, Value: subjVal, Placeholder: "Short subject"},
-		{ID: "body", Label: "Message", Kind: kit.FieldMultiline, Required: true, Placeholder: "Write message body…"},
+		{ID: "body", Label: "Message", Kind: kit.FieldMultiline, Required: true, Placeholder: "Write message body (or @agent <msg>)…"},
 	}, nil)
 	m.composeModal = fm
 }
@@ -416,15 +427,18 @@ func (m *Model) handleComposeResult(res kit.FormResult, ctx pane.Context) runtim
 	if !res.Submitted {
 		return nil
 	}
-	body := strings.TrimSpace(res.Values["body"])
-	if body == "" {
+	to, body, errMsg := parseComposeAtAgent(res.Values["to"], res.Values["body"])
+	if errMsg != "" {
+		if m.composeModal != nil {
+			m.composeModal.Error = errMsg
+		}
 		return nil
 	}
 	req := appport.InboxSendRequest{
 		From:        "human",
 		SenderPane:  "",
 		WorkspaceID: m.workspaceID,
-		To:          strings.TrimSpace(res.Values["to"]),
+		To:          to,
 		Kind:        strings.TrimSpace(res.Values["kind"]),
 		Title:       strings.TrimSpace(res.Values["title"]),
 		Body:        body,
@@ -626,118 +640,5 @@ func (m *Model) refreshCmd() runtime.Cmd {
 		}
 		res, err := port.ListInbox(ctx, req)
 		return inboxLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
-	}
-}
-
-func (m *Model) fetchDeliveryCmd(id uint64, ref string) runtime.Cmd {
-	if m.port == nil || (id == 0 && ref == "") {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.port
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		res, err := port.InboxDelivery(ctx, id, ref)
-		return inboxDeliveryLoadedMsg{paneUID: paneUID, msgID: id, res: res, err: err}
-	}
-}
-
-func (m *Model) sendMsgCmd(req appport.InboxSendRequest) runtime.Cmd {
-	if m.port == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.port
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.SendInboxMessage(ctx, req)
-		return inboxActionDoneMsg{paneUID: paneUID, op: "send", summary: "Sent inbox message", err: err}
-	}
-}
-
-func (m *Model) ackCmd(ids []uint64, unread, all bool) runtime.Cmd {
-	if m.port == nil {
-		return nil
-	}
-	wsID := m.workspaceID
-	if m.allWorkspaces || len(ids) > 0 {
-		wsID = 0
-	}
-	req := appport.InboxAckRequest{
-		Reader:      "human",
-		Unread:      unread,
-		AllMessages: all,
-		WorkspaceID: wsID,
-		IDs:         append([]uint64(nil), ids...),
-	}
-	summary := "Marked read"
-	if all {
-		summary = "Marked all read"
-	} else if unread {
-		summary = "Marked unread"
-	}
-	paneUID := m.paneUID
-	port := m.port
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.AckInbox(ctx, req)
-		return inboxActionDoneMsg{paneUID: paneUID, op: "ack", summary: summary, err: err}
-	}
-}
-
-func (m *Model) deleteCmd(id uint64, ref string) runtime.Cmd {
-	if m.port == nil {
-		return nil
-	}
-	req := appport.InboxDeleteRequest{IDs: []uint64{id}}
-	if id == 0 && ref != "" {
-		req.MessageRefs = []string{ref}
-	}
-	paneUID := m.paneUID
-	port := m.port
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.DeleteInbox(ctx, req)
-		return inboxActionDoneMsg{paneUID: paneUID, op: "delete", summary: "Deleted message", err: err}
-	}
-}
-
-func (m *Model) clearCmd() runtime.Cmd {
-	if m.port == nil {
-		return nil
-	}
-	wsID := m.workspaceID
-	all := m.allWorkspaces
-	paneUID := m.paneUID
-	port := m.port
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.ClearInbox(ctx, wsID, all)
-		return inboxActionDoneMsg{paneUID: paneUID, op: "clear", summary: "Cleared inbox", err: err}
-	}
-}
-
-func (m *Model) retryScheduleCmd(id uint64, ref string) runtime.Cmd {
-	if m.port == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.port
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_, err := port.RetryInboxSchedule(ctx, id, ref)
-		return inboxActionDoneMsg{paneUID: paneUID, op: "retry", summary: "Retried delivery", err: err}
 	}
 }

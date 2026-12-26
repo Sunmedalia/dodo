@@ -44,8 +44,9 @@ type DiffView struct {
 	matches     []diffSearchMatch
 	activeMatch int
 
-	contentRev uint64
-	wrapCache  diffWrapCache
+	contentRev     uint64
+	wrapCache      diffWrapCache
+	splitWrapCache splitDiffWrapCache
 
 	lastRect  layout.Rect
 	lastViewH int
@@ -79,6 +80,7 @@ func (dv *DiffView) SetUnifiedDiff(path, diffText string) {
 	dv.rawDiff = diffText
 	dv.contentRev++
 	dv.wrapCache.valid = false
+	dv.splitWrapCache.valid = false
 	dv.ScrollY = 0
 	dv.ScrollX = 0
 
@@ -201,40 +203,54 @@ func (dv *DiffView) hunkForRow(row int) int {
 
 // NextHunk jumps to the next diff hunk (wrapping to 0) and scrolls it into view.
 func (dv *DiffView) NextHunk() bool {
+	_, ok := dv.NextHunkStep()
+	return ok
+}
+
+// NextHunkStep advances to the next hunk and reports (wrappedAround, moved).
+func (dv *DiffView) NextHunkStep() (wrapped bool, ok bool) {
 	if dv == nil {
-		return false
+		return false, false
 	}
 	hunks := dv.activeHunks()
 	if len(hunks) == 0 {
-		return false
+		return false, false
 	}
 	if dv.currentHunk < 0 || dv.currentHunk >= len(hunks) {
 		dv.currentHunk = 0
 	} else {
+		wrapped = dv.currentHunk+1 >= len(hunks)
 		dv.currentHunk = (dv.currentHunk + 1) % len(hunks)
 	}
 	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[dv.currentHunk])
 	dv.clampScroll(dv.effectiveViewH())
-	return true
+	return wrapped, true
 }
 
 // PrevHunk jumps to the previous diff hunk (wrapping to last) and scrolls it into view.
 func (dv *DiffView) PrevHunk() bool {
+	_, ok := dv.PrevHunkStep()
+	return ok
+}
+
+// PrevHunkStep moves to the previous hunk and reports (wrappedAround, moved).
+func (dv *DiffView) PrevHunkStep() (wrapped bool, ok bool) {
 	if dv == nil {
-		return false
+		return false, false
 	}
 	hunks := dv.activeHunks()
 	if len(hunks) == 0 {
-		return false
+		return false, false
 	}
 	if dv.currentHunk < 0 || dv.currentHunk >= len(hunks) {
 		dv.currentHunk = len(hunks) - 1
 	} else {
+		wrapped = dv.currentHunk-1 < 0
 		dv.currentHunk = (dv.currentHunk - 1 + len(hunks)) % len(hunks)
 	}
 	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[dv.currentHunk])
 	dv.clampScroll(dv.effectiveViewH())
-	return true
+	return wrapped, true
 }
 
 // SetSearch highlights case-insensitive matches across the diff and jumps to the first.
@@ -399,8 +415,14 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	var hasScrollbar bool
 	var total int
 	if useSplit {
-		total = len(dv.split)
-		hasScrollbar = dv.ShowScrollbar && total > rect.H && rect.W > 1
+		if dv.WrapLines {
+			wl := dv.ensureSplitWrappedLayout(rect.W, rect.H)
+			total = len(wl.vrows)
+			hasScrollbar = wl.hasScrollbar
+		} else {
+			total = len(dv.split)
+			hasScrollbar = dv.ShowScrollbar && total > rect.H && rect.W > 1
+		}
 		if hasScrollbar {
 			contentRect.W--
 		}
@@ -445,7 +467,11 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 		return
 	}
 	if useSplit {
-		dv.renderSplit(c, hm, contentRect, th)
+		if dv.WrapLines {
+			dv.renderSplitWrapped(c, hm, contentRect, th)
+		} else {
+			dv.renderSplit(c, hm, contentRect, th)
+		}
 	} else {
 		fallbackUnifiedMatches := dv.Mode == DiffModeSplit && dv.searchQuery != ""
 		if dv.WrapLines {
@@ -634,98 +660,4 @@ func (dv *DiffView) renderSplitSide(
 			},
 		)
 	}
-}
-
-func (dv *DiffView) matchesFor(rowIdx, side int) []lineSearchSpan {
-	if len(dv.matches) == 0 {
-		return nil
-	}
-	var out []lineSearchSpan
-	for i, m := range dv.matches {
-		if m.rowIdx < rowIdx {
-			continue
-		}
-		if m.rowIdx > rowIdx {
-			break
-		}
-		if m.side != side {
-			continue
-		}
-		out = append(out, lineSearchSpan{
-			start:  m.startByte,
-			end:    m.endByte,
-			active: i == dv.activeMatch,
-		})
-	}
-	return out
-}
-
-// HandleKey processes diff scrolling, hunk jumping, and search cycling.
-func (dv *DiffView) HandleKey(ev *tcell.EventKey) bool {
-	if dv == nil || ev == nil {
-		return false
-	}
-	switch NormalizeKey(ev) {
-	case "up", "k":
-		return dv.ScrollBy(-1)
-	case "down", "j":
-		return dv.ScrollBy(1)
-	case "left", "h":
-		return dv.ScrollHorizontal(-4)
-	case "right", "l":
-		return dv.ScrollHorizontal(4)
-	case "pageup":
-		return dv.PageUp()
-	case "pagedown":
-		return dv.PageDown()
-	case "home", "g":
-		dv.Top()
-		return true
-	case "end", "G", "shift+g":
-		dv.Bottom()
-		return true
-	case "]":
-		return dv.NextHunk()
-	case "[":
-		return dv.PrevHunk()
-	case "n":
-		return dv.NextMatch()
-	case "N", "shift+n":
-		return dv.PrevMatch()
-	}
-	return false
-}
-
-// HandleMouse processes wheel scrolling and scrollbar clicks.
-func (dv *DiffView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
-	if dv == nil || ev == nil {
-		return false
-	}
-	x, y := ev.Position()
-	btns := ev.Buttons()
-	step := dv.WheelStep
-	if step <= 0 {
-		step = 3
-	}
-	if btns&tcell.WheelUp != 0 && dv.lastRect.Contains(x, y) {
-		return dv.ScrollBy(-step)
-	}
-	if btns&tcell.WheelDown != 0 && dv.lastRect.Contains(x, y) {
-		return dv.ScrollBy(step)
-	}
-	if btns&tcell.ButtonPrimary != 0 && hm != nil {
-		target, ok := hm.Hit(x, y)
-		if ok && target.Kind == render.HitScrollTrack && target.ID == dv.ID && target.Rect.H > 0 {
-			maxY := max(0, dv.visualRowCount()-dv.effectiveViewH())
-			if maxY == 0 || target.Rect.H == 1 {
-				dv.ScrollY = 0
-			} else {
-				relY := y - target.Rect.Y
-				dv.ScrollY = (relY*maxY + (target.Rect.H-1)/2) / (target.Rect.H - 1)
-			}
-			dv.clampScroll(dv.effectiveViewH())
-			return true
-		}
-	}
-	return false
 }

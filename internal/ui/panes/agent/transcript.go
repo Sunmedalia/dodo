@@ -205,7 +205,7 @@ func (m *Model) renderTranscript(c *render.Canvas, hits *render.HitMap, rect lay
 	if len(m.items) == 0 {
 		m.totalRows = 0
 		m.scrollOffset = 0
-		m.renderEmptyState(c, rect, th)
+		m.renderWelcome(c, hits, rect, th, ctx)
 		return
 	}
 
@@ -494,37 +494,5 @@ func (m *Model) drawSearchHighlightedRow(
 			x += w
 			rem -= w
 		}
-	}
-}
-
-func (m *Model) renderEmptyState(c *render.Canvas, rect layout.Rect, th theme.Theme) {
-	if rect.H < 3 || rect.W < 16 {
-		return
-	}
-	title := "◆ Ready to collaborate"
-	lines := []struct {
-		text  string
-		style tcell.Style
-	}{
-		{title, th.AccentStyle()},
-		{"Ask anything · @path to attach files · /commands to control session", th.SecondaryStyle()},
-		{"^B v Split Terminal · ^B f Files · ^B g Diff Review · ^B : Palette", th.MutedStyle()},
-	}
-	if cliLine := formatDetectedCLILine(); cliLine != "" {
-		lines = append(lines, struct {
-			text  string
-			style tcell.Style
-		}{cliLine, th.MutedStyle()})
-	}
-
-	startY := rect.Y + max(0, (rect.H-len(lines))/2)
-	for i, ln := range lines {
-		y := startY + i
-		if y >= rect.Y+rect.H {
-			break
-		}
-		w := render.MeasureWidth(ln.text)
-		x := rect.X + max(0, (rect.W-w)/2)
-		c.DrawTextEllipsis(x, y, rect.W-(x-rect.X), ln.text, ln.style)
 	}
 }

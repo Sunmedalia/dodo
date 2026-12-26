@@ -64,8 +64,30 @@ func (m *Model) renderPlanBar(c *render.Canvas, hits *render.HitMap, rect layout
 	if !m.depth.planExpanded || rect.H <= 1 {
 		return
 	}
-	for i := 0; i < len(m.depth.plan) && i+1 < rect.H; i++ {
-		p := m.depth.plan[i]
+	visibleSteps := rect.H - 1
+	startIdx := 0
+	if len(m.depth.plan) > visibleSteps {
+		focusIdx := 0
+		for i, p := range m.depth.plan {
+			st := strings.ToLower(strings.TrimSpace(p.Status))
+			if st == "in_progress" || st == "running" {
+				focusIdx = i
+				break
+			}
+		}
+		if focusIdx == 0 {
+			for i, p := range m.depth.plan {
+				st := strings.ToLower(strings.TrimSpace(p.Status))
+				if st != "completed" && st != "done" {
+					focusIdx = i
+					break
+				}
+			}
+		}
+		startIdx = max(0, min(len(m.depth.plan)-visibleSteps, focusIdx-visibleSteps/2))
+	}
+	for row := 0; row < visibleSteps && startIdx+row < len(m.depth.plan); row++ {
+		p := m.depth.plan[startIdx+row]
 		glyph := "○"
 		col := th.TextMuted
 		switch strings.ToLower(strings.TrimSpace(p.Status)) {
@@ -76,7 +98,7 @@ func (m *Model) renderPlanBar(c *render.Canvas, hits *render.HitMap, rect layout
 			glyph = "●"
 			col = th.Info
 		}
-		y := rect.Y + 1 + i
+		y := rect.Y + 1 + row
 		c.DrawText(rect.X+2, y, 2, glyph+" ", tcell.StyleDefault.Foreground(col).Background(bg).Bold(true))
 		c.DrawTextEllipsis(rect.X+4, y, max(1, rect.W-5), p.Content, baseSt)
 	}
@@ -127,7 +149,17 @@ func (m *Model) renderRunModeBanner(c *render.Canvas, hits *render.HitMap, rect 
 		} else if g.Resumable {
 			drawBtn("agent:goal:resume", "Resume", kit.ToneSuccess, "goal", "resume")
 		}
-		lbl := fmt.Sprintf("◎ GOAL [%s %d/%d] %s", g.Status, g.Iteration, g.MaxIterations, g.Objective)
+		verified := 0
+		for _, cr := range g.Criteria {
+			if strings.EqualFold(cr.Status, "verified") {
+				verified++
+			}
+		}
+		critTag := ""
+		if len(g.Criteria) > 0 {
+			critTag = fmt.Sprintf(" · %d/%d", verified, len(g.Criteria))
+		}
+		lbl := fmt.Sprintf("◎ GOAL [%s %d/%d%s] %s", g.Status, g.Iteration, g.MaxIterations, critTag, g.Objective)
 		c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rightX-rect.X-1), lbl, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
 		return
 	}
@@ -139,9 +171,16 @@ func (m *Model) renderRunModeBanner(c *render.Canvas, hits *render.HitMap, rect 
 		} else {
 			drawBtn("agent:loop:pause", "Pause", kit.ToneWarning, "loop", "pause")
 		}
-		lbl := fmt.Sprintf("↻ LOOP [%s #%d] %s", l.Status, l.Iteration, l.Prompt)
+		countdown := ""
+		if !l.Paused && strings.EqualFold(l.Status, "waiting") && strings.TrimSpace(l.NextRunAt) != "" {
+			if ts, err := time.Parse(time.RFC3339, l.NextRunAt); err == nil {
+				rem := max(time.Duration(0), ts.Sub(m.nowTime())).Round(time.Second)
+				countdown = fmt.Sprintf(" · %02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60)
+			}
+		}
+		lbl := fmt.Sprintf("↻ LOOP [%s #%d%s] %s", l.Status, l.Iteration, countdown, l.Prompt)
 		if l.Interval != "" {
-			lbl = fmt.Sprintf("↻ LOOP %s [%s #%d] %s", l.Interval, l.Status, l.Iteration, l.Prompt)
+			lbl = fmt.Sprintf("↻ LOOP %s [%s #%d%s] %s", l.Interval, l.Status, l.Iteration, countdown, l.Prompt)
 		}
 		c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rightX-rect.X-1), lbl, tcell.StyleDefault.Foreground(th.Info).Background(bg).Bold(true))
 	}
@@ -155,7 +194,7 @@ func (m *Model) renderDepthOverlays(c *render.Canvas, hits *render.HitMap, th th
 		m.depth.confirmModal.Render(c, hits, th)
 	}
 	if m.depth.infoKind != infoNone && m.depth.infoModal != nil {
-		m.depth.infoModal.Render(c, hits, th, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
+		m.depth.infoModal.Render(c, hits, th, func(body *render.Canvas, bHits *render.HitMap, rect layout.Rect) {
 			bg := th.PopupBG()
 			body.Fill(rect, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg))
 			switch m.depth.infoKind {
@@ -165,6 +204,10 @@ func (m *Model) renderDepthOverlays(c *render.Canvas, hits *render.HitMap, th th
 				m.renderPasteModalBody(body, rect, th)
 			case infoHelp:
 				m.renderHelpModalBody(body, rect, th)
+			case infoGoal:
+				m.renderGoalModalBody(body, bHits, rect, th)
+			case infoLoop:
+				m.renderLoopModalBody(body, bHits, rect, th)
 			}
 		})
 	}
@@ -238,37 +281,7 @@ func (m *Model) renderHelpModalBody(c *render.Canvas, rect layout.Rect, th theme
 	}
 }
 
-// --- Exploratory Tool Grouping & Duration Helpers ---
-
-func isExploratoryTool(item appport.TranscriptItem) bool {
-	if item.Kind != "tool" || isToolRunning(item) || isToolFailed(item) {
-		return false
-	}
-	name := strings.ToLower(strings.TrimSpace(item.ToolName))
-	switch name {
-	case "read", "read_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir", "outline", "search", "mcp_tool_search":
-		return true
-	}
-	return strings.HasPrefix(name, "read_") || strings.HasPrefix(name, "list_") || strings.HasPrefix(name, "grep")
-}
-
-func (m *Model) exploratoryGroupRunAt(idx int) (start, end int, grouped bool) {
-	if idx < 0 || idx >= len(m.items) || !isExploratoryTool(m.items[idx]) {
-		return idx, idx, false
-	}
-	s := idx
-	for s > 0 && isExploratoryTool(m.items[s-1]) {
-		s--
-	}
-	e := idx
-	for e+1 < len(m.items) && isExploratoryTool(m.items[e+1]) {
-		e++
-	}
-	if e-s+1 < 2 {
-		return idx, idx, false
-	}
-	return s, e, true
-}
+// --- Exploratory Grouping & Duration Helpers ---
 
 func formatDurationMs(ms int64) string {
 	if ms <= 0 {

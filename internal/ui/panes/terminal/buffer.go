@@ -13,11 +13,12 @@ import (
 // Width is 1 for normal cells, 2 for the leading cell of a wide CJK/emoji
 // grapheme, and 0 for the trailing continuation cell of a wide glyph.
 type termCell struct {
-	mainc rune
-	comb  []rune
-	width int
-	style tcell.Style
-	url   string
+	mainc  rune
+	comb   []rune
+	width  int
+	style  tcell.Style
+	url    string
+	linkID string
 }
 
 // styledRow stores both the compact TerminalRun wire representation (for fast
@@ -44,6 +45,7 @@ type rowBuffer struct {
 	cwd             string
 	liveRows        []styledRow
 	sbRows          map[int]*styledRow
+	promptRows      []int
 	sbStale         bool
 	lastLiveFeedSeq uint64
 	lastTheme       theme.Theme
@@ -110,18 +112,43 @@ func expandRuns(runs []appport.TerminalRun, width int, th theme.Theme) []termCel
 		}
 		fg := theme.DecodeTermColorWithTheme(run.FG, baseFG, th)
 		bg := theme.DecodeTermColorWithTheme(run.BG, baseBG, th)
-		st := theme.ApplyTermAttrs(tcell.StyleDefault.Foreground(fg).Background(bg), run.Attrs)
+		attrs := run.Attrs
+		if attrs&theme.TermAttrReverse != 0 && !th.NoColor {
+			if fg.IsRGB() && bg.IsRGB() {
+				if theme.ColorLuminanceDiff(fg, bg) < 40 {
+					fg, bg = baseBG, baseFG
+				} else {
+					fg, bg = bg, fg
+				}
+				attrs &^= theme.TermAttrReverse
+			} else if th.Surface0 == tcell.ColorDefault && fg.IsRGB() && th.ReferenceBG.IsRGB() && theme.ColorLuminanceDiff(fg, th.ReferenceBG) < 40 {
+				fg, bg = th.ReferenceBG, baseFG
+				attrs &^= theme.TermAttrReverse
+			}
+		}
+		concealed := attrs&theme.TermAttrConceal != 0
+		if concealed && bg.IsRGB() {
+			fg = bg
+		} else if concealed && !th.NoColor && th.ReferenceBG.IsRGB() {
+			fg = th.ReferenceBG
+		}
+		st := theme.ApplyTermAttrs(tcell.StyleDefault.Foreground(fg).Background(bg), attrs)
 		if run.URL != "" {
 			st = st.Url(run.URL)
 		}
 
 		if isPrintableASCII(run.Text) {
 			for i := 0; i < len(run.Text) && col < width; i++ {
+				ch := rune(run.Text[i])
+				if concealed && (th.NoColor || !bg.IsRGB()) {
+					ch = ' '
+				}
 				cells[col] = termCell{
-					mainc: rune(run.Text[i]),
-					width: 1,
-					style: st,
-					url:   run.URL,
+					mainc:  ch,
+					width:  1,
+					style:  st,
+					url:    run.URL,
+					linkID: run.LinkID,
 				}
 				col++
 			}
@@ -136,10 +163,11 @@ func expandRuns(runs []appport.TerminalRun, width int, th theme.Theme) []termCel
 			}
 			if gw == 2 && col+1 >= width {
 				cells[col] = termCell{
-					mainc: ' ',
-					width: 1,
-					style: st,
-					url:   run.URL,
+					mainc:  ' ',
+					width:  1,
+					style:  st,
+					url:    run.URL,
+					linkID: run.LinkID,
 				}
 				col++
 				break
@@ -148,23 +176,28 @@ func expandRuns(runs []appport.TerminalRun, width int, th theme.Theme) []termCel
 			if len(runes) == 0 {
 				continue
 			}
+			if concealed && (th.NoColor || !bg.IsRGB()) {
+				runes = []rune{' '}
+			}
 			var comb []rune
 			if len(runes) > 1 {
 				comb = slices.Clone(runes[1:])
 			}
 			cells[col] = termCell{
-				mainc: runes[0],
-				comb:  comb,
-				width: gw,
-				style: st,
-				url:   run.URL,
+				mainc:  runes[0],
+				comb:   comb,
+				width:  gw,
+				style:  st,
+				url:    run.URL,
+				linkID: run.LinkID,
 			}
 			if gw == 2 {
 				cells[col+1] = termCell{
-					mainc: 0,
-					width: 0,
-					style: st,
-					url:   run.URL,
+					mainc:  0,
+					width:  0,
+					style:  st,
+					url:    run.URL,
+					linkID: run.LinkID,
 				}
 				col += 2
 			} else {
@@ -355,6 +388,9 @@ func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th 
 	if page.CWD != "" {
 		b.cwd = page.CWD
 	}
+	if len(page.PromptRows) > 0 {
+		b.promptRows = append([]int(nil), page.PromptRows...)
+	}
 	w := page.Width
 	if w <= 0 {
 		w = b.width
@@ -402,7 +438,7 @@ func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th 
 		row.setRuns(dr.Runs, max(1, w), th)
 		b.sbRows[absY] = row
 	}
-	const maxScrollbackCacheRows = 2048
+	const maxScrollbackCacheRows = 16384
 	if len(b.sbRows) > maxScrollbackCacheRows {
 		center := page.StartRow + len(page.Rows)/2
 		for len(b.sbRows) > maxScrollbackCacheRows {
@@ -428,6 +464,7 @@ func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th 
 
 func (b *rowBuffer) clearScrollback() {
 	clear(b.sbRows)
+	b.promptRows = nil
 	b.sbStale = false
 }
 

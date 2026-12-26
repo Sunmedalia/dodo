@@ -162,6 +162,12 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 		}
 		m.cfgOverlay.form.Render(canvas, hits, th)
 	}
+	if m.cfgOverlay.confirm != nil {
+		if m.cfgOverlay.confirm.Modal != nil {
+			m.cfgOverlay.confirm.Modal.ZIndex = childZ + 10
+		}
+		m.cfgOverlay.confirm.Render(canvas, hits, th)
+	}
 }
 
 func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitMap, th theme.Theme) {
@@ -169,23 +175,66 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 	if rp == nil || rp.modal == nil {
 		return
 	}
+	filtered := m.filteredRemoteModels(rp)
 	bg := th.PopupBG()
 	bodyZ := rp.modal.BodyZIndex()
 	rp.modal.Render(canvas, hits, th, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 		if rect.W <= 0 || rect.H <= 0 {
 			return
 		}
+		listRect := rect
+		if rect.H >= 3 {
+			filterRect := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
+			body.Fill(filterRect, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
+			fx := rect.X + 1
+			avail := max(1, rect.W-2)
+			lbl := "Filter: "
+			body.DrawText(fx, rect.Y, len(lbl), lbl, tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface2).Bold(true))
+			fx += len(lbl)
+			avail = max(1, avail-len(lbl))
+			q := ""
+			if rp.filter != nil {
+				q = rp.filter.Value()
+			}
+			if q == "" {
+				body.DrawTextEllipsis(fx, rect.Y, avail, fmt.Sprintf("Type to filter %d models…", len(rp.models)), tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface2))
+				body.SetIMEAnchor(fx, rect.Y)
+			} else {
+				curOff := 0
+				if rp.filter != nil {
+					curOff = render.MeasureWidth(rp.filter.Value())
+				}
+				body.DrawTextEllipsis(fx, rect.Y, avail, q, tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
+				body.SetIMEAnchor(fx+min(curOff, avail-1), rect.Y)
+			}
+			body.DrawHLine(rect.X, rect.Y+1, rect.W, '─', th.RuleStyle())
+			listRect = layout.Rect{X: rect.X, Y: rect.Y + 2, W: rect.W, H: rect.H - 2}
+		}
+		if len(filtered) == 0 {
+			body.DrawTextEllipsis(listRect.X+1, listRect.Y, max(1, listRect.W-2), "No matching remote models", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			return
+		}
+		if rp.selected >= len(filtered) {
+			rp.selected = len(filtered) - 1
+		}
+		if rp.selected < 0 {
+			rp.selected = 0
+		}
 		if rp.selected < rp.scroll {
 			rp.scroll = rp.selected
 		}
-		if rp.selected >= rp.scroll+rect.H {
-			rp.scroll = rp.selected - rect.H + 1
+		if rp.selected >= rp.scroll+listRect.H {
+			rp.scroll = rp.selected - listRect.H + 1
 		}
-		for vi := 0; vi < rect.H && rp.scroll+vi < len(rp.models); vi++ {
+		q := ""
+		if rp.filter != nil {
+			q = strings.TrimSpace(rp.filter.Value())
+		}
+		for vi := 0; vi < listRect.H && rp.scroll+vi < len(filtered); vi++ {
 			idx := rp.scroll + vi
-			mod := rp.models[idx]
-			ry := rect.Y + vi
-			rowRect := layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}
+			mod := filtered[idx]
+			ry := listRect.Y + vi
+			rowRect := layout.Rect{X: listRect.X, Y: ry, W: listRect.W, H: 1}
 			sel := idx == rp.selected
 			rowBG := bg
 			st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG)
@@ -205,7 +254,15 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 			if mod.ContextWindow > 0 {
 				line += fmt.Sprintf(" (%dk)", mod.ContextWindow/1000)
 			}
-			body.DrawTextEllipsis(rect.X+1, ry, max(1, rect.W-2), line, st)
+			if q != "" {
+				if _, indices, matched := kit.FuzzyMatch(q, line, false); matched {
+					kit.DrawFuzzyHighlightedText(body, listRect.X+1, ry, max(1, listRect.W-2), line, indices, st, tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
+				} else {
+					body.DrawTextEllipsis(listRect.X+1, ry, max(1, listRect.W-2), line, st)
+				}
+			} else {
+				body.DrawTextEllipsis(listRect.X+1, ry, max(1, listRect.W-2), line, st)
+			}
 			if hm != nil {
 				hm.Add(render.HitTarget{
 					Rect:   rowRect,

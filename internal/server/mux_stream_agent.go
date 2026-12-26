@@ -445,7 +445,24 @@ func goalModeEqual(a, b *appport.GoalModeInfo) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return *a == *b
+	if a.Objective != b.Objective ||
+		a.Status != b.Status ||
+		a.Summary != b.Summary ||
+		a.BlockerReason != b.BlockerReason ||
+		a.BlockerQuestion != b.BlockerQuestion ||
+		a.Iteration != b.Iteration ||
+		a.MaxIterations != b.MaxIterations ||
+		a.Active != b.Active ||
+		a.Resumable != b.Resumable ||
+		len(a.Criteria) != len(b.Criteria) {
+		return false
+	}
+	for i := range a.Criteria {
+		if a.Criteria[i] != b.Criteria[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func loopModeEqual(a, b *appport.LoopModeInfo) bool {
@@ -463,6 +480,9 @@ func cloneGoalMode(g *appport.GoalModeInfo) *appport.GoalModeInfo {
 		return nil
 	}
 	cp := *g
+	if len(g.Criteria) > 0 {
+		cp.Criteria = append([]appport.GoalCriterionInfo(nil), g.Criteria...)
+	}
 	return &cp
 }
 

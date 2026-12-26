@@ -53,7 +53,16 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 	evCh, unsub := d.k.Events().Subscribe(paneID, 64)
 	defer unsub()
 
-	initSnap, err := d.k.SnapshotTerminalFrameWithSideband(targetSpec, req.Width, req.Height)
+	var initSnap core.KernelTerminalFrameSnapshot
+	if clientID := strings.TrimSpace(req.ClientID); clientID != "" {
+		defer d.k.ReleaseTerminalClientViewport(paneID, clientID)
+		if req.Width > 0 && req.Height > 0 {
+			_, _ = d.k.ResizeTerminalPaneForClient(targetSpec, clientID, req.Width, req.Height)
+		}
+		initSnap, err = d.k.SnapshotTerminalFrameWithSideband(targetSpec, 0, 0)
+	} else {
+		initSnap, err = d.k.SnapshotTerminalFrameWithSideband(targetSpec, req.Width, req.Height)
+	}
 	if err != nil {
 		return err
 	}
@@ -235,17 +244,22 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 
 func hashTerminalRuns(runs []appport.TerminalRun) uint64 {
 	h := fnv.New64a()
-	var buf [14]byte
+	var buf [18]byte
 	for _, r := range runs {
 		binary.LittleEndian.PutUint32(buf[0:4], r.FG)
 		binary.LittleEndian.PutUint32(buf[4:8], r.BG)
 		binary.LittleEndian.PutUint16(buf[8:10], r.Attrs)
 		binary.LittleEndian.PutUint32(buf[10:14], uint32(len(r.URL)))
+		binary.LittleEndian.PutUint32(buf[14:18], uint32(len(r.LinkID)))
 		_, _ = h.Write(buf[:])
 		_, _ = h.Write([]byte(r.Text))
 		_, _ = h.Write([]byte{0})
 		if r.URL != "" {
 			_, _ = h.Write([]byte(r.URL))
+			_, _ = h.Write([]byte{0})
+		}
+		if r.LinkID != "" {
+			_, _ = h.Write([]byte(r.LinkID))
 			_, _ = h.Write([]byte{0})
 		}
 	}
@@ -297,12 +311,18 @@ func hashTerminalFrameMeta(f appport.TerminalFrame) uint64 {
 	if f.Modes.CursorHidden {
 		flags |= 1 << 5
 	}
+	if f.Modes.CursorBlink {
+		flags |= 1 << 6
+	}
 	binary.LittleEndian.PutUint32(buf[20:24], flags)
-	buf[24] = f.Modes.MouseMode
-	buf[25] = f.Modes.CursorShape
-	buf[26] = f.ProgressState
-	_, _ = h.Write(buf[:27])
+	binary.LittleEndian.PutUint32(buf[24:28], f.Modes.CursorColor)
+	buf[28] = f.Modes.MouseMode
+	buf[29] = f.Modes.CursorShape
+	buf[30] = f.ProgressState
+	_, _ = h.Write(buf[:31])
 	_, _ = h.Write([]byte(f.Title))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(f.ExitErr))
 	return h.Sum64()
 }
 

@@ -248,43 +248,107 @@ func (c *RPCClient) PendingInboxRetries(ctx context.Context) (appport.InboxPendi
 // --- GroupPort (pure JSON wire DTOs; zero internal/group or SQLite imports) ---
 
 type rpcGroupRequest struct {
-	Op              string   `json:"op"`
-	Group           string   `json:"group,omitempty"`
-	Name            string   `json:"name,omitempty"`
-	Topic           string   `json:"topic,omitempty"`
-	WorkspaceID     int      `json:"workspaceId,omitempty"`
-	IncludeArchived bool     `json:"includeArchived,omitempty"`
-	Body            string   `json:"body,omitempty"`
-	ReplyTo         string   `json:"replyTo,omitempty"`
-	Targets         []string `json:"targets,omitempty"`
-	Discuss         bool     `json:"discuss,omitempty"`
-	Limit           int      `json:"limit,omitempty"`
+	Op                string                    `json:"op"`
+	Group             string                    `json:"group,omitempty"`
+	Name              string                    `json:"name,omitempty"`
+	Topic             string                    `json:"topic,omitempty"`
+	Preset            string                    `json:"preset,omitempty"`
+	WorkspaceID       int                       `json:"workspaceId,omitempty"`
+	Policy            *appport.GroupPolicy      `json:"policy,omitempty"`
+	PolicyPatch       *appport.GroupPolicyPatch `json:"policyPatch,omitempty"`
+	IncludeArchived   bool                      `json:"includeArchived,omitempty"`
+	ArchivedOnly      bool                      `json:"archivedOnly,omitempty"`
+	RoundRef          string                    `json:"round,omitempty"`
+	AgentID           string                    `json:"agentId,omitempty"`
+	Pane              string                    `json:"pane,omitempty"`
+	PaneID            int                       `json:"paneId,omitempty"`
+	Title             string                    `json:"title,omitempty"`
+	Alias             string                    `json:"alias,omitempty"`
+	NewAlias          string                    `json:"newAlias,omitempty"`
+	Role              string                    `json:"role,omitempty"`
+	ClearRole         bool                      `json:"clearRole,omitempty"`
+	WorktreeMode      string                    `json:"worktreeMode,omitempty"`
+	ManagedHidden     *bool                     `json:"managedHidden,omitempty"`
+	ProviderOverride  string                    `json:"providerOverride,omitempty"`
+	ModelOverride     string                    `json:"modelOverride,omitempty"`
+	ClearModel        bool                      `json:"clearModel,omitempty"`
+	PrivilegeMode     string                    `json:"privilegeMode,omitempty"`
+	ReasoningEffort   string                    `json:"reasoningEffort,omitempty"`
+	ClearEffort       bool                      `json:"clearEffort,omitempty"`
+	Admin             *bool                     `json:"admin,omitempty"`
+	SkipHistory       *bool                     `json:"skipHistory,omitempty"`
+	Restart           bool                      `json:"restart,omitempty"`
+	DispatchID        string                    `json:"dispatchId,omitempty"`
+	ReplyTo           string                    `json:"replyTo,omitempty"`
+	Discuss           bool                      `json:"discuss,omitempty"`
+	Any               bool                      `json:"any,omitempty"`
+	Body              string                    `json:"body,omitempty"`
+	SinceSeq          int64                     `json:"sinceSeq,omitempty"`
+	BeforeSeq         int64                     `json:"beforeSeq,omitempty"`
+	FirstSeq          int64                     `json:"firstSeq,omitempty"`
+	LastSeq           int64                     `json:"lastSeq,omitempty"`
+	ActiveOnly        bool                      `json:"activeOnly,omitempty"`
+	Query             string                    `json:"query,omitempty"`
+	Limit             int                       `json:"limit,omitempty"`
+	ExtraHops         int                       `json:"extraHops,omitempty"`
+	Targets           []string                  `json:"targets,omitempty"`
+	Reviewers         []string                  `json:"reviewers,omitempty"`
+	Chair             string                    `json:"chair,omitempty"`
+	Anonymous         *bool                     `json:"anonymous,omitempty"`
+	HandoffTo         []string                  `json:"handoffTo,omitempty"`
+	HandoffExplicit   bool                      `json:"handoffExplicit,omitempty"`
+	ReportBack        *bool                     `json:"reportBack,omitempty"`
+	GoalCoordinator   string                    `json:"goalCoordinator,omitempty"`
+	MaxWaves          int                       `json:"maxWaves,omitempty"`
+	SupersedeRefs     []string                  `json:"supersedeRefs,omitempty"`
+	IncludeSuperseded bool                      `json:"includeSuperseded,omitempty"`
+	RequestID         string                    `json:"requestId,omitempty"`
+	IncludeCatalog    bool                      `json:"includeCatalog,omitempty"`
+	BinaryPath        string                    `json:"binaryPath,omitempty"`
 }
 
 type rpcGroupResponse struct {
-	OK              bool                          `json:"ok"`
-	Group           *appport.GroupSummary         `json:"group,omitempty"`
-	Groups          []appport.GroupSummary        `json:"groups,omitempty"`
-	Members         []appport.GroupMemberSummary  `json:"members,omitempty"`
-	Message         *appport.GroupMessageSummary  `json:"message,omitempty"`
-	Messages        []appport.GroupMessageSummary `json:"messages,omitempty"`
-	HasMore         bool                          `json:"hasMore,omitempty"`
-	Warning         string                        `json:"warning,omitempty"`
-	UnknownMentions []string                      `json:"unknownMentions,omitempty"`
-	Cancelled       int                           `json:"cancelled,omitempty"`
-	ResetMembers    int                           `json:"resetMembers,omitempty"`
+	OK               bool                             `json:"ok"`
+	Group            *appport.GroupSummary            `json:"group,omitempty"`
+	Groups           []appport.GroupSummary           `json:"groups,omitempty"`
+	Member           *appport.GroupMemberSummary      `json:"member,omitempty"`
+	Members          []appport.GroupMemberSummary     `json:"members,omitempty"`
+	Message          *appport.GroupMessageSummary     `json:"message,omitempty"`
+	NoticeMessage    *appport.GroupMessageSummary     `json:"noticeMessage,omitempty"`
+	Messages         []appport.GroupMessageSummary    `json:"messages,omitempty"`
+	HasMore          bool                             `json:"hasMore,omitempty"`
+	Dispatch         *appport.GroupDispatch           `json:"dispatch,omitempty"`
+	Dispatches       []appport.GroupDispatch          `json:"dispatches,omitempty"`
+	Round            *appport.GroupRound              `json:"round,omitempty"`
+	RecentRounds     []appport.GroupRoundSummary      `json:"recentRounds,omitempty"`
+	LiveStates       []appport.GroupDispatchLive      `json:"liveStates,omitempty"`
+	Presets          []appport.GroupPresetInfo        `json:"presets,omitempty"`
+	PresetResult     *appport.GroupPresetCreateResult `json:"presetResult,omitempty"`
+	Council          *appport.GroupCouncilStatus      `json:"council,omitempty"`
+	Goal             *appport.GroupGoal               `json:"goal,omitempty"`
+	HideResult       *appport.GroupHideResult         `json:"hideResult,omitempty"`
+	WakeResult       *appport.GroupWakeResult         `json:"wakeResult,omitempty"`
+	SupersededCodes  []string                         `json:"supersededCodes,omitempty"`
+	LoopPaused       bool                             `json:"loopPaused,omitempty"`
+	PauseReason      string                           `json:"pauseReason,omitempty"`
+	Warning          string                           `json:"warning,omitempty"`
+	UnknownMentions  []string                         `json:"unknownMentions,omitempty"`
+	Cancelled        int                              `json:"cancelled,omitempty"`
+	ResetMembers     int                              `json:"resetMembers,omitempty"`
+	CompactedMembers int                              `json:"compactedMembers,omitempty"`
+	Markdown         string                           `json:"markdown,omitempty"`
+	Models           []string                         `json:"models,omitempty"`
+	ModelLevels      map[string][]string              `json:"modelLevels,omitempty"`
+	BatchID          string                           `json:"batchId,omitempty"`
+	Wave             int                              `json:"wave,omitempty"`
+	RunID            string                           `json:"runId,omitempty"`
+	TaskID           string                           `json:"taskId,omitempty"`
+	PaneID           int                              `json:"paneId,omitempty"`
+	PaneUID          string                           `json:"paneUid,omitempty"`
 }
 
 func (c *RPCClient) ListGroups(ctx context.Context, includeArchived bool) (appport.GroupListResult, error) {
-	var resp rpcGroupResponse
-	if err := c.control(ctx, daemon.ActionMuxGroup, rpcGroupRequest{Op: "group.list", IncludeArchived: includeArchived}, &resp); err != nil {
-		return appport.GroupListResult{}, mapRPCErr(err)
-	}
-	groups := resp.Groups
-	if groups == nil {
-		groups = []appport.GroupSummary{}
-	}
-	return appport.GroupListResult{Groups: groups}, nil
+	return c.ListGroupsFiltered(ctx, includeArchived, false)
 }
 
 func (c *RPCClient) GetGroup(ctx context.Context, groupRef string, limit int) (appport.GroupDetailResult, error) {
@@ -297,6 +361,7 @@ func (c *RPCClient) GetGroup(ctx context.Context, groupRef string, limit int) (a
 		out.Group = *showResp.Group
 	}
 	out.Members = showResp.Members
+	out.Dispatches = showResp.Dispatches
 	if limit <= 0 {
 		limit = 50
 	}
@@ -319,7 +384,10 @@ func (c *RPCClient) CreateGroup(ctx context.Context, req appport.GroupCreateRequ
 		Op:          "group.create",
 		Name:        req.Name,
 		Topic:       req.Topic,
+		Preset:      req.Preset,
 		WorkspaceID: req.WorkspaceID,
+		Policy:      req.Policy,
+		PolicyPatch: req.PolicyPatch,
 	}, &resp); err != nil {
 		return appport.GroupSummary{}, mapRPCErr(err)
 	}
@@ -332,20 +400,20 @@ func (c *RPCClient) CreateGroup(ctx context.Context, req appport.GroupCreateRequ
 func (c *RPCClient) PostGroupMessage(ctx context.Context, req appport.GroupPostRequest) (appport.GroupPostResult, error) {
 	var resp rpcGroupResponse
 	if err := c.control(ctx, daemon.ActionMuxGroup, rpcGroupRequest{
-		Op:      "group.send",
-		Group:   req.Group,
-		Body:    req.Body,
-		ReplyTo: req.ReplyTo,
-		Targets: append([]string(nil), req.Targets...),
-		Discuss: req.Discuss,
+		Op:              "group.send",
+		Group:           req.Group,
+		Body:            req.Body,
+		ReplyTo:         req.ReplyTo,
+		Targets:         append([]string(nil), req.Targets...),
+		Discuss:         req.Discuss,
+		Any:             req.Any,
+		HandoffTo:       append([]string(nil), req.HandoffTo...),
+		HandoffExplicit: req.HandoffExplicit,
+		ReportBack:      req.ReportBack,
 	}, &resp); err != nil {
 		return appport.GroupPostResult{}, mapRPCErr(err)
 	}
-	return appport.GroupPostResult{
-		Message:         resp.Message,
-		Warning:         resp.Warning,
-		UnknownMentions: resp.UnknownMentions,
-	}, nil
+	return groupPostResultFromRPC(resp), nil
 }
 
 func (c *RPCClient) StopGroup(ctx context.Context, groupRef string) (int, error) {

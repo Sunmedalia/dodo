@@ -136,6 +136,8 @@ func (h *SessionHandler) RestoreReport() (daemon.MuxRestoreStatusResponse, error
 		PauseAutoSave:     st.PauseAutoSave,
 		SnapshotErrorKind: st.SnapshotErrorKind,
 		DisposalOptions:   append([]string(nil), st.DisposalOptions...),
+		MigratedFrom:      st.MigratedFrom,
+		MigrationBackup:   st.MigrationBackup,
 		Report:            restoreReportToDTO(st.Report),
 	}, nil
 }
@@ -154,6 +156,8 @@ func (h *SessionHandler) RetryRestore(ctx context.Context) (daemon.MuxRestoreSta
 		PauseAutoSave:     st.PauseAutoSave,
 		SnapshotErrorKind: st.SnapshotErrorKind,
 		DisposalOptions:   append([]string(nil), st.DisposalOptions...),
+		MigratedFrom:      st.MigratedFrom,
+		MigrationBackup:   st.MigrationBackup,
 		Report:            restoreReportToDTO(st.Report),
 	}, nil
 }

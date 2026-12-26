@@ -42,6 +42,7 @@ type ClientStore struct {
 	SidebarOpen        bool
 	SidebarWidth       int
 	LocalZoomPaneUID   string
+	LocalZoomExplicit  bool
 
 	// Internal sequence tracking and O(1) lookup indices rebuilt on snapshot apply.
 	lastRefreshSeq uint64
@@ -143,6 +144,7 @@ func (s *ClientStore) ApplyWorkspaceSnapshot(snap appport.WorkspaceSnapshot, seq
 
 	if s.FocusedWorkspaceID != prevWS || s.FocusedTabID != prevTab {
 		s.LocalZoomPaneUID = ""
+		s.LocalZoomExplicit = false
 	}
 	s.reconcileLocalZoom()
 	s.reconcileFocusedPane(prevFocused)
@@ -207,7 +209,8 @@ func NeedsWorkspaceRefresh(ev appport.EventEnvelope) bool {
 		strings.HasPrefix(ev.Type, "agent."),
 		strings.HasPrefix(ev.Type, "external_agent."),
 		strings.HasPrefix(ev.Type, "review."),
-		strings.HasPrefix(ev.Type, "git."):
+		strings.HasPrefix(ev.Type, "git."),
+		strings.HasPrefix(ev.Type, "task."):
 		return true
 	case ev.Type == "pane.output" || ev.Type == "pane.snapshot" || ev.Type == "pane.progress" || ev.Type == "pane.bell":
 		return false
@@ -363,12 +366,14 @@ func (s *ClientStore) SetSidebarWidth(w int) int {
 	return s.SidebarWidth
 }
 
-// SetLocalZoom sets or clears the client-local zoom override pane UID.
+// SetLocalZoom sets or clears the client-local zoom override pane UID and marks
+// zoom as explicitly overridden for this client.
 func (s *ClientStore) SetLocalZoom(uid string) {
 	if s == nil {
 		return
 	}
 	s.LocalZoomPaneUID = strings.TrimSpace(uid)
+	s.LocalZoomExplicit = true
 }
 
 // ToggleLocalZoom toggles client-local zoom on uid (or the currently focused pane when uid == "")
@@ -381,6 +386,7 @@ func (s *ClientStore) ToggleLocalZoom(uid string) bool {
 	if target == "" {
 		target = s.FocusedPaneUID
 	}
+	s.LocalZoomExplicit = true
 	if target == "" {
 		s.LocalZoomPaneUID = ""
 		return false

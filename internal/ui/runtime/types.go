@@ -26,6 +26,13 @@ type PasteMsg struct {
 	Text string
 }
 
+// PasteOverflowMsg notifies the UI when an oversized or overflowed paste burst
+// is aborted rather than forwarded truncated, or when queued key input overflows.
+type PasteOverflowMsg struct {
+	Bytes        int
+	InputDropped bool
+}
+
 // ResizeMsg reports the new terminal viewport dimensions in cells.
 type ResizeMsg struct {
 	Width  int
@@ -35,6 +42,12 @@ type ResizeMsg struct {
 // FocusMsg reports terminal window focus gain/loss.
 type FocusMsg struct {
 	Focused bool
+}
+
+// MouseCaptureMsg asks the MVU runtime host to enable or disable mouse tracking
+// on the active terminal screen at runtime.
+type MouseCaptureMsg struct {
+	Enabled bool
 }
 
 // ColorSchemeMsg reports a live dark/light terminal color scheme update (e.g. DEC Mode 2031).

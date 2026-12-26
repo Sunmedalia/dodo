@@ -90,6 +90,7 @@ type StreamOptions struct {
 	Reconnect      ReconnectPolicy
 	InitialSeq     uint64
 	DaemonID       string
+	ClientID       string
 	TerminalMaxFPS int
 	AgentRevisions map[string]uint64
 	// NextRefreshSeq optionally allocates monotonic sequence numbers for automatic
@@ -135,7 +136,7 @@ func BuildSubsWithOptions(
 			}
 			w, h := resolvePaneSize(pane, paneSizes)
 			if client.TerminalStream != nil {
-				subs[key] = newTerminalStreamSub(client.TerminalStream, pane.UID, w, h, maxFPS, opts.Reconnect)
+				subs[key] = newTerminalStreamSub(client.TerminalStream, pane.UID, opts.ClientID, w, h, maxFPS, opts.Reconnect)
 			} else if client.Terminal != nil {
 				subs[key] = newTerminalFollowSub(client.Terminal, pane.UID, w, h, opts.Reconnect)
 			}

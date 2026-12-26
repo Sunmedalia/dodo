@@ -51,6 +51,10 @@ func (m *WorkbenchModel) handleWorkbenchOverlayKey(ev *tcell.EventKey) runtime.C
 		return m.handleOpsKey(ev)
 	case overlayThemePicker:
 		return m.handleThemePickerAction(m.themeState.picker.HandleKey(ev))
+	case overlayBranchPicker:
+		if m.branchPicker.picker != nil {
+			return m.handleBranchPickerAction(m.branchPicker.picker.HandleKey(ev))
+		}
 	}
 	return nil
 }
@@ -73,6 +77,10 @@ func (m *WorkbenchModel) handleWorkbenchOverlayMouse(ev *tcell.EventMouse) runti
 		return m.handleOpsMouse(ev)
 	case overlayThemePicker:
 		return m.handleThemePickerAction(m.themeState.picker.HandleMouse(ev, m.hits))
+	case overlayBranchPicker:
+		if m.branchPicker.picker != nil {
+			return m.handleBranchPickerAction(m.branchPicker.picker.HandleMouse(ev, m.hits))
+		}
 	}
 	return nil
 }
@@ -93,6 +101,11 @@ func (m *WorkbenchModel) handleWorkbenchOverlayPaste(raw, clean string) {
 	case overlayAgentSwitcher:
 		m.agentSwitcher.Input.Insert(clean)
 		m.agentSwitcher.Refilter()
+	case overlayBranchPicker:
+		if m.branchPicker.picker != nil {
+			m.branchPicker.picker.Input.Insert(clean)
+			m.branchPicker.picker.Refilter()
+		}
 	case overlayThemePicker:
 		m.themeState.picker.Input.Insert(clean)
 		m.themeState.picker.Refilter()
@@ -120,6 +133,10 @@ func (m *WorkbenchModel) renderWorkbenchOverlay(c *render.Canvas, hm *render.Hit
 		m.renderOpsModal(c, hm)
 	case overlayThemePicker:
 		m.themeState.picker.RenderModal(c, hm, m.theme)
+	case overlayBranchPicker:
+		if m.branchPicker.picker != nil {
+			m.branchPicker.picker.RenderModal(c, hm, m.theme)
+		}
 	}
 }
 
@@ -208,7 +225,17 @@ const (
 	confirmClosePane
 	confirmCloseTab
 	confirmCloseWorkspace
+	confirmRemoveWorktreeDirect
+	confirmForceRemoveWorktree
+	confirmSwitchBranch
+	confirmStopWorker
+	confirmRetryTask
+	confirmVerifyTaskTests
 	confirmUntrustedScript
+	confirmClearGroup
+	confirmArchiveGroup
+	confirmDeleteGroup
+	confirmArchiveOrDeleteGroup
 )
 
 type confirmPayload struct {
@@ -219,6 +246,13 @@ type confirmPayload struct {
 	wsID       int
 	isWorktree bool
 	wsRoot     string
+	snap       *appport.WorktreeSnapshotResult
+	runID      string
+	taskID     string
+	workerID   string
+	agent      string
+	testCmd    string
+	treeHash   string
 }
 
 type formActionKind uint8
@@ -226,9 +260,15 @@ type formActionKind uint8
 const (
 	formNone formActionKind = iota
 	formNewWorkspace
+	formCreateBranch
 	formRunPopupCmd
 	formInboxSend
 	formNewGroup
+	formVerifyTaskTests
+	formRetryTaskAgent
+	formResolveGateText
+	formResolveGateSelect
+	formEditGroupTopic
 )
 
 // --- Busy-Close & Workspace Confirmations ---
@@ -298,38 +338,6 @@ func (m *WorkbenchModel) requestCloseTab(wsRef, tabRef string, wsID, tabID int) 
 	return nil
 }
 
-func (m *WorkbenchModel) requestCloseWorkspace(ws appport.WorkspaceInfo) runtime.Cmd {
-	wsRef := ws.Ref
-	if wsRef == "" && ws.ID > 0 {
-		wsRef = fmt.Sprintf("w%d", ws.ID)
-	}
-	title := ws.Title
-	if title == "" {
-		title = wsRef
-	}
-	opts := []kit.ConfirmOption{
-		{ID: "close", Key: "c", Label: "Close Space", Tone: kit.ToneWarning, Primary: true},
-	}
-	details := []string{}
-	if ws.Root != "" {
-		details = append(details, "Path: "+ws.Root)
-	}
-	if ws.IsWorktree {
-		opts = append(opts, kit.ConfirmOption{ID: "close_remove_wt", Key: "r", Label: "Close & Remove Worktree", Tone: kit.ToneError})
-		details = append(details, "Git worktree branch: "+ws.Branch)
-	}
-	opts = append(opts, kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral})
-	m.confirmModal.Open(
-		"Close Workspace?",
-		fmt.Sprintf("Close workspace %q?", title),
-		details,
-		confirmPayload{kind: confirmCloseWorkspace, wsRef: wsRef, wsID: ws.ID, isWorktree: ws.IsWorktree, wsRoot: ws.Root},
-		opts...,
-	)
-	m.overlay = overlayConfirm
-	return nil
-}
-
 func (m *WorkbenchModel) executeConfirmResult(res kit.ConfirmResult) runtime.Cmd {
 	if !res.Handled {
 		return nil
@@ -339,6 +347,15 @@ func (m *WorkbenchModel) executeConfirmResult(res kit.ConfirmResult) runtime.Cmd
 	if res.Canceled || res.OptionID == "" || res.OptionID == "cancel" {
 		return nil
 	}
+	if cmd, handled := m.executeWorktreeConfirmResult(payload, res); handled {
+		return cmd
+	}
+	if cmd, handled := m.executeTasksConfirmResult(payload, res); handled {
+		return cmd
+	}
+	if cmd, handled := m.executeGroupConfirmResult(payload, res); handled {
+		return cmd
+	}
 	switch payload.kind {
 	case confirmClosePane:
 		if res.OptionID == "hide" {
@@ -347,9 +364,6 @@ func (m *WorkbenchModel) executeConfirmResult(res kit.ConfirmResult) runtime.Cmd
 		return store.ClosePaneCmd(m.opts.Client, payload.paneUID)
 	case confirmCloseTab:
 		return store.CloseTabCmd(m.opts.Client, payload.wsRef, payload.tabRef, true)
-	case confirmCloseWorkspace:
-		removeWT := res.OptionID == "close_remove_wt"
-		return store.KillWorkspaceCmd(m.opts.Client, payload.wsRef, removeWT)
 	case confirmUntrustedScript:
 		if res.OptionID == "run" {
 			return m.runScriptCmd(appport.RunScriptRequest{
@@ -363,25 +377,6 @@ func (m *WorkbenchModel) executeConfirmResult(res kit.ConfirmResult) runtime.Cmd
 		}
 	}
 	return nil
-}
-
-// --- New Workspace / Worktree & Run Popup Command Forms ---
-
-func (m *WorkbenchModel) openNewWorkspaceForm(defaultWorktree bool) {
-	modeIdx := 0
-	if defaultWorktree {
-		modeIdx = 1
-	}
-	m.formModal.Open("New Workspace", "Create", []kit.FormField{
-		{ID: "title", Label: "Name", Kind: kit.FieldText, Placeholder: "feature-auth", Required: true},
-		{ID: "mode", Label: "Type", Kind: kit.FieldSelect, Options: []string{"Shared Workspace", "Git Worktree"}, OptionIdx: modeIdx},
-		{ID: "branch", Label: "Branch (worktree)", Kind: kit.FieldText, Placeholder: "leave blank to use name"},
-	}, formNewWorkspace)
-	m.prefixArmed = false
-	m.overlay = overlayForm
-	if m.primaryDown {
-		m.ignoreBackdropUntilRelease = true
-	}
 }
 
 func (m *WorkbenchModel) openRunPopupForm() {
@@ -409,6 +404,12 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 		return nil
 	}
 	m.closeOverlay()
+	if cmd, handled := m.executeTasksFormResult(kind, res); handled {
+		return cmd
+	}
+	if cmd, handled := m.executeGroupFormResult(kind, res); handled {
+		return cmd
+	}
 	switch kind {
 	case formNewWorkspace:
 		title := strings.TrimSpace(res.Values["title"])
@@ -490,6 +491,7 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 // --- Quick Open File Picker (Ctrl+P + MRU boost) ---
 
 func (m *WorkbenchModel) openQuickOpen() runtime.Cmd {
+	m.ensureMRULoaded()
 	ws := m.store.ActiveWorkspace()
 	wsID := 0
 	if ws != nil {
@@ -527,10 +529,15 @@ func (m *WorkbenchModel) handleQuickOpenFiles(msg quickOpenFilesMsg) {
 		})
 		return
 	}
+	m.ensureMRULoaded()
 	// Put MRU files first, then remaining files in tree order.
+	wsRoot := m.activeMRUWorkspaceRoot()
 	mruRank := make(map[string]int, len(m.mruFiles))
 	for i, p := range m.mruFiles {
 		mruRank[p] = i + 1
+		if norm := normalizeMRUPath(wsRoot, p); norm != "" && mruRank[norm] == 0 {
+			mruRank[norm] = i + 1
+		}
 	}
 	files := make([]appport.FilesTreeEntry, 0, len(msg.entries))
 	for _, e := range msg.entries {
@@ -539,8 +546,14 @@ func (m *WorkbenchModel) handleQuickOpenFiles(msg quickOpenFilesMsg) {
 		}
 	}
 	sort.SliceStable(files, func(i, j int) bool {
-		ri := mruRank[files[i].RelPath]
-		rj := mruRank[files[j].RelPath]
+		ri := mruRank[normalizeMRUPath(wsRoot, files[i].RelPath)]
+		if ri == 0 {
+			ri = mruRank[files[i].RelPath]
+		}
+		rj := mruRank[normalizeMRUPath(wsRoot, files[j].RelPath)]
+		if rj == 0 {
+			rj = mruRank[files[j].RelPath]
+		}
 		if ri > 0 && rj > 0 {
 			return ri < rj
 		}
@@ -572,21 +585,28 @@ func (m *WorkbenchModel) handleQuickOpenFiles(msg quickOpenFilesMsg) {
 }
 
 func (m *WorkbenchModel) recordMRUFile(path string) {
-	path = strings.TrimSpace(path)
-	if path == "" {
+	m.ensureMRULoaded()
+	wsRoot := m.activeMRUWorkspaceRoot()
+	norm := normalizeMRUPath(wsRoot, path)
+	if norm == "" {
 		return
 	}
-	out := make([]string, 0, min(64, len(m.mruFiles)+1))
-	out = append(out, path)
+	out := make([]string, 0, min(maxMRUFilesPerWorkspace, len(m.mruFiles)+1))
+	out = append(out, norm)
 	for _, existing := range m.mruFiles {
-		if existing != path {
-			out = append(out, existing)
-			if len(out) >= 64 {
+		existingNorm := normalizeMRUPath(wsRoot, existing)
+		if existingNorm == "" {
+			existingNorm = existing
+		}
+		if existingNorm != norm {
+			out = append(out, existingNorm)
+			if len(out) >= maxMRUFilesPerWorkspace {
 				break
 			}
 		}
 	}
 	m.mruFiles = out
+	m.saveMRUFiles()
 }
 
 // --- Jump to Pane, Restore Hidden & Agent Switcher Pickers ---

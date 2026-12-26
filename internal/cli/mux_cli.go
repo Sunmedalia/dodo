@@ -302,12 +302,24 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	bindCommonMuxFlags(fs, &g)
 	noSession := fs.Bool("no-session", false, "start without restoring workspace session")
 	restoreSession := fs.Bool("restore-session", false, "automatically restore the saved workbench snapshot on startup")
+	var uiFlag string
+	fs.StringVar(&uiFlag, "ui", "", "interactive UI version: v2 (default; env fallback DODO_UI)")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0, nil
 		}
 		return 1, err
+	}
+	uiSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ui" {
+			uiSet = true
+		}
+	})
+	_, uiErr := ResolveUIVersion(uiFlag, uiSet, env.getenv)
+	if uiErr != nil {
+		return 2, uiErr
 	}
 	if !daemon.Supported() {
 		return 1, daemon.ErrUnsupported
@@ -360,6 +372,7 @@ func muxCmdStart(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		spawnArgs := []string{
 			"--daemon-serve",
 			"--daemon-headless",
+			"--daemon-no-tui",
 			"--daemon-id", id,
 			"--daemon-sock", sockPath,
 			"--daemon-meta", metaPath,
@@ -410,9 +423,9 @@ func muxCmdAttach(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	var structured bool
 	var clientModeFlag string
 	var uiFlag string
-	fs.BoolVar(&structured, "structured", false, "attach using the independent structured RPC client (clientapp)")
+	fs.BoolVar(&structured, "structured", false, "attach using the independent RPC workbench client")
 	fs.StringVar(&clientModeFlag, "client-mode", "", "interactive client UI mode: legacy or structured")
-	fs.StringVar(&uiFlag, "ui", "", "interactive UI version: v1 (legacy) or v2 (next-gen workbench; env fallback DODO_UI)")
+	fs.StringVar(&uiFlag, "ui", "", "interactive UI version: v2 (default; env fallback DODO_UI)")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {

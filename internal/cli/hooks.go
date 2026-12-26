@@ -82,12 +82,11 @@ type AttachMuxRequest struct {
 	Stderr     io.Writer
 }
 
-// RuntimeHooks decouples the pure CLI module from core/tui/tcell interactive
+// RuntimeHooks decouples the pure CLI module from core/ui/tcell interactive
 // runtimes. The main binary supplies concrete implementations via constructor DI.
 type RuntimeHooks struct {
 	RunDaemonServer func(opts DaemonServeOptions) error
-	RunStandalone   func(cfg config.Config, target, resumeID string) error
-	RunStandaloneV2 func(cfg config.Config, target, resumeID string) error
+	RunStandaloneV2 func(cfg config.Config, target, resumeID string, noSession bool) error
 	AttachLocal     func(req AttachLocalRequest) (int, error)
 	AttachRemote    func(req AttachRemoteRequest) (int, error)
 	AttachMux       func(req AttachMuxRequest) (int, error)

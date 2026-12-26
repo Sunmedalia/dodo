@@ -7,7 +7,7 @@ import (
 
 	"dodo/internal/core/layout"
 	"dodo/internal/syntax"
-	"dodo/internal/tui/color"
+	"dodo/internal/term/color"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -430,6 +430,9 @@ func (dv *DiffView) visualRowCount() int {
 		return 0
 	}
 	if dv.effectiveSplitMode() {
+		if dv.WrapLines {
+			return len(dv.ensureSplitWrappedLayout(dv.lastRect.W, dv.effectiveViewH()).vrows)
+		}
 		return len(dv.split)
 	}
 	if !dv.WrapLines {
@@ -439,7 +442,16 @@ func (dv *DiffView) visualRowCount() int {
 }
 
 func (dv *DiffView) visualRowForUnifiedLine(line int) int {
-	if dv == nil || dv.effectiveSplitMode() || !dv.WrapLines || len(dv.unified) == 0 {
+	if dv == nil {
+		return line
+	}
+	if dv.effectiveSplitMode() {
+		if dv.WrapLines {
+			return dv.visualRowForSplitLine(line)
+		}
+		return line
+	}
+	if !dv.WrapLines || len(dv.unified) == 0 {
 		return line
 	}
 	if line < 0 {
@@ -492,6 +504,9 @@ func (dv *DiffView) scrollToMatch(m diffSearchMatch) {
 		return
 	}
 	targetRow := dv.visualRowForUnifiedLineByte(m.rowIdx, m.startByte)
+	if dv.effectiveSplitMode() && dv.WrapLines {
+		targetRow = dv.visualRowForSplitMatch(m)
+	}
 	viewH := dv.effectiveViewH()
 	if targetRow < dv.ScrollY || targetRow >= dv.ScrollY+viewH {
 		dv.ScrollY = max(0, targetRow-viewH/3)

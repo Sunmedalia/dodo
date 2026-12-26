@@ -10,7 +10,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/config"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/tty"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
@@ -34,25 +34,30 @@ type ProjectEntry struct {
 
 // Options configures the next-generation MVU workbench shell.
 type Options struct {
-	Client               appport.WorkbenchClient
-	PaneFactory          pane.Factory
-	ThemeName            string
-	ThemeConfig          config.Theme
-	ConfigPath           string
-	NoColor              bool
-	LowColor             bool
-	ModeLabel            string
-	ClientID             string
-	ClipboardCopy        func(string) error
-	OSC52Writer          io.Writer
-	ShowNotification     func(title, body string)
-	OnShutdownDaemon     func(ctx context.Context, force bool) error
-	ListProjects         func() []ProjectEntry
-	Version              string
-	Keybindings          map[string]string
-	DesktopNotifications string
-	InitialFile          string
-	ASCII                bool
+	Client                appport.WorkbenchClient
+	PaneFactory           pane.Factory
+	ThemeName             string
+	ThemeConfig           config.Theme
+	ConfigPath            string
+	NoColor               bool
+	LowColor              bool
+	ModeLabel             string
+	ClientID              string
+	ClipboardCopy         func(string) error
+	OSC52Writer           io.Writer
+	ShowNotification      func(title, body string)
+	OnShutdownDaemon      func(ctx context.Context, force bool) error
+	ListProjects          func() []ProjectEntry
+	ListCrossProjectTodos func(ctx context.Context) ([]appport.ProjectTodoSnapshot, error)
+	ReviewDefaultViewMode string
+	Version               string
+	Keybindings           map[string]string
+	DesktopNotifications  string
+	InitialFile           string
+	StartupToast          string
+	ASCII                 bool
+	IconMode              string
+	AutoIconMode          string
 }
 
 // Run constructs a WorkbenchModel and runs it on screen until QuitMsg, screen

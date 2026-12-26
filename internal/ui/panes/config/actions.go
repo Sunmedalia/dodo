@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
@@ -14,6 +15,9 @@ import (
 )
 
 func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	if m.confirmModal != nil {
+		return m.handleConfirmResult(m.confirmModal.HandleKey(ev), ctx)
+	}
 	if m.editForm != nil {
 		res := m.editForm.HandleKey(ev)
 		return m.handleEditResult(res, ctx)
@@ -255,9 +259,28 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 			initVal = ""
 		}
 		fm := kit.NewFormModal(m.paneUID+":edit", "Edit "+row.label)
-		fm.Open("Edit "+row.label, "Save", []kit.FormField{
-			{ID: "value", Label: row.label, Kind: kit.FieldText, Value: initVal, Placeholder: row.description},
-		}, row.id)
+		field := kit.FormField{ID: "value", Label: row.label, Kind: kit.FieldText, Value: initVal, Placeholder: row.description}
+		if row.id == "themeDark" || row.id == "themeLight" {
+			opts := m.themePresetChoices(initVal)
+			if len(opts) > 0 {
+				idx := 0
+				for i, o := range opts {
+					if strings.EqualFold(o, initVal) {
+						idx = i
+						break
+					}
+				}
+				field = kit.FormField{
+					ID:        "value",
+					Label:     row.label,
+					Kind:      kit.FieldSelect,
+					Options:   opts,
+					OptionIdx: idx,
+					Value:     opts[idx],
+				}
+			}
+		}
+		fm.Open("Edit "+row.label, "Save", []kit.FormField{field}, row.id)
 		cp := row
 		m.editRow = &cp
 		m.editForm = fm
@@ -265,6 +288,29 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		return nil
 	}
 	return nil
+}
+
+func (m *Model) themePresetChoices(cur string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.EqualFold(name, "auto") || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	if cur != "" {
+		add(cur)
+	}
+	for _, p := range m.snap.ThemePresets {
+		add(p.Name)
+	}
+	for _, n := range m.snap.AvailableThemes {
+		add(n)
+	}
+	return out
 }
 
 func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.Cmd {
@@ -278,6 +324,7 @@ func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.C
 		return nil
 	}
 	if !res.Submitted {
+		m.syncThemePreview(ctx)
 		return nil
 	}
 	row := m.editRow
@@ -362,8 +409,10 @@ func (m *Model) patchStringSetting(id, v string) runtime.Cmd {
 	case "shell":
 		req.Shell = &v
 	case "shellArgs":
-		args := strings.Fields(v)
+		args := textutil.ParseShellArgs(v)
 		req.ShellArgs = &args
+	case "sessionRestore":
+		req.SessionRestore = &v
 	default:
 		return nil
 	}
@@ -386,6 +435,7 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 		"terminalScrollback":         "terminalScrollback",
 		"shell":                      "shell",
 		"shellArgs":                  "shellArgs",
+		"sessionRestore":             "sessionRestore",
 		"themeMode":                  "theme.mode",
 		"themeTransparent":           "theme.background",
 		"themeDark":                  "theme.dark",
@@ -404,6 +454,9 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 }
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
+	if m.confirmModal != nil {
+		return m.handleConfirmResult(m.confirmModal.HandleMouse(ev, m.hits), ctx)
+	}
 	if m.editForm != nil {
 		return m.handleEditResult(m.editForm.HandleMouse(ev, m.hits), ctx)
 	}

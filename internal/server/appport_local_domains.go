@@ -200,6 +200,8 @@ func groupToAppPort(g group.Group) appport.GroupSummary {
 		Name:        g.Name,
 		Topic:       g.Topic,
 		WorkspaceID: g.WorkspaceID,
+		Policy:      groupPolicyToAppPort(g.Policy),
+		LoopGuard:   groupLoopGuardToAppPort(g.LoopGuard),
 		Archived:    g.Archived,
 		MemberCount: g.MemberCount,
 		MsgCount:    g.MsgCount,
@@ -210,22 +212,47 @@ func groupToAppPort(g group.Group) appport.GroupSummary {
 
 func groupMemberToAppPort(m group.Member) appport.GroupMemberSummary {
 	return appport.GroupMemberSummary{
-		ID:          m.ID,
-		GroupID:     m.GroupID,
-		Alias:       m.Alias,
-		AgentID:     m.AgentID,
-		DisplayName: m.DisplayName,
-		Role:        m.Role,
-		Source:      m.Source,
-		PaneUID:     m.PaneUID,
-		PaneRef:     m.PaneRef,
-		Status:      m.Status,
-		Tool:        m.Tool,
-		Admin:       m.Admin,
+		ID:               m.ID,
+		GroupID:          m.GroupID,
+		Alias:            m.Alias,
+		AgentID:          m.AgentID,
+		DisplayName:      m.DisplayName,
+		Role:             m.Role,
+		Source:           m.Source,
+		PaneUID:          m.PaneUID,
+		PaneRef:          m.PaneRef,
+		WorkspaceUID:     m.WorkspaceUID,
+		WorktreeMode:     m.WorktreeMode,
+		ManagedHidden:    m.ManagedHidden,
+		ProviderOverride: m.ProviderOverride,
+		ModelOverride:    m.ModelOverride,
+		PrivilegeMode:    m.PrivilegeMode,
+		ReasoningEffort:  m.ReasoningEffort,
+		SkipHistory:      m.SkipHistory,
+		LastSeenSeq:      m.LastSeenSeq,
+		JoinedAt:         m.JoinedAt,
+		LaunchWarning:    m.LaunchWarning,
+		SessionResumed:   m.SessionResumed,
+		EffectiveModel:   m.EffectiveModel,
+		EffectiveEffort:  m.EffectiveEffort,
+		Hidden:           m.Hidden,
+		Status:           m.Status,
+		Tool:             m.Tool,
+		InputTokens:      m.InputTokens,
+		OutputTokens:     m.OutputTokens,
+		Hooked:           m.Hooked,
+		Admin:            m.Admin,
 	}
 }
 
 func groupMessageToAppPort(m group.Message) appport.GroupMessageSummary {
+	var atts []appport.GroupFileRef
+	if len(m.Attachments) > 0 {
+		atts = make([]appport.GroupFileRef, 0, len(m.Attachments))
+		for _, a := range m.Attachments {
+			atts = append(atts, appport.GroupFileRef{Path: a.Path, StartLine: a.StartLine, EndLine: a.EndLine})
+		}
+	}
 	return appport.GroupMessageSummary{
 		Seq:           m.Seq,
 		GroupSeq:      m.GroupSeq,
@@ -236,26 +263,20 @@ func groupMessageToAppPort(m group.Message) appport.GroupMessageSummary {
 		SenderType:    m.SenderType,
 		SenderAlias:   m.SenderAlias,
 		SenderAgentID: m.SenderAgentID,
+		SenderPaneUID: m.SenderPaneUID,
+		ReplyToSeq:    m.ReplyToSeq,
 		ReplyToCode:   m.ReplyToCode,
 		Mentions:      append([]string(nil), m.Mentions...),
+		Attachments:   atts,
 		Body:          m.Body,
+		CaptureSource: m.CaptureSource,
+		HopDepth:      m.HopDepth,
 		CreatedAt:     m.CreatedAt,
 	}
 }
 
 func (c *localAppClient) ListGroups(ctx context.Context, includeArchived bool) (appport.GroupListResult, error) {
-	if err := c.requireReady(ctx); err != nil {
-		return appport.GroupListResult{}, err
-	}
-	resp, err := c.m.Groups().Group(ctx, group.Request{Op: "group.list", IncludeArchived: includeArchived})
-	if err != nil {
-		return appport.GroupListResult{}, mapControlErr(err)
-	}
-	out := make([]appport.GroupSummary, 0, len(resp.Groups))
-	for _, g := range resp.Groups {
-		out = append(out, groupToAppPort(g))
-	}
-	return appport.GroupListResult{Groups: out}, nil
+	return c.ListGroupsFiltered(ctx, includeArchived, false)
 }
 
 func (c *localAppClient) GetGroup(ctx context.Context, groupRef string, limit int) (appport.GroupDetailResult, error) {
@@ -272,6 +293,9 @@ func (c *localAppClient) GetGroup(ctx context.Context, groupRef string, limit in
 	}
 	for _, m := range showResp.Members {
 		out.Members = append(out.Members, groupMemberToAppPort(m))
+	}
+	for _, d := range showResp.Dispatches {
+		out.Dispatches = append(out.Dispatches, groupDispatchToAppPort(d))
 	}
 	if limit <= 0 {
 		limit = 50
@@ -302,7 +326,10 @@ func (c *localAppClient) CreateGroup(ctx context.Context, req appport.GroupCreat
 		Op:          "group.create",
 		Name:        req.Name,
 		Topic:       req.Topic,
+		Preset:      req.Preset,
 		WorkspaceID: req.WorkspaceID,
+		Policy:      groupPolicyFromAppPortPtr(req.Policy),
+		PolicyPatch: groupPolicyPatchFromAppPort(req.PolicyPatch),
 	})
 	if err != nil {
 		return appport.GroupSummary{}, mapControlErr(err)
@@ -318,26 +345,21 @@ func (c *localAppClient) PostGroupMessage(ctx context.Context, req appport.Group
 		return appport.GroupPostResult{}, err
 	}
 	resp, err := c.m.Groups().Group(ctx, group.Request{
-		Op:      "group.send",
-		Group:   req.Group,
-		Body:    req.Body,
-		ReplyTo: req.ReplyTo,
-		Targets: append([]string(nil), req.Targets...),
-		Discuss: req.Discuss,
+		Op:              "group.send",
+		Group:           req.Group,
+		Body:            req.Body,
+		ReplyTo:         req.ReplyTo,
+		Targets:         append([]string(nil), req.Targets...),
+		Discuss:         req.Discuss,
+		Any:             req.Any,
+		HandoffTo:       append([]string(nil), req.HandoffTo...),
+		HandoffExplicit: req.HandoffExplicit,
+		ReportBack:      req.ReportBack,
 	})
 	if err != nil {
 		return appport.GroupPostResult{}, mapControlErr(err)
 	}
-	var msg *appport.GroupMessageSummary
-	if resp.Message != nil {
-		m := groupMessageToAppPort(*resp.Message)
-		msg = &m
-	}
-	return appport.GroupPostResult{
-		Message:         msg,
-		Warning:         resp.Warning,
-		UnknownMentions: append([]string(nil), resp.UnknownMentions...),
-	}, nil
+	return groupPostResultToAppPort(resp), nil
 }
 
 func (c *localAppClient) StopGroup(ctx context.Context, groupRef string) (int, error) {

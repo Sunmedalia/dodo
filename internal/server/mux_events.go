@@ -52,6 +52,12 @@ func (d *ControlDispatcher) handleSubscribeEvents(ctx context.Context, peerPID i
 	expectedDaemonID := strings.TrimSpace(req.ExpectedDaemonID)
 	daemonChanged := expectedDaemonID != "" && curDaemonID != "" && expectedDaemonID != curDaemonID
 
+	trackSubscriber := !req.NoFollow && filterPaneID == 0 && len(typeFilter) == 0
+	if trackSubscriber {
+		d.activeEventSubs.Add(1)
+		defer d.activeEventSubs.Add(-1)
+	}
+
 	replay := !daemonChanged && (req.Replay || req.SinceSeq > 0 || req.NoFollow)
 	includeOutput := len(typeFilter) == 0 || typeFilter["pane.output"]
 	includeLifecycle := len(typeFilter) == 0 || len(typeFilter) > 1 || !typeFilter["pane.output"]

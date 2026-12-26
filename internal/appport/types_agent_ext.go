@@ -9,16 +9,26 @@ type PlanEntryInfo struct {
 	Status   string `json:"status,omitempty"` // "pending" | "in_progress" | "completed"
 }
 
+// GoalCriterionInfo represents one verifiable acceptance criterion tracked during /goal mode.
+type GoalCriterionInfo struct {
+	ID       string `json:"id"`
+	Text     string `json:"text"`
+	Status   string `json:"status"` // "pending" | "in_progress" | "verified" | "blocked"
+	Evidence string `json:"evidence,omitempty"`
+}
+
 // GoalModeInfo summarizes an autonomous /goal loop attached to an Agent session.
 type GoalModeInfo struct {
-	Objective     string `json:"objective"`
-	Status        string `json:"status"`
-	Summary       string `json:"summary,omitempty"`
-	BlockerReason string `json:"blockerReason,omitempty"`
-	Iteration     int    `json:"iteration"`
-	MaxIterations int    `json:"maxIterations"`
-	Active        bool   `json:"active,omitempty"`
-	Resumable     bool   `json:"resumable,omitempty"`
+	Objective       string              `json:"objective"`
+	Status          string              `json:"status"`
+	Summary         string              `json:"summary,omitempty"`
+	BlockerReason   string              `json:"blockerReason,omitempty"`
+	BlockerQuestion string              `json:"blockerQuestion,omitempty"`
+	Iteration       int                 `json:"iteration"`
+	MaxIterations   int                 `json:"maxIterations"`
+	Active          bool                `json:"active,omitempty"`
+	Resumable       bool                `json:"resumable,omitempty"`
+	Criteria        []GoalCriterionInfo `json:"criteria,omitempty"`
 }
 
 // LoopModeInfo summarizes a periodic or continuous /loop run attached to an Agent session.
@@ -71,15 +81,22 @@ type MCPServerStatusInfo struct {
 
 // AgentRunModeRequest controls autonomous /goal and /loop execution on an Agent pane.
 type AgentRunModeRequest struct {
-	Target        string   `json:"target,omitempty"`
-	Kind          string   `json:"kind"`   // "goal" | "loop"
-	Action        string   `json:"action"` // "start" | "pause" | "resume" | "trigger" | "stop"
-	Prompt        string   `json:"prompt,omitempty"`
-	LoopKind      string   `json:"loopKind,omitempty"` // "continuous" | "periodic"
-	Interval      string   `json:"interval,omitempty"` // Go duration string e.g. "5m"
-	MaxIterations int      `json:"maxIterations,omitempty"`
-	ExtraIters    int      `json:"extraIters,omitempty"`
-	FocusPaths    []string `json:"focusPaths,omitempty"`
+	Target         string   `json:"target,omitempty"`
+	Kind           string   `json:"kind"`   // "goal" | "loop"
+	Action         string   `json:"action"` // "start" | "pause" | "resume" | "trigger" | "stop"
+	Prompt         string   `json:"prompt,omitempty"`
+	VerifyCmd      string   `json:"verifyCmd,omitempty"`
+	Timeout        string   `json:"timeout,omitempty"`
+	MaxCostUSD     float64  `json:"maxCostUsd,omitempty"`
+	VerifySubagent bool     `json:"verifySubagent,omitempty"`
+	LoopKind       string   `json:"loopKind,omitempty"` // "continuous" | "periodic"
+	Interval       string   `json:"interval,omitempty"` // Go duration string e.g. "5m"
+	MaxIterations  int      `json:"maxIterations,omitempty"`
+	ExtraIters     int      `json:"extraIters,omitempty"`
+	UntilCmd       string   `json:"untilCmd,omitempty"`
+	UntilMatch     string   `json:"untilMatch,omitempty"`
+	FreshContext   bool     `json:"freshContext,omitempty"`
+	FocusPaths     []string `json:"focusPaths,omitempty"`
 }
 
 // RewindOptionsRequest rewinds an Agent session with explicit file-restore selection.

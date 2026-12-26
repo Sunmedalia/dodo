@@ -167,6 +167,25 @@ func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime
 			m.composer.SetValue(raw)
 		}
 		return nil
+	case pickerVerify:
+		return m.setVerifyCmd(item.ID)
+	case pickerThinking:
+		return m.setThinkingDisplayCmd(item.ID, ctx)
+	case pickerModel:
+		switch item.ID {
+		case "__add_model":
+			cmd := m.openAgentConfigOverlay(agentCfgModels)
+			m.openModelForm(nil)
+			return cmd
+		case "__add_provider":
+			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			m.openProviderForm(nil)
+			return cmd
+		}
+		if mc, ok := item.Data.(modelChoiceData); ok && mc.modelID != "" {
+			return m.selectModelAndPersistCmd(mc.providerID, mc.modelID)
+		}
+		return nil
 	}
 	return nil
 }

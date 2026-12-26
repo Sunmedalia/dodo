@@ -12,6 +12,7 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
+	"dodo/internal/textutil"
 )
 
 const fetchModelsRPCTimeout = 30 * time.Second
@@ -43,14 +44,17 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 	mcpMap := make(map[string]appport.EcosystemMCPInfo)
 	for id, m := range cfg.NativeAgent.MCPServers {
 		mcpMap[id] = appport.EcosystemMCPInfo{
-			ID:        id,
-			Source:    "global",
-			Transport: m.EffectiveTransport(),
-			Command:   m.Command,
-			Args:      append([]string(nil), m.Args...),
-			URL:       m.URL,
-			Disabled:  m.Disabled,
-			Trusted:   true,
+			ID:         id,
+			Source:     "global",
+			Transport:  m.EffectiveTransport(),
+			Command:    m.Command,
+			Args:       append([]string(nil), m.Args...),
+			URL:        m.URL,
+			Env:        redactProviderHeaders(m.Env),
+			Headers:    redactProviderHeaders(m.Headers),
+			TimeoutSec: m.TimeoutSec,
+			Disabled:   m.Disabled,
+			Trusted:    true,
 		}
 	}
 	if s.m != nil && s.m.Catalog() != nil && root != "" {
@@ -58,14 +62,17 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 		for _, dm := range s.m.Catalog().DiscoverWorkspaceMCP(ctx, root, false) {
 			if _, exists := mcpMap[dm.ID]; !exists {
 				mcpMap[dm.ID] = appport.EcosystemMCPInfo{
-					ID:        dm.ID,
-					Source:    dm.Source,
-					Transport: dm.Config.EffectiveTransport(),
-					Command:   dm.Config.Command,
-					Args:      append([]string(nil), dm.Config.Args...),
-					URL:       dm.Config.URL,
-					Disabled:  dm.Config.Disabled,
-					Trusted:   trusted,
+					ID:         dm.ID,
+					Source:     dm.Source,
+					Transport:  dm.Config.EffectiveTransport(),
+					Command:    dm.Config.Command,
+					Args:       append([]string(nil), dm.Config.Args...),
+					URL:        dm.Config.URL,
+					Env:        redactProviderHeaders(dm.Config.Env),
+					Headers:    redactProviderHeaders(dm.Config.Headers),
+					TimeoutSec: dm.Config.TimeoutSec,
+					Disabled:   dm.Config.Disabled,
+					Trusted:    trusted,
 				}
 			}
 		}
@@ -127,41 +134,52 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 	}
 
 	return appport.EcosystemSnapshot{
-		Hooks:                hooks,
-		ExternalHarnesses:    extHarnesses,
-		MCPServers:           mcps,
-		Skills:               skillList,
-		SkillsDisableCompat:  cfg.NativeAgent.Skills.DisableCompatDirs,
-		SkillsExtraDirs:      append([]string(nil), cfg.NativeAgent.Skills.ExtraDirs...),
-		SandboxCommands:      cfg.NativeAgent.SandboxCommands,
-		SensitiveFilePolicy:  cfg.NativeAgent.EffectiveSensitiveFilePolicy(),
-		RequireCmdPermission: cfg.NativeAgent.EffectiveRequireCommandPermission(),
-		SecretBackend:        secretBackend,
-		WebSearchEnabled:     cfg.NativeAgent.Web.IsEnabled(),
-		WebSearchProvider:    cfg.NativeAgent.Web.SearchProvider,
-		WebRequirePermission: cfg.NativeAgent.Web.RequirePermission,
-		WebTimeoutSec:        cfg.NativeAgent.Web.TimeoutSeconds,
-		WebMaxResults:        cfg.NativeAgent.Web.MaxResults,
-		AutoCompact:          cfg.NativeAgent.AutoCompact == nil || *cfg.NativeAgent.AutoCompact,
-		BackgroundCompaction: cfg.NativeAgent.BackgroundCompaction,
-		AutoVerify:           cfg.NativeAgent.AutoVerify,
-		EnableRepoMap:        cfg.NativeAgent.EnableRepoMap == nil || *cfg.NativeAgent.EnableRepoMap,
-		ThinkingDisplay:      cfg.NativeAgent.UI.EffectiveThinkingDisplay(),
-		ShowToolArgs:         cfg.NativeAgent.UI.EffectiveShowToolArgs(),
-		ShowTokenSpeed:       cfg.NativeAgent.UI.EffectiveShowTokenSpeed(),
-		ExtraPaths:           append([]string(nil), cfg.ExtraPaths...),
-		Tools:                tools,
-		TrustedFolders:       append([]string(nil), cfg.TrustedFolders...),
-		Keybindings:          kb,
-		SecretsPath:          secretsPath,
-		SecretsModeOK:        secretsOK,
-		SecretsWarning:       secretsWarn,
-		ThemeAccentOverride:  cfg.Theme.Accent,
-		ThemeBackground:      cfg.Theme.Background,
-		ThemeForeground:      cfg.Theme.Foreground,
-		ThemeSyntax:          cfg.Theme.Syntax,
-		ThemeDark:            cfg.Theme.EffectiveDark(),
-		ThemeLight:           cfg.Theme.EffectiveLight(),
+		Hooks:                   hooks,
+		ExternalHarnesses:       extHarnesses,
+		MCPServers:              mcps,
+		Skills:                  skillList,
+		SkillsDisableCompat:     cfg.NativeAgent.Skills.DisableCompatDirs,
+		SkillsExtraDirs:         append([]string(nil), cfg.NativeAgent.Skills.ExtraDirs...),
+		SandboxCommands:         cfg.NativeAgent.SandboxCommands,
+		SensitiveFilePolicy:     cfg.NativeAgent.EffectiveSensitiveFilePolicy(),
+		RequireCmdPermission:    cfg.NativeAgent.EffectiveRequireCommandPermission(),
+		SecretBackend:           secretBackend,
+		WebSearchEnabled:        cfg.NativeAgent.Web.IsEnabled(),
+		WebSearchProvider:       cfg.NativeAgent.Web.SearchProvider,
+		WebRequirePermission:    cfg.NativeAgent.Web.RequirePermission,
+		WebTimeoutSec:           cfg.NativeAgent.Web.TimeoutSeconds,
+		WebMaxResults:           cfg.NativeAgent.Web.MaxResults,
+		AutoCompact:             cfg.NativeAgent.AutoCompact == nil || *cfg.NativeAgent.AutoCompact,
+		BackgroundCompaction:    cfg.NativeAgent.BackgroundCompaction,
+		AutoVerify:              cfg.NativeAgent.AutoVerify,
+		EnableRepoMap:           cfg.NativeAgent.EnableRepoMap == nil || *cfg.NativeAgent.EnableRepoMap,
+		ThinkingDisplay:         cfg.NativeAgent.UI.EffectiveThinkingDisplay(),
+		ShowToolArgs:            cfg.NativeAgent.UI.EffectiveShowToolArgs(),
+		ShowTimestamps:          cfg.NativeAgent.UI.EffectiveShowTimestamps(),
+		ShowTokenSpeed:          cfg.NativeAgent.UI.EffectiveShowTokenSpeed(),
+		NativeAgentEnabled:      cfg.NativeAgent.IsEnabled(),
+		CompactionThreshold:     cfg.NativeAgent.CompactionThreshold,
+		ContextWindowOverride:   cfg.NativeAgent.ContextWindow,
+		MaxOutputTokensOverride: cfg.NativeAgent.MaxOutputTokens,
+		MaxStepsPerTurn:         cfg.NativeAgent.MaxStepsPerTurn,
+		MaxCostUSDPerTurn:       cfg.NativeAgent.MaxCostUSDPerTurn,
+		GoalMaxIterations:       cfg.NativeAgent.GoalMaxIterations,
+		LoopDefaultMaxIters:     cfg.NativeAgent.LoopDefaultMaxIterations,
+		PermissionTimeoutSec:    cfg.NativeAgent.PermissionTimeoutSec,
+		SubagentModel:           strings.TrimSpace(cfg.NativeAgent.SubagentModel),
+		ExtraPaths:              append([]string(nil), cfg.ExtraPaths...),
+		Tools:                   tools,
+		TrustedFolders:          append([]string(nil), cfg.TrustedFolders...),
+		Keybindings:             kb,
+		SecretsPath:             secretsPath,
+		SecretsModeOK:           secretsOK,
+		SecretsWarning:          secretsWarn,
+		ThemeAccentOverride:     cfg.Theme.Accent,
+		ThemeBackground:         cfg.Theme.Background,
+		ThemeForeground:         cfg.Theme.Foreground,
+		ThemeSyntax:             cfg.Theme.Syntax,
+		ThemeDark:               cfg.Theme.EffectiveDark(),
+		ThemeLight:              cfg.Theme.EffectiveLight(),
 	}, nil
 }
 
@@ -206,29 +224,7 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 		existing.AllowInsecureHTTP = req.AllowInsecureHTTP
 		existing.TimeoutSec = req.TimeoutSec
 		if req.HeadersSet || req.Headers != nil {
-			prevHeaders := existing.Headers
-			hdrs := make(map[string]string, len(req.Headers))
-			for hk, hv := range req.Headers {
-				key := strings.TrimSpace(hk)
-				val := strings.TrimSpace(hv)
-				if key == "" {
-					continue
-				}
-				if val == redactedHeaderValue {
-					if orig, ok := prevHeaders[key]; ok {
-						val = orig
-					} else {
-						for pk, pv := range prevHeaders {
-							if strings.EqualFold(pk, key) {
-								val = pv
-								break
-							}
-						}
-					}
-				}
-				hdrs[key] = val
-			}
-			existing.Headers = hdrs
+			existing.Headers = mergeRedactedMapUpdate(existing.Headers, req.Headers)
 		}
 	}
 	if req.ContextWindow > 0 {
@@ -236,6 +232,9 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 	}
 	if req.MaxOutputTokens > 0 {
 		existing.MaxOutputTokens = req.MaxOutputTokens
+	}
+	if len(req.Models) > 0 {
+		existing.Models = mergeProviderRemoteModels(existing.Models, req.Models)
 	}
 	if len(req.ModelIDs) > 0 {
 		existingSet := make(map[string]bool, len(existing.Models))
@@ -451,13 +450,20 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 	case "add_hook":
 		ev := strings.TrimSpace(req.Key)
 		cmdStr := strings.TrimSpace(req.Value)
+		args := append([]string(nil), req.Args...)
+		if len(args) == 0 && cmdStr != "" {
+			if bin, splitArgs := textutil.SplitShellCommand(cmdStr); bin != "" {
+				cmdStr = bin
+				args = splitArgs
+			}
+		}
 		if !isValidHookEvent(ev) {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "invalid hook event (expected PreToolUse, PostToolUse, PostEdit, or Stop)")
 		}
 		if cmdStr == "" {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook command is required")
 		}
-		h := config.AgentHookConfig{Event: ev, MatchTool: strings.TrimSpace(req.Secondary), Command: cmdStr, Args: append([]string(nil), req.Args...)}
+		h := config.AgentHookConfig{Event: ev, MatchTool: strings.TrimSpace(req.Secondary), Command: cmdStr, Args: args}
 		if cfg.FilePath != "" {
 			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
 				na.Hooks = append(append([]config.AgentHookConfig(nil), na.Hooks...), h)

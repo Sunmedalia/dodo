@@ -22,6 +22,8 @@ func CollectReviewPages(ctx context.Context, workspaceID int, fetch func(MuxRevi
 		}
 		if req.FileOffset == 0 && req.ByteOffset == 0 {
 			out.WorkspaceID, out.StateGen = page.WorkspaceID, page.StateGen
+			out.Reloading = page.Reloading
+			out.Issues = append([]MuxReviewIssue(nil), page.Issues...)
 		} else if out.WorkspaceID != page.WorkspaceID || out.StateGen != page.StateGen {
 			return MuxReviewListResponse{}, &ControlError{Code: CodeControlStale, Message: "review changed while reading pages"}
 		}

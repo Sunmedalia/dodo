@@ -133,6 +133,64 @@ func (m *MultilineComposer) Pastes() []FoldedPaste {
 	return out
 }
 
+// ActivePaste returns the folded paste at or immediately before the cursor, or
+// the last folded paste in the buffer if none is adjacent to the cursor.
+func (m *MultilineComposer) ActivePaste() (FoldedPaste, bool) {
+	if m == nil || len(m.pastes) == 0 {
+		return FoldedPaste{}, false
+	}
+	for _, pos := range []int{m.cursor - 1, m.cursor} {
+		if pos >= 0 && pos < len(m.runes) {
+			if p, ok := m.activePasteSentinel(m.runes[pos]); ok {
+				return *p, true
+			}
+		}
+	}
+	pastes := m.Pastes()
+	if len(pastes) == 0 {
+		return FoldedPaste{}, false
+	}
+	return pastes[len(pastes)-1], true
+}
+
+// UpdatePasteText updates the text and line count of an existing folded paste.
+func (m *MultilineComposer) UpdatePasteText(id int, text string) bool {
+	if m == nil {
+		return false
+	}
+	p := m.pasteByID(id)
+	if p == nil {
+		return false
+	}
+	norm := normalizeMultiline(text)
+	if norm == "" {
+		return m.RemovePaste(id)
+	}
+	m.recordUndo()
+	p.Text = norm
+	p.Lines = strings.Count(norm, "\n") + 1
+	return true
+}
+
+// RemovePaste removes the folded paste pill and its sentinel from the buffer.
+func (m *MultilineComposer) RemovePaste(id int) bool {
+	if m == nil {
+		return false
+	}
+	target := pasteSentinelBase + rune(id)
+	idx := slices.Index(m.runes, target)
+	if idx < 0 {
+		return false
+	}
+	m.recordUndo()
+	m.runes = append(m.runes[:idx], m.runes[idx+1:]...)
+	if m.cursor > idx {
+		m.cursor--
+	}
+	m.pruneUnusedPastes()
+	return true
+}
+
 // TogglePaste expands or collapses the folded paste with id.
 func (m *MultilineComposer) TogglePaste(id int) bool {
 	if m == nil {

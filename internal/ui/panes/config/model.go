@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
@@ -92,15 +93,18 @@ type Model struct {
 	searchRunes  []rune
 	searchCursor int
 
-	rows        []settingRow
-	list        *kit.VirtualList
-	editForm    *kit.FormModal
-	editRow     *settingRow
-	eco         appport.EcosystemSnapshot
-	ecoLoaded   bool
-	ecoFormKind ecoFormKind
-	ecoEditIdx  int
-	hookScope   string // "user" | "project"
+	rows         []settingRow
+	list         *kit.VirtualList
+	editForm     *kit.FormModal
+	editRow      *settingRow
+	confirmModal *kit.ConfirmModal
+	confirmReq   *appport.EcosystemMutationRequest
+	confirmLabel string
+	eco          appport.EcosystemSnapshot
+	ecoLoaded    bool
+	ecoFormKind  ecoFormKind
+	ecoEditIdx   int
+	hookScope    string // "user" | "project"
 
 	noticeText       string
 	noticeTone       kit.BadgeTone
@@ -170,7 +174,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	return m.searchEdit || m.editForm != nil
+	return m.searchEdit || m.editForm != nil || m.confirmModal != nil
 }
 
 // FooterHints returns concise key hints for the StatusBar.
@@ -226,8 +230,17 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 	case pane.FocusActionMsg:
 		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
-			if strings.EqualFold(strings.TrimSpace(ev.Action), "search") {
+			switch strings.ToLower(strings.TrimSpace(ev.Action)) {
+			case "search":
 				m.enterSearch()
+			case "section:hooks":
+				m.section = secHooks
+				m.focusSection = false
+				m.searchQuery = ""
+				m.searchEdit = false
+				m.list.Top()
+				m.rebuildRows()
+				m.syncThemePreview(ctx)
 			}
 		}
 	case runtime.KeyMsg:
@@ -268,7 +281,26 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 }
 
 func (m *Model) syncThemePreview(ctx pane.Context) {
-	if !ctx.Focused || m.editForm != nil || m.focusSection {
+	if !ctx.Focused || m.focusSection {
+		if m.themePreviewing {
+			m.themePreviewing = false
+			m.lastPreviewTheme = ""
+			if ctx.RestoreThemePreview != nil {
+				ctx.RestoreThemePreview()
+			}
+		}
+		return
+	}
+	if m.editForm != nil {
+		if m.editRow != nil && (m.editRow.id == "themeDark" || m.editRow.id == "themeLight") && len(m.editForm.Fields) > 0 {
+			name := strings.TrimSpace(m.editForm.Fields[0].Value)
+			if name != "" && !strings.EqualFold(name, "auto") && name != m.lastPreviewTheme && ctx.PreviewTheme != nil {
+				m.themePreviewing = true
+				m.lastPreviewTheme = name
+				ctx.PreviewTheme(name)
+			}
+			return
+		}
 		if m.themePreviewing {
 			m.themePreviewing = false
 			m.lastPreviewTheme = ""
@@ -279,9 +311,12 @@ func (m *Model) syncThemePreview(ctx pane.Context) {
 		return
 	}
 	row, ok := m.selectedRow()
-	if ok && row.kind == rowTheme {
+	if ok && (row.kind == rowTheme || row.id == "themeDark" || row.id == "themeLight") {
 		name := strings.TrimPrefix(row.id, "theme:")
-		if name != "" && name != m.lastPreviewTheme && ctx.PreviewTheme != nil {
+		if row.id == "themeDark" || row.id == "themeLight" {
+			name = strings.TrimSpace(row.value)
+		}
+		if name != "" && !strings.EqualFold(name, "auto") && name != m.lastPreviewTheme && ctx.PreviewTheme != nil {
 			m.themePreviewing = true
 			m.lastPreviewTheme = name
 			ctx.PreviewTheme(name)
@@ -326,7 +361,7 @@ func (m *Model) allRows() []settingRow {
 	}
 
 	// 1. General (Pure Workbench & Terminal settings)
-	shellArgsVal := strings.Join(s.ShellArgs, " ")
+	shellArgsVal := textutil.FormatShellCommand("", s.ShellArgs)
 	rows = append(rows,
 		settingRow{id: "userName", section: secGeneral, label: "User Name", description: "Display name for inbox messages and groups", value: s.UserName, kind: rowText, modified: s.UserName != "" && s.UserName != "human", badge: srcBadge("userName")},
 		settingRow{id: "desktopNotifications", section: secGeneral, label: "Desktop Notifications", description: "Host terminal OSC notifications (auto|always|off)", value: nonEmpty(s.DesktopNotifications, "auto"), options: []string{"auto", "always", "off"}, kind: rowEnum, modified: s.DesktopNotifications != "" && s.DesktopNotifications != "auto", badge: srcBadge("desktopNotifications")},
@@ -337,8 +372,8 @@ func (m *Model) allRows() []settingRow {
 		settingRow{id: "reviewDefaultViewMode", section: secGeneral, label: "Diff Default View", description: "Default diff layout in Review pane (unified|split)", value: nonEmpty(s.ReviewDefaultViewMode, "unified"), options: []string{"unified", "split"}, kind: rowEnum, modified: s.ReviewDefaultViewMode == "split"},
 		settingRow{id: "terminalScrollback", section: secGeneral, label: "Terminal Scrollback", description: "Lines kept per terminal pane (500–100000)", value: strconv.Itoa(s.TerminalScrollback), kind: rowInt, modified: s.TerminalScrollback != 0 && s.TerminalScrollback != 10000, badge: srcBadge("terminalScrollback")},
 		settingRow{id: "shell", section: secGeneral, label: "Default Shell", description: "Shell binary for new terminal panes", value: nonEmpty(s.Shell, "(system default)"), kind: rowText, modified: s.Shell != "", badge: srcBadge("shell")},
-		settingRow{id: "shellArgs", section: secGeneral, label: "Shell Arguments", description: "Space-separated arguments passed to default shell", value: nonEmpty(shellArgsVal, "(none)"), kind: rowText, modified: len(s.ShellArgs) > 0},
-		settingRow{id: "sessionRestore", section: secGeneral, label: "Session Restore", description: "Startup session recovery policy", value: nonEmpty(s.SessionRestore, "prompt"), kind: rowReadOnly},
+		settingRow{id: "shellArgs", section: secGeneral, label: "Shell Arguments", description: "Shell-quoted arguments passed to default shell", value: nonEmpty(shellArgsVal, "(none)"), kind: rowText, modified: len(s.ShellArgs) > 0},
+		settingRow{id: "sessionRestore", section: secGeneral, label: "Session Restore", description: "Startup session recovery policy (prompt|auto|off)", value: nonEmpty(s.SessionRestore, "prompt"), options: []string{"prompt", "auto", "off"}, kind: rowEnum, modified: s.SessionRestore != "" && s.SessionRestore != "prompt"},
 	)
 
 	// 2. Workspace & Trust

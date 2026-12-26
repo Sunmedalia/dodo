@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/composer"
+	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -34,7 +34,7 @@ type FormField struct {
 	Secret      bool
 
 	revealSecret bool
-	input        composer.TextInput
+	input        inputbuf.TextInput
 	multi        *MultilineComposer
 }
 
@@ -50,15 +50,17 @@ type FormResult struct {
 // FormModal renders a centered multi-field form dialog supporting text,
 // multiline text, boolean toggle, and cycle-select fields with validation.
 type FormModal struct {
-	Modal       *Modal
-	Fields      []FormField
-	FocusIdx    int
-	SubmitLabel string
-	CancelLabel string
-	Error       string
-	HoverID     string
-	Data        any
-	WaitRelease bool
+	Modal                   *Modal
+	Fields                  []FormField
+	FocusIdx                int
+	SubmitLabel             string
+	CancelLabel             string
+	Error                   string
+	HoverID                 string
+	Data                    any
+	WaitRelease             bool
+	MultilineNewlineOnEnter bool
+	OnChange                func(fieldID string, fm *FormModal)
 
 	scrollY       int
 	maxScroll     int
@@ -183,6 +185,83 @@ func (fm *FormModal) Bools() map[string]bool {
 		}
 	}
 	return out
+}
+
+// FieldValue returns the current string value of fieldID.
+func (fm *FormModal) FieldValue(fieldID string) string {
+	if fm == nil {
+		return ""
+	}
+	return fm.Values()[fieldID]
+}
+
+// SetFieldValue updates a field's value in place (for FieldText, FieldMultiline, FieldSelect).
+func (fm *FormModal) SetFieldValue(fieldID, value string) {
+	if fm == nil {
+		return
+	}
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		if f.ID != fieldID {
+			continue
+		}
+		f.Value = value
+		switch f.Kind {
+		case FieldText:
+			f.input.SetValue(value)
+		case FieldMultiline:
+			if f.multi != nil {
+				f.multi.SetValue(value)
+			}
+		case FieldSelect:
+			for idx, opt := range f.Options {
+				if opt == value {
+					f.OptionIdx = idx
+					break
+				}
+			}
+		}
+		return
+	}
+}
+
+// SetFieldOptions updates a FieldSelect's option list in place, preserving the current selection when present.
+func (fm *FormModal) SetFieldOptions(fieldID string, options []string, preserveValue bool) {
+	if fm == nil {
+		return
+	}
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		if f.ID != fieldID {
+			continue
+		}
+		prev := ""
+		if preserveValue && f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
+			prev = f.Options[f.OptionIdx]
+		} else if preserveValue {
+			prev = f.Value
+		}
+		f.Options = append([]string(nil), options...)
+		f.OptionIdx = 0
+		if len(f.Options) > 0 {
+			for idx, opt := range f.Options {
+				if opt == prev {
+					f.OptionIdx = idx
+					break
+				}
+			}
+			f.Value = f.Options[f.OptionIdx]
+		} else {
+			f.Value = ""
+		}
+		return
+	}
+}
+
+func (fm *FormModal) notifyChange(fieldID string) {
+	if fm != nil && fm.OnChange != nil && fieldID != "" {
+		fm.OnChange(fieldID, fm)
+	}
 }
 
 type formHitData struct {
@@ -490,6 +569,7 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		switch name {
 		case "space", "left", "right":
 			f.BoolValue = !f.BoolValue
+			fm.notifyChange(f.ID)
 			return FormResult{Handled: true}
 		case "up":
 			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
@@ -505,11 +585,15 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		case "left", "h":
 			if len(f.Options) > 0 {
 				f.OptionIdx = (f.OptionIdx - 1 + len(f.Options)) % len(f.Options)
+				f.Value = f.Options[f.OptionIdx]
+				fm.notifyChange(f.ID)
 			}
 			return FormResult{Handled: true}
 		case "right", "l", "space":
 			if len(f.Options) > 0 {
 				f.OptionIdx = (f.OptionIdx + 1) % len(f.Options)
+				f.Value = f.Options[f.OptionIdx]
+				fm.notifyChange(f.ID)
 			}
 			return FormResult{Handled: true}
 		case "up":
@@ -539,6 +623,7 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		default:
 			if _, changed := f.input.HandleKey(ev, name); changed {
 				fm.Error = ""
+				fm.notifyChange(f.ID)
 			}
 			return FormResult{Handled: true}
 		}
@@ -549,6 +634,12 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		// Intercept bare Enter BEFORE f.multi.HandleKey so MultilineComposer.Submit()
 		// does not Clear() the field buffer before fm.trySubmit() reads FullText().
 		if name == "enter" {
+			if fm.MultilineNewlineOnEnter {
+				if f.multi.Insert("\n") {
+					fm.Error = ""
+				}
+				return FormResult{Handled: true}
+			}
 			return fm.trySubmit()
 		}
 		act := f.multi.HandleKey(ev)
@@ -639,8 +730,11 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 				f := &fm.Fields[fh.index]
 				if f.Kind == FieldToggle {
 					f.BoolValue = !f.BoolValue
+					fm.notifyChange(f.ID)
 				} else if f.Kind == FieldSelect && len(f.Options) > 0 {
 					f.OptionIdx = (f.OptionIdx + 1) % len(f.Options)
+					f.Value = f.Options[f.OptionIdx]
+					fm.notifyChange(f.ID)
 				}
 			}
 			return FormResult{Handled: true}

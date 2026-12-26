@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"dodo/internal/config"
-	"dodo/internal/tui/color"
-	"dodo/internal/tui/tty"
+	"dodo/internal/term/color"
+	"dodo/internal/term/tty"
 	"github.com/gdamore/tcell/v3"
 )
 

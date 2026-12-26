@@ -39,6 +39,7 @@ type KernelPaneInfo struct {
 	Idle                   *bool
 	Exited                 bool
 	ExitCode               int
+	ExitErr                string
 	FeedSeq                uint64
 	ShellState             string
 	LastExitCode           *int
@@ -48,6 +49,7 @@ type KernelPaneInfo struct {
 	PendingPermissions     int
 	ExternalAgent          string
 	ExternalAgentState     string
+	ExternalAgentTool      string
 	ExternalAgentMsg       string
 	ExternalAgentUpdatedMs int64
 	ExternalAgentStale     bool
@@ -57,6 +59,7 @@ type KernelPaneInfo struct {
 	BlockKind              string
 	BlockSummary           string
 	GroupID                string
+	OwnerGroupID           string
 	State                  string
 	ShellIdle              bool
 	ActiveTermTab          int
@@ -473,6 +476,8 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 		TabIndex:       tabIdx,
 		TabTitle:       tabTitle,
 		Kind:           p.Kind,
+		GroupID:        p.GroupID,
+		OwnerGroupID:   p.OwnerGroupID,
 		HasCustomTitle: strings.TrimSpace(p.CustomTitle) != "",
 		Focused:        ws.ID == k.m.activeWSID && ws.WorkspaceTab == p.tab && ws.ActivePaneID == p.ID,
 		Zoomed:         p.tab != nil && p.tab.ZoomedPaneID == p.ID,
@@ -513,6 +518,9 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 			exitCode := t.ExitCode
 			info.Exited = exited
 			info.ExitCode = exitCode
+			if t.ExitErr != nil {
+				info.ExitErr = t.ExitErr.Error()
+			}
 			if sess != nil {
 				info.Width = sess.Width
 				info.Height = sess.Height
@@ -559,6 +567,7 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 		if ext := p.ExternalAgentStatus(); ext != nil {
 			info.ExternalAgent = ext.Agent
 			info.ExternalAgentState = ext.State
+			info.ExternalAgentTool = ext.Tool
 			info.ExternalAgentMsg = ext.Message
 			if !ext.UpdatedAt.IsZero() {
 				info.ExternalAgentUpdatedMs = ext.UpdatedAt.UnixMilli()

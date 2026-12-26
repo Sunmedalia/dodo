@@ -266,6 +266,7 @@ func convertOrchRuns(runs []*orchestration.Run) []appport.RunSummary {
 		rs := appport.RunSummary{
 			ID:           r.ID,
 			Title:        r.Title,
+			Coordinator:  r.Coordinator,
 			Status:       r.Status,
 			Integration:  r.Integration,
 			Conflict:     r.Conflict,
@@ -273,17 +274,24 @@ func convertOrchRuns(runs []*orchestration.Run) []appport.RunSummary {
 		}
 		for _, t := range r.Tasks {
 			ts := appport.TaskSummary{
-				ID:       t.ID,
-				Title:    t.Title,
-				Spec:     t.Spec,
-				Status:   t.Status,
-				Agent:    t.Agent,
-				Worktree: t.Worktree,
-				Reason:   t.Reason,
+				ID:                  t.ID,
+				Title:               t.Title,
+				Spec:                t.Spec,
+				Status:              t.Status,
+				Agent:               t.Agent,
+				Worktree:            t.Worktree,
+				Reason:              t.Reason,
+				SourceGroupID:       t.SourceGroupID,
+				SourceGroupRootCode: t.SourceGroupRootCode,
 			}
 			if cur := t.Current(); cur != nil {
 				ts.WorkerID = cur.Worker
 				ts.PaneUID = cur.Pane
+				ts.StartedAt = cur.Started
+				if cur.Finished != nil {
+					fin := *cur.Finished
+					ts.FinishedAt = &fin
+				}
 				if cur.Result != nil {
 					var ec *int
 					if cur.Result.ExitCode != nil {

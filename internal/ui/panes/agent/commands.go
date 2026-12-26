@@ -247,6 +247,26 @@ func (m *Model) resumeAgentSessionCmd(sessionID string) runtime.Cmd {
 	}
 }
 
+func (m *Model) resumeLatestSessionCmd() runtime.Cmd {
+	port := m.agent
+	target := m.paneUID
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		sessions, err := port.ListAgentSessions(ensureCtx(ctx), target)
+		if err != nil {
+			return agentActionMsg{op: "resume", err: err}
+		}
+		if len(sessions) == 0 {
+			return agentActionMsg{op: "resume", err: fmt.Errorf("no saved sessions to resume")}
+		}
+		id := sessions[0].ID
+		res, err := port.ResumeAgentSession(ensureCtx(ctx), target, id)
+		return agentActionMsg{op: "resume", res: res, err: err, fallback: "Resumed " + id}
+	}
+}
+
 func (m *Model) resolvePermissionCmd(perm appport.PermissionItem, decision string) runtime.Cmd {
 	port := m.approvals
 	dec := appport.ApprovalDecision{
@@ -507,8 +527,7 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 
 	case "/model":
 		if arg == "" {
-			ax, ay := m.anchorForDropdown(dropdownModel)
-			return m.openModelDropdown(ax, ay, false)
+			return m.openModelPickerCmd()
 		}
 		prov, mod := parseModelSpec(arg)
 		return m.setModelCmd(prov, mod)
@@ -520,7 +539,11 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		m.openRewindPicker()
 		return m.listRewindPointsCmd()
 
-	case "/resume":
+	case "/resume", "/sessions":
+		if strings.EqualFold(strings.TrimSpace(arg), "latest") {
+			m.openResumePicker()
+			return m.resumeLatestSessionCmd()
+		}
 		if arg != "" {
 			return m.resumeAgentSessionCmd(arg)
 		}

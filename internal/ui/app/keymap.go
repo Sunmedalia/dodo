@@ -38,6 +38,7 @@ func KeybindingTable() []ShortcutEntry {
 		{Group: "Navigation", Key: "^B H/J/K/L", Label: "Resize split Left/Down/Up/Right"},
 		{Group: "Navigation", Key: "^B o / ; / N", Label: "Next / Last / Jump to pane"},
 		{Group: "Navigation", Key: "^B a / t / f / g", Label: "Focus or split Agent/Term/Files/Diff"},
+		{Group: "Navigation", Key: "^B : -> git.*", Label: "Git PRs / Issues / History / Branches / Commit"},
 		{Group: "Navigation", Key: "^B i / M / C", Label: "Inbox / Group Chat / Settings"},
 		{Group: "Navigation", Key: "^B A / P", Label: "Agent switcher / Jump to approval"},
 		{Group: "Navigation", Key: "^B T / < / >", Label: "New / Prev / Next terminal sub-tab"},
@@ -96,6 +97,11 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		m.prefixArmed = false
 		m.keys.reset()
 		return m.handleOverlayKey(msg.EventKey)
+	}
+
+	// Ctrl+R reconnects immediately whenever the daemon connection is degraded.
+	if !m.prefixArmed && !m.termLocked && kit.NormalizeKey(msg.EventKey) == "ctrl+r" && m.shouldShowReconnectBanner() {
+		return m.reconnectNow()
 	}
 
 	// Terminal lock mode: pass every key straight to the focused pane except
@@ -184,6 +190,20 @@ func (m *WorkbenchModel) handlePaste(msg runtime.PasteMsg) runtime.Cmd {
 	return m.forwardOrSyncInput(msg)
 }
 
+type liveSyncInputPane interface {
+	AcceptsLiveSyncInput() bool
+}
+
+func allowsLiveSyncInput(pm pane.Model) bool {
+	if pm == nil {
+		return false
+	}
+	if lp, ok := pm.(liveSyncInputPane); ok {
+		return lp.AcceptsLiveSyncInput()
+	}
+	return pm.AcceptsRawKeys()
+}
+
 func (m *WorkbenchModel) syncInputTargetUIDs() []string {
 	tab := m.store.ActiveTab()
 	if tab == nil || !tab.SyncInput || m.store.EffectiveZoomPaneUID() != "" || m.isFloatingPopupFocused() {
@@ -194,7 +214,7 @@ func (m *WorkbenchModel) syncInputTargetUIDs() []string {
 		return nil
 	}
 	pm := m.ensurePane(*fp)
-	if pm == nil || !pm.AcceptsRawKeys() {
+	if !allowsLiveSyncInput(pm) {
 		return nil
 	}
 	visible := m.store.VisiblePanes()
@@ -207,7 +227,7 @@ func (m *WorkbenchModel) syncInputTargetUIDs() []string {
 		if p.UID == "" || p.UID == floatingUID || canonicalKind(p.Kind) != "terminal" {
 			continue
 		}
-		if tpm := m.ensurePane(p); tpm != nil && tpm.AcceptsRawKeys() {
+		if tpm := m.ensurePane(p); allowsLiveSyncInput(tpm) {
 			uids = append(uids, p.UID)
 		}
 	}

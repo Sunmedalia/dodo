@@ -18,15 +18,18 @@ func (s *ClientStore) FocusPane(uid string) bool {
 		if p.WorkspaceID > 0 && p.WorkspaceID != s.FocusedWorkspaceID {
 			s.FocusedWorkspaceID = p.WorkspaceID
 			s.LocalZoomPaneUID = ""
+			s.LocalZoomExplicit = false
 		}
 		if p.TabID > 0 && p.TabID != s.FocusedTabID {
 			s.FocusedTabID = p.TabID
 			s.LocalZoomPaneUID = ""
+			s.LocalZoomExplicit = false
 		}
-		// Focusing a different tiled pane in the same tab unzooms so the newly
-		// focused pane becomes visible and subscribed.
+		// Focusing a different tiled pane in the same tab unzooms locally so the
+		// newly focused pane becomes visible and subscribed.
 		if s.LocalZoomPaneUID != "" && s.LocalZoomPaneUID != uid {
 			s.LocalZoomPaneUID = ""
+			s.LocalZoomExplicit = true
 		}
 		s.FocusedPaneUID = uid
 		return true
@@ -61,6 +64,7 @@ func (s *ClientStore) FocusWorkspace(wsID int) bool {
 	prevPane := s.FocusedPaneUID
 	if s.FocusedWorkspaceID != ws.ID {
 		s.LocalZoomPaneUID = ""
+		s.LocalZoomExplicit = false
 	}
 	s.FocusedWorkspaceID = ws.ID
 	s.FocusedTabID = defaultTabID(ws)
@@ -97,6 +101,7 @@ func (s *ClientStore) FocusWorkspaceTab(wsID, tabID int) bool {
 	prevPane := s.FocusedPaneUID
 	if s.FocusedWorkspaceID != ws.ID || s.FocusedTabID != targetTab.ID {
 		s.LocalZoomPaneUID = ""
+		s.LocalZoomExplicit = false
 	}
 	s.FocusedWorkspaceID = ws.ID
 	s.FocusedTabID = targetTab.ID
@@ -154,6 +159,7 @@ func (s *ClientStore) FocusTab(tabID int) bool {
 	prevPane := s.FocusedPaneUID
 	if s.FocusedWorkspaceID != targetWS.ID || s.FocusedTabID != targetTab.ID {
 		s.LocalZoomPaneUID = ""
+		s.LocalZoomExplicit = false
 	}
 	s.FocusedWorkspaceID = targetWS.ID
 	s.FocusedTabID = targetTab.ID

@@ -347,12 +347,39 @@ func (m *Model) renderListRow(c *render.Canvas, rect layout.Rect, msg appport.In
 	if x < endX {
 		c.DrawTextEllipsis(x, rect.Y, endX-x, route, st)
 	}
-	// Row 2: summary / body preview.
-	preview := strings.TrimSpace(msg.Title)
-	if preview == "" {
-		preview = strings.TrimSpace(strings.Split(msg.Body, "\n")[0])
+	// Row 2: summary / non-duplicate body preview + metadata tags.
+	var metaParts []string
+	titleTrim := strings.TrimSpace(msg.Title)
+	if titleTrim != "" {
+		metaParts = append(metaParts, titleTrim)
 	}
-	if preview != "" && rect.X+3 < rect.X+rect.W-1 {
+	if msg.ReplyToCode != "" {
+		metaParts = append(metaParts, "↪ "+msg.ReplyToCode)
+	}
+	if msg.SupersedesCode != "" {
+		metaParts = append(metaParts, "replaces "+msg.SupersedesCode)
+	}
+	if msg.Event != "" {
+		metaParts = append(metaParts, msg.Event)
+	}
+	if msg.Workspace != "" {
+		metaParts = append(metaParts, msg.Workspace)
+	}
+	if msg.PaneRef != "" {
+		metaParts = append(metaParts, "["+msg.PaneRef+"]")
+	} else if msg.PaneTag != "" {
+		metaParts = append(metaParts, "["+msg.PaneTag+"]")
+	}
+	if msg.FilePath != "" {
+		metaParts = append(metaParts, msg.FilePath)
+	}
+	if bodyTrim := strings.TrimSpace(msg.Body); bodyTrim != "" && bodyTrim != titleTrim {
+		firstLine := strings.TrimSpace(strings.Split(bodyTrim, "\n")[0])
+		if firstLine != "" && firstLine != titleTrim {
+			metaParts = append(metaParts, firstLine)
+		}
+	}
+	if preview := strings.Join(metaParts, " · "); preview != "" && rect.X+3 < rect.X+rect.W-1 {
 		c.DrawTextEllipsis(rect.X+3, rect.Y+1, rect.W-4, preview, tcell.StyleDefault.Foreground(th.TextSecondary).Background(rowBG))
 	}
 }
@@ -501,22 +528,26 @@ func (m *Model) renderDetail(c *render.Canvas, rect layout.Rect, th theme.Theme,
 		return
 	}
 
-	// Scrollable wrapped title + body.
+	// Scrollable wrapped title + body (deduplicating when Body == Title).
 	bodyH := endY - y
 	bodyW := max(1, rect.W-3)
+	titleStr := strings.TrimSpace(cur.Title)
 	bodyText := strings.TrimSpace(cur.Body)
-	if bodyText == "" {
-		bodyText = "(empty message)"
-	}
 	var lines []string
 	titleLines := 0
-	if t := strings.TrimSpace(cur.Title); t != "" {
-		wrappedTitle := render.WrapText(t, bodyW)
+	if titleStr != "" {
+		wrappedTitle := render.WrapText(titleStr, bodyW)
 		lines = append(lines, wrappedTitle...)
 		titleLines = len(wrappedTitle)
-		lines = append(lines, "")
 	}
-	lines = append(lines, render.WrapText(bodyText, bodyW)...)
+	if bodyText != "" && bodyText != titleStr {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, render.WrapText(bodyText, bodyW)...)
+	} else if len(lines) == 0 {
+		lines = append(lines, "(empty message)")
+	}
 	m.detailTotalLines = len(lines)
 	m.detailViewH = bodyH
 	maxOff := max(0, len(lines)-bodyH)

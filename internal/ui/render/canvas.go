@@ -12,6 +12,7 @@ type imeState struct {
 	set    bool
 	hidden bool
 	shape  uint8 // 0=default/block, 1=underline, 2=bar
+	blink  bool
 }
 
 // Canvas provides clipped 2D terminal cell drawing on top of a Surface and
@@ -163,6 +164,22 @@ func (c *Canvas) SetCursorShape(shape uint8) {
 	c.ime.shape = shape
 }
 
+// SetCursorBlink configures whether the visible hardware cursor blinks (DECSCUSR).
+func (c *Canvas) SetCursorBlink(blink bool) {
+	if c == nil || c.ime == nil {
+		return
+	}
+	c.ime.blink = blink
+}
+
+// CursorBlink reports whether the visible hardware cursor should blink.
+func (c *Canvas) CursorBlink() bool {
+	if c == nil || c.ime == nil || !c.ime.set || c.ime.hidden {
+		return false
+	}
+	return c.ime.blink
+}
+
 // IMEAnchor returns the shared visible IME cursor position and whether it is active.
 // Hidden IME anchors return ok=false; callers that need hidden anchor positioning
 // (e.g. ColorTty.EndSyncFrame) should use IMEAnchorFull.
@@ -192,6 +209,7 @@ func (c *Canvas) ClearIMEAnchor() {
 	c.ime.set = false
 	c.ime.hidden = false
 	c.ime.shape = 0
+	c.ime.blink = false
 }
 
 // SetCell draws a single rune at (x, y) if inside the canvas clip bounds.

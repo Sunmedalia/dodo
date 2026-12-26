@@ -51,11 +51,12 @@ type MuxZoomRequest struct {
 type MuxZoomResponse = appport.ZoomPaneResult
 
 type MuxResizeRequest struct {
-	Target string  `json:"target,omitempty"`
-	Dir    string  `json:"dir,omitempty"` // "left" | "right" | "up" | "down"
-	Step   float64 `json:"step,omitempty"`
-	Cols   int     `json:"cols,omitempty"`
-	Rows   int     `json:"rows,omitempty"`
+	Target   string  `json:"target,omitempty"`
+	ClientID string  `json:"clientId,omitempty"`
+	Dir      string  `json:"dir,omitempty"` // "left" | "right" | "up" | "down"
+	Step     float64 `json:"step,omitempty"`
+	Cols     int     `json:"cols,omitempty"`
+	Rows     int     `json:"rows,omitempty"`
 }
 
 type MuxLayoutRequest struct {
@@ -316,6 +317,7 @@ type MuxBatchResponse struct {
 type MuxSubscribeRequest struct {
 	Kind             string   `json:"kind"` // "events" | "follow" | "terminal" | "agent"
 	Target           string   `json:"target,omitempty"`
+	ClientID         string   `json:"clientId,omitempty"`
 	Types            []string `json:"types,omitempty"`
 	Replay           bool     `json:"replay,omitempty"`
 	SinceSeq         uint64   `json:"sinceSeq,omitempty"`

@@ -128,6 +128,13 @@ func (m *Model) syncFocusCmd(ctx pane.Context) runtime.Cmd {
 
 // --- Async Port Command Helpers ---
 
+// AcceptsLiveSyncInput reports whether this terminal pane should broadcast or
+// receive synchronized input across sibling terminal panes (only in live mode
+// while the shell process is still running).
+func (m *Model) AcceptsLiveSyncInput() bool {
+	return m != nil && m.mode == modeLive && !m.exited
+}
+
 func (m *Model) sendKeysCmd(req appport.TerminalSendRequest) runtime.Cmd {
 	if m.termIO == nil {
 		return nil
@@ -277,6 +284,8 @@ func (m *Model) restartTerminalTabCmd() runtime.Cmd {
 	}
 	m.exited = false
 	m.exitCode = 0
+	m.exitErr = ""
+	m.hasNotify = false
 	m.forwardedMouseHeld = false
 	m.exitOverlayToLive()
 	m.buf.clearScrollback()

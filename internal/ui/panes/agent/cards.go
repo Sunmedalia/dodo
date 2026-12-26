@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/tui/md"
+	"dodo/internal/term/md"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
@@ -90,7 +90,7 @@ func (m *Model) buildUserCard(idx int, key string, item appport.TranscriptItem, 
 	contentW := max(1, width-3)
 	hdrRuns := []styledSpan{{text: "You", style: labelSt}}
 	hdrPlain := "You"
-	if !item.CreatedAt.IsZero() {
+	if (!m.ecoLoaded || m.showTimestamps) && !item.CreatedAt.IsZero() {
 		ts := "  " + item.CreatedAt.Format("15:04")
 		hdrRuns = append(hdrRuns, styledSpan{text: ts, style: timeSt})
 		hdrPlain += ts
@@ -147,7 +147,7 @@ func (m *Model) buildAssistantCard(idx int, key string, item appport.TranscriptI
 		{text: label, style: lblSt},
 	}
 	hdrPlain := "● " + label
-	if !item.CreatedAt.IsZero() {
+	if (!m.ecoLoaded || m.showTimestamps) && !item.CreatedAt.IsZero() {
 		ts := "  " + item.CreatedAt.Format("15:04")
 		hdrRuns = append(hdrRuns, styledSpan{text: ts, style: mutedSt})
 		hdrPlain += ts
@@ -222,9 +222,18 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 	if m.depth.thinkingDisplay == "hidden" && !m.expandedItems[key] {
 		return cardLayout{valid: true, width: width, themeName: th.Name, totalHeight: 0}
 	}
+	thinkMode := strings.ToLower(strings.TrimSpace(m.depth.thinkingDisplay))
+	if thinkMode == "" {
+		thinkMode = "stream_collapse"
+	}
 	expanded, hasManual := m.expandedItems[key]
-	if !hasManual && m.depth.thinkingDisplay == "expanded" {
-		expanded = true
+	if !hasManual {
+		switch {
+		case thinkMode == "expanded":
+			expanded = true
+		case thinkMode == "stream_collapse" && !item.Finished && m.turnActive:
+			expanded = true
+		}
 	}
 	railSt := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
 	hdrSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0).Bold(true)
@@ -275,7 +284,21 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 
 	if expanded && strings.TrimSpace(item.Text) != "" {
 		contentW := max(1, width-3)
-		for _, ln := range render.WrapText(item.Text, contentW) {
+		wrapped := render.WrapText(item.Text, contentW)
+		if !hasManual && !item.Finished && m.turnActive && thinkMode == "stream_collapse" && len(wrapped) > thinkingStreamPreviewLines {
+			hiddenCount := len(wrapped) - thinkingStreamPreviewLines
+			rows = append(rows, transcriptRow{
+				itemIdx:   idx,
+				itemID:    key,
+				prefix:    "┆ ",
+				prefixW:   2,
+				prefixSt:  railSt,
+				runs:      []styledSpan{{text: fmt.Sprintf("… +%d earlier lines", hiddenCount), style: th.MutedStyle()}},
+				plainText: fmt.Sprintf("… +%d earlier lines", hiddenCount),
+			})
+			wrapped = wrapped[hiddenCount:]
+		}
+		for _, ln := range wrapped {
 			rows = append(rows, transcriptRow{
 				itemIdx:   idx,
 				itemID:    key,
@@ -300,17 +323,26 @@ func (m *Model) buildThinkingCard(idx int, key string, item appport.TranscriptIt
 
 func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, width int, th theme.Theme) cardLayout {
 	if gStart, gEnd, grouped := m.exploratoryGroupRunAt(idx); grouped {
-		gKey := itemKey(gStart, m.items[gStart])
+		gKey := explorationGroupKey(gStart, m.items[gStart])
 		if !m.expandedItems[gKey] {
 			if idx > gStart {
 				return cardLayout{valid: true, width: width, themeName: th.Name, totalHeight: 0}
 			}
 			count := gEnd - gStart + 1
 			var totalMs int64
+			anyRunning := false
 			for i := gStart; i <= gEnd; i++ {
 				totalMs += m.items[i].DurationMs
+				if isToolRunning(m.items[i]) {
+					anyRunning = true
+				}
 			}
 			lbl := fmt.Sprintf("▸ Explored %d files/searches", count)
+			railCol := th.Success
+			if anyRunning {
+				lbl = fmt.Sprintf("%s Exploring %d files/searches…", m.spinnerGlyph(), count)
+				railCol = th.Info
+			}
 			if dur := formatDurationMs(totalMs); dur != "" {
 				lbl += " · " + dur
 			}
@@ -319,7 +351,7 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 				itemID:     gKey,
 				prefix:     "▎ ",
 				prefixW:    2,
-				prefixSt:   tcell.StyleDefault.Foreground(th.Success).Background(th.Surface0),
+				prefixSt:   tcell.StyleDefault.Foreground(railCol).Background(th.Surface0),
 				runs:       []styledSpan{{text: lbl, style: th.MutedStyle()}},
 				plainText:  lbl,
 				toggleCard: true,
@@ -328,9 +360,10 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 		}
 	}
 
-	expanded := m.expandedItems[key]
 	running := isToolRunning(item)
+	stopped := isToolStopped(item)
 	failed := isToolFailed(item)
+	expanded := m.expandedItems[key]
 
 	bg := th.Surface0
 	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
@@ -340,6 +373,9 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 	if running {
 		statusCol = th.Info
 		statusGlyph = m.spinnerGlyph()
+	} else if stopped {
+		statusCol = th.TextMuted
+		statusGlyph = "○"
 	} else if failed {
 		statusCol = th.Error
 		statusGlyph = "✗"
@@ -367,12 +403,19 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 		summary = firstLinePreview(item.Text, max(16, width-len(toolName)-14))
 	}
 
+	baseSum, addedStat, removedStat := splitToolDiffStats(summary)
+	if baseSum != "" && strings.Contains(baseSum, "/") && !strings.ContainsRune(baseSum, ' ') {
+		avail := max(12, width-render.MeasureWidth(toolName)-18)
+		baseSum = fitMiddlePath(baseSum, avail)
+	}
+
 	detail := item.Detail
 	if detail == "" {
 		detail = item.Text
 	}
-	hasDetail := strings.TrimSpace(detail) != ""
-	isDiff := hasDetail && isUnifiedDiff(detail)
+	showArgs := m.showToolArgs && strings.TrimSpace(item.Args) != ""
+	hasDetail := strings.TrimSpace(detail) != "" || showArgs
+	isDiff := strings.TrimSpace(detail) != "" && isUnifiedDiff(detail)
 
 	chevron := ""
 	if hasDetail {
@@ -388,10 +431,11 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 		{text: toolName, style: nameSt},
 	}
 	hdrPlain := statusGlyph + " " + toolName
-	if summary != "" {
-		hdrRuns = append(hdrRuns, styledSpan{text: "  " + summary, style: sumSt})
-		hdrPlain += "  " + summary
+	if baseSum != "" {
+		hdrRuns = append(hdrRuns, styledSpan{text: "  " + baseSum, style: sumSt})
+		hdrPlain += "  " + baseSum
 	}
+	hdrRuns, hdrPlain = appendDiffStatSpans(hdrRuns, hdrPlain, addedStat, removedStat, th, bg)
 	if dur := m.itemElapsedLabel(item); dur != "" {
 		hdrRuns = append(hdrRuns, styledSpan{text: "  " + dur, style: tagSt})
 		hdrPlain += "  " + dur
@@ -428,53 +472,67 @@ func (m *Model) buildToolCard(idx int, key string, item appport.TranscriptItem, 
 	}
 
 	if expanded && hasDetail {
-		if isDiff {
-			dv := m.getOrBuildToolDiff(key, openPath, detail)
-			diffRows := dv.RowCount()
-			shown := min(diffRows, maxInlineDiffRows)
-			cl.diffView = dv
-			cl.diffStartRow = len(rows)
-			cl.diffHeight = shown
-			if diffRows > shown {
-				more := fmt.Sprintf("… +%d more diff lines", diffRows-shown)
-				cl.tailRows = append(cl.tailRows, transcriptRow{
-					itemIdx:   idx,
-					itemID:    key,
-					prefix:    "│ ",
-					prefixW:   2,
-					prefixSt:  tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0),
-					runs:      []styledSpan{{text: more, style: th.MutedStyle()}},
-					plainText: more,
-				})
-			}
-		} else {
-			detailW := max(1, width-3)
-			detailRail := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
-			detailSt := th.SecondaryStyle()
-			wrapped := render.WrapText(detail, detailW)
-			limit := min(len(wrapped), maxInlineDetailRows)
-			for _, ln := range wrapped[:limit] {
-				cl.rows = append(cl.rows, transcriptRow{
-					itemIdx:   idx,
-					itemID:    key,
-					prefix:    "│ ",
-					prefixW:   2,
-					prefixSt:  detailRail,
-					runs:      []styledSpan{{text: ln, style: detailSt}},
-					plainText: ln,
-				})
-			}
-			if len(wrapped) > limit {
-				more := fmt.Sprintf("… +%d more lines", len(wrapped)-limit)
-				cl.rows = append(cl.rows, transcriptRow{
-					itemIdx:   idx,
-					itemID:    key,
-					prefix:    "│ ",
-					prefixW:   2,
-					prefixSt:  detailRail,
-					runs:      []styledSpan{{text: more, style: th.MutedStyle()}},
-					plainText: more,
-				})
+		detailRail := tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0)
+		if showArgs {
+			argLine := "args: " + compactToolArgs(item.Args, max(24, width-12))
+			cl.rows = append(cl.rows, transcriptRow{
+				itemIdx:   idx,
+				itemID:    key,
+				prefix:    "│ ",
+				prefixW:   2,
+				prefixSt:  detailRail,
+				runs:      []styledSpan{{text: argLine, style: th.MutedStyle()}},
+				plainText: argLine,
+			})
+		}
+		if strings.TrimSpace(detail) != "" {
+			if isDiff {
+				dv := m.getOrBuildToolDiff(key, openPath, detail)
+				diffRows := dv.RowCount()
+				shown := min(diffRows, maxInlineDiffRows)
+				cl.diffView = dv
+				cl.diffStartRow = len(cl.rows)
+				cl.diffHeight = shown
+				if diffRows > shown {
+					more := fmt.Sprintf("… +%d more diff lines", diffRows-shown)
+					cl.tailRows = append(cl.tailRows, transcriptRow{
+						itemIdx:   idx,
+						itemID:    key,
+						prefix:    "│ ",
+						prefixW:   2,
+						prefixSt:  tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0),
+						runs:      []styledSpan{{text: more, style: th.MutedStyle()}},
+						plainText: more,
+					})
+				}
+			} else {
+				detailW := max(1, width-3)
+				detailSt := th.SecondaryStyle()
+				wrapped := render.WrapText(detail, detailW)
+				limit := min(len(wrapped), maxInlineDetailRows)
+				for _, ln := range wrapped[:limit] {
+					cl.rows = append(cl.rows, transcriptRow{
+						itemIdx:   idx,
+						itemID:    key,
+						prefix:    "│ ",
+						prefixW:   2,
+						prefixSt:  detailRail,
+						runs:      []styledSpan{{text: ln, style: detailSt}},
+						plainText: ln,
+					})
+				}
+				if len(wrapped) > limit {
+					more := fmt.Sprintf("… +%d more lines", len(wrapped)-limit)
+					cl.rows = append(cl.rows, transcriptRow{
+						itemIdx:   idx,
+						itemID:    key,
+						prefix:    "│ ",
+						prefixW:   2,
+						prefixSt:  detailRail,
+						runs:      []styledSpan{{text: more, style: th.MutedStyle()}},
+						plainText: more,
+					})
+				}
 			}
 		}
 	}

@@ -1,7 +1,7 @@
 package theme
 
 import (
-	"dodo/internal/tui/color"
+	"dodo/internal/term/color"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -28,7 +28,24 @@ const (
 	TermAttrDoubleUnderline
 	TermAttrDottedUnderline
 	TermAttrDashedUnderline
+	TermAttrConceal
 )
+
+// ColorLuminanceDiff returns the approximate perceived luminance delta (0..255)
+// between two RGB tcell colors (or 255 if either is non-RGB).
+func ColorLuminanceDiff(a, b tcell.Color) int {
+	if !a.IsRGB() || !b.IsRGB() {
+		return 255
+	}
+	ar, ag, ab := a.RGB()
+	br, bg, bb := b.RGB()
+	la := (299*int(ar) + 587*int(ag) + 114*int(ab)) / 1000
+	lb := (299*int(br) + 587*int(bg) + 114*int(bb)) / 1000
+	if la > lb {
+		return la - lb
+	}
+	return lb - la
+}
 
 // DecodeTermColor converts a compact uint32 terminal color tag into a tcell.Color.
 // Tag 0 returns fallback; 0x01000000|idx decodes 256-color palette index;

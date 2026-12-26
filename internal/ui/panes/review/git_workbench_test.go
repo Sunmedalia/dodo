@@ -228,21 +228,33 @@ func TestGitWorkbenchTabsStageCommitDiscardAndHistory(t *testing.T) {
 	}
 	gport.mu.Unlock()
 
-	// Switch to History tab ('3') -> displays commits and branches.
+	// Switch to History tab ('3') -> displays commits & auto-loaded commit detail; switch via '}' to Branches.
 	th.SendKey(tcell.KeyRune, '3', tcell.ModNone)
 	th.DrainCmds(ctx)
 	th.Draw()
 	histView := th.ViewText()
-	for _, want := range []string{"abc1234", "align wave B", "feat/parity", "main"} {
+	for _, want := range []string{"abc1234", "align wave B", "Author:"} {
 		if !strings.Contains(histView, want) {
-			t.Fatalf("expected History view to contain %q:\n%s", want, histView)
+			t.Fatalf("expected History Commits view to contain %q:\n%s", want, histView)
 		}
 	}
 
-	// Tab to Branches column, select 'main' ('j'), press Enter to switch branch.
-	th.SendKey(tcell.KeyTab, 0, tcell.ModNone)
+	// Switch to Branches sub-tab ('}'), select 'main' ('j'), press Enter -> confirm 'y' to switch branch.
+	th.SendKey(tcell.KeyRune, '}', tcell.ModNone)
+	th.Draw()
+	branchesView := th.ViewText()
+	for _, want := range []string{"feat/parity", "main"} {
+		if !strings.Contains(branchesView, want) {
+			t.Fatalf("expected History Branches view to contain %q:\n%s", want, branchesView)
+		}
+	}
 	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "Switch Branch?") {
+		t.Fatalf("expected switch branch confirmation modal:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 	gport.mu.Lock()
 	if len(gport.branchReqs) != 1 || gport.branchReqs[0].Op != "switch" || gport.branchReqs[0].Name != "main" {

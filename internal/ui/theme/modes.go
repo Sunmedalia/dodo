@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"dodo/internal/config"
-	"dodo/internal/tui/color"
+	"dodo/internal/term/color"
 	"github.com/gdamore/tcell/v3"
 )
 

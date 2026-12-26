@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"time"
 
 	"dodo/internal/ui/kit"
@@ -134,6 +135,9 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			return cmd
 		}
 	}
+	if cmd, handled := m.handleWelcomeKey(name, ctx); handled {
+		return cmd
+	}
 
 	switch name {
 	case "tab", "shift+tab":
@@ -175,6 +179,14 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			m.closeComposerPopups()
 			m.setNotice("Draft cleared", kit.ToneNeutral, ctx)
 		}
+		return nil
+
+	case "alt+e":
+		if p, ok := m.composer.ActivePaste(); ok {
+			m.openPasteEditorForm(p)
+			return nil
+		}
+		m.setNotice("No folded paste to edit", kit.ToneNeutral, ctx)
 		return nil
 
 	case "escape":
@@ -228,8 +240,37 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 		m.composerFocused = true
 		m.composer.Focused = true
 		return nil
-	case "ctrl+o", "t":
+	case "ctrl+o":
 		m.cycleThinkingDisplay(ctx)
+		return nil
+	case "t":
+		m.toggleAllThinkingBlocks(ctx)
+		return nil
+	case "[":
+		if len(m.items) > 0 {
+			if m.selectedItem < 0 {
+				m.selectNearestCollapsible()
+			} else {
+				m.selectedItem = m.stepVisibleItem(m.selectedItem, -1)
+			}
+			m.ensureItemVisible(m.selectedItem)
+		}
+		return nil
+	case "]":
+		if len(m.items) > 0 {
+			if m.selectedItem < 0 {
+				m.selectedItem = m.stepVisibleItem(-1, 1)
+			} else {
+				m.selectedItem = m.stepVisibleItem(m.selectedItem, 1)
+			}
+			m.ensureItemVisible(m.selectedItem)
+		}
+		return nil
+	case "ctrl+u":
+		m.pageScroll(-1)
+		return nil
+	case "ctrl+d":
+		m.pageScroll(1)
 		return nil
 	case "/":
 		m.openSearch()
@@ -280,6 +321,13 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 	case "enter", "space":
 		if m.selectedItem >= 0 && m.selectedItem < len(m.items) {
 			it := m.items[m.selectedItem]
+			if gs, _, grouped := m.exploratoryGroupRunAt(m.selectedItem); grouped && m.selectedItem == gs {
+				gKey := explorationGroupKey(gs, it)
+				if !m.expandedItems[gKey] {
+					m.toggleItemExpanded(gKey)
+					return nil
+				}
+			}
 			if it.Kind == "thinking" || it.Kind == "tool" {
 				m.toggleItemExpanded(itemKey(m.selectedItem, it))
 				return nil
@@ -317,12 +365,48 @@ func (m *Model) isItemVisible(idx int) bool {
 		return false
 	}
 	if gs, _, grouped := m.exploratoryGroupRunAt(idx); grouped && idx > gs {
-		gKey := itemKey(gs, m.items[gs])
+		gKey := explorationGroupKey(gs, m.items[gs])
 		if !m.expandedItems[gKey] {
 			return false
 		}
 	}
 	return true
+}
+
+func (m *Model) toggleAllThinkingBlocks(ctx pane.Context) {
+	var indices []int
+	anyCollapsed := false
+	for i, it := range m.items {
+		if it.Kind != "thinking" {
+			continue
+		}
+		indices = append(indices, i)
+		key := itemKey(i, it)
+		exp, hasManual := m.expandedItems[key]
+		if !hasManual {
+			exp = m.depth.thinkingDisplay == "expanded"
+		}
+		if !exp {
+			anyCollapsed = true
+		}
+	}
+	if len(indices) == 0 {
+		m.setNotice("No thinking blocks in this conversation", kit.ToneNeutral, ctx)
+		return
+	}
+	if m.depth.thinkingDisplay == "hidden" {
+		m.depth.thinkingDisplay = "collapsed"
+		anyCollapsed = true
+	}
+	for _, i := range indices {
+		m.expandedItems[itemKey(i, m.items[i])] = anyCollapsed
+		m.invalidateCard(i)
+	}
+	if anyCollapsed {
+		m.setNotice(fmt.Sprintf("Expanded %d thinking block(s)", len(indices)), kit.ToneInfo, ctx)
+	} else {
+		m.setNotice(fmt.Sprintf("Collapsed %d thinking block(s)", len(indices)), kit.ToneInfo, ctx)
+	}
 }
 
 func (m *Model) stepVisibleItem(from, dir int) int {

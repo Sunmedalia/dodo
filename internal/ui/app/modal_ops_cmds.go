@@ -14,6 +14,69 @@ import (
 	"dodo/internal/ui/store"
 )
 
+type opsRunsLoadedMsg struct {
+	runs []appport.RunSummary
+	err  error
+}
+
+type opsTaskActionMsg struct {
+	op       string
+	summary  string
+	treeHash string
+	output   string
+	showDiff bool
+	err      error
+}
+
+type opsRestoreLoadedMsg struct {
+	status  appport.RestoreStatus
+	notice  string
+	refresh bool
+	err     error
+}
+
+type startupRestoreCheckedMsg struct {
+	status appport.RestoreStatus
+	err    error
+}
+
+type resumeEventSubMsg struct{}
+
+type opsDiagLoadedMsg struct {
+	diag appport.DiagnosticsSummary
+	err  error
+}
+
+type opsScriptsLoadedMsg struct {
+	scripts appport.ScriptsListResult
+	ports   appport.PortsListResult
+	err     error
+}
+
+type opsScriptRunMsg struct {
+	res appport.RunScriptResult
+	err error
+}
+
+type opsInboxUnreadMsg struct {
+	unread int
+	err    error
+}
+
+type opsInboxSentMsg struct {
+	err error
+}
+
+type opsGroupsLoadedMsg struct {
+	groups []appport.GroupSummary
+	err    error
+}
+
+type opsGroupCreatedMsg struct {
+	grp appport.GroupSummary
+	err error
+}
+
 func (m *WorkbenchModel) loadOpsTasksCmd() runtime.Cmd {
 	port := m.opts.Client.Tasks
 	if port == nil {
@@ -105,6 +168,31 @@ func (m *WorkbenchModel) loadOpsRestoreCmd() runtime.Cmd {
 	return func(ctx context.Context) runtime.Msg {
 		st, err := port.RestoreReport(ctx)
 		return opsRestoreLoadedMsg{status: st, err: err}
+	}
+}
+
+func (m *WorkbenchModel) checkStartupRestoreCmd() runtime.Cmd {
+	port := m.opts.Client.Restore
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		st, err := port.RestoreReport(ctx)
+		return startupRestoreCheckedMsg{status: st, err: err}
+	}
+}
+
+func (m *WorkbenchModel) restoreSessionNowCmd() runtime.Cmd {
+	port := m.opts.Client.Restore
+	if port == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		st, err := port.RestoreSession(ctx)
+		if err != nil {
+			return opsRestoreLoadedMsg{status: st, err: err}
+		}
+		return opsRestoreLoadedMsg{status: st, notice: "Restored saved session snapshot", refresh: true}
 	}
 }
 
@@ -203,8 +291,9 @@ func (m *WorkbenchModel) loadSidebarGroupsCmd() runtime.Cmd {
 	if port == nil {
 		return nil
 	}
+	includeArchived := m.ops.showArchivedGroups
 	return func(ctx context.Context) runtime.Msg {
-		res, err := port.ListGroups(ctx, false)
+		res, err := port.ListGroups(ctx, includeArchived)
 		return opsGroupsLoadedMsg{groups: res.Groups, err: err}
 	}
 }
@@ -232,10 +321,16 @@ func (m *WorkbenchModel) handleGlobalDomainEvent(msg store.EventEnvelopeMsg) run
 		}
 	}
 	if strings.HasPrefix(t, "group.") {
-		cmds = append(cmds, m.loadSidebarGroupsCmd())
+		if gcmd := m.handleGroupDomainEvent(msg); gcmd != nil {
+			cmds = append(cmds, gcmd)
+		}
+	}
+	if strings.HasPrefix(t, "task.") && m.overlay == overlayOps && m.ops.kind == opsTasks {
+		cmds = append(cmds, m.loadOpsTasksSilentCmd())
 	}
 	if strings.HasPrefix(t, "config.") || msg.Event.NeedsResync() {
-		cmds = append(cmds, m.loadShellConfigCmd())
+		m.invalidateLaunchToolsCache()
+		cmds = append(cmds, m.loadShellConfigCmd(), m.refreshLaunchToolsCmd())
 	}
 	if msg.Event.NeedsResync() ||
 		strings.HasPrefix(t, "inbox.") ||

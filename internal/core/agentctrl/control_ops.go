@@ -129,15 +129,29 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 	}
 	var goalInfo *appport.GoalModeInfo
 	if snap.Goal != nil {
+		var criteria []appport.GoalCriterionInfo
+		if len(snap.Goal.Criteria) > 0 {
+			criteria = make([]appport.GoalCriterionInfo, len(snap.Goal.Criteria))
+			for i, c := range snap.Goal.Criteria {
+				criteria[i] = appport.GoalCriterionInfo{
+					ID:       c.ID,
+					Text:     c.Text,
+					Status:   c.Status,
+					Evidence: c.Evidence,
+				}
+			}
+		}
 		goalInfo = &appport.GoalModeInfo{
-			Objective:     snap.Goal.Config.Objective,
-			Status:        string(snap.Goal.Status),
-			Summary:       snap.Goal.Summary,
-			BlockerReason: snap.Goal.BlockerReason,
-			Iteration:     snap.Goal.Iteration,
-			MaxIterations: snap.Goal.Config.MaxIterations,
-			Active:        snap.Goal.IsActive(),
-			Resumable:     snap.Goal.IsResumable(),
+			Objective:       snap.Goal.Config.Objective,
+			Status:          string(snap.Goal.Status),
+			Summary:         snap.Goal.Summary,
+			BlockerReason:   snap.Goal.BlockerReason,
+			BlockerQuestion: snap.Goal.BlockerQuestion,
+			Iteration:       snap.Goal.Iteration,
+			MaxIterations:   snap.Goal.Config.MaxIterations,
+			Active:          snap.Goal.IsActive(),
+			Resumable:       snap.Goal.IsResumable(),
+			Criteria:        criteria,
 		}
 	}
 	var loopInfo *appport.LoopModeInfo
@@ -482,8 +496,18 @@ func executeRunModeOp(ag *AgentController, rm *appport.AgentRunModeRequest) (str
 		switch act {
 		case "start":
 			cfg := contract.GoalConfig{
-				Objective:     strings.TrimSpace(rm.Prompt),
-				MaxIterations: rm.MaxIterations,
+				Objective:      strings.TrimSpace(rm.Prompt),
+				VerifyCmd:      strings.TrimSpace(rm.VerifyCmd),
+				MaxIterations:  rm.MaxIterations,
+				MaxCostUSD:     rm.MaxCostUSD,
+				VerifySubagent: rm.VerifySubagent,
+			}
+			if rawTO := strings.TrimSpace(rm.Timeout); rawTO != "" {
+				d, err := time.ParseDuration(rawTO)
+				if err != nil || d <= 0 {
+					return "", appport.NewError(appport.CodeInvalidArgument, "invalid goal timeout "+rm.Timeout)
+				}
+				cfg.Timeout = d
 			}
 			if err := ag.StartGoal(cfg, rm.FocusPaths); err != nil {
 				return "", err
@@ -520,6 +544,9 @@ func executeRunModeOp(ag *AgentController, rm *appport.AgentRunModeRequest) (str
 				Kind:          lk,
 				Interval:      interval,
 				MaxIterations: rm.MaxIterations,
+				UntilCmd:      strings.TrimSpace(rm.UntilCmd),
+				UntilMatch:    strings.TrimSpace(rm.UntilMatch),
+				FreshContext:  rm.FreshContext,
 			}
 			if err := ag.StartLoop(cfg); err != nil {
 				return "", err

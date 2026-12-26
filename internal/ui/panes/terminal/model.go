@@ -2,7 +2,7 @@ package terminal
 
 import (
 	"fmt"
-	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
@@ -31,6 +31,7 @@ const (
 	clickTabClose
 	clickRestart
 	clickJumpBottom
+	clickHidePane
 )
 
 type clickTarget struct {
@@ -92,11 +93,14 @@ type Model struct {
 	foreground    string
 	exited        bool
 	exitCode      int
+	exitErr       string
 	progressState uint8
 	progressValue int
 	externalAgent string
 	externalState string
+	externalTool  string
 	pendingPerms  int
+	hasNotify     bool
 
 	// Multi-tab sub-bar state.
 	tabs             []appport.TerminalTabInfo
@@ -133,10 +137,17 @@ type Model struct {
 	forwardedMouseHeld  bool
 	dragActive          bool
 	dragMoved           bool
+	dragMode            selMode
 	dragAnchorRow       int
 	dragAnchorCol       int
 	dragCurRow          int
 	dragCurCol          int
+	lastClickAt         time.Time
+	lastClickX          int
+	lastClickY          int
+	clickCount          int
+	searchFetchNextOff  int
+	searchFetchEnd      int
 
 	// Rendered layout rects for self-contained hit testing on MouseMsg.
 	bodyRect     layout.Rect
@@ -208,62 +219,6 @@ func (m *Model) Title() string {
 	return base
 }
 
-func cleanTermDisplayTitle(raw, cwd string) string {
-	t := strings.TrimSpace(raw)
-	if t == "" || looksLikeAutoTermRef(t) || looksLikeHostOrPath(t, cwd) {
-		return ""
-	}
-	return t
-}
-
-func cleanProcessTitle(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if idx := strings.LastIndexAny(s, "/\\"); idx >= 0 && idx+1 < len(s) {
-		s = s[idx+1:]
-	}
-	return strings.TrimPrefix(s, "-")
-}
-
-func looksLikeAutoTermRef(title string) bool {
-	rest, ok := strings.CutPrefix(title, "Term ")
-	if !ok || rest == "" {
-		return false
-	}
-	parts := strings.Split(rest, ":")
-	last := parts[len(parts)-1]
-	if len(last) < 2 || (last[0] != 'p' && last[0] != 'P') {
-		return false
-	}
-	for i := 1; i < len(last); i++ {
-		if last[i] < '0' || last[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func looksLikeHostOrPath(title, cwd string) bool {
-	c := strings.TrimSpace(cwd)
-	if c != "" && (title == c || strings.HasSuffix(title, ":"+c) || strings.HasSuffix(title, ": "+c)) {
-		return true
-	}
-	if title == "~" || strings.HasPrefix(title, "/") || strings.HasPrefix(title, "~/") {
-		return true
-	}
-	if at := strings.IndexByte(title, '@'); at > 0 {
-		if colon := strings.IndexByte(title[at:], ':'); colon > 0 {
-			rest := strings.TrimSpace(title[at+colon+1:])
-			if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "~") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // Badge implements pane.Model, surfacing mode badges ([COPY], [HINTS]), exit
 // status, scrollback depth, and compact OSC 9;4 progress indicators in the pane header.
 func (m *Model) Badge() string {
@@ -285,9 +240,19 @@ func (m *Model) Badge() string {
 		return "[HINTS]"
 	}
 	if m.exited {
+		if m.exitErr != "" {
+			return "[ERROR]"
+		}
 		return fmt.Sprintf("[EXITED %d]", m.exitCode)
 	}
 	prog := formatProgressBadge(m.progressState, m.progressValue)
+	if m.hasNotify && len(m.tabs) <= 1 {
+		if prog != "" {
+			prog += " [notify]"
+		} else {
+			prog = "notify"
+		}
+	}
 	if m.scrollOffset > 0 {
 		if prog != "" {
 			return fmt.Sprintf("%s [-%d]", prog, m.scrollOffset)
@@ -361,13 +326,18 @@ func (m *Model) SyncPaneInfo(info appport.PaneInfo) {
 	}
 	m.externalAgent = info.ExternalAgent
 	m.externalState = info.ExternalState
+	m.externalTool = info.ExternalTool
 	m.pendingPerms = info.PendingPermissions
 	if info.Exited && !m.buf.hasLiveData {
 		m.exited = true
 		m.exitCode = info.ExitCode
+		m.exitErr = info.ExitErr
 	}
 	if len(info.TermTabs) > 0 {
 		m.setTabs(info.TermTabs, info.ActiveTermTab)
+		if len(info.TermTabs) == 1 && info.TermTabs[0].UnreadAlert {
+			m.hasNotify = true
+		}
 	}
 }
 
@@ -490,6 +460,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 				if m.searchQuery != "" {
 					m.recomputeSearchMatches(len(m.searchMatches) == 0)
 				}
+				addCmd(m.continueScrollbackSearchFetch())
 			}
 			if m.scrollFetchWanted {
 				m.scrollFetchWanted = false
@@ -590,6 +561,10 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	m.modes = frame.Modes
 	m.exited = frame.Exited
 	m.exitCode = frame.ExitCode
+	m.exitErr = extractFrameErrorNotice(frame)
+	if !frame.Exited {
+		m.exitErr = ""
+	}
 	if m.modes.MouseMode == 0 || m.exited || (frame.TabID != 0 && prevTabID != 0 && frame.TabID != prevTabID) {
 		m.forwardedMouseHeld = false
 	}
@@ -614,16 +589,21 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	if frame.ClipboardOSC52 != "" && ctx.CopyText != nil {
 		ctx.CopyText(frame.ClipboardOSC52)
 	}
-	if (frame.NotifyTitle != "" || frame.NotifyBody != "") && ctx.Notify != nil {
-		note := frame.NotifyTitle
-		if frame.NotifyBody != "" {
-			if note != "" {
-				note += ": " + frame.NotifyBody
-			} else {
-				note = frame.NotifyBody
-			}
+	if frame.NotifyTitle != "" || frame.NotifyBody != "" {
+		if !ctx.Focused {
+			m.hasNotify = true
 		}
-		ctx.Notify("info", note)
+		if ctx.Notify != nil {
+			note := frame.NotifyTitle
+			if frame.NotifyBody != "" {
+				if note != "" {
+					note += ": " + frame.NotifyBody
+				} else {
+					note = frame.NotifyBody
+				}
+			}
+			ctx.Notify("info", note)
+		}
 	}
 
 	var cmds []runtime.Cmd
@@ -709,33 +689,8 @@ func (m *Model) exitOverlayToLive() {
 	m.hintInput = ""
 	m.scrollOffset = 0
 	m.forwardedMouseHeld = false
-}
-
-func formatProgressBadge(state uint8, value int) string {
-	val := clampInt(value, 0, 100)
-	switch state {
-	case 1: // Normal
-		filled := (val*4 + 50) / 100
-		if filled > 4 {
-			filled = 4
-		}
-		bar := strings.Repeat("▓", filled) + strings.Repeat("░", 4-filled)
-		return fmt.Sprintf("%s %d%%", bar, val)
-	case 2: // Error
-		if val > 0 {
-			return fmt.Sprintf("ERR %d%%", val)
-		}
-		return "ERR"
-	case 3: // Indeterminate
-		return "BUSY …"
-	case 4: // Paused
-		if val > 0 {
-			return fmt.Sprintf("PAUSE %d%%", val)
-		}
-		return "PAUSE"
-	default:
-		return ""
-	}
+	m.searchFetchNextOff = 0
+	m.searchFetchEnd = 0
 }
 
 func clampInt(v, lo, hi int) int {

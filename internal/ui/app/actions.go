@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -14,6 +15,24 @@ import (
 )
 
 // --- Workbench Action Helpers ---
+
+func (m *WorkbenchModel) isMultiClient() bool {
+	return m.store.Snapshot.AttachedClients > 1
+}
+
+func (m *WorkbenchModel) reconnectNow() runtime.Cmd {
+	m.ops.pauseEventSub = true
+	m.store.ConnState = store.ConnConnecting
+	m.store.ReconnectAttempt = 0
+	return func(context.Context) runtime.Msg { return resumeEventSubMsg{} }
+}
+
+func (m *WorkbenchModel) handlePasteOverflow(ev runtime.PasteOverflowMsg) runtime.Cmd {
+	if ev.InputDropped {
+		return m.pushToast(kit.ToastWarning, "Input Overflow", "Input burst overflow — some keystrokes were dropped")
+	}
+	return m.pushToast(kit.ToastError, "Paste Aborted", "Pasted content exceeded buffer limit and was discarded (nothing truncated was sent)")
+}
 
 func (m *WorkbenchModel) activeWorkspaceRef() string {
 	ws := m.store.ActiveWorkspace()
@@ -207,10 +226,12 @@ func (m *WorkbenchModel) focusPaneByUID(uid string) runtime.Cmd {
 	unzoomed := false
 	if !crossed && prevZoom != "" && prevZoom != uid && !m.isFloatingPopupFocused() {
 		m.store.SetLocalZoom("")
-		m.clearActiveTabServerZoom()
 		unzoomed = true
-		if m.opts.Client.Layout != nil {
-			cmds = append(cmds, store.ZoomPaneCmd(m.opts.Client, prevZoom, "off"))
+		if !m.isMultiClient() {
+			m.clearActiveTabServerZoom()
+			if m.opts.Client.Layout != nil {
+				cmds = append(cmds, store.ZoomPaneCmd(m.opts.Client, prevZoom, "off"))
+			}
 		}
 	}
 	if crossed || unzoomed {
@@ -222,7 +243,7 @@ func (m *WorkbenchModel) focusPaneByUID(uid string) runtime.Cmd {
 	if p := m.store.PaneByUID(uid); p != nil {
 		m.splitView.FocusedPaneID = p.PaneID
 	}
-	if m.opts.Client.Layout != nil {
+	if !m.isMultiClient() && m.opts.Client.Layout != nil {
 		cmds = append(cmds, store.FocusPaneCmd(m.opts.Client, uid))
 	}
 	return runtime.Batch(cmds...)
@@ -300,12 +321,14 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 	if currentlyZoomed {
 		mode = "off"
 		m.store.SetLocalZoom("")
-		m.clearActiveTabServerZoom()
+		if !m.isMultiClient() {
+			m.clearActiveTabServerZoom()
+		}
 	} else {
 		m.store.SetLocalZoom(uid)
 	}
 	geoCmd := m.syncPaneGeometries(false)
-	if m.opts.Client.Layout != nil {
+	if !m.isMultiClient() && m.opts.Client.Layout != nil {
 		return runtime.Batch(geoCmd, store.ZoomPaneCmd(m.opts.Client, uid, mode))
 	}
 	if currentlyZoomed {
@@ -421,7 +444,7 @@ func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabI
 	m.store.FocusWorkspaceTab(ws.ID, tab.ID)
 	m.syncSplitTreeFromStore()
 	geoCmd := m.syncPaneGeometries(false)
-	if m.opts.Client.Layout == nil {
+	if m.isMultiClient() || m.opts.Client.Layout == nil {
 		return geoCmd
 	}
 	wsRef := ws.Ref
@@ -474,10 +497,11 @@ func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd
 	m.clearShellSelection()
 	m.restoreThemePreview()
 	m.clearTerminalProgressOnFocusChange()
+	m.recordRecentWorkspace(ws.ID)
 	m.store.FocusWorkspace(ws.ID)
 	m.syncSplitTreeFromStore()
 	geoCmd := m.syncPaneGeometries(false)
-	if m.opts.Client.Layout == nil {
+	if m.isMultiClient() || m.opts.Client.Layout == nil {
 		return geoCmd
 	}
 	ref := ws.Ref

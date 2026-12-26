@@ -469,6 +469,50 @@ func (m *WorkbenchModel) asciiGlyph(unicodeGlyph, asciiFallback string) string {
 	return unicodeGlyph
 }
 
+func (m *WorkbenchModel) shouldShowReconnectBanner() bool {
+	if m == nil || m.opts.ModeLabel == "v2/standalone" || m.opts.Client.Events == nil {
+		return false
+	}
+	switch m.store.ConnState {
+	case store.ConnReconnecting:
+		return true
+	case store.ConnDisconnected:
+		return m.store.HasSnapshot || m.store.LastError != nil
+	default:
+		return false
+	}
+}
+
+func (m *WorkbenchModel) renderReconnectBanner(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+	if rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	th := m.theme
+	tone := kit.ToneWarning
+	msg := fmt.Sprintf("%s Daemon connection interrupted — reconnecting (attempt %d)…  Press Ctrl+R or click to retry",
+		m.asciiGlyph("⚠", "!"), max(1, m.store.ReconnectAttempt))
+	if m.store.ConnState == store.ConnDisconnected {
+		tone = kit.ToneError
+		msg = fmt.Sprintf("%s Disconnected from daemon — Press Ctrl+R or click to reconnect",
+			m.asciiGlyph("✗", "x"))
+		if m.store.LastError != nil {
+			msg += " (" + m.store.LastError.Error() + ")"
+		}
+	}
+	fg := kit.ToneColor(tone, th)
+	st := tcell.StyleDefault.Foreground(fg).Background(th.Surface1).Bold(true)
+	c.Fill(rect, ' ', st)
+	c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), msg, st)
+	if hm != nil {
+		hm.Add(render.HitTarget{
+			Rect:   rect,
+			Kind:   render.HitButton,
+			ID:     "banner:reconnect",
+			ZIndex: 15,
+		})
+	}
+}
+
 func (m *WorkbenchModel) connectionStatus() (icon, label string, tone kit.BadgeTone) {
 	switch m.store.ConnState {
 	case store.ConnConnected:

@@ -10,8 +10,16 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
+	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
+
+func thForPreview(th theme.Theme) theme.Theme {
+	if th.Name == "" && th.Fingerprint == 0 {
+		return theme.DarkTheme()
+	}
+	return th
+}
 
 func isMarkdownFile(filePath string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(filePath))) {
@@ -35,23 +43,20 @@ func (m *Model) enterPreviewSearchInput() {
 	if !m.isNarrow(m.lastWidth) {
 		m.focus = focusPreview
 	}
-	if m.showingRenderedMarkdown() {
-		m.markdownRaw = true
-		m.markdownAutoRawSearch = true
-	}
 }
 
-func (m *Model) clearPreviewSearch() {
+func (m *Model) clearPreviewSearch(ctx pane.Context) {
 	m.previewSearchQuery = ""
 	if m.markdownAutoRawSearch {
 		m.markdownAutoRawSearch = false
 		m.markdownRaw = false
 	}
+	q := ""
 	if m.showingSearch && m.searchQuery != "" {
-		m.codeView.SetSearch(m.searchQuery)
-	} else {
-		m.codeView.SetSearch("")
+		q = m.searchQuery
 	}
+	m.codeView.SetSearch(q)
+	m.mdView.SetSearch(q, thForPreview(ctx.Theme))
 }
 
 func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Context, narrow bool) runtime.Cmd {
@@ -65,9 +70,17 @@ func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Conte
 			return nil
 		}
 		if m.previewSearchQuery != "" {
-			m.clearPreviewSearch()
+			m.clearPreviewSearch(ctx)
 			return nil
 		}
+		if narrow {
+			m.narrowPreview = false
+		} else {
+			m.focus = focusTree
+		}
+		return nil
+	case "backspace":
+		m.codeView.ClearSelection()
 		if narrow {
 			m.narrowPreview = false
 		} else {
@@ -77,6 +90,22 @@ func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Conte
 	case "tab":
 		if !narrow {
 			m.focus = focusTree
+		}
+		return nil
+	case "0":
+		if !mdMode && !m.codeView.WrapLines {
+			m.codeView.ScrollX = 0
+		}
+		return nil
+	case "H", "shift+h", "shift+left":
+		if !mdMode && !m.codeView.WrapLines {
+			m.codeView.ScrollHorizontal(-12)
+		}
+		return nil
+	case "L", "shift+l", "shift+right":
+		if !mdMode && !m.codeView.WrapLines {
+			m.codeView.ScrollHorizontal(12)
+			m.codeView.ClampScrollX()
 		}
 		return nil
 	case "left", "h":
@@ -174,6 +203,10 @@ func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Conte
 			m.mdView.ScrollBy(-max(1, m.lastHeight/2))
 		case "ctrl+d":
 			m.mdView.ScrollBy(max(1, m.lastHeight/2))
+		case "n":
+			m.mdView.NextMatch()
+		case "N", "shift+n":
+			m.mdView.PrevMatch()
 		default:
 			m.mdView.HandleKey(ev)
 		}
@@ -248,7 +281,15 @@ func (m *Model) copyFullFileContent(ctx pane.Context) {
 	if ctx.CopyText != nil {
 		ctx.CopyText(text)
 	}
-	m.setNotice(kit.ToneSuccess, fmt.Sprintf("Copied %d lines of %s", len(m.preview.Lines), previewDisplayPath(m.preview)), ctx)
+	p := previewDisplayPath(m.preview)
+	if m.preview.Truncated {
+		start := max(1, m.preview.StartLine)
+		end := start + max(0, len(m.preview.Lines)-1)
+		total := max(end, m.preview.TotalLines)
+		m.setNotice(kit.ToneWarning, fmt.Sprintf("Copied %d lines of %s (truncated: L%d-%d of %d)", len(m.preview.Lines), p, start, end, total), ctx)
+		return
+	}
+	m.setNotice(kit.ToneSuccess, fmt.Sprintf("Copied %d lines of %s", len(m.preview.Lines), p), ctx)
 }
 
 func formatAgentFileRef(relPath string, startLine, endLine int) string {

@@ -22,6 +22,7 @@ type (
 	Request            = groupproto.Request
 	PolicyPatch        = groupproto.PolicyPatch
 	StoredRoundSummary = groupproto.StoredRoundSummary
+	DispatchLive       = groupproto.DispatchLive
 	WakeMemberFailure  = groupproto.WakeMemberFailure
 	WakeResult         = groupproto.WakeResult
 	HideResult         = groupproto.HideResult

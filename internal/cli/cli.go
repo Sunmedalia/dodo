@@ -265,7 +265,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 
 	cfgFlag := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	clientModeFlag := fs.String("client-mode", "", "interactive client UI mode: legacy or structured (precedence: --client-mode > DODO_CLIENT_MODE > config clientMode > legacy)")
-	uiFlag := fs.String("ui", "", "interactive UI version: v1 (legacy) or v2 (next-gen workbench; env fallback DODO_UI)")
+	uiFlag := fs.String("ui", "", "interactive UI version: v2 (default; env fallback DODO_UI)")
 	doctor := fs.Bool("doctor", false, "check toolchain and built-in dodo agent")
 	noDaemon := fs.Bool("no-daemon", false, "run directly in foreground without background daemon")
 	standaloneFlag := fs.Bool("standalone", false, "alias for --no-daemon: run directly in foreground without background daemon")
@@ -466,9 +466,6 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		if err != nil {
 			return 2, err
 		}
-		if standalone && clientMode == ClientModeStructured && uiVersion != UIVersionV2 {
-			return 2, errors.New("--client-mode=structured cannot be combined with --no-daemon (pass --client-mode=legacy for standalone foreground mode)")
-		}
 		if err := checkInteractiveLaunchWithGetenv(env.getenv); err != nil {
 			return 1, err
 		}
@@ -576,16 +573,10 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		})
 	}
 	if standalone || !daemon.Supported() {
-		if uiVersion == UIVersionV2 {
-			if hooks.RunStandaloneV2 == nil {
-				return 1, errors.New("standalone v2 UI runtime is not available")
-			}
-			return 0, hooks.RunStandaloneV2(cfg, posArg, strings.TrimSpace(*resumeFlag))
-		}
-		if hooks.RunStandalone == nil {
+		if hooks.RunStandaloneV2 == nil {
 			return 1, errors.New("standalone UI runtime is not available")
 		}
-		return 0, hooks.RunStandalone(cfg, posArg, strings.TrimSpace(*resumeFlag))
+		return 0, hooks.RunStandaloneV2(cfg, posArg, strings.TrimSpace(*resumeFlag), *noSession)
 	}
 	if hooks.AttachLocal == nil {
 		return 1, errors.New("interactive attach runtime is not available")

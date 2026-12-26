@@ -212,6 +212,7 @@ func (c *localAppClient) ListGroupCandidates(ctx context.Context, groupRef strin
 			WorkspaceTitle: cand.WorkspaceTitle,
 			Branch:         cand.Branch,
 			State:          cand.State,
+			BinaryPath:     cand.BinaryPath,
 			Unavailable:    cand.Unavailable,
 			AlreadyInGroup: cand.AlreadyInGroup,
 			SupportsHook:   cand.SupportsHook,

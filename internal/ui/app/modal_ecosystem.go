@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -9,7 +8,6 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/runtime"
-	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -21,22 +19,25 @@ type toastRecord struct {
 }
 
 type todoEntry struct {
-	Category    string // "Approval" | "Review" | "Task"
-	WorkspaceID int
-	PaneUID     string
-	Title       string
-	Detail      string
+	Category     string // "Approval" | "Unknown" | "Blocked" | "Failed" | "Review"
+	ProjectRoot  string
+	ProjectName  string
+	Assignee     string
+	Status       string
+	WorkspaceID  int
+	PaneUID      string
+	RunID        string
+	TaskID       string
+	Title        string
+	Detail       string
+	CrossProject bool
 }
 
 type opsWorktreesLoadedMsg struct {
 	worktrees []appport.WorktreeInfo
+	psRows    []appport.WorkspacePSInfo
 	ports     []appport.PortInfo
 	err       error
-}
-
-type opsTodosLoadedMsg struct {
-	runs []appport.RunSummary
-	err  error
 }
 
 func (m *WorkbenchModel) recordToast(level kit.ToastLevel, title, message string, now time.Time) {
@@ -98,13 +99,17 @@ func (m *WorkbenchModel) openWorktreesModal() runtime.Cmd {
 	m.ops.kind = opsWorktrees
 	m.ops.sel = 0
 	m.ops.scroll = 0
+	m.ops.wtFilter = ""
+	m.ops.wtFiltering = false
 	m.ops.errText = ""
 	m.ops.loading = true
 	m.ops.modal.Title = "Worktrees & Ports Dashboard"
 	m.ops.modal.FooterHints = []kit.KeyHint{
 		{Key: "j/k", Label: "Nav"},
+		{Key: "/", Label: "Filter"},
 		{Key: "Enter", Label: "Switch"},
-		{Key: "n", Label: "New Worktree"},
+		{Key: "n", Label: "New"},
+		{Key: "x", Label: "Remove"},
 		{Key: "r", Label: "Refresh"},
 		{Key: "Esc", Label: "Close"},
 	}
@@ -116,12 +121,19 @@ func (m *WorkbenchModel) openTodosModal() runtime.Cmd {
 	m.ops.kind = opsTodos
 	m.ops.sel = 0
 	m.ops.scroll = 0
+	m.ops.todoFilter = ""
+	m.ops.todoFiltering = false
+	m.ops.todoProjFilter = ""
+	m.ops.todoCatFilter = ""
+	m.ops.todoAgentFilter = ""
 	m.ops.errText = ""
 	m.ops.loading = false
-	m.rebuildTodosFromSnapshot(nil)
+	m.rebuildTodosFromSnapshots(nil)
 	m.ops.modal.Title = "Workbench Todos & Attention"
 	m.ops.modal.FooterHints = []kit.KeyHint{
 		{Key: "j/k", Label: "Nav"},
+		{Key: "/", Label: "Filter"},
+		{Key: "p/s/a", Label: "Proj/St/Ag"},
 		{Key: "Enter", Label: "Jump"},
 		{Key: "Esc", Label: "Close"},
 	}
@@ -179,52 +191,6 @@ func toastLevelLabel(lvl kit.ToastLevel) string {
 	}
 }
 
-func (m *WorkbenchModel) rebuildTodosFromSnapshot(runs []appport.RunSummary) {
-	var out []todoEntry
-	for _, p := range m.store.Snapshot.Panes {
-		if n := paneApprovalCount(p); n > 0 {
-			out = append(out, todoEntry{
-				Category:    "Approval",
-				WorkspaceID: p.WorkspaceID,
-				PaneUID:     p.UID,
-				Title:       fmt.Sprintf("%s (%d pending)", displayPaneTitle(p, m.panes[p.UID]), n),
-				Detail:      p.BlockSummary,
-			})
-		}
-	}
-	for _, ws := range m.store.Snapshot.Workspaces {
-		if ws.PendingReviews > 0 {
-			out = append(out, todoEntry{
-				Category:    "Review",
-				WorkspaceID: ws.ID,
-				Title:       fmt.Sprintf("%s: %d pending file review(s)", nonEmptyStr(ws.Title, ws.Ref), ws.PendingReviews),
-				Detail:      ws.Branch,
-			})
-		}
-	}
-	for _, r := range runs {
-		for _, t := range r.Tasks {
-			if strings.EqualFold(t.Status, "done") || strings.EqualFold(t.Status, "completed") {
-				continue
-			}
-			det := fmt.Sprintf("run %s · %s", r.ID, t.Status)
-			for _, g := range t.Gates {
-				if g.Resolution == "" {
-					det = "GATE: " + g.Question
-					break
-				}
-			}
-			out = append(out, todoEntry{
-				Category: "Task",
-				PaneUID:  t.PaneUID,
-				Title:    t.Title,
-				Detail:   det,
-			})
-		}
-	}
-	m.ops.todos = out
-}
-
 func (m *WorkbenchModel) handleOpsEcoMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 	switch ev := msg.(type) {
 	case opsWorktreesLoadedMsg:
@@ -241,12 +207,16 @@ func (m *WorkbenchModel) handleOpsEcoMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			m.ops.errText = ""
 		}
 		m.ops.worktrees = ev.worktrees
+		m.ops.psRows = ev.psRows
 		m.ops.wtPorts = ev.ports
 		return nil, true
 
 	case opsTodosLoadedMsg:
+		if m.ops.kind == opsTodos {
+			m.ops.loading = false
+		}
 		if ev.err == nil {
-			m.rebuildTodosFromSnapshot(ev.runs)
+			m.rebuildTodosFromSnapshots(ev.snaps)
 		}
 		return nil, true
 	}
@@ -275,72 +245,6 @@ func (m *WorkbenchModel) handleOpsProjectsKey(name string) runtime.Cmd {
 				return nil
 			}
 			return runtime.Quit("switch:" + p.Root)
-		}
-	}
-	return nil
-}
-
-func (m *WorkbenchModel) handleOpsWorktreesKey(name string) runtime.Cmd {
-	switch name {
-	case "j", "down":
-		if m.ops.sel < len(m.ops.worktrees)-1 {
-			m.ops.sel++
-		}
-	case "k", "up":
-		if m.ops.sel > 0 {
-			m.ops.sel--
-		}
-	case "n":
-		m.closeOverlay()
-		m.openNewWorkspaceForm(true)
-	case "r", "ctrl+r":
-		m.ops.loading = true
-		return m.loadOpsWorktreesCmd()
-	case "enter":
-		if m.ops.sel >= 0 && m.ops.sel < len(m.ops.worktrees) {
-			wt := m.ops.worktrees[m.ops.sel]
-			m.closeOverlay()
-			if wt.WorkspaceID > 0 {
-				if ws := m.workspaceByID(wt.WorkspaceID); ws != nil {
-					return m.switchToWorkspace(*ws)
-				}
-				return store.SwitchWorkspaceCmd(m.opts.Client, fmt.Sprintf("w%d", wt.WorkspaceID))
-			}
-		}
-	}
-	return nil
-}
-
-func (m *WorkbenchModel) handleOpsTodosKey(name string) runtime.Cmd {
-	switch name {
-	case "j", "down":
-		if m.ops.sel < len(m.ops.todos)-1 {
-			m.ops.sel++
-		}
-	case "k", "up":
-		if m.ops.sel > 0 {
-			m.ops.sel--
-		}
-	case "enter":
-		if m.ops.sel >= 0 && m.ops.sel < len(m.ops.todos) {
-			td := m.ops.todos[m.ops.sel]
-			m.closeOverlay()
-			if td.PaneUID != "" {
-				return m.focusPaneByTarget(td.PaneUID)
-			}
-			if td.Category == "Review" {
-				var cmds []runtime.Cmd
-				if td.WorkspaceID > 0 {
-					if ws := m.workspaceByID(td.WorkspaceID); ws != nil {
-						if cur := m.store.ActiveWorkspace(); cur == nil || cur.ID != ws.ID {
-							cmds = append(cmds, m.switchToWorkspace(*ws))
-						}
-					}
-				}
-				cmds = append(cmds, m.focusOrSplitKind("diff"))
-				return runtime.Batch(cmds...)
-			}
-			return m.openTasksModal()
 		}
 	}
 	return nil
@@ -406,41 +310,4 @@ func (m *WorkbenchModel) handleOpsToastsKeyEvent(ev *tcell.EventKey, name string
 		}
 	}
 	return nil
-}
-
-func (m *WorkbenchModel) loadOpsWorktreesCmd() runtime.Cmd {
-	gitPort := m.opts.Client.Git
-	scPort := m.opts.Client.Scripts
-	wsRef := m.activeWorkspaceRef()
-	wsID := 0
-	if ws := m.store.ActiveWorkspace(); ws != nil {
-		wsID = ws.ID
-	}
-	return func(ctx context.Context) runtime.Msg {
-		if gitPort == nil {
-			return opsWorktreesLoadedMsg{err: fmt.Errorf("git port unavailable")}
-		}
-		wtRes, err := gitPort.ListWorktrees(ctx, appport.GitTargetRequest{Workspace: wsRef, WorkspaceID: wsID})
-		if err != nil {
-			return opsWorktreesLoadedMsg{err: err}
-		}
-		var ports []appport.PortInfo
-		if scPort != nil {
-			if pRes, pErr := scPort.ListPorts(ctx, wsRef); pErr == nil {
-				ports = pRes.Ports
-			}
-		}
-		return opsWorktreesLoadedMsg{worktrees: wtRes.Worktrees, ports: ports}
-	}
-}
-
-func (m *WorkbenchModel) loadOpsTodosCmd() runtime.Cmd {
-	port := m.opts.Client.Tasks
-	if port == nil {
-		return nil
-	}
-	return func(ctx context.Context) runtime.Msg {
-		runs, err := port.ListRuns(ctx)
-		return opsTodosLoadedMsg{runs: runs, err: err}
-	}
 }

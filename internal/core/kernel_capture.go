@@ -450,6 +450,10 @@ func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height 
 	tabCustom := t.CustomTitle
 	exited := t.Exited
 	exitCode := t.ExitCode
+	exitErrStr := ""
+	if t.ExitErr != nil {
+		exitErrStr = t.ExitErr.Error()
+	}
 	sess := t.Session
 	if sess == nil {
 		t.VTMu.Unlock()
@@ -475,6 +479,7 @@ func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height 
 				Title:    title,
 				Exited:   exited,
 				ExitCode: exitCode,
+				ExitErr:  exitErrStr,
 			},
 		}, nil
 	}
@@ -511,6 +516,8 @@ func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height 
 	encodedModes := termctrl.EncodeTerminalModes(modes)
 	encodedModes.AltScreen = vp.AltScreen
 	encodedModes.CursorHidden = vp.CursorHidden
+	encodedModes.CursorBlink = vp.CursorBlink
+	encodedModes.CursorColor = termctrl.EncodeCellColor(vp.CursorColor)
 	if !vp.CursorHidden {
 		encodedModes.CursorShape = uint8(vp.CursorShape)
 	}
@@ -532,6 +539,7 @@ func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height 
 			Title:         title,
 			Exited:        exited,
 			ExitCode:      exitCode,
+			ExitErr:       exitErrStr,
 			Modes:         encodedModes,
 			ProgressState: uint8(prog.State),
 			ProgressValue: prog.Percent,
@@ -591,6 +599,7 @@ func (k *Kernel) FetchTerminalScrollback(req appport.TerminalScrollbackRequest) 
 		}, nil
 	}
 	w, h, sbLen, totalRows, startRow, numRows, cells := sess.SnapshotScrollbackRange(req.Offset, req.Limit)
+	promptRows := sess.PromptRows()
 	cwd := sess.CWDString()
 	t.VTMu.Unlock()
 
@@ -613,6 +622,7 @@ func (k *Kernel) FetchTerminalScrollback(req appport.TerminalScrollbackRequest) 
 		StartRow:      startRow,
 		CWD:           cwd,
 		Rows:          rows,
+		PromptRows:    promptRows,
 	}, nil
 }
 

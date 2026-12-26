@@ -3,22 +3,24 @@ package daemon
 import "dodo/internal/appport"
 
 const (
-	ActionMuxFilesTree      = "mux.files.tree"
-	ActionMuxFilesPreview   = "mux.files.preview"
-	ActionMuxFilesSearch    = "mux.files.search"
-	ActionMuxGitStatus      = "mux.git.status"
-	ActionMuxGitDiff        = "mux.git.diff"
-	ActionMuxGitStage       = "mux.git.stage"
-	ActionMuxGitCommit      = "mux.git.commit"
-	ActionMuxGitBranches    = "mux.git.branches"
-	ActionMuxGitBranch      = "mux.git.branch"
-	ActionMuxGitLog         = "mux.git.log"
-	ActionMuxWorktreeList   = "mux.worktree.list"
-	ActionMuxWorktreeCreate = "mux.worktree.create"
-	ActionMuxWorktreeRemove = "mux.worktree.remove"
-	ActionMuxConfigGet      = "mux.config.get"
-	ActionMuxConfigUpdate   = "mux.config.update"
-	ActionMuxConfigReload   = "mux.config.reload"
+	ActionMuxFilesTree        = "mux.files.tree"
+	ActionMuxFilesPreview     = "mux.files.preview"
+	ActionMuxFilesSearch      = "mux.files.search"
+	ActionMuxGitStatus        = "mux.git.status"
+	ActionMuxGitDiff          = "mux.git.diff"
+	ActionMuxGitStage         = "mux.git.stage"
+	ActionMuxGitCommit        = "mux.git.commit"
+	ActionMuxGitBranches      = "mux.git.branches"
+	ActionMuxGitBranch        = "mux.git.branch"
+	ActionMuxGitLog           = "mux.git.log"
+	ActionMuxWorktreeList     = "mux.worktree.list"
+	ActionMuxWorktreeSnapshot = "mux.worktree.snapshot"
+	ActionMuxWorktreeCreate   = "mux.worktree.create"
+	ActionMuxWorktreeRemove   = "mux.worktree.remove"
+	ActionMuxTasksFingerprint = "mux.tasks.fingerprint"
+	ActionMuxConfigGet        = "mux.config.get"
+	ActionMuxConfigUpdate     = "mux.config.update"
+	ActionMuxConfigReload     = "mux.config.reload"
 )
 
 // Files, Git/Worktree, and Config wire DTO aliases keep daemon callers
@@ -50,6 +52,7 @@ type (
 	MuxGitLogResponse         = appport.GitLogResult
 	MuxWorktreeInfo           = appport.WorktreeInfo
 	MuxWorktreeListResponse   = appport.WorktreeListResult
+	MuxWorktreeSnapshotResult = appport.WorktreeSnapshotResult
 	MuxWorktreeCreateRequest  = appport.WorktreeCreateRequest
 	MuxWorktreeRemoveRequest  = appport.WorktreeRemoveRequest
 	MuxGitActionResponse      = appport.GitActionResult
@@ -65,4 +68,12 @@ type MuxWorktreeCreateResponse struct {
 	OK            bool             `json:"ok"`
 	ActivePaneUID string           `json:"activePaneUid,omitempty"`
 	Workspace     MuxWorkspaceInfo `json:"workspace"`
+}
+
+type MuxTasksFingerprintRequest struct {
+	Target string `json:"target"`
+}
+
+type MuxTasksFingerprintResponse struct {
+	TreeHash string `json:"treeHash"`
 }

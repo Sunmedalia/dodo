@@ -93,6 +93,9 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	if m.editForm != nil {
 		m.editForm.Render(canvas, m.hits, th)
 	}
+	if m.confirmModal != nil {
+		m.confirmModal.Render(canvas, m.hits, th)
+	}
 }
 
 func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {

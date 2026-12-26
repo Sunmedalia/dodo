@@ -10,7 +10,7 @@ import (
 )
 
 // NormalizeKey converts a tcell.EventKey into a canonical key chord string
-// compatible with internal/tui/composer.TextInput (e.g. "enter", "shift+enter",
+// compatible with internal/ui/inputbuf.TextInput (e.g. "enter", "shift+enter",
 // "alt+enter", "ctrl+j", "ctrl+w", "backspace", "escape", "pageup").
 func NormalizeKey(ev *tcell.EventKey) string {
 	if ev == nil {

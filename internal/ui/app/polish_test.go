@@ -145,8 +145,8 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.DrainCmds(ctx)
 	h.Draw()
-	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Branch" || !strings.Contains(h.ViewText(), "main") {
-		t.Fatalf("clicking branch pill should open Branch dropdown with branches, overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	if m.ActiveOverlay() != "branch_picker" || !strings.Contains(h.ViewText(), "main") {
+		t.Fatalf("clicking branch pill should open Branch picker with branches, overlay=%q\n%s", m.ActiveOverlay(), h.ViewText())
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 

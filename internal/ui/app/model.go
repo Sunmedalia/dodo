@@ -7,7 +7,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
-	"dodo/internal/tui/composer"
+	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/files"
@@ -36,6 +36,7 @@ const (
 	overlayAgentSwitcher
 	overlayOps
 	overlayThemePicker
+	overlayBranchPicker
 )
 
 func (o overlayKind) String() string {
@@ -70,44 +71,11 @@ func (o overlayKind) String() string {
 		return "ops"
 	case overlayThemePicker:
 		return "theme_picker"
+	case overlayBranchPicker:
+		return "branch_picker"
 	default:
 		return ""
 	}
-}
-
-type promptActionKind uint8
-
-const (
-	promptNone promptActionKind = iota
-	promptRenameTab
-	promptRenameWorkspace
-	promptRenamePane
-	promptNewWorkspace
-	promptNewBranch
-)
-
-type toastExpireMsg struct {
-	Now time.Time
-}
-
-type shutdownResultMsg struct {
-	Err error
-}
-
-type themePersistResultMsg struct {
-	Err error
-}
-
-type tabDragState struct {
-	active          bool
-	dragging        bool
-	switchOnRelease bool
-	wsID            int
-	tabID           int
-	startX          int
-	lastX           int
-	origIndex       int
-	curIndex        int
 }
 
 // WorkbenchModel is the single-goroutine MVU root model for the next-gen Dodo
@@ -137,6 +105,7 @@ type WorkbenchModel struct {
 	lastProgressState    uint8
 	lastProgressValue    int
 	mruFiles             []string
+	prefs                appRuntimePrefsState
 
 	splitView           *kit.SplitView
 	activeTabBar        *kit.TabBar
@@ -148,6 +117,7 @@ type WorkbenchModel struct {
 	agentRevisions      map[string]uint64
 	pendingFocusUID     string
 	pendingOpenFile     *pendingOpenFile
+	pendingDiffAction   string
 	pendingInitialFile  string
 	mouseCapturePaneUID string
 
@@ -206,7 +176,7 @@ type WorkbenchModel struct {
 	helpModal                                                               *kit.Modal
 	helpScroll                                                              int
 	promptModal                                                             *kit.Modal
-	promptInput                                                             composer.TextInput
+	promptInput                                                             inputbuf.TextInput
 	promptKind                                                              promptActionKind
 	promptLabel, promptTargetWSRef, promptTargetTabRef, promptTargetPaneUID string
 	quitModal                                                               *kit.Modal
@@ -218,6 +188,7 @@ type WorkbenchModel struct {
 	jumpPanePicker                                                          *kit.FuzzyPicker
 	hiddenPanePicker                                                        *kit.FuzzyPicker
 	agentSwitcher                                                           *kit.FuzzyPicker
+	branchPicker                                                            branchPickerState
 	ops                                                                     opsState
 
 	nowFn func() time.Time
@@ -262,8 +233,10 @@ func New(opts Options) *WorkbenchModel {
 		pendingInitialFile: strings.TrimSpace(opts.InitialFile),
 		nowFn:              time.Now,
 	}
+	m.prefs.reviewDefaultMode = strings.ToLower(strings.TrimSpace(opts.ReviewDefaultViewMode))
 	m.initThemeState()
 	m.initOverlays()
+	m.initBranchPicker()
 	return m
 }
 
@@ -294,13 +267,15 @@ func (m *WorkbenchModel) PaneModel(uid string) pane.Model { return m.panes[uid] 
 
 // Init implements runtime.Model by fetching the initial workspace snapshot and live chrome metadata.
 func (m *WorkbenchModel) Init() runtime.Cmd {
-	return runtime.Batch(
+	cmds := []runtime.Cmd{
 		store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
-		m.loadShellConfigCmd(),
-		m.refreshInboxUnreadCmd(),
-		m.loadSidebarGroupsCmd(),
-		m.refreshProjectsCmd(),
-	)
+		m.loadShellConfigCmd(), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd(),
+		m.refreshProjectsCmd(), m.refreshLaunchToolsCmd(), m.checkStartupRestoreCmd(),
+	}
+	if msg := strings.TrimSpace(m.opts.StartupToast); msg != "" {
+		cmds = append(cmds, m.pushToast(kit.ToastInfo, "Session", msg))
+	}
+	return runtime.Batch(cmds...)
 }
 
 // Subs implements runtime.Model by deriving on-demand daemon event and visible
@@ -310,6 +285,7 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 	subs := store.BuildSubsWithOptions(m.opts.Client, visible, m.paneSizes, store.StreamOptions{
 		InitialSeq:     m.store.LastEventSeq,
 		DaemonID:       m.store.DaemonID,
+		ClientID:       m.opts.ClientID,
 		AgentRevisions: m.agentRevisions,
 		NextRefreshSeq: m.store.NextRefreshSeq,
 	})
@@ -318,6 +294,20 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 	}
 	if m.opts.ListProjects != nil {
 		subs["ui:projects"] = m.projectsSubFunc()
+	}
+	if m.overlay == overlayOps && m.ops.kind == opsTasks {
+		subs["ui:tasks_tick"] = func(ctx context.Context, send func(runtime.Msg)) {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					send(opsTasksTickMsg{Now: now})
+				}
+			}
+		}
 	}
 	if m.needsAnimationTick(visible) {
 		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
@@ -417,7 +407,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 
 	case shellConfigLoadedMsg:
 		if ev.err == nil {
-			m.applyShellConfigSnapshot(ev.snap)
+			return m, m.applyShellConfigSnapshot(ev.snap)
 		}
 		return m, nil
 
@@ -437,6 +427,13 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 	case quickOpenFilesMsg:
 		m.handleQuickOpenFiles(ev)
 		return m, nil
+
+	case worktreeChangesSnapMsg:
+		m.applyWorktreeSnapshotToConfirm(ev)
+		return m, nil
+
+	case worktreeRemovedMsg:
+		return m, m.handleWorktreeRemovedMsg(ev)
 
 	case worktreeActionMsg:
 		if ev.err != nil {
@@ -472,6 +469,13 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 	case runtime.PasteMsg:
 		return m, m.handlePaste(ev)
 
+	case runtime.PasteOverflowMsg:
+		return m, m.handlePasteOverflow(ev)
+
+	case resumeEventSubMsg:
+		m.ops.pauseEventSub = false
+		return m, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq())
+
 	case runtime.MouseMsg:
 		return m, m.handleMouse(ev)
 
@@ -504,6 +508,10 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	if m.pendingFocusUID != "" {
 		if m.store.FocusPane(m.pendingFocusUID) {
 			m.pendingFocusUID = ""
+		} else if p := m.findPaneByTarget(m.pendingFocusUID); p != nil {
+			if m.store.FocusPane(p.UID) {
+				m.pendingFocusUID = ""
+			}
 		}
 	}
 	if m.store.FocusedPaneUID != prevFocused {
@@ -512,6 +520,9 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	}
 	m.reconcileLiveAgentOverlays(msg.Seq)
 	m.pruneClosedPanes()
+	if ws := m.store.ActiveWorkspace(); ws != nil {
+		m.recordRecentWorkspace(ws.ID)
+	}
 	m.syncAttentionAndNotify()
 	m.syncSplitTreeFromStore()
 	if m.overlay == overlayWorkspaces {
@@ -520,6 +531,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	geoCmd := m.syncPaneGeometries(false)
 	bcastCmd := m.broadcastToVisiblePanes(msg)
 	openCmd := m.flushPendingOpenFile()
+	diffCmd := m.flushPendingDiffAction()
 	grpCmd := m.flushPendingGroupSelect()
 	var initFileCmd runtime.Cmd
 	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
@@ -527,7 +539,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 		m.pendingInitialFile = ""
 		initFileCmd = m.openFileInFilesPane(target, 0)
 	}
-	return runtime.Batch(geoCmd, bcastCmd, openCmd, grpCmd, initFileCmd)
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -552,7 +564,8 @@ func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime
 	if msg.Event.PaneUID == "" ||
 		strings.HasPrefix(msg.Event.Type, "inbox.") ||
 		strings.HasPrefix(msg.Event.Type, "config.") ||
-		strings.HasPrefix(msg.Event.Type, "group.") {
+		strings.HasPrefix(msg.Event.Type, "group.") ||
+		strings.HasPrefix(msg.Event.Type, "task.") {
 		if cmd := m.handleGlobalDomainEvent(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -635,7 +648,9 @@ func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.C
 				}
 			} else {
 				m.store.SetLocalZoom("")
-				m.clearActiveTabServerZoom()
+				if !m.isMultiClient() {
+					m.clearActiveTabServerZoom()
+				}
 			}
 		}
 	case "toggle_popup":

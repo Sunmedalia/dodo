@@ -1,16 +1,30 @@
 package kit
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 const (
 	defaultPasteFoldChars = 400
-	maxComposerUndoSteps  = 64
+	maxComposerUndoSteps  = 100
+	undoCoalesceWindow    = 600 * time.Millisecond
+)
+
+type composerUndoKind uint8
+
+const (
+	undoKindOther composerUndoKind = iota
+	undoKindInsertChar
+	undoKindDeleteChar
 )
 
 type composerUndoSnap struct {
 	runes  []rune
 	cursor int
 	pastes []*FoldedPaste
+	kind   composerUndoKind
+	at     time.Time
 }
 
 func cloneFoldedPastes(in []*FoldedPaste) []*FoldedPaste {
@@ -27,22 +41,42 @@ func cloneFoldedPastes(in []*FoldedPaste) []*FoldedPaste {
 	return out
 }
 
-func (m *MultilineComposer) captureUndoSnap() composerUndoSnap {
+func (m *MultilineComposer) nowTime() time.Time {
+	if m != nil && m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *MultilineComposer) captureUndoSnap(kind composerUndoKind, at time.Time) composerUndoSnap {
 	return composerUndoSnap{
 		runes:  slices.Clone(m.runes),
 		cursor: m.cursor,
 		pastes: cloneFoldedPastes(m.pastes),
+		kind:   kind,
+		at:     at,
 	}
 }
 
 func (m *MultilineComposer) recordUndo() {
+	m.recordUndoKind(undoKindOther)
+}
+
+func (m *MultilineComposer) recordUndoKind(kind composerUndoKind) {
 	if m == nil {
 		return
 	}
-	snap := m.captureUndoSnap()
+	now := m.nowTime()
+	snap := m.captureUndoSnap(kind, now)
 	if n := len(m.undoStack); n > 0 {
 		prev := m.undoStack[n-1]
 		if prev.cursor == snap.cursor && slices.Equal(prev.runes, snap.runes) && len(prev.pastes) == len(snap.pastes) {
+			return
+		}
+		if (kind == undoKindInsertChar || kind == undoKindDeleteChar) &&
+			prev.kind == kind && now.Sub(prev.at) <= undoCoalesceWindow {
+			m.undoStack[n-1].at = now
+			m.redoStack = nil
 			return
 		}
 	}
@@ -53,12 +87,21 @@ func (m *MultilineComposer) recordUndo() {
 	m.redoStack = nil
 }
 
+// ClearUndo resets undo and redo history (e.g. after submitting a prompt).
+func (m *MultilineComposer) ClearUndo() {
+	if m == nil {
+		return
+	}
+	m.undoStack = nil
+	m.redoStack = nil
+}
+
 // Undo reverts the last editing operation (Ctrl+Z).
 func (m *MultilineComposer) Undo() bool {
 	if m == nil || len(m.undoStack) == 0 {
 		return false
 	}
-	m.redoStack = append(m.redoStack, m.captureUndoSnap())
+	m.redoStack = append(m.redoStack, m.captureUndoSnap(undoKindOther, m.nowTime()))
 	if len(m.redoStack) > maxComposerUndoSteps {
 		m.redoStack = m.redoStack[len(m.redoStack)-maxComposerUndoSteps:]
 	}
@@ -82,7 +125,7 @@ func (m *MultilineComposer) Redo() bool {
 	if m == nil || len(m.redoStack) == 0 {
 		return false
 	}
-	m.undoStack = append(m.undoStack, m.captureUndoSnap())
+	m.undoStack = append(m.undoStack, m.captureUndoSnap(undoKindOther, m.nowTime()))
 	next := m.redoStack[len(m.redoStack)-1]
 	m.redoStack = m.redoStack[:len(m.redoStack)-1]
 	m.runes = slices.Clone(next.runes)
