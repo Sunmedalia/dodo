@@ -95,7 +95,7 @@ func (m *WorkbenchModel) dynamicKeybindingTable() []ShortcutEntry {
 		{Group: "Tabs & Workspaces", Key: pair("next_tab", p+" n", "prev_tab", p+" p") + " / 1..9", Label: "Next / Prev / Jump to tab 1..9"},
 		{Group: "Tabs & Workspaces", Key: pair("switch_workspace", p+" w", "new_workspace", p+" W") + " / " + strings.TrimPrefix(sc("rename_workspace", p+" $"), p+" "), Label: "Switch / New / Rename workspace"},
 		{Group: "Tabs & Workspaces", Key: "Alt+1..9", Label: "Switch workspace 1..9"},
-		{Group: "Workbench & Modes", Key: sc("quick_open", "^P"), Label: "Quick Open file (MRU)"},
+		{Group: "Workbench & Modes", Key: sc("quick_open", "^P") + " / " + p + " F", Label: "Quick Open file (MRU)"},
 		{Group: "Workbench & Modes", Key: pair("toggle_sidebar", p+" e", "focus_sidebar", p+" 0"), Label: "Toggle / Focus sidebar"},
 		{Group: "Workbench & Modes", Key: pair("toggle_popup", p+" u", "run_popup_cmd", p+" U"), Label: "Floating popup / Run command"},
 		{Group: "Workbench & Modes", Key: pair("toggle_term_lock", p+" G", "toggle_zen", p+" Z"), Label: "Terminal lock / Zen full-screen mode"},

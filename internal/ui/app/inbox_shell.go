@@ -66,8 +66,13 @@ func (m *WorkbenchModel) closeInboxTabOrPane(paneUID string) runtime.Cmd {
 	ws := m.store.ActiveWorkspace()
 	curTab := m.store.ActiveTab()
 	if ws != nil && curTab != nil && m.isDedicatedInboxTab() && len(ws.Tabs) > 1 {
+		// Capture the Inbox workspace/tab refs BEFORE switching focus back so we
+		// close the Inbox tab instead of the user's working return tab.
+		inboxWSRef := m.activeWorkspaceRef()
+		inboxTabRef := m.activeTabRef()
 		var returnCmd runtime.Cmd
-		if m.ops.inboxReturnTabID > 0 && m.ops.inboxReturnTabID != curTab.ID {
+		if m.ops.inboxReturnTabID > 0 && m.ops.inboxReturnTabID != curTab.ID &&
+			(m.ops.inboxReturnWSID == 0 || m.ops.inboxReturnWSID == ws.ID) {
 			for _, tab := range ws.Tabs {
 				if tab.ID == m.ops.inboxReturnTabID {
 					returnCmd = m.switchToTab(ws, tab)
@@ -77,8 +82,11 @@ func (m *WorkbenchModel) closeInboxTabOrPane(paneUID string) runtime.Cmd {
 		}
 		m.ops.inboxReturnTabID = 0
 		m.ops.inboxReturnWSID = 0
-		closeCmd := store.CloseTabCmd(m.opts.Client, m.activeWorkspaceRef(), m.activeTabRef(), false)
-		return runtime.Batch(returnCmd, closeCmd)
+		closeCmd := store.CloseTabCmd(m.opts.Client, inboxWSRef, inboxTabRef, false)
+		if returnCmd != nil {
+			return runtime.Sequence(returnCmd, closeCmd)
+		}
+		return closeCmd
 	}
 	return m.closePaneDirect(paneUID)
 }

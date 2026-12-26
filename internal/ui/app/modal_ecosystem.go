@@ -182,12 +182,12 @@ func toastLevelLabel(lvl kit.ToastLevel) string {
 func (m *WorkbenchModel) rebuildTodosFromSnapshot(runs []appport.RunSummary) {
 	var out []todoEntry
 	for _, p := range m.store.Snapshot.Panes {
-		if p.PendingPermissions > 0 {
+		if n := paneApprovalCount(p); n > 0 {
 			out = append(out, todoEntry{
 				Category:    "Approval",
 				WorkspaceID: p.WorkspaceID,
 				PaneUID:     p.UID,
-				Title:       fmt.Sprintf("%s (%d pending)", displayPaneTitle(p, m.panes[p.UID]), p.PendingPermissions),
+				Title:       fmt.Sprintf("%s (%d pending)", displayPaneTitle(p, m.panes[p.UID]), n),
 				Detail:      p.BlockSummary,
 			})
 		}

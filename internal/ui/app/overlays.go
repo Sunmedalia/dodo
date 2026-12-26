@@ -224,6 +224,9 @@ func (m *WorkbenchModel) openQuitModal() {
 }
 
 func (m *WorkbenchModel) closeOverlay() {
+	if m.overlay == overlayThemePicker {
+		m.restoreThemePreview()
+	}
 	m.overlay = overlayNone
 	m.promptKind = promptNone
 	m.promptTargetWSRef = ""

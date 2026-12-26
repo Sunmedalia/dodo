@@ -317,3 +317,50 @@ func TestInboxP0FixesHumanFromExpiredDeliveryAndCopy(t *testing.T) {
 		t.Fatalf("human compose must send From='human' SenderPane='', got From=%q SenderPane=%q", port.sent[0].From, port.sent[0].SenderPane)
 	}
 }
+
+func TestInboxReviewRegressions(t *testing.T) {
+	port := &fakeInboxPort{
+		msgs: []appport.InboxMessage{
+			{ID: 7, Code: "INB-OTHER-WS", From: "codex", To: "human", Kind: "message", Title: "Other WS", Body: "body", WorkspaceID: 2, Timestamp: time.Now()},
+		},
+		deliveries: map[uint64]appport.InboxDeliveryRecord{
+			7: {MessageID: 7, State: "delivered", Attempts: 1},
+		},
+	}
+	m := inbox.New("pn-inbox-reg", 1, port)
+	ad := &adapter{
+		m: m,
+		ctx: pane.Context{
+			PaneUID: "pn-inbox-reg", WorkspaceID: 1, Focused: true, Width: 100, Height: 22, Theme: theme.DarkTheme(),
+		},
+	}
+	th := runtime.NewTestHarness(ad, 100, 22)
+	th.DrainCmds(context.Background())
+
+	// 1. 'R' must NOT call RetryInboxSchedule on delivered message!
+	th.SendKey(tcell.KeyRune, 'R', tcell.ModShift)
+	th.DrainCmds(context.Background())
+	port.mu.Lock()
+	if len(port.retried) != 0 {
+		t.Fatalf("'R' must be blocked on non-retryable delivered message, got %v", port.retried)
+	}
+	port.mu.Unlock()
+
+	// 2. 'o' on message with no PaneRef/FilePath must NOT auto-ack it!
+	th.SendKey(tcell.KeyRune, 'o', tcell.ModNone)
+	th.DrainCmds(context.Background())
+	port.mu.Lock()
+	if len(port.acked) != 0 {
+		t.Fatalf("'o' with no attached pane/file must not ack message, got %+v", port.acked)
+	}
+	port.mu.Unlock()
+
+	// 3. Single-message 'a' in allWorkspaces mode must send WorkspaceID=0 so cross-workspace ack succeeds!
+	th.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	th.DrainCmds(context.Background())
+	port.mu.Lock()
+	defer port.mu.Unlock()
+	if len(port.acked) != 1 || port.acked[0].WorkspaceID != 0 || len(port.acked[0].IDs) != 1 || port.acked[0].IDs[0] != 7 {
+		t.Fatalf("cross-workspace single-message ack should send WorkspaceID=0 IDs=[7], got %+v", port.acked)
+	}
+}

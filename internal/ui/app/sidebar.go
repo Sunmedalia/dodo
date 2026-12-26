@@ -74,15 +74,16 @@ func (m *WorkbenchModel) toggleWorkspaceExpanded(wsID int) {
 	m.sidebarExpanded[wsID] = !m.isWorkspaceExpanded(wsID)
 }
 
-func (m *WorkbenchModel) isTabExpanded(tabID int) bool {
-	if v, ok := m.sidebarTabExpanded[tabID]; ok {
+func (m *WorkbenchModel) isTabExpanded(wsID, tabID int) bool {
+	if v, ok := m.sidebarTabExpanded[[2]int{wsID, tabID}]; ok {
 		return v
 	}
 	return m.sidebarShowPanes
 }
 
-func (m *WorkbenchModel) toggleTabExpanded(tabID int) {
-	m.sidebarTabExpanded[tabID] = !m.isTabExpanded(tabID)
+func (m *WorkbenchModel) toggleTabExpanded(wsID, tabID int) {
+	key := [2]int{wsID, tabID}
+	m.sidebarTabExpanded[key] = !m.isTabExpanded(wsID, tabID)
 }
 
 func (m *WorkbenchModel) workspaceVisiblePaneCount(wsID int) int {
@@ -147,8 +148,8 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 	panesByWS := make(map[int][]appport.PaneInfo)
 
 	for _, p := range m.store.Snapshot.Panes {
-		if p.PendingPermissions > 0 {
-			permsByWS[p.WorkspaceID] += p.PendingPermissions
+		if perms := paneApprovalCount(p); perms > 0 {
+			permsByWS[p.WorkspaceID] += perms
 		}
 		if isPaneRunning(p) {
 			runningByWS[p.WorkspaceID]++
@@ -215,7 +216,7 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 				}
 				tabPanes := panesByWSTab[[2]int{ws.ID, tab.ID}]
 				tabExpandable := len(tabPanes) > 1
-				tabExpanded := tabExpandable && m.isTabExpanded(tab.ID)
+				tabExpanded := tabExpandable && m.isTabExpanded(ws.ID, tab.ID)
 				rows = append(rows, sidebarRow{
 					Kind:        sidebarRowTab,
 					ID:          fmt.Sprintf("sidebar:tab:%d:%d", ws.ID, tab.ID),
@@ -303,6 +304,8 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 	title := displayPaneTitle(p, m.panes[p.UID])
 	state := ""
 	switch {
+	case p.Exited:
+		state = "exited"
 	case isPaneError(p):
 		state = "error"
 	case isPaneRunning(p):
@@ -327,7 +330,7 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 		WorkspaceID: p.WorkspaceID,
 		TabID:       p.TabID,
 		Active:      p.UID == focusedUID,
-		Permissions: p.PendingPermissions,
+		Permissions: paneApprovalCount(p),
 		Zoomed:      zoomUID != "" && p.UID == zoomUID,
 		Hidden:      p.Collapsed,
 	}
@@ -409,7 +412,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 			row := rows[idx]
 			rowRect := layout.Rect{X: rect.X, Y: curY + vi, W: contentW, H: 1}
 			kbdSelected := m.sidebarFocused && idx == m.sidebarIdx
-			hovered := m.hoverHitID != "" && m.hoverHitID == row.ID
+			hovered := m.isSidebarRowHovered(row)
 			m.renderSidebarRow(c, hm, rowRect, row, idx, kbdSelected, hovered)
 		}
 	}
@@ -629,7 +632,7 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			if row.Expanded {
 				chev = "▾"
 			}
-			chevID := fmt.Sprintf("sidebar:toggle:tab:%d", row.TabID)
+			chevID := fmt.Sprintf("sidebar:toggle:tab:%d:%d", row.WorkspaceID, row.TabID)
 			chevSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 			if m.hoverHitID == chevID {
 				chevSt = tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
@@ -662,18 +665,18 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			drawRightChip(m.asciiGlyph("❐", "Z"), kit.ToneNeutral)
 		}
 		if row.Permissions > 0 {
-			drawRightChip(fmt.Sprintf("⚠%d", row.Permissions), kit.ToneWarning)
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("⚠", "!"), row.Permissions), kit.ToneWarning)
 		} else if strings.EqualFold(row.PaneState, "error") {
-			drawRightChip("✗", kit.ToneError)
+			drawRightChip(m.asciiGlyph("✗", "x"), kit.ToneError)
 		} else if strings.EqualFold(row.PaneState, "running") {
-			drawRightChip("●", kit.ToneInfo)
+			drawRightChip(m.asciiGlyph("●", "*"), kit.ToneInfo)
 		} else if m.unreadDone[row.PaneUID] != "" {
-			drawRightChip("✓", kit.ToneSuccess)
+			drawRightChip(m.asciiGlyph("✓", "+"), kit.ToneSuccess)
 		}
 		if row.TreePrefix != "" && x < rightX {
 			x += c.DrawTextEllipsis(x, rect.Y, rightX-x, row.TreePrefix, tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(bg))
 		}
-		icon := paneKindGlyph(row.PaneKind)
+		icon := m.paneGlyph(row.PaneKind)
 		icFG := th.TextMuted
 		if kbdSelected || row.Active {
 			icFG = th.TextSecondary

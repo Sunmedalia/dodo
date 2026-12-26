@@ -62,7 +62,26 @@ func detectedLight(opts BuildOptions) bool {
 // the 47+ built-in or external JSON/Base16/Base24/Ghostty presets, plus auto,
 // terminal-default, transparent/opaque background, 27 UI + 16 ANSI overrides,
 // NO_COLOR, and LowColor fallbacks).
+func canonicalizeThemeOverrides(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if canon, ok := config.CanonicalThemeOverrideKey(k); ok {
+			out[canon] = v
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func Build(cfg config.Theme, opts BuildOptions) Theme {
+	if len(cfg.Overrides) > 0 {
+		cfg = cfg.Clone()
+		cfg.Overrides = canonicalizeThemeOverrides(cfg.Overrides)
+	}
 	resolved, resolvedName, presetBG, usedClassicFallback := resolveEffectiveConfig(cfg, opts)
 
 	if strings.EqualFold(strings.TrimSpace(resolved.Name), "terminal-default") {
@@ -75,8 +94,9 @@ func Build(cfg config.Theme, opts BuildOptions) Theme {
 	}
 
 	// Preserve restrained classic v2 palettes when explicitly requesting "dark",
-	// "light", or "high-contrast" (or unconfigured auto) with no color overrides.
-	if usedClassicFallback && len(cfg.Overrides) == 0 && cfg.Foreground == "" && cfg.Accent == "" && !cfg.IsOpaque() && !hasExplicitHexBG(cfg, presetBG) {
+	// "light", or "high-contrast" (or unconfigured auto) with no color overrides
+	// and transparent canvas mode enabled.
+	if usedClassicFallback && (opts.DefaultTransparent || cfg.IsTransparent()) && len(cfg.Overrides) == 0 && cfg.Foreground == "" && cfg.Accent == "" && !cfg.IsOpaque() && !hasExplicitHexBG(cfg, presetBG) {
 		var th Theme
 		switch strings.ToLower(resolvedName) {
 		case "light":
@@ -141,13 +161,11 @@ func Build(cfg config.Theme, opts BuildOptions) Theme {
 
 	// Recompute adaptive foregrounds & dividers after overrides.
 	th.PrefixBG = th.Warning
+	th.PrefixFG = color.BestOnColor(th.PrefixBG)
 	if ov, ok := resolved.Overrides["onWarning"]; ok {
 		if c := parseHexColor(ov, tcell.ColorDefault); c.Valid() {
 			th.PrefixFG = c
 		}
-	}
-	if !th.PrefixFG.Valid() || th.PrefixFG == tcell.ColorDefault {
-		th.PrefixFG = color.BestOnColor(th.PrefixBG)
 	}
 
 	if transparent {
@@ -252,6 +270,17 @@ func resolvePresetTarget(cfg config.Theme, target string, isLight bool, opts Bui
 		res.Background = "transparent"
 	} else if cfg.IsOpaque() {
 		res.Background = "opaque"
+	} else if bg := strings.TrimSpace(cfg.Background); bg != "" {
+		res.Background = bg
+	}
+	if fg := strings.TrimSpace(cfg.Foreground); fg != "" {
+		res.Foreground = fg
+	}
+	if ac := strings.TrimSpace(cfg.Accent); ac != "" {
+		res.Accent = ac
+	}
+	if syn := strings.TrimSpace(cfg.Syntax); syn != "" {
+		res.Syntax = syn
 	}
 	if len(cfg.Overrides) > 0 {
 		if res.Overrides == nil {

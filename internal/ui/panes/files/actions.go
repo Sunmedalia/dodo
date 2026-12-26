@@ -243,6 +243,10 @@ func (m *Model) handleInlineInputKey(ev *tcell.EventKey, name string, ctx pane.C
 		q := strings.TrimSpace(m.input.Value())
 		m.inputMode = inputNone
 		if mode == inputPreviewSearch {
+			if q == "" {
+				m.clearPreviewSearch()
+				return nil
+			}
 			m.previewSearchQuery = q
 			m.codeView.SetSearch(q)
 			return nil
@@ -392,6 +396,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		case m.btnID("md_toggle"):
 			if m.previewLoaded && !m.preview.Binary && isMarkdownFile(previewDisplayPath(m.preview)) {
 				m.markdownRaw = !m.markdownRaw
+				m.markdownAutoRawSearch = false
 			}
 		case m.btnID("send_agent"):
 			m.sendPreviewRefToAgent(ctx)

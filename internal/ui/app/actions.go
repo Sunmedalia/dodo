@@ -191,9 +191,14 @@ func (m *WorkbenchModel) focusPaneByUID(uid string) runtime.Cmd {
 	}
 	prevWS := m.store.FocusedWorkspaceID
 	prevTab := m.store.FocusedTabID
+	prevFocused := m.store.FocusedPaneUID
 	prevZoom := m.store.EffectiveZoomPaneUID()
 	if !m.store.FocusPane(uid) {
 		return nil
+	}
+	if prevFocused != uid {
+		m.restoreThemePreview()
+		m.clearTerminalProgressOnFocusChange()
 	}
 	m.clearUnreadDone(uid)
 	m.sidebarFocused = false
@@ -410,6 +415,8 @@ func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabI
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
 	m.clearShellSelection()
+	m.restoreThemePreview()
+	m.clearTerminalProgressOnFocusChange()
 	crossingWS := ws.ID != m.store.FocusedWorkspaceID
 	m.store.FocusWorkspaceTab(ws.ID, tab.ID)
 	m.syncSplitTreeFromStore()
@@ -465,6 +472,8 @@ func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
 	m.clearShellSelection()
+	m.restoreThemePreview()
+	m.clearTerminalProgressOnFocusChange()
 	m.store.FocusWorkspace(ws.ID)
 	m.syncSplitTreeFromStore()
 	geoCmd := m.syncPaneGeometries(false)

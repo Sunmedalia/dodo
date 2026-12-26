@@ -44,6 +44,9 @@ type DiffView struct {
 	matches     []diffSearchMatch
 	activeMatch int
 
+	contentRev uint64
+	wrapCache  diffWrapCache
+
 	lastRect  layout.Rect
 	lastViewH int
 }
@@ -74,6 +77,8 @@ func (dv *DiffView) SetUnifiedDiff(path, diffText string) {
 	}
 	dv.path = path
 	dv.rawDiff = diffText
+	dv.contentRev++
+	dv.wrapCache.valid = false
 	dv.ScrollY = 0
 	dv.ScrollX = 0
 
@@ -118,7 +123,7 @@ func (dv *DiffView) SetMode(mode DiffMode) {
 	dv.recomputeMatches()
 	hunks := dv.activeHunks()
 	if curHunk >= 0 && curHunk < len(hunks) {
-		dv.ScrollY = hunks[curHunk]
+		dv.ScrollY = dv.visualRowForUnifiedLine(hunks[curHunk])
 	}
 	dv.clampScroll(dv.effectiveViewH())
 }
@@ -148,7 +153,7 @@ func (dv *DiffView) RowCount() int {
 }
 
 func (dv *DiffView) activeHunks() []int {
-	if dv.Mode == DiffModeSplit {
+	if dv.effectiveSplitMode() {
 		return dv.splitHunks
 	}
 	return dv.unifiedHunks
@@ -244,7 +249,7 @@ func (dv *DiffView) SetSearch(query string) int {
 	dv.recomputeMatches()
 	if len(dv.matches) > 0 {
 		dv.activeMatch = 0
-		dv.scrollToRow(dv.matches[0].rowIdx)
+		dv.scrollToMatch(dv.matches[0])
 	}
 	return len(dv.matches)
 }
@@ -263,7 +268,7 @@ func (dv *DiffView) NextMatch() bool {
 		return false
 	}
 	dv.activeMatch = (dv.activeMatch + 1) % len(dv.matches)
-	dv.scrollToRow(dv.matches[dv.activeMatch].rowIdx)
+	dv.scrollToMatch(dv.matches[dv.activeMatch])
 	return true
 }
 
@@ -273,7 +278,7 @@ func (dv *DiffView) PrevMatch() bool {
 		return false
 	}
 	dv.activeMatch = (dv.activeMatch - 1 + len(dv.matches)) % len(dv.matches)
-	dv.scrollToRow(dv.matches[dv.activeMatch].rowIdx)
+	dv.scrollToMatch(dv.matches[dv.activeMatch])
 	return true
 }
 
@@ -389,25 +394,28 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 
 	// Determine effective layout mode up front so row count, scroll clamping,
 	// scrollbar scale, and search highlights stay consistent on narrow viewports.
-	useSplit := dv.Mode == DiffModeSplit && rect.W >= 12
-	total := len(dv.unified)
+	useSplit := dv.effectiveSplitMode()
+	contentRect := rect
+	var hasScrollbar bool
+	var total int
 	if useSplit {
 		total = len(dv.split)
-	} else if dv.WrapLines {
-		_, _, _, vrows, _ := dv.buildUnifiedWrappedRows(rect.W)
-		total = len(vrows)
-	}
-	contentRect := rect
-	hasScrollbar := dv.ShowScrollbar && total > rect.H && rect.W > 1
-	if hasScrollbar {
-		contentRect.W--
-		if useSplit && contentRect.W < 12 {
-			useSplit = false
-			total = len(dv.unified)
+		hasScrollbar = dv.ShowScrollbar && total > rect.H && rect.W > 1
+		if hasScrollbar {
+			contentRect.W--
 		}
-		if !useSplit && dv.WrapLines {
-			_, _, _, vrows, _ := dv.buildUnifiedWrappedRows(contentRect.W)
-			total = len(vrows)
+	} else if dv.WrapLines {
+		wl := dv.ensureUnifiedWrappedLayout(rect.W, rect.H)
+		total = len(wl.vrows)
+		hasScrollbar = wl.hasScrollbar
+		if hasScrollbar {
+			contentRect.W--
+		}
+	} else {
+		total = len(dv.unified)
+		hasScrollbar = dv.ShowScrollbar && total > rect.H && rect.W > 1
+		if hasScrollbar {
+			contentRect.W--
 		}
 	}
 	maxOff := max(0, total-rect.H)

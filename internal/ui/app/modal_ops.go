@@ -371,6 +371,9 @@ func (m *WorkbenchModel) openCreateGroupForm() {
 
 func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	name := kit.NormalizeKey(ev)
+	if m.ops.kind == opsToasts && m.ops.toastFiltering {
+		return m.handleOpsToastsKeyEvent(ev, name)
+	}
 	if name == "escape" || name == "q" {
 		if m.ops.kind == opsTasks && m.ops.showDiff {
 			m.ops.showDiff = false
@@ -633,6 +636,7 @@ func (m *WorkbenchModel) focusPaneByTarget(target string) runtime.Cmd {
 	for _, p := range m.store.Snapshot.Panes {
 		if p.UID == target || strings.EqualFold(p.Ref, target) {
 			if p.Collapsed {
+				m.pendingFocusUID = p.UID
 				return store.ShowPaneCmd(m.opts.Client, p.UID)
 			}
 			return m.focusPaneByUID(p.UID)

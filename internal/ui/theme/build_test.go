@@ -118,3 +118,33 @@ func TestBuildExternalThemeNoColorAndTerminalDefault(t *testing.T) {
 		t.Fatalf("NO_COLOR terminal color should be ColorDefault, got %v", got)
 	}
 }
+
+func TestBuildReviewRegressions(t *testing.T) {
+	// 1. Canonicalized warning override recomputes PrefixFG automatically for readability.
+	thWarn := Build(config.Theme{
+		Name:      "tokyo-night",
+		Overrides: map[string]string{"Warning": "#101010"},
+	}, BuildOptions{DefaultTransparent: true})
+	if thWarn.PrefixBG != tcell.NewRGBColor(0x10, 0x10, 0x10) {
+		t.Fatalf("expected warning override on PrefixBG, got %v", thWarn.PrefixBG)
+	}
+	if cr := color.ContrastRatio(thWarn.PrefixFG, thWarn.PrefixBG); cr < 4.5 {
+		t.Fatalf("PrefixFG must recompute for contrast against overridden PrefixBG: %.2f", cr)
+	}
+
+	// 2. Auto theme mode preserves explicit top-level hex overrides.
+	thAuto := Build(config.Theme{
+		Name:       "auto",
+		Accent:     "#77ddff",
+		Foreground: "#eeeeee",
+	}, BuildOptions{DefaultTransparent: true, Scheme: tty.ColorSchemeDark})
+	if thAuto.Accent != tcell.NewRGBColor(0x77, 0xdd, 0xff) {
+		t.Fatalf("auto mode dropped explicit Accent override: %v", thAuto.Accent)
+	}
+
+	// 3. DefaultTransparent: false must keep classic theme opaque.
+	thOpaque := Build(config.Theme{Name: "dodo"}, BuildOptions{DefaultTransparent: false})
+	if thOpaque.IsTransparent() {
+		t.Fatal("DefaultTransparent=false must produce opaque classic theme")
+	}
+}

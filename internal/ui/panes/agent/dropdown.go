@@ -236,13 +236,16 @@ func (m *Model) openUsageDropdown(anchorX, anchorY int, fromMouse bool) {
 	m.dropdown.Open("Session", anchorX, anchorY, true, items)
 }
 
-func (m *Model) handleConfigLoaded(msg configLoadedMsg) {
+func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 	m.cfgOverlay.loading = false
 	if msg.err != nil {
 		if m.dropdownKind == dropdownModel && m.dropdown != nil {
 			m.dropdown.SetItems([]kit.MenuItem{
 				{ID: "model:err", Label: "Models unavailable", Detail: msg.err.Error(), Disabled: true},
 			})
+		}
+		if m.cfgOverlay.open {
+			m.setNotice("Load config failed: "+msg.err.Error(), kit.ToneError, ctx)
 		}
 		return
 	}
@@ -323,7 +326,11 @@ func (m *Model) setEffortCmd(raw string) runtime.Cmd {
 		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
 			res, err := adv.SetAgentEffort(ensureCtx(ctx), uid, val)
 			if err != nil || !hasCfg {
-				return agentActionMsg{op: "effort", res: res, err: err, fallback: "Effort: " + val}
+				lbl := val
+				if lbl == "" {
+					lbl = "default"
+				}
+				return agentActionMsg{op: "effort", res: res, err: err, fallback: "Effort: " + lbl}
 			}
 			return nil
 		})
@@ -353,6 +360,16 @@ func (m *Model) handleEffortUpdated(msg effortUpdatedMsg, ctx pane.Context) {
 	if msg.snap.ReasoningEffort != "" || msg.effort == "" {
 		m.reasoningEffort = msg.snap.ReasoningEffort
 	}
+	if m.cfgOverlay.hasSnap || m.cfgOverlay.open {
+		if len(msg.snap.Providers) > 0 || len(msg.snap.Models) > 0 || msg.snap.DefaultMode != "" {
+			m.cfgOverlay.snap = msg.snap
+			m.cfgOverlay.hasSnap = true
+		}
+		m.cfgOverlay.snap.ReasoningEffort = m.reasoningEffort
+		if m.cfgOverlay.open {
+			m.rebuildAgentCfgRows()
+		}
+	}
 	lbl := m.reasoningEffort
 	if lbl == "" {
 		lbl = "default"
@@ -374,7 +391,7 @@ func (m *Model) handleDropdownKey(ev *tcell.EventKey, ctx pane.Context) runtime.
 		kind := m.dropdownKind
 		m.dropdownKind = dropdownNone
 		m.dropdownWaitRelease = false
-		return m.executeDropdownSelection(kind, act.Item, ctx)
+		return m.executeDropdownSelection(kind, act.Item, false, ctx)
 	}
 	return nil
 }
@@ -397,12 +414,12 @@ func (m *Model) handleDropdownMouse(ev *tcell.EventMouse, ctx pane.Context) (run
 	if act.Confirmed {
 		kind := m.dropdownKind
 		m.dropdownKind = dropdownNone
-		return m.executeDropdownSelection(kind, act.Item, ctx), true
+		return m.executeDropdownSelection(kind, act.Item, true, ctx), true
 	}
 	return nil, true
 }
 
-func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuItem, ctx pane.Context) runtime.Cmd {
+func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuItem, fromMouse bool, ctx pane.Context) runtime.Cmd {
 	switch kind {
 	case dropdownMode:
 		if mode, ok := item.Data.(string); ok && mode != "" {
@@ -412,14 +429,24 @@ func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuI
 		switch item.ID {
 		case "model:add_model":
 			cmd := m.openAgentConfigOverlay(agentCfgModels)
+			m.cfgOverlay.waitRelease = fromMouse
 			m.openModelForm(nil)
+			if m.cfgOverlay.form != nil {
+				m.cfgOverlay.form.WaitRelease = fromMouse
+			}
 			return cmd
 		case "model:add_provider":
 			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			m.cfgOverlay.waitRelease = fromMouse
 			m.openProviderForm(nil)
+			if m.cfgOverlay.form != nil {
+				m.cfgOverlay.form.WaitRelease = fromMouse
+			}
 			return cmd
 		case "model:manage":
-			return m.openAgentConfigOverlay(agentCfgProviders)
+			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			m.cfgOverlay.waitRelease = fromMouse
+			return cmd
 		}
 		if mc, ok := item.Data.(modelChoiceData); ok && mc.modelID != "" {
 			return m.selectModelAndPersistCmd(mc.providerID, mc.modelID)

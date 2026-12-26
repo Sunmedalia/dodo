@@ -445,6 +445,8 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 			for ev := range watcher.Events() {
 				if ev.Err == nil {
 					mgr.ReloadConfig(ev.Config)
+				} else {
+					mgr.Kernel().SetConfigWatchError(ev.Err.Error())
 				}
 			}
 		}()
@@ -463,6 +465,9 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 		Client:               localClient,
 		PaneFactory:          uiapp.DefaultPaneFactory(),
 		ThemeName:            resolveV2ThemeFromConfig(cfg),
+		ThemeConfig:          cfg.Theme.Clone(),
+		ConfigPath:           cfg.FilePath,
+		NoColor:              os.Getenv("NO_COLOR") != "",
 		ModeLabel:            "v2/standalone",
 		ClientID:             fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
 		ClipboardCopy:        defaultClipboardCopy,

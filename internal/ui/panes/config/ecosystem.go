@@ -83,6 +83,7 @@ func (m *Model) handleEcoMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		m.eco = ev.eco
 		m.ecoLoaded = true
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 		if ev.op != "" && ev.op != "load" {
 			m.setNotice(kit.ToneSuccess, "Updated "+ev.op, ctx)
 		}
@@ -362,6 +363,20 @@ func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, b
 		return nil, false
 	}
 	switch {
+	case strings.HasPrefix(row.id, "eco:trusted:"):
+		folder := strings.TrimPrefix(row.id, "eco:trusted:")
+		if folder != "" && ctx.CopyText != nil {
+			ctx.CopyText(folder)
+			m.setNotice(kit.ToneInfo, "Copied "+folder, ctx)
+		}
+		return nil, true
+	case strings.HasPrefix(row.id, "eco:path:") && row.id != "eco:path:empty":
+		p := strings.TrimPrefix(row.id, "eco:path:")
+		if p != "" && ctx.CopyText != nil {
+			ctx.CopyText(p)
+			m.setNotice(kit.ToneInfo, "Copied "+p, ctx)
+		}
+		return nil, true
 	case row.id == "eco:ext_scope":
 		if m.hookScope == "project" {
 			m.hookScope = "user"

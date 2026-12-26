@@ -14,10 +14,7 @@ import (
 )
 
 func (m *WorkbenchModel) renderFocusBorderOutline(c *render.Canvas) {
-	if c == nil || m.ops.zenMode || m.mainRect.W < 56 {
-		return
-	}
-	if m.splitView.Root == nil || m.splitView.ZoomedPaneID != 0 || len(m.splitView.Root.LeafIDs()) <= 1 {
+	if c == nil || m.ops.zenMode {
 		return
 	}
 	// Preserve active resize drag guides and floating popup focus cleanly.
@@ -39,6 +36,10 @@ func (m *WorkbenchModel) renderFocusBorderOutline(c *render.Canvas) {
 		if m.sidebarEdgeRect.W > 0 && m.sidebarEdgeRect.H > 0 {
 			c.DrawVLine(m.sidebarEdgeRect.X, m.sidebarEdgeRect.Y, m.sidebarEdgeRect.H, vGlyph, focusSt)
 		}
+		return
+	}
+
+	if m.mainRect.W < 56 || m.splitView.Root == nil || m.splitView.ZoomedPaneID != 0 || len(m.splitView.Root.LeafIDs()) <= 1 {
 		return
 	}
 
@@ -70,12 +71,17 @@ func (m *WorkbenchModel) renderFocusBorderOutline(c *render.Canvas) {
 	}
 
 	isBorderCell := func(cell render.Cell) bool {
-		fg := cell.Style.GetForeground()
-		if fg != th.Divider && fg != th.BorderFocused && fg != th.BorderUnfocused && fg != th.BorderSubtle {
-			return false
+		if !th.NoColor && !th.UseTerminalPalette {
+			fg := cell.Style.GetForeground()
+			if fg != th.Divider && fg != th.BorderFocused && fg != th.BorderUnfocused && fg != th.BorderSubtle {
+				return false
+			}
+		}
+		if m.opts.ASCII {
+			return cell.Main == '-' || cell.Main == '|' || cell.Main == '+'
 		}
 		switch cell.Main {
-		case '─', '│', '╭', '╮', '╰', '╯', '├', '┤', '┬', '┴', '┼', '-', '|', '+':
+		case '─', '│', '╭', '╮', '╰', '╯', '├', '┤', '┬', '┴', '┼':
 			return true
 		}
 		return false
@@ -423,9 +429,7 @@ func (m *WorkbenchModel) workspaceLiveCounts(ws *appport.WorkspaceInfo) (perms, 
 		if ws != nil && p.WorkspaceID != ws.ID {
 			continue
 		}
-		if p.PendingPermissions > 0 {
-			perms += p.PendingPermissions
-		}
+		perms += paneApprovalCount(p)
 		if isPaneRunning(p) {
 			running++
 		}

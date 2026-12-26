@@ -20,7 +20,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 	name := kit.NormalizeKey(ev)
 	if m.searchEdit {
-		return m.handleSearchKey(ev, name)
+		return m.handleSearchKey(ev, name, ctx)
 	}
 
 	switch name {
@@ -40,6 +40,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	case "m":
 		m.modifiedOnly = !m.modifiedOnly
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 		return nil
 	case "r", "ctrl+r":
 		return runtime.Batch(m.loadConfigCmd("reload"), m.loadEcosystemCmd("reload"))
@@ -64,6 +65,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			m.searchRunes = nil
 			m.searchCursor = 0
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		}
 		m.noticeText = ""
 		return nil
@@ -144,7 +146,7 @@ func (m *Model) insertSearchText(s string) {
 	m.rebuildRows()
 }
 
-func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
+func (m *Model) handleSearchKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
 	switch name {
 	case "escape":
 		m.searchEdit = false
@@ -152,22 +154,26 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
 		m.searchRunes = nil
 		m.searchCursor = 0
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case "enter":
 		m.searchEdit = false
 		m.searchQuery = string(m.searchRunes)
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case "backspace":
 		if m.searchCursor > 0 {
 			m.searchRunes = append(m.searchRunes[:m.searchCursor-1], m.searchRunes[m.searchCursor:]...)
 			m.searchCursor--
 			m.searchQuery = string(m.searchRunes)
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		}
 	case "ctrl+u":
 		m.searchRunes = nil
 		m.searchCursor = 0
 		m.searchQuery = ""
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case "left":
 		if m.searchCursor > 0 {
 			m.searchCursor--
@@ -178,9 +184,11 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
 		}
 	case "space":
 		m.insertSearchText(" ")
+		m.syncThemePreview(ctx)
 	default:
 		if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 && ev.Str() != "" {
 			m.insertSearchText(ev.Str())
+			m.syncThemePreview(ctx)
 		}
 	}
 	return nil
@@ -227,6 +235,13 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		return m.patchStringSetting("themeName", themeName)
 	case rowText, rowInt:
 		if row.id == "themeOpenPicker" {
+			if m.themePreviewing {
+				m.themePreviewing = false
+				m.lastPreviewTheme = ""
+				if ctx.RestoreThemePreview != nil {
+					ctx.RestoreThemePreview()
+				}
+			}
 			if ctx.OpenThemePicker != nil {
 				ctx.OpenThemePicker()
 			}
@@ -246,6 +261,7 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		cp := row
 		m.editRow = &cp
 		m.editForm = fm
+		m.syncThemePreview(ctx)
 		return nil
 	}
 	return nil
@@ -258,6 +274,7 @@ func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.C
 	if res.Canceled {
 		m.editForm = nil
 		m.editRow = nil
+		m.syncThemePreview(ctx)
 		return nil
 	}
 	if !res.Submitted {
@@ -399,6 +416,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	if isWheel || primaryPressed {
 		if handled, idx := m.list.HandleMouse(ev, m.hits); handled {
 			m.focusSection = false
+			m.syncThemePreview(ctx)
 			if primaryPressed && idx >= 0 && idx < len(m.rows) {
 				return m.activateSelectedRow(ctx)
 			}
@@ -425,6 +443,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	case m.btnID("modified"):
 		m.modifiedOnly = !m.modifiedOnly
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case m.btnID("reload"):
 		return runtime.Batch(m.loadConfigCmd("reload"), m.loadEcosystemCmd("reload"))
 	}

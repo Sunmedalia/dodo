@@ -153,7 +153,9 @@ type Model struct {
 	permGrace        time.Duration
 	now              func() time.Time
 	permDetailOpen   bool
+	permDetailID     string
 	permDetailScroll int
+	permCache        permFormatCache
 
 	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, footer dropdowns.
 	search              searchState
@@ -331,7 +333,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() || m.hasAgentCfgOverlay() || m.permDetailOpen {
+	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() || m.hasAgentCfgOverlay() || (m.permDetailOpen && len(m.permissions) > 0) {
 		return true
 	}
 	return m.composerFocused
@@ -417,7 +419,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	case fileTreeMsg:
 		m.handleFileTreeMsg(ev)
 	case configLoadedMsg:
-		m.handleConfigLoaded(ev)
+		m.handleConfigLoaded(ev, ctx)
 	case effortUpdatedMsg:
 		m.handleEffortUpdated(ev, ctx)
 	case store.EventEnvelopeMsg:
@@ -579,7 +581,7 @@ func (m *Model) clampSelection() {
 }
 
 func (m *Model) hasOverlayFocus() bool {
-	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.permDetailOpen
+	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.hasAgentCfgOverlay() || (m.permDetailOpen && len(m.permissions) > 0)
 }
 
 // MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.

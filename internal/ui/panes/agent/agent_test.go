@@ -1586,7 +1586,7 @@ func TestPermissionPopupRealOptionsRejectOnceFormattingAndNarrowLayout(t *testin
 	}
 	approvals.mu.Unlock()
 
-	// 2. Details modal formats FullDetail cleanly, copies the extracted full command, and resolves on 'r'.
+	// 2. Details modal formats FullDetail cleanly, copies the extracted full command, and resolves on 'r' after grace.
 	sendPerm("perm-r2", now.Add(-2*time.Second), true)
 	h.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
 	detView := h.ViewText()
@@ -1599,6 +1599,7 @@ func TestPermissionPopupRealOptionsRejectOnceFormattingAndNarrowLayout(t *testin
 	if len(ad.copied) == 0 || ad.copied[len(ad.copied)-1] != "rm -rf build && echo finished-full-command" {
 		t.Fatalf("expected details copy to extract full command, got %v", ad.copied)
 	}
+	now = now.Add(500 * time.Millisecond)
 	h.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
 	h.DrainCmds(context.Background())
 	approvals.mu.Lock()
@@ -1627,5 +1628,77 @@ func TestPermissionPopupRealOptionsRejectOnceFormattingAndNarrowLayout(t *testin
 		if _, ok := findHitByID(h.HitMap(), id); !ok {
 			t.Fatalf("narrow 46-col permission card missing clickable hit target %q:\n%s", id, h.ViewText())
 		}
+	}
+}
+
+func TestApprovalReviewRegressions(t *testing.T) {
+	approvals := &fakeApprovalPort{}
+	m := New("pn-perm-reg", 7, &fakeAgentPort{}, approvals, &fakeFilesPort{})
+	h, _ := newHarness(m, 90, 24, false)
+
+	now := time.Date(2026, 12, 26, 13, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	m.permGrace = 400 * time.Millisecond
+
+	// 1. Two queued permissions arrive; only front perm-1 starts grace timer.
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-perm-reg",
+		Event: appport.AgentStreamEvent{
+			PaneUID:  "pn-perm-reg",
+			Revision: 1,
+			Kind:     "permissions",
+			Permissions: []appport.PermissionItem{
+				{ID: "perm-1", ToolName: "Bash", Title: "First", CreatedAt: now.Add(-10 * time.Second)},
+				{ID: "perm-2", ToolName: "Bash", Title: "Second", CreatedAt: now.Add(-10 * time.Second)},
+			},
+		},
+	})
+	// Immediately after arrival, CreatedAt in past must NOT bypass permGrace!
+	h.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != 0 {
+		t.Fatalf("CreatedAt backdating must not bypass permGrace: %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+
+	// Open details modal for perm-1, advance past grace, and simulate CodeAlreadyResolved error.
+	h.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
+	if !m.permDetailOpen || m.permDetailID != "perm-1" {
+		t.Fatalf("expected permDetailOpen for perm-1, got open=%v id=%q", m.permDetailOpen, m.permDetailID)
+	}
+	now = now.Add(500 * time.Millisecond)
+	approvals.mu.Lock()
+	approvals.err = appport.NewError(appport.CodeAlreadyResolved, "already resolved")
+	approvals.mu.Unlock()
+	h.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	h.DrainCmds(context.Background())
+
+	// CodeAlreadyResolved must prune perm-1, close details modal, and arm fresh grace for perm-2!
+	if len(m.permissions) != 1 || m.permissions[0].ID != "perm-2" {
+		t.Fatalf("expected perm-1 pruned on CodeAlreadyResolved, remaining=%+v", m.permissions)
+	}
+	if m.permDetailOpen {
+		t.Fatal("permDetailOpen must close when perm-1 is pruned")
+	}
+	// perm-2 just became front-most: immediate 'a' must be blocked by fresh permGrace!
+	approvals.mu.Lock()
+	approvals.err = nil
+	prevCount := len(approvals.resolved)
+	approvals.mu.Unlock()
+	h.SendKey(tcell.KeyRune, 'a', tcell.ModNone)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != prevCount {
+		t.Fatalf("newly promoted perm-2 must receive fresh permGrace, got %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+
+	// Tiny pane (<20x8): pressing 'd' must NOT soft-lock by setting permDetailOpen=true.
+	h.Resize(18, 6)
+	h.Draw()
+	h.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
+	if m.permDetailOpen {
+		t.Fatal("details modal must not open on tiny pane (<20x8)")
 	}
 }

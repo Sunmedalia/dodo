@@ -7,6 +7,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 )
@@ -43,13 +44,26 @@ type doneNotice struct {
 	at        time.Time
 }
 
+type agentStreamOverlay struct {
+	minSeq       uint64
+	hasTurn      bool
+	turnActive   bool
+	state        string
+	hasPerms     bool
+	perms        int
+	blocked      bool
+	blockSummary string
+}
+
 type attentionState struct {
 	doneMeta         map[string]doneNotice
 	recentDone       *doneNotice
 	paneReturn       *paneReturnState
+	liveAgent        map[string]agentStreamOverlay
 	spinIdx          int
 	otherProjects    []ProjectEntry
 	lastProjectsPoll time.Time
+	secondaryDown    bool
 }
 
 func parseDesktopNotifyMode(raw string) desktopNotifyMode {
@@ -78,7 +92,18 @@ func isActiveAgentState(state string) bool {
 	}
 }
 
+func isExternalStateStale(p appport.PaneInfo) bool {
+	if !strings.EqualFold(strings.TrimSpace(p.Kind), "terminal") {
+		return false
+	}
+	st := strings.ToLower(strings.TrimSpace(p.State))
+	return st == "idle" || st == "busy" || st == "exited"
+}
+
 func isExternalAgentRunning(p appport.PaneInfo) bool {
+	if isExternalStateStale(p) {
+		return false
+	}
 	st := strings.ToLower(strings.TrimSpace(p.ExternalState))
 	return st == "running" || st == "working" || st == "thinking" || st == "streaming"
 }
@@ -87,7 +112,23 @@ func isPaneWaitingApproval(p appport.PaneInfo) bool {
 	if p.Exited {
 		return false
 	}
-	return p.PendingPermissions > 0 || p.Blocked || strings.EqualFold(strings.TrimSpace(p.ExternalState), "permission")
+	if p.PendingPermissions > 0 || p.Blocked {
+		return true
+	}
+	if isExternalStateStale(p) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(p.ExternalState), "permission")
+}
+
+func paneApprovalCount(p appport.PaneInfo) int {
+	if !isPaneWaitingApproval(p) {
+		return 0
+	}
+	if p.PendingPermissions > 0 {
+		return p.PendingPermissions
+	}
+	return 1
 }
 
 func isPaneTurnActive(p appport.PaneInfo) bool {
@@ -111,9 +152,53 @@ func isPaneError(p appport.PaneInfo) bool {
 	if p.Exited {
 		return false
 	}
-	return strings.EqualFold(p.AgentState, "error") ||
-		strings.EqualFold(p.ExternalState, "error") ||
+	if strings.EqualFold(p.AgentState, "error") {
+		return true
+	}
+	if isExternalStateStale(p) {
+		return false
+	}
+	return strings.EqualFold(p.ExternalState, "error") ||
 		strings.EqualFold(p.ExternalState, "failed")
+}
+
+// reconcileLiveAgentOverlays preserves fresher live AgentStreamMsg updates
+// whenever an older in-flight WorkspaceSnapshot (0 < seq < overlay.minSeq)
+// arrives after the stream transition, preventing spurious "Completed" alerts.
+func (m *WorkbenchModel) reconcileLiveAgentOverlays(snapshotSeq uint64) {
+	if m == nil || len(m.attention.liveAgent) == 0 {
+		return
+	}
+	for i := range m.store.Snapshot.Panes {
+		p := &m.store.Snapshot.Panes[i]
+		ov, ok := m.attention.liveAgent[p.UID]
+		if !ok {
+			continue
+		}
+		if snapshotSeq == 0 || snapshotSeq >= ov.minSeq {
+			delete(m.attention.liveAgent, p.UID)
+			continue
+		}
+		if ov.hasTurn {
+			p.AgentTurnActive = ov.turnActive
+			p.AgentState = ov.state
+		}
+		if ov.hasPerms {
+			p.PendingPermissions = ov.perms
+			p.Blocked = ov.blocked
+			p.BlockSummary = ov.blockSummary
+		}
+		switch {
+		case p.PendingPermissions > 0 || p.Blocked:
+			p.State = "blocked"
+		case p.AgentTurnActive:
+			p.State = "running"
+		case p.AgentState != "":
+			p.State = p.AgentState
+		default:
+			p.State = "idle"
+		}
+	}
 }
 
 // syncAgentStreamIntoStore projects live AgentStreamMsg lifecycle transitions
@@ -197,6 +282,9 @@ func (m *WorkbenchModel) syncAgentStreamIntoStore(msg store.AgentStreamMsg) {
 		if ev.Meta.State != "" && p.AgentState != ev.Meta.State {
 			p.AgentState = ev.Meta.State
 			changed = true
+		} else if ev.Meta.TurnActive && strings.EqualFold(p.AgentState, "error") {
+			p.AgentState = "thinking"
+			changed = true
 		} else if !ev.Meta.TurnActive && isActiveAgentState(p.AgentState) {
 			p.AgentState = "ready"
 			changed = true
@@ -206,6 +294,24 @@ func (m *WorkbenchModel) syncAgentStreamIntoStore(msg store.AgentStreamMsg) {
 	}
 
 	if changed {
+		if m.attention.liveAgent == nil {
+			m.attention.liveAgent = make(map[string]agentStreamOverlay)
+		}
+		ov := m.attention.liveAgent[msg.PaneUID]
+		ov.minSeq = m.store.NextRefreshSeq()
+		if ev.Kind == "snapshot" || ev.Kind == "meta" {
+			ov.hasTurn = true
+			ov.turnActive = p.AgentTurnActive
+			ov.state = p.AgentState
+		}
+		if ev.Kind == "snapshot" || ev.Kind == "permissions" {
+			ov.hasPerms = true
+			ov.perms = p.PendingPermissions
+			ov.blocked = p.Blocked
+			ov.blockSummary = p.BlockSummary
+		}
+		m.attention.liveAgent[msg.PaneUID] = ov
+
 		switch {
 		case p.PendingPermissions > 0 || p.Blocked:
 			p.State = "blocked"
@@ -255,7 +361,7 @@ func (m *WorkbenchModel) syncAttentionAndNotify() {
 		alive[p.UID] = struct{}{}
 		cur := paneAttentionSnapshot{
 			turnActive: isPaneTurnActive(p),
-			perms:      p.PendingPermissions,
+			perms:      paneApprovalCount(p),
 			hasError:   isPaneError(p),
 		}
 		prev, had := m.prevPaneAttention[p.UID]
@@ -294,7 +400,7 @@ func (m *WorkbenchModel) syncAttentionAndNotify() {
 				body = p.BlockSummary
 			}
 			m.sendDesktopNotificationFor(notifyError, p.UID, titlePrefix+" · Error", body, isFocusedPane, inBackgroundTab)
-		} else if prev.turnActive && !cur.turnActive && cur.perms == 0 && !cur.hasError {
+		} else if prev.turnActive && !cur.turnActive && cur.perms == 0 && !cur.hasError && !p.Exited {
 			dn := doneNotice{
 				paneUID:   p.UID,
 				paneID:    p.PaneID,
@@ -327,6 +433,21 @@ func (m *WorkbenchModel) syncAttentionAndNotify() {
 	for uid := range m.prevPaneAttention {
 		if _, ok := alive[uid]; !ok {
 			delete(m.prevPaneAttention, uid)
+		}
+	}
+	for uid := range m.attention.liveAgent {
+		if _, ok := alive[uid]; !ok {
+			delete(m.attention.liveAgent, uid)
+		}
+	}
+	if m.attention.recentDone != nil {
+		if _, ok := alive[m.attention.recentDone.paneUID]; !ok {
+			m.attention.recentDone = nil
+		}
+	}
+	for k, ts := range m.lastDesktopNotify {
+		if now.Sub(ts) >= desktopNotifyCooldown {
+			delete(m.lastDesktopNotify, k)
 		}
 	}
 	if m.store.FocusedPaneUID != "" && m.windowFocused && !m.sidebarFocused && m.overlay == overlayNone {
@@ -402,10 +523,11 @@ func (m *WorkbenchModel) sendDesktopNotificationFor(kind notifyEventKind, key, t
 	}
 	now := m.now()
 	if key != "" && m.lastDesktopNotify != nil {
-		if last, ok := m.lastDesktopNotify[key]; ok && now.Sub(last) < desktopNotifyCooldown {
+		nsKey := fmt.Sprintf("%d:%s", kind, key)
+		if last, ok := m.lastDesktopNotify[nsKey]; ok && now.Sub(last) < desktopNotifyCooldown {
 			return
 		}
-		m.lastDesktopNotify[key] = now
+		m.lastDesktopNotify[nsKey] = now
 	}
 	if m.opts.OSC52Writer != nil {
 		_ = writeDesktopNotification(m.opts.OSC52Writer, title, body)
@@ -421,9 +543,7 @@ func (m *WorkbenchModel) globalLiveCounts() (perms, running, done, reviews int) 
 		reviews += ws.PendingReviews
 	}
 	for _, p := range m.store.Snapshot.Panes {
-		if p.PendingPermissions > 0 {
-			perms += p.PendingPermissions
-		}
+		perms += paneApprovalCount(p)
 		if isPaneRunning(p) {
 			running++
 		}
@@ -438,9 +558,7 @@ func (m *WorkbenchModel) tabAttentionBadge(wsID, tabID int) (string, kit.BadgeTo
 		if p.WorkspaceID != wsID || p.TabID != tabID {
 			continue
 		}
-		if p.PendingPermissions > 0 {
-			perms += p.PendingPermissions
-		}
+		perms += paneApprovalCount(p)
 		if isPaneError(p) {
 			hasErr = true
 		}
@@ -467,7 +585,7 @@ func (m *WorkbenchModel) tabAttentionBadge(wsID, tabID int) (string, kit.BadgeTo
 
 func (m *WorkbenchModel) jumpToPendingPermission() runtime.Cmd {
 	for _, p := range m.store.Snapshot.Panes {
-		if p.PendingPermissions > 0 {
+		if paneApprovalCount(p) > 0 {
 			return m.jumpFromNotification(p.UID)
 		}
 	}
@@ -476,6 +594,25 @@ func (m *WorkbenchModel) jumpToPendingPermission() runtime.Cmd {
 
 func (m *WorkbenchModel) openDoneDropdown(anchorX, anchorY int, upward bool) runtime.Cmd {
 	return m.openAttentionDropdown("done", anchorX, anchorY, upward, false)
+}
+
+func (m *WorkbenchModel) needsAnimationTick(visible []appport.PaneInfo) bool {
+	if m.activeRecentDone() != nil {
+		return true
+	}
+	for _, p := range m.store.Snapshot.Panes {
+		if isPaneRunning(p) {
+			return true
+		}
+	}
+	for _, p := range visible {
+		if sp, ok := m.panes[p.UID].(pane.StatusIndicatorProvider); ok {
+			if ind := sp.StatusIndicator(); ind.Tone == "info" && ind.Label != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isAgentOrExternalAgentPane(p appport.PaneInfo) bool {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"time"
 
 	"dodo/internal/appport"
@@ -232,6 +233,34 @@ func (k *Kernel) Config() config.Config {
 		return config.Config{}
 	}
 	return k.m.Config()
+}
+
+// ConfigWatchError returns the most recent config watch/reload error, or "".
+func (k *Kernel) ConfigWatchError() string {
+	if k == nil || k.m == nil {
+		return ""
+	}
+	k.m.mu.RLock()
+	errMsg := k.m.configWatchError
+	k.m.mu.RUnlock()
+	return errMsg
+}
+
+// SetConfigWatchError records (or clears when empty) the latest config watch/reload error
+// and notifies connected clients so the UI can surface or dismiss the warning banner.
+func (k *Kernel) SetConfigWatchError(errMsg string) {
+	if k == nil || k.m == nil {
+		return
+	}
+	errMsg = strings.TrimSpace(errMsg)
+	k.m.mu.Lock()
+	changed := k.m.configWatchError != errMsg
+	k.m.configWatchError = errMsg
+	k.m.mu.Unlock()
+	if changed {
+		k.m.emitChange()
+		k.m.publishEvent(events.Event{Type: "config.updated", Detail: "watch_error"})
+	}
 }
 
 // ExtraPaths returns a defensive copy of the configured extra PATH entries.

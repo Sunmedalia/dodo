@@ -209,7 +209,7 @@ func NeedsWorkspaceRefresh(ev appport.EventEnvelope) bool {
 		strings.HasPrefix(ev.Type, "review."),
 		strings.HasPrefix(ev.Type, "git."):
 		return true
-	case ev.Type == "pane.output" || ev.Type == "pane.snapshot":
+	case ev.Type == "pane.output" || ev.Type == "pane.snapshot" || ev.Type == "pane.progress" || ev.Type == "pane.bell":
 		return false
 	case strings.HasPrefix(ev.Type, "pane."):
 		return true

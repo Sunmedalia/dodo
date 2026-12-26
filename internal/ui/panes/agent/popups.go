@@ -277,7 +277,7 @@ var builtinSlashCommands = []slashCommandSpec{
 	{"/resume", "[id|latest]", "Resume saved session (or 'latest')"},
 	{"/search", "[query]", "Full-text search across saved sessions"},
 	{"/queue", "<prompt>", "Queue follow-up prompt"},
-	{"/mcp", "[reconnect <srv>]", "Inspect or reconnect MCP servers"},
+	{"/mcp", "[manage|reconnect <srv>]", "Inspect, manage, or reconnect MCP servers"},
 	{"/copy", "", "Copy latest assistant reply"},
 	{"/paste", "", "Inspect or expand folded pastes"},
 	{"/switch", "<agent>", "Switch agent backend"},

@@ -15,13 +15,14 @@ type EcosystemHookInfo struct {
 
 // EcosystemMCPInfo summarizes one configured or discovered MCP server.
 type EcosystemMCPInfo struct {
-	ID        string `json:"id"`
-	Source    string `json:"source,omitempty"`
-	Transport string `json:"transport,omitempty"`
-	Command   string `json:"command,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Disabled  bool   `json:"disabled,omitempty"`
-	Trusted   bool   `json:"trusted,omitempty"`
+	ID        string   `json:"id"`
+	Source    string   `json:"source,omitempty"`
+	Transport string   `json:"transport,omitempty"`
+	Command   string   `json:"command,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	URL       string   `json:"url,omitempty"`
+	Disabled  bool     `json:"disabled,omitempty"`
+	Trusted   bool     `json:"trusted,omitempty"`
 }
 
 // EcosystemSkillInfo summarizes one discovered skill.
@@ -101,6 +102,7 @@ type ProviderUpsertRequest struct {
 	AllowInsecureHTTP bool              `json:"allowInsecureHttp,omitempty"`
 	TimeoutSec        int               `json:"timeoutSec,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
+	HeadersSet        bool              `json:"headersSet,omitempty"`
 	ModelIDs          []string          `json:"modelIds,omitempty"`
 	ContextWindow     int               `json:"contextWindow,omitempty"`
 	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`

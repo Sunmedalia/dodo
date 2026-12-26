@@ -228,10 +228,10 @@ type SetSplitRatioRequest struct {
 
 // PopupRequest opens or toggles a floating popup pane inside a workspace.
 type PopupRequest struct {
-	Workspace string `json:"workspace,omitempty"`
-	Cmd       string `json:"cmd,omitempty"`
-	Dir       string `json:"dir,omitempty"`
-	Title     string `json:"title,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
+	Cmd         string `json:"cmd,omitempty"`
+	Dir         string `json:"dir,omitempty"`
+	Title       string `json:"title,omitempty"`
 	WidthPct    int    `json:"widthPct,omitempty"`
 	HeightPct   int    `json:"heightPct,omitempty"`
 	Toggle      bool   `json:"toggle,omitempty"`

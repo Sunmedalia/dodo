@@ -146,6 +146,7 @@ func (m *WorkbenchModel) handleJumpPaneAction(act kit.PickerAction) runtime.Cmd 
 		m.closeOverlay()
 		if p, ok := act.Item.Data.(appport.PaneInfo); ok && p.UID != "" {
 			if p.Collapsed {
+				m.pendingFocusUID = p.UID
 				return store.ShowPaneCmd(m.opts.Client, p.UID)
 			}
 			return m.focusPaneByUID(p.UID)
@@ -162,6 +163,7 @@ func (m *WorkbenchModel) handleHiddenPaneAction(act kit.PickerAction) runtime.Cm
 	if act.Confirmed {
 		m.closeOverlay()
 		if uid, ok := act.Item.Data.(string); ok && uid != "" {
+			m.pendingFocusUID = uid
 			return store.ShowPaneCmd(m.opts.Client, uid)
 		}
 	}
@@ -178,6 +180,7 @@ func (m *WorkbenchModel) handleAgentSwitcherAction(act kit.PickerAction) runtime
 		if p, ok := act.Item.Data.(appport.PaneInfo); ok && p.UID != "" {
 			m.clearUnreadDone(p.UID)
 			if p.Collapsed {
+				m.pendingFocusUID = p.UID
 				return store.ShowPaneCmd(m.opts.Client, p.UID)
 			}
 			return m.focusPaneByUID(p.UID)

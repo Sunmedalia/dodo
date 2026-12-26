@@ -92,20 +92,19 @@ type Model struct {
 	searchRunes  []rune
 	searchCursor int
 
-	rows         []settingRow
-	list         *kit.VirtualList
-	editForm     *kit.FormModal
-	editRow      *settingRow
-	eco          appport.EcosystemSnapshot
-	ecoLoaded    bool
-	ecoFormKind  ecoFormKind
-	ecoEditIdx   int
-	hookScope    string // "user" | "project"
-	previewing   bool
+	rows        []settingRow
+	list        *kit.VirtualList
+	editForm    *kit.FormModal
+	editRow     *settingRow
+	eco         appport.EcosystemSnapshot
+	ecoLoaded   bool
+	ecoFormKind ecoFormKind
+	ecoEditIdx  int
+	hookScope   string // "user" | "project"
 
-	noticeText    string
-	noticeTone    kit.BadgeTone
-	hits          *render.HitMap
+	noticeText       string
+	noticeTone       kit.BadgeTone
+	hits             *render.HitMap
 	lastMouseBtns    tcell.ButtonMask
 	lastWidth        int
 	lastHeight       int
@@ -240,6 +239,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.editForm.HandlePaste(ev.Text)
 		} else if m.searchEdit {
 			m.insertSearchText(ev.Text)
+			m.syncThemePreview(ctx)
 		}
 	case runtime.MouseMsg:
 		if ev.EventMouse != nil {
@@ -306,6 +306,7 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 	}
 	m.snap = msg.snap
 	m.rebuildRows()
+	m.syncThemePreview(ctx)
 	switch msg.op {
 	case "update":
 		m.setNotice(kit.ToneSuccess, "Saved configuration", ctx)

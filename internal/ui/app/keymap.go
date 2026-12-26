@@ -271,6 +271,7 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 	case "focus_last_pane":
 		return m.focusLastPane()
 	case "focus_sidebar":
+		m.restoreThemePreview()
 		if !m.store.SidebarOpen {
 			m.store.ToggleSidebar()
 			m.sidebarFocused = true

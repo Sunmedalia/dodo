@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dodo/internal/ui/kit"
+	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 )
 
@@ -36,8 +37,8 @@ func (m *WorkbenchModel) jumpFromNotification(targetUID string) runtime.Cmd {
 		if lbl == "" && fp.PaneID > 0 {
 			lbl = fmt.Sprintf("p%d", fp.PaneID)
 		}
-		if len(lbl) > 16 {
-			lbl = lbl[:15] + "…"
+		if render.MeasureWidth(lbl) > 16 {
+			lbl = render.Truncate(lbl, 15) + "…"
 		}
 		m.attention.paneReturn = &paneReturnState{
 			fromUID:     fp.UID,
@@ -63,16 +64,15 @@ func (m *WorkbenchModel) returnFromNotification() runtime.Cmd {
 	if m.lookupPaneInfo(ret.fromUID) == nil {
 		return m.pushToast(kit.ToastWarning, "Jump Back", "Previous pane is no longer open")
 	}
-	var cmds []runtime.Cmd
-	if cmd := m.focusPaneByTarget(ret.fromUID); cmd != nil {
-		cmds = append(cmds, cmd)
-	}
+	var focusCmd, zoomCmd runtime.Cmd
+	focusCmd = m.focusPaneByTarget(ret.fromUID)
 	if ret.fromZoomUID != "" && m.store.EffectiveZoomPaneUID() != ret.fromZoomUID {
-		if cmd := m.toggleZoomPane(ret.fromZoomUID); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
+		zoomCmd = m.toggleZoomPane(ret.fromZoomUID)
 	}
-	return runtime.Batch(cmds...)
+	if focusCmd != nil && zoomCmd != nil {
+		return runtime.Sequence(focusCmd, zoomCmd)
+	}
+	return runtime.Batch(focusCmd, zoomCmd)
 }
 
 func (m *WorkbenchModel) prunePaneReturn() {
@@ -100,6 +100,24 @@ func (m *WorkbenchModel) refreshProjectsCmd() runtime.Cmd {
 	fn := m.opts.ListProjects
 	return func(context.Context) runtime.Msg {
 		return projectsPolledMsg{projects: fn()}
+	}
+}
+
+func (m *WorkbenchModel) projectsSubFunc() runtime.SubFunc {
+	fn := m.opts.ListProjects
+	return func(ctx context.Context, send func(runtime.Msg)) {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if fn != nil {
+					send(projectsPolledMsg{projects: fn()})
+				}
+			}
+		}
 	}
 }
 

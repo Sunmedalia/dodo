@@ -62,22 +62,23 @@ type agentCfgRow struct {
 }
 
 type agentCfgState struct {
-	open      bool
-	tab       agentCfgTab
-	loading   bool
-	snap      appport.ConfigSnapshot
-	eco       appport.EcosystemSnapshot
-	hasSnap   bool
-	hasEco    bool
-	rows      []agentCfgRow
-	selected  int
-	scroll    int
-	modal     *kit.Modal
-	form      *kit.FormModal
-	formKind  agentCfgFormKind
-	formProv  string
-	formMod   string
-	remote    *remoteModelPickerState
+	open        bool
+	tab         agentCfgTab
+	loading     bool
+	waitRelease bool
+	snap        appport.ConfigSnapshot
+	eco         appport.EcosystemSnapshot
+	hasSnap     bool
+	hasEco      bool
+	rows        []agentCfgRow
+	selected    int
+	scroll      int
+	modal       *kit.Modal
+	form        *kit.FormModal
+	formKind    agentCfgFormKind
+	formProv    string
+	formMod     string
+	remote      *remoteModelPickerState
 }
 
 type remoteModelPickerState struct {
@@ -118,6 +119,10 @@ type agentCfgActionHit struct {
 	action string // "add" | "fetch" | "close"
 }
 
+type remoteModelRowHit struct {
+	index int
+}
+
 func (m *Model) cfgAdvPort() appport.ConfigAdvancedPort {
 	if m == nil || m.config == nil {
 		return nil
@@ -155,6 +160,7 @@ func (m *Model) openAgentConfigOverlay(tab agentCfgTab) uirt.Cmd {
 
 func (m *Model) closeAgentConfigOverlay() {
 	m.cfgOverlay.open = false
+	m.cfgOverlay.waitRelease = false
 	m.cfgOverlay.form = nil
 	m.cfgOverlay.formKind = agentCfgFormNone
 	m.cfgOverlay.remote = nil
@@ -190,9 +196,20 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		}
 		m.cfgOverlay.eco = ev.eco
 		m.cfgOverlay.hasEco = true
+		if ev.eco.ThinkingDisplay != "" && ev.eco.ThinkingDisplay != m.depth.thinkingDisplay {
+			m.depth.thinkingDisplay = ev.eco.ThinkingDisplay
+			m.invalidateAllCards()
+		}
 		m.rebuildAgentCfgRows()
 		if ev.op != "" && ev.op != "load" {
 			m.setNotice("Updated "+ev.op, kit.ToneSuccess, ctx)
+			if m.config != nil {
+				port := m.config
+				return func(c context.Context) uirt.Msg {
+					snap, err := port.GetConfig(ensureCtx(c))
+					return configLoadedMsg{snap: snap, err: err}
+				}, true
+			}
 		}
 		return nil, true
 
@@ -209,12 +226,18 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		if ev.op != "" {
 			m.setNotice("Saved "+ev.op, kit.ToneSuccess, ctx)
 		}
-		return m.reloadAgentCfgCmd("load"), true
+		if m.cfgOverlay.open {
+			return m.reloadAgentCfgCmd("load"), true
+		}
+		return nil, true
 
 	case agentCfgRemoteModelsMsg:
 		m.cfgOverlay.loading = false
 		if ev.err != nil {
 			m.setNotice("Fetch /models failed: "+ev.err.Error(), kit.ToneError, ctx)
+			return nil, true
+		}
+		if !m.cfgOverlay.open || m.cfgOverlay.form != nil {
 			return nil, true
 		}
 		if len(ev.res.Models) == 0 {
@@ -551,17 +574,48 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 	return nil
 }
 
-func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, ctx pane.Context) uirt.Cmd {
+func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, ctx pane.Context) uirt.Cmd {
+	btns := ev.Buttons()
+	if m.cfgOverlay.waitRelease {
+		if btns&tcell.ButtonPrimary == 0 {
+			m.cfgOverlay.waitRelease = false
+		}
+		return nil
+	}
 	if m.cfgOverlay.form != nil {
 		return m.finishAgentCfgForm(m.cfgOverlay.form.HandleMouse(ev, m.lastHits), ctx)
 	}
 	if m.cfgOverlay.remote != nil {
-		if m.cfgOverlay.remote.modal != nil && m.cfgOverlay.remote.modal.HandleMouse(ev, m.lastHits) {
+		rp := m.cfgOverlay.remote
+		if btns&tcell.WheelUp != 0 {
+			if rp.selected > 0 {
+				rp.selected--
+			}
+			return nil
+		}
+		if btns&tcell.WheelDown != 0 {
+			if rp.selected+1 < len(rp.models) {
+				rp.selected++
+			}
+			return nil
+		}
+		if !primaryPressed || m.lastHits == nil {
+			return nil
+		}
+		x, y := ev.Position()
+		if target, ok := m.lastHits.Hit(x, y); ok {
+			if d, ok := target.Data.(remoteModelRowHit); ok && d.index >= 0 && d.index < len(rp.models) {
+				rp.selected = d.index
+				id := rp.models[d.index].ID
+				rp.checked[id] = !rp.checked[id]
+				return nil
+			}
+		}
+		if rp.modal != nil && rp.modal.HandleMouse(ev, m.lastHits) {
 			m.cfgOverlay.remote = nil
 		}
 		return nil
 	}
-	btns := ev.Buttons()
 	if btns&tcell.WheelUp != 0 {
 		if m.cfgOverlay.selected > 0 {
 			m.cfgOverlay.selected--
@@ -574,7 +628,7 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, ctx pane.Context) uirt
 		}
 		return nil
 	}
-	if btns&tcell.ButtonPrimary == 0 || m.lastHits == nil {
+	if !primaryPressed || m.lastHits == nil {
 		return nil
 	}
 	x, y := ev.Position()

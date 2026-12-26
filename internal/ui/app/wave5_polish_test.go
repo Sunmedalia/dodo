@@ -55,14 +55,17 @@ func TestDynamicShortcutsCustomPrefixConfigReloadAndSidebarTabExpand(t *testing.
 		t.Fatalf("expected StatusBar to surface ConfigWatchError:\n%s", h.ViewText())
 	}
 
-	// 3. Per-tab sidebar pane expansion works independently of global sidebarShowPanes!
+	// 3. Per-tab sidebar pane expansion works independently of global sidebarShowPanes and per-workspace!
 	m.sidebarExpanded[1] = true
-	if m.isTabExpanded(10) {
-		t.Fatal("expected tab 10 collapsed when sidebarShowPanes=false")
+	if m.isTabExpanded(1, 10) {
+		t.Fatal("expected tab 10 in ws 1 collapsed when sidebarShowPanes=false")
 	}
-	m.toggleTabExpanded(10)
-	if !m.isTabExpanded(10) {
-		t.Fatal("expected tab 10 expanded after toggleTabExpanded(10)")
+	m.toggleTabExpanded(1, 10)
+	if !m.isTabExpanded(1, 10) {
+		t.Fatal("expected tab 10 in ws 1 expanded after toggleTabExpanded(1, 10)")
+	}
+	if m.isTabExpanded(2, 10) {
+		t.Fatal("expected tab 10 in ws 2 to stay independent from ws 1")
 	}
 	rows := m.buildSidebarRows()
 	paneRows := 0

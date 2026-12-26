@@ -33,6 +33,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 
 	m.hits.Clear()
+	m.detailScrollRect = layout.Rect{}
 	defer func() {
 		if hits == nil {
 			return
@@ -393,7 +394,7 @@ func (m *Model) renderDetail(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	if cur.PaneRef != "" || cur.PaneID > 0 || cur.PaneTag != "" || cur.FilePath != "" {
 		rx = m.drawBtn(c, rx-1, lx, y, "o:Jump", kit.ToneInfo, false, m.btnID("jump"), th, ctx)
 	}
-	if d := m.deliveries[cur.ID]; d != nil && (d.State == "schedule_failed" || d.State == "retry_pending") {
+	if m.canRetryDelivery(cur.ID) {
 		rx = m.drawBtn(c, rx-1, lx, y, "R:Retry", kit.ToneWarning, false, m.btnID("retry"), th, ctx)
 	}
 	if len(m.filtered) > 1 {

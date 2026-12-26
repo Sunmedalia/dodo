@@ -39,11 +39,20 @@ func wrapMultiplexerPassthrough(seq string) string {
 	if strings.TrimSpace(os.Getenv("STY")) != "" {
 		const chunkSize = 252
 		var out strings.Builder
-		for i := 0; i < len(seq); i += chunkSize {
+		for i := 0; i < len(seq); {
 			end := min(len(seq), i+chunkSize)
+			// Avoid splitting a multi-byte UTF-8 rune across GNU screen DCS chunks.
+			for end < len(seq) && end > i && !utf8.RuneStart(seq[end]) {
+				end--
+			}
+			if end == i {
+				_, sz := utf8.DecodeRuneInString(seq[i:])
+				end = min(len(seq), i+max(1, sz))
+			}
 			out.WriteString("\x1bP")
 			out.WriteString(seq[i:end])
 			out.WriteString("\x1b\\")
+			i = end
 		}
 		return out.String()
 	}
@@ -68,10 +77,16 @@ func encodeDesktopNotification(title, body string) string {
 	var seq string
 	switch {
 	case os.Getenv("KITTY_WINDOW_ID") != "" || strings.Contains(termEnv, "kitty"):
+		// Inside GNU screen (without tmux), ESC-\ terminates DCS passthrough early,
+		// so use BEL as the OSC 99 terminator (accepted by Kitty and safe inside DCS).
+		oscEnd := "\x1b\\"
+		if strings.TrimSpace(os.Getenv("TMUX")) == "" && strings.TrimSpace(os.Getenv("STY")) != "" {
+			oscEnd = "\x07"
+		}
 		if b == "" {
-			seq = fmt.Sprintf("\x1b]99;i=dodo:d=1:p=title;%s\x1b\\", t)
+			seq = fmt.Sprintf("\x1b]99;i=dodo:d=1:p=title;%s%s", t, oscEnd)
 		} else {
-			seq = fmt.Sprintf("\x1b]99;i=dodo:d=0:p=title;%s\x1b\\\x1b]99;i=dodo:d=1:p=body;%s\x1b\\", t, b)
+			seq = fmt.Sprintf("\x1b]99;i=dodo:d=0:p=title;%s%s\x1b]99;i=dodo:d=1:p=body;%s%s", t, oscEnd, b, oscEnd)
 		}
 	case os.Getenv("GHOSTTY_RESOURCES_DIR") != "" ||
 		os.Getenv("CMUX_SURFACE_ID") != "" ||
@@ -113,15 +128,16 @@ func writeDesktopNotification(w io.Writer, title, body string) error {
 // forwardTerminalProgress emits host OSC 9;4 terminal progress sequences when
 // the focused terminal pane changes progress state/value.
 func (m *WorkbenchModel) forwardTerminalProgress(paneUID string, state uint8, value int) {
-	if m == nil || m.opts.OSC52Writer == nil || paneUID != m.store.FocusedPaneUID {
+	if m == nil || m.opts.OSC52Writer == nil || paneUID != m.store.FocusedPaneUID || state > 4 {
 		return
 	}
-	if state == m.lastProgressState && value == m.lastProgressValue {
+	clamped := max(0, min(100, value))
+	if state == m.lastProgressState && clamped == m.lastProgressValue {
 		return
 	}
 	m.lastProgressState = state
-	m.lastProgressValue = value
-	seq := wrapMultiplexerPassthrough(fmt.Sprintf("\x1b]9;4;%d;%d\x07", state, max(0, min(100, value))))
+	m.lastProgressValue = clamped
+	seq := wrapMultiplexerPassthrough(fmt.Sprintf("\x1b]9;4;%d;%d\x07", state, clamped))
 	_, _ = io.WriteString(m.opts.OSC52Writer, seq)
 }
 

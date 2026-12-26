@@ -83,10 +83,15 @@ func effectiveThemeLabel(cfg config.Theme) string {
 	if cfg.IsAuto() {
 		return "auto"
 	}
-	if name := strings.TrimSpace(cfg.Name); name != "" {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	name := strings.TrimSpace(cfg.Name)
+	if (mode == "dark" || mode == "light") && (name == "" || strings.EqualFold(name, "auto") || strings.EqualFold(name, "dark") || strings.EqualFold(name, "light")) {
+		return mode
+	}
+	if name != "" {
 		return name
 	}
-	if mode := strings.ToLower(strings.TrimSpace(cfg.Mode)); mode != "" {
+	if mode != "" {
 		return mode
 	}
 	return "auto"
@@ -413,11 +418,13 @@ func (m *WorkbenchModel) persistThemeCmd(name string) runtime.Cmd {
 	return func(ctx context.Context) runtime.Msg {
 		req := appport.ConfigUpdateRequest{Persist: true}
 		switch strings.ToLower(strings.TrimSpace(val)) {
-		case "auto", "dark", "light", "high-contrast":
+		case "auto":
 			req.ThemeMode = &val
-			if strings.EqualFold(val, "high-contrast") || strings.EqualFold(val, "auto") {
-				req.ThemeName = &val
-			}
+			req.ThemeName = &val
+		case "dark", "light":
+			req.ThemeMode = &val
+		case "high-contrast":
+			req.ThemeName = &val
 		default:
 			req.ThemeName = &val
 		}

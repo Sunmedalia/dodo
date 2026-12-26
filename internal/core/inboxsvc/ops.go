@@ -481,6 +481,7 @@ func (s *InboxService) DeleteMessages(req InboxDeleteInput) (appport.InboxMutati
 		if n > 0 {
 			s.pruneMissingDeliveries(false)
 			s.emitChange()
+			s.publishEvent(events.Event{Type: "inbox.deleted", Detail: fmt.Sprintf("%d", n)})
 		}
 		return appport.InboxMutationResult{Path: s.Path(), Affected: n, Skipped: skipped}, nil
 	}

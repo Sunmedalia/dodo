@@ -165,13 +165,13 @@ type WorkbenchModel struct {
 	sidebarRows     []sidebarRow
 
 	// Sidebar tree & keyboard navigation state.
-	sidebarMode      sidebarModeKind
-	sidebarFocused   bool
-	sidebarShowPanes bool
+	sidebarMode        sidebarModeKind
+	sidebarFocused     bool
+	sidebarShowPanes   bool
 	sidebarIdx         int
 	sidebarScroll      int
 	sidebarExpanded    map[int]bool
-	sidebarTabExpanded map[int]bool
+	sidebarTabExpanded map[[2]int]bool
 
 	// Hover, press-edge & double-click interaction state.
 	primaryDown                bool
@@ -255,7 +255,7 @@ func New(opts Options) *WorkbenchModel {
 		paneRects:          make(map[string]layout.Rect),
 		agentRevisions:     make(map[string]uint64),
 		sidebarExpanded:    make(map[int]bool),
-		sidebarTabExpanded: make(map[int]bool),
+		sidebarTabExpanded: make(map[[2]int]bool),
 		contextMenu:        kit.NewContextMenu("workbench:menu"),
 		topRuleY:           -1,
 		botRuleY:           -1,
@@ -316,6 +316,9 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 	if m.ops.pauseEventSub {
 		delete(subs, store.SubKeyEvents)
 	}
+	if m.opts.ListProjects != nil {
+		subs["ui:projects"] = m.projectsSubFunc()
+	}
 	if m.needsAnimationTick(visible) {
 		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
 			ticker := time.NewTicker(120 * time.Millisecond)
@@ -331,25 +334,6 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 		}
 	}
 	return subs
-}
-
-func (m *WorkbenchModel) needsAnimationTick(visible []appport.PaneInfo) bool {
-	if m.activeRecentDone() != nil {
-		return true
-	}
-	for _, p := range m.store.Snapshot.Panes {
-		if isPaneRunning(p) {
-			return true
-		}
-	}
-	for _, p := range visible {
-		if sp, ok := m.panes[p.UID].(pane.StatusIndicatorProvider); ok {
-			if ind := sp.StatusIndicator(); ind.Tone == "info" && ind.Label != "" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // Update implements runtime.Model on the single UI goroutine.
@@ -386,6 +370,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 			m.primaryDown = false
 			m.prefixArmed = false
 			m.keys.reset()
+			m.restoreThemePreview()
 			dragCmd = m.finishActiveDrags()
 		} else if m.store.FocusedPaneUID != "" && !m.sidebarFocused && m.overlay == overlayNone {
 			m.clearUnreadDone(m.store.FocusedPaneUID)
@@ -413,6 +398,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case runtime.QuitMsg:
+		m.clearTerminalProgressOnFocusChange()
 		return m, nil
 
 	case shutdownResultMsg:
@@ -507,6 +493,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 }
 
 func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg) runtime.Cmd {
+	prevFocused := m.store.FocusedPaneUID
 	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
 	if msg.Err != nil {
 		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
@@ -519,6 +506,11 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 			m.pendingFocusUID = ""
 		}
 	}
+	if m.store.FocusedPaneUID != prevFocused {
+		m.restoreThemePreview()
+		m.clearTerminalProgressOnFocusChange()
+	}
+	m.reconcileLiveAgentOverlays(msg.Seq)
 	m.pruneClosedPanes()
 	m.syncAttentionAndNotify()
 	m.syncSplitTreeFromStore()
@@ -600,6 +592,7 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 }
 
 func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd {
+	stale := false
 	if msg.PaneUID != "" {
 		if msg.Event.ResyncRequired || msg.Event.Kind == "resync_required" {
 			m.agentRevisions[msg.PaneUID] = 0
@@ -608,12 +601,16 @@ func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd
 			if msg.Event.Snapshot != nil && msg.Event.Snapshot.Revision > rev {
 				rev = msg.Event.Snapshot.Revision
 			}
-			if rev > m.agentRevisions[msg.PaneUID] {
+			if rev > 0 && rev < m.agentRevisions[msg.PaneUID] {
+				stale = true
+			} else if rev > m.agentRevisions[msg.PaneUID] {
 				m.agentRevisions[msg.PaneUID] = rev
 			}
 		}
 	}
-	m.syncAgentStreamIntoStore(msg)
+	if !stale {
+		m.syncAgentStreamIntoStore(msg)
+	}
 	return m.forwardToPaneUID(msg.PaneUID, msg)
 }
 

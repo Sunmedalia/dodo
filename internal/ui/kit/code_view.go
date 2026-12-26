@@ -110,6 +110,9 @@ type CodeView struct {
 	matches     []SearchMatch
 	activeMatch int
 
+	contentRev uint64
+	wrapCache  codeWrapCache
+
 	lastRect  layout.Rect
 	lastViewH int
 }
@@ -153,6 +156,8 @@ func (cv *CodeView) SetContent(path, source string) {
 	pathChanged := cv.path != path
 	cv.path = path
 	cv.rawSource = source
+	cv.contentRev++
+	cv.wrapCache.valid = false
 	if pathChanged {
 		cv.CursorLine = 0
 		cv.SelectActive = false
@@ -194,7 +199,7 @@ func (cv *CodeView) SetSearch(query string) int {
 	cv.recomputeMatches()
 	if len(cv.matches) > 0 {
 		cv.activeMatch = 0
-		cv.ScrollToLine(cv.matches[0].Line)
+		cv.scrollToMatch(cv.matches[0])
 	}
 	return len(cv.matches)
 }
@@ -229,7 +234,7 @@ func (cv *CodeView) NextMatch() bool {
 		return false
 	}
 	cv.activeMatch = (cv.activeMatch + 1) % len(cv.matches)
-	cv.ScrollToLine(cv.matches[cv.activeMatch].Line)
+	cv.scrollToMatch(cv.matches[cv.activeMatch])
 	return true
 }
 
@@ -239,7 +244,7 @@ func (cv *CodeView) PrevMatch() bool {
 		return false
 	}
 	cv.activeMatch = (cv.activeMatch - 1 + len(cv.matches)) % len(cv.matches)
-	cv.ScrollToLine(cv.matches[cv.activeMatch].Line)
+	cv.scrollToMatch(cv.matches[cv.activeMatch])
 	return true
 }
 

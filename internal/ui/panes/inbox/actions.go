@@ -87,9 +87,10 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.openClearConfirm()
 		return nil
 	case "R", "shift+r":
-		if cur, ok := m.selectedMessage(); ok {
+		if cur, ok := m.selectedMessage(); ok && m.canRetryDelivery(cur.ID) {
 			return m.retryScheduleCmd(cur.ID, cur.Code)
 		}
+		m.setNotice(kit.ToneInfo, "Message delivery is not retryable", ctx)
 		return nil
 	case "o":
 		return m.jumpToSelectedOrigin(ctx)
@@ -164,7 +165,7 @@ func (m *Model) jumpToSelectedOrigin(ctx pane.Context) runtime.Cmd {
 		return ackCmd
 	}
 	m.setNotice(kit.ToneWarning, "No source pane or file attached", ctx)
-	return ackCmd
+	return nil
 }
 
 func formatCopyMessage(msg appport.InboxMessage, userName string) string {
@@ -509,7 +510,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	}
 
 	// Interactive detail scrollbar click/drag.
-	if btns&tcell.ButtonPrimary != 0 && m.detailScrollRect.W > 0 && m.detailScrollRect.Contains(x, y) && m.detailTotalLines > m.detailViewH {
+	if (!narrow || m.narrowDetail) && btns&tcell.ButtonPrimary != 0 && m.detailScrollRect.W > 0 && m.detailScrollRect.Contains(x, y) && m.detailTotalLines > m.detailViewH {
 		maxOff := max(0, m.detailTotalLines-m.detailViewH)
 		if m.detailScrollRect.H <= 1 || maxOff == 0 {
 			m.detailScroll = 0
@@ -663,7 +664,7 @@ func (m *Model) ackCmd(ids []uint64, unread, all bool) runtime.Cmd {
 		return nil
 	}
 	wsID := m.workspaceID
-	if all && m.allWorkspaces {
+	if m.allWorkspaces || len(ids) > 0 {
 		wsID = 0
 	}
 	req := appport.InboxAckRequest{

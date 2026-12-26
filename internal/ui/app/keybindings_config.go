@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"dodo/internal/ui/kit"
@@ -34,8 +36,10 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 	defaults := defaultKeybindings()
 	// Support changing the global prefix key via either {"prefix": "ctrl+a"}
 	// or {"ctrl+a": "app.prefix"} before applying individual chord overrides.
+	sortedOverrideKeys := slices.Sorted(maps.Keys(overrides))
 	customPrefix := ""
-	for rawKey, rawVal := range overrides {
+	for _, rawKey := range sortedOverrideKeys {
+		rawVal := overrides[rawKey]
 		kLow := strings.ToLower(strings.TrimSpace(rawKey))
 		vLow := strings.ToLower(strings.TrimSpace(rawVal))
 		if kLow == "prefix" || kLow == "app.prefix" {
@@ -70,10 +74,11 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 	for chord, action := range defaults {
 		km.bindSteps(parseChordSteps(chord), action)
 	}
-	// Apply user overrides from cfg.Keybindings.
+	// Apply user overrides from cfg.Keybindings in deterministic sorted key order.
 	if len(overrides) > 0 {
 		km.hasCustom = true
-		for rawChord, rawAction := range overrides {
+		for _, rawChord := range sortedOverrideKeys {
+			rawAction := overrides[rawChord]
 			kLow := strings.ToLower(strings.TrimSpace(rawChord))
 			vLow := strings.ToLower(strings.TrimSpace(rawAction))
 			if kLow == "prefix" || kLow == "app.prefix" || vLow == "prefix" || vLow == "app.prefix" {

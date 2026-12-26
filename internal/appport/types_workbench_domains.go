@@ -365,33 +365,33 @@ type ConfigSnapshot struct {
 
 // ConfigUpdateRequest patches one or more safe workbench settings and optionally persists them.
 type ConfigUpdateRequest struct {
-	UserName                   *string  `json:"userName,omitempty"`
-	ThemeName                  *string  `json:"themeName,omitempty"`
-	ThemeMode                  *string  `json:"themeMode,omitempty"`
-	ThemeDark                  *string  `json:"themeDark,omitempty"`
-	ThemeLight                 *string  `json:"themeLight,omitempty"`
-	ThemeBackground            *string  `json:"themeBackground,omitempty"`
-	ThemeForeground            *string  `json:"themeForeground,omitempty"`
-	ThemeAccent                *string  `json:"themeAccent,omitempty"`
-	ThemeSyntax                *string  `json:"themeSyntax,omitempty"`
-	ResetThemeOverrides        bool     `json:"resetThemeOverrides,omitempty"`
-	MouseCapture               *bool    `json:"mouseCapture,omitempty"`
-	SidebarShowPanes           *bool    `json:"sidebarShowPanes,omitempty"`
-	ActivityIcons              *string  `json:"activityIcons,omitempty"`
-	DesktopNotifications       *string  `json:"desktopNotifications,omitempty"`
-	TerminalNotificationsInbox *bool    `json:"terminalNotificationsInbox,omitempty"`
-	TerminalScrollback         *int     `json:"terminalScrollback,omitempty"`
-	ReviewDefaultViewMode      *string  `json:"reviewDefaultViewMode,omitempty"`
-	SecretBackend              *string  `json:"secretBackend,omitempty"`
-	Shell                      *string  `json:"shell,omitempty"`
+	UserName                   *string   `json:"userName,omitempty"`
+	ThemeName                  *string   `json:"themeName,omitempty"`
+	ThemeMode                  *string   `json:"themeMode,omitempty"`
+	ThemeDark                  *string   `json:"themeDark,omitempty"`
+	ThemeLight                 *string   `json:"themeLight,omitempty"`
+	ThemeBackground            *string   `json:"themeBackground,omitempty"`
+	ThemeForeground            *string   `json:"themeForeground,omitempty"`
+	ThemeAccent                *string   `json:"themeAccent,omitempty"`
+	ThemeSyntax                *string   `json:"themeSyntax,omitempty"`
+	ResetThemeOverrides        bool      `json:"resetThemeOverrides,omitempty"`
+	MouseCapture               *bool     `json:"mouseCapture,omitempty"`
+	SidebarShowPanes           *bool     `json:"sidebarShowPanes,omitempty"`
+	ActivityIcons              *string   `json:"activityIcons,omitempty"`
+	DesktopNotifications       *string   `json:"desktopNotifications,omitempty"`
+	TerminalNotificationsInbox *bool     `json:"terminalNotificationsInbox,omitempty"`
+	TerminalScrollback         *int      `json:"terminalScrollback,omitempty"`
+	ReviewDefaultViewMode      *string   `json:"reviewDefaultViewMode,omitempty"`
+	SecretBackend              *string   `json:"secretBackend,omitempty"`
+	Shell                      *string   `json:"shell,omitempty"`
 	ShellArgs                  *[]string `json:"shellArgs,omitempty"`
-	DefaultProvider            *string  `json:"defaultProvider,omitempty"`
-	DefaultModel               *string  `json:"defaultModel,omitempty"`
-	DefaultMode                *string  `json:"defaultMode,omitempty"`
-	ReasoningEffort            *string  `json:"reasoningEffort,omitempty"`
-	TrustWorkspace             *bool    `json:"trustWorkspace,omitempty"`
-	ResetSettingKey            string   `json:"resetSettingKey,omitempty"`
-	Persist                    bool     `json:"persist,omitempty"`
+	DefaultProvider            *string   `json:"defaultProvider,omitempty"`
+	DefaultModel               *string   `json:"defaultModel,omitempty"`
+	DefaultMode                *string   `json:"defaultMode,omitempty"`
+	ReasoningEffort            *string   `json:"reasoningEffort,omitempty"`
+	TrustWorkspace             *bool     `json:"trustWorkspace,omitempty"`
+	ResetSettingKey            string    `json:"resetSettingKey,omitempty"`
+	Persist                    bool      `json:"persist,omitempty"`
 }
 
 // ConfigPort reads, updates, and reloads workbench settings and model configuration.

@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -278,17 +279,21 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 			case "require_permission":
 				w.RequirePermission = req.BoolVal
 			case "search_provider":
-				w.SearchProvider = strings.TrimSpace(req.Value)
+				sp := strings.ToLower(strings.TrimSpace(req.Value))
+				if sp != "" && sp != "auto" && sp != "bing" && sp != "duckduckgo" {
+					return appport.NewError(appport.CodeInvalidArgument, "searchProvider must be auto, bing, or duckduckgo")
+				}
+				w.SearchProvider = sp
 			case "timeout_seconds":
 				sec, err := strconv.Atoi(strings.TrimSpace(req.Value))
-				if err != nil || sec < 0 || sec > 120 {
-					return appport.NewError(appport.CodeInvalidArgument, "timeoutSeconds must be 0..120")
+				if err != nil || sec < 0 || sec > 60 {
+					return appport.NewError(appport.CodeInvalidArgument, "timeoutSeconds must be 0..60")
 				}
 				w.TimeoutSeconds = sec
 			case "max_results":
 				n, err := strconv.Atoi(strings.TrimSpace(req.Value))
-				if err != nil || n < 0 || n > 50 {
-					return appport.NewError(appport.CodeInvalidArgument, "maxResults must be 0..50")
+				if err != nil || n < 0 || n > 10 {
+					return appport.NewError(appport.CodeInvalidArgument, "maxResults must be 0..10")
 				}
 				w.MaxResults = n
 			default:
@@ -358,6 +363,7 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 			}
 		}
 		next.SecretBackend = sb
+		next.AgentSecrets, next.AgentMCPSecrets = reloadSecretsFromStore(cfg.FilePath, sb, next.AgentSecrets, next.AgentMCPSecrets)
 		return true, nil
 
 	case "set_tool", "delete_tool":
@@ -365,21 +371,30 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		if toolName == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "tool name is required")
 		}
+		val := strings.TrimSpace(req.Value)
+		deleting := op == "delete_tool" || val == ""
+		if !deleting {
+			if err := config.ValidateTools(map[string]string{toolName: val}); err != nil {
+				return true, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
+		}
 		tools := make(map[string]string, len(next.Tools)+1)
 		maps.Copy(tools, next.Tools)
-		if op == "delete_tool" || strings.TrimSpace(req.Value) == "" {
+		if deleting {
 			delete(tools, toolName)
-			if cfg.FilePath != "" {
-				if err := config.DeleteSettingPath(cfg.FilePath, []string{"tools", toolName}); err != nil {
-					return true, err
-				}
-			}
 		} else {
-			tools[toolName] = strings.TrimSpace(req.Value)
-			if cfg.FilePath != "" {
-				if err := config.PatchSettings(cfg.FilePath, []config.JSONCPatch{{Path: []string{"tools", toolName}, Value: tools[toolName]}}); err != nil {
-					return true, err
+			tools[toolName] = val
+		}
+		if cfg.FilePath != "" {
+			if err := config.UpdateToolsConfig(cfg.FilePath, func(m map[string]string) error {
+				if deleting {
+					delete(m, toolName)
+				} else {
+					m[toolName] = val
 				}
+				return nil
+			}); err != nil {
+				return true, appport.NewError(appport.CodeInvalidArgument, err.Error())
 			}
 		}
 		next.Tools = tools
@@ -390,7 +405,23 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		if dir == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "folder path is required")
 		}
+		if dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				if dir == "~" {
+					dir = home
+				} else {
+					dir = filepath.Join(home, dir[2:])
+				}
+			}
+		}
 		clean := filepath.Clean(dir)
+		if !filepath.IsAbs(clean) {
+			return true, appport.NewError(appport.CodeInvalidArgument, "trusted folder must be an absolute path")
+		}
+		resolvedClean := clean
+		if eval, err := filepath.EvalSymlinks(clean); err == nil {
+			resolvedClean = filepath.Clean(eval)
+		}
 		folders := append([]string(nil), next.TrustedFolders...)
 		if op == "add_trusted_folder" {
 			if !config.IsLocalFolderTrusted(folders, clean) {
@@ -399,7 +430,21 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		} else {
 			filtered := make([]string, 0, len(folders))
 			for _, f := range folders {
-				if filepath.Clean(f) != clean {
+				cf := filepath.Clean(f)
+				if cf == "~" || strings.HasPrefix(cf, "~/") || strings.HasPrefix(cf, `~\`) {
+					if home, err := os.UserHomeDir(); err == nil && home != "" {
+						if cf == "~" {
+							cf = home
+						} else {
+							cf = filepath.Join(home, cf[2:])
+						}
+					}
+				}
+				rf := cf
+				if eval, err := filepath.EvalSymlinks(cf); err == nil {
+					rf = filepath.Clean(eval)
+				}
+				if cf != clean && rf != resolvedClean {
 					filtered = append(filtered, f)
 				}
 			}
@@ -512,8 +557,14 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 			na.Providers = cp
 			if strings.EqualFold(na.DefaultProvider, pid) && strings.EqualFold(na.DefaultModel, mid) {
 				na.DefaultModel = ""
-				if len(models) > 0 {
-					na.DefaultModel = models[0].ID
+				for _, m := range models {
+					if !m.Disabled {
+						na.DefaultModel = m.ID
+						break
+					}
+				}
+				if na.DefaultModel == "" {
+					reconcileDefaultAfterProviderChange(na, pid)
 				}
 			}
 			return nil
@@ -535,17 +586,18 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 			bg = norm
 		}
 		if cfg.FilePath != "" {
-			var opPatch config.JSONCPatch
-			if bg == "" {
-				opPatch = config.JSONCPatch{Path: []string{"theme", "background"}, Delete: true}
-			} else {
-				opPatch = config.JSONCPatch{Path: []string{"theme", "background"}, Value: bg}
-			}
-			if err := config.PatchSettings(cfg.FilePath, []config.JSONCPatch{opPatch}); err != nil {
+			if err := config.SaveThemeBackground(cfg.FilePath, bg); err != nil {
 				return true, err
 			}
 		}
 		next.Theme.Background = bg
+		if len(next.Theme.Overrides) > 0 {
+			for k := range next.Theme.Overrides {
+				if canon, ok := config.CanonicalThemeOverrideKey(k); ok && canon == "background" {
+					delete(next.Theme.Overrides, k)
+				}
+			}
+		}
 		return true, nil
 
 	case "set_theme_override":
@@ -562,24 +614,55 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 				val = norm
 			}
 		}
-		if cfg.FilePath != "" {
-			if err := config.SaveThemeColorOverride(cfg.FilePath, field, val); err != nil {
-				return true, err
-			}
-		}
 		switch field {
 		case "background":
+			if cfg.FilePath != "" {
+				if err := config.SaveThemeBackground(cfg.FilePath, val); err != nil {
+					return true, err
+				}
+			}
 			next.Theme.Background = val
+			if len(next.Theme.Overrides) > 0 {
+				for k := range next.Theme.Overrides {
+					if canon, ok := config.CanonicalThemeOverrideKey(k); ok && canon == "background" {
+						delete(next.Theme.Overrides, k)
+					}
+				}
+			}
 		case "foreground":
+			if cfg.FilePath != "" {
+				if err := config.SaveThemeColorOverride(cfg.FilePath, field, val); err != nil {
+					return true, err
+				}
+			}
 			next.Theme.Foreground = val
 		case "accent":
+			if cfg.FilePath != "" {
+				if err := config.SaveThemeColorOverride(cfg.FilePath, field, val); err != nil {
+					return true, err
+				}
+			}
 			next.Theme.Accent = val
 		case "syntax":
+			if cfg.FilePath != "" {
+				if err := config.SaveThemeColorOverride(cfg.FilePath, field, val); err != nil {
+					return true, err
+				}
+			}
 			next.Theme.Syntax = val
 		default:
 			canon, ok := config.CanonicalThemeOverrideKey(field)
 			if !ok {
 				return true, appport.NewError(appport.CodeInvalidArgument, "unknown theme override field "+req.Key)
+			}
+			if cfg.FilePath != "" {
+				patch := config.JSONCPatch{Path: []string{"theme", "overrides", canon}, Value: val}
+				if val == "" {
+					patch = config.JSONCPatch{Path: []string{"theme", "overrides", canon}, Delete: true}
+				}
+				if err := config.PatchSettings(cfg.FilePath, []config.JSONCPatch{patch}); err != nil {
+					return true, err
+				}
 			}
 			ov := maps.Clone(next.Theme.Overrides)
 			if ov == nil {

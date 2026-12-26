@@ -18,14 +18,61 @@ import (
 
 // --- Config & Model Catalog Domain Operations ---
 
-func notifySiblingDaemonsConfigChanged(cfgPath string) {
+const redactedHeaderValue = "[REDACTED]"
+
+func isSensitiveHeaderName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	if low == "authorization" || low == "proxy-authorization" || low == "cookie" || low == "set-cookie" {
+		return true
+	}
+	return strings.Contains(low, "api-key") || strings.Contains(low, "apikey") ||
+		strings.Contains(low, "token") || strings.Contains(low, "secret") || strings.Contains(low, "auth")
+}
+
+func isPlaceholderHeaderValue(v string) bool {
+	t := strings.TrimSpace(v)
+	return (strings.HasPrefix(t, "${env:") && strings.HasSuffix(t, "}")) ||
+		(strings.HasPrefix(t, "${secret:") && strings.HasSuffix(t, "}"))
+}
+
+func redactProviderHeaders(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if isSensitiveHeaderName(k) && strings.TrimSpace(v) != "" && !isPlaceholderHeaderValue(v) {
+			out[k] = redactedHeaderValue
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func reloadSecretsFromStore(cfgPath, backend string, fallbackProviders map[string]string, fallbackMCP map[string]config.BoundMCPSecret) (map[string]string, map[string]config.BoundMCPSecret) {
+	if strings.TrimSpace(cfgPath) == "" {
+		return fallbackProviders, fallbackMCP
+	}
+	config.InvalidateSecretStoreCache()
+	store, _ := config.OpenSecretStore(cfgPath, backend)
+	if bundle, _, err := store.Load(); err == nil {
+		return bundle.Providers, bundle.MCPSecrets
+	}
+	return fallbackProviders, fallbackMCP
+}
+
+func notifySiblingDaemonsConfigChanged(cfgPath, excludeDaemonID string) {
 	if strings.TrimSpace(cfgPath) == "" {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		daemon.NotifyConfigChanged(ctx, cfgPath, "")
+		daemon.NotifyConfigChanged(ctx, cfgPath, strings.TrimSpace(excludeDaemonID))
 	}()
 }
 
@@ -76,11 +123,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		p := cfg.NativeAgent.Providers[pid]
 		pModels := cfg.NativeAgent.ModelsForProvider(pid)
 		resolvedKey, keySrc := config.ResolveProviderAPIKey(pid, p, cfg.AgentSecrets)
-		var hdrs map[string]string
-		if len(p.Headers) > 0 {
-			hdrs = make(map[string]string, len(p.Headers))
-			maps.Copy(hdrs, p.Headers)
-		}
+		hdrs := redactProviderHeaders(p.Headers)
 		providers = append(providers, appport.ProviderSummary{
 			ID:                pid,
 			Name:              p.EffectiveName(pid),
@@ -154,6 +197,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 	return appport.ConfigSnapshot{
 		ConfigPath:                 cfg.FilePath,
 		ProjectConfigPath:          cfg.ProjectFilePath,
+		ConfigWatchError:           s.k.ConfigWatchError(),
 		UserName:                   cfg.EffectiveUserName(),
 		DefaultAgent:               cfg.DefaultAgent,
 		DefaultProvider:            cfg.NativeAgent.DefaultProvider,
@@ -210,8 +254,11 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 			if err := config.DeleteSettingPath(cfg.FilePath, path); err != nil {
 				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 			}
-			notifySiblingDaemonsConfigChanged(cfg.FilePath)
-			return s.WorkbenchReloadConfig(ctx)
+			snap, err := s.WorkbenchReloadConfig(ctx)
+			if err == nil {
+				notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
+			}
+			return snap, err
 		}
 		return s.WorkbenchGetConfig(ctx)
 	}
@@ -258,15 +305,25 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 	if req.ThemeMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.ThemeMode))
 		switch mode {
-		case "", "auto", "dark", "light":
+		case "", "auto":
 			next.Theme.Mode = mode
+		case "dark", "light":
+			next.Theme.Mode = mode
+			if req.ThemeName == nil {
+				next.Theme.Name = ""
+			}
 		case "high-contrast", "hc":
 			if preset, ok := config.FindThemeInConfig(cfg.FilePath, "high-contrast"); ok {
+				prevDark, prevLight := next.Theme.Dark, next.Theme.Light
 				prevBG := next.Theme.Background
+				prevOverrides := next.Theme.Overrides
 				next.Theme = preset.Theme.Clone()
-				if strings.EqualFold(prevBG, "transparent") || strings.EqualFold(prevBG, "opaque") {
+				next.Theme.Dark = prevDark
+				next.Theme.Light = prevLight
+				if strings.EqualFold(prevBG, "transparent") || strings.EqualFold(prevBG, "none") || strings.EqualFold(prevBG, "opaque") {
 					next.Theme.Background = prevBG
 				}
+				next.Theme.Overrides = prevOverrides
 				next.Theme.Mode = ""
 				hc := "high-contrast"
 				req.ThemeName = &hc
@@ -304,6 +361,13 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 			bg = norm
 		}
 		next.Theme.Background = strings.ToLower(bg)
+		if len(next.Theme.Overrides) > 0 {
+			for k := range next.Theme.Overrides {
+				if canon, ok := config.CanonicalThemeOverrideKey(k); ok && canon == "background" {
+					delete(next.Theme.Overrides, k)
+				}
+			}
+		}
 	}
 	if req.ThemeForeground != nil {
 		fg := strings.TrimSpace(*req.ThemeForeground)
@@ -389,6 +453,7 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "secretBackend must be file or keychain")
 		}
 		next.SecretBackend = sb
+		next.AgentSecrets, next.AgentMCPSecrets = reloadSecretsFromStore(cfg.FilePath, sb, next.AgentSecrets, next.AgentMCPSecrets)
 	}
 	if req.Shell != nil {
 		next.Shell = strings.TrimSpace(*req.Shell)
@@ -445,10 +510,12 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		if err := persistWorkbenchConfigUpdate(cfg.FilePath, req, next); err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
-		notifySiblingDaemonsConfigChanged(cfg.FilePath)
 	}
 
 	s.k.UpdateConfig(next)
+	if req.Persist && strings.TrimSpace(cfg.FilePath) != "" {
+		notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
+	}
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "updated"})
 	return s.WorkbenchGetConfig(ctx)
 }
@@ -464,33 +531,46 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 			return err
 		}
 		if strings.EqualFold(next.Theme.Background, "opaque") {
-			if err := config.PatchSettings(cfgPath, []config.JSONCPatch{{Path: []string{"theme", "background"}, Value: "opaque"}}); err != nil {
+			if err := config.SaveThemeBackground(cfgPath, "opaque"); err != nil {
 				return err
 			}
 		}
 	}
 	if req.ThemeMode != nil {
-		op := config.JSONCPatch{Path: []string{"theme", "mode"}, Value: next.Theme.Mode}
+		var patches []config.JSONCPatch
 		if next.Theme.Mode == "" {
-			op = config.JSONCPatch{Path: []string{"theme", "mode"}, Delete: true}
+			patches = append(patches, config.JSONCPatch{Path: []string{"theme", "mode"}, Delete: true})
+		} else {
+			patches = append(patches, config.JSONCPatch{Path: []string{"theme", "mode"}, Value: next.Theme.Mode})
 		}
-		if err := config.PatchSettings(cfgPath, []config.JSONCPatch{op}); err != nil {
+		if (next.Theme.Mode == "dark" || next.Theme.Mode == "light") && req.ThemeName == nil {
+			patches = append(patches, config.JSONCPatch{Path: []string{"theme", "name"}, Delete: true})
+		}
+		if err := config.PatchSettings(cfgPath, patches); err != nil {
 			return err
 		}
 	}
 	if req.ThemeDark != nil || req.ThemeLight != nil {
-		if err := config.SaveThemeAutoPair(cfgPath, next.Theme.Dark, next.Theme.Light); err != nil {
-			return err
+		if next.Theme.Dark != "" || next.Theme.Light != "" {
+			if err := config.SaveThemeAutoPair(cfgPath, next.Theme.Dark, next.Theme.Light); err != nil {
+				return err
+			}
+		}
+		var delPatches []config.JSONCPatch
+		if req.ThemeDark != nil && next.Theme.Dark == "" {
+			delPatches = append(delPatches, config.JSONCPatch{Path: []string{"theme", "dark"}, Delete: true})
+		}
+		if req.ThemeLight != nil && next.Theme.Light == "" {
+			delPatches = append(delPatches, config.JSONCPatch{Path: []string{"theme", "light"}, Delete: true})
+		}
+		if len(delPatches) > 0 {
+			if err := config.PatchSettings(cfgPath, delPatches); err != nil {
+				return err
+			}
 		}
 	}
 	if req.ThemeBackground != nil {
-		var op config.JSONCPatch
-		if next.Theme.Background == "" {
-			op = config.JSONCPatch{Path: []string{"theme", "background"}, Delete: true}
-		} else {
-			op = config.JSONCPatch{Path: []string{"theme", "background"}, Value: next.Theme.Background}
-		}
-		if err := config.PatchSettings(cfgPath, []config.JSONCPatch{op}); err != nil {
+		if err := config.SaveThemeBackground(cfgPath, next.Theme.Background); err != nil {
 			return err
 		}
 	}

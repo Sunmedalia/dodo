@@ -99,15 +99,74 @@ func (cv *CodeView) MoveCursor(delta int) bool {
 	return cv.CursorLine != prev
 }
 
+type codeWrapCache struct {
+	valid           bool
+	contentRev      uint64
+	startLine       int
+	showLineNumbers bool
+	showScrollbar   bool
+	availW          int
+	viewH           int
+	gutterW         int
+	codeW           int
+	hasScrollbar    bool
+	rows            []wrappedVisualRow
+	lineStarts      []int
+}
+
 func (cv *CodeView) ensureCursorVisible() {
 	viewH := cv.effectiveViewH()
 	startRow, endRow := cv.visualRowRangeForLine(cv.CursorLine)
-	if startRow < cv.ScrollY {
+	if endRow-startRow+1 >= viewH {
+		// Single wrapped line is taller than the viewport: anchor cleanly at
+		// startRow unless the viewport is already scrolled inside this line.
+		if cv.ScrollY < startRow || cv.ScrollY+viewH-1 > endRow {
+			cv.ScrollY = startRow
+		}
+	} else if startRow < cv.ScrollY {
 		cv.ScrollY = startRow
 	} else if endRow >= cv.ScrollY+viewH {
 		cv.ScrollY = endRow - viewH + 1
 	}
 	cv.clampScroll(viewH)
+}
+
+func (cv *CodeView) ensureWrappedLayout(availW, viewH int) *codeWrapCache {
+	if availW <= 0 {
+		availW = 80
+	}
+	if viewH <= 0 {
+		viewH = 1
+	}
+	baseLine := max(1, cv.StartLine)
+	c := &cv.wrapCache
+	if c.valid &&
+		c.contentRev == cv.contentRev &&
+		c.startLine == baseLine &&
+		c.showLineNumbers == cv.ShowLineNumbers &&
+		c.showScrollbar == cv.ShowScrollbar &&
+		c.availW == availW &&
+		c.viewH == viewH {
+		return c
+	}
+	gutterW, codeW, rows, lineStarts := cv.buildWrappedLayout(availW)
+	hasSB := cv.ShowScrollbar && len(rows) > viewH && availW > 1
+	if hasSB {
+		gutterW, codeW, rows, lineStarts = cv.buildWrappedLayout(availW - 1)
+	}
+	c.valid = true
+	c.contentRev = cv.contentRev
+	c.startLine = baseLine
+	c.showLineNumbers = cv.ShowLineNumbers
+	c.showScrollbar = cv.ShowScrollbar
+	c.availW = availW
+	c.viewH = viewH
+	c.gutterW = gutterW
+	c.codeW = codeW
+	c.hasScrollbar = hasSB
+	c.rows = rows
+	c.lineStarts = lineStarts
+	return c
 }
 
 func (cv *CodeView) buildWrappedLayout(availW int) (gutterW, codeW int, rows []wrappedVisualRow, lineStarts []int) {
@@ -133,20 +192,6 @@ func (cv *CodeView) buildWrappedLayout(availW int) (gutterW, codeW int, rows []w
 	return gutterW, codeW, rows, lineStarts
 }
 
-func (cv *CodeView) effectiveWrapWidth() int {
-	w := cv.lastRect.W
-	if w <= 0 {
-		return 80
-	}
-	if cv.ShowScrollbar && w > 1 {
-		_, _, rows, _ := cv.buildWrappedLayout(w)
-		if len(rows) > cv.effectiveViewH() {
-			return w - 1
-		}
-	}
-	return w
-}
-
 func (cv *CodeView) visualRowCount() int {
 	if cv == nil || len(cv.lines) == 0 {
 		return 0
@@ -154,8 +199,7 @@ func (cv *CodeView) visualRowCount() int {
 	if !cv.WrapLines {
 		return len(cv.lines)
 	}
-	_, _, rows, _ := cv.buildWrappedLayout(cv.effectiveWrapWidth())
-	return len(rows)
+	return len(cv.ensureWrappedLayout(cv.lastRect.W, cv.effectiveViewH()).rows)
 }
 
 func (cv *CodeView) visualRowForLine(line int) int {
@@ -176,13 +220,51 @@ func (cv *CodeView) visualRowRangeForLine(line int) (start, end int) {
 	if !cv.WrapLines {
 		return line, line
 	}
-	_, _, rows, starts := cv.buildWrappedLayout(cv.effectiveWrapWidth())
-	start = starts[line]
-	end = len(rows) - 1
-	if line+1 < len(starts) {
-		end = max(start, starts[line+1]-1)
+	c := cv.ensureWrappedLayout(cv.lastRect.W, cv.effectiveViewH())
+	start = c.lineStarts[line]
+	end = len(c.rows) - 1
+	if line+1 < len(c.lineStarts) {
+		end = max(start, c.lineStarts[line+1]-1)
 	}
 	return start, end
+}
+
+func (cv *CodeView) visualRowForLineByte(line, startByte int) int {
+	start, end := cv.visualRowRangeForLine(line)
+	if !cv.WrapLines || start >= end || startByte <= 0 || line < 0 || line >= len(cv.lines) {
+		return start
+	}
+	txt := cv.lines[line]
+	if startByte > len(txt) {
+		startByte = len(txt)
+	}
+	col := render.MeasureWidth(txt[:startByte])
+	c := cv.ensureWrappedLayout(cv.lastRect.W, cv.effectiveViewH())
+	res := start
+	for vr := start; vr <= end && vr < len(c.rows); vr++ {
+		if c.rows[vr].startCol <= col {
+			res = vr
+		} else {
+			break
+		}
+	}
+	return res
+}
+
+func (cv *CodeView) scrollToMatch(m SearchMatch) {
+	if cv == nil || len(cv.lines) == 0 {
+		return
+	}
+	line := max(0, min(m.Line, len(cv.lines)-1))
+	if cv.ShowCursor {
+		cv.CursorLine = line
+	}
+	targetRow := cv.visualRowForLineByte(line, m.StartByte)
+	viewH := cv.effectiveViewH()
+	if targetRow < cv.ScrollY || targetRow >= cv.ScrollY+viewH {
+		cv.ScrollY = max(0, targetRow-viewH/3)
+	}
+	cv.clampScroll(viewH)
 }
 
 // SelectedRange returns the inclusive 1-based file line range when visual line
@@ -259,11 +341,11 @@ func (cv *CodeView) renderWrapped(c *render.Canvas, hm *render.HitMap, rect layo
 	numDigits := len(strconv.Itoa(max(1, baseLine+len(cv.lines)-1)))
 
 	contentRect := rect
-	gutterW, codeW, vrows, _ := cv.buildWrappedLayout(contentRect.W)
-	hasScrollbar := cv.ShowScrollbar && len(vrows) > rect.H && rect.W > 1
+	wl := cv.ensureWrappedLayout(rect.W, rect.H)
+	gutterW, codeW, vrows := wl.gutterW, wl.codeW, wl.rows
+	hasScrollbar := wl.hasScrollbar
 	if hasScrollbar {
 		contentRect.W--
-		gutterW, codeW, vrows, _ = cv.buildWrappedLayout(contentRect.W)
 	}
 
 	maxScroll := max(0, len(vrows)-rect.H)

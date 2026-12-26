@@ -113,3 +113,37 @@ func TestThemePickerLivePreviewEscRevertAndEnterPersist(t *testing.T) {
 		t.Fatalf("config.updated hot-reload failed: theme=%q transparent=%v", m.ThemeName(), m.Theme().IsTransparent())
 	}
 }
+
+func TestThemeModeCycleAndDarkLightPersist(t *testing.T) {
+	fb := newFakeBackend()
+	cfgPort := &fakeThemeConfigPort{
+		snap: appport.ConfigSnapshot{ThemeName: "auto", ThemeMode: "auto"},
+	}
+	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
+		o.ThemeName = "auto"
+		o.Client.Config = cfgPort
+	})
+	ctx := context.Background()
+	h.DrainCmds(ctx)
+
+	// Cycle via real prefix chord ^B m: auto -> dark -> light -> high-contrast -> auto.
+	wantModes := []string{"dark", "light", "high-contrast", "auto"}
+	for _, want := range wantModes {
+		h.SendKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+		h.SendKey(tcell.KeyRune, 'm', tcell.ModNone)
+		h.DrainCmds(ctx)
+		if got := m.ThemeName(); !strings.EqualFold(got, want) {
+			t.Fatalf("after ^B m: ThemeName() = %q, want %q", got, want)
+		}
+	}
+	if len(cfgPort.updates) < 4 {
+		t.Fatalf("expected 4 persisted theme updates, got %d", len(cfgPort.updates))
+	}
+	// Switching to "dark" or "light" must send ThemeMode without setting ThemeName="dark".
+	if cfgPort.updates[0].ThemeMode == nil || *cfgPort.updates[0].ThemeMode != "dark" || cfgPort.updates[0].ThemeName != nil {
+		t.Fatalf("dark update = %+v, want ThemeMode=dark ThemeName=nil", cfgPort.updates[0])
+	}
+	if cfgPort.updates[1].ThemeMode == nil || *cfgPort.updates[1].ThemeMode != "light" || cfgPort.updates[1].ThemeName != nil {
+		t.Fatalf("light update = %+v, want ThemeMode=light ThemeName=nil", cfgPort.updates[1])
+	}
+}

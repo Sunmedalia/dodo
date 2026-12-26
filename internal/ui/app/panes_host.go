@@ -99,6 +99,9 @@ func (m *WorkbenchModel) pruneClosedPanes() {
 	}
 	for uid := range m.panes {
 		if _, ok := alive[uid]; !ok {
+			if m.panes[uid] != nil && m.panes[uid].Kind() == "config" {
+				m.restoreThemePreview()
+			}
 			delete(m.panes, uid)
 			delete(m.paneSizes, uid)
 			delete(m.paneRects, uid)

@@ -101,15 +101,15 @@ type Model struct {
 
 	deliveries map[uint64]*appport.InboxDeliveryRecord
 
-	list              *kit.VirtualList
-	detailScroll      int
-	detailTotalLines  int
-	detailViewH       int
-	detailScrollRect  layout.Rect
-	focus             focusSide
-	narrowDetail      bool
-	hits              *render.HitMap
-	lastMouseBtns     tcell.ButtonMask
+	list             *kit.VirtualList
+	detailScroll     int
+	detailTotalLines int
+	detailViewH      int
+	detailScrollRect layout.Rect
+	focus            focusSide
+	narrowDetail     bool
+	hits             *render.HitMap
+	lastMouseBtns    tcell.ButtonMask
 
 	composeModal *kit.FormModal
 	replyToID    uint64
@@ -359,7 +359,19 @@ func (m *Model) handleActionDone(msg inboxActionDoneMsg, ctx pane.Context) runti
 	return m.refreshCmd()
 }
 
+func (m *Model) canRetryDelivery(id uint64) bool {
+	if m == nil || id == 0 {
+		return false
+	}
+	d := m.deliveries[id]
+	return d != nil && (d.State == "schedule_failed" || d.State == "retry_pending")
+}
+
 func (m *Model) rebuildFiltered(preserveID uint64) {
+	prevSelID := uint64(0)
+	if cur, ok := m.selectedMessage(); ok {
+		prevSelID = cur.ID
+	}
 	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
 	out := make([]appport.InboxMessage, 0, len(m.messages))
 	for _, msg := range m.messages {
@@ -377,7 +389,7 @@ func (m *Model) rebuildFiltered(preserveID uint64) {
 		m.detailScroll = 0
 		return
 	}
-	nextIdx := m.list.Selection
+	nextIdx := 0
 	if preserveID != 0 {
 		for i, msg := range out {
 			if msg.ID == preserveID {
@@ -386,13 +398,10 @@ func (m *Model) rebuildFiltered(preserveID uint64) {
 			}
 		}
 	}
-	if nextIdx < 0 {
-		nextIdx = 0
-	}
-	if nextIdx >= len(out) {
-		nextIdx = len(out) - 1
-	}
 	m.list.Select(nextIdx)
+	if out[nextIdx].ID != prevSelID {
+		m.detailScroll = 0
+	}
 }
 
 func isUnreadMessage(msg appport.InboxMessage) bool {

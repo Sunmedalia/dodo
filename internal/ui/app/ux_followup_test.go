@@ -219,5 +219,69 @@ func TestLiveRunningStatusDetectionAndEventRefresh(t *testing.T) {
 	if !isPaneRunning(appport.PaneInfo{Kind: "terminal", ExternalAgent: "codex", ExternalState: "running"}) {
 		t.Fatal("hook-reported running external agent must count as running")
 	}
+	// Stale external hook when PTY has already settled back to idle must not count as running.
+	if isPaneRunning(appport.PaneInfo{Kind: "terminal", State: "idle", ExternalAgent: "claude", ExternalState: "running"}) {
+		t.Fatal("stale external hook with terminal State=idle must not count as running")
+	}
 	_ = runtime.QuitMsg{}
+}
+
+func TestReviewRegressionsStaleSnapshotScreenOSC99SidebarHoverAndOpsFilter(t *testing.T) {
+	fb := newFakeBackend()
+	for i := range fb.snap.Panes {
+		fb.snap.Panes[i].PendingPermissions = 0
+		fb.snap.Panes[i].AgentTurnActive = false
+		fb.snap.Panes[i].AgentState = "idle"
+	}
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	h.Draw()
+
+	// 1. Live stream marks pn_agent TurnActive=true, then a stale in-flight snapshot (Seq=1 < minSeq)
+	//    arrives with TurnActive=false: must NOT flip back to idle or fire a false "Completed" alert!
+	staleSeq := m.store.NextRefreshSeq()
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn_agent",
+		Event: appport.AgentStreamEvent{
+			PaneUID:  "pn_agent",
+			Revision: 5,
+			Kind:     "meta",
+			Meta:     &appport.AgentMetaDelta{TurnActive: true, State: "thinking"},
+		},
+	})
+	staleSnap := fb.snap
+	staleSnap.Version++
+	h.Send(store.WorkspaceSnapshotMsg{Seq: staleSeq, Snapshot: staleSnap})
+	if _, running, _, _ := m.globalLiveCounts(); running != 1 {
+		t.Fatalf("stale snapshot must not clobber live TurnActive=true, got running=%d", running)
+	}
+	if len(m.unreadDone) != 0 {
+		t.Fatalf("stale snapshot must not fire false Completed alert, got %+v", m.unreadDone)
+	}
+
+	// 2. GNU screen passthrough for Kitty OSC 99 must use BEL (\x07), never ESC\ inside DCS.
+	t.Setenv("TMUX", "")
+	t.Setenv("STY", "12345.pts-0.host")
+	t.Setenv("KITTY_WINDOW_ID", "1")
+	seq := encodeDesktopNotification("Done", "Build ok")
+	if !strings.HasPrefix(seq, "\x1bP") || strings.Contains(seq, "\x1b\\\x1b\\") || !strings.Contains(seq, "\x07\x1b\\") {
+		t.Fatalf("GNU screen Kitty OSC 99 should use BEL inside DCS chunks, got %q", seq)
+	}
+
+	// 3. Sidebar hover '×' stays visible when hovering the close hit ID.
+	m.hoverHitID = "sidebar:close:pane:pn_agent"
+	if !m.isSidebarRowHovered(sidebarRow{ID: "sidebar:pane:pn_agent", Kind: sidebarRowPane, PaneUID: "pn_agent"}) {
+		t.Fatal("hovering sidebar:close:pane:<uid> must keep row hovered so '×' does not vanish")
+	}
+
+	// 4. Ops modal toast filter handles 'q' and Esc without closing the Ops modal.
+	m.openToastsModal()
+	m.ops.toastFiltering = true
+	h.SendKey(tcell.KeyRune, 'q', tcell.ModNone)
+	if m.ActiveOverlay() != "ops" || m.ops.toastFilter != "q" {
+		t.Fatalf("'q' in toast filter should append 'q' and keep Ops modal open; overlay=%q filter=%q", m.ActiveOverlay(), m.ops.toastFilter)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	if m.ActiveOverlay() != "ops" || m.ops.toastFiltering {
+		t.Fatalf("Esc in toast filter should exit filter mode without closing Ops modal; overlay=%q filtering=%v", m.ActiveOverlay(), m.ops.toastFiltering)
+	}
 }

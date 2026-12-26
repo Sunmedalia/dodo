@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"dodo/internal/appport"
@@ -489,9 +490,11 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		to, body := "", ""
 		if arg != "" {
 			fields := strings.Fields(arg)
-			if len(fields) >= 2 && strings.HasPrefix(fields[0], "@") {
+			if strings.HasPrefix(fields[0], "@") {
 				to = strings.TrimPrefix(fields[0], "@")
-				body = strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
+				if len(fields) >= 2 {
+					body = strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
+				}
 			} else {
 				body = arg
 			}
@@ -632,15 +635,16 @@ func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cm
 }
 
 func (m *Model) handleApprovalResolvedMsg(msg approvalResolvedMsg, ctx pane.Context) runtime.Cmd {
-	if m.resolvingPermID == msg.permissionID {
+	if m.resolvingPermID != "" && m.resolvingPermID == msg.permissionID {
 		m.resolvingPermID = ""
 	}
-	if msg.err != nil {
+	already := msg.res.AlreadyResolved || appport.IsCode(msg.err, appport.CodeAlreadyResolved)
+	if !already && msg.err != nil {
 		m.setNotice(fmt.Sprintf("Approval error: %v", msg.err), kit.ToneError, ctx)
 		return nil
 	}
 
-	if msg.res.Applied || msg.res.AlreadyResolved {
+	if msg.res.Applied || already {
 		kept := m.permissions[:0]
 		for _, p := range m.permissions {
 			if p.ID != msg.permissionID {
@@ -648,8 +652,20 @@ func (m *Model) handleApprovalResolvedMsg(msg approvalResolvedMsg, ctx pane.Cont
 			}
 		}
 		m.permissions = kept
+		delete(m.permSeenAt, msg.permissionID)
+		if len(m.permissions) > 0 && m.permissions[0].ID != "" {
+			if m.permSeenAt == nil {
+				m.permSeenAt = make(map[string]time.Time)
+			}
+			if _, seen := m.permSeenAt[m.permissions[0].ID]; !seen {
+				m.permSeenAt[m.permissions[0].ID] = m.nowTime()
+			}
+		}
+		if m.permDetailOpen && (len(m.permissions) == 0 || m.permissions[0].ID != m.permDetailID) {
+			m.closePermissionDetails()
+		}
 		label := approvalDecisionLabel(msg.decision)
-		if msg.res.AlreadyResolved {
+		if already {
 			m.setNotice("Approval already resolved", kit.ToneInfo, ctx)
 		} else {
 			m.setNotice("Permission: "+label, kit.ToneSuccess, ctx)

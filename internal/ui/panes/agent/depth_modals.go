@@ -63,8 +63,18 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 			srv := strings.TrimSpace(arg[len("reconnect "):])
 			return m.reconnectMCPCmd(srv), true
 		}
-		if strings.EqualFold(strings.TrimSpace(arg), "manage") || m.cfgAdvPort() != nil && m.advPort() == nil {
-			return m.openAgentConfigOverlay(agentCfgMCP), true
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "manage", "config", "edit", "add":
+			if m.cfgAdvPort() != nil {
+				return m.openAgentConfigOverlay(agentCfgMCP), true
+			}
+		case "status", "list":
+			m.openMCPModal()
+			return m.mcpStatusCmd(), true
+		}
+		if m.advPort() != nil {
+			m.openMCPModal()
+			return m.mcpStatusCmd(), true
 		}
 		if m.cfgAdvPort() != nil {
 			return m.openAgentConfigOverlay(agentCfgMCP), true

@@ -582,7 +582,9 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 		return m.openAttentionDropdown("done", ax, ay, true, false)
 	case "status:recent_done", "topbar:recent_done":
 		if recent := m.activeRecentDone(); recent != nil && recent.paneUID != "" {
-			return m.jumpFromNotification(recent.paneUID)
+			uid := recent.paneUID
+			m.attention.recentDone = nil
+			return m.jumpFromNotification(uid)
 		}
 	case "status:toast":
 		return m.openToastsModal()

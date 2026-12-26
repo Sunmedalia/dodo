@@ -57,6 +57,7 @@ func permissionRiskTone(risk string) (string, kit.BadgeTone) {
 type permButtonSpec struct {
 	label    string
 	compact  string
+	mini     string
 	decision string
 	tone     kit.BadgeTone
 	enabled  bool
@@ -88,27 +89,33 @@ func permissionButtonsFor(perm appport.PermissionItem, allowAlways bool) []permB
 			primary := false
 			prefix := fmt.Sprintf("[%d] ", i+1)
 			compact := prefix + name
+			mini := fmt.Sprintf("[%d]", i+1)
 			switch decision {
 			case "allow_once":
 				prefix = "[1/a] "
 				compact = "[a] Allow"
+				mini = "[a]"
 				tone = kit.ToneSuccess
 				primary = true
 			case "allow_always":
 				prefix = "[2/A] "
 				compact = "[A] Always"
+				mini = "[A]"
 				tone = kit.ToneInfo
 			case "reject":
 				prefix = "[3/r] "
 				compact = "[r] Reject"
+				mini = "[r]"
 				tone = kit.ToneError
 			case "cancel":
 				prefix = "[4/c] "
 				compact = "[c] Cancel"
+				mini = "[c]"
 			}
 			out = append(out, permButtonSpec{
 				label:    prefix + name,
 				compact:  compact,
+				mini:     mini,
 				decision: decision,
 				tone:     tone,
 				enabled:  true,
@@ -119,6 +126,7 @@ func permissionButtonsFor(perm appport.PermissionItem, allowAlways bool) []permB
 			out = append(out, permButtonSpec{
 				label:    "[4/c] Cancel",
 				compact:  "[c] Cancel",
+				mini:     "[c]",
 				decision: "cancel",
 				tone:     kit.ToneNeutral,
 				enabled:  true,
@@ -129,78 +137,77 @@ func permissionButtonsFor(perm appport.PermissionItem, allowAlways bool) []permB
 
 	out := make([]permButtonSpec, 0, 4)
 	out = append(out, permButtonSpec{
-		label: "[1/a] Allow Once", compact: "[a] Allow",
+		label: "[1/a] Allow Once", compact: "[a] Allow", mini: "[a]",
 		decision: "allow_once", tone: kit.ToneSuccess, enabled: true, primary: true,
 	})
 	if allowAlways {
 		out = append(out, permButtonSpec{
-			label: "[2/A] Always Allow", compact: "[A] Always",
+			label: "[2/A] Always Allow", compact: "[A] Always", mini: "[A]",
 			decision: "allow_always", tone: kit.ToneInfo, enabled: true,
 		})
 	}
 	out = append(out,
 		permButtonSpec{
-			label: "[3/r] Reject", compact: "[r] Reject",
+			label: "[3/r] Reject", compact: "[r] Reject", mini: "[r]",
 			decision: "reject", tone: kit.ToneError, enabled: true,
 		},
 		permButtonSpec{
-			label: "[4/c] Cancel", compact: "[c] Cancel",
+			label: "[4/c] Cancel", compact: "[c] Cancel", mini: "[c]",
 			decision: "cancel", tone: kit.ToneNeutral, enabled: true,
 		},
 	)
 	return out
 }
 
-func permButtonsLayout(buttons []permButtonSpec, availW int) (useCompact bool, rows int) {
+func permButtonsLayout(buttons []permButtonSpec, availW int) (mode uint8, rows int) {
 	if len(buttons) == 0 || availW <= 0 {
-		return false, 1
+		return 0, 1
 	}
-	fullW := 0
-	compactW := 0
-	for i, b := range buttons {
-		if i > 0 {
-			fullW++
-			compactW++
-		}
-		fullW += kit.MeasureButton(b.label)
-		compactW += kit.MeasureButton(b.compact)
-	}
-	if fullW <= availW {
-		return false, 1
-	}
-	if compactW <= availW {
-		return true, 1
-	}
-	rows = 1
-	x := 0
-	for _, b := range buttons {
-		w := kit.MeasureButton(b.compact)
-		if x > 0 && x+1+w > availW {
-			rows++
-			x = w
-		} else {
-			if x > 0 {
-				x++
+	measure := func(lbl func(permButtonSpec) string) (totalW, wrapRows int) {
+		wrapRows = 1
+		x := 0
+		for i, b := range buttons {
+			w := kit.MeasureButton(lbl(b))
+			if i > 0 {
+				totalW++
 			}
-			x += w
+			totalW += w
+			if x > 0 && x+1+w > availW {
+				wrapRows++
+				x = w
+			} else {
+				if x > 0 {
+					x++
+				}
+				x += w
+			}
 		}
+		return totalW, wrapRows
 	}
-	if rows > 2 {
-		rows = 2
+	if fullW, _ := measure(func(b permButtonSpec) string { return b.label }); fullW <= availW {
+		return 0, 1
 	}
-	return true, rows
+	compactW, compactRows := measure(func(b permButtonSpec) string { return b.compact })
+	if compactW <= availW {
+		return 1, 1
+	}
+	if compactRows <= 2 {
+		return 1, compactRows
+	}
+	_, miniRows := measure(func(b permButtonSpec) string { return b.mini })
+	return 2, min(2, max(1, miniRows))
 }
 
 func (m *Model) permissionCardHeight(paneW, maxH int) int {
-	if len(m.permissions) == 0 || maxH < 4 {
+	if len(m.permissions) == 0 || paneW < 12 || maxH < 4 {
 		return 0
 	}
 	perm := m.permissions[0]
-	innerW := max(12, paneW-2)
+	innerW := max(1, paneW-2)
 	buttons := permissionButtonsFor(perm, canAllowAlways(perm))
 	_, btnRows := permButtonsLayout(buttons, innerW)
 	h := 3 + btnRows // top border + header row + button row(s) + bottom border
-	if summary := formatPermissionCardSummary(perm); summary != "" && maxH >= h+1 {
+	if summary := m.permissionCardSummary(perm); summary != "" && maxH >= h+1 {
 		detailLines := render.WrapText(summary, innerW)
 		h += min(len(detailLines), 2)
 	}
@@ -356,13 +363,13 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 
 	allowAlways := canAllowAlways(perm)
 	buttons := permissionButtonsFor(perm, allowAlways)
-	useCompact, btnRows := permButtonsLayout(buttons, inner.W)
+	btnMode, btnRows := permButtonsLayout(buttons, inner.W)
 	if inner.H-1 < btnRows {
 		btnRows = max(1, inner.H-1)
 	}
 	btnStartY := inner.Y + inner.H - btnRows
 
-	summary := formatPermissionCardSummary(perm)
+	summary := m.permissionCardSummary(perm)
 	if summary != "" && y < btnStartY {
 		detailSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
 		wrapped := render.WrapText(summary, inner.W)
@@ -388,7 +395,7 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 		}
 	}
 
-	if m.resolvingPermID == perm.ID {
+	if m.resolvingPermID != "" && m.resolvingPermID == perm.ID {
 		resSt := tcell.StyleDefault.Foreground(th.Info).Background(bg).Bold(true)
 		c.DrawTextEllipsis(inner.X, btnStartY, inner.W, "◐ Resolving…", resSt)
 		return
@@ -399,8 +406,10 @@ func (m *Model) renderPermissionCard(c *render.Canvas, hits *render.HitMap, rect
 	btnEndX := inner.X + inner.W
 	for _, btn := range buttons {
 		lbl := btn.label
-		if useCompact {
+		if btnMode == 1 {
 			lbl = btn.compact
+		} else if btnMode == 2 {
+			lbl = btn.mini
 		}
 		bw := kit.MeasureButton(lbl)
 		if bx > inner.X && bx+bw > btnEndX && by+1 < inner.Y+inner.H {
@@ -471,8 +480,7 @@ func (m *Model) handlePermissionKey(name string, ctx pane.Context) (runtime.Cmd,
 	case "alt+4":
 		return dispatchGuarded("cancel")
 	case "alt+d":
-		m.permDetailOpen = true
-		m.permDetailScroll = 0
+		m.openPermissionDetails(perm, ctx)
 		return nil, true
 	}
 
@@ -490,8 +498,7 @@ func (m *Model) handlePermissionKey(name string, ctx pane.Context) (runtime.Cmd,
 	case "4", "c":
 		return dispatchGuarded("cancel")
 	case "d":
-		m.permDetailOpen = true
-		m.permDetailScroll = 0
+		m.openPermissionDetails(perm, ctx)
 		return nil, true
 	case "y":
 		if payload := m.permissionCopyPayload(perm); payload != "" && ctx.CopyText != nil {
@@ -505,7 +512,7 @@ func (m *Model) handlePermissionKey(name string, ctx pane.Context) (runtime.Cmd,
 
 func (m *Model) dispatchPermission(perm appport.PermissionItem, decision string, ctx pane.Context) runtime.Cmd {
 	decision = normalizePermDecision(decision)
-	if m.resolvingPermID == perm.ID {
+	if m.resolvingPermID != "" && m.resolvingPermID == perm.ID {
 		return nil
 	}
 	if decision == "allow_always" && !canAllowAlways(perm) {

@@ -181,3 +181,101 @@ func TestAgentConfigOverlayProvidersModelsSkillsMCPSafety(t *testing.T) {
 		t.Fatalf("agent config mutations = %v, want %v", gotOps, wantOps)
 	}
 }
+
+func TestAgentConfigReviewRegressions(t *testing.T) {
+	cfgPort := &fakeAgentCfgPort{
+		snap: appport.ConfigSnapshot{
+			Providers: []appport.ProviderSummary{
+				{ID: "openai", Name: "OpenAI", Kind: "openai-chat", Headers: map[string]string{"X-Org": "acme"}},
+			},
+		},
+		eco: appport.EcosystemSnapshot{
+			MCPServers: []appport.EcosystemMCPInfo{
+				{ID: "fs", Transport: "stdio", Command: "npx", Args: []string{"-y", "/path/with spaces/srv"}, Source: "global", Trusted: true},
+			},
+		},
+	}
+	fa := &fakeAgentPort{}
+	adv := &fakeAdvAgentPort{
+		fakeAgentPort: fa,
+		mcpServers:    []appport.MCPServerStatusInfo{{Name: "fs", Transport: "stdio", Status: "connected", ToolCount: 3}},
+	}
+	var inboxCalls [][2]string
+	m := New("pn-ag-reg", 1, adv, nil, nil)
+	m.SetConfigPort(cfgPort)
+	ad := &cfgOverlayHarness{
+		m: m,
+		ctx: pane.Context{
+			PaneUID: "pn-ag-reg", WorkspaceID: 1, Focused: true, Width: 112, Height: 30, Theme: theme.DarkTheme(),
+			OpenInbox: func(to, body string) { inboxCalls = append(inboxCalls, [2]string{to, body}) },
+		},
+	}
+	th := runtime.NewTestHarness(ad, 112, 30)
+	ctx := context.Background()
+
+	// 1. /inbox @alice must open inbox targeted at alice (body=""), never broadcast "@alice".
+	for _, r := range "/inbox @alice" {
+		th.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	if len(inboxCalls) != 1 || inboxCalls[0][0] != "alice" || inboxCalls[0][1] != "" {
+		t.Fatalf("/inbox @alice called OpenInbox(%+v), want [alice, \"\"]", inboxCalls)
+	}
+
+	// 2. /mcp opens live runtime MCP status modal even when cfgAdvPort is set; /mcp manage opens Agent Config MCP tab.
+	for _, r := range "/mcp" {
+		th.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	if m.hasAgentCfgOverlay() || m.depth.infoKind != infoMCP {
+		t.Fatalf("/mcp should open live MCP status modal, got cfgOverlay=%v infoKind=%v", m.hasAgentCfgOverlay(), m.depth.infoKind)
+	}
+	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	for _, r := range "/mcp manage" {
+		th.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	if !m.hasAgentCfgOverlay() || m.cfgOverlay.tab != agentCfgMCP {
+		t.Fatalf("/mcp manage should open Agent Config MCP tab, got open=%v tab=%v", m.hasAgentCfgOverlay(), m.cfgOverlay.tab)
+	}
+
+	// 3. Editing MCP server preserves Args (including spaces) across open & submit!
+	th.SendKey(tcell.KeyRune, 'e', tcell.ModNone)
+	if m.cfgOverlay.form == nil {
+		t.Fatal("expected edit MCP form")
+	}
+	th.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	th.DrainCmds(ctx)
+	cfgPort.mu.Lock()
+	if len(cfgPort.mutations) != 1 || cfgPort.mutations[0].Op != "upsert_mcp" ||
+		len(cfgPort.mutations[0].Args) != 2 || cfgPort.mutations[0].Args[1] != "/path/with spaces/srv" {
+		t.Fatalf("MCP edit did not preserve Args with spaces: %+v", cfgPort.mutations)
+	}
+	cfgPort.mu.Unlock()
+
+	// 4. Provider form validates bad timeout without closing and sends HeadersSet=true on valid submit.
+	th.SendKey(tcell.KeyRune, '1', tcell.ModNone) // Providers tab
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)  // Edit OpenAI
+	if m.cfgOverlay.form == nil {
+		t.Fatal("expected edit provider form")
+	}
+	m.cfgOverlay.form.Fields[7].Value = "abc"
+	m.cfgOverlay.form.Fields[7].Kind = 0 // FieldText
+	m.cfgOverlay.form.FocusIdx = 7
+	th.SendKey(tcell.KeyRune, 'x', tcell.ModNone) // appends 'x' to timeout field
+	th.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	if m.cfgOverlay.form == nil || m.cfgOverlay.form.Error == "" {
+		t.Fatal("invalid timeout must keep provider form open with validation error")
+	}
+	th.SendKey(tcell.KeyBackspace, 0, tcell.ModNone) // clear 'x' -> valid empty timeout
+	th.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	th.DrainCmds(ctx)
+	cfgPort.mu.Lock()
+	defer cfgPort.mu.Unlock()
+	if len(cfgPort.upserts) != 1 || !cfgPort.upserts[0].HeadersSet {
+		t.Fatalf("expected ProviderUpsertRequest with HeadersSet=true, got %+v", cfgPort.upserts)
+	}
+}

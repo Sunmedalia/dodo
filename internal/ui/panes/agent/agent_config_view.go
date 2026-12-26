@@ -36,8 +36,12 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 
 	bg := th.PopupBG()
 	bodyZ := m.cfgOverlay.modal.BodyZIndex()
+	parentHits := hits
+	if m.cfgOverlay.remote != nil || m.cfgOverlay.form != nil {
+		parentHits = nil
+	}
 
-	m.cfgOverlay.modal.Render(canvas, hits, th, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+	m.cfgOverlay.modal.Render(canvas, parentHits, th, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 		if rect.W <= 0 || rect.H <= 0 {
 			return
 		}
@@ -145,10 +149,17 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 		}
 	})
 
+	childZ := bodyZ + 10
 	if m.cfgOverlay.remote != nil {
+		if m.cfgOverlay.remote.modal != nil {
+			m.cfgOverlay.remote.modal.ZIndex = childZ
+		}
 		m.renderRemoteModelPicker(canvas, hits, th)
 	}
 	if m.cfgOverlay.form != nil {
+		if m.cfgOverlay.form.Modal != nil {
+			m.cfgOverlay.form.Modal.ZIndex = childZ
+		}
 		m.cfgOverlay.form.Render(canvas, hits, th)
 	}
 }
@@ -159,7 +170,8 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 		return
 	}
 	bg := th.PopupBG()
-	rp.modal.Render(canvas, hits, th, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
+	bodyZ := rp.modal.BodyZIndex()
+	rp.modal.Render(canvas, hits, th, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 		if rect.W <= 0 || rect.H <= 0 {
 			return
 		}
@@ -173,6 +185,7 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 			idx := rp.scroll + vi
 			mod := rp.models[idx]
 			ry := rect.Y + vi
+			rowRect := layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}
 			sel := idx == rp.selected
 			rowBG := bg
 			st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG)
@@ -180,7 +193,7 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 				rowBG = th.SurfaceAccent
 				st = th.SelectionStyle()
 			}
-			body.Fill(layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}, ' ', st)
+			body.Fill(rowRect, ' ', st)
 			mark := "[ ]"
 			if rp.checked[mod.ID] {
 				mark = "[✓]"
@@ -193,6 +206,16 @@ func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitM
 				line += fmt.Sprintf(" (%dk)", mod.ContextWindow/1000)
 			}
 			body.DrawTextEllipsis(rect.X+1, ry, max(1, rect.W-2), line, st)
+			if hm != nil {
+				hm.Add(render.HitTarget{
+					Rect:   rowRect,
+					Kind:   render.HitButton,
+					ID:     fmt.Sprintf("agent:remote:row:%d", idx),
+					Index:  idx,
+					Data:   remoteModelRowHit{index: idx},
+					ZIndex: bodyZ + 1,
+				})
+			}
 		}
 	})
 }

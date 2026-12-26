@@ -11,7 +11,7 @@ func (tb *TabBar) paintTabLeadingEdge(c *render.Canvas, x, y int, isFirst, activ
 		// Box-drawing vertical dividers sit on the horizontal center (50%) of their cell.
 		// Fill only the right half ('▐') with the tab background so the first tab's left edge
 		// aligns pixel-for-pixel with the sidebar divider below it.
-		if tb.ASCII {
+		if tb.ASCII || th.NoColor || !tabBG.Valid() || tabBG == tcell.ColorDefault || tabBG == th.Surface1 {
 			c.SetCell(x, y, ' ', th.PanelStyle())
 		} else {
 			c.SetCell(x, y, '▐', tcell.StyleDefault.Foreground(tabBG).Background(th.Surface1))

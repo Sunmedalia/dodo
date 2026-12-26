@@ -107,7 +107,7 @@ func (m *WorkbenchModel) matchingAttentionPanes(kind string) []appport.PaneInfo 
 	for _, p := range m.store.Snapshot.Panes {
 		switch kind {
 		case "perms":
-			if p.PendingPermissions > 0 {
+			if paneApprovalCount(p) > 0 {
 				out = append(out, p)
 			}
 		case "running":
@@ -175,7 +175,7 @@ func (m *WorkbenchModel) openAttentionDropdown(kind string, anchorX, anchorY int
 		switch kind {
 		case "perms":
 			icon = m.asciiGlyph("⚠", "!")
-			detParts = append(detParts, fmt.Sprintf("%d pending", p.PendingPermissions))
+			detParts = append(detParts, fmt.Sprintf("%d pending", paneApprovalCount(p)))
 			if p.BlockSummary != "" {
 				detParts = append(detParts, p.BlockSummary)
 			}
@@ -238,10 +238,10 @@ func (m *WorkbenchModel) renderZenApprovalPill(c *render.Canvas, hm *render.HitM
 		Tone:    kit.ToneWarning,
 		Active:  true,
 		Hovered: m.hoverHitID == "topbar:perms",
-		ZIndex:  30,
+		ZIndex:  90,
 	}, m.theme)
 	if hm != nil {
-		hm.Add(render.HitTarget{Rect: layout.Rect{X: x, Y: bounds.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: "topbar:perms", ZIndex: 31})
+		hm.Add(render.HitTarget{Rect: layout.Rect{X: x, Y: bounds.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: "topbar:perms", ZIndex: 91})
 	}
 }
 
@@ -261,7 +261,10 @@ func (m *WorkbenchModel) handleCompletedMenuRightClick(ev *tcell.EventMouse) boo
 	if m.contextMenu == nil || m.contextMenu.Title != "Completed" || ev == nil {
 		return false
 	}
-	if ev.Buttons()&tcell.ButtonSecondary == 0 || m.hits == nil {
+	secondary := ev.Buttons()&tcell.ButtonSecondary != 0
+	justPressed := secondary && !m.attention.secondaryDown
+	m.attention.secondaryDown = secondary
+	if !justPressed || m.hits == nil {
 		return false
 	}
 	x, y := ev.Position()
@@ -291,7 +294,7 @@ func (m *WorkbenchModel) handleCompletedMenuRightClick(ev *tcell.EventMouse) boo
 
 func (m *WorkbenchModel) agentAttentionRankLive(p appport.PaneInfo) int {
 	switch {
-	case p.PendingPermissions > 0:
+	case paneApprovalCount(p) > 0:
 		return 0
 	case isPaneError(p):
 		return 1

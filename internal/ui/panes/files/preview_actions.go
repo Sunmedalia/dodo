@@ -108,6 +108,7 @@ func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Conte
 	case "m":
 		if m.previewLoaded && !m.preview.Binary && isMarkdownFile(previewDisplayPath(m.preview)) {
 			m.markdownRaw = !m.markdownRaw
+			m.markdownAutoRawSearch = false
 			modeLabel := "Rendered Markdown"
 			if m.markdownRaw {
 				modeLabel = "Raw source"

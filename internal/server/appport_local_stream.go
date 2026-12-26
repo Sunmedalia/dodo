@@ -258,10 +258,10 @@ func (c *localAppClient) TogglePopup(ctx context.Context, req appport.PopupReque
 		return appport.PopupResult{}, err
 	}
 	resp, err := c.disp.PopupDomain(muxrpc.PopupRequest{
-		Target:    req.Workspace,
-		Cmd:       req.Cmd,
-		Dir:       req.Dir,
-		Title:     req.Title,
+		Target:      req.Workspace,
+		Cmd:         req.Cmd,
+		Dir:         req.Dir,
+		Title:       req.Title,
 		WidthPct:    req.WidthPct,
 		HeightPct:   req.HeightPct,
 		Toggle:      req.Toggle,

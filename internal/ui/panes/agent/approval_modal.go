@@ -15,6 +15,71 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+type permFormatCache struct {
+	valid      bool
+	id         string
+	toolName   string
+	risk       string
+	title      string
+	detail     string
+	fullDetail string
+	summary    string
+	modalTitle string
+	lines      []string
+	copyText   string
+}
+
+func (m *Model) ensurePermFormatCache(perm appport.PermissionItem) *permFormatCache {
+	c := &m.permCache
+	if c.valid &&
+		c.id == perm.ID &&
+		c.toolName == perm.ToolName &&
+		c.risk == perm.Risk &&
+		c.title == perm.Title &&
+		c.detail == perm.Detail &&
+		c.fullDetail == perm.FullDetail {
+		return c
+	}
+	c.valid = true
+	c.id = perm.ID
+	c.toolName = perm.ToolName
+	c.risk = perm.Risk
+	c.title = perm.Title
+	c.detail = perm.Detail
+	c.fullDetail = perm.FullDetail
+	c.summary = formatPermissionCardSummary(perm)
+	c.modalTitle, c.lines, c.copyText = formatPermissionDetails(perm)
+	return c
+}
+
+func (m *Model) permissionCardSummary(perm appport.PermissionItem) string {
+	return m.ensurePermFormatCache(perm).summary
+}
+
+func (m *Model) permissionDetails(perm appport.PermissionItem) (string, []string, string) {
+	c := m.ensurePermFormatCache(perm)
+	return c.modalTitle, c.lines, c.copyText
+}
+
+func (m *Model) openPermissionDetails(perm appport.PermissionItem, ctx pane.Context) {
+	if m.lastBounds.W > 0 && (m.lastBounds.W < 20 || m.lastBounds.H < 8) {
+		m.setNotice("Pane too small for details modal (press 'y' to copy)", kit.ToneInfo, ctx)
+		return
+	}
+	m.closeComposerPopups()
+	m.search.active = false
+	m.search.editing = false
+	m.permDetailOpen = true
+	m.permDetailID = perm.ID
+	m.permDetailScroll = 0
+}
+
+func (m *Model) closePermissionDetails() {
+	m.permDetailOpen = false
+	m.permDetailID = ""
+	m.permDetailScroll = 0
+}
+
 func formatPermissionCardSummary(perm appport.PermissionItem) string {
 	raw := strings.TrimSpace(perm.FullDetail)
 	if raw == "" {
@@ -117,7 +182,7 @@ func formatPermissionDetails(perm appport.PermissionItem) (modalTitle string, li
 }
 
 func (m *Model) permissionCopyPayload(perm appport.PermissionItem) string {
-	_, _, copyText := formatPermissionDetails(perm)
+	_, _, copyText := m.permissionDetails(perm)
 	return copyText
 }
 
@@ -131,14 +196,13 @@ func (m *Model) handlePermissionDetailKey(name string, perm appport.PermissionIt
 			m.setNotice("Always Allow is not permitted for this action", kit.ToneWarning, ctx)
 			return nil
 		}
-		m.permDetailOpen = false
+		m.closePermissionDetails()
 		return m.dispatchPermission(perm, decision, ctx)
 	}
 
 	switch name {
 	case "escape", "d", "q":
-		m.permDetailOpen = false
-		m.permDetailScroll = 0
+		m.closePermissionDetails()
 	case "j", "down":
 		m.permDetailScroll++
 	case "k", "up":
@@ -159,20 +223,20 @@ func (m *Model) handlePermissionDetailKey(name string, perm appport.PermissionIt
 			m.setNotice("Copied permission payload", kit.ToneSuccess, ctx)
 		}
 	case "alt+y":
-		m.permDetailOpen = false
+		m.closePermissionDetails()
 		return m.dispatchPermission(perm, "allow_once", ctx)
 	case "alt+shift+y":
 		if !canAllowAlways(perm) {
 			m.setNotice("Always Allow is not permitted for this action", kit.ToneWarning, ctx)
 			return nil
 		}
-		m.permDetailOpen = false
+		m.closePermissionDetails()
 		return m.dispatchPermission(perm, "allow_always", ctx)
 	case "alt+r":
-		m.permDetailOpen = false
+		m.closePermissionDetails()
 		return m.dispatchPermission(perm, "reject", ctx)
 	case "alt+c":
-		m.permDetailOpen = false
+		m.closePermissionDetails()
 		return m.dispatchPermission(perm, "cancel", ctx)
 	case "1", "a", "alt+1":
 		return guard("allow_once")
@@ -209,7 +273,7 @@ func (m *Model) renderPermissionDetailsModal(c *render.Canvas, hits *render.HitM
 		hits.Add(render.HitTarget{Rect: boxRect, Kind: render.HitModal, ID: "agent:perm_detail:modal", ZIndex: 70})
 	}
 
-	modalTitle, rawLines, _ := formatPermissionDetails(perm)
+	modalTitle, rawLines, _ := m.permissionDetails(perm)
 	inner := c.DrawBox(boxRect, render.BoxOptions{
 		Border:        render.BorderRounded,
 		Focused:       true,
@@ -267,29 +331,38 @@ func (m *Model) renderPermissionDetailsModal(c *render.Canvas, hits *render.HitM
 		id      string
 		label   string
 		compact string
+		mini    string
 		tone    kit.BadgeTone
 		primary bool
 		data    any
 	}
 	btns := []detailBtn{
-		{"agent:perm_detail:allow", "[a] Allow Once", "[a] Allow", kit.ToneSuccess, true, approvalButtonHit{permissionID: perm.ID, decision: "allow_once"}},
+		{"agent:perm_detail:allow", "[a] Allow Once", "[a] Allow", "[a]", kit.ToneSuccess, true, approvalButtonHit{permissionID: perm.ID, decision: "allow_once"}},
 	}
 	if canAllowAlways(perm) {
-		btns = append(btns, detailBtn{"agent:perm_detail:always", "[A] Always", "[A] Alw", kit.ToneInfo, false, approvalButtonHit{permissionID: perm.ID, decision: "allow_always"}})
+		btns = append(btns, detailBtn{"agent:perm_detail:always", "[A] Always", "[A] Alw", "[A]", kit.ToneInfo, false, approvalButtonHit{permissionID: perm.ID, decision: "allow_always"}})
 	}
 	btns = append(btns,
-		detailBtn{"agent:perm_detail:reject", "[r] Reject", "[r] Rej", kit.ToneError, false, approvalButtonHit{permissionID: perm.ID, decision: "reject"}},
-		detailBtn{"agent:perm_detail:copy", "[c] Copy", "[c] Cpy", kit.ToneInfo, false, permDetailActionHit{action: "copy"}},
-		detailBtn{"agent:perm_detail:close", "[Esc] Close", "[Esc]", kit.ToneNeutral, false, permDetailActionHit{action: "close"}},
+		detailBtn{"agent:perm_detail:reject", "[r] Reject", "[r] Rej", "[r]", kit.ToneError, false, approvalButtonHit{permissionID: perm.ID, decision: "reject"}},
+		detailBtn{"agent:perm_detail:copy", "[c] Copy", "[c] Cpy", "[c]", kit.ToneInfo, false, permDetailActionHit{action: "copy"}},
+		detailBtn{"agent:perm_detail:close", "[Esc] Close", "[Esc]", "[×]", kit.ToneNeutral, false, permDetailActionHit{action: "close"}},
 	)
-	totalFull := 0
+	totalFull, totalCompact := 0, 0
 	for i, b := range btns {
 		if i > 0 {
 			totalFull++
+			totalCompact++
 		}
 		totalFull += kit.MeasureButton(b.label)
+		totalCompact += kit.MeasureButton(b.compact)
 	}
-	compact := totalFull > inner.W
+	btnMode := uint8(0)
+	if totalFull > inner.W {
+		btnMode = 1
+	}
+	if totalCompact > inner.W {
+		btnMode = 2
+	}
 
 	btnY := inner.Y + inner.H - 1
 	bx := inner.X
@@ -299,8 +372,10 @@ func (m *Model) renderPermissionDetailsModal(c *render.Canvas, hits *render.HitM
 			break
 		}
 		lbl := b.label
-		if compact {
+		if btnMode == 1 {
 			lbl = b.compact
+		} else if btnMode == 2 {
+			lbl = b.mini
 		}
 		bw := min(kit.MeasureButton(lbl), endX-bx)
 		btnRect := layout.Rect{X: bx, Y: btnY, W: bw, H: 1}

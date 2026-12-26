@@ -267,10 +267,10 @@ func (c *RPCClient) MoveTab(ctx context.Context, req appport.MoveTabRequest) err
 func (c *RPCClient) TogglePopup(ctx context.Context, req appport.PopupRequest) (appport.PopupResult, error) {
 	var resp rpcPopupResponse
 	if err := c.control(ctx, daemon.ActionMuxPopup, daemon.MuxPopupRequest{
-		Target:    req.Workspace,
-		Cmd:       req.Cmd,
-		Dir:       req.Dir,
-		Title:     req.Title,
+		Target:      req.Workspace,
+		Cmd:         req.Cmd,
+		Dir:         req.Dir,
+		Title:       req.Title,
 		WidthPct:    req.WidthPct,
 		HeightPct:   req.HeightPct,
 		Toggle:      req.Toggle,
