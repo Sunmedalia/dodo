@@ -101,14 +101,15 @@ func (m *WorkbenchModel) ensureMRULoaded() {
 	}
 	mruPath := m.mruFilePath()
 	wsRoot := m.activeMRUWorkspaceRoot()
-	if mruPath == "" || wsRoot == "" {
-		return
-	}
 	key := mruPath + "|" + wsRoot
 	if m.prefs.mruLoadedKey == key {
 		return
 	}
 	m.prefs.mruLoadedKey = key
+	m.mruFiles = nil
+	if mruPath == "" || wsRoot == "" {
+		return
+	}
 	data, err := os.ReadFile(mruPath)
 	if err != nil {
 		return
@@ -118,22 +119,8 @@ func (m *WorkbenchModel) ensureMRULoaded() {
 		return
 	}
 	loaded := disk[wsRoot]
-	if len(loaded) == 0 && len(m.mruFiles) > 0 {
-		return
-	}
-	seen := make(map[string]struct{}, len(loaded)+len(m.mruFiles))
-	merged := make([]string, 0, min(maxMRUFilesPerWorkspace, len(loaded)+len(m.mruFiles)))
-	for _, p := range m.mruFiles {
-		norm := normalizeMRUPath(wsRoot, p)
-		if norm == "" {
-			continue
-		}
-		if _, ok := seen[norm]; ok {
-			continue
-		}
-		seen[norm] = struct{}{}
-		merged = append(merged, norm)
-	}
+	seen := make(map[string]struct{}, len(loaded))
+	merged := make([]string, 0, min(maxMRUFilesPerWorkspace, len(loaded)))
 	for _, p := range loaded {
 		norm := normalizeMRUPath(wsRoot, p)
 		if norm == "" {

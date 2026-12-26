@@ -132,6 +132,7 @@ func (c *RPCClient) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapsh
 	if err := c.control(ctx, daemon.ActionMuxList, daemon.MuxListRequest{}, &raw); err != nil {
 		return appport.WorkspaceSnapshot{}, mapRPCErr(err)
 	}
+	c.rememberRoot(raw.Root)
 	ver := raw.StructuralRevision
 	if ver == 0 {
 		ver = raw.EventSeq

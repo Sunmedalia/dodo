@@ -457,24 +457,31 @@ func (s *WorkbenchDomainService) WorkbenchRemoveWorktree(ctx context.Context, re
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "cannot remove main repository worktree")
 	}
 
+	linked, err := gitservice.ResolveRemovalTarget(ctx, mainRoot, wtPath)
+	if err != nil {
+		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+	}
+	wtPath = linked.Path
 	var confirmedPtr *gitservice.WorktreeSnapshot
 	if req.Confirmed != nil {
+		if filepath.Clean(req.Confirmed.Root) != filepath.Clean(wtPath) {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeStalePrecondition, "worktree target changed since confirmation")
+		}
 		c := worktreeSnapshotFromAppPort(*req.Confirmed)
 		confirmedPtr = &c
 	}
 	if !req.Force || confirmedPtr != nil {
 		curSnap, sErr := s.m.Git().SnapshotWorktreeChanges(ctx, wtPath)
-		if confirmedPtr != nil {
-			if sErr != nil || !curSnap.Equal(*confirmedPtr) {
-				if sErr == nil {
-					return appport.GitActionResult{}, &appport.WorktreeChangedError{
-						Message: fmt.Sprintf("uncommitted changes changed before removal (%d change(s))", curSnap.Len()),
-						Current: worktreeSnapshotToAppPort(wtPath, curSnap),
-					}
-				}
-				return appport.GitActionResult{}, mapWorkbenchBackendErr(sErr)
+		if sErr != nil {
+			return appport.GitActionResult{}, mapWorkbenchBackendErr(sErr)
+		}
+		if confirmedPtr != nil && !curSnap.Equal(*confirmedPtr) {
+			return appport.GitActionResult{}, &appport.WorktreeChangedError{
+				Message: fmt.Sprintf("worktree changed before removal (%d change(s))", curSnap.Len()),
+				Current: worktreeSnapshotToAppPort(wtPath, curSnap),
 			}
-		} else if sErr == nil && curSnap.Len() > 0 {
+		}
+		if !req.Force && curSnap.Len() > 0 {
 			return appport.GitActionResult{}, &appport.WorktreeChangedError{
 				Message: fmt.Sprintf("worktree has %d uncommitted change(s): %s", curSnap.Len(), curSnap.Summary(3)),
 				Current: worktreeSnapshotToAppPort(wtPath, curSnap),

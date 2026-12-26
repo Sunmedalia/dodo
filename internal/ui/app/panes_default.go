@@ -458,3 +458,14 @@ func clampRect(r, parent layout.Rect) layout.Rect {
 	}
 	return r
 }
+
+func (m *WorkbenchModel) bindHistoryScope(pm pane.Model, info appport.PaneInfo) {
+	if scoped, ok := pm.(*agent.Model); ok {
+		for _, ws := range m.store.Snapshot.Workspaces {
+			if ws.ID == info.WorkspaceID {
+				scoped.SetHistoryScope(ws.UID)
+				break
+			}
+		}
+	}
+}

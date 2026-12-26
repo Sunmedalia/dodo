@@ -88,11 +88,38 @@ func (c *RPCClient) currentEndpoint() string {
 	return ep
 }
 
-func (c *RPCClient) rediscoverEndpoint(ctx context.Context) bool {
+// CurrentEndpoint returns the socket currently used by the workbench, including
+// a replacement selected after daemon restart. Other transports use fallback.
+func CurrentEndpoint(wb appport.WorkbenchClient, fallback string) string {
+	if c, ok := wb.Queries.(*RPCClient); ok && c != nil {
+		return c.currentEndpoint()
+	}
+	return fallback
+}
+
+// The initial target may be a subdirectory served by an ancestor daemon.
+// Pin its real root so a new, more specific daemon cannot take over on restart.
+func (c *RPCClient) rememberRoot(root string) {
+	if root == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.root != "" && c.root != root && daemon.IsPathWithin(root, c.root) {
+		c.root = root
+	}
+}
+
+func (c *RPCClient) rediscoverEndpoint(ctx context.Context, failed string) bool {
 	if c == nil {
 		return false
 	}
-	cur := c.currentEndpoint()
+	c.mu.RLock()
+	cur, root := c.endpoint, c.root
+	c.mu.RUnlock()
+	if cur != failed {
+		return true
+	}
 	var next string
 	if c.resolveEndpoint != nil {
 		resolved, err := c.resolveEndpoint(ctx)
@@ -100,7 +127,7 @@ func (c *RPCClient) rediscoverEndpoint(ctx context.Context) bool {
 			return false
 		}
 		next = strings.TrimSpace(resolved)
-	} else if c.root != "" && !strings.HasPrefix(cur, "ssh://") {
+	} else if root != "" && !strings.HasPrefix(cur, "ssh://") {
 		dir, err := daemon.RuntimeDir(c.configPath)
 		if err != nil {
 			return false
@@ -109,19 +136,21 @@ func (c *RPCClient) rediscoverEndpoint(ctx context.Context) bool {
 		if err != nil {
 			return false
 		}
-		match, ok := daemon.FindBestMatch(list, c.root)
-		if ok && match.SocketPath != "" && daemon.CanonicalPath(match.Root) == daemon.CanonicalPath(c.root) {
+		match, ok := daemon.FindBestMatch(list, root)
+		if ok && match.SocketPath != "" && daemon.CanonicalPath(match.Root) == daemon.CanonicalPath(root) {
 			next = strings.TrimSpace(match.SocketPath)
 		}
 	}
-	if next == "" || next == cur {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.endpoint != failed {
+		return true
+	}
+	if next == "" || next == cur || c.root != root {
 		return false
 	}
-	c.mu.Lock()
-	changed := c.endpoint != next
 	c.endpoint = next
-	c.mu.Unlock()
-	return changed
+	return true
 }
 
 func (c *RPCClient) control(ctx context.Context, action string, req, resp any) error {
@@ -136,8 +165,12 @@ func (c *RPCClient) control(ctx context.Context, action string, req, resp any) e
 	}
 	ep := c.currentEndpoint()
 	err := call(ep)
-	if err != nil && appport.IsCode(mapRPCErr(err), appport.CodeUnavailable) && c.rediscoverEndpoint(ctx) {
-		return call(c.currentEndpoint())
+	if err != nil && appport.IsCode(mapRPCErr(err), appport.CodeUnavailable) && c.rediscoverEndpoint(ctx, ep) {
+		// A lost response does not imply the daemon failed to apply the
+		// request. Only replay the read-only workspace refresh.
+		if action == daemon.ActionMuxList {
+			return call(c.currentEndpoint())
+		}
 	}
 	return err
 }
@@ -158,7 +191,7 @@ func (c *RPCClient) subscribe(
 	} else {
 		err = daemon.SubscribeWithReady(ctx, ep, req, onReady, onEvent)
 	}
-	if err != nil && appport.IsCode(mapRPCErr(err), appport.CodeUnavailable) && c.rediscoverEndpoint(ctx) {
+	if err != nil && appport.IsCode(mapRPCErr(err), appport.CodeUnavailable) && c.rediscoverEndpoint(ctx, ep) {
 		ep = c.currentEndpoint()
 		if c.subscribeFn != nil {
 			return c.subscribeFn(ctx, ep, req, onReady, onEvent)

@@ -338,7 +338,7 @@ func TestDrainCoordinatorVisibleVsHidden(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !tab.HasPendingOutput() {
+	for time.Now().Before(deadline) && (!tab.HasPendingOutput() || host.termOutputCalls.Load() == 0) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if !tab.HasPendingOutput() {
@@ -377,8 +377,16 @@ func TestDrainCoordinatorVisibleVsHidden(t *testing.T) {
 	}
 
 	seen := false
-	endDeadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(endDeadline) {
+	// Under race instrumentation a large VT update may take several seconds.
+	// Bound both time without progress and the overall wait.
+	endDeadline := time.Now().Add(15 * time.Second)
+	stalledAt := time.Now().Add(5 * time.Second)
+	progress := host.paneOutputCalls.Load()
+	for time.Now().Before(endDeadline) && time.Now().Before(stalledAt) {
+		if n := host.paneOutputCalls.Load(); n != progress {
+			progress = n
+			stalledAt = time.Now().Add(5 * time.Second)
+		}
 		tab.VTMu.Lock()
 		cap := tab.Session.CaptureScreen(terminal.CaptureOptions{ScrollbackLines: 50})
 		tab.VTMu.Unlock()

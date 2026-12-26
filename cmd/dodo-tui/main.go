@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -333,9 +334,13 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 	ctx, stop := deps.notifyContext(context.Background())
 	defer stop()
 
-	wbClient := deps.newClient(endpoint, client.Options{ClientID: clientID})
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		clientID = "dodo-tui-" + rand.Text()
+	}
+	wbClient := deps.newClient(endpoint, client.Options{ClientID: clientID, Root: discoveredRoot, ConfigPath: configPath})
 	shutdownFn := func(_ context.Context, force bool) error {
-		return deps.shutdownDaemon(endpoint, daemon.ShutdownOptions{
+		return deps.shutdownDaemon(client.CurrentEndpoint(wbClient, endpoint), daemon.ShutdownOptions{
 			Force:       force,
 			IdleOnly:    !force,
 			KeepSession: true,
@@ -376,7 +381,7 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 	case "shutdown":
 		fmt.Fprintf(deps.stderr, "Stopped dodo daemon (%s).\n", targetLabel)
 	case "detach", "context canceled", "screen closed":
-		fmt.Fprintf(deps.stderr, "Detached from dodo daemon (%s). Backend continues running in background. Reattach with: dodo-tui --socket %s\n", targetLabel, endpoint)
+		fmt.Fprintf(deps.stderr, "Detached from dodo daemon (%s). Backend continues running in background. Reattach with: dodo-tui --socket %s\n", targetLabel, client.CurrentEndpoint(wbClient, endpoint))
 	}
 	return 0, nil
 }

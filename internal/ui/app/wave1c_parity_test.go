@@ -141,3 +141,22 @@ func TestWave1CAppPrefsMouseCaptureAutoIconsUserNamePromptMRUAndClearRename(t *t
 		t.Fatal("expected empty rename tab submit to dispatch RenameTab('') command")
 	}
 }
+
+func TestMRUIsolatedAfterWorkspaceSwitch(t *testing.T) {
+	dir := t.TempDir()
+	m := New(Options{ConfigPath: filepath.Join(dir, "config.json")})
+	fb := newFakeBackend()
+	fb.snap.Workspaces[0].Root = filepath.Join(dir, "a")
+	m.store.ApplyWorkspaceSnapshot(fb.snap, 0)
+	m.recordMRUFile("a.go")
+	m.store.Snapshot.Workspaces[0].Root = filepath.Join(dir, "b")
+	m.recordMRUFile("b.go")
+	if len(m.mruFiles) != 1 || m.mruFiles[0] != "b.go" {
+		t.Fatalf("workspace B: %v", m.mruFiles)
+	}
+	m.store.Snapshot.Workspaces[0].Root = filepath.Join(dir, "a")
+	m.ensureMRULoaded()
+	if len(m.mruFiles) != 1 || m.mruFiles[0] != "a.go" {
+		t.Fatalf("workspace A: %v", m.mruFiles)
+	}
+}

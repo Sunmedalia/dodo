@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +60,7 @@ type depthState struct {
 	lastEscAt    time.Time
 
 	historyPath   string
+	historyScope  string
 	historyLoaded bool
 
 	clipboardImageFn func() ([]byte, string, error)
@@ -153,16 +153,23 @@ type historyRecord struct {
 	TS        int64  `json:"ts,omitempty"`
 }
 
-func (m *Model) historyWorkspaceKey() string {
-	if m.workspaceID > 0 {
-		return "ws:" + strconv.Itoa(m.workspaceID)
+// SetHistoryScope binds history to a persistent workspace UID. Numeric IDs
+// are only unique within one daemon and cannot safely identify old records.
+func (m *Model) SetHistoryScope(uid string) {
+	if m.depth.historyScope == uid {
+		return
 	}
-	return ""
+	m.depth.historyScope = uid
+	m.depth.historyLoaded = false
+	m.composer.SetHistory(nil)
 }
 
 func (m *Model) resolvedHistoryPath() string {
 	if m.depth.historyPath != "" {
 		return m.depth.historyPath
+	}
+	if m.depth.historyScope == "" {
+		return ""
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
 		return filepath.Join(xdg, "dodo", "history.jsonl")
@@ -188,8 +195,8 @@ func (m *Model) ensureHistoryLoaded() {
 		return
 	}
 	defer f.Close()
-	var wsEntries, allEntries []string
-	wsKey := m.historyWorkspaceKey()
+	var entries []string
+	wsKey := m.depth.historyScope
 	rd := bufio.NewReaderSize(f, 32*1024)
 	for {
 		line, readErr := rd.ReadString('\n')
@@ -201,21 +208,14 @@ func (m *Model) ensureHistoryLoaded() {
 				if val == "" {
 					val = strings.TrimSpace(rec.Prompt)
 				}
-				if val != "" {
-					allEntries = append(allEntries, val)
-					if wsKey == "" || rec.Workspace == "" || rec.Workspace == wsKey {
-						wsEntries = append(wsEntries, val)
-					}
+				if val != "" && rec.Workspace == wsKey {
+					entries = append(entries, val)
 				}
 			}
 		}
 		if readErr != nil {
 			break
 		}
-	}
-	entries := wsEntries
-	if len(entries) == 0 {
-		entries = allEntries
 	}
 	if len(entries) > 0 {
 		// Merge persisted entries before any in-memory entries already submitted this session.
@@ -245,7 +245,7 @@ func (m *Model) persistPromptHistory(prompt string) {
 		return
 	}
 	defer f.Close()
-	rec := historyRecord{Text: prompt, Workspace: m.historyWorkspaceKey(), TS: m.nowTime().Unix()}
+	rec := historyRecord{Text: prompt, Workspace: m.depth.historyScope, TS: m.nowTime().Unix()}
 	if b, err := json.Marshal(rec); err == nil {
 		_, _ = f.Write(append(b, '\n'))
 	}

@@ -151,8 +151,8 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 
 ```sh
 dodo .                                 # 启动工作台（macOS/Linux 默认由守护进程保活）
-dodo --client-mode=structured .        # 结构化前后端分离模式（纯无头 --daemon-no-tui 后端 + clientapp 前端）
-dodo --no-daemon .                     # 前台运行，不启用守护进程（需 legacy 模式）
+dodo --ui=v2 .                         # 显式选择默认的 TUI v2
+dodo --no-daemon .                     # 前台运行，不启用守护进程
 dodo --list-daemons                    # 查看运行中的守护进程
 dodo --kill-daemon .                   # 停止当前目录的守护进程
 dodo --doctor                          # 检查工具链与内置 dodo Agent
@@ -261,7 +261,7 @@ dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并�
 ```
 ┌─────────────────────────────────────┐   ┌──────────────────────────────────────┐
 │  独立结构化前端 (cmd/dodo-tui)        │   │  独立原生 Agent (cmd/dodo-agent &     │
-│  internal/tui/clientapp (纯 tcell)   │   │  sdk/agent 可嵌入 Go SDK)             │
+│  internal/ui (TUI v2 · tcell)       │   │  sdk/agent 可嵌入 Go SDK)             │
 │  └─ internal/client (RPC 客户端)     │   │  └─ internal/agent/runtime           │
 │     零 core / agent / SQLite 依赖    │   │     零 core / tui / daemon 依赖       │
 └──────────────────┬──────────────────┘   └──────────────────────────────────────┘
@@ -269,7 +269,7 @@ dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并�
 ┌──────────────────▼─────────────────────────────────────────────────────────────┐
 │  纯无头后端 (cmd/dodo-server · dodo --daemon-serve --daemon-no-tui)             │
 │  internal/core: DaemonHost · WorkspaceManager · 布局 · Review · Files · mux RPC │
-│  零 internal/tui / tcell 依赖，支持多客户端独立焦点、事件重放与断线无损重连          │
+│  零 internal/tui / tcell 依赖，支持多客户端独立焦点、事件重放与断线重连          │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │  agentbackend · terminal · review · git · daemon · workspace · group ·         │
 │  groupmcp · orchestration · inbox · syntax · search · config                   │
@@ -278,7 +278,7 @@ dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并�
 
 | 组件 | 说明 |
 |---|---|
-| **`dodo`** | 统一入口二进制，默认 `legacy` 附着模式以保证向后兼容；可通过 `--client-mode=structured`、`DODO_CLIENT_MODE=structured` 或配置 `"clientMode": "structured"` 启用结构化模式（自动拉起 `--daemon-no-tui` 无头后端并连接 `clientapp` 前端） |
+| **`dodo`** | 默认使用 TUI v2 连接无头守护进程。使用 `--no-daemon` 可在单进程内运行同一界面。 |
 | **`dodo-server`** | 纯无头后端守护进程（零 `internal/tui` / `tcell` 依赖），独立提供控制面 RPC、事件订阅、会话快照与多 Agent 编排 |
 | **`dodo-tui`** | 独立结构化 TUI 前端客户端（零 `internal/core` / `internal/agent` / SQLite 依赖），支持 `--mode structured\|attach`、清晰的状态栏模式/连接徽标、自动重连与显式 Detach / Shutdown Daemon 语义 |
 | **`dodo-agent`** | 独立无头原生 Agent CLI，支持 `--prompt`、`--goal`、`--loop`、`--json`、`--approve-stdin` 与 `--list-sessions` |
@@ -297,7 +297,7 @@ dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并�
 | Windows | `%AppData%\dodo\config.json` |
 
 - 完整示例见 [`config.example.json`](config.example.json)。
-- **前后端模式切换**：在配置中设置 `"clientMode": "structured"`（默认 `"legacy"`），生效优先级为 `--client-mode` > `DODO_CLIENT_MODE` > 配置 `clientMode` > 默认 `legacy`。
+- 默认界面为 **TUI v2**。升级前请移除 `--ui=v1` 和 `DODO_UI=v1`。旧配置 `clientMode` 仍可读取，兼容值 `legacy` 与 `structured` 都使用 TUI v2。
 - API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json` 中，也可在应用内通过 `/apikey` 设置。
 - 从 v0.1.2 起，模型保存在 `nativeAgent.providers.<id>.models` 下。旧配置可直接读取，下次保存内置 Agent 设置时会自动迁移。详见[模型与 API Key](docs/usage.md#模型与-api-key)。
 

@@ -201,6 +201,7 @@ func resolvePaneSize(pane appport.PaneInfo, paneSizes map[string][2]int) (int, i
 
 func newEventsSub(client appport.WorkbenchClient, opts StreamOptions) runtime.SubFunc {
 	return func(ctx context.Context, send func(runtime.Msg)) {
+		ctx, cancel := context.WithCancel(ctx)
 		sinceSeq := opts.InitialSeq
 		expectedDaemonID := opts.DaemonID
 		attempt := 0
@@ -234,7 +235,7 @@ func newEventsSub(client appport.WorkbenchClient, opts StreamOptions) runtime.Su
 				}
 			}()
 		}
-		defer resyncWG.Wait()
+		defer func() { cancel(); resyncWG.Wait() }()
 
 		requestResync := func() {
 			if client.Queries == nil || ctx.Err() != nil {

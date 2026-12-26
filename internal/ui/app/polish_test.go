@@ -725,6 +725,7 @@ func TestMultiPaneFocusHighlightAndRoundedBorders(t *testing.T) {
 }
 
 func TestTopBarTabAlignmentAndCollapsedSidebarChrome(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	fb := newFakeBackend()
 	m, h, _ := newTestWorkbench(t, fb, nil)
 	h.Draw()

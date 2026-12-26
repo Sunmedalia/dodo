@@ -305,3 +305,21 @@ func TestWaveC2PlanGoalLoopAttachmentsHistorySearchMCPAndRewind(t *testing.T) {
 		t.Fatalf("expected Rewind to restore original prompt 'Fix auth bug', got %q", m.composer.FullText())
 	}
 }
+
+func TestHistoryIsolatedAcrossDaemonsWithSameWorkspaceID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	open := func(uid string) *Model {
+		m := New("pane", 1, nil, nil, nil)
+		m.SetHistoryScope(uid)
+		m.SetHistoryPath(path)
+		return m
+	}
+	open("ws_a").persistPromptHistory("only A")
+	if got := open("ws_b").composer.HistoryEntries(); len(got) != 0 {
+		t.Fatalf("unexpected history from another workspace: %v", got)
+	}
+	open("ws_b").persistPromptHistory("only B")
+	if got := open("ws_a").composer.HistoryEntries(); len(got) != 1 || got[0] != "only A" {
+		t.Fatalf("workspace A history: %v", got)
+	}
+}

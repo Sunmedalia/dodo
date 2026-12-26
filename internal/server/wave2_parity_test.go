@@ -125,6 +125,14 @@ func TestWave2BackendWorktreeSafetyPSRenameStatsAndTaskFieldsRPC(t *testing.T) {
 		t.Fatalf("rpc VerifyTreeFingerprint = (%q, %v)", fp, err)
 	}
 
+	wrong := snap2
+	wrong.Root = repoDir
+	if _, err := rpc.Git.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{Target: wtWS.Ref, Force: true, Confirmed: &wrong}); err == nil {
+		t.Fatal("accepted a confirmation for another root")
+	}
+	if _, err := rpc.Git.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{Target: wtWS.Ref, Confirmed: &snap2}); err == nil {
+		t.Fatal("discarded changes without force")
+	}
 	// 3. TOCTOU safety: mutate worktree after snapshot -> RemoveWorktree returns *appport.WorktreeChangedError over RPC!
 	if err := os.WriteFile(filepath.Join(wtWS.Root, "extra.go"), []byte("package main\nvar extra = 1\n"), 0o644); err != nil {
 		t.Fatal(err)

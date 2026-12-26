@@ -100,6 +100,24 @@ func (m *Model) saveCurrentDraft() {
 }
 
 func (m *Model) restoreDraftFor(groupID string) {
+	// Never render or act on the previous group's data while requests are in flight.
+	m.searchSeq++
+	m.searchResults = nil
+	m.members = nil
+	m.memberList.SetCount(0)
+	m.messages = nil
+	m.filtered = nil
+	m.dispatches = nil
+	m.historyDisp = nil
+	m.liveStates = nil
+	m.livePollActive = false
+	m.decisions = nil
+	m.decisionsCount = 0
+	m.recentRounds = nil
+	m.hasMoreHistory = false
+	m.selectedMsg = -1
+	m.anchorCode = ""
+
 	if d, ok := m.drafts[groupID]; ok {
 		m.composer.SetValue(d.text)
 		m.replyToCode = d.replyToCode
@@ -177,8 +195,14 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 		m.setNotice(kit.ToneError, "Groups load failed: "+msg.err.Error(), ctx)
 		return nil
 	}
+	previous := m.activeGroupID
 	m.groups = append([]appport.GroupSummary(nil), msg.res.Groups...)
 	if len(m.groups) == 0 {
+		m.detailSeq++
+		if previous != "" {
+			m.saveCurrentDraft()
+			m.restoreDraftFor("")
+		}
 		m.activeGroupID = ""
 		m.activeGroup = appport.GroupSummary{}
 		m.members = nil
@@ -203,6 +227,10 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 		}
 	}
 	if !found {
+		if previous != "" && previous != m.groups[0].ID {
+			m.saveCurrentDraft()
+			m.restoreDraftFor(m.groups[0].ID)
+		}
 		m.activeGroupID = m.groups[0].ID
 		m.activeGroup = m.groups[0]
 	}
@@ -262,10 +290,10 @@ func (m *Model) handleDetailLoaded(msg groupDetailLoadedMsg, ctx pane.Context) r
 }
 
 func (m *Model) handleEarlierLoaded(ev groupEarlierLoadedMsg, ctx pane.Context) {
-	m.loadingEarlier = false
 	if ev.groupID != m.activeGroupID {
 		return
 	}
+	m.loadingEarlier = false
 	if ev.err != nil {
 		m.setNotice(kit.ToneError, "Load earlier failed: "+ev.err.Error(), ctx)
 		return

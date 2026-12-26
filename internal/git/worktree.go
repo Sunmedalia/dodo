@@ -346,15 +346,15 @@ func RemoveWorktree(ctx context.Context, repoRoot, worktreePath string, force, d
 	})
 }
 
-// RemoveWorktreeWithOptions removes a linked worktree with independent force
-// controls for uncommitted worktree files vs. unmerged branch deletion.
-func RemoveWorktreeWithOptions(ctx context.Context, repoRoot, worktreePath string, opts RemoveWorktreeOptions) error {
+// ResolveRemovalTarget verifies a linked worktree before callers close its
+// workspace or run teardown hooks. Removal checks membership again.
+func ResolveRemovalTarget(ctx context.Context, repoRoot, worktreePath string) (*WorktreeInfo, error) {
 	if strings.TrimSpace(worktreePath) == "" {
-		return errors.New("worktree path is empty")
+		return nil, errors.New("worktree path is empty")
 	}
 	worktrees, err := ListWorktrees(ctx, repoRoot)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resolvedTarget := filepath.Clean(worktreePath)
 	if !filepath.IsAbs(resolvedTarget) {
@@ -368,10 +368,20 @@ func RemoveWorktreeWithOptions(ctx context.Context, repoRoot, worktreePath strin
 		}
 	}
 	if target == nil {
-		return fmt.Errorf("worktree %q not found", worktreePath)
+		return nil, fmt.Errorf("worktree %q not found", worktreePath)
 	}
 	if target.IsMain {
-		return fmt.Errorf("cannot remove main worktree %q", target.Path)
+		return nil, fmt.Errorf("cannot remove main worktree %q", target.Path)
+	}
+	return target, nil
+}
+
+// RemoveWorktreeWithOptions removes a linked worktree with independent force
+// controls for uncommitted worktree files vs. unmerged branch deletion.
+func RemoveWorktreeWithOptions(ctx context.Context, repoRoot, worktreePath string, opts RemoveWorktreeOptions) error {
+	target, err := ResolveRemovalTarget(ctx, repoRoot, worktreePath)
+	if err != nil {
+		return err
 	}
 	if !opts.ForceWorktree {
 		if _, statErr := os.Stat(target.Path); statErr == nil {

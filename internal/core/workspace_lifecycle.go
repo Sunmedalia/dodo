@@ -280,7 +280,7 @@ func (e *WorktreeChangedError) Error() string {
 
 // RemoveWorktree deletes the directory of an already closed worktree workspace;
 // its branch is always kept. With confirmed == nil the removal is safe and git
-// refuses a dirty worktree. Otherwise the removal is forced, but only if the
+// refuses a dirty worktree. A dirty snapshot authorizes force only if the
 // worktree's changes still equal confirmed, i.e. exactly what the user agreed to
 // discard; if not, the returned error wraps a *WorktreeChangedError carrying the
 // current changes. Every failure wraps ErrWorktreeKept.
@@ -302,8 +302,10 @@ func (m *WorkspaceManager) RemoveWorktreeWithOptions(ctx context.Context, root s
 	cfg := m.cfg
 	m.mu.RUnlock()
 
-	force := confirmed != nil || opts.Force
+	force := opts.Force
 	if confirmed != nil {
+		// A clean snapshot never authorizes discarding later writes.
+		force = confirmed.Len() > 0
 		// Re-read right before removing: shells, agents or the user may have
 		// written files since the confirmation was shown.
 		if err := VerifyConfirmedWorktree(ctx, root, confirmed); err != nil {
@@ -326,6 +328,12 @@ func (m *WorkspaceManager) RemoveWorktreeWithOptions(ctx context.Context, root s
 			Commands:     cfg.Worktree.Teardown,
 		}); err != nil && !opts.Force {
 			return kept(err)
+		}
+		// Hooks may have changed the files covered by the confirmation.
+		if confirmed != nil {
+			if err := VerifyConfirmedWorktree(ctx, root, confirmed); err != nil {
+				return kept(err)
+			}
 		}
 	}
 	if err := gitservice.RemoveWorktree(ctx, m.root, root, force, false); err != nil {

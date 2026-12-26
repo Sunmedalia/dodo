@@ -28,7 +28,7 @@ lint-arch:
 
 check-modules:
 	python3 scripts/check_arch.py
-	go test -race ./internal/daemon/... ./internal/terminal/... ./internal/tui/tty/... ./internal/tui/attach/... ./internal/cli/...
+	go test -race ./internal/daemon/... ./internal/terminal/... ./internal/term/... ./internal/client/... ./internal/ui/... ./internal/cli/...
 	go test -race ./internal/core/...
 
 check:
@@ -42,14 +42,14 @@ bench:
 SOAK_ARGS ?= --quick
 
 soak:
-	go test -race -count=1 -v ./internal/core -run 'Test(MultiProjectMultiPTYConcurrentSoak|RealPTYMultiWorkspaceLifecycleLeakCheck)'
+	go test -race -count=1 -v ./internal/server -run 'Test(MultiProjectMultiPTYConcurrentSoak|RealPTYMultiWorkspaceLifecycleLeakCheck)'
 	@bin=$$(mktemp "$${TMPDIR:-/tmp}/dodo-soak-bin.XXXXXX"); \
 	trap 'rm -f "$$bin"' EXIT; \
 	go build -trimpath -ldflags "$(LDFLAGS)" -o "$$bin" ./cmd/dodo && \
 	python3 scripts/soak_workbench.py --bin "$$bin" $(SOAK_ARGS)
 
 test-upgrade-compat:
-	go test -race -count=1 ./internal/core -run 'Test(RPCCompatibility|CrossVersion|WorkbenchSnapshot)'
+	go test -race -count=1 ./internal/core ./internal/server -run 'Test(RPCCompatibility|CrossVersion|WorkbenchSnapshot)'
 	go test -race -count=1 ./internal/cli -run 'Test(CLICompatibility|CLIUpgradeCompat)'
 	@bin=$$(mktemp "$${TMPDIR:-/tmp}/dodo-compat-bin.XXXXXX"); \
 	trap 'rm -f "$$bin"' EXIT; \

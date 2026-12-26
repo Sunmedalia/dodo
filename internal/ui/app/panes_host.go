@@ -84,6 +84,7 @@ func (m *WorkbenchModel) ensurePane(info appport.PaneInfo) pane.Model {
 	if m.prefs.reviewDefaultMode != "" {
 		applyReviewDefaultViewMode(pm, m.prefs.reviewDefaultMode, false)
 	}
+	m.bindHistoryScope(pm, info)
 	bindGroupPaneInitial(pm, info.GroupID)
 	m.panes[info.UID] = pm
 	return pm

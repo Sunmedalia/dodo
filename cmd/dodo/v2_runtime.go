@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -306,11 +307,11 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		oscWriter = colorTTY
 	}
 
-	cid := fmt.Sprintf("dodo-v2-%d", os.Getpid())
+	cid := "dodo-v2-" + rand.Text()
 	clientOpts := client.Options{ClientID: cid}
 	if req.RemoteHost == "" && !strings.HasPrefix(strings.TrimSpace(req.SocketPath), "ssh://") {
 		clientOpts.Root = req.Root
-		clientOpts.ConfigPath = loadedCfgPath
+		clientOpts.ConfigPath = req.ConfigPath
 	}
 
 	var listProjects func() []uiapp.ProjectEntry
@@ -345,7 +346,7 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		IconMode:              iconMode,
 		AutoIconMode:          config.ResolveActivityIcons("auto", caps),
 		OnShutdownDaemon: func(_ context.Context, force bool) error {
-			return deps.shutdownDaemon(req.SocketPath, daemon.ShutdownOptions{
+			return deps.shutdownDaemon(client.CurrentEndpoint(rpcClient, req.SocketPath), daemon.ShutdownOptions{
 				Force:       force,
 				IdleOnly:    !force,
 				KeepSession: true,
@@ -463,9 +464,8 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 			ResumeID: resumeID,
 		})
 		startupToast = restore.StartupToast
-		if cfg.SessionRestore != "off" && !restore.PauseAutoSave {
-			saver := core.NewSessionAutoSaver(mgr, nil)
-			saver.Start()
+		if cfg.SessionRestore != "off" {
+			saver := startStandaloneSaver(mgr, restore.PauseAutoSave)
 			defer func() { _ = saver.StopAndFlush() }()
 		}
 	}
@@ -579,4 +579,13 @@ func printV2ExitNotice(w io.Writer, req v2ClientRequest, reason string) {
 		}
 		fmt.Fprintln(w, "Detached from headless dodo daemon. Backend continues running in background.")
 	}
+}
+
+func startStandaloneSaver(mgr *core.WorkspaceManager, paused bool) *core.SessionAutoSaver {
+	saver := core.NewSessionAutoSaver(mgr, nil)
+	saver.SetPaused(paused)
+	mgr.SetSessionPausedHandler(func() { saver.SetPaused(true) })
+	mgr.SetSessionRestoredHandler(func() { saver.SetPaused(false); saver.MarkDirty() })
+	saver.Start()
+	return saver
 }

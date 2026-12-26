@@ -400,3 +400,29 @@ func TestUIVersionFlagAndV2Routing(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultClientIDsIsolateTerminalViewports(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		var id string
+		code, err := runWithDeps([]string{"--ui=v2", "--socket", "/tmp/dodo.sock"}, runtimeDeps{
+			stderr:    &bytes.Buffer{},
+			openTTY:   func() (tcell.Tty, error) { return &stubTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, error) { return newTestScreen(t), nil },
+			newClient: func(_ string, opts client.Options) appport.WorkbenchClient {
+				id = opts.ClientID
+				return appport.WorkbenchClient{}
+			},
+			runV2: func(_ context.Context, _ tcell.Screen, opts v2RunOptions) (string, error) {
+				if opts.ClientID != id {
+					t.Fatalf("UI ID %q and transport ID %q differ", opts.ClientID, id)
+				}
+				return "detach", nil
+			},
+		})
+		if err != nil || code != 0 || id == "" || seen[id] {
+			t.Fatalf("client ID %q, exit %d, err=%v", id, code, err)
+		}
+		seen[id] = true
+	}
+}

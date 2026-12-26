@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +112,33 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("shutdown_after_reconnect", func(t *testing.T) {
+		var stopped string
+		_, err := runV2ClientWith(v2ClientRequest{SocketPath: "old", Stderr: io.Discard}, v2ClientDeps{
+			openTTY:   func() (tcell.Tty, error) { return stubDevTTY{}, nil },
+			newScreen: func(tcell.Tty) (tcell.Screen, *tty.ColorTty, error) { s, ct := newMockScr(t); return s, ct, nil },
+			newClient: func(ep string, o client.Options) appport.WorkbenchClient {
+				o.ResolveEndpoint = func(context.Context) (string, error) { return "new", nil }
+				o.Control = func(_ context.Context, ep, action string, req, resp any) error {
+					if ep == "old" {
+						return io.EOF
+					}
+					return nil
+				}
+				return client.NewRPCClient(ep, o)
+			},
+			shutdownDaemon: func(ep string, _ daemon.ShutdownOptions) error { stopped = ep; return nil },
+			runV2: func(ctx context.Context, _ tcell.Screen, o uiapp.Options) (string, error) {
+				if _, err := o.Client.Queries.ListWorkspaces(ctx); err != nil {
+					return "", err
+				}
+				return "shutdown", o.OnShutdownDaemon(ctx, false)
+			},
+		})
+		if err != nil || stopped != "new" {
+			t.Fatalf("stopped=%q err=%v", stopped, err)
+		}
+	})
 	t.Run("remote_shutdown_calls_daemon_shutdown", func(t *testing.T) {
 		var stderr bytes.Buffer
 		var gotSD []daemon.ShutdownOptions
@@ -317,5 +345,21 @@ func TestV2RealLocalAppClientEndToEndWithDefaultPaneFactory(t *testing.T) {
 	}
 	if !kinds["files"] || !kinds["diff"] {
 		t.Fatalf("expected ^B f and ^B g to create real files & diff panes, got kinds=%v", kinds)
+	}
+}
+
+func TestStandaloneSaverTracksDisposal(t *testing.T) {
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default()})
+	defer mgr.Close()
+	saver := startStandaloneSaver(mgr, true)
+	defer saver.StopWithoutFlush()
+	if !saver.IsPaused() {
+		t.Fatal("startup protection missing")
+	}
+	for _, action := range []string{"resume_autosave", "keep"} {
+		_, paused, err := mgr.Sessions().Dispose(action)
+		if err != nil || paused != saver.IsPaused() || paused != (action == "keep") {
+			t.Fatalf("%s paused=%v saver=%v err=%v", action, paused, saver.IsPaused(), err)
+		}
 	}
 }
