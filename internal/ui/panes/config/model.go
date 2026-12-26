@@ -22,13 +22,10 @@ type sectionKind uint8
 
 const (
 	secGeneral sectionKind = iota
-	secAgent
 	secWorkspace
 	secThemes
-	secProviders
 	secHooks
-	secMCP
-	secSafety
+	secPaths
 	secKeybindings
 )
 
@@ -37,13 +34,10 @@ var sections = []struct {
 	label string
 }{
 	{secGeneral, "General"},
-	{secAgent, "Agent"},
 	{secWorkspace, "Workspace"},
 	{secThemes, "Themes"},
-	{secProviders, "Providers"},
 	{secHooks, "Hooks"},
-	{secMCP, "MCP & Skills"},
-	{secSafety, "Safety & PATH"},
+	{secPaths, "PATH & Tools"},
 	{secKeybindings, "Keybindings"},
 }
 
@@ -105,13 +99,17 @@ type Model struct {
 	eco         appport.EcosystemSnapshot
 	ecoLoaded   bool
 	ecoFormKind ecoFormKind
+	ecoEditIdx  int
+	hookScope   string // "user" | "project"
 
-	noticeText    string
-	noticeTone    kit.BadgeTone
-	hits          *render.HitMap
-	lastMouseBtns tcell.ButtonMask
-	lastWidth     int
-	lastHeight    int
+	noticeText       string
+	noticeTone       kit.BadgeTone
+	hits             *render.HitMap
+	lastMouseBtns    tcell.ButtonMask
+	lastWidth        int
+	lastHeight       int
+	themePreviewing  bool
+	lastPreviewTheme string
 }
 
 // New constructs a Settings/Config pane backed strictly by appport.ConfigPort.
@@ -187,11 +185,13 @@ func (m *Model) FooterHints() []pane.Hint {
 		}
 	}
 	return []pane.Hint{
-		{Key: "1-5", Label: "Section"},
+		{Key: fmt.Sprintf("1-%d", len(sections)), Label: "Section"},
 		{Key: "j/k", Label: "Move"},
 		{Key: "Enter", Label: "Edit/Toggle"},
+		{Key: "a/d", Label: "Add/Del"},
 		{Key: "/", Label: "Search"},
 		{Key: "m", Label: "Modified"},
+		{Key: "R", Label: "Reset"},
 		{Key: "r", Label: "Reload"},
 	}
 }
@@ -239,6 +239,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.editForm.HandlePaste(ev.Text)
 		} else if m.searchEdit {
 			m.insertSearchText(ev.Text)
+			m.syncThemePreview(ctx)
 		}
 	case runtime.MouseMsg:
 		if ev.EventMouse != nil {
@@ -256,7 +257,44 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			cmd = ecmd
 		}
 	}
+	if !ctx.Focused && m.themePreviewing {
+		m.themePreviewing = false
+		m.lastPreviewTheme = ""
+		if ctx.RestoreThemePreview != nil {
+			ctx.RestoreThemePreview()
+		}
+	}
 	return runtime.Batch(initCmd, cmd)
+}
+
+func (m *Model) syncThemePreview(ctx pane.Context) {
+	if !ctx.Focused || m.editForm != nil || m.focusSection {
+		if m.themePreviewing {
+			m.themePreviewing = false
+			m.lastPreviewTheme = ""
+			if ctx.RestoreThemePreview != nil {
+				ctx.RestoreThemePreview()
+			}
+		}
+		return
+	}
+	row, ok := m.selectedRow()
+	if ok && row.kind == rowTheme {
+		name := strings.TrimPrefix(row.id, "theme:")
+		if name != "" && name != m.lastPreviewTheme && ctx.PreviewTheme != nil {
+			m.themePreviewing = true
+			m.lastPreviewTheme = name
+			ctx.PreviewTheme(name)
+		}
+		return
+	}
+	if m.themePreviewing {
+		m.themePreviewing = false
+		m.lastPreviewTheme = ""
+		if ctx.RestoreThemePreview != nil {
+			ctx.RestoreThemePreview()
+		}
+	}
 }
 
 func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
@@ -268,6 +306,7 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 	}
 	m.snap = msg.snap
 	m.rebuildRows()
+	m.syncThemePreview(ctx)
 	switch msg.op {
 	case "update":
 		m.setNotice(kit.ToneSuccess, "Saved configuration", ctx)
@@ -279,112 +318,96 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 func (m *Model) allRows() []settingRow {
 	s := m.snap
 	var rows []settingRow
+	srcBadge := func(key string) string {
+		if src := strings.TrimSpace(s.SettingSources[key]); src != "" && src != "default" && src != "global" {
+			return "[" + src + "]"
+		}
+		return ""
+	}
 
-	// General
+	// 1. General (Pure Workbench & Terminal settings)
+	shellArgsVal := strings.Join(s.ShellArgs, " ")
 	rows = append(rows,
-		settingRow{id: "userName", section: secGeneral, label: "User Name", description: "Display name for messages and groups", value: s.UserName, kind: rowText, modified: s.UserName != "" && s.UserName != "user"},
-		settingRow{id: "terminalScrollback", section: secGeneral, label: "Terminal Scrollback", description: "Lines kept per terminal pane", value: strconv.Itoa(s.TerminalScrollback), kind: rowInt, modified: s.TerminalScrollback != 0 && s.TerminalScrollback != 10000},
-		settingRow{id: "mouseCapture", section: secGeneral, label: "Mouse Capture", description: "Enable mouse click, hover, wheel, and drag", value: boolLabel(s.MouseCapture), boolVal: s.MouseCapture, kind: rowBool, modified: !s.MouseCapture},
-		settingRow{id: "sidebarShowPanes", section: secGeneral, label: "Sidebar Show Panes", description: "Display individual panes inside sidebar tree", value: boolLabel(s.SidebarShowPanes), boolVal: s.SidebarShowPanes, kind: rowBool, modified: !s.SidebarShowPanes},
-		settingRow{id: "desktopNotifications", section: secGeneral, label: "Desktop Notifications", description: "Host OSC notifications when unfocused", value: nonEmpty(s.DesktopNotifications, "auto"), options: []string{"auto", "always", "off"}, kind: rowEnum, modified: s.DesktopNotifications != "" && s.DesktopNotifications != "auto"},
-		settingRow{id: "activityIcons", section: secGeneral, label: "Activity Icons", description: "Glyph set for chrome & status indicators", value: nonEmpty(s.ActivityIcons, "unicode"), options: []string{"unicode", "ascii"}, kind: rowEnum, modified: s.ActivityIcons != "" && s.ActivityIcons != "unicode"},
+		settingRow{id: "userName", section: secGeneral, label: "User Name", description: "Display name for inbox messages and groups", value: s.UserName, kind: rowText, modified: s.UserName != "" && s.UserName != "human", badge: srcBadge("userName")},
+		settingRow{id: "desktopNotifications", section: secGeneral, label: "Desktop Notifications", description: "Host terminal OSC notifications (auto|always|off)", value: nonEmpty(s.DesktopNotifications, "auto"), options: []string{"auto", "always", "off"}, kind: rowEnum, modified: s.DesktopNotifications != "" && s.DesktopNotifications != "auto", badge: srcBadge("desktopNotifications")},
+		settingRow{id: "terminalNotificationsInbox", section: secGeneral, label: "Terminal Alerts to Inbox", description: "Route PTY OSC 9/99/777 notifications into Inbox", value: boolLabel(s.TerminalNotificationsInbox), boolVal: s.TerminalNotificationsInbox, kind: rowBool, modified: !s.TerminalNotificationsInbox},
+		settingRow{id: "activityIcons", section: secGeneral, label: "Activity Icons", description: "Glyph set for chrome & status indicators", value: nonEmpty(s.ActivityIcons, "auto"), options: []string{"auto", "nerd", "unicode", "ascii"}, kind: rowEnum, modified: s.ActivityIcons != "" && s.ActivityIcons != "auto", badge: srcBadge("activityIcons")},
+		settingRow{id: "mouseCapture", section: secGeneral, label: "Mouse Capture", description: "Enable mouse click, hover, wheel, and drag", value: boolLabel(s.MouseCapture), boolVal: s.MouseCapture, kind: rowBool, modified: !s.MouseCapture, badge: srcBadge("mouseCapture")},
+		settingRow{id: "sidebarShowPanes", section: secGeneral, label: "Sidebar Show Panes", description: "Display individual panes inside sidebar tree", value: boolLabel(s.SidebarShowPanes), boolVal: s.SidebarShowPanes, kind: rowBool, modified: s.SidebarShowPanes, badge: srcBadge("sidebarShowPanes")},
+		settingRow{id: "reviewDefaultViewMode", section: secGeneral, label: "Diff Default View", description: "Default diff layout in Review pane (unified|split)", value: nonEmpty(s.ReviewDefaultViewMode, "unified"), options: []string{"unified", "split"}, kind: rowEnum, modified: s.ReviewDefaultViewMode == "split"},
+		settingRow{id: "terminalScrollback", section: secGeneral, label: "Terminal Scrollback", description: "Lines kept per terminal pane (500–100000)", value: strconv.Itoa(s.TerminalScrollback), kind: rowInt, modified: s.TerminalScrollback != 0 && s.TerminalScrollback != 10000, badge: srcBadge("terminalScrollback")},
+		settingRow{id: "shell", section: secGeneral, label: "Default Shell", description: "Shell binary for new terminal panes", value: nonEmpty(s.Shell, "(system default)"), kind: rowText, modified: s.Shell != "", badge: srcBadge("shell")},
+		settingRow{id: "shellArgs", section: secGeneral, label: "Shell Arguments", description: "Space-separated arguments passed to default shell", value: nonEmpty(shellArgsVal, "(none)"), kind: rowText, modified: len(s.ShellArgs) > 0},
 		settingRow{id: "sessionRestore", section: secGeneral, label: "Session Restore", description: "Startup session recovery policy", value: nonEmpty(s.SessionRestore, "prompt"), kind: rowReadOnly},
-		settingRow{id: "shell", section: secGeneral, label: "Default Shell", description: "Shell binary for new terminal panes", value: nonEmpty(s.Shell, "(system default)"), kind: rowReadOnly},
 	)
 
-	// Agent
-	rows = append(rows,
-		settingRow{id: "defaultProvider", section: secAgent, label: "Default Provider", description: "Preferred LLM provider ID for native agent", value: nonEmpty(s.DefaultProvider, "(auto)"), kind: rowText, modified: s.DefaultProvider != ""},
-		settingRow{id: "defaultModel", section: secAgent, label: "Default Model", description: "Default model ID for new native agent sessions", value: nonEmpty(s.DefaultModel, "(auto)"), kind: rowText, modified: s.DefaultModel != ""},
-		settingRow{id: "defaultMode", section: secAgent, label: "Default Agent Mode", description: "Approval policy for tool calls", value: nonEmpty(s.DefaultMode, "auto"), options: []string{"auto", "plan", "ask", "bypass"}, kind: rowEnum, modified: s.DefaultMode != "" && s.DefaultMode != "auto"},
-		settingRow{id: "reasoningEffort", section: secAgent, label: "Reasoning Effort", description: "Default thinking/reasoning effort level", value: nonEmpty(s.ReasoningEffort, "default"), options: []string{"default", "off", "low", "medium", "high", "max"}, kind: rowEnum, modified: s.ReasoningEffort != "" && s.ReasoningEffort != "default"},
-		settingRow{id: "defaultAgent", section: secAgent, label: "Default Agent", description: "Initial agent preset on workspace creation", value: nonEmpty(s.DefaultAgent, "dodo"), kind: rowReadOnly},
-	)
-
-	// Workspace
+	// 2. Workspace & Trust
 	rows = append(rows,
 		settingRow{id: "trustWorkspace", section: secWorkspace, label: "Trust Current Workspace", description: "Allow auto-running project scripts & hooks", value: boolLabel(s.WorkspaceTrusted), boolVal: s.WorkspaceTrusted, kind: rowBool, modified: s.WorkspaceTrusted},
-		settingRow{id: "workspaceRoot", section: secWorkspace, label: "Workspace Root", description: "Active project directory", value: nonEmpty(s.WorkspaceRoot, "(none)"), kind: rowReadOnly},
-		settingRow{id: "configPath", section: secWorkspace, label: "User Config File", description: "Global configuration file path", value: nonEmpty(s.ConfigPath, "(default)"), kind: rowReadOnly},
+		settingRow{id: "workspaceRoot", section: secWorkspace, label: "Workspace Root", description: "Active project directory (Enter to copy)", value: nonEmpty(s.WorkspaceRoot, "(none)"), kind: rowReadOnly},
+		settingRow{id: "configPath", section: secWorkspace, label: "User Config File", description: "Global configuration file path (Enter to copy)", value: nonEmpty(s.ConfigPath, "(default)"), kind: rowReadOnly},
 		settingRow{id: "projectConfigPath", section: secWorkspace, label: "Project Config File", description: "Per-repository override config path", value: nonEmpty(s.ProjectConfigPath, "(none)"), kind: rowReadOnly},
 	)
 
-	// Themes
+	// 3. Themes
+	isTransparent := !strings.EqualFold(strings.TrimSpace(s.ThemeBackground), "opaque") && !strings.HasPrefix(strings.TrimSpace(s.ThemeBackground), "#")
 	rows = append(rows,
+		settingRow{id: "themeOpenPicker", section: secThemes, label: "Theme Picker (Live Preview)", description: "Fuzzy-search and preview all built-in & custom themes", value: "Open…", kind: rowText},
 		settingRow{id: "themeMode", section: secThemes, label: "Theme Mode", description: "Follow terminal color scheme or force dark/light", value: nonEmpty(s.ThemeMode, "auto"), options: []string{"auto", "dark", "light"}, kind: rowEnum, modified: s.ThemeMode != "" && s.ThemeMode != "auto"},
+		settingRow{id: "themeTransparent", section: secThemes, label: "Transparent Background", description: "Keep native terminal background (OFF uses preset canvas color)", value: boolLabel(isTransparent), boolVal: isTransparent, kind: rowBool, modified: !isTransparent},
+		settingRow{id: "themeDark", section: secThemes, label: "Auto Dark Preset", description: "Theme preset used when Auto resolves to dark", value: nonEmpty(s.ThemeDark, "dodo"), kind: rowText, modified: s.ThemeDark != "" && s.ThemeDark != "dodo"},
+		settingRow{id: "themeLight", section: secThemes, label: "Auto Light Preset", description: "Theme preset used when Auto resolves to light", value: nonEmpty(s.ThemeLight, "github-light"), kind: rowText, modified: s.ThemeLight != "" && s.ThemeLight != "github-light"},
+		settingRow{id: "themeBackground", section: secThemes, label: "Custom Background Color", description: "#rrggbb, transparent, opaque, or blank for default", value: nonEmpty(s.ThemeBackground, "(transparent default)"), kind: rowText, modified: s.ThemeBackground != ""},
+		settingRow{id: "themeForeground", section: secThemes, label: "Custom Foreground Color", description: "Hex override (#rrggbb) for primary text", value: nonEmpty(s.ThemeForeground, "(theme default)"), kind: rowText, modified: s.ThemeForeground != ""},
+		settingRow{id: "themeAccent", section: secThemes, label: "Custom Accent Color", description: "Hex override (#rrggbb) for focus & highlight accent", value: nonEmpty(s.ThemeAccent, "(theme default)"), kind: rowText, modified: s.ThemeAccent != ""},
+		settingRow{id: "themeSyntax", section: secThemes, label: "Custom Syntax Palette", description: "Syntax theme override (blank = match active theme)", value: nonEmpty(s.ThemeSyntax, "(theme default)"), kind: rowText, modified: s.ThemeSyntax != ""},
+		settingRow{id: "themeResetOverrides", section: secThemes, label: "Reset All Color Overrides", description: "Clear custom background/foreground/accent/syntax overrides", value: "reset", kind: rowText},
 	)
-	themes := s.AvailableThemes
-	if len(themes) == 0 {
-		themes = []string{"dark", "light", "high-contrast"}
-	}
-	for _, tn := range themes {
-		active := strings.EqualFold(tn, s.ThemeName)
-		val := ""
-		if active {
-			val = "✓ active"
-		}
-		rows = append(rows, settingRow{
-			id:          "theme:" + tn,
-			section:     secThemes,
-			label:       tn,
-			description: "Press Enter to apply and persist theme",
-			value:       val,
-			boolVal:     active,
-			kind:        rowTheme,
-			modified:    active,
-		})
-	}
-
-	// Providers & Models
-	if len(s.Providers) == 0 {
-		rows = append(rows, settingRow{id: "providers:empty", section: secProviders, label: "No LLM Providers Configured", description: "Add providers in config.jsonc", kind: rowReadOnly})
-	} else {
-		for _, p := range s.Providers {
-			keyBadge := "○ no key"
-			if p.HasAPIKey {
-				keyBadge = "✓ key set"
+	if len(s.ThemePresets) > 0 {
+		for _, tp := range s.ThemePresets {
+			active := strings.EqualFold(tp.Name, s.ThemeName)
+			val := tp.Tone
+			if active {
+				val = "✓ active"
 			}
-			if p.Disabled {
-				keyBadge = "disabled"
-			}
-			desc := fmt.Sprintf("%s · %d models", p.Kind, p.ModelCount)
-			if p.APIKeyEnv != "" {
-				desc += " · env:" + p.APIKeyEnv
+			desc := tp.Description
+			if tp.Custom {
+				desc = "[custom] " + desc
 			}
 			rows = append(rows, settingRow{
-				id:          "provider:" + p.ID,
-				section:     secProviders,
-				label:       nonEmpty(p.Name, p.ID),
+				id:          "theme:" + tp.Name,
+				section:     secThemes,
+				label:       nonEmpty(tp.Label, tp.Name),
 				description: desc,
-				value:       keyBadge,
-				kind:        rowReadOnly,
-				badge:       p.ID,
+				value:       val,
+				boolVal:     active,
+				kind:        rowTheme,
+				modified:    active,
+				badge:       tp.Name,
 			})
 		}
-	}
-	for _, mod := range s.Models {
-		var caps []string
-		if mod.ContextWindow > 0 {
-			caps = append(caps, fmt.Sprintf("%dk ctx", mod.ContextWindow/1000))
+	} else {
+		themes := s.AvailableThemes
+		if len(themes) == 0 {
+			themes = []string{"dodo", "tokyo-night", "catppuccin-mocha", "github-light", "high-contrast", "auto"}
 		}
-		if mod.SupportsThinking {
-			caps = append(caps, "thinking")
+		for _, tn := range themes {
+			active := strings.EqualFold(tn, s.ThemeName)
+			val := ""
+			if active {
+				val = "✓ active"
+			}
+			rows = append(rows, settingRow{
+				id:          "theme:" + tn,
+				section:     secThemes,
+				label:       tn,
+				description: "Press Enter to apply and persist theme",
+				value:       val,
+				boolVal:     active,
+				kind:        rowTheme,
+				modified:    active,
+			})
 		}
-		if mod.SupportsTools {
-			caps = append(caps, "tools")
-		}
-		val := mod.ProviderID
-		if mod.IsDefault {
-			val += " ★"
-		}
-		rows = append(rows, settingRow{
-			id:          "model:" + mod.ProviderID + "/" + mod.ModelID,
-			section:     secProviders,
-			label:       "  " + nonEmpty(mod.Name, mod.ModelID),
-			description: strings.Join(caps, " · "),
-			value:       val,
-			kind:        rowReadOnly,
-		})
 	}
 
 	rows = m.appendEcosystemRows(rows)

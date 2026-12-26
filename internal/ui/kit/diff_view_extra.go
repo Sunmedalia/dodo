@@ -45,7 +45,7 @@ func (dv *DiffView) SelectHunk(hunkIdx int) bool {
 		return false
 	}
 	dv.currentHunk = hunkIdx
-	dv.ScrollY = hunks[hunkIdx]
+	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[hunkIdx])
 	dv.clampScroll(dv.effectiveViewH())
 	return true
 }
@@ -137,13 +137,29 @@ func commonPrefixSuffixDiff(a, b string) (aStart, aEnd, bStart, bEnd int) {
 }
 
 func diffStrongStyle(kind DiffLineKind, th theme.Theme) tcell.Style {
+	if th.NoColor {
+		switch kind {
+		case DiffLineAdd:
+			return tcell.StyleDefault.Reverse(true).Bold(true)
+		case DiffLineDel:
+			return tcell.StyleDefault.Reverse(true).Dim(true)
+		default:
+			return tcell.StyleDefault
+		}
+	}
 	switch kind {
 	case DiffLineAdd:
-		bg := color.MixOKLab(th.DiffAddBG, th.Success, 0.30)
+		bg := th.DiffAddWordBG
+		if !bg.Valid() || bg == tcell.ColorDefault {
+			bg = color.MixOKLab(th.DiffAddBG, th.Success, 0.30)
+		}
 		fg := color.EnsureContrastOKLab(th.TextPrimary, bg, 4.5)
 		return tcell.StyleDefault.Foreground(fg).Background(bg).Bold(true)
 	case DiffLineDel:
-		bg := color.MixOKLab(th.DiffDelBG, th.Error, 0.30)
+		bg := th.DiffDelWordBG
+		if !bg.Valid() || bg == tcell.ColorDefault {
+			bg = color.MixOKLab(th.DiffDelBG, th.Error, 0.30)
+		}
 		fg := color.EnsureContrastOKLab(th.TextPrimary, bg, 4.5)
 		return tcell.StyleDefault.Foreground(fg).Background(bg).Bold(true)
 	default:
@@ -316,17 +332,87 @@ type wrappedDiffRow struct {
 	isFirst  bool
 }
 
-func (dv *DiffView) renderUnifiedWrapped(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
-	numDigits := len(strconv.Itoa(max(1, dv.maxLineNum)))
-	showNums := dv.ShowLineNumbers && rect.W > numDigits*2+6
+type diffWrapCache struct {
+	valid           bool
+	contentRev      uint64
+	showLineNumbers bool
+	showScrollbar   bool
+	availW          int
+	viewH           int
+	numDigits       int
+	showNums        bool
+	codeW           int
+	hasScrollbar    bool
+	vrows           []wrappedDiffRow
+	lineStarts      []int
+}
+
+func (dv *DiffView) effectiveSplitMode() bool {
+	if dv == nil || dv.Mode != DiffModeSplit {
+		return false
+	}
+	w := dv.lastRect.W
+	if w <= 0 {
+		return true
+	}
+	if w < 12 {
+		return false
+	}
+	if dv.ShowScrollbar && len(dv.split) > dv.effectiveViewH() && w-1 < 12 {
+		return false
+	}
+	return true
+}
+
+func (dv *DiffView) ensureUnifiedWrappedLayout(availW, viewH int) *diffWrapCache {
+	if availW <= 0 {
+		availW = 80
+	}
+	if viewH <= 0 {
+		viewH = 1
+	}
+	c := &dv.wrapCache
+	if c.valid &&
+		c.contentRev == dv.contentRev &&
+		c.showLineNumbers == dv.ShowLineNumbers &&
+		c.showScrollbar == dv.ShowScrollbar &&
+		c.availW == availW &&
+		c.viewH == viewH {
+		return c
+	}
+	numDigits, showNums, codeW, vrows, lineStarts := dv.buildUnifiedWrappedRows(availW)
+	hasSB := dv.ShowScrollbar && len(vrows) > viewH && availW > 1
+	if hasSB {
+		numDigits, showNums, codeW, vrows, lineStarts = dv.buildUnifiedWrappedRows(availW - 1)
+	}
+	c.valid = true
+	c.contentRev = dv.contentRev
+	c.showLineNumbers = dv.ShowLineNumbers
+	c.showScrollbar = dv.ShowScrollbar
+	c.availW = availW
+	c.viewH = viewH
+	c.numDigits = numDigits
+	c.showNums = showNums
+	c.codeW = codeW
+	c.hasScrollbar = hasSB
+	c.vrows = vrows
+	c.lineStarts = lineStarts
+	return c
+}
+
+func (dv *DiffView) buildUnifiedWrappedRows(availW int) (numDigits int, showNums bool, codeW int, vrows []wrappedDiffRow, lineStarts []int) {
+	numDigits = len(strconv.Itoa(max(1, dv.maxLineNum)))
+	showNums = dv.ShowLineNumbers && availW > numDigits*2+6
 	gutterW := 2
 	if showNums {
 		gutterW += numDigits*2 + 2
 	}
-	codeW := max(1, rect.W-gutterW)
+	codeW = max(1, availW-gutterW)
 
-	vrows := make([]wrappedDiffRow, 0, len(dv.unified))
+	vrows = make([]wrappedDiffRow, 0, len(dv.unified))
+	lineStarts = make([]int, len(dv.unified))
 	for i, ln := range dv.unified {
+		lineStarts[i] = len(vrows)
 		if ln.Kind == DiffLineHunk || ln.Kind == DiffLineFileHeader || ln.Kind == DiffLineMeta {
 			vrows = append(vrows, wrappedDiffRow{lineIdx: i, startCol: 0, isFirst: true})
 			continue
@@ -336,6 +422,86 @@ func (dv *DiffView) renderUnifiedWrapped(c *render.Canvas, hm *render.HitMap, re
 			vrows = append(vrows, wrappedDiffRow{lineIdx: i, startCol: sc, isFirst: seg == 0})
 		}
 	}
+	return numDigits, showNums, codeW, vrows, lineStarts
+}
+
+func (dv *DiffView) visualRowCount() int {
+	if dv == nil {
+		return 0
+	}
+	if dv.effectiveSplitMode() {
+		return len(dv.split)
+	}
+	if !dv.WrapLines {
+		return len(dv.unified)
+	}
+	return len(dv.ensureUnifiedWrappedLayout(dv.lastRect.W, dv.effectiveViewH()).vrows)
+}
+
+func (dv *DiffView) visualRowForUnifiedLine(line int) int {
+	if dv == nil || dv.effectiveSplitMode() || !dv.WrapLines || len(dv.unified) == 0 {
+		return line
+	}
+	if line < 0 {
+		return 0
+	}
+	c := dv.ensureUnifiedWrappedLayout(dv.lastRect.W, dv.effectiveViewH())
+	if line >= len(c.lineStarts) {
+		line = len(c.lineStarts) - 1
+	}
+	return c.lineStarts[line]
+}
+
+func (dv *DiffView) visualRowForUnifiedLineByte(line, startByte int) int {
+	if dv == nil || dv.effectiveSplitMode() || !dv.WrapLines || len(dv.unified) == 0 {
+		return line
+	}
+	if line < 0 {
+		return 0
+	}
+	if line >= len(dv.unified) {
+		line = len(dv.unified) - 1
+	}
+	c := dv.ensureUnifiedWrappedLayout(dv.lastRect.W, dv.effectiveViewH())
+	start := c.lineStarts[line]
+	end := len(c.vrows) - 1
+	if line+1 < len(c.lineStarts) {
+		end = max(start, c.lineStarts[line+1]-1)
+	}
+	if start >= end || startByte <= 0 {
+		return start
+	}
+	txt := dv.unified[line].Text
+	if startByte > len(txt) {
+		startByte = len(txt)
+	}
+	col := render.MeasureWidth(txt[:startByte])
+	res := start
+	for vr := start; vr <= end && vr < len(c.vrows); vr++ {
+		if c.vrows[vr].startCol <= col {
+			res = vr
+		} else {
+			break
+		}
+	}
+	return res
+}
+
+func (dv *DiffView) scrollToMatch(m diffSearchMatch) {
+	if dv == nil {
+		return
+	}
+	targetRow := dv.visualRowForUnifiedLineByte(m.rowIdx, m.startByte)
+	viewH := dv.effectiveViewH()
+	if targetRow < dv.ScrollY || targetRow >= dv.ScrollY+viewH {
+		dv.ScrollY = max(0, targetRow-viewH/3)
+	}
+	dv.clampScroll(viewH)
+}
+
+func (dv *DiffView) renderUnifiedWrapped(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
+	wl := dv.ensureUnifiedWrappedLayout(dv.lastRect.W, dv.lastRect.H)
+	numDigits, showNums, vrows := wl.numDigits, wl.showNums, wl.vrows
 
 	maxScroll := max(0, len(vrows)-rect.H)
 	if dv.ScrollY > maxScroll {

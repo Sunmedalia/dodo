@@ -37,11 +37,16 @@ func (m *Model) enterPreviewSearchInput() {
 	}
 	if m.showingRenderedMarkdown() {
 		m.markdownRaw = true
+		m.markdownAutoRawSearch = true
 	}
 }
 
 func (m *Model) clearPreviewSearch() {
 	m.previewSearchQuery = ""
+	if m.markdownAutoRawSearch {
+		m.markdownAutoRawSearch = false
+		m.markdownRaw = false
+	}
 	if m.showingSearch && m.searchQuery != "" {
 		m.codeView.SetSearch(m.searchQuery)
 	} else {
@@ -103,6 +108,7 @@ func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Conte
 	case "m":
 		if m.previewLoaded && !m.preview.Binary && isMarkdownFile(previewDisplayPath(m.preview)) {
 			m.markdownRaw = !m.markdownRaw
+			m.markdownAutoRawSearch = false
 			modeLabel := "Rendered Markdown"
 			if m.markdownRaw {
 				modeLabel = "Raw source"

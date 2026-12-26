@@ -41,10 +41,11 @@ func (m *Model) ensureTranscriptLayout(width int, th theme.Theme) {
 	}
 	m.syncCardSliceLen()
 
-	if m.lastCardWidth != width || m.lastThemeName != th.Name {
+	if m.lastCardWidth != width || m.lastThemeFP != th.Fingerprint || m.lastTheme.Name != th.Name {
 		m.invalidateAllCards()
 		m.lastCardWidth = width
-		m.lastThemeName = th.Name
+		m.lastTheme = th
+		m.lastThemeFP = th.Fingerprint
 		if m.search.active && m.search.query != "" {
 			m.search.dirty = true
 		}
@@ -97,7 +98,11 @@ func (m *Model) ensureLayoutReady() {
 			w = 80
 		}
 	}
-	m.ensureTranscriptLayout(w, theme.Resolve(m.lastThemeName, false))
+	th := m.lastTheme
+	if th.Name == "" && th.Fingerprint == 0 {
+		th = theme.DarkTheme()
+	}
+	m.ensureTranscriptLayout(w, th)
 }
 
 // --- Viewport Scrolling & Auto-Follow ---

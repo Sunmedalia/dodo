@@ -153,7 +153,9 @@ type Model struct {
 	permGrace        time.Duration
 	now              func() time.Time
 	permDetailOpen   bool
+	permDetailID     string
 	permDetailScroll int
+	permCache        permFormatCache
 
 	// Overlays: search bar, @file popup, /slash popup, inline rewind/resume pickers, footer dropdowns.
 	search              searchState
@@ -167,6 +169,7 @@ type Model struct {
 	dropdownWaitRelease bool
 	cachedModels        []appport.ModelSummary
 	depth               depthState
+	cfgOverlay          agentCfgState
 
 	// Cached geometry & hit-testing from latest View pass.
 	lastBounds       layout.Rect
@@ -177,7 +180,8 @@ type Model struct {
 	lastEffortRect   layout.Rect
 	lastUsageRect    layout.Rect
 	lastCardWidth    int
-	lastThemeName    string
+	lastTheme        theme.Theme
+	lastThemeFP      uint64
 	lastHits         *render.HitMap
 }
 
@@ -329,7 +333,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() || m.permDetailOpen {
+	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() || m.hasAgentCfgOverlay() || (m.permDetailOpen && len(m.permissions) > 0) {
 		return true
 	}
 	return m.composerFocused
@@ -415,9 +419,16 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	case fileTreeMsg:
 		m.handleFileTreeMsg(ev)
 	case configLoadedMsg:
-		m.handleConfigLoaded(ev)
+		m.handleConfigLoaded(ev, ctx)
 	case effortUpdatedMsg:
 		m.handleEffortUpdated(ev, ctx)
+	case store.EventEnvelopeMsg:
+		if ev.Event.NeedsResync() || strings.HasPrefix(ev.Event.Type, "config.") {
+			m.cachedModels = nil
+			if m.cfgOverlay.open {
+				cmd = m.reloadAgentCfgCmd("load")
+			}
+		}
 	case pane.FocusActionMsg:
 		cmd = m.handleFocusAction(ev)
 	case pane.InsertTextMsg:
@@ -439,6 +450,10 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 	case runtime.FrameTickMsg:
 		m.handleFrameTick(ev.Now)
+	case runtime.FocusMsg:
+		if !ev.Focused {
+			m.lastMouseBtns = 0
+		}
 	case runtime.ResizeMsg:
 		if ev.Width > 0 && ev.Height > 0 {
 			m.lastBounds = layout.Rect{X: 0, Y: 0, W: ev.Width, H: ev.Height}
@@ -454,7 +469,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			cmd = m.handleMouse(ev.EventMouse, ctx)
 		}
 	default:
-		if dcmd, handled := m.handleDepthMsg(msg, ctx); handled {
+		if ccmd, handled := m.handleAgentCfgMsg(msg, ctx); handled {
+			cmd = ccmd
+		} else if dcmd, handled := m.handleDepthMsg(msg, ctx); handled {
 			cmd = dcmd
 		}
 	}
@@ -564,7 +581,7 @@ func (m *Model) clampSelection() {
 }
 
 func (m *Model) hasOverlayFocus() bool {
-	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.permDetailOpen
+	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.hasAgentCfgOverlay() || (m.permDetailOpen && len(m.permissions) > 0)
 }
 
 // MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.

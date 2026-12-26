@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	gitservice "dodo/internal/git"
 	"dodo/internal/terminal"
 	"dodo/internal/workspace"
@@ -98,7 +99,15 @@ func (m *WorkspaceManager) Config() config.Config {
 }
 
 func themeTerminalColors(t config.Theme) TerminalThemeColors {
-	return terminal.ThemeColorsFromHex(t.Name, t.Foreground, t.Background, t.ANSI)
+	bg := strings.TrimSpace(t.Background)
+	if strings.EqualFold(bg, "opaque") {
+		if preset, ok := config.FindTheme(t.Name); ok && strings.HasPrefix(strings.TrimSpace(preset.Theme.Background), "#") {
+			bg = preset.Theme.Background
+		} else if preset, ok := config.FindTheme(t.EffectiveDark()); ok && strings.HasPrefix(strings.TrimSpace(preset.Theme.Background), "#") {
+			bg = preset.Theme.Background
+		}
+	}
+	return terminal.ThemeColorsFromHex(t.Name, t.Foreground, bg, t.ANSI)
 }
 
 func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
@@ -166,6 +175,7 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 	}
 	var agents []*AgentController
 	m.mu.Lock()
+	m.configWatchError = ""
 	scrollbackChanged := cfg.TerminalScrollback > 0 && cfg.TerminalScrollback != m.cfg.TerminalScrollback
 	syncTerminals := false
 	var tc TerminalThemeColors
@@ -228,6 +238,9 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 		}
 	}
 	m.emitChange()
+	if forceMCPReconcile {
+		m.publishEvent(events.Event{Type: "config.updated", Detail: "reloaded"})
+	}
 }
 
 // UpdateClientToolEnv forwards an attaching daemon client's toolchain

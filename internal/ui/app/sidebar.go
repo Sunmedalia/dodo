@@ -43,6 +43,8 @@ type sidebarRow struct {
 	PaneUID     string
 	Running     int
 	Permissions int
+	HasError    bool
+	UnreadDone  int
 	Reviews     int
 	PaneKind    string
 	PaneState   string
@@ -70,6 +72,18 @@ func (m *WorkbenchModel) isWorkspaceExpanded(wsID int) bool {
 
 func (m *WorkbenchModel) toggleWorkspaceExpanded(wsID int) {
 	m.sidebarExpanded[wsID] = !m.isWorkspaceExpanded(wsID)
+}
+
+func (m *WorkbenchModel) isTabExpanded(wsID, tabID int) bool {
+	if v, ok := m.sidebarTabExpanded[[2]int{wsID, tabID}]; ok {
+		return v
+	}
+	return m.sidebarShowPanes
+}
+
+func (m *WorkbenchModel) toggleTabExpanded(wsID, tabID int) {
+	key := [2]int{wsID, tabID}
+	m.sidebarTabExpanded[key] = !m.isTabExpanded(wsID, tabID)
 }
 
 func (m *WorkbenchModel) workspaceVisiblePaneCount(wsID int) int {
@@ -128,15 +142,23 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 
 	runningByWS := make(map[int]int, len(m.store.Snapshot.Workspaces))
 	permsByWS := make(map[int]int, len(m.store.Snapshot.Workspaces))
+	errByWS := make(map[int]bool, len(m.store.Snapshot.Workspaces))
+	doneByWS := make(map[int]int, len(m.store.Snapshot.Workspaces))
 	panesByWSTab := make(map[[2]int][]appport.PaneInfo)
 	panesByWS := make(map[int][]appport.PaneInfo)
 
 	for _, p := range m.store.Snapshot.Panes {
-		if p.PendingPermissions > 0 {
-			permsByWS[p.WorkspaceID] += p.PendingPermissions
+		if perms := paneApprovalCount(p); perms > 0 {
+			permsByWS[p.WorkspaceID] += perms
 		}
-		if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running") {
+		if isPaneRunning(p) {
 			runningByWS[p.WorkspaceID]++
+		}
+		if isPaneError(p) {
+			errByWS[p.WorkspaceID] = true
+		}
+		if m.unreadDone[p.UID] != "" {
+			doneByWS[p.WorkspaceID]++
 		}
 		panesByWS[p.WorkspaceID] = append(panesByWS[p.WorkspaceID], p)
 		panesByWSTab[[2]int{p.WorkspaceID, p.TabID}] = append(panesByWSTab[[2]int{p.WorkspaceID, p.TabID}], p)
@@ -169,6 +191,8 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 			WorkspaceID: ws.ID,
 			Running:     runningByWS[ws.ID],
 			Permissions: permsByWS[ws.ID],
+			HasError:    errByWS[ws.ID],
+			UnreadDone:  doneByWS[ws.ID],
 			Reviews:     ws.PendingReviews,
 			IsWorktree:  ws.IsWorktree,
 		})
@@ -190,18 +214,22 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 				if tTitle == "" {
 					tTitle = fmt.Sprintf("Tab %d", ti+1)
 				}
+				tabPanes := panesByWSTab[[2]int{ws.ID, tab.ID}]
+				tabExpandable := len(tabPanes) > 1
+				tabExpanded := tabExpandable && m.isTabExpanded(ws.ID, tab.ID)
 				rows = append(rows, sidebarRow{
 					Kind:        sidebarRowTab,
 					ID:          fmt.Sprintf("sidebar:tab:%d:%d", ws.ID, tab.ID),
 					Label:       fmt.Sprintf("%d:%s", ti+1, tTitle),
 					TreePrefix:  tabPrefix,
+					Expandable:  tabExpandable,
+					Expanded:    tabExpanded,
 					Active:      ws.ID == activeWSID && tab.ID == activeTabID,
 					WorkspaceID: ws.ID,
 					TabID:       tab.ID,
 				})
 
-				tabPanes := panesByWSTab[[2]int{ws.ID, tab.ID}]
-				if m.sidebarShowPanes && len(tabPanes) > 1 {
+				if tabExpanded {
 					for pi, p := range tabPanes {
 						pPrefix := paneLead + "├─ "
 						if pi == len(tabPanes)-1 {
@@ -263,9 +291,9 @@ func agentAttentionRank(p appport.PaneInfo) int {
 	switch {
 	case p.PendingPermissions > 0:
 		return 0
-	case p.AgentTurnActive || strings.EqualFold(p.AgentState, "running"):
+	case isPaneRunning(p):
 		return 1
-	case strings.EqualFold(p.AgentState, "error"):
+	case isPaneError(p):
 		return 2
 	default:
 		return 3
@@ -274,12 +302,19 @@ func agentAttentionRank(p appport.PaneInfo) int {
 
 func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, zoomUID string) sidebarRow {
 	title := displayPaneTitle(p, m.panes[p.UID])
-	state := p.AgentState
-	if state == "" {
-		state = p.ExternalState
-	}
-	if p.AgentTurnActive && state == "" {
+	state := ""
+	switch {
+	case p.Exited:
+		state = "exited"
+	case isPaneError(p):
+		state = "error"
+	case isPaneRunning(p):
 		state = "running"
+	default:
+		state = p.AgentState
+		if state == "" {
+			state = p.ExternalState
+		}
 	}
 	if p.Collapsed {
 		title += " (hidden)"
@@ -295,7 +330,7 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 		WorkspaceID: p.WorkspaceID,
 		TabID:       p.TabID,
 		Active:      p.UID == focusedUID,
-		Permissions: p.PendingPermissions,
+		Permissions: paneApprovalCount(p),
 		Zoomed:      zoomUID != "" && p.UID == zoomUID,
 		Hidden:      p.Collapsed,
 	}
@@ -327,7 +362,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 		remH--
 	}
 
-	// Optional bottom "+ New Workspace" footer button when vertical space permits.
+	// Optional bottom "+ Space" footer button when vertical space permits.
 	showFooter := remH >= 4
 	footerH := 0
 	if showFooter {
@@ -377,7 +412,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 			row := rows[idx]
 			rowRect := layout.Rect{X: rect.X, Y: curY + vi, W: contentW, H: 1}
 			kbdSelected := m.sidebarFocused && idx == m.sidebarIdx
-			hovered := m.hoverHitID != "" && m.hoverHitID == row.ID
+			hovered := m.isSidebarRowHovered(row)
 			m.renderSidebarRow(c, hm, rowRect, row, idx, kbdSelected, hovered)
 		}
 	}
@@ -390,11 +425,26 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 		ruleY := curY + listH
 		footY := ruleY + 1
 		c.DrawHLine(rect.X, ruleY, rect.W, '─', th.RuleStyle())
+		btnID := "sidebar:new_ws"
+		btnLbl := "+ Space"
+		btnTone := kit.ToneNeutral
+		switch m.sidebarMode {
+		case sidebarModeAgents:
+			btnID = "sidebar:inbox"
+			btnLbl = m.asciiGlyph("✉", "@") + " Inbox"
+			if m.ops.inboxUnread > 0 {
+				btnLbl = fmt.Sprintf("%s Inbox (%d)", m.asciiGlyph("✉", "@"), m.ops.inboxUnread)
+				btnTone = kit.ToneInfo
+			}
+		case sidebarModeGroups:
+			btnID = "sidebar:new_group"
+			btnLbl = "+ New Group"
+		}
 		kit.DrawButton(c, hm, rect.X+1, footY, max(1, rect.W-2), kit.ButtonSpec{
-			ID:      "sidebar:new_ws",
-			Label:   "+ New Workspace",
-			Tone:    kit.ToneNeutral,
-			Hovered: m.hoverHitID == "sidebar:new_ws",
+			ID:      btnID,
+			Label:   btnLbl,
+			Tone:    btnTone,
+			Hovered: m.hoverHitID == btnID,
 			ZIndex:  6,
 		}, th)
 	}
@@ -405,9 +455,11 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	x := rect.X
 	endX := rect.X + rect.W
 
-	// Right-aligned "+" create workspace button (compact when narrow so "Spaces Agents +" fits untruncated).
+	// Right-aligned "+" create workspace button (flush right when tight so default 28-col sidebar fits all 3 tabs).
+	agLabel := m.sidebarAgentsTabLabel()
+	totalTabsW := kit.MeasureButton("Spaces") + kit.MeasureButton(agLabel) + kit.MeasureButton("Groups")
 	plusW := compactIconWidth("+")
-	if rect.W >= 20 && endX-plusW-1 > x+8 {
+	if endX-plusW-1-x >= totalTabsW {
 		px := endX - plusW - 1
 		m.drawCompactIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
 		endX = px
@@ -415,6 +467,19 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 		px := endX - plusW
 		m.drawCompactIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
 		endX = px
+	}
+
+	if endX-x < totalTabsW {
+		lbl := m.sidebarModeDropdownLabel(agLabel)
+		kit.DrawButton(c, hm, x, rect.Y, max(1, endX-x), kit.ButtonSpec{
+			ID:      "sidebar:mode:dropdown",
+			Label:   lbl,
+			Tone:    kit.ToneNeutral,
+			Hovered: m.hoverHitID == "sidebar:mode:dropdown",
+			Active:  true,
+			ZIndex:  6,
+		}, th)
+		return
 	}
 
 	x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
@@ -428,7 +493,7 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	if x < endX {
 		x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 			ID:      "sidebar:mode:agents",
-			Label:   "Agents",
+			Label:   agLabel,
 			Tone:    kit.ToneNeutral,
 			Hovered: m.hoverHitID == "sidebar:mode:agents",
 			Active:  m.sidebarMode == sidebarModeAgents,
@@ -488,13 +553,19 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 	switch row.Kind {
 	case sidebarRowWorkspace:
 		if row.Permissions > 0 {
-			drawRightChip(fmt.Sprintf("⚠%d", row.Permissions), kit.ToneWarning)
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("⚠", "!"), row.Permissions), kit.ToneWarning)
+		}
+		if row.HasError {
+			drawRightChip(m.asciiGlyph("✗", "x"), kit.ToneError)
+		}
+		if row.UnreadDone > 0 {
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("✓", "+"), row.UnreadDone), kit.ToneSuccess)
 		}
 		if row.Reviews > 0 {
 			drawRightChip(fmt.Sprintf("Δ%d", row.Reviews), kit.ToneInfo)
 		}
 		if row.Running > 0 {
-			drawRightChip(fmt.Sprintf("●%d", row.Running), kit.ToneSuccess)
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("●", "*"), row.Running), kit.ToneInfo)
 		}
 		if row.Expandable && x+2 < rightX {
 			chev := "▸"
@@ -535,30 +606,77 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 		}
 
 	case sidebarRowTab:
+		if (hovered || kbdSelected) && rightX > x+6 {
+			if ws := m.workspaceByID(row.WorkspaceID); ws != nil && len(ws.Tabs) > 1 {
+				closeID := fmt.Sprintf("sidebar:close:tab:%d:%d", row.WorkspaceID, row.TabID)
+				cx := rightX - 1
+				cst := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+				if m.hoverHitID == closeID {
+					cst = tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
+				}
+				c.SetCell(cx, rect.Y, '×', cst)
+				if hm != nil {
+					hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: closeID, ZIndex: 8})
+				}
+				rightX -= 2
+			}
+		}
+		if badge, tone := m.tabAttentionBadge(row.WorkspaceID, row.TabID); badge != "" {
+			drawRightChip(badge, tone)
+		}
 		if row.TreePrefix != "" && x < rightX {
 			x += c.DrawTextEllipsis(x, rect.Y, rightX-x, row.TreePrefix, tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(bg))
+		}
+		if row.Expandable && x+2 < rightX {
+			chev := "▸"
+			if row.Expanded {
+				chev = "▾"
+			}
+			chevID := fmt.Sprintf("sidebar:toggle:tab:%d:%d", row.WorkspaceID, row.TabID)
+			chevSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+			if m.hoverHitID == chevID {
+				chevSt = tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+			}
+			c.DrawText(x, rect.Y, 2, chev+" ", chevSt)
+			if hm != nil {
+				hm.Add(render.HitTarget{Rect: layout.Rect{X: x, Y: rect.Y, W: 2, H: 1}, Kind: render.HitButton, ID: chevID, Index: row.TabID, ZIndex: 7})
+			}
+			x += 2
 		}
 		if x < rightX {
 			c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt)
 		}
 
 	case sidebarRowPane:
+		if (hovered || kbdSelected) && row.PaneUID != "" && rightX > x+6 {
+			closeID := "sidebar:close:pane:" + row.PaneUID
+			cx := rightX - 1
+			cst := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+			if m.hoverHitID == closeID {
+				cst = tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
+			}
+			c.SetCell(cx, rect.Y, '×', cst)
+			if hm != nil {
+				hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: closeID, ZIndex: 8})
+			}
+			rightX -= 2
+		}
 		if row.Zoomed {
-			drawRightChip("⤢", kit.ToneNeutral)
+			drawRightChip(m.asciiGlyph("❐", "Z"), kit.ToneNeutral)
 		}
 		if row.Permissions > 0 {
-			drawRightChip(fmt.Sprintf("⚠%d", row.Permissions), kit.ToneWarning)
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("⚠", "!"), row.Permissions), kit.ToneWarning)
 		} else if strings.EqualFold(row.PaneState, "error") {
-			drawRightChip("✗", kit.ToneError)
+			drawRightChip(m.asciiGlyph("✗", "x"), kit.ToneError)
 		} else if strings.EqualFold(row.PaneState, "running") {
-			drawRightChip("●", kit.ToneInfo)
+			drawRightChip(m.asciiGlyph("●", "*"), kit.ToneInfo)
 		} else if m.unreadDone[row.PaneUID] != "" {
-			drawRightChip("✓", kit.ToneSuccess)
+			drawRightChip(m.asciiGlyph("✓", "+"), kit.ToneSuccess)
 		}
 		if row.TreePrefix != "" && x < rightX {
 			x += c.DrawTextEllipsis(x, rect.Y, rightX-x, row.TreePrefix, tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(bg))
 		}
-		icon := paneKindGlyph(row.PaneKind)
+		icon := m.paneGlyph(row.PaneKind)
 		icFG := th.TextMuted
 		if kbdSelected || row.Active {
 			icFG = th.TextSecondary

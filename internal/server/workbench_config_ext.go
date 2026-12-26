@@ -47,6 +47,7 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 			Source:    "global",
 			Transport: m.EffectiveTransport(),
 			Command:   m.Command,
+			Args:      append([]string(nil), m.Args...),
 			URL:       m.URL,
 			Disabled:  m.Disabled,
 			Trusted:   true,
@@ -61,6 +62,7 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 					Source:    dm.Source,
 					Transport: dm.Config.EffectiveTransport(),
 					Command:   dm.Config.Command,
+					Args:      append([]string(nil), dm.Config.Args...),
 					URL:       dm.Config.URL,
 					Disabled:  dm.Config.Disabled,
 					Trusted:   trusted,
@@ -115,20 +117,51 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 
 	kb := make(map[string]string, len(cfg.Keybindings))
 	maps.Copy(kb, cfg.Keybindings)
+	tools := make(map[string]string, len(cfg.Tools))
+	maps.Copy(tools, cfg.Tools)
+
+	extHarnesses := collectExternalHarnessInfos(root, cfg.ExtraPaths)
+	secretBackend := strings.TrimSpace(cfg.SecretBackend)
+	if secretBackend == "" {
+		secretBackend = "file"
+	}
 
 	return appport.EcosystemSnapshot{
 		Hooks:                hooks,
+		ExternalHarnesses:    extHarnesses,
 		MCPServers:           mcps,
 		Skills:               skillList,
+		SkillsDisableCompat:  cfg.NativeAgent.Skills.DisableCompatDirs,
+		SkillsExtraDirs:      append([]string(nil), cfg.NativeAgent.Skills.ExtraDirs...),
 		SandboxCommands:      cfg.NativeAgent.SandboxCommands,
 		SensitiveFilePolicy:  cfg.NativeAgent.EffectiveSensitiveFilePolicy(),
 		RequireCmdPermission: cfg.NativeAgent.EffectiveRequireCommandPermission(),
+		SecretBackend:        secretBackend,
+		WebSearchEnabled:     cfg.NativeAgent.Web.IsEnabled(),
+		WebSearchProvider:    cfg.NativeAgent.Web.SearchProvider,
+		WebRequirePermission: cfg.NativeAgent.Web.RequirePermission,
+		WebTimeoutSec:        cfg.NativeAgent.Web.TimeoutSeconds,
+		WebMaxResults:        cfg.NativeAgent.Web.MaxResults,
+		AutoCompact:          cfg.NativeAgent.AutoCompact == nil || *cfg.NativeAgent.AutoCompact,
+		BackgroundCompaction: cfg.NativeAgent.BackgroundCompaction,
+		AutoVerify:           cfg.NativeAgent.AutoVerify,
+		EnableRepoMap:        cfg.NativeAgent.EnableRepoMap == nil || *cfg.NativeAgent.EnableRepoMap,
+		ThinkingDisplay:      cfg.NativeAgent.UI.EffectiveThinkingDisplay(),
+		ShowToolArgs:         cfg.NativeAgent.UI.EffectiveShowToolArgs(),
+		ShowTokenSpeed:       cfg.NativeAgent.UI.EffectiveShowTokenSpeed(),
 		ExtraPaths:           append([]string(nil), cfg.ExtraPaths...),
+		Tools:                tools,
+		TrustedFolders:       append([]string(nil), cfg.TrustedFolders...),
 		Keybindings:          kb,
 		SecretsPath:          secretsPath,
 		SecretsModeOK:        secretsOK,
 		SecretsWarning:       secretsWarn,
 		ThemeAccentOverride:  cfg.Theme.Accent,
+		ThemeBackground:      cfg.Theme.Background,
+		ThemeForeground:      cfg.Theme.Foreground,
+		ThemeSyntax:          cfg.Theme.Syntax,
+		ThemeDark:            cfg.Theme.EffectiveDark(),
+		ThemeLight:           cfg.Theme.EffectiveLight(),
 	}, nil
 }
 
@@ -151,7 +184,10 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 
 	existing, existed := next.NativeAgent.Providers[id]
 	existing.Models = slices.Clone(existing.Models)
-	mergeOnly := req.MergeOnly || (existed && strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.Kind) == "" && strings.TrimSpace(req.BaseURL) == "" && strings.TrimSpace(req.APIKeyEnv) == "")
+	hasNonKeyFields := strings.TrimSpace(req.Name) != "" || strings.TrimSpace(req.Kind) != "" ||
+		strings.TrimSpace(req.BaseURL) != "" || strings.TrimSpace(req.APIKeyEnv) != "" ||
+		req.TimeoutSec > 0 || req.AllowInsecureHTTP || req.Disabled || req.HeadersSet || len(req.Headers) > 0
+	mergeOnly := req.MergeOnly || (existed && !hasNonKeyFields)
 
 	if !mergeOnly || strings.TrimSpace(req.Name) != "" {
 		existing.Name = strings.TrimSpace(req.Name)
@@ -167,6 +203,33 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 	}
 	if !mergeOnly {
 		existing.Disabled = req.Disabled
+		existing.AllowInsecureHTTP = req.AllowInsecureHTTP
+		existing.TimeoutSec = req.TimeoutSec
+		if req.HeadersSet || req.Headers != nil {
+			prevHeaders := existing.Headers
+			hdrs := make(map[string]string, len(req.Headers))
+			for hk, hv := range req.Headers {
+				key := strings.TrimSpace(hk)
+				val := strings.TrimSpace(hv)
+				if key == "" {
+					continue
+				}
+				if val == redactedHeaderValue {
+					if orig, ok := prevHeaders[key]; ok {
+						val = orig
+					} else {
+						for pk, pv := range prevHeaders {
+							if strings.EqualFold(pk, key) {
+								val = pv
+								break
+							}
+						}
+					}
+				}
+				hdrs[key] = val
+			}
+			existing.Headers = hdrs
+		}
 	}
 	if req.ContextWindow > 0 {
 		existing.ContextWindow = req.ContextWindow
@@ -202,19 +265,51 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
-	if keyVal := strings.TrimSpace(req.APIKey); keyVal != "" {
-		sec := make(map[string]string, len(next.AgentSecrets)+1)
-		maps.Copy(sec, next.AgentSecrets)
-		sec[id] = keyVal
+	if req.ClearAPIKey {
+		var sec map[string]string
 		if cfg.FilePath != "" {
 			store, _ := config.OpenSecretStore(cfg.FilePath, cfg.SecretBackend)
+			if bundle, _, err := store.Load(); err == nil && bundle.Providers != nil {
+				sec = make(map[string]string, len(bundle.Providers))
+				maps.Copy(sec, bundle.Providers)
+			} else {
+				sec = make(map[string]string, len(next.AgentSecrets))
+				maps.Copy(sec, next.AgentSecrets)
+			}
+			delete(sec, id)
 			if err := store.SaveProviders(sec); err != nil {
 				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 			}
+		} else {
+			sec = make(map[string]string, len(next.AgentSecrets))
+			maps.Copy(sec, next.AgentSecrets)
+			delete(sec, id)
+		}
+		next.AgentSecrets = sec
+	} else if keyVal := strings.TrimSpace(req.APIKey); keyVal != "" {
+		var sec map[string]string
+		if cfg.FilePath != "" {
+			store, _ := config.OpenSecretStore(cfg.FilePath, cfg.SecretBackend)
+			if bundle, _, err := store.Load(); err == nil && bundle.Providers != nil {
+				sec = make(map[string]string, len(bundle.Providers)+1)
+				maps.Copy(sec, bundle.Providers)
+			} else {
+				sec = make(map[string]string, len(next.AgentSecrets)+1)
+				maps.Copy(sec, next.AgentSecrets)
+			}
+			sec[id] = keyVal
+			if err := store.SaveProviders(sec); err != nil {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
+		} else {
+			sec = make(map[string]string, len(next.AgentSecrets)+1)
+			maps.Copy(sec, next.AgentSecrets)
+			sec[id] = keyVal
 		}
 		next.AgentSecrets = sec
 	}
 	s.k.UpdateConfig(next)
+	notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "provider:upsert:" + id})
 	return s.WorkbenchGetConfig(ctx)
 }
@@ -236,28 +331,41 @@ func (s *WorkbenchDomainService) WorkbenchDeleteProvider(ctx context.Context, pr
 	maps.Copy(cp, next.NativeAgent.Providers)
 	delete(cp, id)
 	next.NativeAgent.Providers = cp
+	reconcileDefaultAfterProviderChange(&next.NativeAgent, id)
 
 	if cfg.FilePath != "" {
 		if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
 			delete(na.Providers, id)
+			reconcileDefaultAfterProviderChange(na, id)
 			return nil
 		}); err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
 	if _, hadSecret := next.AgentSecrets[id]; hadSecret {
-		sec := make(map[string]string, len(next.AgentSecrets))
-		maps.Copy(sec, next.AgentSecrets)
-		delete(sec, id)
+		var sec map[string]string
 		if cfg.FilePath != "" {
 			store, _ := config.OpenSecretStore(cfg.FilePath, cfg.SecretBackend)
+			if bundle, _, err := store.Load(); err == nil && bundle.Providers != nil {
+				sec = make(map[string]string, len(bundle.Providers))
+				maps.Copy(sec, bundle.Providers)
+			} else {
+				sec = make(map[string]string, len(next.AgentSecrets))
+				maps.Copy(sec, next.AgentSecrets)
+			}
+			delete(sec, id)
 			if err := store.SaveProviders(sec); err != nil {
 				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 			}
+		} else {
+			sec = make(map[string]string, len(next.AgentSecrets))
+			maps.Copy(sec, next.AgentSecrets)
+			delete(sec, id)
 		}
 		next.AgentSecrets = sec
 	}
 	s.k.UpdateConfig(next)
+	notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "provider:delete:" + id})
 	return s.WorkbenchGetConfig(ctx)
 }
@@ -570,7 +678,11 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 		}
 
 	default:
-		return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "unknown ecosystem op "+req.Op)
+		handled, err := s.mutateEcosystemExtended(op, req, cfg, &next)
+		if !handled {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "unknown ecosystem op "+req.Op)
+		}
+		persistErr = err
 	}
 
 	if persistErr != nil {
@@ -578,6 +690,7 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 	}
 
 	s.k.UpdateConfig(next)
+	notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "ecosystem:" + op})
 	return s.WorkbenchInspectEcosystem(ctx)
 }

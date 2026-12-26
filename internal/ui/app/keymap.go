@@ -38,6 +38,7 @@ func KeybindingTable() []ShortcutEntry {
 		{Group: "Navigation", Key: "^B H/J/K/L", Label: "Resize split Left/Down/Up/Right"},
 		{Group: "Navigation", Key: "^B o / ; / N", Label: "Next / Last / Jump to pane"},
 		{Group: "Navigation", Key: "^B a / t / f / g", Label: "Focus or split Agent/Term/Files/Diff"},
+		{Group: "Navigation", Key: "^B i / M / C", Label: "Inbox / Group Chat / Settings"},
 		{Group: "Navigation", Key: "^B A / P", Label: "Agent switcher / Jump to approval"},
 		{Group: "Navigation", Key: "^B T / < / >", Label: "New / Prev / Next terminal sub-tab"},
 		{Group: "Tabs & Workspaces", Key: "^B c / , / &", Label: "New / Rename / Close active tab"},
@@ -136,6 +137,10 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		return nil
 	case chordMatched:
 		m.prefixArmed = false
+		// Do not steal Ctrl+P from panes capturing raw input (e.g. terminal, composer, search).
+		if !wasPending && action == "quick_open" && m.focusedPaneAcceptsRawKeys() {
+			return m.forwardOrSyncInput(msg)
+		}
 		return m.executeKeyAction(action)
 	case chordNone:
 		if wasPending {
@@ -149,12 +154,19 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		return m.handleSidebarKey(msg.EventKey)
 	}
 
-	// Dismiss visible floating popup with Esc only when focused floating pane
-	// does not capture raw keys.
-	if kit.NormalizeKey(msg.EventKey) == "escape" && m.isFloatingPopupFocused() {
+	// Dismiss visible floating popup with Esc (when non-raw) or Esc/Enter/q
+	// when the floating popup terminal has exited.
+	if m.isFloatingPopupFocused() {
 		if fp := m.store.FocusedPane(); fp != nil {
-			if pm := m.ensurePane(*fp); pm != nil && !pm.AcceptsRawKeys() {
-				return m.togglePopup()
+			if pm := m.ensurePane(*fp); pm != nil {
+				keyName := kit.NormalizeKey(msg.EventKey)
+				if strings.Contains(strings.ToUpper(pm.Badge()), "EXITED") &&
+					(keyName == "escape" || keyName == "enter" || keyName == "q") {
+					return m.closePopup()
+				}
+				if keyName == "escape" && !pm.AcceptsRawKeys() {
+					return m.togglePopup()
+				}
 			}
 		}
 	}
@@ -259,6 +271,7 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 	case "focus_last_pane":
 		return m.focusLastPane()
 	case "focus_sidebar":
+		m.restoreThemePreview()
 		if !m.store.SidebarOpen {
 			m.store.ToggleSidebar()
 			m.sidebarFocused = true

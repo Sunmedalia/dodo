@@ -85,6 +85,84 @@ func isTransparentKeyword(s string) bool {
 	}
 }
 
+// IsOpaque reports whether the theme explicitly requests an opaque preset canvas
+// background ("opaque") or a concrete hex background override.
+func (t Theme) IsOpaque() bool {
+	if bg, ok := t.Overrides["background"]; ok {
+		if isTransparentKeyword(bg) {
+			return false
+		}
+		return isOpaqueKeyword(bg) || bg != ""
+	}
+	if isTransparentKeyword(t.Background) {
+		return false
+	}
+	return isOpaqueKeyword(t.Background)
+}
+
+func isOpaqueKeyword(s string) bool {
+	return strings.EqualFold(strings.TrimSpace(s), "opaque")
+}
+
+// FeaturedThemeNames returns the curated primary theme picker shortlist shared
+// by legacy TUI and TUI v2.
+func FeaturedThemeNames() []string {
+	return []string{
+		"dodo",
+		"dodo-mint",
+		"dodo-iris",
+		"dodo-frost",
+		"tokyo-night",
+		"catppuccin-mocha",
+		"github-light",
+		"high-contrast",
+	}
+}
+
+// SelectableThemePresets returns the curated shortlist plus any discovered
+// custom external themes, the currently active preset (if outside shortlist),
+// and the adaptive terminal modes ("auto", "terminal-default").
+func SelectableThemePresets(presets []ThemePreset, activeName string) []ThemePreset {
+	if len(presets) == 0 {
+		presets = ThemePresets()
+	}
+	byName := make(map[string]ThemePreset, len(presets))
+	for _, p := range presets {
+		byName[strings.ToLower(strings.TrimSpace(p.Theme.Name))] = p
+	}
+	out := make([]ThemePreset, 0, len(FeaturedThemeNames())+4)
+	seen := make(map[string]bool)
+	add := func(p ThemePreset) {
+		key := strings.ToLower(strings.TrimSpace(p.Theme.Name))
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	for _, name := range FeaturedThemeNames() {
+		if p, ok := byName[name]; ok {
+			add(p)
+		}
+	}
+	for _, p := range presets {
+		if p.Custom {
+			add(p)
+		}
+	}
+	if ak := strings.ToLower(strings.TrimSpace(activeName)); ak != "" && !seen[ak] {
+		if p, ok := byName[ak]; ok {
+			add(p)
+		}
+	}
+	for _, special := range []string{"auto", "terminal-default"} {
+		if p, ok := byName[special]; ok {
+			add(p)
+		}
+	}
+	return out
+}
+
 // EffectiveDark returns the theme name used when adaptive mode resolves to dark.
 func (t Theme) EffectiveDark() string {
 	if d := strings.TrimSpace(t.Dark); d != "" {
@@ -249,8 +327,10 @@ func validateTheme(t *Theme, presets []ThemePreset) error {
 	if bg := strings.TrimSpace(t.Background); bg != "" {
 		if isTransparentKeyword(bg) {
 			t.Background = "transparent"
+		} else if isOpaqueKeyword(bg) {
+			t.Background = "opaque"
 		} else if _, ok := NormalizeHexColor(bg); !ok {
-			return fmt.Errorf("theme.background %q must be #RRGGBB or \"transparent\"", bg)
+			return fmt.Errorf("theme.background %q must be #RRGGBB, \"transparent\", or \"opaque\"", bg)
 		}
 	}
 	checkHex := func(field, val string) error {
@@ -305,6 +385,10 @@ func validateTheme(t *Theme, presets []ThemePreset) error {
 				cleaned[canon] = "transparent"
 				continue
 			}
+			if canon == "background" && isOpaqueKeyword(v) {
+				cleaned[canon] = "opaque"
+				continue
+			}
 			norm, ok := NormalizeHexColor(v)
 			if !ok {
 				return fmt.Errorf("theme.overrides.%s %q must be #RRGGBB", rawK, rawV)
@@ -333,15 +417,15 @@ func SaveTheme(path, name string) error {
 	if _, ok := FindThemeInConfig(path, name); !ok {
 		return fmt.Errorf("unknown theme %q", name)
 	}
-	keepTransparentBG := false
+	keepBGKeyword := false
 	if data, err := os.ReadFile(path); err == nil {
 		var raw struct {
 			Theme struct {
 				Background string `json:"background"`
 			} `json:"theme"`
 		}
-		if UnmarshalJSONC(path, data, &raw) == nil && isTransparentKeyword(raw.Theme.Background) {
-			keepTransparentBG = true
+		if UnmarshalJSONC(path, data, &raw) == nil && (isTransparentKeyword(raw.Theme.Background) || isOpaqueKeyword(raw.Theme.Background)) {
+			keepBGKeyword = true
 		}
 	}
 	ops := []JSONCPatch{
@@ -350,7 +434,7 @@ func SaveTheme(path, name string) error {
 		{Path: []string{"theme", "accent"}, Delete: true},
 		{Path: []string{"theme", "syntax"}, Delete: true},
 	}
-	if !keepTransparentBG {
+	if !keepBGKeyword {
 		ops = append(ops, JSONCPatch{Path: []string{"theme", "background"}, Delete: true})
 	}
 	if strings.EqualFold(name, "auto") {
@@ -439,10 +523,10 @@ func ResetThemeOverrides(path string) error {
 	})
 }
 
-// SaveThemeBackground updates only theme.background ("transparent" or empty to clear).
+// SaveThemeBackground updates only theme.background ("transparent", "opaque", #RRGGBB, or empty to clear).
 func SaveThemeBackground(path, background string) error {
 	bg := strings.TrimSpace(background)
-	if bg != "" && !isTransparentKeyword(bg) {
+	if bg != "" && !isTransparentKeyword(bg) && !isOpaqueKeyword(bg) {
 		if _, ok := NormalizeHexColor(bg); !ok {
 			return fmt.Errorf("invalid theme background %q", background)
 		}
@@ -475,6 +559,8 @@ func SaveThemeBackground(path, background string) error {
 		if bg != "" {
 			if isTransparentKeyword(bg) {
 				bg = "transparent"
+			} else if isOpaqueKeyword(bg) {
+				bg = "opaque"
 			}
 			raw, err := json.Marshal(bg)
 			if err != nil {

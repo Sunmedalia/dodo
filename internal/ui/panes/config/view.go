@@ -62,6 +62,13 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		y++
 		remH--
 	}
+	if m.snap.ConfigWatchError != "" && remH >= 2 {
+		bg := th.PopupBG()
+		canvas.Fill(layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}, ' ', tcell.StyleDefault.Background(bg))
+		kit.DrawStatusChip(canvas, bounds.X+1, y, max(1, bounds.W-2), "⚠", "Config error: "+m.snap.ConfigWatchError, kit.ToneError, th)
+		y++
+		remH--
+	}
 	if m.noticeText != "" && remH >= 2 {
 		bg := th.PopupBG()
 		canvas.Fill(layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}, ' ', tcell.StyleDefault.Background(bg))
@@ -214,8 +221,8 @@ func (m *Model) renderSettingRow(c *render.Canvas, rect layout.Rect, row setting
 	}
 	x += 2
 
-	// Right-aligned value chip/text.
-	if val := strings.TrimSpace(row.value); val != "" && endX-x > len(val)+8 {
+	// Right-aligned value chip/text + optional provenance/source badge.
+	if val := strings.TrimSpace(row.value); val != "" && endX-x > render.MeasureWidth(val)+8 {
 		vw := render.MeasureWidth(val)
 		vx := endX - vw - 1
 		valSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg)
@@ -235,6 +242,12 @@ func (m *Model) renderSettingRow(c *render.Canvas, rect layout.Rect, row setting
 		}
 		c.DrawText(vx, rect.Y, vw, val, valSt)
 		endX = vx - 2
+	}
+	if b := strings.TrimSpace(row.badge); b != "" && endX-x > render.MeasureWidth(b)+10 {
+		bw := render.MeasureWidth(b)
+		bx := endX - bw
+		c.DrawText(bx, rect.Y, bw, b, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		endX = bx - 2
 	}
 
 	if x >= endX {

@@ -12,13 +12,19 @@ import (
 const doubleEscRewindWindow = 450 * time.Millisecond
 
 func (m *Model) handlePaste(text string, ctx pane.Context) runtime.Cmd {
+	if m.hasAgentCfgOverlay() {
+		if m.cfgOverlay.form != nil {
+			m.cfgOverlay.form.HandlePaste(text)
+		}
+		return nil
+	}
 	if m.hasDepthModal() {
 		if m.depth.formKind != formNone && m.depth.formModal != nil {
 			m.depth.formModal.HandlePaste(text)
 		}
 		return nil
 	}
-	if m.permDetailOpen {
+	if m.permDetailOpen && len(m.permissions) > 0 {
 		return nil
 	}
 	if m.activePicker != pickerNone && m.picker != nil {
@@ -51,6 +57,11 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.depth.lastEscAt = time.Time{}
 	}
 
+	// 0a. Active Agent Configuration overlay (Providers / Models / API Keys / MCP / Skills / Safety) owns keys.
+	if m.hasAgentCfgOverlay() {
+		return m.handleAgentCfgKey(ev, ctx)
+	}
+
 	// 0. Active Wave C2 modals (/goal, /loop, rewind confirm, MCP/paste/help) own keys.
 	if m.hasDepthModal() {
 		return m.handleDepthModalKey(ev, ctx)
@@ -66,14 +77,23 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return m.handlePickerKey(ev, ctx)
 	}
 
-	// 2. Active inline search bar owns keys while visible.
+	name := kit.NormalizeKey(ev)
+
+	// 2b. Open Permission Details modal owns keys above inline search bar.
+	if m.permDetailOpen {
+		if len(m.permissions) == 0 {
+			m.closePermissionDetails()
+		} else if cmd, handled := m.handlePermissionKey(name, ctx); handled {
+			return cmd
+		}
+	}
+
+	// 2c. Active inline search bar owns keys while visible.
 	if m.search.active {
 		if m.handleSearchKey(ev) {
 			return nil
 		}
 	}
-
-	name := kit.NormalizeKey(ev)
 
 	// 3. Global pane-level shortcuts for pending permission approvals.
 	if len(m.permissions) > 0 {

@@ -558,12 +558,16 @@ func TestLiveCursorShapesHiddenAndIMEAnchor(t *testing.T) {
 		t.Fatalf("IME anchor should not be set when CursorHidden=true")
 	}
 
-	// 5. Unfocused pane -> does not set IME anchor.
+	// 5. Unfocused pane -> does not set IME anchor and does not draw dotted underline cursor artifact.
 	h.ctx.Focused = false
 	sendFrame(false, 0, 1, 0)
 	h.draw()
 	if h.imeOK {
 		t.Fatalf("unfocused pane must not claim IME anchor")
+	}
+	c, _ = h.surface.CellAt(1, 0)
+	if c.Style.GetUnderlineStyle() != tcell.UnderlineStyleNone || c.Style.HasReverse() {
+		t.Fatalf("unfocused pane must not render cursor highlight or dotted underline, got style=%+v", c.Style)
 	}
 }
 

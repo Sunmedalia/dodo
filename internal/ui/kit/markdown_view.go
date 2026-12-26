@@ -21,6 +21,7 @@ type MarkdownCacheKey struct {
 	Width            int
 	ContentLen       int
 	ThemeName        string
+	ThemeFingerprint uint64
 	IsDark           bool
 	Transparent      bool
 	AgentOutput      bool
@@ -51,10 +52,11 @@ type mdCacheEntry struct {
 }
 
 type mdRendererKey struct {
-	themeName   string
-	isDark      bool
-	transparent bool
-	agentOutput bool
+	themeName        string
+	themeFingerprint uint64
+	isDark           bool
+	transparent      bool
+	agentOutput      bool
 }
 
 // MarkdownCache wraps internal/tui/md with a memoized per-(itemID, width) cache
@@ -84,39 +86,66 @@ func NewMarkdownCache(maxEntries int) *MarkdownCache {
 // NewMarkdownRenderer builds an *md.Renderer configured from th using theme
 // tokens and shared SyntaxStyle highlighting.
 func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
-	codeBG := th.Surface0
-	inlineBG := th.Surface2
-	inlineFG := color.EnsureContrastOKLab(th.Accent, inlineBG, 4.5)
-	if !inlineBG.Valid() || inlineBG == tcell.ColorDefault {
-		inlineFG = color.EnsureContrastOKLab(th.Accent, th.EffectiveBG(), 4.5)
+	codeBG := th.CodeBG
+	if !codeBG.Valid() {
+		codeBG = th.Surface0
+	}
+	inlineBG := th.InlineCodeBG
+	if !inlineBG.Valid() {
+		inlineBG = th.Surface2
+	}
+	inlineFG := th.InlineCodeFG
+	if !inlineFG.Valid() || inlineFG == tcell.ColorDefault {
+		inlineFG = color.EnsureContrastOKLab(th.Accent, inlineBG, 4.5)
+		if !inlineBG.Valid() || inlineBG == tcell.ColorDefault {
+			inlineFG = color.EnsureContrastOKLab(th.Accent, th.EffectiveBG(), 4.5)
+		}
+	}
+	tableHdrBG := th.TableHeaderBG
+	if !tableHdrBG.Valid() {
+		tableHdrBG = th.Surface0
+	}
+	quoteBar := th.QuoteBar
+	if !quoteBar.Valid() {
+		quoteBar = th.AccentSoft
+	}
+	disabled := th.Disabled
+	if !disabled.Valid() {
+		disabled = th.TextMuted
 	}
 	pal := md.Palette{
 		FG:            th.TextPrimary,
 		Muted:         th.TextMuted,
-		Disabled:      th.TextMuted,
+		Disabled:      disabled,
 		Border:        th.BorderUnfocused,
 		Accent:        th.Accent,
 		Info:          th.Info,
 		Success:       th.Success,
 		Warning:       th.Warning,
 		CodeBG:        codeBG,
-		TableHeaderBG: th.Surface0,
+		TableHeaderBG: tableHdrBG,
 		InlineCodeFG:  inlineFG,
 	}
 	styles := md.Styles{
 		Base:        th.BaseStyle(),
 		Surface:     th.PanelStyle(),
 		Muted:       th.MutedStyle(),
-		Border:      tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(th.Surface0),
+		Border:      th.UnfocusedBorderStyle(),
 		Accent:      th.AccentStyle(),
 		Info:        th.InfoStyle(),
 		Success:     th.SuccessStyle(),
-		QuoteBar:    tcell.StyleDefault.Foreground(th.AccentSoft).Background(th.Surface0),
+		QuoteBar:    tcell.StyleDefault.Foreground(quoteBar).Background(th.Surface0),
 		CodeBlock:   tcell.StyleDefault.Foreground(th.TextPrimary).Background(codeBG),
 		InlineCode:  tcell.StyleDefault.Foreground(inlineFG).Background(inlineBG),
-		TableHeader: tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0).Bold(true),
+		TableHeader: tcell.StyleDefault.Foreground(th.Accent).Background(tableHdrBG).Bold(true),
 		DiffAdd:     th.DiffAddStyle(),
 		DiffDel:     th.DiffDelStyle(),
+	}
+	if th.NoColor {
+		styles.QuoteBar = tcell.StyleDefault.Dim(true)
+		styles.CodeBlock = tcell.StyleDefault
+		styles.InlineCode = tcell.StyleDefault.Bold(true)
+		styles.TableHeader = tcell.StyleDefault.Bold(true).Underline(true)
 	}
 	cb := md.Callbacks{
 		SyntaxStyle: func(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
@@ -135,13 +164,17 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 		mc.renderers = make(map[mdRendererKey]*md.Renderer)
 	}
 	rk := mdRendererKey{
-		themeName:   th.Name,
-		isDark:      th.IsDark,
-		transparent: th.Surface0 == tcell.ColorDefault,
-		agentOutput: agentOutput,
+		themeName:        th.Name,
+		themeFingerprint: th.Fingerprint,
+		isDark:           th.IsDark,
+		transparent:      th.Surface0 == tcell.ColorDefault,
+		agentOutput:      agentOutput,
 	}
 	if r, ok := mc.renderers[rk]; ok {
 		return r
+	}
+	if len(mc.renderers) >= 32 {
+		clear(mc.renderers)
 	}
 	r := NewMarkdownRenderer(th, agentOutput)
 	mc.renderers[rk] = r
@@ -169,6 +202,7 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 		Width:            width,
 		ContentLen:       len(content),
 		ThemeName:        th.Name,
+		ThemeFingerprint: th.Fingerprint,
 		IsDark:           th.IsDark,
 		Transparent:      transparent,
 		AgentOutput:      opts.AgentOutput,
@@ -188,6 +222,7 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 			// Incremental streaming fast-path: same layout width, theme & options, appended content.
 			sameLayout := entry.key.Width == width &&
 				entry.key.ThemeName == th.Name &&
+				entry.key.ThemeFingerprint == th.Fingerprint &&
 				entry.key.IsDark == th.IsDark &&
 				entry.key.Transparent == transparent &&
 				entry.key.AgentOutput == opts.AgentOutput &&

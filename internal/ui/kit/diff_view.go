@@ -44,6 +44,9 @@ type DiffView struct {
 	matches     []diffSearchMatch
 	activeMatch int
 
+	contentRev uint64
+	wrapCache  diffWrapCache
+
 	lastRect  layout.Rect
 	lastViewH int
 }
@@ -74,6 +77,8 @@ func (dv *DiffView) SetUnifiedDiff(path, diffText string) {
 	}
 	dv.path = path
 	dv.rawDiff = diffText
+	dv.contentRev++
+	dv.wrapCache.valid = false
 	dv.ScrollY = 0
 	dv.ScrollX = 0
 
@@ -118,7 +123,7 @@ func (dv *DiffView) SetMode(mode DiffMode) {
 	dv.recomputeMatches()
 	hunks := dv.activeHunks()
 	if curHunk >= 0 && curHunk < len(hunks) {
-		dv.ScrollY = hunks[curHunk]
+		dv.ScrollY = dv.visualRowForUnifiedLine(hunks[curHunk])
 	}
 	dv.clampScroll(dv.effectiveViewH())
 }
@@ -148,7 +153,7 @@ func (dv *DiffView) RowCount() int {
 }
 
 func (dv *DiffView) activeHunks() []int {
-	if dv.Mode == DiffModeSplit {
+	if dv.effectiveSplitMode() {
 		return dv.splitHunks
 	}
 	return dv.unifiedHunks
@@ -184,7 +189,8 @@ func (dv *DiffView) hunkForRow(row int) int {
 	}
 	cur := 0
 	for i, hr := range hunks {
-		if hr <= row {
+		vr := dv.visualRowForUnifiedLine(hr)
+		if vr <= row {
 			cur = i
 		} else {
 			break
@@ -207,7 +213,7 @@ func (dv *DiffView) NextHunk() bool {
 	} else {
 		dv.currentHunk = (dv.currentHunk + 1) % len(hunks)
 	}
-	dv.ScrollY = hunks[dv.currentHunk]
+	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[dv.currentHunk])
 	dv.clampScroll(dv.effectiveViewH())
 	return true
 }
@@ -226,7 +232,7 @@ func (dv *DiffView) PrevHunk() bool {
 	} else {
 		dv.currentHunk = (dv.currentHunk - 1 + len(hunks)) % len(hunks)
 	}
-	dv.ScrollY = hunks[dv.currentHunk]
+	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[dv.currentHunk])
 	dv.clampScroll(dv.effectiveViewH())
 	return true
 }
@@ -243,7 +249,7 @@ func (dv *DiffView) SetSearch(query string) int {
 	dv.recomputeMatches()
 	if len(dv.matches) > 0 {
 		dv.activeMatch = 0
-		dv.scrollToRow(dv.matches[0].rowIdx)
+		dv.scrollToMatch(dv.matches[0])
 	}
 	return len(dv.matches)
 }
@@ -262,7 +268,7 @@ func (dv *DiffView) NextMatch() bool {
 		return false
 	}
 	dv.activeMatch = (dv.activeMatch + 1) % len(dv.matches)
-	dv.scrollToRow(dv.matches[dv.activeMatch].rowIdx)
+	dv.scrollToMatch(dv.matches[dv.activeMatch])
 	return true
 }
 
@@ -272,7 +278,7 @@ func (dv *DiffView) PrevMatch() bool {
 		return false
 	}
 	dv.activeMatch = (dv.activeMatch - 1 + len(dv.matches)) % len(dv.matches)
-	dv.scrollToRow(dv.matches[dv.activeMatch].rowIdx)
+	dv.scrollToMatch(dv.matches[dv.activeMatch])
 	return true
 }
 
@@ -300,7 +306,7 @@ func (dv *DiffView) clampScroll(viewH int) {
 		dv.ScrollX = 0
 	}
 	if viewH > 0 {
-		maxY := max(0, dv.RowCount()-viewH)
+		maxY := max(0, dv.visualRowCount()-viewH)
 		if dv.ScrollY > maxY {
 			dv.ScrollY = maxY
 		}
@@ -308,9 +314,10 @@ func (dv *DiffView) clampScroll(viewH int) {
 }
 
 func (dv *DiffView) scrollToRow(row int) {
+	targetRow := dv.visualRowForUnifiedLine(row)
 	viewH := dv.effectiveViewH()
-	if row < dv.ScrollY || row >= dv.ScrollY+viewH {
-		dv.ScrollY = max(0, row-viewH/3)
+	if targetRow < dv.ScrollY || targetRow >= dv.ScrollY+viewH {
+		dv.ScrollY = max(0, targetRow-viewH/3)
 	}
 	dv.clampScroll(viewH)
 }
@@ -354,7 +361,7 @@ func (dv *DiffView) Top() {
 // Bottom scrolls to the end of the diff.
 func (dv *DiffView) Bottom() {
 	if dv != nil {
-		dv.ScrollY = max(0, dv.RowCount()-dv.effectiveViewH())
+		dv.ScrollY = max(0, dv.visualRowCount()-dv.effectiveViewH())
 		dv.currentHunk = dv.hunkForRow(dv.ScrollY)
 	}
 }
@@ -387,18 +394,28 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 
 	// Determine effective layout mode up front so row count, scroll clamping,
 	// scrollbar scale, and search highlights stay consistent on narrow viewports.
-	useSplit := dv.Mode == DiffModeSplit && rect.W >= 12
-	total := len(dv.unified)
+	useSplit := dv.effectiveSplitMode()
+	contentRect := rect
+	var hasScrollbar bool
+	var total int
 	if useSplit {
 		total = len(dv.split)
-	}
-	contentRect := rect
-	hasScrollbar := dv.ShowScrollbar && total > rect.H && rect.W > 1
-	if hasScrollbar {
-		contentRect.W--
-		if useSplit && contentRect.W < 12 {
-			useSplit = false
-			total = len(dv.unified)
+		hasScrollbar = dv.ShowScrollbar && total > rect.H && rect.W > 1
+		if hasScrollbar {
+			contentRect.W--
+		}
+	} else if dv.WrapLines {
+		wl := dv.ensureUnifiedWrappedLayout(rect.W, rect.H)
+		total = len(wl.vrows)
+		hasScrollbar = wl.hasScrollbar
+		if hasScrollbar {
+			contentRect.W--
+		}
+	} else {
+		total = len(dv.unified)
+		hasScrollbar = dv.ShowScrollbar && total > rect.H && rect.W > 1
+		if hasScrollbar {
+			contentRect.W--
 		}
 	}
 	maxOff := max(0, total-rect.H)
@@ -699,7 +716,7 @@ func (dv *DiffView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
 	if btns&tcell.ButtonPrimary != 0 && hm != nil {
 		target, ok := hm.Hit(x, y)
 		if ok && target.Kind == render.HitScrollTrack && target.ID == dv.ID && target.Rect.H > 0 {
-			maxY := max(0, dv.RowCount()-dv.effectiveViewH())
+			maxY := max(0, dv.visualRowCount()-dv.effectiveViewH())
 			if maxY == 0 || target.Rect.H == 1 {
 				dv.ScrollY = 0
 			} else {

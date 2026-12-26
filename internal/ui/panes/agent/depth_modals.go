@@ -48,10 +48,36 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 			return nil, true
 		}
 		return m.openSearchSessionsPicker(arg), true
+	case "/provider", "/providers":
+		return m.openAgentConfigOverlay(agentCfgProviders), true
+	case "/models":
+		return m.openAgentConfigOverlay(agentCfgModels), true
+	case "/apikey", "/apikeys":
+		return m.openAgentConfigOverlay(agentCfgAPIKeys), true
+	case "/skills":
+		return m.openAgentConfigOverlay(agentCfgSkills), true
+	case "/safety", "/agent-settings":
+		return m.openAgentConfigOverlay(agentCfgSafety), true
 	case "/mcp":
 		if strings.HasPrefix(strings.ToLower(arg), "reconnect ") {
 			srv := strings.TrimSpace(arg[len("reconnect "):])
 			return m.reconnectMCPCmd(srv), true
+		}
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "manage", "config", "edit", "add":
+			if m.cfgAdvPort() != nil {
+				return m.openAgentConfigOverlay(agentCfgMCP), true
+			}
+		case "status", "list":
+			m.openMCPModal()
+			return m.mcpStatusCmd(), true
+		}
+		if m.advPort() != nil {
+			m.openMCPModal()
+			return m.mcpStatusCmd(), true
+		}
+		if m.cfgAdvPort() != nil {
+			return m.openAgentConfigOverlay(agentCfgMCP), true
 		}
 		m.openMCPModal()
 		return m.mcpStatusCmd(), true

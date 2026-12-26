@@ -120,8 +120,8 @@ func navigateLeavesDeterministic(rects map[int]layout.Rect, activeID int, dir la
 		return ids[i] < ids[j]
 	})
 
-	curCX := cur.X + cur.W/2
-	curCY := cur.Y + cur.H/2
+	curCX2 := cur.X*2 + cur.W
+	curCY2 := cur.Y*2 + cur.H
 	bestID := 0
 	bestScore := math.MaxFloat64
 	for _, id := range ids {
@@ -129,8 +129,8 @@ func navigateLeavesDeterministic(rects map[int]layout.Rect, activeID int, dir la
 		if id == activeID || r.W <= 0 || r.H <= 0 {
 			continue
 		}
-		cx := r.X + r.W/2
-		cy := r.Y + r.H/2
+		cx2 := r.X*2 + r.W
+		cy2 := r.Y*2 + r.H
 		var primary, secondary int
 		switch dir {
 		case layout.DirLeft:
@@ -138,30 +138,30 @@ func navigateLeavesDeterministic(rects map[int]layout.Rect, activeID int, dir la
 				continue
 			}
 			primary = cur.X - (r.X + r.W)
-			secondary = absInt(cy - curCY)
+			secondary = absInt(cy2 - curCY2)
 		case layout.DirRight:
 			if r.X < cur.X+cur.W-1 {
 				continue
 			}
 			primary = r.X - (cur.X + cur.W)
-			secondary = absInt(cy - curCY)
+			secondary = absInt(cy2 - curCY2)
 		case layout.DirUp:
 			if r.Y+r.H > cur.Y+1 {
 				continue
 			}
 			primary = cur.Y - (r.Y + r.H)
-			secondary = absInt(cx - curCX)
+			secondary = absInt(cx2 - curCX2)
 		case layout.DirDown:
 			if r.Y < cur.Y+cur.H-1 {
 				continue
 			}
 			primary = r.Y - (cur.Y + cur.H)
-			secondary = absInt(cx - curCX)
+			secondary = absInt(cx2 - curCX2)
 		}
 		if primary < 0 {
 			primary = 0
 		}
-		score := float64(primary)*10 + float64(secondary)
+		score := float64(primary)*20 + float64(secondary)
 		if score < bestScore {
 			bestScore = score
 			bestID = id
@@ -191,9 +191,14 @@ func (m *WorkbenchModel) focusPaneByUID(uid string) runtime.Cmd {
 	}
 	prevWS := m.store.FocusedWorkspaceID
 	prevTab := m.store.FocusedTabID
+	prevFocused := m.store.FocusedPaneUID
 	prevZoom := m.store.EffectiveZoomPaneUID()
 	if !m.store.FocusPane(uid) {
 		return nil
+	}
+	if prevFocused != uid {
+		m.restoreThemePreview()
+		m.clearTerminalProgressOnFocusChange()
 	}
 	m.clearUnreadDone(uid)
 	m.sidebarFocused = false
@@ -410,6 +415,8 @@ func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabI
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
 	m.clearShellSelection()
+	m.restoreThemePreview()
+	m.clearTerminalProgressOnFocusChange()
 	crossingWS := ws.ID != m.store.FocusedWorkspaceID
 	m.store.FocusWorkspaceTab(ws.ID, tab.ID)
 	m.syncSplitTreeFromStore()
@@ -465,6 +472,8 @@ func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
 	m.clearShellSelection()
+	m.restoreThemePreview()
+	m.clearTerminalProgressOnFocusChange()
 	m.store.FocusWorkspace(ws.ID)
 	m.syncSplitTreeFromStore()
 	geoCmd := m.syncPaneGeometries(false)

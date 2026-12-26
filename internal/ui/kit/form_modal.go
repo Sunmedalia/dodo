@@ -31,9 +31,11 @@ type FormField struct {
 	Options     []string
 	OptionIdx   int
 	Required    bool
+	Secret      bool
 
-	input composer.TextInput
-	multi *MultilineComposer
+	revealSecret bool
+	input        composer.TextInput
+	multi        *MultilineComposer
 }
 
 // FormResult describes the outcome of handling an event in FormModal.
@@ -56,6 +58,13 @@ type FormModal struct {
 	Error       string
 	HoverID     string
 	Data        any
+	WaitRelease bool
+
+	scrollY       int
+	maxScroll     int
+	lastFocusIdx  int
+	focusDirty    bool
+	lastMouseBtns tcell.ButtonMask
 }
 
 // NewFormModal constructs a centered FormModal with standard keyboard hints.
@@ -126,6 +135,12 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	fm.FocusIdx = 0
 	fm.Error = ""
 	fm.Data = data
+	fm.scrollY = 0
+	fm.maxScroll = 0
+	fm.lastFocusIdx = 0
+	fm.focusDirty = true
+	fm.lastMouseBtns = 0
+	fm.WaitRelease = false
 }
 
 // Values returns the current string values keyed by field ID.
@@ -208,18 +223,72 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 		if rect.W <= 0 || rect.H <= 0 {
 			return
 		}
-		x := rect.X + 1
-		w := max(1, rect.W-2)
-		y := rect.Y
 		btnRowY := rect.Y + rect.H - 1
 		limitY := btnRowY - 1
 		if fm.Error != "" {
 			limitY--
 		}
+		viewH := max(0, limitY-rect.Y)
+
+		type fieldLayout struct {
+			startY   int
+			contentH int
+			stepH    int
+			fieldH   int
+		}
+		layouts := make([]fieldLayout, len(fm.Fields))
+		totalRows := 0
+		for i, f := range fm.Fields {
+			fl := fieldLayout{startY: totalRows}
+			switch f.Kind {
+			case FieldMultiline:
+				fh := 3
+				if viewH > 0 && viewH < 4 {
+					fh = max(1, viewH-1)
+				}
+				fl.fieldH = fh
+				fl.contentH = 1 + fh
+				fl.stepH = fl.contentH + 1
+			case FieldText:
+				fl.fieldH = 1
+				fl.contentH = 2
+				fl.stepH = 3
+			default:
+				fl.contentH = 1
+				fl.stepH = 2
+			}
+			layouts[i] = fl
+			totalRows += fl.stepH
+		}
+		if totalRows > 0 {
+			totalRows-- // trim trailing gap after last field
+		}
+		fm.maxScroll = max(0, totalRows-viewH)
+
+		if len(layouts) > 0 && (fm.focusDirty || fm.FocusIdx != fm.lastFocusIdx) {
+			fl := layouts[fm.FocusIdx]
+			if fl.startY < fm.scrollY {
+				fm.scrollY = fl.startY
+			} else if viewH > 0 && fl.startY+fl.contentH > fm.scrollY+viewH {
+				fm.scrollY = fl.startY + fl.contentH - viewH
+			}
+			fm.lastFocusIdx = fm.FocusIdx
+			fm.focusDirty = false
+		}
+		fm.scrollY = max(0, min(fm.scrollY, fm.maxScroll))
+
+		x := rect.X + 1
+		hasScroll := fm.maxScroll > 0 && rect.W > 4 && viewH > 0
+		w := max(1, rect.W-2)
+		if hasScroll {
+			w = max(1, rect.W-3)
+		}
 
 		for i := range fm.Fields {
-			if y >= limitY {
-				break
+			fl := layouts[i]
+			sy := rect.Y + fl.startY - fm.scrollY
+			if sy+fl.contentH <= rect.Y || sy >= limitY {
+				continue
 			}
 			f := &fm.Fields[i]
 			focused := i == fm.FocusIdx
@@ -231,77 +300,88 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 			if f.Required {
 				label += " *"
 			}
-			startY := y
 			switch f.Kind {
 			case FieldToggle:
-				check := "[ ]"
-				valSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
-				if f.BoolValue {
-					check = "[✓]"
-					valSt = tcell.StyleDefault.Foreground(th.Success).Background(bg).Bold(true)
+				if sy >= rect.Y && sy < limitY {
+					check := "[ ]"
+					valSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
+					if f.BoolValue {
+						check = "[✓]"
+						valSt = tcell.StyleDefault.Foreground(th.Success).Background(bg).Bold(true)
+					}
+					if focused {
+						body.Fill(layout.Rect{X: x, Y: sy, W: w, H: 1}, ' ', th.SelectionStyle())
+						valSt = th.SelectionStyle()
+					}
+					body.DrawTextEllipsis(x, sy, w, check+" "+label, valSt)
 				}
-				if focused {
-					body.Fill(layout.Rect{X: x, Y: y, W: w, H: 1}, ' ', th.SelectionStyle())
-					valSt = th.SelectionStyle()
-				}
-				body.DrawTextEllipsis(x, y, w, check+" "+label, valSt)
-				y += 2
 
 			case FieldSelect:
-				cur := ""
-				if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
-					cur = f.Options[f.OptionIdx]
+				if sy >= rect.Y && sy < limitY {
+					cur := ""
+					if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
+						cur = f.Options[f.OptionIdx]
+					}
+					line := label + ": ◂ " + cur + " ▸"
+					st := lblSt
+					if focused {
+						body.Fill(layout.Rect{X: x, Y: sy, W: w, H: 1}, ' ', th.SelectionStyle())
+						st = th.SelectionStyle()
+					}
+					body.DrawTextEllipsis(x, sy, w, line, st)
 				}
-				line := label + ": ◂ " + cur + " ▸"
-				st := lblSt
-				if focused {
-					body.Fill(layout.Rect{X: x, Y: y, W: w, H: 1}, ' ', th.SelectionStyle())
-					st = th.SelectionStyle()
-				}
-				body.DrawTextEllipsis(x, y, w, line, st)
-				y += 2
 
 			case FieldText, FieldMultiline:
-				body.DrawTextEllipsis(x, y, w, label, lblSt)
-				y++
-				if y >= limitY {
-					break
+				if sy >= rect.Y && sy < limitY {
+					body.DrawTextEllipsis(x, sy, w, label, lblSt)
 				}
-				fieldH := 1
-				if f.Kind == FieldMultiline {
-					fieldH = min(3, max(1, limitY-y))
-				}
-				inBG := th.Surface2
-				if focused {
-					inBG = th.SurfaceAccent
-				}
-				inSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(inBG)
-				body.Fill(layout.Rect{X: x, Y: y, W: w, H: fieldH}, ' ', inSt)
+				inputY := sy + 1
+				visTop := max(rect.Y, inputY)
+				visBot := min(limitY, inputY+fl.fieldH)
+				if visBot > visTop {
+					inBG := th.Surface2
+					if focused {
+						inBG = th.SurfaceAccent
+					}
+					inSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(inBG)
+					body.Fill(layout.Rect{X: x, Y: visTop, W: w, H: visBot - visTop}, ' ', inSt)
 
-				if f.Kind == FieldMultiline && f.multi != nil {
-					f.multi.Focused = focused
-					f.multi.Render(body.Sub(layout.Rect{X: x + 1, Y: y, W: max(1, w-2), H: fieldH}), hm, layout.Rect{X: x + 1, Y: y, W: max(1, w-2), H: fieldH}, th)
-				} else {
-					val := f.input.Value()
-					if val == "" && f.Placeholder != "" {
-						body.DrawTextEllipsis(x+1, y, max(1, w-2), f.Placeholder, tcell.StyleDefault.Foreground(th.TextMuted).Background(inBG))
-						if focused {
-							body.SetIMEAnchor(x+1, y)
+					if f.Kind == FieldMultiline && f.multi != nil {
+						if inputY >= rect.Y {
+							f.multi.Focused = focused
+							mRect := layout.Rect{X: x + 1, Y: inputY, W: max(1, w-2), H: visBot - inputY}
+							f.multi.Render(body.Sub(mRect), hm, mRect, th)
 						}
-					} else {
-						body.DrawTextEllipsis(x+1, y, max(1, w-2), val, inSt)
-						if focused {
-							col := render.MeasureWidth(string(f.input.Runes()[:f.input.Cursor()]))
-							body.SetIMEAnchor(x+1+min(max(0, w-2), col), y)
+					} else if inputY >= rect.Y && inputY < limitY {
+						val := f.input.Value()
+						if val == "" && f.Placeholder != "" {
+							body.DrawTextEllipsis(x+1, inputY, max(1, w-2), f.Placeholder, tcell.StyleDefault.Foreground(th.TextMuted).Background(inBG))
+							if focused {
+								body.SetIMEAnchor(x+1, inputY)
+							}
+						} else {
+							displayVal := val
+							if f.Secret && !f.revealSecret {
+								displayVal = strings.Repeat("•", len(f.input.Runes()))
+							}
+							body.DrawTextEllipsis(x+1, inputY, max(1, w-2), displayVal, inSt)
+							if focused {
+								col := f.input.Cursor()
+								if !f.Secret || f.revealSecret {
+									col = render.MeasureWidth(string(f.input.Runes()[:f.input.Cursor()]))
+								}
+								body.SetIMEAnchor(x+1+min(max(0, w-2), col), inputY)
+							}
 						}
 					}
 				}
-				y += fieldH + 1
 			}
 
-			if hm != nil && y > startY {
+			hitTop := max(rect.Y, sy)
+			hitBot := min(limitY, sy+fl.contentH)
+			if hm != nil && hitBot > hitTop {
 				hm.Add(render.HitTarget{
-					Rect:   layout.Rect{X: x, Y: startY, W: w, H: max(1, y-startY-1)},
+					Rect:   layout.Rect{X: x, Y: hitTop, W: w, H: hitBot - hitTop},
 					Kind:   render.HitButton,
 					ID:     fm.Modal.ID + ":field:" + f.ID,
 					Index:  i,
@@ -311,15 +391,23 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 			}
 		}
 
+		if hasScroll {
+			sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: rect.Y, W: 1, H: viewH}
+			body.DrawScrollbar(sbRect, totalRows, viewH, fm.scrollY,
+				tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg),
+				tcell.StyleDefault.Foreground(th.Accent).Background(bg),
+			)
+		}
+
 		if fm.Error != "" && btnRowY-1 >= rect.Y {
 			errSt := tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
-			body.DrawTextEllipsis(x, btnRowY-1, w, "✗ "+fm.Error, errSt)
+			body.DrawTextEllipsis(x, btnRowY-1, max(1, rect.W-2), "✗ "+fm.Error, errSt)
 		}
 
 		subID := fm.Modal.ID + ":submit"
 		canID := fm.Modal.ID + ":cancel"
 		bx := x
-		bx += DrawButton(body, hm, bx, btnRowY, w, ButtonSpec{
+		bx += DrawButton(body, hm, bx, btnRowY, max(1, rect.W-2), ButtonSpec{
 			ID:      subID,
 			Label:   fm.SubmitLabel,
 			Tone:    ToneAccent,
@@ -354,6 +442,7 @@ func (fm *FormModal) trySubmit() FormResult {
 		if (f.Kind == FieldText || f.Kind == FieldMultiline) && strings.TrimSpace(val) == "" {
 			fm.Error = f.Label + " is required"
 			fm.FocusIdx = i
+			fm.focusDirty = true
 			return FormResult{Handled: true}
 		}
 	}
@@ -436,6 +525,11 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		switch name {
 		case "enter":
 			return fm.trySubmit()
+		case "ctrl+t":
+			if f.Secret {
+				f.revealSecret = !f.revealSecret
+			}
+			return FormResult{Handled: true}
 		case "up":
 			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
 			return FormResult{Handled: true}
@@ -493,13 +587,29 @@ func (fm *FormModal) HandlePaste(text string) bool {
 	return false
 }
 
-// HandleMouse focuses fields, toggles checkboxes/selects, and handles Submit/Cancel.
+// HandleMouse focuses fields, toggles checkboxes/selects, scrolls, and handles Submit/Cancel.
 func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormResult {
 	if fm == nil || ev == nil || hm == nil {
 		return FormResult{}
 	}
 	x, y := ev.Position()
 	btns := ev.Buttons()
+	prevBtns := fm.lastMouseBtns
+	fm.lastMouseBtns = btns
+	if fm.WaitRelease {
+		if btns&tcell.ButtonPrimary == 0 {
+			fm.WaitRelease = false
+		}
+		return FormResult{Handled: true}
+	}
+	if btns&tcell.WheelUp != 0 {
+		fm.scrollY = max(0, fm.scrollY-2)
+		return FormResult{Handled: true}
+	}
+	if btns&tcell.WheelDown != 0 {
+		fm.scrollY = min(fm.maxScroll, fm.scrollY+2)
+		return FormResult{Handled: true}
+	}
 	target, ok := hm.Hit(x, y)
 	if btns == tcell.ButtonNone {
 		if ok {
@@ -509,11 +619,12 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 		}
 		return FormResult{}
 	}
-	if btns&tcell.ButtonPrimary == 0 {
-		return FormResult{}
+	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
+	if !primaryPressed {
+		return FormResult{Handled: true}
 	}
 	if !ok {
-		return FormResult{}
+		return FormResult{Handled: true}
 	}
 	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == fm.Modal.ID {
 		switch fh.action {
@@ -524,6 +635,7 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 		case "field":
 			if fh.index >= 0 && fh.index < len(fm.Fields) {
 				fm.FocusIdx = fh.index
+				fm.focusDirty = true
 				f := &fm.Fields[fh.index]
 				if f.Kind == FieldToggle {
 					f.BoolValue = !f.BoolValue

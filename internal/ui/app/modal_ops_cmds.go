@@ -225,9 +225,17 @@ func (m *WorkbenchModel) handleGlobalDomainEvent(msg store.EventEnvelopeMsg) run
 	t := msg.Event.Type
 	if strings.HasPrefix(t, "inbox.") {
 		cmds = append(cmds, m.refreshInboxUnreadCmd())
+		if t == "inbox.message" {
+			if tcmd := m.handleInboxMessageEvent(msg.Event); tcmd != nil {
+				cmds = append(cmds, tcmd)
+			}
+		}
 	}
 	if strings.HasPrefix(t, "group.") {
 		cmds = append(cmds, m.loadSidebarGroupsCmd())
+	}
+	if strings.HasPrefix(t, "config.") || msg.Event.NeedsResync() {
+		cmds = append(cmds, m.loadShellConfigCmd())
 	}
 	if msg.Event.NeedsResync() ||
 		strings.HasPrefix(t, "inbox.") ||

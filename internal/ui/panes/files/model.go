@@ -97,13 +97,14 @@ type Model struct {
 	mdView     *kit.MarkdownView
 	hits       *render.HitMap
 
-	preview            appport.FilePreviewResult
-	previewLoaded      bool
-	previewLoading     bool
-	previewJumpLine    int
-	previewErr         string
-	markdownRaw        bool
-	previewSearchQuery string
+	preview               appport.FilePreviewResult
+	previewLoaded         bool
+	previewLoading        bool
+	previewJumpLine       int
+	previewErr            string
+	markdownRaw           bool
+	markdownAutoRawSearch bool
+	previewSearchQuery    string
 
 	filterQuery   string
 	searchQuery   string
@@ -424,6 +425,7 @@ func (m *Model) resetWorkspaceState() {
 	m.previewErr = ""
 	m.previewJumpLine = 0
 	m.markdownRaw = false
+	m.markdownAutoRawSearch = false
 	m.previewSearchQuery = ""
 	m.codeView.StartLine = 1
 	m.codeView.SetContent("", "")
@@ -590,9 +592,11 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 	content := strings.Join(m.preview.Lines, "\n")
 	if prevPath != langPath {
 		m.markdownRaw = msg.jumpLine > 0
+		m.markdownAutoRawSearch = false
 		m.previewSearchQuery = ""
 	} else if msg.jumpLine > 0 {
 		m.markdownRaw = true
+		m.markdownAutoRawSearch = false
 	}
 	newStartLine := max(1, m.preview.StartLine)
 	m.codeView.StartLine = newStartLine

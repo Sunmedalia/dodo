@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/render"
@@ -49,6 +50,12 @@ func (m *WorkbenchModel) renderOpsProjectsBody(c *render.Canvas, rect layout.Rec
 		}
 		if p.AgentErrors > 0 {
 			badge += fmt.Sprintf(" ✗%d", p.AgentErrors)
+		}
+		if p.UnreadDone > 0 {
+			badge += fmt.Sprintf(" ✓%d", p.UnreadDone)
+		}
+		if active := p.ActiveAgents + p.RunningLanes; active > 0 {
+			badge += fmt.Sprintf(" ◐%d", active)
 		}
 		if p.PendingReviews > 0 {
 			badge += fmt.Sprintf(" Δ%d", p.PendingReviews)
@@ -131,14 +138,51 @@ func (m *WorkbenchModel) renderOpsTodosBody(c *render.Canvas, rect layout.Rect) 
 }
 
 func (m *WorkbenchModel) renderOpsToastsBody(c *render.Canvas, rect layout.Rect) {
-	if len(m.ops.toastLog) == 0 {
-		m.renderOpsLinesBody(c, rect, []string{"No notifications recorded in this session."})
+	th := m.theme
+	bg := th.PopupBG()
+	y := rect.Y
+	h := rect.H
+	if (m.ops.toastFiltering || m.ops.toastFilter != "") && h >= 2 {
+		bar := "/ " + m.ops.toastFilter
+		if m.ops.toastFiltering {
+			bar += "▏"
+		}
+		c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), bar, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
+		y++
+		h--
+	}
+	recs := m.filteredToastRecords()
+	if len(recs) == 0 {
+		msg := "No notifications recorded in this session."
+		if m.ops.toastFilter != "" {
+			msg = fmt.Sprintf("No notifications matching %q.", m.ops.toastFilter)
+		}
+		c.DrawTextEllipsis(rect.X+1, y+1, max(1, rect.W-2), msg, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		return
 	}
-	lines := make([]string, 0, len(m.ops.toastLog))
-	for i := len(m.ops.toastLog) - 1; i >= 0; i-- {
-		r := m.ops.toastLog[i]
-		lines = append(lines, fmt.Sprintf("[%s] %s: %s", r.At.Format("15:04:05"), r.Title, r.Message))
+	if m.ops.sel >= len(recs) {
+		m.ops.sel = len(recs) - 1
 	}
-	m.renderOpsLinesBody(c, rect, lines)
+	if m.ops.sel < 0 {
+		m.ops.sel = 0
+	}
+	start := opsListWindowStart(m.ops.sel, len(recs), h)
+	for row := 0; row < h && start+row < len(recs); row++ {
+		idx := start + row
+		r := recs[idx]
+		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		if idx == m.ops.sel {
+			st = th.SelectionStyle()
+		}
+		ry := y + row
+		c.Fill(layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}, ' ', st)
+		lvlTag := strings.ToUpper(toastLevelLabel(r.Level))
+		line := fmt.Sprintf("[%s] [%-4s] %s", r.At.Format("15:04:05"), lvlTag, r.Message)
+		if r.Title != "" && r.Message != "" {
+			line = fmt.Sprintf("[%s] [%-4s] %s: %s", r.At.Format("15:04:05"), lvlTag, r.Title, r.Message)
+		} else if r.Title != "" {
+			line = fmt.Sprintf("[%s] [%-4s] %s", r.At.Format("15:04:05"), lvlTag, r.Title)
+		}
+		c.DrawTextEllipsis(rect.X+1, ry, max(1, rect.W-2), line, st)
+	}
 }

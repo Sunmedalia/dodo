@@ -27,13 +27,20 @@ func TestMinimalistLayoutSinglePaneBorderlessAndMultiPaneNoTripleBorders(t *test
 	ctx := context.Background()
 	h.Draw()
 
-	// 1. Single-pane mode fills mainRect edge-to-edge with zero outer box and surfaces TopBar split icons.
+	// 1. Single-pane mode fills mainRect edge-to-edge right below the 1-row TopBar (no top hairline row)
+	// and surfaces symmetric TopBar split icons.
+	if m.topRuleY != -1 || m.mainRect.Y != 1 {
+		t.Fatalf("expected compact 1-row TopBar with no top hairline row, got topRuleY=%d mainRect=%+v", m.topRuleY, m.mainRect)
+	}
 	if m.paneRects["pn_diff"] != m.mainRect {
 		t.Fatalf("single-pane mode should fill mainRect edge-to-edge: pane=%+v main=%+v", m.paneRects["pn_diff"], m.mainRect)
 	}
 	topRow := h.RowText(0)
-	if !strings.Contains(topRow, "◧") || !strings.Contains(topRow, "+") || !strings.Contains(topRow, "◫") || !strings.Contains(topRow, "⬓") {
-		t.Fatalf("expected TopBar discoverability controls (◧, +, ◫, ⬓) in single-pane mode, got %q", topRow)
+	if !strings.Contains(topRow, "◧") || !strings.Contains(topRow, "+") || !strings.Contains(topRow, "◫") || !strings.Contains(topRow, "⊟") {
+		t.Fatalf("expected TopBar discoverability controls (◧, +, ◫, ⊟) in single-pane mode, got %q", topRow)
+	}
+	if strings.Contains(h.RowText(1), "───") {
+		t.Fatalf("single-pane mode must not draw a top horizontal border line: %q", h.RowText(1))
 	}
 
 	// Verify transparent native canvas background (ColorDefault) on base cells.
@@ -84,8 +91,11 @@ func TestMinimalistLayoutSinglePaneBorderlessAndMultiPaneNoTripleBorders(t *test
 	if strings.Contains(view, "│││") || strings.Contains(view, "││") {
 		t.Fatalf("multi-pane split must use shared 1-cell dividers without double/triple borders:\n%s", view)
 	}
-	if !strings.Contains(view, "◫") || !strings.Contains(view, "⬓") || !strings.Contains(view, "⤢") {
-		t.Fatalf("multi-pane headers should expose split/zoom icon buttons:\n%s", view)
+	if !strings.Contains(view, "◫") || !strings.Contains(view, "⊟") || !strings.Contains(view, "□") || !strings.Contains(view, "×") {
+		t.Fatalf("multi-pane headers should expose symmetric split/zoom/close icon buttons (◫, ⊟, □, ×):\n%s", view)
+	}
+	if strings.Contains(view, "⬓") || strings.Contains(view, "⤢") {
+		t.Fatalf("multi-pane headers should not use asymmetrical glyphs (⬓/⤢):\n%s", view)
 	}
 }
 
@@ -140,18 +150,13 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 1d. Click TopBar theme button opens anchored Theme dropdown.
+	// 1d. TopBar must NOT show the theme icon (theme switching lives in Settings / Menu).
 	h.Draw()
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "topbar:theme" {
-			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
-			break
+			t.Fatal("TopBar must not render topbar:theme button; theme switching lives in Settings")
 		}
 	}
-	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Theme" {
-		t.Fatalf("clicking theme button should open Theme dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
-	}
-	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	// 2. Right-click pane header opens Pane Context Menu.
 	h.Draw()
@@ -550,7 +555,7 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 		PaneFactory: DefaultPaneFactory(),
 		ThemeName:   "dark",
 	})
-	m.store.SetSidebarWidth(18) // Narrow sidebar should still fit "Spaces" + "Agents" + "+".
+	m.store.SetSidebarWidth(18) // Narrow sidebar collapses mode tabs into a dropdown cleanly.
 	h := runtime.NewTestHarness(m, 120, 28)
 	ctx := context.Background()
 	for range 3 {
@@ -563,17 +568,17 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 	if strings.Contains(topRow, "connected") {
 		t.Fatalf("healthy TopBar must not show redundant 'connected' label: %q", topRow)
 	}
-	if !strings.Contains(topRow, "☾") {
-		t.Fatalf("expected theme icon in TopBar: %q", topRow)
+	if strings.Contains(topRow, "☾") {
+		t.Fatalf("TopBar must not display theme icon: %q", topRow)
 	}
 
-	hdrRow := h.RowText(2)
-	bodyFirstRow := h.RowText(3)
+	hdrRow := h.RowText(1)
+	bodyFirstRow := h.RowText(2)
 	view := h.ViewText()
 
-	// 1. Sidebar fits "Spaces" and "Agents" cleanly without truncating "Agents" to "Agen…".
-	if !strings.Contains(hdrRow, "Spaces") || !strings.Contains(hdrRow, "Agents") {
-		t.Fatalf("narrow sidebar header should fit Spaces and Agents cleanly: %q", hdrRow)
+	// 1. Narrow sidebar collapses mode tabs into "Spaces ▾" dropdown instead of truncating tabs.
+	if !strings.Contains(hdrRow, "Spaces ▾") {
+		t.Fatalf("narrow sidebar header should collapse mode tabs into 'Spaces ▾' dropdown: %q", hdrRow)
 	}
 
 	// 2. Agent pane uses green indicator light "● dodo" with NO "idle" text and NO duplicate inner header row.
@@ -631,5 +636,133 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 	// 6. Fallback title when terminal has no shell/tab/foreground name is concise "Term" (never "Term w1:t2:p4").
 	if got := displayPaneTitle(fb.snap.Panes[2], nil); got != "Term" {
 		t.Fatalf("displayPaneTitle(Term w1:t2:p4) = %q, want Term", got)
+	}
+}
+
+func TestMultiPaneFocusHighlightAndRoundedBorders(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	h.Draw()
+
+	// Tab 1 has 3 panes: Left (pn_agent=1) | TopRight (pn_term=2) / BottomRight (pn_files=3).
+	sl := m.splitView.LastLayout()
+	leftR := sl.Leaves[1]
+	topRightR := sl.Leaves[2]
+	botRightR := sl.Leaves[3]
+	if leftR.Y != 1 || topRightR.Y != 1 {
+		t.Fatalf("expected top panes directly below 1-row TopBar (Y=1), got left=%+v topRight=%+v", leftR, topRightR)
+	}
+	if topRightR.Y+topRightR.H != botRightR.Y {
+		t.Fatalf("expected vertical split to share lower pane header without a duplicate divider row: top=%+v bot=%+v", topRightR, botRightR)
+	}
+
+	cellAt := func(x, y int) (rune, tcell.Color) {
+		c, ok := h.Surface().CellAt(x, y)
+		if !ok {
+			return 0, tcell.ColorDefault
+		}
+		return c.Main, c.Style.GetForeground()
+	}
+	focusFG := m.Theme().BorderFocused
+
+	// 1. Left pane (pn_agent) focused with sidebar open:
+	//    ╭ on sidebar edge (leftR.X-1, 1), ╮ on middle vertical divider (leftR.X+leftR.W, 1),
+	//    vertical borders highlighted in BorderFocused.
+	m.focusPaneByUID("pn_agent")
+	h.Draw()
+	if ch, fg := cellAt(leftR.X-1, leftR.Y); ch != '╭' || fg != focusFG {
+		t.Fatalf("left focused TL = (%q, %v), want ('╭', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(leftR.X+leftR.W, leftR.Y); ch != '╮' || fg != focusFG {
+		t.Fatalf("left focused TR = (%q, %v), want ('╮', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(leftR.X+leftR.W, leftR.Y+leftR.H-1); ch != '│' || fg != focusFG {
+		t.Fatalf("left focused bottom-right edge = (%q, %v), want ('│', %v)", ch, fg, focusFG)
+	}
+
+	// 2. Top-right pane (pn_term) focused:
+	//    ╭ at (topRightR.X-1, 1), ╮ at right edge, ╰ and ╯ on shared bottom divider row (botRightR.Y).
+	m.focusPaneByUID("pn_term")
+	h.Draw()
+	if ch, fg := cellAt(topRightR.X-1, topRightR.Y); ch != '╭' || fg != focusFG {
+		t.Fatalf("topRight focused TL = (%q, %v), want ('╭', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(topRightR.X+topRightR.W-1, topRightR.Y); ch != '╮' || fg != focusFG {
+		t.Fatalf("topRight focused TR = (%q, %v), want ('╮', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(topRightR.X-1, botRightR.Y); ch != '╰' || fg != focusFG {
+		t.Fatalf("topRight focused BL = (%q, %v), want ('╰', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(topRightR.X+topRightR.W-1, botRightR.Y); ch != '╯' || fg != focusFG {
+		t.Fatalf("topRight focused BR = (%q, %v), want ('╯', %v)", ch, fg, focusFG)
+	}
+	// Shared bottom row keeps lower pane's title intact while highlighting border segments.
+	if !strings.Contains(h.RowText(botRightR.Y), "Files") {
+		t.Fatalf("topRight focus outline must preserve lower pane title on row %d: %q", botRightR.Y, h.RowText(botRightR.Y))
+	}
+
+	// 3. Bottom-right pane (pn_files) focused:
+	//    ╭ and ╮ on botRightR.Y, highlighted left edge down to bottom.
+	m.focusPaneByUID("pn_files")
+	h.Draw()
+	if ch, fg := cellAt(botRightR.X-1, botRightR.Y); ch != '╭' || fg != focusFG {
+		t.Fatalf("botRight focused TL = (%q, %v), want ('╭', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(botRightR.X+botRightR.W-1, botRightR.Y); ch != '╮' || fg != focusFG {
+		t.Fatalf("botRight focused TR = (%q, %v), want ('╮', %v)", ch, fg, focusFG)
+	}
+	if ch, fg := cellAt(botRightR.X-1, botRightR.Y+botRightR.H-1); ch != '│' || fg != focusFG {
+		t.Fatalf("botRight focused left edge = (%q, %v), want ('│', %v)", ch, fg, focusFG)
+	}
+
+	// 4. ASCII mode renders '+' corners and '|'/'-' borders cleanly.
+	m.opts.ASCII = true
+	m.splitView.ASCII = true
+	h.Draw()
+	if ch, fg := cellAt(botRightR.X-1, botRightR.Y); ch != '+' || fg != focusFG {
+		t.Fatalf("ASCII botRight focused TL = (%q, %v), want ('+', %v)", ch, fg, focusFG)
+	}
+}
+
+func TestTopBarTabAlignmentAndCollapsedSidebarChrome(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, nil)
+	h.Draw()
+
+	// 1. Sidebar open: first tab aligns directly over sidebarEdgeRect.X (the vertical border column).
+	if m.sidebarRect.W <= 0 {
+		t.Fatal("expected sidebar open by default")
+	}
+	tabRects := m.activeTabBar.ItemRects()
+	if len(tabRects) == 0 {
+		t.Fatal("expected rendered TopBar tabs")
+	}
+	if tabRects[0].X != m.sidebarEdgeRect.X {
+		t.Fatalf("first tab X=%d, want sidebar border X=%d", tabRects[0].X, m.sidebarEdgeRect.X)
+	}
+	if edgeCell, ok := h.Surface().CellAt(m.sidebarEdgeRect.X, 0); !ok || edgeCell.Main != '▐' {
+		t.Fatalf("first tab leading cell at sidebar border = %q, want right half-block '▐' aligned with vertical divider center", edgeCell.Main)
+	}
+	openTopRow := h.RowText(0)
+	if !strings.Contains(openTopRow, "DODO") || !strings.Contains(openTopRow, "main-app") {
+		t.Fatalf("expected DODO and workspace name when sidebar is open, got %q", openTopRow)
+	}
+
+	// 2. Sidebar collapsed: hide DODO and workspace name, leaving only the expand toggle before the tabs.
+	m.store.ToggleSidebar()
+	h.Draw()
+	if m.sidebarRect.W != 0 {
+		t.Fatalf("expected sidebar collapsed, got W=%d", m.sidebarRect.W)
+	}
+	closedTopRow := h.RowText(0)
+	if strings.Contains(closedTopRow, "DODO") || strings.Contains(closedTopRow, "main-app") {
+		t.Fatalf("collapsed TopBar must hide DODO and workspace name, got %q", closedTopRow)
+	}
+	if !strings.Contains(closedTopRow, "◧") {
+		t.Fatalf("collapsed TopBar must keep sidebar expand toggle ◧, got %q", closedTopRow)
+	}
+	closedTabs := m.activeTabBar.ItemRects()
+	if len(closedTabs) == 0 || closedTabs[0].X != 4 {
+		t.Fatalf("collapsed first tab should sit directly after expand button (X=4), got %+v", closedTabs)
 	}
 }

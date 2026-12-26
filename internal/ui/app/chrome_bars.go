@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -9,11 +8,132 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
-	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
 )
+
+func (m *WorkbenchModel) renderFocusBorderOutline(c *render.Canvas) {
+	if c == nil || m.ops.zenMode {
+		return
+	}
+	// Preserve active resize drag guides and floating popup focus cleanly.
+	if m.draggingSidebar || m.splitView.DraggingDivider != "" || m.isFloatingPopupFocused() {
+		return
+	}
+
+	th := m.theme
+	focusSt := th.FocusedBorderStyle()
+	vGlyph := '│'
+	hGlyph := '─'
+	tl, tr, bl, br := '╭', '╮', '╰', '╯'
+	if m.opts.ASCII {
+		vGlyph, hGlyph = '|', '-'
+		tl, tr, bl, br = '+', '+', '+', '+'
+	}
+
+	if m.sidebarFocused {
+		if m.sidebarEdgeRect.W > 0 && m.sidebarEdgeRect.H > 0 {
+			c.DrawVLine(m.sidebarEdgeRect.X, m.sidebarEdgeRect.Y, m.sidebarEdgeRect.H, vGlyph, focusSt)
+		}
+		return
+	}
+
+	if m.mainRect.W < 56 || m.splitView.Root == nil || m.splitView.ZoomedPaneID != 0 || len(m.splitView.Root.LeafIDs()) <= 1 {
+		return
+	}
+
+	focusedID := m.splitView.FocusedPaneID
+	if focusedID <= 0 {
+		return
+	}
+	r, ok := m.splitView.LastLayout().Leaves[focusedID]
+	if !ok || r.W < 2 || r.H < 2 {
+		return
+	}
+
+	hasLeftLine := r.X > m.mainRect.X || m.sidebarEdgeRect.W > 0
+	hasRightLine := r.X+r.W < m.mainRect.X+m.mainRect.W
+	hasBottomLine := r.Y+r.H < m.mainRect.Y+m.mainRect.H
+
+	lx := r.X
+	if hasLeftLine {
+		lx = r.X - 1
+	}
+	rx := r.X + r.W - 1
+	if hasRightLine {
+		rx = r.X + r.W
+	}
+	ty := r.Y
+	by := r.Y + r.H - 1
+	if hasBottomLine {
+		by = r.Y + r.H
+	}
+
+	isBorderCell := func(cell render.Cell) bool {
+		if !th.NoColor && !th.UseTerminalPalette {
+			fg := cell.Style.GetForeground()
+			if fg != th.Divider && fg != th.BorderFocused && fg != th.BorderUnfocused && fg != th.BorderSubtle {
+				return false
+			}
+		}
+		if m.opts.ASCII {
+			return cell.Main == '-' || cell.Main == '|' || cell.Main == '+'
+		}
+		switch cell.Main {
+		case '─', '│', '╭', '╮', '╰', '╯', '├', '┤', '┬', '┴', '┼':
+			return true
+		}
+		return false
+	}
+	recolorBorder := func(x, y int, expected ...rune) {
+		cell, ok := c.CellAt(x, y)
+		if !ok || !isBorderCell(cell) {
+			return
+		}
+		for _, want := range expected {
+			if cell.Main == want {
+				c.SetCell(x, y, cell.Main, focusSt.Background(cell.Style.GetBackground()))
+				return
+			}
+		}
+	}
+	putCorner := func(x, y int, glyph rune) {
+		cell, ok := c.CellAt(x, y)
+		if !ok || !isBorderCell(cell) {
+			return
+		}
+		c.SetCell(x, y, glyph, focusSt.Background(cell.Style.GetBackground()))
+	}
+
+	// Highlight shared vertical borders along the focused pane's height.
+	vEndY := r.Y + r.H - 1
+	if hasLeftLine {
+		for y := ty + 1; y <= vEndY; y++ {
+			recolorBorder(lx, y, vGlyph, '├', '┤', '┼', '+')
+		}
+	}
+	if hasRightLine {
+		for y := ty + 1; y <= vEndY; y++ {
+			recolorBorder(rx, y, vGlyph, '├', '┤', '┼', '+')
+		}
+	}
+
+	// Highlight only border cells on the shared bottom horizontal divider, preserving
+	// the lower pane's embedded title and controls untouched.
+	if hasBottomLine {
+		for x := lx + 1; x < rx; x++ {
+			recolorBorder(x, by, hGlyph, '┬', '┴', '┼', '+')
+		}
+	}
+
+	putCorner(lx, ty, tl)
+	putCorner(rx, ty, tr)
+	if hasBottomLine {
+		putCorner(lx, by, bl)
+		putCorner(rx, by, br)
+	}
+}
 
 func (m *WorkbenchModel) renderChromeHairlines(c *render.Canvas, bounds layout.Rect) {
 	if m.topRuleY < 0 && m.botRuleY < 0 {
@@ -128,7 +248,7 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 		hx += kit.DrawStatusChip(c, hx, hy, hEnd-hx, "❏ POPUP ·", title, kit.ToneInfo, th)
 	}
 	if boxRect.H >= 4 && boxRect.W >= 24 {
-		hint := " Esc / ^B u close "
+		hint := fmt.Sprintf(" Esc / %s close ", m.shortcut("toggle_popup", "^B u"))
 		hintW := render.MeasureWidth(hint)
 		if boxRect.W > hintW+4 {
 			c.DrawText(boxRect.X+boxRect.W-hintW-2, boxRect.Y+boxRect.H-1, hintW, hint, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
@@ -191,16 +311,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 
 	if m.prefixArmed {
 		sb.Left = append(sb.Left, kit.StatusSegment{
-			KeyHints: []kit.KeyHint{
-				{Key: "v/%", Label: "Split→"},
-				{Key: "s/\"", Label: "Split↓"},
-				{Key: "c", Label: "Tab"},
-				{Key: "z", Label: "Zoom"},
-				{Key: "G", Label: "Lock"},
-				{Key: ":", Label: "Palette"},
-				{Key: "?", Label: "Help"},
-				{Key: "Esc", Label: "Cancel"},
-			},
+			KeyHints: m.dynamicPrefixHints(),
 		})
 	} else {
 		sb.Left = append(sb.Left, kit.StatusSegment{
@@ -225,7 +336,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		if m.store.EffectiveZoomPaneUID() != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:unzoom",
-				Text:        "⤢ Zoomed",
+				Text:        m.asciiGlyph("❐", "R") + " Zoomed",
 				Tone:        kit.ToneWarning,
 				Interactive: true,
 			})
@@ -240,36 +351,30 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			})
 		}
 
-		perms, _, done, reviews := m.globalLiveCounts()
-		if perms > 0 {
+		if retLbl := m.paneReturnLabel(); retLbl != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:approvals",
-				Text:        fmt.Sprintf("⚠ %d", perms),
-				Tone:        kit.ToneWarning,
+				ID:          "status:return",
+				Text:        retLbl,
+				Tone:        kit.ToneAccent,
 				Interactive: true,
 			})
 		}
-		if done > 0 {
+
+		if m.themeState.configErr != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:done",
-				Text:        fmt.Sprintf("✓ %d done", done),
-				Tone:        kit.ToneSuccess,
+				ID:          "status:config_err",
+				Text:        m.asciiGlyph("⚠ Config error", "! Config error"),
+				Tone:        kit.ToneError,
 				Interactive: true,
 			})
 		}
+
+		_, _, _, reviews := m.globalLiveCounts()
 		if reviews > 0 {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:reviews",
 				Text:        fmt.Sprintf("Δ%d", reviews),
 				Tone:        kit.ToneNeutral,
-				Interactive: true,
-			})
-		}
-		if m.ops.inboxUnread > 0 {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:inbox",
-				Text:        fmt.Sprintf("✉ %d", m.ops.inboxUnread),
-				Tone:        kit.ToneInfo,
 				Interactive: true,
 			})
 		}
@@ -324,10 +429,8 @@ func (m *WorkbenchModel) workspaceLiveCounts(ws *appport.WorkspaceInfo) (perms, 
 		if ws != nil && p.WorkspaceID != ws.ID {
 			continue
 		}
-		if p.PendingPermissions > 0 {
-			perms += p.PendingPermissions
-		}
-		if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") {
+		perms += paneApprovalCount(p)
+		if isPaneRunning(p) {
 			running++
 		}
 	}
@@ -446,58 +549,4 @@ func paneKindGlyph(kind string) string {
 	default:
 		return "▪"
 	}
-}
-
-func normalizeThemeName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "dark":
-		return "dark"
-	case "light":
-		return "light"
-	case "high-contrast", "high_contrast", "highcontrast", "hc":
-		return "high-contrast"
-	case "", "auto":
-		return "auto"
-	default:
-		return "dark"
-	}
-}
-
-func (m *WorkbenchModel) setAndPersistTheme(name string) runtime.Cmd {
-	m.setThemeName(name)
-	label := m.themeName
-	if m.themeName == "auto" {
-		label = fmt.Sprintf("auto (%s)", m.theme.Name)
-	}
-	return runtime.Batch(
-		m.persistThemeCmd(m.themeName),
-		m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label),
-	)
-}
-
-func (m *WorkbenchModel) persistThemeCmd(mode string) runtime.Cmd {
-	if m.opts.Client.Config == nil {
-		return nil
-	}
-	port := m.opts.Client.Config
-	val := mode
-	return func(ctx context.Context) runtime.Msg {
-		_, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{
-			ThemeMode: &val,
-			Persist:   true,
-		})
-		return themePersistResultMsg{Err: err}
-	}
-}
-
-func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
-	order := []string{"dark", "light", "high-contrast", "auto"}
-	idx := 0
-	for i, name := range order {
-		if name == m.themeName {
-			idx = (i + 1) % len(order)
-			break
-		}
-	}
-	return m.setAndPersistTheme(order[idx])
 }

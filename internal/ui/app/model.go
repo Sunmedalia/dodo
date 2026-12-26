@@ -35,6 +35,7 @@ const (
 	overlayHiddenPanes
 	overlayAgentSwitcher
 	overlayOps
+	overlayThemePicker
 )
 
 func (o overlayKind) String() string {
@@ -67,6 +68,8 @@ func (o overlayKind) String() string {
 		return "agent_switcher"
 	case overlayOps:
 		return "ops"
+	case overlayThemePicker:
+		return "theme_picker"
 	default:
 		return ""
 	}
@@ -117,6 +120,7 @@ type WorkbenchModel struct {
 	themeName       string
 	terminalIsLight bool
 	theme           theme.Theme
+	themeState      themeRuntimeState
 
 	width       int
 	height      int
@@ -129,6 +133,7 @@ type WorkbenchModel struct {
 	prevPaneAttention    map[string]paneAttentionSnapshot
 	lastDesktopNotify    map[string]time.Time
 	attentionInitialized bool
+	attention            attentionState
 	lastProgressState    uint8
 	lastProgressValue    int
 	mruFiles             []string
@@ -160,12 +165,13 @@ type WorkbenchModel struct {
 	sidebarRows     []sidebarRow
 
 	// Sidebar tree & keyboard navigation state.
-	sidebarMode      sidebarModeKind
-	sidebarFocused   bool
-	sidebarShowPanes bool
-	sidebarIdx       int
-	sidebarScroll    int
-	sidebarExpanded  map[int]bool
+	sidebarMode        sidebarModeKind
+	sidebarFocused     bool
+	sidebarShowPanes   bool
+	sidebarIdx         int
+	sidebarScroll      int
+	sidebarExpanded    map[int]bool
+	sidebarTabExpanded map[[2]int]bool
 
 	// Hover, press-edge & double-click interaction state.
 	primaryDown                bool
@@ -226,13 +232,14 @@ func New(opts Options) *WorkbenchModel {
 	themeName := normalizeThemeName(opts.ThemeName)
 	sv := kit.NewSplitView(nil)
 	sv.DrawPaneFrames = false
+	sv.SharedHeaderVerticalDividers = true
+	sv.ASCII = opts.ASCII
 
 	m := &WorkbenchModel{
 		opts:               opts,
 		paneFactory:        factory,
 		store:              store.NewClientStore(),
 		themeName:          themeName,
-		theme:              theme.Resolve(themeName, false),
 		keys:               newKeybindingMap(opts.Keybindings),
 		windowFocused:      true,
 		sidebarShowPanes:   true,
@@ -248,12 +255,14 @@ func New(opts Options) *WorkbenchModel {
 		paneRects:          make(map[string]layout.Rect),
 		agentRevisions:     make(map[string]uint64),
 		sidebarExpanded:    make(map[int]bool),
+		sidebarTabExpanded: make(map[[2]int]bool),
 		contextMenu:        kit.NewContextMenu("workbench:menu"),
 		topRuleY:           -1,
 		botRuleY:           -1,
 		pendingInitialFile: strings.TrimSpace(opts.InitialFile),
 		nowFn:              time.Now,
 	}
+	m.initThemeState()
 	m.initOverlays()
 	return m
 }
@@ -263,18 +272,6 @@ func (m *WorkbenchModel) now() time.Time {
 		return m.nowFn()
 	}
 	return time.Now()
-}
-
-func (m *WorkbenchModel) setTerminalLight(isLight bool) {
-	m.terminalIsLight = isLight
-	if m.themeName == "auto" {
-		m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
-	}
-}
-
-func (m *WorkbenchModel) setThemeName(name string) {
-	m.themeName = normalizeThemeName(name)
-	m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
 }
 
 // Store exposes the single-owner ClientStore.
@@ -297,7 +294,13 @@ func (m *WorkbenchModel) PaneModel(uid string) pane.Model { return m.panes[uid] 
 
 // Init implements runtime.Model by fetching the initial workspace snapshot and live chrome metadata.
 func (m *WorkbenchModel) Init() runtime.Cmd {
-	return runtime.Batch(store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd())
+	return runtime.Batch(
+		store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
+		m.loadShellConfigCmd(),
+		m.refreshInboxUnreadCmd(),
+		m.loadSidebarGroupsCmd(),
+		m.refreshProjectsCmd(),
+	)
 }
 
 // Subs implements runtime.Model by deriving on-demand daemon event and visible
@@ -312,6 +315,9 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 	})
 	if m.ops.pauseEventSub {
 		delete(subs, store.SubKeyEvents)
+	}
+	if m.opts.ListProjects != nil {
+		subs["ui:projects"] = m.projectsSubFunc()
 	}
 	if m.needsAnimationTick(visible) {
 		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
@@ -328,20 +334,6 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 		}
 	}
 	return subs
-}
-
-func (m *WorkbenchModel) needsAnimationTick(visible []appport.PaneInfo) bool {
-	for _, p := range visible {
-		if p.AgentTurnActive {
-			return true
-		}
-		if pm := m.panes[p.UID]; pm != nil {
-			if strings.Contains(pm.Badge(), "thinking") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // Update implements runtime.Model on the single UI goroutine.
@@ -378,15 +370,22 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 			m.primaryDown = false
 			m.prefixArmed = false
 			m.keys.reset()
+			m.restoreThemePreview()
 			dragCmd = m.finishActiveDrags()
-		} else if m.store.FocusedPaneUID != "" {
+		} else if m.store.FocusedPaneUID != "" && !m.sidebarFocused && m.overlay == overlayNone {
 			m.clearUnreadDone(m.store.FocusedPaneUID)
 		}
 		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
 
 	case runtime.FrameTickMsg:
+		m.attention.spinIdx++
 		m.toasts.Prune(ev.Now)
-		return m, m.broadcastToVisiblePanes(ev)
+		_ = m.activeRecentDone()
+		return m, runtime.Batch(m.maybeRefreshProjectsOnTick(ev.Now), m.broadcastToVisiblePanes(ev))
+
+	case projectsPolledMsg:
+		m.attention.otherProjects = ev.projects
+		return m, nil
 
 	case toastExpireMsg:
 		m.toasts.Prune(ev.Now)
@@ -399,6 +398,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case runtime.QuitMsg:
+		m.clearTerminalProgressOnFocusChange()
 		return m, nil
 
 	case shutdownResultMsg:
@@ -412,6 +412,12 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 	case themePersistResultMsg:
 		if ev.Err != nil {
 			return m, m.pushToast(kit.ToastWarning, "Theme", "Saved locally only: "+ev.Err.Error())
+		}
+		return m, nil
+
+	case shellConfigLoadedMsg:
+		if ev.err == nil {
+			m.applyShellConfigSnapshot(ev.snap)
 		}
 		return m, nil
 
@@ -487,6 +493,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 }
 
 func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg) runtime.Cmd {
+	prevFocused := m.store.FocusedPaneUID
 	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
 	if msg.Err != nil {
 		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
@@ -499,6 +506,11 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 			m.pendingFocusUID = ""
 		}
 	}
+	if m.store.FocusedPaneUID != prevFocused {
+		m.restoreThemePreview()
+		m.clearTerminalProgressOnFocusChange()
+	}
+	m.reconcileLiveAgentOverlays(msg.Seq)
 	m.pruneClosedPanes()
 	m.syncAttentionAndNotify()
 	m.syncSplitTreeFromStore()
@@ -521,12 +533,29 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
 	needsRefresh := m.store.ApplyEvent(msg.Event)
 	var cmds []runtime.Cmd
+	if msg.Event.Type == "pane.bell" && msg.Event.PaneUID != "" {
+		isFocused := msg.Event.PaneUID == m.store.FocusedPaneUID && m.windowFocused && !m.sidebarFocused && m.overlay == overlayNone
+		title := "Dodo · Bell"
+		body := "Terminal bell"
+		if p := m.lookupPaneInfo(msg.Event.PaneUID); p != nil {
+			lbl := displayPaneTitle(*p, m.panes[p.UID])
+			title = "Dodo · " + lbl
+			body = lbl + " rang terminal bell"
+		}
+		m.sendDesktopNotificationFor(notifyBell, "bell:"+msg.Event.PaneUID, title, body, isFocused, !isFocused)
+	}
 	if msg.Event.PaneUID != "" {
 		if cmd := m.forwardToPaneUID(msg.Event.PaneUID, msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-	} else if cmd := m.handleGlobalDomainEvent(msg); cmd != nil {
-		cmds = append(cmds, cmd)
+	}
+	if msg.Event.PaneUID == "" ||
+		strings.HasPrefix(msg.Event.Type, "inbox.") ||
+		strings.HasPrefix(msg.Event.Type, "config.") ||
+		strings.HasPrefix(msg.Event.Type, "group.") {
+		if cmd := m.handleGlobalDomainEvent(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 	if needsRefresh {
 		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
@@ -563,6 +592,7 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 }
 
 func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd {
+	stale := false
 	if msg.PaneUID != "" {
 		if msg.Event.ResyncRequired || msg.Event.Kind == "resync_required" {
 			m.agentRevisions[msg.PaneUID] = 0
@@ -571,10 +601,15 @@ func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd
 			if msg.Event.Snapshot != nil && msg.Event.Snapshot.Revision > rev {
 				rev = msg.Event.Snapshot.Revision
 			}
-			if rev > m.agentRevisions[msg.PaneUID] {
+			if rev > 0 && rev < m.agentRevisions[msg.PaneUID] {
+				stale = true
+			} else if rev > m.agentRevisions[msg.PaneUID] {
 				m.agentRevisions[msg.PaneUID] = rev
 			}
 		}
+	}
+	if !stale {
+		m.syncAgentStreamIntoStore(msg)
 	}
 	return m.forwardToPaneUID(msg.PaneUID, msg)
 }

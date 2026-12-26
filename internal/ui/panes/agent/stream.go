@@ -310,6 +310,7 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 		m.permissions = nil
 		m.resolvingPermID = ""
 		m.permDetailOpen = false
+		m.permDetailID = ""
 		m.permDetailScroll = 0
 		clear(m.permSeenAt)
 		return
@@ -318,7 +319,6 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 		m.permSeenAt = make(map[string]time.Time)
 	}
 	now := m.nowTime()
-	alive := make(map[string]struct{}, len(perms))
 	cp := make([]appport.PermissionItem, len(perms))
 	stillResolving := false
 	for i, p := range perms {
@@ -326,25 +326,32 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 		if len(p.Options) > 0 {
 			item.Options = slices.Clone(p.Options)
 		}
-		if item.ID == m.resolvingPermID {
+		if m.resolvingPermID != "" && item.ID == m.resolvingPermID {
 			stillResolving = true
-		}
-		if item.ID != "" {
-			alive[item.ID] = struct{}{}
-			if _, seen := m.permSeenAt[item.ID]; !seen {
-				m.permSeenAt[item.ID] = now
-			}
 		}
 		cp[i] = item
 	}
+	// Track grace window strictly for the front-most visible permission starting when
+	// it first appears on screen (never backdating CreatedAt or pre-arming queued items).
+	frontID := cp[0].ID
 	for id := range m.permSeenAt {
-		if _, ok := alive[id]; !ok {
+		if id != frontID {
 			delete(m.permSeenAt, id)
+		}
+	}
+	if frontID != "" {
+		if _, seen := m.permSeenAt[frontID]; !seen {
+			m.permSeenAt[frontID] = now
 		}
 	}
 	m.permissions = cp
 	if !stillResolving {
 		m.resolvingPermID = ""
+	}
+	if m.permDetailOpen && cp[0].ID != m.permDetailID {
+		m.permDetailOpen = false
+		m.permDetailID = ""
+		m.permDetailScroll = 0
 	}
 }
 

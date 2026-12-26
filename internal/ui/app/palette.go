@@ -8,7 +8,7 @@ import (
 )
 
 func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
-	return []kit.PickerItem{
+	items := []kit.PickerItem{
 		{ID: "split_right_terminal", Title: "Split Right (Terminal)", Category: "Split", CategoryTone: kit.ToneSuccess, Shortcut: "^B %", Keywords: "horizontal vertical pane shell"},
 		{ID: "split_right_agent", Title: "Split Right (Agent)", Category: "Split", CategoryTone: kit.ToneAccent, Shortcut: "^B V", Keywords: "ai chat pane"},
 		{ID: "split_down_terminal", Title: "Split Down (Terminal)", Category: "Split", CategoryTone: kit.ToneSuccess, Shortcut: "^B \"", Keywords: "horizontal shell pane"},
@@ -49,6 +49,7 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "quick_open", Title: "Quick Open File", Category: "Files", CategoryTone: kit.ToneInfo, Shortcut: "^P", Keywords: "find file mru fuzzy"},
 		{ID: "agent_switcher", Title: "Switch Agent (All Workspaces)", Category: "Agent", CategoryTone: kit.ToneAccent, Shortcut: "^B A", Keywords: "claude codex dodo external"},
 		{ID: "jump_permission", Title: "Jump to Pending Approval", Category: "Agent", CategoryTone: kit.ToneWarning, Shortcut: "^B P", Keywords: "permission blocked"},
+		{ID: "jump_back", Title: "Return to Previous Pane (After Notification Jump)", Category: "Nav", CategoryTone: kit.ToneAccent, Shortcut: "^B -", Keywords: "back return jump notification"},
 		{ID: "toggle_popup", Title: "Toggle Floating Popup", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B u", Keywords: "scratchpad modal overlay"},
 		{ID: "run_popup_cmd", Title: "Run Command in Floating Popup", Category: "View", CategoryTone: kit.ToneInfo, Shortcut: "^B U", Keywords: "lazygit htop popup"},
 		{ID: "toggle_term_lock", Title: "Toggle Terminal Lock (Passthrough)", Category: "Mode", CategoryTone: kit.ToneWarning, Shortcut: "^B G", Keywords: "lock unlock passthrough"},
@@ -62,6 +63,8 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "new_worktree", Title: "New Git Worktree Workspace", Category: "Workspace", CategoryTone: kit.ToneSuccess, Keywords: "worktree branch isolated"},
 		{ID: "rename_workspace", Title: "Rename Active Workspace", Category: "Workspace", CategoryTone: kit.ToneNeutral, Shortcut: "^B $", Keywords: "title workspace"},
 		{ID: "close_workspace", Title: "Close Active Workspace", Category: "Workspace", CategoryTone: kit.ToneError, Keywords: "kill delete remove worktree"},
+		{ID: "open_theme_picker", Title: "Theme: Switch Theme (Live Preview · 47+ Presets)…", Category: "Theme", CategoryTone: kit.ToneInfo, Keywords: "color appearance preset tokyo catppuccin dracula nord"},
+		{ID: "toggle_theme_transparent", Title: "Theme: Toggle Transparent Background", Category: "Theme", CategoryTone: kit.ToneInfo, Keywords: "glass opaque transparent canvas"},
 		{ID: "cycle_theme", Title: "Cycle Theme (dark/light/high-contrast/auto)", Category: "Theme", CategoryTone: kit.ToneInfo, Shortcut: "^B m", Keywords: "color appearance"},
 		{ID: "theme_dark", Title: "Theme: Dark", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode"},
 		{ID: "theme_light", Title: "Theme: Light", Category: "Theme", CategoryTone: kit.ToneNeutral, Keywords: "color mode"},
@@ -81,6 +84,12 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "detach", Title: "Detach Client", Category: "Session", CategoryTone: kit.ToneWarning, Shortcut: "^B d", Keywords: "leave disconnect"},
 		{ID: "quit_modal", Title: "Quit / Shutdown Daemon", Category: "Session", CategoryTone: kit.ToneError, Shortcut: "^B Q", Keywords: "exit stop"},
 	}
+	for i := range items {
+		if items[i].Shortcut != "" {
+			items[i].Shortcut = m.shortcut(items[i].ID, items[i].Shortcut)
+		}
+	}
+	return items
 }
 
 func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
@@ -102,7 +111,7 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "pane_diff":
 		return m.focusOrSplitKind("diff")
 	case "pane_inbox":
-		return m.focusOrSplitKind("inbox")
+		return m.openOrToggleInboxTab()
 	case "pane_group":
 		return m.focusOrSplitKind("group")
 	case "pane_config":
@@ -174,6 +183,8 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return nil
 	case "jump_permission":
 		return m.jumpToPendingPermission()
+	case "jump_back":
+		return m.returnFromNotification()
 	case "toggle_popup":
 		return m.togglePopup()
 	case "run_popup_cmd":
@@ -210,6 +221,11 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 			return m.requestCloseWorkspace(*ws)
 		}
 		return nil
+	case "open_theme_picker":
+		m.openThemePicker()
+		return nil
+	case "toggle_theme_transparent":
+		return m.toggleThemeTransparent()
 	case "cycle_theme":
 		return m.cycleTheme()
 	case "theme_dark":

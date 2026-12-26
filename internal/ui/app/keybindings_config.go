@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"dodo/internal/ui/kit"
@@ -34,8 +36,10 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 	defaults := defaultKeybindings()
 	// Support changing the global prefix key via either {"prefix": "ctrl+a"}
 	// or {"ctrl+a": "app.prefix"} before applying individual chord overrides.
+	sortedOverrideKeys := slices.Sorted(maps.Keys(overrides))
 	customPrefix := ""
-	for rawKey, rawVal := range overrides {
+	for _, rawKey := range sortedOverrideKeys {
+		rawVal := overrides[rawKey]
 		kLow := strings.ToLower(strings.TrimSpace(rawKey))
 		vLow := strings.ToLower(strings.TrimSpace(rawVal))
 		if kLow == "prefix" || kLow == "app.prefix" {
@@ -70,10 +74,11 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 	for chord, action := range defaults {
 		km.bindSteps(parseChordSteps(chord), action)
 	}
-	// Apply user overrides from cfg.Keybindings.
+	// Apply user overrides from cfg.Keybindings in deterministic sorted key order.
 	if len(overrides) > 0 {
 		km.hasCustom = true
-		for rawChord, rawAction := range overrides {
+		for _, rawChord := range sortedOverrideKeys {
+			rawAction := overrides[rawChord]
 			kLow := strings.ToLower(strings.TrimSpace(rawChord))
 			vLow := strings.ToLower(strings.TrimSpace(rawAction))
 			if kLow == "prefix" || kLow == "app.prefix" || vLow == "prefix" || vLow == "app.prefix" {
@@ -199,6 +204,7 @@ func defaultKeybindings() map[string]string {
 		"ctrl+b>shift+z": "toggle_zen",
 		"ctrl+b>shift+e": "switch_project",
 		"ctrl+b>shift+y": "open_todos",
+		"ctrl+b>-":       "jump_back",
 	}
 	return b
 }
@@ -374,6 +380,12 @@ func canonicalKeyAction(raw string) string {
 		return "open_toasts"
 	case "app.theme":
 		return "cycle_theme"
+	case "app.switch_theme":
+		return "open_theme_picker"
+	case "workbench.open_inbox", "app.inbox":
+		return "pane_inbox"
+	case "workbench.jump_back", "app.jump_back", "nav.return":
+		return "jump_back"
 	default:
 		return s
 	}
@@ -427,6 +439,24 @@ func (km *keybindingMap) unbindSteps(steps []string) {
 	}
 }
 
+func isPreferredShortcut(cand, existing string) bool {
+	if len(cand) != len(existing) {
+		return len(cand) < len(existing)
+	}
+	isAlphaNum := func(s string) bool {
+		if len(s) == 0 {
+			return false
+		}
+		b := s[len(s)-1]
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+	}
+	ca, ea := isAlphaNum(cand), isAlphaNum(existing)
+	if ca != ea {
+		return ca
+	}
+	return cand < existing
+}
+
 func (km *keybindingMap) rebuildIndex() {
 	clear(km.byAction)
 	var walk func(n *chordNode, path []string)
@@ -436,7 +466,7 @@ func (km *keybindingMap) rebuildIndex() {
 		}
 		if n.action != "" {
 			disp := formatChordDisplay(path)
-			if existing, ok := km.byAction[n.action]; !ok || len(disp) < len(existing) {
+			if existing, ok := km.byAction[n.action]; !ok || isPreferredShortcut(disp, existing) {
 				km.byAction[n.action] = disp
 			}
 		}

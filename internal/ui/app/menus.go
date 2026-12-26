@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -20,6 +21,7 @@ type menuTargetData struct {
 	direction  string
 	kind       string
 	branchName string
+	listedAt   time.Time
 }
 
 type gitBranchesLoadedMsg struct {
@@ -48,13 +50,19 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		}
 		return kit.MenuItem{ID: id, Label: label, Detail: det, Icon: icon, Shortcut: shortcut, Checked: checked}
 	}
+	inboxEntry := paneEntry("pane_inbox", "Inbox", "✉", "inbox", "^B i")
+	if m.isDedicatedInboxTab() && m.ops.inboxReturnTabID > 0 {
+		inboxEntry.Detail = "back"
+	} else if m.ops.inboxUnread > 0 {
+		inboxEntry.Detail = fmt.Sprintf("✉ %d", m.ops.inboxUnread)
+	}
 	items := []kit.MenuItem{
 		{Header: true, Label: "PANES"},
 		paneEntry("pane_agent", "Agent", "◆", "agent", "^B a"),
 		paneEntry("pane_files", "Files", "▤", "files", "^B f"),
 		paneEntry("pane_diff", "Diff & Git", "±", "diff", "^B g"),
 		paneEntry("pane_terminal", "Term", "▸", "terminal", "^B t"),
-		paneEntry("pane_inbox", "Inbox", "✉", "inbox", "^B i"),
+		inboxEntry,
 		paneEntry("pane_group", "Group Chat", "#", "group", "^B M"),
 		paneEntry("pane_config", "Settings", "⚙", "config", "^B C"),
 		{ID: "toggle_popup", Label: "Floating Term", Icon: "❏", Shortcut: "^B u"},
@@ -65,7 +73,7 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{ID: "new_workspace", Label: "+ Space / Worktree", Shortcut: "^B W"},
 		{ID: "new_tab", Label: "+ Tab", Shortcut: "^B c"},
 		{ID: "split_right_terminal", Label: "Split Right", Icon: "◫", Shortcut: "^B v"},
-		{ID: "split_down_terminal", Label: "Split Down", Icon: "⬓", Shortcut: "^B s"},
+		{ID: "split_down_terminal", Label: "Split Down", Icon: "⊟", Shortcut: "^B s"},
 		{Divider: true},
 		{Header: true, Label: "WORKBENCH"},
 		{ID: "quick_open", Label: "Quick Open File", Icon: "/", Shortcut: "^P"},
@@ -80,21 +88,27 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{ID: "switch_project", Label: "Switch Project…", Icon: "⇄", Shortcut: "^B E"},
 		{ID: "inbox_send", Label: "Send Inbox Message…", Icon: "✉"},
 		{ID: "toggle_sidebar", Label: "Sidebar", Icon: "◧", Shortcut: "^B e"},
-		{ID: "toggle_zen", Label: "Zen Mode", Icon: "⤢", Shortcut: "^B Z"},
+		{ID: "toggle_zen", Label: "Zen Mode", Icon: "□", Shortcut: "^B Z"},
 		{ID: "toggle_term_lock", Label: "Terminal Lock", Icon: "⚿", Shortcut: "^B G"},
 		{ID: "cycle_preset", Label: "Layout", Icon: "⊞", Shortcut: "^B Space"},
-		{ID: "cycle_theme", Label: "Theme", Icon: "◐", Shortcut: "^B m"},
+		{ID: "open_theme_picker", Label: "Theme Picker…", Icon: "◐"},
+		{ID: "cycle_theme", Label: "Cycle Theme", Icon: "◐", Shortcut: "^B m"},
 		{ID: "open_palette", Label: "Commands", Icon: ":", Shortcut: "^B :"},
 		{ID: "show_help", Label: "Help", Icon: "?", Shortcut: "^B ?"},
 		{Divider: true},
 		{ID: "detach", Label: "Detach", Icon: "⏏", Shortcut: "^B d"},
 		{ID: "quit_modal", Label: "Quit dodo", Icon: "⏻", Shortcut: "^B Q", Tone: kit.ToneError},
 	}
+	for i := range items {
+		if items[i].Shortcut != "" && items[i].ID != "" {
+			items[i].Shortcut = m.shortcut(items[i].ID, items[i].Shortcut)
+		}
+	}
 	m.contextMenu.Open("Menu", anchorX, anchorY, true, items)
 	m.overlay = overlayMenu
 }
 
-// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⬓)
+// openSplitDropdown opens an anchored dropdown directly under a split button (◫ / ⊟)
 // matching Legacy Dodo's concise pane type picker.
 func (m *WorkbenchModel) openSplitDropdown(targetUID, direction string, anchorX, anchorY int) {
 	title := "Split Right"
@@ -131,6 +145,10 @@ func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) {
 		{ID: "drop:newtab", Label: "Files", Icon: "▤", Data: mk("files")},
 		{ID: "drop:newtab", Label: "Diff", Icon: "±", Data: mk("diff")},
 		{ID: "drop:newtab", Label: "dodo", Icon: "◆", Data: mk("agent")},
+		{Divider: true},
+		{ID: "drop:newtab", Label: "Inbox", Icon: "✉", Data: mk("inbox")},
+		{ID: "drop:newtab", Label: "Group", Icon: "#", Data: mk("group")},
+		{ID: "drop:newtab", Label: "Settings", Icon: "⚙", Data: mk("config")},
 	}
 	m.contextMenu.Open("New Tab", anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
@@ -167,18 +185,6 @@ func (m *WorkbenchModel) openWorkspaceDropdown(anchorX, anchorY int) {
 		kit.MenuItem{ID: "rename_workspace", Label: "Rename", Icon: "✎"},
 	)
 	m.contextMenu.Open("Spaces", anchorX, anchorY, false, items)
-	m.overlay = overlayMenu
-}
-
-// openThemeDropdown opens an anchored dropdown under the TopBar theme icon.
-func (m *WorkbenchModel) openThemeDropdown(anchorX, anchorY int) {
-	items := []kit.MenuItem{
-		{ID: "theme_auto", Label: "Auto", Detail: m.theme.Name, Checked: m.themeName == "auto"},
-		{ID: "theme_dark", Label: "Dark", Checked: m.themeName == "dark"},
-		{ID: "theme_light", Label: "Light", Checked: m.themeName == "light"},
-		{ID: "theme_hc", Label: "High Contrast", Checked: m.themeName == "high-contrast"},
-	}
-	m.contextMenu.Open("Theme", anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
 }
 
@@ -281,10 +287,14 @@ func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int
 		}
 		icon := "●"
 		det := ""
-		if p.PendingPermissions > 0 {
+		if isPaneWaitingApproval(p) {
 			icon = "⚠"
-			det = fmt.Sprintf("%d pending", p.PendingPermissions)
-		} else if p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running") {
+			n := p.PendingPermissions
+			if n < 1 {
+				n = 1
+			}
+			det = fmt.Sprintf("%d pending", n)
+		} else if isPaneRunning(p) {
 			icon = "◐"
 			det = "running"
 		} else if m.unreadDone[p.UID] != "" {
@@ -331,7 +341,7 @@ func (m *WorkbenchModel) openTabContextMenu(ws *appport.WorkspaceInfo, tab apppo
 		{ID: "tab:new", Label: "+ Tab", Shortcut: "^B c", Data: data},
 		{Divider: true},
 		{ID: "tab:split_right", Label: "Split Right", Icon: "◫", Shortcut: "^B v", Data: data},
-		{ID: "tab:split_down", Label: "Split Down", Icon: "⬓", Shortcut: "^B s", Data: data},
+		{ID: "tab:split_down", Label: "Split Down", Icon: "⊟", Shortcut: "^B s", Data: data},
 		{Divider: true},
 		{ID: "tab:close", Label: "Close", Icon: "×", Shortcut: "^B &", Tone: kit.ToneError, Disabled: !closable, Data: data},
 	}
@@ -352,12 +362,12 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 	items := []kit.MenuItem{
 		{Header: true, Label: "SPLIT"},
 		{ID: "pane:split_v_term", Label: "Right · Term", Icon: "◫", Shortcut: "^B v", Data: data},
-		{ID: "pane:split_h_term", Label: "Down · Term", Icon: "⬓", Shortcut: "^B s", Data: data},
+		{ID: "pane:split_h_term", Label: "Down · Term", Icon: "⊟", Shortcut: "^B s", Data: data},
 		{ID: "pane:split_v_agent", Label: "Right · dodo", Icon: "◆", Shortcut: "^B V", Data: data},
 		{ID: "pane:split_v_files", Label: "Right · Files", Icon: "▤", Shortcut: "^B f", Data: data},
 		{ID: "pane:split_v_diff", Label: "Right · Diff", Icon: "±", Shortcut: "^B g", Data: data},
 		{Divider: true},
-		{ID: "pane:zoom", Label: zoomLbl, Icon: "⤢", Shortcut: "^B z", Data: data},
+		{ID: "pane:zoom", Label: zoomLbl, Icon: "□", Shortcut: "^B z", Data: data},
 		{ID: "pane:hide", Label: "Hide (Keep Alive)", Icon: "◌", Shortcut: "^B I", Data: data},
 		{ID: "pane:rename", Label: "Rename", Icon: "✎", Shortcut: "^B r", Data: data},
 		{ID: "balance_layout", Label: "Balance", Icon: "=", Shortcut: "^B ="},
@@ -413,9 +423,32 @@ func (m *WorkbenchModel) openSidebarContextMenu(row sidebarRow, anchorX, anchorY
 func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 	data, _ := item.Data.(menuTargetData)
 	switch {
+	case item.ID == "sidebar:mode:spaces":
+		m.sidebarMode = sidebarModeSpaces
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+		return nil
+	case item.ID == "sidebar:mode:agents":
+		m.sidebarMode = sidebarModeAgents
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+		return nil
+	case item.ID == "sidebar:mode:groups":
+		m.sidebarMode = sidebarModeGroups
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+		return m.loadSidebarGroupsCmd()
 	case item.ID == "open_palette":
 		m.openCommandPalette()
 		return nil
+	case item.ID == "open_theme_picker":
+		m.openThemePicker()
+		return nil
+	case item.ID == "toggle_theme_transparent":
+		return m.toggleThemeTransparent()
+	case strings.HasPrefix(item.ID, "theme:preset:"):
+		name := strings.TrimPrefix(item.ID, "theme:preset:")
+		return m.setAndPersistTheme(name)
 	case item.ID == "drop:split":
 		return m.splitPaneUID(data.paneUID, data.direction, data.kind)
 	case item.ID == "drop:newtab":
@@ -524,8 +557,8 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return nil
 	case strings.HasPrefix(item.ID, "done:jump:"):
 		if data.paneUID != "" {
-			m.clearUnreadDone(data.paneUID)
-			return m.focusPaneByUID(data.paneUID)
+			m.ackListedCompletion(data.paneUID, data.listedAt)
+			return m.jumpFromNotification(data.paneUID)
 		}
 		return nil
 	case item.ID == "done:clear_all":
@@ -541,7 +574,7 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return nil
 	case strings.HasPrefix(item.ID, "agent:jump:"):
 		if data.paneUID != "" {
-			return m.focusPaneByUID(data.paneUID)
+			return m.jumpFromNotification(data.paneUID)
 		}
 		return nil
 	case item.ID == "git:new_branch":

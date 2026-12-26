@@ -868,7 +868,7 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 	h.Draw()
 
 	view := h.ViewText()
-	for _, want := range []string{"DODO", "main-app", "feat/u2", "Spaces", "Agents", "+ New Workspace", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
+	for _, want := range []string{"DODO", "main-app", "feat/u2", "Spaces", "Agents", "+ Space", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected workbench view to contain %q", want)
 		}

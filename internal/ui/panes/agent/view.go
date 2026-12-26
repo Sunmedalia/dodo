@@ -16,7 +16,7 @@ import (
 const (
 	defaultComposerPlaceholder = "Ask anything…"
 	turnComposerPlaceholder    = "Enter steer · Ctrl+G queue follow-up · Ctrl+C cancel"
-	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or type prompt…"
+	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or Alt+Y/R…"
 )
 
 // View implements pane.Model, painting the inline header bar, optional search
@@ -142,10 +142,13 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	if m.dropdownKind != dropdownNone && m.dropdown != nil {
 		m.dropdown.Render(canvas, m.lastHits, th)
 	}
-	if m.permDetailOpen {
+	if m.permDetailOpen && len(m.permissions) > 0 {
 		m.renderPermissionDetailsModal(canvas, m.lastHits, bounds, th, ctx)
 	}
 	m.renderDepthOverlays(canvas, m.lastHits, th)
+	if m.hasAgentCfgOverlay() {
+		m.renderAgentConfigOverlay(canvas, m.lastHits, th)
+	}
 }
 
 func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -344,60 +347,67 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	m.lastMouseBtns = btns
 	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
 
-	// Active anchored header dropdown owns mouse hover/click/wheel events.
-	if m.dropdownKind != dropdownNone {
-		if cmd, handled := m.handleDropdownMouse(ev, ctx); handled {
-			return cmd
-		}
-	}
-
-	// Active permission details modal owns wheel and button interactions.
-	if m.permDetailOpen {
-		if btns&tcell.WheelUp != 0 {
-			m.permDetailScroll = max(0, m.permDetailScroll-3)
-			return nil
-		}
-		if btns&tcell.WheelDown != 0 {
-			m.permDetailScroll += 3
-			return nil
-		}
-		if primaryPressed && m.lastHits != nil {
-			if target, ok := m.lastHits.Hit(x, y); ok {
-				if target.Kind == render.HitBackdrop {
-					m.permDetailOpen = false
-					return nil
-				}
-				switch data := target.Data.(type) {
-				case permDetailActionHit:
-					switch data.action {
-					case "close":
-						m.permDetailOpen = false
-					case "copy":
-						if len(m.permissions) > 0 {
-							if payload := m.permissionCopyPayload(m.permissions[0]); payload != "" && ctx.CopyText != nil {
-								ctx.CopyText(payload)
-								m.setNotice("Copied permission payload", kit.ToneSuccess, ctx)
-							}
-						}
-					}
-					return nil
-				case approvalButtonHit:
-					for _, p := range m.permissions {
-						if p.ID == data.permissionID {
-							m.permDetailOpen = false
-							return m.dispatchPermission(p, data.decision, ctx)
-						}
-					}
-				}
-			}
-		}
-		return nil
+	// Active Agent Configuration overlay (highest Z-order) owns mouse interactions.
+	if m.hasAgentCfgOverlay() {
+		return m.handleAgentCfgMouse(ev, primaryPressed, ctx)
 	}
 
 	// Active Wave C2 depth modals own mouse interactions.
 	if m.hasDepthModal() {
 		if dcmd, handled := m.handleDepthModalMouse(ev, ctx); handled {
 			return dcmd
+		}
+	}
+
+	// Active permission details modal owns wheel and button interactions.
+	if m.permDetailOpen {
+		if len(m.permissions) == 0 {
+			m.closePermissionDetails()
+		} else {
+			if btns&tcell.WheelUp != 0 {
+				m.permDetailScroll = max(0, m.permDetailScroll-3)
+				return nil
+			}
+			if btns&tcell.WheelDown != 0 {
+				m.permDetailScroll += 3
+				return nil
+			}
+			if primaryPressed && m.lastHits != nil {
+				if target, ok := m.lastHits.Hit(x, y); ok {
+					if target.Kind == render.HitBackdrop {
+						m.closePermissionDetails()
+						return nil
+					}
+					switch data := target.Data.(type) {
+					case permDetailActionHit:
+						switch data.action {
+						case "close":
+							m.closePermissionDetails()
+						case "copy":
+							if payload := m.permissionCopyPayload(m.permissions[0]); payload != "" && ctx.CopyText != nil {
+								ctx.CopyText(payload)
+								m.setNotice("Copied permission payload", kit.ToneSuccess, ctx)
+							}
+						}
+						return nil
+					case approvalButtonHit:
+						for _, p := range m.permissions {
+							if p.ID == data.permissionID {
+								m.closePermissionDetails()
+								return m.dispatchPermission(p, data.decision, ctx)
+							}
+						}
+					}
+				}
+			}
+			return nil
+		}
+	}
+
+	// Active anchored header dropdown owns mouse hover/click/wheel events.
+	if m.dropdownKind != dropdownNone {
+		if cmd, handled := m.handleDropdownMouse(ev, ctx); handled {
+			return cmd
 		}
 	}
 
@@ -494,8 +504,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 
 	case permDetailActionHit:
 		if data.action == "open" && len(m.permissions) > 0 {
-			m.permDetailOpen = true
-			m.permDetailScroll = 0
+			m.openPermissionDetails(m.permissions[0], ctx)
 		}
 		return nil
 

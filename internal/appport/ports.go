@@ -333,6 +333,12 @@ type EventEnvelope struct {
 	ExitCode       *int   `json:"exitCode,omitempty"`
 	Detail         string `json:"detail,omitempty"`
 	Text           string `json:"text,omitempty"`
+	InboxFrom      string `json:"inboxFrom,omitempty"`
+	InboxTo        string `json:"inboxTo,omitempty"`
+	InboxKind      string `json:"inboxKind,omitempty"`
+	InboxRecipient string `json:"inboxRecipient,omitempty"`
+	InboxRef       string `json:"inboxRef,omitempty"`
+	InboxID        string `json:"inboxId,omitempty"`
 	ResyncRequired bool   `json:"resyncRequired,omitempty"`
 	ResyncReason   string `json:"resyncReason,omitempty"`
 }

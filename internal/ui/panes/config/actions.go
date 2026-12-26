@@ -20,7 +20,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 	name := kit.NormalizeKey(ev)
 	if m.searchEdit {
-		return m.handleSearchKey(ev, name)
+		return m.handleSearchKey(ev, name, ctx)
 	}
 
 	switch name {
@@ -31,6 +31,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			m.focusSection = false
 			m.list.Top()
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		}
 		return nil
 	case "/":
@@ -39,20 +40,32 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	case "m":
 		m.modifiedOnly = !m.modifiedOnly
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 		return nil
 	case "r", "ctrl+r":
 		return runtime.Batch(m.loadConfigCmd("reload"), m.loadEcosystemCmd("reload"))
+	case "R", "shift+r":
+		return m.resetSelectedSetting(ctx)
 	case "tab":
 		if m.lastWidth >= responsiveSplitMin {
 			m.focusSection = !m.focusSection
+			m.syncThemePreview(ctx)
 		}
 		return nil
 	case "escape":
+		if m.themePreviewing {
+			m.themePreviewing = false
+			m.lastPreviewTheme = ""
+			if ctx.RestoreThemePreview != nil {
+				ctx.RestoreThemePreview()
+			}
+		}
 		if m.searchQuery != "" {
 			m.searchQuery = ""
 			m.searchRunes = nil
 			m.searchCursor = 0
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		}
 		m.noticeText = ""
 		return nil
@@ -64,12 +77,15 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			m.section = sectionKind((int(m.section) + 1) % len(sections))
 			m.list.Top()
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		case "k", "up":
 			m.section = sectionKind((int(m.section) + len(sections) - 1) % len(sections))
 			m.list.Top()
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		case "enter", "right", "l":
 			m.focusSection = false
+			m.syncThemePreview(ctx)
 		}
 		return nil
 	}
@@ -78,19 +94,26 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	case "left", "h":
 		if m.lastWidth >= responsiveSplitMin {
 			m.focusSection = true
+			m.syncThemePreview(ctx)
 		}
 	case "j", "down":
 		m.list.SelectNext()
+		m.syncThemePreview(ctx)
 	case "k", "up":
 		m.list.SelectPrev()
+		m.syncThemePreview(ctx)
 	case "pageup":
 		m.list.PageUp()
+		m.syncThemePreview(ctx)
 	case "pagedown":
 		m.list.PageDown()
+		m.syncThemePreview(ctx)
 	case "home", "g":
 		m.list.Top()
+		m.syncThemePreview(ctx)
 	case "end", "G", "shift+g":
 		m.list.Bottom()
+		m.syncThemePreview(ctx)
 	case "enter", "space":
 		return m.activateSelectedRow(ctx)
 	default:
@@ -123,7 +146,7 @@ func (m *Model) insertSearchText(s string) {
 	m.rebuildRows()
 }
 
-func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
+func (m *Model) handleSearchKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
 	switch name {
 	case "escape":
 		m.searchEdit = false
@@ -131,22 +154,26 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
 		m.searchRunes = nil
 		m.searchCursor = 0
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case "enter":
 		m.searchEdit = false
 		m.searchQuery = string(m.searchRunes)
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case "backspace":
 		if m.searchCursor > 0 {
 			m.searchRunes = append(m.searchRunes[:m.searchCursor-1], m.searchRunes[m.searchCursor:]...)
 			m.searchCursor--
 			m.searchQuery = string(m.searchRunes)
 			m.rebuildRows()
+			m.syncThemePreview(ctx)
 		}
 	case "ctrl+u":
 		m.searchRunes = nil
 		m.searchCursor = 0
 		m.searchQuery = ""
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case "left":
 		if m.searchCursor > 0 {
 			m.searchCursor--
@@ -157,9 +184,11 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
 		}
 	case "space":
 		m.insertSearchText(" ")
+		m.syncThemePreview(ctx)
 	default:
 		if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 && ev.Str() != "" {
 			m.insertSearchText(ev.Str())
+			m.syncThemePreview(ctx)
 		}
 	}
 	return nil
@@ -198,13 +227,31 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		return m.patchStringSetting(row.id, nextVal)
 	case rowTheme:
 		themeName := strings.TrimPrefix(row.id, "theme:")
+		m.themePreviewing = false
+		m.lastPreviewTheme = ""
 		if ctx.ApplyTheme != nil {
 			ctx.ApplyTheme(themeName)
 		}
 		return m.patchStringSetting("themeName", themeName)
 	case rowText, rowInt:
+		if row.id == "themeOpenPicker" {
+			if m.themePreviewing {
+				m.themePreviewing = false
+				m.lastPreviewTheme = ""
+				if ctx.RestoreThemePreview != nil {
+					ctx.RestoreThemePreview()
+				}
+			}
+			if ctx.OpenThemePicker != nil {
+				ctx.OpenThemePicker()
+			}
+			return nil
+		}
+		if row.id == "themeResetOverrides" {
+			return m.updateConfigCmd(appport.ConfigUpdateRequest{ResetThemeOverrides: true, Persist: true})
+		}
 		initVal := row.value
-		if initVal == "(auto)" || initVal == "(none)" {
+		if initVal == "(auto)" || initVal == "(none)" || initVal == "(system default)" || initVal == "(theme default)" || initVal == "(transparent default)" {
 			initVal = ""
 		}
 		fm := kit.NewFormModal(m.paneUID+":edit", "Edit "+row.label)
@@ -214,6 +261,7 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		cp := row
 		m.editRow = &cp
 		m.editForm = fm
+		m.syncThemePreview(ctx)
 		return nil
 	}
 	return nil
@@ -226,6 +274,7 @@ func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.C
 	if res.Canceled {
 		m.editForm = nil
 		m.editRow = nil
+		m.syncThemePreview(ctx)
 		return nil
 	}
 	if !res.Submitted {
@@ -256,8 +305,16 @@ func (m *Model) patchBoolSetting(id string, v bool) runtime.Cmd {
 		req.MouseCapture = &v
 	case "sidebarShowPanes":
 		req.SidebarShowPanes = &v
+	case "terminalNotificationsInbox":
+		req.TerminalNotificationsInbox = &v
 	case "trustWorkspace":
 		req.TrustWorkspace = &v
+	case "themeTransparent":
+		bg := "opaque"
+		if v {
+			bg = "transparent"
+		}
+		req.ThemeBackground = &bg
 	default:
 		return nil
 	}
@@ -284,22 +341,66 @@ func (m *Model) patchStringSetting(id, v string) runtime.Cmd {
 		req.ThemeName = &v
 	case "themeMode":
 		req.ThemeMode = &v
+	case "themeDark":
+		req.ThemeDark = &v
+	case "themeLight":
+		req.ThemeLight = &v
+	case "themeBackground":
+		req.ThemeBackground = &v
+	case "themeForeground":
+		req.ThemeForeground = &v
+	case "themeAccent":
+		req.ThemeAccent = &v
+	case "themeSyntax":
+		req.ThemeSyntax = &v
 	case "desktopNotifications":
 		req.DesktopNotifications = &v
 	case "activityIcons":
 		req.ActivityIcons = &v
-	case "defaultProvider":
-		req.DefaultProvider = &v
-	case "defaultModel":
-		req.DefaultModel = &v
-	case "defaultMode":
-		req.DefaultMode = &v
-	case "reasoningEffort":
-		req.ReasoningEffort = &v
+	case "reviewDefaultViewMode":
+		req.ReviewDefaultViewMode = &v
+	case "shell":
+		req.Shell = &v
+	case "shellArgs":
+		args := strings.Fields(v)
+		req.ShellArgs = &args
 	default:
 		return nil
 	}
 	return m.updateConfigCmd(req)
+}
+
+func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
+	row, ok := m.selectedRow()
+	if !ok {
+		return nil
+	}
+	resetMap := map[string]string{
+		"userName":                   "userName",
+		"desktopNotifications":       "desktopNotifications",
+		"terminalNotificationsInbox": "terminalNotificationsInbox",
+		"activityIcons":              "activityIcons",
+		"mouseCapture":               "mouseCapture",
+		"sidebarShowPanes":           "sidebarShowPanes",
+		"reviewDefaultViewMode":      "agentReview.defaultViewMode",
+		"terminalScrollback":         "terminalScrollback",
+		"shell":                      "shell",
+		"shellArgs":                  "shellArgs",
+		"themeMode":                  "theme.mode",
+		"themeTransparent":           "theme.background",
+		"themeDark":                  "theme.dark",
+		"themeLight":                 "theme.light",
+		"themeBackground":            "theme.background",
+		"themeForeground":            "theme.foreground",
+		"themeAccent":                "theme.accent",
+		"themeSyntax":                "theme.syntax",
+	}
+	key, ok := resetMap[row.id]
+	if !ok {
+		return nil
+	}
+	m.setNotice(kit.ToneInfo, "Reset "+row.label+" to default", ctx)
+	return m.updateConfigCmd(appport.ConfigUpdateRequest{ResetSettingKey: key, Persist: true})
 }
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
@@ -315,6 +416,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	if isWheel || primaryPressed {
 		if handled, idx := m.list.HandleMouse(ev, m.hits); handled {
 			m.focusSection = false
+			m.syncThemePreview(ctx)
 			if primaryPressed && idx >= 0 && idx < len(m.rows) {
 				return m.activateSelectedRow(ctx)
 			}
@@ -334,12 +436,14 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.focusSection = false
 		m.list.Top()
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 		return nil
 	}
 	switch target.ID {
 	case m.btnID("modified"):
 		m.modifiedOnly = !m.modifiedOnly
 		m.rebuildRows()
+		m.syncThemePreview(ctx)
 	case m.btnID("reload"):
 		return runtime.Batch(m.loadConfigCmd("reload"), m.loadEcosystemCmd("reload"))
 	}

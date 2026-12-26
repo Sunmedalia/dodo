@@ -42,7 +42,7 @@ func (m *WorkbenchModel) initOverlays() {
 		{ID: "diff", Title: "Diff & Git Review Tab", Category: "DIFF", CategoryTone: kit.ToneWarning, Detail: "Pending reviews, Git changes & history", Keywords: "review git"},
 		{ID: "inbox", Title: "Inbox Tab", Category: "INBOX", CategoryTone: kit.ToneInfo, Detail: "Shared multi-agent inbox & notifications", Keywords: "messages handoff"},
 		{ID: "group", Title: "Group Chat Tab", Category: "GROUP", CategoryTone: kit.ToneAccent, Detail: "Multi-agent @mention group room", Keywords: "room discuss"},
-		{ID: "config", Title: "Settings Tab", Category: "CFG", CategoryTone: kit.ToneNeutral, Detail: "Workbench & agent configuration", Keywords: "config preferences theme"},
+		{ID: "config", Title: "Settings Tab", Category: "CFG", CategoryTone: kit.ToneNeutral, Detail: "Workbench settings & configuration", Keywords: "config preferences theme hooks keybindings"},
 	})
 
 	m.helpModal = kit.NewModal("workbench:help", "Keybindings (^B Prefix)")
@@ -224,6 +224,9 @@ func (m *WorkbenchModel) openQuitModal() {
 }
 
 func (m *WorkbenchModel) closeOverlay() {
+	if m.overlay == overlayThemePicker {
+		m.restoreThemePreview()
+	}
 	m.overlay = overlayNone
 	m.promptKind = promptNone
 	m.promptTargetWSRef = ""
@@ -362,6 +365,9 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 		}
 
 	case overlayMenu:
+		if m.handleCompletedMenuExtraKey(ev) {
+			return nil
+		}
 		act := m.contextMenu.HandleKey(ev)
 		if act.Canceled {
 			m.closeOverlay()
@@ -483,6 +489,9 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse, justPressed bo
 			}
 		}
 	case overlayMenu:
+		if m.handleCompletedMenuRightClick(ev) {
+			return nil
+		}
 		act := m.contextMenu.HandleMouse(ev, m.hits)
 		if act.Canceled {
 			m.closeOverlay()
@@ -595,71 +604,6 @@ func (m *WorkbenchModel) renderOverlay(c *render.Canvas, hm *render.HitMap) {
 		m.contextMenu.Render(c, hm, m.theme)
 	default:
 		m.renderWorkbenchOverlay(c, hm)
-	}
-}
-
-func (m *WorkbenchModel) renderHelpModal(c *render.Canvas, hm *render.HitMap) {
-	entries := KeybindingTable()
-	m.helpModal.Render(c, hm, m.theme, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
-		th := m.theme
-		bg := th.PopupBG()
-		lblSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-		body.Fill(rect, ' ', lblSt)
-
-		// Build a 2-column layout when wide enough, otherwise 1-column list.
-		twoCol := rect.W >= 68
-		var rows [][]ShortcutEntry
-		if twoCol {
-			half := (len(entries) + 1) / 2
-			for i := 0; i < half; i++ {
-				row := []ShortcutEntry{entries[i]}
-				if i+half < len(entries) {
-					row = append(row, entries[i+half])
-				}
-				rows = append(rows, row)
-			}
-		} else {
-			for _, e := range entries {
-				rows = append(rows, []ShortcutEntry{e})
-			}
-		}
-
-		maxScroll := max(0, len(rows)-rect.H)
-		if m.helpScroll > maxScroll {
-			m.helpScroll = maxScroll
-		}
-
-		colW := rect.W
-		if twoCol {
-			colW = (rect.W - 3) / 2
-		}
-		keySt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
-		sepSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg)
-
-		for r := 0; r < rect.H && m.helpScroll+r < len(rows); r++ {
-			y := rect.Y + r
-			pair := rows[m.helpScroll+r]
-			drawHelpCell(body, rect.X+1, y, colW-1, pair[0], keySt, lblSt)
-			if twoCol {
-				divX := rect.X + colW + 1
-				body.SetCell(divX, y, '│', sepSt)
-				if len(pair) > 1 {
-					drawHelpCell(body, divX+2, y, rect.X+rect.W-(divX+2), pair[1], keySt, lblSt)
-				}
-			}
-		}
-	})
-}
-
-func drawHelpCell(c *render.Canvas, x, y, maxW int, e ShortcutEntry, keySt, lblSt tcell.Style) {
-	if maxW <= 0 {
-		return
-	}
-	keyColW := min(17, maxW/2)
-	c.DrawTextEllipsis(x, y, keyColW, e.Key, keySt)
-	rem := maxW - keyColW - 1
-	if rem > 0 {
-		c.DrawTextEllipsis(x+keyColW+1, y, rem, e.Label, lblSt)
 	}
 }
 

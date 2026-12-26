@@ -591,6 +591,9 @@ func (h *DaemonHost) ReloadConfig(workspaceRoot string, announce bool) {
 	}
 	fresh, err := h.cfgLoader.Load(cfgPath, workspaceRoot)
 	if err != nil {
+		if kp, ok := h.wb.(interface{ Kernel() *core.Kernel }); ok && kp.Kernel() != nil {
+			kp.Kernel().SetConfigWatchError(err.Error())
+		}
 		if ui := h.getUI(); ui.OnConfigWatchError != nil {
 			ui.OnConfigWatchError(cfgPath, err)
 		}
@@ -687,6 +690,9 @@ func (h *DaemonHost) RunHeadless(ctx context.Context) (retErr error) {
 				continue
 			}
 			if wev.Err != nil {
+				if kp, ok := h.wb.(interface{ Kernel() *core.Kernel }); ok && kp.Kernel() != nil {
+					kp.Kernel().SetConfigWatchError(wev.Err.Error())
+				}
 				if ui := h.getUI(); ui.OnConfigWatchError != nil {
 					ui.OnConfigWatchError(wev.ChangedPath, wev.Err)
 				}

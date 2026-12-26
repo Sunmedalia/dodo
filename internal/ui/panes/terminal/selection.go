@@ -32,7 +32,7 @@ func (b *rowBuffer) rowPlainText(absRow, fallbackW int) (line string, colOfByte 
 	if row == nil || w <= 0 {
 		return "", nil, nil
 	}
-	cells := row.ensureTheme(w, b.lastBaseFG, b.lastBaseBG)
+	cells := row.ensureTheme(w, b.lastTheme)
 	if len(cells) == 0 {
 		return "", nil, nil
 	}
@@ -112,7 +112,7 @@ func (b *rowBuffer) extractSelection(mode selMode, anchorRow, anchorCol, curRow,
 			lines = append(lines, "")
 			continue
 		}
-		cells := row.ensureTheme(w, b.lastBaseFG, b.lastBaseBG)
+		cells := row.ensureTheme(w, b.lastTheme)
 		lo, hi := 0, len(cells)-1
 		switch mode {
 		case selLine:
@@ -174,7 +174,7 @@ func (b *rowBuffer) rowOSC8Links(absRow, fallbackW int) []osc8Span {
 	if row == nil || w <= 0 {
 		return nil
 	}
-	cells := row.ensureTheme(w, b.lastBaseFG, b.lastBaseBG)
+	cells := row.ensureTheme(w, b.lastTheme)
 	var out []osc8Span
 	for col := 0; col < len(cells); {
 		u := cells[col].url

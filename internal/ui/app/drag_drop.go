@@ -241,7 +241,7 @@ func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarg
 				axis:        "vertical",
 				before:      false,
 				previewRect: layout.Rect{X: mr.X, Y: mr.Y + mr.H - max(3, mr.H/4), W: mr.W, H: max(3, mr.H/4)},
-				label:       "⬓ Root Bottom",
+				label:       "⊟ Root Bottom",
 			}
 		}
 	}
@@ -297,7 +297,7 @@ func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap boo
 			axis:        "vertical",
 			before:      false,
 			previewRect: layout.Rect{X: rect.X, Y: rect.Y + rect.H - half, W: rect.W, H: half},
-			label:       "⬓ Split Bottom",
+			label:       "⊟ Split Bottom",
 		}
 	default:
 		if !allowSwap {

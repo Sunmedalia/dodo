@@ -18,6 +18,20 @@ import (
 // SyntaxStyle maps a lexical syntax.TokenKind onto a theme-harmonized tcell.Style
 // over background bg, enforcing WCAG AA readability when bg differs from Surface0.
 func SyntaxStyle(th theme.Theme, tok syntax.TokenKind, bg tcell.Color) tcell.Style {
+	if th.NoColor {
+		switch tok {
+		case syntax.TokenComment:
+			return tcell.StyleDefault.Italic(true)
+		case syntax.TokenKeyword:
+			return tcell.StyleDefault.Bold(true)
+		case syntax.TokenDecorator:
+			return tcell.StyleDefault.Underline(true)
+		case syntax.TokenOperator:
+			return tcell.StyleDefault.Dim(true)
+		default:
+			return tcell.StyleDefault
+		}
+	}
 	if !bg.Valid() || bg == tcell.ColorDefault {
 		bg = th.Surface0
 	}
@@ -96,6 +110,9 @@ type CodeView struct {
 	matches     []SearchMatch
 	activeMatch int
 
+	contentRev uint64
+	wrapCache  codeWrapCache
+
 	lastRect  layout.Rect
 	lastViewH int
 }
@@ -139,6 +156,8 @@ func (cv *CodeView) SetContent(path, source string) {
 	pathChanged := cv.path != path
 	cv.path = path
 	cv.rawSource = source
+	cv.contentRev++
+	cv.wrapCache.valid = false
 	if pathChanged {
 		cv.CursorLine = 0
 		cv.SelectActive = false
@@ -180,7 +199,7 @@ func (cv *CodeView) SetSearch(query string) int {
 	cv.recomputeMatches()
 	if len(cv.matches) > 0 {
 		cv.activeMatch = 0
-		cv.ScrollToLine(cv.matches[0].Line)
+		cv.scrollToMatch(cv.matches[0])
 	}
 	return len(cv.matches)
 }
@@ -215,7 +234,7 @@ func (cv *CodeView) NextMatch() bool {
 		return false
 	}
 	cv.activeMatch = (cv.activeMatch + 1) % len(cv.matches)
-	cv.ScrollToLine(cv.matches[cv.activeMatch].Line)
+	cv.scrollToMatch(cv.matches[cv.activeMatch])
 	return true
 }
 
@@ -225,7 +244,7 @@ func (cv *CodeView) PrevMatch() bool {
 		return false
 	}
 	cv.activeMatch = (cv.activeMatch - 1 + len(cv.matches)) % len(cv.matches)
-	cv.ScrollToLine(cv.matches[cv.activeMatch].Line)
+	cv.scrollToMatch(cv.matches[cv.activeMatch])
 	return true
 }
 
@@ -336,7 +355,7 @@ func (cv *CodeView) clampScroll(viewH int) {
 		cv.ScrollX = 0
 	}
 	if viewH > 0 {
-		maxY := max(0, len(cv.lines)-viewH)
+		maxY := max(0, cv.visualRowCount()-viewH)
 		if cv.ScrollY > maxY {
 			cv.ScrollY = maxY
 		}
@@ -389,9 +408,10 @@ func (cv *CodeView) ScrollToLine(line int) {
 	if cv.ShowCursor {
 		cv.CursorLine = line
 	}
+	targetRow := cv.visualRowForLine(line)
 	viewH := cv.effectiveViewH()
-	if line < cv.ScrollY || line >= cv.ScrollY+viewH {
-		cv.ScrollY = max(0, line-viewH/3)
+	if targetRow < cv.ScrollY || targetRow >= cv.ScrollY+viewH {
+		cv.ScrollY = max(0, targetRow-viewH/3)
 	}
 	cv.clampScroll(viewH)
 }
@@ -409,7 +429,7 @@ func (cv *CodeView) Bottom() {
 	if cv == nil {
 		return
 	}
-	cv.ScrollY = max(0, len(cv.lines)-cv.effectiveViewH())
+	cv.ScrollY = max(0, cv.visualRowCount()-cv.effectiveViewH())
 }
 
 // PageUp scrolls up by one viewport height.
@@ -694,7 +714,7 @@ func (cv *CodeView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
 	if btns&tcell.ButtonPrimary != 0 && hm != nil {
 		target, ok := hm.Hit(x, y)
 		if ok && target.Kind == render.HitScrollTrack && target.ID == cv.ID && target.Rect.H > 0 {
-			maxY := max(0, len(cv.lines)-cv.effectiveViewH())
+			maxY := max(0, cv.visualRowCount()-cv.effectiveViewH())
 			if maxY == 0 || target.Rect.H == 1 {
 				cv.ScrollY = 0
 			} else {

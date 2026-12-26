@@ -81,7 +81,7 @@ func NormalizeApprovalDecision(raw string) (string, bool) {
 		return "allow_once", true
 	case "always", "allow_always":
 		return "allow_always", true
-	case "deny", "reject", "no", "n":
+	case "deny", "reject", "reject_once", "reject_always", "no", "n":
 		return "reject", true
 	case "cancel":
 		return "cancel", true

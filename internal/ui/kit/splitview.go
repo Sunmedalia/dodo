@@ -75,11 +75,12 @@ func PresetTree(paneIDs []int, preset layout.LayoutPreset) (*layout.LayoutNode, 
 
 // SplitDivider describes a rendered 1-cell draggable divider between two BSP children.
 type SplitDivider struct {
-	ID     string
-	Node   *layout.LayoutNode
-	Axis   layout.SplitAxis
-	Bounds layout.Rect // parent split container bounds
-	Rect   layout.Rect // 1-cell-wide (vertical bar) or 1-cell-tall (horizontal bar)
+	ID           string
+	Node         *layout.LayoutNode
+	Axis         layout.SplitAxis
+	Bounds       layout.Rect // parent split container bounds
+	Rect         layout.Rect // 1-cell-wide (vertical bar) or 1-cell-tall (horizontal bar)
+	SharedHeader bool        // true when a vertical split shares the lower pane's top header row
 }
 
 // SplitLayout holds the computed leaf rectangles and 1-cell dividers for a frame.
@@ -111,15 +112,17 @@ type SplitMouseResult struct {
 // render.HitMap with crisp 1-cell dividers, hover/drag accent highlighting,
 // optional pane framing, and interactive divider dragging.
 type SplitView struct {
-	Root            *layout.LayoutNode
-	ZoomedPaneID    int
-	FocusedPaneID   int
-	HoveredDivider  string
-	DraggingDivider string
-	DrawPaneFrames  bool
-	FrameBorder     render.BorderStyle
-	HeaderForPane   func(paneID int) SplitPaneHeader
-	ZIndex          int
+	Root                         *layout.LayoutNode
+	ZoomedPaneID                 int
+	FocusedPaneID                int
+	HoveredDivider               string
+	DraggingDivider              string
+	DrawPaneFrames               bool
+	SharedHeaderVerticalDividers bool
+	ASCII                        bool
+	FrameBorder                  render.BorderStyle
+	HeaderForPane                func(paneID int) SplitPaneHeader
+	ZIndex                       int
 
 	lastLayout SplitLayout
 	dragDiv    *SplitDivider
@@ -152,11 +155,11 @@ func (s *SplitView) Compute(bounds layout.Rect) SplitLayout {
 			return out
 		}
 	}
-	computeSplitRec(s.Root, bounds, "r", &out)
+	computeSplitRec(s.Root, bounds, "r", s.SharedHeaderVerticalDividers, &out)
 	return out
 }
 
-func computeSplitRec(n *layout.LayoutNode, bounds layout.Rect, path string, out *SplitLayout) {
+func computeSplitRec(n *layout.LayoutNode, bounds layout.Rect, path string, sharedVert bool, out *SplitLayout) {
 	if n == nil || bounds.W <= 0 || bounds.H <= 0 {
 		return
 	}
@@ -170,22 +173,22 @@ func computeSplitRec(n *layout.LayoutNode, bounds layout.Rect, path string, out 
 		return
 	}
 	if n.Left == nil {
-		computeSplitRec(n.Right, bounds, path+"R", out)
+		computeSplitRec(n.Right, bounds, path+"R", sharedVert, out)
 		return
 	}
 	if n.Right == nil {
-		computeSplitRec(n.Left, bounds, path+"L", out)
+		computeSplitRec(n.Left, bounds, path+"L", sharedVert, out)
 		return
 	}
 	ratio := layout.ClampRatio(n.Ratio)
 	if n.Axis == layout.SplitHorizontal {
 		if bounds.W < 3 {
 			if bounds.W == 2 {
-				computeSplitRec(n.Left, layout.Rect{X: bounds.X, Y: bounds.Y, W: 1, H: bounds.H}, path+"L", out)
-				computeSplitRec(n.Right, layout.Rect{X: bounds.X + 1, Y: bounds.Y, W: 1, H: bounds.H}, path+"R", out)
+				computeSplitRec(n.Left, layout.Rect{X: bounds.X, Y: bounds.Y, W: 1, H: bounds.H}, path+"L", sharedVert, out)
+				computeSplitRec(n.Right, layout.Rect{X: bounds.X + 1, Y: bounds.Y, W: 1, H: bounds.H}, path+"R", sharedVert, out)
 				return
 			}
-			computeSplitRec(n.Left, bounds, path+"L", out)
+			computeSplitRec(n.Left, bounds, path+"L", sharedVert, out)
 			return
 		}
 		avail := bounds.W - 1 // reserve 1-cell divider
@@ -208,19 +211,52 @@ func computeSplitRec(n *layout.LayoutNode, bounds layout.Rect, path string, out 
 			Bounds: bounds,
 			Rect:   divR,
 		})
-		computeSplitRec(n.Left, leftR, path+"L", out)
-		computeSplitRec(n.Right, rightR, path+"R", out)
+		computeSplitRec(n.Left, leftR, path+"L", sharedVert, out)
+		computeSplitRec(n.Right, rightR, path+"R", sharedVert, out)
 		return
 	}
 
 	// SplitVertical (top / bottom)
-	if bounds.H < 3 {
-		if bounds.H == 2 {
-			computeSplitRec(n.Left, layout.Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: 1}, path+"L", out)
-			computeSplitRec(n.Right, layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: 1}, path+"R", out)
+	if sharedVert {
+		if bounds.H < 2 {
+			computeSplitRec(n.Left, bounds, path+"L", sharedVert, out)
 			return
 		}
-		computeSplitRec(n.Left, bounds, path+"L", out)
+		topH := int(math.Round(float64(bounds.H) * ratio))
+		minH := 1
+		if bounds.H >= 4 {
+			minH = 2
+		}
+		if topH < minH {
+			topH = minH
+		}
+		if topH > bounds.H-minH {
+			topH = bounds.H - minH
+		}
+		botH := bounds.H - topH
+		topR := layout.Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: topH}
+		botR := layout.Rect{X: bounds.X, Y: bounds.Y + topH, W: bounds.W, H: botH}
+		divR := layout.Rect{X: bounds.X, Y: bounds.Y + topH, W: bounds.W, H: 1}
+		out.Dividers = append(out.Dividers, SplitDivider{
+			ID:           "div:" + path,
+			Node:         n,
+			Axis:         layout.SplitVertical,
+			Bounds:       bounds,
+			Rect:         divR,
+			SharedHeader: true,
+		})
+		computeSplitRec(n.Left, topR, path+"L", sharedVert, out)
+		computeSplitRec(n.Right, botR, path+"R", sharedVert, out)
+		return
+	}
+
+	if bounds.H < 3 {
+		if bounds.H == 2 {
+			computeSplitRec(n.Left, layout.Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: 1}, path+"L", sharedVert, out)
+			computeSplitRec(n.Right, layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: 1}, path+"R", sharedVert, out)
+			return
+		}
+		computeSplitRec(n.Left, bounds, path+"L", sharedVert, out)
 		return
 	}
 	avail := bounds.H - 1 // reserve 1-cell divider
@@ -243,8 +279,8 @@ func computeSplitRec(n *layout.LayoutNode, bounds layout.Rect, path string, out 
 		Bounds: bounds,
 		Rect:   divR,
 	})
-	computeSplitRec(n.Left, topR, path+"L", out)
-	computeSplitRec(n.Right, botR, path+"R", out)
+	computeSplitRec(n.Left, topR, path+"L", sharedVert, out)
+	computeSplitRec(n.Right, botR, path+"R", sharedVert, out)
 }
 
 // LastLayout returns the most recently computed SplitLayout.
@@ -344,38 +380,76 @@ func (s *SplitView) drawSingleDivider(c *render.Canvas, div SplitDivider, all []
 	st := th.DividerStyle(active)
 	if div.Axis == layout.SplitHorizontal {
 		glyph := '│'
-		if active {
+		if s.ASCII {
+			glyph = '|'
+		} else if active {
 			glyph = '┃'
 		}
 		x := div.Rect.X
 		for y := div.Rect.Y; y < div.Rect.Y+div.Rect.H; y++ {
 			ch := glyph
 			if !active {
-				ch = dividerJunctionGlyph(x, y, layout.SplitHorizontal, all)
+				ch = dividerJunctionGlyph(x, y, layout.SplitHorizontal, div, all, s.SharedHeaderVerticalDividers, s.ASCII)
 			}
 			c.SetCell(x, y, ch, st)
 		}
 		return
 	}
 
+	if div.SharedHeader {
+		if !active {
+			return
+		}
+		hGlyph := '━'
+		if s.ASCII {
+			hGlyph = '-'
+		}
+		y := div.Rect.Y
+		dragging := div.ID == s.DraggingDivider
+		for x := div.Rect.X; x < div.Rect.X+div.Rect.W; x++ {
+			if dragging {
+				c.SetCell(x, y, hGlyph, st)
+				continue
+			}
+			if cell, ok := c.CellAt(x, y); ok && (cell.Main == '─' || cell.Main == '-') &&
+				(cell.Style.GetForeground() == th.Divider || cell.Style.GetForeground() == th.BorderFocused) {
+				c.SetCell(x, y, hGlyph, st)
+			}
+		}
+		return
+	}
+
 	glyph := '─'
-	if active {
+	if s.ASCII {
+		glyph = '-'
+	} else if active {
 		glyph = '━'
 	}
 	y := div.Rect.Y
 	for x := div.Rect.X; x < div.Rect.X+div.Rect.W; x++ {
 		ch := glyph
 		if !active {
-			ch = dividerJunctionGlyph(x, y, layout.SplitVertical, all)
+			ch = dividerJunctionGlyph(x, y, layout.SplitVertical, div, all, s.SharedHeaderVerticalDividers, s.ASCII)
 		}
 		c.SetCell(x, y, ch, st)
 	}
 }
 
-func dividerJunctionGlyph(x, y int, axis layout.SplitAxis, all []SplitDivider) rune {
+func dividerJunctionGlyph(x, y int, axis layout.SplitAxis, self SplitDivider, all []SplitDivider, sharedVert, ascii bool) rune {
 	var left, right, up, down bool
 	if axis == layout.SplitHorizontal {
 		up, down = true, true
+		if sharedVert && y == self.Rect.Y {
+			// Both flanking panes start their top border header on self.Rect.Y.
+			up = false
+			left, right = true, true
+			for _, other := range all {
+				if other.Axis == layout.SplitHorizontal && other.Rect.X == x && other.Rect.Y+other.Rect.H == y {
+					up = true
+					break
+				}
+			}
+		}
 		for _, other := range all {
 			if other.Axis != layout.SplitVertical || other.Rect.Y != y {
 				continue
@@ -400,6 +474,15 @@ func dividerJunctionGlyph(x, y int, axis layout.SplitAxis, all []SplitDivider) r
 				down = true
 			}
 		}
+	}
+	if ascii {
+		if (left || right) && (up || down) {
+			return '+'
+		}
+		if axis == layout.SplitHorizontal {
+			return '|'
+		}
+		return '-'
 	}
 	switch {
 	case left && right && up && down:
@@ -429,6 +512,9 @@ func DividerRatioForPoint(div SplitDivider, x, y int) float64 {
 		return layout.ClampRatio(float64(x-div.Bounds.X) / float64(avail))
 	}
 	avail := div.Bounds.H - 1
+	if div.SharedHeader {
+		avail = div.Bounds.H
+	}
 	if avail <= 0 {
 		return 0.5
 	}

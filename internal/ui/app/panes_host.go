@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"dodo/internal/appport"
@@ -100,6 +99,9 @@ func (m *WorkbenchModel) pruneClosedPanes() {
 	}
 	for uid := range m.panes {
 		if _, ok := alive[uid]; !ok {
+			if m.panes[uid] != nil && m.panes[uid].Kind() == "config" {
+				m.restoreThemePreview()
+			}
 			delete(m.panes, uid)
 			delete(m.paneSizes, uid)
 			delete(m.paneRects, uid)
@@ -156,6 +158,8 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		HoverX:      m.hoverX,
 		HoverY:      m.hoverY,
 		HasHover:    m.hasHover,
+		ASCII:       m.opts.ASCII,
+		UserName:    m.ops.userName,
 		Theme:       m.theme,
 	}
 	if appendCmd != nil {
@@ -185,18 +189,41 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 			}
 		}
 		paneUID := info.UID
+		paneKind := canonicalKind(info.Kind)
 		ctx.ClosePane = func() {
+			if paneKind == "inbox" {
+				if cmd := m.closeInboxTabOrPane(paneUID); cmd != nil {
+					appendCmd(cmd)
+				}
+				return
+			}
 			if cmd := m.closePaneDirect(paneUID); cmd != nil {
 				appendCmd(cmd)
 			}
 		}
 		ctx.FocusPane = func(target string) {
-			if cmd := m.focusPaneByTarget(target); cmd != nil {
+			if cmd := m.jumpFromNotification(target); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.OpenInbox = func(to, body string) {
+			if cmd := m.handleAgentOpenInbox(to, body); cmd != nil {
 				appendCmd(cmd)
 			}
 		}
 		ctx.ApplyTheme = func(name string) {
-			m.applyThemeLive(name)
+			if cmd := m.setAndPersistTheme(name); cmd != nil {
+				appendCmd(cmd)
+			}
+		}
+		ctx.PreviewTheme = func(name string) {
+			m.previewThemeByName(name)
+		}
+		ctx.RestoreThemePreview = func() {
+			m.restoreThemePreview()
+		}
+		ctx.OpenThemePicker = func() {
+			m.openThemePicker()
 		}
 	}
 	return ctx
@@ -437,10 +464,6 @@ func (m *WorkbenchModel) closePaneDirect(uid string) runtime.Cmd {
 
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
 	topRuleY, botRuleY = -1, -1
-	if bounds.H >= 10 {
-		topRuleY = bounds.Y + 1
-		return layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: bounds.H - 3}, topRuleY, -1
-	}
 	if bounds.H >= 3 {
 		return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 2}, -1, -1
 	}
@@ -588,22 +611,6 @@ func (m *WorkbenchModel) copyText(text string) runtime.Cmd {
 	}
 	n := utf8.RuneCountInString(text)
 	return m.pushToast(kit.ToastSuccess, "Clipboard", fmt.Sprintf("Copied %d chars", n))
-}
-
-func (m *WorkbenchModel) pushToast(level kit.ToastLevel, title, message string) runtime.Cmd {
-	if strings.TrimSpace(title) == "" && strings.TrimSpace(message) == "" {
-		return nil
-	}
-	now := m.now()
-	dur := m.toasts.DefaultDuration
-	if dur <= 0 {
-		dur = 4 * time.Second
-	}
-	m.toasts.Push(level, title, message, now, dur)
-	m.recordToast(level, title, message, now)
-	return runtime.After(dur+50*time.Millisecond, func(t time.Time) runtime.Msg {
-		return toastExpireMsg{Now: t}
-	})
 }
 
 func toastLevelFromKind(kind string) kit.ToastLevel {

@@ -17,7 +17,7 @@ import (
 
 const (
 	responsiveSplitMin = 72
-	defaultListLimit   = 200
+	defaultListLimit   = 300
 )
 
 var _ pane.Model = (*Model)(nil)
@@ -93,19 +93,23 @@ type Model struct {
 	searchRunes   []rune
 	searchCursor  int
 
-	messages []appport.InboxMessage
-	filtered []appport.InboxMessage
-	unread   int
-	total    int
+	messages  []appport.InboxMessage
+	filtered  []appport.InboxMessage
+	unread    int
+	total     int
+	truncated bool
 
 	deliveries map[uint64]*appport.InboxDeliveryRecord
 
-	list          *kit.VirtualList
-	detailScroll  int
-	focus         focusSide
-	narrowDetail  bool
-	hits          *render.HitMap
-	lastMouseBtns tcell.ButtonMask
+	list             *kit.VirtualList
+	detailScroll     int
+	detailTotalLines int
+	detailViewH      int
+	detailScrollRect layout.Rect
+	focus            focusSide
+	narrowDetail     bool
+	hits             *render.HitMap
+	lastMouseBtns    tcell.ButtonMask
 
 	composeModal *kit.FormModal
 	replyToID    uint64
@@ -195,6 +199,7 @@ func (m *Model) FooterHints() []pane.Hint {
 	}
 	if m.searchEditing {
 		return []pane.Hint{
+			{Key: "↑/↓", Label: "Move"},
 			{Key: "Enter", Label: "Apply"},
 			{Key: "Esc", Label: "Clear"},
 		}
@@ -207,12 +212,12 @@ func (m *Model) FooterHints() []pane.Hint {
 		}
 	}
 	return []pane.Hint{
-		{Key: "1-6", Label: "Filter"},
+		{Key: "1-6/f", Label: "Filter"},
 		{Key: "/", Label: "Search"},
 		{Key: "r/n", Label: "Reply/New"},
 		{Key: "a/A", Label: "Read/All"},
-		{Key: "o", Label: "Jump"},
-		{Key: "d/C", Label: "Del/Clear"},
+		{Key: "o/F", Label: "Jump/File"},
+		{Key: "y/d/C", Label: "Copy/Del/Clr"},
 	}
 }
 
@@ -325,9 +330,17 @@ func (m *Model) handleLoaded(msg inboxLoadedMsg, ctx pane.Context) runtime.Cmd {
 	if cur, ok := m.selectedMessage(); ok {
 		prevID = cur.ID
 	}
-	m.messages = append([]appport.InboxMessage(nil), msg.res.Messages...)
+	msgs := append([]appport.InboxMessage(nil), msg.res.Messages...)
+	// ListInbox returns oldest-first (ascending ID); present newest-first.
+	if len(msgs) > 1 && msgs[0].ID < msgs[len(msgs)-1].ID {
+		for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+			msgs[i], msgs[j] = msgs[j], msgs[i]
+		}
+	}
+	m.messages = msgs
 	m.unread = msg.res.Unread
 	m.total = msg.res.Total
+	m.truncated = msg.res.Truncated
 	m.rebuildFiltered(prevID)
 	if cur, ok := m.selectedMessage(); ok {
 		return m.fetchDeliveryCmd(cur.ID, cur.Code)
@@ -346,7 +359,19 @@ func (m *Model) handleActionDone(msg inboxActionDoneMsg, ctx pane.Context) runti
 	return m.refreshCmd()
 }
 
+func (m *Model) canRetryDelivery(id uint64) bool {
+	if m == nil || id == 0 {
+		return false
+	}
+	d := m.deliveries[id]
+	return d != nil && (d.State == "schedule_failed" || d.State == "retry_pending")
+}
+
 func (m *Model) rebuildFiltered(preserveID uint64) {
+	prevSelID := uint64(0)
+	if cur, ok := m.selectedMessage(); ok {
+		prevSelID = cur.ID
+	}
 	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
 	out := make([]appport.InboxMessage, 0, len(m.messages))
 	for _, msg := range m.messages {
@@ -364,7 +389,7 @@ func (m *Model) rebuildFiltered(preserveID uint64) {
 		m.detailScroll = 0
 		return
 	}
-	nextIdx := m.list.Selection
+	nextIdx := 0
 	if preserveID != 0 {
 		for i, msg := range out {
 			if msg.ID == preserveID {
@@ -373,16 +398,16 @@ func (m *Model) rebuildFiltered(preserveID uint64) {
 			}
 		}
 	}
-	if nextIdx < 0 {
-		nextIdx = 0
-	}
-	if nextIdx >= len(out) {
-		nextIdx = len(out) - 1
-	}
 	m.list.Select(nextIdx)
+	if out[nextIdx].ID != prevSelID {
+		m.detailScroll = 0
+	}
 }
 
 func isUnreadMessage(msg appport.InboxMessage) bool {
+	if msg.Expired {
+		return false
+	}
 	for reader := range msg.ReadBy {
 		if strings.EqualFold(strings.TrimSpace(reader), "human") {
 			return false
@@ -417,9 +442,17 @@ func matchesQuery(msg appport.InboxMessage, q string) bool {
 		strings.Contains(strings.ToLower(msg.Body), q) ||
 		strings.Contains(strings.ToLower(msg.From), q) ||
 		strings.Contains(strings.ToLower(msg.To), q) ||
+		strings.Contains(strings.ToLower(msg.RecipientName), q) ||
+		strings.Contains(strings.ToLower(msg.RecipientRef), q) ||
+		strings.Contains(strings.ToLower(msg.Workspace), q) ||
+		strings.Contains(strings.ToLower(msg.PaneRef), q) ||
+		strings.Contains(strings.ToLower(msg.PaneTag), q) ||
+		strings.Contains(strings.ToLower(msg.FilePath), q) ||
 		strings.Contains(strings.ToLower(msg.Code), q) ||
 		strings.Contains(strings.ToLower(msg.Kind), q) ||
-		strings.Contains(strings.ToLower(msg.Event), q)
+		strings.Contains(strings.ToLower(msg.Event), q) ||
+		strings.Contains(strings.ToLower(msg.ReplyToCode), q) ||
+		strings.Contains(strings.ToLower(msg.SupersedesCode), q)
 }
 
 func (m *Model) setNotice(tone kit.BadgeTone, text string, ctx pane.Context) {

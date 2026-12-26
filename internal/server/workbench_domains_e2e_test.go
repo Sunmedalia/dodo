@@ -107,6 +107,10 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 			Kind:    "openai-responses",
 			Name:    "OpenAI",
 			BaseURL: "https://api.openai.com/v1",
+			Headers: map[string]string{
+				"Authorization": "Bearer super-secret-header-token",
+				"X-Tenant":      "${env:TENANT_ID}",
+			},
 			Models: []config.ModelConfig{
 				{ID: "gpt-5", Name: "GPT-5", ContextWindow: 128000},
 				{ID: "gpt-5-mini", Name: "GPT-5 Mini", ContextWindow: 128000},
@@ -348,6 +352,35 @@ func TestHeadlessServerRPCClientAppWorkbenchDomainsE2E(t *testing.T) {
 	rawSnap, _ := json.Marshal(cfgSnap)
 	if strings.Contains(string(rawSnap), "sk-super-secret-value-never-leak") {
 		t.Fatal("ConfigSnapshot leaked secret API key value!")
+	}
+	if strings.Contains(string(rawSnap), "super-secret-header-token") {
+		t.Fatal("ConfigSnapshot leaked literal provider Authorization header value!")
+	}
+	for _, p := range cfgSnap.Providers {
+		if p.ID == "openai" {
+			if p.Headers["Authorization"] != "[REDACTED]" {
+				t.Fatalf("expected Authorization header redacted, got %q", p.Headers["Authorization"])
+			}
+			if p.Headers["X-Tenant"] != "${env:TENANT_ID}" {
+				t.Fatalf("expected ${env:...} header reference preserved, got %q", p.Headers["X-Tenant"])
+			}
+		}
+	}
+
+	// Ecosystem validation guardrails: relative set_tool & relative add_trusted_folder must be rejected.
+	if advCfg, ok := local.Config.(appport.ConfigAdvancedPort); ok {
+		if _, err := advCfg.MutateEcosystem(ctx, appport.EcosystemMutationRequest{Op: "set_tool", Key: "git", Value: "relative/git"}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+			t.Fatalf("set_tool relative path err = %v, want CodeInvalidArgument", err)
+		}
+		if _, err := advCfg.MutateEcosystem(ctx, appport.EcosystemMutationRequest{Op: "add_trusted_folder", Value: "."}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+			t.Fatalf("add_trusted_folder relative path err = %v, want CodeInvalidArgument", err)
+		}
+		if _, err := advCfg.MutateEcosystem(ctx, appport.EcosystemMutationRequest{Op: "set_theme_override", Key: "accent", Value: "#112233"}); err != nil {
+			t.Fatalf("set_theme_override(accent) failed: %v", err)
+		}
+		if _, err := advCfg.MutateEcosystem(ctx, appport.EcosystemMutationRequest{Op: "set_theme_override", Key: "warning", Value: "#445566"}); err != nil {
+			t.Fatalf("set_theme_override(warning) failed: %v", err)
+		}
 	}
 	if cfgSnap.UserName != "alice" || len(cfgSnap.Providers) != 2 || len(cfgSnap.Models) != 3 {
 		t.Fatalf("unexpected ConfigSnapshot: user=%q providers=%d models=%d", cfgSnap.UserName, len(cfgSnap.Providers), len(cfgSnap.Models))

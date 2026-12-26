@@ -389,7 +389,7 @@ func TestPreviewSyntaxBinaryTruncatedAndNarrowMode(t *testing.T) {
 	if !m.ShowingNarrowPreview() {
 		t.Fatal("expected narrow OpenFileMsg to show preview")
 	}
-	if !strings.Contains(th.ViewText(), "← Tree") || !strings.Contains(th.ViewText(), "package main") {
+	if !strings.Contains(th.ViewText(), "← Files") || !strings.Contains(th.ViewText(), "package main") {
 		t.Fatalf("expected narrow preview with back button:\n%s", th.ViewText())
 	}
 	// Esc switches cleanly back to tree.

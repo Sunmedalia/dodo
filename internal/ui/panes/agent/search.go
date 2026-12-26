@@ -36,6 +36,7 @@ type searchState struct {
 
 func (m *Model) openSearch() {
 	m.closeComposerPopups()
+	m.closePermissionDetails()
 	m.activePicker = pickerNone
 	m.search.active = true
 	m.search.editing = true

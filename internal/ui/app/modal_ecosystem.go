@@ -10,6 +10,7 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
+	"github.com/gdamore/tcell/v3"
 )
 
 type toastRecord struct {
@@ -39,6 +40,13 @@ type opsTodosLoadedMsg struct {
 }
 
 func (m *WorkbenchModel) recordToast(level kit.ToastLevel, title, message string, now time.Time) {
+	if n := len(m.ops.toastLog); n > 0 {
+		last := &m.ops.toastLog[n-1]
+		if last.Level == level && last.Title == title && last.Message == message && now.Sub(last.At) < time.Second {
+			last.At = now
+			return
+		}
+	}
 	m.ops.toastLog = append(m.ops.toastLog, toastRecord{
 		At:      now,
 		Level:   level,
@@ -56,7 +64,7 @@ func (m *WorkbenchModel) toggleZenMode() runtime.Cmd {
 		m.sidebarFocused = false
 		return runtime.Batch(
 			m.syncPaneGeometries(false),
-			m.pushToast(kit.ToastInfo, "Zen Mode", "Enabled (^B Z to exit)"),
+			m.pushToast(kit.ToastInfo, "Zen Mode", fmt.Sprintf("Enabled (%s to exit)", m.shortcut("toggle_zen", "^B Z"))),
 		)
 	}
 	return runtime.Batch(
@@ -125,11 +133,15 @@ func (m *WorkbenchModel) openToastsModal() runtime.Cmd {
 	m.ops.kind = opsToasts
 	m.ops.sel = 0
 	m.ops.scroll = 0
+	m.ops.toastFilter = ""
+	m.ops.toastFiltering = false
 	m.ops.errText = ""
 	m.ops.loading = false
 	m.ops.modal.Title = "Notification History"
 	m.ops.modal.FooterHints = []kit.KeyHint{
-		{Key: "j/k", Label: "Scroll"},
+		{Key: "j/k", Label: "Select"},
+		{Key: "/", Label: "Filter"},
+		{Key: "Enter", Label: "Copy One"},
 		{Key: "y", Label: "Copy All"},
 		{Key: "c", Label: "Clear"},
 		{Key: "Esc", Label: "Close"},
@@ -138,15 +150,44 @@ func (m *WorkbenchModel) openToastsModal() runtime.Cmd {
 	return nil
 }
 
+func (m *WorkbenchModel) filteredToastRecords() []toastRecord {
+	q := strings.ToLower(strings.TrimSpace(m.ops.toastFilter))
+	out := make([]toastRecord, 0, len(m.ops.toastLog))
+	for i := len(m.ops.toastLog) - 1; i >= 0; i-- {
+		r := m.ops.toastLog[i]
+		if q != "" &&
+			!strings.Contains(strings.ToLower(r.Title), q) &&
+			!strings.Contains(strings.ToLower(r.Message), q) &&
+			!strings.Contains(toastLevelLabel(r.Level), q) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func toastLevelLabel(lvl kit.ToastLevel) string {
+	switch lvl {
+	case kit.ToastSuccess:
+		return "ok"
+	case kit.ToastWarning:
+		return "warn"
+	case kit.ToastError:
+		return "error"
+	default:
+		return "info"
+	}
+}
+
 func (m *WorkbenchModel) rebuildTodosFromSnapshot(runs []appport.RunSummary) {
 	var out []todoEntry
 	for _, p := range m.store.Snapshot.Panes {
-		if p.PendingPermissions > 0 {
+		if n := paneApprovalCount(p); n > 0 {
 			out = append(out, todoEntry{
 				Category:    "Approval",
 				WorkspaceID: p.WorkspaceID,
 				PaneUID:     p.UID,
-				Title:       fmt.Sprintf("%s (%d pending)", displayPaneTitle(p, m.panes[p.UID]), p.PendingPermissions),
+				Title:       fmt.Sprintf("%s (%d pending)", displayPaneTitle(p, m.panes[p.UID]), n),
 				Detail:      p.BlockSummary,
 			})
 		}
@@ -305,19 +346,60 @@ func (m *WorkbenchModel) handleOpsTodosKey(name string) runtime.Cmd {
 	return nil
 }
 
-func (m *WorkbenchModel) handleOpsToastsKey(name string) runtime.Cmd {
+func (m *WorkbenchModel) handleOpsToastsKeyEvent(ev *tcell.EventKey, name string) runtime.Cmd {
+	if m.ops.toastFiltering {
+		switch name {
+		case "escape":
+			m.ops.toastFiltering = false
+			m.ops.toastFilter = ""
+			m.ops.sel = 0
+		case "enter":
+			m.ops.toastFiltering = false
+		case "backspace":
+			if len(m.ops.toastFilter) > 0 {
+				r := []rune(m.ops.toastFilter)
+				m.ops.toastFilter = string(r[:len(r)-1])
+				m.ops.sel = 0
+			} else {
+				m.ops.toastFiltering = false
+			}
+		case "space":
+			m.ops.toastFilter += " "
+			m.ops.sel = 0
+		default:
+			if ev != nil && ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 && ev.Str() != "" {
+				m.ops.toastFilter += ev.Str()
+				m.ops.sel = 0
+			}
+		}
+		return nil
+	}
+	recs := m.filteredToastRecords()
 	switch name {
+	case "/":
+		m.ops.toastFiltering = true
 	case "j", "down":
-		m.ops.scroll++
+		if m.ops.sel < len(recs)-1 {
+			m.ops.sel++
+		}
 	case "k", "up":
-		m.ops.scroll = max(0, m.ops.scroll-1)
+		if m.ops.sel > 0 {
+			m.ops.sel--
+		}
 	case "c":
 		m.ops.toastLog = nil
+		m.ops.toastFilter = ""
+		m.ops.sel = 0
 		m.ops.scroll = 0
+	case "enter":
+		if m.ops.sel >= 0 && m.ops.sel < len(recs) {
+			r := recs[m.ops.sel]
+			return m.copyText(fmt.Sprintf("[%s] [%s] %s: %s", r.At.Format("15:04:05"), strings.ToUpper(toastLevelLabel(r.Level)), r.Title, r.Message))
+		}
 	case "y":
 		var lines []string
-		for _, r := range m.ops.toastLog {
-			lines = append(lines, fmt.Sprintf("[%s] %s: %s", r.At.Format("15:04:05"), r.Title, r.Message))
+		for _, r := range recs {
+			lines = append(lines, fmt.Sprintf("[%s] [%s] %s: %s", r.At.Format("15:04:05"), strings.ToUpper(toastLevelLabel(r.Level)), r.Title, r.Message))
 		}
 		if len(lines) > 0 {
 			return m.copyText(strings.Join(lines, "\n"))

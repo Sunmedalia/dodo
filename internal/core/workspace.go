@@ -358,11 +358,12 @@ type termInspectState struct {
 
 // bgLifecycle tracks background workspace goroutines for clean shutdown.
 type bgLifecycle struct {
-	bgMu     sync.Mutex
-	bgClosed bool
-	bgCtx    context.Context
-	bgCancel context.CancelFunc
-	bgWG     sync.WaitGroup
+	bgMu             sync.Mutex
+	bgClosed         bool
+	bgCtx            context.Context
+	bgCancel         context.CancelFunc
+	bgWG             sync.WaitGroup
+	configWatchError string
 }
 
 // callbackHub holds synchronized UI callback registrations.

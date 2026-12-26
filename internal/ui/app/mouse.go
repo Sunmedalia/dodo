@@ -383,8 +383,24 @@ func (m *WorkbenchModel) handleRightClick(target render.HitTarget, x, y int) boo
 			m.openPaneContextMenu(*fp, x, y+1)
 			return true
 		}
+	case target.ID == "topbar:perms" || target.ID == "status:approvals":
+		_ = m.openAttentionDropdown("perms", x, y+boolInt(target.ID == "topbar:perms"), target.ID == "status:approvals", true)
+		return true
+	case target.ID == "topbar:working" || target.ID == "status:working" || target.ID == "status:running":
+		_ = m.openAttentionDropdown("running", x, y+boolInt(target.ID == "topbar:working"), target.ID != "topbar:working", true)
+		return true
+	case target.ID == "topbar:done" || target.ID == "status:done":
+		_ = m.openAttentionDropdown("done", x, y+boolInt(target.ID == "topbar:done"), target.ID == "status:done", true)
+		return true
 	}
 	return false
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
@@ -558,31 +574,40 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 		return m.toggleSyncInput()
 	case "status:lock":
 		return m.toggleTermLock()
+	case "status:return":
+		return m.returnFromNotification()
+	case "status:config_err":
+		return m.focusOrSplitKind("config")
 	case "status:done":
-		return m.openDoneDropdown(ax, ay, true)
+		return m.openAttentionDropdown("done", ax, ay, true, false)
+	case "status:recent_done", "topbar:recent_done":
+		if recent := m.activeRecentDone(); recent != nil && recent.paneUID != "" {
+			uid := recent.paneUID
+			m.attention.recentDone = nil
+			return m.jumpFromNotification(uid)
+		}
 	case "status:toast":
-		m.toasts.Clear()
+		return m.openToastsModal()
 	case "status:palette":
 		m.openCommandPalette()
 	case "status:help":
 		m.openHelpModal()
 	case "status:reviews":
 		return m.focusOrSplitKind("diff")
-	case "status:inbox":
-		return m.focusOrSplitKind("inbox")
+	case "status:inbox", "topbar:inbox":
+		return m.openOrToggleInboxTab()
 	case "status:approvals":
-		m.openAgentsDropdown(true, ax, ay, true)
-	case "status:running":
-		m.openAgentsDropdown(false, ax, ay, true)
+		return m.openAttentionDropdown("perms", ax, ay, true, false)
+	case "status:running", "status:working":
+		return m.openAttentionDropdown("running", ax, ay, true, false)
 	case "status:branch":
 		return m.openBranchDropdown(ax, ay)
 	case "topbar:perms":
-		if perms, _, _, _ := m.globalLiveCounts(); perms == 1 {
-			return m.jumpToPendingPermission()
-		}
-		m.openAgentsDropdown(true, ax, ay+1, false)
+		return m.openAttentionDropdown("perms", ax, ay+1, false, false)
+	case "topbar:working":
+		return m.openAttentionDropdown("running", ax, ay+1, false, false)
 	case "topbar:done":
-		return m.openDoneDropdown(ax, ay+1, false)
+		return m.openAttentionDropdown("done", ax, ay+1, false, false)
 	case "topbar:workspace":
 		m.openWorkspaceDropdown(ax, ay+1)
 	case "topbar:theme":
@@ -619,6 +644,8 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.openSplitDropdown("", "right", ax, ay+1)
 	case id == "topbar:split_down":
 		m.openSplitDropdown("", "down", ax, ay+1)
+	case id == "sidebar:mode:dropdown":
+		m.openSidebarModeDropdown(ax, ay+1)
 	case id == "sidebar:mode:spaces":
 		m.sidebarMode = sidebarModeSpaces
 		m.sidebarIdx = 0
@@ -632,6 +659,14 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.sidebarIdx = 0
 		m.sidebarScroll = 0
 		return m.loadSidebarGroupsCmd()
+	case id == "sidebar:inbox":
+		return m.openOrToggleInboxTab()
+	case id == "sidebar:new_group":
+		m.openCreateGroupForm()
+	case strings.HasPrefix(id, "sidebar:toggle:tab:") || strings.HasPrefix(id, "sidebar:close:"):
+		if cmd, ok := m.handleSidebarButtonClick(id, target.Index); ok {
+			return cmd
+		}
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
 		if m.sidebarMode == sidebarModeGroups {
 			m.openCreateGroupForm()

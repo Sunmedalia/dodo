@@ -32,6 +32,9 @@ var (
 type v2RunOptions struct {
 	Client               appport.WorkbenchClient
 	ThemeName            string
+	ThemeConfig          config.Theme
+	ConfigPath           string
+	NoColor              bool
 	ModeLabel            string
 	ClientID             string
 	OSC52Writer          io.Writer
@@ -85,6 +88,9 @@ func defaultRuntimeDeps() runtimeDeps {
 				Client:               opts.Client,
 				PaneFactory:          uiapp.DefaultPaneFactory(),
 				ThemeName:            opts.ThemeName,
+				ThemeConfig:          opts.ThemeConfig,
+				ConfigPath:           opts.ConfigPath,
+				NoColor:              opts.NoColor,
 				ModeLabel:            opts.ModeLabel,
 				ClientID:             opts.ClientID,
 				OSC52Writer:          opts.OSC52Writer,
@@ -252,15 +258,14 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 		if !themeSet {
 			v2ThemeName = "auto"
 		} else {
-			switch themeVal {
-			case "", "auto", "dark", "light", "high-contrast":
-				if themeVal == "" {
-					v2ThemeName = "auto"
-				} else {
-					v2ThemeName = themeVal
-				}
-			default:
-				return 1, fmt.Errorf("unknown --theme %q (expected dark, light, high-contrast, or auto)", themeFlag)
+			if themeVal == "" {
+				v2ThemeName = "auto"
+			} else if themeVal == "auto" || themeVal == "dark" || themeVal == "light" || themeVal == "high-contrast" {
+				v2ThemeName = themeVal
+			} else if _, ok := config.FindThemeInConfig(configPath, themeFlag); ok {
+				v2ThemeName = strings.TrimSpace(themeFlag)
+			} else {
+				return 1, fmt.Errorf("unknown --theme %q (expected dark, light, high-contrast, auto, or a theme preset name)", themeFlag)
 			}
 		}
 	} else {
@@ -347,6 +352,8 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 		v2MouseCapture := true
 		var v2Keybindings map[string]string
 		v2DesktopNotify := "auto"
+		var v2ThemeCfg config.Theme
+		v2CfgPath := configPath
 		if uiVal == "v2" && (configPath != "" || discoveredRoot != "") {
 			if cfg, cfgErr := config.LoadWithOptions(config.LoadOptions{
 				GlobalPath:    configPath,
@@ -355,10 +362,17 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 				v2MouseCapture = cfg.MouseCapture
 				v2Keybindings = cfg.Keybindings
 				v2DesktopNotify = cfg.DesktopNotifications
+				if cfg.FilePath != "" {
+					v2CfgPath = cfg.FilePath
+				}
 				if !themeSet {
-					switch strings.ToLower(strings.TrimSpace(cfg.Theme.Mode)) {
-					case "dark", "light", "high-contrast":
-						v2ThemeName = strings.ToLower(strings.TrimSpace(cfg.Theme.Mode))
+					v2ThemeCfg = cfg.Theme.Clone()
+					if cfg.Theme.IsAuto() {
+						v2ThemeName = "auto"
+					} else if m := strings.ToLower(strings.TrimSpace(cfg.Theme.Mode)); m == "dark" || m == "light" || m == "high-contrast" {
+						v2ThemeName = m
+					} else if strings.TrimSpace(cfg.Theme.Name) != "" {
+						v2ThemeName = strings.TrimSpace(cfg.Theme.Name)
 					}
 				}
 			}
@@ -411,6 +425,9 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 			reason, err := deps.runV2(ctx, screen, v2RunOptions{
 				Client:               wbClient,
 				ThemeName:            v2ThemeName,
+				ThemeConfig:          v2ThemeCfg,
+				ConfigPath:           v2CfgPath,
+				NoColor:              deps.getenv("NO_COLOR") != "",
 				ModeLabel:            v2ModeLabel(endpoint),
 				ClientID:             clientID,
 				OSC52Writer:          oscW,
