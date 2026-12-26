@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -353,6 +354,7 @@ func TestWave2CBranchPickerAndSafeWorktreeRemoval(t *testing.T) {
 }
 
 func TestWave2CWorktreesDashboardAndCrossProjectTodos(t *testing.T) {
+	otherRoot := filepath.Join(t.TempDir(), "other")
 	fb := newFakeBackend()
 	fb.snap.Panes = append(fb.snap.Panes, appport.PaneInfo{
 		UID: "pn_perm", WorkspaceID: 1, TabID: 10, PaneID: 2, Ref: "a2", Kind: "agent", Title: "Worker2",
@@ -402,7 +404,7 @@ func TestWave2CWorktreesDashboardAndCrossProjectTodos(t *testing.T) {
 					},
 				},
 				{
-					ProjectRoot: "/repo/other",
+					ProjectRoot: otherRoot,
 					ProjectName: "other",
 					Online:      true,
 					Runs: []appport.RunSummary{
@@ -464,7 +466,7 @@ func TestWave2CWorktreesDashboardAndCrossProjectTodos(t *testing.T) {
 	if strings.Contains(todoView, "Should hide cancelled") || strings.Contains(todoView, "Should hide clean integrated") {
 		t.Fatalf("expected terminal cancelled & clean integrated tasks to be hidden:\n%s", todoView)
 	}
-	// Filter with '/' for "Remote" -> Enter emits Quit("switch:/repo/other").
+	// Filter with '/' for "Remote" -> Enter switches to its project root.
 	h.SendKey(tcell.KeyRune, '/', tcell.ModNone)
 	for _, r := range "Remote" {
 		h.SendKey(tcell.KeyRune, r, tcell.ModNone)
@@ -472,8 +474,8 @@ func TestWave2CWorktreesDashboardAndCrossProjectTodos(t *testing.T) {
 	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	h.DrainCmds(ctx)
-	if reason, quitted := h.Quit(); !quitted || reason != "switch:/repo/other" {
-		t.Fatalf("expected Quit('switch:/repo/other') for cross-project todo jump, got (%v, %q)", quitted, reason)
+	if reason, quitted := h.Quit(); !quitted || reason != "switch:"+otherRoot {
+		t.Fatalf("expected switch to %q for cross-project todo jump, got (%v, %q)", otherRoot, quitted, reason)
 	}
 }
 

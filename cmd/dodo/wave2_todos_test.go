@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -53,15 +54,19 @@ func TestBuildV2CrossTodosFetcherAggregatesLiveAndOfflineDaemons(t *testing.T) {
 	}
 
 	// Start a live daemon host for remoteDir and register all 3 projects.
-	sockDir, err := os.MkdirTemp("/tmp", "dodo-w2todos-")
-	if err != nil {
-		t.Fatal(err)
+	sockDir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		// Keep Unix socket paths below the platform length limit.
+		sockDir, err = os.MkdirTemp("/tmp", "dodo-w2todos-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	t.Setenv("DODO_DAEMON_DIR", sockDir)
-	remoteSock := filepath.Join(sockDir, "remote.sock")
+	remoteSock := daemon.DaemonEndpoint(sockDir, cfgPath, "remote-d")
 	remoteMeta := filepath.Join(sockDir, "remote.json")
-	offlineSock := filepath.Join(sockDir, "missing.sock")
+	offlineSock := daemon.DaemonEndpoint(sockDir, cfgPath, "offline-d")
 
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        remoteDir,

@@ -121,7 +121,7 @@ func (m *Model) triggerQuickHintAction(picked quickHint, sendToAgent bool, ctx p
 			ref := picked.target
 			if m.buf != nil && m.buf.cwd != "" && filepath.IsAbs(ref) {
 				if rel, err := filepath.Rel(m.buf.cwd, ref); err == nil && !strings.HasPrefix(rel, "..") {
-					ref = rel
+					ref = filepath.ToSlash(rel)
 				}
 			}
 			if strings.ContainsAny(ref, " \t") {
