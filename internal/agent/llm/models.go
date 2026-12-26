@@ -48,13 +48,10 @@ var (
 )
 
 func recentFetchKey(providerID, baseURL string) string {
-	return strings.ToLower(strings.TrimSpace(providerID)) + "\x00" + strings.TrimRight(strings.ToLower(strings.TrimSpace(baseURL)), "/")
+	return strings.ToLower(strings.TrimSpace(providerID)) + "\x00" + strings.TrimRight(strings.TrimSpace(baseURL), "/")
 }
 
 func recordRecentFetchedModels(providerID, baseURL string, models []RemoteModel) {
-	if len(models) == 0 {
-		return
-	}
 	key := recentFetchKey(providerID, baseURL)
 	byID := make(map[string]RemoteModel, len(models))
 	for _, m := range models {
@@ -100,7 +97,15 @@ func FetchModelsWithOptions(ctx context.Context, providerID string, cfg config.L
 		return FetchModelsOutcome{}, err
 	}
 	if fetchModelsTestClient != nil {
-		base.httpClient = fetchModelsTestClient
+		client := *fetchModelsTestClient
+		base.httpClient = &client
+	}
+	// Custom provider headers must never be forwarded to another origin.
+	base.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !strings.EqualFold(req.URL.Host, via[0].URL.Host) || req.URL.Scheme != via[0].URL.Scheme {
+			return http.ErrUseLastResponse
+		}
+		return nil
 	}
 	started := time.Now()
 	models, err := base.fetchModels(ctx)
@@ -120,6 +125,9 @@ func FetchModelsWithOptions(ctx context.Context, providerID string, cfg config.L
 		usedProvider = true
 	}
 
+	// Keep only provider data in the recent cache. Registry and catalog
+	// fallbacks must be recomputed after metadata refresh.
+	recordRecentFetchedModels(providerID, cfg.BaseURL, models)
 	usedModelsDev := false
 	if !opts.SkipExternalMetadata {
 		if cat := ensureModelsDevCatalog(ctx, opts.ConfigDir, opts.ForceRefreshMetadata); cat != nil {
@@ -142,7 +150,9 @@ func FetchModelsWithOptions(ctx context.Context, providerID string, cfg config.L
 		}
 	}
 
-	recordRecentFetchedModels(providerID, cfg.BaseURL, models)
+	for i := range models {
+		normalizeRemoteLimits(&models[i])
+	}
 
 	var sources []string
 	if usedProvider {
@@ -181,10 +191,17 @@ func LookupSingleModelMetadata(ctx context.Context, providerID string, cfg confi
 	if info, ok := contract.LookupBuiltinModel(mid); ok {
 		enrichRemoteModelFromInfo(&out, "", info, "catalog")
 	}
-	if out.ContextWindow == 0 && out.MaxInputTokens > 0 {
-		out.ContextWindow = out.MaxInputTokens
-	}
+	normalizeRemoteLimits(&out)
 	return out
+}
+
+func normalizeRemoteLimits(m *RemoteModel) {
+	if m.ContextWindow == 0 && m.MaxInputTokens > 0 {
+		m.ContextWindow = m.MaxInputTokens
+	}
+	if m.ContextWindow > 0 && m.MaxInputTokens > m.ContextWindow {
+		m.MaxInputTokens = m.ContextWindow
+	}
 }
 
 func enrichRemoteModelFromInfo(dst *RemoteModel, displayName string, info contract.ModelInfo, source string) bool {

@@ -505,8 +505,12 @@ func TestModelsDevCacheETagPrecedenceAndOfflineFallback(t *testing.T) {
 	resetModelsDevForTests()
 	modelsDevURLOverride = "https://models.dev.mock/api.json"
 	modelsDevHTTPClient = newMockHTTPClient(modelsDevHandler)
+	WarmModelsDevCache(cfgDir)
 	if cat := ensureModelsDevCatalog(context.Background(), cfgDir, false); cat == nil {
 		t.Fatal("expected catalog after 304 revalidation")
+	}
+	if _, fresh := readModelsDevDiskCache(cachePath); fresh == nil || time.Since(fresh.FetchedAt) > time.Minute {
+		t.Fatal("304 did not renew the warm disk cache")
 	}
 	if !sawETag.Load() {
 		t.Fatal("expected If-None-Match ETag header on stale cache revalidation")
@@ -537,5 +541,49 @@ func TestModelsDevCacheETagPrecedenceAndOfflineFallback(t *testing.T) {
 	}
 	if !foundGPT54 {
 		t.Fatalf("expected silent fallback to catalog on models.dev 500, got %+v", outFallback.Models)
+	}
+}
+
+func TestFetchRefreshMetadataKeepsOnlyProviderLimits(t *testing.T) {
+	resetModelsDevForTests()
+	t.Cleanup(resetModelsDevForTests)
+	installFetchMock(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[{"id":"gpt-5.4","context_length":32000},{"id":"refresh-test"}]}`)
+	})
+	modelsDevURLOverride = "https://models.dev.mock/api.json"
+	limit := 100000
+	modelsDevHTTPClient = newMockHTTPClient(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"openai": map[string]any{"models": map[string]any{"refresh-test": map[string]any{"limit": map[string]int{"context": limit}}}}})
+	})
+	cfg := config.LLMProviderConfig{Kind: "openai-chat", BaseURL: "https://api.openai.com/v1"}
+	dir := t.TempDir()
+	out, err := FetchModelsWithOptions(context.Background(), "openai", cfg, "fake", "", FetchModelsOptions{ConfigDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]RemoteModel{}
+	for _, m := range out.Models {
+		got[m.ID] = m
+	}
+	if got["gpt-5.4"].MaxInputTokens != 32000 || got["refresh-test"].ContextWindow != limit {
+		t.Fatalf("unexpected limits: %+v", got)
+	}
+	limit = 200000
+	if m := LookupSingleModelMetadata(context.Background(), "openai", cfg, "refresh-test", dir, true); m.ContextWindow != limit {
+		t.Fatalf("stale metadata: %+v", m)
+	}
+}
+
+func TestFetchRejectsCrossOriginRedirect(t *testing.T) {
+	installFetchMock(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "api.openai.com" {
+			t.Fatal("followed cross-origin redirect")
+		}
+		w.Header().Set("Location", "https://other.example/models")
+		w.WriteHeader(http.StatusFound)
+	})
+	cfg := config.LLMProviderConfig{Kind: "openai-chat", BaseURL: "https://api.openai.com/v1"}
+	if _, err := FetchModelsWithOptions(context.Background(), "openai", cfg, "fake", "", FetchModelsOptions{SkipExternalMetadata: true}); err == nil {
+		t.Fatal("redirect should fail")
 	}
 }

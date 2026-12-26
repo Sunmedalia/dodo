@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -230,7 +232,8 @@ func buildModelsDevCatalog(providers map[string]modelsDevProvider, fetchedAt tim
 			return
 		}
 		bucket := make(map[string]modelsDevEntry, len(prov.Models))
-		for mk, mv := range prov.Models {
+		for _, mk := range slices.Sorted(maps.Keys(prov.Models)) {
+			mv := prov.Models[mk]
 			entry, ok := toModelsDevEntry(mk, mv)
 			if !ok {
 				continue
@@ -266,7 +269,8 @@ func buildModelsDevCatalog(providers map[string]modelsDevProvider, fetchedAt tim
 			indexProvider(cid, prov)
 		}
 	}
-	for pk, prov := range providers {
+	for _, pk := range slices.Sorted(maps.Keys(providers)) {
+		prov := providers[pk]
 		if seen[pk] {
 			continue
 		}
@@ -297,9 +301,9 @@ func (c *modelsDevCatalog) lookup(providerID string, cfg config.LLMProviderConfi
 					return e, true
 				}
 			}
-			for k, e := range bucket {
+			for _, k := range slices.Sorted(maps.Keys(bucket)) {
 				if normalizeModelsDevKey(k) == norm && norm != "" {
-					return e, true
+					return bucket[k], true
 				}
 			}
 		}
@@ -363,7 +367,10 @@ func WarmModelsDevCache(configDir string) {
 	if path == "" {
 		return
 	}
-	modelsDevMu.Lock()
+	// Warming a session must not wait for an in-flight network refresh.
+	if !modelsDevMu.TryLock() {
+		return
+	}
 	defer modelsDevMu.Unlock()
 	if modelsDevMem.Load() != nil && modelsDevLastPath == path {
 		return
@@ -436,21 +443,26 @@ func ensureModelsDevCatalog(ctx context.Context, configDir string, forceRefresh 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified && cur != nil {
-		cur.fetchedAt = now
-		if path != "" && disk != nil {
+		if disk == nil && path != "" {
+			_, disk = readModelsDevDiskCache(path)
+		}
+		updated := *cur
+		updated.fetchedAt = now
+		publishModelsDevCatalog(&updated)
+		if disk != nil && disk.ETag == cur.etag {
 			disk.FetchedAt = now
 			if enc, merr := json.Marshal(disk); merr == nil {
 				_ = os.MkdirAll(filepath.Dir(path), 0o700)
 				_ = atomicfile.WriteFile(path, enc, 0o600)
 			}
 		}
-		return cur
+		return &updated
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return cur
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsDevBytes))
-	if err != nil || len(body) == 0 {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsDevBytes+1))
+	if err != nil || len(body) == 0 || len(body) > maxModelsDevBytes {
 		return cur
 	}
 	var providers map[string]modelsDevProvider

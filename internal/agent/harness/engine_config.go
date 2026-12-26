@@ -244,6 +244,9 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 	if contextWindow > 0 {
 		s.cfg.ContextWindow = contextWindow
 		s.modelInfo.ContextWindow = contextWindow
+		if s.cfg.MaxInputTokens > contextWindow {
+			s.cfg.MaxInputTokens = contextWindow
+		}
 		if s.modelInfo.MaxInputTokens > contextWindow {
 			s.modelInfo.MaxInputTokens = contextWindow
 		}
@@ -275,17 +278,15 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 
 // SetMaxInputTokens overrides the active session's maximum input token cap
 // immediately without rebuilding the session.
-func (s *Session) SetMaxInputTokens(maxInput int) {
-	if maxInput <= 0 {
-		return
-	}
+func (s *Session) SetMaxInputTokens(maxInput int) error {
 	s.mu.Lock()
+	if maxInput <= 0 || (s.modelInfo.ContextWindow > 0 && maxInput > s.modelInfo.ContextWindow) {
+		win := s.modelInfo.ContextWindow
+		s.mu.Unlock()
+		return fmt.Errorf("max input must be positive and cannot exceed the context window (%d)", win)
+	}
 	s.cfg.MaxInputTokens = maxInput
 	s.modelInfo.MaxInputTokens = maxInput
-	if s.modelInfo.ContextWindow > 0 && maxInput > s.modelInfo.ContextWindow {
-		s.modelInfo.ContextWindow = maxInput
-		s.cfg.ContextWindow = maxInput
-	}
 	s.explicitContextWindow = true
 	s.publishConfigLocked()
 	win := s.modelInfo.ContextWindow
@@ -305,6 +306,7 @@ func (s *Session) SetMaxInputTokens(maxInput int) {
 		ContextWindow:         win,
 		ContextWindowExplicit: explicitWin,
 	})
+	return nil
 }
 
 func (s *Session) SetAutoVerify(policy string) bool {

@@ -187,7 +187,7 @@ func TestAgentConfigOverlayProvidersModelsSkillsMCPSafety(t *testing.T) {
 	if len(cfgPort.fetched) != 1 || cfgPort.fetched[0] != "anthropic" {
 		t.Fatalf("expected FetchProviderModels('anthropic'), got %v", cfgPort.fetched)
 	}
-	if len(cfgPort.upserts) != 1 || !cfgPort.upserts[0].MergeOnly {
+	if len(cfgPort.upserts) != 1 || !cfgPort.upserts[0].MergeOnly || cfgPort.upserts[0].RefreshExistingModels {
 		t.Fatalf("expected MergeOnly UpsertProvider, got %+v", cfgPort.upserts)
 	}
 	gotOps := make([]string, 0, len(cfgPort.mutations))

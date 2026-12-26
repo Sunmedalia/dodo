@@ -124,6 +124,14 @@ func TestProviderPresetInlineFetchAutoDetectAndModelPickerUX(t *testing.T) {
 		t.Fatalf("expected inline Connected status on Provider Form, form=%v status=%q", m.cfgOverlay.form != nil, m.cfgOverlay.form.Status)
 	}
 
+	h.SendKey(tcell.KeyCtrlF, 0, tcell.ModCtrl)
+	m.cfgOverlay.form.SetFieldValue("base_url", "https://changed.example/v1")
+	h.DrainCmds(ctx)
+	if m.cfgOverlay.remote != nil {
+		t.Fatal("stale fetch opened a picker for an edited provider")
+	}
+	m.cfgOverlay.form.SetFieldValue("base_url", "https://api.deepseek.com/v1")
+
 	// 4. Inline Fetch /models (Ctrl+F) opens Remote Picker on top of Provider Form; selecting returns to form & Ctrl+S saves rich limits!
 	h.SendKey(tcell.KeyCtrlF, 0, tcell.ModCtrl)
 	h.DrainCmds(ctx)
@@ -163,6 +171,12 @@ func TestProviderPresetInlineFetchAutoDetectAndModelPickerUX(t *testing.T) {
 	}
 	m.cfgOverlay.form.SetFieldValue("id", "gpt-5.2")
 	h.SendKey(tcell.KeyCtrlL, 0, tcell.ModCtrl) // Auto-detect
+	m.cfgOverlay.form.SetFieldValue("ctx", "123456")
+	h.DrainCmds(ctx)
+	if m.cfgOverlay.form.FieldValue("ctx") != "123456" {
+		t.Fatal("stale metadata overwrote a manual edit")
+	}
+	h.SendKey(tcell.KeyCtrlL, 0, tcell.ModCtrl)
 	h.DrainCmds(ctx)
 	if m.cfgOverlay.form.FieldValue("ctx") != "400000" || m.cfgOverlay.form.FieldValue("max_in") != "272000" || m.cfgOverlay.form.FieldValue("out") != "128000" {
 		t.Fatalf("Ctrl+L auto-detect did not populate limits: ctx=%q in=%q out=%q",

@@ -249,13 +249,15 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 	case "/context":
 		if arg != "" {
 			argFields := strings.Fields(arg)
-			if len(argFields) >= 2 && strings.EqualFold(argFields[0], "input") {
+			if len(argFields) == 2 && strings.EqualFold(argFields[0], "input") {
 				parsed, perr := parseContextTokenArg(argFields[1])
+				if perr == nil {
+					perr = s.SetMaxInputTokens(parsed)
+				}
 				if perr != nil {
 					s.emit(Event{Kind: EventSystemNotice, Text: perr.Error(), IsError: true})
 					return true, "", acp.StopReasonEndTurn, nil
 				}
-				s.SetMaxInputTokens(parsed)
 				s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Session max input tokens set to %s tokens", formatTokenCount(parsed))})
 				return true, "", acp.StopReasonEndTurn, nil
 			}

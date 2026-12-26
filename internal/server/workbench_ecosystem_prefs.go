@@ -60,11 +60,16 @@ func mergeProviderRemoteModels(existing []config.ModelConfig, remote []appport.R
 			name = mid
 		}
 		if idx, ok := byID[key]; ok {
-			if rm.ContextWindow > 0 && (refreshExisting || existing[idx].ContextWindow <= 0) {
+			// Add fills gaps without invalidating a manual input limit. Explicit
+			// sync may shrink the window and must also cap the resulting input.
+			if rm.ContextWindow > 0 && (refreshExisting || (existing[idx].ContextWindow <= 0 && existing[idx].MaxInputTokens <= rm.ContextWindow)) {
 				existing[idx].ContextWindow = rm.ContextWindow
 			}
 			if rm.MaxInputTokens > 0 && (refreshExisting || existing[idx].MaxInputTokens <= 0) {
 				existing[idx].MaxInputTokens = rm.MaxInputTokens
+			}
+			if limit := existing[idx].ContextWindow; limit > 0 && existing[idx].MaxInputTokens > limit {
+				existing[idx].MaxInputTokens = limit
 			}
 			if rm.MaxOutputTokens > 0 && (refreshExisting || existing[idx].MaxOutputTokens <= 0) {
 				existing[idx].MaxOutputTokens = rm.MaxOutputTokens

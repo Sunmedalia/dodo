@@ -94,6 +94,9 @@ func TestSlashContextInputAndUpdateRuntimeConfigMaxInput(t *testing.T) {
 		t.Fatalf("after /context input 200k: MaxInputTokens = %d, want 200000", sess.modelInfo.MaxInputTokens)
 	}
 
+	if err := sess.SetMaxInputTokens(600000); err == nil || sess.modelInfo.ContextWindow != 500000 || sess.modelInfo.MaxInputTokens != 200000 {
+		t.Fatalf("oversized input altered window: %+v, err=%v", sess.modelInfo, err)
+	}
 	// /context displays max input line.
 	events = nil
 	handled, _, _, err = sess.handleSlashCommand(context.Background(), "/context")

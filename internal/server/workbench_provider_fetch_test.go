@@ -177,7 +177,7 @@ func TestWorkbenchProviderFetchDraftMetadataAndClearLimits(t *testing.T) {
 		Draft: &appport.ProviderUpsertRequest{
 			ID:         "openai",
 			Kind:       "openai-responses",
-			BaseURL:    "https://proxy.example.com/v1",
+			BaseURL:    "https://api.openai.com/v2",
 			Headers:    map[string]string{"X-Custom-Secret": redactedHeaderValue},
 			HeadersSet: true,
 		},
@@ -186,10 +186,21 @@ func TestWorkbenchProviderFetchDraftMetadataAndClearLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("draft fetch failed: %v", err)
 	}
-	if fb.lastAPIKey != "sk-saved-openai" || fb.lastCfg.BaseURL != "https://proxy.example.com/v1" || fb.lastCfg.Headers["X-Custom-Secret"] != "top-secret" || !fb.lastOpts.ForceRefreshMetadata {
+	if fb.lastAPIKey != "sk-saved-openai" || fb.lastCfg.BaseURL != "https://api.openai.com/v2" || fb.lastCfg.Headers["X-Custom-Secret"] != "top-secret" || !fb.lastOpts.ForceRefreshMetadata {
 		t.Fatalf("draft probe resolution mismatch: key=%q cfg=%+v opts=%+v", fb.lastAPIKey, fb.lastCfg, fb.lastOpts)
 	}
 
+	for _, draft := range []appport.ProviderUpsertRequest{
+		{ID: "openai", BaseURL: "https://proxy.example.com/v1"},
+		{ID: "openai", BaseURL: "http://api.openai.com/v1", APIKey: "new-key", Headers: map[string]string{"X-Custom-Secret": redactedHeaderValue}},
+	} {
+		if _, err := svc.WorkbenchFetchProviderModelsWithOptions(ctx, appport.FetchModelsRequest{Draft: &draft}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+			t.Fatalf("cross-origin reuse not blocked: %v", err)
+		}
+		if _, err := svc.WorkbenchUpsertProvider(ctx, draft); !appport.IsCode(err, appport.CodeInvalidArgument) {
+			t.Fatalf("cross-origin save not blocked: %v", err)
+		}
+	}
 	// 4. LookupModelMetadata returns catalog limits.
 	meta, err := svc.WorkbenchLookupModelMetadata(ctx, appport.ModelMetadataLookupRequest{ProviderID: "openai", ModelID: "gpt-5.2"})
 	if err != nil || meta.ContextWindow != 400000 || meta.MaxInputTokens != 272000 || meta.MaxOutputTokens != 128000 {
@@ -246,5 +257,18 @@ func TestWorkbenchProviderFetchDraftMetadataAndClearLimits(t *testing.T) {
 	})
 	if err != nil || eco.MaxInputTokensOverride != 300000 {
 		t.Fatalf("set_agent_pref max_input_tokens = (%+v, %v)", eco, err)
+	}
+}
+
+func TestMergeRemoteModelsRespectsManualLimits(t *testing.T) {
+	existing := []config.ModelConfig{{ID: "manual", ContextWindow: 32000, InputPricePerMTok: 3}, {ID: "input", MaxInputTokens: 64000}}
+	remote := []appport.RemoteModelInfo{{ID: "manual", ContextWindow: 128000, MaxInputTokens: 96000, InputPricePerMTok: 1}, {ID: "input", ContextWindow: 32000}}
+	got := mergeProviderRemoteModels(existing, remote, false)
+	if got[0].ContextWindow != 32000 || got[0].MaxInputTokens != 32000 || got[0].InputPricePerMTok != 3 || got[1].ContextWindow != 0 || got[1].MaxInputTokens != 64000 {
+		t.Fatalf("add changed manual settings: %+v", got)
+	}
+	got = mergeProviderRemoteModels(got, remote, true)
+	if got[0].MaxInputTokens != 96000 || got[0].InputPricePerMTok != 1 || got[1].MaxInputTokens != 32000 {
+		t.Fatalf("sync produced invalid limits: %+v", got)
 	}
 }

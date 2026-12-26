@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	localProbeTimeout    = 4 * time.Second
-	ollamaMaxShowModels  = 30
-	ollamaShowWorkers    = 4
-	maxLocalProbeBytes   = 4 * 1024 * 1024
+	localProbeTimeout   = 4 * time.Second
+	ollamaMaxShowModels = 30
+	ollamaShowWorkers   = 4
+	maxLocalProbeBytes  = 4 * 1024 * 1024
 )
 
 func providerOriginURL(raw string) string {
