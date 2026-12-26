@@ -305,6 +305,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 	case SelectGroupMsg:
 		if (ev.PaneUID == "" || ev.PaneUID == m.paneUID) && ev.GroupID != "" {
+			m.resetGroupViewState()
 			m.activeGroupID = ev.GroupID
 			cmd = m.loadDetailCmd(ev.GroupID)
 		}
@@ -343,13 +344,20 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			cmd = m.handleKey(ev.EventKey, ctx)
 		}
 	case runtime.PasteMsg:
-		if m.activeModal == modalCreateGroup || m.activeModal == modalEditTopic {
+		switch m.activeModal {
+		case modalCreateGroup, modalEditTopic:
 			if m.formModal != nil {
 				m.formModal.HandlePaste(ev.Text)
 			}
-		} else if m.focus == focusComposer {
-			m.composer.HandlePaste(ev.Text)
-			m.syncTriggers()
+		case modalSwitchGroup, modalAddMember:
+			if m.picker != nil && m.picker.Input.Insert(ev.Text) {
+				m.picker.Refilter()
+			}
+		case modalNone:
+			if m.focus == focusComposer {
+				m.composer.HandlePaste(ev.Text)
+				m.syncTriggers()
+			}
 		}
 	case runtime.MouseMsg:
 		if ev.EventMouse != nil {
@@ -401,7 +409,8 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 	}
 	found := false
 	for _, g := range m.groups {
-		if g.ID == m.activeGroupID {
+		if g.ID == m.activeGroupID || strings.EqualFold(g.Name, m.activeGroupID) {
+			m.activeGroupID = g.ID
 			m.activeGroup = g
 			found = true
 			break
@@ -412,6 +421,15 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 		m.activeGroup = m.groups[0]
 	}
 	return m.loadDetailCmd(m.activeGroupID)
+}
+
+func (m *Model) resetGroupViewState() {
+	m.replyToCode = ""
+	m.filterSender = ""
+	m.searchQuery = ""
+	m.selectedMsg = -1
+	m.timelineScroll = 0
+	m.followBottom = true
 }
 
 func (m *Model) handleDetailLoaded(msg groupDetailLoadedMsg, ctx pane.Context) runtime.Cmd {
@@ -441,7 +459,12 @@ func (m *Model) handleActionDone(msg groupActionDoneMsg, ctx pane.Context) runti
 	if msg.notice != "" {
 		m.setNotice(kit.ToneSuccess, msg.notice, ctx)
 	}
+	if msg.op == "delete" {
+		m.activeGroupID = ""
+		m.resetGroupViewState()
+	}
 	if msg.selectGroupID != "" {
+		m.resetGroupViewState()
 		m.activeGroupID = msg.selectGroupID
 	}
 	var cmds []runtime.Cmd

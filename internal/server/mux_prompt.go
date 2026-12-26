@@ -21,7 +21,14 @@ func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.Pro
 		return muxrpc.PromptResult{}, err
 	}
 	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" && len(req.Attachments) == 0 {
+	hasImageData := false
+	for _, att := range req.Attachments {
+		if strings.TrimSpace(att.Data) != "" {
+			hasImageData = true
+			break
+		}
+	}
+	if prompt == "" && !hasImageData {
 		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
 	}
 
@@ -34,6 +41,9 @@ func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.Pro
 		return muxrpc.PromptResult{}, err
 	}
 	rp := ioPane.Pane
+	if prompt == "" && rp.Kind != core.PaneAgent {
+		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
+	}
 	preEventSeq := ioPane.PreEventSeq
 	var preFeedSeq, preCmdSeq uint64
 

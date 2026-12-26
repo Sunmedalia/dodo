@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
+	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
@@ -444,4 +446,58 @@ func paneKindGlyph(kind string) string {
 	default:
 		return "▪"
 	}
+}
+
+func normalizeThemeName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "dark":
+		return "dark"
+	case "light":
+		return "light"
+	case "high-contrast", "high_contrast", "highcontrast", "hc":
+		return "high-contrast"
+	case "", "auto":
+		return "auto"
+	default:
+		return "dark"
+	}
+}
+
+func (m *WorkbenchModel) setAndPersistTheme(name string) runtime.Cmd {
+	m.setThemeName(name)
+	label := m.themeName
+	if m.themeName == "auto" {
+		label = fmt.Sprintf("auto (%s)", m.theme.Name)
+	}
+	return runtime.Batch(
+		m.persistThemeCmd(m.themeName),
+		m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label),
+	)
+}
+
+func (m *WorkbenchModel) persistThemeCmd(mode string) runtime.Cmd {
+	if m.opts.Client.Config == nil {
+		return nil
+	}
+	port := m.opts.Client.Config
+	val := mode
+	return func(ctx context.Context) runtime.Msg {
+		_, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{
+			ThemeMode: &val,
+			Persist:   true,
+		})
+		return themePersistResultMsg{Err: err}
+	}
+}
+
+func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
+	order := []string{"dark", "light", "high-contrast", "auto"}
+	idx := 0
+	for i, name := range order {
+		if name == m.themeName {
+			idx = (i + 1) % len(order)
+			break
+		}
+	}
+	return m.setAndPersistTheme(order[idx])
 }

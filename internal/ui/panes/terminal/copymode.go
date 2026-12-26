@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"regexp"
+	"strings"
 	"unicode"
 
 	"dodo/internal/ui/pane"
@@ -285,13 +286,13 @@ func (m *Model) handleCopyModeKey(ev *tcell.EventKey, ctx pane.Context) runtime.
 		m.searchBackward = false
 		m.searchQuery = ""
 		m.searchRegexErr = ""
-		return nil
+		return m.fetchFullSearchScrollbackCmd()
 	case "?":
 		m.mode = modeSearch
 		m.searchBackward = true
 		m.searchQuery = ""
 		m.searchRegexErr = ""
-		return nil
+		return m.fetchFullSearchScrollbackCmd()
 
 	case "n":
 		if len(m.searchMatches) > 0 {
@@ -617,30 +618,46 @@ func (m *Model) jumpPromptLine(dir, viewH int) {
 	}
 }
 
+func (m *Model) fetchFullSearchScrollbackCmd() runtime.Cmd {
+	if m.stream == nil || m.modes.AltScreen || m.buf.sbLen <= 0 {
+		return nil
+	}
+	_, viewH := m.viewportSize()
+	limit := min(m.buf.sbLen+viewH, 4096)
+	offset := 0
+	if m.buf.sbLen > limit {
+		offset = m.buf.sbLen - limit
+	}
+	return m.fetchScrollbackCmd(offset, max(limit, 200))
+}
+
 func looksLikeShellPrompt(line string) bool {
 	if line == "" {
 		return false
 	}
-	// Trim leading spaces and inspect common shell prompt markers / OSC 133 glyphs.
-	i := 0
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		i++
-	}
-	s := line[i:]
+	// Trim leading spaces and inspect common shell prompt markers / bare idle prompts.
+	s := strings.TrimSpace(line)
 	if s == "" {
 		return false
 	}
+	switch s {
+	case "❯", "➜", "λ", "$", "#", "%", ">":
+		return true
+	}
 	for _, marker := range []string{"❯ ", "➜ ", "λ ", "$ ", "# ", "% ", "> "} {
-		if len(s) >= len(marker) && s[:len(marker)] == marker {
+		if strings.HasPrefix(s, marker) {
 			return true
 		}
 	}
-	// Also detect `user@host ... $ ` / `dir ❯ ` style prompts.
-	for _, tok := range []string{" ❯ ", " ➜ ", " $ ", " # "} {
-		for j := 0; j+len(tok) <= len(s); j++ {
-			if s[j:j+len(tok)] == tok {
-				return true
-			}
+	for _, suf := range []string{" ❯", " ➜", " $", " #", " %"} {
+		if strings.HasSuffix(s, suf) {
+			return true
+		}
+	}
+	// Also detect `user@host ... $ ` / `dir % ` / `dir ❯ ` style prompts.
+	for _, tok := range []string{" ❯ ", " ➜ ", " $ ", " # ", " % "} {
+		if strings.Contains(s, tok) {
+			return true
 		}
 	}
 	return false

@@ -383,7 +383,12 @@ func (m *Model) rebuildFiltered(preserveID uint64) {
 }
 
 func isUnreadMessage(msg appport.InboxMessage) bool {
-	return len(msg.ReadBy) == 0
+	for reader := range msg.ReadBy {
+		if strings.EqualFold(strings.TrimSpace(reader), "human") {
+			return false
+		}
+	}
+	return true
 }
 
 func matchesCategory(msg appport.InboxMessage, cat filterCategory) bool {

@@ -149,20 +149,24 @@ func (m *Model) handleEcoMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			m.setNotice(kit.ToneInfo, "No remote models returned for "+ev.res.ProviderID, ctx)
 			return nil, true
 		}
-		ids := make([]string, 0, min(len(ev.res.Models), 12))
-		for i := 0; i < len(ev.res.Models) && i < 12; i++ {
+		ids := make([]string, 0, min(len(ev.res.Models), 50))
+		for i := 0; i < len(ev.res.Models) && i < 50; i++ {
 			ids = append(ids, ev.res.Models[i].ID)
 		}
 		m.setNotice(kit.ToneSuccess, fmt.Sprintf("Fetched %d models for %s", len(ev.res.Models), ev.res.ProviderID), ctx)
 		return m.upsertProviderCmd(appport.ProviderUpsertRequest{
-			ID:       ev.res.ProviderID,
-			ModelIDs: ids,
+			ID:        ev.res.ProviderID,
+			ModelIDs:  ids,
+			MergeOnly: true,
 		}), true
 	}
 	return nil, false
 }
 
 func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
+	if m.advPort() == nil {
+		return rows
+	}
 	eco := m.eco
 
 	// Themes custom accent override.
@@ -354,7 +358,7 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 
 	case "d":
 		row, ok := m.selectedRow()
-		if !ok {
+		if !ok || row.kind == rowReadOnly {
 			return nil, false
 		}
 		switch {
@@ -366,7 +370,7 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 			return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{Op: "delete_hook", Index: idx}), true
 		case strings.HasPrefix(row.id, "eco:path:"):
 			return m.mutateEcosystemCmd("extra PATH", appport.EcosystemMutationRequest{Op: "remove_path", Value: strings.TrimPrefix(row.id, "eco:path:")}), true
-		case strings.HasPrefix(row.id, "eco:kb:"):
+		case strings.HasPrefix(row.id, "eco:kb:") && row.id != "eco:kb:empty":
 			return m.mutateEcosystemCmd("keybinding", appport.EcosystemMutationRequest{Op: "delete_keybinding", Key: strings.TrimPrefix(row.id, "eco:kb:")}), true
 		}
 
@@ -381,7 +385,7 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 }
 
 func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, bool) {
-	if !strings.HasPrefix(row.id, "eco:") || m.advPort() == nil {
+	if row.kind == rowReadOnly || !strings.HasPrefix(row.id, "eco:") || m.advPort() == nil {
 		return nil, false
 	}
 	switch {
@@ -395,11 +399,21 @@ func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, b
 		m.ecoFormKind = ecoFormAccent
 		m.editForm = fm
 		return nil, true
-	case strings.HasPrefix(row.id, "eco:hook:"):
+	case strings.HasPrefix(row.id, "eco:kb:") && row.id != "eco:kb:empty":
+		chord := strings.TrimPrefix(row.id, "eco:kb:")
+		fm := kit.NewFormModal(m.paneUID+":kb", "Edit Keybinding Override")
+		fm.Open("Edit Keybinding Override", "Save", []kit.FormField{
+			{ID: "chord", Label: "Key / Chord", Kind: kit.FieldText, Required: true, Value: chord},
+			{ID: "action", Label: "Action (or 'unbind')", Kind: kit.FieldText, Required: true, Value: row.value},
+		}, nil)
+		m.ecoFormKind = ecoFormKeybinding
+		m.editForm = fm
+		return nil, true
+	case strings.HasPrefix(row.id, "eco:hook:") && row.id != "eco:hooks:empty":
 		idx := 0
 		_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{Op: "toggle_hook", Index: idx}), true
-	case strings.HasPrefix(row.id, "eco:mcp:"):
+	case strings.HasPrefix(row.id, "eco:mcp:") && row.id != "eco:mcp:empty":
 		return m.mutateEcosystemCmd("MCP server", appport.EcosystemMutationRequest{Op: "toggle_mcp", Key: strings.TrimPrefix(row.id, "eco:mcp:")}), true
 	case strings.HasPrefix(row.id, "eco:skill:"):
 		return m.mutateEcosystemCmd("skill", appport.EcosystemMutationRequest{Op: "toggle_skill", Key: strings.TrimPrefix(row.id, "eco:skill:")}), true

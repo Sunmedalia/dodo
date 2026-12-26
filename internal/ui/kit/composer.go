@@ -140,7 +140,6 @@ func (m *MultilineComposer) Clear() {
 	m.preferredCol = -1
 	m.scrollY = 0
 	m.pastes = nil
-	m.nextPasteID = 1
 	m.histIdx = len(m.history)
 }
 

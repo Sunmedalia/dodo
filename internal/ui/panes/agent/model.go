@@ -329,7 +329,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() {
+	if m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.atPopup.open || m.slashPopup.open || m.hasDepthModal() || m.permDetailOpen {
 		return true
 	}
 	return m.composerFocused
@@ -564,7 +564,7 @@ func (m *Model) clampSelection() {
 }
 
 func (m *Model) hasOverlayFocus() bool {
-	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active
+	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.permDetailOpen
 }
 
 // MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.
@@ -606,7 +606,16 @@ func (m *Model) toggleItemExpanded(key string) bool {
 	if key == "" {
 		return false
 	}
-	m.expandedItems[key] = !m.expandedItems[key]
+	cur, hasManual := m.expandedItems[key]
+	if !hasManual {
+		for i, it := range m.items {
+			if itemKey(i, it) == key && it.Kind == "thinking" && m.depth.thinkingDisplay == "expanded" {
+				cur = true
+				break
+			}
+		}
+	}
+	m.expandedItems[key] = !cur
 	for i, it := range m.items {
 		if itemKey(i, it) == key {
 			if gs, ge, grouped := m.exploratoryGroupRunAt(i); grouped {

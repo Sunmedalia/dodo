@@ -8,6 +8,17 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+func opsListWindowStart(sel, total, viewH int) int {
+	if viewH <= 0 || total <= viewH || sel < viewH {
+		return 0
+	}
+	start := sel - viewH + 1
+	if maxStart := total - viewH; start > maxStart {
+		start = maxStart
+	}
+	return max(0, start)
+}
+
 func (m *WorkbenchModel) renderOpsProjectsBody(c *render.Canvas, rect layout.Rect) {
 	th := m.theme
 	bg := th.PopupBG()
@@ -15,10 +26,12 @@ func (m *WorkbenchModel) renderOpsProjectsBody(c *render.Canvas, rect layout.Rec
 		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "No other projects registered yet.", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		return
 	}
-	for row := 0; row < rect.H && row < len(m.ops.projects); row++ {
-		p := m.ops.projects[row]
+	start := opsListWindowStart(m.ops.sel, len(m.ops.projects), rect.H)
+	for row := 0; row < rect.H && start+row < len(m.ops.projects); row++ {
+		idx := start + row
+		p := m.ops.projects[idx]
 		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-		if row == m.ops.sel {
+		if idx == m.ops.sel {
 			st = th.SelectionStyle()
 		}
 		y := rect.Y + row
@@ -53,10 +66,13 @@ func (m *WorkbenchModel) renderOpsWorktreesBody(c *render.Canvas, rect layout.Re
 		return
 	}
 	row := 0
-	for i, wt := range m.ops.worktrees {
-		if row >= rect.H {
-			break
-		}
+	wtViewH := rect.H
+	if len(m.ops.wtPorts) > 0 && rect.H > 5 {
+		wtViewH = max(2, rect.H-min(len(m.ops.wtPorts)+2, rect.H/2))
+	}
+	start := opsListWindowStart(m.ops.sel, len(m.ops.worktrees), wtViewH)
+	for i := start; i < len(m.ops.worktrees) && row < wtViewH; i++ {
+		wt := m.ops.worktrees[i]
 		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 		if i == m.ops.sel {
 			st = th.SelectionStyle()
@@ -96,10 +112,12 @@ func (m *WorkbenchModel) renderOpsTodosBody(c *render.Canvas, rect layout.Rect) 
 		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "All clear — no pending approvals, reviews, or open tasks.", tcell.StyleDefault.Foreground(th.Success).Background(bg))
 		return
 	}
-	for row := 0; row < rect.H && row < len(m.ops.todos); row++ {
-		td := m.ops.todos[row]
+	start := opsListWindowStart(m.ops.sel, len(m.ops.todos), rect.H)
+	for row := 0; row < rect.H && start+row < len(m.ops.todos); row++ {
+		idx := start + row
+		td := m.ops.todos[idx]
 		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-		if row == m.ops.sel {
+		if idx == m.ops.sel {
 			st = th.SelectionStyle()
 		}
 		y := rect.Y + row

@@ -942,6 +942,7 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 		t.Fatal("expected second TopBar HitTab target")
 	}
 	h.SendMouse(tab2Hit.Rect.X+1, tab2Hit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(tab2Hit.Rect.X+1, tab2Hit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
 	h.DrainCmds(ctx)
 	if m.Store().FocusedTabID != 11 || len(fb.switchTabs) == 0 {
 		t.Fatalf("clicking TopBar tab 2 failed: focusedTab=%d calls=%+v", m.Store().FocusedTabID, fb.switchTabs)

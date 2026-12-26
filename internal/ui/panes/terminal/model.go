@@ -488,7 +488,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			if m.mode == modeCopy || m.mode == modeSearch {
 				m.clampCopyCursor()
 				if m.searchQuery != "" {
-					m.recomputeSearchMatches(false)
+					m.recomputeSearchMatches(len(m.searchMatches) == 0)
 				}
 			}
 			if m.scrollFetchWanted {

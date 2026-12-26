@@ -169,7 +169,7 @@ func attachMux(req cli.AttachMuxRequest) (int, error) {
 		if req.Remote != "" {
 			modeLabel = "v2/ssh"
 		}
-		return runV2Client(v2ClientRequest{
+		code, err := runV2Client(v2ClientRequest{
 			SocketPath: req.SocketPath,
 			ConfigPath: req.ConfigPath,
 			Root:       req.TargetDir,
@@ -177,6 +177,11 @@ func attachMux(req cli.AttachMuxRequest) (int, error) {
 			ModeLabel:  modeLabel,
 			Stderr:     req.Stderr,
 		})
+		var sw *errV2ProjectSwitch
+		if err != nil && errors.As(err, &sw) && req.Remote == "" && strings.TrimSpace(sw.targetRoot) != "" {
+			return runWithDaemonV2(req.ConfigPath, sw.targetRoot, "", false, "", cli.BuildInfo{Version: version, BuildID: buildID})
+		}
+		return code, err
 	}
 	if req.Structured {
 		modeLabel := "structured"

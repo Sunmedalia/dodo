@@ -50,10 +50,21 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 				return nil
 			}
 		case "enter":
-			if m.popupKind == '@' && m.popupSelected >= 0 && m.popupSelected < len(m.popupItems) {
-				m.composer.ApplyTrigger(m.popupItems[m.popupSelected].insert)
-				m.popupOpen = false
-				return nil
+			if m.popupSelected >= 0 && m.popupSelected < len(m.popupItems) {
+				if m.popupKind == '@' {
+					m.composer.ApplyTrigger(m.popupItems[m.popupSelected].insert)
+					m.popupOpen = false
+					return nil
+				}
+				if m.popupKind == '/' {
+					cur := strings.TrimSpace(m.composer.FullText())
+					ins := strings.TrimSpace(m.popupItems[m.popupSelected].insert)
+					if !strings.EqualFold(cur, ins) && !strings.ContainsRune(cur, ' ') {
+						m.composer.ApplyTrigger(m.popupItems[m.popupSelected].insert)
+						m.popupOpen = false
+						return nil
+					}
+				}
 			}
 		}
 	}
@@ -141,7 +152,13 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 		m.timelineScroll = max(0, m.timelineScroll-max(1, m.lastHeight/2))
 	case "pagedown", "ctrl+d":
 		m.timelineScroll += max(1, m.lastHeight/2)
-	case "home", "g":
+	case "home":
+		m.followBottom = false
+		m.timelineScroll = 0
+		if len(m.filtered) > 0 {
+			m.selectedMsg = 0
+		}
+	case "g":
 		m.openSwitchGroupPicker()
 	case "end", "G", "shift+g":
 		m.followBottom = true

@@ -134,13 +134,17 @@ func (m *Model) hasDepthModal() bool {
 // --- Persistent Prompt History (~/.config/dodo/history.jsonl) ---
 
 type historyRecord struct {
-	Prompt string `json:"prompt"`
+	Text   string `json:"text,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
 	TS     int64  `json:"ts,omitempty"`
 }
 
 func (m *Model) resolvedHistoryPath() string {
 	if m.depth.historyPath != "" {
 		return m.depth.historyPath
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "dodo", "history.jsonl")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -164,19 +168,35 @@ func (m *Model) ensureHistoryLoaded() {
 	}
 	defer f.Close()
 	var entries []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 16*1024), 256*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	rd := bufio.NewReaderSize(f, 32*1024)
+	for {
+		line, readErr := rd.ReadString('\n')
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && len(trimmed) <= 256*1024 {
+			var rec historyRecord
+			if json.Unmarshal([]byte(trimmed), &rec) == nil {
+				val := strings.TrimSpace(rec.Text)
+				if val == "" {
+					val = strings.TrimSpace(rec.Prompt)
+				}
+				if val != "" {
+					entries = append(entries, val)
+				}
+			}
 		}
-		var rec historyRecord
-		if json.Unmarshal([]byte(line), &rec) == nil && strings.TrimSpace(rec.Prompt) != "" {
-			entries = append(entries, rec.Prompt)
+		if readErr != nil {
+			break
 		}
 	}
 	if len(entries) > 0 {
+		// Merge persisted entries before any in-memory entries already submitted this session.
+		existing := m.composer.HistoryEntries()
+		if len(existing) > 0 {
+			entries = append(entries, existing...)
+		}
+		if len(entries) > 500 {
+			entries = entries[len(entries)-500:]
+		}
 		m.composer.SetHistory(entries)
 	}
 }
@@ -196,7 +216,7 @@ func (m *Model) persistPromptHistory(prompt string) {
 		return
 	}
 	defer f.Close()
-	rec := historyRecord{Prompt: prompt, TS: m.nowTime().Unix()}
+	rec := historyRecord{Text: prompt, TS: m.nowTime().Unix()}
 	if b, err := json.Marshal(rec); err == nil {
 		_, _ = f.Write(append(b, '\n'))
 	}
@@ -305,13 +325,17 @@ var imageExts = map[string]string{
 
 func (m *Model) addImageAttachment(att appport.PromptAttachment, ctx pane.Context) {
 	m.depth.nextImgID++
-	if strings.TrimSpace(att.Label) == "" {
-		att.Label = fmt.Sprintf("image-%d.png", m.depth.nextImgID)
+	base := strings.TrimSpace(att.Label)
+	if base == "" {
+		base = fmt.Sprintf("image-%d.png", m.depth.nextImgID)
 	}
-	chip := "img:" + att.Label
+	// Prefix with monotonic ID so duplicate basenames (e.g. two screen.png files)
+	// never collide in composer chips or leak after deleting one chip.
+	att.Label = fmt.Sprintf("#%d:%s", m.depth.nextImgID, base)
+	chip := "img" + att.Label
 	m.depth.pendingImages = append(m.depth.pendingImages, att)
 	m.composer.AddAttachment(chip)
-	m.setNotice("Attached "+att.Label, kit.ToneSuccess, ctx)
+	m.setNotice("Attached "+base, kit.ToneSuccess, ctx)
 }
 
 func (m *Model) syncRemovedImageAttachments() {
@@ -320,7 +344,7 @@ func (m *Model) syncRemovedImageAttachments() {
 	}
 	kept := m.depth.pendingImages[:0]
 	for _, img := range m.depth.pendingImages {
-		if slices.Contains(m.composer.Attachments, "img:"+img.Label) {
+		if slices.Contains(m.composer.Attachments, "img"+img.Label) || slices.Contains(m.composer.Attachments, "img:"+img.Label) {
 			kept = append(kept, img)
 		}
 	}
@@ -369,16 +393,30 @@ func (m *Model) tryAttachDroppedPaths(raw string, ctx pane.Context) bool {
 
 func (m *Model) readClipboardImageCmd() uirt.Cmd {
 	reader := m.depth.clipboardImageFn
-	if reader == nil {
-		reader = readSystemClipboardImage
-	}
-	return func(context.Context) uirt.Msg {
-		data, mime, err := reader()
+	return func(ctx context.Context) uirt.Msg {
+		var (
+			data []byte
+			mime string
+			err  error
+		)
+		if reader != nil {
+			data, mime, err = reader()
+		} else {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			data, mime, err = readSystemClipboardImage(callCtx)
+		}
 		if err != nil {
 			return clipboardImageMsg{err: err}
 		}
 		if len(data) == 0 {
 			return clipboardImageMsg{err: fmt.Errorf("clipboard does not contain an image")}
+		}
+		if len(data) > 8*1024*1024 {
+			return clipboardImageMsg{err: fmt.Errorf("clipboard image exceeds 8MB limit")}
 		}
 		if mime == "" {
 			mime = "image/png"
@@ -392,11 +430,11 @@ func (m *Model) readClipboardImageCmd() uirt.Cmd {
 	}
 }
 
-func readSystemClipboardImage() ([]byte, string, error) {
+func readSystemClipboardImage(ctx context.Context) ([]byte, string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		if pngpaste, err := exec.LookPath("pngpaste"); err == nil {
-			out, err := exec.Command(pngpaste, "-").Output()
+			out, err := exec.CommandContext(ctx, pngpaste, "-").Output()
 			if err == nil && len(out) > 0 {
 				return out, "image/png", nil
 			}
@@ -415,19 +453,19 @@ close access f
 on error errMsg
 error errMsg
 end try`, tmpPath)
-		if err := exec.Command("osascript", "-e", script).Run(); err != nil {
+		if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err != nil {
 			return nil, "", fmt.Errorf("no PNG image in clipboard")
 		}
 		data, err := os.ReadFile(tmpPath)
 		return data, "image/png", err
 	default:
 		if wl, err := exec.LookPath("wl-paste"); err == nil {
-			if out, err := exec.Command(wl, "--type", "image/png").Output(); err == nil && len(out) > 0 {
+			if out, err := exec.CommandContext(ctx, wl, "--type", "image/png").Output(); err == nil && len(out) > 0 {
 				return out, "image/png", nil
 			}
 		}
 		if xclip, err := exec.LookPath("xclip"); err == nil {
-			if out, err := exec.Command(xclip, "-selection", "clipboard", "-t", "image/png", "-o").Output(); err == nil && len(out) > 0 {
+			if out, err := exec.CommandContext(ctx, xclip, "-selection", "clipboard", "-t", "image/png", "-o").Output(); err == nil && len(out) > 0 {
 				return out, "image/png", nil
 			}
 		}

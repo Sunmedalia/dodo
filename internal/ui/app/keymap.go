@@ -98,25 +98,33 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 	}
 
 	// Terminal lock mode: pass every key straight to the focused pane except
-	// the configured toggle_term_lock chord.
+	// the configured toggle_term_lock chord. Buffer pending prefix keys so
+	// non-unlock sequences (e.g. nested tmux ^B c) pass through verbatim.
 	if m.termLocked {
 		match, action, wasPending := m.keys.step(msg.EventKey)
 		if match == chordPending {
 			m.prefixArmed = true
+			m.ops.lockedPendingKeys = append(m.ops.lockedPendingKeys, msg.EventKey)
 			return nil
 		}
 		m.prefixArmed = false
+		buffered := m.ops.lockedPendingKeys
+		m.ops.lockedPendingKeys = nil
 		if match == chordMatched && action == "toggle_term_lock" {
 			return m.toggleTermLock()
 		}
-		if match == chordMatched && action == "cancel_prefix" {
-			return nil
-		}
+		var cmds []runtime.Cmd
 		if wasPending {
-			// Disarm without dropping the second key so locked terminal stays responsive.
-			return m.forwardOrSyncInput(msg)
+			for _, pev := range buffered {
+				if cmd := m.forwardOrSyncInput(runtime.KeyMsg{EventKey: pev}); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			}
 		}
-		return m.forwardOrSyncInput(msg)
+		if cmd := m.forwardOrSyncInput(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return runtime.Batch(cmds...)
 	}
 
 	// Chord trie resolution (supports default ^B prefix, non-colliding direct
@@ -215,6 +223,11 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 	case "", "cancel_prefix":
 		return nil
 	case "literal_prefix", "literal_ctrl_b":
+		if m.keys != nil && m.keys.prefixKey != "" && m.keys.prefixKey != "ctrl+b" {
+			if ev := syntheticPrefixKeyEvent(m.keys.prefixKey); ev != nil {
+				return m.forwardOrSyncInput(runtime.KeyMsg{EventKey: ev})
+			}
+		}
 		if targets := m.syncInputTargetUIDs(); len(targets) > 1 {
 			var cmds []runtime.Cmd
 			for _, uid := range targets {
@@ -277,9 +290,21 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 func (m *WorkbenchModel) toggleTermLock() runtime.Cmd {
 	m.termLocked = !m.termLocked
 	m.prefixArmed = false
+	m.ops.lockedPendingKeys = nil
 	m.keys.reset()
 	if m.termLocked {
 		return m.pushToast(kit.ToastWarning, "Locked", "Keys pass through — press "+m.keys.lockChord+" to unlock")
 	}
 	return m.pushToast(kit.ToastInfo, "Unlocked", "Workbench shortcuts enabled")
+}
+
+func syntheticPrefixKeyEvent(tok string) *tcell.EventKey {
+	if tok == "ctrl+space" {
+		return tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl)
+	}
+	if strings.HasPrefix(tok, "ctrl+") && len(tok) == 6 && tok[5] >= 'a' && tok[5] <= 'z' {
+		k := tcell.KeyCtrlA + tcell.Key(tok[5]-'a')
+		return tcell.NewEventKey(k, "", tcell.ModCtrl)
+	}
+	return nil
 }

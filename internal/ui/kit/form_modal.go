@@ -84,8 +84,10 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	if fm == nil {
 		return
 	}
+	modalID := ""
 	if fm.Modal != nil {
 		fm.Modal.Title = title
+		modalID = fm.Modal.ID
 	}
 	if submitLabel != "" {
 		fm.SubmitLabel = submitLabel
@@ -98,13 +100,21 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 		case FieldText:
 			f.input.SetValue(f.Value)
 		case FieldMultiline:
-			mc := NewMultilineComposer(fm.Modal.ID + ":multi:" + f.ID)
+			mc := NewMultilineComposer(modalID + ":multi:" + f.ID)
 			mc.Prompt = ""
 			mc.Placeholder = f.Placeholder
 			mc.SetValue(f.Value)
 			f.multi = mc
 		case FieldSelect:
 			if len(f.Options) > 0 {
+				if f.Value != "" {
+					for idx, opt := range f.Options {
+						if opt == f.Value {
+							f.OptionIdx = idx
+							break
+						}
+					}
+				}
 				if f.OptionIdx < 0 || f.OptionIdx >= len(f.Options) {
 					f.OptionIdx = 0
 				}
@@ -442,6 +452,11 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		if f.multi == nil {
 			return FormResult{Handled: true}
 		}
+		// Intercept bare Enter BEFORE f.multi.HandleKey so MultilineComposer.Submit()
+		// does not Clear() the field buffer before fm.trySubmit() reads FullText().
+		if name == "enter" {
+			return fm.trySubmit()
+		}
 		act := f.multi.HandleKey(ev)
 		if act.Submitted {
 			return fm.trySubmit()
@@ -461,7 +476,8 @@ func (fm *FormModal) HandlePaste(text string) bool {
 	}
 	f := &fm.Fields[max(0, min(fm.FocusIdx, len(fm.Fields)-1))]
 	if f.Kind == FieldText {
-		if f.input.Insert(text) {
+		single := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
+		if f.input.Insert(single) {
 			fm.Error = ""
 			return true
 		}

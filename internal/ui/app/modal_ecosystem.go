@@ -53,6 +53,7 @@ func (m *WorkbenchModel) recordToast(level kit.ToastLevel, title, message string
 func (m *WorkbenchModel) toggleZenMode() runtime.Cmd {
 	m.ops.zenMode = !m.ops.zenMode
 	if m.ops.zenMode {
+		m.sidebarFocused = false
 		return runtime.Batch(
 			m.syncPaneGeometries(false),
 			m.pushToast(kit.ToastInfo, "Zen Mode", "Enabled (^B Z to exit)"),
@@ -186,12 +187,18 @@ func (m *WorkbenchModel) rebuildTodosFromSnapshot(runs []appport.RunSummary) {
 func (m *WorkbenchModel) handleOpsEcoMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 	switch ev := msg.(type) {
 	case opsWorktreesLoadedMsg:
-		m.ops.loading = false
+		if m.ops.kind == opsWorktrees {
+			m.ops.loading = false
+		}
 		if ev.err != nil {
-			m.ops.errText = ev.err.Error()
+			if m.ops.kind == opsWorktrees {
+				m.ops.errText = ev.err.Error()
+			}
 			return nil, true
 		}
-		m.ops.errText = ""
+		if m.ops.kind == opsWorktrees {
+			m.ops.errText = ""
+		}
 		m.ops.worktrees = ev.worktrees
 		m.ops.wtPorts = ev.ports
 		return nil, true
@@ -253,6 +260,9 @@ func (m *WorkbenchModel) handleOpsWorktreesKey(name string) runtime.Cmd {
 			wt := m.ops.worktrees[m.ops.sel]
 			m.closeOverlay()
 			if wt.WorkspaceID > 0 {
+				if ws := m.workspaceByID(wt.WorkspaceID); ws != nil {
+					return m.switchToWorkspace(*ws)
+				}
 				return store.SwitchWorkspaceCmd(m.opts.Client, fmt.Sprintf("w%d", wt.WorkspaceID))
 			}
 		}
@@ -278,7 +288,16 @@ func (m *WorkbenchModel) handleOpsTodosKey(name string) runtime.Cmd {
 				return m.focusPaneByTarget(td.PaneUID)
 			}
 			if td.Category == "Review" {
-				return m.focusOrSplitKind("diff")
+				var cmds []runtime.Cmd
+				if td.WorkspaceID > 0 {
+					if ws := m.workspaceByID(td.WorkspaceID); ws != nil {
+						if cur := m.store.ActiveWorkspace(); cur == nil || cur.ID != ws.ID {
+							cmds = append(cmds, m.switchToWorkspace(*ws))
+						}
+					}
+				}
+				cmds = append(cmds, m.focusOrSplitKind("diff"))
+				return runtime.Batch(cmds...)
 			}
 			return m.openTasksModal()
 		}

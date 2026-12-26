@@ -61,6 +61,7 @@ type ProviderUpsertRequest struct {
 	ContextWindow   int      `json:"contextWindow,omitempty"`
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	Disabled        bool     `json:"disabled,omitempty"`
+	MergeOnly       bool     `json:"mergeOnly,omitempty"` // when true, preserve existing non-empty fields if omitted in req
 }
 
 // RemoteModelInfo describes a model returned by a provider's remote /models API.

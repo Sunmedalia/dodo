@@ -106,3 +106,11 @@ func computeTabWindow(items []TabItem, activeIdx int, hoverID string, maxW int) 
 	}
 	return lo, hi, lo > 0 || hi < n
 }
+
+// WindowOffset returns the 0-based index of ItemRects()[0] within Items when overflow scrolling is active.
+func (tb *TabBar) WindowOffset() int {
+	if tb == nil {
+		return 0
+	}
+	return tb.lastWindowLo
+}

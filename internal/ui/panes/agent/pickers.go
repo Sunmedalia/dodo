@@ -141,13 +141,25 @@ func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime
 	}
 	switch mode {
 	case pickerRewind:
-		if pt, ok := item.Data.(appport.RewindPointInfo); ok && m.advPort() != nil && pt.FilesCount > 0 {
-			m.openRewindConfirm(pt)
-			return nil
+		if pt, ok := item.Data.(appport.RewindPointInfo); ok && m.advPort() != nil {
+			if pt.FilesCount > 0 {
+				m.openRewindConfirm(pt)
+				return nil
+			}
+			// Conversation-only rewind point (node:<id>): restore prompt and call RewindToPoint(restoreFiles=false).
+			if strings.TrimSpace(pt.Prompt) != "" && m.composer.Empty() {
+				m.composer.SetValue(pt.Prompt)
+			}
+			m.setNotice("Rewinding conversation…", kit.ToneInfo, ctx)
+			return m.rewindWithOptionsCmd(item.ID, false)
 		}
 		m.setNotice("Rewinding…", kit.ToneInfo, ctx)
 		return m.rewindAgentCmd(item.ID)
 	case pickerResume, pickerSessionSearch:
+		if m.turnActive {
+			m.setNotice("Cancel active turn (Ctrl+C) before resuming another session", kit.ToneWarning, ctx)
+			return nil
+		}
 		m.setNotice("Resuming session…", kit.ToneInfo, ctx)
 		return m.resumeAgentSessionCmd(item.ID)
 	case pickerHistory:

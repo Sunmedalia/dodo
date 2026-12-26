@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"dodo/internal/appport"
@@ -46,6 +47,65 @@ type paneDragState struct {
 	curX     int
 	curY     int
 	drop     dropTarget
+}
+
+func (m *WorkbenchModel) emitSplitRatioIfChanged(div *kit.SplitDivider, forceFinal bool) runtime.Cmd {
+	if div == nil || div.Node == nil {
+		return nil
+	}
+	ratio := layout.ClampRatio(div.Node.Ratio)
+	if !forceFinal && div.ID == m.lastSentSplitDivID && math.Abs(ratio-m.lastSentSplitRatio) < 1e-4 {
+		return nil
+	}
+	if forceFinal && div.ID == m.lastSentSplitDivID && math.Abs(ratio-m.lastSentSplitRatio) < 1e-6 {
+		return nil
+	}
+	req, ok := buildSetSplitRatioReq(m.store.ActiveWorkspace(), m.store.ActiveTab(), div)
+	if !ok {
+		return nil
+	}
+	m.lastSentSplitDivID = div.ID
+	m.lastSentSplitRatio = ratio
+	if m.opts.Client.Surface == nil {
+		return nil
+	}
+	return store.SetSplitRatioCmd(m.opts.Client, req)
+}
+
+func buildSetSplitRatioReq(ws *appport.WorkspaceInfo, tab *appport.TabInfo, div *kit.SplitDivider) (appport.SetSplitRatioRequest, bool) {
+	if div == nil || div.Node == nil {
+		return appport.SetSplitRatioRequest{}, false
+	}
+	leftIDs := div.Node.Left.LeafIDs()
+	rightIDs := div.Node.Right.LeafIDs()
+	if len(leftIDs) == 0 || len(rightIDs) == 0 {
+		return appport.SetSplitRatioRequest{}, false
+	}
+	axis := "horizontal"
+	if div.Axis == layout.SplitVertical {
+		axis = "vertical"
+	}
+	req := appport.SetSplitRatioRequest{
+		Axis:        axis,
+		Ratio:       layout.ClampRatio(div.Node.Ratio),
+		LeftPaneID:  leftIDs[0],
+		RightPaneID: rightIDs[0],
+	}
+	if ws != nil {
+		if ws.Ref != "" {
+			req.Workspace = ws.Ref
+		} else if ws.ID > 0 {
+			req.Workspace = fmt.Sprintf("w%d", ws.ID)
+		}
+	}
+	if tab != nil {
+		if tab.Ref != "" {
+			req.Tab = tab.Ref
+		} else if tab.Index > 0 {
+			req.Tab = fmt.Sprintf("t%d", tab.Index)
+		}
+	}
+	return req, true
 }
 
 func (m *WorkbenchModel) surfaceDragPort() appport.SurfaceDragPort {
@@ -93,24 +153,39 @@ func (m *WorkbenchModel) updatePaneDrag(x, y int) {
 	m.paneDrag.drop = m.computePaneDropTarget(m.paneDrag.srcUID, x, y)
 }
 
+func (m *WorkbenchModel) floatingPaneUID() string {
+	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Floating != nil && ws.Floating.Visible {
+		return ws.Floating.PaneUID
+	}
+	return ""
+}
+
 func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarget {
 	ws := m.store.ActiveWorkspace()
 	tab := m.store.ActiveTab()
-	paneCount := len(m.store.VisiblePanes())
+	floatingUID := m.floatingPaneUID()
+	paneCount := 0
+	for _, p := range m.store.VisiblePanes() {
+		if p.UID != "" && p.UID != floatingUID {
+			paneCount++
+		}
+	}
 
 	// 1. Dropped onto TopBar: join existing tab or break into new tab.
 	if m.topBarRect.Contains(x, y) && ws != nil {
 		rects := m.activeTabBar.ItemRects()
+		lo := m.activeTabBar.WindowOffset()
 		for i, r := range rects {
-			if i < len(ws.Tabs) && x >= r.X && x < r.X+r.W {
-				dstTab := ws.Tabs[i]
+			tabIdx := lo + i
+			if tabIdx < len(ws.Tabs) && x >= r.X && x < r.X+r.W {
+				dstTab := ws.Tabs[tabIdx]
 				if tab == nil || dstTab.ID != tab.ID {
 					return dropTarget{
 						kind:        dropJoinTab,
 						targetTabID: dstTab.ID,
 						axis:        "horizontal",
 						previewRect: r,
-						label:       fmt.Sprintf("⇥ Move to Tab %d", i+1),
+						label:       fmt.Sprintf("⇥ Move to Tab %d", tabIdx+1),
 					}
 				}
 			}
@@ -171,9 +246,9 @@ func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarg
 		}
 	}
 
-	// 3. Dropped onto another pane: outer 25% splits, center 50% swaps.
+	// 3. Dropped onto another tiled pane: outer 25% splits, center 50% swaps.
 	for uid, rect := range m.paneRects {
-		if uid == srcUID || !rect.Contains(x, y) {
+		if uid == srcUID || uid == floatingUID || !rect.Contains(x, y) {
 			continue
 		}
 		return paneBodyDropTarget(uid, rect, x, y, true)
@@ -327,12 +402,17 @@ func (m *WorkbenchModel) finishPaneDrag() runtime.Cmd {
 }
 
 func (m *WorkbenchModel) updateTabCanvasDrop(x, y int) {
-	if !m.dragTab.active || !m.mainRect.Contains(x, y) || y <= m.topBarRect.Y {
+	activeTab := m.store.ActiveTab()
+	if !m.dragTab.active || activeTab == nil || activeTab.ID == m.dragTab.tabID || !m.mainRect.Contains(x, y) || y <= m.topBarRect.Y {
 		m.tabDrop = dropTarget{}
 		return
 	}
+	floatingUID := m.floatingPaneUID()
 	m.dragTab.dragging = true
 	for uid, rect := range m.paneRects {
+		if uid == floatingUID {
+			continue
+		}
 		if rect.Contains(x, y) {
 			dt := paneBodyDropTarget(uid, rect, x, y, false)
 			dt.kind = dropMergeTab

@@ -25,18 +25,38 @@ func (s *WorkbenchDomainService) WorkbenchGitSync(ctx context.Context, req apppo
 	case "fetch":
 		out, err = svc.Fetch(ctx, root)
 	case "pull":
-		out, err = svc.Pull(ctx, root)
+		runOp, bErr := s.m.BeginCheckoutOp(root)
+		if bErr != nil {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
+		}
+		err = runOp(ctx, "", func(c context.Context) error {
+			out, err = svc.Pull(c, root)
+			return err
+		})
 	case "push":
 		out, err = svc.Push(ctx, root, req.SetUpstream)
 	case "merge":
 		ref := strings.TrimSpace(req.Ref)
-		if ref == "" {
-			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "merge ref is required")
+		if ref == "" || strings.HasPrefix(ref, "-") {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "valid merge ref is required")
 		}
-		err = svc.MergeBranch(ctx, root, ref)
+		resolvedRef := resolveMergeBranchRef(ctx, svc, root, ref)
+		runOp, bErr := s.m.BeginCheckoutOp(root)
+		if bErr != nil {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
+		}
+		err = runOp(ctx, "", func(c context.Context) error {
+			return svc.MergeBranch(c, root, resolvedRef)
+		})
 		out = "Merged " + ref
 	case "abort_merge":
-		err = svc.AbortMerge(ctx, root)
+		runOp, bErr := s.m.BeginCheckoutOp(root)
+		if bErr != nil {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
+		}
+		err = runOp(ctx, "", func(c context.Context) error {
+			return svc.AbortMerge(c, root)
+		})
 		out = "Aborted merge"
 	default:
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown git sync op "+req.Op)
@@ -53,6 +73,9 @@ func (s *WorkbenchDomainService) WorkbenchGitSync(ctx context.Context, req apppo
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitListStashes(ctx context.Context, req appport.GitTargetRequest) (appport.GitStashListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GitStashListResult{}, ctx.Err()
+	}
 	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitStashListResult{}, err
@@ -69,6 +92,9 @@ func (s *WorkbenchDomainService) WorkbenchGitListStashes(ctx context.Context, re
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitStashAction(ctx context.Context, req appport.GitStashRequest) (appport.GitActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GitActionResult{}, ctx.Err()
+	}
 	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitActionResult{}, err
@@ -76,12 +102,21 @@ func (s *WorkbenchDomainService) WorkbenchGitStashAction(ctx context.Context, re
 	svc := s.m.Git()
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 	switch op {
-	case "push":
-		err = svc.StashPush(ctx, root, req.Message)
-	case "pop":
-		err = svc.StashPop(ctx, root, req.Ref)
-	case "apply":
-		err = svc.StashApply(ctx, root, req.Ref)
+	case "push", "pop", "apply":
+		runOp, bErr := s.m.BeginCheckoutOp(root)
+		if bErr != nil {
+			return appport.GitActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
+		}
+		err = runOp(ctx, "", func(c context.Context) error {
+			switch op {
+			case "push":
+				return svc.StashPush(c, root, req.Message)
+			case "pop":
+				return svc.StashPop(c, root, req.Ref)
+			default:
+				return svc.StashApply(c, root, req.Ref)
+			}
+		})
 	case "drop":
 		err = svc.StashDrop(ctx, root, req.Ref)
 	default:
@@ -111,6 +146,12 @@ func (s *WorkbenchDomainService) WorkbenchGitCommitFiles(ctx context.Context, re
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitCommitFileDiff(ctx context.Context, req appport.GitCommitFileDiffRequest) (appport.GitDiffResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GitDiffResult{}, ctx.Err()
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		return appport.GitDiffResult{}, appport.NewError(appport.CodeInvalidArgument, "file path is required")
+	}
 	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitDiffResult{}, err
@@ -131,6 +172,12 @@ func (s *WorkbenchDomainService) WorkbenchGitCommitFileDiff(ctx context.Context,
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitStageHunk(ctx context.Context, req appport.GitStageHunkRequest) (appport.GitActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GitActionResult{}, ctx.Err()
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, "file path is required")
+	}
 	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitActionResult{}, err
@@ -195,12 +242,18 @@ func (s *WorkbenchDomainService) WorkbenchGitListPRs(ctx context.Context, req ap
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req appport.GitPRActionRequest) (appport.GitPRActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.GitPRActionResult{}, ctx.Err()
+	}
 	wsID, _, root, err := s.resolveWorkbenchWorkspace(req.Workspace, req.WorkspaceID)
 	if err != nil {
 		return appport.GitPRActionResult{}, err
 	}
 	svc := s.m.Git()
 	op := strings.ToLower(strings.TrimSpace(req.Op))
+	if req.Number < 0 {
+		return appport.GitPRActionResult{}, appport.NewError(appport.CodeInvalidArgument, "PR number must be non-negative")
+	}
 	res := appport.GitPRActionResult{OK: true, Op: op}
 	switch op {
 	case "view":
@@ -236,6 +289,9 @@ func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req a
 		if err != nil {
 			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
 		}
+		if len(diff) > maxWorkbenchDiffBytes {
+			diff = diff[:maxWorkbenchDiffBytes] + "\n... [diff truncated]\n"
+		}
 		res.Diff = diff
 	case "create":
 		u, err := svc.CreatePullRequest(ctx, root, gitservice.CreatePROptions{
@@ -247,7 +303,13 @@ func (s *WorkbenchDomainService) WorkbenchGitPRAction(ctx context.Context, req a
 		res.URL = u
 		res.Message = "Created PR " + u
 	case "checkout":
-		if err := svc.CheckoutPullRequest(ctx, root, req.Number); err != nil {
+		runOp, bErr := s.m.BeginCheckoutOp(root)
+		if bErr != nil {
+			return appport.GitPRActionResult{}, appport.NewError(appport.CodeBusy, bErr.Error())
+		}
+		if err := runOp(ctx, "", func(c context.Context) error {
+			return svc.CheckoutPullRequest(c, root, req.Number)
+		}); err != nil {
 			return appport.GitPRActionResult{}, mapWorkbenchBackendErr(err)
 		}
 		s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "pr:checkout"})
@@ -403,4 +465,39 @@ func (s *WorkbenchDomainService) WorkbenchGitIssueAction(ctx context.Context, re
 		return appport.GitIssueActionResult{}, appport.NewError(appport.CodeInvalidArgument, "unknown issue op "+req.Op)
 	}
 	return res, nil
+}
+
+func resolveMergeBranchRef(ctx context.Context, svc interface {
+	Branches(context.Context, string) ([]gitservice.Branch, error)
+}, root, ref string) string {
+	if strings.HasPrefix(ref, "refs/") {
+		return ref
+	}
+	branches, err := svc.Branches(ctx, root)
+	if err != nil {
+		return ref
+	}
+	localMatch := ""
+	remoteMatch := ""
+	for _, b := range branches {
+		if b.Ref == ref {
+			return b.Ref
+		}
+		if b.Name == ref {
+			if b.Remote {
+				if remoteMatch == "" {
+					remoteMatch = b.Ref
+				}
+			} else if localMatch == "" {
+				localMatch = b.Ref
+			}
+		}
+	}
+	if localMatch != "" {
+		return localMatch
+	}
+	if remoteMatch != "" {
+		return remoteMatch
+	}
+	return ref
 }

@@ -282,6 +282,9 @@ func (m *Model) handleSearchInputKey(ev *tcell.EventKey, name string) runtime.Cm
 }
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
+	if m.hasGitExtModal() {
+		return m.handleGitExtModalMouse(ev, ctx)
+	}
 	if m.gitModal != gitModalNone {
 		return m.handleGitModalMouse(ev, ctx)
 	}
@@ -324,16 +327,18 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	if !ok || target.Kind != render.HitButton {
 		return nil
 	}
-	if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
-		m.focus = focusDiff
-		m.diffView.SelectHunk(ha.HunkIndex)
-		switch ha.Action {
-		case "accept_hunk":
-			return m.decideHunkCmd("accept_hunk", ctx)
-		case "reject_hunk":
-			return m.decideHunkCmd("reject_hunk", ctx)
+	if m.activeTab == tabReview {
+		if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
+			m.focus = focusDiff
+			m.diffView.SelectHunk(ha.HunkIndex)
+			switch ha.Action {
+			case "accept_hunk":
+				return m.decideHunkCmd("accept_hunk", ctx)
+			case "reject_hunk":
+				return m.decideHunkCmd("reject_hunk", ctx)
+			}
+			return nil
 		}
-		return nil
 	}
 	switch target.ID {
 	case m.btnID("mode"):

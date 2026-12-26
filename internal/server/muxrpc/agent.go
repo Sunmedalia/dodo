@@ -2,10 +2,18 @@ package muxrpc
 
 import (
 	"context"
+	"math"
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
 )
+
+func sanitizeFinite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
 
 // AgentOpRequest describes a transport-free agent control command.
 type AgentOpRequest struct {
@@ -266,8 +274,8 @@ func (h *AgentHandler) AgentSnapshot(req daemon.MuxAgentSnapshotRequest) (daemon
 		PromptEstimated:       snap.PromptEstimated,
 		LastCacheRead:         snap.LastCacheRead,
 		HasPricing:            snap.HasPricing,
-		CostUSD:               snap.CostUSD,
-		OutputTokensPerSecond: snap.OutputTokensPerSecond,
+		CostUSD:               sanitizeFinite(snap.CostUSD),
+		OutputTokensPerSecond: sanitizeFinite(snap.OutputTokensPerSecond),
 		SpeedEstimated:        snap.SpeedEstimated,
 		Revision:              snap.Revision,
 		TurnStartedAt:         snap.TurnStartedAt,

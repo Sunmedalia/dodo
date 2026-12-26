@@ -32,7 +32,7 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 		return m.handleLoopSlash(arg, ctx), true
 	case "/verify":
 		if arg == "" {
-			m.setNotice("Usage: /verify off|ask|auto (current: "+nonEmpty(m.depth.verification, "default")+")", kit.ToneInfo, ctx)
+			m.setNotice("Usage: /verify off|on_failure|always (current: "+nonEmpty(m.depth.verification, "default")+")", kit.ToneInfo, ctx)
 			return nil, true
 		}
 		return m.setVerifyCmd(arg), true
@@ -43,6 +43,10 @@ func (m *Model) executeDepthSlash(cmdName, arg string, ctx pane.Context) (uirt.C
 		}
 		return m.switchAgentCmd(arg), true
 	case "/search":
+		if strings.TrimSpace(arg) == "" {
+			m.setNotice("Usage: /search <query>", kit.ToneWarning, ctx)
+			return nil, true
+		}
 		return m.openSearchSessionsPicker(arg), true
 	case "/mcp":
 		if strings.HasPrefix(strings.ToLower(arg), "reconnect ") {
@@ -242,7 +246,15 @@ func (m *Model) cycleThinkingDisplay(ctx pane.Context) {
 	default:
 		m.depth.thinkingDisplay = "expanded"
 	}
+	for i, it := range m.items {
+		if it.Kind == "thinking" {
+			delete(m.expandedItems, itemKey(i, it))
+		}
+	}
 	m.invalidateAllCards()
+	if m.search.active && m.search.query != "" {
+		m.search.dirty = true
+	}
 	m.setNotice("Thinking display: "+m.depth.thinkingDisplay, kit.ToneInfo, ctx)
 }
 
@@ -356,13 +368,18 @@ func (m *Model) finishDepthForm(res kit.FormResult) uirt.Cmd {
 	}
 	if kind == formLoop {
 		maxIt := parsePositiveInt(res.Values["max_iters"], 0)
+		loopKind := strings.TrimSpace(res.Values["kind"])
+		interval := ""
+		if strings.EqualFold(loopKind, "periodic") {
+			interval = strings.TrimSpace(res.Values["interval"])
+		}
 		return m.runModeCmd(appport.AgentRunModeRequest{
 			Target:        m.paneUID,
 			Kind:          "loop",
 			Action:        "start",
 			Prompt:        strings.TrimSpace(res.Values["prompt"]),
-			LoopKind:      strings.TrimSpace(res.Values["kind"]),
-			Interval:      strings.TrimSpace(res.Values["interval"]),
+			LoopKind:      loopKind,
+			Interval:      interval,
 			MaxIterations: maxIt,
 		})
 	}
@@ -391,23 +408,25 @@ func (m *Model) finishDepthConfirm(res kit.ConfirmResult, ctx pane.Context) uirt
 func (m *Model) handleDepthMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, bool) {
 	switch ev := msg.(type) {
 	case slashCommandsMsg:
-		if ev.err == nil {
-			m.depth.slashFetched = true
-			out := make([]slashCommandSpec, 0, len(ev.cmds))
-			for _, c := range ev.cmds {
-				name := strings.TrimSpace(c.Name)
-				if name == "" {
-					continue
-				}
-				if !strings.HasPrefix(name, "/") {
-					name = "/" + name
-				}
-				out = append(out, slashCommandSpec{cmd: name, args: c.Usage, desc: c.Description})
+		if ev.err != nil {
+			m.depth.slashFetched = false
+			return nil, true
+		}
+		m.depth.slashFetched = true
+		out := make([]slashCommandSpec, 0, len(ev.cmds))
+		for _, c := range ev.cmds {
+			name := strings.TrimSpace(c.Name)
+			if name == "" {
+				continue
 			}
-			m.depth.dynamicSlash = out
-			if tr, ok := m.composer.ActiveTrigger(); ok && tr.Kind == '/' {
-				m.updateSlashPopup(tr.Query)
+			if !strings.HasPrefix(name, "/") {
+				name = "/" + name
 			}
+			out = append(out, slashCommandSpec{cmd: name, args: c.Usage, desc: c.Description})
+		}
+		m.depth.dynamicSlash = out
+		if tr, ok := m.composer.ActiveTrigger(); ok && tr.Kind == '/' {
+			m.updateSlashPopup(tr.Query)
 		}
 		return nil, true
 
@@ -421,6 +440,9 @@ func (m *Model) handleDepthMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, bool) 
 			return nil, true
 		}
 		m.depth.mcpServers = ev.servers
+		if m.depth.mcpSel >= len(m.depth.mcpServers) {
+			m.depth.mcpSel = max(0, len(m.depth.mcpServers)-1)
+		}
 		return nil, true
 
 	case clipboardImageMsg:

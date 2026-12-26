@@ -340,6 +340,7 @@ type TabBar struct {
 	HitKind        render.HitKind
 	ZIndex         int
 	lastItemRects  []layout.Rect
+	lastWindowLo   int
 }
 
 // ItemRects returns the rendered screen rectangles of each tab from the latest Render pass.
@@ -404,6 +405,7 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 	tabEndX := endX - newReserve
 	kind := tb.hitKind()
 	lo, hi, overflow := computeTabWindow(tb.Items, tb.ActiveIndex, tb.HoverID, tabEndX-x)
+	tb.lastWindowLo = lo
 	if overflow && tabEndX-x >= 8 {
 		tabEndX -= 4 // reserve " ▾ " overflow trigger
 	}

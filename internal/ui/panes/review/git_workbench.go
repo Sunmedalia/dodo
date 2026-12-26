@@ -95,6 +95,7 @@ func (m *Model) switchWorkbenchTab(tab workbenchTab, ctx pane.Context) runtime.C
 		return nil
 	}
 	m.activeTab = tab
+	m.gitExt.prShowDiff = false
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch tab {
 	case tabGitChanges:
@@ -107,6 +108,11 @@ func (m *Model) switchWorkbenchTab(tab workbenchTab, ctx pane.Context) runtime.C
 	case tabGitIssues:
 		return m.gitListIssuesCmd(wsID)
 	default:
+		if _, ok := m.SelectedFile(); ok {
+			m.syncDiffView(true, m.diffView.CurrentHunk(), m.diffView.ScrollY)
+		} else {
+			m.diffView.SetUnifiedDiff("", "")
+		}
 		return m.refreshCmd(wsID)
 	}
 }
@@ -115,9 +121,10 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 	if cmd, handled := m.handleGitExtMsg(msg, ctx); handled {
 		return cmd, true
 	}
+	curWS := m.effectiveWorkspaceID(ctx)
 	switch ev := msg.(type) {
 	case gitStatusLoadedMsg:
-		if ev.paneUID != m.paneUID {
+		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
 			return nil, true
 		}
 		if ev.err != nil {
@@ -156,14 +163,25 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		return nil, true
 
 	case gitDiffLoadedMsg:
-		if ev.paneUID != m.paneUID {
+		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
 			return nil, true
 		}
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, "Git diff failed: "+ev.err.Error(), false, ctx)
 			return nil, true
 		}
-		if m.activeTab == tabGitChanges || (m.activeTab == tabGitHistory && m.gitExt.commitInspect) {
+		if m.activeTab == tabGitChanges {
+			if cur, ok := m.selectedGitFile(); ok && cur.Path != ev.path {
+				return nil, true
+			}
+			m.diffView.SetUnifiedDiff(ev.path, ev.res.Diff)
+			if m.searchQuery != "" {
+				m.diffView.SetSearch(m.searchQuery)
+			}
+		} else if m.activeTab == tabGitHistory && m.gitExt.commitInspect {
+			if m.gitExt.commitFileSel >= 0 && m.gitExt.commitFileSel < len(m.gitExt.commitFiles) && m.gitExt.commitFiles[m.gitExt.commitFileSel].Path != ev.path {
+				return nil, true
+			}
 			m.diffView.SetUnifiedDiff(ev.path, ev.res.Diff)
 			if m.searchQuery != "" {
 				m.diffView.SetSearch(m.searchQuery)
@@ -172,7 +190,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		return nil, true
 
 	case gitLogLoadedMsg:
-		if ev.paneUID != m.paneUID {
+		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
 			return nil, true
 		}
 		if ev.err != nil {
@@ -184,7 +202,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		return nil, true
 
 	case gitBranchesLoadedMsg:
-		if ev.paneUID != m.paneUID {
+		if ev.paneUID != m.paneUID || (curWS > 0 && ev.wsID > 0 && ev.wsID != curWS) {
 			return nil, true
 		}
 		if ev.err != nil {

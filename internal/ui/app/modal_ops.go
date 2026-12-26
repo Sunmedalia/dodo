@@ -35,10 +35,11 @@ type opsState struct {
 	errText string
 
 	// Tasks / Runs
-	runs         []appport.RunSummary
-	lastDiffHash string
-	lastDiffText string
-	showDiff     bool
+	runs          []appport.RunSummary
+	lastDiffRunID string
+	lastDiffHash  string
+	lastDiffText  string
+	showDiff      bool
 
 	// Session Restore
 	restore appport.RestoreStatus
@@ -55,13 +56,15 @@ type opsState struct {
 	sidebarGroups  []appport.GroupSummary
 	pendingGroupID string
 
-	// Wave D ecosystem modals & zen mode
-	zenMode   bool
-	toastLog  []toastRecord
-	projects  []ProjectEntry
-	worktrees []appport.WorktreeInfo
-	wtPorts   []appport.PortInfo
-	todos     []todoEntry
+	// Wave D ecosystem modals, zen mode & transient shutdown/lock state
+	zenMode           bool
+	pauseEventSub     bool
+	lockedPendingKeys []*tcell.EventKey
+	toastLog          []toastRecord
+	projects          []ProjectEntry
+	worktrees         []appport.WorktreeInfo
+	wtPorts           []appport.PortInfo
+	todos             []todoEntry
 }
 
 type opsRunsLoadedMsg struct {
@@ -131,12 +134,18 @@ func (m *WorkbenchModel) initOpsModal() {
 func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 	switch ev := msg.(type) {
 	case opsRunsLoadedMsg:
-		m.ops.loading = false
+		if m.ops.kind == opsTasks {
+			m.ops.loading = false
+		}
 		if ev.err != nil {
-			m.ops.errText = ev.err.Error()
+			if m.ops.kind == opsTasks {
+				m.ops.errText = ev.err.Error()
+			}
 			return m.pushToast(kit.ToastError, "Tasks", ev.err.Error()), true
 		}
-		m.ops.errText = ""
+		if m.ops.kind == opsTasks {
+			m.ops.errText = ""
+		}
 		m.ops.runs = ev.runs
 		return nil, true
 
@@ -162,12 +171,18 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		return runtime.Batch(cmds...), true
 
 	case opsRestoreLoadedMsg:
-		m.ops.loading = false
+		if m.ops.kind == opsRestore {
+			m.ops.loading = false
+		}
 		if ev.err != nil {
-			m.ops.errText = ev.err.Error()
+			if m.ops.kind == opsRestore {
+				m.ops.errText = ev.err.Error()
+			}
 			return m.pushToast(kit.ToastError, "Restore", ev.err.Error()), true
 		}
-		m.ops.errText = ""
+		if m.ops.kind == opsRestore {
+			m.ops.errText = ""
+		}
 		m.ops.restore = ev.status
 		if ev.notice != "" {
 			return m.pushToast(kit.ToastSuccess, "Restore", ev.notice), true
@@ -175,22 +190,34 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		return nil, true
 
 	case opsDiagLoadedMsg:
-		m.ops.loading = false
+		if m.ops.kind == opsDiagnostics {
+			m.ops.loading = false
+		}
 		if ev.err != nil {
-			m.ops.errText = ev.err.Error()
+			if m.ops.kind == opsDiagnostics {
+				m.ops.errText = ev.err.Error()
+			}
 			return m.pushToast(kit.ToastError, "Diagnostics", ev.err.Error()), true
 		}
-		m.ops.errText = ""
+		if m.ops.kind == opsDiagnostics {
+			m.ops.errText = ""
+		}
 		m.ops.diag = ev.diag
 		return nil, true
 
 	case opsScriptsLoadedMsg:
-		m.ops.loading = false
+		if m.ops.kind == opsScripts {
+			m.ops.loading = false
+		}
 		if ev.err != nil {
-			m.ops.errText = ev.err.Error()
+			if m.ops.kind == opsScripts {
+				m.ops.errText = ev.err.Error()
+			}
 			return m.pushToast(kit.ToastError, "Scripts", ev.err.Error()), true
 		}
-		m.ops.errText = ""
+		if m.ops.kind == opsScripts {
+			m.ops.errText = ""
+		}
 		m.ops.scripts = ev.scripts
 		m.ops.ports = ev.ports
 		return nil, true
@@ -199,7 +226,9 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		if ev.err != nil {
 			return m.pushToast(kit.ToastError, "Script", ev.err.Error()), true
 		}
-		m.closeOverlay()
+		if m.overlay == overlayOps && m.ops.kind == opsScripts {
+			m.closeOverlay()
+		}
 		return runtime.Batch(
 			m.pushToast(kit.ToastSuccess, "Script", "Started "+ev.res.Script.Name),
 			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
@@ -322,7 +351,7 @@ func (m *WorkbenchModel) openScriptsModal() runtime.Cmd {
 func (m *WorkbenchModel) openInboxQuickSend() {
 	m.formModal.Open("Send Inbox Message", "Send", []kit.FormField{
 		{ID: "to", Label: "To (agent/pane/alias, optional)", Kind: kit.FieldText, Placeholder: "Leave blank for broadcast"},
-		{ID: "kind", Label: "Kind", Kind: kit.FieldSelect, Options: []string{"message", "handoff", "note"}, Value: "message"},
+		{ID: "kind", Label: "Kind", Kind: kit.FieldSelect, Options: []string{"message", "handoff", "status"}, Value: "message"},
 		{ID: "title", Label: "Title", Kind: kit.FieldText, Placeholder: "Subject"},
 		{ID: "body", Label: "Message", Kind: kit.FieldMultiline, Required: true, Placeholder: "Message body…"},
 	}, formInboxSend)
@@ -438,11 +467,17 @@ func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
 		}
 	case "d":
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) {
+			m.ops.lastDiffRunID = entries[m.ops.sel].run.ID
 			return m.diffRunCmd(entries[m.ops.sel].run.ID)
 		}
 	case "i":
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) {
-			return m.integrateRunCmd(entries[m.ops.sel].run.ID, m.ops.lastDiffHash)
+			runID := entries[m.ops.sel].run.ID
+			treeHash := ""
+			if m.ops.lastDiffRunID == runID {
+				treeHash = m.ops.lastDiffHash
+			}
+			return m.integrateRunCmd(runID, treeHash)
 		}
 	case "v":
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) {

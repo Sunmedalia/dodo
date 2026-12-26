@@ -249,6 +249,22 @@ func (m *Model) applyDelta(ev appport.AgentStreamEvent) {
 	}
 }
 
+func (m *Model) invalidateItemAndExploratoryNeighbors(idx int) {
+	m.invalidateCard(idx)
+	for _, neighbor := range []int{idx - 1, idx, idx + 1} {
+		if neighbor < 0 || neighbor >= len(m.items) {
+			continue
+		}
+		if gs, ge, grouped := m.exploratoryGroupRunAt(neighbor); grouped {
+			for j := gs; j <= ge; j++ {
+				m.invalidateCard(j)
+			}
+		} else {
+			m.invalidateCard(neighbor)
+		}
+	}
+}
+
 func (m *Model) applyItem(ev appport.AgentStreamEvent) {
 	if ev.Revision > m.revision {
 		m.revision = ev.Revision
@@ -266,8 +282,9 @@ func (m *Model) applyItem(ev appport.AgentStreamEvent) {
 
 	if it.ID != "" {
 		if idx, ok := m.itemIndexByID[it.ID]; ok && idx >= 0 && idx < len(m.items) {
+			m.invalidateItemAndExploratoryNeighbors(idx)
 			m.items[idx] = it
-			m.invalidateCard(idx)
+			m.invalidateItemAndExploratoryNeighbors(idx)
 			delete(m.toolDiffs, itemKey(idx, it))
 			if m.search.active && m.search.query != "" {
 				m.search.dirty = true
@@ -282,7 +299,7 @@ func (m *Model) applyItem(ev appport.AgentStreamEvent) {
 		m.itemIndexByID[it.ID] = idx
 	}
 	m.syncCardSliceLen()
-	m.invalidateCard(idx)
+	m.invalidateItemAndExploratoryNeighbors(idx)
 	if m.search.active && m.search.query != "" {
 		m.search.dirty = true
 	}

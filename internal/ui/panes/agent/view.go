@@ -457,6 +457,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 
 	// Composer paste/attachment pills take priority when clicked.
 	if m.composer.HandleMouse(ev, m.lastHits) {
+		m.syncRemovedImageAttachments()
 		m.composerFocused = true
 		m.composer.Focused = true
 		return m.syncComposerTriggers()

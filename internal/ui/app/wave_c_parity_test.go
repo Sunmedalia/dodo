@@ -146,6 +146,21 @@ func TestWaveC3PaneHeaderDragDropAndTabMerge(t *testing.T) {
 		t.Fatalf("expected JoinPane into Tab 2 pane pn_diff, got %+v", ds.joinCalls)
 	}
 	ds.mu.Unlock()
+
+	// 5. Drag inactive Tab 2 down onto Tab 1's pn_term body -> MergeTabIntoPane.
+	h.SendMouse(t2.X+1, t2.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(termRect.X+termRect.W/2, termRect.Y+termRect.H/2, tcell.ButtonPrimary, tcell.ModNone)
+	h.Draw()
+	if !strings.Contains(h.ViewText(), "Merge Tab") {
+		t.Fatalf("expected live 'Merge Tab' drop preview when dragging inactive Tab 2 onto Tab 1 canvas")
+	}
+	h.SendMouse(termRect.X+termRect.W/2, termRect.Y+termRect.H/2, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	ds.mu.Lock()
+	if len(ds.mergeCalls) != 1 || ds.mergeCalls[0].SrcTabID != 11 || ds.mergeCalls[0].DstTabID != 10 {
+		t.Fatalf("expected MergeTabIntoPane(src=11 -> dst=10), got %+v", ds.mergeCalls)
+	}
+	ds.mu.Unlock()
 }
 
 func TestWaveC3ShellMouseSelectionDragDoubleAndTripleClick(t *testing.T) {

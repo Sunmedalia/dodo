@@ -212,7 +212,7 @@ func (m *Model) AcceptsRawKeys() bool {
 	if m == nil {
 		return false
 	}
-	return m.searchEditing || m.gitModal != gitModalNone
+	return m.searchEditing || m.gitModal != gitModalNone || m.hasGitExtModal()
 }
 
 // FooterHints returns contextual key hints for the workbench status bar.
@@ -333,7 +333,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			cmd = m.handleKey(ev.EventKey, ctx)
 		}
 	case runtime.PasteMsg:
-		if m.gitModal != gitModalNone && m.gitForm != nil {
+		if m.hasGitExtModal() && m.gitExt.form != nil {
+			m.gitExt.form.HandlePaste(ev.Text)
+		} else if m.gitModal != gitModalNone && m.gitForm != nil {
 			m.gitForm.HandlePaste(ev.Text)
 		} else if m.searchEditing && m.searchInput.Insert(ev.Text) {
 			m.applySearch(m.searchInput.Value())
@@ -374,6 +376,16 @@ func (m *Model) resetWorkspaceState() {
 	m.diffView.SetUnifiedDiff("", "")
 	m.bannerText = ""
 	m.bannerStale = false
+	m.gitStatus = appport.GitStatusResult{}
+	m.gitLog = appport.GitLogResult{}
+	m.gitBranches = appport.GitBranchesResult{}
+	m.gitFileList.SetCount(0)
+	m.gitLogList.SetCount(0)
+	m.gitBranchList.SetCount(0)
+	m.gitModal = gitModalNone
+	m.gitForm = nil
+	m.gitConfirm = nil
+	m.gitExt = gitExtState{}
 }
 
 func (m *Model) handleEventEnvelope(ev appport.EventEnvelope, ctx pane.Context) runtime.Cmd {
@@ -437,7 +449,9 @@ func (m *Model) handleListLoaded(msg reviewListLoadedMsg, ctx pane.Context) runt
 
 	if len(m.files) == 0 {
 		m.selected = -1
-		m.diffView.SetUnifiedDiff("", "")
+		if m.activeTab == tabReview {
+			m.diffView.SetUnifiedDiff("", "")
+		}
 		return nil
 	}
 
@@ -471,7 +485,9 @@ func (m *Model) handleListLoaded(msg reviewListLoadedMsg, ctx pane.Context) runt
 			}
 		}
 	}
-	m.syncDiffView(sameFile, targetHunk, prevScrollY)
+	if m.activeTab == tabReview {
+		m.syncDiffView(sameFile, targetHunk, prevScrollY)
+	}
 	return nil
 }
 
@@ -617,9 +633,11 @@ func (m *Model) handleContextExpanded(msg reviewContextExpandedMsg, ctx pane.Con
 	}
 	m.expanded[key] = cur
 
-	if f, ok := m.SelectedFile(); ok && f.Path == msg.path && f.Revision == msg.rev {
-		prevScroll := m.diffView.ScrollY
-		m.syncDiffView(true, msg.hunkIdx, prevScroll)
+	if m.activeTab == tabReview {
+		if f, ok := m.SelectedFile(); ok && f.Path == msg.path && f.Revision == msg.rev {
+			prevScroll := m.diffView.ScrollY
+			m.syncDiffView(true, msg.hunkIdx, prevScroll)
+		}
 	}
 	m.setBanner(
 		kit.ToneInfo,

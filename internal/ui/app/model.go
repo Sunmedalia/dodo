@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -97,14 +96,15 @@ type themePersistResultMsg struct {
 }
 
 type tabDragState struct {
-	active    bool
-	dragging  bool
-	wsID      int
-	tabID     int
-	startX    int
-	lastX     int
-	origIndex int
-	curIndex  int
+	active          bool
+	dragging        bool
+	switchOnRelease bool
+	wsID            int
+	tabID           int
+	startX          int
+	lastX           int
+	origIndex       int
+	curIndex        int
 }
 
 // WorkbenchModel is the single-goroutine MVU root model for the next-gen Dodo
@@ -258,21 +258,6 @@ func New(opts Options) *WorkbenchModel {
 	return m
 }
 
-func normalizeThemeName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "dark":
-		return "dark"
-	case "light":
-		return "light"
-	case "high-contrast", "high_contrast", "highcontrast", "hc":
-		return "high-contrast"
-	case "", "auto":
-		return "auto"
-	default:
-		return "dark"
-	}
-}
-
 func (m *WorkbenchModel) now() time.Time {
 	if m.nowFn != nil {
 		return m.nowFn()
@@ -290,45 +275,6 @@ func (m *WorkbenchModel) setTerminalLight(isLight bool) {
 func (m *WorkbenchModel) setThemeName(name string) {
 	m.themeName = normalizeThemeName(name)
 	m.theme = theme.Resolve(m.themeName, m.terminalIsLight)
-}
-
-func (m *WorkbenchModel) setAndPersistTheme(name string) runtime.Cmd {
-	m.setThemeName(name)
-	label := m.themeName
-	if m.themeName == "auto" {
-		label = fmt.Sprintf("auto (%s)", m.theme.Name)
-	}
-	return runtime.Batch(
-		m.persistThemeCmd(m.themeName),
-		m.pushToast(kit.ToastInfo, "Theme", "Switched to "+label),
-	)
-}
-
-func (m *WorkbenchModel) persistThemeCmd(mode string) runtime.Cmd {
-	if m.opts.Client.Config == nil {
-		return nil
-	}
-	port := m.opts.Client.Config
-	val := mode
-	return func(ctx context.Context) runtime.Msg {
-		_, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{
-			ThemeMode: &val,
-			Persist:   true,
-		})
-		return themePersistResultMsg{Err: err}
-	}
-}
-
-func (m *WorkbenchModel) cycleTheme() runtime.Cmd {
-	order := []string{"dark", "light", "high-contrast", "auto"}
-	idx := 0
-	for i, name := range order {
-		if name == m.themeName {
-			idx = (i + 1) % len(order)
-			break
-		}
-	}
-	return m.setAndPersistTheme(order[idx])
 }
 
 // Store exposes the single-owner ClientStore.
@@ -364,6 +310,9 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 		AgentRevisions: m.agentRevisions,
 		NextRefreshSeq: m.store.NextRefreshSeq,
 	})
+	if m.ops.pauseEventSub {
+		delete(subs, store.SubKeyEvents)
+	}
 	if m.needsAnimationTick(visible) {
 		subs["ui:tick"] = func(ctx context.Context, send func(runtime.Msg)) {
 			ticker := time.NewTicker(120 * time.Millisecond)
@@ -406,6 +355,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 
 	switch ev := msg.(type) {
 	case runtime.ResizeMsg:
+		m.clearShellSelection()
 		if ev.Width > 0 {
 			m.width = ev.Width
 		}
@@ -452,6 +402,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 
 	case shutdownResultMsg:
+		m.ops.pauseEventSub = false
 		if ev.Err != nil {
 			m.closeOverlay()
 			return m, m.pushToast(kit.ToastError, "Shutdown", ev.Err.Error())

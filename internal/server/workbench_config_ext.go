@@ -2,12 +2,11 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"dodo/internal/agent/skills"
 	"dodo/internal/appport"
@@ -15,7 +14,12 @@ import (
 	"dodo/internal/core/events"
 )
 
+const fetchModelsRPCTimeout = 30 * time.Second
+
 func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) (appport.EcosystemSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.EcosystemSnapshot{}, ctx.Err()
+	}
 	if s == nil || s.k == nil {
 		return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
@@ -41,7 +45,7 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 		mcpMap[id] = appport.EcosystemMCPInfo{
 			ID:        id,
 			Source:    "global",
-			Transport: m.Transport,
+			Transport: m.EffectiveTransport(),
 			Command:   m.Command,
 			URL:       m.URL,
 			Disabled:  m.Disabled,
@@ -49,12 +53,13 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 		}
 	}
 	if s.m != nil && s.m.Catalog() != nil && root != "" {
-		for _, dm := range s.m.Catalog().DiscoverWorkspaceMCP(ctx, root, trusted) {
+		// Third parameter is isRemote; local workspace roots pass false.
+		for _, dm := range s.m.Catalog().DiscoverWorkspaceMCP(ctx, root, false) {
 			if _, exists := mcpMap[dm.ID]; !exists {
 				mcpMap[dm.ID] = appport.EcosystemMCPInfo{
 					ID:        dm.ID,
 					Source:    dm.Source,
-					Transport: dm.Config.Transport,
+					Transport: dm.Config.EffectiveTransport(),
 					Command:   dm.Config.Command,
 					URL:       dm.Config.URL,
 					Disabled:  dm.Config.Disabled,
@@ -98,26 +103,26 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 	secretsOK := true
 	secretsWarn := ""
 	if cfg.FilePath != "" {
-		secretsPath = config.AgentSecretsPath(cfg.FilePath)
-		if info, err := os.Stat(secretsPath); err == nil {
-			if perm := info.Mode().Perm(); perm&0o077 != 0 {
-				secretsOK = false
-				secretsWarn = fmt.Sprintf("mode %04o is too open (should be 0600)", perm)
-			}
+		secretsPath = config.ResolveReadableAgentSecretsPath(cfg.FilePath)
+		if secretsPath == "" {
+			secretsPath = config.AgentSecretsPath(cfg.FilePath)
+		}
+		if warn, insecure := config.CheckAgentSecretsPermissions(cfg.FilePath); insecure {
+			secretsOK = false
+			secretsWarn = warn
 		}
 	}
 
 	kb := make(map[string]string, len(cfg.Keybindings))
 	maps.Copy(kb, cfg.Keybindings)
 
-	reqPerm := cfg.NativeAgent.RequireCommandPermission == nil || *cfg.NativeAgent.RequireCommandPermission
 	return appport.EcosystemSnapshot{
 		Hooks:                hooks,
 		MCPServers:           mcps,
 		Skills:               skillList,
 		SandboxCommands:      cfg.NativeAgent.SandboxCommands,
-		SensitiveFilePolicy:  cfg.NativeAgent.SensitiveFilePolicy,
-		RequireCmdPermission: reqPerm,
+		SensitiveFilePolicy:  cfg.NativeAgent.EffectiveSensitiveFilePolicy(),
+		RequireCmdPermission: cfg.NativeAgent.EffectiveRequireCommandPermission(),
 		ExtraPaths:           append([]string(nil), cfg.ExtraPaths...),
 		Keybindings:          kb,
 		SecretsPath:          secretsPath,
@@ -128,6 +133,9 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 }
 
 func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, req appport.ProviderUpsertRequest) (appport.ConfigSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.ConfigSnapshot{}, ctx.Err()
+	}
 	if s == nil || s.k == nil {
 		return appport.ConfigSnapshot{}, appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
@@ -137,21 +145,29 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 	}
 	cfg := s.k.Config()
 	next := cfg
-	if next.NativeAgent.Providers == nil {
-		next.NativeAgent.Providers = map[string]config.LLMProviderConfig{}
-	} else {
-		cp := make(map[string]config.LLMProviderConfig, len(next.NativeAgent.Providers)+1)
-		maps.Copy(cp, next.NativeAgent.Providers)
-		next.NativeAgent.Providers = cp
+	cp := make(map[string]config.LLMProviderConfig, len(next.NativeAgent.Providers)+1)
+	maps.Copy(cp, next.NativeAgent.Providers)
+	next.NativeAgent.Providers = cp
+
+	existing, existed := next.NativeAgent.Providers[id]
+	existing.Models = slices.Clone(existing.Models)
+	mergeOnly := req.MergeOnly || (existed && strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.Kind) == "" && strings.TrimSpace(req.BaseURL) == "" && strings.TrimSpace(req.APIKeyEnv) == "")
+
+	if !mergeOnly || strings.TrimSpace(req.Name) != "" {
+		existing.Name = strings.TrimSpace(req.Name)
 	}
-	existing := next.NativeAgent.Providers[id]
-	existing.Name = strings.TrimSpace(req.Name)
-	if req.Kind != "" {
+	if strings.TrimSpace(req.Kind) != "" {
 		existing.Kind = strings.TrimSpace(req.Kind)
 	}
-	existing.BaseURL = strings.TrimSpace(req.BaseURL)
-	existing.APIKeyEnv = strings.TrimSpace(req.APIKeyEnv)
-	existing.Disabled = req.Disabled
+	if !mergeOnly || strings.TrimSpace(req.BaseURL) != "" {
+		existing.BaseURL = strings.TrimSpace(req.BaseURL)
+	}
+	if !mergeOnly || strings.TrimSpace(req.APIKeyEnv) != "" {
+		existing.APIKeyEnv = strings.TrimSpace(req.APIKeyEnv)
+	}
+	if !mergeOnly {
+		existing.Disabled = req.Disabled
+	}
 	if req.ContextWindow > 0 {
 		existing.ContextWindow = req.ContextWindow
 	}
@@ -161,29 +177,20 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 	if len(req.ModelIDs) > 0 {
 		existingSet := make(map[string]bool, len(existing.Models))
 		for _, m := range existing.Models {
-			existingSet[m.ID] = true
+			existingSet[strings.ToLower(strings.TrimSpace(m.ID))] = true
 		}
 		for _, mid := range req.ModelIDs {
 			mid = strings.TrimSpace(mid)
-			if mid != "" && !existingSet[mid] {
+			key := strings.ToLower(mid)
+			if mid != "" && !existingSet[key] {
 				existing.Models = append(existing.Models, config.ModelConfig{ID: mid, Name: mid})
-				existingSet[mid] = true
+				existingSet[key] = true
 			}
 		}
 	}
 	next.NativeAgent.Providers[id] = existing
 
-	if strings.TrimSpace(req.APIKey) != "" {
-		sec := make(map[string]string, len(next.AgentSecrets)+1)
-		maps.Copy(sec, next.AgentSecrets)
-		sec[id] = strings.TrimSpace(req.APIKey)
-		next.AgentSecrets = sec
-		if cfg.FilePath != "" {
-			if err := config.SaveAgentSecrets(cfg.FilePath, sec); err != nil {
-				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
-			}
-		}
-	}
+	// Validate & persist provider configuration BEFORE writing secrets to avoid orphaned credentials.
 	if cfg.FilePath != "" {
 		if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
 			if na.Providers == nil {
@@ -195,12 +202,27 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
+	if keyVal := strings.TrimSpace(req.APIKey); keyVal != "" {
+		sec := make(map[string]string, len(next.AgentSecrets)+1)
+		maps.Copy(sec, next.AgentSecrets)
+		sec[id] = keyVal
+		if cfg.FilePath != "" {
+			store, _ := config.OpenSecretStore(cfg.FilePath, cfg.SecretBackend)
+			if err := store.SaveProviders(sec); err != nil {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
+		}
+		next.AgentSecrets = sec
+	}
 	s.k.UpdateConfig(next)
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "provider:upsert:" + id})
 	return s.WorkbenchGetConfig(ctx)
 }
 
 func (s *WorkbenchDomainService) WorkbenchDeleteProvider(ctx context.Context, providerID string) (appport.ConfigSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.ConfigSnapshot{}, ctx.Err()
+	}
 	if s == nil || s.k == nil {
 		return appport.ConfigSnapshot{}, appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
@@ -214,6 +236,7 @@ func (s *WorkbenchDomainService) WorkbenchDeleteProvider(ctx context.Context, pr
 	maps.Copy(cp, next.NativeAgent.Providers)
 	delete(cp, id)
 	next.NativeAgent.Providers = cp
+
 	if cfg.FilePath != "" {
 		if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
 			delete(na.Providers, id)
@@ -222,12 +245,27 @@ func (s *WorkbenchDomainService) WorkbenchDeleteProvider(ctx context.Context, pr
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
+	if _, hadSecret := next.AgentSecrets[id]; hadSecret {
+		sec := make(map[string]string, len(next.AgentSecrets))
+		maps.Copy(sec, next.AgentSecrets)
+		delete(sec, id)
+		if cfg.FilePath != "" {
+			store, _ := config.OpenSecretStore(cfg.FilePath, cfg.SecretBackend)
+			if err := store.SaveProviders(sec); err != nil {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
+		}
+		next.AgentSecrets = sec
+	}
 	s.k.UpdateConfig(next)
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "provider:delete:" + id})
 	return s.WorkbenchGetConfig(ctx)
 }
 
 func (s *WorkbenchDomainService) WorkbenchFetchProviderModels(ctx context.Context, providerID string) (appport.FetchModelsResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.FetchModelsResult{}, ctx.Err()
+	}
 	if s == nil || s.k == nil || s.m == nil || s.m.Catalog() == nil {
 		return appport.FetchModelsResult{}, appport.NewError(appport.CodeUnavailable, "catalog service unavailable")
 	}
@@ -237,11 +275,19 @@ func (s *WorkbenchDomainService) WorkbenchFetchProviderModels(ctx context.Contex
 	if !ok {
 		return appport.FetchModelsResult{}, appport.NewError(appport.CodeNotFound, "provider not found: "+id)
 	}
-	apiKey := strings.TrimSpace(cfg.AgentSecrets[id])
-	if apiKey == "" && prov.APIKeyEnv != "" {
-		apiKey = strings.TrimSpace(os.Getenv(prov.APIKeyEnv))
+	apiKey, _ := config.ResolveProviderAPIKey(id, prov, cfg.AgentSecrets)
+	expandedProv := config.ExpandProviderConfigHeaders(prov, cfg.AgentSecrets)
+
+	callCtx := ctx
+	if callCtx == nil {
+		callCtx = context.Background()
 	}
-	models, err := s.m.Catalog().FetchModels(ctx, id, prov, apiKey, "")
+	if _, hasDeadline := callCtx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(callCtx, fetchModelsRPCTimeout)
+		defer cancel()
+	}
+	models, err := s.m.Catalog().FetchModels(callCtx, id, expandedProv, apiKey, "")
 	if err != nil {
 		return appport.FetchModelsResult{}, mapWorkbenchBackendErr(err)
 	}
@@ -256,7 +302,35 @@ func (s *WorkbenchDomainService) WorkbenchFetchProviderModels(ctx context.Contex
 	return appport.FetchModelsResult{ProviderID: id, Models: out}, nil
 }
 
+func isValidHookEvent(ev string) bool {
+	switch ev {
+	case "PreToolUse", "PostToolUse", "PostEdit", "Stop":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidHexAccent(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, req appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.EcosystemSnapshot{}, ctx.Err()
+	}
 	if s == nil || s.k == nil {
 		return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
@@ -264,72 +338,181 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 	next := cfg
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 
+	var persistErr error
 	switch op {
 	case "add_hook":
 		ev := strings.TrimSpace(req.Key)
 		cmdStr := strings.TrimSpace(req.Value)
-		if ev == "" || cmdStr == "" {
-			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook event and command are required")
+		if !isValidHookEvent(ev) {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "invalid hook event (expected PreToolUse, PostToolUse, PostEdit, or Stop)")
 		}
-		h := config.AgentHookConfig{Event: ev, MatchTool: strings.TrimSpace(req.Secondary), Command: cmdStr, Args: req.Args}
+		if cmdStr == "" {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook command is required")
+		}
+		h := config.AgentHookConfig{Event: ev, MatchTool: strings.TrimSpace(req.Secondary), Command: cmdStr, Args: append([]string(nil), req.Args...)}
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+				na.Hooks = append(append([]config.AgentHookConfig(nil), na.Hooks...), h)
+				return nil
+			})
+		}
 		next.NativeAgent.Hooks = append(append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...), h)
+
 	case "delete_hook":
 		if req.Index < 0 || req.Index >= len(next.NativeAgent.Hooks) {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook index out of range")
 		}
+		target := next.NativeAgent.Hooks[req.Index]
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+				idx := findMatchingHook(na.Hooks, req.Index, target)
+				if idx < 0 {
+					return appport.NewError(appport.CodeNotFound, "hook is defined in project config and cannot be deleted from global config")
+				}
+				na.Hooks = slices.Delete(append([]config.AgentHookConfig(nil), na.Hooks...), idx, idx+1)
+				return nil
+			})
+		}
 		hooks := append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...)
 		next.NativeAgent.Hooks = slices.Delete(hooks, req.Index, req.Index+1)
+
 	case "toggle_hook":
 		if req.Index < 0 || req.Index >= len(next.NativeAgent.Hooks) {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook index out of range")
 		}
+		target := next.NativeAgent.Hooks[req.Index]
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+				idx := findMatchingHook(na.Hooks, req.Index, target)
+				if idx < 0 {
+					return appport.NewError(appport.CodeNotFound, "hook is defined in project config and cannot be toggled in global config")
+				}
+				hooks := append([]config.AgentHookConfig(nil), na.Hooks...)
+				hooks[idx].Disabled = !hooks[idx].Disabled
+				na.Hooks = hooks
+				return nil
+			})
+		}
 		hooks := append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...)
 		hooks[req.Index].Disabled = !hooks[req.Index].Disabled
 		next.NativeAgent.Hooks = hooks
+
 	case "toggle_mcp":
 		id := strings.TrimSpace(req.Key)
-		if srv, ok := next.NativeAgent.MCPServers[id]; ok {
-			cp := make(map[string]config.MCPServerConfig, len(next.NativeAgent.MCPServers))
-			maps.Copy(cp, next.NativeAgent.MCPServers)
-			srv.Disabled = !srv.Disabled
-			cp[id] = srv
-			next.NativeAgent.MCPServers = cp
+		srv, ok := next.NativeAgent.MCPServers[id]
+		if !ok {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeNotFound, "global MCP server not found: "+id)
 		}
+		newDisabled := !srv.Disabled
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+				gs, gOK := na.MCPServers[id]
+				if !gOK {
+					return appport.NewError(appport.CodeNotFound, "MCP server is project-scoped; edit .dodo/mcp.json to modify")
+				}
+				cp := make(map[string]config.MCPServerConfig, len(na.MCPServers))
+				maps.Copy(cp, na.MCPServers)
+				gs.Disabled = newDisabled
+				cp[id] = gs
+				na.MCPServers = cp
+				return nil
+			})
+		}
+		cp := make(map[string]config.MCPServerConfig, len(next.NativeAgent.MCPServers))
+		maps.Copy(cp, next.NativeAgent.MCPServers)
+		srv.Disabled = newDisabled
+		cp[id] = srv
+		next.NativeAgent.MCPServers = cp
+
 	case "toggle_skill":
 		name := strings.TrimSpace(req.Key)
-		if name != "" {
-			dis := append([]string(nil), next.NativeAgent.Skills.Disabled...)
-			found := -1
+		if name == "" {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "skill name is required")
+		}
+		toggleList := func(in []string) []string {
+			dis := append([]string(nil), in...)
 			for i, d := range dis {
 				if strings.EqualFold(d, name) {
-					found = i
-					break
+					return slices.Delete(dis, i, i+1)
 				}
 			}
-			if found >= 0 {
-				dis = slices.Delete(dis, found, found+1)
-			} else {
-				dis = append(dis, name)
-			}
-			next.NativeAgent.Skills.Disabled = dis
+			return append(dis, name)
 		}
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+				na.Skills.Disabled = toggleList(na.Skills.Disabled)
+				return nil
+			})
+		}
+		next.NativeAgent.Skills.Disabled = toggleList(next.NativeAgent.Skills.Disabled)
+
 	case "set_safety":
-		switch strings.ToLower(strings.TrimSpace(req.Key)) {
+		key := strings.ToLower(strings.TrimSpace(req.Key))
+		switch key {
 		case "sandbox":
+			if cfg.FilePath != "" {
+				persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+					na.SandboxCommands = req.BoolVal
+					return nil
+				})
+			}
 			next.NativeAgent.SandboxCommands = req.BoolVal
 		case "sensitive_file_policy":
-			next.NativeAgent.SensitiveFilePolicy = strings.TrimSpace(req.Value)
+			pol := strings.ToLower(strings.TrimSpace(req.Value))
+			if pol != "confirm" && pol != "block" && pol != "allow" {
+				return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "invalid sensitive file policy (expected confirm, block, or allow)")
+			}
+			if cfg.FilePath != "" {
+				persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+					na.SensitiveFilePolicy = pol
+					return nil
+				})
+			}
+			next.NativeAgent.SensitiveFilePolicy = pol
 		case "require_cmd_permission":
 			v := req.BoolVal
+			if cfg.FilePath != "" {
+				persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
+					vv := v
+					na.RequireCommandPermission = &vv
+					return nil
+				})
+			}
 			next.NativeAgent.RequireCommandPermission = &v
+		default:
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "unknown safety key "+req.Key)
 		}
+
 	case "add_path":
 		p := strings.TrimSpace(req.Value)
-		if p != "" && !slices.Contains(next.ExtraPaths, p) {
+		if p == "" {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "path is required")
+		}
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateExtraPathsConfig(cfg.FilePath, func(paths []string) ([]string, error) {
+				if !slices.Contains(paths, p) {
+					paths = append(paths, p)
+				}
+				return paths, nil
+			})
+		}
+		if !slices.Contains(next.ExtraPaths, p) {
 			next.ExtraPaths = append(append([]string(nil), next.ExtraPaths...), p)
 		}
+
 	case "remove_path":
 		p := strings.TrimSpace(req.Value)
+		if cfg.FilePath != "" {
+			persistErr = config.UpdateExtraPathsConfig(cfg.FilePath, func(paths []string) ([]string, error) {
+				out := make([]string, 0, len(paths))
+				for _, ep := range paths {
+					if ep != p {
+						out = append(out, ep)
+					}
+				}
+				return out, nil
+			})
+		}
 		filtered := make([]string, 0, len(next.ExtraPaths))
 		for _, ep := range next.ExtraPaths {
 			if ep != p {
@@ -337,54 +520,76 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 			}
 		}
 		next.ExtraPaths = filtered
+
 	case "set_keybinding":
 		chord := strings.TrimSpace(req.Key)
 		action := strings.TrimSpace(req.Value)
 		if chord == "" {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "chord key is required")
 		}
+		if cfg.FilePath != "" {
+			persistErr = config.PatchSettings(cfg.FilePath, []config.JSONCPatch{{Path: []string{"keybindings", chord}, Value: action}})
+		}
 		kb := make(map[string]string, len(next.Keybindings)+1)
 		maps.Copy(kb, next.Keybindings)
 		kb[chord] = action
 		next.Keybindings = kb
+
 	case "delete_keybinding":
 		chord := strings.TrimSpace(req.Key)
+		if chord == "" {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "chord key is required")
+		}
+		if cfg.FilePath != "" {
+			persistErr = config.DeleteSettingPath(cfg.FilePath, []string{"keybindings", chord})
+		}
 		kb := make(map[string]string, len(next.Keybindings))
 		maps.Copy(kb, next.Keybindings)
 		delete(kb, chord)
 		next.Keybindings = kb
+
 	case "set_accent":
-		next.Theme.Accent = strings.TrimSpace(req.Value)
+		accent := strings.TrimSpace(req.Value)
+		if !isValidHexAccent(accent) {
+			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "accent color must be empty or #rrggbb hex")
+		}
+		if cfg.FilePath != "" {
+			if accent == "" {
+				persistErr = config.DeleteSettingPath(cfg.FilePath, []string{"theme", "accent"})
+			} else {
+				persistErr = config.PatchSettings(cfg.FilePath, []config.JSONCPatch{{Path: []string{"theme", "accent"}, Value: accent}})
+			}
+		}
+		next.Theme.Accent = accent
+
 	case "fix_secrets_perm":
 		if cfg.FilePath != "" {
-			_ = os.Chmod(config.AgentSecretsPath(cfg.FilePath), 0o600)
+			if err := config.FixAgentSecretsPermissions(cfg.FilePath); err != nil {
+				return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
 		}
+
 	default:
 		return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "unknown ecosystem op "+req.Op)
 	}
 
-	if cfg.FilePath != "" {
-		switch op {
-		case "add_hook", "delete_hook", "toggle_hook", "toggle_mcp", "toggle_skill", "set_safety":
-			_ = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				na.Hooks = next.NativeAgent.Hooks
-				na.MCPServers = next.NativeAgent.MCPServers
-				na.Skills.Disabled = next.NativeAgent.Skills.Disabled
-				na.SandboxCommands = next.NativeAgent.SandboxCommands
-				na.SensitiveFilePolicy = next.NativeAgent.SensitiveFilePolicy
-				na.RequireCommandPermission = next.NativeAgent.RequireCommandPermission
-				return nil
-			})
-		case "add_path", "remove_path":
-			_ = config.PatchSettings(cfg.FilePath, []config.JSONCPatch{{Path: []string{"extraPaths"}, Value: next.ExtraPaths}})
-		case "set_keybinding", "delete_keybinding":
-			_ = config.PatchSettings(cfg.FilePath, []config.JSONCPatch{{Path: []string{"keybindings"}, Value: next.Keybindings}})
-		case "set_accent":
-			_ = config.PatchSettings(cfg.FilePath, []config.JSONCPatch{{Path: []string{"theme", "accent"}, Value: next.Theme.Accent}})
-		}
+	if persistErr != nil {
+		return appport.EcosystemSnapshot{}, mapWorkbenchBackendErr(persistErr)
 	}
 
 	s.k.UpdateConfig(next)
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "ecosystem:" + op})
 	return s.WorkbenchInspectEcosystem(ctx)
+}
+
+func findMatchingHook(hooks []config.AgentHookConfig, hintIdx int, target config.AgentHookConfig) int {
+	if hintIdx >= 0 && hintIdx < len(hooks) && hooks[hintIdx].Event == target.Event && hooks[hintIdx].Command == target.Command && hooks[hintIdx].MatchTool == target.MatchTool {
+		return hintIdx
+	}
+	for i, h := range hooks {
+		if h.Event == target.Event && h.Command == target.Command && h.MatchTool == target.MatchTool {
+			return i
+		}
+	}
+	return -1
 }

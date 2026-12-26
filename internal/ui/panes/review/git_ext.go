@@ -9,7 +9,6 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
-	"github.com/gdamore/tcell/v3"
 )
 
 type gitExtModalKind uint8
@@ -167,7 +166,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 			m.gitExt.prDetail = ev.res.PR
 			m.gitExt.detailScroll = 0
 		}
-		if ev.res.Diff != "" {
+		if ev.res.Diff != "" && m.activeTab == tabGitPRs {
 			m.gitExt.prDiff = ev.res.Diff
 			m.gitExt.prShowDiff = true
 			m.diffView.SetUnifiedDiff(fmt.Sprintf("PR #%d", m.selectedPRNumber()), ev.res.Diff)
@@ -263,11 +262,15 @@ func (m *Model) handleGitChangesExtKey(name string, ctx pane.Context) (runtime.C
 		}
 	case "h":
 		if f, ok := m.selectedGitFile(); ok {
+			hunkIdx := m.diffView.CurrentHunk()
+			if hunkIdx < 0 {
+				return nil, true
+			}
 			return m.gitStageHunkCmd(wsID, appport.GitStageHunkRequest{
 				WorkspaceID: wsID,
 				Path:        f.Path,
 				Staged:      m.gitDiffStaged && f.Staged,
-				HunkIndex:   max(0, m.diffView.CurrentHunk()),
+				HunkIndex:   hunkIdx,
 			}), true
 		}
 	case "t":
@@ -289,7 +292,7 @@ func (m *Model) handleGitChangesExtKey(name string, ctx pane.Context) (runtime.C
 }
 
 func (m *Model) handleGitHistoryExtKey(name string, ctx pane.Context) (runtime.Cmd, bool) {
-	if m.gitAdv() == nil || m.historyFocusBranches {
+	if m.gitAdv() == nil {
 		return nil, false
 	}
 	wsID := m.effectiveWorkspaceID(ctx)
@@ -297,20 +300,32 @@ func (m *Model) handleGitHistoryExtKey(name string, ctx pane.Context) (runtime.C
 		switch name {
 		case "escape", "q":
 			m.gitExt.commitInspect = false
-			return nil, true
 		case "j", "down":
 			if m.gitExt.commitFileSel < len(m.gitExt.commitFiles)-1 {
 				m.gitExt.commitFileSel++
 				return m.gitCommitFileDiffCmd(wsID, m.gitExt.commitHash, m.gitExt.commitFiles[m.gitExt.commitFileSel]), true
 			}
-			return nil, true
 		case "k", "up":
 			if m.gitExt.commitFileSel > 0 {
 				m.gitExt.commitFileSel--
 				return m.gitCommitFileDiffCmd(wsID, m.gitExt.commitHash, m.gitExt.commitFiles[m.gitExt.commitFileSel]), true
 			}
-			return nil, true
+		case "pagedown", "ctrl+d":
+			m.diffView.ScrollBy(max(1, m.lastHeight/2))
+		case "pageup", "ctrl+u":
+			m.diffView.ScrollBy(-max(1, m.lastHeight/2))
+		case "]":
+			m.diffView.NextHunk()
+		case "[":
+			m.diffView.PrevHunk()
+		case "v":
+			m.toggleDiffMode(ctx)
+		case "w":
+			m.diffView.WrapLines = !m.diffView.WrapLines
 		}
+		return nil, true
+	}
+	if m.historyFocusBranches {
 		return nil, false
 	}
 	if name == "enter" {
@@ -415,6 +430,18 @@ func (m *Model) handleGitPRsKey(name string, ctx pane.Context) runtime.Cmd {
 		}
 	case "ctrl+r":
 		return m.gitListPRsCmd(wsID)
+	case "pagedown", "ctrl+d":
+		if m.gitExt.prShowDiff {
+			m.diffView.ScrollBy(max(1, m.lastHeight/2))
+		} else {
+			m.gitExt.detailScroll += max(1, m.lastHeight/2)
+		}
+	case "pageup", "ctrl+u":
+		if m.gitExt.prShowDiff {
+			m.diffView.ScrollBy(-max(1, m.lastHeight/2))
+		} else {
+			m.gitExt.detailScroll = max(0, m.gitExt.detailScroll-max(1, m.lastHeight/2))
+		}
 	}
 	return nil
 }
@@ -473,125 +500,10 @@ func (m *Model) handleGitIssuesKey(name string, ctx pane.Context) runtime.Cmd {
 		}
 	case "ctrl+r":
 		return m.gitListIssuesCmd(wsID)
-	}
-	return nil
-}
-
-// --- Modal Handling ---
-
-func (m *Model) handleGitExtModalKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
-	wsID := m.effectiveWorkspaceID(ctx)
-	if m.gitExt.modal == extModalStash {
-		name := kit.NormalizeKey(ev)
-		switch name {
-		case "escape", "q":
-			m.gitExt.modal = extModalNone
-		case "j", "down":
-			if m.gitExt.stashSel < len(m.gitExt.stashes)-1 {
-				m.gitExt.stashSel++
-			}
-		case "k", "up":
-			if m.gitExt.stashSel > 0 {
-				m.gitExt.stashSel--
-			}
-		case "a":
-			fm := kit.NewFormModal(m.paneUID+":stash_push", "Push Stash")
-			fm.Open("Save Changes to Stash", "Stash", []kit.FormField{
-				{ID: "message", Label: "Message (optional)", Kind: kit.FieldText, Placeholder: "WIP description"},
-			}, nil)
-			m.gitExt.form = fm
-			m.gitExt.modal = extModalStashPush
-		case "p", "y", "d":
-			if m.gitExt.stashSel >= 0 && m.gitExt.stashSel < len(m.gitExt.stashes) {
-				op := "pop"
-				if name == "y" {
-					op = "apply"
-				} else if name == "d" {
-					op = "drop"
-				}
-				ref := m.gitExt.stashes[m.gitExt.stashSel].Ref
-				m.gitExt.modal = extModalNone
-				return m.gitStashActionCmd(wsID, appport.GitStashRequest{WorkspaceID: wsID, Op: op, Ref: ref})
-			}
-		}
-		return nil
-	}
-	if m.gitExt.form != nil {
-		return m.finishGitExtForm(m.gitExt.form.HandleKey(ev), wsID)
-	}
-	if m.gitExt.confirm != nil {
-		return m.finishGitExtConfirm(m.gitExt.confirm.HandleKey(ev), wsID)
-	}
-	m.gitExt.modal = extModalNone
-	return nil
-}
-
-func (m *Model) finishGitExtForm(res kit.FormResult, wsID int) runtime.Cmd {
-	if res.Canceled {
-		m.gitExt.modal = extModalNone
-		m.gitExt.form = nil
-		return nil
-	}
-	if !res.Submitted {
-		return nil
-	}
-	kind := m.gitExt.modal
-	m.gitExt.modal = extModalNone
-	m.gitExt.form = nil
-	switch kind {
-	case extModalStashPush:
-		return m.gitStashActionCmd(wsID, appport.GitStashRequest{WorkspaceID: wsID, Op: "push", Message: strings.TrimSpace(res.Values["message"])})
-	case extModalMerge:
-		return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "merge", Ref: strings.TrimSpace(res.Values["ref"])})
-	case extModalCreatePR:
-		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{
-			WorkspaceID: wsID, Op: "create",
-			Title: strings.TrimSpace(res.Values["title"]),
-			Base:  strings.TrimSpace(res.Values["base"]),
-			Body:  strings.TrimSpace(res.Values["body"]),
-			Draft: res.Bools["draft"],
-		})
-	case extModalCommentPR:
-		act := strings.TrimSpace(res.Values["action"])
-		op := "review"
-		if act == "comment" {
-			op = "comment"
-		}
-		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{
-			WorkspaceID: wsID, Op: op, Number: m.selectedPRNumber(),
-			ReviewAction: act, Body: strings.TrimSpace(res.Values["body"]),
-		})
-	case extModalCreateIssue:
-		return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{
-			WorkspaceID: wsID, Op: "create",
-			Title: strings.TrimSpace(res.Values["title"]),
-			Body:  strings.TrimSpace(res.Values["body"]),
-		})
-	case extModalCommentIssue:
-		return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{
-			WorkspaceID: wsID, Op: "comment", Number: m.selectedIssueNumber(),
-			Body: strings.TrimSpace(res.Values["body"]),
-		})
-	}
-	return nil
-}
-
-func (m *Model) finishGitExtConfirm(res kit.ConfirmResult, wsID int) runtime.Cmd {
-	if res.Canceled || res.OptionID == "cancel" {
-		m.gitExt.modal = extModalNone
-		m.gitExt.confirm = nil
-		return nil
-	}
-	if res.OptionID == "" {
-		return nil
-	}
-	kind := m.gitExt.modal
-	m.gitExt.modal = extModalNone
-	m.gitExt.confirm = nil
-	if kind == extModalMergePR {
-		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{
-			WorkspaceID: wsID, Op: "merge", Number: m.selectedPRNumber(), MergeMethod: res.OptionID,
-		})
+	case "pagedown", "ctrl+d":
+		m.gitExt.detailScroll += max(1, m.lastHeight/2)
+	case "pageup", "ctrl+u":
+		m.gitExt.detailScroll = max(0, m.gitExt.detailScroll-max(1, m.lastHeight/2))
 	}
 	return nil
 }

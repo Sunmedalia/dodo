@@ -320,15 +320,18 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	tx := clampInt(mx-body.X, 0, body.W-1)
 	ty := clampInt(my-body.Y, 0, body.H-1)
 
-	// Ctrl/Meta+Click opens OSC 8 hyperlinks or plain HTTP(S) URLs under the cursor.
+	// Ctrl/Meta+Click opens safe HTTP(S)/mailto hyperlinks under the cursor.
 	if primaryPressed && inBody && m.mode == modeLive && mod&(tcell.ModCtrl|tcell.ModMeta) != 0 {
 		absRow := m.topAbsRow(body.H) + ty
 		if rawURL := m.urlAtCell(absRow, tx, body.W); rawURL != "" {
-			if ctx.OpenURL != nil {
+			if isSafeExternalURL(rawURL) && ctx.OpenURL != nil {
 				ctx.OpenURL(rawURL)
 			} else if ctx.CopyText != nil {
 				ctx.CopyText(rawURL)
 			}
+			// Do not let a subsequent button release leak an orphan mouse release to DEC apps.
+			m.forwardedMouseHeld = false
+			m.lastMouseBtns = btns &^ mouseClickButtonsMask
 			return nil
 		}
 	}
@@ -504,4 +507,13 @@ func (m *Model) urlAtCell(absRow, col, width int) string {
 		}
 	}
 	return ""
+}
+
+func isSafeExternalURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "-") || strings.ContainsAny(s, "\x00\r\n") {
+		return false
+	}
+	low := strings.ToLower(s)
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:")
 }

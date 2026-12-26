@@ -106,6 +106,18 @@ func TestFormModalValidationToggleSelectAndSubmit(t *testing.T) {
 	if !res.Submitted || res.Values["title"] != "feat-auth" || res.Values["mode"] != "Git Worktree" || !res.Bools["amend"] || res.Values["notes"] != "line 1\nline 2" {
 		t.Fatalf("unexpected form submission: %+v", res)
 	}
+
+	// Regression: pressing bare Enter inside a required FieldMultiline must submit intact text (not Clear first).
+	fm2 := NewFormModal("form:multi_enter", "Send Message")
+	fm2.Open("Send Message", "Send", []FormField{
+		{ID: "body", Label: "Message", Kind: FieldMultiline, Required: true},
+		{ID: "kind", Label: "Kind", Kind: FieldSelect, Options: []string{"a", "b", "c"}, Value: "b"},
+	}, nil)
+	fm2.HandlePaste("hello world")
+	res2 := fm2.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !res2.Submitted || res2.Values["body"] != "hello world" || res2.Values["kind"] != "b" {
+		t.Fatalf("expected FieldMultiline Enter submit to preserve text and FieldSelect Value, got %+v err=%q", res2, fm2.Error)
+	}
 }
 
 func TestTabBarOverflowWindowKeepsActiveVisible(t *testing.T) {

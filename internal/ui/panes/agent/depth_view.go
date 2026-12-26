@@ -176,10 +176,15 @@ func (m *Model) renderMCPModalBody(c *render.Canvas, rect layout.Rect, th theme.
 		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "No MCP servers configured in this workspace.", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		return
 	}
-	for row := 0; row < rect.H && row < len(m.depth.mcpServers); row++ {
-		srv := m.depth.mcpServers[row]
+	start := 0
+	if rect.H > 0 && m.depth.mcpSel >= rect.H {
+		start = m.depth.mcpSel - rect.H + 1
+	}
+	for row := 0; row < rect.H && start+row < len(m.depth.mcpServers); row++ {
+		idx := start + row
+		srv := m.depth.mcpServers[idx]
 		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-		if row == m.depth.mcpSel {
+		if idx == m.depth.mcpSel {
 			st = th.SelectionStyle()
 		}
 		c.Fill(layout.Rect{X: rect.X, Y: rect.Y + row, W: rect.W, H: 1}, ' ', st)

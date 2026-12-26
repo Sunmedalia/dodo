@@ -306,7 +306,7 @@ func (m *Model) openComposeModal(replyTo *appport.InboxMessage) {
 	fm := kit.NewFormModal(m.paneUID+":compose", title)
 	fm.Open(title, "Send", []kit.FormField{
 		{ID: "to", Label: "To (agent/pane/alias, optional)", Kind: kit.FieldText, Value: toVal, Placeholder: "e.g. claude, codex, or leave blank for broadcast"},
-		{ID: "kind", Label: "Kind", Kind: kit.FieldSelect, Options: []string{"message", "handoff", "note"}, Value: "message"},
+		{ID: "kind", Label: "Kind", Kind: kit.FieldSelect, Options: []string{"message", "handoff", "status"}, Value: "message"},
 		{ID: "title", Label: "Title", Kind: kit.FieldText, Value: subjVal, Placeholder: "Short subject"},
 		{ID: "body", Label: "Message", Kind: kit.FieldMultiline, Required: true, Placeholder: "Write message body…"},
 	}, nil)
@@ -529,10 +529,15 @@ func (m *Model) ackCmd(ids []uint64, unread, all bool) runtime.Cmd {
 	if m.port == nil {
 		return nil
 	}
+	wsID := m.workspaceID
+	if all && m.allWorkspaces {
+		wsID = 0
+	}
 	req := appport.InboxAckRequest{
+		Reader:      "human",
 		Unread:      unread,
 		AllMessages: all,
-		WorkspaceID: m.workspaceID,
+		WorkspaceID: wsID,
 		IDs:         append([]uint64(nil), ids...),
 	}
 	summary := "Marked read"

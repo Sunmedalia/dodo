@@ -257,7 +257,7 @@ var builtinSlashCommands = []slashCommandSpec{
 	{"/bypass", "", "Bypass approvals (YOLO)"},
 	{"/effort", "[level]", "Reasoning effort (off|low|medium|high|max)"},
 	{"/model", "[id]", "Switch provider/model"},
-	{"/verify", "[policy]", "Post-edit auto-verify (off|ask|auto)"},
+	{"/verify", "[policy]", "Post-edit auto-verify (off|on_failure|always)"},
 	{"/goal", "[objective]", "Autonomous goal run (start|pause|resume|stop)"},
 	{"/loop", "[interval] [prompt]", "Periodic/continuous loop (pause|resume|trigger|stop)"},
 	{"/plan", "", "Toggle plan progress bar"},

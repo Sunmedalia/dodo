@@ -3,9 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os/exec"
+	goruntime "runtime"
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 )
@@ -244,4 +248,43 @@ func nonEmptyStr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func (m *WorkbenchModel) openExternalURL(rawURL string) runtime.Cmd {
+	cleanURL := strings.TrimSpace(rawURL)
+	if cleanURL == "" || strings.HasPrefix(cleanURL, "-") || strings.ContainsAny(cleanURL, "\x00\r\n") {
+		return nil
+	}
+	parsed, err := url.Parse(cleanURL)
+	if err != nil {
+		return nil
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" && scheme != "mailto" {
+		return runtime.Batch(
+			m.copyText(cleanURL),
+			m.pushToast(kit.ToastWarning, "URL", "Blocked non-HTTP(S) URL; copied to clipboard"),
+		)
+	}
+	var cmd *exec.Cmd
+	switch goruntime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", "--", cleanURL)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", cleanURL)
+	default:
+		cmd = exec.Command("xdg-open", cleanURL)
+	}
+	if err := cmd.Start(); err != nil {
+		return runtime.Batch(
+			m.copyText(cleanURL),
+			m.pushToast(kit.ToastInfo, "URL", "Copied URL (open failed)"),
+		)
+	}
+	go func() { _ = cmd.Wait() }()
+	label := cleanURL
+	if len(label) > 48 {
+		label = label[:45] + "..."
+	}
+	return m.pushToast(kit.ToastInfo, "Opened URL", label)
 }

@@ -401,8 +401,8 @@ func agentMetaChanged(a, b appport.AgentTranscriptSnapshot) bool {
 		a.PromptEstimated != b.PromptEstimated ||
 		a.LastCacheRead != b.LastCacheRead ||
 		a.HasPricing != b.HasPricing ||
-		a.CostUSD != b.CostUSD ||
-		a.OutputTokensPerSecond != b.OutputTokensPerSecond ||
+		sanitizeFiniteFloat(a.CostUSD) != sanitizeFiniteFloat(b.CostUSD) ||
+		sanitizeFiniteFloat(a.OutputTokensPerSecond) != sanitizeFiniteFloat(b.OutputTokensPerSecond) ||
 		a.SpeedEstimated != b.SpeedEstimated ||
 		!a.TurnStartedAt.Equal(b.TurnStartedAt) ||
 		a.ThinkingDisplay != b.ThinkingDisplay ||

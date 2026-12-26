@@ -67,6 +67,11 @@ func (m *MultilineComposer) Undo() bool {
 	m.runes = slices.Clone(prev.runes)
 	m.cursor = min(max(0, prev.cursor), len(m.runes))
 	m.pastes = cloneFoldedPastes(prev.pastes)
+	for _, p := range m.pastes {
+		if p.ID >= m.nextPasteID {
+			m.nextPasteID = p.ID + 1
+		}
+	}
 	m.preferredCol = -1
 	m.histIdx = len(m.history)
 	return true
@@ -83,6 +88,11 @@ func (m *MultilineComposer) Redo() bool {
 	m.runes = slices.Clone(next.runes)
 	m.cursor = min(max(0, next.cursor), len(m.runes))
 	m.pastes = cloneFoldedPastes(next.pastes)
+	for _, p := range m.pastes {
+		if p.ID >= m.nextPasteID {
+			m.nextPasteID = p.ID + 1
+		}
+	}
 	m.preferredCol = -1
 	m.histIdx = len(m.history)
 	return true

@@ -52,6 +52,9 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 		km.prefixKey = customPrefix
 		rebound := make(map[string]string, len(defaults))
 		for chord, action := range defaults {
+			if chord == customPrefix {
+				continue // remove conflicting direct binding when prefix is rebound to this key
+			}
 			if rest, ok := strings.CutPrefix(chord, "ctrl+b>"); ok {
 				if rest == "ctrl+b" {
 					rest = customPrefix
@@ -65,7 +68,7 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 	}
 	// Apply defaults first.
 	for chord, action := range defaults {
-		km.bind(chord, action)
+		km.bindSteps(parseChordSteps(chord), action)
 	}
 	// Apply user overrides from cfg.Keybindings.
 	if len(overrides) > 0 {
@@ -76,16 +79,16 @@ func newKeybindingMap(overrides map[string]string) *keybindingMap {
 			if kLow == "prefix" || kLow == "app.prefix" || vLow == "prefix" || vLow == "app.prefix" {
 				continue
 			}
-			chord := normalizeChordSpec(rawChord)
+			steps := parseChordSteps(rawChord)
 			action := canonicalKeyAction(rawAction)
-			if chord == "" {
+			if len(steps) == 0 {
 				continue
 			}
 			if action == "" || action == "unbind" || action == "none" {
-				km.unbind(chord)
+				km.unbindSteps(steps)
 				continue
 			}
-			km.bind(chord, action)
+			km.bindSteps(steps, action)
 		}
 	}
 	km.rebuildIndex()
@@ -200,21 +203,43 @@ func defaultKeybindings() map[string]string {
 	return b
 }
 
-func normalizeChordSpec(raw string) string {
+// parseChordSteps splits a Ghostty-style chord spec ("ctrl+b>v", "ctrl+b>>", "alt+1")
+// into normalized key tokens while preserving a literal '>' key step (e.g. "ctrl+b>>" -> ["ctrl+b", ">"]).
+func parseChordSteps(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return ""
+		return nil
 	}
-	parts := strings.Split(raw, ">")
+	var parts []string
+	cur := strings.Builder{}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '>' {
+			if cur.Len() == 0 {
+				// Literal '>' token (either standalone ">" or immediately following a '>' delimiter).
+				parts = append(parts, ">")
+				if i+1 < len(raw) && raw[i+1] == '>' {
+					i++ // consume separator after literal '>'
+				}
+				continue
+			}
+			parts = append(parts, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(raw[i])
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
 		k := normalizeKeyToken(p)
 		if k == "" {
-			return ""
+			return nil
 		}
 		out = append(out, k)
 	}
-	return strings.Join(out, ">")
+	return out
 }
 
 func normalizeKeyToken(tok string) string {
@@ -234,6 +259,10 @@ func normalizeKeyToken(tok string) string {
 		return "enter"
 	case "spc":
 		return "space"
+	case "gt":
+		return ">"
+	case "lt":
+		return "<"
 	case "ctrl+@", "ctrl+spc":
 		return "ctrl+space"
 	}
@@ -243,6 +272,9 @@ func normalizeKeyToken(tok string) string {
 	}
 	if strings.HasPrefix(lower, "m-") && len(lower) > 2 {
 		return "alt+" + normalizeKeyToken(lower[2:])
+	}
+	if strings.HasPrefix(lower, "s-") && len(lower) > 2 {
+		return "shift+" + strings.ToLower(strings.TrimSpace(lower[2:]))
 	}
 	return lower
 }
@@ -347,8 +379,10 @@ func canonicalKeyAction(raw string) string {
 	}
 }
 
-func (km *keybindingMap) bind(chord, action string) {
-	steps := strings.Split(chord, ">")
+func (km *keybindingMap) bindSteps(steps []string, action string) {
+	if len(steps) == 0 {
+		return
+	}
 	cur := km.root
 	for _, step := range steps {
 		if cur.children == nil {
@@ -364,17 +398,32 @@ func (km *keybindingMap) bind(chord, action string) {
 	cur.action = action
 }
 
-func (km *keybindingMap) unbind(chord string) {
-	steps := strings.Split(chord, ">")
+func (km *keybindingMap) unbindSteps(steps []string) {
+	if len(steps) == 0 {
+		return
+	}
+	path := make([]*chordNode, 0, len(steps)+1)
 	cur := km.root
+	path = append(path, cur)
 	for _, step := range steps {
 		if cur == nil || cur.children == nil {
 			return
 		}
 		cur = cur.children[step]
+		if cur == nil {
+			return
+		}
+		path = append(path, cur)
 	}
-	if cur != nil {
-		cur.action = ""
+	cur.action = ""
+	// Prune empty leaf nodes upward so unbound chords do not leave zombie prefixes.
+	for i := len(steps) - 1; i >= 0; i-- {
+		node := path[i+1]
+		if node.action == "" && len(node.children) == 0 {
+			delete(path[i].children, steps[i])
+		} else {
+			break
+		}
 	}
 }
 

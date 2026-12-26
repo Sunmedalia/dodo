@@ -570,7 +570,9 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 		return nil
 	}
 	prevPath := previewDisplayPath(m.preview)
+	prevStartLine := max(1, m.preview.StartLine)
 	prevScrollY := m.codeView.ScrollY
+	prevTopLine := prevStartLine + prevScrollY
 	m.preview = msg.result
 	m.preview.Lines = append([]string(nil), msg.result.Lines...)
 	m.previewLoaded = true
@@ -592,8 +594,12 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 	} else if msg.jumpLine > 0 {
 		m.markdownRaw = true
 	}
-	m.codeView.StartLine = max(1, m.preview.StartLine)
+	newStartLine := max(1, m.preview.StartLine)
+	m.codeView.StartLine = newStartLine
 	m.codeView.SetContent(langPath, content)
+	if prevPath != "" && prevPath == langPath && prevStartLine != newStartLine && m.codeView.SelectActive {
+		m.codeView.SelectAnchor = max(0, m.codeView.SelectAnchor+(prevStartLine-newStartLine))
+	}
 	if isMarkdownFile(langPath) {
 		m.mdView.SetContent(langPath, content)
 	} else {
@@ -609,11 +615,10 @@ func (m *Model) handlePreviewLoaded(msg previewLoadedMsg, ctx pane.Context) runt
 	}
 
 	if msg.jumpLine > 0 {
-		startLine := max(1, m.preview.StartLine)
-		targetIdx := max(0, msg.jumpLine-startLine)
+		targetIdx := max(0, msg.jumpLine-newStartLine)
 		m.codeView.ScrollToLine(targetIdx)
 	} else if msg.preserveScroll && prevPath != "" && prevPath == langPath {
-		m.codeView.ScrollY = prevScrollY
+		m.codeView.ScrollY = max(0, prevTopLine-newStartLine)
 		m.codeView.ClampScroll()
 	} else {
 		m.codeView.Top()

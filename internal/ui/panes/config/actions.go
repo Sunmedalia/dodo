@@ -41,7 +41,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.rebuildRows()
 		return nil
 	case "r", "ctrl+r":
-		return m.loadConfigCmd("reload")
+		return runtime.Batch(m.loadConfigCmd("reload"), m.loadEcosystemCmd("reload"))
 	case "tab":
 		if m.lastWidth >= responsiveSplitMin {
 			m.focusSection = !m.focusSection
@@ -341,7 +341,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.modifiedOnly = !m.modifiedOnly
 		m.rebuildRows()
 	case m.btnID("reload"):
-		return m.loadConfigCmd("reload")
+		return runtime.Batch(m.loadConfigCmd("reload"), m.loadEcosystemCmd("reload"))
 	}
 	return nil
 }

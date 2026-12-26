@@ -179,8 +179,8 @@ func TestWaveD2ConfigEcosystemProvidersHooksMCPSafetyAndKeybindings(t *testing.T
 	if len(fp.fetchedModels) != 1 || fp.fetchedModels[0] != "anthropic" {
 		t.Fatalf("expected FetchProviderModels('anthropic'), got %v", fp.fetchedModels)
 	}
-	if len(fp.upserts) != 1 || fp.upserts[0].ID != "anthropic" {
-		t.Fatalf("expected UpsertProvider after fetching /models, got %+v", fp.upserts)
+	if len(fp.upserts) != 1 || fp.upserts[0].ID != "anthropic" || !fp.upserts[0].MergeOnly {
+		t.Fatalf("expected MergeOnly UpsertProvider after fetching /models, got %+v", fp.upserts)
 	}
 	gotOps := make([]string, 0, len(fp.mutations))
 	for _, mut := range fp.mutations {

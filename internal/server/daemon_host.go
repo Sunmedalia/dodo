@@ -239,10 +239,14 @@ func (h *DaemonHost) installHandlers() {
 		trackClient := isWorkbenchEventSubscribe(payload)
 		if trackClient {
 			h.activeEventSubs.Add(1)
-			h.UpdateState(0)
+			if h.getUI().SyncAttention == nil {
+				h.UpdateState(0)
+			}
 			defer func() {
 				h.activeEventSubs.Add(-1)
-				h.UpdateState(0)
+				if h.getUI().SyncAttention == nil {
+					h.UpdateState(0)
+				}
 			}()
 		}
 		return h.wb.HandleSubscribeRPC(ctx, payload, emit)
@@ -285,23 +289,26 @@ func (h *DaemonHost) sessionSnapshotProtected() bool {
 }
 
 func (h *DaemonHost) effectiveAttachedClients(explicit int) int {
-	if explicit > 0 {
-		return explicit
-	}
+	total := max(0, explicit)
 	if subs := int(h.activeEventSubs.Load()); subs > 0 {
-		return subs
+		total += subs
 	}
-	return 0
+	return total
 }
 
 func isWorkbenchEventSubscribe(payload json.RawMessage) bool {
 	var peek struct {
-		Kind string `json:"kind"`
+		Kind     string   `json:"kind"`
+		NoFollow bool     `json:"noFollow"`
+		Topics   []string `json:"topics"`
 	}
 	if len(payload) == 0 {
 		return true
 	}
 	if err := json.Unmarshal(payload, &peek); err != nil {
+		return false
+	}
+	if peek.NoFollow || len(peek.Topics) > 0 {
 		return false
 	}
 	k := strings.ToLower(strings.TrimSpace(peek.Kind))

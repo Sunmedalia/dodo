@@ -266,7 +266,7 @@ func (m *WorkbenchModel) handleGitBranchesLoaded(msg gitBranchesLoadedMsg) {
 }
 
 // openAgentsDropdown opens an upward anchored dropdown listing active / blocked agents.
-func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int) {
+func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int, upward bool) {
 	title := "Agents"
 	if onlyPerms {
 		title = "Approvals"
@@ -304,7 +304,7 @@ func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int
 	if len(items) == 0 {
 		items = append(items, kit.MenuItem{ID: "pane_agent", Label: "Open Agent", Icon: "◆"})
 	}
-	m.contextMenu.Open(title, anchorX, anchorY, true, items)
+	m.contextMenu.Open(title, anchorX, anchorY, upward, items)
 	m.overlay = overlayMenu
 }
 
@@ -469,7 +469,7 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return m.splitPaneUID(target, dir, "terminal")
 	case item.ID == "tab:close":
 		if data.tabRef != "" {
-			return store.CloseTabCmd(m.opts.Client, data.wsRef, data.tabRef, false)
+			return m.requestCloseTab(data.wsRef, data.tabRef, data.wsID, data.tabID)
 		}
 		return m.closeActiveTab()
 	case item.ID == "pane:split_v_term":

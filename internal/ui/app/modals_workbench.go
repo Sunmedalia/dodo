@@ -403,7 +403,10 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 		if title == "" {
 			return nil
 		}
-		if res.Values["mode"] == "Git Worktree" && m.opts.Client.Git != nil {
+		if res.Values["mode"] == "Git Worktree" {
+			if m.opts.Client.Git == nil {
+				return m.pushToast(kit.ToastError, "Worktree", "Git worktree port unavailable")
+			}
 			baseRef := strings.TrimSpace(res.Values["branch"])
 			port := m.opts.Client.Git
 			return func(ctx context.Context) runtime.Msg {
@@ -487,6 +490,9 @@ func (m *WorkbenchModel) openQuickOpen() runtime.Cmd {
 		m.ignoreBackdropUntilRelease = true
 	}
 	if m.opts.Client.Files == nil {
+		m.quickOpenPicker.SetItems([]kit.PickerItem{
+			{ID: "err", Title: "File explorer unavailable", Category: "ERR", CategoryTone: kit.ToneWarning},
+		})
 		return nil
 	}
 	port := m.opts.Client.Files

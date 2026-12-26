@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
@@ -547,8 +548,28 @@ func (m *WorkbenchModel) executeQuitOption(opt quitOption) runtime.Cmd {
 			fn := m.opts.OnShutdownDaemon
 			force := opt.Force
 			m.closeOverlay()
+			if !force {
+				// Pause our own event subscription so DaemonHost's idle check does not
+				// refuse graceful shutdown solely because of this client's own stream.
+				m.ops.pauseEventSub = true
+			}
 			return func(ctx context.Context) runtime.Msg {
-				return shutdownResultMsg{Err: fn(ctx, force)}
+				if !force {
+					select {
+					case <-time.After(60 * time.Millisecond):
+					case <-ctx.Done():
+						return shutdownResultMsg{Err: ctx.Err()}
+					}
+				}
+				err := fn(ctx, force)
+				if !force && err != nil && strings.Contains(err.Error(), "client terminal is currently attached") {
+					select {
+					case <-time.After(150 * time.Millisecond):
+						err = fn(ctx, force)
+					case <-ctx.Done():
+					}
+				}
+				return shutdownResultMsg{Err: err}
 			}
 		}
 		m.closeOverlay()

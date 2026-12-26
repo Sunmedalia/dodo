@@ -62,6 +62,18 @@ func TestCustomKeybindingsOverridesUnbindAndPrefix(t *testing.T) {
 	if m.store.SidebarOpen == wasOpen {
 		t.Fatalf("expected direct binding ctrl+\\ to toggle sidebar (was %v)", wasOpen)
 	}
+
+	// Regression: literal '>' chord ("ctrl+b>>" -> next_term_tab) must parse and resolve cleanly.
+	defKM := newKeybindingMap(nil)
+	if got := defKM.shortcutFor("next_term_tab", ""); got != "^B >" {
+		t.Fatalf("expected default next_term_tab display '^B >', got %q", got)
+	}
+	if match, _, _ := defKM.step(tcell.NewEventKey(tcell.KeyCtrlB, "", tcell.ModCtrl)); match != chordPending {
+		t.Fatalf("expected ctrl+b pending, got %v", match)
+	}
+	if match, act, _ := defKM.step(tcell.NewEventKey(tcell.KeyRune, ">", tcell.ModNone)); match != chordMatched || act != "next_term_tab" {
+		t.Fatalf("expected ctrl+b > to match next_term_tab, got match=%v act=%q", match, act)
+	}
 }
 
 func TestTerminalLockBlocksChordsAndEscCancelsTabDrag(t *testing.T) {

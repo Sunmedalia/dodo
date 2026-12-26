@@ -477,6 +477,7 @@ func (m *Model) renderDiffBody(c *render.Canvas, rect layout.Rect, th theme.Them
 		m.renderEmptyState(c, rect, th, "")
 		return
 	}
+	m.diffView.ShowHunkActions = (m.activeTab == tabReview)
 	m.diffView.Render(c, m.hits, rect, th)
 }
 

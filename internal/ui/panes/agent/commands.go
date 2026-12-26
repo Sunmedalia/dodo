@@ -302,17 +302,23 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 	m.syncRemovedImageAttachments()
 	focusPaths := m.collectFocusPaths(text)
 	images := slices.Clone(m.depth.pendingImages)
-	m.depth.pendingImages = nil
-	m.composer.ClearAttachments()
 
 	if m.agent == nil {
 		m.setNotice("Agent port unavailable", kit.ToneError, ctx)
 		return nil
 	}
 
-	m.persistPromptHistory(text)
-
 	if m.turnActive {
+		if len(images) > 0 {
+			m.setNotice("Wait for active turn to finish (or Ctrl+C) before sending image attachments", kit.ToneWarning, ctx)
+			return nil
+		}
+		if trimmed == "" {
+			m.setNotice("Add a message to queue with attached files", kit.ToneWarning, ctx)
+			return nil
+		}
+		m.composer.ClearAttachments()
+		m.persistPromptHistory(text)
 		m.queuedCount++
 		if followUp {
 			m.setNotice("Queued follow-up", kit.ToneInfo, ctx)
@@ -321,6 +327,14 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 		}
 		return m.queuePromptCmd(text, followUp)
 	}
+
+	if trimmed == "" && len(images) == 0 {
+		m.setNotice("Add a message to send with attached files", kit.ToneWarning, ctx)
+		return nil
+	}
+	m.depth.pendingImages = nil
+	m.composer.ClearAttachments()
+	m.persistPromptHistory(text)
 	return m.sendPromptCmd(text, focusPaths, images)
 }
 
@@ -328,7 +342,7 @@ func (m *Model) collectFocusPaths(submittedText string) []string {
 	var out []string
 	addUnique := func(p string) {
 		p = strings.TrimSpace(strings.TrimPrefix(p, "@"))
-		if p == "" || strings.HasPrefix(p, "img:") || slices.Contains(out, p) {
+		if p == "" || strings.HasPrefix(p, "img:") || strings.HasPrefix(p, "img#") || slices.Contains(out, p) {
 			return
 		}
 		out = append(out, p)
@@ -403,6 +417,7 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 
 	switch cmdName {
 	case "/clear":
+		m.depth.pendingImages = nil
 		m.composer.ClearAttachments()
 		return m.clearAgentCmd()
 
@@ -481,6 +496,18 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		return m.queuePromptCmd(arg, true)
 
 	default:
+		// Forward discovered dynamic slash commands (skills, MCP prompts, harness commands)
+		// through the prompt pipeline instead of rejecting them as unknown.
+		for _, spec := range m.depth.dynamicSlash {
+			if strings.EqualFold(spec.cmd, cmdName) {
+				if m.turnActive {
+					m.setNotice("Wait for active turn to finish before running "+cmdName, kit.ToneWarning, ctx)
+					return nil
+				}
+				m.persistPromptHistory(trimmed)
+				return m.sendPromptCmd(trimmed, m.collectFocusPaths(trimmed), nil)
+			}
+		}
 		m.setNotice(fmt.Sprintf("Unknown command: %s", cmdName), kit.ToneWarning, ctx)
 		return nil
 	}
@@ -541,6 +568,15 @@ func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cm
 	}
 	if msg.op == "cancel" {
 		m.turnActive = false
+	}
+	if msg.op == "switch" {
+		m.depth.slashFetched = false
+	}
+	if msg.op == "mcp_reconnect" {
+		m.depth.slashFetched = false
+		if m.depth.infoKind == infoMCP {
+			return m.mcpStatusCmd()
+		}
 	}
 
 	noticeText := strings.TrimSpace(msg.res.Message)

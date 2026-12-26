@@ -1,13 +1,12 @@
 package app
 
 import (
-	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"dodo/internal/core/layout"
-	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
@@ -32,6 +31,7 @@ type shellSelectionState struct {
 	snapW     int
 	snapH     int
 	snapRunes []rune
+	snapComb  [][]rune
 	snapWidth []uint8
 }
 
@@ -54,6 +54,7 @@ func (m *WorkbenchModel) captureCanvasSnapshot(c *render.Canvas) {
 		m.sel.snapW = b.W
 		m.sel.snapH = b.H
 		m.sel.snapRunes = make([]rune, total)
+		m.sel.snapComb = make([][]rune, total)
 		m.sel.snapWidth = make([]uint8, total)
 	}
 	for y := 0; y < b.H; y++ {
@@ -62,6 +63,7 @@ func (m *WorkbenchModel) captureCanvasSnapshot(c *render.Canvas) {
 			cell, ok := c.CellAt(b.X+x, b.Y+y)
 			if !ok {
 				m.sel.snapRunes[rowBase+x] = ' '
+				m.sel.snapComb[rowBase+x] = nil
 				m.sel.snapWidth[rowBase+x] = 1
 				continue
 			}
@@ -70,17 +72,27 @@ func (m *WorkbenchModel) captureCanvasSnapshot(c *render.Canvas) {
 				r = ' '
 			}
 			m.sel.snapRunes[rowBase+x] = r
+			if len(cell.Comb) > 0 {
+				m.sel.snapComb[rowBase+x] = slices.Clone(cell.Comb)
+			} else {
+				m.sel.snapComb[rowBase+x] = nil
+			}
 			m.sel.snapWidth[rowBase+x] = uint8(cell.Width)
 		}
 	}
 }
 
-func (m *WorkbenchModel) snapRuneAt(x, y int) (rune, uint8) {
+func (m *WorkbenchModel) snapCellAt(x, y int) (rune, []rune, uint8) {
 	if x < 0 || y < 0 || x >= m.sel.snapW || y >= m.sel.snapH {
-		return ' ', 1
+		return ' ', nil, 1
 	}
 	idx := y*m.sel.snapW + x
-	return m.sel.snapRunes[idx], m.sel.snapWidth[idx]
+	return m.sel.snapRunes[idx], m.sel.snapComb[idx], m.sel.snapWidth[idx]
+}
+
+func (m *WorkbenchModel) snapRuneAt(x, y int) (rune, uint8) {
+	r, _, w := m.snapCellAt(x, y)
+	return r, w
 }
 
 func (m *WorkbenchModel) selectionPaneRect(uid string) layout.Rect {
@@ -96,7 +108,7 @@ func (m *WorkbenchModel) isInteractiveInnerHit(x, y int) bool {
 		return false
 	}
 	switch tgt.Kind {
-	case render.HitButton, render.HitTab, render.HitStatusPill, render.HitScrollTrack, render.HitDivider, render.HitSidebarEdge, render.HitSidebarItem:
+	case render.HitButton, render.HitTab, render.HitTermTab, render.HitStatusPill, render.HitScrollTrack, render.HitDivider, render.HitSidebarEdge, render.HitSidebarItem:
 		return true
 	}
 	return false
@@ -108,9 +120,21 @@ func (m *WorkbenchModel) beginShellSelectionPress(uid string, x, y int, mods tce
 		return nil
 	}
 	shift := mods&tcell.ModShift != 0
-	if !shift && m.isInteractiveInnerHit(x, y) {
-		m.clearShellSelection()
-		return nil
+	if !shift {
+		// Terminal panes handle native DEC/SGR mouse tracking and native drag selection
+		// (Shift+drag still overrides with shell selection everywhere).
+		if info := m.lookupPaneInfo(uid); info != nil && canonicalKind(info.Kind) == "terminal" {
+			m.clearShellSelection()
+			return nil
+		}
+		if m.isInteractiveInnerHit(x, y) {
+			m.clearShellSelection()
+			return nil
+		}
+	}
+	// Snap clicks landing on the trailing continuation half of a wide rune left by 1 col.
+	if _, w := m.snapRuneAt(x, y); w == 0 && x > rect.X {
+		x--
 	}
 
 	now := m.now()
@@ -224,11 +248,14 @@ func (m *WorkbenchModel) extractSelectedText() string {
 		}
 		var sb strings.Builder
 		for x := colStart; x <= colEnd; x++ {
-			r, w := m.snapRuneAt(x, y)
+			r, comb, w := m.snapCellAt(x, y)
 			if w == 0 {
 				continue
 			}
 			sb.WriteRune(r)
+			for _, cr := range comb {
+				sb.WriteRune(cr)
+			}
 		}
 		lines = append(lines, strings.TrimRightFunc(sb.String(), unicode.IsSpace))
 	}
@@ -241,33 +268,40 @@ func (m *WorkbenchModel) copyShellSelection() runtime.Cmd {
 		m.sel.active = false
 		return nil
 	}
-	return runtime.Batch(
-		m.copyText(txt),
-		m.pushToast(kit.ToastSuccess, "Copied", fmt.Sprintf("Copied %d chars", len([]rune(txt)))),
-	)
+	return m.copyText(txt)
 }
 
 func (m *WorkbenchModel) wordBoundsAt(rect layout.Rect, x, y int) (int, int) {
 	isWord := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' || r == '/'
 	}
-	r0, _ := m.snapRuneAt(x, y)
+	if _, w0 := m.snapRuneAt(x, y); w0 == 0 && x > rect.X {
+		x--
+	}
+	r0, w0 := m.snapRuneAt(x, y)
 	if !isWord(r0) {
+		if w0 == 2 && x+1 < rect.X+rect.W {
+			return x, x + 1
+		}
 		return x, x
 	}
 	sx := x
 	for sx > rect.X {
-		r, w := m.snapRuneAt(sx-1, y)
-		if w == 0 {
-			sx--
-			continue
+		prevX := sx - 1
+		r, w := m.snapRuneAt(prevX, y)
+		if w == 0 && prevX > rect.X {
+			prevX--
+			r, _ = m.snapRuneAt(prevX, y)
 		}
 		if !isWord(r) {
 			break
 		}
-		sx--
+		sx = prevX
 	}
 	ex := x
+	if w0 == 2 && ex+1 < rect.X+rect.W {
+		ex++
+	}
 	maxX := rect.X + rect.W - 1
 	for ex < maxX {
 		r, w := m.snapRuneAt(ex+1, y)
@@ -279,6 +313,9 @@ func (m *WorkbenchModel) wordBoundsAt(rect layout.Rect, x, y int) (int, int) {
 			break
 		}
 		ex++
+		if w == 2 && ex < maxX {
+			ex++
+		}
 	}
 	return sx, ex
 }

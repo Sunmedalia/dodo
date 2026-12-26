@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"os/exec"
-	goruntime "runtime"
 	"slices"
 	"strings"
 	"time"
@@ -386,34 +384,6 @@ func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
 	return nil
 }
 
-func (m *WorkbenchModel) openExternalURL(rawURL string) runtime.Cmd {
-	cleanURL := strings.TrimSpace(rawURL)
-	if cleanURL == "" {
-		return nil
-	}
-	var cmd *exec.Cmd
-	switch goruntime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", cleanURL)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", cleanURL)
-	default:
-		cmd = exec.Command("xdg-open", cleanURL)
-	}
-	if err := cmd.Start(); err != nil {
-		return runtime.Batch(
-			m.copyText(cleanURL),
-			m.pushToast(kit.ToastInfo, "URL", "Copied URL (open failed)"),
-		)
-	}
-	go func() { _ = cmd.Wait() }()
-	label := cleanURL
-	if len(label) > 48 {
-		label = label[:45] + "..."
-	}
-	return m.pushToast(kit.ToastInfo, "Opened URL", label)
-}
-
 func (m *WorkbenchModel) sendTextToAgentPane(text string) runtime.Cmd {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -484,21 +454,26 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 	if m.width <= 0 || m.height < 3 {
 		return nil
 	}
-	bodyRect, _, _ := m.computeChromeBodyRect(layout.Rect{X: 0, Y: 0, W: m.width, H: m.height})
-	if bodyRect.W <= 0 || bodyRect.H <= 0 {
-		return nil
-	}
-	mainRect := bodyRect
-	if m.store.SidebarOpen && bodyRect.W >= 40 {
-		sw := m.store.SidebarWidth
-		if sw < store.MinSidebarWidth {
-			sw = store.MinSidebarWidth
+	var mainRect layout.Rect
+	if m.ops.zenMode {
+		mainRect = layout.Rect{X: 0, Y: 0, W: m.width, H: m.height}
+	} else {
+		bodyRect, _, _ := m.computeChromeBodyRect(layout.Rect{X: 0, Y: 0, W: m.width, H: m.height})
+		if bodyRect.W <= 0 || bodyRect.H <= 0 {
+			return nil
 		}
-		maxSW := min(store.MaxSidebarWidth, bodyRect.W/2)
-		if sw > maxSW {
-			sw = maxSW
+		mainRect = bodyRect
+		if m.store.SidebarOpen && bodyRect.W >= 40 {
+			sw := m.store.SidebarWidth
+			if sw < store.MinSidebarWidth {
+				sw = store.MinSidebarWidth
+			}
+			maxSW := min(store.MaxSidebarWidth, bodyRect.W/2)
+			if sw > maxSW {
+				sw = maxSW
+			}
+			mainRect = layout.Rect{X: bodyRect.X + sw + 1, Y: bodyRect.Y, W: bodyRect.W - sw - 1, H: bodyRect.H}
 		}
-		mainRect = layout.Rect{X: bodyRect.X + sw + 1, Y: bodyRect.Y, W: bodyRect.W - sw - 1, H: bodyRect.H}
 	}
 
 	m.ensureSplitTreeFresh()
@@ -506,6 +481,11 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 	if zoomUID := m.store.EffectiveZoomPaneUID(); zoomUID != "" {
 		if zp := m.store.PaneByUID(zoomUID); zp != nil {
 			m.splitView.ZoomedPaneID = zp.PaneID
+		}
+	}
+	if m.splitView.ZoomedPaneID == 0 && (mainRect.W < 56 || m.ops.zenMode) && m.splitView.Root != nil && len(m.splitView.Root.LeafIDs()) > 1 {
+		if fp := m.store.FocusedPane(); fp != nil {
+			m.splitView.ZoomedPaneID = fp.PaneID
 		}
 	}
 	m.splitView.FocusedPaneID = 0

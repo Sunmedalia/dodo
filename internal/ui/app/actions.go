@@ -409,6 +409,7 @@ func (m *WorkbenchModel) switchToTab(ws *appport.WorkspaceInfo, tab appport.TabI
 	}
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
+	m.clearShellSelection()
 	crossingWS := ws.ID != m.store.FocusedWorkspaceID
 	m.store.FocusWorkspaceTab(ws.ID, tab.ID)
 	m.syncSplitTreeFromStore()
@@ -463,6 +464,7 @@ func (m *WorkbenchModel) switchWorkspaceNumber(oneBased int) runtime.Cmd {
 func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd {
 	m.sidebarFocused = false
 	m.mouseCapturePaneUID = ""
+	m.clearShellSelection()
 	m.store.FocusWorkspace(ws.ID)
 	m.syncSplitTreeFromStore()
 	geoCmd := m.syncPaneGeometries(false)

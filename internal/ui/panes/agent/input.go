@@ -12,6 +12,15 @@ import (
 const doubleEscRewindWindow = 450 * time.Millisecond
 
 func (m *Model) handlePaste(text string, ctx pane.Context) runtime.Cmd {
+	if m.hasDepthModal() {
+		if m.depth.formKind != formNone && m.depth.formModal != nil {
+			m.depth.formModal.HandlePaste(text)
+		}
+		return nil
+	}
+	if m.permDetailOpen {
+		return nil
+	}
 	if m.activePicker != pickerNone && m.picker != nil {
 		if m.picker.Input.Insert(text) {
 			m.picker.Refilter()
@@ -37,6 +46,9 @@ func (m *Model) handlePaste(text string, ctx pane.Context) runtime.Cmd {
 func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	if ev == nil {
 		return nil
+	}
+	if kit.NormalizeKey(ev) != "escape" {
+		m.depth.lastEscAt = time.Time{}
 	}
 
 	// 0. Active Wave C2 modals (/goal, /loop, rewind confirm, MCP/paste/help) own keys.
@@ -166,6 +178,9 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		return nil
 	}
 
+	if name == "up" {
+		m.ensureHistoryLoaded()
+	}
 	act := m.composer.HandleKey(ev)
 	if act.Submitted {
 		m.closeComposerPopups()
@@ -203,11 +218,11 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 		if len(m.items) == 0 {
 			return nil
 		}
-		if m.selectedItem <= 0 {
-			m.selectedItem = 0
+		next := m.stepVisibleItem(m.selectedItem, -1)
+		if next < 0 || next == m.selectedItem {
 			m.scrollBy(-1)
 		} else {
-			m.selectedItem--
+			m.selectedItem = next
 			m.ensureItemVisible(m.selectedItem)
 		}
 		return nil
@@ -216,12 +231,18 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		if m.selectedItem < 0 {
-			m.selectedItem = len(m.items) - 1
-		} else if m.selectedItem < len(m.items)-1 {
-			m.selectedItem++
-			m.ensureItemVisible(m.selectedItem)
-		} else {
+			m.selectNearestCollapsible()
+			if m.selectedItem >= 0 {
+				m.ensureItemVisible(m.selectedItem)
+			}
+			return nil
+		}
+		next := m.stepVisibleItem(m.selectedItem, 1)
+		if next < 0 || next == m.selectedItem {
 			m.scrollBy(1)
+		} else {
+			m.selectedItem = next
+			m.ensureItemVisible(m.selectedItem)
 		}
 		return nil
 	case "home", "g":
@@ -268,15 +289,43 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 	return nil
 }
 
+func (m *Model) isItemVisible(idx int) bool {
+	if idx < 0 || idx >= len(m.items) {
+		return false
+	}
+	if m.items[idx].Kind == "thinking" && m.depth.thinkingDisplay == "hidden" && !m.expandedItems[itemKey(idx, m.items[idx])] {
+		return false
+	}
+	if gs, _, grouped := m.exploratoryGroupRunAt(idx); grouped && idx > gs {
+		gKey := itemKey(gs, m.items[gs])
+		if !m.expandedItems[gKey] {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Model) stepVisibleItem(from, dir int) int {
+	for i := from + dir; i >= 0 && i < len(m.items); i += dir {
+		if m.isItemVisible(i) {
+			return i
+		}
+	}
+	return from
+}
+
 func (m *Model) selectNearestCollapsible() {
 	for i := len(m.items) - 1; i >= 0; i-- {
-		if m.items[i].Kind == "thinking" || m.items[i].Kind == "tool" {
+		if (m.items[i].Kind == "thinking" || m.items[i].Kind == "tool") && m.isItemVisible(i) {
 			m.selectedItem = i
 			return
 		}
 	}
-	if len(m.items) > 0 {
-		m.selectedItem = len(m.items) - 1
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.isItemVisible(i) {
+			m.selectedItem = i
+			return
+		}
 	}
 }
 

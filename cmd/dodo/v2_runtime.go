@@ -38,12 +38,15 @@ func (e *errV2ProjectSwitch) Error() string {
 
 func runWithDaemonV2(cfgPath, root, file string, noSession bool, resumeID string, build cli.BuildInfo) (int, error) {
 	cli.RepairStartupHooks(root)
+	initialFile := file
 	return runWithDaemonV2With(cfgPath, root, noSession, resumeID, build, cli.ProjectSocketWithOptions, func(sockPath, cfgPath, root string) (int, error) {
+		f := initialFile
+		initialFile = ""
 		return runV2Client(v2ClientRequest{
 			SocketPath:  sockPath,
 			ConfigPath:  cfgPath,
 			Root:        root,
-			InitialFile: file,
+			InitialFile: f,
 			ModeLabel:   "v2/headless",
 			Stderr:      os.Stderr,
 		})
@@ -59,6 +62,7 @@ func runWithDaemonV2With(
 	runClient func(sockPath, cfgPath, root string) (int, error),
 ) (int, error) {
 	currentRoot := root
+	prevRoot := ""
 	opts := cli.ProjectSocketOptions{
 		NoSession: noSession,
 		ResumeID:  resumeID,
@@ -72,17 +76,28 @@ func runWithDaemonV2With(
 		for attempt := 0; attempt < 2; attempt++ {
 			sock, existing, hint, err := resolveSocket(cfgPath, currentRoot, opts)
 			if err != nil {
+				if prevRoot != "" && prevRoot != currentRoot {
+					fmt.Fprintf(os.Stderr, "dodo: failed switching to %s (%v); returning to %s\n", currentRoot, err, prevRoot)
+					currentRoot = prevRoot
+					prevRoot = ""
+					switched = true
+					break
+				}
 				return 1, err
 			}
 			upgradeHint = hint
 			code, attachErr := runClient(sock, cfgPath, currentRoot)
 			var sw *errV2ProjectSwitch
 			if attachErr != nil && errors.As(attachErr, &sw) && strings.TrimSpace(sw.targetRoot) != "" {
-				currentRoot = sw.targetRoot
-				opts.NoSession = false
-				opts.ResumeID = ""
-				switched = true
-				break
+				nextRoot := filepath.Clean(strings.TrimSpace(sw.targetRoot))
+				if filepath.IsAbs(nextRoot) {
+					prevRoot = currentRoot
+					currentRoot = nextRoot
+					opts.NoSession = false
+					opts.ResumeID = ""
+					switched = true
+					break
+				}
 			}
 			if attachErr != nil && attempt == 0 && existing && isRetryableStructuredAttachError(attachErr) {
 				upgradeHint = ""
@@ -408,13 +423,18 @@ func runStandaloneV2(cfg config.Config, target, resumeID string) error {
 		GlobalPath:    cfg.FilePath,
 		WorkspaceRoot: root,
 	}); watchErr == nil {
-		defer watcher.Close()
+		watchDone := make(chan struct{})
 		go func() {
+			defer close(watchDone)
 			for ev := range watcher.Events() {
 				if ev.Err == nil {
 					mgr.ReloadConfig(ev.Config)
 				}
 			}
+		}()
+		defer func() {
+			_ = watcher.Close()
+			<-watchDone
 		}()
 	}
 
