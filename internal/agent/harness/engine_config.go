@@ -60,9 +60,9 @@ func (s *Session) SetProviderModel(providerID string, cfg config.LLMProviderConf
 	s.providerCfg = cfg
 	s.provider = provider
 	s.model = model
-	s.modelInfo = llm.ResolveModelInfoWithOverrides(model, cfg, s.cfg.ContextWindow, s.cfg.MaxOutputTokens)
+	s.modelInfo = llm.ResolveModelInfoFull(providerID, model, cfg, s.cfg.ContextWindow, s.cfg.MaxInputTokens, s.cfg.MaxOutputTokens)
 	win := s.modelInfo.ContextWindow
-	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(model, cfg, s.cfg.ContextWindow) > 0
+	explicitWin := s.hasKnownContextWindowLocked()
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
@@ -116,7 +116,7 @@ func (s *Session) runtimeConfigSnapshot() config.NativeAgentConfig {
 }
 
 func (s *Session) hasKnownContextWindowLocked() bool {
-	return s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(s.model, s.providerCfg, s.cfg.ContextWindow) > 0
+	return s.explicitContextWindow || s.cfg.ContextWindow > 0 || s.cfg.MaxInputTokens > 0 || llm.KnownContextWindowFull(s.providerID, s.model, s.providerCfg, s.cfg.ContextWindow, s.cfg.MaxInputTokens) > 0
 }
 
 // UpdateRuntimeConfig hot-applies context window, max output, AutoCompact,
@@ -130,6 +130,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	}
 	s.mu.Lock()
 	s.cfg.ContextWindow = cloned.ContextWindow
+	s.cfg.MaxInputTokens = cloned.MaxInputTokens
 	s.cfg.MaxOutputTokens = cloned.MaxOutputTokens
 	s.cfg.AutoCompact = cloned.AutoCompact
 	s.cfg.BackgroundCompaction = cloned.BackgroundCompaction
@@ -179,7 +180,7 @@ func (s *Session) UpdateRuntimeConfig(naCfg config.NativeAgentConfig, provCfg co
 	if up, ok := s.provider.(llm.ConfigUpdatable); ok {
 		up.UpdateConfig(provCfg)
 	}
-	s.modelInfo = llm.ResolveModelInfoWithOverrides(s.model, provCfg, s.cfg.ContextWindow, s.cfg.MaxOutputTokens)
+	s.modelInfo = llm.ResolveModelInfoFull(s.providerID, s.model, provCfg, s.cfg.ContextWindow, s.cfg.MaxInputTokens, s.cfg.MaxOutputTokens)
 	win := s.modelInfo.ContextWindow
 	explicitWin := s.hasKnownContextWindowLocked()
 	tot := s.totalUsage
@@ -243,6 +244,9 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 	if contextWindow > 0 {
 		s.cfg.ContextWindow = contextWindow
 		s.modelInfo.ContextWindow = contextWindow
+		if s.modelInfo.MaxInputTokens > contextWindow {
+			s.modelInfo.MaxInputTokens = contextWindow
+		}
 		s.explicitContextWindow = true
 	}
 	if maxOutput > 0 {
@@ -251,7 +255,41 @@ func (s *Session) SetContextWindow(contextWindow, maxOutput int) {
 	}
 	s.publishConfigLocked()
 	win := s.modelInfo.ContextWindow
-	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(s.model, s.providerCfg, s.cfg.ContextWindow) > 0
+	explicitWin := s.hasKnownContextWindowLocked()
+	tot := s.totalUsage
+	lastP := s.lastPromptTokens
+	lastCache := s.lastCacheReadTokens
+	estimatedPrompt := s.promptEstimated
+	s.mu.Unlock()
+	tCopy := tot
+	s.emit(Event{
+		Kind:                  EventUsageUpdate,
+		TotalUsage:            &tCopy,
+		LastPromptTokens:      lastP,
+		PromptEstimated:       estimatedPrompt,
+		LastCacheReadTokens:   lastCache,
+		ContextWindow:         win,
+		ContextWindowExplicit: explicitWin,
+	})
+}
+
+// SetMaxInputTokens overrides the active session's maximum input token cap
+// immediately without rebuilding the session.
+func (s *Session) SetMaxInputTokens(maxInput int) {
+	if maxInput <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.cfg.MaxInputTokens = maxInput
+	s.modelInfo.MaxInputTokens = maxInput
+	if s.modelInfo.ContextWindow > 0 && maxInput > s.modelInfo.ContextWindow {
+		s.modelInfo.ContextWindow = maxInput
+		s.cfg.ContextWindow = maxInput
+	}
+	s.explicitContextWindow = true
+	s.publishConfigLocked()
+	win := s.modelInfo.ContextWindow
+	explicitWin := s.hasKnownContextWindowLocked()
 	tot := s.totalUsage
 	lastP := s.lastPromptTokens
 	lastCache := s.lastCacheReadTokens
@@ -499,7 +537,7 @@ func AvailableCommands() []acp.AvailableCommand {
 		{Name: "effort", Description: "Set reasoning effort: /effort [off|low|medium|high|max]"},
 		{Name: "verify", Description: "Set post-edit verification policy: /verify [off|on_failure|always]"},
 		{Name: "compact", Description: "Compact conversation context: /compact [focus]"},
-		{Name: "context", Description: "Show or set context window size: /context [e.g. 200k, 1m]"},
+		{Name: "context", Description: "Show or set context window / max input size: /context [200k|1m] | /context input <size>"},
 		{Name: "checkpoint", Description: "List workspace checkpoints captured this session"},
 		{Name: "rewind", Description: "Rewind files & conversation to the latest (or specified) checkpoint"},
 		{Name: "fork", Description: "Fork conversation into a new session branch from current state"},

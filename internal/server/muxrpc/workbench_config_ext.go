@@ -14,6 +14,8 @@ type ConfigAdvancedBackend interface {
 	WorkbenchUpsertProvider(ctx context.Context, req appport.ProviderUpsertRequest) (appport.ConfigSnapshot, error)
 	WorkbenchDeleteProvider(ctx context.Context, providerID string) (appport.ConfigSnapshot, error)
 	WorkbenchFetchProviderModels(ctx context.Context, providerID string) (appport.FetchModelsResult, error)
+	WorkbenchFetchProviderModelsWithOptions(ctx context.Context, req appport.FetchModelsRequest) (appport.FetchModelsResult, error)
+	WorkbenchLookupModelMetadata(ctx context.Context, req appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error)
 	WorkbenchMutateEcosystem(ctx context.Context, req appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error)
 }
 
@@ -37,6 +39,12 @@ func registerConfigAdvancedHandlers(r *Router, b ConfigAdvancedBackend) {
 	})
 	HandleTyped(r, daemon.ActionMuxConfigFetchModels, func(ctx context.Context, req daemon.MuxProviderIDRequest) (daemon.MuxFetchModelsResult, error) {
 		return b.WorkbenchFetchProviderModels(ctx, req.ProviderID)
+	})
+	HandleTyped(r, daemon.ActionMuxConfigFetchModelsExt, func(ctx context.Context, req daemon.MuxFetchModelsRequest) (daemon.MuxFetchModelsResult, error) {
+		return b.WorkbenchFetchProviderModelsWithOptions(ctx, req)
+	})
+	HandleTyped(r, daemon.ActionMuxConfigLookupModelMeta, func(ctx context.Context, req daemon.MuxModelMetadataLookupRequest) (daemon.MuxRemoteModelInfo, error) {
+		return b.WorkbenchLookupModelMetadata(ctx, req)
 	})
 	HandleTyped(r, daemon.ActionMuxConfigMutateEco, func(ctx context.Context, req daemon.MuxEcosystemMutationRequest) (daemon.MuxEcosystemSnapshot, error) {
 		return b.WorkbenchMutateEcosystem(ctx, req)

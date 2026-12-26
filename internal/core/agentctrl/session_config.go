@@ -75,27 +75,34 @@ func (c *sessionConfig) activeAgentBackendLocked() AgentBackend {
 	return ResolveDefaultAgentBackend()
 }
 
-func (c *sessionConfig) knownContextWindowLocked(modelID string, provCfg config.LLMProviderConfig, globalWindow int) int {
+func (c *sessionConfig) knownContextWindowFullLocked(providerID, modelID string, provCfg config.LLMProviderConfig, globalWindow, globalMaxIn int) int {
 	if b := c.activeAgentBackendLocked(); b != nil {
+		if ecb, ok := b.(agentport.ExtendedCatalogBackend); ok {
+			return ecb.KnownContextWindowFull(providerID, modelID, provCfg, globalWindow, globalMaxIn)
+		}
 		if cb, ok := b.(CatalogBackend); ok {
 			return cb.KnownContextWindow(modelID, provCfg, globalWindow)
 		}
 	}
-	return contract.KnownContextWindow(modelID, provCfg, globalWindow)
+	return contract.KnownContextWindowFull(providerID, modelID, provCfg, globalWindow, globalMaxIn)
 }
 
-func (c *sessionConfig) resolveModelInfoWithOverridesLocked(modelID string, provCfg config.LLMProviderConfig, globalWindow, globalMaxOut int) contract.ModelInfo {
+func (c *sessionConfig) resolveModelInfoFullLocked(providerID, modelID string, provCfg config.LLMProviderConfig, globalWindow, globalMaxIn, globalMaxOut int) contract.ModelInfo {
 	if b := c.activeAgentBackendLocked(); b != nil {
+		if ecb, ok := b.(agentport.ExtendedCatalogBackend); ok {
+			return ecb.ResolveModelInfoFull(providerID, modelID, provCfg, globalWindow, globalMaxIn, globalMaxOut)
+		}
 		if cb, ok := b.(CatalogBackend); ok {
 			return cb.ResolveModelInfoWithOverrides(modelID, provCfg, globalWindow, globalMaxOut)
 		}
 	}
-	return contract.ResolveModelInfoWithOverrides(modelID, provCfg, globalWindow, globalMaxOut)
+	return contract.ResolveModelInfoFull(providerID, modelID, provCfg, globalWindow, globalMaxIn, globalMaxOut)
 }
 
 func (c *sessionConfig) resolveKnownWindowForActiveModelLocked() int {
 	provCfg, _ := c.cfg.NativeAgent.EffectiveProviderConfig(c.providerID)
-	return c.knownContextWindowLocked(c.model, provCfg, c.cfg.NativeAgent.ContextWindow)
+	na := c.cfg.NativeAgent
+	return c.knownContextWindowFullLocked(c.providerID, c.model, provCfg, na.ContextWindow, na.MaxInputTokens)
 }
 
 func (c *sessionConfig) resolveContextWindowForTelemetryLocked(contextWindow int) int {
@@ -119,10 +126,10 @@ func (c *sessionConfig) resolveModelMetaLocked(contextWindow int) (resolvedCtxWi
 	}
 	provCfg, _ := c.cfg.NativeAgent.EffectiveProviderConfig(c.providerID)
 	na := c.cfg.NativeAgent
-	info := c.resolveModelInfoWithOverridesLocked(c.model, provCfg, na.ContextWindow, na.MaxOutputTokens)
+	info := c.resolveModelInfoFullLocked(c.providerID, c.model, provCfg, na.ContextWindow, na.MaxInputTokens, na.MaxOutputTokens)
 	hasPricing = info.HasPricing()
 	if resolvedCtxWin <= 0 && c.model != "" {
-		resolvedCtxWin = c.knownContextWindowLocked(c.model, provCfg, na.ContextWindow)
+		resolvedCtxWin = c.knownContextWindowFullLocked(c.providerID, c.model, provCfg, na.ContextWindow, na.MaxInputTokens)
 		if resolvedCtxWin <= 0 {
 			fallbackWindow = info.ContextWindow
 		}

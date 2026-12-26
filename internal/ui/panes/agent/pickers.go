@@ -117,6 +117,22 @@ func (m *Model) handlePickerKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cm
 		m.activePicker = pickerNone
 		return nil
 	}
+	if m.activePicker == pickerModel {
+		switch kit.NormalizeKey(ev) {
+		case "ctrl+f":
+			pid := m.activeModelPickerProviderID()
+			m.activePicker = pickerNone
+			m.composerFocused = true
+			m.composer.Focused = true
+			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			return runtime.Batch(cmd, m.fetchAgentCfgRemoteModelsForProvider(pid, false, ctx))
+		case "ctrl+o":
+			m.activePicker = pickerNone
+			m.composerFocused = true
+			m.composer.Focused = true
+			return m.openAgentConfigOverlay(agentCfgProviders)
+		}
+	}
 	act := m.picker.HandleKey(ev)
 	if act.Canceled {
 		m.activePicker = pickerNone
@@ -124,10 +140,27 @@ func (m *Model) handlePickerKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cm
 		m.composer.Focused = true
 		return nil
 	}
+	if act.TabChanged && m.activePicker == pickerModel {
+		m.populateModelPickerItems()
+		return nil
+	}
 	if act.Confirmed {
 		return m.confirmPickerItem(act.Item, ctx)
 	}
 	return nil
+}
+
+func (m *Model) activeModelPickerProviderID() string {
+	if m.picker != nil && m.picker.ActiveTab > 0 && m.picker.ActiveTab < len(m.modelPickerProvTabs) {
+		return m.modelPickerProvTabs[m.picker.ActiveTab]
+	}
+	if m.providerID != "" {
+		return m.providerID
+	}
+	if len(m.cfgOverlay.snap.Providers) > 0 {
+		return m.cfgOverlay.snap.Providers[0].ID
+	}
+	return ""
 }
 
 func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime.Cmd {
@@ -173,14 +206,20 @@ func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime
 		return m.setThinkingDisplayCmd(item.ID, ctx)
 	case pickerModel:
 		switch item.ID {
+		case "__fetch_models":
+			pid := m.activeModelPickerProviderID()
+			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			return runtime.Batch(cmd, m.fetchAgentCfgRemoteModelsForProvider(pid, false, ctx))
 		case "__add_model":
 			cmd := m.openAgentConfigOverlay(agentCfgModels)
 			m.openModelForm(nil)
 			return cmd
 		case "__add_provider":
 			cmd := m.openAgentConfigOverlay(agentCfgProviders)
-			m.openProviderForm(nil)
+			m.openProviderPresetPicker()
 			return cmd
+		case "__manage_cfg":
+			return m.openAgentConfigOverlay(agentCfgProviders)
 		}
 		if mc, ok := item.Data.(modelChoiceData); ok && mc.modelID != "" {
 			return m.selectModelAndPersistCmd(mc.providerID, mc.modelID)

@@ -96,11 +96,11 @@ func (s *Session) runSubagentWithStop(ctx context.Context, turnID, parentMode st
 	if !ok && mainProvider != nil && subProvider.ID() == mainProvider.ID() {
 		providerCfg = mainCfg
 	}
-	window, output := 0, 0
+	window, maxIn, output := 0, 0, 0
 	if subModel == mainModel {
-		window, output = cfgSnap.ContextWindow, cfgSnap.MaxOutputTokens
+		window, maxIn, output = cfgSnap.ContextWindow, cfgSnap.MaxInputTokens, cfgSnap.MaxOutputTokens
 	}
-	info := llm.ResolveModelInfoWithOverrides(subModel, providerCfg, window, output)
+	info := llm.ResolveModelInfoFull(subProvider.ID(), subModel, providerCfg, window, maxIn, output)
 	inputBudget, maxOutput := effectiveBudgets(info)
 	subID := fmt.Sprintf("sub-%s-%s", role, randomHex(3))
 	s.emit(Event{

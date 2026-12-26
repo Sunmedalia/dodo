@@ -154,7 +154,7 @@ func tailFits(tail []llm.Message, budget int) bool {
 }
 
 func (p *pendingSummary) matches(store *SessionStore, model string, info llm.ModelInfo, count int) bool {
-	if p.model != model || p.info.ContextWindow != info.ContextWindow || p.info.MaxOutputTokens != info.MaxOutputTokens || count < p.count {
+	if p.model != model || p.info.ContextWindow != info.ContextWindow || p.info.MaxInputTokens != info.MaxInputTokens || p.info.MaxOutputTokens != info.MaxOutputTokens || count < p.count {
 		return false
 	}
 	nodes := store.ActiveLineageNodes()
@@ -172,7 +172,7 @@ func (s *Session) selectSummaryTarget(fallbackProv llm.Provider, fallbackModel s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.compactionProvider != nil && strings.TrimSpace(s.compactionModel) != "" {
-		info := llm.ResolveModelInfoWithOverrides(s.compactionModel, s.compactionProvCfg, 0, 0)
+		info := llm.ResolveModelInfoFull(s.cfg.CompactionProvider, s.compactionModel, s.compactionProvCfg, 0, 0, 0)
 		return s.compactionProvider, s.compactionModel, info
 	}
 	if fallbackProv != nil && strings.TrimSpace(fallbackModel) != "" {
@@ -229,6 +229,9 @@ func (s *Session) generateSummaryWithPrefix(ctx context.Context, provider llm.Pr
 	effBudget, effMaxOut := effectiveBudgets(modelInfo)
 	maxOut := min(4096, effMaxOut)
 	inputBudget := effBudget + effMaxOut - maxOut
+	if modelInfo.MaxInputTokens > 0 && modelInfo.MaxInputTokens < inputBudget {
+		inputBudget = modelInfo.MaxInputTokens
+	}
 	focus = strings.TrimSpace(focus)
 
 	// Fast path: when compacting with the same model as the live session, append

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"dodo/internal/appport"
@@ -149,10 +150,20 @@ func (m *Model) openEffortDropdown(anchorX, anchorY int, fromMouse bool) {
 
 func (m *Model) openModelDropdown(anchorX, anchorY int, fromMouse bool) runtime.Cmd {
 	m.ensureDropdown()
+	m.dropdown.MaxWidth = 64
+	m.dropdown.MaxHeight = 20
 	m.dropdownKind = dropdownModel
 	m.dropdownWaitRelease = fromMouse
 	if len(m.cachedModels) > 0 {
+		m.ensureModelMRULoaded()
 		m.dropdown.Open("Model", anchorX, anchorY, true, m.buildModelDropdownItems(m.cachedModels))
+		if !m.cfgOverlay.hasSnap && m.config != nil {
+			port := m.config
+			return func(ctx context.Context) runtime.Msg {
+				snap, err := port.GetConfig(ensureCtx(ctx))
+				return configLoadedMsg{snap: snap, err: err}
+			}
+		}
 		return nil
 	}
 	var items []kit.MenuItem
@@ -181,8 +192,18 @@ func (m *Model) openModelDropdown(anchorX, anchorY int, fromMouse bool) runtime.
 	}
 }
 
+func (m *Model) activeCachedModelSummary() (appport.ModelSummary, bool) {
+	for _, mod := range m.cachedModels {
+		if strings.EqualFold(mod.ModelID, m.model) && (m.providerID == "" || strings.EqualFold(mod.ProviderID, m.providerID)) {
+			return mod, true
+		}
+	}
+	return appport.ModelSummary{}, false
+}
+
 func (m *Model) openUsageDropdown(anchorX, anchorY int, fromMouse bool) {
 	m.ensureDropdown()
+	m.dropdown.MaxWidth = 48
 	ctxVal, cacheVal, _ := m.agentUsageValues(resolveTheme(theme.Theme{}))
 
 	var ctxDetail string
@@ -197,6 +218,24 @@ func (m *Model) openUsageDropdown(anchorX, anchorY int, fromMouse bool) {
 
 	items := []kit.MenuItem{
 		{ID: "usage:ctx", Label: "CTX", Detail: ctxDetail, Disabled: true},
+	}
+	if mod, ok := m.activeCachedModelSummary(); ok {
+		ctxW, maxIn, maxOut, _, _ := effectiveModelLimits(mod)
+		var limParts []string
+		if maxIn > 0 && maxIn != ctxW {
+			limParts = append(limParts, "in:"+formatModelLimitCompact(maxIn))
+		}
+		if maxOut > 0 {
+			limParts = append(limParts, "out:"+formatModelLimitCompact(maxOut))
+		}
+		if len(limParts) > 0 {
+			items = append(items, kit.MenuItem{
+				ID:       "usage:limits",
+				Label:    "Limits",
+				Detail:   strings.Join(limParts, " · "),
+				Disabled: true,
+			})
+		}
 	}
 	if cacheVal != "-" {
 		items = append(items, kit.MenuItem{
@@ -227,6 +266,7 @@ func (m *Model) openUsageDropdown(anchorX, anchorY int, fromMouse bool) {
 	items = append(items,
 		kit.MenuItem{ID: "usage:effort", Label: "Effort", Detail: eff, Disabled: true},
 		kit.MenuItem{Divider: true},
+		kit.MenuItem{ID: "usage:switch_model", Label: "Switch model… (/model)"},
 		kit.MenuItem{ID: "usage:change_effort", Label: "Change effort…"},
 		kit.MenuItem{ID: "usage:compact", Label: "Compact context"},
 	)
@@ -252,6 +292,7 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 	m.cachedModels = msg.snap.Models
 	m.cfgOverlay.snap = msg.snap
 	m.cfgOverlay.hasSnap = true
+	m.ensureModelMRULoaded()
 	if m.cfgOverlay.open {
 		m.rebuildAgentCfgRows()
 	}
@@ -267,59 +308,135 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 }
 
 func (m *Model) buildModelDropdownItems(models []appport.ModelSummary) []kit.MenuItem {
+	m.ensureModelMRULoaded()
 	provMissingKey := make(map[string]bool, len(m.cfgOverlay.snap.Providers))
+	provNames := make(map[string]string, len(m.cfgOverlay.snap.Providers))
 	for _, p := range m.cfgOverlay.snap.Providers {
-		if !p.HasAPIKey && strings.TrimSpace(p.APIKeyEnv) == "" {
-			provMissingKey[strings.ToLower(p.ID)] = true
+		key := strings.ToLower(p.ID)
+		provNames[key] = nonEmpty(p.Name, p.ID)
+		if providerMissingAPIKey(p) {
+			provMissingKey[key] = true
 		}
 	}
-	items := make([]kit.MenuItem, 0, len(models)+1)
+
+	var enabled []appport.ModelSummary
 	for _, mod := range models {
-		if mod.Disabled {
-			continue
+		if !mod.Disabled {
+			enabled = append(enabled, mod)
 		}
+	}
+
+	isCurrent := func(mod appport.ModelSummary) bool {
+		if strings.EqualFold(mod.ModelID, m.model) &&
+			(m.providerID == "" || strings.EqualFold(mod.ProviderID, m.providerID)) {
+			return true
+		}
+		return strings.EqualFold(mod.ProviderID+"/"+mod.ModelID, m.model)
+	}
+
+	makeItem := func(mod appport.ModelSummary, includeProv bool) kit.MenuItem {
 		label := mod.ModelID
 		if mod.Name != "" && mod.Name != mod.ModelID {
 			label = mod.Name
 		}
-		checked := strings.EqualFold(mod.ModelID, m.model) &&
-			(m.providerID == "" || strings.EqualFold(mod.ProviderID, m.providerID))
-		if !checked && strings.EqualFold(mod.ProviderID+"/"+mod.ModelID, m.model) {
-			checked = true
+		ctxW, maxIn, maxOut, think, explicit := effectiveModelLimits(mod)
+		caps := formatModelCapsSummary(ctxW, maxIn, maxOut, think, 0, 0, explicit, false)
+		var detParts []string
+		if includeProv && mod.ProviderID != "" {
+			detParts = append(detParts, mod.ProviderID)
 		}
-		detail := mod.ProviderID
-		if mod.ContextWindow > 0 {
-			cw := formatCompactTokens(mod.ContextWindow)
-			if detail != "" {
-				detail += " · " + cw
-			} else {
-				detail = cw
-			}
+		if caps != "" {
+			detParts = append(detParts, caps)
 		}
 		if provMissingKey[strings.ToLower(mod.ProviderID)] {
-			if detail != "" {
-				detail += " · ⚠ no API key"
-			} else {
-				detail = "⚠ no API key"
-			}
+			detParts = append(detParts, "⚠ no API key")
 		}
-		items = append(items, kit.MenuItem{
+		return kit.MenuItem{
 			ID:      "model:" + mod.ProviderID + "/" + mod.ModelID,
 			Label:   label,
-			Detail:  detail,
-			Checked: checked,
+			Detail:  strings.Join(detParts, " · "),
+			Checked: isCurrent(mod),
 			Data:    modelChoiceData{providerID: mod.ProviderID, modelID: mod.ModelID},
-		})
+		}
 	}
-	if len(items) == 0 {
+
+	items := make([]kit.MenuItem, 0, len(enabled)+8)
+	if len(enabled) == 0 {
 		items = append(items, kit.MenuItem{ID: "model:empty", Label: "No models configured", Disabled: true})
+	} else {
+		// Surface active + top MRU models first when there are multiple models/providers.
+		var recent []appport.ModelSummary
+		recentSeen := make(map[string]bool)
+		if len(enabled) > 5 {
+			ranked := append([]appport.ModelSummary(nil), enabled...)
+			sort.SliceStable(ranked, func(i, j int) bool {
+				ci, cj := isCurrent(ranked[i]), isCurrent(ranked[j])
+				if ci != cj {
+					return ci
+				}
+				return m.modelMRURank(ranked[i].ProviderID, ranked[i].ModelID) < m.modelMRURank(ranked[j].ProviderID, ranked[j].ModelID)
+			})
+			for _, mod := range ranked {
+				if !isCurrent(mod) && m.modelMRURank(mod.ProviderID, mod.ModelID) >= maxModelMRUEntries {
+					break
+				}
+				key := modelMRUKey(mod.ProviderID, mod.ModelID)
+				if !recentSeen[key] {
+					recentSeen[key] = true
+					recent = append(recent, mod)
+					if len(recent) >= 4 {
+						break
+					}
+				}
+			}
+		}
+
+		// Check how many distinct providers are present among remaining models.
+		provOrder := make([]string, 0, 4)
+		byProv := make(map[string][]appport.ModelSummary)
+		for _, mod := range enabled {
+			if recentSeen[modelMRUKey(mod.ProviderID, mod.ModelID)] {
+				continue
+			}
+			pk := strings.ToLower(mod.ProviderID)
+			if _, ok := byProv[pk]; !ok {
+				provOrder = append(provOrder, pk)
+			}
+			byProv[pk] = append(byProv[pk], mod)
+		}
+
+		if len(recent) > 0 {
+			items = append(items, kit.MenuItem{ID: "model:hdr:recent", Label: "Recent", Header: true})
+			for _, mod := range recent {
+				items = append(items, makeItem(mod, true))
+			}
+		}
+
+		groupByProv := len(provOrder) > 1 || len(recent) > 0
+		for _, pk := range provOrder {
+			if groupByProv {
+				hdr := provNames[pk]
+				if hdr == "" {
+					hdr = byProv[pk][0].ProviderID
+				}
+				items = append(items, kit.MenuItem{ID: "model:hdr:" + pk, Label: hdr, Header: true})
+			}
+			for _, mod := range byProv[pk] {
+				items = append(items, makeItem(mod, !groupByProv))
+			}
+		}
 	}
+
+	items = append(items,
+		kit.MenuItem{Divider: true},
+		kit.MenuItem{ID: "model:search_all", Label: "Search all models…", Shortcut: "/model"},
+	)
 	if m.cfgAdvPort() != nil {
 		items = append(items,
-			kit.MenuItem{Divider: true},
-			kit.MenuItem{ID: "model:add_model", Label: "+ Add Model…"},
+			kit.MenuItem{ID: "model:fetch_models", Label: "↻ Fetch /models…"},
 			kit.MenuItem{ID: "model:add_provider", Label: "+ Add Provider…"},
-			kit.MenuItem{ID: "model:manage", Label: "Agent Settings (Providers · Models · Skills · Safety)…"},
+			kit.MenuItem{ID: "model:add_model", Label: "+ Add Model…"},
+			kit.MenuItem{ID: "model:manage", Label: "⚙ Manage Providers & Models…"},
 		)
 	}
 	return items
@@ -443,6 +560,12 @@ func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuI
 		}
 	case dropdownModel:
 		switch item.ID {
+		case "model:search_all":
+			return m.openModelPickerCmd()
+		case "model:fetch_models":
+			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			m.cfgOverlay.waitRelease = fromMouse
+			return runtime.Batch(cmd, m.fetchAgentCfgRemoteModelsForProvider(m.providerID, false, ctx))
 		case "model:add_model":
 			cmd := m.openAgentConfigOverlay(agentCfgModels)
 			m.cfgOverlay.waitRelease = fromMouse
@@ -454,10 +577,7 @@ func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuI
 		case "model:add_provider":
 			cmd := m.openAgentConfigOverlay(agentCfgProviders)
 			m.cfgOverlay.waitRelease = fromMouse
-			m.openProviderForm(nil)
-			if m.cfgOverlay.form != nil {
-				m.cfgOverlay.form.WaitRelease = fromMouse
-			}
+			m.openProviderPresetPicker()
 			return cmd
 		case "model:manage":
 			cmd := m.openAgentConfigOverlay(agentCfgProviders)
@@ -481,6 +601,8 @@ func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuI
 		}
 	case dropdownUsage:
 		switch item.ID {
+		case "usage:switch_model":
+			return m.openModelPickerCmd()
 		case "usage:change_effort":
 			ax, ay := m.anchorForDropdown(dropdownEffort)
 			m.openEffortDropdown(ax, ay, false)

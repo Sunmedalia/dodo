@@ -307,6 +307,9 @@ func NewSession(opts Options) (*Session, error) {
 	if opts.Host.ReadOnly() && config.IsWritableMode(mode) {
 		mode = "plan"
 	}
+	if opts.ConfigDir != "" {
+		llm.WarmModelsDevCache(opts.ConfigDir)
+	}
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &Session{
 		interactive:         opts.Interactive,
@@ -332,7 +335,7 @@ func NewSession(opts Options) (*Session, error) {
 		provider:            opts.Provider,
 		model:               opts.Model,
 		childSlots:          make(chan struct{}, 3),
-		modelInfo:           llm.ResolveModelInfoWithOverrides(opts.Model, opts.ProviderCfg, opts.Config.ContextWindow, opts.Config.MaxOutputTokens),
+		modelInfo:           llm.ResolveModelInfoFull(opts.ProviderID, opts.Model, opts.ProviderCfg, opts.Config.ContextWindow, opts.Config.MaxInputTokens, opts.Config.MaxOutputTokens),
 		subagentProvider:    opts.SubagentProvider,
 		subagentModel:       opts.SubagentModel,
 		compactionProvider:  opts.CompactionProvider,

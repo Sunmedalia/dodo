@@ -248,6 +248,17 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 
 	case "/context":
 		if arg != "" {
+			argFields := strings.Fields(arg)
+			if len(argFields) >= 2 && strings.EqualFold(argFields[0], "input") {
+				parsed, perr := parseContextTokenArg(argFields[1])
+				if perr != nil {
+					s.emit(Event{Kind: EventSystemNotice, Text: perr.Error(), IsError: true})
+					return true, "", acp.StopReasonEndTurn, nil
+				}
+				s.SetMaxInputTokens(parsed)
+				s.emit(Event{Kind: EventSystemNotice, Text: fmt.Sprintf("Session max input tokens set to %s tokens", formatTokenCount(parsed))})
+				return true, "", acp.StopReasonEndTurn, nil
+			}
 			parsed, perr := parseContextTokenArg(arg)
 			if perr != nil {
 				s.emit(Event{Kind: EventSystemNotice, Text: perr.Error(), IsError: true})
@@ -265,6 +276,7 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 		tot := s.totalUsage
 		s.mu.Unlock()
 		effBudget, effMaxOut := effectiveBudgets(mi)
+		maxIn := mi.EffectiveMaxInputTokens()
 		pct := 0
 		if mi.ContextWindow > 0 {
 			pct = min(100, lastP*100/mi.ContextWindow)
@@ -273,9 +285,13 @@ func (s *Session) handleSlashCommand(ctx context.Context, raw string) (handled b
 		if !autoOn {
 			autoLbl = "OFF"
 		}
-		msg := fmt.Sprintf("Model: %s (%s)\nContext window: %s tokens (usable input budget: %s, max output: %s)\nCurrent prompt: %d%% (%s tokens)\nAuto-Compact: %s (threshold: %.0f%% -> %s tokens)\nKV Cache hit rate: %.0f%%\n\nTip: run `/context 400k` or `/context 1m` to adjust this session's context window.",
-			s.Model(), s.ProviderID(),
-			formatTokenCount(mi.ContextWindow), formatTokenCount(effBudget), formatTokenCount(effMaxOut),
+		sourceNote := ""
+		if mi.MetadataSource != "" {
+			sourceNote = " [" + mi.MetadataSource + "]"
+		}
+		msg := fmt.Sprintf("Model: %s (%s)%s\nContext window: %s tokens (max input: %s, usable input budget: %s, max output: %s)\nCurrent prompt: %d%% (%s tokens)\nAuto-Compact: %s (threshold: %.0f%% -> %s tokens)\nKV Cache hit rate: %.0f%%\n\nTip: run `/context 400k` or `/context input 200k` to adjust this session's context / input limits.",
+			s.Model(), s.ProviderID(), sourceNote,
+			formatTokenCount(mi.ContextWindow), formatTokenCount(maxIn), formatTokenCount(effBudget), formatTokenCount(effMaxOut),
 			pct, formatTokenCount(lastP),
 			autoLbl, thr*100, formatTokenCount(int(float64(effBudget)*thr)),
 			tot.CacheHitRatio()*100)
@@ -528,8 +544,8 @@ func parseContextTokenArg(raw string) (int, error) {
 		return 0, fmt.Errorf("invalid context size %q (examples: 128k, 200k, 400k, 1m)", raw)
 	}
 	tokens := int(val * float64(mult))
-	if tokens < 8192 || tokens > 2000000 {
-		return 0, fmt.Errorf("context window %d out of range (must be between 8192 and 2000000)", tokens)
+	if tokens < config.MinContextWindowTokens || tokens > config.MaxContextWindowTokens {
+		return 0, fmt.Errorf("context window %d out of range (must be between %d and %d)", tokens, config.MinContextWindowTokens, config.MaxContextWindowTokens)
 	}
 	return tokens, nil
 }
@@ -676,7 +692,7 @@ func (s *Session) recordUsageForModel(delta llm.Usage, promptTokens int, useEsti
 	if win <= 0 {
 		win = s.modelInfo.ContextWindow
 	}
-	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || llm.KnownContextWindow(activeModel, activeProvCfg, s.cfg.ContextWindow) > 0
+	explicitWin := s.explicitContextWindow || s.cfg.ContextWindow > 0 || s.cfg.MaxInputTokens > 0 || llm.KnownContextWindowFull(s.providerID, activeModel, activeProvCfg, s.cfg.ContextWindow, s.cfg.MaxInputTokens) > 0
 	s.mu.Unlock()
 
 	dCopy := delta

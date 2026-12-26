@@ -38,11 +38,21 @@ type FormField struct {
 	multi        *MultilineComposer
 }
 
+// FormAction defines an optional secondary action button rendered beside
+// Submit/Cancel inside a FormModal (for example "Test (Ctrl+E)" or "Fetch (Ctrl+F)").
+type FormAction struct {
+	ID    string
+	Label string
+	Key   string // normalized key name, e.g. "ctrl+e", "ctrl+f", "ctrl+l"
+	Tone  BadgeTone
+}
+
 // FormResult describes the outcome of handling an event in FormModal.
 type FormResult struct {
 	Handled   bool
 	Submitted bool
 	Canceled  bool
+	ActionID  string
 	Values    map[string]string
 	Bools     map[string]bool
 }
@@ -55,7 +65,10 @@ type FormModal struct {
 	FocusIdx                int
 	SubmitLabel             string
 	CancelLabel             string
+	ExtraActions            []FormAction
 	Error                   string
+	Status                  string
+	StatusTone              BadgeTone
 	HoverID                 string
 	Data                    any
 	WaitRelease             bool
@@ -136,6 +149,9 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	}
 	fm.FocusIdx = 0
 	fm.Error = ""
+	fm.Status = ""
+	fm.StatusTone = ToneNeutral
+	fm.ExtraActions = nil
 	fm.Data = data
 	fm.scrollY = 0
 	fm.maxScroll = 0
@@ -225,6 +241,33 @@ func (fm *FormModal) SetFieldValue(fieldID, value string) {
 	}
 }
 
+// SetFieldPlaceholder updates a text/multiline field's placeholder hint in place.
+func (fm *FormModal) SetFieldPlaceholder(fieldID, placeholder string) {
+	if fm == nil {
+		return
+	}
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		if f.ID != fieldID {
+			continue
+		}
+		f.Placeholder = placeholder
+		if f.Kind == FieldMultiline && f.multi != nil {
+			f.multi.Placeholder = placeholder
+		}
+		return
+	}
+}
+
+// SetStatus sets an inline status banner message (cleared automatically on Error).
+func (fm *FormModal) SetStatus(msg string, tone BadgeTone) {
+	if fm == nil {
+		return
+	}
+	fm.Status = msg
+	fm.StatusTone = tone
+}
+
 // SetFieldOptions updates a FieldSelect's option list in place, preserving the current selection when present.
 func (fm *FormModal) SetFieldOptions(fieldID string, options []string, preserveValue bool) {
 	if fm == nil {
@@ -291,7 +334,8 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 			rows += 2
 		}
 	}
-	if fm.Error != "" {
+	hasBanner := fm.Error != "" || fm.Status != ""
+	if hasBanner {
 		rows += 2
 	}
 	fm.Modal.Height = min(max(10, rows+4), 28)
@@ -304,7 +348,7 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 		}
 		btnRowY := rect.Y + rect.H - 1
 		limitY := btnRowY - 1
-		if fm.Error != "" {
+		if hasBanner {
 			limitY--
 		}
 		viewH := max(0, limitY-rect.Y)
@@ -481,12 +525,20 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 		if fm.Error != "" && btnRowY-1 >= rect.Y {
 			errSt := tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
 			body.DrawTextEllipsis(x, btnRowY-1, max(1, rect.W-2), "✗ "+fm.Error, errSt)
+		} else if fm.Status != "" && btnRowY-1 >= rect.Y {
+			stColor := th.TextSecondary
+			if fm.StatusTone != ToneNeutral {
+				stColor = ToneColor(fm.StatusTone, th)
+			}
+			stStyle := tcell.StyleDefault.Foreground(stColor).Background(bg).Bold(fm.StatusTone == ToneSuccess || fm.StatusTone == ToneError)
+			body.DrawTextEllipsis(x, btnRowY-1, max(1, rect.W-2), fm.Status, stStyle)
 		}
 
 		subID := fm.Modal.ID + ":submit"
 		canID := fm.Modal.ID + ":cancel"
 		bx := x
-		bx += DrawButton(body, hm, bx, btnRowY, max(1, rect.W-2), ButtonSpec{
+		endBtnX := rect.X + rect.W - 1
+		bx += DrawButton(body, hm, bx, btnRowY, max(1, endBtnX-bx), ButtonSpec{
 			ID:      subID,
 			Label:   fm.SubmitLabel,
 			Tone:    ToneAccent,
@@ -495,8 +547,26 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 			ZIndex:  bodyZ + 2,
 			Data:    formHitData{modalID: fm.Modal.ID, action: "submit"},
 		}, th) + 1
-		if bx < rect.X+rect.W-1 {
-			DrawButton(body, hm, bx, btnRowY, rect.X+rect.W-1-bx, ButtonSpec{
+		for _, act := range fm.ExtraActions {
+			if bx >= endBtnX {
+				break
+			}
+			actID := fm.Modal.ID + ":extra:" + act.ID
+			tone := act.Tone
+			if tone == ToneNeutral {
+				tone = ToneInfo
+			}
+			bx += DrawButton(body, hm, bx, btnRowY, endBtnX-bx, ButtonSpec{
+				ID:      actID,
+				Label:   act.Label,
+				Tone:    tone,
+				Hovered: fm.HoverID == actID,
+				ZIndex:  bodyZ + 2,
+				Data:    formHitData{modalID: fm.Modal.ID, action: "extra:" + act.ID},
+			}, th) + 1
+		}
+		if bx < endBtnX {
+			DrawButton(body, hm, bx, btnRowY, endBtnX-bx, ButtonSpec{
 				ID:      canID,
 				Label:   fm.CancelLabel,
 				Tone:    ToneNeutral,
@@ -540,6 +610,16 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		return FormResult{}
 	}
 	name := NormalizeKey(ev)
+	for _, act := range fm.ExtraActions {
+		if act.Key != "" && strings.EqualFold(act.Key, name) {
+			return FormResult{
+				Handled:  true,
+				ActionID: act.ID,
+				Values:   fm.Values(),
+				Bools:    fm.Bools(),
+			}
+		}
+	}
 	switch name {
 	case "escape":
 		return FormResult{Handled: true, Canceled: true}
@@ -723,6 +803,15 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 			return fm.trySubmit()
 		case "cancel":
 			return FormResult{Handled: true, Canceled: true}
+		default:
+			if strings.HasPrefix(fh.action, "extra:") {
+				return FormResult{
+					Handled:  true,
+					ActionID: strings.TrimPrefix(fh.action, "extra:"),
+					Values:   fm.Values(),
+					Bools:    fm.Bools(),
+				}
+			}
 		case "field":
 			if fh.index >= 0 && fh.index < len(fm.Fields) {
 				fm.FocusIdx = fh.index

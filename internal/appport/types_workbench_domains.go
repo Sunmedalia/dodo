@@ -366,9 +366,12 @@ type ProviderSummary struct {
 	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
 	HasAPIKey         bool              `json:"hasApiKey,omitempty"`
 	KeySource         string            `json:"keySource,omitempty"` // "env:<VAR>" | "secrets" | "keychain" | ""
+	IsLocal           bool              `json:"isLocal,omitempty"`
+	NeedsAPIKey       bool              `json:"needsApiKey,omitempty"`
 	AllowInsecureHTTP bool              `json:"allowInsecureHttp,omitempty"`
 	TimeoutSec        int               `json:"timeoutSec,omitempty"`
 	ContextWindow     int               `json:"contextWindow,omitempty"`
+	MaxInputTokens    int               `json:"maxInputTokens,omitempty"`
 	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
 	Disabled          bool              `json:"disabled,omitempty"`
@@ -377,16 +380,24 @@ type ProviderSummary struct {
 
 // ModelSummary describes one selectable model bound to an LLM provider.
 type ModelSummary struct {
-	ProviderID       string `json:"providerId"`
-	ModelID          string `json:"modelId"`
-	Name             string `json:"name"`
-	ContextWindow    int    `json:"contextWindow,omitempty"`
-	MaxOutputTokens  int    `json:"maxOutputTokens,omitempty"`
-	SupportsThinking bool   `json:"supportsThinking,omitempty"`
-	ThinkingMode     string `json:"thinkingMode,omitempty"` // "" ("auto") | "on" | "off"
-	SupportsTools    bool   `json:"supportsTools,omitempty"`
-	Disabled         bool   `json:"disabled,omitempty"`
-	IsDefault        bool   `json:"isDefault,omitempty"`
+	ProviderID                string  `json:"providerId"`
+	ModelID                   string  `json:"modelId"`
+	Name                      string  `json:"name"`
+	ContextWindow             int     `json:"contextWindow,omitempty"`
+	MaxInputTokens            int     `json:"maxInputTokens,omitempty"`
+	MaxOutputTokens           int     `json:"maxOutputTokens,omitempty"`
+	EffectiveContextWindow    int     `json:"effectiveContextWindow,omitempty"`
+	EffectiveMaxInputTokens   int     `json:"effectiveMaxInputTokens,omitempty"`
+	EffectiveMaxOutputTokens  int     `json:"effectiveMaxOutputTokens,omitempty"`
+	SupportsThinking          bool    `json:"supportsThinking,omitempty"`
+	EffectiveSupportsThinking bool    `json:"effectiveSupportsThinking,omitempty"`
+	ThinkingMode              string  `json:"thinkingMode,omitempty"` // "" ("auto") | "on" | "off"
+	SupportsTools             bool    `json:"supportsTools,omitempty"`
+	InputPricePerMTok         float64 `json:"inputPricePerMTok,omitempty"`
+	OutputPricePerMTok        float64 `json:"outputPricePerMTok,omitempty"`
+	MetadataSource            string  `json:"metadataSource,omitempty"`
+	Disabled                  bool    `json:"disabled,omitempty"`
+	IsDefault                 bool    `json:"isDefault,omitempty"`
 }
 
 // ThemePresetSummary describes one available built-in or external theme preset.

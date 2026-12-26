@@ -48,6 +48,18 @@ func (f *fakeConfigAdvPort) FetchProviderModels(_ context.Context, id string) (a
 	}, nil
 }
 
+func (f *fakeConfigAdvPort) FetchProviderModelsWithOptions(ctx context.Context, req appport.FetchModelsRequest) (appport.FetchModelsResult, error) {
+	id := req.ProviderID
+	if id == "" && req.Draft != nil {
+		id = req.Draft.ID
+	}
+	return f.FetchProviderModels(ctx, id)
+}
+
+func (f *fakeConfigAdvPort) LookupModelMetadata(_ context.Context, req appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error) {
+	return appport.RemoteModelInfo{ID: req.ModelID}, nil
+}
+
 func (f *fakeConfigAdvPort) InspectEcosystem(_ context.Context) (appport.EcosystemSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

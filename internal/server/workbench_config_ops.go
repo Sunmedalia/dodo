@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/agent/contract"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
@@ -120,6 +121,10 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		themes = append(themes, "auto")
 	}
 
+	if cfg.FilePath != "" && s.m != nil && s.m.Catalog() != nil {
+		s.m.Catalog().WarmMetadataCache(filepath.Dir(cfg.FilePath))
+	}
+
 	provIDs := config.SortedProviderIDs(cfg.NativeAgent.Providers)
 	providers := make([]appport.ProviderSummary, 0, len(provIDs))
 	models := make([]appport.ModelSummary, 0, len(provIDs)*2)
@@ -136,9 +141,12 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 			APIKeyEnv:         p.APIKeyEnv,
 			HasAPIKey:         strings.TrimSpace(resolvedKey) != "",
 			KeySource:         keySrc,
+			IsLocal:           config.ProviderIsLocal(p),
+			NeedsAPIKey:       config.ProviderNeedsAPIKey(p),
 			AllowInsecureHTTP: p.AllowInsecureHTTP,
 			TimeoutSec:        p.TimeoutSec,
 			ContextWindow:     p.ContextWindow,
+			MaxInputTokens:    p.MaxInputTokens,
 			MaxOutputTokens:   p.MaxOutputTokens,
 			Headers:           hdrs,
 			Disabled:          p.Disabled,
@@ -155,17 +163,31 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 					thinkMode = "off"
 				}
 			}
+			var eff contract.ModelInfo
+			if s.m != nil && s.m.Catalog() != nil {
+				eff = s.m.Catalog().ResolveModelInfoFull(pid, mc.ID, p, cfg.NativeAgent.ContextWindow, cfg.NativeAgent.MaxInputTokens, cfg.NativeAgent.MaxOutputTokens)
+			} else {
+				eff = contract.ResolveModelInfoFull(pid, mc.ID, p, cfg.NativeAgent.ContextWindow, cfg.NativeAgent.MaxInputTokens, cfg.NativeAgent.MaxOutputTokens)
+			}
 			models = append(models, appport.ModelSummary{
-				ProviderID:       pid,
-				ModelID:          mc.ID,
-				Name:             mc.EffectiveName(),
-				ContextWindow:    mc.ContextWindow,
-				MaxOutputTokens:  mc.MaxOutputTokens,
-				SupportsThinking: mc.SupportsThinking != nil && *mc.SupportsThinking,
-				ThinkingMode:     thinkMode,
-				SupportsTools:    mc.SupportsTools == nil || *mc.SupportsTools,
-				Disabled:         mc.Disabled || p.Disabled,
-				IsDefault:        isDef,
+				ProviderID:                pid,
+				ModelID:                   mc.ID,
+				Name:                      mc.EffectiveName(),
+				ContextWindow:             mc.ContextWindow,
+				MaxInputTokens:            mc.MaxInputTokens,
+				MaxOutputTokens:           mc.MaxOutputTokens,
+				EffectiveContextWindow:    eff.ContextWindow,
+				EffectiveMaxInputTokens:   eff.EffectiveMaxInputTokens(),
+				EffectiveMaxOutputTokens:  eff.MaxOutputTokens,
+				SupportsThinking:          mc.SupportsThinking != nil && *mc.SupportsThinking,
+				EffectiveSupportsThinking: eff.SupportsThinking,
+				ThinkingMode:              thinkMode,
+				SupportsTools:             mc.SupportsTools == nil || *mc.SupportsTools,
+				InputPricePerMTok:         eff.InputPricePerMTok,
+				OutputPricePerMTok:        eff.OutputPricePerMTok,
+				MetadataSource:            eff.MetadataSource,
+				Disabled:                  mc.Disabled || p.Disabled,
+				IsDefault:                 isDef,
 			})
 		}
 	}

@@ -43,6 +43,9 @@ func effectiveBudgets(mi llm.ModelInfo) (inputBudget int, maxOutput int) {
 		maxOutput = max(1, win/2)
 	}
 	inputBudget = max(1, win-maxOutput)
+	if mi.MaxInputTokens > 0 && mi.MaxInputTokens < inputBudget {
+		inputBudget = mi.MaxInputTokens
+	}
 	return inputBudget, maxOutput
 }
 

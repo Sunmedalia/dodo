@@ -254,3 +254,58 @@ func TestRPCClientWorkbenchEmptySliceNormalization(t *testing.T) {
 		t.Fatalf("ListPorts empty slice: %#v err=%v", res.Ports, err)
 	}
 }
+
+func TestRPCClientFetchModelsExtAndLookupMetadata(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var seenActions []string
+	wb := client.NewRPCClient("inmem", client.Options{
+		ClientID: "unit-rpc-ext",
+		Control: func(_ context.Context, _ string, action string, req, resp any) error {
+			seenActions = append(seenActions, action)
+			var payload []byte
+			switch action {
+			case daemon.ActionMuxConfigFetchModelsExt:
+				payload, _ = json.Marshal(daemon.MuxFetchModelsResult{
+					ProviderID:   "openai",
+					LatencyMs:    28,
+					EnrichedFrom: "provider+models.dev",
+					Models: []appport.RemoteModelInfo{
+						{ID: "gpt-5.4", Name: "GPT-5.4", ContextWindow: 1050000, MaxInputTokens: 922000, MaxOutputTokens: 128000},
+					},
+				})
+			case daemon.ActionMuxConfigLookupModelMeta:
+				payload, _ = json.Marshal(daemon.MuxRemoteModelInfo{
+					ID:              "gpt-5.2",
+					ContextWindow:   400000,
+					MaxInputTokens:  272000,
+					MaxOutputTokens: 128000,
+					MetadataSource:  "catalog",
+				})
+			}
+			if resp != nil && len(payload) > 0 {
+				return json.Unmarshal(payload, resp)
+			}
+			return nil
+		},
+	})
+	adv, ok := wb.Config.(appport.ConfigAdvancedPort)
+	if !ok {
+		t.Fatal("expected RPCClient.Config to implement appport.ConfigAdvancedPort")
+	}
+	res, err := adv.FetchProviderModelsWithOptions(ctx, appport.FetchModelsRequest{
+		Draft:                &appport.ProviderUpsertRequest{ID: "openai", Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
+		ForceRefreshMetadata: true,
+	})
+	if err != nil || len(res.Models) != 1 || res.Models[0].MaxInputTokens != 922000 || res.Models[0].MaxOutputTokens != 128000 || res.LatencyMs != 28 {
+		t.Fatalf("FetchProviderModelsWithOptions = (%+v, %v)", res, err)
+	}
+	meta, err := adv.LookupModelMetadata(ctx, appport.ModelMetadataLookupRequest{ProviderID: "openai", ModelID: "gpt-5.2"})
+	if err != nil || meta.ContextWindow != 400000 || meta.MaxInputTokens != 272000 || meta.MaxOutputTokens != 128000 {
+		t.Fatalf("LookupModelMetadata = (%+v, %v)", meta, err)
+	}
+	if len(seenActions) != 2 || seenActions[0] != daemon.ActionMuxConfigFetchModelsExt || seenActions[1] != daemon.ActionMuxConfigLookupModelMeta {
+		t.Fatalf("unexpected RPC actions: %v", seenActions)
+	}
+}

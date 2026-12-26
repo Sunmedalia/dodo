@@ -63,8 +63,26 @@ func (f *fakeAgentCfgPort) FetchProviderModels(_ context.Context, id string) (ap
 	return appport.FetchModelsResult{
 		ProviderID: id,
 		Models: []appport.RemoteModelInfo{
-			{ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6", ContextWindow: 200000},
+			{ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6", ContextWindow: 200000, MaxInputTokens: 200000, MaxOutputTokens: 64000, MetadataSource: "provider"},
 		},
+		LatencyMs:    42,
+		EnrichedFrom: "provider",
+	}, nil
+}
+func (f *fakeAgentCfgPort) FetchProviderModelsWithOptions(ctx context.Context, req appport.FetchModelsRequest) (appport.FetchModelsResult, error) {
+	id := req.ProviderID
+	if id == "" && req.Draft != nil {
+		id = req.Draft.ID
+	}
+	return f.FetchProviderModels(ctx, id)
+}
+func (f *fakeAgentCfgPort) LookupModelMetadata(_ context.Context, req appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error) {
+	return appport.RemoteModelInfo{
+		ID:              req.ModelID,
+		ContextWindow:   400000,
+		MaxInputTokens:  272000,
+		MaxOutputTokens: 128000,
+		MetadataSource:  "catalog",
 	}, nil
 }
 func (f *fakeAgentCfgPort) MutateEcosystem(_ context.Context, req appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error) {

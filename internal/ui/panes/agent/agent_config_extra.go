@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/config"
 	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
@@ -53,6 +54,7 @@ func agentCfgSafetyExtraRows(e appport.EcosystemSnapshot) []agentCfgRow {
 		{id: "saf:web_to", label: "Web Request Timeout", description: "Timeout seconds for outbound web fetch/search (0 = default)", value: fmtIntZero(e.WebTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:web_max", label: "Web Search Max Results", description: "Maximum search results returned (0–10)", value: fmtIntZero(e.WebMaxResults, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:ctx_win", label: "Context Window Override", description: "Global token limit override (0 = model default)", value: fmtIntZero(e.ContextWindowOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:max_in", label: "Max Input Tokens Override", description: "Global max input token cap (0 = match context window)", value: fmtIntZero(e.MaxInputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:max_out", label: "Max Output Tokens Override", description: "Global max completion tokens (0 = model default)", value: fmtIntZero(e.MaxOutputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:max_steps", label: "Max Steps Per Turn", description: "Tool-call step cap per turn (0 = default)", value: fmtIntZero(e.MaxStepsPerTurn, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:max_cost", label: "Max Cost USD Per Turn", description: "Per-turn budget guard in USD (0 = unlimited)", value: maxCostVal, tone: kit.ToneNeutral, editable: true},
@@ -81,9 +83,11 @@ func (m *Model) activateAgentSafetyExtraRow(row agentCfgRow) uirt.Cmd {
 	case "saf:web_max":
 		m.openSafetyValueForm(row.id, "Web Search Max Results", "Max Results (0 - 10)", intToBlank(e.WebMaxResults), "5")
 	case "saf:ctx_win":
-		m.openSafetyValueForm(row.id, "Context Window Override", "Tokens (0 or 8192 - 2000000)", intToBlank(e.ContextWindowOverride), "0")
+		m.openSafetyValueForm(row.id, "Context Window Override", "Tokens (0 or 8192 - 10000000)", intToBlank(e.ContextWindowOverride), "0")
+	case "saf:max_in":
+		m.openSafetyValueForm(row.id, "Max Input Tokens Override", "Tokens (0 or 8192 - 10000000)", intToBlank(e.MaxInputTokensOverride), "0")
 	case "saf:max_out":
-		m.openSafetyValueForm(row.id, "Max Output Tokens Override", "Tokens (0 or 256 - 200000)", intToBlank(e.MaxOutputTokensOverride), "0")
+		m.openSafetyValueForm(row.id, "Max Output Tokens Override", "Tokens (0 or 256 - 1000000)", intToBlank(e.MaxOutputTokensOverride), "0")
 	case "saf:max_steps":
 		m.openSafetyValueForm(row.id, "Max Steps Per Turn", "Steps (0 = default)", intToBlank(e.MaxStepsPerTurn), "0")
 	case "saf:max_cost":
@@ -166,17 +170,26 @@ func (m *Model) submitSafetyValueForm(res kit.FormResult, ctx pane.Context) uirt
 			val = "0"
 		}
 		n, err := strconv.Atoi(val)
-		if err != nil || (n != 0 && (n < 8192 || n > 2000000)) {
-			return setErr("Context window must be 0 or 8192..2000000")
+		if err != nil || (n != 0 && (n < config.MinContextWindowTokens || n > config.MaxContextWindowTokens)) {
+			return setErr("Context window must be 0 or 8192..10000000")
 		}
 		op, key, reqVal, label = "set_agent_pref", "context_window", strconv.Itoa(n), "context window override"
+	case "saf:max_in":
+		if val == "" {
+			val = "0"
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil || (n != 0 && (n < config.MinMaxInputTokens || n > config.MaxMaxInputTokens)) {
+			return setErr("Max input tokens must be 0 or 8192..10000000")
+		}
+		op, key, reqVal, label = "set_agent_pref", "max_input_tokens", strconv.Itoa(n), "max input tokens override"
 	case "saf:max_out":
 		if val == "" {
 			val = "0"
 		}
 		n, err := strconv.Atoi(val)
-		if err != nil || (n != 0 && (n < 256 || n > 200000)) {
-			return setErr("Max output tokens must be 0 or 256..200000")
+		if err != nil || (n != 0 && (n < config.MinMaxOutputTokens || n > config.MaxMaxOutputTokens)) {
+			return setErr("Max output tokens must be 0 or 256..1000000")
 		}
 		op, key, reqVal, label = "set_agent_pref", "max_output_tokens", strconv.Itoa(n), "max output tokens"
 	case "saf:max_steps":
@@ -345,14 +358,7 @@ func (m *Model) handleAgentCfgConfirmResult(res kit.ConfirmResult, ctx pane.Cont
 			m.rebuildAgentCfgRows()
 			m.openModelForm(&appport.ModelSummary{ProviderID: pid})
 		case "fetch_models":
-			if adv := m.cfgAdvPort(); adv != nil && pid != "" {
-				m.cfgOverlay.loading = true
-				m.setNotice("Fetching /models for "+pid+"…", kit.ToneInfo, ctx)
-				return func(c context.Context) uirt.Msg {
-					modelsRes, err := adv.FetchProviderModels(ensureCtx(c), pid)
-					return agentCfgRemoteModelsMsg{res: modelsRes, err: err}
-				}
-			}
+			return m.fetchAgentCfgRemoteModelsForProvider(pid, false, ctx)
 		}
 		return nil
 	}
@@ -392,14 +398,17 @@ func (m *Model) filteredRemoteModels(rp *remoteModelPickerState) []appport.Remot
 	if rp.filter != nil {
 		query = strings.TrimSpace(rp.filter.Value())
 	}
-	if query == "" {
-		return rp.models
-	}
 	var out []appport.RemoteModelInfo
 	for _, mod := range rp.models {
-		if _, _, matched := kit.FuzzyMatch(query, mod.ID+" "+mod.Name, false); matched {
-			out = append(out, mod)
+		if rp.onlyNew && rp.existing != nil && rp.existing[strings.ToLower(mod.ID)] {
+			continue
 		}
+		if query != "" {
+			if _, _, matched := kit.FuzzyMatch(query, mod.ID+" "+mod.Name, false); !matched {
+				continue
+			}
+		}
+		out = append(out, mod)
 	}
 	return out
 }

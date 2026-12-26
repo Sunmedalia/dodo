@@ -338,15 +338,57 @@ func isValidProviderKind(kind string) bool {
 	return false
 }
 
+// Token limit validation bounds shared across config, fetch clamping, and UI forms.
+const (
+	MinContextWindowTokens = 8192
+	MaxContextWindowTokens = 10_000_000
+	MinMaxInputTokens      = 8192
+	MaxMaxInputTokens      = 10_000_000
+	MinMaxOutputTokens     = 256
+	MaxMaxOutputTokens     = 1_000_000
+)
+
+// ProviderNeedsAPIKey reports whether provider p is expected to require an API
+// key (as opposed to a local loopback runtime or a provider authenticated via
+// custom HTTP headers).
+func ProviderNeedsAPIKey(p LLMProviderConfig) bool {
+	if ProviderIsLocal(p) {
+		return false
+	}
+	for hk, hv := range p.Headers {
+		if strings.TrimSpace(hv) == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(hk)) {
+		case "authorization", "x-api-key", "x-goog-api-key", "api-key":
+			return false
+		}
+	}
+	return true
+}
+
+func validateTokenLimits(prefix string, ctxWin, maxIn, maxOut int) error {
+	if ctxWin != 0 && (ctxWin < MinContextWindowTokens || ctxWin > MaxContextWindowTokens) {
+		return fmt.Errorf("%s: contextWindow must be between %d and %d", prefix, MinContextWindowTokens, MaxContextWindowTokens)
+	}
+	if maxIn != 0 && (maxIn < MinMaxInputTokens || maxIn > MaxMaxInputTokens) {
+		return fmt.Errorf("%s: maxInputTokens must be between %d and %d", prefix, MinMaxInputTokens, MaxMaxInputTokens)
+	}
+	if ctxWin > 0 && maxIn > 0 && maxIn > ctxWin {
+		return fmt.Errorf("%s: maxInputTokens (%d) must not exceed contextWindow (%d)", prefix, maxIn, ctxWin)
+	}
+	if maxOut != 0 && (maxOut < MinMaxOutputTokens || maxOut > MaxMaxOutputTokens) {
+		return fmt.Errorf("%s: maxOutputTokens must be between %d and %d", prefix, MinMaxOutputTokens, MaxMaxOutputTokens)
+	}
+	return nil
+}
+
 func validateModelConfig(prefix string, mc ModelConfig) error {
 	if strings.TrimSpace(mc.ID) == "" {
 		return fmt.Errorf("%s: model id must not be empty", prefix)
 	}
-	if mc.ContextWindow != 0 && (mc.ContextWindow < 8192 || mc.ContextWindow > 2000000) {
-		return fmt.Errorf("%s.%s: contextWindow must be between 8192 and 2000000", prefix, mc.ID)
-	}
-	if mc.MaxOutputTokens != 0 && (mc.MaxOutputTokens < 256 || mc.MaxOutputTokens > 200000) {
-		return fmt.Errorf("%s.%s: maxOutputTokens must be between 256 and 200000", prefix, mc.ID)
+	if err := validateTokenLimits(fmt.Sprintf("%s.%s", prefix, mc.ID), mc.ContextWindow, mc.MaxInputTokens, mc.MaxOutputTokens); err != nil {
+		return err
 	}
 	if mc.InputPricePerMTok < 0 || mc.OutputPricePerMTok < 0 || mc.CacheReadPricePerMTok < 0 || mc.CacheWritePricePerMTok < 0 {
 		return fmt.Errorf("%s.%s: token prices must be non-negative", prefix, mc.ID)
@@ -373,11 +415,8 @@ func (c *Config) normalizeNativeAgent() error {
 		if p.TimeoutSec < 0 || p.TimeoutSec > 600 {
 			return fmt.Errorf("nativeAgent.providers.%s: timeoutSec must be between 0 and 600", id)
 		}
-		if p.ContextWindow != 0 && (p.ContextWindow < 8192 || p.ContextWindow > 2000000) {
-			return fmt.Errorf("nativeAgent.providers.%s: contextWindow must be between 8192 and 2000000", id)
-		}
-		if p.MaxOutputTokens != 0 && (p.MaxOutputTokens < 256 || p.MaxOutputTokens > 200000) {
-			return fmt.Errorf("nativeAgent.providers.%s: maxOutputTokens must be between 256 and 200000", id)
+		if err := validateTokenLimits(fmt.Sprintf("nativeAgent.providers.%s", id), p.ContextWindow, p.MaxInputTokens, p.MaxOutputTokens); err != nil {
+			return err
 		}
 		seen := map[string]bool{}
 		for _, mc := range p.Models {
@@ -437,11 +476,8 @@ func (c *Config) normalizeNativeAgent() error {
 	} else {
 		return fmt.Errorf("nativeAgent.defaultMode must be auto, plan, ask, or bypass")
 	}
-	if na.ContextWindow != 0 && (na.ContextWindow < 8192 || na.ContextWindow > 2000000) {
-		return fmt.Errorf("nativeAgent.contextWindow must be between 8192 and 2000000")
-	}
-	if na.MaxOutputTokens != 0 && (na.MaxOutputTokens < 256 || na.MaxOutputTokens > 200000) {
-		return fmt.Errorf("nativeAgent.maxOutputTokens must be between 256 and 200000")
+	if err := validateTokenLimits("nativeAgent", na.ContextWindow, na.MaxInputTokens, na.MaxOutputTokens); err != nil {
+		return err
 	}
 	if dp := strings.TrimSpace(na.DefaultProvider); dp != "" {
 		if p, ok := na.Providers[dp]; !ok {

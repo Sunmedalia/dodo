@@ -30,10 +30,11 @@ type Backend struct {
 }
 
 var (
-	_ agentport.Backend               = (*Backend)(nil)
-	_ agentport.SessionListingBackend = (*Backend)(nil)
-	_ agentport.SummaryBackend        = (*Backend)(nil)
-	_ agentport.CatalogBackend        = (*Backend)(nil)
+	_ agentport.Backend                = (*Backend)(nil)
+	_ agentport.SessionListingBackend  = (*Backend)(nil)
+	_ agentport.SummaryBackend         = (*Backend)(nil)
+	_ agentport.CatalogBackend         = (*Backend)(nil)
+	_ agentport.ExtendedCatalogBackend = (*Backend)(nil)
 )
 
 // New constructs a production Native Agent backend backed by internal/agent/runtime.
@@ -80,6 +81,28 @@ func (b *Backend) FetchModels(ctx context.Context, providerID string, cfg config
 	return llm.FetchModels(ctx, providerID, cfg, apiKey, proxyURL)
 }
 
+func (b *Backend) FetchModelsWithOptions(ctx context.Context, providerID string, cfg config.LLMProviderConfig, apiKey, proxyURL string, opts agentport.FetchModelsOptions) (agentport.FetchModelsOutcome, error) {
+	out, err := llm.FetchModelsWithOptions(ctx, providerID, cfg, apiKey, proxyURL, llm.FetchModelsOptions{
+		ConfigDir:            opts.ConfigDir,
+		ForceRefreshMetadata: opts.ForceRefreshMetadata,
+		SkipExternalMetadata: opts.SkipExternalMetadata,
+	})
+	return agentport.FetchModelsOutcome{
+		Models:       out.Models,
+		LatencyMs:    out.LatencyMs,
+		EnrichedFrom: out.EnrichedFrom,
+		Warning:      out.Warning,
+	}, err
+}
+
+func (b *Backend) LookupModelMetadata(ctx context.Context, providerID string, cfg config.LLMProviderConfig, modelID, configDir string, forceRefresh bool) agentport.RemoteModel {
+	return llm.LookupSingleModelMetadata(ctx, providerID, cfg, modelID, configDir, forceRefresh)
+}
+
+func (b *Backend) WarmMetadataCache(configDir string) {
+	llm.WarmModelsDevCache(configDir)
+}
+
 func (b *Backend) ResolveModelInfo(modelID string, providerCfg config.LLMProviderConfig) agentport.ModelInfo {
 	return llm.ResolveModelInfo(modelID, providerCfg)
 }
@@ -88,8 +111,16 @@ func (b *Backend) ResolveModelInfoWithOverrides(modelID string, providerCfg conf
 	return llm.ResolveModelInfoWithOverrides(modelID, providerCfg, globalContextWindow, globalMaxOutput)
 }
 
+func (b *Backend) ResolveModelInfoFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput, globalMaxOutput int) agentport.ModelInfo {
+	return llm.ResolveModelInfoFull(providerID, modelID, providerCfg, globalContextWindow, globalMaxInput, globalMaxOutput)
+}
+
 func (b *Backend) KnownContextWindow(modelID string, providerCfg config.LLMProviderConfig, globalContextWindow int) int {
 	return llm.KnownContextWindow(modelID, providerCfg, globalContextWindow)
+}
+
+func (b *Backend) KnownContextWindowFull(providerID, modelID string, providerCfg config.LLMProviderConfig, globalContextWindow, globalMaxInput int) int {
+	return llm.KnownContextWindowFull(providerID, modelID, providerCfg, globalContextWindow, globalMaxInput)
 }
 
 func (b *Backend) DiscoverWorkspaceMCP(ctx context.Context, backend workspace.Backend, wsRoot string, isRemote bool) []config.DiscoveredMCPServer {

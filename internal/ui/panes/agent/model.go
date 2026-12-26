@@ -180,6 +180,9 @@ type Model struct {
 	dropdown            *kit.ContextMenu
 	dropdownWaitRelease bool
 	cachedModels        []appport.ModelSummary
+	modelMRU            []string
+	modelMRULoaded      bool
+	modelPickerProvTabs []string
 	depth               depthState
 	cfgOverlay          agentCfgState
 

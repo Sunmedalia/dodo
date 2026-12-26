@@ -530,6 +530,7 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return m.openModelPickerCmd()
 		}
 		prov, mod := parseModelSpec(arg)
+		m.recordModelMRU(prov, mod)
 		return m.setModelCmd(prov, mod)
 
 	case "/rewind":

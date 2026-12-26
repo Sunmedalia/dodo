@@ -265,7 +265,7 @@ var (
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
 		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
 		"fallbackModels", "promptCacheTTL", "messageCacheTTL", "mcpDeferredLoading", "defaultMode", "reasoningEffort",
-		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
+		"contextWindow", "maxInputTokens", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"goalMaxIterations", "loopDefaultMaxIterations",
 		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "sandboxCommands",
 		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
@@ -275,7 +275,7 @@ var (
 		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
 		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
 		"promptCacheTTL", "messageCacheTTL", "mcpDeferredLoading", "reasoningEffort",
-		"contextWindow", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
+		"contextWindow", "maxInputTokens", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
 		"goalMaxIterations", "loopDefaultMaxIterations",
 		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "permissionTimeoutSec",
 	}
@@ -285,11 +285,11 @@ var (
 	nativeSkillsUntrusted = []string{"disabled", "disableCompatDirs"}
 	providerCanonicalKeys = []string{
 		"preset", "kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
-		"maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
+		"maxInputTokens", "maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
 		"timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
 	}
 	untrustedProviderAllowlist = []string{
-		"name", "defaultModel", "contextWindow", "maxOutputTokens", "models", "timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
+		"name", "defaultModel", "contextWindow", "maxInputTokens", "maxOutputTokens", "models", "timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
 	}
 	acpAgentCanonicalKeys = []string{
 		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",
