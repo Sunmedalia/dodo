@@ -262,9 +262,10 @@ func (c *localAppClient) TogglePopup(ctx context.Context, req appport.PopupReque
 		Cmd:       req.Cmd,
 		Dir:       req.Dir,
 		Title:     req.Title,
-		WidthPct:  req.WidthPct,
-		HeightPct: req.HeightPct,
-		Toggle:    req.Toggle,
+		WidthPct:    req.WidthPct,
+		HeightPct:   req.HeightPct,
+		Toggle:      req.Toggle,
+		CloseOnExit: req.CloseOnExit,
 	})
 	if err != nil {
 		return appport.PopupResult{}, mapControlErr(err)

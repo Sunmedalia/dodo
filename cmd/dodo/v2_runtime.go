@@ -195,6 +195,9 @@ func defaultClipboardCopy(text string) error {
 }
 
 func resolveV2ThemeFromConfig(cfg config.Config) string {
+	if cfg.Theme.IsAuto() {
+		return "auto"
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Theme.Mode)) {
 	case "dark":
 		return "dark"
@@ -202,9 +205,11 @@ func resolveV2ThemeFromConfig(cfg config.Config) string {
 		return "light"
 	case "high-contrast", "high_contrast", "highcontrast", "hc":
 		return "high-contrast"
-	default:
-		return "auto"
 	}
+	if name := strings.TrimSpace(cfg.Theme.Name); name != "" {
+		return name
+	}
+	return "auto"
 }
 
 func runV2Client(req v2ClientRequest) (int, error) {
@@ -237,6 +242,8 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	}
 
 	themeName := "auto"
+	var themeCfg config.Theme
+	loadedCfgPath := req.ConfigPath
 	mouseCapture := true
 	var keybindings map[string]string
 	desktopNotify := "auto"
@@ -247,6 +254,10 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 			WorkspaceRoot: req.Root,
 		}); cfgErr == nil {
 			themeName = resolveV2ThemeFromConfig(cfg)
+			themeCfg = cfg.Theme.Clone()
+			if cfg.FilePath != "" {
+				loadedCfgPath = cfg.FilePath
+			}
 			mouseCapture = cfg.MouseCapture
 			keybindings = cfg.Keybindings
 			desktopNotify = cfg.DesktopNotifications
@@ -290,6 +301,9 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		Client:               deps.newClient(req.SocketPath, client.Options{ClientID: cid}),
 		PaneFactory:          uiapp.DefaultPaneFactory(),
 		ThemeName:            themeName,
+		ThemeConfig:          themeCfg,
+		ConfigPath:           loadedCfgPath,
+		NoColor:              os.Getenv("NO_COLOR") != "",
 		ModeLabel:            modeLabel,
 		ClientID:             cid,
 		ClipboardCopy:        deps.clipboardCopy,
@@ -345,8 +359,10 @@ func buildV2ProjectLister(cfgPath, activeRoot string) func() []uiapp.ProjectEntr
 				Running:            p.Running(),
 				Active:             canonActive != "" && daemon.CanonicalPath(p.Root) == canonActive,
 				ActiveAgents:       p.Status.ActiveAgents,
+				RunningLanes:       p.Status.RunningLanes,
 				PendingPermissions: p.Status.PendingPermissions,
 				AgentErrors:        p.Status.AgentErrors,
+				UnreadDone:         p.Status.UnreadDone,
 				PendingReviews:     p.Status.PendingReviews,
 			})
 		}

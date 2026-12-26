@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/config"
 	"dodo/internal/tui/tty"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
@@ -24,8 +25,10 @@ type ProjectEntry struct {
 	Running            bool
 	Active             bool
 	ActiveAgents       int
+	RunningLanes       int
 	PendingPermissions int
 	AgentErrors        int
+	UnreadDone         int
 	PendingReviews     int
 }
 
@@ -34,10 +37,15 @@ type Options struct {
 	Client               appport.WorkbenchClient
 	PaneFactory          pane.Factory
 	ThemeName            string
+	ThemeConfig          config.Theme
+	ConfigPath           string
+	NoColor              bool
+	LowColor             bool
 	ModeLabel            string
 	ClientID             string
 	ClipboardCopy        func(string) error
 	OSC52Writer          io.Writer
+	ShowNotification     func(title, body string)
 	OnShutdownDaemon     func(ctx context.Context, force bool) error
 	ListProjects         func() []ProjectEntry
 	Version              string
@@ -57,23 +65,32 @@ func Run(ctx context.Context, screen tcell.Screen, opts Options) error {
 // RunWithReason runs the workbench shell on screen and returns the recorded
 // exit reason (such as "detach", "shutdown", or "screen closed") alongside any error.
 func RunWithReason(ctx context.Context, screen tcell.Screen, opts Options) (string, error) {
+	if opts.ShowNotification == nil && screen != nil {
+		if notifScreen, ok := screen.(interface{ ShowNotification(title, body string) }); ok {
+			opts.ShowNotification = notifScreen.ShowNotification
+		}
+	}
 	model := New(opts)
 	var colorTty *tty.ColorTty
 	if screen != nil {
+		noColor := opts.NoColor || os.Getenv("NO_COLOR") != "" || screen.Colors() == 0
+		lowColor := opts.LowColor || (screen.Colors() > 0 && screen.Colors() <= 16)
+		colors := tty.ColorsFromEnv()
+		scheme := tty.ColorSchemeUnknown
 		if rawTty, ok := screen.Tty(); ok {
 			if ct, ok := rawTty.(*tty.ColorTty); ok {
 				colorTty = ct
+				scheme = ct.ColorScheme()
+				actual := ct.DefaultColors()
+				if actual.Foreground.Valid() {
+					colors.Foreground = actual.Foreground
+				}
+				if actual.Background.Valid() {
+					colors.Background = actual.Background
+				}
 			}
 		}
-		if colorTty != nil {
-			if isLight, known := tty.DetectedLightMode(colorTty.ColorScheme(), colorTty.DefaultColors(), tty.ColorsFromEnv()); known {
-				model.setTerminalLight(isLight)
-			}
-		} else {
-			if isLight, known := tty.DetectedLightMode(tty.ColorSchemeUnknown, tty.DefaultColors{}, tty.ColorsFromEnv()); known {
-				model.setTerminalLight(isLight)
-			}
-		}
+		model.setTerminalEnv(colors, scheme, noColor, lowColor)
 	}
 	prog := runtime.NewProgram(screen, model, runtime.Options{
 		ColorTty: colorTty,

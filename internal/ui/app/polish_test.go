@@ -150,18 +150,13 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 1d. Click TopBar theme button opens anchored Theme dropdown.
+	// 1d. TopBar must NOT show the theme icon (theme switching lives in Settings / Menu).
 	h.Draw()
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "topbar:theme" {
-			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
-			break
+			t.Fatal("TopBar must not render topbar:theme button; theme switching lives in Settings")
 		}
 	}
-	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Theme" {
-		t.Fatalf("clicking theme button should open Theme dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
-	}
-	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	// 2. Right-click pane header opens Pane Context Menu.
 	h.Draw()
@@ -560,7 +555,7 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 		PaneFactory: DefaultPaneFactory(),
 		ThemeName:   "dark",
 	})
-	m.store.SetSidebarWidth(18) // Narrow sidebar should still fit "Spaces" + "Agents" + "+".
+	m.store.SetSidebarWidth(18) // Narrow sidebar collapses mode tabs into a dropdown cleanly.
 	h := runtime.NewTestHarness(m, 120, 28)
 	ctx := context.Background()
 	for range 3 {
@@ -573,17 +568,17 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 	if strings.Contains(topRow, "connected") {
 		t.Fatalf("healthy TopBar must not show redundant 'connected' label: %q", topRow)
 	}
-	if !strings.Contains(topRow, "☾") {
-		t.Fatalf("expected theme icon in TopBar: %q", topRow)
+	if strings.Contains(topRow, "☾") {
+		t.Fatalf("TopBar must not display theme icon: %q", topRow)
 	}
 
 	hdrRow := h.RowText(1)
 	bodyFirstRow := h.RowText(2)
 	view := h.ViewText()
 
-	// 1. Sidebar fits "Spaces" and "Agents" cleanly without truncating "Agents" to "Agen…".
-	if !strings.Contains(hdrRow, "Spaces") || !strings.Contains(hdrRow, "Agents") {
-		t.Fatalf("narrow sidebar header should fit Spaces and Agents cleanly: %q", hdrRow)
+	// 1. Narrow sidebar collapses mode tabs into "Spaces ▾" dropdown instead of truncating tabs.
+	if !strings.Contains(hdrRow, "Spaces ▾") {
+		t.Fatalf("narrow sidebar header should collapse mode tabs into 'Spaces ▾' dropdown: %q", hdrRow)
 	}
 
 	// 2. Agent pane uses green indicator light "● dodo" with NO "idle" text and NO duplicate inner header row.

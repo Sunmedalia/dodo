@@ -379,22 +379,7 @@ func registerConfigHandlers(r *Router, b ConfigBackend) {
 	})
 
 	HandleTyped(r, daemon.ActionMuxConfigUpdate, func(ctx context.Context, req daemon.MuxConfigUpdateRequest) (daemon.MuxConfigSnapshot, error) {
-		snap, err := b.WorkbenchUpdateConfig(ctx, appport.ConfigUpdateRequest{
-			UserName:             req.UserName,
-			ThemeName:            req.ThemeName,
-			ThemeMode:            req.ThemeMode,
-			MouseCapture:         req.MouseCapture,
-			SidebarShowPanes:     req.SidebarShowPanes,
-			ActivityIcons:        req.ActivityIcons,
-			DesktopNotifications: req.DesktopNotifications,
-			TerminalScrollback:   req.TerminalScrollback,
-			DefaultProvider:      req.DefaultProvider,
-			DefaultModel:         req.DefaultModel,
-			DefaultMode:          req.DefaultMode,
-			ReasoningEffort:      req.ReasoningEffort,
-			TrustWorkspace:       req.TrustWorkspace,
-			Persist:              req.Persist,
-		})
+		snap, err := b.WorkbenchUpdateConfig(ctx, req)
 		if err != nil {
 			return daemon.MuxConfigSnapshot{}, err
 		}
@@ -486,59 +471,15 @@ func appPortWorkspaceToDaemon(ws appport.WorkspaceInfo) daemon.MuxWorkspaceInfo 
 }
 
 func configSnapshotToDaemon(s appport.ConfigSnapshot) daemon.MuxConfigSnapshot {
-	providers := make([]daemon.MuxProviderSummary, 0, len(s.Providers))
-	for _, p := range s.Providers {
-		providers = append(providers, daemon.MuxProviderSummary{
-			ID:         p.ID,
-			Name:       p.Name,
-			Kind:       p.Kind,
-			BaseURL:    p.BaseURL,
-			APIKeyEnv:  p.APIKeyEnv,
-			HasAPIKey:  p.HasAPIKey,
-			Disabled:   p.Disabled,
-			ModelCount: p.ModelCount,
-		})
+	out := s
+	if out.AvailableThemes == nil {
+		out.AvailableThemes = []string{}
 	}
-	models := make([]daemon.MuxModelSummary, 0, len(s.Models))
-	for _, m := range s.Models {
-		models = append(models, daemon.MuxModelSummary{
-			ProviderID:       m.ProviderID,
-			ModelID:          m.ModelID,
-			Name:             m.Name,
-			ContextWindow:    m.ContextWindow,
-			MaxOutputTokens:  m.MaxOutputTokens,
-			SupportsThinking: m.SupportsThinking,
-			SupportsTools:    m.SupportsTools,
-			Disabled:         m.Disabled,
-			IsDefault:        m.IsDefault,
-		})
+	if out.Providers == nil {
+		out.Providers = []daemon.MuxProviderSummary{}
 	}
-	themes := append([]string(nil), s.AvailableThemes...)
-	if themes == nil {
-		themes = []string{}
+	if out.Models == nil {
+		out.Models = []daemon.MuxModelSummary{}
 	}
-	return daemon.MuxConfigSnapshot{
-		ConfigPath:           s.ConfigPath,
-		ProjectConfigPath:    s.ProjectConfigPath,
-		UserName:             s.UserName,
-		DefaultAgent:         s.DefaultAgent,
-		DefaultProvider:      s.DefaultProvider,
-		DefaultModel:         s.DefaultModel,
-		DefaultMode:          s.DefaultMode,
-		ReasoningEffort:      s.ReasoningEffort,
-		ThemeName:            s.ThemeName,
-		ThemeMode:            s.ThemeMode,
-		MouseCapture:         s.MouseCapture,
-		SidebarShowPanes:     s.SidebarShowPanes,
-		ActivityIcons:        s.ActivityIcons,
-		DesktopNotifications: s.DesktopNotifications,
-		TerminalScrollback:   s.TerminalScrollback,
-		SessionRestore:       s.SessionRestore,
-		Shell:                s.Shell,
-		WorkspaceRoot:        s.WorkspaceRoot,
-		WorkspaceTrusted:     s.WorkspaceTrusted,
-		AvailableThemes:      themes,
-		Providers:            providers,
-		Models:               models,
-	}
+	return out
 }

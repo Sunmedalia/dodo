@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/core/events"
 	gitservice "dodo/internal/git"
 	"dodo/internal/terminal"
 	"dodo/internal/workspace"
@@ -228,6 +229,9 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 		}
 	}
 	m.emitChange()
+	if forceMCPReconcile {
+		m.publishEvent(events.Event{Type: "config.updated", Detail: "reloaded"})
+	}
 }
 
 // UpdateClientToolEnv forwards an attaching daemon client's toolchain

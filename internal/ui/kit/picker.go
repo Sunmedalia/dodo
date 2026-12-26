@@ -40,11 +40,12 @@ type PickerMatch struct {
 
 // PickerAction reports the outcome of a key or mouse event on FuzzyPicker.
 type PickerAction struct {
-	Handled   bool
-	Changed   bool
-	Confirmed bool
-	Canceled  bool
-	Item      PickerItem
+	Handled          bool
+	Changed          bool
+	SelectionChanged bool
+	Confirmed        bool
+	Canceled         bool
+	Item             PickerItem
 }
 
 // FuzzyPicker is a reusable fuzzy-filtered command/file/workspace/model picker
@@ -56,6 +57,7 @@ type FuzzyPicker struct {
 	EmptyText     string
 	IsPath        bool
 	ClickConfirms bool
+	HoverSelects  bool
 	Focused       bool
 	ZIndex        int
 
@@ -492,6 +494,17 @@ func (p *FuzzyPicker) HandleKey(ev *tcell.EventKey) PickerAction {
 	if p == nil || ev == nil {
 		return PickerAction{}
 	}
+	prevItem, hadPrev := p.Selected()
+	finishNav := func(changed bool) PickerAction {
+		cur, ok := p.Selected()
+		selChanged := ok && (!hadPrev || cur.ID != prevItem.ID)
+		return PickerAction{
+			Handled:          true,
+			Changed:          changed,
+			SelectionChanged: selChanged,
+			Item:             cur,
+		}
+	}
 	name := NormalizeKey(ev)
 	switch name {
 	case "escape":
@@ -505,34 +518,34 @@ func (p *FuzzyPicker) HandleKey(ev *tcell.EventKey) PickerAction {
 		if p.List != nil {
 			p.List.SelectPrev()
 		}
-		return PickerAction{Handled: true}
+		return finishNav(false)
 	case "down", "ctrl+n":
 		if p.List != nil {
 			p.List.SelectNext()
 		}
-		return PickerAction{Handled: true}
+		return finishNav(false)
 	case "pageup":
 		if p.List != nil {
 			p.List.PageUp()
 		}
-		return PickerAction{Handled: true}
+		return finishNav(false)
 	case "pagedown":
 		if p.List != nil {
 			p.List.PageDown()
 		}
-		return PickerAction{Handled: true}
+		return finishNav(false)
 	}
 
 	if handled, changed := p.Input.HandleKey(ev, name); handled {
 		if changed {
 			p.Refilter()
 		}
-		return PickerAction{Handled: true, Changed: changed}
+		return finishNav(changed)
 	}
 	return PickerAction{}
 }
 
-// HandleMouse handles backdrop dismissal, wheel scrolling, and row click selection.
+// HandleMouse handles backdrop dismissal, wheel scrolling, hover preview, and row click selection.
 func (p *FuzzyPicker) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) PickerAction {
 	if p == nil || ev == nil {
 		return PickerAction{}
@@ -541,6 +554,19 @@ func (p *FuzzyPicker) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) Picke
 		return PickerAction{Handled: true, Canceled: true}
 	}
 	if p.List != nil {
+		prevItem, hadPrev := p.Selected()
+		if p.HoverSelects && ev.Buttons() == tcell.ButtonNone && hm != nil {
+			x, y := ev.Position()
+			if target, ok := hm.Hit(x, y); ok {
+				if idx, matched := p.List.SelectHit(target); matched && idx >= 0 && idx < len(p.filtered) {
+					cur := p.filtered[idx].Item
+					if !hadPrev || cur.ID != prevItem.ID {
+						return PickerAction{Handled: true, SelectionChanged: true, Item: cur}
+					}
+					return PickerAction{Handled: true}
+				}
+			}
+		}
 		handled, idx := p.List.HandleMouse(ev, hm)
 		if handled {
 			if idx >= 0 && idx < len(p.filtered) && p.ClickConfirms {
@@ -550,7 +576,9 @@ func (p *FuzzyPicker) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) Picke
 					Item:      p.filtered[idx].Item,
 				}
 			}
-			return PickerAction{Handled: true}
+			cur, ok := p.Selected()
+			selChanged := ok && (!hadPrev || cur.ID != prevItem.ID)
+			return PickerAction{Handled: true, SelectionChanged: selChanged, Item: cur}
 		}
 	}
 	// Consume any remaining clicks/scrolls inside the modal or its backdrop so

@@ -429,12 +429,12 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 	}
 
 	if narrow {
-		bw := min(kit.MeasureButton("← Tree"), rightEdge-leftX)
+		bw := min(kit.MeasureButton("← Files"), rightEdge-leftX)
 		btnRect := layout.Rect{X: leftX, Y: rect.Y, W: bw, H: 1}
 		hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
 		drawn := kit.DrawButton(c, m.hits, leftX, rect.Y, rightEdge-leftX, kit.ButtonSpec{
 			ID:      m.btnID("back"),
-			Label:   "← Tree",
+			Label:   "← Files",
 			Tone:    kit.ToneNeutral,
 			Hovered: hovered,
 		}, th)
@@ -449,9 +449,9 @@ func (m *Model) renderPreviewHeader(c *render.Canvas, rect layout.Rect, th theme
 		if !m.preview.Binary {
 			rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, "@Agent", kit.ToneAccent, false, m.btnID("send_agent"), th, ctx)
 			if isMarkdownFile(previewDisplayPath(m.preview)) {
-				toggleLabel := "Raw"
+				toggleLabel := "Raw ⇄"
 				if m.markdownRaw {
-					toggleLabel = "Preview"
+					toggleLabel = "Preview ⇄"
 				}
 				rightEdge = m.drawButton(c, rightEdge-1, leftX, rect.Y, toggleLabel, kit.ToneInfo, !m.markdownRaw, m.btnID("md_toggle"), th, ctx)
 			}
@@ -571,6 +571,9 @@ func (m *Model) renderTruncatedNotice(c *render.Canvas, rect layout.Rect, th the
 	x += bw + 1
 	if x < endX {
 		msg := fmt.Sprintf("Preview truncated (%d of %d lines · %s)", len(m.preview.Lines), m.preview.TotalLines, formatBytes(m.preview.Size))
+		if m.preview.Size >= 1<<20 {
+			msg = fmt.Sprintf("Preview truncated at 1 MiB (%d of %d lines · %s)", len(m.preview.Lines), m.preview.TotalLines, formatBytes(m.preview.Size))
+		}
 		c.DrawTextEllipsis(x, rect.Y, endX-x, msg, st.Foreground(th.Warning))
 	}
 }

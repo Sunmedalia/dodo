@@ -44,6 +44,8 @@ type Context struct {
 	HoverX      int
 	HoverY      int
 	HasHover    bool
+	ASCII       bool
+	UserName    string
 	Theme       theme.Theme
 	// CopyText copies text to the host clipboard (OSC 52 + OS clipboard) and
 	// surfaces a short toast notice via the workbench shell.
@@ -65,9 +67,21 @@ type Context struct {
 	// FocusPane optionally asks the workbench shell to focus another pane by
 	// UID or ref (e.g. from Inbox sender jump or Group member jump).
 	FocusPane func(target string)
-	// ApplyTheme optionally asks the workbench shell to preview/apply a named
-	// theme live across the workbench (e.g. from the Config/Settings pane).
+	// ApplyTheme optionally asks the workbench shell to apply a named theme
+	// live across the workbench (e.g. from Settings or Agent /theme <name>).
 	ApplyTheme func(name string)
+	// PreviewTheme optionally asks the workbench shell to preview a named
+	// theme without persisting it to disk.
+	PreviewTheme func(name string)
+	// RestoreThemePreview cancels any active live theme preview and restores
+	// the persisted workbench theme.
+	RestoreThemePreview func()
+	// OpenThemePicker asks the workbench shell to open the interactive Theme
+	// Picker modal (e.g. from Agent /theme).
+	OpenThemePicker func()
+	// OpenInbox asks the workbench shell to open Inbox (or quick-send when
+	// body is non-empty, e.g. from Agent /inbox [@target] <msg>).
+	OpenInbox func(to, body string)
 }
 
 // InsertTextMsg asks a pane (such as an Agent composer) to insert text into

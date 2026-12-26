@@ -553,6 +553,20 @@ func ThemePresets() []ThemePreset {
 			},
 		},
 		{
+			Label: "High Contrast", Description: "Dark · AAA crisp monochrome & sky accent",
+			Theme: Theme{
+				Name: "high-contrast", Background: "#0b0d11", Foreground: "#f5f7fa", Accent: "#9ec2f0",
+				Surface: "#161922", Raised: "#242933", ChromeBG: "#161922", Selection: "#323a49",
+				Muted: "#b4bcc9", Disabled: "#8e97a6", Border: "#6e7685",
+				Success: "#82db9d", Warning: "#e8be6b", Danger: "#f28b93", Info: "#92c2ee",
+				DiffAddBG: "#13301f", DiffAddFG: "#9ceeb3", DiffDelBG: "#381519", DiffDelFG: "#ffa8af",
+				ANSI: [16]string{
+					"#1b2029", "#f28b93", "#82db9d", "#e8be6b", "#9ec2f0", "#d4a6f0", "#7cdce0", "#d2d8e2",
+					"#6e7685", "#ffa8af", "#9ceeb3", "#f5d48a", "#b8d6ff", "#e6c2ff", "#9ceef2", "#f5f7fa",
+				},
+			},
+		},
+		{
 			Label: "dodo-classic", Description: "Dark · obsidian & terracotta",
 			Theme: Theme{
 				Name: "dodo-classic", Background: "#121110", Foreground: "#EDE8E1", Accent: "#E87A48",

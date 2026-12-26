@@ -31,9 +31,11 @@ type FormField struct {
 	Options     []string
 	OptionIdx   int
 	Required    bool
+	Secret      bool
 
-	input composer.TextInput
-	multi *MultilineComposer
+	revealSecret bool
+	input        composer.TextInput
+	multi        *MultilineComposer
 }
 
 // FormResult describes the outcome of handling an event in FormModal.
@@ -289,9 +291,16 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 							body.SetIMEAnchor(x+1, y)
 						}
 					} else {
-						body.DrawTextEllipsis(x+1, y, max(1, w-2), val, inSt)
+						displayVal := val
+						if f.Secret && !f.revealSecret {
+							displayVal = strings.Repeat("•", len(f.input.Runes()))
+						}
+						body.DrawTextEllipsis(x+1, y, max(1, w-2), displayVal, inSt)
 						if focused {
-							col := render.MeasureWidth(string(f.input.Runes()[:f.input.Cursor()]))
+							col := f.input.Cursor()
+							if !f.Secret || f.revealSecret {
+								col = render.MeasureWidth(string(f.input.Runes()[:f.input.Cursor()]))
+							}
 							body.SetIMEAnchor(x+1+min(max(0, w-2), col), y)
 						}
 					}
@@ -436,6 +445,11 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		switch name {
 		case "enter":
 			return fm.trySubmit()
+		case "ctrl+t":
+			if f.Secret {
+				f.revealSecret = !f.revealSecret
+			}
+			return FormResult{Handled: true}
 		case "up":
 			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
 			return FormResult{Handled: true}

@@ -271,9 +271,10 @@ func (c *RPCClient) TogglePopup(ctx context.Context, req appport.PopupRequest) (
 		Cmd:       req.Cmd,
 		Dir:       req.Dir,
 		Title:     req.Title,
-		WidthPct:  req.WidthPct,
-		HeightPct: req.HeightPct,
-		Toggle:    req.Toggle,
+		WidthPct:    req.WidthPct,
+		HeightPct:   req.HeightPct,
+		Toggle:      req.Toggle,
+		CloseOnExit: req.CloseOnExit,
 	}, &resp); err != nil {
 		return appport.PopupResult{}, mapRPCErr(err)
 	}

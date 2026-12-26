@@ -382,6 +382,12 @@ func (s *InboxService) commitRead(change inbox.ReadChange, emitAck bool) (int, e
 	if n > 0 && emitAck && !change.Unread {
 		s.recordDeliveryAcked(change.Reader, change.Aliases, changed)
 		s.publishAckEvents(change.Reader, changed)
+	} else if n > 0 && change.Unread {
+		s.publishEvent(events.Event{
+			Type:        "inbox.unacked",
+			WorkspaceID: change.WorkspaceID,
+			Detail:      change.Reader,
+		})
 	}
 	return n, nil
 }
@@ -404,6 +410,10 @@ func (s *InboxService) Unack(reader string, ids []uint64) int {
 	}
 	n, err := s.store.Unack(reader, ids)
 	if err == nil && n > 0 {
+		s.publishEvent(events.Event{
+			Type:   "inbox.unacked",
+			Detail: reader,
+		})
 		s.emitChange()
 	}
 	return n
@@ -428,6 +438,10 @@ func (s *InboxService) DeleteErr(ids []uint64) (int, error) {
 		s.pruneDeliveries(ids)
 	}
 	if n > 0 {
+		s.publishEvent(events.Event{
+			Type:   "inbox.deleted",
+			Detail: fmt.Sprintf("%d", n),
+		})
 		s.emitChange()
 	}
 	return n, nil
@@ -450,6 +464,11 @@ func (s *InboxService) ClearErr(workspaceID int) (int, error) {
 	}
 	if n > 0 {
 		s.pruneMissingDeliveries(workspaceID <= 0)
+		s.publishEvent(events.Event{
+			Type:        "inbox.cleared",
+			WorkspaceID: workspaceID,
+			Detail:      fmt.Sprintf("%d", n),
+		})
 		s.emitChange()
 	}
 	return n, nil
@@ -531,6 +550,10 @@ func (s *InboxService) SweepDeadPanes() int {
 		return 0
 	}
 	if n > 0 {
+		s.publishEvent(events.Event{
+			Type:   "inbox.expired",
+			Detail: fmt.Sprintf("%d", n),
+		})
 		s.emitChange()
 	}
 	return n

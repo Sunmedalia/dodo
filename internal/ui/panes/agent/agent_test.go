@@ -1514,3 +1514,118 @@ func TestWaveAAgentPermGraceDetailsSteerQueueMentionsAndCodeCopy(t *testing.T) {
 		t.Fatalf("expected 'Y' to copy latest code block, got %v", ad.copied)
 	}
 }
+
+func TestPermissionPopupRealOptionsRejectOnceFormattingAndNarrowLayout(t *testing.T) {
+	approvals := &fakeApprovalPort{}
+	m := New("pn-perm-real", 7, &fakeAgentPort{}, approvals, &fakeFilesPort{})
+	h, ad := newHarness(m, 92, 24, false)
+
+	now := time.Date(2026, 12, 26, 12, 30, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	m.permGrace = 400 * time.Millisecond
+
+	fullJSON := `{"command":"rm -rf build && echo finished-full-command","cwd":"/Volumes/l/dodo","risk":"high","reason":"destructive command"}`
+	sendPerm := func(id string, createdAt time.Time, canAlways bool) {
+		opts := []appport.PermissionOption{
+			{ID: "allow_once", Name: "Allow once", Kind: "allow_once"},
+			{ID: "reject_once", Name: "Reject", Kind: "reject_once"},
+		}
+		if canAlways {
+			opts = []appport.PermissionOption{
+				{ID: "allow_once", Name: "Allow once", Kind: "allow_once"},
+				{ID: "allow_always", Name: "Allow always", Kind: "allow_always"},
+				{ID: "reject_once", Name: "Reject", Kind: "reject_once"},
+			}
+		}
+		h.Send(store.AgentStreamMsg{
+			PaneUID: "pn-perm-real",
+			Event: appport.AgentStreamEvent{
+				PaneUID:  "pn-perm-real",
+				Revision: 10,
+				Kind:     "permissions",
+				Permissions: []appport.PermissionItem{{
+					ID:         id,
+					ToolName:   "execute",
+					Title:      "Run shell command",
+					Detail:     fullJSON[:48] + "…",
+					FullDetail: fullJSON,
+					Risk:       "high",
+					CanAlways:  canAlways,
+					Options:    opts,
+					CreatedAt:  createdAt,
+				}},
+			},
+		})
+	}
+
+	// 1. Real ACP/native options with Kind="reject_once" render clean summary (not raw JSON),
+	//    omit Always Allow when CanAlways=false, include Cancel, and normalize click to "reject".
+	sendPerm("perm-r1", now.Add(-5*time.Second), false)
+	view := h.ViewText()
+	if strings.Contains(view, `{"command":`) {
+		t.Fatalf("permission card should format JSON command cleanly instead of raw JSON:\n%s", view)
+	}
+	for _, want := range []string{"$ rm -rf build && echo finished-full-command", "[d] Details", "[3/r] Reject", "[4/c] Cancel"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("permission card missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Always") {
+		t.Fatalf("permission card must omit Always Allow when CanAlways=false:\n%s", view)
+	}
+	rejHit, ok := findHitByID(h.HitMap(), "agent:perm:reject")
+	if !ok {
+		t.Fatal("expected normalized hit target agent:perm:reject (not agent:perm:reject_once)")
+	}
+	h.SendMouse(rejHit.Rect.X+1, rejHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(rejHit.Rect.X+1, rejHit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != 1 || approvals.resolved[0].Decision != "reject" {
+		t.Fatalf("clicking reject_once option must dispatch canonical 'reject', got %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+
+	// 2. Details modal formats FullDetail cleanly, copies the extracted full command, and resolves on 'r'.
+	sendPerm("perm-r2", now.Add(-2*time.Second), true)
+	h.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
+	detView := h.ViewText()
+	for _, want := range []string{"Permission Details · execute", "Risk: HIGH — destructive command", "CWD: /Volumes/l/dodo", "Command:", "rm -rf build && echo finished-full-command"} {
+		if !strings.Contains(detView, want) {
+			t.Fatalf("details modal missing %q:\n%s", want, detView)
+		}
+	}
+	h.SendKey(tcell.KeyRune, 'c', tcell.ModNone)
+	if len(ad.copied) == 0 || ad.copied[len(ad.copied)-1] != "rm -rf build && echo finished-full-command" {
+		t.Fatalf("expected details copy to extract full command, got %v", ad.copied)
+	}
+	h.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != 2 || approvals.resolved[1].PermissionID != "perm-r2" || approvals.resolved[1].Decision != "reject" {
+		t.Fatalf("expected 'r' inside details modal to dispatch reject, got %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+
+	// 3. Alt+Y resolves even with draft text in composer and during grace window (never collides with Alt+1..9).
+	sendPerm("perm-r3", now, true)
+	m.composer.SetValue("draft in progress")
+	h.SendKey(tcell.KeyRune, 'y', tcell.ModAlt)
+	h.DrainCmds(context.Background())
+	approvals.mu.Lock()
+	if len(approvals.resolved) != 3 || approvals.resolved[2].PermissionID != "perm-r3" || approvals.resolved[2].Decision != "allow_once" {
+		t.Fatalf("Alt+Y must resolve allow_once with non-empty draft, got %+v", approvals.resolved)
+	}
+	approvals.mu.Unlock()
+	m.composer.Clear()
+
+	// 4. Narrow split pane (46 cols): all buttons + Details stay visible and clickable via compact/wrapped layout.
+	sendPerm("perm-r4", now.Add(-2*time.Second), true)
+	h.Resize(46, 20)
+	_ = h.ViewText()
+	for _, id := range []string{"agent:perm:allow_once", "agent:perm:allow_always", "agent:perm:reject", "agent:perm:cancel", "agent:perm:details"} {
+		if _, ok := findHitByID(h.HitMap(), id); !ok {
+			t.Fatalf("narrow 46-col permission card missing clickable hit target %q:\n%s", id, h.ViewText())
+		}
+	}
+}

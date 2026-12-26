@@ -1,6 +1,9 @@
 package theme
 
-import "github.com/gdamore/tcell/v3"
+import (
+	"dodo/internal/tui/color"
+	"github.com/gdamore/tcell/v3"
+)
 
 // Compact wire-format terminal color encoding tags.
 // Mirrors the compact terminal frame encoding without coupling to backend port packages.
@@ -37,6 +40,35 @@ func DecodeTermColor(encoded uint32, fallback tcell.Color) tcell.Color {
 	switch encoded & TermColorTagMask {
 	case TermColorIndexed:
 		return tcell.PaletteColor(int(encoded & 0xFF))
+	case TermColorTrueColor:
+		r := int32((encoded >> 16) & 0xFF)
+		g := int32((encoded >> 8) & 0xFF)
+		b := int32(encoded & 0xFF)
+		return tcell.NewRGBColor(r, g, b)
+	default:
+		return fallback
+	}
+}
+
+// DecodeTermColorWithTheme converts a compact uint32 terminal color tag into a
+// tcell.Color, remapping ANSI 0..15 indices onto th.ANSI when the active theme
+// defines a theme palette (neither terminal-default nor NO_COLOR).
+func DecodeTermColorWithTheme(encoded uint32, fallback tcell.Color, th Theme) tcell.Color {
+	if th.NoColor {
+		return tcell.ColorDefault
+	}
+	if encoded == TermColorDefault {
+		return fallback
+	}
+	switch encoded & TermColorTagMask {
+	case TermColorIndexed:
+		idx := int(encoded & 0xFF)
+		if idx >= 0 && idx < 16 && !th.UseTerminalPalette && !th.LowColor {
+			if c := th.ANSI[idx]; c.Valid() && c != tcell.ColorDefault {
+				return c
+			}
+		}
+		return tcell.PaletteColor(idx)
 	case TermColorTrueColor:
 		r := int32((encoded >> 16) & 0xFF)
 		g := int32((encoded >> 8) & 0xFF)
@@ -84,4 +116,31 @@ func ApplyTermAttrs(base tcell.Style, attrs uint16) tcell.Style {
 		st = st.Underline(tcell.UnderlineStyleSolid)
 	}
 	return st
+}
+
+// BlockCursorStyle computes a legible block cursor style from the underlying
+// cell style, guarding against invisible reverse-video cursors when FG/BG
+// lack contrast or fall back to ColorDefault on transparent canvases.
+func BlockCursorStyle(cellSt tcell.Style, th Theme) tcell.Style {
+	if th.NoColor || th.UseTerminalPalette {
+		return cellSt.Reverse(!cellSt.HasReverse())
+	}
+	fg := cellSt.GetForeground()
+	bg := cellSt.GetBackground()
+	effFG := fg
+	if !effFG.Valid() || effFG == tcell.ColorDefault {
+		effFG = th.TextPrimary
+	}
+	effBG := bg
+	if !effBG.Valid() || effBG == tcell.ColorDefault {
+		effBG = th.EffectiveBG()
+	}
+	if effFG.IsRGB() && effBG.IsRGB() && color.ContrastRatio(effFG, effBG) < 3.0 {
+		curBG := th.Accent
+		if !curBG.Valid() || curBG == tcell.ColorDefault {
+			curBG = th.TextPrimary
+		}
+		return tcell.StyleDefault.Background(curBG).Foreground(color.BestOnColor(curBG))
+	}
+	return cellSt.Reverse(!cellSt.HasReverse())
 }

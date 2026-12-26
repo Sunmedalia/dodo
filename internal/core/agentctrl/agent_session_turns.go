@@ -142,6 +142,8 @@ func (a *AgentController) SendTurnWithOptions(parent context.Context, prompt str
 				a.turnTracker.cancel = nil
 				if ctx.Err() != nil {
 					a.turnTracker.state = "cancelled"
+				} else if a.turnTracker.state == "thinking" || a.turnTracker.state == "verifying" {
+					a.turnTracker.state = "ready"
 				}
 				a.turnTracker.signalTurnDoneLocked()
 				a.mu.Unlock()

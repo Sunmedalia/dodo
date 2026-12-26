@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"dodo/internal/appport"
@@ -19,21 +20,16 @@ type ecoLoadedMsg struct {
 	err     error
 }
 
-type remoteModelsLoadedMsg struct {
-	paneUID string
-	res     appport.FetchModelsResult
-	err     error
-}
-
 type ecoFormKind uint8
 
 const (
 	ecoFormNone ecoFormKind = iota
-	ecoFormProvider
 	ecoFormHook
+	ecoFormHookEdit
 	ecoFormPath
+	ecoFormTool
+	ecoFormTrustedFolder
 	ecoFormKeybinding
-	ecoFormAccent
 )
 
 func (m *Model) advPort() appport.ConfigAdvancedPort {
@@ -74,51 +70,6 @@ func (m *Model) mutateEcosystemCmd(opLabel string, req appport.EcosystemMutation
 	}
 }
 
-func (m *Model) upsertProviderCmd(req appport.ProviderUpsertRequest) runtime.Cmd {
-	adv := m.advPort()
-	if adv == nil {
-		return nil
-	}
-	uid := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		snap, err := adv.UpsertProvider(ctx, req)
-		return configLoadedMsg{paneUID: uid, op: "update", snap: snap, err: err}
-	}
-}
-
-func (m *Model) deleteProviderCmd(providerID string) runtime.Cmd {
-	adv := m.advPort()
-	if adv == nil {
-		return nil
-	}
-	uid := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		snap, err := adv.DeleteProvider(ctx, providerID)
-		return configLoadedMsg{paneUID: uid, op: "update", snap: snap, err: err}
-	}
-}
-
-func (m *Model) fetchProviderModelsCmd(providerID string) runtime.Cmd {
-	adv := m.advPort()
-	if adv == nil {
-		return nil
-	}
-	uid := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		res, err := adv.FetchProviderModels(ctx, providerID)
-		return remoteModelsLoadedMsg{paneUID: uid, res: res, err: err}
-	}
-}
-
 func (m *Model) handleEcoMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bool) {
 	switch ev := msg.(type) {
 	case ecoLoadedMsg:
@@ -126,7 +77,7 @@ func (m *Model) handleEcoMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			return nil, true
 		}
 		if ev.err != nil {
-			m.setNotice(kit.ToneError, "Ecosystem "+ev.op+" failed: "+ev.err.Error(), ctx)
+			m.setNotice(kit.ToneError, "Settings "+ev.op+" failed: "+ev.err.Error(), ctx)
 			return nil, true
 		}
 		m.eco = ev.eco
@@ -136,29 +87,6 @@ func (m *Model) handleEcoMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			m.setNotice(kit.ToneSuccess, "Updated "+ev.op, ctx)
 		}
 		return nil, true
-
-	case remoteModelsLoadedMsg:
-		if ev.paneUID != m.paneUID {
-			return nil, true
-		}
-		if ev.err != nil {
-			m.setNotice(kit.ToneError, "Fetch /models failed: "+ev.err.Error(), ctx)
-			return nil, true
-		}
-		if len(ev.res.Models) == 0 {
-			m.setNotice(kit.ToneInfo, "No remote models returned for "+ev.res.ProviderID, ctx)
-			return nil, true
-		}
-		ids := make([]string, 0, min(len(ev.res.Models), 50))
-		for i := 0; i < len(ev.res.Models) && i < 50; i++ {
-			ids = append(ids, ev.res.Models[i].ID)
-		}
-		m.setNotice(kit.ToneSuccess, fmt.Sprintf("Fetched %d models for %s", len(ev.res.Models), ev.res.ProviderID), ctx)
-		return m.upsertProviderCmd(appport.ProviderUpsertRequest{
-			ID:        ev.res.ProviderID,
-			ModelIDs:  ids,
-			MergeOnly: true,
-		}), true
 	}
 	return nil, false
 }
@@ -169,35 +97,69 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 	}
 	eco := m.eco
 
-	// Themes custom accent override.
-	rows = append(rows, settingRow{
-		id:          "eco:accent",
-		section:     secThemes,
-		label:       "Custom Accent Color",
-		description: "Hex override (#rrggbb) for active theme accent",
-		value:       nonEmpty(eco.ThemeAccentOverride, "(theme default)"),
-		kind:        rowText,
-		modified:    eco.ThemeAccentOverride != "",
-	})
-
-	// Secrets 0600 audit under Providers.
-	if eco.SecretsPath != "" {
-		val := "✓ 0600 ok"
-		if !eco.SecretsModeOK {
-			val = "⚠ " + eco.SecretsWarning + " (Enter to fix)"
-		}
+	// Workspace: Trusted folders list
+	for _, folder := range eco.TrustedFolders {
 		rows = append(rows, settingRow{
-			id:          "eco:secrets_audit",
-			section:     secProviders,
-			label:       "Secrets File Audit",
-			description: eco.SecretsPath,
-			value:       val,
-			kind:        rowText,
-			modified:    !eco.SecretsModeOK,
+			id:          "eco:trusted:" + folder,
+			section:     secWorkspace,
+			label:       "Trusted · " + folder,
+			description: "Press 'a' to trust another folder, 'd' to remove",
+			value:       "trusted",
+			kind:        rowReadOnly,
+			modified:    true,
 		})
 	}
 
-	// Hooks
+	// Hooks: External CLI Harness Bridges (user / project scope)
+	scope := m.hookScope
+	if scope == "" {
+		scope = "user"
+	}
+	rows = append(rows, settingRow{
+		id:          "eco:ext_scope",
+		section:     secHooks,
+		label:       "External Hook Scope",
+		description: "Install CLI harness bridges globally (user) or in workspace (project)",
+		value:       scope,
+		options:     []string{"user", "project"},
+		kind:        rowEnum,
+		modified:    scope == "project",
+	})
+	for _, h := range eco.ExternalHarnesses {
+		if h.Scope != scope {
+			continue
+		}
+		val := "not installed"
+		if !h.SupportsHook {
+			val = "unsupported"
+		} else if h.NeedsRepair {
+			val = "⚠ repair (Enter)"
+		} else if h.Hooked {
+			val = "✓ hooked"
+		} else if h.Detected {
+			val = "detected (Enter install)"
+		}
+		desc := h.SettingsPath
+		if desc == "" {
+			desc = h.Note
+		}
+		if len(h.HookIssues) > 0 {
+			desc = h.HookIssues[0]
+		}
+		rows = append(rows, settingRow{
+			id:          "eco:ext_hook:" + h.ID,
+			section:     secHooks,
+			label:       "CLI · " + nonEmpty(h.Name, h.ID),
+			description: desc,
+			value:       val,
+			boolVal:     h.Hooked && !h.NeedsRepair,
+			kind:        rowBool,
+			badge:       scope,
+			modified:    h.Hooked,
+		})
+	}
+
+	// Hooks: Dodo Lifecycle Hooks
 	if len(eco.Hooks) == 0 {
 		rows = append(rows, settingRow{id: "eco:hooks:empty", section: secHooks, label: "No Lifecycle Hooks", description: "Press 'a' to add a PreToolUse/PostToolUse/PostEdit/Stop hook", kind: rowReadOnly})
 	} else {
@@ -213,8 +175,8 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 			rows = append(rows, settingRow{
 				id:          fmt.Sprintf("eco:hook:%d", h.Index),
 				section:     secHooks,
-				label:       h.Event,
-				description: desc,
+				label:       "Lifecycle · " + h.Event,
+				description: desc + " (Enter toggle · e edit · d delete)",
 				value:       st,
 				boolVal:     !h.Disabled,
 				kind:        rowBool,
@@ -223,62 +185,41 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 		}
 	}
 
-	// MCP & Skills
-	for _, srv := range eco.MCPServers {
-		st := "enabled"
-		if srv.Disabled {
-			st = "disabled"
+	// PATH & Tools
+	if len(eco.ExtraPaths) == 0 {
+		rows = append(rows, settingRow{id: "eco:path:empty", section: secPaths, label: "No Extra PATH Entries", description: "Press 'a' to add an extra PATH directory", kind: rowReadOnly})
+	} else {
+		for _, ep := range eco.ExtraPaths {
+			rows = append(rows, settingRow{
+				id:          "eco:path:" + ep,
+				section:     secPaths,
+				label:       "PATH · " + ep,
+				description: "Extra PATH directory ('a' add, 'd' remove)",
+				value:       "active",
+				kind:        rowReadOnly,
+				modified:    true,
+			})
 		}
-		if !srv.Trusted {
-			st += " (untrusted)"
+	}
+	if len(eco.Tools) == 0 {
+		rows = append(rows, settingRow{id: "eco:tool:empty", section: secPaths, label: "No Tool Binary Overrides", description: "Press 't' to override a tool binary (e.g. git, rg, gh)", kind: rowReadOnly})
+	} else {
+		toolNames := make([]string, 0, len(eco.Tools))
+		for k := range eco.Tools {
+			toolNames = append(toolNames, k)
 		}
-		rows = append(rows, settingRow{
-			id:          "eco:mcp:" + srv.ID,
-			section:     secMCP,
-			label:       "MCP · " + srv.ID,
-			description: fmt.Sprintf("%s · %s", nonEmpty(srv.Transport, "stdio"), nonEmpty(srv.Command, srv.URL)),
-			value:       st,
-			boolVal:     !srv.Disabled,
-			kind:        rowBool,
-			badge:       srv.Source,
-		})
-	}
-	for _, sk := range eco.Skills {
-		st := "enabled"
-		if sk.Disabled {
-			st = "disabled"
+		sort.Strings(toolNames)
+		for _, k := range toolNames {
+			rows = append(rows, settingRow{
+				id:          "eco:tool:" + k,
+				section:     secPaths,
+				label:       "Tool · " + k,
+				description: "Binary override (Enter edit · d remove)",
+				value:       eco.Tools[k],
+				kind:        rowText,
+				modified:    true,
+			})
 		}
-		rows = append(rows, settingRow{
-			id:          "eco:skill:" + sk.Name,
-			section:     secMCP,
-			label:       "Skill · " + sk.Name,
-			description: sk.Description,
-			value:       st,
-			boolVal:     !sk.Disabled,
-			kind:        rowBool,
-			badge:       sk.Source,
-		})
-	}
-	if len(eco.MCPServers) == 0 && len(eco.Skills) == 0 {
-		rows = append(rows, settingRow{id: "eco:mcp:empty", section: secMCP, label: "No MCP Servers or Skills", description: "Configure mcpServers in config.jsonc or .dodo/mcp.json", kind: rowReadOnly})
-	}
-
-	// Safety & Extra PATHs
-	rows = append(rows,
-		settingRow{id: "eco:safety:sandbox", section: secSafety, label: "Sandbox Shell Commands", description: "Restrict agent shell execution inside workspace sandbox", value: boolLabel(eco.SandboxCommands), boolVal: eco.SandboxCommands, kind: rowBool, modified: eco.SandboxCommands},
-		settingRow{id: "eco:safety:require_perm", section: secSafety, label: "Require Command Permission", description: "Prompt before running shell commands", value: boolLabel(eco.RequireCmdPermission), boolVal: eco.RequireCmdPermission, kind: rowBool},
-		settingRow{id: "eco:safety:sensitive", section: secSafety, label: "Sensitive File Policy", description: "Handling for .env, keys, and credentials", value: nonEmpty(eco.SensitiveFilePolicy, "confirm"), options: []string{"confirm", "block", "allow"}, kind: rowEnum, modified: eco.SensitiveFilePolicy != "" && eco.SensitiveFilePolicy != "confirm"},
-	)
-	for _, ep := range eco.ExtraPaths {
-		rows = append(rows, settingRow{
-			id:          "eco:path:" + ep,
-			section:     secSafety,
-			label:       "PATH · " + ep,
-			description: "Extra PATH directory ('a' add, 'd' remove)",
-			value:       "active",
-			kind:        rowReadOnly,
-			modified:    true,
-		})
 	}
 
 	// Keybindings
@@ -313,18 +254,12 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 	switch name {
 	case "a":
 		switch m.section {
-		case secProviders:
-			fm := kit.NewFormModal(m.paneUID+":provider", "Add / Update LLM Provider")
-			fm.Open("Add / Update LLM Provider", "Save", []kit.FormField{
-				{ID: "id", Label: "Provider ID", Kind: kit.FieldText, Required: true, Placeholder: "e.g. openai, anthropic, gemini"},
-				{ID: "name", Label: "Display Name", Kind: kit.FieldText, Placeholder: "e.g. OpenAI"},
-				{ID: "kind", Label: "API Kind", Kind: kit.FieldSelect, Options: []string{"anthropic", "openai-chat", "openai-responses", "gemini"}, Value: "openai-chat"},
-				{ID: "base_url", Label: "Base URL (optional)", Kind: kit.FieldText},
-				{ID: "api_key_env", Label: "API Key Env Var", Kind: kit.FieldText, Placeholder: "e.g. OPENAI_API_KEY"},
-				{ID: "api_key", Label: "API Key (stored in 0600 sidecar)", Kind: kit.FieldText},
-				{ID: "models", Label: "Model IDs (comma-separated)", Kind: kit.FieldText, Placeholder: "e.g. gpt-5, gpt-4o"},
+		case secWorkspace:
+			fm := kit.NewFormModal(m.paneUID+":trusted", "Add Trusted Folder")
+			fm.Open("Add Trusted Folder", "Trust", []kit.FormField{
+				{ID: "folder", Label: "Folder Path", Kind: kit.FieldText, Required: true, Placeholder: "/path/to/repo"},
 			}, nil)
-			m.ecoFormKind = ecoFormProvider
+			m.ecoFormKind = ecoFormTrustedFolder
 			m.editForm = fm
 			return nil, true
 		case secHooks:
@@ -337,7 +272,7 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 			m.ecoFormKind = ecoFormHook
 			m.editForm = fm
 			return nil, true
-		case secSafety:
+		case secPaths:
 			fm := kit.NewFormModal(m.paneUID+":path", "Add Extra PATH")
 			fm.Open("Add Extra PATH Directory", "Add", []kit.FormField{
 				{ID: "path", Label: "Directory Path", Kind: kit.FieldText, Required: true, Placeholder: "/opt/homebrew/bin"},
@@ -356,47 +291,108 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 			return nil, true
 		}
 
-	case "d":
+	case "t":
+		if m.section == secPaths {
+			fm := kit.NewFormModal(m.paneUID+":tool", "Set Tool Binary Override")
+			fm.Open("Set Tool Binary Override", "Save", []kit.FormField{
+				{ID: "name", Label: "Tool Name", Kind: kit.FieldText, Required: true, Placeholder: "git, rg, gh"},
+				{ID: "path", Label: "Executable Path", Kind: kit.FieldText, Required: true, Placeholder: "/opt/homebrew/bin/rg"},
+			}, nil)
+			m.ecoFormKind = ecoFormTool
+			m.editForm = fm
+			return nil, true
+		}
+
+	case "e":
+		if row, ok := m.selectedRow(); ok && strings.HasPrefix(row.id, "eco:hook:") {
+			idx := 0
+			_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
+			if idx >= 0 && idx < len(m.eco.Hooks) {
+				h := m.eco.Hooks[idx]
+				fm := kit.NewFormModal(m.paneUID+":hook_edit", "Edit Lifecycle Hook")
+				fm.Open("Edit Lifecycle Hook", "Save", []kit.FormField{
+					{ID: "event", Label: "Event", Kind: kit.FieldSelect, Options: []string{"PreToolUse", "PostToolUse", "PostEdit", "Stop"}, Value: h.Event},
+					{ID: "match", Label: "Match Tool (optional)", Kind: kit.FieldText, Value: h.MatchTool},
+					{ID: "command", Label: "Command", Kind: kit.FieldText, Required: true, Value: h.Command},
+					{ID: "timeout", Label: "Timeout Seconds", Kind: kit.FieldText, Value: strconv.Itoa(h.TimeoutSec)},
+				}, nil)
+				m.ecoEditIdx = idx
+				m.ecoFormKind = ecoFormHookEdit
+				m.editForm = fm
+				return nil, true
+			}
+		}
+
+	case "d", "delete":
 		row, ok := m.selectedRow()
-		if !ok || row.kind == rowReadOnly {
+		if !ok {
 			return nil, false
 		}
 		switch {
-		case strings.HasPrefix(row.id, "provider:"):
-			return m.deleteProviderCmd(strings.TrimPrefix(row.id, "provider:")), true
-		case strings.HasPrefix(row.id, "eco:hook:"):
+		case strings.HasPrefix(row.id, "eco:ext_hook:"):
+			scope := m.hookScope
+			if scope == "" {
+				scope = "user"
+			}
+			return m.mutateEcosystemCmd("external hook", appport.EcosystemMutationRequest{
+				Op:        "uninstall_ext_hook",
+				Key:       strings.TrimPrefix(row.id, "eco:ext_hook:"),
+				Secondary: scope,
+			}), true
+		case strings.HasPrefix(row.id, "eco:hook:") && row.id != "eco:hooks:empty":
 			idx := 0
 			_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
 			return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{Op: "delete_hook", Index: idx}), true
-		case strings.HasPrefix(row.id, "eco:path:"):
+		case strings.HasPrefix(row.id, "eco:path:") && row.id != "eco:path:empty":
 			return m.mutateEcosystemCmd("extra PATH", appport.EcosystemMutationRequest{Op: "remove_path", Value: strings.TrimPrefix(row.id, "eco:path:")}), true
+		case strings.HasPrefix(row.id, "eco:tool:") && row.id != "eco:tool:empty":
+			return m.mutateEcosystemCmd("tool override", appport.EcosystemMutationRequest{Op: "delete_tool", Key: strings.TrimPrefix(row.id, "eco:tool:")}), true
+		case strings.HasPrefix(row.id, "eco:trusted:"):
+			return m.mutateEcosystemCmd("trusted folder", appport.EcosystemMutationRequest{Op: "remove_trusted_folder", Value: strings.TrimPrefix(row.id, "eco:trusted:")}), true
 		case strings.HasPrefix(row.id, "eco:kb:") && row.id != "eco:kb:empty":
 			return m.mutateEcosystemCmd("keybinding", appport.EcosystemMutationRequest{Op: "delete_keybinding", Key: strings.TrimPrefix(row.id, "eco:kb:")}), true
 		}
-
-	case "f":
-		if row, ok := m.selectedRow(); ok && strings.HasPrefix(row.id, "provider:") {
-			pid := strings.TrimPrefix(row.id, "provider:")
-			m.setNotice(kit.ToneInfo, "Fetching /models for "+pid+"…", ctx)
-			return m.fetchProviderModelsCmd(pid), true
-		}
 	}
+	_ = ctx
 	return nil, false
 }
 
 func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, bool) {
-	if row.kind == rowReadOnly || !strings.HasPrefix(row.id, "eco:") || m.advPort() == nil {
+	if !strings.HasPrefix(row.id, "eco:") || m.advPort() == nil {
 		return nil, false
 	}
 	switch {
-	case row.id == "eco:secrets_audit":
-		return m.mutateEcosystemCmd("secrets permissions", appport.EcosystemMutationRequest{Op: "fix_secrets_perm"}), true
-	case row.id == "eco:accent":
-		fm := kit.NewFormModal(m.paneUID+":accent", "Custom Theme Accent")
-		fm.Open("Custom Theme Accent", "Save", []kit.FormField{
-			{ID: "accent", Label: "Hex Color (#rrggbb, blank to reset)", Kind: kit.FieldText, Value: m.eco.ThemeAccentOverride},
+	case row.id == "eco:ext_scope":
+		if m.hookScope == "project" {
+			m.hookScope = "user"
+		} else {
+			m.hookScope = "project"
+		}
+		m.rebuildRows()
+		return nil, true
+	case strings.HasPrefix(row.id, "eco:ext_hook:"):
+		scope := m.hookScope
+		if scope == "" {
+			scope = "user"
+		}
+		agentID := strings.TrimPrefix(row.id, "eco:ext_hook:")
+		op := "install_ext_hook"
+		if row.boolVal {
+			op = "uninstall_ext_hook"
+		}
+		return m.mutateEcosystemCmd("external hook", appport.EcosystemMutationRequest{
+			Op:        op,
+			Key:       agentID,
+			Secondary: scope,
+		}), true
+	case strings.HasPrefix(row.id, "eco:tool:") && row.id != "eco:tool:empty":
+		name := strings.TrimPrefix(row.id, "eco:tool:")
+		fm := kit.NewFormModal(m.paneUID+":tool", "Edit Tool Override")
+		fm.Open("Edit Tool Override", "Save", []kit.FormField{
+			{ID: "name", Label: "Tool Name", Kind: kit.FieldText, Required: true, Value: name},
+			{ID: "path", Label: "Executable Path (blank to delete)", Kind: kit.FieldText, Value: row.value},
 		}, nil)
-		m.ecoFormKind = ecoFormAccent
+		m.ecoFormKind = ecoFormTool
 		m.editForm = fm
 		return nil, true
 	case strings.HasPrefix(row.id, "eco:kb:") && row.id != "eco:kb:empty":
@@ -413,22 +409,6 @@ func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, b
 		idx := 0
 		_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{Op: "toggle_hook", Index: idx}), true
-	case strings.HasPrefix(row.id, "eco:mcp:") && row.id != "eco:mcp:empty":
-		return m.mutateEcosystemCmd("MCP server", appport.EcosystemMutationRequest{Op: "toggle_mcp", Key: strings.TrimPrefix(row.id, "eco:mcp:")}), true
-	case strings.HasPrefix(row.id, "eco:skill:"):
-		return m.mutateEcosystemCmd("skill", appport.EcosystemMutationRequest{Op: "toggle_skill", Key: strings.TrimPrefix(row.id, "eco:skill:")}), true
-	case row.id == "eco:safety:sandbox":
-		return m.mutateEcosystemCmd("safety", appport.EcosystemMutationRequest{Op: "set_safety", Key: "sandbox", BoolVal: !row.boolVal}), true
-	case row.id == "eco:safety:require_perm":
-		return m.mutateEcosystemCmd("safety", appport.EcosystemMutationRequest{Op: "set_safety", Key: "require_cmd_permission", BoolVal: !row.boolVal}), true
-	case row.id == "eco:safety:sensitive":
-		next := "block"
-		if row.value == "block" {
-			next = "allow"
-		} else if row.value == "allow" {
-			next = "confirm"
-		}
-		return m.mutateEcosystemCmd("safety", appport.EcosystemMutationRequest{Op: "set_safety", Key: "sensitive_file_policy", Value: next}), true
 	}
 	_ = ctx
 	return nil, false
@@ -450,22 +430,6 @@ func (m *Model) finishEcoForm(res kit.FormResult) (runtime.Cmd, bool) {
 	m.ecoFormKind = ecoFormNone
 	m.editForm = nil
 	switch kind {
-	case ecoFormProvider:
-		var mids []string
-		for _, part := range strings.Split(res.Values["models"], ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				mids = append(mids, p)
-			}
-		}
-		return m.upsertProviderCmd(appport.ProviderUpsertRequest{
-			ID:        strings.TrimSpace(res.Values["id"]),
-			Name:      strings.TrimSpace(res.Values["name"]),
-			Kind:      strings.TrimSpace(res.Values["kind"]),
-			BaseURL:   strings.TrimSpace(res.Values["base_url"]),
-			APIKeyEnv: strings.TrimSpace(res.Values["api_key_env"]),
-			APIKey:    strings.TrimSpace(res.Values["api_key"]),
-			ModelIDs:  mids,
-		}), true
 	case ecoFormHook:
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{
 			Op:        "add_hook",
@@ -473,21 +437,36 @@ func (m *Model) finishEcoForm(res kit.FormResult) (runtime.Cmd, bool) {
 			Secondary: strings.TrimSpace(res.Values["match"]),
 			Value:     strings.TrimSpace(res.Values["command"]),
 		}), true
+	case ecoFormHookEdit:
+		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{
+			Op:        "update_hook",
+			Index:     m.ecoEditIdx,
+			Key:       strings.TrimSpace(res.Values["event"]),
+			Secondary: strings.TrimSpace(res.Values["match"]),
+			Value:     strings.TrimSpace(res.Values["command"]),
+			Tertiary:  strings.TrimSpace(res.Values["timeout"]),
+		}), true
 	case ecoFormPath:
 		return m.mutateEcosystemCmd("extra PATH", appport.EcosystemMutationRequest{
 			Op:    "add_path",
 			Value: strings.TrimSpace(res.Values["path"]),
+		}), true
+	case ecoFormTool:
+		return m.mutateEcosystemCmd("tool override", appport.EcosystemMutationRequest{
+			Op:    "set_tool",
+			Key:   strings.TrimSpace(res.Values["name"]),
+			Value: strings.TrimSpace(res.Values["path"]),
+		}), true
+	case ecoFormTrustedFolder:
+		return m.mutateEcosystemCmd("trusted folder", appport.EcosystemMutationRequest{
+			Op:    "add_trusted_folder",
+			Value: strings.TrimSpace(res.Values["folder"]),
 		}), true
 	case ecoFormKeybinding:
 		return m.mutateEcosystemCmd("keybinding", appport.EcosystemMutationRequest{
 			Op:    "set_keybinding",
 			Key:   strings.TrimSpace(res.Values["chord"]),
 			Value: strings.TrimSpace(res.Values["action"]),
-		}), true
-	case ecoFormAccent:
-		return m.mutateEcosystemCmd("theme accent", appport.EcosystemMutationRequest{
-			Op:    "set_accent",
-			Value: strings.TrimSpace(res.Values["accent"]),
 		}), true
 	}
 	return nil, true

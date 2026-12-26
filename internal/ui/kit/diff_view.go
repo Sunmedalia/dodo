@@ -184,7 +184,8 @@ func (dv *DiffView) hunkForRow(row int) int {
 	}
 	cur := 0
 	for i, hr := range hunks {
-		if hr <= row {
+		vr := dv.visualRowForUnifiedLine(hr)
+		if vr <= row {
 			cur = i
 		} else {
 			break
@@ -207,7 +208,7 @@ func (dv *DiffView) NextHunk() bool {
 	} else {
 		dv.currentHunk = (dv.currentHunk + 1) % len(hunks)
 	}
-	dv.ScrollY = hunks[dv.currentHunk]
+	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[dv.currentHunk])
 	dv.clampScroll(dv.effectiveViewH())
 	return true
 }
@@ -226,7 +227,7 @@ func (dv *DiffView) PrevHunk() bool {
 	} else {
 		dv.currentHunk = (dv.currentHunk - 1 + len(hunks)) % len(hunks)
 	}
-	dv.ScrollY = hunks[dv.currentHunk]
+	dv.ScrollY = dv.visualRowForUnifiedLine(hunks[dv.currentHunk])
 	dv.clampScroll(dv.effectiveViewH())
 	return true
 }
@@ -300,7 +301,7 @@ func (dv *DiffView) clampScroll(viewH int) {
 		dv.ScrollX = 0
 	}
 	if viewH > 0 {
-		maxY := max(0, dv.RowCount()-viewH)
+		maxY := max(0, dv.visualRowCount()-viewH)
 		if dv.ScrollY > maxY {
 			dv.ScrollY = maxY
 		}
@@ -308,9 +309,10 @@ func (dv *DiffView) clampScroll(viewH int) {
 }
 
 func (dv *DiffView) scrollToRow(row int) {
+	targetRow := dv.visualRowForUnifiedLine(row)
 	viewH := dv.effectiveViewH()
-	if row < dv.ScrollY || row >= dv.ScrollY+viewH {
-		dv.ScrollY = max(0, row-viewH/3)
+	if targetRow < dv.ScrollY || targetRow >= dv.ScrollY+viewH {
+		dv.ScrollY = max(0, targetRow-viewH/3)
 	}
 	dv.clampScroll(viewH)
 }
@@ -354,7 +356,7 @@ func (dv *DiffView) Top() {
 // Bottom scrolls to the end of the diff.
 func (dv *DiffView) Bottom() {
 	if dv != nil {
-		dv.ScrollY = max(0, dv.RowCount()-dv.effectiveViewH())
+		dv.ScrollY = max(0, dv.visualRowCount()-dv.effectiveViewH())
 		dv.currentHunk = dv.hunkForRow(dv.ScrollY)
 	}
 }
@@ -391,6 +393,9 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 	total := len(dv.unified)
 	if useSplit {
 		total = len(dv.split)
+	} else if dv.WrapLines {
+		_, _, _, vrows, _ := dv.buildUnifiedWrappedRows(rect.W)
+		total = len(vrows)
 	}
 	contentRect := rect
 	hasScrollbar := dv.ShowScrollbar && total > rect.H && rect.W > 1
@@ -399,6 +404,10 @@ func (dv *DiffView) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect
 		if useSplit && contentRect.W < 12 {
 			useSplit = false
 			total = len(dv.unified)
+		}
+		if !useSplit && dv.WrapLines {
+			_, _, _, vrows, _ := dv.buildUnifiedWrappedRows(contentRect.W)
+			total = len(vrows)
 		}
 	}
 	maxOff := max(0, total-rect.H)
@@ -699,7 +708,7 @@ func (dv *DiffView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
 	if btns&tcell.ButtonPrimary != 0 && hm != nil {
 		target, ok := hm.Hit(x, y)
 		if ok && target.Kind == render.HitScrollTrack && target.ID == dv.ID && target.Rect.H > 0 {
-			maxY := max(0, dv.RowCount()-dv.effectiveViewH())
+			maxY := max(0, dv.visualRowCount()-dv.effectiveViewH())
 			if maxY == 0 || target.Rect.H == 1 {
 				dv.ScrollY = 0
 			} else {

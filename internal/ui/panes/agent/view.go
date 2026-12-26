@@ -16,7 +16,7 @@ import (
 const (
 	defaultComposerPlaceholder = "Ask anything…"
 	turnComposerPlaceholder    = "Enter steer · Ctrl+G queue follow-up · Ctrl+C cancel"
-	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or type prompt…"
+	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or Alt+Y/R…"
 )
 
 // View implements pane.Model, painting the inline header bar, optional search
@@ -146,6 +146,9 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.renderPermissionDetailsModal(canvas, m.lastHits, bounds, th, ctx)
 	}
 	m.renderDepthOverlays(canvas, m.lastHits, th)
+	if m.hasAgentCfgOverlay() {
+		m.renderAgentConfigOverlay(canvas, m.lastHits, th)
+	}
 }
 
 func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -392,6 +395,11 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			}
 		}
 		return nil
+	}
+
+	// Active Agent Configuration overlay owns mouse interactions.
+	if m.hasAgentCfgOverlay() {
+		return m.handleAgentCfgMouse(ev, ctx)
 	}
 
 	// Active Wave C2 depth modals own mouse interactions.

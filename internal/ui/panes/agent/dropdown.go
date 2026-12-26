@@ -237,6 +237,7 @@ func (m *Model) openUsageDropdown(anchorX, anchorY int, fromMouse bool) {
 }
 
 func (m *Model) handleConfigLoaded(msg configLoadedMsg) {
+	m.cfgOverlay.loading = false
 	if msg.err != nil {
 		if m.dropdownKind == dropdownModel && m.dropdown != nil {
 			m.dropdown.SetItems([]kit.MenuItem{
@@ -246,6 +247,11 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg) {
 		return
 	}
 	m.cachedModels = msg.snap.Models
+	m.cfgOverlay.snap = msg.snap
+	m.cfgOverlay.hasSnap = true
+	if m.cfgOverlay.open {
+		m.rebuildAgentCfgRows()
+	}
 	if m.reasoningEffort == "" && msg.snap.ReasoningEffort != "" {
 		m.reasoningEffort = msg.snap.ReasoningEffort
 	}
@@ -289,6 +295,14 @@ func (m *Model) buildModelDropdownItems(models []appport.ModelSummary) []kit.Men
 	if len(items) == 0 {
 		items = append(items, kit.MenuItem{ID: "model:empty", Label: "No models configured", Disabled: true})
 	}
+	if m.cfgAdvPort() != nil {
+		items = append(items,
+			kit.MenuItem{Divider: true},
+			kit.MenuItem{ID: "model:add_model", Label: "+ Add Model…"},
+			kit.MenuItem{ID: "model:add_provider", Label: "+ Add Provider…"},
+			kit.MenuItem{ID: "model:manage", Label: "Agent Settings (Providers · Models · Skills · Safety)…"},
+		)
+	}
 	return items
 }
 
@@ -302,19 +316,32 @@ func (m *Model) setEffortCmd(raw string) runtime.Cmd {
 	default:
 		return nil
 	}
+	var cmds []runtime.Cmd
+	if adv := m.advPort(); adv != nil && m.paneUID != "" {
+		uid, val := m.paneUID, norm
+		hasCfg := m.config != nil
+		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
+			res, err := adv.SetAgentEffort(ensureCtx(ctx), uid, val)
+			if err != nil || !hasCfg {
+				return agentActionMsg{op: "effort", res: res, err: err, fallback: "Effort: " + val}
+			}
+			return nil
+		})
+	}
 	if m.config == nil {
 		m.reasoningEffort = norm
-		return nil
+		return runtime.Batch(cmds...)
 	}
 	port := m.config
 	val := norm
-	return func(ctx context.Context) runtime.Msg {
+	cmds = append(cmds, func(ctx context.Context) runtime.Msg {
 		snap, err := port.UpdateConfig(ensureCtx(ctx), appport.ConfigUpdateRequest{
 			ReasoningEffort: &val,
 			Persist:         true,
 		})
 		return effortUpdatedMsg{effort: val, snap: snap, err: err}
-	}
+	})
+	return runtime.Batch(cmds...)
 }
 
 func (m *Model) handleEffortUpdated(msg effortUpdatedMsg, ctx pane.Context) {
@@ -382,8 +409,20 @@ func (m *Model) executeDropdownSelection(kind headerDropdownKind, item kit.MenuI
 			return m.setModeCmd(mode)
 		}
 	case dropdownModel:
+		switch item.ID {
+		case "model:add_model":
+			cmd := m.openAgentConfigOverlay(agentCfgModels)
+			m.openModelForm(nil)
+			return cmd
+		case "model:add_provider":
+			cmd := m.openAgentConfigOverlay(agentCfgProviders)
+			m.openProviderForm(nil)
+			return cmd
+		case "model:manage":
+			return m.openAgentConfigOverlay(agentCfgProviders)
+		}
 		if mc, ok := item.Data.(modelChoiceData); ok && mc.modelID != "" {
-			return m.setModelCmd(mc.providerID, mc.modelID)
+			return m.selectModelAndPersistCmd(mc.providerID, mc.modelID)
 		}
 	case dropdownEffort:
 		if eff, ok := item.Data.(string); ok {

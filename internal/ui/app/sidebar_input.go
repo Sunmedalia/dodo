@@ -11,6 +11,77 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+func (m *WorkbenchModel) sidebarAgentsTabLabel() string {
+	if perms, _, done, _ := m.globalLiveCounts(); perms > 0 {
+		return fmt.Sprintf("Agents·%d", perms)
+	} else if done > 0 {
+		return fmt.Sprintf("Agents·%d", done)
+	}
+	return "Agents"
+}
+
+func (m *WorkbenchModel) sidebarModeDropdownLabel(agLabel string) string {
+	chev := m.asciiGlyph("▾", "v")
+	switch m.sidebarMode {
+	case sidebarModeAgents:
+		return agLabel + " " + chev
+	case sidebarModeGroups:
+		return "Groups " + chev
+	default:
+		return "Spaces " + chev
+	}
+}
+
+func (m *WorkbenchModel) openSidebarModeDropdown(anchorX, anchorY int) {
+	agDet := ""
+	if perms, running, done, _ := m.globalLiveCounts(); perms > 0 {
+		agDet = fmt.Sprintf("⚠ %d", perms)
+	} else if running > 0 {
+		agDet = fmt.Sprintf("● %d", running)
+	} else if done > 0 {
+		agDet = fmt.Sprintf("✓ %d", done)
+	}
+	items := []kit.MenuItem{
+		{ID: "sidebar:mode:spaces", Label: "Spaces", Checked: m.sidebarMode == sidebarModeSpaces},
+		{ID: "sidebar:mode:agents", Label: "Agents", Detail: agDet, Checked: m.sidebarMode == sidebarModeAgents},
+		{ID: "sidebar:mode:groups", Label: "Groups", Checked: m.sidebarMode == sidebarModeGroups},
+	}
+	m.contextMenu.Open("View", anchorX, anchorY, false, items)
+	m.overlay = overlayMenu
+}
+
+func (m *WorkbenchModel) handleSidebarButtonClick(id string, index int) (runtime.Cmd, bool) {
+	if strings.HasPrefix(id, "sidebar:toggle:tab:") {
+		m.toggleTabExpanded(index)
+		return nil, true
+	}
+	if uid, ok := strings.CutPrefix(id, "sidebar:close:pane:"); ok && uid != "" {
+		return m.requestClosePane(uid), true
+	}
+	if rest, ok := strings.CutPrefix(id, "sidebar:close:tab:"); ok {
+		var wsID, tabID int
+		if _, err := fmt.Sscanf(rest, "%d:%d", &wsID, &tabID); err == nil {
+			if ws := m.workspaceByID(wsID); ws != nil {
+				for _, tab := range ws.Tabs {
+					if tab.ID == tabID {
+						wsRef := ws.Ref
+						if wsRef == "" {
+							wsRef = fmt.Sprintf("w%d", ws.ID)
+						}
+						tabRef := tab.Ref
+						if tabRef == "" {
+							tabRef = fmt.Sprintf("t%d", tab.ID)
+						}
+						return m.requestCloseTab(wsRef, tabRef, ws.ID, tab.ID), true
+					}
+				}
+			}
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
 func (m *WorkbenchModel) scrollSidebar(delta int) {
 	rows := m.buildSidebarRows()
 	listH := max(1, m.sidebarListRect.H)
@@ -114,6 +185,8 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 			row := rows[m.sidebarIdx]
 			if row.Kind == sidebarRowWorkspace && row.Expandable {
 				m.toggleWorkspaceExpanded(row.WorkspaceID)
+			} else if row.Kind == sidebarRowTab && row.Expandable {
+				m.toggleTabExpanded(row.TabID)
 			}
 		}
 		return nil
@@ -122,6 +195,8 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 			row := rows[m.sidebarIdx]
 			if row.Kind == sidebarRowWorkspace && row.Expanded {
 				m.sidebarExpanded[row.WorkspaceID] = false
+			} else if row.Kind == sidebarRowTab && row.Expanded {
+				m.sidebarTabExpanded[row.TabID] = false
 			} else if row.Kind != sidebarRowWorkspace {
 				for i := m.sidebarIdx - 1; i >= 0; i-- {
 					if rows[i].Kind == sidebarRowWorkspace && rows[i].WorkspaceID == row.WorkspaceID {
@@ -138,6 +213,8 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 			row := rows[m.sidebarIdx]
 			if row.Kind == sidebarRowWorkspace && row.Expandable && !row.Expanded {
 				m.sidebarExpanded[row.WorkspaceID] = true
+			} else if row.Kind == sidebarRowTab && row.Expandable && !row.Expanded {
+				m.sidebarTabExpanded[row.TabID] = true
 			} else {
 				m.sidebarFocused = false
 			}

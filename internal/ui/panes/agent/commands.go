@@ -464,6 +464,44 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		m.openUsageDropdown(ax, ay, false)
 		return nil
 
+	case "/theme":
+		if arg != "" {
+			if ctx.ApplyTheme != nil {
+				ctx.ApplyTheme(arg)
+				m.setNotice("Theme: "+arg, kit.ToneSuccess, ctx)
+			} else {
+				m.setNotice("Theme switching unavailable", kit.ToneWarning, ctx)
+			}
+			return nil
+		}
+		if ctx.OpenThemePicker != nil {
+			ctx.OpenThemePicker()
+			return nil
+		}
+		m.setNotice("Theme picker unavailable", kit.ToneWarning, ctx)
+		return nil
+
+	case "/inbox":
+		if ctx.OpenInbox == nil {
+			m.setNotice("Inbox unavailable", kit.ToneWarning, ctx)
+			return nil
+		}
+		to, body := "", ""
+		if arg != "" {
+			fields := strings.Fields(arg)
+			if len(fields) >= 2 && strings.HasPrefix(fields[0], "@") {
+				to = strings.TrimPrefix(fields[0], "@")
+				body = strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
+			} else {
+				body = arg
+			}
+		}
+		ctx.OpenInbox(to, body)
+		if body != "" {
+			m.setNotice("Sent inbox message", kit.ToneSuccess, ctx)
+		}
+		return nil
+
 	case "/model":
 		if arg == "" {
 			ax, ay := m.anchorForDropdown(dropdownModel)

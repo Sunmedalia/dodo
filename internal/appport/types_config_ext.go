@@ -32,36 +32,80 @@ type EcosystemSkillInfo struct {
 	Disabled    bool   `json:"disabled,omitempty"`
 }
 
+// EcosystemExternalHarnessInfo describes one external CLI agent bridge hook status.
+type EcosystemExternalHarnessInfo struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Scope        string   `json:"scope"` // "user" | "project"
+	Detected     bool     `json:"detected"`
+	BinaryPath   string   `json:"binaryPath,omitempty"`
+	SupportsHook bool     `json:"supportsHook"`
+	Hooked       bool     `json:"hooked"`
+	NeedsRepair  bool     `json:"needsRepair,omitempty"`
+	HookEvents   []string `json:"hookEvents,omitempty"`
+	HookIssues   []string `json:"hookIssues,omitempty"`
+	SettingsPath string   `json:"settingsPath,omitempty"`
+	Note         string   `json:"note,omitempty"`
+}
+
 // EcosystemSnapshot returns a redacted full-settings snapshot covering hooks,
-// MCP servers, skills, safety settings, extra PATHs, keybindings, and secret audit.
+// external CLI harness bridges, MCP servers, skills, safety & agent preferences,
+// extra PATHs, tools, trusted folders, keybindings, and secret audit.
 type EcosystemSnapshot struct {
-	Hooks                []EcosystemHookInfo  `json:"hooks,omitempty"`
-	MCPServers           []EcosystemMCPInfo   `json:"mcpServers,omitempty"`
-	Skills               []EcosystemSkillInfo `json:"skills,omitempty"`
-	SandboxCommands      bool                 `json:"sandboxCommands,omitempty"`
-	SensitiveFilePolicy  string               `json:"sensitiveFilePolicy,omitempty"`
-	RequireCmdPermission bool                 `json:"requireCmdPermission,omitempty"`
-	ExtraPaths           []string             `json:"extraPaths,omitempty"`
-	Keybindings          map[string]string    `json:"keybindings,omitempty"`
-	SecretsPath          string               `json:"secretsPath,omitempty"`
-	SecretsModeOK        bool                 `json:"secretsModeOk,omitempty"`
-	SecretsWarning       string               `json:"secretsWarning,omitempty"`
-	ThemeAccentOverride  string               `json:"themeAccentOverride,omitempty"`
+	Hooks                []EcosystemHookInfo            `json:"hooks,omitempty"`
+	ExternalHarnesses    []EcosystemExternalHarnessInfo `json:"externalHarnesses,omitempty"`
+	MCPServers           []EcosystemMCPInfo             `json:"mcpServers,omitempty"`
+	Skills               []EcosystemSkillInfo           `json:"skills,omitempty"`
+	SkillsDisableCompat  bool                           `json:"skillsDisableCompat,omitempty"`
+	SkillsExtraDirs      []string                       `json:"skillsExtraDirs,omitempty"`
+	SandboxCommands      bool                           `json:"sandboxCommands,omitempty"`
+	SensitiveFilePolicy  string                         `json:"sensitiveFilePolicy,omitempty"`
+	RequireCmdPermission bool                           `json:"requireCmdPermission,omitempty"`
+	SecretBackend        string                         `json:"secretBackend,omitempty"`
+	WebSearchEnabled     bool                           `json:"webSearchEnabled"`
+	WebSearchProvider    string                         `json:"webSearchProvider,omitempty"`
+	WebRequirePermission bool                           `json:"webRequirePermission,omitempty"`
+	WebTimeoutSec        int                            `json:"webTimeoutSec,omitempty"`
+	WebMaxResults        int                            `json:"webMaxResults,omitempty"`
+	AutoCompact          bool                           `json:"autoCompact"`
+	BackgroundCompaction bool                           `json:"backgroundCompaction,omitempty"`
+	AutoVerify           string                         `json:"autoVerify,omitempty"`
+	EnableRepoMap        bool                           `json:"enableRepoMap"`
+	ThinkingDisplay      string                         `json:"thinkingDisplay,omitempty"`
+	ShowToolArgs         bool                           `json:"showToolArgs"`
+	ShowTokenSpeed       bool                           `json:"showTokenSpeed,omitempty"`
+	ExtraPaths           []string                       `json:"extraPaths,omitempty"`
+	Tools                map[string]string              `json:"tools,omitempty"`
+	TrustedFolders       []string                       `json:"trustedFolders,omitempty"`
+	Keybindings          map[string]string              `json:"keybindings,omitempty"`
+	SecretsPath          string                         `json:"secretsPath,omitempty"`
+	SecretsModeOK        bool                           `json:"secretsModeOk,omitempty"`
+	SecretsWarning       string                         `json:"secretsWarning,omitempty"`
+	ThemeAccentOverride  string                         `json:"themeAccentOverride,omitempty"`
+	ThemeBackground      string                         `json:"themeBackground,omitempty"`
+	ThemeForeground      string                         `json:"themeForeground,omitempty"`
+	ThemeSyntax          string                         `json:"themeSyntax,omitempty"`
+	ThemeDark            string                         `json:"themeDark,omitempty"`
+	ThemeLight           string                         `json:"themeLight,omitempty"`
 }
 
 // ProviderUpsertRequest creates or updates an LLM provider and optional API key.
 type ProviderUpsertRequest struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name,omitempty"`
-	Kind            string   `json:"kind"` // "anthropic" | "openai-chat" | "openai-responses" | "gemini"
-	BaseURL         string   `json:"baseUrl,omitempty"`
-	APIKeyEnv       string   `json:"apiKeyEnv,omitempty"`
-	APIKey          string   `json:"apiKey,omitempty"` // stored only in 0600 sidecar secrets file
-	ModelIDs        []string `json:"modelIds,omitempty"`
-	ContextWindow   int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
-	Disabled        bool     `json:"disabled,omitempty"`
-	MergeOnly       bool     `json:"mergeOnly,omitempty"` // when true, preserve existing non-empty fields if omitted in req
+	ID                string            `json:"id"`
+	Name              string            `json:"name,omitempty"`
+	Kind              string            `json:"kind"` // "anthropic" | "openai-chat" | "openai-responses" | "gemini"
+	BaseURL           string            `json:"baseUrl,omitempty"`
+	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
+	APIKey            string            `json:"apiKey,omitempty"` // stored only in 0600 sidecar secrets file
+	ClearAPIKey       bool              `json:"clearApiKey,omitempty"`
+	AllowInsecureHTTP bool              `json:"allowInsecureHttp,omitempty"`
+	TimeoutSec        int               `json:"timeoutSec,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	ModelIDs          []string          `json:"modelIds,omitempty"`
+	ContextWindow     int               `json:"contextWindow,omitempty"`
+	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
+	Disabled          bool              `json:"disabled,omitempty"`
+	MergeOnly         bool              `json:"mergeOnly,omitempty"` // when true, preserve existing non-empty fields if omitted in req
 }
 
 // RemoteModelInfo describes a model returned by a provider's remote /models API.

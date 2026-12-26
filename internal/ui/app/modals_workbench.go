@@ -49,6 +49,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayKey(ev *tcell.EventKey) runtime.C
 		return m.handleAgentSwitcherAction(m.agentSwitcher.HandleKey(ev))
 	case overlayOps:
 		return m.handleOpsKey(ev)
+	case overlayThemePicker:
+		return m.handleThemePickerAction(m.themeState.picker.HandleKey(ev))
 	}
 	return nil
 }
@@ -69,6 +71,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayMouse(ev *tcell.EventMouse) runti
 		return m.handleAgentSwitcherAction(m.agentSwitcher.HandleMouse(ev, m.hits))
 	case overlayOps:
 		return m.handleOpsMouse(ev)
+	case overlayThemePicker:
+		return m.handleThemePickerAction(m.themeState.picker.HandleMouse(ev, m.hits))
 	}
 	return nil
 }
@@ -89,6 +93,12 @@ func (m *WorkbenchModel) handleWorkbenchOverlayPaste(raw, clean string) {
 	case overlayAgentSwitcher:
 		m.agentSwitcher.Input.Insert(clean)
 		m.agentSwitcher.Refilter()
+	case overlayThemePicker:
+		m.themeState.picker.Input.Insert(clean)
+		m.themeState.picker.Refilter()
+		if sel, ok := m.themeState.picker.Selected(); ok {
+			m.previewThemeByName(sel.ID)
+		}
 	}
 }
 
@@ -108,6 +118,8 @@ func (m *WorkbenchModel) renderWorkbenchOverlay(c *render.Canvas, hm *render.Hit
 		m.agentSwitcher.RenderModal(c, hm, m.theme)
 	case overlayOps:
 		m.renderOpsModal(c, hm)
+	case overlayThemePicker:
+		m.themeState.picker.RenderModal(c, hm, m.theme)
 	}
 }
 
@@ -222,10 +234,7 @@ func isPaneBusy(p appport.PaneInfo) bool {
 	if p.Exited {
 		return false
 	}
-	if p.AgentTurnActive || p.PendingPermissions > 0 {
-		return true
-	}
-	if strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running") {
+	if isPaneWaitingApproval(p) || isPaneTurnActive(p) {
 		return true
 	}
 	return strings.EqualFold(p.State, "busy")
@@ -428,12 +437,14 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 		if title == "" {
 			title = cmdStr
 		}
+		closeOnExit := true
 		return store.TogglePopupCmd(m.opts.Client, appport.PopupRequest{
-			Workspace: m.activeWorkspaceRef(),
-			Cmd:       cmdStr,
-			Title:     title,
-			WidthPct:  84,
-			HeightPct: 78,
+			Workspace:   m.activeWorkspaceRef(),
+			Cmd:         cmdStr,
+			Title:       title,
+			WidthPct:    84,
+			HeightPct:   78,
+			CloseOnExit: &closeOnExit,
 		})
 
 	case formInboxSend:
@@ -446,7 +457,8 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 			wsID = ws.ID
 		}
 		return m.sendInboxQuickCmd(appport.InboxSendRequest{
-			SenderPane:  m.store.FocusedPaneUID,
+			From:        "human",
+			SenderPane:  "",
 			WorkspaceID: wsID,
 			To:          strings.TrimSpace(res.Values["to"]),
 			Kind:        strings.TrimSpace(res.Values["kind"]),
@@ -650,13 +662,17 @@ func (m *WorkbenchModel) openAgentSwitcher() {
 		cat := "IDLE"
 		tone := kit.ToneSuccess
 		switch {
-		case p.PendingPermissions > 0:
-			cat = fmt.Sprintf("⚠ %d", p.PendingPermissions)
+		case isPaneWaitingApproval(p):
+			n := p.PendingPermissions
+			if n < 1 {
+				n = 1
+			}
+			cat = fmt.Sprintf("⚠ %d", n)
 			tone = kit.ToneWarning
-		case strings.EqualFold(p.AgentState, "error") || strings.EqualFold(p.ExternalState, "error"):
+		case isPaneError(p):
 			cat = "ERR"
 			tone = kit.ToneError
-		case p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running"):
+		case isPaneRunning(p):
 			cat = "RUN"
 			tone = kit.ToneInfo
 		case m.unreadDone[p.UID] != "":
@@ -681,46 +697,6 @@ func (m *WorkbenchModel) openAgentSwitcher() {
 	m.agentSwitcher.Reset()
 	m.prefixArmed = false
 	m.overlay = overlayAgentSwitcher
-}
-
-func (m *WorkbenchModel) agentAttentionRankLive(p appport.PaneInfo) int {
-	switch {
-	case p.PendingPermissions > 0:
-		return 0
-	case strings.EqualFold(p.AgentState, "error") || strings.EqualFold(p.ExternalState, "error"):
-		return 1
-	case p.AgentTurnActive || strings.EqualFold(p.AgentState, "running") || strings.EqualFold(p.ExternalState, "running"):
-		return 2
-	case m.unreadDone[p.UID] != "":
-		return 3
-	default:
-		return 4
-	}
-}
-
-func (m *WorkbenchModel) openTabOverflowMenu(anchorX, anchorY int) {
-	ws := m.store.ActiveWorkspace()
-	if ws == nil || len(ws.Tabs) == 0 {
-		return
-	}
-	activeTab := m.store.ActiveTab()
-	items := make([]kit.MenuItem, 0, len(ws.Tabs))
-	for i, tab := range ws.Tabs {
-		title := tab.Title
-		if title == "" {
-			title = fmt.Sprintf("Tab %d", i+1)
-		}
-		badge, _ := m.tabAttentionBadge(ws.ID, tab.ID)
-		items = append(items, kit.MenuItem{
-			ID:      fmt.Sprintf("tab:switch:%d", tab.ID),
-			Label:   fmt.Sprintf("%d:%s", i+1, title),
-			Detail:  badge,
-			Checked: activeTab != nil && tab.ID == activeTab.ID,
-			Data:    menuTargetData{wsID: ws.ID, tabID: tab.ID},
-		})
-	}
-	m.contextMenu.Open("Tabs", anchorX, anchorY, false, items)
-	m.overlay = overlayMenu
 }
 
 func workspaceTitleMap(workspaces []appport.WorkspaceInfo) map[int]string {

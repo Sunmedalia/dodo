@@ -24,12 +24,13 @@ type termCell struct {
 // re-decoding on theme switches) and the expanded cell slice for O(1) rendering
 // and selection/copy operations.
 type styledRow struct {
-	runs   []appport.TerminalRun
-	cells  []termCell
-	baseFG tcell.Color
-	baseBG tcell.Color
-	width  int
-	valid  bool
+	runs    []appport.TerminalRun
+	cells   []termCell
+	baseFG  tcell.Color
+	baseBG  tcell.Color
+	themeFP uint64
+	width   int
+	valid   bool
 }
 
 // rowBuffer maintains the 60fps dirty-row live viewport grid alongside an
@@ -45,19 +46,19 @@ type rowBuffer struct {
 	sbRows          map[int]*styledRow
 	sbStale         bool
 	lastLiveFeedSeq uint64
-	lastBaseFG      tcell.Color
-	lastBaseBG      tcell.Color
+	lastTheme       theme.Theme
 	hasLiveData     bool
 }
 
 func newRowBuffer() *rowBuffer {
 	return &rowBuffer{
-		sbRows: make(map[int]*styledRow),
+		sbRows:    make(map[int]*styledRow),
+		lastTheme: theme.DarkTheme(),
 	}
 }
 
 func resolveThemeBaseColors(th theme.Theme) (fg, bg tcell.Color) {
-	if th.Name == "" {
+	if th.Name == "" && th.Fingerprint == 0 {
 		th = theme.DarkTheme()
 	}
 	return th.TextPrimary, th.Surface0
@@ -87,10 +88,11 @@ func sanitizeRunGrapheme(str string, gw int) (string, int) {
 	return str, gw
 }
 
-func expandRuns(runs []appport.TerminalRun, width int, baseFG, baseBG tcell.Color) []termCell {
+func expandRuns(runs []appport.TerminalRun, width int, th theme.Theme) []termCell {
 	if width <= 0 {
 		return nil
 	}
+	baseFG, baseBG := resolveThemeBaseColors(th)
 	baseStyle := tcell.StyleDefault.Foreground(baseFG).Background(baseBG)
 	cells := make([]termCell, width)
 	blank := termCell{mainc: ' ', width: 1, style: baseStyle}
@@ -106,8 +108,8 @@ func expandRuns(runs []appport.TerminalRun, width int, baseFG, baseBG tcell.Colo
 		if run.Text == "" {
 			continue
 		}
-		fg := theme.DecodeTermColor(run.FG, baseFG)
-		bg := theme.DecodeTermColor(run.BG, baseBG)
+		fg := theme.DecodeTermColorWithTheme(run.FG, baseFG, th)
+		bg := theme.DecodeTermColorWithTheme(run.BG, baseBG, th)
 		st := theme.ApplyTermAttrs(tcell.StyleDefault.Foreground(fg).Background(bg), run.Attrs)
 		if run.URL != "" {
 			st = st.Url(run.URL)
@@ -182,24 +184,28 @@ func isPrintableASCII(s string) bool {
 	return true
 }
 
-func (r *styledRow) setRuns(runs []appport.TerminalRun, width int, baseFG, baseBG tcell.Color) {
+func (r *styledRow) setRuns(runs []appport.TerminalRun, width int, th theme.Theme) {
+	baseFG, baseBG := resolveThemeBaseColors(th)
 	r.runs = cloneRuns(runs)
 	r.width = width
 	r.baseFG = baseFG
 	r.baseBG = baseBG
-	r.cells = expandRuns(r.runs, width, baseFG, baseBG)
+	r.themeFP = th.Fingerprint
+	r.cells = expandRuns(r.runs, width, th)
 	r.valid = true
 }
 
-func (r *styledRow) ensureTheme(width int, baseFG, baseBG tcell.Color) []termCell {
+func (r *styledRow) ensureTheme(width int, th theme.Theme) []termCell {
 	if width <= 0 {
 		return nil
 	}
-	if !r.valid || r.width != width || r.baseFG != baseFG || r.baseBG != baseBG {
+	baseFG, baseBG := resolveThemeBaseColors(th)
+	if !r.valid || r.width != width || r.baseFG != baseFG || r.baseBG != baseBG || r.themeFP != th.Fingerprint {
 		r.width = width
 		r.baseFG = baseFG
 		r.baseBG = baseBG
-		r.cells = expandRuns(r.runs, width, baseFG, baseBG)
+		r.themeFP = th.Fingerprint
+		r.cells = expandRuns(r.runs, width, th)
 		r.valid = true
 	}
 	return r.cells
@@ -220,9 +226,10 @@ func inferRowWidth(runs []appport.TerminalRun) int {
 // applyFrame applies either a Full=true viewport frame or an incremental
 // DirtyRows patch into the local styled row buffer.
 func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbChanged bool) {
-	baseFG, baseBG := resolveThemeBaseColors(th)
-	b.lastBaseFG = baseFG
-	b.lastBaseBG = baseBG
+	if th.Name == "" && th.Fingerprint == 0 {
+		th = theme.DarkTheme()
+	}
+	b.lastTheme = th
 
 	w := frame.Width
 	if w <= 0 {
@@ -251,7 +258,7 @@ func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbC
 		if h > 0 {
 			b.liveRows = make([]styledRow, h)
 			for i := range b.liveRows {
-				b.liveRows[i].setRuns(nil, w, baseFG, baseBG)
+				b.liveRows[i].setRuns(nil, w, th)
 			}
 		} else {
 			b.liveRows = nil
@@ -267,7 +274,7 @@ func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbC
 			copied := min(len(prev), h)
 			copy(next[:copied], prev[:copied])
 			for i := copied; i < h; i++ {
-				next[i].setRuns(nil, b.width, baseFG, baseBG)
+				next[i].setRuns(nil, b.width, th)
 			}
 			b.liveRows = next
 			b.height = h
@@ -275,7 +282,7 @@ func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbC
 			next := make([]styledRow, h)
 			copy(next, b.liveRows)
 			for i := len(b.liveRows); i < h; i++ {
-				next[i].setRuns(nil, b.width, baseFG, baseBG)
+				next[i].setRuns(nil, b.width, th)
 			}
 			b.liveRows = next
 			b.height = h
@@ -298,12 +305,12 @@ func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbC
 			grow := make([]styledRow, dr.Y+1)
 			copy(grow, b.liveRows)
 			for i := len(b.liveRows); i < len(grow); i++ {
-				grow[i].setRuns(nil, b.width, baseFG, baseBG)
+				grow[i].setRuns(nil, b.width, th)
 			}
 			b.liveRows = grow
 			b.height = len(grow)
 		}
-		b.liveRows[dr.Y].setRuns(dr.Runs, b.width, baseFG, baseBG)
+		b.liveRows[dr.Y].setRuns(dr.Runs, b.width, th)
 	}
 
 	newSB := frame.ScrollbackLen
@@ -336,9 +343,10 @@ func (b *rowBuffer) applyFrame(frame appport.TerminalFrame, th theme.Theme) (sbC
 
 // applyScrollbackPage stores fetched scrollback/viewport rows into the cache.
 func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th theme.Theme) {
-	baseFG, baseBG := resolveThemeBaseColors(th)
-	b.lastBaseFG = baseFG
-	b.lastBaseBG = baseBG
+	if th.Name == "" && th.Fingerprint == 0 {
+		th = theme.DarkTheme()
+	}
+	b.lastTheme = th
 
 	if b.sbStale {
 		clear(b.sbRows)
@@ -391,7 +399,7 @@ func (b *rowBuffer) applyScrollbackPage(page appport.TerminalScrollbackPage, th 
 			continue
 		}
 		row := &styledRow{}
-		row.setRuns(dr.Runs, max(1, w), baseFG, baseBG)
+		row.setRuns(dr.Runs, max(1, w), th)
 		b.sbRows[absY] = row
 	}
 	const maxScrollbackCacheRows = 2048
@@ -508,7 +516,7 @@ func (b *rowBuffer) cellURL(absRow, col, width int) string {
 		return ""
 	}
 	rowW := max(width, b.width)
-	cells := row.ensureTheme(rowW, b.lastBaseFG, b.lastBaseBG)
+	cells := row.ensureTheme(rowW, b.lastTheme)
 	if col >= len(cells) {
 		return ""
 	}

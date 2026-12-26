@@ -28,9 +28,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 
 	th := ctx.Theme
-	if th.Name == "" {
+	if th.Name == "" && th.Fingerprint == 0 {
 		th = theme.DarkTheme()
 	}
+	m.buf.lastTheme = th
 	m.paneW = bounds.W
 	m.paneH = bounds.H
 	m.clickTargets = m.clickTargets[:0]
@@ -320,7 +321,7 @@ func (m *Model) renderCells(canvas *render.Canvas, body layout.Rect, th theme.Th
 			continue
 		}
 		rowW := max(body.W, m.buf.width)
-		cells := row.ensureTheme(rowW, baseFG, baseBG)
+		cells := row.ensureTheme(rowW, th)
 		if len(cells) == 0 {
 			continue
 		}
@@ -410,7 +411,7 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 	st := tcell.StyleDefault.Foreground(baseFG).Background(baseBG)
 	row := m.buf.rowAt(m.buf.sbLen + m.cursorY)
 	if row != nil {
-		cells := row.ensureTheme(max(body.W, m.buf.width), baseFG, baseBG)
+		cells := row.ensureTheme(max(body.W, m.buf.width), th)
 		col := m.cursorX
 		if col < len(cells) {
 			if cells[col].width == 0 && col > 0 {
@@ -440,7 +441,7 @@ func (m *Model) renderLiveCursor(canvas *render.Canvas, body layout.Rect, ctx pa
 			st = st.Foreground(th.Accent).Bold(true).Underline(tcell.UnderlineStyleSolid)
 		}
 	default: // 0: Block cursor
-		st = st.Reverse(!st.HasReverse())
+		st = theme.BlockCursorStyle(st, th)
 	}
 
 	if len(comb) == 0 {

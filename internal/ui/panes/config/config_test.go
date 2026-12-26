@@ -55,9 +55,10 @@ func (f *fakeConfigPort) ReloadConfig(_ context.Context) (appport.ConfigSnapshot
 }
 
 type cfgAdapter struct {
-	m       *config.Model
-	ctx     pane.Context
-	applied []string
+	m            *config.Model
+	ctx          pane.Context
+	applied      []string
+	pickerOpened int
 }
 
 func (a *cfgAdapter) Init() runtime.Cmd { return a.m.Init() }
@@ -90,6 +91,7 @@ func TestConfigSectionsToggleThemePersistAndReload(t *testing.T) {
 		},
 	}
 	ad.ctx.ApplyTheme = func(name string) { ad.applied = append(ad.applied, name) }
+	ad.ctx.OpenThemePicker = func() { ad.pickerOpened++ }
 
 	th := runtime.NewTestHarness(ad, 96, 22)
 	th.DrainCmds(context.Background())
@@ -98,9 +100,10 @@ func TestConfigSectionsToggleThemePersistAndReload(t *testing.T) {
 		t.Fatalf("expected General settings rendered:\n%s", view)
 	}
 
-	// Move down to Mouse Capture (index 2) and press Enter -> toggles MouseCapture false with Persist=true.
-	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
-	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	// Move down to Mouse Capture (index 4 in General) and press Enter -> toggles MouseCapture false with Persist=true.
+	for range 4 {
+		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	}
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	th.DrainCmds(context.Background())
 	fp.mu.Lock()
@@ -109,14 +112,27 @@ func TestConfigSectionsToggleThemePersistAndReload(t *testing.T) {
 	}
 	fp.mu.Unlock()
 
-	// Switch to section 4 (Themes), select "light", press Enter -> live ApplyTheme + UpdateConfig(Persist=true).
-	th.SendKey(tcell.KeyRune, '4', tcell.ModNone)
-	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // dark
-	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // light
+	// Switch to section 3 (Themes): row 0 opens live Theme Picker; navigating past theme controls + "dark" to "light" applies it.
+	th.SendKey(tcell.KeyRune, '3', tcell.ModNone)
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	if ad.pickerOpened != 1 {
+		t.Fatalf("expected row 0 in Themes section to open Theme Picker, got %d", ad.pickerOpened)
+	}
+	for range 11 {
+		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	}
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	th.DrainCmds(context.Background())
 	if len(ad.applied) != 1 || ad.applied[0] != "light" {
 		t.Fatalf("expected ApplyTheme('light'), got %v", ad.applied)
+	}
+
+	// Main Settings must NOT expose Providers, Models, MCP, Skills, or Safety sections (moved to Agent pane).
+	allView := th.ViewText()
+	for _, forbidden := range []string{"Providers", "MCP & Skills", "Safety & PATH"} {
+		if strings.Contains(allView, forbidden) {
+			t.Fatalf("main Settings must not include agent section %q:\n%s", forbidden, allView)
+		}
 	}
 
 	// 'r' reloads config from disk.

@@ -101,9 +101,10 @@ type Model struct {
 	previewLoaded      bool
 	previewLoading     bool
 	previewJumpLine    int
-	previewErr         string
-	markdownRaw        bool
-	previewSearchQuery string
+	previewErr            string
+	markdownRaw           bool
+	markdownAutoRawSearch bool
+	previewSearchQuery    string
 
 	filterQuery   string
 	searchQuery   string

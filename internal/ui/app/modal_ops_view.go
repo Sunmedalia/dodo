@@ -165,6 +165,11 @@ func (m *WorkbenchModel) formatDiagnosticsLines() []string {
 		"",
 		"── Inbox ──",
 		fmt.Sprintf("Messages: %d  Unread: %d  Pending Retries: %d", d.Inbox.TotalMessages, d.Inbox.UnreadCount, len(d.Inbox.PendingScheduleRetries)),
+	)
+	if len(d.Inbox.PendingScheduleRetries) > 0 {
+		lines = append(lines, "  Retry IDs: "+strings.Join(d.Inbox.PendingScheduleRetries, ", "))
+	}
+	lines = append(lines,
 		"",
 		"── Orchestration ──",
 		fmt.Sprintf("Active Runs: %d  Pending Notices: %v  Blocked Tasks: %d", d.Orchestration.ActiveRuns, d.Orchestration.PendingNotices, len(d.Orchestration.BlockedTasks)),

@@ -34,12 +34,14 @@ func TestControlOpsAndSnapshotProjection(t *testing.T) {
 
 	// Approval decision normalization.
 	for raw, want := range map[string]string{
-		"allow":        "allow_once",
-		"YES":          "allow_once",
-		"always":       "allow_always",
-		"deny":         "reject",
-		"cancel":       "cancel",
-		"not-a-choice": "",
+		"allow":         "allow_once",
+		"YES":           "allow_once",
+		"always":        "allow_always",
+		"deny":          "reject",
+		"reject_once":   "reject",
+		"reject_always": "reject",
+		"cancel":        "cancel",
+		"not-a-choice":  "",
 	} {
 		got, ok := NormalizeApprovalDecision(raw)
 		if want == "" && ok {

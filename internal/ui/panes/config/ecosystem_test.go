@@ -88,35 +88,23 @@ func (f *fakeConfigAdvPort) MutateEcosystem(_ context.Context, req appport.Ecosy
 	return f.eco, nil
 }
 
-func TestWaveD2ConfigEcosystemProvidersHooksMCPSafetyAndKeybindings(t *testing.T) {
+func TestWaveD2ConfigWorkbenchHooksPathsAndKeybindings(t *testing.T) {
 	fp := &fakeConfigAdvPort{
 		fakeConfigPort: &fakeConfigPort{
 			snap: appport.ConfigSnapshot{
 				ConfigPath: "/home/u/.config/dodo/config.jsonc",
 				ThemeName:  "dark",
-				Providers: []appport.ProviderSummary{
-					{ID: "anthropic", Name: "Anthropic", Kind: "anthropic", HasAPIKey: true, ModelCount: 2},
-				},
 			},
 		},
 		eco: appport.EcosystemSnapshot{
-			SecretsPath:          "/home/u/.config/dodo/secrets.json",
-			SecretsModeOK:        false,
-			SecretsWarning:       "mode 0644 too open",
-			ThemeAccentOverride:  "#7aa2f7",
-			SandboxCommands:      false,
-			RequireCmdPermission: true,
-			SensitiveFilePolicy:  "confirm",
+			ExternalHarnesses: []appport.EcosystemExternalHarnessInfo{
+				{ID: "claude", Name: "Claude Code", Scope: "user", Detected: true, SupportsHook: true, Hooked: false, SettingsPath: "~/.claude/settings.json"},
+			},
 			Hooks: []appport.EcosystemHookInfo{
 				{Index: 0, Event: "PostEdit", MatchTool: "edit_file", Command: "gofmt -w ."},
 			},
-			MCPServers: []appport.EcosystemMCPInfo{
-				{ID: "github", Transport: "stdio", Command: "mcp-github", Trusted: true},
-			},
-			Skills: []appport.EcosystemSkillInfo{
-				{Name: "dodo", Description: "Dodo workbench skill", Source: "project"},
-			},
 			ExtraPaths: []string{"/opt/homebrew/bin"},
+			Tools:      map[string]string{"rg": "/opt/homebrew/bin/rg"},
 			Keybindings: map[string]string{
 				"ctrl+b>v": "split_right_terminal",
 			},
@@ -134,40 +122,28 @@ func TestWaveD2ConfigEcosystemProvidersHooksMCPSafetyAndKeybindings(t *testing.T
 	ctx := context.Background()
 	th.DrainCmds(ctx)
 
-	// Section 5 (Providers): fetch /models ('f'), then move to Secrets File Audit and fix 0600 (Enter).
-	th.SendKey(tcell.KeyRune, '5', tcell.ModNone)
-	th.SendKey(tcell.KeyRune, 'f', tcell.ModNone)
-	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // Secrets File Audit row
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-	th.DrainCmds(ctx)
-
-	// Section 6 (Hooks): toggle PostEdit hook.
-	th.SendKey(tcell.KeyRune, '6', tcell.ModNone)
-	if !strings.Contains(th.ViewText(), "PostEdit") {
+	// Section 4 (Hooks): install Claude Code external hook + toggle PostEdit lifecycle hook.
+	th.SendKey(tcell.KeyRune, '4', tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "Claude Code") || !strings.Contains(th.ViewText(), "PostEdit") {
 		t.Fatalf("expected Hooks section rendered:\n%s", th.ViewText())
 	}
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // Claude Code row
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // PostEdit row
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	th.DrainCmds(ctx)
 
-	// Section 7 (MCP & Skills): toggle MCP server, move down and toggle Skill.
-	th.SendKey(tcell.KeyRune, '7', tcell.ModNone)
-	if !strings.Contains(th.ViewText(), "MCP · github") || !strings.Contains(th.ViewText(), "Skill · dodo") {
-		t.Fatalf("expected MCP & Skills rendered:\n%s", th.ViewText())
+	// Section 5 (PATH & Tools): 'd' deletes extra PATH entry (previously blocked by rowReadOnly guard).
+	th.SendKey(tcell.KeyRune, '5', tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "/opt/homebrew/bin") {
+		t.Fatalf("expected PATH & Tools rendered:\n%s", th.ViewText())
 	}
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'd', tcell.ModNone)
 	th.DrainCmds(ctx)
 
-	// Section 8 (Safety & PATH): toggle Sandbox Shell Commands.
-	th.SendKey(tcell.KeyRune, '8', tcell.ModNone)
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-	th.DrainCmds(ctx)
-
-	// Section 9 (Keybindings): delete custom override via 'd'.
-	th.SendKey(tcell.KeyRune, '9', tcell.ModNone)
+	// Section 6 (Keybindings): delete custom override via 'd'.
+	th.SendKey(tcell.KeyRune, '6', tcell.ModNone)
 	if !strings.Contains(th.ViewText(), "ctrl+b>v") {
 		t.Fatalf("expected keybinding row rendered:\n%s", th.ViewText())
 	}
@@ -176,18 +152,12 @@ func TestWaveD2ConfigEcosystemProvidersHooksMCPSafetyAndKeybindings(t *testing.T
 
 	fp.mu.Lock()
 	defer fp.mu.Unlock()
-	if len(fp.fetchedModels) != 1 || fp.fetchedModels[0] != "anthropic" {
-		t.Fatalf("expected FetchProviderModels('anthropic'), got %v", fp.fetchedModels)
-	}
-	if len(fp.upserts) != 1 || fp.upserts[0].ID != "anthropic" || !fp.upserts[0].MergeOnly {
-		t.Fatalf("expected MergeOnly UpsertProvider after fetching /models, got %+v", fp.upserts)
-	}
 	gotOps := make([]string, 0, len(fp.mutations))
 	for _, mut := range fp.mutations {
 		gotOps = append(gotOps, mut.Op)
 	}
-	wantOps := []string{"fix_secrets_perm", "toggle_hook", "toggle_mcp", "toggle_skill", "set_safety", "delete_keybinding"}
+	wantOps := []string{"install_ext_hook", "toggle_hook", "remove_path", "delete_keybinding"}
 	if strings.Join(gotOps, ",") != strings.Join(wantOps, ",") {
-		t.Fatalf("ecosystem mutations = %v, want %v", gotOps, wantOps)
+		t.Fatalf("workbench ecosystem mutations = %v, want %v", gotOps, wantOps)
 	}
 }

@@ -108,7 +108,7 @@ func (m *WorkbenchModel) isInteractiveInnerHit(x, y int) bool {
 		return false
 	}
 	switch tgt.Kind {
-	case render.HitButton, render.HitTab, render.HitTermTab, render.HitStatusPill, render.HitScrollTrack, render.HitDivider, render.HitSidebarEdge, render.HitSidebarItem:
+	case render.HitButton, render.HitTab, render.HitTermTab, render.HitStatusPill, render.HitScrollTrack, render.HitDivider, render.HitSidebarEdge, render.HitSidebarItem, render.HitBackdrop, render.HitModal:
 		return true
 	}
 	return false

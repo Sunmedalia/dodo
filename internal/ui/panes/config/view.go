@@ -62,6 +62,13 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		y++
 		remH--
 	}
+	if m.snap.ConfigWatchError != "" && remH >= 2 {
+		bg := th.PopupBG()
+		canvas.Fill(layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}, ' ', tcell.StyleDefault.Background(bg))
+		kit.DrawStatusChip(canvas, bounds.X+1, y, max(1, bounds.W-2), "⚠", "Config error: "+m.snap.ConfigWatchError, kit.ToneError, th)
+		y++
+		remH--
+	}
 	if m.noticeText != "" && remH >= 2 {
 		bg := th.PopupBG()
 		canvas.Fill(layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}, ' ', tcell.StyleDefault.Background(bg))

@@ -332,7 +332,11 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 		if item.ID != "" {
 			alive[item.ID] = struct{}{}
 			if _, seen := m.permSeenAt[item.ID]; !seen {
-				m.permSeenAt[item.ID] = now
+				seenAt := now
+				if !item.CreatedAt.IsZero() && !item.CreatedAt.After(now) {
+					seenAt = item.CreatedAt
+				}
+				m.permSeenAt[item.ID] = seenAt
 			}
 		}
 		cp[i] = item

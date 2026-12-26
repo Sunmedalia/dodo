@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -52,15 +53,21 @@ type opsState struct {
 	ports   appport.PortsListResult
 
 	// Live badge & sidebar data
-	inboxUnread    int
-	sidebarGroups  []appport.GroupSummary
-	pendingGroupID string
+	inboxUnread      int
+	inboxReturnTabID int
+	inboxReturnWSID  int
+	userName         string
+	lastUserToastAt  time.Time
+	sidebarGroups    []appport.GroupSummary
+	pendingGroupID   string
 
 	// Wave D ecosystem modals, zen mode & transient shutdown/lock state
 	zenMode           bool
 	pauseEventSub     bool
 	lockedPendingKeys []*tcell.EventKey
 	toastLog          []toastRecord
+	toastFilter       string
+	toastFiltering    bool
 	projects          []ProjectEntry
 	worktrees         []appport.WorktreeInfo
 	wtPorts           []appport.PortInfo
@@ -349,13 +356,7 @@ func (m *WorkbenchModel) openScriptsModal() runtime.Cmd {
 }
 
 func (m *WorkbenchModel) openInboxQuickSend() {
-	m.formModal.Open("Send Inbox Message", "Send", []kit.FormField{
-		{ID: "to", Label: "To (agent/pane/alias, optional)", Kind: kit.FieldText, Placeholder: "Leave blank for broadcast"},
-		{ID: "kind", Label: "Kind", Kind: kit.FieldSelect, Options: []string{"message", "handoff", "status"}, Value: "message"},
-		{ID: "title", Label: "Title", Kind: kit.FieldText, Placeholder: "Subject"},
-		{ID: "body", Label: "Message", Kind: kit.FieldMultiline, Required: true, Placeholder: "Message body…"},
-	}, formInboxSend)
-	m.overlay = overlayForm
+	m.openInboxQuickSendTo("")
 }
 
 func (m *WorkbenchModel) openCreateGroupForm() {
@@ -395,7 +396,7 @@ func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	case opsTodos:
 		return m.handleOpsTodosKey(name)
 	case opsToasts:
-		return m.handleOpsToastsKey(name)
+		return m.handleOpsToastsKeyEvent(ev, name)
 	}
 	return nil
 }
@@ -505,6 +506,17 @@ func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
 			if wid := entries[m.ops.sel].task.WorkerID; wid != "" {
 				return m.stopWorkerCmd(wid)
 			}
+		}
+	case "m":
+		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
+			t := entries[m.ops.sel].task
+			target := strings.TrimSpace(t.PaneUID)
+			if target == "" {
+				target = strings.TrimSpace(t.Agent)
+			}
+			m.closeOverlay()
+			m.openInboxQuickSendTo(target)
+			return nil
 		}
 	}
 	return nil

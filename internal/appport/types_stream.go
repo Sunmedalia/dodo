@@ -232,9 +232,10 @@ type PopupRequest struct {
 	Cmd       string `json:"cmd,omitempty"`
 	Dir       string `json:"dir,omitempty"`
 	Title     string `json:"title,omitempty"`
-	WidthPct  int    `json:"widthPct,omitempty"`
-	HeightPct int    `json:"heightPct,omitempty"`
-	Toggle    bool   `json:"toggle,omitempty"`
+	WidthPct    int    `json:"widthPct,omitempty"`
+	HeightPct   int    `json:"heightPct,omitempty"`
+	Toggle      bool   `json:"toggle,omitempty"`
+	CloseOnExit *bool  `json:"closeOnExit,omitempty"`
 }
 
 // PopupResult reports the resulting floating popup pane state.

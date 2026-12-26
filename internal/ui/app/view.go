@@ -38,6 +38,7 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		m.mainRect = bounds
 		m.renderMainBSP(c.Sub(bounds), m.hits, bounds)
 		m.renderFloatingPopup(c, m.hits, bounds)
+		m.renderZenApprovalPill(c, m.hits, bounds)
 		m.captureCanvasSnapshot(c)
 		m.renderSelectionOverlay(c)
 		m.renderDragDropOverlay(c)
@@ -162,6 +163,17 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 				})
 			}
 			x += brandW
+			if projBadge, projTone := m.otherProjectsAttentionBadge(); projBadge != "" {
+				pbW := render.MeasureWidth(projBadge) + 1
+				if x+pbW <= brandLimit {
+					st := tcell.StyleDefault.Foreground(kit.ToneColor(projTone, th)).Background(th.Surface1).Bold(true)
+					c.DrawText(x, rect.Y, pbW, " "+projBadge, st)
+					if hm != nil {
+						hm.Add(render.HitTarget{Rect: layout.Rect{X: x, Y: rect.Y, W: pbW, H: 1}, Kind: render.HitButton, ID: "topbar:projects", ZIndex: 10})
+					}
+					x += pbW
+				}
+			}
 		}
 		ws := m.store.ActiveWorkspace()
 		if ws != nil && x+3 < brandLimit {
@@ -191,16 +203,9 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	}
 	ws := m.store.ActiveWorkspace()
 
-	// Right-aligned quiet controls: Theme icon, degraded connection status (hidden when connected),
-	// and single-pane split/unzoom icons.
+	// Right-aligned quiet controls: degraded connection status (hidden when connected),
+	// alert-by-exception global pills, and single-pane split/unzoom icons.
 	rightX := endX
-
-	themeIcon := m.themeIconGlyph()
-	themeW := paneIconButtonWidth(themeIcon)
-	if rightX-themeW > x+4 {
-		rightX -= themeW
-		m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:theme", themeIcon, kit.ToneNeutral, false, 10)
-	}
 
 	connIcon, connLabel, connTone := m.connectionStatus()
 	if connIcon != "" || connLabel != "" {
@@ -221,42 +226,7 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	}
 
 	// Alert-by-exception global pills (hidden when 0 so TopBar stays serene at rest).
-	if perms, _, done, _ := m.globalLiveCounts(); perms > 0 || done > 0 {
-		if done > 0 {
-			lbl := fmt.Sprintf("✓ %d", done)
-			w := kit.MeasureButton(lbl)
-			if rightX-w-1 > x+10 {
-				rightX -= w
-				kit.DrawButton(c, hm, rightX, rect.Y, w, kit.ButtonSpec{
-					ID:      "topbar:done",
-					Label:   lbl,
-					Tone:    kit.ToneSuccess,
-					Hovered: m.hoverHitID == "topbar:done",
-					ZIndex:  10,
-				}, th)
-				if hm != nil {
-					hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: "topbar:done", ZIndex: 11})
-				}
-			}
-		}
-		if perms > 0 {
-			lbl := fmt.Sprintf("⚠ %d", perms)
-			w := kit.MeasureButton(lbl)
-			if rightX-w-1 > x+10 {
-				rightX -= w
-				kit.DrawButton(c, hm, rightX, rect.Y, w, kit.ButtonSpec{
-					ID:      "topbar:perms",
-					Label:   lbl,
-					Tone:    kit.ToneWarning,
-					Hovered: m.hoverHitID == "topbar:perms",
-					ZIndex:  10,
-				}, th)
-				if hm != nil {
-					hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: "topbar:perms", ZIndex: 11})
-				}
-			}
-		}
-	}
+	rightX = m.renderTopBarAlertPills(c, hm, rect, x, rightX)
 
 	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⊟) and Unzoom (❐) buttons.
 	if !m.isMultiPaneTab() && m.store.FocusedPane() != nil {
@@ -541,6 +511,10 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 			}
 		}
 	}
+	if badgeText == "" && !focused && m.unreadDone[info.UID] != "" {
+		badgeText = m.asciiGlyph("✓ done", "+ done")
+		badgeSt = th.SuccessStyle().Bold(true)
+	}
 	if badgeText == "" && hasInd && ind.Label != "" {
 		badgeText = ind.Label
 		badgeSt = th.StatusChipStyle(statusToneColor(ind.Tone, th))
@@ -673,29 +647,28 @@ func (m *WorkbenchModel) paneHeaderStatus(info appport.PaneInfo, pm pane.Model) 
 	}
 	kind := strings.ToLower(strings.TrimSpace(info.Kind))
 	if kind == "agent" {
-		if info.PendingPermissions > 0 {
+		if isPaneWaitingApproval(info) {
 			lbl := "approval"
 			if info.PendingPermissions > 1 {
 				lbl = fmt.Sprintf("approval (%d)", info.PendingPermissions)
 			}
 			return pane.StatusIndicator{Glyph: "⚠", Label: lbl, Tone: "warning"}, true
 		}
-		if info.AgentTurnActive || strings.EqualFold(info.AgentState, "running") || strings.EqualFold(info.AgentState, "thinking") {
+		if isPaneRunning(info) {
 			return pane.StatusIndicator{Glyph: "◐", Label: "thinking", Tone: "info"}, true
 		}
-		if strings.EqualFold(info.AgentState, "error") {
+		if isPaneError(info) {
 			return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}, true
 		}
 		return pane.StatusIndicator{Glyph: "●", Tone: "success"}, true
 	}
 	if (kind == "terminal" || kind == "term" || kind == "shell") && strings.TrimSpace(info.ExternalAgent) != "" {
-		st := strings.ToLower(strings.TrimSpace(info.ExternalState))
 		switch {
-		case info.PendingPermissions > 0 || st == "permission":
+		case isPaneWaitingApproval(info):
 			return pane.StatusIndicator{Glyph: "⚠", Label: "approval", Tone: "warning"}, true
-		case st == "running":
+		case isPaneRunning(info):
 			return pane.StatusIndicator{Glyph: "◐", Label: "running", Tone: "info"}, true
-		case st == "error":
+		case isPaneError(info):
 			return pane.StatusIndicator{Glyph: "✗", Label: "error", Tone: "error"}, true
 		default:
 			return pane.StatusIndicator{Glyph: "●", Tone: "success"}, true

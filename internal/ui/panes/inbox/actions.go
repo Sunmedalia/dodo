@@ -29,26 +29,27 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 
 	narrow := m.isNarrow(ctx.Width)
 
-	// Category quick-switch 1..6 and [/].
+	// Category quick-switch 1..6, [/], f/Shift+Tab.
 	switch name {
 	case "1", "2", "3", "4", "5", "6":
 		idx := int(name[0] - '1')
 		if idx >= 0 && idx < len(filterCategories) {
 			m.category = filterCategories[idx].cat
+			m.detailScroll = 0
 			m.rebuildFiltered(0)
-			if cur, ok := m.selectedMessage(); ok {
-				return m.fetchDeliveryCmd(cur.ID, cur.Code)
-			}
+			return m.fetchSelectedDeliveryCmd()
 		}
 		return nil
-	case "[":
+	case "[", "shift+tab", "backtab":
 		m.category = filterCategory((int(m.category) + len(filterCategories) - 1) % len(filterCategories))
+		m.detailScroll = 0
 		m.rebuildFiltered(0)
-		return nil
-	case "]":
+		return m.fetchSelectedDeliveryCmd()
+	case "]", "f":
 		m.category = filterCategory((int(m.category) + 1) % len(filterCategories))
+		m.detailScroll = 0
 		m.rebuildFiltered(0)
-		return nil
+		return m.fetchSelectedDeliveryCmd()
 	case "/":
 		m.enterSearch()
 		return nil
@@ -70,7 +71,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			m.openComposeModal(nil)
 		}
 		return nil
-	case "a":
+	case "a", "m":
 		if cur, ok := m.selectedMessage(); ok {
 			return m.ackCmd([]uint64{cur.ID}, !isUnreadMessage(cur), false)
 		}
@@ -91,26 +92,19 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		}
 		return nil
 	case "o":
-		if cur, ok := m.selectedMessage(); ok {
-			if cur.PaneRef != "" && ctx.FocusPane != nil {
-				ctx.FocusPane(cur.PaneRef)
-				return nil
-			}
-			if cur.FilePath != "" && ctx.OpenFile != nil {
-				ctx.OpenFile(cur.FilePath, 1)
-				return nil
-			}
+		return m.jumpToSelectedOrigin(ctx)
+	case "F", "shift+f":
+		if cur, ok := m.selectedMessage(); ok && cur.FilePath != "" && ctx.OpenFile != nil {
+			ctx.OpenFile(cur.FilePath, 1)
+			m.setNotice(kit.ToneInfo, "Opened "+cur.FilePath, ctx)
 		}
 		return nil
 	case "y":
 		if cur, ok := m.selectedMessage(); ok && ctx.CopyText != nil {
-			txt := strings.TrimSpace(cur.Body)
-			if txt == "" {
-				txt = cur.Title
-			}
+			txt := formatCopyMessage(cur, ctx.UserName)
 			if txt != "" {
 				ctx.CopyText(txt)
-				m.setNotice(kit.ToneSuccess, "Copied message body", ctx)
+				m.setNotice(kit.ToneSuccess, "Copied message", ctx)
 			}
 		}
 		return nil
@@ -133,10 +127,80 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	if !narrow && m.focus == focusDetail {
 		return m.handleDetailKey(name, false)
 	}
-	return m.handleListKey(name, narrow)
+	return m.handleListKey(name, narrow, ctx)
 }
 
-func (m *Model) handleListKey(name string, narrow bool) runtime.Cmd {
+func (m *Model) fetchSelectedDeliveryCmd() runtime.Cmd {
+	if cur, ok := m.selectedMessage(); ok {
+		return m.fetchDeliveryCmd(cur.ID, cur.Code)
+	}
+	return nil
+}
+
+func (m *Model) jumpToSelectedOrigin(ctx pane.Context) runtime.Cmd {
+	cur, ok := m.selectedMessage()
+	if !ok {
+		return nil
+	}
+	var ackCmd runtime.Cmd
+	if isUnreadMessage(cur) {
+		ackCmd = m.ackCmd([]uint64{cur.ID}, false, false)
+	}
+	target := strings.TrimSpace(cur.PaneRef)
+	if target == "" && cur.PaneID > 0 {
+		target = fmt.Sprintf("p%d", cur.PaneID)
+	}
+	if target == "" {
+		target = strings.TrimSpace(cur.PaneTag)
+	}
+	if target != "" && ctx.FocusPane != nil {
+		ctx.FocusPane(target)
+		m.setNotice(kit.ToneInfo, "Jumped to "+target, ctx)
+		return ackCmd
+	}
+	if cur.FilePath != "" && ctx.OpenFile != nil {
+		ctx.OpenFile(cur.FilePath, 1)
+		m.setNotice(kit.ToneInfo, "Opened "+cur.FilePath, ctx)
+		return ackCmd
+	}
+	m.setNotice(kit.ToneWarning, "No source pane or file attached", ctx)
+	return ackCmd
+}
+
+func formatCopyMessage(msg appport.InboxMessage, userName string) string {
+	from := displayParticipant(msg.From, userName)
+	to := displayParticipant(msg.To, userName)
+	route := from
+	if to != "" && to != "*" {
+		route += " → " + to
+	}
+	title := strings.TrimSpace(msg.Title)
+	body := strings.TrimSpace(msg.Body)
+	header := fmt.Sprintf("[%s]", route)
+	if title != "" {
+		header += " " + title
+	}
+	if body == "" {
+		return header
+	}
+	return header + "\n\n" + body
+}
+
+func displayParticipant(raw, userName string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "system"
+	}
+	if strings.EqualFold(s, "human") {
+		if u := strings.TrimSpace(userName); u != "" {
+			return u
+		}
+		return "human"
+	}
+	return s
+}
+
+func (m *Model) handleListKey(name string, narrow bool, ctx pane.Context) runtime.Cmd {
 	switch name {
 	case "escape":
 		if m.searchQuery != "" {
@@ -144,37 +208,44 @@ func (m *Model) handleListKey(name string, narrow bool) runtime.Cmd {
 			m.searchRunes = nil
 			m.searchCursor = 0
 			m.rebuildFiltered(0)
+			return m.fetchSelectedDeliveryCmd()
 		}
-		m.noticeText = ""
+		if m.noticeText != "" {
+			m.noticeText = ""
+			return nil
+		}
+		if ctx.ClosePane != nil {
+			ctx.ClosePane()
+		}
 		return nil
 	case "j", "down":
 		if m.list.SelectNext() {
 			m.detailScroll = 0
-			if cur, ok := m.selectedMessage(); ok {
-				return m.fetchDeliveryCmd(cur.ID, cur.Code)
-			}
+			return m.fetchSelectedDeliveryCmd()
 		}
 	case "k", "up":
 		if m.list.SelectPrev() {
 			m.detailScroll = 0
-			if cur, ok := m.selectedMessage(); ok {
-				return m.fetchDeliveryCmd(cur.ID, cur.Code)
-			}
+			return m.fetchSelectedDeliveryCmd()
 		}
 	case "pageup":
 		if m.list.PageUp() {
 			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd()
 		}
 	case "pagedown":
 		if m.list.PageDown() {
 			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd()
 		}
 	case "home", "g":
 		m.list.Top()
 		m.detailScroll = 0
+		return m.fetchSelectedDeliveryCmd()
 	case "end", "G", "shift+g":
 		m.list.Bottom()
 		m.detailScroll = 0
+		return m.fetchSelectedDeliveryCmd()
 	case "enter", "space", "right", "l":
 		cur, ok := m.selectedMessage()
 		if !ok {
@@ -197,7 +268,7 @@ func (m *Model) handleListKey(name string, narrow bool) runtime.Cmd {
 
 func (m *Model) handleDetailKey(name string, narrow bool) runtime.Cmd {
 	switch name {
-	case "escape", "left", "h":
+	case "escape", "left", "h", "backspace", "q":
 		if narrow {
 			m.narrowDetail = false
 		} else {
@@ -215,6 +286,8 @@ func (m *Model) handleDetailKey(name string, narrow bool) runtime.Cmd {
 		m.detailScroll = max(0, m.detailScroll-max(1, m.lastHeight/2))
 	case "home", "g":
 		m.detailScroll = 0
+	case "end", "G", "shift+g":
+		m.detailScroll = max(0, m.detailTotalLines-max(1, m.detailViewH))
 	}
 	return nil
 }
@@ -249,22 +322,40 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
 		m.searchRunes = nil
 		m.searchCursor = 0
 		m.rebuildFiltered(0)
+		return m.fetchSelectedDeliveryCmd()
 	case "enter":
 		m.searchEditing = false
 		m.searchQuery = string(m.searchRunes)
 		m.rebuildFiltered(0)
+		return m.fetchSelectedDeliveryCmd()
+	case "up", "ctrl+p":
+		if m.list.SelectPrev() {
+			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd()
+		}
+	case "down", "ctrl+n":
+		if m.list.SelectNext() {
+			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd()
+		}
 	case "backspace":
+		if len(m.searchRunes) == 0 {
+			m.searchEditing = false
+			return nil
+		}
 		if m.searchCursor > 0 {
 			m.searchRunes = append(m.searchRunes[:m.searchCursor-1], m.searchRunes[m.searchCursor:]...)
 			m.searchCursor--
 			m.searchQuery = string(m.searchRunes)
 			m.rebuildFiltered(0)
+			return m.fetchSelectedDeliveryCmd()
 		}
 	case "ctrl+u":
 		m.searchRunes = nil
 		m.searchCursor = 0
 		m.searchQuery = ""
 		m.rebuildFiltered(0)
+		return m.fetchSelectedDeliveryCmd()
 	case "left":
 		if m.searchCursor > 0 {
 			m.searchCursor--
@@ -275,9 +366,11 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string) runtime.Cmd {
 		}
 	case "space":
 		m.insertSearchText(" ")
+		return m.fetchSelectedDeliveryCmd()
 	default:
 		if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 && ev.Str() != "" {
 			m.insertSearchText(ev.Str())
+			return m.fetchSelectedDeliveryCmd()
 		}
 	}
 	return nil
@@ -327,7 +420,8 @@ func (m *Model) handleComposeResult(res kit.FormResult, ctx pane.Context) runtim
 		return nil
 	}
 	req := appport.InboxSendRequest{
-		SenderPane:  m.paneUID,
+		From:        "human",
+		SenderPane:  "",
 		WorkspaceID: m.workspaceID,
 		To:          strings.TrimSpace(res.Values["to"]),
 		Kind:        strings.TrimSpace(res.Values["kind"]),
@@ -414,6 +508,18 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
+	// Interactive detail scrollbar click/drag.
+	if btns&tcell.ButtonPrimary != 0 && m.detailScrollRect.W > 0 && m.detailScrollRect.Contains(x, y) && m.detailTotalLines > m.detailViewH {
+		maxOff := max(0, m.detailTotalLines-m.detailViewH)
+		if m.detailScrollRect.H <= 1 || maxOff == 0 {
+			m.detailScroll = 0
+		} else {
+			relY := y - m.detailScrollRect.Y
+			m.detailScroll = (relY*maxOff + (m.detailScrollRect.H-1)/2) / (m.detailScrollRect.H - 1)
+		}
+		return nil
+	}
+
 	if !primaryPressed {
 		return nil
 	}
@@ -423,12 +529,40 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	}
 	if cat, ok := target.Data.(filterCategory); ok {
 		m.category = cat
+		m.detailScroll = 0
 		m.rebuildFiltered(0)
-		return nil
+		return m.fetchSelectedDeliveryCmd()
 	}
 	switch target.ID {
 	case m.btnID("new"):
 		m.openComposeModal(nil)
+	case m.btnID("show_all"):
+		m.category = catAll
+		m.searchQuery = ""
+		m.searchRunes = nil
+		m.searchCursor = 0
+		m.rebuildFiltered(0)
+		return m.fetchSelectedDeliveryCmd()
+	case m.btnID("clear"):
+		m.openClearConfirm()
+	case m.btnID("prev"):
+		if m.list.SelectPrev() {
+			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd()
+		}
+	case m.btnID("next"):
+		if m.list.SelectNext() {
+			m.detailScroll = 0
+			return m.fetchSelectedDeliveryCmd()
+		}
+	case m.btnID("copy"):
+		if cur, ok := m.selectedMessage(); ok && ctx.CopyText != nil {
+			txt := formatCopyMessage(cur, ctx.UserName)
+			if txt != "" {
+				ctx.CopyText(txt)
+				m.setNotice(kit.ToneSuccess, "Copied message", ctx)
+			}
+		}
 	case m.btnID("reply"):
 		if cur, ok := m.selectedMessage(); ok {
 			m.openComposeModal(&cur)
@@ -448,12 +582,11 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			return m.retryScheduleCmd(cur.ID, cur.Code)
 		}
 	case m.btnID("jump"):
-		if cur, ok := m.selectedMessage(); ok {
-			if cur.PaneRef != "" && ctx.FocusPane != nil {
-				ctx.FocusPane(cur.PaneRef)
-			} else if cur.FilePath != "" && ctx.OpenFile != nil {
-				ctx.OpenFile(cur.FilePath, 1)
-			}
+		return m.jumpToSelectedOrigin(ctx)
+	case m.btnID("open_file"):
+		if cur, ok := m.selectedMessage(); ok && cur.FilePath != "" && ctx.OpenFile != nil {
+			ctx.OpenFile(cur.FilePath, 1)
+			m.setNotice(kit.ToneInfo, "Opened "+cur.FilePath, ctx)
 		}
 	case m.btnID("back"):
 		m.narrowDetail = false

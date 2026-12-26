@@ -3,6 +3,7 @@ package theme
 import (
 	"strings"
 
+	"dodo/internal/config"
 	"dodo/internal/tui/color"
 	"dodo/internal/tui/tty"
 	"github.com/gdamore/tcell/v3"
@@ -10,8 +11,9 @@ import (
 
 // Theme defines semantic color tokens and style constructors for the Dodo UI workbench.
 type Theme struct {
-	Name   string
-	IsDark bool
+	Name         string
+	ResolvedName string
+	IsDark       bool
 
 	// Layered surfaces from base canvas to elevated overlays and active highlights.
 	// Surface0 and Surface1 default to tcell.ColorDefault so the workbench
@@ -27,6 +29,7 @@ type Theme struct {
 	TextPrimary   tcell.Color
 	TextSecondary tcell.Color
 	TextMuted     tcell.Color
+	Disabled      tcell.Color
 	TextInverted  tcell.Color
 
 	// Borders and split dividers.
@@ -45,25 +48,45 @@ type Theme struct {
 	Info       tcell.Color
 
 	// Unified diff surface and ink tokens.
-	DiffAddBG  tcell.Color
-	DiffAddFG  tcell.Color
-	DiffDelBG  tcell.Color
-	DiffDelFG  tcell.Color
-	DiffHunkBG tcell.Color
-	DiffHunkFG tcell.Color
+	DiffAddBG     tcell.Color
+	DiffAddWordBG tcell.Color
+	DiffAddFG     tcell.Color
+	DiffDelBG     tcell.Color
+	DiffDelWordBG tcell.Color
+	DiffDelFG     tcell.Color
+	DiffHunkBG    tcell.Color
+	DiffHunkFG    tcell.Color
+
+	// Markdown / code tokens.
+	CodeBG        tcell.Color
+	InlineCodeBG  tcell.Color
+	InlineCodeFG  tcell.Color
+	TableHeaderBG tcell.Color
+	QuoteBar      tcell.Color
 
 	// Prefix mode indicator pill (e.g. tmux-style Ctrl+B active pill).
 	PrefixBG tcell.Color
 	PrefixFG tcell.Color
+
+	// Terminal ANSI 0..15 remapping palette & terminal capability flags.
+	ANSI               [16]tcell.Color
+	UseTerminalPalette bool
+	NoColor            bool
+	LowColor           bool
+
+	// Fingerprint uniquely identifies this Theme's rendered colors/flags for
+	// O(1) cache invalidation in MarkdownCache, Agent cards, and Terminal rows.
+	Fingerprint uint64
 }
 
 // DarkTheme returns a restrained, monochrome-first dark workbench theme on a
 // transparent native terminal canvas with one calm steel-blue accent.
 func DarkTheme() Theme {
 	prefixBG := tcell.NewRGBColor(0xD4, 0xA6, 0x56)
-	return Theme{
-		Name:   "dark",
-		IsDark: true,
+	th := Theme{
+		Name:         "dark",
+		ResolvedName: "dark",
+		IsDark:       true,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
@@ -74,6 +97,7 @@ func DarkTheme() Theme {
 		TextPrimary:   tcell.NewRGBColor(0xE6, 0xE8, 0xEC),
 		TextSecondary: tcell.NewRGBColor(0xA6, 0xAD, 0xB8),
 		TextMuted:     tcell.NewRGBColor(0x88, 0x90, 0x9E),
+		Disabled:      tcell.NewRGBColor(0x6E, 0x76, 0x85),
 		TextInverted:  tcell.NewRGBColor(0x11, 0x13, 0x18),
 
 		BorderFocused:   tcell.NewRGBColor(0x82, 0xA8, 0xD9),
@@ -89,25 +113,37 @@ func DarkTheme() Theme {
 		Error:      tcell.NewRGBColor(0xDF, 0x72, 0x7A),
 		Info:       tcell.NewRGBColor(0x7E, 0xA8, 0xD4),
 
-		DiffAddBG:  tcell.NewRGBColor(0x16, 0x28, 0x1F),
-		DiffAddFG:  tcell.NewRGBColor(0x86, 0xD6, 0x9A),
-		DiffDelBG:  tcell.NewRGBColor(0x2B, 0x19, 0x1C),
-		DiffDelFG:  tcell.NewRGBColor(0xEC, 0x99, 0x9E),
-		DiffHunkBG: tcell.NewRGBColor(0x1D, 0x24, 0x30),
-		DiffHunkFG: tcell.NewRGBColor(0x8F, 0xB4, 0xE0),
+		DiffAddBG:     tcell.NewRGBColor(0x16, 0x28, 0x1F),
+		DiffAddWordBG: tcell.NewRGBColor(0x25, 0x49, 0x34),
+		DiffAddFG:     tcell.NewRGBColor(0x86, 0xD6, 0x9A),
+		DiffDelBG:     tcell.NewRGBColor(0x2B, 0x19, 0x1C),
+		DiffDelWordBG: tcell.NewRGBColor(0x4F, 0x27, 0x2C),
+		DiffDelFG:     tcell.NewRGBColor(0xEC, 0x99, 0x9E),
+		DiffHunkBG:    tcell.NewRGBColor(0x1D, 0x24, 0x30),
+		DiffHunkFG:    tcell.NewRGBColor(0x8F, 0xB4, 0xE0),
+
+		CodeBG:        tcell.ColorDefault,
+		InlineCodeBG:  tcell.NewRGBColor(0x22, 0x26, 0x2E),
+		InlineCodeFG:  tcell.NewRGBColor(0x9C, 0xBE, 0xE8),
+		TableHeaderBG: tcell.ColorDefault,
+		QuoteBar:      tcell.NewRGBColor(0x52, 0x6D, 0x8F),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),
 	}
+	th.ANSI = deriveANSIPalette([16]string{}, th)
+	th.Fingerprint = computeThemeFingerprint(th)
+	return th
 }
 
 // LightTheme returns a restrained, monochrome-first light workbench theme on a
 // transparent native terminal canvas, aligned with DarkTheme's calm aesthetic.
 func LightTheme() Theme {
 	prefixBG := tcell.NewRGBColor(0x9A, 0x6A, 0x24)
-	return Theme{
-		Name:   "light",
-		IsDark: false,
+	th := Theme{
+		Name:         "light",
+		ResolvedName: "light",
+		IsDark:       false,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
@@ -118,6 +154,7 @@ func LightTheme() Theme {
 		TextPrimary:   tcell.NewRGBColor(0x1C, 0x20, 0x26),
 		TextSecondary: tcell.NewRGBColor(0x4B, 0x52, 0x5C),
 		TextMuted:     tcell.NewRGBColor(0x5E, 0x66, 0x72),
+		Disabled:      tcell.NewRGBColor(0x73, 0x7B, 0x87),
 		TextInverted:  tcell.NewRGBColor(0xFA, 0xFB, 0xFC),
 
 		BorderFocused:   tcell.NewRGBColor(0x3D, 0x63, 0x94),
@@ -133,25 +170,37 @@ func LightTheme() Theme {
 		Error:      tcell.NewRGBColor(0xAD, 0x3A, 0x43),
 		Info:       tcell.NewRGBColor(0x34, 0x61, 0x91),
 
-		DiffAddBG:  tcell.NewRGBColor(0xE6, 0xF3, 0xEA),
-		DiffAddFG:  tcell.NewRGBColor(0x1D, 0x57, 0x35),
-		DiffDelBG:  tcell.NewRGBColor(0xF7, 0xE7, 0xE8),
-		DiffDelFG:  tcell.NewRGBColor(0x8B, 0x29, 0x30),
-		DiffHunkBG: tcell.NewRGBColor(0xE8, 0xEE, 0xF5),
-		DiffHunkFG: tcell.NewRGBColor(0x2B, 0x4A, 0x74),
+		DiffAddBG:     tcell.NewRGBColor(0xE6, 0xF3, 0xEA),
+		DiffAddWordBG: tcell.NewRGBColor(0xC5, 0xE2, 0xCE),
+		DiffAddFG:     tcell.NewRGBColor(0x1D, 0x57, 0x35),
+		DiffDelBG:     tcell.NewRGBColor(0xF7, 0xE7, 0xE8),
+		DiffDelWordBG: tcell.NewRGBColor(0xEB, 0xC6, 0xC9),
+		DiffDelFG:     tcell.NewRGBColor(0x8B, 0x29, 0x30),
+		DiffHunkBG:    tcell.NewRGBColor(0xE8, 0xEE, 0xF5),
+		DiffHunkFG:    tcell.NewRGBColor(0x2B, 0x4A, 0x74),
+
+		CodeBG:        tcell.ColorDefault,
+		InlineCodeBG:  tcell.NewRGBColor(0xEA, 0xED, 0xF1),
+		InlineCodeFG:  tcell.NewRGBColor(0x2B, 0x4A, 0x74),
+		TableHeaderBG: tcell.ColorDefault,
+		QuoteBar:      tcell.NewRGBColor(0x69, 0x86, 0xAC),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),
 	}
+	th.ANSI = deriveANSIPalette([16]string{}, th)
+	th.Fingerprint = computeThemeFingerprint(th)
+	return th
 }
 
 // HighContrastTheme returns a crisp, monochrome-first AAA high-contrast dark
 // theme in the same restrained visual family as DarkTheme.
 func HighContrastTheme() Theme {
 	prefixBG := tcell.NewRGBColor(0xE2, 0xB8, 0x66)
-	return Theme{
-		Name:   "high-contrast",
-		IsDark: true,
+	th := Theme{
+		Name:         "high-contrast",
+		ResolvedName: "high-contrast",
+		IsDark:       true,
 
 		Surface0:      tcell.ColorDefault,
 		Surface1:      tcell.ColorDefault,
@@ -162,6 +211,7 @@ func HighContrastTheme() Theme {
 		TextPrimary:   tcell.NewRGBColor(0xF5, 0xF7, 0xFA),
 		TextSecondary: tcell.NewRGBColor(0xD2, 0xD8, 0xE2),
 		TextMuted:     tcell.NewRGBColor(0xB4, 0xBC, 0xC9),
+		Disabled:      tcell.NewRGBColor(0x94, 0x9C, 0xAA),
 		TextInverted:  tcell.NewRGBColor(0x0B, 0x0D, 0x11),
 
 		BorderFocused:   tcell.NewRGBColor(0x9E, 0xC2, 0xF0),
@@ -177,22 +227,34 @@ func HighContrastTheme() Theme {
 		Error:      tcell.NewRGBColor(0xF2, 0x8B, 0x93),
 		Info:       tcell.NewRGBColor(0x92, 0xC2, 0xEE),
 
-		DiffAddBG:  tcell.NewRGBColor(0x13, 0x30, 0x1F),
-		DiffAddFG:  tcell.NewRGBColor(0x9C, 0xEE, 0xB3),
-		DiffDelBG:  tcell.NewRGBColor(0x38, 0x15, 0x19),
-		DiffDelFG:  tcell.NewRGBColor(0xFF, 0xA8, 0xAF),
-		DiffHunkBG: tcell.NewRGBColor(0x19, 0x26, 0x3A),
-		DiffHunkFG: tcell.NewRGBColor(0xAD, 0xD0, 0xF8),
+		DiffAddBG:     tcell.NewRGBColor(0x13, 0x30, 0x1F),
+		DiffAddWordBG: tcell.NewRGBColor(0x21, 0x54, 0x36),
+		DiffAddFG:     tcell.NewRGBColor(0x9C, 0xEE, 0xB3),
+		DiffDelBG:     tcell.NewRGBColor(0x38, 0x15, 0x19),
+		DiffDelWordBG: tcell.NewRGBColor(0x5E, 0x22, 0x28),
+		DiffDelFG:     tcell.NewRGBColor(0xFF, 0xA8, 0xAF),
+		DiffHunkBG:    tcell.NewRGBColor(0x19, 0x26, 0x3A),
+		DiffHunkFG:    tcell.NewRGBColor(0xAD, 0xD0, 0xF8),
+
+		CodeBG:        tcell.ColorDefault,
+		InlineCodeBG:  tcell.NewRGBColor(0x24, 0x29, 0x33),
+		InlineCodeFG:  tcell.NewRGBColor(0xB8, 0xD6, 0xFA),
+		TableHeaderBG: tcell.ColorDefault,
+		QuoteBar:      tcell.NewRGBColor(0x74, 0x99, 0xC7),
 
 		PrefixBG: prefixBG,
 		PrefixFG: color.BestOnColor(prefixBG),
 	}
+	th.ANSI = deriveANSIPalette([16]string{}, th)
+	th.Fingerprint = computeThemeFingerprint(th)
+	return th
 }
 
-// Resolve selects a built-in Theme by name ("dark", "light", "auto", "high-contrast").
-// Empty or "auto" adapts to terminalIsLight; unknown names fall back to DarkTheme.
+// Resolve selects a Theme by name (built-in classic names or any of the 47+
+// config presets). Empty or "auto" adapts to terminalIsLight.
 func Resolve(name string, terminalIsLight bool) Theme {
-	switch strings.ToLower(strings.TrimSpace(name)) {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
 	case "light":
 		return LightTheme()
 	case "dark":
@@ -205,7 +267,14 @@ func Resolve(name string, terminalIsLight bool) Theme {
 		}
 		return DarkTheme()
 	default:
-		return DarkTheme()
+		if _, ok := config.FindTheme(n); !ok {
+			return DarkTheme()
+		}
+		return Build(themeConfigForName(n), BuildOptions{
+			TerminalIsLight:    terminalIsLight,
+			HasTerminalIsLight: true,
+			DefaultTransparent: true,
+		})
 	}
 }
 
@@ -257,6 +326,16 @@ func (t Theme) RuleStyle() tcell.Style {
 // ButtonStyle returns a quiet interactive button style: transparent at rest,
 // soft Surface2 tint on hover, and bold SurfaceAccent tint when active.
 func (t Theme) ButtonStyle(hovered, active bool) tcell.Style {
+	if t.NoColor || t.UseTerminalPalette || t.LowColor {
+		switch {
+		case active:
+			return tcell.StyleDefault.Foreground(t.Accent).Reverse(true).Bold(true)
+		case hovered:
+			return tcell.StyleDefault.Foreground(t.TextPrimary).Underline(true)
+		default:
+			return tcell.StyleDefault.Foreground(t.TextSecondary).Background(t.Surface0)
+		}
+	}
 	switch {
 	case active:
 		return tcell.StyleDefault.Foreground(t.Accent).Background(t.SurfaceAccent).Bold(true)
@@ -269,41 +348,71 @@ func (t Theme) ButtonStyle(hovered, active bool) tcell.Style {
 
 // StatusChipStyle returns a transparent-background semantic status ink style.
 func (t Theme) StatusChipStyle(fg tcell.Color) tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(fg).Background(t.Surface0)
 }
 
 // BaseStyle returns primary text on the base canvas surface (Surface0).
 func (t Theme) BaseStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault
+	}
 	return tcell.StyleDefault.Foreground(t.TextPrimary).Background(t.Surface0)
 }
 
 // PanelStyle returns primary text on the sidebar/chrome surface (Surface1).
 func (t Theme) PanelStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault
+	}
 	return tcell.StyleDefault.Foreground(t.TextPrimary).Background(t.Surface1)
 }
 
 // ElevatedStyle returns primary text on elevated card/modal surfaces (Surface2).
 func (t Theme) ElevatedStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault
+	}
 	return tcell.StyleDefault.Foreground(t.TextPrimary).Background(t.Surface2)
 }
 
 // SecondaryStyle returns secondary text on Surface0.
 func (t Theme) SecondaryStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault
+	}
 	return tcell.StyleDefault.Foreground(t.TextSecondary).Background(t.Surface0)
 }
 
 // MutedStyle returns muted text on Surface0.
 func (t Theme) MutedStyle() tcell.Style {
+	if t.NoColor || (t.LowColor && t.UseTerminalPalette) {
+		return tcell.StyleDefault.Dim(true)
+	}
 	return tcell.StyleDefault.Foreground(t.TextMuted).Background(t.Surface0)
 }
 
 // AccentStyle returns bold brand accent ink on Surface0.
 func (t Theme) AccentStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(t.Accent).Background(t.Surface0).Bold(true)
 }
 
 // BadgeStyle returns a bold filled pill/badge style on bg with WCAG-optimal foreground ink.
 func (t Theme) BadgeStyle(bg tcell.Color) tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Reverse(true).Bold(true)
+	}
+	if t.UseTerminalPalette || t.LowColor {
+		if bg.Valid() && bg != tcell.ColorDefault {
+			return tcell.StyleDefault.Foreground(bg).Reverse(true).Bold(true)
+		}
+		return tcell.StyleDefault.Reverse(true).Bold(true)
+	}
 	fg := color.BestOnColor(bg)
 	if !fg.Valid() || fg == tcell.ColorDefault {
 		fg = t.TextInverted
@@ -313,16 +422,28 @@ func (t Theme) BadgeStyle(bg tcell.Color) tcell.Style {
 
 // FocusedBorderStyle returns the active focused pane border style.
 func (t Theme) FocusedBorderStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(t.BorderFocused).Background(t.Surface0)
 }
 
 // UnfocusedBorderStyle returns the inactive pane border style.
 func (t Theme) UnfocusedBorderStyle() tcell.Style {
+	if t.NoColor || (t.LowColor && t.UseTerminalPalette) {
+		return tcell.StyleDefault.Dim(true)
+	}
 	return tcell.StyleDefault.Foreground(t.BorderUnfocused).Background(t.Surface0)
 }
 
 // DividerStyle returns the split divider style for active or resting state.
 func (t Theme) DividerStyle(active bool) tcell.Style {
+	if t.NoColor {
+		if active {
+			return tcell.StyleDefault.Bold(true)
+		}
+		return tcell.StyleDefault.Dim(true)
+	}
 	if active {
 		return tcell.StyleDefault.Foreground(t.DividerActive).Background(t.Surface0).Bold(true)
 	}
@@ -331,46 +452,76 @@ func (t Theme) DividerStyle(active bool) tcell.Style {
 
 // SelectionStyle returns the active tab / selected row style.
 func (t Theme) SelectionStyle() tcell.Style {
+	if t.NoColor || t.UseTerminalPalette || t.LowColor {
+		return tcell.StyleDefault.Reverse(true).Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(t.TextPrimary).Background(t.SurfaceAccent).Bold(true)
 }
 
 // PrefixPillStyle returns the high-visibility tmux-style prefix indicator pill style.
 func (t Theme) PrefixPillStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Reverse(true).Bold(true)
+	}
+	if t.UseTerminalPalette || t.LowColor {
+		return tcell.StyleDefault.Foreground(t.PrefixBG).Reverse(true).Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(t.PrefixFG).Background(t.PrefixBG).Bold(true)
 }
 
 // SuccessStyle returns success status ink on Surface0.
 func (t Theme) SuccessStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(t.Success).Background(t.Surface0)
 }
 
 // WarningStyle returns warning status ink on Surface0.
 func (t Theme) WarningStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true).Underline(true)
+	}
 	return tcell.StyleDefault.Foreground(t.Warning).Background(t.Surface0)
 }
 
 // ErrorStyle returns error status ink on Surface0.
 func (t Theme) ErrorStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true).Underline(true)
+	}
 	return tcell.StyleDefault.Foreground(t.Error).Background(t.Surface0)
 }
 
 // InfoStyle returns info status ink on Surface0.
 func (t Theme) InfoStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Underline(true)
+	}
 	return tcell.StyleDefault.Foreground(t.Info).Background(t.Surface0)
 }
 
 // DiffAddStyle returns styled diff addition cells.
 func (t Theme) DiffAddStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true)
+	}
 	return tcell.StyleDefault.Foreground(t.DiffAddFG).Background(t.DiffAddBG)
 }
 
 // DiffDelStyle returns styled diff deletion cells.
 func (t Theme) DiffDelStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Dim(true)
+	}
 	return tcell.StyleDefault.Foreground(t.DiffDelFG).Background(t.DiffDelBG)
 }
 
 // DiffHunkStyle returns styled diff hunk header cells.
 func (t Theme) DiffHunkStyle() tcell.Style {
+	if t.NoColor {
+		return tcell.StyleDefault.Bold(true).Underline(true)
+	}
 	return tcell.StyleDefault.Foreground(t.DiffHunkFG).Background(t.DiffHunkBG).Bold(true)
 }
 

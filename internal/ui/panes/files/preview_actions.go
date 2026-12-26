@@ -37,11 +37,16 @@ func (m *Model) enterPreviewSearchInput() {
 	}
 	if m.showingRenderedMarkdown() {
 		m.markdownRaw = true
+		m.markdownAutoRawSearch = true
 	}
 }
 
 func (m *Model) clearPreviewSearch() {
 	m.previewSearchQuery = ""
+	if m.markdownAutoRawSearch {
+		m.markdownAutoRawSearch = false
+		m.markdownRaw = false
+	}
 	if m.showingSearch && m.searchQuery != "" {
 		m.codeView.SetSearch(m.searchQuery)
 	} else {

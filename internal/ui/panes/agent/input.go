@@ -12,6 +12,12 @@ import (
 const doubleEscRewindWindow = 450 * time.Millisecond
 
 func (m *Model) handlePaste(text string, ctx pane.Context) runtime.Cmd {
+	if m.hasAgentCfgOverlay() {
+		if m.cfgOverlay.form != nil {
+			m.cfgOverlay.form.HandlePaste(text)
+		}
+		return nil
+	}
 	if m.hasDepthModal() {
 		if m.depth.formKind != formNone && m.depth.formModal != nil {
 			m.depth.formModal.HandlePaste(text)
@@ -49,6 +55,11 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 	if kit.NormalizeKey(ev) != "escape" {
 		m.depth.lastEscAt = time.Time{}
+	}
+
+	// 0a. Active Agent Configuration overlay (Providers / Models / API Keys / MCP / Skills / Safety) owns keys.
+	if m.hasAgentCfgOverlay() {
+		return m.handleAgentCfgKey(ev, ctx)
 	}
 
 	// 0. Active Wave C2 modals (/goal, /loop, rewind confirm, MCP/paste/help) own keys.
