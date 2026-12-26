@@ -166,17 +166,19 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 		if err := os.WriteFile(cfgPath, []byte(`{"activityIcons": "ascii"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		projA := filepath.Join(cfgDir, "proj-a")
+		projB := filepath.Join(cfgDir, "proj-b")
 		var gotASCII bool
 		var visitedRoots []string
 		code, err := runWithDaemonV2With(
 			cfgPath,
-			"/tmp/proj-a",
+			projA,
 			false,
 			"",
 			cli.BuildInfo{Version: version, BuildID: buildID},
 			func(_ string, targetDir string, _ cli.ProjectSocketOptions) (string, bool, string, error) {
 				visitedRoots = append(visitedRoots, targetDir)
-				return "/tmp/" + filepath.Base(targetDir) + ".sock", true, "", nil
+				return filepath.Join(cfgDir, filepath.Base(targetDir)+".sock"), true, "", nil
 			},
 			func(sock, cPath, root string) (int, error) {
 				return runV2ClientWith(v2ClientRequest{
@@ -190,8 +192,8 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 					newClient: func(string, client.Options) appport.WorkbenchClient { return appport.WorkbenchClient{} },
 					runV2: func(_ context.Context, _ tcell.Screen, opts uiapp.Options) (string, error) {
 						gotASCII = opts.ASCII
-						if root == "/tmp/proj-a" {
-							return "switch:/tmp/proj-b", nil
+						if root == projA {
+							return "switch:" + projB, nil
 						}
 						return "detach", nil
 					},
@@ -204,8 +206,8 @@ func TestRunV2ClientLifecycleAndHeadlessDaemonRetry(t *testing.T) {
 		if !gotASCII {
 			t.Fatal("expected ASCII=true from activityIcons='ascii'")
 		}
-		if len(visitedRoots) != 2 || visitedRoots[0] != "/tmp/proj-a" || visitedRoots[1] != "/tmp/proj-b" {
-			t.Fatalf("expected project hot-switch [/tmp/proj-a -> /tmp/proj-b], got %v", visitedRoots)
+		if len(visitedRoots) != 2 || visitedRoots[0] != projA || visitedRoots[1] != projB {
+			t.Fatalf("expected project hot-switch [%s -> %s], got %v", projA, projB, visitedRoots)
 		}
 	})
 }
