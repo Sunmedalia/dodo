@@ -54,10 +54,12 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		return
 	}
 
-	// Layout vertical bands: TopBar (1 row), optional top hairline, Body, optional bottom hairline, StatusBar (1 row).
+	// Layout vertical bands: TopBar (1 row), Body, and optional persistent StatusBar (1 row).
+	// When the sidebar is collapsed, the persistent bottom StatusBar (Menu ▴ and git branch)
+	// collapses with it so the main canvas reclaims the bottom row.
 	m.topBarRect = layout.Rect{X: bounds.X, Y: bounds.Y, W: bounds.W, H: 1}
 	m.statusBarRect = layout.Rect{}
-	if bounds.H >= 2 {
+	if m.showStatusBar() && bounds.H >= 2 {
 		m.statusBarRect = layout.Rect{X: bounds.X, Y: bounds.Y + bounds.H - 1, W: bounds.W, H: 1}
 	}
 	bodyRect, topRuleY, botRuleY := m.computeChromeBodyRect(bounds)
@@ -118,10 +120,18 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		m.renderStatusBar(c.Sub(m.statusBarRect), m.hits, m.statusBarRect)
 	}
 
-	// Capture rendered pane cells before painting selection highlights & drag previews.
+	// Capture rendered pane cells before painting selection highlights, drag previews,
+	// or transient bottom status overlays.
 	m.captureCanvasSnapshot(c)
 	m.renderSelectionOverlay(c)
 	m.renderDragDropOverlay(c)
+
+	// 6b. Transient bottom status overlay when persistent StatusBar is collapsed with sidebar.
+	// Keeps mainRect height stable (no PTY resize/SIGWINCH) and hides Menu ▴ / branch.
+	if m.statusBarRect.H == 0 && bounds.H >= 2 && m.hasTransientStatusBarContent() {
+		overlayRect := layout.Rect{X: bounds.X, Y: bounds.Y + bounds.H - 1, W: bounds.W, H: 1}
+		m.renderTransientStatusBar(c.Sub(overlayRect), m.hits, overlayRect)
+	}
 
 	// 7. Active Modal Overlay or Context Menu
 	if m.overlay != overlayNone {

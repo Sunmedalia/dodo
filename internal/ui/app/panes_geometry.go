@@ -12,10 +12,24 @@ import (
 	"dodo/internal/ui/store"
 )
 
+// showStatusBar reports whether the persistent bottom StatusBar row
+// (Menu ▴, branch picker, and passive status pills) reserves layout height.
+// Collapsing the sidebar collapses the persistent bottom bar as well so the
+// main canvas reclaims the bottom row.
+func (m *WorkbenchModel) showStatusBar() bool {
+	return !m.ops.zenMode && m.store.SidebarOpen
+}
+
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
 	topRuleY, botRuleY = -1, -1
-	if bounds.H >= 3 {
-		return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 2}, -1, -1
+	if m.showStatusBar() {
+		if bounds.H >= 3 {
+			return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 2}, -1, -1
+		}
+		return layout.Rect{}, -1, -1
+	}
+	if bounds.H >= 2 {
+		return layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: bounds.H - 1}, -1, -1
 	}
 	return layout.Rect{}, -1, -1
 }
@@ -24,7 +38,13 @@ func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.
 // dimensions and BSP layout tree so visible panes (especially terminals) receive
 // exact inner dimensions immediately on resize, split, zoom, or sidebar toggle.
 func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
-	if m.width <= 0 || m.height < 3 {
+	minH := 3
+	if m.ops.zenMode {
+		minH = 1
+	} else if !m.showStatusBar() {
+		minH = 2
+	}
+	if m.width <= 0 || m.height < minH {
 		return nil
 	}
 	var mainRect layout.Rect

@@ -316,7 +316,11 @@ func (m *WorkbenchModel) renderEmptyMain(c *render.Canvas, rect layout.Rect) {
 	case !m.store.HasSnapshot:
 		msg = "Connecting to Dodo workbench…"
 	default:
-		msg = "No panes open — press ^B v to split terminal or click Menu ▴"
+		if m.showStatusBar() {
+			msg = "No panes open — press ^B v to split terminal or click Menu ▴"
+		} else {
+			msg = fmt.Sprintf("No panes open — press %s to split terminal or click %s to expand", m.shortcut("split_right_terminal", "^B v"), m.asciiGlyph("◧", "|"))
+		}
 	}
 	c.DrawTextEllipsis(cx, cy, w, msg, st)
 }

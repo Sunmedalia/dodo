@@ -781,3 +781,164 @@ func TestTopBarTabAlignmentAndCollapsedSidebarChrome(t *testing.T) {
 		t.Fatalf("collapsed first tab should sit directly after expand button (X=4), got %+v", closedTabs)
 	}
 }
+
+func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, recs := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// 1. Expanded state: persistent StatusBar shows Menu ▴ and git branch.
+	if !m.Store().SidebarOpen || m.statusBarRect.H != 1 {
+		t.Fatalf("expected expanded sidebar with 1-row StatusBar, open=%v statusBar=%+v", m.Store().SidebarOpen, m.statusBarRect)
+	}
+	openMainH := m.mainRect.H
+	openBotRow := h.RowText(m.statusBarRect.Y)
+	if !strings.Contains(openBotRow, "Menu ▴") || !strings.Contains(openBotRow, "feat/u2") {
+		t.Fatalf("expected Menu ▴ and branch in expanded bottom bar, got %q", openBotRow)
+	}
+	hasHit := func(id string) bool {
+		for _, tgt := range h.HitMap().Targets() {
+			if tgt.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasHit("status:menu") || !hasHit("status:branch") {
+		t.Fatal("expected status:menu and status:branch hit targets when sidebar is expanded")
+	}
+
+	// Find top-left collapse button (◧).
+	var sbBtnX, sbBtnY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:sidebar" {
+			sbBtnX, sbBtnY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if sbBtnX == 0 && sbBtnY == 0 {
+		t.Fatal("expected topbar:sidebar hit target")
+	}
+
+	// 2. Click top-left ◧: collapses sidebar AND bottom Menu ▴ / branch, reclaiming 1 row for mainRect.
+	openAgentH := m.paneSizes["pn_agent"][1]
+	prevResizeCount := len(recs["pn_agent"].resizes)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+
+	if m.Store().SidebarOpen {
+		t.Fatal("clicking topbar:sidebar should collapse sidebar")
+	}
+	if m.sidebarRect.W != 0 {
+		t.Fatalf("expected sidebarRect.W == 0 when collapsed, got %d", m.sidebarRect.W)
+	}
+	if m.statusBarRect.H != 0 {
+		t.Fatalf("expected persistent statusBarRect.H == 0 when collapsed, got %+v", m.statusBarRect)
+	}
+	if m.mainRect.H != openMainH+1 {
+		t.Fatalf("expected mainRect.H to reclaim bottom row (%d), got %d", openMainH+1, m.mainRect.H)
+	}
+	if len(recs["pn_agent"].resizes) <= prevResizeCount {
+		t.Fatal("expected active pane to receive ResizeMsg after sidebar/status bar collapse")
+	}
+	if gotH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; gotH != openAgentH+1 {
+		t.Fatalf("expected active pane ResizeMsg height=%d, got %d", openAgentH+1, gotH)
+	}
+	collapsedView := h.ViewText()
+	if strings.Contains(collapsedView, "Menu ▴") || strings.Contains(collapsedView, "⎇ feat/u2") {
+		t.Fatalf("collapsed view must hide bottom Menu ▴ and git branch:\n%s", collapsedView)
+	}
+	if hasHit("status:menu") || hasHit("status:branch") {
+		t.Fatal("collapsed HitMap must not expose status:menu or status:branch")
+	}
+
+	// 3. Collapsed transient overlay: Ctrl+B shows prefix hints without Menu ▴ / branch and without shrinking mainRect.
+	h.SendKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	h.Draw()
+	_, surfH := h.Surface().Size()
+	botY := surfH - 1
+	prefixRow := h.RowText(botY)
+	if !strings.Contains(prefixRow, "^B PREFIX") {
+		t.Fatalf("expected transient ^B PREFIX overlay when collapsed, got %q", prefixRow)
+	}
+	if strings.Contains(prefixRow, "Menu ▴") || strings.Contains(prefixRow, "feat/u2") {
+		t.Fatalf("transient prefix overlay must not show Menu ▴ or branch, got %q", prefixRow)
+	}
+	if m.mainRect.H != openMainH+1 || m.statusBarRect.H != 0 {
+		t.Fatalf("transient overlay must not shrink mainRect: mainH=%d want=%d statusBar=%+v", m.mainRect.H, openMainH+1, m.statusBarRect)
+	}
+	// Cancel prefix via Esc (unknown prefix key pushes brief toast, so clear toasts to verify clean return to rest).
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	m.toasts.Clear()
+	h.Draw()
+	if strings.Contains(h.RowText(botY), "^B PREFIX") || strings.Contains(h.RowText(botY), "Menu ▴") {
+		t.Fatalf("expected bottom row to return to pane content after prefix dismissed, got %q", h.RowText(botY))
+	}
+
+	// 4. Collapsed transient toast: displays toast without Menu ▴ / branch, and clicking status:toast opens Notification History.
+	now := time.Now()
+	m.nowFn = func() time.Time { return now }
+	m.pushToast(kit.ToastSuccess, "", "Saved cleanly")
+	h.Draw()
+	toastRow := h.RowText(botY)
+	if !strings.Contains(toastRow, "Saved cleanly") {
+		t.Fatalf("expected transient toast in collapsed bottom overlay, got %q", toastRow)
+	}
+	if strings.Contains(toastRow, "Menu ▴") || strings.Contains(toastRow, "feat/u2") {
+		t.Fatalf("transient toast overlay must not show Menu ▴ or branch, got %q", toastRow)
+	}
+	var toastX, toastY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "status:toast" {
+			toastX, toastY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if toastX == 0 && toastY == 0 {
+		t.Fatal("expected clickable status:toast hit target on transient overlay")
+	}
+	h.SendMouse(toastX, toastY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(toastX, toastY, tcell.ButtonNone, tcell.ModNone)
+	if m.ActiveOverlay() != "ops" || m.ops.kind != opsToasts {
+		t.Fatalf("clicking transient status:toast should open Notification History, got overlay=%q kind=%v", m.ActiveOverlay(), m.ops.kind)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	m.toasts.Clear()
+
+	// 5. Click top-left ◧ again: restores sidebar AND bottom Menu ▴ / branch.
+	h.Draw()
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if !m.Store().SidebarOpen || m.statusBarRect.H != 1 || m.mainRect.H != openMainH {
+		t.Fatalf("expected sidebar and StatusBar restored on second click: open=%v statusBar=%+v mainH=%d want=%d",
+			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H, openMainH)
+	}
+	reopenedBot := h.RowText(m.statusBarRect.Y)
+	if !strings.Contains(reopenedBot, "Menu ▴") || !strings.Contains(reopenedBot, "feat/u2") {
+		t.Fatalf("expected Menu ▴ and branch restored in bottom bar, got %q", reopenedBot)
+	}
+	if !hasHit("status:menu") || !hasHit("status:branch") {
+		t.Fatal("expected status:menu and status:branch hit targets restored")
+	}
+
+	// 6. Keyboard shortcut ^B e stays in sync with topbar:sidebar click.
+	sendPrefix(h, tcell.KeyRune, 'e', tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if m.Store().SidebarOpen || m.statusBarRect.H != 0 || m.mainRect.H != openMainH+1 {
+		t.Fatalf("expected ^B e to collapse both sidebar and bottom bar: open=%v statusBar=%+v mainH=%d",
+			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H)
+	}
+	sendPrefix(h, tcell.KeyRune, 'e', tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if !m.Store().SidebarOpen || m.statusBarRect.H != 1 || m.mainRect.H != openMainH {
+		t.Fatalf("expected second ^B e to restore both sidebar and bottom bar: open=%v statusBar=%+v mainH=%d",
+			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H)
+	}
+}

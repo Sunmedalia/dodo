@@ -304,7 +304,38 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	}
 }
 
+func (m *WorkbenchModel) hasTransientStatusBarContent() bool {
+	if m.prefixArmed || m.termLocked || m.paneReturnLabel() != "" || m.themeState.configErr != "" {
+		return true
+	}
+	if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
+		return true
+	}
+	return len(m.toasts.Active(m.now())) > 0
+}
+
 func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+	m.renderStatusBarWithOptions(c, hm, rect, true, 10)
+}
+
+func (m *WorkbenchModel) renderTransientStatusBar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+	if rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	const transientZ = 40
+	if hm != nil {
+		// Shield underlying bottom-row pane controls while the transient bar is shown.
+		hm.Add(render.HitTarget{
+			Rect:   rect,
+			Kind:   render.HitStatusPill,
+			ID:     "status:bar_bg",
+			ZIndex: transientZ - 1,
+		})
+	}
+	m.renderStatusBarWithOptions(c, hm, rect, false, transientZ)
+}
+
+func (m *WorkbenchModel) renderStatusBarWithOptions(c *render.Canvas, hm *render.HitMap, rect layout.Rect, includeChrome bool, zIndex int) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -321,7 +352,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		PrefixLabel:  prefixLbl,
 		HoverID:      m.hoverHitID,
 		MinGap:       2,
-		ZIndex:       10,
+		ZIndex:       zIndex,
 	}
 
 	if m.prefixArmed {
@@ -329,11 +360,13 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			KeyHints: m.dynamicPrefixHints(),
 		})
 	} else {
-		sb.Left = append(sb.Left, kit.StatusSegment{
-			ID:          "status:menu",
-			Text:        "Menu " + m.asciiGlyph("▴", "^"),
-			Interactive: true,
-		})
+		if includeChrome {
+			sb.Left = append(sb.Left, kit.StatusSegment{
+				ID:          "status:menu",
+				Text:        "Menu " + m.asciiGlyph("▴", "^"),
+				Interactive: true,
+			})
+		}
 
 		if m.termLocked {
 			lockLbl := "LOCKED"
@@ -348,7 +381,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			})
 		}
 
-		if m.store.EffectiveZoomPaneUID() != "" {
+		if includeChrome && m.store.EffectiveZoomPaneUID() != "" {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:unzoom",
 				Text:        m.asciiGlyph("❐", "R") + " Zoomed",
@@ -384,14 +417,16 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			})
 		}
 
-		_, _, _, reviews := m.globalLiveCounts()
-		if reviews > 0 {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:reviews",
-				Text:        fmt.Sprintf("%s%d", m.asciiGlyph("Δ", "D"), reviews),
-				Tone:        kit.ToneNeutral,
-				Interactive: true,
-			})
+		if includeChrome {
+			_, _, _, reviews := m.globalLiveCounts()
+			if reviews > 0 {
+				sb.Left = append(sb.Left, kit.StatusSegment{
+					ID:          "status:reviews",
+					Text:        fmt.Sprintf("%s%d", m.asciiGlyph("Δ", "D"), reviews),
+					Tone:        kit.ToneNeutral,
+					Interactive: true,
+				})
+			}
 		}
 
 		activeToasts := m.toasts.Active(m.now())
@@ -424,23 +459,25 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		}
 	}
 
-	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Branch != "" {
-		branchText := m.asciiGlyph("⎇ ", "git:") + ws.Branch
-		if m.ops.gitStatusWSID == ws.ID && (m.ops.gitAhead > 0 || m.ops.gitBehind > 0) {
-			if m.ops.gitAhead > 0 {
-				branchText += fmt.Sprintf(" %s%d", m.asciiGlyph("↑", "+"), m.ops.gitAhead)
+	if includeChrome {
+		if ws := m.store.ActiveWorkspace(); ws != nil && ws.Branch != "" {
+			branchText := m.asciiGlyph("⎇ ", "git:") + ws.Branch
+			if m.ops.gitStatusWSID == ws.ID && (m.ops.gitAhead > 0 || m.ops.gitBehind > 0) {
+				if m.ops.gitAhead > 0 {
+					branchText += fmt.Sprintf(" %s%d", m.asciiGlyph("↑", "+"), m.ops.gitAhead)
+				}
+				if m.ops.gitBehind > 0 {
+					branchText += fmt.Sprintf(" %s%d", m.asciiGlyph("↓", "-"), m.ops.gitBehind)
+				}
 			}
-			if m.ops.gitBehind > 0 {
-				branchText += fmt.Sprintf(" %s%d", m.asciiGlyph("↓", "-"), m.ops.gitBehind)
-			}
+			branchText += m.asciiGlyph(" ▴", " ^")
+			sb.Right = append(sb.Right, kit.StatusSegment{
+				ID:          "status:branch",
+				Text:        branchText,
+				Tone:        kit.ToneNeutral,
+				Interactive: true,
+			})
 		}
-		branchText += m.asciiGlyph(" ▴", " ^")
-		sb.Right = append(sb.Right, kit.StatusSegment{
-			ID:          "status:branch",
-			Text:        branchText,
-			Tone:        kit.ToneNeutral,
-			Interactive: true,
-		})
 	}
 
 	sb.Render(c, hm, rect, th)
