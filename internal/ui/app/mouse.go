@@ -262,7 +262,7 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 				delta = 3
 			}
 			if delta != 0 {
-				if m.sidebarLayout == sidebarLayoutStacked {
+				if m.usesStackedSidebar() {
 					if sec := m.sidebarSectionAtY(y); sec >= 0 {
 						m.scrollSidebarSection(sec, delta)
 					}

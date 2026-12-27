@@ -474,20 +474,11 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		}
 		return nil
 	case item.ID == "sidebar:mode:spaces":
-		m.sidebarMode = sidebarModeSpaces
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return nil
+		return m.selectSidebarMode(sidebarModeSpaces)
 	case item.ID == "sidebar:mode:agents":
-		m.sidebarMode = sidebarModeAgents
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return nil
+		return m.selectSidebarMode(sidebarModeAgents)
 	case item.ID == "sidebar:mode:groups":
-		m.sidebarMode = sidebarModeGroups
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return m.loadSidebarGroupsCmd()
+		return m.selectSidebarMode(sidebarModeGroups)
 	case item.ID == "open_palette":
 		m.openCommandPalette()
 		return nil

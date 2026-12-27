@@ -249,7 +249,7 @@ func (m *WorkbenchModel) scrollSidebarSectionToTrackY(secIdx, y int) {
 }
 
 func (m *WorkbenchModel) scrollSidebar(delta int) {
-	if m.sidebarLayout == sidebarLayoutStacked {
+	if m.usesStackedSidebar() {
 		m.scrollSidebarSection(int(m.sidebarMode), delta)
 		return
 	}
@@ -343,9 +343,36 @@ func (m *WorkbenchModel) handleSidebarClick(target render.HitTarget) runtime.Cmd
 	return nil
 }
 
+func (m *WorkbenchModel) selectSidebarMode(mode sidebarModeKind) runtime.Cmd {
+	m.sidebarMode = mode
+	m.sidebarIdx = 0
+	m.sidebarScroll = 0
+	if m.usesStackedSidebar() {
+		m.sidebarSectionCollapsed[mode] = false
+		m.sidebarSectionScroll[mode] = 0
+	}
+	if mode == sidebarModeGroups {
+		return m.loadSidebarGroupsCmd()
+	}
+	return nil
+}
+
 func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
-	rows := m.buildSidebarRows()
 	name := kit.NormalizeKey(ev)
+	var rows []sidebarRow
+	if m.usesStackedSidebar() && m.sidebarSectionCollapsed[m.sidebarMode] {
+		// Focus is on the header. Never dispatch row actions to hidden items.
+		m.sidebarIdx = 0
+		switch name {
+		case "enter", "space", "right", "l":
+			return m.selectSidebarMode(m.sidebarMode)
+		case "escape", "tab", "shift+tab", "j", "down", "k", "up", "left", "h", "n", "/":
+		default:
+			return nil
+		}
+	} else {
+		rows = m.buildSidebarRows()
+	}
 	if cmd, handled := m.handleGroupSidebarKey(name, rows); handled {
 		return cmd
 	}
@@ -353,47 +380,18 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 	case "escape":
 		m.sidebarFocused = false
 		return nil
-	case "tab":
-		switch m.sidebarMode {
-		case sidebarModeSpaces:
-			m.sidebarMode = sidebarModeAgents
-		case sidebarModeAgents:
-			m.sidebarMode = sidebarModeGroups
-		default:
-			m.sidebarMode = sidebarModeSpaces
+	case "tab", "shift+tab":
+		count := len(stackedSidebarSections)
+		step := 1
+		if name == "shift+tab" {
+			step = -1
 		}
-		if m.sidebarLayout == sidebarLayoutStacked {
-			m.sidebarSectionCollapsed[int(m.sidebarMode)] = false
-		}
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		if m.sidebarMode == sidebarModeGroups {
-			return m.loadSidebarGroupsCmd()
-		}
-		return nil
-	case "shift+tab":
-		switch m.sidebarMode {
-		case sidebarModeSpaces:
-			m.sidebarMode = sidebarModeGroups
-		case sidebarModeGroups:
-			m.sidebarMode = sidebarModeAgents
-		default:
-			m.sidebarMode = sidebarModeSpaces
-		}
-		if m.sidebarLayout == sidebarLayoutStacked {
-			m.sidebarSectionCollapsed[int(m.sidebarMode)] = false
-		}
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		if m.sidebarMode == sidebarModeGroups {
-			return m.loadSidebarGroupsCmd()
-		}
-		return nil
+		return m.selectSidebarMode(stackedSidebarSections[(int(m.sidebarMode)+step+count)%count])
 	case "j", "down":
 		if len(rows) > 0 && m.sidebarIdx < len(rows)-1 {
 			m.sidebarIdx++
 			m.keepSidebarSelectionVisible()
-		} else if m.sidebarLayout == sidebarLayoutStacked {
+		} else if m.usesStackedSidebar() {
 			cur := int(m.sidebarMode)
 			for next := cur + 1; next < len(stackedSidebarSections); next++ {
 				if m.sidebarSectionCollapsed[next] {
@@ -414,7 +412,7 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		if m.sidebarIdx > 0 {
 			m.sidebarIdx--
 			m.keepSidebarSelectionVisible()
-		} else if m.sidebarLayout == sidebarLayoutStacked {
+		} else if m.usesStackedSidebar() {
 			cur := int(m.sidebarMode)
 			for prev := cur - 1; prev >= 0; prev-- {
 				if m.sidebarSectionCollapsed[prev] {
@@ -477,10 +475,7 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		return nil
 	case "left", "h":
 		if m.sidebarMode == sidebarModeAgents {
-			m.sidebarMode = sidebarModeSpaces
-			m.sidebarIdx = 0
-			m.sidebarScroll = 0
-			return nil
+			return m.selectSidebarMode(sidebarModeSpaces)
 		}
 		if m.sidebarIdx >= 0 && m.sidebarIdx < len(rows) {
 			row := rows[m.sidebarIdx]
@@ -548,7 +543,7 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		}
 		if m.sidebarMode == sidebarModeAgents {
 			anchorY := m.sidebarRect.Y + 2
-			if m.sidebarLayout == sidebarLayoutStacked && m.sidebarSectionBandRects[1].H > 0 {
+			if m.usesStackedSidebar() && m.sidebarSectionBandRects[1].H > 0 {
 				anchorY = m.sidebarSectionBandRects[1].Y + 1
 			}
 			return m.openNewAgentDropdown(m.sidebarRect.X+2, anchorY)
@@ -648,7 +643,7 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 }
 
 func (m *WorkbenchModel) keepSidebarSelectionVisible() {
-	if m.sidebarLayout == sidebarLayoutStacked {
+	if m.usesStackedSidebar() {
 		secIdx := int(m.sidebarMode)
 		listH := max(1, m.sidebarSectionListRects[secIdx].H)
 		if m.sidebarMode == sidebarModeGroups && listH >= 2 {

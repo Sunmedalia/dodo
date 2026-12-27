@@ -246,18 +246,11 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 	case id == "sidebar:mode:dropdown":
 		m.openSidebarModeDropdown(ax, ay+1)
 	case id == "sidebar:mode:spaces":
-		m.sidebarMode = sidebarModeSpaces
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
+		return m.selectSidebarMode(sidebarModeSpaces)
 	case id == "sidebar:mode:agents":
-		m.sidebarMode = sidebarModeAgents
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
+		return m.selectSidebarMode(sidebarModeAgents)
 	case id == "sidebar:mode:groups":
-		m.sidebarMode = sidebarModeGroups
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return m.loadSidebarGroupsCmd()
+		return m.selectSidebarMode(sidebarModeGroups)
 	case id == "sidebar:inbox":
 		return m.openOrToggleInboxTab()
 	case id == "sidebar:new_group":

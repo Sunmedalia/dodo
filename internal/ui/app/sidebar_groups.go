@@ -216,10 +216,7 @@ func (m *WorkbenchModel) handleGroupSidebarKey(name string, rows []sidebarRow) (
 		m.sidebarFocused = false
 		return m.openGroupPaneWithAction(sel.GroupID, "members"), true
 	case "left", "h":
-		m.sidebarMode = sidebarModeAgents
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return nil, true
+		return m.selectSidebarMode(sidebarModeAgents), true
 	case "t":
 		return nil, true
 	case "a":

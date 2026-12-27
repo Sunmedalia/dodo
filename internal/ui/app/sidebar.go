@@ -359,6 +359,12 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 	}
 }
 
+// Short terminals use tabs even when the configured layout is stacked.
+// Input and rendering must use the same scroll and selection state.
+func (m *WorkbenchModel) usesStackedSidebar() bool {
+	return m.sidebarLayout == sidebarLayoutStacked && m.sidebarRect.H >= 6
+}
+
 func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	if c == nil || rect.W <= 0 || rect.H <= 0 {
 		return
@@ -370,7 +376,7 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 	m.sidebarSectionSBVisible = [3]int{}
 	m.ops.sidebarScrollRect = layout.Rect{}
 
-	if m.sidebarLayout == sidebarLayoutStacked && rect.H >= 6 {
+	if m.usesStackedSidebar() {
 		m.renderSidebarStacked(c, hm, rect)
 		return
 	}

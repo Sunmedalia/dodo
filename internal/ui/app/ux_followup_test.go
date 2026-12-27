@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -496,5 +497,67 @@ func TestReviewRegressionsStaleSnapshotScreenOSC99SidebarHoverAndOpsFilter(t *te
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	if m.ActiveOverlay() != "ops" || m.ops.toastFiltering {
 		t.Fatalf("Esc in toast filter should exit filter mode without closing Ops modal; overlay=%q filtering=%v", m.ActiveOverlay(), m.ops.toastFiltering)
+	}
+}
+
+func TestStackedSidebarKeyboardSelection(t *testing.T) {
+	t.Run("collapsed group cannot be deleted", func(t *testing.T) {
+		m, h, _ := newTestWorkbench(t, newFakeBackend(), nil)
+		m.ops.sidebarGroups = []appport.GroupSummary{{ID: "g1", Name: "arch"}}
+		m.sidebarFocused = true
+		m.sidebarMode = sidebarModeGroups
+		m.handleSidebarButtonClick("sidebar:section:toggle:2", 2, 0, 0)
+		h.Draw()
+		h.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
+		if m.overlay != overlayNone || !m.sidebarFocused {
+			t.Fatal("x targeted a hidden group")
+		}
+		h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+		if m.sidebarSectionCollapsed[2] || !m.sidebarFocused {
+			t.Fatal("enter should expand the focused section")
+		}
+	})
+	t.Run("tab reveals first group", func(t *testing.T) {
+		m, h, _ := newTestWorkbench(t, newFakeBackend(), nil)
+		m.sidebarFocused = true
+		m.sidebarMode = sidebarModeAgents
+		for i := 0; i < 30; i++ {
+			id := fmt.Sprintf("g%d", i)
+			m.ops.sidebarGroups = append(m.ops.sidebarGroups, appport.GroupSummary{ID: id, Name: id})
+		}
+		h.Draw()
+		m.scrollSidebarSection(2, 5)
+		h.Draw()
+		if m.sidebarSectionScroll[2] == 0 {
+			t.Fatal("expected scrolled groups")
+		}
+		h.SendKey(tcell.KeyTab, 0, tcell.ModNone)
+		if m.sidebarMode != sidebarModeGroups || m.sidebarIdx != 0 || m.sidebarSectionScroll[2] != 0 {
+			t.Fatalf("tab left selection offscreen: mode=%d idx=%d scroll=%v", m.sidebarMode, m.sidebarIdx, m.sidebarSectionScroll)
+		}
+	})
+}
+
+func TestShortStackedSidebarScrollsTabbedFallback(t *testing.T) {
+	m, h, _ := newTestWorkbench(t, newFakeBackend(), nil)
+	m.sidebarMode = sidebarModeGroups
+	m.sidebarSectionCollapsed[2] = true
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("g%d", i)
+		m.ops.sidebarGroups = append(m.ops.sidebarGroups, appport.GroupSummary{ID: id, Name: id})
+	}
+	h.Resize(100, 7)
+	h.Draw()
+	if m.sidebarRect.H >= 6 || m.sidebarListRect.H < 1 {
+		t.Fatalf("expected short tabbed sidebar, got %+v", m.sidebarRect)
+	}
+	h.SendMouse(m.sidebarListRect.X+1, m.sidebarListRect.Y, tcell.WheelDown, tcell.ModNone)
+	if m.sidebarScroll != 3 {
+		t.Fatalf("wheel failed in tabbed fallback: scroll=%d", m.sidebarScroll)
+	}
+	m.sidebarFocused = true
+	h.SendKey(tcell.KeyEnd, 0, tcell.ModNone)
+	if m.sidebarIdx != 9 || m.sidebarScroll == 0 {
+		t.Fatalf("End failed in tabbed fallback: idx=%d scroll=%d", m.sidebarIdx, m.sidebarScroll)
 	}
 }
