@@ -242,13 +242,13 @@ type Model struct {
 	modelCatalogs   map[string]appport.GroupMemberModelsResult
 	nativeModels    []string
 
-	hasMoreHistory  bool
-	loadingEarlier  bool
-	historyFromSeq  int64
-	anchorCode      string
-	anchorMsgCode   string
-	anchorRowDelta  int
-	restoreAnchor   bool
+	hasMoreHistory bool
+	loadingEarlier bool
+	historyFromSeq int64
+	anchorCode     string
+	anchorMsgCode  string
+	anchorRowDelta int
+	restoreAnchor  bool
 
 	scope           scopeFilterKind
 	focusedRoundRef string
@@ -531,6 +531,24 @@ func (m *Model) FooterHints() []pane.Hint {
 		{Key: "p", Label: "Policy"},
 		{Key: "s", Label: "Switch"},
 	}
+}
+
+// ClaimsCtrlP reports whether the Group pane currently owns Ctrl+P for an
+// active autocomplete popup or modal picker (so shell Quick Open yields).
+func (m *Model) ClaimsCtrlP() bool {
+	if m == nil {
+		return false
+	}
+	return m.popupOpen || m.activeModal != modalNone
+}
+
+// SelectionViewport returns the timeline viewport bounds above the composer
+// and beside the members rail so shell drag-selection clips cleanly.
+func (m *Model) SelectionViewport() layout.Rect {
+	if m == nil {
+		return layout.Rect{}
+	}
+	return m.timelineRect
 }
 
 // Update handles MVU messages and returns async commands.

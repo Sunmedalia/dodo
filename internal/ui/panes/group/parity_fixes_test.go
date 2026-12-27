@@ -554,3 +554,90 @@ func TestP2AutoCreateDefaultGroupAndPausedRoundsFocus(t *testing.T) {
 		t.Fatalf("selecting from Paused Rounds picker should focus round first, not immediately resume (got %d continues)", contCount)
 	}
 }
+
+type crossBranchGroupPort struct {
+	parityMockPort
+	searchResp []appport.GroupMessageSummary
+	fileReqs   []appport.FilesTreeRequest
+}
+
+func (p *crossBranchGroupPort) SearchGroupMessages(_ context.Context, _, _ string, _ int) ([]appport.GroupMessageSummary, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]appport.GroupMessageSummary(nil), p.searchResp...), nil
+}
+
+func (p *crossBranchGroupPort) ListFilesTree(_ context.Context, req appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fileReqs = append(p.fileReqs, req)
+	return appport.FilesTreeResult{Root: "/repo", Entries: append([]appport.FilesTreeEntry(nil), p.files...)}, nil
+}
+
+func TestCrossBranchSearchDisableLocalFilterAndFlatFilesTree(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	fp := &crossBranchGroupPort{
+		parityMockPort: parityMockPort{
+			wave3bFullPort: wave3bFullPort{
+				groups: []appport.GroupSummary{{ID: "g1", Name: "arch", MemberCount: 1}},
+				files: []appport.FilesTreeEntry{
+					{Path: "/repo/pkg/deep/file.go", RelPath: "pkg/deep/file.go", Name: "pkg/deep/file.go"},
+				},
+			},
+		},
+		// Server returns ranked results whose bodies do NOT locally fuzzy-match the query string
+		// (e.g. FTS stemmed/synonym or metadata rank) in specific server-chosen order [G-9, G-2].
+		searchResp: []appport.GroupMessageSummary{
+			{Seq: 9, GroupSeq: 9, RoundSeq: 2, Code: "G-9", GroupID: "g1", SenderAlias: "codex", Body: "Alpha ranked first by server", CreatedAt: now},
+			{Seq: 2, GroupSeq: 2, RoundSeq: 1, Code: "G-2", GroupID: "g1", SenderAlias: "claude", Body: "Beta ranked second by server", CreatedAt: now},
+		},
+	}
+	gm := group.New("pn-cb", 1, fp, fp, fp)
+	ad := &grpAdapter{
+		m: gm,
+		ctx: pane.Context{
+			PaneUID: "pn-cb", WorkspaceID: 1, Focused: true, Width: 120, Height: 36, Theme: theme.DarkTheme(),
+		},
+	}
+	th := runtime.NewTestHarness(ad, 120, 36)
+	th.DrainCmds(ctx)
+
+	// 1. /search with DisableLocalFilter preserves server-ranked results verbatim even when query doesn't fuzzy-match body text.
+	typeAndEnter(th, "/search zzz-server-synonym-query")
+	th.DrainCmds(ctx)
+	th.Draw()
+	v := th.ViewText()
+	idxFirst := strings.Index(v, "Alpha ranked first by server")
+	idxSecond := strings.Index(v, "Beta ranked second by server")
+	if idxFirst < 0 || idxSecond < 0 || idxFirst > idxSecond {
+		t.Fatalf("expected DisableLocalFilter to preserve server-ranked results verbatim in order:\n%s", v)
+	}
+	if !gm.ClaimsCtrlP() {
+		t.Fatal("expected Group pane to claim Ctrl+P while search modal is open")
+	}
+	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	if gm.ClaimsCtrlP() {
+		t.Fatal("expected Group pane not to claim Ctrl+P after closing search modal")
+	}
+
+	// 2. Bare @ mention calls ListFilesTree with Flat=true for recursive workspace files.
+	th.SendKey(tcell.KeyRune, '@', tcell.ModNone)
+	th.DrainCmds(ctx)
+	fp.mu.Lock()
+	var sawFlat bool
+	for _, req := range fp.fileReqs {
+		if req.Flat {
+			sawFlat = true
+			break
+		}
+	}
+	reqs := append([]appport.FilesTreeRequest(nil), fp.fileReqs...)
+	fp.mu.Unlock()
+	if !sawFlat {
+		t.Fatalf("expected Group @ trigger to pass Flat=true to ListFilesTree, got %+v", reqs)
+	}
+	if vp := gm.SelectionViewport(); vp.W <= 0 || vp.H <= 0 || vp.H >= 36 {
+		t.Fatalf("expected Group SelectionViewport clipped to timeline area, got %+v", vp)
+	}
+}

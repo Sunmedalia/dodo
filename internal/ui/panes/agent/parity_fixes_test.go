@@ -648,14 +648,27 @@ func TestParityPopupsHistoryAttachmentsAndFormValidation(t *testing.T) {
 		t.Fatal("exact single match /compact should suppress slash popup")
 	}
 
-	// 3. @file autocomplete boosts MRU files and suppresses exact single match.
+	// 3. @file autocomplete passes Flat=true to ListFilesTree, boosts MRU files, and suppresses exact single match.
 	m.composer.Clear()
 	m.recordLocalMRUFile("z_mru.go")
 	typeText(h, "@.go")
 	h.DrainCmds(context.Background())
+	files.mu.Lock()
+	if len(files.requests) == 0 || !files.requests[len(files.requests)-1].Flat {
+		files.mu.Unlock()
+		t.Fatalf("expected @file listFilesTreeCmd to pass Flat=true, got %+v", files.requests)
+	}
+	files.mu.Unlock()
 	if !m.atPopup.open || len(m.atPopup.entries) < 2 || m.atPopup.entries[0].RelPath != "z_mru.go" {
 		t.Fatalf("expected MRU z_mru.go ranked first, got %+v", m.atPopup.entries)
 	}
+
+	// 3b. Bare FocusActionMsg "open_agent_config" (without :tab) opens Agent Config Providers tab.
+	h.Send(pane.FocusActionMsg{Action: "open_agent_config"})
+	if !m.cfgOverlay.open || m.cfgOverlay.tab != agentCfgProviders {
+		t.Fatalf("expected bare open_agent_config to open Providers tab: open=%v tab=%v", m.cfgOverlay.open, m.cfgOverlay.tab)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	// 4. Drag-drop: ignores directories, quotes workspace-relative path with space, enforces 4-image cap.
 	m.composer.Clear()

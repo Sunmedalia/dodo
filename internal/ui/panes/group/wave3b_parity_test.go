@@ -414,12 +414,12 @@ func TestWave3BTimelineLiveCardsLoopGuardPaginationAndAttachments(t *testing.T) 
 		},
 		liveStates: []appport.GroupDispatchLive{
 			{
-				DispatchID:      "d-live-perm",
-				MemberAlias:     "codex",
-				Status:          "running",
-				Phase:           "permission",
-				PhaseLabel:      "waiting approval",
-				PermissionText:  "Approve bash: go test?",
+				DispatchID:     "d-live-perm",
+				MemberAlias:    "codex",
+				Status:         "running",
+				Phase:          "permission",
+				PhaseLabel:     "waiting approval",
+				PermissionText: "Approve bash: go test?",
 			},
 			{
 				DispatchID:      "d-live",

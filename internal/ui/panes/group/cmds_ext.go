@@ -311,6 +311,7 @@ func (m *Model) loadFilesTreeCmd(query string) runtime.Cmd {
 		res, err := port.ListFilesTree(ctx, appport.FilesTreeRequest{
 			WorkspaceID: wsID,
 			Filter:      query,
+			Flat:        true,
 			Limit:       60,
 		})
 		return groupFilesLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}

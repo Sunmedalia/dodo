@@ -371,6 +371,7 @@ func (m *Model) listFilesTreeCmd(query string, seq uint64) runtime.Cmd {
 	req := appport.FilesTreeRequest{
 		WorkspaceID: m.workspaceID,
 		Filter:      query,
+		Flat:        true,
 		Limit:       50,
 	}
 	if port == nil {

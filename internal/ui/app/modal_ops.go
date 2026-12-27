@@ -62,26 +62,26 @@ type opsState struct {
 	ports   appport.PortsListResult
 
 	// Live badge & sidebar data
-	inboxUnread          int
-	inboxReturnTabID     int
-	inboxReturnWSID      int
-	userName             string
-	lastUserToastAt      time.Time
-	sidebarGroups        []appport.GroupSummary
-	groupPresets         []appport.GroupPresetInfo
-	showArchivedGroups   bool
-	pendingGroupID       string
-	pendingGroupAction   string
-	pendingConfigSection string
-	pendingAgentAction   string
-	sidebarGroupTarget   string
-	sidebarScrollRect    layout.Rect
-	sidebarScrollTotal   int
-	sidebarScrollVisible int
+	inboxUnread           int
+	inboxReturnTabID      int
+	inboxReturnWSID       int
+	userName              string
+	lastUserToastAt       time.Time
+	sidebarGroups         []appport.GroupSummary
+	groupPresets          []appport.GroupPresetInfo
+	showArchivedGroups    bool
+	pendingGroupID        string
+	pendingGroupAction    string
+	pendingConfigSection  string
+	pendingAgentAction    string
+	sidebarGroupTarget    string
+	sidebarScrollRect     layout.Rect
+	sidebarScrollTotal    int
+	sidebarScrollVisible  int
 	draggingSidebarScroll bool
-	gitStatusWSID        int
-	gitAhead             int
-	gitBehind            int
+	gitStatusWSID         int
+	gitAhead              int
+	gitBehind             int
 
 	// Wave D ecosystem modals, zen mode & transient shutdown/lock state
 	zenMode           bool

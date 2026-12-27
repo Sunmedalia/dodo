@@ -24,8 +24,8 @@ type keybindingMap struct {
 	prefixKey   string            // primary prefix trigger (default "ctrl+b")
 	lockChord   string            // display label of unlock chord
 	hasCustom   bool
-	warnings    []string          // validation warnings for invalid user keybinding overrides
-	activeTrail []string          // buffered partial chord keys while waiting for next step
+	warnings    []string // validation warnings for invalid user keybinding overrides
+	activeTrail []string // buffered partial chord keys while waiting for next step
 }
 
 func newKeybindingMap(overrides map[string]string) *keybindingMap {
@@ -285,7 +285,7 @@ func normalizeKeyToken(tok string) string {
 		low := strings.ToLower(rest)
 		matched := false
 		for _, pfx := range []struct {
-			s     string
+			s        string
 			c, a, sh bool
 		}{
 			{"control+", true, false, false},

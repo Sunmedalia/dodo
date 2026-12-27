@@ -578,6 +578,9 @@ func (k *Kernel) SwitchTerminalTab(target string, tabIndex int) error {
 	}
 	changed := p.ActiveTab != tabIndex
 	p.ActiveTab = tabIndex
+	if t := p.ActiveTerminal(); t != nil {
+		t.ClearUnreadAlert()
+	}
 	wsID, paneID := ws.ID, p.ID
 	wsTabID := 0
 	if p.tab != nil {

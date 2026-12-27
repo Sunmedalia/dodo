@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	defaultComposerPlaceholder   = "Ask anything…"
-	turnComposerPlaceholder      = "Enter steer · Ctrl+G queue follow-up · Esc/Ctrl+C cancel"
-	turnExternalPlaceholder      = "Agent running… Esc/Ctrl+C cancel"
-	permComposerPlaceholder      = "Approve above [1/a, 2/A, 3/r, 4/c, d] or Alt+Y/R…"
-	permNoAlwaysPlaceholder      = "Approve above [1/a, 3/r, 4/c, d] or Alt+Y/R…"
+	defaultComposerPlaceholder = "Ask anything…"
+	turnComposerPlaceholder    = "Enter steer · Ctrl+G queue follow-up · Esc/Ctrl+C cancel"
+	turnExternalPlaceholder    = "Agent running… Esc/Ctrl+C cancel"
+	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or Alt+Y/R…"
+	permNoAlwaysPlaceholder    = "Approve above [1/a, 3/r, 4/c, d] or Alt+Y/R…"
 )
 
 // View implements pane.Model, painting the inline header bar, optional search

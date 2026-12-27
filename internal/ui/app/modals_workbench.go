@@ -611,6 +611,7 @@ func (m *WorkbenchModel) openQuickOpen() runtime.Cmd {
 	return func(ctx context.Context) runtime.Msg {
 		res, err := port.ListFilesTree(ctx, appport.FilesTreeRequest{
 			WorkspaceID: wsID,
+			Flat:        true,
 			Limit:       1000,
 		})
 		return quickOpenFilesMsg{wsID: wsID, entries: res.Entries, err: err}

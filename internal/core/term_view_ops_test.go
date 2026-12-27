@@ -121,3 +121,78 @@ func (w *syncWriter) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	return w.buf.Write(p)
 }
+
+func TestKernelClearUnreadAlertOnFocusAndTabSwitch(t *testing.T) {
+	mgr, k := newKernelTestManager(t)
+
+	// Locate the initial terminal pane (or split one if workspace starts without one).
+	var termPane *Pane
+	mgr.mu.Lock()
+	ws := mgr.activeWorkspaceLocked()
+	for _, p := range ws.Panes {
+		if p != nil && p.Kind == PaneTerminal {
+			termPane = p
+			break
+		}
+	}
+	if termPane == nil {
+		mgr.mu.Unlock()
+		info, err := k.SplitPane(KernelSplitOptions{Kind: PaneTerminal, Axis: SplitHorizontal})
+		if err != nil {
+			t.Fatalf("SplitPane terminal: %v", err)
+		}
+		mgr.mu.Lock()
+		termPane = ws.Panes[info.PaneID]
+	}
+
+	var buf1, buf2 bytes.Buffer
+	var mu1, mu2 sync.Mutex
+	sess1 := terminal.NewPipeSession(&syncWriter{mu: &mu1, buf: &buf1}, 80, 24, nil)
+	sess2 := terminal.NewPipeSession(&syncWriter{mu: &mu2, buf: &buf2}, 80, 24, nil)
+	t.Cleanup(func() {
+		sess1.Close()
+		sess2.Close()
+	})
+	tab1 := &TerminalTab{ID: 101, Title: "sh1", Dir: ws.Root, Session: sess1}
+	tab2 := &TerminalTab{ID: 102, Title: "sh2", Dir: ws.Root, Session: sess2}
+	tab1.UnreadAlert.Store(true)
+	tab2.UnreadAlert.Store(true)
+	termPane.Terms = []*TerminalTab{tab1, tab2}
+	termPane.ActiveTab = 0
+	targetUID := termPane.UID
+	mgr.mu.Unlock()
+
+	// 1. Blur (focused=false) must NOT clear UnreadAlert on active tab1.
+	if err := k.SendTerminalFocus(targetUID, false); err != nil {
+		t.Fatalf("SendTerminalFocus(false): %v", err)
+	}
+	if !tab1.UnreadAlert.Load() {
+		t.Fatal("SendTerminalFocus(false) must preserve UnreadAlert")
+	}
+
+	// 2. Focus (focused=true) clears UnreadAlert atomically on active tab1, leaving tab2 untouched.
+	if err := k.SendTerminalFocus(targetUID, true); err != nil {
+		t.Fatalf("SendTerminalFocus(true): %v", err)
+	}
+	if tab1.UnreadAlert.Load() {
+		t.Fatal("SendTerminalFocus(true) must clear UnreadAlert on active tab")
+	}
+	if !tab2.UnreadAlert.Load() {
+		t.Fatal("SendTerminalFocus(true) must not clear UnreadAlert on inactive tab2")
+	}
+
+	// 3. SwitchTerminalTab to tab index 1 clears UnreadAlert atomically on tab2.
+	if err := k.SwitchTerminalTab(targetUID, 1); err != nil {
+		t.Fatalf("SwitchTerminalTab(1): %v", err)
+	}
+	if tab2.UnreadAlert.Load() {
+		t.Fatal("SwitchTerminalTab(1) must clear UnreadAlert on newly activated tab2")
+	}
+	tabs, err := k.ListTerminalTabs(targetUID)
+	if err != nil {
+		t.Fatalf("ListTerminalTabs: %v", err)
+	}
+	if len(tabs) != 2 || tabs[0].UnreadAlert || tabs[1].UnreadAlert || !tabs[1].Active {
+		t.Fatalf("unexpected ListTerminalTabs after focus & switch: %+v", tabs)
+	}
+}

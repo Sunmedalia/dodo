@@ -133,11 +133,11 @@ type Model struct {
 	permissions   []appport.PermissionItem
 
 	// Interactive client-local view state.
-	composer        *kit.MultilineComposer
-	composerFocused bool
-	mdCache         *kit.MarkdownCache
-	expandedItems   map[string]bool
-	toolDiffs       map[string]*kit.DiffView
+	composer           *kit.MultilineComposer
+	composerFocused    bool
+	mdCache            *kit.MarkdownCache
+	expandedItems      map[string]bool
+	toolDiffs          map[string]*kit.DiffView
 	cards              []cardLayout
 	cardOffsets        []int
 	totalRows          int
@@ -627,6 +627,8 @@ func (m *Model) handleFocusAction(msg pane.FocusActionMsg, ctx pane.Context) run
 		return m.syncComposerTriggers()
 	case "toggle_thinking", "agent.toggle_thinking":
 		return m.toggleLatestThinkingCmd(ctx)
+	case "open_agent_config", "agent_config":
+		return m.OpenConfigTab("")
 	}
 	for _, prefix := range []string{"open_agent_config:", "agent_config:", "section:"} {
 		if rest, ok := strings.CutPrefix(strings.ToLower(act), prefix); ok {

@@ -79,10 +79,10 @@ func TestKeybindingsLegacyAliasesLeafOverridesCanonicalizationAndWarnings(t *tes
 
 	// 3. Binding a 1-key leaf over a previous prefix ("ctrl+b") clears child nodes so it fires directly.
 	km := newKeybindingMap(map[string]string{
-		"ctrl+b":          "view.toggleSidebar",
-		"opt+shift+r":     "app.reload_config",
-		"ctrl+boguskey":   "app.help",
-		"alt+z":           "nonexistent.action",
+		"ctrl+b":        "view.toggleSidebar",
+		"opt+shift+r":   "app.reload_config",
+		"ctrl+boguskey": "app.help",
+		"alt+z":         "nonexistent.action",
 	})
 	match, act, _ := km.step(tcell.NewEventKey(tcell.KeyCtrlB, "", tcell.ModCtrl))
 	if match != chordMatched || act != "toggle_sidebar" {
@@ -152,21 +152,21 @@ func TestShellSelectionDeferredClickViewportClippingAndExemptHits(t *testing.T) 
 	agentRect := m.paneRects["pn_agent"]
 	// Inject a CodeView :line button and an agent:toggle: header plus a composer area inside pn_agent.
 	m.hits.Add(render.HitTarget{
-		Rect: layout.Rect{X: agentRect.X, Y: agentRect.Y + 1, W: agentRect.W, H: 1},
-		Kind: render.HitButton,
-		ID:   "files:code:line",
+		Rect:   layout.Rect{X: agentRect.X, Y: agentRect.Y + 1, W: agentRect.W, H: 1},
+		Kind:   render.HitButton,
+		ID:     "files:code:line",
 		ZIndex: 5,
 	})
 	m.hits.Add(render.HitTarget{
-		Rect: layout.Rect{X: agentRect.X, Y: agentRect.Y + 2, W: agentRect.W, H: 1},
-		Kind: render.HitButton,
-		ID:   "agent:toggle:tool-1",
+		Rect:   layout.Rect{X: agentRect.X, Y: agentRect.Y + 2, W: agentRect.W, H: 1},
+		Kind:   render.HitButton,
+		ID:     "agent:toggle:tool-1",
 		ZIndex: 5,
 	})
 	m.hits.Add(render.HitTarget{
-		Rect: layout.Rect{X: agentRect.X, Y: agentRect.Y + agentRect.H - 2, W: agentRect.W, H: 2},
-		Kind: render.HitPane,
-		ID:   "agent-composer:pn_agent",
+		Rect:   layout.Rect{X: agentRect.X, Y: agentRect.Y + agentRect.H - 2, W: agentRect.W, H: 2},
+		Kind:   render.HitPane,
+		ID:     "agent-composer:pn_agent",
 		ZIndex: 6,
 	})
 
@@ -263,13 +263,13 @@ func TestPopupBackdropHidesAndCtrlDClosesExitedPopup(t *testing.T) {
 
 type exitedBadgePane struct{ uid string }
 
-func (p *exitedBadgePane) Kind() string                          { return "terminal" }
-func (p *exitedBadgePane) PaneUID() string                       { return p.uid }
-func (p *exitedBadgePane) Title() string                         { return "Popup" }
-func (p *exitedBadgePane) Badge() string                         { return "[EXITED 0]" }
-func (p *exitedBadgePane) AcceptsRawKeys() bool                  { return false }
-func (p *exitedBadgePane) FooterHints() []pane.Hint              { return nil }
-func (p *exitedBadgePane) Update(runtime.Msg, pane.Context) runtime.Cmd { return nil }
+func (p *exitedBadgePane) Kind() string                                      { return "terminal" }
+func (p *exitedBadgePane) PaneUID() string                                   { return p.uid }
+func (p *exitedBadgePane) Title() string                                     { return "Popup" }
+func (p *exitedBadgePane) Badge() string                                     { return "[EXITED 0]" }
+func (p *exitedBadgePane) AcceptsRawKeys() bool                              { return false }
+func (p *exitedBadgePane) FooterHints() []pane.Hint                          { return nil }
+func (p *exitedBadgePane) Update(runtime.Msg, pane.Context) runtime.Cmd      { return nil }
 func (p *exitedBadgePane) View(*render.Canvas, *render.HitMap, pane.Context) {}
 
 func TestOpsModalsMouseClickWheelPgUpPgDnAndPaste(t *testing.T) {

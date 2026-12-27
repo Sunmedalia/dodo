@@ -416,6 +416,7 @@ func (m *Model) openSearchModalCmd(query string) runtime.Cmd {
 	}
 	p := kit.NewFuzzyPicker(m.paneUID+":search", "Search Group History — #"+m.activeGroup.Name)
 	p.Placeholder = "Search text, @alias, or gmsg_…"
+	p.DisableLocalFilter = m.advPort() != nil
 	if query != "" {
 		p.Input.SetValue(query)
 	}
