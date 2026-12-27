@@ -5,10 +5,13 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
 	uirt "dodo/internal/ui/runtime"
+	"dodo/internal/ui/theme"
 
 	"github.com/gdamore/tcell/v3"
 )
@@ -52,6 +55,7 @@ func (m *Model) openMCPSecretsModalFor(srv appport.EcosystemMCPInfo) {
 		source:     nonEmpty(srv.Source, "global"),
 		target:     srv.TargetIdentity,
 		rebind:     srv.SecretRebindRequired,
+		hoverRow:   -1,
 		modal:      md,
 	}
 	m.cfgOverlay.mcpSecrets = st
@@ -235,17 +239,37 @@ func (m *Model) handleMCPSecretsMouse(ev *tcell.EventMouse, primaryPressed bool,
 		}
 		return nil
 	}
+	x, y := ev.Position()
+	if btns == tcell.ButtonNone {
+		st.hoverID = ""
+		st.hoverRow = -1
+		if m.lastHits != nil {
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				st.hoverID = target.ID
+				if d, ok := target.Data.(mcpSecretRowHit); ok {
+					st.hoverRow = d.index
+				}
+			}
+		}
+		return nil
+	}
 	if !primaryPressed || m.lastHits == nil {
 		return nil
 	}
-	x, y := ev.Position()
 	if target, ok := m.lastHits.Hit(x, y); ok {
+		if _, isBack := target.Data.(agentCfgBackHit); isBack {
+			m.cfgOverlay.mcpSecrets = nil
+			return nil
+		}
 		if d, ok := target.Data.(mcpSecretRowHit); ok && d.index >= 0 && d.index < len(st.rows) {
+			if st.selected == d.index {
+				return m.activateMCPSecretRow(st, ctx)
+			}
 			st.selected = d.index
-			return m.activateMCPSecretRow(st, ctx)
+			return nil
 		}
 	}
-	if st.modal != nil && st.modal.HandleMouse(ev, m.lastHits) {
+	if m.cfgOverlay.modal != nil && m.cfgOverlay.modal.HandleMouse(ev, m.lastHits) {
 		m.cfgOverlay.mcpSecrets = nil
 	}
 	return nil
@@ -363,8 +387,173 @@ func (m *Model) handleMCPDetailMouse(ev *tcell.EventMouse, primaryPressed bool) 
 		dt.scroll++
 		return nil
 	}
-	if primaryPressed && dt.modal != nil && dt.modal.HandleMouse(ev, m.lastHits) {
-		m.cfgOverlay.mcpDetail = nil
+	if btns == tcell.ButtonNone {
+		m.cfgOverlay.hoverID = ""
+		if m.lastHits != nil {
+			x, y := ev.Position()
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				m.cfgOverlay.hoverID = target.ID
+			}
+		}
+		return nil
+	}
+	if primaryPressed && m.lastHits != nil {
+		x, y := ev.Position()
+		if target, ok := m.lastHits.Hit(x, y); ok {
+			if _, isBack := target.Data.(agentCfgBackHit); isBack {
+				m.cfgOverlay.mcpDetail = nil
+				return nil
+			}
+			if d, ok := target.Data.(agentCfgActionHit); ok && d.action == "secrets" {
+				sid := dt.serverID
+				m.cfgOverlay.mcpDetail = nil
+				for _, srv := range m.cfgOverlay.eco.MCPServers {
+					if srv.ID == sid {
+						m.openMCPSecretsModalFor(srv)
+						return nil
+					}
+				}
+				return nil
+			}
+		}
+		if m.cfgOverlay.modal != nil && m.cfgOverlay.modal.HandleMouse(ev, m.lastHits) {
+			m.cfgOverlay.mcpDetail = nil
+		}
 	}
 	return nil
+}
+
+func (m *Model) renderMCPSecretsInRect(body *render.Canvas, hm *render.HitMap, rect layout.Rect, bodyZ int, th theme.Theme) {
+	st := m.cfgOverlay.mcpSecrets
+	if st == nil {
+		return
+	}
+	contentRect := m.renderAgentCfgBreadcrumb(body, hm, rect, bodyZ, th, st.hoverID, []string{"MCP", "Bound MCP Secrets · " + st.serverID}, nil)
+	if contentRect.W <= 0 || contentRect.H <= 0 {
+		return
+	}
+	bg := th.PopupBG()
+	y := contentRect.Y
+	if st.target != "" && contentRect.H >= 3 {
+		hdr := fmt.Sprintf("Source: %s · Target: %s", nonEmpty(st.source, "global"), st.target)
+		body.DrawTextEllipsis(contentRect.X+2, y, max(1, contentRect.W-3), hdr, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		y++
+		body.DrawHLine(contentRect.X, y, contentRect.W, '─', th.RuleStyle())
+		y++
+	}
+	listH := max(1, contentRect.Y+contentRect.H-y)
+	if st.selected < st.scroll {
+		st.scroll = st.selected
+	}
+	if st.selected >= st.scroll+listH {
+		st.scroll = st.selected - listH + 1
+	}
+	if st.scroll < 0 {
+		st.scroll = 0
+	}
+	hasScroll := len(st.rows) > listH && contentRect.W > 4
+	contentW := contentRect.W
+	if hasScroll {
+		contentW--
+	}
+	for vi := 0; vi < listH && st.scroll+vi < len(st.rows); vi++ {
+		idx := st.scroll + vi
+		row := st.rows[idx]
+		ry := y + vi
+		rowRect := layout.Rect{X: contentRect.X, Y: ry, W: contentW, H: 1}
+		sel := idx == st.selected
+		hov := !sel && idx == st.hoverRow
+		rowBG := bg
+		rSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG)
+		if sel {
+			rowBG = th.SurfaceAccent
+			rSt = th.SelectionStyle()
+		} else if hov {
+			rowBG = th.Surface2
+			rSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG)
+		}
+		body.Fill(rowRect, ' ', rSt)
+		if sel {
+			body.SetCell(contentRect.X, ry, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
+		}
+		lx := contentRect.X + 2
+		rx := contentRect.X + contentW - 1
+		if row.badge != "" && rx-lx > render.MeasureWidth(row.badge)+6 {
+			bw := render.MeasureWidth(row.badge)
+			bx := rx - bw
+			fg := th.TextSecondary
+			if row.tone != kit.ToneNeutral {
+				fg = kit.ToneColor(row.tone, th)
+			}
+			body.DrawText(bx, ry, bw, row.badge, tcell.StyleDefault.Foreground(fg).Background(rowBG).Bold(sel))
+			rx = bx - 2
+		}
+		if lx < rx {
+			used := body.DrawTextEllipsis(lx, ry, rx-lx, row.label, rSt.Bold(sel))
+			lx += used
+		}
+		if row.detail != "" && rx-lx > 4 {
+			lx += 2
+			body.DrawTextEllipsis(lx, ry, rx-lx, row.detail, tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG))
+		}
+		if hm != nil {
+			hm.Add(render.HitTarget{
+				Rect:   rowRect,
+				Kind:   render.HitButton,
+				ID:     fmt.Sprintf("agent:mcpsec:row:%d", idx),
+				Index:  idx,
+				Data:   mcpSecretRowHit{index: idx},
+				ZIndex: bodyZ + 1,
+			})
+		}
+	}
+	if hasScroll {
+		sbRect := layout.Rect{X: contentRect.X + contentRect.W - 1, Y: y, W: 1, H: listH}
+		body.DrawScrollbar(sbRect, len(st.rows), listH, st.scroll,
+			tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg),
+			tcell.StyleDefault.Foreground(th.Accent).Background(bg),
+		)
+	}
+}
+
+func (m *Model) renderMCPDetailInRect(body *render.Canvas, hm *render.HitMap, rect layout.Rect, bodyZ int, th theme.Theme) {
+	dt := m.cfgOverlay.mcpDetail
+	if dt == nil {
+		return
+	}
+	rightBtns := []cfgBtnItem{
+		{id: "agent:cfg:act:secrets", label: "b: Bound Secrets", tone: kit.ToneInfo, data: agentCfgActionHit{action: "secrets"}},
+	}
+	contentRect := m.renderAgentCfgBreadcrumb(body, hm, rect, bodyZ, th, m.cfgOverlay.hoverID, []string{"MCP", nonEmpty(dt.title, "MCP Server (Read-Only) · "+dt.serverID)}, rightBtns)
+	if contentRect.W <= 0 || contentRect.H <= 0 {
+		return
+	}
+	bg := th.PopupBG()
+	bodyW := max(1, contentRect.W-4)
+	var wrapped []string
+	for _, ln := range dt.lines {
+		if ln == "" {
+			wrapped = append(wrapped, "")
+			continue
+		}
+		wrapped = append(wrapped, render.WrapText(ln, bodyW)...)
+	}
+	maxOff := max(0, len(wrapped)-contentRect.H)
+	if dt.scroll > maxOff {
+		dt.scroll = maxOff
+	}
+	if dt.scroll < 0 {
+		dt.scroll = 0
+	}
+	st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	for row := 0; row < contentRect.H && dt.scroll+row < len(wrapped); row++ {
+		body.DrawTextEllipsis(contentRect.X+2, contentRect.Y+row, bodyW, wrapped[dt.scroll+row], st)
+	}
+	if len(wrapped) > contentRect.H && contentRect.W > 2 {
+		sbRect := layout.Rect{X: contentRect.X + contentRect.W - 1, Y: contentRect.Y, W: 1, H: contentRect.H}
+		body.DrawScrollbar(sbRect, len(wrapped), contentRect.H, dt.scroll,
+			tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg),
+			tcell.StyleDefault.Foreground(th.Accent).Background(bg),
+		)
+	}
 }

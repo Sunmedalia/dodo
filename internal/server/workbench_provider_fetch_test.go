@@ -272,3 +272,63 @@ func TestMergeRemoteModelsRespectsManualLimits(t *testing.T) {
 		t.Fatalf("sync produced invalid limits: %+v", got)
 	}
 }
+
+func TestWorkbenchUpsertProviderRemoveModelIDsAndDefaultReconcile(t *testing.T) {
+	cfgDir := t.TempDir()
+	wsDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	cfg := config.Default()
+	cfg.FilePath = cfgPath
+	cfg.NativeAgent.DefaultProvider = "magpie"
+	cfg.NativeAgent.DefaultModel = "model-a"
+	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"magpie": {
+			Name:    "Magpie",
+			Kind:    "openai-chat",
+			BaseURL: "https://magpie.example/v1",
+			Models: []config.ModelConfig{
+				{ID: "model-a", Name: "Model A", ContextWindow: 128000},
+				{ID: "model-b", Name: "Model B", ContextWindow: 64000},
+			},
+		},
+	}
+	wm := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:         wsDir,
+		Config:       cfg,
+		AgentBackend: &fakeExtendedCatalogBackend{},
+	})
+	t.Cleanup(func() { wm.Close() })
+	svc := NewWorkbenchDomainService(wm)
+	ctx := context.Background()
+
+	// Remove default model-a while simultaneously adding model-c via MergeOnly.
+	snap, err := svc.WorkbenchUpsertProvider(ctx, appport.ProviderUpsertRequest{
+		ID:             "magpie",
+		MergeOnly:      true,
+		RemoveModelIDs: []string{"model-a"},
+		Models: []appport.RemoteModelInfo{
+			{ID: "model-c", Name: "Model C", ContextWindow: 256000, MaxOutputTokens: 32000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("WorkbenchUpsertProvider sync add/remove: %v", err)
+	}
+	if snap.DefaultProvider != "magpie" || snap.DefaultModel != "model-b" {
+		t.Fatalf("expected default reconciled to magpie/model-b, got %s/%s", snap.DefaultProvider, snap.DefaultModel)
+	}
+	gotIDs := make(map[string]appport.ModelSummary)
+	for _, m := range snap.Models {
+		if m.ProviderID == "magpie" {
+			gotIDs[m.ModelID] = m
+		}
+	}
+	if _, stillHasA := gotIDs["model-a"]; stillHasA {
+		t.Fatalf("expected model-a removed, got %+v", gotIDs)
+	}
+	if gotIDs["model-c"].ContextWindow != 256000 || gotIDs["model-c"].MaxOutputTokens != 32000 {
+		t.Fatalf("expected model-c added with limits, got %+v", gotIDs["model-c"])
+	}
+	if gotIDs["model-b"].ContextWindow != 64000 {
+		t.Fatalf("expected untouched model-b preserved, got %+v", gotIDs["model-b"])
+	}
+}

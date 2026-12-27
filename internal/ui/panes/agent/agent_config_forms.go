@@ -12,116 +12,7 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	uirt "dodo/internal/ui/runtime"
-	"github.com/gdamore/tcell/v3"
 )
-
-func (m *Model) handleRemoteModelPickerKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd {
-	rp := m.cfgOverlay.remote
-	if rp == nil {
-		return nil
-	}
-	filtered := m.filteredRemoteModels(rp)
-	name := kit.NormalizeKey(ev)
-	switch name {
-	case "escape":
-		if rp.filter != nil && rp.filter.Value() != "" {
-			rp.filter.SetValue("")
-			rp.selected = 0
-			rp.scroll = 0
-			return nil
-		}
-		m.cfgOverlay.remote = nil
-		return nil
-	case "up", "ctrl+p", "ctrl+k":
-		if rp.selected > 0 {
-			rp.selected--
-		}
-		return nil
-	case "down", "ctrl+n", "ctrl+j":
-		if rp.selected+1 < len(filtered) {
-			rp.selected++
-		}
-		return nil
-	case "space":
-		if rp.selected >= 0 && rp.selected < len(filtered) {
-			id := filtered[rp.selected].ID
-			rp.checked[id] = !rp.checked[id]
-		}
-		return nil
-	case "ctrl+a":
-		allOn := len(filtered) > 0
-		for _, mod := range filtered {
-			if !rp.checked[mod.ID] {
-				allOn = false
-				break
-			}
-		}
-		for _, mod := range filtered {
-			rp.checked[mod.ID] = !allOn
-		}
-		return nil
-	case "tab":
-		rp.onlyNew = !rp.onlyNew
-		rp.selected = 0
-		rp.scroll = 0
-		return nil
-	case "ctrl+r":
-		adv := m.cfgAdvPort()
-		if adv == nil {
-			return nil
-		}
-		req := appport.FetchModelsRequest{
-			ProviderID:           rp.providerID,
-			Draft:                rp.draftReq,
-			ForceRefreshMetadata: true,
-		}
-		forDraft := rp.forFormDraft
-		draftCopy := rp.draftReq
-		m.cfgOverlay.loading = true
-		m.setNotice("Refreshing /models + metadata for "+rp.providerID+"…", kit.ToneInfo, ctx)
-		return func(c context.Context) uirt.Msg {
-			res, err := adv.FetchProviderModelsWithOptions(ensureCtx(c), req)
-			return agentCfgRemoteModelsMsg{refresh: rp, res: res, err: err, forFormDraft: forDraft, draftReq: draftCopy}
-		}
-	case "enter":
-		var ids []string
-		var mods []appport.RemoteModelInfo
-		for _, mod := range rp.models {
-			if rp.checked[mod.ID] {
-				ids = append(ids, mod.ID)
-				mods = append(mods, mod)
-			}
-		}
-		pid := rp.providerID
-		forDraft := rp.forFormDraft
-		m.cfgOverlay.remote = nil
-		if len(ids) == 0 {
-			m.setNotice("No models selected", kit.ToneInfo, ctx)
-			return nil
-		}
-		if forDraft && m.cfgOverlay.form != nil && m.cfgOverlay.formKind == agentCfgFormProvider {
-			m.cfgOverlay.draftModels = selectDraftModels(rp.draftReq, mods)
-			m.cfgOverlay.form.SetFieldValue("models", strings.Join(ids, ", "))
-			m.cfgOverlay.form.SetStatus(fmt.Sprintf("✓ Selected %d model(s) with limits — Save to apply", len(mods)), kit.ToneSuccess)
-			return nil
-		}
-		return m.upsertAgentProviderCmd("models", appport.ProviderUpsertRequest{
-			ID:        pid,
-			ModelIDs:  ids,
-			Models:    mods,
-			MergeOnly: true,
-		})
-	default:
-		if rp.filter == nil {
-			rp.filter = newRemoteModelFilterInput()
-		}
-		if _, changed := rp.filter.HandleKey(ev, name); changed {
-			rp.selected = 0
-			rp.scroll = 0
-		}
-	}
-	return nil
-}
 
 func (m *Model) openAgentCfgAddForm(ctx pane.Context) uirt.Cmd {
 	switch m.cfgOverlay.tab {
@@ -250,27 +141,30 @@ func (m *Model) openProviderFormCore(existing *appport.ProviderSummary, preset *
 		focusIdx = 0
 	}
 
-	// Keep field indices 0..9 stable (timeout stays at index 7).
+	// Keep field indices 0..13 stable (api_key at 5, timeout at 7).
 	baseRequired := existing == nil || strings.TrimSpace(existing.BaseURL) != ""
+	hasAdvValues := existing != nil && (existing.TimeoutSec > 0 || len(existing.Headers) > 0 || existing.ContextWindow > 0 || existing.MaxInputTokens > 0 || existing.MaxOutputTokens > 0 || existing.AllowInsecureHTTP || existing.Disabled)
 	fm := kit.NewFormModal("agent:cfg:prov:"+m.paneUID, title)
 	fm.Modal.WidthPct = 68
 	fm.Modal.MaxWidth = 92
 	fm.Open(title, "Save", []kit.FormField{
-		{ID: "id", Label: "Provider ID", Kind: kit.FieldText, Required: true, Value: idVal, Placeholder: "openai, anthropic, gemini, ollama"},
+		{ID: "id", Label: "Provider ID", Section: "Connection", Kind: kit.FieldText, Required: true, Value: idVal, Placeholder: "openai, anthropic, gemini, ollama"},
 		{ID: "name", Label: "Display Name", Kind: kit.FieldText, Value: nameVal, Placeholder: "OpenAI"},
 		{ID: "kind", Label: "API Protocol", Kind: kit.FieldSelect, Options: []string{"openai-chat", "openai-responses", "anthropic", "gemini"}, Value: kindVal},
 		{ID: "base_url", Label: "Base URL", Kind: kit.FieldText, Required: baseRequired, Value: baseVal, Placeholder: basePlaceholder},
-		{ID: "api_key_env", Label: "API Key Env Var", Kind: kit.FieldText, Value: envVal, Placeholder: envPlaceholder},
+		{ID: "api_key_env", Label: "API Key Env Var", Section: "Authentication", Kind: kit.FieldText, Value: envVal, Placeholder: envPlaceholder},
 		{ID: "api_key", Label: "API Key (Ctrl+T reveal, 0600 store)", Kind: kit.FieldText, Secret: true, Placeholder: "leave blank to keep existing / use env"},
-		{ID: "models", Label: "Model IDs (comma-sep, or Ctrl+F Fetch)", Kind: kit.FieldText, Placeholder: "gpt-5.4, claude-sonnet-4-6"},
-		{ID: "timeout", Label: "Timeout Seconds (optional)", Kind: kit.FieldText, Value: timeoutVal, Placeholder: "180"},
-		{ID: "headers", Label: "Custom Headers (one Key=Value per line)", Kind: kit.FieldMultiline, Value: hdrVal, Placeholder: "X-Org=acme"},
-		{ID: "ctx_win", Label: "Default Context Window (optional)", Kind: kit.FieldText, Value: ctxVal, Placeholder: "0 = auto"},
-		{ID: "max_in", Label: "Default Max Input Tokens (optional)", Kind: kit.FieldText, Value: maxInVal, Placeholder: "0 = match context"},
-		{ID: "max_out", Label: "Default Max Output Tokens (optional)", Kind: kit.FieldText, Value: outVal, Placeholder: "0 = auto"},
-		{ID: "insecure", Label: "Allow Insecure HTTP (LAN)", Kind: kit.FieldToggle, BoolValue: insecure},
-		{ID: "disabled", Label: "Disable Provider", Kind: kit.FieldToggle, BoolValue: disabled},
+		{ID: "models", Label: "Model IDs (comma-sep, or Ctrl+F Fetch)", Section: "Models", Kind: kit.FieldText, Placeholder: "gpt-5.4, claude-sonnet-4-6"},
+		{ID: "timeout", Label: "Timeout Seconds (optional)", Kind: kit.FieldText, Value: timeoutVal, Placeholder: "180", Advanced: true},
+		{ID: "headers", Label: "Custom Headers (one Key=Value per line)", Kind: kit.FieldMultiline, Value: hdrVal, Placeholder: "X-Org=acme", Advanced: true},
+		{ID: "ctx_win", Label: "Default Context Window (optional)", Kind: kit.FieldText, Value: ctxVal, Placeholder: "0 = auto", Advanced: true},
+		{ID: "max_in", Label: "Default Max Input Tokens (optional)", Kind: kit.FieldText, Value: maxInVal, Placeholder: "0 = match context", Advanced: true},
+		{ID: "max_out", Label: "Default Max Output Tokens (optional)", Kind: kit.FieldText, Value: outVal, Placeholder: "0 = auto", Advanced: true},
+		{ID: "insecure", Label: "Allow Insecure HTTP (LAN)", Kind: kit.FieldToggle, BoolValue: insecure, Advanced: true},
+		{ID: "disabled", Label: "Disable Provider", Kind: kit.FieldToggle, BoolValue: disabled, Advanced: true},
 	}, nil)
+	fm.ShowAdvanced = hasAdvValues
+	fm.AdvancedLabel = "Advanced Options & Default Limits"
 	fm.FocusIdx = focusIdx
 	fm.ExtraActions = []kit.FormAction{
 		{ID: "test", Label: "Test (Ctrl+E)", Key: "ctrl+e", Tone: kit.ToneInfo},
@@ -278,10 +172,11 @@ func (m *Model) openProviderFormCore(existing *appport.ProviderSummary, preset *
 	}
 	fm.Modal.FooterHints = []kit.KeyHint{
 		{Key: "Tab", Label: "Next"},
+		{Key: "Ctrl+O", Label: "Advanced"},
 		{Key: "Ctrl+E", Label: "Test"},
 		{Key: "Ctrl+F", Label: "Fetch /models"},
 		{Key: "Ctrl+S", Label: "Save"},
-		{Key: "Esc", Label: "Cancel"},
+		{Key: "Esc", Label: "Back"},
 	}
 	if preset != nil && preset.Description != "" {
 		fm.SetStatus(preset.Description, kit.ToneInfo)
@@ -300,7 +195,16 @@ func (m *Model) openModelForm(existing *appport.ModelSummary) {
 		provOpts = []string{nonEmpty(m.providerID, "openai")}
 	}
 	title := "Add Custom Model"
-	pid, mid, nameVal, ctxVal, maxInVal, outVal, thinkVal := provOpts[0], "", "", "", "", "", "auto"
+	pid := provOpts[0]
+	if existing == nil && strings.TrimSpace(m.cfgOverlay.modelProvFilter) != "" {
+		for _, po := range provOpts {
+			if strings.EqualFold(po, m.cfgOverlay.modelProvFilter) {
+				pid = po
+				break
+			}
+		}
+	}
+	mid, nameVal, ctxVal, maxInVal, outVal, thinkVal := "", "", "", "", "", "auto"
 	ctxPh, maxInPh, outPh := "auto (blank = detect)", "auto (blank = match ctx)", "auto (blank = detect)"
 	disabled := false
 	if existing != nil {
@@ -330,10 +234,10 @@ func (m *Model) openModelForm(existing *appport.ModelSummary) {
 	fm.Modal.WidthPct = 66
 	fm.Modal.MaxWidth = 88
 	fm.Open(title, "Save", []kit.FormField{
-		{ID: "provider", Label: "Provider", Kind: kit.FieldSelect, Options: provOpts, Value: pid},
+		{ID: "provider", Label: "Provider", Section: "Identity", Kind: kit.FieldSelect, Options: provOpts, Value: pid},
 		{ID: "id", Label: "Model ID", Kind: kit.FieldText, Required: true, Value: mid, Placeholder: "gpt-5.4, claude-sonnet-4-6"},
 		{ID: "name", Label: "Display Name", Kind: kit.FieldText, Value: nameVal},
-		{ID: "ctx", Label: "Context Window (tokens)", Kind: kit.FieldText, Value: ctxVal, Placeholder: ctxPh},
+		{ID: "ctx", Label: "Context Window (tokens)", Section: "Limits & Capabilities (Ctrl+L auto-detect)", Kind: kit.FieldText, Value: ctxVal, Placeholder: ctxPh},
 		{ID: "max_in", Label: "Max Input Tokens", Kind: kit.FieldText, Value: maxInVal, Placeholder: maxInPh},
 		{ID: "out", Label: "Max Output Tokens", Kind: kit.FieldText, Value: outVal, Placeholder: outPh},
 		{ID: "think", Label: "Supports Thinking", Kind: kit.FieldSelect, Options: []string{"auto", "on", "off"}, Value: thinkVal},
@@ -377,10 +281,10 @@ func (m *Model) openMCPForm(existing *appport.EcosystemMCPInfo) {
 	}
 	fm := kit.NewFormModal("agent:cfg:mcp:"+m.paneUID, title)
 	fm.Open(title, "Save", []kit.FormField{
-		{ID: "id", Label: "Server ID", Kind: kit.FieldText, Required: true, Value: idVal, Placeholder: "github, filesystem"},
+		{ID: "id", Label: "Server ID", Section: "Server", Kind: kit.FieldText, Required: true, Value: idVal, Placeholder: "github, filesystem"},
 		{ID: "transport", Label: "Transport", Kind: kit.FieldSelect, Options: []string{"stdio", "http"}, Value: trVal},
 		{ID: "target", Label: "Command (stdio) or URL (http)", Kind: kit.FieldText, Required: true, Value: val, Placeholder: "npx -y @modelcontextprotocol/server-github"},
-		{ID: "env", Label: "Env Vars (one KEY=VALUE per line; ${secret:...} ok)", Kind: kit.FieldMultiline, Value: envVal, Placeholder: "GITHUB_TOKEN=${secret:github_token}"},
+		{ID: "env", Label: "Env Vars (one KEY=VALUE per line; ${secret:...} ok)", Section: "Environment & Options", Kind: kit.FieldMultiline, Value: envVal, Placeholder: "GITHUB_TOKEN=${secret:github_token}"},
 		{ID: "headers", Label: "HTTP Headers (one Key=Value per line; ${secret:...} ok)", Kind: kit.FieldMultiline, Value: hdrVal, Placeholder: "Authorization=Bearer ${secret:mcp_tok}"},
 		{ID: "timeout", Label: "Timeout Seconds (optional, 0-300)", Kind: kit.FieldText, Value: toVal, Placeholder: "30"},
 	}, nil)
@@ -503,6 +407,9 @@ func (m *Model) deleteAgentCfgSelected(ctx pane.Context) uirt.Cmd {
 }
 
 func (m *Model) selectedAgentCfgProviderID() string {
+	if m.cfgOverlay.tab == agentCfgModels && strings.TrimSpace(m.cfgOverlay.modelProvFilter) != "" {
+		return strings.TrimSpace(m.cfgOverlay.modelProvFilter)
+	}
 	pid := ""
 	if m.cfgOverlay.selected >= 0 && m.cfgOverlay.selected < len(m.cfgOverlay.rows) {
 		pid = m.cfgOverlay.rows[m.cfgOverlay.selected].providerID
@@ -516,6 +423,52 @@ func (m *Model) selectedAgentCfgProviderID() string {
 	return pid
 }
 
+func (m *Model) jumpToSelectedProviderModels() {
+	pid := ""
+	if m.cfgOverlay.selected >= 0 && m.cfgOverlay.selected < len(m.cfgOverlay.rows) {
+		pid = m.cfgOverlay.rows[m.cfgOverlay.selected].providerID
+	}
+	m.switchAgentCfgTab(agentCfgModels)
+	m.cfgOverlay.modelProvFilter = pid
+	if m.cfgOverlay.modelFilter != nil {
+		m.cfgOverlay.modelFilter.SetValue("")
+	}
+	m.rebuildAgentCfgRows()
+}
+
+func (m *Model) toggleSelectedModelDisabledCmd(ctx pane.Context) uirt.Cmd {
+	if m.cfgOverlay.tab != agentCfgModels || m.cfgOverlay.selected < 0 || m.cfgOverlay.selected >= len(m.cfgOverlay.rows) {
+		return nil
+	}
+	row := m.cfgOverlay.rows[m.cfgOverlay.selected]
+	if row.providerID == "" || row.modelID == "" {
+		return nil
+	}
+	for i := range m.cfgOverlay.snap.Models {
+		mod := m.cfgOverlay.snap.Models[i]
+		if mod.ProviderID == row.providerID && mod.ModelID == row.modelID {
+			label := "disabled model " + mod.ModelID
+			if mod.Disabled {
+				label = "enabled model " + mod.ModelID
+			}
+			return m.mutateAgentEcoCmd(label, appport.EcosystemMutationRequest{
+				Op:              "upsert_model",
+				Key:             mod.ProviderID,
+				Value:           mod.ModelID,
+				Secondary:       mod.Name,
+				Tertiary:        nonEmpty(mod.ThinkingMode, "auto"),
+				ContextWindow:   mod.ContextWindow,
+				MaxInputTokens:  mod.MaxInputTokens,
+				MaxOutputTokens: mod.MaxOutputTokens,
+				LimitsSet:       true,
+				BoolVal:         !mod.Disabled,
+			})
+		}
+	}
+	_ = ctx
+	return nil
+}
+
 func (m *Model) fetchAgentCfgRemoteModels(ctx pane.Context) uirt.Cmd {
 	return m.fetchAgentCfgRemoteModelsForProvider(m.selectedAgentCfgProviderID(), false, ctx)
 }
@@ -527,10 +480,12 @@ func (m *Model) fetchAgentCfgRemoteModelsForProvider(pid string, forceRefresh bo
 	}
 	adv := m.cfgAdvPort()
 	if adv == nil || pid == "" {
+		m.setAgentCfgStatus("Select a provider first", kit.ToneWarning)
 		m.setNotice("Select a provider first", kit.ToneWarning, ctx)
 		return nil
 	}
 	m.cfgOverlay.loading = true
+	m.cfgOverlay.loadingText = "Fetching /models for " + pid + "…"
 	m.setNotice("Fetching /models for "+pid+"…", kit.ToneInfo, ctx)
 	return func(c context.Context) uirt.Msg {
 		res, err := adv.FetchProviderModelsWithOptions(ensureCtx(c), appport.FetchModelsRequest{
@@ -545,10 +500,12 @@ func (m *Model) testSelectedProviderCmd(ctx pane.Context) uirt.Cmd {
 	pid := m.selectedAgentCfgProviderID()
 	adv := m.cfgAdvPort()
 	if adv == nil || pid == "" {
+		m.setAgentCfgStatus("Select a provider first", kit.ToneWarning)
 		m.setNotice("Select a provider first", kit.ToneWarning, ctx)
 		return nil
 	}
 	m.cfgOverlay.loading = true
+	m.cfgOverlay.loadingText = "Testing connection to " + pid + "…"
 	m.setNotice("Testing connection to "+pid+"…", kit.ToneInfo, ctx)
 	return func(c context.Context) uirt.Msg {
 		res, err := adv.FetchProviderModelsWithOptions(ensureCtx(c), appport.FetchModelsRequest{ProviderID: pid})
@@ -592,10 +549,12 @@ func (m *Model) syncSelectedProviderModelsCmd(ctx pane.Context) uirt.Cmd {
 	pid := m.selectedAgentCfgProviderID()
 	adv := m.cfgAdvPort()
 	if adv == nil || pid == "" {
+		m.setAgentCfgStatus("Select a model or provider first", kit.ToneWarning)
 		m.setNotice("Select a model or provider first", kit.ToneWarning, ctx)
 		return nil
 	}
 	m.cfgOverlay.loading = true
+	m.cfgOverlay.loadingText = "Syncing limits & metadata for " + pid + "…"
 	m.setNotice("Syncing limits & metadata for "+pid+"…", kit.ToneInfo, ctx)
 	return func(c context.Context) uirt.Msg {
 		res, err := adv.FetchProviderModelsWithOptions(ensureCtx(c), appport.FetchModelsRequest{

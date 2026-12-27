@@ -161,3 +161,62 @@ func TestFormModalFieldComboAndValidate(t *testing.T) {
 		t.Fatalf("expected Open to preserve MultilineNewlineOnEnter")
 	}
 }
+
+func TestFormModalSectionsCollapsibleAdvancedAndRenderBody(t *testing.T) {
+	fm := NewFormModal("adv-form", "Provider")
+	fm.Open("Provider", "Save", []FormField{
+		{ID: "id", Label: "Provider ID", Section: "Connection", Kind: FieldText, Value: "openai", Required: true},
+		{ID: "url", Label: "Base URL", Kind: FieldText, Value: "https://api.openai.com/v1"},
+		{ID: "timeout", Label: "Timeout Seconds", Kind: FieldText, Value: "180", Advanced: true},
+		{ID: "disabled", Label: "Disable Provider", Kind: FieldToggle, Advanced: true},
+	}, nil)
+
+	// Tab skips collapsed advanced fields.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if fm.FocusIdx != 1 {
+		t.Fatalf("expected focus 1 after first Tab, got %d", fm.FocusIdx)
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if fm.FocusIdx != 0 {
+		t.Fatalf("expected Tab to wrap back to 0 while advanced collapsed, got %d", fm.FocusIdx)
+	}
+
+	// RenderBody draws section header and collapsed advanced toggle, hiding Timeout.
+	surf := render.NewBufferSurface(80, 22)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	fm.RenderBody(c, hm, layout.Rect{X: 0, Y: 0, W: 80, H: 22}, 10, theme.DarkTheme())
+	view := surf.String()
+	if !strings.Contains(view, "CONNECTION") || !strings.Contains(view, "Advanced Options") || strings.Contains(view, "Timeout Seconds") {
+		t.Fatalf("unexpected collapsed RenderBody view:\n%s", view)
+	}
+
+	// Ctrl+O expands advanced fields and focuses first advanced field.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlO, "", tcell.ModCtrl))
+	if !fm.ShowAdvanced || fm.FocusIdx != 2 {
+		t.Fatalf("expected ShowAdvanced=true FocusIdx=2 after Ctrl+O, got show=%v focus=%d", fm.ShowAdvanced, fm.FocusIdx)
+	}
+	surf2 := render.NewBufferSurface(80, 24)
+	c2 := render.NewCanvas(surf2)
+	hm2 := render.NewHitMap()
+	fm.RenderBody(c2, hm2, layout.Rect{X: 0, Y: 0, W: 80, H: 24}, 10, theme.DarkTheme())
+	if !strings.Contains(surf2.String(), "Timeout Seconds") {
+		t.Fatalf("expected expanded advanced field rendered:\n%s", surf2.String())
+	}
+
+	// Clicking toggle_advanced collapses again and pulls focus back to visible field.
+	var toggleHit render.HitTarget
+	for _, tgt := range hm2.Targets() {
+		if tgt.ID == "adv-form:toggle_advanced" {
+			toggleHit = tgt
+			break
+		}
+	}
+	if toggleHit.Rect.W == 0 {
+		t.Fatal("missing toggle_advanced HitTarget")
+	}
+	fm.HandleMouse(tcell.NewEventMouse(toggleHit.Rect.X+1, toggleHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hm2)
+	if fm.ShowAdvanced || fm.FocusIdx >= 2 {
+		t.Fatalf("expected click to collapse advanced and pull focus back, got show=%v focus=%d", fm.ShowAdvanced, fm.FocusIdx)
+	}
+}

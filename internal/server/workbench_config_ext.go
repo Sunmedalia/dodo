@@ -284,6 +284,23 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 			existing.MaxOutputTokens = req.MaxOutputTokens
 		}
 	}
+	if len(req.RemoveModelIDs) > 0 && len(existing.Models) > 0 {
+		removeSet := make(map[string]bool, len(req.RemoveModelIDs))
+		for _, rid := range req.RemoveModelIDs {
+			if k := strings.ToLower(strings.TrimSpace(rid)); k != "" {
+				removeSet[k] = true
+			}
+		}
+		if len(removeSet) > 0 {
+			kept := make([]config.ModelConfig, 0, len(existing.Models))
+			for _, m := range existing.Models {
+				if !removeSet[strings.ToLower(strings.TrimSpace(m.ID))] {
+					kept = append(kept, m)
+				}
+			}
+			existing.Models = kept
+		}
+	}
 	if len(req.Models) > 0 {
 		existing.Models = mergeProviderRemoteModels(existing.Models, req.Models, req.RefreshExistingModels)
 	}
@@ -302,6 +319,10 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 		}
 	}
 	next.NativeAgent.Providers[id] = existing
+	shouldReconcileDefault := len(req.RemoveModelIDs) > 0 || existing.Disabled
+	if shouldReconcileDefault {
+		reconcileDefaultAfterProviderModelsChange(&next.NativeAgent, id)
+	}
 
 	// Validate & persist provider configuration BEFORE writing secrets to avoid orphaned credentials.
 	if cfg.FilePath != "" {
@@ -310,6 +331,9 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 				na.Providers = map[string]config.LLMProviderConfig{}
 			}
 			na.Providers[id] = existing
+			if shouldReconcileDefault {
+				reconcileDefaultAfterProviderModelsChange(na, id)
+			}
 			return nil
 		}); err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())

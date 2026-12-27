@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"dodo/internal/ui/inputbuf"
-	"dodo/internal/ui/render"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -23,6 +22,7 @@ const (
 type FormField struct {
 	ID          string
 	Label       string
+	Section     string
 	Kind        FormFieldKind
 	Placeholder string
 	Value       string
@@ -31,6 +31,7 @@ type FormField struct {
 	OptionIdx   int
 	Required    bool
 	Secret      bool
+	Advanced    bool
 
 	revealSecret bool
 	customEdit   bool
@@ -73,6 +74,8 @@ type FormModal struct {
 	Data                    any
 	WaitRelease             bool
 	MultilineNewlineOnEnter bool
+	ShowAdvanced            bool
+	AdvancedLabel           string
 	OnChange                func(fieldID string, fm *FormModal)
 	Validate                func(values map[string]string, bools map[string]bool) string
 
@@ -173,6 +176,8 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	fm.Status = ""
 	fm.StatusTone = ToneNeutral
 	fm.ExtraActions = nil
+	fm.ShowAdvanced = false
+	fm.AdvancedLabel = ""
 	fm.OnChange = nil
 	fm.Validate = nil
 	fm.Data = data
@@ -370,9 +375,75 @@ func (fm *FormModal) notifyChange(fieldID string) {
 	}
 }
 
+func (fm *FormModal) hasAdvancedFields() bool {
+	if fm == nil {
+		return false
+	}
+	for i := range fm.Fields {
+		if fm.Fields[i].Advanced {
+			return true
+		}
+	}
+	return false
+}
+
+func (fm *FormModal) advancedCount() int {
+	n := 0
+	for i := range fm.Fields {
+		if fm.Fields[i].Advanced {
+			n++
+		}
+	}
+	return n
+}
+
+func (fm *FormModal) stepFocus(delta int) {
+	n := len(fm.Fields)
+	if n == 0 {
+		return
+	}
+	cur := max(0, min(fm.FocusIdx, n-1))
+	for step := 0; step < n; step++ {
+		cur = (cur + delta + n) % n
+		if !fm.Fields[cur].Advanced || fm.ShowAdvanced {
+			fm.FocusIdx = cur
+			fm.focusDirty = true
+			return
+		}
+	}
+}
+
+func (fm *FormModal) toggleAdvanced(focusFirst bool) {
+	if !fm.hasAdvancedFields() {
+		return
+	}
+	fm.ShowAdvanced = !fm.ShowAdvanced
+	fm.focusDirty = true
+	if fm.ShowAdvanced {
+		if focusFirst {
+			for i := range fm.Fields {
+				if fm.Fields[i].Advanced {
+					fm.FocusIdx = i
+					break
+				}
+			}
+		}
+		return
+	}
+	if fm.FocusIdx >= 0 && fm.FocusIdx < len(fm.Fields) && fm.Fields[fm.FocusIdx].Advanced {
+		for i := len(fm.Fields) - 1; i >= 0; i-- {
+			if !fm.Fields[i].Advanced {
+				fm.FocusIdx = i
+				return
+			}
+		}
+		fm.FocusIdx = 0
+	}
+}
+
 type formHitData struct {
 	modalID string
-	action  string // "field" | "submit" | "cancel"
+	action  string // "field" | "submit" | "cancel" | "toggle_advanced" | "extra:<id>"
 	index   int
 }
 
@@ -431,15 +502,16 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		return FormResult{Handled: true, Canceled: true}
 	case "ctrl+s":
 		return fm.trySubmit()
-	case "tab":
-		if len(fm.Fields) > 0 {
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+	case "ctrl+o":
+		if fm.hasAdvancedFields() {
+			fm.toggleAdvanced(true)
+			return FormResult{Handled: true}
 		}
+	case "tab":
+		fm.stepFocus(1)
 		return FormResult{Handled: true}
 	case "shift+tab":
-		if len(fm.Fields) > 0 {
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
-		}
+		fm.stepFocus(-1)
 		return FormResult{Handled: true}
 	}
 
@@ -458,10 +530,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			fm.notifyChange(f.ID)
 			return FormResult{Handled: true}
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		case "enter":
 			return fm.trySubmit()
@@ -483,10 +555,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			}
 			return FormResult{Handled: true}
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		case "enter":
 			return fm.trySubmit()
@@ -515,10 +587,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		case "enter":
 			return fm.trySubmit()
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		case "ctrl+p", "alt+left":
 			cycleCombo(-1)
@@ -570,10 +642,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			}
 			return FormResult{Handled: true}
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		default:
 			if _, changed := f.input.HandleKey(ev, name); changed {
@@ -605,143 +677,6 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			fm.Error = ""
 		}
 		return FormResult{Handled: true}
-	}
-	return FormResult{Handled: true}
-}
-
-// HandlePaste inserts pasted text into the focused text/multiline field.
-func (fm *FormModal) HandlePaste(text string) bool {
-	if fm == nil || text == "" || len(fm.Fields) == 0 {
-		return false
-	}
-	f := &fm.Fields[max(0, min(fm.FocusIdx, len(fm.Fields)-1))]
-	if f.Kind == FieldText || f.Kind == FieldCombo {
-		single := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
-		if f.Kind == FieldCombo && !f.customEdit && f.OptionIdx == 0 && strings.EqualFold(strings.TrimSpace(f.input.Value()), "Default") {
-			f.input.SetValue("")
-		}
-		if f.input.Insert(single) {
-			if f.Kind == FieldCombo {
-				f.Value = f.input.Value()
-				f.OptionIdx = -1
-				f.customEdit = true
-				fm.notifyChange(f.ID)
-			}
-			fm.Error = ""
-			return true
-		}
-		return false
-	}
-	if f.Kind == FieldMultiline && f.multi != nil {
-		if f.multi.Insert(text) {
-			fm.Error = ""
-			return true
-		}
-		return false
-	}
-	return false
-}
-
-// HandleMouse focuses fields, toggles checkboxes/selects, scrolls, and handles Submit/Cancel.
-func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormResult {
-	if fm == nil || ev == nil || hm == nil {
-		return FormResult{}
-	}
-	x, y := ev.Position()
-	btns := ev.Buttons()
-	prevBtns := fm.lastMouseBtns
-	fm.lastMouseBtns = btns
-	if fm.WaitRelease {
-		if btns&tcell.ButtonPrimary == 0 {
-			fm.WaitRelease = false
-		}
-		return FormResult{Handled: true}
-	}
-	if btns&tcell.WheelUp != 0 {
-		fm.scrollY = max(0, fm.scrollY-2)
-		return FormResult{Handled: true}
-	}
-	if btns&tcell.WheelDown != 0 {
-		fm.scrollY = min(fm.maxScroll, fm.scrollY+2)
-		return FormResult{Handled: true}
-	}
-	target, ok := hm.Hit(x, y)
-	if btns == tcell.ButtonNone {
-		if ok {
-			fm.HoverID = target.ID
-		} else {
-			fm.HoverID = ""
-		}
-		return FormResult{}
-	}
-	primaryPressed := btns&tcell.ButtonPrimary != 0 && prevBtns&tcell.ButtonPrimary == 0
-	if !primaryPressed {
-		return FormResult{Handled: true}
-	}
-	if !ok {
-		return FormResult{Handled: true}
-	}
-	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == fm.Modal.ID {
-		switch fh.action {
-		case "submit":
-			return fm.trySubmit()
-		case "cancel":
-			return FormResult{Handled: true, Canceled: true}
-		default:
-			if strings.HasPrefix(fh.action, "extra:") {
-				return FormResult{
-					Handled:  true,
-					ActionID: strings.TrimPrefix(fh.action, "extra:"),
-					Values:   fm.Values(),
-					Bools:    fm.Bools(),
-				}
-			}
-		case "combo_prev", "combo_next":
-			if fh.index >= 0 && fh.index < len(fm.Fields) {
-				fm.FocusIdx = fh.index
-				fm.focusDirty = true
-				f := &fm.Fields[fh.index]
-				if f.Kind == FieldCombo && len(f.Options) > 0 {
-					step := 1
-					if fh.action == "combo_prev" {
-						step = -1
-					}
-					if f.OptionIdx < 0 || f.OptionIdx >= len(f.Options) {
-						if step < 0 {
-							f.OptionIdx = len(f.Options) - 1
-						} else {
-							f.OptionIdx = 0
-						}
-					} else {
-						f.OptionIdx = (f.OptionIdx + step + len(f.Options)) % len(f.Options)
-					}
-					f.Value = f.Options[f.OptionIdx]
-					f.input.SetValue(f.Value)
-					f.customEdit = false
-					fm.Error = ""
-					fm.notifyChange(f.ID)
-				}
-			}
-			return FormResult{Handled: true}
-		case "field":
-			if fh.index >= 0 && fh.index < len(fm.Fields) {
-				fm.FocusIdx = fh.index
-				fm.focusDirty = true
-				f := &fm.Fields[fh.index]
-				if f.Kind == FieldToggle {
-					f.BoolValue = !f.BoolValue
-					fm.notifyChange(f.ID)
-				} else if f.Kind == FieldSelect && len(f.Options) > 0 {
-					f.OptionIdx = (f.OptionIdx + 1) % len(f.Options)
-					f.Value = f.Options[f.OptionIdx]
-					fm.notifyChange(f.ID)
-				}
-			}
-			return FormResult{Handled: true}
-		}
-	}
-	if fm.Modal != nil && fm.Modal.HandleMouse(ev, hm) {
-		return FormResult{Handled: true, Canceled: true}
 	}
 	return FormResult{Handled: true}
 }

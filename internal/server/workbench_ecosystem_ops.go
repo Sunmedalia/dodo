@@ -108,6 +108,30 @@ func reconcileDefaultAfterProviderChange(na *config.NativeAgentConfig, deletedPr
 	}
 }
 
+func reconcileDefaultAfterProviderModelsChange(na *config.NativeAgentConfig, providerID string) {
+	if na == nil || !strings.EqualFold(strings.TrimSpace(na.DefaultProvider), strings.TrimSpace(providerID)) {
+		return
+	}
+	prov, ok := na.Providers[providerID]
+	if ok && !prov.Disabled {
+		curDef := strings.TrimSpace(na.DefaultModel)
+		if curDef != "" {
+			for _, m := range prov.Models {
+				if !m.Disabled && strings.EqualFold(strings.TrimSpace(m.ID), curDef) {
+					return
+				}
+			}
+		}
+		for _, m := range prov.Models {
+			if !m.Disabled && strings.TrimSpace(m.ID) != "" {
+				na.DefaultModel = m.ID
+				return
+			}
+		}
+	}
+	reconcileDefaultAfterProviderChange(na, providerID)
+}
+
 func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
 	if handled, err := s.mutateEcosystemPrefsOrBulk(op, req, cfg, next); handled {
 		return true, err

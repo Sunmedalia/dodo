@@ -16,24 +16,7 @@ const doubleEscRewindWindow = 450 * time.Millisecond
 
 func (m *Model) handlePaste(text string, ctx pane.Context) runtime.Cmd {
 	if m.hasAgentCfgOverlay() {
-		if m.cfgOverlay.remote != nil && m.cfgOverlay.remote.filter != nil {
-			if m.cfgOverlay.remote.filter.Insert(text) {
-				m.cfgOverlay.remote.selected = 0
-				m.cfgOverlay.remote.scroll = 0
-			}
-		} else if m.cfgOverlay.form != nil {
-			m.cfgOverlay.form.HandlePaste(text)
-		} else if m.cfgOverlay.presetPicker != nil {
-			if m.cfgOverlay.presetPicker.Input.Insert(text) {
-				m.cfgOverlay.presetPicker.Refilter()
-			}
-		} else if m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelFilterActive && m.cfgOverlay.modelFilter != nil {
-			if m.cfgOverlay.modelFilter.Insert(text) {
-				m.cfgOverlay.selected = 0
-				m.cfgOverlay.scroll = 0
-				m.rebuildAgentCfgRows()
-			}
-		}
+		m.handleAgentCfgPaste(text)
 		return nil
 	}
 	if m.hasDepthModal() {

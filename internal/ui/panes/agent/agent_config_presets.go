@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 
 	"dodo/internal/config"
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
@@ -66,16 +68,17 @@ func (m *Model) openProviderPresetPicker() {
 	m.cfgOverlay.presetPicker = p
 }
 
-func (m *Model) renderProviderPresetPicker(canvas *render.Canvas, hits *render.HitMap, th theme.Theme, z int) {
+func (m *Model) renderProviderPresetPickerInRect(body *render.Canvas, hits *render.HitMap, rect layout.Rect, th theme.Theme, z int) {
 	pp := m.cfgOverlay.presetPicker
-	if pp == nil {
+	if pp == nil || rect.W <= 0 || rect.H <= 0 {
 		return
 	}
-	if pp.Modal != nil {
-		pp.Modal.ZIndex = z
+	pp.ZIndex = z
+	if pp.List != nil {
+		pp.List.ZIndex = z
 	}
 	pp.Focused = true
-	pp.RenderModal(canvas, hits, th)
+	pp.Render(body, hits, rect, th)
 }
 
 func (m *Model) handleProviderPresetPickerKey(ev *tcell.EventKey, _ pane.Context) uirt.Cmd {
@@ -104,10 +107,32 @@ func (m *Model) handleProviderPresetPickerKey(ev *tcell.EventKey, _ pane.Context
 	return nil
 }
 
-func (m *Model) handleProviderPresetPickerMouse(ev *tcell.EventMouse, _ pane.Context) uirt.Cmd {
+func (m *Model) handleProviderPresetPickerMouse(ev *tcell.EventMouse, primaryPressed bool, _ pane.Context) uirt.Cmd {
 	pp := m.cfgOverlay.presetPicker
 	if pp == nil {
 		return nil
+	}
+	if ev.Buttons() == tcell.ButtonNone {
+		m.cfgOverlay.hoverID = ""
+		if m.lastHits != nil {
+			x, y := ev.Position()
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				m.cfgOverlay.hoverID = target.ID
+			}
+		}
+	}
+	if primaryPressed && m.lastHits != nil {
+		x, y := ev.Position()
+		if target, ok := m.lastHits.Hit(x, y); ok {
+			if _, isBack := target.Data.(agentCfgBackHit); isBack {
+				m.cfgOverlay.presetPicker = nil
+				return nil
+			}
+		}
+		if m.cfgOverlay.modal != nil && m.cfgOverlay.modal.HandleMouse(ev, m.lastHits) {
+			m.cfgOverlay.presetPicker = nil
+			return nil
+		}
 	}
 	act := pp.HandleMouse(ev, m.lastHits)
 	if act.Canceled {
@@ -141,6 +166,12 @@ func (m *Model) uniquePresetProviderID(baseID string) string {
 	}
 	if !exists[strings.ToLower(baseID)] {
 		return baseID
+	}
+	for n := 2; n < 1000; n++ {
+		cand := fmt.Sprintf("%s-%d", baseID, n)
+		if !exists[strings.ToLower(cand)] {
+			return cand
+		}
 	}
 	return baseID
 }

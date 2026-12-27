@@ -32,39 +32,6 @@ func (m *Model) fetchAgentCfgMCPStatusCmd() uirt.Cmd {
 	}
 }
 
-func agentCfgSafetyExtraRows(e appport.EcosystemSnapshot) []agentCfgRow {
-	fmtIntZero := func(v int, autoLabel string) string {
-		if v <= 0 {
-			return autoLabel
-		}
-		return strconv.Itoa(v)
-	}
-	compactVal := "0.80"
-	if e.CompactionThreshold > 0 {
-		compactVal = strconv.FormatFloat(e.CompactionThreshold, 'f', 2, 64)
-	}
-	maxCostVal := "(no limit)"
-	if e.MaxCostUSDPerTurn > 0 {
-		maxCostVal = "$" + strconv.FormatFloat(e.MaxCostUSDPerTurn, 'f', 2, 64)
-	}
-	return []agentCfgRow{
-		{id: "saf:enabled", label: "Native Agent Enabled", description: "Enable built-in native coding agent (nativeAgent.enabled)", value: boolOnOff(e.NativeAgentEnabled), tone: boolTone(e.NativeAgentEnabled), boolVal: e.NativeAgentEnabled, editable: true},
-		{id: "saf:timestamps", label: "Show Message Timestamps", description: "Display HH:MM timestamps on transcript headers", value: boolOnOff(e.ShowTimestamps), tone: boolTone(e.ShowTimestamps), boolVal: e.ShowTimestamps, editable: true},
-		{id: "saf:compact_thresh", label: "Compaction Threshold", description: "Context fraction triggering auto-compaction (0.40–0.95 or 40–95%)", value: compactVal, tone: kit.ToneNeutral, editable: true},
-		{id: "saf:web_to", label: "Web Request Timeout", description: "Timeout seconds for outbound web fetch/search (0 = default)", value: fmtIntZero(e.WebTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:web_max", label: "Web Search Max Results", description: "Maximum search results returned (0–10)", value: fmtIntZero(e.WebMaxResults, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:ctx_win", label: "Context Window Override", description: "Global token limit override (0 = model default)", value: fmtIntZero(e.ContextWindowOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:max_in", label: "Max Input Tokens Override", description: "Global max input token cap (0 = match context window)", value: fmtIntZero(e.MaxInputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:max_out", label: "Max Output Tokens Override", description: "Global max completion tokens (0 = model default)", value: fmtIntZero(e.MaxOutputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:max_steps", label: "Max Steps Per Turn", description: "Tool-call step cap per turn (0 = unlimited, max 10000)", value: fmtIntZero(e.MaxStepsPerTurn, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:max_cost", label: "Max Cost USD Per Turn", description: "Per-turn budget guard in USD (0 = unlimited)", value: maxCostVal, tone: kit.ToneNeutral, editable: true},
-		{id: "saf:goal_max", label: "Goal Max Iterations", description: "Default max iterations for /goal runs (0 = default)", value: fmtIntZero(e.GoalMaxIterations, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:loop_max", label: "Loop Default Max Iters", description: "Default max iterations for continuous /loop (0 = default)", value: fmtIntZero(e.LoopDefaultMaxIters, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:perm_to", label: "Permission Timeout Sec", description: "Auto-deny pending permission timeout (0 = default 600s)", value: fmtIntZero(e.PermissionTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:subagent_model", label: "Subagent Model Override", description: "Provider/model ID used for spawned subagents (blank = active)", value: nonEmpty(e.SubagentModel, "(inherit active)"), tone: kit.ToneNeutral, editable: true},
-	}
-}
-
 func (m *Model) activateAgentSafetyExtraRow(row agentCfgRow) uirt.Cmd {
 	e := m.cfgOverlay.eco
 	switch row.id {
@@ -314,6 +281,10 @@ func (m *Model) confirmDeleteAgentCfgSelected(ctx pane.Context) uirt.Cmd {
 	if m.cfgOverlay.confirm == nil {
 		m.cfgOverlay.confirm = kit.NewConfirmModal("agent:cfg:confirm:"+m.paneUID, title, msg)
 	}
+	if m.cfgOverlay.confirm.Modal != nil {
+		m.cfgOverlay.confirm.Modal.WidthPct = 54
+		m.cfgOverlay.confirm.Modal.MaxWidth = 66
+	}
 	m.cfgOverlay.confirmKind = "delete"
 	m.cfgOverlay.confirmTab = m.cfgOverlay.tab
 	m.cfgOverlay.confirmProvID = row.providerID
@@ -329,6 +300,10 @@ func (m *Model) confirmDeleteAgentCfgSelected(ctx pane.Context) uirt.Cmd {
 func (m *Model) openPostProviderModelPrompt(pid string) {
 	if m.cfgOverlay.confirm == nil {
 		m.cfgOverlay.confirm = kit.NewConfirmModal("agent:cfg:confirm:"+m.paneUID, "Add Model?", "")
+	}
+	if m.cfgOverlay.confirm.Modal != nil {
+		m.cfgOverlay.confirm.Modal.WidthPct = 56
+		m.cfgOverlay.confirm.Modal.MaxWidth = 70
 	}
 	m.cfgOverlay.confirmKind = "post_provider"
 	m.cfgOverlay.confirmProvID = pid

@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
@@ -32,42 +33,22 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 		return m.handleProviderPresetPickerKey(ev, ctx)
 	}
 	name := kit.NormalizeKey(ev)
+
+	// Active inline filter on Models tab.
 	if m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelFilterActive {
 		if m.cfgOverlay.modelFilter == nil {
 			m.cfgOverlay.modelFilter = &inputbuf.TextInput{}
 		}
-		switch name {
-		case "escape":
-			if m.cfgOverlay.modelFilter.Value() != "" {
-				m.cfgOverlay.modelFilter.SetValue("")
-				m.cfgOverlay.selected = 0
-				m.cfgOverlay.scroll = 0
-				m.rebuildAgentCfgRows()
-			}
-			m.cfgOverlay.modelFilterActive = false
-			return nil
-		case "enter":
-			m.cfgOverlay.modelFilterActive = false
-			return nil
-		case "up", "ctrl+p":
-			if m.cfgOverlay.selected > 0 {
-				m.cfgOverlay.selected--
-			}
-			return nil
-		case "down", "ctrl+n":
-			if m.cfgOverlay.selected+1 < len(m.cfgOverlay.rows) {
-				m.cfgOverlay.selected++
-			}
-			return nil
-		default:
-			if _, changed := m.cfgOverlay.modelFilter.HandleKey(ev, name); changed {
-				m.cfgOverlay.selected = 0
-				m.cfgOverlay.scroll = 0
-				m.rebuildAgentCfgRows()
-			}
-			return nil
-		}
+		return m.handleInlineCfgFilterKey(ev, name, m.cfgOverlay.modelFilter, &m.cfgOverlay.modelFilterActive)
 	}
+	// Active inline filter on Safety & Prefs tab.
+	if m.cfgOverlay.tab == agentCfgSafety && m.cfgOverlay.safetyFilterActive {
+		if m.cfgOverlay.safetyFilter == nil {
+			m.cfgOverlay.safetyFilter = &inputbuf.TextInput{}
+		}
+		return m.handleInlineCfgFilterKey(ev, name, m.cfgOverlay.safetyFilter, &m.cfgOverlay.safetyFilterActive)
+	}
+
 	switch name {
 	case "escape", "q":
 		if name == "escape" && m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelFilter != nil && m.cfgOverlay.modelFilter.Value() != "" {
@@ -77,40 +58,72 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 			m.rebuildAgentCfgRows()
 			return nil
 		}
+		if name == "escape" && m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelProvFilter != "" {
+			m.cfgOverlay.modelProvFilter = ""
+			m.cfgOverlay.selected = 0
+			m.cfgOverlay.scroll = 0
+			m.rebuildAgentCfgRows()
+			return nil
+		}
+		if name == "escape" && m.cfgOverlay.tab == agentCfgSafety && m.cfgOverlay.safetyFilter != nil && m.cfgOverlay.safetyFilter.Value() != "" {
+			m.cfgOverlay.safetyFilter.SetValue("")
+			m.cfgOverlay.selected = 0
+			m.cfgOverlay.scroll = 0
+			m.rebuildAgentCfgRows()
+			return nil
+		}
 		m.closeAgentConfigOverlay()
 		return nil
 	case "/":
-		if m.cfgOverlay.tab == agentCfgModels {
+		switch m.cfgOverlay.tab {
+		case agentCfgModels:
 			if m.cfgOverlay.modelFilter == nil {
 				m.cfgOverlay.modelFilter = &inputbuf.TextInput{}
 			}
 			m.cfgOverlay.modelFilterActive = true
 			return nil
+		case agentCfgSafety:
+			if m.cfgOverlay.safetyFilter == nil {
+				m.cfgOverlay.safetyFilter = &inputbuf.TextInput{}
+			}
+			m.cfgOverlay.safetyFilterActive = true
+			return nil
 		}
 	case "1", "2", "3", "4", "5", "6":
 		idx := int(name[0] - '1')
 		if idx >= 0 && idx < len(agentCfgTabs) {
-			m.cfgOverlay.tab = agentCfgTabs[idx].tab
-			m.cfgOverlay.selected = 0
-			m.cfgOverlay.scroll = 0
-			m.cfgOverlay.modelFilterActive = false
-			m.rebuildAgentCfgRows()
+			m.switchAgentCfgTab(agentCfgTabs[idx].tab)
 		}
 		return nil
 	case "tab", "right", "l":
-		m.cfgOverlay.tab = agentCfgTab((int(m.cfgOverlay.tab) + 1) % len(agentCfgTabs))
-		m.cfgOverlay.selected = 0
-		m.cfgOverlay.scroll = 0
-		m.cfgOverlay.modelFilterActive = false
-		m.rebuildAgentCfgRows()
+		m.switchAgentCfgTab(agentCfgTab((int(m.cfgOverlay.tab) + 1) % len(agentCfgTabs)))
 		return nil
 	case "shift+tab", "left", "h":
-		m.cfgOverlay.tab = agentCfgTab((int(m.cfgOverlay.tab) + len(agentCfgTabs) - 1) % len(agentCfgTabs))
-		m.cfgOverlay.selected = 0
-		m.cfgOverlay.scroll = 0
-		m.cfgOverlay.modelFilterActive = false
-		m.rebuildAgentCfgRows()
+		m.switchAgentCfgTab(agentCfgTab((int(m.cfgOverlay.tab) + len(agentCfgTabs) - 1) % len(agentCfgTabs)))
 		return nil
+	case "[", "]":
+		if m.cfgOverlay.tab == agentCfgModels {
+			chips := m.modelProviderChips()
+			if len(chips) > 1 {
+				cur := 0
+				for i, ch := range chips {
+					if strings.EqualFold(ch.id, m.cfgOverlay.modelProvFilter) {
+						cur = i
+						break
+					}
+				}
+				step := 1
+				if name == "[" {
+					step = -1
+				}
+				next := (cur + step + len(chips)) % len(chips)
+				m.cfgOverlay.modelProvFilter = chips[next].id
+				m.cfgOverlay.selected = 0
+				m.cfgOverlay.scroll = 0
+				m.rebuildAgentCfgRows()
+			}
+			return nil
+		}
 	case "j", "down":
 		if m.cfgOverlay.selected+1 < len(m.cfgOverlay.rows) {
 			m.cfgOverlay.selected++
@@ -121,6 +134,30 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 			m.cfgOverlay.selected--
 		}
 		return nil
+	case "pageup":
+		step := max(1, m.cfgOverlay.lastListH-1)
+		m.cfgOverlay.selected = max(0, m.cfgOverlay.selected-step)
+		return nil
+	case "pagedown":
+		step := max(1, m.cfgOverlay.lastListH-1)
+		if len(m.cfgOverlay.rows) > 0 {
+			m.cfgOverlay.selected = min(len(m.cfgOverlay.rows)-1, m.cfgOverlay.selected+step)
+		}
+		return nil
+	case "home":
+		m.cfgOverlay.selected = 0
+		m.cfgOverlay.scroll = 0
+		return nil
+	case "end":
+		if len(m.cfgOverlay.rows) > 0 {
+			m.cfgOverlay.selected = len(m.cfgOverlay.rows) - 1
+		}
+		return nil
+	case "m":
+		if m.cfgOverlay.tab == agentCfgProviders {
+			m.jumpToSelectedProviderModels()
+			return nil
+		}
 	case "a":
 		return m.openAgentCfgAddForm(ctx)
 	case "e":
@@ -136,6 +173,9 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 	case "x":
 		if m.cfgOverlay.tab == agentCfgProviders {
 			return m.toggleSelectedProviderDisabledCmd(ctx)
+		}
+		if m.cfgOverlay.tab == agentCfgModels {
+			return m.toggleSelectedModelDisabledCmd(ctx)
 		}
 	case "s":
 		if m.cfgOverlay.tab == agentCfgModels {
@@ -157,10 +197,51 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 			}
 		}
 		return m.reloadAgentCfgCmd("load")
-	case "enter", "space":
+	case "enter":
 		return m.activateAgentCfgSelected(ctx)
+	case "space":
+		if m.cfgOverlay.selected >= 0 && m.cfgOverlay.selected < len(m.cfgOverlay.rows) {
+			if m.cfgOverlay.rows[m.cfgOverlay.selected].toggleable {
+				return m.activateAgentCfgSelected(ctx)
+			}
+		}
+		return nil
 	}
 	return nil
+}
+
+func (m *Model) handleInlineCfgFilterKey(ev *tcell.EventKey, name string, input *inputbuf.TextInput, active *bool) uirt.Cmd {
+	switch name {
+	case "escape":
+		if input.Value() != "" {
+			input.SetValue("")
+			m.cfgOverlay.selected = 0
+			m.cfgOverlay.scroll = 0
+			m.rebuildAgentCfgRows()
+		}
+		*active = false
+		return nil
+	case "enter":
+		*active = false
+		return nil
+	case "up", "ctrl+p":
+		if m.cfgOverlay.selected > 0 {
+			m.cfgOverlay.selected--
+		}
+		return nil
+	case "down", "ctrl+n":
+		if m.cfgOverlay.selected+1 < len(m.cfgOverlay.rows) {
+			m.cfgOverlay.selected++
+		}
+		return nil
+	default:
+		if _, changed := input.HandleKey(ev, name); changed {
+			m.cfgOverlay.selected = 0
+			m.cfgOverlay.scroll = 0
+			m.rebuildAgentCfgRows()
+		}
+		return nil
+	}
 }
 
 func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, ctx pane.Context) uirt.Cmd {
@@ -175,39 +256,10 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		return m.handleAgentCfgConfirmResult(m.cfgOverlay.confirm.HandleMouse(ev, m.lastHits), ctx)
 	}
 	if m.cfgOverlay.remote != nil {
-		rp := m.cfgOverlay.remote
-		filtered := m.filteredRemoteModels(rp)
-		if btns&tcell.WheelUp != 0 {
-			if rp.selected > 0 {
-				rp.selected--
-			}
-			return nil
-		}
-		if btns&tcell.WheelDown != 0 {
-			if rp.selected+1 < len(filtered) {
-				rp.selected++
-			}
-			return nil
-		}
-		if !primaryPressed || m.lastHits == nil {
-			return nil
-		}
-		x, y := ev.Position()
-		if target, ok := m.lastHits.Hit(x, y); ok {
-			if d, ok := target.Data.(remoteModelRowHit); ok && d.index >= 0 && d.index < len(filtered) {
-				rp.selected = d.index
-				id := filtered[d.index].ID
-				rp.checked[id] = !rp.checked[id]
-				return nil
-			}
-		}
-		if rp.modal != nil && rp.modal.HandleMouse(ev, m.lastHits) {
-			m.cfgOverlay.remote = nil
-		}
-		return nil
+		return m.handleRemoteModelPickerMouse(ev, primaryPressed, ctx)
 	}
 	if m.cfgOverlay.form != nil {
-		return m.finishAgentCfgForm(m.cfgOverlay.form.HandleMouse(ev, m.lastHits), ctx)
+		return m.handleAgentCfgFormMouse(ev, primaryPressed, ctx)
 	}
 	if m.cfgOverlay.mcpSecrets != nil {
 		return m.handleMCPSecretsMouse(ev, primaryPressed, ctx)
@@ -216,8 +268,9 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		return m.handleMCPDetailMouse(ev, primaryPressed)
 	}
 	if m.cfgOverlay.presetPicker != nil {
-		return m.handleProviderPresetPickerMouse(ev, ctx)
+		return m.handleProviderPresetPickerMouse(ev, primaryPressed, ctx)
 	}
+
 	if btns&tcell.WheelUp != 0 {
 		if m.cfgOverlay.selected > 0 {
 			m.cfgOverlay.selected--
@@ -230,26 +283,47 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		}
 		return nil
 	}
+
+	x, y := ev.Position()
+	if btns == tcell.ButtonNone {
+		m.cfgOverlay.hoverID = ""
+		m.cfgOverlay.hoverRow = -1
+		if m.lastHits != nil {
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				m.cfgOverlay.hoverID = target.ID
+				if d, ok := target.Data.(agentCfgRowHit); ok {
+					m.cfgOverlay.hoverRow = d.index
+				}
+			}
+		}
+		return nil
+	}
 	if !primaryPressed || m.lastHits == nil {
 		return nil
 	}
-	x, y := ev.Position()
 	target, ok := m.lastHits.Hit(x, y)
 	if !ok {
 		return nil
 	}
 	switch d := target.Data.(type) {
 	case agentCfgTabHit:
-		m.cfgOverlay.tab = d.tab
+		m.switchAgentCfgTab(d.tab)
+		return nil
+	case agentCfgProvFilterHit:
+		m.cfgOverlay.modelProvFilter = d.providerID
 		m.cfgOverlay.selected = 0
 		m.cfgOverlay.scroll = 0
-		m.cfgOverlay.modelFilterActive = false
 		m.rebuildAgentCfgRows()
 		return nil
 	case agentCfgRowHit:
 		if d.index >= 0 && d.index < len(m.cfgOverlay.rows) {
+			// Single click selects so users can inspect or click toolbar actions;
+			// clicking the already-selected row activates/edits it.
+			if m.cfgOverlay.selected == d.index {
+				return m.activateAgentCfgSelected(ctx)
+			}
 			m.cfgOverlay.selected = d.index
-			return m.activateAgentCfgSelected(ctx)
+			return nil
 		}
 		return nil
 	case agentCfgActionHit:
@@ -264,6 +338,17 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 			return m.syncSelectedProviderModelsCmd(ctx)
 		case "secrets":
 			return m.openSelectedMCPSecretsModal(ctx)
+		case "models":
+			m.jumpToSelectedProviderModels()
+		case "fix_perms":
+			return m.mutateAgentEcoCmd("secrets permissions", appport.EcosystemMutationRequest{Op: "fix_secrets_perm"})
+		case "filter":
+			if m.cfgOverlay.tab == agentCfgSafety {
+				if m.cfgOverlay.safetyFilter == nil {
+					m.cfgOverlay.safetyFilter = &inputbuf.TextInput{}
+				}
+				m.cfgOverlay.safetyFilterActive = !m.cfgOverlay.safetyFilterActive
+			}
 		case "close":
 			m.closeAgentConfigOverlay()
 		}
@@ -273,6 +358,57 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		m.closeAgentConfigOverlay()
 	}
 	return nil
+}
+
+func (m *Model) handleAgentCfgFormMouse(ev *tcell.EventMouse, primaryPressed bool, ctx pane.Context) uirt.Cmd {
+	x, y := ev.Position()
+	if ev.Buttons() == tcell.ButtonNone {
+		m.cfgOverlay.hoverID = ""
+		if m.lastHits != nil {
+			if target, ok := m.lastHits.Hit(x, y); ok {
+				m.cfgOverlay.hoverID = target.ID
+			}
+		}
+	}
+	if primaryPressed && m.lastHits != nil {
+		if target, ok := m.lastHits.Hit(x, y); ok {
+			if _, isBack := target.Data.(agentCfgBackHit); isBack {
+				return m.finishAgentCfgForm(kit.FormResult{Handled: true, Canceled: true}, ctx)
+			}
+		}
+	}
+	res := m.cfgOverlay.form.HandleMouse(ev, m.lastHits)
+	if !res.Canceled && primaryPressed && m.cfgOverlay.modal != nil && m.cfgOverlay.modal.HandleMouse(ev, m.lastHits) {
+		res = kit.FormResult{Handled: true, Canceled: true}
+	}
+	return m.finishAgentCfgForm(res, ctx)
+}
+
+func (m *Model) handleAgentCfgPaste(text string) {
+	if m.cfgOverlay.remote != nil && m.cfgOverlay.remote.filter != nil {
+		if m.cfgOverlay.remote.filter.Insert(text) {
+			m.cfgOverlay.remote.selected = 0
+			m.cfgOverlay.remote.scroll = 0
+		}
+	} else if m.cfgOverlay.form != nil {
+		m.cfgOverlay.form.HandlePaste(text)
+	} else if m.cfgOverlay.presetPicker != nil {
+		if m.cfgOverlay.presetPicker.Input.Insert(text) {
+			m.cfgOverlay.presetPicker.Refilter()
+		}
+	} else if m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelFilterActive && m.cfgOverlay.modelFilter != nil {
+		if m.cfgOverlay.modelFilter.Insert(text) {
+			m.cfgOverlay.selected = 0
+			m.cfgOverlay.scroll = 0
+			m.rebuildAgentCfgRows()
+		}
+	} else if m.cfgOverlay.tab == agentCfgSafety && m.cfgOverlay.safetyFilterActive && m.cfgOverlay.safetyFilter != nil {
+		if m.cfgOverlay.safetyFilter.Insert(text) {
+			m.cfgOverlay.selected = 0
+			m.cfgOverlay.scroll = 0
+			m.rebuildAgentCfgRows()
+		}
+	}
 }
 
 func boolOnOff(v bool) string {
