@@ -316,7 +316,15 @@ func (m *WorkbenchModel) renderEmptyMain(c *render.Canvas, rect layout.Rect) {
 	case !m.store.HasSnapshot:
 		msg = "Connecting to Dodo workbench…"
 	default:
-		msg = "No panes open — press ^B v to split terminal or click Menu ▴"
+		splitKey := m.shortcut("split_right_terminal", "^B v")
+		switch {
+		case m.ops.zenMode:
+			msg = fmt.Sprintf("No panes open — press %s to split terminal or %s to exit Zen Mode", splitKey, m.shortcut("toggle_zen", "^B Z"))
+		case m.showStatusBar():
+			msg = fmt.Sprintf("No panes open — press %s to split terminal or click Menu %s", splitKey, m.asciiGlyph("▴", "^"))
+		default:
+			msg = fmt.Sprintf("No panes open — press %s to split terminal or click %s to expand", splitKey, m.asciiGlyph("◧", "|"))
+		}
 	}
 	c.DrawTextEllipsis(cx, cy, w, msg, st)
 }

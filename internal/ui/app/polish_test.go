@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
@@ -779,5 +780,367 @@ func TestTopBarTabAlignmentAndCollapsedSidebarChrome(t *testing.T) {
 	closedTabs := m.activeTabBar.ItemRects()
 	if len(closedTabs) == 0 || closedTabs[0].X != 4 {
 		t.Fatalf("collapsed first tab should sit directly after expand button (X=4), got %+v", closedTabs)
+	}
+}
+
+func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, recs := newTestWorkbench(t, fb, nil)
+	ctx := context.Background()
+	h.Draw()
+
+	// 1. Expanded state: persistent StatusBar shows Menu ▴ and git branch.
+	if !m.Store().SidebarOpen || m.statusBarRect.H != 1 {
+		t.Fatalf("expected expanded sidebar with 1-row StatusBar, open=%v statusBar=%+v", m.Store().SidebarOpen, m.statusBarRect)
+	}
+	openMainH := m.mainRect.H
+	openBotRow := h.RowText(m.statusBarRect.Y)
+	if !strings.Contains(openBotRow, "Menu ▴") || !strings.Contains(openBotRow, "feat/u2") {
+		t.Fatalf("expected Menu ▴ and branch in expanded bottom bar, got %q", openBotRow)
+	}
+	hasHit := func(id string) bool {
+		for _, tgt := range h.HitMap().Targets() {
+			if tgt.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasHit("status:menu") || !hasHit("status:branch") {
+		t.Fatal("expected status:menu and status:branch hit targets when sidebar is expanded")
+	}
+
+	// Find top-left collapse button (◧).
+	var sbBtnX, sbBtnY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:sidebar" {
+			sbBtnX, sbBtnY = tgt.Rect.X+1, tgt.Rect.Y
+			break
+		}
+	}
+	if sbBtnX == 0 && sbBtnY == 0 {
+		t.Fatal("expected topbar:sidebar hit target")
+	}
+
+	// 2. Click top-left ◧: collapses sidebar AND bottom Menu ▴ / branch, reclaiming 1 row for mainRect.
+	openAgentH := m.paneSizes["pn_agent"][1]
+	prevResizeCount := len(recs["pn_agent"].resizes)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+
+	if m.Store().SidebarOpen {
+		t.Fatal("clicking topbar:sidebar should collapse sidebar")
+	}
+	if m.sidebarRect.W != 0 {
+		t.Fatalf("expected sidebarRect.W == 0 when collapsed, got %d", m.sidebarRect.W)
+	}
+	if m.statusBarRect.H != 0 {
+		t.Fatalf("expected persistent statusBarRect.H == 0 when collapsed, got %+v", m.statusBarRect)
+	}
+	if m.mainRect.H != openMainH+1 {
+		t.Fatalf("expected mainRect.H to reclaim bottom row (%d), got %d", openMainH+1, m.mainRect.H)
+	}
+	if len(recs["pn_agent"].resizes) <= prevResizeCount {
+		t.Fatal("expected active pane to receive ResizeMsg after sidebar/status bar collapse")
+	}
+	if gotH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; gotH != openAgentH+1 {
+		t.Fatalf("expected active pane ResizeMsg height=%d, got %d", openAgentH+1, gotH)
+	}
+	collapsedView := h.ViewText()
+	if strings.Contains(collapsedView, "Menu ▴") || strings.Contains(collapsedView, "⎇ feat/u2") {
+		t.Fatalf("collapsed view must hide bottom Menu ▴ and git branch:\n%s", collapsedView)
+	}
+	if hasHit("status:menu") || hasHit("status:branch") {
+		t.Fatal("collapsed HitMap must not expose status:menu or status:branch")
+	}
+
+	// 3. Collapsed transient overlay: Ctrl+B shows prefix hints without Menu ▴ / branch and without resizing panes.
+	resizesBeforeTransient := len(recs["pn_agent"].resizes)
+	h.SendKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	h.Draw()
+	surfW, surfH := h.Surface().Size()
+	botY := surfH - 1
+	prefixRow := h.RowText(botY)
+	if !strings.Contains(prefixRow, "^B PREFIX") {
+		t.Fatalf("expected transient ^B PREFIX overlay when collapsed, got %q", prefixRow)
+	}
+	if strings.Contains(prefixRow, "Menu ▴") || strings.Contains(prefixRow, "feat/u2") {
+		t.Fatalf("transient prefix overlay must not show Menu ▴ or branch, got %q", prefixRow)
+	}
+	if m.mainRect.H != openMainH+1 || m.statusBarRect.H != 0 || len(recs["pn_agent"].resizes) != resizesBeforeTransient {
+		t.Fatalf("transient overlay must not shrink mainRect or resize panes: mainH=%d want=%d statusBar=%+v resizes=%d/%d",
+			m.mainRect.H, openMainH+1, m.statusBarRect, len(recs["pn_agent"].resizes), resizesBeforeTransient)
+	}
+	// Esc cancels prefix cleanly without spawning a toast; bottom row returns immediately to pane content.
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	h.Draw()
+	if strings.Contains(h.RowText(botY), "^B PREFIX") || strings.Contains(h.RowText(botY), "Menu ▴") {
+		t.Fatalf("expected bottom row to return to pane content after prefix dismissed, got %q", h.RowText(botY))
+	}
+
+	// 4. Collapsed transient toast: shields left/right/middle clicks and wheel on row H-1,
+	// beats pane-local overlays, stays clickable, and disappears cleanly upon expiry.
+	now := time.Now()
+	m.nowFn = func() time.Time { return now }
+	m.pushToast(kit.ToastSuccess, "", "Saved cleanly")
+	h.Draw()
+	toastRow := h.RowText(botY)
+	if !strings.Contains(toastRow, "Saved cleanly") {
+		t.Fatalf("expected transient toast in collapsed bottom overlay, got %q", toastRow)
+	}
+	if strings.Contains(toastRow, "Menu ▴") || strings.Contains(toastRow, "feat/u2") {
+		t.Fatalf("transient toast overlay must not show Menu ▴ or branch, got %q", toastRow)
+	}
+	var toastHit render.HitTarget
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "status:toast" {
+			toastHit = tgt
+			break
+		}
+	}
+	if toastHit.Rect.W == 0 || toastHit.ZIndex < 140 {
+		t.Fatalf("expected status:toast hit target with ZIndex>=140 above pane-local overlays, got %+v", toastHit)
+	}
+	// Right-click, middle-click, and wheel over transient bar (both pill and blank bg) must NOT bleed into underlying panes.
+	bgX := m.paneRects["pn_agent"].X + m.paneRects["pn_agent"].W - 2
+	if bgX <= toastHit.Rect.X+toastHit.Rect.W {
+		bgX = m.mainRect.X + m.mainRect.W - 2
+	}
+	miceBeforeShield := recs["pn_agent"].mice + recs["pn_term"].mice + recs["pn_files"].mice
+	for _, bx := range []int{toastHit.Rect.X + 1, bgX} {
+		h.SendMouse(bx, botY, tcell.ButtonSecondary, tcell.ModNone)
+		h.SendMouse(bx, botY, tcell.ButtonNone, tcell.ModNone)
+		h.SendMouse(bx, botY, tcell.ButtonMiddle, tcell.ModNone)
+		h.SendMouse(bx, botY, tcell.ButtonNone, tcell.ModNone)
+		h.SendMouse(bx, botY, tcell.WheelDown, tcell.ModNone)
+		h.SendMouse(bx, botY, tcell.WheelUp, tcell.ModNone)
+	}
+	// Primary click on blank bg area must also be shielded from reaching the pane underneath.
+	h.SendMouse(bgX, botY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(bgX, botY, tcell.ButtonNone, tcell.ModNone)
+	if got := recs["pn_agent"].mice + recs["pn_term"].mice + recs["pn_files"].mice; got != miceBeforeShield {
+		t.Fatalf("expected transient bottom bar to shield all clicks/wheels from underlying panes, mice %d -> %d", miceBeforeShield, got)
+	}
+	// Primary click on status:toast opens Notification History modal, and shell modal suppresses transient hits.
+	h.SendMouse(toastHit.Rect.X+1, toastHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(toastHit.Rect.X+1, toastHit.Rect.Y, tcell.ButtonNone, tcell.ModNone)
+	if m.ActiveOverlay() != "ops" || m.ops.kind != opsToasts {
+		t.Fatalf("clicking transient status:toast should open Notification History, got overlay=%q kind=%v", m.ActiveOverlay(), m.ops.kind)
+	}
+	h.Draw()
+	if hasHit("status:bar_bg") || hasHit("status:toast") {
+		t.Fatal("open shell modal must not be shadowed by transient bottom hit targets")
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	// Toast expiry clears the transient overlay automatically so row H-1 is live pane space again.
+	now = now.Add(10 * time.Second)
+	h.Send(toastExpireMsg{Now: now})
+	h.Draw()
+	if strings.Contains(h.RowText(botY), "Saved cleanly") || hasHit("status:bar_bg") {
+		t.Fatalf("expected expired toast overlay to clear cleanly, botRow=%q", h.RowText(botY))
+	}
+	agentBotX := m.paneRects["pn_agent"].X + 1
+	agentMiceBefore := recs["pn_agent"].mice
+	h.SendMouse(agentBotX, botY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(agentBotX, botY, tcell.ButtonNone, tcell.ModNone)
+	if recs["pn_agent"].mice <= agentMiceBefore {
+		t.Fatal("expected row H-1 click to reach underlying pane once transient overlay expires")
+	}
+
+	// 5. Indefinite mode pills (LOCKED / SYNC / Config error / Return) move to TopBar when collapsed
+	// so they never obscure bottom-row terminal/agent input.
+	m.themeState.configErr = "bad config"
+	m.termLocked = true // inactive while pn_agent is focused
+	h.Draw()
+	topCollapsed := h.RowText(0)
+	if !strings.Contains(topCollapsed, "Config error") {
+		t.Fatalf("expected Config error pill in TopBar when collapsed, got %q", topCollapsed)
+	}
+	if strings.Contains(topCollapsed, "LOCKED") {
+		t.Fatalf("LOCKED pill must stay hidden when focused pane is not a terminal, got %q", topCollapsed)
+	}
+	if strings.Contains(h.RowText(botY), "Config error") || strings.Contains(h.RowText(botY), "LOCKED") {
+		t.Fatalf("indefinite mode pills must not paint over bottom input row when collapsed: %q", h.RowText(botY))
+	}
+	// Focusing pn_term activates LOCKED in TopBar (still keeping bottom row clear).
+	m.store.FocusedPaneUID = "pn_term"
+	h.Draw()
+	if !strings.Contains(h.RowText(0), "LOCKED") {
+		t.Fatalf("expected active terminal LOCKED pill in TopBar when collapsed, got %q", h.RowText(0))
+	}
+	if strings.Contains(h.RowText(botY), "LOCKED") {
+		t.Fatalf("LOCKED pill must not obscure terminal bottom row when collapsed, got %q", h.RowText(botY))
+	}
+	// Clicking TopBar status:lock unlocks cleanly.
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "status:lock" {
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonNone, tcell.ModNone)
+			break
+		}
+	}
+	if m.termLocked {
+		t.Fatal("clicking TopBar status:lock pill should unlock terminal")
+	}
+	m.themeState.configErr = ""
+	m.store.FocusedPaneUID = "pn_agent"
+
+	// 6. Zen Mode toggle ON then fast OFF while collapsed keeps bottom bar collapsed and dismisses stale Zen toast.
+	sendPrefix(h, tcell.KeyRune, 'Z', tcell.ModShift)
+	h.Draw()
+	if !m.ops.zenMode || m.topBarRect.H != 0 || m.statusBarRect.H != 0 {
+		t.Fatalf("expected Zen Mode active: zen=%v top=%+v status=%+v", m.ops.zenMode, m.topBarRect, m.statusBarRect)
+	}
+	sendPrefix(h, tcell.KeyRune, 'Z', tcell.ModShift)
+	h.Draw()
+	if m.ops.zenMode || m.Store().SidebarOpen || m.statusBarRect.H != 0 || strings.Contains(h.RowText(botY), "Zen Mode") {
+		t.Fatalf("exiting Zen Mode while collapsed should keep bottom bar collapsed without stale toast, bot=%q", h.RowText(botY))
+	}
+
+	// 7. Click top-left ◧ again: restores sidebar AND bottom Menu ▴ / branch.
+	h.Draw()
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(sbBtnX, sbBtnY, tcell.ButtonNone, tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if !m.Store().SidebarOpen || m.statusBarRect.H != 1 || m.mainRect.H != openMainH {
+		t.Fatalf("expected sidebar and StatusBar restored on second click: open=%v statusBar=%+v mainH=%d want=%d",
+			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H, openMainH)
+	}
+	reopenedBot := h.RowText(m.statusBarRect.Y)
+	if !strings.Contains(reopenedBot, "Menu ▴") || !strings.Contains(reopenedBot, "feat/u2") {
+		t.Fatalf("expected Menu ▴ and branch restored in bottom bar, got %q", reopenedBot)
+	}
+	if !hasHit("status:menu") || !hasHit("status:branch") {
+		t.Fatal("expected status:menu and status:branch hit targets restored")
+	}
+
+	// 8. Sidebar right-edge drag collapse WITH mid-drag Draw still delivers ResizeMsg on release.
+	edgeX := m.sidebarEdgeRect.X
+	edgeY := m.sidebarEdgeRect.Y + 2
+	resizesBeforeDrag := len(recs["pn_agent"].resizes)
+	h.SendMouse(edgeX, edgeY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(8, edgeY, tcell.ButtonPrimary, tcell.ModNone) // crosses x<=10 -> SidebarOpen=false
+	h.Draw()                                                  // overwrites m.paneSizes mid-drag
+	h.SendMouse(8, edgeY, tcell.ButtonNone, tcell.ModNone)    // release must still force-notify ResizeMsg
+	h.DrainCmds(ctx)
+	if m.Store().SidebarOpen {
+		t.Fatal("expected sidebar edge drag to x<=10 to collapse sidebar")
+	}
+	if len(recs["pn_agent"].resizes) <= resizesBeforeDrag {
+		t.Fatal("expected sidebar edge drag release to deliver ResizeMsg even after mid-drag View()")
+	}
+	if gotH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; gotH != openAgentH+1 {
+		t.Fatalf("expected edge-drag collapsed pane ResizeMsg height=%d, got %d", openAgentH+1, gotH)
+	}
+
+	// 9. Resizing terminal to H==2 while collapsed computes bodyRect.H==1 (not raw H==2).
+	resizesBeforeTiny := len(recs["pn_agent"].resizes)
+	h.Resize(surfW, 2)
+	h.Send(runtime.ResizeMsg{Width: surfW, Height: 2})
+	if len(recs["pn_agent"].resizes) <= resizesBeforeTiny {
+		t.Fatal("expected collapsed H==2 ResizeMsg to route through syncPaneGeometries")
+	}
+	if gotH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; gotH != 1 {
+		t.Fatalf("expected collapsed H==2 pane ResizeMsg height=1, got %d", gotH)
+	}
+	h.Draw()
+	if m.mainRect.H != 1 {
+		t.Fatalf("expected collapsed H==2 terminal to yield mainRect.H==1, got %+v", m.mainRect)
+	}
+	h.Resize(surfW, surfH)
+	h.Send(runtime.ResizeMsg{Width: surfW, Height: surfH})
+	h.Draw()
+
+	// 10. Keyboard shortcut ^B e stays in sync with topbar:sidebar click.
+	sendPrefix(h, tcell.KeyRune, 'e', tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if !m.Store().SidebarOpen || m.statusBarRect.H != 1 || m.mainRect.H != openMainH {
+		t.Fatalf("expected ^B e to restore both sidebar and bottom bar: open=%v statusBar=%+v mainH=%d",
+			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H)
+	}
+	sendPrefix(h, tcell.KeyRune, 'e', tcell.ModNone)
+	h.DrainCmds(ctx)
+	h.Draw()
+	if m.Store().SidebarOpen || m.statusBarRect.H != 0 || m.mainRect.H != openMainH+1 {
+		t.Fatalf("expected second ^B e to collapse both sidebar and bottom bar: open=%v statusBar=%+v mainH=%d",
+			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H)
+	}
+
+	// 11. Transient bottom overlay hides visible hardware cursor on row H-1 while preserving IME coordinates.
+	canvas := render.NewCanvas(h.Surface())
+	canvas.SetIMEAnchor(5, botY)
+	m.pushToast(kit.ToastInfo, "", "Cursor covered")
+	m.renderTransientStatusBar(canvas.Sub(layout.Rect{X: 0, Y: botY, W: surfW, H: 1}), nil, layout.Rect{X: 0, Y: botY, W: surfW, H: 1}, 140)
+	if _, _, vis := canvas.IMEAnchor(); vis {
+		t.Fatal("expected transient overlay covering row H-1 to hide visible hardware cursor")
+	}
+	if ax, ay, set, hidden, _ := canvas.IMEAnchorFull(); !set || !hidden || ax != 5 || ay != botY {
+		t.Fatalf("expected hidden IME anchor preserved at (5,%d), got (%d,%d,set=%v,hidden=%v)", botY, ax, ay, set, hidden)
+	}
+	m.toasts.Clear()
+
+	// 12. Ultra-constrained collapsed TopBar (18 cols + multiple attached clients + alerts)
+	// still reserves space for active SYNC warning ahead of informational indicators.
+	m.ops.inboxUnread = 9
+	m.unreadDone["pn_files"] = "Files"
+	m.themeState.configErr = "bad config"
+	m.attention.paneReturn = &paneReturnState{fromUID: "pn_files", fromLabel: "VeryLongReturnDestinationName"}
+	snapSync := m.Store().Snapshot
+	snapSync.AttachedClients = 2
+	snapSync.Workspaces = append([]appport.WorkspaceInfo(nil), snapSync.Workspaces...)
+	snapSync.Workspaces[0].Tabs = append([]appport.TabInfo(nil), snapSync.Workspaces[0].Tabs...)
+	snapSync.Workspaces[0].Tabs[0].SyncInput = true
+	snapSync.Version++
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snapSync})
+	h.Resize(18, surfH)
+	h.Send(runtime.ResizeMsg{Width: 18, Height: surfH})
+	h.Draw()
+	if !strings.Contains(h.RowText(0), "SYNC") {
+		t.Fatalf("expected 18-col collapsed TopBar with 2 attached clients to preserve active SYNC warning, got %q", h.RowText(0))
+	}
+	h.Resize(surfW, surfH)
+	h.Send(runtime.ResizeMsg{Width: surfW, Height: surfH})
+	snapSync.AttachedClients = 1
+	snapSync.Workspaces[0].Tabs[0].SyncInput = false
+	snapSync.Version++
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snapSync})
+	m.ops.inboxUnread = 0
+	m.themeState.configErr = ""
+	m.attention.paneReturn = nil
+	delete(m.unreadDone, "pn_files")
+
+	// 13. Reconnect banner appearing & disappearing (both via ReconnectStateMsg and manual Ctrl+R)
+	// immediately resyncs pane sizes.
+	m.opts.ModeLabel = "v2/client"
+	resizesBeforeReconn := len(recs["pn_agent"].resizes)
+	h.Send(store.ReconnectStateMsg{State: store.ConnReconnecting, Attempt: 1})
+	h.Draw()
+	if len(recs["pn_agent"].resizes) <= resizesBeforeReconn {
+		t.Fatal("expected ReconnectStateMsg showing banner to sync pane geometries")
+	}
+	reconnH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]
+	resizesBeforeRecov := len(recs["pn_agent"].resizes)
+	h.Send(store.ReconnectStateMsg{State: store.ConnConnected})
+	h.Draw()
+	if len(recs["pn_agent"].resizes) <= resizesBeforeRecov {
+		t.Fatal("expected ReconnectStateMsg hiding banner to resync pane geometries")
+	}
+	if recovH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; recovH != reconnH+1 {
+		t.Fatalf("expected recovery ResizeMsg height=%d (reconnH+1), got %d", reconnH+1, recovH)
+	}
+	// Manual reconnect via Ctrl+R while banner is visible also immediately restores pane height.
+	h.Send(store.ReconnectStateMsg{State: store.ConnReconnecting, Attempt: 1})
+	h.Draw()
+	resizesBeforeManual := len(recs["pn_agent"].resizes)
+	h.SendKey(tcell.KeyCtrlR, 0, tcell.ModCtrl)
+	if len(recs["pn_agent"].resizes) <= resizesBeforeManual {
+		t.Fatal("expected manual Ctrl+R reconnect hiding banner to resync pane geometries")
+	}
+	if manualH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; manualH != reconnH+1 {
+		t.Fatalf("expected manual reconnect ResizeMsg height=%d (reconnH+1), got %d", reconnH+1, manualH)
 	}
 }

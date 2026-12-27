@@ -63,16 +63,29 @@ func (m *WorkbenchModel) recordToast(level kit.ToastLevel, title, message string
 	}
 }
 
-func (m *WorkbenchModel) toggleZenMode() runtime.Cmd {
-	m.ops.zenMode = !m.ops.zenMode
-	if m.ops.zenMode {
-		m.sidebarFocused = false
-		return runtime.Batch(
-			m.syncPaneGeometries(false),
-			m.pushToast(kit.ToastInfo, "Zen Mode", fmt.Sprintf("Enabled (%s to exit)", m.shortcut("toggle_zen", "^B Z"))),
-		)
+func (m *WorkbenchModel) exitZenMode() {
+	if !m.ops.zenMode {
+		return
 	}
-	return m.syncPaneGeometries(false)
+	m.ops.zenMode = false
+	for _, t := range m.toasts.Active(m.now()) {
+		if t.Title == "Zen Mode" {
+			m.toasts.Dismiss(t.ID)
+		}
+	}
+}
+
+func (m *WorkbenchModel) toggleZenMode() runtime.Cmd {
+	if m.ops.zenMode {
+		m.exitZenMode()
+		return m.syncPaneGeometries(false)
+	}
+	m.ops.zenMode = true
+	m.sidebarFocused = false
+	return runtime.Batch(
+		m.syncPaneGeometries(false),
+		m.pushToast(kit.ToastInfo, "Zen Mode", fmt.Sprintf("Enabled (%s to exit)", m.shortcut("toggle_zen", "^B Z"))),
+	)
 }
 
 func (m *WorkbenchModel) openProjectsModal() runtime.Cmd {

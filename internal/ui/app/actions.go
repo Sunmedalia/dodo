@@ -21,10 +21,15 @@ func (m *WorkbenchModel) isMultiClient() bool {
 }
 
 func (m *WorkbenchModel) reconnectNow() runtime.Cmd {
+	wasBanner := m.shouldShowReconnectBanner()
 	m.ops.pauseEventSub = true
 	m.store.ConnState = store.ConnConnecting
 	m.store.ReconnectAttempt = 0
-	return func(context.Context) runtime.Msg { return resumeEventSubMsg{} }
+	resumeCmd := func(context.Context) runtime.Msg { return resumeEventSubMsg{} }
+	if wasBanner != m.shouldShowReconnectBanner() {
+		return runtime.Batch(m.syncPaneGeometries(true), resumeCmd)
+	}
+	return resumeCmd
 }
 
 func (m *WorkbenchModel) handlePasteOverflow(ev runtime.PasteOverflowMsg) runtime.Cmd {
@@ -321,7 +326,7 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 		return nil
 	}
 	if m.ops.zenMode {
-		m.ops.zenMode = false
+		m.exitZenMode()
 	}
 	currentlyZoomed := m.store.EffectiveZoomPaneUID() == uid
 	mode := "on"

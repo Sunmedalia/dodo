@@ -300,7 +300,7 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 	case "focus_sidebar":
 		m.restoreThemePreview()
 		if m.ops.zenMode {
-			m.ops.zenMode = false
+			m.exitZenMode()
 		}
 		if !m.store.SidebarOpen {
 			m.store.ToggleSidebar()

@@ -569,6 +569,7 @@ type recordingPane struct {
 	keys        []string
 	pastes      []string
 	actions     []string
+	resizes     [][2]int
 	mice        int
 	copyOnKey   string
 	openOnKey   string
@@ -605,6 +606,8 @@ func (p *recordingPane) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		p.actions = append(p.actions, m.Action)
 	case runtime.MouseMsg:
 		p.mice++
+	case runtime.ResizeMsg:
+		p.resizes = append(p.resizes, [2]int{m.Width, m.Height})
 	}
 	return nil
 }

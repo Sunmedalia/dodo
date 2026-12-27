@@ -371,7 +371,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		if ev.Height > 0 {
 			m.height = ev.Height
 		}
-		if m.width > 0 && m.height >= 3 {
+		if m.width > 0 && m.height >= m.minLayoutHeight() {
 			return m, m.syncPaneGeometries(true)
 		}
 		return m, m.broadcastToVisiblePanes(ev)
@@ -518,7 +518,11 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, m.handleAgentStream(ev)
 
 	case store.ReconnectStateMsg:
+		wasBanner := m.shouldShowReconnectBanner()
 		m.store.ApplyReconnectState(ev)
+		if wasBanner != m.shouldShowReconnectBanner() {
+			return m, m.syncPaneGeometries(true)
+		}
 		return m, nil
 
 	case store.ActionResultMsg:

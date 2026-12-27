@@ -44,34 +44,76 @@ func formatRelativeAge(at, now time.Time) string {
 	return fmt.Sprintf("%dh ago", int(d.Hours()))
 }
 
+func (m *WorkbenchModel) drawTopBarStatusPill(c *render.Canvas, hm *render.HitMap, rect layout.Rect, leftBound, rightX int, id, lbl string, tone kit.BadgeTone, minMargin int) (int, bool) {
+	th := m.theme
+	w := kit.MeasureButton(lbl)
+	if rightX-w < leftBound+minMargin {
+		return rightX, false
+	}
+	rightX -= w
+	hovered := m.hoverHitID == id
+	fg := kit.ToneColor(tone, th)
+	bg := th.Surface0
+	if hovered {
+		bg = th.Surface2
+		fg = th.TextPrimary
+	}
+	st := tcell.StyleDefault.Foreground(fg).Background(bg)
+	if hovered || tone == kit.ToneWarning || tone == kit.ToneInfo || tone == kit.ToneSuccess || tone == kit.ToneError || tone == kit.ToneAccent {
+		st = st.Bold(true)
+	}
+	pill := " " + render.Truncate(lbl, max(1, w-2)) + " "
+	c.DrawText(rightX, rect.Y, w, pill, st)
+	if hm != nil {
+		hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: id, ZIndex: 11})
+	}
+	return rightX, true
+}
+
+// renderTopBarCollapsedSafetyPills reserves TopBar space ahead of informational
+// chips (such as connection or attached-client counts) for active input-mode
+// warnings (SYNC / LOCKED) whenever the persistent bottom StatusBar is collapsed.
+func (m *WorkbenchModel) renderTopBarCollapsedSafetyPills(c *render.Canvas, hm *render.HitMap, rect layout.Rect, leftBound, rightX int) int {
+	if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
+		if nx, ok := m.drawTopBarStatusPill(c, hm, rect, leftBound, rightX, "status:sync_input", m.asciiGlyph("⇄ SYNC", "SYNC"), kit.ToneWarning, 9); ok {
+			rightX = nx
+		} else if nx, ok := m.drawTopBarStatusPill(c, hm, rect, leftBound, rightX, "status:sync_input", "SYNC", kit.ToneWarning, 0); ok {
+			rightX = nx
+		}
+	}
+	if m.isTermLockActive() {
+		lockLbl := "LOCKED"
+		if m.keys != nil && m.keys.lockChord != "" {
+			lockLbl = "LOCKED · " + m.keys.lockChord
+		}
+		if nx, ok := m.drawTopBarStatusPill(c, hm, rect, leftBound, rightX, "status:lock", lockLbl, kit.ToneWarning, 9); ok {
+			rightX = nx
+		} else if nx, ok := m.drawTopBarStatusPill(c, hm, rect, leftBound, rightX, "status:lock", "LOCK", kit.ToneWarning, 0); ok {
+			rightX = nx
+		}
+	}
+	return rightX
+}
+
 // renderTopBarAlertPills renders right-aligned alert-by-exception global pills
 // in the TopBar (all hidden when 0 to preserve calm chrome at rest).
 func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.HitMap, rect layout.Rect, leftBound, rightX int) int {
-	th := m.theme
 	perms, running, done, _ := m.globalLiveCounts()
 	recent := m.activeRecentDone()
 
-	drawPill := func(id, lbl string, tone kit.BadgeTone) {
-		w := kit.MeasureButton(lbl)
-		if rightX-w-1 <= leftBound+8 {
-			return
+	drawPill := func(id, lbl string, tone kit.BadgeTone) bool {
+		nx, ok := m.drawTopBarStatusPill(c, hm, rect, leftBound, rightX, id, lbl, tone, 9)
+		if ok {
+			rightX = nx
 		}
-		rightX -= w
-		hovered := m.hoverHitID == id
-		fg := kit.ToneColor(tone, th)
-		bg := th.Surface0
-		if hovered {
-			bg = th.Surface2
-			fg = th.TextPrimary
-		}
-		st := tcell.StyleDefault.Foreground(fg).Background(bg)
-		if hovered || tone == kit.ToneWarning || tone == kit.ToneInfo || tone == kit.ToneSuccess {
-			st = st.Bold(true)
-		}
-		pill := " " + render.Truncate(lbl, max(1, w-2)) + " "
-		c.DrawText(rightX, rect.Y, w, pill, st)
-		if hm != nil {
-			hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: id, ZIndex: 11})
+		return ok
+	}
+
+	if !m.showStatusBar() && m.themeState.configErr != "" {
+		if !drawPill("status:config_err", m.asciiGlyph("⚠ Config error", "! Config error"), kit.ToneError) {
+			if nx, ok := m.drawTopBarStatusPill(c, hm, rect, leftBound, rightX, "status:config_err", m.asciiGlyph("⚠ Cfg", "! Cfg"), kit.ToneError, 3); ok {
+				rightX = nx
+			}
 		}
 	}
 
@@ -88,6 +130,11 @@ func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.Hit
 	}
 	if perms > 0 {
 		drawPill("topbar:perms", fmt.Sprintf("%s %d", m.asciiGlyph("⚠", "!"), perms), kit.ToneWarning)
+	}
+	if !m.showStatusBar() {
+		if retLbl := m.paneReturnLabel(); retLbl != "" {
+			drawPill("status:return", retLbl, kit.ToneAccent)
+		}
 	}
 	return rightX
 }
