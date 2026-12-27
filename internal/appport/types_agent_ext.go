@@ -20,6 +20,7 @@ type GoalCriterionInfo struct {
 // GoalModeInfo summarizes an autonomous /goal loop attached to an Agent session.
 type GoalModeInfo struct {
 	Objective       string              `json:"objective"`
+	VerifyCmd       string              `json:"verifyCmd,omitempty"`
 	Status          string              `json:"status"`
 	Summary         string              `json:"summary,omitempty"`
 	BlockerReason   string              `json:"blockerReason,omitempty"`
@@ -36,8 +37,11 @@ type LoopModeInfo struct {
 	Prompt        string `json:"prompt"`
 	Kind          string `json:"kind"` // "continuous" | "periodic"
 	Interval      string `json:"interval,omitempty"`
+	UntilCmd      string `json:"untilCmd,omitempty"`
+	UntilMatch    string `json:"untilMatch,omitempty"`
 	Status        string `json:"status"`
 	LastOutcome   string `json:"lastOutcome,omitempty"`
+	LastError     string `json:"lastError,omitempty"`
 	Iteration     int    `json:"iteration"`
 	MaxIterations int    `json:"maxIterations"`
 	Active        bool   `json:"active,omitempty"`
@@ -118,6 +122,16 @@ type AgentAdvancedPort interface {
 	ListSlashCommands(ctx context.Context, target string) ([]SlashCommandInfo, error)
 	MCPStatus(ctx context.Context, target string) ([]MCPServerStatusInfo, error)
 	ReconnectMCPServer(ctx context.Context, target, serverID string) (AgentActionResult, error)
+}
+
+// AgentParityPort is an optional segregated extension implemented by both local
+// and remote WorkbenchClient.Agent adapters for focus-path queueing, draft
+// consumption, and live thinking display / toggle control.
+type AgentParityPort interface {
+	QueuePromptWithFocus(ctx context.Context, target, prompt string, focusPaths []string, followUp bool) (AgentActionResult, error)
+	TakeDraft(ctx context.Context, target string) (string, error)
+	SetThinkingDisplay(ctx context.Context, target, mode string) (AgentActionResult, error)
+	ToggleLatestThinking(ctx context.Context, target string) (AgentActionResult, error)
 }
 
 // JoinPaneRequest moves Source pane into Target pane's tab along Axis.

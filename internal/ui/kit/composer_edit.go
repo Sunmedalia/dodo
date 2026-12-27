@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	defaultPasteFoldChars = 400
+	defaultPasteFoldChars = 300
 	maxComposerUndoSteps  = 100
 	undoCoalesceWindow    = 600 * time.Millisecond
 )
@@ -116,6 +116,7 @@ func (m *MultilineComposer) Undo() bool {
 		}
 	}
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.histIdx = len(m.history)
 	return true
 }
@@ -137,6 +138,7 @@ func (m *MultilineComposer) Redo() bool {
 		}
 	}
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.histIdx = len(m.history)
 	return true
 }

@@ -218,6 +218,7 @@ func (m *MultilineComposer) ExpandPasteInline(id int) bool {
 	if idx < 0 {
 		return false
 	}
+	m.recordUndo()
 	ins := []rune(p.Text)
 	out := make([]rune, 0, len(m.runes)-1+len(ins))
 	out = append(out, m.runes[:idx]...)
@@ -229,12 +230,13 @@ func (m *MultilineComposer) ExpandPasteInline(id int) bool {
 	}
 	m.pruneUnusedPastes()
 	m.preferredCol = -1
+	m.scrollManual = false
 	return true
 }
 
-// HandlePaste inserts pasted text at the cursor, folding pastes with more than
-// PasteFoldLines (default 6) lines into a compact expandable pill while
-// preserving the full verbatim text for submission.
+// HandlePaste inserts pasted text at the cursor, folding pastes with at least
+// PasteFoldLines (default 6) lines or PasteFoldChars (default 300) runes into
+// a compact expandable pill while preserving the full verbatim text for submission.
 func (m *MultilineComposer) HandlePaste(text string) ComposerAction {
 	if m == nil {
 		return ComposerAction{}
@@ -253,7 +255,7 @@ func (m *MultilineComposer) HandlePaste(text string) ComposerAction {
 	}
 	lineCount := countPasteLines(clean)
 	runeCount := len([]rune(clean))
-	if (lineCount > threshold || runeCount > charThreshold) && m.nextPasteID < pasteSentinelLimit {
+	if (lineCount >= threshold || runeCount >= charThreshold) && m.nextPasteID < pasteSentinelLimit {
 		m.recordUndo()
 		id := m.nextPasteID
 		m.nextPasteID++
@@ -270,6 +272,7 @@ func (m *MultilineComposer) HandlePaste(text string) ComposerAction {
 		m.runes = out
 		m.cursor++
 		m.preferredCol = -1
+		m.scrollManual = false
 		m.histIdx = len(m.history)
 		return ComposerAction{Handled: true, Changed: true}
 	}
@@ -348,6 +351,7 @@ func (m *MultilineComposer) stripInlineMention(path string) {
 				i--
 			}
 			removed := end - i
+			m.recordUndo()
 			m.runes = append(m.runes[:i], m.runes[end:]...)
 			if m.cursor > end {
 				m.cursor -= removed
@@ -355,6 +359,7 @@ func (m *MultilineComposer) stripInlineMention(path string) {
 				m.cursor = i
 			}
 			m.preferredCol = -1
+			m.scrollManual = false
 			return
 		}
 	}
@@ -464,6 +469,7 @@ func (m *MultilineComposer) ApplyTrigger(replacement string) bool {
 	if !ok {
 		return false
 	}
+	m.recordUndo()
 	ins := []rune(normalizeMultiline(replacement))
 	out := make([]rune, 0, len(m.runes)-(tr.EndRune-tr.StartRune)+len(ins))
 	out = append(out, m.runes[:tr.StartRune]...)
@@ -472,6 +478,7 @@ func (m *MultilineComposer) ApplyTrigger(replacement string) bool {
 	m.runes = out
 	m.cursor = tr.StartRune + len(ins)
 	m.preferredCol = -1
+	m.scrollManual = false
 	return true
 }
 

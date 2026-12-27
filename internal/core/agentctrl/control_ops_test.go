@@ -2,9 +2,12 @@ package agentctrl
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/acp"
+	"dodo/internal/agent/llm"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 )
@@ -67,4 +70,78 @@ func TestControlOpsAndSnapshotProjection(t *testing.T) {
 	if len(snap.Permissions) != 1 || snap.Permissions[0].ID != "inst:perm-1" {
 		t.Fatalf("unexpected snapshot permissions: %+v", snap.Permissions)
 	}
+}
+
+func TestControlOpsParityExtensions(t *testing.T) {
+	ac := NewAgentController(t.TempDir(), config.Default(), nil, nil, nil)
+	defer ac.Close()
+
+	// 1. thinking_display & toggle_latest_thinking ops.
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "thinking_delta", MessageID: "th-1", Text: "reasoning step"})
+	ac.HandleBackendEvent(AgentBackendEvent{Kind: "thinking_done", MessageID: "th-1", DurationMs: 50})
+	snap := BuildTranscriptSnapshot(ac, "d1", 1, 1, "pn_1")
+	if len(snap.Items) == 0 || !snap.Items[0].Collapsed {
+		t.Fatalf("expected finished thinking item collapsed by default: %+v", snap.Items)
+	}
+
+	res, err := ExecuteOp(context.Background(), ac, 1, 1, OpRequest{Op: "thinking_display", Value: "expanded"})
+	if err != nil || !res.OK || res.Message != "expanded" {
+		t.Fatalf("thinking_display failed: res=%+v err=%v", res, err)
+	}
+	snap = BuildTranscriptSnapshot(ac, "d1", 1, 1, "pn_1")
+	if snap.ThinkingDisplay != "expanded" || snap.Items[0].Collapsed {
+		t.Fatalf("expected thinking_display=expanded to expand non-manual item: display=%q collapsed=%v", snap.ThinkingDisplay, snap.Items[0].Collapsed)
+	}
+
+	res, err = ExecuteOp(context.Background(), ac, 1, 1, OpRequest{Op: "toggle_latest_thinking"})
+	if err != nil || !res.OK {
+		t.Fatalf("toggle_latest_thinking failed: res=%+v err=%v", res, err)
+	}
+	snap = BuildTranscriptSnapshot(ac, "d1", 1, 1, "pn_1")
+	if !snap.Items[0].Collapsed {
+		t.Fatalf("expected toggle_latest_thinking to collapse expanded thinking item: %+v", snap.Items[0])
+	}
+
+	// 2. take_draft drains and clears backend draft once.
+	ac.mu.Lock()
+	ac.turnTracker.draft = "restored unsent prompt"
+	ac.mu.Unlock()
+	res, err = ExecuteOp(context.Background(), ac, 1, 1, OpRequest{Op: "take_draft"})
+	if err != nil || !res.OK || res.Message != "restored unsent prompt" {
+		t.Fatalf("take_draft first call: res=%+v err=%v", res, err)
+	}
+	res2, err := ExecuteOp(context.Background(), ac, 1, 1, OpRequest{Op: "take_draft"})
+	if err != nil || !res2.OK || res2.Message != "" {
+		t.Fatalf("take_draft second call should be empty: res=%+v err=%v", res2, err)
+	}
+
+	// 3. queue with FocusPaths via RunMode.FocusPaths against a real active native turn,
+	// then Cancel + take_draft verifies end-to-end draft preservation.
+	cfg := testNativeConfig("openai", "gpt-5")
+	na := NewAgentController(t.TempDir(), cfg, nil, nil, nil)
+	defer na.Close()
+	wm := &waitingModel{started: make(chan struct{})}
+	na.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) { return wm, nil })
+	if err := na.Send("start turn", nil); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-wm.started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("native turn did not start")
+	}
+	res, err = ExecuteOp(context.Background(), na, 1, 1, OpRequest{
+		Op:       "queue",
+		Value:    "check attached",
+		FollowUp: true,
+		RunMode:  &appport.AgentRunModeRequest{FocusPaths: []string{"internal/appport/ports.go"}},
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("queue with FocusPaths failed: res=%+v err=%v", res, err)
+	}
+	snap = BuildTranscriptSnapshot(na, "d1", 1, 1, "pn_1")
+	if len(snap.Queued) != 1 || !strings.Contains(snap.Queued[0], "check attached") {
+		t.Fatalf("expected queued prompt in snapshot, got %+v", snap.Queued)
+	}
+	na.Cancel()
 }

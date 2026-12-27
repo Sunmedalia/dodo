@@ -274,3 +274,101 @@ func TestMarkdownViewScrollbarDoesNotThrashCache(t *testing.T) {
 		t.Fatalf("expected cache hits on repeated frames, got %+v", stats)
 	}
 }
+
+func TestMarkdownParityNoColorASCIIDiffRunsAndUnicodeCrossRunHighlight(t *testing.T) {
+	// 1. ASCII and NoColor are part of MarkdownCacheKey and change output cleanly.
+	cache := NewMarkdownCache(16)
+	tableSrc := "| A | B |\n|---|---|\n| 1 | 2 |"
+	dark := theme.DarkTheme()
+
+	uniLines := cache.RenderLines("tbl", tableSrc, 40, dark, md.RenderOpts{AgentOutput: true})
+	cache.ASCII = true
+	asciiLines := cache.RenderLines("tbl", tableSrc, 40, dark, md.RenderOpts{AgentOutput: true})
+	cache.ASCII = false
+
+	joinText := func(lines []md.RenderedLine) string {
+		var b strings.Builder
+		for _, ln := range lines {
+			b.WriteString(renderedLineText(ln))
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	if !strings.Contains(joinText(uniLines), "┌") {
+		t.Fatalf("expected Unicode table border, got:\n%s", joinText(uniLines))
+	}
+	if strings.Contains(joinText(asciiLines), "┌") || !strings.Contains(joinText(asciiLines), "+") {
+		t.Fatalf("expected ASCII table border, got:\n%s", joinText(asciiLines))
+	}
+
+	// 2. NoColor suppresses ANSI foreground colors inside rendered runs.
+	noColTheme := theme.DarkTheme()
+	noColTheme.NoColor = true
+	ncLines := cache.RenderLines("nc", "```diff\n+added line\n-removed line\n```", 40, noColTheme, md.RenderOpts{AgentOutput: true})
+	if !strings.Contains(joinText(ncLines), "+added line") {
+		t.Fatalf("missing diff text under NoColor: %s", joinText(ncLines))
+	}
+	// Diff fence under dark theme colors '+' marker run via AgentDiffRuns with Success foreground.
+	colLines := cache.RenderLines("col", "```diff\n+added line\n-removed line\n```", 40, dark, md.RenderOpts{AgentOutput: true})
+	foundColoredDiff := false
+	for _, ln := range colLines {
+		for _, r := range ln.Runs {
+			if r.Text == "+" && r.Style.GetForeground() == dark.Success {
+				foundColoredDiff = true
+			}
+		}
+	}
+	if !foundColoredDiff {
+		t.Fatalf("expected colored '+' diff marker run in agent markdown diff block")
+	}
+
+	// 3. Finalizing a streaming entry releases cached streamState.
+	_ = cache.RenderLines("stream-1", "para one\n\npara two", 40, dark, md.RenderOpts{AgentOutput: true, Streaming: true})
+	_ = cache.RenderLines("stream-1", "para one\n\npara two done", 40, dark, md.RenderOpts{AgentOutput: true, Streaming: false})
+	for k, e := range cache.entries {
+		if k.itemID == "stream-1" && e.streamState.FrozenByteOffset() != 0 {
+			t.Fatalf("expected streamState to be cleared on finalized render, got frozen=%d", e.streamState.FrozenByteOffset())
+		}
+	}
+
+	// 4. Unicode + cross-run search highlighting (#23 item 17).
+	activeMatchBG := dark.BadgeStyle(dark.Warning).GetBackground()
+	mv := NewMarkdownView("md-unicode", cache)
+	mv.SetContent("uni-1", "你好 **世界** café **bar** baz")
+	buf := render.NewBufferSurface(40, 4)
+	mv.Render(render.NewCanvas(buf), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 40, H: 4}, dark)
+	if n := mv.SetSearch("好 世界", dark); n != 1 {
+		t.Fatalf("expected 1 cross-run Unicode match for '好 世界', got %d", n)
+	}
+	mv.Render(render.NewCanvas(buf), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 40, H: 4}, dark)
+	// Verify highlighted background cells exist for the CJK cross-run match.
+	foundHi := false
+	for x := 0; x < 40; x++ {
+		cell, _ := buf.CellAt(x, 0)
+		if cell.Style.GetBackground() == activeMatchBG {
+			foundHi = true
+			break
+		}
+	}
+	if !foundHi {
+		t.Fatalf("expected activeMatchBG highlight on cross-run Unicode match, row0=%q", buf.RowText(0))
+	}
+
+	// Case-insensitive accented/ASCII cross-run match ("CAFÉ BAR").
+	if n := mv.SetSearch("CAFÉ BAR", dark); n != 1 {
+		t.Fatalf("expected 1 case-insensitive cross-run match for 'CAFÉ BAR', got %d", n)
+	}
+	buf2 := render.NewBufferSurface(40, 4)
+	mv.Render(render.NewCanvas(buf2), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 40, H: 4}, dark)
+	foundHi2 := false
+	for x := 0; x < 40; x++ {
+		cell, _ := buf2.CellAt(x, 0)
+		if cell.Style.GetBackground() == activeMatchBG {
+			foundHi2 = true
+			break
+		}
+	}
+	if !foundHi2 {
+		t.Fatalf("expected activeMatchBG highlight on 'CAFÉ BAR', row0=%q", buf2.RowText(0))
+	}
+}

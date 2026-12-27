@@ -55,20 +55,34 @@ func (m *Model) executeLoopControlAction(action string) uirt.Cmd {
 	return nil
 }
 
-func (m *Model) handleGoalSlash(arg string, ctx pane.Context) uirt.Cmd {
+func (m *Model) defaultGoalMaxIterations() int {
+	if m != nil && m.depth.goalMaxIters > 0 {
+		return m.depth.goalMaxIters
+	}
+	return 8
+}
+
+func (m *Model) defaultLoopMaxIterations() int {
+	if m != nil && m.depth.loopMaxIters > 0 {
+		return m.depth.loopMaxIters
+	}
+	return 10
+}
+
+func (m *Model) handleGoalSlash(arg string, ctx pane.Context) (uirt.Cmd, bool) {
 	trimmed := strings.TrimSpace(arg)
 	if trimmed == "" {
 		if g := m.depth.goal; g != nil && (g.Active || g.Resumable || len(g.Criteria) > 0) {
 			m.openGoalControlModal()
-			return nil
+			return nil, true
 		}
 		m.openGoalForm()
-		return nil
+		return nil, true
 	}
-	req, action, err := parseGoalSlashCommand(trimmed, 8)
+	req, action, err := parseGoalSlashCommand(trimmed, m.defaultGoalMaxIterations())
 	if err != nil {
 		m.setNotice(err.Error(), kit.ToneWarning, ctx)
-		return nil
+		return nil, false
 	}
 	switch action {
 	case "status":
@@ -77,13 +91,13 @@ func (m *Model) handleGoalSlash(arg string, ctx pane.Context) uirt.Cmd {
 		} else {
 			m.openGoalControlModal()
 		}
-		return nil
+		return nil, true
 	case "pause", "resume", "stop":
 		req.Target = m.paneUID
-		return m.runModeCmd(req)
+		return m.runModeCmd(req), true
 	default:
 		req.Target = m.paneUID
-		return m.runModeCmd(req)
+		return m.runModeCmd(req), true
 	}
 }
 
@@ -205,20 +219,20 @@ func parseGoalSlashCommand(raw string, defaultMax int) (appport.AgentRunModeRequ
 	return req, "start", nil
 }
 
-func (m *Model) handleLoopSlash(arg string, ctx pane.Context) uirt.Cmd {
+func (m *Model) handleLoopSlash(arg string, ctx pane.Context) (uirt.Cmd, bool) {
 	trimmed := strings.TrimSpace(arg)
 	if trimmed == "" {
 		if l := m.depth.loop; l != nil && l.Active {
 			m.openLoopControlModal()
-			return nil
+			return nil, true
 		}
 		m.openLoopForm()
-		return nil
+		return nil, true
 	}
-	req, action, err := parseLoopSlashCommand(trimmed, 0)
+	req, action, err := parseLoopSlashCommand(trimmed, m.defaultLoopMaxIterations())
 	if err != nil {
 		m.setNotice(err.Error(), kit.ToneWarning, ctx)
-		return nil
+		return nil, false
 	}
 	switch action {
 	case "status":
@@ -227,13 +241,13 @@ func (m *Model) handleLoopSlash(arg string, ctx pane.Context) uirt.Cmd {
 		} else {
 			m.openLoopControlModal()
 		}
-		return nil
+		return nil, true
 	case "pause", "resume", "trigger", "stop":
 		req.Target = m.paneUID
-		return m.runModeCmd(req)
+		return m.runModeCmd(req), true
 	default:
 		req.Target = m.paneUID
-		return m.runModeCmd(req)
+		return m.runModeCmd(req), true
 	}
 }
 
@@ -333,11 +347,12 @@ func parseLoopSlashCommand(raw string, defaultMax int) (appport.AgentRunModeRequ
 }
 
 func (m *Model) openGoalForm() {
+	defMax := strconv.Itoa(m.defaultGoalMaxIterations())
 	fm := kit.NewFormModal("agent:goal:"+m.paneUID, "Start Autonomous Goal (/goal)")
 	fm.Open("Start Autonomous Goal", "Start Goal", []kit.FormField{
 		{ID: "objective", Label: "Objective", Kind: kit.FieldMultiline, Required: true, Placeholder: "Describe the end-state goal to achieve and verify…"},
 		{ID: "verify", Label: "Verify Command (optional)", Kind: kit.FieldText, Placeholder: "e.g. go test ./..."},
-		{ID: "max_iters", Label: "Max Iterations", Kind: kit.FieldText, Value: "8", Placeholder: "e.g. 8"},
+		{ID: "max_iters", Label: "Max Iterations", Kind: kit.FieldText, Value: defMax, Placeholder: "e.g. " + defMax},
 		{ID: "timeout", Label: "Timeout (optional)", Kind: kit.FieldText, Placeholder: "e.g. 30m, 2h"},
 		{ID: "budget", Label: "Budget USD (optional)", Kind: kit.FieldText, Placeholder: "e.g. 5.0"},
 		{ID: "audit", Label: "Independent Verification Subagent (--audit)", Kind: kit.FieldToggle, BoolValue: false},
@@ -347,11 +362,12 @@ func (m *Model) openGoalForm() {
 }
 
 func (m *Model) openLoopForm() {
+	defMax := strconv.Itoa(m.defaultLoopMaxIterations())
 	fm := kit.NewFormModal("agent:loop:"+m.paneUID, "Start Agent Loop (/loop)")
 	fm.Open("Start Agent Loop", "Start Loop", []kit.FormField{
 		{ID: "prompt", Label: "Prompt", Kind: kit.FieldMultiline, Required: true, Placeholder: "Task to execute on each iteration…"},
 		{ID: "interval", Label: "Interval (empty = continuous)", Kind: kit.FieldText, Placeholder: "e.g. 5m, 30s, 1h"},
-		{ID: "max_iters", Label: "Max Iterations (0=unlimited)", Kind: kit.FieldText, Value: "10", Placeholder: "e.g. 10"},
+		{ID: "max_iters", Label: "Max Iterations (0=unlimited)", Kind: kit.FieldText, Value: defMax, Placeholder: "e.g. " + defMax},
 		{ID: "until", Label: "Until Command Exits 0 (optional)", Kind: kit.FieldText, Placeholder: "e.g. go test ./..."},
 		{ID: "until_match", Label: "Until Reply Matches Regex (optional)", Kind: kit.FieldText, Placeholder: "e.g. ALL GREEN"},
 		{ID: "fresh", Label: "Fresh Context per Iteration (--fresh)", Kind: kit.FieldToggle, BoolValue: false},
@@ -361,10 +377,31 @@ func (m *Model) openLoopForm() {
 }
 
 func (m *Model) openPasteEditorForm(p kit.FoldedPaste) {
-	fm := kit.NewFormModal("agent:paste_edit:"+m.paneUID, fmt.Sprintf("Edit Folded Paste #%d", p.ID))
-	fm.Open(fmt.Sprintf("Edit Paste #%d (%d lines)", p.ID, p.Lines), "Save Paste", []kit.FormField{
+	origText := p.Text
+	formatTitle := func(txt string) string {
+		lines := strings.Count(strings.TrimSuffix(txt, "\n"), "\n") + 1
+		if txt == "" {
+			lines = 0
+		}
+		mod := ""
+		if txt != origText {
+			mod = " · modified"
+		}
+		return fmt.Sprintf("Edit Paste #%d (%d lines, %d chars%s)", p.ID, lines, len([]rune(txt)), mod)
+	}
+	fm := kit.NewFormModal("agent:paste_edit:"+m.paneUID, formatTitle(p.Text))
+	fm.OnChange = func(_ string, cur *kit.FormModal) {
+		if cur != nil && cur.Modal != nil {
+			cur.Modal.Title = formatTitle(cur.FieldValue("text"))
+		}
+	}
+	fm.Open(formatTitle(p.Text), "Save Paste", []kit.FormField{
 		{ID: "text", Label: "Content", Kind: kit.FieldMultiline, Value: p.Text},
 	}, formPasteEdit)
+	fm.ExtraActions = []kit.FormAction{
+		{ID: "unwrap", Label: "Unwrap (Alt+U)", Key: "alt+u", Tone: kit.ToneInfo},
+		{ID: "copy", Label: "Copy (Alt+C)", Key: "alt+c", Tone: kit.ToneNeutral},
+	}
 	m.depth.pasteEditID = p.ID
 	m.depth.formKind = formPasteEdit
 	m.depth.formModal = fm
@@ -439,13 +476,13 @@ func (m *Model) openVerifyPicker() {
 	p.Placeholder = "Choose verification mode…"
 	p.Modal.WidthPct = 64
 	p.Modal.HeightPct = 46
-	cur := strings.ToLower(strings.TrimSpace(m.depth.verification))
+	cur := strings.ToLower(strings.TrimSpace(m.depth.autoVerify))
 	if cur == "" {
-		cur = "off"
+		cur = "on_failure"
 	}
 	items := []kit.PickerItem{
+		{ID: "on_failure", Title: "on_failure", Detail: "Verify once only when a check previously failed", Category: boolBadge(cur == "on_failure", "active")},
 		{ID: "off", Title: "off", Detail: "Never run automatic verification", Category: boolBadge(cur == "off", "active")},
-		{ID: "on_failure", Title: "on_failure", Detail: "Verify when build/tests previously failed", Category: boolBadge(cur == "on_failure", "active")},
 		{ID: "always", Title: "always", Detail: "Always run verification after file edits", Category: boolBadge(cur == "always", "active")},
 	}
 	p.SetItems(items)
@@ -473,32 +510,57 @@ func (m *Model) openThinkingPicker() {
 	m.picker = p
 }
 
-func (m *Model) setThinkingDisplayCmd(raw string, ctx pane.Context) uirt.Cmd {
-	norm := strings.ToLower(strings.TrimSpace(raw))
-	switch norm {
-	case "stream_collapse", "expanded", "collapsed", "hidden":
+func normalizeThinkingDisplayArg(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "stream_collapse", "stream":
+		return "stream_collapse", true
+	case "expanded", "expand":
+		return "expanded", true
+	case "collapsed", "collapse":
+		return "collapsed", true
+	case "hidden", "hide", "off":
+		return "hidden", true
 	default:
+		return "", false
+	}
+}
+
+func (m *Model) setThinkingDisplayCmd(raw string, ctx pane.Context) (uirt.Cmd, bool) {
+	norm, ok := normalizeThinkingDisplayArg(raw)
+	if !ok {
 		m.setNotice("Usage: /thinking stream_collapse|expanded|collapsed|hidden", kit.ToneWarning, ctx)
-		return nil
+		return nil, false
 	}
 	m.depth.thinkingDisplay = norm
+	for i, it := range m.items {
+		if it.Kind == "thinking" {
+			delete(m.expandedItems, itemKey(i, it))
+		}
+	}
 	m.invalidateAllCards()
 	if m.search.active && m.search.query != "" {
 		m.search.dirty = true
 	}
 	m.setNotice("Thinking display: "+norm, kit.ToneSuccess, ctx)
-	adv := m.cfgAdvPort()
-	if adv == nil {
-		return nil
-	}
-	return func(ctx context.Context) uirt.Msg {
-		eco, err := adv.MutateEcosystem(ensureCtx(ctx), appport.EcosystemMutationRequest{
-			Op:    "set_agent_pref",
-			Key:   "thinking_display",
-			Value: norm,
+	var cmds []uirt.Cmd
+	if parity := m.parityPort(); parity != nil {
+		target := m.paneUID
+		cmds = append(cmds, func(bgCtx context.Context) uirt.Msg {
+			_, _ = parity.SetThinkingDisplay(ensureCtx(bgCtx), target, norm)
+			return nil
 		})
-		return agentCfgEcoLoadedMsg{op: "thinking_display", eco: eco, err: err}
 	}
+	if adv := m.cfgAdvPort(); adv != nil {
+		cmds = append(cmds, func(bgCtx context.Context) uirt.Msg {
+			eco, err := adv.MutateEcosystem(ensureCtx(bgCtx), appport.EcosystemMutationRequest{
+				Op:    "set_agent_pref",
+				Key:   "thinking_display",
+				Value: norm,
+			})
+			return agentCfgEcoLoadedMsg{op: "thinking_display", eco: eco, err: err}
+		})
+	}
+	return uirt.Batch(cmds...), true
 }
 
 func boolBadge(cond bool, lbl string) string {
@@ -525,6 +587,9 @@ func (m *Model) renderGoalModalBody(c *render.Canvas, hits *render.HitMap, rect 
 		fmt.Sprintf("Status:    %s (%d / %d iterations)", g.Status, g.Iteration, g.MaxIterations),
 		fmt.Sprintf("Objective: %s", g.Objective),
 	)
+	if g.VerifyCmd != "" {
+		lines = append(lines, "Verify:    "+g.VerifyCmd)
+	}
 	if g.BlockerReason != "" {
 		lines = append(lines, "Reason:    "+g.BlockerReason)
 	}
@@ -576,28 +641,67 @@ func (m *Model) renderLoopModalBody(c *render.Canvas, hits *render.HitMap, rect 
 	if l.Interval != "" {
 		lines = append(lines, "Interval:  "+l.Interval)
 	}
+	if !l.Paused && strings.EqualFold(l.Status, "waiting") && strings.TrimSpace(l.NextRunAt) != "" {
+		if ts, err := time.Parse(time.RFC3339, l.NextRunAt); err == nil {
+			rem := max(time.Duration(0), ts.Sub(m.nowTime())).Round(time.Second)
+			lines = append(lines, fmt.Sprintf("Next run:  in %s", rem))
+		}
+	}
+	if l.UntilCmd != "" {
+		lines = append(lines, "Until cmd: "+l.UntilCmd)
+	}
+	if l.UntilMatch != "" {
+		lines = append(lines, "Until re:  "+l.UntilMatch)
+	}
 	if l.LastOutcome != "" {
 		lines = append(lines, "Outcome:   "+l.LastOutcome)
+	}
+	if l.LastError != "" {
+		lines = append(lines, "Last err:  "+l.LastError)
 	}
 	m.renderRunModeControlBody(c, hits, rect, lines, m.loopControlActions(), "loop", baseSt, th)
 }
 
 func (m *Model) renderRunModeControlBody(c *render.Canvas, hits *render.HitMap, rect layout.Rect, lines []string, acts []goalControlAction, kind string, baseSt tcell.Style, th theme.Theme) {
-	y := rect.Y
-	maxInfoY := rect.Y + max(1, rect.H-len(acts)-1)
+	actH := len(acts)
+	if actH > rect.H-1 {
+		actH = max(0, rect.H-1)
+	}
+	infoH := max(1, rect.H-actH-1)
+	bodyW := max(1, rect.W-3)
+	var wrapped []string
 	for _, ln := range lines {
-		if y >= maxInfoY {
-			break
+		if ln == "" {
+			wrapped = append(wrapped, "")
+			continue
 		}
-		c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), ln, baseSt)
+		wrapped = append(wrapped, render.WrapText(ln, bodyW)...)
+	}
+	maxScroll := max(0, len(wrapped)-infoH)
+	if m.depth.infoScroll > maxScroll {
+		m.depth.infoScroll = maxScroll
+	}
+	if m.depth.infoScroll < 0 {
+		m.depth.infoScroll = 0
+	}
+	y := rect.Y
+	for row := 0; row < infoH && m.depth.infoScroll+row < len(wrapped); row++ {
+		c.DrawTextEllipsis(rect.X+1, y, bodyW, wrapped[m.depth.infoScroll+row], baseSt)
 		y++
 	}
-	if len(acts) == 0 || y >= rect.Y+rect.H {
+	if len(wrapped) > infoH && rect.W > 2 {
+		bg := th.PopupBG()
+		sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: rect.Y, W: 1, H: infoH}
+		c.DrawScrollbar(sbRect, len(wrapped), infoH, m.depth.infoScroll, tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg), tcell.StyleDefault.Foreground(th.Accent).Background(bg))
+	}
+	if len(acts) == 0 {
 		return
 	}
-	if y < rect.Y+rect.H-len(acts) {
-		y++
+	actStartY := rect.Y + rect.H - len(acts)
+	if actStartY < rect.Y+infoH {
+		actStartY = rect.Y + infoH
 	}
+	y = actStartY
 	for i, act := range acts {
 		if y >= rect.Y+rect.H {
 			break

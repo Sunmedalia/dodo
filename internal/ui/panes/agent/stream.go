@@ -12,7 +12,7 @@ import (
 	"dodo/internal/ui/store"
 )
 
-func (m *Model) handleStreamMsg(msg store.AgentStreamMsg) runtime.Cmd {
+func (m *Model) handleStreamMsg(msg store.AgentStreamMsg, ctx pane.Context) runtime.Cmd {
 	targetUID := msg.PaneUID
 	if targetUID == "" {
 		targetUID = msg.Event.PaneUID
@@ -42,7 +42,7 @@ func (m *Model) handleStreamMsg(msg store.AgentStreamMsg) runtime.Cmd {
 				return nil
 			}
 			m.resyncPending = false
-			m.applySnapshot(*ev.Snapshot, ev.Revision)
+			return m.applySnapshot(*ev.Snapshot, ev.Revision, ctx)
 		}
 	case "delta":
 		if m.isStaleIncrementalEvent(ev.Revision) {
@@ -73,7 +73,7 @@ func (m *Model) handleStreamMsg(msg store.AgentStreamMsg) runtime.Cmd {
 			return nil
 		}
 		if ev.Meta != nil {
-			m.applyMeta(*ev.Meta, ev.Revision)
+			return m.applyMeta(*ev.Meta, ev.Revision, ctx)
 		}
 	}
 	return nil
@@ -114,16 +114,16 @@ func (m *Model) handleSnapshotMsg(msg agentSnapshotMsg, ctx pane.Context) runtim
 		return nil
 	}
 	m.resyncPending = false
-	m.applySnapshot(msg.snap, msg.snap.Revision)
+	draftCmd := m.applySnapshot(msg.snap, msg.snap.Revision, ctx)
 	if followUp && m.agent != nil {
 		m.resyncPending = true
 		m.snapshotLoading = true
-		return m.fetchSnapshotCmd()
+		return runtime.Batch(draftCmd, m.fetchSnapshotCmd())
 	}
-	return nil
+	return draftCmd
 }
 
-func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64) {
+func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64, ctx pane.Context) runtime.Cmd {
 	m.hasSnapshot = true
 	m.snapshotFetched = true
 	if evRev > snap.Revision {
@@ -169,33 +169,41 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	}
 	m.depth.verification = snap.Verification
 	m.depth.plan = slices.Clone(snap.Plan)
+	if !m.depth.planManualToggle {
+		m.depth.planExpanded = planHasIncompleteSteps(m.depth.plan)
+	}
 	m.depth.goal = snap.Goal
 	m.depth.loop = snap.Loop
+	m.queuedCount = len(snap.Queued)
 	if len(snap.Queued) > 0 {
-		m.queuedCount = len(snap.Queued)
 		m.queuedTexts = slices.Clone(snap.Queued)
-	} else if !m.turnActive {
-		m.queuedCount = 0
-		m.queuedTexts = nil
 	} else {
 		m.queuedTexts = nil
 	}
+	var draftCmd runtime.Cmd
 	if snap.Draft != "" && snap.Draft != m.depth.draft {
 		m.depth.draft = snap.Draft
-		if m.composer != nil && m.composer.Empty() && !m.turnActive {
-			m.composer.SetValue(snap.Draft)
+		if m.composer != nil && !m.turnActive {
+			if m.composer.PrependText(snap.Draft) {
+				m.setNotice("Unsent messages restored", kit.ToneInfo, ctx)
+			}
+			draftCmd = m.takeDraftCmd()
 		}
+	} else if snap.Draft == "" {
+		m.depth.draft = ""
 	}
 
 	// Copy items defensively and rebuild O(1) ID lookup index.
 	m.items = slices.Clone(snap.Items)
 	clear(m.itemIndexByID)
-	liveKeys := make(map[string]struct{}, len(m.items))
+	liveKeys := make(map[string]struct{}, len(m.items)*2)
 	for i, it := range m.items {
 		if it.ID != "" {
 			m.itemIndexByID[it.ID] = i
 		}
-		liveKeys[itemKey(i, it)] = struct{}{}
+		k := itemKey(i, it)
+		liveKeys[k] = struct{}{}
+		liveKeys["group:"+k] = struct{}{}
 	}
 	for k := range m.toolDiffs {
 		if _, alive := liveKeys[k]; !alive {
@@ -214,6 +222,7 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	if m.search.active && m.search.query != "" {
 		m.search.dirty = true
 	}
+	return draftCmd
 }
 
 func (m *Model) applyDelta(ev appport.AgentStreamEvent) {
@@ -263,7 +272,17 @@ func (m *Model) applyDelta(ev appport.AgentStreamEvent) {
 
 func (m *Model) invalidateItemAndExploratoryNeighbors(idx int) {
 	m.invalidateCard(idx)
-	for _, neighbor := range []int{idx - 1, idx, idx + 1} {
+	prev := idx - 1
+	for prev > 0 && m.items[prev].Kind == "thinking" {
+		m.invalidateCard(prev)
+		prev--
+	}
+	next := idx + 1
+	for next+1 < len(m.items) && m.items[next].Kind == "thinking" {
+		m.invalidateCard(next)
+		next++
+	}
+	for _, neighbor := range []int{prev, idx - 1, idx, idx + 1, next} {
 		if neighbor < 0 || neighbor >= len(m.items) {
 			continue
 		}
@@ -367,16 +386,21 @@ func (m *Model) applyPermissions(perms []appport.PermissionItem) {
 	}
 }
 
-func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
+func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64, ctx pane.Context) runtime.Cmd {
 	if rev > m.revision {
 		m.revision = rev
 	}
 	if meta.State != "" {
 		m.state = meta.State
 	}
+	wasActive := m.turnActive
 	m.turnActive = meta.TurnActive
 	if !m.turnActive {
 		m.queuedCount = 0
+		m.queuedTexts = nil
+	}
+	if wasActive != m.turnActive {
+		m.invalidateAllCards()
 	}
 	m.lastError = meta.LastError
 	if meta.IsNative {
@@ -426,12 +450,24 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 	}
 	if meta.ThinkingDisplay != "" && meta.ThinkingDisplay != m.depth.thinkingDisplay {
 		m.depth.thinkingDisplay = meta.ThinkingDisplay
+		for i, it := range m.items {
+			if it.Kind == "thinking" {
+				delete(m.expandedItems, itemKey(i, it))
+			}
+		}
+		m.invalidateAllCards()
+		if m.search.active && m.search.query != "" {
+			m.search.dirty = true
+		}
 	}
 	if meta.Verification != nil {
 		m.depth.verification = *meta.Verification
 	}
 	if meta.HasPlan {
 		m.depth.plan = slices.Clone(meta.Plan)
+		if !m.depth.planManualToggle {
+			m.depth.planExpanded = planHasIncompleteSteps(m.depth.plan)
+		}
 	}
 	if meta.HasGoal {
 		m.depth.goal = meta.Goal
@@ -443,10 +479,15 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64) {
 		m.queuedCount = len(meta.Queued)
 		m.queuedTexts = slices.Clone(meta.Queued)
 	}
+	var draftCmd runtime.Cmd
 	if meta.Draft != nil && *meta.Draft != m.depth.draft {
 		m.depth.draft = *meta.Draft
-		if *meta.Draft != "" && m.composer != nil && m.composer.Empty() && !m.turnActive {
-			m.composer.SetValue(*meta.Draft)
+		if *meta.Draft != "" && m.composer != nil && !m.turnActive {
+			if m.composer.PrependText(*meta.Draft) {
+				m.setNotice("Unsent messages restored", kit.ToneInfo, ctx)
+			}
+			draftCmd = m.takeDraftCmd()
 		}
 	}
+	return draftCmd
 }

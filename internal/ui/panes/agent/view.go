@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	defaultComposerPlaceholder = "Ask anything…"
-	turnComposerPlaceholder    = "Enter steer · Ctrl+G queue follow-up · Ctrl+C cancel"
-	permComposerPlaceholder    = "Approve above [1/a, 2/A, 3/r, 4/c, d] or Alt+Y/R…"
+	defaultComposerPlaceholder   = "Ask anything…"
+	turnComposerPlaceholder      = "Enter steer · Ctrl+G queue follow-up · Esc/Ctrl+C cancel"
+	turnExternalPlaceholder      = "Agent running… Esc/Ctrl+C cancel"
+	permComposerPlaceholder      = "Approve above [1/a, 2/A, 3/r, 4/c, d] or Alt+Y/R…"
+	permNoAlwaysPlaceholder      = "Approve above [1/a, 3/r, 4/c, d] or Alt+Y/R…"
 )
 
 // View implements pane.Model, painting the inline header bar, optional search
@@ -98,7 +100,12 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	m.renderComposerArea(canvas, m.lastHits, compRect, framed, th, ctx)
 	bottomY = compTopY
 
-	// 4b. Optional Plan/Todo progress bar, Working/Queued status bar & active /goal or /loop status banner.
+	// 4b. Optional Error banner, Plan/Todo progress bar, Working/Queued status bar & active /goal or /loop status banner.
+	if errH := m.errorBannerHeight(bottomY - topY); errH > 0 {
+		errRect := layout.Rect{X: bounds.X, Y: bottomY - errH, W: bounds.W, H: errH}
+		m.renderErrorBanner(canvas, errRect, th)
+		bottomY = errRect.Y
+	}
 	if wqH := m.workingQueuedBarHeight(bottomY - topY); wqH > 0 {
 		wqRect := layout.Rect{X: bounds.X, Y: bottomY - wqH, W: bounds.W, H: wqH}
 		m.renderWorkingQueuedBar(canvas, wqRect, th)
@@ -243,6 +250,25 @@ func (m *Model) headerStateChip() (icon, label string, tone kit.BadgeTone) {
 	return "●", "", kit.ToneSuccess
 }
 
+func (m *Model) errorBannerHeight(availH int) int {
+	if availH < 6 || strings.TrimSpace(m.lastError) == "" {
+		return 0
+	}
+	if n := len(m.items); n > 0 && m.items[n-1].Kind == "error" {
+		return 0
+	}
+	return 1
+}
+
+func (m *Model) renderErrorBanner(c *render.Canvas, rect layout.Rect, th theme.Theme) {
+	if rect.W <= 0 || rect.H <= 0 || strings.TrimSpace(m.lastError) == "" {
+		return
+	}
+	msg := "✗ " + strings.Join(strings.Fields(m.lastError), " ")
+	st := tcell.StyleDefault.Foreground(th.Error).Background(th.Surface0).Bold(true)
+	c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), msg, st)
+}
+
 func (m *Model) workingQueuedBarHeight(availH int) int {
 	if availH < 6 || (!m.turnActive && len(m.queuedTexts) == 0 && m.queuedCount == 0) {
 		return 0
@@ -263,11 +289,17 @@ func (m *Model) renderWorkingQueuedBar(c *render.Canvas, rect layout.Rect, th th
 		parts = append(parts, msg)
 	}
 	if len(m.queuedTexts) > 0 {
-		prev := strings.Join(strings.Fields(m.queuedTexts[0]), " ")
+		cleaned := make([]string, 0, len(m.queuedTexts))
+		for _, qt := range m.queuedTexts {
+			if s := strings.Join(strings.Fields(qt), " "); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		joined := strings.Join(cleaned, " / ")
 		if len(m.queuedTexts) > 1 {
-			parts = append(parts, fmt.Sprintf("◷ Queued %d: %s", len(m.queuedTexts), prev))
+			parts = append(parts, fmt.Sprintf("◷ Queued %d: %s", len(m.queuedTexts), joined))
 		} else {
-			parts = append(parts, "◷ Queued: "+prev)
+			parts = append(parts, "◷ Queued: "+joined)
 		}
 	} else if m.queuedCount > 0 {
 		parts = append(parts, fmt.Sprintf("◷ Queued (%d)", m.queuedCount))
@@ -316,14 +348,19 @@ func (m *Model) computeComposerHeight(paneW, availH int) (editorH int, framed bo
 		return 1, false
 	}
 
-	disp := m.composer.DisplayText()
-	textW := max(1, paneW-render.MeasureWidth(m.composer.Prompt)-4)
-	lines := 1
-	if disp != "" {
-		lines = len(render.WrapText(disp, textW))
+	boxW := paneW
+	if paneW >= 14 {
+		boxW = paneW - 2
 	}
-	if lines > 12 {
-		lines = 12
+	innerW := max(1, boxW-2)
+	promptW := render.MeasureWidth(m.composer.Prompt)
+	if promptW >= innerW {
+		promptW = 0
+	}
+	textW := max(1, innerW-promptW)
+	lines := m.composer.VisualLineCount(textW)
+	if lines > 15 {
+		lines = 15
 	}
 	if len(m.composer.Attachments) > 0 {
 		lines++
@@ -364,9 +401,17 @@ func (m *Model) renderComposerArea(c *render.Canvas, hits *render.HitMap, rect l
 	}
 
 	if len(m.permissions) > 0 && m.composer.Empty() {
-		m.composer.Placeholder = permComposerPlaceholder
+		if canAllowAlways(m.permissions[0]) {
+			m.composer.Placeholder = permComposerPlaceholder
+		} else {
+			m.composer.Placeholder = permNoAlwaysPlaceholder
+		}
 	} else if m.turnActive && m.composer.Empty() {
-		m.composer.Placeholder = turnComposerPlaceholder
+		if m.isNative {
+			m.composer.Placeholder = turnComposerPlaceholder
+		} else {
+			m.composer.Placeholder = turnExternalPlaceholder
+		}
 	} else {
 		m.composer.Placeholder = defaultComposerPlaceholder
 	}
@@ -579,7 +624,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 
 	case atPopupHit:
-		m.confirmAtSelection(data.index)
+		m.confirmAtSelection(data.index, ctx)
 		return nil
 
 	case slashPopupHit:
@@ -598,6 +643,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 
 	case toggleCardHit:
 		m.selectedItem = data.itemIdx
+		m.selectedTarget = data.itemID
 		m.toggleItemExpanded(data.itemID)
 		return nil
 

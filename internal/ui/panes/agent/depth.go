@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,10 +17,17 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/clipboard"
 	"dodo/internal/textutil"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	uirt "dodo/internal/ui/runtime"
+)
+
+const (
+	maxPersistedHistory   = 500
+	maxComposerImages     = 4
+	maxAttachmentImgBytes = 10 * 1024 * 1024
 )
 
 type agentFormKind uint8
@@ -29,6 +37,7 @@ const (
 	formGoal
 	formLoop
 	formPasteEdit
+	formSessionSearch
 )
 
 type agentInfoKind uint8
@@ -43,14 +52,19 @@ const (
 )
 
 type depthState struct {
-	plan            []appport.PlanEntryInfo
-	planExpanded    bool
-	goal            *appport.GoalModeInfo
-	loop            *appport.LoopModeInfo
-	verification    string
-	thinkingDisplay string
-	turnStartedAt   time.Time
-	draft           string
+	plan             []appport.PlanEntryInfo
+	planExpanded     bool
+	planManualToggle bool
+	goal             *appport.GoalModeInfo
+	loop             *appport.LoopModeInfo
+	verification     string
+	autoVerify       string
+	goalMaxIters     int
+	loopMaxIters     int
+	thinkingDisplay  string
+	turnStartedAt    time.Time
+	draft            string
+	workspaceRoot    string
 
 	pendingImages []appport.PromptAttachment
 	nextImgID     int
@@ -62,21 +76,24 @@ type depthState struct {
 	historyPath   string
 	historyScope  string
 	historyLoaded bool
+	allHistory    []historyRecord
 
 	clipboardImageFn func() ([]byte, string, error)
 
-	formKind        agentFormKind
-	formModal       *kit.FormModal
-	pasteEditID     int
-	confirmModal    *kit.ConfirmModal
-	pendingRewindPt appport.RewindPointInfo
-	rewindCache     []appport.RewindPointInfo
+	formKind            agentFormKind
+	formModal           *kit.FormModal
+	pasteEditID         int
+	confirmModal        *kit.ConfirmModal
+	pendingRewindPt     appport.RewindPointInfo
+	pendingRewindPrompt string
+	rewindCache         []appport.RewindPointInfo
 
 	infoKind   agentInfoKind
 	infoModal  *kit.Modal
 	infoScroll int
 	mcpServers []appport.MCPServerStatusInfo
 	mcpSel     int
+	pasteSel   int
 	controlSel int
 }
 
@@ -181,11 +198,43 @@ func (m *Model) resolvedHistoryPath() string {
 	return filepath.Join(home, ".config", "dodo", "history.jsonl")
 }
 
+// SetWorkspaceRoot informs the pane of the workspace root path for workspace-relative
+// drag-and-drop @mentions and legacy history matching.
+func (m *Model) SetWorkspaceRoot(root string) {
+	if m == nil {
+		return
+	}
+	clean := strings.TrimSpace(root)
+	if clean != "" {
+		clean = filepath.Clean(clean)
+	}
+	if m.depth.workspaceRoot == clean {
+		return
+	}
+	m.depth.workspaceRoot = clean
+	m.depth.historyLoaded = false
+}
+
+func (m *Model) isCurrentWorkspaceHistory(recWS string) bool {
+	recWS = strings.TrimSpace(recWS)
+	if recWS == "" {
+		return true
+	}
+	if m.depth.historyScope != "" && recWS == m.depth.historyScope {
+		return true
+	}
+	if m.depth.workspaceRoot != "" && filepath.Clean(recWS) == filepath.Clean(m.depth.workspaceRoot) {
+		return true
+	}
+	return false
+}
+
 func (m *Model) ensureHistoryLoaded() {
 	if m.depth.historyLoaded || m.composer == nil {
 		return
 	}
 	m.depth.historyLoaded = true
+	m.depth.allHistory = nil
 	p := m.resolvedHistoryPath()
 	if p == "" {
 		return
@@ -196,7 +245,7 @@ func (m *Model) ensureHistoryLoaded() {
 	}
 	defer f.Close()
 	var entries []string
-	wsKey := m.depth.historyScope
+	var allRecs []historyRecord
 	rd := bufio.NewReaderSize(f, 32*1024)
 	for {
 		line, readErr := rd.ReadString('\n')
@@ -208,8 +257,12 @@ func (m *Model) ensureHistoryLoaded() {
 				if val == "" {
 					val = strings.TrimSpace(rec.Prompt)
 				}
-				if val != "" && rec.Workspace == wsKey {
-					entries = append(entries, val)
+				if val != "" {
+					rec.Text = val
+					allRecs = append(allRecs, rec)
+					if m.isCurrentWorkspaceHistory(rec.Workspace) {
+						entries = append(entries, val)
+					}
 				}
 			}
 		}
@@ -217,14 +270,18 @@ func (m *Model) ensureHistoryLoaded() {
 			break
 		}
 	}
+	if len(allRecs) > maxPersistedHistory {
+		allRecs = allRecs[len(allRecs)-maxPersistedHistory:]
+	}
+	m.depth.allHistory = allRecs
 	if len(entries) > 0 {
 		// Merge persisted entries before any in-memory entries already submitted this session.
 		existing := m.composer.HistoryEntries()
 		if len(existing) > 0 {
 			entries = append(entries, existing...)
 		}
-		if len(entries) > 500 {
-			entries = entries[len(entries)-500:]
+		if len(entries) > maxPersistedHistory {
+			entries = entries[len(entries)-maxPersistedHistory:]
 		}
 		m.composer.SetHistory(entries)
 	}
@@ -239,24 +296,85 @@ func (m *Model) persistPromptHistory(prompt string) {
 	if p == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
+	m.ensureHistoryLoaded()
+	wsTag := m.depth.historyScope
+	if wsTag == "" && m.depth.workspaceRoot != "" {
+		wsTag = filepath.Clean(m.depth.workspaceRoot)
+	}
+	if n := len(m.depth.allHistory); n > 0 && m.depth.allHistory[n-1].Text == prompt && m.depth.allHistory[n-1].Workspace == wsTag {
 		return
 	}
-	defer f.Close()
-	rec := historyRecord{Text: prompt, Workspace: m.depth.historyScope, TS: m.nowTime().Unix()}
-	if b, err := json.Marshal(rec); err == nil {
-		_, _ = f.Write(append(b, '\n'))
+	m.depth.allHistory = append(m.depth.allHistory, historyRecord{
+		Text:      prompt,
+		Workspace: wsTag,
+		TS:        m.nowTime().Unix(),
+	})
+	if len(m.depth.allHistory) > maxPersistedHistory {
+		m.depth.allHistory = m.depth.allHistory[len(m.depth.allHistory)-maxPersistedHistory:]
 	}
+	dir := filepath.Dir(p)
+	_ = os.MkdirAll(dir, 0o700)
+	var buf strings.Builder
+	for _, rec := range m.depth.allHistory {
+		if b, err := json.Marshal(rec); err == nil {
+			buf.Write(b)
+			buf.WriteByte('\n')
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".history-*.tmp")
+	if err != nil {
+		_ = os.WriteFile(p, []byte(buf.String()), 0o600)
+		return
+	}
+	tmpPath := tmp.Name()
+	_, werr := tmp.WriteString(buf.String())
+	_ = tmp.Chmod(0o600)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = os.Rename(tmpPath, p)
 }
 
 // --- History Reverse Search (Ctrl+R) ---
 
 func (m *Model) openHistoryPicker(ctx pane.Context) {
 	m.ensureHistoryLoaded()
-	entries := m.composer.HistoryEntries()
-	if len(entries) == 0 {
+	type histCand struct {
+		text   string
+		sameWS bool
+	}
+	seen := make(map[string]int)
+	var all []histCand
+	add := func(raw string, sameWS bool) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if idx, ok := seen[raw]; ok {
+			if sameWS {
+				all[idx].sameWS = true
+			}
+			// Move to newest position.
+			item := all[idx]
+			all = append(all[:idx], all[idx+1:]...)
+			all = append(all, item)
+			for i := idx; i < len(all); i++ {
+				seen[all[i].text] = i
+			}
+			return
+		}
+		seen[raw] = len(all)
+		all = append(all, histCand{text: raw, sameWS: sameWS})
+	}
+	for _, rec := range m.depth.allHistory {
+		add(rec.Text, m.isCurrentWorkspaceHistory(rec.Workspace))
+	}
+	for _, raw := range m.composer.HistoryEntries() {
+		add(raw, true)
+	}
+	if len(all) == 0 {
 		m.setNotice("Prompt history is empty", kit.ToneNeutral, ctx)
 		return
 	}
@@ -265,25 +383,33 @@ func (m *Model) openHistoryPicker(ctx pane.Context) {
 	m.activePicker = pickerHistory
 	m.pickerBusy = false
 	p := kit.NewFuzzyPicker("agent-history:"+m.paneUID, "Prompt History (Ctrl+R)")
-	p.Placeholder = "Search previous prompts…"
+	p.Placeholder = "Search previous prompts across workspaces…"
 	p.EmptyText = "No matching prompts"
 	p.Modal.WidthPct = 82
 	p.Modal.HeightPct = 68
-	items := make([]kit.PickerItem, 0, len(entries))
-	seen := make(map[string]bool, len(entries))
-	for i := len(entries) - 1; i >= 0; i-- {
-		raw := strings.TrimSpace(entries[i])
-		if raw == "" || seen[raw] {
-			continue
+	// Place same-workspace entries before cross-workspace entries (both newest-first).
+	items := make([]kit.PickerItem, 0, len(all))
+	for _, wantSameWS := range []bool{true, false} {
+		for i := len(all) - 1; i >= 0; i-- {
+			if all[i].sameWS != wantSameWS {
+				continue
+			}
+			raw := all[i].text
+			title := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\n", " ↵ ")
+			cat := "History"
+			tone := kit.ToneNeutral
+			if all[i].sameWS {
+				cat = "Workspace"
+				tone = kit.ToneAccent
+			}
+			items = append(items, kit.PickerItem{
+				ID:           fmt.Sprintf("h:%d", len(items)),
+				Title:        title,
+				Category:     cat,
+				CategoryTone: tone,
+				Data:         raw,
+			})
 		}
-		seen[raw] = true
-		title := strings.ReplaceAll(raw, "\n", " ↵ ")
-		items = append(items, kit.PickerItem{
-			ID:       fmt.Sprintf("h:%d", i),
-			Title:    title,
-			Category: "History",
-			Data:     raw,
-		})
 	}
 	p.SetItems(items)
 	m.picker = p
@@ -352,7 +478,12 @@ var imageExts = map[string]string{
 	".gif":  "image/gif",
 }
 
-func (m *Model) addImageAttachment(att appport.PromptAttachment, ctx pane.Context) {
+func (m *Model) addImageAttachment(att appport.PromptAttachment, ctx pane.Context) bool {
+	m.syncRemovedImageAttachments()
+	if len(m.depth.pendingImages) >= maxComposerImages {
+		m.setNotice(fmt.Sprintf("Max %d images per message", maxComposerImages), kit.ToneWarning, ctx)
+		return false
+	}
 	m.depth.nextImgID++
 	base := strings.TrimSpace(att.Label)
 	if base == "" {
@@ -365,6 +496,7 @@ func (m *Model) addImageAttachment(att appport.PromptAttachment, ctx pane.Contex
 	m.depth.pendingImages = append(m.depth.pendingImages, att)
 	m.composer.AddAttachment(chip)
 	m.setNotice("Attached "+base, kit.ToneSuccess, ctx)
+	return true
 }
 
 func (m *Model) syncRemovedImageAttachments() {
@@ -422,74 +554,138 @@ func parseDroppedPathToken(tok string) (string, bool) {
 	return clean, true
 }
 
+func resolveExistingRegularFile(raw string) (string, os.FileInfo, bool) {
+	clean, ok := parseDroppedPathToken(raw)
+	if !ok {
+		return "", nil, false
+	}
+	info, err := os.Stat(clean)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return "", nil, false
+	}
+	return filepath.Clean(clean), info, true
+}
+
 func (m *Model) tryAttachDroppedPaths(raw string, ctx pane.Context) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return false
 	}
-	var candidates []string
-	if strings.ContainsRune(trimmed, '\n') {
-		for _, ln := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
-			if strings.TrimSpace(ln) != "" {
-				candidates = append(candidates, ln)
-			}
-		}
-	} else {
-		candidates = textutil.ParseShellArgs(trimmed)
-	}
-	if len(candidates) == 0 {
-		return false
-	}
 	type resolvedDrop struct {
 		path  string
+		size  int64
 		isImg bool
-		mime  string
-		tooBg bool
 	}
 	var drops []resolvedDrop
-	for _, cand := range candidates {
-		clean, ok := parseDroppedPathToken(cand)
-		if !ok {
-			return false
+
+	// Fast-path: single unquoted or outer-quoted file path (supports paths with spaces).
+	if !strings.ContainsRune(trimmed, '\n') {
+		if clean, info, ok := resolveExistingRegularFile(trimmed); ok {
+			ext := strings.ToLower(filepath.Ext(clean))
+			_, isImg := imageExts[ext]
+			drops = []resolvedDrop{{path: clean, size: info.Size(), isImg: isImg}}
 		}
-		info, err := os.Stat(clean)
-		if err != nil {
-			return false
-		}
-		ext := strings.ToLower(filepath.Ext(clean))
-		if mime, isImg := imageExts[ext]; isImg && !info.IsDir() {
-			drops = append(drops, resolvedDrop{path: clean, isImg: true, mime: mime, tooBg: info.Size() > 8*1024*1024})
+	}
+
+	if len(drops) == 0 {
+		var candidates []string
+		if strings.ContainsRune(trimmed, '\n') {
+			for _, ln := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
+				if strings.TrimSpace(ln) != "" {
+					candidates = append(candidates, ln)
+				}
+			}
 		} else {
-			drops = append(drops, resolvedDrop{path: clean})
+			candidates = textutil.ParseShellArgs(trimmed)
+		}
+		if len(candidates) == 0 || len(candidates) > 8 {
+			return false
+		}
+		for _, cand := range candidates {
+			clean, info, ok := resolveExistingRegularFile(cand)
+			if !ok {
+				return false
+			}
+			ext := strings.ToLower(filepath.Ext(clean))
+			_, isImg := imageExts[ext]
+			drops = append(drops, resolvedDrop{path: clean, size: info.Size(), isImg: isImg})
 		}
 	}
 	if len(drops) == 0 {
 		return false
 	}
+
+	wsRoot := strings.TrimSpace(m.depth.workspaceRoot)
+	if wsRoot != "" {
+		wsRoot = filepath.Clean(wsRoot)
+	}
+	attachedImages := 0
+	attachedFiles := 0
+
 	for _, d := range drops {
 		if d.isImg {
-			if d.tooBg {
-				m.setNotice("Image exceeds 8MB limit: "+filepath.Base(d.path), kit.ToneWarning, ctx)
+			if d.size <= 0 {
+				m.setNotice("Empty image file: "+filepath.Base(d.path), kit.ToneWarning, ctx)
 				continue
 			}
-			data, err := os.ReadFile(d.path)
+			if d.size > maxAttachmentImgBytes {
+				m.setNotice("Image exceeds 10 MiB limit: "+filepath.Base(d.path), kit.ToneWarning, ctx)
+				continue
+			}
+			f, err := os.Open(d.path)
 			if err != nil {
 				continue
 			}
-			m.addImageAttachment(appport.PromptAttachment{
-				MimeType: d.mime,
+			data, rerr := io.ReadAll(io.LimitReader(f, maxAttachmentImgBytes+1))
+			_ = f.Close()
+			if rerr != nil || len(data) == 0 || len(data) > maxAttachmentImgBytes {
+				continue
+			}
+			detected := clipboard.DetectImageMIME(data)
+			if detected == "" {
+				m.setNotice("Unsupported or invalid image: "+filepath.Base(d.path), kit.ToneWarning, ctx)
+				continue
+			}
+			if m.addImageAttachment(appport.PromptAttachment{
+				MimeType: detected,
 				Data:     base64.StdEncoding.EncodeToString(data),
 				Path:     d.path,
 				Label:    filepath.Base(d.path),
-			}, ctx)
+			}, ctx) {
+				attachedImages++
+			}
 			continue
 		}
+		// Workspace-local non-image file -> insert clean inline @relpath mention.
+		if wsRoot != "" {
+			if rel, err := filepath.Rel(wsRoot, d.path); err == nil && rel != "" && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+				rel = filepath.ToSlash(rel)
+				mention := "@" + rel + " "
+				if strings.ContainsAny(rel, " \t") {
+					mention = `@"` + rel + `" `
+				}
+				cur := m.composer.FullText()
+				if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+					mention = " " + mention
+				}
+				m.composer.Insert(mention)
+				m.recordLocalMRUFile(rel)
+				if ctx.HostAction != nil {
+					ctx.HostAction(pane.HostAction{Kind: "mru_file", Target: rel})
+				}
+				attachedFiles++
+				continue
+			}
+		}
 		m.composer.AddAttachment(d.path)
+		attachedFiles++
 	}
-	if len(drops) == 1 && !drops[0].isImg {
+	if attachedImages > 0 && attachedFiles > 0 {
+		m.setNotice(fmt.Sprintf("Attached %d image(s) and %d file(s)", attachedImages, attachedFiles), kit.ToneInfo, ctx)
+	} else if attachedFiles == 1 && attachedImages == 0 {
 		m.setNotice("Attached "+filepath.Base(drops[0].path), kit.ToneInfo, ctx)
-	} else if len(drops) > 1 {
-		m.setNotice(fmt.Sprintf("Attached %d dropped files", len(drops)), kit.ToneInfo, ctx)
+	} else if attachedFiles > 1 && attachedImages == 0 {
+		m.setNotice(fmt.Sprintf("Attached %d dropped files", attachedFiles), kit.ToneInfo, ctx)
 	}
 	return true
 }
@@ -505,6 +701,9 @@ func (m *Model) readClipboardImageCmd() uirt.Cmd {
 		if reader != nil {
 			data, mime, err = reader()
 		} else {
+			if strings.TrimSpace(os.Getenv("SSH_TTY")) != "" || strings.TrimSpace(os.Getenv("SSH_CONNECTION")) != "" {
+				return clipboardImageMsg{err: fmt.Errorf("local clipboard unavailable over SSH — paste text or drop a file")}
+			}
 			if ctx == nil {
 				ctx = context.Background()
 			}
@@ -523,11 +722,13 @@ func (m *Model) readClipboardImageCmd() uirt.Cmd {
 		if len(data) == 0 {
 			return clipboardImageMsg{err: fmt.Errorf("clipboard does not contain an image")}
 		}
-		if len(data) > 8*1024*1024 {
-			return clipboardImageMsg{err: fmt.Errorf("clipboard image exceeds 8MB limit")}
+		if len(data) > maxAttachmentImgBytes {
+			return clipboardImageMsg{err: fmt.Errorf("clipboard image exceeds 10 MiB limit")}
 		}
-		if mime == "" {
-			mime = "image/png"
+		if detected := clipboard.DetectImageMIME(data); detected != "" {
+			mime = detected
+		} else if mime == "" {
+			return clipboardImageMsg{err: fmt.Errorf("clipboard image format unsupported")}
 		}
 		return clipboardImageMsg{
 			att: appport.PromptAttachment{

@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
@@ -41,6 +43,9 @@ func (m *Model) ensureTranscriptLayout(width int, th theme.Theme) {
 	}
 	m.syncCardSliceLen()
 
+	if m.mdCache != nil {
+		m.mdCache.ASCII = m.lastASCII
+	}
 	if m.lastCardWidth != width || m.lastThemeFP != th.Fingerprint || m.lastTheme.Name != th.Name {
 		m.invalidateAllCards()
 		m.lastCardWidth = width
@@ -205,8 +210,15 @@ func (m *Model) renderTranscript(c *render.Canvas, hits *render.HitMap, rect lay
 	if len(m.items) == 0 {
 		m.totalRows = 0
 		m.scrollOffset = 0
+		m.visibleAssistantID = ""
+		m.visibleCodeTarget = ""
 		m.renderWelcome(c, hits, rect, th, ctx)
 		return
+	}
+
+	if m.lastASCII != ctx.ASCII {
+		m.lastASCII = ctx.ASCII
+		m.invalidateAllCards()
 	}
 
 	contentRect := rect
@@ -244,19 +256,32 @@ func (m *Model) renderTranscript(c *render.Canvas, hits *render.HitMap, rect lay
 		return m.cardOffsets[i+1] > viewStart
 	})
 
+	m.visibleAssistantID = ""
+	m.visibleCodeTarget = ""
 	for i := firstCard; i < len(m.items); i++ {
 		cardTop := m.cardOffsets[i]
 		if cardTop >= viewEnd {
 			break
 		}
 		card := m.cards[i]
+		if m.items[i].Kind == "assistant" && strings.TrimSpace(m.items[i].Text) != "" {
+			m.visibleAssistantID = itemKey(i, m.items[i])
+		}
 		selected := !m.composerFocused && i == m.selectedItem
 		m.renderCard(c, hits, contentRect, cardTop, card, selected, th, ctx)
 	}
 
-	// Floating clickable "↓ Latest" pill when scrolled up away from bottom.
+	// Floating clickable jump-to-bottom pill when scrolled up away from bottom.
 	if !m.followBottom && m.scrollOffset < maxOff && contentRect.W >= 14 && contentRect.H >= 2 {
-		label := "↓ Latest"
+		remaining := maxOff - m.scrollOffset
+		label := fmt.Sprintf("↓ %d below · G", remaining)
+		if m.turnActive {
+			label = "↓ Streaming · G"
+		}
+		if ctx.ASCII {
+			label = strings.ReplaceAll(label, "↓", "v")
+			label = strings.ReplaceAll(label, "·", ".")
+		}
 		pillW := kit.MeasureButton(label)
 		px := contentRect.X + max(0, contentRect.W-pillW-1)
 		py := contentRect.Y + contentRect.H - 1
@@ -314,12 +339,12 @@ func (m *Model) renderCard(
 				c.SetCell(vp.X+1, sy+dy, ' ', th.BaseStyle())
 			}
 			diffRect := layout.Rect{X: vp.X + 2, Y: sy, W: vp.W - 2, H: visH}
-			card.diffView.ScrollY = visStart - diffTop
 			if m.search.active {
 				card.diffView.SetSearch(m.search.query)
 			} else {
 				card.diffView.SetSearch("")
 			}
+			card.diffView.ScrollY = visStart - diffTop
 			card.diffView.Render(c.Sub(diffRect), nil, diffRect, th)
 		}
 	}
@@ -328,6 +353,16 @@ func (m *Model) renderCard(
 	for tIdx, row := range card.tailRows {
 		drawRow(tailBase+tIdx, row)
 	}
+}
+
+func (m *Model) isRowSelected(row transcriptRow, cardSelected bool) bool {
+	if m.composerFocused {
+		return false
+	}
+	if m.selectedTarget != "" {
+		return row.targetID != "" && row.targetID == m.selectedTarget
+	}
+	return cardSelected && row.toggleCard
 }
 
 func (m *Model) renderTranscriptRow(
@@ -340,11 +375,15 @@ func (m *Model) renderTranscriptRow(
 	th theme.Theme,
 	ctx pane.Context,
 ) {
+	if strings.HasPrefix(row.targetID, "code:") {
+		m.visibleCodeTarget = row.targetID
+	}
 	if row.fill {
 		c.Fill(rowRect, ' ', row.fillSt)
 	}
+	rowSel := m.isRowSelected(row, selected)
 	prefixSt := row.prefixSt
-	if selected && row.toggleCard {
+	if rowSel {
 		prefixSt = tcell.StyleDefault.Foreground(th.Accent).Background(th.SurfaceAccent).Bold(true)
 		c.Fill(rowRect, ' ', th.SelectionStyle())
 	}
@@ -360,7 +399,14 @@ func (m *Model) renderTranscriptRow(
 		if len(rowMatches) > 0 {
 			m.drawSearchHighlightedRow(c, layout.Rect{X: contentX, Y: rowRect.Y, W: contentW, H: 1}, row, rowMatches, th)
 		} else if row.mdLine != nil {
-			kit.DrawRenderedLine(c, layout.Rect{X: contentX, Y: rowRect.Y, W: contentW, H: 1}, *row.mdLine)
+			if rowSel {
+				hlLine := *row.mdLine
+				hlLine.Fill = true
+				hlLine.Style = th.SelectionStyle()
+				kit.DrawRenderedLine(c, layout.Rect{X: contentX, Y: rowRect.Y, W: contentW, H: 1}, hlLine)
+			} else {
+				kit.DrawRenderedLine(c, layout.Rect{X: contentX, Y: rowRect.Y, W: contentW, H: 1}, *row.mdLine)
+			}
 		} else if len(row.runs) > 0 {
 			x := contentX
 			rem := contentW
@@ -369,7 +415,7 @@ func (m *Model) renderTranscriptRow(
 					break
 				}
 				st := sp.style
-				if selected && row.toggleCard {
+				if rowSel {
 					st = st.Background(th.SurfaceAccent)
 				}
 				w := c.DrawText(x, rowRect.Y, rem, sp.text, st)

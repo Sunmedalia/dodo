@@ -48,6 +48,9 @@ type welcomePaletteHit struct{}
 type welcomeToolsLoadedMsg struct {
 	items           []welcomeTool
 	thinkingDisplay string
+	autoVerify      string
+	goalMaxIters    int
+	loopMaxIters    int
 	showToolArgs    bool
 	showTimestamps  bool
 	showTokenSpeed  bool
@@ -97,6 +100,9 @@ func (m *Model) maybeFetchWelcomeTools() runtime.Cmd {
 		return welcomeToolsLoadedMsg{
 			items:           collectWelcomeTools(eco.ExternalHarnesses),
 			thinkingDisplay: eco.ThinkingDisplay,
+			autoVerify:      eco.AutoVerify,
+			goalMaxIters:    eco.GoalMaxIterations,
+			loopMaxIters:    eco.LoopDefaultMaxIters,
 			showToolArgs:    eco.ShowToolArgs,
 			showTimestamps:  eco.ShowTimestamps,
 			showTokenSpeed:  eco.ShowTokenSpeed,
@@ -157,6 +163,15 @@ func (m *Model) handleWelcomeToolsMsg(msg welcomeToolsLoadedMsg) {
 		m.showToolArgs = msg.showToolArgs
 		m.showTimestamps = msg.showTimestamps
 		m.showTokenSpeed = msg.showTokenSpeed
+		if msg.autoVerify != "" {
+			m.depth.autoVerify = msg.autoVerify
+		}
+		if msg.goalMaxIters > 0 {
+			m.depth.goalMaxIters = msg.goalMaxIters
+		}
+		if msg.loopMaxIters > 0 {
+			m.depth.loopMaxIters = msg.loopMaxIters
+		}
 		if msg.thinkingDisplay != "" && m.depth.thinkingDisplay == "" {
 			m.depth.thinkingDisplay = msg.thinkingDisplay
 		}
@@ -211,7 +226,7 @@ func (m *Model) welcomeRows(ctx pane.Context) []welcomeRow {
 	rows = append(rows,
 		welcomeRow{id: "native", label: "dodo", hint: nativeHint, accentHint: needsModel},
 		welcomeRow{id: "shell", label: "Terminal", hint: "Shell"},
-		welcomeRow{id: "workspace", label: "New workspace", hint: "Alt+N"},
+		welcomeRow{id: "workspace", label: "New workspace", hint: "^B W"},
 		welcomeRow{id: "resume", label: "Resume a conversation", hint: "/resume"},
 	)
 
@@ -326,14 +341,11 @@ func (m *Model) activateWelcomeRow(row welcomeRow, ctx pane.Context) runtime.Cmd
 		m.openResumePicker()
 		return m.listAgentSessionsCmd()
 	default:
-		if row.hooked && ctx.HostAction != nil {
+		if ctx.HostAction != nil {
 			ctx.HostAction(pane.HostAction{Kind: "launch_cli", Target: row.id, Title: row.label})
 			return nil
 		}
-		if ctx.HostAction != nil {
-			ctx.HostAction(pane.HostAction{Kind: "open_settings", Target: "hooks"})
-		}
-		m.setNotice("Enable dodo hook in Settings → External Hooks to launch "+row.label, kit.ToneInfo, ctx)
+		m.setNotice("CLI launcher unavailable for "+row.label, kit.ToneWarning, ctx)
 		return nil
 	}
 }

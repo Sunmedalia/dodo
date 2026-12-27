@@ -2,6 +2,7 @@ package kit
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -249,6 +250,18 @@ func absDiff(a, b int) int {
 	return a - b
 }
 
+// VisualLineCount returns the exact wrapped visual line count for textW using
+// the same grapheme/paste layout engine as Render.
+func (m *MultilineComposer) VisualLineCount(textW int) int {
+	if m == nil {
+		return 1
+	}
+	if len(m.runes) == 0 {
+		return 1
+	}
+	return max(1, len(m.buildVisualLayout(textW, theme.Theme{}).lines))
+}
+
 // Render draws attachment pills, prompt prefix, wrapped multiline content,
 // paste folding pills, optional scrollbar, and calls Canvas.SetIMEAnchor when
 // Focused is true.
@@ -286,11 +299,13 @@ func (m *MultilineComposer) Render(c *render.Canvas, hm *render.HitMap, rect lay
 	m.lastEditorRect = editorRect
 	m.lastTotalLines = len(vl.lines)
 
-	if vl.cursorRow < m.scrollY {
-		m.scrollY = vl.cursorRow
-	}
-	if vl.cursorRow >= m.scrollY+editorRect.H {
-		m.scrollY = vl.cursorRow - editorRect.H + 1
+	if !m.scrollManual {
+		if vl.cursorRow < m.scrollY {
+			m.scrollY = vl.cursorRow
+		}
+		if vl.cursorRow >= m.scrollY+editorRect.H {
+			m.scrollY = vl.cursorRow - editorRect.H + 1
+		}
 	}
 	maxScroll := max(0, len(vl.lines)-editorRect.H)
 	if m.scrollY > maxScroll {
@@ -376,6 +391,22 @@ func (m *MultilineComposer) Render(c *render.Canvas, hm *render.HitMap, rect lay
 	}
 }
 
+func formatAttachmentPillLabel(att string) string {
+	if rest, ok := strings.CutPrefix(att, "img#"); ok {
+		if _, name, ok2 := strings.Cut(rest, ":"); ok2 && name != "" {
+			return "🖼 " + name + " ×"
+		}
+		return "🖼 " + rest + " ×"
+	}
+	if rest, ok := strings.CutPrefix(att, "img:"); ok && rest != "" {
+		return "🖼 " + rest + " ×"
+	}
+	if filepath.IsAbs(att) {
+		return "📎 " + filepath.Base(att) + " ×"
+	}
+	return "📎 @" + att + " ×"
+}
+
 func (m *MultilineComposer) renderAttachmentBar(c *render.Canvas, hm *render.HitMap, bar layout.Rect, th theme.Theme) {
 	x := bar.X
 	endX := bar.X + bar.W
@@ -383,7 +414,7 @@ func (m *MultilineComposer) renderAttachmentBar(c *render.Canvas, hm *render.Hit
 		if x >= endX {
 			break
 		}
-		label := "@" + att
+		label := formatAttachmentPillLabel(att)
 		w := DrawBadge(c, x, bar.Y, endX-x, label, ToneInfo, th)
 		if w > 0 && hm != nil {
 			hm.Add(render.HitTarget{

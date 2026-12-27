@@ -2,6 +2,7 @@ package kit
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"dodo/internal/core/layout"
 	"dodo/internal/syntax"
@@ -10,6 +11,7 @@ import (
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
 const defaultMarkdownCacheCap = 512
@@ -24,6 +26,8 @@ type MarkdownCacheKey struct {
 	ThemeFingerprint uint64
 	IsDark           bool
 	Transparent      bool
+	NoColor          bool
+	ASCII            bool
 	AgentOutput      bool
 	Streaming        bool
 	AllowFrontmatter bool
@@ -56,6 +60,8 @@ type mdRendererKey struct {
 	themeFingerprint uint64
 	isDark           bool
 	transparent      bool
+	noColor          bool
+	ascii            bool
 	agentOutput      bool
 }
 
@@ -64,6 +70,7 @@ type mdRendererKey struct {
 // the active tail block and scrollable width probes never thrash cache entries.
 type MarkdownCache struct {
 	MaxEntries int
+	ASCII      bool
 
 	entries   map[mdCacheSlotKey]*mdCacheEntry
 	renderers map[mdRendererKey]*md.Renderer
@@ -86,6 +93,13 @@ func NewMarkdownCache(maxEntries int) *MarkdownCache {
 // NewMarkdownRenderer builds an *md.Renderer configured from th using theme
 // tokens and shared SyntaxStyle highlighting.
 func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
+	return NewMarkdownRendererWithASCII(th, agentOutput, false)
+}
+
+// NewMarkdownRendererWithASCII builds an *md.Renderer configured from th with
+// explicit ASCII fallback mode, NoColor propagation, muted agent syntax, and
+// agent diff line-marker coloring.
+func NewMarkdownRendererWithASCII(th theme.Theme, agentOutput, ascii bool) *md.Renderer {
 	codeBG := th.CodeBG
 	if !codeBG.Valid() {
 		codeBG = th.Surface0
@@ -125,6 +139,7 @@ func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
 		CodeBG:        codeBG,
 		TableHeaderBG: tableHdrBG,
 		InlineCodeFG:  inlineFG,
+		NoColor:       th.NoColor,
 	}
 	styles := md.Styles{
 		Base:        th.BaseStyle(),
@@ -147,14 +162,43 @@ func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
 		styles.InlineCode = tcell.StyleDefault.Bold(true)
 		styles.TableHeader = tcell.StyleDefault.Bold(true).Underline(true)
 	}
+	mutedTheme := th
+	if agentOutput && !th.NoColor {
+		mutedTheme.Accent = th.TextMuted
+		mutedTheme.Info = th.TextPrimary
+		mutedTheme.Success = th.TextPrimary
+		mutedTheme.Warning = th.TextPrimary
+	}
+	dotSep := " · "
+	if ascii {
+		dotSep = " . "
+	}
 	cb := md.Callbacks{
 		SyntaxStyle: func(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
 			return SyntaxStyle(th, tok, bg)
 		},
 		AgentSyntaxStyle: func(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
-			return SyntaxStyle(th, tok, bg)
+			return SyntaxStyle(mutedTheme, tok, bg)
 		},
-		DotSep: " · ",
+		AgentDiffRuns: func(line string, base tcell.Style) []md.StyledRun {
+			if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
+				return []md.StyledRun{{Text: line, Style: base}}
+			}
+			marker := base.Bold(true)
+			if !th.NoColor {
+				fg := th.Success
+				if line[0] == '-' {
+					fg = th.Error
+				}
+				marker = tcell.StyleDefault.Foreground(fg).Background(base.GetBackground()).Bold(true)
+			}
+			return []md.StyledRun{
+				{Text: line[:1], Style: marker},
+				{Text: line[1:], Style: base},
+			}
+		},
+		ASCII:  ascii,
+		DotSep: dotSep,
 	}
 	return md.NewRenderer(pal, styles, cb, agentOutput)
 }
@@ -168,6 +212,8 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 		themeFingerprint: th.Fingerprint,
 		isDark:           th.IsDark,
 		transparent:      th.Surface0 == tcell.ColorDefault,
+		noColor:          th.NoColor,
+		ascii:            mc.ASCII,
 		agentOutput:      agentOutput,
 	}
 	if r, ok := mc.renderers[rk]; ok {
@@ -176,7 +222,7 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 	if len(mc.renderers) >= 32 {
 		clear(mc.renderers)
 	}
-	r := NewMarkdownRenderer(th, agentOutput)
+	r := NewMarkdownRendererWithASCII(th, agentOutput, mc.ASCII)
 	mc.renderers[rk] = r
 	return r
 }
@@ -205,6 +251,8 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 		ThemeFingerprint: th.Fingerprint,
 		IsDark:           th.IsDark,
 		Transparent:      transparent,
+		NoColor:          th.NoColor,
+		ASCII:            mc.ASCII,
 		AgentOutput:      opts.AgentOutput,
 		Streaming:        opts.Streaming,
 		AllowFrontmatter: opts.AllowFrontmatter,
@@ -225,12 +273,17 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 				entry.key.ThemeFingerprint == th.Fingerprint &&
 				entry.key.IsDark == th.IsDark &&
 				entry.key.Transparent == transparent &&
+				entry.key.NoColor == th.NoColor &&
+				entry.key.ASCII == mc.ASCII &&
 				entry.key.AgentOutput == opts.AgentOutput &&
 				entry.key.AllowFrontmatter == opts.AllowFrontmatter &&
 				entry.key.ShowCodeLineNums == opts.ShowCodeLineNums
 			if sameLayout && len(content) > len(entry.content) && strings.HasPrefix(content, entry.content) {
 				r := mc.rendererFor(th, opts.AgentOutput)
 				lines := r.Render(content, width, opts, &entry.streamState)
+				if !opts.Streaming {
+					entry.streamState = md.StreamingState{}
+				}
 				entry.key = key
 				entry.content = content
 				entry.lines = lines
@@ -242,6 +295,9 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 			r := mc.rendererFor(th, opts.AgentOutput)
 			entry.streamState = md.StreamingState{}
 			lines := r.Render(content, width, opts, &entry.streamState)
+			if !opts.Streaming {
+				entry.streamState = md.StreamingState{}
+			}
 			entry.key = key
 			entry.content = content
 			entry.lines = lines
@@ -258,6 +314,9 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 		lastAccess: mc.accessSeq,
 	}
 	entry.lines = r.Render(content, width, opts, &entry.streamState)
+	if !opts.Streaming {
+		entry.streamState = md.StreamingState{}
+	}
 	mc.stats.Misses++
 	if itemID != "" {
 		mc.entries[slot] = entry
@@ -689,6 +748,69 @@ func renderedLineText(line md.RenderedLine) string {
 	return sb.String()
 }
 
+type mdHighlightSpan struct {
+	start int
+	end   int
+}
+
+func findCaseInsensitiveSpans(text, qLow string) []mdHighlightSpan {
+	if text == "" || qLow == "" {
+		return nil
+	}
+	if isASCIIString(text) && isASCIIString(qLow) {
+		low := strings.ToLower(text)
+		qLen := len(qLow)
+		var out []mdHighlightSpan
+		pos := 0
+		for pos <= len(low)-qLen {
+			idx := strings.Index(low[pos:], qLow)
+			if idx < 0 {
+				break
+			}
+			start := pos + idx
+			out = append(out, mdHighlightSpan{start: start, end: start + qLen})
+			pos = start + qLen
+		}
+		return out
+	}
+	type runeSpan struct {
+		start int
+		end   int
+		r     rune
+	}
+	var spans []runeSpan
+	for pos := 0; pos < len(text); {
+		r, sz := utf8.DecodeRuneInString(text[pos:])
+		spans = append(spans, runeSpan{start: pos, end: pos + sz, r: r})
+		pos += sz
+	}
+	var out []mdHighlightSpan
+	for i := 0; i < len(spans); {
+		matchedEnd := -1
+		var folded strings.Builder
+		for j := i; j < len(spans); j++ {
+			folded.WriteString(strings.ToLower(string(spans[j].r)))
+			s := folded.String()
+			if len(s) == len(qLow) {
+				if s == qLow {
+					matchedEnd = j
+				}
+				break
+			}
+			if len(s) > len(qLow) || !strings.HasPrefix(qLow, s) {
+				break
+			}
+		}
+		if matchedEnd >= i {
+			out = append(out, mdHighlightSpan{start: spans[i].start, end: spans[matchedEnd].end})
+			i = matchedEnd + 1
+		} else {
+			i++
+		}
+	}
+	return out
+}
+
 func drawRenderedLineHighlighted(c *render.Canvas, rect layout.Rect, line md.RenderedLine, qLow string, hlSt tcell.Style) {
 	if line.Fill {
 		c.Fill(layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}, ' ', line.Style)
@@ -697,15 +819,46 @@ func drawRenderedLineHighlighted(c *render.Canvas, rect layout.Rect, line md.Ren
 		drawTextHighlighted(c, rect.X, rect.Y, rect.W, line.Text, qLow, line.Style, hlSt)
 		return
 	}
+	if qLow == "" {
+		DrawRenderedLine(c, rect, line)
+		return
+	}
+	full := renderedLineText(line)
+	matches := findCaseInsensitiveSpans(full, qLow)
+	if len(matches) == 0 {
+		DrawRenderedLine(c, rect, line)
+		return
+	}
 	x := rect.X
 	rem := rect.W
+	bytePos := 0
+	mIdx := 0
 	for _, run := range line.Runs {
 		if rem <= 0 {
 			break
 		}
-		w := drawTextHighlighted(c, x, rect.Y, rem, run.Text, qLow, run.Style, hlSt)
-		x += w
-		rem -= w
+		g := uniseg.NewGraphemes(run.Text)
+		for g.Next() {
+			if rem <= 0 {
+				break
+			}
+			str := g.Str()
+			startByte := bytePos
+			bytePos += len(str)
+			for mIdx < len(matches) && matches[mIdx].end <= startByte {
+				mIdx++
+			}
+			st := run.Style
+			if mIdx < len(matches) && startByte >= matches[mIdx].start && startByte < matches[mIdx].end {
+				st = hlSt
+			}
+			w := c.DrawText(x, rect.Y, rem, str, st)
+			if w == 0 {
+				break
+			}
+			x += w
+			rem -= w
+		}
 	}
 }
 
@@ -713,26 +866,36 @@ func drawTextHighlighted(c *render.Canvas, x, y, maxW int, text, qLow string, ba
 	if maxW <= 0 || text == "" {
 		return 0
 	}
-	if qLow == "" || !isASCIIString(text) || !isASCIIString(qLow) {
+	if qLow == "" {
 		return c.DrawText(x, y, maxW, text, baseSt)
 	}
-	low := strings.ToLower(text)
-	pos := 0
+	matches := findCaseInsensitiveSpans(text, qLow)
+	if len(matches) == 0 {
+		return c.DrawText(x, y, maxW, text, baseSt)
+	}
 	drawn := 0
-	for pos < len(text) && drawn < maxW {
-		idx := strings.Index(low[pos:], qLow)
-		if idx < 0 {
-			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos:], baseSt)
+	bytePos := 0
+	mIdx := 0
+	g := uniseg.NewGraphemes(text)
+	for g.Next() {
+		if drawn >= maxW {
 			break
 		}
-		if idx > 0 {
-			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos:pos+idx], baseSt)
+		str := g.Str()
+		startByte := bytePos
+		bytePos += len(str)
+		for mIdx < len(matches) && matches[mIdx].end <= startByte {
+			mIdx++
 		}
-		end := pos + idx + len(qLow)
-		if drawn < maxW {
-			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos+idx:end], hlSt)
+		st := baseSt
+		if mIdx < len(matches) && startByte >= matches[mIdx].start && startByte < matches[mIdx].end {
+			st = hlSt
 		}
-		pos = end
+		w := c.DrawText(x+drawn, y, maxW-drawn, str, st)
+		if w == 0 {
+			break
+		}
+		drawn += w
 	}
 	return drawn
 }

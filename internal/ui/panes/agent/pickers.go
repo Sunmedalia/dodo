@@ -58,17 +58,33 @@ func (m *Model) handleRewindPointsMsg(msg rewindPointsMsg, ctx pane.Context) {
 		if title == "" {
 			title = id
 		}
-		cat := ""
+		cat := "chat"
+		detail := "conversation only"
 		if pt.FilesCount > 0 {
 			cat = fmt.Sprintf("%df", pt.FilesCount)
+			previewFiles := pt.Files
+			if len(previewFiles) > 3 {
+				previewFiles = previewFiles[:3]
+			}
+			if len(previewFiles) > 0 {
+				detail = fmt.Sprintf("%d file(s): %s", pt.FilesCount, strings.Join(previewFiles, ", "))
+				if pt.FilesCount > 3 {
+					detail += "…"
+				}
+			} else {
+				detail = fmt.Sprintf("%d file(s)", pt.FilesCount)
+			}
+		}
+		if strings.TrimSpace(pt.CreatedAt) != "" {
+			detail = strings.TrimSpace(pt.CreatedAt) + " · " + detail
 		}
 		items = append(items, kit.PickerItem{
 			ID:           id,
 			Title:        title,
 			Category:     cat,
 			CategoryTone: kit.ToneInfo,
-			Detail:       strings.TrimSpace(pt.CreatedAt + " " + pt.ID),
-			Keywords:     strings.Join(pt.Files, " "),
+			Detail:       detail,
+			Keywords:     strings.Join(pt.Files, " ") + " " + pt.ID,
 			Data:         pt,
 		})
 	}
@@ -86,15 +102,36 @@ func (m *Model) handleAgentSessionsMsg(msg agentSessionsMsg, ctx pane.Context) {
 		m.setNotice(fmt.Sprintf("Session list failed: %v", msg.err), kit.ToneError, ctx)
 		return
 	}
-	items := make([]kit.PickerItem, 0, len(msg.sessions))
+	items := make([]kit.PickerItem, 0, len(msg.sessions)+1)
+	if len(msg.sessions) > 0 {
+		items = append(items, kit.PickerItem{
+			ID:           "__search_sessions",
+			Title:        "Search Across All Transcripts (Full-Text)…",
+			Category:     "search",
+			CategoryTone: kit.ToneInfo,
+			Detail:       "Search message bodies, tool calls, and outputs across saved sessions",
+			Keywords:     "search grep find full text transcripts",
+		})
+	}
 	for _, sess := range msg.sessions {
 		title := strings.TrimSpace(sess.Title)
 		if title == "" {
 			title = sess.ID
 		}
+		isCur := m.sessionID != "" && sess.ID == m.sessionID
+		cat := sess.Model
+		tone := kit.ToneAccent
+		if isCur {
+			title = "* " + title
+			cat = "current"
+			tone = kit.ToneSuccess
+		}
 		var details []string
 		if sess.MessageCount > 0 {
 			details = append(details, fmt.Sprintf("%d msgs", sess.MessageCount))
+		}
+		if sess.Model != "" && isCur {
+			details = append(details, sess.Model)
 		}
 		if sess.UpdatedAt != "" {
 			details = append(details, sess.UpdatedAt)
@@ -102,10 +139,10 @@ func (m *Model) handleAgentSessionsMsg(msg agentSessionsMsg, ctx pane.Context) {
 		items = append(items, kit.PickerItem{
 			ID:           sess.ID,
 			Title:        title,
-			Category:     sess.Model,
-			CategoryTone: kit.ToneAccent,
+			Category:     cat,
+			CategoryTone: tone,
 			Detail:       strings.Join(details, " · "),
-			Keywords:     sess.ID + " " + sess.ProviderID,
+			Keywords:     sess.ID + " " + sess.ProviderID + " " + sess.Model,
 		})
 	}
 	m.picker.EmptyText = "No saved sessions available"
@@ -132,6 +169,9 @@ func (m *Model) handlePickerKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cm
 			m.composer.Focused = true
 			return m.openAgentConfigOverlay(agentCfgProviders)
 		}
+	}
+	if m.activePicker == pickerHistory && kit.NormalizeKey(ev) == "tab" {
+		ev = tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)
 	}
 	act := m.picker.HandleKey(ev)
 	if act.Canceled {
@@ -179,18 +219,20 @@ func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime
 				m.openRewindConfirm(pt)
 				return nil
 			}
-			// Conversation-only rewind point (node:<id>): restore prompt and call RewindToPoint(restoreFiles=false).
-			if strings.TrimSpace(pt.Prompt) != "" && m.composer.Empty() {
-				m.composer.SetValue(pt.Prompt)
-			}
+			// Conversation-only rewind point (node:<id>): restore prompt only after RPC succeeds.
+			m.depth.pendingRewindPrompt = strings.TrimSpace(pt.Prompt)
 			m.setNotice("Rewinding conversation…", kit.ToneInfo, ctx)
 			return m.rewindWithOptionsCmd(item.ID, false)
 		}
 		m.setNotice("Rewinding…", kit.ToneInfo, ctx)
 		return m.rewindAgentCmd(item.ID)
 	case pickerResume, pickerSessionSearch:
+		if item.ID == "__search_sessions" {
+			m.openSessionSearchForm()
+			return nil
+		}
 		if m.turnActive {
-			m.setNotice("Cancel active turn (Ctrl+C) before resuming another session", kit.ToneWarning, ctx)
+			m.setNotice("Cancel active turn (Esc/Ctrl+C) before resuming another session", kit.ToneWarning, ctx)
 			return nil
 		}
 		m.setNotice("Resuming session…", kit.ToneInfo, ctx)
@@ -201,9 +243,11 @@ func (m *Model) confirmPickerItem(item kit.PickerItem, ctx pane.Context) runtime
 		}
 		return nil
 	case pickerVerify:
-		return m.setVerifyCmd(item.ID)
+		cmd, _ := m.applyVerifyPolicy(item.ID, ctx)
+		return cmd
 	case pickerThinking:
-		return m.setThinkingDisplayCmd(item.ID, ctx)
+		cmd, _ := m.setThinkingDisplayCmd(item.ID, ctx)
+		return cmd
 	case pickerModel:
 		switch item.ID {
 		case "__fetch_models":

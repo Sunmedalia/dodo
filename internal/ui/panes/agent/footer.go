@@ -53,7 +53,7 @@ func (m *Model) renderComposerFooter(c *render.Canvas, hits *render.HitMap, rect
 
 	caret := " ▾"
 	dotSep := " · "
-	showEffort := m.isNative || m.config != nil || m.reasoningEffort != ""
+	showEffort := m.isNative || (!m.hasSnapshot && m.config != nil) || m.reasoningEffort != ""
 	effortLbl := strings.TrimSpace(m.reasoningEffort)
 	if effortLbl == "" {
 		effortLbl = "Effort"
@@ -91,7 +91,8 @@ func (m *Model) renderComposerFooter(c *render.Canvas, hits *render.HitMap, rect
 	speedX := right - speedW
 	if speed != "" && speedX-left >= required+len(ctxVal)+len(cacheVal)+6 {
 		right = speedX - 3
-		c.DrawText(speedX, rect.Y+rect.H-1, speedW, speed, th.MutedStyle())
+		speedSt := tcell.StyleDefault.Foreground(th.Info).Background(th.Surface0)
+		c.DrawText(speedX, rect.Y+rect.H-1, speedW, speed, speedSt)
 		if rect.H == 1 {
 			maxFX = right
 		}
@@ -166,7 +167,7 @@ func (m *Model) renderComposerFooter(c *render.Canvas, hits *render.HitMap, rect
 	}
 
 	// 1. Model dropdown pill.
-	if m.model != "" || m.isNative || m.config != nil {
+	if m.model != "" || m.isNative || (!m.hasSnapshot && m.config != nil) {
 		label := strings.TrimSpace(m.model)
 		st := th.MutedStyle()
 		if label == "" {

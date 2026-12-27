@@ -527,8 +527,8 @@ func TestThinkingAndToolCollapseExpandWithDiffView(t *testing.T) {
 				PaneUID:  "pn-cards",
 				Revision: 1,
 				Items: []appport.TranscriptItem{
-					{ID: "th1", Kind: "thinking", Text: "Deep secret reasoning line\nSecond thought", Finished: true},
-					{ID: "t1", Kind: "tool", ToolName: "Edit", ToolStatus: "done", Summary: "internal/demo.go", Detail: sampleDiff, Finished: true},
+					{ID: "th1", Kind: "thinking", Text: "Deep secret reasoning line\nSecond thought", Collapsed: true, Finished: true},
+					{ID: "t1", Kind: "tool", ToolName: "Edit", ToolStatus: "done", Summary: "internal/demo.go", Detail: sampleDiff, Collapsed: true, Finished: true},
 				},
 			},
 		},
@@ -592,12 +592,13 @@ func TestThinkingAndToolCollapseExpandWithDiffView(t *testing.T) {
 		t.Fatal("expected tool card to collapse after second click")
 	}
 
-	// Toggle thinking card via keyboard (Esc -> browse mode -> Up -> Enter).
+	// Toggle thinking card via keyboard (Esc -> browse mode -> [ -> [ -> Enter).
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	if m.AcceptsRawKeys() {
 		t.Fatal("AcceptsRawKeys should be false in transcript browse mode")
 	}
-	h.SendKey(tcell.KeyUp, 0, tcell.ModNone)
+	h.SendKey(tcell.KeyRune, '[', tcell.ModNone) // selects latest collapsible (t1)
+	h.SendKey(tcell.KeyRune, '[', tcell.ModNone) // steps back to th1
 	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	if !strings.Contains(h.ViewText(), "▾ Thinking") || !strings.Contains(h.ViewText(), "Second thought") {
 		t.Fatalf("expected thinking card expanded via Enter:\n%s", h.ViewText())
@@ -715,7 +716,7 @@ func TestComposerSubmitQueueCancelNewlineAndIME(t *testing.T) {
 			PaneUID:  "pn-comp",
 			Revision: 1,
 			Kind:     "snapshot",
-			Snapshot: &appport.AgentTranscriptSnapshot{PaneUID: "pn-comp", Revision: 1},
+			Snapshot: &appport.AgentTranscriptSnapshot{PaneUID: "pn-comp", Revision: 1, IsNative: true},
 		},
 	})
 
@@ -862,11 +863,12 @@ func TestSlashCommandsAndInlinePickers(t *testing.T) {
 	}
 	ag.mu.Unlock()
 
-	// /resume opens inline session picker -> select sess-2.
+	// /resume opens inline session picker (index 0 = Full-Text Search, index 1 = sess-1, index 2 = sess-2).
 	runCmd("/resume")
 	if !strings.Contains(h.ViewText(), "Resume Session") || !strings.Contains(h.ViewText(), "UI streaming pane") {
 		t.Fatalf("expected resume picker modal:\n%s", h.ViewText())
 	}
+	h.SendKey(tcell.KeyDown, 0, tcell.ModNone)
 	h.SendKey(tcell.KeyDown, 0, tcell.ModNone)
 	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	h.DrainCmds(context.Background())
@@ -981,8 +983,8 @@ func TestScrollAutoFollowLockAndJumpToLatest(t *testing.T) {
 	if m.scrollOffset != lockedOff {
 		t.Fatalf("scrollOffset moved while locked: got %d want %d", m.scrollOffset, lockedOff)
 	}
-	if !strings.Contains(scrolledView, "↓ Latest") {
-		t.Fatalf("expected ↓ Latest pill while scrolled up:\n%s", scrolledView)
+	if !strings.Contains(scrolledView, "below · G") {
+		t.Fatalf("expected ↓ N below · G pill while scrolled up:\n%s", scrolledView)
 	}
 
 	// Click "↓ Jump to latest" pill via HitMap -> jumps to bottom & resumes auto-follow.
@@ -1176,7 +1178,9 @@ func TestAsyncCommandsConcurrentRaceSafety(t *testing.T) {
 	cmds = append(cmds, m.submitComposerText("check @README.md", ctx))
 	cmds = append(cmds, m.dispatchPermission(appport.PermissionItem{ID: "p1", Title: "Run"}, "allow_once", ctx))
 	cmds = append(cmds, m.listFilesTreeCmd("READ", 1))
-	cmds = append(cmds, m.executeSlashCommand("/compact focus", ctx))
+	if slashCmd, _ := m.executeSlashCommand("/compact focus", ctx); slashCmd != nil {
+		cmds = append(cmds, slashCmd)
+	}
 
 	results := make(chan runtime.Msg, len(cmds))
 	var wg sync.WaitGroup
@@ -1230,7 +1234,7 @@ func TestEdgeCasesSmallSizesPastePermissionsAndPopups(t *testing.T) {
 				Revision: 1,
 				Items: []appport.TranscriptItem{
 					{ID: "a1", Kind: "assistant", Text: "| Col A | Col B |\n| --- | --- |\n| one | two |", Finished: true},
-					{ID: "tfail", Kind: "tool", ToolName: "Bash", ToolStatus: "failed", Summary: "exit status 1", Detail: "fatal: boom\nline 2", Finished: true},
+					{ID: "tfail", Kind: "tool", ToolName: "Bash", ToolStatus: "failed", Summary: "exit status 1", Detail: "fatal: boom\nline 2", Collapsed: true, Finished: true},
 				},
 				Permissions: []appport.PermissionItem{{
 					ID:        "p-restricted",
@@ -1418,6 +1422,7 @@ func TestWaveAAgentPermGraceDetailsSteerQueueMentionsAndCodeCopy(t *testing.T) {
 			Snapshot: &appport.AgentTranscriptSnapshot{
 				PaneUID:  "pn-wave-a",
 				Revision: 1,
+				IsNative: true,
 				Items: []appport.TranscriptItem{
 					{ID: "u1", Kind: "user", Text: "show code", Finished: true},
 					{ID: "a1", Kind: "assistant", Text: "Here:\n```go\nfmt.Println(\"hi\")\n```\n", Finished: true},
@@ -1506,7 +1511,16 @@ func TestWaveAAgentPermGraceDetailsSteerQueueMentionsAndCodeCopy(t *testing.T) {
 		t.Fatalf("expected folded paste preserved across HistoryPrev, pastes=%d", len(m.composer.Pastes()))
 	}
 
-	// 5. Browse mode 'Y' copies latest fenced code block.
+	// 5. Browse mode 'Y' copies latest fenced code block (once turn completes).
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-wave-a",
+		Event: appport.AgentStreamEvent{
+			PaneUID:  "pn-wave-a",
+			Revision: 3,
+			Kind:     "meta",
+			Meta:     &appport.AgentMetaDelta{State: "idle", TurnActive: false},
+		},
+	})
 	m.composer.Clear()
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	h.SendKey(tcell.KeyRune, 'Y', tcell.ModShift)

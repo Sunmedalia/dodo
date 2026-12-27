@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
 	"dodo/internal/server/muxrpc"
 )
+
+var _ appport.AgentParityPort = (*localAppClient)(nil)
 
 type localAppClient struct {
 	m    *core.WorkspaceManager
@@ -148,6 +151,30 @@ func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, 
 
 func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
 	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
+}
+
+func (c *localAppClient) QueuePromptWithFocus(ctx context.Context, target, prompt string, focusPaths []string, followUp bool) (appport.AgentActionResult, error) {
+	req := muxrpc.AgentOpRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp}
+	if len(focusPaths) > 0 {
+		req.RunMode = &appport.AgentRunModeRequest{FocusPaths: slices.Clone(focusPaths)}
+	}
+	return c.agentAction(ctx, req)
+}
+
+func (c *localAppClient) TakeDraft(ctx context.Context, target string) (string, error) {
+	res, err := c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "take_draft"})
+	if err != nil {
+		return "", err
+	}
+	return res.Message, nil
+}
+
+func (c *localAppClient) SetThinkingDisplay(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "thinking_display", Value: mode})
+}
+
+func (c *localAppClient) ToggleLatestThinking(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "toggle_latest_thinking"})
 }
 
 func (c *localAppClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {

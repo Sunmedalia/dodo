@@ -14,6 +14,16 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+func planHasIncompleteSteps(plan []appport.PlanEntryInfo) bool {
+	for _, p := range plan {
+		st := strings.ToLower(strings.TrimSpace(p.Status))
+		if st != "completed" && st != "done" {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Model) planBarHeight(availH int) int {
 	if len(m.depth.plan) == 0 || availH < 4 {
 		return 0
@@ -42,16 +52,21 @@ func (m *Model) renderPlanBar(c *render.Canvas, hits *render.HitMap, rect layout
 			current = p.Content
 		}
 	}
+	allDone := done == len(m.depth.plan)
 	chev := "▸"
 	if m.depth.planExpanded {
 		chev = "▾"
 	}
 	hdr := fmt.Sprintf("%s Plan %d/%d", chev, done, len(m.depth.plan))
-	if current != "" && !m.depth.planExpanded {
+	hdrCol := th.Accent
+	if allDone && !m.depth.planExpanded {
+		hdr = fmt.Sprintf("✓ Plan %d/%d completed", done, len(m.depth.plan))
+		hdrCol = th.Success
+	} else if current != "" && !m.depth.planExpanded {
 		hdr += " · " + current
 	}
 	hdrRect := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
-	c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), hdr, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
+	c.DrawTextEllipsis(rect.X+1, rect.Y, max(1, rect.W-2), hdr, tcell.StyleDefault.Foreground(hdrCol).Background(bg).Bold(true))
 	if hits != nil {
 		hits.Add(render.HitTarget{
 			Rect:   hdrRect,
@@ -95,7 +110,11 @@ func (m *Model) renderPlanBar(c *render.Canvas, hits *render.HitMap, rect layout
 			glyph = "✓"
 			col = th.Success
 		case "in_progress", "running":
-			glyph = "●"
+			if m.turnActive {
+				glyph = m.spinnerGlyph()
+			} else {
+				glyph = "▸"
+			}
 			col = th.Info
 		}
 		y := rect.Y + 1 + row
@@ -241,18 +260,45 @@ func (m *Model) renderMCPModalBody(c *render.Canvas, rect layout.Rect, th theme.
 
 func (m *Model) renderPasteModalBody(c *render.Canvas, rect layout.Rect, th theme.Theme) {
 	bg := th.PopupBG()
-	var lines []string
-	for _, p := range m.composer.Pastes() {
-		lines = append(lines, fmt.Sprintf("=== Paste #%d (%d lines, %d chars) ===", p.ID, p.Lines, len([]rune(p.Text))))
-		lines = append(lines, strings.Split(p.Text, "\n")...)
-		lines = append(lines, "")
+	pastes := m.composer.Pastes()
+	if len(pastes) == 0 {
+		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "(no folded pastes)", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		return
 	}
-	if len(lines) == 0 {
-		lines = []string{"(no folded pastes)"}
+	if m.depth.pasteSel >= len(pastes) {
+		m.depth.pasteSel = len(pastes) - 1
+	}
+	type pasteLine struct {
+		text  string
+		style tcell.Style
+	}
+	baseSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	selSt := th.SelectionStyle().Bold(true)
+	hdrSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+	var lines []pasteLine
+	for i, p := range pastes {
+		prefix := "  "
+		st := hdrSt
+		if i == m.depth.pasteSel {
+			prefix = "▸ "
+			st = selSt
+		}
+		lines = append(lines, pasteLine{
+			text:  fmt.Sprintf("%sPaste #%d (%d lines, %d chars)", prefix, p.ID, p.Lines, len([]rune(p.Text))),
+			style: st,
+		})
+		for _, ln := range strings.Split(p.Text, "\n") {
+			lines = append(lines, pasteLine{text: "  " + ln, style: baseSt})
+		}
+		lines = append(lines, pasteLine{text: "", style: baseSt})
 	}
 	start := min(m.depth.infoScroll, max(0, len(lines)-1))
 	for row := 0; row < rect.H && start+row < len(lines); row++ {
-		c.DrawTextEllipsis(rect.X+1, rect.Y+row, max(1, rect.W-2), lines[start+row], tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg))
+		pl := lines[start+row]
+		if pl.style == selSt {
+			c.Fill(layout.Rect{X: rect.X, Y: rect.Y + row, W: rect.W, H: 1}, ' ', selSt)
+		}
+		c.DrawTextEllipsis(rect.X+1, rect.Y+row, max(1, rect.W-2), pl.text, pl.style)
 	}
 }
 
@@ -261,14 +307,16 @@ func (m *Model) renderHelpModalBody(c *render.Canvas, rect layout.Rect, th theme
 	lines := []string{
 		"Shortcuts:",
 		"  Enter / Shift+Enter   Send prompt / Insert newline",
+		"  Tab                   Cycle mode (auto/plan/ask/bypass)",
 		"  Ctrl+G                Queue follow-up prompt while running",
-		"  Ctrl+C                Cancel active turn or clear draft",
+		"  Esc / Ctrl+C          Cancel active turn (Esc also toggles browse)",
 		"  Ctrl+R                Reverse fuzzy search prompt history",
 		"  Ctrl+Z / Ctrl+Y       Undo / Redo in composer",
-		"  Ctrl+V                Attach image from system clipboard",
-		"  Ctrl+O                Cycle Thinking display (collapsed/expanded/hidden)",
+		"  Ctrl+V / Alt+E        Attach clipboard image / Edit folded paste",
+		"  Ctrl+O / t            Toggle latest thinking/tool / Toggle all thinking",
 		"  Ctrl+T                Toggle Plan progress bar",
 		"  Esc Esc               Quick Rewind checkpoint picker",
+		"  j/k, [/], {/}, y/Y    Browse scroll, blocks, replies/code, copy",
 		"",
 		"Slash Commands:",
 	}
@@ -297,7 +345,7 @@ func (m *Model) itemElapsedLabel(item appport.TranscriptItem) string {
 	if item.DurationMs > 0 {
 		return formatDurationMs(item.DurationMs)
 	}
-	if isToolRunning(item) && !item.CreatedAt.IsZero() {
+	if !item.CreatedAt.IsZero() && (isToolRunning(item) || (item.Kind == "thinking" && !item.Finished && m.turnActive)) {
 		d := m.nowTime().Sub(item.CreatedAt)
 		if d > 0 {
 			return formatDurationMs(d.Milliseconds())
@@ -320,6 +368,7 @@ func (m *Model) turnElapsedLabel() string {
 func (m *Model) handleDepthHit(data any, ctx pane.Context) (bool, any) {
 	switch h := data.(type) {
 	case planToggleHit:
+		m.depth.planManualToggle = true
 		m.depth.planExpanded = !m.depth.planExpanded
 		return true, nil
 	case runModeBtnHit:

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -57,6 +58,19 @@ type fileTreeMsg struct {
 	err   error
 }
 
+type takeDraftMsg struct {
+	draft string
+	err   error
+}
+
+func (m *Model) parityPort() appport.AgentParityPort {
+	if m == nil || m.agent == nil {
+		return nil
+	}
+	p, _ := m.agent.(appport.AgentParityPort)
+	return p
+}
+
 // --- Async Command Builders (immutable captures only; race-safe) ---
 
 func ensureCtx(ctx context.Context) context.Context {
@@ -95,14 +109,24 @@ func (m *Model) sendPromptCmd(prompt string, focusPaths []string, attachments []
 	}
 }
 
-func (m *Model) queuePromptCmd(prompt string, followUp bool) runtime.Cmd {
+func (m *Model) queuePromptCmd(prompt string, focusPaths []string, followUp bool) runtime.Cmd {
 	port := m.agent
+	parity := m.parityPort()
 	target := m.paneUID
+	paths := slices.Clone(focusPaths)
 	if port == nil {
 		return nil
 	}
 	return func(ctx context.Context) runtime.Msg {
-		res, err := port.QueuePrompt(ensureCtx(ctx), target, prompt, followUp)
+		var (
+			res appport.AgentActionResult
+			err error
+		)
+		if parity != nil {
+			res, err = parity.QueuePromptWithFocus(ensureCtx(ctx), target, prompt, paths, followUp)
+		} else {
+			res, err = port.QueuePrompt(ensureCtx(ctx), target, prompt, followUp)
+		}
 		return agentActionMsg{
 			op:       "queue",
 			res:      res,
@@ -110,6 +134,58 @@ func (m *Model) queuePromptCmd(prompt string, followUp bool) runtime.Cmd {
 			fallback: "Queued",
 			queued:   true,
 		}
+	}
+}
+
+func (m *Model) takeDraftCmd() runtime.Cmd {
+	parity := m.parityPort()
+	target := m.paneUID
+	if parity == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		d, err := parity.TakeDraft(ensureCtx(ctx), target)
+		return takeDraftMsg{draft: d, err: err}
+	}
+}
+
+func (m *Model) toggleLatestThinkingCmd(ctx pane.Context) runtime.Cmd {
+	// Find latest thinking block; fall back to latest tool block (matching legacy ToggleLatestThinking).
+	targetIdx := -1
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i].Kind == "thinking" {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Kind == "tool" {
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx < 0 {
+		m.setNotice("No thinking or tool blocks to toggle", kit.ToneNeutral, ctx)
+		return nil
+	}
+	key := itemKey(targetIdx, m.items[targetIdx])
+	if gs, _, grouped := m.exploratoryGroupRunAt(targetIdx); grouped {
+		gKey := explorationGroupKey(gs, m.items[gs])
+		if !m.expandedItems[gKey] {
+			key = gKey
+		}
+	}
+	m.toggleItemExpanded(key)
+	parity := m.parityPort()
+	if parity == nil {
+		return nil
+	}
+	target := m.paneUID
+	return func(bgCtx context.Context) runtime.Msg {
+		_, _ = parity.ToggleLatestThinking(ensureCtx(bgCtx), target)
+		return nil
 	}
 }
 
@@ -156,6 +232,8 @@ func (m *Model) cycleModeCmd() runtime.Cmd {
 		next = "plan"
 	case "plan":
 		next = "ask"
+	case "ask":
+		next = "bypass"
 	default:
 		next = "auto"
 	}
@@ -317,7 +395,11 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 	}
 
 	if strings.HasPrefix(trimmed, "/") {
-		return m.executeSlashCommand(trimmed, ctx)
+		cmd, accepted := m.executeSlashCommand(trimmed, ctx)
+		if accepted {
+			m.composer.CommitSubmit()
+		}
+		return cmd
 	}
 
 	m.syncRemovedImageAttachments()
@@ -329,15 +411,39 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 		return nil
 	}
 
-	if m.turnActive {
+	sendText := text
+	var extraFiles []string
+	for _, att := range m.composer.Attachments {
+		if strings.HasPrefix(att, "img#") || strings.HasPrefix(att, "img:") {
+			continue
+		}
+		if filepath.IsAbs(att) {
+			extraFiles = append(extraFiles, att)
+		}
+	}
+	if len(extraFiles) > 0 {
+		var suffix strings.Builder
+		for _, fp := range extraFiles {
+			suffix.WriteString("\n[Attached file: ")
+			suffix.WriteString(fp)
+			suffix.WriteString("]")
+		}
+		sendText += suffix.String()
+	}
+
+	if m.turnActive && m.isNative {
 		if len(images) > 0 {
-			m.setNotice("Wait for active turn to finish (or Ctrl+C) before sending image attachments", kit.ToneWarning, ctx)
+			m.setNotice("Wait for active turn to finish (or Esc/Ctrl+C) before sending image attachments", kit.ToneWarning, ctx)
 			return nil
 		}
 		if trimmed == "" {
 			m.setNotice("Add a message to queue with attached files", kit.ToneWarning, ctx)
 			return nil
 		}
+		draftSnap := m.composer.CaptureDraft()
+		m.pendingSendDraft = &draftSnap
+		m.pendingSendImages = nil
+		m.composer.CommitSubmit()
 		m.composer.ClearAttachments()
 		m.persistPromptHistory(text)
 		m.queuedCount++
@@ -346,17 +452,21 @@ func (m *Model) submitComposerTextWithMode(text string, followUp bool, ctx pane.
 		} else {
 			m.setNotice("Steering queued", kit.ToneInfo, ctx)
 		}
-		return m.queuePromptCmd(text, followUp)
+		return m.queuePromptCmd(sendText, focusPaths, followUp)
 	}
 
 	if trimmed == "" && len(images) == 0 {
 		m.setNotice("Add a message to send with attached files", kit.ToneWarning, ctx)
 		return nil
 	}
+	draftSnap := m.composer.CaptureDraft()
+	m.pendingSendDraft = &draftSnap
+	m.pendingSendImages = slices.Clone(images)
 	m.depth.pendingImages = nil
+	m.composer.CommitSubmit()
 	m.composer.ClearAttachments()
 	m.persistPromptHistory(text)
-	return m.sendPromptCmd(text, focusPaths, images)
+	return m.sendPromptCmd(sendText, focusPaths, images)
 }
 
 func (m *Model) collectFocusPaths(submittedText string) []string {
@@ -417,7 +527,7 @@ func extractInlineAtPaths(text string) []string {
 	return out
 }
 
-func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
+func (m *Model) executeSlashCommand(line string, ctx pane.Context) (runtime.Cmd, bool) {
 	trimmed := strings.TrimSpace(line)
 	cmdName := trimmed
 	arg := ""
@@ -429,43 +539,43 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 
 	if m.agent == nil {
 		m.setNotice("Agent port unavailable", kit.ToneError, ctx)
-		return nil
+		return nil, false
 	}
 
-	if cmd, handled := m.executeDepthSlash(cmdName, arg, ctx); handled {
-		return cmd
+	if cmd, accepted, handled := m.executeDepthSlash(cmdName, arg, ctx); handled {
+		return cmd, accepted
 	}
 
 	switch cmdName {
 	case "/clear":
 		m.depth.pendingImages = nil
 		m.composer.ClearAttachments()
-		return m.clearAgentCmd()
+		return m.clearAgentCmd(), true
 
 	case "/compact":
 		m.setNotice("Compacting context…", kit.ToneInfo, ctx)
-		return m.compactAgentCmd(arg)
+		return m.compactAgentCmd(arg), true
 
 	case "/cancel":
 		m.setNotice("Cancelling…", kit.ToneWarning, ctx)
-		return m.cancelAgentCmd()
+		return m.cancelAgentCmd(), true
 
 	case "/mode":
 		if arg == "" {
 			ax, ay := m.anchorForDropdown(dropdownMode)
 			m.openModeDropdown(ax, ay, false)
-			return nil
+			return nil, true
 		}
-		return m.setModeCmd(arg)
+		return m.setModeCmd(arg), true
 
 	case "/bypass":
-		return m.setModeCmd("bypass")
+		return m.setModeCmd("bypass"), true
 
 	case "/effort":
 		if arg == "" {
 			ax, ay := m.anchorForDropdown(dropdownEffort)
 			m.openEffortDropdown(ax, ay, false)
-			return nil
+			return nil, true
 		}
 		norm := strings.ToLower(strings.TrimSpace(arg))
 		switch norm {
@@ -474,16 +584,16 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			if cmd == nil {
 				m.setNotice("Effort: "+norm, kit.ToneSuccess, ctx)
 			}
-			return cmd
+			return cmd, true
 		default:
 			m.setNotice("Usage: /effort default|off|low|medium|high|max", kit.ToneWarning, ctx)
-			return nil
+			return nil, false
 		}
 
 	case "/usage":
 		ax, ay := m.anchorForDropdown(dropdownUsage)
 		m.openUsageDropdown(ax, ay, false)
-		return nil
+		return nil, true
 
 	case "/theme":
 		if arg != "" {
@@ -493,19 +603,19 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			} else {
 				m.setNotice("Theme switching unavailable", kit.ToneWarning, ctx)
 			}
-			return nil
+			return nil, true
 		}
 		if ctx.OpenThemePicker != nil {
 			ctx.OpenThemePicker()
-			return nil
+			return nil, true
 		}
 		m.setNotice("Theme picker unavailable", kit.ToneWarning, ctx)
-		return nil
+		return nil, false
 
 	case "/inbox":
 		if ctx.OpenInbox == nil {
 			m.setNotice("Inbox unavailable", kit.ToneWarning, ctx)
-			return nil
+			return nil, false
 		}
 		to, body := "", ""
 		if arg != "" {
@@ -523,42 +633,42 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		if body != "" {
 			m.setNotice("Sent inbox message", kit.ToneSuccess, ctx)
 		}
-		return nil
+		return nil, true
 
 	case "/model":
 		if arg == "" {
-			return m.openModelPickerCmd()
+			return m.openModelPickerCmd(), true
 		}
 		prov, mod := parseModelSpec(arg)
 		m.recordModelMRU(prov, mod)
-		return m.setModelCmd(prov, mod)
+		return m.setModelCmd(prov, mod), true
 
 	case "/rewind":
 		if arg != "" {
-			return m.rewindAgentCmd(arg)
+			return m.rewindAgentCmd(arg), true
 		}
 		m.openRewindPicker()
-		return m.listRewindPointsCmd()
+		return m.listRewindPointsCmd(), true
 
 	case "/resume", "/sessions":
 		if strings.EqualFold(strings.TrimSpace(arg), "latest") {
-			m.openResumePicker()
-			return m.resumeLatestSessionCmd()
+			m.setNotice("Resuming latest session…", kit.ToneInfo, ctx)
+			return m.resumeLatestSessionCmd(), true
 		}
 		if arg != "" {
-			return m.resumeAgentSessionCmd(arg)
+			return m.resumeAgentSessionCmd(arg), true
 		}
 		m.openResumePicker()
-		return m.listAgentSessionsCmd()
+		return m.listAgentSessionsCmd(), true
 
 	case "/queue":
 		if arg == "" {
 			m.setNotice("Usage: /queue <prompt>", kit.ToneWarning, ctx)
-			return nil
+			return nil, false
 		}
 		m.queuedCount++
 		m.setNotice("Queued", kit.ToneInfo, ctx)
-		return m.queuePromptCmd(arg, true)
+		return m.queuePromptCmd(arg, m.collectFocusPaths(arg), true), true
 
 	default:
 		// Forward discovered dynamic slash commands (skills, MCP prompts, harness commands)
@@ -567,14 +677,14 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			if strings.EqualFold(spec.cmd, cmdName) {
 				if m.turnActive {
 					m.setNotice("Wait for active turn to finish before running "+cmdName, kit.ToneWarning, ctx)
-					return nil
+					return nil, false
 				}
 				m.persistPromptHistory(trimmed)
-				return m.sendPromptCmd(trimmed, m.collectFocusPaths(trimmed), nil)
+				return m.sendPromptCmd(trimmed, m.collectFocusPaths(trimmed), nil), true
 			}
 		}
 		m.setNotice(fmt.Sprintf("Unknown command: %s", cmdName), kit.ToneWarning, ctx)
-		return nil
+		return nil, false
 	}
 }
 
@@ -596,8 +706,33 @@ func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cm
 		if msg.queued && m.queuedCount > 0 {
 			m.queuedCount--
 		}
+		if (msg.op == "send_prompt" || msg.op == "queue") && m.pendingSendDraft != nil {
+			if m.composer != nil && m.composer.Empty() {
+				m.composer.RestoreDraft(*m.pendingSendDraft)
+				if len(m.pendingSendImages) > 0 {
+					m.depth.pendingImages = slices.Clone(m.pendingSendImages)
+				}
+			}
+			m.pendingSendDraft = nil
+			m.pendingSendImages = nil
+		}
+		if msg.op == "rewind" {
+			m.depth.pendingRewindPrompt = ""
+		}
 		m.setNotice(fmt.Sprintf("%s failed: %v", msg.op, msg.err), kit.ToneError, ctx)
 		return nil
+	}
+
+	if msg.op == "send_prompt" || msg.op == "queue" {
+		m.pendingSendDraft = nil
+		m.pendingSendImages = nil
+	}
+	if msg.op == "rewind" && m.depth.pendingRewindPrompt != "" {
+		if m.composer != nil {
+			m.composer.SetValue(m.depth.pendingRewindPrompt)
+		}
+		m.depth.pendingRewindPrompt = ""
+		m.jumpToLatest()
 	}
 
 	if msg.cleared {
@@ -611,6 +746,7 @@ func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cm
 		m.scrollOffset = 0
 		m.followBottom = true
 		m.selectedItem = -1
+		m.selectedTarget = ""
 		m.mdCache.Clear()
 	}
 
@@ -634,13 +770,18 @@ func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cm
 	if msg.op == "cancel" {
 		m.turnActive = false
 	}
+	var followCmd runtime.Cmd
 	if msg.op == "switch" {
 		m.depth.slashFetched = false
+		if m.agent != nil {
+			m.resyncPending = true
+			followCmd = m.fetchSnapshotCmd()
+		}
 	}
 	if msg.op == "mcp_reconnect" {
 		m.depth.slashFetched = false
 		if m.depth.infoKind == infoMCP {
-			return m.mcpStatusCmd()
+			followCmd = m.mcpStatusCmd()
 		}
 	}
 
@@ -655,7 +796,7 @@ func (m *Model) handleActionMsg(msg agentActionMsg, ctx pane.Context) runtime.Cm
 		}
 		m.setNotice(noticeText, tone, ctx)
 	}
-	return nil
+	return followCmd
 }
 
 func (m *Model) handleApprovalResolvedMsg(msg approvalResolvedMsg, ctx pane.Context) runtime.Cmd {

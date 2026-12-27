@@ -152,27 +152,33 @@ func TestWaveC2PlanGoalLoopAttachmentsHistorySearchMCPAndRewind(t *testing.T) {
 	})
 	h.Draw()
 	view := h.ViewText()
-	for _, want := range []string{"Plan 1/2", "Wire UI", "GOAL [running 2/6]", "Explored 2 files/searches", "120ms", "restored draft"} {
+	for _, want := range []string{"Plan 1/2", "Audit backend", "Wire UI", "GOAL [running 2/6]", "Explored 1 file, 1 search", "120ms", "restored draft"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected C2 snapshot view to contain %q:\n%s", want, view)
 		}
 	}
 
-	// Toggle Plan expanded (Ctrl+T) and Thinking display (Ctrl+O -> expanded -> hidden).
+	// Incomplete plan auto-expands; Ctrl+T collapses and re-expands it.
+	h.SendKey(tcell.KeyCtrlT, 0, tcell.ModCtrl)
+	h.Draw()
+	if strings.Contains(h.ViewText(), "Audit backend") {
+		t.Fatalf("expected collapsed Plan steps after first Ctrl+T:\n%s", h.ViewText())
+	}
 	h.SendKey(tcell.KeyCtrlT, 0, tcell.ModCtrl)
 	h.Draw()
 	if !strings.Contains(h.ViewText(), "Audit backend") {
-		t.Fatalf("expected expanded Plan steps after Ctrl+T:\n%s", h.ViewText())
+		t.Fatalf("expected expanded Plan steps after second Ctrl+T:\n%s", h.ViewText())
 	}
+	// Ctrl+O toggles latest thinking block expanded/collapsed.
 	h.SendKey(tcell.KeyCtrlO, 0, tcell.ModCtrl) // collapsed -> expanded
 	h.Draw()
-	if !strings.Contains(h.ViewText(), "deep thought") {
-		t.Fatalf("expected expanded thinking text after Ctrl+O:\n%s", h.ViewText())
+	if !strings.Contains(h.ViewText(), "▾ Thinking") {
+		t.Fatalf("expected expanded thinking card after Ctrl+O:\n%s", h.ViewText())
 	}
-	h.SendKey(tcell.KeyCtrlO, 0, tcell.ModCtrl) // expanded -> hidden
+	h.SendKey(tcell.KeyCtrlO, 0, tcell.ModCtrl) // expanded -> collapsed
 	h.Draw()
-	if strings.Contains(h.ViewText(), "deep thought") {
-		t.Fatalf("expected hidden thinking card after second Ctrl+O:\n%s", h.ViewText())
+	if !strings.Contains(h.ViewText(), "▸ Thinking") {
+		t.Fatalf("expected collapsed thinking card after second Ctrl+O:\n%s", h.ViewText())
 	}
 
 	// 2. Composer Undo / Redo (Ctrl+Z / Ctrl+Y) + long single-line paste folding.
