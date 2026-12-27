@@ -14,7 +14,28 @@ import (
 const (
 	ClientModeLegacy     = "legacy"
 	ClientModeStructured = "structured"
+
+	SidebarLayoutStacked = "stacked"
+	SidebarLayoutTabs    = "tabs"
 )
+
+// ValidSidebarLayout reports whether mode is empty or a supported sidebar layout ("stacked" or "tabs").
+func ValidSidebarLayout(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", SidebarLayoutStacked, SidebarLayoutTabs:
+		return true
+	}
+	return false
+}
+
+// EffectiveSidebarLayout returns the resolved sidebar layout ("stacked" or "tabs"),
+// defaulting to "stacked" when unset.
+func (c Config) EffectiveSidebarLayout() string {
+	if strings.EqualFold(strings.TrimSpace(c.SidebarLayout), SidebarLayoutTabs) {
+		return SidebarLayoutTabs
+	}
+	return SidebarLayoutStacked
+}
 
 // ErrInvalidClientMode is returned when clientMode is set to an unsupported value.
 var ErrInvalidClientMode = errors.New("invalid clientMode")
@@ -197,6 +218,7 @@ type Config struct {
 	ActivityIcons              string                     `json:"activityIcons"`
 	MouseCapture               bool                       `json:"mouseCapture"`
 	SidebarShowPanes           bool                       `json:"sidebarShowPanes,omitempty"`
+	SidebarLayout              string                     `json:"sidebarLayout,omitempty"`
 	DesktopNotifications       string                     `json:"desktopNotifications,omitempty"`
 	TrustedFolders             []string                   `json:"trustedFolders,omitempty"`
 	Shell                      string                     `json:"shell"`
@@ -244,6 +266,7 @@ func Default() Config {
 	return Config{
 		ActivityIcons:        "auto",
 		MouseCapture:         true,
+		SidebarLayout:        SidebarLayoutStacked,
 		DesktopNotifications: "auto",
 		Shell:                sh,
 		ShellIntegration:     BoolPtr(true),

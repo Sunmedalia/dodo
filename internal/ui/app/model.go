@@ -137,13 +137,22 @@ type WorkbenchModel struct {
 	sidebarRows     []sidebarRow
 
 	// Sidebar tree & keyboard navigation state.
-	sidebarMode        sidebarModeKind
-	sidebarFocused     bool
-	sidebarShowPanes   bool
-	sidebarIdx         int
-	sidebarScroll      int
-	sidebarExpanded    map[int]bool
-	sidebarTabExpanded map[[2]int]bool
+	sidebarLayout           sidebarLayoutKind
+	sidebarMode             sidebarModeKind
+	sidebarFocused          bool
+	sidebarShowPanes        bool
+	sidebarIdx              int
+	sidebarScroll           int
+	sidebarExpanded         map[int]bool
+	sidebarTabExpanded      map[[2]int]bool
+	sidebarSectionCollapsed [3]bool
+	sidebarSectionScroll    [3]int
+	sidebarSectionListRects [3]layout.Rect
+	sidebarSectionBandRects [3]layout.Rect
+	sidebarSectionSBRects   [3]layout.Rect
+	sidebarSectionSBTotal   [3]int
+	sidebarSectionSBVisible [3]int
+	sidebarDragScrollSec    int
 
 	// Hover, press-edge & double-click interaction state.
 	primaryDown                bool
@@ -210,31 +219,33 @@ func New(opts Options) *WorkbenchModel {
 	sv.ASCII = opts.ASCII
 
 	m := &WorkbenchModel{
-		opts:               opts,
-		paneFactory:        factory,
-		store:              store.NewClientStore(),
-		themeName:          themeName,
-		keys:               newKeybindingMap(opts.Keybindings),
-		windowFocused:      true,
-		sidebarShowPanes:   true,
-		unreadDone:         make(map[string]string),
-		prevPaneAttention:  make(map[string]paneAttentionSnapshot),
-		lastDesktopNotify:  make(map[string]time.Time),
-		splitView:          sv,
-		activeTabBar:       kit.NewTabBar("topbar:tabs"),
-		toasts:             kit.NewToastStack("workbench:toasts"),
-		hits:               render.NewHitMap(),
-		panes:              make(map[string]pane.Model),
-		paneSizes:          make(map[string][2]int),
-		paneRects:          make(map[string]layout.Rect),
-		agentRevisions:     make(map[string]uint64),
-		sidebarExpanded:    make(map[int]bool),
-		sidebarTabExpanded: make(map[[2]int]bool),
-		contextMenu:        kit.NewContextMenu("workbench:menu"),
-		topRuleY:           -1,
-		botRuleY:           -1,
-		pendingInitialFile: strings.TrimSpace(opts.InitialFile),
-		nowFn:              time.Now,
+		opts:                 opts,
+		paneFactory:          factory,
+		store:                store.NewClientStore(),
+		themeName:            themeName,
+		keys:                 newKeybindingMap(opts.Keybindings),
+		windowFocused:        true,
+		sidebarLayout:        parseSidebarLayout(opts.SidebarLayout),
+		sidebarShowPanes:     true,
+		sidebarDragScrollSec: -1,
+		unreadDone:           make(map[string]string),
+		prevPaneAttention:    make(map[string]paneAttentionSnapshot),
+		lastDesktopNotify:    make(map[string]time.Time),
+		splitView:            sv,
+		activeTabBar:         kit.NewTabBar("topbar:tabs"),
+		toasts:               kit.NewToastStack("workbench:toasts"),
+		hits:                 render.NewHitMap(),
+		panes:                make(map[string]pane.Model),
+		paneSizes:            make(map[string][2]int),
+		paneRects:            make(map[string]layout.Rect),
+		agentRevisions:       make(map[string]uint64),
+		sidebarExpanded:      make(map[int]bool),
+		sidebarTabExpanded:   make(map[[2]int]bool),
+		contextMenu:          kit.NewContextMenu("workbench:menu"),
+		topRuleY:             -1,
+		botRuleY:             -1,
+		pendingInitialFile:   strings.TrimSpace(opts.InitialFile),
+		nowFn:                time.Now,
 	}
 	m.prefs.reviewDefaultMode = strings.ToLower(strings.TrimSpace(opts.ReviewDefaultViewMode))
 	if opts.SidebarOpen != nil {

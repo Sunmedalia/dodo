@@ -140,6 +140,7 @@ func BuildJSONSchema() map[string]any {
 			"activityIcons":              propFromMeta("activityIcons", nil),
 			"mouseCapture":               propFromMeta("mouseCapture", nil),
 			"sidebarShowPanes":           propFromMeta("sidebarShowPanes", nil),
+			"sidebarLayout":              propFromMeta("sidebarLayout", nil),
 			"desktopNotifications":       propFromMeta("desktopNotifications", nil),
 			"trustedFolders":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Global-only list of trusted workspace directories (ignored in project config)"},
 			"shell":                      propFromMeta("shell", nil),

@@ -279,7 +279,14 @@ func TestWaveBOpsModalsSidebarGroupsAndInboxBadge(t *testing.T) {
 		t.Fatalf("expected StatusBar to display unread Inbox badge '✉ 3':\n%s", h.ViewText())
 	}
 
-	// 2. Sidebar Groups tab renders loaded groups.
+	// 2. Stacked sidebar renders loaded groups immediately (and tabs mode exposes sidebar:mode:groups).
+	h.DrainCmds(ctx)
+	h.Draw()
+	if !strings.Contains(h.ViewText(), "#architecture") {
+		t.Fatalf("expected stacked sidebar Groups section to render '#architecture':\n%s", h.ViewText())
+	}
+	m.sidebarLayout = sidebarLayoutTabs
+	h.Draw()
 	var groupsTabX, groupsTabY int
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "sidebar:mode:groups" {
@@ -288,7 +295,7 @@ func TestWaveBOpsModalsSidebarGroupsAndInboxBadge(t *testing.T) {
 		}
 	}
 	if groupsTabX == 0 && groupsTabY == 0 {
-		t.Fatal("expected sidebar:mode:groups hit target")
+		t.Fatal("expected sidebar:mode:groups hit target in tabs layout")
 	}
 	h.SendMouse(groupsTabX, groupsTabY, tcell.ButtonPrimary, tcell.ModNone)
 	h.SendMouse(groupsTabX, groupsTabY, tcell.ButtonNone, tcell.ModNone)

@@ -495,6 +495,9 @@ func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) r
 	if snap.ConfigPath != "" || snap.ThemeName != "" || snap.ThemeMode != "" || snap.DesktopNotifications != "" || snap.ActivityIcons != "" {
 		m.sidebarShowPanes = snap.SidebarShowPanes
 	}
+	if layoutMode := strings.TrimSpace(snap.SidebarLayout); layoutMode != "" {
+		m.sidebarLayout = parseSidebarLayout(layoutMode)
+	}
 	if snap.Keybindings != nil {
 		m.keys = newKeybindingMap(snap.Keybindings)
 	}

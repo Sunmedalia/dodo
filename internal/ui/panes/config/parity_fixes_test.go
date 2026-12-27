@@ -89,7 +89,7 @@ func TestConfigParityFixesAllP0P1P2(t *testing.T) {
 	}
 
 	// 2. Agent Config shortcut row in General emits open_agent_config HostAction.
-	for i := 0; i < 11; i++ {
+	for i := 0; i < 12; i++ {
 		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	}
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
@@ -129,7 +129,7 @@ func TestConfigParityFixesAllP0P1P2(t *testing.T) {
 
 	// 5. Inline validation keeps editForm open on invalid scrollback (<500).
 	th.SendKey(tcell.KeyRune, '1', tcell.ModNone)
-	for i := 0; i < 7; i++ { // terminalScrollback
+	for i := 0; i < 8; i++ { // terminalScrollback
 		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	}
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)

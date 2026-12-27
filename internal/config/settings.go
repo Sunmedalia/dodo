@@ -352,6 +352,17 @@ func SaveSidebarShowPanes(path string, enabled bool) error {
 	return saveSettings(path, map[string]any{"sidebarShowPanes": enabled})
 }
 
+func SaveSidebarLayout(path, mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = SidebarLayoutStacked
+	}
+	if !ValidSidebarLayout(mode) {
+		return fmt.Errorf("sidebarLayout must be stacked or tabs")
+	}
+	return saveSettings(path, map[string]any{"sidebarLayout": mode})
+}
+
 func SaveDesktopNotifications(path, mode string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {

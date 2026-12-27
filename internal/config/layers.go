@@ -241,13 +241,13 @@ func canonicalizeKnownKeys(m map[string]json.RawMessage, knownKeys []string) (ou
 
 var (
 	topLevelCanonicalKeys = []string{
-		"$schema", "userName", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "trustedFolders",
+		"$schema", "userName", "activityIcons", "mouseCapture", "sidebarShowPanes", "sidebarLayout", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "clientMode", "extraPaths", "tools", "theme",
 		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "groupPresets", "agentReview", "nativeAgent", "secretBackend",
 	}
 	untrustedTopAllowlist = []string{
-		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "desktopNotifications", "terminalScrollback",
+		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "sidebarLayout", "desktopNotifications", "terminalScrollback",
 		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode", "clientMode",
 		"theme", "agentReview", "nativeAgent",
 	}
@@ -406,6 +406,14 @@ func finalizeLoadedConfig(c *Config) error {
 	}
 	if !ValidDesktopNotificationMode(c.DesktopNotifications) {
 		return fmt.Errorf("desktopNotifications must be auto, always, or off")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SidebarLayout)) {
+	case "", SidebarLayoutStacked:
+		c.SidebarLayout = SidebarLayoutStacked
+	case SidebarLayoutTabs:
+		c.SidebarLayout = SidebarLayoutTabs
+	default:
+		return fmt.Errorf("sidebarLayout must be stacked or tabs")
 	}
 	if c.Shell == "" {
 		c.Shell = toolpath.DefaultShell()
