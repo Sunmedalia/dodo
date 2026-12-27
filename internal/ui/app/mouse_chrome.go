@@ -208,7 +208,7 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		return m.reconnectNow()
 	case id == "topbar:sidebar":
 		if m.ops.zenMode {
-			m.ops.zenMode = false
+			m.exitZenMode()
 		}
 		m.store.ToggleSidebar()
 		m.persistSidebarState()

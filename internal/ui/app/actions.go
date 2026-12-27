@@ -326,7 +326,7 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 		return nil
 	}
 	if m.ops.zenMode {
-		m.ops.zenMode = false
+		m.exitZenMode()
 	}
 	currentlyZoomed := m.store.EffectiveZoomPaneUID() == uid
 	mode := "on"

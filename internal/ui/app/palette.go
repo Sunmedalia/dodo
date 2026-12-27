@@ -245,7 +245,7 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.applyPreset("grid")
 	case "toggle_sidebar":
 		if m.ops.zenMode {
-			m.ops.zenMode = false
+			m.exitZenMode()
 		}
 		m.store.ToggleSidebar()
 		m.persistSidebarState()
