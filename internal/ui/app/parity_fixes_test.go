@@ -19,6 +19,7 @@ import (
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -643,6 +644,15 @@ func TestWorktreeGuardsDiagnosticsColorSchemeAndSidebarPersistence(t *testing.T)
 	_ = m.executePaletteAction("toggle_sidebar")
 	if savedOpen || savedWidth != 35 {
 		t.Fatalf("expected OnSaveSidebarState(false, 35), got (%v, %d)", savedOpen, savedWidth)
+	}
+	// The last update must be durable immediately, including on exit.
+	for width := 30; width <= 40; width++ {
+		m.store.SetSidebarWidth(width)
+		m.persistSidebarState()
+	}
+	reopened := New(Options{ConfigPath: cfgPath})
+	if reopened.store.SidebarOpen || reopened.store.SidebarWidth != 40 {
+		t.Fatalf("stale sidebar state: open=%v width=%d", reopened.store.SidebarOpen, reopened.store.SidebarWidth)
 	}
 	closed := false
 	m2 := New(Options{SidebarOpen: &closed, SidebarWidth: 36})

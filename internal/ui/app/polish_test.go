@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -378,6 +379,9 @@ func TestMinimalBottomBarAndBottomToastNotifications(t *testing.T) {
 	}
 
 	// Pushing a toast renders it in the bottom StatusBar row, NOT as a floating top-right box.
+	// Keep the test clock fixed while rendering the short-lived toast.
+	now := time.Now()
+	m.nowFn = func() time.Time { return now }
 	m.pushToast(kit.ToastSuccess, "", "Saved cleanly")
 	h.Draw()
 	if !strings.Contains(h.RowText(m.statusBarRect.Y), "Saved cleanly") {

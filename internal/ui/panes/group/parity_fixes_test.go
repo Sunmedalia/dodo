@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"dodo/internal/ui/panes/group"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -359,7 +361,11 @@ func TestP1SlashAutocompletePolicyNarrowModalAndExportClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected relative export under workspaceRoot %s: %v", outPath, err)
 	}
-	if perm := st.Mode().Perm(); perm != 0o600 {
+	if !st.Mode().IsRegular() || st.Size() == 0 {
+		t.Fatal("expected a nonempty export file")
+	}
+	// Windows reports a synthesized mode without Unix owner bits.
+	if perm := st.Mode().Perm(); goruntime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("expected 0600 permissions on exported file, got %04o", perm)
 	}
 

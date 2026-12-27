@@ -1,12 +1,14 @@
 package kit
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -417,7 +419,7 @@ func TestComposerParityScrollManualUndoDraftCrossLineAndPills(t *testing.T) {
 	mc.Clear()
 	mc.ClearAttachments()
 	mc.AddAttachment("img#1:shot.png")
-	mc.AddAttachment("/tmp/notes.txt")
+	mc.AddAttachment(filepath.Join(t.TempDir(), "notes.txt"))
 	mc.AddAttachment("internal/app.go")
 	buf2 := render.NewBufferSurface(60, 4)
 	mc.Render(render.NewCanvas(buf2), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 60, H: 4}, th)

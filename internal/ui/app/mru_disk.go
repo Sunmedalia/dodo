@@ -15,46 +15,9 @@ import (
 )
 
 var (
-	mruDiskMu     sync.Mutex
-	mruPending    = map[string]map[string][]string{}
-	mruWriteCh    = make(chan struct{}, 1)
-	mruWorkerOnce sync.Once
-	uiStateMu     sync.Mutex
+	mruDiskMu sync.Mutex
+	uiStateMu sync.Mutex
 )
-
-func ensureMRUWriter() {
-	mruWorkerOnce.Do(func() {
-		go func() {
-			for range mruWriteCh {
-				flushPendingMRUWrites()
-			}
-		}()
-	})
-}
-
-func flushPendingMRUWrites() {
-	for {
-		mruDiskMu.Lock()
-		var targetPath string
-		var updates map[string][]string
-		for path, roots := range mruPending {
-			targetPath = path
-			updates = make(map[string][]string, len(roots))
-			for r, entries := range roots {
-				cp := make([]string, len(entries))
-				copy(cp, entries)
-				updates[r] = cp
-			}
-			delete(mruPending, path)
-			break
-		}
-		mruDiskMu.Unlock()
-		if targetPath == "" {
-			return
-		}
-		writeMRUFilesDisk(targetPath, updates)
-	}
-}
 
 const maxMRUFilesPerWorkspace = 64
 
@@ -154,26 +117,16 @@ func (m *WorkbenchModel) ensureMRULoaded() {
 		return
 	}
 	mruDiskMu.Lock()
-	var loaded []string
-	var hasPending bool
-	if byRoot, ok := mruPending[mruPath]; ok {
-		if entries, ok2 := byRoot[wsRoot]; ok2 {
-			loaded = append([]string(nil), entries...)
-			hasPending = true
-		}
-	}
+	data, err := os.ReadFile(mruPath)
 	mruDiskMu.Unlock()
-	if !hasPending {
-		data, err := os.ReadFile(mruPath)
-		if err != nil {
-			return
-		}
-		var disk map[string][]string
-		if json.Unmarshal(data, &disk) != nil || disk == nil {
-			return
-		}
-		loaded = disk[wsRoot]
+	if err != nil {
+		return
 	}
+	var disk map[string][]string
+	if json.Unmarshal(data, &disk) != nil {
+		return
+	}
+	loaded := disk[wsRoot]
 	seen := make(map[string]struct{}, len(loaded))
 	merged := make([]string, 0, min(maxMRUFilesPerWorkspace, len(loaded)))
 	for _, p := range loaded {
@@ -211,32 +164,19 @@ func (m *WorkbenchModel) saveMRUFiles() {
 			cp = append(cp, norm)
 		}
 	}
-	ensureMRUWriter()
-	mruDiskMu.Lock()
-	if mruPending[mruPath] == nil {
-		mruPending[mruPath] = make(map[string][]string)
-	}
-	mruPending[mruPath][wsRoot] = cp
-	mruDiskMu.Unlock()
-	select {
-	case mruWriteCh <- struct{}{}:
-	default:
-	}
-}
-
-func writeMRUFilesDisk(mruPath string, updates map[string][]string) {
+	// Commit the small snapshot before a workspace switch or exit can
+	// observe an older list. Serialize read-modify-write across workbenches.
 	mruDiskMu.Lock()
 	defer mruDiskMu.Unlock()
 	disk := map[string][]string{}
 	if data, err := os.ReadFile(mruPath); err == nil {
-		var parsed map[string][]string
-		if json.Unmarshal(data, &parsed) == nil && parsed != nil {
-			disk = parsed
+		if json.Unmarshal(data, &disk) != nil || disk == nil {
+			return
 		}
+	} else if !os.IsNotExist(err) {
+		return
 	}
-	for wsRoot, entries := range updates {
-		disk[wsRoot] = entries
-	}
+	disk[wsRoot] = cp
 	encoded, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil || len(encoded) == 0 {
 		return
@@ -299,19 +239,12 @@ func (m *WorkbenchModel) persistSidebarState() {
 	if path == "" {
 		return
 	}
-	go func() {
-		uiStateMu.Lock()
-		defer uiStateMu.Unlock()
-		o := open
-		encoded, err := json.MarshalIndent(persistedUIState{
-			SidebarOpen:  &o,
-			SidebarWidth: width,
-		}, "", "  ")
-		if err != nil || len(encoded) == 0 {
-			return
-		}
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
+	encoded, err := json.MarshalIndent(persistedUIState{SidebarOpen: &open, SidebarWidth: width}, "", "  ")
+	if err == nil {
 		_ = atomicfile.WriteFile(path, encoded, 0o600)
-	}()
+	}
 }
 
 func (m *WorkbenchModel) persistUserNameCmd(name string) runtime.Cmd {

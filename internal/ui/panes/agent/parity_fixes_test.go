@@ -17,6 +17,7 @@ import (
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -783,5 +784,18 @@ func TestVerifierAgentCopyTargetsAtQuotedRangeAndEcoDepthSync(t *testing.T) {
 	if m.depth.autoVerify != "always" || m.depth.goalMaxIters != 14 || m.depth.loopMaxIters != 9 {
 		t.Fatalf("expected agentCfgEcoLoadedMsg to sync depth prefs, got autoVerify=%q goal=%d loop=%d",
 			m.depth.autoVerify, m.depth.goalMaxIters, m.depth.loopMaxIters)
+	}
+}
+
+func TestDraftRecoveryUsesAtomicTakeResult(t *testing.T) {
+	p := &fakeParityAgentPort{fakeAdvAgentPort: &fakeAdvAgentPort{fakeAgentPort: &fakeAgentPort{}}, draftToTake: "first"}
+	m := New("pn", 1, p, &fakeApprovalPort{}, &fakeFilesPort{})
+	h, _ := newHarness(m, 96, 24, false)
+	m.composer.SetValue("local")
+	h.Send(store.AgentStreamMsg{PaneUID: "pn", Event: appport.AgentStreamEvent{PaneUID: "pn", Revision: 1, Kind: "snapshot", Snapshot: &appport.AgentTranscriptSnapshot{PaneUID: "pn", Revision: 1, IsNative: true, Draft: "first"}}})
+	p.draftToTake = "first\nsecond"
+	h.DrainCmds(context.Background())
+	if got := m.composer.FullText(); got != "first\nsecond\nlocal" || p.draftToTake != "" || p.takeDraftCalls != 1 {
+		t.Fatalf("backend cleared, composer contains %q", got)
 	}
 }

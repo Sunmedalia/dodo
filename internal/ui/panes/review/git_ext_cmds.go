@@ -10,6 +10,7 @@ import (
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -263,6 +264,8 @@ func (m *Model) gitListPRsCmd(wsID int) runtime.Cmd {
 		return nil
 	}
 	m.gitExt.prsSeq++
+	m.gitExt.prViewSeq++
+	m.gitExt.prDiffSeq++
 	m.gitExt.prsLoading = true
 	seq := m.gitExt.prsSeq
 	paneUID := m.paneUID
@@ -289,10 +292,23 @@ func (m *Model) gitPRActionCmd(wsID int, req appport.GitPRActionRequest) runtime
 		}
 		m.gitMutating = true
 	}
+	var seq uint64
+	if req.Op == "view" {
+		m.gitExt.prViewSeq++
+		seq = m.gitExt.prViewSeq
+		if d := m.gitExt.prDetail; d != nil && d.Number != req.Number {
+			m.gitExt.prDetail = nil
+			m.gitExt.prShowDiff = false
+		}
+		m.gitExt.prDiffSeq++
+	} else if req.Op == "diff" {
+		m.gitExt.prDiffSeq++
+		seq = m.gitExt.prDiffSeq
+	}
 	paneUID := m.paneUID
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitPRAction(ctx, req)
-		return gitPRActionDoneMsg{paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
+		return gitPRActionDoneMsg{seq: seq, paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
 	}
 }
 
@@ -302,6 +318,7 @@ func (m *Model) gitListIssuesCmd(wsID int) runtime.Cmd {
 		return nil
 	}
 	m.gitExt.issuesSeq++
+	m.gitExt.issueViewSeq++
 	m.gitExt.issuesLoading = true
 	seq := m.gitExt.issuesSeq
 	paneUID := m.paneUID
@@ -328,10 +345,18 @@ func (m *Model) gitIssueActionCmd(wsID int, req appport.GitIssueActionRequest) r
 		}
 		m.gitMutating = true
 	}
+	var seq uint64
+	if req.Op == "view" {
+		m.gitExt.issueViewSeq++
+		seq = m.gitExt.issueViewSeq
+		if d := m.gitExt.issueDetail; d != nil && d.Number != req.Number {
+			m.gitExt.issueDetail = nil
+		}
+	}
 	paneUID := m.paneUID
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitIssueAction(ctx, req)
-		return gitIssueActionDoneMsg{paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
+		return gitIssueActionDoneMsg{seq: seq, paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
 	}
 }
 

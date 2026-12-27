@@ -180,18 +180,8 @@ func (m *Model) applySnapshot(snap appport.AgentTranscriptSnapshot, evRev uint64
 	} else {
 		m.queuedTexts = nil
 	}
-	var draftCmd runtime.Cmd
-	if snap.Draft != "" && snap.Draft != m.depth.draft {
-		m.depth.draft = snap.Draft
-		if m.composer != nil && !m.turnActive {
-			if m.composer.PrependText(snap.Draft) {
-				m.setNotice("Unsent messages restored", kit.ToneInfo, ctx)
-			}
-			draftCmd = m.takeDraftCmd()
-		}
-	} else if snap.Draft == "" {
-		m.depth.draft = ""
-	}
+	m.depth.draft = snap.Draft
+	draftCmd := m.restoreDraft(ctx)
 
 	// Copy items defensively and rebuild O(1) ID lookup index.
 	m.items = slices.Clone(snap.Items)
@@ -479,15 +469,52 @@ func (m *Model) applyMeta(meta appport.AgentMetaDelta, rev uint64, ctx pane.Cont
 		m.queuedCount = len(meta.Queued)
 		m.queuedTexts = slices.Clone(meta.Queued)
 	}
-	var draftCmd runtime.Cmd
-	if meta.Draft != nil && *meta.Draft != m.depth.draft {
+	if meta.Draft != nil {
 		m.depth.draft = *meta.Draft
-		if *meta.Draft != "" && m.composer != nil && !m.turnActive {
-			if m.composer.PrependText(*meta.Draft) {
-				m.setNotice("Unsent messages restored", kit.ToneInfo, ctx)
-			}
-			draftCmd = m.takeDraftCmd()
-		}
+	}
+	return m.restoreDraft(ctx)
+}
+
+// Snapshots signal that a draft exists. Only TakeDraft returns the exact text
+// removed by the backend, including messages queued after the snapshot.
+func (m *Model) restoreDraft(ctx pane.Context) runtime.Cmd {
+	d := &m.depth
+	if d.draft == "" {
+		d.restoredDraft = ""
+	}
+	if m.turnActive || m.composer == nil || d.draft == "" || d.draftPending || d.draft == d.restoredDraft {
+		return nil
+	}
+	draftCmd := m.takeDraftCmd()
+	if draftCmd == nil {
+		// Clients without atomic draft retrieval can only restore the snapshot.
+		d.restoredDraft = d.draft
+		m.prependDraft(d.draft, ctx)
+	} else {
+		d.draftPending = true
 	}
 	return draftCmd
+}
+
+func (m *Model) prependDraft(text string, ctx pane.Context) {
+	if m.composer.PrependText(text) {
+		m.setNotice("Unsent messages restored", kit.ToneInfo, ctx)
+	}
+}
+
+func (m *Model) finishDraft(msg takeDraftMsg, ctx pane.Context) runtime.Cmd {
+	d := &m.depth
+	if !d.draftPending {
+		return nil
+	}
+	d.draftPending = false
+	if msg.err != nil {
+		m.setNotice("Could not restore unsent messages: "+msg.err.Error(), kit.ToneWarning, ctx)
+		return nil
+	}
+	m.prependDraft(msg.draft, ctx)
+	if d.draft == msg.requested || d.draft == msg.draft {
+		d.draft = ""
+	}
+	return m.restoreDraft(ctx)
 }
