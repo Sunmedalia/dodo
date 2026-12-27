@@ -199,7 +199,7 @@ func (m *Model) switchActiveGroup(groupRef string, ctx pane.Context) runtime.Cmd
 		return m.loadDetailCmd(target)
 	}
 	m.saveCurrentDraft()
-	m.activeGroupID = target
+	m.setActiveGroupID(target)
 	m.restoreDraftFor(target)
 	var cmds []runtime.Cmd
 	cmds = append(cmds, m.loadDetailCmd(target), m.loadLiveStateCmd(target), m.loadDecisionsCmd(target, "", false, false))
@@ -234,7 +234,7 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 			m.saveCurrentDraft()
 			m.restoreDraftFor("")
 		}
-		m.activeGroupID = ""
+		m.setActiveGroupID("")
 		m.activeGroup = appport.GroupSummary{}
 		m.members = nil
 		m.messages = nil
@@ -260,7 +260,7 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 	found := false
 	for _, g := range m.groups {
 		if g.ID == preferred || strings.EqualFold(g.Name, preferred) {
-			m.activeGroupID = g.ID
+			m.setActiveGroupID(g.ID)
 			m.activeGroup = g
 			found = true
 			break
@@ -271,7 +271,7 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 			m.saveCurrentDraft()
 			m.restoreDraftFor(m.groups[0].ID)
 		}
-		m.activeGroupID = m.groups[0].ID
+		m.setActiveGroupID(m.groups[0].ID)
 		m.activeGroup = m.groups[0]
 	}
 	if m.reopenSwitcherPending || m.activeModal == modalSwitchGroup {
@@ -301,7 +301,7 @@ func (m *Model) handleDetailLoaded(msg groupDetailLoadedMsg, ctx pane.Context) r
 	}
 	m.activeGroup = msg.res.Group
 	if msg.res.Group.ID != "" {
-		m.activeGroupID = msg.res.Group.ID
+		m.setActiveGroupID(msg.res.Group.ID)
 	}
 	m.members = append([]appport.GroupMemberSummary(nil), msg.res.Members...)
 	m.memberList.SetCount(len(m.filteredRailMembers()))
@@ -551,7 +551,7 @@ func (m *Model) handleActionDone(msg groupActionDoneMsg, ctx pane.Context) runti
 	}
 	if msg.op == "delete" {
 		delete(m.drafts, m.activeGroupID)
-		m.activeGroupID = ""
+		m.setActiveGroupID("")
 		m.boundGroupID = ""
 		m.resetGroupViewState()
 	}

@@ -320,8 +320,7 @@ type Model struct {
 	pendingRetryDispatch  *appport.GroupDispatch
 	pendingRetryMsg       *appport.GroupMessageSummary
 	pendingTask           *pendingTaskConfirm
-	pendingExportPath     string
-	pendingExportMarkdown string
+	exportGeneration      uint64
 	wakingGroups          map[string]bool
 	autoCreatedDefault    bool
 	reopenSwitcherPending bool
@@ -395,7 +394,7 @@ func (m *Model) SetBoundGroupID(groupID string) {
 	groupID = strings.TrimSpace(groupID)
 	m.boundGroupID = groupID
 	if groupID != "" && m.activeGroupID == "" {
-		m.activeGroupID = groupID
+		m.setActiveGroupID(groupID)
 	}
 }
 

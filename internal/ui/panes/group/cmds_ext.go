@@ -3,8 +3,6 @@ package group
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -526,68 +524,4 @@ func (m *Model) compactMembersCmd(groupID, alias string) runtime.Cmd {
 		}
 		return groupActionDoneMsg{paneUID: paneUID, op: "compact", notice: notice, noticeTone: tone, err: err}
 	}
-}
-
-func (m *Model) exportMarkdownCmd(groupID, rawPath string) runtime.Cmd {
-	adv := m.advPort()
-	if adv == nil || groupID == "" {
-		return nil
-	}
-	paneUID := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		md, err := adv.ExportGroupMarkdown(ctx, groupID)
-		return groupExportLoadedMsg{paneUID: paneUID, groupID: groupID, path: strings.TrimSpace(rawPath), markdown: md, err: err}
-	}
-}
-
-func (m *Model) handleExportLoaded(ev groupExportLoadedMsg, ctx pane.Context) {
-	if ev.err != nil {
-		m.setNotice(kit.ToneError, "Export failed: "+ev.err.Error(), ctx)
-		return
-	}
-	relPath := strings.TrimSpace(ev.path)
-	if relPath == "" {
-		relPath = "group-export.md"
-	}
-	dest := relPath
-	wsRoot := strings.TrimSpace(m.workspaceRoot)
-	if wsRoot == "" {
-		wsRoot = strings.TrimSpace(m.fileEntriesRoot)
-	}
-	if !filepath.IsAbs(dest) && wsRoot != "" {
-		dest = filepath.Join(wsRoot, relPath)
-	}
-	if st, err := os.Stat(dest); err == nil && !st.IsDir() {
-		m.pendingExportPath = dest
-		m.pendingExportMarkdown = ev.markdown
-		m.activeModal = modalConfirmExportOverwrite
-		m.confirmModal = kit.NewConfirmModal(
-			m.paneUID+":export_overwrite",
-			"Overwrite Export File?",
-			fmt.Sprintf("%s already exists. Overwrite it with #%s transcript?", dest, m.activeGroup.Name),
-			kit.ConfirmOption{ID: "overwrite", Key: "y", Label: "Overwrite", Tone: kit.ToneWarning, Primary: true},
-			kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
-		)
-		return
-	}
-	m.writeExportFile(dest, ev.markdown, ctx)
-}
-
-func (m *Model) writeExportFile(dest, markdown string, ctx pane.Context) {
-	if dir := filepath.Dir(dest); dir != "" && dir != "." {
-		_ = os.MkdirAll(dir, 0o755)
-	}
-	if err := os.WriteFile(dest, []byte(markdown), 0o600); err != nil {
-		if ctx.CopyText != nil {
-			ctx.CopyText(markdown)
-			m.setNotice(kit.ToneWarning, "Write failed ("+err.Error()+"); copied Markdown to clipboard", ctx)
-			return
-		}
-		m.setNotice(kit.ToneError, "Export write failed: "+err.Error(), ctx)
-		return
-	}
-	m.setNotice(kit.ToneSuccess, "Exported transcript to "+dest, ctx)
 }

@@ -150,11 +150,12 @@ type groupFilesLoadedMsg struct {
 }
 
 type groupExportLoadedMsg struct {
-	paneUID  string
-	groupID  string
-	path     string
-	markdown string
-	err      error
+	generation uint64
+	paneUID    string
+	groupID    string
+	path       string
+	markdown   string
+	err        error
 }
 
 type groupActionDoneMsg struct {

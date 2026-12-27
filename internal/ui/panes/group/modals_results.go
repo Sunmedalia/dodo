@@ -445,6 +445,10 @@ func (m *Model) finishConfirmResult(res kit.ConfirmResult, ctx pane.Context) run
 	if res.OptionID == "" {
 		return nil
 	}
+	if m.activeModal == modalConfirmExportOverwrite {
+		m.finishExportConfirm(res.OptionID, ctx)
+		return nil
+	}
 	mode := m.activeModal
 	m.activeModal = modalNone
 	m.confirmModal = nil
@@ -479,12 +483,6 @@ func (m *Model) finishConfirmResult(res kit.ConfirmResult, ctx pane.Context) run
 			if res.OptionID == "retry" {
 				return m.retryDispatchCmd(disp.ID)
 			}
-		}
-	case modalConfirmExportOverwrite:
-		if res.OptionID == "overwrite" && m.pendingExportPath != "" {
-			dest, body := m.pendingExportPath, m.pendingExportMarkdown
-			m.pendingExportPath, m.pendingExportMarkdown = "", ""
-			m.writeExportFile(dest, body, ctx)
 		}
 	case modalConfirmTask:
 		if m.pendingTask != nil && m.activeGroupID != "" {
