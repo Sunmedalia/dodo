@@ -647,3 +647,68 @@ func TestCrossBranchSearchDisableLocalFilterAndFlatFilesTree(t *testing.T) {
 		t.Fatalf("expected Group SelectionViewport clipped to timeline area, got %+v", vp)
 	}
 }
+
+type zeroStopMockPort struct {
+	*parityMockPort
+}
+
+func (z *zeroStopMockPort) StopGroup(_ context.Context, _ string) (int, error) { return 0, nil }
+func (z *zeroStopMockPort) StopGroupDispatches(_ context.Context, _, _, _ string) ([]appport.GroupDispatch, error) {
+	return nil, nil
+}
+
+func TestStopZeroDispatchesSilentAndInlineNoticeNotEscalated(t *testing.T) {
+	ctx := context.Background()
+	fp := &zeroStopMockPort{
+		parityMockPort: &parityMockPort{
+			wave3bFullPort: wave3bFullPort{
+				groups: []appport.GroupSummary{{ID: "g1", Name: "test", MemberCount: 1}},
+				members: []appport.GroupMemberSummary{
+					{ID: "m1", GroupID: "g1", Alias: "pi", AgentID: "pi", Status: "online"},
+				},
+			},
+		},
+	}
+	var escalated []string
+	gm := group.New("pn-stop", 1, fp, fp, fp)
+	ad := &grpAdapter{
+		m: gm,
+		ctx: pane.Context{
+			PaneUID: "pn-stop", WorkspaceID: 1, Focused: true, Width: 120, Height: 36, Theme: theme.DarkTheme(),
+			Notify: func(kind, text string) {
+				escalated = append(escalated, kind+":"+text)
+			},
+		},
+	}
+	th := runtime.NewTestHarness(ad, 120, 36)
+	th.DrainCmds(ctx)
+
+	// Ctrl+C on empty composer when 0 dispatches are running must NOT show "Stopped 0 dispatch(es)" or escalate.
+	th.SendKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	th.DrainCmds(ctx)
+	th.Draw()
+	if strings.Contains(th.ViewText(), "Stopped 0 dispatch") || strings.Contains(th.ViewText(), "No active dispatches") {
+		t.Fatalf("expected idle Ctrl+C to remain silent in view:\n%s", th.ViewText())
+	}
+	if len(escalated) != 0 {
+		t.Fatalf("expected 0 escalated global notifications for idle Ctrl+C, got %v", escalated)
+	}
+
+	// Timeline filter change is pure in-pane feedback and must NOT escalate to global ctx.Notify.
+	typeAndEnter(th, "/filter key")
+	th.DrainCmds(ctx)
+	if len(escalated) != 0 {
+		t.Fatalf("expected in-pane filter notice NOT to escalate to ctx.Notify, got %v", escalated)
+	}
+
+	// Explicit /stop when 0 dispatches are running shows inline info notice without escalating.
+	typeAndEnter(th, "/stop")
+	th.DrainCmds(ctx)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "No active dispatches to stop") {
+		t.Fatalf("expected explicit /stop when idle to show inline info notice:\n%s", th.ViewText())
+	}
+	if len(escalated) != 0 {
+		t.Fatalf("expected explicit idle /stop notice NOT to escalate to ctx.Notify, got %v", escalated)
+	}
+}

@@ -751,3 +751,34 @@ func TestAgentConfigMouseSelectThenActivateNavigationAndPresetDedup(t *testing.T
 		t.Fatalf("expected list-triggered testOnly response not to corrupt unrelated form status, got %q", m.cfgOverlay.form.Status)
 	}
 }
+
+func TestAgentInlineHeaderNoticeRenderedAndNonEscalated(t *testing.T) {
+	var escalated []string
+	m := New("pn-ag-notice", 1, &fakeAgentPort{}, nil, nil)
+	ctx := pane.Context{
+		PaneUID: "pn-ag-notice", WorkspaceID: 1, Focused: true, Width: 110, Height: 24, Theme: theme.DarkTheme(),
+		Notify: func(kind, text string) {
+			escalated = append(escalated, kind+":"+text)
+		},
+	}
+	h := runtime.NewTestHarness(&cfgOverlayHarness{m: m, ctx: ctx}, 110, 24)
+	m.setNotice("Compacted context cleanly", kit.ToneSuccess, ctx)
+	h.Draw()
+	if !strings.Contains(h.ViewText(), "Compacted context cleanly") {
+		t.Fatalf("expected ToneSuccess notice to render inline in Agent header:\n%s", h.ViewText())
+	}
+	if len(escalated) != 0 {
+		t.Fatalf("expected ToneSuccess notice NOT to escalate to ctx.Notify, got %v", escalated)
+	}
+
+	// Esc cancel during active turn shows inline info notice without escalating as warning.
+	m.turnActive = true
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+	h.Draw()
+	if !strings.Contains(h.ViewText(), "Cancelled agent turn") {
+		t.Fatalf("expected Esc cancel notice rendered inline:\n%s", h.ViewText())
+	}
+	if len(escalated) != 0 {
+		t.Fatalf("expected Esc cancel NOT to escalate as warning, got %v", escalated)
+	}
+}

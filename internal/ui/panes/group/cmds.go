@@ -292,7 +292,7 @@ func (m *Model) postMessageCmd(req appport.GroupPostRequest, focusRound bool, re
 	}
 }
 
-func (m *Model) stopGroupCmd(groupRef, roundRef, alias string) runtime.Cmd {
+func (m *Model) stopGroupCmd(groupRef, roundRef, alias string, silentWhenIdle bool) runtime.Cmd {
 	if m.groupsPort == nil || groupRef == "" {
 		return nil
 	}
@@ -303,16 +303,28 @@ func (m *Model) stopGroupCmd(groupRef, roundRef, alias string) runtime.Cmd {
 		if ctx == nil {
 			ctx = context.Background()
 		}
+		var n int
+		var err error
 		if collab != nil && (roundRef != "" || alias != "") {
-			cancelled, err := collab.StopGroupDispatches(ctx, groupRef, roundRef, alias)
-			return groupActionDoneMsg{paneUID: paneUID, op: "stop", notice: fmt.Sprintf("Stopped %d dispatch(es)", len(cancelled)), err: err}
+			var cancelled []appport.GroupDispatch
+			cancelled, err = collab.StopGroupDispatches(ctx, groupRef, roundRef, alias)
+			n = len(cancelled)
+		} else if collab != nil {
+			var cancelled []appport.GroupDispatch
+			cancelled, err = collab.StopGroupDispatches(ctx, groupRef, "", "")
+			n = len(cancelled)
+		} else {
+			n, err = port.StopGroup(ctx, groupRef)
 		}
-		if collab != nil {
-			cancelled, err := collab.StopGroupDispatches(ctx, groupRef, "", "")
-			return groupActionDoneMsg{paneUID: paneUID, op: "stop", notice: fmt.Sprintf("Stopped %d dispatch(es)", len(cancelled)), err: err}
+		notice := ""
+		tone := kit.ToneSuccess
+		if n > 0 {
+			notice = fmt.Sprintf("Stopped %d dispatch(es)", n)
+		} else if !silentWhenIdle {
+			notice = "No active dispatches to stop"
+			tone = kit.ToneInfo
 		}
-		n, err := port.StopGroup(ctx, groupRef)
-		return groupActionDoneMsg{paneUID: paneUID, op: "stop", notice: fmt.Sprintf("Stopped %d dispatch(es)", n), err: err}
+		return groupActionDoneMsg{paneUID: paneUID, op: "stop", notice: notice, noticeTone: tone, err: err}
 	}
 }
 
@@ -502,15 +514,11 @@ func (m *Model) setNotice(tone kit.BadgeTone, text string, ctx pane.Context) {
 		m.noticeExpiresAt = time.Time{}
 	}
 	if ctx.Notify != nil && text != "" {
-		kind := "info"
 		switch tone {
-		case kit.ToneSuccess:
-			kind = "success"
 		case kit.ToneWarning:
-			kind = "warning"
+			ctx.Notify("warning", text)
 		case kit.ToneError:
-			kind = "error"
+			ctx.Notify("error", text)
 		}
-		ctx.Notify(kind, text)
 	}
 }

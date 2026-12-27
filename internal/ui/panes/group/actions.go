@@ -147,7 +147,7 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			return nil
 		}
 		if m.activeGroupID != "" {
-			return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, "")
+			return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, "", true)
 		}
 		return nil
 	case "pageup":

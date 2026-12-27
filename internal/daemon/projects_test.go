@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -222,6 +223,95 @@ func TestProjectsRecentIndexAndMissing(t *testing.T) {
 	}
 	if got := byRoot[older]; !got.Recent || got.RecentIndex != 2 || got.Missing {
 		t.Fatalf("expected older at RecentIndex 2 and present: %+v", got)
+	}
+}
+
+func TestProjectsCaseInsensitiveDedupAndLegacyHistory(t *testing.T) {
+	base := CanonicalPath(t.TempDir())
+	cfg := filepath.Join(base, "config.json")
+	mixed := filepath.Join(base, "DodoRepo")
+	if err := os.Mkdir(mixed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lower := filepath.Join(base, "dodorepo")
+	if _, err := os.Stat(lower); err != nil {
+		t.Skipf("filesystem is case-sensitive (%v)", err)
+	}
+
+	// CanonicalPath, IsPathWithin, FindBestMatch, and session snapshot paths all unify case.
+	if got := CanonicalPath(lower); got != mixed {
+		t.Fatalf("CanonicalPath(%q) = %q, want %q", lower, got, mixed)
+	}
+	if !IsPathWithin(mixed, filepath.Join(lower, "sub")) {
+		t.Fatalf("expected %q within %q", filepath.Join(lower, "sub"), mixed)
+	}
+	match, ok := FindBestMatch([]Info{{ID: "d1", Root: mixed}}, lower)
+	if !ok || match.ID != "d1" {
+		t.Fatalf("FindBestMatch(%q) = (%+v, %v), want d1", lower, match, ok)
+	}
+	if DefaultSessionSnapshotPath(base, lower) != DefaultSessionSnapshotPath(base, mixed) {
+		t.Fatalf("session snapshot path differed across case variants: %q vs %q",
+			DefaultSessionSnapshotPath(base, lower), DefaultSessionSnapshotPath(base, mixed))
+	}
+
+	// Legacy .projects.json containing both mixed and lower case variants deduplicates to 1 entry.
+	legacyData, err := json.Marshal([]string{lower, mixed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectFile(cfg), legacyData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Projects(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Root != mixed || !rows[0].Recent || rows[0].RecentIndex != 0 {
+		t.Fatalf("expected single deduplicated canonical project %q, got %+v", mixed, rows)
+	}
+
+	// Removing canonical path clears legacy lowercase entry as well.
+	if err := UpdateRecentProject(cfg, mixed, true); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := readProjects(cfg)
+	if err != nil || len(roots) != 0 {
+		t.Fatalf("expected empty recent projects after removal, got %v %v", roots, err)
+	}
+
+	// Adding via lowercase path heals and deduplicates against legacy entries.
+	singleLegacy, err := json.Marshal([]string{lower})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectFile(cfg), singleLegacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateRecentProject(cfg, lower, false); err != nil {
+		t.Fatal(err)
+	}
+	roots, err = readProjects(cfg)
+	if err != nil || !slices.Equal(roots, []string{mixed}) {
+		t.Fatalf("expected self-healed canonical recent list [%q], got %v %v", mixed, roots, err)
+	}
+
+	// Retargeted leaf symlink remains distinct and removable regardless of order in .projects.json.
+	symOld := filepath.Join(base, "SymOld")
+	if err := os.Symlink(mixed, symOld); err == nil {
+		both, err := json.Marshal([]string{mixed, symOld})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(projectFile(cfg), both, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = Projects(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].Root != mixed || rows[1].Root != symOld {
+			t.Fatalf("expected retargeted leaf symlink to remain distinct regardless of order, got %+v", rows)
+		}
 	}
 }
 

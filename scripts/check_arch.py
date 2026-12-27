@@ -77,6 +77,7 @@ BANNED_GLOBAL = (
 
 LEAF_PACKAGES = {
     "dodo/internal/atomicfile",
+    "dodo/internal/pathcanon",
     "dodo/internal/textdiff",
     "dodo/internal/textutil",
     "dodo/internal/toolpath",

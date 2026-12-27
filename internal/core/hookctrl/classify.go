@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"dodo/internal/pathcanon"
 )
 
 // ExternalAgentStatus tracks live lifecycle telemetry reported by an external
@@ -199,17 +200,14 @@ func isTurnCompleteNotification(nt string) bool {
 	return strings.HasSuffix(nt, "-turn-complete") || strings.HasSuffix(nt, "_turn_complete")
 }
 
-// CanonicalPath cleans and symlink-resolves a filesystem path for hook CWD matching.
+// CanonicalPath cleans, symlink-resolves, and (on macOS) case-normalizes a
+// filesystem path for hook CWD matching.
 func CanonicalPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return ""
 	}
-	clean := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
-		return filepath.Clean(resolved)
-	}
-	return clean
+	return pathcanon.Resolve(p)
 }
 
 // MatchPath reports whether cwd equals dir or sits beneath dir.

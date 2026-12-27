@@ -146,9 +146,8 @@ func (m *Model) triggerQuickHintAction(picked quickHint, sendToAgent bool, ctx p
 		if sendToAgent || !isSafeExternalURL(picked.target) || ctx.OpenURL == nil {
 			if ctx.CopyText != nil {
 				ctx.CopyText(picked.target)
-			}
-			if ctx.Notify != nil {
-				ctx.Notify("info", "Copied URL: "+picked.target)
+			} else if ctx.Notify != nil {
+				ctx.Notify("warning", "Clipboard unavailable")
 			}
 			return
 		}
@@ -175,9 +174,6 @@ func (m *Model) triggerQuickHintAction(picked quickHint, sendToAgent bool, ctx p
 			}
 			if ctx.SendToAgent != nil {
 				ctx.SendToAgent(ref)
-				if ctx.Notify != nil {
-					ctx.Notify("info", "Sent to Agent: "+ref)
-				}
 			} else if ctx.CopyText != nil {
 				ctx.CopyText(ref)
 			}

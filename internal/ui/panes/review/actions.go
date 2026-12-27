@@ -102,14 +102,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		m.toggleDiffMode(ctx)
 		return nil
 	case "w":
-		wrapped := m.diffView.ToggleWrap()
-		if ctx.Notify != nil {
-			if wrapped {
-				ctx.Notify("info", "Soft wrap: on")
-			} else {
-				ctx.Notify("info", "Soft wrap: off")
-			}
-		}
+		m.diffView.ToggleWrap()
 		return nil
 	case "o":
 		if f, ok := m.SelectedFile(); ok && ctx.OpenFile != nil {
@@ -420,16 +413,9 @@ func (m *Model) applySearch(query string) {
 	m.diffView.SetSearch(query)
 }
 
-func (m *Model) toggleDiffMode(ctx pane.Context) {
+func (m *Model) toggleDiffMode(_ pane.Context) {
 	m.manualDiffMode = true
-	mode := m.diffView.ToggleMode()
-	label := "Unified diff"
-	if mode == kit.DiffModeSplit {
-		label = "Side-by-side diff"
-	}
-	if ctx.Notify != nil {
-		ctx.Notify("info", label)
-	}
+	m.diffView.ToggleMode()
 }
 
 func (m *Model) toggleQueue(width int) {
@@ -528,16 +514,12 @@ func (m *Model) setBanner(tone kit.BadgeTone, text string, stale bool, ctx pane.
 	m.bannerText = text
 	m.bannerStale = stale
 	if ctx.Notify != nil && text != "" {
-		kind := "info"
 		switch tone {
-		case kit.ToneSuccess:
-			kind = "success"
 		case kit.ToneWarning:
-			kind = "warning"
+			ctx.Notify("warning", text)
 		case kit.ToneError:
-			kind = "error"
+			ctx.Notify("error", text)
 		}
-		ctx.Notify(kind, text)
 	}
 }
 

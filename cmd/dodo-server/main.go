@@ -105,6 +105,7 @@ func serveHeadless(ctx context.Context, f serverFlags, agentBackend core.AgentBa
 		daemon.SignalReady(f.readyFD, err)
 		return err
 	}
+	root = daemon.CanonicalPath(root)
 
 	cfg, err := config.LoadWithOptions(config.LoadOptions{
 		GlobalPath:    f.configPath,

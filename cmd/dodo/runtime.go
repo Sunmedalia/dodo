@@ -79,6 +79,7 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 		daemon.SignalReady(opts.ReadyFD, err)
 		return err
 	}
+	root = daemon.CanonicalPath(root)
 	cfg, err := config.LoadWithOptions(config.LoadOptions{
 		GlobalPath:    opts.ConfigPath,
 		WorkspaceRoot: root,

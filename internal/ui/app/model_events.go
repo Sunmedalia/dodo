@@ -14,7 +14,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	prevWSID := m.store.FocusedWorkspaceID
 	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
 	if msg.Err != nil {
-		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
+		return m.pushNotification(kit.ToastError, "Sync", msg.Err.Error())
 	}
 	if !applied {
 		return nil
@@ -120,7 +120,7 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 			title = "Terminal"
 		}
 		m.sendDesktopNotification("term:"+msg.PaneUID, title, msg.Frame.NotifyBody)
-		if cmd := m.pushToast(kit.ToastInfo, title, msg.Frame.NotifyBody); cmd != nil {
+		if cmd := m.pushNotification(kit.ToastInfo, title, msg.Frame.NotifyBody); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -168,7 +168,7 @@ func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.C
 		return toastCmd
 	}
 	var cmds []runtime.Cmd
-	if msg.Notice != "" && msg.Action != "set_split_ratio" && msg.Action != "focus_pane" && msg.Action != "resize_pane" {
+	if msg.Notice != "" && !isSilentActionResult(msg.Action) {
 		cmds = append(cmds, m.pushToast(kit.ToastSuccess, "", msg.Notice))
 	}
 	switch msg.Action {
@@ -216,6 +216,19 @@ func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.C
 		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
 	}
 	return runtime.Batch(cmds...)
+}
+
+func isSilentActionResult(action string) bool {
+	switch action {
+	case "focus_pane", "resize_pane", "set_split_ratio", "move_tab",
+		"split_pane", "close_pane", "zoom_pane", "swap_pane",
+		"apply_preset", "balance_layout", "show_pane", "rename_pane",
+		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
+		"new_tab", "switch_tab", "close_tab", "rename_tab",
+		"toggle_popup", "close_popup":
+		return true
+	}
+	return false
 }
 
 func actionRequiresRefresh(action string) bool {

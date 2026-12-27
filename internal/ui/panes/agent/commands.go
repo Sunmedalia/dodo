@@ -570,7 +570,7 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) (runtime.Cmd,
 		return m.compactAgentCmd(arg), true
 
 	case "/cancel":
-		m.setNotice("Cancelling…", kit.ToneWarning, ctx)
+		m.setNotice("Cancelling…", kit.ToneInfo, ctx)
 		return m.cancelAgentCmd(), true
 
 	case "/mode":

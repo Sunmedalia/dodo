@@ -243,3 +243,24 @@ func TestCopyWorktreeFilesRejectsTraversal(t *testing.T) {
 		t.Fatal("expected traversal rejected")
 	}
 }
+
+func TestCanonicalPathCaseInsensitiveMatching(t *testing.T) {
+	base := CanonicalPath(t.TempDir())
+	mixed := filepath.Join(base, "WorkTree")
+	sub := filepath.Join(mixed, "Pkg")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lowerSub := filepath.Join(base, "worktree", "pkg")
+	if _, err := os.Stat(lowerSub); err != nil {
+		t.Skipf("filesystem is case-sensitive (%v)", err)
+	}
+	gotRoot := CanonicalPath(filepath.Join(base, "worktree"))
+	if gotRoot != mixed {
+		t.Fatalf("CanonicalPath(lower root) = %q, want %q", gotRoot, mixed)
+	}
+	matched, exact, _ := MatchPath(CanonicalPath(lowerSub), mixed)
+	if !matched || exact {
+		t.Fatalf("expected nested MatchPath across case variants, got matched=%v exact=%v", matched, exact)
+	}
+}

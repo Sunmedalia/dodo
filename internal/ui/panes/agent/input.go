@@ -179,7 +179,7 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 
 	case "ctrl+c":
 		if m.turnActive {
-			m.setNotice("Cancelling…", kit.ToneWarning, ctx)
+			m.setNotice("Cancelling…", kit.ToneInfo, ctx)
 			return m.cancelAgentCmd()
 		}
 		if !m.composer.Empty() || len(m.composer.Attachments) > 0 {
@@ -206,7 +206,7 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		}
 		if m.turnActive {
 			m.depth.lastEscAt = time.Time{}
-			m.setNotice("Cancelled agent turn", kit.ToneWarning, ctx)
+			m.setNotice("Cancelled agent turn", kit.ToneInfo, ctx)
 			return m.cancelAgentCmd()
 		}
 		now := m.nowTime()
@@ -244,7 +244,7 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 	case "escape":
 		if m.turnActive {
 			m.depth.lastEscAt = time.Time{}
-			m.setNotice("Cancelled agent turn", kit.ToneWarning, ctx)
+			m.setNotice("Cancelled agent turn", kit.ToneInfo, ctx)
 			return m.cancelAgentCmd()
 		}
 		now := m.nowTime()
@@ -338,7 +338,7 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 		return nil
 	case "ctrl+c":
 		if m.turnActive {
-			m.setNotice("Cancelling…", kit.ToneWarning, ctx)
+			m.setNotice("Cancelling…", kit.ToneInfo, ctx)
 			return m.cancelAgentCmd()
 		}
 	}

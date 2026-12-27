@@ -72,10 +72,7 @@ func (m *WorkbenchModel) toggleZenMode() runtime.Cmd {
 			m.pushToast(kit.ToastInfo, "Zen Mode", fmt.Sprintf("Enabled (%s to exit)", m.shortcut("toggle_zen", "^B Z"))),
 		)
 	}
-	return runtime.Batch(
-		m.syncPaneGeometries(false),
-		m.pushToast(kit.ToastInfo, "Zen Mode", "Disabled"),
-	)
+	return m.syncPaneGeometries(false)
 }
 
 func (m *WorkbenchModel) openProjectsModal() runtime.Cmd {

@@ -212,7 +212,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			}
 		case m.btnID("stop"):
 			if m.activeGroupID != "" {
-				return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, "")
+				return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, "", false)
 			}
 		case m.btnID("members"):
 			m.toggleMembersRail()
@@ -356,7 +356,7 @@ func (m *Model) handleTimelineHit(ta timelineHitAction, x, y int, ctx pane.Conte
 	case "retry_dispatch":
 		m.confirmRetryDispatch(ta.dispatch, m.messageByCode(ta.dispatch.TriggerMsgCode))
 	case "stop_live":
-		return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, ta.live.MemberAlias)
+		return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, ta.live.MemberAlias, false)
 	case "live_jump":
 		if ta.live.PaneUID != "" && ctx.FocusPane != nil {
 			ctx.FocusPane(ta.live.PaneUID)

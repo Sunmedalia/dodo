@@ -170,14 +170,24 @@ func (m *WorkbenchModel) handleInboxMessageEvent(ev appport.EventEnvelope) runti
 		m.recordToast(level, title, summary, now)
 		return nil
 	}
-	return m.pushToastInternal(level, title, summary, false)
+	return m.pushNotification(level, title, summary)
 }
 
+// pushToast shows a short-lived status-bar toast for user-initiated feedback.
+// Only warnings and errors are recorded in Notification History so routine
+// confirmations do not drown out real alerts and async notifications.
 func (m *WorkbenchModel) pushToast(level kit.ToastLevel, title, message string) runtime.Cmd {
-	return m.pushToastInternal(level, title, message, true)
+	record := level == kit.ToastWarning || level == kit.ToastError
+	return m.pushToastInternal(level, title, message, true, record)
 }
 
-func (m *WorkbenchModel) pushToastInternal(level kit.ToastLevel, title, message string, userInitiated bool) runtime.Cmd {
+// pushNotification shows a status-bar toast for async/system notifications and
+// always logs it to Notification History.
+func (m *WorkbenchModel) pushNotification(level kit.ToastLevel, title, message string) runtime.Cmd {
+	return m.pushToastInternal(level, title, message, false, true)
+}
+
+func (m *WorkbenchModel) pushToastInternal(level kit.ToastLevel, title, message string, userInitiated, recordHistory bool) runtime.Cmd {
 	if strings.TrimSpace(title) == "" && strings.TrimSpace(message) == "" {
 		return nil
 	}
@@ -190,7 +200,9 @@ func (m *WorkbenchModel) pushToastInternal(level kit.ToastLevel, title, message 
 		dur = 4 * time.Second
 	}
 	m.toasts.Push(level, title, message, now, dur)
-	m.recordToast(level, title, message, now)
+	if recordHistory {
+		m.recordToast(level, title, message, now)
+	}
 	return runtime.After(dur+50*time.Millisecond, func(t time.Time) runtime.Msg {
 		return toastExpireMsg{Now: t}
 	})

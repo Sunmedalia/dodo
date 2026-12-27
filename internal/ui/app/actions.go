@@ -338,10 +338,7 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 	if !m.isMultiClient() && m.opts.Client.Layout != nil {
 		return runtime.Batch(geoCmd, store.ZoomPaneCmd(m.opts.Client, uid, mode))
 	}
-	if currentlyZoomed {
-		return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane unzoomed"))
-	}
-	return runtime.Batch(geoCmd, m.pushToast(kit.ToastInfo, "Zoom", "Pane zoomed"))
+	return geoCmd
 }
 
 func (m *WorkbenchModel) closeFocusedPane() runtime.Cmd {
