@@ -281,6 +281,7 @@ func (m *WorkbenchModel) updateShellSelectionDrag(x, y int) runtime.Cmd {
 				if len(m.sel.scrolledBelow) == 0 || m.sel.scrolledBelow[0] != line {
 					m.sel.scrolledBelow = append([]string{line}, m.sel.scrolledBelow...)
 				}
+				m.sel.startX = rect.X + rect.W - 1
 			} else {
 				m.sel.startY = min(rect.Y+rect.H-1, m.sel.startY+1)
 			}

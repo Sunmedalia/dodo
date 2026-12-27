@@ -446,6 +446,8 @@ type ConfigSnapshot struct {
 	ShellArgs                  []string             `json:"shellArgs,omitempty"`
 	WorkspaceRoot              string               `json:"workspaceRoot,omitempty"`
 	WorkspaceTrusted           bool                 `json:"workspaceTrusted"`
+	WorkspaceTrustDirect       bool                 `json:"workspaceTrustDirect,omitempty"`
+	WorkspaceTrustParent       string               `json:"workspaceTrustParent,omitempty"`
 	TrustedFolders             []string             `json:"trustedFolders,omitempty"`
 	Tools                      map[string]string    `json:"tools,omitempty"`
 	SettingSources             map[string]string    `json:"settingSources,omitempty"`

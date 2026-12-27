@@ -202,3 +202,47 @@ func TestConfigParityFixesAllP0P1P2(t *testing.T) {
 		t.Fatalf("expected Esc cascade to close Settings pane once, got closed=%d", closed)
 	}
 }
+
+func TestConfigSnapshotParentTrustBeforeEcoLoaded(t *testing.T) {
+	ctx := context.Background()
+	// Plain ConfigPort (does NOT satisfy ConfigAdvancedPort, so ecoLoaded stays false),
+	// using a tilde path in TrustedFolders so only ConfigSnapshot.WorkspaceTrustDirect /
+	// WorkspaceTrustParent accurately report inherited parent trust.
+	fp := &fakeConfigPort{
+		snap: appport.ConfigSnapshot{
+			ThemeName:            "dark",
+			WorkspaceRoot:        "/Users/dev/org/repo",
+			WorkspaceTrusted:     true,
+			WorkspaceTrustDirect: false,
+			WorkspaceTrustParent: "~/org",
+			TrustedFolders:       []string{"~/org"},
+		},
+	}
+	m := config.New("pn-cfg-plain", 1, fp)
+	ad := &cfgAdapter{
+		m: m,
+		ctx: pane.Context{
+			PaneUID:     "pn-cfg-plain",
+			WorkspaceID: 1,
+			Focused:     true,
+			Width:       100,
+			Height:      24,
+			Theme:       theme.DarkTheme(),
+		},
+	}
+	th := runtime.NewTestHarness(ad, 100, 24)
+	th.DrainCmds(ctx)
+
+	th.SendKey(tcell.KeyRune, '2', tcell.ModNone)
+	view := th.ViewText()
+	if !strings.Contains(view, "ON (parent)") || !strings.Contains(view, "~/org") {
+		t.Fatalf("expected ON (parent) from ConfigSnapshot even before ecoLoaded:\n%s", view)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	if len(fp.updates) != 0 {
+		t.Fatalf("toggling inherited parent trust before ecoLoaded must not call UpdateConfig, got %+v", fp.updates)
+	}
+}

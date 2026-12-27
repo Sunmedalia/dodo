@@ -147,4 +147,17 @@ func TestFormModalFieldComboAndValidate(t *testing.T) {
 	if !res.Submitted || res.Values["model"] != "my-custom-model" || res.Values["hops"] != "4" {
 		t.Fatalf("expected valid submit with custom model, got %+v", res)
 	}
+
+	// Reopening the same FormModal resets stale OnChange & Validate callbacks while preserving MultilineNewlineOnEnter.
+	fm.MultilineNewlineOnEnter = true
+	fm.OnChange = func(string, *FormModal) {}
+	fm.Open("Fresh Form", "OK", []FormField{
+		{ID: "title", Label: "Title", Kind: FieldText, Value: "hello"},
+	}, nil)
+	if fm.OnChange != nil || fm.Validate != nil {
+		t.Fatalf("expected Open to reset stale OnChange and Validate callbacks")
+	}
+	if !fm.MultilineNewlineOnEnter {
+		t.Fatalf("expected Open to preserve MultilineNewlineOnEnter")
+	}
 }

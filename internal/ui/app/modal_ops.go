@@ -475,7 +475,7 @@ func (m *WorkbenchModel) openCreateGroupForm() runtime.Cmd {
 		{ID: "name", Label: "Group Name", Kind: kit.FieldText, Required: true, Placeholder: "e.g. architecture, review"},
 		{ID: "preset", Label: "Preset", Kind: kit.FieldSelect, Value: "(none)", Options: presetOpts},
 		{ID: "topic", Label: "Topic (optional)", Kind: kit.FieldText, Placeholder: "Channel purpose"},
-		{ID: "max_hops", Label: "Max Agent Hops", Kind: kit.FieldText, Value: "3", Placeholder: "3"},
+		{ID: "max_hops", Label: "Max Agent Hops (0-10)", Kind: kit.FieldText, Value: "3", Placeholder: "3"},
 		{ID: "dispatch_mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: "parallel", Options: []string{"parallel", "sequential", "independent"}},
 	}, formNewGroup)
 	m.bindCreateGroupPresetSync(presetByID)
@@ -489,6 +489,15 @@ func (m *WorkbenchModel) openCreateGroupForm() runtime.Cmd {
 func (m *WorkbenchModel) bindCreateGroupPresetSync(presetByID map[string]appport.GroupPresetInfo) {
 	if m.formModal == nil {
 		return
+	}
+	m.formModal.Validate = func(values map[string]string, _ map[string]bool) string {
+		if raw := strings.TrimSpace(values["max_hops"]); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > 10 {
+				return "Max Agent Hops must be an integer between 0 and 10"
+			}
+		}
+		return ""
 	}
 	m.formModal.OnChange = func(fieldID string, f *kit.FormModal) {
 		if fieldID != "preset" {
@@ -509,7 +518,7 @@ func (m *WorkbenchModel) bindCreateGroupPresetSync(presetByID map[string]appport
 		hops := 3
 		mode := "parallel"
 		if p.Policy != nil {
-			if p.Policy.MaxAgentHops != nil && *p.Policy.MaxAgentHops > 0 {
+			if p.Policy.MaxAgentHops != nil && *p.Policy.MaxAgentHops >= 0 {
 				hops = *p.Policy.MaxAgentHops
 			}
 			if p.Policy.DispatchMode != nil && strings.TrimSpace(*p.Policy.DispatchMode) != "" {

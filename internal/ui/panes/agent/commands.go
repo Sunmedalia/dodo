@@ -506,10 +506,21 @@ func extractInlineAtPaths(text string) []string {
 			}
 			if j < n && runes[j] == '"' && j > i+2 {
 				clean := strings.TrimSpace(string(runes[i+2 : j]))
+				end := j
+				if j+1 < n && runes[j+1] == ':' {
+					k := j + 1
+					for k < n && !unicode.IsSpace(runes[k]) {
+						k++
+					}
+					if suffix := strings.TrimRight(string(runes[j+1:k]), ".,;:!?)"); suffix != "" {
+						clean += suffix
+					}
+					end = k - 1
+				}
 				if clean != "" {
 					out = append(out, clean)
 				}
-				i = j
+				i = end
 				continue
 			}
 		}

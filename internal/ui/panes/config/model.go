@@ -373,6 +373,9 @@ func (m *Model) workspaceTrustInfo() (trusted, direct bool, parent string) {
 	if !trusted {
 		return false, false, ""
 	}
+	if m.snap.WorkspaceTrustDirect || m.snap.WorkspaceTrustParent != "" {
+		return true, m.snap.WorkspaceTrustDirect, m.snap.WorkspaceTrustParent
+	}
 	if m.ecoLoaded && (m.eco.WorkspaceTrustDirect || m.eco.WorkspaceTrustParent != "") {
 		return true, m.eco.WorkspaceTrustDirect, m.eco.WorkspaceTrustParent
 	}

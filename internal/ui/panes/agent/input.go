@@ -453,6 +453,7 @@ func (m *Model) collapsibleBlockTargets() []browseTarget {
 func (m *Model) copyBlockTargets() []browseTarget {
 	m.ensureLayoutReady()
 	var out []browseTarget
+	seen := make(map[string]struct{})
 	for i := range m.cards {
 		if i+1 >= len(m.cardOffsets) {
 			break
@@ -460,6 +461,10 @@ func (m *Model) copyBlockTargets() []browseTarget {
 		base := m.cardOffsets[i]
 		for rIdx, row := range m.cards[i].rows {
 			if strings.HasPrefix(row.targetID, "msg:") || strings.HasPrefix(row.targetID, "code:") {
+				if _, dup := seen[row.targetID]; dup {
+					continue
+				}
+				seen[row.targetID] = struct{}{}
 				out = append(out, browseTarget{
 					targetID: row.targetID,
 					itemIdx:  row.itemIdx,

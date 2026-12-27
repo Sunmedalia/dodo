@@ -509,3 +509,123 @@ func TestCrossBranchTerminalFrameNotifyBadgeWithoutDuplicateToast(t *testing.T) 
 		t.Fatalf("expected unfocused terminal.Model to show notify badge after handleTerminalFrame, got empty badge")
 	}
 }
+
+type recordingCreateGroupPort struct {
+	*fakeAppGroupPort
+	mu      sync.Mutex
+	created []appport.GroupCreateRequest
+}
+
+func (p *recordingCreateGroupPort) CreateGroup(_ context.Context, req appport.GroupCreateRequest) (appport.GroupSummary, error) {
+	p.mu.Lock()
+	p.created = append(p.created, req)
+	p.mu.Unlock()
+	return appport.GroupSummary{ID: "g-created", Name: req.Name}, nil
+}
+
+func TestVerifierCreateGroupZeroHopsValidationFormResetAndUpwardAutoscroll(t *testing.T) {
+	fb := newFakeBackend()
+	gp := &recordingCreateGroupPort{fakeAppGroupPort: &fakeAppGroupPort{}}
+	ip := &integratedPorts{}
+	client := fb.client()
+	client.Agent = ip
+	client.Files = ip
+	client.Terminal = ip
+	client.TerminalStream = ip
+	client.Groups = gp
+	client.GroupMembers = gp
+
+	m := New(Options{
+		Client:      client,
+		PaneFactory: DefaultPaneFactory(),
+		ThemeName:   "dark",
+	})
+	m.toasts.DefaultDuration = 10 * time.Millisecond
+	zero := 0
+	m.ops.groupPresets = []appport.GroupPresetInfo{
+		{ID: "zero-hops", Topic: "No handoffs", Policy: &appport.GroupPolicyPatch{MaxAgentHops: &zero}},
+	}
+	h := runtime.NewTestHarness(m, 140, 40)
+	ctx := context.Background()
+	h.Send(runtime.ResizeMsg{Width: 140, Height: 40})
+	h.DrainCmds(ctx)
+
+	// 1. Open Create Group form: selecting zero-hops preset sets max_hops="0" (not overwritten with 3).
+	m.openCreateGroupForm()
+	m.formModal.SetFieldValue("name", "solo")
+	// Cycle preset field from "(none)" -> "zero-hops" via OnChange.
+	m.formModal.FocusIdx = 1
+	h.SendKey(tcell.KeyRight, 0, tcell.ModNone)
+	if got := m.formModal.FieldValue("max_hops"); got != "0" {
+		t.Fatalf("expected zero-hops preset to set max_hops='0', got %q", got)
+	}
+
+	// 2. Invalid max_hops ("99") is blocked by Validate without closing modal.
+	m.formModal.SetFieldValue("max_hops", "99")
+	h.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	if m.overlay != overlayForm || m.formModal.Error == "" {
+		t.Fatalf("expected max_hops=99 validation error keeping form open, overlay=%v err=%q", m.overlay, m.formModal.Error)
+	}
+
+	// 3. Valid max_hops ("0") submits with Patch.MaxAgentHops == 0!
+	m.formModal.SetFieldValue("max_hops", "0")
+	h.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	h.DrainCmds(ctx)
+	gp.mu.Lock()
+	if len(gp.created) != 1 || gp.created[0].PolicyPatch == nil || gp.created[0].PolicyPatch.MaxAgentHops == nil || *gp.created[0].PolicyPatch.MaxAgentHops != 0 {
+		gp.mu.Unlock()
+		t.Fatalf("expected CreateGroup request with MaxAgentHops=0, got %+v", gp.created)
+	}
+	gp.mu.Unlock()
+
+	// 4. Opening another shell form on shared m.formModal clears stale OnChange & Validate callbacks.
+	m.openRunPopupForm()
+	if m.formModal.OnChange != nil || m.formModal.Validate != nil {
+		t.Fatalf("expected shared m.formModal.Open to clear stale OnChange/Validate callbacks")
+	}
+	m.closeOverlay()
+
+	// 5. Upward edge-drag autoscroll captures first bottom row up to startX, then resets startX to full width.
+	h.Draw()
+	rect := m.paneRects["pn_agent"]
+	if rect.W < 12 || rect.H < 4 {
+		t.Fatalf("unexpected pn_agent rect: %+v", rect)
+	}
+	// Populate deterministic bottom-row snapshot text.
+	setSnapRow := func(y int, text string) {
+		for i, r := range []rune(text) {
+			if rect.X+i >= rect.X+rect.W {
+				break
+			}
+			idx := y*m.sel.snapW + (rect.X + i)
+			m.sel.snapRunes[idx] = r
+			m.sel.snapComb[idx] = nil
+			m.sel.snapWidth[idx] = 1
+		}
+	}
+	bottomY := rect.Y + rect.H - 1
+	setSnapRow(bottomY, "ABCDEFGHIJKL")
+	m.sel.armed = true
+	m.sel.dragging = true
+	m.sel.active = true
+	m.sel.paneUID = "pn_agent"
+	m.sel.paneRect = rect
+	m.sel.startX = rect.X + 3
+	m.sel.startY = bottomY
+	m.sel.scrolledBelow = nil
+
+	// First upward drag above top edge clips row 1 at original startX (index 3 -> "ABCD") and resets startX to full width.
+	_ = m.updateShellSelectionDrag(rect.X, rect.Y-1)
+	if len(m.sel.scrolledBelow) != 1 || m.sel.scrolledBelow[0] != "ABCD" {
+		t.Fatalf("first upward autoscroll row = %q, want [ABCD]", m.sel.scrolledBelow)
+	}
+	if m.sel.startX != rect.X+rect.W-1 {
+		t.Fatalf("expected startX reset to right edge %d, got %d", rect.X+rect.W-1, m.sel.startX)
+	}
+	// Simulate viewport scrolling up a new full line at bottomY; second upward drag captures full line.
+	setSnapRow(bottomY, "0123456789XY")
+	_ = m.updateShellSelectionDrag(rect.X, rect.Y-1)
+	if len(m.sel.scrolledBelow) != 2 || !strings.HasPrefix(m.sel.scrolledBelow[0], "0123456789XY") {
+		t.Fatalf("second upward autoscroll row clipped unexpectedly: %#v", m.sel.scrolledBelow)
+	}
+}

@@ -173,6 +173,8 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	fm.Status = ""
 	fm.StatusTone = ToneNeutral
 	fm.ExtraActions = nil
+	fm.OnChange = nil
+	fm.Validate = nil
 	fm.Data = data
 	fm.scrollY = 0
 	fm.maxScroll = 0

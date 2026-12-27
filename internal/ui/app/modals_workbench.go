@@ -538,7 +538,7 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 		var patch appport.GroupPolicyPatch
 		hasPatch := false
 		if hopsStr := strings.TrimSpace(res.Values["max_hops"]); hopsStr != "" {
-			if hops, err := strconv.Atoi(hopsStr); err == nil && hops > 0 {
+			if hops, err := strconv.Atoi(hopsStr); err == nil && hops >= 0 && hops <= 10 {
 				patch.MaxAgentHops = &hops
 				hasPatch = true
 			}

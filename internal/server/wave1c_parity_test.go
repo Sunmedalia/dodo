@@ -43,26 +43,31 @@ func TestWave1CServerConfigEcosystemPrefsAndTrustParentRemoval(t *testing.T) {
 
 	svc := server.NewWorkbenchDomainService(mgr)
 
-	// 1. Turning WorkspaceTrusted OFF must remove matching parent trusted folders too.
+	// 1. Turning WorkspaceTrusted OFF on an inherited-only workspace must NOT delete parent trusted folders.
 	snap, err := svc.WorkbenchGetConfig(ctx)
 	if err != nil {
 		t.Fatalf("WorkbenchGetConfig: %v", err)
 	}
-	if !snap.WorkspaceTrusted {
-		t.Fatalf("expected repo covered by parent trusted folder to start trusted")
+	if !snap.WorkspaceTrusted || snap.WorkspaceTrustDirect || snap.WorkspaceTrustParent != parentDir {
+		t.Fatalf("expected inherited parent trust on ConfigSnapshot, got trusted=%v direct=%v parent=%q", snap.WorkspaceTrusted, snap.WorkspaceTrustDirect, snap.WorkspaceTrustParent)
 	}
 	off := false
+	if _, err := svc.WorkbenchUpdateConfig(ctx, appport.ConfigUpdateRequest{
+		TrustWorkspace: &off,
+		Persist:        true,
+	}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument when toggling off inherited-only parent trust, got %v", err)
+	}
 	auto := "auto"
 	snap, err = svc.WorkbenchUpdateConfig(ctx, appport.ConfigUpdateRequest{
-		TrustWorkspace: &off,
 		SessionRestore: &auto,
 		Persist:        true,
 	})
 	if err != nil {
 		t.Fatalf("WorkbenchUpdateConfig: %v", err)
 	}
-	if snap.WorkspaceTrusted {
-		t.Fatalf("expected WorkspaceTrusted=false after removing parent trusted folder")
+	if !snap.WorkspaceTrusted || len(snap.TrustedFolders) != 1 || snap.TrustedFolders[0] != parentDir {
+		t.Fatalf("expected parent trusted folder preserved, got trusted=%v folders=%v", snap.WorkspaceTrusted, snap.TrustedFolders)
 	}
 	if snap.SessionRestore != "auto" {
 		t.Fatalf("SessionRestore = %q, want auto", snap.SessionRestore)

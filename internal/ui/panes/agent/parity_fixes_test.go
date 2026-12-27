@@ -700,3 +700,88 @@ func TestParityPopupsHistoryAttachmentsAndFormValidation(t *testing.T) {
 		t.Fatalf("expected invalid /goal max_iters to keep form open with error")
 	}
 }
+
+func TestVerifierAgentCopyTargetsAtQuotedRangeAndEcoDepthSync(t *testing.T) {
+	// 1. copyBlockTargets deduplicates multi-line fenced code blocks so '{'/'}' never gets stuck.
+	m := New("pn-copy-cycle", 1, &fakeAgentPort{}, &fakeApprovalPort{}, &fakeFilesPort{})
+	h, _ := newHarness(m, 96, 26, false)
+	h.Send(store.AgentStreamMsg{
+		PaneUID: "pn-copy-cycle",
+		Event: appport.AgentStreamEvent{
+			PaneUID:  "pn-copy-cycle",
+			Revision: 1,
+			Kind:     "snapshot",
+			Snapshot: &appport.AgentTranscriptSnapshot{
+				PaneUID:  "pn-copy-cycle",
+				Revision: 1,
+				AgentID:  "dodo",
+				Items: []appport.TranscriptItem{
+					{
+						ID:       "a1",
+						Kind:     "assistant",
+						Finished: true,
+						Text:     "First reply:\n```go\nfunc one() {}\nfunc two() {}\nfunc three() {}\n```\n",
+					},
+					{
+						ID:       "a2",
+						Kind:     "assistant",
+						Finished: true,
+						Text:     "Second reply without code.",
+					},
+				},
+			},
+		},
+	})
+	h.Draw()
+
+	targets := m.copyBlockTargets()
+	if len(targets) != 3 {
+		t.Fatalf("expected 3 unique copy targets (msg:a1, code:a1:0, msg:a2), got %+v", targets)
+	}
+	if targets[0].targetID != "msg:a1" || targets[1].targetID != "code:a1:0" || targets[2].targetID != "msg:a2" {
+		t.Fatalf("unexpected target order: %+v", targets)
+	}
+
+	// Switch to browse mode and cycle { / } across the multi-line code block without looping.
+	m.composerFocused = false
+	m.composer.Focused = false
+	m.selectedTarget = "msg:a1"
+	h.SendKey(tcell.KeyRune, '}', tcell.ModNone)
+	if m.selectedTarget != "code:a1:0" {
+		t.Fatalf("first '}' = %q, want code:a1:0", m.selectedTarget)
+	}
+	h.SendKey(tcell.KeyRune, '}', tcell.ModNone)
+	if m.selectedTarget != "msg:a2" {
+		t.Fatalf("second '}' stuck on multi-line code block: got %q, want msg:a2", m.selectedTarget)
+	}
+	h.SendKey(tcell.KeyRune, '{', tcell.ModNone)
+	if m.selectedTarget != "code:a1:0" {
+		t.Fatalf("'{' = %q, want code:a1:0", m.selectedTarget)
+	}
+
+	// 2. extractInlineAtPaths preserves :L10-L20 and :L5 suffixes on quoted paths with spaces.
+	got := extractInlineAtPaths(`Inspect @"dir name/file.go":L10-L20, @"other dir/a.go":L5 and @"spaced dir/b.go": please`)
+	want := []string{"dir name/file.go:L10-L20", "other dir/a.go:L5", "spaced dir/b.go"}
+	if len(got) != len(want) {
+		t.Fatalf("extractInlineAtPaths = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("extractInlineAtPaths[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// 3. agentCfgEcoLoadedMsg immediately syncs autoVerify, goalMaxIters, and loopMaxIters.
+	h.Send(agentCfgEcoLoadedMsg{
+		op: "save",
+		eco: appport.EcosystemSnapshot{
+			AutoVerify:          "always",
+			GoalMaxIterations:   14,
+			LoopDefaultMaxIters: 9,
+		},
+	})
+	if m.depth.autoVerify != "always" || m.depth.goalMaxIters != 14 || m.depth.loopMaxIters != 9 {
+		t.Fatalf("expected agentCfgEcoLoadedMsg to sync depth prefs, got autoVerify=%q goal=%d loop=%d",
+			m.depth.autoVerify, m.depth.goalMaxIters, m.depth.loopMaxIters)
+	}
+}

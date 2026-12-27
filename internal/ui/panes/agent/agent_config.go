@@ -293,6 +293,15 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 			m.depth.thinkingDisplay = ev.eco.ThinkingDisplay
 			prefsChanged = true
 		}
+		if ev.eco.AutoVerify != "" {
+			m.depth.autoVerify = ev.eco.AutoVerify
+		}
+		if ev.eco.GoalMaxIterations > 0 {
+			m.depth.goalMaxIters = ev.eco.GoalMaxIterations
+		}
+		if ev.eco.LoopDefaultMaxIters > 0 {
+			m.depth.loopMaxIters = ev.eco.LoopDefaultMaxIters
+		}
 		if prefsChanged {
 			m.invalidateAllCards()
 		}

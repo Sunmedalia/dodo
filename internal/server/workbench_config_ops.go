@@ -220,6 +220,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		secretBackend = "file"
 	}
 
+	trusted, trustDirect, trustParent := workspaceTrustDetail(cfg.TrustedFolders, root)
 	return appport.ConfigSnapshot{
 		ConfigPath:                 cfg.FilePath,
 		ProjectConfigPath:          cfg.ProjectFilePath,
@@ -252,7 +253,9 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		Shell:                      cfg.Shell,
 		ShellArgs:                  append([]string(nil), cfg.ShellArgs...),
 		WorkspaceRoot:              root,
-		WorkspaceTrusted:           config.IsLocalFolderTrusted(cfg.TrustedFolders, root),
+		WorkspaceTrusted:           trusted,
+		WorkspaceTrustDirect:       trustDirect,
+		WorkspaceTrustParent:       trustParent,
 		TrustedFolders:             append([]string(nil), cfg.TrustedFolders...),
 		Tools:                      tools,
 		SettingSources:             sources,
@@ -539,11 +542,21 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		} else {
 			canonRoot := canonicalCleanPath(cleanRoot)
 			filtered := make([]string, 0, len(folders))
+			removedDirect := false
 			for _, f := range folders {
-				if canonicalCleanPath(f) == canonRoot || config.IsLocalFolderTrusted([]string{f}, cleanRoot) {
+				if canonicalCleanPath(f) == canonRoot {
+					removedDirect = true
 					continue
 				}
 				filtered = append(filtered, f)
+			}
+			if !removedDirect {
+				if trusted, _, parent := workspaceTrustDetail(filtered, cleanRoot); trusted && parent != "" {
+					return appport.ConfigSnapshot{}, appport.NewError(
+						appport.CodeInvalidArgument,
+						fmt.Sprintf("workspace is trusted via parent folder %q; remove it in Trusted Folders", parent),
+					)
+				}
 			}
 			folders = filtered
 		}
