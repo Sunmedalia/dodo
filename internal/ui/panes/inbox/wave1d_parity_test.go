@@ -158,3 +158,51 @@ func TestWave1DHasPaneGuardDetailBracketsReplyPrefillAndAtAgent(t *testing.T) {
 		t.Fatalf("expected @coder parse to send To=\"coder\" Body=\"please review\", got %+v", port.sent)
 	}
 }
+
+func TestInboxParityPolishScopeEmptyClearSearchCountAndNarrowFilter(t *testing.T) {
+	now := time.Now()
+	// 1. Empty inbox hides Clear button and guards 'C' shortcut.
+	thEmpty, _, _ := newParityInboxHarness(t, nil, 100, 24)
+	emptyView := thEmpty.ViewText()
+	if strings.Contains(emptyView, "× Clear") {
+		t.Fatalf("empty inbox must hide × Clear button:\n%s", emptyView)
+	}
+	if !strings.Contains(emptyView, "w:All WS") {
+		t.Fatalf("expected workspace scope indicator in top bar:\n%s", emptyView)
+	}
+	thEmpty.SendKey(tcell.KeyRune, 'C', tcell.ModShift)
+	if strings.Contains(thEmpty.ViewText(), "Permanently clear") {
+		t.Fatalf("pressing 'C' on empty inbox must not open clear confirm modal")
+	}
+	thEmpty.SendKey(tcell.KeyRune, 'w', tcell.ModNone)
+	thEmpty.DrainCmds(context.Background())
+	if !strings.Contains(thEmpty.ViewText(), "w:This WS") {
+		t.Fatalf("expected scope indicator to toggle to w:This WS:\n%s", thEmpty.ViewText())
+	}
+
+	// 2. Search bar renders match count; narrow mode exits detail on filter/search keys.
+	msgs := []appport.InboxMessage{
+		{ID: 1, Code: "M1", From: "claude", To: "human", Kind: "done", Title: "Alpha Done", Body: "body1", Timestamp: now},
+		{ID: 2, Code: "M2", From: "codex", To: "human", Kind: "error", Title: "Beta Error", Body: "body2", Timestamp: now.Add(time.Second)},
+	}
+	thNarrow, _, _ := newParityInboxHarness(t, msgs, 60, 22)
+	thNarrow.SendKey(tcell.KeyEnter, 0, tcell.ModNone) // enter narrow detail
+	thNarrow.DrainCmds(context.Background())
+	if !strings.Contains(thNarrow.ViewText(), "← List") {
+		t.Fatalf("expected narrow detail view:\n%s", thNarrow.ViewText())
+	}
+	// Pressing '5' (Done) exits narrow detail back to filtered list.
+	thNarrow.SendKey(tcell.KeyRune, '5', tcell.ModNone)
+	thNarrow.DrainCmds(context.Background())
+	if strings.Contains(thNarrow.ViewText(), "← List") {
+		t.Fatalf("expected category key '5' to exit narrow detail back to list:\n%s", thNarrow.ViewText())
+	}
+	// Search bar shows match count.
+	thNarrow.SendKey(tcell.KeyRune, '/', tcell.ModNone)
+	for _, r := range "Alpha" {
+		thNarrow.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	if !strings.Contains(thNarrow.ViewText(), "1 match") {
+		t.Fatalf("expected search bar match count '1 match':\n%s", thNarrow.ViewText())
+	}
+}

@@ -81,14 +81,97 @@ func (m *Model) bulkHookRows() []settingRow {
 	}
 }
 
+func (m *Model) findExternalHarness(agentID, scope string) (appport.EcosystemExternalHarnessInfo, bool) {
+	for _, h := range m.eco.ExternalHarnesses {
+		if h.Scope == scope && strings.EqualFold(h.ID, agentID) {
+			return h, true
+		}
+	}
+	return appport.EcosystemExternalHarnessInfo{}, false
+}
+
 func (m *Model) confirmEcosystemMutation(title, msg string, details []string, confirmLabel string, req appport.EcosystemMutationRequest, opLabel string) {
 	if m.confirmModal == nil {
 		m.confirmModal = kit.NewConfirmModal(m.paneUID+":confirm", title, msg)
 	}
+	m.confirmKind = "mutate"
+	m.confirmHarness = nil
+	m.confirmScope = ""
 	m.confirmReq = &req
 	m.confirmLabel = opLabel
 	m.confirmModal.Open(title, msg, details, opLabel,
 		kit.ConfirmOption{ID: "confirm", Key: "y", Label: confirmLabel, Tone: kit.ToneError, Primary: true},
+		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
+	)
+}
+
+func (m *Model) confirmDeleteExternalHook(h appport.EcosystemExternalHarnessInfo, scope string) {
+	name := nonEmpty(h.Name, h.ID)
+	details := []string{
+		fmt.Sprintf("Target: %s (%s scope)", name, scope),
+	}
+	if h.SettingsPath != "" {
+		details = append(details, "File:   "+h.SettingsPath)
+	}
+	if h.UninstallRemoved > 0 {
+		details = append(details, fmt.Sprintf("Will remove %d Dodo hook(s): %s", h.UninstallRemoved, strings.Join(h.UninstallEvents, ", ")))
+	} else if len(h.HookEvents) > 0 {
+		details = append(details, "Events: "+strings.Join(h.HookEvents, ", "))
+	}
+	if h.UninstallCommand != "" {
+		details = append(details, "Command: "+h.UninstallCommand)
+	}
+	if h.UninstallPreservedUser {
+		details = append(details, "(Other user settings & custom hooks will be preserved.)")
+	}
+	if h.UninstallSkippedCombined > 0 {
+		details = append(details, fmt.Sprintf("Note: %d combined shell command(s) will be kept untouched.", h.UninstallSkippedCombined))
+	}
+	confirmLbl := "Uninstall"
+	if h.UninstallRemoved > 0 {
+		confirmLbl = fmt.Sprintf("Remove %d hook(s)", h.UninstallRemoved)
+	}
+	m.confirmEcosystemMutation(
+		"Uninstall External Hook",
+		fmt.Sprintf("Remove Dodo hooks for %s (%s scope)?", name, scope),
+		details,
+		confirmLbl,
+		appport.EcosystemMutationRequest{Op: "uninstall_ext_hook", Key: h.ID, Secondary: scope},
+		"external hook",
+	)
+}
+
+func (m *Model) openManageRepairHookModal(h appport.EcosystemExternalHarnessInfo, scope string) {
+	name := nonEmpty(h.Name, h.ID)
+	details := []string{
+		fmt.Sprintf("Target: %s (%s scope)", name, scope),
+	}
+	if h.SettingsPath != "" {
+		details = append(details, "File:   "+h.SettingsPath)
+	}
+	if len(h.HookIssues) > 0 {
+		details = append(details, "Detected issue(s):")
+		for _, issue := range h.HookIssues {
+			details = append(details, "  ! "+issue)
+		}
+	}
+	if m.confirmModal == nil {
+		m.confirmModal = kit.NewConfirmModal(m.paneUID+":confirm", "Manage "+name+" Hooks", "")
+	}
+	cp := h
+	m.confirmKind = "repair_hook"
+	m.confirmHarness = &cp
+	m.confirmScope = scope
+	m.confirmReq = nil
+	m.confirmLabel = ""
+	m.confirmModal.Open(
+		"Manage "+name+" Hooks",
+		"Choose an action for this outdated external CLI hook:",
+		details,
+		nil,
+		kit.ConfirmOption{ID: "repair", Key: "r", Label: "Repair / Upgrade", Tone: kit.ToneAccent, Primary: true},
+		kit.ConfirmOption{ID: "diagnostics", Key: "t", Label: "Diagnostics", Tone: kit.ToneInfo},
+		kit.ConfirmOption{ID: "uninstall", Key: "u", Label: "Uninstall…", Tone: kit.ToneError},
 		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
 	)
 }
@@ -98,6 +181,13 @@ func (m *Model) confirmDeleteEcoRow(row settingRow) bool {
 	switch {
 	case strings.HasPrefix(row.id, "eco:ext_hook:"):
 		agentID := strings.TrimPrefix(row.id, "eco:ext_hook:")
+		if h, ok := m.findExternalHarness(agentID, scope); ok {
+			if !h.SupportsHook || !h.Hooked {
+				return false
+			}
+			m.confirmDeleteExternalHook(h, scope)
+			return true
+		}
 		m.confirmEcosystemMutation(
 			"Uninstall External Hook",
 			fmt.Sprintf("Remove Dodo hook for %s (%s scope)?", agentID, scope),
@@ -192,7 +282,7 @@ func (m *Model) activateBulkHookRow(row settingRow, ctx pane.Context) (runtime.C
 		return nil, true
 	case "eco:ext_test":
 		m.openHookDiagnosticsModal(scope)
-		return nil, true
+		return m.loadEcosystemCmd("diagnostics"), true
 	}
 	_ = ctx
 	return nil, false
@@ -200,6 +290,11 @@ func (m *Model) activateBulkHookRow(row settingRow, ctx pane.Context) (runtime.C
 
 func (m *Model) openHookDiagnosticsModal(scope string) {
 	var details []string
+	if m.eco.DaemonActive {
+		details = append(details, "[OK] Dodo daemon active (external hooks can reach this session)")
+	} else {
+		details = append(details, "! Running without daemon: external hooks cannot connect")
+	}
 	for _, h := range m.eco.ExternalHarnesses {
 		if h.Scope != scope {
 			continue
@@ -211,7 +306,11 @@ func (m *Model) openHookDiagnosticsModal(scope string) {
 		case h.NeedsRepair:
 			state = "NEEDS REPAIR"
 		case h.Hooked:
-			state = "OK (hooked)"
+			if len(h.HookEvents) > 0 {
+				state = fmt.Sprintf("OK (hooked · %d event(s))", len(h.HookEvents))
+			} else {
+				state = "OK (hooked)"
+			}
 		case h.Detected:
 			state = "detected, not hooked"
 		}
@@ -227,12 +326,16 @@ func (m *Model) openHookDiagnosticsModal(scope string) {
 			details = append(details, "  - "+h.Note)
 		}
 	}
-	if len(details) == 0 {
-		details = []string{"No external CLI harnesses reported in " + scope + " scope."}
+	if len(details) <= 1 {
+		details = append(details, "No external CLI harnesses reported in "+scope+" scope.")
 	}
+	details = append(details, "(Tip: run `dodo hook test claude` in terminal for a full live round-trip.)")
 	if m.confirmModal == nil {
 		m.confirmModal = kit.NewConfirmModal(m.paneUID+":confirm", "External Hook Diagnostics", "")
 	}
+	m.confirmKind = "diagnostics"
+	m.confirmHarness = nil
+	m.confirmScope = scope
 	m.confirmReq = nil
 	m.confirmLabel = ""
 	m.confirmModal.Open(
@@ -247,6 +350,9 @@ func (m *Model) openHookDiagnosticsModal(scope string) {
 func (m *Model) handleConfirmResult(res kit.ConfirmResult, ctx pane.Context) runtime.Cmd {
 	if res.Canceled {
 		m.confirmModal = nil
+		m.confirmKind = ""
+		m.confirmHarness = nil
+		m.confirmScope = ""
 		m.confirmReq = nil
 		m.confirmLabel = ""
 		return nil
@@ -254,11 +360,35 @@ func (m *Model) handleConfirmResult(res kit.ConfirmResult, ctx pane.Context) run
 	if res.OptionID == "" {
 		return nil
 	}
+	kind := m.confirmKind
+	harness := m.confirmHarness
+	scope := m.confirmScope
 	req := m.confirmReq
 	label := m.confirmLabel
 	m.confirmModal = nil
+	m.confirmKind = ""
+	m.confirmHarness = nil
+	m.confirmScope = ""
 	m.confirmReq = nil
 	m.confirmLabel = ""
+
+	if kind == "repair_hook" && harness != nil {
+		switch res.OptionID {
+		case "repair":
+			return m.mutateEcosystemCmd("repair external hook", appport.EcosystemMutationRequest{
+				Op:        "install_ext_hook",
+				Key:       harness.ID,
+				Secondary: scope,
+			})
+		case "diagnostics":
+			m.openHookDiagnosticsModal(scope)
+			return m.loadEcosystemCmd("diagnostics")
+		case "uninstall":
+			m.confirmDeleteExternalHook(*harness, scope)
+			return nil
+		}
+		return nil
+	}
 	if res.OptionID != "confirm" || req == nil {
 		return nil
 	}

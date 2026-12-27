@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -64,6 +65,7 @@ type settingRow struct {
 	kind        settingRowKind
 	modified    bool
 	badge       string
+	sourceTag   string
 }
 
 type configLoadedMsg struct {
@@ -93,18 +95,21 @@ type Model struct {
 	searchRunes  []rune
 	searchCursor int
 
-	rows         []settingRow
-	list         *kit.VirtualList
-	editForm     *kit.FormModal
-	editRow      *settingRow
-	confirmModal *kit.ConfirmModal
-	confirmReq   *appport.EcosystemMutationRequest
-	confirmLabel string
-	eco          appport.EcosystemSnapshot
-	ecoLoaded    bool
-	ecoFormKind  ecoFormKind
-	ecoEditIdx   int
-	hookScope    string // "user" | "project"
+	rows           []settingRow
+	list           *kit.VirtualList
+	editForm       *kit.FormModal
+	editRow        *settingRow
+	confirmModal   *kit.ConfirmModal
+	confirmReq     *appport.EcosystemMutationRequest
+	confirmLabel   string
+	confirmKind    string // "" | "mutate" | "repair_hook" | "diagnostics"
+	confirmHarness *appport.EcosystemExternalHarnessInfo
+	confirmScope   string
+	eco            appport.EcosystemSnapshot
+	ecoLoaded      bool
+	ecoFormKind    ecoFormKind
+	ecoEditIdx     int
+	hookScope      string // "user" | "project"
 
 	noticeText       string
 	noticeTone       kit.BadgeTone
@@ -336,18 +341,86 @@ func (m *Model) handleConfigLoaded(msg configLoadedMsg, ctx pane.Context) {
 	m.loading = false
 	m.hasLoaded = true
 	if msg.err != nil {
-		m.setNotice(kit.ToneError, "Config "+msg.op+" failed: "+msg.err.Error(), ctx)
+		if m.themePreviewing {
+			m.themePreviewing = false
+			m.lastPreviewTheme = ""
+			if ctx.RestoreThemePreview != nil {
+				ctx.RestoreThemePreview()
+			}
+		}
+		opLabel := msg.op
+		if strings.HasPrefix(opLabel, "reset:") {
+			opLabel = "reset"
+		}
+		m.setNotice(kit.ToneError, "Config "+opLabel+" failed: "+msg.err.Error(), ctx)
 		return
 	}
 	m.snap = msg.snap
 	m.rebuildRows()
 	m.syncThemePreview(ctx)
-	switch msg.op {
-	case "update":
+	switch {
+	case strings.HasPrefix(msg.op, "reset:"):
+		m.setNotice(kit.ToneSuccess, "Reset "+strings.TrimPrefix(msg.op, "reset:")+" to default", ctx)
+	case msg.op == "update":
 		m.setNotice(kit.ToneSuccess, "Saved configuration", ctx)
-	case "reload":
+	case msg.op == "reload":
 		m.setNotice(kit.ToneSuccess, "Reloaded configuration from disk", ctx)
 	}
+}
+
+func (m *Model) workspaceTrustInfo() (trusted, direct bool, parent string) {
+	trusted = m.snap.WorkspaceTrusted
+	if !trusted {
+		return false, false, ""
+	}
+	if m.ecoLoaded && (m.eco.WorkspaceTrustDirect || m.eco.WorkspaceTrustParent != "") {
+		return true, m.eco.WorkspaceTrustDirect, m.eco.WorkspaceTrustParent
+	}
+	root := filepath.Clean(strings.TrimSpace(m.snap.WorkspaceRoot))
+	if root == "" {
+		return true, true, ""
+	}
+	folders := m.snap.TrustedFolders
+	if len(folders) == 0 {
+		folders = m.eco.TrustedFolders
+	}
+	if len(folders) == 0 {
+		return true, true, ""
+	}
+	for _, tf := range folders {
+		cleanTF := filepath.Clean(strings.TrimSpace(tf))
+		if cleanTF == root {
+			return true, true, ""
+		}
+		if rel, err := filepath.Rel(cleanTF, root); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if parent == "" || len(cleanTF) > len(filepath.Clean(parent)) {
+				parent = tf
+			}
+		}
+	}
+	if parent != "" {
+		return true, false, parent
+	}
+	return true, true, ""
+}
+
+func sectionLabel(sec sectionKind) string {
+	for _, s := range sections {
+		if s.kind == sec {
+			return s.label
+		}
+	}
+	return "Settings"
+}
+
+func (m *Model) modifiedCount() int {
+	n := 0
+	for _, r := range m.allRows() {
+		if r.modified || r.sourceTag != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *Model) allRows() []settingRow {
@@ -363,22 +436,40 @@ func (m *Model) allRows() []settingRow {
 	// 1. General (Pure Workbench & Terminal settings)
 	shellArgsVal := textutil.FormatShellCommand("", s.ShellArgs)
 	rows = append(rows,
-		settingRow{id: "userName", section: secGeneral, label: "User Name", description: "Display name for inbox messages and groups", value: s.UserName, kind: rowText, modified: s.UserName != "" && s.UserName != "human", badge: srcBadge("userName")},
-		settingRow{id: "desktopNotifications", section: secGeneral, label: "Desktop Notifications", description: "Host terminal OSC notifications (auto|always|off)", value: nonEmpty(s.DesktopNotifications, "auto"), options: []string{"auto", "always", "off"}, kind: rowEnum, modified: s.DesktopNotifications != "" && s.DesktopNotifications != "auto", badge: srcBadge("desktopNotifications")},
-		settingRow{id: "terminalNotificationsInbox", section: secGeneral, label: "Terminal Alerts to Inbox", description: "Route PTY OSC 9/99/777 notifications into Inbox", value: boolLabel(s.TerminalNotificationsInbox), boolVal: s.TerminalNotificationsInbox, kind: rowBool, modified: !s.TerminalNotificationsInbox},
-		settingRow{id: "activityIcons", section: secGeneral, label: "Activity Icons", description: "Glyph set for chrome & status indicators", value: nonEmpty(s.ActivityIcons, "auto"), options: []string{"auto", "nerd", "unicode", "ascii"}, kind: rowEnum, modified: s.ActivityIcons != "" && s.ActivityIcons != "auto", badge: srcBadge("activityIcons")},
-		settingRow{id: "mouseCapture", section: secGeneral, label: "Mouse Capture", description: "Enable mouse click, hover, wheel, and drag", value: boolLabel(s.MouseCapture), boolVal: s.MouseCapture, kind: rowBool, modified: !s.MouseCapture, badge: srcBadge("mouseCapture")},
-		settingRow{id: "sidebarShowPanes", section: secGeneral, label: "Sidebar Show Panes", description: "Display individual panes inside sidebar tree", value: boolLabel(s.SidebarShowPanes), boolVal: s.SidebarShowPanes, kind: rowBool, modified: s.SidebarShowPanes, badge: srcBadge("sidebarShowPanes")},
-		settingRow{id: "reviewDefaultViewMode", section: secGeneral, label: "Diff Default View", description: "Default diff layout in Review pane (unified|split)", value: nonEmpty(s.ReviewDefaultViewMode, "unified"), options: []string{"unified", "split"}, kind: rowEnum, modified: s.ReviewDefaultViewMode == "split"},
-		settingRow{id: "terminalScrollback", section: secGeneral, label: "Terminal Scrollback", description: "Lines kept per terminal pane (500–100000)", value: strconv.Itoa(s.TerminalScrollback), kind: rowInt, modified: s.TerminalScrollback != 0 && s.TerminalScrollback != 10000, badge: srcBadge("terminalScrollback")},
-		settingRow{id: "shell", section: secGeneral, label: "Default Shell", description: "Shell binary for new terminal panes", value: nonEmpty(s.Shell, "(system default)"), kind: rowText, modified: s.Shell != "", badge: srcBadge("shell")},
-		settingRow{id: "shellArgs", section: secGeneral, label: "Shell Arguments", description: "Shell-quoted arguments passed to default shell", value: nonEmpty(shellArgsVal, "(none)"), kind: rowText, modified: len(s.ShellArgs) > 0},
-		settingRow{id: "sessionRestore", section: secGeneral, label: "Session Restore", description: "Startup session recovery policy (prompt|auto|off)", value: nonEmpty(s.SessionRestore, "prompt"), options: []string{"prompt", "auto", "off"}, kind: rowEnum, modified: s.SessionRestore != "" && s.SessionRestore != "prompt"},
+		settingRow{id: "userName", section: secGeneral, label: "User Name", description: "Display name for inbox messages and groups", value: s.UserName, kind: rowText, modified: s.UserName != "" && s.UserName != "human", badge: srcBadge("userName"), sourceTag: srcBadge("userName")},
+		settingRow{id: "desktopNotifications", section: secGeneral, label: "Desktop Notifications", description: "Host terminal OSC notifications (auto|always|off)", value: nonEmpty(s.DesktopNotifications, "auto"), options: []string{"auto", "always", "off"}, kind: rowEnum, modified: s.DesktopNotifications != "" && s.DesktopNotifications != "auto", badge: srcBadge("desktopNotifications"), sourceTag: srcBadge("desktopNotifications")},
+		settingRow{id: "terminalNotificationsInbox", section: secGeneral, label: "Terminal Alerts to Inbox", description: "Route PTY OSC 9/99/777 notifications into Inbox", value: boolLabel(s.TerminalNotificationsInbox), boolVal: s.TerminalNotificationsInbox, kind: rowBool, modified: !s.TerminalNotificationsInbox, badge: srcBadge("terminalNotificationsInbox"), sourceTag: srcBadge("terminalNotificationsInbox")},
+		settingRow{id: "activityIcons", section: secGeneral, label: "Activity Icons", description: "Glyph set for chrome & status indicators", value: nonEmpty(s.ActivityIcons, "auto"), options: []string{"auto", "nerd", "unicode", "ascii"}, kind: rowEnum, modified: s.ActivityIcons != "" && s.ActivityIcons != "auto", badge: srcBadge("activityIcons"), sourceTag: srcBadge("activityIcons")},
+		settingRow{id: "mouseCapture", section: secGeneral, label: "Mouse Capture", description: "Enable mouse click, hover, wheel, and drag", value: boolLabel(s.MouseCapture), boolVal: s.MouseCapture, kind: rowBool, modified: !s.MouseCapture, badge: srcBadge("mouseCapture"), sourceTag: srcBadge("mouseCapture")},
+		settingRow{id: "sidebarShowPanes", section: secGeneral, label: "Sidebar Show Panes", description: "Display individual panes inside sidebar tree", value: boolLabel(s.SidebarShowPanes), boolVal: s.SidebarShowPanes, kind: rowBool, modified: s.SidebarShowPanes, badge: srcBadge("sidebarShowPanes"), sourceTag: srcBadge("sidebarShowPanes")},
+		settingRow{id: "reviewDefaultViewMode", section: secGeneral, label: "Diff Default View", description: "Default diff layout in Review pane (unified|split)", value: nonEmpty(s.ReviewDefaultViewMode, "unified"), options: []string{"unified", "split"}, kind: rowEnum, modified: s.ReviewDefaultViewMode == "split", badge: srcBadge("agentReview.defaultViewMode"), sourceTag: srcBadge("agentReview.defaultViewMode")},
+		settingRow{id: "terminalScrollback", section: secGeneral, label: "Terminal Scrollback", description: "Lines kept per terminal pane (500–100000)", value: strconv.Itoa(s.TerminalScrollback), kind: rowInt, modified: s.TerminalScrollback != 0 && s.TerminalScrollback != 10000, badge: srcBadge("terminalScrollback"), sourceTag: srcBadge("terminalScrollback")},
+		settingRow{id: "shell", section: secGeneral, label: "Default Shell", description: "Shell binary for new terminal panes", value: nonEmpty(s.Shell, "(system default)"), kind: rowText, modified: s.Shell != "", badge: srcBadge("shell"), sourceTag: srcBadge("shell")},
+		settingRow{id: "shellArgs", section: secGeneral, label: "Shell Arguments", description: "Shell-quoted arguments passed to default shell", value: nonEmpty(shellArgsVal, "(none)"), kind: rowText, modified: len(s.ShellArgs) > 0, badge: srcBadge("shellArgs"), sourceTag: srcBadge("shellArgs")},
+		settingRow{id: "sessionRestore", section: secGeneral, label: "Session Restore", description: "Startup session recovery policy (prompt|auto|off)", value: nonEmpty(s.SessionRestore, "prompt"), options: []string{"prompt", "auto", "off"}, kind: rowEnum, modified: s.SessionRestore != "" && s.SessionRestore != "prompt", badge: srcBadge("sessionRestore"), sourceTag: srcBadge("sessionRestore")},
+		// Agent Configuration shortcuts (opens Agent pane config overlay directly)
+		settingRow{id: "agentcfg:providers", section: secGeneral, label: "Agent · Providers", description: "Open Agent Configuration › LLM Providers & Endpoints", value: "Open…", kind: rowText},
+		settingRow{id: "agentcfg:models", section: secGeneral, label: "Agent · Models", description: "Open Agent Configuration › Custom Models & Limits", value: "Open…", kind: rowText},
+		settingRow{id: "agentcfg:apikeys", section: secGeneral, label: "Agent · API Keys", description: "Open Agent Configuration › API Keys & Secret Backend", value: "Open…", kind: rowText},
+		settingRow{id: "agentcfg:mcp", section: secGeneral, label: "Agent · MCP Servers", description: "Open Agent Configuration › MCP Tool Servers & Secrets", value: "Open…", kind: rowText},
+		settingRow{id: "agentcfg:skills", section: secGeneral, label: "Agent · Skills", description: "Open Agent Configuration › SKILL.md Modules", value: "Open…", kind: rowText},
+		settingRow{id: "agentcfg:safety", section: secGeneral, label: "Agent · Safety & Display", description: "Open Agent Configuration › Modes, Budgets, Sandbox & UI", value: "Open…", kind: rowText},
 	)
 
 	// 2. Workspace & Trust
+	wsTrusted, wsDirect, wsParent := m.workspaceTrustInfo()
+	trustVal := boolLabel(wsTrusted)
+	trustDesc := "Allow auto-running project scripts & hooks"
+	if wsTrusted && !wsDirect {
+		trustVal = "ON (parent)"
+		if wsParent != "" {
+			trustDesc = "Inherited from " + wsParent + " — manage in Trusted Folders below"
+		} else {
+			trustDesc = "Inherited from parent folder — manage in Trusted Folders below"
+		}
+	}
 	rows = append(rows,
-		settingRow{id: "trustWorkspace", section: secWorkspace, label: "Trust Current Workspace", description: "Allow auto-running project scripts & hooks", value: boolLabel(s.WorkspaceTrusted), boolVal: s.WorkspaceTrusted, kind: rowBool, modified: s.WorkspaceTrusted},
+		settingRow{id: "trustWorkspace", section: secWorkspace, label: "Trust Current Workspace", description: trustDesc, value: trustVal, boolVal: wsTrusted, kind: rowBool, modified: wsTrusted},
 		settingRow{id: "workspaceRoot", section: secWorkspace, label: "Workspace Root", description: "Active project directory (Enter to copy)", value: nonEmpty(s.WorkspaceRoot, "(none)"), kind: rowReadOnly},
 		settingRow{id: "configPath", section: secWorkspace, label: "User Config File", description: "Global configuration file path (Enter to copy)", value: nonEmpty(s.ConfigPath, "(default)"), kind: rowReadOnly},
 		settingRow{id: "projectConfigPath", section: secWorkspace, label: "Project Config File", description: "Per-repository override config path", value: nonEmpty(s.ProjectConfigPath, "(none)"), kind: rowReadOnly},
@@ -452,20 +543,31 @@ func (m *Model) allRows() []settingRow {
 func (m *Model) rebuildRows() {
 	all := m.allRows()
 	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
+	tokens := strings.Fields(q)
+	crossSection := len(tokens) > 0 || m.modifiedOnly
 	var out []settingRow
 	for _, r := range all {
-		if q == "" && r.section != m.section {
+		if !crossSection && r.section != m.section {
 			continue
 		}
-		if m.modifiedOnly && !r.modified {
+		if m.modifiedOnly && !r.modified && r.sourceTag == "" {
 			continue
 		}
-		if q != "" &&
-			!strings.Contains(strings.ToLower(r.label), q) &&
-			!strings.Contains(strings.ToLower(r.description), q) &&
-			!strings.Contains(strings.ToLower(r.value), q) &&
-			!strings.Contains(strings.ToLower(r.id), q) {
-			continue
+		if len(tokens) > 0 {
+			hay := strings.ToLower(sectionLabel(r.section) + " " + r.label + " " + r.description + " " + r.value + " " + r.id + " " + r.sourceTag)
+			matched := true
+			for _, tok := range tokens {
+				if !strings.Contains(hay, tok) {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if crossSection && !strings.HasPrefix(r.label, "[") {
+			r.label = "[" + sectionLabel(r.section) + "] " + r.label
 		}
 		out = append(out, r)
 	}

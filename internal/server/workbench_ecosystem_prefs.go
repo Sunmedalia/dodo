@@ -121,6 +121,9 @@ func (s *WorkbenchDomainService) mutateEcosystemPrefsOrBulk(op string, req apppo
 	case "set_agent_pref":
 		return true, applyAgentPrefMutation(req, cfg, next)
 
+	case "reset_agent_pref":
+		return true, resetAgentPrefMutation(req, cfg, next)
+
 	case "install_all_ext_hooks", "repair_all_ext_hooks", "uninstall_all_ext_hooks":
 		scope := strings.ToLower(strings.TrimSpace(req.Secondary))
 		if scope == "" {
@@ -176,8 +179,19 @@ func applyAgentPrefMutation(req appport.EcosystemMutationRequest, cfg config.Con
 		case "background_compaction":
 			na.BackgroundCompaction = req.BoolVal
 		case "compaction_threshold":
-			f, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
-			if err != nil || f < 0.40 || f > 0.95 {
+			raw := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(req.Value), "%"))
+			if raw == "" || raw == "0" {
+				na.CompactionThreshold = 0
+				return nil
+			}
+			f, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				return appport.NewError(appport.CodeInvalidArgument, "compactionThreshold must be between 0.40 and 0.95")
+			}
+			if f > 1 {
+				f = f / 100.0
+			}
+			if f < 0.40 || f > 0.95 {
 				return appport.NewError(appport.CodeInvalidArgument, "compactionThreshold must be between 0.40 and 0.95")
 			}
 			na.CompactionThreshold = f
@@ -257,7 +271,17 @@ func applyAgentPrefMutation(req appport.EcosystemMutationRequest, cfg config.Con
 			}
 			na.PermissionTimeoutSec = n
 		case "subagent_model":
-			na.SubagentModel = strings.TrimSpace(req.Value)
+			raw := strings.TrimSpace(req.Value)
+			var sp, sm string
+			if raw != "" {
+				if left, right, ok := strings.Cut(raw, "/"); ok {
+					sp, sm = strings.TrimSpace(left), strings.TrimSpace(right)
+				} else {
+					sm = raw
+				}
+			}
+			na.SubagentProvider = sp
+			na.SubagentModel = sm
 		default:
 			return appport.NewError(appport.CodeInvalidArgument, "unknown agent pref "+req.Key)
 		}
@@ -269,4 +293,117 @@ func applyAgentPrefMutation(req appport.EcosystemMutationRequest, cfg config.Con
 		}
 	}
 	return applyPref(&next.NativeAgent)
+}
+
+func resetAgentPrefMutation(req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) error {
+	key := strings.ToLower(strings.TrimSpace(req.Key))
+	var deletePaths [][]string
+	applyReset := func(na *config.NativeAgentConfig) error {
+		switch key {
+		case "default_mode":
+			na.DefaultMode = ""
+			deletePaths = [][]string{{"nativeAgent", "defaultMode"}}
+		case "reasoning_effort":
+			na.ReasoningEffort = ""
+			deletePaths = [][]string{{"nativeAgent", "reasoningEffort"}}
+		case "enabled":
+			na.Enabled = nil
+			deletePaths = [][]string{{"nativeAgent", "enabled"}}
+		case "sandbox":
+			na.SandboxCommands = false
+			deletePaths = [][]string{{"nativeAgent", "sandboxCommands"}}
+		case "require_cmd_permission":
+			na.RequireCommandPermission = nil
+			deletePaths = [][]string{{"nativeAgent", "requireCommandPermission"}}
+		case "sensitive_file_policy":
+			na.SensitiveFilePolicy = ""
+			deletePaths = [][]string{{"nativeAgent", "sensitiveFilePolicy"}}
+		case "web_enabled":
+			na.Web.Enabled = nil
+			deletePaths = [][]string{{"nativeAgent", "web", "enabled"}}
+		case "web_require_permission":
+			na.Web.RequirePermission = false
+			deletePaths = [][]string{{"nativeAgent", "web", "requirePermission"}}
+		case "web_search_provider":
+			na.Web.SearchProvider = ""
+			deletePaths = [][]string{{"nativeAgent", "web", "searchProvider"}}
+		case "web_timeout_seconds":
+			na.Web.TimeoutSeconds = 0
+			deletePaths = [][]string{{"nativeAgent", "web", "timeoutSeconds"}}
+		case "web_max_results":
+			na.Web.MaxResults = 0
+			deletePaths = [][]string{{"nativeAgent", "web", "maxResults"}}
+		case "auto_compact":
+			na.AutoCompact = nil
+			deletePaths = [][]string{{"nativeAgent", "autoCompact"}}
+		case "background_compaction":
+			na.BackgroundCompaction = false
+			deletePaths = [][]string{{"nativeAgent", "backgroundCompaction"}}
+		case "compaction_threshold":
+			na.CompactionThreshold = 0
+			deletePaths = [][]string{{"nativeAgent", "compactionThreshold"}}
+		case "auto_verify":
+			na.AutoVerify = ""
+			deletePaths = [][]string{{"nativeAgent", "autoVerify"}}
+		case "enable_repo_map":
+			na.EnableRepoMap = nil
+			deletePaths = [][]string{{"nativeAgent", "enableRepoMap"}}
+		case "thinking_display":
+			na.UI.ThinkingDisplay = ""
+			deletePaths = [][]string{{"nativeAgent", "ui", "thinkingDisplay"}}
+		case "show_tool_args":
+			na.UI.ShowToolArgs = nil
+			deletePaths = [][]string{{"nativeAgent", "ui", "showToolArgs"}}
+		case "show_timestamps":
+			na.UI.ShowTimestamps = nil
+			deletePaths = [][]string{{"nativeAgent", "ui", "showTimestamps"}}
+		case "show_token_speed":
+			na.UI.ShowTokenSpeed = nil
+			deletePaths = [][]string{{"nativeAgent", "ui", "showTokenSpeed"}}
+		case "context_window":
+			na.ContextWindow = 0
+			deletePaths = [][]string{{"nativeAgent", "contextWindow"}}
+		case "max_input_tokens":
+			na.MaxInputTokens = 0
+			deletePaths = [][]string{{"nativeAgent", "maxInputTokens"}}
+		case "max_output_tokens":
+			na.MaxOutputTokens = 0
+			deletePaths = [][]string{{"nativeAgent", "maxOutputTokens"}}
+		case "max_steps":
+			na.MaxStepsPerTurn = 0
+			deletePaths = [][]string{{"nativeAgent", "maxStepsPerTurn"}}
+		case "max_cost":
+			na.MaxCostUSDPerTurn = 0
+			deletePaths = [][]string{{"nativeAgent", "maxCostUSDPerTurn"}}
+		case "goal_max_iters":
+			na.GoalMaxIterations = 0
+			deletePaths = [][]string{{"nativeAgent", "goalMaxIterations"}}
+		case "loop_max_iters":
+			na.LoopDefaultMaxIterations = 0
+			deletePaths = [][]string{{"nativeAgent", "loopDefaultMaxIterations"}}
+		case "permission_timeout":
+			na.PermissionTimeoutSec = 0
+			deletePaths = [][]string{{"nativeAgent", "permissionTimeoutSec"}}
+		case "subagent_model":
+			na.SubagentProvider = ""
+			na.SubagentModel = ""
+			deletePaths = [][]string{{"nativeAgent", "subagentProvider"}, {"nativeAgent", "subagentModel"}}
+		default:
+			return appport.NewError(appport.CodeInvalidArgument, "unknown agent pref "+req.Key)
+		}
+		return nil
+	}
+	if err := applyReset(&next.NativeAgent); err != nil {
+		return err
+	}
+	if cfg.FilePath != "" && len(deletePaths) > 0 {
+		patches := make([]config.JSONCPatch, 0, len(deletePaths))
+		for _, p := range deletePaths {
+			patches = append(patches, config.JSONCPatch{Path: p, Delete: true})
+		}
+		if err := config.PatchSettings(cfg.FilePath, patches); err != nil {
+			return err
+		}
+	}
+	return nil
 }

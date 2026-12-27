@@ -297,3 +297,116 @@ func TestAgentConfigReviewRegressions(t *testing.T) {
 		t.Fatalf("expected ProviderUpsertRequest with HeadersSet=true, got %+v", cfgPort.upserts)
 	}
 }
+
+func TestAgentConfigParityFixesBoundSecretsProjectMCPResetAndDisplaySync(t *testing.T) {
+	cfgPort := &fakeAgentCfgPort{
+		snap: appport.ConfigSnapshot{
+			DefaultMode: "auto",
+			Providers:   []appport.ProviderSummary{{ID: "openai", Name: "OpenAI", Kind: "openai-chat"}},
+		},
+		eco: appport.EcosystemSnapshot{
+			ShowToolArgs:   false,
+			ShowTimestamps: false,
+			ShowTokenSpeed: true,
+			MCPServers: []appport.EcosystemMCPInfo{
+				{
+					ID:                   "gh",
+					Source:               "global",
+					Transport:            "http",
+					URL:                  "https://mcp.example.com",
+					Trusted:              true,
+					BoundSecretKeys:      []string{"Authorization"},
+					SecretRebindRequired: true,
+					TargetIdentity:       "http:https://mcp.example.com",
+				},
+				{
+					ID:        "proj-srv",
+					Source:    ".dodo/mcp.json",
+					Transport: "stdio",
+					Command:   "node",
+					Args:      []string{"server.js"},
+					Trusted:   false,
+				},
+			},
+			Skills: []appport.EcosystemSkillInfo{
+				{ID: "user-skill-id", Name: "My Skill", Description: "desc", Source: "user:skills"},
+			},
+		},
+	}
+
+	fa := &fakeAgentPort{}
+	m := New("pn-ag-par", 1, fa, nil, nil)
+	m.SetConfigPort(cfgPort)
+	ad := &cfgOverlayHarness{
+		m: m,
+		ctx: pane.Context{
+			PaneUID: "pn-ag-par", WorkspaceID: 1, Focused: true, Width: 112, Height: 30, Theme: theme.DarkTheme(),
+		},
+	}
+	th := runtime.NewTestHarness(ad, 112, 30)
+	ctx := context.Background()
+
+	// 1. Open MCP tab -> syncs display prefs (#24 item 14) and renders rebind! badge.
+	for _, r := range "/mcp manage" {
+		th.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	if !m.ecoLoaded || m.showToolArgs || m.showTimestamps || !m.showTokenSpeed {
+		t.Fatalf("expected agentCfgEcoLoadedMsg to sync display prefs, got loaded=%v args=%v ts=%v spd=%v",
+			m.ecoLoaded, m.showToolArgs, m.showTimestamps, m.showTokenSpeed)
+	}
+	if !strings.Contains(th.ViewText(), "rebind!") {
+		t.Fatalf("expected rebind! warning on MCP row:\n%s", th.ViewText())
+	}
+
+	// 2. Press 'b' to open Bound MCP Secrets modal -> Enter triggers rebind_mcp_secrets.
+	th.SendKey(tcell.KeyRune, 'b', tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "Bound MCP Secrets") || !strings.Contains(th.ViewText(), "Rebind Existing Secrets") {
+		t.Fatalf("expected Bound MCP Secrets modal with Rebind row:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 3. Project MCP server: Enter opens read-only detail modal instead of silently refusing.
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // proj-srv
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "MCP Server (Read-Only)") || !strings.Contains(th.ViewText(), "UNTRUSTED") {
+		t.Fatalf("expected read-only project MCP detail modal:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 4. Skills tab toggles by canonical skill ID.
+	th.SendKey(tcell.KeyRune, '5', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+
+	// 5. Safety tab shows corrected 0.80 / 600s defaults, accepts % compaction threshold, and supports 'R' reset.
+	th.SendKey(tcell.KeyRune, '6', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'R', tcell.ModShift) // reset saf:mode -> default_mode
+	th.DrainCmds(ctx)
+
+	// Test parseHeaderPairs preserves commas inside values and splits newlines cleanly.
+	parsed, err := parseHeaderPairs("Accept=text/html, application/json\nX-Custom=a;b")
+	if err != nil {
+		t.Fatalf("parseHeaderPairs multiline: %v", err)
+	}
+	if parsed["Accept"] != "text/html, application/json" || parsed["X-Custom"] != "a;b" {
+		t.Fatalf("parseHeaderPairs mangled comma/semicolon values: %+v", parsed)
+	}
+
+	cfgPort.mu.Lock()
+	defer cfgPort.mu.Unlock()
+	var ops []string
+	for _, mut := range cfgPort.mutations {
+		ops = append(ops, mut.Op+":"+mut.Key)
+	}
+	joined := strings.Join(ops, ",")
+	if !strings.Contains(joined, "rebind_mcp_secrets:gh") ||
+		!strings.Contains(joined, "toggle_skill:user-skill-id") ||
+		!strings.Contains(joined, "reset_agent_pref:default_mode") {
+		t.Fatalf("expected rebind_mcp_secrets, toggle_skill by ID, and reset_agent_pref, got %v", ops)
+	}
+}

@@ -45,6 +45,7 @@ const (
 	agentCfgFormModel
 	agentCfgFormAPIKey
 	agentCfgFormMCP
+	agentCfgFormMCPSecret
 	agentCfgFormSkillDir
 	agentCfgFormWebProvider
 	agentCfgFormSafetyVal
@@ -94,6 +95,41 @@ type agentCfgState struct {
 	modelFilter       *inputbuf.TextInput
 	modelFilterActive bool
 	mcpLive           map[string]appport.MCPServerStatusInfo
+	mcpSecrets        *mcpSecretsModalState
+	mcpDetail         *mcpDetailModalState
+}
+
+type mcpSecretRow struct {
+	id     string // "rebind" | "key:<name>" | "add" | "clear"
+	label  string
+	detail string
+	badge  string
+	tone   kit.BadgeTone
+	key    string
+}
+
+type mcpSecretsModalState struct {
+	serverID string
+	source   string
+	target   string
+	rebind   bool
+	rows     []mcpSecretRow
+	selected int
+	scroll   int
+	modal    *kit.Modal
+}
+
+type mcpSecretRowHit struct {
+	index int
+}
+
+type mcpDetailModalState struct {
+	serverID string
+	source   string
+	title    string
+	lines    []string
+	scroll   int
+	modal    *kit.Modal
 }
 
 type remoteModelPickerState struct {
@@ -190,6 +226,8 @@ func (m *Model) openAgentConfigOverlay(tab agentCfgTab) uirt.Cmd {
 	m.cfgOverlay.formKind = agentCfgFormNone
 	m.cfgOverlay.draftModels = draftSelection{}
 	m.cfgOverlay.remote = nil
+	m.cfgOverlay.mcpSecrets = nil
+	m.cfgOverlay.mcpDetail = nil
 	m.cfgOverlay.modelFilterActive = false
 	m.cfgOverlay.loading = true
 	m.rebuildAgentCfgRows()
@@ -204,6 +242,8 @@ func (m *Model) closeAgentConfigOverlay() {
 	m.cfgOverlay.formKind = agentCfgFormNone
 	m.cfgOverlay.draftModels = draftSelection{}
 	m.cfgOverlay.remote = nil
+	m.cfgOverlay.mcpSecrets = nil
+	m.cfgOverlay.mcpDetail = nil
 	m.cfgOverlay.modelFilterActive = false
 	m.composerFocused = true
 	m.composer.Focused = true
@@ -240,11 +280,26 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		}
 		m.cfgOverlay.eco = ev.eco
 		m.cfgOverlay.hasEco = true
+		wasEco := m.ecoLoaded
+		prefsChanged := !wasEco ||
+			m.showToolArgs != ev.eco.ShowToolArgs ||
+			m.showTimestamps != ev.eco.ShowTimestamps ||
+			m.showTokenSpeed != ev.eco.ShowTokenSpeed
+		m.ecoLoaded = true
+		m.showToolArgs = ev.eco.ShowToolArgs
+		m.showTimestamps = ev.eco.ShowTimestamps
+		m.showTokenSpeed = ev.eco.ShowTokenSpeed
 		if ev.eco.ThinkingDisplay != "" && ev.eco.ThinkingDisplay != m.depth.thinkingDisplay {
 			m.depth.thinkingDisplay = ev.eco.ThinkingDisplay
+			prefsChanged = true
+		}
+		if prefsChanged {
 			m.invalidateAllCards()
 		}
 		m.rebuildAgentCfgRows()
+		if m.cfgOverlay.mcpSecrets != nil {
+			m.refreshMCPSecretsModal()
+		}
 		if ev.op != "" && ev.op != "load" {
 			m.setNotice("Updated "+ev.op, kit.ToneSuccess, ctx)
 			if m.config != nil {
@@ -484,6 +539,12 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 		res := m.cfgOverlay.form.HandleKey(ev)
 		return m.finishAgentCfgForm(res, ctx)
 	}
+	if m.cfgOverlay.mcpSecrets != nil {
+		return m.handleMCPSecretsKey(ev, ctx)
+	}
+	if m.cfgOverlay.mcpDetail != nil {
+		return m.handleMCPDetailKey(ev, ctx)
+	}
 	if m.cfgOverlay.presetPicker != nil {
 		return m.handleProviderPresetPickerKey(ev, ctx)
 	}
@@ -597,6 +658,14 @@ func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd
 		if m.cfgOverlay.tab == agentCfgModels {
 			return m.syncSelectedProviderModelsCmd(ctx)
 		}
+	case "b":
+		if m.cfgOverlay.tab == agentCfgMCP {
+			return m.openSelectedMCPSecretsModal(ctx)
+		}
+	case "R", "shift+r":
+		if m.cfgOverlay.tab == agentCfgSafety {
+			return m.resetSelectedAgentSafetyRow(ctx)
+		}
 	case "r":
 		if m.cfgOverlay.tab == agentCfgMCP && m.cfgOverlay.selected < len(m.cfgOverlay.rows) {
 			row := m.cfgOverlay.rows[m.cfgOverlay.selected]
@@ -657,6 +726,12 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 	if m.cfgOverlay.form != nil {
 		return m.finishAgentCfgForm(m.cfgOverlay.form.HandleMouse(ev, m.lastHits), ctx)
 	}
+	if m.cfgOverlay.mcpSecrets != nil {
+		return m.handleMCPSecretsMouse(ev, primaryPressed, ctx)
+	}
+	if m.cfgOverlay.mcpDetail != nil {
+		return m.handleMCPDetailMouse(ev, primaryPressed)
+	}
 	if m.cfgOverlay.presetPicker != nil {
 		return m.handleProviderPresetPickerMouse(ev, ctx)
 	}
@@ -704,6 +779,8 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 			return m.testSelectedProviderCmd(ctx)
 		case "sync":
 			return m.syncSelectedProviderModelsCmd(ctx)
+		case "secrets":
+			return m.openSelectedMCPSecretsModal(ctx)
 		case "close":
 			m.closeAgentConfigOverlay()
 		}

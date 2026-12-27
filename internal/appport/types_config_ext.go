@@ -11,25 +11,30 @@ type EcosystemHookInfo struct {
 	Args       []string `json:"args,omitempty"`
 	TimeoutSec int      `json:"timeoutSec,omitempty"`
 	Disabled   bool     `json:"disabled,omitempty"`
+	Source     string   `json:"source,omitempty"` // "global" | "project"
 }
 
 // EcosystemMCPInfo summarizes one configured or discovered MCP server.
 type EcosystemMCPInfo struct {
-	ID         string            `json:"id"`
-	Source     string            `json:"source,omitempty"`
-	Transport  string            `json:"transport,omitempty"`
-	Command    string            `json:"command,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	URL        string            `json:"url,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	TimeoutSec int               `json:"timeoutSec,omitempty"`
-	Disabled   bool              `json:"disabled,omitempty"`
-	Trusted    bool              `json:"trusted,omitempty"`
+	ID                   string            `json:"id"`
+	Source               string            `json:"source,omitempty"`
+	Transport            string            `json:"transport,omitempty"`
+	Command              string            `json:"command,omitempty"`
+	Args                 []string          `json:"args,omitempty"`
+	URL                  string            `json:"url,omitempty"`
+	Env                  map[string]string `json:"env,omitempty"`
+	Headers              map[string]string `json:"headers,omitempty"`
+	TimeoutSec           int               `json:"timeoutSec,omitempty"`
+	Disabled             bool              `json:"disabled,omitempty"`
+	Trusted              bool              `json:"trusted,omitempty"`
+	BoundSecretKeys      []string          `json:"boundSecretKeys,omitempty"`
+	SecretRebindRequired bool              `json:"secretRebindRequired,omitempty"`
+	TargetIdentity       string            `json:"targetIdentity,omitempty"`
 }
 
 // EcosystemSkillInfo summarizes one discovered skill.
 type EcosystemSkillInfo struct {
+	ID          string `json:"id,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source,omitempty"`
@@ -38,18 +43,23 @@ type EcosystemSkillInfo struct {
 
 // EcosystemExternalHarnessInfo describes one external CLI agent bridge hook status.
 type EcosystemExternalHarnessInfo struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Scope        string   `json:"scope"` // "user" | "project"
-	Detected     bool     `json:"detected"`
-	BinaryPath   string   `json:"binaryPath,omitempty"`
-	SupportsHook bool     `json:"supportsHook"`
-	Hooked       bool     `json:"hooked"`
-	NeedsRepair  bool     `json:"needsRepair,omitempty"`
-	HookEvents   []string `json:"hookEvents,omitempty"`
-	HookIssues   []string `json:"hookIssues,omitempty"`
-	SettingsPath string   `json:"settingsPath,omitempty"`
-	Note         string   `json:"note,omitempty"`
+	ID                       string   `json:"id"`
+	Name                     string   `json:"name"`
+	Scope                    string   `json:"scope"` // "user" | "project"
+	Detected                 bool     `json:"detected"`
+	BinaryPath               string   `json:"binaryPath,omitempty"`
+	SupportsHook             bool     `json:"supportsHook"`
+	Hooked                   bool     `json:"hooked"`
+	NeedsRepair              bool     `json:"needsRepair,omitempty"`
+	HookEvents               []string `json:"hookEvents,omitempty"`
+	HookIssues               []string `json:"hookIssues,omitempty"`
+	SettingsPath             string   `json:"settingsPath,omitempty"`
+	Note                     string   `json:"note,omitempty"`
+	UninstallRemoved         int      `json:"uninstallRemoved,omitempty"`
+	UninstallEvents          []string `json:"uninstallEvents,omitempty"`
+	UninstallCommand         string   `json:"uninstallCommand,omitempty"`
+	UninstallPreservedUser   bool     `json:"uninstallPreservedUser,omitempty"`
+	UninstallSkippedCombined int      `json:"uninstallSkippedCombined,omitempty"`
 }
 
 // EcosystemSnapshot returns a redacted full-settings snapshot covering hooks,
@@ -93,6 +103,9 @@ type EcosystemSnapshot struct {
 	ExtraPaths              []string                       `json:"extraPaths,omitempty"`
 	Tools                   map[string]string              `json:"tools,omitempty"`
 	TrustedFolders          []string                       `json:"trustedFolders,omitempty"`
+	WorkspaceTrustDirect    bool                           `json:"workspaceTrustDirect,omitempty"`
+	WorkspaceTrustParent    string                         `json:"workspaceTrustParent,omitempty"`
+	DaemonActive            bool                           `json:"daemonActive,omitempty"`
 	Keybindings             map[string]string              `json:"keybindings,omitempty"`
 	SecretsPath             string                         `json:"secretsPath,omitempty"`
 	SecretsModeOK           bool                           `json:"secretsModeOk,omitempty"`

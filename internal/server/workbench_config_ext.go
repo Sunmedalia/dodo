@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -26,8 +27,12 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 	}
 	cfg := s.k.Config()
 	root := s.k.Root()
-	trusted := config.IsLocalFolderTrusted(cfg.TrustedFolders, root)
+	trusted, trustDirect, trustParent := workspaceTrustDetail(cfg.TrustedFolders, root)
 
+	hookSrc := "global"
+	if cfg.Sources["nativeAgent.hooks"] == config.SourceProject {
+		hookSrc = "project"
+	}
 	hooks := make([]appport.EcosystemHookInfo, 0, len(cfg.NativeAgent.Hooks))
 	for i, h := range cfg.NativeAgent.Hooks {
 		hooks = append(hooks, appport.EcosystemHookInfo{
@@ -38,41 +43,64 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 			Args:       append([]string(nil), h.Args...),
 			TimeoutSec: h.EffectiveTimeoutSec(),
 			Disabled:   h.Disabled,
+			Source:     hookSrc,
 		})
+	}
+
+	sortedBoundKeys := func(entry config.DiscoveredMCPServer) ([]string, bool) {
+		bound, rebindReq := config.ResolveBoundMCPSecrets(entry, cfg.AgentMCPSecrets)
+		if len(bound) == 0 {
+			return nil, rebindReq
+		}
+		keys := make([]string, 0, len(bound))
+		for k := range bound {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return keys, rebindReq
 	}
 
 	mcpMap := make(map[string]appport.EcosystemMCPInfo)
 	for id, m := range cfg.NativeAgent.MCPServers {
+		entry := config.DiscoveredMCPServer{ID: id, Source: "global", Config: m}
+		bKeys, rebindReq := sortedBoundKeys(entry)
 		mcpMap[id] = appport.EcosystemMCPInfo{
-			ID:         id,
-			Source:     "global",
-			Transport:  m.EffectiveTransport(),
-			Command:    m.Command,
-			Args:       append([]string(nil), m.Args...),
-			URL:        m.URL,
-			Env:        redactProviderHeaders(m.Env),
-			Headers:    redactProviderHeaders(m.Headers),
-			TimeoutSec: m.TimeoutSec,
-			Disabled:   m.Disabled,
-			Trusted:    true,
+			ID:                   id,
+			Source:               "global",
+			Transport:            m.EffectiveTransport(),
+			Command:              m.Command,
+			Args:                 append([]string(nil), m.Args...),
+			URL:                  m.URL,
+			Env:                  redactProviderHeaders(m.Env),
+			Headers:              redactProviderHeaders(m.Headers),
+			TimeoutSec:           m.TimeoutSec,
+			Disabled:             m.Disabled,
+			Trusted:              true,
+			BoundSecretKeys:      bKeys,
+			SecretRebindRequired: rebindReq,
+			TargetIdentity:       config.MCPTargetIdentity(m),
 		}
 	}
 	if s.m != nil && s.m.Catalog() != nil && root != "" {
 		// Third parameter is isRemote; local workspace roots pass false.
 		for _, dm := range s.m.Catalog().DiscoverWorkspaceMCP(ctx, root, false) {
 			if _, exists := mcpMap[dm.ID]; !exists {
+				bKeys, rebindReq := sortedBoundKeys(dm)
 				mcpMap[dm.ID] = appport.EcosystemMCPInfo{
-					ID:         dm.ID,
-					Source:     dm.Source,
-					Transport:  dm.Config.EffectiveTransport(),
-					Command:    dm.Config.Command,
-					Args:       append([]string(nil), dm.Config.Args...),
-					URL:        dm.Config.URL,
-					Env:        redactProviderHeaders(dm.Config.Env),
-					Headers:    redactProviderHeaders(dm.Config.Headers),
-					TimeoutSec: dm.Config.TimeoutSec,
-					Disabled:   dm.Config.Disabled,
-					Trusted:    trusted,
+					ID:                   dm.ID,
+					Source:               dm.Source,
+					Transport:            dm.Config.EffectiveTransport(),
+					Command:              dm.Config.Command,
+					Args:                 append([]string(nil), dm.Config.Args...),
+					URL:                  dm.Config.URL,
+					Env:                  redactProviderHeaders(dm.Config.Env),
+					Headers:              redactProviderHeaders(dm.Config.Headers),
+					TimeoutSec:           dm.Config.TimeoutSec,
+					Disabled:             dm.Config.Disabled,
+					Trusted:              trusted,
+					BoundSecretKeys:      bKeys,
+					SecretRebindRequired: rebindReq,
+					TargetIdentity:       config.MCPTargetIdentity(dm.Config),
 				}
 			}
 		}
@@ -93,16 +121,22 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 	}
 	var skillList []appport.EcosystemSkillInfo
 	if s.m != nil && s.m.Catalog() != nil {
+		cfgDir := ""
+		if strings.TrimSpace(cfg.FilePath) != "" {
+			cfgDir = filepath.Dir(cfg.FilePath)
+		}
 		if cat := s.m.Catalog().DiscoverSkills(ctx, skills.DiscoverOptions{
 			WorkspaceRoot: root,
+			ConfigDir:     cfgDir,
 			Config:        cfg.NativeAgent.Skills,
 		}); cat != nil {
 			for _, sk := range cat.All() {
 				skillList = append(skillList, appport.EcosystemSkillInfo{
+					ID:          sk.ID,
 					Name:        sk.Name,
 					Description: sk.Description,
 					Source:      sk.SourceLabel,
-					Disabled:    sk.Disabled || disabledSkills[strings.ToLower(sk.Name)],
+					Disabled:    sk.Disabled || disabledSkills[strings.ToLower(sk.ID)] || disabledSkills[strings.ToLower(sk.Name)],
 				})
 			}
 		}
@@ -167,10 +201,13 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 		GoalMaxIterations:       cfg.NativeAgent.GoalMaxIterations,
 		LoopDefaultMaxIters:     cfg.NativeAgent.LoopDefaultMaxIterations,
 		PermissionTimeoutSec:    cfg.NativeAgent.PermissionTimeoutSec,
-		SubagentModel:           strings.TrimSpace(cfg.NativeAgent.SubagentModel),
+		SubagentModel:           strings.Trim(strings.TrimSpace(cfg.NativeAgent.SubagentProvider)+"/"+strings.TrimSpace(cfg.NativeAgent.SubagentModel), "/"),
 		ExtraPaths:              append([]string(nil), cfg.ExtraPaths...),
 		Tools:                   tools,
 		TrustedFolders:          append([]string(nil), cfg.TrustedFolders...),
+		WorkspaceTrustDirect:    trustDirect,
+		WorkspaceTrustParent:    trustParent,
+		DaemonActive:            strings.TrimSpace(s.k.DaemonID()) != "",
 		Keybindings:             kb,
 		SecretsPath:             secretsPath,
 		SecretsModeOK:           secretsOK,
@@ -436,7 +473,11 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 		if cmdStr == "" {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook command is required")
 		}
-		h := config.AgentHookConfig{Event: ev, MatchTool: strings.TrimSpace(req.Secondary), Command: cmdStr, Args: args}
+		matchTool := strings.TrimSpace(req.Secondary)
+		if matchTool == "*" {
+			matchTool = ""
+		}
+		h := config.AgentHookConfig{Event: ev, MatchTool: matchTool, Command: cmdStr, Args: args}
 		if cfg.FilePath != "" {
 			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
 				na.Hooks = append(append([]config.AgentHookConfig(nil), na.Hooks...), h)
@@ -512,18 +553,55 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 		next.NativeAgent.MCPServers = cp
 
 	case "toggle_skill":
-		name := strings.TrimSpace(req.Key)
-		if name == "" {
+		target := strings.TrimSpace(req.Key)
+		if target == "" {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "skill name is required")
 		}
-		toggleList := func(in []string) []string {
-			dis := append([]string(nil), in...)
-			for i, d := range dis {
-				if strings.EqualFold(d, name) {
-					return slices.Delete(dis, i, i+1)
+		// Resolve canonical skill ID + Name so toggling works whether the client
+		// passed skill ID or display Name and cleanly clears legacy entries of either.
+		canonicalID := target
+		altName := target
+		if s.m != nil && s.m.Catalog() != nil {
+			cfgDir := ""
+			if strings.TrimSpace(cfg.FilePath) != "" {
+				cfgDir = filepath.Dir(cfg.FilePath)
+			}
+			if cat := s.m.Catalog().DiscoverSkills(ctx, skills.DiscoverOptions{
+				WorkspaceRoot: s.k.Root(),
+				ConfigDir:     cfgDir,
+				Config:        cfg.NativeAgent.Skills,
+			}); cat != nil {
+				for _, sk := range cat.All() {
+					if strings.EqualFold(sk.ID, target) || strings.EqualFold(sk.Name, target) {
+						if strings.TrimSpace(sk.ID) != "" {
+							canonicalID = sk.ID
+						}
+						if strings.TrimSpace(sk.Name) != "" {
+							altName = sk.Name
+						}
+						break
+					}
 				}
 			}
-			return append(dis, name)
+		}
+		matchesSkill := func(entry string) bool {
+			e := strings.TrimSpace(entry)
+			return strings.EqualFold(e, target) || strings.EqualFold(e, canonicalID) || strings.EqualFold(e, altName)
+		}
+		toggleList := func(in []string) []string {
+			wasDisabled := false
+			out := make([]string, 0, len(in)+1)
+			for _, d := range in {
+				if matchesSkill(d) {
+					wasDisabled = true
+					continue
+				}
+				out = append(out, d)
+			}
+			if !wasDisabled {
+				out = append(out, canonicalID)
+			}
+			return out
 		}
 		if cfg.FilePath != "" {
 			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
@@ -657,7 +735,7 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 		}
 
 	default:
-		handled, err := s.mutateEcosystemExtended(op, req, cfg, &next)
+		handled, err := s.mutateEcosystemExtended(ctx, op, req, cfg, &next)
 		if !handled {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "unknown ecosystem op "+req.Op)
 		}

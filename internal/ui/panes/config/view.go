@@ -107,7 +107,8 @@ func (m *Model) renderHeader(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	}
 
 	rx = m.drawBtn(c, rx, lx, rect.Y, "r:Reload", kit.ToneInfo, false, m.btnID("reload"), th, ctx)
-	rx = m.drawBtn(c, rx-1, lx, rect.Y, "m:Modified", kit.ToneWarning, m.modifiedOnly, m.btnID("modified"), th, ctx)
+	modLbl := fmt.Sprintf("m:Modified (%d)", m.modifiedCount())
+	rx = m.drawBtn(c, rx-1, lx, rect.Y, modLbl, kit.ToneWarning, m.modifiedOnly, m.btnID("modified"), th, ctx)
 
 	title := "Settings"
 	if m.loading && !m.hasLoaded {

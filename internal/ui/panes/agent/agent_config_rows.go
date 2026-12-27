@@ -180,6 +180,13 @@ func (m *Model) rebuildAgentCfgRows() {
 					tone = kit.ToneWarning
 				}
 				desc := fmt.Sprintf("%s · %s", nonEmpty(srv.Transport, "stdio"), nonEmpty(srv.Command, srv.URL))
+				if srv.SecretRebindRequired {
+					val = "⚠ rebind!"
+					tone = kit.ToneWarning
+					desc += " · ! rebind secret ('b')"
+				} else if len(srv.BoundSecretKeys) > 0 {
+					desc += fmt.Sprintf(" · %d secret(s)", len(srv.BoundSecretKeys))
+				}
 				if live, ok := m.cfgOverlay.mcpLive[srv.ID]; ok {
 					if live.Status != "" {
 						val += " · " + live.Status
@@ -238,8 +245,9 @@ func (m *Model) rebuildAgentCfgRows() {
 					val = "disabled"
 					tone = kit.ToneNeutral
 				}
+				skillKey := nonEmpty(sk.ID, sk.Name)
 				rows = append(rows, agentCfgRow{
-					id:          "skill:item:" + sk.Name,
+					id:          "skill:item:" + skillKey,
 					label:       sk.Name,
 					description: sk.Description,
 					value:       val,

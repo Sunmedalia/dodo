@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -13,6 +14,26 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/textutil"
 )
+
+func uniqueHookCommandsSummary(entries []config.RemovedHookEntry) string {
+	var cmds []string
+	seen := map[string]bool{}
+	for _, e := range entries {
+		c := strings.TrimSpace(e.Command)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		cmds = append(cmds, c)
+	}
+	if len(cmds) == 0 {
+		return ""
+	}
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	return fmt.Sprintf("%s (+%d more)", cmds[0], len(cmds)-1)
+}
 
 func collectExternalHarnessInfos(root string, extraPaths []string) []appport.EcosystemExternalHarnessInfo {
 	var out []appport.EcosystemExternalHarnessInfo
@@ -35,7 +56,7 @@ func collectExternalHarnessInfos(root string, extraPaths []string) []appport.Eco
 			ExtraPaths: extraPaths,
 		})
 		for _, st := range statuses {
-			out = append(out, appport.EcosystemExternalHarnessInfo{
+			info := appport.EcosystemExternalHarnessInfo{
 				ID:           st.ID,
 				Name:         st.Name,
 				Scope:        sc.name,
@@ -48,7 +69,17 @@ func collectExternalHarnessInfos(root string, extraPaths []string) []appport.Eco
 				HookIssues:   append([]string(nil), st.HookIssues...),
 				SettingsPath: st.SettingsPath,
 				Note:         st.Note,
-			})
+			}
+			if st.SupportsHook && st.Hooked && st.SettingsPath != "" {
+				if plan, err := config.PlanUninstallExternalHook(st.ID, st.SettingsPath); err == nil {
+					info.UninstallRemoved = plan.Removed
+					info.UninstallEvents = append([]string(nil), plan.RemovedEvents...)
+					info.UninstallCommand = uniqueHookCommandsSummary(plan.RemovedEntries)
+					info.UninstallPreservedUser = plan.PreservedUser
+					info.UninstallSkippedCombined = plan.SkippedCombined
+				}
+			}
+			out = append(out, info)
 		}
 	}
 	return out
@@ -77,7 +108,7 @@ func reconcileDefaultAfterProviderChange(na *config.NativeAgentConfig, deletedPr
 	}
 }
 
-func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
+func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
 	if handled, err := s.mutateEcosystemPrefsOrBulk(op, req, cfg, next); handled {
 		return true, err
 	}
@@ -134,13 +165,19 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		target := next.NativeAgent.Hooks[req.Index]
 		updated := target
 		updated.Event = ev
-		updated.MatchTool = strings.TrimSpace(req.Secondary)
+		matchTool := strings.TrimSpace(req.Secondary)
+		if matchTool == "*" {
+			matchTool = ""
+		}
+		updated.MatchTool = matchTool
 		updated.Command = cmdStr
 		updated.Args = args
-		if req.Tertiary != "" {
-			if sec, err := strconv.Atoi(strings.TrimSpace(req.Tertiary)); err == nil && sec >= 0 && sec <= 120 {
-				updated.TimeoutSec = sec
+		if rawTO := strings.TrimSpace(req.Tertiary); rawTO != "" {
+			sec, err := strconv.Atoi(rawTO)
+			if err != nil || sec < 0 || sec > 120 {
+				return true, appport.NewError(appport.CodeInvalidArgument, "hook timeout must be an integer between 0 and 120 seconds")
 			}
+			updated.TimeoutSec = sec
 		}
 		if cfg.FilePath != "" {
 			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
@@ -215,6 +252,7 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		if id == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
 		}
+		prevSrv := next.NativeAgent.MCPServers[id]
 		if cfg.FilePath != "" {
 			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
 				if _, ok := na.MCPServers[id]; !ok {
@@ -233,7 +271,121 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		maps.Copy(cp, next.NativeAgent.MCPServers)
 		delete(cp, id)
 		next.NativeAgent.MCPServers = cp
+		globalEntry := config.DiscoveredMCPServer{ID: id, Source: "global", Config: prevSrv}
+		_ = persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
+			for bk, rec := range store {
+				if config.BoundMCPSecretMatchesEntryIdentity(rec, globalEntry) {
+					delete(store, bk)
+				}
+			}
+			return nil
+		})
 		return true, nil
+
+	case "set_mcp_secret":
+		id := strings.TrimSpace(req.Key)
+		secKey := strings.TrimSpace(req.Secondary)
+		secVal := strings.TrimSpace(req.Value)
+		if id == "" || secKey == "" || secVal == "" {
+			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id, secret key, and secret value are required")
+		}
+		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
+		if !ok {
+			return true, appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
+		}
+		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
+			updated := config.SetBoundMCPSecret(store, entry, secKey, secVal)
+			for k, v := range updated {
+				store[k] = v
+			}
+			return nil
+		})
+		return true, err
+
+	case "delete_mcp_secret":
+		id := strings.TrimSpace(req.Key)
+		secKey := strings.TrimSpace(req.Secondary)
+		if id == "" || secKey == "" {
+			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id and secret key are required")
+		}
+		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
+		if !ok {
+			return true, appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
+		}
+		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
+			bk := config.MCPSecretBindingKey(entry)
+			if rec, exists := store[bk]; exists {
+				cpSec := make(map[string]string, len(rec.Secrets))
+				maps.Copy(cpSec, rec.Secrets)
+				delete(cpSec, secKey)
+				if len(cpSec) == 0 {
+					delete(store, bk)
+				} else {
+					rec.Secrets = cpSec
+					store[bk] = rec
+				}
+			}
+			return nil
+		})
+		return true, err
+
+	case "rebind_mcp_secrets":
+		id := strings.TrimSpace(req.Key)
+		if id == "" {
+			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
+		}
+		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
+		if !ok {
+			return true, appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
+		}
+		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
+			var oldSecrets map[string]string
+			var oldKeys []string
+			for bk, rec := range store {
+				if config.BoundMCPSecretMatchesEntryIdentity(rec, entry) && len(rec.Secrets) > 0 {
+					oldKeys = append(oldKeys, bk)
+					if oldSecrets == nil {
+						oldSecrets = map[string]string{}
+					}
+					for sk, sv := range rec.Secrets {
+						oldSecrets[sk] = sv
+					}
+				}
+			}
+			if len(oldSecrets) == 0 {
+				return appport.NewError(appport.CodeNotFound, fmt.Sprintf("no prior bound secrets in %s scope (add a new bound secret instead)", entry.EffectiveSource()))
+			}
+			for _, bk := range oldKeys {
+				delete(store, bk)
+			}
+			for sk, sv := range oldSecrets {
+				updated := config.SetBoundMCPSecret(store, entry, sk, sv)
+				for k, v := range updated {
+					store[k] = v
+				}
+			}
+			return nil
+		})
+		return true, err
+
+	case "clear_mcp_secrets":
+		id := strings.TrimSpace(req.Key)
+		if id == "" {
+			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
+		}
+		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
+		if !ok {
+			return true, appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
+		}
+		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
+			for bk, rec := range store {
+				if config.BoundMCPSecretMatchesEntryIdentity(rec, entry) {
+					delete(store, bk)
+				}
+			}
+			return nil
+		})
+		return true, err
 
 	case "set_skills_compat":
 		v := req.BoolVal
@@ -335,6 +487,11 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		sb := strings.ToLower(strings.TrimSpace(req.Value))
 		if sb != "" && sb != "file" && sb != "keychain" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "secretBackend must be file or keychain")
+		}
+		if sb == "keychain" {
+			if avail, detail := config.KeychainAvailable(); !avail {
+				return true, appport.NewError(appport.CodeInvalidArgument, "keychain unavailable: "+detail)
+			}
 		}
 		if cfg.FilePath != "" {
 			if err := config.SaveSecretBackend(cfg.FilePath, sb); err != nil {
@@ -717,4 +874,54 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		return true, nil
 	}
 	return false, nil
+}
+
+func (s *WorkbenchDomainService) resolveMCPEntryForSecrets(ctx context.Context, cfg config.Config, root, id, preferredSource string) (config.DiscoveredMCPServer, bool) {
+	wantSrc := strings.TrimSpace(preferredSource)
+	if srv, ok := cfg.NativeAgent.MCPServers[id]; ok && (wantSrc == "" || wantSrc == "global") {
+		return config.DiscoveredMCPServer{ID: id, Source: "global", Config: srv}, true
+	}
+	if s.m != nil && s.m.Catalog() != nil && root != "" {
+		for _, dm := range s.m.Catalog().DiscoverWorkspaceMCP(ctx, root, false) {
+			if dm.ID == id && (wantSrc == "" || dm.Source == wantSrc || dm.EffectiveSource() == wantSrc) {
+				return dm, true
+			}
+		}
+	}
+	if srv, ok := cfg.NativeAgent.MCPServers[id]; ok {
+		return config.DiscoveredMCPServer{ID: id, Source: "global", Config: srv}, true
+	}
+	return config.DiscoveredMCPServer{}, false
+}
+
+func persistAgentMCPSecrets(cfg config.Config, next *config.Config, mutate func(map[string]config.BoundMCPSecret) error) error {
+	var cur map[string]config.BoundMCPSecret
+	if cfg.FilePath != "" {
+		store, _ := config.OpenSecretStore(cfg.FilePath, cfg.SecretBackend)
+		if bundle, _, err := store.Load(); err == nil && bundle.MCPSecrets != nil {
+			cur = config.CloneAgentMCPSecrets(bundle.MCPSecrets)
+		} else {
+			cur = config.CloneAgentMCPSecrets(next.AgentMCPSecrets)
+		}
+		if cur == nil {
+			cur = map[string]config.BoundMCPSecret{}
+		}
+		if err := mutate(cur); err != nil {
+			return err
+		}
+		if err := store.SaveMCPSecrets(cur); err != nil {
+			return appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		next.AgentMCPSecrets = cur
+		return nil
+	}
+	cur = config.CloneAgentMCPSecrets(next.AgentMCPSecrets)
+	if cur == nil {
+		cur = map[string]config.BoundMCPSecret{}
+	}
+	if err := mutate(cur); err != nil {
+		return err
+	}
+	next.AgentMCPSecrets = cur
+	return nil
 }

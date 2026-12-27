@@ -40,6 +40,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		idx := int(name[0] - '1')
 		if idx >= 0 && idx < len(filterCategories) {
 			m.category = filterCategories[idx].cat
+			m.narrowDetail = false
 			m.detailScroll = 0
 			m.rebuildFiltered(0)
 			return m.fetchSelectedDeliveryCmd()
@@ -47,15 +48,18 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return nil
 	case "[", "shift+tab", "backtab":
 		m.category = filterCategory((int(m.category) + len(filterCategories) - 1) % len(filterCategories))
+		m.narrowDetail = false
 		m.detailScroll = 0
 		m.rebuildFiltered(0)
 		return m.fetchSelectedDeliveryCmd()
 	case "]", "f":
 		m.category = filterCategory((int(m.category) + 1) % len(filterCategories))
+		m.narrowDetail = false
 		m.detailScroll = 0
 		m.rebuildFiltered(0)
 		return m.fetchSelectedDeliveryCmd()
 	case "/":
+		m.narrowDetail = false
 		m.enterSearch()
 		return nil
 	case "w":
@@ -89,6 +93,10 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		}
 		return nil
 	case "C", "shift+c":
+		if len(m.messages) == 0 {
+			m.setNotice(kit.ToneInfo, "Inbox is already empty", ctx)
+			return nil
+		}
 		m.openClearConfirm()
 		return nil
 	case "R", "shift+r":
@@ -559,7 +567,19 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		m.rebuildFiltered(0)
 		return m.fetchSelectedDeliveryCmd()
 	case m.btnID("clear"):
+		if len(m.messages) == 0 {
+			m.setNotice(kit.ToneInfo, "Inbox is already empty", ctx)
+			return nil
+		}
 		m.openClearConfirm()
+	case m.btnID("scope"):
+		m.allWorkspaces = !m.allWorkspaces
+		scope := "workspace"
+		if m.allWorkspaces {
+			scope = "all workspaces"
+		}
+		m.setNotice(kit.ToneInfo, "Inbox scope: "+scope, ctx)
+		return m.refreshCmd()
 	case m.btnID("prev"):
 		if m.list.SelectPrev() {
 			m.detailScroll = 0

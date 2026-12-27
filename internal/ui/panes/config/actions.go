@@ -38,7 +38,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			m.syncThemePreview(ctx)
 		}
 		return nil
-	case "/":
+	case "/", "ctrl+f":
 		m.enterSearch()
 		return nil
 	case "m":
@@ -70,8 +70,21 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 			m.searchCursor = 0
 			m.rebuildRows()
 			m.syncThemePreview(ctx)
+			return nil
 		}
-		m.noticeText = ""
+		if m.modifiedOnly {
+			m.modifiedOnly = false
+			m.rebuildRows()
+			m.syncThemePreview(ctx)
+			return nil
+		}
+		if m.noticeText != "" {
+			m.noticeText = ""
+			return nil
+		}
+		if ctx.ClosePane != nil {
+			ctx.ClosePane()
+		}
 		return nil
 	}
 
@@ -164,7 +177,17 @@ func (m *Model) handleSearchKey(ev *tcell.EventKey, name string, ctx pane.Contex
 		m.searchQuery = string(m.searchRunes)
 		m.rebuildRows()
 		m.syncThemePreview(ctx)
+	case "up", "ctrl+p":
+		m.list.SelectPrev()
+		m.syncThemePreview(ctx)
+	case "down", "ctrl+n":
+		m.list.SelectNext()
+		m.syncThemePreview(ctx)
 	case "backspace":
+		if len(m.searchRunes) == 0 {
+			m.searchEdit = false
+			return nil
+		}
 		if m.searchCursor > 0 {
 			m.searchRunes = append(m.searchRunes[:m.searchCursor-1], m.searchRunes[m.searchCursor:]...)
 			m.searchCursor--
@@ -206,6 +229,15 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 	if cmd, handled := m.activateEcoRow(row, ctx); handled {
 		return cmd
 	}
+	if strings.HasPrefix(row.id, "agentcfg:") {
+		tab := strings.TrimPrefix(row.id, "agentcfg:")
+		if ctx.HostAction != nil {
+			ctx.HostAction(pane.HostAction{Kind: "open_agent_config", Target: tab})
+		} else {
+			m.setNotice(kit.ToneInfo, "Open an Agent pane to configure "+tab, ctx)
+		}
+		return nil
+	}
 	switch row.kind {
 	case rowReadOnly:
 		if row.value != "" && ctx.CopyText != nil {
@@ -214,6 +246,26 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		}
 		return nil
 	case rowBool:
+		if row.id == "trustWorkspace" {
+			trusted, direct, parent := m.workspaceTrustInfo()
+			if trusted && !direct {
+				msg := "Trusted via parent folder — remove it in Trusted Folders below"
+				if parent != "" {
+					msg = "Trusted via parent " + parent + " — remove it in Trusted Folders below"
+				}
+				m.setNotice(kit.ToneWarning, msg, ctx)
+				if parent != "" {
+					targetID := "eco:trusted:" + parent
+					for i, r := range m.rows {
+						if r.id == targetID {
+							m.list.Select(i)
+							break
+						}
+					}
+				}
+				return nil
+			}
+		}
 		next := !row.boolVal
 		return m.patchBoolSetting(row.id, next)
 	case rowEnum:
@@ -235,6 +287,7 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 		m.lastPreviewTheme = ""
 		if ctx.ApplyTheme != nil {
 			ctx.ApplyTheme(themeName)
+			return nil
 		}
 		return m.patchStringSetting("themeName", themeName)
 	case rowText, rowInt:
@@ -313,6 +366,19 @@ func (m *Model) themePresetChoices(cur string) []string {
 	return out
 }
 
+func isValidHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.Cmd {
 	if cmd, handled := m.finishEcoForm(res); handled {
 		return cmd
@@ -328,19 +394,48 @@ func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.C
 		return nil
 	}
 	row := m.editRow
-	m.editForm = nil
-	m.editRow = nil
 	if row == nil {
+		m.editForm = nil
 		return nil
 	}
 	val := strings.TrimSpace(res.Values["value"])
+	setErr := func(msg string) runtime.Cmd {
+		if m.editForm != nil {
+			m.editForm.Error = msg
+		}
+		return nil
+	}
 	if row.kind == rowInt {
 		n, err := strconv.Atoi(val)
-		if err != nil || n < 0 {
-			m.setNotice(kit.ToneError, "Invalid integer value: "+val, ctx)
-			return nil
+		if row.id == "terminalScrollback" {
+			if err != nil || n < 500 || n > 100000 {
+				return setErr("Enter scrollback lines between 500 and 100000")
+			}
+		} else if err != nil || n < 0 {
+			return setErr("Invalid integer value: " + val)
 		}
+		m.editForm = nil
+		m.editRow = nil
 		return m.patchIntSetting(row.id, n)
+	}
+	switch row.id {
+	case "themeBackground":
+		if val != "" && !strings.EqualFold(val, "transparent") && !strings.EqualFold(val, "none") && !strings.EqualFold(val, "opaque") && !isValidHexColor(val) {
+			return setErr("Enter #RRGGBB, transparent, opaque, or blank")
+		}
+	case "themeForeground", "themeAccent":
+		if val != "" && !isValidHexColor(val) {
+			return setErr("Enter a valid #RRGGBB hex color (or blank to reset)")
+		}
+	}
+	m.editForm = nil
+	m.editRow = nil
+	if (row.id == "themeDark" || row.id == "themeLight") && m.themePreviewing {
+		m.themePreviewing = false
+		m.lastPreviewTheme = ""
+		if ctx.RestoreThemePreview != nil {
+			ctx.RestoreThemePreview()
+		}
 	}
 	return m.patchStringSetting(row.id, val)
 }
@@ -447,10 +542,10 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 	}
 	key, ok := resetMap[row.id]
 	if !ok {
+		m.setNotice(kit.ToneInfo, "This entry cannot be reset individually", ctx)
 		return nil
 	}
-	m.setNotice(kit.ToneInfo, "Reset "+row.label+" to default", ctx)
-	return m.updateConfigCmd(appport.ConfigUpdateRequest{ResetSettingKey: key, Persist: true})
+	return m.updateConfigCmdWithOp("reset:"+row.label, appport.ConfigUpdateRequest{ResetSettingKey: key, Persist: true})
 }
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
@@ -536,6 +631,10 @@ func (m *Model) loadConfigCmd(op string) runtime.Cmd {
 }
 
 func (m *Model) updateConfigCmd(req appport.ConfigUpdateRequest) runtime.Cmd {
+	return m.updateConfigCmdWithOp("update", req)
+}
+
+func (m *Model) updateConfigCmdWithOp(op string, req appport.ConfigUpdateRequest) runtime.Cmd {
 	if m.port == nil {
 		return nil
 	}
@@ -546,6 +645,6 @@ func (m *Model) updateConfigCmd(req appport.ConfigUpdateRequest) runtime.Cmd {
 			ctx = context.Background()
 		}
 		snap, err := port.UpdateConfig(ctx, req)
-		return configLoadedMsg{paneUID: paneUID, op: "update", snap: snap, err: err}
+		return configLoadedMsg{paneUID: paneUID, op: op, snap: snap, err: err}
 	}
 }

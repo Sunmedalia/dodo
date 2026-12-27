@@ -40,9 +40,11 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 	case agentCfgAPIKeys:
 		hints = append(hints, kit.KeyHint{Key: "d", Label: "Clear Key"})
 	case agentCfgMCP:
-		hints = append(hints, kit.KeyHint{Key: "a", Label: "Add"}, kit.KeyHint{Key: "e", Label: "Edit"}, kit.KeyHint{Key: "r", Label: "Reconnect"}, kit.KeyHint{Key: "d", Label: "Delete"})
+		hints = append(hints, kit.KeyHint{Key: "a", Label: "Add"}, kit.KeyHint{Key: "e", Label: "Edit"}, kit.KeyHint{Key: "b", Label: "Secrets"}, kit.KeyHint{Key: "r", Label: "Reconnect"}, kit.KeyHint{Key: "d", Label: "Delete"})
 	case agentCfgSkills:
 		hints = append(hints, kit.KeyHint{Key: "a", Label: "Add Dir"}, kit.KeyHint{Key: "d", Label: "Remove Dir"})
+	case agentCfgSafety:
+		hints = append(hints, kit.KeyHint{Key: "R", Label: "Reset"})
 	}
 	hints = append(hints, kit.KeyHint{Key: "Esc", Label: "Close"})
 	m.cfgOverlay.modal.FooterHints = hints
@@ -50,7 +52,7 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 	bg := th.PopupBG()
 	bodyZ := m.cfgOverlay.modal.BodyZIndex()
 	parentHits := hits
-	if m.cfgOverlay.remote != nil || m.cfgOverlay.form != nil || m.cfgOverlay.presetPicker != nil || m.cfgOverlay.confirm != nil {
+	if m.cfgOverlay.remote != nil || m.cfgOverlay.form != nil || m.cfgOverlay.presetPicker != nil || m.cfgOverlay.confirm != nil || m.cfgOverlay.mcpSecrets != nil || m.cfgOverlay.mcpDetail != nil {
 		parentHits = nil
 	}
 
@@ -80,7 +82,10 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 				{action: "add", label: "+ Add", tone: kit.ToneAccent},
 			}
 		case agentCfgMCP:
-			actions = []quickBtn{{action: "add", label: "+ Add", tone: kit.ToneAccent}}
+			actions = []quickBtn{
+				{action: "secrets", label: "Secrets", tone: kit.ToneInfo},
+				{action: "add", label: "+ Add", tone: kit.ToneAccent},
+			}
 		case agentCfgSkills:
 			actions = []quickBtn{{action: "add", label: "+ Dir", tone: kit.ToneAccent}}
 		}
@@ -242,6 +247,22 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 	if m.cfgOverlay.presetPicker != nil {
 		m.renderProviderPresetPicker(canvas, hits, th, childZ)
 	}
+	if m.cfgOverlay.mcpDetail != nil {
+		if m.cfgOverlay.mcpDetail.modal != nil {
+			m.cfgOverlay.mcpDetail.modal.ZIndex = childZ + 2
+		}
+		m.renderMCPDetailModal(canvas, hits, th)
+	}
+	if m.cfgOverlay.mcpSecrets != nil {
+		secHits := hits
+		if m.cfgOverlay.form != nil || m.cfgOverlay.confirm != nil {
+			secHits = nil
+		}
+		if m.cfgOverlay.mcpSecrets.modal != nil {
+			m.cfgOverlay.mcpSecrets.modal.ZIndex = childZ + 3
+		}
+		m.renderMCPSecretsModal(canvas, secHits, th)
+	}
 	if m.cfgOverlay.form != nil {
 		formHits := hits
 		if m.cfgOverlay.remote != nil || m.cfgOverlay.confirm != nil {
@@ -264,6 +285,122 @@ func (m *Model) renderAgentConfigOverlay(canvas *render.Canvas, hits *render.Hit
 		}
 		m.cfgOverlay.confirm.Render(canvas, hits, th)
 	}
+}
+
+func (m *Model) renderMCPSecretsModal(canvas *render.Canvas, hits *render.HitMap, th theme.Theme) {
+	st := m.cfgOverlay.mcpSecrets
+	if st == nil || st.modal == nil {
+		return
+	}
+	bg := th.PopupBG()
+	bodyZ := st.modal.BodyZIndex()
+	st.modal.Render(canvas, hits, th, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+		if rect.W <= 0 || rect.H <= 0 {
+			return
+		}
+		y := rect.Y
+		if st.target != "" && rect.H >= 3 {
+			hdr := fmt.Sprintf("Source: %s · Target: %s", nonEmpty(st.source, "global"), st.target)
+			body.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), hdr, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			y++
+			body.DrawHLine(rect.X, y, rect.W, '─', th.RuleStyle())
+			y++
+		}
+		listH := max(1, rect.Y+rect.H-y)
+		if st.selected < st.scroll {
+			st.scroll = st.selected
+		}
+		if st.selected >= st.scroll+listH {
+			st.scroll = st.selected - listH + 1
+		}
+		if st.scroll < 0 {
+			st.scroll = 0
+		}
+		for vi := 0; vi < listH && st.scroll+vi < len(st.rows); vi++ {
+			idx := st.scroll + vi
+			row := st.rows[idx]
+			ry := y + vi
+			rowRect := layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}
+			sel := idx == st.selected
+			rowBG := bg
+			rSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(rowBG)
+			if sel {
+				rowBG = th.SurfaceAccent
+				rSt = th.SelectionStyle()
+			}
+			body.Fill(rowRect, ' ', rSt)
+			if sel {
+				body.SetCell(rect.X, ry, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
+			}
+			lx := rect.X + 2
+			rx := rect.X + rect.W - 1
+			if row.badge != "" && rx-lx > render.MeasureWidth(row.badge)+6 {
+				bw := render.MeasureWidth(row.badge)
+				bx := rx - bw
+				fg := th.TextSecondary
+				if row.tone != kit.ToneNeutral {
+					fg = kit.ToneColor(row.tone, th)
+				}
+				body.DrawText(bx, ry, bw, row.badge, tcell.StyleDefault.Foreground(fg).Background(rowBG).Bold(sel))
+				rx = bx - 2
+			}
+			if lx < rx {
+				used := body.DrawTextEllipsis(lx, ry, rx-lx, row.label, rSt.Bold(sel))
+				lx += used
+			}
+			if row.detail != "" && rx-lx > 4 {
+				lx += 2
+				body.DrawTextEllipsis(lx, ry, rx-lx, row.detail, tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG))
+			}
+			if hm != nil {
+				hm.Add(render.HitTarget{
+					Rect:   rowRect,
+					Kind:   render.HitButton,
+					ID:     fmt.Sprintf("agent:mcpsec:row:%d", idx),
+					Index:  idx,
+					Data:   mcpSecretRowHit{index: idx},
+					ZIndex: bodyZ + 1,
+				})
+			}
+		}
+	})
+}
+
+func (m *Model) renderMCPDetailModal(canvas *render.Canvas, hits *render.HitMap, th theme.Theme) {
+	dt := m.cfgOverlay.mcpDetail
+	if dt == nil || dt.modal == nil {
+		return
+	}
+	bg := th.PopupBG()
+	dt.modal.Render(canvas, hits, th, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
+		if rect.W <= 0 || rect.H <= 0 {
+			return
+		}
+		bodyW := max(1, rect.W-3)
+		var wrapped []string
+		for _, ln := range dt.lines {
+			if ln == "" {
+				wrapped = append(wrapped, "")
+				continue
+			}
+			wrapped = append(wrapped, render.WrapText(ln, bodyW)...)
+		}
+		maxOff := max(0, len(wrapped)-rect.H)
+		if dt.scroll > maxOff {
+			dt.scroll = maxOff
+		}
+		if dt.scroll < 0 {
+			dt.scroll = 0
+		}
+		st := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+		for row := 0; row < rect.H && dt.scroll+row < len(wrapped); row++ {
+			body.DrawTextEllipsis(rect.X+1, rect.Y+row, bodyW, wrapped[dt.scroll+row], st)
+		}
+		if len(wrapped) > rect.H && rect.W > 2 {
+			sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: rect.Y, W: 1, H: rect.H}
+			body.DrawScrollbar(sbRect, len(wrapped), rect.H, dt.scroll, tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg), tcell.StyleDefault.Foreground(th.Accent).Background(bg))
+		}
+	})
 }
 
 func (m *Model) renderRemoteModelPicker(canvas *render.Canvas, hits *render.HitMap, th theme.Theme) {
