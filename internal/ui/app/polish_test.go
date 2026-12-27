@@ -1113,7 +1113,8 @@ func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) 
 	m.attention.paneReturn = nil
 	delete(m.unreadDone, "pn_files")
 
-	// 13. Reconnect banner appearing & disappearing via ReconnectStateMsg immediately resyncs pane sizes.
+	// 13. Reconnect banner appearing & disappearing (both via ReconnectStateMsg and manual Ctrl+R)
+	// immediately resyncs pane sizes.
 	m.opts.ModeLabel = "v2/client"
 	resizesBeforeReconn := len(recs["pn_agent"].resizes)
 	h.Send(store.ReconnectStateMsg{State: store.ConnReconnecting, Attempt: 1})
@@ -1130,5 +1131,16 @@ func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) 
 	}
 	if recovH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; recovH != reconnH+1 {
 		t.Fatalf("expected recovery ResizeMsg height=%d (reconnH+1), got %d", reconnH+1, recovH)
+	}
+	// Manual reconnect via Ctrl+R while banner is visible also immediately restores pane height.
+	h.Send(store.ReconnectStateMsg{State: store.ConnReconnecting, Attempt: 1})
+	h.Draw()
+	resizesBeforeManual := len(recs["pn_agent"].resizes)
+	h.SendKey(tcell.KeyCtrlR, 0, tcell.ModCtrl)
+	if len(recs["pn_agent"].resizes) <= resizesBeforeManual {
+		t.Fatal("expected manual Ctrl+R reconnect hiding banner to resync pane geometries")
+	}
+	if manualH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; manualH != reconnH+1 {
+		t.Fatalf("expected manual reconnect ResizeMsg height=%d (reconnH+1), got %d", reconnH+1, manualH)
 	}
 }

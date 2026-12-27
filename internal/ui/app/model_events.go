@@ -10,13 +10,21 @@ import (
 )
 
 func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg) runtime.Cmd {
+	wasBanner := m.shouldShowReconnectBanner()
 	prevFocused := m.store.FocusedPaneUID
 	prevWSID := m.store.FocusedWorkspaceID
 	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
 	if msg.Err != nil {
-		return m.pushNotification(kit.ToastError, "Sync", msg.Err.Error())
+		errCmd := m.pushNotification(kit.ToastError, "Sync", msg.Err.Error())
+		if wasBanner != m.shouldShowReconnectBanner() {
+			return runtime.Batch(m.syncPaneGeometries(true), errCmd)
+		}
+		return errCmd
 	}
 	if !applied {
+		if wasBanner != m.shouldShowReconnectBanner() {
+			return m.syncPaneGeometries(true)
+		}
 		return nil
 	}
 	if m.pendingFocusUID != "" {
@@ -44,7 +52,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	if m.overlay == overlayWorkspaces {
 		m.populateWorkspacePicker()
 	}
-	geoCmd := m.syncPaneGeometries(false)
+	geoCmd := m.syncPaneGeometries(wasBanner != m.shouldShowReconnectBanner())
 	bcastCmd := m.broadcastToVisiblePanes(msg)
 	openCmd := m.flushPendingOpenFile()
 	diffCmd := m.flushPendingDiffAction()
