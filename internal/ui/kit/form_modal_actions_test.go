@@ -161,3 +161,133 @@ func TestFormModalFieldComboAndValidate(t *testing.T) {
 		t.Fatalf("expected Open to preserve MultilineNewlineOnEnter")
 	}
 }
+
+func TestFormModalSectionsCollapsibleAdvancedAndRenderBody(t *testing.T) {
+	fm := NewFormModal("adv-form", "Provider")
+	fm.Open("Provider", "Save", []FormField{
+		{ID: "id", Label: "Provider ID", Section: "Connection", Kind: FieldText, Value: "openai", Required: true},
+		{ID: "url", Label: "Base URL", Kind: FieldText, Value: "https://api.openai.com/v1"},
+		{ID: "timeout", Label: "Timeout Seconds", Kind: FieldText, Value: "180", Advanced: true},
+		{ID: "disabled", Label: "Disable Provider", Kind: FieldToggle, Advanced: true},
+	}, nil)
+
+	// Tab skips collapsed advanced fields.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if fm.FocusIdx != 1 {
+		t.Fatalf("expected focus 1 after first Tab, got %d", fm.FocusIdx)
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if fm.FocusIdx != 0 {
+		t.Fatalf("expected Tab to wrap back to 0 while advanced collapsed, got %d", fm.FocusIdx)
+	}
+
+	// RenderBody draws section header and collapsed advanced toggle, hiding Timeout.
+	surf := render.NewBufferSurface(80, 22)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	fm.RenderBody(c, hm, layout.Rect{X: 0, Y: 0, W: 80, H: 22}, 10, theme.DarkTheme())
+	view := surf.String()
+	if !strings.Contains(view, "CONNECTION") || !strings.Contains(view, "Advanced Options") || strings.Contains(view, "Timeout Seconds") {
+		t.Fatalf("unexpected collapsed RenderBody view:\n%s", view)
+	}
+
+	// Ctrl+O expands advanced fields and focuses first advanced field.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlO, "", tcell.ModCtrl))
+	if !fm.ShowAdvanced || fm.FocusIdx != 2 {
+		t.Fatalf("expected ShowAdvanced=true FocusIdx=2 after Ctrl+O, got show=%v focus=%d", fm.ShowAdvanced, fm.FocusIdx)
+	}
+	surf2 := render.NewBufferSurface(80, 24)
+	c2 := render.NewCanvas(surf2)
+	hm2 := render.NewHitMap()
+	fm.RenderBody(c2, hm2, layout.Rect{X: 0, Y: 0, W: 80, H: 24}, 10, theme.DarkTheme())
+	if !strings.Contains(surf2.String(), "Timeout Seconds") {
+		t.Fatalf("expected expanded advanced field rendered:\n%s", surf2.String())
+	}
+
+	// Clicking toggle_advanced collapses again and pulls focus back to visible field.
+	var toggleHit render.HitTarget
+	for _, tgt := range hm2.Targets() {
+		if tgt.ID == "adv-form:toggle_advanced" {
+			toggleHit = tgt
+			break
+		}
+	}
+	if toggleHit.Rect.W == 0 {
+		t.Fatal("missing toggle_advanced HitTarget")
+	}
+	fm.HandleMouse(tcell.NewEventMouse(toggleHit.Rect.X+1, toggleHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hm2)
+	if fm.ShowAdvanced || fm.FocusIdx >= 2 {
+		t.Fatalf("expected click to collapse advanced and pull focus back, got show=%v focus=%d", fm.ShowAdvanced, fm.FocusIdx)
+	}
+
+	// Nil Modal must not panic in HandleMouse when embedded via RenderBody.
+	embedded := &FormModal{SubmitLabel: "OK", CancelLabel: "Cancel"}
+	embedded.Open("Embedded", "OK", []FormField{
+		{ID: "name", Label: "Name", Kind: FieldText, Value: "a"},
+	}, nil)
+	sEmb := render.NewBufferSurface(60, 12)
+	hmEmb := render.NewHitMap()
+	embedded.RenderBody(render.NewCanvas(sEmb), hmEmb, layout.Rect{X: 0, Y: 0, W: 60, H: 12}, 5, theme.DarkTheme())
+	resEmb := embedded.HandleMouse(tcell.NewEventMouse(2, 11, tcell.ButtonPrimary, tcell.ModNone), hmEmb)
+	if !resEmb.Handled {
+		t.Fatalf("expected HandleMouse with nil Modal not to panic and handle click, got %+v", resEmb)
+	}
+
+	// Clicking toggle_advanced in a scrolled form expands without snapping viewport back to row 0.
+	scrollFM := NewFormModal("adv-scroll", "Long")
+	var fields []FormField
+	for i := 0; i < 6; i++ {
+		fields = append(fields, FormField{ID: "f" + string(rune('a'+i)), Label: "Field " + string(rune('A'+i)), Kind: FieldText, Value: "v"})
+	}
+	fields = append(fields, FormField{ID: "timeout", Label: "Timeout Seconds", Kind: FieldText, Value: "180", Advanced: true})
+	scrollFM.Open("Long", "Save", fields, nil)
+	// Render first to establish maxScroll, then wheel down to reveal Advanced toggle.
+	sA := render.NewBufferSurface(60, 14)
+	hmA := render.NewHitMap()
+	scrollFM.RenderBody(render.NewCanvas(sA), hmA, layout.Rect{X: 0, Y: 0, W: 60, H: 14}, 5, theme.DarkTheme())
+	for i := 0; i < 10; i++ {
+		scrollFM.HandleMouse(tcell.NewEventMouse(5, 5, tcell.WheelDown, tcell.ModNone), hmA)
+	}
+	sB := render.NewBufferSurface(60, 14)
+	hmB := render.NewHitMap()
+	scrollFM.RenderBody(render.NewCanvas(sB), hmB, layout.Rect{X: 0, Y: 0, W: 60, H: 14}, 5, theme.DarkTheme())
+	var advHit render.HitTarget
+	for _, tgt := range hmB.Targets() {
+		if tgt.ID == "adv-scroll:toggle_advanced" {
+			advHit = tgt
+			break
+		}
+	}
+	if advHit.Rect.W == 0 {
+		t.Fatalf("expected toggle_advanced visible after scrolling down:\n%s", sB.String())
+	}
+	scrollFM.HandleMouse(tcell.NewEventMouse(advHit.Rect.X+1, advHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hmB)
+	sC := render.NewBufferSurface(60, 14)
+	hmC := render.NewHitMap()
+	scrollFM.RenderBody(render.NewCanvas(sC), hmC, layout.Rect{X: 0, Y: 0, W: 60, H: 14}, 5, theme.DarkTheme())
+	if !scrollFM.ShowAdvanced || !strings.Contains(sC.String(), "Timeout Seconds") {
+		t.Fatalf("expected clicking toggle_advanced in scrolled form to reveal Timeout Seconds without snapping to top:\n%s", sC.String())
+	}
+
+	// All-advanced form starts collapsed and can expand and collapse cleanly.
+	allAdv := NewFormModal("adv-only", "Only")
+	allAdv.Open("Only", "Save", []FormField{
+		{ID: "a1", Label: "Adv One", Kind: FieldText, Value: "1", Advanced: true},
+	}, nil)
+	if allAdv.ShowAdvanced || allAdv.FocusIdx != -1 {
+		t.Fatalf("expected all-advanced form collapsed with FocusIdx=-1, got show=%v focus=%d", allAdv.ShowAdvanced, allAdv.FocusIdx)
+	}
+	allAdv.RenderBody(render.NewCanvas(render.NewBufferSurface(60, 12)), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 60, H: 12}, 5, theme.DarkTheme())
+	if allAdv.ShowAdvanced {
+		t.Fatalf("expected RenderBody not to force-expand an all-advanced form")
+	}
+	allAdv.HandleKey(tcell.NewEventKey(tcell.KeyCtrlO, "", tcell.ModCtrl))
+	if !allAdv.ShowAdvanced || allAdv.FocusIdx != 0 {
+		t.Fatalf("expected Ctrl+O to expand and focus 0, got show=%v focus=%d", allAdv.ShowAdvanced, allAdv.FocusIdx)
+	}
+	allAdv.HandleKey(tcell.NewEventKey(tcell.KeyCtrlO, "", tcell.ModCtrl))
+	allAdv.RenderBody(render.NewCanvas(render.NewBufferSurface(60, 12)), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 60, H: 12}, 5, theme.DarkTheme())
+	if allAdv.ShowAdvanced {
+		t.Fatalf("expected all-advanced form to stay collapsed after second Ctrl+O")
+	}
+}

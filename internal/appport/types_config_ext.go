@@ -134,6 +134,7 @@ type ProviderUpsertRequest struct {
 	HeadersSet            bool              `json:"headersSet,omitempty"`
 	ModelIDs              []string          `json:"modelIds,omitempty"`
 	Models                []RemoteModelInfo `json:"models,omitempty"`
+	RemoveModelIDs        []string          `json:"removeModelIds,omitempty"`
 	RefreshExistingModels bool              `json:"refreshExistingModels,omitempty"`
 	ContextWindow         int               `json:"contextWindow,omitempty"`
 	MaxInputTokens        int               `json:"maxInputTokens,omitempty"`
