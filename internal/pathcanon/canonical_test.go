@@ -99,6 +99,31 @@ func TestCanonicalDarwinSpecialCases(t *testing.T) {
 		t.Fatalf("Canonical(hardlink B) = %q, want %q", got, hlB)
 	}
 
+	// Cross-directory hardlink with identical basename must stay in its own directory.
+	dirA := filepath.Join(base, "DirA")
+	dirB := filepath.Join(base, "DirB")
+	if err := os.Mkdir(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sameA := filepath.Join(dirA, "Config.JSON")
+	sameB := filepath.Join(dirB, "Config.JSON")
+	if err := os.WriteFile(sameA, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(sameA, sameB); err != nil {
+		t.Fatal(err)
+	}
+	// Prime vnode cache via sameA, then verify sameB resolves to DirB, not DirA.
+	if got := Canonical(filepath.Join(base, "dira", "config.json")); got != sameA {
+		t.Fatalf("Canonical(cross-dir hardlink A) = %q, want %q", got, sameA)
+	}
+	if got := Canonical(filepath.Join(base, "dirb", "config.json")); got != sameB {
+		t.Fatalf("Canonical(cross-dir hardlink B) = %q, want %q", got, sameB)
+	}
+
 	// Symlink to mixed-case target resolves to canonical target case.
 	link := filepath.Join(base, "LinkToCase")
 	if err := os.Symlink(filepath.Join(base, "casedir"), link); err != nil {

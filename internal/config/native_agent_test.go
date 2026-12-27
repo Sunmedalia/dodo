@@ -283,6 +283,15 @@ func TestAgentMCPSecretsWorkspaceMCPAndUIConfig(t *testing.T) {
 	if IsLocalFolderTrusted(trustedList, otherDir) {
 		t.Fatalf("expected unrelated dir %q not to be trusted", otherDir)
 	}
+	// Legacy-cased trustedFolders entry still trusts canonical mixed-case workspace on case-insensitive FS.
+	mixedTrust := filepath.Join(dir, "MixedTrustRepo")
+	_ = os.MkdirAll(mixedTrust, 0o755)
+	lowerTrust := filepath.Join(dir, "mixedtrustrepo")
+	if _, err := os.Stat(lowerTrust); err == nil {
+		if !IsLocalFolderTrusted([]string{lowerTrust}, mixedTrust) {
+			t.Fatalf("expected legacy lowercase trusted folder %q to trust %q", lowerTrust, mixedTrust)
+		}
+	}
 
 	// Invalid thinkingDisplay rejected.
 	badPath := filepath.Join(dir, "bad.json")

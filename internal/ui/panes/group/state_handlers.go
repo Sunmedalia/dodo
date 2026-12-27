@@ -399,6 +399,13 @@ func (m *Model) handleLiveStateLoaded(ev groupLiveStateLoadedMsg) runtime.Cmd {
 
 func (m *Model) handleFrameTick(now time.Time) runtime.Cmd {
 	m.liveTickIdx++
+	if !now.IsZero() {
+		m.lastNow = now
+		if m.noticeText != "" && !m.noticeExpiresAt.IsZero() && now.After(m.noticeExpiresAt) {
+			m.noticeText = ""
+			m.noticeExpiresAt = time.Time{}
+		}
+	}
 	if !m.livePollActive || m.activeGroupID == "" || (len(m.dispatches) == 0 && len(m.liveStates) == 0) {
 		m.livePollActive = false
 		return nil

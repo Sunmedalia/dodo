@@ -147,7 +147,7 @@ func (m *Model) triggerQuickHintAction(picked quickHint, sendToAgent bool, ctx p
 			if ctx.CopyText != nil {
 				ctx.CopyText(picked.target)
 			} else if ctx.Notify != nil {
-				ctx.Notify("info", "Copied URL: "+picked.target)
+				ctx.Notify("warning", "Clipboard unavailable")
 			}
 			return
 		}

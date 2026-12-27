@@ -272,3 +272,91 @@ func TestMergeRemoteModelsRespectsManualLimits(t *testing.T) {
 		t.Fatalf("sync produced invalid limits: %+v", got)
 	}
 }
+
+func TestWorkbenchUpsertProviderRemoveModelIDsAndDefaultReconcile(t *testing.T) {
+	cfgDir := t.TempDir()
+	wsDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	cfg := config.Default()
+	cfg.FilePath = cfgPath
+	cfg.NativeAgent.DefaultProvider = "magpie"
+	cfg.NativeAgent.DefaultModel = "model-a"
+	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
+		"magpie": {
+			Name:    "Magpie",
+			Kind:    "openai-chat",
+			BaseURL: "https://magpie.example/v1",
+			Models: []config.ModelConfig{
+				{ID: "model-a", Name: "Model A", ContextWindow: 128000},
+				{ID: "model-b", Name: "Model B", ContextWindow: 64000},
+			},
+		},
+	}
+	wm := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:         wsDir,
+		Config:       cfg,
+		AgentBackend: &fakeExtendedCatalogBackend{},
+	})
+	t.Cleanup(func() { wm.Close() })
+	svc := NewWorkbenchDomainService(wm)
+	ctx := context.Background()
+
+	// Remove default model-a while simultaneously adding model-c via MergeOnly.
+	snap, err := svc.WorkbenchUpsertProvider(ctx, appport.ProviderUpsertRequest{
+		ID:             "magpie",
+		MergeOnly:      true,
+		RemoveModelIDs: []string{"model-a"},
+		Models: []appport.RemoteModelInfo{
+			{ID: "model-c", Name: "Model C", ContextWindow: 256000, MaxOutputTokens: 32000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("WorkbenchUpsertProvider sync add/remove: %v", err)
+	}
+	if snap.DefaultProvider != "magpie" || snap.DefaultModel != "model-b" {
+		t.Fatalf("expected default reconciled to magpie/model-b, got %s/%s", snap.DefaultProvider, snap.DefaultModel)
+	}
+	gotIDs := make(map[string]appport.ModelSummary)
+	for _, m := range snap.Models {
+		if m.ProviderID == "magpie" {
+			gotIDs[m.ModelID] = m
+		}
+	}
+	if _, stillHasA := gotIDs["model-a"]; stillHasA {
+		t.Fatalf("expected model-a removed, got %+v", gotIDs)
+	}
+	if gotIDs["model-c"].ContextWindow != 256000 || gotIDs["model-c"].MaxOutputTokens != 32000 {
+		t.Fatalf("expected model-c added with limits, got %+v", gotIDs["model-c"])
+	}
+	if gotIDs["model-b"].ContextWindow != 64000 {
+		t.Fatalf("expected untouched model-b preserved, got %+v", gotIDs["model-b"])
+	}
+
+	// Overlapping RemoveModelIDs and Models must be rejected rather than silently wiping settings.
+	if _, err := svc.WorkbenchUpsertProvider(ctx, appport.ProviderUpsertRequest{
+		ID:             "magpie",
+		MergeOnly:      true,
+		RemoveModelIDs: []string{"MODEL-B"},
+		Models:         []appport.RemoteModelInfo{{ID: "model-b", Name: "Clobbered"}},
+	}); err == nil {
+		t.Fatalf("expected error when same model ID appears in both RemoveModelIDs and Models")
+	}
+
+	// Disabling the current default model via upsert_model reconciles DefaultModel to remaining enabled model.
+	if _, err := svc.WorkbenchMutateEcosystem(ctx, appport.EcosystemMutationRequest{
+		Op:        "upsert_model",
+		Key:       "magpie",
+		Value:     "model-b",
+		Secondary: "Model B",
+		BoolVal:   true,
+	}); err != nil {
+		t.Fatalf("WorkbenchMutateEcosystem upsert_model disable: %v", err)
+	}
+	snap2, err := svc.WorkbenchGetConfig(ctx)
+	if err != nil {
+		t.Fatalf("WorkbenchGetConfig after disable: %v", err)
+	}
+	if snap2.DefaultProvider != "magpie" || snap2.DefaultModel != "model-c" {
+		t.Fatalf("expected default reconciled to magpie/model-c after disabling model-b, got %s/%s", snap2.DefaultProvider, snap2.DefaultModel)
+	}
+}

@@ -9,7 +9,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
-	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
@@ -174,7 +173,10 @@ func TestNotificationHistoryDenoisingAndSilentLayoutActions(t *testing.T) {
 
 	// 2. Open File in Files pane does not emit a toast or history entry.
 	if cmd := m.openFileInFilesPane("README.md", 12); cmd != nil {
-		_ = cmd
+		if msg := cmd(ctx); msg != nil {
+			h.Send(msg)
+			h.DrainCmds(ctx)
+		}
 	}
 	if active := m.toasts.Active(now); len(active) != 0 || len(m.ops.toastLog) != 0 {
 		t.Fatalf("expected openFileInFilesPane to stay quiet, active=%+v log=%+v", active, m.ops.toastLog)
@@ -199,7 +201,7 @@ func TestNotificationHistoryDenoisingAndSilentLayoutActions(t *testing.T) {
 		t.Fatalf("expected switch_tab error in Notification History, got %+v", m.ops.toastLog)
 	}
 
-	// 5. Async notifications (inbox message, terminal OSC notify, group alert) DO record in Notification History.
+	// 5. Async notifications (such as incoming inbox messages) DO record in Notification History.
 	now = now.Add(2 * time.Second)
 	h.Send(store.EventEnvelopeMsg{Event: appport.EventEnvelope{
 		Type:      "inbox.message",
@@ -212,6 +214,4 @@ func TestNotificationHistoryDenoisingAndSilentLayoutActions(t *testing.T) {
 	if len(m.ops.toastLog) != 2 || !strings.Contains(m.ops.toastLog[1].Message, "Turn completed") {
 		t.Fatalf("expected async inbox completion in Notification History, got %+v", m.ops.toastLog)
 	}
-	// Ensure runtime import stays used even if future refactors alter commands.
-	var _ runtime.Cmd
 }

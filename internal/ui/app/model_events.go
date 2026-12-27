@@ -14,7 +14,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	prevWSID := m.store.FocusedWorkspaceID
 	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
 	if msg.Err != nil {
-		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
+		return m.pushNotification(kit.ToastError, "Sync", msg.Err.Error())
 	}
 	if !applied {
 		return nil

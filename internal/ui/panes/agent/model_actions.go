@@ -128,7 +128,10 @@ func (m *Model) setNotice(text string, tone kit.BadgeTone, ctx pane.Context) {
 	m.notice = &statusNotice{
 		text:      text,
 		tone:      tone,
-		expiresAt: time.Now().Add(defaultNoticeDuration),
+		expiresAt: m.nowTime().Add(defaultNoticeDuration),
+	}
+	if m.cfgOverlay.open {
+		m.setAgentCfgStatus(text, tone)
 	}
 	if ctx.Notify != nil {
 		switch tone {

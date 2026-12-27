@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -284,6 +285,34 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 			existing.MaxOutputTokens = req.MaxOutputTokens
 		}
 	}
+	var removeSet map[string]bool
+	if len(req.RemoveModelIDs) > 0 {
+		removeSet = make(map[string]bool, len(req.RemoveModelIDs))
+		for _, rid := range req.RemoveModelIDs {
+			if k := strings.ToLower(strings.TrimSpace(rid)); k != "" {
+				removeSet[k] = true
+			}
+		}
+		for _, rm := range req.Models {
+			if k := strings.ToLower(strings.TrimSpace(rm.ID)); k != "" && removeSet[k] {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("model %q cannot be both added and removed", rm.ID))
+			}
+		}
+		for _, mid := range req.ModelIDs {
+			if k := strings.ToLower(strings.TrimSpace(mid)); k != "" && removeSet[k] {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("model %q cannot be both added and removed", mid))
+			}
+		}
+	}
+	if len(removeSet) > 0 && len(existing.Models) > 0 {
+		kept := make([]config.ModelConfig, 0, len(existing.Models))
+		for _, m := range existing.Models {
+			if !removeSet[strings.ToLower(strings.TrimSpace(m.ID))] {
+				kept = append(kept, m)
+			}
+		}
+		existing.Models = kept
+	}
 	if len(req.Models) > 0 {
 		existing.Models = mergeProviderRemoteModels(existing.Models, req.Models, req.RefreshExistingModels)
 	}
@@ -302,6 +331,10 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 		}
 	}
 	next.NativeAgent.Providers[id] = existing
+	shouldReconcileDefault := len(req.RemoveModelIDs) > 0 || existing.Disabled
+	if shouldReconcileDefault {
+		reconcileDefaultAfterProviderModelsChange(&next.NativeAgent, id)
+	}
 
 	// Validate & persist provider configuration BEFORE writing secrets to avoid orphaned credentials.
 	if cfg.FilePath != "" {
@@ -310,6 +343,9 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 				na.Providers = map[string]config.LLMProviderConfig{}
 			}
 			na.Providers[id] = existing
+			if shouldReconcileDefault {
+				reconcileDefaultAfterProviderModelsChange(na, id)
+			}
 			return nil
 		}); err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())

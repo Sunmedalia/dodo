@@ -27,9 +27,13 @@ func canonicalExistingCase(path string) string {
 		return path
 	}
 	// Guard against hard-linked regular files where the kernel vnode name cache
-	// may return a sibling hard link's basename instead of the requested path.
-	if got != path && !strings.EqualFold(filepath.Base(got), filepath.Base(path)) {
-		if st, err := os.Lstat(path); err == nil && !st.IsDir() {
+	// may return a sibling hard link's path (different basename OR different
+	// parent directory) instead of the requested link. Checking Nlink > 1 via
+	// Lstat catches cross-directory and case-sensitive hard links while leaving
+	// single-link Unicode NFC/NFD normalization intact.
+	if got != path {
+		var st unix.Stat_t
+		if err := unix.Lstat(path, &st); err == nil && (st.Mode&unix.S_IFMT) != unix.S_IFDIR && st.Nlink > 1 {
 			parent := filepath.Dir(path)
 			if parent != path {
 				if canonParent, ok := darwinFullPath(parent); ok {
@@ -51,14 +55,17 @@ func darwinFullPath(path string) (string, bool) {
 		Bitmapcount: unix.ATTR_BIT_MAP_COUNT,
 		Commonattr:  unix.ATTR_CMN_FULLPATH,
 	}
-	var buf [12 + 4096]byte
+	// getattrlist(2) specifies a 4-byte aligned output buffer; FSOPT_REPORT_FULLSIZE
+	// guarantees totalLen reports the full required size if the buffer is too small.
+	var aligned [(12 + 4096) / 4]uint32
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(&aligned[0])), len(aligned)*4)
 	_, _, errno := unix.Syscall6(
 		unix.SYS_GETATTRLIST,
 		uintptr(unsafe.Pointer(cpath)),
 		uintptr(unsafe.Pointer(&attrList)),
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(len(buf)),
-		0,
+		uintptr(unix.FSOPT_REPORT_FULLSIZE),
 		0,
 	)
 	if errno != 0 {

@@ -92,13 +92,14 @@ func TestWave1CAgentConfigExtraSafetyRemoteFilterMCPDetailsAndDeleteConfirm(t *t
 	h.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
 	h.DrainCmds(ctx)
 
-	// 4. Safety tab includes extended fields ("Native Agent Enabled", "Subagent Model Override").
+	// 4. Safety tab organizes extended fields into semantic groups ("Native Agent Enabled" in Execution & Budgets).
 	h.SendKey(tcell.KeyRune, '6', tcell.ModNone)
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 17; i++ {
 		h.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	}
-	if !strings.Contains(h.ViewText(), "Native Agent Enabled") {
-		t.Fatalf("expected extended nativeAgent.* fields in Safety tab:\n%s", h.ViewText())
+	view := h.ViewText()
+	if !strings.Contains(view, "Native Agent Enabled") || !strings.Contains(view, "EXECUTION & BUDGETS") {
+		t.Fatalf("expected grouped extended nativeAgent.* fields in Safety tab:\n%s", view)
 	}
 	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone) // toggles saf:enabled
 	h.DrainCmds(ctx)

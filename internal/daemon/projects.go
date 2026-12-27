@@ -169,8 +169,9 @@ func Projects(cfg string) ([]Project, error) {
 			}
 			continue
 		}
+		leafLink := isLeafSymlink(root)
 		canon := CanonicalPath(root)
-		if canon != "" && canon != root {
+		if !leafLink && canon != "" && canon != root {
 			if i, ok := byRoot[canon]; ok {
 				if !projects[i].Recent {
 					projects[i].Recent = true
@@ -182,7 +183,7 @@ func Projects(cfg string) ([]Project, error) {
 		st, statErr := os.Stat(root)
 		missing := errors.Is(statErr, os.ErrNotExist) || (statErr == nil && !st.IsDir())
 		displayRoot := root
-		if !missing && canon != "" && !isLeafSymlink(root) {
+		if !leafLink && canon != "" {
 			displayRoot = canon
 		}
 		if i, ok := byRoot[displayRoot]; ok {
@@ -202,7 +203,11 @@ func isLeafSymlink(path string) bool {
 	if path == "" {
 		return false
 	}
-	st, err := os.Lstat(path)
+	p := filepath.Clean(path)
+	if p == "/" || p == "." {
+		return false
+	}
+	st, err := os.Lstat(p)
 	return err == nil && st.Mode()&os.ModeSymlink != 0
 }
 

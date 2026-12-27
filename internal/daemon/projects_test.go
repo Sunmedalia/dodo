@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -254,7 +255,10 @@ func TestProjectsCaseInsensitiveDedupAndLegacyHistory(t *testing.T) {
 	}
 
 	// Legacy .projects.json containing both mixed and lower case variants deduplicates to 1 entry.
-	legacyData := []byte(`["` + lower + `","` + mixed + `"]`)
+	legacyData, err := json.Marshal([]string{lower, mixed})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(projectFile(cfg), legacyData, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +280,11 @@ func TestProjectsCaseInsensitiveDedupAndLegacyHistory(t *testing.T) {
 	}
 
 	// Adding via lowercase path heals and deduplicates against legacy entries.
-	if err := os.WriteFile(projectFile(cfg), []byte(`["`+lower+`"]`), 0o600); err != nil {
+	singleLegacy, err := json.Marshal([]string{lower})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectFile(cfg), singleLegacy, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := UpdateRecentProject(cfg, lower, false); err != nil {
@@ -285,6 +293,25 @@ func TestProjectsCaseInsensitiveDedupAndLegacyHistory(t *testing.T) {
 	roots, err = readProjects(cfg)
 	if err != nil || !slices.Equal(roots, []string{mixed}) {
 		t.Fatalf("expected self-healed canonical recent list [%q], got %v %v", mixed, roots, err)
+	}
+
+	// Retargeted leaf symlink remains distinct and removable regardless of order in .projects.json.
+	symOld := filepath.Join(base, "SymOld")
+	if err := os.Symlink(mixed, symOld); err == nil {
+		both, err := json.Marshal([]string{mixed, symOld})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(projectFile(cfg), both, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = Projects(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].Root != mixed || rows[1].Root != symOld {
+			t.Fatalf("expected retargeted leaf symlink to remain distinct regardless of order, got %+v", rows)
+		}
 	}
 }
 

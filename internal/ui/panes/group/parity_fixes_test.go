@@ -169,8 +169,8 @@ func TestP0PrivilegeEffortAndCustomModelCombo(t *testing.T) {
 	if !strings.Contains(vCodex, "Reasoning Effort") || !strings.Contains(vCodex, "Privilege Mode") {
 		t.Fatalf("expected Codex add form to show Reasoning Effort and Privilege Mode:\n%s", vCodex)
 	}
-	// Tab to model field (fields: alias=0, role=1, history=2, admin=3, model=4, effort=5, privilege=6).
-	for i := 0; i < 4; i++ {
+	// Tab to model field (sections skipped: alias=0, role=1, model=2, effort=3, privilege=4).
+	for i := 0; i < 2; i++ {
 		th.SendKey(tcell.KeyTab, 0, tcell.ModNone)
 	}
 	for _, r := range "custom-codex-v9" {
@@ -648,13 +648,24 @@ func TestCrossBranchSearchDisableLocalFilterAndFlatFilesTree(t *testing.T) {
 	}
 }
 
+type zeroStopMockPort struct {
+	*parityMockPort
+}
+
+func (z *zeroStopMockPort) StopGroup(_ context.Context, _ string) (int, error) { return 0, nil }
+func (z *zeroStopMockPort) StopGroupDispatches(_ context.Context, _, _, _ string) ([]appport.GroupDispatch, error) {
+	return nil, nil
+}
+
 func TestStopZeroDispatchesSilentAndInlineNoticeNotEscalated(t *testing.T) {
 	ctx := context.Background()
-	fp := &parityMockPort{
-		wave3bFullPort: wave3bFullPort{
-			groups: []appport.GroupSummary{{ID: "g1", Name: "test", MemberCount: 1}},
-			members: []appport.GroupMemberSummary{
-				{ID: "m1", GroupID: "g1", Alias: "pi", AgentID: "pi", Status: "online"},
+	fp := &zeroStopMockPort{
+		parityMockPort: &parityMockPort{
+			wave3bFullPort: wave3bFullPort{
+				groups: []appport.GroupSummary{{ID: "g1", Name: "test", MemberCount: 1}},
+				members: []appport.GroupMemberSummary{
+					{ID: "m1", GroupID: "g1", Alias: "pi", AgentID: "pi", Status: "online"},
+				},
 			},
 		},
 	}
@@ -676,8 +687,8 @@ func TestStopZeroDispatchesSilentAndInlineNoticeNotEscalated(t *testing.T) {
 	th.SendKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
 	th.DrainCmds(ctx)
 	th.Draw()
-	if strings.Contains(th.ViewText(), "Stopped 0 dispatch") {
-		t.Fatalf("did not expect 'Stopped 0 dispatch(es)' in view:\n%s", th.ViewText())
+	if strings.Contains(th.ViewText(), "Stopped 0 dispatch") || strings.Contains(th.ViewText(), "No active dispatches") {
+		t.Fatalf("expected idle Ctrl+C to remain silent in view:\n%s", th.ViewText())
 	}
 	if len(escalated) != 0 {
 		t.Fatalf("expected 0 escalated global notifications for idle Ctrl+C, got %v", escalated)
@@ -688,5 +699,16 @@ func TestStopZeroDispatchesSilentAndInlineNoticeNotEscalated(t *testing.T) {
 	th.DrainCmds(ctx)
 	if len(escalated) != 0 {
 		t.Fatalf("expected in-pane filter notice NOT to escalate to ctx.Notify, got %v", escalated)
+	}
+
+	// Explicit /stop when 0 dispatches are running shows inline info notice without escalating.
+	typeAndEnter(th, "/stop")
+	th.DrainCmds(ctx)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "No active dispatches to stop") {
+		t.Fatalf("expected explicit /stop when idle to show inline info notice:\n%s", th.ViewText())
+	}
+	if len(escalated) != 0 {
+		t.Fatalf("expected explicit idle /stop notice NOT to escalate to ctx.Notify, got %v", escalated)
 	}
 }

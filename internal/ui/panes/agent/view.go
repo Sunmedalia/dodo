@@ -190,6 +190,19 @@ func (m *Model) renderHeaderBar(c *render.Canvas, rect layout.Rect, th theme.The
 			kit.DrawStatusChip(c, rightX, rect.Y, qw, "◷", qLbl, kit.ToneInfo, th)
 		}
 	}
+	if m.notice != nil && m.notice.text != "" && (m.notice.expiresAt.IsZero() || m.nowTime().Before(m.notice.expiresAt)) {
+		avail := rightX - (rect.X + 16)
+		if avail >= 6 {
+			nw := min(render.MeasureWidth(m.notice.text), avail)
+			rightX -= nw + 1
+			fg := th.TextSecondary
+			if m.notice.tone != kit.ToneNeutral {
+				fg = kit.ToneColor(m.notice.tone, th)
+			}
+			nSt := th.PanelStyle().Foreground(fg).Bold(m.notice.tone == kit.ToneWarning || m.notice.tone == kit.ToneError)
+			c.DrawTextEllipsis(rightX, rect.Y, nw, m.notice.text, nSt)
+		}
+	}
 
 	// Left side: status light + title + optional non-idle state label.
 	x := rect.X + 1

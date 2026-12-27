@@ -157,7 +157,7 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		alias := strings.TrimPrefix(strings.TrimSpace(arg), "@")
-		return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, alias)
+		return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, alias, false)
 
 	case "/retry":
 		if m.activeGroupID == "" {

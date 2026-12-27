@@ -101,6 +101,13 @@ func (m *Model) renderLeftColumn(c *render.Canvas, rect layout.Rect, th theme.Th
 		remH--
 	}
 
+	// In narrow tree/search mode (no preview column), surface inline notices here.
+	if m.isNarrow(rect.W) && !m.narrowPreview && m.noticeText != "" && remH >= 2 {
+		m.renderNoticeRow(c, layout.Rect{X: rect.X, Y: curY, W: rect.W, H: 1}, th)
+		curY++
+		remH--
+	}
+
 	// Optional tree truncation indicator footer.
 	showTruncFooter := !m.showingSearch && m.tree.Truncated && remH >= 3
 	if showTruncFooter {

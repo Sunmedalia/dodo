@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"dodo/internal/pathcanon"
 )
 
 // ValidateMCPServerConfig checks one MCP server entry for structural and URL safety.
@@ -342,23 +344,13 @@ func IsLocalFolderTrusted(trustedFolders []string, dir string) bool {
 	if dir == "" || strings.HasPrefix(dir, "ssh://") || len(trustedFolders) == 0 {
 		return false
 	}
-	canon := func(p string) string {
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-		p = filepath.Clean(p)
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			p = filepath.Clean(real)
-		}
-		return p
-	}
-	target := canon(dir)
+	target := pathcanon.Canonical(dir)
 	for _, tf := range trustedFolders {
 		tf = strings.TrimSpace(tf)
 		if tf == "" || strings.HasPrefix(tf, "ssh://") {
 			continue
 		}
-		base := canon(tf)
+		base := pathcanon.Canonical(tf)
 		rel, err := filepath.Rel(base, target)
 		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
 			return true

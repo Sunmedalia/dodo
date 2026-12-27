@@ -297,7 +297,7 @@ func (m *WorkbenchModel) Init() runtime.Cmd {
 		m.loadOpsScriptsSilentCmd(), m.loadActiveWorkspaceGitStatusCmd(),
 	}
 	if m.keys != nil && len(m.keys.warnings) > 0 {
-		cmds = append(cmds, m.pushToast(kit.ToastWarning, "Keybindings", strings.Join(m.keys.warnings, "; ")))
+		cmds = append(cmds, m.pushNotification(kit.ToastWarning, "Keybindings", strings.Join(m.keys.warnings, "; ")))
 	}
 	if msg := strings.TrimSpace(m.opts.StartupToast); msg != "" {
 		cmds = append(cmds, m.pushNotification(kit.ToastInfo, "Session", msg))
