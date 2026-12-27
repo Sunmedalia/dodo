@@ -6,14 +6,11 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/group"
-	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
-	"github.com/gdamore/tcell/v3"
 )
 
 type opsGroupActionDoneMsg struct {
@@ -120,126 +117,7 @@ func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
 			GroupID:     g.ID,
 		})
 	}
-	m.sidebarRows = rows
 	return rows
-}
-
-func (m *WorkbenchModel) renderGroupSidebarList(
-	c *render.Canvas,
-	hm *render.HitMap,
-	rect layout.Rect,
-	rows []sidebarRow,
-	curY, listH, contentW int,
-) (visibleRows int, hasSB bool) {
-	rowH := 2
-	if listH < 2 {
-		rowH = 1
-	}
-	visibleRows = max(1, listH/rowH)
-	hasSB = len(rows) > visibleRows && rect.W >= 12
-	if hasSB {
-		contentW = max(1, rect.W-1)
-	}
-	m.sidebarListRect = layout.Rect{X: rect.X, Y: curY, W: contentW, H: listH}
-
-	maxScroll := max(0, len(rows)-visibleRows)
-	if m.sidebarScroll > maxScroll {
-		m.sidebarScroll = maxScroll
-	}
-	if m.sidebarScroll < 0 {
-		m.sidebarScroll = 0
-	}
-
-	for vi := 0; vi < visibleRows && m.sidebarScroll+vi < len(rows); vi++ {
-		idx := m.sidebarScroll + vi
-		row := rows[idx]
-		y := curY + vi*rowH
-		if y >= curY+listH {
-			break
-		}
-		h := min(rowH, curY+listH-y)
-		rowRect := layout.Rect{X: rect.X, Y: y, W: contentW, H: h}
-		kbdSelected := m.sidebarFocused && idx == m.sidebarIdx
-		hovered := m.isSidebarRowHovered(row)
-		m.renderGroupSidebarRow(c, hm, rowRect, row, idx, kbdSelected, hovered)
-	}
-	return visibleRows, hasSB
-}
-
-func (m *WorkbenchModel) renderGroupSidebarRow(
-	c *render.Canvas,
-	hm *render.HitMap,
-	rect layout.Rect,
-	row sidebarRow,
-	idx int,
-	kbdSelected, hovered bool,
-) {
-	th := m.theme
-	bg := th.Surface0
-	rowSt := th.BaseStyle().Foreground(th.TextPrimary)
-	if row.Hidden {
-		rowSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
-	}
-	switch {
-	case kbdSelected || row.Active:
-		bg = th.SurfaceAccent
-		rowSt = th.SelectionStyle()
-	case hovered:
-		bg = th.Surface2
-		rowSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
-	}
-	c.Fill(rect, ' ', rowSt)
-
-	// Left selection bar across both lines.
-	for y := rect.Y; y < rect.Y+rect.H; y++ {
-		if kbdSelected || row.Active {
-			c.SetCell(rect.X, y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
-		} else {
-			c.SetCell(rect.X, y, ' ', rowSt)
-		}
-	}
-
-	x := rect.X + 2
-	rightX := rect.X + rect.W - 1
-	drawChip := func(text string, tone kit.BadgeTone) {
-		if text == "" || rightX <= x+4 {
-			return
-		}
-		w := render.MeasureWidth(text)
-		if rightX-w <= x+2 {
-			return
-		}
-		st := tcell.StyleDefault.Foreground(kit.ToneColor(tone, th)).Background(bg).Bold(true)
-		c.DrawText(rightX-w, rect.Y, w, text, st)
-		rightX -= w + 1
-	}
-
-	if row.Permissions > 0 {
-		drawChip(m.asciiGlyph("⚠", "!"), kit.ToneWarning)
-	} else if row.Hidden {
-		drawChip("arch", kit.ToneNeutral)
-	}
-	if x < rightX {
-		c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt.Bold(!row.Hidden))
-	}
-	if rect.H >= 2 && row.Sublabel != "" && rect.W > 4 {
-		subSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
-		if row.Permissions > 0 {
-			subSt = tcell.StyleDefault.Foreground(th.Warning).Background(bg)
-		}
-		c.DrawTextEllipsis(rect.X+2, rect.Y+1, max(1, rect.W-3), row.Sublabel, subSt)
-	}
-
-	if hm != nil {
-		hm.Add(render.HitTarget{
-			Rect:   rect,
-			Kind:   render.HitSidebarItem,
-			ID:     row.ID,
-			Index:  idx,
-			Data:   row,
-			ZIndex: 5,
-		})
-	}
 }
 
 func (m *WorkbenchModel) openGroupSidebarContextMenu(row sidebarRow, anchorX, anchorY int) {
@@ -531,10 +409,31 @@ func (m *WorkbenchModel) openGroupPaneWithAction(groupID, action string) runtime
 			return m.focusAndSelectGroupPane(p.UID, groupID, action)
 		}
 	}
-	// 3. Split a new group pane and deliver selection + action once snapshot registers it.
+	// 3. When no specific groupID is requested, reuse any existing group tab in the active workspace.
+	if groupID == "" {
+		if ws := m.store.ActiveWorkspace(); ws != nil {
+			for _, p := range m.store.Snapshot.Panes {
+				if p.WorkspaceID == ws.ID && !p.Collapsed && canonicalKind(p.Kind) == "group" {
+					return m.focusAndSelectGroupPane(p.UID, groupID, action)
+				}
+			}
+		}
+	}
+	// 4. Open a dedicated new Group tab (never split the current working pane)
+	// and deliver selection + action once the snapshot registers it.
 	m.ops.pendingGroupID = groupID
 	m.ops.pendingGroupAction = action
-	return m.splitFocused("right", "group")
+	title := "Group"
+	if grp := m.findSidebarGroup(groupID); grp != nil && strings.TrimSpace(grp.Name) != "" {
+		title = "#" + strings.TrimSpace(grp.Name)
+	}
+	focus := true
+	return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
+		Workspace: m.activeWorkspaceRef(),
+		Kind:      "group",
+		Title:     title,
+		Focus:     &focus,
+	})
 }
 
 func (m *WorkbenchModel) focusAndSelectGroupPane(paneUID, groupID, action string) runtime.Cmd {

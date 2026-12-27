@@ -97,6 +97,11 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 			return err
 		}
 	}
+	if req.SidebarLayout != nil {
+		if err := config.SaveSidebarLayout(cfgPath, next.SidebarLayout); err != nil {
+			return err
+		}
+	}
 	if req.ActivityIcons != nil {
 		if err := config.SaveActivityIcons(cfgPath, next.ActivityIcons); err != nil {
 			return err

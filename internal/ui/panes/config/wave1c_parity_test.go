@@ -81,7 +81,7 @@ func TestWave1CConfigSessionRestoreShellArgsDarkSelectPreviewAndBulkHooks(t *tes
 	if !strings.Contains(th.ViewText(), `"my init.sh"`) {
 		t.Fatalf("expected quoted shellArgs in General section:\n%s", th.ViewText())
 	}
-	for i := 0; i < 10; i++ { // SessionRestore row (index 10)
+	for i := 0; i < 11; i++ { // SessionRestore row (index 11)
 		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	}
 	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)

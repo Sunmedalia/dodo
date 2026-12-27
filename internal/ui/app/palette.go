@@ -32,9 +32,9 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "git.stash", Title: "Git: Stash Changes…", Category: "Git", CategoryTone: kit.ToneNeutral, Keywords: "git stash wip"},
 		{ID: "git.pr_create", Title: "Git: Create Pull Request…", Category: "Git", CategoryTone: kit.ToneSuccess, Keywords: "git github pr new create"},
 		{ID: "git.issue_create", Title: "Git: Create Issue…", Category: "Git", CategoryTone: kit.ToneSuccess, Keywords: "git github issue new create"},
-		{ID: "pane_inbox", Title: "Focus or Split Inbox Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B i", Keywords: "messages handoff inbox"},
-		{ID: "pane_group", Title: "Focus or Split Group Chat Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
-		{ID: "pane_config", Title: "Focus or Split Settings / Config Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
+		{ID: "pane_inbox", Title: "Open or Focus Inbox Tab", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B i", Keywords: "messages handoff inbox"},
+		{ID: "pane_group", Title: "Open or Focus Group Chat Tab", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
+		{ID: "pane_config", Title: "Open or Focus Settings / Config Tab", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
 		{ID: "open_hooks", Title: "Settings: External Agent Hooks", Category: "Config", CategoryTone: kit.ToneInfo, Keywords: "hooks claude codex gemini external cli"},
 		{ID: "reload_config", Title: "Reload Configuration", Category: "Config", CategoryTone: kit.ToneInfo, Keywords: "config reload refresh settings keybindings theme"},
 		{ID: "agent_cfg:providers", Title: "Agent Config: Providers", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config providers anthropic openai gemini ollama"},
@@ -46,6 +46,7 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "toggle_thinking", Title: "Agent: Toggle Thinking Display", Category: "Agent", CategoryTone: kit.ToneInfo, Keywords: "thinking reasoning collapse expand"},
 		{ID: "toggle_mouse_capture", Title: "Toggle Mouse Capture", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "mouse capture native selection setting"},
 		{ID: "toggle_sidebar_show_panes", Title: "Toggle Sidebar Show Panes", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "sidebar tree panes setting"},
+		{ID: "toggle_sidebar_layout", Title: "Toggle Sidebar Layout (stacked/tabs)", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "sidebar layout stacked tabs sections spaces agents groups"},
 		{ID: "cycle_review_view_mode", Title: "Cycle Review Default View Mode (unified/split)", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "review diff view mode unified split"},
 		{ID: "cycle_activity_icons", Title: "Cycle Activity Icons (auto/nerd/unicode/ascii)", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "icons ascii unicode nerd glyphs"},
 		{ID: "inbox_send", Title: "Send Inbox Message", Category: "Inbox", CategoryTone: kit.ToneInfo, Keywords: "inbox notify handoff"},
@@ -162,9 +163,9 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "pane_inbox":
 		return m.openOrToggleInboxTab()
 	case "pane_group":
-		return m.focusOrSplitKind("group")
+		return m.openOrFocusTabKind("group", "Group")
 	case "pane_config":
-		return m.focusOrSplitKind("config")
+		return m.openOrFocusTabKind("config", "Settings")
 	case "open_hooks":
 		return m.openSettingsSection("hooks")
 	case "reload_config":
@@ -175,6 +176,8 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.toggleMouseCaptureSetting()
 	case "toggle_sidebar_show_panes":
 		return m.toggleSidebarShowPanesSetting()
+	case "toggle_sidebar_layout":
+		return m.toggleSidebarLayoutSetting()
 	case "cycle_review_view_mode":
 		return m.cycleReviewViewModeSetting()
 	case "cycle_activity_icons":
@@ -426,6 +429,32 @@ func (m *WorkbenchModel) toggleSidebarShowPanesSetting() runtime.Cmd {
 		})
 	}
 	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Sidebar Panes", label))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) toggleSidebarLayoutSetting() runtime.Cmd {
+	next := sidebarLayoutTabs
+	label := "Tabs"
+	if m.sidebarLayout == sidebarLayoutTabs {
+		next = sidebarLayoutStacked
+		label = "Stacked"
+	}
+	m.sidebarLayout = next
+	m.sidebarIdx = 0
+	m.sidebarScroll = 0
+	m.sidebarSectionScroll = [3]int{}
+	var cmds []runtime.Cmd
+	if port := m.opts.Client.Config; port != nil {
+		v := next.String()
+		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
+			snap, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{SidebarLayout: &v, Persist: true})
+			return shellConfigLoadedMsg{snap: snap, err: err}
+		})
+	}
+	if next == sidebarLayoutStacked {
+		cmds = append(cmds, m.loadSidebarGroupsCmd())
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Sidebar Layout", label))
 	return runtime.Batch(cmds...)
 }
 

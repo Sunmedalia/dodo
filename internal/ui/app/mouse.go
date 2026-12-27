@@ -25,6 +25,7 @@ func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
 		cmds = append(cmds, m.syncPaneGeometries(false))
 	}
 	m.ops.draggingSidebarScroll = false
+	m.sidebarDragScrollSec = -1
 	if m.splitView.DraggingDivider != "" {
 		if m.dragDividerSnapshot != nil && m.dragDividerSnapshot.Node != nil {
 			m.dragDividerSnapshot.Node.Ratio = m.lastSentSplitRatio
@@ -56,6 +57,7 @@ func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
 		cmds = append(cmds, m.syncPaneGeometries(false))
 	}
 	m.ops.draggingSidebarScroll = false
+	m.sidebarDragScrollSec = -1
 	if m.splitView.DraggingDivider != "" {
 		m.splitView.DraggingDivider = ""
 		m.applyOptimisticSplitRatio(m.dragDividerSnapshot)
@@ -131,9 +133,14 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	if m.ops.draggingSidebarScroll {
 		if !primary {
 			m.ops.draggingSidebarScroll = false
+			m.sidebarDragScrollSec = -1
 			return nil
 		}
-		m.scrollSidebarToTrackY(y)
+		if m.sidebarDragScrollSec >= 0 {
+			m.scrollSidebarSectionToTrackY(m.sidebarDragScrollSec, y)
+		} else {
+			m.scrollSidebarToTrackY(y)
+		}
 		return nil
 	}
 
@@ -248,10 +255,20 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			return nil
 		}
 		if m.sidebarRect.W > 0 && m.sidebarRect.Contains(x, y) {
+			delta := 0
 			if btns&tcell.WheelUp != 0 {
-				m.scrollSidebar(-3)
+				delta = -3
 			} else if btns&tcell.WheelDown != 0 {
-				m.scrollSidebar(3)
+				delta = 3
+			}
+			if delta != 0 {
+				if m.sidebarLayout == sidebarLayoutStacked {
+					if sec := m.sidebarSectionAtY(y); sec >= 0 {
+						m.scrollSidebarSection(sec, delta)
+					}
+				} else {
+					m.scrollSidebar(delta)
+				}
 			}
 			return nil
 		}
@@ -329,7 +346,14 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		case render.HitScrollTrack:
 			if target.ID == "sidebar:scrollbar" {
 				m.ops.draggingSidebarScroll = true
+				m.sidebarDragScrollSec = -1
 				m.scrollSidebarToTrackY(y)
+				return nil
+			}
+			if strings.HasPrefix(target.ID, "sidebar:scrollbar:") && target.Index >= 0 && target.Index < len(stackedSidebarSections) {
+				m.ops.draggingSidebarScroll = true
+				m.sidebarDragScrollSec = target.Index
+				m.scrollSidebarSectionToTrackY(target.Index, y)
 				return nil
 			}
 		case render.HitStatusPill:
@@ -466,7 +490,7 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 	case render.HitStatusPill:
 		return strings.HasPrefix(target.ID, "topbar:") || strings.HasPrefix(target.ID, "status:")
 	case render.HitScrollTrack:
-		return target.ID == "sidebar:scrollbar"
+		return target.ID == "sidebar:scrollbar" || strings.HasPrefix(target.ID, "sidebar:scrollbar:")
 	case render.HitButton:
 		return target.ID == "popup:close" ||
 			strings.HasPrefix(target.ID, "topbar:") ||

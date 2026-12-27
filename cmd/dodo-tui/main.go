@@ -51,6 +51,7 @@ type v2RunOptions struct {
 	Version               string
 	Keybindings           map[string]string
 	DesktopNotifications  string
+	SidebarLayout         string
 	ASCII                 bool
 	IconMode              string
 	AutoIconMode          string
@@ -108,6 +109,7 @@ func defaultRuntimeDeps() runtimeDeps {
 				Version:               opts.Version,
 				Keybindings:           opts.Keybindings,
 				DesktopNotifications:  opts.DesktopNotifications,
+				SidebarLayout:         opts.SidebarLayout,
 				ASCII:                 opts.ASCII,
 				IconMode:              opts.IconMode,
 				AutoIconMode:          opts.AutoIconMode,
@@ -309,6 +311,7 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 	defer screen.Fini()
 
 	v2MouseCapture := true
+	v2SidebarLayout := config.SidebarLayoutStacked
 	var v2Keybindings map[string]string
 	v2DesktopNotify := "auto"
 	var v2ThemeCfg config.Theme
@@ -324,6 +327,7 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 			WorkspaceRoot: discoveredRoot,
 		}); cfgErr == nil {
 			v2MouseCapture = cfg.MouseCapture
+			v2SidebarLayout = cfg.EffectiveSidebarLayout()
 			v2Keybindings = cfg.Keybindings
 			v2DesktopNotify = cfg.DesktopNotifications
 			v2ReviewDefaultViewMode = cfg.AgentReview.EffectiveViewMode()
@@ -421,6 +425,7 @@ func runWithDeps(args []string, deps runtimeDeps) (int, error) {
 			Version:               version,
 			Keybindings:           v2Keybindings,
 			DesktopNotifications:  v2DesktopNotify,
+			SidebarLayout:         v2SidebarLayout,
 			ASCII:                 v2ASCII,
 			IconMode:              v2IconMode,
 			AutoIconMode:          v2AutoIconMode,

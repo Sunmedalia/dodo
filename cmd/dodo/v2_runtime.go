@@ -258,6 +258,7 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	var themeCfg config.Theme
 	loadedCfgPath := req.ConfigPath
 	mouseCapture := true
+	sidebarLayout := config.SidebarLayoutStacked
 	var keybindings map[string]string
 	desktopNotify := "auto"
 	reviewDefaultViewMode := ""
@@ -275,6 +276,7 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 				loadedCfgPath = cfg.FilePath
 			}
 			mouseCapture = cfg.MouseCapture
+			sidebarLayout = cfg.EffectiveSidebarLayout()
 			keybindings = cfg.Keybindings
 			desktopNotify = cfg.DesktopNotifications
 			iconMode = config.ResolveActivityIcons(cfg.ActivityIcons, caps)
@@ -347,6 +349,7 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		Version:               version,
 		Keybindings:           keybindings,
 		DesktopNotifications:  desktopNotify,
+		SidebarLayout:         sidebarLayout,
 		InitialFile:           req.InitialFile,
 		ASCII:                 asciiIcons,
 		IconMode:              iconMode,
@@ -620,6 +623,7 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 		StartupToast:          startupToast,
 		SidebarOpen:           restoredSidebarOpen,
 		SidebarWidth:          restoredSidebarWidth,
+		SidebarLayout:         cfg.EffectiveSidebarLayout(),
 		OnSaveSidebarState: func(open bool, width int) {
 			o := open
 			uiState.SidebarOpen = &o

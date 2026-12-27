@@ -243,6 +243,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		ThemeOverrides:             themeOverrides,
 		MouseCapture:               cfg.MouseCapture,
 		SidebarShowPanes:           cfg.SidebarShowPanes,
+		SidebarLayout:              cfg.EffectiveSidebarLayout(),
 		ActivityIcons:              cfg.ActivityIcons,
 		DesktopNotifications:       cfg.EffectiveDesktopNotifications(),
 		TerminalNotificationsInbox: termInbox,
@@ -441,6 +442,16 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 	}
 	if req.SidebarShowPanes != nil {
 		next.SidebarShowPanes = *req.SidebarShowPanes
+	}
+	if req.SidebarLayout != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.SidebarLayout))
+		if mode == "" {
+			mode = config.SidebarLayoutStacked
+		}
+		if !config.ValidSidebarLayout(mode) {
+			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "sidebarLayout must be stacked or tabs")
+		}
+		next.SidebarLayout = mode
 	}
 	if req.ActivityIcons != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.ActivityIcons))

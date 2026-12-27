@@ -497,6 +497,8 @@ func (m *Model) patchStringSetting(id, v string) runtime.Cmd {
 		req.ThemeSyntax = &v
 	case "desktopNotifications":
 		req.DesktopNotifications = &v
+	case "sidebarLayout":
+		req.SidebarLayout = &v
 	case "activityIcons":
 		req.ActivityIcons = &v
 	case "reviewDefaultViewMode":
@@ -526,6 +528,7 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 		"activityIcons":              "activityIcons",
 		"mouseCapture":               "mouseCapture",
 		"sidebarShowPanes":           "sidebarShowPanes",
+		"sidebarLayout":              "sidebarLayout",
 		"reviewDefaultViewMode":      "agentReview.defaultViewMode",
 		"terminalScrollback":         "terminalScrollback",
 		"shell":                      "shell",

@@ -56,18 +56,24 @@ func TestChromeDeDupNarrowSidebarDropdownAndSpaceButton(t *testing.T) {
 		t.Fatalf("bottom StatusBar must not duplicate inbox/running/approval indicators beside Menu: %q", botRow)
 	}
 
-	// 2. Sidebar footer uses "+ Space" instead of "+ New Workspace".
+	// 2. Redundant sidebar bottom footer dock (+ Space / + Tab / ⚙) is removed in both stacked & tabs layouts.
 	view := h.ViewText()
-	if !strings.Contains(view, "+ Space") || strings.Contains(view, "+ New Workspace") {
-		t.Fatalf("expected sidebar footer to show '+ Space' instead of '+ New Workspace':\n%s", view)
+	for _, forbidden := range []string{"+ Space", "+ Tab", "+ New Workspace", "⚙"} {
+		if strings.Contains(view, forbidden) {
+			t.Fatalf("sidebar must not render redundant footer button %q:\n%s", forbidden, view)
+		}
 	}
 
-	// 3. Wide sidebar shows inline Spaces/Agents/Groups; narrow sidebar collapses into dropdown.
+	// 3. Tabs layout: wide sidebar shows inline Spaces/Agents/Groups; narrow sidebar collapses into dropdown.
+	m.sidebarLayout = sidebarLayoutTabs
 	m.store.SetSidebarWidth(34)
 	h.Draw()
 	wideHdr := h.RowText(1)
 	if !strings.Contains(wideHdr, "Spaces") || !strings.Contains(wideHdr, "Agents") || !strings.Contains(wideHdr, "Groups") {
 		t.Fatalf("wide sidebar should show inline Spaces/Agents/Groups tabs, got %q", wideHdr)
+	}
+	if strings.Contains(h.ViewText(), "+ Space") || strings.Contains(h.ViewText(), "+ Tab") {
+		t.Fatalf("tabs layout must also omit redundant sidebar footer dock:\n%s", h.ViewText())
 	}
 
 	m.store.SetSidebarWidth(20)
@@ -101,6 +107,213 @@ func TestChromeDeDupNarrowSidebarDropdownAndSpaceButton(t *testing.T) {
 	}
 	if !strings.Contains(h.RowText(1), "Agents") || !strings.Contains(h.RowText(1), "▾") {
 		t.Fatalf("narrow sidebar dropdown should reflect active Agents mode, got %q", h.RowText(1))
+	}
+}
+
+func TestStackedSidebarLayoutSectionsCollapseAddAndToggle(t *testing.T) {
+	fb := newFakeBackend()
+	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
+		o.ListProjects = func() []ProjectEntry {
+			return []ProjectEntry{
+				{Name: "dodo", Root: "/repo/main-app", Running: true, Active: true},
+				{Name: "other", Root: "/repo/other", Running: true},
+			}
+		}
+	})
+	ctx := context.Background()
+	m.ops.sidebarGroups = []appport.GroupSummary{
+		{ID: "g1", Name: "arch", MemberCount: 2, Topic: "Design"},
+	}
+	h.Draw()
+
+	// 1. TopBar renders ONLY the project switcher pill ("dodo ▾") with NO duplicate workspace pill ("main-app ▾").
+	topRow := h.RowText(0)
+	if !strings.Contains(topRow, "dodo ▾") {
+		t.Fatalf("expected TopBar to render project pill 'dodo ▾', got %q", topRow)
+	}
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "topbar:workspace" {
+			t.Fatalf("open sidebar TopBar must not duplicate topbar:workspace pill alongside topbar:projects: %q", topRow)
+		}
+	}
+
+	// 2. Stacked layout is active by default and displays Spaces, Agents, and Groups simultaneously.
+	if m.sidebarLayout != sidebarLayoutStacked {
+		t.Fatalf("expected default sidebarLayoutStacked, got %v", m.sidebarLayout)
+	}
+	view := h.ViewText()
+	for _, want := range []string{"▾ Spaces", "▾ Agents", "▾ Groups", "#arch", "Dodo Agent", "├─ 1:Code ▾"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected stacked sidebar to display %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "▾ 1:Code") || strings.Contains(view, "▸ 1:Code") {
+		t.Fatalf("multi-pane tab chevron must appear after tab label, not before it:\n%s", view)
+	}
+
+	// 3. Clicking section toggle collapses Groups and frees vertical space for Spaces & Agents.
+	prevSpacesH := m.sidebarSectionListRects[0].H
+	var grpToggleX, grpToggleY int
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "sidebar:section:toggle:2" {
+			grpToggleX, grpToggleY = tgt.Rect.X+2, tgt.Rect.Y
+			break
+		}
+	}
+	if grpToggleX == 0 && grpToggleY == 0 {
+		t.Fatal("expected sidebar:section:toggle:2 hit target")
+	}
+	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonNone, tcell.ModNone)
+	h.Draw()
+	if !m.sidebarSectionCollapsed[2] {
+		t.Fatal("expected clicking Groups header to collapse Groups section")
+	}
+	if m.sidebarSectionListRects[0].H <= prevSpacesH {
+		t.Fatalf("collapsing Groups should expand Spaces section height: before=%d after=%d", prevSpacesH, m.sidebarSectionListRects[0].H)
+	}
+	if strings.Contains(h.ViewText(), "#arch") {
+		t.Fatalf("collapsed Groups section should hide group rows:\n%s", h.ViewText())
+	}
+	// Click again (at its new collapsed Y position at bottom) to expand Groups.
+	grpToggleX, grpToggleY = 0, 0
+	for _, tgt := range h.HitMap().Targets() {
+		if tgt.ID == "sidebar:section:toggle:2" {
+			grpToggleX, grpToggleY = tgt.Rect.X+2, tgt.Rect.Y
+			break
+		}
+	}
+	if grpToggleX == 0 && grpToggleY == 0 {
+		t.Fatal("expected collapsed sidebar:section:toggle:2 hit target")
+	}
+	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonPrimary, tcell.ModNone)
+	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonNone, tcell.ModNone)
+	h.Draw()
+	if m.sidebarSectionCollapsed[2] || !strings.Contains(h.ViewText(), "#arch") {
+		t.Fatal("expected second click on Groups header to expand Groups section")
+	}
+
+	// 4. Per-section '+' buttons trigger Spaces form, Agents new-tab dropdown, and Groups create form.
+	clickTarget := func(id string) {
+		h.Draw()
+		for _, tgt := range h.HitMap().Targets() {
+			if tgt.ID == id {
+				h.SendMouse(tgt.Rect.X, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+				h.SendMouse(tgt.Rect.X, tgt.Rect.Y, tcell.ButtonNone, tcell.ModNone)
+				h.DrainCmds(ctx)
+				return
+			}
+		}
+		t.Fatalf("missing hit target %q", id)
+	}
+	clickTarget("sidebar:section:new:0")
+	if m.ActiveOverlay() != "form" {
+		t.Fatalf("expected Spaces '+' to open form, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	clickTarget("sidebar:section:new:1")
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "New Agent" {
+		t.Fatalf("expected Agents '+' to open New Agent dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
+	}
+	// Agents dropdown must ONLY list agents (no Terminal/Files/Diff/Inbox/Group/Settings).
+	for _, it := range m.contextMenu.Items {
+		for _, nonAgent := range []string{"Terminal", "Files", "Diff", "Inbox", "Group", "Settings"} {
+			if it.Label == nonAgent {
+				t.Fatalf("New Agent dropdown must not contain non-agent item %q", nonAgent)
+			}
+		}
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 4b. TopBar '+' New Tab dropdown must omit Inbox and Settings.
+	newTabItems := m.newTabDropdownItems()
+	for _, it := range newTabItems {
+		if it.Label == "Inbox" || it.Label == "Settings" {
+			t.Fatalf("TopBar New Tab dropdown must omit %q", it.Label)
+		}
+	}
+
+	// 4c. Sidebar '+' button is a symmetric 3-cell target and workspace row aligns at col 3 under Spaces.
+	h.Draw()
+	for _, secID := range []string{"sidebar:section:new:0", "sidebar:section:new:1", "sidebar:section:new:2"} {
+		found := false
+		for _, tgt := range h.HitMap().Targets() {
+			if tgt.ID == secID {
+				found = true
+				if tgt.Rect.W != 3 {
+					t.Fatalf("expected symmetric 3-cell '+' button for %s, got W=%d", secID, tgt.Rect.W)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing hit target %q", secID)
+		}
+	}
+	if !strings.Contains(h.ViewText(), "▎  1 main-app") || !strings.Contains(h.ViewText(), "   2 docs") {
+		t.Fatalf("expected workspace rows aligned under Spaces title at col 3:\n%s", h.ViewText())
+	}
+
+	// 4d. Opening a group from sidebar or Settings via palette creates a NEW TAB (never splits pane).
+	fb.mu.Lock()
+	fb.splits = nil
+	fb.newTabs = nil
+	fb.mu.Unlock()
+	if cmd := m.openGroupPaneWithID("g1"); cmd != nil {
+		_ = cmd(ctx)
+	}
+	if cmd := m.executePaletteAction("pane_config"); cmd != nil {
+		_ = cmd(ctx)
+	}
+	fb.mu.Lock()
+	splitCnt := len(fb.splits)
+	tabKinds := make([]string, 0, len(fb.newTabs))
+	for _, nt := range fb.newTabs {
+		tabKinds = append(tabKinds, nt.Kind)
+	}
+	fb.mu.Unlock()
+	if splitCnt != 0 {
+		t.Fatalf("opening Group/Settings must open new tabs rather than splitting panes, got %d splits", splitCnt)
+	}
+	if len(tabKinds) != 2 || tabKinds[0] != "group" || tabKinds[1] != "config" {
+		t.Fatalf("expected NewTab calls [group config], got %v", tabKinds)
+	}
+
+	// 4e. Switch Project modal uses compact height & styled rows instead of full-height empty box.
+	m.openProjectsModal()
+	h.Draw()
+	box := m.ops.modal.LastBoxRect()
+	if box.H > 16 {
+		t.Fatalf("expected compact Switch Project modal height (<=16 for 2 projects), got H=%d", box.H)
+	}
+	projView := h.ViewText()
+	if !strings.Contains(projView, "dodo") || !strings.Contains(projView, "current") || !strings.Contains(projView, "+ Open Project…") {
+		t.Fatalf("unexpected Switch Project view:\n%s", projView)
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	// 5. Keyboard navigation in stacked sidebar flows seamlessly across sections via j/k and Tab.
+	m.sidebarFocused = true
+	m.sidebarMode = sidebarModeSpaces
+	m.sidebarIdx = len(m.buildSidebarRowsForMode(sidebarModeSpaces, nil)) - 1
+	h.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	if m.sidebarMode != sidebarModeAgents || m.sidebarIdx != 0 {
+		t.Fatalf("pressing j at bottom of Spaces should flow to Agents[0], got mode=%v idx=%d", m.sidebarMode, m.sidebarIdx)
+	}
+	h.SendKey(tcell.KeyRune, 'k', tcell.ModNone)
+	if m.sidebarMode != sidebarModeSpaces {
+		t.Fatalf("pressing k at top of Agents should flow back to Spaces, got mode=%v", m.sidebarMode)
+	}
+
+	// 6. Command palette toggle switches cleanly between stacked and tabs, and config reload syncs layout.
+	m.executePaletteAction("toggle_sidebar_layout")
+	h.DrainCmds(ctx)
+	if m.sidebarLayout != sidebarLayoutTabs {
+		t.Fatalf("expected toggle_sidebar_layout to switch to tabs, got %v", m.sidebarLayout)
+	}
+	m.applyShellConfigSnapshot(appport.ConfigSnapshot{SidebarLayout: "stacked"})
+	if m.sidebarLayout != sidebarLayoutStacked {
+		t.Fatalf("expected ConfigSnapshot SidebarLayout='stacked' to restore stacked layout, got %v", m.sidebarLayout)
 	}
 }
 

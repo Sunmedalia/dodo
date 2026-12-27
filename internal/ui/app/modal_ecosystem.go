@@ -92,11 +92,11 @@ func (m *WorkbenchModel) openProjectsModal() runtime.Cmd {
 	}
 	m.ops.modal.Title = "Switch Project"
 	m.ops.modal.FooterHints = []kit.KeyHint{
-		{Key: "j/k", Label: "Nav"},
+		{Key: "↑↓", Label: "Nav"},
 		{Key: "/", Label: "Filter"},
 		{Key: "Enter", Label: "Switch"},
 		{Key: "o", Label: "Open Dir"},
-		{Key: "Ctrl+X", Label: "Stop/Remove"},
+		{Key: "^X", Label: "Stop/Remove"},
 		{Key: "r", Label: "Refresh"},
 		{Key: "Esc", Label: "Close"},
 	}

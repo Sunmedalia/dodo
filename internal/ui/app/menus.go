@@ -207,10 +207,7 @@ func (m *WorkbenchModel) newTabDropdownItems() []kit.MenuItem {
 		{ID: "drop:newtab", Label: "Files", Icon: "▤", Data: mk("files")},
 		{ID: "drop:newtab", Label: "Diff", Icon: "±", Data: mk("diff")},
 		{ID: "drop:newtab", Label: "dodo", Icon: "◆", Data: mk("agent")},
-		{Divider: true},
-		{ID: "drop:newtab", Label: "Inbox", Icon: "✉", Data: mk("inbox")},
 		{ID: "drop:newtab", Label: "Group", Icon: "#", Data: mk("group")},
-		{ID: "drop:newtab", Label: "Settings", Icon: "⚙", Data: mk("config")},
 	}
 	if hooked := m.hookedLaunchTools(); len(hooked) > 0 {
 		items = append(items, kit.MenuItem{Divider: true})
@@ -232,6 +229,32 @@ func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) runtime.Cmd {
 	m.ops.launchTools.menuUID = ""
 	m.ops.launchTools.menuDir = ""
 	m.contextMenu.Open("New Tab", anchorX, anchorY, false, m.newTabDropdownItems())
+	m.overlay = overlayMenu
+	return m.refreshLaunchToolsCmd()
+}
+
+func (m *WorkbenchModel) newAgentDropdownItems() []kit.MenuItem {
+	items := []kit.MenuItem{
+		{ID: "drop:newtab", Label: "dodo", Icon: "◆", Data: menuTargetData{kind: "agent"}},
+	}
+	for _, tool := range m.hookedLaunchTools() {
+		items = append(items, kit.MenuItem{
+			ID:    "drop:newtab",
+			Label: tool.Label,
+			Icon:  "◆",
+			Data:  menuTargetData{kind: "terminal", agent: tool.ID, title: tool.Label},
+		})
+	}
+	return items
+}
+
+// openNewAgentDropdown opens an anchored dropdown listing only built-in and
+// detected external CLI agents for the sidebar Agents "+" button.
+func (m *WorkbenchModel) openNewAgentDropdown(anchorX, anchorY int) runtime.Cmd {
+	m.ops.launchTools.menuKind = "newagent"
+	m.ops.launchTools.menuUID = ""
+	m.ops.launchTools.menuDir = ""
+	m.contextMenu.Open("New Agent", anchorX, anchorY, false, m.newAgentDropdownItems())
 	m.overlay = overlayMenu
 	return m.refreshLaunchToolsCmd()
 }

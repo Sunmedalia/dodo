@@ -123,18 +123,13 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 1b. Click TopBar workspace pill "main-app ▾" opens anchored Spaces dropdown.
+	// 1b. Open sidebar TopBar must NOT duplicate a redundant workspace dropdown beside the project header.
 	h.Draw()
 	for _, tgt := range h.HitMap().Targets() {
 		if tgt.ID == "topbar:workspace" {
-			h.SendMouse(tgt.Rect.X+1, tgt.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
-			break
+			t.Fatal("open sidebar TopBar must not duplicate topbar:workspace dropdown above the Spaces sidebar")
 		}
 	}
-	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "Spaces" {
-		t.Fatalf("clicking workspace pill should open Spaces dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
-	}
-	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	// 1c. Click StatusBar "⎇ feat/u2 ▴" opens anchored Branch dropdown and loads branches asynchronously.
 	h.Draw()
@@ -177,7 +172,12 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 3. Sidebar "Agents" tab lists Agent panes across workspaces.
+	// 3. Sidebar stacked mode shows Agents immediately, and tabs mode "Agents" tab lists Agent panes across workspaces.
+	h.Draw()
+	if !strings.Contains(h.ViewText(), "Dodo Agent") {
+		t.Fatalf("expected stacked Agents sidebar section to list Dodo Agent")
+	}
+	m.sidebarLayout = sidebarLayoutTabs
 	h.Draw()
 	var agentsX, agentsY int
 	for _, tgt := range h.HitMap().Targets() {
@@ -580,10 +580,17 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 	bodyFirstRow := h.RowText(2)
 	view := h.ViewText()
 
-	// 1. Narrow sidebar collapses mode tabs into "Spaces ▾" dropdown instead of truncating tabs.
-	if !strings.Contains(hdrRow, "Spaces ▾") {
-		t.Fatalf("narrow sidebar header should collapse mode tabs into 'Spaces ▾' dropdown: %q", hdrRow)
+	// 1. Stacked sidebar renders clean section header ("Spaces" + "+"); tabs layout collapses narrow tabs into "Spaces ▾".
+	if !strings.Contains(hdrRow, "Spaces") || !strings.Contains(hdrRow, "+") {
+		t.Fatalf("stacked narrow sidebar header should show Spaces + '+': %q", hdrRow)
 	}
+	m.sidebarLayout = sidebarLayoutTabs
+	h.Draw()
+	if !strings.Contains(h.RowText(1), "Spaces ▾") {
+		t.Fatalf("narrow tabbed sidebar header should collapse mode tabs into 'Spaces ▾' dropdown: %q", h.RowText(1))
+	}
+	m.sidebarLayout = sidebarLayoutStacked
+	h.Draw()
 
 	// 2. Agent pane uses green indicator light "● dodo" with NO "idle" text and NO duplicate inner header row.
 	if !strings.Contains(hdrRow, "● dodo") {
@@ -749,11 +756,14 @@ func TestTopBarTabAlignmentAndCollapsedSidebarChrome(t *testing.T) {
 		t.Fatalf("first tab leading cell at sidebar border = %q, want right half-block '▐' aligned with vertical divider center", edgeCell.Main)
 	}
 	openTopRow := h.RowText(0)
-	if !strings.Contains(openTopRow, "DODO") || !strings.Contains(openTopRow, "main-app") {
-		t.Fatalf("expected DODO and workspace name when sidebar is open, got %q", openTopRow)
+	if !strings.Contains(openTopRow, "main-app") {
+		t.Fatalf("expected active project name when sidebar is open, got %q", openTopRow)
+	}
+	if strings.Contains(openTopRow, "DODO") {
+		t.Fatalf("open TopBar should show project name cleanly without redundant DODO prefix, got %q", openTopRow)
 	}
 
-	// 2. Sidebar collapsed: hide DODO and workspace name, leaving only the expand toggle before the tabs.
+	// 2. Sidebar collapsed: hide project name, leaving only the expand toggle before the tabs.
 	m.store.ToggleSidebar()
 	h.Draw()
 	if m.sidebarRect.W != 0 {

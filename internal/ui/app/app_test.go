@@ -903,10 +903,13 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 	h.Draw()
 
 	view := h.ViewText()
-	for _, want := range []string{"DODO", "main-app", "feat/u2", "Spaces", "Agents", "+ Space", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
+	for _, want := range []string{"main-app", "feat/u2", "Spaces", "Agents", "Groups", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected workbench view to contain %q", want)
 		}
+	}
+	if strings.Contains(view, "+ Space") || strings.Contains(view, "+ Tab") {
+		t.Fatalf("sidebar must not render redundant bottom footer dock (+ Space / + Tab):\n%s", view)
 	}
 	if strings.Contains(h.RowText(0), "connected") {
 		t.Fatalf("healthy TopBar should omit noisy 'connected' text, got %q", h.RowText(0))

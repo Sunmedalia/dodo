@@ -135,6 +135,28 @@ func TestConfigSectionsToggleThemePersistAndReload(t *testing.T) {
 		}
 	}
 
+	// Sidebar Layout option appears in General and cycles stacked -> tabs on Enter.
+	th.SendKey(tcell.KeyRune, '1', tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "Sidebar Layout") {
+		t.Fatalf("expected General section to expose Sidebar Layout setting:\n%s", th.ViewText())
+	}
+	for range 6 {
+		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(context.Background())
+	fp.mu.Lock()
+	gotSidebarLayout := ""
+	for _, u := range fp.updates {
+		if u.SidebarLayout != nil {
+			gotSidebarLayout = *u.SidebarLayout
+		}
+	}
+	fp.mu.Unlock()
+	if gotSidebarLayout != "tabs" {
+		t.Fatalf("expected toggling Sidebar Layout from default stacked to emit 'tabs', got %q", gotSidebarLayout)
+	}
+
 	// 'r' reloads config from disk.
 	th.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
 	th.DrainCmds(context.Background())

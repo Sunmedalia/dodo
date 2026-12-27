@@ -69,12 +69,59 @@ func (m *WorkbenchModel) isSidebarRowHovered(row sidebarRow) bool {
 		return m.hoverHitID == fmt.Sprintf("sidebar:close:tab:%d:%d", row.WorkspaceID, row.TabID) ||
 			m.hoverHitID == fmt.Sprintf("sidebar:toggle:tab:%d:%d", row.WorkspaceID, row.TabID)
 	case sidebarRowPane:
-		return row.PaneUID != "" && m.hoverHitID == "sidebar:close:pane:"+row.PaneUID
+		if row.PaneUID == "" {
+			return false
+		}
+		if strings.HasPrefix(row.ID, "sidebar:agent:pane:") {
+			return m.hoverHitID == "sidebar:agent:close:pane:"+row.PaneUID
+		}
+		return m.hoverHitID == "sidebar:close:pane:"+row.PaneUID
 	}
 	return false
 }
 
-func (m *WorkbenchModel) handleSidebarButtonClick(id string, index int) (runtime.Cmd, bool) {
+func (m *WorkbenchModel) handleSidebarButtonClick(id string, index, ax, ay int) (runtime.Cmd, bool) {
+	if rest, ok := strings.CutPrefix(id, "sidebar:section:toggle:"); ok {
+		var sec int
+		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
+			m.sidebarSectionCollapsed[sec] = !m.sidebarSectionCollapsed[sec]
+			if !m.sidebarSectionCollapsed[sec] && stackedSidebarSections[sec] == sidebarModeGroups {
+				return m.loadSidebarGroupsCmd(), true
+			}
+		}
+		return nil, true
+	}
+	if rest, ok := strings.CutPrefix(id, "sidebar:section:new:"); ok {
+		var sec int
+		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
+			switch stackedSidebarSections[sec] {
+			case sidebarModeGroups:
+				return m.openCreateGroupForm(), true
+			case sidebarModeAgents:
+				return m.openNewAgentDropdown(ax, ay+1), true
+			default:
+				m.openNewWorkspaceForm(false)
+			}
+		}
+		return nil, true
+	}
+	if rest, ok := strings.CutPrefix(id, "sidebar:scroll:up:"); ok {
+		var sec int
+		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
+			m.scrollSidebarSection(sec, -3)
+		}
+		return nil, true
+	}
+	if rest, ok := strings.CutPrefix(id, "sidebar:scroll:down:"); ok {
+		var sec int
+		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
+			m.scrollSidebarSection(sec, 3)
+		}
+		return nil, true
+	}
+	if uid, ok := strings.CutPrefix(id, "sidebar:agent:close:pane:"); ok && uid != "" {
+		return m.requestClosePane(uid), true
+	}
 	if rest, ok := strings.CutPrefix(id, "sidebar:close:ws:"); ok {
 		var wsID int
 		if _, err := fmt.Sscanf(rest, "%d", &wsID); err == nil {
@@ -98,7 +145,7 @@ func (m *WorkbenchModel) handleSidebarButtonClick(id string, index int) (runtime
 		return m.openNewTabPicker(), true
 	}
 	if id == "sidebar:settings" {
-		return m.focusOrSplitKind("config"), true
+		return m.openOrFocusTabKind("config", "Settings"), true
 	}
 	if id == "sidebar:find_agent" {
 		m.openAgentSwitcher()
@@ -152,7 +199,60 @@ func (m *WorkbenchModel) handleSidebarButtonClick(id string, index int) (runtime
 	return nil, false
 }
 
+func (m *WorkbenchModel) sidebarSectionAtY(y int) int {
+	for i := range stackedSidebarSections {
+		r := m.sidebarSectionBandRects[i]
+		if r.H > 0 && y >= r.Y && y < r.Y+r.H {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *WorkbenchModel) scrollSidebarSection(secIdx, delta int) {
+	if secIdx < 0 || secIdx >= len(stackedSidebarSections) {
+		return
+	}
+	mode := stackedSidebarSections[secIdx]
+	rows := m.buildSidebarRowsForMode(mode, nil)
+	listH := max(1, m.sidebarSectionListRects[secIdx].H)
+	if mode == sidebarModeGroups && listH >= 2 {
+		listH = max(1, listH/2)
+	}
+	maxScroll := max(0, len(rows)-listH)
+	m.sidebarSectionScroll[secIdx] = max(0, min(maxScroll, m.sidebarSectionScroll[secIdx]+delta))
+}
+
+func (m *WorkbenchModel) scrollSidebarSectionToTrackY(secIdx, y int) {
+	if secIdx < 0 || secIdx >= len(stackedSidebarSections) {
+		return
+	}
+	r := m.sidebarSectionSBRects[secIdx]
+	total := m.sidebarSectionSBTotal[secIdx]
+	visible := m.sidebarSectionSBVisible[secIdx]
+	if r.H <= 0 || total <= visible {
+		return
+	}
+	trackY := r.Y
+	trackH := r.H
+	if r.H >= 3 {
+		trackY++
+		trackH -= 2
+	}
+	maxOff := max(0, total-visible)
+	if trackH <= 1 {
+		m.sidebarSectionScroll[secIdx] = 0
+		return
+	}
+	rel := min(max(0, y-trackY), trackH-1)
+	m.sidebarSectionScroll[secIdx] = min(maxOff, max(0, rel*maxOff/(trackH-1)))
+}
+
 func (m *WorkbenchModel) scrollSidebar(delta int) {
+	if m.sidebarLayout == sidebarLayoutStacked {
+		m.scrollSidebarSection(int(m.sidebarMode), delta)
+		return
+	}
 	rows := m.buildSidebarRows()
 	listH := max(1, m.sidebarListRect.H)
 	if m.sidebarMode == sidebarModeGroups && listH >= 2 {
@@ -262,6 +362,9 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		default:
 			m.sidebarMode = sidebarModeSpaces
 		}
+		if m.sidebarLayout == sidebarLayoutStacked {
+			m.sidebarSectionCollapsed[int(m.sidebarMode)] = false
+		}
 		m.sidebarIdx = 0
 		m.sidebarScroll = 0
 		if m.sidebarMode == sidebarModeGroups {
@@ -277,6 +380,9 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		default:
 			m.sidebarMode = sidebarModeSpaces
 		}
+		if m.sidebarLayout == sidebarLayoutStacked {
+			m.sidebarSectionCollapsed[int(m.sidebarMode)] = false
+		}
 		m.sidebarIdx = 0
 		m.sidebarScroll = 0
 		if m.sidebarMode == sidebarModeGroups {
@@ -287,12 +393,42 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		if len(rows) > 0 && m.sidebarIdx < len(rows)-1 {
 			m.sidebarIdx++
 			m.keepSidebarSelectionVisible()
+		} else if m.sidebarLayout == sidebarLayoutStacked {
+			cur := int(m.sidebarMode)
+			for next := cur + 1; next < len(stackedSidebarSections); next++ {
+				if m.sidebarSectionCollapsed[next] {
+					continue
+				}
+				nextMode := stackedSidebarSections[next]
+				nextRows := m.buildSidebarRowsForMode(nextMode, nil)
+				if len(nextRows) > 0 || next == len(stackedSidebarSections)-1 {
+					m.sidebarMode = nextMode
+					m.sidebarIdx = 0
+					m.keepSidebarSelectionVisible()
+					break
+				}
+			}
 		}
 		return nil
 	case "k", "up":
 		if m.sidebarIdx > 0 {
 			m.sidebarIdx--
 			m.keepSidebarSelectionVisible()
+		} else if m.sidebarLayout == sidebarLayoutStacked {
+			cur := int(m.sidebarMode)
+			for prev := cur - 1; prev >= 0; prev-- {
+				if m.sidebarSectionCollapsed[prev] {
+					continue
+				}
+				prevMode := stackedSidebarSections[prev]
+				prevRows := m.buildSidebarRowsForMode(prevMode, nil)
+				if len(prevRows) > 0 || prev == 0 {
+					m.sidebarMode = prevMode
+					m.sidebarIdx = max(0, len(prevRows)-1)
+					m.keepSidebarSelectionVisible()
+					break
+				}
+			}
 		}
 		return nil
 	case "g", "home":
@@ -411,7 +547,11 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 			return m.openCreateGroupForm()
 		}
 		if m.sidebarMode == sidebarModeAgents {
-			return m.openNewTabPicker()
+			anchorY := m.sidebarRect.Y + 2
+			if m.sidebarLayout == sidebarLayoutStacked && m.sidebarSectionBandRects[1].H > 0 {
+				anchorY = m.sidebarSectionBandRects[1].Y + 1
+			}
+			return m.openNewAgentDropdown(m.sidebarRect.X+2, anchorY)
 		}
 		m.openNewWorkspaceForm(false)
 		return nil
@@ -508,6 +648,19 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 }
 
 func (m *WorkbenchModel) keepSidebarSelectionVisible() {
+	if m.sidebarLayout == sidebarLayoutStacked {
+		secIdx := int(m.sidebarMode)
+		listH := max(1, m.sidebarSectionListRects[secIdx].H)
+		if m.sidebarMode == sidebarModeGroups && listH >= 2 {
+			listH = max(1, listH/2)
+		}
+		if m.sidebarIdx < m.sidebarSectionScroll[secIdx] {
+			m.sidebarSectionScroll[secIdx] = m.sidebarIdx
+		} else if m.sidebarIdx >= m.sidebarSectionScroll[secIdx]+listH {
+			m.sidebarSectionScroll[secIdx] = m.sidebarIdx - listH + 1
+		}
+		return
+	}
 	listH := max(1, m.sidebarListRect.H)
 	if m.sidebarMode == sidebarModeGroups && listH >= 2 {
 		listH = max(1, listH/2)

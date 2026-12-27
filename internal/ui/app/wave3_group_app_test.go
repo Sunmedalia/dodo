@@ -189,11 +189,11 @@ func TestWave3GroupSidebarMenusShortcutsHostActionsAndOwnerHide(t *testing.T) {
 	h.Draw()
 	view := h.ViewText()
 
-	// 1. Groups tab badge shows paused warning & 2-line row shows "#arch" + "2 members · paused · API parity".
-	if !strings.Contains(view, "Groups·⚠1") && !strings.Contains(view, "Groups·!1") {
-		t.Fatalf("expected Groups tab paused badge in sidebar:\n%s", view)
+	// 1. Groups section badge shows paused warning & 2-line row shows "#arch" + "2 members · paused · API parity".
+	if !strings.Contains(view, "Groups ⚠1") && !strings.Contains(view, "Groups !1") && !strings.Contains(view, "Groups·⚠1") && !strings.Contains(view, "Groups·!1") {
+		t.Fatalf("expected Groups paused badge in sidebar:\n%s", view)
 	}
-	if !strings.Contains(view, "#arch") || !strings.Contains(view, "2 members · paused · API") {
+	if !strings.Contains(view, "#arch") || !strings.Contains(view, "2 members · paused") {
 		t.Fatalf("expected 2-line rich group row in sidebar:\n%s", view)
 	}
 

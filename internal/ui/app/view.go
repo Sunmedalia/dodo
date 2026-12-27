@@ -156,16 +156,19 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		ZIndex:  10,
 	}, th)
 
-	// Brand / active project switcher + workspace switcher live inside the sidebar column.
+	// Active project/directory header lives inside the sidebar column.
+	// Spaces are already listed directly underneath in the sidebar, so avoid
+	// repeating a redundant workspace dropdown beside the project switcher.
 	if m.sidebarRect.W > 0 {
 		brandLimit := min(endX, m.sidebarEdgeRect.X)
+		projName := m.activeProjectDisplayName()
 		if m.opts.ListProjects != nil {
-			projName := m.activeProjectDisplayName()
 			caret := m.asciiGlyph("▾", "v")
 			projLabel := projName + " " + caret
-			maxProjW := min(20, max(8, brandLimit-x))
-			if projBadge, _ := m.otherProjectsAttentionBadge(); projBadge != "" {
-				maxProjW = max(6, maxProjW-render.MeasureWidth(projBadge)-1)
+			projBadge, projTone := m.otherProjectsAttentionBadge()
+			maxProjW := brandLimit - x
+			if projBadge != "" {
+				maxProjW = max(4, maxProjW-render.MeasureWidth(projBadge)-1)
 			}
 			if x+4 <= brandLimit && maxProjW >= 4 {
 				pw := kit.DrawButton(c, hm, x, rect.Y, min(maxProjW, brandLimit-x), kit.ButtonSpec{
@@ -176,7 +179,7 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 					ZIndex:  10,
 				}, th)
 				x += pw
-				if projBadge, projTone := m.otherProjectsAttentionBadge(); projBadge != "" {
+				if projBadge != "" {
 					pbW := render.MeasureWidth(projBadge) + 1
 					if x+pbW <= brandLimit {
 						st := tcell.StyleDefault.Foreground(kit.ToneColor(projTone, th)).Background(th.Surface1).Bold(true)
@@ -188,28 +191,9 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 					}
 				}
 			}
-		} else if x+5 <= brandLimit {
-			brandW := c.DrawText(x, rect.Y, min(5, brandLimit-x), " DODO", th.BaseStyle().Bold(true))
+		} else if x+2 <= brandLimit {
+			brandW := c.DrawTextEllipsis(x, rect.Y, brandLimit-x, " "+projName, th.BaseStyle().Bold(true))
 			x += brandW
-		}
-		ws := m.store.ActiveWorkspace()
-		if ws != nil && x+3 < brandLimit {
-			wsLabel := ws.Title
-			if wsLabel == "" {
-				wsLabel = ws.Ref
-			}
-			maxWS := min(22, max(8, rect.W/5))
-			maxWS = min(maxWS, brandLimit-x)
-			if maxWS >= 4 {
-				w := kit.DrawButton(c, hm, x, rect.Y, min(maxWS, endX-x), kit.ButtonSpec{
-					ID:      "topbar:workspace",
-					Label:   wsLabel + " " + m.asciiGlyph("▾", "v"),
-					Tone:    kit.ToneNeutral,
-					Hovered: m.hoverHitID == "topbar:workspace",
-					ZIndex:  10,
-				}, th)
-				x += w
-			}
 		}
 		// Align the first tab's leading edge directly over the sidebar border column.
 		if m.sidebarEdgeRect.X >= x {
