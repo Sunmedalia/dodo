@@ -36,6 +36,7 @@ func (m *Model) openSelectedMCPSecretsModal(ctx pane.Context) uirt.Cmd {
 }
 
 func (m *Model) openMCPSecretsModalFor(srv appport.EcosystemMCPInfo) {
+	m.cfgOverlay.remoteFetchSeq++
 	md := kit.NewModal("agent:mcp-secrets:"+m.paneUID, "Bound MCP Secrets · "+srv.ID)
 	md.WidthPct = 70
 	md.HeightPct = 66
@@ -448,9 +449,7 @@ func (m *Model) renderMCPSecretsInRect(body *render.Canvas, hm *render.HitMap, r
 	if st.selected >= st.scroll+listH {
 		st.scroll = st.selected - listH + 1
 	}
-	if st.scroll < 0 {
-		st.scroll = 0
-	}
+	st.scroll = max(0, min(st.scroll, max(0, len(st.rows)-listH)))
 	hasScroll := len(st.rows) > listH && contentRect.W > 4
 	contentW := contentRect.W
 	if hasScroll {

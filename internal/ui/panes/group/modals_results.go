@@ -57,10 +57,10 @@ func (m *Model) finishContextMenuAction(act kit.MenuAction, ctx pane.Context) ru
 			m.focusedRoundRef = ref
 			return m.loadRoundCmd(m.activeGroupID, ref)
 		case "msg:reply":
-			m.replyToCode = msg.Code
-			m.focus = focusComposer
-			m.composer.Focused = true
+			m.startReplyToMessage(msg)
 			return nil
+		case "msg:jump_sender":
+			return m.openSelectedMessageTarget(msg, ctx)
 		case "msg:copy":
 			if ctx.CopyText != nil {
 				ctx.CopyText(msg.Body)
@@ -68,6 +68,66 @@ func (m *Model) finishContextMenuAction(act kit.MenuAction, ctx pane.Context) ru
 			}
 			return nil
 		}
+	}
+	switch item.ID {
+	case "mode:parallel", "mode:sequential", "mode:independent":
+		if m.activeGroupID != "" {
+			modeVal := strings.TrimPrefix(item.ID, "mode:")
+			return m.updatePolicyCmd(m.activeGroupID, appport.GroupPolicyPatch{DispatchMode: &modeVal})
+		}
+	case "mode:policy":
+		m.openPolicyModal(ctx)
+		return nil
+	case "grp_act:add":
+		return m.openAddMemberPickerCmd(ctx)
+	case "grp_act:search":
+		return m.openSearchModalCmd("")
+	case "grp_act:rounds":
+		return m.openRoundsPickerModalCmd()
+	case "grp_act:decisions":
+		return m.openDecisionsModalCmd()
+	case "grp_act:goal":
+		m.openGoalModal(ctx)
+		return nil
+	case "grp_act:council":
+		m.openCouncilModal(ctx)
+		return nil
+	case "grp_act:task":
+		m.openTaskModal("dodo", "")
+		return nil
+	case "grp_act:topic":
+		m.openEditTopicModal()
+		return nil
+	case "grp_act:policy":
+		m.openPolicyModal(ctx)
+		return nil
+	case "grp_act:wake":
+		if m.activeGroupID != "" {
+			return m.wakeMembersCmd(m.activeGroupID, nil, nil)
+		}
+	case "grp_act:hide":
+		if m.activeGroupID != "" {
+			return m.hideMembersCmd(m.activeGroupID, nil)
+		}
+	case "grp_act:export":
+		if m.activeGroupID != "" {
+			return m.exportMarkdownCmd(m.activeGroupID, "")
+		}
+	case "grp_act:compact":
+		if m.activeGroupID != "" {
+			return m.compactMembersCmd(m.activeGroupID, "")
+		}
+	case "grp_act:help":
+		m.openHelpModal()
+		return nil
+	case "grp_act:clear":
+		return m.executeSlashCommand("/clear", ctx)
+	case "grp_act:archive":
+		return m.executeSlashCommand("/archive", ctx)
+	case "grp_act:unarchive":
+		return m.executeSlashCommand("/unarchive", ctx)
+	case "grp_act:delete":
+		return m.executeSlashCommand("/delete", ctx)
 	}
 	return nil
 }
@@ -414,11 +474,12 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 		})
 	case modalTask:
 		return m.startTaskCmd(appport.GroupStartTaskRequest{
-			Group:    m.activeGroupID,
-			RoundRef: m.focusedRoundRef,
-			AgentID:  strings.TrimSpace(res.Values["agent"]),
-			Title:    strings.TrimSpace(res.Values["title"]),
-			Spec:     strings.TrimSpace(res.Values["spec"]),
+			Group:     m.activeGroupID,
+			RoundRef:  m.focusedRoundRef,
+			AgentID:   strings.TrimSpace(res.Values["agent"]),
+			Title:     strings.TrimSpace(res.Values["title"]),
+			Spec:      strings.TrimSpace(res.Values["spec"]),
+			RequestID: newTaskRequestID(),
 		})
 	case modalRecordDecision:
 		var refs []string

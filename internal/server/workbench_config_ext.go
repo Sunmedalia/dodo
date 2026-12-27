@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -284,22 +285,33 @@ func (s *WorkbenchDomainService) WorkbenchUpsertProvider(ctx context.Context, re
 			existing.MaxOutputTokens = req.MaxOutputTokens
 		}
 	}
-	if len(req.RemoveModelIDs) > 0 && len(existing.Models) > 0 {
-		removeSet := make(map[string]bool, len(req.RemoveModelIDs))
+	var removeSet map[string]bool
+	if len(req.RemoveModelIDs) > 0 {
+		removeSet = make(map[string]bool, len(req.RemoveModelIDs))
 		for _, rid := range req.RemoveModelIDs {
 			if k := strings.ToLower(strings.TrimSpace(rid)); k != "" {
 				removeSet[k] = true
 			}
 		}
-		if len(removeSet) > 0 {
-			kept := make([]config.ModelConfig, 0, len(existing.Models))
-			for _, m := range existing.Models {
-				if !removeSet[strings.ToLower(strings.TrimSpace(m.ID))] {
-					kept = append(kept, m)
-				}
+		for _, rm := range req.Models {
+			if k := strings.ToLower(strings.TrimSpace(rm.ID)); k != "" && removeSet[k] {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("model %q cannot be both added and removed", rm.ID))
 			}
-			existing.Models = kept
 		}
+		for _, mid := range req.ModelIDs {
+			if k := strings.ToLower(strings.TrimSpace(mid)); k != "" && removeSet[k] {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("model %q cannot be both added and removed", mid))
+			}
+		}
+	}
+	if len(removeSet) > 0 && len(existing.Models) > 0 {
+		kept := make([]config.ModelConfig, 0, len(existing.Models))
+		for _, m := range existing.Models {
+			if !removeSet[strings.ToLower(strings.TrimSpace(m.ID))] {
+				kept = append(kept, m)
+			}
+		}
+		existing.Models = kept
 	}
 	if len(req.Models) > 0 {
 		existing.Models = mergeProviderRemoteModels(existing.Models, req.Models, req.RefreshExistingModels)

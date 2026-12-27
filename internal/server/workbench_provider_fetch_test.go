@@ -331,4 +331,32 @@ func TestWorkbenchUpsertProviderRemoveModelIDsAndDefaultReconcile(t *testing.T) 
 	if gotIDs["model-b"].ContextWindow != 64000 {
 		t.Fatalf("expected untouched model-b preserved, got %+v", gotIDs["model-b"])
 	}
+
+	// Overlapping RemoveModelIDs and Models must be rejected rather than silently wiping settings.
+	if _, err := svc.WorkbenchUpsertProvider(ctx, appport.ProviderUpsertRequest{
+		ID:             "magpie",
+		MergeOnly:      true,
+		RemoveModelIDs: []string{"MODEL-B"},
+		Models:         []appport.RemoteModelInfo{{ID: "model-b", Name: "Clobbered"}},
+	}); err == nil {
+		t.Fatalf("expected error when same model ID appears in both RemoveModelIDs and Models")
+	}
+
+	// Disabling the current default model via upsert_model reconciles DefaultModel to remaining enabled model.
+	if _, err := svc.WorkbenchMutateEcosystem(ctx, appport.EcosystemMutationRequest{
+		Op:        "upsert_model",
+		Key:       "magpie",
+		Value:     "model-b",
+		Secondary: "Model B",
+		BoolVal:   true,
+	}); err != nil {
+		t.Fatalf("WorkbenchMutateEcosystem upsert_model disable: %v", err)
+	}
+	snap2, err := svc.WorkbenchGetConfig(ctx)
+	if err != nil {
+		t.Fatalf("WorkbenchGetConfig after disable: %v", err)
+	}
+	if snap2.DefaultProvider != "magpie" || snap2.DefaultModel != "model-c" {
+		t.Fatalf("expected default reconciled to magpie/model-c after disabling model-b, got %s/%s", snap2.DefaultProvider, snap2.DefaultModel)
+	}
 }

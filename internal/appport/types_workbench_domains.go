@@ -435,6 +435,7 @@ type ConfigSnapshot struct {
 	ThemeOverrides             map[string]string    `json:"themeOverrides,omitempty"`
 	MouseCapture               bool                 `json:"mouseCapture"`
 	SidebarShowPanes           bool                 `json:"sidebarShowPanes"`
+	SidebarLayout              string               `json:"sidebarLayout,omitempty"`
 	ActivityIcons              string               `json:"activityIcons,omitempty"`
 	DesktopNotifications       string               `json:"desktopNotifications,omitempty"`
 	TerminalNotificationsInbox bool                 `json:"terminalNotificationsInbox"`
@@ -472,6 +473,7 @@ type ConfigUpdateRequest struct {
 	ResetThemeOverrides        bool      `json:"resetThemeOverrides,omitempty"`
 	MouseCapture               *bool     `json:"mouseCapture,omitempty"`
 	SidebarShowPanes           *bool     `json:"sidebarShowPanes,omitempty"`
+	SidebarLayout              *string   `json:"sidebarLayout,omitempty"`
 	ActivityIcons              *string   `json:"activityIcons,omitempty"`
 	DesktopNotifications       *string   `json:"desktopNotifications,omitempty"`
 	TerminalNotificationsInbox *bool     `json:"terminalNotificationsInbox,omitempty"`

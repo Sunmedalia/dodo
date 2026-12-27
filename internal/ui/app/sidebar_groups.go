@@ -6,14 +6,11 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/panes/group"
-	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
-	"github.com/gdamore/tcell/v3"
 )
 
 type opsGroupActionDoneMsg struct {
@@ -37,19 +34,47 @@ func bindGroupPaneInitial(pm pane.Model, groupID string) {
 	}
 }
 
-func (m *WorkbenchModel) sidebarGroupsPausedCount() int {
-	n := 0
-	for _, g := range m.ops.sidebarGroups {
-		if !g.Archived && g.LoopGuard.Paused {
-			n++
+func (m *WorkbenchModel) sidebarGroupLiveCounts(groupID string) (perms, running int, hasErr bool) {
+	if groupID == "" {
+		return 0, 0, false
+	}
+	for _, p := range m.store.Snapshot.Panes {
+		if p.OwnerGroupID != groupID {
+			continue
+		}
+		perms += paneApprovalCount(p)
+		if isPaneRunning(p) {
+			running++
+		}
+		if isPaneError(p) {
+			hasErr = true
 		}
 	}
-	return n
+	return perms, running, hasErr
+}
+
+func (m *WorkbenchModel) sidebarGroupsLiveCounts() (attention, running int) {
+	for _, g := range m.ops.sidebarGroups {
+		if g.Archived {
+			continue
+		}
+		p, r, _ := m.sidebarGroupLiveCounts(g.ID)
+		if g.LoopGuard.Paused {
+			p++
+		}
+		attention += p
+		running += r
+	}
+	return attention, running
 }
 
 func (m *WorkbenchModel) sidebarGroupsTabLabel() string {
-	if n := m.sidebarGroupsPausedCount(); n > 0 {
-		return fmt.Sprintf("Groups·%s%d", m.asciiGlyph("⚠", "!"), n)
+	attn, running := m.sidebarGroupsLiveCounts()
+	if attn > 0 {
+		return fmt.Sprintf("Groups·%s%d", m.asciiGlyph("⚠", "!"), attn)
+	}
+	if running > 0 {
+		return fmt.Sprintf("Groups·%s%d", m.asciiGlyph("●", "*"), running)
 	}
 	return "Groups"
 }
@@ -92,21 +117,27 @@ func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
 		if g.MemberCount == 1 {
 			memWord = "member"
 		}
+		var perms, running int
+		var hasErr bool
+		if !g.Archived {
+			perms, running, hasErr = m.sidebarGroupLiveCounts(g.ID)
+		}
 		var meta []string
 		meta = append(meta, fmt.Sprintf("%d %s", g.MemberCount, memWord))
 		if g.Archived {
 			meta = append(meta, "archived")
 		} else if g.LoopGuard.Paused {
 			meta = append(meta, "paused")
+			perms++
 		}
-		if topic := strings.TrimSpace(g.Topic); topic != "" {
+		topic := strings.TrimSpace(g.Topic)
+		if strings.EqualFold(g.Name, "general") && topic == "Default agent group channel" {
+			topic = ""
+		}
+		if topic != "" {
 			meta = append(meta, topic)
 		} else if g.MsgCount > 0 {
 			meta = append(meta, fmt.Sprintf("%d msgs", g.MsgCount))
-		}
-		perms := 0
-		if !g.Archived && g.LoopGuard.Paused {
-			perms = 1
 		}
 		rows = append(rows, sidebarRow{
 			Kind:        sidebarRowGroup,
@@ -115,131 +146,13 @@ func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
 			Sublabel:    strings.Join(meta, " · "),
 			Active:      activeGID != "" && g.ID == activeGID,
 			Permissions: perms,
+			HasError:    hasErr,
 			Hidden:      g.Archived,
-			Running:     g.MemberCount,
+			Running:     running,
 			GroupID:     g.ID,
 		})
 	}
-	m.sidebarRows = rows
 	return rows
-}
-
-func (m *WorkbenchModel) renderGroupSidebarList(
-	c *render.Canvas,
-	hm *render.HitMap,
-	rect layout.Rect,
-	rows []sidebarRow,
-	curY, listH, contentW int,
-) (visibleRows int, hasSB bool) {
-	rowH := 2
-	if listH < 2 {
-		rowH = 1
-	}
-	visibleRows = max(1, listH/rowH)
-	hasSB = len(rows) > visibleRows && rect.W >= 12
-	if hasSB {
-		contentW = max(1, rect.W-1)
-	}
-	m.sidebarListRect = layout.Rect{X: rect.X, Y: curY, W: contentW, H: listH}
-
-	maxScroll := max(0, len(rows)-visibleRows)
-	if m.sidebarScroll > maxScroll {
-		m.sidebarScroll = maxScroll
-	}
-	if m.sidebarScroll < 0 {
-		m.sidebarScroll = 0
-	}
-
-	for vi := 0; vi < visibleRows && m.sidebarScroll+vi < len(rows); vi++ {
-		idx := m.sidebarScroll + vi
-		row := rows[idx]
-		y := curY + vi*rowH
-		if y >= curY+listH {
-			break
-		}
-		h := min(rowH, curY+listH-y)
-		rowRect := layout.Rect{X: rect.X, Y: y, W: contentW, H: h}
-		kbdSelected := m.sidebarFocused && idx == m.sidebarIdx
-		hovered := m.isSidebarRowHovered(row)
-		m.renderGroupSidebarRow(c, hm, rowRect, row, idx, kbdSelected, hovered)
-	}
-	return visibleRows, hasSB
-}
-
-func (m *WorkbenchModel) renderGroupSidebarRow(
-	c *render.Canvas,
-	hm *render.HitMap,
-	rect layout.Rect,
-	row sidebarRow,
-	idx int,
-	kbdSelected, hovered bool,
-) {
-	th := m.theme
-	bg := th.Surface0
-	rowSt := th.BaseStyle().Foreground(th.TextPrimary)
-	if row.Hidden {
-		rowSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
-	}
-	switch {
-	case kbdSelected || row.Active:
-		bg = th.SurfaceAccent
-		rowSt = th.SelectionStyle()
-	case hovered:
-		bg = th.Surface2
-		rowSt = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
-	}
-	c.Fill(rect, ' ', rowSt)
-
-	// Left selection bar across both lines.
-	for y := rect.Y; y < rect.Y+rect.H; y++ {
-		if kbdSelected || row.Active {
-			c.SetCell(rect.X, y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
-		} else {
-			c.SetCell(rect.X, y, ' ', rowSt)
-		}
-	}
-
-	x := rect.X + 2
-	rightX := rect.X + rect.W - 1
-	drawChip := func(text string, tone kit.BadgeTone) {
-		if text == "" || rightX <= x+4 {
-			return
-		}
-		w := render.MeasureWidth(text)
-		if rightX-w <= x+2 {
-			return
-		}
-		st := tcell.StyleDefault.Foreground(kit.ToneColor(tone, th)).Background(bg).Bold(true)
-		c.DrawText(rightX-w, rect.Y, w, text, st)
-		rightX -= w + 1
-	}
-
-	if row.Permissions > 0 {
-		drawChip(m.asciiGlyph("⚠", "!"), kit.ToneWarning)
-	} else if row.Hidden {
-		drawChip("arch", kit.ToneNeutral)
-	}
-	if x < rightX {
-		c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt.Bold(!row.Hidden))
-	}
-	if rect.H >= 2 && row.Sublabel != "" && rect.W > 4 {
-		subSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
-		if row.Permissions > 0 {
-			subSt = tcell.StyleDefault.Foreground(th.Warning).Background(bg)
-		}
-		c.DrawTextEllipsis(rect.X+2, rect.Y+1, max(1, rect.W-3), row.Sublabel, subSt)
-	}
-
-	if hm != nil {
-		hm.Add(render.HitTarget{
-			Rect:   rect,
-			Kind:   render.HitSidebarItem,
-			ID:     row.ID,
-			Index:  idx,
-			Data:   row,
-			ZIndex: 5,
-		})
-	}
 }
 
 func (m *WorkbenchModel) openGroupSidebarContextMenu(row sidebarRow, anchorX, anchorY int) {
@@ -338,10 +251,7 @@ func (m *WorkbenchModel) handleGroupSidebarKey(name string, rows []sidebarRow) (
 		m.sidebarFocused = false
 		return m.openGroupPaneWithAction(sel.GroupID, "members"), true
 	case "left", "h":
-		m.sidebarMode = sidebarModeAgents
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return nil, true
+		return m.selectSidebarMode(sidebarModeAgents), true
 	case "t":
 		return nil, true
 	case "a":
@@ -531,10 +441,31 @@ func (m *WorkbenchModel) openGroupPaneWithAction(groupID, action string) runtime
 			return m.focusAndSelectGroupPane(p.UID, groupID, action)
 		}
 	}
-	// 3. Split a new group pane and deliver selection + action once snapshot registers it.
+	// 3. When no specific groupID is requested, reuse any existing group tab in the active workspace.
+	if groupID == "" {
+		if ws := m.store.ActiveWorkspace(); ws != nil {
+			for _, p := range m.store.Snapshot.Panes {
+				if p.WorkspaceID == ws.ID && !p.Collapsed && canonicalKind(p.Kind) == "group" {
+					return m.focusAndSelectGroupPane(p.UID, groupID, action)
+				}
+			}
+		}
+	}
+	// 4. Open a dedicated new Group tab (never split the current working pane)
+	// and deliver selection + action once the snapshot registers it.
 	m.ops.pendingGroupID = groupID
 	m.ops.pendingGroupAction = action
-	return m.splitFocused("right", "group")
+	title := "Group"
+	if grp := m.findSidebarGroup(groupID); grp != nil && strings.TrimSpace(grp.Name) != "" {
+		title = "#" + strings.TrimSpace(grp.Name)
+	}
+	focus := true
+	return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
+		Workspace: m.activeWorkspaceRef(),
+		Kind:      "group",
+		Title:     title,
+		Focus:     &focus,
+	})
 }
 
 func (m *WorkbenchModel) focusAndSelectGroupPane(paneUID, groupID, action string) runtime.Cmd {

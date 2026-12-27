@@ -110,6 +110,7 @@ type agentCfgState struct {
 	mcpLive            map[string]appport.MCPServerStatusInfo
 	mcpSecrets         *mcpSecretsModalState
 	mcpDetail          *mcpDetailModalState
+	remoteFetchSeq     uint64
 }
 
 type mcpSecretRow struct {
@@ -167,13 +168,18 @@ type remoteModelPickerState struct {
 	filter       *inputbuf.TextInput
 }
 
+func normModelID(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
+}
+
 func (rp *remoteModelPickerState) syncCounts() (toAdd, toRemove, kept int) {
 	if rp == nil {
 		return 0, 0, 0
 	}
 	for _, mod := range rp.models {
-		isExisting := rp.existing != nil && rp.existing[strings.ToLower(mod.ID)]
-		isChecked := rp.checked[mod.ID]
+		key := normModelID(mod.ID)
+		isExisting := rp.existing != nil && rp.existing[key]
+		isChecked := rp.checked[key]
 		switch {
 		case isChecked && !isExisting:
 			toAdd++
@@ -192,7 +198,7 @@ func (rp *remoteModelPickerState) checkedCount() int {
 	}
 	n := 0
 	for _, mod := range rp.models {
-		if rp.checked[mod.ID] {
+		if rp.checked[normModelID(mod.ID)] {
 			n++
 		}
 	}
@@ -206,6 +212,7 @@ type agentCfgEcoLoadedMsg struct {
 }
 
 type agentCfgRemoteModelsMsg struct {
+	seq          uint64
 	probe        formProbe
 	refresh      *remoteModelPickerState
 	res          appport.FetchModelsResult
@@ -278,6 +285,7 @@ func (m *Model) clearAgentCfgStatus() {
 }
 
 func (m *Model) switchAgentCfgTab(tab agentCfgTab) {
+	m.cfgOverlay.remoteFetchSeq++
 	m.cfgOverlay.tab = tab
 	m.cfgOverlay.selected = 0
 	m.cfgOverlay.scroll = 0
@@ -289,6 +297,7 @@ func (m *Model) switchAgentCfgTab(tab agentCfgTab) {
 }
 
 func (m *Model) openAgentConfigOverlay(tab agentCfgTab) uirt.Cmd {
+	m.cfgOverlay.remoteFetchSeq++
 	if m.cfgOverlay.modal == nil {
 		md := kit.NewModal("agent:cfg:"+m.paneUID, "Agent Configuration")
 		md.WidthPct = 86
@@ -323,6 +332,7 @@ func (m *Model) openAgentConfigOverlay(tab agentCfgTab) uirt.Cmd {
 }
 
 func (m *Model) closeAgentConfigOverlay() {
+	m.cfgOverlay.remoteFetchSeq++
 	m.cfgOverlay.open = false
 	m.cfgOverlay.waitRelease = false
 	m.cfgOverlay.loading = false
@@ -507,6 +517,9 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		return nil, true
 
 	case agentCfgRemoteModelsMsg:
+		if ev.seq != 0 && ev.seq != m.cfgOverlay.remoteFetchSeq {
+			return nil, true
+		}
 		m.cfgOverlay.loading = false
 		m.cfgOverlay.loadingText = ""
 		if ev.probe.stale(m.cfgOverlay.form) {
@@ -518,7 +531,7 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		if ev.testOnly {
 			if ev.err != nil {
 				msg := "✗ Connection failed: " + ev.err.Error()
-				if m.cfgOverlay.form != nil {
+				if ev.forFormDraft && m.cfgOverlay.form != nil {
 					m.cfgOverlay.form.SetStatus(msg, kit.ToneError)
 				}
 				m.setAgentCfgStatus(msg, kit.ToneError)
@@ -532,7 +545,7 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 			if ev.res.EnrichedFrom != "" {
 				msg += " (" + ev.res.EnrichedFrom + ")"
 			}
-			if m.cfgOverlay.form != nil {
+			if ev.forFormDraft && m.cfgOverlay.form != nil {
 				m.cfgOverlay.form.SetStatus(msg, kit.ToneSuccess)
 			}
 			m.setAgentCfgStatus(msg, kit.ToneSuccess)
@@ -552,12 +565,15 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 			existingIDs := make(map[string]bool)
 			for _, mod := range m.cfgOverlay.snap.Models {
 				if strings.EqualFold(mod.ProviderID, ev.res.ProviderID) {
-					existingIDs[strings.ToLower(strings.TrimSpace(mod.ModelID))] = true
+					existingIDs[normModelID(mod.ModelID)] = true
 				}
 			}
 			var matched []appport.RemoteModelInfo
+			seen := make(map[string]bool)
 			for _, rm := range ev.res.Models {
-				if existingIDs[strings.ToLower(strings.TrimSpace(rm.ID))] {
+				k := normModelID(rm.ID)
+				if k != "" && existingIDs[k] && !seen[k] {
+					seen[k] = true
 					matched = append(matched, rm)
 				}
 			}
@@ -574,10 +590,26 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 				MergeOnly:             true,
 			}), true
 		}
-		if !m.cfgOverlay.open || (!ev.forFormDraft && m.cfgOverlay.form != nil) {
+		if !m.cfgOverlay.open {
 			return nil, true
 		}
-		if len(ev.res.Models) == 0 {
+		if !ev.forFormDraft && ev.refresh == nil && (m.cfgOverlay.form != nil || m.cfgOverlay.remote != nil || m.cfgOverlay.presetPicker != nil || m.cfgOverlay.mcpSecrets != nil || m.cfgOverlay.mcpDetail != nil) {
+			return nil, true
+		}
+		// Deduplicate remote models by trimmed lowercase ID so case-variants
+		// never double-count or produce conflicting add+remove requests.
+		dedupModels := make([]appport.RemoteModelInfo, 0, len(ev.res.Models))
+		seenRemote := make(map[string]bool, len(ev.res.Models))
+		for _, item := range ev.res.Models {
+			item.ID = strings.TrimSpace(item.ID)
+			k := normModelID(item.ID)
+			if k == "" || seenRemote[k] {
+				continue
+			}
+			seenRemote[k] = true
+			dedupModels = append(dedupModels, item)
+		}
+		if len(dedupModels) == 0 {
 			msg := "No models returned by " + ev.res.ProviderID
 			if ev.forFormDraft && m.cfgOverlay.form != nil {
 				m.cfgOverlay.form.SetStatus(msg, kit.ToneWarning)
@@ -589,25 +621,31 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		existing := make(map[string]bool)
 		for _, mod := range m.cfgOverlay.snap.Models {
 			if strings.EqualFold(mod.ProviderID, ev.res.ProviderID) {
-				existing[strings.ToLower(mod.ModelID)] = true
+				if k := normModelID(mod.ModelID); k != "" {
+					existing[k] = true
+				}
 			}
 		}
 		checked := make(map[string]bool)
 		if ev.forFormDraft && m.cfgOverlay.form != nil {
 			for _, part := range strings.Split(m.cfgOverlay.form.FieldValue("models"), ",") {
-				if p := strings.ToLower(strings.TrimSpace(part)); p != "" {
+				if p := normModelID(part); p != "" {
 					checked[p] = true
 				}
 			}
 		}
 		rm := kit.NewModal("agent:remote-models:"+m.paneUID, "Select Models · "+ev.res.ProviderID)
-		finalChecked := make(map[string]bool)
-		for _, item := range ev.res.Models {
-			low := strings.ToLower(item.ID)
+		finalChecked := make(map[string]bool, len(dedupModels))
+		for _, item := range dedupModels {
+			k := normModelID(item.ID)
 			if ev.refresh != nil {
-				finalChecked[item.ID] = ev.refresh.checked[item.ID]
-			} else if existing[low] || checked[low] {
-				finalChecked[item.ID] = true
+				if wasChecked, ok := ev.refresh.checked[k]; ok {
+					finalChecked[k] = wasChecked
+				} else if existing[k] {
+					finalChecked[k] = true
+				}
+			} else if existing[k] || checked[k] {
+				finalChecked[k] = true
 			}
 		}
 		prevFilter := newRemoteModelFilterInput()
@@ -620,7 +658,7 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		}
 		m.cfgOverlay.remote = &remoteModelPickerState{
 			providerID:   ev.res.ProviderID,
-			models:       ev.res.Models,
+			models:       dedupModels,
 			checked:      finalChecked,
 			existing:     existing,
 			onlyNew:      prevOnlyNew,
@@ -633,9 +671,9 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 			filter:       prevFilter,
 		}
 		if ev.forFormDraft && m.cfgOverlay.form != nil {
-			m.cfgOverlay.form.SetStatus(fmt.Sprintf("✓ Fetched %d models (%dms)", len(ev.res.Models), ev.res.LatencyMs), kit.ToneSuccess)
+			m.cfgOverlay.form.SetStatus(fmt.Sprintf("✓ Fetched %d models (%dms)", len(dedupModels), ev.res.LatencyMs), kit.ToneSuccess)
 		}
-		m.setNotice(fmt.Sprintf("Fetched %d models from %s", len(ev.res.Models), ev.res.ProviderID), kit.ToneSuccess, ctx)
+		m.setNotice(fmt.Sprintf("Fetched %d models from %s", len(dedupModels), ev.res.ProviderID), kit.ToneSuccess, ctx)
 		return nil, true
 	}
 	return nil, false

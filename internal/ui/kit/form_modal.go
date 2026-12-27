@@ -16,6 +16,7 @@ const (
 	FieldToggle
 	FieldSelect
 	FieldCombo
+	FieldSection
 )
 
 // FormField defines a single editable row inside a FormModal.
@@ -79,11 +80,12 @@ type FormModal struct {
 	OnChange                func(fieldID string, fm *FormModal)
 	Validate                func(values map[string]string, bools map[string]bool) string
 
-	scrollY       int
-	maxScroll     int
-	lastFocusIdx  int
-	focusDirty    bool
-	lastMouseBtns tcell.ButtonMask
+	scrollY        int
+	maxScroll      int
+	lastFocusIdx   int
+	focusDirty     bool
+	advRevealDirty bool
+	lastMouseBtns  tcell.ButtonMask
 }
 
 // NewFormModal constructs a centered FormModal with standard keyboard hints.
@@ -171,7 +173,6 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 		}
 		fm.Fields[i] = f
 	}
-	fm.FocusIdx = 0
 	fm.Error = ""
 	fm.Status = ""
 	fm.StatusTone = ToneNeutral
@@ -181,54 +182,14 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	fm.OnChange = nil
 	fm.Validate = nil
 	fm.Data = data
+	fm.FocusIdx = fm.firstFocusableField()
 	fm.scrollY = 0
 	fm.maxScroll = 0
-	fm.lastFocusIdx = 0
+	fm.lastFocusIdx = fm.FocusIdx
 	fm.focusDirty = true
+	fm.advRevealDirty = false
 	fm.lastMouseBtns = 0
 	fm.WaitRelease = false
-}
-
-// Values returns the current string values keyed by field ID.
-func (fm *FormModal) Values() map[string]string {
-	out := make(map[string]string, len(fm.Fields))
-	for i := range fm.Fields {
-		f := &fm.Fields[i]
-		switch f.Kind {
-		case FieldText, FieldCombo:
-			out[f.ID] = f.input.Value()
-		case FieldMultiline:
-			if f.multi != nil {
-				out[f.ID] = f.multi.FullText()
-			} else {
-				out[f.ID] = f.Value
-			}
-		case FieldSelect:
-			if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
-				out[f.ID] = f.Options[f.OptionIdx]
-			} else {
-				out[f.ID] = f.Value
-			}
-		case FieldToggle:
-			if f.BoolValue {
-				out[f.ID] = "true"
-			} else {
-				out[f.ID] = "false"
-			}
-		}
-	}
-	return out
-}
-
-// Bools returns the current boolean values of toggle fields keyed by field ID.
-func (fm *FormModal) Bools() map[string]bool {
-	out := make(map[string]bool)
-	for i := range fm.Fields {
-		if fm.Fields[i].Kind == FieldToggle {
-			out[fm.Fields[i].ID] = fm.Fields[i].BoolValue
-		}
-	}
-	return out
 }
 
 // FieldValue returns the current string value of fieldID.
@@ -375,12 +336,32 @@ func (fm *FormModal) notifyChange(fieldID string) {
 	}
 }
 
+func (fm *FormModal) isFocusableField(idx int) bool {
+	if fm == nil || idx < 0 || idx >= len(fm.Fields) {
+		return false
+	}
+	f := fm.Fields[idx]
+	return f.Kind != FieldSection && (!f.Advanced || fm.ShowAdvanced)
+}
+
+func (fm *FormModal) firstFocusableField() int {
+	if fm == nil {
+		return -1
+	}
+	for i := range fm.Fields {
+		if fm.isFocusableField(i) {
+			return i
+		}
+	}
+	return -1
+}
+
 func (fm *FormModal) hasAdvancedFields() bool {
 	if fm == nil {
 		return false
 	}
 	for i := range fm.Fields {
-		if fm.Fields[i].Advanced {
+		if fm.Fields[i].Advanced && fm.Fields[i].Kind != FieldSection {
 			return true
 		}
 	}
@@ -390,7 +371,7 @@ func (fm *FormModal) hasAdvancedFields() bool {
 func (fm *FormModal) advancedCount() int {
 	n := 0
 	for i := range fm.Fields {
-		if fm.Fields[i].Advanced {
+		if fm.Fields[i].Advanced && fm.Fields[i].Kind != FieldSection {
 			n++
 		}
 	}
@@ -398,15 +379,22 @@ func (fm *FormModal) advancedCount() int {
 }
 
 func (fm *FormModal) stepFocus(delta int) {
-	n := len(fm.Fields)
-	if n == 0 {
+	if fm == nil || len(fm.Fields) == 0 || delta == 0 {
 		return
 	}
-	cur := max(0, min(fm.FocusIdx, n-1))
-	for step := 0; step < n; step++ {
-		cur = (cur + delta + n) % n
-		if !fm.Fields[cur].Advanced || fm.ShowAdvanced {
-			fm.FocusIdx = cur
+	n := len(fm.Fields)
+	if !fm.isFocusableField(fm.FocusIdx) {
+		if first := fm.firstFocusableField(); first >= 0 {
+			fm.FocusIdx = first
+			fm.focusDirty = true
+		}
+		return
+	}
+	cur := fm.FocusIdx
+	for step := 1; step <= n; step++ {
+		cand := (cur + delta*step + n*step) % n
+		if fm.isFocusableField(cand) {
+			fm.FocusIdx = cand
 			fm.focusDirty = true
 			return
 		}
@@ -418,26 +406,31 @@ func (fm *FormModal) toggleAdvanced(focusFirst bool) {
 		return
 	}
 	fm.ShowAdvanced = !fm.ShowAdvanced
-	fm.focusDirty = true
 	if fm.ShowAdvanced {
 		if focusFirst {
 			for i := range fm.Fields {
-				if fm.Fields[i].Advanced {
+				if fm.Fields[i].Advanced && fm.Fields[i].Kind != FieldSection {
 					fm.FocusIdx = i
-					break
+					fm.focusDirty = true
+					return
 				}
 			}
 		}
+		// Clicking the Advanced toggle expands in place without snapping scrollY
+		// back to FocusIdx; nudge only enough to show the newly revealed fields.
+		fm.advRevealDirty = true
 		return
 	}
+	fm.advRevealDirty = false
 	if fm.FocusIdx >= 0 && fm.FocusIdx < len(fm.Fields) && fm.Fields[fm.FocusIdx].Advanced {
 		for i := len(fm.Fields) - 1; i >= 0; i-- {
-			if !fm.Fields[i].Advanced {
+			if fm.isFocusableField(i) {
 				fm.FocusIdx = i
+				fm.focusDirty = true
 				return
 			}
 		}
-		fm.FocusIdx = 0
+		fm.FocusIdx = -1
 	}
 }
 
@@ -458,6 +451,9 @@ func (fm *FormModal) trySubmit() FormResult {
 			val = f.multi.FullText()
 		}
 		if (f.Kind == FieldText || f.Kind == FieldMultiline || f.Kind == FieldCombo) && strings.TrimSpace(val) == "" {
+			if f.Advanced {
+				fm.ShowAdvanced = true
+			}
 			fm.Error = f.Label + " is required"
 			fm.FocusIdx = i
 			fm.focusDirty = true
@@ -521,7 +517,16 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		}
 		return FormResult{Handled: true}
 	}
-	f := &fm.Fields[max(0, min(fm.FocusIdx, len(fm.Fields)-1))]
+	if !fm.isFocusableField(fm.FocusIdx) {
+		fm.FocusIdx = fm.firstFocusableField()
+	}
+	if !fm.isFocusableField(fm.FocusIdx) {
+		if name == "enter" {
+			return fm.trySubmit()
+		}
+		return FormResult{Handled: true}
+	}
+	f := &fm.Fields[fm.FocusIdx]
 	switch f.Kind {
 	case FieldToggle:
 		switch name {

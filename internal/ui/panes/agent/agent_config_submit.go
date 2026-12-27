@@ -206,6 +206,12 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 		if err != nil {
 			if fm != nil {
 				fm.Error = err.Error()
+				if !fm.ShowAdvanced {
+					low := strings.ToLower(err.Error())
+					if strings.Contains(low, "timeout") || strings.Contains(low, "header") || strings.Contains(low, "context") || strings.Contains(low, "token") || strings.Contains(low, "max ") {
+						fm.ShowAdvanced = true
+					}
+				}
 			}
 			return nil
 		}

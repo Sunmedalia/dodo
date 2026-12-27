@@ -15,6 +15,9 @@ import (
 )
 
 func (m *Model) openAgentCfgAddForm(ctx pane.Context) uirt.Cmd {
+	m.cfgOverlay.modelFilterActive = false
+	m.cfgOverlay.safetyFilterActive = false
+	m.cfgOverlay.remoteFetchSeq++
 	switch m.cfgOverlay.tab {
 	case agentCfgProviders:
 		m.openProviderPresetPicker()
@@ -484,6 +487,8 @@ func (m *Model) fetchAgentCfgRemoteModelsForProvider(pid string, forceRefresh bo
 		m.setNotice("Select a provider first", kit.ToneWarning, ctx)
 		return nil
 	}
+	m.cfgOverlay.remoteFetchSeq++
+	seq := m.cfgOverlay.remoteFetchSeq
 	m.cfgOverlay.loading = true
 	m.cfgOverlay.loadingText = "Fetching /models for " + pid + "…"
 	m.setNotice("Fetching /models for "+pid+"…", kit.ToneInfo, ctx)
@@ -492,7 +497,7 @@ func (m *Model) fetchAgentCfgRemoteModelsForProvider(pid string, forceRefresh bo
 			ProviderID:           pid,
 			ForceRefreshMetadata: forceRefresh,
 		})
-		return agentCfgRemoteModelsMsg{res: res, err: err}
+		return agentCfgRemoteModelsMsg{seq: seq, res: res, err: err}
 	}
 }
 
@@ -504,12 +509,14 @@ func (m *Model) testSelectedProviderCmd(ctx pane.Context) uirt.Cmd {
 		m.setNotice("Select a provider first", kit.ToneWarning, ctx)
 		return nil
 	}
+	m.cfgOverlay.remoteFetchSeq++
+	seq := m.cfgOverlay.remoteFetchSeq
 	m.cfgOverlay.loading = true
 	m.cfgOverlay.loadingText = "Testing connection to " + pid + "…"
 	m.setNotice("Testing connection to "+pid+"…", kit.ToneInfo, ctx)
 	return func(c context.Context) uirt.Msg {
 		res, err := adv.FetchProviderModelsWithOptions(ensureCtx(c), appport.FetchModelsRequest{ProviderID: pid})
-		return agentCfgRemoteModelsMsg{res: res, err: err, testOnly: true}
+		return agentCfgRemoteModelsMsg{seq: seq, res: res, err: err, testOnly: true}
 	}
 }
 
@@ -553,6 +560,8 @@ func (m *Model) syncSelectedProviderModelsCmd(ctx pane.Context) uirt.Cmd {
 		m.setNotice("Select a model or provider first", kit.ToneWarning, ctx)
 		return nil
 	}
+	m.cfgOverlay.remoteFetchSeq++
+	seq := m.cfgOverlay.remoteFetchSeq
 	m.cfgOverlay.loading = true
 	m.cfgOverlay.loadingText = "Syncing limits & metadata for " + pid + "…"
 	m.setNotice("Syncing limits & metadata for "+pid+"…", kit.ToneInfo, ctx)
@@ -561,7 +570,7 @@ func (m *Model) syncSelectedProviderModelsCmd(ctx pane.Context) uirt.Cmd {
 			ProviderID:           pid,
 			ForceRefreshMetadata: true,
 		})
-		return agentCfgRemoteModelsMsg{res: res, err: err, syncBatch: true}
+		return agentCfgRemoteModelsMsg{seq: seq, res: res, err: err, syncBatch: true}
 	}
 }
 

@@ -490,10 +490,26 @@ func (m *WorkbenchModel) openSettingsSection(section string) runtime.Cmd {
 			return runtime.Batch(cmds...)
 		}
 	}
+	if ws := m.store.ActiveWorkspace(); ws != nil {
+		for _, p := range m.store.Snapshot.Panes {
+			if p.WorkspaceID == ws.ID && !p.Collapsed && canonicalKind(p.Kind) == "config" {
+				var cmds []runtime.Cmd
+				if cmd := m.focusPaneByUID(p.UID); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if sec != "" {
+					if cmd := m.forwardToPaneUID(p.UID, pane.FocusActionMsg{PaneUID: p.UID, Action: sec}); cmd != nil {
+						cmds = append(cmds, cmd)
+					}
+				}
+				return runtime.Batch(cmds...)
+			}
+		}
+	}
 	if sec != "" {
 		m.ops.pendingConfigSection = sec
 	}
-	return m.focusOrSplitKind("config")
+	return m.openOrFocusTabKind("config", "Settings")
 }
 
 func (m *WorkbenchModel) openAgentConfigTab(tab string) runtime.Cmd {

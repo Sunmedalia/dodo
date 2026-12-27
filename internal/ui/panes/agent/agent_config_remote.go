@@ -25,10 +25,11 @@ func (m *Model) applyRemoteModelSelection(ctx pane.Context) uirt.Cmd {
 	var removeIDs []string
 	toAdd, toRemove, kept := rp.syncCounts()
 	for _, mod := range rp.models {
-		if rp.checked[mod.ID] {
+		key := normModelID(mod.ID)
+		if rp.checked[key] {
 			checkedIDs = append(checkedIDs, mod.ID)
 			checkedMods = append(checkedMods, mod)
-		} else if !rp.forFormDraft && rp.existing != nil && rp.existing[strings.ToLower(mod.ID)] {
+		} else if !rp.forFormDraft && rp.existing != nil && rp.existing[key] {
 			removeIDs = append(removeIDs, mod.ID)
 		}
 	}
@@ -94,12 +95,14 @@ func (m *Model) refreshRemoteModelsCmd(ctx pane.Context) uirt.Cmd {
 	}
 	forDraft := rp.forFormDraft
 	draftCopy := rp.draftReq
+	m.cfgOverlay.remoteFetchSeq++
+	seq := m.cfgOverlay.remoteFetchSeq
 	m.cfgOverlay.loading = true
 	m.cfgOverlay.loadingText = "Refreshing /models + metadata for " + rp.providerID + "…"
 	m.setNotice("Refreshing /models + metadata for "+rp.providerID+"…", kit.ToneInfo, ctx)
 	return func(c context.Context) uirt.Msg {
 		res, err := adv.FetchProviderModelsWithOptions(ensureCtx(c), req)
-		return agentCfgRemoteModelsMsg{refresh: rp, res: res, err: err, forFormDraft: forDraft, draftReq: draftCopy}
+		return agentCfgRemoteModelsMsg{seq: seq, refresh: rp, res: res, err: err, forFormDraft: forDraft, draftReq: draftCopy}
 	}
 }
 
@@ -111,13 +114,13 @@ func (m *Model) toggleAllFilteredRemoteModels() {
 	filtered := m.filteredRemoteModels(rp)
 	allOn := len(filtered) > 0
 	for _, mod := range filtered {
-		if !rp.checked[mod.ID] {
+		if !rp.checked[normModelID(mod.ID)] {
 			allOn = false
 			break
 		}
 	}
 	for _, mod := range filtered {
-		rp.checked[mod.ID] = !allOn
+		rp.checked[normModelID(mod.ID)] = !allOn
 	}
 }
 
@@ -160,8 +163,8 @@ func (m *Model) handleRemoteModelPickerKey(ev *tcell.EventKey, ctx pane.Context)
 		return nil
 	case "space":
 		if rp.selected >= 0 && rp.selected < len(filtered) {
-			id := filtered[rp.selected].ID
-			rp.checked[id] = !rp.checked[id]
+			key := normModelID(filtered[rp.selected].ID)
+			rp.checked[key] = !rp.checked[key]
 		}
 		return nil
 	case "ctrl+a":
@@ -232,8 +235,8 @@ func (m *Model) handleRemoteModelPickerMouse(ev *tcell.EventMouse, primaryPresse
 		case remoteModelRowHit:
 			if d.index >= 0 && d.index < len(filtered) {
 				rp.selected = d.index
-				id := filtered[d.index].ID
-				rp.checked[id] = !rp.checked[id]
+				key := normModelID(filtered[d.index].ID)
+				rp.checked[key] = !rp.checked[key]
 			}
 			return nil
 		case remoteModelActionHit:
@@ -356,6 +359,11 @@ func (m *Model) renderRemoteModelPickerInRect(body *render.Canvas, hm *render.Hi
 			body.SetIMEAnchor(fx, y)
 		} else {
 			curOff := render.MeasureWidth(q)
+			if rp.filter != nil {
+				rs := rp.filter.Runes()
+				cur := max(0, min(rp.filter.Cursor(), len(rs)))
+				curOff = render.MeasureWidth(string(rs[:cur]))
+			}
 			body.DrawTextEllipsis(fx, y, avail, q, tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
 			body.SetIMEAnchor(fx+min(curOff, avail-1), y)
 		}
@@ -487,8 +495,9 @@ func (m *Model) renderRemoteModelPickerInRect(body *render.Canvas, hm *render.Hi
 			body.SetCell(area.X, ry, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
 		}
 
-		isExisting := rp.existing != nil && rp.existing[strings.ToLower(mod.ID)]
-		isChecked := rp.checked[mod.ID]
+		key := normModelID(mod.ID)
+		isExisting := rp.existing != nil && rp.existing[key]
+		isChecked := rp.checked[key]
 		mark, markSt, statusLbl, statusSt := remoteModelMarkAndStatus(isChecked, isExisting, rp.forFormDraft, rowBG, th)
 		body.DrawText(area.X+2, ry, 3, mark, markSt)
 

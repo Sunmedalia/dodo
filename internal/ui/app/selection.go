@@ -166,10 +166,11 @@ func (m *WorkbenchModel) isInteractiveInnerHit(x, y int) bool {
 	}
 	switch tgt.Kind {
 	case render.HitButton:
-		// Exempt CodeView lines (:line) and Agent tool/thinking toggle headers
-		// so plain drag-selection works across code and transcript cards;
+		// Exempt CodeView lines (:line), Agent tool/thinking toggle headers,
+		// and Group timeline body selection targets (:tlsel:) so plain
+		// drag-selection and double/triple-click copy work across content;
 		// deferred click-on-release handles simple clicks cleanly.
-		if strings.HasSuffix(tgt.ID, ":line") || strings.HasPrefix(tgt.ID, "agent:toggle:") {
+		if strings.HasSuffix(tgt.ID, ":line") || strings.HasPrefix(tgt.ID, "agent:toggle:") || strings.Contains(tgt.ID, ":tlsel:") {
 			return false
 		}
 		return true

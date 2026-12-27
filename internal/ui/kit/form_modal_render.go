@@ -16,11 +16,8 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 	if fm == nil || fm.Modal == nil || c == nil {
 		return
 	}
-	if len(fm.Fields) > 0 {
-		fm.FocusIdx = max(0, min(fm.FocusIdx, len(fm.Fields)-1))
-		if fm.Fields[fm.FocusIdx].Advanced {
-			fm.ShowAdvanced = true
-		}
+	if len(fm.Fields) > 0 && fm.FocusIdx >= 0 && !fm.isFocusableField(fm.FocusIdx) {
+		fm.FocusIdx = fm.firstFocusableField()
 	}
 
 	// Auto-size height to fit visible fields comfortably.
@@ -71,11 +68,8 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 	if fm.Modal != nil {
 		modalID = fm.Modal.ID
 	}
-	if len(fm.Fields) > 0 {
-		fm.FocusIdx = max(0, min(fm.FocusIdx, len(fm.Fields)-1))
-		if fm.Fields[fm.FocusIdx].Advanced {
-			fm.ShowAdvanced = true
-		}
+	if len(fm.Fields) > 0 && fm.FocusIdx >= 0 && !fm.isFocusableField(fm.FocusIdx) {
+		fm.FocusIdx = fm.firstFocusableField()
 	}
 
 	bg := th.PopupBG()
@@ -98,6 +92,7 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 	}
 	layouts := make([]fieldLayout, len(fm.Fields))
 	advToggleY := -1
+	firstAdvIdx := -1
 	totalRows := 0
 	for i, f := range fm.Fields {
 		if f.Advanced {
@@ -107,6 +102,9 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 			}
 			if !fm.ShowAdvanced {
 				continue
+			}
+			if firstAdvIdx < 0 && f.Kind != FieldSection {
+				firstAdvIdx = i
 			}
 		}
 		fl := fieldLayout{visible: true}
@@ -142,11 +140,16 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 	fm.maxScroll = max(0, totalRows-viewH)
 
 	if len(layouts) > 0 && (fm.focusDirty || fm.FocusIdx != fm.lastFocusIdx) {
-		fl := layouts[fm.FocusIdx]
-		if fl.visible {
+		if fm.FocusIdx >= 0 && fm.FocusIdx < len(layouts) && layouts[fm.FocusIdx].visible {
+			fl := layouts[fm.FocusIdx]
 			topY := fl.startY
 			if fl.hasSec {
 				topY = fl.secY
+			} else if fm.FocusIdx > 0 && fm.Fields[fm.FocusIdx-1].Kind == FieldSection && layouts[fm.FocusIdx-1].visible {
+				secTop := layouts[fm.FocusIdx-1].startY
+				if viewH <= 0 || fl.startY+fl.contentH-secTop <= viewH {
+					topY = secTop
+				}
 			}
 			if topY < fm.scrollY {
 				fm.scrollY = topY
@@ -156,12 +159,31 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 		}
 		fm.lastFocusIdx = fm.FocusIdx
 		fm.focusDirty = false
+	} else if fm.advRevealDirty {
+		if fm.ShowAdvanced && firstAdvIdx >= 0 && viewH > 0 {
+			advFl := layouts[firstAdvIdx]
+			advEnd := advFl.startY + advFl.contentH
+			if advEnd > fm.scrollY+viewH {
+				want := advEnd - viewH
+				if advToggleY >= 0 && want > advToggleY {
+					want = advToggleY
+				}
+				if want > fm.scrollY {
+					fm.scrollY = want
+				}
+			}
+		}
+		fm.advRevealDirty = false
 	}
 	fm.scrollY = max(0, min(fm.scrollY, fm.maxScroll))
 
-	x := rect.X + 1
+	x := rect.X
+	w := rect.W
+	if rect.W > 2 {
+		x = rect.X + 1
+		w = rect.W - 2
+	}
 	hasScroll := fm.maxScroll > 0 && rect.W > 4 && viewH > 0
-	w := max(1, rect.W-2)
 	if hasScroll {
 		w = max(1, rect.W-3)
 	}
@@ -239,6 +261,16 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 			label += " *"
 		}
 		switch f.Kind {
+		case FieldSection:
+			if sy >= rect.Y && sy < limitY {
+				secSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+				prefix := "── " + f.Label
+				pw := body.DrawTextEllipsis(x, sy, w, prefix, secSt)
+				if pw+1 < w {
+					body.DrawHLine(x+pw+1, sy, w-pw-1, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg))
+				}
+			}
+
 		case FieldToggle:
 			if sy >= rect.Y && sy < limitY {
 				check := "[ ]"
@@ -375,7 +407,7 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 
 		hitTop := max(rect.Y, sy)
 		hitBot := min(limitY, sy+fl.contentH)
-		if hm != nil && hitBot > hitTop {
+		if hm != nil && hitBot > hitTop && f.Kind != FieldSection {
 			hm.Add(render.HitTarget{
 				Rect:   layout.Rect{X: x, Y: hitTop, W: w, H: hitBot - hitTop},
 				Kind:   render.HitButton,
@@ -395,31 +427,40 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 		)
 	}
 
+	bannerW := max(1, rect.X+rect.W-x)
+	if rect.W > 2 {
+		bannerW = rect.W - 2
+	}
 	if fm.Error != "" && btnRowY-1 >= rect.Y {
 		errSt := tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
-		body.DrawTextEllipsis(x, btnRowY-1, max(1, rect.W-2), "✗ "+fm.Error, errSt)
+		body.DrawTextEllipsis(x, btnRowY-1, bannerW, "✗ "+fm.Error, errSt)
 	} else if fm.Status != "" && btnRowY-1 >= rect.Y {
 		stColor := th.TextSecondary
 		if fm.StatusTone != ToneNeutral {
 			stColor = ToneColor(fm.StatusTone, th)
 		}
 		stStyle := tcell.StyleDefault.Foreground(stColor).Background(bg).Bold(fm.StatusTone == ToneSuccess || fm.StatusTone == ToneError)
-		body.DrawTextEllipsis(x, btnRowY-1, max(1, rect.W-2), fm.Status, stStyle)
+		body.DrawTextEllipsis(x, btnRowY-1, bannerW, fm.Status, stStyle)
 	}
 
 	subID := modalID + ":submit"
 	canID := modalID + ":cancel"
 	bx := x
-	endBtnX := rect.X + rect.W - 1
-	bx += DrawButton(body, hm, bx, btnRowY, max(1, endBtnX-bx), ButtonSpec{
-		ID:      subID,
-		Label:   fm.SubmitLabel,
-		Tone:    ToneAccent,
-		Hovered: fm.HoverID == subID,
-		Primary: true,
-		ZIndex:  bodyZ + 2,
-		Data:    formHitData{modalID: modalID, action: "submit"},
-	}, th) + 1
+	endBtnX := rect.X + rect.W
+	if rect.W > 2 {
+		endBtnX = rect.X + rect.W - 1
+	}
+	if bx < endBtnX {
+		bx += DrawButton(body, hm, bx, btnRowY, endBtnX-bx, ButtonSpec{
+			ID:      subID,
+			Label:   fm.SubmitLabel,
+			Tone:    ToneAccent,
+			Hovered: fm.HoverID == subID,
+			Primary: true,
+			ZIndex:  bodyZ + 2,
+			Data:    formHitData{modalID: modalID, action: "submit"},
+		}, th) + 1
+	}
 	for _, act := range fm.ExtraActions {
 		if bx >= endBtnX {
 			break

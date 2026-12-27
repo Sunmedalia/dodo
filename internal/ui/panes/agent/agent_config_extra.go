@@ -386,7 +386,7 @@ func (m *Model) filteredRemoteModels(rp *remoteModelPickerState) []appport.Remot
 	}
 	var out []appport.RemoteModelInfo
 	for _, mod := range rp.models {
-		if rp.onlyNew && rp.existing != nil && rp.existing[strings.ToLower(mod.ID)] {
+		if rp.onlyNew && rp.existing != nil && rp.existing[normModelID(mod.ID)] {
 			continue
 		}
 		if query != "" {

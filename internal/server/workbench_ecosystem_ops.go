@@ -109,10 +109,20 @@ func reconcileDefaultAfterProviderChange(na *config.NativeAgentConfig, deletedPr
 }
 
 func reconcileDefaultAfterProviderModelsChange(na *config.NativeAgentConfig, providerID string) {
-	if na == nil || !strings.EqualFold(strings.TrimSpace(na.DefaultProvider), strings.TrimSpace(providerID)) {
+	pid := strings.TrimSpace(providerID)
+	if na == nil || pid == "" || !strings.EqualFold(strings.TrimSpace(na.DefaultProvider), pid) {
 		return
 	}
-	prov, ok := na.Providers[providerID]
+	prov, ok := na.Providers[pid]
+	if !ok {
+		for k, v := range na.Providers {
+			if strings.EqualFold(strings.TrimSpace(k), pid) {
+				prov = v
+				ok = true
+				break
+			}
+		}
+	}
 	if ok && !prov.Disabled {
 		curDef := strings.TrimSpace(na.DefaultModel)
 		if curDef != "" {
@@ -129,7 +139,7 @@ func reconcileDefaultAfterProviderModelsChange(na *config.NativeAgentConfig, pro
 			}
 		}
 	}
-	reconcileDefaultAfterProviderChange(na, providerID)
+	reconcileDefaultAfterProviderChange(na, pid)
 }
 
 func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
@@ -513,6 +523,9 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op
 			maps.Copy(cp, na.Providers)
 			cp[pid] = prov
 			na.Providers = cp
+			if mc.Disabled {
+				reconcileDefaultAfterProviderModelsChange(na, pid)
+			}
 			return nil
 		}
 		if cfg.FilePath != "" {

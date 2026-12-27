@@ -345,7 +345,7 @@ func TestSidebarEnhancementsAndGroupsSidebarShortcuts(t *testing.T) {
 		t.Fatal("expected ^B h at leftmost pane to focus open sidebar")
 	}
 
-	// 3. '/' in Agents sidebar opens Agent Switcher; 'n' opens New Tab picker.
+	// 3. '/' in Agents sidebar opens Agent Switcher; 'n' opens New Agent dropdown.
 	m.sidebarMode = sidebarModeAgents
 	h.SendKey(tcell.KeyRune, '/', tcell.ModNone)
 	if m.ActiveOverlay() != "agent_switcher" {
@@ -354,8 +354,8 @@ func TestSidebarEnhancementsAndGroupsSidebarShortcuts(t *testing.T) {
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 	m.sidebarFocused = true
 	h.SendKey(tcell.KeyRune, 'n', tcell.ModNone)
-	if m.ActiveOverlay() != "new_tab" {
-		t.Fatalf("expected 'n' in Agents sidebar to open new_tab picker, got %q", m.ActiveOverlay())
+	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "New Agent" {
+		t.Fatalf("expected 'n' in Agents sidebar to open New Agent dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 

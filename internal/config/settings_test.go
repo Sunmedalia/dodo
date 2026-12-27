@@ -82,3 +82,32 @@ func TestSaveShell(t *testing.T) {
 		t.Fatalf("shell = %q", c.Shell)
 	}
 }
+
+func TestSaveSidebarLayout(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	// Default is stacked.
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.EffectiveSidebarLayout() != SidebarLayoutStacked {
+		t.Fatalf("default sidebarLayout = %q, want %q", c.EffectiveSidebarLayout(), SidebarLayoutStacked)
+	}
+
+	if err := SaveSidebarLayout(path, SidebarLayoutTabs); err != nil {
+		t.Fatalf("SaveSidebarLayout(tabs): %v", err)
+	}
+	c, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SidebarLayout != SidebarLayoutTabs || c.EffectiveSidebarLayout() != SidebarLayoutTabs {
+		t.Fatalf("reloaded sidebarLayout = %q", c.SidebarLayout)
+	}
+
+	if err := SaveSidebarLayout(path, "invalid"); err == nil {
+		t.Fatal("expected error for invalid sidebarLayout")
+	}
+}

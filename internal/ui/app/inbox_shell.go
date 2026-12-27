@@ -53,13 +53,15 @@ func (m *WorkbenchModel) openOrToggleInboxTab() runtime.Cmd {
 			m.ops.inboxReturnTabID = curTab.ID
 			m.ops.inboxReturnWSID = ws.ID
 		}
+		focus := true
 		return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
 			Workspace: m.activeWorkspaceRef(),
 			Kind:      "inbox",
 			Title:     "Inbox",
+			Focus:     &focus,
 		})
 	}
-	return m.focusOrSplitKind("inbox")
+	return m.openOrFocusTabKind("inbox", "Inbox")
 }
 
 func (m *WorkbenchModel) closeInboxTabOrPane(paneUID string) runtime.Cmd {

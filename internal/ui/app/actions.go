@@ -579,12 +579,49 @@ func (m *WorkbenchModel) togglePaneKind(kind string) runtime.Cmd {
 	return m.splitFocused("right", want)
 }
 
+// openOrFocusTabKind focuses an existing pane of kind in the active workspace
+// (unhiding if collapsed) or opens a dedicated new tab for kind rather than
+// splitting the active working pane.
+func (m *WorkbenchModel) openOrFocusTabKind(kind, title string) runtime.Cmd {
+	want := canonicalKind(kind)
+	for _, p := range m.activeTabAllPanes() {
+		if canonicalKind(p.Kind) == want {
+			return m.focusPaneByUID(p.UID)
+		}
+	}
+	if ws := m.store.ActiveWorkspace(); ws != nil {
+		for _, p := range m.store.Snapshot.Panes {
+			if p.WorkspaceID == ws.ID && !p.Collapsed && canonicalKind(p.Kind) == want {
+				return m.focusPaneByUID(p.UID)
+			}
+		}
+	}
+	if hidden := m.findCollapsedPaneOfKind(want); hidden != nil {
+		m.pendingFocusUID = hidden.UID
+		return store.ShowPaneCmd(m.opts.Client, hidden.UID)
+	}
+	focus := true
+	return store.NewTabCmd(m.opts.Client, appport.NewTabRequest{
+		Workspace: m.activeWorkspaceRef(),
+		Kind:      want,
+		Title:     title,
+		Focus:     &focus,
+	})
+}
+
 // togglePaneVisibility implements Main Menu pane toggle semantics:
-//   - Open (and >1 pane in tab) -> hide pane
-//   - Collapsed -> restore & focus pane
-//   - Absent -> split right to create pane
+//   - Group / Inbox / Settings open or focus a dedicated tab (never split)
+//   - Other panes: Open (and >1 pane in tab) -> hide; Collapsed -> restore; Absent -> split right
 func (m *WorkbenchModel) togglePaneVisibility(kind string) runtime.Cmd {
 	want := canonicalKind(kind)
+	switch want {
+	case "inbox":
+		return m.openOrToggleInboxTab()
+	case "group":
+		return m.openOrFocusTabKind("group", "Group")
+	case "config":
+		return m.openOrFocusTabKind("config", "Settings")
+	}
 	all := m.activeTabAllPanes()
 	for _, p := range all {
 		if canonicalKind(p.Kind) == want {

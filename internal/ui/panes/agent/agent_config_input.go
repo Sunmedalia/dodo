@@ -310,26 +310,48 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		m.switchAgentCfgTab(d.tab)
 		return nil
 	case agentCfgProvFilterHit:
+		m.cfgOverlay.modelFilterActive = false
+		m.cfgOverlay.safetyFilterActive = false
 		m.cfgOverlay.modelProvFilter = d.providerID
 		m.cfgOverlay.selected = 0
 		m.cfgOverlay.scroll = 0
 		m.rebuildAgentCfgRows()
 		return nil
 	case agentCfgRowHit:
+		m.cfgOverlay.modelFilterActive = false
+		m.cfgOverlay.safetyFilterActive = false
 		if d.index >= 0 && d.index < len(m.cfgOverlay.rows) {
 			// Single click selects so users can inspect or click toolbar actions;
 			// clicking the already-selected row activates/edits it.
 			if m.cfgOverlay.selected == d.index {
-				return m.activateAgentCfgSelected(ctx)
+				cmd := m.activateAgentCfgSelected(ctx)
+				if m.cfgOverlay.form != nil || m.cfgOverlay.presetPicker != nil || m.cfgOverlay.mcpSecrets != nil || m.cfgOverlay.mcpDetail != nil {
+					m.cfgOverlay.waitRelease = true
+					if m.cfgOverlay.form != nil {
+						m.cfgOverlay.form.WaitRelease = true
+					}
+				}
+				return cmd
 			}
 			m.cfgOverlay.selected = d.index
 			return nil
 		}
 		return nil
 	case agentCfgActionHit:
+		if d.action != "filter" {
+			m.cfgOverlay.modelFilterActive = false
+			m.cfgOverlay.safetyFilterActive = false
+		}
 		switch d.action {
 		case "add":
-			return m.openAgentCfgAddForm(ctx)
+			cmd := m.openAgentCfgAddForm(ctx)
+			if m.cfgOverlay.form != nil || m.cfgOverlay.presetPicker != nil {
+				m.cfgOverlay.waitRelease = true
+				if m.cfgOverlay.form != nil {
+					m.cfgOverlay.form.WaitRelease = true
+				}
+			}
+			return cmd
 		case "fetch":
 			return m.fetchAgentCfgRemoteModels(ctx)
 		case "test":
@@ -337,7 +359,11 @@ func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, c
 		case "sync":
 			return m.syncSelectedProviderModelsCmd(ctx)
 		case "secrets":
-			return m.openSelectedMCPSecretsModal(ctx)
+			cmd := m.openSelectedMCPSecretsModal(ctx)
+			if m.cfgOverlay.mcpSecrets != nil {
+				m.cfgOverlay.waitRelease = true
+			}
+			return cmd
 		case "models":
 			m.jumpToSelectedProviderModels()
 		case "fix_perms":
@@ -385,6 +411,9 @@ func (m *Model) handleAgentCfgFormMouse(ev *tcell.EventMouse, primaryPressed boo
 }
 
 func (m *Model) handleAgentCfgPaste(text string) {
+	if m.cfgOverlay.confirm != nil {
+		return
+	}
 	if m.cfgOverlay.remote != nil && m.cfgOverlay.remote.filter != nil {
 		if m.cfgOverlay.remote.filter.Insert(text) {
 			m.cfgOverlay.remote.selected = 0
@@ -392,6 +421,8 @@ func (m *Model) handleAgentCfgPaste(text string) {
 		}
 	} else if m.cfgOverlay.form != nil {
 		m.cfgOverlay.form.HandlePaste(text)
+	} else if m.cfgOverlay.mcpSecrets != nil || m.cfgOverlay.mcpDetail != nil {
+		return
 	} else if m.cfgOverlay.presetPicker != nil {
 		if m.cfgOverlay.presetPicker.Input.Insert(text) {
 			m.cfgOverlay.presetPicker.Refilter()

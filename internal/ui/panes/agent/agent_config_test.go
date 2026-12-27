@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
@@ -677,5 +678,76 @@ func TestAgentConfigMouseSelectThenActivateNavigationAndPresetDedup(t *testing.T
 	// 7. uniquePresetProviderID avoids colliding with existing "openai" provider.
 	if got := m.uniquePresetProviderID("openai"); got != "openai-2" {
 		t.Fatalf("uniquePresetProviderID(openai) = %q, want openai-2", got)
+	}
+
+	// 8. Clicking a Safety row while '/' filter is active clears safetyFilterActive.
+	h.SendKey(tcell.KeyRune, '/', tcell.ModNone)
+	if !m.cfgOverlay.safetyFilterActive {
+		t.Fatalf("expected safetyFilterActive=true after '/'")
+	}
+	h.Draw()
+	if sRow, ok := findHitByID(h.HitMap(), "agent:cfg:row:1"); ok {
+		h.SendMouse(sRow.Rect.X+2, sRow.Rect.Y, tcell.ButtonPrimary, tcell.ModNone)
+		h.SendMouse(sRow.Rect.X+2, sRow.Rect.Y, tcell.ButtonNone, tcell.ModNone)
+		if m.cfgOverlay.safetyFilterActive {
+			t.Fatalf("expected mouse click on row to clear safetyFilterActive")
+		}
+	}
+
+	// 9. Remote model case-variant deduplication, stale seq drop, and Ctrl+R refresh preservation.
+	m.switchAgentCfgTab(agentCfgProviders)
+	m.cfgOverlay.remoteFetchSeq = 10
+	m.handleAgentCfgMsg(agentCfgRemoteModelsMsg{
+		seq: 10,
+		res: appport.FetchModelsResult{
+			ProviderID: "openai",
+			Models: []appport.RemoteModelInfo{
+				{ID: "GPT-5.4", Name: "GPT-5.4"},
+				{ID: "gpt-5.4", Name: "gpt-5.4 dup"},
+				{ID: "o3-mini", Name: "o3-mini"},
+			},
+		},
+	}, pane.Context{})
+	if m.cfgOverlay.remote == nil || len(m.cfgOverlay.remote.models) != 2 {
+		t.Fatalf("expected case-variant remote models deduplicated to 2, got %+v", m.cfgOverlay.remote)
+	}
+	// Stale seq response must NOT overwrite active remote picker.
+	m.handleAgentCfgMsg(agentCfgRemoteModelsMsg{
+		seq: 9,
+		res: appport.FetchModelsResult{
+			ProviderID: "ollama",
+			Models:     []appport.RemoteModelInfo{{ID: "stale-model"}},
+		},
+	}, pane.Context{})
+	if m.cfgOverlay.remote.providerID != "openai" {
+		t.Fatalf("expected stale remote fetch response (seq=9) to be ignored, got provider %q", m.cfgOverlay.remote.providerID)
+	}
+	// Ctrl+R refresh returning a newly-seen existing model must default it to checked (not removed).
+	prevRemote := m.cfgOverlay.remote
+	delete(prevRemote.checked, "gpt-5.4")
+	m.handleAgentCfgMsg(agentCfgRemoteModelsMsg{
+		seq:     10,
+		refresh: prevRemote,
+		res: appport.FetchModelsResult{
+			ProviderID: "openai",
+			Models:     []appport.RemoteModelInfo{{ID: "gpt-5.4"}, {ID: "o3-mini"}},
+		},
+	}, pane.Context{})
+	if !m.cfgOverlay.remote.checked["gpt-5.4"] {
+		t.Fatalf("expected Ctrl+R refresh to keep newly-returned existing model gpt-5.4 checked")
+	}
+	m.cfgOverlay.remote = nil
+
+	// 10. List-triggered Test result (forFormDraft=false) must NOT overwrite an unrelated open form's status.
+	m.openModelForm(nil)
+	m.cfgOverlay.form.SetStatus("clean-status", kit.ToneNeutral)
+	m.handleAgentCfgMsg(agentCfgRemoteModelsMsg{
+		seq:          m.cfgOverlay.remoteFetchSeq,
+		testOnly:     true,
+		forFormDraft: false,
+		res:          appport.FetchModelsResult{ProviderID: "openai", Models: []appport.RemoteModelInfo{{ID: "gpt-4o"}}},
+	}, pane.Context{})
+	if m.cfgOverlay.form.Status != "clean-status" {
+		t.Fatalf("expected list-triggered testOnly response not to corrupt unrelated form status, got %q", m.cfgOverlay.form.Status)
 	}
 }

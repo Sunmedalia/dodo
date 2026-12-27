@@ -60,6 +60,7 @@ type Options struct {
 	StartupToast          string
 	SidebarOpen           *bool
 	SidebarWidth          int
+	SidebarLayout         string
 	OnSaveSidebarState    func(open bool, width int)
 	ASCII                 bool
 	IconMode              string

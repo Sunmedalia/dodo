@@ -420,6 +420,44 @@ func DrawRenderedLine(c *render.Canvas, rect layout.Rect, line md.RenderedLine) 
 	}
 }
 
+// DrawRenderedLineOnBG paints a single md.RenderedLine onto c inside the 1-row
+// rect, substituting replaceBG backgrounds (such as th.Surface0 on tinted
+// cards) with newBG while preserving distinct code/diff backgrounds.
+func DrawRenderedLineOnBG(c *render.Canvas, rect layout.Rect, line md.RenderedLine, replaceBG, newBG tcell.Color) {
+	if replaceBG == newBG {
+		DrawRenderedLine(c, rect, line)
+		return
+	}
+	if c == nil || rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	rebg := func(st tcell.Style) tcell.Style {
+		if st.GetBackground() == replaceBG {
+			return st.Background(newBG)
+		}
+		return st
+	}
+	if line.Fill {
+		c.Fill(layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}, ' ', rebg(line.Style))
+	}
+	if len(line.Runs) > 0 {
+		x := rect.X
+		rem := rect.W
+		for _, run := range line.Runs {
+			if rem <= 0 {
+				break
+			}
+			w := c.DrawText(x, rect.Y, rem, run.Text, rebg(run.Style))
+			x += w
+			rem -= w
+		}
+		return
+	}
+	if line.Text != "" {
+		c.DrawText(rect.X, rect.Y, rect.W, line.Text, rebg(line.Style))
+	}
+}
+
 // MarkdownView renders a scrollable Markdown document backed by a MarkdownCache.
 type MarkdownView struct {
 	ID            string

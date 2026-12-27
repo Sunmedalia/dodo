@@ -182,6 +182,8 @@ func (m *WorkbenchModel) handleLaunchToolsLoaded(msg launchToolsLoadedMsg) {
 		switch lt.menuKind {
 		case "newtab":
 			m.contextMenu.SetItems(m.newTabDropdownItems())
+		case "newagent":
+			m.contextMenu.SetItems(m.newAgentDropdownItems())
 		case "split":
 			m.contextMenu.SetItems(m.splitDropdownItems(lt.menuUID, lt.menuDir))
 		}

@@ -134,6 +134,11 @@ func (m *Model) handleProviderPresetPickerMouse(ev *tcell.EventMouse, primaryPre
 			return nil
 		}
 	}
+	// Gate primary-button drag events so dragging into the preset list after
+	// clicking "+ Add" does not accidentally confirm a preset on mouse move.
+	if ev.Buttons()&tcell.ButtonPrimary != 0 && !primaryPressed {
+		return nil
+	}
 	act := pp.HandleMouse(ev, m.lastHits)
 	if act.Canceled {
 		m.cfgOverlay.presetPicker = nil
@@ -143,14 +148,16 @@ func (m *Model) handleProviderPresetPickerMouse(ev *tcell.EventMouse, primaryPre
 		m.cfgOverlay.presetPicker = nil
 		if act.Item.ID == "__custom" {
 			m.openProviderFormWithPreset(nil)
-			return nil
-		}
-		if preset, ok := act.Item.Data.(config.ProviderPreset); ok {
+		} else if preset, ok := act.Item.Data.(config.ProviderPreset); ok {
 			pCopy := preset
 			m.openProviderFormWithPreset(&pCopy)
-			return nil
+		} else {
+			m.openProviderFormWithPreset(nil)
 		}
-		m.openProviderFormWithPreset(nil)
+		if m.cfgOverlay.form != nil {
+			m.cfgOverlay.form.WaitRelease = true
+		}
+		m.cfgOverlay.waitRelease = true
 	}
 	return nil
 }
@@ -167,11 +174,10 @@ func (m *Model) uniquePresetProviderID(baseID string) string {
 	if !exists[strings.ToLower(baseID)] {
 		return baseID
 	}
-	for n := 2; n < 1000; n++ {
+	for n := 2; ; n++ {
 		cand := fmt.Sprintf("%s-%d", baseID, n)
 		if !exists[strings.ToLower(cand)] {
 			return cand
 		}
 	}
-	return baseID
 }

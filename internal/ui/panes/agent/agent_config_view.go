@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"dodo/internal/core/layout"
+	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
@@ -269,9 +270,21 @@ func (m *Model) renderAgentCfgContent(body *render.Canvas, hm *render.HitMap, re
 				body.SetIMEAnchor(fx, y)
 			}
 		} else {
+			curOff := render.MeasureWidth(q)
+			var activeFilter *inputbuf.TextInput
+			if showSafetyFilter {
+				activeFilter = m.cfgOverlay.safetyFilter
+			} else if showModelFilter {
+				activeFilter = m.cfgOverlay.modelFilter
+			}
+			if activeFilter != nil {
+				rs := activeFilter.Runes()
+				cur := max(0, min(activeFilter.Cursor(), len(rs)))
+				curOff = render.MeasureWidth(string(rs[:cur]))
+			}
 			body.DrawTextEllipsis(fx, y, avail, q, tcell.StyleDefault.Foreground(th.TextPrimary).Background(fBG))
 			if active {
-				body.SetIMEAnchor(fx+min(render.MeasureWidth(q), avail-1), y)
+				body.SetIMEAnchor(fx+min(curOff, avail-1), y)
 			}
 		}
 		y++

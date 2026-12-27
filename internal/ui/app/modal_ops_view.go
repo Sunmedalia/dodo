@@ -9,10 +9,58 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+func (m *WorkbenchModel) configureOpsModalGeometry() {
+	if m.ops.modal == nil {
+		return
+	}
+	if m.ops.kind == opsProjects {
+		rows := m.opsProjectRows()
+		running, recent := 0, 0
+		for _, p := range m.ops.projects {
+			if p.Running {
+				running++
+			} else {
+				recent++
+			}
+		}
+		var subParts []string
+		if running > 0 {
+			subParts = append(subParts, fmt.Sprintf("%d running", running))
+		}
+		if recent > 0 {
+			subParts = append(subParts, fmt.Sprintf("%d recent", recent))
+		}
+		m.ops.modal.Subtitle = strings.Join(subParts, " · ")
+		m.ops.modal.Width = 0
+		m.ops.modal.WidthPct = 58
+		m.ops.modal.MinWidth = 50
+		m.ops.modal.MaxWidth = 78
+		// Compact height fitted to content: border(2) + footer(2) + filter(2) + rows + divider(1) + padding(1).
+		desiredH := len(rows) + 8
+		if len(m.ops.projects) <= 1 && m.ops.projFilter == "" {
+			desiredH += 2 // room for subtle tip line
+		}
+		m.ops.modal.Height = min(22, max(10, desiredH))
+		m.ops.modal.MinHeight = 8
+		m.ops.modal.MaxHeight = 24
+		return
+	}
+	m.ops.modal.Subtitle = ""
+	m.ops.modal.Width = 0
+	m.ops.modal.Height = 0
+	m.ops.modal.WidthPct = 82
+	m.ops.modal.HeightPct = 78
+	m.ops.modal.MinWidth = 32
+	m.ops.modal.MinHeight = 8
+	m.ops.modal.MaxWidth = 112
+	m.ops.modal.MaxHeight = 36
+}
+
 func (m *WorkbenchModel) renderOpsModal(c *render.Canvas, hm *render.HitMap) {
 	if m.ops.modal == nil {
 		return
 	}
+	m.configureOpsModalGeometry()
 	m.ops.modal.Render(c, hm, m.theme, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
 		th := m.theme
 		bg := th.PopupBG()

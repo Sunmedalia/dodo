@@ -7,12 +7,54 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+// Values returns the current string values keyed by field ID (excluding FieldSection).
+func (fm *FormModal) Values() map[string]string {
+	out := make(map[string]string, len(fm.Fields))
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		switch f.Kind {
+		case FieldText, FieldCombo:
+			out[f.ID] = f.input.Value()
+		case FieldMultiline:
+			if f.multi != nil {
+				out[f.ID] = f.multi.FullText()
+			} else {
+				out[f.ID] = f.Value
+			}
+		case FieldSelect:
+			if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
+				out[f.ID] = f.Options[f.OptionIdx]
+			} else {
+				out[f.ID] = f.Value
+			}
+		case FieldToggle:
+			if f.BoolValue {
+				out[f.ID] = "true"
+			} else {
+				out[f.ID] = "false"
+			}
+		}
+	}
+	return out
+}
+
+// Bools returns the current boolean values of toggle fields keyed by field ID.
+func (fm *FormModal) Bools() map[string]bool {
+	out := make(map[string]bool)
+	for i := range fm.Fields {
+		if fm.Fields[i].Kind == FieldToggle {
+			out[fm.Fields[i].ID] = fm.Fields[i].BoolValue
+		}
+	}
+	return out
+}
+
 // HandlePaste inserts pasted text into the focused text/multiline field.
 func (fm *FormModal) HandlePaste(text string) bool {
-	if fm == nil || text == "" || len(fm.Fields) == 0 {
+	if fm == nil || text == "" || !fm.isFocusableField(fm.FocusIdx) {
 		return false
 	}
-	f := &fm.Fields[max(0, min(fm.FocusIdx, len(fm.Fields)-1))]
+	f := &fm.Fields[fm.FocusIdx]
 	if f.Kind == FieldText || f.Kind == FieldCombo {
 		single := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
 		if f.Kind == FieldCombo && !f.customEdit && f.OptionIdx == 0 && strings.EqualFold(strings.TrimSpace(f.input.Value()), "Default") {
@@ -79,7 +121,11 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 	if !ok {
 		return FormResult{Handled: true}
 	}
-	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == fm.Modal.ID {
+	modalID := ""
+	if fm.Modal != nil {
+		modalID = fm.Modal.ID
+	}
+	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == modalID {
 		switch fh.action {
 		case "submit":
 			return fm.trySubmit()
@@ -98,7 +144,7 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 				}
 			}
 		case "combo_prev", "combo_next":
-			if fh.index >= 0 && fh.index < len(fm.Fields) {
+			if fm.isFocusableField(fh.index) {
 				fm.FocusIdx = fh.index
 				fm.focusDirty = true
 				f := &fm.Fields[fh.index]
@@ -125,7 +171,7 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 			}
 			return FormResult{Handled: true}
 		case "field":
-			if fh.index >= 0 && fh.index < len(fm.Fields) {
+			if fm.isFocusableField(fh.index) {
 				fm.FocusIdx = fh.index
 				fm.focusDirty = true
 				f := &fm.Fields[fh.index]

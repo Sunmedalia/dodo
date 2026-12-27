@@ -159,7 +159,7 @@ func (m *WorkbenchModel) handleStatusPillClick(target render.HitTarget, x, y int
 	case "status:return":
 		return m.returnFromNotification()
 	case "status:config_err":
-		return m.focusOrSplitKind("config")
+		return m.openOrFocusTabKind("config", "Settings")
 	case "status:done":
 		return m.openAttentionDropdown("done", ax, ay, true, false)
 	case "status:recent_done", "topbar:recent_done":
@@ -246,32 +246,31 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 	case id == "sidebar:mode:dropdown":
 		m.openSidebarModeDropdown(ax, ay+1)
 	case id == "sidebar:mode:spaces":
-		m.sidebarMode = sidebarModeSpaces
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
+		return m.selectSidebarMode(sidebarModeSpaces)
 	case id == "sidebar:mode:agents":
-		m.sidebarMode = sidebarModeAgents
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
+		return m.selectSidebarMode(sidebarModeAgents)
 	case id == "sidebar:mode:groups":
-		m.sidebarMode = sidebarModeGroups
-		m.sidebarIdx = 0
-		m.sidebarScroll = 0
-		return m.loadSidebarGroupsCmd()
+		return m.selectSidebarMode(sidebarModeGroups)
 	case id == "sidebar:inbox":
 		return m.openOrToggleInboxTab()
 	case id == "sidebar:new_group":
 		return m.openCreateGroupForm()
 	case id == "sidebar:scroll:up", id == "sidebar:scroll:down",
+		strings.HasPrefix(id, "sidebar:scroll:up:"), strings.HasPrefix(id, "sidebar:scroll:down:"),
+		strings.HasPrefix(id, "sidebar:section:toggle:"), strings.HasPrefix(id, "sidebar:section:new:"),
+		strings.HasPrefix(id, "sidebar:agent:close:pane:"),
 		id == "sidebar:new_tab", id == "sidebar:settings",
 		id == "sidebar:find_agent", id == "sidebar:switch_group", id == "sidebar:group_policy",
 		strings.HasPrefix(id, "sidebar:toggle:tab:"), strings.HasPrefix(id, "sidebar:close:"):
-		if cmd, ok := m.handleSidebarButtonClick(id, target.Index); ok {
+		if cmd, ok := m.handleSidebarButtonClick(id, target.Index, ax, ay); ok {
 			return cmd
 		}
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
 		if m.sidebarMode == sidebarModeGroups {
 			return m.openCreateGroupForm()
+		}
+		if m.sidebarMode == sidebarModeAgents {
+			return m.openNewAgentDropdown(ax, ay+1)
 		}
 		m.openNewWorkspaceForm(false)
 	case strings.HasPrefix(id, "sidebar:toggle:"):
