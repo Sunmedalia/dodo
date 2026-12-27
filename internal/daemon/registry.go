@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"dodo/internal/atomicfile"
+	"dodo/internal/pathcanon"
 )
 
 const (
@@ -79,37 +80,13 @@ type Info struct {
 	IdleShutdown       bool
 }
 
-// CanonicalPath returns an absolute, clean path with symlinks resolved on the
-// longest existing prefix so /tmp and /private/tmp (or non-existent files inside
-// symlinked dirs) always compare equal. Filesystem whitespace is preserved verbatim.
+// CanonicalPath returns an absolute, clean path with symlinks and (on macOS)
+// on-disk canonical casing resolved on the longest existing prefix so /tmp and
+// /private/tmp, /volumes/... and /Volumes/..., or non-existent files inside
+// symlinked/mixed-case dirs always compare equal. Filesystem whitespace is
+// preserved verbatim.
 func CanonicalPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	path = filepath.Clean(path)
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return filepath.Clean(real)
-	}
-	// Resolve symlinks on the longest existing ancestor when leaf doesn't exist yet.
-	cur := path
-	var tail []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return path
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				real = filepath.Join(real, tail[i])
-			}
-			return filepath.Clean(real)
-		}
-	}
+	return pathcanon.Canonical(path)
 }
 
 // ResolveTarget resolves an optional CLI path argument into the canonical

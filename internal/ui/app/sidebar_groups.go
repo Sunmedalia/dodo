@@ -516,13 +516,13 @@ func (m *WorkbenchModel) handleGroupDomainEvent(msg store.EventEnvelopeMsg) runt
 		if gName != "" {
 			detail = gName + ": " + detail
 		}
-		cmds = append(cmds, m.pushToast(kit.ToastWarning, "Group Paused", detail))
+		cmds = append(cmds, m.pushNotification(kit.ToastWarning, "Group Paused", detail))
 	} else if ev.Type == "group.dispatch" {
 		low := strings.ToLower(ev.Detail)
 		if strings.Contains(low, "permission") {
-			cmds = append(cmds, m.pushToast(kit.ToastWarning, "Group Approval", nonEmptyStr(ev.Detail, gName+" waiting for approval")))
+			cmds = append(cmds, m.pushNotification(kit.ToastWarning, "Group Approval", nonEmptyStr(ev.Detail, gName+" waiting for approval")))
 		} else if strings.Contains(low, "failed") || strings.Contains(low, "timed_out") {
-			cmds = append(cmds, m.pushToast(kit.ToastError, "Group Dispatch", nonEmptyStr(ev.Detail, gName+" dispatch failed")))
+			cmds = append(cmds, m.pushNotification(kit.ToastError, "Group Dispatch", nonEmptyStr(ev.Detail, gName+" dispatch failed")))
 		}
 	}
 	return runtime.Batch(cmds...)

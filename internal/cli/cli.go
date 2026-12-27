@@ -239,6 +239,9 @@ func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, op
 		if opts.ResumeID != "" {
 			spawnArgs = append(spawnArgs, "--resume", opts.ResumeID)
 		}
+		if targetDir != "" {
+			targetDir = daemon.CanonicalPath(targetDir)
+		}
 		spawnArgs = append(spawnArgs, targetDir)
 		return reg.SpawnAndWait(exe, spawnArgs, 8*time.Second)
 	})

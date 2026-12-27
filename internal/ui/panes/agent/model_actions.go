@@ -131,16 +131,12 @@ func (m *Model) setNotice(text string, tone kit.BadgeTone, ctx pane.Context) {
 		expiresAt: time.Now().Add(defaultNoticeDuration),
 	}
 	if ctx.Notify != nil {
-		kind := "info"
 		switch tone {
-		case kit.ToneSuccess:
-			kind = "success"
 		case kit.ToneWarning:
-			kind = "warning"
+			ctx.Notify("warning", text)
 		case kit.ToneError:
-			kind = "error"
+			ctx.Notify("error", text)
 		}
-		ctx.Notify(kind, text)
 	}
 }
 

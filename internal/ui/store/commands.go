@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
@@ -42,13 +41,8 @@ func SplitPaneCmd(client appport.WorkbenchClient, req appport.SplitRequest) runt
 		if err != nil {
 			return ActionResultMsg{Action: "split_pane", Err: err}
 		}
-		notice := "Split pane"
-		if pane.Kind != "" {
-			notice = fmt.Sprintf("Split pane (%s)", pane.Kind)
-		}
 		return ActionResultMsg{
 			Action:      "split_pane",
-			Notice:      notice,
 			WorkspaceID: pane.WorkspaceID,
 			TabID:       pane.TabID,
 			PaneUID:     pane.UID,
@@ -65,7 +59,7 @@ func ClosePaneCmd(client appport.WorkbenchClient, target string) runtime.Cmd {
 		if err := client.Layout.ClosePane(ensureContext(ctx), target); err != nil {
 			return ActionResultMsg{Action: "close_pane", Err: err}
 		}
-		return ActionResultMsg{Action: "close_pane", Notice: "Closed pane"}
+		return ActionResultMsg{Action: "close_pane"}
 	}
 }
 
@@ -136,13 +130,8 @@ func ZoomPaneCmd(client appport.WorkbenchClient, target, mode string) runtime.Cm
 			return ActionResultMsg{Action: "zoom_pane", Err: err}
 		}
 		zoomed := res.Zoomed
-		notice := "Pane unzoomed"
-		if zoomed {
-			notice = "Pane zoomed"
-		}
 		return ActionResultMsg{
 			Action:      "zoom_pane",
-			Notice:      notice,
 			WorkspaceID: res.WorkspaceID,
 			PaneUID:     target,
 			Zoomed:      &zoomed,
@@ -159,7 +148,7 @@ func SwapPaneCmd(client appport.WorkbenchClient, source, target string) runtime.
 		if err := client.Layout.SwapPane(ensureContext(ctx), source, target); err != nil {
 			return ActionResultMsg{Action: "swap_pane", Err: err}
 		}
-		return ActionResultMsg{Action: "swap_pane", Notice: "Swapped panes"}
+		return ActionResultMsg{Action: "swap_pane"}
 	}
 }
 
@@ -172,11 +161,7 @@ func ApplyPresetCmd(client appport.WorkbenchClient, workspace, tab, preset strin
 		if err := client.Layout.ApplyLayoutPreset(ensureContext(ctx), workspace, tab, preset); err != nil {
 			return ActionResultMsg{Action: "apply_preset", Err: err}
 		}
-		notice := "Applied layout preset"
-		if preset != "" {
-			notice = "Applied layout: " + preset
-		}
-		return ActionResultMsg{Action: "apply_preset", Notice: notice}
+		return ActionResultMsg{Action: "apply_preset"}
 	}
 }
 
@@ -189,7 +174,7 @@ func BalanceLayoutCmd(client appport.WorkbenchClient, target string) runtime.Cmd
 		if err := client.Layout.BalanceLayout(ensureContext(ctx), target); err != nil {
 			return ActionResultMsg{Action: "balance_layout", Err: err}
 		}
-		return ActionResultMsg{Action: "balance_layout", Notice: "Layout balanced"}
+		return ActionResultMsg{Action: "balance_layout"}
 	}
 }
 
@@ -215,7 +200,7 @@ func ShowPaneCmd(client appport.WorkbenchClient, target string) runtime.Cmd {
 		if err := client.Layout.ShowPane(ensureContext(ctx), target); err != nil {
 			return ActionResultMsg{Action: "show_pane", Err: err}
 		}
-		return ActionResultMsg{Action: "show_pane", PaneUID: target, Notice: "Restored hidden pane"}
+		return ActionResultMsg{Action: "show_pane", PaneUID: target}
 	}
 }
 
@@ -228,7 +213,7 @@ func RenamePaneCmd(client appport.WorkbenchClient, target, title string) runtime
 		if err := client.Layout.RenamePane(ensureContext(ctx), target, title); err != nil {
 			return ActionResultMsg{Action: "rename_pane", Err: err}
 		}
-		return ActionResultMsg{Action: "rename_pane", PaneUID: target, Notice: "Renamed pane"}
+		return ActionResultMsg{Action: "rename_pane", PaneUID: target}
 	}
 }
 
@@ -257,13 +242,8 @@ func NewWorkspaceCmd(client appport.WorkbenchClient, title string) runtime.Cmd {
 		if err != nil {
 			return ActionResultMsg{Action: "new_workspace", Err: err}
 		}
-		notice := "Created workspace"
-		if ws.Title != "" {
-			notice = "Created workspace " + ws.Title
-		}
 		return ActionResultMsg{
 			Action:      "new_workspace",
-			Notice:      notice,
 			WorkspaceID: ws.ID,
 			TabID:       ws.ActiveTabID,
 			PaneUID:     ws.ActivePaneUID,
@@ -280,7 +260,7 @@ func SwitchWorkspaceCmd(client appport.WorkbenchClient, target string) runtime.C
 		if err := client.Layout.SwitchWorkspace(ensureContext(ctx), target); err != nil {
 			return ActionResultMsg{Action: "switch_workspace", Err: err}
 		}
-		return ActionResultMsg{Action: "switch_workspace", Notice: "Switched workspace"}
+		return ActionResultMsg{Action: "switch_workspace"}
 	}
 }
 
@@ -293,7 +273,7 @@ func KillWorkspaceCmd(client appport.WorkbenchClient, target string, removeWorkt
 		if err := client.Layout.KillWorkspace(ensureContext(ctx), target, removeWorktree); err != nil {
 			return ActionResultMsg{Action: "kill_workspace", Err: err}
 		}
-		return ActionResultMsg{Action: "kill_workspace", Notice: "Closed workspace"}
+		return ActionResultMsg{Action: "kill_workspace"}
 	}
 }
 
@@ -306,7 +286,7 @@ func RenameWorkspaceCmd(client appport.WorkbenchClient, target, title string) ru
 		if err := client.Layout.RenameWorkspace(ensureContext(ctx), target, title); err != nil {
 			return ActionResultMsg{Action: "rename_workspace", Err: err}
 		}
-		return ActionResultMsg{Action: "rename_workspace", Notice: "Renamed workspace"}
+		return ActionResultMsg{Action: "rename_workspace"}
 	}
 }
 
@@ -322,13 +302,8 @@ func NewTabCmd(client appport.WorkbenchClient, req appport.NewTabRequest) runtim
 		if err != nil {
 			return ActionResultMsg{Action: "new_tab", Err: err}
 		}
-		notice := "Opened tab"
-		if res.Tab.Title != "" {
-			notice = "Opened tab " + res.Tab.Title
-		}
 		return ActionResultMsg{
 			Action:      "new_tab",
-			Notice:      notice,
 			WorkspaceID: res.Tab.WorkspaceID,
 			TabID:       res.Tab.ID,
 			PaneUID:     res.Pane.UID,
@@ -348,7 +323,6 @@ func SwitchTabCmd(client appport.WorkbenchClient, workspace, tab string) runtime
 		}
 		return ActionResultMsg{
 			Action:      "switch_tab",
-			Notice:      "Switched tab",
 			WorkspaceID: res.WorkspaceID,
 			TabID:       res.TabID,
 			PaneUID:     res.PaneUID,
@@ -368,7 +342,6 @@ func CloseTabCmd(client appport.WorkbenchClient, workspace, tab string, force bo
 		}
 		return ActionResultMsg{
 			Action:      "close_tab",
-			Notice:      "Closed tab",
 			WorkspaceID: res.WorkspaceID,
 			TabID:       res.TabID,
 			PaneUID:     res.PaneUID,
@@ -388,7 +361,6 @@ func RenameTabCmd(client appport.WorkbenchClient, workspace, tab, title string) 
 		}
 		return ActionResultMsg{
 			Action:      "rename_tab",
-			Notice:      "Renamed tab",
 			WorkspaceID: res.WorkspaceID,
 			TabID:       res.TabID,
 		}
@@ -407,10 +379,6 @@ func TogglePopupCmd(client appport.WorkbenchClient, req appport.PopupRequest) ru
 		if err != nil {
 			return ActionResultMsg{Action: "toggle_popup", Err: err}
 		}
-		notice := "Popup hidden"
-		if res.Visible {
-			notice = "Popup opened"
-		}
 		paneUID := ""
 		if res.Floating != nil {
 			paneUID = res.Floating.PaneUID
@@ -418,7 +386,6 @@ func TogglePopupCmd(client appport.WorkbenchClient, req appport.PopupRequest) ru
 		resCopy := res
 		return ActionResultMsg{
 			Action:  "toggle_popup",
-			Notice:  notice,
 			PaneUID: paneUID,
 			Popup:   &resCopy,
 		}
@@ -434,7 +401,7 @@ func ClosePopupCmd(client appport.WorkbenchClient, workspace string) runtime.Cmd
 		if err := client.Surface.ClosePopup(ensureContext(ctx), workspace); err != nil {
 			return ActionResultMsg{Action: "close_popup", Err: err}
 		}
-		return ActionResultMsg{Action: "close_popup", Notice: "Closed popup"}
+		return ActionResultMsg{Action: "close_popup"}
 	}
 }
 

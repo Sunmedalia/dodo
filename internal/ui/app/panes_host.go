@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
@@ -394,10 +393,6 @@ func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd 
 		return nil
 	}
 	m.recordMRUFile(path)
-	label := path
-	if line > 0 {
-		label = fmt.Sprintf("%s:%d", path, line)
-	}
 	var cmds []runtime.Cmd
 	for _, p := range m.activeTabAllPanes() {
 		if canonicalKind(p.Kind) == "files" {
@@ -407,7 +402,6 @@ func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd 
 			if cmd := m.forwardToPaneUID(p.UID, files.OpenFileMsg{PaneUID: p.UID, Path: path, Line: line}); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-			cmds = append(cmds, m.pushToast(kit.ToastInfo, "Open File", label))
 			return runtime.Batch(cmds...)
 		}
 	}
@@ -415,7 +409,6 @@ func (m *WorkbenchModel) openFileInFilesPane(path string, line int) runtime.Cmd 
 	if cmd := m.splitFocused("right", "files"); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Open File", label))
 	return runtime.Batch(cmds...)
 }
 

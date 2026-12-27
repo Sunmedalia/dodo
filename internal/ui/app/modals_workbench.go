@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
+	"dodo/internal/pathcanon"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
@@ -573,7 +574,7 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 				rawPath = abs
 			}
 		}
-		clean := filepath.Clean(rawPath)
+		clean := pathcanon.Canonical(rawPath)
 		st, err := os.Stat(clean)
 		if err != nil || !st.IsDir() {
 			return m.pushToast(kit.ToastError, "Open Project", "Directory not found: "+clean)

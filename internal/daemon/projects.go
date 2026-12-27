@@ -163,16 +163,47 @@ func Projects(cfg string) ([]Project, error) {
 	recent, err := readProjects(cfg)
 	for idx, root := range recent {
 		if i, ok := byRoot[root]; ok {
-			projects[i].Recent = true
-			projects[i].RecentIndex = idx
+			if !projects[i].Recent {
+				projects[i].Recent = true
+				projects[i].RecentIndex = idx
+			}
 			continue
+		}
+		canon := CanonicalPath(root)
+		if canon != "" && canon != root {
+			if i, ok := byRoot[canon]; ok {
+				if !projects[i].Recent {
+					projects[i].Recent = true
+					projects[i].RecentIndex = idx
+				}
+				continue
+			}
 		}
 		st, statErr := os.Stat(root)
 		missing := errors.Is(statErr, os.ErrNotExist) || (statErr == nil && !st.IsDir())
-		byRoot[root] = len(projects)
-		projects = append(projects, Project{Root: root, Recent: true, RecentIndex: idx, Missing: missing})
+		displayRoot := root
+		if !missing && canon != "" && !isLeafSymlink(root) {
+			displayRoot = canon
+		}
+		if i, ok := byRoot[displayRoot]; ok {
+			if !projects[i].Recent {
+				projects[i].Recent = true
+				projects[i].RecentIndex = idx
+			}
+			continue
+		}
+		byRoot[displayRoot] = len(projects)
+		projects = append(projects, Project{Root: displayRoot, Recent: true, RecentIndex: idx, Missing: missing})
 	}
 	return projects, err
+}
+
+func isLeafSymlink(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Lstat(path)
+	return err == nil && st.Mode()&os.ModeSymlink != 0
 }
 
 func projectFile(cfg string) string { return CanonicalPath(cfg) + ".projects.json" }
@@ -191,13 +222,18 @@ func readProjects(cfg string) ([]string, error) {
 
 func UpdateRecentProject(cfg, root string, remove bool) error {
 	// A saved directory may now be a symlink to another recent project.
-	// Remove only the stored key, even if the operation is repeated.
+	// When removing a symlink entry, remove only the stored key even if repeated.
 	cfg = CanonicalPath(cfg)
+	removeSymlink := remove && isLeafSymlink(root)
 	if !remove {
 		root = CanonicalPath(root)
 	}
 	if root == "" || cfg == "" {
 		return fmt.Errorf("missing project or config path")
+	}
+	canonRoot := ""
+	if !removeSymlink {
+		canonRoot = CanonicalPath(root)
 	}
 	path := projectFile(cfg)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -212,7 +248,18 @@ func UpdateRecentProject(cfg, root string, remove bool) error {
 	if err != nil {
 		return err
 	}
-	roots = slices.DeleteFunc(roots, func(s string) bool { return s == root })
+	roots = slices.DeleteFunc(roots, func(s string) bool {
+		if s == root {
+			return true
+		}
+		if removeSymlink || canonRoot == "" {
+			return false
+		}
+		if remove && isLeafSymlink(s) {
+			return false
+		}
+		return CanonicalPath(s) == canonRoot
+	})
 	if !remove {
 		roots = append([]string{root}, roots...)
 	}

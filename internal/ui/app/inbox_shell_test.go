@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
+	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
@@ -128,4 +130,88 @@ func TestCloseInboxTabClosesInboxNotReturnTab(t *testing.T) {
 	if len(switchTabs) == 0 || switchTabs[0].tab != "t1" {
 		t.Fatalf("expected switch back to return tab (t1), got switchTabs=%+v", switchTabs)
 	}
+}
+
+func TestNotificationHistoryDenoisingAndSilentLayoutActions(t *testing.T) {
+	fb := newFakeBackend()
+	now := time.Now()
+	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
+		o.StartupToast = "Restored previous session"
+	})
+	m.nowFn = func() time.Time { return now }
+	ctx := context.Background()
+	h.DrainCmds(ctx)
+
+	// Startup session notice is recorded in Notification History.
+	if len(m.ops.toastLog) != 1 || m.ops.toastLog[0].Title != "Session" {
+		t.Fatalf("expected StartupToast in Notification History, got %+v", m.ops.toastLog)
+	}
+	m.ops.toastLog = nil
+	now = now.Add(10 * time.Second)
+	m.toasts.Prune(now)
+
+	// 1. Routine layout/navigation ActionResultMsg produces neither status toast nor Notification History.
+	silentActions := []store.ActionResultMsg{
+		{Action: "switch_tab", Notice: "Switched tab"},
+		{Action: "switch_workspace", Notice: "Switched workspace"},
+		{Action: "new_tab", Notice: "Opened tab Inbox"},
+		{Action: "close_tab", Notice: "Closed tab"},
+		{Action: "split_pane", Notice: "Split pane (terminal)"},
+		{Action: "close_pane", Notice: "Closed pane"},
+		{Action: "zoom_pane", Notice: "Pane zoomed"},
+		{Action: "toggle_popup", Notice: "Popup opened"},
+	}
+	for _, act := range silentActions {
+		h.Send(act)
+		h.DrainCmds(ctx)
+	}
+	if active := m.toasts.Active(now); len(active) != 0 {
+		t.Fatalf("expected 0 active toasts for silent layout/nav actions, got %+v", active)
+	}
+	if len(m.ops.toastLog) != 0 {
+		t.Fatalf("expected 0 Notification History entries for silent layout/nav actions, got %+v", m.ops.toastLog)
+	}
+
+	// 2. Open File in Files pane does not emit a toast or history entry.
+	if cmd := m.openFileInFilesPane("README.md", 12); cmd != nil {
+		_ = cmd
+	}
+	if active := m.toasts.Active(now); len(active) != 0 || len(m.ops.toastLog) != 0 {
+		t.Fatalf("expected openFileInFilesPane to stay quiet, active=%+v log=%+v", active, m.ops.toastLog)
+	}
+
+	// 3. Transient user feedback (e.g. copyText, hide_pane) renders in bottom bar without polluting Notification History.
+	m.opts.ClipboardCopy = func(string) error { return nil }
+	_ = m.copyText("hello")
+	h.Send(store.ActionResultMsg{Action: "hide_pane", Notice: "Pane hidden (still running)"})
+	h.DrainCmds(ctx)
+	if active := m.toasts.Active(now); len(active) == 0 {
+		t.Fatal("expected transient status toast for copyText/hide_pane")
+	}
+	if len(m.ops.toastLog) != 0 {
+		t.Fatalf("expected transient user toasts NOT to pollute Notification History, got %+v", m.ops.toastLog)
+	}
+
+	// 4. Errors on silent actions DO show error toast and DO record in Notification History.
+	h.Send(store.ActionResultMsg{Action: "switch_tab", Err: errors.New("tab not found")})
+	h.DrainCmds(ctx)
+	if len(m.ops.toastLog) != 1 || m.ops.toastLog[0].Level != kit.ToastError || m.ops.toastLog[0].Message != "tab not found" {
+		t.Fatalf("expected switch_tab error in Notification History, got %+v", m.ops.toastLog)
+	}
+
+	// 5. Async notifications (inbox message, terminal OSC notify, group alert) DO record in Notification History.
+	now = now.Add(2 * time.Second)
+	h.Send(store.EventEnvelopeMsg{Event: appport.EventEnvelope{
+		Type:      "inbox.message",
+		InboxFrom: "pi",
+		InboxTo:   "human",
+		InboxKind: "done",
+		Text:      "Turn completed",
+	}})
+	h.DrainCmds(ctx)
+	if len(m.ops.toastLog) != 2 || !strings.Contains(m.ops.toastLog[1].Message, "Turn completed") {
+		t.Fatalf("expected async inbox completion in Notification History, got %+v", m.ops.toastLog)
+	}
+	// Ensure runtime import stays used even if future refactors alter commands.
+	var _ runtime.Cmd
 }

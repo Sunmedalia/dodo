@@ -300,7 +300,7 @@ func (m *WorkbenchModel) Init() runtime.Cmd {
 		cmds = append(cmds, m.pushToast(kit.ToastWarning, "Keybindings", strings.Join(m.keys.warnings, "; ")))
 	}
 	if msg := strings.TrimSpace(m.opts.StartupToast); msg != "" {
-		cmds = append(cmds, m.pushToast(kit.ToastInfo, "Session", msg))
+		cmds = append(cmds, m.pushNotification(kit.ToastInfo, "Session", msg))
 	}
 	return runtime.Batch(cmds...)
 }
