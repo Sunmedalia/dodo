@@ -93,12 +93,16 @@ const (
 	modalAdminPicker
 	modalPausedRounds
 	modalHelp
+	modalManageMembers
+	modalHistory
+	modalPasteEdit
 	modalConfirmClear
 	modalConfirmArchive
 	modalConfirmDelete
 	modalConfirmRemoveMember
 	modalConfirmRetryDispatch
 	modalConfirmExportOverwrite
+	modalConfirmTask
 	modalContextMenu
 )
 
@@ -121,6 +125,28 @@ type popupItem struct {
 	insert    string
 	directRun bool
 	filePath  string
+	matches   []int
+	section   bool
+}
+
+type groupCmdCategorySpec struct {
+	key   string
+	title string
+}
+
+var groupCmdCategories = []groupCmdCategorySpec{
+	{"chat", "Chat & Dispatch"},
+	{"review", "Review & Decisions"},
+	{"members", "Members & Control"},
+	{"group", "Group & History"},
+}
+
+type pendingTaskConfirm struct {
+	agentID   string
+	roundRoot int64
+	rootCode  string
+	spec      string
+	decisions []appport.GroupMessageSummary
 }
 
 type groupSlashSpec struct {
@@ -220,16 +246,27 @@ type Model struct {
 	loadingEarlier  bool
 	historyFromSeq  int64
 	anchorCode      string
-	anchorRowOffset int
+	anchorMsgCode   string
+	anchorRowDelta  int
+	restoreAnchor   bool
 
 	scope           scopeFilterKind
 	focusedRoundRef string
 	focusedRound    *appport.GroupRound
+	latestRound     *appport.GroupRound
 	filterSender    string
 	searchQuery     string
 	replyToCode     string
 	drafts          map[string]groupDraft
 	lastSubmitted   string
+
+	// Persistent composer history & clipboard.
+	workspaceRoot   string
+	historyPath     string
+	historyScope    string
+	historyLoaded   bool
+	clipboardTextFn func() (string, error)
+	pasteEditID     int
 
 	// Workspace file autocomplete cache & MRU.
 	fileEntries     []appport.FilesTreeEntry
@@ -238,24 +275,32 @@ type Model struct {
 	lastFileQuery   string
 
 	// Right rail state.
-	membersPref     int // 0=auto, 1=shown, -1=hidden
-	railTab         railTabKind
-	railWidth       int
-	draggingRail    bool
-	railDivX        int
-	railFilter      string
-	railFilterFocus bool
-	railListScroll  int
-	selectedManage  int
+	membersPref       int // 0=auto, 1=shown, -1=hidden
+	railTab           railTabKind
+	railWidth         int
+	draggingRail      bool
+	railDivX          int
+	railFilter        string
+	railFilterFocus   bool
+	railListScroll    int
+	railTotalH        int
+	railViewH         int
+	railScrollbarRect layout.Rect
+	draggingRailSB    bool
+	selectedManage    int
 
-	focus            focusArea
-	timelineScroll   int
-	followBottom     bool
-	ensureSelVisible bool
-	selectedMsg      int
-	memberList       *kit.VirtualList
-	composer         *kit.MultilineComposer
-	mdCache          *kit.MarkdownCache
+	focus                 focusArea
+	timelineScroll        int
+	lastTimelineTotal     int
+	lastTimelineViewH     int
+	timelineScrollbarRect layout.Rect
+	draggingTimelineSB    bool
+	followBottom          bool
+	ensureSelVisible      bool
+	selectedMsg           int
+	memberList            *kit.VirtualList
+	composer              *kit.MultilineComposer
+	mdCache               *kit.MarkdownCache
 
 	// Autocomplete popup for @alias / @file / /command inside composer.
 	popupOpen     bool
@@ -273,8 +318,13 @@ type Model struct {
 	pendingEditMember     *appport.GroupMemberSummary
 	pendingRemoveMember   *appport.GroupMemberSummary
 	pendingRetryDispatch  *appport.GroupDispatch
+	pendingRetryMsg       *appport.GroupMessageSummary
+	pendingTask           *pendingTaskConfirm
 	pendingExportPath     string
 	pendingExportMarkdown string
+	wakingGroups          map[string]bool
+	autoCreatedDefault    bool
+	reopenSwitcherPending bool
 
 	noticeText    string
 	noticeTone    kit.BadgeTone
@@ -323,6 +373,7 @@ func New(
 		drafts:        make(map[string]groupDraft),
 		historyDisp:   make(map[string][]appport.GroupDispatch),
 		modelCatalogs: make(map[string]appport.GroupMemberModelsResult),
+		wakingGroups:  make(map[string]bool),
 		followBottom:  true,
 		selectedMsg:   -1,
 		hits:          render.NewHitMap(),
@@ -378,7 +429,7 @@ func (m *Model) Init() runtime.Cmd {
 		return nil
 	}
 	m.initialized = true
-	return runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd())
+	return runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd(), m.loadWorkspaceRootCmd())
 }
 
 // Kind returns "group".
@@ -467,7 +518,8 @@ func (m *Model) FooterHints() []pane.Hint {
 			{Key: "Enter", Label: "Send"},
 			{Key: "@", Label: "Mention/File"},
 			{Key: "/", Label: "Commands"},
-			{Key: "Esc", Label: "Browse"},
+			{Key: "Tab", Label: "Browse"},
+			{Key: "Ctrl+R", Label: "History"},
 		}
 	}
 	return []pane.Hint{
@@ -497,7 +549,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	var initCmd runtime.Cmd
 	if !m.initialized {
 		m.initialized = true
-		initCmd = runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd())
+		initCmd = runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd(), m.loadWorkspaceRootCmd())
 	}
 
 	var cmd runtime.Cmd
@@ -527,6 +579,35 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	case groupRoundLoadedMsg:
 		if ev.paneUID == m.paneUID {
 			m.handleRoundLoaded(ev, ctx)
+		}
+	case groupLatestRoundLoadedMsg:
+		if ev.paneUID == m.paneUID {
+			m.handleLatestRoundLoaded(ev)
+		}
+	case groupRetryRoundLoadedMsg:
+		if ev.paneUID == m.paneUID {
+			m.handleRetryRoundLoaded(ev, ctx)
+		}
+	case groupTaskRoundLoadedMsg:
+		if ev.paneUID == m.paneUID {
+			m.handleTaskRoundLoaded(ev, ctx)
+		}
+	case groupWorkspaceRootLoadedMsg:
+		if ev.paneUID == m.paneUID && ev.root != "" {
+			m.workspaceRoot = ev.root
+		}
+	case groupClipboardTextMsg:
+		if ev.paneUID == m.paneUID {
+			if ev.err != nil {
+				m.setNotice(kit.ToneWarning, "Clipboard paste failed: "+ev.err.Error(), ctx)
+			} else if ev.text != "" {
+				m.composer.HandlePaste(ev.text)
+				cmd = m.syncTriggersCmd()
+			}
+		}
+	case groupWakeDoneMsg:
+		if ev.paneUID == m.paneUID {
+			cmd = m.handleWakeDone(ev, ctx)
 		}
 	case groupRecentRoundsLoadedMsg:
 		if ev.paneUID == m.paneUID {
@@ -562,6 +643,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		if ev.paneUID == m.paneUID && ev.seq == m.filesSeq && ev.err == nil {
 			m.fileEntries = ev.res.Entries
 			m.fileEntriesRoot = ev.res.Root
+			if m.workspaceRoot == "" && ev.res.Root != "" {
+				m.workspaceRoot = ev.res.Root
+			}
 			if m.focus == focusComposer {
 				m.syncTriggers()
 			}
@@ -624,7 +708,7 @@ func (m *Model) handleEventEnvelope(ev store.EventEnvelopeMsg, ctx pane.Context)
 	needDetail := m.activeGroupID != "" && (ev.Event.NeedsResync() || gid == "" || gid == m.activeGroupID)
 	var cmds []runtime.Cmd
 	if needList {
-		cmds = append(cmds, m.loadGroupsCmd())
+		cmds = append(cmds, m.loadGroupsCmdWith(needDetail))
 	}
 	if needDetail {
 		cmds = append(cmds, m.loadDetailCmd(m.activeGroupID))
@@ -666,11 +750,11 @@ func (m *Model) handleFocusAction(action string, ctx pane.Context) runtime.Cmd {
 
 func (m *Model) handlePaste(text string) runtime.Cmd {
 	switch m.activeModal {
-	case modalCreateGroup, modalEditTopic, modalAddMemberConfig, modalEditMember, modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision:
+	case modalCreateGroup, modalEditTopic, modalAddMemberConfig, modalEditMember, modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision, modalPasteEdit:
 		if m.formModal != nil {
 			m.formModal.HandlePaste(text)
 		}
-	case modalSwitchGroup, modalAddMember, modalSearch, modalRounds, modalDecisions, modalPresets, modalSummarize, modalRetryPicker, modalRemovePicker, modalAdminPicker, modalPausedRounds, modalHelp:
+	case modalSwitchGroup, modalAddMember, modalSearch, modalRounds, modalDecisions, modalPresets, modalSummarize, modalRetryPicker, modalRemovePicker, modalAdminPicker, modalPausedRounds, modalHelp, modalManageMembers, modalHistory:
 		if m.picker != nil && m.picker.Input.Insert(text) {
 			if m.activeModal == modalSearch {
 				return m.searchMessagesCmd(m.activeGroupID, m.picker.Input.Value())

@@ -31,6 +31,7 @@ type tlRow struct {
 	mdLn         *md.RenderedLine
 	style        tcell.Style
 	leftBar      bool
+	leftBarRune  rune
 	leftBarColor tcell.Color
 	bgFill       bool
 	bgColor      tcell.Color
@@ -41,6 +42,95 @@ type tlRow struct {
 	chips        []appport.GroupFileRef
 	senderChip   string
 	senderHit    *timelineHitAction
+	badgeText    string
+	badgeStyle   tcell.Style
+	mentionsText string
+	rightMeta    string
+}
+
+func (m *Model) aliasColor(alias, senderType string, th theme.Theme) tcell.Color {
+	if isHumanSenderType(senderType) {
+		return th.Accent
+	}
+	if strings.EqualFold(senderType, "system") {
+		return th.TextMuted
+	}
+	switch strings.ToLower(strings.TrimSpace(alias)) {
+	case "human":
+		return th.TextPrimary
+	case "system":
+		return th.TextMuted
+	case "dodo":
+		return th.Accent
+	case "claude":
+		return th.Warning
+	case "codex":
+		return th.Success
+	case "gemini", "agy":
+		return th.Info
+	}
+	palette := []tcell.Color{th.Accent, th.Info, th.Success, th.Warning}
+	sum := 0
+	for i := 0; i < len(alias); i++ {
+		sum += int(alias[i])
+	}
+	return palette[sum%len(palette)]
+}
+
+func formatLiveElapsed(started, now time.Time) string {
+	if started.IsZero() {
+		return ""
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d := now.Sub(started).Truncate(time.Second)
+	if d < time.Second {
+		return ""
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func roundElapsedDuration(r *appport.GroupRound, now time.Time) time.Duration {
+	if r == nil || len(r.Messages) == 0 {
+		return 0
+	}
+	start := r.Messages[0].CreatedAt
+	if start.IsZero() {
+		return 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	end := start
+	if r.Active > 0 {
+		end = now
+	} else {
+		for _, msg := range r.Messages {
+			if msg.CreatedAt.After(end) {
+				end = msg.CreatedAt
+			}
+		}
+		for _, d := range r.Dispatches {
+			if d.FinishedAt.After(end) {
+				end = d.FinishedAt
+			}
+		}
+	}
+	if end.Before(start) {
+		return 0
+	}
+	return end.Sub(start).Truncate(time.Second)
+}
+
+func (m *Model) activeRoundSummary() *appport.GroupRound {
+	if m.focusedRound != nil && m.focusedRoundRef != "" {
+		return m.focusedRound
+	}
+	return m.latestRound
 }
 
 func (m *Model) renderScopeBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -51,7 +141,7 @@ func (m *Model) renderScopeBar(c *render.Canvas, rect layout.Rect, th theme.Them
 		return
 	}
 
-	// Right-aligned policy mode pill + optional collapsed rail buttons.
+	// Right-aligned policy mode pill + optional collapsed rail buttons + Decisions badge.
 	mode := strings.TrimSpace(m.activeGroup.Policy.DispatchMode)
 	if mode == "" {
 		mode = "parallel"
@@ -60,16 +150,50 @@ func (m *Model) renderScopeBar(c *render.Canvas, rect layout.Rect, th theme.Them
 
 	if !m.showMembersRail(rect.W) {
 		offline, visible := m.memberVisibilityCounts()
-		if offline > 0 {
-			endX = m.drawBtn(c, endX-1, x, rect.Y, fmt.Sprintf("⚡Wake %d", offline), kit.ToneSuccess, false, m.btnID("wake"), th, ctx)
+		waking := m.wakingGroups[m.activeGroupID]
+		if offline > 0 || waking {
+			wLbl := fmt.Sprintf("⚡Wake %d", offline)
+			if waking {
+				spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[m.liveTickIdx%10]
+				wLbl = spin + " Waking…"
+			}
+			endX = m.drawBtn(c, endX-1, x, rect.Y, wLbl, kit.ToneSuccess, false, m.btnID("wake"), th, ctx)
 		}
 		if visible > 0 {
 			endX = m.drawBtn(c, endX-1, x, rect.Y, fmt.Sprintf("Hide %d", visible), kit.ToneNeutral, false, m.btnID("hide"), th, ctx)
 		}
 	}
+	if m.decisionsCount > 0 {
+		dLbl := fmt.Sprintf("Decisions %d", m.decisionsCount)
+		if endX-x < 52 {
+			dLbl = fmt.Sprintf("Dec %d", m.decisionsCount)
+		}
+		endX = m.drawBtn(c, endX-1, x, rect.Y, dLbl, kit.ToneSuccess, false, m.btnID("decisions"), th, ctx)
+	}
 
-	// Left-aligned scope chips: All | Key N | Tasks N | Decisions N | Round #N ×
-	keyN, taskN := m.countTimelineCategories()
+	// Left-aligned round selector ("All messages ▸ Latest #N" or "Round #N ×").
+	round := m.activeRoundSummary()
+	roundLbl := "All messages"
+	roundTone := kit.ToneAccent
+	roundActive := m.focusedRoundRef != ""
+	if m.focusedRoundRef != "" {
+		roundTone = kit.ToneWarning
+		if round != nil && round.Root > 0 {
+			roundLbl = fmt.Sprintf("Round #%d ×", round.Root)
+		} else {
+			roundLbl = "Round " + m.focusedRoundRef + " ×"
+		}
+	} else if round != nil && round.Root > 0 {
+		if endX-x >= 84 {
+			roundLbl = fmt.Sprintf("All messages ▸ Latest #%d", round.Root)
+		} else if endX-x >= 52 {
+			roundLbl = fmt.Sprintf("All ▸ Latest #%d", round.Root)
+		} else {
+			roundLbl = fmt.Sprintf("All ▸ #%d", round.Root)
+		}
+	} else if endX-x < 44 {
+		roundLbl = "All"
+	}
 	drawLeft := func(label, id string, tone kit.BadgeTone, active bool) {
 		w := kit.MeasureButton(label)
 		if w <= 0 || x+w > endX {
@@ -82,6 +206,10 @@ func (m *Model) renderScopeBar(c *render.Canvas, rect layout.Rect, th theme.Them
 		x += w + 1
 	}
 
+	drawLeft(roundLbl, m.btnID("scope_round"), roundTone, roundActive)
+
+	// Scope filter chips: All | Key N | Tasks N.
+	keyN, taskN := m.countTimelineCategories()
 	drawLeft("All", m.btnID("scope_all"), kit.ToneAccent, m.scope == scopeAll)
 	keyLbl := "Key"
 	if keyN > 0 {
@@ -94,15 +222,46 @@ func (m *Model) renderScopeBar(c *render.Canvas, rect layout.Rect, th theme.Them
 	}
 	drawLeft(taskLbl, m.btnID("scope_tasks"), kit.ToneInfo, m.scope == scopeTasks)
 
-	if m.decisionsCount > 0 {
-		drawLeft(fmt.Sprintf("Decisions %d", m.decisionsCount), m.btnID("decisions"), kit.ToneSuccess, false)
-	}
-	if m.focusedRoundRef != "" {
-		rLbl := "Round " + m.focusedRoundRef + " ×"
-		if m.focusedRound != nil && m.focusedRound.Root > 0 {
-			rLbl = fmt.Sprintf("Round #%d ×", m.focusedRound.Root)
+	// Inline round telemetry: X/Y replied, !N failed, elapsed, Budget X/Y.
+	if round != nil && x < endX {
+		total := len(round.Dispatches)
+		if total > 0 {
+			part := fmt.Sprintf(" %d/%d", round.Replied, total)
+			if rect.W >= 72 {
+				part += " replied"
+			}
+			pw := render.MeasureWidth(part)
+			if x+pw < endX {
+				c.DrawText(x, rect.Y, pw, part, th.PanelStyle())
+				x += pw + 1
+			}
 		}
-		drawLeft(rLbl, m.btnID("clear_round"), kit.ToneWarning, true)
+		if round.Failed > 0 {
+			fPart := fmt.Sprintf("!%d", round.Failed)
+			if rect.W >= 88 {
+				fPart = fmt.Sprintf("%d failed", round.Failed)
+			}
+			fw := render.MeasureWidth(fPart)
+			if x+fw < endX {
+				c.DrawText(x, rect.Y, fw, fPart, tcell.StyleDefault.Foreground(th.Error).Background(th.Surface0).Bold(true))
+				x += fw + 1
+			}
+		}
+		if el := roundElapsedDuration(round, m.lastNow); el > 0 || round.Active > 0 {
+			dPart := el.String()
+			dw := render.MeasureWidth(dPart)
+			if x+dw < endX {
+				c.DrawText(x, rect.Y, dw, dPart, th.MutedStyle())
+				x += dw + 1
+			}
+		}
+		if total > 0 && round.Budget > 0 {
+			bPart := fmt.Sprintf("Budget %d/%d", total, round.Budget)
+			bw := render.MeasureWidth(bPart)
+			if x+bw < endX {
+				c.DrawText(x, rect.Y, bw, bPart, th.MutedStyle())
+			}
+		}
 	}
 }
 
@@ -133,6 +292,9 @@ func (m *Model) renderLoopGuardBanner(c *render.Canvas, rect layout.Rect, th the
 
 func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	c.Fill(rect, ' ', th.BaseStyle())
+	m.timelineScrollbarRect = layout.Rect{}
+	m.lastTimelineTotal = 0
+	m.lastTimelineViewH = rect.H
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -142,6 +304,7 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 	}
 
 	contentW := max(1, rect.W-4)
+	intentByCode := buildIntentMap(m.activeMessagesSource())
 	var rows []tlRow
 
 	// 1. Upward pagination banner when more history exists.
@@ -180,21 +343,34 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 			})
 		}
 		startRow := len(rows)
-		rows = m.appendMessageRows(rows, msg, i, contentW, th)
+		rows = m.appendMessageRows(rows, msg, i, contentW, intentByCode, th, ctx)
 		endRow := len(rows)
 		msgRanges[i] = [2]int{startRow, endRow}
 	}
 
-	// 3. Render live streaming GroupDispatchLive cards at bottom of timeline.
-	rows = m.appendLiveDispatchRows(rows, contentW, th)
+	// 3. Render live streaming GroupDispatchLive cards (plus non-terminal dispatch fallbacks).
+	if m.scope != scopeTasks {
+		rows = m.appendLiveDispatchRows(rows, contentW, th)
+	}
 
 	if len(rows) == 0 {
-		emptyTxt := "No messages yet · Mention @alias or run /discuss <topic>"
-		if m.scope != scopeAll || m.filterSender != "" || m.searchQuery != "" {
-			emptyTxt = "No messages match current filter · Press f or Esc to reset"
+		if len(m.activeMessagesSource()) == 0 {
+			m.renderGroupWelcome(c, rect, th, ctx)
+		} else {
+			m.renderGroupEmptyFilter(c, rect, th, ctx)
 		}
-		c.DrawTextEllipsis(rect.X+2, rect.Y+rect.H/2, max(1, rect.W-4), emptyTxt, th.MutedStyle())
 		return
+	}
+
+	// Exact row-offset preservation on upward pagination.
+	if m.restoreAnchor && m.anchorMsgCode != "" {
+		for i, msg := range m.filtered {
+			if msg.Code == m.anchorMsgCode && i < len(msgRanges) {
+				m.timelineScroll = max(0, msgRanges[i][0]+m.anchorRowDelta)
+				break
+			}
+		}
+		m.restoreAnchor = false
 	}
 
 	if m.ensureSelVisible {
@@ -213,6 +389,7 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 		}
 	}
 
+	m.lastTimelineTotal = len(rows)
 	maxOff := max(0, len(rows)-rect.H)
 	if m.followBottom {
 		m.timelineScroll = maxOff
@@ -226,6 +403,17 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 		}
 	}
 
+	// Record current top visible message & row delta for future upward pagination.
+	m.anchorMsgCode = ""
+	m.anchorRowDelta = 0
+	for i, rg := range msgRanges {
+		if rg[1] > m.timelineScroll {
+			m.anchorMsgCode = m.filtered[i].Code
+			m.anchorRowDelta = m.timelineScroll - rg[0]
+			break
+		}
+	}
+
 	for r := 0; r < rect.H; r++ {
 		idx := m.timelineScroll + r
 		if idx >= len(rows) {
@@ -235,12 +423,113 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 	}
 	if len(rows) > rect.H && rect.W > 2 {
 		sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: rect.Y, W: 1, H: rect.H}
+		m.timelineScrollbarRect = sbRect
 		c.DrawScrollbar(sbRect, len(rows), rect.H, m.timelineScroll, tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0), tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0))
+		m.hits.Add(render.HitTarget{Rect: sbRect, Kind: render.HitScrollTrack, ID: m.btnID("tl_scroll"), ZIndex: 20})
 	}
 }
 
-func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary, idx, contentW int, th theme.Theme) []tlRow {
-	cat := classifyGroupMessage(msg)
+func (m *Model) renderGroupWelcome(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
+	w := max(1, rect.W-4)
+	x := rect.X + 2
+	mode := strings.TrimSpace(m.activeGroup.Policy.DispatchMode)
+	if mode == "" {
+		mode = "parallel"
+	}
+	title := "Invite your first agent"
+	hint := "Use /add to launch Dodo, Claude, Codex, Gemini or attach a running pane."
+	var examples []string
+	if len(m.members) > 0 {
+		title = "Start a discussion"
+		hint = "Mention @" + m.members[0].Alias + " or @all to send a request."
+		examples = []string{
+			"@" + m.members[0].Alias + " review current changes",
+			"/discuss @a @b compare approaches",
+			"/council  ·  /decision  ·  /help for all commands",
+		}
+	}
+	lines := render.WrapText(hint, w)
+	blockH := 2 + len(lines) + len(examples) + 2
+	y := rect.Y + max(0, (rect.H-blockH)/3)
+	if y < rect.Y+rect.H && m.activeGroup.Name != "" {
+		c.DrawTextEllipsis(x, y, w, "#"+m.activeGroup.Name+" · "+mode, th.MutedStyle())
+		y++
+	}
+	if y < rect.Y+rect.H {
+		c.DrawTextEllipsis(x, y, w, title, th.AccentStyle().Bold(true))
+		y++
+	}
+	for _, ln := range lines {
+		if y >= rect.Y+rect.H {
+			break
+		}
+		c.DrawTextEllipsis(x, y, w, ln, th.MutedStyle())
+		y++
+	}
+	if len(examples) > 0 {
+		y++
+		for _, ex := range examples {
+			if y >= rect.Y+rect.H {
+				break
+			}
+			c.DrawTextEllipsis(x, y, w, "  · "+ex, th.MutedStyle())
+			y++
+		}
+		offline, _ := m.memberVisibilityCounts()
+		waking := m.wakingGroups[m.activeGroupID]
+		if (offline > 0 || waking) && y+1 < rect.Y+rect.H {
+			y++
+			lbl := fmt.Sprintf("⚡ Wake all %d offline member(s)", offline)
+			if waking {
+				spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[m.liveTickIdx%10]
+				lbl = spin + " Waking offline member(s)…"
+			}
+			bw := kit.MeasureButton(lbl)
+			kit.DrawButton(c, m.hits, x, y, min(w, bw), kit.ButtonSpec{
+				ID: m.btnID("welcome_wake"), Label: lbl, Tone: kit.ToneAccent,
+			}, th)
+		}
+	} else if y+1 < rect.Y+rect.H {
+		y++
+		lbl := "+ Add member"
+		bw := kit.MeasureButton(lbl)
+		kit.DrawButton(c, m.hits, x, y, min(w, bw), kit.ButtonSpec{
+			ID: m.btnID("welcome_add"), Label: lbl, Tone: kit.ToneAccent,
+		}, th)
+	}
+	_ = ctx
+}
+
+func (m *Model) renderGroupEmptyFilter(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
+	w := max(1, rect.W-4)
+	x := rect.X + 2
+	y := rect.Y + max(0, (rect.H-4)/3)
+	title := "No messages match current filter"
+	hint := "Reset filter or search to show all group messages."
+	switch m.scope {
+	case scopeKey:
+		title = "No key conclusions yet"
+		hint = "Pin decisions with /decision or summarize a round with /summarize."
+	case scopeTasks:
+		title = "No task or council events yet"
+		hint = "Start a worker with /task @alias or run a /council review."
+	}
+	c.DrawTextEllipsis(x, y, w, title, th.AccentStyle().Bold(true))
+	if y+1 < rect.Y+rect.H {
+		c.DrawTextEllipsis(x, y+1, w, hint, th.MutedStyle())
+	}
+	if y+3 < rect.Y+rect.H {
+		lbl := "Show all messages"
+		bw := kit.MeasureButton(lbl)
+		kit.DrawButton(c, m.hits, x, y+3, min(w, bw), kit.ButtonSpec{
+			ID: m.btnID("empty_reset"), Label: lbl, Tone: kit.ToneAccent,
+		}, th)
+	}
+	_ = ctx
+}
+
+func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary, idx, contentW int, intentByCode map[string]string, th theme.Theme, ctx pane.Context) []tlRow {
+	cat := classifyGroupMessage(msg, intentByCode)
 	selected := m.focus == focusTimeline && idx == m.selectedMsg
 
 	// Compact 1-line event rows for task receipts, council stages, callbacks, summary triggers, quiet system notices.
@@ -248,17 +537,42 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 		icon := "·"
 		fg := th.TextMuted
 		hit := &timelineHitAction{kind: "msg_menu", msg: msg}
+		bodyLine := strings.Join(strings.Fields(msg.Body), " ")
+		displayText := bodyLine
 		switch cat {
+		case msgCatSummaryTrigger:
+			icon = "◈"
+			fg = th.Accent
+			target := ""
+			if len(msg.Mentions) > 0 {
+				target = " → @" + strings.Join(msg.Mentions, " @")
+			}
+			displayText = "Summary requested" + target
 		case msgCatTask:
-			icon = "⚙"
-			fg = th.Info
+			low := strings.ToLower(bodyLine)
+			switch {
+			case strings.Contains(low, "succeeded"):
+				icon, fg = "✓", th.Success
+			case strings.Contains(low, "failed") || strings.Contains(low, "cancelled") || strings.Contains(low, "error"):
+				icon, fg = "✗", th.Error
+			case strings.Contains(low, "blocked") || strings.Contains(low, "unconfirmed"):
+				icon, fg = "⚠", th.Warning
+			default:
+				icon, fg = "⚙", th.Info
+			}
 			hit = &timelineHitAction{kind: "open_tasks", msg: msg}
 		case msgCatCouncilStage:
-			icon = "⚖"
+			icon = "◆"
 			fg = th.Accent
+			displayText = "Council · " + bodyLine
 		case msgCatCallback:
-			icon = "↩"
-			fg = th.Success
+			if strings.HasPrefix(strings.ToLower(bodyLine), "goal ") {
+				icon = "◎"
+				fg = th.Success
+			} else {
+				icon = "↩"
+				fg = th.Info
+			}
 		}
 		st := tcell.StyleDefault.Foreground(fg).Background(th.Surface0)
 		if selected {
@@ -266,22 +580,28 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 		}
 		seqTag := ""
 		if msg.GroupSeq > 0 {
-			seqTag = fmt.Sprintf("#%d ", msg.GroupSeq)
+			seqTag = fmt.Sprintf("#%d", msg.GroupSeq)
 		}
-		firstLine := strings.SplitN(strings.TrimSpace(msg.Body), "\n", 2)[0]
 		rows = append(rows, tlRow{
-			text:  fmt.Sprintf("%s %s%s", icon, seqTag, firstLine),
-			style: st,
-			hit:   hit,
+			text:      fmt.Sprintf("%s %s", icon, displayText),
+			rightMeta: seqTag,
+			style:     st,
+			hit:       hit,
 		})
 		return rows
 	}
 
-	alias := msg.SenderAlias
+	isHuman := isHumanSenderType(msg.SenderType)
+	alias := strings.TrimSpace(msg.SenderAlias)
 	if alias == "" {
-		alias = msg.SenderType
+		if isHuman && strings.TrimSpace(ctx.UserName) != "" {
+			alias = strings.TrimSpace(ctx.UserName)
+		} else if isHuman {
+			alias = "you"
+		} else {
+			alias = msg.SenderType
+		}
 	}
-	isHuman := strings.EqualFold(msg.SenderType, "human") || strings.EqualFold(msg.SenderType, "user")
 	isAdmin := false
 	senderPane := msg.SenderPaneUID
 	for _, mem := range m.members {
@@ -294,27 +614,29 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 		}
 	}
 
-	senderChip := "@" + alias
-	if isAdmin {
-		senderChip += " ★"
-	}
-	if !isHuman && senderPane != "" {
-		senderChip += " ▸"
+	var senderChip string
+	if isHuman {
+		senderChip = alias
+	} else {
+		senderChip = "@" + alias
+		if isAdmin {
+			senderChip += " ★"
+		}
+		if senderPane != "" {
+			senderChip += " ▸"
+		}
 	}
 
 	var meta []string
-	if msg.GroupSeq > 0 {
-		meta = append(meta, fmt.Sprintf("#%d", msg.GroupSeq))
-	} else if msg.Code != "" {
-		meta = append(meta, msg.Code)
-	}
-	if msg.Intent != "" {
-		meta = append(meta, "["+msg.Intent+"]")
-	}
 	if msg.ReplyToSeq > 0 {
 		meta = append(meta, fmt.Sprintf("re #%d", msg.ReplyToSeq))
 	} else if msg.ReplyToCode != "" {
 		meta = append(meta, "↳ "+msg.ReplyToCode)
+	}
+	if msg.GroupSeq > 0 {
+		meta = append(meta, fmt.Sprintf("#%d", msg.GroupSeq))
+	} else if msg.Code != "" {
+		meta = append(meta, msg.Code)
 	}
 	if !msg.CreatedAt.IsZero() {
 		meta = append(meta, msg.CreatedAt.Format("15:04"))
@@ -322,21 +644,23 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 
 	cardBG := th.Surface0
 	bgFill := false
-	leftBar := true
-	barColor := th.Accent
-	hdrSt := th.AccentStyle().Bold(true)
-	if isHuman {
-		barColor = th.Info
-		hdrSt = th.InfoStyle().Bold(true)
-	}
+	aliasCol := m.aliasColor(alias, msg.SenderType, th)
+	barColor := aliasCol
+	hdrSt := tcell.StyleDefault.Foreground(aliasCol).Background(cardBG).Bold(true)
+	leftBar := false
+	leftBarRune := '│'
 	if cat == msgCatDecision {
 		cardBG = th.Surface1
 		bgFill = true
+		leftBar = true
+		leftBarRune = '┃'
 		barColor = th.Success
 		hdrSt = tcell.StyleDefault.Foreground(th.Success).Background(cardBG).Bold(true)
 	} else if cat == msgCatSummary {
 		cardBG = th.Surface1
 		bgFill = true
+		leftBar = true
+		leftBarRune = '┃'
 		barColor = th.Accent
 		hdrSt = tcell.StyleDefault.Foreground(th.Accent).Background(cardBG).Bold(true)
 	}
@@ -344,30 +668,81 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 		hdrSt = th.SelectionStyle().Bold(true)
 	}
 
+	// Semantic colored intent badge matching legacy group_timeline_cards.go.
+	badgeText := ""
+	badgeSt := tcell.StyleDefault.Foreground(th.Info).Background(cardBG)
+	intentLow := strings.ToLower(strings.TrimSpace(msg.Intent))
+	switch {
+	case intentLow == "decision" || cat == msgCatDecision:
+		badgeText = "★ decision"
+		badgeSt = tcell.StyleDefault.Foreground(th.Success).Background(cardBG).Bold(true)
+	case intentLow == "summary" || cat == msgCatSummary:
+		badgeText = "◈ summary"
+		badgeSt = tcell.StyleDefault.Foreground(th.Accent).Background(cardBG).Bold(true)
+	case intentLow == "critique" || cat == msgCatCritiqueReply:
+		badgeText = "⚑ critique"
+		badgeSt = tcell.StyleDefault.Foreground(th.Warning).Background(cardBG).Bold(true)
+	case intentLow == "council":
+		badgeText = "◆ council"
+		badgeSt = tcell.StyleDefault.Foreground(th.Accent).Background(cardBG).Bold(true)
+	case intentLow == "goal" || cat == msgCatGoal:
+		badgeText = "◎ goal"
+		badgeSt = tcell.StyleDefault.Foreground(th.Success).Background(cardBG).Bold(true)
+	case intentLow == "callback":
+		badgeText = "↩ report-back"
+		badgeSt = tcell.StyleDefault.Foreground(th.Info).Background(cardBG)
+	case intentLow == "any":
+		badgeText = "⚡ any"
+		badgeSt = tcell.StyleDefault.Foreground(th.Accent).Background(cardBG).Bold(true)
+	case intentLow == "discuss":
+		badgeText = "→ discuss"
+		badgeSt = tcell.StyleDefault.Foreground(th.Info).Background(cardBG).Bold(true)
+	case intentLow == "handoff":
+		badgeText = "↳ handoff"
+		badgeSt = tcell.StyleDefault.Foreground(th.Info).Background(cardBG)
+	case intentLow != "":
+		badgeText = intentLow
+	}
+
+	mentionsText := ""
+	if len(msg.Mentions) > 0 && intentLow != "decision" && (isHuman || intentLow == "handoff") {
+		mentionsText = "→ @" + strings.Join(msg.Mentions, " @")
+	}
+
 	var senderHit *timelineHitAction
 	if !isHuman && senderPane != "" {
 		senderHit = &timelineHitAction{kind: "sender_jump", senderPane: senderPane, senderName: alias, msg: msg}
 	}
 	rows = append(rows, tlRow{
-		text:         strings.Join(meta, "  "),
 		style:        hdrSt,
 		leftBar:      leftBar,
+		leftBarRune:  leftBarRune,
 		leftBarColor: barColor,
 		bgFill:       bgFill,
 		bgColor:      cardBG,
 		senderChip:   senderChip,
 		senderHit:    senderHit,
+		badgeText:    badgeText,
+		badgeStyle:   badgeSt,
+		mentionsText: mentionsText,
+		rightMeta:    strings.Join(meta, "  "),
 		hit:          &timelineHitAction{kind: "msg_menu", msg: msg},
 	})
 
-	// Markdown body.
+	// Markdown body (agent messages & highlighted cards get vertical left rail).
+	bodyRail := bgFill || (!isHuman && !strings.EqualFold(msg.SenderType, "system"))
+	bodyRailRune := '│'
+	if cat == msgCatDecision || cat == msgCatSummary {
+		bodyRailRune = '┃'
+	}
 	itemID := fmt.Sprintf("%s:%d:%s", m.activeGroupID, msg.Seq, msg.Code)
 	mdLines := m.mdCache.RenderLines(itemID, msg.Body, contentW, th, md.RenderOpts{AgentOutput: true})
 	for j := range mdLines {
 		ln := mdLines[j]
 		rows = append(rows, tlRow{
 			mdLn:         &ln,
-			leftBar:      bgFill,
+			leftBar:      bodyRail,
+			leftBarRune:  bodyRailRune,
 			leftBarColor: barColor,
 			bgFill:       bgFill,
 			bgColor:      cardBG,
@@ -378,7 +753,8 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 	if len(msg.Attachments) > 0 {
 		rows = append(rows, tlRow{
 			chips:        msg.Attachments,
-			leftBar:      bgFill,
+			leftBar:      bodyRail,
+			leftBarRune:  bodyRailRune,
 			leftBarColor: barColor,
 			bgFill:       bgFill,
 			bgColor:      cardBG,
@@ -446,7 +822,43 @@ func (m *Model) appendDispatchOutcomeRows(rows []tlRow, msg appport.GroupMessage
 }
 
 func (m *Model) appendLiveDispatchRows(rows []tlRow, contentW int, th theme.Theme) []tlRow {
-	if len(m.liveStates) == 0 {
+	// Combine polled GroupDispatchLive states with fallback cards for non-terminal dispatches.
+	liveList := make([]appport.GroupDispatchLive, 0, len(m.liveStates)+len(m.dispatches))
+	seen := make(map[string]bool, len(m.liveStates))
+	for _, ls := range m.liveStates {
+		seen[ls.DispatchID] = true
+		liveList = append(liveList, ls)
+	}
+	for _, d := range m.dispatches {
+		if isTerminalDispatch(d.Status) || seen[d.ID] {
+			continue
+		}
+		seen[d.ID] = true
+		phase := strings.ToLower(strings.TrimSpace(d.Status))
+		phaseLbl := "Thinking…"
+		switch phase {
+		case "queued":
+			phaseLbl = "Queued"
+		case "delivering":
+			phaseLbl = "Delivering…"
+		case "permission":
+			phaseLbl = "Waiting approval"
+		default:
+			phase = "thinking"
+		}
+		liveList = append(liveList, appport.GroupDispatchLive{
+			DispatchID:     d.ID,
+			MemberID:       d.MemberID,
+			MemberAlias:    d.MemberAlias,
+			PaneUID:        d.PaneUID,
+			TriggerMsgCode: d.TriggerMsgCode,
+			Status:         d.Status,
+			Phase:          phase,
+			PhaseLabel:     phaseLbl,
+			StartedAt:      d.StartedAt,
+		})
+	}
+	if len(liveList) == 0 {
 		return rows
 	}
 	spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[m.liveTickIdx%10]
@@ -454,20 +866,16 @@ func (m *Model) appendLiveDispatchRows(rows []tlRow, contentW int, th theme.Them
 	if now.IsZero() {
 		now = time.Now()
 	}
-	for _, ls := range m.liveStates {
+	for _, ls := range liveList {
 		isPerm := ls.Status == "permission" || ls.Phase == "permission"
-		barColor := th.Info
+		aliasCol := m.aliasColor(ls.MemberAlias, "agent", th)
+		barColor := aliasCol
+		railRune := '│'
 		if isPerm {
 			barColor = th.Warning
+			railRune = '┃'
 		}
-		elapsed := ""
-		if !ls.StartedAt.IsZero() {
-			d := now.Sub(ls.StartedAt).Truncate(time.Second)
-			if d < 0 {
-				d = 0
-			}
-			elapsed = " · " + d.String()
-		}
+		elapsed := formatLiveElapsed(ls.StartedAt, now)
 		phase := ls.PhaseLabel
 		if phase == "" {
 			phase = ls.Phase
@@ -475,25 +883,47 @@ func (m *Model) appendLiveDispatchRows(rows []tlRow, contentW int, th theme.Them
 		glyph := spin
 		if isPerm {
 			glyph = "⚠"
+		} else if ls.Phase == "queued" {
+			glyph = "◔"
 		}
 		lsCopy := ls
 		hdr := tlRow{
 			senderChip:   fmt.Sprintf("%s @%s ▸", glyph, ls.MemberAlias),
 			senderHit:    &timelineHitAction{kind: "live_jump", live: lsCopy},
-			text:         phase + elapsed,
+			text:         phase,
+			rightMeta:    elapsed,
 			style:        tcell.StyleDefault.Foreground(barColor).Background(th.Surface1).Bold(true),
 			leftBar:      true,
+			leftBarRune:  railRune,
 			leftBarColor: barColor,
 			bgFill:       true,
 			bgColor:      th.Surface1,
 		}
-		if contentW >= 34 {
+		if contentW >= 34 && !isPerm {
 			hdr.rightBtnLbl = "Stop"
 			hdr.rightBtnTone = kit.ToneError
 			hdr.rightBtnHit = &timelineHitAction{kind: "stop_live", live: lsCopy}
 		}
 		rows = append(rows, hdr)
 
+		bodyAdded := false
+		if isPerm {
+			pt := strings.TrimSpace(ls.PermissionText)
+			if pt == "" {
+				pt = "Waiting for approval"
+			}
+			rows = append(rows, tlRow{
+				text:         fmt.Sprintf("⚠ %s · Click to open @%s", pt, ls.MemberAlias),
+				style:        tcell.StyleDefault.Foreground(th.Warning).Background(th.Surface1).Bold(true),
+				leftBar:      true,
+				leftBarRune:  '┃',
+				leftBarColor: th.Warning,
+				bgFill:       true,
+				bgColor:      th.Surface1,
+				hit:          &timelineHitAction{kind: "live_jump", live: lsCopy},
+			})
+			bodyAdded = true
+		}
 		// 6-line tail window for ThinkingPreview.
 		if tp := strings.TrimSpace(ls.ThinkingPreview); tp != "" {
 			wrapped := render.WrapText(tp, max(12, contentW-2))
@@ -505,21 +935,25 @@ func (m *Model) appendLiveDispatchRows(rows []tlRow, contentW int, th theme.Them
 					text:         "  " + ln,
 					style:        tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface1),
 					leftBar:      true,
+					leftBarRune:  railRune,
 					leftBarColor: barColor,
 					bgFill:       true,
 					bgColor:      th.Surface1,
 				})
 			}
+			bodyAdded = true
 		}
 		if ts := strings.TrimSpace(ls.ToolSummary); ts != "" {
 			rows = append(rows, tlRow{
 				text:         "↳ " + ts,
-				style:        tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.Surface1),
+				style:        tcell.StyleDefault.Foreground(th.Info).Background(th.Surface1),
 				leftBar:      true,
+				leftBarRune:  railRune,
 				leftBarColor: barColor,
 				bgFill:       true,
 				bgColor:      th.Surface1,
 			})
+			bodyAdded = true
 		}
 		if rp := strings.TrimSpace(ls.ReplyPreview); rp != "" {
 			mdLines := m.mdCache.RenderLines("live:"+ls.DispatchID+":"+fmt.Sprintf("%d", len(rp)), rp, contentW, th, md.RenderOpts{AgentOutput: true})
@@ -528,25 +962,30 @@ func (m *Model) appendLiveDispatchRows(rows []tlRow, contentW int, th theme.Them
 				rows = append(rows, tlRow{
 					mdLn:         &ln,
 					leftBar:      true,
+					leftBarRune:  railRune,
 					leftBarColor: barColor,
 					bgFill:       true,
 					bgColor:      th.Surface1,
 				})
 			}
+			bodyAdded = true
 		}
-		if isPerm {
-			pt := strings.TrimSpace(ls.PermissionText)
-			if pt == "" {
-				pt = "Approval required"
+		if !bodyAdded {
+			waitText := fmt.Sprintf("Waiting for @%s… · click @%s to inspect pane", ls.MemberAlias, ls.MemberAlias)
+			switch ls.Phase {
+			case "queued":
+				waitText = "Waiting in queue…"
+			case "delivering":
+				waitText = fmt.Sprintf("Delivering prompt to @%s…", ls.MemberAlias)
 			}
 			rows = append(rows, tlRow{
-				text:         fmt.Sprintf("⚠ %s · Click to open @%s", pt, ls.MemberAlias),
-				style:        tcell.StyleDefault.Foreground(th.Warning).Background(th.Surface1).Bold(true),
+				text:         waitText,
+				style:        tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface1),
 				leftBar:      true,
-				leftBarColor: th.Warning,
+				leftBarRune:  railRune,
+				leftBarColor: barColor,
 				bgFill:       true,
 				bgColor:      th.Surface1,
-				hit:          &timelineHitAction{kind: "live_jump", live: lsCopy},
 			})
 		}
 		rows = append(rows, tlRow{text: "", style: th.BaseStyle()})
@@ -565,7 +1004,11 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 		if row.bgFill {
 			barBG = row.bgColor
 		}
-		c.SetCell(rect.X, rect.Y, '┃', tcell.StyleDefault.Foreground(row.leftBarColor).Background(barBG).Bold(true))
+		barCh := row.leftBarRune
+		if barCh == 0 {
+			barCh = '┃'
+		}
+		c.SetCell(rect.X, rect.Y, barCh, tcell.StyleDefault.Foreground(row.leftBarColor).Background(barBG).Bold(barCh == '┃'))
 		x = rect.X + 2
 	}
 
@@ -581,6 +1024,28 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 			}, th)
 			m.hits.Add(render.HitTarget{Rect: btnRect, Kind: render.HitButton, ID: hitID, Data: *row.rightBtnHit, ZIndex: 22})
 			endX = bx - 1
+		}
+	}
+
+	if row.rightMeta != "" {
+		mw := render.MeasureWidth(row.rightMeta)
+		if endX-mw > x+6 {
+			mx := endX - mw
+			metaSt := th.MutedStyle()
+			if row.bgFill {
+				metaSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(row.bgColor)
+			}
+			c.DrawText(mx, rect.Y, mw, row.rightMeta, metaSt)
+			if row.hit != nil {
+				m.hits.Add(render.HitTarget{
+					Rect:   layout.Rect{X: mx, Y: rect.Y, W: mw, H: 1},
+					Kind:   render.HitButton,
+					ID:     fmt.Sprintf("%s:tlmeta:%d", m.paneUID, rowIdx),
+					Data:   *row.hit,
+					ZIndex: 17,
+				})
+			}
+			endX = mx - 2
 		}
 	}
 
@@ -626,6 +1091,18 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 			})
 		}
 		x += sw + 2
+		if row.badgeText != "" && x < endX {
+			bw := c.DrawText(x, rect.Y, endX-x, row.badgeText, row.badgeStyle)
+			x += bw + 2
+		}
+		if row.mentionsText != "" && x < endX {
+			metaSt := th.MutedStyle()
+			if row.bgFill {
+				metaSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(row.bgColor)
+			}
+			mw := c.DrawTextEllipsis(x, rect.Y, endX-x, row.mentionsText, metaSt)
+			x += mw + 2
+		}
 		if row.text != "" && x < endX {
 			metaSt := th.MutedStyle()
 			if row.bgFill {

@@ -26,6 +26,19 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	return m.handleTimelineKey(name, ctx)
 }
 
+func (m *Model) movePopupSelection(step int) {
+	n := len(m.popupItems)
+	if n == 0 {
+		return
+	}
+	for i := 0; i < n; i++ {
+		m.popupSelected = (m.popupSelected + step + n) % n
+		if !m.popupItems[m.popupSelected].section {
+			return
+		}
+	}
+}
+
 func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
 	if m.popupOpen {
 		switch name {
@@ -33,17 +46,17 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			m.popupOpen = false
 			return nil
 		case "up", "ctrl+p":
-			if len(m.popupItems) > 0 {
-				m.popupSelected = (m.popupSelected - 1 + len(m.popupItems)) % len(m.popupItems)
-			}
+			m.movePopupSelection(-1)
 			return nil
 		case "down", "ctrl+n":
-			if len(m.popupItems) > 0 {
-				m.popupSelected = (m.popupSelected + 1) % len(m.popupItems)
-			}
+			m.movePopupSelection(1)
 			return nil
 		case "tab":
 			if m.popupSelected >= 0 && m.popupSelected < len(m.popupItems) {
+				if m.popupItems[m.popupSelected].section {
+					m.movePopupSelection(1)
+					return nil
+				}
 				it := m.popupItems[m.popupSelected]
 				if it.filePath != "" {
 					m.recordMRUFile(it.filePath, ctx)
@@ -54,6 +67,10 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			}
 		case "enter":
 			if m.popupSelected >= 0 && m.popupSelected < len(m.popupItems) {
+				if m.popupItems[m.popupSelected].section {
+					m.movePopupSelection(1)
+					return nil
+				}
 				it := m.popupItems[m.popupSelected]
 				if m.popupKind == '@' {
 					return m.acceptPopupItem(it, ctx)
@@ -61,20 +78,35 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 				if m.popupKind == '/' {
 					cur := strings.TrimSpace(m.composer.FullText())
 					ins := strings.TrimSpace(it.insert)
-					if strings.EqualFold(cur, ins) && it.directRun {
+					if (!strings.HasSuffix(it.insert, " ") || strings.EqualFold(cur, ins)) && it.directRun {
 						m.popupOpen = false
 						m.composer.Clear()
-						return m.executeSlashCommand(cur, ctx)
+						m.persistPromptHistory(cur)
+						return m.executeSlashCommand(ins, ctx)
 					}
-					if !strings.EqualFold(cur, ins) && !strings.ContainsRune(cur, ' ') {
-						return m.acceptPopupItem(it, ctx)
-					}
+					return m.acceptPopupItem(it, ctx)
 				}
 			}
 		}
 	}
 
 	switch name {
+	case "tab":
+		m.focus = focusTimeline
+		m.composer.Focused = false
+		return nil
+	case "ctrl+r":
+		m.openHistoryPicker(ctx)
+		return nil
+	case "ctrl+v":
+		return m.readClipboardTextCmd()
+	case "alt+e":
+		if p, ok := m.composer.ActivePaste(); ok {
+			m.openPasteEditorForm(p)
+			return nil
+		}
+		m.setNotice(kit.ToneNeutral, "No folded paste to edit", ctx)
+		return nil
 	case "escape":
 		if m.popupOpen {
 			m.popupOpen = false
@@ -104,6 +136,8 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 	case "pagedown":
 		m.timelineScroll += max(1, m.lastHeight/2)
 		return nil
+	case "up":
+		m.ensureHistoryLoaded()
 	}
 
 	act := m.composer.HandleKey(ev)
@@ -168,7 +202,7 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 		m.timelineScroll = max(0, m.timelineScroll-max(1, m.lastHeight/2))
 	case "pagedown", "ctrl+d":
 		m.timelineScroll += max(1, m.lastHeight/2)
-	case "home":
+	case "home", "g":
 		m.followBottom = false
 		m.timelineScroll = 0
 		if len(m.filtered) > 0 {
@@ -182,7 +216,7 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 		m.composer.Focused = true
 	case "f":
 		return m.applyFilterArg("", ctx)
-	case "g", "s":
+	case "s":
 		m.openSwitchGroupPicker()
 	case "p":
 		m.openPolicyModal(ctx)
@@ -359,12 +393,12 @@ func (m *Model) openManageMembersTab(ctx pane.Context) runtime.Cmd {
 		m.membersPref = 1
 		m.railTab = railTabManage
 		m.focus = focusMembers
+		m.railFilterFocus = true
 		m.composer.Focused = false
 		m.memberList.SetCount(len(m.filteredRailMembers()))
 		return nil
 	}
-	m.openRemovePickerModal()
-	_ = ctx
+	m.openManageMembersModal(ctx)
 	return nil
 }
 
@@ -389,6 +423,7 @@ func (m *Model) toggleMembersRail() {
 }
 
 func (m *Model) handleModalKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
+	name := kit.NormalizeKey(ev)
 	switch m.activeModal {
 	case modalContextMenu:
 		if m.contextMenu == nil {
@@ -398,9 +433,41 @@ func (m *Model) handleModalKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd
 		return m.finishContextMenuAction(m.contextMenu.HandleKey(ev), ctx)
 	case modalSwitchGroup, modalAddMember, modalSearch, modalRounds, modalDecisions,
 		modalPresets, modalSummarize, modalRetryPicker, modalRemovePicker, modalAdminPicker,
-		modalPausedRounds, modalHelp:
+		modalPausedRounds, modalHelp, modalManageMembers, modalHistory:
 		if m.picker == nil {
 			m.activeModal = modalNone
+			return nil
+		}
+		if m.activeModal == modalDecisions && name == "ctrl+n" {
+			m.activeModal = modalNone
+			m.picker = nil
+			m.openRecordDecisionModal("")
+			return nil
+		}
+		if m.activeModal == modalManageMembers {
+			switch name {
+			case "ctrl+n":
+				return m.openAddMemberPickerCmd(ctx)
+			case "ctrl+w":
+				m.activeModal = modalNone
+				m.picker = nil
+				return m.wakeMembersCmd(m.activeGroupID, nil, nil)
+			case "ctrl+h":
+				m.activeModal = modalNone
+				m.picker = nil
+				return m.hideMembersCmd(m.activeGroupID, nil)
+			}
+		}
+		if m.activeModal == modalSwitchGroup && name == "ctrl+a" {
+			if sel, ok := m.picker.Selected(); ok {
+				if grp, isGrp := sel.Data.(appport.GroupSummary); isGrp && grp.ID != "" {
+					m.reopenSwitcherPending = true
+					if grp.Archived {
+						return m.archiveGroupCmd(grp.ID, false)
+					}
+					return m.archiveGroupCmd(grp.ID, true)
+				}
+			}
 			return nil
 		}
 		prevQ := m.picker.Input.Value()
@@ -410,14 +477,14 @@ func (m *Model) handleModalKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd
 		}
 		return m.finishPickerAction(act, ctx)
 	case modalCreateGroup, modalEditTopic, modalAddMemberConfig, modalEditMember,
-		modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision:
+		modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision, modalPasteEdit:
 		if m.formModal == nil {
 			m.activeModal = modalNone
 			return nil
 		}
 		return m.finishFormResult(m.formModal.HandleKey(ev), ctx)
 	case modalConfirmClear, modalConfirmArchive, modalConfirmDelete,
-		modalConfirmRemoveMember, modalConfirmRetryDispatch, modalConfirmExportOverwrite:
+		modalConfirmRemoveMember, modalConfirmRetryDispatch, modalConfirmExportOverwrite, modalConfirmTask:
 		if m.confirmModal == nil {
 			m.activeModal = modalNone
 			return nil
@@ -436,17 +503,27 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			}
 		case modalSwitchGroup, modalAddMember, modalSearch, modalRounds, modalDecisions,
 			modalPresets, modalSummarize, modalRetryPicker, modalRemovePicker, modalAdminPicker,
-			modalPausedRounds, modalHelp:
+			modalPausedRounds, modalHelp, modalManageMembers, modalHistory:
 			if m.picker != nil {
+				if m.activeModal == modalSearch && ev.Buttons()&tcell.ButtonSecondary != 0 {
+					if sel, ok := m.picker.Selected(); ok {
+						if msg, isMsg := sel.Data.(appport.GroupMessageSummary); isMsg && msg.Code != "" {
+							x, y := ev.Position()
+							m.picker = nil
+							m.openMessageContextMenu(msg, x, y)
+							return nil
+						}
+					}
+				}
 				return m.finishPickerAction(m.picker.HandleMouse(ev, m.hits), ctx)
 			}
 		case modalCreateGroup, modalEditTopic, modalAddMemberConfig, modalEditMember,
-			modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision:
+			modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision, modalPasteEdit:
 			if m.formModal != nil {
 				return m.finishFormResult(m.formModal.HandleMouse(ev, m.hits), ctx)
 			}
 		case modalConfirmClear, modalConfirmArchive, modalConfirmDelete,
-			modalConfirmRemoveMember, modalConfirmRetryDispatch, modalConfirmExportOverwrite:
+			modalConfirmRemoveMember, modalConfirmRetryDispatch, modalConfirmExportOverwrite, modalConfirmTask:
 			if m.confirmModal != nil {
 				return m.finishConfirmResult(m.confirmModal.HandleMouse(ev, m.hits), ctx)
 			}
@@ -460,6 +537,34 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	primaryPressed := btns&tcell.ButtonPrimary != 0 && prev&tcell.ButtonPrimary == 0
 	secondaryPressed := btns&tcell.ButtonSecondary != 0 && prev&tcell.ButtonSecondary == 0
 	x, y := ev.Position()
+
+	// Timeline & right rail interactive scrollbar dragging.
+	if m.draggingTimelineSB {
+		if btns&tcell.ButtonPrimary == 0 {
+			m.draggingTimelineSB = false
+			return nil
+		}
+		m.scrubTimelineScrollbar(y)
+		return nil
+	}
+	if m.draggingRailSB {
+		if btns&tcell.ButtonPrimary == 0 {
+			m.draggingRailSB = false
+			return nil
+		}
+		m.scrubRailScrollbar(y)
+		return nil
+	}
+	if primaryPressed && m.timelineScrollbarRect.W > 0 && m.timelineScrollbarRect.Contains(x, y) {
+		m.draggingTimelineSB = true
+		m.scrubTimelineScrollbar(y)
+		return nil
+	}
+	if primaryPressed && m.railScrollbarRect.W > 0 && m.railScrollbarRect.Contains(x, y) {
+		m.draggingRailSB = true
+		m.scrubRailScrollbar(y)
+		return nil
+	}
 
 	// Rail left divider drag resize / auto-collapse.
 	if m.draggingRail {
@@ -507,9 +612,12 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		}
 	}
 
-	// Secondary (right-click) menus on messages or member cards.
+	// Secondary (right-click) menus on messages, member cards, or scope round pill.
 	if secondaryPressed {
 		if target, ok := m.hits.Hit(x, y); ok {
+			if target.ID == m.btnID("scope_round") || target.ID == m.btnID("clear_round") {
+				return m.openRoundsPickerModalCmd()
+			}
 			if ma, isMem := target.Data.(memberHitAction); isMem {
 				m.openMemberContextMenu(ma.member, x, y)
 				return nil
@@ -581,6 +689,32 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			m.focusedRoundRef = ""
 			m.focusedRound = nil
 			m.rebuildFiltered()
+		case m.btnID("scope_round"):
+			if m.focusedRoundRef != "" {
+				m.focusedRoundRef = ""
+				m.focusedRound = nil
+				m.rebuildFiltered()
+				return nil
+			}
+			if m.latestRound != nil && len(m.latestRound.Messages) > 0 {
+				ref := m.latestRound.Messages[0].Code
+				m.focusedRoundRef = ref
+				return m.loadRoundCmd(m.activeGroupID, ref)
+			}
+			return m.openRoundsPickerModalCmd()
+		case m.btnID("welcome_add"):
+			return m.openAddMemberPickerCmd(ctx)
+		case m.btnID("welcome_wake"):
+			if m.activeGroupID != "" {
+				return m.wakeMembersCmd(m.activeGroupID, nil, nil)
+			}
+		case m.btnID("empty_reset"):
+			m.scope = scopeAll
+			m.filterSender = ""
+			m.searchQuery = ""
+			m.rebuildFiltered()
+		case m.btnID("rail_more"):
+			return m.openManageMembersTab(ctx)
 		case m.btnID("continue"):
 			roundRef := m.focusedRoundRef
 			if roundRef == "" && len(m.activeGroup.LoopGuard.Pending) == 1 {
@@ -645,7 +779,7 @@ func (m *Model) handleTimelineHit(ta timelineHitAction, x, y int, ctx pane.Conte
 			ctx.HostAction(pane.HostAction{Kind: "open_tasks"})
 		}
 	case "retry_dispatch":
-		m.confirmRetryDispatch(ta.dispatch)
+		m.confirmRetryDispatch(ta.dispatch, m.messageByCode(ta.dispatch.TriggerMsgCode))
 	case "stop_live":
 		return m.stopGroupCmd(m.activeGroupID, m.focusedRoundRef, ta.live.MemberAlias)
 	case "live_jump":
@@ -658,6 +792,31 @@ func (m *Model) handleTimelineHit(ta timelineHitAction, x, y int, ctx pane.Conte
 		}
 	}
 	return nil
+}
+
+func (m *Model) scrubTimelineScrollbar(y int) {
+	sb := m.timelineScrollbarRect
+	maxOff := max(0, m.lastTimelineTotal-m.lastTimelineViewH)
+	if sb.H <= 1 || maxOff == 0 {
+		m.timelineScroll = 0
+		return
+	}
+	relY := max(0, min(sb.H-1, y-sb.Y))
+	off := (relY*maxOff + (sb.H-1)/2) / (sb.H - 1)
+	m.timelineScroll = max(0, min(maxOff, off))
+	m.followBottom = m.timelineScroll >= maxOff
+}
+
+func (m *Model) scrubRailScrollbar(y int) {
+	sb := m.railScrollbarRect
+	maxOff := max(0, m.railTotalH-m.railViewH)
+	if sb.H <= 1 || maxOff == 0 {
+		m.railListScroll = 0
+		return
+	}
+	relY := max(0, min(sb.H-1, y-sb.Y))
+	off := (relY*maxOff + (sb.H-1)/2) / (sb.H - 1)
+	m.railListScroll = max(0, min(maxOff, off))
 }
 
 func (m *Model) handleMemberHit(ma memberHitAction, x, y int, ctx pane.Context) runtime.Cmd {

@@ -85,3 +85,66 @@ func TestFuzzyPickerTabsNavigation(t *testing.T) {
 		t.Fatalf("Shift+Tab action = %+v, ActiveTab=%d, want 0", actBack, p.ActiveTab)
 	}
 }
+
+func TestFormModalFieldComboAndValidate(t *testing.T) {
+	fm := NewFormModal("combo-form", "Configure Member")
+	fm.Open("Configure", "Save", []FormField{
+		{ID: "model", Label: "Model", Kind: FieldCombo, Value: "Default", Options: []string{"Default"}},
+		{ID: "hops", Label: "Hops", Kind: FieldText, Value: "99"},
+	}, nil)
+	fm.Validate = func(vals map[string]string, _ map[string]bool) string {
+		if vals["hops"] == "99" {
+			return "Hops must be 0..10"
+		}
+		return ""
+	}
+
+	// Simulate async model catalog arriving via SetFieldOptions while on "Default".
+	fm.SetFieldOptions("model", []string{"Default", "gpt-5.4", "o3"}, true)
+	if got := fm.FieldValue("model"); got != "Default" {
+		t.Fatalf("after catalog load on Default, got %q", got)
+	}
+	// Right cycles to gpt-5.4.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone))
+	if got := fm.FieldValue("model"); got != "gpt-5.4" {
+		t.Fatalf("after Right, got %q, want gpt-5.4", got)
+	}
+	// Left cycles back to Default.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	if got := fm.FieldValue("model"); got != "Default" {
+		t.Fatalf("after Left, got %q, want Default", got)
+	}
+	// Typing directly on "Default" auto-clears "Default" and accepts custom model ID.
+	for _, r := range "my-custom-model" {
+		fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone))
+	}
+	if got := fm.FieldValue("model"); got != "my-custom-model" {
+		t.Fatalf("after custom typing, got %q, want my-custom-model", got)
+	}
+	// Another async catalog refresh must preserve the custom typed text!
+	fm.SetFieldOptions("model", []string{"Default", "gpt-5.4", "o3", "o4-mini"}, true)
+	if got := fm.FieldValue("model"); got != "my-custom-model" {
+		t.Fatalf("after second catalog refresh, custom text lost: got %q", got)
+	}
+
+	// Render should show option arrows and custom value.
+	surf := render.NewBufferSurface(90, 26)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	fm.Render(c, hm, theme.DarkTheme())
+	if !strings.Contains(surf.String(), "my-custom-model") {
+		t.Fatalf("expected custom model rendered:\n%s", surf.String())
+	}
+
+	// Validate blocks Ctrl+S when hops == 99.
+	res := fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlS, "", tcell.ModCtrl))
+	if res.Submitted || fm.Error != "Hops must be 0..10" {
+		t.Fatalf("expected Validate error blocking submit, got res=%+v err=%q", res, fm.Error)
+	}
+	// Fix hops -> Ctrl+S succeeds with custom model ID.
+	fm.SetFieldValue("hops", "4")
+	res = fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlS, "", tcell.ModCtrl))
+	if !res.Submitted || res.Values["model"] != "my-custom-model" || res.Values["hops"] != "4" {
+		t.Fatalf("expected valid submit with custom model, got %+v", res)
+	}
+}

@@ -103,6 +103,83 @@ func (m *Model) loadRoundCmd(groupID, roundRef string) runtime.Cmd {
 	}
 }
 
+func (m *Model) loadLatestRoundCmd(groupID string) runtime.Cmd {
+	adv := m.advPort()
+	if adv == nil || groupID == "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := adv.GetGroupRound(ctx, groupID, "")
+		return groupLatestRoundLoadedMsg{paneUID: paneUID, groupID: groupID, round: r, err: err}
+	}
+}
+
+func (m *Model) loadRetryRoundCmd(groupID, roundRef, alias string) runtime.Cmd {
+	adv := m.advPort()
+	if adv == nil || groupID == "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := adv.GetGroupRound(ctx, groupID, roundRef)
+		return groupRetryRoundLoadedMsg{paneUID: paneUID, groupID: groupID, roundRef: roundRef, alias: alias, round: r, err: err}
+	}
+}
+
+func (m *Model) loadTaskRoundCmd(groupID, roundRef, agentID, spec string) runtime.Cmd {
+	adv := m.advPort()
+	if adv == nil || groupID == "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := adv.GetGroupRound(ctx, groupID, roundRef)
+		var decs []appport.GroupMessageSummary
+		if err == nil {
+			decRef := roundRef
+			if decRef == "" && r.Root > 0 {
+				decRef = fmt.Sprintf("#%d", r.Root)
+			}
+			if list, derr := adv.ListGroupDecisions(ctx, groupID, decRef, 20, false); derr == nil {
+				decs = list
+			}
+		}
+		return groupTaskRoundLoadedMsg{paneUID: paneUID, groupID: groupID, agentID: agentID, spec: spec, round: r, decisions: decs, err: err}
+	}
+}
+
+func (m *Model) loadWorkspaceRootCmd() runtime.Cmd {
+	if m.filesPort == nil || m.workspaceRoot != "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	wsID := m.workspaceID
+	port := m.filesPort
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, err := port.ListFilesTree(ctx, appport.FilesTreeRequest{
+			WorkspaceID: wsID,
+			Limit:       1,
+		})
+		if err != nil {
+			return nil
+		}
+		return groupWorkspaceRootLoadedMsg{paneUID: paneUID, root: strings.TrimSpace(res.Root)}
+	}
+}
+
 func (m *Model) loadRecentRoundsCmd(groupID string) runtime.Cmd {
 	adv := m.advPort()
 	if adv == nil || groupID == "" {
@@ -440,7 +517,13 @@ func (m *Model) compactMembersCmd(groupID, alias string) runtime.Cmd {
 			ctx = context.Background()
 		}
 		n, err := collab.CompactGroupMembers(ctx, groupID, alias)
-		return groupActionDoneMsg{paneUID: paneUID, op: "compact", notice: fmt.Sprintf("Compacted %d member(s)", n), err: err}
+		notice := fmt.Sprintf("Compacted %d member session(s)", n)
+		tone := kit.ToneSuccess
+		if n == 0 {
+			notice = "No eligible spawned member sessions ready to compact"
+			tone = kit.ToneInfo
+		}
+		return groupActionDoneMsg{paneUID: paneUID, op: "compact", notice: notice, noticeTone: tone, err: err}
 	}
 }
 
@@ -469,8 +552,12 @@ func (m *Model) handleExportLoaded(ev groupExportLoadedMsg, ctx pane.Context) {
 		relPath = "group-export.md"
 	}
 	dest := relPath
-	if !filepath.IsAbs(dest) && m.fileEntriesRoot != "" {
-		dest = filepath.Join(m.fileEntriesRoot, relPath)
+	wsRoot := strings.TrimSpace(m.workspaceRoot)
+	if wsRoot == "" {
+		wsRoot = strings.TrimSpace(m.fileEntriesRoot)
+	}
+	if !filepath.IsAbs(dest) && wsRoot != "" {
+		dest = filepath.Join(wsRoot, relPath)
 	}
 	if st, err := os.Stat(dest); err == nil && !st.IsDir() {
 		m.pendingExportPath = dest
@@ -489,7 +576,10 @@ func (m *Model) handleExportLoaded(ev groupExportLoadedMsg, ctx pane.Context) {
 }
 
 func (m *Model) writeExportFile(dest, markdown string, ctx pane.Context) {
-	if err := os.WriteFile(dest, []byte(markdown), 0o644); err != nil {
+	if dir := filepath.Dir(dest); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	if err := os.WriteFile(dest, []byte(markdown), 0o600); err != nil {
 		if ctx.CopyText != nil {
 			ctx.CopyText(markdown)
 			m.setNotice(kit.ToneWarning, "Write failed ("+err.Error()+"); copied Markdown to clipboard", ctx)

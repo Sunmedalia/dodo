@@ -414,15 +414,22 @@ func TestWave3BTimelineLiveCardsLoopGuardPaginationAndAttachments(t *testing.T) 
 		},
 		liveStates: []appport.GroupDispatchLive{
 			{
-				DispatchID:      "d-live",
-				MemberAlias:     "claude",
+				DispatchID:      "d-live-perm",
+				MemberAlias:     "codex",
 				Status:          "running",
 				Phase:           "permission",
 				PhaseLabel:      "waiting approval",
+				PermissionText:  "Approve bash: go test?",
+			},
+			{
+				DispatchID:      "d-live",
+				MemberAlias:     "claude",
+				Status:          "running",
+				Phase:           "working",
+				PhaseLabel:      "Working",
 				ThinkingPreview: "t1\nt2\nt3\nt4\nt5\nt6",
 				ToolSummary:     "Read main.go",
 				ReplyPreview:    "Working on patch...",
-				PermissionText:  "Approve bash: go test?",
 			},
 		},
 		files: []appport.FilesTreeEntry{
@@ -455,7 +462,7 @@ func TestWave3BTimelineLiveCardsLoopGuardPaginationAndAttachments(t *testing.T) 
 	for _, want := range []string{
 		"max hops reached",
 		"Continue +3",
-		"[decision]",
+		"★ decision",
 		"Use RPC streaming",
 		"@main.go:L10-L20",
 		"Approve bash: go test?",
@@ -641,7 +648,7 @@ func TestWave3BSlashCommandsMemberWorkflowAndExport(t *testing.T) {
 	th.DrainCmds(ctx)
 	typeAndEnter(th, "/council @claude @codex --chair claude review rpc")
 	th.DrainCmds(ctx)
-	typeAndEnter(th, "/critique @claude @codex check edge cases")
+	typeAndEnter(th, "/critique @claude @codex #1 --attributed")
 	th.DrainCmds(ctx)
 	typeAndEnter(th, "/any @claude @codex first one wins")
 	th.DrainCmds(ctx)
@@ -652,7 +659,8 @@ func TestWave3BSlashCommandsMemberWorkflowAndExport(t *testing.T) {
 	typeAndEnter(th, "/continue 5")
 	th.DrainCmds(ctx)
 	typeAndEnter(th, "/task @codex Build unit tests")
-	th.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	th.DrainCmds(ctx)
+	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 	typeAndEnter(th, "/compact codex")
 	th.DrainCmds(ctx)
@@ -678,10 +686,9 @@ func TestWave3BSlashCommandsMemberWorkflowAndExport(t *testing.T) {
 	}
 	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// /retry opens retry picker -> select -> confirm -> RetryGroupDispatch.
+	// /retry with single failed candidate skips picker and opens Retry Dispatch confirm directly.
 	typeAndEnter(th, "/retry")
 	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	th.Draw()
 	if !strings.Contains(th.ViewText(), "Retry Dispatch") {
 		t.Fatalf("expected Retry Dispatch confirmation:\n%s", th.ViewText())

@@ -16,6 +16,7 @@ const (
 	FieldMultiline
 	FieldToggle
 	FieldSelect
+	FieldCombo
 )
 
 // FormField defines a single editable row inside a FormModal.
@@ -32,6 +33,7 @@ type FormField struct {
 	Secret      bool
 
 	revealSecret bool
+	customEdit   bool
 	input        inputbuf.TextInput
 	multi        *MultilineComposer
 }
@@ -72,6 +74,7 @@ type FormModal struct {
 	WaitRelease             bool
 	MultilineNewlineOnEnter bool
 	OnChange                func(fieldID string, fm *FormModal)
+	Validate                func(values map[string]string, bools map[string]bool) string
 
 	scrollY       int
 	maxScroll     int
@@ -142,6 +145,26 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 				}
 				f.Value = f.Options[f.OptionIdx]
 			}
+		case FieldCombo:
+			f.OptionIdx = -1
+			f.customEdit = false
+			if f.Value == "" && len(f.Options) > 0 {
+				f.OptionIdx = 0
+				f.Value = f.Options[0]
+			} else if f.Value != "" {
+				matched := false
+				for idx, opt := range f.Options {
+					if opt == f.Value {
+						f.OptionIdx = idx
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					f.customEdit = true
+				}
+			}
+			f.input.SetValue(f.Value)
 		}
 		fm.Fields[i] = f
 	}
@@ -165,7 +188,7 @@ func (fm *FormModal) Values() map[string]string {
 	for i := range fm.Fields {
 		f := &fm.Fields[i]
 		switch f.Kind {
-		case FieldText:
+		case FieldText, FieldCombo:
 			out[f.ID] = f.input.Value()
 		case FieldMultiline:
 			if f.multi != nil {
@@ -234,6 +257,17 @@ func (fm *FormModal) SetFieldValue(fieldID, value string) {
 					break
 				}
 			}
+		case FieldCombo:
+			f.input.SetValue(value)
+			f.OptionIdx = -1
+			f.customEdit = value != ""
+			for idx, opt := range f.Options {
+				if opt == value {
+					f.OptionIdx = idx
+					f.customEdit = false
+					break
+				}
+			}
 		}
 		return
 	}
@@ -266,7 +300,7 @@ func (fm *FormModal) SetStatus(msg string, tone BadgeTone) {
 	fm.StatusTone = tone
 }
 
-// SetFieldOptions updates a FieldSelect's option list in place, preserving the current selection when present.
+// SetFieldOptions updates a FieldSelect or FieldCombo option list in place, preserving the current selection or typed value when present.
 func (fm *FormModal) SetFieldOptions(fieldID string, options []string, preserveValue bool) {
 	if fm == nil {
 		return
@@ -275,6 +309,35 @@ func (fm *FormModal) SetFieldOptions(fieldID string, options []string, preserveV
 		f := &fm.Fields[i]
 		if f.ID != fieldID {
 			continue
+		}
+		if f.Kind == FieldCombo {
+			prev := ""
+			if preserveValue {
+				prev = f.input.Value()
+			}
+			f.Options = append([]string(nil), options...)
+			f.OptionIdx = -1
+			if prev == "" && len(f.Options) > 0 {
+				f.OptionIdx = 0
+				f.Value = f.Options[0]
+				f.input.SetValue(f.Value)
+				f.customEdit = false
+				return
+			}
+			matched := false
+			for idx, opt := range f.Options {
+				if opt == prev {
+					f.OptionIdx = idx
+					f.customEdit = false
+					matched = true
+					break
+				}
+			}
+			f.Value = prev
+			if !matched && prev != "" {
+				f.customEdit = true
+			}
+			return
 		}
 		prev := ""
 		if preserveValue && f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
@@ -321,10 +384,18 @@ func (fm *FormModal) trySubmit() FormResult {
 		if f.Kind == FieldMultiline && f.multi != nil {
 			val = f.multi.FullText()
 		}
-		if (f.Kind == FieldText || f.Kind == FieldMultiline) && strings.TrimSpace(val) == "" {
+		if (f.Kind == FieldText || f.Kind == FieldMultiline || f.Kind == FieldCombo) && strings.TrimSpace(val) == "" {
 			fm.Error = f.Label + " is required"
 			fm.FocusIdx = i
 			fm.focusDirty = true
+			return FormResult{Handled: true}
+		}
+	}
+	vals := fm.Values()
+	bools := fm.Bools()
+	if fm.Validate != nil {
+		if errMsg := strings.TrimSpace(fm.Validate(vals, bools)); errMsg != "" {
+			fm.Error = errMsg
 			return FormResult{Handled: true}
 		}
 	}
@@ -332,8 +403,8 @@ func (fm *FormModal) trySubmit() FormResult {
 	return FormResult{
 		Handled:   true,
 		Submitted: true,
-		Values:    fm.Values(),
-		Bools:     fm.Bools(),
+		Values:    vals,
+		Bools:     bools,
 	}
 }
 
@@ -418,6 +489,75 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		case "enter":
 			return fm.trySubmit()
 		}
+	case FieldCombo:
+		cycleCombo := func(step int) {
+			if len(f.Options) == 0 {
+				return
+			}
+			if f.OptionIdx < 0 || f.OptionIdx >= len(f.Options) {
+				if step < 0 {
+					f.OptionIdx = len(f.Options) - 1
+				} else {
+					f.OptionIdx = 0
+				}
+			} else {
+				f.OptionIdx = (f.OptionIdx + step + len(f.Options)) % len(f.Options)
+			}
+			f.Value = f.Options[f.OptionIdx]
+			f.input.SetValue(f.Value)
+			f.customEdit = false
+			fm.Error = ""
+			fm.notifyChange(f.ID)
+		}
+		switch name {
+		case "enter":
+			return fm.trySubmit()
+		case "up":
+			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			return FormResult{Handled: true}
+		case "down":
+			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			return FormResult{Handled: true}
+		case "ctrl+p", "alt+left":
+			cycleCombo(-1)
+			return FormResult{Handled: true}
+		case "ctrl+n", "alt+right":
+			cycleCombo(1)
+			return FormResult{Handled: true}
+		case "left":
+			if !f.customEdit && len(f.Options) > 1 {
+				cycleCombo(-1)
+				return FormResult{Handled: true}
+			}
+			f.input.HandleKey(ev, name)
+			return FormResult{Handled: true}
+		case "right":
+			if !f.customEdit && len(f.Options) > 1 {
+				cycleCombo(1)
+				return FormResult{Handled: true}
+			}
+			f.input.HandleKey(ev, name)
+			return FormResult{Handled: true}
+		default:
+			isPrintable := ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 && ev.Str() != ""
+			if isPrintable && !f.customEdit && f.OptionIdx == 0 && strings.EqualFold(strings.TrimSpace(f.input.Value()), "Default") {
+				f.input.SetValue("")
+			}
+			if _, changed := f.input.HandleKey(ev, name); changed {
+				f.Value = f.input.Value()
+				f.OptionIdx = -1
+				f.customEdit = true
+				for idx, opt := range f.Options {
+					if opt == f.Value {
+						f.OptionIdx = idx
+						break
+					}
+				}
+				fm.Error = ""
+				fm.notifyChange(f.ID)
+			}
+			return FormResult{Handled: true}
+		}
 	case FieldText:
 		switch name {
 		case "enter":
@@ -473,9 +613,18 @@ func (fm *FormModal) HandlePaste(text string) bool {
 		return false
 	}
 	f := &fm.Fields[max(0, min(fm.FocusIdx, len(fm.Fields)-1))]
-	if f.Kind == FieldText {
+	if f.Kind == FieldText || f.Kind == FieldCombo {
 		single := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
+		if f.Kind == FieldCombo && !f.customEdit && f.OptionIdx == 0 && strings.EqualFold(strings.TrimSpace(f.input.Value()), "Default") {
+			f.input.SetValue("")
+		}
 		if f.input.Insert(single) {
+			if f.Kind == FieldCombo {
+				f.Value = f.input.Value()
+				f.OptionIdx = -1
+				f.customEdit = true
+				fm.notifyChange(f.ID)
+			}
 			fm.Error = ""
 			return true
 		}
@@ -545,6 +694,33 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 					Bools:    fm.Bools(),
 				}
 			}
+		case "combo_prev", "combo_next":
+			if fh.index >= 0 && fh.index < len(fm.Fields) {
+				fm.FocusIdx = fh.index
+				fm.focusDirty = true
+				f := &fm.Fields[fh.index]
+				if f.Kind == FieldCombo && len(f.Options) > 0 {
+					step := 1
+					if fh.action == "combo_prev" {
+						step = -1
+					}
+					if f.OptionIdx < 0 || f.OptionIdx >= len(f.Options) {
+						if step < 0 {
+							f.OptionIdx = len(f.Options) - 1
+						} else {
+							f.OptionIdx = 0
+						}
+					} else {
+						f.OptionIdx = (f.OptionIdx + step + len(f.Options)) % len(f.Options)
+					}
+					f.Value = f.Options[f.OptionIdx]
+					f.input.SetValue(f.Value)
+					f.customEdit = false
+					fm.Error = ""
+					fm.notifyChange(f.ID)
+				}
+			}
+			return FormResult{Handled: true}
 		case "field":
 			if fh.index >= 0 && fh.index < len(fm.Fields) {
 				fm.FocusIdx = fh.index
