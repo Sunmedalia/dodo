@@ -111,6 +111,10 @@ func (m *WorkbenchModel) focusDirection(dir layout.NavDir) runtime.Cmd {
 	leaves := m.splitView.Compute(bounds).Leaves
 	nextID, ok := navigateLeavesDeterministic(leaves, m.splitView.FocusedPaneID, dir)
 	if !ok || nextID <= 0 {
+		if dir == layout.DirLeft && m.store.SidebarOpen && m.sidebarRect.W > 0 {
+			m.sidebarFocused = true
+			return nil
+		}
 		return nil
 	}
 	return m.focusPaneByID(nextID)
@@ -316,6 +320,9 @@ func (m *WorkbenchModel) toggleZoomPane(uid string) runtime.Cmd {
 	if uid == "" {
 		return nil
 	}
+	if m.ops.zenMode {
+		m.ops.zenMode = false
+	}
 	currentlyZoomed := m.store.EffectiveZoomPaneUID() == uid
 	mode := "on"
 	if currentlyZoomed {
@@ -511,6 +518,30 @@ func (m *WorkbenchModel) switchToWorkspace(ws appport.WorkspaceInfo) runtime.Cmd
 	return runtime.Batch(geoCmd, store.SwitchWorkspaceCmd(m.opts.Client, ref))
 }
 
+func (m *WorkbenchModel) findCollapsedPaneOfKind(want string) *appport.PaneInfo {
+	ws := m.store.ActiveWorkspace()
+	tab := m.store.ActiveTab()
+	var fallback *appport.PaneInfo
+	for i := range m.store.Snapshot.Panes {
+		p := &m.store.Snapshot.Panes[i]
+		if !p.Collapsed || canonicalKind(p.Kind) != want {
+			continue
+		}
+		if ws != nil && p.WorkspaceID != ws.ID {
+			continue
+		}
+		if tab != nil && p.TabID == tab.ID {
+			cp := *p
+			return &cp
+		}
+		if fallback == nil {
+			cp := *p
+			fallback = &cp
+		}
+	}
+	return fallback
+}
+
 func (m *WorkbenchModel) focusOrSplitKind(kind string) runtime.Cmd {
 	want := canonicalKind(kind)
 	for _, p := range m.activeTabAllPanes() {
@@ -518,7 +549,98 @@ func (m *WorkbenchModel) focusOrSplitKind(kind string) runtime.Cmd {
 			return m.focusPaneByUID(p.UID)
 		}
 	}
+	if hidden := m.findCollapsedPaneOfKind(want); hidden != nil {
+		m.pendingFocusUID = hidden.UID
+		return store.ShowPaneCmd(m.opts.Client, hidden.UID)
+	}
 	return m.splitFocused("right", want)
+}
+
+// togglePaneKind implements 3-state pane toggling for keyboard shortcuts (^B a/t/f/g):
+//   - Visible & focused (with >1 pane in tab) -> hide pane (keep alive)
+//   - Visible & unfocused -> focus pane
+//   - Collapsed in active workspace -> restore & focus pane
+//   - Absent -> split right to create pane
+func (m *WorkbenchModel) togglePaneKind(kind string) runtime.Cmd {
+	want := canonicalKind(kind)
+	all := m.activeTabAllPanes()
+	for _, p := range all {
+		if canonicalKind(p.Kind) == want {
+			if m.store.FocusedPaneUID == p.UID && len(all) > 1 {
+				return m.hidePaneWithGroupSupport(p.UID)
+			}
+			return m.focusPaneByUID(p.UID)
+		}
+	}
+	if hidden := m.findCollapsedPaneOfKind(want); hidden != nil {
+		m.pendingFocusUID = hidden.UID
+		return store.ShowPaneCmd(m.opts.Client, hidden.UID)
+	}
+	return m.splitFocused("right", want)
+}
+
+// togglePaneVisibility implements Main Menu pane toggle semantics:
+//   - Open (and >1 pane in tab) -> hide pane
+//   - Collapsed -> restore & focus pane
+//   - Absent -> split right to create pane
+func (m *WorkbenchModel) togglePaneVisibility(kind string) runtime.Cmd {
+	want := canonicalKind(kind)
+	all := m.activeTabAllPanes()
+	for _, p := range all {
+		if canonicalKind(p.Kind) == want {
+			if len(all) > 1 {
+				return m.hidePaneWithGroupSupport(p.UID)
+			}
+			return m.focusPaneByUID(p.UID)
+		}
+	}
+	if hidden := m.findCollapsedPaneOfKind(want); hidden != nil {
+		m.pendingFocusUID = hidden.UID
+		return store.ShowPaneCmd(m.opts.Client, hidden.UID)
+	}
+	return m.splitFocused("right", want)
+}
+
+func (m *WorkbenchModel) breakFocusedPane() runtime.Cmd {
+	fp := m.store.FocusedPane()
+	if fp == nil || fp.UID == "" {
+		return nil
+	}
+	if len(m.activeTabAllPanes()) <= 1 {
+		return m.pushToast(kit.ToastInfo, "Break Pane", "Pane is already the only pane in this tab")
+	}
+	dp := m.surfaceDragPort()
+	if dp == nil {
+		return m.pushToast(kit.ToastWarning, "Break Pane", "Surface drag port unavailable")
+	}
+	uid := fp.UID
+	title := displayPaneTitle(*fp, m.panes[uid])
+	return m.execSurfaceDragCmd("break_pane", func(ctx context.Context) error {
+		_, err := dp.BreakPane(ctx, uid, title)
+		return err
+	})
+}
+
+func (m *WorkbenchModel) switchAdjacentProject(delta int) runtime.Cmd {
+	if m.opts.ListProjects == nil {
+		return m.pushToast(kit.ToastInfo, "Projects", "Multi-project switching unavailable in this mode")
+	}
+	projects := m.opts.ListProjects()
+	if len(projects) < 2 {
+		return m.pushToast(kit.ToastInfo, "Projects", "No other projects registered")
+	}
+	curIdx := 0
+	for i, p := range projects {
+		if p.Active {
+			curIdx = i
+			break
+		}
+	}
+	next := projects[(curIdx+delta+len(projects))%len(projects)]
+	if next.Active || next.Root == "" {
+		return nil
+	}
+	return runtime.Quit("switch:" + next.Root)
 }
 
 func canonicalKind(kind string) string {

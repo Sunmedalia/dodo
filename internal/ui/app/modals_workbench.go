@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"dodo/internal/appport"
@@ -19,8 +22,11 @@ func (m *WorkbenchModel) initWorkbenchModals() {
 	m.formModal = kit.NewFormModal("workbench:form", "Form")
 	m.quickOpenPicker = kit.NewFuzzyPicker("workbench:quickopen", "Quick Open File")
 	m.quickOpenPicker.Placeholder = "Type filename or path…"
+	m.quickOpenPicker.IsPath = true
 	m.jumpPanePicker = kit.NewFuzzyPicker("workbench:jumppane", "Jump to Pane")
 	m.jumpPanePicker.Placeholder = "Filter panes across all workspaces…"
+	m.joinPanePicker = kit.NewFuzzyPicker("workbench:joinpane", "Join Pane into Tab")
+	m.joinPanePicker.Placeholder = "Choose destination tab in active workspace…"
 	m.hiddenPanePicker = kit.NewFuzzyPicker("workbench:hiddenpanes", "Restore Hidden Pane")
 	m.hiddenPanePicker.Placeholder = "Choose hidden pane to restore…"
 	m.agentSwitcher = kit.NewFuzzyPicker("workbench:agentswitcher", "Switch Agent")
@@ -38,11 +44,20 @@ func (m *WorkbenchModel) handleWorkbenchOverlayKey(ev *tcell.EventKey) runtime.C
 	case overlayConfirm:
 		return m.executeConfirmResult(m.confirmModal.HandleKey(ev))
 	case overlayForm:
+		if kind, ok := m.formModal.Data.(formActionKind); ok && kind == formOpenProjectDir && kit.NormalizeKey(ev) == "tab" {
+			cur := m.formModal.FieldValue("path")
+			if next := completeProjectDirInput(cur); next != cur {
+				m.formModal.SetFieldValue("path", next)
+				return nil
+			}
+		}
 		return m.executeFormResult(m.formModal.HandleKey(ev))
 	case overlayQuickOpen:
 		return m.handleQuickOpenAction(m.quickOpenPicker.HandleKey(ev))
 	case overlayJumpPane:
 		return m.handleJumpPaneAction(m.jumpPanePicker.HandleKey(ev))
+	case overlayJoinPane:
+		return m.handleJoinPaneAction(m.joinPanePicker.HandleKey(ev))
 	case overlayHiddenPanes:
 		return m.handleHiddenPaneAction(m.hiddenPanePicker.HandleKey(ev))
 	case overlayAgentSwitcher:
@@ -69,6 +84,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayMouse(ev *tcell.EventMouse) runti
 		return m.handleQuickOpenAction(m.quickOpenPicker.HandleMouse(ev, m.hits))
 	case overlayJumpPane:
 		return m.handleJumpPaneAction(m.jumpPanePicker.HandleMouse(ev, m.hits))
+	case overlayJoinPane:
+		return m.handleJoinPaneAction(m.joinPanePicker.HandleMouse(ev, m.hits))
 	case overlayHiddenPanes:
 		return m.handleHiddenPaneAction(m.hiddenPanePicker.HandleMouse(ev, m.hits))
 	case overlayAgentSwitcher:
@@ -95,6 +112,11 @@ func (m *WorkbenchModel) handleWorkbenchOverlayPaste(raw, clean string) {
 	case overlayJumpPane:
 		m.jumpPanePicker.Input.Insert(clean)
 		m.jumpPanePicker.Refilter()
+	case overlayJoinPane:
+		m.joinPanePicker.Input.Insert(clean)
+		m.joinPanePicker.Refilter()
+	case overlayOps:
+		m.handleOpsPaste(clean)
 	case overlayHiddenPanes:
 		m.hiddenPanePicker.Input.Insert(clean)
 		m.hiddenPanePicker.Refilter()
@@ -111,6 +133,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayPaste(raw, clean string) {
 		m.themeState.picker.Refilter()
 		if sel, ok := m.themeState.picker.Selected(); ok {
 			m.previewThemeByName(sel.ID)
+		} else {
+			m.restoreThemePreview()
 		}
 	}
 }
@@ -125,6 +149,8 @@ func (m *WorkbenchModel) renderWorkbenchOverlay(c *render.Canvas, hm *render.Hit
 		m.quickOpenPicker.RenderModal(c, hm, m.theme)
 	case overlayJumpPane:
 		m.jumpPanePicker.RenderModal(c, hm, m.theme)
+	case overlayJoinPane:
+		m.joinPanePicker.RenderModal(c, hm, m.theme)
 	case overlayHiddenPanes:
 		m.hiddenPanePicker.RenderModal(c, hm, m.theme)
 	case overlayAgentSwitcher:
@@ -236,6 +262,7 @@ const (
 	confirmArchiveGroup
 	confirmDeleteGroup
 	confirmArchiveOrDeleteGroup
+	confirmStopProject
 )
 
 type confirmPayload struct {
@@ -269,6 +296,7 @@ const (
 	formResolveGateText
 	formResolveGateSelect
 	formEditGroupTopic
+	formOpenProjectDir
 )
 
 // --- Busy-Close & Workspace Confirmations ---
@@ -375,6 +403,13 @@ func (m *WorkbenchModel) executeConfirmResult(res kit.ConfirmResult) runtime.Cmd
 				AllowUntrustedRun: true,
 			})
 		}
+	case confirmStopProject:
+		if res.OptionID == "stop" {
+			return m.stopProjectByRootCmd(payload.wsRoot, false)
+		}
+		if res.OptionID == "force" {
+			return m.stopProjectByRootCmd(payload.wsRoot, true)
+		}
 	}
 	return nil
 }
@@ -456,6 +491,17 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 		if body == "" {
 			return nil
 		}
+		to := strings.TrimSpace(res.Values["to"])
+		if to == "" && strings.HasPrefix(body, "@") {
+			if idx := strings.IndexAny(body, " \t\n"); idx > 1 {
+				cand := strings.TrimSpace(body[1:idx])
+				rest := strings.TrimSpace(body[idx+1:])
+				if cand != "" && rest != "" {
+					to = cand
+					body = rest
+				}
+			}
+		}
 		wsID := 0
 		if ws := m.store.ActiveWorkspace(); ws != nil {
 			wsID = ws.ID
@@ -464,7 +510,7 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 			From:        "human",
 			SenderPane:  "",
 			WorkspaceID: wsID,
-			To:          strings.TrimSpace(res.Values["to"]),
+			To:          to,
 			Kind:        strings.TrimSpace(res.Values["kind"]),
 			Title:       strings.TrimSpace(res.Values["title"]),
 			Body:        body,
@@ -479,11 +525,60 @@ func (m *WorkbenchModel) executeFormResult(res kit.FormResult) runtime.Cmd {
 		if ws := m.store.ActiveWorkspace(); ws != nil {
 			wsID = ws.ID
 		}
-		return m.createGroupQuickCmd(appport.GroupCreateRequest{
+		preset := strings.TrimSpace(res.Values["preset"])
+		if preset == "(none)" {
+			preset = ""
+		}
+		req := appport.GroupCreateRequest{
 			Name:        name,
 			Topic:       strings.TrimSpace(res.Values["topic"]),
+			Preset:      preset,
 			WorkspaceID: wsID,
-		})
+		}
+		var patch appport.GroupPolicyPatch
+		hasPatch := false
+		if hopsStr := strings.TrimSpace(res.Values["max_hops"]); hopsStr != "" {
+			if hops, err := strconv.Atoi(hopsStr); err == nil && hops > 0 {
+				patch.MaxAgentHops = &hops
+				hasPatch = true
+			}
+		}
+		if mode := strings.TrimSpace(res.Values["dispatch_mode"]); mode != "" {
+			patch.DispatchMode = &mode
+			hasPatch = true
+		}
+		if hasPatch {
+			req.PolicyPatch = &patch
+		}
+		return m.createGroupQuickCmd(req)
+
+	case formOpenProjectDir:
+		rawPath := strings.TrimSpace(res.Values["path"])
+		if rawPath == "" {
+			return nil
+		}
+		if strings.HasPrefix(rawPath, "~/") || rawPath == "~" {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				if rawPath == "~" {
+					rawPath = home
+				} else {
+					rawPath = filepath.Join(home, rawPath[2:])
+				}
+			}
+		}
+		if !filepath.IsAbs(rawPath) {
+			if base := m.activeWorkspaceRoot(); base != "" {
+				rawPath = filepath.Join(base, rawPath)
+			} else if abs, err := filepath.Abs(rawPath); err == nil {
+				rawPath = abs
+			}
+		}
+		clean := filepath.Clean(rawPath)
+		st, err := os.Stat(clean)
+		if err != nil || !st.IsDir() {
+			return m.pushToast(kit.ToastError, "Open Project", "Directory not found: "+clean)
+		}
+		return runtime.Quit("switch:" + clean)
 	}
 	return nil
 }
@@ -560,6 +655,7 @@ func (m *WorkbenchModel) handleQuickOpenFiles(msg quickOpenFilesMsg) {
 		return ri > 0 && rj == 0
 	})
 	items := make([]kit.PickerItem, 0, len(files))
+	mruCount := len(m.mruFiles)
 	for _, e := range files {
 		rel := e.RelPath
 		if rel == "" {
@@ -567,17 +663,32 @@ func (m *WorkbenchModel) handleQuickOpenFiles(msg quickOpenFilesMsg) {
 		}
 		cat := "FILE"
 		tone := kit.ToneNeutral
-		if mruRank[rel] > 0 {
+		boost := 0
+		rank := mruRank[normalizeMRUPath(wsRoot, rel)]
+		if rank == 0 {
+			rank = mruRank[rel]
+		}
+		if rank > 0 {
 			cat = "RECENT"
 			tone = kit.ToneInfo
+			boost = max(5, (mruCount-rank+1)*5)
+		}
+		title := rel
+		if title == "" {
+			title = e.Name
+		}
+		detail := ""
+		if e.Name != "" && e.Name != rel {
+			detail = e.Name
 		}
 		items = append(items, kit.PickerItem{
 			ID:           "file:" + rel,
-			Title:        e.Name,
-			Detail:       rel,
+			Title:        title,
+			Detail:       detail,
 			Category:     cat,
 			CategoryTone: tone,
-			Keywords:     rel,
+			Keywords:     rel + " " + e.Name,
+			MRUBoost:     boost,
 			Data:         rel,
 		})
 	}
@@ -637,6 +748,71 @@ func (m *WorkbenchModel) openJumpPanePicker() {
 	m.jumpPanePicker.Reset()
 	m.prefixArmed = false
 	m.overlay = overlayJumpPane
+}
+
+func (m *WorkbenchModel) openJoinPanePicker() runtime.Cmd {
+	ws := m.store.ActiveWorkspace()
+	curTab := m.store.ActiveTab()
+	fp := m.store.FocusedPane()
+	if ws == nil || fp == nil || fp.UID == "" {
+		return nil
+	}
+	var items []kit.PickerItem
+	for i, tab := range ws.Tabs {
+		if curTab != nil && tab.ID == curTab.ID {
+			continue
+		}
+		title := tab.Title
+		if title == "" {
+			title = fmt.Sprintf("Tab %d", i+1)
+		}
+		items = append(items, kit.PickerItem{
+			ID:           fmt.Sprintf("join:tab:%d", tab.ID),
+			Title:        fmt.Sprintf("%d:%s", i+1, title),
+			Detail:       fmt.Sprintf("%d pane(s)", max(1, tab.PaneCount)),
+			Category:     "TAB",
+			CategoryTone: kit.ToneInfo,
+			Keywords:     tab.Ref + " " + title,
+			Data:         tab.ID,
+		})
+	}
+	if len(items) == 0 {
+		return m.pushToast(kit.ToastInfo, "Join Pane", "No other tabs in active workspace")
+	}
+	m.joinPanePicker.SetItems(items)
+	m.joinPanePicker.Reset()
+	m.prefixArmed = false
+	m.overlay = overlayJoinPane
+	return nil
+}
+
+func (m *WorkbenchModel) handleJoinPaneAction(act kit.PickerAction) runtime.Cmd {
+	if act.Canceled {
+		m.closeOverlay()
+		return nil
+	}
+	if !act.Confirmed {
+		return nil
+	}
+	m.closeOverlay()
+	dstTabID, ok := act.Item.Data.(int)
+	if !ok || dstTabID <= 0 {
+		return nil
+	}
+	srcUID := m.focusedPaneTarget()
+	dstUID := m.firstPaneUIDInTab(dstTabID)
+	dp := m.surfaceDragPort()
+	if dp == nil || srcUID == "" || dstUID == "" {
+		return m.pushToast(kit.ToastWarning, "Join Pane", "Unable to join pane into target tab")
+	}
+	return m.execSurfaceDragCmd("join_pane", func(ctx context.Context) error {
+		return dp.JoinPane(ctx, appport.JoinPaneRequest{
+			Source: srcUID,
+			Target: dstUID,
+			Axis:   "horizontal",
+			Ratio:  0.5,
+		})
+	})
 }
 
 func (m *WorkbenchModel) openHiddenPanesPicker() runtime.Cmd {

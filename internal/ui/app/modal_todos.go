@@ -315,6 +315,12 @@ func (m *WorkbenchModel) handleOpsTodosKeyEvent(ev *tcell.EventKey, name string)
 		if m.ops.sel > 0 {
 			m.ops.sel--
 		}
+	case "pagedown":
+		if len(items) > 0 {
+			m.ops.sel = min(len(items)-1, m.ops.sel+10)
+		}
+	case "pageup":
+		m.ops.sel = max(0, m.ops.sel-10)
 	case "enter":
 		if m.ops.sel >= 0 && m.ops.sel < len(items) {
 			td := items[m.ops.sel]
@@ -351,7 +357,7 @@ func (m *WorkbenchModel) handleOpsTodosKeyEvent(ev *tcell.EventKey, name string)
 	return nil
 }
 
-func (m *WorkbenchModel) renderOpsTodosScreen(c *render.Canvas, _ *render.HitMap, rect layout.Rect) {
+func (m *WorkbenchModel) renderOpsTodosScreen(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	th := m.theme
 	bg := th.PopupBG()
 	y := rect.Y
@@ -419,7 +425,9 @@ func (m *WorkbenchModel) renderOpsTodosScreen(c *render.Canvas, _ *render.HitMap
 			st = th.SelectionStyle()
 		}
 		ry := y + row
-		c.Fill(layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}, ' ', st)
+		rowRect := layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}
+		c.Fill(rowRect, ' ', st)
+		m.addOpsRowHit(hm, rowRect, idx)
 		prefix := ""
 		if td.ProjectName != "" {
 			prefix = td.ProjectName + " · "

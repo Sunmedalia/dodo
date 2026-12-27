@@ -21,6 +21,7 @@ const maxOSC52Bytes = 100 * 1024
 // ProjectEntry summarizes one discovered Dodo project for the multi-project switcher.
 type ProjectEntry struct {
 	Name               string
+	Qualifier          string
 	Root               string
 	Running            bool
 	Active             bool
@@ -48,6 +49,8 @@ type Options struct {
 	ShowNotification      func(title, body string)
 	OnShutdownDaemon      func(ctx context.Context, force bool) error
 	ListProjects          func() []ProjectEntry
+	StopProject           func(ctx context.Context, root string, force bool) error
+	RemoveRecentProject   func(root string) error
 	ListCrossProjectTodos func(ctx context.Context) ([]appport.ProjectTodoSnapshot, error)
 	ReviewDefaultViewMode string
 	Version               string
@@ -55,6 +58,9 @@ type Options struct {
 	DesktopNotifications  string
 	InitialFile           string
 	StartupToast          string
+	SidebarOpen           *bool
+	SidebarWidth          int
+	OnSaveSidebarState    func(open bool, width int)
 	ASCII                 bool
 	IconMode              string
 	AutoIconMode          string

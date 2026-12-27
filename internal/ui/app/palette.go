@@ -1,6 +1,10 @@
 package app
 
 import (
+	"context"
+	"strings"
+
+	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
@@ -31,6 +35,19 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "pane_inbox", Title: "Focus or Split Inbox Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B i", Keywords: "messages handoff inbox"},
 		{ID: "pane_group", Title: "Focus or Split Group Chat Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
 		{ID: "pane_config", Title: "Focus or Split Settings / Config Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
+		{ID: "open_hooks", Title: "Settings: External Agent Hooks", Category: "Config", CategoryTone: kit.ToneInfo, Keywords: "hooks claude codex gemini external cli"},
+		{ID: "reload_config", Title: "Reload Configuration", Category: "Config", CategoryTone: kit.ToneInfo, Keywords: "config reload refresh settings keybindings theme"},
+		{ID: "agent_cfg:providers", Title: "Agent Config: Providers", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config providers anthropic openai gemini ollama"},
+		{ID: "agent_cfg:models", Title: "Agent Config: Models", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config models llm catalog"},
+		{ID: "agent_cfg:apikeys", Title: "Agent Config: API Keys", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config api keys credentials"},
+		{ID: "agent_cfg:mcp", Title: "Agent Config: MCP Servers", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config mcp model context protocol tools"},
+		{ID: "agent_cfg:skills", Title: "Agent Config: Skills", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config skills prompts"},
+		{ID: "agent_cfg:safety", Title: "Agent Config: Safety & Permissions", Category: "Agent", CategoryTone: kit.ToneWarning, Keywords: "agent config safety permissions sandbox"},
+		{ID: "toggle_thinking", Title: "Agent: Toggle Thinking Display", Category: "Agent", CategoryTone: kit.ToneInfo, Keywords: "thinking reasoning collapse expand"},
+		{ID: "toggle_mouse_capture", Title: "Toggle Mouse Capture", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "mouse capture native selection setting"},
+		{ID: "toggle_sidebar_show_panes", Title: "Toggle Sidebar Show Panes", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "sidebar tree panes setting"},
+		{ID: "cycle_review_view_mode", Title: "Cycle Review Default View Mode (unified/split)", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "review diff view mode unified split"},
+		{ID: "cycle_activity_icons", Title: "Cycle Activity Icons (auto/nerd/unicode/ascii)", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "icons ascii unicode nerd glyphs"},
 		{ID: "inbox_send", Title: "Send Inbox Message", Category: "Inbox", CategoryTone: kit.ToneInfo, Keywords: "inbox notify handoff"},
 		{ID: "new_group", Title: "Create New Group Channel", Category: "Group", CategoryTone: kit.ToneAccent, Keywords: "group room create"},
 		{ID: "open_tasks", Title: "Orchestration Runs & Tasks", Category: "Ops", CategoryTone: kit.ToneAccent, Shortcut: "^B O", Keywords: "runs tasks workers gates verify"},
@@ -38,6 +55,8 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "open_diagnostics", Title: "Workbench & Daemon Diagnostics", Category: "Ops", CategoryTone: kit.ToneInfo, Shortcut: "^B D", Keywords: "health doctor diagnostics"},
 		{ID: "open_restore", Title: "Session Restore Report", Category: "Ops", CategoryTone: kit.ToneWarning, Keywords: "restore recovery snapshot"},
 		{ID: "switch_project", Title: "Switch Project (Multi-Project)", Category: "Workspace", CategoryTone: kit.ToneAccent, Shortcut: "^B E", Keywords: "project repo daemon switch"},
+		{ID: "project_prev", Title: "Previous Project", Category: "Workspace", CategoryTone: kit.ToneNeutral, Shortcut: "^B (", Keywords: "project switch previous"},
+		{ID: "project_next", Title: "Next Project", Category: "Workspace", CategoryTone: kit.ToneNeutral, Shortcut: "^B )", Keywords: "project switch next"},
 		{ID: "open_worktrees", Title: "Worktrees & Ports Dashboard", Category: "Workspace", CategoryTone: kit.ToneSuccess, Keywords: "worktrees branches ports git"},
 		{ID: "open_todos", Title: "Workbench Todos & Attention", Category: "Ops", CategoryTone: kit.ToneWarning, Shortcut: "^B Y", Keywords: "todos attention approvals reviews tasks"},
 		{ID: "open_toasts", Title: "Notification History", Category: "Ops", CategoryTone: kit.ToneNeutral, Keywords: "toasts notifications alerts log"},
@@ -47,6 +66,8 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "restore_hidden", Title: "Restore Hidden Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B R", Keywords: "unhide show collapsed"},
 		{ID: "rename_pane", Title: "Rename Active Pane", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B r", Keywords: "title label"},
 		{ID: "jump_pane", Title: "Jump to Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B N", Keywords: "focus find pane"},
+		{ID: "break_pane", Title: "Break Pane into New Tab", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B !", Keywords: "break detach move tab"},
+		{ID: "join_pane", Title: "Join Pane into Another Tab…", Category: "Pane", CategoryTone: kit.ToneInfo, Keywords: "join move merge tab"},
 		{ID: "close_pane", Title: "Close Active Pane", Category: "Pane", CategoryTone: kit.ToneError, Shortcut: "^B x", Keywords: "kill pane"},
 		{ID: "swap_prev", Title: "Swap Pane Previous", Category: "Layout", CategoryTone: kit.ToneNeutral, Shortcut: "^B {", Keywords: "reorder move"},
 		{ID: "swap_next", Title: "Swap Pane Next", Category: "Layout", CategoryTone: kit.ToneNeutral, Shortcut: "^B }", Keywords: "reorder move"},
@@ -95,15 +116,32 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "detach", Title: "Detach Client", Category: "Session", CategoryTone: kit.ToneWarning, Shortcut: "^B d", Keywords: "leave disconnect"},
 		{ID: "quit_modal", Title: "Quit / Shutdown Daemon", Category: "Session", CategoryTone: kit.ToneError, Shortcut: "^B Q", Keywords: "exit stop"},
 	}
-	for i := range items {
-		if items[i].Shortcut != "" {
-			items[i].Shortcut = m.shortcut(items[i].ID, items[i].Shortcut)
+	for _, sc := range m.ops.scripts.Scripts {
+		if strings.TrimSpace(sc.Name) == "" {
+			continue
 		}
+		items = append(items, kit.PickerItem{
+			ID:           "script:" + sc.Name,
+			Title:        "Script: " + sc.Name,
+			Category:     "Script",
+			CategoryTone: kit.ToneSuccess,
+			Detail:       sc.Cmd,
+			Keywords:     "script run " + sc.Name + " " + sc.Cmd + " " + sc.Source,
+		})
+	}
+	for i := range items {
+		items[i].Shortcut = m.shortcut(items[i].ID, items[i].Shortcut)
 	}
 	return items
 }
 
 func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
+	if tab, ok := strings.CutPrefix(id, "agent_cfg:"); ok {
+		return m.openAgentConfigTab(tab)
+	}
+	if scName, ok := strings.CutPrefix(id, "script:"); ok && scName != "" {
+		return m.runPaletteScript(scName)
+	}
 	switch id {
 	case "split_right_terminal":
 		return m.splitFocused("right", "terminal")
@@ -114,25 +152,38 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "split_down_agent":
 		return m.splitFocused("down", "agent")
 	case "pane_agent":
-		return m.focusOrSplitKind("agent")
+		return m.togglePaneKind("agent")
 	case "pane_terminal":
-		return m.focusOrSplitKind("terminal")
+		return m.togglePaneKind("terminal")
 	case "pane_files":
-		return m.focusOrSplitKind("files")
+		return m.togglePaneKind("files")
 	case "pane_diff":
-		return m.focusOrSplitKind("diff")
+		return m.togglePaneKind("diff")
 	case "pane_inbox":
 		return m.openOrToggleInboxTab()
 	case "pane_group":
 		return m.focusOrSplitKind("group")
 	case "pane_config":
 		return m.focusOrSplitKind("config")
+	case "open_hooks":
+		return m.openSettingsSection("hooks")
+	case "reload_config":
+		return m.reloadConfigAction()
+	case "toggle_thinking":
+		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "toggle_thinking"})
+	case "toggle_mouse_capture":
+		return m.toggleMouseCaptureSetting()
+	case "toggle_sidebar_show_panes":
+		return m.toggleSidebarShowPanesSetting()
+	case "cycle_review_view_mode":
+		return m.cycleReviewViewModeSetting()
+	case "cycle_activity_icons":
+		return m.cycleActivityIconsSetting()
 	case "inbox_send":
 		m.openInboxQuickSend()
 		return nil
 	case "new_group":
-		m.openCreateGroupForm()
-		return nil
+		return m.openCreateGroupForm()
 	case "open_tasks":
 		return m.openTasksModal()
 	case "open_scripts":
@@ -143,6 +194,10 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.openRestoreModal()
 	case "switch_project":
 		return m.openProjectsModal()
+	case "project_prev":
+		return m.switchAdjacentProject(-1)
+	case "project_next":
+		return m.switchAdjacentProject(1)
 	case "open_worktrees":
 		return m.openWorktreesModal()
 	case "open_todos":
@@ -154,7 +209,7 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "toggle_zoom":
 		return m.toggleZoomFocused()
 	case "hide_pane":
-		return m.hideFocusedPane()
+		return m.hidePaneWithGroupSupport(m.focusedPaneTarget())
 	case "restore_hidden":
 		return m.openHiddenPanesPicker()
 	case "rename_pane":
@@ -163,6 +218,10 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "jump_pane":
 		m.openJumpPanePicker()
 		return nil
+	case "break_pane":
+		return m.breakFocusedPane()
+	case "join_pane":
+		return m.openJoinPanePicker()
 	case "close_pane":
 		return m.closeFocusedPane()
 	case "swap_prev":
@@ -182,7 +241,11 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	case "preset_grid":
 		return m.applyPreset("grid")
 	case "toggle_sidebar":
+		if m.ops.zenMode {
+			m.ops.zenMode = false
+		}
 		m.store.ToggleSidebar()
+		m.persistSidebarState()
 		if !m.store.SidebarOpen {
 			m.sidebarFocused = false
 		}
@@ -279,4 +342,152 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	default:
 		return nil
 	}
+}
+
+func (m *WorkbenchModel) reloadConfigAction() runtime.Cmd {
+	m.invalidateLaunchToolsCache()
+	if m.opts.Client.Config == nil {
+		return m.pushToast(kit.ToastWarning, "Config", "Config port unavailable")
+	}
+	port := m.opts.Client.Config
+	return runtime.Batch(
+		func(ctx context.Context) runtime.Msg {
+			snap, err := port.ReloadConfig(ctx)
+			return shellConfigReloadedMsg{snap: snap, err: err}
+		},
+		m.refreshLaunchToolsCmd(),
+	)
+}
+
+func (m *WorkbenchModel) runPaletteScript(name string) runtime.Cmd {
+	for _, sc := range m.ops.scripts.Scripts {
+		if sc.Name == name {
+			if !m.ops.scripts.WorkspaceTrusted && !sc.Trusted {
+				m.confirmModal.Open(
+					"Untrusted Workspace Script",
+					"Run "+sc.Name+" ("+sc.Cmd+") in untrusted workspace?",
+					[]string{"Workspace is not marked trusted in Settings. Confirm to run anyway."},
+					confirmPayload{kind: confirmUntrustedScript, wsRef: m.activeWorkspaceRef(), tabRef: sc.Name},
+					kit.ConfirmOption{ID: "run", Key: "y", Label: "Run Anyway", Tone: kit.ToneWarning, Primary: true},
+					kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
+				)
+				m.overlay = overlayConfirm
+				return nil
+			}
+			break
+		}
+	}
+	return m.runScriptCmd(appport.RunScriptRequest{
+		Workspace: m.activeWorkspaceRef(),
+		Name:      name,
+		InPane:    true,
+	})
+}
+
+func (m *WorkbenchModel) toggleMouseCaptureSetting() runtime.Cmd {
+	next := !m.prefs.mouseCapture
+	if !m.prefs.mouseCaptureSet {
+		next = false
+	}
+	m.prefs.mouseCapture = next
+	m.prefs.mouseCaptureSet = true
+	label := "Disabled"
+	if next {
+		label = "Enabled"
+	}
+	var cmds []runtime.Cmd
+	cmds = append(cmds, func(context.Context) runtime.Msg {
+		return runtime.MouseCaptureMsg{Enabled: next}
+	})
+	if port := m.opts.Client.Config; port != nil {
+		v := next
+		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
+			snap, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{MouseCapture: &v, Persist: true})
+			return shellConfigLoadedMsg{snap: snap, err: err}
+		})
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Mouse Capture", label))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) toggleSidebarShowPanesSetting() runtime.Cmd {
+	next := !m.sidebarShowPanes
+	m.sidebarShowPanes = next
+	label := "Hidden"
+	if next {
+		label = "Shown"
+	}
+	var cmds []runtime.Cmd
+	if port := m.opts.Client.Config; port != nil {
+		v := next
+		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
+			snap, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{SidebarShowPanes: &v, Persist: true})
+			return shellConfigLoadedMsg{snap: snap, err: err}
+		})
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Sidebar Panes", label))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) cycleReviewViewModeSetting() runtime.Cmd {
+	next := "split"
+	if strings.EqualFold(m.prefs.reviewDefaultMode, "split") {
+		next = "unified"
+	}
+	m.prefs.reviewDefaultMode = next
+	for _, pm := range m.panes {
+		applyReviewDefaultViewMode(pm, next, true)
+	}
+	var cmds []runtime.Cmd
+	if port := m.opts.Client.Config; port != nil {
+		v := next
+		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
+			snap, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{ReviewDefaultViewMode: &v, Persist: true})
+			return shellConfigLoadedMsg{snap: snap, err: err}
+		})
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Review View Mode", next))
+	return runtime.Batch(cmds...)
+}
+
+func (m *WorkbenchModel) cycleActivityIconsSetting() runtime.Cmd {
+	order := []string{"auto", "nerd", "unicode", "ascii"}
+	cur := strings.ToLower(strings.TrimSpace(m.opts.IconMode))
+	if cur == "" {
+		if m.opts.ASCII {
+			cur = "ascii"
+		} else {
+			cur = "auto"
+		}
+	}
+	next := "nerd"
+	for i, v := range order {
+		if v == cur {
+			next = order[(i+1)%len(order)]
+			break
+		}
+	}
+	resolved := next
+	if resolved == "auto" {
+		if strings.TrimSpace(m.opts.AutoIconMode) != "" {
+			resolved = strings.TrimSpace(m.opts.AutoIconMode)
+		} else {
+			resolved = "unicode"
+		}
+	}
+	m.opts.IconMode = next
+	m.opts.ASCII = strings.EqualFold(resolved, "ascii")
+	if m.splitView != nil {
+		m.splitView.ASCII = m.opts.ASCII
+	}
+	var cmds []runtime.Cmd
+	if port := m.opts.Client.Config; port != nil {
+		v := next
+		cmds = append(cmds, func(ctx context.Context) runtime.Msg {
+			snap, err := port.UpdateConfig(ctx, appport.ConfigUpdateRequest{ActivityIcons: &v, Persist: true})
+			return shellConfigLoadedMsg{snap: snap, err: err}
+		})
+	}
+	cmds = append(cmds, m.pushToast(kit.ToastInfo, "Activity Icons", next))
+	return runtime.Batch(cmds...)
 }

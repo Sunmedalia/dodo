@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	goruntime "runtime"
 	"strings"
@@ -50,6 +51,7 @@ type opsDiagLoadedMsg struct {
 type opsScriptsLoadedMsg struct {
 	scripts appport.ScriptsListResult
 	ports   appport.PortsListResult
+	silent  bool
 	err     error
 }
 
@@ -75,6 +77,28 @@ type opsGroupsLoadedMsg struct {
 type opsGroupCreatedMsg struct {
 	grp appport.GroupSummary
 	err error
+}
+
+type opsGroupPresetsLoadedMsg struct {
+	presets []appport.GroupPresetInfo
+	err     error
+}
+
+type opsProjectActionMsg struct {
+	notice string
+	err    error
+}
+
+type opsGitStatusLoadedMsg struct {
+	wsID   int
+	ahead  int
+	behind int
+	err    error
+}
+
+type shellConfigReloadedMsg struct {
+	snap appport.ConfigSnapshot
+	err  error
 }
 
 func (m *WorkbenchModel) loadOpsTasksCmd() runtime.Cmd {
@@ -253,6 +277,55 @@ func (m *WorkbenchModel) loadOpsScriptsCmd() runtime.Cmd {
 	}
 }
 
+func (m *WorkbenchModel) loadOpsScriptsSilentCmd() runtime.Cmd {
+	port := m.opts.Client.Scripts
+	if port == nil {
+		return nil
+	}
+	wsRef := m.activeWorkspaceRef()
+	return func(ctx context.Context) runtime.Msg {
+		sc, err := port.ListScripts(ctx, wsRef)
+		if err != nil {
+			return opsScriptsLoadedMsg{silent: true, err: err}
+		}
+		pt, _ := port.ListPorts(ctx, wsRef)
+		return opsScriptsLoadedMsg{scripts: sc, ports: pt, silent: true}
+	}
+}
+
+func (m *WorkbenchModel) loadGroupPresetsCmd() runtime.Cmd {
+	type groupPresetsLister interface {
+		ListGroupPresets(ctx context.Context) ([]appport.GroupPresetInfo, error)
+	}
+	var lister groupPresetsLister
+	if p, ok := m.opts.Client.Groups.(groupPresetsLister); ok && p != nil {
+		lister = p
+	} else if p, ok := m.opts.Client.GroupMembers.(groupPresetsLister); ok && p != nil {
+		lister = p
+	}
+	if lister == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		presets, err := lister.ListGroupPresets(ctx)
+		return opsGroupPresetsLoadedMsg{presets: presets, err: err}
+	}
+}
+
+func (m *WorkbenchModel) loadActiveWorkspaceGitStatusCmd() runtime.Cmd {
+	port := m.opts.Client.Git
+	ws := m.store.ActiveWorkspace()
+	if port == nil || ws == nil || ws.ID <= 0 {
+		return nil
+	}
+	wsID := ws.ID
+	wsRef := m.activeWorkspaceRef()
+	return func(ctx context.Context) runtime.Msg {
+		st, err := port.GitStatus(ctx, appport.GitTargetRequest{Workspace: wsRef, WorkspaceID: wsID})
+		return opsGitStatusLoadedMsg{wsID: wsID, ahead: st.Ahead, behind: st.Behind, err: err}
+	}
+}
+
 func (m *WorkbenchModel) runScriptCmd(req appport.RunScriptRequest) runtime.Cmd {
 	port := m.opts.Client.Scripts
 	if port == nil {
@@ -367,6 +440,14 @@ func (m *WorkbenchModel) openExternalURL(rawURL string) runtime.Cmd {
 		return runtime.Batch(
 			m.copyText(cleanURL),
 			m.pushToast(kit.ToastWarning, "URL", "Blocked non-HTTP(S) URL; copied to clipboard"),
+		)
+	}
+	// Inside remote SSH sessions, local desktop launchers (open/xdg-open) target
+	// the remote host; copy URL to client clipboard via OSC 52 instead.
+	if os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CONNECTION") != "" {
+		return runtime.Batch(
+			m.copyText(cleanURL),
+			m.pushToast(kit.ToastInfo, "URL", "Copied URL (SSH session)"),
 		)
 	}
 	var cmd *exec.Cmd

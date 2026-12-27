@@ -331,6 +331,19 @@ func (m *WorkbenchModel) handleGroupSidebarKey(name string, rows []sidebarRow) (
 		sel = &rows[m.sidebarIdx]
 	}
 	switch name {
+	case "space":
+		if sel == nil {
+			return nil, true
+		}
+		m.sidebarFocused = false
+		return m.openGroupPaneWithAction(sel.GroupID, "members"), true
+	case "left", "h":
+		m.sidebarMode = sidebarModeAgents
+		m.sidebarIdx = 0
+		m.sidebarScroll = 0
+		return nil, true
+	case "t":
+		return nil, true
 	case "a":
 		if sel == nil {
 			return nil, true
@@ -364,9 +377,6 @@ func (m *WorkbenchModel) handleGroupSidebarKey(name string, rows []sidebarRow) (
 		return nil, true
 	case "/":
 		m.sidebarFocused = false
-		if sel != nil {
-			return m.openGroupPaneWithAction(sel.GroupID, "search"), true
-		}
 		return m.openGroupPaneWithAction("", "switch"), true
 	case "shift+a":
 		m.ops.showArchivedGroups = !m.ops.showArchivedGroups

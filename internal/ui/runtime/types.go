@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"dodo/internal/term/tty"
 	"dodo/internal/ui/render"
 	"github.com/gdamore/tcell/v3"
 )
@@ -50,9 +51,13 @@ type MouseCaptureMsg struct {
 	Enabled bool
 }
 
-// ColorSchemeMsg reports a live dark/light terminal color scheme update (e.g. DEC Mode 2031).
+// ColorSchemeMsg reports a live dark/light terminal color scheme update
+// (e.g. DEC Mode 2031) and/or probed OSC 10/11 default terminal colors.
 type ColorSchemeMsg struct {
-	Dark bool
+	Dark      bool
+	Colors    tty.DefaultColors
+	HasColors bool
+	Scheme    tty.ColorScheme
 }
 
 // FrameTickMsg delivers a timer tick timestamp.

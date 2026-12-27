@@ -315,10 +315,14 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 	}
 
 	var listProjects func() []uiapp.ProjectEntry
+	var stopProject func(context.Context, string, bool) error
+	var removeRecentProject func(string) error
 	var listCrossTodos func(context.Context) ([]appport.ProjectTodoSnapshot, error)
 	rpcClient := deps.newClient(req.SocketPath, clientOpts)
 	if req.RemoteHost == "" && !strings.HasPrefix(strings.TrimSpace(req.SocketPath), "ssh://") {
 		listProjects = buildV2ProjectLister(req.ConfigPath, req.Root)
+		stopProject = buildV2ProjectStopper(req.ConfigPath, deps.shutdownDaemon)
+		removeRecentProject = buildV2RecentProjectRemover(req.ConfigPath)
 		listCrossTodos = buildV2CrossTodosFetcher(loadedCfgPath, req.Root, rpcClient.Tasks)
 	}
 
@@ -336,6 +340,8 @@ func runV2ClientWith(req v2ClientRequest, deps v2ClientDeps) (int, error) {
 		ClipboardCopy:         deps.clipboardCopy,
 		OSC52Writer:           oscWriter,
 		ListProjects:          listProjects,
+		StopProject:           stopProject,
+		RemoveRecentProject:   removeRecentProject,
 		ListCrossProjectTodos: listCrossTodos,
 		ReviewDefaultViewMode: reviewDefaultViewMode,
 		Version:               version,
@@ -379,13 +385,29 @@ func buildV2ProjectLister(cfgPath, activeRoot string) func() []uiapp.ProjectEntr
 		if activeRoot != "" {
 			canonActive = daemon.CanonicalPath(activeRoot)
 		}
+		nameCounts := make(map[string]int, len(projects))
+		for _, p := range projects {
+			if p.Missing || p.Root == "" {
+				continue
+			}
+			nameCounts[strings.ToLower(filepath.Base(p.Root))]++
+		}
 		entries := make([]uiapp.ProjectEntry, 0, len(projects))
 		for _, p := range projects {
 			if p.Missing || p.Root == "" {
 				continue
 			}
+			base := filepath.Base(p.Root)
+			qual := ""
+			if nameCounts[strings.ToLower(base)] > 1 {
+				parent := filepath.Base(filepath.Dir(filepath.Clean(p.Root)))
+				if parent != "" && parent != "." && parent != string(filepath.Separator) {
+					qual = parent
+				}
+			}
 			entries = append(entries, uiapp.ProjectEntry{
-				Name:               filepath.Base(p.Root),
+				Name:               base,
+				Qualifier:          qual,
 				Root:               p.Root,
 				Running:            p.Running(),
 				Active:             canonActive != "" && daemon.CanonicalPath(p.Root) == canonActive,
@@ -404,9 +426,39 @@ func buildV2ProjectLister(cfgPath, activeRoot string) func() []uiapp.ProjectEntr
 			if entries[i].Running != entries[j].Running {
 				return entries[i].Running
 			}
-			return entries[i].Name < entries[j].Name
+			if entries[i].Name != entries[j].Name {
+				return entries[i].Name < entries[j].Name
+			}
+			return entries[i].Root < entries[j].Root
 		})
 		return entries
+	}
+}
+
+func buildV2ProjectStopper(cfgPath string, shutdownFn func(endpoint string, opts daemon.ShutdownOptions) error) func(context.Context, string, bool) error {
+	if shutdownFn == nil {
+		shutdownFn = daemon.RequestShutdownWithOptions
+	}
+	return func(_ context.Context, targetRoot string, force bool) error {
+		proj, found, err := daemon.ProjectForRoot(cfgPath, targetRoot)
+		if err != nil {
+			return err
+		}
+		if !found || !proj.Running() {
+			return nil
+		}
+		return shutdownFn(proj.Socket, daemon.ShutdownOptions{
+			Force:       force,
+			IdleOnly:    !force,
+			KeepSession: true,
+			Timeout:     5 * time.Second,
+		})
+	}
+}
+
+func buildV2RecentProjectRemover(cfgPath string) func(string) error {
+	return func(targetRoot string) error {
+		return daemon.UpdateRecentProject(cfgPath, targetRoot, true)
 	}
 }
 
@@ -457,13 +509,35 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 	})
 	defer mgr.Close()
 
-	var startupToast string
+	var (
+		startupToast         string
+		restoredSidebarOpen  *bool
+		restoredSidebarWidth int
+		uiState              core.WorkbenchUIState
+	)
 	if !noSession {
 		restore := server.RestoreStartupSession(context.Background(), mgr, cfg, server.StartupRestoreOptions{
 			Headless: false,
 			ResumeID: resumeID,
 		})
 		startupToast = restore.StartupToast
+		restoredSidebarOpen = restore.SidebarOpen
+		restoredSidebarWidth = restore.SidebarWidth
+		if restore.SidebarOpen != nil {
+			o := *restore.SidebarOpen
+			uiState.SidebarOpen = &o
+		}
+		if restore.SidebarWidth > 0 {
+			uiState.SidebarWidth = restore.SidebarWidth
+		}
+		mgr.SetUIStateProvider(func() *core.WorkbenchUIState {
+			cp := uiState
+			if cp.SidebarOpen != nil {
+				o := *cp.SidebarOpen
+				cp.SidebarOpen = &o
+			}
+			return &cp
+		})
 		if cfg.SessionRestore != "off" {
 			saver := startStandaloneSaver(mgr, restore.PauseAutoSave)
 			defer func() { _ = saver.StopAndFlush() }()
@@ -519,6 +593,10 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 		}()
 	}
 
+	caps := toolpath.DetectIconCapabilities(os.Getenv, goruntime.GOOS)
+	autoIconMode := config.ResolveActivityIcons("auto", caps)
+	iconMode := config.ResolveActivityIcons(cfg.ActivityIcons, caps)
+
 	err = uiapp.Run(ctx, screen, uiapp.Options{
 		Client:                localClient,
 		PaneFactory:           uiapp.DefaultPaneFactory(),
@@ -530,6 +608,9 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 		ClientID:              fmt.Sprintf("dodo-standalone-%d", os.Getpid()),
 		ClipboardCopy:         defaultClipboardCopy,
 		OSC52Writer:           colorTTY,
+		ListProjects:          buildV2ProjectLister(cfg.FilePath, root),
+		StopProject:           buildV2ProjectStopper(cfg.FilePath, daemon.RequestShutdownWithOptions),
+		RemoveRecentProject:   buildV2RecentProjectRemover(cfg.FilePath),
 		ListCrossProjectTodos: buildV2CrossTodosFetcher(cfg.FilePath, root, localClient.Tasks),
 		ReviewDefaultViewMode: cfg.AgentReview.EffectiveViewMode(),
 		Version:               version,
@@ -537,7 +618,16 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 		DesktopNotifications:  cfg.DesktopNotifications,
 		InitialFile:           file,
 		StartupToast:          startupToast,
-		ASCII:                 strings.EqualFold(strings.TrimSpace(cfg.ActivityIcons), "ascii"),
+		SidebarOpen:           restoredSidebarOpen,
+		SidebarWidth:          restoredSidebarWidth,
+		OnSaveSidebarState: func(open bool, width int) {
+			o := open
+			uiState.SidebarOpen = &o
+			uiState.SidebarWidth = width
+		},
+		ASCII:        iconMode == "ascii",
+		IconMode:     iconMode,
+		AutoIconMode: autoIconMode,
 	})
 	if errors.Is(err, context.Canceled) {
 		return nil

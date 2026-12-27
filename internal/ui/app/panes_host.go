@@ -228,6 +228,8 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 			}
 		}
 		ctx.ApplyTheme = func(name string) {
+			// Single persistence path: panes/config skips patchStringSetting("themeName")
+			// when ctx.ApplyTheme is set, so setAndPersistTheme writes config once.
 			if cmd := m.setAndPersistTheme(name); cmd != nil {
 				appendCmd(cmd)
 			}
@@ -246,6 +248,14 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 }
 
 func (m *WorkbenchModel) forwardToPaneUID(uid string, msg runtime.Msg) runtime.Cmd {
+	return m.forwardToPaneUIDOpts(uid, msg, false)
+}
+
+func (m *WorkbenchModel) forwardToPaneUIDNoNotify(uid string, msg runtime.Msg) runtime.Cmd {
+	return m.forwardToPaneUIDOpts(uid, msg, true)
+}
+
+func (m *WorkbenchModel) forwardToPaneUIDOpts(uid string, msg runtime.Msg, suppressNotify bool) runtime.Cmd {
 	if uid == "" {
 		return nil
 	}
@@ -263,6 +273,9 @@ func (m *WorkbenchModel) forwardToPaneUID(uid string, msg runtime.Msg) runtime.C
 	ctx := m.paneContextFor(*info, 0, 0, focused, zoomed, func(c runtime.Cmd) {
 		pending = append(pending, c)
 	})
+	if suppressNotify {
+		ctx.Notify = nil
+	}
 	cmd := wrapPaneCmd(uid, pm.Update(msg, ctx))
 	if len(pending) == 0 {
 		return cmd
@@ -425,6 +438,87 @@ func (m *WorkbenchModel) flushPendingOpenFile() runtime.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *WorkbenchModel) flushPendingConfigSection() runtime.Cmd {
+	sec := strings.TrimSpace(m.ops.pendingConfigSection)
+	if sec == "" {
+		return nil
+	}
+	for _, p := range m.store.VisiblePanes() {
+		if canonicalKind(p.Kind) == "config" {
+			m.ops.pendingConfigSection = ""
+			return m.forwardToPaneUID(p.UID, pane.FocusActionMsg{
+				PaneUID: p.UID,
+				Action:  sec,
+			})
+		}
+	}
+	return nil
+}
+
+func (m *WorkbenchModel) flushPendingAgentAction() runtime.Cmd {
+	act := strings.TrimSpace(m.ops.pendingAgentAction)
+	if act == "" {
+		return nil
+	}
+	for _, p := range m.store.VisiblePanes() {
+		if canonicalKind(p.Kind) == "agent" {
+			m.ops.pendingAgentAction = ""
+			return m.forwardToPaneUID(p.UID, pane.FocusActionMsg{
+				PaneUID: p.UID,
+				Action:  act,
+			})
+		}
+	}
+	return nil
+}
+
+func (m *WorkbenchModel) openSettingsSection(section string) runtime.Cmd {
+	sec := strings.TrimSpace(section)
+	if sec != "" && !strings.HasPrefix(sec, "section:") {
+		sec = "section:" + sec
+	}
+	for _, p := range m.activeTabAllPanes() {
+		if canonicalKind(p.Kind) == "config" {
+			var cmds []runtime.Cmd
+			if cmd := m.focusPaneByUID(p.UID); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if sec != "" {
+				if cmd := m.forwardToPaneUID(p.UID, pane.FocusActionMsg{PaneUID: p.UID, Action: sec}); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			}
+			return runtime.Batch(cmds...)
+		}
+	}
+	if sec != "" {
+		m.ops.pendingConfigSection = sec
+	}
+	return m.focusOrSplitKind("config")
+}
+
+func (m *WorkbenchModel) openAgentConfigTab(tab string) runtime.Cmd {
+	t := strings.ToLower(strings.TrimSpace(tab))
+	act := "open_agent_config"
+	if t != "" {
+		act = "open_agent_config:" + t
+	}
+	for _, p := range m.activeTabAllPanes() {
+		if canonicalKind(p.Kind) == "agent" {
+			var cmds []runtime.Cmd
+			if cmd := m.focusPaneByUID(p.UID); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if cmd := m.forwardToPaneUID(p.UID, pane.FocusActionMsg{PaneUID: p.UID, Action: act}); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return runtime.Batch(cmds...)
+		}
+	}
+	m.ops.pendingAgentAction = act
+	return m.focusOrSplitKind("agent")
 }
 
 func (m *WorkbenchModel) sendTextToAgentPane(text string) runtime.Cmd {

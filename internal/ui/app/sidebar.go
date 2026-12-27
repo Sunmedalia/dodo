@@ -35,6 +35,7 @@ type sidebarRow struct {
 	Label       string
 	Sublabel    string
 	TreePrefix  string
+	Slot        int
 	Expandable  bool
 	Expanded    bool
 	Active      bool
@@ -66,8 +67,8 @@ func (m *WorkbenchModel) isWorkspaceExpanded(wsID int) bool {
 	if activeWS == nil || activeWS.ID != wsID {
 		return false
 	}
-	// Avoid redundant expansion when a workspace only has 1 tab and 1 pane.
-	return len(ws.Tabs) > 1 || m.workspaceVisiblePaneCount(wsID) > 1
+	// Avoid redundant expansion when a workspace only has 1 tab and 1 pane (or panes hidden).
+	return len(ws.Tabs) > 1 || (m.sidebarShowPanes && m.workspaceVisiblePaneCount(wsID) > 1)
 }
 
 func (m *WorkbenchModel) toggleWorkspaceExpanded(wsID int) {
@@ -146,7 +147,13 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 		panesByWSTab[[2]int{p.WorkspaceID, p.TabID}] = append(panesByWSTab[[2]int{p.WorkspaceID, p.TabID}], p)
 	}
 
-	for _, ws := range m.store.Snapshot.Workspaces {
+	branchMid := m.asciiGlyph(" ├─ ", " +- ")
+	branchEnd := m.asciiGlyph(" └─ ", " '- ")
+	branchPipe := m.asciiGlyph(" │ ", " | ")
+	paneMid := m.asciiGlyph("├─ ", "+- ")
+	paneEnd := m.asciiGlyph("└─ ", "'- ")
+
+	for wi, ws := range m.store.Snapshot.Workspaces {
 		title := ws.Title
 		if title == "" {
 			title = ws.Ref
@@ -155,18 +162,23 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 			title = fmt.Sprintf("workspace-%d", ws.ID)
 		}
 		wsPanes := panesByWS[ws.ID]
-		expandable := len(ws.Tabs) > 1 || len(wsPanes) > 1
+		expandable := len(ws.Tabs) > 1 || (m.sidebarShowPanes && len(wsPanes) > 1)
 		expanded := expandable && m.isWorkspaceExpanded(ws.ID)
 
 		sub := ""
 		if ws.Branch != "" && ws.Branch != title {
 			sub = ws.Branch
 		}
+		slot := 0
+		if wi < 9 {
+			slot = wi + 1
+		}
 		rows = append(rows, sidebarRow{
 			Kind:        sidebarRowWorkspace,
 			ID:          fmt.Sprintf("sidebar:ws:%d", ws.ID),
 			Label:       title,
 			Sublabel:    sub,
+			Slot:        slot,
 			Expandable:  expandable,
 			Expanded:    expanded,
 			Active:      ws.ID == activeWSID,
@@ -186,10 +198,10 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 		if len(ws.Tabs) > 1 {
 			for ti, tab := range ws.Tabs {
 				isLastTab := ti == len(ws.Tabs)-1
-				tabPrefix := " ├─ "
-				paneLead := " │ "
+				tabPrefix := branchMid
+				paneLead := branchPipe
 				if isLastTab {
-					tabPrefix = " └─ "
+					tabPrefix = branchEnd
 					paneLead = "   "
 				}
 				tTitle := tab.Title
@@ -213,9 +225,9 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 
 				if tabExpanded {
 					for pi, p := range tabPanes {
-						pPrefix := paneLead + "├─ "
+						pPrefix := paneLead + paneMid
 						if pi == len(tabPanes)-1 {
-							pPrefix = paneLead + "└─ "
+							pPrefix = paneLead + paneEnd
 						}
 						rows = append(rows, m.paneSidebarRow(p, pPrefix, focusedUID, zoomUID))
 					}
@@ -223,9 +235,9 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 			}
 		} else if m.sidebarShowPanes && len(wsPanes) > 1 {
 			for pi, p := range wsPanes {
-				pPrefix := " ├─ "
+				pPrefix := branchMid
 				if pi == len(wsPanes)-1 {
-					pPrefix = " └─ "
+					pPrefix = branchEnd
 				}
 				rows = append(rows, m.paneSidebarRow(p, pPrefix, focusedUID, zoomUID))
 			}
@@ -338,13 +350,17 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 	}
 
 	// Row 1: subtle hairline separator.
+	hRuleGlyph := '─'
+	if m.opts.ASCII {
+		hRuleGlyph = '-'
+	}
 	if remH >= 3 {
-		c.DrawHLine(rect.X, curY, rect.W, '─', th.RuleStyle())
+		c.DrawHLine(rect.X, curY, rect.W, hRuleGlyph, th.RuleStyle())
 		curY++
 		remH--
 	}
 
-	// Optional bottom "+ Space" footer button when vertical space permits.
+	// Optional bottom action dock when vertical space permits.
 	showFooter := remH >= 4
 	footerH := 0
 	if showFooter {
@@ -402,36 +418,66 @@ func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect
 		}
 	}
 
+	m.ops.sidebarScrollRect = layout.Rect{}
 	if hasSB {
-		m.renderSidebarScrollbar(c, layout.Rect{X: rect.X + rect.W - 1, Y: curY, W: 1, H: listH}, len(rows), m.sidebarScroll, visibleRows)
+		sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: curY, W: 1, H: listH}
+		m.ops.sidebarScrollRect = sbRect
+		m.ops.sidebarScrollTotal = len(rows)
+		m.ops.sidebarScrollVisible = visibleRows
+		m.renderSidebarScrollbar(c, hm, sbRect, len(rows), m.sidebarScroll, visibleRows)
 	}
 
 	if showFooter {
 		ruleY := curY + listH
 		footY := ruleY + 1
-		c.DrawHLine(rect.X, ruleY, rect.W, '─', th.RuleStyle())
-		btnID := "sidebar:new_ws"
-		btnLbl := "+ Space"
-		btnTone := kit.ToneNeutral
-		switch m.sidebarMode {
-		case sidebarModeAgents:
-			btnID = "sidebar:inbox"
-			btnLbl = m.asciiGlyph("✉", "@") + " Inbox"
-			if m.ops.inboxUnread > 0 {
-				btnLbl = fmt.Sprintf("%s Inbox (%d)", m.asciiGlyph("✉", "@"), m.ops.inboxUnread)
-				btnTone = kit.ToneInfo
-			}
-		case sidebarModeGroups:
-			btnID = "sidebar:new_group"
-			btnLbl = "+ New Group"
+		c.DrawHLine(rect.X, ruleY, rect.W, hRuleGlyph, th.RuleStyle())
+		m.renderSidebarFooterDock(c, hm, layout.Rect{X: rect.X, Y: footY, W: rect.W, H: 1})
+	}
+}
+
+func (m *WorkbenchModel) renderSidebarFooterDock(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
+	th := m.theme
+	var btns []kit.ButtonSpec
+	switch m.sidebarMode {
+	case sidebarModeAgents:
+		inboxLbl := m.asciiGlyph("✉", "@") + " Inbox"
+		inboxTone := kit.ToneNeutral
+		if m.ops.inboxUnread > 0 {
+			inboxLbl = fmt.Sprintf("%s Inbox (%d)", m.asciiGlyph("✉", "@"), m.ops.inboxUnread)
+			inboxTone = kit.ToneInfo
 		}
-		kit.DrawButton(c, hm, rect.X+1, footY, max(1, rect.W-2), kit.ButtonSpec{
-			ID:      btnID,
-			Label:   btnLbl,
-			Tone:    btnTone,
-			Hovered: m.hoverHitID == btnID,
-			ZIndex:  6,
-		}, th)
+		btns = []kit.ButtonSpec{
+			{ID: "sidebar:inbox", Label: inboxLbl, Tone: inboxTone},
+			{ID: "sidebar:find_agent", Label: "Find", Tone: kit.ToneNeutral},
+			{ID: "sidebar:new_tab", Label: "+ New", Tone: kit.ToneNeutral},
+		}
+	case sidebarModeGroups:
+		btns = []kit.ButtonSpec{
+			{ID: "sidebar:new_group", Label: "+ New Group", Tone: kit.ToneNeutral},
+			{ID: "sidebar:switch_group", Label: "Switch", Tone: kit.ToneNeutral},
+			{ID: "sidebar:group_policy", Label: "Policy", Tone: kit.ToneNeutral},
+		}
+	default:
+		btns = []kit.ButtonSpec{
+			{ID: "sidebar:new_ws", Label: "+ Space", Tone: kit.ToneNeutral},
+			{ID: "sidebar:new_tab", Label: "+ Tab", Tone: kit.ToneNeutral},
+			{ID: "sidebar:settings", Label: m.asciiGlyph("⚙", "Cfg"), Tone: kit.ToneNeutral},
+		}
+	}
+	x := rect.X + 1
+	endX := rect.X + rect.W - 1
+	for i, b := range btns {
+		w := kit.MeasureButton(b.Label)
+		if i > 0 && x+w > endX {
+			break
+		}
+		if x >= endX {
+			break
+		}
+		b.Hovered = m.hoverHitID == b.ID
+		b.ZIndex = 6
+		drawn := kit.DrawButton(c, hm, x, rect.Y, endX-x, b, th)
+		x += drawn + 1
 	}
 }
 
@@ -514,8 +560,14 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 
 	x := rect.X
 	endX := rect.X + rect.W
+	selGlyph := '▎'
+	closeGlyph := '×'
+	if m.opts.ASCII {
+		selGlyph = '|'
+		closeGlyph = 'x'
+	}
 	if kbdSelected || row.Active {
-		c.SetCell(x, rect.Y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
+		c.SetCell(x, rect.Y, selGlyph, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
 	} else {
 		c.SetCell(x, rect.Y, ' ', rowSt)
 	}
@@ -538,6 +590,19 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 
 	switch row.Kind {
 	case sidebarRowWorkspace:
+		if (hovered || kbdSelected) && rightX > x+6 {
+			closeID := fmt.Sprintf("sidebar:close:ws:%d", row.WorkspaceID)
+			cx := rightX - 1
+			cst := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+			if m.hoverHitID == closeID {
+				cst = tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
+			}
+			c.SetCell(cx, rect.Y, closeGlyph, cst)
+			if hm != nil {
+				hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: closeID, Index: row.WorkspaceID, ZIndex: 8})
+			}
+			rightX -= 2
+		}
 		if row.Permissions > 0 {
 			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("⚠", "!"), row.Permissions), kit.ToneWarning)
 		}
@@ -548,15 +613,15 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("✓", "+"), row.UnreadDone), kit.ToneSuccess)
 		}
 		if row.Reviews > 0 {
-			drawRightChip(fmt.Sprintf("Δ%d", row.Reviews), kit.ToneInfo)
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("Δ", "D"), row.Reviews), kit.ToneInfo)
 		}
 		if row.Running > 0 {
 			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("●", "*"), row.Running), kit.ToneInfo)
 		}
 		if row.Expandable && x+2 < rightX {
-			chev := "▸"
+			chev := m.asciiGlyph("▸", ">")
 			if row.Expanded {
-				chev = "▾"
+				chev = m.asciiGlyph("▾", "v")
 			}
 			chevID := fmt.Sprintf("sidebar:toggle:%d", row.WorkspaceID)
 			chevSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
@@ -577,9 +642,14 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 		} else if x < rightX {
 			x++
 		}
+		if row.Slot >= 1 && row.Slot <= 9 && rightX-x >= 10 {
+			slotSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+			c.DrawText(x, rect.Y, 2, fmt.Sprintf("%d ", row.Slot), slotSt)
+			x += 2
+		}
 		label := row.Label
 		if row.IsWorktree {
-			label = "⎇ " + label
+			label = m.asciiGlyph("⎇ ", "@ ") + label
 		}
 		if row.Sublabel != "" && rightX-x > render.MeasureWidth(label)+5 {
 			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, label, rowSt)
@@ -600,7 +670,7 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 				if m.hoverHitID == closeID {
 					cst = tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
 				}
-				c.SetCell(cx, rect.Y, '×', cst)
+				c.SetCell(cx, rect.Y, closeGlyph, cst)
 				if hm != nil {
 					hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: closeID, ZIndex: 8})
 				}
@@ -614,9 +684,9 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			x += c.DrawTextEllipsis(x, rect.Y, rightX-x, row.TreePrefix, tcell.StyleDefault.Foreground(th.BorderUnfocused).Background(bg))
 		}
 		if row.Expandable && x+2 < rightX {
-			chev := "▸"
+			chev := m.asciiGlyph("▸", ">")
 			if row.Expanded {
-				chev = "▾"
+				chev = m.asciiGlyph("▾", "v")
 			}
 			chevID := fmt.Sprintf("sidebar:toggle:tab:%d:%d", row.WorkspaceID, row.TabID)
 			chevSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
@@ -641,7 +711,7 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 			if m.hoverHitID == closeID {
 				cst = tcell.StyleDefault.Foreground(th.Error).Background(bg).Bold(true)
 			}
-			c.SetCell(cx, rect.Y, '×', cst)
+			c.SetCell(cx, rect.Y, closeGlyph, cst)
 			if hm != nil {
 				hm.Add(render.HitTarget{Rect: layout.Rect{X: cx, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: closeID, ZIndex: 8})
 			}
@@ -697,22 +767,59 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 	}
 }
 
-func (m *WorkbenchModel) renderSidebarScrollbar(c *render.Canvas, rect layout.Rect, total, scroll, visible int) {
+func (m *WorkbenchModel) renderSidebarScrollbar(c *render.Canvas, hm *render.HitMap, rect layout.Rect, total, scroll, visible int) {
 	if rect.H <= 0 || total <= visible {
 		return
 	}
 	th := m.theme
 	trackSt := tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0)
 	thumbSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0)
-	thumbH := max(1, rect.H*visible/total)
-	maxOff := max(1, total-visible)
-	thumbY := rect.Y + (rect.H-thumbH)*scroll/maxOff
-	for y := rect.Y; y < rect.Y+rect.H; y++ {
-		if y >= thumbY && y < thumbY+thumbH {
-			c.SetCell(rect.X, y, '┃', thumbSt)
-		} else {
-			c.SetCell(rect.X, y, '│', trackSt)
+	arrowSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(th.Surface0)
+	trackGlyph, thumbGlyph := '│', '┃'
+	upGlyph, downGlyph := '↑', '↓'
+	if m.opts.ASCII {
+		trackGlyph, thumbGlyph = '|', '#'
+		upGlyph, downGlyph = '^', 'v'
+	}
+
+	trackY := rect.Y
+	trackH := rect.H
+	if rect.H >= 3 {
+		upSt := arrowSt
+		if m.hoverHitID == "sidebar:scroll:up" {
+			upSt = thumbSt.Bold(true)
 		}
+		c.SetCell(rect.X, rect.Y, upGlyph, upSt)
+		downSt := arrowSt
+		if m.hoverHitID == "sidebar:scroll:down" {
+			downSt = thumbSt.Bold(true)
+		}
+		c.SetCell(rect.X, rect.Y+rect.H-1, downGlyph, downSt)
+		if hm != nil {
+			hm.Add(render.HitTarget{Rect: layout.Rect{X: rect.X, Y: rect.Y, W: 1, H: 1}, Kind: render.HitButton, ID: "sidebar:scroll:up", ZIndex: 8})
+			hm.Add(render.HitTarget{Rect: layout.Rect{X: rect.X, Y: rect.Y + rect.H - 1, W: 1, H: 1}, Kind: render.HitButton, ID: "sidebar:scroll:down", ZIndex: 8})
+		}
+		trackY++
+		trackH -= 2
+	}
+
+	thumbH := max(1, trackH*visible/total)
+	maxOff := max(1, total-visible)
+	thumbY := trackY + (trackH-thumbH)*scroll/maxOff
+	for y := trackY; y < trackY+trackH; y++ {
+		if y >= thumbY && y < thumbY+thumbH {
+			c.SetCell(rect.X, y, thumbGlyph, thumbSt)
+		} else {
+			c.SetCell(rect.X, y, trackGlyph, trackSt)
+		}
+	}
+	if hm != nil && trackH > 0 {
+		hm.Add(render.HitTarget{
+			Rect:   layout.Rect{X: rect.X, Y: trackY, W: 1, H: trackH},
+			Kind:   render.HitScrollTrack,
+			ID:     "sidebar:scrollbar",
+			ZIndex: 7,
+		})
 	}
 }
 

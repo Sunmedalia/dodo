@@ -32,6 +32,7 @@ const (
 	overlayForm
 	overlayQuickOpen
 	overlayJumpPane
+	overlayJoinPane
 	overlayHiddenPanes
 	overlayAgentSwitcher
 	overlayOps
@@ -63,6 +64,8 @@ func (o overlayKind) String() string {
 		return "quick_open"
 	case overlayJumpPane:
 		return "jump_pane"
+	case overlayJoinPane:
+		return "join_pane"
 	case overlayHiddenPanes:
 		return "hidden_panes"
 	case overlayAgentSwitcher:
@@ -186,6 +189,7 @@ type WorkbenchModel struct {
 	formModal                                                               *kit.FormModal
 	quickOpenPicker                                                         *kit.FuzzyPicker
 	jumpPanePicker                                                          *kit.FuzzyPicker
+	joinPanePicker                                                          *kit.FuzzyPicker
 	hiddenPanePicker                                                        *kit.FuzzyPicker
 	agentSwitcher                                                           *kit.FuzzyPicker
 	branchPicker                                                            branchPickerState
@@ -234,6 +238,15 @@ func New(opts Options) *WorkbenchModel {
 		nowFn:              time.Now,
 	}
 	m.prefs.reviewDefaultMode = strings.ToLower(strings.TrimSpace(opts.ReviewDefaultViewMode))
+	if opts.SidebarOpen != nil {
+		m.store.SidebarOpen = *opts.SidebarOpen
+	}
+	if opts.SidebarWidth > 0 {
+		m.store.SetSidebarWidth(opts.SidebarWidth)
+	}
+	if opts.SidebarOpen == nil && opts.SidebarWidth <= 0 {
+		m.loadSidebarState()
+	}
 	m.initThemeState()
 	m.initOverlays()
 	m.initBranchPicker()
@@ -271,6 +284,10 @@ func (m *WorkbenchModel) Init() runtime.Cmd {
 		store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
 		m.loadShellConfigCmd(), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd(),
 		m.refreshProjectsCmd(), m.refreshLaunchToolsCmd(), m.checkStartupRestoreCmd(),
+		m.loadOpsScriptsSilentCmd(), m.loadActiveWorkspaceGitStatusCmd(),
+	}
+	if m.keys != nil && len(m.keys.warnings) > 0 {
+		cmds = append(cmds, m.pushToast(kit.ToastWarning, "Keybindings", strings.Join(m.keys.warnings, "; ")))
 	}
 	if msg := strings.TrimSpace(m.opts.StartupToast); msg != "" {
 		cmds = append(cmds, m.pushToast(kit.ToastInfo, "Session", msg))
@@ -350,22 +367,38 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, m.broadcastToVisiblePanes(ev)
 
 	case runtime.ColorSchemeMsg:
-		m.setTerminalLight(!ev.Dark)
+		if ev.HasColors {
+			m.setTerminalEnv(ev.Colors, ev.Scheme, m.themeState.noColor, m.themeState.lowColor)
+		} else {
+			m.setTerminalLight(!ev.Dark)
+		}
 		return m, nil
 
 	case runtime.FocusMsg:
 		m.windowFocused = ev.Focused
-		var dragCmd runtime.Cmd
+		var extraCmds []runtime.Cmd
 		if !ev.Focused {
 			m.primaryDown = false
 			m.prefixArmed = false
 			m.keys.reset()
 			m.restoreThemePreview()
-			dragCmd = m.finishActiveDrags()
-		} else if m.store.FocusedPaneUID != "" && !m.sidebarFocused && m.overlay == overlayNone {
-			m.clearUnreadDone(m.store.FocusedPaneUID)
+			if dragCmd := m.finishActiveDrags(); dragCmd != nil {
+				extraCmds = append(extraCmds, dragCmd)
+			}
+		} else {
+			if m.store.FocusedPaneUID != "" && !m.sidebarFocused && m.overlay == overlayNone {
+				m.clearUnreadDone(m.store.FocusedPaneUID)
+			}
+			// Re-sync workspace branch and ahead/behind counts on terminal focus gain.
+			if m.store.HasSnapshot {
+				extraCmds = append(extraCmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
+			}
+			if gitCmd := m.loadActiveWorkspaceGitStatusCmd(); gitCmd != nil {
+				extraCmds = append(extraCmds, gitCmd)
+			}
 		}
-		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
+		extraCmds = append(extraCmds, m.broadcastToVisiblePanes(ev))
+		return m, runtime.Batch(extraCmds...)
 
 	case runtime.FrameTickMsg:
 		m.attention.spinIdx++
@@ -411,6 +444,15 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		}
 		return m, nil
 
+	case shellConfigReloadedMsg:
+		if ev.err != nil {
+			return m, m.pushToast(kit.ToastError, "Config", "Reload failed: "+ev.err.Error())
+		}
+		return m, runtime.Batch(
+			m.applyShellConfigSnapshot(ev.snap),
+			m.pushToast(kit.ToastSuccess, "Config", "Reloaded configuration"),
+		)
+
 	case gitBranchesLoadedMsg:
 		m.handleGitBranchesLoaded(ev)
 		return m, nil
@@ -419,9 +461,18 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		if ev.err != nil {
 			return m, m.pushToast(kit.ToastError, "Git Branch", ev.err.Error())
 		}
+		msgText := strings.TrimSpace(ev.res.Message)
+		if msgText == "" {
+			if ev.op == "create" {
+				msgText = "Created branch " + ev.branch
+			} else {
+				msgText = "Switched to " + ev.branch
+			}
+		}
 		return m, runtime.Batch(
-			m.pushToast(kit.ToastSuccess, "Git Branch", "Switched to "+ev.branch),
+			m.pushToast(kit.ToastSuccess, "Git Branch", msgText),
 			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
+			m.loadActiveWorkspaceGitStatusCmd(),
 		)
 
 	case quickOpenFilesMsg:
@@ -498,6 +549,7 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 
 func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg) runtime.Cmd {
 	prevFocused := m.store.FocusedPaneUID
+	prevWSID := m.store.FocusedWorkspaceID
 	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
 	if msg.Err != nil {
 		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
@@ -520,8 +572,10 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	}
 	m.reconcileLiveAgentOverlays(msg.Seq)
 	m.pruneClosedPanes()
+	wsChanged := false
 	if ws := m.store.ActiveWorkspace(); ws != nil {
 		m.recordRecentWorkspace(ws.ID)
+		wsChanged = ws.ID != prevWSID || m.ops.gitStatusWSID != ws.ID
 	}
 	m.syncAttentionAndNotify()
 	m.syncSplitTreeFromStore()
@@ -533,13 +587,20 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	openCmd := m.flushPendingOpenFile()
 	diffCmd := m.flushPendingDiffAction()
 	grpCmd := m.flushPendingGroupSelect()
+	cfgCmd := m.flushPendingConfigSection()
+	agCmd := m.flushPendingAgentAction()
+	var gitStatusCmd, scriptsCmd runtime.Cmd
+	if wsChanged {
+		gitStatusCmd = m.loadActiveWorkspaceGitStatusCmd()
+		scriptsCmd = m.loadOpsScriptsSilentCmd()
+	}
 	var initFileCmd runtime.Cmd
 	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
 		target := m.pendingInitialFile
 		m.pendingInitialFile = ""
 		initFileCmd = m.openFileInFilesPane(target, 0)
 	}
-	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, initFileCmd)
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, cfgCmd, agCmd, gitStatusCmd, scriptsCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -555,6 +616,14 @@ func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime
 			body = lbl + " rang terminal bell"
 		}
 		m.sendDesktopNotificationFor(notifyBell, "bell:"+msg.Event.PaneUID, title, body, isFocused, !isFocused)
+	}
+	if strings.HasPrefix(msg.Event.Type, "external_agent.") {
+		m.handleExternalAgentEvent(msg.Event)
+	}
+	if strings.HasPrefix(msg.Event.Type, "git.") {
+		if gcmd := m.loadActiveWorkspaceGitStatusCmd(); gcmd != nil {
+			cmds = append(cmds, gcmd)
+		}
 	}
 	if msg.Event.PaneUID != "" {
 		if cmd := m.forwardToPaneUID(msg.Event.PaneUID, msg); cmd != nil {
@@ -596,9 +665,10 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 	m.forwardTerminalProgress(msg.PaneUID, msg.Frame.ProgressState, msg.Frame.ProgressValue)
 	forwarded := msg
 	forwarded.Frame.ClipboardOSC52 = ""
-	forwarded.Frame.NotifyTitle = ""
-	forwarded.Frame.NotifyBody = ""
-	if cmd := m.forwardToPaneUID(msg.PaneUID, forwarded); cmd != nil {
+	// Keep NotifyTitle/NotifyBody on forwarded frame so terminal.Model updates
+	// its unfocused notify badge (m.hasNotify), while suppressing duplicate
+	// ctx.Notify toast emission inside forwardToPaneUIDNoNotify.
+	if cmd := m.forwardToPaneUIDNoNotify(msg.PaneUID, forwarded); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	return runtime.Batch(cmds...)

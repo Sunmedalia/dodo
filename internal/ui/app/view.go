@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"dodo/internal/appport"
@@ -155,31 +156,41 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		ZIndex:  10,
 	}, th)
 
-	// Brand + active workspace switcher pill live inside the sidebar column and collapse with it.
+	// Brand / active project switcher + workspace switcher live inside the sidebar column.
 	if m.sidebarRect.W > 0 {
 		brandLimit := min(endX, m.sidebarEdgeRect.X)
-		if x+5 <= brandLimit {
-			brandW := c.DrawText(x, rect.Y, min(5, brandLimit-x), " DODO", th.BaseStyle().Bold(true))
-			if hm != nil && m.opts.ListProjects != nil {
-				hm.Add(render.HitTarget{
-					Rect:   layout.Rect{X: x, Y: rect.Y, W: brandW, H: 1},
-					Kind:   render.HitButton,
-					ID:     "topbar:projects",
-					ZIndex: 10,
-				})
+		if m.opts.ListProjects != nil {
+			projName := m.activeProjectDisplayName()
+			caret := m.asciiGlyph("▾", "v")
+			projLabel := projName + " " + caret
+			maxProjW := min(20, max(8, brandLimit-x))
+			if projBadge, _ := m.otherProjectsAttentionBadge(); projBadge != "" {
+				maxProjW = max(6, maxProjW-render.MeasureWidth(projBadge)-1)
 			}
-			x += brandW
-			if projBadge, projTone := m.otherProjectsAttentionBadge(); projBadge != "" {
-				pbW := render.MeasureWidth(projBadge) + 1
-				if x+pbW <= brandLimit {
-					st := tcell.StyleDefault.Foreground(kit.ToneColor(projTone, th)).Background(th.Surface1).Bold(true)
-					c.DrawText(x, rect.Y, pbW, " "+projBadge, st)
-					if hm != nil {
-						hm.Add(render.HitTarget{Rect: layout.Rect{X: x, Y: rect.Y, W: pbW, H: 1}, Kind: render.HitButton, ID: "topbar:projects", ZIndex: 10})
+			if x+4 <= brandLimit && maxProjW >= 4 {
+				pw := kit.DrawButton(c, hm, x, rect.Y, min(maxProjW, brandLimit-x), kit.ButtonSpec{
+					ID:      "topbar:projects",
+					Label:   projLabel,
+					Tone:    kit.ToneNeutral,
+					Hovered: m.hoverHitID == "topbar:projects",
+					ZIndex:  10,
+				}, th)
+				x += pw
+				if projBadge, projTone := m.otherProjectsAttentionBadge(); projBadge != "" {
+					pbW := render.MeasureWidth(projBadge) + 1
+					if x+pbW <= brandLimit {
+						st := tcell.StyleDefault.Foreground(kit.ToneColor(projTone, th)).Background(th.Surface1).Bold(true)
+						c.DrawText(x, rect.Y, pbW, " "+projBadge, st)
+						if hm != nil {
+							hm.Add(render.HitTarget{Rect: layout.Rect{X: x, Y: rect.Y, W: pbW, H: 1}, Kind: render.HitButton, ID: "topbar:projects", ZIndex: 10})
+						}
+						x += pbW
 					}
-					x += pbW
 				}
 			}
+		} else if x+5 <= brandLimit {
+			brandW := c.DrawText(x, rect.Y, min(5, brandLimit-x), " DODO", th.BaseStyle().Bold(true))
+			x += brandW
 		}
 		ws := m.store.ActiveWorkspace()
 		if ws != nil && x+3 < brandLimit {
@@ -192,7 +203,7 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 			if maxWS >= 4 {
 				w := kit.DrawButton(c, hm, x, rect.Y, min(maxWS, endX-x), kit.ButtonSpec{
 					ID:      "topbar:workspace",
-					Label:   wsLabel + " ▾",
+					Label:   wsLabel + " " + m.asciiGlyph("▾", "v"),
 					Tone:    kit.ToneNeutral,
 					Hovered: m.hoverHitID == "topbar:workspace",
 					ZIndex:  10,
@@ -251,30 +262,56 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	// Alert-by-exception global pills (hidden when 0 so TopBar stays serene at rest).
 	rightX = m.renderTopBarAlertPills(c, hm, rect, x, rightX)
 
-	// In single-pane / zoomed mode, surface direct one-click Split (◫ / ⊟) and Unzoom (❐) buttons.
-	if !m.isMultiPaneTab() && m.store.FocusedPane() != nil {
-		if m.store.EffectiveZoomPaneUID() != "" {
-			unzoomGlyph := m.asciiGlyph("❐", "R")
-			unzoomW := paneIconButtonWidth(unzoomGlyph)
-			if rightX-unzoomW > x+6 {
-				rightX -= unzoomW
-				m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:unzoom", unzoomGlyph, kit.ToneWarning, true, 10)
+	// In single-pane, zoomed, or ultra-narrow (<56 cols) mode, surface direct one-click
+	// Split (◫ / ⊟), Unzoom (❐), Group Hide pill, and pane drag grip (⠿).
+	singlePane := !m.isMultiPaneTab() || (m.mainRect.W > 0 && m.mainRect.W < 56)
+	if singlePane {
+		if fp := m.store.FocusedPane(); fp != nil {
+			if m.store.EffectiveZoomPaneUID() != "" {
+				unzoomGlyph := m.asciiGlyph("❐", "R")
+				unzoomW := paneIconButtonWidth(unzoomGlyph)
+				if rightX-unzoomW > x+6 {
+					rightX -= unzoomW
+					m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:unzoom", unzoomGlyph, kit.ToneWarning, true, 10)
+				}
 			}
-		}
-		splitDownGlyph := m.asciiGlyph("⊟", "=")
-		splitDownW := paneIconButtonWidth(splitDownGlyph)
-		if rightX-splitDownW > x+6 {
-			rightX -= splitDownW
-			m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:split_down", splitDownGlyph, kit.ToneNeutral, false, 10)
-		}
-		splitRightGlyph := m.asciiGlyph("◫", "|")
-		splitRightW := paneIconButtonWidth(splitRightGlyph)
-		if rightX-splitRightW > x+6 {
-			rightX -= splitRightW
-			m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:split_right", splitRightGlyph, kit.ToneNeutral, false, 10)
-		}
-		if rightX > x+2 {
-			rightX--
+			splitDownGlyph := m.asciiGlyph("⊟", "=")
+			splitDownW := paneIconButtonWidth(splitDownGlyph)
+			if rightX-splitDownW > x+6 {
+				rightX -= splitDownW
+				m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:split_down", splitDownGlyph, kit.ToneNeutral, false, 10)
+			}
+			splitRightGlyph := m.asciiGlyph("◫", "|")
+			splitRightW := paneIconButtonWidth(splitRightGlyph)
+			if rightX-splitRightW > x+6 {
+				rightX -= splitRightW
+				m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:split_right", splitRightGlyph, kit.ToneNeutral, false, 10)
+			}
+			if fp.OwnerGroupID != "" {
+				hideLbl := m.asciiGlyph("◌ Hide", "h Hide")
+				hideW := kit.MeasureButton(hideLbl)
+				if rightX-hideW > x+6 {
+					rightX -= hideW
+					kit.DrawButton(c, hm, rightX, rect.Y, hideW, kit.ButtonSpec{
+						ID:      "topbar:hide_pane",
+						Label:   hideLbl,
+						Tone:    kit.ToneInfo,
+						Hovered: m.hoverHitID == "topbar:hide_pane",
+						ZIndex:  10,
+					}, th)
+				}
+			}
+			if ws != nil && len(ws.Tabs) > 1 {
+				gripGlyph := m.asciiGlyph("⠿", ":")
+				gripW := paneIconButtonWidth(gripGlyph)
+				if rightX-gripW > x+6 {
+					rightX -= gripW
+					m.drawPaneIconButton(c, hm, rightX, rect.Y, "topbar:pane_drag", gripGlyph, kit.ToneNeutral, false, 10)
+				}
+			}
+			if rightX > x+2 {
+				rightX--
+			}
 		}
 	}
 
@@ -313,6 +350,20 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 		tabRect := layout.Rect{X: x, Y: rect.Y, W: rightX - x, H: 1}
 		m.activeTabBar.Render(c.Sub(tabRect), hm, tabRect, th)
 	}
+}
+
+func (m *WorkbenchModel) activeProjectDisplayName() string {
+	for _, p := range m.attention.otherProjects {
+		if p.Active && strings.TrimSpace(p.Name) != "" {
+			return strings.TrimSpace(p.Name)
+		}
+	}
+	if root := m.activeWorkspaceRoot(); root != "" {
+		if base := filepath.Base(filepath.Clean(root)); base != "" && base != "." && base != string(filepath.Separator) {
+			return base
+		}
+	}
+	return "DODO"
 }
 
 func (m *WorkbenchModel) renderSidebarEdge(c *render.Canvas, hm *render.HitMap, edge layout.Rect) {

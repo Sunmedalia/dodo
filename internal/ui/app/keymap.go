@@ -104,10 +104,10 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		return m.reconnectNow()
 	}
 
-	// Terminal lock mode: pass every key straight to the focused pane except
-	// the configured toggle_term_lock chord. Buffer pending prefix keys so
-	// non-unlock sequences (e.g. nested tmux ^B c) pass through verbatim.
-	if m.termLocked {
+	// Terminal lock mode: only active while a non-floating terminal pane holds focus.
+	// Passes every key straight through except the unlock chord and literal_prefix
+	// (which emits a single literal prefix key instead of flushing double keys).
+	if m.isTermLockActive() {
 		match, action, wasPending := m.keys.step(msg.EventKey)
 		if match == chordPending {
 			m.prefixArmed = true
@@ -119,6 +119,12 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		m.ops.lockedPendingKeys = nil
 		if match == chordMatched && action == "toggle_term_lock" {
 			return m.toggleTermLock()
+		}
+		if match == chordMatched && (action == "literal_prefix" || action == "literal_ctrl_b") {
+			if len(buffered) > 0 && buffered[0] != nil {
+				return m.forwardOrSyncInput(runtime.KeyMsg{EventKey: buffered[0]})
+			}
+			return m.executeKeyAction("literal_prefix")
 		}
 		var cmds []runtime.Cmd
 		if wasPending {
@@ -143,15 +149,16 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		return nil
 	case chordMatched:
 		m.prefixArmed = false
-		// Do not steal Ctrl+P from panes capturing raw input (e.g. terminal, composer, search).
-		if !wasPending && action == "quick_open" && m.focusedPaneAcceptsRawKeys() {
+		// Yield Ctrl+P only when the focused pane has an active inline/history search
+		// or picker (so Agent composer and live Terminal still open Quick Open).
+		if !wasPending && action == "quick_open" && m.focusedPaneClaimsCtrlP() {
 			return m.forwardOrSyncInput(msg)
 		}
 		return m.executeKeyAction(action)
 	case chordNone:
 		if wasPending {
 			m.prefixArmed = false
-			return nil
+			return m.pushToast(kit.ToastInfo, "Prefix", "Unknown prefix key: "+prefixKeyName(msg.EventKey))
 		}
 	}
 
@@ -160,14 +167,14 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 		return m.handleSidebarKey(msg.EventKey)
 	}
 
-	// Dismiss visible floating popup with Esc (when non-raw) or Esc/Enter/q
+	// Dismiss visible floating popup with Esc (when non-raw) or Esc/Enter/q/Ctrl+D
 	// when the floating popup terminal has exited.
 	if m.isFloatingPopupFocused() {
 		if fp := m.store.FocusedPane(); fp != nil {
 			if pm := m.ensurePane(*fp); pm != nil {
 				keyName := kit.NormalizeKey(msg.EventKey)
 				if strings.Contains(strings.ToUpper(pm.Badge()), "EXITED") &&
-					(keyName == "escape" || keyName == "enter" || keyName == "q") {
+					(keyName == "escape" || keyName == "enter" || keyName == "q" || keyName == "ctrl+d") {
 					return m.closePopup()
 				}
 				if keyName == "escape" && !pm.AcceptsRawKeys() {
@@ -292,8 +299,12 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 		return m.focusLastPane()
 	case "focus_sidebar":
 		m.restoreThemePreview()
+		if m.ops.zenMode {
+			m.ops.zenMode = false
+		}
 		if !m.store.SidebarOpen {
 			m.store.ToggleSidebar()
+			m.persistSidebarState()
 			m.sidebarFocused = true
 			return m.syncPaneGeometries(false)
 		}
@@ -320,7 +331,58 @@ func (m *WorkbenchModel) executeKeyAction(action string) runtime.Cmd {
 	return m.executePaletteAction(action)
 }
 
+func (m *WorkbenchModel) isFocusedTerminalPane() bool {
+	if m.sidebarFocused {
+		return false
+	}
+	fp := m.store.FocusedPane()
+	return fp != nil && canonicalKind(fp.Kind) == "terminal"
+}
+
+func (m *WorkbenchModel) isTermLockActive() bool {
+	return m.termLocked && !m.isFloatingPopupFocused() && m.isFocusedTerminalPane()
+}
+
+type ctrlPClaimer interface {
+	ClaimsCtrlP() bool
+}
+
+func (m *WorkbenchModel) focusedPaneClaimsCtrlP() bool {
+	if m.sidebarFocused {
+		return false
+	}
+	fp := m.store.FocusedPane()
+	if fp == nil {
+		return false
+	}
+	pm := m.ensurePane(*fp)
+	if pm == nil {
+		return false
+	}
+	if c, ok := pm.(ctrlPClaimer); ok {
+		return c.ClaimsCtrlP()
+	}
+	switch canonicalKind(fp.Kind) {
+	case "config", "inbox", "files", "diff":
+		return pm.AcceptsRawKeys()
+	case "terminal":
+		return strings.Contains(strings.ToUpper(pm.Badge()), "SEARCH")
+	case "agent", "group":
+		for _, h := range pm.FooterHints() {
+			if h.Label == "Navigate" || h.Label == "Close Search" {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func (m *WorkbenchModel) toggleTermLock() runtime.Cmd {
+	if !m.termLocked && (m.isFloatingPopupFocused() || !m.isFocusedTerminalPane()) {
+		return m.pushToast(kit.ToastInfo, "Terminal Lock", "Focus a non-floating terminal pane to enable Terminal Lock")
+	}
 	m.termLocked = !m.termLocked
 	m.prefixArmed = false
 	m.ops.lockedPendingKeys = nil
@@ -332,12 +394,84 @@ func (m *WorkbenchModel) toggleTermLock() runtime.Cmd {
 }
 
 func syntheticPrefixKeyEvent(tok string) *tcell.EventKey {
-	if tok == "ctrl+space" {
-		return tcell.NewEventKey(tcell.KeyNUL, "", tcell.ModCtrl)
+	norm := normalizeKeyToken(tok)
+	if norm == "" {
+		return nil
 	}
-	if strings.HasPrefix(tok, "ctrl+") && len(tok) == 6 && tok[5] >= 'a' && tok[5] <= 'z' {
-		k := tcell.KeyCtrlA + tcell.Key(tok[5]-'a')
-		return tcell.NewEventKey(k, "", tcell.ModCtrl)
+	var mods tcell.ModMask
+	rest := norm
+	for {
+		if r, ok := strings.CutPrefix(rest, "ctrl+"); ok {
+			mods |= tcell.ModCtrl
+			rest = r
+		} else if r, ok := strings.CutPrefix(rest, "alt+"); ok {
+			mods |= tcell.ModAlt
+			rest = r
+		} else if r, ok := strings.CutPrefix(rest, "shift+"); ok {
+			mods |= tcell.ModShift
+			rest = r
+		} else {
+			break
+		}
+	}
+	if mods&tcell.ModCtrl != 0 {
+		switch rest {
+		case "space":
+			return tcell.NewEventKey(tcell.KeyNUL, "", mods)
+		case `\`:
+			return tcell.NewEventKey(tcell.KeyFS, "", mods)
+		case "]":
+			return tcell.NewEventKey(tcell.KeyGS, "", mods)
+		case "^":
+			return tcell.NewEventKey(tcell.KeyRS, "", mods)
+		case "_":
+			return tcell.NewEventKey(tcell.KeyUS, "", mods)
+		}
+		if len(rest) == 1 && rest[0] >= 'a' && rest[0] <= 'z' {
+			k := tcell.KeyCtrlA + tcell.Key(rest[0]-'a')
+			return tcell.NewEventKey(k, "", mods)
+		}
+	}
+	named := map[string]tcell.Key{
+		"escape":    tcell.KeyEsc,
+		"enter":     tcell.KeyEnter,
+		"tab":       tcell.KeyTab,
+		"backspace": tcell.KeyBackspace2,
+		"delete":    tcell.KeyDelete,
+		"insert":    tcell.KeyInsert,
+		"up":        tcell.KeyUp,
+		"down":      tcell.KeyDown,
+		"left":      tcell.KeyLeft,
+		"right":     tcell.KeyRight,
+		"home":      tcell.KeyHome,
+		"end":       tcell.KeyEnd,
+		"pageup":    tcell.KeyPgUp,
+		"pagedown":  tcell.KeyPgDn,
+		"f1":        tcell.KeyF1,
+		"f2":        tcell.KeyF2,
+		"f3":        tcell.KeyF3,
+		"f4":        tcell.KeyF4,
+		"f5":        tcell.KeyF5,
+		"f6":        tcell.KeyF6,
+		"f7":        tcell.KeyF7,
+		"f8":        tcell.KeyF8,
+		"f9":        tcell.KeyF9,
+		"f10":       tcell.KeyF10,
+		"f11":       tcell.KeyF11,
+		"f12":       tcell.KeyF12,
+	}
+	if k, ok := named[rest]; ok {
+		return tcell.NewEventKey(k, "", mods)
+	}
+	if rest == "space" {
+		return tcell.NewEventKey(tcell.KeyRune, " ", mods)
+	}
+	if len([]rune(rest)) == 1 {
+		s := rest
+		if mods&tcell.ModShift != 0 && len(s) == 1 && s[0] >= 'a' && s[0] <= 'z' {
+			s = strings.ToUpper(s)
+		}
+		return tcell.NewEventKey(tcell.KeyRune, s, mods)
 	}
 	return nil
 }

@@ -49,6 +49,21 @@ func NormalizeKey(ev *tcell.EventKey) string {
 		name = "pageup"
 	case k == tcell.KeyPgDn:
 		name = "pagedown"
+	case k == tcell.KeyNUL:
+		name = "space"
+		m |= tcell.ModCtrl
+	case k == tcell.KeyFS:
+		name = `\`
+		m |= tcell.ModCtrl
+	case k == tcell.KeyGS:
+		name = "]"
+		m |= tcell.ModCtrl
+	case k == tcell.KeyRS:
+		name = "^"
+		m |= tcell.ModCtrl
+	case k == tcell.KeyUS:
+		name = "_"
+		m |= tcell.ModCtrl
 	case k >= tcell.KeyCtrlA && k <= tcell.KeyCtrlZ:
 		name = string(rune('a' + k - tcell.KeyCtrlA))
 		if m&tcell.ModAlt == 0 || m&tcell.ModCtrl != 0 {
@@ -439,7 +454,11 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 
 		title := item.Title
 		if item.Dirty {
-			title = "● " + title
+			if tb.ASCII {
+				title = "* " + title
+			} else {
+				title = "● " + title
+			}
 		}
 		rem := tabEndX - x
 		closeReserve := 0
@@ -471,7 +490,11 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 			if closeHovered {
 				closeSt = tcell.StyleDefault.Foreground(th.Error).Background(tabBG).Bold(true)
 			}
-			c.SetCell(closeX, rect.Y, '×', closeSt)
+			closeGlyph := '×'
+			if tb.ASCII {
+				closeGlyph = 'x'
+			}
+			c.SetCell(closeX, rect.Y, closeGlyph, closeSt)
 			x++
 		}
 
@@ -505,17 +528,25 @@ func (tb *TabBar) Render(c *render.Canvas, hm *render.HitMap, rect layout.Rect, 
 		}
 
 		if i < hi-1 && x < tabEndX {
-			c.SetCell(x, rect.Y, '│', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1))
+			sepGlyph := '│'
+			if tb.ASCII {
+				sepGlyph = '|'
+			}
+			c.SetCell(x, rect.Y, sepGlyph, tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface1))
 			x++
 		}
 	}
 
 	if overflow && x+3 <= endX-newReserve {
 		ovID := tb.ID + ":overflow"
+		ovLbl := "▾"
+		if tb.ASCII {
+			ovLbl = "v"
+		}
 		x++
 		x += DrawButton(c, hm, x, rect.Y, endX-newReserve-x, ButtonSpec{
 			ID:      ovID,
-			Label:   "▾",
+			Label:   ovLbl,
 			Tone:    ToneNeutral,
 			Hovered: tb.HoverID != "" && tb.HoverID == ovID,
 			ZIndex:  tb.ZIndex + 1,

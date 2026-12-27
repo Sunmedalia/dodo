@@ -337,6 +337,12 @@ func (m *WorkbenchModel) handleThemePickerAction(act kit.PickerAction) runtime.C
 		}
 		if name != "" {
 			m.previewThemeByName(name)
+		} else {
+			m.restoreThemePreview()
+		}
+	} else if act.Changed {
+		if _, ok := m.themeState.picker.Selected(); !ok {
+			m.restoreThemePreview()
 		}
 	}
 	return nil
@@ -501,6 +507,9 @@ func (m *WorkbenchModel) applyShellConfigSnapshot(snap appport.ConfigSnapshot) r
 	}
 
 	var cmds []runtime.Cmd
+	if snap.Keybindings != nil && m.keys != nil && len(m.keys.warnings) > 0 {
+		cmds = append(cmds, m.pushToast(kit.ToastWarning, "Keybindings", strings.Join(m.keys.warnings, "; ")))
+	}
 	if (snap.ConfigPath != "" || m.prefs.mouseCaptureSet) && (!m.prefs.mouseCaptureSet || m.prefs.mouseCapture != snap.MouseCapture) {
 		m.prefs.mouseCapture = snap.MouseCapture
 		m.prefs.mouseCaptureSet = true

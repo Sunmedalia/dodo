@@ -2,11 +2,14 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
+	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
@@ -35,16 +38,18 @@ type opsState struct {
 	errText string
 
 	// Tasks / Runs
-	runs          []appport.RunSummary
-	tasksMode     opsTasksViewMode
-	tasksRunID    string
-	tasksTaskID   string
-	tasksGateID   string
-	tasksEvents   []appport.TaskEventSummary
-	lastDiffRunID string
-	lastDiffHash  string
-	lastDiffText  string
-	showDiff      bool
+	runs           []appport.RunSummary
+	tasksMode      opsTasksViewMode
+	tasksRunID     string
+	tasksTaskID    string
+	tasksGateID    string
+	tasksEvents    []appport.TaskEventSummary
+	tasksFilter    string
+	tasksFiltering bool
+	lastDiffRunID  string
+	lastDiffHash   string
+	lastDiffText   string
+	showDiff       bool
 
 	// Session Restore
 	restore appport.RestoreStatus
@@ -57,16 +62,26 @@ type opsState struct {
 	ports   appport.PortsListResult
 
 	// Live badge & sidebar data
-	inboxUnread        int
-	inboxReturnTabID   int
-	inboxReturnWSID    int
-	userName           string
-	lastUserToastAt    time.Time
-	sidebarGroups      []appport.GroupSummary
-	showArchivedGroups bool
-	pendingGroupID     string
-	pendingGroupAction string
-	sidebarGroupTarget string
+	inboxUnread          int
+	inboxReturnTabID     int
+	inboxReturnWSID      int
+	userName             string
+	lastUserToastAt      time.Time
+	sidebarGroups        []appport.GroupSummary
+	groupPresets         []appport.GroupPresetInfo
+	showArchivedGroups   bool
+	pendingGroupID       string
+	pendingGroupAction   string
+	pendingConfigSection string
+	pendingAgentAction   string
+	sidebarGroupTarget   string
+	sidebarScrollRect    layout.Rect
+	sidebarScrollTotal   int
+	sidebarScrollVisible int
+	draggingSidebarScroll bool
+	gitStatusWSID        int
+	gitAhead             int
+	gitBehind            int
 
 	// Wave D ecosystem modals, zen mode & transient shutdown/lock state
 	zenMode           bool
@@ -76,6 +91,8 @@ type opsState struct {
 	toastFilter       string
 	toastFiltering    bool
 	projects          []ProjectEntry
+	projFilter        string
+	projFiltering     bool
 	worktrees         []appport.WorktreeInfo
 	psRows            []appport.WorkspacePSInfo
 	wtFilter          string
@@ -230,6 +247,9 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			m.ops.loading = false
 		}
 		if ev.err != nil {
+			if ev.silent {
+				return nil, true
+			}
 			if m.ops.kind == opsScripts {
 				m.ops.errText = ev.err.Error()
 			}
@@ -275,6 +295,34 @@ func (m *WorkbenchModel) handleOpsMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		}
 		return nil, true
 
+	case opsGroupPresetsLoadedMsg:
+		if ev.err == nil {
+			m.ops.groupPresets = ev.presets
+			if m.overlay == overlayForm && m.formModal != nil {
+				if kind, ok := m.formModal.Data.(formActionKind); ok && kind == formNewGroup {
+					m.refreshCreateGroupFormPresets()
+				}
+			}
+		}
+		return nil, true
+
+	case opsProjectActionMsg:
+		if ev.err != nil {
+			return m.pushToast(kit.ToastError, "Projects", ev.err.Error()), true
+		}
+		if m.opts.ListProjects != nil {
+			m.ops.projects = m.opts.ListProjects()
+		}
+		return m.pushToast(kit.ToastSuccess, "Projects", nonEmptyStr(ev.notice, "Updated projects")), true
+
+	case opsGitStatusLoadedMsg:
+		if ev.err == nil && ev.wsID > 0 {
+			m.ops.gitStatusWSID = ev.wsID
+			m.ops.gitAhead = ev.ahead
+			m.ops.gitBehind = ev.behind
+		}
+		return nil, true
+
 	case opsGroupCreatedMsg:
 		if ev.err != nil {
 			return m.pushToast(kit.ToastError, "Group", ev.err.Error()), true
@@ -304,11 +352,14 @@ func (m *WorkbenchModel) openTasksModal() runtime.Cmd {
 	m.ops.tasksMode = opsTasksModeList
 	m.ops.tasksRunID = ""
 	m.ops.tasksTaskID = ""
+	m.ops.tasksFilter = ""
+	m.ops.tasksFiltering = false
 	m.ops.errText = ""
 	m.ops.loading = true
 	m.ops.modal.Title = "Orchestration Runs & Tasks"
 	m.ops.modal.FooterHints = []kit.KeyHint{
 		{Key: "j/k", Label: "Nav"},
+		{Key: "/", Label: "Filter"},
 		{Key: "Enter", Label: "Detail"},
 		{Key: "d", Label: "Diff"},
 		{Key: "i", Label: "Integrate"},
@@ -410,18 +461,131 @@ func (m *WorkbenchModel) openInboxQuickSend() {
 	m.openInboxQuickSendTo("")
 }
 
-func (m *WorkbenchModel) openCreateGroupForm() {
+func (m *WorkbenchModel) openCreateGroupForm() runtime.Cmd {
+	presetOpts := []string{"(none)"}
+	presetByID := make(map[string]appport.GroupPresetInfo, len(m.ops.groupPresets))
+	for _, p := range m.ops.groupPresets {
+		if strings.TrimSpace(p.ID) == "" {
+			continue
+		}
+		presetOpts = append(presetOpts, p.ID)
+		presetByID[p.ID] = p
+	}
 	m.formModal.Open("Create Group Channel", "Create", []kit.FormField{
 		{ID: "name", Label: "Group Name", Kind: kit.FieldText, Required: true, Placeholder: "e.g. architecture, review"},
+		{ID: "preset", Label: "Preset", Kind: kit.FieldSelect, Value: "(none)", Options: presetOpts},
 		{ID: "topic", Label: "Topic (optional)", Kind: kit.FieldText, Placeholder: "Channel purpose"},
+		{ID: "max_hops", Label: "Max Agent Hops", Kind: kit.FieldText, Value: "3", Placeholder: "3"},
+		{ID: "dispatch_mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: "parallel", Options: []string{"parallel", "sequential", "independent"}},
 	}, formNewGroup)
+	m.bindCreateGroupPresetSync(presetByID)
 	m.overlay = overlayForm
+	if len(m.ops.groupPresets) == 0 {
+		return m.loadGroupPresetsCmd()
+	}
+	return nil
+}
+
+func (m *WorkbenchModel) bindCreateGroupPresetSync(presetByID map[string]appport.GroupPresetInfo) {
+	if m.formModal == nil {
+		return
+	}
+	m.formModal.OnChange = func(fieldID string, f *kit.FormModal) {
+		if fieldID != "preset" {
+			return
+		}
+		sel := f.FieldValue("preset")
+		if sel == "" || sel == "(none)" {
+			f.SetFieldValue("topic", "")
+			f.SetFieldValue("max_hops", "3")
+			f.SetFieldValue("dispatch_mode", "parallel")
+			return
+		}
+		p, ok := presetByID[sel]
+		if !ok {
+			return
+		}
+		f.SetFieldValue("topic", p.Topic)
+		hops := 3
+		mode := "parallel"
+		if p.Policy != nil {
+			if p.Policy.MaxAgentHops != nil && *p.Policy.MaxAgentHops > 0 {
+				hops = *p.Policy.MaxAgentHops
+			}
+			if p.Policy.DispatchMode != nil && strings.TrimSpace(*p.Policy.DispatchMode) != "" {
+				mode = strings.TrimSpace(*p.Policy.DispatchMode)
+			}
+		}
+		f.SetFieldValue("max_hops", strconv.Itoa(hops))
+		f.SetFieldValue("dispatch_mode", mode)
+	}
+}
+
+func (m *WorkbenchModel) refreshCreateGroupFormPresets() {
+	if m.formModal == nil {
+		return
+	}
+	presetOpts := []string{"(none)"}
+	presetByID := make(map[string]appport.GroupPresetInfo, len(m.ops.groupPresets))
+	for _, p := range m.ops.groupPresets {
+		if strings.TrimSpace(p.ID) == "" {
+			continue
+		}
+		presetOpts = append(presetOpts, p.ID)
+		presetByID[p.ID] = p
+	}
+	for i := range m.formModal.Fields {
+		if m.formModal.Fields[i].ID == "preset" {
+			m.formModal.Fields[i].Options = presetOpts
+			break
+		}
+	}
+	m.bindCreateGroupPresetSync(presetByID)
 }
 
 // --- Ops Modal Input Handling ---
 
+func (m *WorkbenchModel) handleOpsPaste(clean string) {
+	if clean == "" {
+		return
+	}
+	switch m.ops.kind {
+	case opsTasks:
+		if m.ops.tasksFiltering {
+			m.ops.tasksFilter += clean
+			m.ops.sel = 0
+		}
+	case opsProjects:
+		if m.ops.projFiltering {
+			m.ops.projFilter += clean
+			m.ops.sel = 0
+		}
+	case opsWorktrees:
+		if m.ops.wtFiltering {
+			m.ops.wtFilter += clean
+			m.ops.sel = 0
+		}
+	case opsTodos:
+		if m.ops.todoFiltering {
+			m.ops.todoFilter += clean
+			m.ops.sel = 0
+		}
+	case opsToasts:
+		if m.ops.toastFiltering {
+			m.ops.toastFilter += clean
+			m.ops.sel = 0
+		}
+	}
+}
+
 func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	name := kit.NormalizeKey(ev)
+	if m.ops.kind == opsTasks && m.ops.tasksFiltering {
+		return m.handleOpsTasksFilterKey(ev, name)
+	}
+	if m.ops.kind == opsProjects && m.ops.projFiltering {
+		return m.handleOpsProjectsKeyEvent(ev, name)
+	}
 	if m.ops.kind == opsToasts && m.ops.toastFiltering {
 		return m.handleOpsToastsKeyEvent(ev, name)
 	}
@@ -450,7 +614,7 @@ func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	case opsScripts:
 		return m.handleOpsScriptsKey(name)
 	case opsProjects:
-		return m.handleOpsProjectsKey(name)
+		return m.handleOpsProjectsKeyEvent(ev, name)
 	case opsWorktrees:
 		return m.handleOpsWorktreesKeyEvent(ev, name)
 	case opsTodos:
@@ -461,6 +625,28 @@ func (m *WorkbenchModel) handleOpsKey(ev *tcell.EventKey) runtime.Cmd {
 	return nil
 }
 
+func (m *WorkbenchModel) opsListItemCount() (int, bool) {
+	switch m.ops.kind {
+	case opsTasks:
+		if m.ops.tasksMode == opsTasksModeList && !m.ops.showDiff {
+			return len(m.flatTaskEntries()), true
+		}
+		return 0, false
+	case opsScripts:
+		return len(m.ops.scripts.Scripts) + len(m.ops.ports.Ports), true
+	case opsProjects:
+		return len(m.opsProjectRows()), true
+	case opsWorktrees:
+		return len(m.filteredWorktreeRows()), true
+	case opsTodos:
+		return len(m.filteredTodos()), true
+	case opsToasts:
+		return len(m.filteredToastRecords()), true
+	default:
+		return 0, false
+	}
+}
+
 func (m *WorkbenchModel) handleOpsMouse(ev *tcell.EventMouse) runtime.Cmd {
 	if m.ops.modal != nil && m.ops.modal.HandleMouse(ev, m.hits) {
 		m.closeOverlay()
@@ -468,9 +654,36 @@ func (m *WorkbenchModel) handleOpsMouse(ev *tcell.EventMouse) runtime.Cmd {
 	}
 	btns := ev.Buttons()
 	if btns&tcell.WheelDown != 0 {
-		m.ops.scroll += 3
-	} else if btns&tcell.WheelUp != 0 {
-		m.ops.scroll = max(0, m.ops.scroll-3)
+		if count, isList := m.opsListItemCount(); isList {
+			if count > 0 {
+				m.ops.sel = min(count-1, m.ops.sel+3)
+			}
+		} else {
+			m.ops.scroll += 3
+		}
+		return nil
+	}
+	if btns&tcell.WheelUp != 0 {
+		if _, isList := m.opsListItemCount(); isList {
+			m.ops.sel = max(0, m.ops.sel-3)
+		} else {
+			m.ops.scroll = max(0, m.ops.scroll-3)
+		}
+		return nil
+	}
+	if btns&tcell.ButtonPrimary != 0 && m.hits != nil {
+		x, y := ev.Position()
+		if tgt, ok := m.hits.Hit(x, y); ok && tgt.Kind == render.HitButton && strings.HasPrefix(tgt.ID, "ops:row:") {
+			idx := tgt.Index
+			if count, isList := m.opsListItemCount(); isList && idx >= 0 && idx < count {
+				wasSel := m.ops.sel == idx
+				m.ops.sel = idx
+				if wasSel || m.isDoubleClick(tgt.ID) {
+					return m.handleOpsKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+				}
+			}
+			return nil
+		}
 	}
 	return nil
 }
@@ -481,6 +694,10 @@ func (m *WorkbenchModel) handleOpsRestoreKey(name string) runtime.Cmd {
 		m.ops.scroll++
 	case "k", "up":
 		m.ops.scroll = max(0, m.ops.scroll-1)
+	case "pagedown":
+		m.ops.scroll += 10
+	case "pageup":
+		m.ops.scroll = max(0, m.ops.scroll-10)
 	case "K", "shift+k":
 		return m.disposeSessionCmd("keep")
 	case "R", "shift+r":
@@ -506,6 +723,10 @@ func (m *WorkbenchModel) handleOpsDiagKey(name string) runtime.Cmd {
 		m.ops.scroll++
 	case "k", "up":
 		m.ops.scroll = max(0, m.ops.scroll-1)
+	case "pagedown":
+		m.ops.scroll += 10
+	case "pageup":
+		m.ops.scroll = max(0, m.ops.scroll-10)
 	case "y", "c":
 		txt := strings.Join(m.formatDiagnosticsLines(), "\n")
 		return m.copyText(txt)
@@ -532,6 +753,12 @@ func (m *WorkbenchModel) handleOpsScriptsKey(name string) runtime.Cmd {
 		if m.ops.sel > 0 {
 			m.ops.sel--
 		}
+	case "pagedown":
+		if total > 0 {
+			m.ops.sel = min(total-1, m.ops.sel+10)
+		}
+	case "pageup":
+		m.ops.sel = max(0, m.ops.sel-10)
 	case "ctrl+r":
 		m.ops.loading = true
 		return m.loadOpsScriptsCmd()

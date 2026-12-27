@@ -63,15 +63,26 @@ func (m *WorkbenchModel) requestCloseWorkspace(ws appport.WorkspaceInfo) runtime
 	if title == "" {
 		title = wsRef
 	}
-	opts := []kit.ConfirmOption{
-		{ID: "close", Key: "c", Label: "Close Space", Tone: kit.ToneWarning, Primary: true},
+	isLast := len(m.store.Snapshot.Workspaces) <= 1
+	var opts []kit.ConfirmOption
+	if isLast {
+		opts = append(opts,
+			kit.ConfirmOption{ID: "close_reset", Key: "r", Label: "Close & reset workspace", Tone: kit.ToneWarning, Primary: true},
+			kit.ConfirmOption{ID: "close_quit", Key: "q", Label: "Close & quit dodo", Tone: kit.ToneError},
+		)
+	} else {
+		opts = append(opts, kit.ConfirmOption{ID: "close", Key: "c", Label: "Close Space", Tone: kit.ToneWarning, Primary: true})
 	}
 	details := []string{}
 	if ws.Root != "" {
 		details = append(details, "Path: "+ws.Root)
 	}
 	if ws.IsWorktree {
-		opts = append(opts, kit.ConfirmOption{ID: "close_remove_wt", Key: "r", Label: "Close & Remove Worktree", Tone: kit.ToneError})
+		wtKey := "r"
+		if isLast {
+			wtKey = "w"
+		}
+		opts = append(opts, kit.ConfirmOption{ID: "close_remove_wt", Key: wtKey, Label: "Close & Remove Worktree", Tone: kit.ToneError})
 		details = append(details, "Git worktree branch: "+ws.Branch)
 	}
 	opts = append(opts, kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral})
@@ -130,11 +141,27 @@ func formatWorktreeChangeDetails(snap appport.WorktreeSnapshotResult) []string {
 }
 
 func (m *WorkbenchModel) applyWorktreeSnapshotToConfirm(ev worktreeChangesSnapMsg) {
-	if ev.err != nil || m.overlay != overlayConfirm || m.confirmModal == nil {
+	if m.overlay != overlayConfirm || m.confirmModal == nil {
 		return
 	}
 	payload, ok := m.confirmModal.Data.(confirmPayload)
 	if !ok || (payload.kind != confirmCloseWorkspace && payload.kind != confirmRemoveWorktreeDirect) || payload.wsRef != ev.wsRef {
+		return
+	}
+	if ev.err != nil {
+		base := []string{}
+		if payload.wsRoot != "" {
+			base = append(base, "Path: "+payload.wsRoot)
+		}
+		base = append(base, "⚠ Unable to inspect uncommitted changes: "+ev.err.Error())
+		m.confirmModal.Details = base
+		for i := range m.confirmModal.Options {
+			if m.confirmModal.Options[i].ID == "close_remove_wt" {
+				m.confirmModal.Options[i].Label = "Close & Remove Worktree (status unknown)"
+			} else if m.confirmModal.Options[i].ID == "remove_wt" {
+				m.confirmModal.Options[i].Label = "Remove Worktree (status unknown)"
+			}
+		}
 		return
 	}
 	cp := ev.snap
@@ -177,13 +204,25 @@ func (m *WorkbenchModel) handleWorktreeRemovedMsg(ev worktreeRemovedMsg) runtime
 		var changed *appport.WorktreeChangedError
 		if errors.As(ev.err, &changed) {
 			cp := changed.Current
+			// Do not hijack an unrelated active overlay opened while removal was in flight.
+			if m.overlay != overlayNone && m.overlay != overlayConfirm && !(m.overlay == overlayOps && m.ops.kind == opsWorktrees) {
+				return m.pushToast(kit.ToastWarning, "Worktree", "Worktree changed before removal — retry from Worktrees dashboard")
+			}
 			details := formatWorktreeChangeDetails(cp)
+			title := "Worktree Changed — Force-Remove?"
+			msg := "Uncommitted changes detected in " + nonEmptyStr(ev.title, ev.wsRef) + ". Force-remove anyway?"
+			optLabel := "Force-Remove Worktree"
+			if cp.Clean {
+				title = "Worktree State Changed — Remove?"
+				msg = "Worktree " + nonEmptyStr(ev.title, ev.wsRef) + " is now clean. Proceed with removal?"
+				optLabel = "Remove Worktree"
+			}
 			m.confirmModal.Open(
-				"Worktree Changed — Force-Remove?",
-				"Uncommitted changes detected in "+nonEmptyStr(ev.title, ev.wsRef)+". Force-remove anyway?",
+				title,
+				msg,
 				details,
 				confirmPayload{kind: confirmForceRemoveWorktree, wsRef: ev.wsRef, wsID: ev.wsID, isWorktree: true, wsRoot: ev.title, snap: &cp},
-				kit.ConfirmOption{ID: "force_remove_wt", Key: "y", Label: "Force-Remove Worktree", Tone: kit.ToneError, Primary: true},
+				kit.ConfirmOption{ID: "force_remove_wt", Key: "y", Label: optLabel, Tone: kit.ToneError, Primary: true},
 				kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
 			)
 			m.overlay = overlayConfirm
@@ -204,6 +243,9 @@ func (m *WorkbenchModel) handleWorktreeRemovedMsg(ev worktreeRemovedMsg) runtime
 func (m *WorkbenchModel) executeWorktreeConfirmResult(payload confirmPayload, res kit.ConfirmResult) (runtime.Cmd, bool) {
 	switch payload.kind {
 	case confirmCloseWorkspace:
+		if res.OptionID == "close_quit" {
+			return runtime.Quit("detach"), true
+		}
 		removeWT := res.OptionID == "close_remove_wt"
 		if removeWT && m.opts.Client.Git != nil {
 			return m.removeWorktreeSafelyCmd(payload.wsRef, payload.wsID, payload.wsRoot, payload.snap, payload.snap != nil && !payload.snap.Clean), true
@@ -216,7 +258,8 @@ func (m *WorkbenchModel) executeWorktreeConfirmResult(payload confirmPayload, re
 		return nil, true
 	case confirmForceRemoveWorktree:
 		if res.OptionID == "force_remove_wt" {
-			return m.removeWorktreeSafelyCmd(payload.wsRef, payload.wsID, payload.wsRoot, payload.snap, true), true
+			force := payload.snap == nil || !payload.snap.Clean
+			return m.removeWorktreeSafelyCmd(payload.wsRef, payload.wsID, payload.wsRoot, payload.snap, force), true
 		}
 		return nil, true
 	}
@@ -343,6 +386,12 @@ func (m *WorkbenchModel) handleOpsWorktreesKeyEvent(ev *tcell.EventKey, name str
 		if m.ops.sel > 0 {
 			m.ops.sel--
 		}
+	case "pagedown":
+		if len(rows) > 0 {
+			m.ops.sel = min(len(rows)-1, m.ops.sel+10)
+		}
+	case "pageup":
+		m.ops.sel = max(0, m.ops.sel-10)
 	case "n":
 		m.closeOverlay()
 		m.openNewWorkspaceForm(true)
@@ -356,7 +405,7 @@ func (m *WorkbenchModel) handleOpsWorktreesKeyEvent(ev *tcell.EventKey, name str
 			if target == "" {
 				target = row.Root
 			}
-			if !row.Worktree && row.ID == 0 {
+			if !row.Worktree {
 				return m.pushToast(kit.ToastWarning, "Worktree", "Cannot remove main repository root")
 			}
 			m.ops.returnToOps = true
@@ -401,7 +450,7 @@ func (m *WorkbenchModel) handleOpsWorktreesKeyEvent(ev *tcell.EventKey, name str
 	return nil
 }
 
-func (m *WorkbenchModel) renderOpsWorktreesScreen(c *render.Canvas, _ *render.HitMap, rect layout.Rect) {
+func (m *WorkbenchModel) renderOpsWorktreesScreen(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	th := m.theme
 	bg := th.PopupBG()
 	y := rect.Y
@@ -443,7 +492,9 @@ func (m *WorkbenchModel) renderOpsWorktreesScreen(c *render.Canvas, _ *render.Hi
 			st = th.SelectionStyle()
 		}
 		ry := y + drawn
-		c.Fill(layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}, ' ', st)
+		rowRect := layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}
+		c.Fill(rowRect, ' ', st)
+		m.addOpsRowHit(hm, rowRect, i)
 
 		head := nonEmptyStr(ws.Ref, filepath.Base(ws.Root))
 		if ws.Title != "" && ws.Title != ws.Ref {
@@ -510,7 +561,9 @@ func (m *WorkbenchModel) renderOpsWorktreesScreen(c *render.Canvas, _ *render.Hi
 			if i == m.ops.sel {
 				subSt = st
 			}
-			c.Fill(layout.Rect{X: rect.X, Y: y + drawn, W: rect.W, H: 1}, ' ', subSt)
+			subRect := layout.Rect{X: rect.X, Y: y + drawn, W: rect.W, H: 1}
+			c.Fill(subRect, ' ', subSt)
+			m.addOpsRowHit(hm, subRect, i)
 			c.DrawTextEllipsis(rect.X+4, y+drawn, max(1, rect.W-5), strings.Join(subParts, " · "), subSt)
 			drawn++
 		}

@@ -56,14 +56,15 @@ type agentStreamOverlay struct {
 }
 
 type attentionState struct {
-	doneMeta         map[string]doneNotice
-	recentDone       *doneNotice
-	paneReturn       *paneReturnState
-	liveAgent        map[string]agentStreamOverlay
-	spinIdx          int
-	otherProjects    []ProjectEntry
-	lastProjectsPoll time.Time
-	secondaryDown    bool
+	doneMeta                map[string]doneNotice
+	recentDone              *doneNotice
+	paneReturn              *paneReturnState
+	liveAgent               map[string]agentStreamOverlay
+	lastExternalCompletedMs map[string]int64
+	spinIdx                 int
+	otherProjects           []ProjectEntry
+	lastProjectsPoll        time.Time
+	secondaryDown           bool
 }
 
 func parseDesktopNotifyMode(raw string) desktopNotifyMode {
@@ -613,6 +614,90 @@ func (m *WorkbenchModel) needsAnimationTick(visible []appport.PaneInfo) bool {
 		}
 	}
 	return false
+}
+
+// handleExternalAgentEvent captures external CLI hook lifecycle events
+// (including fast running->completed turns whose intermediate running state
+// might be missed between snapshot polls) using EventEnvelope timestamps.
+func (m *WorkbenchModel) handleExternalAgentEvent(ev appport.EventEnvelope) {
+	if m == nil || ev.PaneUID == "" {
+		return
+	}
+	t := strings.ToLower(strings.TrimSpace(ev.Type))
+	det := strings.ToLower(strings.TrimSpace(ev.Detail))
+	isDone := t == "external_agent.done" ||
+		t == "external_agent.completed" ||
+		t == "external_agent.stop" ||
+		(t == "external_agent.state" && (det == "done" || det == "completed" || det == "idle" || det == "stopped"))
+	if !isDone {
+		return
+	}
+	if m.attention.lastExternalCompletedMs == nil {
+		m.attention.lastExternalCompletedMs = make(map[string]int64)
+	}
+	ts := ev.TimestampMs
+	if ts <= 0 {
+		ts = m.now().UnixMilli()
+	}
+	if prev := m.attention.lastExternalCompletedMs[ev.PaneUID]; prev > 0 && ts <= prev {
+		return
+	}
+	m.attention.lastExternalCompletedMs[ev.PaneUID] = ts
+
+	p := m.lookupPaneInfo(ev.PaneUID)
+	if p == nil || p.Exited {
+		return
+	}
+	if m.unreadDone == nil {
+		m.unreadDone = make(map[string]string)
+	}
+	if m.attention.doneMeta == nil {
+		m.attention.doneMeta = make(map[string]doneNotice)
+	}
+	label := displayPaneTitle(*p, m.panes[p.UID])
+	wsTitle := m.workspaceTitleForID(p.WorkspaceID)
+	activeWS := m.store.ActiveWorkspace()
+	activeTab := m.store.ActiveTab()
+	isFocusedPane := p.UID == m.store.FocusedPaneUID && m.windowFocused && !m.sidebarFocused && m.overlay == overlayNone
+	inBackgroundTab := activeWS == nil || p.WorkspaceID != activeWS.ID || activeTab == nil || p.TabID != activeTab.ID
+
+	now := m.now()
+	if ev.TimestampMs > 0 {
+		now = time.UnixMilli(ev.TimestampMs)
+	}
+	summary := strings.TrimSpace(ev.Text)
+	if summary == "" {
+		summary = strings.TrimSpace(p.BlockSummary)
+	}
+	dn := doneNotice{
+		paneUID:   p.UID,
+		paneID:    p.PaneID,
+		wsID:      p.WorkspaceID,
+		wsTitle:   wsTitle,
+		agentName: label,
+		detail:    summary,
+		at:        now,
+	}
+	m.attention.recentDone = &dn
+	if !isFocusedPane {
+		m.unreadDone[p.UID] = label
+		m.attention.doneMeta[p.UID] = dn
+	}
+	// Mark prevPaneAttention as non-running so the subsequent snapshot doesn't double-notify.
+	if m.prevPaneAttention != nil {
+		prev := m.prevPaneAttention[p.UID]
+		prev.turnActive = false
+		m.prevPaneAttention[p.UID] = prev
+	}
+	titlePrefix := fmt.Sprintf("Dodo · %s", label)
+	if wsTitle != "" {
+		titlePrefix = fmt.Sprintf("Dodo · %s (%s)", wsTitle, label)
+	}
+	body := label + " finished"
+	if summary != "" {
+		body = summary
+	}
+	m.sendDesktopNotificationFor(notifyDone, p.UID, titlePrefix+" · Completed", body, isFocusedPane, inBackgroundTab)
 }
 
 func isAgentOrExternalAgentPane(p appport.PaneInfo) bool {

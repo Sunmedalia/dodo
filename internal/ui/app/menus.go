@@ -41,22 +41,50 @@ type gitBranchActionDoneMsg struct {
 
 func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 	visibleKinds := map[string]bool{}
-	for _, p := range m.store.VisiblePanes() {
+	for _, p := range m.activeTabAllPanes() {
 		visibleKinds[canonicalKind(p.Kind)] = true
+	}
+	hiddenKinds := map[string]bool{}
+	ws := m.store.ActiveWorkspace()
+	for _, p := range m.store.Snapshot.Panes {
+		if p.Collapsed && (ws == nil || p.WorkspaceID == ws.ID) {
+			hiddenKinds[canonicalKind(p.Kind)] = true
+		}
 	}
 	paneEntry := func(id, label, icon, kind, shortcut string) kit.MenuItem {
 		det := ""
 		checked := visibleKinds[kind]
 		if checked {
 			det = "open"
+		} else if hiddenKinds[kind] {
+			det = "hidden"
 		}
-		return kit.MenuItem{ID: id, Label: label, Detail: det, Icon: icon, Shortcut: shortcut, Checked: checked}
+		return kit.MenuItem{
+			ID:       "menu:toggle_pane:" + kind,
+			Label:    label,
+			Detail:   det,
+			Icon:     icon,
+			Shortcut: m.shortcut(id, shortcut),
+			Checked:  checked,
+			Data:     menuTargetData{kind: kind},
+		}
 	}
-	inboxEntry := paneEntry("pane_inbox", "Inbox", "✉", "inbox", "^B i")
+	inboxDet := ""
+	inboxChecked := visibleKinds["inbox"]
 	if m.isDedicatedInboxTab() && m.ops.inboxReturnTabID > 0 {
-		inboxEntry.Detail = "back"
+		inboxDet = "back"
 	} else if m.ops.inboxUnread > 0 {
-		inboxEntry.Detail = fmt.Sprintf("✉ %d", m.ops.inboxUnread)
+		inboxDet = fmt.Sprintf("%s %d", m.asciiGlyph("✉", "@"), m.ops.inboxUnread)
+	} else if inboxChecked {
+		inboxDet = "open"
+	}
+	inboxEntry := kit.MenuItem{
+		ID:       "pane_inbox",
+		Label:    "Inbox",
+		Detail:   inboxDet,
+		Icon:     m.asciiGlyph("✉", "@"),
+		Shortcut: m.shortcut("pane_inbox", "^B i"),
+		Checked:  inboxChecked,
 	}
 	items := []kit.MenuItem{
 		{Header: true, Label: "PANES"},
@@ -102,11 +130,25 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 		{ID: "quit_modal", Label: "Quit dodo", Icon: "⏻", Shortcut: "^B Q", Tone: kit.ToneError},
 	}
 	for i := range items {
-		if items[i].Shortcut != "" && items[i].ID != "" {
+		if items[i].ID != "" && !strings.HasPrefix(items[i].ID, "menu:") {
 			items[i].Shortcut = m.shortcut(items[i].ID, items[i].Shortcut)
 		}
 	}
 	m.contextMenu.Open("Menu", anchorX, anchorY, true, items)
+	m.overlay = overlayMenu
+}
+
+func (m *WorkbenchModel) openProjectContextMenu(anchorX, anchorY int) {
+	root := m.activeWorkspaceRoot()
+	name := m.activeProjectDisplayName()
+	items := []kit.MenuItem{
+		{ID: "project:open_dir", Label: "Open Project…", Icon: "+"},
+		{ID: "switch_project", Label: "Switch Project…", Icon: "⇄", Shortcut: m.shortcut("switch_project", "^B E")},
+		{ID: "project:copy_path", Label: "Copy Path", Icon: "⎘", Disabled: root == ""},
+		{Divider: true},
+		{ID: "quit_modal", Label: "Stop Current Project…", Icon: "⏻", Tone: kit.ToneError},
+	}
+	m.contextMenu.Open(nonEmptyStr(name, "Project"), anchorX, anchorY, false, items)
 	m.overlay = overlayMenu
 }
 
@@ -337,6 +379,8 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 		{ID: "pane:zoom", Label: zoomLbl, Icon: "□", Shortcut: "^B z", Data: data},
 		{ID: "pane:hide", Label: "Hide (Keep Alive)", Icon: "◌", Shortcut: "^B I", Data: data},
 		{ID: "pane:rename", Label: "Rename", Icon: "✎", Shortcut: "^B r", Data: data},
+		{ID: "break_pane", Label: "Break to New Tab", Icon: "↗", Shortcut: m.shortcut("break_pane", "^B !")},
+		{ID: "join_pane", Label: "Join into Tab…", Icon: "⇥"},
 		{ID: "balance_layout", Label: "Balance", Icon: "=", Shortcut: "^B ="},
 		{Divider: true},
 		{ID: "pane:close", Label: "Close", Icon: "×", Shortcut: "^B x", Tone: kit.ToneError, Data: data},
@@ -395,6 +439,17 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 	}
 	data, _ := item.Data.(menuTargetData)
 	switch {
+	case strings.HasPrefix(item.ID, "menu:toggle_pane:"):
+		kind := strings.TrimPrefix(item.ID, "menu:toggle_pane:")
+		return m.togglePaneVisibility(kind)
+	case item.ID == "project:open_dir":
+		m.openProjectDirForm()
+		return nil
+	case item.ID == "project:copy_path":
+		if root := m.activeWorkspaceRoot(); root != "" {
+			return m.copyText(root)
+		}
+		return nil
 	case item.ID == "sidebar:mode:spaces":
 		m.sidebarMode = sidebarModeSpaces
 		m.sidebarIdx = 0

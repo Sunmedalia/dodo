@@ -317,13 +317,31 @@ func TestWaveBOpsModalsSidebarGroupsAndInboxBadge(t *testing.T) {
 	h.DrainCmds(ctx)
 	h.SendKey(tcell.KeyRune, 'v', tcell.ModNone)
 	h.DrainCmds(ctx)
-	// Select task row ('j') -> resolve gate ('g'), retry ('r'), stop worker ('x').
+	// Select task row ('j') -> resolve gate ('g' opens form), retry ('r' opens agent form + confirm), stop worker ('x' opens confirm).
 	h.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	h.SendKey(tcell.KeyRune, 'g', tcell.ModNone)
+	if m.ActiveOverlay() != "form" {
+		t.Fatalf("expected 'g' in tasks list to open gate prompt form, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	h.DrainCmds(ctx)
+
 	h.SendKey(tcell.KeyRune, 'r', tcell.ModNone)
+	if m.ActiveOverlay() != "form" {
+		t.Fatalf("expected 'r' in tasks list to open retry agent form, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	if m.ActiveOverlay() != "confirm" {
+		t.Fatalf("expected retry form submit to open retry confirm modal, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	h.DrainCmds(ctx)
+
 	h.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
+	if m.ActiveOverlay() != "confirm" {
+		t.Fatalf("expected 'x' in tasks list to open stop worker confirm modal, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	h.DrainCmds(ctx)
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 

@@ -36,20 +36,33 @@ func (m *WorkbenchModel) renderOpsModal(c *render.Canvas, hm *render.HitMap) {
 		case opsDiagnostics:
 			m.renderOpsLinesBody(body, rect, m.formatDiagnosticsLines())
 		case opsScripts:
-			m.renderOpsScriptsBody(body, rect)
+			m.renderOpsScriptsBody(body, hm, rect)
 		case opsProjects:
-			m.renderOpsProjectsBody(body, rect)
+			m.renderOpsProjectsBody(body, hm, rect)
 		case opsWorktrees:
 			m.renderOpsWorktreesScreen(body, hm, rect)
 		case opsTodos:
 			m.renderOpsTodosScreen(body, hm, rect)
 		case opsToasts:
-			m.renderOpsToastsBody(body, rect)
+			m.renderOpsToastsBody(body, hm, rect)
 		}
 	})
 }
 
-func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, rect layout.Rect) {
+func (m *WorkbenchModel) addOpsRowHit(hm *render.HitMap, rect layout.Rect, idx int) {
+	if hm == nil || m.ops.modal == nil || rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	hm.Add(render.HitTarget{
+		Rect:   rect,
+		Kind:   render.HitButton,
+		ID:     fmt.Sprintf("ops:row:%d", idx),
+		Index:  idx,
+		ZIndex: m.ops.modal.BodyZIndex(),
+	})
+}
+
+func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	th := m.theme
 	bg := th.PopupBG()
 	if m.ops.showDiff {
@@ -60,9 +73,24 @@ func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, rect layout.Rect) 
 		m.renderOpsLinesBody(c, rect, lines)
 		return
 	}
+	y0 := rect.Y
+	availH := rect.H
+	if (m.ops.tasksFiltering || m.ops.tasksFilter != "") && availH >= 2 {
+		bar := "/ " + m.ops.tasksFilter
+		if m.ops.tasksFiltering {
+			bar += "▏"
+		}
+		c.DrawTextEllipsis(rect.X+1, y0, max(1, rect.W-2), bar, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
+		y0++
+		availH--
+	}
 	entries := m.flatTaskEntries()
 	if len(entries) == 0 {
-		c.DrawTextEllipsis(rect.X+1, rect.Y+1, max(1, rect.W-2), "No orchestration runs active.", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		msg := "No orchestration runs active."
+		if m.ops.tasksFilter != "" {
+			msg = fmt.Sprintf("No runs or tasks matching %q.", m.ops.tasksFilter)
+		}
+		c.DrawTextEllipsis(rect.X+1, y0+1, max(1, rect.W-2), msg, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 		return
 	}
 	if m.ops.sel < 0 {
@@ -71,11 +99,9 @@ func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, rect layout.Rect) 
 	if m.ops.sel >= len(entries) {
 		m.ops.sel = len(entries) - 1
 	}
-	start := 0
-	if m.ops.sel >= rect.H {
-		start = m.ops.sel - rect.H + 1
-	}
-	for row := 0; row < rect.H && start+row < len(entries); row++ {
+	start := opsListWindowStart(m.ops.sel, len(entries), availH)
+	now := m.now()
+	for row := 0; row < availH && start+row < len(entries); row++ {
 		idx := start + row
 		ent := entries[idx]
 		sel := idx == m.ops.sel
@@ -83,11 +109,16 @@ func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, rect layout.Rect) 
 		if sel {
 			st = th.SelectionStyle()
 		}
-		y := rect.Y + row
-		c.Fill(layout.Rect{X: rect.X, Y: y, W: rect.W, H: 1}, ' ', st)
+		y := y0 + row
+		rowRect := layout.Rect{X: rect.X, Y: y, W: rect.W, H: 1}
+		c.Fill(rowRect, ' ', st)
+		m.addOpsRowHit(hm, rowRect, idx)
 		var line string
 		if ent.task == nil {
 			line = fmt.Sprintf("▸ RUN %s [%s] %s", ent.run.ID, ent.run.Status, ent.run.Title)
+			if ent.run.Conflict != "" {
+				line += "  ⚠ CONFLICT: " + ent.run.Conflict
+			}
 			if ent.run.Verification != nil {
 				if ent.run.Verification.Passed {
 					line += " · verified ✓"
@@ -101,6 +132,12 @@ func (m *WorkbenchModel) renderOpsTasksBody(c *render.Canvas, rect layout.Rect) 
 			line = fmt.Sprintf("    • %s [%s] %s", t.ID, t.Status, t.Title)
 			if t.Agent != "" {
 				line += " (" + t.Agent + ")"
+			}
+			if el := taskElapsedStr(t, now); el != "" {
+				line += " " + el
+			}
+			if t.Reason != "" {
+				line += " · " + t.Reason
 			}
 			for _, g := range t.Gates {
 				if g.Resolution == "" {
@@ -187,13 +224,23 @@ func (m *WorkbenchModel) formatDiagnosticsLines() []string {
 		"",
 		"── Session Persistence ──",
 		fmt.Sprintf("Snapshot: %s", nonEmptyStr(d.Session.SnapshotPath, "(none)")),
-		fmt.Sprintf("Auto-Save Paused: %v  Restore: %d ok / %d skipped / %d failed", d.Session.PauseAutoSave, d.Session.RestoreSucceeded, d.Session.RestoreSkipped, d.Session.RestoreFailed),
+		fmt.Sprintf("Auto-Save Paused: %v  Disposal Options: %d  Restore: %d ok / %d skipped / %d failed / %d verify-workers",
+			d.Session.PauseAutoSave, d.Session.DisposalOptionsCount, d.Session.RestoreSucceeded, d.Session.RestoreSkipped, d.Session.RestoreFailed, d.Session.NeedsVerifyWorkers),
+	}
+	if !d.Session.LastSaveAt.IsZero() {
+		lines = append(lines, "Last Save At: "+d.Session.LastSaveAt.Format("2006-01-02 15:04:05"))
 	}
 	if d.Session.LastSaveError != "" {
 		lines = append(lines, "Last Save Error: "+d.Session.LastSaveError)
 	}
+	if d.Session.LastExitOperation != "" {
+		lines = append(lines, "Last Exit Operation: "+d.Session.LastExitOperation)
+	}
 	if d.Session.LastExitError != "" {
 		lines = append(lines, "Last Exit Error: "+d.Session.LastExitError)
+	}
+	if d.Session.LastExitHint != "" {
+		lines = append(lines, "Last Exit Hint: "+d.Session.LastExitHint)
 	}
 	lines = append(lines,
 		"",
@@ -211,13 +258,19 @@ func (m *WorkbenchModel) formatDiagnosticsLines() []string {
 		"── Orchestration ──",
 		fmt.Sprintf("Active Runs: %d  Pending Notices: %v  Blocked Tasks: %d", d.Orchestration.ActiveRuns, d.Orchestration.PendingNotices, len(d.Orchestration.BlockedTasks)),
 	)
+	if len(d.Orchestration.PausedIntegrations) > 0 {
+		lines = append(lines, "Paused Integrations: "+strings.Join(d.Orchestration.PausedIntegrations, ", "))
+	}
+	if d.Orchestration.ReadError != "" {
+		lines = append(lines, "Read Error: "+d.Orchestration.ReadError)
+	}
 	for _, bt := range d.Orchestration.BlockedTasks {
 		lines = append(lines, fmt.Sprintf("  • %s/%s [%s] agent=%s gate=%s", bt.RunID, bt.TaskID, bt.Status, bt.Agent, bt.OpenGateID))
 	}
 	return lines
 }
 
-func (m *WorkbenchModel) renderOpsScriptsBody(c *render.Canvas, rect layout.Rect) {
+func (m *WorkbenchModel) renderOpsScriptsBody(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	th := m.theme
 	bg := th.PopupBG()
 	nScripts := len(m.ops.scripts.Scripts)
@@ -246,10 +299,7 @@ func (m *WorkbenchModel) renderOpsScriptsBody(c *render.Canvas, rect layout.Rect
 		return
 	}
 
-	start := 0
-	if m.ops.sel >= availH {
-		start = m.ops.sel - availH + 1
-	}
+	start := opsListWindowStart(m.ops.sel, total, availH)
 	for row := 0; row < availH && start+row < total; row++ {
 		idx := start + row
 		sel := idx == m.ops.sel
@@ -258,7 +308,9 @@ func (m *WorkbenchModel) renderOpsScriptsBody(c *render.Canvas, rect layout.Rect
 			st = th.SelectionStyle()
 		}
 		ry := y + row
-		c.Fill(layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}, ' ', st)
+		rowRect := layout.Rect{X: rect.X, Y: ry, W: rect.W, H: 1}
+		c.Fill(rowRect, ' ', st)
+		m.addOpsRowHit(hm, rowRect, idx)
 		var line string
 		if idx < nScripts {
 			sc := m.ops.scripts.Scripts[idx]

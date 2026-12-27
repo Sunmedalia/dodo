@@ -26,6 +26,7 @@ type PickerItem struct {
 	Detail       string
 	Shortcut     string
 	Keywords     string
+	MRUBoost     int
 	Data         any
 }
 
@@ -58,17 +59,18 @@ type pickerTabHit struct {
 // FuzzyPicker is a reusable fuzzy-filtered command/file/workspace/model picker
 // powered by internal/term/fuzzy, internal/ui/inputbuf.TextInput, and VirtualList.
 type FuzzyPicker struct {
-	ID            string
-	Prompt        string
-	Placeholder   string
-	EmptyText     string
-	IsPath        bool
-	ClickConfirms bool
-	HoverSelects  bool
-	Focused       bool
-	ZIndex        int
-	Tabs          []string
-	ActiveTab     int
+	ID                 string
+	Prompt             string
+	Placeholder        string
+	EmptyText          string
+	IsPath             bool
+	DisableLocalFilter bool
+	ClickConfirms      bool
+	HoverSelects       bool
+	Focused            bool
+	ZIndex             int
+	Tabs               []string
+	ActiveTab          int
 
 	Input inputbuf.TextInput
 	List  *VirtualList
@@ -173,11 +175,29 @@ func (p *FuzzyPicker) Refilter() {
 	queryStr := strings.TrimSpace(p.Input.Value())
 	p.filtered = p.filtered[:0]
 
-	if queryStr == "" {
+	if p.DisableLocalFilter {
 		for i, item := range p.items {
 			p.filtered = append(p.filtered, PickerMatch{
 				Item:      item,
 				ItemIndex: i,
+				Score:     item.MRUBoost,
+			})
+		}
+	} else if queryStr == "" {
+		hasBoost := false
+		for i, item := range p.items {
+			if item.MRUBoost != 0 {
+				hasBoost = true
+			}
+			p.filtered = append(p.filtered, PickerMatch{
+				Item:      item,
+				ItemIndex: i,
+				Score:     item.MRUBoost,
+			})
+		}
+		if hasBoost {
+			sort.SliceStable(p.filtered, func(i, j int) bool {
+				return p.filtered[i].Score > p.filtered[j].Score
 			})
 		}
 	} else {
@@ -191,10 +211,21 @@ func (p *FuzzyPicker) Refilter() {
 				p.filtered = append(p.filtered, PickerMatch{
 					Item:         item,
 					ItemIndex:    i,
-					Score:        titleRes.Score + 50,
+					Score:        titleRes.Score + 50 + item.MRUBoost,
 					TitleIndices: titleRes.Indices,
 				})
 				continue
+			}
+			if p.IsPath && item.Detail != "" {
+				detRes := q.Score(item.Detail, true)
+				if detRes.Matched {
+					p.filtered = append(p.filtered, PickerMatch{
+						Item:      item,
+						ItemIndex: i,
+						Score:     detRes.Score + 25 + item.MRUBoost,
+					})
+					continue
+				}
 			}
 			combined := strings.TrimSpace(item.Category + " " + item.Title + " " + item.Detail + " " + item.Keywords)
 			combRes := q.Score(combined, p.IsPath)
@@ -202,7 +233,7 @@ func (p *FuzzyPicker) Refilter() {
 				p.filtered = append(p.filtered, PickerMatch{
 					Item:      item,
 					ItemIndex: i,
-					Score:     combRes.Score,
+					Score:     combRes.Score + item.MRUBoost,
 				})
 			}
 		}

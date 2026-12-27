@@ -17,7 +17,7 @@ import (
 const doubleClickWindow = 400 * time.Millisecond
 
 func (m *WorkbenchModel) isDragActive() bool {
-	return m.draggingSidebar || m.dragTab.active || m.paneDrag.active || m.sel.dragging || m.splitView.DraggingDivider != ""
+	return m.draggingSidebar || m.ops.draggingSidebarScroll || m.dragTab.active || m.paneDrag.active || m.sel.dragging || m.splitView.DraggingDivider != ""
 }
 
 func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
@@ -27,6 +27,7 @@ func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
 		m.hoverSidebarEdge = false
 		cmds = append(cmds, m.syncPaneGeometries(false))
 	}
+	m.ops.draggingSidebarScroll = false
 	if m.splitView.DraggingDivider != "" {
 		if m.dragDividerSnapshot != nil && m.dragDividerSnapshot.Node != nil {
 			m.dragDividerSnapshot.Node.Ratio = m.lastSentSplitRatio
@@ -54,8 +55,10 @@ func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
 	if m.draggingSidebar {
 		m.draggingSidebar = false
 		m.hoverSidebarEdge = false
+		m.persistSidebarState()
 		cmds = append(cmds, m.syncPaneGeometries(false))
 	}
+	m.ops.draggingSidebarScroll = false
 	if m.splitView.DraggingDivider != "" {
 		m.splitView.DraggingDivider = ""
 		m.applyOptimisticSplitRatio(m.dragDividerSnapshot)
@@ -109,14 +112,31 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return m.handleOverlayMouse(ev, justPressed)
 	}
 
-	// 2. Continue active sidebar right-edge resize drag (local 60fps updates; sync PTYs once on release).
+	// 2. Continue active sidebar right-edge resize drag (drag past x<=10 collapses sidebar; sync PTYs once on release).
 	if m.draggingSidebar {
 		if !primary {
 			m.draggingSidebar = false
 			m.hoverSidebarEdge = false
+			m.persistSidebarState()
 			return m.syncPaneGeometries(false)
 		}
-		m.store.SetSidebarWidth(x)
+		if x <= 10 {
+			m.store.SidebarOpen = false
+			m.sidebarFocused = false
+		} else {
+			m.store.SidebarOpen = true
+			m.store.SetSidebarWidth(x)
+		}
+		return nil
+	}
+
+	// 2b. Continue active sidebar scrollbar thumb drag.
+	if m.ops.draggingSidebarScroll {
+		if !primary {
+			m.ops.draggingSidebarScroll = false
+			return nil
+		}
+		m.scrollSidebarToTrackY(y)
 		return nil
 	}
 
@@ -171,10 +191,13 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		return nil
 	}
 
-	// 4c. Continue unified shell text selection drag (release copies to clipboard).
+	// 4c. Continue unified shell text selection drag (release copies to clipboard;
+	// simple click without drag replays deferred press + release to the owning pane).
 	if m.sel.armed || m.sel.dragging {
 		if !primary {
 			wasDrag := m.sel.dragging
+			deferredEv := m.sel.pendingPress
+			deferredUID := m.sel.pendingPressUID
 			selCmd := m.finishShellSelection()
 			if wasDrag {
 				var releaseCmd runtime.Cmd
@@ -185,6 +208,11 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 					})
 				}
 				return runtime.Batch(releaseCmd, selCmd)
+			}
+			if deferredEv != nil && deferredUID != "" {
+				pressCmd := m.forwardToPaneUID(deferredUID, runtime.MouseMsg{EventMouse: deferredEv})
+				relCmd := m.forwardToPaneUID(deferredUID, msg)
+				return runtime.Batch(pressCmd, relCmd)
 			}
 		} else {
 			wasDrag := m.sel.dragging
@@ -199,6 +227,9 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 					})
 				}
 				return runtime.Batch(releaseCmd, scrollCmd)
+			}
+			if m.sel.pendingPress != nil {
+				return nil
 			}
 		}
 	}
@@ -256,7 +287,13 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 	target, ok := m.hits.Hit(x, y)
 	if ok && target.Kind == render.HitBackdrop && target.ID == "popup:backdrop" {
 		if justPressed {
-			return m.closePopup()
+			// Hide running floating popup instead of killing it; close only if already exited.
+			if ws := m.store.ActiveWorkspace(); ws != nil && ws.Floating != nil {
+				if pm := m.panes[ws.Floating.PaneUID]; pm != nil && strings.Contains(strings.ToUpper(pm.Badge()), "EXITED") {
+					return m.closePopup()
+				}
+			}
+			return m.togglePopup()
 		}
 		return nil
 	}
@@ -292,6 +329,12 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			m.draggingSidebar = true
 			m.hoverSidebarEdge = true
 			return nil
+		case render.HitScrollTrack:
+			if target.ID == "sidebar:scrollbar" {
+				m.ops.draggingSidebarScroll = true
+				m.scrollSidebarToTrackY(y)
+				return nil
+			}
 		case render.HitStatusPill:
 			cmd := m.handleStatusPillClick(target, x, y)
 			if m.overlay != overlayNone {
@@ -333,6 +376,17 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 					cmds = append(cmds, selCmd)
 				}
 				if ev.Modifiers()&tcell.ModShift != 0 {
+					return runtime.Batch(cmds...)
+				}
+				if m.sel.armed {
+					// Defer forwarding primary press to non-terminal panes until release
+					// so starting a drag selection doesn't trigger a click/toggle.
+					m.sel.pendingPress = ev
+					m.sel.pendingPressUID = uid
+					return runtime.Batch(cmds...)
+				}
+				if m.sel.active {
+					// Double/triple click already copied word/line.
 					return runtime.Batch(cmds...)
 				}
 			}
@@ -378,6 +432,9 @@ func (m *WorkbenchModel) handleRightClick(target render.HitTarget, x, y int) boo
 			m.openSidebarContextMenu(row, x, y)
 			return true
 		}
+	case target.ID == "topbar:projects":
+		m.openProjectContextMenu(x, y+1)
+		return true
 	case target.ID == "topbar:split_right" || target.ID == "topbar:split_down":
 		if fp := m.store.FocusedPane(); fp != nil {
 			m.openPaneContextMenu(*fp, x, y+1)
@@ -411,6 +468,8 @@ func (m *WorkbenchModel) isShellOwnedHit(target render.HitTarget) bool {
 		return strings.HasPrefix(target.ID, "topbar:") || strings.HasPrefix(target.ID, "tab:")
 	case render.HitStatusPill:
 		return strings.HasPrefix(target.ID, "topbar:") || strings.HasPrefix(target.ID, "status:")
+	case render.HitScrollTrack:
+		return target.ID == "sidebar:scrollbar"
 	case render.HitButton:
 		return target.ID == "popup:close" ||
 			strings.HasPrefix(target.ID, "topbar:") ||
@@ -625,11 +684,26 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 	case id == "topbar:reconnect", id == "banner:reconnect":
 		return m.reconnectNow()
 	case id == "topbar:sidebar":
+		if m.ops.zenMode {
+			m.ops.zenMode = false
+		}
 		m.store.ToggleSidebar()
+		m.persistSidebarState()
 		if !m.store.SidebarOpen {
 			m.sidebarFocused = false
 		}
 		return m.syncPaneGeometries(false)
+	case id == "topbar:hide_pane":
+		return m.hidePaneWithGroupSupport(m.focusedPaneTarget())
+	case id == "topbar:pane_drag":
+		if fp := m.store.FocusedPane(); fp != nil {
+			if m.isDoubleClick(id) {
+				m.openPromptRenamePane(fp.UID, displayPaneTitle(*fp, m.panes[fp.UID]))
+				return nil
+			}
+			m.startPaneDrag(fp.UID, m.hoverX, m.hoverY)
+		}
+		return nil
 	case id == "topbar:workspace":
 		m.openWorkspaceDropdown(ax, ay+1)
 	case id == "topbar:projects":
@@ -664,15 +738,17 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 	case id == "sidebar:inbox":
 		return m.openOrToggleInboxTab()
 	case id == "sidebar:new_group":
-		m.openCreateGroupForm()
-	case strings.HasPrefix(id, "sidebar:toggle:tab:") || strings.HasPrefix(id, "sidebar:close:"):
+		return m.openCreateGroupForm()
+	case id == "sidebar:scroll:up", id == "sidebar:scroll:down",
+		id == "sidebar:new_tab", id == "sidebar:settings",
+		id == "sidebar:find_agent", id == "sidebar:switch_group", id == "sidebar:group_policy",
+		strings.HasPrefix(id, "sidebar:toggle:tab:"), strings.HasPrefix(id, "sidebar:close:"):
 		if cmd, ok := m.handleSidebarButtonClick(id, target.Index); ok {
 			return cmd
 		}
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
 		if m.sidebarMode == sidebarModeGroups {
-			m.openCreateGroupForm()
-			return nil
+			return m.openCreateGroupForm()
 		}
 		m.openNewWorkspaceForm(false)
 	case strings.HasPrefix(id, "sidebar:toggle:"):
@@ -696,7 +772,12 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		uid := strings.TrimPrefix(id, "pane:header:")
 		m.sidebarFocused = false
 		if m.isDoubleClick(id) {
-			return m.toggleZoomPane(uid)
+			title := ""
+			if info := m.lookupPaneInfo(uid); info != nil {
+				title = displayPaneTitle(*info, m.panes[uid])
+			}
+			m.openPromptRenamePane(uid, title)
+			return nil
 		}
 		m.startPaneDrag(uid, m.hoverX, m.hoverY)
 		return m.focusPaneByUID(uid)

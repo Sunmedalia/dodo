@@ -185,7 +185,7 @@ func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarg
 						targetTabID: dstTab.ID,
 						axis:        "horizontal",
 						previewRect: r,
-						label:       fmt.Sprintf("⇥ Move to Tab %d", tabIdx+1),
+						label:       fmt.Sprintf("%s Move to Tab %d", m.asciiGlyph("⇥", "->"), tabIdx+1),
 					}
 				}
 			}
@@ -194,7 +194,7 @@ func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarg
 			return dropTarget{
 				kind:        dropBreakTab,
 				previewRect: layout.Rect{X: max(m.topBarRect.X, x-5), Y: m.topBarRect.Y, W: 11, H: 1},
-				label:       "↗ New Tab",
+				label:       m.asciiGlyph("↗", "^") + " New Tab",
 			}
 		}
 		return dropTarget{}
@@ -206,43 +206,8 @@ func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarg
 
 	// 2. Canvas outer 2-cell edges trigger root-level split when multi-pane.
 	if paneCount > 1 {
-		mr := m.mainRect
-		const edge = 2
-		if x < mr.X+edge {
-			return dropTarget{
-				kind:        dropRootSplit,
-				axis:        "horizontal",
-				before:      true,
-				previewRect: layout.Rect{X: mr.X, Y: mr.Y, W: max(4, mr.W/4), H: mr.H},
-				label:       "◧ Root Left",
-			}
-		}
-		if x >= mr.X+mr.W-edge {
-			return dropTarget{
-				kind:        dropRootSplit,
-				axis:        "horizontal",
-				before:      false,
-				previewRect: layout.Rect{X: mr.X + mr.W - max(4, mr.W/4), Y: mr.Y, W: max(4, mr.W/4), H: mr.H},
-				label:       "◨ Root Right",
-			}
-		}
-		if y < mr.Y+edge {
-			return dropTarget{
-				kind:        dropRootSplit,
-				axis:        "vertical",
-				before:      true,
-				previewRect: layout.Rect{X: mr.X, Y: mr.Y, W: mr.W, H: max(3, mr.H/4)},
-				label:       "⬒ Root Top",
-			}
-		}
-		if y >= mr.Y+mr.H-edge {
-			return dropTarget{
-				kind:        dropRootSplit,
-				axis:        "vertical",
-				before:      false,
-				previewRect: layout.Rect{X: mr.X, Y: mr.Y + mr.H - max(3, mr.H/4), W: mr.W, H: max(3, mr.H/4)},
-				label:       "⊟ Root Bottom",
-			}
+		if dt, ok := m.rootEdgeDropTarget(dropRootSplit, x, y); ok {
+			return dt
 		}
 	}
 
@@ -251,12 +216,54 @@ func (m *WorkbenchModel) computePaneDropTarget(srcUID string, x, y int) dropTarg
 		if uid == srcUID || uid == floatingUID || !rect.Contains(x, y) {
 			continue
 		}
-		return paneBodyDropTarget(uid, rect, x, y, true)
+		return m.paneBodyDropTarget(uid, rect, x, y, true)
 	}
 	return dropTarget{}
 }
 
-func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap bool) dropTarget {
+func (m *WorkbenchModel) rootEdgeDropTarget(kind dropZoneKind, x, y int) (dropTarget, bool) {
+	mr := m.mainRect
+	const edge = 2
+	if x < mr.X+edge {
+		return dropTarget{
+			kind:        kind,
+			axis:        "horizontal",
+			before:      true,
+			previewRect: layout.Rect{X: mr.X, Y: mr.Y, W: max(4, mr.W/4), H: mr.H},
+			label:       m.asciiGlyph("◧", "[|") + " Root Left",
+		}, true
+	}
+	if x >= mr.X+mr.W-edge {
+		return dropTarget{
+			kind:        kind,
+			axis:        "horizontal",
+			before:      false,
+			previewRect: layout.Rect{X: mr.X + mr.W - max(4, mr.W/4), Y: mr.Y, W: max(4, mr.W/4), H: mr.H},
+			label:       m.asciiGlyph("◨", "|]") + " Root Right",
+		}, true
+	}
+	if y < mr.Y+edge {
+		return dropTarget{
+			kind:        kind,
+			axis:        "vertical",
+			before:      true,
+			previewRect: layout.Rect{X: mr.X, Y: mr.Y, W: mr.W, H: max(3, mr.H/4)},
+			label:       m.asciiGlyph("⬒", "[^") + " Root Top",
+		}, true
+	}
+	if y >= mr.Y+mr.H-edge {
+		return dropTarget{
+			kind:        kind,
+			axis:        "vertical",
+			before:      false,
+			previewRect: layout.Rect{X: mr.X, Y: mr.Y + mr.H - max(3, mr.H/4), W: mr.W, H: max(3, mr.H/4)},
+			label:       m.asciiGlyph("⊟", "[_") + " Root Bottom",
+		}, true
+	}
+	return dropTarget{}, false
+}
+
+func (m *WorkbenchModel) paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap bool) dropTarget {
 	relX := float64(x-rect.X) / float64(max(1, rect.W))
 	relY := float64(y-rect.Y) / float64(max(1, rect.H))
 	const margin = 0.25
@@ -268,7 +275,7 @@ func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap boo
 			axis:        "horizontal",
 			before:      true,
 			previewRect: layout.Rect{X: rect.X, Y: rect.Y, W: max(2, rect.W/2), H: rect.H},
-			label:       "◧ Split Left",
+			label:       m.asciiGlyph("◧", "[|") + " Split Left",
 		}
 	case relX > 1-margin:
 		half := max(2, rect.W/2)
@@ -278,7 +285,7 @@ func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap boo
 			axis:        "horizontal",
 			before:      false,
 			previewRect: layout.Rect{X: rect.X + rect.W - half, Y: rect.Y, W: half, H: rect.H},
-			label:       "◨ Split Right",
+			label:       m.asciiGlyph("◨", "|]") + " Split Right",
 		}
 	case relY < margin:
 		return dropTarget{
@@ -287,7 +294,7 @@ func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap boo
 			axis:        "vertical",
 			before:      true,
 			previewRect: layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: max(2, rect.H/2)},
-			label:       "⬒ Split Top",
+			label:       m.asciiGlyph("⬒", "[^") + " Split Top",
 		}
 	case relY > 1-margin:
 		half := max(2, rect.H/2)
@@ -297,7 +304,7 @@ func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap boo
 			axis:        "vertical",
 			before:      false,
 			previewRect: layout.Rect{X: rect.X, Y: rect.Y + rect.H - half, W: rect.W, H: half},
-			label:       "⊟ Split Bottom",
+			label:       m.asciiGlyph("⊟", "[_") + " Split Bottom",
 		}
 	default:
 		if !allowSwap {
@@ -308,14 +315,14 @@ func paneBodyDropTarget(dstUID string, rect layout.Rect, x, y int, allowSwap boo
 				axis:        "horizontal",
 				before:      false,
 				previewRect: layout.Rect{X: rect.X + rect.W - half, Y: rect.Y, W: half, H: rect.H},
-				label:       "⊞ Merge Tab",
+				label:       m.asciiGlyph("⊞", "[+]") + " Merge Tab",
 			}
 		}
 		return dropTarget{
 			kind:        dropPaneSwap,
 			targetUID:   dstUID,
 			previewRect: rect,
-			label:       "⇄ Swap Panes",
+			label:       m.asciiGlyph("⇄", "<>") + " Swap Panes",
 		}
 	}
 }
@@ -409,14 +416,19 @@ func (m *WorkbenchModel) updateTabCanvasDrop(x, y int) {
 	}
 	floatingUID := m.floatingPaneUID()
 	m.dragTab.dragging = true
+	// Outer 2-cell canvas edges merge the dragged tab as a root-level split (DstPaneID=0).
+	if dt, ok := m.rootEdgeDropTarget(dropMergeTab, x, y); ok {
+		m.tabDrop = dt
+		return
+	}
 	for uid, rect := range m.paneRects {
 		if uid == floatingUID {
 			continue
 		}
 		if rect.Contains(x, y) {
-			dt := paneBodyDropTarget(uid, rect, x, y, false)
+			dt := m.paneBodyDropTarget(uid, rect, x, y, false)
 			dt.kind = dropMergeTab
-			dt.label = "⊞ Merge Tab"
+			dt.label = m.asciiGlyph("⊞", "[+]") + " Merge Tab"
 			m.tabDrop = dt
 			return
 		}
@@ -493,8 +505,12 @@ func (m *WorkbenchModel) renderDragDropOverlay(c *render.Canvas) {
 		if r.H == 1 {
 			c.Fill(r, ' ', st)
 		} else {
+			borderStyle := render.BorderRounded
+			if m.opts.ASCII {
+				borderStyle = render.BorderASCII
+			}
 			c.DrawBox(r, render.BoxOptions{
-				Border:       render.BorderRounded,
+				Border:       borderStyle,
 				Focused:      true,
 				BorderStyle:  st,
 				FocusedStyle: st,
@@ -504,7 +520,7 @@ func (m *WorkbenchModel) renderDragDropOverlay(c *render.Canvas) {
 
 	lbl := strings.TrimSpace(drop.label)
 	if lbl == "" && m.paneDrag.dragging {
-		lbl = "↕ " + m.paneDrag.srcTitle
+		lbl = m.asciiGlyph("↕ ", "^v ") + m.paneDrag.srcTitle
 	}
 	if lbl != "" {
 		w := kit.MeasureBadge(lbl)

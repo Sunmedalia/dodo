@@ -315,22 +315,9 @@ func (m *WorkbenchModel) handlePaneHostAction(act pane.HostAction) runtime.Cmd {
 	case "open_tasks":
 		return m.openTasksModal()
 	case "open_settings":
-		cmd := m.focusOrSplitKind("config")
-		if act.Target != "" {
-			sec := "section:" + strings.TrimSpace(act.Target)
-			var cmds []runtime.Cmd
-			if cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			for _, p := range m.activeTabAllPanes() {
-				if canonicalKind(p.Kind) == "config" {
-					cmds = append(cmds, m.forwardToPaneUID(p.UID, pane.FocusActionMsg{PaneUID: p.UID, Action: sec}))
-					break
-				}
-			}
-			return runtime.Batch(cmds...)
-		}
-		return cmd
+		return m.openSettingsSection(act.Target)
+	case "open_agent_config":
+		return m.openAgentConfigTab(act.Target)
 	case "open_group":
 		return m.openGroupPaneWithID(strings.TrimSpace(act.Target))
 	case "hide_pane":

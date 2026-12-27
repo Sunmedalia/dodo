@@ -140,16 +140,20 @@ func (m *WorkbenchModel) renderChromeHairlines(c *render.Canvas, bounds layout.R
 		return
 	}
 	ruleSt := m.theme.RuleStyle()
+	hGlyph, tTop, tBot := '─', '┬', '┴'
+	if m.opts.ASCII {
+		hGlyph, tTop, tBot = '-', '+', '+'
+	}
 	if m.topRuleY >= 0 {
-		c.DrawHLine(bounds.X, m.topRuleY, bounds.W, '─', ruleSt)
+		c.DrawHLine(bounds.X, m.topRuleY, bounds.W, hGlyph, ruleSt)
 		if m.sidebarEdgeRect.W > 0 {
-			c.SetCell(m.sidebarEdgeRect.X, m.topRuleY, '┬', ruleSt)
+			c.SetCell(m.sidebarEdgeRect.X, m.topRuleY, tTop, ruleSt)
 		}
 	}
 	if m.botRuleY >= 0 {
-		c.DrawHLine(bounds.X, m.botRuleY, bounds.W, '─', ruleSt)
+		c.DrawHLine(bounds.X, m.botRuleY, bounds.W, hGlyph, ruleSt)
 		if m.sidebarEdgeRect.W > 0 {
-			c.SetCell(m.sidebarEdgeRect.X, m.botRuleY, '┴', ruleSt)
+			c.SetCell(m.sidebarEdgeRect.X, m.botRuleY, tBot, ruleSt)
 		}
 	}
 	for _, div := range m.splitView.LastLayout().Dividers {
@@ -157,10 +161,10 @@ func (m *WorkbenchModel) renderChromeHairlines(c *render.Canvas, bounds layout.R
 			continue
 		}
 		if m.topRuleY >= 0 && div.Rect.Y == m.mainRect.Y {
-			c.SetCell(div.Rect.X, m.topRuleY, '┬', ruleSt)
+			c.SetCell(div.Rect.X, m.topRuleY, tTop, ruleSt)
 		}
 		if m.botRuleY >= 0 && div.Rect.Y+div.Rect.H == m.mainRect.Y+m.mainRect.H {
-			c.SetCell(div.Rect.X, m.botRuleY, '┴', ruleSt)
+			c.SetCell(div.Rect.X, m.botRuleY, tBot, ruleSt)
 		}
 	}
 }
@@ -221,8 +225,12 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	if title == "" {
 		title = "Floating Popup"
 	}
+	borderStyle := render.BorderRounded
+	if m.opts.ASCII {
+		borderStyle = render.BorderASCII
+	}
 	inner := c.DrawBox(boxRect, render.BoxOptions{
-		Border:       render.BorderRounded,
+		Border:       borderStyle,
 		Focused:      focused,
 		BorderStyle:  borderSt,
 		FocusedStyle: borderSt,
@@ -237,7 +245,7 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 		cx := hEnd - 3
 		kit.DrawButton(c, hm, cx, hy, 3, kit.ButtonSpec{
 			ID:      "popup:close",
-			Label:   "×",
+			Label:   m.asciiGlyph("×", "x"),
 			Tone:    kit.ToneError,
 			Hovered: m.hoverHitID == "popup:close",
 			ZIndex:  popupZ + 5,
@@ -245,10 +253,17 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 		hEnd = cx - 1
 	}
 	if hEnd > hx {
-		hx += kit.DrawStatusChip(c, hx, hy, hEnd-hx, "❏ POPUP ·", title, kit.ToneInfo, th)
+		hx += kit.DrawStatusChip(c, hx, hy, hEnd-hx, m.asciiGlyph("❏ POPUP ·", "[POPUP]"), title, kit.ToneInfo, th)
 	}
 	if boxRect.H >= 4 && boxRect.W >= 24 {
-		hint := fmt.Sprintf(" Esc / %s close ", m.shortcut("toggle_popup", "^B u"))
+		popupExited := false
+		if pm := m.panes[f.PaneUID]; pm != nil && strings.Contains(strings.ToUpper(pm.Badge()), "EXITED") {
+			popupExited = true
+		}
+		hint := fmt.Sprintf(" %s / Alt+Space hide ", m.shortcut("toggle_popup", "^B u"))
+		if popupExited {
+			hint = " Esc / Enter / ^D close "
+		}
 		hintW := render.MeasureWidth(hint)
 		if boxRect.W > hintW+4 {
 			c.DrawText(boxRect.X+boxRect.W-hintW-2, boxRect.Y+boxRect.H-1, hintW, hint, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
@@ -316,7 +331,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 	} else {
 		sb.Left = append(sb.Left, kit.StatusSegment{
 			ID:          "status:menu",
-			Text:        "Menu ▴",
+			Text:        "Menu " + m.asciiGlyph("▴", "^"),
 			Interactive: true,
 		})
 
@@ -345,7 +360,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:sync_input",
-				Text:        "⇄ SYNC",
+				Text:        m.asciiGlyph("⇄ SYNC", "SYNC"),
 				Tone:        kit.ToneWarning,
 				Interactive: true,
 			})
@@ -373,7 +388,7 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 		if reviews > 0 {
 			sb.Left = append(sb.Left, kit.StatusSegment{
 				ID:          "status:reviews",
-				Text:        fmt.Sprintf("Δ%d", reviews),
+				Text:        fmt.Sprintf("%s%d", m.asciiGlyph("Δ", "D"), reviews),
 				Tone:        kit.ToneNeutral,
 				Interactive: true,
 			})
@@ -388,16 +403,16 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 			} else if latest.Title != "" {
 				txt = latest.Title
 			}
-			icon := "·"
+			icon := m.asciiGlyph("·", "*")
 			tone := kit.ToneNeutral
 			switch latest.Level {
 			case kit.ToastSuccess:
-				icon = "✓"
+				icon = m.asciiGlyph("✓", "+")
 			case kit.ToastWarning:
-				icon = "⚠"
+				icon = m.asciiGlyph("⚠", "!")
 				tone = kit.ToneWarning
 			case kit.ToastError:
-				icon = "✗"
+				icon = m.asciiGlyph("✗", "x")
 				tone = kit.ToneError
 			}
 			sb.Left = append(sb.Left, kit.StatusSegment{
@@ -410,9 +425,19 @@ func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, re
 	}
 
 	if ws := m.store.ActiveWorkspace(); ws != nil && ws.Branch != "" {
+		branchText := m.asciiGlyph("⎇ ", "git:") + ws.Branch
+		if m.ops.gitStatusWSID == ws.ID && (m.ops.gitAhead > 0 || m.ops.gitBehind > 0) {
+			if m.ops.gitAhead > 0 {
+				branchText += fmt.Sprintf(" %s%d", m.asciiGlyph("↑", "+"), m.ops.gitAhead)
+			}
+			if m.ops.gitBehind > 0 {
+				branchText += fmt.Sprintf(" %s%d", m.asciiGlyph("↓", "-"), m.ops.gitBehind)
+			}
+		}
+		branchText += m.asciiGlyph(" ▴", " ^")
 		sb.Right = append(sb.Right, kit.StatusSegment{
 			ID:          "status:branch",
-			Text:        "⎇ " + ws.Branch + " ▴",
+			Text:        branchText,
 			Tone:        kit.ToneNeutral,
 			Interactive: true,
 		})

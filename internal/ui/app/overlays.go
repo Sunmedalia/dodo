@@ -13,6 +13,7 @@ import (
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
+	"github.com/rivo/uniseg"
 )
 
 type quitOption struct {
@@ -282,7 +283,7 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 		if act.Confirmed {
 			m.closeOverlay()
 			if act.Item.ID == "new_workspace" {
-				m.openPrompt(promptNewWorkspace)
+				m.openNewWorkspaceForm(false)
 				return nil
 			}
 			if ws, ok := act.Item.Data.(appport.WorkspaceInfo); ok {
@@ -451,7 +452,7 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse, justPressed bo
 		if act.Confirmed {
 			m.closeOverlay()
 			if act.Item.ID == "new_workspace" {
-				m.openPrompt(promptNewWorkspace)
+				m.openNewWorkspaceForm(false)
 				return nil
 			}
 			if ws, ok := act.Item.Data.(appport.WorkspaceInfo); ok {
@@ -660,11 +661,55 @@ func (m *WorkbenchModel) renderPromptModal(c *render.Canvas, hm *render.HitMap) 
 			inSt = th.SelectionStyle()
 		}
 		body.Fill(layout.Rect{X: x, Y: inY, W: w, H: 1}, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
-		val := m.promptInput.Value()
-		body.DrawTextEllipsis(x, inY, w, val, inSt)
-		cursorCol := render.MeasureWidth(string(m.promptInput.Runes()[:m.promptInput.Cursor()]))
-		body.SetIMEAnchor(x+min(cursorCol, max(0, w-1)), inY)
+		runes := m.promptInput.Runes()
+		cursor := m.promptInput.Cursor()
+		cursorCol := render.MeasureWidth(string(runes[:cursor]))
+		scrollX := m.promptInput.ScrollX()
+		if cursorCol < scrollX {
+			scrollX = cursorCol
+		}
+		if cursorCol >= scrollX+w {
+			scrollX = cursorCol - w + 1
+		}
+		if scrollX < 0 {
+			scrollX = 0
+		}
+		m.promptInput.SetScrollX(scrollX)
+		drawClippedPromptText(body, x, inY, w, scrollX, string(runes), inSt)
+		body.SetIMEAnchor(x+min(max(0, cursorCol-scrollX), max(0, w-1)), inY)
 	})
+}
+
+func drawClippedPromptText(c *render.Canvas, x, y, maxW, scrollX int, text string, st tcell.Style) {
+	if c == nil || maxW <= 0 || text == "" {
+		return
+	}
+	col := 0
+	g := uniseg.NewGraphemes(text)
+	for g.Next() {
+		str := g.Str()
+		gw := render.GraphemeWidth(str)
+		if gw <= 0 {
+			continue
+		}
+		if col+gw <= scrollX {
+			col += gw
+			continue
+		}
+		vis := col - scrollX
+		if vis >= maxW {
+			break
+		}
+		if vis < 0 {
+			c.SetCell(x, y, ' ', st)
+		} else if vis+gw > maxW {
+			c.SetCell(x+vis, y, ' ', st)
+			break
+		} else {
+			c.DrawText(x+vis, y, gw, str, st)
+		}
+		col += gw
+	}
 }
 
 func (m *WorkbenchModel) renderQuitModal(c *render.Canvas, hm *render.HitMap) {

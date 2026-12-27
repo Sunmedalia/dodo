@@ -11,6 +11,7 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
+	"github.com/gdamore/tcell/v3"
 )
 
 type opsTasksViewMode uint8
@@ -209,6 +210,10 @@ func (m *WorkbenchModel) handleOpsTasksKeyExt(name string) (runtime.Cmd, bool) {
 			m.ops.scroll++
 		case "k", "up":
 			m.ops.scroll = max(0, m.ops.scroll-1)
+		case "pagedown":
+			m.ops.scroll += 10
+		case "pageup":
+			m.ops.scroll = max(0, m.ops.scroll-10)
 		case "d":
 			m.ops.lastDiffRunID = r.ID
 			m.ops.tasksMode = opsTasksModeDiff
@@ -252,6 +257,10 @@ func (m *WorkbenchModel) handleOpsTasksKeyExt(name string) (runtime.Cmd, bool) {
 			m.ops.scroll++
 		case "k", "up":
 			m.ops.scroll = max(0, m.ops.scroll-1)
+		case "pagedown":
+			m.ops.scroll += 10
+		case "pageup":
+			m.ops.scroll = max(0, m.ops.scroll-10)
 		case "enter":
 			if t.PaneUID == "" {
 				return m.pushToast(kit.ToastWarning, "Tasks", fmt.Sprintf("No worker pane recorded (worktree: %s)", t.Worktree)), true
@@ -587,8 +596,7 @@ func (m *WorkbenchModel) renderOpsTasksScreen(c *render.Canvas, hm *render.HitMa
 			return
 		}
 	}
-	m.renderOpsTasksBody(c, rect)
-	_ = hm
+	m.renderOpsTasksBody(c, hm, rect)
 }
 
 type taskEntryRef struct {
@@ -597,15 +605,60 @@ type taskEntryRef struct {
 }
 
 func (m *WorkbenchModel) flatTaskEntries() []taskEntryRef {
+	q := strings.ToLower(strings.TrimSpace(m.ops.tasksFilter))
 	var out []taskEntryRef
 	for _, run := range m.ops.runs {
-		out = append(out, taskEntryRef{run: run})
+		runHay := strings.ToLower(run.ID + " " + run.Status + " " + run.Title + " " + run.Conflict)
+		runMatches := q == "" || strings.Contains(runHay, q)
+		var matchedTasks []appport.TaskSummary
 		for i := range run.Tasks {
 			t := run.Tasks[i]
-			out = append(out, taskEntryRef{run: run, task: &t})
+			if runMatches {
+				matchedTasks = append(matchedTasks, t)
+				continue
+			}
+			tHay := strings.ToLower(t.ID + " " + t.Status + " " + t.Title + " " + t.Agent + " " + t.Reason)
+			if strings.Contains(tHay, q) {
+				matchedTasks = append(matchedTasks, t)
+			}
+		}
+		if runMatches || len(matchedTasks) > 0 {
+			out = append(out, taskEntryRef{run: run})
+			for i := range matchedTasks {
+				t := matchedTasks[i]
+				out = append(out, taskEntryRef{run: run, task: &t})
+			}
 		}
 	}
 	return out
+}
+
+func (m *WorkbenchModel) handleOpsTasksFilterKey(ev *tcell.EventKey, name string) runtime.Cmd {
+	switch name {
+	case "escape":
+		m.ops.tasksFiltering = false
+		m.ops.tasksFilter = ""
+		m.ops.sel = 0
+	case "enter":
+		m.ops.tasksFiltering = false
+	case "backspace":
+		if len(m.ops.tasksFilter) > 0 {
+			r := []rune(m.ops.tasksFilter)
+			m.ops.tasksFilter = string(r[:len(r)-1])
+			m.ops.sel = 0
+		} else {
+			m.ops.tasksFiltering = false
+		}
+	case "space":
+		m.ops.tasksFilter += " "
+		m.ops.sel = 0
+	default:
+		if ev != nil && ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) == 0 && ev.Str() != "" {
+			m.ops.tasksFilter += ev.Str()
+			m.ops.sel = 0
+		}
+	}
+	return nil
 }
 
 func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
@@ -614,6 +667,8 @@ func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
 	}
 	entries := m.flatTaskEntries()
 	switch name {
+	case "/":
+		m.ops.tasksFiltering = true
 	case "j", "down":
 		if m.ops.sel < len(entries)-1 {
 			m.ops.sel++
@@ -622,6 +677,12 @@ func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
 		if m.ops.sel > 0 {
 			m.ops.sel--
 		}
+	case "pagedown":
+		if len(entries) > 0 {
+			m.ops.sel = min(len(entries)-1, m.ops.sel+10)
+		}
+	case "pageup":
+		m.ops.sel = max(0, m.ops.sel-10)
 	case "ctrl+r":
 		m.ops.loading = true
 		return m.loadOpsTasksCmd()
@@ -681,26 +742,51 @@ func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
 		}
 	case "g":
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			for _, g := range entries[m.ops.sel].task.Gates {
+			ent := entries[m.ops.sel]
+			for _, g := range ent.task.Gates {
 				if g.Resolution == "" {
-					if len(g.Options) > 0 {
-						return m.resolveGateCmd(g.ID, "1")
-					}
-					m.ops.tasksRunID = entries[m.ops.sel].run.ID
-					m.ops.tasksTaskID = entries[m.ops.sel].task.ID
+					m.ops.tasksRunID = ent.run.ID
+					m.ops.tasksTaskID = ent.task.ID
 					return m.openGatePrompt(g)
 				}
 			}
 		}
 	case "r":
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			t := entries[m.ops.sel].task
-			return m.retryTaskCmd(entries[m.ops.sel].run.ID, t.ID, t.Agent)
+			ent := entries[m.ops.sel]
+			t := ent.task
+			agents := []string{"codex", "claude", "dodo", "gemini"}
+			idx := 0
+			for i, ag := range agents {
+				if strings.EqualFold(ag, t.Agent) {
+					idx = i
+					break
+				}
+			}
+			m.ops.returnToOps = true
+			m.ops.tasksRunID = ent.run.ID
+			m.ops.tasksTaskID = t.ID
+			m.formModal.Open("Retry Task with Agent", "Next", []kit.FormField{
+				{ID: "agent", Label: "Worker Agent", Kind: kit.FieldSelect, Options: agents, OptionIdx: idx},
+			}, formRetryTaskAgent)
+			m.overlay = overlayForm
+			return nil
 		}
 	case "x":
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
-			if wid := entries[m.ops.sel].task.WorkerID; wid != "" {
-				return m.stopWorkerCmd(wid)
+			t := entries[m.ops.sel].task
+			if wid := t.WorkerID; wid != "" {
+				m.ops.returnToOps = true
+				m.confirmModal.Open(
+					"Stop Worker?",
+					fmt.Sprintf("Stop worker %s on task %q?", wid, t.Title),
+					nil,
+					confirmPayload{kind: confirmStopWorker, workerID: wid},
+					kit.ConfirmOption{ID: "stop", Key: "y", Label: "Stop Worker", Tone: kit.ToneError, Primary: true},
+					kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
+				)
+				m.overlay = overlayConfirm
+				return nil
 			}
 		}
 	case "m":
