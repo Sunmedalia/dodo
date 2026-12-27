@@ -47,11 +47,12 @@ func (m *Model) openMCPSecretsModalFor(srv appport.EcosystemMCPInfo) {
 		{Key: "Esc", Label: "Back"},
 	}
 	st := &mcpSecretsModalState{
-		serverID: srv.ID,
-		source:   nonEmpty(srv.Source, "global"),
-		target:   srv.TargetIdentity,
-		rebind:   srv.SecretRebindRequired,
-		modal:    md,
+		bindingKey: srv.BindingKey,
+		serverID:   srv.ID,
+		source:     nonEmpty(srv.Source, "global"),
+		target:     srv.TargetIdentity,
+		rebind:     srv.SecretRebindRequired,
+		modal:      md,
 	}
 	m.cfgOverlay.mcpSecrets = st
 	m.populateMCPSecretsRows(st, srv)
@@ -63,14 +64,18 @@ func (m *Model) refreshMCPSecretsModal() {
 		return
 	}
 	for _, srv := range m.cfgOverlay.eco.MCPServers {
-		if srv.ID == st.serverID {
-			st.source = nonEmpty(srv.Source, "global")
-			st.target = srv.TargetIdentity
+		if srv.ID == st.serverID && nonEmpty(srv.Source, "global") == st.source && srv.TargetIdentity == st.target && srv.BindingKey == st.bindingKey {
 			st.rebind = srv.SecretRebindRequired
 			m.populateMCPSecretsRows(st, srv)
 			return
 		}
 	}
+	m.cfgOverlay.mcpSecrets = nil
+	if m.cfgOverlay.formKind == agentCfgFormMCPSecret {
+		m.cfgOverlay.form = nil
+		m.cfgOverlay.formKind = agentCfgFormNone
+	}
+	m.setNotice("MCP target changed. Reopen the secrets dialog.", kit.ToneWarning, pane.Context{})
 }
 
 func (m *Model) populateMCPSecretsRows(st *mcpSecretsModalState, srv appport.EcosystemMCPInfo) {
@@ -119,7 +124,7 @@ func (m *Model) populateMCPSecretsRows(st *mcpSecretsModalState, srv appport.Eco
 	}
 }
 
-func (m *Model) openMCPSecretForm(serverID, source, existingKey string) {
+func (m *Model) openMCPSecretForm(serverID, existingKey string) {
 	title := "Add Bound MCP Secret · " + serverID
 	keyPlaceholder := "e.g. GITHUB_TOKEN or Authorization"
 	valPlaceholder := "Secret value (0600 store)"
@@ -139,8 +144,6 @@ func (m *Model) openMCPSecretForm(serverID, source, existingKey string) {
 	}
 	m.cfgOverlay.form = fm
 	m.cfgOverlay.formKind = agentCfgFormMCPSecret
-	m.cfgOverlay.formProv = serverID
-	m.cfgOverlay.formMod = source
 }
 
 func (m *Model) handleMCPSecretsKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd {
@@ -164,15 +167,16 @@ func (m *Model) handleMCPSecretsKey(ev *tcell.EventKey, ctx pane.Context) uirt.C
 		}
 		return nil
 	case "a":
-		m.openMCPSecretForm(st.serverID, st.source, "")
+		m.openMCPSecretForm(st.serverID, "")
 		return nil
 	case "d", "delete":
 		if st.selected >= 0 && st.selected < len(st.rows) && st.rows[st.selected].key != "" {
 			return m.mutateAgentEcoCmd("MCP secret", appport.EcosystemMutationRequest{
-				Op:        "delete_mcp_secret",
-				Key:       st.serverID,
-				Secondary: st.rows[st.selected].key,
-				Tertiary:  st.source,
+				Op:                 "delete_mcp_secret",
+				Key:                st.serverID,
+				Secondary:          st.rows[st.selected].key,
+				Tertiary:           st.source,
+				ExpectedMCPBinding: st.bindingKey,
 			})
 		}
 		return nil
@@ -191,21 +195,23 @@ func (m *Model) activateMCPSecretRow(st *mcpSecretsModalState, ctx pane.Context)
 	switch {
 	case row.id == "rebind":
 		return m.mutateAgentEcoCmd("rebound MCP secrets", appport.EcosystemMutationRequest{
-			Op:       "rebind_mcp_secrets",
-			Key:      st.serverID,
-			Tertiary: st.source,
+			Op:                 "rebind_mcp_secrets",
+			Key:                st.serverID,
+			Tertiary:           st.source,
+			ExpectedMCPBinding: st.bindingKey,
 		})
 	case row.id == "add":
-		m.openMCPSecretForm(st.serverID, st.source, "")
+		m.openMCPSecretForm(st.serverID, "")
 		return nil
 	case row.id == "clear":
 		return m.mutateAgentEcoCmd("cleared MCP secrets", appport.EcosystemMutationRequest{
-			Op:       "clear_mcp_secrets",
-			Key:      st.serverID,
-			Tertiary: st.source,
+			Op:                 "clear_mcp_secrets",
+			Key:                st.serverID,
+			Tertiary:           st.source,
+			ExpectedMCPBinding: st.bindingKey,
 		})
 	case row.key != "":
-		m.openMCPSecretForm(st.serverID, st.source, row.key)
+		m.openMCPSecretForm(st.serverID, row.key)
 		return nil
 	}
 	return nil

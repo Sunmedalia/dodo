@@ -45,3 +45,22 @@ func TestMCPRebindRejectsMultiplePriorTargets(t *testing.T) {
 		t.Fatal("mixed secrets were bound to a third target")
 	}
 }
+
+func TestMCPSecretMutationRejectsStaleBinding(t *testing.T) {
+	cfg := config.Default()
+	cfg.FilePath = ""
+	entry := config.DiscoveredMCPServer{ID: "demo", Source: "global", Config: config.MCPServerConfig{Transport: "http", URL: "https://old.example"}}
+	prior := config.MCPSecretBindingKey(entry)
+	entry.Config.URL = "https://new.example"
+	cfg.NativeAgent.MCPServers = map[string]config.MCPServerConfig{"demo": entry.Config}
+	wm := core.NewWorkspaceManager(core.ManagerOptions{Root: t.TempDir(), Config: cfg, SkipTermPTY: true})
+	defer wm.Close()
+	s := NewWorkbenchDomainService(wm)
+	for _, op := range []string{"set_mcp_secret", "delete_mcp_secret", "clear_mcp_secrets", "rebind_mcp_secrets"} {
+		next := cfg
+		err := s.mutateMCP(context.Background(), op, appport.EcosystemMutationRequest{Key: "demo", Tertiary: "global", ExpectedMCPBinding: prior, Secondary: "key", Value: "test"}, cfg, &next)
+		if !appport.IsCode(err, appport.CodeConflict) {
+			t.Errorf("%s: expected target conflict, got %v", op, err)
+		}
+	}
+}

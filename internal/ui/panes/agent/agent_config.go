@@ -107,14 +107,15 @@ type mcpSecretRow struct {
 }
 
 type mcpSecretsModalState struct {
-	serverID string
-	source   string
-	target   string
-	rebind   bool
-	rows     []mcpSecretRow
-	selected int
-	scroll   int
-	modal    *kit.Modal
+	bindingKey string
+	serverID   string
+	source     string
+	target     string
+	rebind     bool
+	rows       []mcpSecretRow
+	selected   int
+	scroll     int
+	modal      *kit.Modal
 }
 
 type mcpSecretRowHit struct {

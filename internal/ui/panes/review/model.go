@@ -120,6 +120,7 @@ type Model struct {
 	gitForm              *kit.FormModal
 	gitConfirm           *kit.ConfirmModal
 	gitExt               gitExtState
+	gitWorkspaceGen      uint64
 	gitStatusSeq         uint64
 	gitDiffSeq           uint64
 	gitLogSeq            uint64
@@ -601,6 +602,7 @@ func (m *Model) resetWorkspaceState() {
 	if idPrefix == "" {
 		idPrefix = "review"
 	}
+	m.gitWorkspaceGen++
 	m.gitExt = gitExtState{}
 	m.initGitExtWidgets(idPrefix)
 }

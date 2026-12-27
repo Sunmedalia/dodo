@@ -86,49 +86,55 @@ type gitExtState struct {
 }
 
 type gitStashesLoadedMsg struct {
-	paneUID string
-	seq     uint64
-	res     appport.GitStashListResult
-	err     error
+	generation uint64
+	paneUID    string
+	seq        uint64
+	res        appport.GitStashListResult
+	err        error
 }
 
 type gitCommitFilesLoadedMsg struct {
-	paneUID string
-	seq     uint64
-	res     appport.GitCommitFilesResult
-	err     error
+	generation uint64
+	paneUID    string
+	seq        uint64
+	res        appport.GitCommitFilesResult
+	err        error
 }
 
 type gitPRsLoadedMsg struct {
-	paneUID string
-	seq     uint64
-	res     appport.GitPRListResult
-	err     error
+	generation uint64
+	paneUID    string
+	seq        uint64
+	res        appport.GitPRListResult
+	err        error
 }
 
 type gitPRActionDoneMsg struct {
-	seq     uint64
-	paneUID string
-	op      string
-	reqNum  int
-	res     appport.GitPRActionResult
-	err     error
+	generation uint64
+	seq        uint64
+	paneUID    string
+	op         string
+	reqNum     int
+	res        appport.GitPRActionResult
+	err        error
 }
 
 type gitIssuesLoadedMsg struct {
-	paneUID string
-	seq     uint64
-	res     appport.GitIssueListResult
-	err     error
+	generation uint64
+	paneUID    string
+	seq        uint64
+	res        appport.GitIssueListResult
+	err        error
 }
 
 type gitIssueActionDoneMsg struct {
-	seq     uint64
-	paneUID string
-	op      string
-	reqNum  int
-	res     appport.GitIssueActionResult
-	err     error
+	generation uint64
+	seq        uint64
+	paneUID    string
+	op         string
+	reqNum     int
+	res        appport.GitIssueActionResult
+	err        error
 }
 
 func (m *Model) gitAdv() appport.GitAdvancedPort {
@@ -147,7 +153,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch ev := msg.(type) {
 	case gitStashesLoadedMsg:
-		if ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.stashesSeq) {
+		if ev.generation != m.gitWorkspaceGen || ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.stashesSeq) {
 			return nil, true
 		}
 		if ev.err != nil {
@@ -159,7 +165,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		return nil, true
 
 	case gitCommitFilesLoadedMsg:
-		if ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.commitSeq) {
+		if ev.generation != m.gitWorkspaceGen || ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.commitSeq) {
 			return nil, true
 		}
 		if ev.err != nil {
@@ -183,7 +189,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		return nil, true
 
 	case gitPRsLoadedMsg:
-		if ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.prsSeq) {
+		if ev.generation != m.gitWorkspaceGen || ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.prsSeq) {
 			return nil, true
 		}
 		m.gitExt.prsLoading = false
@@ -234,7 +240,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.prs[m.gitExt.prSel].Number}), true
 
 	case gitPRActionDoneMsg:
-		if ev.paneUID != m.paneUID {
+		if ev.generation != m.gitWorkspaceGen || ev.paneUID != m.paneUID {
 			return nil, true
 		}
 		op := ev.op
@@ -323,7 +329,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		return nil, true
 
 	case gitIssuesLoadedMsg:
-		if ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.issuesSeq) {
+		if ev.generation != m.gitWorkspaceGen || ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.issuesSeq) {
 			return nil, true
 		}
 		m.gitExt.issuesLoading = false
@@ -361,7 +367,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		return nil, true
 
 	case gitIssueActionDoneMsg:
-		if ev.paneUID != m.paneUID {
+		if ev.generation != m.gitWorkspaceGen || ev.paneUID != m.paneUID {
 			return nil, true
 		}
 		op := ev.op

@@ -78,6 +78,7 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 			BoundSecretKeys:      bKeys,
 			SecretRebindRequired: rebindReq,
 			TargetIdentity:       config.MCPTargetIdentity(m),
+			BindingKey:           config.MCPSecretBindingKey(entry),
 		}
 	}
 	if s.m != nil && s.m.Catalog() != nil && root != "" {
@@ -100,6 +101,7 @@ func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) 
 					BoundSecretKeys:      bKeys,
 					SecretRebindRequired: rebindReq,
 					TargetIdentity:       config.MCPTargetIdentity(dm.Config),
+					BindingKey:           config.MCPSecretBindingKey(dm),
 				}
 			}
 		}

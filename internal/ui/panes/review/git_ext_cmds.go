@@ -195,10 +195,11 @@ func (m *Model) gitListStashesCmd(wsID int) runtime.Cmd {
 	}
 	m.gitExt.stashesSeq++
 	seq := m.gitExt.stashesSeq
+	generation := m.gitWorkspaceGen
 	paneUID := m.paneUID
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitListStashes(ctx, appport.GitTargetRequest{WorkspaceID: wsID})
-		return gitStashesLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
+		return gitStashesLoadedMsg{generation: generation, paneUID: paneUID, seq: seq, res: res, err: err}
 	}
 }
 
@@ -235,10 +236,11 @@ func (m *Model) gitCommitFilesCmd(wsID int, hash string) runtime.Cmd {
 	}
 	m.gitExt.commitSeq++
 	seq := m.gitExt.commitSeq
+	generation := m.gitWorkspaceGen
 	paneUID := m.paneUID
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitCommitFiles(ctx, appport.GitCommitFilesRequest{WorkspaceID: wsID, Hash: hash})
-		return gitCommitFilesLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
+		return gitCommitFilesLoadedMsg{generation: generation, paneUID: paneUID, seq: seq, res: res, err: err}
 	}
 }
 
@@ -268,6 +270,7 @@ func (m *Model) gitListPRsCmd(wsID int) runtime.Cmd {
 	m.gitExt.prDiffSeq++
 	m.gitExt.prsLoading = true
 	seq := m.gitExt.prsSeq
+	generation := m.gitWorkspaceGen
 	paneUID := m.paneUID
 	st := fallbackStr(m.gitExt.prState, "open")
 	limit := m.gitExt.prLimit
@@ -277,7 +280,7 @@ func (m *Model) gitListPRsCmd(wsID int) runtime.Cmd {
 	q := m.gitExt.prSearchQuery
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitListPRs(ctx, appport.GitPRListRequest{WorkspaceID: wsID, State: st, Limit: limit, Search: q})
-		return gitPRsLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
+		return gitPRsLoadedMsg{generation: generation, paneUID: paneUID, seq: seq, res: res, err: err}
 	}
 }
 
@@ -305,10 +308,11 @@ func (m *Model) gitPRActionCmd(wsID int, req appport.GitPRActionRequest) runtime
 		m.gitExt.prDiffSeq++
 		seq = m.gitExt.prDiffSeq
 	}
+	generation := m.gitWorkspaceGen
 	paneUID := m.paneUID
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitPRAction(ctx, req)
-		return gitPRActionDoneMsg{seq: seq, paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
+		return gitPRActionDoneMsg{generation: generation, seq: seq, paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
 	}
 }
 
@@ -321,6 +325,7 @@ func (m *Model) gitListIssuesCmd(wsID int) runtime.Cmd {
 	m.gitExt.issueViewSeq++
 	m.gitExt.issuesLoading = true
 	seq := m.gitExt.issuesSeq
+	generation := m.gitWorkspaceGen
 	paneUID := m.paneUID
 	st := fallbackStr(m.gitExt.issueState, "open")
 	limit := m.gitExt.issueLimit
@@ -330,7 +335,7 @@ func (m *Model) gitListIssuesCmd(wsID int) runtime.Cmd {
 	q := m.gitExt.issueSearchQuery
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitListIssues(ctx, appport.GitIssueListRequest{WorkspaceID: wsID, State: st, Limit: limit, Search: q})
-		return gitIssuesLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
+		return gitIssuesLoadedMsg{generation: generation, paneUID: paneUID, seq: seq, res: res, err: err}
 	}
 }
 
@@ -353,10 +358,11 @@ func (m *Model) gitIssueActionCmd(wsID int, req appport.GitIssueActionRequest) r
 			m.gitExt.issueDetail = nil
 		}
 	}
+	generation := m.gitWorkspaceGen
 	paneUID := m.paneUID
 	return func(ctx context.Context) runtime.Msg {
 		res, err := adv.GitIssueAction(ctx, req)
-		return gitIssueActionDoneMsg{seq: seq, paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
+		return gitIssueActionDoneMsg{generation: generation, seq: seq, paneUID: paneUID, op: req.Op, reqNum: req.Number, res: res, err: err}
 	}
 }
 

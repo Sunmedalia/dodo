@@ -29,6 +29,7 @@ type EcosystemMCPInfo struct {
 	Trusted              bool              `json:"trusted,omitempty"`
 	BoundSecretKeys      []string          `json:"boundSecretKeys,omitempty"`
 	SecretRebindRequired bool              `json:"secretRebindRequired,omitempty"`
+	BindingKey           string            `json:"bindingKey,omitempty"`
 	TargetIdentity       string            `json:"targetIdentity,omitempty"`
 }
 
@@ -205,6 +206,9 @@ type EcosystemMutationRequest struct {
 	EnvSet          bool              `json:"envSet,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	HeadersSet      bool              `json:"headersSet,omitempty"`
+
+	// Reject a stale secrets form if the server, source, workspace or target changed.
+	ExpectedMCPBinding string `json:"expectedMcpBinding,omitempty"`
 }
 
 // ConfigAdvancedPort is an optional segregated extension of ConfigPort implemented

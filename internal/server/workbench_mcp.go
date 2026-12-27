@@ -97,16 +97,25 @@ func (s *WorkbenchDomainService) mutateMCP(ctx context.Context, op string, req a
 		})
 		return nil
 
+	}
+	id := strings.TrimSpace(req.Key)
+	if id == "" {
+		return appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
+	}
+	entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
+	if !ok {
+		return appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
+	}
+	// The target or workspace may have changed since the form was opened.
+	if req.ExpectedMCPBinding != "" && req.ExpectedMCPBinding != config.MCPSecretBindingKey(entry) {
+		return appport.NewError(appport.CodeConflict, "MCP target changed. Reopen the secrets dialog.")
+	}
+	switch op {
 	case "set_mcp_secret":
-		id := strings.TrimSpace(req.Key)
 		secKey := strings.TrimSpace(req.Secondary)
 		secVal := strings.TrimSpace(req.Value)
-		if id == "" || secKey == "" || secVal == "" {
+		if secKey == "" || secVal == "" {
 			return appport.NewError(appport.CodeInvalidArgument, "MCP server id, secret key, and secret value are required")
-		}
-		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
-		if !ok {
-			return appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
 		}
 		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
 			config.SetBoundMCPSecret(store, entry, secKey, secVal)
@@ -115,14 +124,9 @@ func (s *WorkbenchDomainService) mutateMCP(ctx context.Context, op string, req a
 		return err
 
 	case "delete_mcp_secret":
-		id := strings.TrimSpace(req.Key)
 		secKey := strings.TrimSpace(req.Secondary)
-		if id == "" || secKey == "" {
+		if secKey == "" {
 			return appport.NewError(appport.CodeInvalidArgument, "MCP server id and secret key are required")
-		}
-		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
-		if !ok {
-			return appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
 		}
 		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
 			bk := config.MCPSecretBindingKey(entry)
@@ -142,14 +146,6 @@ func (s *WorkbenchDomainService) mutateMCP(ctx context.Context, op string, req a
 		return err
 
 	case "rebind_mcp_secrets":
-		id := strings.TrimSpace(req.Key)
-		if id == "" {
-			return appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
-		}
-		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
-		if !ok {
-			return appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
-		}
 		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
 			// Never combine credentials from different historical targets.
 			current := config.MCPSecretBindingKey(entry)
@@ -175,14 +171,6 @@ func (s *WorkbenchDomainService) mutateMCP(ctx context.Context, op string, req a
 		return err
 
 	case "clear_mcp_secrets":
-		id := strings.TrimSpace(req.Key)
-		if id == "" {
-			return appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
-		}
-		entry, ok := s.resolveMCPEntryForSecrets(ctx, cfg, root, id, req.Tertiary)
-		if !ok {
-			return appport.NewError(appport.CodeNotFound, "MCP server not found: "+id)
-		}
 		err := persistAgentMCPSecrets(cfg, next, func(store map[string]config.BoundMCPSecret) error {
 			for bk, rec := range store {
 				if config.BoundMCPSecretMatchesEntryIdentity(rec, entry) {

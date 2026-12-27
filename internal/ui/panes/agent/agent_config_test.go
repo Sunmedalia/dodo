@@ -410,3 +410,30 @@ func TestAgentConfigParityFixesBoundSecretsProjectMCPResetAndDisplaySync(t *test
 		t.Fatalf("expected rebind_mcp_secrets, toggle_skill by ID, and reset_agent_pref, got %v", ops)
 	}
 }
+
+func TestMCPSecretsModalKeepsOriginalBinding(t *testing.T) {
+	orig := appport.EcosystemMCPInfo{ID: "demo", Source: "workspace:.mcp.json", TargetIdentity: "old", BindingKey: "original"}
+	for _, change := range []string{"source", "target", "scope", "removed"} {
+		t.Run(change, func(t *testing.T) {
+			m := New("pn", 1, nil, nil, nil)
+			m.openMCPSecretsModalFor(orig)
+			m.openMCPSecretForm(orig.ID, "")
+			next := orig
+			switch change {
+			case "source":
+				next.Source = "global"
+			case "target":
+				next.TargetIdentity = "new"
+			case "scope":
+				next.BindingKey = "different"
+			case "removed":
+				next.ID = "other"
+			}
+			m.cfgOverlay.eco.MCPServers = []appport.EcosystemMCPInfo{next}
+			m.refreshMCPSecretsModal()
+			if m.cfgOverlay.mcpSecrets != nil || m.cfgOverlay.form != nil {
+				t.Fatal("stale secrets form remained active")
+			}
+		})
+	}
+}
