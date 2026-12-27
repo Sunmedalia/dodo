@@ -289,8 +289,8 @@ func (dv *DiffView) renderSplitWrappedSide(
 		drawSyntaxDiffLine(
 			c, curX, y, rem, startCol,
 			ln.Text, ln.Spans, matches,
-			ln.ChangedStart, ln.ChangedEnd,
-			baseSt, strongSt, matchSt, activeMatchSt,
+			ln.ChangedStart, ln.ChangedEnd, ln.ChangedSpans,
+			baseSt, strongSt, diffWordBG(ln.Kind, th), th.NoColor, matchSt, activeMatchSt,
 			func(tok syntax.TokenKind) tcell.Style {
 				return SyntaxStyle(th, tok, bg)
 			},
@@ -336,6 +336,16 @@ func (dv *DiffView) HandleKey(ev *tcell.EventKey) bool {
 		return dv.ScrollHorizontal(-4)
 	case "right", "l":
 		return dv.ScrollHorizontal(4)
+	case "0":
+		if dv.ScrollX == 0 || dv.WrapLines {
+			return false
+		}
+		dv.ScrollX = 0
+		return true
+	case "H", "shift+h", "shift+left":
+		return dv.ScrollHorizontal(-12)
+	case "L", "shift+l", "shift+right":
+		return dv.ScrollHorizontal(12)
 	case "pageup":
 		return dv.PageUp()
 	case "pagedown":
@@ -374,6 +384,12 @@ func (dv *DiffView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) bool {
 	}
 	if btns&tcell.WheelDown != 0 && dv.lastRect.Contains(x, y) {
 		return dv.ScrollBy(step)
+	}
+	if btns&tcell.WheelLeft != 0 && dv.lastRect.Contains(x, y) {
+		return dv.ScrollHorizontal(-4)
+	}
+	if btns&tcell.WheelRight != 0 && dv.lastRect.Contains(x, y) {
+		return dv.ScrollHorizontal(4)
 	}
 	if btns&tcell.ButtonPrimary != 0 && hm != nil {
 		target, ok := hm.Hit(x, y)

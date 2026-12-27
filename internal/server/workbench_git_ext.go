@@ -174,7 +174,7 @@ func (s *WorkbenchDomainService) WorkbenchGitCommitFileDiff(ctx context.Context,
 		patch = patch[:maxWorkbenchDiffBytes]
 		truncated = true
 	}
-	return appport.GitDiffResult{WorkspaceID: wsID, Path: req.Path, Diff: patch, Truncated: truncated}, nil
+	return appport.GitDiffResult{WorkspaceID: wsID, Path: req.Path, Diff: patch, Truncated: truncated, Binary: cmp.Binary}, nil
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitStageHunk(ctx context.Context, req appport.GitStageHunkRequest) (appport.GitActionResult, error) {
@@ -193,6 +193,23 @@ func (s *WorkbenchDomainService) WorkbenchGitStageHunk(ctx context.Context, req 
 	if err != nil {
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
+	if len(hunks) == 0 && req.HunkIndex == 0 {
+		gf := s.findGitStatusFile(ctx, root, req.Path)
+		if !req.Staged && (gf.Untracked() || strings.TrimSpace(gf.Worktree) == "?" || strings.TrimSpace(gf.Worktree) == "A" || strings.TrimSpace(gf.Worktree) == "D") {
+			if err := svc.StageFile(ctx, root, gf); err != nil {
+				return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+			}
+			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "stage_hunk"})
+			return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: "stage_hunk", Message: "Staged " + gf.Path}, nil
+		}
+		if req.Staged && gf.Staged() {
+			if err := svc.UnstageFile(ctx, root, gf); err != nil {
+				return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
+			}
+			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "unstage_hunk"})
+			return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: "unstage_hunk", Message: "Unstaged " + gf.Path}, nil
+		}
+	}
 	if req.HunkIndex < 0 || req.HunkIndex >= len(hunks) {
 		return appport.GitActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("hunk index %d out of range (%d)", req.HunkIndex, len(hunks)))
 	}
@@ -204,9 +221,6 @@ func (s *WorkbenchDomainService) WorkbenchGitStageHunk(ctx context.Context, req 
 		err = svc.StageHunk(ctx, root, hunks[req.HunkIndex])
 	}
 	if err != nil {
-		if op == "pull" || op == "merge" || op == "abort_merge" {
-			s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op + ":err"})
-		}
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: op})

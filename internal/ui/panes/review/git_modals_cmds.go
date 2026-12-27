@@ -122,11 +122,11 @@ func (m *Model) finishGitConfirm(res kit.ConfirmResult, ctx pane.Context) runtim
 		}
 	case gitModalPush:
 		if res.OptionID == "push" {
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "push", SetUpstream: m.gitStatus.Upstream == ""})
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "push", SetUpstream: m.gitStatus.Upstream == ""}, ctx)
 		}
 	case gitModalAbortMerge:
 		if res.OptionID == "abort" {
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "abort_merge"})
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "abort_merge"}, ctx)
 		}
 	case gitModalSwitchBranch:
 		if res.OptionID == "switch" {
@@ -134,7 +134,7 @@ func (m *Model) finishGitConfirm(res kit.ConfirmResult, ctx pane.Context) runtim
 		}
 	case gitModalMergeBranch:
 		if res.OptionID == "merge" {
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "merge", Ref: target})
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "merge", Ref: target}, ctx)
 		}
 	case gitModalStashPop:
 		if res.OptionID == "pop" {
@@ -172,7 +172,7 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 				m.focus = focusQueue
 				if idx >= 0 && idx < len(m.gitFilesFiltered) {
 					f := m.gitFilesFiltered[idx]
-					return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged), true
+					return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f)), true
 				}
 				return nil, true
 			}
@@ -188,6 +188,9 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 				if handled, idx := m.gitLogList.HandleMouse(ev, m.hits); handled {
 					m.historyFocus = histFocusList
 					if primaryPressed && idx >= 0 {
+						if m.lastWidth < 48 {
+							m.historyFocus = histFocusFiles
+						}
 						if cm, ok := m.selectedCommit(); ok {
 							return m.gitCommitFilesCmd(wsID, cm.Hash), true
 						}
@@ -209,10 +212,11 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 					return nil, true
 				}
 			case histSubBranches:
+				prevSel := m.gitBranchList.Selection
 				if handled, idx := m.gitBranchList.HandleMouse(ev, m.hits); handled {
 					m.historyFocusBranches = true
 					branches := m.filteredBranches()
-					if primaryPressed && idx >= 0 && idx < len(branches) {
+					if primaryPressed && idx >= 0 && idx < len(branches) && idx == prevSel {
 						return m.requestBranchActivate(branches[idx], ctx), true
 					}
 					return nil, true
@@ -234,21 +238,46 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 		if tab, ok := target.Data.(workbenchTab); ok {
 			return m.switchWorkbenchTab(tab, ctx), true
 		}
+		if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
+			if m.activeTab == tabGitHistory {
+				m.historyFocus = histFocusDiff
+			} else {
+				m.focus = focusDiff
+			}
+			m.diffView.SelectHunk(ha.HunkIndex)
+			if m.activeTab == tabGitChanges && (ha.Action == "stage_hunk" || ha.Action == "unstage_hunk") {
+				if f, ok := m.selectedGitFile(); ok {
+					return m.gitStageHunkCmd(wsID, appport.GitStageHunkRequest{
+						WorkspaceID: wsID,
+						Path:        f.Path,
+						Staged:      ha.Action == "unstage_hunk",
+						HunkIndex:   ha.HunkIndex,
+					}), true
+				}
+			}
+			return nil, true
+		}
 		switch target.ID {
 		case m.btnID("git_focus_queue"):
 			m.focus = focusQueue
+			return nil, true
+		case m.btnID("hist_back_commits"):
+			m.historyFocus = histFocusList
 			return nil, true
 		case m.btnID("changes_filter_clear"):
 			m.changesFilterEditing = false
 			m.changesFilterInput.Clear()
 			m.applyChangesFilter("")
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f)), true
+			}
 			return nil, true
 		case m.btnID("history_filter_clear"):
 			m.historyFilterEditing = false
 			m.historyFilterInput.Clear()
 			m.historyFilterQuery = ""
 			m.clampHistorySelections()
-			return nil, true
+			return m.syncHistoryCommitFilesCmd(wsID), true
 		case m.btnID("git_stage"), m.btnID("git_stage_all"):
 			return m.gitStageCmd(wsID, "stage_all", ""), true
 		case m.btnID("git_unstage_all"):
@@ -257,20 +286,14 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 			m.openCommitModal()
 			return nil, true
 		case m.btnID("git_diff_scope"):
-			m.gitDiffStaged = !m.gitDiffStaged
-			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged), true
-			}
-			return nil, true
+			return m.toggleChangesStagedDiff(wsID, ctx), true
 		case m.btnID("git_push"):
-			if !m.gitPushing {
-				m.openPushConfirm()
-			}
+			m.openPushConfirmCtx(ctx)
 			return nil, true
 		case m.btnID("git_pull"):
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"}), true
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"}, ctx), true
 		case m.btnID("git_fetch"):
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"}), true
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"}, ctx), true
 		case m.btnID("git_stash"):
 			m.openStashPushModal()
 			return nil, true
@@ -278,7 +301,16 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 			m.openAbortMergeConfirm()
 			return nil, true
 		case m.btnID("git_new_branch"):
-			m.openNewBranchModal()
+			fromRef := ""
+			if m.historySub == histSubBranches {
+				if b, ok := m.selectedGitBranch(); ok {
+					fromRef = strings.TrimSpace(b.Ref)
+					if fromRef == "" {
+						fromRef = b.Name
+					}
+				}
+			}
+			m.openNewBranchModalFrom(fromRef)
 			return nil, true
 		case m.btnID("hist_sub_commits"):
 			m.historySub = histSubCommits
@@ -312,6 +344,16 @@ func (m *Model) handleGitTabMouse(ev *tcell.EventMouse, primaryPressed, isWheel 
 			if s, ok := m.selectedStash(); ok {
 				m.openStashDropConfirm(s.Ref, s.Message)
 			}
+			return nil, true
+		}
+	}
+	if m.lastDiffRect.Contains(x, y) {
+		if m.activeTab == tabGitChanges {
+			m.focus = focusDiff
+			return nil, true
+		}
+		if m.activeTab == tabGitHistory && m.historySub == histSubCommits {
+			m.historyFocus = histFocusDiff
 			return nil, true
 		}
 	}
@@ -385,8 +427,16 @@ func (m *Model) gitCommitCmd(wsID int, message string, amend bool) runtime.Cmd {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		_, err := port.GitCommit(ctx, appport.GitCommitRequest{WorkspaceID: wsID, Message: message, Amend: amend})
-		return gitActionDoneMsg{paneUID: paneUID, wsID: wsID, op: "commit", summary: "Committed changes", err: err}
+		res, err := port.GitCommit(ctx, appport.GitCommitRequest{WorkspaceID: wsID, Message: message, Amend: amend})
+		summary := strings.TrimSpace(res.Message)
+		if summary == "" {
+			if amend {
+				summary = "Amended commit"
+			} else {
+				summary = "Committed changes"
+			}
+		}
+		return gitActionDoneMsg{paneUID: paneUID, wsID: wsID, op: "commit", summary: summary, err: err}
 	}
 }
 

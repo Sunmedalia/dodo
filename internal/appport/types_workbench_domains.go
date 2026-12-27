@@ -10,6 +10,7 @@ type FilesTreeRequest struct {
 	WorkspaceID int      `json:"workspaceId,omitempty"`
 	Filter      string   `json:"filter,omitempty"`
 	Expanded    []string `json:"expanded,omitempty"`
+	Flat        bool     `json:"flat,omitempty"`
 	Limit       int      `json:"limit,omitempty"`
 }
 
@@ -147,6 +148,7 @@ type GitDiffResult struct {
 	Staged      bool   `json:"staged,omitempty"`
 	Diff        string `json:"diff"`
 	Truncated   bool   `json:"truncated,omitempty"`
+	Binary      bool   `json:"binary,omitempty"`
 }
 
 // GitStageRequest stages, unstages, or discards working-tree changes.

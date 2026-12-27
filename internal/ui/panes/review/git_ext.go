@@ -28,36 +28,46 @@ const (
 )
 
 type gitExtState struct {
-	stashes       []appport.GitStashEntry
-	stashesSeq    uint64
-	commitHash    string
-	commitFiles   []appport.GitCommitFileInfo
-	commitFileSel int
-	commitSeq     uint64
+	stashes          []appport.GitStashEntry
+	stashesSeq       uint64
+	commitHash       string
+	commitFiles      []appport.GitCommitFileInfo
+	commitFileSel    int
+	commitSeq        uint64
+	commitDiffBinary bool
 
-	prs             []appport.GitPRSummary
-	prsSeq          uint64
-	prSel           int
-	prState         string // "open" | "closed" | "merged" | "all"
-	prLimit         int
-	prSearchQuery   string
-	prSearchInput   singleLineInput
-	prSearchEditing bool
-	prDetail        *appport.GitPRDetail
-	prDiff          string
-	prDiffFiles     []prFilePatch
-	prDiffFileSel   int
-	prShowDiff      bool
-	prUserPicked    bool
-	prList          *kit.VirtualList
-	prFilesList     *kit.VirtualList
-	prMD            *kit.MarkdownView
-	prListRect      layout.Rect
-	prDetailRect    layout.Rect
+	prs              []appport.GitPRSummary
+	prsSeq           uint64
+	prsLoading       bool
+	prsLoaded        bool
+	prSel            int
+	prPinnedNum      int
+	prFocusDetail    bool
+	prDiffFocusFiles bool
+	prState          string // "open" | "closed" | "merged" | "all"
+	prLimit          int
+	prSearchQuery    string
+	prSearchInput    singleLineInput
+	prSearchEditing  bool
+	prDetail         *appport.GitPRDetail
+	prDiff           string
+	prDiffFiles      []prFilePatch
+	prDiffFileSel    int
+	prShowDiff       bool
+	prUserPicked     bool
+	prList           *kit.VirtualList
+	prFilesList      *kit.VirtualList
+	prMD             *kit.MarkdownView
+	prListRect       layout.Rect
+	prDetailRect     layout.Rect
 
 	issues             []appport.GitIssueSummary
 	issuesSeq          uint64
+	issuesLoading      bool
+	issuesLoaded       bool
 	issueSel           int
+	issuePinnedNum     int
+	issueFocusDetail   bool
 	issueState         string // "open" | "closed" | "all"
 	issueLimit         int
 	issueSearchQuery   string
@@ -97,6 +107,8 @@ type gitPRsLoadedMsg struct {
 
 type gitPRActionDoneMsg struct {
 	paneUID string
+	op      string
+	reqNum  int
 	res     appport.GitPRActionResult
 	err     error
 }
@@ -110,6 +122,8 @@ type gitIssuesLoadedMsg struct {
 
 type gitIssueActionDoneMsg struct {
 	paneUID string
+	op      string
+	reqNum  int
 	res     appport.GitIssueActionResult
 	err     error
 }
@@ -152,6 +166,7 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		m.gitExt.commitHash = ev.res.Hash
 		m.gitExt.commitFiles = ev.res.Files
 		m.gitExt.commitFileSel = 0
+		m.gitExt.commitDiffBinary = false
 		if m.gitCommitFilesList != nil {
 			m.gitCommitFilesList.SetCount(len(ev.res.Files))
 			m.gitCommitFilesList.Select(0)
@@ -168,6 +183,8 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		if ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.prsSeq) {
 			return nil, true
 		}
+		m.gitExt.prsLoading = false
+		m.gitExt.prsLoaded = true
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, "PRs load failed: "+ev.err.Error(), false, ctx)
 			return nil, true
@@ -175,6 +192,18 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		m.gitExt.prs = ev.res.PRs
 		if m.gitExt.prList != nil {
 			m.gitExt.prList.SetCount(len(ev.res.PRs))
+		}
+		if pinned := m.gitExt.prPinnedNum; pinned > 0 {
+			for i, pr := range ev.res.PRs {
+				if pr.Number == pinned {
+					m.gitExt.prSel = i
+					if m.gitExt.prList != nil {
+						m.gitExt.prList.Select(i)
+					}
+					return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: pinned}), true
+				}
+			}
+			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: pinned}), true
 		}
 		if len(ev.res.PRs) == 0 {
 			m.gitExt.prSel = 0
@@ -205,35 +234,61 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 			return nil, true
 		}
 		m.gitMutating = false
+		op := ev.op
+		if op == "" {
+			op = ev.res.Op
+		}
 		if ev.err != nil {
-			if ev.res.Op != "view" {
+			if op != "view" || ev.reqNum > 0 {
 				m.setBanner(kit.ToneError, "PR action failed: "+ev.err.Error(), false, ctx)
 			}
-			if ev.res.Op == "checkout" || ev.res.Op == "merge" {
+			if op == "checkout" || op == "merge" {
 				return runtime.Batch(m.gitStatusCmd(wsID), m.gitBranchesCmd(wsID), m.refreshCmd(wsID)), true
 			}
 			return nil, true
 		}
 		if ev.res.PR != nil {
-			m.gitExt.prDetail = ev.res.PR
-			if m.gitExt.prMD != nil {
-				m.gitExt.prMD.SetContent(fmt.Sprintf("pr:%d:%d", ev.res.PR.Number, len(ev.res.PR.CommentList)+len(ev.res.PR.Reviews)+len(ev.res.PR.Checks)), buildPRMarkdown(ev.res.PR))
-				m.gitExt.prMD.ScrollOffset = 0
+			pinned := m.gitExt.prPinnedNum
+			acceptDetail := pinned > 0 || ev.reqNum == 0 || len(m.gitExt.prs) == 0
+			if !acceptDetail && m.gitExt.prSel >= 0 && m.gitExt.prSel < len(m.gitExt.prs) && m.gitExt.prs[m.gitExt.prSel].Number == ev.reqNum {
+				acceptDetail = true
+			}
+			if acceptDetail {
+				m.gitExt.prDetail = ev.res.PR
+				if pinned > 0 || ev.reqNum == 0 {
+					foundIdx := -1
+					for i, pr := range m.gitExt.prs {
+						if pr.Number == ev.res.PR.Number {
+							foundIdx = i
+							break
+						}
+					}
+					if foundIdx >= 0 {
+						m.gitExt.prSel = foundIdx
+						if m.gitExt.prList != nil {
+							m.gitExt.prList.Select(foundIdx)
+						}
+					} else {
+						m.gitExt.prPinnedNum = ev.res.PR.Number
+					}
+				}
+				if m.gitExt.prMD != nil {
+					m.gitExt.prMD.SetContent(fmt.Sprintf("pr:%d:%d", ev.res.PR.Number, len(ev.res.PR.CommentList)+len(ev.res.PR.Reviews)+len(ev.res.PR.Checks)), buildPRMarkdown(ev.res.PR))
+					m.gitExt.prMD.ScrollOffset = 0
+				}
 			}
 		}
-		if ev.res.Diff != "" && m.activeTab == tabGitPRs {
+		if op == "diff" && m.activeTab == tabGitPRs {
 			m.gitExt.prDiff = ev.res.Diff
 			m.gitExt.prShowDiff = true
 			num := m.selectedPRNumber()
-			if m.gitExt.prDetail != nil && m.gitExt.prDetail.Number > 0 {
-				num = m.gitExt.prDetail.Number
-			}
 			var files []appport.GitPRFile
 			if m.gitExt.prDetail != nil {
 				files = m.gitExt.prDetail.Files
 			}
 			m.gitExt.prDiffFiles = parsePRDiffFiles(ev.res.Diff, files, fmt.Sprintf("PR #%d", num))
 			m.gitExt.prDiffFileSel = 0
+			m.gitExt.prDiffFocusFiles = len(m.gitExt.prDiffFiles) > 1
 			if m.gitExt.prFilesList != nil {
 				m.gitExt.prFilesList.SetCount(len(m.gitExt.prDiffFiles))
 				m.gitExt.prFilesList.Select(0)
@@ -241,12 +296,14 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 			if len(m.gitExt.prDiffFiles) > 0 {
 				pf := m.gitExt.prDiffFiles[0]
 				m.diffView.SetUnifiedDiff(pf.Path, pf.Patch)
+			} else {
+				m.diffView.SetUnifiedDiff("", "")
 			}
 		}
 		if ev.res.Message != "" {
 			m.setBanner(kit.ToneSuccess, ev.res.Message, false, ctx)
 		}
-		if ev.res.Op != "view" && ev.res.Op != "diff" && ev.res.Op != "open" {
+		if op != "view" && op != "diff" && op != "open" {
 			return runtime.Batch(m.gitListPRsCmd(wsID), m.gitStatusCmd(wsID), m.gitBranchesCmd(wsID)), true
 		}
 		return nil, true
@@ -255,6 +312,8 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		if ev.paneUID != m.paneUID || (ev.seq != 0 && ev.seq < m.gitExt.issuesSeq) {
 			return nil, true
 		}
+		m.gitExt.issuesLoading = false
+		m.gitExt.issuesLoaded = true
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, "Issues load failed: "+ev.err.Error(), false, ctx)
 			return nil, true
@@ -262,6 +321,18 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 		m.gitExt.issues = ev.res.Issues
 		if m.gitExt.issueList != nil {
 			m.gitExt.issueList.SetCount(len(ev.res.Issues))
+		}
+		if pinned := m.gitExt.issuePinnedNum; pinned > 0 {
+			for i, is := range ev.res.Issues {
+				if is.Number == pinned {
+					m.gitExt.issueSel = i
+					if m.gitExt.issueList != nil {
+						m.gitExt.issueList.Select(i)
+					}
+					return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: pinned}), true
+				}
+			}
+			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: pinned}), true
 		}
 		if m.gitExt.issueSel >= len(m.gitExt.issues) {
 			m.gitExt.issueSel = max(0, len(m.gitExt.issues)-1)
@@ -280,21 +351,49 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 			return nil, true
 		}
 		m.gitMutating = false
+		op := ev.op
+		if op == "" {
+			op = ev.res.Op
+		}
 		if ev.err != nil {
 			m.setBanner(kit.ToneError, "Issue action failed: "+ev.err.Error(), false, ctx)
 			return nil, true
 		}
 		if ev.res.Issue != nil {
-			m.gitExt.issueDetail = ev.res.Issue
-			if m.gitExt.issueMD != nil {
-				m.gitExt.issueMD.SetContent(fmt.Sprintf("issue:%d:%d", ev.res.Issue.Number, len(ev.res.Issue.CommentList)), buildIssueMarkdown(ev.res.Issue))
-				m.gitExt.issueMD.ScrollOffset = 0
+			pinned := m.gitExt.issuePinnedNum
+			acceptDetail := pinned > 0 || ev.reqNum == 0 || len(m.gitExt.issues) == 0
+			if !acceptDetail && m.gitExt.issueSel >= 0 && m.gitExt.issueSel < len(m.gitExt.issues) && m.gitExt.issues[m.gitExt.issueSel].Number == ev.reqNum {
+				acceptDetail = true
+			}
+			if acceptDetail {
+				m.gitExt.issueDetail = ev.res.Issue
+				if pinned > 0 || ev.reqNum == 0 {
+					foundIdx := -1
+					for i, is := range m.gitExt.issues {
+						if is.Number == ev.res.Issue.Number {
+							foundIdx = i
+							break
+						}
+					}
+					if foundIdx >= 0 {
+						m.gitExt.issueSel = foundIdx
+						if m.gitExt.issueList != nil {
+							m.gitExt.issueList.Select(foundIdx)
+						}
+					} else {
+						m.gitExt.issuePinnedNum = ev.res.Issue.Number
+					}
+				}
+				if m.gitExt.issueMD != nil {
+					m.gitExt.issueMD.SetContent(fmt.Sprintf("issue:%d:%d", ev.res.Issue.Number, len(ev.res.Issue.CommentList)), buildIssueMarkdown(ev.res.Issue))
+					m.gitExt.issueMD.ScrollOffset = 0
+				}
 			}
 		}
 		if ev.res.Message != "" {
 			m.setBanner(kit.ToneSuccess, ev.res.Message, false, ctx)
 		}
-		if ev.res.Op != "view" && ev.res.Op != "open" {
+		if op != "view" && op != "open" {
 			return m.gitListIssuesCmd(wsID), true
 		}
 		return nil, true
@@ -302,22 +401,66 @@ func (m *Model) handleGitExtMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd,
 	return nil, false
 }
 
-func (m *Model) selectedPRNumber() int {
-	if m.gitExt.prSel >= 0 && m.gitExt.prSel < len(m.gitExt.prs) {
-		return m.gitExt.prs[m.gitExt.prSel].Number
+func (m *Model) selectedPRSummary() (appport.GitPRSummary, bool) {
+	if m.gitExt.prPinnedNum > 0 {
+		if m.gitExt.prDetail != nil && m.gitExt.prDetail.Number == m.gitExt.prPinnedNum {
+			return m.gitExt.prDetail.GitPRSummary, true
+		}
+		for _, pr := range m.gitExt.prs {
+			if pr.Number == m.gitExt.prPinnedNum {
+				return pr, true
+			}
+		}
+		return appport.GitPRSummary{Number: m.gitExt.prPinnedNum}, true
 	}
-	if m.gitExt.prDetail != nil {
-		return m.gitExt.prDetail.Number
+	if m.gitExt.prSel >= 0 && m.gitExt.prSel < len(m.gitExt.prs) {
+		cur := m.gitExt.prs[m.gitExt.prSel]
+		if m.gitExt.prDetail != nil && m.gitExt.prDetail.Number == cur.Number {
+			return m.gitExt.prDetail.GitPRSummary, true
+		}
+		return cur, true
+	}
+	if m.gitExt.prDetail != nil && m.gitExt.prDetail.Number > 0 {
+		return m.gitExt.prDetail.GitPRSummary, true
+	}
+	return appport.GitPRSummary{}, false
+}
+
+func (m *Model) selectedPRNumber() int {
+	if pr, ok := m.selectedPRSummary(); ok {
+		return pr.Number
 	}
 	return 0
 }
 
-func (m *Model) selectedIssueNumber() int {
-	if m.gitExt.issueSel >= 0 && m.gitExt.issueSel < len(m.gitExt.issues) {
-		return m.gitExt.issues[m.gitExt.issueSel].Number
+func (m *Model) selectedIssueSummary() (appport.GitIssueSummary, bool) {
+	if m.gitExt.issuePinnedNum > 0 {
+		if m.gitExt.issueDetail != nil && m.gitExt.issueDetail.Number == m.gitExt.issuePinnedNum {
+			return m.gitExt.issueDetail.GitIssueSummary, true
+		}
+		for _, is := range m.gitExt.issues {
+			if is.Number == m.gitExt.issuePinnedNum {
+				return is, true
+			}
+		}
+		return appport.GitIssueSummary{Number: m.gitExt.issuePinnedNum}, true
 	}
-	if m.gitExt.issueDetail != nil {
-		return m.gitExt.issueDetail.Number
+	if m.gitExt.issueSel >= 0 && m.gitExt.issueSel < len(m.gitExt.issues) {
+		cur := m.gitExt.issues[m.gitExt.issueSel]
+		if m.gitExt.issueDetail != nil && m.gitExt.issueDetail.Number == cur.Number {
+			return m.gitExt.issueDetail.GitIssueSummary, true
+		}
+		return cur, true
+	}
+	if m.gitExt.issueDetail != nil && m.gitExt.issueDetail.Number > 0 {
+		return m.gitExt.issueDetail.GitIssueSummary, true
+	}
+	return appport.GitIssueSummary{}, false
+}
+
+func (m *Model) selectedIssueNumber() int {
+	if is, ok := m.selectedIssueSummary(); ok {
+		return is.Number
 	}
 	return 0
 }
@@ -331,13 +474,14 @@ func (m *Model) handleGitChangesExtKey(name string, ctx pane.Context) (runtime.C
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch name {
 	case "f":
-		return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"}), true
+		return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"}, ctx), true
+	case "F", "shift+f":
+		return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"}, ctx), true
 	case "P", "shift+p":
-		return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"}), true
-	case "p":
-		if !m.gitPushing {
-			m.openPushConfirm()
-		}
+		m.openPushConfirmCtx(ctx)
+		return nil, true
+	case "z":
+		m.openStashPushModal()
 		return nil, true
 	case "M", "shift+m":
 		fm := kit.NewFormModal(m.paneUID+":merge", "Merge Branch")
@@ -357,12 +501,16 @@ func (m *Model) handleGitChangesExtKey(name string, ctx pane.Context) (runtime.C
 			if f, ok := m.selectedGitFile(); ok {
 				hunkIdx := m.diffView.CurrentHunk()
 				if hunkIdx < 0 {
-					return nil, true
+					if f.Untracked {
+						hunkIdx = 0
+					} else {
+						return nil, true
+					}
 				}
 				return m.gitStageHunkCmd(wsID, appport.GitStageHunkRequest{
 					WorkspaceID: wsID,
 					Path:        f.Path,
-					Staged:      m.gitDiffStaged && f.Staged,
+					Staged:      m.effectiveChangesStaged(f),
 					HunkIndex:   hunkIdx,
 				}), true
 			}
@@ -387,11 +535,13 @@ func (m *Model) handlePRSearchKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		m.gitExt.prSearchInput.Clear()
 		m.gitExt.prSearchQuery = ""
 		m.gitExt.prSel = 0
+		m.gitExt.prPinnedNum = 0
 		return m.gitListPRsCmd(wsID)
 	case "enter":
 		m.gitExt.prSearchEditing = false
 		m.gitExt.prSearchQuery = strings.TrimSpace(m.gitExt.prSearchInput.Value())
 		m.gitExt.prSel = 0
+		m.gitExt.prPinnedNum = 0
 		return m.gitListPRsCmd(wsID)
 	default:
 		handleSingleLineEditKey(&m.gitExt.prSearchInput, ev, name)
@@ -412,11 +562,13 @@ func (m *Model) handleIssueSearchKey(ev *tcell.EventKey, name string, ctx pane.C
 		m.gitExt.issueSearchInput.Clear()
 		m.gitExt.issueSearchQuery = ""
 		m.gitExt.issueSel = 0
+		m.gitExt.issuePinnedNum = 0
 		return m.gitListIssuesCmd(wsID)
 	case "enter":
 		m.gitExt.issueSearchEditing = false
 		m.gitExt.issueSearchQuery = strings.TrimSpace(m.gitExt.issueSearchInput.Value())
 		m.gitExt.issueSel = 0
+		m.gitExt.issuePinnedNum = 0
 		return m.gitListIssuesCmd(wsID)
 	default:
 		handleSingleLineEditKey(&m.gitExt.issueSearchInput, ev, name)
@@ -454,41 +606,171 @@ func (m *Model) selectPRDiffFile(idx int) {
 func (m *Model) handleGitPRsKey(name string, ctx pane.Context) runtime.Cmd {
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch name {
+	case "escape":
+		if m.gitExt.prSearchQuery != "" {
+			m.gitExt.prSearchQuery = ""
+			m.gitExt.prSearchInput.Clear()
+			m.gitExt.prSel = 0
+			m.gitExt.prPinnedNum = 0
+			return m.gitListPRsCmd(wsID)
+		}
+		if m.gitExt.prShowDiff {
+			m.gitExt.prShowDiff = false
+			return nil
+		}
+		if m.gitExt.prFocusDetail {
+			m.gitExt.prFocusDetail = false
+			return nil
+		}
+		if m.bannerText != "" {
+			m.clearBanner()
+		}
+		return nil
+	case "tab":
+		if m.gitExt.prShowDiff && len(m.gitExt.prDiffFiles) > 1 {
+			m.gitExt.prDiffFocusFiles = !m.gitExt.prDiffFocusFiles
+			return nil
+		}
+		m.gitExt.prFocusDetail = !m.gitExt.prFocusDetail
+		return nil
+	case "l", "right":
+		if m.gitExt.prShowDiff {
+			if len(m.gitExt.prDiffFiles) > 1 && m.gitExt.prDiffFocusFiles {
+				m.gitExt.prDiffFocusFiles = false
+			} else {
+				m.diffView.ScrollHorizontal(4)
+			}
+			return nil
+		}
+		m.gitExt.prFocusDetail = true
+		return nil
+	case "h", "left":
+		if m.gitExt.prShowDiff {
+			if !m.gitExt.prDiffFocusFiles && m.diffView.ScrollX > 0 {
+				m.diffView.ScrollHorizontal(-4)
+			} else if len(m.gitExt.prDiffFiles) > 1 && !m.gitExt.prDiffFocusFiles {
+				m.gitExt.prDiffFocusFiles = true
+			} else {
+				m.gitExt.prFocusDetail = false
+			}
+			return nil
+		}
+		m.gitExt.prFocusDetail = false
+		return nil
+	case "H", "shift+h", "shift+left":
+		if m.gitExt.prShowDiff {
+			m.diffView.ScrollHorizontal(-12)
+		}
+		return nil
+	case "L", "shift+l", "shift+right":
+		if m.gitExt.prShowDiff {
+			m.diffView.ScrollHorizontal(12)
+		}
+		return nil
+	case "0":
+		if m.gitExt.prShowDiff && !m.diffView.WrapLines {
+			m.diffView.ScrollX = 0
+		}
+		return nil
+	case "backspace":
+		if m.gitExt.prShowDiff {
+			m.gitExt.prShowDiff = false
+		} else {
+			m.gitExt.prFocusDetail = false
+		}
+		return nil
+	case "enter":
+		if m.gitExt.prShowDiff {
+			if len(m.gitExt.prDiffFiles) > 1 && m.gitExt.prDiffFocusFiles {
+				m.gitExt.prDiffFocusFiles = false
+			}
+			return nil
+		}
+		if !m.gitExt.prFocusDetail {
+			m.gitExt.prFocusDetail = true
+		}
+		return nil
 	case "j", "down":
 		if m.gitExt.prShowDiff {
-			if len(m.gitExt.prDiffFiles) > 1 {
+			if len(m.gitExt.prDiffFiles) > 1 && m.gitExt.prDiffFocusFiles {
 				m.selectPRDiffFile(min(len(m.gitExt.prDiffFiles)-1, m.gitExt.prDiffFileSel+1))
 			} else {
 				m.diffView.ScrollBy(1)
 			}
 			return nil
 		}
+		if m.gitExt.prFocusDetail {
+			if m.gitExt.prMD != nil {
+				m.gitExt.prMD.ScrollBy(1)
+			}
+			return nil
+		}
 		if m.gitExt.prSel < len(m.gitExt.prs)-1 {
 			m.gitExt.prSel++
 			m.gitExt.prUserPicked = true
+			m.gitExt.prPinnedNum = 0
 			if m.gitExt.prList != nil {
 				m.gitExt.prList.Select(m.gitExt.prSel)
 			}
 			m.gitExt.prShowDiff = false
-			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.selectedPRNumber()})
+			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.prs[m.gitExt.prSel].Number})
 		}
 	case "k", "up":
 		if m.gitExt.prShowDiff {
-			if len(m.gitExt.prDiffFiles) > 1 {
+			if len(m.gitExt.prDiffFiles) > 1 && m.gitExt.prDiffFocusFiles {
 				m.selectPRDiffFile(max(0, m.gitExt.prDiffFileSel-1))
 			} else {
 				m.diffView.ScrollBy(-1)
 			}
 			return nil
 		}
+		if m.gitExt.prFocusDetail {
+			if m.gitExt.prMD != nil {
+				m.gitExt.prMD.ScrollBy(-1)
+			}
+			return nil
+		}
 		if m.gitExt.prSel > 0 {
 			m.gitExt.prSel--
 			m.gitExt.prUserPicked = true
+			m.gitExt.prPinnedNum = 0
 			if m.gitExt.prList != nil {
 				m.gitExt.prList.Select(m.gitExt.prSel)
 			}
 			m.gitExt.prShowDiff = false
-			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.selectedPRNumber()})
+			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.prs[m.gitExt.prSel].Number})
+		}
+	case "home", "g":
+		if m.gitExt.prShowDiff {
+			m.diffView.Top()
+		} else if m.gitExt.prFocusDetail {
+			if m.gitExt.prMD != nil {
+				m.gitExt.prMD.Top()
+			}
+		} else if len(m.gitExt.prs) > 0 && m.gitExt.prSel != 0 {
+			m.gitExt.prSel = 0
+			m.gitExt.prUserPicked = true
+			m.gitExt.prPinnedNum = 0
+			if m.gitExt.prList != nil {
+				m.gitExt.prList.Select(0)
+			}
+			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.prs[0].Number})
+		}
+	case "end", "G", "shift+g":
+		if m.gitExt.prShowDiff {
+			m.diffView.Bottom()
+		} else if m.gitExt.prFocusDetail {
+			if m.gitExt.prMD != nil {
+				m.gitExt.prMD.Bottom()
+			}
+		} else if len(m.gitExt.prs) > 0 && m.gitExt.prSel != len(m.gitExt.prs)-1 {
+			m.gitExt.prSel = len(m.gitExt.prs) - 1
+			m.gitExt.prUserPicked = true
+			m.gitExt.prPinnedNum = 0
+			if m.gitExt.prList != nil {
+				m.gitExt.prList.Select(m.gitExt.prSel)
+			}
+			return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.prs[m.gitExt.prSel].Number})
 		}
 	case "/":
 		m.openPRSearch()
@@ -513,6 +795,12 @@ func (m *Model) handleGitPRsKey(name string, ctx pane.Context) runtime.Cmd {
 		default:
 			m.gitExt.prState = "open"
 		}
+		m.gitExt.prShowDiff = false
+		m.gitExt.prSel = 0
+		m.gitExt.prLimit = defaultGitExtLimit
+		m.gitExt.prPinnedNum = 0
+		m.gitExt.prUserPicked = false
+		m.gitExt.prFocusDetail = false
 		return m.gitListPRsCmd(wsID)
 	case "d":
 		if num := m.selectedPRNumber(); num > 0 {
@@ -550,23 +838,22 @@ func (m *Model) handleGitPRsKey(name string, ctx pane.Context) runtime.Cmd {
 		}
 	case "r":
 		if num := m.selectedPRNumber(); num > 0 {
-			m.openReviewPRModal(num)
+			m.openReviewPRModalCtx(num, ctx)
 		}
 	case "M", "shift+m":
 		if num := m.selectedPRNumber(); num > 0 {
-			m.openMergePRModal(num)
+			m.openMergePRModalCtx(num, ctx)
 		}
 	case "C", "shift+c":
 		m.openCheckoutPRConfirm(m.selectedPRNumber())
 	case "c":
 		m.gitExt.prUserPicked = false
+		m.gitExt.prPinnedNum = 0
 		m.gitExt.prShowDiff = false
 		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: 0})
 	case "x":
-		if m.gitExt.prSel >= 0 && m.gitExt.prSel < len(m.gitExt.prs) {
-			m.openTogglePRStateConfirm(m.gitExt.prs[m.gitExt.prSel], ctx)
-		} else if m.gitExt.prDetail != nil {
-			m.openTogglePRStateConfirm(m.gitExt.prDetail.GitPRSummary, ctx)
+		if pr, ok := m.selectedPRSummary(); ok {
+			m.openTogglePRStateConfirm(pr, ctx)
 		}
 	case "o":
 		if num := m.selectedPRNumber(); num > 0 {
@@ -611,21 +898,86 @@ func (m *Model) handleGitPRsKey(name string, ctx pane.Context) runtime.Cmd {
 func (m *Model) handleGitIssuesKey(name string, ctx pane.Context) runtime.Cmd {
 	wsID := m.effectiveWorkspaceID(ctx)
 	switch name {
+	case "escape":
+		if m.gitExt.issueSearchQuery != "" {
+			m.gitExt.issueSearchQuery = ""
+			m.gitExt.issueSearchInput.Clear()
+			m.gitExt.issueSel = 0
+			m.gitExt.issuePinnedNum = 0
+			return m.gitListIssuesCmd(wsID)
+		}
+		if m.gitExt.issueFocusDetail {
+			m.gitExt.issueFocusDetail = false
+			return nil
+		}
+		if m.bannerText != "" {
+			m.clearBanner()
+		}
+		return nil
+	case "tab":
+		m.gitExt.issueFocusDetail = !m.gitExt.issueFocusDetail
+		return nil
+	case "l", "right", "enter":
+		m.gitExt.issueFocusDetail = true
+		return nil
+	case "h", "left", "backspace":
+		m.gitExt.issueFocusDetail = false
+		return nil
 	case "j", "down":
+		if m.gitExt.issueFocusDetail {
+			if m.gitExt.issueMD != nil {
+				m.gitExt.issueMD.ScrollBy(1)
+			}
+			return nil
+		}
 		if m.gitExt.issueSel < len(m.gitExt.issues)-1 {
 			m.gitExt.issueSel++
+			m.gitExt.issuePinnedNum = 0
 			if m.gitExt.issueList != nil {
 				m.gitExt.issueList.Select(m.gitExt.issueSel)
 			}
-			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: m.selectedIssueNumber()})
+			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.issues[m.gitExt.issueSel].Number})
 		}
 	case "k", "up":
+		if m.gitExt.issueFocusDetail {
+			if m.gitExt.issueMD != nil {
+				m.gitExt.issueMD.ScrollBy(-1)
+			}
+			return nil
+		}
 		if m.gitExt.issueSel > 0 {
 			m.gitExt.issueSel--
+			m.gitExt.issuePinnedNum = 0
 			if m.gitExt.issueList != nil {
 				m.gitExt.issueList.Select(m.gitExt.issueSel)
 			}
-			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: m.selectedIssueNumber()})
+			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.issues[m.gitExt.issueSel].Number})
+		}
+	case "home", "g":
+		if m.gitExt.issueFocusDetail {
+			if m.gitExt.issueMD != nil {
+				m.gitExt.issueMD.Top()
+			}
+		} else if len(m.gitExt.issues) > 0 && m.gitExt.issueSel != 0 {
+			m.gitExt.issueSel = 0
+			m.gitExt.issuePinnedNum = 0
+			if m.gitExt.issueList != nil {
+				m.gitExt.issueList.Select(0)
+			}
+			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.issues[0].Number})
+		}
+	case "end", "G", "shift+g":
+		if m.gitExt.issueFocusDetail {
+			if m.gitExt.issueMD != nil {
+				m.gitExt.issueMD.Bottom()
+			}
+		} else if len(m.gitExt.issues) > 0 && m.gitExt.issueSel != len(m.gitExt.issues)-1 {
+			m.gitExt.issueSel = len(m.gitExt.issues) - 1
+			m.gitExt.issuePinnedNum = 0
+			if m.gitExt.issueList != nil {
+				m.gitExt.issueList.Select(m.gitExt.issueSel)
+			}
+			return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: m.gitExt.issues[m.gitExt.issueSel].Number})
 		}
 	case "/":
 		m.openIssueSearch()
@@ -648,6 +1000,10 @@ func (m *Model) handleGitIssuesKey(name string, ctx pane.Context) runtime.Cmd {
 		default:
 			m.gitExt.issueState = "open"
 		}
+		m.gitExt.issueSel = 0
+		m.gitExt.issueLimit = defaultGitExtLimit
+		m.gitExt.issuePinnedNum = 0
+		m.gitExt.issueFocusDetail = false
 		return m.gitListIssuesCmd(wsID)
 	case "n":
 		m.openCreateIssueModal()
@@ -662,10 +1018,8 @@ func (m *Model) handleGitIssuesKey(name string, ctx pane.Context) runtime.Cmd {
 			m.gitExt.modal = extModalCommentIssue
 		}
 	case "x":
-		if m.gitExt.issueSel >= 0 && m.gitExt.issueSel < len(m.gitExt.issues) {
-			m.openToggleIssueStateConfirm(m.gitExt.issues[m.gitExt.issueSel])
-		} else if m.gitExt.issueDetail != nil {
-			m.openToggleIssueStateConfirm(m.gitExt.issueDetail.GitIssueSummary)
+		if is, ok := m.selectedIssueSummary(); ok {
+			m.openToggleIssueStateConfirm(is)
 		}
 	case "y":
 		if m.gitExt.issueDetail != nil && ctx.CopyText != nil && m.gitExt.issueDetail.URL != "" {

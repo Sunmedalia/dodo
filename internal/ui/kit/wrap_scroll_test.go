@@ -155,18 +155,25 @@ func TestDiffViewSplitWrapHunkStepAndMultilineEnter(t *testing.T) {
 		"+b",
 	}, "\n"))
 
-	surf := render.NewBufferSurface(36, 5)
-	dv.Render(render.NewCanvas(surf), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	// Width below minSplitDiffWidth (40) gracefully falls back to unified mode.
+	surfNarrow := render.NewBufferSurface(36, 5)
+	dv.Render(render.NewCanvas(surfNarrow), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	if dv.effectiveSplitMode() {
+		t.Fatal("expected width 36 (<40) to fall back to unified mode")
+	}
+
+	surf := render.NewBufferSurface(44, 5)
+	dv.Render(render.NewCanvas(surf), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 44, H: 5}, theme.DarkTheme())
 	if dv.visualRowCount() <= len(dv.split) {
 		t.Fatalf("expected split wrapped visual rows (%d) > logical split rows (%d)", dv.visualRowCount(), len(dv.split))
 	}
 	dv.Bottom()
-	surfBottom := render.NewBufferSurface(36, 5)
-	dv.Render(render.NewCanvas(surfBottom), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	surfBottom := render.NewBufferSurface(44, 5)
+	dv.Render(render.NewCanvas(surfBottom), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 44, H: 5}, theme.DarkTheme())
 	// After scrolling to bottom, the tail of split wrap hunk 0/1 is visible; verify wrapped lines exist above hunk 1.
 	dv.ScrollY = 4
-	surfMid := render.NewBufferSurface(36, 5)
-	dv.Render(render.NewCanvas(surfMid), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 36, H: 5}, theme.DarkTheme())
+	surfMid := render.NewBufferSurface(44, 5)
+	dv.Render(render.NewCanvas(surfMid), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 44, H: 5}, theme.DarkTheme())
 	if !strings.Contains(surfMid.String(), "_OLD") || !strings.Contains(surfMid.String(), "_NEW") {
 		t.Fatalf("expected split soft-wrap after scrolling to render wrapped tail segments:\n%s", surfMid.String())
 	}

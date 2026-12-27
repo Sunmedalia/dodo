@@ -15,18 +15,19 @@ import (
 // headers, +/- line gutters, theme.DiffAddBG/DiffDelBG styling, hunk jump
 // navigation, and search match highlighting.
 type DiffView struct {
-	ID              string
-	Mode            DiffMode
-	ShowLineNumbers bool
-	ShowScrollbar   bool
-	ShowHunkActions bool
-	WrapLines       bool
-	TabWidth        int
-	WheelStep       int
-	ZIndex          int
-	HoverX          int
-	HoverY          int
-	HasHover        bool
+	ID                string
+	Mode              DiffMode
+	ShowLineNumbers   bool
+	ShowScrollbar     bool
+	ShowHunkActions   bool
+	HunkActionButtons []DiffHunkButtonSpec
+	WrapLines         bool
+	TabWidth          int
+	WheelStep         int
+	ZIndex            int
+	HoverX            int
+	HoverY            int
+	HasHover          bool
 
 	ScrollY int
 	ScrollX int
@@ -50,6 +51,8 @@ type DiffView struct {
 
 	lastRect  layout.Rect
 	lastViewH int
+	maxLineW  int
+	lastCodeW int
 }
 
 // NewDiffView constructs a DiffView defaulting to Unified mode.
@@ -100,8 +103,12 @@ func (dv *DiffView) SetUnifiedDiff(path, diffText string) {
 
 	dv.unified = lines
 	dv.maxLineNum = maxNum
+	dv.maxLineW = 0
 	dv.unifiedHunks = nil
 	for i, ln := range dv.unified {
+		if w := render.MeasureWidth(ln.Text); w > dv.maxLineW {
+			dv.maxLineW = w
+		}
 		if ln.Kind == DiffLineHunk {
 			dv.unifiedHunks = append(dv.unifiedHunks, i)
 		}
@@ -353,16 +360,38 @@ func (dv *DiffView) ScrollBy(dy int) bool {
 	return false
 }
 
-// ScrollHorizontal shifts horizontal scroll by dx columns.
+// MaxScrollX returns the largest valid horizontal column offset for the current viewport width.
+func (dv *DiffView) MaxScrollX() int {
+	if dv == nil || dv.WrapLines || dv.lastCodeW <= 0 || dv.maxLineW <= dv.lastCodeW {
+		return 0
+	}
+	return dv.maxLineW - dv.lastCodeW
+}
+
+// ClampScrollX clamps ScrollX to [0, MaxScrollX] when viewport width is known.
+func (dv *DiffView) ClampScrollX() {
+	if dv == nil {
+		return
+	}
+	if dv.WrapLines || dv.ScrollX < 0 {
+		dv.ScrollX = 0
+		return
+	}
+	if dv.lastCodeW > 0 {
+		if maxX := dv.MaxScrollX(); dv.ScrollX > maxX {
+			dv.ScrollX = maxX
+		}
+	}
+}
+
+// ScrollHorizontal shifts horizontal scroll by dx columns, clamped to MaxScrollX.
 func (dv *DiffView) ScrollHorizontal(dx int) bool {
-	if dv == nil || dx == 0 {
+	if dv == nil || dx == 0 || dv.WrapLines {
 		return false
 	}
 	prev := dv.ScrollX
 	dv.ScrollX += dx
-	if dv.ScrollX < 0 {
-		dv.ScrollX = 0
-	}
+	dv.ClampScrollX()
 	return dv.ScrollX != prev
 }
 
@@ -503,6 +532,12 @@ func (dv *DiffView) unifiedMatchesAt(idx int, text string, inlineFallback bool) 
 func (dv *DiffView) renderUnified(c *render.Canvas, hm *render.HitMap, rect layout.Rect, th theme.Theme, inlineMatchFallback bool) {
 	numDigits := len(strconv.Itoa(max(1, dv.maxLineNum)))
 	showNums := dv.ShowLineNumbers && rect.W > numDigits*2+6
+	gutterW := 2
+	if showNums {
+		gutterW += numDigits*2 + 2
+	}
+	dv.lastCodeW = max(1, rect.W-gutterW)
+	dv.ClampScrollX()
 	matchSt := th.BadgeStyle(th.AccentSoft)
 	activeMatchSt := th.BadgeStyle(th.Warning)
 
@@ -554,8 +589,8 @@ func (dv *DiffView) renderUnified(c *render.Canvas, hm *render.HitMap, rect layo
 			drawSyntaxDiffLine(
 				c, x, sy, rem, dv.ScrollX,
 				ln.Text, ln.Spans, dv.unifiedMatchesAt(idx, ln.Text, inlineMatchFallback),
-				ln.ChangedStart, ln.ChangedEnd,
-				baseSt, strongSt, matchSt, activeMatchSt,
+				ln.ChangedStart, ln.ChangedEnd, ln.ChangedSpans,
+				baseSt, strongSt, diffWordBG(ln.Kind, th), th.NoColor, matchSt, activeMatchSt,
 				func(tok syntax.TokenKind) tcell.Style {
 					return SyntaxStyle(th, tok, bg)
 				},
@@ -572,6 +607,12 @@ func (dv *DiffView) renderSplit(c *render.Canvas, hm *render.HitMap, rect layout
 
 	numDigits := len(strconv.Itoa(max(1, dv.maxLineNum)))
 	showNums := dv.ShowLineNumbers && halfW > numDigits+4
+	gutterW := 2
+	if showNums {
+		gutterW += numDigits + 1
+	}
+	dv.lastCodeW = max(1, min(halfW, rightW)-gutterW)
+	dv.ClampScrollX()
 	matchSt := th.BadgeStyle(th.AccentSoft)
 	activeMatchSt := th.BadgeStyle(th.Warning)
 	divSt := th.DividerStyle(false)
@@ -653,8 +694,8 @@ func (dv *DiffView) renderSplitSide(
 		drawSyntaxDiffLine(
 			c, curX, y, rem, dv.ScrollX,
 			ln.Text, ln.Spans, matches,
-			ln.ChangedStart, ln.ChangedEnd,
-			baseSt, strongSt, matchSt, activeMatchSt,
+			ln.ChangedStart, ln.ChangedEnd, ln.ChangedSpans,
+			baseSt, strongSt, diffWordBG(ln.Kind, th), th.NoColor, matchSt, activeMatchSt,
 			func(tok syntax.TokenKind) tcell.Style {
 				return SyntaxStyle(th, tok, bg)
 			},

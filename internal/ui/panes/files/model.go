@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	responsiveSplitMin = 56
-	defaultTreeLimit   = 1000
-	defaultSearchLimit = 200
+	responsiveSplitMin     = 56
+	defaultTreeLimit       = 2000
+	defaultSearchLimit     = 200
+	defaultPreviewMaxBytes = 1 << 20
 )
 
 var _ pane.Model = (*Model)(nil)
@@ -380,6 +381,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			} else if m.inputMode == inputPreviewSearch {
 				m.previewSearchQuery = m.input.Value()
 				m.codeView.SetSearch(m.previewSearchQuery)
+				m.mdView.SetSearch(m.previewSearchQuery, thForPreview(ctx.Theme))
 			}
 		}
 	case runtime.MouseMsg:

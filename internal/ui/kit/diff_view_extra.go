@@ -3,6 +3,7 @@ package kit
 import (
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"dodo/internal/core/layout"
@@ -19,7 +20,15 @@ import (
 type DiffHunkAction struct {
 	DiffViewID string
 	HunkIndex  int
-	Action     string // "accept_hunk" | "reject_hunk" | "select_hunk"
+	Action     string // "accept_hunk" | "reject_hunk" | "stage_hunk" | "unstage_hunk" | "select_hunk"
+}
+
+// DiffHunkButtonSpec defines one clickable button rendered on hunk headers when
+// DiffView.ShowHunkActions is enabled.
+type DiffHunkButtonSpec struct {
+	Label  string
+	Action string
+	Tone   BadgeTone
 }
 
 // ToggleWrap toggles soft line wrapping in Unified diff mode and returns the new state.
@@ -98,6 +107,18 @@ func computeIntralineDiffs(lines []DiffLine) {
 			if a.Text == b.Text || a.Text == "" || b.Text == "" {
 				continue
 			}
+			aSpans, bSpans, ok := computeWordDiffSpans(a.Text, b.Text)
+			if ok && (len(aSpans) > 0 || len(bSpans) > 0) {
+				a.ChangedSpans = aSpans
+				b.ChangedSpans = bSpans
+				if len(aSpans) > 0 {
+					a.ChangedStart, a.ChangedEnd = aSpans[0][0], aSpans[len(aSpans)-1][1]
+				}
+				if len(bSpans) > 0 {
+					b.ChangedStart, b.ChangedEnd = bSpans[0][0], bSpans[len(bSpans)-1][1]
+				}
+				continue
+			}
 			ds, de, as, ae := commonPrefixSuffixDiff(a.Text, b.Text)
 			// Only highlight intraline spans when the paired lines share meaningful context.
 			commonLen := ds + (len(a.Text) - de)
@@ -105,6 +126,12 @@ func computeIntralineDiffs(lines []DiffLine) {
 			if maxLen > 0 && commonLen*4 >= maxLen {
 				a.ChangedStart, a.ChangedEnd = ds, de
 				b.ChangedStart, b.ChangedEnd = as, ae
+				if de > ds {
+					a.ChangedSpans = [][2]int{{ds, de}}
+				}
+				if ae > as {
+					b.ChangedSpans = [][2]int{{as, ae}}
+				}
 			}
 		}
 	}
@@ -134,6 +161,139 @@ func commonPrefixSuffixDiff(a, b string) (aStart, aEnd, bStart, bEnd int) {
 		bEnd -= sb
 	}
 	return p, aEnd, p, bEnd
+}
+
+type wordTok struct {
+	start int
+	end   int
+	text  string
+}
+
+func tokenizeWordDiff(s string) []wordTok {
+	var toks []wordTok
+	i := 0
+	for i < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		start := i
+		switch {
+		case unicode.IsSpace(r):
+			for i < len(s) {
+				nr, nsz := utf8.DecodeRuneInString(s[i:])
+				if !unicode.IsSpace(nr) {
+					break
+				}
+				i += nsz
+			}
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
+			for i < len(s) {
+				nr, nsz := utf8.DecodeRuneInString(s[i:])
+				if !unicode.IsLetter(nr) && !unicode.IsDigit(nr) && nr != '_' {
+					break
+				}
+				i += nsz
+			}
+		default:
+			i += sz
+		}
+		toks = append(toks, wordTok{start: start, end: i, text: s[start:i]})
+	}
+	return toks
+}
+
+func computeWordDiffSpans(a, b string) (aSpans, bSpans [][2]int, ok bool) {
+	ta := tokenizeWordDiff(a)
+	tb := tokenizeWordDiff(b)
+	n, m := len(ta), len(tb)
+	if n == 0 || m == 0 || n*m > 6400 {
+		return nil, nil, false
+	}
+	// Strip shared prefix/suffix tokens to keep DP tiny.
+	pref := 0
+	for pref < n && pref < m && ta[pref].text == tb[pref].text {
+		pref++
+	}
+	suff := 0
+	for suff < n-pref && suff < m-pref && ta[n-1-suff].text == tb[m-1-suff].text {
+		suff++
+	}
+	ma := ta[pref : n-suff]
+	mb := tb[pref : m-suff]
+	la, lb := len(ma), len(mb)
+	if la == 0 && lb == 0 {
+		return nil, nil, false
+	}
+
+	dp := make([]int, (la+1)*(lb+1))
+	stride := lb + 1
+	for i := la - 1; i >= 0; i-- {
+		for j := lb - 1; j >= 0; j-- {
+			if ma[i].text == mb[j].text {
+				dp[i*stride+j] = dp[(i+1)*stride+(j+1)] + 1
+			} else if dp[(i+1)*stride+j] >= dp[i*stride+(j+1)] {
+				dp[i*stride+j] = dp[(i+1)*stride+j]
+			} else {
+				dp[i*stride+j] = dp[i*stride+(j+1)]
+			}
+		}
+	}
+	matchedBytes := 0
+	for k := 0; k < pref; k++ {
+		matchedBytes += ta[k].end - ta[k].start
+	}
+	for k := 0; k < suff; k++ {
+		matchedBytes += ta[n-1-k].end - ta[n-1-k].start
+	}
+	appendSpan := func(dst [][2]int, st, en int) [][2]int {
+		if en <= st {
+			return dst
+		}
+		if len(dst) > 0 && dst[len(dst)-1][1] == st {
+			dst[len(dst)-1][1] = en
+			return dst
+		}
+		return append(dst, [2]int{st, en})
+	}
+	i, j := 0, 0
+	for i < la || j < lb {
+		if i < la && j < lb && ma[i].text == mb[j].text {
+			matchedBytes += ma[i].end - ma[i].start
+			i++
+			j++
+		} else if i < la && (j >= lb || dp[(i+1)*stride+j] >= dp[i*stride+(j+1)]) {
+			aSpans = appendSpan(aSpans, ma[i].start, ma[i].end)
+			i++
+		} else {
+			bSpans = appendSpan(bSpans, mb[j].start, mb[j].end)
+			j++
+		}
+	}
+	maxLen := max(len(a), len(b))
+	if maxLen > 0 && matchedBytes*4 < maxLen {
+		return nil, nil, false
+	}
+	return aSpans, bSpans, true
+}
+
+func diffWordBG(kind DiffLineKind, th theme.Theme) tcell.Color {
+	if th.NoColor {
+		return tcell.ColorDefault
+	}
+	switch kind {
+	case DiffLineAdd:
+		bg := th.DiffAddWordBG
+		if !bg.Valid() || bg == tcell.ColorDefault {
+			bg = color.MixOKLab(th.DiffAddBG, th.Success, 0.30)
+		}
+		return bg
+	case DiffLineDel:
+		bg := th.DiffDelWordBG
+		if !bg.Valid() || bg == tcell.ColorDefault {
+			bg = color.MixOKLab(th.DiffDelBG, th.Error, 0.30)
+		}
+		return bg
+	default:
+		return tcell.ColorDefault
+	}
 }
 
 func diffStrongStyle(kind DiffLineKind, th theme.Theme) tcell.Style {
@@ -215,8 +375,15 @@ func (dv *DiffView) renderHunkHeader(
 			}, th)
 			rightEdge = bx - 1
 		}
-		drawActBtn("r:Rej", "reject_hunk", ToneError)
-		drawActBtn("a:Acc", "accept_hunk", ToneSuccess)
+		if len(dv.HunkActionButtons) > 0 {
+			for i := len(dv.HunkActionButtons) - 1; i >= 0; i-- {
+				b := dv.HunkActionButtons[i]
+				drawActBtn(b.Label, b.Action, b.Tone)
+			}
+		} else {
+			drawActBtn("r:Rej", "reject_hunk", ToneError)
+			drawActBtn("a:Acc", "accept_hunk", ToneSuccess)
+		}
 	}
 
 	textX := rect.X
@@ -247,7 +414,7 @@ func (dv *DiffView) renderHunkHeader(
 type ToneAlias = BadgeTone
 
 // drawSyntaxDiffLine extends drawSyntaxClippedLine with optional intraline
-// word-diff emphasis on byte interval [chgStart, chgEnd).
+// word-diff emphasis (preserving syntax token foreground color over wordBG).
 func drawSyntaxDiffLine(
 	c *render.Canvas,
 	x, y, maxW, scrollX int,
@@ -255,17 +422,25 @@ func drawSyntaxDiffLine(
 	spans []syntax.Span,
 	matches []lineSearchSpan,
 	chgStart, chgEnd int,
-	baseSt, strongSt, matchSt, activeMatchSt tcell.Style,
+	chgSpans [][2]int,
+	baseSt, strongSt tcell.Style,
+	wordBG tcell.Color,
+	noColor bool,
+	matchSt, activeMatchSt tcell.Style,
 	tokenStyle func(syntax.TokenKind) tcell.Style,
 ) {
 	if maxW <= 0 || line == "" {
 		return
 	}
-	if chgEnd <= chgStart {
+	if len(chgSpans) == 0 && chgEnd > chgStart {
+		chgSpans = [][2]int{{chgStart, chgEnd}}
+	}
+	if len(chgSpans) == 0 {
 		drawSyntaxClippedLine(c, x, y, maxW, scrollX, line, spans, matches, baseSt, matchSt, activeMatchSt, tokenStyle)
 		return
 	}
 	spanIdx := 0
+	chgIdx := 0
 	matchIdx := 0
 	bytePos := 0
 	col := 0
@@ -289,16 +464,26 @@ func drawSyntaxDiffLine(
 		}
 
 		st := baseSt
+		hasToken := false
 		for spanIdx < len(spans) && spans[spanIdx].End <= startByte {
 			spanIdx++
 		}
 		if spanIdx < len(spans) && startByte >= spans[spanIdx].Start && startByte < spans[spanIdx].End {
 			if tokenStyle != nil {
 				st = tokenStyle(spans[spanIdx].Token)
+				hasToken = true
 			}
 		}
-		if startByte >= chgStart && startByte < chgEnd {
-			st = strongSt
+		for chgIdx < len(chgSpans) && chgSpans[chgIdx][1] <= startByte {
+			chgIdx++
+		}
+		if chgIdx < len(chgSpans) && startByte >= chgSpans[chgIdx][0] && startByte < chgSpans[chgIdx][1] {
+			if !noColor && hasToken && wordBG.Valid() && wordBG != tcell.ColorDefault {
+				fg := color.EnsureContrastOKLab(st.GetForeground(), wordBG, 4.5)
+				st = st.Foreground(fg).Background(wordBG).Bold(true)
+			} else {
+				st = strongSt
+			}
 		}
 
 		for matchIdx < len(matches) && matches[matchIdx].end <= startByte {
@@ -347,6 +532,8 @@ type diffWrapCache struct {
 	lineStarts      []int
 }
 
+const minSplitDiffWidth = 40
+
 func (dv *DiffView) effectiveSplitMode() bool {
 	if dv == nil || dv.Mode != DiffModeSplit {
 		return false
@@ -355,10 +542,10 @@ func (dv *DiffView) effectiveSplitMode() bool {
 	if w <= 0 {
 		return true
 	}
-	if w < 12 {
+	if w < minSplitDiffWidth {
 		return false
 	}
-	if dv.ShowScrollbar && len(dv.split) > dv.effectiveViewH() && w-1 < 12 {
+	if dv.ShowScrollbar && len(dv.split) > dv.effectiveViewH() && w-1 < minSplitDiffWidth {
 		return false
 	}
 	return true
@@ -585,8 +772,8 @@ func (dv *DiffView) renderUnifiedWrapped(c *render.Canvas, hm *render.HitMap, re
 			drawSyntaxDiffLine(
 				c, x, sy, rem, vr.startCol,
 				ln.Text, ln.Spans, dv.unifiedMatchesAt(vr.lineIdx, ln.Text, inlineMatchFallback),
-				ln.ChangedStart, ln.ChangedEnd,
-				baseSt, strongSt, matchSt, activeMatchSt,
+				ln.ChangedStart, ln.ChangedEnd, ln.ChangedSpans,
+				baseSt, strongSt, diffWordBG(ln.Kind, th), th.NoColor, matchSt, activeMatchSt,
 				func(tok syntax.TokenKind) tcell.Style {
 					return SyntaxStyle(th, tok, bg)
 				},

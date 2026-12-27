@@ -25,7 +25,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return m.handleChangesFilterKey(ev, name, ctx)
 	}
 	if m.historyFilterEditing {
-		return m.handleHistoryFilterKey(ev, name)
+		return m.handleHistoryFilterKey(ev, name, ctx)
 	}
 	if m.gitExt.prSearchEditing {
 		return m.handlePRSearchKey(ev, name, ctx)
@@ -193,6 +193,22 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		}
 		m.diffView.ScrollHorizontal(4)
 		return nil
+	case "H", "shift+h", "shift+left":
+		m.diffView.ScrollHorizontal(-12)
+		return nil
+	case "L", "shift+l", "shift+right":
+		m.diffView.ScrollHorizontal(12)
+		return nil
+	case "0":
+		if !m.diffView.WrapLines {
+			m.diffView.ScrollX = 0
+		}
+		return nil
+	case "backspace":
+		if m.focus == focusDiff && m.isQueueVisible(ctx.Width) {
+			m.focus = focusQueue
+		}
+		return nil
 	case "home", "g":
 		if len(m.snapshot.Issues) > 0 && (m.focus == focusQueue || len(m.files) == 0) {
 			return m.refreshCmd(m.effectiveWorkspaceID(ctx))
@@ -336,20 +352,23 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	x, y := ev.Position()
 	target, ok := m.hits.Hit(x, y)
 	if !ok || target.Kind != render.HitButton {
+		if m.lastDiffRect.Contains(x, y) {
+			m.focus = focusDiff
+		}
 		return nil
 	}
-	if m.activeTab == tabReview {
-		if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
-			m.focus = focusDiff
-			m.diffView.SelectHunk(ha.HunkIndex)
+	if ha, ok := target.Data.(kit.DiffHunkAction); ok && ha.DiffViewID == m.diffView.ID {
+		m.focus = focusDiff
+		m.diffView.SelectHunk(ha.HunkIndex)
+		if m.activeTab == tabReview {
 			switch ha.Action {
 			case "accept_hunk":
 				return m.decideHunkCmd("accept_hunk", ctx)
 			case "reject_hunk":
 				return m.decideHunkCmd("reject_hunk", ctx)
 			}
-			return nil
 		}
+		return nil
 	}
 	switch target.ID {
 	case m.btnID("mode"):

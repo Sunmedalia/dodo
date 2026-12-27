@@ -209,7 +209,7 @@ func (m *Model) renderSubTabBar(canvas *render.Canvas, hits *render.HitMap, rect
 			title = "shell"
 		}
 		prefix := fmt.Sprintf("%d:", i+1)
-		if tab.UnreadAlert && !active {
+		if tab.UnreadAlert && !active && !m.ackedAlerts[tab.ID] {
 			prefix = "● " + prefix
 		}
 

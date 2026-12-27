@@ -196,6 +196,14 @@ func ExtractSessionViewportSelectionLocked(
 	return sess.ExtractViewportSelection(rx, ry, rw, rh, sx, sy, ex, ey, scroll)
 }
 
+// ClearUnreadAlert clears the tab's unread alert indicator atomically.
+func (t *Tab) ClearUnreadAlert() {
+	if t == nil {
+		return
+	}
+	t.UnreadAlert.Store(false)
+}
+
 // ViewHeaderSnapshot returns a lock-safe snapshot of tab header/badge state.
 // When clearUnread is true, the unread alert indicator is cleared atomically.
 func (t *Tab) ViewHeaderSnapshot(clearUnread bool) HeaderSnapshot {

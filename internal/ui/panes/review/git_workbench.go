@@ -92,6 +92,29 @@ func (m *Model) SetGitPort(git appport.GitPort) {
 	m.gitPort = git
 }
 
+func (m *Model) effectiveChangesStaged(f appport.GitFileStatus) bool {
+	return (m.gitDiffStaged && f.Staged) || (f.Staged && !f.Changed)
+}
+
+func (m *Model) toggleChangesStagedDiff(wsID int, ctx pane.Context) runtime.Cmd {
+	if f, ok := m.selectedGitFile(); ok {
+		if !f.Staged {
+			m.gitDiffStaged = false
+			m.setBanner(kit.ToneInfo, f.Path+" has no staged changes", false, ctx)
+			return nil
+		}
+		if f.Staged && !f.Changed {
+			m.gitDiffStaged = true
+			m.setBanner(kit.ToneInfo, f.Path+" has only staged changes", false, ctx)
+			return m.gitDiffCmd(wsID, f.Path, true)
+		}
+		m.gitDiffStaged = !m.gitDiffStaged
+		return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
+	}
+	m.gitDiffStaged = !m.gitDiffStaged
+	return nil
+}
+
 func (m *Model) gitFileStatusFor(relPath string) (appport.GitFileStatus, bool) {
 	for _, gf := range m.gitStatus.Files {
 		if gf.Path == relPath {
@@ -153,7 +176,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		}
 		if m.activeTab == tabGitChanges {
 			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.gitDiffStaged && f.Staged), true
+				return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.effectiveChangesStaged(f)), true
 			}
 		}
 		return nil, true
@@ -173,6 +196,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			if cur, ok := m.selectedGitFile(); ok && cur.Path != ev.path {
 				return nil, true
 			}
+			m.gitDiffBinary = ev.res.Binary
 			m.diffView.SetUnifiedDiff(ev.path, ev.res.Diff)
 			if m.searchQuery != "" {
 				m.diffView.SetSearch(m.searchQuery)
@@ -189,6 +213,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 			if m.gitExt.commitFileSel >= 0 && m.gitExt.commitFileSel < len(m.gitExt.commitFiles) && m.gitExt.commitFiles[m.gitExt.commitFileSel].Path != ev.path {
 				return nil, true
 			}
+			m.gitExt.commitDiffBinary = ev.res.Binary
 			m.diffView.SetUnifiedDiff(ev.path, ev.res.Diff)
 			if m.searchQuery != "" {
 				m.diffView.SetSearch(m.searchQuery)
@@ -267,7 +292,7 @@ func (m *Model) handleGitMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 
 func opMayMutateCheckout(op string) bool {
 	switch strings.ToLower(strings.TrimSpace(op)) {
-	case "pull", "merge", "abort_merge", "switch", "create", "commit", "discard", "stash pop", "stash apply", "stash drop":
+	case "pull", "merge", "abort_merge", "switch", "create", "commit", "discard", "stash push", "stash pop", "stash apply", "stash drop":
 		return true
 	}
 	return false
@@ -398,7 +423,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		if m.focus == focusQueue {
 			if m.gitFileList.SelectNext() {
 				if f, ok := m.selectedGitFile(); ok {
-					return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+					return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 				}
 			}
 		} else {
@@ -408,7 +433,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		if m.focus == focusQueue {
 			if m.gitFileList.SelectPrev() {
 				if f, ok := m.selectedGitFile(); ok {
-					return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+					return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 				}
 			}
 		} else {
@@ -420,7 +445,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 				m.gitFileList.SelectPrev()
 			}
 			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 			}
 		} else {
 			m.diffView.PageUp()
@@ -431,7 +456,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 				m.gitFileList.SelectNext()
 			}
 			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 			}
 		} else {
 			m.diffView.PageDown()
@@ -442,7 +467,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 				m.gitFileList.SelectPrev()
 			}
 			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 			}
 		} else {
 			m.diffView.ScrollBy(-max(1, m.lastHeight/2))
@@ -453,7 +478,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 				m.gitFileList.SelectNext()
 			}
 			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 			}
 		} else {
 			m.diffView.ScrollBy(max(1, m.lastHeight/2))
@@ -470,11 +495,41 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		} else {
 			m.diffView.ScrollHorizontal(-4)
 		}
+	case "H", "shift+h", "shift+left":
+		m.diffView.ScrollHorizontal(-12)
+	case "L", "shift+l", "shift+right":
+		m.diffView.ScrollHorizontal(12)
+	case "0":
+		if !m.diffView.WrapLines {
+			m.diffView.ScrollX = 0
+		}
+	case "backspace":
+		if m.focus == focusDiff {
+			m.focus = focusQueue
+		}
+	case "home":
+		if m.focus == focusDiff {
+			m.diffView.Top()
+		} else if len(m.gitFilesFiltered) > 0 {
+			m.gitFileList.Select(0)
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
+			}
+		}
+	case "end", "G", "shift+g":
+		if m.focus == focusDiff {
+			m.diffView.Bottom()
+		} else if len(m.gitFilesFiltered) > 0 {
+			m.gitFileList.Select(len(m.gitFilesFiltered) - 1)
+			if f, ok := m.selectedGitFile(); ok {
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
+			}
+		}
 	case "escape":
 		if m.changesFilterQuery != "" {
 			m.applyChangesFilter("")
 			if f, ok := m.selectedGitFile(); ok {
-				return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+				return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 			}
 			return nil
 		}
@@ -482,10 +537,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 			m.focus = focusQueue
 		}
 	case "d":
-		m.gitDiffStaged = !m.gitDiffStaged
-		if f, ok := m.selectedGitFile(); ok {
-			return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged)
-		}
+		return m.toggleChangesStagedDiff(wsID, ctx)
 	case "s":
 		if f, ok := m.selectedGitFile(); ok {
 			op := "stage"
@@ -500,7 +552,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		return m.gitStageCmd(wsID, "unstage_all", "")
 	case "x":
 		if f, ok := m.selectedGitFile(); ok {
-			m.openDiscardConfirm(f.Path)
+			m.openDiscardFileConfirm(f, ctx)
 		}
 	case "c":
 		m.openCommitModal()
@@ -516,7 +568,7 @@ func (m *Model) handleGitChangesKey(name string, ctx pane.Context) runtime.Cmd {
 		return m.stepChangesHunk(1, ctx)
 	case "[", "N", "shift+n":
 		return m.stepChangesHunk(-1, ctx)
-	case "ctrl+r":
+	case "g", "ctrl+r":
 		return m.gitStatusCmd(wsID)
 	}
 	return nil
@@ -527,23 +579,48 @@ func (m *Model) openHistoryFilter() {
 	m.historyFilterInput.SetValue(m.historyFilterQuery)
 }
 
-func (m *Model) handleHistoryFilterKey(ev *tcell.EventKey, name string) runtime.Cmd {
+func (m *Model) syncHistoryCommitFilesCmd(wsID int) runtime.Cmd {
+	if m.activeTab != tabGitHistory || m.historySub != histSubCommits {
+		return nil
+	}
+	cm, ok := m.selectedCommit()
+	if !ok {
+		m.gitExt.commitHash = ""
+		m.gitExt.commitFiles = nil
+		m.gitExt.commitFileSel = 0
+		m.gitExt.commitDiffBinary = false
+		if m.gitCommitFilesList != nil {
+			m.gitCommitFilesList.SetCount(0)
+		}
+		m.diffView.SetUnifiedDiff("", "")
+		return nil
+	}
+	if cm.Hash == m.gitExt.commitHash {
+		return nil
+	}
+	m.gitExt.commitDiffBinary = false
+	return m.gitCommitFilesCmd(wsID, cm.Hash)
+}
+
+func (m *Model) handleHistoryFilterKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
+	wsID := m.effectiveWorkspaceID(ctx)
 	switch name {
 	case "escape":
 		m.historyFilterEditing = false
 		m.historyFilterInput.Clear()
 		m.historyFilterQuery = ""
 		m.clampHistorySelections()
-		return nil
+		return m.syncHistoryCommitFilesCmd(wsID)
 	case "enter":
 		m.historyFilterEditing = false
 		m.historyFilterQuery = m.historyFilterInput.Value()
 		m.clampHistorySelections()
-		return nil
+		return m.syncHistoryCommitFilesCmd(wsID)
 	default:
 		if handleSingleLineEditKey(&m.historyFilterInput, ev, name) {
 			m.historyFilterQuery = m.historyFilterInput.Value()
 			m.clampHistorySelections()
+			return m.syncHistoryCommitFilesCmd(wsID)
 		}
 		return nil
 	}
@@ -558,17 +635,22 @@ func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 	case "{":
 		m.historySub = historySubTab((int(m.historySub) + 2) % 3)
 		m.historyFocusBranches = (m.historySub == histSubBranches)
-		return nil
+		return m.syncHistoryCommitFilesCmd(wsID)
 	case "}":
 		m.historySub = historySubTab((int(m.historySub) + 1) % 3)
 		m.historyFocusBranches = (m.historySub == histSubBranches)
-		return nil
+		return m.syncHistoryCommitFilesCmd(wsID)
+	case "A", "shift+a":
+		if m.gitStatus.MergeInProgress {
+			m.openAbortMergeConfirm()
+			return nil
+		}
 	case "escape":
 		if m.historyFilterQuery != "" {
 			m.historyFilterQuery = ""
 			m.historyFilterInput.Clear()
 			m.clampHistorySelections()
-			return nil
+			return m.syncHistoryCommitFilesCmd(wsID)
 		}
 		if m.historySub == histSubCommits && m.historyFocus > histFocusList {
 			m.historyFocus--
@@ -588,6 +670,14 @@ func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 			m.gitBranchList.SelectNext()
 		case "k", "up":
 			m.gitBranchList.SelectPrev()
+		case "pagedown", "ctrl+d":
+			for i := 0; i < 10; i++ {
+				m.gitBranchList.SelectNext()
+			}
+		case "pageup", "ctrl+u":
+			for i := 0; i < 10; i++ {
+				m.gitBranchList.SelectPrev()
+			}
 		case "enter":
 			if b, ok := m.selectedGitBranch(); ok {
 				return m.requestBranchActivate(b, ctx)
@@ -597,7 +687,14 @@ func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 				m.openMergeBranchConfirm(b, ctx)
 			}
 		case "n":
-			m.openNewBranchModal()
+			fromRef := ""
+			if b, ok := m.selectedGitBranch(); ok {
+				fromRef = strings.TrimSpace(b.Ref)
+				if fromRef == "" {
+					fromRef = b.Name
+				}
+			}
+			m.openNewBranchModalFrom(fromRef)
 		case "R", "shift+r":
 			if b, ok := m.selectedGitBranch(); ok && !b.Remote {
 				m.openRenameBranchModal(b.Name)
@@ -615,6 +712,14 @@ func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 			m.gitStashList.SelectNext()
 		case "k", "up":
 			m.gitStashList.SelectPrev()
+		case "pagedown", "ctrl+d":
+			for i := 0; i < 10; i++ {
+				m.gitStashList.SelectNext()
+			}
+		case "pageup", "ctrl+u":
+			for i := 0; i < 10; i++ {
+				m.gitStashList.SelectPrev()
+			}
 		case "s":
 			m.openStashPushModal()
 		case "p":
@@ -639,8 +744,28 @@ func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 		case "l", "right":
 			if m.historyFocus < histFocusDiff {
 				m.historyFocus++
+			} else {
+				m.diffView.ScrollHorizontal(4)
 			}
 		case "h", "left":
+			if m.historyFocus == histFocusDiff && m.diffView.ScrollX > 0 {
+				m.diffView.ScrollHorizontal(-4)
+			} else if m.historyFocus > histFocusList {
+				m.historyFocus--
+			}
+		case "H", "shift+h", "shift+left":
+			if m.historyFocus == histFocusDiff {
+				m.diffView.ScrollHorizontal(-12)
+			}
+		case "L", "shift+l", "shift+right":
+			if m.historyFocus == histFocusDiff {
+				m.diffView.ScrollHorizontal(12)
+			}
+		case "0":
+			if m.historyFocus == histFocusDiff && !m.diffView.WrapLines {
+				m.diffView.ScrollX = 0
+			}
+		case "backspace":
 			if m.historyFocus > histFocusList {
 				m.historyFocus--
 			}
@@ -696,11 +821,53 @@ func (m *Model) handleGitHistoryKey(name string, ctx pane.Context) runtime.Cmd {
 				m.diffView.ScrollBy(-1)
 			}
 		case "pagedown", "ctrl+d":
-			if m.historyFocus == histFocusDiff {
+			switch m.historyFocus {
+			case histFocusList:
+				prev := m.gitLogList.Selection
+				for i := 0; i < 10; i++ {
+					m.gitLogList.SelectNext()
+				}
+				if m.gitLogList.Selection != prev {
+					return m.syncHistoryCommitFilesCmd(wsID)
+				}
+			case histFocusFiles:
+				prev := m.gitCommitFilesList.Selection
+				for i := 0; i < 10; i++ {
+					m.gitCommitFilesList.SelectNext()
+				}
+				if m.gitCommitFilesList.Selection != prev {
+					idx := m.gitCommitFilesList.Selection
+					m.gitExt.commitFileSel = idx
+					if idx >= 0 && idx < len(m.gitExt.commitFiles) {
+						return m.gitCommitFileDiffCmd(wsID, m.gitExt.commitHash, m.gitExt.commitFiles[idx])
+					}
+				}
+			case histFocusDiff:
 				m.diffView.ScrollBy(max(1, m.lastHeight/2))
 			}
 		case "pageup", "ctrl+u":
-			if m.historyFocus == histFocusDiff {
+			switch m.historyFocus {
+			case histFocusList:
+				prev := m.gitLogList.Selection
+				for i := 0; i < 10; i++ {
+					m.gitLogList.SelectPrev()
+				}
+				if m.gitLogList.Selection != prev {
+					return m.syncHistoryCommitFilesCmd(wsID)
+				}
+			case histFocusFiles:
+				prev := m.gitCommitFilesList.Selection
+				for i := 0; i < 10; i++ {
+					m.gitCommitFilesList.SelectPrev()
+				}
+				if m.gitCommitFilesList.Selection != prev {
+					idx := m.gitCommitFilesList.Selection
+					m.gitExt.commitFileSel = idx
+					if idx >= 0 && idx < len(m.gitExt.commitFiles) {
+						return m.gitCommitFileDiffCmd(wsID, m.gitExt.commitHash, m.gitExt.commitFiles[idx])
+					}
+				}
+			case histFocusDiff:
 				m.diffView.ScrollBy(-max(1, m.lastHeight/2))
 			}
 		}

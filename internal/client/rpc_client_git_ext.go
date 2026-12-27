@@ -46,7 +46,7 @@ func (c *RPCClient) GitCommitFileDiff(ctx context.Context, req appport.GitCommit
 	if err := c.control(ctx, daemon.ActionMuxGitCommitFileDiff, daemon.MuxGitCommitFileDiffRequest(req), &resp); err != nil {
 		return appport.GitDiffResult{}, mapRPCErr(err)
 	}
-	return appport.GitDiffResult{WorkspaceID: resp.WorkspaceID, Path: resp.Path, Staged: resp.Staged, Diff: resp.Diff, Truncated: resp.Truncated}, nil
+	return appport.GitDiffResult{WorkspaceID: resp.WorkspaceID, Path: resp.Path, Staged: resp.Staged, Diff: resp.Diff, Truncated: resp.Truncated, Binary: resp.Binary}, nil
 }
 
 func (c *RPCClient) GitStageHunk(ctx context.Context, req appport.GitStageHunkRequest) (appport.GitActionResult, error) {

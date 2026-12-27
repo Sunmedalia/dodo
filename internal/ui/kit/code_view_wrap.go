@@ -586,7 +586,7 @@ func (cv *CodeView) addLineHit(hm *render.HitMap, contentRect layout.Rect, y, li
 	}
 	hm.Add(render.HitTarget{
 		Rect:   layout.Rect{X: contentRect.X, Y: y, W: contentRect.W, H: 1},
-		Kind:   render.HitButton,
+		Kind:   render.HitPane,
 		ID:     cv.ID + ":line",
 		Index:  lineIdx,
 		ZIndex: cv.ZIndex,

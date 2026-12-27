@@ -101,7 +101,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.renderIssuesBar(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
 		curY++
 		remH--
-	} else if m.activeTab == tabGitChanges && m.gitStatus.MergeInProgress && remH >= 2 {
+	} else if (m.activeTab == tabGitChanges || m.activeTab == tabGitHistory) && m.gitStatus.MergeInProgress && remH >= 2 {
 		m.renderMergeInProgressBar(canvas, layout.Rect{X: bounds.X, Y: curY, W: bounds.W, H: 1}, th, ctx)
 		curY++
 		remH--
@@ -510,20 +510,72 @@ func (m *Model) renderFileQueueRow(c *render.Canvas, rect layout.Rect, f appport
 
 func (m *Model) renderDiffBody(c *render.Canvas, rect layout.Rect, th theme.Theme) {
 	if rect.W <= 0 || rect.H <= 0 {
+		m.lastDiffRect = layout.Rect{}
+		return
+	}
+	m.lastDiffRect = rect
+	if m.activeTab == tabGitHistory && m.gitExt.commitDiffBinary {
+		m.renderCenteredMessage(c, rect, th, "Binary file diff cannot be rendered as text.", "")
+		return
+	}
+	if m.activeTab == tabGitChanges && m.gitDiffBinary {
+		m.renderCenteredMessage(c, rect, th, "Binary file diff cannot be rendered as text.", "")
 		return
 	}
 	if m.diffView.RowCount() == 0 {
-		f, ok := m.SelectedFile()
-		if ok {
-			_, lbl := statusBadge(f.Status)
-			sub := fmt.Sprintf("%s · %s", displayPath(f), lbl)
-			m.renderCenteredMessage(c, rect, th, "No diff hunks for "+displayPath(f), sub)
+		switch m.activeTab {
+		case tabGitChanges:
+			if f, ok := m.selectedGitFile(); ok {
+				scope := "unstaged"
+				if m.effectiveChangesStaged(f) {
+					scope = "staged"
+				}
+				m.renderCenteredMessage(c, rect, th, "No diff hunks for "+formatGitDisplayPath(f), fmt.Sprintf("Scope: %s · press d to toggle scope", scope))
+				return
+			}
+			m.renderCenteredMessage(c, rect, th, "No file selected", "Select a changed file to inspect its diff")
+			return
+		case tabGitHistory:
+			m.renderCenteredMessage(c, rect, th, "No diff content for this file", "")
+			return
+		case tabGitPRs:
+			m.renderCenteredMessage(c, rect, th, "No diff changes in this pull request", "Press d or Esc to return to PR details")
+			return
+		default:
+			f, ok := m.SelectedFile()
+			if ok {
+				_, lbl := statusBadge(f.Status)
+				sub := fmt.Sprintf("%s · %s", displayPath(f), lbl)
+				m.renderCenteredMessage(c, rect, th, "No diff hunks for "+displayPath(f), sub)
+				return
+			}
+			m.renderEmptyState(c, rect, th, "")
 			return
 		}
-		m.renderEmptyState(c, rect, th, "")
-		return
 	}
-	m.diffView.ShowHunkActions = (m.activeTab == tabReview)
+	switch m.activeTab {
+	case tabReview:
+		m.diffView.ShowHunkActions = true
+		m.diffView.HunkActionButtons = nil
+	case tabGitChanges:
+		m.diffView.ShowHunkActions = (m.gitAdv() != nil)
+		if m.diffView.ShowHunkActions {
+			if f, ok := m.selectedGitFile(); ok && m.effectiveChangesStaged(f) {
+				m.diffView.HunkActionButtons = []kit.DiffHunkButtonSpec{
+					{Label: "S:Unstage", Action: "unstage_hunk", Tone: kit.ToneWarning},
+				}
+			} else {
+				m.diffView.HunkActionButtons = []kit.DiffHunkButtonSpec{
+					{Label: "S:Stage", Action: "stage_hunk", Tone: kit.ToneSuccess},
+				}
+			}
+		} else {
+			m.diffView.HunkActionButtons = nil
+		}
+	default:
+		m.diffView.ShowHunkActions = false
+		m.diffView.HunkActionButtons = nil
+	}
 	m.diffView.Render(c, m.hits, rect, th)
 }
 

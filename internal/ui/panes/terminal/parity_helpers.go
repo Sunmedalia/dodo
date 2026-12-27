@@ -87,18 +87,55 @@ func (m *Model) resolveHintPath(raw string) (string, bool) {
 	if m.buf != nil {
 		cwd = strings.TrimSpace(m.buf.cwd)
 	}
+	wsRoot := strings.TrimSpace(m.wsRoot)
+
+	// Check whether cwd or workspace root exists locally; when on a local host
+	// we validate paths via os.Stat + !IsDir to avoid false-positive hints
+	// (e.g. MIME types or non-existent paths). When neither exists locally
+	// (remote daemon or headless unit tests without cwd/wsRoot), fall back to
+	// normalized path matching.
+	localFS := false
+	if cwd != "" {
+		if st, err := os.Stat(cwd); err == nil && st.IsDir() {
+			localFS = true
+		}
+	}
+	if !localFS && wsRoot != "" {
+		if st, err := os.Stat(wsRoot); err == nil && st.IsDir() {
+			localFS = true
+		}
+	}
+
 	if filepath.IsAbs(p) {
 		clean := filepath.Clean(p)
 		if st, err := os.Stat(clean); err == nil {
 			return clean, !st.IsDir()
+		}
+		if localFS {
+			return clean, false
 		}
 		return clean, true
 	}
 	if cwd != "" {
 		cand := filepath.Clean(filepath.Join(cwd, p))
 		if st, err := os.Stat(cand); err == nil {
-			return cand, !st.IsDir()
+			if !st.IsDir() {
+				return cand, true
+			}
+			return cand, false
 		}
+	}
+	if wsRoot != "" && wsRoot != cwd {
+		cand := filepath.Clean(filepath.Join(wsRoot, p))
+		if st, err := os.Stat(cand); err == nil {
+			if !st.IsDir() {
+				return cand, true
+			}
+			return cand, false
+		}
+	}
+	if localFS {
+		return "", false
 	}
 	return filepath.ToSlash(filepath.Clean(p)), true
 }
@@ -119,8 +156,12 @@ func (m *Model) triggerQuickHintAction(picked quickHint, sendToAgent bool, ctx p
 	case hintKindFile:
 		if sendToAgent {
 			ref := picked.target
-			if m.buf != nil && m.buf.cwd != "" && filepath.IsAbs(ref) {
-				if rel, err := filepath.Rel(m.buf.cwd, ref); err == nil && !strings.HasPrefix(rel, "..") {
+			baseDir := strings.TrimSpace(m.wsRoot)
+			if baseDir == "" && m.buf != nil {
+				baseDir = strings.TrimSpace(m.buf.cwd)
+			}
+			if baseDir != "" && filepath.IsAbs(ref) {
+				if rel, err := filepath.Rel(baseDir, ref); err == nil && !strings.HasPrefix(rel, "..") {
 					ref = filepath.ToSlash(rel)
 				}
 			}
@@ -128,7 +169,7 @@ func (m *Model) triggerQuickHintAction(picked quickHint, sendToAgent bool, ctx p
 				ref = `"` + ref + `"`
 			}
 			if picked.line > 0 {
-				ref = fmt.Sprintf("@%s:%d", ref, picked.line)
+				ref = fmt.Sprintf("@%s:L%d", ref, picked.line)
 			} else {
 				ref = "@" + ref
 			}

@@ -630,9 +630,16 @@ func (m *Model) renderTruncatedNotice(c *render.Canvas, rect layout.Rect, th the
 	bw := kit.DrawStatusChip(c, x, rect.Y, endX-x, "⚠", "LARGE FILE", kit.ToneWarning, th)
 	x += bw + 1
 	if x < endX {
-		msg := fmt.Sprintf("Preview truncated (%d of %d lines · %s)", len(m.preview.Lines), m.preview.TotalLines, formatBytes(m.preview.Size))
-		if m.preview.Size >= 1<<20 {
-			msg = fmt.Sprintf("Preview truncated at 1 MiB (%d of %d lines · %s)", len(m.preview.Lines), m.preview.TotalLines, formatBytes(m.preview.Size))
+		start := max(1, m.preview.StartLine)
+		end := start + max(0, len(m.preview.Lines)-1)
+		var msg string
+		switch {
+		case m.preview.Size > defaultPreviewMaxBytes && start == 1 && len(m.preview.Lines) >= m.preview.TotalLines:
+			msg = fmt.Sprintf("Preview truncated at %s (%d lines loaded · %s file)", formatBytes(defaultPreviewMaxBytes), len(m.preview.Lines), formatBytes(m.preview.Size))
+		case start > 1 || len(m.preview.Lines) < m.preview.TotalLines:
+			msg = fmt.Sprintf("Preview truncated (L%d-%d of %d+ lines · %s)", start, end, m.preview.TotalLines, formatBytes(m.preview.Size))
+		default:
+			msg = fmt.Sprintf("Preview truncated (%d lines loaded · %s)", len(m.preview.Lines), formatBytes(m.preview.Size))
 		}
 		c.DrawTextEllipsis(x, rect.Y, endX-x, msg, st.Foreground(th.Warning))
 	}
